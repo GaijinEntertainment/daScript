@@ -202,6 +202,13 @@ keeps pointing at the dead local - the callback then reads and frees through a s
 address. The `AudioChannel` constructor therefore only binds the source, and `new_channel`
 runs `init_in_place` on the heap object, which never moves afterwards.
 
+## Reverb taps sit inside their delay lines {#reverb-taps-inside-lines}
+
+A late allpass tap is 67 or 75 ms x density x 0.93^p. At full Density it runs up to 0.9 ms past
+the whole-millisecond length of its line, so `PositionChanged` pads each late line with one
+more millisecond. A tap longer than its line wraps to a few frames, and the tail then decays
+in about half the asked time.
+
 ## Pause-exempt PCM {#pause-exempt-pcm}
 
 `play_sound_from_pcm` can opt a new two-dimensional PCM sound out of global pause.
