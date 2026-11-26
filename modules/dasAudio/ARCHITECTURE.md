@@ -204,6 +204,13 @@ runs `init_in_place` on the heap object, which never moves afterwards.
 
 ## Reverb taps sit inside their delay lines {#reverb-taps-inside-lines}
 
+`I3DL2Reverb::DelayLine` reads and writes its buffer with no bounds check, so every tap lands
+inside the line it reads.
+
+`Get(offset)` wraps with one compare and takes an offset in `[0, length)`. `SetDelayTaps` keeps
+the early taps there: it limits the reflections delay to 0.3 s and the reverb delay to 0.1 s,
+the I3DL2 ranges the 407 ms and 400 ms early lines are sized for.
+
 A late allpass tap is 67 or 75 ms x density x 0.93^p. At full Density it runs up to 0.9 ms past
 the whole-millisecond length of its line, so `PositionChanged` pads each late line with one
 more millisecond. A tap longer than its line wraps to a few frames, and the tail then decays
