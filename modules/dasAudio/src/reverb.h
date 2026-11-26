@@ -441,6 +441,7 @@ void I3DL2Reverb::SetParameter(int32_t index, float value) {
 	}
 }
 
+// modules/dasAudio/ARCHITECTURE.md#reverb-taps-inside-lines
 void I3DL2Reverb::PositionChanged() {
     for ( auto & fh : m_filterHist ) fh = 0;
 	m_prevL = 0;
@@ -448,18 +449,19 @@ void I3DL2Reverb::PositionChanged() {
 	m_remain = false;
 
     uint32_t sampleRate = static_cast<uint32_t>(m_effectiveSampleRate);
-    m_delayLines[0].Init(67, 5, sampleRate, m_delayTaps[0]);
-    m_delayLines[1].Init(62, 5, sampleRate, m_delayTaps[1]);
-    m_delayLines[2].Init(53, 5, sampleRate, m_delayTaps[2]);
-    m_delayLines[3].Init(43, 5, sampleRate, m_delayTaps[3]);
-    m_delayLines[4].Init(32, 5, sampleRate, m_delayTaps[4]);
-    m_delayLines[5].Init(22, 5, sampleRate, m_delayTaps[5]);
-    m_delayLines[6].Init(75, 5, sampleRate, m_delayTaps[6]);
-    m_delayLines[7].Init(69, 5, sampleRate, m_delayTaps[7]);
-    m_delayLines[8].Init(60, 5, sampleRate, m_delayTaps[8]);
-    m_delayLines[9].Init(48, 5, sampleRate, m_delayTaps[9]);
-    m_delayLines[10].Init(36, 5, sampleRate, m_delayTaps[10]);
-    m_delayLines[11].Init(25, 5, sampleRate, m_delayTaps[11]);
+    const int32_t latePadding = 5 + static_cast<int32_t>(sampleRate / 1000);
+    m_delayLines[0].Init(67, latePadding, sampleRate, m_delayTaps[0]);
+    m_delayLines[1].Init(62, latePadding, sampleRate, m_delayTaps[1]);
+    m_delayLines[2].Init(53, latePadding, sampleRate, m_delayTaps[2]);
+    m_delayLines[3].Init(43, latePadding, sampleRate, m_delayTaps[3]);
+    m_delayLines[4].Init(32, latePadding, sampleRate, m_delayTaps[4]);
+    m_delayLines[5].Init(22, latePadding, sampleRate, m_delayTaps[5]);
+    m_delayLines[6].Init(75, latePadding, sampleRate, m_delayTaps[6]);
+    m_delayLines[7].Init(69, latePadding, sampleRate, m_delayTaps[7]);
+    m_delayLines[8].Init(60, latePadding, sampleRate, m_delayTaps[8]);
+    m_delayLines[9].Init(48, latePadding, sampleRate, m_delayTaps[9]);
+    m_delayLines[10].Init(36, latePadding, sampleRate, m_delayTaps[10]);
+    m_delayLines[11].Init(25, latePadding, sampleRate, m_delayTaps[11]);
     m_delayLines[12].Init(0, 0, 0);	// Dummy for array index consistency with both tap and coefficient arrays
     m_delayLines[13].Init(3, 0, sampleRate, m_delayTaps[13]);
     m_delayLines[14].Init(3, 0, sampleRate, m_delayTaps[14]);
