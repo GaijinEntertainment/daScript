@@ -132,7 +132,17 @@ static int64_t startupRunUsec = 0;
 static bool buildingDocumentation = false;
 
 static vector<string> dllSearchPaths;
+static vector<string> dllNames;
 static vector<string> policyOverrides;
+
+static void set_dasbind_settings ( const vector<string> & searchPaths, const vector<string> & libraryNames ) {
+    auto dasbind = Module::require("dasbind");
+    dasbind_set_search_paths(dasbind, searchPaths);
+    for ( auto & name : libraryNames ) {
+        auto eq = name.find('=');
+        dasbind_set_library(dasbind, name.substr(0, eq).c_str(), name.substr(eq + 1).c_str());
+    }
+}
 
 static bool set_project_and_command_line_policies ( CodeOfPolicies & policies, const FileAccessPtr & access ) {
     string error;
@@ -143,7 +153,7 @@ static bool set_project_and_command_line_policies ( CodeOfPolicies & policies, c
 
 static CodeOfPolicies getPolicies() {
     CodeOfPolicies policies;
-    dasbind_set_search_paths(Module::require("dasbind"), dllSearchPaths);
+    set_dasbind_settings(dllSearchPaths, dllNames);
     policies.aot = false;
     policies.aot_module = true;
     policies.tune_frozen = true;    // -aot output is a cross-box artifact — no per-box [tune] stamps
@@ -282,6 +292,13 @@ int das_aot_main ( int argc, char * argv[] ) {
                     return -1;
                 }
                 dllSearchPaths.push_back(argv[ai+1]);
+                ai += 1;
+            } else if ( strcmp(argv[ai],"-dll-name")==0 ) {
+                if ( ai+1 >= argc || !strchr(argv[ai+1],'=') ) {
+                    tout << "dll-name requires alias=library";
+                    return -1;
+                }
+                dllNames.push_back(argv[ai+1]);
                 ai += 1;
             } else if ( strcmp(argv[ai],"-dasroot")==0 ) {
                 if ( ai+1 >= argc ) {
@@ -513,7 +530,7 @@ int compile_and_run ( const string & fn, const string & mainFnName, bool outputP
     ModuleFileCache moduleCache;
     ModuleGroup dummyGroup;
     CodeOfPolicies policies;
-    dasbind_set_search_paths(Module::require("dasbind"), dllSearchPaths);
+    set_dasbind_settings(dllSearchPaths, dllNames);
     if ( debuggerRequired ) {
         policies.debugger = true;
         access->addExtraModule("debug", getDasRoot() + "/daslib/debug.das");
@@ -540,7 +557,7 @@ int compile_and_run ( const string & fn, const string & mainFnName, bool outputP
         policies.jit_output_path = jitOutPath;
         auto jitSearchPaths = dllSearchPaths;
         jitSearchPaths.emplace_back(getDasRoot() + "/lib");
-        dasbind_set_search_paths(Module::require("dasbind"), jitSearchPaths);
+        set_dasbind_settings(jitSearchPaths, dllNames);
     }
     if ( astVerifyRequired ) {
         // force-include the AST verifier the same way -jit/-debugger pull in their
@@ -831,6 +848,7 @@ void print_help() {
         << "    -documentation compile in documentation/reflection mode (disables per-box transforms)\n"
         << "    -dasroot <path> set path to daslang root folder (with daslib)\n"
         << "    -dll-path <path> additional search path for dasbind libraries (repeatable; also DAS_DLL_PATH)\n"
+        << "    -dll-name <alias>=<library> library for an [extern] alias (repeatable; also DAS_EXTERN_LIB_<ALIAS>)\n"
         << "    --track-smart-ptr <id> track smart pointer with id\n"
         << "    --track-job-status <id> track JobStatus/Channel/LockBox with id\n"
         << "    --no-dump-leaks  silence the JobStatus + HandleRegistry + smart_ptr leak dumps at exit (default: dump)\n"
@@ -862,6 +880,7 @@ void print_help() {
         << "    -dry-run    no changes will be written\n"
         << "    -dasroot <path> set path to daslang root folder (with daslib)\n"
         << "    -dll-path <path> additional search path for dasbind libraries (repeatable; also DAS_DLL_PATH)\n"
+        << "    -dll-name <alias>=<library> library for an [extern] alias (repeatable; also DAS_EXTERN_LIB_<ALIAS>)\n"
         << "    -log-compile-time  log per-module compile-time breakdown during AOT generation\n"
     ;
 }
@@ -1060,6 +1079,14 @@ MAIN_FUNC_LINKAGE int MAIN_FUNC_NAME ( int argc, char * argv[] ) {
                     return -1;
                 }
                 dllSearchPaths.push_back(argv[i+1]);
+                i += 1;
+            } else if ( cmd=="dll-name" ) {
+                if ( i+1 >= argc || !strchr(argv[i+1],'=') ) {
+                    printf("dll-name requires alias=library\n");
+                    print_help();
+                    return -1;
+                }
+                dllNames.push_back(argv[i+1]);
                 i += 1;
             } else if ( cmd=="dasroot" ) {
                 if ( i+1 >= argc ) {
