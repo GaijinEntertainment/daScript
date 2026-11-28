@@ -34,6 +34,10 @@ struct public JitCliOptions {
     @clarg_doc = "JIT (host-target -exe): link with LTO. Such an exe builds split (one partition a das module) with bitcode partitions, and the link runs regular LTO at level 3 so code inlines across das modules and, with --jit-static over bitcode runtime archives, into the runtime: lld-link takes /opt:lldlto=3, a POSIX build links through clang++-<bundled LLVM major> (or a clang++ at least that new) with -flto -O3, and without such a driver the exe links without LTO. --jit-split-modules=0 builds one unit, which links without LTO"
     lto : Option<bool>
 
+    @clarg_name = "jit-aot-lto"
+    @clarg_doc = "AOT objects (jit_emit_object) hold LLVM IR instead of machine code, for a host whose link runs LTO; the host linker must read the IR of this LLVM version. Same as DAS_JIT_AOT_LTO"
+    aot_lto : Option<bool>
+
     @clarg_short = "g"
     @clarg_name = "jit-debug"
     @clarg_doc = "JIT: emit debug info / symbols"

@@ -1116,7 +1116,8 @@ def public run_jit(prog : Program?; var ctx : Context?; cli_opts : JitCliOptions
             phase_tm = ref_time_ticks()
             if (compile_only) {
                 to_log(LOG_INFO, "LLVM JIT: compile-only - module built, optimized and verified; no artifact written, nothing installed\n")
-            } elif (emit_aot_object && g_env_jit.jit_aot_lto) {
+            } elif (emit_aot_object
+                    && (g_env_jit.jit_aot_lto || (cli_opts.aot_lto |> unwrap_or(false)))) {
                 emit_failed ||= !emit_object_bitcode(jit_target, g_mod, output_path, use_host_cpu)
             } elif (emit_aot_object) {
                 emit_failed ||= !emit_object_only(jit_target, g_mod, output_path, use_host_cpu)
