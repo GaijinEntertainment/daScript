@@ -61,7 +61,9 @@ the run with a checked-out base file in place.
   file, an `expect NNNNN` directive, a must-panic case) - its control is inverted:
   remove the guard and the fixture wrongly succeeds. A rejection covered only by
   happy-path tests is UNTESTED.
-- Time-box: a negative control is one mutation plus one targeted test run. If the only
+- Time-box: a negative control is one mutation plus one targeted test run - the one `[test]`
+  function by `--test-names`, and after a C++ mutation a build of only the targets that test
+  loads (`cmake --build build --target daslang`), never the whole tree. If the only
   candidate run is heavy (a model run, a full suite, special hardware), report the branch
   UNPROVEN with the exact settling command instead of running it.
 - Cap what a control can spawn. A mutation in code that spawns processes - a tuner, a

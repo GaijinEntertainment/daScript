@@ -117,6 +117,7 @@ namespace das {
     }
 
     void Context::throw_fatal_error ( const char * message, const LineInfo & at ) {
+        tempStringWanted = false;
         const char * text = message ? message : "";
         size_t len = strlen(text);
         if ( len > EXCEPTION_MESSAGE_SIZE - 2 ) len = EXCEPTION_MESSAGE_SIZE - 2;
@@ -140,6 +141,7 @@ namespace das {
     }
 
     void Context::rethrow () {
+        tempStringWanted = false;
         if ( throwBuf ) {
 #if defined(WIN64) || defined(_WIN64)
             ((_JUMP_BUFFER *)throwBuf)->Frame = 0;

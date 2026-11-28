@@ -1,0 +1,1 @@
+The `_temp_string_buffered` wrapper for a call whose own argument is a temporary that may sit in the temp string buffer: the buffer stays with that argument and the result goes to the string heap. Internal machinery; user code has no reason to call it directly.

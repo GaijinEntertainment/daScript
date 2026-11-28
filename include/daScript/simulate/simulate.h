@@ -392,6 +392,26 @@ namespace das
             return allocateString(text, length, at, /*temp*/true);
         }
 
+        // include/daScript/simulate/ARCHITECTURE_TEMP_STRINGS.md#temp-string-buffer
+        __forceinline char * allocateMaybeTempString ( const char * text, uint64_t length, const LineInfo * at ) {
+            if ( tempStringWanted && !tempStringBusy && length && length<DAS_TEMP_STRING_BUFFER_SIZE && !stringHeap->isIntern() ) {
+                tempStringBusy = true;
+                if ( text ) memcpy(tempStringBuffer, text, length);
+                tempStringBuffer[length] = 0;
+                return tempStringBuffer;
+            }
+            return allocateString(text, length, at);
+        }
+
+        __forceinline char * allocateMaybeTempString ( const string & str, const LineInfo * at ) {
+            return allocateMaybeTempString(str.c_str(), uint64_t(str.size()), at);
+        }
+
+        __forceinline void armTempString ( bool keepBusy ) {
+            tempStringWanted = true;
+            if ( !keepBusy ) tempStringBusy = false;
+        }
+
     private:
         template <bool cancelPending>
         __forceinline bool freeStringStorage ( char * ptr, uint64_t length, const LineInfo * at, bool tempString ) {
@@ -417,6 +437,12 @@ namespace das
             if ( stringHeap->isIntern() || stringHeap->isReclaimDisabled() ) return;
             if ( stringDisposeQue ) freeStringStorage<false>(stringDisposeQue,(uint64_t)strlen(stringDisposeQue),at, /*temp*/true);
             stringDisposeQue = ptr;
+        }
+
+        __forceinline char * finishTempString ( char * ptr, const LineInfo * at ) {
+            tempStringWanted = false;
+            if ( ptr!=tempStringBuffer ) freeTempString(ptr, at);
+            return ptr;
         }
 
         __forceinline void * getVariable ( int index ) const {
@@ -826,6 +852,10 @@ namespace das
         shared_ptr<NodeAllocator>       code;
         shared_ptr<DebugInfoAllocator>  debugInfo;
         char *                          stringDisposeQue = nullptr;
+        bool                            tempStringWanted = false;
+        bool                            tempStringBusy = false;
+        char                            tempStringBuffer[DAS_TEMP_STRING_BUFFER_SIZE];
+        vec4f *                         tempSiteArgs = nullptr;
         uint64_t *                      annotationData = nullptr;
         char *                          globals = nullptr;
         char *                          shared = nullptr;

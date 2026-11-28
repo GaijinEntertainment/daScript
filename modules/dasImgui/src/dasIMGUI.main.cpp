@@ -419,7 +419,7 @@ namespace das {
     }
 
     char * text_range_string( ImGuiTextFilter::ImGuiTextRange & r, das::Context *context, das::LineInfoArg * at ) {
-        return context->allocateString(r.b, r.e - r.b, at);
+        return context->allocateMaybeTempString(r.b, r.e - r.b, at);
     }
 
     void AddText( ImDrawList & drawList, const ImVec2& pos, ImU32 col, const char* text ) {
@@ -599,11 +599,11 @@ namespace das {
         if ( head>tail ) {
             context->throw_error_at(at, "can't get slice of ImGuiTextBuffer, head > tail");
         }
-        int32_t len = tail - head;
-        if ( len>buf.size() ) {
-            context->throw_error_at(at, "can't get slice of ImGuiTextBuffer, slice too big");
+        if ( head<0 || tail>buf.size() ) {
+            context->throw_error_at(at, "can't get slice of ImGuiTextBuffer, slice out of range");
         }
-        return context->allocateString(buf.begin() + head,len+1,at);
+        int32_t len = tail - head;
+        return context->allocateMaybeTempString(buf.begin() + head,len,at);
     }
 
     // ImGuiInputTextCallbackData

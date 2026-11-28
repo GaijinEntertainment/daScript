@@ -1527,6 +1527,24 @@ def target_unroll_keep_reference_argument() : int {
     return s
 }
 
+[export, hint(hot)]
+def target_unroll_in_hint_function() : int {
+    var s = g_unroll
+    for (i in range(4)) {
+        s += i
+    }
+    return s
+}
+
+[export, jit]
+def target_unroll_in_jit_function() : int {
+    var s = g_unroll
+    for (i in range(4)) {
+        s += i
+    }
+    return s
+}
+
 [export, never_inline]
 def target_unroll_keep_annotated() : int {
     var s = g_unroll
@@ -1654,7 +1672,7 @@ def target_trailing_return_keep_unsafe(x : int) : int {
 
 def has_loop(body : string) : bool => has(body, "for (") || has(body, "for [")
 
-[test(description = "a for loop over a constant range, an array literal of constants or a fixed array becomes one copy of its body a pass while passes times body statements fits loop_unroll_cost; a loop of one pass or under [unroll] always does, and a loop of no passes goes away")]
+[test(description = "a for loop over a constant range, an array literal of constants or a fixed array becomes one copy of its body a pass while passes times body statements fits loop_unroll_cost; a loop of one pass or under [unroll] always does, a loop of no passes goes away, and a function that carries [hint] or [jit] unrolls like a plain one")]
 def test_loop_unroll_fired(t : T?) {
     ast_gc_guard() {
         t |> run("four passes of one statement over a constant range") @(t : T?) {
@@ -1699,6 +1717,12 @@ def test_loop_unroll_fired(t : T?) {
                 let b = body_of(t, name)
                 t |> success(!has_loop(b), "{name} unrolled: {b}")
                 t |> equal(count_of(b, "s +="), 4, "{name}, one copy a pass: {b}")
+            }
+        }
+        t |> run("a function that carries [hint] or [jit] unrolls like a plain one") @(t : T?) {
+            for (name in ["target_unroll_in_hint_function", "target_unroll_in_jit_function"]) {
+                let b = body_of(t, name)
+                t |> success(!has_loop(b), "{name} unrolled: {b}")
             }
         }
         t |> run("[unroll] lifts the budget") @(t : T?) {
@@ -1791,6 +1815,8 @@ def test_loop_unroll_behavior(t : T?) {
     t |> equal(target_unroll_keep_unknown_count(5), 11)
     t |> equal(target_unroll_keep_reference_argument(), 10)
     t |> equal(target_unroll_keep_annotated(), 7)
+    t |> equal(target_unroll_in_hint_function(), 7)
+    t |> equal(target_unroll_in_jit_function(), 7)
     t |> equal(unroll_off_sum(), 7)
     t |> equal(unoptimized_loop_sum(), 7)
 }

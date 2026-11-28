@@ -143,6 +143,10 @@
 #define DAS_SUPPRESS_UB
 #endif
 
+#if !defined(DAS_TEMP_STRING_BUFFER_SIZE)
+#define DAS_TEMP_STRING_BUFFER_SIZE 64
+#endif
+
 #if defined(__GNUC__) || defined(__clang__)
     #define DAS_NORETURN_PREFIX
     #define DAS_NORETURN_SUFFIX                 __attribute__((noreturn))

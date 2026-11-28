@@ -336,6 +336,7 @@ class public LlvmJitVisitor : AstVisitor {
     // True once any ExprCall to a builtIn function has been emitted, i.e. this
     // function pulls in libDaScript_runtime.
     has_externals : bool = false
+    temp_site_calls : table<uint64; bool>
     flags : LlvmJitFlags
     mode : LlvmJitMode
     ldu_hint : bool
@@ -2053,9 +2054,30 @@ class public LlvmJitVisitor : AstVisitor {
         }
     }
 
+    def override preVisitExprCall(expr : ExprCall?) : void {
+        let site = find_temp_string_site(expr)
+        return if (site.callee == null)
+        temp_site_calls[intptr(site.callee)] = site.keep_busy
+    }
+
+    def arm_temp_string(keep_busy : bool) {
+        var wanted = context_slot_ptr(g_builder, get_context_param(), "tempStringWanted",
+            CONTEXT_OFFSET_OF_TEMP_STRING_WANTED, "ctx.tempstring")
+        //! busy is the byte after wanted: the two-byte store clears it
+        var wanted_only = LLVMConstInt(types.t_int8, 1ul, 0)
+        var wanted_and_free = LLVMConstInt(types.t_int16, 1ul, 0)
+        var arm = LLVMBuildStore(g_builder, keep_busy ? wanted_only : wanted_and_free, wanted)
+        LLVMSetAlignment(arm, 1u)
+    }
+
     def override visitExprCall(expr : ExprCall?) : ExpressionPtr {
         if (expr.func != null && expr.func.flags.builtIn) {
             has_externals = true
+        }
+        let site_key = intptr(expr)
+        if (temp_site_calls |> key_exists(site_key)) {
+            arm_temp_string(temp_site_calls?[site_key] ?? false)
+            temp_site_calls |> erase(site_key)
         }
         make_call(expr, expr.doesNotNeedSp)
         return expr
@@ -4891,20 +4913,8 @@ class public LlvmJitVisitor : AstVisitor {
     // jit_get_handled_field_offset against the TARGET annotation, and return a load of it.
     def handled_field_offset_value(ann : TypeAnnotation?; fieldName : string) : LLVMOpaqueValue? {
         let host_offset = int(get_handled_type_field_offset(ann, fieldName))
-        if (!target_wasm(jit_target)) {
-            return types.ConstI32(uint64(host_offset))
-        }
-        let modName = string(ann._module.name)
-        let typeName = string(ann.name)
-        let globName = "field`offset`{modName}`{typeName}`{fieldName}"
-        var glob = LLVMGetNamedGlobal(g_mod, globName)
-        if (glob == null) {
-            glob = LLVMAddGlobal(g_mod, types.t_int32, globName)
-            set_private_linkage(glob)
-            LLVMSetInitializer(glob, types.ConstI32(0ul))
-            g_handled_field_offset_globals[globName] = (modName = modName, typeName = typeName, fieldName = fieldName)
-        }
-        return LLVMBuildLoad2(g_builder, types.t_int32, glob, "h`field`off`{fieldName}")
+        return target_offset_value(g_builder, string(ann._module.name), string(ann.name),
+            fieldName, host_offset)
     }
 
     def override preVisitExprMakeStructField(expr : ExprMakeStruct?; index : int; decl : MakeFieldDeclPtr; last : bool) : void {
@@ -5811,9 +5821,8 @@ class public LlvmJitVisitor : AstVisitor {
         var res = build_select(direct, types.LLVMFloat4Type()) {
             var r = LLVMBuildCall2(g_builder, g_t_jit_function, jitfn,
                 fixed_array(get_context_param(), args, cmresArg), "")
-            var sfp = LLVMBuildGEP2(g_builder, types.t_int8,
-                LLVMBuildPointerCast(g_builder, get_context_param(), LLVMPointerType(types.t_int8, 0u), ""),
-                types.ConstI32(uint64(CONTEXT_OFFSET_OF_STOP_FLAGS)), "ctx.stopflagsp")
+            var sfp = context_slot_ptr(g_builder, get_context_param(), "stopFlags",
+                CONTEXT_OFFSET_OF_STOP_FLAGS, "ctx.stopflagsp")
             LLVMBuildStore(g_builder, LLVMConstInt(types.t_int32, 0ul, 0), sfp)
             return r
         }
@@ -6483,12 +6492,8 @@ class public LlvmJitVisitor : AstVisitor {
             } elif (tryV == null) {
                 g_solid_globals = true
                 at_function_entry() {
-                    // Globals base = context->globals, via the host-baked
-                    // offsetof(Context, globals); index by stackTop. host==target
-                    // (native or wasm64), so the baked Context offset is correct.
-                    var ctx_ptr = LLVMBuildPointerCast(g_builder, get_context_param(), LLVMPointerType(types.t_int8, 0u), "")
-                    let coffset = expr.variable.flags.global_shared ? CONTEXT_OFFSET_OF_SHARED : CONTEXT_OFFSET_OF_GLOBALS
-                    var gp = LLVMBuildGEP2(g_builder, types.t_int8, ctx_ptr, types.ConstI32(uint64(coffset)), "")
+                    var gp = solid_block_ptr(g_builder, get_context_param(),
+                        expr.variable.flags.global_shared)
                     let global_ptr = LLVMBuildLoad2(g_builder, LLVMPointerType(types.t_int8, 0u), gp, "")
                     mark_context_block_load(global_ptr)
                     let vptr = LLVMBuildGEP2(g_builder, types.t_int8, global_ptr, types.ConstI32(uint64(expr.variable.stackTop)), "")
@@ -8350,12 +8355,8 @@ def public generate_globals_initialization_fn(target : JitTarget; ctx : Context?
                             vptr = LLVMBuildCall2(visitor.g_builder, typ, func, params, "global_var_{glob.name}_mnh_ptr")
                             vptr = LLVMBuildPointerCast(visitor.g_builder, vptr, get_type_pointer(glob._type), "global_var_{glob.name}")
                         } else {
-                            // Globals base = context->globals via the host-baked
-                            // offsetof(Context, globals). host==target (native or
-                            // wasm64), so the baked Context offset is correct.
-                            var ctx_ptr = LLVMBuildPointerCast(visitor.g_builder, ctx_param, LLVMPointerType(types.t_int8, 0u), "")
-                            let coffset = glob.flags.global_shared ? CONTEXT_OFFSET_OF_SHARED : CONTEXT_OFFSET_OF_GLOBALS
-                            var gp = LLVMBuildGEP2(visitor.g_builder, types.t_int8, ctx_ptr, types.ConstI32(uint64(coffset)), "")
+                            var gp = solid_block_ptr(visitor.g_builder, ctx_param,
+                                glob.flags.global_shared)
                             let global_ptr = LLVMBuildLoad2(visitor.g_builder, LLVMPointerType(types.t_int8, 0u), gp, "")
                             visitor.mark_context_block_load(global_ptr)
                             vptr = LLVMBuildGEP2(visitor.g_builder, types.t_int8, global_ptr, types.ConstI32(uint64(glob.stackTop)), "")
@@ -8536,11 +8537,31 @@ def private const_offset_base(v : LLVMOpaqueValue?; var off : uint64&) : LLVMOpa
     return LLVMGetOperand(v, 0u)
 }
 
+//! the address of the context's globals or shared slot
+def solid_block_ptr(builder : LLVMOpaqueBuilder?; ctx : LLVMOpaqueValue?;
+                    is_shared : bool) : LLVMOpaqueValue? {
+    return (is_shared
+        ? context_slot_ptr(builder, ctx, "shared", CONTEXT_OFFSET_OF_SHARED, "")
+        : context_slot_ptr(builder, ctx, "globals", CONTEXT_OFFSET_OF_GLOBALS, ""))
+}
+
+//! on a wasm target the offset is a load of its global
+def private is_solid_block_offset_load(index : LLVMOpaqueValue?) : bool {
+    return false if (LLVMIsALoadInst(index) == null)
+    let glob = LLVMGetOperand(index, 0u)
+    return (glob == LLVMGetNamedGlobal(g_mod, context_offset_global("globals"))
+        || glob == LLVMGetNamedGlobal(g_mod, context_offset_global("shared")))
+}
+
 //! a load of the context's globals or shared slot
 def private is_solid_block_load(v : LLVMOpaqueValue?) : bool {
     var slot : uint64
     let from = LLVMIsALoadInst(v) != null ? LLVMGetOperand(v, 0u) : null
-    return false if (from == null || const_offset_base(from, slot) == null)
+    return false if (from == null)
+    if (const_offset_base(from, slot) == null) {
+        return false if (LLVMIsAGetElementPtrInst(from) == null || LLVMGetNumOperands(from) != 2)
+        return is_solid_block_offset_load(LLVMGetOperand(from, 1u))
+    }
     return (slot == uint64(CONTEXT_OFFSET_OF_GLOBALS)
         || slot == uint64(CONTEXT_OFFSET_OF_SHARED))
 }

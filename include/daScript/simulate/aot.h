@@ -2457,6 +2457,9 @@ namespace das {
     DAS_API char * das_lexical_cast_int_i64 ( int64_t x, bool hex, Context * __context__, LineInfoArg * at );
     DAS_API char * das_lexical_cast_int_u64 ( uint64_t x, bool hex, Context * __context__, LineInfoArg * at );
     DAS_API char * das_temp_string_result ( char * str, Context * __context__, LineInfoArg * at );
+    DAS_API char * das_temp_string_buffered ( char * str, Context * __context__, LineInfoArg * at );
+    __forceinline void das_temp_string_arm ( Context * __context__, bool keepBusy ) { __context__->armTempString(keepBusy); }
+    DAS_API void lateArmTempStringSite ( Context & context, SimNode_CallBase * site );
 
     DAS_API char * das_string_builder ( Context * __context__, const SimNode_AotInteropBase & node );
     DAS_API char * das_string_builder_temp ( Context * __context__, const SimNode_AotInteropBase & node );

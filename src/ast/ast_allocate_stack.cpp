@@ -1050,7 +1050,7 @@ namespace das {
     // Temp-string reclaim: pick ONE queue site per consuming call and route it through the
     // 1-slot dispose queue - a marked string builder (allocates, then queues itself) or a
     // [temp_string_result] call wrapped in _temp_string_result (frees the previously queued
-    // temp, parks the fresh result).
+    // temp, parks the fresh result), or in _temp_string_buffered when isBufferedStringCall holds.
     //
     // Soundness: a queued temp lives until its consuming call returns, and the only code that
     // can run in that window is the evaluation of the SIBLING arguments. Extern (interop)
@@ -1083,6 +1083,26 @@ namespace das {
         return w;
     }
 
+    struct TempStringWrappers {
+        Function * queued = nullptr;
+        Function * buffered = nullptr;
+        Function * bufferedKeep = nullptr;
+        bool is ( const Function * f ) const { return f && (f==queued || f==buffered || f==bufferedKeep); }
+    };
+
+    // src/ast/ARCHITECTURE_TEMP_STRINGS.md#buffered-temp-string-site
+    static bool isBufferedStringCall ( Expression * e ) {
+        if ( !e->rtti_isCall() ) return false;
+        auto c = static_cast<ExprCall *>(e);
+        auto f = c->func;
+        if ( !f || !f->builtIn || !f->tempStringResult || f->invoke ) return false;
+        for ( auto & arg : f->arguments ) {
+            auto & at = arg->type;
+            if ( at->isGoodBlockType() || at->isGoodLambdaType() || at->isGoodFunctionType() ) return false;
+        }
+        return true;
+    }
+
     // does this subtree CALL INTO code that may hit a queue site? Lexical sites are handled
     // by inhibition/scanning; this is the interprocedural half - a call to a may-queue das
     // function, an invoke (unknown target), or an invoke-carrying extern (runs lambdas we
@@ -1108,16 +1128,14 @@ namespace das {
         return cq.found;
     }
 
-    class MarkTempStrings : public Visitor {
+    class TempStringPass : public Visitor {
     public:
-        MarkTempStrings ( Program * prog, Function * wrapperFn, bool insertWrappers_, bool everything_ )
-            : program(prog), wrapper(wrapperFn), insertWrappers(insertWrappers_), isEverything(everything_) {}
+        TempStringPass ( Program * prog, TempStringWrappers wrappersFn, bool everything_ )
+            : program(prog), wrappers(wrappersFn), isEverything(everything_) {}
     protected:
         Program *   program = nullptr;
-        Function *  wrapper = nullptr;
-        bool        insertWrappers = false;
+        TempStringWrappers wrappers;
         bool        isEverything = false;
-        int32_t     inhibit = 0;
         // same gates as every pass in this file: templates are uninstantiated (never mutate),
         // argument/field inits were cloned to their use sites at infer, quotes are inert AST
         virtual bool canVisitStructureFieldInit ( Structure * ) override { return false; }
@@ -1127,9 +1145,18 @@ namespace das {
         virtual bool canVisitFunction ( Function * fun ) override {
             return !fun->isTemplate && !fun->stub && (isEverything || program->isUsed(fun));
         }
+    };
+
+    class MarkTempStrings : public TempStringPass {
+    public:
+        MarkTempStrings ( Program * prog, TempStringWrappers wrappersFn, bool insertWrappers_, bool everything_ )
+            : TempStringPass(prog, wrappersFn, everything_), insertWrappers(insertWrappers_) {}
+    protected:
+        bool        insertWrappers = false;
+        int32_t     inhibit = 0;
         das_hash_map<ExprCall *, Expression *> siteOf;
         bool isWrapperCall ( Expression * e ) const {
-            return wrapper && e->rtti_isCall() && static_cast<ExprCall *>(e)->func == wrapper;
+            return e->rtti_isCall() && wrappers.is(static_cast<ExprCall *>(e)->func);
         }
         bool canBeSite ( Expression * e ) const {
             return e->rtti_isStringBuilder() || isWrapperCall(e) || (insertWrappers && isFreshStringCall(e));
@@ -1138,14 +1165,15 @@ namespace das {
             if ( slot->rtti_isStringBuilder() ) {
                 static_cast<ExprStringBuilder *>(slot)->isTempString = true;
             } else if ( !isWrapperCall(slot) ) {          // a wrapper is a re-run on the same tree
-                slot = makeTempStringWrapper(wrapper, slot);
+                bool buffered = wrappers.buffered && isBufferedStringCall(slot);
+                slot = makeTempStringWrapper(buffered ? wrappers.buffered : wrappers.queued, slot);
             }
             return slot;
         }
         virtual void preVisit ( ExprCall * expr ) override {
             Visitor::preVisit(expr);
             auto efun = expr->func;
-            if ( !efun || efun==wrapper ) return;
+            if ( !efun || wrappers.is(efun) ) return;
             if ( inhibit ) return;
             // BBATKIN: if captureString side effects are not calculated correctly, this will blow up!!!
             if ( efun->policyBased || efun->invoke || efun->captureString ) return;
@@ -1292,10 +1320,10 @@ namespace das {
 
     class HasQueueSite : public Visitor {
     public:
-        HasQueueSite ( Function * w ) : wrapper(w) {}
+        HasQueueSite ( TempStringWrappers w ) : wrappers(w) {}
         bool found = false;
     protected:
-        Function * wrapper = nullptr;
+        TempStringWrappers wrappers;
         virtual void preVisit ( ExprStringBuilder * expr ) override {
             Visitor::preVisit(expr);
             if ( expr->isTempString ) found = true;
@@ -1307,11 +1335,29 @@ namespace das {
         virtual void preVisit ( ExprCall * expr ) override {
             Visitor::preVisit(expr);
             auto f = expr->func;
-            // lexical sites (the wrapper) plus the interprocedural half: calls whose bodies
+            // lexical sites (any wrapper call) plus the interprocedural half: calls whose bodies
             // may queue. A plain [temp_string_result] call is NOT a site by itself. An
             // uncomputed das function (no knownSideEffects) reads as all-clear - treat as a site
-            if ( !f || f==wrapper || f->mayQueueTempString
+            if ( !f || wrappers.is(f) || f->mayQueueTempString
                 || (f->builtIn ? f->invoke : !f->knownSideEffects) ) found = true;
+        }
+    };
+
+    class KeepBusyTempSites : public TempStringPass {
+    public:
+        using TempStringPass::TempStringPass;
+    protected:
+        virtual void preVisit ( ExprCall * expr ) override {
+            Visitor::preVisit(expr);
+            if ( expr->func!=wrappers.buffered || !expr->arguments[0]->rtti_isCall() ) return;
+            HasQueueSite qs(wrappers);
+            for ( auto & arg : static_cast<ExprCall *>(expr->arguments[0])->arguments ) {
+                arg->visit(qs);
+            }
+            if ( qs.found ) {
+                expr->func = wrappers.bufferedKeep;
+                expr->name = wrappers.bufferedKeep->name;
+            }
         }
     };
 
@@ -1326,22 +1372,10 @@ namespace das {
     // REVERSE statement order so a wrap here is visible as a site to earlier candidates.
     // Sites inside the initializer's own subtree are fine - that is the chain pattern
     // (each nested temp dies before the next link queues).
-    class WrapLetTempStrings : public Visitor {
+    class WrapLetTempStrings : public TempStringPass {
     public:
-        WrapLetTempStrings ( Program * prog, Function * wrapperFn, bool everything_ )
-            : program(prog), wrapper(wrapperFn), isEverything(everything_) {}
+        using TempStringPass::TempStringPass;
     protected:
-        Program *   program = nullptr;
-        Function *  wrapper = nullptr;
-        bool        isEverything = false;
-        // same gates as MarkTempStrings above - this pass mutates let initializers
-        virtual bool canVisitStructureFieldInit ( Structure * ) override { return false; }
-        virtual bool canVisitArgumentInit ( Function * , const VariablePtr &, Expression * ) override { return false; }
-        virtual bool canVisitQuoteSubexpression ( ExprQuote * ) override { return false; }
-        virtual bool canVisitGlobalVariable ( Variable * var ) override { return isEverything || program->isUsed(var); }
-        virtual bool canVisitFunction ( Function * fun ) override {
-            return !fun->isTemplate && !fun->stub && (isEverything || program->isUsed(fun));
-        }
         virtual ExpressionPtr visit ( ExprBlock * block ) override {
             auto & stmts = block->list;
             for ( int i=int(stmts.size())-1; i>=0; --i ) {
@@ -1374,7 +1408,7 @@ namespace das {
                 }
                 if ( !ok || lastUse<0 ) continue;
                 for ( int j=i+1; j<=lastUse && ok; ++j ) {
-                    HasQueueSite qs(wrapper);
+                    HasQueueSite qs(wrappers);
                     stmts[j]->visit(qs);
                     if ( qs.found ) ok = false;
                 }
@@ -1382,7 +1416,8 @@ namespace das {
                 if ( builderInit ) {
                     static_cast<ExprStringBuilder *>(var->init)->isTempString = true;
                 } else {
-                    var->init = makeTempStringWrapper(wrapper, var->init);
+                    bool buffered = wrappers.buffered && isBufferedStringCall(var->init);
+                    var->init = makeTempStringWrapper(buffered ? wrappers.buffered : wrappers.queued, var->init);
                 }
             }
             return Visitor::visit(block);
@@ -1401,15 +1436,21 @@ namespace das {
         // freeTempString no-ops for interned heaps and when reclaim is disabled, and linear-heap
         // frees are safe bump-retreat no-ops.
         {
-            Function * wrapperFn = nullptr;
+            TempStringWrappers wrappersFn;
             if ( auto bmod = Module::require("$") ) {
-                wrapperFn = bmod->findUniqueFunction("_temp_string_result");
+                wrappersFn.queued = bmod->findUniqueFunction("_temp_string_result");
+                wrappersFn.buffered = bmod->findUniqueFunction("_temp_string_buffered");
+                wrappersFn.bufferedKeep = bmod->findUniqueFunction("_temp_string_buffered_keep");
             }
-            MarkTempStrings mts(this, wrapperFn, wrapperFn!=nullptr, everything);
+            MarkTempStrings mts(this, wrappersFn, wrappersFn.queued!=nullptr, everything);
             visit(mts);
-            if ( wrapperFn ) {
-                WrapLetTempStrings wlt(this, wrapperFn, everything);
+            if ( wrappersFn.queued ) {
+                WrapLetTempStrings wlt(this, wrappersFn, everything);
                 visit(wlt);
+            }
+            if ( wrappersFn.buffered && wrappersFn.bufferedKeep ) {
+                KeepBusyTempSites kbs(this, wrappersFn, everything);
+                visit(kbs);
             }
         }
         // move some variables to CMRES

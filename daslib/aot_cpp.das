@@ -1355,6 +1355,7 @@ class public CppAot : AstVisitor {
     program : ProgramPtr;
     @do_not_delete collector : BlockVariableCollector ? = new BlockVariableCollector();
     aotPrefix : table<string>;
+    temp_site_calls : table<uint64; bool>;
     @do_not_delete local_temp_names : table<Expression?; int>;
     @do_not_delete scopes : array<ExprBlock?>;
     flow : TryFlowState;
@@ -3868,6 +3869,14 @@ class public CppAot : AstVisitor {
             if (bif.flags.interopFn) {
                 write(*ss, "das_call_interop<{describeCppType(call.func.result,DescribeConfig(cross_platform=cross_platform))}>::call(&");
             }
+            let site_key = intptr(call);
+            let late_arm = (temp_site_calls |> key_exists(site_key) && !bif.flags.interopFn
+                && !bif.flags.policyBased && !(call.arguments |> empty()));
+            if (late_arm) {
+                let keep_busy = temp_site_calls?[site_key] ?? false;
+                write(*ss, "([&](auto && ... __tsa) \{ ");
+                write(*ss, "das_temp_string_arm(__context__,{keep_busy}); return ");
+            }
             write(*ss, "{aotName}");
             if (bif.flags.interopFn) {
                 let nArgs : uint = uint(length(call.arguments));
@@ -3875,6 +3884,8 @@ class public CppAot : AstVisitor {
                 if (nArgs != 0u) {
                     write(*ss, "{outputCallTypeInfo(nArgs, call.arguments)},");
                 }
+            } elif (late_arm) {
+                write(*ss, "(static_cast<decltype(__tsa) &&>(__tsa)...); \})(");
             } else {
                 write(*ss, "(");
             }
@@ -4046,6 +4057,10 @@ class public CppAot : AstVisitor {
         }
     }
     def override preVisitExprCall(call : ExprCall?) {
+        let site = find_temp_string_site(call);
+        if (site.callee != null) {
+            temp_site_calls[intptr(site.callee)] = site.keep_busy;
+        }
         CallFunc_preVisit(call);
     }
     def override preVisitExprCallArgument(call : ExprCall?; arg : ExpressionPtr; last : bool) {

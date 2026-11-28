@@ -292,14 +292,20 @@ namespace das
 
     // same contract as addExtern, but the bind gets its own NTTP node so the
     // callee can inline into it; opt-in for hot, inline-friendly functions
-    template <typename FuncT, FuncT fn, typename QQ = defaultTempFn>
-    inline auto addExternInline ( Module & mod, const ModuleLibrary & lib, const char * name, SideEffects seFlags,
-                                  const char * cppName = nullptr, QQ && tempFn = QQ() ) {
-        using SimNodeType = SimNode_ExtFuncCallInline<FuncT, fn>;
+    template <typename SimNodeType, typename FuncT, FuncT fn, typename QQ = defaultTempFn>
+    inline auto addExternInlineNode ( Module & mod, const ModuleLibrary & lib, const char * name, SideEffects seFlags,
+                                      const char * cppName = nullptr, QQ && tempFn = QQ() ) {
         auto fnX = new ExternalFnInline<FuncT, fn, SimNodeType, FuncT>(makeJitTarget<SimNodeType,FuncT,fn>(), name, lib, cppName);
         tempFn(fnX);
         addExternFunc(mod, fnX, SimNodeType::IS_CMRES, seFlags);
         return fnX;
+    }
+
+    template <typename FuncT, FuncT fn, typename QQ = defaultTempFn>
+    inline auto addExternInline ( Module & mod, const ModuleLibrary & lib, const char * name, SideEffects seFlags,
+                                  const char * cppName = nullptr, QQ && tempFn = QQ() ) {
+        return addExternInlineNode<SimNode_ExtFuncCallInline<FuncT, fn>, FuncT, fn, QQ>(mod, lib, name, seFlags, cppName,
+            static_cast<QQ &&>(tempFn));
     }
 
     // addExternEx's NTTP sibling: explicit FuncArgT for signature-adjusted binds

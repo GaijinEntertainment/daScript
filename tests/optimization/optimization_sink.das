@@ -165,6 +165,12 @@ def target_forward_keep_struct_copy(p : Panel) : int {
     return copied.w + 1
 }
 
+[export, hint(hot)]
+def target_forward_in_hint_function(a : int) : int {
+    let tripled = a * 3
+    return tripled + 1
+}
+
 [export, never_inline]
 def target_forward_keep_annotated(a : int) : int {
     let tripled = a * 3
@@ -246,7 +252,7 @@ def test_sink_behavior(t : T?) {
     t |> equal(string_heap_bytes_allocated(), s0, "no message built for a passing check")
 }
 
-[test(description = "a pure local read once in the statement that follows it gives way to its initializer: under a plain statement, a `return`, an `if` condition, and through a chain of two locals")]
+[test(description = "a pure local read once in the statement that follows it gives way to its initializer: under a plain statement, a `return`, an `if` condition, through a chain of two locals, and in a function that carries [hint]")]
 def test_forward_replaces(t : T?) {
     ast_gc_guard() {
         t |> run("a read in the next statement takes the initializer") @(t : T?) {
@@ -260,6 +266,10 @@ def test_forward_replaces(t : T?) {
         t |> run("a local read in the condition of the next `if` moves into it") @(t : T?) {
             let b = body_of(t, "target_forward_condition")
             t |> success(find(b, "bigger") < 0, "forwarded: {b}")
+        }
+        t |> run("a function that carries [hint] forwards like a plain one") @(t : T?) {
+            let b = body_of(t, "target_forward_in_hint_function")
+            t |> success(find(b, "tripled") < 0, "forwarded: {b}")
         }
         t |> run("a local that feeds the next local goes with it") @(t : T?) {
             let b = body_of(t, "target_forward_chain")
@@ -315,4 +325,5 @@ def test_forward_behavior(t : T?) {
     t |> equal(target_forward_keep_raising(arr, 1), 21)
     t |> equal(target_forward_keep_struct_copy(Panel(size = Extent(w = 4, h = 5))), 5)
     t |> equal(target_forward_keep_annotated(2), 7)
+    t |> equal(target_forward_in_hint_function(2), 7)
 }

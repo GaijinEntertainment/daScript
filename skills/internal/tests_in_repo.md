@@ -103,7 +103,8 @@ Two more ways a structural anchor vanishes or hides, neither stopped by `[never_
 
 **A probe of the loop unroll or the local forward sits on an anchor whose only annotation is
 `[export]`.** `[export]` keeps the anchor in the module in place of `[never_inline]`; any other
-annotation - `[never_inline]` and `[test]` among them - turns both rewrites off in that function
+annotation but `[unused_argument]`, `[jit]` and `[hint]` - `[never_inline]` and `[test]` among
+them - turns both rewrites off in that function
 (`src/ast/ARCHITECTURE_EFFECTS.md#macro-owned-shape`). The unroll copies the body once per pass of
 a `for` over a constant range, an array literal of constants or a fixed array, when passes times
 body statements is at most `loop_unroll_cost` (8 by default). The forward takes a `let` whose

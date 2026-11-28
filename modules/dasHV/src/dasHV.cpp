@@ -1632,7 +1632,7 @@ void das_req_REQUEST_CB_S ( HttpRequest * req, const TBlock<void,const char*> & 
 char * das_httpr_client_ip ( HttpRequest * req, Context * context, LineInfoArg * at ) {
     if ( !req ) return nullptr;
     if ( req->client_addr.ip.empty() ) return nullptr;
-    return context->allocateString(req->client_addr.ip, at);
+    return context->allocateMaybeTempString(req->client_addr.ip, at);
 }
 
 // Response/message header access
@@ -1640,7 +1640,7 @@ char * das_httpm_get_header ( HttpMessage * msg, const char * key, Context * con
     if ( !msg ) return nullptr;
     auto val = msg->GetHeader(key ? key : "");
     if ( val.empty() ) return nullptr;
-    return context->allocateString(val, at);
+    return context->allocateMaybeTempString(val, at);
 }
 
 void das_httpm_each_header ( HttpMessage * msg, const TBlock<void,const char *,const char *> & block, Context * context, LineInfoArg * at ) {
@@ -1663,7 +1663,7 @@ char * das_httpr_status_message ( HttpResponse * resp, Context * context, LineIn
     if ( !resp ) return nullptr;
     auto msg = resp->status_message();
     if ( !msg ) return nullptr;
-    return context->allocateString(msg, uint32_t(strlen(msg)), at);
+    return context->allocateMaybeTempString(msg, uint32_t(strlen(msg)), at);
 }
 
 // Request configuration
@@ -1701,7 +1701,7 @@ char * das_httpr_get_param ( HttpRequest * req, const char * key, Context * cont
     if ( !req ) return nullptr;
     auto val = req->GetParam(key ? key : "");
     if ( val.empty() ) return nullptr;
-    return context->allocateString(val, at);
+    return context->allocateMaybeTempString(val, at);
 }
 
 void das_httpr_set_content_type ( HttpRequest * req, const char * ct ) {
@@ -1736,7 +1736,7 @@ char * das_httpreq_get_cookie ( HttpRequest * req, const char * name, Context * 
     if ( !req ) return nullptr;
     auto & cookie = req->GetCookie(name ? name : "");
     if ( cookie.name.empty() && cookie.value.empty() ) return nullptr;
-    return context->allocateString(cookie.value, at);
+    return context->allocateMaybeTempString(cookie.value, at);
 }
 
 void das_httpreq_each_cookie ( HttpRequest * req, const TBlock<void,const char *,const char *> & block, Context * context, LineInfoArg * at ) {
@@ -1775,7 +1775,7 @@ char * das_httpresp_get_cookie ( HttpResponse * resp, const char * name, Context
     if ( !resp ) return nullptr;
     auto & cookie = resp->GetCookie(name ? name : "");
     if ( cookie.name.empty() && cookie.value.empty() ) return nullptr;
-    return context->allocateString(cookie.value, at);
+    return context->allocateMaybeTempString(cookie.value, at);
 }
 
 void das_httpresp_each_cookie ( HttpResponse * resp, const TBlock<void,const char *,const char *> & block, Context * context, LineInfoArg * at ) {
@@ -1808,7 +1808,7 @@ char * das_httpreq_get_form_data ( HttpRequest * req, const char * name, Context
     if ( !req ) return nullptr;
     auto val = req->GetFormData(name ? name : "");
     if ( val.empty() ) return nullptr;
-    return context->allocateString(val, at);
+    return context->allocateMaybeTempString(val, at);
 }
 
 int das_httpreq_save_form_file ( HttpRequest * req, const char * name, const char * path ) {
@@ -1838,7 +1838,7 @@ char * das_httpreq_get_url_encoded ( HttpRequest * req, const char * key, Contex
     if ( !req ) return nullptr;
     auto val = req->GetUrlEncoded(key ? key : "");
     if ( val.empty() ) return nullptr;
-    return context->allocateString(val, at);
+    return context->allocateMaybeTempString(val, at);
 }
 
 template <typename T, typename StopFn>

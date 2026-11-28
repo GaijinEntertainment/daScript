@@ -133,9 +133,14 @@ the forward off and leaves the sink on; `options disable_sink` turns the whole p
 
 ## A function whose shape a macro owns {#macro-owned-shape}
 
-`hasMacroOwnedShape` is true of a function that carries an annotation other than `export` and
-`unused_argument`, and of a generated function that is neither a lambda nor a local function. A
-macro may read such a body after the optimizer ran: a shader backend lowers an entry point,
+`hasMacroOwnedShape` is true of a function that carries an annotation other than `export`,
+`unused_argument`, `jit` and `hint`, and of a generated function that is neither a lambda nor a
+local function. `jit` and `hint` are left out because they mark the hot functions for a back
+end and no macro reads the body they sit on: a gate that took them would keep the rewrites out
+of exactly the code they are for. The heuristic splice tier of the inliner has its own list
+(`macroAnnotation`), without those two: a splice brings reference locals into the caller, and
+a shader backend that lowers a `[hint]` helper it reaches through a call does not accept them.
+A macro may read any other annotated body after the optimizer ran: a shader backend lowers an entry point,
 `[flatten]` matches the `let`s of the twin it generated. Forwarding a local and unrolling a loop
 (`ARCHITECTURE_INLINE.md#loop-unroll`) keep the values and change the statements, which is what
 such a macro reads, so both leave these functions as written.

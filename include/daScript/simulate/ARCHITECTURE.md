@@ -157,6 +157,7 @@ calls stay uncounted, as for fastcall.
 The ledger the checklist's hot-path rules route to. Each entry: what was added, where, why
 correctness required it, and the alternative that was rejected.
 
+- **The temp string flag**: its test, arm and finish are in `ARCHITECTURE_TEMP_STRINGS.md`.
 - **The computed goto's label check** (`SimNode_Goto::eval` in `simulate_nodes.h`) - one load
   of the node's label-table pointer with a null test (a visitor simulating a lone expression
   hands the node no table), one compare against the count of labels the function declares, and

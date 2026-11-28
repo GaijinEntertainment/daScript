@@ -5129,6 +5129,7 @@ The AST_BOOST module provides high-level utilities for working with the AST. It 
 - `find_annotation` - Looks up an `Annotation` by name within the specified module during compilation and returns a pointer to it, or `null` if not found.
 - `find_arg` - Searches an `AnnotationArgumentList` for an argument by name and returns its `RttiValue`; returns `nothing` if the argument is not present.
 - `find_argument_index` - Searches the `argNames` of a `TypeDeclPtr` (tuple or variant) for the given name and returns its zero-based index, or `-1` if not found.
+- `find_temp_string_site` - Returns the call a buffered temp string site wraps and whether the site leaves the context's buffer busy; `callee` is null when `call` is not such a site.
 - `find_unique_function` - Searches the compiling program for exactly one non-generic function with the given name; returns it or `null` if zero or multiple matches exist.
 - `find_unique_generic` - Searches the compiling program for exactly one generic function with the given name; returns it or `null` if zero or multiple matches exist.
 - `find_var_refs` - Returns every `ExprVar` under `expr`; when `name` is given, only those reading a variable of that name.

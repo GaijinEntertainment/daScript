@@ -1528,7 +1528,7 @@ namespace das {
 
     char * rtti_get_das_type_name(Type tt, Context * context, LineInfoArg * at) {
         string str = das_to_string(tt);
-        return context->allocateString(str, at);
+        return context->allocateMaybeTempString(str, at);
     }
 
     int rtti_add_annotation_argument(AnnotationArgumentList& list, const char* name) {
@@ -1590,18 +1590,18 @@ namespace das {
     char * builtin_print_data ( const void * data, const TypeInfo * typeInfo, Bitfield flags, Context * context, LineInfoArg * at ) {
         TextWriter ssw;
         ssw << debug_value(data, (TypeInfo *)typeInfo, PrintFlags(uint32_t(flags)));
-        return context->allocateString(ssw.str(), at);
+        return context->allocateMaybeTempString(ssw.str(), at);
     }
 
     char * builtin_print_data_v ( float4 data, const TypeInfo * typeInfo, Bitfield flags, Context * context, LineInfoArg * at ) {
         TextWriter ssw;
         ssw << debug_value(vec4f(data), (TypeInfo *)typeInfo, PrintFlags(uint32_t(flags)));
-        return context->allocateString(ssw.str(), at);
+        return context->allocateMaybeTempString(ssw.str(), at);
     }
 
     char * builtin_json_sprint_at ( const void * addr, const TypeInfo & typeInfo, bool humanReadable, Context * context, LineInfoArg * at ) {
         auto s = debug_json_value((void *)addr, (TypeInfo *)&typeInfo, humanReadable);
-        return context->allocateString(s, at);
+        return context->allocateMaybeTempString(s, at);
     }
 
     bool builtin_json_sscan_at ( char * json, void * addr, const TypeInfo & typeInfo, Context * context, LineInfoArg * at ) {
@@ -1613,18 +1613,18 @@ namespace das {
     char * builtin_debug_type ( const TypeInfo * typeInfo, Context * context, LineInfoArg * at ) {
         if ( !typeInfo ) return nullptr;
         auto dt = debug_type(typeInfo);
-        return context->allocateString(dt, at);
+        return context->allocateMaybeTempString(dt, at);
     }
 
     char * builtin_debug_line ( const LineInfo & at, bool fully, Context * context, LineInfoArg * lineInfo ) {
         auto dt = at.describe(fully);
-        return context->allocateString(dt, lineInfo);
+        return context->allocateMaybeTempString(dt, lineInfo);
     }
 
     char * builtin_get_typeinfo_mangled_name ( const TypeInfo * typeInfo, Context * context, LineInfoArg * at ) {
         if ( !typeInfo ) return nullptr;
         auto dt = getTypeInfoMangledName((TypeInfo*)typeInfo);
-        return context->allocateString(dt, at);
+        return context->allocateMaybeTempString(dt, at);
     }
 
     const FuncInfo * builtin_get_function_info_by_mnh ( Context &, Func fun ) {
@@ -1777,7 +1777,7 @@ namespace das {
         const char * begin = nullptr;
         uint32_t len = 0;
         if ( !info->getLine(line, begin, len) ) return nullptr;
-        return context->allocateString(begin, len, at);
+        return context->allocateMaybeTempString(begin, len, at);
     }
 
     // C-style scanner; no std::regex, no allocation. Matches all of:

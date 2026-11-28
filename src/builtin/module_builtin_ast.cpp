@@ -306,7 +306,7 @@ namespace das {
 
     char * ast_describe_typedecl ( TypeDecl * t, bool d_extra, bool d_contracts, bool d_module, Context * context, LineInfoArg * at ) {
         if ( !t ) context->throw_error_at(at, "expecting type, not null");
-        return context->allocateString(t->describe(
+        return context->allocateMaybeTempString(t->describe(
             d_extra ? TypeDecl::DescribeExtra::yes : TypeDecl::DescribeExtra::no,
             d_contracts ? TypeDecl::DescribeContracts::yes : TypeDecl::DescribeContracts::no,
             d_module ? TypeDecl::DescribeModule::yes : TypeDecl::DescribeModule::no),at);
@@ -314,7 +314,7 @@ namespace das {
 
     char * ast_describe_typedecl_cpp ( TypeDecl * t, bool d_substitureRef, bool d_skipRef, bool d_skipConst, bool d_redundantConst, bool d_ChooseSmartPtr, Context * context, LineInfoArg * at ) {
         if ( !t ) context->throw_error_at(at, "expecting type, not null");
-        return context->allocateString(describeCppType(t,
+        return context->allocateMaybeTempString(describeCppType(t,
             d_substitureRef ? CpptSubstitureRef::yes : CpptSubstitureRef::no,
             d_skipRef ? CpptSkipRef::yes : CpptSkipRef::no,
             d_skipConst ? CpptSkipConst::yes : CpptSkipConst::no,
@@ -330,7 +330,7 @@ namespace das {
         if ( !t ) context->throw_error_at(at, "expecting expression, not null");
         TextWriter ss;
         ss << *t;
-        return context->allocateString(ss.str(),at);
+        return context->allocateMaybeTempString(ss.str(),at);
     }
 
     char * ast_describe_program ( smart_ptr_raw<Program> t, Context * context, LineInfoArg * at ) {
@@ -344,16 +344,16 @@ namespace das {
         if ( !t ) context->throw_error_at(at, "expecting function, not null");
         TextWriter ss;
         ss << *t;
-        return context->allocateString(ss.str(),at);
+        return context->allocateMaybeTempString(ss.str(),at);
     }
 
     char * ast_das_to_string ( Type bt, Context * context, LineInfoArg * at ) {
-        return context->allocateString(das_to_string(bt), at);
+        return context->allocateMaybeTempString(das_to_string(bt), at);
     }
 
     char * ast_find_bitfield_name ( TypeDecl * bft, Bitfield value, Context * context, LineInfoArg * at ) {
         if ( !bft ) context->throw_error_at(at, "expecting bitfield type, not null");
-        return context->allocateString(bft->findBitfieldName(value),at);
+        return context->allocateMaybeTempString(bft->findBitfieldName(value),at);
     }
 
     int64_t ast_find_enum_value_ex ( Enumeration * enu, const char * value ) {
@@ -366,7 +366,8 @@ namespace das {
     }
 
     char * ast_find_enum_name ( Enumeration *enu, int64_t value, Context * context, LineInfoArg * at ) {
-        return context->allocateString(enu->find(value, string()), at);
+        if ( !enu ) context->throw_error_at(at, "expecting enumeration, not null");
+        return context->allocateMaybeTempString(enu->find(value, string()), at);
     }
 
     void ast_error ( ProgramPtr prog, const LineInfo & at, const char * message, Context * context, LineInfoArg * lineInfo ) {
@@ -701,17 +702,17 @@ namespace das {
 
     char * get_mangled_name_t ( TypeDecl * typ, Context * context, LineInfoArg * at ) {
         if ( !typ ) context->throw_error_at(at,"expecting function");
-        return context->allocateString(typ->getMangledName(),at);
+        return context->allocateMaybeTempString(typ->getMangledName(),at);
     }
 
     char * get_mangled_name_v ( Variable * var, Context * context, LineInfoArg * at ) {
         if ( !var ) context->throw_error_at(at,"expecting function");
-        return context->allocateString(var->getMangledName(),at);
+        return context->allocateMaybeTempString(var->getMangledName(),at);
     }
 
     char * get_mangled_name_b ( ExprBlock * expr, Context * context, LineInfoArg * at ) {
         if ( !expr ) context->throw_error_at(at,"expecting block");
-        return context->allocateString(expr->getMangledName(),at);
+        return context->allocateMaybeTempString(expr->getMangledName(),at);
     }
 
     void get_use_global_variables ( Function * func, const TBlock<void,VariablePtr> & block, Context * context, LineInfoArg * at ) {
@@ -1063,11 +1064,11 @@ namespace das {
     }
 
     const char * getAotArgumentSuffix(Function* func, ExprCallFunc * call, int argIndex, Context * context, LineInfoArg * at ) {
-        return context->allocateString(func->getAotArgumentSuffix(call, argIndex),at);
+        return context->allocateMaybeTempString(func->getAotArgumentSuffix(call, argIndex),at);
     }
 
     const char * getAotArgumentPrefix(Function* func, ExprCallFunc * call, int argIndex, Context * context, LineInfoArg * at ) {
-        return context->allocateString(func->getAotArgumentPrefix(call, argIndex),at);
+        return context->allocateMaybeTempString(func->getAotArgumentPrefix(call, argIndex),at);
     }
 
     bool isAstSameType(TypeDecl * argType, TypeDecl * passType, bool refMatters,
@@ -1091,7 +1092,7 @@ namespace das {
     }
 
     const char *getAotName(Function* func, ExprCallFunc *call, Context * context, LineInfoArg * at ) {
-        return context->allocateString(func->getAotName(call), at);
+        return context->allocateMaybeTempString(func->getAotName(call), at);
     }
 
     void aotBody( StructureAnnotation *structure, StructurePtr st, const AnnotationArgumentList & args, StringBuilderWriter *writer, Context *, LineInfoArg *) {
@@ -1127,7 +1128,7 @@ namespace das {
     }
 
     const char * stringBuilderStr(StringBuilderWriter *ss, Context * context, LineInfoArg * at) {
-        return context->allocateString(ss->str(), at);
+        return context->allocateMaybeTempString(ss->str(), at);
     }
 
     void stringBuilderClear(StringBuilderWriter *ss) {
@@ -2025,7 +2026,7 @@ namespace das {
             SideEffects::none, "ast_describe_function")
                 ->args({"function","context","lineinfo"})->setTempStringResult();
         addExtern<DAS_BIND_FUN(ast_describe_program)>(*this, lib,  "describe_program",
-            SideEffects::none, "ast_describe_program")
+            SideEffects::invoke, "ast_describe_program")
                 ->args({"program","context","lineinfo"})->setTempStringResult();
         addExtern<DAS_BIND_FUN(ast_find_bitfield_name)>(*this, lib,  "find_bitfield_name",
             SideEffects::none, "ast_find_bitfield_name")
@@ -2043,7 +2044,7 @@ namespace das {
             SideEffects::none, "ast_findMethodFunction")
                 ->args({"structPtr","name"});
         addExtern<DAS_BIND_FUN(get_mangled_name)>(*this, lib,  "get_mangled_name",
-            SideEffects::none, "get_mangled_name")
+            SideEffects::invoke, "get_mangled_name")
                 ->args({"function","context","line"})->setTempStringResult();
         addExtern<DAS_BIND_FUN(get_mangled_name_t)>(*this, lib,  "get_mangled_name",
             SideEffects::none, "get_mangled_name_t")
@@ -2503,10 +2504,10 @@ namespace das {
             SideEffects::modifyExternal, "ast_function_aot_hash_sp")
                 ->args({"program","function","context","at"});
         addExtern<DAS_BIND_FUN(ast_aot_hash_comment)>(*this, lib,  "get_aot_hash_comment",
-            SideEffects::accessExternal, "ast_aot_hash_comment")
+            SideEffects::invokeAndAccessExternal, "ast_aot_hash_comment")
                 ->args({"program","function","context","at"})->setTempStringResult();
         addExtern<DAS_BIND_FUN(ast_aot_hash_comment_sp)>(*this, lib,  "get_aot_hash_comment",
-            SideEffects::accessExternal, "ast_aot_hash_comment_sp")
+            SideEffects::invokeAndAccessExternal, "ast_aot_hash_comment_sp")
                 ->args({"program","function","context","at"})->setTempStringResult();
         addExtern<DAS_BIND_FUN(ast_is_jit_selected)>(*this, lib,  "is_jit_selected",
             SideEffects::accessExternal, "ast_is_jit_selected")

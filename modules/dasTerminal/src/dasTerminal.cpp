@@ -232,7 +232,7 @@ char * builtin_pty_error(
     const das::smart_ptr<PtyHandle> & pty,
     das::Context * context, das::LineInfoArg * at) {
     const std::string value = pty ? pty->error : std::string();
-    return context->allocateString(value.data(), value.size(), at);
+    return context->allocateMaybeTempString(value.data(), value.size(), at);
 }
 
 } // namespace das_terminal

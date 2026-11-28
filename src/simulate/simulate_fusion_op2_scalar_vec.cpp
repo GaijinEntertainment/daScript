@@ -21,17 +21,17 @@
 
 namespace das {
 
-#undef FUSION_OP_PTR_VALUE_RIGHT
-#define FUSION_OP_PTR_VALUE_RIGHT(CTYPE,expr)   (v_ldu_x((const float *)(expr)))
+#undef FUSION_OP2_RVALUE_RIGHT
+#define FUSION_OP2_RVALUE_RIGHT(CTYPE,expr)     (v_ldu_x((const float *)(expr)))
 
     IMPLEMENT_OP2_NUMERIC_VEC(MulVecScal);
     IMPLEMENT_OP2_NUMERIC_VEC(DivVecScal);
 
-#undef FUSION_OP_PTR_VALUE_RIGHT
-#define FUSION_OP_PTR_VALUE_RIGHT(CTYPE,expr)   ([&]() -> vec4f { vec4f __v; DAS_LDU_WORKHORSE(__v, (expr), CTYPE); return __v; }())
+#undef FUSION_OP2_RVALUE_RIGHT
+#define FUSION_OP2_RVALUE_RIGHT(CTYPE,expr)     (das::fusionLoadVec<CTYPE>((const char *)(expr)))
 
-#undef FUSION_OP_PTR_VALUE_LEFT
-#define FUSION_OP_PTR_VALUE_LEFT(CTYPE,expr)    (v_ldu_x((const float *)(expr)))
+#undef FUSION_OP2_RVALUE_LEFT
+#define FUSION_OP2_RVALUE_LEFT(CTYPE,expr)      (v_ldu_x((const float *)(expr)))
 
     IMPLEMENT_OP2_NUMERIC_VEC(MulScalVec);
     IMPLEMENT_OP2_NUMERIC_VEC(DivScalVec);

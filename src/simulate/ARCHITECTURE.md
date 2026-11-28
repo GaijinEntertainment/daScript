@@ -102,3 +102,11 @@ into one indirect jump, and the node loses the conditional branch it was made to
 Under the debugger the `if` keeps its own node (`SimNodeDebug_IfThenElse`, `SimNodeDebug_IfThen`),
 which reports a step at the condition and at the arm it takes. A twin reports neither, so the
 fusion point makes none for a context with `debugger` set.
+
+## A fused vector operand is read at its own size {#vector-operand-load}
+
+A fused node reads a vector operand through `fusionLoadVec` (`simulate_fusion.h`): 8 bytes for
+a two-lane vector, 12 for a three-lane one, 16 for a four-lane one. A 16-byte read of a
+three-lane vector reads past it. It is also the slower read when the vector was stored just
+before: the store wrote 12 bytes, so the wider read cannot be forwarded from it and waits for
+the store to reach the cache, which costs more than the two instructions the exact read adds.

@@ -27,7 +27,7 @@ This skill uses `bin/Release/daslang.exe` in examples below (the dominant local-
 ## Build timing
 
 - **Builds are slow** - clean builds take **15-25 minutes**, incremental builds take **2-10 minutes** depending on what changed
-- **Always use `timeout: 0`** (no timeout) when running `cmake --build` commands. A build that hasn't finished is not stuck or broken, it's just compiling. A build killed mid-compile is worse than slow - it leaves truncated `.obj` files (see Build failures by symptom below)
+- **Start a long `cmake --build` in the background** with its output in a log file; read the log after 1 minute, then at least every 5 minutes, and act on what each read shows. A build that hasn't finished is not stuck or broken, it's just compiling - never kill it for being quiet. A build killed mid-compile is worse than slow - it leaves truncated `.obj` files (see Build failures by symptom below)
 - **Do not assume build failure** from lack of output - MSVC and most generators are silent during compilation and only print when there are warnings/errors or when it finishes
 - For incremental builds after editing a single `.cpp` file, expect ~2-5 minutes. For changes touching headers, expect longer
 

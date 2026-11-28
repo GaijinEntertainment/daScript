@@ -158,6 +158,17 @@ def LLVMBuildLoad2Aligned(builder : LLVMOpaqueBuilder?; typ : LLVMOpaqueType?; p
     return ld
 }
 
+//! a vec3 read as one four-lane load, last lane dropped:
+//! it reads one element past the vector
+def LLVMBuildLoadVector3Wide(builder : LLVMOpaqueBuilder?; var types : PrimitiveTypes?;
+                             typ : LLVMOpaqueType?; ptr : LLVMOpaqueValue?;
+                             alignment : uint; name : string) {
+    verify(LLVMGetVectorSize(typ) == 3u)
+    let wide_type = LLVMVectorType(LLVMGetElementType(typ), 4u)
+    var wide = LLVMBuildLoad2Aligned(builder, wide_type, ptr, alignment, "")
+    return LLVMBuildShuffleVector(builder, types, wide, wide, [0, 1, 2], name)
+}
+
 def LLVMBuildStoreAligned(builder : LLVMOpaqueBuilder?; val, ptr : LLVMOpaqueValue?; alignment : uint) {
     var st = LLVMBuildStore(builder, val, ptr)
     LLVMSetAlignment(st, alignment)

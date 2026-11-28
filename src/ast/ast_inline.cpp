@@ -2244,10 +2244,9 @@ namespace das {
             string why;
             bool foreignInstance = caller->fromGeneric && originOf(caller)->module
                 && originOf(caller)->module != program->thisModule.get();
-            if ( hasMacroOwnedShape(caller) ) callerCfg.unrollBudget = 0;
+            if ( hasMacroOwnedShape(caller) || foreignInstance ) callerCfg.unrollBudget = 0;
             if ( isAnnotated(caller, why) || foreignInstance ) {    // like [template] or [some_fancy_macro]
                 callerCfg.functions = false;
-                callerCfg.unrollBudget = 0;
             } else if ( callerCfg.functions && (bodyCost(caller->body).stackBytes > AUTO_INLINE_CALLER_FRAME_BYTES
                     || callerOnCallCycle(caller)) ) {               // recursive or recursive-ish
                 callerCfg.functions = false;

@@ -29,19 +29,24 @@ namespace das {
         return expr && expr->noSideEffects && !expr->mayRaise;
     }
 
-    const Annotation * macroAnnotation ( const Function * fn ) {
+    static const Annotation * annotationOutside ( const Function * fn, bool alsoHotMarks ) {
         for ( auto & ann : fn->annotations ) {
             if ( !ann->annotation ) continue;
             auto & name = ann->annotation->name;
             if ( name=="export" || name=="unused_argument" ) continue;
+            if ( alsoHotMarks && (name=="jit" || name=="hint") ) continue;
             return &*ann->annotation;
         }
         return nullptr;
     }
 
+    const Annotation * macroAnnotation ( const Function * fn ) {
+        return annotationOutside(fn, false);
+    }
+
     // src/ast/ARCHITECTURE_EFFECTS.md#macro-owned-shape
     bool hasMacroOwnedShape ( const Function * fn ) {
         if ( fn->generated && !fn->lambda && !fn->localFunction ) return true;
-        return macroAnnotation(fn)!=nullptr;
+        return annotationOutside(fn, true)!=nullptr;
     }
 }

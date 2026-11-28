@@ -120,7 +120,7 @@ namespace das {
         int n = snprintf(buf, sizeof(buf), "%04d-%02d-%02dT%02d:%02d:%02d.%03dZ",
             utc.tm_year + 1900, utc.tm_mon + 1, utc.tm_mday,
             utc.tm_hour, utc.tm_min, utc.tm_sec, (int)ms);
-        return context->allocateString(buf, uint32_t(n < 0 ? 0 : n), at);
+        return context->allocateMaybeTempString(buf, uint32_t(n < 0 ? 0 : n), at);
     }
 
     Time builtin_mktime(int year, int month, int mday, int hour, int min, int sec) {
@@ -154,7 +154,7 @@ namespace das {
 #endif
         char buf[256];
         size_t n = ok ? strftime(buf, sizeof(buf), f, &tmv) : 0;
-        return context->allocateString(n != 0 ? buf : "", uint32_t(n), at);
+        return context->allocateMaybeTempString(n != 0 ? buf : "", uint32_t(n), at);
     }
 
     void Module_BuiltIn::addTime(ModuleLibrary & lib) {
@@ -963,7 +963,7 @@ namespace das {
         if ( das_fstat64(fd, st) != 0 ) context->throw_error_at(at, "fread: can't stat file");
         if ( (st.st_mode & S_IFMT) == S_IFREG && st.st_size > 0 ) {
             // regular file with a known size: one exact-size read
-            char * res = context->allocateString(nullptr, st.st_size,at);
+            char * res = context->allocateMaybeTempString(nullptr, st.st_size,at);
             fseek((FILE*)f, 0, SEEK_SET);
             auto bytes = fread(res, 1, st.st_size, (FILE *)f);
             if ( uint64_t(bytes) != uint64_t(st.st_size) ) {
@@ -983,14 +983,14 @@ namespace das {
         while ( (n = fread(chunk.data(), 1, CHUNK, (FILE *)f)) > 0 ) {
             buf.append(chunk.data(), n);
         }
-        return context->allocateString(buf, at);
+        return context->allocateMaybeTempString(buf, at);
     }
 
     char * builtin_fgets(const FILE* f, Context* context, LineInfoArg * at ) {
         if ( !f ) context->throw_error_at(at, "can't fgets NULL");
         vector<char> buffer(16384);
         if (char* buf = fgets(buffer.data(), int(buffer.size()), (FILE *)f)) {
-            return context->allocateString(buf, uint32_t(strlen(buf)),at);
+            return context->allocateMaybeTempString(buf, uint32_t(strlen(buf)),at);
         } else {
             return nullptr;
         }
@@ -1108,11 +1108,11 @@ namespace das {
                     full_path[--len] = 0;
                 }
             }
-            return context->allocateString(full_path, len, at);
+            return context->allocateMaybeTempString(full_path, len, at);
 #else
             char * tempName = strdup(name);
             char * dirName = dirname(tempName);
-            char * result = context->allocateString(dirName, strlen(dirName), at);
+            char * result = context->allocateMaybeTempString(dirName, strlen(dirName), at);
             free(tempName);
             return result;
 #endif
@@ -1130,11 +1130,11 @@ namespace das {
             char ext[ _MAX_EXT ];
             _splitpath(name, drive, dir, full_path, ext);
             strcat(full_path, ext);
-            return context->allocateString(full_path, uint32_t(strlen(full_path)), at);
+            return context->allocateMaybeTempString(full_path, uint32_t(strlen(full_path)), at);
 #else
             char * tempName = strdup(name);
             char * dirName = basename(tempName);
-            char * result = context->allocateString(dirName, strlen(dirName), at);
+            char * result = context->allocateMaybeTempString(dirName, strlen(dirName), at);
             free(tempName);
             return result;
 #endif
@@ -1216,14 +1216,14 @@ namespace das {
         if ( buf ) {
             auto cwd8 = das_wide_to_utf8(buf);
             free(buf);
-            return context->allocateString(cwd8.data(), uint32_t(cwd8.size()), at);
+            return context->allocateMaybeTempString(cwd8.data(), uint32_t(cwd8.size()), at);
         } else {
             return nullptr;
         }
 #else
         char * buf = getcwd(nullptr, 0);
         if ( buf ) {
-            char * res = context->allocateString(buf, uint32_t(strlen(buf)), at);
+            char * res = context->allocateMaybeTempString(buf, uint32_t(strlen(buf)), at);
             free(buf);
             return res;
         } else {
@@ -2452,7 +2452,7 @@ namespace das {
         if ( !path ) return nullptr;
         auto res = normalizeFileName(path);
         if ( res.length()==0 ) return nullptr;
-        return context->allocateString(res,at);
+        return context->allocateMaybeTempString(res,at);
     }
 
     bool builtin_remove_file ( const char * path ) {
@@ -2703,7 +2703,7 @@ namespace das {
         if ( !var ) return nullptr;
         auto res = das_getenv(var);
         if ( !res ) return nullptr;
-        return context->allocateString(res, at);
+        return context->allocateMaybeTempString(res, at);
     }
 
     void set_env_variable ( const char * var, const char * value, Context *, LineInfoArg * ) {
@@ -2985,7 +2985,7 @@ namespace das {
     // GPU tier reporting the exact dlopen failure instead of silently resolving CPU)
     char * builtin_describe_pending_dynamic_modules ( Context * context, LineInfoArg * at ) {
         auto res = describe_pending_dynamic_modules();
-        return context->allocateString(res, at);
+        return context->allocateMaybeTempString(res, at);
     }
 
     DAS_API int report_pending_dynamic_modules() {
@@ -3077,7 +3077,7 @@ namespace das {
             }
         }
         if ( ss.str().size() > UINT_MAX ) context->throw_error_at(at, "string too long");
-        return context->allocateString(ss.str().data(), uint32_t(ss.str().size()), at);
+        return context->allocateMaybeTempString(ss.str().data(), uint32_t(ss.str().size()), at);
     }
 
     // ---- filesystem operations (C++17 <filesystem>) ----
@@ -3088,14 +3088,14 @@ namespace das {
         if ( !path ) return nullptr;
         auto ext = path_to_das(das_to_path(path).extension());
         if ( ext.empty() ) return nullptr;
-        return ctx->allocateString(ext.data(), uint32_t(ext.size()), at);
+        return ctx->allocateMaybeTempString(ext.data(), uint32_t(ext.size()), at);
     }
 
     char * builtin_fs_stem ( const char * path, Context * ctx, LineInfoArg * at ) {
         if ( !path ) return nullptr;
         auto s = path_to_das(das_to_path(path).stem());
         if ( s.empty() ) return nullptr;
-        return ctx->allocateString(s.data(), uint32_t(s.size()), at);
+        return ctx->allocateMaybeTempString(s.data(), uint32_t(s.size()), at);
     }
 
     char * builtin_fs_replace_extension ( const char * path, const char * new_ext, Context * ctx, LineInfoArg * at ) {
@@ -3103,7 +3103,7 @@ namespace das {
         auto p = das_to_path(path);
         p.replace_extension(das_to_path(new_ext));
         auto s = path_to_das(p);
-        return ctx->allocateString(s.data(), uint32_t(s.size()), at);
+        return ctx->allocateMaybeTempString(s.data(), uint32_t(s.size()), at);
     }
 
     char * builtin_fs_join ( const char * a, const char * b, Context * ctx, LineInfoArg * at ) {
@@ -3111,14 +3111,14 @@ namespace das {
         auto pa = das_to_path(a);
         if ( b ) pa /= das_to_path(b);
         auto s = path_to_das(pa);
-        return ctx->allocateString(s.data(), uint32_t(s.size()), at);
+        return ctx->allocateMaybeTempString(s.data(), uint32_t(s.size()), at);
     }
 
     char * builtin_fs_normalize ( const char * path, Context * ctx, LineInfoArg * at ) {
         if ( !path ) return nullptr;
         auto s = path_to_das(das_to_path(path).lexically_normal());
         if ( s.empty() ) return nullptr;
-        return ctx->allocateString(s.data(), uint32_t(s.size()), at);
+        return ctx->allocateMaybeTempString(s.data(), uint32_t(s.size()), at);
     }
 
     bool builtin_fs_is_absolute ( const char * path ) {
@@ -3133,14 +3133,14 @@ namespace das {
         auto s = path_to_das(std::filesystem::relative(das_to_path(path), das_to_path(base), ec));
         if ( ec ) { error = ec_to_string(ec, ctx, at); return nullptr; }
         if ( s.empty() ) return nullptr;
-        return ctx->allocateString(s.data(), uint32_t(s.size()), at);
+        return ctx->allocateMaybeTempString(s.data(), uint32_t(s.size()), at);
     }
 
     char * builtin_fs_parent ( const char * path, Context * ctx, LineInfoArg * at ) {
         if ( !path ) return nullptr;
         auto s = path_to_das(das_to_path(path).parent_path());
         if ( s.empty() ) return nullptr;
-        return ctx->allocateString(s.data(), uint32_t(s.size()), at);
+        return ctx->allocateMaybeTempString(s.data(), uint32_t(s.size()), at);
     }
 
     // file queries
@@ -3249,7 +3249,7 @@ namespace das {
         std::error_code ec;
         auto s = path_to_das(std::filesystem::temp_directory_path(ec));
         if ( ec ) { error = ec_to_string(ec, ctx, at); return nullptr; }
-        return ctx->allocateString(s.data(), uint32_t(s.size()), at);
+        return ctx->allocateMaybeTempString(s.data(), uint32_t(s.size()), at);
     }
 
     static std::filesystem::path generate_unique_temp_path ( const char * prefix, const char * ext, std::error_code & ec ) {
@@ -3278,7 +3278,7 @@ namespace das {
         if ( !ofs ) return nullptr;
         ofs.close();
         auto s = path_to_das(p);
-        return ctx->allocateString(s.data(), uint32_t(s.size()), at);
+        return ctx->allocateMaybeTempString(s.data(), uint32_t(s.size()), at);
     }
 
     char * builtin_fs_create_temp_directory ( const char * prefix, char * & error, Context * ctx, LineInfoArg * at ) {
@@ -3292,7 +3292,7 @@ namespace das {
             return nullptr;
         }
         auto s = path_to_das(p);
-        return ctx->allocateString(s.data(), uint32_t(s.size()), at);
+        return ctx->allocateMaybeTempString(s.data(), uint32_t(s.size()), at);
     }
 
     bool builtin_fs_disk_space ( const char * path, DiskSpaceInfo & info, char * & error, Context * ctx, LineInfoArg * at ) {
@@ -3380,14 +3380,14 @@ namespace das {
                 fs::path candidate = exeDir / rel;
                 std::error_code ec;
                 if ( fs::is_directory(candidate, ec) ) {
-                    return context->allocateString(candidate.generic_string().c_str(), nullptr);
+                    return context->allocateMaybeTempString(candidate.generic_string().c_str(), nullptr);
                 }
             }
             // Tier 2 — <das_root>/<rel>
             fs::path candidate = fs::path(das::getDasRoot().c_str()) / rel;
             std::error_code ec;
             if ( fs::is_directory(candidate, ec) ) {
-                return context->allocateString(candidate.generic_string().c_str(), nullptr);
+                return context->allocateMaybeTempString(candidate.generic_string().c_str(), nullptr);
             }
         }
         // Tier 3 — fallback. Prefer <exe_dir> over the baked dev dir when this
@@ -3398,10 +3398,10 @@ namespace das {
             std::error_code ec;
             bool baked_dir_exists = fs::is_directory(baked_dir, ec);
             if ( standalone || ( rel.empty() && !baked_dir_exists ) ) {
-                return context->allocateString(exeDir.generic_string().c_str(), nullptr);
+                return context->allocateMaybeTempString(exeDir.generic_string().c_str(), nullptr);
             }
         }
-        return context->allocateString(baked_dir_str.c_str(), nullptr);
+        return context->allocateMaybeTempString(baked_dir_str.c_str(), nullptr);
     }
 }
 #endif // DAS_NO_FILEIO

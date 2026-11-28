@@ -176,21 +176,21 @@ namespace das
             return nullptr;
         const char *start = strip_l(str, strLen);
         const char *end = strip_r(str, strLen);
-        return end > start ? context->allocateString(start, uint32_t(end-start), at) : nullptr;
+        return end > start ? context->allocateMaybeTempString(start, uint32_t(end-start), at) : nullptr;
     }
 
     static char * strip_left_core ( const char * str, uint32_t strLen, Context * context, LineInfoArg * at ) {
         if (!strLen)
             return nullptr;
         const char *start = strip_l(str, strLen);
-        return uint32_t(start-str) < strLen ? context->allocateString(start, strLen-uint32_t(start-str), at) : nullptr;
+        return uint32_t(start-str) < strLen ? context->allocateMaybeTempString(start, strLen-uint32_t(start-str), at) : nullptr;
     }
 
     static char * strip_right_core ( const char * str, uint32_t strLen, Context * context, LineInfoArg * at ) {
         if (!strLen)
             return nullptr;
         const char *end = strip_r(str, strLen);
-        return end != str ? context->allocateString(str, uint32_t(end-str), at) : nullptr;
+        return end != str ? context->allocateMaybeTempString(str, uint32_t(end-str), at) : nullptr;
     }
 
     char* builtin_string_strip ( const char *str, Context * context, LineInfoArg * at ) {
@@ -314,7 +314,7 @@ namespace das
         if ( start < 0 ) start = 0;
         if ( start >= strLen ) return nullptr;
         if ( length > strLen - start ) length = strLen - start;
-        return context->allocateString(str + start, length, at);
+        return context->allocateMaybeTempString(str + start, length, at);
     }
 
     char* builtin_string_chop(const char* str, int start, int length, Context* context, LineInfoArg * at) {
@@ -335,14 +335,14 @@ namespace das
         if (!strLen)
             return nullptr;
         slice_range(strLen, start, end);
-        return end > start ? context->allocateString(str + start, uint32_t(end-start), at) : nullptr;
+        return end > start ? context->allocateMaybeTempString(str + start, uint32_t(end-start), at) : nullptr;
     }
 
     static char * slice_core ( const char * str, uint32_t strLen, int start, Context * context, LineInfoArg * at ) {
         if (!strLen)
             return nullptr;
         start = clamp_int((start < 0) ? (strLen + start) : start, 0, strLen);
-        return strLen > uint32_t(start) ? context->allocateString(str + start, uint32_t(strLen-start), at) : nullptr;
+        return strLen > uint32_t(start) ? context->allocateMaybeTempString(str + start, uint32_t(strLen-start), at) : nullptr;
     }
 
     char* builtin_string_slice1 ( const char *str, int start, int end, Context * context, LineInfoArg * at ) {
@@ -365,10 +365,11 @@ namespace das
         const uint32_t strLen = stringLength ( *context, str );
         if (!strLen)
             return nullptr;
-        char * ret = context->allocateString(str, strLen, at);
+        char * ret = context->allocateMaybeTempString(nullptr, strLen, at);
         str += strLen-1;
         for (char *d = ret, *end = ret + strLen; d != end; --str, ++d)
           *d = *str;
+        ret[strLen] = 0;
         return ret;
     }
 
@@ -380,7 +381,7 @@ namespace das
         const uint32_t strLen = stringLength ( *context, str );
         if (!strLen)
             return nullptr;
-        char * ret = context->allocateString(nullptr, strLen, at);
+        char * ret = context->allocateMaybeTempString(nullptr, strLen, at);
         for (char *d = ret, *end = ret + strLen; d != end; ++str, ++d)
           *d = (char)to_lower(*str);
         context->stringHeap->intern(ret, strLen);
@@ -406,7 +407,7 @@ namespace das
         const uint32_t strLen = stringLength ( *context, str );
         if (!strLen)
             return nullptr;
-        char * ret = context->allocateString(nullptr, strLen, at);
+        char * ret = context->allocateMaybeTempString(nullptr, strLen, at);
         for (char *d = ret, *end = ret + strLen; d != end; ++str, ++d)
           *d = (char)to_upper(*str);
         context->stringHeap->intern(ret, strLen);
@@ -560,7 +561,7 @@ namespace das
     }
 
     const char * das_to_cpp_float ( float val, Context * context, LineInfoArg * at ) {
-        return context->allocateString(to_cpp_float(val), at);
+        return context->allocateMaybeTempString(to_cpp_float(val), at);
     }
 
     char * builtin_build_string ( const TBlock<void,StringBuilderWriter> & block, Context * context, LineInfoArg * at ) {
@@ -617,7 +618,7 @@ namespace das
     }
 
     char * to_string_char ( int ch, Context * context, LineInfoArg * at ) {
-        auto st = context->allocateString(nullptr, 1, at);
+        auto st = context->allocateMaybeTempString(nullptr, 1, at);
         *st = char(ch);
         return st;
     }
@@ -625,7 +626,7 @@ namespace das
     char * string_repeat ( const char * str, int count, Context * context, LineInfoArg * at ) {
         uint32_t len = stringLength ( *context, str );
         if ( !len || count<=0 ) return nullptr;
-        char * res = context->allocateString(nullptr, uint64_t(len) * uint64_t(count), at);
+        char * res = context->allocateMaybeTempString(nullptr, uint64_t(len) * uint64_t(count), at);
         for ( char * s = res; count; count--, s+=len ) {
             memcpy ( s, str, len );
         }
@@ -727,9 +728,9 @@ namespace das
     static char * replace_core ( const char * str, uint32_t strLen, const char * toSearch, uint32_t toSearchLen,
             const char * replaceStr, uint32_t replaceStrLen, Context * context, LineInfoArg * at ) {
         if ( !strLen ) return nullptr;
-        if ( !toSearchLen ) return context->allocateString(str, strLen, at);
+        if ( !toSearchLen ) return context->allocateMaybeTempString(str, strLen, at);
         int pos = find_sub_core(str, strLen, toSearch, toSearchLen, 0);
-        if ( pos < 0 ) return context->allocateString(str, strLen, at);
+        if ( pos < 0 ) return context->allocateMaybeTempString(str, strLen, at);
         // append-only rebuild: an in-place replace() shifts the whole tail per occurrence,
         // which is quadratic in occurrence count whenever the replacement size differs
         string data;
@@ -742,7 +743,7 @@ namespace das
             pos = find_sub_core(str, strLen, toSearch, toSearchLen, begin);
         }
         data.append(str + begin, strLen - begin);
-        return context->allocateString(data, at);
+        return context->allocateMaybeTempString(data, at);
     }
 
     char * builtin_string_replace ( const char * str, const char * toSearch, const char * replaceStr, Context * context, LineInfoArg * at ) {
@@ -764,24 +765,24 @@ namespace das
     }
 
     char * builtin_string_escape ( const char *str, Context * context, LineInfoArg * at ) {
-        return context->allocateString(escapeString(str,false), at);
+        return context->allocateMaybeTempString(escapeString(str,false), at);
     }
 
     char * builtin_das_string_escape ( const string & str, Context * context, LineInfoArg * at ) {
-        return context->allocateString(escapeString(str,false), at);
+        return context->allocateMaybeTempString(escapeString(str,false), at);
     }
 
     char * builtin_string_unescape ( const char *str, Context * context, LineInfoArg * at ) {
         bool err = false;
         auto estr = unescapeString(str, &err, false);
         if ( err ) context->throw_error_at(at, "invalid escape sequence");
-        return context->allocateString(estr,at);
+        return context->allocateMaybeTempString(estr,at);
     }
 
     char * builtin_string_safe_unescape ( const char *str, Context * context, LineInfoArg * at ) {
         bool err = false;
         auto estr = unescapeString(str, &err, false);
-        return context->allocateString(estr, at);
+        return context->allocateMaybeTempString(estr, at);
     }
 
     int builtin_find_first_char_of ( const char * str, int Ch, Context * context ) {
@@ -806,7 +807,7 @@ namespace das
 
     char * builtin_string_from_array ( const TArray<uint8_t> & bytes, Context * context, LineInfoArg * at ) {
         if ( !bytes.size ) return nullptr;
-        return context->allocateString(bytes.data, view_size(bytes, context, at), at);
+        return context->allocateMaybeTempString(bytes.data, view_size(bytes, context, at), at);
     }
 
     // the materializing inverse of string(array<uint8>): a fresh owned copy of the bytes, no
@@ -882,28 +883,28 @@ namespace das
         const char * b = str, * e = str + len;
         while ( b!=e && is_white_space(*b) ) b++;
         while ( e>b && is_white_space(e[-1]) ) e--;
-        return e>b ? context->allocateString(b, uint32_t(e-b), at) : nullptr;
+        return e>b ? context->allocateMaybeTempString(b, uint32_t(e-b), at) : nullptr;
     }
 
     static char * ltrim_core ( const char * str, uint32_t len, Context * context, LineInfoArg * at ) {
         if ( !len ) return nullptr;
         const char * b = str, * e = str + len;
         while ( b!=e && is_white_space(*b) ) b++;
-        return e>b ? context->allocateString(b, uint32_t(e-b), at) : nullptr;
+        return e>b ? context->allocateMaybeTempString(b, uint32_t(e-b), at) : nullptr;
     }
 
     static char * rtrim_core ( const char * str, uint32_t len, Context * context, LineInfoArg * at ) {
         if ( !len ) return nullptr;
         const char * e = str + len;
         while ( e>str && is_white_space(e[-1]) ) e--;
-        return e>str ? context->allocateString(str, uint32_t(e-str), at) : nullptr;
+        return e>str ? context->allocateMaybeTempString(str, uint32_t(e-str), at) : nullptr;
     }
 
     static char * rtrim_chars_core ( const char * str, uint32_t len, const char * chars, Context * context, LineInfoArg * at ) {
         if ( !len ) return nullptr;
         const char * e = str + len;
         while ( e>str && is_char_in_string(e[-1],chars) ) e--;
-        return e>str ? context->allocateString(str, uint32_t(e-str), at) : nullptr;
+        return e>str ? context->allocateMaybeTempString(str, uint32_t(e-str), at) : nullptr;
     }
 
     char * builtin_string_trim ( char* s, Context * context, LineInfoArg * at ) {

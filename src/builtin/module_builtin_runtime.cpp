@@ -867,7 +867,7 @@ namespace das
     }
 
     char * builtin_get_stackwalk ( bool args, bool vars, bool outOfScope, bool topOnly, Context * context, LineInfoArg * lineInfo ) {
-        return context->allocateString(context->getStackWalk(lineInfo, args, vars, outOfScope, topOnly), lineInfo);
+        return context->allocateMaybeTempString(context->getStackWalk(lineInfo, args, vars, outOfScope, topOnly), lineInfo);
     }
 
     void builtin_terminate ( Context * context, LineInfoArg * at ) {
@@ -1343,7 +1343,7 @@ namespace das
     char * collectProfileInfo( Context * context, LineInfoArg * at ) {
         TextWriter tout;
         context->collectProfileInfo(tout);
-        return context->allocateString(tout.str(), at);
+        return context->allocateMaybeTempString(tout.str(), at);
     }
 
     void builtin_array_free ( Array & dim, int szt, Context * __context__, LineInfoArg * at ) {
@@ -1653,7 +1653,7 @@ namespace das
         auto res = args[0];
         auto flags = cast<uint32_t>::to(args[1]);
         ssw << debug_type(typeInfo) << " = " << debug_value(res, typeInfo, PrintFlags(flags));
-        auto sres = context.allocateString(ssw.str(),&call->debugInfo);
+        auto sres = context.allocateMaybeTempString(ssw.str(),&call->debugInfo);
         return cast<char *>::from(sres);
     }
 
@@ -1662,7 +1662,7 @@ namespace das
         auto res = args[0];
         auto humanReadable = cast<bool>::to(args[1]);
         auto ssw = debug_json_value(res, typeInfo, humanReadable);
-        auto sres = context.allocateString(ssw,&call->debugInfo);
+        auto sres = context.allocateMaybeTempString(ssw,&call->debugInfo);
         return cast<char *>::from(sres);
     }
 
@@ -1728,7 +1728,7 @@ namespace das
     }
 
     char * builtin_das_root ( Context * context, LineInfoArg * at ) {
-        return context->allocateString(getDasRoot(), at);
+        return context->allocateMaybeTempString(getDasRoot(), at);
     }
 
     vector<string> toolScriptCandidates ( const string & name, const string & root ) {
@@ -1750,30 +1750,30 @@ namespace das
 
     char * builtin_get_tool_script ( const char * name, const char * root, Context * context, LineInfoArg * at ) {
         string script = getToolScript(name ? name : "", root ? root : "");
-        return script.empty() ? nullptr : context->allocateString(script, at);
+        return script.empty() ? nullptr : context->allocateMaybeTempString(script, at);
     }
 
     char * builtin_executable_path ( Context * context, LineInfoArg * at ) {
         string exe = getExecutablePathUtf8();
-        return exe.empty() ? nullptr : context->allocateString(exe, at);
+        return exe.empty() ? nullptr : context->allocateMaybeTempString(exe, at);
     }
 
     char * builtin_shared_module_extension ( Context * context, LineInfoArg * at ) {
 #ifdef NDEBUG
-        return context->allocateString(".shared_module", at);
+        return context->allocateMaybeTempString(".shared_module", at);
 #else
-        return context->allocateString("_debug.shared_module", at);
+        return context->allocateMaybeTempString("_debug.shared_module", at);
 #endif
     }
 
     char * builtin_get_das_version ( Context * context, LineInfoArg * at ) {
         char buf[32];
         snprintf(buf, sizeof(buf), "%d.%d.%d", DAS_VERSION_MAJOR, DAS_VERSION_MINOR, DAS_VERSION_PATCH);
-        return context->allocateString(string(buf), at);
+        return context->allocateMaybeTempString(string(buf), at);
     }
 
     char * to_das_string(const string & str, Context * ctx, LineInfoArg * at) {
-        return ctx->allocateString(str, at);
+        return ctx->allocateMaybeTempString(str, at);
     }
 
     const char * pass_string(const char * str) {
@@ -1782,7 +1782,7 @@ namespace das
 
     char * clone_pass_string(char * str, Context * ctx, LineInfoArg * at ) {
         if ( !str ) return nullptr;
-        return ctx->allocateString(str, at);
+        return ctx->allocateMaybeTempString(str, at);
     }
 
     void set_das_string(string & str, const char * bs) {
@@ -1955,7 +1955,7 @@ namespace das
         // Copy into context string heap so daslang owns the returned pointer.
         auto allocFromMod = [&](Module * mod) -> const char * {
             if ( !mod || mod->fileName.empty() ) return nullptr;
-            return context ? context->allocateString(mod->fileName.data(), uint32_t(mod->fileName.size()), nullptr) : nullptr;
+            return context ? context->allocateMaybeTempString(mod->fileName.data(), uint32_t(mod->fileName.size()), nullptr) : nullptr;
         };
         if ( context && context->thisProgram ) {
             string modName = name ? name : "";

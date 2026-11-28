@@ -139,6 +139,8 @@ crash, or startup itself - and name that reason in the test's `//!` comment.
 bin/daslang dastest/dastest.das -- --test path/to/test_something.das
 # a directory
 bin/daslang dastest/dastest.das -- --test path/to/tests/
+# one [test] function of a file, by name prefix (repeatable)
+bin/daslang dastest/dastest.das -- --test path/to/test_something.das --test-names test_one_case
 ```
 
 The SDK ships dastest's own suite at `dastest/tests/`, which doubles as a worked example:
@@ -211,6 +213,28 @@ own - the container's own buffer is capacity, and comes back on `delete`, not
 `clear`. And that element collection rides the `force_inscope_pod` policy, which
 is OFF by default: without it the counter does not move at all, even under
 `persistent_heap`.
+
+## Keep the code under test alive - the optimizer runs on tests too
+
+A test that checks what a call does at run time (an allocation, a call boundary, an evaluation
+order) passes for the wrong reason when the compiler removes that call.
+
+- **An input the call must receive at run time is a module `var` global.** A local `var` that
+  is never written becomes `let` under lint `--fix`, and a builtin called on constants is
+  folded at compile time: `repeat(unit, 64)` with `let unit = "a"` allocates nothing.
+- **A helper whose call boundary the test depends on is `[never_inline]`.** The inliner
+  splices a small helper into the test body, and its argument is then a plain local.
+
+```das
+var g_unit = "a"                      // read at run time, never folded
+var g_kept : array<string>
+
+[never_inline]
+def keep(v : int) : int {             // stays a call
+    g_kept |> push(string(v))
+    return v
+}
+```
 
 ## Testing non-copyable types
 

@@ -8,7 +8,7 @@ Design principles, the three-tier execution model, macros-as-design-lens: `skill
 
 ## Build & Run
 
-CMake, on Windows / Linux / macOS / iOS / Android / WASM (CI runs the full matrix). `cmake --build build --config Release -j 64`, then `bin/Release/daslang script.das` (Windows MSVC layout) or `build/daslang ...` (single-config Make/Ninja). Builds are slow (15-25 min clean, 2-10 min incremental) - always pass `timeout: 0` to long `cmake --build` commands; "no output" is not failure.
+CMake, on Windows / Linux / macOS / iOS / Android / WASM (CI runs the full matrix). `cmake --build build --config Release -j 64`, then `bin/Release/daslang script.das` (Windows MSVC layout) or `build/daslang ...` (single-config Make/Ninja). Builds are slow (15-25 min clean, 2-10 min incremental) - start a long `cmake --build` in the background with its output in a log file, read the log after 1 minute and then at least every 5 minutes; "no output" is not failure, and a build is never killed for being quiet.
 
 Per-platform generator commands, build flags, AOT debugging, exit-code meanings, runtime crash diagnostics: **`skills/internal/build_and_debug.md`**.
 

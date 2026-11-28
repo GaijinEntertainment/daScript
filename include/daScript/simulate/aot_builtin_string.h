@@ -135,7 +135,7 @@ namespace das {
     __forceinline char * format ( const char * fmt, TT value, Context * context, LineInfoArg * at ) {
         char buf[256];
         snprintf(buf, 256, fmt ? fmt : "", value);
-        return context->allocateString(buf, uint32_t(strlen(buf)), at);
+        return context->allocateMaybeTempString(buf, uint32_t(strlen(buf)), at);
     }
 
     template <typename TT>

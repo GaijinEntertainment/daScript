@@ -361,7 +361,7 @@ namespace das {
         AstSerializer & serializeModule ( Module & module, bool already_exists );
 
         static constexpr uint32_t getVersion () {
-            return 291;   // 291: small constant loops unroll, a read-once local forwards
+            return 292;   // 292: a [jit] or [hint] function takes the unroll and the forward
         }
 
         void serializeProgram ( ProgramPtr program, ModuleGroup & libGroup ) noexcept;

@@ -5,12 +5,89 @@
 #include "daScript/simulate/simulate_nodes.h"
 #include "daScript/simulate/sim_policy.h"
 #include "daScript/simulate/aot.h"
+#include "daScript/simulate/simulate_visit_op.h"
 
 #include "daScript/ast/ast_interop.h"
 #include "daScript/ast/ast_policy_types.h"
 
 namespace das
 {
+    struct SimNode_TempSiteArgument : SimNode {
+        SimNode_TempSiteArgument ( const LineInfo & at, int32_t i ) : SimNode(at), index(i) {}
+        virtual SimNode * visit ( SimVisitor & vis ) override {
+            V_BEGIN();
+            V_OP(TempSiteArgument);
+            V_ARG(index);
+            V_END();
+        }
+        virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
+            return context.tempSiteArgs[index];
+        }
+        int32_t index;
+    };
+
+    struct SimNode_TempStringSite : SimNode_ExtFuncCallBase {
+        enum { MAX_LATE_ARGUMENTS = 8 };
+        SimNode_TempStringSite ( const LineInfo & at, const char * fnName, bool keep )
+            : SimNode_ExtFuncCallBase(at,fnName), keepBusy(keep) {}
+        DAS_PTR_NODE;
+        __forceinline char * compute ( Context & context ) {
+            DAS_PROFILE_NODE
+            char * str;
+            if ( nLate ) {
+                vec4f values[MAX_LATE_ARGUMENTS];
+                for ( int32_t i=0; i!=nLate; ++i ) {
+                    values[i] = arguments[1+i]->eval(context);
+                }
+                auto saved = context.tempSiteArgs;
+                context.tempSiteArgs = values;
+                context.armTempString(keepBusy);
+                str = arguments[0]->evalPtr(context);
+                context.tempSiteArgs = saved;
+            } else {
+                if ( armed ) context.armTempString(keepBusy);
+                str = arguments[0]->evalPtr(context);
+            }
+            return context.finishTempString(str, &debugInfo);
+        }
+        int32_t nLate = 0;
+        bool    armed = true;
+        bool    keepBusy = false;
+    };
+
+    template <bool KEEP_BUSY>
+    struct SimNode_TempStringBuffered : SimNode_TempStringSite {
+        enum { IS_CMRES = false };
+        SimNode_TempStringBuffered ( const LineInfo & at, const char * fnName )
+            : SimNode_TempStringSite(at,fnName,KEEP_BUSY) {}
+    };
+
+    // include/daScript/simulate/ARCHITECTURE_TEMP_STRINGS.md#temp-string-late-arm
+    void lateArmTempStringSite ( Context & context, SimNode_CallBase * siteCall ) {
+        auto site = static_cast<SimNode_TempStringSite *>(siteCall);
+        auto inner = site->arguments[0];
+        if ( !inner->rtti_node_isCallBase() ) {
+            site->armed = false;
+            return;
+        }
+        auto call = static_cast<SimNode_CallBase *>(inner);
+        int32_t total = call->nArguments;
+        if ( total>SimNode_TempStringSite::MAX_LATE_ARGUMENTS ) {
+            site->armed = false;
+            return;
+        }
+        auto args = (SimNode **) context.code->allocate((1+total) * sizeof(SimNode *));
+        args[0] = inner;
+        for ( int32_t i=0; i!=total; ++i ) {
+            auto argument = call->arguments[i];
+            args[1+i] = argument;
+            call->arguments[i] = context.code->makeNode<SimNode_TempSiteArgument>(argument->debugInfo, i);
+        }
+        site->arguments = args;
+        site->nArguments = 1 + total;
+        site->nLate = total;
+    }
+
     // string
     DEFINE_OP2_EVAL_BASIC_POLICY(char *);
     DEFINE_OP2_EVAL_ORDERED_POLICY(char *);
@@ -249,5 +326,11 @@ namespace das
         // mechanism itself, and captureString here would poison every caller's capture analysis
         addExternInline<DAS_BIND_FUN(das_temp_string_result)>(*this, lib, "_temp_string_result",
             SideEffects::modifyExternal, "das_temp_string_result")->args({"str","context","at"});
+        addExternInlineNode<SimNode_TempStringBuffered<false>, DAS_BIND_FUN(das_temp_string_buffered)>(*this, lib,
+            "_temp_string_buffered", SideEffects::modifyExternal, "das_temp_string_buffered")
+                ->args({"str","context","at"});
+        addExternInlineNode<SimNode_TempStringBuffered<true>, DAS_BIND_FUN(das_temp_string_buffered)>(*this, lib,
+            "_temp_string_buffered_keep", SideEffects::modifyExternal, "das_temp_string_buffered")
+                ->args({"str","context","at"});
     }
 }
