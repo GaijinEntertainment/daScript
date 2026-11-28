@@ -1334,6 +1334,7 @@ namespace das {
         "optimize",                     Type::tBool,
         "no_optimization",              Type::tBool,
         "never_inline",                 Type::tBool,    // module-wide inline opt-out (ast_inline.cpp)
+        "no_jit",                       Type::tBool,    // module-wide [no_jit] (ast_parse.cpp)
         // fusion registered via its CodeOfPolicies field
         "remove_unused_symbols",        Type::tBool,
         "strict_aliasing",              Type::tBool,
