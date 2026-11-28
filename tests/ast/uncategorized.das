@@ -82,3 +82,15 @@ def parse_mangled_name_skips_expression_hash(t : T?) {
         }
     }
 }
+
+[test(description = "find_enum_name of a null enumeration panics with a message")]
+def find_enum_name_rejects_a_null_enumeration(t : T?) {
+    var nothing : Enumeration?
+    var caught = false
+    try {
+        t |> equal(length(find_enum_name(nothing, 0l)), 0)
+    } recover {
+        caught = true
+    }
+    t |> success(caught, "a null enumeration is reported, not read")
+}

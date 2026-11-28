@@ -1,0 +1,1 @@
+Temp-string site wrapper, inserted by the compiler around a call to a builtin whose fresh string result dies in the consuming call: a result that fits is written into the temp string buffer of the context and never reaches the string heap, a longer one is queued like `_temp_string_result`. Internal machinery; user code has no reason to call it directly.

@@ -12,6 +12,11 @@ yours, off the default chain), `--only review-md` / `--only ast-verify` for a re
 skips the chain; exit 2 names the red gate. This file is the authority on fix policy and on what
 the tool prints as STILL YOURS. Commit, run it, push once (one batched PR).
 
+**A gate run is watched, not waited for.** Start it in the background with its output in a log
+file of its own, read the log after 1 minute and then at least every 5 minutes, and act on what
+each read shows. Remove the log of the run before it first: a verdict read from an old log is a
+verdict on another commit.
+
 **The full preflight runs ONCE per PR - never a second full run.** On failure fix everything,
 validate each fix with the **targeted** gate or an isolated repro (`make-pr --only <gate>` for
 its own gates, `utils/internal/preflight/main.das -- --only <lane>` for a preflight lane - the
@@ -45,7 +50,7 @@ kills the chain's JIT loads, AOT links, and spawned tools mid-suite).
 | 2 Tests | preflight tests gate (debug one file: MCP `run_test`) | A dasLLAMA PR plans its model runs by `skills/internal/dasllama_testing.md` first - intermediate PR or an arc's final one. Failures (assertions) and errors (compilation) both count. Fix yours and obvious pre-existing ones; **ask the user** about non-obvious - never call one pre-existing without checking the affected `tests/dasX/` against master's count. Changed `modules/X/daslib/`? Run that module's tests even if your build disables it (CI enables all of `ci/release_modules.txt`) |
 | 2.5 JIT smoke | make-pr `jit-smoke` | The smoke files run through `dastest -jit`; a verifier error or a failed run is red. Widen to `tests/soa/test_soa_basic.das` + `tests/language/generics.das` for generic-instance or capture-frame changes. Windows `clang-cl` "program not executable" at the `.dll` link is linker discovery, not codegen - ignore it; end-to-end needs WSL (`skills/internal/wsl_ci_repro.md`) |
 | 2.7 Type system | sequence smoke (commands in `skills/internal/preflight.md`) + externals sweep (`skills/internal/abi_break_sweep.md`) | Only when the PR changes the type system, generic binding rules, AST node layout, or widely-instantiated daslib generics (`builtin.das`, `safe_addr.das`, ...); neither gate overlaps the test suite |
-| 3 AOT build | kill by path first (below), then `cmake --build build --config Release --target test_aot -j 64 -- /nodeReuse:false` with `timeout: 0` (2-25 min) | Doesn't build: register new test directories in `tests/aot/CMakeLists.txt` (`skills/internal/aot_testing.md`); `error[50101]` is a hash desync (`skills/internal/aot_hash_desync_debugging.md`) |
+| 3 AOT build | kill by path first (below), then `cmake --build build --config Release --target test_aot -j 64 -- /nodeReuse:false` in the background, its log read every 5 minutes (2-25 min) | Doesn't build: register new test directories in `tests/aot/CMakeLists.txt` (`skills/internal/aot_testing.md`); `error[50101]` is a hash desync (`skills/internal/aot_hash_desync_debugging.md`) |
 | 3 AOT tests | `bin/Release/test_aot.exe -use-aot dastest/dastest.das -- --use-aot --color --failures-only --timeout 1800 --test tests` (the `-use-aot` / `--use-aot` doubling matches CI) | Same triage as step 2. PR CI builds only `test_aot_subset` - this run and the nightly cron are the only full-AOT checks |
 | 4 Docs | see below | Skip when the PR only changes examples, tests, or non-public code |
 | 5 Format | MCP `format_file` on all changed `.das` in ONE batched call | Only files in the PR, every era - it handles gen1 and `.das_project`, and CI fails on unformatted gen1; no folder arms comment stripping any more - comments are harvested (row 0a0), never formatter-deleted. Verify the files still compile. New comments written after 0a0 re-run that row before continuing. CI's `utils/das-fmt/dasfmt.das -- --path ./ --verify` wraps the same engine and the same policy |
@@ -93,7 +98,7 @@ rm -rf build                                            # sanctioned only on the
 # Set DASLANG_OPENSSL_DIR first, or this rebuilds OpenSSL from source (build_and_debug.md)
 cmake -S . -B build -DDAS_HV_DISABLED=OFF -DDAS_LLVM_DISABLED=OFF -DDAS_AUDIO_DISABLED=OFF \
   -DDAS_PUGIXML_DISABLED=OFF -DDAS_SQLITE_DISABLED=OFF -DDAS_GLFW_DISABLED=OFF   # ci/release_modules.txt
-cmake --build build --config Release -j 64              # timeout: 0
+cmake --build build --config Release -j 64              # in the background, log read every 5 minutes
 ```
 
 After a rebase pulling in C++ changes, rebuild incrementally before trusting test or AOT results - a stale `bin/test_aot` fails AOT where interp passes.

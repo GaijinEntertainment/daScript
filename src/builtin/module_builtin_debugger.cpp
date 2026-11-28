@@ -996,7 +996,7 @@ namespace debugger {
     char * debuggerGetStackWalk ( Context & context, const LineInfo & lineInfo,
             bool args, bool vars, bool outOfScope, bool topOnly, Context * toContext, LineInfoArg * at ) {
         // allocate in the calling context's heap - the walked context may be a different one
-        return toContext->allocateString(context.getStackWalk(&lineInfo, args, vars, outOfScope, topOnly), at);
+        return toContext->allocateMaybeTempString(context.getStackWalk(&lineInfo, args, vars, outOfScope, topOnly), at);
     }
 
     void makeDataWalker ( const void * pClass, const StructInfo * info,

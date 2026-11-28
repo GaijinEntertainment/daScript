@@ -33,7 +33,7 @@ require jit
 // llvm_macro.das, llvm_jit_common.das, runtime helper ABI, default
 // target triple). Cache filenames fold this in, so a bump makes every
 // previously written DLL miss the cache on the next run and get GC'd.
-let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0xD6ul   // dasLLAMA: per-32 plane GEMV, rows cores
+let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0xD8ul   // a temp string site arms the context
 
 let public JIT_FNV_PRIME : uint64 = 1099511628211ul
 
@@ -588,6 +588,7 @@ def public jit_env_salt(opt_level : int; size_level : int; emit_prologue : bool;
     h = (h ^ uint64(CONTEXT_OFFSET_OF_SHARED)) * JIT_FNV_PRIME
     h = (h ^ uint64(CONTEXT_OFFSET_OF_STOP_FLAGS)) * JIT_FNV_PRIME
     h = (h ^ uint64(CONTEXT_OFFSET_OF_EVAL_TOP)) * JIT_FNV_PRIME
+    h = (h ^ uint64(CONTEXT_OFFSET_OF_TEMP_STRING_WANTED)) * JIT_FNV_PRIME
     h = (h ^ uint64(SIMFUNCTION_OFFSET_OF_JIT_FUNCTION)) * JIT_FNV_PRIME
     h = (h ^ uint64(ARRAY_MAGIC)) * JIT_FNV_PRIME
     h = (h ^ uint64(ARRAY_LOCK_EXEMPT_FLAGS)) * JIT_FNV_PRIME

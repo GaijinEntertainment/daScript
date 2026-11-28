@@ -23,6 +23,7 @@ namespace das {
     }
 
     void Context::throw_fatal_error ( const char * message, const LineInfo & at ) {
+        tempStringWanted = false;
         exceptionMessage = message ? message : "";
         exceptionMessage += "\n";
         exception = exceptionMessage.c_str();
@@ -64,6 +65,7 @@ namespace das {
     }
 
     void Context::rethrow () {
+        tempStringWanted = false;
 #if DAS_ENABLE_EXCEPTIONS
         throw dasException(exception ? exception : "", exceptionAt);
 #else

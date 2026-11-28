@@ -646,6 +646,8 @@ namespace das {
                 SideEffects::none, "das_get_jit_get_shared_mnh");
             addExternInline<DAS_BIND_FUN(das_get_jit_get_handled_field_offset)>(*this, lib, "get_jit_get_handled_field_offset",
                 SideEffects::none, "das_get_jit_get_handled_field_offset");
+            addExternInline<DAS_BIND_FUN(das_get_jit_get_context_offset)>(*this, lib, "get_jit_get_context_offset",
+                SideEffects::none, "das_get_jit_get_context_offset");
             addExternInline<DAS_BIND_FUN(das_get_jit_check_handled_type_size)>(*this, lib, "get_jit_check_handled_type_size",
                 SideEffects::none, "das_get_jit_check_handled_type_size");
             addExternInline<DAS_BIND_FUN(das_get_jit_check_handled_field_offset)>(*this, lib, "get_jit_check_handled_field_offset",
@@ -794,6 +796,8 @@ namespace das {
             addConstant<uint32_t>(*this, "CONTEXT_OFFSET_OF_STOP_FLAGS", uint32_t(uint32_t(offsetof(Context, stopFlags))));
             addConstant<uint32_t>(*this, "SIMFUNCTION_OFFSET_OF_JIT_FUNCTION", uint32_t(uint32_t(offsetof(SimFunction, jitFunction))));
             addConstant<uint32_t>(*this, "CONTEXT_OFFSET_OF_SHARED", uint32_t(uint32_t(offsetof(Context, shared))));
+            static_assert(offsetof(Context, tempStringBusy)==offsetof(Context, tempStringWanted)+1, "the JIT arms both with one store");
+            addConstant<uint32_t>(*this, "CONTEXT_OFFSET_OF_TEMP_STRING_WANTED", uint32_t(uint32_t(offsetof(Context, tempStringWanted))));
             // lets make sure its all aot ready
             verifyAotReady();
         }

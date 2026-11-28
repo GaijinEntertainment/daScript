@@ -506,3 +506,179 @@ def test_temp_string_table_key_correctness(t : T?) {
         t |> equal(bad, 0)
     }
 }
+
+var g_buffer_base = 100000
+var g_unit = "ab"
+var g_letter = "a"
+var g_mixed = "MiXed"
+var g_drawer = "drawer"
+var g_word = "WORD"
+var g_padded = "  Hello  "
+var g_broken = "\\q"
+var g_fits = 63
+
+[test(description = "a short temporary of a builtin never reaches the string heap, whether its argument is a variable or computed; a long one and a kept one are heap strings; a callee that reads a temporary from the buffer does not write its result over it")]
+def test_temp_string_buffer(t : T?) {
+    t |> run("short temporaries leave the heap and the parked temporary alone") @@(t) {
+        let count = g_buffer_base / 2000
+        t |> equal(length(repeat(g_unit, count)), 2 * count)
+        let before = string_heap_bytes_allocated()
+        var summ = 0
+        var v = 0
+        for (i in range(100)) {
+            v = g_buffer_base + i
+            summ += length(string(v))
+            summ += length(string(g_buffer_base + i))
+            summ += length(to_lower(g_mixed))
+        }
+        t |> equal(summ, 100 * (6 + 6 + 5))
+        t |> equal(string_heap_bytes_allocated(), before,
+            "a heap temporary would replace the parked one")
+    }
+    t |> run("a temporary too long for the buffer is a heap string") @@(t) {
+        let count = g_buffer_base / 2000
+        t |> equal(length(repeat(g_unit, count)), 2 * count)
+        let before = string_heap_bytes_allocated()
+        t |> equal(length(repeat(g_unit, 2 * count)), 4 * count)
+        t |> success(string_heap_bytes_allocated() > before,
+            "the longer temporary is parked on the heap")
+    }
+    t |> run("a string that is kept is not in the buffer") @@(t) {
+        let kept <- [for (i in range(100)); string(g_buffer_base + i)]
+        var bad = 0
+        for (i in range(100)) {
+            bad += kept[i] == "{g_buffer_base + i}" ? 0 : 1
+        }
+        t |> equal(bad, 0)
+    }
+    t |> run("a callee that reads the buffer puts its own result elsewhere") @@(t) {
+        var bad = 0
+        for (i in range(1000)) {
+            let v = g_buffer_base + i
+            let digits = "{v}"
+            let backwards = reverse(digits)
+            bad += to_int(string(v)) == v ? 0 : 1
+            bad += length(to_upper(string(v))) == 6 ? 0 : 1
+            bad += compare_ignore_case(reverse(string(v)), backwards) == 0 ? 0 : 1
+            bad += compare_ignore_case(strip(reverse(string(v))), backwards) == 0 ? 0 : 1
+        }
+        t |> equal(bad, 0)
+    }
+    t |> run("the string builtins give the same text through the buffer") @@(t) {
+        var bad = 0
+        for (i in range(100)) {
+            let v = g_buffer_base + i
+            bad += compare_ignore_case(strip(g_padded), "hello") == 0 ? 0 : 1
+            bad += compare_ignore_case(strip_left(g_padded), "hello  ") == 0 ? 0 : 1
+            bad += compare_ignore_case(strip_right(g_padded), "  hello") == 0 ? 0 : 1
+            bad += compare_ignore_case(to_upper(g_drawer), "drawer") == 0 ? 0 : 1
+            bad += compare_ignore_case(reverse(g_drawer), "reward") == 0 ? 0 : 1
+            bad += compare_ignore_case(repeat(g_drawer, 2), "drawerdrawer") == 0 ? 0 : 1
+            bad += compare_ignore_case(replace(g_drawer, "er", ""), "draw") == 0 ? 0 : 1
+            bad += to_int(fmt(":d", v)) == v ? 0 : 1
+        }
+        bad += compare_ignore_case(slice(g_drawer, 1, 4), "raw") == 0 ? 0 : 1
+        bad += compare_ignore_case(chop(g_drawer, 0, 4), "draw") == 0 ? 0 : 1
+        t |> equal(bad, 0)
+    }
+}
+
+[test(description = "a let-local temporary of a builtin lives in the buffer until its last use, a panic inside a site leaves the flag clear, and a builtin that runs a block is not a buffer site")]
+def test_temp_string_buffer_rules(t : T?) {
+    t |> run("a let-local temporary never reaches the heap") @@(t) {
+        let count = g_buffer_base / 2000
+        t |> equal(length(repeat(g_unit, count)), 2 * count)
+        let before = string_heap_bytes_allocated()
+        var summ = 0
+        for (i in range(100)) {
+            let digits = string(g_buffer_base + i)
+            summ += length(digits)
+            summ += to_int(digits) - g_buffer_base
+        }
+        t |> equal(summ, 600 + 4950)
+        t |> equal(string_heap_bytes_allocated(), before,
+            "a heap temporary would replace the parked one")
+    }
+    t |> run("a panic inside a site leaves no flag behind") @@(t) {
+        var caught = false
+        var summ = 0
+        try {
+            summ += length(unescape(g_broken))
+        } recover {
+            caught = true
+        }
+        t |> success(caught, "the escape sequence is rejected")
+        var kept : array<string>
+        kept |> push(string(g_buffer_base + 1))
+        summ += length(string(g_buffer_base + 2))
+        t |> equal(kept[0], "100001")
+    }
+    t |> run("a builtin that runs a block is not a buffer site") @@(t) {
+        var kept : array<string>
+        let built = length(build_string() $(var writer) {
+            kept |> push(string(g_buffer_base + 3))
+            writer |> write("x")
+        })
+        let after = length(string(g_buffer_base + 4))
+        t |> equal(built + after, 7)
+        t |> equal(kept[0], "100003")
+    }
+}
+
+var g_kept : array<string>
+
+[never_inline]
+def keep_digits(v : int) : int {
+    g_kept |> push(string(v))
+    return v
+}
+
+[never_inline]
+def fresh_after_keep(v : int) : string {
+    g_kept |> push(string(v))
+    return string(v + 1)
+}
+
+[test(description = "a site arms after its arguments ran and disarms when it ends, so a string kept by a computed argument or inside a das callee is a heap string; a 63-byte temporary fits the buffer and a 64-byte one does not")]
+def test_temp_string_buffer_edges(t : T?) {
+    t |> run("a string kept while an argument is computed is not in the buffer") @@(t) {
+        g_kept |> clear()
+        var summ = 0
+        for (i in range(50)) {
+            summ += length(repeat(g_unit, 40))
+            summ += length(string(keep_digits(g_buffer_base + i)))
+            summ += length(to_lower(g_word))
+        }
+        t |> equal(summ, 50 * (80 + 6 + 4))
+        var bad = 0
+        for (i in range(50)) {
+            bad += g_kept[i] == "{g_buffer_base + i}" ? 0 : 1
+        }
+        t |> equal(bad, 0)
+    }
+    t |> run("a string kept inside a das function with a fresh result is not in the buffer") @@(t) {
+        g_kept |> clear()
+        var summ = 0
+        for (i in range(50)) {
+            summ += length(repeat(g_unit, 40))
+            summ += length(fresh_after_keep(g_buffer_base + i))
+            summ += length(to_lower(g_word))
+        }
+        t |> equal(summ, 50 * (80 + 6 + 4))
+        var bad = 0
+        for (i in range(50)) {
+            bad += g_kept[i] == "{g_buffer_base + i}" ? 0 : 1
+        }
+        t |> equal(bad, 0)
+    }
+    t |> run("63 bytes fit the buffer, 64 do not") @@(t) {
+        t |> equal(length(repeat(g_letter, 200)), 200)
+        let before = string_heap_bytes_allocated()
+        t |> equal(length(repeat(g_letter, g_fits)), 63)
+        t |> equal(string_heap_bytes_allocated(), before,
+            "a 63-byte temporary leaves the parked one alone")
+        t |> equal(length(repeat(g_letter, g_fits + 1)), 64)
+        t |> success(string_heap_bytes_allocated() != before,
+            "a 64-byte temporary replaces the parked one")
+    }
+}

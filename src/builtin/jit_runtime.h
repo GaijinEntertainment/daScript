@@ -26,6 +26,7 @@ namespace das {
     void * das_get_jit_get_global_mnh ();
     void * das_get_jit_get_shared_mnh ();
     void * das_get_jit_get_handled_field_offset ();
+    void * das_get_jit_get_context_offset ();
     void * das_get_jit_check_handled_type_size ();
     void * das_get_jit_check_handled_field_offset ();
     void * das_get_jit_handled_abi_check_report ();

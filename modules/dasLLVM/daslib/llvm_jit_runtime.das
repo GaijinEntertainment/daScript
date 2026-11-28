@@ -101,11 +101,14 @@ def private asan_region(which : string; p, size : Ir) {
 
 def private address(p : Ir) : Ir => ir(LLVMBuildPtrToInt(ir_builder(), p.v, g_prim_t.t_int64, ""))
 
+def private eval_top_offset() : Ir =>
+    ir(context_offset_value(ir_builder(), "evalTop", CONTEXT_OFFSET_OF_EVAL_TOP))
+
 //! StackAllocator::push (heap.h) into the caller's stack state, then the Prologue a stack walk reads (simulate.h);
 //! StackAllocator's stack and stackTop are the pointers beside its evalTop
 def private define_prologue(name : string) : LLVMOpaqueValue? {
     return ir_function(name, jit_fn_type($(funcName, funcLineInfo : void?; stackSize : int; stackState, ctx, at : void?) : void {}), 4, 5) {
-        let evalTopP = offset(arg(4), CONTEXT_OFFSET_OF_EVAL_TOP)
+        let evalTopP = offset(arg(4), eval_top_offset())
         let stackTopP = ptr_slot(evalTopP, 1)
         let top = load_ptr(stackTopP)
         let newTop = offset(top, -zext64(arg(2)))
@@ -128,7 +131,7 @@ def private define_prologue(name : string) : LLVMOpaqueValue? {
 //! StackAllocator::pop back to the state jit_prologue saved
 def private define_epilogue(name : string) : LLVMOpaqueValue? {
     return ir_function(name, jit_fn_type($(stackState, ctx : void?) : void {}), 1, -1) {
-        let evalTopP = offset(arg(1), CONTEXT_OFFSET_OF_EVAL_TOP)
+        let evalTopP = offset(arg(1), eval_top_offset())
         if (JIT_HOST_ASAN) {
             let top = load_ptr(ptr_slot(evalTopP, 1))
             let saved = load_ptr(field(arg(0), g_t_stack_state, 1))

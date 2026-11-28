@@ -1619,3 +1619,14 @@ def public need_rtti(program : Program?) : bool {
     }
     return need
 }
+
+def public find_temp_string_site(call : ExprCall?) : tuple<callee : Expression?; keep_busy : bool> {
+    //! The call a buffered temp string site wraps, and whether the
+    //! site leaves the context's buffer busy; a null `callee` when
+    //! `call` is not such a site.
+    let no_site = (callee = null, keep_busy = false)
+    return no_site if (call.func == null || !call.func.flags.builtIn)
+    let keep_busy = call.func.name == "_temp_string_buffered_keep"
+    return no_site if (!keep_busy && call.func.name != "_temp_string_buffered")
+    return (callee = call.arguments[0], keep_busy = keep_busy)
+}

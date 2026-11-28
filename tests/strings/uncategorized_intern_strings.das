@@ -32,3 +32,11 @@ def test_temps_strings(t : T?) {
         t |> equal(string_heap_bytes_allocated(), 0x30ul)
     }
 }
+
+[test(description = "with intern_strings on, reverse of a string the heap already holds returns the reversed text and leaves its argument as it was")]
+def test_reverse_keeps_its_argument(t : T?) {
+    let word = "{payload}!"
+    let back = reverse(word)
+    t |> equal(word, "long str!")
+    t |> equal(back, "!rts gnol")
+}

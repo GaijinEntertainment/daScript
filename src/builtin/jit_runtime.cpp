@@ -587,6 +587,16 @@ extern "C" {
         return offset;
     }
 
+    DAS_API uint32_t jit_get_context_offset ( const char * slot ) {
+        if ( strcmp(slot,"globals")==0 ) return uint32_t(offsetof(Context, globals));
+        if ( strcmp(slot,"shared")==0 ) return uint32_t(offsetof(Context, shared));
+        if ( strcmp(slot,"stopFlags")==0 ) return uint32_t(offsetof(Context, stopFlags));
+        if ( strcmp(slot,"evalTop")==0 ) return uint32_t(offsetof(Context, stack) + offsetof(StackAllocator, evalTop));
+        if ( strcmp(slot,"tempStringWanted")==0 ) return uint32_t(offsetof(Context, tempStringWanted));
+        DAS_FATAL_ERROR("jit: unknown context offset slot %s\n", slot);
+        return uint32_t(-1);
+    }
+
     // ---- ABI safe-check (opt-in via --jit-check-abi) ------------------------
     // Cross-compiling from an MSVC host to a wasm/clang target can bake a wrong
     // handled-type (C++ struct) SIZE or field OFFSET when the two C++ ABIs lay the
@@ -870,6 +880,7 @@ extern "C" {
     void *das_get_jit_get_global_mnh() { return (void *)&jit_get_global_mnh; }
     void *das_get_jit_get_shared_mnh() { return (void *)&jit_get_shared_mnh; }
     void *das_get_jit_get_handled_field_offset() { return (void *)&jit_get_handled_field_offset; }
+    void *das_get_jit_get_context_offset() { return (void *)&jit_get_context_offset; }
     void *das_get_jit_check_handled_type_size() { return (void *)&jit_check_handled_type_size; }
     void *das_get_jit_check_handled_field_offset() { return (void *)&jit_check_handled_field_offset; }
     void *das_get_jit_handled_abi_check_report() { return (void *)&jit_handled_abi_check_report; }

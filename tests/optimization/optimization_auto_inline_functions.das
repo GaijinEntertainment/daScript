@@ -333,6 +333,12 @@ def target_annotated_caller(a : int) : int {
     return small_mul(a, 3)
 }
 
+[export, hint(hot)]
+def target_hint_caller(a : int) : int => small_mul(a, 3)
+
+[export, jit]
+def target_jit_caller(a : int) : int => small_mul(a, 3)
+
 def deferred_inc(a : int) : int {
     // top-level defer = function-level finally: the splicer pops the trailing return
     // out of the top block, which would reorder against the finalList
@@ -845,4 +851,16 @@ def test_foreign_generic_instance_keeps_its_loop(t : T?) {
     }
     g_loop_seed = 1
     t |> equal(target_foreign_generic_loop(), 7)
+}
+
+[test(description = "a caller that carries [hint] or [jit] keeps its heuristic sites as calls")]
+def test_hint_and_jit_callers_keep_heuristic_sites(t : T?) {
+    ast_gc_guard() {
+        for (name in ["target_hint_caller", "target_jit_caller"]) {
+            let b = body_of(t, name)
+            t |> success(has(b, "small_mul("), "{name} keeps the call: {b}")
+        }
+    }
+    t |> equal(target_hint_caller(5), 15)
+    t |> equal(target_jit_caller(5), 15)
 }

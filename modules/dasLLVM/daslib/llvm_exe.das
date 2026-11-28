@@ -716,13 +716,21 @@ def collect_external_functions(standalone_context : LLVMOpaqueValue?; ctx : LLVM
     if (!empty(g_handled_field_offset_globals)) {
         var hfo_fn = LLVMGetNamedFunction(g_mod, FN_JIT_GET_HANDLED_FIELD_OFFSET)
         let hfo_type = g_fn_types[FN_JIT_GET_HANDLED_FIELD_OFFSET]
+        var cto_fn = LLVMGetNamedFunction(g_mod, FN_JIT_GET_CONTEXT_OFFSET)
+        let cto_type = g_fn_types[FN_JIT_GET_CONTEXT_OFFSET]
         for (globName, hinfo in keys(g_handled_field_offset_globals), values(g_handled_field_offset_globals)) {
             var glob = LLVMGetNamedGlobal(g_mod, globName)
             if (glob == null) continue
-            let mod_str = get_string_constant_ptr(ib, hinfo.modName)
-            let type_str = get_string_constant_ptr(ib, hinfo.typeName)
             let field_str = get_string_constant_ptr(ib, hinfo.fieldName)
-            let off_val = LLVMBuildCall2(ib, hfo_type, hfo_fn, fixed_array(mod_str, type_str, field_str), "")
+            var off_val : LLVMOpaqueValue?
+            if (empty(hinfo.modName)) {
+                off_val = LLVMBuildCall2(ib, cto_type, cto_fn, fixed_array(field_str), "")
+            } else {
+                let mod_str = get_string_constant_ptr(ib, hinfo.modName)
+                let type_str = get_string_constant_ptr(ib, hinfo.typeName)
+                off_val = LLVMBuildCall2(ib, hfo_type, hfo_fn,
+                    fixed_array(mod_str, type_str, field_str), "")
+            }
             LLVMBuildStore(ib, off_val, glob)
         }
     }

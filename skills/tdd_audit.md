@@ -59,7 +59,9 @@ For each branch, in order of preference:
    in the same change - not a follow-up promise.
 
 The negative control is cheap - one mutation, one targeted test run - and it is the only
-evidence that settles the question. "The test obviously covers it" is a prediction; the
+evidence that settles the question. Targeted means the one `[test]` function, by name:
+`bin/daslang dastest/dastest.das -- --test <file> --test-names <function>` (`--test-names`
+matches a name prefix), never the file's folder and never the suite. "The test obviously covers it" is a prediction; the
 control is a measurement.
 
 ## The cheat check - audit the diff's own test edits

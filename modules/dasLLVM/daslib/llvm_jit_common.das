@@ -54,6 +54,7 @@ let public FN_JIT_GET_SHARED_MNH    = "jit_get_shared_mnh"
 // runtime's annotation registry (the host's offsetof is wrong when the target C++
 // ABI lays the struct out differently; see handled_field_offset_value in llvm_jit.das).
 let public FN_JIT_GET_HANDLED_FIELD_OFFSET = "jit_get_handled_field_offset"
+let public FN_JIT_GET_CONTEXT_OFFSET = "jit_get_context_offset"
 let public FN_JIT_CHECK_HANDLED_TYPE_SIZE = "jit_check_handled_type_size"
 let public FN_JIT_CHECK_HANDLED_FIELD_OFFSET = "jit_check_handled_field_offset"
 let public FN_JIT_HANDLED_ABI_CHECK_REPORT = "jit_handled_abi_check_report"
@@ -462,6 +463,44 @@ var public g_fn_types : table<string; LLVMTypeRef>
 // Keyed by the global name; value carries the (module, type, field) for the init call.
 var public g_handled_field_offset_globals : table<string; tuple<modName : string; typeName : string; fieldName : string>>
 
+var public g_target_wasm = false
+
+def public target_offset_global(modName, typeName, fieldName : string) : string =>
+    "field`offset`{modName}`{typeName}`{fieldName}"
+
+//! a field offset of a C++ type: the host constant, or on a wasm
+//! target a load of the global the exe init fills; an empty
+//! modName names a Context slot
+def public target_offset_value(builder : LLVMOpaqueBuilder?; modName, typeName, fieldName : string;
+                               host_offset : int) : LLVMOpaqueValue? {
+    return g_prim_t.ConstI32(uint64(host_offset)) if (!g_target_wasm)
+    let globName = target_offset_global(modName, typeName, fieldName)
+    var glob = LLVMGetNamedGlobal(g_mod, globName)
+    if (glob == null) {
+        glob = LLVMAddGlobal(g_mod, g_prim_t.t_int32, globName)
+        set_private_linkage(glob)
+        LLVMSetInitializer(glob, g_prim_t.ConstI32(0ul))
+        g_handled_field_offset_globals[globName] = (modName = modName, typeName = typeName,
+            fieldName = fieldName)
+    }
+    return LLVMBuildLoad2(builder, g_prim_t.t_int32, glob, "h`field`off`{fieldName}")
+}
+
+def public context_offset_global(slot : string) : string =>
+    target_offset_global("", "Context", slot)
+
+def public context_offset_value(builder : LLVMOpaqueBuilder?; slot : string;
+                                host_offset : uint) : LLVMOpaqueValue? =>
+    target_offset_value(builder, "", "Context", slot, int(host_offset))
+
+//! the address of a Context member
+def public context_slot_ptr(builder : LLVMOpaqueBuilder?; ctx : LLVMOpaqueValue?; slot : string;
+                            host_offset : uint; name : string) : LLVMOpaqueValue? {
+    var ctx_bytes = LLVMBuildPointerCast(builder, ctx, LLVMPointerType(g_prim_t.t_int8, 0u), "")
+    var at_offset = context_offset_value(builder, slot, host_offset)
+    return LLVMBuildGEP2(builder, g_prim_t.t_int8, ctx_bytes, at_offset, name)
+}
+
 //! what the JIT emits for: arch, OS, and the features the intrinsic
 //! tables and generators may use: a named class's set, else cpuid on
 //! a host target, plus DAS_JIT_{X64,ARM64}_FORCE_FEATURES (emit-only)
@@ -761,6 +800,7 @@ def public init_jit_state(target : JitTarget;  // nolint:STYLE038 - order-couple
     g_solid_globals = false
     g_fn_types |> clear()
     g_handled_field_offset_globals |> clear()
+    g_target_wasm = target_wasm(target)
     g_str2v |> clear()
     g_mod = LLVMModuleCreateWithNameInContext(module_name, g_ctx)
     LLVMCreateJITCompilerForModule(g_engine, g_mod, cg_opt_level)
@@ -836,6 +876,8 @@ def public init_jit_state(target : JitTarget;  // nolint:STYLE038 - order-couple
     jit_add_extern(FN_JIT_GET_HANDLED_FIELD_OFFSET,
         jit_fn_type($(modName, typeName, field : void?) : int {}),
         get_jit_get_handled_field_offset(), fixed_array(nounwind, willreturn))
+    jit_add_extern(FN_JIT_GET_CONTEXT_OFFSET, jit_fn_type($(slot : void?) : int {}),
+        get_jit_get_context_offset(), fixed_array(nounwind, willreturn))
     // --jit-check-abi safe-check trio (declared unconditionally; called only when g_jit_check_handled_abi).
     // Host bakes its layout into the call args; these resolve the TARGET annotation and record/abort on mismatch.
     jit_add_extern(FN_JIT_CHECK_HANDLED_TYPE_SIZE,
@@ -1588,11 +1630,12 @@ def public build_broadcast_vector(builder : LLVMOpaqueBuilder?; opType : TypeDec
 }
 
 def public LLVMBuildLoadData2Aligned(builder : LLVMOpaqueBuilder?; var typ : LLVMOpaqueType?; ptr : LLVMOpaqueValue?; alignment : int; name : string) {
-    if (!LLVM_JIT_ALLOW_UNALIGNED_VECTOR_READ_OUT_OF_BOUNDS && alignment != 16 && LLVMIsVector3(typ)) {
-        return LLVMBuildLoadVector3(builder, g_prim_t, typ, ptr, name)
-    } else {
-        return LLVMBuildLoad2Aligned(builder, typ, ptr, alignment |> uint, name)
+    if (alignment != 16 && LLVMIsVector3(typ)) {
+        return (LLVM_JIT_ALLOW_UNALIGNED_VECTOR_READ_OUT_OF_BOUNDS
+            ? LLVMBuildLoadVector3Wide(builder, g_prim_t, typ, ptr, uint(alignment), name)
+            : LLVMBuildLoadVector3(builder, g_prim_t, typ, ptr, name))
     }
+    return LLVMBuildLoad2Aligned(builder, typ, ptr, alignment |> uint, name)
 }
 
 def public LLVMBuildMemSet(builder : LLVMOpaqueBuilder?; ptr : LLVMOpaqueValue?; value : uint64; length : uint64; alignment : uint) {

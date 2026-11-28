@@ -124,3 +124,17 @@ def test_never_fast_math_implies_never_inline(t : T?) {
         }
     }
 }
+
+[test(description = "under [hint(vec3_ldu)] a float3 read from an array is one four-lane load, and without the hint no four-lane load is emitted", timeout = 1200)]
+def test_vec3_ldu_reads_four_lanes(t : T?) {
+    let out = jit_dump(t, "modules/dasLLVM/tests/_vec3_ldu_root.das", [])
+    t |> success(find(out, "READS 1,2,3 1,2,3") >= 0, "both reads return the vector: {tail(out)}")
+    let wide = function_ir(out, "`wide_read C1`Lt`f3`Gt`A Ci implementation")
+    t |> success(!empty(wide), "the dump carries wide_read: {tail(out)}")
+    t |> success(find(wide, "load <4 x float>") >= 0,
+        "the hinted read is one four-lane load:\n{wide}")
+    let exact = function_ir(out, "`exact_read C1`Lt`f3`Gt`A Ci implementation")
+    t |> success(!empty(exact), "the dump carries exact_read: {tail(out)}")
+    t |> equal(-1, find(exact, "load <4 x float>"),
+        "the read without the hint stays inside the vector:\n{exact}")
+}

@@ -162,7 +162,7 @@ namespace das
             if ( result.size >= sizeof(buf) ) {
                 context->throw_error_at(at, "fmt overflow, output truncated to %d characters", int(sizeof(buf)-1));
             }
-            return context->allocateString(buf, uint32_t(len), at);
+            return context->allocateMaybeTempString(buf, uint32_t(len), at);
         } catch (const std::exception & e) {
             context->throw_error_at(at, "fmt error: %s", e.what());
             return nullptr;
@@ -176,7 +176,7 @@ namespace das
         if ( result.size >= sizeof(buf) ) {
             context->throw_error_at(at, "fmt overflow, output truncated to %d characters", int(sizeof(buf)-1));
         }
-        return_value = context->allocateString(buf, uint32_t(len), at);
+        return_value = context->allocateMaybeTempString(buf, uint32_t(len), at);
     },[&](const char * e){
         context->throw_error_at(at, "fmt error: %s", e);
     });
@@ -225,7 +225,7 @@ namespace das
             result = fmt::format_to(buffer,FMT_STRING("{}"),x);
         }
         *result = 0;
-        return __context__->allocateString(buffer,uint32_t(result-buffer),at);
+        return __context__->allocateMaybeTempString(buffer,uint32_t(result-buffer),at);
     }
 
     char * das_lexical_cast_int_i8 ( int8_t x, bool hex, Context * __context__, LineInfoArg * at ) {
@@ -257,13 +257,13 @@ namespace das
         char buffer[DAS_F2S_BUFFER_SIZE];
         auto result = float2string(buffer, x);
         *result = 0;
-        return __context__->allocateString(buffer,uint32_t(result-buffer),at);
+        return __context__->allocateMaybeTempString(buffer,uint32_t(result-buffer),at);
     }
     char * das_lexical_cast_fp_d ( double x, Context * __context__, LineInfoArg * at ) {
         char buffer[DAS_F2S_BUFFER_SIZE];
         auto result = double2string(buffer, x);
         *result = 0;
-        return __context__->allocateString(buffer,uint32_t(result-buffer),at);
+        return __context__->allocateMaybeTempString(buffer,uint32_t(result-buffer),at);
     }
 
     // temp-string reclaim wrapper: the compiler inserts this around a [temp_string_result] call
@@ -271,6 +271,10 @@ namespace das
     char * das_temp_string_result ( char * str, Context * __context__, LineInfoArg * at ) {
         __context__->freeTempString(str, at);
         return str;
+    }
+
+    char * das_temp_string_buffered ( char * str, Context * __context__, LineInfoArg * at ) {
+        return __context__->finishTempString(str, at);
     }
 
     // string operations

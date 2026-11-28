@@ -3531,10 +3531,28 @@ namespace das
         return vector<SimNode*>();
     }
 
+    static bool isPlainArgument ( const Expression * arg ) {
+        if ( arg->rtti_isR2V() ) arg = static_cast<const ExprRef2Value *>(arg)->subexpr;
+        if ( arg->rtti_isVar() || arg->rtti_isConstant() ) return true;
+        return arg->type && (arg->type->baseType==Type::fakeContext || arg->type->baseType==Type::fakeLineInfo);
+    }
+
+    // include/daScript/simulate/ARCHITECTURE_TEMP_STRINGS.md#temp-string-late-arm
+    static bool needsLateTempStringArm ( const ExprCall * expr ) {
+        if ( !expr->func->builtIn ) return false;
+        if ( expr->func->name!="_temp_string_buffered" && expr->func->name!="_temp_string_buffered_keep" ) return false;
+        if ( !expr->arguments[0]->rtti_isCall() ) return false;
+        for ( auto & arg : static_cast<const ExprCall *>(expr->arguments[0])->arguments ) {
+            if ( !isPlainArgument(arg) ) return true;
+        }
+        return false;
+    }
+
     void SimulateVisitor::visit(const ExprCall * expr) {
         const auto &at = expr->at;
         auto pCall = static_cast<SimNode_CallBase *>(expr->func->makeSimNode(context, expr->arguments));
         sv_simulateCall(expr->func, expr, pCall);
+        if ( needsLateTempStringArm(expr) ) lateArmTempStringSite(context, pCall);
         if ( !expr->doesNotNeedSp && expr->stackTop ) {
             pCall->cmresEval = context.code->makeNode<SimNode_GetLocal>(at, expr->stackTop);
         }

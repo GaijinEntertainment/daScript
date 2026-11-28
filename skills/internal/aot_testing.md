@@ -155,7 +155,7 @@ def test_basic(t : T?) {
 
 3. Rebuild: `cmake --build build --config Release --target test_aot`
 
-> **Build timing**: Always use `timeout: 0` when running CMake builds - they can take 15-25 minutes for clean builds and 2-10 minutes for incremental builds. Never assume the build is stuck just because there's no output; MSVC is silent during compilation.
+> **Build timing**: Start a CMake build in the background with its output in a log file, and read the log after 1 minute and then at least every 5 minutes - a clean build takes 15-25 minutes and an incremental one 2-10 minutes. Never assume the build is stuck just because there's no output; MSVC is silent during compilation.
 
 ## How -use-aot / --use-aot Works
 

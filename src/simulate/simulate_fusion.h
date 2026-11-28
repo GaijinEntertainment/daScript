@@ -44,6 +44,14 @@ namespace das {
     typedef char * StringPtr;
     typedef void * VoidPtr;
 
+    // src/simulate/ARCHITECTURE.md#vector-operand-load
+    template <typename CTYPE>
+    __forceinline vec4f fusionLoadVec ( const char * src ) {
+        vec4f res;
+        DAS_LDU_WORKHORSE(res, src, CTYPE);
+        return res;
+    }
+
     __forceinline vec4f fusionLoadArgument ( const char * src, uint32_t size ) {
         switch ( size ) {
             case 4:     return v_ldu_x((const float *)src);
