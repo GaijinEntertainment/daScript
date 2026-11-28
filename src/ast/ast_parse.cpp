@@ -1499,6 +1499,10 @@ namespace das {
         if ( policies.solid_context || program->options.getBoolOption("solid_context",false) ) {
             program->thisModule->isSolidContext = true;
         }
+        if ( program->options.getBoolOption("no_jit", false) ) {
+            program->thisModule->functions.foreach([&](auto && fn) { fn->requestNoJit = true; });
+            program->thisModule->generics.foreach([&](auto && fn) { fn->requestNoJit = true; });
+        }
         gcStageReportDelta(moduleName.c_str(), fileName.c_str(), "parse", logs);
         callCompilationCallback(moduleName, fileName, "infer");
         // restartInfer: timer must be inside the label so each leg is timed independently.

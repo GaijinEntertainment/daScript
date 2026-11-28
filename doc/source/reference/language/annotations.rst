@@ -325,7 +325,8 @@ Optimization and AOT
     Disables AOT (ahead-of-time) compilation for this function.
 
 ``[no_jit]``
-    Disables JIT compilation for this function.
+    Disables JIT compilation for this function. Module-wide, ``options no_jit``
+    marks every function of the module ``[no_jit]``.
 
 ``[jit]``
     Requests JIT compilation for this function.
