@@ -543,3 +543,20 @@ def test_nested_ternary_lowers_in_one_round(t : T?) {
     t |> equal(optimizer_log_lines(t, "guarded_2", guarded_callee_source(2), "INLINE: "),
         optimizer_log_lines(t, "guarded_12", guarded_callee_source(12), "INLINE: "))
 }
+
+def private call_chain_source(depth : int) : string {
+    return build_string() $(w) {
+        w |> write("options gen2\ndef f0(x : int) : int \{\n    return x + 1\n\}\n")
+        for (i in range(1, depth)) {
+            w |> write("def f{i}(x : int) : int \{\n    return f{i - 1}(x) + {i * 7}\n\}\n")
+        }
+        w |> write("[export]\ndef main \{\n    print(\"\{f{depth - 1}(3)\}\\n\")\n\}\n")
+    }
+}
+
+[test(description = "a chain of 60 small functions, each calling the one before, splices only while the callee is still inside the auto-inline budget: the last body does not carry the whole chain")]
+def test_call_chain_splice_stops_at_the_budget(t : T?) {
+    let body = compiled_body_of(t, "call_chain_60", call_chain_source(60), "f59")
+    let adds = length(split(body, " + ")) - 1
+    t |> success(adds < 40, "{adds} additions spliced into f59: {body}")
+}

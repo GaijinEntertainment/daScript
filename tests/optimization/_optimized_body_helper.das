@@ -78,16 +78,18 @@ def public optimizer_log_lines(t : T?; name, src, prefix : string) : int {
     return count
 }
 
-def public compiled_frame_of(t : T?; name, src, fn : string) : int {
-    var frame = -1
+def public compiled_body_of(t : T?; name, src, fn : string) : string {
+    var body = ""
     using() $(var cop : CodeOfPolicies) {
         compile(name, src, cop) $(ok; program; issues) {
             t |> success(ok, "{name} compiles: {issues}")
             for_each_function(get_this_module(program), fn) $(func) {
-                frame = int(func.totalStackSize)
+                if (empty(body)) {
+                    body = "{describe(func.body)}"
+                }
             }
         }
     }
-    t |> success(frame >= 0, "function {fn} of {name} found")
-    return frame
+    t |> success(!empty(body), "function {fn} of {name} found")
+    return body
 }
