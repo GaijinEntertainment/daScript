@@ -26,7 +26,9 @@ def walker_self_binary : string {
     return get_full_file_name(normalize(argv[0]))
 }
 
-let GATE_TIMEOUT_S = 600.0   //! the site gate compiles a dasLLAMA sample from source per page: over a minute on the slowest CI runner, and a killed gate read as red with no output
+//! over the site gate's own limit on one sample compile; a gate
+//! killed here reads as red with no output
+let GATE_TIMEOUT_S = 1200.0
 let GATE_SLOW_S = 10.0lf
 
 //! Execute each gate (repo-relative path), printing its output. Returns the red-gate count.

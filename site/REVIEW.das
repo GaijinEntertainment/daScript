@@ -275,7 +275,9 @@ def private check_dl_names_are_defined {
 // into the playground beside it; the gate compiles each block with the binary running it.
 // A blog post is prose, not a page here; a block marked data-playground="none" is compiled
 // but owes no link (the ledgered case: a sample of an engine the wasm build does not carry)
-let private SAMPLE_COMPILE_TIMEOUT_S = 300.0   //! under the gate runner's cap
+//! under the gate runner's cap; on a loaded CI runner the dasLLAMA
+//! sample alone compiles for over five minutes
+let private SAMPLE_COMPILE_TIMEOUT_S = 900.0
 let private SAMPLE_SLOW_S = 10.0lf
 
 def private is_sample_page(path : string) : bool {
