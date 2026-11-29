@@ -752,7 +752,7 @@ namespace das {
         struct AutoInlineCfg {
             bool blockLiterals = false;     // block-literal call sites + invoke-block sites
             bool functions = false;         // heuristic tier over plain calls (auto_inline_functions)
-            int  budget = 32;               // heuristic node budget (auto_inline_cost)
+            int  budget = 64;               // heuristic node budget (auto_inline_cost)
             int  unrollBudget = 0;
             Module * thisModule = nullptr;  // heuristic tier is same-module-only
             das_hash_map<Function *, string> * budgetCache = nullptr;   // why a body is over the budget; empty when it fits
@@ -1986,7 +1986,7 @@ namespace das {
         }
 
         bool spliceGraphReaches ( Function * target, Function * cur, const AutoInlineCfg & cfg,
-                das_hash_set<Function *> & visited ) {
+                das_hash_set<Function *> & visited, vector<Function *> & path, das_hash_set<Function *> & onCycle ) {
             if ( !cur->body ) return false;
             bool found = false;
             lookupExpressions(cur->body, [&](const Expression * expr) {
@@ -1999,9 +1999,15 @@ namespace das {
                         : autoEligibleFn(fn, cfg);
                     if ( !eligible ) return;
                 }
-                if ( fn==target ) { found = true; return; }
+                if ( fn==target ) {
+                    found = true;
+                    for ( auto f : path ) onCycle.insert(f);
+                    return;
+                }
                 if ( visited.insert(fn).second ) {
-                    if ( spliceGraphReaches(target, fn, cfg, visited) ) found = true;
+                    path.push_back(fn);
+                    if ( spliceGraphReaches(target, fn, cfg, visited, path, onCycle) ) found = true;
+                    path.pop_back();
                 }
             });
             return found;
@@ -2009,9 +2015,11 @@ namespace das {
 
         // over the combined graph: [inline] calls AND auto-eligible calls/operator sites -
         // splicing a cycle would re-manufacture eligible sites every round
-        bool isRecursiveThroughInlineGraph ( Function * fn, const AutoInlineCfg & cfg ) {
+        bool isRecursiveThroughInlineGraph ( Function * fn, const AutoInlineCfg & cfg, das_hash_set<Function *> & onCycle ) {
+            if ( onCycle.find(fn)!=onCycle.end() ) return true;
             das_hash_set<Function *> visited;
-            return spliceGraphReaches(fn, fn, cfg, visited);
+            vector<Function *> path = { fn };
+            return spliceGraphReaches(fn, fn, cfg, visited, path, onCycle);
         }
 
     } // anonymous namespace
@@ -2064,6 +2072,7 @@ namespace das {
             das_hash_map<ExprBlock *, ParamReadStats> statsCache;
             das_hash_map<Function *, bool> shapeCache;
             das_hash_map<Function *, pair<bool,string>> autoOkCache;
+            das_hash_set<Function *> inlineCycleMembers;
             das_hash_map<ExprMakeBlock *, pair<bool,string>> invokeBlockShapeCache;
             das_hash_map<Function *, CrossVerdict> privateUseCache;
             das_hash_map<Function *, bool> cycleCache;
@@ -2134,7 +2143,7 @@ namespace das {
                     if ( !genericAlias.empty() ) {
                         ok = false;
                         why = "body carries a generic alias type<" + genericAlias + ">";
-                    } else if ( isRecursiveThroughInlineGraph(fn, moduleAutoCfg) ) {
+                    } else if ( isRecursiveThroughInlineGraph(fn, moduleAutoCfg, inlineCycleMembers) ) {
                         ok = false;
                         why = "recursive through the inline graph";
                     }
@@ -3599,6 +3608,10 @@ namespace das {
         });
         for ( auto fn : order ) {
             patch.processFunction(fn);
+            if ( patch.splicedCallers.count(fn) ) {
+                budgetCache.erase(fn);
+                blockBudgetCache.erase(fn);
+            }
             if ( failed() ) break;
         }
         for ( auto fn : patch.splicedCallers ) InferFlagRefresh(fn, forceInscopePod).run();

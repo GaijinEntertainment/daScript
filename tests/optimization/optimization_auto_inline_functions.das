@@ -934,25 +934,20 @@ def test_auto_inline_log(t : T?) {
     let log = compiled.issues
     let node_lines <- over_budget_lines(log, "over_nodes")
     let loop_lines <- over_budget_lines(log, "over_loop")
-    let unrolled_lines <- over_budget_lines(log, "over_loop_of_known_passes")
     let locals_lines <- over_budget_lines(log, "over_locals")
-    let all_present = (!empty(node_lines) && !empty(loop_lines)
-        && !empty(unrolled_lines) && !empty(locals_lines))
+    let all_present = !empty(node_lines) && !empty(loop_lines) && !empty(locals_lines)
     t |> success(all_present, "a line for each over-budget callee: {log}")
     return if (!all_present)
     t |> success(find(node_lines[0], "_over_budget_log_fixture.das:11:4: ") >= 0, node_lines[0])
-    t |> success(ends_with(node_lines[0], " nodes, budget 32 (auto_inline_cost)"), node_lines[0])
+    t |> success(ends_with(node_lines[0], " nodes, budget 64 (auto_inline_cost)"), node_lines[0])
     t |> success(ends_with(loop_lines[0], ": has a loop"), loop_lines[0])
-    for (line in unrolled_lines) {
-        t |> success(ends_with(line, ": has a loop"), line)
-    }
     t |> success(ends_with(locals_lines[0], ": 800 bytes of locals, limit 512"), locals_lines[0])
     t |> equal(length(node_lines), length(loop_lines), "two calls, one line a round")
     t |> success(!empty(over_budget_lines(log, "+")), "an operator site has a line: {log}")
     for (name in ["fits", "over_in_fenced_caller", "over_once"]) {
         t |> success(empty(over_budget_lines(log, name)), "{name} has no line: {log}")
     }
-    for (name in ["fits", "old_fits", "spare_fits"]) {
+    for (name in ["fits", "old_fits", "spare_fits", "over_loop_of_known_passes"]) {
         t |> success(find(log, "AUTO-INLINE {name} into main at ") >= 0, "{name} spliced: {log}")
     }
     let declined <- lines_with(log, ": kept_call: annotated function [sideeffects]")
