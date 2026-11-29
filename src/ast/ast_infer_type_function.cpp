@@ -2359,11 +2359,8 @@ namespace das {
     }
     Variable *InferTypes::findMatchingBlockOrLambdaVariable(const string &name) {
         // local (that on the stack)
-        for (auto it = local.rbegin(); it != local.rend(); ++it) {
-            auto var = *it;
-            if (var->name == name || var->aka == name) {
-                return var;
-            }
+        if (auto var = local.findLast(name)) {
+            return var;
         }
         // block arguments
         for (auto it = blocks.rbegin(); it != blocks.rend(); ++it) {
