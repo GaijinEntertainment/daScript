@@ -1634,12 +1634,9 @@ namespace das {
                         }
                     }
                 }
-                for (auto &lv : local) {
-                    if (lv->name == part) {
-                        error("can't destructure into " + part + ", name is shadowed by local variable " + lv->name + ": " + describeType(lv->type) + " at line " + to_string(lv->at.line), "", "",
-                              varAt, shadowError);
-                        break;
-                    }
+                if (auto lv = local.findFirstNamed(part)) {
+                    error("can't destructure into " + part + ", name is shadowed by local variable " + lv->name + ": " + describeType(lv->type) + " at line " + to_string(lv->at.line), "", "",
+                          varAt, shadowError);
                 }
                 if (auto eW = hasMatchingWith(part)) {
                     error("can't destructure into " + part + ", name is shadowed by with expression at line " + to_string(eW->at.line), "", "",

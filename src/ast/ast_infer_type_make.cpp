@@ -70,11 +70,9 @@ namespace das {
                           expr->at, CompilationError::invalid_generator_argument_count);
                 } else {
                     // TODO: check validity of the generator type
-                    CaptureLambda cl(func && func->isClassMethod);
+                    CaptureLambda cl(func && func->isClassMethod, local);
                     // we can only capture in-scope variables
                     // i.e stuff BEFORE the scope
-                    for (auto &lv : local)
-                        cl.scope.insert(lv);
                     for (auto &bls : blocks) {
                         for (auto &blv : bls->arguments) {
                             cl.scope.insert(blv);
@@ -236,11 +234,9 @@ namespace das {
                 error("can't infer lambda block type", "", "",
                   expr->at, CompilationError::not_resolved_yet_lambda_block);
             } else {
-                CaptureLambda cl(func && func->isClassMethod);
+                CaptureLambda cl(func && func->isClassMethod, local);
                 // we can only capture in-scope variables
                 // i.e stuff BEFORE the scope
-                for (auto &lv : local)
-                    cl.scope.insert(lv);
                 for (auto &bls : blocks) {
                     for (auto &blv : bls->arguments) {
                         cl.scope.insert(blv);
