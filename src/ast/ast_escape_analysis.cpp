@@ -758,7 +758,8 @@ namespace das {
         changed = true;
         while ( changed ) {
             changed = false;
-            for ( auto b : cfg.blocks ) {
+            for ( auto it = cfg.blocks.rbegin(); it != cfg.blocks.rend(); ++it ) {
+                auto b = *it;
                 auto & out = f.block[b->id].liveOut;
                 for ( auto s : b->succ ) {
                     for ( auto o : f.block[s->id].liveIn ) {
