@@ -296,8 +296,6 @@ namespace das {
                     stmt->visit(reads);
                 }
             }
-            // backward liveness to fixpoint. blocks are numbered in creation order, so
-            // reverse order approximates reverse topological order and converges fast
             vector<uint64_t> live(nw);
             auto applyBackward = [&]( DseStmt & SI, vector<uint64_t> & lv ) {
                 for ( int k : SI.kills ) lv[k>>6] &= ~(1ull<<(k&63));
