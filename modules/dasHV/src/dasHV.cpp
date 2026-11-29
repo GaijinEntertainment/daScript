@@ -5,6 +5,7 @@
 #include <mutex>
 #include <cstdlib>
 #include <chrono>
+#include <csignal>
 
 #include "../../../src/builtin/module_builtin_rtti.h"
 
@@ -1862,6 +1863,9 @@ public:
         // harness sits on. Initialize once here, before any context runs.
         WSADATA wsaData;
         WSAStartup(MAKEWORD(2, 2), &wsaData);
+#else
+        // modules/dasHV/ARCHITECTURE.md#broken-pipe-signal
+        signal(SIGPIPE, SIG_IGN);
 #endif
         // libhv defaults to file_logger (libhv.YYYYMMDD.log in the working directory).
         //   DASLIVE_HV_LOG=stderr (or =1)  → redirect libhv to stderr

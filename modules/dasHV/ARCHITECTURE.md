@@ -78,3 +78,15 @@ stopped between the check and the post cannot hang the program and a send the ca
 fail is never written later; a send the loop serves in the same instant wins the lock first
 and its result is the answer. The record is shared between the caller and the posted event
 and holds its own copy of the payload, so neither side reads memory the other has freed.
+
+## The broken-pipe signal is off {#broken-pipe-signal}
+
+A process that writes to a socket whose peer has gone gets `SIGPIPE`, and the default action
+of that signal ends the process. libhv turns the signal off only where it creates an event
+loop (`hloop_init`); its synchronous client writes with a plain `send` and creates no loop, so
+a program that only makes requests keeps the default. On macOS the first write after the
+peer's reset raises the signal, on Linux the second one does. `Module_HV` turns the signal off
+for the process when the module is created, on every platform that has it. The write then
+fails with an error, the request fails, and the das caller gets a null response, as it does
+for a refused connection. A supervisor that polls the health of a child it has just ended
+(`utils/watchdog`) depends on this.
