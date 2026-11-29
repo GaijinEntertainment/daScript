@@ -13,7 +13,7 @@
 (function () {
     "use strict";
 
-    var FRAME_SRC = "run-frame.html?v=5";
+    var FRAME_SRC = "run-frame.html?v=6";
 
     var host = null;        // element the frames live in
     var current = null;     // frame serving the run in flight (or the idle one)
@@ -40,8 +40,39 @@
     // per PROCESS and reclaim it lazily, so a session of runs walked the
     // process to "wasm streaming compile failed: out of memory" — a wedge that
     // survives reloads (same process) until the tab is closed.
+    //
+    // The runtime is a PAIR: the glue script's inline-JS table (ASM_CONSTS) is
+    // keyed by addresses inside the wasm it was linked with. So the page also
+    // fetches daslang_static.js, once, beside the wasm, and every frame runs
+    // that copy. A frame that fetched the script itself got the server's copy
+    // of the moment: after a deploy that is a newer script against this page's
+    // older module, and the first inline-JS call (audio) dies with
+    // "ASM_CONSTS[code] is not a function".
     var WASM_URL = "daslang_static.wasm";
-    var wasmModulePromise = null;
+    var SCRIPT_URL = "daslang_static.js";
+    // Written by the deploy from the pair's bytes; a server without it (a local
+    // rig) answers 404 and the pair is fetched by its bare names.
+    var BUILD_ID_URL = "build-id.txt";
+    // { generation, script: Promise<blob URL>, module: Promise<WebAssembly.Module> }
+    var runtime = null;
+    var runtimeGeneration = 0;
+
+    // Both files are requested under the deploy's build id, so the HTTP cache
+    // can never pair one deploy's script with another's wasm.
+    // The body is read on every answer, a 404 too: a response left unread
+    // stays an open request, and the page never reaches network idle.
+    function fetchBuildId() {
+        return fetch(BUILD_ID_URL, { cache: "no-store" })
+            .then(function (r) {
+                return r.text().then(function (text) { return r.ok ? text.trim() : ""; });
+            })
+            .then(function (id) { return /^[0-9a-f]{8,64}$/.test(id) ? id : ""; })
+            .catch(function () { return ""; });
+    }
+
+    function stamped(url, buildId) {
+        return buildId ? url + "?b=" + buildId : url;
+    }
 
     // ── load progress ────────────────────────────────────────────────────────
     // The runtime is ~40MB and the Run button is dead until it lands, so the
@@ -71,9 +102,13 @@
     // link that is still moving bytes is never cut off.
     var STALL_MS = 30000;
 
-    function fetchRuntimeWithStallGuard() {
-        return fetch(WASM_URL).then(function (r) {
-            if (!r.ok) throw new Error("HTTP " + r.status + " fetching " + WASM_URL);
+    function fetchRuntimeWithStallGuard(url) {
+        return fetch(url).then(function (r) {
+            if (!r.ok) {
+                // An error body left unread stays an open request.
+                if (r.body) r.body.cancel().catch(function () {});
+                throw new Error("HTTP " + r.status + " fetching " + WASM_URL);
+            }
             if (!r.body || typeof TransformStream === "undefined") return r;
             var total = +r.headers.get("Content-Length") || 0;
             var loaded = 0;
@@ -108,30 +143,88 @@
         });
     }
 
-    function compileRuntime() {
-        if (!wasmModulePromise) {
-            wasmModulePromise = fetchRuntimeWithStallGuard()
-                .then(function (r) { return WebAssembly.compileStreaming(r); })
-                .then(function (mod) { reportProgress("start", 1); return mod; })
-                .catch(function (e) {
-                    // The ladder the emscripten glue always had: streaming compile
-                    // hard-requires the application/wasm MIME type, and losing the
-                    // ArrayBuffer arm turned a warn-and-work server into a dead
-                    // page. One retry also covers a mid-stream stall.
-                    console.warn("wasm streaming compile failed, retrying as ArrayBuffer:", e);
-                    return fetchRuntimeWithStallGuard()
-                        .then(function (r) { return r.arrayBuffer(); })
-                        .then(function (bytes) { return WebAssembly.compile(bytes); });
-                })
-                .catch(function (e) {
-                    // Drop the failed promise so a revive() retries the compile —
-                    // an OOM here is often transient (the old page's module not
-                    // yet collected), and a pinned rejection would make it final.
-                    wasmModulePromise = null;
-                    throw e;
+    function compileRuntime(url) {
+        return fetchRuntimeWithStallGuard(url)
+            .then(function (r) { return WebAssembly.compileStreaming(r); })
+            .then(function (mod) { reportProgress("start", 1); return mod; })
+            .catch(function (e) {
+                // The ladder the emscripten glue always had: streaming compile
+                // hard-requires the application/wasm MIME type, and losing the
+                // ArrayBuffer arm turned a warn-and-work server into a dead
+                // page. One retry also covers a mid-stream stall.
+                console.warn("wasm streaming compile failed, retrying as ArrayBuffer:", e);
+                return fetchRuntimeWithStallGuard(url)
+                    .then(function (r) { return r.arrayBuffer(); })
+                    .then(function (bytes) { return WebAssembly.compile(bytes); });
+            });
+    }
+
+    function fetchRuntimeScript(url) {
+        return fetch(url)
+            .then(function (r) {
+                return r.text().then(function (text) {
+                    if (!r.ok) throw new Error("HTTP " + r.status + " fetching " + SCRIPT_URL);
+                    return text;
                 });
-        }
-        return wasmModulePromise;
+            });
+    }
+
+    // A frame hears of a failed pair when it asks for the script, whichever
+    // half failed, so the error carries the half and the frame can say which.
+    function failedHalf(half) {
+        return function (e) {
+            var err = new Error(String((e && e.message) || e));
+            err.half = half;
+            throw err;
+        };
+    }
+
+    function describeFailure(e) {
+        var detail = String((e && e.message) || e);
+        if (e && e.half === "wasm") return "wasm compile failed: " + detail;
+        if (e && e.half === "script") return "daslang_static.js failed to load: " + detail;
+        return detail;
+    }
+
+    // The pair this page runs, fetched once. A failed half drops the whole
+    // pair, so a revive() fetches both again — an OOM compile is often
+    // transient (the old page's module not yet collected), and a pinned
+    // rejection would make it final. Frames carry the generation they took the
+    // script from, so a frame never gets one fetch's script with another's module.
+    function loadRuntime() {
+        if (runtime) return runtime;
+        var mine = { generation: ++runtimeGeneration };
+        var pair = fetchBuildId().then(function (id) {
+            return Promise.all([
+                fetchRuntimeScript(stamped(SCRIPT_URL, id)).catch(failedHalf("script")),
+                compileRuntime(stamped(WASM_URL, id)).catch(failedHalf("wasm")),
+            ]).then(function (halves) {
+                // The id only names the cache entry: the server answers each
+                // request from whichever release is current. A deploy that
+                // lands between the two requests gives one half of each build,
+                // so ask again — a changed id fails this fetch, and the page
+                // builds a new frame, which fetches the pair again.
+                return fetchBuildId().then(function (after) {
+                    if (after !== id) throw new Error("the site was deployed while the runtime was loading");
+                    // The blob is made only for a pair that holds, and never
+                    // revoked: a frame's pthread pool spawns workers from its
+                    // URL for as long as the program runs.
+                    var blob = new Blob([halves[0]], { type: "text/javascript" });
+                    return { url: URL.createObjectURL(blob), module: halves[1] };
+                });
+            });
+        }).catch(function (e) {
+            if (runtime === mine) runtime = null;
+            throw e;
+        });
+        mine.script = pair.then(function (p) { return p.url; });
+        mine.module = pair.then(function (p) { return p.module; });
+        // Errors surface through the frame protocol; these keep a failure no
+        // frame has asked about yet from logging as an unhandled rejection.
+        mine.script.catch(function () {});
+        mine.module.catch(function () {});
+        runtime = mine;
+        return mine;
     }
 
     function makeFrame() {
@@ -260,26 +353,50 @@
         // stays `current` (and alive, posting) until the next run() promotes the
         // spare, and its messages must not clear a state it did not own. A bare
         // fps tick is not life — the meter ticks from frame load; value > 0 is.
-        if (rec === current && msg.type !== "need-wasm-module" && msg.type !== "ready"
+        if (rec === current && msg.type !== "need-runtime-script" && msg.type !== "need-wasm-module"
+            && msg.type !== "ready"
             && (msg.type !== "fps" || msg.value > 0)) {
             if (typeof window.pgProgramActivity === "function") window.pgProgramActivity(msg.type, rec.runToken);
         }
 
         switch (msg.type) {
-            case "need-wasm-module":
-                // Ack immediately: the compile can take seconds, and without an
-                // ack the frame cannot tell "parent is compiling" from "parent
-                // predates this protocol" (where it falls back to self-compile).
+            case "need-runtime-script":
+                // Ack immediately, as below: without it the frame cannot tell
+                // "parent is fetching" from "parent predates this protocol"
+                // (where it falls back to the server's script).
                 (function (target) {
                     function deliver(payload) {
                         try { target.postMessage(payload, window.location.origin); } catch (e) { /* frame gone */ }
                     }
+                    deliver({ type: "runtime-script-pending" });
+                    var rt = loadRuntime();
+                    rt.script.then(
+                        function (url) { deliver({ type: "runtime-script", url: url, generation: rt.generation }); },
+                        function (e) { deliver({ type: "runtime-script", url: null, error: describeFailure(e) }); }
+                    );
+                })(ev.source);
+                break;
+            case "need-wasm-module":
+                // Ack immediately: the compile can take seconds, and without an
+                // ack the frame cannot tell "parent is compiling" from "parent
+                // predates this protocol" (where it falls back to self-compile).
+                (function (target, generation) {
+                    function deliver(payload) {
+                        try { target.postMessage(payload, window.location.origin); } catch (e) { /* frame gone */ }
+                    }
                     deliver({ type: "wasm-module-pending" });
-                    compileRuntime().then(
+                    var rt = loadRuntime();
+                    if (generation && generation !== rt.generation) {
+                        // The pair was fetched again after this frame took its
+                        // script. The abort makes the page build a new frame.
+                        deliver({ type: "wasm-module", module: null, error: "the runtime was fetched again after this frame took its script" });
+                        return;
+                    }
+                    rt.module.then(
                         function (mod) { deliver({ type: "wasm-module", module: mod }); },
                         function (e) { deliver({ type: "wasm-module", module: null, error: String((e && e.message) || e) }); }
                     );
-                })(ev.source);
+                })(ev.source, msg.generation);
                 break;
             case "ready":
                 rec.ready = true;
@@ -338,9 +455,9 @@
                 reportProgress("dead", 0);
                 return;
             }
-            // Start the one compile now — the spare is about to ask for it.
-            // Errors surface through the frame protocol, not here.
-            compileRuntime().catch(function () {});
+            // Start the one fetch and compile now — the spare is about to ask
+            // for both halves.
+            loadRuntime();
             ensureSpare();
         },
 
@@ -364,8 +481,8 @@
         // the abort was the process's wasm memory, since that outlives reloads.
         // A Run click is the user's explicit "try again": rebuild the spare and
         // reset the abort budget. Cheap — a new frame reuses the compiled
-        // module, and a failed parent compile retries because compileRuntime()
-        // drops its promise on rejection. Returns whether it revived anything;
+        // module, and a failed parent fetch or compile retries because
+        // loadRuntime() drops the pair on rejection. Returns whether it revived anything;
         // false means a spare is already standing (loading or ready), or a
         // revive just ran — the cooldown keeps a click storm on a structurally
         // dead page (no runtime to fetch at all) from stacking abort budgets.

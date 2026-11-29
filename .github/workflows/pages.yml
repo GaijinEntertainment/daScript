@@ -351,6 +351,11 @@ jobs:
             # Copy WASM artifacts — known-present after the guard above.
             cp web/output/daslang_static.js _site/playground/
             cp web/output/daslang_static.wasm _site/playground/
+            # The pair's identity, from its bytes. The playground asks for both
+            # files under it (playground-runner.js), so a browser cache never
+            # pairs this deploy's script with another deploy's wasm.
+            cat web/output/daslang_static.js web/output/daslang_static.wasm \
+                | sha256sum | cut -c1-16 > _site/playground/build-id.txt
             cp web/output/daslang_static.js _site/files/wasm/
             cp web/output/daslang_static.wasm _site/files/wasm/
             # Pull samples from site/playground/samples — that directory is the

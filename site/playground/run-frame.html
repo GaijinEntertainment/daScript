@@ -175,11 +175,21 @@
         })();
     }
 
+    // Which fetch of the runtime pair the parent handed this frame's script from;
+    // sent back with need-wasm-module so the module comes from the same fetch.
+    var runtimeGeneration = 0;
+
+    function abortRuntime(message) {
+        var explanation = dasWasmGate.explain(message);
+        post({ type: "aborted", message: message + (explanation ? " - " + explanation : "") });
+    }
+
     window.Module = {
         canvas: canvas,
         // Threaded build: pthread workers resolve their script from
         // mainScriptUrlOrBlob. Name it explicitly — document.currentScript is null
         // under some load paths, and the pool would otherwise spawn Worker(undefined).
+        // loadRuntimeScript() replaces it with the URL the script really came from.
         mainScriptUrlOrBlob: "daslang_static.js",
         // One compile per page: the parent compiles the runtime wasm once and
         // every frame instantiates that module — instances share the machine
@@ -192,10 +202,7 @@
         // without the wasm MIME type degrades to a warning, not a dead frame.
         instantiateWasm: function (imports, done) {
             var settled = false, acked = false;
-            function fail(message) {
-                var explanation = dasWasmGate.explain(message);
-                post({ type: "aborted", message: message + (explanation ? " - " + explanation : "") });
-            }
+            var fail = abortRuntime;
             function onModuleMsg(ev) {
                 if (ev.origin !== window.location.origin) return;
                 var m = ev.data;
@@ -214,7 +221,7 @@
                 }
             }
             window.addEventListener("message", onModuleMsg);
-            post({ type: "need-wasm-module" });
+            post({ type: "need-wasm-module", generation: runtimeGeneration });
             setTimeout(function () {
                 if (settled || acked) return;
                 settled = true;
@@ -356,12 +363,48 @@
         post({ type: "aborted", message: refusal.title + " " + refusal.text });
         return;
     }
-    var s = document.createElement("script");
-    s.src = "daslang_static.js";
-    s.async = true;
-    s.onerror = function () {
-        post({ type: "aborted", message: "daslang_static.js failed to load" });
-    };
-    document.head.appendChild(s);
+    function loadRuntimeScript(url) {
+        window.Module.mainScriptUrlOrBlob = url;
+        var s = document.createElement("script");
+        s.src = url;
+        s.async = true;
+        s.onerror = function () {
+            post({ type: "aborted", message: "daslang_static.js failed to load" });
+        };
+        document.head.appendChild(s);
+    }
+
+    // The script comes from the parent, which fetched it beside the wasm it
+    // compiled: the two are one build, and the server's copy of the moment may
+    // be a newer deploy's (see playground-runner.js). A parent that predates
+    // the protocol never acks, and after a short wait the frame takes the
+    // server's script, as it always did.
+    (function requestRuntimeScript() {
+        var settled = false, acked = false;
+        function onScriptMsg(ev) {
+            if (ev.origin !== window.location.origin) return;
+            var m = ev.data;
+            if (!m || typeof m !== "object") return;
+            if (m.type === "runtime-script-pending") { acked = true; return; }
+            if (m.type !== "runtime-script" || settled) return;
+            settled = true;
+            window.removeEventListener("message", onScriptMsg);
+            if (m.url) {
+                runtimeGeneration = m.generation || 0;
+                loadRuntimeScript(m.url);
+            } else {
+                // The parent names the half that failed, script or wasm.
+                abortRuntime(m.error || "the runtime failed to load");
+            }
+        }
+        window.addEventListener("message", onScriptMsg);
+        post({ type: "need-runtime-script" });
+        setTimeout(function () {
+            if (settled || acked) return;
+            settled = true;
+            window.removeEventListener("message", onScriptMsg);
+            loadRuntimeScript("daslang_static.js");
+        }, 2000);
+    })();
 })();
 </script>
