@@ -16,6 +16,7 @@
 
 #include "daScript/simulate/aot.h"
 #include "daScript/simulate/aot_builtin_jit.h"
+#include "daScript/simulate/aot_builtin_dasbind.h"
 #include "daScript/simulate/aot_builtin.h"
 #include "daScript/simulate/aot_builtin_rtti.h"       // builtin_getFunctionByMnh
 #include "daScript/simulate/debug_info.h"
@@ -596,6 +597,22 @@ namespace das {
         context->invoke(block, args, nullptr, at);
     }
 
+    // an in-memory engine's teardown, here and not in the emitter: a host may drop shared modules
+    // after loading, and a context outliving the emitter still has to free its engine
+    void jit_free_engine ( void * llvm_ee, void * llvm_context ) {
+        auto lib = dasbind_get_library("llvm");
+        if ( !lib ) return;
+        typedef void ( * LlvmDisposeFn ) ( void * );
+        auto runStaticDestructors = (LlvmDisposeFn) getFunctionAddress(lib, "LLVMRunStaticDestructors");
+        auto disposeEngine = (LlvmDisposeFn) getFunctionAddress(lib, "LLVMDisposeExecutionEngine");
+        auto disposeContext = (LlvmDisposeFn) getFunctionAddress(lib, "LLVMContextDispose");
+        if ( llvm_ee && runStaticDestructors && disposeEngine ) {
+            runStaticDestructors(llvm_ee);
+            disposeEngine(llvm_ee);
+        }
+        if ( llvm_context && disposeContext ) disposeContext(llvm_context);
+    }
+
     class Module_Jit : public Module {
     public:
         Module_Jit() : Module("jit") {
@@ -782,6 +799,9 @@ namespace das {
             addExternInline<DAS_BIND_FUN(jit_get_jit_state)>(*this, lib,  "get_jit_state",
                 SideEffects::worstDefault, "jit_get_jit_state")
                     ->args({"block","context","at"});
+            addExternInline<DAS_BIND_FUN(jit_free_engine)>(*this, lib, "free_jit_engine",
+                SideEffects::worstDefault, "jit_free_engine")
+                    ->args({"llvm_ee","llvm_ctx"});
             addConstant<uint32_t>(*this, "SIZE_OF_PROLOGUE", uint32_t(sizeof(Prologue)));
             addConstant<uint32_t>(*this, "SIZE_OF_SIMNODE_INTEROP", uint32_t(sizeof(SimNode_AotInteropBase)));
             addConstant<uint32_t>(*this, "CONTEXT_OFFSET_OF_EVAL_TOP", uint32_t(uint32_t(offsetof(Context, stack) + offsetof(StackAllocator, evalTop))));
