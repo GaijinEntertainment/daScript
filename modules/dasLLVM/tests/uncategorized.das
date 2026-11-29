@@ -561,3 +561,44 @@ def test_cross_default_machine_is_the_targets(t : T?) {
     LLVMDisposeMessage(machine_triple)
     LLVMDisposeTargetMachine(tm)
 }
+
+[test(description = "the add of a float2 carried through a loop with mixed lane math is two scalar adds and the chain gives the scalar formula's bits, while a loop over float2 arrays keeps its packed add", timeout = 1200)]
+def test_float2_is_emitted_lane_by_lane(t : T?) {
+    let out = jit_dump(t, "modules/dasLLVM/tests/_float2_lanes_root.das", [])
+    t |> success(find(out, "LANES chain_matches_scalar=true sum=6.75") >= 0,
+        "the chain equals the scalar formula and the array sum is right: {tail(out)}")
+    let chain = function_ir(out, "`carried_chain Cf Cf Ci implementation")
+    t |> success(!empty(chain), "the dump carries carried_chain: {tail(out)}")
+    let steps = named_block_ir(chain, "for_start")
+    t |> success(!empty(steps), "carried_chain keeps its loop block: {chain}")
+    t |> equal(-1, find(steps, "fadd <2 x float>"),
+        "inside the loop the add of the carried float2 is two scalar adds:\n{chain}")
+    let float2_array = "1`Lt`f2`Gt`A"
+    let arrays = function_ir(out,
+        "`add_arrays {float2_array} C{float2_array} C{float2_array} implementation")
+    t |> success(!empty(arrays), "the dump carries add_arrays: {tail(out)}")
+    t |> success(find(arrays, "fadd <2 x float>") >= 0,
+        "the array loop adds both lanes at once:\n{arrays}")
+}
+
+//! the packed float2 operations `fn_ir` holds
+def private packed_float2_ops(fn_ir : string) : array<string> {
+    return <- [for (op in fixed_array("fadd", "fsub", "fmul", "fdiv", "fneg")); op;
+        where find(fn_ir, "{op} <2 x float>") >= 0]
+}
+
+[test(description = "every float2 arithmetic operator, its compound form, the negation, the dot product and the length family leave the emitter as scalar lane operations, and the operators give the scalar formula's bits", timeout = 1200)]
+def test_every_float2_operator_is_emitted_lane_by_lane(t : T?) {
+    let optimized = jit_dump(t, "modules/dasLLVM/tests/_float2_lanes_root.das", [])
+    t |> success(find(optimized, "LANES operators_match_scalar=true lengths_positive=true") >= 0,
+        "the operators equal the scalar formula: {tail(optimized)}")
+    let emitted = jit_dump(t, "modules/dasLLVM/tests/_float2_lanes_root.das",
+        ["--jit-opt-level=0"])
+    for (name in fixed_array("every_operator", "every_length")) {
+        let fn_ir = function_ir(emitted, "`{name} Cf Cf Cf Cf implementation")
+        t |> success(!empty(fn_ir), "the unoptimized dump carries {name}: {tail(emitted)}")
+        var inscope packed <- packed_float2_ops(fn_ir)
+        t |> success(empty(packed),
+            "{name} holds no packed float2 operation, found {join(packed, ", ")}:\n{fn_ir}")
+    }
+}
