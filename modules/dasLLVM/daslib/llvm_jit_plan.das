@@ -33,7 +33,7 @@ require jit
 // llvm_macro.das, llvm_jit_common.das, runtime helper ABI, default
 // target triple). Cache filenames fold this in, so a bump makes every
 // previously written DLL miss the cache on the next run and get GC'd.
-let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0xD9ul   // float2 arithmetic is emitted lane by lane
+let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0xDBul   // panic wrappers
 
 let public JIT_FNV_PRIME : uint64 = 1099511628211ul
 
@@ -41,6 +41,117 @@ let public JIT_FNV_PRIME : uint64 = 1099511628211ul
 // NON-bit-exact, default off, +8-10% e2e. nnan|ninf|arcp|afn are deliberately NOT stamped: engine
 // kernels make real infs; the arcp+ninf rcp div yields inf*0=NaN.
 var public g_jit_fast_math = false
+
+//! the wrapper of a JIT function nothing outside JIT code needs
+enum public JitWrappers {
+    automatic   //!< a panic wrapper, unless interpreted code uses the function
+    panic       //!< a wrapper that fails naming the function
+    wrapper     //!< the real wrapper the interpreter calls
+}
+
+var public g_jit_wrappers = JitWrappers.automatic
+
+//! the plan's functions that get a panic wrapper, by `intptr(fun)`
+var public g_panic_wrapped : table<uint64; bool>
+
+//! the state a mode takes when no flag names one
+[arch(at = "../ARCHITECTURE_JIT_ENTRY.md#panic-wrappers")]
+def public jit_mode_wrappers(aot, standalone : bool) : JitWrappers {
+    if (aot) return JitWrappers.wrapper
+    return standalone ? JitWrappers.panic : JitWrappers.automatic
+}
+
+[arch(at = "../ARCHITECTURE_JIT_ENTRY.md#panic-wrappers")]
+def public jit_wrappers_of(flag_value : string; mode_choice : JitWrappers;
+                           announce : bool) : JitWrappers {
+    var named = mode_choice
+    if (flag_value == "wrapper") {
+        named = JitWrappers.wrapper
+    } elif (flag_value == "panic") {
+        named = JitWrappers.panic
+    } elif (flag_value == "auto") {
+        named = JitWrappers.automatic
+    } elif (announce && !empty(flag_value)) {
+        to_log(LOG_ERROR, "LLVM JIT: --jit-wrappers takes wrapper, panic or auto, "
+            + "not '{flag_value}' - ignored\n")
+    }
+    if (announce && named != mode_choice) {
+        to_log(LOG_WARNING,
+            "LLVM JIT: --jit-wrappers={flag_value} replaces this mode's wrapper state\n")
+    }
+    return named
+}
+
+//! bit 9 of the function flags is `addr`, a keyword no field spells
+let private FUNCTION_FLAG_ADDR = 1u << 9u
+
+[arch(at = "../ARCHITECTURE_JIT_ENTRY.md#panic-wrappers")]
+def public has_outside_mark(fun : FunctionPtr) : bool {
+    let initializer = (empty(fun.arguments) && fun.result != null
+        && fun.result.baseType == Type.tStructure && fun.result.structType != null
+        && fun.name == fun.result.structType.name)
+    return (initializer || fun.flags.exports || fun.flags.init || fun.flags.shutdown
+        || fun.flags.macroInit || (uint(fun.flags) & FUNCTION_FLAG_ADDR) != 0u
+        || fun.flags._lambda || fun.flags._generator || fun.moreFlags.addressTaken
+        || fun.moreFlags.pinvoke || fun.moreFlags.macroFunction
+        || fun.moreFlags.lateInit || fun.moreFlags.lateShutdown)
+}
+
+//! the functions a body or a global's initializer takes by `@@`:
+//! the compiler's own address flags stop at the module's edge
+class private AddressedScan : AstVisitor {
+    addressed : table<uint64; bool>
+    def override preVisitExprAddr(expr : ExprAddr?) : void {
+        if (expr.func != null) {
+            addressed |> insert(intptr(expr.func), true)
+        }
+    }
+}
+
+//! fills `g_panic_wrapped` for `selected`, the JIT's functions
+[arch(at = "../ARCHITECTURE_JIT_ENTRY.md#panic-wrappers")]
+def public settle_panic_wrappers(prog : Program?; selected : array<FunctionPtr>) {
+    g_panic_wrapped |> clear()
+    return if (g_jit_wrappers == JitWrappers.wrapper)
+    var scan = new AddressedScan()
+    make_visitor(*scan) $(adapter) {
+        for (fun in selected) {
+            visit(fun, adapter)
+        }
+        prog |> for_each_module() $(mod) {
+            mod |> for_each_global() $(var pvar) {
+                if (pvar.init != null) {
+                    visit(pvar.init, adapter)
+                }
+            }
+        }
+    }
+    var reached <- scan.addressed
+    unsafe {
+        delete scan
+    }
+    if (g_jit_wrappers == JitWrappers.automatic) {
+        let taken <- {for (fun in selected); intptr(fun) => true}
+        prog |> for_each_module() $(mod) {
+            mod |> for_each_function("") $(fun) {
+                return if (taken |> key_exists(intptr(fun)))
+                get_use_functions(fun) $(callee) {
+                    reached |> insert(intptr(callee), true)
+                }
+            }
+            mod |> for_each_global() $(pvar) {
+                get_use_functions(pvar) $(callee) {
+                    reached |> insert(intptr(callee), true)
+                }
+            }
+        }
+    }
+    for (fun in selected) {
+        if (!has_outside_mark(fun) && !(reached |> key_exists(intptr(fun)))) {
+            g_panic_wrapped |> insert(intptr(fun), true)
+        }
+    }
+}
 
 //! the host's DAS_FAST_INTEGER_MOD, the jit module's constant
 let public JIT_HOST_FAST_INTEGER_MOD : bool = DAS_FAST_INTEGER_MOD
@@ -617,6 +728,7 @@ def public jit_env_salt(opt_level : int; size_level : int; emit_prologue : bool;
     h = (h ^ (g_jit_fast_math ? 1ul : 0ul)) * JIT_FNV_PRIME   // fast-math changes codegen → distinct cache
     h = (h ^ (JIT_HOST_FAST_INTEGER_MOD ? 1ul : 0ul)) * JIT_FNV_PRIME
     h = (h ^ (g_jit_strict_aliasing ? 1ul : 0ul)) * JIT_FNV_PRIME
+    h = (h ^ uint64(int(g_jit_wrappers))) * JIT_FNV_PRIME
     h = (h ^ ((sanitize.address ? 1ul : 0ul) | (sanitize.undefined ? 2ul : 0ul) | (JIT_HOST_ASAN ? 4ul : 0ul))) * JIT_FNV_PRIME
     // split-built and monolith DLLs differ in inlining — never share a cache entry (bool only: partition count is data-driven)
     h = (h ^ (split ? 1ul : 0ul)) * JIT_FNV_PRIME
@@ -1119,7 +1231,22 @@ def public fold_jit_only_inputs(prog : Program?; funcs : array<FunctionPtr>; see
     h = fold_llvm_code_hints(funcs, h)
     h = fold_function_hints(funcs, h)
     h = fold_strict_aliasing_exclusions(funcs, h)
+    h = fold_panic_wrappers(funcs, h)
     return fold_extern_slot_names(prog, funcs, h)
+}
+
+//! the panic wrappers, each after the name of its function: a caller
+//! outside the JIT set changes one without changing any AOT hash
+[arch(at = "../ARCHITECTURE_JIT_ENTRY.md#hint-folds")]
+def public fold_panic_wrappers(funcs : array<FunctionPtr>; seed : uint64) : uint64 {
+    var h = seed
+    for (fn in funcs) {
+        if (g_panic_wrapped |> key_exists(intptr(fn))) {
+            h = (h ^ hash(get_mangled_name(fn))) * JIT_FNV_PRIME
+            h = (h ^ hash("panic_wrapper")) * JIT_FNV_PRIME
+        }
+    }
+    return h
 }
 
 //! the typed model's verdicts, each after the name of the function
@@ -1489,6 +1616,8 @@ def public make_jit_plan(prog : Program?; var ctx : Context?; announce : bool; c
     // that unless the program says otherwise; `options fast_math` still wins either way
     g_jit_fast_math = (prog._options |> find_arg("fast_math") ?as tBool ?? (prog.policies.fast_math || HOST_FAST_MATH)) || (prog._options |> find_arg("_jit_fast_math") ?as tBool ?? false)
     g_jit_strict_aliasing = prog._options |> find_arg("strict_aliasing") ?as tBool ?? true
+    g_jit_wrappers = jit_wrappers_of(cli_opts.wrappers |> unwrap_or(""),
+        jit_mode_wrappers(plan.emit_aot_object || plan.aot_host, plan.gen_exe), announce)
     resolve_static_option(plan, cli_opts, announce)
     resolve_cross_lib_options(plan, announce)
     resolve_sanitize_option(plan, cli_opts, prog, announce)
@@ -1549,6 +1678,7 @@ def public make_jit_plan(prog : Program?; var ctx : Context?; announce : bool; c
         }
     }
     settle_strict_aliasing(plan.candidates)
+    settle_panic_wrappers(prog, plan.candidates)
     // Content-address the DLL: distinct (AST + codegen version + opt flags) → distinct files, same
     // inputs → same filename → cache hit. Only in dll-mode with the default output path; a pinned
     // jit_output_path or an exe keeps the user's path.

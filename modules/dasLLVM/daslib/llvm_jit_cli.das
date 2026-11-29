@@ -97,6 +97,10 @@ struct public JitCliOptions {
     @clarg_doc = "JIT: instrument the emitted IR - address runs LLVM's asan pass, undefined runs LLVM's bounds check on every access to an object of known size, which reports through the ubsan runtime; address,undefined combines them and none turns both off. With no list, a daslang built under a sanitizer instruments with its own. The code calls the sanitizer runtime, so the host daslang must be built with it (-DDAS_USE_SANITIZER); an -exe or -lib links with -fsanitize= for the host's sanitizers and the requested ones, through clang++ unless --jit-path-to-linker names another driver. Script-level pin: options jit_sanitize = \"address\""
     sanitize : Option<string>
 
+    @clarg_name = "jit-wrappers"
+    @clarg_doc = "JIT: the wrapper the interpreter calls, for a JIT function nothing outside JIT code needs. wrapper keeps the real one; panic replaces it with one that fails naming the function, so LLVM sees every caller; auto does that unless an interpreted function or a global uses the function. Exported, init and finalize, macro, address-taken, lambda, generator and pinvoke functions and structure initializers always keep the real one. Default: wrapper for an AOT object or an AOT host, panic for -exe and -lib, auto for a JIT run"
+    wrappers : Option<string>
+
     @clarg_name = "jit-linker-string"
     @clarg_doc = "JIT: extra args inserted verbatim into the host linker cmd. POSIX/mingw drive a compiler driver (e.g. -fsanitize=undefined works); Windows-MSVC drives lld-link, so pass link.exe-style flags."
     linker_string : Option<string>

@@ -41,7 +41,7 @@ var LINK_WHOLE_LIB = false // when true, standalone exe links against the whole 
 
 // Read by tests-cpp/small/test_jit_emitter_pin.cpp: FNV-1a64 of the emitter sources
 // (normalized to LF; file list in the test)
-let LLVM_JIT_EMITTER_HASH : uint64 = 0x6de734d7aec3d25dul
+let LLVM_JIT_EMITTER_HASH : uint64 = 0xde1b1ad9e43f1d18ul
 
 [arch(at = "../ARCHITECTURE_FAST_MATH.md#never-fast-math")]
 def private apply_fast_math_to_module(m : LLVMOpaqueModule?) {
@@ -920,6 +920,9 @@ def public run_jit(prog : Program?; var ctx : Context?; cli_opts : JitCliOptions
         delete disableJitVisitor
     }
     mark_jit_selection(prog, funcs)
+    settle_panic_wrappers(prog, funcs)
+    to_log(LOG_INFO, "LLVM JIT: {length(g_panic_wrapped)} of {length(funcs)} functions "
+        + "get a panic wrapper\n")
     // emit_aot_object always writes an object even with no functions to emit (a fully-no_aot
     // module): an empty .o with just the fileinfo ctor, so the build always has the file it
     // expects and those functions interpret at load (as Program::linkCppAot skips them).
