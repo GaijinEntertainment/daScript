@@ -480,3 +480,44 @@ def test_annotated_block_declines_inline(t : T?) {
         t |> equal(target_annotated_block(), 60)
     }
 }
+
+def private block_literal_sites_source(sites : int) : string {
+    return build_string() $(w) {
+        w |> write("options gen2\ndef heavy(n : int; blk : block<(v : int) : int>) : int \{\n")
+        w |> write("    var buf : int[200]\n    buf[n % 200] = n\n    return invoke(blk, buf[0])\n\}\n")
+        w |> write("[export]\ndef main \{\n    var s = 0\n")
+        for (i in range(sites)) {
+            w |> write("    s += heavy({i}) $(v) => v + {i}\n")
+        }
+        w |> write("    print(\"\{s\}\\n\")\n\}\n")
+    }
+}
+
+[test(description = "24 block-literal call sites in one caller splice in as many inline rounds as four: no per-round frame budget holds them back")]
+def test_block_literal_sites_inline_in_one_round(t : T?) {
+    t |> equal(optimizer_log_lines(t, "block_sites_4", block_literal_sites_source(4), "INLINE: "),
+        optimizer_log_lines(t, "block_sites_24", block_literal_sites_source(24), "INLINE: "))
+}
+
+[test(description = "24 inlined calls of a callee with an 800-byte local leave the caller's frame as big as 4 do: the stack allocator gives each splice the slots of the one before")]
+def test_spliced_locals_share_the_frame(t : T?) {
+    t |> equal(compiled_frame_of(t, "frame_4", block_literal_sites_source(4), "main"),
+        compiled_frame_of(t, "frame_24", block_literal_sites_source(24), "main"))
+}
+
+def private scoped_calls_source(calls : int) : string {
+    return build_string() $(w) {
+        w |> write("options gen2\nvar g_seed = 3\ndef plain(n : int) : int \{\n    var buf : int[100]\n    buf[n % 100] = n\n    return buf[0] + 1\n\}\n")
+        w |> write("[export]\ndef main \{\n    var s = 0\n    let k = g_seed\n")
+        for (i in range(calls)) {
+            w |> write("    s += plain(k + {i})\n")
+        }
+        w |> write("    print(\"\{s\}\\n\")\n\}\n")
+    }
+}
+
+[test(description = "24 calls of a callee with a 400-byte local splice into one caller with as few declines as 4: no per-round frame budget holds them back")]
+def test_scoped_splices_do_not_count_against_the_frame(t : T?) {
+    t |> equal(optimizer_log_lines(t, "scoped_4", scoped_calls_source(4), "AUTO-INLINE DECLINED"),
+        optimizer_log_lines(t, "scoped_24", scoped_calls_source(24), "AUTO-INLINE DECLINED"))
+}

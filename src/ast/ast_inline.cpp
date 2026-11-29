@@ -745,11 +745,8 @@ namespace das {
             return bc;
         }
 
-        // spliced locals join the caller frame PERMANENTLY (slots are not reused across
-        // sites), so unbounded splicing overflows documented `options stack` contracts
         constexpr int64_t AUTO_INLINE_CALLEE_STACK_BYTES  = 512;
         constexpr int64_t AUTO_INLINE_CALLER_FRAME_BYTES  = 4096;
-        constexpr int64_t AUTO_INLINE_CALLER_GROWTH_BYTES = 2048;
 
         // best-effort candidacy config; caches live one patch round - splices change bodies
         struct AutoInlineCfg {
@@ -2216,7 +2213,6 @@ namespace das {
             struct CallerSpliceState {
                 das_hash_map<Variable *, BlockBinding> bindings;    // let-bound block literals invokes may resolve to
                 das_hash_set<string> callerDeclNames;               // caller decl names (can_shadow capture check)
-                int64_t grownBytes = 0;                             // frame bytes the heuristic tier charged this round
                 das_hash_map<ExprBlock *, int> indexShift;          // statement index drift per block after splices
             };
 
@@ -3195,14 +3191,6 @@ namespace das {
             }
             int anchorIndex = liveAnchorIndex(site, subj.name, state);
             if ( anchorIndex < 0 ) return;
-            if ( site.kind==SiteKind::AutoCall && calleeFn ) {
-                int64_t calleeBytes = bodyCost(calleeFn->body).stackBytes;
-                if ( state.grownBytes + calleeBytes > AUTO_INLINE_CALLER_GROWTH_BYTES ) {
-                    decline(site, "caller frame growth budget exhausted this round", callLike->at);
-                    return;
-                }
-                state.grownBytes += calleeBytes;
-            }
             SpliceInputs in;
             if ( !canInlineSubjectAtSite(site, subj, in) ) return;
             // a cross-module callee body carries _inl locals minted by its own module's
