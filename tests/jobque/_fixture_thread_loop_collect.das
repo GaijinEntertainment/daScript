@@ -25,7 +25,8 @@ def main {
             }
             var orphan = new Scratch(values <- [for (i in range(4096)); i])
             orphan = null
-            for (i in range(128)) { let discarded = "garbage {iteration} {i}"; verify(length(discarded) > 0) }
+            var discarded <- [for (i in range(128)); "garbage {iteration} {i}"]
+            verify(length(discarded) == 128)
             iteration++
             return true
         }

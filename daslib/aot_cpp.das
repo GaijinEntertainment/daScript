@@ -3866,21 +3866,26 @@ class public CppAot : AstVisitor {
                 outPolicy(call.arguments[0]._type);
                 write(*ss, "::");
             }
-            if (bif.flags.interopFn) {
-                write(*ss, "das_call_interop<{describeCppType(call.func.result,DescribeConfig(cross_platform=cross_platform))}>::call(&");
-            }
             let site_key = intptr(call);
-            let late_arm = (temp_site_calls |> key_exists(site_key) && !bif.flags.interopFn
+            let late_arm = (temp_site_calls |> key_exists(site_key)
                 && !bif.flags.policyBased && !(call.arguments |> empty()));
             if (late_arm) {
                 let keep_busy = temp_site_calls?[site_key] ?? false;
                 write(*ss, "([&](auto && ... __tsa) \{ ");
                 write(*ss, "das_temp_string_arm(__context__,{keep_busy}); return ");
             }
+            if (bif.flags.interopFn) {
+                write(*ss, "das_call_interop<{describeCppType(call.func.result,DescribeConfig(cross_platform=cross_platform))}>::call(&");
+            }
             write(*ss, "{aotName}");
             if (bif.flags.interopFn) {
                 let nArgs : uint = uint(length(call.arguments));
-                write(*ss, ",__context__,SimNode_AotInterop<{nArgs:d}>(");
+                if (late_arm) {
+                    write(*ss, ",__context__,static_cast<decltype(__tsa) &&>(__tsa)...); \})(");
+                } else {
+                    write(*ss, ",__context__,");
+                }
+                write(*ss, "SimNode_AotInterop<{nArgs:d}>(");
                 if (nArgs != 0u) {
                     write(*ss, "{outputCallTypeInfo(nArgs, call.arguments)},");
                 }

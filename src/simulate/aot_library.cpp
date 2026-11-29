@@ -81,9 +81,7 @@ namespace das {
         }
         auto length = writer.tellp();
         if ( length ) {
-            auto str = __context__->allocateTempString(writer.c_str(), uint32_t(length), &node.debugInfo);
-            __context__->freeTempString(str, &node.debugInfo);
-            return str;
+            return __context__->allocateBuilderTempString(writer.c_str(), uint32_t(length), &node.debugInfo);
         } else {
             return nullptr;
         }

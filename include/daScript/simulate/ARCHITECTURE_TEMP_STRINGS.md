@@ -63,3 +63,17 @@ A site sets the flag in one of two ways. `armTempString(false)` also clears `tem
 the temporary of the site before is dead. `armTempString(true)` leaves it set, for a callee
 that reads a temporary out of the buffer: in `reverse(string(x))` the result of `reverse`
 written into the buffer would overwrite the text it is reading, so that callee takes the heap.
+
+## A temp string builder {#temp-string-builder}
+
+A string builder the reclaim pass marked as a site (`ExprStringBuilder::isTempString`) needs no
+flag: its node is the site, and it builds its text in a writer of its own before it asks the
+context for the result. `allocateBuilderTempString` copies a result shorter than
+`DAS_TEMP_STRING_BUFFER_SIZE` into the buffer and sets `tempStringBusy`; a longer one, or any
+under an interning heap, is a heap string that goes through the dispose queue. The builder
+does not read `tempStringBusy`: every argument is already in the writer, so no text of the
+buffer is still needed, and the reclaim pass keeps any other site out of the range where a
+temporary is live. A builtin site that reads a builder's temporary keeps the buffer busy and
+puts its own result elsewhere (`src/ast/ARCHITECTURE_TEMP_STRINGS.md#buffered-temp-string-site`).
+The three tiers share the function: `SimNode_StringBuilder::eval`, `jit_string_builder_temp`,
+`das_string_builder_temp`.

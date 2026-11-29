@@ -274,9 +274,7 @@ extern "C" {
             walker.walk(args[i], types[i]);
         auto length = writer.tellp();
         if ( length ) {
-            auto str = context.allocateTempString(writer.c_str(), uint32_t(length), at);
-            context.freeTempString(str, at);
-            return str;
+            return context.allocateBuilderTempString(writer.c_str(), uint32_t(length), at);
         } else {
             return nullptr;
         }

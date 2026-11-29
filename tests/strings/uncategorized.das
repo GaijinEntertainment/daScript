@@ -82,7 +82,8 @@ def test_temps_strings(t : T?) {
     t |> run("heap allocations") @@(t) {
 
         feint("long long str {payload}\n")
-        t |> equal(string_heap_bytes_allocated(), 0x18ul)
+        t |> equal(string_heap_bytes_allocated(), 0x0ul,
+            "a short builder read once by a call lives in the context buffer")
 
         let str = build_string() $(sb) {
             sb |> write("long builder str ")
@@ -91,6 +92,6 @@ def test_temps_strings(t : T?) {
         }
         feint(str)
 
-        t |> equal(string_heap_bytes_allocated(), 0x34ul)
+        t |> equal(string_heap_bytes_allocated(), 0x1cul)
     }
 }
