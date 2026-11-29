@@ -279,6 +279,106 @@ def test_slot_names_key(t : T?) {
 def private salt(layouts : uint64) : uint64 =>
     jit_env_salt(3, 0, false, false, "", CpuClass.none, true, true, JitSanitize(), layouts)
 
+[test(description = "the wrapper state is the one --jit-wrappers names, else wrapper for an AOT build, panic for an exe or a library and automatic for a JIT run, and each state keys its own DLL")]
+def test_wrapper_state_follows_the_flag_then_the_mode(t : T?) {
+    t |> run("the mode chooses when no flag names a state") @(t : T?) {
+        let aot = true
+        let standalone = true
+        t |> equal(jit_mode_wrappers(!aot, !standalone), JitWrappers.automatic)
+        t |> equal(jit_mode_wrappers(!aot, standalone), JitWrappers.panic)
+        t |> equal(jit_mode_wrappers(aot, !standalone), JitWrappers.wrapper)
+        t |> equal(jit_mode_wrappers(aot, standalone), JitWrappers.wrapper)
+        t |> equal(jit_wrappers_of("", JitWrappers.panic, false), JitWrappers.panic)
+    }
+    t |> run("a named state wins over the mode, and an unknown name leaves the mode's") @(t : T?) {
+        t |> equal(jit_wrappers_of("wrapper", JitWrappers.panic, false), JitWrappers.wrapper)
+        t |> equal(jit_wrappers_of("panic", JitWrappers.wrapper, false), JitWrappers.panic)
+        t |> equal(jit_wrappers_of("auto", JitWrappers.panic, false), JitWrappers.automatic)
+        t |> equal(jit_wrappers_of("never", JitWrappers.panic, false), JitWrappers.panic)
+    }
+    t |> run("each state keys its own DLL") @(t : T?) {
+        let before = g_jit_wrappers
+        g_jit_wrappers = JitWrappers.automatic
+        let automatic_salt = salt(0ul)
+        g_jit_wrappers = JitWrappers.panic
+        let panic_salt = salt(0ul)
+        g_jit_wrappers = JitWrappers.wrapper
+        let wrapper_salt = salt(0ul)
+        g_jit_wrappers = before
+        t |> success(automatic_salt != panic_salt && panic_salt != wrapper_salt
+            && automatic_salt != wrapper_salt)
+    }
+}
+
+//! the panic wrapper fold of the fixture's `inner` under the three
+//! states, with its caller `interpreted` in the JIT set and out of it
+struct private PanicWrapperFolds {
+    compiled : bool
+    caller_inside : uint64
+    caller_outside : uint64
+    key_inside : uint64
+    key_outside : uint64
+    forced_panic : uint64
+    real_wrappers : uint64
+}
+
+def private panic_wrapper_folds() : PanicWrapperFolds {
+    var res : PanicWrapperFolds
+    let before = g_jit_wrappers
+    var inscope access <- make_file_access("")
+    using() $(var mg : ModuleGroup) {
+        using() $(var cop : CodeOfPolicies) {
+            let fixture = "{get_das_root()}/tests/jit_tests/_fixture_panic_wrapper.das"
+            compile_file(fixture, access, unsafe(addr(mg)), cop) $(compiled; var program; _issues) {
+                return if (!compiled)
+                let prog = get_ptr(program)
+                let mod = get_this_module(program)
+                let inner <- named(mod, "inner")
+                var interpreted <- named(mod, "interpreted")
+                return if (length(inner) != 1 || length(interpreted) != 1)
+                res.compiled = true
+                var without <- named(mod, "inner")
+                without |> push_from(named(mod, "main"))
+                var everything <- named(mod, "inner")
+                everything |> push_from(named(mod, "main"))
+                everything |> push_from(interpreted)
+                g_jit_wrappers = JitWrappers.automatic
+                settle_panic_wrappers(prog, everything)
+                res.caller_inside = fold_panic_wrappers(inner, 0ul)
+                res.key_inside = fold_jit_only_inputs(prog, inner, 0ul)
+                settle_panic_wrappers(prog, without)
+                res.caller_outside = fold_panic_wrappers(inner, 0ul)
+                res.key_outside = fold_jit_only_inputs(prog, inner, 0ul)
+                g_jit_wrappers = JitWrappers.panic
+                settle_panic_wrappers(prog, inner)
+                res.forced_panic = fold_panic_wrappers(inner, 0ul)
+                g_jit_wrappers = JitWrappers.wrapper
+                settle_panic_wrappers(prog, inner)
+                res.real_wrappers = fold_panic_wrappers(inner, 0ul)
+            }
+        }
+    }
+    g_jit_wrappers = before
+    g_panic_wrapped |> clear()
+    return res
+}
+
+[test(description = "a function's panic wrapper keys the DLL: a caller that leaves the JIT set takes the wrapper back to real and moves the fold, the panic state ignores that caller, and the wrapper state folds nothing")]
+def test_panic_wrapper_keys_the_dll(t : T?) {
+    let folds = panic_wrapper_folds()
+    if (!folds.compiled) {
+        t |> failure("tests/jit_tests/_fixture_panic_wrapper.das did not compile with inner in it")
+        return
+    }
+    t |> success(folds.caller_inside != 0ul,
+        "inner gets a panic wrapper when its other caller is in the JIT set")
+    t |> equal(folds.caller_outside, 0ul, "a caller outside the JIT set keeps inner's real wrapper")
+    t |> success(folds.key_inside != folds.key_outside, "both cache keys take the fold")
+    t |> equal(folds.forced_panic, folds.caller_inside,
+        "the panic state does not look at the caller")
+    t |> equal(folds.real_wrappers, 0ul, "the wrapper state folds nothing")
+}
+
 [test(description = "a handled layout term changes when the field's offset, the field, the type or the module changes, and a type's size is a term apart from a field's offset")]
 def test_layout_term(t : T?) {
     let base = handled_layout_term("ast", "ExprBlock", "list", 64ul)

@@ -123,3 +123,37 @@ partition objects, named `<output>.p<N>_<tag>` by their place in the module orde
 with `replace`: the existing final is removed first. A final that survives the removal (a DLL
 another process holds) keeps the previous build, and the reopen that follows the link reports the
 mismatch.
+
+## A function nothing outside JIT code calls gets a panic wrapper {#panic-wrappers}
+
+Every emitted function is a pair: the implementation, with typed arguments, and the wrapper the
+interpreter calls, `(context, vec4f* args, cmres)`. A wrapper that calls the implementation is a
+caller LLVM knows nothing about, so the implementation's arguments carry no facts - no range, no
+constant. When every call of a function sits in emitted code, its wrapper's body is one
+`jit_exception` call that names the function, and the implementation's callers are the ones LLVM
+sees: an argument every caller passes as 0 to 7 is `range(i32 0, 8)`, and a branch that needs
+another value is deleted.
+
+A function with an outside mark keeps its real wrapper in every state (`has_outside_mark`,
+`daslib/llvm_jit_plan.das`): `[export]`, a function the runtime runs (`[init]`, `[finalize]`, their
+late forms, a macro's init), a macro function, a function whose address is taken, a lambda or
+generator body, a `[pinvoke]` function, and a structure's initializer, which type info finds by
+hash. So does a function that a body of the JIT set, or a global's initializer, takes by `@@`: the
+compiler's own address flags are set only when the taker and the function share a module, so
+`settle_panic_wrappers` walks those bodies itself. For the rest `JitWrappers` (`daslib/llvm_jit_plan.das`) names three states:
+
+- `wrapper` - the real wrapper. An AOT object and an AOT host take it: there the interpreter runs
+  or replaces any function.
+- `panic` - the panic wrapper. `-exe` and `-lib` take it: no interpreter runs beside the code.
+- `automatic` - the panic wrapper, unless an interpreted function or a global uses the function
+  (`settle_panic_wrappers`). A JIT run takes it, in memory or from the DLL cache.
+
+`jit_mode_wrappers` is the mode's choice and `--jit-wrappers=wrapper|panic|auto` names a state over
+it (`jit_wrappers_of`). `jit_env_salt` folds the state, so two states never share a cached DLL. The
+set itself is a JIT-only input: an interpreted function that starts to call a JIT function changes
+that function's wrapper and no AOT hash, so `fold_panic_wrappers` folds each panic wrapper after its
+function's name into `fold_jit_only_inputs` (`#hint-folds`). The plan settles the set over the
+candidates, before either key; the emitter settles it again over the functions it emits, because a
+candidate the content gate drops runs interpreted and its callees need real wrappers. In an exe or
+a library a wrapper is private and only a registration refers to one, so LLVM drops the others in
+either state; the state changes the code of a JIT run.

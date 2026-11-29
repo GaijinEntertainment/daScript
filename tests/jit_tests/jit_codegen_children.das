@@ -127,6 +127,76 @@ def test_solid_array_base_is_hidden_from_codegen(t : T?) {
     t |> equal(hidden.split, 3, "the split build hides them too")
 }
 
+//! the constants only the `n == 126` branches of the fixture's
+//! `inner` and `leaf` add: the IR lines holding one count that branch
+let INNER_MARKER = "123456789"
+let LEAF_MARKER = "987654321"
+
+//! a child of `fixture` under `flags`, with its IR dump read
+struct private PanicWrapperRun {
+    rc : int
+    out : string
+    inner_lines : int
+    leaf_lines : int
+}
+
+def private panic_wrapper_child(fixture, flags : string) : PanicWrapperRun {
+    mkdir_rec(OUTPUT_DIR)
+    let dump = path_join(OUTPUT_DIR, "panic_wrapper_{ref_time_ticks()}.ll")
+    var lines : array<string>
+    let rc = spawn_in_temp("\"{get_host_binary()}\" {NO_DLL_CACHE_JIT} "
+        + "\"{FIXTURE_DIR}/{fixture}\" -- --jit-dump=\"{dump}\" {flags}", lines)
+    let ir <- split(fread(dump), "\n")
+    var terr : string
+    remove(dump, terr)
+    return PanicWrapperRun(rc = rc, out = join(lines, "\n"),
+        inner_lines = count_with(ir, INNER_MARKER), leaf_lines = count_with(ir, LEAF_MARKER))
+}
+
+[test(description = "a function only JIT code calls gets a panic wrapper, so LLVM deletes its branch no caller reaches; one an interpreted function uses, or another module takes by @@, keeps its real wrapper; a panic wrapper forced on a function reports an outside call, and the flag announces itself", timeout = 1200)]
+def test_panic_wrapper_leaves_llvm_the_real_callers(t : T?) {
+    if (!jit_enabled()) {
+        t |> skip("the child runs under -jit, which this build does not carry")
+        return
+    }
+    let fixture = "_fixture_panic_wrapper.das"
+    t |> run("a JIT run panic-wraps what only JIT code calls") @(t : T?) {
+        let run = panic_wrapper_child(fixture, "--outside-call")
+        t |> equal(run.rc, 0, "the interpreted caller runs, got:\n{run.out}")
+        t |> success(find(run.out, "PANIC_WRAPPER 117") >= 0,
+            "every caller adds up, got:\n{run.out}")
+        t |> success(run.inner_lines > 0, "inner's wrapper may pass any value, so its branch stays")
+        t |> equal(run.leaf_lines, 0, "LLVM sees every caller of leaf")
+    }
+    t |> run("the wrapper state keeps every real wrapper") @(t : T?) {
+        let run = panic_wrapper_child(fixture, "--jit-wrappers=wrapper")
+        t |> equal(run.rc, 0, "the child runs, got:\n{run.out}")
+        t |> success(run.leaf_lines > 0, "leaf's wrapper may pass any value, so its branch stays")
+        t |> success(find(run.out, "--jit-wrappers=wrapper replaces") >= 0,
+            "the flag announces itself, got:\n{run.out}")
+    }
+    t |> run("the panic state looks for no caller and keeps a far @@ target") @(t : T?) {
+        let run = panic_wrapper_child(fixture, "--jit-wrappers=panic")
+        t |> equal(run.rc, 0, "the JIT callers and the invoke run, got:\n{run.out}")
+        t |> success(find(run.out, "PANIC_WRAPPER 114") >= 0,
+            "the JIT callers add up, got:\n{run.out}")
+        t |> equal(run.inner_lines, 0, "LLVM sees every caller of inner")
+    }
+    t |> run("a panic wrapper reports a call from outside JIT code") @(t : T?) {
+        let run = panic_wrapper_child(fixture, "--jit-wrappers=panic --outside-call")
+        t |> success(run.rc != 0, "the child fails, got:\n{run.out}")
+        t |> success(find(run.out, "inner was called from outside JIT code") >= 0,
+            "the panic names the function, got:\n{run.out}")
+    }
+    t |> run("an unknown state is reported and the mode's own stays") @(t : T?) {
+        let run = panic_wrapper_child(fixture, "--jit-wrappers=never --outside-call")
+        t |> equal(run.rc, 0, "the child runs, got:\n{run.out}")
+        t |> success(find(run.out, "--jit-wrappers takes wrapper, panic or auto, not 'never'") >= 0,
+            "the flag's error names the value, got:\n{run.out}")
+        t |> equal(run.leaf_lines, 0, "the JIT run's own state still gives leaf its panic wrapper")
+    }
+}
+
 [test(description = "under solid_context a function that only reads the block gets it as an argument, and the array it indexes through that argument is hidden too", timeout = 1200)]
 def test_solid_array_base_is_hidden_behind_a_promoted_argument(t : T?) {
     if (!jit_enabled()) {

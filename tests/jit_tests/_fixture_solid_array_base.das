@@ -3,10 +3,13 @@ options solid_context
 options no_aot
 
 //! a child for the solid array base test: a global array and a
-//! shared global array a loop indexes, and scalar globals none does
+//! shared global array a loop indexes, and scalar globals none does;
+//! the shared loop's count is a global, so it stays a loop whatever
+//! LLVM learns about its one caller
 
 var private solid_limit : int = 1000
 var private solid_seen : int
+var private solid_count : int = 64
 var private solid_flags : uint8[1001]
 
 def solid_squares() : int[64] {
@@ -54,5 +57,5 @@ def solid_shared_sum(n : int) : int {
 
 [export]
 def main {
-    print("SOLID_SIEVE {solid_sieve()} {solid_seen} {solid_shared_sum(64)}\n")
+    print("SOLID_SIEVE {solid_sieve()} {solid_seen} {solid_shared_sum(solid_count)}\n")
 }

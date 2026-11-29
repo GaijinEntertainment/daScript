@@ -904,14 +904,18 @@ class public LlvmJitVisitor : AstVisitor {
             generated = invoke_llvm_code_generator(gen_name, gc)
         }
         if (generated) {
-            build_wrapper_function(fnmna, "{fun.name}", fun.arguments, clone_type(fun.result), isCMRES(fun), null, fun.at)
+            build_wrapper_function(fnmna, "{fun.name}", fun.arguments, clone_type(fun.result),
+                isCMRES(fun), null, fun.at, g_panic_wrapped |> key_exists(intptr(fun)))
         }
         ffunc = null
         wfunc = null
         return generated
     }
 
-    def build_wrapper_function(fnmna : DllName; dasName : string; arguments : dasvector`ptr`Variable; var result : TypeDeclPtr; isCmres : bool; captureType : LLVMOpaqueType?; at : LineInfo) {
+    def build_wrapper_function(fnmna : DllName; dasName : string;
+                               arguments : dasvector`ptr`Variable; var result : TypeDeclPtr;
+                               isCmres : bool; captureType : LLVMOpaqueType?; at : LineInfo;
+                               panic_wrapper : bool = false) {
         var wentry = LLVMAppendBasicBlockInContext(g_ctx, wfunc, "entry")
         LLVMPositionBuilderAtEnd(g_builder, wentry)
         if (debug_info_enabled()) {
@@ -919,6 +923,14 @@ class public LlvmJitVisitor : AstVisitor {
             LLVMSetSubprogram(wfunc, wsp)
             LLVMSetCurrentDebugLocation2(g_builder,
                 LLVMDIBuilderCreateDebugLocation(g_ctx, at.line, at.column, wsp, null))
+        }
+        if (panic_wrapper) {
+            build_exception("{dasName} was called from outside JIT code, and its wrapper is a "
+                + "panic wrapper; --jit-wrappers=wrapper keeps the real one", at,
+                LLVMGetParam(wfunc, 0u))
+            LLVMBuildRet(g_builder, LLVMGetUndef(types.LLVMFloat4Type()))
+            clear_builder_location()
+            return
         }
         var wargs : array<LLVMOpaqueValue?>
         var args = LLVMGetParam(wfunc, 1u)
@@ -1080,7 +1092,8 @@ class public LlvmJitVisitor : AstVisitor {
         ffunc = LLVMGetNamedFunction(g_mod, fnmna.impl())
         wfunc = LLVMGetNamedFunction(g_mod, fnmna.publ())
         // build wrapper function
-        build_wrapper_function(fnmna, "{fun.name}", fun.arguments, fun.result, isCMRES(fun), null, fun.at)
+        build_wrapper_function(fnmna, "{fun.name}", fun.arguments, fun.result, isCMRES(fun),
+            null, fun.at, g_panic_wrapped |> key_exists(intptr(fun)))
         debug_before_function(fun)
         build_function_entry(fun.at, hash(get_mangled_name(fun)),
                              fun.flags.hasMakeBlock || flags.emit_prologue,
@@ -8010,10 +8023,10 @@ class public LlvmJitVisitor : AstVisitor {
         return phi
     }
 
-    def build_exception(message : string; at : LineInfo) {
+    def build_exception(message : string; at : LineInfo; context : LLVMOpaqueValue? = null) {
         var params = fixed_array(
             get_string_constant_ptr(g_builder, message),   // message
-            get_context_param(),
+            context != null ? context : get_context_param(),
             get_line_info_ptr(at)
         )
         var typ = g_fn_types[FN_JIT_EXCEPTION]

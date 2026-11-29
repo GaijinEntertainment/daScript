@@ -239,7 +239,9 @@ def test_a_const_container_parameter_is_not_readonly(t : T?) {
     t |> success(!empty(ptr_sig), "the dump carries sum_ptr: {tail(out)}")
     t |> equal(-1, find(ptr_sig, "readonly"),
         "a const pointer to an array carries no readonly:\n{ptr_sig}")
-    let scalar = jit_dump(t, "modules/dasLLVM/tests/_pointer_aliasing_root.das", [])
+    //! real wrappers: behind a panic wrapper LLVM passes both by value
+    let scalar = jit_dump(t, "modules/dasLLVM/tests/_pointer_aliasing_root.das",
+        ["--jit-wrappers=wrapper"])
     let scale_sig = signature_ir(function_ir(scalar,
         "`scale 1`Lt`f`Gt`? C1`Lt`i`Gt`? C1`Lt`i`Gt`? implementation"))
     t |> success(find(scale_sig, "readonly") >= 0,
