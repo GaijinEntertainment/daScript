@@ -2,6 +2,7 @@
 
 #include "daScript/ast/ast.h"
 #include "daScript/ast/ast_visitor.h"
+#include "daScript/ast/ast_generate.h"
 #include "daScript/simulate/standalone_ctx_utils.h"
 
 namespace das {
@@ -302,20 +303,42 @@ namespace das {
     // the plain name "finalize" (parser: ast_structVarDef), so the registry lookup is
     // by that name with the classParent identity check filtering out other classes'
     // finalizers and free-function struct finalizers.
+    template <typename TT>
+    static void forEachUserFinalizerOwner ( Module * mod, TT && visit ) {
+        uint64_t hName = hash64z("finalize");
+        if ( auto kv = mod->functionsByName.find(hName) ) {
+            for ( auto * fn : kv->second ) {
+                if ( !fn->generated && fn->classParent ) visit(fn->classParent);
+            }
+        }
+        if ( auto kv = mod->genericsByName.find(hName) ) {
+            for ( auto * fn : kv->second ) {
+                if ( !fn->generated && fn->classParent ) visit(fn->classParent);
+            }
+        }
+    }
+
     bool Structure::hasUserFinalizer() const {
         if ( !module ) return false;
-        uint64_t hName = hash64z("finalize");
-        if ( auto kv = module->functionsByName.find(hName) ) {
-            for ( auto * fn : kv->second ) {
-                if ( !fn->generated && fn->classParent == this ) return true;
+        bool found = false;
+        forEachUserFinalizerOwner(module, [&](Structure * owner) { found |= owner==this; });
+        return found;
+    }
+
+    Structure * findChainFinalizerAncestor ( Structure * cls ) {
+        if ( !cls || !cls->isClass || !cls->parent ) return nullptr;
+        das_hash_map<Module *, das_hash_set<Structure *>> owners;
+        for ( auto * anc = cls->parent; anc; anc = anc->parent ) {
+            if ( !anc->module ) continue;
+            auto it = owners.find(anc->module);
+            if ( it==owners.end() ) {
+                it = owners.emplace(anc->module, das_hash_set<Structure *>()).first;
+                auto & set = it->second;
+                forEachUserFinalizerOwner(anc->module, [&](Structure * owner) { set.insert(owner); });
             }
+            if ( it->second.count(anc) ) return anc;
         }
-        if ( auto kv = module->genericsByName.find(hName) ) {
-            for ( auto * fn : kv->second ) {
-                if ( !fn->generated && fn->classParent == this ) return true;
-            }
-        }
-        return false;
+        return nullptr;
     }
 
     struct StructureWalkGuard {
