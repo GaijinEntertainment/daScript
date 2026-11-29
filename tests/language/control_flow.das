@@ -6,6 +6,7 @@ require daslib/if_not_null
 require daslib/defer
 require daslib/rtti
 require strings
+require daslib/ast
 
 // --- helpers for postfix if ---
 
@@ -1972,4 +1973,25 @@ def if_compare_vectors(a, b : float3) : int {
 def test_if_over_vector_compare(t : T?) {
     t |> equal(if_compare_vectors(float3(1., 2., 3.), float3(1., 2., 3.)), 1)
     t |> equal(if_compare_vectors(float3(1., 2., 3.), float3(1., 2., 4.)), 2)
+}
+
+def private elif_chain_source(arms : int) : string {
+    return build_string() $(w) {
+        w |> write("options gen2\ndef pick(x : int) : int \{\n")
+        w |> write("    if (x == 0) \{\n        return 0\n    \}")
+        for (i in range(1, arms)) {
+            w |> write(" elif (x == {i}) \{\n        return {i * 3}\n    \}")
+        }
+        w |> write(" else \{\n        return -1\n    \}\n\}\n")
+        w |> write("[export]\ndef main \{\n    print(\"\{pick(5)\}\\n\")\n\}\n")
+    }
+}
+
+[test(description = "a flat chain of 2000 elifs parses: the parser stack does not grow with the length of the chain")]
+def test_long_elif_chain_parses(t : T?) {
+    using() $(var cop : CodeOfPolicies) {
+        compile("elif_chain_2000", elif_chain_source(2000), cop) $(ok; _program; issues) {
+            t |> success(ok, "a 2000-arm elif chain compiles: {issues}")
+        }
+    }
 }
