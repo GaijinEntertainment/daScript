@@ -9,7 +9,7 @@ module llvm_macro shared private
 //! brings it in through `require_module_now` - on a DLL cache miss, and for every artifact
 //! but a cached DLL - and calls the two entries below by name in this context.
 
-require llvm/daslib/llvm_boost
+require llvm/bindings/llvm_func
 require llvm/daslib/llvm_jit_run
 require daslib/ast_boost
 
@@ -33,12 +33,3 @@ def private shutdown_llvm {
     LLVMShutdown()
 }
 
-//! the in-memory engine's teardown; the finalizer in `llvm_jit_link` delegates here
-[export]
-def public free_jit_engine(ee : void?; ctx : void?) {
-    assert(ee != null && ctx != null)
-    let engine = unsafe(reinterpret<LLVMExecutionEngineRef>(ee))
-    engine |> LLVMRunStaticDestructors()
-    LLVMDisposeExecutionEngine(engine)
-    LLVMContextDispose(unsafe(reinterpret<LLVMContextRef>(ctx)))
-}

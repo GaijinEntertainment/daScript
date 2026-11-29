@@ -19,8 +19,9 @@ keys fold beyond the AOT hashes, and how a build's files are published.
   `[finalize(late), no_jit]` finalizer that frees the jit state when the last sharing context
   goes.
 - `llvm_macro.das` is the emitter's macro context, reached only by name: `run_jit_codegen`
-  wraps `run_jit` (`llvm_jit_run.das`), `free_jit_engine` disposes an in-memory engine. Nothing
-  requires it from a program.
+  wraps `run_jit` (`llvm_jit_run.das`). Nothing requires it from a program. An in-memory engine
+  is disposed by `free_jit_engine` of the `jit` module, so a context that outlives the emitter
+  still frees it.
 
 `run_jit_linked` computes the plan, and when the plan is a content-addressed or pinned DLL with
 candidates it opens the DLL and probes it. A hit binds in place: `mark_jit_selection` makes the
