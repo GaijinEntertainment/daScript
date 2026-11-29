@@ -355,8 +355,8 @@ def test_a_child_killed_by_a_signal_reads_as_128_plus_the_signal(t : T?) {
     t |> equal(128 + 15, piped, "popen_argv_pipe answers the same")
     let shell = unsafe(popen("kill -KILL $$") $(_f) {})
     t |> equal(128 + 9, shell, "popen answers the same for its shell")
-    let timed = unsafe(popen_timeout("kill -HUP $$", 30.0) $(_f) {})
-    t |> equal(128 + 1, timed, "popen_timeout answers the same for its shell")
+    let timed = unsafe(popen_timeout("ulimit -c 0; kill -ILL $$", 30.0) $(_f) {})
+    t |> equal(128 + 4, timed, "popen_timeout answers the same for its shell")
     let noenv : array<string>
     var waited = unsafe(spawn_process(die_of("ABRT"), "", noenv))
     let waitedRc = unsafe(process_wait(waited, 30.0))
