@@ -219,6 +219,27 @@ bundles:
 # CodeMirror itself + the Forge CM theme load from /files/cm/ (already in site/).
 ```
 
+### One runtime pair per page
+
+`daslang_static.js` and `daslang_static.wasm` are one build: the script's table of inline-JS
+blocks (`ASM_CONSTS`) is keyed by addresses inside the wasm it was linked with. The page
+(`playground/playground-runner.js`) fetches both once, compiles the wasm, and hands every run
+frame the compiled module and a blob URL of the script it fetched; `playground/run-frame.html`
+loads that URL and never asks the server for the script while its parent answers. A page that
+stays open across a deploy therefore keeps running the pair it loaded. A frame whose parent
+does not answer - an older cached page, or the frame opened on its own - takes the server's
+script and compiles for itself.
+
+The deploy (`.github/workflows/pages.yml`) writes `playground/build-id.txt`, 16 hex digits of
+the SHA-256 of the two files, and the page asks for both under it (`?b=<id>`), so a browser
+cache never pairs one deploy's script with another's wasm. The id names a cache entry, not a
+release: the server answers each request from the release current at that moment, so the page
+reads the id again once both files are in and drops the pair when it changed - the next frame
+fetches it again. A server without the file - the local rig - is asked for the two files by
+name. The other pages that start the runtime
+(`files/runner.js`, `examples/_interp.html`) load the script and let it fetch its own wasm in
+one page load, and take no build id.
+
 ### JIT (wasm) engine
 
 Optional: build precompiled `.wasm` per sample so the playground's "JIT (wasm)"

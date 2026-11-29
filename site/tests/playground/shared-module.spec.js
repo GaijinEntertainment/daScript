@@ -79,6 +79,121 @@ test('a session of runs compiles the runtime once, not once per run @wasm', asyn
     expect(inspected).toBeGreaterThan(0);
 });
 
+// The runtime is a pair: the glue script's inline-JS table is keyed by
+// addresses inside the wasm it was linked with. The page compiled its wasm at
+// load, so a frame that took the script from the server ran whatever build the
+// server held at that moment - after a deploy, a newer script on the page's
+// older module, and the first inline-JS call (audio) died with
+// "ASM_CONSTS[code] is not a function". Here the server starts answering with
+// another build's script once the page is up, as a deploy does to an open page.
+test('a run after the server\'s script changed still runs the pair the page loaded @wasm', async ({ page }) => {
+    test.slow();   // two full runs with respawned spares
+    await page.goto('/playground/');
+    await page.locator('.CodeMirror').waitFor({ state: 'visible' });
+    await page.waitForFunction(() => window.pgSamplesReady === true, null, { timeout: 30_000 });
+    await waitForRunReady(page);
+    await page.evaluate((src) => { window.code.getDoc().setValue(src); }, PROBE_SRC);
+
+    let lateScriptFetches = 0;
+    await page.route('**/daslang_static.js*', (route) => {
+        lateScriptFetches++;
+        return route.fulfill({ contentType: 'text/javascript', body: 'throw new Error("another build");' });
+    });
+
+    await runAndWaitForOutput(page);
+    await waitForRunReady(page);          // the respawned spare is the frame that would fetch it
+    await runAndWaitForOutput(page);
+    await waitForRunReady(page);
+
+    const lines = await page.evaluate(() =>
+        [...document.querySelectorAll('#output .output_line_text')].map((e) => e.textContent).join('\n'));
+    expect((lines.match(/PROBE-OK/g) || []).length).toBe(2);
+    expect(lines).not.toContain('runtime aborted');
+    expect(lateScriptFetches).toBe(0);
+});
+
+// The build id only names the cache entry: the server answers each request
+// from whichever release is current. Here the id changes while the pair loads,
+// as when a deploy lands between the two requests - the page must drop that
+// pair, fetch again under the new id, and run.
+test('a build id that changes while the pair loads makes the page fetch the pair again @wasm', async ({ page }) => {
+    test.slow();   // the runtime is fetched and compiled twice
+    let idRequests = 0;
+    await page.route('**/playground/build-id.txt', (route) => {
+        idRequests++;
+        const id = idRequests === 1 ? 'aaaaaaaaaaaaaaaa' : 'bbbbbbbbbbbbbbbb';
+        return route.fulfill({ contentType: 'text/plain', body: id + '\n' });
+    });
+    const asked = runtimeRequests(page);
+    await page.goto('/playground/');
+    await page.locator('.CodeMirror').waitFor({ state: 'visible' });
+    await page.waitForFunction(() => window.pgSamplesReady === true, null, { timeout: 30_000 });
+    await waitForRunReady(page);
+    await page.evaluate((src) => { window.code.getDoc().setValue(src); }, PROBE_SRC);
+    await runAndWaitForOutput(page);
+
+    const lines = await page.evaluate(() =>
+        [...document.querySelectorAll('#output .output_line_text')].map((e) => e.textContent).join('\n'));
+    expect(lines).toContain('PROBE-OK');
+    for (const half of ['daslang_static.js', 'daslang_static.wasm']) {
+        expect(asked.some((u) => u.endsWith(half + '?b=aaaaaaaaaaaaaaaa'))).toBe(true);
+        expect(asked.some((u) => u.endsWith(half + '?b=bbbbbbbbbbbbbbbb'))).toBe(true);
+    }
+});
+
+// Both files are asked for under the deploy's build id, so a browser cache
+// cannot pair one deploy's script with another's wasm. Neither test needs the
+// runtime: the requests are made whether or not the server holds the files.
+function runtimeRequests(page) {
+    const asked = [];
+    page.on('request', (r) => {
+        if (/daslang_static\.(js|wasm)/.test(r.url())) asked.push(r.url());
+    });
+    return asked;
+}
+
+async function waitForBothRequests(asked) {
+    await expect.poll(() => asked.some((u) => u.includes('daslang_static.wasm'))).toBe(true);
+    await expect.poll(() => asked.some((u) => u.includes('daslang_static.js'))).toBe(true);
+}
+
+test('the page asks for both runtime files under the build id the server carries', async ({ page }) => {
+    await page.route('**/playground/build-id.txt', (route) =>
+        route.fulfill({ contentType: 'text/plain', body: '0123456789abcdef\n' }));
+    const asked = runtimeRequests(page);
+    await page.goto('/playground/');
+    await waitForBothRequests(asked);
+    for (const url of asked) expect(url).toMatch(/daslang_static\.(js|wasm)\?b=0123456789abcdef$/);
+});
+
+test('a server with no build id is asked for the files by name', async ({ page }) => {
+    await page.route('**/playground/build-id.txt', (route) =>
+        route.fulfill({ status: 404, contentType: 'text/html', body: '<h1>File not found</h1>' }));
+    const asked = runtimeRequests(page);
+    await page.goto('/playground/');
+    await waitForBothRequests(asked);
+    for (const url of asked) expect(url).toMatch(/daslang_static\.(js|wasm)$/);
+});
+
+// No stub on purpose: a server that does not carry build-id.txt (the per-PR
+// lane's, the local rig's) answers a real 404, and a 404 body the page leaves
+// unread stays an open request - the page then never reaches network idle,
+// which hangs every spec that waits for it. A stubbed answer arrives whole and
+// cannot show that.
+test('the playground page reaches network idle', async ({ page }) => {
+    await page.goto('/playground/', { waitUntil: 'networkidle', timeout: 20_000 });
+});
+
+test('a build id that is not a hex id is ignored, and the files are asked for by name', async ({ page }) => {
+    // a server that answers any missing path with its index page
+    await page.route('**/playground/build-id.txt', (route) =>
+        route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>daslang</title>' }));
+    const asked = runtimeRequests(page);
+    await page.goto('/playground/');
+    await waitForBothRequests(asked);
+    for (const url of asked) expect(url).toMatch(/daslang_static\.(js|wasm)$/);
+});
+
 // Version skew: an old cached parent never answers need-wasm-module, and the
 // frame must fall back to compiling for itself (the pre-shared-module path)
 // after the ack timeout. Loading run-frame.html as its own top document IS
