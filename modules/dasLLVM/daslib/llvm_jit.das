@@ -3188,6 +3188,11 @@ class public LlvmJitVisitor : AstVisitor {
         return LLVMRealPredicate.LLVMRealOEQ
     }
 
+    def is_float_arith_op2(op : das_string) : bool {
+        return (op == "+" || op == "-" || op == "*" || op == "/"
+            || op == "+=" || op == "-=" || op == "*=" || op == "/=")
+    }
+
     //! the float opcode of an arithmetic operator or its compound assignment
     def get_float_arith_op(e : ExpressionPtr; op : string) {
         return LLVMOpcode.LLVMFAdd  if (op == "+" || op == "+=")
@@ -3409,6 +3414,19 @@ class public LlvmJitVisitor : AstVisitor {
                 setE(expr, LLVMBuildStoreAligned(g_builder, res, left, uint(expr.left._type.alignOf)))
             } else {
                 setE(expr, res)
+            }
+            return
+        }
+        if (opType.baseType == Type.tFloat2 && is_float_arith_op2(expr.op)) {
+            let rmw = isReadModifyWriteOp2(expr.op)
+            let lane_op = get_float_arith_op(expr, string(expr.op))
+            var lanes = LLVMBuildFloat2Op(g_builder, types, lane_op, rmw ? r2v_left : left,
+                right, "")
+            if (rmw) {
+                setE(expr, LLVMBuildStoreAligned(g_builder, lanes, left,
+                    uint(expr.left._type.alignOf)))
+            } else {
+                setE(expr, lanes)
             }
             return
         }
@@ -6845,7 +6863,11 @@ class public LlvmJitVisitor : AstVisitor {
                     || is_f16_small_type(opType.baseType)) {
                 // fp16 negate = IEEE sign flip; identical to the reference promote-negate-
                 // narrow (both preserve payload bits), no rounding involved
-                setE(expr, LLVMBuildFNeg(g_builder, sexpr, ""))
+                if (opType.baseType == Type.tFloat2) {
+                    setE(expr, LLVMBuildFloat2Neg(g_builder, types, sexpr, ""))
+                } else {
+                    setE(expr, LLVMBuildFNeg(g_builder, sexpr, ""))
+                }
             } else {
                 failed_E(expr, "unsupported - type {opType}")
             }

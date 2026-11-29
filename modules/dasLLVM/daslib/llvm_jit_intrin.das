@@ -1842,26 +1842,42 @@ def build_frcp(var ctx : JitCtx; v2 : LLVMOpaqueValue?; _name : string) : LLVMOp
     return fdiv
 }
 
+def build_dot(var ctx : JitCtx; opType : TypeDeclPtr; a, b : LLVMOpaqueValue?;
+              name : string) : LLVMOpaqueValue? {
+    //! the sum of a * b over the lanes
+    if (opType.baseType == Type.tFloat2) {
+        return LLVMBuildFloat2Dot(ctx.builder, ctx.types, a, b, name)
+    }
+    let products = LLVMBuildFMul(ctx.builder, a, b, "")
+    return build_fadd(ctx, opType, products, name)
+}
+
+def build_float_op(var ctx : JitCtx; opType : TypeDeclPtr; op : LLVMOpcode;
+                   a, b : LLVMOpaqueValue?; name : string) : LLVMOpaqueValue? {
+    //! a binary float operator on two vectors of type opType
+    if (opType.baseType == Type.tFloat2) {
+        return LLVMBuildFloat2Op(ctx.builder, ctx.types, op, a, b, name)
+    }
+    return LLVMBuildBinOp(ctx.builder, op, a, b, name)
+}
+
 def intrinsic_math_length(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
     assume opType = expr.arguments[0]._type
     assert(opType.isVectorType)
-    let v2 = LLVMBuildFMul(ctx.builder, arguments[0], arguments[0], "")
-    let len_sq = build_fadd(ctx, opType, v2, "")
+    let len_sq = build_dot(ctx, opType, arguments[0], arguments[0], "")
     return build_fsqrt(ctx, len_sq, "length")
 }
 
 def intrinsic_math_length_sq(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
     assume opType = expr.arguments[0]._type
     assert(opType.isVectorType)
-    let v2 = LLVMBuildFMul(ctx.builder, arguments[0], arguments[0], "")
-    return build_fadd(ctx, opType, v2, "length_sq")
+    return build_dot(ctx, opType, arguments[0], arguments[0], "length_sq")
 }
 
 def intrinsic_math_dot(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
     assume opType = expr.arguments[0]._type
     assert(opType.isVectorType)
-    let v2 = LLVMBuildFMul(ctx.builder, arguments[0], arguments[1], "")
-    return build_fadd(ctx, opType, v2, "dot")
+    return build_dot(ctx, opType, arguments[0], arguments[1], "dot")
 }
 
 // hmin/hmax: horizontal min/max via llvm.vector.reduce.fmin/fmax (one IR op, no extern call).
@@ -1892,20 +1908,18 @@ def intrinsic_math_hadd(var ctx : JitCtx; expr : ExprCallFunc?; arguments : arra
 def intrinsic_math_fast_normalize(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
     assume opType = expr.arguments[0]._type
     assert(opType.isVectorType)
-    let v2 = LLVMBuildFMul(ctx.builder, arguments[0], arguments[0], "")
-    let len_sq = build_fadd(ctx, opType, v2, "")
+    let len_sq = build_dot(ctx, opType, arguments[0], arguments[0], "")
     let len = build_fsqrt(ctx, len_sq, "")
     let ilen = build_frcp(ctx, len, "")
     let vilen = build_broadcast_vector(ctx.builder, opType, ilen)
-    return LLVMBuildFMul(ctx.builder, arguments[0], vilen, "fast_normalize")
+    return build_float_op(ctx, opType, LLVMOpcode.LLVMFMul, arguments[0], vilen, "fast_normalize")
 }
 
 
 def intrinsic_math_normalize(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
     assume opType = expr.arguments[0]._type
     assert(opType.isVectorType)
-    let v2 = LLVMBuildFMul(ctx.builder, arguments[0], arguments[0], "")
-    let len_sq = build_fadd(ctx, opType, v2, "")
+    let len_sq = build_dot(ctx, opType, arguments[0], arguments[0], "")
     let len = build_fsqrt(ctx, len_sq, "")
 
     let zero_val = LLVMConstNull(ctx.types.t_float)
@@ -1924,7 +1938,8 @@ def intrinsic_math_normalize(var ctx : JitCtx; expr : ExprCallFunc?; arguments :
     LLVMPositionBuilderAtEnd(ctx.builder, if_not_zero)
     let ilen     = build_frcp(ctx, len, "")
     let vilen    = build_broadcast_vector(ctx.builder, opType, ilen)
-    let norm_vec = LLVMBuildFMul(ctx.builder, arguments[0], vilen, "normalize")
+    let norm_vec = build_float_op(ctx, opType, LLVMOpcode.LLVMFMul, arguments[0], vilen,
+        "normalize")
     LLVMBuildBr(ctx.builder, merge_bb)
 
     LLVMPositionBuilderAtEnd(ctx.builder, merge_bb)
@@ -1953,17 +1968,15 @@ def intrinsic_math_cross(var ctx : JitCtx; expr : ExprCallFunc?; arguments : arr
 def intrinsic_math_inv_distance_sq(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
     assume opType = expr.arguments[0]._type
     assert(opType.isVectorType)
-    let v = LLVMBuildFSub(ctx.builder, arguments[0], arguments[1], "")
-    let v2 = LLVMBuildFMul(ctx.builder, v, v, "")
-    let distance_sq = build_fadd(ctx, opType, v2, "")
+    let v = build_float_op(ctx, opType, LLVMOpcode.LLVMFSub, arguments[0], arguments[1], "")
+    let distance_sq = build_dot(ctx, opType, v, v, "")
     return LLVMBuildFDiv(ctx.builder, LLVMConstReal(ctx.types.t_float, 1.0lf), distance_sq, "inv_distance_sq")
 }
 
 def intrinsic_math_inv_length(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
     assume opType = expr.arguments[0]._type
     assert(opType.isVectorType)
-    let v2 = LLVMBuildFMul(ctx.builder, arguments[0], arguments[0], "")
-    let len_sq = build_fadd(ctx, opType, v2, "")
+    let len_sq = build_dot(ctx, opType, arguments[0], arguments[0], "")
     let len = build_fsqrt(ctx, len_sq, "")
     return build_frcp(ctx, len, "inv_length")
 }

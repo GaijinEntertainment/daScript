@@ -169,6 +169,47 @@ def LLVMBuildLoadVector3Wide(builder : LLVMOpaqueBuilder?; var types : Primitive
     return LLVMBuildShuffleVector(builder, types, wide, wide, [0, 1, 2], name)
 }
 
+def LLVMBuildFloat2Lane(builder : LLVMOpaqueBuilder?; var types : PrimitiveTypes?;
+                        vec : LLVMOpaqueValue?; lane : int) {
+    var value = LLVMBuildExtractElement(builder, vec, types.ConstI32(uint64(lane)), "")
+    return value
+}
+
+[arch(at = "../ARCHITECTURE_VECTOR_MATH.md#float2-lanes")]
+def LLVMBuildFloat2Op(builder : LLVMOpaqueBuilder?; var types : PrimitiveTypes?; op : LLVMOpcode;
+                      a, b : LLVMOpaqueValue?; name : string) {
+    //! a binary float operator on two float2 values
+    var a_x = LLVMBuildFloat2Lane(builder, types, a, 0)
+    var b_x = LLVMBuildFloat2Lane(builder, types, b, 0)
+    var a_y = LLVMBuildFloat2Lane(builder, types, a, 1)
+    var b_y = LLVMBuildFloat2Lane(builder, types, b, 1)
+    var x = LLVMBuildBinOp(builder, op, a_x, b_x, "")
+    var y = LLVMBuildBinOp(builder, op, a_y, b_y, "")
+    return LLVMBuildFloat2_xy(builder, types, x, y, name)
+}
+
+[arch(at = "../ARCHITECTURE_VECTOR_MATH.md#float2-lanes")]
+def LLVMBuildFloat2Neg(builder : LLVMOpaqueBuilder?; var types : PrimitiveTypes?;
+                       a : LLVMOpaqueValue?; name : string) {
+    //! the negation of a float2 value
+    var x = LLVMBuildFNeg(builder, LLVMBuildFloat2Lane(builder, types, a, 0), "")
+    var y = LLVMBuildFNeg(builder, LLVMBuildFloat2Lane(builder, types, a, 1), "")
+    return LLVMBuildFloat2_xy(builder, types, x, y, name)
+}
+
+[arch(at = "../ARCHITECTURE_VECTOR_MATH.md#float2-lanes")]
+def LLVMBuildFloat2Dot(builder : LLVMOpaqueBuilder?; var types : PrimitiveTypes?;
+                       a, b : LLVMOpaqueValue?; name : string) {
+    //! the dot product of two float2 values, a scalar
+    var a_x = LLVMBuildFloat2Lane(builder, types, a, 0)
+    var b_x = LLVMBuildFloat2Lane(builder, types, b, 0)
+    var a_y = LLVMBuildFloat2Lane(builder, types, a, 1)
+    var b_y = LLVMBuildFloat2Lane(builder, types, b, 1)
+    var x = LLVMBuildFMul(builder, a_x, b_x, "")
+    var y = LLVMBuildFMul(builder, a_y, b_y, "")
+    return LLVMBuildFAdd(builder, x, y, name)
+}
+
 def LLVMBuildStoreAligned(builder : LLVMOpaqueBuilder?; val, ptr : LLVMOpaqueValue?; alignment : uint) {
     var st = LLVMBuildStore(builder, val, ptr)
     LLVMSetAlignment(st, alignment)

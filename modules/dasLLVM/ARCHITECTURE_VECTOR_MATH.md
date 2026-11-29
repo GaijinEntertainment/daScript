@@ -107,3 +107,25 @@ vecmath carries no vector sinh/cosh/tanh, so `SimPolicy` binds `vsinh`/`vcosh`/`
 exp polynomial's error rather than agreeing with them - the opposite trade from every other
 emitter on the rail, taken because the consumer (GELU over float4 rows) otherwise pays four
 libm calls per vector. `tests/llvm_vector_math.das` asserts the size of that divergence.
+
+## A float2 is emitted lane by lane {#float2-lanes}
+
+The arithmetic operators of a `float2` (`+ - * /` and their assigning forms), unary minus,
+`dot`, `length`, `length_sq`, `inv_length`, `inv_distance_sq`, `normalize` and `fast_normalize`
+are emitted as scalar operations on the two lanes: an extract of each lane, the operation, and
+an insert of each result (`LLVMBuildFloat2Op`, `LLVMBuildFloat2Neg`, `LLVMBuildFloat2Dot` in
+`llvm_boost.das`). The value itself stays a `<2 x float>`: arguments, results, loads, stores and
+phis keep that type, so no calling convention and no layout depends on this.
+
+LLVM does not take a packed two-lane value apart because code works on its lanes. One packed
+user of a `float2` a loop carries from step to step keeps the value packed, and every step then
+pays a lane move out of the vector and one back in, on the chain the next step waits for.
+Emitted lane by lane the value has no packed user: it lives in two scalar registers, and the
+optimizer packs it where packing pays. A loop over an array of `float2` comes out as the same
+packed two-lane operations as before. Both halves are needed: with a packed `length` beside
+lane-wise operators, or the reverse, the carried value stays packed.
+`benchmarks/core/math/float2_arrays.das` holds both kinds of loop.
+
+`float3` and `float4`, the integer pairs, comparisons, `min` / `max` / `abs` and the functions
+of the polynomial rail (`#vector-poly-rail`) are emitted packed. A packed user among them keeps
+a carried `float2` packed, which is the code this section replaces, never a slower one.
