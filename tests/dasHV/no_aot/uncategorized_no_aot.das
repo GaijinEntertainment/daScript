@@ -8,6 +8,7 @@ require _wire_peer
 require math
 require daslib/fio
 require daslib/clargs
+require daslib/command_line   // get_das_exe
 require ../_server_limits_fixture.das
 
 class FileStreamServer : HvWebServer {
@@ -192,4 +193,29 @@ def raw_cookie_header_preserves_duplicates_and_header_iteration_is_not_duplicate
     t |> equal(server.iterated_cookie, server.raw_cookie)
     peer.close(); server.stop(); server.cleanup()
     unsafe { delete peer; delete server }
+}
+
+[test(description = "a synchronous request whose peer leaves while the body is still being sent returns to its caller with no response; the process is not ended by a signal", timeout = 1200)]
+def test_sync_request_survives_a_peer_that_leaves(t : T?) {
+    let root = get_das_root()
+    let port = probe_local_port("127.0.0.1", 0)
+    t |> success(port > 0, "the probe found a free port: {port}")
+    let peer <- [get_das_exe(), "-dasroot", root,
+        path_join(root, "tests/dasHV/no_aot/_accept_and_leave.das"), "--", "{port}"]
+    let client <- [get_das_exe(), "-dasroot", root,
+        path_join(root, "tests/dasHV/no_aot/_sync_post_child.das"), "--", "{port}"]
+    var listening = false
+    var client_rc = -1
+    var client_said : string
+    let peer_rc = unsafe(popen_argv(peer, 600.0, $(f) {
+        return if (f == null)
+        listening = fgets(f) == "listening\n"
+        return if (!listening)
+        client_rc = run_and_capture(client, client_said, 300.0)
+    }))
+    t |> success(listening, "the peer process listens")
+    t |> equal(peer_rc, 0, "the peer accepted the connection and left")
+    t |> equal(client_rc, 0, "the client process ran to its end: {client_said}")
+    t |> success(find(client_said, "REQUEST_RETURNED") >= 0,
+        "the request returned to its caller: {client_said}")
 }
