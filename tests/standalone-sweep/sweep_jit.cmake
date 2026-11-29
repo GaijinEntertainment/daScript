@@ -50,7 +50,7 @@ foreach(_f IN LISTS _emit)
     if(_n_chunk EQUAL 32 OR _done EQUAL _n_emit)
         execute_process(
             COMMAND ${DASLANG} ${ROOT}/utils/internal/jit/main.das -- ${_chunk}
-                    --jit-lib --lib-export-all --lib-output-dir ${OUT} --jit-lib-bindings auto
+                    --jit-lib --lib-export-all --lib-output-dir ${OUT} --jit-lib-bindings=auto
             WORKING_DIRECTORY ${ROOT})
         set(_chunk "")
     endif()
