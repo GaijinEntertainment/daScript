@@ -26,13 +26,72 @@ namespace das {
         return false;
     }
 
+    class LocalScope {
+    public:
+        size_t size() const { return vars.size(); }
+        auto begin() const { return vars.begin(); }
+        auto end() const { return vars.end(); }
+        void push_back ( const VariablePtr & var ) {
+            auto at = uint32_t(vars.size());
+            vars.push_back(var);
+            byName[var->name].push_back(at);
+            if ( !var->aka.empty() && var->aka!=var->name ) byName[var->aka].push_back(at);
+        }
+        void resize ( size_t n ) {
+            while ( vars.size()>n ) {
+                auto var = vars.back();
+                auto at = uint32_t(vars.size() - 1);
+                removeAt(byName, var->name, at);
+                if ( !var->aka.empty() && var->aka!=var->name ) removeAt(byName, var->aka, at);
+                vars.pop_back();
+            }
+        }
+        Variable * findLast ( const string & name ) const {
+            auto it = byName.find(name);
+            return it!=byName.end() ? vars[it->second.back()] : nullptr;
+        }
+        Variable * findFirst ( const string & name ) const {
+            auto it = byName.find(name);
+            return it!=byName.end() ? vars[it->second.front()] : nullptr;
+        }
+        Variable * findFirstNamed ( const string & name ) const {
+            auto it = byName.find(name);
+            if ( it==byName.end() ) return nullptr;
+            for ( auto at : it->second ) {
+                if ( vars[at]->name==name ) return vars[at];
+            }
+            return nullptr;
+        }
+        template <typename TT>
+        void forEachNamed ( const string & name, TT && fn ) const {
+            auto it = byName.find(name);
+            if ( it==byName.end() ) return;
+            for ( auto at : it->second ) {
+                if ( vars[at]->name==name ) fn(vars[at]);
+            }
+        }
+        bool contains ( Variable * var ) const {
+            auto it = byName.find(var->name);
+            return it!=byName.end() && any_of(it->second.begin(), it->second.end(), [&]( uint32_t at ) { return vars[at]==var; });
+        }
+    protected:
+        static void removeAt ( das_hash_map<string, vector<uint32_t>> & index, const string & key, uint32_t at ) {
+            auto it = index.find(key);
+            it->second.erase(lower_bound(it->second.begin(), it->second.end(), at));
+            if ( it->second.empty() ) index.erase(it);
+        }
+        vector<VariablePtr>                         vars;
+        das_hash_map<string, vector<uint32_t>>      byName;
+    };
+
     class CaptureLambda : public Visitor {
     public:
         CaptureLambda() = delete;
-        CaptureLambda(bool cm);
+        CaptureLambda(bool cm, const LocalScope & lc);
         virtual void preVisit(ExprVar *expr) override;
         virtual void preVisit(ExprCall *expr) override;
         das_hash_set<VariablePtr> scope;
+        const LocalScope & locals;
         safe_var_set capt;
         bool fail = false;
         bool inClassMethod = false;
@@ -51,7 +110,7 @@ namespace das {
         Structure *currentStructure = nullptr;
         FunctionPtr func = nullptr;
         VariablePtr globalVar = nullptr;
-        vector<VariablePtr> local;
+        LocalScope local;
         vector<ExpressionPtr> loop;
         Expression *comprehensionFor = nullptr;  // comprehension-embedded ExprFor legally has a null body until lowering
         vector<ExprBlock *> blocks;
