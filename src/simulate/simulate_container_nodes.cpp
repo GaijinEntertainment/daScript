@@ -73,8 +73,9 @@ namespace das
         }
         uint64_t length = writer.tellp();
         if ( length ) {
-            auto pStr = context.allocateString(writer.c_str(), uint32_t(length), &debugInfo, isTempString);
-            if ( isTempString ) context.freeTempString(pStr, &debugInfo);
+            auto pStr = isTempString
+                ? context.allocateBuilderTempString(writer.c_str(), uint32_t(length), &debugInfo)
+                : context.allocateString(writer.c_str(), uint32_t(length), &debugInfo);
             return cast<char *>::from(pStr);
         } else {
             return v_zero();

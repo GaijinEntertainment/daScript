@@ -682,3 +682,68 @@ def test_temp_string_buffer_edges(t : T?) {
             "a 64-byte temporary replaces the parked one")
     }
 }
+
+[test(description = "a temp string builder puts a short result in the context buffer and a long one on the heap; a builtin that reads a builder's temporary and a builder that reads a builtin's temporary both give the right text; a builder that is kept is a heap string; a short sprint never reaches the heap")]
+def test_temp_string_builder_buffer(t : T?) {
+    t |> run("a short builder leaves the heap and the parked temporary alone") @@(t) {
+        t |> equal(length(repeat(g_unit, 100)), 200)
+        let before = string_heap_bytes_allocated()
+        var summ = 0
+        for (i in range(100)) {
+            summ += length("{g_word}-{g_buffer_base + i}")
+        }
+        t |> equal(summ, 100 * (4 + 1 + 6))
+        t |> equal(string_heap_bytes_allocated(), before,
+            "a heap temporary would replace the parked one")
+    }
+    t |> run("a builder too long for the buffer is a heap string") @@(t) {
+        t |> equal(length(repeat(g_unit, 100)), 200)
+        let before = string_heap_bytes_allocated()
+        let seven = "{g_padded}{g_padded}{g_padded}{g_padded}{g_padded}{g_padded}{g_padded}"
+        t |> equal(length("{seven}{g_buffer_base}"), 7 * 9 + 6)
+        t |> success(string_heap_bytes_allocated() != before,
+            "a 69-byte temporary replaces the parked one")
+    }
+    t |> run("a builtin that reads a builder's temporary gives the right text") @@(t) {
+        var bad = 0
+        for (i in range(100)) {
+            let v = g_buffer_base + i
+            bad += to_int(to_lower("{v}")) == v ? 0 : 1
+            bad += to_int(slice("{v}tail", 0, 6)) == v ? 0 : 1
+        }
+        t |> equal(bad, 0)
+    }
+    t |> run("a builder that reads a builtin's temporary gives the right text") @@(t) {
+        var bad = 0
+        for (i in range(100)) {
+            let v = g_buffer_base + i
+            bad += to_int("{v}") == v ? 0 : 1
+            bad += length("{to_lower(g_word)}{v}") == 10 ? 0 : 1
+        }
+        t |> equal(bad, 0)
+    }
+    t |> run("a builder that is kept is not in the buffer") @@(t) {
+        let kept <- [for (i in range(100)); "{g_buffer_base + i}"]
+        var summ = 0
+        for (i in range(100)) {
+            summ += length("{g_word}{i}")
+        }
+        var bad = 0
+        for (i in range(100)) {
+            bad += to_int(kept[i]) == g_buffer_base + i ? 0 : 1
+        }
+        t |> equal(bad, 0)
+        t |> equal(summ, 400 + 190)
+    }
+    t |> run("a short sprint leaves the heap and the parked temporary alone") @@(t) {
+        t |> equal(length(repeat(g_unit, 100)), 200)
+        let before = string_heap_bytes_allocated()
+        var summ = 0
+        for (i in range(100)) {
+            summ += length(sprint(g_buffer_base + i, print_flags.singleLine))
+        }
+        t |> equal(string_heap_bytes_allocated(), before,
+            "a heap temporary would replace the parked one")
+        t |> success(summ >= 100 * 12, "sprint writes the type, then the six digits")
+    }
+}
