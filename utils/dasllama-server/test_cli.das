@@ -15,6 +15,7 @@ require daslib/json_boost
 require daslib/fio
 require daslib/strings_boost                              // join / split
 require strings
+require serving_knobs                                   // detected_gpu: the home the automatic pick lands on this box
 
 let CELL_TIMEOUT_SEC = 300.0   // a cold cell parses, JITs, loads its models and answers
 let JFK_PATH = get_full_file_name(path_join(get_das_root(), "modules/dasLLAMA/models/jfk_ask_not.wav"))   // in-tree, 4 s, 16 kHz mono
@@ -563,6 +564,13 @@ def test_translate_loop(t : T?) {
         return if (!pass_cell(t, timed, "translate --exact"))
         t |> success(find(timed.out, "translated in") >= 0, "the timing without --quiet")
         t |> success(find(to_lower(timed.out), "pharmacy") >= 0, "the f32 lane translates too")
+        let picked = run_cli(["translate", model(BERGAMOT_RUEN), "--script", script, "--exact"])
+        return if (!pass_cell(t, picked, "translate --exact with no --gpu"))
+        t |> success(find(to_lower(picked.out), "pharmacy") >= 0, "the f32 lane translates under the automatic pick")
+        let home = detected_gpu()
+        if (home != "off") {
+            t |> success(find(picked.out, "the automatic --gpu pick ({home}) is not asked") >= 0, "and says the pick stepped aside: {tail_of(picked.out)}")
+        }
         remove(script)
     }
     t |> run("--to a language a Firefox Translations model does not write is refused with its languages") @(t : T?) {

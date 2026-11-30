@@ -237,7 +237,7 @@ struct TranslateArgs {
     @clarg_doc = "Read the sentences from this file instead of the terminal, one a line (slash commands work); the translation follows each"
     script : string
 
-    @clarg_doc = "Serve the weights widened to f32 - the CPU home's lane, a GPU home refuses it by name: pass --gpu off with it (default: the Q8_0 lane, the faster one)"
+    @clarg_doc = "Serve the weights widened to f32 - the CPU home's lane: the run serves on the CPU unless --gpu names a GPU home, which refuses the lane by name (default: the Q8_0 lane, the faster one)"
     exact : bool
 
     @clarg_doc = "A TTS model GGUF: speaks every translation from the start, translation_<n>.wav under --out-dir (/speak off stops, /speak on resumes); pick one that speaks the target language"
