@@ -819,7 +819,7 @@ namespace das {
             fn->policyBased, fn->callBased, fn->interopFn, fn->copyOnReturn, fn->moveOnReturn,
             fn->unsafeOperation, fn->unsafeDeref, fn->noAot, fn->privateFunction, fn->firstArgReturnType,
             fn->noPointerCast, fn->isTypeConstructor, fn->safeImplicit, fn->mustInline, fn->deprecated,
-            fn->aliasCMRES, fn->neverAliasCMRES, fn->propertyFunction, fn->jitOnly, fn->requestNoJit,
+            fn->aliasCMRES, fn->neverAliasCMRES, fn->propertyFunction, fn->requestNoJit,
             fn->jitContextAndLineInfo, fn->nodiscard, fn->captureString, fn->unsafeWhenNotCloneArray,
             fn->neverInline, fn->tempStringResult, fn->needCallerStackFrame, fn->nttp,
             fn->noCaptureString,

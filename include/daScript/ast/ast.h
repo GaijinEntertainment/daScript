@@ -959,7 +959,6 @@ namespace das
                 bool    addressTaken : 1;
                 bool    propertyFunction : 1;
                 bool    pinvoke : 1;
-                bool    jitOnly : 1;
                 bool    isStaticClassMethod : 1;
 
                 bool    requestNoJit : 1;
