@@ -44,8 +44,9 @@ namespace das {
         virtual void preVisit ( ExprMakeTuple * expr ) override {
             applyFields(expr);
             int total = int(expr->values.size());
+            auto offsets = expr->makeType->getTupleFieldOffsets();
             for ( int index=0; index != total; ++index ) {
-                recurse(expr->values[index], expr->extraOffset + expr->makeType->getTupleFieldOffset(index));
+                recurse(expr->values[index], expr->extraOffset + offsets[index]);
             }
         }
 
