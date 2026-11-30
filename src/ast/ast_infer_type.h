@@ -36,6 +36,11 @@ namespace das {
             vars.push_back(var);
             byName[var->name].push_back(at);
             if ( !var->aka.empty() && var->aka!=var->name ) byName[var->aka].push_back(at);
+            indexAliases(at);
+        }
+        void typed ( Variable * var ) {
+            auto it = byName.find(var->name);
+            if ( it!=byName.end() && vars[it->second.back()]==var ) indexAliases(it->second.back());
         }
         void resize ( size_t n ) {
             while ( vars.size()>n ) {
@@ -43,8 +48,19 @@ namespace das {
                 auto at = uint32_t(vars.size() - 1);
                 removeAt(byName, var->name, at);
                 if ( !var->aka.empty() && var->aka!=var->name ) removeAt(byName, var->aka, at);
+                forEachAlias(var->type, [&]( const string & name ) { removeAt(byAlias, name, at); });
                 vars.pop_back();
             }
+        }
+        template <typename TT>
+        TypeDecl * findAliasLast ( const string & name, TT && find ) const {
+            auto named = byAlias.find(name);
+            if ( named==byAlias.end() ) return nullptr;
+            for ( auto it = named->second.rbegin(); it!=named->second.rend(); ++it ) {
+                if ( *it>=vars.size() ) continue;
+                if ( auto t = find(vars[*it]) ) return t;
+            }
+            return nullptr;
         }
         Variable * findLast ( const string & name ) const {
             auto it = byName.find(name);
@@ -77,11 +93,32 @@ namespace das {
     protected:
         static void removeAt ( das_hash_map<string, vector<uint32_t>> & index, const string & key, uint32_t at ) {
             auto it = index.find(key);
-            it->second.erase(lower_bound(it->second.begin(), it->second.end(), at));
+            if ( it==index.end() ) return;
+            auto pos = lower_bound(it->second.begin(), it->second.end(), at);
+            if ( pos==it->second.end() || *pos!=at ) return;
+            it->second.erase(pos);
             if ( it->second.empty() ) index.erase(it);
         }
         vector<VariablePtr>                         vars;
         das_hash_map<string, vector<uint32_t>>      byName;
+        das_hash_map<string, vector<uint32_t>>      byAlias;
+        template <typename TT>
+        static void forEachAlias ( const TypeDecl * type, TT && fn ) {
+            if ( !type ) return;
+            if ( !type->alias.empty() ) fn(type->alias);
+            forEachAlias(type->firstType, fn);
+            forEachAlias(type->secondType, fn);
+            for ( auto & arg : type->argTypes ) forEachAlias(arg, fn);
+        }
+        void indexAliases ( uint32_t at ) {
+            auto & type = vars[at]->type;
+            if ( !type || !type->computeAliasCache() ) return;
+            forEachAlias(type, [&]( const string & name ) {
+                auto & positions = byAlias[name];
+                auto pos = lower_bound(positions.begin(), positions.end(), at);
+                if ( pos==positions.end() || *pos!=at ) positions.insert(pos, at);
+            });
+        }
     };
 
     class OverloadIndex {

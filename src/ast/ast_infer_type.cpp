@@ -5948,6 +5948,7 @@ namespace das {
                 var->type = varT;
                 if ( !var->type->at.fileInfo ) var->type->at = var->at;
                 var->type->sanitize();
+                local.typed(var);
                 reportAstChanged();
             }
         } else {
