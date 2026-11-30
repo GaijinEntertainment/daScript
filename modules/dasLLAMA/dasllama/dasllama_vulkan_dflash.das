@@ -12,7 +12,6 @@ require dasllama/dasllama_math   // reserve_resize - the landing's sizing
 require dasllama/dasllama_kqformat
 require dasllama/dasllama_gemm_schema   // Q8_BLOCK_ELEMS - the activation scale rows
 require dasllama/dasllama_dflash
-require dasllama/dasllama_layout   // q8_repack - the drafter's q8 planes off the GGUF blocks
 require dasllama/dasllama_gpu_math   // ACT_SILU
 require dasllama/dasllama_gpu_tier   // gpu_want_cuda, register_gpu_home
 require dasllama/dasllama_gpu_kernels_common   // GkAddRmsArgs, the drafter's kernel arguments
@@ -98,6 +97,7 @@ struct private DflashVk {
     row_bytes, dyn_bytes, q_bytes, kv_bytes, hid_bytes, capf_bytes, logits_bytes, hsel_bytes, list_bytes, row_list_bytes, wids_bytes : int64
     sel_ok : bool                     //! the device top-k serves this drafter's top-k
     walk_ok : bool                    //! ... and the selector's walk runs there too
+    qo, rng : uint64                  //! the sampled walk's q a position [nd][topk] and its LCG state [4]
     dr : DflashDrafter const?         //! the drafter of the pass now held (the landing's decode reads its shape); null = none held yet
     cb : uint64[4]                    //! the predecessor codebook's quant bytes and scale rows, then the successor's (a Q8_0 codebook's scale rows its own bytes)
     cbb : int64[4]
@@ -114,12 +114,13 @@ struct private DflashVk {
     s_conv_hn, s_conv_o : VkDescriptorSet
     s_qkn_q, s_qkn_k, s_attn_merge : VkDescriptorSet
     s_rq_hn, s_rq_cv, s_rq_att, s_rq_capf : VkDescriptorSet
-    s_actrq, s_emb, s_cls, s_topk_s, s_topk_m, s_walk : VkDescriptorSet
+    s_actrq, s_emb, s_cls, s_topk_s, s_topk_m, s_walk, s_walk_soft : VkDescriptorSet
     feed_set : VkDescriptorSet        //! the requant set of the rows the feed was last quantized from, their base and count; `feed_live` false = none to requant again
     feed_live : bool
     feed_base, feed_elems : int64
     feed_kq : int                     //! the feed's class: 1 = Q8_K (a superblock site reads it), 0 = Q8_0, -1 = unknown
     passes, commits, selected, walked : int64
+    soft : int64    //! the passes whose walk drew a sampled round's drafts
     grows : int64   //! the times a session's ring grew its dense layers
     pass_us, commit_us : int64
 }
@@ -127,7 +128,7 @@ struct private DflashVk {
 var private g_df : DflashVk
 
 def private df_stats : DflashDeviceStats => DflashDeviceStats(passes = g_df.passes, commits = g_df.commits, pass_us = g_df.pass_us,
-    commit_us = g_df.commit_us, selected = g_df.selected, walked = g_df.walked, grows = g_df.grows)
+    commit_us = g_df.commit_us, selected = g_df.selected, walked = g_df.walked, grows = g_df.grows, soft = g_df.soft)
 
 //! every handle dropped, nothing destroyed: the model drop already swept the device
 def private df_forget(var g : DflashVk) {
@@ -142,6 +143,7 @@ def private df_forget(var g : DflashVk) {
     g.fblob = 0ul; g.invf = 0ul; g.x = 0ul; g.hn = 0ul; g.cv = 0ul; g.dyn = 0ul; g.o = 0ul
     g.q = 0ul; g.qn = 0ul; g.att = 0ul; g.tp = 0ul; g.kb = 0ul; g.kn = 0ul; g.vb = 0ul; g.g = 0ul; g.u = 0ul; g.xq = 0ul; g.xs = 0ul
     g.capf = 0ul; g.logits = 0ul; g.hsel = 0ul; g.ids = 0ul; g.pid = 0ul; g.pval = 0ul; g.cid = 0ul; g.cval = 0ul; g.wids = 0ul
+    g.qo = 0ul; g.rng = 0ul
     for (i in range(4)) {
         g.cb[i] = 0ul
     }
@@ -172,6 +174,7 @@ def private df_release(var g : DflashVk) {
     release_device_buf(g.xs); release_device_buf(g.capf); release_device_buf(g.logits); release_device_buf(g.hsel)
     release_device_buf(g.ids); release_device_buf(g.pid); release_device_buf(g.pval); release_device_buf(g.cid)
     release_device_buf(g.cval); release_device_buf(g.wids); release_device_buf(g.tp)
+    release_device_buf(g.qo); release_device_buf(g.rng)
     for (i in range(4)) {
         release_device_buf(g.cb[i])
     }
@@ -203,6 +206,7 @@ def private df_detach {
 //! why the Vulkan arm cannot take the drafter ("" = it can)
 def private df_why(dr : DflashDrafter) : string {
     return "the Vulkan resident driver holds no model" if (!moe_gpu_resident_active() || g_rd == null || !g_rd.ready)
+    return "the planes are the {dr.lane} image's, the Vulkan arm reads the {DFLASH_LANE_VULKAN} image's" if (dr.lane != DFLASH_LANE_VULKAN)
     return "the trunk's classifier plane is not placed" if (g_rd.cls_blk < 0l)
     let shape = dflash_device_shape_why(dr, int64(GK_DFLASH_HS), int64(GK_DFLASH_ATTN_KEYS), DF_ROWS)
     return shape if (!empty(shape))
@@ -217,44 +221,47 @@ def private df_why(dr : DflashDrafter) : string {
     let cls_fmt = g_rd.cls_fmt_marker
     let stamps = (ensure_dflash_conv_cls() && ensure_dflash_qkn_cls() && ensure_dflash_attn_tile_cls() && ensure_dflash_attn_merge_cls() && ensure_tower_clamp_cvt_cls() && ensure_cls_ar() && ensure_cls_dn_rq()
         && ensure_cls_q8k_rq() && ensure_q8_actrq_cls() && ensure_q8k_actrq_cls() && gemv_cls_ensure(cls_fmt) && gemv_cls_ensure_n(cls_fmt)
-        && (g_rd.emb_blk < 0l || emb_cls_ensure(g_rd.emb_fmt)) && (g_rd.emb_f32 == 0ul || ensure_emb_gather_f32_cls()))
+        && (g_rd.emb_blk < 0l || emb_cls_ensure(g_rd.emb_fmt)))
     return "a kernel of the pass did not build on this device" if (!stamps)
+    let walk = vk_dflash_walk_why(dr)
+    return "the selector's walk has no device form - {walk}" if (!empty(walk))
     return ""
 }
 
-//! a selector codebook up in the form the walk dequantizes: a Q8_0 codebook's blocks as the blob holds them, a superblock
-//! one's quant bytes and its own scale rows off its format's planes; false where the walk reads no such format or the rows
-//! carry a per-tensor scale (the host's walk applies it)
+//! why a selector drafter's walk has no device form on the Vulkan home (`dflash_device_walk_why` over this home's walk
+//! kernels, the top-k's with them); "" = it walks on the device
+def public vk_dflash_walk_why(dr : DflashDrafter) : string
+    => dflash_device_walk_why(dr, int64(GK_DFLASH_SEL_K), ensure_dflash_topk_slices_cls() && ensure_dflash_topk_merge_cls() && ensure_dflash_walk_cls() && ensure_dflash_walk_soft_cls())
+
+//! a selector codebook up as the book planes hold it, the walk's form (`vk_dflash_walk_why` holds it to one): a Q8_0
+//! codebook's blocks, a superblock one's quant bytes and its own scale rows; false past the storage range
 [cold_path]
 def private df_walk_book(dr : DflashDrafter; w : DflashW; vocab : int64; var oom : bool&; var g : DflashVk; at : int) : bool {
-    return false if (dflash_walk_fmt_code(w.fmt) < 0 || w.scale != 0.0)
     if (w.fmt == KqFmt.q8) {
-        return false if (dr.rank % Q8_BLOCK_ELEMS != 0l)
         g.cbb[at] = vocab * (dr.rank / Q8_BLOCK_ELEMS) * Q8_BLOCK_BYTES
-        g.cb[at] = vk_dev_from(oom, unsafe(addr<uint8 const?>(dr.blob[w.off])), g.cbb[at])
+        g.cb[at] = vk_dev_from(oom, unsafe(addr<uint8 const?>(dr.book_q[w.off])), g.cbb[at])
         g.cb[at + 1] = 0ul
         return vk_range_ok(g.cbb[at])
     }
     let e = kq_elems(w.fmt)
-    return false if (dr.rank % e != 0l || w.off % e != 0l)
     let sb0 = w.off / e
     let nsb = vocab * dr.rank / e
-    let fi = int(w.fmt)
     g.cbb[at] = nsb * kq_qsb(w.fmt)
     g.cbb[at + 1] = nsb * kq_ssb(w.fmt)
-    g.cb[at] = vk_dev_from(oom, unsafe(addr<uint8 const?>(dr.kq[fi].q[sb0 * kq_qsb(w.fmt)])), g.cbb[at])
-    g.cb[at + 1] = vk_dev_from(oom, unsafe(addr<uint8 const?>(dr.kq[fi].s[sb0 * kq_ssb(w.fmt)])), g.cbb[at + 1])
+    g.cb[at] = vk_dev_from(oom, unsafe(addr<uint8 const?>(dr.book_q[sb0 * kq_qsb(w.fmt)])), g.cbb[at])
+    g.cb[at + 1] = vk_dev_from(oom, unsafe(addr<uint8 const?>(dr.book_s[sb0 * kq_ssb(w.fmt)])), g.cbb[at + 1])
     return vk_range_ok(max(g.cbb[at], g.cbb[at + 1]))
 }
 
-//! the selector's two codebooks and the walk's arguments; false leaves the walk on the host
+//! the selector's two codebooks, the sampled walk's q and LCG state and the walk's arguments (`vk_dflash_walk_why` holds the
+//! drafter to the walk's form); false where the card has no room
 [cold_path]
 def private df_walk_books(dr : DflashDrafter; var g : DflashVk; vocab : int64; var oom : bool&) : bool {
-    // the kernel stages a row of 1024 and 4096 products
-    return false if (dr.rank > 1024l || dr.topk * dr.rank > 4096l || !ensure_dflash_walk_cls()
-        || !df_walk_book(dr, dr.sel_prev, vocab, oom, g, 0) || !df_walk_book(dr, dr.sel_next, vocab, oom, g, 2))
+    return false if (!df_walk_book(dr, dr.sel_prev, vocab, oom, g, 0) || !df_walk_book(dr, dr.sel_next, vocab, oom, g, 2))
     g.wids_bytes = (dr.nblock + 1l) * 4l
     g.wids = soft_device_buf(oom, g.wids_bytes)
+    g.qo = soft_device_buf(oom, dr.nblock * dr.topk * 4l)
+    g.rng = soft_call_buf(oom, 16l)   //! the host writes the stream's state into it before each sampled walk
     g.walk = GkDflashWalkArgs(rank = uint(dr.rank), k = uint(dr.topk), pfmt = uint(dflash_walk_fmt_code(dr.sel_prev.fmt)),
         nfmt = uint(dflash_walk_fmt_code(dr.sel_next.fmt)), pq0 = 0u, nq0 = 0u, tbase = 0u, rbase = 0u)
     return !oom
@@ -330,72 +337,26 @@ def private df_buffers(t : Model; dr : DflashDrafter; var g : DflashVk) : bool {
     return true
 }
 
-//! the drafter's planes of every format in the device layout, a format's tensors one after another: the Q8_0 blocks repacked
-//! off the blob, a superblock format's gathered off its `kq` planes in disk order by the engine's own gather - and each site's
-//! first block in its format's planes; false where the card has no room or a plane passes the device's storage range
+//! the drafter's GEMV planes copied onto the card as the device image stores them (`dflash_dev_w`): its Q8_0 in `dq` / `ds`, a
+//! superblock format's in its `kq` planes, each site's first block its plane offset; false where the card has no room or a
+//! plane passes the device's storage range
 [cold_path]
-def private df_planes(dr : DflashDrafter; var g : DflashVk; sites : array<DflashSitePlane>; var bases : array<int64>) : bool {
+def private df_planes(dr : DflashDrafter; var g : DflashVk) : bool {
     var oom = false
-    bases |> reserve(length(sites))
-    bases |> resize(length(sites))
-    var tensors <- [for (sv in sites); (boff = sv.w.off, n = sv.n * sv.d); where sv.on && sv.w.fmt == KqFmt.q8]
-    if (!empty(tensors)) {
-        var @exact_size quants : array<uint8>
-        var @exact_size scales : array<uint16>
-        var qb <- q8_repack(dr.blob, tensors, quants, scales)
-        var bi = 0
-        for (sv, i in sites, count()) {
-            if (sv.on && sv.w.fmt == KqFmt.q8) {
-                bases[i] = qb[bi++]
-            }
-        }
-        let fi = int(KqFmt.q8)
-        g.fqb[fi] = long_length(quants)
-        g.fsb[fi] = long_length(scales) * 2l
-        g.fq[fi] = vk_dev_from(oom, unsafe(addr<uint8 const?>(quants[0])), g.fqb[fi])
-        g.fs[fi] = vk_dev_from(oom, unsafe(addr<uint8 const?>(scales[0])), g.fsb[fi])
-        delete quants
-        delete scales
-        delete qb
+    let q8 = int(KqFmt.q8)
+    if (!empty(dr.dq)) {
+        g.fqb[q8] = long_length(dr.dq)
+        g.fsb[q8] = long_length(dr.ds)
+        g.fq[q8] = vk_dev_from(oom, unsafe(addr<uint8 const?>(dr.dq[0])), g.fqb[q8])
+        g.fs[q8] = vk_dev_from(oom, unsafe(addr<uint8 const?>(dr.ds[0])), g.fsb[q8])
     }
-    delete tensors
-    var shell = Model()   // the gather reads a model's planes: the drafter's, cloned for the walk
     for (fi in range(KQ_FMT_COUNT)) {
-        let f = kq_fmt_of_slot(fi)
-        continue if (f == KqFmt.q8 || empty(dr.kq[fi].q))
-        shell.kq[fi].q := dr.kq[fi].q
-        shell.kq[fi].s := dr.kq[fi].s
-        for (sv in sites) {   // a tensor's scale rides its plane's rows on the device: the gather reads it by the plane's offset
-            if (sv.on && sv.w.fmt == f && sv.w.scale != 0.0) {
-                shell.site_scale[site_scale_key(f, sv.w.off)] = sv.w.scale
-            }
-        }
-        let b = dev_block_bytes(f)
-        var @exact_size hq : array<uint8>
-        var @exact_size hs : array<uint8>
-        for (sv, i in sites, count()) {
-            continue if (!sv.on || sv.w.fmt != f)
-            var @exact_size tq : array<uint8>
-            var @exact_size ts : array<uint8>
-            layout_gather_dispatch(shell, f, sv.w.off, sv.n, sv.d, 0l, 1l, 1l, 0l, tq, ts, true)
-            bases[i] = long_length(hq) / b.qsb
-            hq |> reserve(long_length(hq) + long_length(tq))
-            hq |> push_from(tq)
-            hs |> reserve(long_length(hs) + long_length(ts))
-            hs |> push_from(ts)
-            delete tq
-            delete ts
-        }
-        if (!empty(hq)) {
-            g.fqb[fi] = long_length(hq)
-            g.fsb[fi] = long_length(hs)
-            g.fq[fi] = vk_dev_from(oom, unsafe(addr<uint8 const?>(hq[0])), g.fqb[fi])
-            g.fs[fi] = vk_dev_from(oom, unsafe(addr<uint8 const?>(hs[0])), g.fsb[fi])
-        }
-        delete hq
-        delete hs
+        continue if (fi == q8 || empty(dr.kq[fi].q))
+        g.fqb[fi] = long_length(dr.kq[fi].q)
+        g.fsb[fi] = long_length(dr.kq[fi].s)
+        g.fq[fi] = vk_dev_from(oom, unsafe(addr<uint8 const?>(dr.kq[fi].q[0])), g.fqb[fi])
+        g.fs[fi] = vk_dev_from(oom, unsafe(addr<uint8 const?>(dr.kq[fi].s[0])), g.fsb[fi])
     }
-    delete shell
     var in_range = true
     for (fi in range(KQ_FMT_COUNT)) {
         in_range = in_range && vk_range_ok(max(g.fqb[fi], g.fsb[fi]))
@@ -456,8 +417,6 @@ def private df_sets(var g : DflashVk; sites : array<DflashSitePlane>; bases : ar
     let idb = DF_ROWS * 4l
     if (g_rd.emb_blk >= 0l) {
         g.s_emb = emb_cls_set(g_rd.emb_fmt, arena_planes(g_rd.emb_fmt, g_rd.emb_blk), g.ids, idb, B_IDS, g.x, rb, g.x, rb, B_X)
-    } elif (g_rd.emb_f32 != 0ul) {
-        g.s_emb = emb_f32_set(g_rd.emb_f32, g_rd.emb_f32_bytes, g.ids, idb, B_IDS, g.x, rb, g.x, rb, B_X)
     }
     let cls_fmt = g_rd.cls_fmt_marker
     g.s_cls = gemv_planes_set(cls_fmt, arena_planes(cls_fmt, g_rd.cls_blk), g_rd.cls_regions_dev, CLS_META_BYTES, 0u,
@@ -476,30 +435,29 @@ def private df_sets(var g : DflashVk; sites : array<DflashSitePlane>; bases : ar
         g.s_walk = set_dflash_walk_cls(fixed_array(g.ids, g.hsel, g.cid, g.cval, g.cb[0], g.cb[0], ps, ps, g.cb[2], g.cb[2], ns, ns, g.wids),
             fixed_array(idb, g.hsel_bytes, g.row_list_bytes, g.row_list_bytes, g.cbb[0], g.cbb[0], psb, psb, g.cbb[2], g.cbb[2], nsb, nsb, g.wids_bytes),
             fixed_array(B_IDS, B_HSEL, B_LIST, B_LIST, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, B_WIDS))
+        g.s_walk_soft = set_dflash_walk_soft_cls(fixed_array(g.ids, g.hsel, g.cid, g.cval, g.cb[0], g.cb[0], ps, ps, g.cb[2], g.cb[2], ns, ns, g.wids, g.qo, g.rng),
+            fixed_array(idb, g.hsel_bytes, g.row_list_bytes, g.row_list_bytes, g.cbb[0], g.cbb[0], psb, psb, g.cbb[2], g.cbb[2], nsb, nsb, g.wids_bytes,
+                g.row_list_bytes, 16l),
+            fixed_array(B_IDS, B_HSEL, B_LIST, B_LIST, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, B_WIDS, B_WIDS, B_WIDS))
     }
 }
 
-//! `ready`: the drafter's planes on the device for `t`; false = the home declines and the CPU arm serves
+//! `ready`: the device image's planes on the card for `t`; "" = ready, else why the home declines (the attach fails)
 [cold_path]
-def private df_ready(t : Model; dr : DflashDrafter) : bool {
+def private df_ready(t : Model; dr : DflashDrafter) : string {
     df_detach()
     let why = df_why(dr)
-    if (!empty(why)) {
-        to_log(LOG_WARNING, "dasLLAMA: the block drafter's pass stays on the CPU - {why}\n")
-        return false
-    }
+    return why if (!empty(why))
     var g & = unsafe(g_df)
     var sites : array<DflashSitePlane>
     dflash_device_sites(dr, sites)
-    var bases : array<int64>
-    let made = df_planes(dr, g, sites, bases) && df_buffers(t, dr, g) && df_ring_room(g)
+    let made = df_planes(dr, g) && df_buffers(t, dr, g) && df_ring_room(g)
     if (!made) {
-        delete bases
         delete sites
         df_release(g)
-        to_log(LOG_WARNING, "dasLLAMA: the block drafter's pass stays on the CPU - the card has no room for its planes and a session's ring, or a plane passes the device's storage range\n")
-        return false
+        return "the card has no room for the drafter's planes and a session's ring, or a plane passes the device's storage range"
     }
+    var bases <- [for (sv in sites); sv.w.off]
     df_sets(g, sites, bases)
     delete bases
     delete sites
@@ -512,8 +470,8 @@ def private df_ready(t : Model; dr : DflashDrafter) : bool {
     g.walked = 0l
     g.ring_said = false
     g.ready = true
-    dflash_tile_knob_say("vulkan", "DASLLAMA_VK_ATTN_TILE", g_env_vulkan.vk_attn_tile, dr.n_win < dr.n_layers && dr.hs == 128l && khr_kq_tile_on())
-    return true
+    dflash_tile_knob_say("vulkan", "DASLLAMA_VK_ATTN_TILE", g_env_vulkan.vk_attn_tile, dr.ring.n_win < dr.n_layers && dr.hs == 128l && khr_kq_tile_on())
+    return ""
 }
 
 //! the feed requantized off the rows it was last asked for, in the class a site of `fmt` reads
@@ -606,7 +564,7 @@ def private df_layer(var g : DflashVk; dr : DflashDrafter; raw : VkCommandBuffer
         w = uint(dflash_ring_slots(dr, l, ring.cap)), hs = uint(dr.hs),
         nheads = uint(dr.n_heads), grp = uint(dr.n_heads / dr.n_kv), scale = dr.attn_scale, rbase = 0u,
         koff = lbase, voff = lbase)
-    if (dr.dense[l] && g.dense_tile) {   // the block's own rows joined to the ring past the context, every row attending them all on the flash tile's decode form
+    if (dr.ring.dense[l] && g.dense_tile) {   // the block's own rows joined to the ring past the context, every row attending them all on the flash tile's decode form
         let kvd = dr.n_kv * dr.hs
         let grp = dr.n_heads / dr.n_kv
         let k0 = int64(lbase) + span.lo * kvd
@@ -644,7 +602,7 @@ def private df_layer(var g : DflashVk; dr : DflashDrafter; raw : VkCommandBuffer
 //! whether a drafter's dense layers attend on the flash tile's decode form: a dense layer, a head of 128, KHR cooperative
 //! matrices, the knob DASLLAMA_VK_ATTN_TILE not at 0, and the stamp on this device
 def private df_dense_tile_on(dr : DflashDrafter) : bool
-    => dr.n_win < dr.n_layers && dr.hs == 128l && khr_kq_tile_on() && g_env_vulkan.vk_attn_tile != 0l && ensure_fa_khr_dec_h128_cls()
+    => dr.ring.n_win < dr.n_layers && dr.hs == 128l && khr_kq_tile_on() && g_env_vulkan.vk_attn_tile != 0l && ensure_fa_khr_dec_h128_cls()
 
 //! a ring plane's bytes for dense layers of `cap` slots: the engine's, a block's own rows joined past a dense layer's context
 def private df_ring_bytes(dr : DflashDrafter; cap : int64) : int64 => dflash_ring_bytes(dr, cap, DF_ROWS)
@@ -794,8 +752,6 @@ def private df_pass_enc(t : Model; dr : DflashDrafter; var g : DflashVk; var rin
     cmd_copy_range(raw, g.idin.buf, 0l, g.ids, 0l, rows * 4l)
     if (g_rd.emb_blk >= 0l) {
         emb_cls_enc(g_rd.emb_fmt, raw, h, g.s_emb, rows, d, arena_local_blk(g_rd.emb_blk), g_rd.emb_scale)
-    } elif (g_rd.emb_f32 != 0ul) {
-        emb_f32_enc(raw, h, g.s_emb, rows, d, g_rd.emb_scale)
     } else {   // the device holds no table: the host's rows, as its token steps embed theirs
         unsafe {
             var xr = reinterpret<float?>(g.xin.mapped)
@@ -901,7 +857,7 @@ def private df_commit(dr : DflashDrafter; uid : uint64; caps : array<float>; row
     return true
 }
 
-def private df_selects(soft : bool) : bool => dflash_device_selects(soft, g_df.ready && g_df.sel_ok)
+def private df_selects(soft : bool) : bool => dflash_device_selects(soft, g_df.walk_ok && dflash_device_walk_on(), g_df.ready && g_df.sel_ok)
 
 var private g_df_held : DflashHeldPass   //! the pass this home submitted unwaited
 
@@ -922,7 +878,7 @@ def private df_land(var drafts : array<int64>; nd : int64; var rng : int4&; var 
 //! where the codebooks let it, the picks alone landed, else the host's own (`dflash_walk`). Where the round lets it hold and
 //! the verify takes its rows' ids off the device, the pass is submitted unwaited: its command copies the drafts - the walk's
 //! picks, or a selector-less file's one candidate a row - into the verify's id staging, and the verify's wait covers both
-[unused_argument(may_hold_ahead, temp, rng, cids, qs), arch(at="../ARCHITECTURE_GPU_ASYMMETRIES.md#gpu-asymmetries")]
+[unused_argument(may_hold_ahead), arch(at="../ARCHITECTURE_GPU_ASYMMETRIES.md#gpu-asymmetries")]
 def private df_select_pass(t : Model; dr : DflashDrafter; uid : uint64; tok, pos, rows, nd, lo, nctx, dlo : int64; may_hold, may_hold_ahead : bool; temp : float;
                            var rng : int4&; var drafts : array<int64>; var cids : array<int64>; var qs : array<float>) : DflashSelect {
     var g & = unsafe(g_df)
@@ -936,9 +892,11 @@ def private df_select_pass(t : Model; dr : DflashDrafter; uid : uint64; tok, pos
     let nsl = gk_dflash_topk_slices(vocab)
     let rank = dr.v2 ? dr.rank : 0l
     let lists = nd * k * 4l
+    let soft = temp > 0.0
     let on_device = g.walk_ok && dflash_device_walk_on()
+    return DflashSelect.failed if (soft && !on_device)
     let top1 = !dr.v2 && k == 1l   // no selector and one candidate a row: the list is the drafts
-    let hold = (may_hold && (on_device || top1) && !has_ple_ngram(t.config) && !t.config.hyper_conn && vk_rdec_verify_takes_dev_ids()
+    let hold = (may_hold && !soft && (on_device || top1) && !has_ple_ngram(t.config) && !t.config.hyper_conn && vk_rdec_verify_takes_dev_ids()
         && nd < g_rd.nb)
     var h = cmd_open(g.cmd, true)
     df_pass_enc(t, dr, g, ring, g.cmd, h, tok, pos, rows, nd, lo, nctx, dlo)
@@ -948,9 +906,21 @@ def private df_select_pass(t : Model; dr : DflashDrafter; uid : uint64; tok, pos
     if (on_device) {
         var wka = g.walk
         wka.nd = uint(nd)
-        enc_dflash_walk_cls(g.cmd, h, g.s_walk, wka, 1l)
+        if (soft) {
+            wka.temp = temp
+            upload_region_at(g.rng, 0l, unsafe(addr<uint8 const?>(rng)), 16l)
+            enc_dflash_walk_soft_cls(g.cmd, h, g.s_walk_soft, wka, 1l)
+        } else {
+            enc_dflash_walk_cls(g.cmd, h, g.s_walk, wka, 1l)
+        }
         vhz_dep(g.cmd, h, B_WIDS, 0u, true)
         cmd_copy_range(g.cmd, g.wids, 0l, g.land.buf, 0l, (nd + 1l) * 4l)
+        if (soft) {
+            let at = (nd + 1l) * 4l
+            cmd_copy_range(g.cmd, g.cid, 0l, g.land.buf, at, lists)
+            cmd_copy_range(g.cmd, g.qo, 0l, g.land.buf, at + lists, lists)
+            cmd_copy_range(g.cmd, g.rng, 0l, g.land.buf, at + 2l * lists, 4l)
+        }
     } else {
         vhz_dep(g.cmd, h, B_LIST | B_HSEL, 0u, true)
         cmd_copy_range(g.cmd, g.cid, 0l, g.land.buf, 0l, lists)
@@ -978,6 +948,10 @@ def private df_select_pass(t : Model; dr : DflashDrafter; uid : uint64; tok, pos
     }
     submit_wait(g.cmd)
     dflash_landed_drafts(dr, tok, nd, on_device, g.land.mapped, drafts)
+    if (soft) {
+        dflash_land_soft(g.land.mapped, nd, k, rng, cids, qs)
+        g.soft++
+    }
     g.pass_us += int64(get_time_usec(t0))
     return DflashSelect.landed
 }
@@ -999,6 +973,6 @@ def private vk_dflash_install {
         g_df_hooked = true
         register_vk_drop_hook(@@df_drop_forget)
     }
-    register_dflash_device("vulkan", DflashDeviceSeams(ready = @@df_ready, commit = @@df_commit, draft_pass = @@df_pass, selects = @@df_selects,
+    register_dflash_device("vulkan", DflashDeviceSeams(lane = DFLASH_LANE_VULKAN, ready = @@df_ready, commit = @@df_commit, draft_pass = @@df_pass, selects = @@df_selects,
         select_pass = @@df_select_pass, land = @@df_land, drop = @@df_drop, detach = @@df_detach, stats = @@df_stats))
 }

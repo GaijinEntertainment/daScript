@@ -15,7 +15,7 @@ require dasllama/dasllama_math
 require dasllama/dasllama_layout
 require dasllama/dasllama_plane
 require dasllama/dasllama_tower
-require dasllama/dasllama_tower_image   // tower_bake_q8, tower_gather_q8_regions: the discrete homes' q8 block pieces
+require dasllama/dasllama_tower_image   // tower_bake_q8: the discrete homes' q8 block pieces
 require dasllama/dasllama_vulkan_common
 require dasllama/dasllama_vulkan_classes
 require dasllama/dasllama_vulkan_rail
@@ -39,12 +39,11 @@ require dasllama/dasllama_gpu_math   // the row stamps' activation codes
 
 //! The tower Vulkan driver (the vision and audio encoders): one-shot encoder chains - no session, no KV, no mirror - that
 //! serve a family's block loop dispatch for dispatch as the family's CPU loop spells it, over the
-//! q8 image the CPU chain reads (qwen25v over its baked f16 twin). Every hook is best-effort: it
-//! answers false on any shape, knob or device decline and the CPU chain serves that encode. Engage
+//! Vulkan image's device block. A hook answers false on a shape, knob or device decline: the CPU
+//! chain serves a CPU image's encode, and a Vulkan image's encode fails by name. Engage
 //! is read from the counter deltas (`vulkan_tower_stats`), never from "the model ran". The Metal
 //! driver fills the same slots on an Apple build, so this driver registers only where it is absent.
 
-var private g_vt_env_tower = true
 var private g_vt_encodes = 0l
 var private g_vt_rows = 0l
 var private g_vt_blocks = 0l
@@ -52,12 +51,17 @@ var private g_vt_convs = 0l   //! the conv fronts' dispatches served on the devi
 var private g_vt_mels = 0l    //! the log-mels served on the device: qwen3a's fronts, gigaam's encodes and mel seat
 var private g_vt_declines : VkDeclineCounter
 
-let VK_DECLINE_WORDS_TOWER_KNOB = "the tower knob is off (DASLLAMA_VK_TOWER=0 or set_vulkan_tower(false))"
 let VK_DECLINE_WORDS_DEVICE = "the tier has no device (DASLLAMA_GPU=1 arms it), or a class failed to build"
 let VK_DECLINE_WORDS_MEMORY = "a device allocation failed"
 
-//! a family's Vulkan flavor stood down at load with the failing condition said (`tower_flavor_refused`)
-def private vt_flavor_refused(family, why : string) : bool => tower_flavor_refused(TowerDev.vulkan, family, why)
+//! false where no GPU home is asked (the CPU home serves as asked), else the Vulkan home asked with no device fails the load
+def vt_flavor_armed(family : string) : bool {
+    return false if (!gpu_want_arms_tier())
+    return tower_flavor_needs(TowerDev.vulkan, family, vulkan_tower_arms(), "the home has no Vulkan device (the vulkan tier's log names why)")
+}
+
+//! the Vulkan seats serve: the device armed and no CPU home asked (`with_cpu_home_` stands them down, as on Metal)
+def vulkan_tower_on : bool => !cpu_flavor_pinned() && vulkan_tower_arms()
 
 //! Engage / decline counters; `blocks` = transformer blocks the driver ran. Model-level gates assert DELTAS on these.
 def vulkan_tower_stats : tuple<encodes : int64; rows : int64; blocks : int64; declines : int64; convs : int64; mels : int64> =>
@@ -66,17 +70,10 @@ def vulkan_tower_stats : tuple<encodes : int64; rows : int64; blocks : int64; de
 //! The declines-by-reason table (a copy), keyed by `TowerDecline` value names.
 def vulkan_tower_declines : table<string; int64> => <- clone_to_move(g_vt_declines.counts)
 
-//! Test A/B seat: pin the tower driver on / off in-process (the env knob's setter twin).
-def set_vulkan_tower(on : bool) {
-    g_vt_env_tower = on
-}
-
 var private g_vt_tail_encodes = 0l
 
 //! the encodes whose projector tail the device ran (the soft tokens read back, the blocks' rows never)
 def vulkan_tower_tail_encodes : int64 => g_vt_tail_encodes
-
-def vulkan_tower_on : bool => g_vt_env_tower
 
 //! The fronts' route: the audio fronts ride the f16 GEMM feed (cm2 or KHR); off it (the sdot4 mode) every front declines
 //! `device` while the block chains still serve.
@@ -278,12 +275,12 @@ var private @scratch @exact_size g_vt_ln_offs : array<LayerOffs>       //! the p
 var private g_vt_no_rows : array<float>   //! the empty rows a defaulted rows argument names
 
 [cold_path]
-def private vt_decline_words(why : TowerDecline) : string => tower_decline_words(why, "Vulkan", VK_DECLINE_WORDS_TOWER_KNOB, VK_DECLINE_WORDS_DEVICE, VK_DECLINE_WORDS_MEMORY)
+def private vt_decline_words(why : TowerDecline) : string => tower_decline_words(why, "Vulkan", VK_DECLINE_WORDS_DEVICE, VK_DECLINE_WORDS_MEMORY)
 
 //! the decline counted under the enum's value name, and said once per reason per tower in words (the counter's `note`)
 [cold_path]
 def private vt_decline(r : VtResident; why : TowerDecline) : bool
-    => g_vt_declines |> note("the {r.family} tower", "{why}", "the tower stays on the CPU chain: {vt_decline_words(why)}")
+    => g_vt_declines |> note("the {r.family} tower", "{why}", "the tower declines: {vt_decline_words(why)}")
 
 //! the kq-lane decline - "a reason naming the site and the member" (REVIEW_KQ_FORMATS.md)
 [cold_path]
@@ -303,16 +300,16 @@ def private vt_built(r : VtResident; b : VtBuild) : bool {
     return vt_decline(r, b == VtBuild.shape ? TowerDecline.shape : TowerDecline.memory)
 }
 
-//! a hook's first gate: the tower knob on and the tower's planes the lane the driver serves (`served_lane`); false with the decline counted
-def private vt_gate(r : VtResident; served_lane : bool) : bool {
-    return vt_decline(r, TowerDecline.knob) if (!g_vt_env_tower)
-    return served_lane || vt_decline(r, TowerDecline.quant_mode)
-}
+//! a seat's own-image gate: true where `dev` is the Vulkan image, else the decline counted under `flavor` (`tower_own_image`)
+def private vt_own_image(r : VtResident; dev : TowerDev) : bool
+    => tower_own_image(TowerDev.vulkan, r.family, dev, vulkan_tower_on()) || vt_decline(r, TowerDecline.flavor)
 
-//! a vision chain's gate: the knob, then a q8 tower its Vulkan image (`#tower-dev-block`) - the exact lane's planes upload as stored
-def private vt_vis_gate(r : VtResident; q8 : bool; dev : TowerDev) : bool {
-    return false if (!vt_gate(r, true))
-    return !q8 || dev == TowerDev.vulkan || vt_decline(r, TowerDecline.flavor)
+//! the gate a seat reads first: no CPU home asked, then the Vulkan-flavored image (`dev`, `vt_own_image`) and the lane
+//! (`served_lane`); false with the decline counted
+def private vt_gate(r : VtResident; served_lane : bool; dev : TowerDev) : bool {
+    return vt_decline(r, TowerDecline.knob) if (cpu_flavor_pinned())
+    return false if (!vt_own_image(r, dev))   //! ahead of the lane: a foreign image under the Vulkan ask fails on any lane
+    return served_lane || vt_decline(r, TowerDecline.quant_mode)
 }
 
 [cold_path]
@@ -321,7 +318,7 @@ def private vt_announce(var r : VtResident) {
         return
     }
     r.served_said = true
-    to_log(LOG_INFO, "dasLLAMA vulkan tower: {r.family} serves on the device (DASLLAMA_GPU=1 arms the tier, DASLLAMA_VK_TOWER=0 stands it down)\n")
+    to_log(LOG_INFO, "dasLLAMA vulkan tower: {r.family} serves on the device (DASLLAMA_GPU=1 arms the tier)\n")
 }
 
 def private vt_fold_addr(k : uint64; p : void?) : uint64 => hash_combine64(k, intptr(p))
@@ -337,23 +334,6 @@ def private vt_key_f16(wblob : PlaneU16; w_off, w_n : int64; blob : PlaneF; rows
     k = vt_fold_int(k, rows_off)
     k = vt_fold_int(k, rows_n)
     k = tower_fold_words(k, unsafe(reinterpret<uint8 const?>(plane_at(wblob, w_off))), w_n * 2l)
-    k = tower_fold_words(k, unsafe(reinterpret<uint8 const?>(plane_at(blob, rows_off))), rows_n * 4l)
-    return k
-}
-
-[arch(at = "../ARCHITECTURE_GPU_TOWER_VULKAN.md#vk-tower-encode-chains")]
-def vt_key(qblob : PlaneI8; qscales : PlaneF; blob : PlaneF; rows_off, rows_n, ones_n, n_layer : int64; mr, kgroup, wbias : int64) : uint64 {
-    var k = intptr(unsafe(reinterpret<void?>(qblob.p))) * 0x9E3779B97F4A7C15ul + uint64(qblob.n) + uint64(qscales.n) * 0x100000001B3ul + uint64(n_layer) * 0x9E3779B1ul
-    k = vt_fold_addr(k, unsafe(reinterpret<void?>(qscales.p)))
-    k = vt_fold_addr(k, unsafe(reinterpret<void?>(blob.p)))
-    k = vt_fold_int(k, rows_off)
-    k = vt_fold_int(k, rows_n)
-    k = vt_fold_int(k, ones_n)
-    k = vt_fold_int(k, mr)
-    k = vt_fold_int(k, kgroup)
-    k = vt_fold_int(k, wbias)
-    k = tower_fold_words(k, unsafe(reinterpret<uint8 const?>(qblob.p)), qblob.n)
-    k = tower_fold_words(k, unsafe(reinterpret<uint8 const?>(qscales.p)), qscales.n * 4l)
     k = tower_fold_words(k, unsafe(reinterpret<uint8 const?>(plane_at(blob, rows_off))), rows_n * 4l)
     return k
 }
@@ -382,10 +362,10 @@ def vt_key_dev(src : VtDevSrc; blob : PlaneF; rows_off, rows_n, n_layer : int64)
 //! a block piece's bytes - 0 where the block holds none
 def vt_piece_bytes(src : VtDevSrc; name : string) : int64 => max(tower_dev_find(src.devplan, name).bytes, 0l)
 
-//! the piece `name` uploaded as stored into `buf`
+//! the piece `name` uploaded as stored into `buf`; a piece the image lacks fails by name (`tower_dev_piece`)
 def vt_put_piece(src : VtDevSrc; name : string; buf : uint64) {
-    let p = tower_dev_find(src.devplan, name)
-    upload_region_at(buf, 0l, plane_at(src.dev, p.off), p.bytes) if (p.off >= 0l && p.bytes > 0l)
+    let p = tower_dev_piece(src.devplan, TowerDev.vulkan, "", name)
+    upload_region_at(buf, 0l, plane_at(src.dev, p.off), p.bytes) if (p.bytes > 0l)
 }
 
 //! the soft allocations: a failure marks the resident, and the batch's caller releases what it got and declines `memory`
@@ -837,28 +817,12 @@ def q8_gemv(raw : VkCommandBuffer; var h : VkHaz; var site_set : VkDescriptorSet
     gemv_enc(int(KqFmt.q8), raw, h, site_set, pc, nreg * d_out)
 }
 
-//! the q8 planes' regions gathered into the device layout and uploaded, `wq_bytes` of quants to `wq_dev` and `ws_bytes` of
-//! halfword scales to `ws_dev`
-[cold_path]
-def vt_upload_regions(qblob : PlaneI8; qscales : PlaneF; regions : array<Q8Region>; lay : Q8RepackLayout; wq_dev, ws_dev : uint64; wq_bytes, ws_bytes : int64) {
-    var wq, ws : array<uint8>
-    wq |> reserve_resize(wq_bytes)
-    ws |> reserve_resize(ws_bytes)
-    tower_gather_q8_regions(qblob, qscales, regions, lay, wq, ws)
-    unsafe {
-        upload_region_at(wq_dev, 0l, addr<uint8 const?>(wq[0]), wq_bytes)
-        upload_region_at(ws_dev, 0l, addr<uint8 const?>(ws[0]), ws_bytes)
-    }
-    delete wq
-    delete ws
-}
-
 [cold_path, arch(at = "../ARCHITECTURE_GPU_TOWER_VULKAN.md#vk-tower-encode-chains")]
-def private vt_upload(var r : VtResident; key : uint64; qblob : PlaneI8; qscales : PlaneF; regions : array<Q8Region>;
-                      blob : PlaneF; rows_off, rows_n, ones_n : int64; lay : Q8RepackLayout; src : VtDevSrc = VtDevSrc(); prefix : string = "") : bool {
+def private vt_upload(var r : VtResident; key : uint64; blob : PlaneF; rows_off, rows_n, ones_n : int64; src : VtDevSrc; prefix : string) : bool {
+    assert(src.on, "a Vulkan chain uploads its own image's pieces - the own-image gate runs ahead of it")
     vt_upload_begin(r, key)
-    r.wq_bytes = src.on ? vt_piece_bytes(src, "{prefix}.wq") : qblob.n
-    r.ws_bytes = src.on ? vt_piece_bytes(src, "{prefix}.ws") : qscales.n * 2l
+    r.wq_bytes = vt_piece_bytes(src, "{prefix}.wq")
+    r.ws_bytes = vt_piece_bytes(src, "{prefix}.ws")
     if (r.wq_bytes > 0l) {   // a kq-lane chain with no Q8_0 seats carries no q8 planes
         r.wq_dev = vt_dev_buf(r, r.wq_bytes)
         r.ws_dev = vt_dev_buf(r, r.ws_bytes)
@@ -870,12 +834,8 @@ def private vt_upload(var r : VtResident; key : uint64; qblob : PlaneI8; qscales
         vt_release(r)
         return false
     }
-    if (src.on) {
-        vt_put_piece(src, "{prefix}.wq", r.wq_dev)
-        vt_put_piece(src, "{prefix}.ws", r.ws_dev)
-    } else {
-        vt_upload_regions(qblob, qscales, regions, lay, r.wq_dev, r.ws_dev, r.wq_bytes, r.ws_bytes)
-    }
+    vt_put_piece(src, "{prefix}.wq", r.wq_dev)
+    vt_put_piece(src, "{prefix}.ws", r.ws_dev)
     upload_float_ranges(r.norms_dev, [(p = plane_at(blob, rows_off), n = rows_n)], ones_n)
     r.cap_rows = 0l
     return true
@@ -953,29 +913,24 @@ def private vt_scratch_build(var r : VtResident; rows, d, ff, hs, dp, meta_bytes
 }
 
 //! the gemma4a resident's key: the device block's or the q8 planes', the f16 lane's halfword plane (address, size, sampled words), the rel table
-def private vt_g4a_key(t : Gemma4aEncoder; lay : Q8RepackLayout) : uint64 {
-    let src = vt_dev_src(t)
-    var key = (src.on ? vt_key_dev(src, t.blob, 0l, t.blob.n, t.n_layer)
-        : vt_key(t.qblob, t.qscales, t.blob, 0l, t.blob.n, 0l, t.n_layer, lay.mr, lay.kgroup, lay.wbias))
-    key = tower_fold_wblob(key, t.wblob)
+def private vt_g4a_key(t : Gemma4aEncoder) : uint64 {
+    let key = tower_fold_wblob(vt_key_dev(vt_dev_src(t), t.blob, 0l, t.blob.n, t.n_layer), t.wblob)
     return tower_fold_words(key, unsafe(reinterpret<uint8 const?>(plane_at(t.pos_emb, 0l))), (gemma4a_attn_past() + 1l) * t.d_model * 4l)
 }
 
 //! the gemma4a resident's planes on the image's lane, uploaded where its key moved; false where the upload will not take
 def private vt_g4a_planes(var r : VtResident; t : Gemma4aEncoder) : bool {
-    let lay = active_q8_repack_layout(g_active_needs_repack)
-    let key = vt_g4a_key(t, lay)
-    return r.key == key || vt_upload_g4a(r, key, t, lay)
+    let key = vt_g4a_key(t)
+    return r.key == key || vt_upload_g4a(r, key, t)
 }
 
 //! the blob with the ones row at the encoder's own width beside the image's lane planes (q8 pieces or f16 halfwords, as stored) and the rel table
 [cold_path, arch(at = "../ARCHITECTURE_GPU_TOWER_VULKAN.md#vk-tower-encode-chains")]
-def private vt_upload_g4a(var r : VtResident; key : uint64; t : Gemma4aEncoder; lay : Q8RepackLayout) : bool {
+def private vt_upload_g4a(var r : VtResident; key : uint64; t : Gemma4aEncoder) : bool {
     let d = t.d_model
     let mid = gemma4a_mid_dim(t)
-    var inscope regions <- gemma4a_all_regions(t)
     let ok = (t.gemm_f16 ? (vt_upload_f32(r, key, t.blob, t.blob.n, mid) && vt_upload_wb(r, t.wblob))
-        : vt_upload(r, key, t.qblob, t.qscales, regions, t.blob, 0l, t.blob.n, mid, lay, vt_dev_src(t), VT_G4A_PIECE))
+        : vt_upload(r, key, t.blob, 0l, t.blob.n, mid, vt_dev_src(t), VT_G4A_PIECE))
     if (!ok) {
         return false
     }
@@ -1206,7 +1161,7 @@ def vulkan_tower_fc_gen : uint64 => rows_handoff_gen(g_vt_fc_rows)
 //! left them and no seat has run since, or 0: the transducer decode projects them device to device
 def vulkan_tower_fc_rows(gen : uint64; bytes : int64) : uint64 => rows_handoff_dev(g_vt_fc_rows, gen, bytes)
 
-let private VT_HOME = "vk"   //! this home's device-block pieces' prefix (`tower_fc_piece`, `tower_family_piece`)
+let private VT_HOME = tower_dev_piece_prefix(TowerDev.vulkan)   //! this home's device-block pieces' prefix (`tower_fc_piece`, `tower_family_piece`)
 let private VT_FC_KQ_FMTS_PIECE = tower_fc_kq_fmts_piece(VT_HOME)   //! the kq lane's format-word piece, named once
 let private VT_FC_WQ_PIECE = tower_fc_wq_piece(VT_HOME)   //! the q8 lane's quant-plane piece, named once
 let private VT_FC_FRONT16_PIECE = tower_front16_piece(VT_HOME, "fc")  //! the front convs' f16 slab piece, named once
@@ -1244,14 +1199,13 @@ def private vt_fc_kq_member_seats(var rl : VtRail; r : VtResident; fc : TowerFc)
 //! the block chain's planes and scratch inside the device's buffer range at `npos` rows
 def private vt_fc_range_ok(fc : TowerFc; npos : int64) : bool {
     let dp = fc.rotary ? fc.n_head * tower_fc_hsp(tower_fc_hs(fc.d, fc.n_head)) : 0l
-    let wq_bytes = fc.dev_backend == TowerDev.vulkan ? tower_dev_find(fc.devplan, VT_FC_WQ_PIECE).bytes : fc.qblob.n
+    let wq_bytes = tower_dev_find(fc.devplan, VT_FC_WQ_PIECE).bytes
     return (vk_range_ok(fc.f16w ? fc.w_n * 2l : wq_bytes) && vk_range_ok(fc.blob.n * 4l) && vt_fc_rows_ok(fc.rotary, npos, fc.d, fc.ff, dp)
         && (!fc.kq_lane || vt_fc_kq_range_ok(fc)))
 }
 
-//! the kq lane's member planes inside the storage range: a Vulkan image's pieces a member, a CPU image's planes whole
+//! the kq lane's member pieces of the Vulkan image inside the storage range
 def private vt_fc_kq_range_ok(fc : TowerFc) : bool {
-    return vk_range_ok(fc.kq.n) && vk_range_ok(fc.ks.n) if (fc.dev_backend != TowerDev.vulkan)
     for (fmt in range(KQ_FMT_COUNT)) {
         return false if (!vk_range_ok(tower_dev_find(fc.devplan, VT_FC_KQ_Q[fmt]).bytes)
             || !vk_range_ok(tower_dev_find(fc.devplan, VT_FC_KQ_S[fmt]).bytes))
@@ -1387,10 +1341,9 @@ def private vt_fc_rows_ok(rotary : bool; npos, d, ff, dp : int64) : bool
 [hot_path]
 def private vulkan_canary_blocks(t : CanaryEncoder; var s : CanaryState; npos, ww : int64) : bool {
     var r & = g_vt_cn
-    if (!vt_gate(r, true)) {
+    if (!vt_gate(r, true, t.dev_backend)) {
         return false
     }
-    return vt_decline(r, TowerDecline.flavor) if (t.dev_backend != TowerDev.vulkan)
     let fc = tower_fc_of_cn(t, g_vt_fc_offs)
     return vt_fc_blocks(r, fc, s.x, npos, ww) && vt_fc_proj(r, fc, npos, s.out)
 }
@@ -1401,14 +1354,11 @@ def private vulkan_canary_blocks(t : CanaryEncoder; var s : CanaryState; npos, w
 def private vulkan_parakeet_encode(m : ParakeetModel; var st : ParakeetState) : int64 {
     var r & = g_vt_pk
     g_vt_fc_rows.bytes = 0l
-    if (!g_vt_env_tower) {
+    if (cpu_flavor_pinned()) {
         vt_decline(r, TowerDecline.knob)
         return -1l
     }
-    if (m.dev_backend != TowerDev.vulkan) {
-        vt_decline(r, TowerDecline.flavor)
-        return -1l
-    }
+    return -1l if (!vt_own_image(r, m.dev_backend))
     if (tower_fc_geom(st.mel.n_len, m.n_mel).t3 > parakeet_max_frames()) {
         vt_decline(r, TowerDecline.shape)
         return -1l
@@ -1482,7 +1432,7 @@ def private vt_front_arm(var r : VtResident; n_len, cap_floor : int64; classes :
     return arm
 }
 
-//! a FastConformer resident's GEMM planes off its Vulkan image (`#tower-dev-block`), as stored where its key moved; reached only past a CPU image's decline
+//! a FastConformer resident's GEMM planes off its Vulkan image (`#tower-dev-block`), as stored where its key moved; reached only with a Vulkan image (a CPU image declines `flavor` at `vt_gate`)
 def private vt_fc_planes(var r : VtResident; fc : TowerFc) : bool {
     verify(fc.dev_backend == TowerDev.vulkan, "vulkan tower: a FastConformer seat reached the planes with a CPU image")
     if (fc.f16w) {
@@ -1498,8 +1448,7 @@ def private vt_fc_planes(var r : VtResident; fc : TowerFc) : bool {
 [cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
 def private vt_upload_fc_dev(var r : VtResident; key : uint64; fc : TowerFc) : bool {
     let src = VtDevSrc(on = true, dev = fc.dev, devplan = fc.devplan)
-    var inscope no_regions : array<Q8Region>
-    return false if (!vt_upload(r, key, PlaneI8(), PlaneF(), no_regions, fc.blob, 0l, fc.blob.n, 0l, active_q8_repack_layout(false), src, "{VT_HOME}.fc"))
+    return false if (!vt_upload(r, key, fc.blob, 0l, fc.blob.n, 0l, src, "{VT_HOME}.fc"))
     tower_fc_dev_seats(fc, VT_HOME, r.kq_seats)
     return true if (!fc.kq_lane)
     for (fmt in range(KQ_FMT_COUNT)) {
@@ -1519,48 +1468,36 @@ def private vt_upload_fc_dev(var r : VtResident; key : uint64; fc : TowerFc) : b
     return true
 }
 
-//! GigaAM's Vulkan chain serves a carrier on its lane (`e`, the lane's meta): the tower knob on, the device armed with its tiles,
-//! the f16 GEMM feed its conv front rides, and block GEMM planes the chain reads - off the feed the load takes the CPU image
+//! GigaAM's Vulkan chain serves a carrier on its lane (`e`, the lane's meta): the device armed with its tiles, the f16 GEMM
+//! feed its conv front rides, and block GEMM planes the chain reads - each missing fails the load by name
 def private vulkan_gigaam_serves_model(e : GigaamModel) : bool {
-    return false if (!g_vt_env_tower || !vulkan_tower_arms() || !vulkan_tower_tiles_on() || !gigaam_gpu_lane_planes(e))
-    if (!vt_cm2_feed()) {
-        to_log(LOG_INFO, "dasLLAMA vulkan tower: GigaAM's block GEMMs ride the f16 GEMM feed, off on this device - the load maps the CPU image\n")
-        return false
-    }
-    return true
+    return false if (!vt_flavor_armed("gigaam"))
+    return (tower_flavor_needs(TowerDev.vulkan, "gigaam", gigaam_gpu_lane_planes(e), "its lane holds f32 block GEMMs - the Vulkan chains read the q8, K-quant and f16 lanes")
+        && tower_flavor_needs(TowerDev.vulkan, "gigaam", vulkan_tower_tiles_on(), "the tower tiles are off on this device")
+        && tower_flavor_needs(TowerDev.vulkan, "gigaam", vt_cm2_feed(), "its block GEMMs ride the f16 GEMM feed, off on this device"))
 }
 
-//! GigaAM's Vulkan device block (`#tower-dev-block`): the chain's planes, then the front's f16 conv slab with its mel tables
+//! GigaAM's Vulkan device block (`#tower-dev-block`, `tower_ga_dev_bake`)
 [cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
-def private vulkan_gigaam_bake(m : GigaamModel; var b : TowerDevBuild) : bool {
-    tower_fc_bake(tower_fc_of_ga(m, VT_FC_KQ_FMTS_PIECE, g_vt_fc_offs, g_vt_fc_gseats), g_vt_fc_offs, g_vt_fc_gseats, b, VT_HOME)
-    return tower_ga_front_bake(m, b, VT_HOME)
-}
+def private vulkan_gigaam_bake(m : GigaamModel; src : TowerSrc; var b : TowerDevBuild) : bool
+    => tower_ga_dev_bake(m, src, b, VT_HOME, VT_FC_KQ_FMTS_PIECE, g_vt_fc_offs, g_vt_fc_gseats)
 
-//! Parakeet's Vulkan device block (`#tower-dev-block`): the chain's planes, then the front's f16 conv panel
+//! Parakeet's Vulkan device block (`#tower-dev-block`, `tower_pk_dev_bake`)
 [cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
-def private vulkan_parakeet_bake(m : ParakeetModel; var b : TowerDevBuild) : bool {
-    let fc = tower_fc_of_pk(m, VT_FC_KQ_FMTS_PIECE, g_vt_fc_offs, g_vt_fc_gseats)
-    tower_fc_bake(fc, g_vt_fc_offs, g_vt_fc_gseats, b, VT_HOME)
-    tower_cn_front_bake(fc, b, VT_HOME)
-    return true
-}
+def private vulkan_parakeet_bake(m : ParakeetModel; src : TowerSrc; var b : TowerDevBuild) : bool
+    => tower_pk_dev_bake(m, src, b, VT_HOME, VT_FC_KQ_FMTS_PIECE, g_vt_fc_offs, g_vt_fc_gseats)
 
-//! Canary's Vulkan device block (`#tower-dev-block`): the chain's planes with the projector's, then the front's f16 conv panel
+//! Canary's Vulkan device block (`#tower-dev-block`, `tower_cn_dev_bake`)
 [cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
-def private vulkan_canary_bake(m : CanaryEncoder; var b : TowerDevBuild) : bool {
-    let fc = tower_fc_of_cn(m, g_vt_fc_offs)
-    tower_fc_bake(fc, g_vt_fc_offs, g_vt_fc_gseats, b, VT_HOME)
-    tower_cn_front_bake(fc, b, VT_HOME)
-    return true
-}
+def private vulkan_canary_bake(m : CanaryEncoder; src : TowerSrc; var b : TowerDevBuild) : bool
+    => tower_cn_dev_bake(m, src, b, VT_HOME, g_vt_fc_offs, g_vt_fc_gseats)
 
 //! a FastConformer serves on the Vulkan chain on either lane (q8 tiles, the exact pick's f16 image): the knob, the device and tiles, the f16 feed its front rides
 [unused_argument(q8)]
 def private vulkan_fc_serves_model(q8 : bool) : bool {
-    return vt_flavor_refused("canary / parakeet", VK_DECLINE_WORDS_TOWER_KNOB) if (!g_vt_env_tower)
-    return vt_flavor_refused("canary / parakeet", VK_DECLINE_WORDS_DEVICE) if (!vulkan_tower_arms() || !vulkan_tower_tiles_on())
-    return vt_cm2_feed() || vt_flavor_refused("canary / parakeet", "the front rides the f16 GEMM feed, off on this device")
+    return false if (!vt_flavor_armed("canary / parakeet"))
+    return (tower_flavor_needs(TowerDev.vulkan, "canary / parakeet", vulkan_tower_tiles_on(), "the tower tiles are off on this device")
+        && tower_flavor_needs(TowerDev.vulkan, "canary / parakeet", vt_cm2_feed(), "the front rides the f16 GEMM feed, off on this device"))
 }
 
 //! parakeet's lanes (`e`, the lane's meta) on the Vulkan chain: q8, the exact pick, and the kq lane, whose tiles read the same f16 feed
@@ -1787,7 +1724,7 @@ var private g_vt_aud_out : TowerEncOut   //! the encoder-output handoff: the ser
 //! land those rows: the whisper cross-KV chain copies them device to device and skips the host upload
 def vulkan_tower_enc_out(rows : float const?; bytes : int64) : uint64 => enc_out_dev(g_vt_aud_out, rows, bytes, g_vt_aud.key != 0ul)
 
-//! the stem's pending rows landed in the encoder state's `x` (the CPU block loop reads them); nothing pending after it
+//! the stem's pending rows landed in the encoder state's `x`; nothing pending after it
 def private vt_x_flush(var r : VtResident) {
     if (r.x_pend_bytes == 0l) {
         return
@@ -1803,7 +1740,7 @@ def private vt_x_drop_pending(var r : VtResident) {
     r.x_pend_ptr = null
 }
 
-//! a decline after the stem served: the stem's rows land in `s.x` first, since the CPU block loop reads them
+//! a decline after the stem served: the stem's rows land in `s.x`, then the decline counts
 def private vt_flush_and_decline(var r : VtResident; why : TowerDecline) : bool {
     vt_x_flush(r)
     return vt_decline(r, why)
@@ -1898,10 +1835,10 @@ def private vt_ct_seats(var rl : VtRail; r : VtResident) {
 def private vt_aud_blocks(t : AudioTower; var s : EncoderState; npos : int64; ln_post : bool; ct : TowerChatTail = TowerChatTail()) : bool {
     var r & = g_vt_aud
     g_vt_aud_out.bytes = 0l
-    if (!g_vt_env_tower) {
+    if (cpu_flavor_pinned()) {
         return vt_flush_and_decline(r, TowerDecline.knob)
     }
-    if (t.dev_backend != TowerDev.vulkan) {
+    if (!tower_own_image(TowerDev.vulkan, r.family, t.dev_backend, vulkan_tower_on())) {
         return vt_flush_and_decline(r, TowerDecline.flavor)
     }
     if (!t.q8 && !t.gemm_f16) {
@@ -1989,9 +1926,9 @@ def private vt_aud_served(var r : VtResident; var s : EncoderState; ct : TowerCh
 
 //! what `vt_aud_blocks` declines on before it builds anything, asked without counting a decline
 def private vt_aud_lane_armed(t : AudioTower) : bool =>
-    g_vt_env_tower && t.dev_backend == TowerDev.vulkan && vulkan_tower_arms() && vulkan_tower_tiles_on()
+    !cpu_flavor_pinned() && t.dev_backend == TowerDev.vulkan && vulkan_tower_arms() && vulkan_tower_tiles_on()
 
-//! the blocks, with the projector tail behind where `tower_ct_shape_ok` admits it; answers which served, so the CPU tail runs exactly when the device's did not
+//! the blocks, with the projector tail behind where `tower_ct_shape_ok` admits it; answers which served, so the CPU tail - which a GPU image refuses - runs exactly when the device's did not
 [hot_path]
 def private vulkan_audio_tower_blocks_tail(t : AudioTower; var s : EncoderState; npos : int64) : TowerTailServed {
     var ct = TowerChatTail()
@@ -2041,36 +1978,33 @@ def private vt_upload_rows(var r : VtResident; key : uint64; blob : PlaneF; rows
 [arch(at = "../ARCHITECTURE_GPU_TOWER_VULKAN.md#vk-tower-encode-chains")]
 def private vt_aud_attach(var r : VtResident; t : AudioTower) : bool {
     tower_aud_offs(t, g_vt_ln_offs)
-    let lay = active_q8_repack_layout(g_active_needs_repack)
     let norms_plane_n = t.fblob.n - t.layers_off   //! the blocks' rows, the post-norm and the projector tail's f32 rows behind them
     let src = vt_dev_src(t)
-    let key = tower_fold_wblob(src.on ? vt_key_dev(src, t.fblob, t.layers_off, norms_plane_n, t.n_layer)
-        : vt_key(t.qblob, t.qscales, t.fblob, t.layers_off, norms_plane_n, 0l, t.n_layer, lay.mr, lay.kgroup, lay.wbias), t.wblob)
-    return r.key == key || vt_aud_upload(r, t, key, lay, src, norms_plane_n)
+    let key = tower_fold_wblob(vt_key_dev(src, t.fblob, t.layers_off, norms_plane_n, t.n_layer), t.wblob)
+    return r.key == key || vt_aud_upload(r, t, key, src, norms_plane_n)
 }
 
 //! the whisper-class tower's planes uploaded under `key`: the lane's GEMM planes (q8 pieces, or the f16 halfwords as `wb`) beside the blocks' f32 rows
 [cold_path]
-def private vt_aud_upload(var r : VtResident; t : AudioTower; key : uint64; lay : Q8RepackLayout; src : VtDevSrc; norms_plane_n : int64) : bool {
+def private vt_aud_upload(var r : VtResident; t : AudioTower; key : uint64; src : VtDevSrc; norms_plane_n : int64) : bool {
     return vt_upload_rows(r, key, t.fblob, t.layers_off, norms_plane_n) && vt_upload_wb(r, t.wblob) if (t.gemm_f16)
-    var inscope regions <- tower_aud_regions(t, g_vt_ln_offs)
-    return vt_upload(r, key, t.qblob, t.qscales, regions, t.fblob, t.layers_off, norms_plane_n, 0l, lay, src, VT_AUD_PIECE)
+    return vt_upload(r, key, t.fblob, t.layers_off, norms_plane_n, 0l, src, VT_AUD_PIECE)
 }
 
 let private VT_AUD_PIECE = tower_family_piece(VT_HOME, "aud")           //! a whisper-class tower's q8 pieces
 let private VT_AUD_FRONT16_PIECE = tower_front16_piece(VT_HOME, "aud")  //! ... its conv stem's first conv as the f16 slab
 
-//! a whisper-class tower's pieces into a Vulkan device block (`#tower-dev-block`): `tower_aud_bake` under this home's prefix, the whisper bake's too
-def vulkan_audio_tower_bake_into(t : AudioTower; var b : TowerDevBuild) {
-    tower_aud_bake(t, b, VT_HOME)
+//! a whisper-class tower's pieces into a Vulkan device block (`#tower-dev-block`): `tower_aud_bake` off the GEMMs' source form under
+//! this home's prefix, the whisper bake's too
+def vulkan_audio_tower_bake_into(t : AudioTower; src : TowerSrc; var b : TowerDevBuild) {
+    tower_aud_bake(t, src, b, VT_HOME)
 }
 
 //! the whisper-class chains serve `family`'s load on its lane (`q8`, else f16): the knob, the device with the stem's f16 feed, the f16 tile on the f16 lane; false said
 def private vt_whisper_class_serves(family : string; q8 : bool) : bool {
-    return vt_flavor_refused(family, VK_DECLINE_WORDS_TOWER_KNOB) if (!g_vt_env_tower)
-    return vt_flavor_refused(family, VK_DECLINE_WORDS_DEVICE) if (!vulkan_tower_arms())
-    return vt_flavor_refused(family, "its conv stem rides the f16 GEMM feed, off on this device") if (!vt_cm2_feed())
-    return q8 || f16_gemm_ensure(f16_gemm_khr()) || vt_flavor_refused(family, "the f16 lane's GEMM tile did not build")
+    return false if (!vt_flavor_armed(family))
+    return (tower_flavor_needs(TowerDev.vulkan, family, vt_cm2_feed(), "its conv stem rides the f16 GEMM feed, off on this device")
+        && (q8 || tower_flavor_needs(TowerDev.vulkan, family, f16_gemm_ensure(f16_gemm_khr()), "the f16 lane's GEMM tile did not build")))
 }
 
 //! a whisper encoder's Vulkan chain serves the load's lane (`q8`, else f16): `vt_whisper_class_serves`
@@ -2078,22 +2012,22 @@ def vulkan_whisper_tower_serves(q8 : bool) : bool => vt_whisper_class_serves("th
 
 //! the standalone tower's Vulkan device block
 [cold_path]
-def private vulkan_audio_tower_bake(t : AudioTower; var b : TowerDevBuild) : bool {
-    vulkan_audio_tower_bake_into(t, b)
+def private vulkan_audio_tower_bake(t : AudioTower; src : TowerSrc; var b : TowerDevBuild) : bool {
+    vulkan_audio_tower_bake_into(t, src, b)
     return true
 }
 
 //! gemma4a's Vulkan chain serves the load's lane (`q8`, else exact as f16): the knob, the device with the front's f16 feed, the f16 lane's tile family and tile
 def private vulkan_gemma4a_serves_model(q8 : bool) : bool
     => (vt_whisper_class_serves("gemma4a", true)
-        && (q8 || (vulkan_tower_tiles_on() && f16_gemm_ensure(f16_gemm_khr())) || vt_flavor_refused("gemma4a", "the f16 lane's tile family or GEMM tile did not build")))
+        && (q8 || (vulkan_tower_tiles_on() && f16_gemm_ensure(f16_gemm_khr())) || tower_flavor_needs(TowerDev.vulkan, "gemma4a", false, "the f16 lane's tile family or GEMM tile did not build")))
 
 //! the standalone whisper-class tower serves on the Vulkan chain on the load's lane (`vt_whisper_class_serves`)
 def private vulkan_aud_serves_model(q8 : bool) : bool => vt_whisper_class_serves("the whisper-class tower", q8)
 
 //! qwen3a serves on the Vulkan chains on the load's lane: its core's (`vt_whisper_class_serves`), its front's shuffle
 def private vulkan_q3a_serves_model(q8 : bool) : bool
-    => vt_whisper_class_serves("qwen3a", q8) && (ensure_tower_q3a_shuffle_cls() || vt_flavor_refused("qwen3a", "its front's shuffle class did not build"))
+    => vt_whisper_class_serves("qwen3a", q8) && tower_flavor_needs(TowerDev.vulkan, "qwen3a", ensure_tower_q3a_shuffle_cls(), "its front's shuffle class did not build")
 
 let private VT_STEM_MEL = 0x1000000u   //! the whisper-class stem's hazard bits: the mel block, conv1's im2col and its rows
 let private VT_STEM_COL = 0x2000000u
@@ -2105,10 +2039,9 @@ def private vt_aud_front_slab(var r : VtResident; t : AudioTower) : bool {
     let kdp = tower_aud_stem_kdp(t)
     r.stem_kdp = kdp
     let src = vt_dev_src(t)
-    var inscope slab16 <- src.on ? default<array<uint16>> : tower_aud_stem16(t)
     let rows = tower_aud_stem_rows(t)
     r.fw16_bytes = d * kdp * 2l
-    if (src.on && vt_piece_bytes(src, VT_AUD_FRONT16_PIECE) != r.fw16_bytes) {
+    if (vt_piece_bytes(src, VT_AUD_FRONT16_PIECE) != r.fw16_bytes) {
         return false
     }
     r.fw16_dev = vt_dev_buf(r, r.fw16_bytes)
@@ -2116,15 +2049,10 @@ def private vt_aud_front_slab(var r : VtResident; t : AudioTower) : bool {
     r.fnorm_dev = vt_dev_buf(r, r.fnorm_bytes)
     r.front = true
     if (!r.oom) {
-        if (src.on) {
-            vt_put_piece(src, VT_AUD_FRONT16_PIECE, r.fw16_dev)
-        } else {
-            upload_region_at(r.fw16_dev, 0l, unsafe(addr<uint8 const?>(slab16[0])), r.fw16_bytes)
-        }
+        vt_put_piece(src, VT_AUD_FRONT16_PIECE, r.fw16_dev)
         upload_float_ranges(r.fnorm_dev, [(p = plane_at(t.fblob, t.conv1_b_off), n = d), (p = plane_at(t.fblob, t.conv2_b_off), n = d),
                                           (p = plane_at(t.fblob, t.pos_off), n = t.n_ctx * d)])
     }
-    delete slab16
     return !r.oom
 }
 
@@ -2168,10 +2096,9 @@ def private vt_ln16_ensure : bool {
 def private vulkan_audio_conv_front(t : AudioTower; var s : EncoderState; mel : MelChunk) : bool {
     var r & = g_vt_aud
     g_vt_aud_out.bytes = 0l
-    if (!vt_gate(r, true)) {
+    if (!vt_gate(r, true, t.dev_backend)) {
         return false
     }
-    return vt_decline(r, TowerDecline.flavor) if (t.dev_backend != TowerDev.vulkan)
     return vt_decline(r, TowerDecline.quant_mode) if (!t.q8 && !t.gemm_f16)
     let f16w = t.gemm_f16
     let tin = AUDIO_CHUNK_FRAMES
@@ -2239,7 +2166,7 @@ def private vulkan_audio_conv_front(t : AudioTower; var s : EncoderState; mel : 
 [hot_path, arch(at = "../ARCHITECTURE_GPU_TOWER_VULKAN_VISION.md#vk-vision-chains")]
 def private vulkan_gemma3v_chain(t : Gemma3vTower; var s : Gemma3vState; planes : array<float>; w, h, npos : int64) : bool {
     var r & = g_vt_g3v
-    return false if (!vt_vis_gate(r, t.q8, t.dev_backend))
+    return false if (!vt_gate(r, true, t.dev_backend))
     let f32w = !t.q8
     let d = t.n_embd
     let ff = t.ff_pad
@@ -2269,13 +2196,12 @@ def private vulkan_gemma3v_chain(t : Gemma3vTower; var s : Gemma3vState; planes 
         return vt_decline(r, TowerDecline.device)
     }
     tower_gemma3v_offs(t, g_vt_ln_offs)
-    let lay = active_q8_repack_layout(g_active_needs_repack)
     let blob_n = t.blob.n
     let src = vt_dev_src(t)
     let key = (f32w ? vt_key_f16(t.wblob, 0l, 0l, t.blob, 0l, blob_n, t.n_layer)
-        : (src.on ? vt_key_dev(src, t.blob, 0l, blob_n, t.n_layer) : vt_key(t.qblob, t.qscales, t.blob, 0l, blob_n, 0l, t.n_layer, lay.mr, lay.kgroup, lay.wbias)))
+        : vt_key_dev(src, t.blob, 0l, blob_n, t.n_layer))
     if (r.key != key && !(f32w ? vt_upload_f32(r, key, t.blob, blob_n, 0l)
-            : vt_upload_g3v(r, key, t, lay, src))) {
+            : vt_upload_g3v(r, key, t, src))) {
         return vt_decline(r, TowerDecline.memory)
     }
     var rl & = g_vt_rl
@@ -2305,26 +2231,26 @@ def private vulkan_gemma3v_chain(t : Gemma3vTower; var s : Gemma3vState; planes 
     return s.tail_ready
 }
 
+//! the whole f32 blob: the stem's, the mergers' and the tail's rows at their file offsets
 [cold_path]
-def private vt_upload_q3v(var r : VtResident; key : uint64; t : Qwen3vTower; lay : Q8RepackLayout) : bool {
-    var inscope regions <- qwen3v_all_regions(t)
-    return vt_upload(r, key, t.qblob, t.qscales, regions, t.blob, 0l, t.blob.n, 0l, lay, vt_dev_src(t), VT_Q3V_PIECE)   // the whole f32 blob: the stem's, the mergers' and the tail's rows at their file offsets
-}
+def private vt_upload_q3v(var r : VtResident; key : uint64; t : Qwen3vTower) : bool
+    => vt_upload(r, key, t.blob, 0l, t.blob.n, 0l, vt_dev_src(t), VT_Q3V_PIECE)
 
 let private VT_Q3V_PIECE = "vk.q3v"   //! qwen3v's q8 pieces' prefix
 
-//! qwen3v's Vulkan device block (`#tower-dev-block`): the q8 lane's block GEMMs gathered
+//! qwen3v's Vulkan device block (`#tower-dev-block`): the q8 lane's block GEMMs off their source form `src`
 [cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
-def private vulkan_qwen3v_bake(t : Qwen3vTower; var b : TowerDevBuild) : bool {
+def private vulkan_qwen3v_bake(t : Qwen3vTower; src : TowerSrc; var b : TowerDevBuild) : bool {
+    return true if (!t.q8)
     var inscope regions <- qwen3v_all_regions(t)
-    tower_bake_q8(b, VT_Q3V_PIECE, t.qblob, t.qscales, regions)
+    tower_bake_q8(b, VT_Q3V_PIECE, src.q, src.s16, regions)
     return true
 }
 
 [hot_path, arch(at = "../ARCHITECTURE_GPU_TOWER_VULKAN_VISION.md#vk-vision-chains")]
 def private vulkan_qwen3v_chain(t : Qwen3vTower; var s : Qwen3vState; planes : array<float>; w, h, npos : int64) : bool {   // nolint:STYLE038 — the dispatch chain is the shape
     var r & = g_vt_q3v
-    return false if (!vt_vis_gate(r, t.q8, t.dev_backend))
+    return false if (!vt_gate(r, true, t.dev_backend))
     let f32w = !t.q8
     let d = t.n_embd
     let ff = t.ff_pad
@@ -2361,11 +2287,10 @@ def private vulkan_qwen3v_chain(t : Qwen3vTower; var s : Qwen3vState; planes : a
     if (!f32w && (!q8_batch_cls_ensure(v) || !q8_batch_cls_ensure(vff) || !q8_batch_cls_ensure(vqkv))) {
         return vt_decline(r, TowerDecline.device)
     }
-    let lay = active_q8_repack_layout(g_active_needs_repack)
     let src = vt_dev_src(t)
     let key = (f32w ? vt_key_f16(t.wblob, 0l, 0l, t.blob, 0l, t.blob.n, t.n_layer)
-        : (src.on ? vt_key_dev(src, t.blob, 0l, t.blob.n, t.n_layer) : vt_key(t.qblob, t.qscales, t.blob, 0l, t.blob.n, 0l, t.n_layer, lay.mr, lay.kgroup, lay.wbias)))
-    if (r.key != key && !(f32w ? vt_upload_f32(r, key, t.blob, t.blob.n, 0l) : vt_upload_q3v(r, key, t, lay))) {
+        : vt_key_dev(src, t.blob, 0l, t.blob.n, t.n_layer))
+    if (r.key != key && !(f32w ? vt_upload_f32(r, key, t.blob, t.blob.n, 0l) : vt_upload_q3v(r, key, t))) {
         return vt_decline(r, TowerDecline.memory)
     }
     let nrec = t.n_layer * QWEN3V_GEMMS
@@ -2412,7 +2337,7 @@ def private vulkan_qwen3v_chain(t : Qwen3vTower; var s : Qwen3vState; planes : a
 [hot_path, arch(at = "../ARCHITECTURE_GPU_TOWER_VULKAN_VISION.md#vk-vision-chains")]
 def private vulkan_qwen25v_chain(t : Qwen25vTower; var s : Qwen25vState; planes : array<float>; w, h, npos : int64) : bool {
     var r & = g_vt_q25v
-    if (!vt_gate(r, t.wblob.n > 0l && !t.blk_bf16)) {
+    if (!vt_gate(r, t.wblob.n > 0l && !t.blk_bf16, t.dev_backend)) {
         return false
     }
     let d = t.n_embd
@@ -2486,19 +2411,19 @@ def private vulkan_qwen25v_chain(t : Qwen25vTower; var s : Qwen25vState; planes 
 }
 
 
+//! the whole f32 blob: the stem's and the tail's rows at their file offsets
 [cold_path]
-def private vt_upload_g4v(var r : VtResident; key : uint64; t : Gemma4vTower; ones_n : int64; lay : Q8RepackLayout) : bool {
-    var inscope regions <- gemma4v_all_regions(t)
-    return vt_upload(r, key, t.qblob, t.qscales, regions, t.blob, 0l, t.blob.n, ones_n, lay, vt_dev_src(t), VT_G4V_PIECE)   // the whole f32 blob: the stem's and the tail's rows at their file offsets
-}
+def private vt_upload_g4v(var r : VtResident; key : uint64; t : Gemma4vTower; ones_n : int64) : bool
+    => vt_upload(r, key, t.blob, 0l, t.blob.n, ones_n, vt_dev_src(t), VT_G4V_PIECE)
 
 let private VT_G4V_PIECE = "vk.g4v"   //! gemma4v's q8 pieces' prefix
 
-//! gemma4v's Vulkan device block (`#tower-dev-block`): the q8 lane's block GEMMs gathered
+//! gemma4v's Vulkan device block (`#tower-dev-block`): the q8 lane's block GEMMs off their source form `src`
 [cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
-def private vulkan_gemma4v_bake(t : Gemma4vTower; var b : TowerDevBuild) : bool {
+def private vulkan_gemma4v_bake(t : Gemma4vTower; src : TowerSrc; var b : TowerDevBuild) : bool {
+    return true if (!t.q8)   //! the exact lane's planes are the file's as stored: no block
     var inscope regions <- gemma4v_all_regions(t)
-    tower_bake_q8(b, VT_G4V_PIECE, t.qblob, t.qscales, regions)
+    tower_bake_q8(b, VT_G4V_PIECE, src.q, src.s16, regions)
     return true
 }
 
@@ -2510,9 +2435,7 @@ def private vulkan_gemma4v_bake(t : Gemma4vTower; var b : TowerDevBuild) : bool 
 [hot_path, unused_argument(s), arch(at = "../ARCHITECTURE_GPU_TOWER_VULKAN_VISION.md#vk-vision-chains")]
 def private vulkan_gemma4uv_encode(t : Gemma4uvEmbedder; var s : Gemma4uvState; planes : array<float>; w, h, npos, n_cols : int64; var out : array<float>) : bool {
     var r & = g_vt_uv
-    if (!vt_gate(r, true)) {
-        return false
-    }
+    return false if (!vt_gate(r, true, t.dev_backend))
     let d = t.n_embd
     let pd = t.patch_dim
     let proj = t.proj_dim
@@ -2550,33 +2473,45 @@ def private vulkan_gemma4uv_encode(t : Gemma4uvEmbedder; var s : Gemma4uvState; 
     return vt_served_from(r, r.tail_host, out, bp_out, npos, 0l)
 }
 
+//! gemma4uv's Vulkan device block (`#tower-dev-block`): none - the chain reads the file's planes as the image stores them
+[cold_path, unused_argument(t, src, b), arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
+def private vulkan_gemma4uv_bake(t : Gemma4uvEmbedder; src : TowerSrc; var b : TowerDevBuild) : bool => true
+
+//! gemma4uv takes the Vulkan flavor where the device arms (`vt_flavor_armed`): its one lane is the file's planes as stored
+[unused_argument(lane)]
+def private vulkan_gemma4uv_serves(lane : bool) : bool => vt_flavor_armed("gemma4uv")
+
 def private vt_f32_ensure(bf16 : bool) : bool
     => bf16 ? (ensure_f32_gemm_bf16_cls() && ensure_f32_gemm_bf16_b_cls()) : (ensure_f32_gemm_cls() && ensure_f32_gemm_b_cls())
 
 let private VT_G3V_PIECE = "vk.g3v"   //! gemma3v's q8 pieces' prefix
 
 [cold_path]
-def private vt_upload_g3v(var r : VtResident; key : uint64; t : Gemma3vTower; lay : Q8RepackLayout; src : VtDevSrc) : bool {
-    var inscope regions <- gemma3v_all_regions(t)
-    return vt_upload(r, key, t.qblob, t.qscales, regions, t.blob, 0l, t.blob.n, 0l, lay, src, VT_G3V_PIECE)
-}
+def private vt_upload_g3v(var r : VtResident; key : uint64; t : Gemma3vTower; src : VtDevSrc) : bool
+    => vt_upload(r, key, t.blob, 0l, t.blob.n, 0l, src, VT_G3V_PIECE)
 
-//! gemma3v's Vulkan device block (`#tower-dev-block`): the q8 lane's block GEMMs gathered
+//! gemma3v's Vulkan device block (`#tower-dev-block`): the q8 lane's block GEMMs off their source form `src`
 [cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
-def private vulkan_gemma3v_bake(t : Gemma3vTower; var b : TowerDevBuild) : bool {
+def private vulkan_gemma3v_bake(t : Gemma3vTower; src : TowerSrc; var b : TowerDevBuild) : bool {
+    return true if (!t.q8)
     var inscope regions <- gemma3v_all_regions(t)
-    tower_bake_q8(b, VT_G3V_PIECE, t.qblob, t.qscales, regions)
+    tower_bake_q8(b, VT_G3V_PIECE, src.q, src.s16, regions)
     return true
 }
 
-//! a vision chain's q8 lane takes the Vulkan flavor where the tower knob is on and the device arms; its exact lane's planes upload
-//! as stored, so the CPU image serves it
-def private vulkan_vision_serves_model(q8 : bool) : bool => q8 && g_vt_env_tower && vulkan_tower_arms()
+//! a vision chain's lanes take the Vulkan flavor where the device arms (`vt_flavor_armed`): each lane's Vulkan image, its
+//! planes uploaded as stored
+[unused_argument(q8)]
+def private vulkan_vision_serves_model(q8 : bool) : bool => vt_flavor_armed("vision")
+
+//! qwen25v's Vulkan device block (`qwen25v_dev_bake`)
+[cold_path, unused_argument(src, b), arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
+def private vulkan_qwen25v_bake(t : Qwen25vTower; src : TowerSrc; var b : TowerDevBuild) : bool => qwen25v_dev_bake(t, TowerDev.vulkan)
 
 [hot_path, arch(at = "../ARCHITECTURE_GPU_TOWER_VULKAN_VISION.md#vk-vision-chains")]
 def private vulkan_gemma4v_chain(t : Gemma4vTower; var s : Gemma4vState; planes : array<float>; w, h, npos : int64) : bool {
     var r & = g_vt_g4v
-    return false if (!vt_vis_gate(r, t.q8, t.dev_backend))
+    return false if (!vt_gate(r, true, t.dev_backend))
     let f32w = !t.q8
     let d = t.n_embd
     let ff = t.n_ff
@@ -2611,14 +2546,13 @@ def private vulkan_gemma4v_chain(t : Gemma4vTower; var s : Gemma4vState; planes 
     if (!f32w && (!q8_batch_cls_ensure(v) || !q8_batch_cls_ensure(vff))) {
         return vt_decline(r, TowerDecline.device)
     }
-    let lay = active_q8_repack_layout(g_active_needs_repack)
     let src = vt_dev_src(t)
     let key = tower_fold_words(f32w ? vt_key_f16(t.wblob, 0l, t.wblob.n, t.blob, 0l, t.blob.n, t.n_layer)
-        : (src.on ? vt_key_dev(src, t.blob, 0l, t.blob.n, t.n_layer) : vt_key(t.qblob, t.qscales, t.blob, 0l, t.blob.n, hs, t.n_layer, lay.mr, lay.kgroup, lay.wbias)),
+        : vt_key_dev(src, t.blob, 0l, t.blob.n, t.n_layer),
         unsafe(reinterpret<uint8 const?>(t.wblob.p)), t.wblob.n * 2l)
     let fresh_w = r.key != key
     let ones_n = max(hs, d)
-    if (fresh_w && !((f32w ? vt_upload_f32(r, key, t.blob, t.blob.n, ones_n) : vt_upload_g4v(r, key, t, ones_n, lay)) && vt_upload_wb(r, t.wblob))) {
+    if (fresh_w && !((f32w ? vt_upload_f32(r, key, t.blob, t.blob.n, ones_n) : vt_upload_g4v(r, key, t, ones_n)) && vt_upload_wb(r, t.wblob))) {
         return vt_decline(r, TowerDecline.memory)
     }
     let nrec = t.n_layer * GEMMA4V_GEMMS
@@ -2666,25 +2600,19 @@ let private VTF_X = 0x40u
 var private @scratch @exact_size g_vt_q3a_xin : array<float>   //! the window's chunk blocks [ci][ih][iw] staged for the upload
 
 [cold_path]
-def private vt_q3a_slab(var r : VtResident; t : Qwen3aTower; key : uint64; lay : Q8RepackLayout) : bool {
+def private vt_q3a_slab(var r : VtResident; t : Qwen3aTower; key : uint64) : bool {
     let src = vt_dev_src(t.core)
-    var inscope slab16 <- src.on ? default<array<uint16>> : tower_q3a_front16(t)
     let span = tower_q3a_norm_span(t)
-    var inscope regions <- t.cq8 ? tower_q3a_regions(t, false) : default<array<Q8Region>>
-    let up = (t.cq8 ? vt_upload(r, key, t.qcblob, t.qcscales, regions, t.cblob, span.lo, span.hi - span.lo, 0l, lay, src, VT_Q3A_PIECE)
+    let up = (t.cq8 ? vt_upload(r, key, t.cblob, span.lo, span.hi - span.lo, 0l, src, VT_Q3A_PIECE)
         : (vt_upload_rows(r, key, t.cblob, span.lo, span.hi - span.lo) && vt_upload_wb(r, t.wcblob)))
     return false if (!up)
-    r.fw16_bytes = src.on ? vt_piece_bytes(src, VT_Q3A_FRONT16_PIECE) : long_length(slab16) * 2l
+    r.fw16_bytes = vt_piece_bytes(src, VT_Q3A_FRONT16_PIECE)
     r.fw16_dev = vt_dev_buf(r, r.fw16_bytes)
     if (r.oom || r.fw16_bytes == 0l) {
         vt_release(r)
         return false
     }
-    if (src.on) {
-        vt_put_piece(src, VT_Q3A_FRONT16_PIECE, r.fw16_dev)
-    } else {
-        upload_region_at(r.fw16_dev, 0l, unsafe(addr<uint8 const?>(slab16[0])), r.fw16_bytes)
-    }
+    vt_put_piece(src, VT_Q3A_FRONT16_PIECE, r.fw16_dev)
     r.front = true
     return true
 }
@@ -2694,9 +2622,9 @@ let private VT_Q3A_FRONT16_PIECE = tower_front16_piece(VT_HOME, "q3a")  //! ... 
 
 //! qwen3a's Vulkan device block (`#tower-dev-block`): the core's whisper-class pieces, then qwen3a's own
 [cold_path]
-def private vulkan_qwen3a_bake(t : Qwen3aTower; var b : TowerDevBuild) : bool {
-    vulkan_audio_tower_bake_into(t.core, b)
-    tower_q3a_bake(t, b, VT_HOME)
+def private vulkan_qwen3a_bake(t : Qwen3aTower; src : TowerSrc; var b : TowerDevBuild) : bool {
+    vulkan_audio_tower_bake_into(t.core, src, b)
+    tower_q3a_bake(t, src, b, VT_HOME)
     return true
 }
 
@@ -2724,7 +2652,7 @@ def private vt_q3a_rail(var rl : VtRail; r : VtResident; t : Qwen3aTower; gemm_k
 [hot_path, arch(at = "../ARCHITECTURE_GPU_TOWER_RAIL.md#g4a-chains")]
 def private vulkan_q3a_proj(t : Qwen3aTower; var s : EncoderState; npos : int64) : bool {
     var r & = g_vt_q3a_front
-    return vt_decline(r, TowerDecline.flavor) if (t.core.dev_backend != TowerDev.vulkan)
+    return false if (!vt_own_image(r, t.core.dev_backend))
     let d = t.core.d_model
     let pdim = t.proj_dim
     let featw = 16l * t.n_ch
@@ -2832,13 +2760,11 @@ def private vt_q3a_front_seats(var rl : VtRail; r : VtResident; t : Qwen3aTower)
 [hot_path, arch(at = "../ARCHITECTURE_GPU_TOWER_RAIL.md#g4a-chains")]
 def private vulkan_q3a_front(t : Qwen3aTower; win : MelChunk; n_chunks : int64; var s : EncoderState) : bool {
     var r & = g_vt_q3a_front
-    if (!vt_gate(r, t.cq8 || t.cf16)) {
+    if (!vt_gate(r, t.cq8 || t.cf16, t.core.dev_backend)) {
         return false
     }
-    return vt_decline(r, TowerDecline.flavor) if (t.core.dev_backend != TowerDev.vulkan)
     let nm = t.core.n_mel
     let d = t.core.d_model
-    let featw = 16l * t.n_ch
     let npos = n_chunks * QWEN3A_TOK_PER_CHUNK
     if (!tower_q3a_front_ok(t, n_chunks) || npos > VT_MAX_ENCODE_ROWS) {
         return vt_decline(r, TowerDecline.shape)
@@ -2853,12 +2779,10 @@ def private vulkan_q3a_front(t : Qwen3aTower; win : MelChunk; n_chunks : int64; 
             || !lane_ok) {
         return vt_decline(r, TowerDecline.device)
     }
-    let lay = active_q8_repack_layout(g_active_needs_repack)
     let src = vt_dev_src(t.core)
     let span = tower_q3a_norm_span(t)
-    let key = tower_fold_wblob(src.on ? vt_key_dev(src, t.cblob, span.lo, span.hi - span.lo, 1l)
-        : vt_key(t.qcblob, t.qcscales, t.cblob, t.cout_w_off, featw, 0l, 1l, lay.mr, lay.kgroup, lay.wbias), t.wcblob)
-    if (r.key != key && !vt_q3a_slab(r, t, key, lay)) {
+    let key = tower_fold_wblob(vt_key_dev(src, t.cblob, span.lo, span.hi - span.lo, 1l), t.wcblob)
+    if (r.key != key && !vt_q3a_slab(r, t, key)) {
         return vt_decline(r, TowerDecline.memory)
     }
     if (r.front_cap < n_chunks || r.gemm_khr != arm.gemm_khr) {
@@ -2916,8 +2840,8 @@ let private VT_G4A_PIECE = tower_family_piece(VT_HOME, "g4a")           //! gemm
 let private VT_G4A_FRONT16_PIECE = tower_front16_piece(VT_HOME, "g4a")  //! ... its subsample convs as the f16 slab
 
 [cold_path]
-def private vulkan_gemma4a_bake(t : Gemma4aEncoder; var b : TowerDevBuild) : bool {
-    tower_g4a_bake(t, b, VT_HOME)
+def private vulkan_gemma4a_bake(t : Gemma4aEncoder; src : TowerSrc; var b : TowerDevBuild) : bool {
+    tower_g4a_bake(t, src, b, VT_HOME)
     return true
 }
 
@@ -2995,11 +2919,7 @@ def private vt_g4a_front_rail(var rl : VtRail; r : VtResident; t : Gemma4aEncode
 [hot_path, arch(at = "../ARCHITECTURE_GPU_TOWER_RAIL.md#g4a-chains")]
 def private vulkan_gemma4a_chunk(t : Gemma4aEncoder; var s : Gemma4aState; n_len : int64) : int64 {
     var r & = g_vt_g4a
-    if (!vt_gate(r, true)) {
-        return -1l
-    }
-    if (t.dev_backend != TowerDev.vulkan) {
-        vt_decline(r, TowerDecline.flavor)
+    if (!vt_gate(r, true, t.dev_backend)) {
         return -1l
     }
     let d = t.d_model
@@ -3188,11 +3108,7 @@ def private vt_fc_front(var r : VtResident; fc : TowerFc; src : float const?; sr
 [hot_path]
 def private vulkan_canary_front(t : CanaryEncoder; var s : CanaryState) : int64 {
     var r & = g_vt_cn
-    if (!vt_gate(r, true)) {
-        return -1l
-    }
-    if (t.dev_backend != TowerDev.vulkan) {
-        vt_decline(r, TowerDecline.flavor)
+    if (!vt_gate(r, true, t.dev_backend)) {
         return -1l
     }
     let fc = tower_fc_of_cn(t, g_vt_fc_offs)
@@ -3275,11 +3191,7 @@ def private vt_ga_front_arm(var r : VtResident; fc : TowerFc; m : GigaamModel; n
 //! one-shot command of its own, the twin's seat; the frame count, or -1 with the decline counted.
 def vulkan_gigaam_mel(m : GigaamModel; samples : array<float>; @exact_size var mel : array<float>) : int64 {
     var r & = g_vt_ga
-    if (!vt_gate(r, gigaam_gpu_lane_planes(m))) {
-        return -1l
-    }
-    if (m.dev_backend != TowerDev.vulkan) {
-        vt_decline(r, TowerDecline.flavor)
+    if (!vt_gate(r, gigaam_gpu_lane_planes(m), m.dev_backend)) {
         return -1l
     }
     let n_len = gigaam_mel_frames(m, long_length(samples))
@@ -3357,7 +3269,9 @@ def set_vulkan_gigaam_exact_lane(on : bool) : bool {
     let was = g_vt_env_ga_exact
     g_vt_env_ga_exact = on
     static_if (!typeinfo builtin_module_exists(das_metal)) {
-        register_gigaam_gpu(@@vulkan_tower_on, on)
+        if (!gpu_want_cuda()) {   //! the seat is the Vulkan home's: under the CUDA ask the CUDA twin holds it
+            register_gigaam_gpu(@@vulkan_tower_on, on)
+        }
     }
     return was
 }
@@ -3369,7 +3283,7 @@ def set_vulkan_gigaam_exact_lane(on : bool) : bool {
 def private vulkan_gigaam_encode(m : GigaamModel; var st : GigaamState; samples : float const?; n_in : int64) : int64 {
     var r & = g_vt_ga
     g_vt_fc_rows.bytes = 0l
-    if (!g_vt_env_tower) {
+    if (cpu_flavor_pinned()) {
         vt_decline(r, TowerDecline.knob)
         return -1l
     }
@@ -3377,10 +3291,7 @@ def private vulkan_gigaam_encode(m : GigaamModel; var st : GigaamState; samples 
         vt_decline(r, TowerDecline.quant_mode)
         return -1l
     }
-    if (m.dev_backend != TowerDev.vulkan) {
-        vt_decline(r, TowerDecline.flavor)
-        return -1l
-    }
+    return -1l if (!vt_own_image(r, m.dev_backend))
     let fc = tower_fc_of_ga(m, VT_FC_KQ_FMTS_PIECE, g_vt_fc_offs, g_vt_fc_gseats)
     let tt = vt_ga_front(r, fc, m, st, samples, n_in)
     return -1l if (tt < 0l)
@@ -3435,7 +3346,7 @@ def private vt_mel_seats(var rl : VtRail; r : VtResident) {
 [hot_path, arch(at = "../ARCHITECTURE_GPU_TOWER_RAIL.md#g4a-chains")]
 def private vulkan_q3a_mel(xw : array<float>; n_len, n_fft, n_bins, n_mel : int64; twiddles, filters : array<float>; var m : WhisperMel) : bool {
     var r & = g_vt_q3am
-    if (!g_vt_env_tower) {
+    if (cpu_flavor_pinned()) {
         return vt_decline(r, TowerDecline.knob)
     }
     if (n_len < 1l || n_bins != n_fft / 2l + 1l || long_length(xw) < n_len * n_fft || long_length(twiddles) < n_fft * 2l * n_bins
@@ -3542,7 +3453,7 @@ def private vt_vad_seats(var rl : VtRail; r : VtResident) {
 [hot_path, arch(at = "../ARCHITECTURE_MEDIA.md#tower-gpu-hook")]
 def private vulkan_vad_chunks(m : VadModel; var st : VadState; src : float const?; n : int64; var probs : array<float>) : bool {
     var r & = g_vt_vad
-    if (!g_vt_env_tower) {
+    if (cpu_flavor_pinned()) {
         return vt_decline(r, TowerDecline.knob)
     }
     if (!gk_vad_shape_ok(m, st, n)) {
@@ -3599,9 +3510,14 @@ def vulkan_tower_install_vision {
         register_gemma3v_gpu(@@vulkan_gemma3v_chain, @@vulkan_tower_on, false)
         register_qwen3v_gpu(@@vulkan_qwen3v_chain, @@vulkan_tower_on, false)
         register_qwen25v_gpu(@@vulkan_qwen25v_chain)
+        register_qwen25v_flavor(TowerDev.vulkan, @@vulkan_vision_serves_model, @@vulkan_qwen25v_bake)
         register_gemma3v_flavor(TowerDev.vulkan, @@vulkan_vision_serves_model, @@vulkan_gemma3v_bake)
         register_qwen3v_flavor(TowerDev.vulkan, @@vulkan_vision_serves_model, @@vulkan_qwen3v_bake)
+        register_tower_exact_f32(TowerDev.vulkan, "gemma3v")   //! their f32 chains read the exact lane's GEMMs off `blob`
+        register_tower_exact_f32(TowerDev.vulkan, "qwen3v")
+        register_tower_exact_f32(TowerDev.vulkan, QWEN25V_MERGER_LANE)   //! the shared merger reads f32; the blocks stay halfwords
         register_gemma4v_flavor(TowerDev.vulkan, @@vulkan_vision_serves_model, @@vulkan_gemma4v_bake)
+        register_gemma4uv_flavor(TowerDev.vulkan, @@vulkan_gemma4uv_serves, @@vulkan_gemma4uv_bake)
     }
 }
 
@@ -3651,7 +3567,6 @@ def vulkan_tower_install_audio {
 
 [init]
 def dasllama_vulkan_tower_register {
-    g_vt_env_tower = g_env_vulkan.vk_tower
     vt_each_resident() $(var r : VtResident; family : string) {
         r.family = family
     }

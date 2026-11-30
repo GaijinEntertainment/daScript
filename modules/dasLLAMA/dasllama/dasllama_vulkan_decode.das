@@ -64,7 +64,7 @@ def vk_rdec_prepare(n_layers, n_attn, dim, qd, kv_dim, head_size, n_heads, hidde
     }
     let shadow_bytes = kvq ? (seq_cap * kv_dim + RDEC_MIR_SLACK) * 2l : 0l
     if (!vk_range_ok(shadow_bytes)) {
-        to_log(LOG_WARNING, "dasLLAMA vulkan resident: the block-codec mirror's f16 shadow ({seq_cap} positions x a {kv_dim}-wide row, {shadow_bytes} bytes) exceeds maxStorageBufferRange {vk_max_storage_range()} - resident driver declines, the per-op rails serve\n")
+        to_log(LOG_WARNING, "dasLLAMA vulkan resident: the block-codec mirror's f16 shadow ({seq_cap} positions x a {kv_dim}-wide row, {shadow_bytes} bytes) exceeds maxStorageBufferRange {vk_max_storage_range()} - resident driver declines, the load fails\n")
         return false
     }
     // the residual-stream kernels stage a whole row in ar_row, and the per-head ones a whole head
@@ -89,11 +89,11 @@ def vk_rdec_prepare(n_layers, n_attn, dim, qd, kv_dim, head_size, n_heads, hidde
         return false
     }
     if (hybrid && !g_gpu.dn_shared_ok) {
-        to_log(LOG_WARNING, "dasLLAMA vulkan resident: the device's shared-memory cap declined the deltanet chain - resident driver declines, the per-op rails serve\n")
+        to_log(LOG_WARNING, "dasLLAMA vulkan resident: the device's shared-memory cap declined the deltanet chain - resident driver declines, the load fails\n")
         return false
     }
     if (hybrid && !((dn.zsig ? ensure_dn_step_sig_cls() : ensure_dn_step_cls()) && (!dn.ba_f32 || ensure_router_gemv_cls()))) {
-        to_log(LOG_WARNING, "dasLLAMA vulkan resident: the deltanet step class rail declined on this device - resident driver declines, the per-op rails serve\n")
+        to_log(LOG_WARNING, "dasLLAMA vulkan resident: the deltanet step class rail declined on this device - resident driver declines, the load fails\n")
         return false
     }
     g_rd_has_host_layers = false
@@ -110,11 +110,11 @@ def vk_rdec_prepare(n_layers, n_attn, dim, qd, kv_dim, head_size, n_heads, hidde
     }
     let chunked_ok = da_attn_b_stamp_ensure(h128_twin_on() && head_size == 128l, false, pf_reads_f16)
     if (kvq && !kv_codec_cls_ensure(dt)) {
-        to_log(LOG_WARNING, "dasLLAMA vulkan resident: a {dt} K/V mirror kernel class declined on this device - resident driver declines, the per-op rails serve\n")
+        to_log(LOG_WARNING, "dasLLAMA vulkan resident: a {dt} K/V mirror kernel class declined on this device - resident driver declines, the load fails\n")
         return false
     }
     if (!(fa_ok && chunked_ok)) {
-        to_log(LOG_WARNING, "dasLLAMA vulkan resident: the prefill-attention class rail declined on this device - resident driver declines, the per-op rails serve\n")
+        to_log(LOG_WARNING, "dasLLAMA vulkan resident: the prefill-attention class rail declined on this device - resident driver declines, the load fails\n")
         return false
     }
     g_rd = new RDec(ready = false, n_layers = n_layers, dim = dim, qd = qd, kv_dim = kv_dim,
@@ -140,7 +140,7 @@ def vk_rdec_prepare(n_layers, n_attn, dim, qd, kv_dim, head_size, n_heads, hidde
         r.hid_host = make_host_buf(dim * 4l * nb, false, [cached = true, xfer_shared = r.log_xfer])
     }
     if (head && !vk_range_ok(2l * dim * 4l * nb)) {   // the head's cat planes bind whole: the widest of the head block's buffers
-        to_log(LOG_WARNING, "dasLLAMA vulkan resident: the NextN head's cat planes ({2l * dim * 4l * nb} bytes over {nb} rows) pass the device's storage range {vk_max_storage_range()} - resident driver declines, the per-op rails serve\n")
+        to_log(LOG_WARNING, "dasLLAMA vulkan resident: the NextN head's cat planes ({2l * dim * 4l * nb} bytes over {nb} rows) pass the device's storage range {vk_max_storage_range()} - resident driver declines, the load fails\n")
         return false
     }
     if (head) {
@@ -180,7 +180,7 @@ def vk_rdec_prepare(n_layers, n_attn, dim, qd, kv_dim, head_size, n_heads, hidde
         r.k_slabs |> push(mir.a)
         r.v_slabs |> push(mir.b)
         if (mir.a == 0ul || mir.b == 0ul) {
-            to_log(LOG_WARNING, "dasLLAMA vulkan resident: the KV mirror ({(2l * rd_mir_bytes() * max(n_slabs, 1l)) >> 20l} MB in {max(n_slabs, 1l)} slab pairs for {regions} regions of ctx {seq_cap}) found no room on the device - resident driver declines, the per-op rails serve\n")
+            to_log(LOG_WARNING, "dasLLAMA vulkan resident: the KV mirror ({(2l * rd_mir_bytes() * max(n_slabs, 1l)) >> 20l} MB in {max(n_slabs, 1l)} slab pairs for {regions} regions of ctx {seq_cap}) found no room on the device - resident driver declines, the load fails\n")
             return false
         }
     }
@@ -205,7 +205,7 @@ def vk_rdec_prepare(n_layers, n_attn, dim, qd, kv_dim, head_size, n_heads, hidde
         r.ksh_dev = sh.a
         r.vsh_dev = sh.b
         if (r.ksh_dev == 0ul || r.vsh_dev == 0ul) {
-            to_log(LOG_WARNING, "dasLLAMA vulkan resident: the block-codec mirror's f16 shadow ({(2l * rd_shadow_bytes()) >> 20l} MB for ctx {seq_cap}) found no room on the device - resident driver declines, the per-op rails serve\n")
+            to_log(LOG_WARNING, "dasLLAMA vulkan resident: the block-codec mirror's f16 shadow ({(2l * rd_shadow_bytes()) >> 20l} MB for ctx {seq_cap}) found no room on the device - resident driver declines, the load fails\n")
             return false
         }
     }
@@ -335,16 +335,6 @@ def private arena_gemv_set_x(fmt : int; p : tuple<wq : uint64; ws : uint64; wqb 
     let nb = g_rd.nb
     return gemv_planes_set(fmt, p, meta, META_BYTES, 0u, g_rd.xq_dev, g_rd.xs_dev, dim * nb, (dim / 32l) * 4l * nb, VHZ_XQ, y, y_bytes, ybit)
 }
-
-//! a decode GEMV set over stack `si`'s planes: its quant and scale buffers, a region meta buffer, the activation pair and the output
-def private stack_gemv_set(si : int; meta : uint64; meta_bytes : int64; xq, xs : uint64; xq_bytes, xs_bytes : int64; xbit : uint; y : uint64; y_bytes : int64; ybit : uint) : VkDescriptorSet {
-    let st & = unsafe(g_gpu.stacks[si])
-    return gemv_planes_set(st.fmt, (wq = st.wqbuf, ws = st.wsbuf, wqb = st.wqbytes, wsb = ws_range(si)), meta, meta_bytes, 0u, xq, xs, xq_bytes, xs_bytes, xbit, y, y_bytes, ybit)
-}
-
-//! ... over stack `sx`'s own activation scratch and `si`'s meta, the output at `y`
-def private stack_gemv_set_x(si, sx : int; y : uint64; y_bytes : int64; ybit : uint) : VkDescriptorSet =>
-    stack_gemv_set(si, g_gpu.stacks[si].meta.buf, META_BYTES, g_gpu.stacks[sx].xq.buf, g_gpu.stacks[sx].xs.buf, XQ_BYTES, XS_BYTES, 0u, y, y_bytes, ybit)
 
 [arch(at="../ARCHITECTURE_GPU_VULKAN_DECODE.md#hybrid-token-command")]
 def private rd_ffn_sets(var L : RLayer; b1, b3, b2 : int64; f1, f3, f2 : int) {
@@ -887,7 +877,7 @@ def vk_rdec_set_moe_layer(l, mir_idx, router_slot, bq, bk, bv, bo, b1, b3, b2, b
 }
 
 //! a recurrent layer's colds staged into the host smalls image: eps and the q scale at words 0 and 1, the conv taps,
-//! the out-norm weights, a and dt at their offsets - the resident driver's and the per-op step's one staging
+//! the out-norm weights, a and dt at their offsets - the resident driver's staging
 def dn_stage_colds(convw : float const?; wnormp : float const?; ap : float const?; dtp : float const?; cd, dconv, nvh, ds : int64; eps : float) {
     unsafe {
         var sp = reinterpret<float?>(g_gpu.dn_smalls.mapped)
@@ -903,6 +893,9 @@ def dn_stage_colds(convw : float const?; wnormp : float const?; ap : float const
 //! one recurrent layer's constants (conv taps, out-norm weights, a, dt) into its smalls
 def private rdn_upload_constants(L : RLayer; convw : float const?; wnormp : float const?; ap : float const?; dtp : float const?) {
     dn_stage_colds(convw, wnormp, ap, dtp, g_rd.dn_cd, g_rd.dn_dconv, g_rd.dn_nvh, g_rd.dn_ds, g_rd.eps)
+    for (h in range64(g_rd.dn_nvh)) {
+        g_rd.dn_decay_grows ||= unsafe(ap[h]) > 0.0
+    }
     batch_cmd_one_shot() $(raw : VkCommandBuffer) {
         cmd_copy_range(raw, g_gpu.dn_smalls.buf, 0l, L.dn[0].smalls_dev, 0l, DN_SM_HIST * 4l)
     }
@@ -1096,7 +1089,7 @@ def vk_rdec_dn_own(l : int64; stp : float?; histp : float?) {
 def ple_proj_enc(raw : VkCommandBuffer; var h : VkHaz; var set_ : VkDescriptorSet; ncols : uint) {
     let all = g_rd.n_layers * g_rd.ple
     var pcr = GkRouterArgs(ne = uint(all), dim = uint(g_rd.dim), eps = g_rd.eps, ncols = ncols, yscale = 1.0 / sqrt(float(g_rd.dim)))
-    router_enc_cols(g_rd.ple_wp_bf16, raw, h, set_, pcr, all, ple_proj_bf16_hw(g_rd.dim))
+    router_enc_cols(true, raw, h, set_, pcr, all, ple_proj_hw(g_rd.dim))
 }
 
 //! The per-layer-embedding seats: the side-input row buffers at the model's ple width (after prepare, before the layers)
@@ -1190,14 +1183,29 @@ def vk_rdec_set_ple_layer(l, bgate, bproj : int64; fgate, fproj : int) {
     rd_invalidate_token()
 }
 
-//! Register the classifier plane (arena block + format) and build the prologue / final-norm / cls
-//! sets, and the logits epilogue where the model has one (the final softcap `cap`, the suppressed
-//! ids `supp`). Call after all layers are set.
+//! the prologue's set (xb = rms_att[0](x), add off: the aa slot binds x itself, add_on=0 never reads it) and the final
+//! xb's quantize set
+def private rd_final_norm_sets() {
+    g_rd.s_prologue = rd_ar_set(g_rd.x_dev, VHZ_X, g_rd.xb_dev, VHZ_XB)
+    rd_unmake_sets()
+    g_rd.s_quant_final = rd_quant_xb_set()
+}
+
+//! Register the classifier plane (arena block + format) and build the prologue / final-norm / cls sets, and the logits
+//! epilogue where the model has one (softcap `cap`, suppressed ids `supp`); after all layers. `cls_block` -1 (an
+//! embedding model) builds the prologue and the final norm alone.
 def vk_rdec_set_cls(cls_block : int64; cls_fmt : int; cap : float; supp : array<int64>) {
     if (g_gpu != null && g_gpu.dry) {
         return
     }
     assert(g_rd != null, "vk_rdec_set_cls before prepare")
+    if (cls_block < 0l) {
+        rd_final_norm_sets()
+        g_rd.cls_blk = -1l
+        rd_invalidate_token()
+        g_rd.ready = true
+        return
+    }
     let dim = g_rd.dim
     let vocab = g_rd.vocab
     let nb = g_rd.nb
@@ -1233,11 +1241,7 @@ def vk_rdec_set_cls(cls_block : int64; cls_fmt : int; cap : float; supp : array<
             g_rd.cls_epi_set = set_cls_epi(fixed_array(g_rd.logits_dev, g_rd.nsupp > 0l ? g_rd.supp_dev : g_rd.dummy),
                 fixed_array(vocab * 4l * nb, supp_bytes), fixed_array(VHZ_LOG, 0u))
         }
-        // prologue (class): xb = rms_att[0](x), add off — the aa slot binds x itself (add_on=0 never reads it)
-        g_rd.s_prologue = rd_ar_set(g_rd.x_dev, VHZ_X, g_rd.xb_dev, VHZ_XB)
-        rd_unmake_sets()
-        // quantize final xb
-        g_rd.s_quant_final = rd_quant_xb_set()
+        rd_final_norm_sets()
         // cls GEMV (class): a device one-pair regions buffer replaces the device-filled meta
         // (device for the same reason — every vocab-row subgroup reads it)
         g_rd.cls_regions_dev = cls_regions_buf(uint(arena_local_blk(cls_block)))
@@ -2072,11 +2076,11 @@ def vk_rdec_set_head(beh : int64; feh : int; bq, bk, bv, bo, b1, b3, b2 : int64;
     return true if (g_gpu != null && g_gpu.dry)
     assert(g_rd != null && g_rd.ready && g_rd.head_norm_base > 0l, "vk_rdec_set_head on a driver prepared without the head, or before set_cls")
     if (!(gemv_cls_ensure(feh) && ensure_cls_ar() && ensure_cls_dn_rq() && (!kq_sb(feh) || ensure_cls_q8k_rq()))) {
-        to_log(LOG_WARNING, "dasLLAMA vulkan resident: the NextN head's eh_proj format {feh} found no GEMV or requant class on this device - the CPU draft serves\n")
+        to_log(LOG_WARNING, "dasLLAMA vulkan resident: the NextN head's eh_proj format {feh} found no GEMV or requant class on this device - the head's seat declines, the load fails naming it\n")
         return false
     }
     if (g_rd.hc_nextn && !(gemv_cls_ensure_n(feh, g_rd.hc_n) && ensure_cat2_cls())) {
-        to_log(LOG_WARNING, "dasLLAMA vulkan resident: the NextN head's eh_proj format {feh} has no N-column GEMV leaf for the {g_rd.hc_n} streams on this device - the CPU draft serves\n")
+        to_log(LOG_WARNING, "dasLLAMA vulkan resident: the NextN head's eh_proj format {feh} has no N-column GEMV leaf for the {g_rd.hc_n} streams on this device - the head's seat declines, the load fails naming it\n")
         return false
     }
     let dim = g_rd.dim
@@ -3169,7 +3173,7 @@ def private rd_encode_token(var first_seg_raw : VkCommandBuffer; nrows, nsplit :
                 verify(split_seg_base >= 0l, "vk decode: a host layer takes the split command alone")
                 rd_encode_host_cut(raw, h, L, l, nrows, "m:router")
                 seg++
-                var next = verify ? g_rd.v_seg[split_seg_base + seg] : g_rd.cmd_seg[split_seg_base + seg]
+                var next = verify ? g_rd.v_seg[split_seg_base + seg] : (one ? g_rd.cmd_seg[split_seg_base + seg] : g_rd.n_seg[split_seg_base + seg])
                 rd_host_resume(raw, next, h, l, nrows)
                 if (L.moe_g4) {   //! the host's sum is the one routed row of weight one: the gemma-4 step over the set its class built
                     var pcg = rd_g4_comb_args(L, l, nxt, false)
@@ -3615,17 +3619,13 @@ def rd_carry_sync {
     }
 }
 
-//! the driver holds the token table: a quantized plane in the arena, or a float table's exact f32 rows
-def rd_emb_on : bool => g_rd.emb_blk >= 0l || g_rd.emb_f32 != 0ul
+//! the driver holds the token table: a quantized plane in the arena
+def rd_emb_on : bool => g_rd.emb_blk >= 0l
 
-//! `npos` rows of the table gathered through `set_` - the q8 or superblock stamp off the arena block, else the f32 stamp
+//! `npos` rows of the table gathered through `set_` - the q8 or superblock stamp off the arena block
 [arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#vk-token-gather")]
 def rd_emb_enc(raw : VkCommandBuffer; var h : VkHaz; var set_ : VkDescriptorSet; npos : int64; escale : float) {
-    if (g_rd.emb_blk >= 0l) {
-        emb_cls_enc(g_rd.emb_fmt, raw, h, set_, npos, g_rd.dim, arena_local_blk(g_rd.emb_blk), escale)
-    } else {
-        emb_f32_enc(raw, h, set_, npos, g_rd.dim, escale)
-    }
+    emb_cls_enc(g_rd.emb_fmt, raw, h, set_, npos, g_rd.dim, arena_local_blk(g_rd.emb_blk), escale)
 }
 
 var private g_rdec_tok_gathered = 0l
@@ -3647,6 +3647,18 @@ var private g_rdec_head_emb_gathered = 0l
 
 //! The NextN head rows - a draft's, a verify re-warm's - whose embed half the device gathered off the row's token id, in this process (a cell's served witness)
 def vk_rdec_head_embed_gathered : int64 => g_rdec_head_emb_gathered
+
+//! every region of the K/V mirror, the head's rows with it, set to all-ones words - NaN under f32, f16 and a block codec's
+//! scale - so a row nothing wrote reads non-finite; false where no driver is up
+def vk_rdec_poison_mirror : bool {
+    return false if (g_rd == null || !g_rd.ready)
+    rd_chain_settle()
+    for (k, v in g_rd.k_slabs, g_rd.v_slabs) {
+        upload_fill(k, 0l, rd_mir_bytes(), 0xFFFFFFFFu)
+        upload_fill(v, 0l, rd_mir_bytes(), 0xFFFFFFFFu)
+    }
+    return true
+}
 
 //! the token commands gather the E-series side rows off the rows' ids: the per-layer table, the projection and the ids ride the device
 def vk_rdec_side_gather_on : bool => g_rd != null && g_rd.ple_tok_on
@@ -3994,7 +4006,6 @@ def vk_rdec_token_n_rows : int64 {
     if (g_rd == null || !g_rd.ready) return 0l
     for (L in g_rd.layers) {
         continue if (L.recurrent)
-        if (L.moe && L.experts_host && !g_rd.hc) return rdec_n_decline(g_rd.n_decline_said, "a routed layer whose experts serve on the host (the split command steps a row at a time)")
         if (L.moe && !rd_routed_slots_fit(g_rd.nb, g_rd.k)) return rdec_n_decline(g_rd.n_decline_said, "more routed slots than the block's slot planes hold")
         if (L.moe && L.ple) return rdec_n_decline(g_rd.n_decline_said, "a per-layer-embedding layer with a routed block")
     }
@@ -4060,9 +4071,9 @@ def private rd_ensure_n_sets {
 }
 
 [cold_path, arch(at="../ARCHITECTURE_GPU_VULKAN_NROW.md#nrow-token-command")]
-def private rd_record_n_form(var raw : VkCommandBuffer; nrows, nsplit : int64; form : RdForm; seq : bool = false) {
+def private rd_record_n_form(var raw : VkCommandBuffer; nrows, nsplit : int64; form : RdForm; seq : bool = false; seg0 : int64 = -1l) {
     rd_with_form_stamps() {
-        rd_encode_token(raw, nrows, nsplit, false, -1l, seq)
+        rd_encode_token(raw, nrows, nsplit, false, seg0, seq)
         if (form == RdForm.split) {
             rd_take_stamps(g_rdq_nrow, g_pfq_n)
         } else {
@@ -4255,16 +4266,15 @@ def private rd_record_hc_draft {
 }
 
 [hot_path, arch(at="../ARCHITECTURE_GPU_VULKAN_MTP.md#resident-draft-head"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-draft-head")]   //! per speculative round, reached through the tier's registered seat
-def vk_rdec_draft(x : array<float>; token : int64; h : array<float>; cossin : array<float>; row, hyd0 : int64; var kp : uint8?; var vp : uint8?; pick_only : bool; var logits : array<float>; experts : RdecHostExpertsFn) : int64 {
+def vk_rdec_draft(x : array<float>; token : int64; h : array<float>; cossin : array<float>; row : int64; pick_only : bool; var logits : array<float>; experts : RdecHostExpertsFn) : int64 {
     rd_chain_settle()
     return -1l if (g_rd == null || !g_rd.ready || !g_rd.head_on || !g_rd.carry)
     rd_carry_sync()
     let dim = g_rd.dim
-    assert(hyd0 >= 0l && row >= 0l, "vk_rdec_draft: a negative head row")
+    assert(row >= 0l, "vk_rdec_draft: a negative head row")
     let prof = vk_prof()
     let ts0 = ref_time_ticks()
     var pick : int64
-    vk_rdec_kv_sync(g_rd.n_layers, hyd0, row - hyd0, kp, vp)
     unsafe {
         if (!g_rd.head_draft_recorded[g_rd.region]) {
             if (g_rd.hc_nextn) {
@@ -4320,17 +4330,17 @@ def private rd_land_draft(pick_only : bool; var logits : array<float>) : int64 {
 [cold_path, arch(at="../ARCHITECTURE_GPU_VULKAN_NROW.md#nrow-verify-command")]   //! once per armed model, behind the rail's latch
 def private rd_ensure_v_rail : bool {
     let plain = !g_rd.head_planned   //! a trunk with no head: the rows step with no head row, on the N-row rail alone
-    if (!plain && (!g_rd.head_on || !g_rd.carry)) return rdec_v_decline("the NextN head is off the device (the load log names why)")
-    if (plain && g_rd.ple > 0l && !(g_rd.ple_tok_on && rd_emb_on())) return rdec_v_decline("the rows' side input is the host's to gather, and a verify with no head stages none")
+    if (!plain && (!g_rd.head_on || !g_rd.carry)) return rd_v_decline("the NextN head is off the device (the load log names why)")
+    if (plain && g_rd.ple > 0l && !(g_rd.ple_tok_on && rd_emb_on())) return rd_v_decline("the rows' side input is the host's to gather, and a verify with no head stages none")
     if (g_rd.experts_host) {
         if (g_rd.n_rail == NRail.unasked) {
             g_rd.n_rail = rd_ensure_n_rail() ? NRail.built : NRail.declined
         }
-        if (g_rd.n_rail != NRail.built) return rdec_v_decline("the N-row rail's leaves declined on this device (its line above)")
+        if (g_rd.n_rail != NRail.built) return rd_v_decline("the N-row rail's leaves declined on this device (its line above)")
     } elif (vk_rdec_token_n_rows() < 2l) {
-        return rdec_v_decline("the N-row token command declined on this model (its line above)")
+        return rd_v_decline("the N-row token command declined on this model (its line above)")
     }
-    if (g_rd.verify_rows < 2l) return rdec_v_decline("the driver was prepared for {g_rd.verify_rows} verify rows (the tier's verify seat was not installed at the load)")
+    if (g_rd.verify_rows < 2l) return rd_v_decline("the driver was prepared for {g_rd.verify_rows} verify rows (the tier's verify seat was not installed at the load)")
     if (plain) {
         if (g_rd.hybrid && g_rd.roll_dev == 0ul) {
             rd_roll_alloc()
@@ -4340,7 +4350,21 @@ def private rd_ensure_v_rail : bool {
     let nb = g_rd.nb
     let L & = unsafe(g_rd.head)
     let leaves = (gemv_cls_ensure_n(g_rd.head_eh_fmt, nb) && gemv_cls_ensure_n(L.fq, nb) && gemv_cls_ensure_n(L.fk, nb) && (L.vfk || gemv_cls_ensure_n(L.fv, nb)))
-    return leaves || rdec_v_decline("a head plane's format (eh_proj {g_rd.head_eh_fmt}, q {L.fq}, k {L.fk}, v {L.fv}) has no N-column GEMV leaf on this device")
+    return leaves || rd_v_decline("a head plane's format (eh_proj {g_rd.head_eh_fmt}, q {L.fq}, k {L.fk}, v {L.fv}) has no N-column GEMV leaf on this device")
+}
+
+//! a verify rail's decline, its text kept on the driver for `vk_rdec_verify_why`
+[cold_path]
+def private rd_v_decline(why : string) : bool {
+    g_rd.v_why = why
+    return rdec_v_decline(why)
+}
+
+//! RdecVerifyWhy: why the armed driver's verify steps fewer than 2 rows of a round ("" where it steps them)
+def vk_rdec_verify_why : string {
+    return "the whole-model driver is not armed" if (g_rd == null || !g_rd.ready)
+    return "" if (vk_rdec_verify_rows() >= 2l)
+    return empty(g_rd.v_why) ? "the driver was prepared for {g_rd.verify_rows} verify rows" : g_rd.v_why
 }
 
 [hot_path, arch(at="../ARCHITECTURE_GPU_VULKAN_NROW.md#nrow-verify-command"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command")]   // per speculative round, reached through the tier's registered seat
@@ -4449,6 +4473,12 @@ def private rd_v_seg_alloc() {
     g_rd.v_seg_recorded |> resize(slots)
 }
 
+//! once a driver: the split command's N-row token segments, `nseg` per row count
+[cold_path]
+def private rd_n_seg_alloc() {
+    alloc_cmds(g_rd.n_seg, (g_rd.nb + 1l) * g_rd.nseg, true)
+}
+
 //! the segments slot of the selected region's verify at `n` rows
 def private rd_v_seg_slot(n : int64) : int64 => g_rd.region * (g_rd.nb + 1l) + n
 
@@ -4468,28 +4498,28 @@ def private rd_v_seg_first(n : int64; record : block<(seg0 : int64) : void>) : i
 
 [cold_path, arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-verify-rows")]
 def private rd_ensure_hc_v_rail : bool {
-    if (!g_rd.head_on || !g_rd.carry || !g_rd.hc_nextn) return rdec_v_decline("the NextN head is off the chain (the load log names why)")
-    if (g_rd.verify_rows < 2l) return rdec_v_decline("the driver was prepared for {g_rd.verify_rows} verify rows (the tier's verify seat was not installed at the load)")
-    if (g_rd.ngram && g_rd.ring_roll_dev == 0ul) return rdec_v_decline("the n-gram ring has no rollback copy (the driver was prepared with no verify rows to roll back)")
-    if (vk_rdec_token_n_rows() < 2l) return rdec_v_decline("the N-row rail declined on this model (its line above); the hyper-connection verify is built on it")
+    if (!g_rd.head_on || !g_rd.carry || !g_rd.hc_nextn) return rd_v_decline("the NextN head is off the chain (the load log names why)")
+    if (g_rd.verify_rows < 2l) return rd_v_decline("the driver was prepared for {g_rd.verify_rows} verify rows (the tier's verify seat was not installed at the load)")
+    if (g_rd.ngram && g_rd.ring_roll_dev == 0ul) return rd_v_decline("the n-gram ring has no rollback copy (the driver was prepared with no verify rows to roll back)")
+    if (vk_rdec_token_n_rows() < 2l) return rd_v_decline("the N-row rail declined on this model (its line above); the hyper-connection verify is built on it")
     rd_ensure_n_sets()
     let nb = g_rd.nb
     let L & = unsafe(g_rd.head)
     let q8 = int(KqFmt.q8)
-    if (!gemv_cls_ensure_n(q8, nb)) return rdec_v_decline("the q8 mixer planes have no {nb}-column GEMV leaf on this device")
-    if (!gemv_cls_ensure_n(g_rd.head_eh_fmt, g_rd.hc_n * nb)) return rdec_v_decline("the head's eh_proj format {g_rd.head_eh_fmt} has no {g_rd.hc_n * nb}-column GEMV leaf on this device")
-    if (!gemv_cls_ensure_n(L.fq, nb)) return rdec_v_decline("the head's q format {L.fq} has no {nb}-column GEMV leaf on this device")
-    if (!gemv_cls_ensure_n(L.fk, nb)) return rdec_v_decline("the head's k format {L.fk} has no {nb}-column GEMV leaf on this device")
-    if (!(L.vfk || gemv_cls_ensure_n(L.fv, nb))) return rdec_v_decline("the head's v format {L.fv} has no {nb}-column GEMV leaf on this device")
+    if (!gemv_cls_ensure_n(q8, nb)) return rd_v_decline("the q8 mixer planes have no {nb}-column GEMV leaf on this device")
+    if (!gemv_cls_ensure_n(g_rd.head_eh_fmt, g_rd.hc_n * nb)) return rd_v_decline("the head's eh_proj format {g_rd.head_eh_fmt} has no {g_rd.hc_n * nb}-column GEMV leaf on this device")
+    if (!gemv_cls_ensure_n(L.fq, nb)) return rd_v_decline("the head's q format {L.fq} has no {nb}-column GEMV leaf on this device")
+    if (!gemv_cls_ensure_n(L.fk, nb)) return rd_v_decline("the head's k format {L.fk} has no {nb}-column GEMV leaf on this device")
+    if (!(L.vfk || gemv_cls_ensure_n(L.fv, nb))) return rd_v_decline("the head's v format {L.fv} has no {nb}-column GEMV leaf on this device")
     return true
 }
 
-//! the verify's rows are not this driver's: logged once a model, the CPU verify serves the call
+//! the verify's rows are not this driver's: logged once a model, the verify declines
 [cold_path]
 def private rd_v_rows_mismatch(n : int64) : bool {
     if (!g_rd.v_rows_said) {
         g_rd.v_rows_said = true
-        to_log(LOG_WARNING, "dasLLAMA vulkan resident: a verify of {n} rows against the {g_rd.verify_rows} the driver was prepared for - the CPU verify serves\n")
+        to_log(LOG_WARNING, "dasLLAMA vulkan resident: a verify of {n} rows against the {g_rd.verify_rows} the driver was prepared for - the verify declines\n")
     }
     return false
 }
@@ -4927,7 +4957,7 @@ def private rd_stage_rows_ids(x, ple : array<float>; ids : array<int64>; nrows :
 //! the N-row submit: `nrows` rows through one command, each row's logits landed at its own pointer, or - where the
 //! pointer is null - the row's argmax id alone into `picks` (`RdecTokenNFn`)
 [hot_path, arch(at="../ARCHITECTURE_GPU_VULKAN_NROW.md#nrow-token-command")]
-def vk_rdec_token_n(x : array<float>; cossin : array<float>; ple : array<float>; ple_raw : bool; ids : array<int64>; poss : array<int64>; cnts : array<int64>; regs : array<int64>; nrows : int64; lrows : array<float?>; var picks : array<int64>) {
+def vk_rdec_token_n(x : array<float>; cossin : array<float>; ple : array<float>; ple_raw : bool; ids : array<int64>; poss : array<int64>; cnts : array<int64>; regs : array<int64>; nrows : int64; lrows : array<float?>; var picks : array<int64>; experts : RdecHostExpertsRowsFn) {
     rd_chain_settle()
     assert(g_rd != null && g_rd.ready, "vk_rdec_token_n before prepare/set_cls")
     verify(long_length(picks) >= nrows, "vk_rdec_token_n: fewer pick slots than rows")
@@ -4942,7 +4972,17 @@ def vk_rdec_token_n(x : array<float>; cossin : array<float>; ple : array<float>;
     assert(g_rd.ple <= 0l || ple_raw == g_rd.ple_gpu, "vk_rdec_token_n: raw per-layer-embedding rows without the projection on device, or finished rows with it")
     rd_carry_sync()
     let nsplit = rd_split_pieces()
-    if (!g_rd.tok_n_recorded[nrows]) {
+    let segmented = g_rd.experts_host && !g_rd.hc   //! a host layer cuts the command: its segments run around the host's sums
+    if (segmented && long_length(g_rd.n_seg) == 0l) {
+        rd_n_seg_alloc()
+    }
+    let seg0 = nrows * g_rd.nseg
+    if (!g_rd.tok_n_recorded[nrows] && segmented) {
+        rd_fill_gemv_regions_all()
+        rd_ensure_n_sets()
+        rd_record_n_form(g_rd.n_seg[seg0], nrows, nsplit, RdForm.split, false, seg0)
+        g_rd.tok_n_recorded[nrows] = true
+    } elif (!g_rd.tok_n_recorded[nrows]) {
         rd_fill_gemv_regions_all()
         rd_ensure_n_sets()
         rd_record_n_form(g_rd.cmd_n[nrows], nrows, nsplit, RdForm.split)
@@ -4957,7 +4997,7 @@ def vk_rdec_token_n(x : array<float>; cossin : array<float>; ple : array<float>;
     }
     //! the rows' form is the batch's furthest row's: the unsplit twin while every row sits under RD_UNSPLIT_POS, the split
     //! form past it at every span (the ruler reads the wide form slower at four rows, ARCHITECTURE_GPU_SHARED_ATTN.md#vk-decode-attn-split)
-    let unsplit = g_rd.unsplit_on && maxpos < RD_UNSPLIT_POS
+    let unsplit = !segmented && g_rd.unsplit_on && maxpos < RD_UNSPLIT_POS
     let form = unsplit ? RdForm.unsplit : RdForm.split
     let prof = vk_prof()
     let ts0 = ref_time_ticks()
@@ -4978,6 +5018,12 @@ def vk_rdec_token_n(x : array<float>; cossin : array<float>; ple : array<float>;
                 mirbase = uint(regs[i] * g_rd.mir_units), dnslot = uint(regs[i]))
         }
         var cmd = unsplit ? g_rd.cmd_n_unsplit[nrows] : g_rd.cmd_n[nrows]
+        if (segmented) {
+            rd_run_host_segments(g_rd.n_seg, seg0) $(l : int64) {
+                invoke(experts, l, reinterpret<float const?>(g_rd.hx_host.mapped), reinterpret<float const?>(g_rd.hlog_host.mapped), reinterpret<float?>(g_rd.hacc_host.mapped), 0l, nrows)
+            }
+            cmd = g_rd.n_seg[seg0 + g_rd.nseg - 1l]
+        }
         let t = rd_submit_wait(cmd, nrows, all_pick, prof)
         rd_land_rows_n(lrows, picks, nrows)
         if (prof) {
@@ -5258,13 +5304,6 @@ def private ensure_dnd_state {
     to_log(LOG_INFO, "dasLLAMA vulkan tier: deltanet decode step engaged\n")
 }
 
-//! stack `si`'s GEMV scratch made and its one region pinned to the plane at `wo` (feed rows `xnb` blocks apart): the per-op stacks serve no other decode GEMV
-def private pin_stack_region(si : int; wo : int64; xnb : int64 = 0l) {
-    ensure_gemv_scratch(si)
-    var region = fixed_array(wo, 0l, 1l)
-    fill_stack_sched_rows(si, unsafe(addr(region[0])), 1l, 1l, xnb)
-}
-
 // create one layer's step chain: per-layer state/smalls buffers, the three sets, the once-filled
 // GEMV metas (dn stacks never serve FFN GEMVs, so their host metas are ours to pin), and the
 // warm cmd — per token only acts/β/γ refresh and the cmd resubmits as-is.
@@ -5274,129 +5313,6 @@ def private dn_step_args(cd, kd, nkh, ds, dconv : int64; eps : float) : DnStepAr
         taps_off = uint(DN_SM_TAPS), wnorm_off = uint(DN_SM_WNORM), a_off = uint(DN_SM_A),
         dt_off = uint(DN_SM_DT), hist_off = uint(DN_SM_HIST),
         eps = eps, qscale = 1.0 / sqrt(float(ds)))
-}
-
-[cold_path]
-def private dnd_step_make(s_qkv, s_z, s_o : int; woq, woz, woo : int64;
-                          dim, cd, kd, di, nvh, nkh, ds, taps : int64; eps : float) {
-    pin_stack_region(s_qkv, woq)
-    pin_stack_region(s_z, woz)
-    pin_stack_region(s_o, woo)
-    var st = DnStep(state_dev = make_device_buf(nvh * ds * ds * 4l),
-                    smalls_dev = make_device_buf(DND_SMALLS_BYTES),
-                    cmd = alloc_cmd(), s_qkv = s_qkv, s_z = s_z, s_o = s_o,
-                    slot_state_bytes = nvh * ds * ds * 4l, ring_image_bytes = cd * taps * 4l, smalls_bytes = DND_SMALLS_BYTES, state_byte_off = 0l,
-                    tok <- make_host_buf(TOK_META_BYTES, true))
-    let fqkv = g_gpu.stacks[s_qkv].fmt
-    let fz = g_gpu.stacks[s_z].fmt
-    let fo = g_gpu.stacks[s_o].fmt
-    let o_kq = kq_sb(fo)
-    verify(gemv_cls_ensure(fqkv) && gemv_cls_ensure(fz) && gemv_cls_ensure(fo) && ensure_dn_step_cls() && (!o_kq || ensure_cls_q8k_rq()),
-        "vk decode: the gemv class rail must engage on a live device")
-    if (o_kq) {
-        st.rq_set = set_rq_cls(fixed_array(g_gpu.dnd_of_dev, g_gpu.dnd_oq_dev, g_gpu.dnd_os_dev),
-            fixed_array(DND_OQ_BYTES * 4l, DND_OQ_BYTES, DND_OS_BYTES), fixed_array(VHG_WS, VHG_WS, VHG_WS))
-    }
-    // z GEMV rides the qkv stack's SHARED acts image and y buffer (y base cd in the push) — the fused kernel sees qkv rows AND the z row on one binding
-    if (dn_z_own_image(s_qkv, s_z)) {   //! a z plane of the other activation class reads its own acts image, still into the qkv stack's y
-        ensure_gemv_scratch(s_z)
-    }
-    st.z_set = stack_gemv_set_x(s_z, dn_z_own_image(s_qkv, s_z) ? s_z : s_qkv, g_gpu.stacks[s_qkv].y_dev, Y_BYTES, VHG_Y2)
-    // fused step (class): proj = the shared y (qkv rows + z at cd); state advances in place — residency IS that binding; parity rides TokMeta
-    st.fused_set = set_dn_step_cls(
-        fixed_array(g_gpu.stacks[s_qkv].y_dev, st.state_dev, st.smalls_dev, g_gpu.dnd_os_dev, g_gpu.dnd_oq_dev, st.tok.buf, g_gpu.dnd_of_dev),
-        fixed_array(Y_BYTES, st.slot_state_bytes, DND_SMALLS_BYTES, DND_OS_BYTES, DND_OQ_BYTES, TOK_META_BYTES, DND_OQ_BYTES * 4l),
-        fixed_array(VHG_Y1 | VHG_Y2, VHG_ST, VHG_SM, VHG_WS, VHG_WS, 0u, VHG_WS))
-    // out GEMV: out planes@0/1, its once-filled regions@2, the o image@3/4, its y_dev@5
-    st.out_set = stack_gemv_set(s_o, g_gpu.stacks[s_o].meta.buf, META_BYTES, g_gpu.dnd_oq_dev, g_gpu.dnd_os_dev, DND_OQ_BYTES, DND_OS_BYTES, VHG_WS, g_gpu.stacks[s_o].y_dev, Y_BYTES, VHG_YO)
-    // the qkv stack's class set plays Y1 in this chain (role-fluid sets re-declare per record)
-    var qset = stack_gemv_cls_set(s_qkv)
-    hz_set_bits(qset, 0u, 0u, 0u, 0u, 0u, VHG_Y1)
-    record_cmd(st.cmd, false, "vk_dnd") $(raw : VkCommandBuffer; var h : VkHaz) {
-        vhz_dep(raw, h, 0u, VHG_SM, true)   // one declaration for the smalls copy group
-        cmd_copy_range(raw, g_gpu.dnd_bg.buf, 0l, st.smalls_dev, DN_SM_BETA * 4l, nvh * 4l)
-        cmd_copy_range(raw, g_gpu.dnd_bg.buf, nvh * 4l, st.smalls_dev, DN_SM_G * 4l, nvh * 4l)
-        var pcqkv = GemvArgs(n = uint(dim), d = uint(cd), nreg = 1u, ybase = 0u)
-        gemv_enc(fqkv, raw, h, qset, pcqkv, cd)
-        var pcz = GemvArgs(n = uint(dim), d = uint(di), nreg = 1u, ybase = uint(cd))
-        gemv_enc(fz, raw, h, st.z_set, pcz, di)
-        var pcd = dn_step_args(cd, kd, nkh, ds, taps + 1l, eps)
-        pcd.out_f32 = o_kq ? 1u : 0u
-        enc_dn_step_cls(raw, h, st.fused_set, pcd, nvh)
-        if (o_kq) {
-            rq_enc(raw, h, st.rq_set, fo, di)
-        }
-        var pco = GemvArgs(n = uint(di), d = uint(dim), nreg = 1u, ybase = 0u)
-        gemv_enc(fo, raw, h, st.out_set, pco, dim)
-        vhz_dep(raw, h, VHG_YO, 0u, true)
-        cmd_copy_whole(raw, g_gpu.stacks[s_o].y_dev, g_gpu.stacks[s_o].y.buf, dim * 4l)
-    }
-    g_gpu.dnd_steps |> insert(woq, st)
-}
-
-// cold upload: the engine's CPU state is authoritative — stage state + the whole smalls image
-// (colds + ring; the β/γ region carries garbage until the first step overwrites it) and copy up
-def private dnd_cold_upload(st : DnStep; stp : float const?; histp : float const?;
-                            convw : float const?; wnormp : float const?; ap : float const?; dtp : float const?;
-                            cd, taps, dconv, nvh, ds : int64; eps : float) {
-    dn_stage_colds(convw, wnormp, ap, dtp, cd, dconv, nvh, ds, eps)
-    unsafe {
-        memcpy(reinterpret<void?>(reinterpret<float?>(g_gpu.dn_smalls.mapped) + DN_SM_HIST), reinterpret<void?>(histp), cd * taps * 4l)
-        memcpy(g_gpu.dn_state_stage.mapped, reinterpret<void?>(stp), st.slot_state_bytes)
-    }
-    batch_cmd_one_shot() $(raw : VkCommandBuffer) {
-        cmd_copy_whole(raw, g_gpu.dn_smalls.buf, st.smalls_dev, DN_SMALLS_BYTES)
-        cmd_copy_whole(raw, g_gpu.dn_state_stage.buf, st.state_dev, st.slot_state_bytes)
-    }
-}
-
-//! the deltanet step's z plane takes the other activation class from the qkv plane's: it reads its own image
-def private dn_z_own_image(s_qkv, s_z : int) : bool => kq_sb(g_gpu.stacks[s_qkv].fmt) != kq_sb(g_gpu.stacks[s_z].fmt)
-
-[hot_path, arch(at="../ARCHITECTURE_GPU_VULKAN_DECODE.md#dn-step-owner")]
-def vk_moe_dn_step(var yp : float?; s_qkv, s_z, s_o : int; woq, woz, woo : int64;
-                   xqp : int8 const?; xsp : float const?; bp : float const?; gp : float const?;
-                   convw : float const?; wnormp : float const?; ap : float const?; dtp : float const?;
-                   stp : float const?; histp : float const?;
-                   dim, cd, kd, di, nvh, nkh, ds, dconv : int64; eps : float) {
-    let taps = dconv - 1l
-    verify(dn_geom_fits(ds, nvh, nkh, kd, di, cd, dconv) && dim % 32l == 0l, "dasLLAMA vulkan tier: deltanet geometry outside step capacity")
-    ensure_dnd_state()
-    if (!key_exists(g_gpu.dnd_steps, woq)) {
-        dnd_step_make(s_qkv, s_z, s_o, woq, woz, woo, dim, cd, kd, di, nvh, nkh, ds, taps, eps)
-    }
-    var st = unsafe(g_gpu.dnd_steps?[woq])   // the make above made the key: a read, never an insert
-    if (st.own.valid && !dn_slot_holds(st.own, stp)) {
-        dnd_send_home(*st)
-    }
-    if (!st.own.valid) {
-        dnd_cold_upload(*st, stp, histp, convw, wnormp, ap, dtp, cd, taps, dconv, nvh, ds, eps)
-        dn_slot_bind(st.own, stp, histp, 0, false)
-    }
-    let ts0 = ref_time_ticks()
-    fill_stack_acts(s_qkv, xqp, xsp, dim)   // the z GEMV set shares this image
-    if (dn_z_own_image(s_qkv, s_z)) {
-        let i2 = moe_gpu_image2()
-        verify(i2.on, "dasLLAMA vulkan tier: a deltanet z plane of the other activation class with no second image")
-        fill_stack_acts(s_z, i2.xq, i2.xs, dim)
-    }
-    unsafe {
-        var bg = reinterpret<float?>(g_gpu.dnd_bg.mapped)
-        memcpy(reinterpret<void?>(bg), reinterpret<void?>(bp), nvh * 4l)
-        memcpy(reinterpret<void?>(bg + nvh), reinterpret<void?>(gp), nvh * 4l)
-        var tm = reinterpret<TokMeta?>(st.tok.mapped)
-        tm[0] = TokMeta(pos = 0u, cnt = 0u, parity = uint(st.own.parity), mirbase = 0u, dnslot = 0u)
-    }
-    let ts1 = ref_time_ticks()
-    submit_wait(st.cmd)
-    let ts2 = ref_time_ticks()
-    unsafe {
-        memcpy(reinterpret<void?>(yp), g_gpu.stacks[s_o].y.mapped, dim * 4l)
-    }
-    dn_slot_advance(st.own, 1 - st.own.parity)
-    if (vk_prof()) {
-        to_log(LOG_INFO, "vk_dnd prep {get_time_usec(ts0) - get_time_usec(ts1)} submit {get_time_usec(ts1) - get_time_usec(ts2)} copy {get_time_usec(ts2)}\n")   // nolint:PERF026,PERF028 — vk_prof()-gated report leg
-    }
 }
 
 [hot_path, arch(at="../ARCHITECTURE_GPU_VULKAN_DECODE.md#dn-step-owner"), unused_argument(histp)]
@@ -5411,15 +5327,7 @@ def vk_dn_step_flush(l : int64; var stp : float?; var histp : float?) {
                 dnd_send_home(st)
             }
         }
-        return
     }
-    let woq = moe_gpu_dn_layer_key(l)
-    if (woq < 0l || !key_exists(g_gpu.dnd_steps, woq)) {
-        return
-    }
-    var st = unsafe(g_gpu.dnd_steps?[woq])   // the key_exists above made sure of the key: a read, never an insert
-    return if (!dn_slot_holds(st.own, stp))
-    dnd_send_home(*st)
 }
 
 //! the owner's state goes back to the host where the device holds the newer copy, and the slot is free
@@ -5509,15 +5417,10 @@ def vk_rdec_dn_flush_owners(r : int64) {
     }
 }
 
-//! the one walk over every step slot - the per-op decode's and each recurrent layer's regions' - dropping the slots `drop` names
+//! the one walk over every recurrent layer's step slots, dropping the slots `drop` names
 def private dnd_drop_slots(drop : block<(st : DnStep) : bool>) {
     if (g_gpu == null) {
         return
-    }
-    for (st in values(g_gpu.dnd_steps)) {
-        if (invoke(drop, st)) {
-            dnd_drop_slot(st)
-        }
     }
     if (g_rd != null && g_rd.hybrid) {
         for (L in g_rd.layers) {
@@ -5547,50 +5450,6 @@ def vk_dn_step_release(state_lo : uint64; state_hi : uint64) {
 
 // ===== decode dispatch (the FFN's GEMV arm) =====
 
-// lazy per-stack class-GEMV set (dies with the stack); role bits re-declare per chain via hz_set_bits
-def private stack_gemv_cls_set(si : int) : VkDescriptorSet {
-    var st & = unsafe(g_gpu.stacks[si])
-    if (!st.gemv_cls_made) {
-        verify(gemv_cls_ensure(st.fmt), "vk decode: the gemv class rail must engage on a live device")
-        st.gemv_cls_set = stack_gemv_set_x(si, si, st.y_dev, Y_BYTES, 0u)
-        st.gemv_cls_made = true
-    }
-    return st.gemv_cls_set
-}
-
-// pre-record (or refresh on a row-count / activation-form change) the triple's chain: gate+up
-// GEMV pair, fused act+requant, down GEMV, y DMA. Per token only the stacks' host-visible
-// regions and the activation image change — the recorded buffer resubmits as-is.
-[cold_path]   // creates the triple's sets once
-def private ffn_cmd_key(s1, s3, s2 : int) : int64 {
-    let key = (int64(s1) * int64(MAX_STACKS) + int64(s3)) * int64(MAX_STACKS) + int64(s2)
-    if (!key_exists(g_gpu.ffn_cmds, key)) {
-        var fc = FfnCmd(cmd = alloc_cmd(), nrows = 0l)
-        let down_is_kq = !kq_block32(g_gpu.stacks[s2].fmt)
-        verify((down_is_kq ? ensure_q8k_actrq_cls() : ensure_q8_actrq_cls()) && gemv_cls_ensure(g_gpu.stacks[s2].fmt),
-            "vk decode: the class rails must engage on a live device")
-        // fused act+requant (class): gate@0, up@1, hq@2, hs@3 — one family set serves both forms
-        fc.actrq_set = set_actrq_cls(
-            fixed_array(g_gpu.stacks[s1].y_dev, g_gpu.stacks[s3].y_dev, g_gpu.hq_dev, g_gpu.hs_dev),
-            fixed_array(Y_BYTES, Y_BYTES, BATCH_HQ_BYTES, BATCH_HS_BYTES),
-            fixed_array(VHG_Y1, VHG_Y2, VHG_HQ, VHG_HQ))
-        // down: its own planes + regions, hq/hs as the activation image, its y_dev
-        fc.down_set = stack_gemv_set(s2, g_gpu.stacks[s2].meta.buf, META_BYTES, g_gpu.hq_dev, g_gpu.hs_dev, BATCH_HQ_BYTES, BATCH_HS_BYTES, VHG_HQ, g_gpu.stacks[s2].y_dev, Y_BYTES, VHG_YO)
-        g_gpu.ffn_cmds |> insert(key, fc)
-    }
-    return key
-}
-
-//! Records the decode FFN chain into an OPEN command buffer: gate/up GEMVs, the fused
-//! act+requant, the down GEMV (its rows land in the down stack's y_dev under VHG_YO).
-def private ffn_chain_enc(raw : VkCommandBuffer; var h : VkHaz; var fc : FfnCmd; s1, s3, s2 : int; nrows, n, nfe : int64; is_gelu : bool) {
-    var gset = stack_gemv_cls_set(s1)
-    var uset = stack_gemv_cls_set(s3)
-    hz_set_bits(gset, 0u, 0u, 0u, 0u, 0u, VHG_Y1)
-    hz_set_bits(uset, 0u, 0u, 0u, 0u, 0u, VHG_Y2)
-    enc_routed_ffn(raw, h, g_gpu.stacks[s1].fmt, g_gpu.stacks[s3].fmt, g_gpu.stacks[s2].fmt, gset, uset, fc.actrq_set, fc.down_set, n, nfe, nrows, act_code(false, is_gelu))
-}
-
 def private enc_routed_ffn(raw : VkCommandBuffer; var h : VkHaz; f1, f3, f2 : int; var sg, su, sa, sd : VkDescriptorSet; n, nfe, nreg : int64; act : uint) {
     var pca = ActArgs(nelem = uint(nreg * nfe), act = act)
     enc_routed_ffn_form(raw, h, f1, f3, f2, sg, su, sa, sa, sd, n, nfe, nreg, pca)
@@ -5618,649 +5477,12 @@ def ffn_actrq_enc(raw : VkCommandBuffer; var h : VkHaz; var sa, sab : VkDescript
     enc_q8_actrq_b_cls(raw, h, sab, pca, rq_wgs(false, elems))
 }
 
-//! the biased act's set over gate rows `y1`, up rows `y2` (`y_bytes` each, hazard bits `b1` / `b2`), hq/hs (bit `bh`), the routed
-//! bias planes and the row -> expert words
-def ffn_actrq_b_set(y1, y2 : uint64; y_bytes : int64; b1, b2, bh : uint) : VkDescriptorSet {
-    verify(ensure_q8_actrq_b_cls(), "vk ffn: the biased act class rail must engage on a live device")
-    return set_q8_actrq_b_cls(
-        fixed_array(y1, y2, g_gpu.hq_dev, g_gpu.hs_dev, g_gpu.ffn_gb_dev, g_gpu.ffn_ub_dev, g_gpu.ffn_rex.buf),
-        fixed_array(y_bytes, y_bytes, BATCH_HQ_BYTES, BATCH_HS_BYTES, g_gpu.ffn_bias_bytes, g_gpu.ffn_bias_bytes, FFN_REX_ROWS * 4l),
-        fixed_array(b1, b2, bh, bh, 0u, 0u, 0u))
-}
 
-def private ffn_cmd_for(s1, s3, s2 : int; nrows, n, nfe : int64; is_gelu : bool) : VkCommandBuffer {
-    let key = ffn_cmd_key(s1, s3, s2)
-    var fc = g_gpu.ffn_cmds[key]
-    var pca = ffn_form_act(nrows * nfe, nfe, is_gelu)
-    let bias_off = moe_gpu_ffn_form().bias_off
-    if (fc.nrows != nrows || fc.act != pca.act || fc.bias_off != bias_off) {
-        if (bias_off >= 0l && fc.bias_off < 0l) {
-            fc.actrq_b_set = ffn_actrq_b_set(g_gpu.stacks[s1].y_dev, g_gpu.stacks[s3].y_dev, Y_BYTES, VHG_Y1, VHG_Y2, VHG_HQ)
-        }
-        record_cmd(fc.cmd, fc.nrows != 0l, "vk_ffng") $(raw : VkCommandBuffer; var h : VkHaz) {
-            var gset = stack_gemv_cls_set(s1)
-            var uset = stack_gemv_cls_set(s3)
-            hz_set_bits(gset, 0u, 0u, 0u, 0u, 0u, VHG_Y1)
-            hz_set_bits(uset, 0u, 0u, 0u, 0u, 0u, VHG_Y2)
-            enc_routed_ffn_form(raw, h, g_gpu.stacks[s1].fmt, g_gpu.stacks[s3].fmt, g_gpu.stacks[s2].fmt, gset, uset, fc.actrq_set,
-                fc.actrq_b_set, fc.down_set, n, nfe, nrows, pca)
-            vhz_dep(raw, h, VHG_YO, 0u, true)
-            cmd_copy_whole(raw, g_gpu.stacks[s2].y_dev, g_gpu.stacks[s2].y.buf, nrows * n * 4l)
-        }
-        fc.nrows = nrows
-        fc.act = pca.act
-        fc.bias_off = bias_off
-        g_gpu.ffn_cmds[key] = fc
-    }
-    return fc.cmd
-}
-
-def private ffn_fill(offs1 : int64 const?; offs3 : int64 const?; offs2 : int64 const?; nregions : int64; xqp : int8 const?; xsp : float const?; n, nfe, nrows : int64; f1, f3, f2 : int) : tuple<s1 : int; s3 : int; s2 : int> {
-    ensure_ffn_state()   // hq/hs planes for the act+requant: a shexp-only run dispatches FFN first
-    let s1 = find_stack(unsafe(offs1[0]), f1, "decode ffn gate")
-    let s3 = find_stack(unsafe(offs3[0]), f3, "decode ffn up")
-    let s2 = find_stack(unsafe(offs2[0]), f2, "decode ffn down")
-    assert(nrows * max(nfe, n) * 4l <= Y_BYTES, "dasLLAMA vulkan tier: FFN dispatch exceeds output capacity")
-    let i2 = moe_gpu_image2()
-    verify(i2.on || kq_block32(f3) == kq_block32(f1),
-        "dasLLAMA vulkan tier: gate/up form mismatch with no second image")
-    ensure_gemv_scratch(s1)
-    ensure_gemv_scratch(s3)
-    ensure_gemv_scratch(s2)
-    fill_stack_sched_rows(s1, offs1, nregions, nrows, n / kq_unit(f1))
-    fill_stack_sched_rows(s3, offs3, nregions, nrows, n / kq_unit(f3))
-    fill_stack_sched_rows(s2, offs2, nregions, nrows, nfe / kq_unit(f2))
-    fill_stack_acts(s1, xqp, xsp, nrows * n)
-    fill_stack_acts(s3, i2.on ? i2.xq : xqp, i2.on ? i2.xs : xsp, nrows * n)
-    if (moe_gpu_ffn_form().bias_off >= 0l) {
-        ffn_rex_fill(offs1, nregions, 0l, nrows)
-    }
-    return (s1 = s1, s3 = s3, s2 = s2)
-}
-
-//! Fills metas/acts and returns the recorded chain with the down stack index - the async join
-//! reads that stack's y staging.
-def private ffn_gemv_prep(offs1 : int64 const?; offs3 : int64 const?; offs2 : int64 const?; nregions : int64; xqp : int8 const?; xsp : float const?; n, nfe, nrows : int64; f1, f3, f2 : int; is_gelu : bool) : tuple<cmd : VkCommandBuffer; s2 : int> {
-    let st = ffn_fill(offs1, offs3, offs2, nregions, xqp, xsp, n, nfe, nrows, f1, f3, f2)
-    return (cmd = ffn_cmd_for(st.s1, st.s3, st.s2, nrows, n, nfe, is_gelu), s2 = st.s2)
-}
-
-//! DASLLAMA_GPU_PROF=1 decode ledger: per-token sums over each per-layer submit (prep + submit + wait).
-var private g_dec_prof_tokens = 0l
-var private g_dec_prof_ffn_us = 0l
-var private g_dec_prof_ffn_n = 0l
-var private g_dec_prof_attn_us = 0l
-var private g_dec_prof_attn_n = 0l
-var private g_dec_prof_attn_rec_us = 0l
-var private g_dec_prof_attn_wait_us = 0l
-var private g_dec_prof_first_woq = -1l
-
-def vk_moe_ffn_gemv(var goutp : float?; offs1 : int64 const?; offs3 : int64 const?; offs2 : int64 const?; nregions : int64; xqp : int8 const?; xsp : float const?; n, nfe, nrows : int64; f1, f3, f2 : int; is_gelu : bool) {
-    // decode-form only — vk_moe_ffn routes the combined (npos > 0) contract to the batch arm instead
-    let ts0 = ref_time_ticks()
-    vk_moe_ffn_begin(offs1, offs3, offs2, nregions, xqp, xsp, n, nfe, nrows, f1, f3, f2, is_gelu)
-    vk_moe_ffn_join(goutp)
-    if (vk_prof()) {
-        g_dec_prof_ffn_us += int64(get_time_usec(ts0))
-        g_dec_prof_ffn_n++
-    }
-}
-
-//! MoeGpuFfnBeginFn: submit the decode FFN chain and return — the CPU runs the miss experts
-//! (and anything else) while the GPU crunches; vk_moe_ffn_join collects. ONE in flight.
-def vk_moe_ffn_begin(offs1 : int64 const?; offs3 : int64 const?; offs2 : int64 const?; nregions : int64; xqp : int8 const?; xsp : float const?; n, nfe, nrows : int64; f1, f3, f2 : int; is_gelu : bool) {
-    assert(g_gpu.ffn_pend_s2 < 0, "dasLLAMA vulkan tier: async FFN begin while one is already in flight")
-    var pc = ffn_gemv_prep(offs1, offs3, offs2, nregions, xqp, xsp, n, nfe, nrows, f1, f3, f2, is_gelu)
-    submit_nowait(pc.cmd)
-    g_gpu.ffn_pend_s2 = pc.s2
-    g_gpu.ffn_pend_bytes = nrows * n * 4l
-}
-
-//! MoeGpuFfnJoinFn: spin the pending async FFN's fence and copy its output rows back.
-def vk_moe_ffn_join(var goutp : float?) {
-    assert(g_gpu.ffn_pend_s2 >= 0, "dasLLAMA vulkan tier: async FFN join with nothing in flight")
-    wait_fence()
-    unsafe {
-        memcpy(reinterpret<void?>(goutp), g_gpu.stacks[g_gpu.ffn_pend_s2].y.mapped, g_gpu.ffn_pend_bytes)
-    }
-    g_gpu.ffn_pend_s2 = -1
-}
-
-// ===== the decode FFN tail: FFN(l) + combine + add-rms + requant into layer l+1's attention acts =====
-
-[cold_path]   // lazy init, once per model
-def private ensure_tail_state(n : int64) {
-    if (g_gpu.tail_ready) {
-        return
-    }
-    verify(ensure_dec_combine_cls() && ensure_cls_ar() && ensure_cls_q8k_rq() && ensure_cls_dn_rq(),
-        "vk decode ffn tail: the class rails must engage on a live device")
-    g_gpu.tail_xin = make_host_buf(n * 4l, true)
-    g_gpu.tail_w = make_host_buf(MAX_ROUTED_SLOTS * 4l, true)
-    g_gpu.tail_xres_dev = make_device_buf(n * 4l)
-    g_gpu.tail_xb_dev = make_device_buf(n * 4l)
-    g_gpu.tail_xres = make_host_buf(n * 4l, false, [cached = true])
-    g_gpu.tail_ready = true
-    to_log(LOG_INFO, "dasLLAMA vulkan tier: decode ffn tail engaged (DASLLAMA_GPU_DEC_TAIL=0 collects every FFN on the host)\n")
-}
-
-let private MAX_ROUTED_SLOTS = RDEC_ROUTED_SLOTS   // routed slots the tail's and the span's weight staging hold (n_expert_used)
-
-[cold_path, arch(at="../ARCHITECTURE_GPU_VULKAN_DECODE.md#decode-attention-block")]   // recording leg: once per layer pair
-def private tail_cmd_for(s1, s3, s2, sq : int; woq_next : int64; fq_next : int; anp : float const?; n, nfe, nrows : int64; is_gelu : bool; eps : float) : VkCommandBuffer {
-    if (!key_exists(g_gpu.tail_cmds, woq_next)) {
-        let key = ffn_cmd_key(s1, s3, s2)
-        var fc = g_gpu.ffn_cmds[key]
-        var tc = TailCmd(cmd = alloc_cmd(), nrows = nrows)
-        tc.an_dev = make_device_buf(n * 4l)
-        upload_region_at(tc.an_dev, 0l, unsafe(reinterpret<uint8 const?>(anp)), n * 4l)
-        tc.s_comb = set_dec_combine_cls(
-            fixed_array(g_gpu.tail_xin.buf, g_gpu.tail_w.buf, g_gpu.stacks[s2].y_dev, g_gpu.tail_xres_dev),
-            fixed_array(n * 4l, MAX_ROUTED_SLOTS * 4l, Y_BYTES, n * 4l),
-            fixed_array(0u, 0u, VHG_YO, VHG_XRES))
-        tc.s_ar = set_cls_ar(fixed_array(g_gpu.tail_xres_dev, g_gpu.tail_xres_dev, tc.an_dev, g_gpu.tail_xb_dev),
-            fixed_array(n * 4l, n * 4l, n * 4l, n * 4l), fixed_array(VHG_XRES, VHG_XRES, 0u, VHG_XB))
-        tc.s_rq = set_rq_cls(fixed_array(g_gpu.tail_xb_dev, g_gpu.stacks[sq].xq.buf, g_gpu.stacks[sq].xs.buf),
-            fixed_array(n * 4l, XQ_BYTES, XS_BYTES), fixed_array(VHG_XB, VHG_ACTS, VHG_ACTS))
-        record_cmd(tc.cmd, false, "vk_ffn_tail") $(raw : VkCommandBuffer; var h : VkHaz) {
-            ffn_chain_enc(raw, h, fc, s1, s3, s2, nrows, n, nfe, is_gelu)
-            var pcc = DecCombineArgs(n = uint(n), k = uint(nrows))
-            enc_dec_combine_cls(raw, h, tc.s_comb, pcc, (n + 255l) / 256l)
-            var pca = GkAddRmsArgs(dim = uint(n), add_on = 0u, woff = 0u, eps = eps, ascale = 1.0)
-            enc_cls_ar(raw, h, tc.s_ar, pca, 1l)
-            rq_enc(raw, h, tc.s_rq, fq_next, n)
-            vhz_dep(raw, h, VHG_XRES | VHG_ACTS, 0u, true)
-            cmd_copy_whole(raw, g_gpu.tail_xres_dev, g_gpu.tail_xres.buf, n * 4l)
-        }
-        g_gpu.tail_cmds |> insert(woq_next, tc)
-    }
-    var tc = g_gpu.tail_cmds[woq_next]
-    assert(tc.nrows == nrows, "dasLLAMA vulkan tier: decode ffn tail recorded with another slot count")
-    return tc.cmd
-}
-
-//! MoeGpuFfnTailFn: the resident FFN chain plus its tail - combine + residual, the next layer's
-//! attention rms + requant into that layer's acts image - submitted WITHOUT a fence; the next
-//! attention submit's fence covers both and its collect lands the residual row in xoutp.
-[hot_path]   // per token
-def vk_moe_ffn_tail(offs1 : int64 const?; offs3 : int64 const?; offs2 : int64 const?; nregions : int64; xqp : int8 const?; xsp : float const?; n, nfe, nrows : int64; f1, f3, f2 : int; is_gelu : bool; wp : float const?; xp : float const?; var xoutp : float?; woq_next : int64; fq_next : int; anp : float const?; eps : float) {
-    assert(g_gpu.tail_pending_key < 0l, "dasLLAMA vulkan tier: decode ffn tail while one is pending")
-    assert(nrows <= MAX_ROUTED_SLOTS, "dasLLAMA vulkan tier: decode ffn tail slot count exceeds its weight staging")
-    let ts0 = ref_time_ticks()
-    let st = ffn_fill(offs1, offs3, offs2, nregions, xqp, xsp, n, nfe, nrows, f1, f3, f2)
-    ensure_tail_state(n)
-    let sq = find_stack(woq_next, fq_next, "decode ffn tail q")
-    ensure_gemv_scratch(sq)
-    var cmd = tail_cmd_for(st.s1, st.s3, st.s2, sq, woq_next, fq_next, anp, n, nfe, nrows, is_gelu, eps)
-    unsafe {
-        memcpy(g_gpu.tail_xin.mapped, reinterpret<void?>(xp), n * 4l)
-        memcpy(g_gpu.tail_w.mapped, reinterpret<void?>(wp), nrows * 4l)
-    }
-    submit_nofence(cmd)
-    g_gpu.tail_pending_key = dat_key(woq_next, fq_next)
-    g_gpu.tail_xout = xoutp
-    if (vk_prof()) {
-        g_dec_prof_ffn_us += int64(get_time_usec(ts0))
-        g_dec_prof_ffn_n++
-    }
-}
-
-//! MoeGpuFfnTailPendingFn: a tail is in flight, uncollected
-def vk_moe_ffn_tail_pending : bool => g_gpu.tail_pending_key >= 0l
-
-// ===== the whole-token decode span: the resident layers as ONE recorded chain, ONE submit =====
-
-
-def private span_layer_sets(a : MoeSpanDec; li : int64) : SpanLayer {
-    let nl = long_length(a.woq)
-    let dim = a.dim
-    let nb = dim * 4l
-    var SL = SpanLayer(woq = a.woq[li], sq = find_stack(a.woq[li], a.fq[li], "span q"),
-        s1 = find_stack(a.we1[li], a.f1[li], "span gate"), s3 = find_stack(a.we3[li], a.f3[li], "span up"),
-        s2 = find_stack(a.we2[li], a.f2[li], "span down"))
-    ensure_gemv_scratch(SL.sq)
-    ensure_gemv_scratch(SL.s1)
-    ensure_gemv_scratch(SL.s3)
-    ensure_gemv_scratch(SL.s2)
-    SL.s_ar_ffn = set_cls_ar(fixed_array(g_gpu.span_x_dev, g_gpu.dat_xb2_dev, g_gpu.span_norms_dev, g_gpu.span_xb_dev),
-        fixed_array(nb, nb, nl * 2l * nb, nb), fixed_array(VHS_X, VHZ_XB2, 0u, VHS_XB))
-    SL.s_rq_g1 = span_rq_set(SL.s1, nb, VHS_GACTS)
-    SL.s_rq_g3 = span_rq_set(SL.s3, nb, VHS_GACTS)
-    SL.s_router = set_router_gemv_cls(fixed_array(g_gpu.span_router_dev, g_gpu.span_xb_dev, g_gpu.span_logits_dev, g_gpu.span_xb_dev),
-        fixed_array(nl * a.ne * nb, nb, MOE_MAX_EXPERTS * 4l, nb), fixed_array(0u, VHS_XB, VHS_LOG, 0u))   //! the norms slot: the span's router reads the normed row, never the norm
-    SL.s_topk = set_topk_n_cls(   //! the span folds no down scale: the logits row fills the ds binding, never read at GK_NO_DSCALE
-        fixed_array(g_gpu.span_logits_dev, g_gpu.stacks[SL.s1].meta.buf, g_gpu.stacks[SL.s3].meta.buf, g_gpu.stacks[SL.s2].meta.buf, g_gpu.span_w_dev, g_gpu.span_logits_dev, g_gpu.span_logits_dev, g_gpu.span_eidx_dev),
-        fixed_array(MOE_MAX_EXPERTS * 4l, META_BYTES, META_BYTES, META_BYTES, MAX_ROUTED_SLOTS * 4l, MOE_MAX_EXPERTS * 4l, MOE_MAX_EXPERTS * 4l, MAX_ROUTED_SLOTS * 4l),
-        fixed_array(VHS_LOG, VHS_META, VHS_META, VHS_META, VHS_META, VHS_LOG, VHS_LOG, VHS_META))
-    SL.s_comb = set_dec_combine_cls(fixed_array(g_gpu.span_x_dev, g_gpu.span_w_dev, g_gpu.stacks[SL.s2].y_dev, g_gpu.span_x_dev),
-        fixed_array(nb, MAX_ROUTED_SLOTS * 4l, Y_BYTES, nb), fixed_array(VHS_X, VHS_META, VHG_YO, VHS_X))
-    if (a.nsh > 0l) {
-        SL.sh1 = find_stack(a.wsh1[li], a.fsh1[li], "span shared gate")
-        SL.sh3 = find_stack(a.wsh3[li], a.fsh3[li], "span shared up")
-        SL.sh2 = find_stack(a.wsh2[li], a.fsh2[li], "span shared down")
-        pin_stack_region(SL.sh1, a.wsh1[li], dim / kq_unit(a.fsh1[li]))
-        pin_stack_region(SL.sh3, a.wsh3[li], dim / kq_unit(a.fsh3[li]))
-        pin_stack_region(SL.sh2, a.wsh2[li], a.nsh / kq_unit(a.fsh2[li]))
-        SL.s_rq_sh1 = span_rq_set(SL.sh1, nb, VHS_GACTS)
-        SL.s_rq_sh3 = span_rq_set(SL.sh3, nb, VHS_GACTS)
-        if (a.sh_gated) {
-            SL.s_shgate = set_router_gemv_cls(fixed_array(g_gpu.span_shgate_dev, g_gpu.span_xb_dev, g_gpu.span_logits_dev, g_gpu.span_xb_dev),
-                fixed_array(nl * nb, nb, SPAN_LOGITS_BYTES, nb), fixed_array(0u, VHS_XB, VHS_LOG, 0u))
-        }
-        SL.s_comb_sh = set_dec_combine_sh_cls(
-            fixed_array(g_gpu.span_x_dev, g_gpu.span_w_dev, g_gpu.stacks[SL.s2].y_dev, g_gpu.stacks[SL.sh2].y_dev, g_gpu.span_logits_dev, g_gpu.span_x_dev),
-            fixed_array(nb, MAX_ROUTED_SLOTS * 4l, Y_BYTES, Y_BYTES, SPAN_LOGITS_BYTES, nb),
-            fixed_array(VHS_X, VHS_META, VHG_YO, VHG_YO, VHS_LOG, VHS_X))
-    }
-    if (li + 1l < nl) {
-        let sqn = find_stack(a.woq[li + 1l], a.fq[li + 1l], "span next q")
-        ensure_gemv_scratch(sqn)
-        SL.s_ar_att = set_cls_ar(fixed_array(g_gpu.span_x_dev, g_gpu.span_x_dev, g_gpu.span_norms_dev, g_gpu.span_xb_dev),
-            fixed_array(nb, nb, nl * 2l * nb, nb), fixed_array(VHS_X, VHS_X, 0u, VHS_XB))
-        SL.s_rq_att = span_rq_set(sqn, nb, VHS_ACTS)
-    }
-    return SL
-}
-
-def private span_rq_set(si : int; row_bytes : int64; bit : uint) : VkDescriptorSet
-    => set_rq_cls(fixed_array(g_gpu.span_xb_dev, g_gpu.stacks[si].xq.buf, g_gpu.stacks[si].xs.buf),
-        fixed_array(row_bytes, XQ_BYTES, XS_BYTES), fixed_array(VHS_XB, bit, bit))
-
-let private SPAN_LOGITS_BYTES = (MOE_MAX_EXPERTS + 1l) * 4l   //! the router logits, then the shared expert's gate logit
-
-[arch(at="../ARCHITECTURE_GPU_VULKAN_DECODE.md#whole-token-decode-span")]
-def private span_meta_base(woff : int64; si : int; fmt : int) : uint {
-    let unit = kq_unit(fmt)
-    let rel = woff - g_gpu.stacks[si].base
-    assert(rel % unit == 0l, "dasLLAMA vulkan tier: unaligned expert or classifier plane offset")
-    return uint(rel / unit)
-}
-
-[cold_path, arch(at="../ARCHITECTURE_GPU_VULKAN_DECODE.md#whole-token-decode-span")]   // recording leg: once per span
-def private span_record(a : MoeSpanDec) {
-    let nl = long_length(a.woq)
-    let dim = a.dim
-    let qd = a.qd
-    let kvd = a.kvd
-    g_gpu.span_cmd = alloc_cmd()
-    let raw = g_gpu.span_cmd
-    var h = cmd_open(raw, false)
-    vhz_dep(raw, h, 0u, VHS_X, true)
-    cmd_copy_whole(raw, g_gpu.span_xin.buf, g_gpu.span_x_dev, dim * 4l)
-    for (li in range64(nl)) {
-        var L & = unsafe(g_gpu.dat_layers[dat_key(a.woq[li], a.fq[li])])
-        var SL = g_gpu.span_layers[li]
-        at_chain_enc(raw, h, L, a.fq[li], a.fk[li], a.fv[li], a.fo[li], dim, qd, kvd, a.hs, a.n_heads, a.kv_mul, a.scale, a.eps, a.neox, a.qk_norm)
-        vhz_dep(raw, h, VHZ_XB2 | VHZ_KVK | VHZ_KVV, 0u, true)
-        cmd_copy_range(raw, g_gpu.dat_kv_dev, qd * 4l, g_gpu.span_out.buf, li * 2l * kvd * 4l, 2l * kvd * 4l)
-        var pcar = GkAddRmsArgs(dim = uint(dim), add_on = 1u, woff = uint((li * 2l + 1l) * dim), eps = a.eps, ascale = 1.0)
-        enc_cls_ar(raw, h, SL.s_ar_ffn, pcar, 1l)
-        rq_enc(raw, h, SL.s_rq_g1, a.f1[li], dim)
-        rq_enc(raw, h, SL.s_rq_g3, a.f3[li], dim)
-        vhz_dep(raw, h, VHS_GACTS, 0u)
-        var pcro = GkRouterArgs(ne = uint(a.ne), dim = uint(dim), woff = uint(li * a.ne * dim), obase = 0u)
-        enc_router_gemv_cls(raw, h, SL.s_router, pcro, a.ne)
-        var pct = gk_topk_routing(a.ne, a.k, a.norm_topk, a.wscale, 0l, false, 0u, GK_NO_DSCALE)
-        pct.base1 = span_meta_base(a.we1[li], SL.s1, a.f1[li]); pct.stride1 = uint(a.nfe * dim / kq_unit(a.f1[li]))
-        pct.base3 = span_meta_base(a.we3[li], SL.s3, a.f3[li]); pct.stride3 = uint(a.nfe * dim / kq_unit(a.f3[li]))
-        pct.base2 = span_meta_base(a.we2[li], SL.s2, a.f2[li]); pct.stride2 = uint(a.nfe * dim / kq_unit(a.f2[li]))
-        pct.xnb2 = uint(a.nfe / kq_unit(a.f2[li]))
-        topk_n_enc(a.ne, raw, h, SL.s_topk, pct, 1l)
-        vhz_dep(raw, h, VHS_META, 0u)
-        var fc = g_gpu.ffn_cmds[ffn_cmd_key(SL.s1, SL.s3, SL.s2)]
-        ffn_chain_enc(raw, h, fc, SL.s1, SL.s3, SL.s2, a.k, dim, a.nfe, a.is_gelu)
-        if (a.nsh > 0l) {
-            rq_enc(raw, h, SL.s_rq_sh1, a.fsh1[li], dim)
-            rq_enc(raw, h, SL.s_rq_sh3, a.fsh3[li], dim)
-            vhz_dep(raw, h, VHS_GACTS, 0u)
-            if (a.sh_gated) {
-                var pcsg = GkRouterArgs(ne = 1u, dim = uint(dim), woff = uint(li * dim), obase = uint(MOE_MAX_EXPERTS))
-                enc_router_gemv_cls(raw, h, SL.s_shgate, pcsg, 1l)
-            }
-            var fsh = g_gpu.ffn_cmds[ffn_cmd_key(SL.sh1, SL.sh3, SL.sh2)]
-            ffn_chain_enc(raw, h, fsh, SL.sh1, SL.sh3, SL.sh2, 1l, dim, a.nsh, a.is_gelu)
-            var pcs = DecCombineArgs(n = uint(dim), k = uint(a.k), gidx = uint(MOE_MAX_EXPERTS), gated = a.sh_gated ? 1u : 0u)
-            enc_dec_combine_sh_cls(raw, h, SL.s_comb_sh, pcs, (dim + 255l) / 256l)
-        } else {
-            var pcc = DecCombineArgs(n = uint(dim), k = uint(a.k))
-            enc_dec_combine_cls(raw, h, SL.s_comb, pcc, (dim + 255l) / 256l)
-        }
-        if (li + 1l < nl) {
-            var pca2 = GkAddRmsArgs(dim = uint(dim), add_on = 0u, woff = uint((li + 1l) * 2l * dim), eps = a.eps, ascale = 1.0)
-            enc_cls_ar(raw, h, SL.s_ar_att, pca2, 1l)
-            rq_enc(raw, h, SL.s_rq_att, a.fq[li + 1l], dim)
-            vhz_dep(raw, h, VHS_ACTS, 0u)
-        }
-    }
-    vhz_dep(raw, h, VHS_X, 0u, true)
-    cmd_copy_range(raw, g_gpu.span_x_dev, 0l, g_gpu.span_out.buf, nl * 2l * kvd * 4l, dim * 4l)
-    if (vk_prof()) {
-        to_log(LOG_INFO, "vk_span hz: {h.disp} nodes, {h.barriers} barriers over {nl} layers\n")
-    }
-    cmd_close(raw)
-}
-
-//! Forget the recorded span so the next token records anew: the span records once per model and
-//! asserts on a changed suffix, and a second model in one process - the tests' shape - has no
-//! model drop between the two. The old record's objects stay model-owned until the drop.
-def vk_span_reset {
-    return if (g_gpu == null)
-    g_gpu.span_layers |> clear()
-    g_gpu.span_key = -1l
-    g_gpu.span_nl = 0l
-    g_gpu.span_form = 0l
-}
-
-//! the routing shape a span record depends on, as one word: experts, slots, the shared expert's width and its gate
-def private span_form_word(a : MoeSpanDec) : int64 => ((a.ne * 1024l + a.k) * 65536l + a.nsh) * 2l + (a.sh_gated ? 1l : 0l)
-
-[cold_path]   // lazy init, once per span
-def private ensure_span_state(a : MoeSpanDec) {
-    let nl = long_length(a.woq)
-    if (g_gpu.span_key >= 0l) {
-        assert(g_gpu.span_key == a.woq[0] && g_gpu.span_nl == nl && g_gpu.span_form == span_form_word(a),
-            "dasLLAMA vulkan tier: the decode span changed under a live model")
-        return
-    }
-    assert(a.ne <= MOE_MAX_EXPERTS && a.k <= MAX_ROUTED_SLOTS, "dasLLAMA vulkan tier: decode span routing exceeds the top-k kernel's reach")
-    verify(ensure_router_gemv_cls() && topk_n_ensure(a.ne) && ensure_dec_combine_cls() && ensure_cls_ar()
-            && ensure_cls_q8k_rq() && ensure_cls_dn_rq() && (a.nsh == 0l || ensure_dec_combine_sh_cls()),
-        "vk decode span: the class rails must engage on a live device")
-    let dim = a.dim
-    g_gpu.span_x_dev = make_device_buf(dim * 4l)
-    g_gpu.span_xb_dev = make_device_buf(dim * 4l)
-    g_gpu.span_w_dev = make_device_buf(MAX_ROUTED_SLOTS * 4l)
-    g_gpu.span_eidx_dev = make_device_buf(MAX_ROUTED_SLOTS * 4l)
-    g_gpu.span_logits_dev = make_device_buf(SPAN_LOGITS_BYTES)
-    g_gpu.span_router_dev = make_device_buf(nl * a.ne * dim * 4l)
-    g_gpu.span_norms_dev = make_device_buf(nl * 2l * dim * 4l)
-    if (a.nsh > 0l && a.sh_gated) {
-        g_gpu.span_shgate_dev = make_device_buf(nl * dim * 4l)
-        upload_region_at(g_gpu.span_shgate_dev, 0l, unsafe(reinterpret<uint8 const?>(a.shgate)), nl * dim * 4l)
-    }
-    unsafe {
-        upload_region_at(g_gpu.span_router_dev, 0l, reinterpret<uint8 const?>(a.router), nl * a.ne * dim * 4l)
-        for (li in range64(nl)) {
-            upload_region_at(g_gpu.span_norms_dev, li * 2l * dim * 4l, reinterpret<uint8 const?>(a.att_norm + li * dim), dim * 4l)
-            upload_region_at(g_gpu.span_norms_dev, (li * 2l + 1l) * dim * 4l, reinterpret<uint8 const?>(a.ffn_norm + li * dim), dim * 4l)
-        }
-    }
-    g_gpu.span_xin = make_host_buf(dim * 4l, false)
-    g_gpu.span_out = make_host_buf(nl * 2l * a.kvd * 4l + dim * 4l, false, [cached = true])
-    g_gpu.span_layers |> clear()
-    g_gpu.span_layers |> reserve(nl)
-    for (li in range64(nl)) {
-        g_gpu.span_layers |> push(span_layer_sets(a, li))
-    }
-    span_record(a)
-    g_gpu.span_key = a.woq[0]
-    g_gpu.span_nl = nl
-    g_gpu.span_form = span_form_word(a)
-    let sh_note = a.nsh > 0l ? " with the shared expert" : ""
-    to_log(LOG_INFO, "dasLLAMA vulkan tier: decode span engaged ({nl} resident layers{sh_note} as one submit per token; DASLLAMA_GPU_DEC_SPAN=0 runs the per-layer submits)\n")
-}
-
-//! MoeGpuSpanDecFn: one token through the resident layers - one submit; the host feeds the
-//! first layer's attention row and takes back x and every layer's raw k/v rows.
-[hot_path, arch(at="../ARCHITECTURE_GPU_VULKAN_DECODE.md#whole-token-decode-span")]   // per token
-def vk_moe_span_dec(var a : MoeSpanDec) {
-    let ts0 = ref_time_ticks()
-    let nl = long_length(a.woq)
-    ensure_dat_state(a.dim, a.qd, a.kvd, a.hs)
-    ensure_ffn_state()
-    for (li in range64(nl)) {
-        dat_layer_ensure(dat_key(a.woq[li], a.fq[li]), a.kvd)
-        dat_layer_sets(a.woq[li], a.wok[li], a.wov[li], a.woo[li], a.fq[li], a.fk[li], a.fv[li], a.fo[li], a.rmsq[li], a.rmsk[li],
-            a.bq[li], a.bk[li], a.bv[li], a.qk_norm)
-    }
-    ensure_span_state(a)
-    assert(g_gpu.tail_pending_key < 0l, "dasLLAMA vulkan tier: decode span with a decode ffn tail pending")
-    fill_stack_acts(g_gpu.span_layers[0].sq, a.xq, a.xs, a.dim)
-    unsafe {
-        memcpy(g_gpu.span_xin.mapped, reinterpret<void?>(a.x), a.dim * 4l)
-        memcpy(g_gpu.dat_cos.mapped, reinterpret<void?>(a.cossin), a.hs * 4l)
-        var tm = reinterpret<TokMeta?>(g_gpu.dat_tok.mapped)
-        tm[0] = TokMeta(pos = uint(a.pos), cnt = uint(a.pos + 1l), parity = 0u, mirbase = 0u, dnslot = 0u)   //! the block's mirror rides the push: the attention adds the row's base to it
-    }
-    let ts1 = ref_time_ticks()
-    submit_wait(g_gpu.span_cmd)
-    unsafe {
-        var op = reinterpret<uint8?>(g_gpu.span_out.mapped)
-        let kvb = a.kvd * 4l
-        for (li in range64(nl)) {
-            memcpy(reinterpret<void?>(a.kout + li * a.kvd), reinterpret<void?>(op + li * 2l * kvb), kvb)
-            memcpy(reinterpret<void?>(a.vout + li * a.kvd), reinterpret<void?>(op + li * 2l * kvb + kvb), kvb)
-        }
-        memcpy(reinterpret<void?>(a.x), reinterpret<void?>(op + nl * 2l * kvb), a.dim * 4l)
-    }
-    for (li in range64(nl)) {
-        var L = unsafe(g_gpu.dat_layers?[dat_key(a.woq[li], a.fq[li])])
-        L.cnt = a.pos + 1l
-    }
-    if (vk_prof()) {
-        dec_prof_attn(ts0, ts1, int64(get_time_usec(ts1)), a.woq[0])
-    }
-}
-
-def private dec_prof_attn(ts0, ts1, wait_us, woq : int64) {
-    g_dec_prof_attn_rec_us += int64(get_time_usec(ts0)) - int64(get_time_usec(ts1))
-    g_dec_prof_attn_wait_us += wait_us
-    g_dec_prof_attn_us += int64(get_time_usec(ts0))
-    g_dec_prof_attn_n++
-    if (g_dec_prof_first_woq < 0l) {
-        g_dec_prof_first_woq = woq
-    }
-}
-
-// ===== decode q/k/v group (one submit per attention layer) =====
-// Shared activation image + shared y (per-plane bases via the GEMV meta) ⇒ ONE submit, not three
-// (~74us each would eat the win). Serial-chain work: pays on GPU read speed, nothing hides here.
-
-def private qkv_gemv_enc(raw : VkCommandBuffer; var h : VkHaz; fq, fk, fv : int; var sq, sk, sv : VkDescriptorSet; n, dq, dk, dv : int64) {
-    var pcq = GemvArgs(n = uint(n), d = uint(dq), nreg = 1u, ybase = 0u)
-    gemv_enc(fq, raw, h, sq, pcq, dq)
-    var pck = GemvArgs(n = uint(n), d = uint(dk), nreg = 1u, ybase = uint(dq))
-    gemv_enc(fk, raw, h, sk, pck, dk)
-    var pcv = GemvArgs(n = uint(n), d = uint(dv), nreg = 1u, ybase = uint(dq + dk))
-    gemv_enc(fv, raw, h, sv, pcv, dv)
-}
-
-def private qkv_cmd_make(sq, sk, sv : int; woq, wok, wov : int64; n, dq, dk, dv : int64) {
-    pin_stack_region(sq, woq)
-    pin_stack_region(sk, wok)
-    pin_stack_region(sv, wov)
-    var qc = QkvCmd(cmd = alloc_cmd(), sq = sq, ybytes = (dq + dk + dv) * 4l)
-    assert(qc.ybytes <= Y_BYTES, "dasLLAMA vulkan tier: qkv group exceeds output capacity")
-    let fk = g_gpu.stacks[sk].fmt
-    let fv = g_gpu.stacks[sv].fmt
-    verify(gemv_cls_ensure(fk) && gemv_cls_ensure(fv),
-        "vk decode: the gemv class rail must engage on a live device")
-    // three disjoint row levels on the shared y (Y1/Y2/Y3): k/v sets ride the q stack's acts image
-    qc.k_set = stack_gemv_set_x(sk, sq, g_gpu.stacks[sq].y_dev, Y_BYTES, VHG_Y2)
-    qc.v_set = stack_gemv_set_x(sv, sq, g_gpu.stacks[sq].y_dev, Y_BYTES, VHG_Y3)
-    let fq = g_gpu.stacks[sq].fmt
-    // the q stack's class set plays Y1 in this chain (role-fluid, re-declared per record)
-    var qset = stack_gemv_cls_set(sq)
-    hz_set_bits(qset, 0u, 0u, 0u, 0u, 0u, VHG_Y1)
-    record_cmd(qc.cmd, false) $(raw : VkCommandBuffer; var h : VkHaz) {
-        qkv_gemv_enc(raw, h, fq, fk, fv, qset, qc.k_set, qc.v_set, n, dq, dk, dv)
-        vhz_dep(raw, h, VHG_Y1 | VHG_Y2 | VHG_Y3, 0u, true)
-        cmd_copy_whole(raw, g_gpu.stacks[sq].y_dev, g_gpu.stacks[sq].y.buf, qc.ybytes)
-    }
-    g_gpu.qkv_cmds |> insert(woq, qc)
-}
-
-//! MoeGpuQkvFn: one attention layer's q/k/v decode projections as ONE submit. The three planes
-//! must share a quant CLASS (one activation image); the caller's gate enforces it.
-def vk_moe_qkv(var yq : float?; var yk : float?; var yv : float?; woq, wok, wov : int64;
-               fq, fk, fv : int; xqp : int8 const?; xsp : float const?; n, dq, dk, dv : int64) {
-    let sq = find_stack(woq, fq, "decode qkv q")
-    let sk = find_stack(wok, fk, "decode qkv k")
-    let sv = find_stack(wov, fv, "decode qkv v")
-    if (!key_exists(g_gpu.qkv_cmds, woq)) {
-        qkv_cmd_make(sq, sk, sv, woq, wok, wov, n, dq, dk, dv)
-    }
-    var qc = g_gpu.qkv_cmds[woq]
-    fill_stack_acts(sq, xqp, xsp, n)
-    submit_wait(qc.cmd)
-    unsafe {
-        let yp = reinterpret<float?>(g_gpu.stacks[sq].y.mapped)
-        memcpy(reinterpret<void?>(yq), reinterpret<void?>(yp), dq * 4l)
-        memcpy(reinterpret<void?>(yk), reinterpret<void?>(yp + dq), dk * 4l)
-        memcpy(reinterpret<void?>(yv), reinterpret<void?>(yp + dq + dk), dv * 4l)
-    }
-}
+let private MAX_ROUTED_SLOTS = RDEC_ROUTED_SLOTS   //! routed slots a step's weight staging holds (n_expert_used)
 
 // ===== heat-pinned expert cache (decode split-FFN) =====
 // Per-layer slot pools live in the SYNTHETIC offset space, so the whole decode FFN GEMV rail
-// (find_stack, metas, FfnCmd) serves hit sets verbatim; uploads DMA-slice the pinned stream mirrors — no CPU gather on the decode path.
-
-def private heat_pool_make(l : int64; b1, b3, b2 : int64; f1, f3, f2 : int; n, nfe : int64) {
-    ensure_batch_state()   // advise records its slice copies into batch_cmd
-    var pool = HeatPool(ege = n * nfe)
-    let src1 = stream_stack_at(b1, f1)
-    let src3 = stream_stack_at(b3, f3)
-    let src2 = stream_stack_at(b2, f2)
-    let want = gpu_want_heat()
-    // a gate and up of two activation forms each read their own image (`moe_gpu_image2`); the mid-step form follows the down
-    if (src1 < 0 || src3 < 0 || src2 < 0 || want <= 0l
-            || !kq_rows_ok(n, f1) || !kq_rows_ok(n, f3) || !kq_rows_ok(nfe, f2)) {
-        let why = (want <= 0l ? "want 0"
-            : (src1 < 0 || src3 < 0 || src2 < 0 ? "no mirror src {src1}/{src3}/{src2} for b {b1}/{b3}/{b2} fmt {f1}/{f3}/{f2}"
-            : "row length not a block multiple ({n}/{nfe})"))
-        to_log(LOG_INFO, "dasLLAMA vulkan tier: heat cache skips layer {l} ({why})\n")
-        g_gpu.heat_pools[l] <- pool
-        return
-    }
-    let pb1 = stack_plane_bytes(n, nfe, f1)
-    let pb3 = stack_plane_bytes(n, nfe, f3)
-    let pb2 = stack_plane_bytes(nfe, n, f2)
-    let per_slot = pb1.wq + pb1.ws + pb3.wq + pb3.ws + pb2.wq + pb2.ws
-    let c = min(want, (carved_budget() - g_gpu.resident_bytes) / per_slot)
-    if (c <= 0l) {
-        to_log(LOG_INFO, "dasLLAMA vulkan tier: heat cache skips layer {l} (VRAM budget)\n")
-        g_gpu.heat_pools[l] <- pool
-        return
-    }
-    let base = HEAT_BASE + l * 3l * HEAT_STRIDE
-    pool.s1 = rd_hot_stack(base, f1, c, pool.ege, pb1)
-    pool.s3 = rd_hot_stack(base + HEAT_STRIDE, f3, c, pool.ege, pb3)
-    pool.s2 = rd_hot_stack(base + 2l * HEAT_STRIDE, f2, c, pool.ege, pb2)
-    ensure_gemv_scratch(pool.s1)
-    ensure_gemv_scratch(pool.s3)
-    ensure_gemv_scratch(pool.s2)
-    pool.src1 = src1
-    pool.src3 = src3
-    pool.src2 = src2
-    pool.nslots = int(c)
-    pool.slot_expert |> resize(c)
-    for (i in range64(c)) {
-        pool.slot_expert[i] = -1l
-    }
-    g_gpu.resident_bytes += c * per_slot
-    to_log(LOG_INFO, "dasLLAMA vulkan tier: heat cache layer {l}: {c} slots ({c * per_slot} bytes)\n")
-    g_gpu.heat_pools[l] <- pool
-}
-
-//! one plane slice, the expert's cache slot -> pool slot (quants + scales; per-row bytes are uniform by layout)
-[unused_argument(rowlen, ege)]
-def private heat_record_slice(raw : VkCommandBuffer; src_si, dst_si : int; e, slot, rowlen, ege : int64) {
-    let src = stream_slot(src_si, e)
-    if (!src.present) {
-        panic("dasLLAMA vulkan tier: the heat pool asked for expert {e} of streamed stack {src_si}, which the expert cache does not hold")
-    }
-    let qlen = g_stream_stacks[src_si].qlen
-    let slen = g_stream_stacks[src_si].slen
-    cmd_copy_range(raw, src.qbuf, src.qoff, g_gpu.stacks[dst_si].wqbuf, slot * qlen, qlen)
-    if (slen > 0l) {
-        cmd_copy_range(raw, src.sbuf, src.soff, g_gpu.stacks[dst_si].wsbuf, slot * slen, slen)
-    }
-}
-
-//! MoeGpuHeatAdviseFn: reconcile layer l's pool toward the desired hot set (ids heat-descending).
-//! Pool creation is lazy (budget-clamped C); uploads are capped per call so a re-pin spreads
-//! across advise ticks instead of stalling one token.
-def vk_moe_heat_advise(l : int64; b1, b3, b2 : int64; f1, f3, f2 : int; n, nfe : int64; ids : int64 const?; nids : int64) {
-    if (g_gpu == null) {
-        return
-    }
-    if (!key_exists(g_gpu.heat_pools, l)) {
-        heat_pool_make(l, b1, b3, b2, f1, f3, f2, n, nfe)
-    }
-    var pool & = unsafe(g_gpu.heat_pools[l])
-    if (pool.nslots <= 0) {
-        return
-    }
-    let nwant = min(nids, int64(pool.nslots))
-    var keep : table<int64>
-    for (i in range64(nwant)) {
-        keep |> insert(unsafe(ids[i]))
-    }
-    var pinned = 0
-    for (s in range(pool.nslots)) {
-        let e = pool.slot_expert[s]
-        if (e >= 0l && !key_exists(keep, e)) {
-            pool.emap |> erase(e)
-            pool.slot_expert[s] = -1l
-        } elif (e >= 0l) {
-            pinned++
-        }
-    }
-    delete keep
-    let cap = pinned * 2 < pool.nslots ? HEAT_UPLOAD_CAP_FILL : HEAT_UPLOAD_CAP
-    var up = 0
-    var free_s = 0
-    var raw = batch_cmd_raw()
-    for (i in range64(nwant)) {
-        break if (up >= cap)
-        let e = unsafe(ids[i])
-        continue if (key_exists(pool.emap, e))
-        while (free_s < pool.nslots && pool.slot_expert[free_s] >= 0l) {
-            free_s++
-        }
-        break if (free_s >= pool.nslots)
-        if (up == 0) {
-            cmd_open(raw, true)
-        }
-        heat_record_slice(raw, pool.src1, pool.s1, e, int64(free_s), n, pool.ege)
-        heat_record_slice(raw, pool.src3, pool.s3, e, int64(free_s), n, pool.ege)
-        heat_record_slice(raw, pool.src2, pool.s2, e, int64(free_s), nfe, pool.ege)
-        pool.emap |> insert(e, free_s)
-        pool.slot_expert[free_s] = e
-        up++
-    }
-    if (up > 0) {
-        cmd_close(raw)
-        submit_wait(raw)
-    }
-}
-
-//! MoeGpuHeatQueryFn: partition the routed top-k against layer l's pinned slots — hit flags per
-//! original position, compacted synthetic offset triples for the hits.
-def vk_moe_heat_query(l : int64; idx : int64 const?; k : int64; var hit : int8?; var o1 : int64?; var o3 : int64?; var o2 : int64?) : int64 {
-    if (g_gpu == null || !key_exists(g_gpu.heat_pools, l)) {
-        return 0l
-    }
-    let pool & = unsafe(g_gpu.heat_pools[l])
-    if (pool.nslots <= 0) {
-        return 0l
-    }
-    var nh = 0l
-    unsafe {
-        for (j in range64(k)) {
-            let sl = pool.emap?[idx[j]] ?? -1
-            hit[j] = int8(sl >= 0 ? 1 : 0)
-            if (sl >= 0) {
-                let so = int64(sl) * pool.ege
-                o1[nh] = g_gpu.stacks[pool.s1].base + so
-                o3[nh] = g_gpu.stacks[pool.s3].base + so
-                o2[nh] = g_gpu.stacks[pool.s2].base + so
-                nh++
-            }
-        }
-    }
-    return nh
-}
+// (find_stack, metas) serves hit sets verbatim; uploads DMA-slice the pinned stream mirrors — no CPU gather on the decode path.
 
 // ===== classifier dispatch (the head GEMV) =====
 
@@ -6276,139 +5498,6 @@ def private cls_regions_buf(base : uint) : uint64 {
     }
 }
 
-def private ensure_cls(si : int; woff, n, d : int64) {
-    if (g_gpu.stacks[si].cls_made) {
-        return
-    }
-    ensure_gemv_scratch(si)
-    let fmt = g_gpu.stacks[si].fmt
-    verify(gemv_cls_ensure(fmt), "vk decode: the gemv class rail must engage on a live device")
-    g_gpu.stacks[si].cls_regions_dev = cls_regions_buf(span_meta_base(woff, si, fmt))
-    g_gpu.stacks[si].cls_set = stack_gemv_set(si, g_gpu.stacks[si].cls_regions_dev, CLS_META_BYTES, g_gpu.stacks[si].xq.buf, g_gpu.stacks[si].xs.buf, XQ_BYTES, XS_BYTES, 0u, g_gpu.stacks[si].y_dev, Y_BYTES, VHG_YO)
-    var cmd = alloc_cmd()
-    record_cmd(cmd, false) $(raw : VkCommandBuffer; var h : VkHaz) {
-        var pc = GemvArgs(n = uint(n), d = uint(d), nreg = 1u, ybase = 0u)
-        gemv_enc(fmt, raw, h, g_gpu.stacks[si].cls_set, pc, d)
-        vhz_dep(raw, h, VHG_YO, 0u, true)
-        cmd_copy_whole(raw, g_gpu.stacks[si].y_dev, g_gpu.stacks[si].y.buf, d * 4l)
-    }
-    g_gpu.stacks[si].cls_cmd = cmd
-    g_gpu.stacks[si].cls_made = true
-}
-
-//! MoeGpuClsFn: the classifier GEMV — y[d] = W · x over the resident plane at woff, activation
-//! in the plane's own quant form (Q8_0 per-32 / Q8_K per-256), result DMA'd to the host-cached
-//! staging in the same submit.
-def vk_moe_cls(var yp : float?; woff : int64; xqp : int8 const?; xsp : float const?; n, d : int64; fmt : int) {
-    let si = find_stack(woff, fmt, "classifier")
-    assert(d * 4l <= Y_BYTES, "dasLLAMA vulkan tier: classifier vocab exceeds output capacity")
-    ensure_cls(si, woff, n, d)
-    fill_stack_acts(si, xqp, xsp, n)
-    submit_wait(g_gpu.stacks[si].cls_cmd)
-    unsafe {
-        memcpy(reinterpret<void?>(yp), g_gpu.stacks[si].y.mapped, d * 4l)
-    }
-}
-
-// ===== the decode attention block (the per-op tier): one submit per layer =====
-
-var private g_dat_gen = 0l
-
-[cold_path]   // lazy init, once per model
-def private ensure_dat_state(dim, qd, kvd, hs : int64) {
-    if (g_gpu.dat_ready) {
-        assert(dim == g_gpu.dat_dim && qd == g_gpu.dat_qd && kvd == g_gpu.dat_kvd && hs == g_gpu.dat_hs,
-            "dasLLAMA vulkan tier: decode attention block geometry changed under a live model")
-        return
-    }
-    verify(ensure_qkn_rope_f16_cls() && ensure_rope_kv_f16_cls() && ensure_da_attn_f16_cls()
-            && ensure_cls_q8k_rq() && ensure_cls_dn_rq(),
-        "vk decode attention: the class rails must engage on a live device")
-    g_gpu.dat_dim = dim
-    g_gpu.dat_qd = qd
-    g_gpu.dat_kvd = kvd
-    g_gpu.dat_hs = hs
-    g_gpu.dat_q_dev = make_device_buf(qd * 4l)
-    g_gpu.dat_kv_dev = make_device_buf((qd + 2l * kvd) * 4l)
-    g_gpu.dat_attn_dev = make_device_buf(qd * 4l)
-    g_gpu.dat_aq_dev = make_device_buf(qd)
-    g_gpu.dat_as_dev = make_device_buf((qd / 32l) * 4l)
-    g_gpu.dat_xb2_dev = make_device_buf(dim * 4l)
-    g_gpu.dat_cos = make_host_buf(hs * 4l, true)   // the kernels read the host-visible row directly
-    g_gpu.dat_tok = make_host_buf(TOK_META_BYTES, true)
-    g_gpu.dat_out = make_host_buf(dim * 4l + 2l * kvd * 4l, false, [cached = true])   // wo row | raw k | raw v
-    g_gpu.dat_ready = true
-    to_log(LOG_INFO, "dasLLAMA vulkan tier: decode attention block engaged (mirror cap {DAT_MIRROR_ROWS} rows)\n")
-}
-
-[cold_path, arch(at="../ARCHITECTURE_GPU_VULKAN_DECODE.md#decode-attention-block")]   // once per layer: the chain's sets
-def private dat_layer_sets(woq, wok, wov, woo : int64; fq, fk, fv, fo : int; rmsqp : float const?; rmskp : float const?;
-                           bqp : float const?; bkp : float const?; bvp : float const?; qk_norm : bool) {
-    var L & = unsafe(g_gpu.dat_layers[dat_key(woq, fq)])
-    if (L.sets_made) {
-        return
-    }
-    let sq = find_stack(woq, fq, "decode attn q")
-    let sk = find_stack(wok, fk, "decode attn k")
-    let sv = find_stack(wov, fv, "decode attn v")
-    let so = find_stack(woo, fo, "decode attn o")
-    pin_stack_region(sq, woq)
-    pin_stack_region(sk, wok)
-    pin_stack_region(sv, wov)
-    pin_stack_region(so, woo)
-    verify(gemv_cls_ensure(fq) && gemv_cls_ensure(fk) && gemv_cls_ensure(fv) && gemv_cls_ensure(fo),
-        "vk decode attention: the gemv class rail must engage on a live device")
-    let qd = g_gpu.dat_qd
-    let kvd = g_gpu.dat_kvd
-    let dim = g_gpu.dat_dim
-    let hs = g_gpu.dat_hs
-    let mirbytes = DAT_MIRROR_ROWS * kvd * 2l
-    L.s_q = stack_gemv_set_x(sq, sq, g_gpu.dat_q_dev, qd * 4l, VHZ_Q)
-    L.s_k = stack_gemv_set_x(sk, sq, g_gpu.dat_kv_dev, (qd + 2l * kvd) * 4l, VHZ_KVK)
-    L.s_v = stack_gemv_set_x(sv, sq, g_gpu.dat_kv_dev, (qd + 2l * kvd) * 4l, VHZ_KVV)
-    L.has_bias = bqp != null
-    if (L.has_bias) {
-        L.bias = make_device_buf((qd + 2l * kvd) * 4l)
-        unsafe {
-            upload_region_at(L.bias, 0l, reinterpret<uint8 const?>(bqp), qd * 4l)
-            upload_region_at(L.bias, qd * 4l, reinterpret<uint8 const?>(bkp), kvd * 4l)
-            upload_region_at(L.bias, (qd + kvd) * 4l, reinterpret<uint8 const?>(bvp), kvd * 4l)
-        }
-    }
-    // hasb 0 leaves this binding unread - the cos buffer only fills the slot
-    let bbuf = L.has_bias ? L.bias : g_gpu.dat_cos.buf
-    let bbytes = L.has_bias ? (qd + 2l * kvd) * 4l : hs * 4l
-    if (qk_norm) {
-        L.norms = make_device_buf(2l * hs * 4l)
-        unsafe {
-            upload_region_at(L.norms, 0l, reinterpret<uint8 const?>(rmsqp), hs * 4l)
-            upload_region_at(L.norms, hs * 4l, reinterpret<uint8 const?>(rmskp), hs * 4l)
-        }
-        L.s_qkr = set_qkn_rope_f16_cls(
-            fixed_array(g_gpu.dat_q_dev, g_gpu.dat_kv_dev, L.k_mir, L.v_mir, g_gpu.dat_cos.buf, L.norms, g_gpu.dat_tok.buf, bbuf, g_gpu.dat_kv_dev),
-            fixed_array(qd * 4l, (qd + 2l * kvd) * 4l, mirbytes, mirbytes, hs * 4l, 2l * hs * 4l, TOK_META_BYTES, bbytes, (qd + 2l * kvd) * 4l),
-            fixed_array(VHZ_Q, VHZ_KVK | VHZ_KVV, VHZ_MIR, VHZ_MIR, 0u, 0u, 0u, 0u, VHZ_KVK | VHZ_KVV))
-    } else {
-        L.s_qkr = set_rope_kv_f16_cls(
-            fixed_array(g_gpu.dat_q_dev, g_gpu.dat_kv_dev, g_gpu.dat_kv_dev, L.k_mir, L.v_mir, bbuf, g_gpu.dat_cos.buf, g_gpu.dat_cos.buf, g_gpu.dat_tok.buf),
-            fixed_array(qd * 4l, (qd + 2l * kvd) * 4l, (qd + 2l * kvd) * 4l, mirbytes, mirbytes, bbytes, hs * 4l, hs * 4l, TOK_META_BYTES),
-            fixed_array(VHZ_Q, VHZ_KVK | VHZ_KVV, VHZ_KVK | VHZ_KVV, VHZ_MIR, VHZ_MIR, 0u, 0u, 0u, 0u))
-    }
-    L.s_attn = set_da_attn_f16_cls(   //! the unsplit, unfolded pass: the out rows fill the partials and quant bindings, never read or written
-        fixed_array(g_gpu.dat_q_dev, L.k_mir, L.v_mir, g_gpu.dat_attn_dev, g_gpu.dat_tok.buf, g_gpu.dat_attn_dev, g_gpu.dat_attn_dev, g_gpu.dat_attn_dev),
-        fixed_array(qd * 4l, mirbytes, mirbytes, qd * 4l, TOK_META_BYTES, qd * 4l, qd * 4l, qd * 4l),
-        fixed_array(VHZ_Q, VHZ_MIR, VHZ_MIR, VHZ_ATT, 0u, VHZ_ATT, VHZ_ATT, VHZ_ATT))
-    L.s_rq = set_rq_cls(fixed_array(g_gpu.dat_attn_dev, g_gpu.dat_aq_dev, g_gpu.dat_as_dev),
-        fixed_array(qd * 4l, qd, (qd / 32l) * 4l),
-        fixed_array(VHZ_ATT, VHZ_AQ, VHZ_AQ))
-    L.s_wo = stack_gemv_set(so, g_gpu.stacks[so].meta.buf, META_BYTES, g_gpu.dat_aq_dev, g_gpu.dat_as_dev, qd, (qd / 32l) * 4l, VHZ_AQ, g_gpu.dat_xb2_dev, dim * 4l, VHZ_XB2)
-    L.fq = fq
-    L.fk = fk
-    L.fv = fv
-    L.fo = fo
-    L.sets_made = true
-}
-
 //! prefill window fills of a decode mirror since the last mint - record_at_cmd's fill increments it,
 //! the claim consumes it
 var g_dat_mirror_fills = 0l
@@ -6419,155 +5508,6 @@ def vk_decode_drop_state {
     if (g_rd != null && g_rd.ch.pend) {   //! the drop frees what a chained step reads: it is waited out first
         g_rd.ch.pend = false
         xfer_wait(g_rd.ch.xv, true)
-    }
-}
-
-//! MoeGpuAttnDecClaimFn: mint the mirrors' generation - after a GPU prefill filled them (fresh =
-//! false), or for a session decoding from position 0 (fresh = true: every layer starts empty).
-def vk_moe_attn_dec_claim(fresh : bool) : int64 {
-    if (!fresh && g_dat_mirror_fills == 0l) {   // nothing filled since the last mint: no mint, 0 = the caller keeps its own generation
-        return 0l
-    }
-    if (g_gpu != null) {
-        for (L in values(g_gpu.dat_layers)) {   // a mirror no window filled holds another session's rows
-            if (fresh || !L.filled) {
-                L.cnt = 0l
-            }
-            L.filled = false
-        }
-    }
-    g_dat_mirror_fills = 0l
-    g_dat_gen++
-    return g_dat_gen
-}
-
-//! MoeGpuAttnDecOkFn: serve when the layer's mirror holds exactly [0, pos) of the session's
-//! generation; else name what the engine must do first (claim fresh / hydrate the layer) or never.
-def vk_moe_attn_dec_ok(woq : int64; fq : int; pos, gen : int64) : int {
-    if (g_gpu == null || g_gpu.dry || pos >= DAT_MIRROR_ROWS) {
-        return DAT_NEVER
-    }
-    if (gen == 0l || gen != g_dat_gen) {
-        return DAT_STALE_GEN
-    }
-    let key = dat_key(woq, fq)
-    if (!key_exists(g_gpu.dat_layers, key) || unsafe(g_gpu.dat_layers[key]).cnt != pos) {
-        return DAT_HYDRATE
-    }
-    return DAT_SERVE
-}
-
-var private @scratch g_dat_h16 : array<float16>
-
-//! MoeGpuAttnDecHydrateFn: the layer's mirror takes the host cache's rows [0, npos) (K roped, V
-//! raw - the host cache's own forms; f16 rows copy through, f32 rows convert), then holds exactly
-//! those positions. npos = 0 leaves it empty.
-[cold_path]   // a remedy leg (a rewind, a CPU-prefilled prefix) - never the served token
-def vk_moe_attn_dec_hydrate(woq : int64; fq : int; kp : uint8 const?; vp : uint8 const?; npos, kvd : int64; f16 : bool) {
-    let key = dat_key(woq, fq)
-    dat_layer_ensure(key, kvd)
-    var L = unsafe(g_gpu.dat_layers?[key])
-    if (npos > 0l && f16) {
-        upload_region_at(L.k_mir, 0l, kp, npos * kvd * 2l)
-        upload_region_at(L.v_mir, 0l, vp, npos * kvd * 2l)
-    } elif (npos > 0l) {
-        g_dat_h16 |> resize(npos * kvd)
-        unsafe {
-            cvt_f32_to_f16(addr<uint16?>(g_dat_h16[0]), reinterpret<float const?>(kp), npos * kvd)
-            upload_region_at(L.k_mir, 0l, addr<uint8 const?>(g_dat_h16[0]), npos * kvd * 2l)
-            cvt_f32_to_f16(addr<uint16?>(g_dat_h16[0]), reinterpret<float const?>(vp), npos * kvd)
-            upload_region_at(L.v_mir, 0l, addr<uint8 const?>(g_dat_h16[0]), npos * kvd * 2l)
-        }
-    }
-    L.cnt = npos
-}
-
-[arch(at="../ARCHITECTURE_GPU_VULKAN_DECODE.md#decode-attention-block")]
-def private at_chain_enc(raw : VkCommandBuffer; var h : VkHaz; var L : DatLayer; fq, fk, fv, fo : int; dim, qd, kvd, hs, n_heads, kv_mul : int64; scale, eps : float; neox, qk_norm : bool) {
-    qkv_gemv_enc(raw, h, fq, fk, fv, L.s_q, L.s_k, L.s_v, dim, qd, kvd, kvd)
-    let hb = L.has_bias ? 1u : 0u   // the layer's own row is bound, so boff stays 0
-    if (qk_norm) {
-        var pcf = GkQknRopeArgs(qd = uint(qd), kvd = uint(kvd), hs = uint(hs), half = uint(hs / 2l),
-            neox = neox ? 1u : 0u, nh = uint(n_heads), layerbase = 0u, qwoff = 0u, kwoff = uint(hs), eps = eps, boff = 0u, hasb = hb)
-        enc_qkn_rope_f16_cls(raw, h, L.s_qkr, pcf, n_heads + kvd / hs)
-    } else {
-        var pcr = gk_rope_kv_args(qd, kvd, hs, qd / 2l, qd / 2l + kvd / 2l, neox, L.has_bias, hs, 0l, 0l, 1l, 0l, 0l, 0l, 0l)   //! one row: every stride 0, the row's own cos plane and bias row bound
-        enc_rope_kv_f16_cls(raw, h, L.s_qkr, pcr, (qd / 2l + kvd / 2l + int64(WG_X) - 1l) / int64(WG_X))
-    }
-    var pca = DaAttnArgs(kvd = uint(kvd), hs = uint(hs), kv_mul = uint(kv_mul), kbase = 0u, vbase = 0u, scale = scale, rqk = DA_RQ_NONE)   //! unsplit: no counters
-    enc_da_attn_f16_cls(raw, h, L.s_attn, pca, da_attn_row_wgs(n_heads, kv_mul, 1l))
-    rq_enc(raw, h, L.s_rq, fo, qd)
-    var pcw = GemvArgs(n = uint(qd), d = uint(dim), nreg = 1u, ybase = 0u)
-    gemv_enc(fo, raw, h, L.s_wo, pcw, dim)
-}
-
-//! MoeGpuAttnDecFn: one layer's decode attention on the device. The chain
-//! records ONCE per layer (pos rides TokMeta); per token only the acts, the rope row and the
-//! submit move. k and v come back raw - the host derives its cache row.
-[cold_path]   // recording leg (also the rerecord A/B probe) - not the steady-state token path
-def private at_record_layer(var L : DatLayer; fq, fk, fv, fo : int; dim, qd, kvd, hs, n_heads, kv_mul : int64; scale, eps : float; neox, qk_norm : bool) {
-    return if (L.recorded && !vk_rdec_rerecord_on())
-    if (!L.recorded) {
-        L.cmd = alloc_cmd()
-    }
-    record_cmd(L.cmd, L.recorded) $(raw : VkCommandBuffer; var h : VkHaz) {
-        at_chain_enc(raw, h, L, fq, fk, fv, fo, dim, qd, kvd, hs, n_heads, kv_mul, scale, eps, neox, qk_norm)
-        vhz_dep(raw, h, VHZ_XB2 | VHZ_KVK | VHZ_KVV, 0u, true)
-        cmd_copy_whole(raw, g_gpu.dat_xb2_dev, g_gpu.dat_out.buf, dim * 4l)
-        cmd_copy_range(raw, g_gpu.dat_kv_dev, qd * 4l, g_gpu.dat_out.buf, dim * 4l, 2l * kvd * 4l)
-    }
-    L.recorded = true
-}
-
-[hot_path, arch(at="../ARCHITECTURE_GPU_VULKAN_DECODE.md#decode-attention-block")]   // per token
-def vk_moe_attn_dec(var xb2p : float?; var kp : float?; var vp : float?; woq, wok, wov, woo : int64; fq, fk, fv, fo : int;
-                    xqp : int8 const?; xsp : float const?; cosp : float const?; rmsqp : float const?; rmskp : float const?;
-                    bqp : float const?; bkp : float const?; bvp : float const?;
-                    pos, dim, qd, kvd, hs, n_heads, kv_mul : int64; scale, eps : float; neox, qk_norm : bool) {
-    let ts0 = ref_time_ticks()
-    ensure_dat_state(dim, qd, kvd, hs)
-    let key = dat_key(woq, fq)
-    dat_layer_ensure(key, kvd)
-    dat_layer_sets(woq, wok, wov, woo, fq, fk, fv, fo, rmsqp, rmskp, bqp, bkp, bvp, qk_norm)
-    var L = unsafe(g_gpu.dat_layers?[key])   // the ensure above made the key: a read, never an insert
-    let sq = find_stack(woq, fq, "decode attn q")
-    at_record_layer(*L, fq, fk, fv, fo, dim, qd, kvd, hs, n_heads, kv_mul, scale, eps, neox, qk_norm)
-    let has_pending_tail = g_gpu.tail_pending_key >= 0l
-    if (has_pending_tail) {
-        assert(g_gpu.tail_pending_key == key, "dasLLAMA vulkan tier: the pending decode ffn tail targets another layer")
-    } else {
-        fill_stack_acts(sq, xqp, xsp, dim)
-    }
-    unsafe {
-        memcpy(g_gpu.dat_cos.mapped, reinterpret<void?>(cosp), hs * 4l)
-        var tm = reinterpret<TokMeta?>(g_gpu.dat_tok.mapped)
-        tm[0] = TokMeta(pos = uint(pos), cnt = uint(pos + 1l), parity = 0u, mirbase = 0u, dnslot = 0u)
-    }
-    let ts1 = ref_time_ticks()
-    submit_wait(L.cmd)
-    let wait_us = vk_prof() ? int64(get_time_usec(ts1)) : 0l
-    unsafe {
-        var op = reinterpret<uint8?>(g_gpu.dat_out.mapped)
-        memcpy(reinterpret<void?>(xb2p), reinterpret<void?>(op), dim * 4l)
-        memcpy(reinterpret<void?>(kp), reinterpret<void?>(op + dim * 4l), kvd * 4l)
-        memcpy(reinterpret<void?>(vp), reinterpret<void?>(op + dim * 4l + kvd * 4l), kvd * 4l)
-    }
-    L.cnt = pos + 1l
-    if (has_pending_tail) {
-        unsafe {
-            memcpy(reinterpret<void?>(g_gpu.tail_xout), g_gpu.tail_xres.mapped, dim * 4l)
-        }
-        g_gpu.tail_pending_key = -1l
-        g_gpu.tail_xout = null
-    }
-    if (vk_prof()) {
-        dec_prof_attn(ts0, ts1, wait_us, woq)
-        if (woq == g_dec_prof_first_woq) {
-            g_dec_prof_tokens++
-            if (g_dec_prof_tokens % 32l == 0l) {
-                to_log(LOG_INFO, "vk_dec prof over {g_dec_prof_tokens} tokens: attn block {g_dec_prof_attn_us / g_dec_prof_tokens} us/token ({g_dec_prof_attn_n / g_dec_prof_tokens} submits, {g_dec_prof_attn_us / max(g_dec_prof_attn_n, 1l)} us each = record {g_dec_prof_attn_rec_us / max(g_dec_prof_attn_n, 1l)} + submit/wait {g_dec_prof_attn_wait_us / max(g_dec_prof_attn_n, 1l)}), ffn chain {g_dec_prof_ffn_us / g_dec_prof_tokens} us/token ({g_dec_prof_ffn_n / g_dec_prof_tokens} submits, {g_dec_prof_ffn_us / max(g_dec_prof_ffn_n, 1l)} us each)\n")   // nolint:PERF026,PERF028 — vk_prof()-gated report leg
-            }
-        }
     }
 }
 

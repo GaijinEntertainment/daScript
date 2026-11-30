@@ -24,14 +24,11 @@ require dasllama/dasllama_kqformat
 // body lives in the family this module re-exports: dasllama_vulkan_classes (the kernel home),
 // dasllama_vulkan_common (device state + rails), dasllama_vulkan_decode / _prefill (drivers).
 //
-// Per-layer MoE expert-stack offload: the loader gathers offloaded layers' PREPARED planes into
-// row-major device planes and hands them to vk_moe_upload_stack (moe_gpu_upload_resident — every
-// load rail, gguf and mapped image alike); the MoE dispatches then route those layers' whole
-// expert FFN chain (gate+up GEMMs -> act -> requant -> down) through vk_moe_ffn — decode row
-// counts on the GEMV kernels, prefill batches on the per-format tiled GEMMs. Needs 8/16-bit SSBO
-// storage + compute subgroups + shaderIntegerDotProduct (probed; any absent = tier off, CPU
-// fallback). The registered "vulkan" KernelBackend stays a named-only stub (priority -1, GEMV
-// slots panic) — the MoE tier hooks are the real integration surface.
+// Per-layer MoE expert-stack offload: the loader hands each offloaded layer's device-layout
+// planes to vk_moe_upload_stack; a hybrid prompt's routed layers run the f16-fed batch chain
+// (vk_moe_ffn_xf). Needs 8/16-bit SSBO storage + compute subgroups + shaderIntegerDotProduct
+// (probed; any absent = a GPU load fails naming it). The registered "vulkan" KernelBackend is a
+// named-only stub (priority -1, GEMV slots panic) — the MoE tier hooks are the integration surface.
 
 //! Arm the tier for an OFFLINE bake: the load walk runs its full accept/refuse arithmetic
 //! against the config's numbers, gathers collect into the bake blob, and no Vulkan call is
@@ -44,7 +41,6 @@ def vulkan_dry_bake_arm(v : DlimVulkanConfig) : bool {
     return false if (!dlim_dry_wants_ok(v, "vulkan"))
     g_vk_dry_want = true
     g_vk_dry_cfg = v
-    set_moe_gpu_layer_count(v.moe_layers)
     if (!moe_gpu_tier_installed()) {
         install_vk_moe_hooks()
     }
@@ -53,14 +49,10 @@ def vulkan_dry_bake_arm(v : DlimVulkanConfig) : bool {
 
 //! the tier's whole hook set - the dry bake and the live arm install the same seats
 def install_vk_moe_hooks {
-    install_moe_gpu_tier(@@vk_moe_ffn, @@vk_moe_upload_stack, @@vk_moe_cls, @@vk_moe_dense, @@vk_moe_drop_stacks, @@vk_moe_dn, @@vk_moe_attn)
+    install_moe_gpu_tier(@@vk_moe_upload_stack, @@vk_moe_drop_stacks)
     set_moe_gpu_ffn_xf_hooks(@@vk_moe_ffn_xf, @@vk_moe_ffn_xf_ok)
     set_moe_gpu_ffn_xf_async_hooks(@@vk_moe_ffn_xf_begin, @@vk_moe_ffn_xf_join, @@vk_moe_ffn_xf_async_rows)
     set_moe_gpu_ffn_xf_meet_hooks(@@vk_moe_ffn_xf_open, @@vk_moe_ffn_xf_push, @@vk_moe_ffn_xf_bundle_end, @@vk_moe_ffn_xf_close)
-    set_moe_gpu_attn_dec_hooks(@@vk_moe_attn_dec, @@vk_moe_attn_dec_ok, @@vk_moe_attn_dec_claim, @@vk_moe_attn_dec_hydrate)
-    set_moe_gpu_ffn_tail_hooks(@@vk_moe_ffn_tail, @@vk_moe_ffn_tail_pending)
-    set_moe_gpu_span_dec_hook(@@vk_moe_span_dec)
-    set_moe_gpu_ffn_bias_hook(@@vk_moe_upload_ffn_bias)
     install_moe_gpu_os_memory(@@vk_os_memory_now)
     install_rdec_note_weight_bytes(@@vk_rdec_note_weight_bytes)
     install_moe_gpu_resident_bias(@@vk_rdec_upload_bias)
@@ -84,24 +76,6 @@ def private stream_group_of(offs1 : int64 const?; f1 : int) : int {
         panic("dasLLAMA vulkan tier: dispatch against a region that is neither resident nor streamed (fmt {f1} element offset {w0})")
     }
     return -1
-}
-
-//! MoeGpuFfnFn: routed experts' whole FFN chain (gate+up GEMMs, activation, requant, down GEMM)
-//! as device-side submit chains over resident stacks — hidden activations, and (npos > 0) the
-//! combined output, never cross PCIe. Streamed layers route through the slot rail; else panics.
-def vk_moe_ffn(var goutp : float?; offs1 : int64 const?; offs3 : int64 const?; offs2 : int64 const?; nregions : int64; xqp : int8 const?; xsp : float const?; wp : float const?; invp : uint const?; n, nfe, nrows, npos : int64; f1, f3, f2 : int; is_gelu : bool) {
-    ensure_ffn_state()
-    let g = stream_group_of(offs1, f1)
-    if (g >= 0) {
-        vk_moe_ffn_streamed(g, goutp, offs1, offs3, offs2, nregions, xqp, xsp, wp, invp, n, nfe, nrows, npos, f1, f3, f2, is_gelu)
-        return
-    }
-    if (nrows < BATCH_TILE) {
-        assert(npos == 0l, "dasLLAMA vulkan tier: combined output needs the batch arm")
-        vk_moe_ffn_gemv(goutp, offs1, offs3, offs2, nregions, xqp, xsp, n, nfe, nrows, f1, f3, f2, is_gelu)
-    } else {
-        vk_moe_ffn_batch(goutp, offs1, offs3, offs2, nregions, xqp, xsp, wp, invp, n, nfe, nrows, npos, f1, f3, f2, is_gelu)
-    }
 }
 
 //! MoeGpuFfnXfFn: the f16-fed (cm2) twin of vk_moe_ffn — the combined batch form over the
@@ -219,23 +193,23 @@ def private vulkan_backend_available : bool {
 
 [unused_argument(yp, wp, sp, xqp, xsp, n, d)]
 def private vulkan_no_gemv(var yp : float?; wp : int8 const?; sp : float const?; xqp : int8 const?; xsp : float const?; n, d : int64) {
-    panic("dasLLAMA vulkan backend has no GEMV core - the MoE tier (DASLLAMA_GPU_MOE_LAYERS) is its only dispatch")
+    panic("dasLLAMA vulkan backend has no GEMV core - the resident driver is its only dispatch")
 }
 
 [unused_argument(yp, wp, sp, xqp, xsp, n, d, ntok)]
 def private vulkan_no_batch(var yp : float?; wp : int8 const?; sp : float const?; xqp : int8 const?; xsp : float const?; n, d, ntok : int64) {
-    panic("dasLLAMA vulkan backend has no batch core - the MoE tier (DASLLAMA_GPU_MOE_LAYERS) is its only dispatch")
+    panic("dasLLAMA vulkan backend has no batch core - the resident driver is its only dispatch")
 }
 
 [unused_argument(y0p, y1p, y2p, wp, sp, woff0, woff1, woff2, xqp, xsp, n, d0, d1, d2)]
 def private vulkan_no_group3(var y0p : float?; var y1p : float?; var y2p : float?; wp : int8 const?; sp : float const?; woff0, woff1, woff2 : int64; xqp : int8 const?; xsp : float const?; n, d0, d1, d2 : int64) {
-    panic("dasLLAMA vulkan backend has no group3 core - the MoE tier (DASLLAMA_GPU_MOE_LAYERS) is its only dispatch")
+    panic("dasLLAMA vulkan backend has no group3 core - the resident driver is its only dispatch")
 }
 
-[unused_argument(wp, sp, n, d)]
-def private vulkan_repack_noop(var wp : int8?; var sp : float?; n, d : int64) {}
+[unused_argument(wp, sp, swp, ssp, swidth, n, d)]
+def private vulkan_repack_noop(var wp : int8?; var sp : uint8?; swp : int8 const?; ssp : uint8 const?; swidth, n, d : int64) {}
 
-//! what the loaded model holds on the device: the per-op tier's planes, and under the whole-model driver its weights and both sides of every K/V mirror slab
+//! what the loaded model holds on the device: the tier's resident stacks, and under the whole-model driver its weights and both sides of every K/V mirror slab
 def private vk_resident_bytes : int64 => (g_gpu != null ? g_gpu.resident_bytes : 0l) + (g_rd != null && g_rd.ready ? g_rd.weight_bytes + 2l * rd_mir_bytes() * rd_mir_slabs() : 0l)
 
 // The resident driver sizes a whole model against these BEFORE uploading anything. Probing the
@@ -275,9 +249,8 @@ def private vk_device_name : string {
 
 //! Arm the vulkan MoE tier from the effective GPU want (env-else-programmatic). Registered as
 //! the ``moe_gpu_tier_arm_`` probe; ``[init]`` also runs it directly for the env-only path.
-//! Idempotent — re-arming after ``set_gpu_tier_want_`` just refreshes the layer count.
+//! Idempotent — re-arming after ``set_gpu_tier_want_`` installs nothing twice.
 def vulkan_moe_gpu_arm : bool {
-    let layers = gpu_want_moe_layers()
     // the want truth is gpu_want_arms_tier — ONE definition shared with the loud-failure
     // checks, so "would arm" and "should have armed" can never drift apart
     if (!gpu_want_arms_tier()) {   // checked first — the device probe is not free
@@ -286,13 +259,13 @@ def vulkan_moe_gpu_arm : bool {
     }
     if (!vulkan_backend_available()) {
         arm_say(g_vk_arm_said, 2, "GPU tier NOT armed - {g_vk_why}")
+        moe_gpu_arm_declined(g_vk_why)
         return false
     }
-    set_moe_gpu_layer_count(layers)
     if (!moe_gpu_tier_installed()) {
         install_vk_moe_hooks()
     }
-    arm_say(g_vk_arm_said, 1, "GPU tier armed - vulkan, moe layers {layers}{layers < 0l ? " (auto)" : ""}, stream {gpu_want_moe_stream()}")
+    arm_say(g_vk_arm_said, 1, "GPU tier armed - vulkan, stream {gpu_want_moe_stream()}")
     return true
 }
 
@@ -314,9 +287,8 @@ def private vk_caps_fill(phys : VkPhysicalDevice; var v : DlimVulkanConfig) {
 // so "auto" hid device-derived byte differences and a moving heap budget).
 def private vk_dlim_source(var v : DlimVulkanConfig) : bool {
     if (g_vk_dry_want) {
-        // an offline bake IS its config — echo it, never probe (there may be no device at all); the trim is the load's lever on every tier
+        // an offline bake IS its config — echo it, never probe (there may be no device at all)
         v = g_vk_dry_cfg
-        v.trim = vulkan_trim()
         return true
     }
     if (!vulkan_moe_gpu_arm()) {
@@ -392,7 +364,8 @@ def vulkan_install_seats() {
     set_moe_gpu_carve_fn(@@vk_weight_carve)
     set_moe_gpu_binding_cap(@@vk_binding_cap)
     set_moe_gpu_mirror_slack(@@vk_mirror_slack)
-    install_rdec_prefill_ids(@@vk_rdec_prefill_ids, @@vk_rdec_set_emb, @@vk_rdec_upload_emb_f32)
+    install_rdec_prefill_ids(@@vk_rdec_prefill_ids, @@vk_rdec_set_emb)
+    install_rdec_prefill_side_ids(@@vk_rdec_prefill_side_ids)
     install_rdec_prefill_segs(@@vk_rdec_prefill_segs)
     install_rdec_prefill_caps(@@vk_rdec_prefill_caps)
     install_rdec_ple(@@vk_rdec_set_ple, @@vk_rdec_set_ple_layer, @@vk_rdec_set_ple_proj, @@vk_rdec_set_ple_table)
@@ -407,6 +380,7 @@ def vulkan_install_seats() {
     install_rdec_logits_rows(@@vk_rdec_logits_rows)
     install_rdec_draft(@@vk_rdec_set_head, @@vk_rdec_draft)
     install_rdec_verify(@@vk_rdec_verify, @@vk_rdec_verify_rows, @@vk_rdec_verify_landed_logits)
+    install_rdec_verify_why(@@vk_rdec_verify_why)
     install_rdec_select(@@vk_rdec_sel_ask, @@vk_rdec_sel_landing, @@vk_rdec_sel_land_rows)
     install_rdec_rollback(@@vk_rdec_rollback)
     install_rdec_dn_snaps(@@vk_rdec_dn_snap_save, @@vk_rdec_dn_snap_load)
@@ -428,8 +402,6 @@ def vulkan_install_seats() {
     set_moe_gpu_streams(true)
     install_moe_gpu_resident_hot_batch(@@vk_rdec_hot_batch)
     set_moe_gpu_dn_state_hooks(@@vk_dn_step_flush, @@vk_dn_step_invalidate, @@vk_dn_step_release)
-    set_moe_gpu_heat_hooks(@@vk_moe_heat_query, @@vk_moe_heat_advise, @@vk_moe_ffn_begin, @@vk_moe_ffn_join)
-    set_moe_gpu_qkv_hook(@@vk_moe_qkv)
     set_moe_gpu_drop_model_hook(@@vk_drop_model)
     vulkan_moe_gpu_arm()
 }
