@@ -6145,7 +6145,7 @@ def enc_embed(enc : MetalComputeEncoder?; bw : MetalBuffer?; eoff : uint64; btok
 //! K-quant plane in a format the gather has a stamp for.
 def emb_dev_gather_ok(t : Model) : bool {
     return false if (!t.metal_blob || t.planes_trimmed)
-    return t.emb_q8 || (emb_kq(t) ? emb_kq_gather_fmt(t.emb_fmt) : t.tok_emb_off >= 0l)
+    return emb_table_dev_gathered(t)
 }
 
 //! the gather reads its token ids at any offset of a token list: the q8 copy's and the K-quant plane's stamps (the fp32 table's reads from 0)
@@ -9870,7 +9870,7 @@ class MetalPleProjBf16Hw : MetalPleProjBf16HwT {
 //! the projection off the bf16 rows over `nst` columns: the word pairs where the dim and the base step whole words, else the
 //! halfword walk; `blocked` the position-blocked stamps, else a threadgroup a row
 def enc_ple_proj_bf16_rows(enc : MetalComputeEncoder?; bw, bx, by : MetalBuffer?; var ka : GkRouterArgs; ne, nst : int64; blocked : bool) {
-    let pairs = gk_bf16_pairs(int64(ka.dim), int64(ka.woff))
+    let pairs = gk_half_pairs(int64(ka.dim), int64(ka.woff))
     if (pairs && blocked) {
         enc_ple_proj_bf16(enc, bw, bx, by, ka, ne, nst)
     } elif (pairs) {

@@ -33,6 +33,7 @@ require dasllama/dasllama_gemm_schema   // Q8_BLOCK_ELEMS, Q8_QPB, Q8_SPB - the 
 require dasllama/dasllama_layout   // metal_kq_scale_form - the kq lane's scale planes in the Metal form
 require daslib/apply
 require dasllama/dasllama_tower   // Clamp — the calibration record the gemma4a sites carry
+require dasllama/dasllama_tower_image   // cpu_flavor_pinned: a CPU-home run declines every seat
 require metal/das_metal_boost
 require dasllama/dasllama_metal_common
 require dasllama/dasllama_gpu_math   // the row stamps' activation codes
@@ -43,13 +44,11 @@ require dasllama/dasllama_metal_prefill   // pf_enc_bf16_mm + the attention trio
 // The tower/embedder Metal driver: feed-forward encodes with no session and no mirror - one shot a
 // call, the Pocket frame loop's per-voice device K/V slot the one state kept across calls. Serves the
 // vision and audio block loops, the StyleTTS2 synthesis and the Pocket TTS codec and frame loop.
-// Declines by its hook's refusal value (false, or a count below zero); the CPU chain is always the
-// correct fallback. Engage evidence is counter deltas (metal_tower_stats), never "the model ran".
+// Declines by its hook's refusal value (false, or a count below zero); under the Metal mode every decline
+// panics naming its reason. Engage evidence is counter deltas (metal_tower_stats), never "the model ran".
 
 var private g_tw_failed = false
 var private g_tw_pool : MetalBufferPool
-var private g_tw_env_tower = true
-var private g_tw_env_tower_f16 = true
 var private g_tw_env_tower_flash = true
 var private g_tw_ones : MetalBuffer?      // [TW_ONES_DIM] ones — the weightless-rms weight bind
 let private TW_ONES_DIM = 8192
@@ -65,20 +64,6 @@ def metal_tower_stats : tuple<encodes : int64; rows : int64; blocks : int64; con
 //! The declines-by-reason table (a copy), keyed by `MetalTowerDecline` value names.
 def metal_tower_declines : table<string; int64> => <- clone_to_move(g_tower_declines.by_reason)
 
-//! Test A/B seat: pin the tower driver on/off in-process (the env knob's setter twin).
-def set_metal_tower(on : bool) {
-    g_tw_env_tower = on
-}
-
-//! The tower knob as it stands, for a cell that puts it back where it found it.
-def metal_tower_knob() : bool => g_tw_env_tower
-
-//! The towers' halfword-weight GEMM route's A/B seat (DASLLAMA_METAL_TOWER_F16's in-process twin).
-def set_metal_tower_f16(on : bool) {
-    g_tw_env_tower_f16 = on
-}
-
-def get_metal_tower_f16 : bool => g_tw_env_tower_f16
 
 def get_metal_tower_flash : bool => g_tw_env_tower_flash
 
@@ -101,14 +86,13 @@ def metal_tower_vis_slab_live() : bool => g_tw_q8_vis.buf != null
 
 [cold_path]   // the decline leg IS the fall-off-the-GPU path; its bookkeeping is not hot
 def private tw_decline(why : MetalTowerDecline) : bool {
-    note_decline(g_tower_declines, "tower", "{why}", policy = why == MetalTowerDecline.knob || why == MetalTowerDecline.flavor)
+    note_decline(g_tower_declines, "tower", "{why}")
     return false
 }
 
-//! a whole-encode seat's first gates, each decline counted: the knob, a model not the Metal-flavored image (`dev`); every lane a Metal image carries serves
+//! a whole-encode seat's first gates, each decline counted: a CPU-home run, a model not the Metal-flavored image (`dev`); every lane a Metal image carries serves
 def private tw_seat_gate(dev : TowerDev) : bool {
-    return tw_decline(MetalTowerDecline.knob) if (!g_tw_env_tower)
-    return tw_decline(MetalTowerDecline.flavor) if (dev != TowerDev.metal)
+    return tw_decline(MetalTowerDecline.flavor) if (cpu_flavor_pinned() || dev != TowerDev.metal)
     return true
 }
 
@@ -150,17 +134,17 @@ def metal_tower_init : bool {
 //! the device buffers' pad rows stay zero so the GEMM pins their outputs at 0; the LN and posadd grids cover the logical rows alone
 [hot_path, unused_argument(s)]
 def private metal_gemma4uv_encode(t : Gemma4uvEmbedder; var s : Gemma4uvState; planes : array<float>; w, h, npos, n_cols : int64; var out : array<float>) : bool {
-    if (!g_tw_env_tower) {
-        return tw_decline(MetalTowerDecline.knob)
+    return tw_decline(MetalTowerDecline.flavor) if (cpu_flavor_pinned())
+    if (t.dev_backend != TowerDev.metal) {
+        tw_decline(MetalTowerDecline.flavor)
+        panic(own_home_refusal("dasLLAMA metal tower: gemma4uv", "Metal", tower_dev_home_name(t.dev_backend)))
+    }
+    let unserved = uv_unserved(t)   // per-encode: the device re-arms after any shutdown seat
+    if (unserved != MetalTowerDecline.none) {
+        tw_decline(unserved)
+        panic(uv_refusal(unserved))
     }
     let d = t.n_embd
-    if (d % 64l != 0l || t.proj_dim % 64l != 0l || t.patch_dim % 32l != 0l || d % 32l != 0l
-            || d > int64(TW_ONES_DIM) || t.patch_w % 4l != 0l || t.proj_w % 8l != 0l || t.pos_w % 4l != 0l) {
-        return tw_decline(MetalTowerDecline.shape)
-    }
-    if (!metal_tower_init()) {   // per-encode: re-arms after any shutdown seat
-        return tw_decline(MetalTowerDecline.device)
-    }
     residency_flush()   // pin/commit before the first submission (the post-CPU-window slack)
     let mp = round_up(npos, 32l)
     let mapped = t.image_map != null
@@ -214,9 +198,31 @@ def private metal_gemma4uv_encode(t : Gemma4uvEmbedder; var s : Gemma4uvState; p
     pool_release(g_upool, u_d, 4ul)
     pool_release(g_upool, u_nproj, 4ul)
     if (!served) {
-        return tw_decline(MetalTowerDecline.gpu_error)
+        tw_decline(MetalTowerDecline.gpu_error)
+        panic(uv_refusal(MetalTowerDecline.gpu_error))
     }
     return true
+}
+
+//! what keeps the gemma4uv chain from serving `t`: the geometry (`shape`) or the device (`device`); `none` where nothing does
+def private uv_unserved(t : Gemma4uvEmbedder) : MetalTowerDecline {
+    let d = t.n_embd
+    if (d % 64l != 0l || t.proj_dim % 64l != 0l || t.patch_dim % 32l != 0l || d % 32l != 0l
+            || d > int64(TW_ONES_DIM) || t.patch_w % 4l != 0l || t.proj_w % 8l != 0l || t.pos_w % 4l != 0l) {
+        return MetalTowerDecline.shape
+    }
+    return metal_tower_init() ? MetalTowerDecline.none : MetalTowerDecline.device
+}
+
+//! the refusal of an embedder the Metal chain cannot serve, naming `why`
+def private uv_refusal(why : MetalTowerDecline) : string
+    => "dasLLAMA metal tower: gemma4uv is asked on the Metal home and the chain cannot serve it ({why}); it never falls to the CPU"
+
+//! The gemma4uv load gate (`register_gemma4uv_gpu_gate`): the CPU home asks nothing, else the refusal of what the chain cannot serve
+def private metal_gemma4uv_load_why(t : Gemma4uvEmbedder) : string {
+    return "" if (cpu_flavor_pinned())
+    let why = uv_unserved(t)
+    return why == MetalTowerDecline.none ? "" : uv_refusal(why)
 }
 
 var private g_tw_q8 : St2SlabBase            //!< the served whisper-class tower's q8 GEMM planes as one device blob, resident until the weights drop
@@ -229,28 +235,22 @@ let private TW_Q8_BLOCK_BYTES = Q8_QPB + Q8_SPB
 var private g_tw_q8_vis : St2SlabBase            //!< the served vision tower's q8 block GEMM planes as one device blob, beside the audio one
 var private @exact_size g_tw_q8_vis_boffs : array<uint64>    //!< its regions' byte offsets, the family's count a layer
 
-var private g_tw_bake_rowmajor = false   //! a device-block bake runs: the CPU form it reads lays its q8 planes row-major, whatever the backend
+var private g_tw_bake_src = TowerSrc()   //! a source-form bake runs (`#tower-dev-block`): the slabs take its GEMMs as the file holds them
 
-//! the layout a q8 slab reads its planes in: row-major under a bake (`#tower-dev-block`), else the layout the load repacked under -
-//! a pure read, since selecting again could name another
-def private tw_q8_layout : Q8RepackLayout => active_q8_repack_layout(!g_tw_bake_rowmajor && kernel_backend_needs_repack(active_kernel_backend()))
-
-//! a q8 slab's key: the q8 planes and their scales under the layout `tw_q8_layout` reads
-def private tw_q8_key(qblob : PlaneI8; qscales : PlaneF) : uint64 {
-    let lay = tw_q8_layout()
-    let shape = hash_combine64(hash_combine64(uint64(lay.mr), uint64(lay.kgroup)), hash_combine64(uint64(lay.wbias), lay.repacked ? 1ul : 0ul))
-    let planes = hash_combine64(hash_combine64(intptr(plane_at(qblob, 0l)), uint64(qblob.n)), hash_combine64(intptr(plane_at(qscales, 0l)), uint64(qscales.n)))
-    return hash_combine64(planes, shape)
+//! the running bake's q8 slab key: its source form's quants and halfword scales (`g_tw_bake_src`)
+def private tw_src_key() : uint64 {
+    let q = g_tw_bake_src.q
+    let s16 = g_tw_bake_src.s16
+    return hash_combine64(hash_combine64(intptr(plane_at(q, 0l)), uint64(q.n)), hash_combine64(intptr(plane_at(s16, 0l)), uint64(s16.n)))
 }
 
 //! a Metal image's device block by identity: its bytes' address and length - the key its bound slabs carry
 def private tw_dev_key(dev : PlaneU8) : uint64 => hash_combine64(intptr(plane_at(dev, 0l)), uint64(dev.n))
 
-//! the vision chains' q8 guard: an f32 tower needs no slab, a q8 one its planes on the device (attached once a tower)
+//! the vision chains' q8 guard: an f32 tower needs no slab, a q8 one its Metal image's piece bound (once an image)
 def private tw_q8_vis_ready(t : auto(TT)) : bool {
     return true if (!t.q8)
-    return st2_slab_current(g_tw_q8_vis, tw_dev_key(t.dev)) || tw_vis_dev_bind(t) if (t.dev_backend == TowerDev.metal)
-    return st2_slab_current(g_tw_q8_vis, tw_q8_key(t.qblob, t.qscales)) || tw_q8_attach_vis(t)
+    return t.dev_backend == TowerDev.metal && (st2_slab_current(g_tw_q8_vis, tw_dev_key(t.dev)) || tw_vis_dev_bind(t))
 }
 
 let private TW_VIS_Q8_PIECE = "mt.vis.q8"            //! a vision tower's q8 block GEMM slab in a Metal device block
@@ -272,73 +272,102 @@ def private tw_vis_dev_bind(t : auto(TT)) : bool {
     return true
 }
 
-//! A vision tower's Metal device block (`#tower-dev-block`): the q8 lane's block GEMM slab the attach builds over the CPU-form
-//! tower, and its offsets
+//! A vision tower's Metal device block (`#tower-dev-block`): the q8 lane's block GEMM slab off the GEMMs' source form `src`, and
+//! its offsets; an exact lane's image carries its planes alone, its f16 halfwords (`f16_gemms`) riding the half tensor GEMM
 [cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
-def private metal_vision_bake(t : auto(TT); var b : TowerDevBuild) : bool {
+def private metal_vision_bake(t : auto(TT); src : TowerSrc; var b : TowerDevBuild; f16_gemms : bool) : bool {
     return false if (!metal_tower_init())
-    g_tw_bake_rowmajor = true
-    let ok = tw_q8_attach_vis(t)
-    g_tw_bake_rowmajor = false
+    static_if (typeinfo has_field<q8>(t)) {
+        return tw_vis_q8_bake(t, src, b) if (t.q8)
+    }
+    return !f16_gemms || tw_half_pick("vision")
+}
+
+//! a q8 vision lane's Metal slab off the GEMMs' source form `src`, and its offsets, into the device block
+[cold_path]
+def private tw_vis_q8_bake(t : auto(TT); src : TowerSrc; var b : TowerDevBuild) : bool {
+    g_tw_bake_src = src
+    let ok = tw_q8_attach_slab(g_tw_q8_vis, g_tw_q8_vis_boffs, tw_q8_regions(t))
+    g_tw_bake_src = TowerSrc()
     return false if (!ok)
     tw_dev_put_slab(b, TW_VIS_Q8_PIECE, g_tw_q8_vis)
     var inscope offs <- [for (o in g_tw_q8_vis_boffs); int64(o)]
     tower_dev_put(b, TW_VIS_Q8_OFFS_PIECE, offs)
-    st2_slab_free(g_tw_q8_vis)   // the CPU form the slab was keyed by goes away after the bake
+    st2_slab_free(g_tw_q8_vis)   // the staging the slab was keyed by goes away after the bake
     return true
 }
 
-def private metal_gemma3v_bake(t : Gemma3vTower; var b : TowerDevBuild) : bool => metal_vision_bake(t, b)
-def private metal_qwen3v_bake(t : Qwen3vTower; var b : TowerDevBuild) : bool => metal_vision_bake(t, b)
-def private metal_gemma4v_bake(t : Gemma4vTower; var b : TowerDevBuild) : bool => metal_vision_bake(t, b)
+def private metal_gemma3v_bake(t : Gemma3vTower; src : TowerSrc; var b : TowerDevBuild) : bool => metal_vision_bake(t, src, b, g3v_half(t))
+def private metal_qwen3v_bake(t : Qwen3vTower; src : TowerSrc; var b : TowerDevBuild) : bool => metal_vision_bake(t, src, b, q3v_half(t) && !t.blk_bf16)
+def private metal_gemma4v_bake(t : Gemma4vTower; src : TowerSrc; var b : TowerDevBuild) : bool => metal_vision_bake(t, src, b, false)
+def private metal_gemma4uv_bake(t : Gemma4uvEmbedder; src : TowerSrc; var b : TowerDevBuild) : bool => metal_vision_bake(t, src, b, false)
+def private metal_qwen25v_bake(t : Qwen25vTower; src : TowerSrc; var b : TowerDevBuild) : bool => metal_vision_bake(t, src, b, q25v_half(t) && !t.blk_bf16)
 
-//! a vision chain's q8 lane takes the Metal flavor where the tower knob is on; its exact lane's planes bind as stored
-def private metal_vision_serves_model(q8 : bool) : bool => q8 && g_tw_env_tower && metal_tower_init()
+//! a GPU home's exact image of a halfword file: its GEMMs are the halfwords in `wblob` and `blob` holds none
+def private g3v_half(t : Gemma3vTower) : bool => !t.q8 && length(t.wblob) > 0l
+def private q3v_half(t : Qwen3vTower) : bool => !t.q8 && length(t.wblob) > 0l
+def private q25v_half(t : Qwen25vTower) : bool => length(t.wblob) > 0l
 
-//! the half tensor GEMM an f16 lane's halfwords need: the twin knob on and the half GEMM compiled (the toolchain's tensor ops)
-def private tw_half_ready() : bool => g_tw_env_tower_f16 && pf_hmm_ready()
+//! a vision chain's lanes take the Metal flavor: each lane's Metal image, its planes bound as stored
+[unused_argument(q8)]
+def private metal_vision_serves_model(q8 : bool) : bool => tw_device_up("vision")
 
-//! `family`'s exact-lane pick on the half tensor GEMM (`tw_half_ready`), else its Metal flavor stood down by name
-def private tw_half_pick(family : string) : bool {
-    return true if (tw_half_ready())
-    let why = (g_tw_env_tower_f16
-        ? "the exact lane's halfwords ride the half tensor GEMM, which this box's Metal toolchain did not compile (it carries no tensor ops)"
-        : "the exact lane's half twin knob is off (DASLLAMA_METAL_TOWER_F16=0 or set_metal_tower_f16(false))")
-    return tower_flavor_refused(TowerDev.metal, family, "{why}; the q8 lane serves on this device")
+var private g_tw_hmm_off_ = false
+
+//! Test seam: the half tensor GEMM read as not compiled (a toolchain without tensor ops); answers the setting it replaced
+def set_metal_tower_hmm_off_(on : bool) : bool {
+    let was = g_tw_hmm_off_
+    g_tw_hmm_off_ = on
+    return was
 }
 
-//! the lanes `family`'s Metal audio tower image carries: q8 off a q8 slab, the f16 lane on the half tensor GEMM (`tw_half_pick`); else the CPU image
-def private metal_tower_lane_ok(family : string; q8 : bool) : bool => g_tw_env_tower && metal_tower_init() && (q8 || tw_half_pick(family))
+//! the half tensor GEMM an f16 lane's halfwords need, compiled (the toolchain's tensor ops)
+def private tw_half_ready() : bool => !g_tw_hmm_off_ && pf_hmm_ready()
+
+//! `family`'s exact-lane pick on the half tensor GEMM (`tw_half_ready`), else the load fails naming it - the Metal home
+//! never maps the CPU image in its place
+def private tw_half_pick(family : string) : bool {
+    return tw_half_ready() || tower_flavor_fails(TowerDev.metal, family,
+        "the exact lane's halfwords ride the half tensor GEMM, which this box's Metal toolchain did not compile (it carries no tensor ops); the q8 lane serves on this device")
+}
+
+//! the Metal home's halfword gate (`register_tower_half_gate`): a halfword image opened on it rides the half tensor GEMM
+def private metal_tower_half_gate(dev : TowerDev; family : string) : bool => dev != TowerDev.metal || tw_half_pick(family)
+
+//! the Metal tower device stood up for `family`'s load, else the load fails naming it
+def tw_device_up(family : string) : bool
+    => tower_flavor_needs(TowerDev.metal, family, metal_tower_init(), "the Metal tower device did not stand up on this device")
+
+//! the lanes `family`'s Metal audio tower image carries: q8 off a q8 slab, the f16 lane on the half tensor GEMM (`tw_half_pick`)
+def private metal_tower_lane_ok(family : string; q8 : bool) : bool => tw_device_up(family) && (q8 || tw_half_pick(family))
 
 //! the chat audio towers' Metal flavor pick: the lane
 def private metal_audio_tower_serves_model(q8 : bool) : bool => metal_tower_lane_ok("audio tower", q8)
 
 //! qwen3a's Metal flavor pick: the lane and the front's pipelines
-def private metal_qwen3a_serves_model(q8 : bool) : bool => metal_tower_lane_ok("qwen3a", q8) && pf_q3a_front_ready()
+def private metal_qwen3a_serves_model(q8 : bool) : bool
+    => metal_tower_lane_ok("qwen3a", q8) && tower_flavor_needs(TowerDev.metal, "qwen3a", pf_q3a_front_ready(), "the front's pipelines did not stand up on this device")
 
 //! canary's Metal flavor pick: the lane, the FastConformer block pipelines and the device front's
-def private metal_canary_serves_model(q8 : bool) : bool => metal_tower_lane_ok("canary", q8) && pf_fc_ready(false) && pf_cn_front_ready()
+def private metal_canary_serves_model(q8 : bool) : bool
+    => metal_tower_lane_ok("canary", q8) && tower_flavor_needs(TowerDev.metal, "canary", pf_fc_ready(false) && pf_cn_front_ready(), "the block and front pipelines did not stand up on this device")
 
 //! parakeet's Metal flavor pick: the lane, the FastConformer block pipelines on the tap-major taps and the subsample front's
 def private metal_parakeet_serves_model(e : ParakeetModel) : bool {
-    if (e.kq_lane) {
-        return g_tw_env_tower && metal_tower_init() && tw_fc_kq_tiles("parakeet") && pf_fc_ready(true) && pf_pk_front_ready()
-    }
-    return metal_tower_lane_ok("parakeet", e.q8) && pf_fc_ready(true) && pf_pk_front_ready()
+    let lane = e.kq_lane ? tw_device_up("parakeet") && tw_fc_kq_tiles("parakeet") : metal_tower_lane_ok("parakeet", e.q8)
+    return lane && tower_flavor_needs(TowerDev.metal, "parakeet", pf_fc_ready(true) && pf_pk_front_ready(), "the block and front pipelines did not stand up on this device")
 }
 
 //! gemma4a's Metal flavor pick: the lane, the Conformer block pipelines and the whole-chunk front's
-def private metal_gemma4a_serves_model(q8 : bool) : bool => metal_tower_lane_ok("gemma4a", q8) && pf_g4a_ready() && pf_g4a_front_ready()
+def private metal_gemma4a_serves_model(q8 : bool) : bool
+    => metal_tower_lane_ok("gemma4a", q8) && tower_flavor_needs(TowerDev.metal, "gemma4a", pf_g4a_ready() && pf_g4a_front_ready(), "the block and front pipelines did not stand up on this device")
 
-[cold_path]
-def private tw_q8_attach_vis(t : auto(TT)) : bool => tw_q8_attach_slab(g_tw_q8_vis, g_tw_q8_vis_boffs, t.qblob, t.qscales, tw_q8_regions(t))
-
-//! a tower's q8 block GEMM planes as one device blob, `regions` repacked out of the CPU backend's layout at a byte offset each in
-//! `boffs`, keyed by the planes under that layout; true where the slab already holds them, false where the buffer cannot be made
+//! a tower's q8 block GEMM slab off the running bake's source form (`g_tw_bake_src`): `regions` as the file's 34-byte blocks at a
+//! byte offset each in `boffs`; true where the slab already holds them, false where the bake runs none or the buffer cannot be made
 [cold_path, arch(at="../ARCHITECTURE_GPU_TOWER.md#tower-encode-chains")]
-def private tw_q8_attach_slab(var slab : St2SlabBase; var boffs : array<uint64>; qblob : PlaneI8; qscales : PlaneF; regions : array<Q8Region>) : bool {
-    let lay = tw_q8_layout()
-    let key = tw_q8_key(qblob, qscales)
+def private tw_q8_attach_slab(var slab : St2SlabBase; var boffs : array<uint64>; regions : array<Q8Region>) : bool {
+    return false if (g_tw_bake_src.q.n == 0l)
+    let key = tw_src_key()
     return true if (st2_slab_current(slab, key))
     st2_slab_free(slab)
     var elems = 0l
@@ -350,7 +379,7 @@ def private tw_q8_attach_slab(var slab : St2SlabBase; var boffs : array<uint64>;
     boffs |> reserve_resize(long_length(regions))
     var cur = 0ul
     for (i, rg in range64(long_length(regions)), regions) {
-        boffs[i] = q8_region_append(qblob, qscales, rg.woff, rg.n, rg.rows, lay, staging, cur)
+        boffs[i] = q8_src_region_append(g_tw_bake_src.q, g_tw_bake_src.s16, rg.woff, rg.n, rg.rows, staging, cur)
     }
     var blob = metal_new_buffer(g_dev, cur)
     if (blob != null) {
@@ -365,24 +394,12 @@ def private tw_q8_attach_slab(var slab : St2SlabBase; var boffs : array<uint64>;
     return blob != null
 }
 
-//! The whisper-class tower's q8 block GEMM planes on the device, uploaded once a tower: the block regions, TW_Q8_MATS a layer,
-//! then the stem's second conv. False where the buffer cannot be made.
-//! the whisper-class chains' q8 guard: the slab current for the tower - keyed by its image's block, or by its planes - else the attach
+//! the whisper-class chains' q8 guard: the Metal image's slab bound for the tower (once an image)
 def private tw_q8_ready(t : AudioTower) : bool
-    => st2_slab_current(g_tw_q8, t.dev_backend == TowerDev.metal ? tw_dev_key(t.dev) : tw_q8_key(t.qblob, t.qscales)) || tw_q8_attach(t)
-
-[cold_path, arch(at="../ARCHITECTURE_GPU_TOWER.md#tower-encode-chains")]
-def private tw_q8_attach(t : AudioTower) : bool {
-    return tw_aud_dev_bind(t) if (t.dev_backend == TowerDev.metal)
-    var inscope rg <- tw_q8_regions(t)
-    let ok = tw_q8_attach_slab(g_tw_q8, g_tw_q8_boffs, t.qblob, t.qscales, rg)
-    g_tw_q8_conv2 = ok ? g_tw_q8_boffs[t.n_layer * TW_Q8_MATS] : 0ul
-    return ok
-}
+    => t.dev_backend == TowerDev.metal && (st2_slab_current(g_tw_q8, tw_dev_key(t.dev)) || tw_aud_dev_bind(t))
 
 let private TW_AUD_Q8_PIECE = "mt.aud.q8"            //! a whisper-class tower's q8 slab in a Metal device block
 let private TW_AUD_Q8_OFFS_PIECE = "mt.aud.q8.offs"  //! ... its regions' byte offsets, a word each, the stem's second conv last
-let private TW_AUD_CONV1_PIECE = "mt.aud.conv1"      //! ... its stem's first conv padded to the 32 lattice
 
 //! a Metal-flavored whisper-class tower's q8 slab wrapping its piece, the region offsets read back from theirs (`#tower-dev-block`)
 [cold_path]
@@ -401,33 +418,43 @@ def private tw_aud_dev_bind(t : AudioTower) : bool {
     return true
 }
 
-//! A whisper-class tower's pieces into a Metal device block (`#tower-dev-block`): the attach's own builders over the CPU-form
-//! tower - the q8 slab and its offsets on the q8 lane, the stem's padded first conv where `stem` and its columns pad
+//! A whisper-class tower's pieces into a Metal device block (`#tower-dev-block`): the q8 slab off the GEMMs' source form `src`
+//! (`q` / `s16`) and its offsets on the q8 lane, the stem's first conv padded off `src.rows` where `stem` and its columns pad
 [cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
-def metal_audio_tower_bake_into(t : AudioTower; stem : bool; var b : TowerDevBuild) : bool {
+def metal_audio_tower_bake_into(t : AudioTower; src : TowerSrc; stem : bool; var b : TowerDevBuild) : bool {
     return false if (!metal_tower_init())
+    if (t.d_model % 64l != 0l || t.n_ff % 64l != 0l || (t.d_model / t.n_head) % 64l != 0l) {
+        panic("dasLLAMA metal tower: a whisper-class tower's d_model {t.d_model} / n_ff {t.n_ff} / head {t.d_model / t.n_head} is off the Metal chain's 64-wide grid - the Metal home cannot serve it")
+    }
     if (t.q8) {
-        g_tw_bake_rowmajor = true
-        let ok = tw_q8_attach(t)
-        g_tw_bake_rowmajor = false
+        g_tw_bake_src = TowerSrc(q = src.q, s16 = src.s16)
+        var inscope rg <- tw_q8_regions(t)
+        let ok = tw_q8_attach_slab(g_tw_q8, g_tw_q8_boffs, rg)
+        g_tw_bake_src = TowerSrc()
         return false if (!ok)
         tw_dev_put_slab(b, TW_AUD_Q8_PIECE, g_tw_q8)
         var inscope offs <- [for (o in g_tw_q8_boffs); int64(o)]
         tower_dev_put(b, TW_AUD_Q8_OFFS_PIECE, offs)
-        st2_slab_free(g_tw_q8)   // the CPU form the slab was keyed by goes away after the bake
+        st2_slab_free(g_tw_q8)   // the staging the slab was keyed by goes away after the bake
     }
-    let k1 = round_up(3l * t.n_mel, 32l)
-    if (stem && k1 != 3l * t.n_mel) {
-        return false if (tw_conv1_pad_attach(t, k1) == null)
-        tw_dev_put_slab(b, TW_AUD_CONV1_PIECE, g_tw_conv1_pad)
-        st2_slab_free(g_tw_conv1_pad)
+    let k = 3l * t.n_mel
+    let k1 = round_up(k, 32l)
+    return true if (!stem || k1 == k || g_tw_conv1_piece_fault)
+    return false if (t.conv1_w_off >= 0l || src.rows.n != t.d_model * k)
+    var inscope pad : array<float>
+    pad |> reserve_resize(t.d_model * k1)
+    for (r in range64(t.d_model)) {
+        for (c in range64(k1)) {
+            pad[r * k1 + c] = c < k ? src.rows[r * k + c] : 0.0
+        }
     }
+    tower_dev_put(b, AUDIO_CONV1_PIECE, pad)
     return true
 }
 
 //! the standalone tower's Metal device block: its pieces, the stem's among them
 [cold_path]
-def private metal_audio_tower_bake(t : AudioTower; var b : TowerDevBuild) : bool => metal_audio_tower_bake_into(t, true, b)
+def private metal_audio_tower_bake(t : AudioTower; src : TowerSrc; var b : TowerDevBuild) : bool => metal_audio_tower_bake_into(t, src, true, b)
 
 //! a whisper encoder's Metal chain serves the encoder lane `q8` (`metal_tower_lane_ok`)
 def metal_whisper_tower_serves(q8 : bool) : bool => metal_tower_lane_ok("whisper", q8)
@@ -665,10 +692,7 @@ def private tw_tail_land(t : AudioTower; var tl : TwTail; ran : bool; var s : En
 
 [hot_path, arch(at="../ARCHITECTURE_IMAGE_GPU_PLANES.md#image-tower-twin-plane"), arch(at="../ARCHITECTURE_GPU_TOWER.md#tower-encode-chains")]
 def private metal_tower_blocks_form(t : AudioTower; var s : EncoderState; npos : int64; form : TwForm) : bool {   // nolint:STYLE038 — the dispatch chain is the shape
-    if (!g_tw_env_tower) {
-        return tw_decline(MetalTowerDecline.knob)
-    }
-    return tw_decline(MetalTowerDecline.flavor) if (t.dev_backend != TowerDev.metal)
+    return tw_decline(MetalTowerDecline.flavor) if (cpu_flavor_pinned() || t.dev_backend != TowerDev.metal)
     let d = t.d_model
     let hs = d / t.n_head
     if (d % 64l != 0l || t.n_ff % 64l != 0l || hs % 64l != 0l || t.layers_off % 4l != 0l || t.layer_stride % 4l != 0l) {
@@ -1151,12 +1175,15 @@ def private fc_dev_attach(var c : FcGpuCtx; d : int64) : bool {
 
 let private TW_FC_CONV0_PIECE = "mt.fc.conv0"   //! the subsample front's first conv as its im2col GEMM's [ch][CONV0_KDP] panel
 
-//! The subsample front's first conv panel into its piece (`#tower-dev-block`): the host stager's [ch][CONV0_KDP] taps
+//! The subsample front's first conv panel into its piece (`#tower-dev-block`): the host stager's [ch][CONV0_KDP] taps off the
+//! staging's source rows (`TowerSrc.rows`, the conv's [nch][9] alone); false where the staging holds none
 [cold_path]
-def private tw_fc_conv0_bake(blob : PlaneF; c0_w, nch : int64; tap_major : bool; var b : TowerDevBuild) {
+def private tw_fc_conv0_bake(rows : PlaneF; nch : int64; tap_major : bool; var b : TowerDevBuild) : bool {
+    return false if (rows.n != nch * 9l)
     var inscope host : array<float>
-    tower_stage_conv0_panel(host, blob, c0_w, nch, CONV0_KDP, tap_major)
+    tower_stage_conv0_panel(host, rows, 0l, nch, CONV0_KDP, tap_major)
     tower_dev_put(b, TW_FC_CONV0_PIECE, unsafe(addr<uint8 const?>(host[0])), long_length(host) * 4l)
+    return true
 }
 
 //! one weighted GEMM of the chain on its route (`fc_route_mm`)
@@ -1219,12 +1246,13 @@ def private tw_q8_rg_boff(q : TwQ8Rg; woff : int64) : uint64 {
     return q.boffs[i]
 }
 
-//! the regions `rg` of `qblob` / `qscales` uploaded into `q` once a model, ascending by offset; true where the slab holds them, false where the buffer fails
+//! the regions `rg` of the running bake's source form written into `q`, ascending by offset; true where the slab holds them, false
+//! where the buffer fails
 [cold_path, arch(at="../ARCHITECTURE_GPU_TOWER.md#tower-encode-chains")]
-def private tw_q8_rg_attach(var q : TwQ8Rg; qblob : PlaneI8; qscales : PlaneF; var rg : array<Q8Region>) : bool {
-    return true if (st2_slab_current(q.slab, tw_q8_key(qblob, qscales)))
+def private tw_q8_rg_attach(var q : TwQ8Rg; var rg : array<Q8Region>) : bool {
+    return true if (st2_slab_current(q.slab, tw_src_key()))
     rg |> sort() <| cmp_by(_.woff)
-    let ok = tw_q8_attach_slab(q.slab, q.boffs, qblob, qscales, rg)
+    let ok = tw_q8_attach_slab(q.slab, q.boffs, rg)
     q.woffs |> reserve_resize(long_length(rg))
     for (i, r in range64(long_length(rg)), rg) {
         q.woffs[i] = r.woff
@@ -1232,12 +1260,10 @@ def private tw_q8_rg_attach(var q : TwQ8Rg; qblob : PlaneI8; qscales : PlaneF; v
     return ok
 }
 
-//! a q8 lane's slab and its regions' piece offsets (`#tower-dev-block`), attached once over the CPU-form planes; false where the slab cannot be made
+//! a q8 lane's slab and its regions' piece offsets (`#tower-dev-block`) off the running bake's source form; false where the slab cannot be made
 [cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
-def private tw_q8_rg_bake(var q : TwQ8Rg; qblob : PlaneI8; qscales : PlaneF; var rg : array<Q8Region>; var b : TowerDevBuild) : bool {
-    g_tw_bake_rowmajor = true
-    let built = tw_q8_rg_attach(q, qblob, qscales, rg)
-    g_tw_bake_rowmajor = false
+def private tw_q8_rg_bake(var q : TwQ8Rg; var rg : array<Q8Region>; var b : TowerDevBuild) : bool {
+    let built = tw_q8_rg_attach(q, rg)
     return false if (!built)
     tw_dev_put_slab(b, TW_FC_Q8_PIECE, q.slab)
     var inscope offs : array<int64>
@@ -1245,7 +1271,7 @@ def private tw_q8_rg_bake(var q : TwQ8Rg; qblob : PlaneI8; qscales : PlaneF; var
         offs |> push_from([w, int64(o)])
     }
     tower_dev_put(b, TW_FC_Q8_OFFS_PIECE, offs)
-    st2_slab_free(q.slab)   // the CPU form the slab was keyed by goes away after the bake
+    st2_slab_free(q.slab)   // the staging the slab was keyed by goes away after the bake
     return true
 }
 
@@ -1291,7 +1317,7 @@ def private tw_fc_kq_bind(woff : int64) : TwKqBind {
 
 def private tw_kq_key(fc : TwFc) : uint64 {
     let planes = hash_combine64(hash_combine64(intptr(plane_at(fc.kq, 0l)), uint64(fc.kq.n)), hash_combine64(intptr(plane_at(fc.ks, 0l)), uint64(fc.ks.n)))
-    return hash_combine64(planes, tw_q8_key(fc.qblob, fc.qscales))
+    return hash_combine64(planes, tw_src_key())
 }
 
 //! one K-quant member's seats staged at `cur` of `staging` - its superblocks, then its Metal-form scale rows - each record's bind set; returns the cursor past the member
@@ -1345,7 +1371,7 @@ def private tw_kq_stage_member(fc : TwFc; recs : array<Q8Region>; kf : KqFmt; va
 def private tw_fc_kq_attach(fc : TwFc) : bool {
     assert(!fc.kq_repacked, "the Metal kq slab stages disk-order superblocks alone; the seat declines an interleaved carrier ahead of this")
     let key = tw_kq_key(fc)
-    return true if (st2_slab_current(g_tw_kq_fc, key) && (fc.qblob.n == 0l || st2_slab_current(g_tw_q8_fc.slab, tw_q8_key(fc.qblob, fc.qscales))))
+    return true if (st2_slab_current(g_tw_kq_fc, key) && (fc.qblob.n == 0l || st2_slab_current(g_tw_q8_fc.slab, tw_src_key())))
     st2_slab_free(g_tw_kq_fc)
     var recs <- fc_kq_records(g_tw_fc_offs, fc.n_layer, fc.d, fc.ff, fc.front)
     let nrec = long_length(recs)
@@ -1361,7 +1387,7 @@ def private tw_fc_kq_attach(fc : TwFc) : bool {
         q8rid |> push(rid)
     }
     if (!empty(q8rg)) {
-        return false if (!tw_q8_attach_slab(g_tw_q8_fc.slab, g_tw_q8_fc.boffs, fc.qblob, fc.qscales, q8rg))
+        return false if (!tw_q8_attach_slab(g_tw_q8_fc.slab, g_tw_q8_fc.boffs, q8rg))
         for (i, rid in range64(long_length(q8rid)), q8rid) {
             g_tw_kq_fc_binds[rid].qoff = g_tw_q8_fc.boffs[i]
         }
@@ -1449,9 +1475,14 @@ def private tw_fc_dev_bind(fc : TwFc) : bool {
 //! lane a base mul_mm tile for every superblock member a carrier can hold, on the exact lane the half tensor GEMM its halfword
 //! planes read through - a lane the chain would decline maps the CPU image instead (`#tower-dev-block`)
 def private metal_gigaam_serves_model(e : GigaamModel) : bool {
-    return false if (!g_tw_env_tower || !metal_tower_init())
+    return false if (!tw_device_up("gigaam"))
+    if (e.ctc_f16 && !tw_half_ready()) {
+        return tower_flavor_fails(TowerDev.metal, "gigaam", "its F16 CTC head rides the half tensor GEMM on every lane, which this box's Metal toolchain did not compile (it carries no tensor ops)")
+    }
     return tw_fc_kq_tiles("GigaAM") if (e.kq_lane)
-    return e.q8 || (e.gemm_f16 && tw_half_pick("gigaam"))
+    return true if (e.q8)
+    return tw_half_pick("gigaam") if (e.gemm_f16)
+    return tower_flavor_fails(TowerDev.metal, "gigaam", "the exact lane of a carrier widened to f32 holds f32 block GEMMs, which no Metal chain reads; the q8 lane serves on this device")
 }
 
 //! a base mul_mm tile for every superblock member a carrier's kq lane can hold; false, said once, where `family`'s lane declines
@@ -1459,8 +1490,7 @@ def private tw_fc_kq_tiles(family : string) : bool {
     for (fmt in range(KQ_FMT_COUNT)) {
         let f = kq_fmt_of_slot(fmt)
         if (kq_sb(f) && !(kq_fmt_gpu_supported(f) && kq_has_mm_base_tile(f))) {
-            to_log(LOG_INFO, "dasLLAMA metal tower: {family}'s kq lane declines - the GEMMs' {f} member has no Metal tile on this device; the load maps the CPU image\n")
-            return false
+            return tower_flavor_fails(TowerDev.metal, family, "the kq lane's {f} member has no Metal tile on this device")
         }
     }
     return true
@@ -1469,9 +1499,7 @@ def private tw_fc_kq_tiles(family : string) : bool {
 //! a FastConformer kq lane's slabs and binds into their pieces (`#tower-dev-block`): the kq slab, every GEMM record's bind, the Q8_0 seats' slab; false where a slab cannot be made
 [cold_path]
 def private tw_fc_kq_bake(fc : TwFc; var b : TowerDevBuild) : bool {
-    g_tw_bake_rowmajor = true
     let built = tw_fc_kq_attach(fc)
-    g_tw_bake_rowmajor = false
     return false if (!built)
     tw_dev_put_slab(b, TW_FC_KQ_PIECE, g_tw_kq_fc)
     var inscope words : array<int64>
@@ -1485,12 +1513,23 @@ def private tw_fc_kq_bake(fc : TwFc; var b : TowerDevBuild) : bool {
     return true
 }
 
-//! GigaAM's Metal device block (`#tower-dev-block`): the attach's own builders run once over the CPU-form model - the q8 slab
-//! and its regions, the kq slab and its binds, the mel panel, an f32 CTC head's panel - each copied into its piece
+//! GigaAM's Metal device block (`#tower-dev-block`) off the GEMMs' source form `src` and the image's own planes `m`: the q8
+//! slab and its regions, the kq slab and its binds, the mel panel, an f32 CTC head's panel - each into its piece
 [cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
-def private metal_gigaam_bake(m : GigaamModel; var b : TowerDevBuild) : bool {
+def private metal_gigaam_bake(m : GigaamModel; src : TowerSrc; var b : TowerDevBuild) : bool {
+    g_tw_bake_src = src
+    let ok = tw_ga_bake(m, src, b)
+    g_tw_bake_src = TowerSrc()
+    return ok
+}
+
+[cold_path]
+def private tw_ga_bake(m : GigaamModel; src : TowerSrc; var b : TowerDevBuild) : bool {
     return false if (!metal_tower_init())
-    let fc = tw_fc_of_ga(m)
+    var fc = tw_fc_of_ga(m)
+    fc.qblob = src.q
+    fc.kq = src.kq
+    fc.ks = src.ks
     if (fc.kq_lane) {
         return false if (!tw_fc_kq_bake(fc, b))
     } elif (!tw_fc_q8_bake(fc, b)) {
@@ -1500,13 +1539,11 @@ def private metal_gigaam_bake(m : GigaamModel; var b : TowerDevBuild) : bool {
     return false if (tw_ga_mel_panel(m, g) == null)
     tw_dev_put_slab(b, TW_GA_MEL_PIECE, g_tw_ga_mel_panel)
     if (m.head == GigaamHead.ctc && !m.ctc_f16) {
-        return false if (tw_ga_ctc_panel(m, round_up(m.n_classes, 64l)) == null)
-        tw_dev_put_slab(b, TW_GA_CTC_PIECE, g_tw_ga_ctc_panel)
+        return false if (!metal_gigaam_ctc_bake(m, src.rows, b))
     }
     st2_slab_free(g_tw_q8_fc.slab)
     st2_slab_free(g_tw_kq_fc)
     st2_slab_free(g_tw_ga_mel_panel)
-    st2_slab_free(g_tw_ga_ctc_panel)
     return true
 }
 
@@ -1515,7 +1552,7 @@ def private metal_gigaam_bake(m : GigaamModel; var b : TowerDevBuild) : bool {
 def private tw_fc_q8_bake(fc : TwFc; var b : TowerDevBuild) : bool {
     return true if (!fc.q8)
     var inscope rg <- fc_q8_regions(g_tw_fc_offs, fc.n_layer, fc.d, fc.ff, fc.front, fc.proj)
-    return tw_q8_rg_bake(g_tw_q8_fc, fc.qblob, fc.qscales, rg, b)
+    return tw_q8_rg_bake(g_tw_q8_fc, rg, b)
 }
 
 //! a Metal image's chain weights bound off its pieces; the f16-only planes need the half tensor form, the f32 blob serves without it
@@ -2211,10 +2248,10 @@ def private tw_fc_front_convs(enc : MetalComputeEncoder?; var f : TwFcFront; bme
 
 //! The canary front whole, off the windowed frames `st.xw`, as ONE command buffer: the mel, the subsample stack and the
 //! input projection into `st.x`, the CPU front's stages in its order. A stage's valid rows are its conv's image height:
-//! a row past them reads as the zero the CPU masks it to. Answers the encoder rows, or -1 where the CPU front runs.
+//! a row past them reads as the zero the CPU masks it to. Answers the encoder rows, or -1 where it declined: the CPU front runs a CPU image's, a Metal image's refuses by name.
 [hot_path, arch(at="../ARCHITECTURE_GPU_TOWER.md#tower-encode-chains")]
 def private metal_canary_front(t : CanaryEncoder; var st : CanaryState) : int64 {   // nolint:STYLE038 — the dispatch chain is the shape
-    if (!g_tw_env_tower || t.dev_backend != TowerDev.metal) {
+    if (cpu_flavor_pinned() || t.dev_backend != TowerDev.metal) {
         return -1l
     }
     let d = t.d_model
@@ -2317,11 +2354,11 @@ def private metal_canary_front(t : CanaryEncoder; var st : CanaryState) : int64 
     return ran ? tt : -1l
 }
 
-let private PK_FRONT_MAX_BYTES = 1073741824l   //!< the first conv's output a clip may ask of the device (~5 minutes of audio): a longer clip keeps the CPU front
+let private PK_FRONT_MAX_BYTES = 1073741824l   //!< the first conv's output a clip may ask of the device (~5 minutes of audio): a longer clip's encode refuses by name
 
 //! The parakeet encode whole - the subsample front, the pre-projection and the block loop - as ONE command
 //! buffer off the mel, the CPU chain's stages in its order. Answers the frame count, or -1 with nothing counted
-//! where the front cannot serve: the CPU front runs then, and the block seat answers for itself.
+//! where the front cannot serve: the CPU chain runs a CPU image's then (a Metal image's refuses by name), and the block seat answers for itself.
 [hot_path, arch(at="../ARCHITECTURE_GPU_TOWER.md#tower-encode-chains")]
 def private metal_parakeet_encode(t : ParakeetModel; var st : ParakeetState) : int64 {   // nolint:STYLE038 — the dispatch chain is the shape
     return -1l if (!tw_seat_gate(t.dev_backend))
@@ -2526,7 +2563,7 @@ def metal_gigaam_mel(m : GigaamModel; samples : array<float>; @exact_size var me
     let g = tw_ga_mel_geo(m)
     let n_in = long_length(samples)
     let n_len = gigaam_mel_frames(m, n_in)
-    if (!g_tw_env_tower || !tw_ga_mel_shape_ok(m, g, n_in, n_len) || !metal_tower_init() || !pf_ga_mel_ready()) {
+    if (cpu_flavor_pinned() || !tw_ga_mel_shape_ok(m, g, n_in, n_len) || !metal_tower_init() || !pf_ga_mel_ready()) {
         return -1l
     }
     var bpan = tw_ga_mel_panel(m, g)
@@ -2639,48 +2676,37 @@ def private metal_gigaam_encode(m : GigaamModel; var st : GigaamState; samples :
     return tt
 }
 
-var private g_tw_ga_ctc_panel : St2SlabBase   //!< the served gigaam CTC head as one buffer: the weights [ncp][d], the bias [nc] behind them
 var private g_tw_ga_ctcs = 0l                 //!< gigaam CTC heads the device served
 
 //! The gigaam CTC heads the device served (`metal_gigaam_ctc`); cells assert deltas.
 def metal_tower_ga_ctcs() : int64 => g_tw_ga_ctcs
 
-//! the CTC head's planes, built once a model: the weights' rows padded to the GEMM's 64-row column tile with zero rows, the
-//! bias behind them at `ncp * d`; null where the buffer cannot be made
-def private tw_ga_ctc_panel(m : GigaamModel; ncp : int64) : MetalBuffer? {
-    return tw_dev_buffer(m.dev, m.devplan, TW_GA_CTC_PIECE, m.image_map != null) if (m.dev_backend == TowerDev.metal)
-    let key = hash_combine64(tw_plane_key(m.blob), hash_combine64(uint64(m.ctc_w), uint64(m.n_classes)))
-    return g_tw_ga_ctc_panel.buf if (st2_slab_current(g_tw_ga_ctc_panel, key))
-    return tw_ga_ctc_panel_build(m, ncp, key)
-}
+//! the Metal image's CTC head piece; null where the image holds none
+def private tw_ga_ctc_panel(m : GigaamModel) : MetalBuffer? => tw_dev_buffer(m.dev, m.devplan, TW_GA_CTC_PIECE, m.image_map != null)
 
+//! The f32 CTC head's piece off the staging's source rows (`TowerSrc.rows`: the weights [nc][d], the bias [nc]): the weights'
+//! rows padded to the GEMM's 64-row column tile with zero rows, the bias behind them at `ncp * d`; false where the staging holds none
 [cold_path]
-def private tw_ga_ctc_panel_build(m : GigaamModel; ncp : int64; key : uint64) : MetalBuffer? {
-    st2_slab_free(g_tw_ga_ctc_panel)
+def metal_gigaam_ctc_bake(m : GigaamModel; rows : PlaneF; var b : TowerDevBuild) : bool {
     let d = m.d_model
     let nc = m.n_classes
-    var panel = metal_new_buffer(g_dev, uint64((ncp * d + nc) * 4l))
-    return null if (panel == null)
+    let ncp = round_up(nc, 64l)
+    return false if (m.ctc_w >= 0l || rows.n != nc * d + nc)
+    var inscope p : array<float>
+    p |> reserve_resize(ncp * d + nc)
     unsafe {
-        var p = reinterpret<float?>(metal_buffer_contents(panel))
-        memcpy(p, reinterpret<void?>(plane_at(m.blob, m.ctc_w)), uint64(nc * d * 4l))
-        for (i in range64(nc * d, ncp * d)) {
-            p[i] = 0.0
-        }
-        memcpy(p + ncp * d, reinterpret<void?>(plane_at(m.blob, m.ctc_b)), uint64(nc * 4l))
+        memcpy(addr(p[0]), plane_at(rows, 0l), nc * d * 4l)
+        memcpy(addr(p[ncp * d]), plane_at(rows, nc * d), nc * 4l)
     }
-    g_tw_ga_ctc_panel.buf = panel
-    g_tw_ga_ctc_panel.key = key
-    g_tw_ga_ctc_panel.bytes = uint64((ncp * d + nc) * 4l)
-    return panel
+    tower_dev_put(b, TW_GA_CTC_PIECE, p)
+    return true
 }
 
 //! GigaAM's CTC head as ONE command buffer (`#gigaam-planes`): the GEMM over the head's own plane and the encode's rows, then
 //! the pick - each frame's biased argmax and plog read back into ``st.picks`` / ``st.plogs``. False declines, the knob uncounted.
 [hot_path, arch(at="../ARCHITECTURE_GPU_TOWER.md#tower-encode-chains")]
 def private metal_gigaam_ctc(m : GigaamModel; var st : GigaamState; n_frames : int64) : bool {
-    return false if (!g_tw_env_tower)
-    return tw_decline(MetalTowerDecline.flavor) if (m.dev_backend != TowerDev.metal)
+    return tw_decline(MetalTowerDecline.flavor) if (cpu_flavor_pinned() || m.dev_backend != TowerDev.metal)
     let d = m.d_model
     let nc = m.n_classes
     let ncp = round_up(nc, 64l)
@@ -2692,7 +2718,7 @@ def private metal_gigaam_ctc(m : GigaamModel; var st : GigaamState; n_frames : i
         return tw_decline(MetalTowerDecline.device)
     }
     let mapped = m.image_map != null
-    var bw = half ? plane_buffer(g_dev, unsafe(reinterpret<void?>(plane_at(m.wblob, 0l))), uint64(length(m.wblob) * 2l), mapped) : tw_ga_ctc_panel(m, ncp)
+    var bw = half ? plane_buffer(g_dev, unsafe(reinterpret<void?>(plane_at(m.wblob, 0l))), uint64(length(m.wblob) * 2l), mapped) : tw_ga_ctc_panel(m)
     var bb = half ? plane_buffer(g_dev, unsafe(reinterpret<void?>(plane_at(m.blob, 0l))), uint64(length(m.blob) * 4l), mapped) : bw
     if (bw == null || bb == null) {
         return tw_decline(MetalTowerDecline.memory)
@@ -2786,9 +2812,17 @@ def private tw_front_bake_mel(var host : array<uint8>; var scratch : MetalBuffer
     }
 }
 
-//! Canary's Metal device block (`#tower-dev-block`): the front's DFT and filterbank panels, its first conv panel, the q8 lane's slab
+//! Canary's Metal device block (`#tower-dev-block`) off the GEMMs' source form `src`: the front's DFT and filterbank panels, its first conv panel, the q8 lane's slab
 [cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
-def private metal_canary_bake(t : CanaryEncoder; var b : TowerDevBuild) : bool {
+def private metal_canary_bake(t : CanaryEncoder; src : TowerSrc; var b : TowerDevBuild) : bool {
+    g_tw_bake_src = src
+    let ok = tw_cn_bake(t, src, b)
+    g_tw_bake_src = TowerSrc()
+    return ok
+}
+
+[cold_path]
+def private tw_cn_bake(t : CanaryEncoder; src : TowerSrc; var b : TowerDevBuild) : bool {
     return false if (!metal_tower_init())
     let lay = cn_front_lay(t)
     var scratch = metal_new_buffer(g_dev, uint64(lay.total))
@@ -2797,27 +2831,41 @@ def private metal_canary_bake(t : CanaryEncoder; var b : TowerDevBuild) : bool {
     tw_front_bake_mel(host, scratch, lay, t.twiddles, t.filters, t.n_fb, t.n_fft, t.n_mel)
     release_handle(scratch)
     tower_dev_put(b, TW_CN_FRONT_PIECE, unsafe(addr<uint8 const?>(host[0])), lay.total)
-    tw_fc_conv0_bake(t.blob, t.c0_w, t.n_sub_ch, false, b)
-    return tw_fc_q8_bake(tw_fc_of_cn(t), b)
+    return false if (!tw_fc_conv0_bake(src.rows, t.n_sub_ch, false, b))
+    var fc = tw_fc_of_cn(t)
+    fc.qblob = src.q
+    return tw_fc_q8_bake(fc, b)
 }
 
-//! Parakeet's Metal device block (`#tower-dev-block`): the front's first conv panel, the transducer decoder's halves, the q8 lane's slab or the kq lane's slabs and binds
+//! Parakeet's Metal device block (`#tower-dev-block`) off the GEMMs' source form `src`: the front's first conv panel, the q8 lane's slab or the kq lane's slabs and binds
 [cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
-def private metal_parakeet_bake(t : ParakeetModel; var b : TowerDevBuild) : bool {
-    return false if (!metal_tower_init())
-    tw_fc_conv0_bake(t.blob, t.c0_w, t.n_sub_ch, true, b)
-    let fc = tw_fc_of_pk(t)
+def private metal_parakeet_bake(t : ParakeetModel; src : TowerSrc; var b : TowerDevBuild) : bool {
+    g_tw_bake_src = src
+    let ok = tw_pk_bake(t, src, b)
+    g_tw_bake_src = TowerSrc()
+    return ok
+}
+
+[cold_path]
+def private tw_pk_bake(t : ParakeetModel; src : TowerSrc; var b : TowerDevBuild) : bool {
+    return false if (!metal_tower_init() || !tw_fc_conv0_bake(src.rows, t.n_sub_ch, true, b))
+    var fc = tw_fc_of_pk(t)
+    fc.qblob = src.q
+    fc.kq = src.kq
+    fc.ks = src.ks
     return tw_fc_q8_bake(fc, b) if (!fc.kq_lane)
     let baked = tw_fc_kq_bake(fc, b)
-    st2_slab_free(g_tw_q8_fc.slab)   // the CPU form the slabs were keyed by goes away after the bake
+    st2_slab_free(g_tw_q8_fc.slab)
     st2_slab_free(g_tw_kq_fc)
     return baked
 }
 
 //! gemma4a's Metal device block (`#tower-dev-block`): the chunk's front panels, each staged into scratch and copied to its offset, then the q8 slab
+//! off the GEMMs' source form `src`
 [cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
-def private metal_gemma4a_bake(t : Gemma4aEncoder; var b : TowerDevBuild) : bool {
-    return false if (!metal_tower_init())
+def private metal_gemma4a_bake(t : Gemma4aEncoder; src : TowerSrc; var b : TowerDevBuild) : bool {
+    let n_c0 = t.sub_ch0 * 9l
+    return false if (!metal_tower_init() || src.rows.n != n_c0 + t.sub_ch1 * n_c0)
     let lay = g4a_front_lay(t)
     var scratch = metal_new_buffer(g_dev, uint64(lay.total))
     return false if (scratch == null)
@@ -2825,9 +2873,9 @@ def private metal_gemma4a_bake(t : Gemma4aEncoder; var b : TowerDevBuild) : bool
     tw_front_bake_mel(host, scratch, lay, t.twiddles, t.filters, t.n_bins, (t.n_bins - 1l) * 2l, t.n_mel)
     unsafe {
         let sp = reinterpret<uint8 const?>(metal_buffer_contents(scratch))
-        upload_rows_strided(scratch, plane_at(t.blob, t.c0_w), t.sub_ch0, 9l, 32l)
+        upload_rows_strided(scratch, plane_at(src.rows, 0l), t.sub_ch0, 9l, 32l)
         memcpy(addr(host[lay.w0]), sp, t.sub_ch0 * 32l * 4l)
-        upload_rows_padded(scratch, reinterpret<void?>(plane_at(t.blob, t.c1_w)), t.sub_ch1, round_up(t.sub_ch1, 64l), t.sub_ch0 * 9l)
+        upload_rows_padded(scratch, reinterpret<void?>(plane_at(src.rows, n_c0)), t.sub_ch1, round_up(t.sub_ch1, 64l), n_c0)
         memcpy(addr(host[lay.w1]), sp, lay.total - lay.w1)
     }
     release_handle(scratch)
@@ -2835,7 +2883,10 @@ def private metal_gemma4a_bake(t : Gemma4aEncoder; var b : TowerDevBuild) : bool
     delete host
     return true if (!t.q8)
     var inscope rg <- gemma4a_all_regions(t)
-    return tw_q8_rg_bake(g_tw_q8_g4a, t.qblob, t.qscales, rg, b)
+    g_tw_bake_src = src
+    let ok = tw_q8_rg_bake(g_tw_q8_g4a, rg, b)
+    g_tw_bake_src = TowerSrc()
+    return ok
 }
 
 //! the DFT's transposed twiddle panel [rows_pad x kstride]: row n (a bin, real rows then imaginary) the twiddles' column n, pads zero
@@ -3117,9 +3168,7 @@ def private g4v_ends_land(t : Gemma4vTower; var e : G4vEnds; ran : bool; var s :
 // trio at uend = npos / scale 1. The stem and the tail ride the same command buffer (`g4v_ends_make`); both lanes serve.
 [hot_path, arch(at="../ARCHITECTURE_GPU_TOWER.md#tower-encode-chains")]
 def private metal_gemma4v_blocks(t : Gemma4vTower; var s : Gemma4vState; planes : array<float>; w, h, npos : int64) : bool {   // nolint:STYLE038 — the dispatch chain is the shape
-    if (!g_tw_env_tower) {
-        return tw_decline(MetalTowerDecline.knob)
-    }
+    return tw_decline(MetalTowerDecline.flavor) if (cpu_flavor_pinned())
     let d = t.n_embd
     let hs = d / t.n_head
     let ff = t.n_ff
@@ -3255,10 +3304,10 @@ def private metal_gemma4v_blocks(t : Gemma4vTower; var s : Gemma4vState; planes 
     return true
 }
 
-def private metal_tower_serves() : bool => g_tw_env_tower
+def private metal_tower_serves() : bool => !cpu_flavor_pinned()
 
 //! GigaAM's exact lane serves on this device: the tower on and the half tensor GEMM its halfword planes read through compiled
-def private metal_gigaam_exact_serves() : bool => g_tw_env_tower && metal_tower_init() && tw_half_ready()
+def private metal_gigaam_exact_serves() : bool => metal_tower_init() && tw_half_ready()
 
 //! the gemma3v projector tail's device rows: the pooled rows, the soft tokens, the soft-norm's weight row
 struct private G3vTail {
@@ -3331,9 +3380,7 @@ def private g3v_tail_land(t : Gemma3vTower; var tl : G3vTail; ran : bool; var s 
 // scale stays 1/sqrt(72)); ffn serves at the layout's ff_pad. The stem and the tail ride the same command buffer (`g3v_tail_make`); both lanes serve.
 [hot_path, arch(at="../ARCHITECTURE_IMAGE_GPU_PLANES.md#image-tower-twin-plane"), arch(at="../ARCHITECTURE_GPU_TOWER.md#tower-attn-routes"), arch(at="../ARCHITECTURE_GPU_TOWER.md#tower-encode-chains")]
 def private metal_gemma3v_blocks(t : Gemma3vTower; var s : Gemma3vState; planes : array<float>; w, h, npos : int64) : bool {   // nolint:STYLE038 — the dispatch chain is the shape
-    if (!g_tw_env_tower) {
-        return tw_decline(MetalTowerDecline.knob)
-    }
+    return tw_decline(MetalTowerDecline.flavor) if (cpu_flavor_pinned())
     let d = t.n_embd
     let hs = d / t.n_head
     let ff = t.ff_pad
@@ -3343,7 +3390,7 @@ def private metal_gemma3v_blocks(t : Gemma3vTower; var s : Gemma3vState; planes 
         return tw_decline(MetalTowerDecline.shape)
     }
     return tw_decline(MetalTowerDecline.flavor) if (t.q8 && t.dev_backend != TowerDev.metal)
-    if (!metal_tower_init() || !tw_q8_vis_ready(t)) {   // per-encode: re-arms after any shutdown seat
+    if (!metal_tower_init() || !tw_q8_vis_ready(t) || (g3v_half(t) && !tw_half_ready())) {   // per-encode: re-arms after any shutdown seat
         return tw_decline(MetalTowerDecline.device)
     }
     residency_flush()   // pin/commit before the first submission (the post-CPU-window slack)
@@ -3352,7 +3399,7 @@ def private metal_gemma3v_blocks(t : Gemma3vTower; var s : Gemma3vState; planes 
     let dp = t.n_head * hs_pad   // the padded attention width
     let mapped = t.image_map != null
     var bblob = plane_buffer(g_dev, unsafe(reinterpret<void?>(plane_at(t.blob, 0l))), uint64(length(t.blob) * 4l), mapped)
-    let f16_route = !t.q8 && g_tw_env_tower_f16 && length(t.wblob) > 0l && pf_hmm_ready()
+    let f16_route = g3v_half(t)
     let flash = g_tw_env_tower_flash && hs == 72l && npos % 64l == 0l && pf_tower_flash_ready()
     let bytes_row = uint64(mp * d * 4l)
     let bytes_rowp = uint64(mp * dp * 4l)
@@ -3488,7 +3535,7 @@ def private metal_gemma3v_blocks(t : Gemma3vTower; var s : Gemma3vState; planes 
     return true
 }
 
-//! One block/merger GEMM: f16/bf16 read W from the baked twin plane at the f32 route's element
+//! One block/merger GEMM: f16/bf16 read W from the image's halfword plane at the GEMM's element
 //! offset (bytes x2), X converting into the shared xh panel where the form takes it; f32 =
 //! enc_f32_mm. `cvt` false reuses the panel a previous site converted.
 [arch(at="../ARCHITECTURE_IMAGE_GPU_PLANES.md#image-tower-twin-plane")]
@@ -3512,9 +3559,7 @@ def private tw_mm(enc : MetalComputeEncoder?; f16w, bf16w : bool; bwh, bblob : M
 // (hazard-ordered), the tail merger follows, ONE readback lands proj outputs for the scatter.
 [hot_path, arch(at="../ARCHITECTURE_IMAGE_GPU_PLANES.md#image-tower-twin-plane"), arch(at="../ARCHITECTURE_GPU_TOWER.md#tower-attn-routes"), arch(at="../ARCHITECTURE_GPU_TOWER.md#tower-encode-chains")]
 def private metal_qwen3v_blocks(t : Qwen3vTower; var s : Qwen3vState; planes : array<float>; w, h, npos : int64) : bool {   // nolint:STYLE038 — the dispatch chain is the shape
-    if (!g_tw_env_tower) {
-        return tw_decline(MetalTowerDecline.knob)
-    }
+    return tw_decline(MetalTowerDecline.flavor) if (cpu_flavor_pinned())
     let d = t.n_embd
     let hs = d / t.n_head
     let ff = t.ff_pad
@@ -3526,7 +3571,7 @@ def private metal_qwen3v_blocks(t : Qwen3vTower; var s : Qwen3vState; planes : a
         return tw_decline(MetalTowerDecline.shape)
     }
     return tw_decline(MetalTowerDecline.flavor) if (t.q8 && t.dev_backend != TowerDev.metal)
-    if (!metal_tower_init() || !tw_q8_vis_ready(t)) {   // per-encode: re-arms after any shutdown seat
+    if (!metal_tower_init() || !tw_q8_vis_ready(t) || (q3v_half(t) && !t.blk_bf16 && !tw_half_ready())) {   // per-encode: re-arms after any shutdown seat
         return tw_decline(MetalTowerDecline.device)
     }
     residency_flush()   // pin/commit before the first submission (the post-CPU-window slack)
@@ -3567,11 +3612,9 @@ def private metal_qwen3v_blocks(t : Qwen3vTower; var s : Qwen3vState; planes : a
     var bm4b = pool_acquire_pinned(g_tw_pool, g_dev, bytes_m4)    // fc1/mm0 out, GELU'd in place
     var btail = pool_acquire_pinned(g_tw_pool, g_dev, bytes_pr)
     var btap = nds > 0l ? pool_acquire_pinned(g_tw_pool, g_dev, uint64(nds) * bytes_pr) : null
-    let twin = g_tw_env_tower_f16 && length(t.wblob) > 0l
-    let f16_route = !t.q8 && twin && !t.blk_bf16 && pf_hmm_ready()
-    //! the bf16 builder has no y-offset seat, so a deepstack tap 1+ would silently split one
-    //! encode across the bf16 and f32 routes - refuse the pairing until a seat exists
-    let bf16_route = !t.q8 && twin && t.blk_bf16 && nds == 0l
+    let f16_route = q3v_half(t) && !t.blk_bf16
+    //! the bf16 builder has no y-offset seat, so the mint keeps a tapped bf16 tower's GEMMs f32 (no `wblob`)
+    let bf16_route = q3v_half(t) && t.blk_bf16
     let bytes_xh = uint64(max(mp * ff, mp4 * 4l * d) * 2l)
     var bxh = (f16_route || (bf16_route && pf_bf16_half_ready()) || (t.q8 && pf_q8_mm_half())) ? pool_acquire_pinned(g_tw_pool, g_dev, bytes_xh) : null
     var bwh = (f16_route || bf16_route) ? plane_buffer(g_dev, unsafe(reinterpret<void?>(plane_at(t.wblob, 0l))), uint64(length(t.wblob) * 2l), mapped) : null
@@ -3716,9 +3759,7 @@ def private metal_qwen3v_blocks(t : Qwen3vTower; var s : Qwen3vState; planes : a
 //! blocks, swiglu FFN at ff_pad, the merger tail; ONE readback lands sorted proj rows in s.mout.
 [hot_path, arch(at="../ARCHITECTURE_IMAGE_GPU_PLANES.md#image-tower-twin-plane"), arch(at="../ARCHITECTURE_GPU_TOWER.md#tower-attn-routes"), arch(at="../ARCHITECTURE_GPU_TOWER.md#tower-encode-chains")]
 def private metal_qwen25v_blocks(t : Qwen25vTower; var s : Qwen25vState; planes : array<float>; w, h, npos : int64) : bool {   // nolint:STYLE038 — the dispatch chain is the shape
-    if (!g_tw_env_tower) {
-        return tw_decline(MetalTowerDecline.knob)
-    }
+    return tw_decline(MetalTowerDecline.flavor) if (cpu_flavor_pinned())
     let d = t.n_embd
     let hs = d / t.n_head
     let ff = t.ff_pad
@@ -3733,7 +3774,7 @@ def private metal_qwen25v_blocks(t : Qwen25vTower; var s : Qwen25vState; planes 
             || npos % 4l != 0l || pd % 64l != 0l || max_wr > 64l) {
         return tw_decline(MetalTowerDecline.shape)
     }
-    if (!metal_tower_init() || !pf_tower_win_ready()) {   // per-encode: re-arms after any shutdown seat
+    if (!metal_tower_init() || !pf_tower_win_ready() || (q25v_half(t) && !t.blk_bf16 && !tw_half_ready())) {   // per-encode: re-arms after any shutdown seat
         return tw_decline(MetalTowerDecline.device)
     }
     residency_flush()   // pin/commit before the first submission (the post-CPU-window slack)
@@ -3746,9 +3787,8 @@ def private metal_qwen25v_blocks(t : Qwen25vTower; var s : Qwen25vState; planes 
     let rows_ext = max(mp, mp4 * 4l)   //! bx/bxb double as the [nout x 4d] merged view - pad rows beyond mp
     let mapped = t.image_map != null
     var bblob = plane_buffer(g_dev, unsafe(reinterpret<void?>(plane_at(t.blob, 0l))), uint64(length(t.blob) * 4l), mapped)
-    let twin = g_tw_env_tower_f16 && length(t.wblob) > 0l
-    let f16_route = twin && !t.blk_bf16 && pf_hmm_ready()
-    let bf16_route = twin && t.blk_bf16
+    let f16_route = q25v_half(t) && !t.blk_bf16
+    let bf16_route = q25v_half(t) && t.blk_bf16
     let bytes_row = uint64(rows_ext * d * 4l)
     let bytes_rowp = uint64(mp * dp * 4l)
     let bytes_rowk = uint64(nk64 * dp * 4l)   //! K panel: the QK grid walks nk64 key rows, past mp
@@ -3904,36 +3944,26 @@ def private metal_qwen25v_blocks(t : Qwen25vTower; var s : Qwen25vState; planes 
 }
 
 var private g_tw_conv1_pad : St2SlabBase   //!< the served whisper-class tower's first conv with its columns zero-padded to the 32 lattice
+var private g_tw_conv1_piece_fault = false
 
-//! The first conv's weight rows at `k1` columns - the file's 3 x n_mel and zeros past them - on the device, once a tower:
-//! the im2col pass pads its rows to the same lattice with zeros. Null where the buffer cannot be made.
+//! Test seat: a whisper-class bake leaves its stem's first conv piece out of the block, as a malformed image would; old seat back
 [cold_path]
-def private tw_conv1_pad_attach(t : AudioTower; k1 : int64) : MetalBuffer? {
-    let key = (t.dev_backend == TowerDev.metal ? hash_combine64(intptr(plane_at(t.dev, 0l)), uint64(t.dev.n))
-        : hash_combine64(tw_plane_key(t.fblob), uint64(t.conv1_w_off)))
+def set_metal_conv1_piece_fault_(on : bool) : bool {
+    let was = g_tw_conv1_piece_fault
+    g_tw_conv1_piece_fault = on
+    return was
+}
+
+//! The Metal image's first conv piece (`AUDIO_CONV1_PIECE`: the weight rows at the 32 lattice, the file's 3 x n_mel and zeros
+//! past them), bound once a tower; null where the image holds none
+[cold_path]
+def private tw_conv1_pad_attach(t : AudioTower) : MetalBuffer? {
+    let key = hash_combine64(intptr(plane_at(t.dev, 0l)), uint64(t.dev.n))
     return g_tw_conv1_pad.buf if (st2_slab_current(g_tw_conv1_pad, key))
     st2_slab_free(g_tw_conv1_pad)
-    if (t.dev_backend == TowerDev.metal) {
-        var piece = tw_dev_buffer(t.dev, t.devplan, TW_AUD_CONV1_PIECE, t.image_map != null)
-        g_tw_conv1_pad = St2SlabBase(buf = piece, key = key, borrowed = true)
-        return piece
-    }
-    let d = t.d_model
-    let k = 3l * t.n_mel
-    var pad = metal_new_buffer(g_dev, uint64(d * k1 * 4l))
-    return null if (pad == null)
-    unsafe {
-        var p = reinterpret<float?>(metal_buffer_contents(pad))
-        for (r in range64(d)) {
-            for (c in range64(k1)) {
-                p[r * k1 + c] = c < k ? t.fblob[t.conv1_w_off + r * k + c] : 0.0
-            }
-        }
-    }
-    g_tw_conv1_pad.buf = pad
-    g_tw_conv1_pad.key = key
-    g_tw_conv1_pad.bytes = uint64(d * k1 * 4l)
-    return pad
+    var piece = tw_dev_buffer(t.dev, t.devplan, AUDIO_CONV1_PIECE, t.image_map != null)
+    g_tw_conv1_pad = St2SlabBase(buf = piece, key = key, borrowed = true)
+    return piece
 }
 
 //! the stem's second conv as a GEMM over its im2col rows: the device q8 blob's region on a q8 tower, the halfwords in `bwh` on
@@ -3955,7 +3985,7 @@ def private conv2_mm(enc : MetalComputeEncoder?; t : AudioTower; bblob, bwh, bx2
 // silent false (no counter noise — the CPU conv serves and the blocks still ride the GPU).
 [hot_path, arch(at = "../ARCHITECTURE_GPU_TOWER.md#tower-encode-chains")]
 def private metal_conv_frontend(t : AudioTower; var s : EncoderState; mel : MelChunk) : bool {
-    if (!g_tw_env_tower || t.dev_backend != TowerDev.metal) {
+    if (cpu_flavor_pinned() || t.dev_backend != TowerDev.metal) {
         return false
     }
     let tin = AUDIO_CHUNK_FRAMES
@@ -3967,7 +3997,7 @@ def private metal_conv_frontend(t : AudioTower; var s : EncoderState; mel : MelC
     if (d % 64l != 0l || (3l * d) % 32l != 0l || !metal_tower_init() || (t.q8 && !tw_q8_ready(t)) || (t.gemm_f16 && !tw_half_ready())) {
         return false
     }
-    var bw1 = k1 == 3l * nm ? null : tw_conv1_pad_attach(t, k1)
+    var bw1 = k1 == 3l * nm ? null : tw_conv1_pad_attach(t)
     if (k1 != 3l * nm && bw1 == null) {
         return false
     }
@@ -4039,68 +4069,69 @@ def private metal_conv_frontend(t : AudioTower; var s : EncoderState; mel : MelC
 // padded to ncp=pad64(n_ch), conv1's K padded to 32, biases padded with zeros.
 var private g_tw_q3a_wpad : St2SlabBase
 
+//! the Metal image's padded conv piece bound once a tower; false where the image holds none
 [cold_path]
 def private q3a_wpad_attach(t : Qwen3aTower) : bool {
-    let dev = t.core.dev_backend == TowerDev.metal
-    let key = dev ? hash_combine64(intptr(plane_at(t.core.dev, 0l)), uint64(t.core.dev.n)) : tw_plane_key(t.cblob)
+    let key = hash_combine64(intptr(plane_at(t.core.dev, 0l)), uint64(t.core.dev.n))
     return true if (st2_slab_current(g_tw_q3a_wpad, key))
     st2_slab_free(g_tw_q3a_wpad)
-    if (dev) {
-        var piece = tw_dev_buffer(t.core.dev, t.core.devplan, TW_Q3A_WPAD_PIECE, t.image_map != null)
-        g_tw_q3a_wpad = St2SlabBase(buf = piece, key = key, borrowed = true)
-        return piece != null
-    }
+    var piece = tw_dev_buffer(t.core.dev, t.core.devplan, TW_Q3A_WPAD_PIECE, t.image_map != null)
+    g_tw_q3a_wpad = St2SlabBase(buf = piece, key = key, borrowed = true)
+    return piece != null
+}
+
+//! The padded conv piece off the staging's source rows (`TowerSrc.rows`, `q3a_convs_len`: each conv's weights then bias): c1
+//! [ncp][32] with 9 real K columns, c2 / c3 [ncp][9 nch], then the three biases at ncp each, zeros elsewhere; false where the
+//! staging holds no such rows
+[cold_path]
+def private q3a_wpad_bake(t : Qwen3aTower; rows : PlaneF; var b : TowerDevBuild) : bool {
     let nch = t.n_ch
+    return false if (t.c1_w_off >= 0l || rows.n != q3a_convs_len(nch))
     let ncp = round_up(nch, 64l)
     let ka2 = 9l * nch
-    let total = ncp * 32l + 2l * ncp * ka2 + 3l * ncp
-    var wpad = metal_new_buffer(g_dev, uint64(total * 4l))
-    if (wpad == null) {
-        return false
-    }
-    unsafe {
-        var p = reinterpret<float?>(metal_buffer_contents(wpad))
-        for (i in range64(total)) {
-            p[i] = 0.0
-        }
-        for (oc in range64(nch)) {   // c1: [ncp][32], 9 real K columns
-            for (k in range64(9l)) {
-                p[oc * 32l + k] = t.cblob[t.c1_w_off + oc * 9l + k]
-            }
-        }
-        let o2 = ncp * 32l
-        let o3 = o2 + ncp * ka2
-        for (oc in range64(nch)) {   // c2/c3: [ncp][9*nch], dense K
-            for (k in range64(ka2)) {
-                p[o2 + oc * ka2 + k] = t.cblob[t.c2_w_off + oc * ka2 + k]
-                p[o3 + oc * ka2 + k] = t.cblob[t.c3_w_off + oc * ka2 + k]
-            }
-        }
-        let o4 = o3 + ncp * ka2
-        for (oc in range64(nch)) {   // padded biases
-            p[o4 + oc] = t.cblob[t.c1_b_off + oc]
-            p[o4 + ncp + oc] = t.cblob[t.c2_b_off + oc]
-            p[o4 + 2l * ncp + oc] = t.cblob[t.c3_b_off + oc]
+    let r1b = nch * 9l
+    let r2w = r1b + nch
+    let r2b = r2w + nch * ka2
+    let r3w = r2b + nch
+    let r3b = r3w + nch * ka2
+    var inscope p : array<float>
+    p |> reserve_resize(ncp * 32l + 2l * ncp * ka2 + 3l * ncp)
+    for (oc in range64(nch)) {   // c1: [ncp][32], 9 real K columns
+        for (k in range64(9l)) {
+            p[oc * 32l + k] = rows[oc * 9l + k]
         }
     }
-    g_tw_q3a_wpad.buf = wpad
-    g_tw_q3a_wpad.key = key
-    g_tw_q3a_wpad.bytes = uint64(total * 4l)
+    let o2 = ncp * 32l
+    let o3 = o2 + ncp * ka2
+    for (oc in range64(nch)) {   // c2/c3: [ncp][9*nch], dense K
+        for (k in range64(ka2)) {
+            p[o2 + oc * ka2 + k] = rows[r2w + oc * ka2 + k]
+            p[o3 + oc * ka2 + k] = rows[r3w + oc * ka2 + k]
+        }
+    }
+    let o4 = o3 + ncp * ka2
+    for (oc in range64(nch)) {   // padded biases
+        p[o4 + oc] = rows[r1b + oc]
+        p[o4 + ncp + oc] = rows[r2b + oc]
+        p[o4 + 2l * ncp + oc] = rows[r3b + oc]
+    }
+    tower_dev_put(b, TW_Q3A_WPAD_PIECE, p)
     return true
 }
 
 let private TW_Q3A_WPAD_PIECE = "mt.q3a.wpad"   //! qwen3a's padded conv weights and biases in a Metal device block
 
-//! qwen3a's Metal device block (`#tower-dev-block`): the core's pieces, the front's padded conv weights the attach builds, and on
-//! the q8 lane the conv-out and projector GEMMs' slab
+//! qwen3a's Metal device block (`#tower-dev-block`) off the GEMMs' source form `src`: the core's pieces, the front's padded conv
+//! weights the attach builds, and on the q8 lane the conv-out and projector GEMMs' slab (`src.xq` / `src.xs16`)
 [cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
-def private metal_qwen3a_bake(t : Qwen3aTower; var b : TowerDevBuild) : bool {
-    return false if (!metal_audio_tower_bake_into(t.core, false, b) || !q3a_wpad_attach(t))
-    tw_dev_put_slab(b, TW_Q3A_WPAD_PIECE, g_tw_q3a_wpad)
-    st2_slab_free(g_tw_q3a_wpad)
+def private metal_qwen3a_bake(t : Qwen3aTower; src : TowerSrc; var b : TowerDevBuild) : bool {
+    return false if (!metal_audio_tower_bake_into(t.core, src, false, b) || !q3a_wpad_bake(t, src.rows, b))
     return true if (!t.cq8)
     var inscope rg <- tower_q3a_regions(t, true)
-    return tw_q8_rg_bake(g_tw_q8_q3a, t.qcblob, t.qcscales, rg, b)
+    g_tw_bake_src = TowerSrc(q = src.xq, s16 = src.xs16)
+    let ok = tw_q8_rg_bake(g_tw_q8_q3a, rg, b)
+    g_tw_bake_src = TowerSrc()
+    return ok
 }
 
 //! a Metal qwen3a image's conv-out and projector GEMMs on its lane: the q8 slab bound off its piece, or the half tensor GEMM the halfwords need
@@ -4153,7 +4184,7 @@ def private metal_q3a_front(t : Qwen3aTower; win : MelChunk; n_chunks : int64; v
     let npos = n_chunks * QWEN3A_TOK_PER_CHUNK
     //! the shape gates run first so a forever-declining tower never mints the padded slab
     if (k2 % 32l != 0l || featw % 32l != 0l || d % 64l != 0l || t.core.dev_backend != TowerDev.metal
-            || !g_tw_env_tower || !metal_tower_init() || !pf_q3a_front_ready() || !q3a_weights_ready(t) || !q3a_wpad_attach(t)) {
+            || cpu_flavor_pinned() || !metal_tower_init() || !pf_q3a_front_ready() || !q3a_weights_ready(t) || !q3a_wpad_attach(t)) {
         return false
     }
     let xin_n = QWEN3A_CHUNK * nm
@@ -4250,7 +4281,7 @@ def private metal_q3a_front(t : Qwen3aTower; win : MelChunk; n_chunks : int64; v
 [hot_path, arch(at="../ARCHITECTURE_GPU_TOWER.md#tower-encode-chains")]
 def private metal_q3a_mel(xw : array<float>; n_len, n_fft, n_bins, n_mel : int64;
                           twiddles, filters : array<float>; var m : WhisperMel) : bool {
-    if (n_mel % 64l != 0l || n_len < 1l || !g_tw_env_tower || !metal_tower_init() || !pf_q3a_mel_ready()) {
+    if (n_mel % 64l != 0l || n_len < 1l || cpu_flavor_pinned() || !metal_tower_init() || !pf_q3a_mel_ready()) {
         return false
     }
     let mp = round_up(n_len, 32l)
@@ -4416,9 +4447,7 @@ def private tw_vad_lstm_lanes : uint => g_tw_vad_lanes_probe != 0u ? g_tw_vad_la
 //! threadgroup a chunk, the recurrence walking them all; the probabilities and the stream's h and c read back once
 [hot_path, arch(at="../ARCHITECTURE_MEDIA.md#tower-gpu-hook")]
 def private metal_vad_chunks(m : VadModel; var st : VadState; src : float const?; n : int64; var probs : array<float>) : bool {
-    if (!g_tw_env_tower) {
-        return tw_decline(MetalTowerDecline.knob)
-    }
+    return tw_decline(MetalTowerDecline.flavor) if (cpu_flavor_pinned())
     if (!gk_vad_shape_ok(m, st, n)) {
         return tw_decline(MetalTowerDecline.shape)
     }
@@ -4482,7 +4511,6 @@ def private tw_weights_drop {
     g_tw_kq_fc_binds |> clear()
     st2_slab_free(g_tw_conv1_pad)
     st2_slab_free(g_tw_ga_mel_panel)
-    st2_slab_free(g_tw_ga_ctc_panel)
     tw_rows_drop()
     tw_vad_release()
 }
@@ -4490,19 +4518,14 @@ def private tw_weights_drop {
 [init]
 def dasllama_metal_tower_register {
     register_reload_prep(@@tw_weights_drop)
-    g_tw_env_tower = g_env_metal.tower
-    if (!g_tw_env_tower) {
-        to_log(LOG_INFO, "dasLLAMA metal tower: DASLLAMA_METAL_TOWER=0 - every tower seat stays on the CPU chain, the StyleTTS2 synthesis, the Pocket TTS codec and frame loop, the silero VAD and the GigaAM encode and CTC head included\n")
-    }
-    g_tw_env_tower_f16 = g_env_metal.tower_f16
-    if (!g_tw_env_tower_f16) {
-        to_log(LOG_INFO, "dasLLAMA metal tower: DASLLAMA_METAL_TOWER_F16=0 - the twin-W route stays off, every tower GEMM rides f32\n")
-    }
+    register_tower_half_gate(@@metal_tower_half_gate)
     g_tw_env_tower_flash = g_env_metal.tower_flash
     if (!g_tw_env_tower_flash) {
         to_log(LOG_INFO, "dasLLAMA metal tower: DASLLAMA_METAL_TOWER_FLASH=0 - the dk72 one-pass attention stays off, the slab trio serves\n")
     }
     register_gemma4uv_gpu(@@metal_gemma4uv_encode)
+    register_gemma4uv_gpu_gate(@@metal_gemma4uv_load_why)
+    register_gemma4uv_flavor(TowerDev.metal, @@metal_vision_serves_model, @@metal_gemma4uv_bake)
     register_gemma4v_gpu(@@metal_gemma4v_blocks, @@metal_tower_serves)
     register_gemma3v_gpu(@@metal_gemma3v_blocks, @@metal_tower_serves)
     register_qwen3v_gpu(@@metal_qwen3v_blocks, @@metal_tower_serves)
@@ -4515,6 +4538,7 @@ def dasllama_metal_tower_register {
     register_gemma3v_flavor(TowerDev.metal, @@metal_vision_serves_model, @@metal_gemma3v_bake)
     register_qwen3v_flavor(TowerDev.metal, @@metal_vision_serves_model, @@metal_qwen3v_bake)
     register_gemma4v_flavor(TowerDev.metal, @@metal_vision_serves_model, @@metal_gemma4v_bake)
+    register_qwen25v_flavor(TowerDev.metal, @@metal_vision_serves_model, @@metal_qwen25v_bake)
     register_qwen3a_flavor(TowerDev.metal, @@metal_qwen3a_serves_model, @@metal_qwen3a_bake)
     register_qwen3a_proj_gpu(@@metal_q3a_proj)
     register_whisper_mel_gpu(@@metal_q3a_mel)

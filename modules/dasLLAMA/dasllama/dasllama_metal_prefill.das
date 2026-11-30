@@ -22,7 +22,6 @@ require dasllama/dasllama_gpu_knee
 require dasllama/dasllama_metal_kernels  // the shared kq decode helpers (grid tables, ksign7) for the tensor twins
 require dasllama/dasllama_metal_lens
 require dasllama/dasllama_tower
-require dasllama/dasllama_load   // register_devw_kq_mirror: the image bake's CPU twin of the split-scale dequant passes
 require dasllama/dasllama_layout   // metal_kq_scale_row, kq_scale_d_tail: a dequant pass's strides over a scale plane's Metal form
 require dasllama/dasllama_ple   // ple_plane: the per-layer-embedding planes
 
@@ -383,7 +382,7 @@ class MetalDequantK6H {
     @ssbo @binding = 3 @role = "write" wh : array<float16>
     @uniform @binding = 4 ka : CvtArgs
 
-    [metal_kernel(name="metal_dequant_k6h_msl"), arch(at="../ARCHITECTURE_IMAGE_GPU_PLANES.md#image-devw-plane")]
+    [metal_kernel(name="metal_dequant_k6h_msl"), arch(at="../ARCHITECTURE_GPU_PREFILL_GEMM.md#k6-dequant-sign")]
     def metal_dequant_k6h {
         let gid = gl_GlobalInvocationID.x
         if (gid >= ka.total) {
@@ -742,7 +741,7 @@ class template MetalKqMulMmSplitTensorBase : MetalMoeTileWalkT {
     }
 
     //! the double-buffered walk over the tile's K - under `SK` the z-th share of it, stored into the z-th partial plane
-    [arch(at="../ARCHITECTURE_IMAGE_GPU_PLANES.md#image-devw-plane")]
+    [arch(at="../ARCHITECTURE_GPU_PREFILL_GEMM.md#k6-dequant-sign")]
     def db_shell {
         let mBase = gl_WorkGroupID.x * MT
         let nBase = gl_WorkGroupID.y * 64u
@@ -7375,17 +7374,9 @@ let PF_NEEDS_OK = (MetalNeed.neox | MetalNeed.qkv_bias | MetalNeed.qk_norm | Met
     MetalNeed.sinks | MetalNeed.out_bias | MetalNeed.partial_rope | MetalNeed.q_gated |
     MetalNeed.ple)
 
-var private g_min_npos = 64l
-var private g_max_npos = 2048l          //!< naive-attention P footprint cap: heads x npos^2 floats
 var private g_prefills = 0l
 var private g_pf_inited = false
 
-//! the resident dev-W cache and its seeded set key on plane addresses and hold region
-//! buffers - a weights-epoch drop releases those buffers, so the cache dies with them
-[init]
-def private pf_devw_reload_prep_register {
-    register_reload_prep(@@pf_devw_res_release)
-}
 var private g_pf_pso_rope : MetalComputePipeline?
 var private g_pf_pso_qkr : MetalComputePipeline?     //!< fused qk_norm+rope (K rows and twin-less panels)
 var private g_pf_pso_qkr_hx : MetalComputePipeline?  //!< its f16 dual-store stamp (the q panel)
@@ -7487,21 +7478,6 @@ var private g_pf_pso_hmm_th128 : MetalComputePipeline?
 var private g_pf_pso_hmm_th128_l1 : MetalComputePipeline?   //!< its 1-D-grid twin (the launch-order A/B)
 var private g_pf_bwh : MetalBuffer?     //!< per-forward f16 W panels (dev-W form), double-buffered like bxh
 var private g_pf_bwh2 : MetalBuffer?
-struct private DevwResEntry {
-    buf : MetalBuffer?
-    boff : uint64        //!< site base within the panel buffer (0 for runtime-owned panels)
-    owned : bool         //!< runtime-allocated (released at shutdown) vs a baked image plane
-    bytes : uint64   //!< the panel bytes the key was seeded for - a hit must cover the request
-}
-
-//! one key formula for every seed and lookup: base buffer-handle address + the site offset in
-//! the plane's OWN unit (q8: bytes, kq: elems), fmt-tagged so the two unit spaces cannot collide
-def private pf_devw_key(base : uint64; off : uint64; fmt : int) : uint64 =>
-    (base + off) * 8ul + uint64(fmt)
-var private g_pf_devw_res : table<uint64; DevwResEntry>   //!< RESIDENT half panels - the dev-W sites, and a routed layer's router rows uncharged - key = blob ptr + site offset (in-buffer, so globally unique), filled once, read every forward
-var private g_pf_devw_res_bytes : uint64   //!< runtime-OWNED bytes only — baked planes are file-backed and free
-var private g_pf_devw_res_full = false   //!< budget exhausted once — later sites stay on scratch, warned once
-var private @scratch g_pf_devw_seeded : table<uint64; bool>   //!< baked-table seeding, once per mapped plane
 var private g_pf_bwh_flip : bool
 var private g_pf_bwh_bytes : uint64
 var private g_pf_pso_bf16_mm : MetalComputePipeline?   //!< native-BF16 A twin (E-series model_proj)
@@ -8054,7 +8030,6 @@ var private g_pf_pso_moe_mm_iq4nl_th : MetalComputePipeline?
 var private g_pf_pso_moe_mm_iq4nl_th128 : MetalComputePipeline?
 var private g_pf_pso_moe_mm_iq4nl_thr : MetalComputePipeline?
 var private g_mm_legacy = false             //!< set_metal_prefill_mulmm_legacy — tests' exact-parity rail
-var private g_pf_logits_cpu = false            //!< set_metal_prefill_logits_cpu — the logits A/B rail
 //! Timing-attribution knockout: DASLLAMA_METAL_PREFILL_SKIP / set_metal_prefill_skip names one
 //! stage family to leave unencoded. Output is GARBAGE while non-empty; the family names are the
 //! g_pf_skip comparisons below.
@@ -8069,30 +8044,6 @@ def private pf_skip_moe_mm : bool => pf_skip_moe_stage("moe_mm") || g_pf_skip ==
 def private pf_skip_moe_act : bool => pf_skip_moe_stage("moe_act") || g_pf_skip == "moe_no_mm_act"
 
 def private pf_skip_moe_reduce : bool => pf_skip_moe_stage("moe_reduce")
-
-//! Test A/B seat: pin the span serving on/off in-process (DASLLAMA_METAL_SPAN's setter twin).
-def public set_metal_prefill_span(on : bool) {
-    g_pf_env_span = on
-}
-
-//! The span serving `set_metal_prefill_span` (or
-//! DASLLAMA_METAL_SPAN) last set - what a caller that sets it puts
-//! back
-def public get_metal_prefill_span : bool => g_pf_env_span
-
-//! Prefills below this npos decline to the CPU path (submit+readback overhead outweighs the win).
-//! Set 1 to force every prefill onto the GPU (tests).
-def public set_metal_prefill_min_npos(v : int64) {
-    g_min_npos = v
-}
-
-def public get_metal_prefill_min_npos() : int64 => g_min_npos
-
-//! Pin the CPU final-norm/classifier step (logits-on-GPU off) — the A/B and fallback rail.
-//! `DASLLAMA_METAL_LOGITS=0` pins it process-wide.
-def public set_metal_prefill_logits_cpu(v : bool) {
-    g_pf_logits_cpu = v
-}
 
 //! Pin the legacy quantized-activation GEMM path (q8 X + planar weights) instead of the default
 //! mul_mm path (f32 X + q8_0 block blobs). The legacy path is bit-identical to the CPU
@@ -8350,7 +8301,6 @@ def private pf_release_moe_b32_psos {
 def public metal_prefill_shutdown {   // nolint:STYLE038 - flat one-release-per-PSO list
     kcov_fold()   //! PSO pointers recycle across re-init — counts fold into names first
     residency_reset()   //! the set references pooled buffers the drains below release
-    pf_devw_res_release()   //! resident dev-W panels die with the driver (and any weight refill re-fills)
     pool_drain(g_pf_pool)
     pool_drain(g_pf_upool)
     release_handles(g_pf_pso_rope, g_pf_pso_qkr, g_pf_pso_qkr_hx, g_pf_pso_half_rows)
@@ -8785,7 +8735,7 @@ def private metal_prefill_init : bool {   // nolint:STYLE037,STYLE038 — flat o
         return false
     }
     if (!metal_common_init()) {   //! also arms the hazard-rail knobs on prefill-first runs
-        to_log(LOG_WARNING, "dasLLAMA metal prefill: no Metal device - prefill stays on the CPU\n")
+        to_log(LOG_WARNING, "dasLLAMA metal prefill: no Metal device - a Metal image's prefill fails by name, a CPU image prefills on the CPU\n")
         g_pf_failed = true
         return false
     }
@@ -9015,21 +8965,13 @@ def private rope_rows_ready(t : Model; s : Session; npos : int64) : bool {
 //! Returns the FIRST failing clause; .none = the model and window serve.
 [unused_argument(start_pos)]   //! a continuation chunk (start_pos > 0) serves - no clause here depends on where it starts
 def private prefill_decline(t : Model; s : Session; npos, start_pos : int64) : MetalPrefillDecline {
-    //! the A/B rail: DASLLAMA_METAL_SPAN=0 declines the span to the tripwire-guarded CPU arm
-    if (s.attn_uniform_end != 0l && !g_pf_env_span) {
-        return MetalPrefillDecline.non_causal_span
-    }
-    let why = prefill_decline_caps(t, npos, s.attn_uniform_end != 0l)
+    let why = prefill_decline_caps(t)
     if (why != MetalPrefillDecline.none) return why
     //! rope tables are the hook's input (partial rope: rows rope_dim/2 wide; dual-rope: swa class width)
     return rope_rows_ready(t, s, npos) ? MetalPrefillDecline.none : MetalPrefillDecline.rope_rows
 }
 
-def private prefill_decline_caps(t : Model; npos : int64; span : bool = false) : MetalPrefillDecline {
-    //! npos window is a POLICY decline (blob-only and short SPANS serve any npos: neither has a safe CPU path)
-    if (!t.metal_blob && ((npos < g_min_npos && !span) || npos > g_max_npos)) {
-        return MetalPrefillDecline.npos_window
-    }
+def private prefill_decline_caps(t : Model) : MetalPrefillDecline {
     if (t.quant != QuantMode.q8) {
         return MetalPrefillDecline.quant_mode
     }
@@ -9319,110 +9261,6 @@ def private pf_enc_hmm_split(enc : MetalComputeEncoder?; bwh : MetalBuffer?; wof
     }
 }
 
-//! The resident half panel under `key`, made on a first ask (`fresh`: the caller fills it). `charged` panels count
-//! against the dev-W budget and are refused past it; an uncharged one - a megabyte of router rows - is not.
-def private pf_devw_resident_panel(key : uint64; bytes : uint64; var fresh : bool&; charged : bool = true) : DevwResEntry {
-    fresh = false
-    if (key_exists(g_pf_devw_res, key)) {
-        if (g_pf_devw_res[key].bytes == bytes) {   // nolint:PERF026 — key_exists-guarded read, never inserts
-            return g_pf_devw_res[key]   // nolint:PERF026 — key_exists-guarded read, never inserts
-        }
-        return DevwResEntry()   //! a hit must cover the request - a size mismatch is a foreign key
-    }
-    if (charged && g_pf_env_devw_res_bytes == 0ul) {
-        return DevwResEntry()
-    }
-    if (charged && g_pf_devw_res_bytes + bytes > g_pf_env_devw_res_bytes) {
-        if (!g_pf_devw_res_full) {
-            g_pf_devw_res_full = true
-            to_log(LOG_WARNING, "dasLLAMA metal prefill: devw-resident budget exhausted at {int64(g_pf_devw_res_bytes) / 1048576l} MB - later sites stay on the scratch route\n")   // nolint:PERF028,PERF026 — one-shot fill arm
-        }
-        return DevwResEntry()
-    }
-    var bwh = metal_new_buffer(g_dev, bytes)
-    if (bwh == null) {
-        return DevwResEntry()
-    }
-    residency_note(bwh)
-    var e = DevwResEntry(buf = bwh, boff = 0ul, owned = true, bytes = bytes)
-    g_pf_devw_res[key] = e   // nolint:PERF026 — one-shot fill arm, 4 inserts per layer per process
-    g_pf_devw_res_bytes += charged ? bytes : 0ul
-    fresh = true
-    return e
-}
-
-//! The tests' rail to the resident panel registry: one ask for `bytes` under `key` on the driver's device, and the bytes charged after it.
-def public metal_prefill_resident_ask(key, bytes : uint64; charged : bool) : tuple<got : bool; fresh : bool; charged_bytes : uint64> {
-    var fresh = false
-    let e = pf_devw_resident_panel(key, bytes, fresh, charged)
-    return (got = e.buf != null, fresh = fresh, charged_bytes = g_pf_devw_res_bytes)
-}
-
-[cold_path]
-def private pf_devw_res_release {
-    for (e in values(g_pf_devw_res)) {
-        if (e.owned && e.buf != null) {
-            metal_release(e.buf)
-        }
-    }
-    g_pf_devw_res |> clear()
-    g_pf_devw_res_bytes = 0ul
-    g_pf_devw_res_full = false
-    delete g_pf_devw_seeded
-}
-
-//! Idempotent per mapped plane; a model without the plane costs one empty-check per forward.
-def private pf_devw_seed_baked(t : Model) {
-    if (empty(t.devwf16) || !t.metal_blob) {
-        return
-    }
-    let pkey = intptr(unsafe(addr(t.devwf16[0])))
-    if (g_pf_devw_seeded?[pkey] ?? false) {
-        return
-    }
-    g_pf_devw_seeded[pkey] = true
-    var bpan = plane_buffer(g_dev, unsafe(addr < void? >(t.devwf16[0])), uint64(long_length(t.devwf16) * 2l), t.image_map != null)
-    if (bpan == null) {
-        return
-    }
-    var seeded = 0
-    for (i in range(length(t.devwf16_key))) {
-        let f = t.devwf16_fmt[i]
-        var key = 0ul
-        var kfmt : KqFmt
-        if (f == 0) {
-            key = pf_devw_key(intptr(blob_of(g_dev, t, 0l).buf), uint64(t.devwf16_key[i]), 0)
-        } elif (kq_fmt_of_stream_code(f, kfmt) && kq_sb(kfmt)) {
-            key = pf_devw_key(intptr(kq_quants_of(g_dev, t, kfmt, t.devwf16_key[i]).buf), uint64(t.devwf16_key[i]), kq_schema_id(kfmt))
-        } else {
-            continue   //! an fmt this build does not know - a newer image's site stays runtime-served
-        }
-        if (!key_exists(g_pf_devw_res, key)) {
-            g_pf_devw_res[key] = DevwResEntry(buf = bpan, boff = uint64(t.devwf16_off[i] * 2l), owned = false, bytes = uint64(t.devwf16_n[i] * 2l))   // nolint:PERF026 — once per mapped plane
-            seeded++
-        }
-    }
-    to_log(LOG_INFO, "dasLLAMA metal prefill: {seeded} baked dev-W panels seeded ({long_length(t.devwf16) * 2l >> 20l} MB, zero-copy)\n")   // nolint:PERF028,PERF026 — once per mapped plane
-}
-
-//! the q8 resident arm: a baked or once-dequantized panel, then the single full-panel hmm.
-//! false = not resident (off/budget, no bake) - the caller runs the scratch tile loop
-def private pf_devw_panel_q8_resident(enc : MetalComputeEncoder?; bwblob : MetalBuffer?; wboff : uint64;
-                                      bxh, by, bk, bn : MetalBuffer?; rows, d, kdim : int64; yoff : uint64) : bool {
-    var fresh = false
-    let e = pf_devw_resident_panel(pf_devw_key(intptr(bwblob), wboff, 0), uint64(d * kdim * 2l), fresh)
-    if (e.buf == null) {
-        return false
-    }
-    if (fresh) {
-        let nblk = d * (kdim / 32l)
-        var dka = CvtArgs(total = uint(nblk))
-        enc_dequant_q8h(enc, bwblob, wboff, bwblob, e.buf, dka, (nblk + 255l) / 256l * 256l)
-    }
-    pf_enc_hmm(enc, e.buf, bxh, by, yoff, bk, bn, rows, d, d, kdim, e.boff)
-    return true
-}
-
 //! N-column tile: bn stays the FULL row stride, the y base pointer carries the column base
 def private pf_enc_devw_q8_tile(enc : MetalComputeEncoder?; bwblob : MetalBuffer?; wboff : uint64;
                                 bxh, by, bk, bn : MetalBuffer?; rows, tbase, td, dfull, kdim : int64; yoff : uint64) {
@@ -9439,14 +9277,7 @@ def private pf_enc_devw_q8_tile(enc : MetalComputeEncoder?; bwblob : MetalBuffer
 def private pf_devw_panel(enc : MetalComputeEncoder?; bwblob : MetalBuffer?; wboff : uint64;
                           bxh, by, bk, bn : MetalBuffer?; rows, d, kdim : int64; yoff : uint64; twin : bool) : bool {
     // the q8 dequant pass steps whole 32-blocks
-    if (!g_pf_env_dev_w || kdim <= 0l || (kdim % 32l) != 0l) {
-        return false
-    }
-    if (metal_devw_panels()) {
-        if (pf_devw_panel_q8_resident(enc, bwblob, wboff, bxh, by, bk, bn, rows, d, kdim, yoff)) {
-            return true
-        }
-    } elif (rows < devw_scratch_floor(true, twin)) {
+    if (!g_pf_env_dev_w || kdim <= 0l || (kdim % 32l) != 0l || rows < devw_scratch_floor(true, twin)) {
         return false
     }
     let tiles = pf_devw_tiles(rows, d, kdim)
@@ -9610,26 +9441,13 @@ def private pf_devw_grid_short(rows, td : int64) : bool => DEVW_MIN_TGS > 0l && 
 
 def devw_scratch_floor(q8, twin : bool) : int64 => !twin ? DEVW_SCRATCH_ROWS : (q8 ? DEVW_Q8_TWIN_ROWS : DEVW_KQ_TWIN_ROWS)
 
-def private pf_devw_panel_kq(enc : MetalComputeEncoder?; fmt : KqFmt; woff : int64;
+def private pf_devw_panel_kq(enc : MetalComputeEncoder?; fmt : KqFmt;
                              bq : tuple<buf : MetalBuffer?; qoff : uint64>; bs : tuple<buf : MetalBuffer?; soff : uint64; doff : uint64>;
                              bxh, by, bk, bn : MetalBuffer?; rows, d, kdim : int64; yoff : uint64; twin : bool) : bool {
     // the split and per-32 chunk passes dequant whole 64x64 chunks; the K-quant passes step 32-blocks
     let chunked = pf_kq_split_fmt(fmt) || kq_dense_b32(fmt)
-    if (!g_pf_env_dev_w || pf_kq_dq_pso(fmt) == null || kdim <= 0l || (kdim % (chunked ? 64l : 32l)) != 0l) {
-        return false
-    }
-    let lever = metal_devw_panels()
-    if (lever) {
-        var rfresh = false
-        let re = pf_devw_resident_panel(pf_devw_key(intptr(bq.buf), uint64(woff), kq_schema_id(fmt)), uint64(d * kdim * 2l), rfresh)
-        if (re.buf != null) {
-            if (rfresh) {
-                pf_enc_kq_dq(enc, fmt, bs, bq, 0l, d, kdim, re.buf, bk, bn)
-            }
-            pf_enc_hmm(enc, re.buf, bxh, by, yoff, bk, bn, rows, d, d, kdim, re.boff)
-            return true
-        }
-    } elif (rows < devw_scratch_floor(false, twin)) {
+    if (!g_pf_env_dev_w || pf_kq_dq_pso(fmt) == null || kdim <= 0l || (kdim % (chunked ? 64l : 32l)) != 0l
+            || rows < devw_scratch_floor(false, twin)) {
         return false
     }
     let tiles = pf_devw_tiles(rows, d, kdim, slow_fb = true)
@@ -9648,95 +9466,6 @@ def private pf_devw_panel_kq(enc : MetalComputeEncoder?; fmt : KqFmt; woff : int
         pf_enc_hmm(enc, bwh, bxh, by, yoff + uint64(tbase * 4l), bk, bn, rows, td, d, kdim)
     }
     return true
-}
-
-//! the grid and LUT prologues fill the class's staging tables where the format has them
-def private devw_mirror_run(var k : auto(K)?; fmt : KqFmt; kq, ks : array<uint8>; d, kdim : int64; var dst : array<float16>) : bool {
-    k.kqu |> reserve_resize(long_length(kq) / 4l)
-    let nsb_all = d * kdim / 256l
-    unsafe {
-        memcpy(addr(k.kqu[0]), addr < uint8 const? >(kq[0]), long_length(kq))
-        static_if (typeinfo safe_has_field < ksc > (*k)) {
-            if (fmt == KqFmt.iq4nl || fmt == KqFmt.q40) {
-                k.kdh |> reserve_resize(long_length(ks) / 2l)
-                memcpy(addr(k.kdh[0]), addr < uint8 const? >(ks[0]), long_length(ks))
-            } elif (fmt == KqFmt.nv4) {   //! the compact UE4M3 row is the strip view alone
-                k.ksc |> reserve_resize(nsb_all)
-                memcpy(addr(k.ksc[0]), addr < uint8 const? >(ks[0]), nsb_all * NV4_SSB)
-            } else {
-                k.ksc |> reserve_resize(nsb_all)
-                memcpy(addr(k.ksc[0]), addr < uint8 const? >(ks[0]), nsb_all * METAL_KQ_SCALE_ROW)
-                k.kdh |> reserve_resize((long_length(ks) - nsb_all * METAL_KQ_SCALE_ROW) / 2l)
-                memcpy(addr(k.kdh[0]), addr < uint8 const? >(ks[nsb_all * METAL_KQ_SCALE_ROW]), long_length(ks) - nsb_all * METAL_KQ_SCALE_ROW)
-            }
-        } else {   //! a format with no strip: the plane is its d row, or IQ1_M's scale words
-            k.kdh |> reserve_resize(long_length(ks) / 2l)
-            memcpy(addr(k.kdh[0]), addr < uint8 const? >(ks[0]), long_length(ks))
-            static_if (typeinfo safe_has_field < ksw > (*k)) {
-                k.ksw |> reserve_resize(long_length(ks) / 4l)
-                memcpy(addr(k.ksw[0]), addr < uint8 const? >(ks[0]), long_length(ks))
-            }
-        }
-    }
-    static_if (typeinfo safe_has_field < iq4lutt > (*k)) {
-        for (i in range(16)) {
-            k.iq4lutt[i] = fmt == KqFmt.q40 ? float(i) - 8.0 : (fmt == KqFmt.nv4 ? mx4_val(uint(i)) : iq4_lut(uint(i)))
-        }
-    }
-    static_if (typeinfo safe_has_field < gridw3t > (*k)) {
-        for (i in range(512)) {
-            k.gridw3t[i] = iq3s_gw(i)
-        }
-    }
-    static_if (typeinfo safe_has_field < gridw3xt > (*k)) {
-        for (i in range(256)) {
-            k.gridw3xt[i] = iq3xxs_gw(i)
-        }
-    }
-    let nsb = uint(kdim / 256l)
-    for (nb in range64(d / 64l)) {
-        for (kb2 in range64(kdim / 64l)) {
-            for (work in range(256)) {
-                k->stage16(uint(work), uint(kb2 * 2l), uint(nb * 64l), nsb, 0u)
-            }
-            for (j in range64(64l)) {
-                for (c in range64(64l)) {
-                    dst[(nb * 64l + j) * kdim + kb2 * 64l + c] = k.twb[j * 72l + c]
-                }
-            }
-        }
-    }
-    unsafe {
-        delete k
-    }
-    return true
-}
-
-def devw_dequant_kq_mirror(fmt : KqFmt; kq : array<uint8>; ks : array<uint8>; d, kdim : int64; var dst : array<float16>) : bool {
-    if (d % 64l != 0l || kdim % 256l != 0l || long_length(dst) < d * kdim) {
-        return false
-    }
-    if (fmt == KqFmt.iq4xs) return devw_mirror_run(new MetalKqDequantIq4xs(), fmt, kq, ks, d, kdim, dst)
-    if (fmt == KqFmt.iq4nl) return devw_mirror_run(new MetalKqDequantIq4nl(), fmt, kq, ks, d, kdim, dst)
-    if (fmt == KqFmt.q40) return devw_mirror_run(new MetalKqDequantQ40(), fmt, kq, ks, d, kdim, dst)
-    if (fmt == KqFmt.nv4) return devw_mirror_run(new MetalKqDequantNv4(), fmt, kq, ks, d, kdim, dst)
-    if (fmt == KqFmt.k3) return devw_mirror_run(new MetalKqDequantK3(), fmt, kq, ks, d, kdim, dst)
-    if (fmt == KqFmt.iq3s) return devw_mirror_run(new MetalKqDequantIq3s(), fmt, kq, ks, d, kdim, dst)
-    if (fmt == KqFmt.iq3xxs) return devw_mirror_run(new MetalKqDequantIq3xxs(), fmt, kq, ks, d, kdim, dst)
-    if (fmt == KqFmt.k2) return devw_mirror_run(new MetalKqDequantK2(), fmt, kq, ks, d, kdim, dst)
-    if (fmt == KqFmt.tq2) return devw_mirror_run(new MetalKqDequantTq2(), fmt, kq, ks, d, kdim, dst)
-    if (fmt == KqFmt.iq1s) return devw_mirror_run(new MetalKqDequantIq1s(), fmt, kq, ks, d, kdim, dst)
-    if (fmt == KqFmt.iq1m) return devw_mirror_run(new MetalKqDequantIq1m(), fmt, kq, ks, d, kdim, dst)
-    if (fmt == KqFmt.tq1) return devw_mirror_run(new MetalKqDequantTq1(), fmt, kq, ks, d, kdim, dst)
-    if (fmt == KqFmt.iq2s) return devw_mirror_run(new MetalKqDequantIq2s(), fmt, kq, ks, d, kdim, dst)
-    if (fmt == KqFmt.iq2xs) return devw_mirror_run(new MetalKqDequantIq2xs(), fmt, kq, ks, d, kdim, dst)
-    if (fmt == KqFmt.iq2xxs) return devw_mirror_run(new MetalKqDequantIq2xxs(), fmt, kq, ks, d, kdim, dst)
-    return false
-}
-
-[init]
-def private pf_devw_mirror_register {
-    register_devw_kq_mirror(@@devw_dequant_kq_mirror)
 }
 
 //! kdim-less callers stay whole-dispatch 32-tile: the remainder arm needs kdim for its X stride
@@ -12231,7 +11960,7 @@ def private pf_enc_kq_dense_site(enc : MetalComputeEncoder?; t : Model; fmt : Kq
     // the split-K form under its knee, then the dev-W arm, which gates itself; a tall panel is over the knee and declines here
     if ((fits && ss.crown && !tall && pf_enc_kq_split(enc, ss, bq, bs, d0, bxh != null ? bxh : bx, bxh != null, by, bk, bn, mp, rows, kdim, yoff, live))
             || (fits && g_pf_tensor_ok && bxh != null && g_pf_pso_hmm_th != null && kdim > 0l
-            && pf_devw_panel_kq(enc, fmt, woff, bq, bs, bxh, by, bk, bn, mp, rows, kdim, yoff, ss.crown && ss.pso_th != null))) {
+            && pf_devw_panel_kq(enc, fmt, bq, bs, bxh, by, bk, bn, mp, rows, kdim, yoff, ss.crown && ss.pso_th != null))) {
         return
     }
     if (!fits || !ss.crown || ss.pso_t == null) {
@@ -12987,10 +12716,10 @@ def pf_ple_proj_form(t : Model) : PfPleProjForm {
 }
 
 //! true iff THIS window's metal prefill will engage AND the pre-step kernels cover the model
-[unused_argument(s, start_pos)]
+[unused_argument(s, npos, start_pos)]
 def private metal_ple_pre_gpu_gate(t : Model; s : Session; npos, start_pos : int64) : bool {
     if (active_prefill_override() != "metal" || !metal_ple_dev_said("prefill", t)
-            || prefill_decline_caps(t, npos) != MetalPrefillDecline.none) {
+            || prefill_decline_caps(t) != MetalPrefillDecline.none) {
         return false
     }
     return g_pf_inited || metal_prefill_init()
@@ -13263,25 +12992,22 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
         break if (why != MetalPrefillDecline.none)
     }
     if (why == MetalPrefillDecline.none && nseg > 1l) {
-        why = prefill_decline_caps(t, npos)
+        why = prefill_decline_caps(t)
     }
     if (why == MetalPrefillDecline.none && !metal_prefill_init()) {
         why = MetalPrefillDecline.device
     }
-    if (why == MetalPrefillDecline.none) {
-        pf_devw_seed_baked(t)   //! baked image panels land in the resident cache before any encode
-    }
     if (why != MetalPrefillDecline.none) {
-        for (sg in segs) {
-            if (sg.s.ple_gpu_pending) {   //! the gate promised a device pre-step — build it on CPU first
-                ple_pre_prefill(t, *sg.s, sg.s.ple_gpu_tokens, sg.npos)
-                sg.s.ple_gpu_pending = false
-            }
-        }
         if (why == MetalPrefillDecline.feature) {
             decline(why, metal_missing_needs(t, PF_NEEDS_OK))
         } else {
             decline(why, metal_fmt_decline_say("prefill", why, t))
+        }
+        for (sg in segs) {
+            if (sg.s.ple_gpu_pending) {   //! outside the Metal mode the decline returns: the CPU window reads the pre-step's rows
+                ple_pre_prefill(t, *sg.s, sg.s.ple_gpu_tokens, sg.npos)
+                sg.s.ple_gpu_pending = false
+            }
         }
         return false
     }
@@ -13610,7 +13336,7 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
     let wh_need = max(uint64(2l * max(dim, qd_mx) * max(hid_mx, max(nsh, max(2l * dim, di_dn)))),
         uint64(2l * hcd * max(hc_lr, ple_ind)))   //! the mixer's down/up and the side input's key panels are hc x dim wide
     let bytes_wh = min(wh_need, DEVW_BIG_PANEL)
-    let want_wh = ((metal_devw_panels() || mp >= DEVW_SCRATCH_ROWS) && g_pf_env_dev_w && g_pf_pso_hmm_th != null
+    let want_wh = (mp >= DEVW_SCRATCH_ROWS && g_pf_env_dev_w && g_pf_pso_hmm_th != null
         && (g_pf_pso_dq_q8 != null || pf_kq_dq_any()))
     g_pf_bwh = want_wh ? pool_acquire_pinned(g_pf_pool, g_dev, bytes_wh) : null
     g_pf_bwh2 = want_wh ? pool_acquire_pinned(g_pf_pool, g_dev, bytes_wh) : null
@@ -13727,12 +13453,8 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
     //! prefill_override_logits_done skips the CPU final step; q8 classifiers only, with softcap
     //! and suppress on epilogue kernels
     let cls_fmt = cls_fmt_of(t)
-    let tied_f32 = cls_tied_f32(t)
-    //! GPU logits stay on under the knockout rail (deltas stay clean), and a blob-only
-    //! metal-flavor load has no CPU classifier to fall back to
-    let gpu_logits = (!g_pf_logits_cpu && g_pf_env_logits && !hidden_only &&
-        !tied_f32 &&
-        t.wcls_off >= 0l)
+    //! a blob-only metal-flavor load has no CPU classifier: the classifier rides the prefill wherever the window lands logits
+    let gpu_logits = !hidden_only && t.wcls_off >= 0l
     let bytes_xf = uint64(nseg * dim * 4l)
     let bytes_log = uint64(nseg * c.vocab_size * 4l)
     var bxf = gpu_logits ? pool_acquire_pinned(g_pf_pool, g_dev, bytes_xf) : null
@@ -15034,7 +14756,6 @@ var private g_pf_env_mulmm = true
 var private g_pf_env_mm_tail = true
 var private g_pf_env_half_x = true
 var private g_pf_env_dev_w = true
-var private g_pf_env_devw_res_bytes = 0ul   //!< DASLLAMA_METAL_DEVW_RESIDENT budget (MB env, bytes here); 0 = off
 var private g_pf_env_tall = true
 var private g_pf_tall_crowned : bool     //!< the box's "hmm_tall" crown (ARCHITECTURE_GPU_PREFILL_GEMM.md#prefill-gemm-ladder)
 
@@ -15065,8 +14786,6 @@ var private DEVW_MIN_TGS = 64l             //!< sidecar knob "metal_devw_min_tgs
 let DEVW_KQ_TWIN_ROWS = 384l
 let DEVW_Q8_TWIN_ROWS = 2048l
 var private TALLKQ_MIN_PANEL = 96ul * 1024ul * 1024ul //! DRAM-residency knee, raced on panel BYTES (ARCHITECTURE_GPU_PREFILL_GEMM.md#prefill-gemm-ladder)
-var private g_pf_env_span = true
-var private g_pf_env_logits = true
 var private g_pf_env_attn = true
 var private g_pf_env_mirror = true
 var private g_pf_env_unretained = false
@@ -15124,11 +14843,8 @@ def dasllama_metal_prefill_register() {
         to_log(LOG_INFO, "dasLLAMA metal prefill: DASLLAMA_METAL_LASTROW=0 - the last dense layer's FFN runs every row\n")
     }
     g_pf_env_dbuf = g_env_metal.dbuf
-    g_pf_env_span = g_env_metal.span
-    g_pf_env_logits = g_env_metal.logits
     g_pf_env_attn = g_env_metal.attn
     g_pf_env_unretained = g_env_metal.unretained
-    g_pf_env_devw_res_bytes = uint64(max(g_env_metal.devw_resident, 0)) * 1024ul * 1024ul
     g_pf_env_capture = g_env_metal.pf_capture
     g_pf_env_ncb = g_env_metal.ncb
     if (!empty(g_env_metal.prefill_skip)) {

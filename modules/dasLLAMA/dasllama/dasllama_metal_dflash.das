@@ -401,10 +401,11 @@ let private DF_PEND_SLOTS = 4   //! the sessions whose commits stay staged toget
 struct private DflashGpu {
     plain : bool   //! a DFlash file's pass: no convs, no selector - each draft its row's best id, into `bcid`
     ready : bool
-    bblob : MetalBuffer?    //! the q8 planes (the region cache owns it); null where the drafter carries none
+    bblob : MetalBuffer?    //! the q8 planes, a view of the image's; null where the drafter carries none
     bfblob : MetalBuffer?   //! the f32 planes (the same)
-    kq_q : array<MetalBuffer?>   //! [KQ_FMT_COUNT] a K-quant format's quant plane, verbatim
-    kq_s : array<MetalBuffer?>   //! ... its scale plane in the device form
+    bbook_q : MetalBuffer?  //! the selector's codebooks' quant bytes (the same)
+    kq_q : array<MetalBuffer?>   //! [KQ_FMT_COUNT] a K-quant format's quant plane (the same)
+    kq_s : array<MetalBuffer?>   //! ... its scale plane, the image's in the Metal form
     kq_nsb : array<int64>        //! ... its superblocks
     binvf : MetalBuffer?    //! [hs/2] the rope's inverse frequencies
     btok : MetalBuffer?     //! [nblock] the pass's token ids
@@ -432,9 +433,9 @@ struct private DflashGpu {
     bids : MetalBuffer?     //! [nblock] the walk's rows: the anchor, then the picks
     bsq : MetalBuffer?      //! [nblock - 1][topk] the sampled walk's q a position
     brng : MetalBuffer?     //! [4] the stream's LCG state the sampled walk steps
-    sel_pq : MetalBuffer?   //! the predecessor codebook's quant bytes (the blob or its format's plane)
+    sel_pq : MetalBuffer?   //! the predecessor codebook's quant bytes (`bbook_q`)
     sel_pqoff : uint64
-    sel_ps : MetalBuffer?   //! ... its scale rows in the CPU form, the codebook's own (a K-quant codebook)
+    sel_ps : MetalBuffer?   //! ... its scale rows off the book's, in the walk's form (a K-quant codebook)
     sel_nq : MetalBuffer?   //! the successor codebook's
     sel_nqoff : uint64
     sel_ns : MetalBuffer?
@@ -688,8 +689,7 @@ def private df_release(var g : DflashGpu) {
     g.kq_q |> clear()
     g.kq_s |> clear()
     g.kq_nsb |> clear()
-    g.bblob = null
-    g.bfblob = null
+    release_handles(g.bblob, g.bfblob, g.bbook_q)
     g.caps_rows = 0l
     g.ready = false
 }
@@ -709,22 +709,35 @@ def private df_caps_rows(dr : DflashDrafter; var g : DflashGpu; rows : int64) {
 //! whether the block attention rides the matrix kernel: a head of 128, a window its steps divide, the stamp built
 def private df_flash_on(dr : DflashDrafter) : bool => g_df_pso_flash != null && dr.hs == 128l && dr.window % DF_FLASH_STEP == 0l
 
-//! the Metal arm takes the drafter's shape; a shape it cannot is said and declines to the CPU pass
-def private df_shape_ok(dr : DflashDrafter) : bool {
-    let why = (dflash_scaled(dr) ? "a plane carries a per-tensor scale no stamp of the Metal arm applies"
-        : (dr.hs > int64(GK_DFLASH_HS) || dr.hs % 2l != 0l ? "a head of {dr.hs} is past the row kernels' {GK_DFLASH_HS}"
-        : (dr.n_win < dr.n_layers && !df_flash_on(dr) ? "a dense layer rides the matrix attention, which serves a head of 128" : "")))
-    if (!empty(why)) {
-        to_log(LOG_WARNING, "dasLLAMA: the block drafter's pass stays on the CPU - {why}\n")
-    }
-    return empty(why)
+//! "" where the Metal arm takes the trunk `t` and the drafter, else what refuses it: the trunk, the planes' lane, the
+//! pipelines, the shape
+def private df_refusal(t : Model; dr : DflashDrafter) : string {
+    return "the trunk is not the metal-blob flavor the decode serves" if (!t.metal_blob)
+    return "the trunk's token table is not gathered on the device" if (!emb_dev_gather_ok(t))
+    return "the planes are the {dr.lane} image's, the Metal arm reads the {DFLASH_LANE_METAL} image's" if (dr.lane != DFLASH_LANE_METAL)
+    return "the drafter's pipelines did not build" if (!df_init())
+    return "a plane carries a per-tensor scale no stamp of the Metal arm applies" if (dflash_scaled(dr))
+    return "a head of {dr.hs} is past the row kernels' {GK_DFLASH_HS}" if (dr.hs > int64(GK_DFLASH_HS) || dr.hs % 2l != 0l)
+    return "a dense layer rides the matrix attention, which serves a head of 128" if (dr.ring.n_win < dr.n_layers && !df_flash_on(dr))
+    return ""
 }
 
-//! the Metal arm's attach: the planes up, the pass's buffers made; false where the trunk is not the metal-blob flavor the decode
-//! serves, its token table is not gathered on the device, a pipeline failed, or the head is past the row kernels' stage
+//! a buffer over the drafter's plane at `base` of `bytes`: a view of the image's pages where the image backs the drafter (a
+//! section starts on its page, the image pads its last), else a copy
+def private df_plane(dr : DflashDrafter; base : void?; bytes : uint64) : MetalBuffer? {
+    return metal_buffer_from(g_dev, bytes, base) if (dr.image_map == null)
+    return unsafe(metal_new_buffer_no_copy_untracked(g_dev, base, (bytes + 16383ul) & ~16383ul))
+}
+
+//! the Metal arm's attach: the image's planes bound as stored, the pass's buffers made; "" = ready, else the refusal - which
+//! fails the attach, and under the Metal mode panics naming it: the drafter's pass never moves to the CPU in its place
 [cold_path]
-def private df_ready(t : Model; dr : DflashDrafter) : bool {
-    return false if (!t.metal_blob || !emb_dev_gather_ok(t) || !df_init() || !df_shape_ok(dr))
+def private df_ready(t : Model; dr : DflashDrafter) : string {
+    let why = df_refusal(t, dr)
+    if (!empty(why)) {
+        require_or_panic("the block drafter's pass", why)
+        return why
+    }
     df_release(g_df)
     var g & = g_df
     let d = dr.dim
@@ -736,11 +749,7 @@ def private df_ready(t : Model; dr : DflashDrafter) : bool {
     let f4 = 4ul
     g.plain = !dr.v2
     g.vocab = t.config.vocab_size
-    if (!empty(dr.blob)) {
-        g.bblob = upload_region(unsafe(addr<void?>(dr.blob[0])), uint64(long_length(dr.blob)))
-    }
-    g.bfblob = upload_region(unsafe(addr<void?>(dr.fblob[0])), uint64(long_length(dr.fblob)) * f4)
-    let kq_ok = df_upload_kq(dr, g)
+    let kq_ok = df_bind_planes(dr, g)
     g.binvf = metal_new_buffer(g_dev, uint64(dr.hs / 2l) * f4)
     unsafe {
         memcpy(metal_buffer_contents(g.binvf), addr<void?>(dr.inv_freq[0]), uint64(dr.hs / 2l) * f4)
@@ -799,9 +808,9 @@ def private df_ready(t : Model; dr : DflashDrafter) : bool {
     for (s in g_df_rows8_sites) {
         s = 0l
     }
-    g.ready = kq_ok && (empty(dr.blob) || g.bblob != null) && g.bfblob != null && g.blog != null
+    g.ready = kq_ok && g.blog != null
     df_ready_accept(g, n)
-    return g.ready
+    return g.ready ? "" : "the device has no room for the drafter's buffers"
 }
 
 //! the device accept's landing for a ready drafter of `nblock` rows, made and registered with the verify
@@ -816,21 +825,20 @@ def private df_ready_accept(var g : DflashGpu; nblock : int64) {
     metal_verify_early_land_register(@@df_land_early)
 }
 
-//! a selector codebook's binds: its quant bytes (the blob or its format's plane, bound four-aligned, `q0` the bytes past the
-//! bind) and, for a K-quant codebook, its own scale rows uploaded in the CPU form the host's dequant reads
+//! a selector codebook's binds off the book planes: its quant bytes (bound four-aligned, `q0` the bytes past the bind) and, for
+//! a K-quant codebook, its own scale rows copied out as the walk reads them
 def private sel_codebook(dr : DflashDrafter; var g : DflashGpu; w : DflashW) : tuple<q : MetalBuffer?; qoff : uint64; q0 : uint; s : MetalBuffer?; ok : bool> {
     if (w.fmt == KqFmt.q8) {
-        return (q = g.bblob, qoff = uint64(w.off & ~3l), q0 = uint(w.off & 3l), s = null, ok = g.bblob != null && dr.rank % DFLASH_Q8_BLOCK == 0l)
+        return (q = g.bbook_q, qoff = uint64(w.off & ~3l), q0 = uint(w.off & 3l), s = null, ok = g.bbook_q != null && dr.rank % DFLASH_Q8_BLOCK == 0l)
     }
-    let i = int(w.fmt)
     let e = kq_elems(w.fmt)
-    if (dflash_walk_fmt_code(w.fmt) < 0 || dr.rank % e != 0l || w.off % e != 0l || g.kq_q[i] == null) {
+    if (dflash_walk_fmt_code(w.fmt) < 0 || dr.rank % e != 0l || w.off % e != 0l || g.bbook_q == null) {
         return (q = null, qoff = 0ul, q0 = 0u, s = null, ok = false)
     }
     let sb0 = w.off / e
     let sbytes = (dr.vocab * dr.rank / e) * kq_ssb(w.fmt)
-    var bs = metal_buffer_from(g_dev, uint64(sbytes), unsafe(addr<void?>(dr.kq[i].s[sb0 * kq_ssb(w.fmt)])))
-    return (q = g.kq_q[i], qoff = uint64(sb0 * kq_qsb(w.fmt)), q0 = 0u, s = bs, ok = bs != null)
+    var bs = metal_buffer_from(g_dev, uint64(sbytes), unsafe(addr<void?>(dr.book_s[sb0 * kq_ssb(w.fmt)])))
+    return (q = g.bbook_q, qoff = uint64(sb0 * kq_qsb(w.fmt)), q0 = 0u, s = bs, ok = bs != null)
 }
 
 //! the device selector's buffers and the walk's codebook binds; false where a shape is past the kernels' or a pipeline failed
@@ -864,8 +872,23 @@ def private df_ready_select(dr : DflashDrafter; var g : DflashGpu) : bool {
     return p.ok && nx.ok && g.bcid != null && g.bcval != null && g.bpid != null && g.bpval != null && g.bids != null
 }
 
-//! the drafter's K-quant planes up as buffers of the pass's own: a format's quants verbatim, its scale plane in the device form
-//! the trunk's blob carries (`metal_kq_scale_form`); false where a buffer failed
+//! the image's planes bound as stored: the q8 blob, the f32 planes, the codebooks' quants and the K-quant planes; false where
+//! a buffer failed
+[cold_path]
+def private df_bind_planes(dr : DflashDrafter; var g : DflashGpu) : bool {
+    if (!empty(dr.blob)) {
+        g.bblob = df_plane(dr, unsafe(addr<void?>(dr.blob[0])), uint64(long_length(dr.blob)))
+    }
+    g.bfblob = df_plane(dr, unsafe(addr<void?>(dr.fblob[0])), uint64(long_length(dr.fblob)) * 4ul)
+    if (!empty(dr.book_q)) {
+        g.bbook_q = df_plane(dr, unsafe(addr<void?>(dr.book_q[0])), uint64(long_length(dr.book_q)))
+    }
+    let kq_ok = df_upload_kq(dr, g)
+    return kq_ok && (empty(dr.blob) || g.bblob != null) && g.bfblob != null && (empty(dr.book_q) || g.bbook_q != null)
+}
+
+//! the drafter's K-quant planes bound as the Metal image stores them - a format's quants verbatim, its scale plane in the
+//! Metal form; false where a buffer failed
 [cold_path]
 def private df_upload_kq(dr : DflashDrafter; var g : DflashGpu) : bool {
     g.kq_q |> resize(KQ_FMT_COUNT)
@@ -875,13 +898,10 @@ def private df_upload_kq(dr : DflashDrafter; var g : DflashGpu) : bool {
     for (i in range(KQ_FMT_COUNT)) {
         continue if (empty(dr.kq[i].q))
         let f = kq_fmt_of_slot(i)
-        var sdev := dr.kq[i].s
-        metal_kq_scale_form(f, sdev)
-        g.kq_q[i] = metal_buffer_from(g_dev, uint64(long_length(dr.kq[i].q)), unsafe(addr<void?>(dr.kq[i].q[0])))
-        g.kq_s[i] = metal_buffer_from(g_dev, uint64(long_length(sdev)), unsafe(addr<void?>(sdev[0])))
+        g.kq_q[i] = df_plane(dr, unsafe(addr<void?>(dr.kq[i].q[0])), uint64(long_length(dr.kq[i].q)))
+        g.kq_s[i] = df_plane(dr, unsafe(addr<void?>(dr.kq[i].s[0])), uint64(long_length(dr.kq[i].s)))
         g.kq_nsb[i] = long_length(dr.kq[i].q) / kq_qsb(f)
         ok = ok && g.kq_q[i] != null && g.kq_s[i] != null
-        delete sdev
     }
     return ok
 }
@@ -916,9 +936,11 @@ var private @scratch g_df_gw : MtpRoundGather   //! the tick's warm streams, a v
 var private @scratch g_df_gw_toks : array<int64>
 var private g_df_joint_rounds = 0l
 var private g_df_joint_max = 0l
+var private g_df_joint_held = 0l   //! passes held for the verify seat inside a tick that drafts several streams
 
 //! the joint rounds since load, and the most streams one verify carried
-def public metal_dflash_joint_rounds() : tuple<rounds : int64; streams_max : int64> => (rounds = g_df_joint_rounds, streams_max = g_df_joint_max)
+def public metal_dflash_joint_rounds() : tuple<rounds : int64; streams_max : int64; held : int64>
+    => (rounds = g_df_joint_rounds, streams_max = g_df_joint_max, held = g_df_joint_held)
 
 //! the joint round's verify serves `t`: a served image on the device (a hybrid's groups ride the verify seat, each with its
 //! own shadow recurrent region)
@@ -1032,7 +1054,9 @@ def private df_rounds_run(t : Model; var sessions : array<Session?>; toks : arra
     }
     return 0l if (ng == 0l)
     if (together) {
+        let held0 = g_df.held
         df_tick_drafts(t, ng)
+        g_df_joint_held += g_df.held - held0
     }
     g_df_split.draft_us += int64(get_time_usec(td))
     return c.recr_mask != 0ul ? df_rounds_seat(t, ng, acc) : df_rounds_rail(t, ng, acc)
@@ -1836,10 +1860,33 @@ def private df_pass(t : Model; dr : DflashDrafter; uid : uint64; tok, pos, rows,
     return true
 }
 
+//! the cands seam: the last waited pass's candidate lists of `nd` draft rows from row `at`, `k` a row - a DFlash file's
+//! rows' argmax in slot 0 (the rest empty, logit 0)
+def private df_cands(nd, at, k : int64; var cids : array<int64>; var cvals : array<float>) : bool {
+    var g & = g_df
+    return false if (g.bcid == null || g_df_held != null || (!g.plain && g.bcval == null))
+    cids |> reserve_resize(nd * k)
+    cvals |> reserve_resize(nd * k)
+    unsafe {
+        let ip = reinterpret<uint const?>(metal_buffer_contents(g.bcid))
+        let vp = g.plain ? null : reinterpret<float const?>(metal_buffer_contents(g.bcval))
+        for (r in range64(nd)) {
+            for (j in range64(k)) {
+                let i = r * k + j
+                let src = g.plain ? (j == 0l ? at + r : -1l) : (at + r) * k + j
+                let w = src < 0l ? DFLASH_SEL_NONE : ip[src]
+                cids[i] = w == DFLASH_SEL_NONE ? -1l : int64(w)
+                cvals[i] = vp == null || src < 0l ? 0.0 : vp[src]
+            }
+        }
+    }
+    return true
+}
+
 [init]
 def metal_dflash_init {
-    register_dflash_device("metal", DflashDeviceSeams(ready = @@df_ready, commit = @@df_commit, draft_pass = @@df_pass, selects = @@df_selects,
-        select_pass = @@df_select, land = @@df_land, drop = @@df_drop, detach = @@df_detach))
+    register_dflash_device("metal", DflashDeviceSeams(lane = DFLASH_LANE_METAL, ready = @@df_ready, commit = @@df_commit, draft_pass = @@df_pass, selects = @@df_selects,
+        select_pass = @@df_select, land = @@df_land, drop = @@df_drop, detach = @@df_detach, cands = @@df_cands))
     register_dflash_joint(@@df_select_joint)
     register_mtp_block_rounds("metal", MtpBlockRoundSeams(serves = @@df_joint_serves, seat_serves = @@metal_mtp_seat_shape_ok, rounds = @@df_rounds))
 }

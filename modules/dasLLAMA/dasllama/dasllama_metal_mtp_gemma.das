@@ -104,7 +104,7 @@ def private gemma_gpu_release(var g : GemmaDrafterGpu) {
     g.u_hs |> clear()
     g.u_scale |> clear()
     g.slots |> clear()
-    g.bblob = null   // an upload_region - the region cache owns it
+    g.bblob = null   // an upload_region - the detach retires the drafter's regions
     g.bpart_bytes = 0ul
     g.bvtok_rows = 0l
     g.ready = false
@@ -179,7 +179,7 @@ def public attach_gemma_drafter(t : Model; path : string) : string {
     if (!t.metal_blob) {   //! before the sidecar's read: a trunk the Metal drivers do not serve takes no drafter here
         return "the trunk is not the metal-blob flavor the Metal drivers serve"
     }
-    var dr <- load_gemma_drafter(path)
+    var dr <- load_gemma_drafter(path, 0l, GEMMA_LANE_METAL)
     if (!dr.ok) {
         let why = clone_string(dr.why)
         delete dr
@@ -208,7 +208,7 @@ def public attach_gemma_drafter(t : Model; path : string) : string {
     set_mtp_round_kind(MtpRoundKind.assistant)
     g_gemma_attached = true
     g_gemma_stats = MtpAssistantStats()
-    to_log(LOG_INFO, "dasLLAMA gemma drafter attached: {path} ({g_gemma_drafter.n_layers} Q-only layers over target layers {g_gemma_drafter.kv_layer})\n")
+    to_log(LOG_INFO, "dasLLAMA gemma drafter attached: {path} ({g_gemma_drafter.n_layers} Q-only layers over target layers {g_gemma_drafter.kv.layer})\n")
     return ""
 }
 
@@ -218,6 +218,11 @@ def public detach_gemma_drafter {
     }
     finish_pending_step()
     gemma_gpu_release(g_gemma_gpu)
+    let dr & = g_gemma_drafter
+    unsafe {
+        retire_regions_in(addr<void?>(dr.blob[0]), uint64(long_length(dr.blob)))
+        retire_regions_in(addr<void?>(dr.fblob[0]), uint64(long_length(dr.fblob)) * 4ul)
+    }
     if (g_gemma_ws_ok) {
         delete g_gemma_ws
         g_gemma_ws_ok = false
@@ -279,7 +284,7 @@ def private encode_gemma_layer(t : Model; s : Session; enc : MetalComputeEncoder
     let dim = dr.dim
     let hs = dr.hs[l]
     let qd = dr.n_heads * hs
-    let kvl = dr.kv_layer[l]
+    let kvl = dr.kv.layer[l]
     let kdt = s.kv_dtype_k
     let sl = dr.sliding[l]
     let bcos = sl ? g.slots[si].bcos_sw : g.slots[si].bcos

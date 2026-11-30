@@ -15,20 +15,20 @@ require dasllama/dasllama_pocket
 require dasllama/dasllama_gpu_tier   // the decline counter
 require dasllama/dasllama_gpu_rail   // TowerDecline
 require dasllama/dasllama_metal_common
-require dasllama/dasllama_metal_tower   // the tower's knob and arm
+require dasllama/dasllama_metal_tower   // the tower's arm
 require dasllama/dasllama_tower_tts
+require dasllama/dasllama_tower_image   // cpu_flavor_pinned: a CPU-home run
 
 //! The Metal home's TTS seats: the shared TTS driver's bodies (`dasllama_tower_tts`) over this home's rail, registered as
 //! the kitten and kokoro families' synthesis seats and the Pocket family's seats, as the discrete homes register theirs
 //! (`ARCHITECTURE_GPU_TOWER_TTS.md`).
 
 var private g_mts_rail : MtRail
-let private MTS_WORDS_KNOB = "DASLLAMA_METAL_TOWER=0 keeps every tower seat on the CPU chain"
 let private MTS_WORDS_DEVICE = "the Metal device did not come up"
 let private MTS_WORDS_MEMORY = "the device had no room for the seat's buffers"
 
 [cold_path]
-def private metal_tts_words(why : TowerDecline) : string => tower_decline_words(why, "Metal", MTS_WORDS_KNOB, MTS_WORDS_DEVICE, MTS_WORDS_MEMORY)
+def private metal_tts_words(why : TowerDecline) : string => tower_decline_words(why, "Metal", MTS_WORDS_DEVICE, MTS_WORDS_MEMORY)
 
 [unused_argument(fmt, d, rows)]
 def private metal_tts_cm2(fmt : KqFmt; d, rows : int64) : bool => false
@@ -95,14 +95,19 @@ def private metal_tts_release {
     tts_release_activations(g_mts_rail)
 }
 
+//! the Metal seats serve but on a CPU-home run (`with_cpu_home_`)
+def private metal_tts_on() : bool => !cpu_flavor_pinned()
+
 [cold_path]
 def private metal_tts_held : tuple<weights : int64; activations : int64> => tts_held(g_mts_rail)
 
 [unused_argument(kq), arch(at="../ARCHITECTURE_GPU_TOWER_TTS.md#tts-st2-seats")]
-def private mts_styletts2_serves(kq : bool) : bool => metal_tower_knob() && metal_tower_init() && tts_st2_ready(g_mts_rail)
+def private mts_styletts2_serves(kq : bool) : bool
+    => tts_flavor_serves(TowerDev.metal, "styletts2", tw_device_up("styletts2")) <| $() => tts_st2_ready(g_mts_rail)
 
 [unused_argument(native), arch(at="../ARCHITECTURE_GPU_TOWER_TTS.md#tts-st2-seats")]
-def private mts_pocket_serves(native : bool) : bool => metal_tower_knob() && metal_tower_init() && tts_pk_ready(g_mts_rail)
+def private mts_pocket_serves(native : bool) : bool
+    => tts_flavor_serves(TowerDev.metal, "pocket", tw_device_up("pocket")) <| $() => tts_pk_ready(g_mts_rail)
 
 def private mts_styletts2_bake(m : StyleTts2Model; var b : TowerDevBuild) : bool => tts_st2_bake(m, b, TowerDev.metal)
 
@@ -120,7 +125,7 @@ def private metal_tts_install {
 
 [init, arch(at="../ARCHITECTURE_GPU_TOWER_TTS.md#tts-st2-seats")]
 def dasllama_metal_tts_register {
-    tts_home_register(TowerDev.metal, TtsHome(name = "metal", on = @@metal_tower_knob, arms = @@metal_tts_arms, words = @@metal_tts_words,
+    tts_home_register(TowerDev.metal, TtsHome(name = "metal", on = @@metal_tts_on, arms = @@metal_tts_arms, words = @@metal_tts_words,
         forget = @@metal_tts_forget, cm2 = @@metal_tts_cm2,
         release = @@metal_tts_release, held = @@metal_tts_held))
     metal_tts_install()

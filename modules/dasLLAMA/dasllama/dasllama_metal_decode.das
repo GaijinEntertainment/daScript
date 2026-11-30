@@ -418,9 +418,9 @@ var private @pool g_rope_sin_next_swa : array<float>
 // buffers size to the class maxima and each layer binds its class's uniform set.
 [arch(at="../ARCHITECTURE_GPU_MTP_DECODE.md#verify-row-pad")]
 //! `deepest` = -1 means the step's rows reach no further than `pos`.
-//! the single row builds its side row on the device: the pre-step serves the model and the token's id reaches the step
-//! (`btok_in`, or a chained step's argmax)
-def private metal_ple_decode_dev(t : Model) : bool => metal_ple_dev_said("decode", t) && emb_dev_gather_ok(t)
+//! the single row builds its side row on the device: the pre-step serves the model, its token row gathered there (`btok_in`,
+//! or a chained step's argmax) - `metal_ple_pre_unserved` asks the gather
+def private metal_ple_decode_dev(t : Model) : bool => metal_ple_dev_said("decode", t)
 
 //! The E-series pre-step on the device over `nrows` decode rows (`enc_ple_pre`): the embedded rows `bx` projected into `bproj` on
 //! the GEMV forms - the bf16 rows, else the f32 router GEMV
@@ -725,12 +725,8 @@ def private acquire_step(t : Model; s : Session; pos : int64; koff, voff : uint6
     if (rot != head_size) {
         r.k_rot = uint(rot)
     }
-    // logits-on-GPU (default ON, DASLLAMA_METAL_LOGITS=0 pins the CPU classifier) mirrors the prefill gates
-    let tied_f32 = cls_tied_f32(t)
-    // tied-fp32 stays CPU; blob models FORCE GPU logits (no CPU planes); MTP serves — finish_step stashes mtp_h from bxf
-    r.gpu_logits = ((t.metal_blob || (!g_logits_cpu && g_env_logits && empty(g_skip))) &&
-        !tied_f32 &&
-        t.wcls_off >= 0l)
+    //! the blob drivers land GPU logits (no CPU planes); MTP serves - finish_step stashes mtp_h from bxf
+    r.gpu_logits = t.metal_blob && t.wcls_off >= 0l
     if (r.gpu_logits) {
         r.cls_epi = c.final_logit_softcap > 0.0 || !empty(t.suppress)   //! cap*tanh, then the pins, after the classifier GEMV
         if (!empty(t.suppress)) {   // gemma4: pin the suppressed ids to -1e30 after the cap
@@ -2174,7 +2170,7 @@ def private metal_mtp_verify_ok(t : Model; s : Session) : bool {
             c.final_logit_softcap > 0.0 || !empty(t.suppress) ||
             (!t.blocks.ffn_is_dense && (c.moe_dense_shexp || t.experts_mx4)) ||
             c.ffn_act != FfnAct.silu ||
-            t.wcls_off < 0l || cls_tied_f32(t)) {
+            t.wcls_off < 0l) {
         return false
     }
     for (l in range64(c.n_layers)) {
@@ -5297,10 +5293,7 @@ def batch_step_build(t : Model; ws : BatchWorkspace; var sessions : array<Sessio
     // CPU tail's classifier (one full weight-plane stream per step — ~6ms of the small-B wall)
     // is skipped via batch_decode_override_logits_done. Gates mirror the single-stream driver's.
     let cls_fmt = cls_fmt_of(t)
-    let tied_f32 = cls_tied_f32(t)
-    let gpu_logits = ((t.metal_blob || (!g_logits_cpu && g_env_logits && empty(g_skip))) &&
-        !tied_f32 &&
-        t.wcls_off >= 0l &&
+    let gpu_logits = (t.metal_blob && t.wcls_off >= 0l &&
         (cls_fmt != KqFmt.q8 || !use_gemm || (c.vocab_size % (use_mm ? 64l : 32l)) == 0l))
     // MoE (Wave C): plain moe rides bhb/bhb2 for the (row, slot) gate/up rows; g4moe keeps
     // the dense branch there and gives the experts their OWN panels (the concurrent encoder
@@ -5932,7 +5925,6 @@ def batch_step_build(t : Model; ws : BatchWorkspace; var sessions : array<Sessio
 
 // Knobs resolved once at [init]. They were read per decode step, and get_env_variable allocates
 // its result in the context heap on every call — see PERF027.
-var private g_env_logits = true
 var private g_env_batch_mm = false
 var private g_env_attn_d = true
 var private g_env_mtp_debug = ""
@@ -6023,7 +6015,6 @@ def dasllama_metal_decode_register() {
     register_mtp_seat_owner("metal", @@metal_mtp_owns)
     register_embed_dev_gates("metal", @@metal_embed_dev_gate, @@metal_embed_dev_gate)
     register_embed_batch_gate("metal", @@metal_batch_embed_gate)
-    g_env_logits = g_env_metal.logits
     g_env_batch_mm = g_env_metal.batch_mm
     g_env_attn_d = g_env_metal.attn_d
     decode_fuse_say()

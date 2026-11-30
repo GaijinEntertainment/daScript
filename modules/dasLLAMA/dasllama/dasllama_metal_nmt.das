@@ -10,8 +10,9 @@ module dasllama_metal_nmt shared public
 require dasllama/dasllama_lint public
 require math
 require dasllama/dasllama_common
-require dasllama/dasllama_math   // the active repack layout - the q8 planes carry the CPU backend's
-require dasllama/dasllama_layout   // q8_region_append - the 34-byte-block upload transform
+require dasllama/dasllama_layout   // q8_src_region_append - the source form's 34-byte Q8_0 blocks
+require dasllama/dasllama_math   // reserve_resize
+require dasllama/dasllama_tower   // TowerSrc, TowerDevBuild, tower_dev_find: the Metal image's block
 require dasllama/dasllama_gemm_schema   // Q8_BLOCK_ELEMS, Q8_QPB, Q8_SPB - the Q8_0 block's elements and bytes
 require dasllama/dasllama_nmt
 require metal/msl_shader
@@ -20,17 +21,20 @@ require daslib/typemacro_boost
 require dasllama/dasllama_metal_common
 require dasllama/dasllama_metal_lens   // release_handles
 require dasllama/dasllama_gpu_math   // the row stamps' activation codes
-require dasllama/dasllama_gpu_tier   // gpu_said_once - the knob's announce
 require dasllama/dasllama_gpu_kernels_common
 require dasllama/dasllama_metal_kernels
 require dasllama/dasllama_metal_prefill   // pf_enc_q8_mm, tw_half - the borrowed GEMM ladder
 
-//! The step's embed rows on the template both homes stamp (`GkNmtEmbed`)
-[metal_dispatch(name = "enc_nmt_embed", pso = "g_nm_pso_embed", tg = 64, grid = "total/64", params = "total : int64")]
-class MetalNmtEmbed : GkNmtEmbed {
-    [metal_kernel(name = "metal_nmt_embed_msl")]
-    def metal_nmt_embed {
-        nmt_embed_body()
+//! The step's embed rows on the template every home stamps (`GkNmtEmbedQ8`), off the classifier's 34-byte Q8_0 blocks, the q8
+//! image's one token table: the blob bound from byte 0 at both views, the table's first block at byte `emb_off`
+[metal_dispatch(name = "enc_nmt_embed_q8", pso = "g_nm_pso_embed", tg = 64, grid = "total/64", params = "total : int64")]
+class MetalNmtEmbedQ8 : GkNmtEmbedQ8 {
+    def override q8_at(e : uint) : float => (float(int(wq[pa.emb_off + (e / 32u) * 34u + 2u + e % 32u]))
+        * float(wsh[(pa.emb_off + (e / 32u) * 34u) / 2u]))
+
+    [metal_kernel(name = "metal_nmt_embed_q8_msl")]
+    def metal_nmt_embed_q8 {
+        nmt_embed_q8_body()
     }
 }
 
@@ -56,9 +60,8 @@ var private g_nm_pso_embed : MetalComputePipeline?
 var private g_nm_pso_ssru : MetalComputePipeline?
 var private g_nm_pso_pick : MetalComputePipeline?
 var private g_nm_tried = false
-var private g_nm_env = true
 var private g_nm_pool : MetalBufferPool
-var private g_nm_declines : DeclineCounter
+var private g_nm_refusals = 0l
 var private g_nm_sentences = 0l
 var private g_nm_steps = 0l
 var private g_nm_cbs = 0l
@@ -66,7 +69,6 @@ var private g_nm_tokens = 0l
 var private g_nm_us_gpu = 0l
 var private g_nm_us_encode = 0l
 
-// the attached model, keyed on its q8 plane (base, length); a key mismatch re-attaches
 var private g_nm_key = 0ul   //! the attached model's generation (`NmtModel.gen`); 0 with none attached
 var private g_nm_mblob : MetalBuffer?
 var private g_nm_nvpad = 0l
@@ -81,38 +83,34 @@ let private NM_ENC_MATS = 4l
 let private NM_DEC_MATS = 6l
 
 enum private MetalNmtDecline {
-    knob         //! set_metal_nmt(false)
     quant_mode   //! the exact lane: the driver serves the q8 planes
-    shape        //! a geometry `nmt_device_shape_ok` refuses
-    length       //! a source longer than `NMT_DEVICE_SRC_CAP` tokens
     device       //! no device, a pipeline failed to compile, or a buffer failed
     gpu_error
 }
 
-var private g_nm_said : table<string>   //! the knob's announce already made
+let private NM_WORDS_DEVICE = "no Metal device, a pipeline that failed to compile or a buffer the device refused"   //! the `device` reason's words
+
+//! the refusal of a model or a sentence the driver cannot serve, naming `why`; `detail` the device's own words
+def private nm_refusal(why : MetalNmtDecline; detail : string) : string {
+    let words = (why == MetalNmtDecline.quant_mode ? NMT_WORDS_QUANT_MODE
+        : why == MetalNmtDecline.device ? NM_WORDS_DEVICE : "a command buffer failed")
+    let tail = empty(detail) ? "" : " - {detail}"
+    return nmt_refusal_text(TowerDev.metal, "{why}", "{words}{tail}")
+}
 
 [cold_path]
-def private nm_decline(why : MetalNmtDecline) : bool {
-    if (why == MetalNmtDecline.knob) {
-        gpu_said_once(g_nm_said, LOG_INFO, "metal nmt: ", "set_metal_nmt(false) - the translation family runs the CPU chain")
-    }
-    note_decline(g_nm_declines, "nmt", "{why}", policy = why == MetalNmtDecline.knob || why == MetalNmtDecline.quant_mode)
-    return false
+def private nm_refuse_by(why : string) : bool {
+    g_nm_refusals++
+    panic(why)
 }
 
-//! Serve the translation family's sentences on the device (default on).
-def set_metal_nmt(on : bool) {
-    g_nm_env = on
-}
-
-def metal_nmt_knob() : bool => g_nm_env
+[cold_path]
+def private nm_refuse(why : MetalNmtDecline; detail : string = "") : bool => nm_refuse_by(nm_refusal(why, detail))
 
 //! `sentences` served whole on the device, the greedy `steps` they ran (a command buffer's tail past a sentence's end
-//! included), the command buffers, the tokens they landed.
-def metal_nmt_stats : tuple<sentences : int64; steps : int64; cbs : int64; tokens : int64; declines : int64>
-    => (sentences = g_nm_sentences, steps = g_nm_steps, cbs = g_nm_cbs, tokens = g_nm_tokens, declines = g_nm_declines.total)
-
-def metal_nmt_declines : table<string; int64> => clone_to_move(g_nm_declines.by_reason)
+//! included), the command buffers, the tokens they landed and the `refusals` (each a panic naming its reason).
+def metal_nmt_stats : tuple<sentences : int64; steps : int64; cbs : int64; tokens : int64; refusals : int64>
+    => (sentences = g_nm_sentences, steps = g_nm_steps, cbs = g_nm_cbs, tokens = g_nm_tokens, refusals = g_nm_refusals)
 
 //! The command buffers' device-busy and host-encode microseconds, summed.
 def metal_nmt_times : tuple<gpu_us : int64; encode_us : int64> => (gpu_us = g_nm_us_gpu, encode_us = g_nm_us_encode)
@@ -140,8 +138,7 @@ def metal_nmt_shutdown {
     pool_drain(g_nm_pool)
     release_handles(g_nm_pso_embed, g_nm_pso_ssru, g_nm_pso_pick)
     g_nm_tried = false
-    g_nm_said |> clear()
-    g_nm_rate = 1.0lf
+    g_nm_sched = NmtStepSchedule()
 }
 
 //! this context's translator down at its end, as the decode and prefill drivers' `metal_context_shutdown`
@@ -168,71 +165,108 @@ def private nm_init : bool {
     if (!g_nm_tried) {
         g_nm_tried = true
         var ok = true
-        g_nm_pso_embed = compile_stamp(metal_nmt_embed_msl, ok)
+        g_nm_pso_embed = compile_stamp(metal_nmt_embed_q8_msl, ok)
         g_nm_pso_ssru = compile_stamp(metal_nmt_ssru_msl, ok)
         g_nm_pso_pick = compile_stamp(metal_nmt_pick_msl, ok)
     }
     return g_nm_pso_embed != null && g_nm_pso_ssru != null && g_nm_pso_pick != null && g_pso_wdec_kv_h != null
 }
 
-// regions laid back to back, each its own repack unit, read by one GEMM as `rows` x n: the stacked [q | k | v] and [k | v]
-def private nm_stack(m : NmtModel; offs : array<int64>; n, rows : int64; lay : Q8RepackLayout; var staging : array<uint8>;
-                     var cur : uint64&) : uint64 {
-    let first = q8_region_append(m.qblob, m.qscales, offs[0], n, rows, lay, staging, cur)
+// regions laid back to back, read by one GEMM as `rows` x n: the stacked [q | k | v] and [k | v]
+def private nm_stack(src : TowerSrc; offs : array<int64>; n, rows : int64; var staging : array<uint8>; var cur : uint64&) : uint64 {
+    let first = q8_src_region_append(src.q, src.s16, offs[0], n, rows, staging, cur)
     for (i in range(1, length(offs))) {
-        let at = q8_region_append(m.qblob, m.qscales, offs[i], n, rows, lay, staging, cur)
+        let at = q8_src_region_append(src.q, src.s16, offs[i], n, rows, staging, cur)
         assert(at == first + uint64(i) * uint64((rows * n / Q8_BLOCK_ELEMS) * NM_Q8_BLOCK_BYTES), "metal nmt: a stacked region is not contiguous")
     }
     return first
 }
 
+//! the classifier's rows padded to the 64-wide GEMV tile: the pad rows are zero blocks whose logits go unread
+def private nm_nvpad(m : NmtModel) : int64 => (m.n_vocab + 63l) & ~63l
+
+//! the regions' byte offsets the Metal image's block records: a layer's encoder GEMMs, then the decoder's, then the classifier
+def private nm_boff_words(m : NmtModel) : int64 => m.n_enc * NM_ENC_MATS + m.n_dec * NM_DEC_MATS + 1l
+
+//! The q8 model's Metal image block (`#tower-dev-block`): the source form's GEMMs as the file's 34-byte Q8_0 blocks, a layer's
+//! [q | k | v] and [k | v] back to back, the classifier and its zero pad rows (`nmt.mblob`), their byte offsets (`nmt.boffs`);
+//! a geometry off the 64-wide GEMM tiles fails the load naming `shape`
+[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
+def private metal_nmt_bake(m : NmtModel; src : TowerSrc; var b : TowerDevBuild) : bool {
+    if (!nmt_device_shape_ok(m)) {
+        return tower_flavor_fails(TowerDev.metal, NMT_ARCH, "d {m.d} ff {m.ff} with {m.n_head} heads is a geometry off the 64-wide GEMM tiles (shape)")
+    }
+    let d = m.d
+    let ff = m.ff
+    let pad = (nm_nvpad(m) - m.n_vocab) * (d / Q8_BLOCK_ELEMS) * NM_Q8_BLOCK_BYTES
+    var @exact_size staging : array<uint8>
+    staging |> reserve_resize((src.q.n / Q8_BLOCK_ELEMS) * NM_Q8_BLOCK_BYTES + pad + 16l * nm_boff_words(m))
+    var @exact_size boffs : array<uint64>
+    boffs |> reserve(nm_boff_words(m))
+    var cur = 0ul
+    for (l in range64(m.n_enc)) {
+        let o = nmt_enc_offsets(m, l)
+        boffs |> push(nm_stack(src, [o.wq, o.wk, o.wv], d, d, staging, cur))
+        boffs |> push(q8_src_region_append(src.q, src.s16, o.wo, d, d, staging, cur))
+        boffs |> push(q8_src_region_append(src.q, src.s16, o.w1, d, ff, staging, cur))
+        boffs |> push(q8_src_region_append(src.q, src.s16, o.w2, ff, d, staging, cur))
+    }
+    for (l in range64(m.n_dec)) {
+        let o = nmt_dec_offsets(m, l)
+        boffs |> push(q8_src_region_append(src.q, src.s16, o.wrnn, d, 2l * d, staging, cur))
+        boffs |> push(q8_src_region_append(src.q, src.s16, o.wq, d, d, staging, cur))
+        boffs |> push(nm_stack(src, [o.wk, o.wv], d, d, staging, cur))
+        boffs |> push(q8_src_region_append(src.q, src.s16, o.wo, d, d, staging, cur))
+        boffs |> push(q8_src_region_append(src.q, src.s16, o.w1, d, ff, staging, cur))
+        boffs |> push(q8_src_region_append(src.q, src.s16, o.w2, ff, d, staging, cur))
+    }
+    boffs |> push(q8_src_region_append(src.q, src.s16, m.cls_off, d, m.n_vocab, staging, cur))
+    cur += uint64(pad)
+    tower_dev_put(b, "nmt.mblob", unsafe(addr<uint8 const?>(staging[0])), int64(cur))
+    tower_dev_put(b, "nmt.boffs", boffs)
+    delete staging
+    delete boffs
+    return true
+}
+
+//! the Metal image's block bound on the device: its 34-byte block piece copied as stored into the driver's buffer, the
+//! regions' offsets read off its offsets piece
 [cold_path]
 def private nm_attach(m : NmtModel) : bool {
     if (g_nm_mblob != null && m.gen == g_nm_key) {
         return true
     }
     nm_release_all()
-    let d = m.d
-    let ff = m.ff
-    g_nm_nvpad = (m.n_vocab + 63l) & ~63l
-    var staging : array<uint8>
-    staging |> reserve_resize((length(m.qblob) / Q8_BLOCK_ELEMS) * NM_Q8_BLOCK_BYTES + (g_nm_nvpad - m.n_vocab) * (d / Q8_BLOCK_ELEMS) * NM_Q8_BLOCK_BYTES
-                            + 16l * (m.n_enc * 8l + m.n_dec * 10l + 2l))
-    let lay = active_q8_repack_layout(kernel_backend_needs_repack(active_kernel_backend()))
-    var cur = 0ul
+    let blk = tower_dev_find(m.devplan, "nmt.mblob")
+    let offs = tower_dev_find(m.devplan, "nmt.boffs")
+    if (blk.off < 0l || offs.off < 0l || offs.bytes != nm_boff_words(m) * 8l) {
+        panic("dasLLAMA metal nmt: the Metal image carries no translation block of this geometry - mint it again from the source model")
+    }
+    g_nm_nvpad = nm_nvpad(m)
+    let words = unsafe(reinterpret<uint64 const?>(plane_at(m.dev, offs.off)))
     g_nm_enc_boffs |> reserve(m.n_enc * NM_ENC_MATS)
     g_nm_enc_boffs |> resize(m.n_enc * NM_ENC_MATS)
-    for (l in range64(m.n_enc)) {
-        let o = nmt_enc_offsets(m, l)
-        g_nm_enc_boffs[l * NM_ENC_MATS] = nm_stack(m, [o.wq, o.wk, o.wv], d, d, lay, staging, cur)
-        g_nm_enc_boffs[l * NM_ENC_MATS + 1l] = q8_region_append(m.qblob, m.qscales, o.wo, d, d, lay, staging, cur)
-        g_nm_enc_boffs[l * NM_ENC_MATS + 2l] = q8_region_append(m.qblob, m.qscales, o.w1, d, ff, lay, staging, cur)
-        g_nm_enc_boffs[l * NM_ENC_MATS + 3l] = q8_region_append(m.qblob, m.qscales, o.w2, ff, d, lay, staging, cur)
-    }
     g_nm_dec_boffs |> reserve(m.n_dec * NM_DEC_MATS)
     g_nm_dec_boffs |> resize(m.n_dec * NM_DEC_MATS)
-    for (l in range64(m.n_dec)) {
-        let o = nmt_dec_offsets(m, l)
-        g_nm_dec_boffs[l * NM_DEC_MATS] = q8_region_append(m.qblob, m.qscales, o.wrnn, d, 2l * d, lay, staging, cur)
-        g_nm_dec_boffs[l * NM_DEC_MATS + 1l] = q8_region_append(m.qblob, m.qscales, o.wq, d, d, lay, staging, cur)
-        g_nm_dec_boffs[l * NM_DEC_MATS + 2l] = nm_stack(m, [o.wk, o.wv], d, d, lay, staging, cur)
-        g_nm_dec_boffs[l * NM_DEC_MATS + 3l] = q8_region_append(m.qblob, m.qscales, o.wo, d, d, lay, staging, cur)
-        g_nm_dec_boffs[l * NM_DEC_MATS + 4l] = q8_region_append(m.qblob, m.qscales, o.w1, d, ff, lay, staging, cur)
-        g_nm_dec_boffs[l * NM_DEC_MATS + 5l] = q8_region_append(m.qblob, m.qscales, o.w2, ff, d, lay, staging, cur)
+    unsafe {
+        for (i in range64(m.n_enc * NM_ENC_MATS)) {
+            g_nm_enc_boffs[i] = words[i]
+        }
+        let dec0 = m.n_enc * NM_ENC_MATS
+        for (i in range64(m.n_dec * NM_DEC_MATS)) {
+            g_nm_dec_boffs[i] = words[dec0 + i]
+        }
+        g_nm_cls_boff = words[nm_boff_words(m) - 1l]
     }
-    g_nm_cls_boff = q8_region_append(m.qblob, m.qscales, m.cls_off, d, m.n_vocab, lay, staging, cur)
-    cur += uint64((g_nm_nvpad - m.n_vocab) * (d / Q8_BLOCK_ELEMS) * NM_Q8_BLOCK_BYTES)   // zero rows: their logits go unread
-    g_nm_mblob = metal_new_buffer(g_dev, cur)
+    g_nm_mblob = metal_new_buffer(g_dev, uint64(blk.bytes))
     if (g_nm_mblob == null) {
-        delete staging
         return false
     }
     unsafe {
-        memcpy(metal_buffer_contents(g_nm_mblob), addr(staging[0]), cur)
+        memcpy(metal_buffer_contents(g_nm_mblob), reinterpret<void?>(plane_at(m.dev, blk.off)), blk.bytes)
     }
-    delete staging
     g_nm_key = m.gen
-    g_nm_rate = 1.0lf   // the previous model's steps a token sized nothing of this one
+    g_nm_sched = NmtStepSchedule()   // the previous model's steps a token sized nothing of this one
     return true
 }
 
@@ -268,32 +302,26 @@ def private nm_mm(enc : MetalComputeEncoder?; boff : uint64; bx, bxh, by, uk, un
 }
 
 //! The steps a command buffer carries after the first: a sentence's tail is short, and a step past its end is wasted work.
-let private NM_TAIL_STEPS = 4l
 
 // the served sentences' steps a source token so far (the end token included), the first command buffer's estimate
-var private g_nm_rate = 1.0lf
+var private g_nm_sched = NmtStepSchedule()
+
+//! the driver's one gate (`nmt_device_gate`): the Metal chain serves every geometry the CPU chain does
+def private metal_nmt_load_why(m : NmtModel) : string => nmt_device_gate(m, TowerDev.metal, false, NM_WORDS_DEVICE) <| $() => nm_init()
 
 //! The whole sentence on the device: the encode and every decoder layer's cross keys and values in one command buffer, then
 //! command buffers of greedy steps - the argmax and the state on the device - until the pick marks the sentence done.
 def private metal_nmt_translate(m : NmtModel; var st : NmtState; src : array<int64>; var out : array<int64>) : bool {   // nolint:STYLE038 — the dispatch chain is the shape
-    if (!g_nm_env) {
-        return nm_decline(MetalNmtDecline.knob)
-    }
-    if (!m.q8) {
-        return nm_decline(MetalNmtDecline.quant_mode)
+    let why = metal_nmt_load_why(m)
+    if (!empty(why)) {
+        return nm_refuse_by(why)
     }
     let d = m.d
     let ff = m.ff
     let hh = m.n_head
     let hs = d / hh
-    if (!nmt_device_shape_ok(m)) {
-        return nm_decline(MetalNmtDecline.shape)
-    }
-    if (long_length(src) > NMT_DEVICE_SRC_CAP) {
-        return nm_decline(MetalNmtDecline.length)
-    }
-    if (!nm_init() || !nm_attach(m)) {
-        return nm_decline(MetalNmtDecline.device)
+    if (!nm_attach(m)) {
+        return nm_refuse(MetalNmtDecline.device, "the weight blob's buffer")
     }
     let s = long_length(src)
     let cap = NMT_MAX_LEN_FACTOR * s
@@ -324,7 +352,7 @@ def private metal_nmt_translate(m : NmtModel; var st : NmtState; src : array<int
     var blg = buf_set_take(b, g_nm_pool, uint64(g_nm_nvpad * 4l))
     if (b.short) {
         buf_set_release(b, g_nm_pool)
-        return nm_decline(MetalNmtDecline.device)
+        return nm_refuse(MetalNmtDecline.device, "a sentence's scratch past the device's largest buffer")
     }
     unsafe {
         var ip = reinterpret<uint?>(metal_buffer_contents(bids))
@@ -334,10 +362,7 @@ def private metal_nmt_translate(m : NmtModel; var st : NmtState; src : array<int
         memcpy(metal_buffer_contents(bpos), addr(st.pos[0]), max(s, cap) * d * 4l)
         memset8(reinterpret<uint8?>(metal_buffer_contents(bcell)), 0u8, int(m.n_dec * d * 4l))
         var sp = reinterpret<uint?>(metal_buffer_contents(bst))
-        sp[NMT_ST_T] = 0u
-        sp[NMT_ST_PREV] = NMT_NO_TOKEN
-        sp[NMT_ST_DONE] = 0u
-        sp[NMT_ST_NTOK] = 0u
+        nmt_state_words_start(sp)
     }
     zero_rows(bx, 0l, mp, d)
     var u = nm_uniforms(m)
@@ -345,7 +370,7 @@ def private metal_nmt_translate(m : NmtModel; var st : NmtState; src : array<int
     var err = ""
     // the encode, then every decoder layer's cross keys and values (staged as halves, biases folded)
     let encoded = nm_run_cb(err) $(enc : MetalComputeEncoder?) {
-        enc_nmt_embed(enc, bids, wb, bpos, bx, GkNmtEmbedArgs(d = uint(d), rows = uint(s), emb_off = uint(m.emb_off), scale = sqrt(float(d)), from_state = 0u), s * d)
+        enc_nmt_embed_q8(enc, bids, g_nm_mblob, g_nm_mblob, bpos, bx, GkNmtEmbedArgs(d = uint(d), rows = uint(s), emb_off = uint(g_nm_cls_boff), scale = sqrt(float(d)), from_state = 0u), s * d)
         for (l in range64(m.n_enc)) {
             let o = nmt_enc_offsets(m, l)
             let bo = l * NM_ENC_MATS
@@ -380,10 +405,10 @@ def private metal_nmt_translate(m : NmtModel; var st : NmtState; src : array<int
     var cbs = 1l
     let stp = unsafe(reinterpret<uint const?>(metal_buffer_contents(bst)))
     while (ok && steps < cap) {
-        let n = min(steps == 0l ? int64(double(s) * g_nm_rate) + 1l : NM_TAIL_STEPS, cap - steps)
+        let n = nmt_batch_steps(g_nm_sched, steps, s, cap)
         ok = nm_run_cb(err) $(enc : MetalComputeEncoder?) {
             for (_t in range64(n)) {
-                enc_nmt_embed(enc, bst, wb, bpos, bx, GkNmtEmbedArgs(d = uint(d), rows = 1u, emb_off = uint(m.emb_off), scale = sqrt(float(d)), from_state = 1u), d)
+                enc_nmt_embed_q8(enc, bst, g_nm_mblob, g_nm_mblob, bpos, bx, GkNmtEmbedArgs(d = uint(d), rows = 1u, emb_off = uint(g_nm_cls_boff), scale = sqrt(float(d)), from_state = 1u), d)
                 for (l in range64(m.n_dec)) {
                     let o = nmt_dec_offsets(m, l)
                     let bo = l * NM_DEC_MATS
@@ -420,14 +445,16 @@ def private metal_nmt_translate(m : NmtModel; var st : NmtState; src : array<int
         g_nm_steps += steps
         g_nm_cbs += cbs
         g_nm_tokens += nt
-        g_nm_rate = 0.9lf * g_nm_rate + 0.1lf * double(nt + 1l) / double(s)
+        g_nm_sched |> nmt_schedule_learn(nt, s)
     }
     buf_set_release(b, g_nm_pool)
     nm_uniforms_give(u)
-    return ok ? true : nm_decline(MetalNmtDecline.gpu_error)
+    return ok ? true : nm_refuse(MetalNmtDecline.gpu_error, err)
 }
 
 [init]
 def private register_metal_nmt {
-    register_nmt_gpu(@@metal_nmt_translate)
+    register_nmt_gpu("metal", @@metal_nmt_translate, @@metal_nmt_bake)
+    register_nmt_gpu_gate("metal", @@metal_nmt_load_why)
+    register_nmt_q8_embed("metal")
 }

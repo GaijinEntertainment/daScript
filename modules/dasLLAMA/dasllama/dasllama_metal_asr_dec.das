@@ -7,13 +7,14 @@ module dasllama_metal_asr_dec shared public
 
 require dasllama/dasllama_lint public
 require math
-require dasllama/dasllama_env
 require dasllama/dasllama_common
-require dasllama/dasllama_math   // active repack params — the dq planes carry the CPU backend's layout
-require dasllama/dasllama_layout   // q8_region_to_metal_blob — the 34B-blob upload transform
+require dasllama/dasllama_math   // the shared kernels' helpers the decoder step and the transducer use
+require dasllama/dasllama_layout   // q8_src_region_append — the bake's 34B-blob writer
 require dasllama/dasllama_metal_shapes
 require dasllama/dasllama_whisper
 require dasllama/dasllama_rnnt
+require dasllama/dasllama_convert   // dequant_q8_blocks: a token-table row off its 34B blocks
+require dasllama/dasllama_gemm_schema   // Q8_BLOCK_ELEMS / Q8_BLOCK_BYTES: the token table's 34B block rows
 require dasllama/dasllama_tower   // TowerDev and the device block's pieces (`#tower-dev-block`)
 require metal/das_metal_boost
 require dasllama/dasllama_metal_common
@@ -25,17 +26,11 @@ require dasllama/dasllama_metal_tower   // metal_tower_enc_rows - the encode's d
 
 // The whisper ASR-decoder Metal driver, Q8-NATIVE: cross-KV and the decode step (above the
 // serving floor). Declines by returning false at window claim; mid-window the GPU owns the
-// KV, so failures panic. The dq planes upload ONCE through the 34B-blob transform
-// (un-repacking the CPU backend's layout) — the tuned q8 GEMM/GEMV families serve every
-// decoder-side matmul.
+// KV, so failures panic. The decoder's 34B blob is the image's bake piece, written once from the
+// GEMMs' source form — the tuned q8 GEMM/GEMV families serve every decoder-side matmul.
 
 var private g_wd_failed = false
 var private g_wd_pool : MetalBufferPool
-var private g_wd_env = true
-var private g_wd_step_env = true    // the decode-step half (DASLLAMA_METAL_WDEC_STEP); windows capture it
-var private g_wd_small_cpu = true   //! DASLLAMA_METAL_WDEC_SMALL_CPU: the bake leaves a narrow decoder's step on the CPU
-//! The text width the device step wins from: at 384 (tiny) the CPU step is the faster one, from 512 (base) up the device's.
-let METAL_WDEC_STEP_MIN_D = 512l
 // the attached decoder, keyed on the dq plane (base, length): ONE live whisper decoder per
 // process is the serving contract — a key mismatch re-attaches; tests switching models call
 // metal_wdec_shutdown between them (address reuse after an unmap could alias the key)
@@ -70,55 +65,20 @@ var private g_wd_nvpad = 0l            // n_vocab padded to 64 rows — enc_gemm
 // every decode batch (a mismatch declines - a CPU image's decode, which the CPU chain serves)
 var private g_wd_window_key = 0ul
 var private g_wd_window_live = false
-var private g_wd_window_step = false   // this window's captured wdec_step — the step serves only when set
 
 //! Engage/decline counters (the counts live in dasllama_metal_common, the counting home):
 //! `windows` = cross-KV windows served, `steps` = decode batches, `tokens` = rows across them.
-def metal_wdec_stats : tuple<windows : int64; steps : int64; tokens : int64; declines : int64> {
-    // the small and step_knob notes describe SERVED windows - only refusals count
-    let served_notes = (g_wdec_declines.by_reason?["{MetalWdecDecline.small}"] ?? 0l) + (g_wdec_declines.by_reason?["{MetalWdecDecline.step_knob}"] ?? 0l)
-    return (windows = g_wdec_windows, steps = g_wdec_steps, tokens = g_wdec_tokens, declines = g_wdec_declines.total - served_notes)
-}
+def metal_wdec_stats : tuple<windows : int64; steps : int64; tokens : int64; declines : int64> =>
+    (windows = g_wdec_windows, steps = g_wdec_steps, tokens = g_wdec_tokens, declines = g_wdec_declines.total)
 
 //! The declines-by-reason table (a copy), keyed by `MetalWdecDecline` value names.
 def metal_wdec_declines : table<string; int64> => <- clone_to_move(g_wdec_declines.by_reason)
 
-//! Test A/B seat: pin the ASR-decoder driver on/off in-process (the env knob's setter twin).
-def set_metal_wdec(on : bool) {
-    g_wd_env = on
-}
-
-//! The ASR-decoder knob as it stands, for a cell that puts it back where it found it.
-def metal_wdec_knob() : bool => g_wd_env
-
-//! Pin the DECODE-STEP half on/off (DASLLAMA_METAL_WDEC_STEP's twin): captured at each
-//! window's cross-KV, so a mid-window flip never mixes engines on GPU-only caches.
-def set_metal_wdec_step(on : bool) {
-    g_wd_step_env = on
-}
-
-//! The decode-step half `set_metal_wdec_step` (or
-//! DASLLAMA_METAL_WDEC_STEP) last set - what a caller that sets it
-//! puts back
-def get_metal_wdec_step : bool => g_wd_step_env
-
-//! Pin the narrow decoder's CPU step on/off (DASLLAMA_METAL_WDEC_SMALL_CPU's twin): read by the load's lane, the staging and
-//! the bake, so it decides the next Metal image minted, never one already loaded (`#tower-dev-step-cpu`).
-def set_metal_wdec_small_cpu(on : bool) {
-    g_wd_small_cpu = on
-}
-
-//! The narrow-decoder knob as it stands, for a cell that puts it back where it found it.
-def metal_wdec_small_cpu() : bool => g_wd_small_cpu
-
-[arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-step-cpu")]
-def private wd_step_cpu(n_text_state : int64) : bool => g_wd_small_cpu && n_text_state < METAL_WDEC_STEP_MIN_D
 
 [cold_path]   // the decline leg IS the fall-off-the-GPU path; its bookkeeping is not hot
 def private wd_decline(why : MetalWdecDecline) : bool {
-    // knob/small/step_knob/flavor = policy (the enum documents them); capability declines honor required
-    let policy = why == MetalWdecDecline.knob || why == MetalWdecDecline.small || why == MetalWdecDecline.step_knob || why == MetalWdecDecline.flavor
-    note_decline(g_wdec_declines, "wdec", "{why}", policy = policy)
+    //! every decline is a capability one and honors required
+    note_decline(g_wdec_declines, "wdec", "{why}")
     return false
 }
 
@@ -156,44 +116,38 @@ def private wdec_attach(w : WhisperModel) : bool {
     }
     wd_release_all()   // a model switch drops the whole per-model state, window included
     g_wd_nvpad = (w.n_vocab + 63l) & ~63l
-    return wd_dev_bind(w) && wdec_attach_rest(w, base, blen, !whisper_step_on_cpu(w))
+    return wd_dev_bind(w) && wdec_attach_rest(w, base, blen, true)
 }
 
 let private WD_Q8_PIECE = "mt.wdec.q8"            //! the whisper decoder's 34B blob in the encoder tower's Metal device block
 let private WD_Q8_OFFS_PIECE = "mt.wdec.q8.offs"  //! ... the token table's byte offset, then every layer's matrices'
 
-//! The decoder's dq regions through the 34B transform at `lay` into one blob - the token table zero-padded to the logits' 64 rows,
-//! then every layer's ten matrices - with `g_wd_te_boff` and `g_wd_boffs` set to their byte offsets; with the `step` off, the
-//! cross-KV's ck and cv alone, every other offset 0 (`#tower-dev-step-cpu`)
+//! The decoder's dq regions off their source form (`src.xq` / `src.xs16`) as the 34B block stream into one blob - the token table
+//! zero-padded to the logits' 64 rows, then every layer's ten matrices - with `g_wd_te_boff` and `g_wd_boffs` set to their byte offsets
 [cold_path]
-def private wd_gather(w : WhisperModel; lay : Q8RepackLayout; step : bool) : array<uint8> {
+def private wd_gather(w : WhisperModel; src : TowerSrc) : array<uint8> {
     let d = w.n_text_state
     let nl = w.n_text_layer
     let blen = length(w.dqblob)
     var staging : array<uint8>
     staging |> reserve_resize((blen / 32l) * 34l + (g_wd_nvpad - w.n_vocab) * (d / 32l) * 34l + 16l * (nl * WD_MATS + 1l))
     var cur = 0ul
-    g_wd_te_boff = 0ul
-    if (step) {
-        g_wd_te_boff = q8_region_append(w.dqblob, w.dqscales, w.d_te_q_off, d, w.n_vocab, lay, staging, cur)
-        let te_pad = (g_wd_nvpad - w.n_vocab) * (d / 32l) * 34l
-        for (i in range64(te_pad)) {   // zero rows: the prompt-batch GEMM's floor-tiling needs them, their logits go unread
-            staging[int64(cur) + i] = 0u8
-        }
-        cur += uint64(te_pad)
+    g_wd_te_boff = q8_src_region_append(src.xq, src.xs16, w.d_te_q_off, d, w.n_vocab, staging, cur)
+    let te_pad = (g_wd_nvpad - w.n_vocab) * (d / 32l) * 34l
+    for (i in range64(te_pad)) {   // zero rows: the prompt-batch GEMM's floor-tiling needs them, their logits go unread
+        staging[int64(cur) + i] = 0u8
     }
+    cur += uint64(te_pad)
     g_wd_boffs |> resize(nl * WD_MATS)
     for (l in range64(nl)) {
         let lo = dec_layer_offsets(w, l)
         var mi = 0l
         for (woff in [lo.q_w, lo.k_w, lo.v_w, lo.o_w, lo.cq_w, lo.ck_w, lo.cv_w, lo.co_w]) {
-            let cross = mi == 5l || mi == 6l
-            g_wd_boffs[l * WD_MATS + mi] = step || cross ? q8_region_append(w.dqblob, w.dqscales, woff, d, d, lay, staging, cur) : 0ul
+            g_wd_boffs[l * WD_MATS + mi] = q8_src_region_append(src.xq, src.xs16, woff, d, d, staging, cur)
             mi++
         }
-        g_wd_boffs[l * WD_MATS + 8l] = step ? q8_region_append(w.dqblob, w.dqscales, lo.fc1_w, d, 4l * d, lay, staging, cur) : 0ul
-        g_wd_boffs[l * WD_MATS + 9l] = step ? q8_region_append(w.dqblob, w.dqscales, lo.fc2_w, 4l * d, d, lay, staging, cur) : 0ul
-        continue if (!step)
+        g_wd_boffs[l * WD_MATS + 8l] = q8_src_region_append(src.xq, src.xs16, lo.fc1_w, d, 4l * d, staging, cur)
+        g_wd_boffs[l * WD_MATS + 9l] = q8_src_region_append(src.xq, src.xs16, lo.fc2_w, 4l * d, d, staging, cur)
         // the fused-QKV GEMV reads q..v as ONE 3d-row region — d%64 keeps the cursor gap-free
         assert(g_wd_boffs[l * WD_MATS + 2l] == g_wd_boffs[l * WD_MATS] + 2ul * uint64((d * d / 32l) * 34l),
             "wdec attach: q/k/v regions are not contiguous")
@@ -215,21 +169,13 @@ def private wd_dev_bind(w : WhisperModel) : bool {
     return true
 }
 
-//! whisper's Metal device block (`#tower-dev-block`): the encoder tower's pieces, then the decoder's 34B blob row-major and its
-//! offsets; a narrow decoder under the knob keeps its step on the CPU (`#tower-dev-step-cpu`) - the blob the cross-KV's alone,
-//! the step piece set, the dq planes kept
+//! whisper's Metal device block (`#tower-dev-block`) off the GEMMs' source form `src`: the encoder tower's pieces, then the decoder's
+//! 34B blob and its offsets - every decoder width's step on the device
 [cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
-def private metal_whisper_bake(w : WhisperModel; var b : TowerDevBuild) : bool {
-    return false if (!metal_audio_tower_bake_into(w.enc, true, b))
+def private metal_whisper_bake(w : WhisperModel; src : TowerSrc; var b : TowerDevBuild) : bool {
+    return false if (!metal_audio_tower_bake_into(w.enc, src, true, b))
     g_wd_nvpad = (w.n_vocab + 63l) & ~63l
-    let step = !whisper_dev_step_cpu(TowerDev.metal, w.n_text_state)
-    if (!step) {
-        let one = 1l
-        tower_dev_put(b, WHISPER_CPU_STEP_PIECE, unsafe(addr<uint8 const?>(one)), 8l)
-        b.kept |> push_from(["dqblob", "dqscales"])
-    }
-    // the staging laid the dq planes row-major, or for the CPU backend where the step reads them
-    var inscope staging <- wd_gather(w, active_q8_repack_layout(whisper_dev_dq_repacked(TowerDev.metal, w.n_text_state)), step)
+    var inscope staging <- wd_gather(w, src)
     tower_dev_put(b, WD_Q8_PIECE, staging)
     var inscope offs : array<int64>
     offs |> reserve(1l + long_length(g_wd_boffs))
@@ -239,8 +185,31 @@ def private metal_whisper_bake(w : WhisperModel; var b : TowerDevBuild) : bool {
     return true
 }
 
+//! the Metal image's token-table rows (`WhisperTeRowsGpuFn`): the 34B blocks of the table the logits GEMV reads, at the
+//! decoder blob's first offset - the image's one copy of it
+def private metal_whisper_te_rows(w : WhisperModel; toks : int const?; n : int64; var dst : float?) {
+    let d = w.n_text_state
+    let pb = tower_dev_find(w.enc.devplan, WD_Q8_PIECE)
+    let po = tower_dev_find(w.enc.devplan, WD_Q8_OFFS_PIECE)
+    let row = (d / Q8_BLOCK_ELEMS) * Q8_BLOCK_BYTES
+    var te = 0l
+    if (po.off >= 0l && po.bytes >= 8l) {
+        unsafe {
+            memcpy(addr(te), plane_at(w.enc.dev, po.off), 8l)
+        }
+    }
+    if (pb.off < 0l || po.off < 0l || te < 0l || te + w.n_vocab * row > pb.bytes) {
+        panic("dasLLAMA wdec: the Metal image's decoder blob does not hold the {w.n_vocab}-row token table")
+    }
+    unsafe {
+        for (r in range64(n)) {
+            dequant_q8_blocks(plane_at(w.enc.dev, pb.off + te + int64(toks[r]) * row), d / Q8_BLOCK_ELEMS, dst + r * d)
+        }
+    }
+}
+
 //! whisper's Metal chains serve the encoder lane `q8` (the tower's lane pick), both decoder halves on the device
-def private metal_whisper_serves_model(q8 : bool) : bool => g_wd_env && g_wd_step_env && metal_whisper_tower_serves(q8)
+def private metal_whisper_serves_model(q8 : bool) : bool => metal_whisper_tower_serves(q8)
 
 //! the per-model buffers past the decoder blob, the key set last: `base` and `blen` name the planes the blob came from; a model
 //! whose `step` runs on the CPU takes none - its cross-KV lands in the state's own planes
@@ -280,14 +249,10 @@ def private wdec_attach_rest(w : WhisperModel; base : uint64; blen : int64; step
 }
 
 //! The per-window cross-KV memory on the GPU: per layer the ck/cv q8 GEMMs over the encoder rows, then their re-tile into
-//! the f16 resident twins the step reads, one command buffer; where the image's step runs on the CPU (`#tower-dev-step-cpu`)
-//! the re-tile stores the CPU chain's f32 layouts instead, read back into the state's kx / vx.
+//! the f16 resident twins the step reads, one command buffer.
 [hot_path]
-def private metal_whisper_cross_kv(w : WhisperModel; var ds : DecoderState; enc_out : array<float>) : bool {   // nolint:STYLE038 — the dispatch chain is the shape
+def private metal_whisper_cross_kv(w : WhisperModel; var ds : DecoderState; enc_out : array<float>) : bool {
     g_wd_window_live = false   // whatever happens below, the previous window is over
-    if (!g_wd_env) {
-        return wd_decline(MetalWdecDecline.knob)
-    }
     if (!w.dq8) {
         return wd_decline(MetalWdecDecline.quant_mode)
     }
@@ -306,19 +271,12 @@ def private metal_whisper_cross_kv(w : WhisperModel; var ds : DecoderState; enc_
     if (!metal_wdec_init() || !wdec_attach(w)) {
         return wd_decline(MetalWdecDecline.device)
     }
-    let step = !whisper_step_on_cpu(w)
     let mp = (ta + 31l) / 32l * 32l
     let mapped = w.image_map != null
     var bblobf = plane_buffer(g_dev, unsafe(reinterpret<void?>(plane_at(w.dblob, 0l))), uint64(length(w.dblob) * 4l), mapped)
     let bytes_rows = uint64(mp * d * 4l)
-    let bytes_x = step ? 0ul : uint64(nl * d * ta * 4l)
     var bx = pool_acquire(g_wd_pool, g_dev, bytes_rows)
     var btmp = pool_acquire(g_wd_pool, g_dev, bytes_rows)
-    var bkx, bvx : MetalBuffer?
-    if (!step) {
-        bkx = pool_acquire(g_wd_pool, g_dev, bytes_x)
-        bvx = pool_acquire(g_wd_pool, g_dev, bytes_x)
-    }
     var bxh = pf_q8_mm_half() ? pool_acquire(g_wd_pool, g_dev, bytes_rows / 2ul) : null
     upload_rows_padded(bx, unsafe(addr(enc_out[0])), ta, mp, d)   // the pad outputs go unread; the zero guards stale-Inf pool reuse
     var u_d = uniform_u32(uint(d))
@@ -330,20 +288,12 @@ def private metal_whisper_cross_kv(w : WhisperModel; var ds : DecoderState; enc_
                 tw_half(enc, bx, bxh, mp * d)
             }
             pf_enc_q8_mm(enc, g_wd_mblob, g_wd_boffs[l * WD_MATS + 5l], bx, bxh, btmp, u_d, u_d, mp, d, d)
-            // f16 twins unscaled (the attention's `scale` carries hs^-0.5), a CPU step's keys pre-scaled; cv's bias folds in
-            var kv_k = GkWdecKvArgs(rows = uint(ta), sstride = uint(d), soff = 0u, nheads = uint(d / hs), tstride = uint(ta), p0 = 0u, dst_off = uint(l * d * ta), boff = 0u, bias_on = 0u, mode = step ? WDEC_KV_F16 : WDEC_KV_KX, hs = uint(hs), kscale = wdec_kscale(hs))
-            if (step) {
-                enc_wdec_kv_h(enc, btmp, g_wd_bkxr, bblobf, kv_k, d * ta)
-            } else {
-                enc_wdec_kv(enc, btmp, bkx, bblobf, kv_k, d * ta)
-            }
+            //! f16 twins unscaled (the attention's `scale` carries hs^-0.5); cv's bias folds in
+            var kv_k = GkWdecKvArgs(rows = uint(ta), sstride = uint(d), soff = 0u, nheads = uint(d / hs), tstride = uint(ta), p0 = 0u, dst_off = uint(l * d * ta), boff = 0u, bias_on = 0u, mode = WDEC_KV_F16, hs = uint(hs), kscale = wdec_kscale(hs))
+            enc_wdec_kv_h(enc, btmp, g_wd_bkxr, bblobf, kv_k, d * ta)
             pf_enc_q8_mm(enc, g_wd_mblob, g_wd_boffs[l * WD_MATS + 6l], bx, bxh, btmp, u_d, u_d, mp, d, d)
-            var kv_v = GkWdecKvArgs(rows = uint(ta), sstride = uint(d), soff = 0u, nheads = uint(d / hs), tstride = uint(ta), p0 = 0u, dst_off = uint(l * d * ta), boff = uint(lo.cv_b), bias_on = 1u, mode = step ? WDEC_KV_F16 : WDEC_KV_VX, hs = uint(hs), kscale = wdec_kscale(hs))
-            if (step) {
-                enc_wdec_kv_h(enc, btmp, g_wd_bvxr, bblobf, kv_v, d * ta)
-            } else {
-                enc_wdec_kv(enc, btmp, bvx, bblobf, kv_v, d * ta)
-            }
+            var kv_v = GkWdecKvArgs(rows = uint(ta), sstride = uint(d), soff = 0u, nheads = uint(d / hs), tstride = uint(ta), p0 = 0u, dst_off = uint(l * d * ta), boff = uint(lo.cv_b), bias_on = 1u, mode = WDEC_KV_F16, hs = uint(hs), kscale = wdec_kscale(hs))
+            enc_wdec_kv_h(enc, btmp, g_wd_bvxr, bblobf, kv_v, d * ta)
         }
     }
     var served = false
@@ -351,23 +301,8 @@ def private metal_whisper_cross_kv(w : WhisperModel; var ds : DecoderState; enc_
         g_wdec_windows++
         g_wd_window_key = intptr(unsafe(addr(ds)))
         g_wd_window_live = true
-        g_wd_window_step = step && g_wd_step_env   // the knob picks the CPU image at load; flipped after it, the step declines and the decode refuses
         ds.gpu_kv_gen = 0l   // nothing GPU-decoded in this window yet
-        if (!step) {
-            wd_decline(MetalWdecDecline.small)   // policy: the image's step is the CPU's, cross-KV served
-            verify(long_length(ds.kx) >= nl * d * ta && long_length(ds.vx) >= nl * d * ta, "wdec: the window's cross-KV planes are shorter than the encoder's")
-            unsafe {
-                memcpy(addr(ds.kx[0]), metal_buffer_contents(bkx), bytes_x)
-                memcpy(addr(ds.vx[0]), metal_buffer_contents(bvx), bytes_x)
-            }
-        } elif (!g_wd_step_env) {
-            wd_decline(MetalWdecDecline.step_knob)   // policy: cross-KV still serves
-        }
         served = true
-    }
-    if (!step) {
-        pool_release(g_wd_pool, bkx, bytes_x)
-        pool_release(g_wd_pool, bvx, bytes_x)
     }
     pool_release(g_wd_pool, bx, bytes_rows)
     pool_release(g_wd_pool, btmp, bytes_rows)
@@ -408,12 +343,12 @@ def private wd_mm(enc : MetalComputeEncoder?; boff : uint64; bx, by : MetalBuffe
 // logits) and the full-vocab logits readback — the CPU filter/sampler stays the parity anchor.
 [hot_path]
 def private metal_whisper_decode(w : WhisperModel; var ds : DecoderState; toks : int const?; n : int64) : bool {   // nolint:STYLE038 — the dispatch chain is the shape
-    if (!g_wd_window_live || !g_wd_window_step || g_wd_window_key != intptr(unsafe(addr(ds)))) {
+    if (!g_wd_window_live || g_wd_window_key != intptr(unsafe(addr(ds)))) {
         // an evicted GPU-decoded window: the CPU chain would read kcache rows the GPU owns
         if (ds.gpu_kv_gen != 0l && ds.n_past > 0l) {
             panic("dasLLAMA wdec: the GPU decoder window was evicted mid-window - ONE live decoder window per process (a second DecoderState may not interleave whisper_cross_kv/whisper_decode_batch)")
         }
-        return false   // declined at cross_kv: a CPU image's window, or the step half off (which a Metal image's decode refuses)
+        return false   // declined at cross_kv: a CPU image's window
     }
     static_assert(WHISPER_DEV_CHUNK <= WD_ROW_CAP, "the decode's device chunk fits one step tile")
     if (n > WD_ROW_CAP) {
@@ -513,7 +448,6 @@ def private metal_whisper_decode(w : WhisperModel; var ds : DecoderState; toks :
 // ===== the transducer greedy decode (parakeet, GigaAM's RNNT head) =====
 
 enum private MetalRnntDecline {
-    knob     //! DASLLAMA_METAL_RNNT=0, or set_metal_rnnt(false)
     flavor   //! a CPU-flavored net (`#tower-dev-block`): its image carries no device halves, the CPU decodes the lane whole
     shape    //! a predictor or joint past the bodies' staged widths, a third layer, a duration table past the state's
     device   //! no device, or a pipeline failed to compile, or a weight buffer failed
@@ -521,8 +455,6 @@ enum private MetalRnntDecline {
     overrun  //! the rounds ran past the clip's budget with the clip not done
 }
 
-var private g_rd_env = true
-var private g_rd_said : table<string>   //! the overrides' announces already made
 var private g_rd_declines : DeclineCounter
 var private g_rd_decodes = 0l     //! clips decoded on the device
 var private g_rd_handoffs = 0l    //! ... whose joint projection read the encode's own device rows
@@ -536,28 +468,21 @@ var private g_rd_us_gpu = 0l
 
 //! Engage counters: `decodes` served on the device, `handoffs` among them off the encode's device rows, `projects` among them
 //! projected on the device, `rounds` / `steps` the picks' rounds and predictor steps, `tokens`, `cbs` the command buffers,
-//! `uploads` the weight uploads, `declines` every decline but the knob's.
+//! `uploads` the weight uploads, `declines` every decline.
 def metal_rnnt_stats : tuple<decodes : int64; handoffs : int64; projects : int64; rounds : int64; steps : int64; tokens : int64; cbs : int64; uploads : int64; declines : int64> {
     return (decodes = g_rd_decodes, handoffs = g_rd_handoffs, projects = g_rd_projects, rounds = g_rd_rounds, steps = g_rd_steps,
-        tokens = g_rd_tokens, cbs = g_rd_cbs, uploads = g_rd_uploads, declines = g_rd_declines.total - (g_rd_declines.by_reason?["{MetalRnntDecline.knob}"] ?? 0l))
+        tokens = g_rd_tokens, cbs = g_rd_cbs, uploads = g_rd_uploads, declines = g_rd_declines.total)
 }
 
-//! The transducer seat's declines-by-reason table (a copy), keyed by the decline's name, the knob's among them.
+//! The transducer seat's declines-by-reason table (a copy), keyed by the decline's name.
 def metal_rnnt_declines : table<string; int64> => <- clone_to_move(g_rd_declines.by_reason)
 
 //! The transducer loop's GPU-busy microseconds across every served decode.
 def metal_rnnt_us_gpu : int64 => g_rd_us_gpu
 
-//! Pin the transducer decode on the device on/off in-process (DASLLAMA_METAL_RNNT's twin); answers the setting it replaced.
-def set_metal_rnnt(on : bool) : bool {
-    let was = g_rd_env
-    g_rd_env = on
-    return was
-}
-
 [cold_path]
 def private rd_decline(why : MetalRnntDecline) : bool {
-    note_decline(g_rd_declines, "rnnt", "{why}", policy = why == MetalRnntDecline.knob || why == MetalRnntDecline.flavor)
+    note_decline(g_rd_declines, "rnnt", "{why}")
     return false
 }
 
@@ -625,7 +550,7 @@ def private rd_attach_build(net : RnntNet; enc : RnntEnc; key : uint64) : bool {
 }
 
 //! Whether the Metal seat projects a lane's encoder half: the f32 plane's, through the exact f32 GEMM.
-def private metal_rnnt_projects(enc : RnntEnc) : bool => g_rd_env && !enc.q8
+def private metal_rnnt_projects(enc : RnntEnc) : bool => !enc.q8
 
 var private g_rd_rate = 0.3lf   //! the rounds a frame the last served clip took: the first command buffer's estimate
 
@@ -699,10 +624,6 @@ def private rd_round(enc : MetalComputeEncoder?; net : RnntNet; b : RdBufs; ka :
 [hot_path, unused_argument(s), arch(at="../ARCHITECTURE_MEDIA_ASR.md#rnnt-device-decode")]
 def private metal_rnnt_greedy(net : RnntNet; var s : RnntState; enc : RnntEnc; x, encp : array<float>; n_frames : int64;
                               @scratch var toks : array<RnntToken>) : bool {
-    if (!g_rd_env) {
-        gpu_said_once(g_rd_said, LOG_INFO, "metal rnnt: ", "DASLLAMA_METAL_RNNT=0 or set_metal_rnnt(false) - the transducer decode runs the CPU loop")
-        return rd_decline(MetalRnntDecline.knob)
-    }
     return rd_decline(MetalRnntDecline.flavor) if (!net.dev_only)
     let jd = net.joint_dim
     let d = enc.d
@@ -776,18 +697,11 @@ def private metal_rnnt_greedy(net : RnntNet; var s : RnntState; enc : RnntEnc; x
 
 [init]
 def dasllama_metal_asr_dec_register {
-    g_wd_env = g_env_metal.wdec
-    g_wd_step_env = g_env_metal.wdec_step
-    g_wd_small_cpu = g_env_metal.wdec_small_cpu
-    if (!g_wd_small_cpu) {
-        to_log(LOG_INFO, "dasLLAMA metal wdec: DASLLAMA_METAL_WDEC_SMALL_CPU=0 - a narrow decoder's Metal image bakes its step onto the device too\n")
-    }
-    g_rd_env = g_env_metal.rnnt
     register_reload_prep(@@rd_release_weights)
     register_reload_prep(@@wd_release_all)   // the blob is a view of a region the weights drop releases, its key the image's address
     register_whisper_cross_kv_gpu(@@metal_whisper_cross_kv)
     register_whisper_decode_gpu(@@metal_whisper_decode)
+    register_whisper_te_rows_gpu(TowerDev.metal, @@metal_whisper_te_rows)
     register_whisper_flavor(TowerDev.metal, @@metal_whisper_serves_model, @@metal_whisper_bake)
-    register_whisper_step_cpu(@@wd_step_cpu)
     register_rnnt_gpu(@@metal_rnnt_greedy, @@metal_rnnt_projects)
 }
