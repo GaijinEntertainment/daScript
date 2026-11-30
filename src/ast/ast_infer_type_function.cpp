@@ -994,8 +994,8 @@ namespace das {
                     const bool modVis = visCheck ? isVisibleFunc(inWhichModule, mod) : true;
                     const bool modVisFromThis = thisModule->isVisibleDirectly(mod);
                     auto & goodFunctions = itFnList->second;
-                    for ( auto & pFn : goodFunctions ) {
-                        if ( pFn->isTemplate ) continue;
+                    forEachOverload(mod, hFuncName, goodFunctions, types, [&]( Function * pFn ) {
+                        if ( pFn->isTemplate ) return;
                         const bool funcVis = !visCheck ? true
                                           : !pFn->fromGeneric ? modVis
                                           : isVisibleInstanceFunc(inWhichModule, pFn);
@@ -1010,7 +1010,7 @@ namespace das {
                                         if ( fragile_bit_set::is_true(*itLook) ) {
                                             result.push_back(pFn);
                                         }
-                                        continue;
+                                        return;
                                     }
                                     const auto pendingMark = pendingCandidateCount;
                                     if ( isFunctionCompatible(pFn, types, false, inferBlock) ) {
@@ -1022,7 +1022,7 @@ namespace das {
                                 }
                             }
                         }
-                    }
+                    });
                 }
                 return true; }, moduleName);
         return result;
@@ -1124,8 +1124,8 @@ namespace das {
                         const bool modVis = visCheck ? isVisibleFunc(inWhichModule, mod) : true;
                         const bool modVisFromThis = thisModule->isVisibleDirectly(mod);
                         auto & goodFunctions = itFnList->second;
-                        for ( auto & pFn : goodFunctions ) {
-                            if ( pFn->isTemplate ) continue;
+                        forEachOverload(mod, hFuncName, goodFunctions, types, [&]( Function * pFn ) {
+                            if ( pFn->isTemplate ) return;
                             const bool funcVis = !visCheck ? true
                                               : !pFn->fromGeneric ? modVis
                                               : isVisibleInstanceFunc(inWhichModule, pFn);
@@ -1137,7 +1137,7 @@ namespace das {
                                             if ( fragile_bit_set::is_true(*itLook) ) {
                                                 resultFunctions.push_back(pFn);
                                             }
-                                            continue;
+                                            return;
                                         }
                                         const auto pendingMark = pendingCandidateCount;
                                         if ( isFunctionCompatible(pFn, types, false, inferBlock) ) {
@@ -1149,7 +1149,7 @@ namespace das {
                                     }
                                 }
                             }
-                        }
+                        });
                     }
                 }
                 { // generics

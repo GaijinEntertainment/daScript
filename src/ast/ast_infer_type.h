@@ -84,6 +84,68 @@ namespace das {
         das_hash_map<string, vector<uint32_t>>      byName;
     };
 
+    class OverloadIndex {
+    public:
+        static constexpr size_t minIndexed = 16;
+        template <typename TT>
+        void forEachCandidate ( const vector<Function *> & overloads, const vector<TypeDeclPtr> & types, TT && fn ) {
+            update(overloads);
+            vector<uint32_t> candidates;
+            for ( auto & [argIndex, positions] : byArgument ) {
+                auto passType = argIndex<types.size() ? types[argIndex] : nullptr;
+                if ( !passType || passType->baseType!=Type::tStructure || !passType->structType ) {
+                    candidates.insert(candidates.end(), positions.begin(), positions.end());
+                    continue;
+                }
+                for ( auto st = passType->structType; st; st = st->parent ) {
+                    auto it = keyed.find(key(argIndex, st));
+                    if ( it!=keyed.end() ) candidates.insert(candidates.end(), it->second.begin(), it->second.end());
+                }
+            }
+            if ( candidates.empty() ) {
+                for ( auto at : unkeyed ) fn(overloads[at]);
+                return;
+            }
+            candidates.insert(candidates.end(), unkeyed.begin(), unkeyed.end());
+            sort(candidates.begin(), candidates.end());
+            for ( auto at : candidates ) fn(overloads[at]);
+        }
+    protected:
+        static constexpr uint32_t maxKeyedArgument = 64;
+        static uint64_t key ( uint32_t argIndex, const Structure * st ) { return uint64_t(uintptr_t(st)) * maxKeyedArgument + argIndex; }
+        static bool isResolved ( const TypeDecl * type ) { return !type->isAutoOrAlias() && !type->isAliasOrExpr(); }
+        void update ( const vector<Function *> & overloads ) {
+            if ( overloads.size()<indexed || (indexed && overloads[indexed-1]!=lastIndexed) ) {
+                indexed = 0;
+                unkeyed.clear();
+                keyed.clear();
+                byArgument.clear();
+            }
+            for ( ; indexed<overloads.size(); ++indexed ) {
+                auto pFn = overloads[indexed];
+                uint32_t keyArgument = maxKeyedArgument;
+                bool resolved = true;
+                for ( uint32_t ai=0, ais=uint32_t(pFn->arguments.size()); ai!=ais && resolved; ++ai ) {
+                    auto argType = pFn->arguments[ai]->type;
+                    resolved = isResolved(argType);
+                    if ( keyArgument==maxKeyedArgument && argType->baseType==Type::tStructure && argType->structType ) keyArgument = ai;
+                }
+                if ( !resolved || keyArgument==maxKeyedArgument ) {
+                    unkeyed.push_back(uint32_t(indexed));
+                } else {
+                    keyed[key(keyArgument, pFn->arguments[keyArgument]->type->structType)].push_back(uint32_t(indexed));
+                    byArgument[keyArgument].push_back(uint32_t(indexed));
+                }
+            }
+            lastIndexed = overloads.empty() ? nullptr : overloads.back();
+        }
+        size_t                                      indexed = 0;
+        Function *                                  lastIndexed = nullptr;
+        vector<uint32_t>                            unkeyed;
+        das_hash_map<uint64_t, vector<uint32_t>>    keyed;
+        das_map<uint32_t, vector<uint32_t>>         byArgument;
+    };
+
     class CaptureLambda : public Visitor {
     public:
         CaptureLambda() = delete;
@@ -183,6 +245,15 @@ namespace das {
         mutable uint32_t pendingCandidateCount = 0;
         mutable const Function * pendingCandidate = nullptr;
         das_hash_set<const Function *> pendingGenerics;
+        mutable das_hash_map<uint64_t, OverloadIndex> overloadIndex;
+        template <typename TT>
+        void forEachOverload ( Module * mod, uint64_t hFuncName, const vector<Function *> & overloads, const vector<TypeDeclPtr> & types, TT && fn ) const {
+            if ( overloads.size()<OverloadIndex::minIndexed ) {
+                for ( auto pFn : overloads ) fn(pFn);
+                return;
+            }
+            overloadIndex[hash_combine64(uint64_t(uintptr_t(mod)), hFuncName)].forEachCandidate(overloads, types, fn);
+        }
 
     public:
         vector<FunctionPtr> extraFunctions;
