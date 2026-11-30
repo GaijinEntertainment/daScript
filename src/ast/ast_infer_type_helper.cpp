@@ -314,11 +314,8 @@ namespace das {
                     return ast->assumeType;
                 }
             }
-            for (auto it = local.rbegin(), its = local.rend(); it != its; ++it) {
-                auto &var = *it;
-                if (auto vT = var->type->findAlias(name, false, constUnderDim)) {
-                    return vT;
-                }
+            if (auto vT = local.findAliasLast(name, [&](Variable *var) { return var->type->findAlias(name, false, constUnderDim); })) {
+                return vT;
             }
             for (auto &arg : func->arguments) {
                 if (auto aT = arg->type->findAlias(name, false, constUnderDim)) {
