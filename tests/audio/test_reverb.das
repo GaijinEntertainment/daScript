@@ -133,3 +133,69 @@ def test_reverb_rejects_bad_sample_rate(t : T?) {
         delete rev
     }
 }
+
+//! Seconds to decay 60 dB, read off the -5 to -35 dB span.
+def private decay_time(resp : array<float>) : float {
+    let frames = length(resp) / 2
+    var tail : array<double>
+    tail |> resize(frames)
+    var acc = 0.0lf
+    for (k in range(frames)) {
+        let i = frames - 1 - k
+        let l = double(resp[i * 2])
+        let r = double(resp[i * 2 + 1])
+        acc += l * l + r * r
+        tail[i] = acc
+    }
+    var at5 = -1
+    var at35 = -1
+    for (i in range(frames)) {
+        let db = 10.0lf * log10(max(tail[i], 1e-300lf) / tail[0])
+        if (at5 < 0 && db <= -5.0lf) {
+            at5 = i
+        }
+        if (db <= -35.0lf) {
+            at35 = i
+            break
+        }
+    }
+    return -1.0 if (at5 < 0 || at35 <= at5)
+    return float(at35 - at5) * 2.0 / float(REVERB_RATE)
+}
+
+[test(description = "A full-Density preset decays in the time it asks for, not in half of it")]
+def test_reverb_decay_time(t : T?) {
+    for (preset in [I3DL2Preset.Generic, I3DL2Preset.Room]) {
+        let props = get_preset(preset)
+        let asked = props.flDecayTime
+        let got = decay_time(reverb_response(props, 1.0, REVERB_RATE * 3))
+        let inTime = got > asked * 0.8 && got < asked * 1.1
+        t |> success(inTime, "{preset}: decays in {got} s, asked {asked} s")
+    }
+}
+
+[test(description = "An impulse first returns after the reflections delay, scaled with the input")]
+def test_reverb_first_reflection(t : T?) {
+    var props = get_preset(I3DL2Preset.Generic)
+    props.flReflectionsDelay = 0.02
+    let frames = REVERB_RATE / 10
+    var inscope full = reverb_response(props, 1.0, frames)
+    var inscope half = reverb_response(props, 0.5, frames)
+    var first = -1
+    for (i in range(frames)) {
+        if (full[i * 2] != 0.0 || full[i * 2 + 1] != 0.0) {
+            first = i
+            break
+        }
+    }
+    let due = int(props.flReflectionsDelay * float(REVERB_RATE))
+    t |> success(abs(first - due) <= 1, "first sound at frame {first}, due at {due}")
+    let near = peak_of(full) * 1e-5
+    var apart = 0
+    for (f, h in full, half) {
+        if (is_nan(f) || abs(h * 2.0 - f) > near) {
+            apart ++
+        }
+    }
+    t |> equal(apart, 0, "samples where half the input did not give half the output")
+}
