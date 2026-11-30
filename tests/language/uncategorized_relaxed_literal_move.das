@@ -7,7 +7,7 @@ struct RelaxedPair {
     ys : array<int>
 }
 
-[test(description = "under relaxed_literal_move a literal or comprehension element moves a named value with no <-, and the source is left empty")]
+[test(description = "under relaxed_literal_move a literal or comprehension element moves a named value with no <- and leaves it empty, and a named tuple := still clones")]
 def test_relaxed_literal_move(t : T?) {
     t |> run("array literal of fields") @(t : T?) {
         var s : RelaxedPair
@@ -31,11 +31,14 @@ def test_relaxed_literal_move(t : T?) {
         t |> equal(length(a), 0)
         t |> equal(length(b), 0)
     }
-    t |> run("named tuple := moves, as it did before the option existed") @(t : T?) {
+    t |> run("named tuple := clones and <- moves a copyable value") @(t : T?) {
         var a <- [1, 2]
-        let tup <- (xs := a, n = 1)
+        var name = "one"
+        let tup <- (xs := a, text <- name)
         t |> equal(length(tup.xs), 2)
-        t |> equal(length(a), 0)
+        t |> equal(length(a), 2)
+        t |> equal(tup.text, "one")
+        t |> equal(name, "")
     }
     t |> run("comprehension element") @(t : T?) {
         var src <- [[1], [2, 3]]
