@@ -54,6 +54,7 @@ namespace das {
         vector<ExpressionPtr> loop;
         Expression *comprehensionFor = nullptr;  // comprehension-embedded ExprFor legally has a null body until lowering
         vector<ExprBlock *> blocks;
+        vector<size_t> blockFirstLocal;
         vector<ExprBlock *> scopes;
         vector<ExprWith *> with;
         vector<Module *> moduleScope;   // `with (module foo)` resolution override; top wins, nullptr = unresolved (poisoned)
@@ -650,6 +651,11 @@ namespace das {
         bool isMovableTemporary(Expression *init) const;
         bool isTemporaryElement(Expression *init) const;
         bool needsExplicitMove(const TypeDeclPtr &elemType, Expression *init);
+        bool isUnresolvedCall(Expression *source) const;
+        bool isNamedSource(Expression *source) const;
+        ExpressionPtr moveToLocal(Expression *source);
+        ExpressionPtr moveCopyableElement(Expression *init);
+        ExpressionPtr moveCopyableReturn(ExprReturn *expr, const TypeDeclPtr &resType, bool inBlock);
         virtual ExpressionPtr visitLetInit(ExprLet *expr, const VariablePtr &var, Expression *init) override;
 
         void expandTupleName(const string &name, const LineInfo &varAt, bool canShadow = false,

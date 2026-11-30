@@ -39,7 +39,48 @@ reaches inference is not reported for a `userSaidMove` value, and a `userSaidClo
 a call of `clone_to_move` there, whatever its type - as a struct field written `:=` does - so a
 type with its own `clone` runs it.
 
-`relaxed_literal_move` (policy and option, off by default) turns the report and the clone off,
-and every such element moves as written. A struct or variant field has its own check at its own
-site: `=` on a type that cannot be copied is an error there unless `canRelaxAssign` accepts the
-value.
+`relaxed_literal_move` (policy and option, off by default) turns the report off, and an element
+that names a non-copyable value moves with no `<-`. `<-` moves and `:=` clones under either
+setting. A struct or variant field has its own check at its own site: `=` on a type that cannot
+be copied is an error there unless `canRelaxAssign` accepts the value.
+
+## `<-` on a value that can be copied (`ast_infer_type_helper.cpp`) {#copyable-move}
+
+`<-` empties its source whatever the type. A literal element and a `return` are written by code
+that picks copy or move from the type, and the tiers disagree on a `return`: the interpreter
+copies a structure and empties a string, the JIT moves a structure and keeps a string, AOT
+empties both. So inference turns the written move into a call every tier already runs: the
+source becomes the argument of `builtin::move_to_local`, which moves it into a local and returns
+that local by value. No tier reads the `<-`.
+
+`moveCopyableElement` does it for an element: a call of `consume_argument` whose argument can be
+copied has that argument rewrapped, and a named tuple value with `userSaidMove` is wrapped as it
+stands. The array, fixed-array and tuple element visits and the visit of an array or table
+comprehension call it before anything else reads the element. A named tuple value that is a
+constant is an error; the positional forms report the same source through `consume_argument`,
+which takes a writable reference. A temporary has nothing that outlives it, so it is not wrapped,
+and one written under `<-` stands in the element by itself. `isNamedSource` tells the two apart:
+it accepts an expression that `isTemporaryElement` does not, and whose type is a reference or a
+reference type - a structure, a tuple, a variant, a fixed array. Neither flag decides alone: a
+variable of a reference type carries no reference flag when it is an argument, and a literal of
+one carries the flag. An `ExprCall` that has a type from an earlier pass and no function yet
+(`isUnresolvedCall`) is neither: both rewrites wait for the pass that resolves it. A `? :` is
+not such a call - it never has a function - and one over two named sources is a named source.
+
+`moveCopyableReturn` does it for `return <- x` when the result is a value and `x` is a named
+source that can be copied and is not a constant. The statement then returns the call's result
+and its `<-` is dropped, because a call result of a workhorse type is a constant. Two sources are
+left as written:
+
+- the returning scope's own local, or a field of it, which dies with the call - the copy out of
+  it is the move. Own means a variable that is not a reference variable and sits in
+  `local` at or after the scope's first slot: slot 0 for a function, the `blockFirstLocal` entry for
+  a block, which records `local.size()` when the block entered `blocks`. A block returning a
+  local of the enclosing function wraps it, since that local outlives the block. A field read
+  through a pointer is not a field of the local;
+- from a function, a type every tier already empties: a pointer, a lambda, and any other type
+  that is neither a reference type nor a workhorse type. A block return reads its value before
+  any tier sees the `<-`, so a block wraps those too.
+
+A call argument is not a move: `f(<- x)` passes `x` through `consume_argument` as a reference,
+and `x` is emptied only if `f` consumes it.

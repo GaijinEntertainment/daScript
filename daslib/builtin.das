@@ -1264,7 +1264,8 @@ def copy_to_local(a : auto(TT)) : TT -const {
 
 def move_to_local(var a : auto(TT)&) : TT -const -& {
     static_if (typeinfo can_move(a)) {
-        return <- a
+        var moved <- a  // nolint:PERF009 `return <- a` would become a call of this function
+        return <- moved
     } else {
         concept_assert(false, "can't move this type")
     }
