@@ -43,11 +43,6 @@ var private @scratch @exact_size g_cut_rope_tabs : array<float>    //! the packe
 var private @scratch @exact_size g_cut_win_sort : array<uint>      //! the window-sort row map staging (qwen25v)
 var private @scratch @exact_size g_cut_win_table : array<uint>      //! the window table staging (qwen25v)
 
-def private cut_vis_gate(r : CutResident; q8 : bool; dev : TowerDev) : bool {
-    return cut_decline(r, TowerDecline.knob) if (!cuda_tower_on())
-    return !q8 || dev == TowerDev.cuda || cut_decline(r, TowerDecline.flavor)
-}
-
 //! the vision residents released: the seat plumbing's sweep (`cut_on_release`)
 [cold_path]
 def private cut_vis_release {
@@ -76,16 +71,17 @@ def private cut_vis_tail_ensure(vis : TowerVisTail) : bool
 let private CUT_G3V_PIECE = "cu.g3v"
 
 [cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
-def private cuda_gemma3v_bake(t : Gemma3vTower; var b : TowerDevBuild) : bool {
+def private cuda_gemma3v_bake(t : Gemma3vTower; src : TowerSrc; var b : TowerDevBuild) : bool {
+    return true if (!t.q8)   //! the exact lane's chain reads the image's planes as stored: no q8 block
     var inscope regions <- gemma3v_all_regions(t)
-    tower_bake_q8(b, CUT_G3V_PIECE, t.qblob, t.qscales, regions)
+    tower_bake_q8(b, CUT_G3V_PIECE, src.q, src.s16, regions)
     return true
 }
 
 [hot_path, arch(at = "../ARCHITECTURE_GPU_TOWER_VULKAN_VISION.md#vk-vision-chains")]
 def private cuda_gemma3v_chain(t : Gemma3vTower; var s : Gemma3vState; planes : array<float>; w, h, npos : int64) : bool {
     var r & = g_cut_g3v
-    return false if (!cut_vis_gate(r, t.q8, t.dev_backend))
+    return false if (!cut_gate(r, true, t.dev_backend))
     let f32w = !t.q8
     let d = t.n_embd
     let ff = t.ff_pad
@@ -147,9 +143,10 @@ def private cuda_gemma3v_chain(t : Gemma3vTower; var s : Gemma3vState; planes : 
 let private CUT_G4V_PIECE = "cu.g4v"
 
 [cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
-def private cuda_gemma4v_bake(t : Gemma4vTower; var b : TowerDevBuild) : bool {
+def private cuda_gemma4v_bake(t : Gemma4vTower; src : TowerSrc; var b : TowerDevBuild) : bool {
+    return true if (!t.q8)   //! the exact lane's chain reads the image's planes as stored: no q8 block
     var inscope regions <- gemma4v_all_regions(t)
-    tower_bake_q8(b, CUT_G4V_PIECE, t.qblob, t.qscales, regions)
+    tower_bake_q8(b, CUT_G4V_PIECE, src.q, src.s16, regions)
     return true
 }
 
@@ -161,7 +158,7 @@ def private cut_g4v_ensure : bool
 [hot_path, arch(at = "../ARCHITECTURE_GPU_TOWER_VULKAN_VISION.md#vk-vision-chains")]
 def private cuda_gemma4v_chain(t : Gemma4vTower; var s : Gemma4vState; planes : array<float>; w, h, npos : int64) : bool {
     var r & = g_cut_g4v
-    return false if (!cut_vis_gate(r, t.q8, t.dev_backend))
+    return false if (!cut_gate(r, true, t.dev_backend))
     let f32w = !t.q8
     let d = t.n_embd
     let ff = t.n_ff
@@ -238,7 +235,7 @@ def private cut_uv_ensure(patch_bf16, proj_bf16 : bool) : bool
 [hot_path, unused_argument(s), arch(at = "../ARCHITECTURE_GPU_TOWER_VULKAN_VISION.md#vk-vision-chains")]
 def private cuda_gemma4uv_encode(t : Gemma4uvEmbedder; var s : Gemma4uvState; planes : array<float>; w, h, npos, n_cols : int64; var out : array<float>) : bool {
     var r & = g_cut_uv
-    return cut_decline(r, TowerDecline.knob) if (!cuda_tower_on())
+    return false if (!cut_gate(r, true, t.dev_backend))
     let d = t.n_embd
     let pd = t.patch_dim
     let proj = t.proj_dim
@@ -273,9 +270,10 @@ def private cuda_gemma4uv_encode(t : Gemma4uvEmbedder; var s : Gemma4uvState; pl
 let private CUT_Q3V_PIECE = "cu.q3v"
 
 [cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
-def private cuda_qwen3v_bake(t : Qwen3vTower; var b : TowerDevBuild) : bool {
+def private cuda_qwen3v_bake(t : Qwen3vTower; src : TowerSrc; var b : TowerDevBuild) : bool {
+    return true if (!t.q8)   //! the exact lane's chain reads the image's planes as stored: no q8 block
     var inscope regions <- qwen3v_all_regions(t)
-    tower_bake_q8(b, CUT_Q3V_PIECE, t.qblob, t.qscales, regions)
+    tower_bake_q8(b, CUT_Q3V_PIECE, src.q, src.s16, regions)
     return true
 }
 
@@ -287,7 +285,7 @@ def private cut_q3v_ensure(hsp : int64) : bool
 [hot_path, arch(at = "../ARCHITECTURE_GPU_TOWER_VULKAN_VISION.md#vk-vision-chains")]
 def private cuda_qwen3v_chain(t : Qwen3vTower; var s : Qwen3vState; planes : array<float>; w, h, npos : int64) : bool {
     var r & = g_cut_q3v
-    return false if (!cut_vis_gate(r, t.q8, t.dev_backend))
+    return false if (!cut_gate(r, true, t.dev_backend))
     let f32w = !t.q8
     let d = t.n_embd
     let ff = t.ff_pad
@@ -373,7 +371,7 @@ def private cut_q25v_ensure : bool
 [hot_path, arch(at = "../ARCHITECTURE_GPU_TOWER_VULKAN_VISION.md#vk-vision-chains")]
 def private cuda_qwen25v_chain(t : Qwen25vTower; var s : Qwen25vState; planes : array<float>; w, h, npos : int64) : bool {
     var r & = g_cut_q25v
-    return cut_decline(r, TowerDecline.knob) if (!cuda_tower_on())
+    return false if (!cut_gate(r, true, t.dev_backend))
     return cut_decline(r, TowerDecline.quant_mode) if (!(t.wblob.n > 0l && !t.blk_bf16))
     let d = t.n_embd
     let ff = t.ff_pad
@@ -447,15 +445,34 @@ def private cuda_qwen25v_chain(t : Qwen25vTower; var s : Qwen25vState; planes : 
     return cut_served(r, r.tail_proj.dev, s.mout, nout * t.proj_dim * 4l, npos, t.n_layer)
 }
 
+//! gemma4uv's CUDA device block (`#tower-dev-block`): none - the chain reads the file's planes as the image stores them
+[cold_path, unused_argument(t, src, b), arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
+def private cuda_gemma4uv_bake(t : Gemma4uvEmbedder; src : TowerSrc; var b : TowerDevBuild) : bool => true
+
+//! gemma4uv takes the CUDA flavor where the home arms (`cut_lane_arms`): its one lane is the file's planes as stored
+[unused_argument(lane)]
+def private cuda_gemma4uv_serves(lane : bool) : bool => cut_lane_arms("gemma4uv", false)
+
+//! a vision chain's lanes take the CUDA flavor where the home arms (the q8 lane with the q8 tiles) and `family`'s classes build
+//! (`ok`, after the arm), else the load fails naming them: each lane's CUDA image, its planes uploaded as stored
+def cut_vis_pick(family : string; q8 : bool; ok : block<() : bool>) : bool
+    => cut_lane_arms(family, q8) && cut_flavor_classes(family, invoke(ok))
+
 //! the head width is the model's, unknown before the load: the pick builds the attention classes at both padded widths the chains serve
 def private cuda_gemma3v_serves_model(q8 : bool) : bool
-    => (cut_q8_pick_arms(q8) && cut_ln_ensure(false, 64l) && cut_ln_ensure(false, 128l) && ensure_splitk_reduce_cls()
-        && ensure_tower_patch_im2col_cls() && cut_vis_tail_ensure(TowerVisTail()))
+    => cut_vis_pick("gemma3v", q8, $ => (cut_ln_ensure(false, 64l) && cut_ln_ensure(false, 128l) && ensure_splitk_reduce_cls()
+        && ensure_tower_patch_im2col_cls() && cut_vis_tail_ensure(TowerVisTail())))
 
 def private cuda_gemma4v_serves_model(q8 : bool) : bool
-    => cut_q8_pick_arms(q8) && cut_g4v_ensure() && cut_vis_tail_ensure(TowerVisTail(proj_bf16 = true, affine = true, clamp = Clamp(active = true)))
+    => cut_vis_pick("gemma4v", q8, $ => cut_g4v_ensure() && cut_vis_tail_ensure(TowerVisTail(proj_bf16 = true, affine = true, clamp = Clamp(active = true))))
 
-def private cuda_qwen3v_serves_model(q8 : bool) : bool => cut_q8_pick_arms(q8) && cut_q3v_ensure(64l) && cut_q3v_ensure(128l)
+def private cuda_qwen3v_serves_model(q8 : bool) : bool => cut_vis_pick("qwen3v", q8, $ => cut_q3v_ensure(64l) && cut_q3v_ensure(128l))
+
+def private cuda_qwen25v_serves_model(q8 : bool) : bool => cut_vis_pick("qwen25v", q8, $ => cut_q25v_ensure())
+
+//! qwen25v's CUDA device block (`qwen25v_dev_bake`)
+[cold_path, unused_argument(src, b), arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
+def private cuda_qwen25v_bake(t : Qwen25vTower; src : TowerSrc; var b : TowerDevBuild) : bool => qwen25v_dev_bake(t, TowerDev.cuda)
 
 //! the CUDA home's vision seats - the chain hooks and the q8 flavors - at [init] under the CUDA ask, or when `set_gpu_home("cuda")` moves the tier here
 [arch(at = "../ARCHITECTURE_MEDIA.md#tower-weight-lane")]
@@ -465,9 +482,14 @@ def cuda_tower_install_vision {
     register_gemma4v_gpu(@@cuda_gemma4v_chain, @@cuda_tower_on, false)
     register_gemma4v_flavor(TowerDev.cuda, @@cuda_gemma4v_serves_model, @@cuda_gemma4v_bake)
     register_gemma4uv_gpu(@@cuda_gemma4uv_encode)
+    register_gemma4uv_flavor(TowerDev.cuda, @@cuda_gemma4uv_serves, @@cuda_gemma4uv_bake)
     register_qwen3v_gpu(@@cuda_qwen3v_chain, @@cuda_tower_on, false)
     register_qwen3v_flavor(TowerDev.cuda, @@cuda_qwen3v_serves_model, @@cuda_qwen3v_bake)
     register_qwen25v_gpu(@@cuda_qwen25v_chain)
+    register_qwen25v_flavor(TowerDev.cuda, @@cuda_qwen25v_serves_model, @@cuda_qwen25v_bake)
+    register_tower_exact_f32(TowerDev.cuda, "gemma3v")
+    register_tower_exact_f32(TowerDev.cuda, "qwen3v")
+    register_tower_exact_f32(TowerDev.cuda, QWEN25V_MERGER_LANE)   //! the shared merger reads f32; the blocks stay halfwords
 }
 
 [init]

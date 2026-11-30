@@ -99,10 +99,12 @@ def private cuda_tts_release {
 def private cuda_tts_held : tuple<weights : int64; activations : int64> => tts_held(g_cts_rail)
 
 [unused_argument(kq), arch(at="../ARCHITECTURE_GPU_TOWER_TTS.md#tts-st2-seats")]
-def private cuda_styletts2_serves(kq : bool) : bool => cuda_tower_on() && cuda_tower_arms() && tts_st2_ready(g_cts_rail)
+def private cuda_styletts2_serves(kq : bool) : bool
+    => tts_flavor_serves(TowerDev.cuda, "styletts2", cut_lane_arms("styletts2", false)) <| $() => tts_st2_ready(g_cts_rail)
 
 [unused_argument(native), arch(at="../ARCHITECTURE_GPU_TOWER_TTS.md#tts-st2-seats")]
-def private cuda_pocket_serves(native : bool) : bool => cuda_tower_on() && cuda_tower_arms() && tts_pk_ready(g_cts_rail)
+def private cuda_pocket_serves(native : bool) : bool
+    => tts_flavor_serves(TowerDev.cuda, "pocket", cut_lane_arms("pocket", false)) <| $() => tts_pk_ready(g_cts_rail)
 
 def private cuda_styletts2_bake(m : StyleTts2Model; var b : TowerDevBuild) : bool => tts_st2_bake(m, b, TowerDev.cuda)
 

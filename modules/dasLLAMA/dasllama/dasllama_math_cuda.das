@@ -18,8 +18,7 @@ require dasllama/dasllama_gpu_host_twin   // the host twin both discrete homes r
 
 // The CUDA home's registration: under DASLLAMA_CUDA it takes the GPU tier's seats the Vulkan home otherwise fills - the
 // "cuda" kernel backend (no GEMV core: the resident driver is its only dispatch), the arm, the budget and report hooks,
-// and the resident seats dasllama_cuda_decode serves. The per-op MoE tier's seats are stubs that decline or panic by
-// name: the home serves whole models through the resident driver alone, never a per-op block.
+// and the resident seats dasllama_cuda_decode serves. The home serves whole models through the resident driver alone.
 
 var private g_cud_arm_said = -1
 
@@ -32,15 +31,16 @@ def cuda_moe_gpu_arm : bool {
         return false
     }
     if (!cud_init()) {
-        arm_say(g_cud_arm_said, 2, "GPU tier NOT armed - no CUDA device")
+        arm_say(g_cud_arm_said, 2, "GPU tier NOT armed - {g_cud.why}")
+        moe_gpu_arm_declined(g_cud.why)
         return false
     }
-    set_moe_gpu_layer_count(gpu_want_moe_layers())
     if (!moe_gpu_tier_installed()) {
-        install_moe_gpu_tier(@@cud_moe_ffn, @@cud_moe_upload_stack, @@cud_moe_cls, @@cud_moe_dense, @@cud_moe_drop_stacks, @@cud_moe_dn, @@cud_moe_attn)
+        install_moe_gpu_tier(@@cud_moe_upload_stack, @@cud_moe_drop_stacks)
         install_moe_gpu_os_memory(@@cud_os_memory_now)
         install_cud_stream_seats()
     }
+    cud_mint_dry_adopt()
     arm_say(g_cud_arm_said, 1, "GPU tier armed - cuda ({g_cud.name}), the whole-model driver")
     return true
 }
@@ -60,13 +60,8 @@ def private cuda_no_group3(var y0p : float?; var y1p : float?; var y2p : float?;
     panic("dasLLAMA cuda backend has no group3 core - the resident driver is its only dispatch")
 }
 
-[unused_argument(wp, sp, n, d)]
-def private cuda_repack_noop(var wp : int8?; var sp : float?; n, d : int64) {}
-
-[unused_argument(goutp, offs1, offs3, offs2, nregions, xqp, xsp, wp, invp, n, nfe, nrows, npos, f1, f3, f2, is_gelu)]
-def private cud_moe_ffn(var goutp : float?; offs1 : int64 const?; offs3 : int64 const?; offs2 : int64 const?; nregions : int64; xqp : int8 const?; xsp : float const?; wp : float const?; invp : uint const?; n, nfe, nrows, npos : int64; f1, f3, f2 : int; is_gelu : bool) {
-    panic("dasLLAMA cuda tier: the per-op MoE FFN is not served - the whole-model driver takes every call of a model it homes")
-}
+[unused_argument(wp, sp, swp, ssp, swidth, n, d)]
+def private cuda_repack_noop(var wp : int8?; var sp : uint8?; swp : int8 const?; ssp : uint8 const?; swidth, n, d : int64) {}
 
 //! the streamed prompt's seats: the tier's word that it streams expert stacks, the f16-fed chain's three hook sets, the pool
 //! window, the expert cache's seats (the shared module's), the pool's DMA fill and placement batch, the pool planes the chain reads
@@ -88,37 +83,6 @@ def private install_cud_stream_seats {
     install_host_twin()
 }
 
-[unused_argument(yp, woff, xqp, xsp, n, d, fmt)]
-def private cud_moe_cls(var yp : float?; woff : int64; xqp : int8 const?; xsp : float const?; n, d : int64; fmt : int) {
-    panic("dasLLAMA cuda tier: the per-op classifier is not served - the whole-model driver takes every call of a model it homes")
-}
-
-[unused_argument(yp, woff, xqp, xsp, n, d, nrows, fmt)]
-def private cud_moe_dense(var yp : float?; woff : int64; xqp : int8 const?; xsp : float const?; n, d, nrows : int64; fmt : int) {
-    panic("dasLLAMA cuda tier: the per-op dense GEMM is not served - the whole-model driver takes every call of a model it homes")
-}
-
-[unused_argument(yp, woq, woz, woo, fq, fz, fo, xqp, xsp, bp, gp, convw, wnormp, ap, dtp, stp, tailp, histp, npos, dim, cd, kd, di, nvh, nkh, ds, dconv, eps)]
-def private cud_moe_dn(var yp : float?; woq, woz, woo : int64; fq, fz, fo : int;
-                       xqp : int8 const?; xsp : float const?; bp : float const?; gp : float const?;
-                       convw : float const?; wnormp : float const?; ap : float const?; dtp : float const?;
-                       var stp : float?; var tailp : float?; histp : float const?;
-                       npos, dim, cd, kd, di, nvh, nkh, ds, dconv : int64; eps : float) {
-    panic("dasLLAMA cuda tier: the per-op deltanet block is not served - the whole-model driver takes every call of a model it homes")
-}
-
-[unused_argument(yp, kp, vp, woq, wok, wov, woo, fq, fk, fv, fo, xqp, xsp, rmsqp, rmskp, bqp, bkp, bvp, cosp, sinp, npos, dim, qd, kv_dim, hs, rot, n_heads, scale, eps, gated, qknorm)]
-def private cud_moe_attn(var yp : float?; var kp : float?; var vp : float?;
-                         woq, wok, wov, woo : int64; fq, fk, fv, fo : int;
-                         xqp : int8 const?; xsp : float const?;
-                         rmsqp : float const?; rmskp : float const?;
-                         bqp : float const?; bkp : float const?; bvp : float const?;
-                         cosp : float const?; sinp : float const?;
-                         npos, dim, qd, kv_dim, hs, rot, n_heads : int64;
-                         scale : float; eps : float; gated : bool; qknorm : bool) {
-    panic("dasLLAMA cuda tier: the per-op attention block is not served - the whole-model driver takes every call of a model it homes")
-}
-
 let private CUD_VRAM_HEADROOM = 512l << 20l   //! the bytes the budget leaves the driver, the kernels' modules and the display
 
 //! the plan's room record in the Vulkan home's terms: this process's ceiling (the card less the headroom), what it holds
@@ -132,12 +96,15 @@ def private cud_os_memory_now : tuple<budget : int64; usage : int64; adapter_ded
 
 def private cud_device_name : string => g_cud.ready ? g_cud.name : ""
 
-//! what the resident driver may spend on planes: the device's free bytes less the headroom and the streamed slots' carve, probed cold
-//! so the gate answers "would it fit?"
+//! what the resident driver may spend on planes, less the streamed slots' carve: the VRAM pin where one is set (`gpu_want_vram_mb`,
+//! as the Vulkan home's weight cap reads it), else the device's free bytes less the headroom, probed cold so the gate answers
+//! "would it fit?"
 def private cud_weight_budget : int64 {
     return 0l if (!cud_init())
     let dry = cud_dry_budget()   // a mint's dry walk plans against the lane identity's cap, not the free memory left beside what this process holds
-    return max((dry > 0l ? dry : int64(cuda_device_free_memory()) - CUD_VRAM_HEADROOM) - cud_stream_carve(), 0l)
+    let pin = gpu_want_vram_mb()
+    let room = dry > 0l ? dry : (pin > 0l ? pin * 1_000_000l : int64(cuda_device_free_memory()) - CUD_VRAM_HEADROOM)
+    return max(room - cud_stream_carve(), 0l)
 }
 
 def private cud_plane_bytes(n, rows : int64; fmt : int) : int64 {
@@ -225,7 +192,8 @@ def cuda_install_seats() {
     set_moe_gpu_carve_fn(@@cud_weight_carve)
     set_moe_gpu_binding_cap(@@cud_binding_cap)
     set_moe_gpu_mirror_slack(@@cud_mirror_slack)
-    install_rdec_prefill_ids(@@cud_rdec_prefill_ids, @@cud_rdec_set_emb, @@cud_rdec_upload_emb_f32)
+    install_rdec_prefill_ids(@@cud_rdec_prefill_ids, @@cud_rdec_set_emb)
+    install_rdec_prefill_side_ids(@@cud_rdec_prefill_side_ids)
     install_moe_gpu_resident(@@cud_rdec_reserve, @@cud_rdec_place, @@cud_rdec_prepare,
         @@cud_rdec_upload_norms, @@cud_rdec_set_layer, @@cud_rdec_set_cls, @@cud_rdec_token, @@cud_rdec_prefill,
         @@cud_rdec_kv_sync, @@cud_rdec_kv_read)
@@ -244,6 +212,7 @@ def cuda_install_seats() {
     install_rdec_carry(@@cud_rdec_land_carry)
     install_rdec_draft(@@cud_rdec_set_head, @@cud_rdec_draft)
     install_rdec_verify(@@cud_rdec_verify, @@cud_rdec_verify_rows, @@cud_rdec_verify_landed_logits)
+    install_rdec_verify_why(@@rdec_v_last_why)
     install_rdec_rollback(@@cud_rdec_rollback)
     install_rdec_select(@@cud_rdec_sel_ask, @@cud_rdec_sel_landing, @@cud_rdec_sel_land_rows)
     install_rdec_kv_xfer(@@cud_rdec_kv_xfer)
@@ -254,6 +223,7 @@ def cuda_install_seats() {
     install_rdec_note_weight_bytes(@@cud_rdec_note_weight_bytes)
     install_rdec_dn_snaps(@@cud_rdec_dn_snap_save, @@cud_rdec_dn_snap_load)
     install_rdec_dn_peek(@@cud_rdec_dn_peek)
+    install_rdec_dn_snap_ring(@@cud_rdec_dn_snap_ring)
     install_rdec_head_warm(@@cud_rdec_head_warm_ask, @@cud_rdec_head_warm_rows)
     install_rdec_hidden(@@cud_rdec_hidden_ask, @@cud_rdec_hidden_rows)
     install_rdec_segs_packed(@@cud_rdec_segs_packed)

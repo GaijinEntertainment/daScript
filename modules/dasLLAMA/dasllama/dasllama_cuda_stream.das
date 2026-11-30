@@ -478,7 +478,7 @@ def private cxf_group_prefetch(g : int) {
     }
 }
 
-//! the stream group a gate offset belongs to; a region no streamed stack holds is a panic - this home keeps no resident per-op stack
+//! the stream group a gate offset belongs to; a region no streamed stack holds is a panic
 def private cxf_group_of(offs1 : int64 const?; f1 : int) : int {
     let w0 = unsafe(offs1[0])
     let g = stream_group_at(w0, f1)

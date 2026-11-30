@@ -17,6 +17,7 @@ require daslib/rtti   // this_context: the context that brought the device up is
 struct CudGpu {
     ready : bool
     tried : bool             //! one arm attempt a process: a box with no driver answers once
+    why : string             //! the first arm's reason the device did not come up; "" once ready
     cc : CudaContext?
     name : string
     sm_count : int
@@ -123,16 +124,19 @@ def cud_prewarm_report : CudaPrewarmReport => clone_to_move(g_cud_prewarm_report
 def private cud_init_first() : bool {
     g_cud.tried = true
     if (!cuda_available()) {
-        to_log(LOG_INFO, "dasLLAMA cuda tier: no CUDA driver on this box\n")
+        g_cud.why = "no CUDA driver on this box"
+        to_log(LOG_INFO, "dasLLAMA cuda tier: {g_cud.why}\n")
         return false
     }
     if (!cuda_nvrtc_available()) {
-        to_log(LOG_WARNING, "dasLLAMA cuda tier: the driver loads but NVRTC does not - kernels cannot compile\n")
+        g_cud.why = "the driver loads but NVRTC does not - kernels cannot compile"
+        to_log(LOG_WARNING, "dasLLAMA cuda tier: {g_cud.why}\n")
         return false
     }
     var cc = cuda_create_context(0)
     if (cc == null) {
-        to_log(LOG_WARNING, "dasLLAMA cuda tier: no context: {cuda_last_error()}\n")
+        g_cud.why = "no context: {cuda_last_error()}"
+        to_log(LOG_WARNING, "dasLLAMA cuda tier: {g_cud.why}\n")
         return false
     }
     g_cud.cc = cc
