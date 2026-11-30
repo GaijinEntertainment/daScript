@@ -51,7 +51,9 @@ jobs:
     - name: "Install: Required Dev Packages"
       # mirrors extended_checks' linux lane: apt.llvm.org for llvm-22-dev
       # (release_modules.txt flips DAS_LLVM_DISABLED=OFF), mesa/glfw/x11 for
-      # the in-tree dasImgui build + its external dependents (ImPlot/NodeEditor)
+      # the in-tree dasImgui build + its external dependents (ImPlot/NodeEditor);
+      # xext/xfixes/xss/xtst/xkbcommon for the SDL3 that dasSDL3 builds from
+      # source (its configure fails on a missing X11 extension)
       run: |
         set -eux
         wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key \
@@ -70,6 +72,11 @@ jobs:
           libxcursor-dev \
           libxinerama-dev \
           libxi-dev \
+          libxext-dev \
+          libxfixes-dev \
+          libxss-dev \
+          libxtst-dev \
+          libxkbcommon-dev \
           llvm-22-dev \
           jq
 
