@@ -21,7 +21,7 @@ endif()
 file(READ "${MINIAUDIO_H}" _ma)
 
 # Key the guard on the latest patch, so older configured trees still receive it.
-string(FIND "${_ma}" "pInitParameters->pDescriptorPlayback = &pInitParameters->ownedPlayback" _already)
+string(FIND "${_ma}" "pInputs[0].numberOfChannels" _already)
 if(_already GREATER -1)
     return()
 endif()
@@ -203,6 +203,22 @@ string(REPLACE
 string(FIND "${_ma}" "pInitParameters->pDescriptorPlayback = &pInitParameters->ownedPlayback" _owned)
 if(_owned LESS 0)
     message(FATAL_ERROR "miniaudio async descriptor patch anchor not found")
+endif()
+
+# 9) Capture input channels. The worklet callback interleaves internalChannels
+# channels out of pInputs[0].data whatever the input holds. An input nothing is
+# connected to - every block before getUserMedia resolves - has no channels, and
+# its data pointer is then the output area on the worklet stack: never-written
+# memory on the first block. One NaN from it stays in the device resampler's
+# filter state, so every later captured sample is NaN. A channel the input does
+# not carry reads as silence.
+string(REPLACE
+[==[                pDevice->webaudio.pIntermediaryBuffer[iFrame*pDevice->capture.internalChannels + iChannel] = pInputs[0].data[frameCount*iChannel + iFrame];]==]
+[==[                pDevice->webaudio.pIntermediaryBuffer[iFrame*pDevice->capture.internalChannels + iChannel] = (iChannel < (ma_uint32)pInputs[0].numberOfChannels) ? pInputs[0].data[frameCount*iChannel + iFrame] : 0.0f;]==]
+    _ma "${_ma}")
+string(FIND "${_ma}" "pInputs[0].numberOfChannels" _channels)
+if(_channels LESS 0)
+    message(FATAL_ERROR "miniaudio capture input channels patch anchor not found")
 endif()
 
 file(WRITE "${MINIAUDIO_H}" "${_ma}")

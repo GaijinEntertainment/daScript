@@ -92,6 +92,7 @@ const { chromium } = require("playwright");
       [2, 1],
       [4, 1],
       [1, 2],
+      [2, 2],
       [1, 3],
     ]) {
       const page = await browser.newPage();
@@ -112,6 +113,10 @@ const { chromium } = require("playwright");
               return new T(...args);
             },
           });
+          const media = navigator.mediaDevices;
+          const open = media.getUserMedia.bind(media);
+          media.getUserMedia = (...args) =>
+            new Promise((r) => setTimeout(r, 500)).then(() => open(...args));
           const add = Worklet.prototype.addModule;
           Worklet.prototype.addModule = function (...args) {
             return new Promise((r) => setTimeout(r, 500)).then(() =>
@@ -131,11 +136,16 @@ const { chromium } = require("playwright");
         [channels],
         "async worklet retains requested channels after init returns",
       );
+      assert.equal(
+        await page.evaluate(() => Module._nonfinite_count()),
+        0,
+        "a capture input the microphone has not reached yet reads as silence",
+      );
       assert.deepEqual(errors, []);
       await page.close();
     }
     console.log(
-      "PASS: delayed audio startup preserves mono/stereo/four-channel output and fake-input capture/duplex",
+      "PASS: delayed audio startup preserves mono/stereo/four-channel output, fake-input capture/duplex, and silence before the microphone connects",
     );
   } finally {
     if (browser) await browser.close();
