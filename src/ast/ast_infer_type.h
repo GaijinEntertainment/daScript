@@ -138,6 +138,10 @@ namespace das {
         void checkEmptyName(const string &name, const char *nodeKind, const LineInfo &at);
         bool rejectVoidVariantCase(const TypeDeclPtr &variantType, int index, const string &name, const LineInfo &at, CompilationError cerr);
         void reportAstChanged();
+        ExpressionPtr foldedOperand ( Expression * expr ) {
+            if ( !demandFoldConstInit && (expr->rtti_isOp1() || expr->rtti_isOp2() || expr->rtti_isOp3()) ) return nullptr;
+            return getConstExpr(expr);
+        }
         virtual void reportFolding() override;
         string describeType(const TypeDeclPtr &decl) const;
         string describeType(const TypeDecl *decl) const;
