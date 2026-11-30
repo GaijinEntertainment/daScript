@@ -2770,6 +2770,99 @@ class template RqPlainT : RqT {
 //! the workgroups a requant or act+requant of `elems` floats dispatches: a Q8_K lane quantizes eight elements, a Q8_0 lane four
 def rq_wgs(kq : bool; elems : int64) : int64 => (elems / (kq ? 8l : 4l) + 255l) / 256l
 
+struct HcLoArgs {
+    nblk : uint      //! the low-rank row's 32-blocks
+    inv_hc : float   //! 1 / hc: the mixer's low-rank row is silu(lo / hc) before the up projection
+}
+
+//! the mixer's low-rank row activated and requantized for the up GEMV: silu(lo / hc) into Q8_0 blocks
+[ |> template_struct_instance]
+class template HcLoRqT : RqT {
+    @ssbo @binding = 0 src : array<float>
+    @ssbo @binding = 1 outq : array<int8>
+    @ssbo @binding = 2 outs : array<float>
+    @push_constant pa : HcLoArgs
+
+    def override load1(e : uint) : float => silu_f32(src[e] * pa.inv_hc)
+}
+
+//! a window's `pos0` that reads the first position off the token record (`tok[0].pos`): a command recorded once and resubmitted at every position
+let PLE_POS_TOK = 0xFFFFFFFFu
+
+//! the n-gram side input's gate on the discrete homes' ring (`GkPleGate`): `rows` 0 lands the recorded token's conv input row in
+//! the ring's slot of its position (`tok[0].pos % nrows` of the row's region `dnslot`), else a window's rows in the panel
+[ |> template_struct_instance]
+class template PleGateRingT : GkPleGate {
+    @ssbo @binding = 4 hist : array<float>    //! the conv ring: [regions x nrows x hc x dim]
+    @ssbo @binding = 6 tok : array<TokMeta>
+    @ssbo @binding = 7 panel : array<float>   //! the window's normed gated rows [rows x hc x dim] (the ring itself when `rows` is 0)
+
+    def override cin_base(r, c : uint) : uint {
+        if (pa.rows == 0u) {
+            return (tok[0].dnslot * pa.nrows + tok[0].pos % max(1u, pa.nrows)) * pa.hc * pa.dim + c * pa.dim
+        }
+        return (r * pa.hc + c) * pa.dim
+    }
+
+    def override cin_store(e : uint; v : float) {
+        if (pa.rows == 0u) {
+            hist[e] = v
+        } else {
+            panel[e] = v
+        }
+    }
+}
+
+//! the side input's landing on the discrete homes' ring (`GkPleConv`): `rows` 0 is the recorded token's row off `tok`, every tap
+//! off the ring; else `rows` rows from `pos0` (`PLE_POS_TOK`: off `tok`), a tap inside the window off the panel
+[ |> template_struct_instance]
+class template PleConvRingT : GkPleConv {
+    @ssbo @binding = 2 hist : array<float>
+    @ssbo @binding = 4 tok : array<TokMeta>
+    @ssbo @binding = 5 panel : array<float>   //! the window's normed gated rows (the ring itself when `rows` is 0)
+
+    def win_pos0 : uint => pa.pos0 == PLE_POS_TOK ? tok[0].pos : pa.pos0
+
+    def override row_pos(r : uint) : int => int(pa.rows == 0u ? tok[0].pos : win_pos0() + r)
+
+    def override tap(e : uint; src_pos : int; nrows : uint) : float {
+        let hcd = pa.hc * pa.dim
+        let pos0 = win_pos0()
+        if (pa.rows != 0u && src_pos >= int(pos0)) {
+            return panel[uint(src_pos - int(pos0)) * hcd + e]
+        }
+        return hist[tok[0].dnslot * nrows * hcd + uint(src_pos) % nrows * hcd + e]
+    }
+}
+
+struct PleCommitArgs {
+    dim : uint
+    hc : uint
+    nrows : uint   //! the conv ring's rows
+    rows : uint    //! the panel rows committed: row r lands in the ring's slot of position tok[0].pos + r
+}
+
+//! the window's normed gated rows into the conv ring, one element an invocation: the verify's rows land after the conv read them,
+//! at the slot of each row's position off the token record (the ring's slots wrap at `nrows`)
+[ |> template_struct_instance]
+class template PleCommitT {
+    @ssbo @binding = 0 @readonly panel : array<float>   //! the window's normed gated rows [rows x hc x dim]
+    @ssbo @binding = 1 hist : array<float>              //! the conv ring [regions x nrows x hc x dim]
+    @ssbo @binding = 2 @readonly tok : array<TokMeta>
+    @push_constant pa : PleCommitArgs
+
+    def ple_commit_body {
+        let g = gl_GlobalInvocationID.x
+        let hcd = pa.hc * pa.dim
+        if (g < pa.rows * hcd) {
+            let r = g / hcd
+            let e = g - r * hcd
+            let slot = tok[0].dnslot * pa.nrows + (tok[0].pos + r) % max(1u, pa.nrows)
+            hist[slot * hcd + e] = panel[g]
+        }
+    }
+}
+
 struct ActArgs {
     nelem : uint   //! element count, always a 32-multiple: the 4-wide guard is exact
     act : uint    //! the activation code: ACT_SILU / ACT_GELU / ACT_OAI
@@ -2929,15 +3022,12 @@ struct EmbArgs {
     embed_scale : float
 }
 
-//! the token-table gather, four elements a thread: the q8 table dequantized then scaled (the CPU's order), or under `WF` an
-//! F32/F16/BF16 table's exact f32 rows scaled; a row whose id is `EMB_ID_HOST` copies the host's staged row instead; `ids`,
-//! `xout` and `xh` sit at 2, 3 and 4 on both stamps
+//! the token-table gather, four elements a thread: the q8 table dequantized then scaled (the CPU's order); a row whose id is
+//! `EMB_ID_HOST` copies the host's staged row instead; `ids`, `xout` and `xh` sit at 2, 3 and 4 on both stamps
 [ |> template_struct_instance]
 class template EmbGatherT {
-    @template_constant WF : bool = false   //!< the f32 table instead of the q8 one
-    @ssbo @binding = 0 @role = "weight" @template_gate = "!WF" wq : array<uint>
-    @ssbo @binding = 1 @role = "weight" @template_gate = "!WF" wsh : array<float16>
-    @ssbo @binding = 0 @role = "weight" @template_gate = WF wf : array<float>          //! the f32 table, vocab x dim rows
+    @ssbo @binding = 0 @role = "weight" wq : array<uint>
+    @ssbo @binding = 1 @role = "weight" wsh : array<float16>
     @ssbo @binding = 2 ids : array<uint>       //! one token id per row
     @ssbo @binding = 3 xout : array<float>
     @ssbo @binding = 4 xh : array<float>       //! the host's staged rows, read for an `EMB_ID_HOST` row alone
@@ -2957,23 +3047,15 @@ class template EmbGatherT {
                 xout[e + 2u] = xh[e + 2u]
                 xout[e + 3u] = xh[e + 3u]
             } else {
-                static_if (WF) {
-                    let src = id * pa.dim + col
-                    xout[e] = wf[src] * pa.embed_scale
-                    xout[e + 1u] = wf[src + 1u] * pa.embed_scale
-                    xout[e + 2u] = wf[src + 2u] * pa.embed_scale
-                    xout[e + 3u] = wf[src + 3u] * pa.embed_scale
-                } else {
-                    let ib = pa.wblk0 + id * (pa.dim / 32u) + col / 32u
-                    let lw = (col % 32u) / 4u
-                    let q = float4(int4(unpack8(int(wq[ib * 8u + lw]))))
-                    let d = float(wsh[ib])
-                    let v = float4(mad(q.x, d, 0.0), mad(q.y, d, 0.0), mad(q.z, d, 0.0), mad(q.w, d, 0.0))   // the host embed's order, dequant then embed scale: a plain product chain lets the driver fold the scale into d first
-                    xout[e] = v.x * pa.embed_scale
-                    xout[e + 1u] = v.y * pa.embed_scale
-                    xout[e + 2u] = v.z * pa.embed_scale
-                    xout[e + 3u] = v.w * pa.embed_scale
-                }
+                let ib = pa.wblk0 + id * (pa.dim / 32u) + col / 32u
+                let lw = (col % 32u) / 4u
+                let q = float4(int4(unpack8(int(wq[ib * 8u + lw]))))
+                let d = float(wsh[ib])
+                let v = float4(mad(q.x, d, 0.0), mad(q.y, d, 0.0), mad(q.z, d, 0.0), mad(q.w, d, 0.0))   // the host embed's order, dequant then embed scale: a plain product chain lets the driver fold the scale into d first
+                xout[e] = v.x * pa.embed_scale
+                xout[e + 1u] = v.y * pa.embed_scale
+                xout[e + 2u] = v.z * pa.embed_scale
+                xout[e + 3u] = v.w * pa.embed_scale
             }
         }
     }
