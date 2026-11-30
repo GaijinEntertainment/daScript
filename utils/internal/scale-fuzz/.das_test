@@ -1,0 +1,12 @@
+options gen2
+options indenting = 4
+
+require daslib/rtti
+
+[export, pinvoke]
+def can_visit_folder(folder_name : string; var result : bool?) {
+    if (folder_name == "selftest") {
+        *result = false
+        return
+    }
+}
