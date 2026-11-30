@@ -324,7 +324,7 @@ namespace das {
                 error("unsafe operator '" + expr->name + "' must be inside the 'unsafe' block", "", "",
                       expr->at, CompilationError::unsafe_operator);
             } else if (enableInferTimeFolding && isConstExprFunc(expr->func)) {
-                if (auto se = getConstExpr(expr->subexpr)) {
+                if (auto se = foldedOperand(expr->subexpr)) {
                     expr->subexpr = se;
                     return evalAndFold(expr);
                 }
@@ -674,8 +674,8 @@ namespace das {
                 error("unsafe operator '" + expr->name + "' must be inside the 'unsafe' block", "", "",
                       expr->at, CompilationError::unsafe_operator);
             } else if (enableInferTimeFolding && isConstExprFunc(expr->func)) {
-                auto lcc = getConstExpr(expr->left);
-                auto rcc = getConstExpr(expr->right);
+                auto lcc = foldedOperand(expr->left);
+                auto rcc = foldedOperand(expr->right);
                 if (lcc && rcc) {
                     expr->left = lcc;
                     expr->right = rcc;
@@ -718,9 +718,9 @@ namespace das {
             expr->type->constant |= (typeFromRight ? expr->left : expr->right)->type->constant;
             // lets try to fold it
             if (enableInferTimeFolding) {
-                auto ccc = getConstExpr(expr->subexpr);
-                auto lcc = getConstExpr(expr->left);
-                auto rcc = getConstExpr(expr->right);
+                auto ccc = foldedOperand(expr->subexpr);
+                auto lcc = foldedOperand(expr->left);
+                auto rcc = foldedOperand(expr->right);
                 if (ccc && lcc && rcc) {
                     expr->subexpr = ccc;
                     expr->left = lcc;
