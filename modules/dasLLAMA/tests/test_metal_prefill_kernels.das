@@ -4049,7 +4049,7 @@ def private moe_select_rows(bsel; nst, k : int) : tuple<idx : array<uint>; w : a
     var inscope fw <- buf_download(bsel, nst * 2 * k, type<float>)
     var idx <- [for (i in range(nst * k)); words[(i / k) * 2 * k + i % k]]
     var w <- [for (i in range(nst * k)); fw[(i / k) * 2 * k + k + i % k]]
-    return <- (idx = idx, w = w)
+    return <- (idx <- idx, w <- w)
 }
 
 // The select kernel vs the host select `moe_select_core` (softmax + top-k + norm_topk renorm),
@@ -4209,7 +4209,7 @@ def private moe_gemv_planes(fmt : KqFmt; rows, n) : tuple<p0 : array<uint8>; p1 
             }
         }
     }
-    return <- (p0 = p0, p1 = p1, wref = wref)
+    return <- (p0 <- p0, p1 <- p1, wref <- wref)
 }
 
 //! The expert-indexed GEMV BIT-exact over a net-expert stack in `fmt`, sel picking k planes a stream; `perslot` the down site's x stride, nst > 1 the batch strides;
