@@ -665,6 +665,10 @@
           {
             "type": "_expression",
             "named": true
+          },
+          {
+            "type": "move_argument",
+            "named": true
           }
         ]
       }

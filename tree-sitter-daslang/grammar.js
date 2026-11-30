@@ -84,6 +84,20 @@ function brackets($, rule) {
 
 /**
  * @param {GrammarSymbols<string>} $
+ * @param {RuleOrLiteral} element
+ */
+function comprehension($, element) {
+  return seq(
+    'for',
+    parens($, seq($._iterators, 'in', $._sources)),
+    ';',
+    field('subexpression', element),
+    optional(seq(';', 'where', field('expression_where', $._expression))),
+  );
+}
+
+/**
+ * @param {GrammarSymbols<string>} $
  * @param {RuleOrLiteral} rule
  */
 function angles($, rule) {
@@ -855,8 +869,15 @@ export default grammar({
     map_tuple: $ => seq(
       field('values', $._operand),
       alias($._map_to, '=>'),
-      field('values', choice($._operand, $.make_table, $.array_comprehension)),
+      field('values', choice(
+        $._operand,
+        alias($.map_move_argument, $.move_argument),
+        $.make_table,
+        $.array_comprehension,
+      )),
     ),
+
+    map_move_argument: $ => seq(alias($._left_arrow, '<-'), field('arguments', $._operand)),
 
     _operand: $ => choice(
       $.constant_pointer,
@@ -1045,15 +1066,11 @@ export default grammar({
       ),
     ),
 
-    _comprehension: $ => seq(
-      'for',
-      parens($, seq($._iterators, 'in', $._sources)),
-      ';',
-      field('subexpression', $._expression),
-      optional(seq(';', 'where', field('expression_where', $._expression))),
-    ),
+    _comprehension: $ => comprehension($, $._list_element),
 
-    bracket_comprehension: $ => brackets($, seq(optional('iterator'), $._comprehension)),
+    _iterator_comprehension: $ => seq('iterator', comprehension($, $._expression)),
+
+    bracket_comprehension: $ => brackets($, choice($._iterator_comprehension, $._comprehension)),
 
     array_comprehension: $ => seq(
       alias($._table_open, '{'),

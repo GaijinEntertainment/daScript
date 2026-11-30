@@ -1758,3 +1758,81 @@ let a = %stringify! any 50% text
       init: (binary_operation
         left: (inline_reader)
         right: (constant_integer)))))
+
+================================================================================
+Move into a table value and a comprehension element
+================================================================================
+
+let a = {1 => <- x, 2 => <- y}
+let b = [for (x in xs); <- x]
+let c = {for (x, y in xs, ys); x => <- y}
+let d = [for (x in xs); <- x; where x > 0]
+let e = {for (x in xs); <- x}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (global_let
+    variables: (variable_declaration
+      name: (identifier)
+      init: (make_table
+        values: (make_tuple
+          values: (constant_integer)
+          values: (move_argument
+            arguments: (variable
+              name: (identifier))))
+        values: (make_tuple
+          values: (constant_integer)
+          values: (move_argument
+            arguments: (variable
+              name: (identifier)))))))
+  (global_let
+    variables: (variable_declaration
+      name: (identifier)
+      init: (array_comprehension
+        iterators: (identifier)
+        sources: (variable
+          name: (identifier))
+        subexpression: (move_argument
+          arguments: (variable
+            name: (identifier))))))
+  (global_let
+    variables: (variable_declaration
+      name: (identifier)
+      init: (array_comprehension
+        iterators: (identifier)
+        iterators: (identifier)
+        sources: (variable
+          name: (identifier))
+        sources: (variable
+          name: (identifier))
+        subexpression: (make_tuple
+          values: (variable
+            name: (identifier))
+          values: (move_argument
+            arguments: (variable
+              name: (identifier)))))))
+  (global_let
+    variables: (variable_declaration
+      name: (identifier)
+      init: (array_comprehension
+        iterators: (identifier)
+        sources: (variable
+          name: (identifier))
+        subexpression: (move_argument
+          arguments: (variable
+            name: (identifier)))
+        expression_where: (binary_operation
+          left: (variable
+            name: (identifier))
+          right: (constant_integer)))))
+  (global_let
+    variables: (variable_declaration
+      name: (identifier)
+      init: (array_comprehension
+        iterators: (identifier)
+        sources: (variable
+          name: (identifier))
+        subexpression: (move_argument
+          arguments: (variable
+            name: (identifier)))))))
