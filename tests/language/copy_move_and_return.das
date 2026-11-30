@@ -1174,6 +1174,308 @@ def test_literal_element_temporary_and_clone(t : T?) {
     }
 }
 
+struct CopyablePair {
+    name : string
+    n : int
+}
+
+struct PairHolder {
+    pair : CopyablePair
+}
+
+var g_moved_pair : CopyablePair
+
+[never_inline]
+def return_moved_local() : CopyablePair {
+    var res = CopyablePair(name = "local", n = 3)
+    return <- res
+}
+
+[never_inline]
+def length_of_kept_argument(text : string) => length(text)
+
+[never_inline]
+def count_of_kept_argument(pair : CopyablePair) => pair.n
+
+[test(description = "a copyable value written with <- in an array, fixed array, tuple, named tuple or table literal is left empty")]
+def test_literal_element_move_of_copyable(t : T?) {
+    t |> run("array literal") @(t : T?) {
+        var name = "one"
+        var n = 7
+        var pair = CopyablePair(name = "p", n = 2)
+        var ptr = new CopyablePair(name = "q", n = 3)
+        let names <- [ <- name]
+        let ints <- [ <- n]
+        let pairs <- [ <- pair]
+        let ptrs <- [ <- ptr]
+        t |> equal(names[0], "one")
+        t |> equal(name, "")
+        t |> equal(ints[0], 7)
+        t |> equal(n, 0)
+        t |> equal(pairs[0].name, "p")
+        t |> equal(pair.name, "")
+        t |> equal(pair.n, 0)
+        t |> equal(ptrs[0].n, 3)
+        t |> success(ptr == null)
+    }
+    t |> run("array literal of a field and an element") @(t : T?) {
+        var holder = PairHolder(pair = CopyablePair(name = "h", n = 4))
+        var src <- ["a", "b"]
+        let pairs <- [ <- holder.pair]
+        let picked <- [ <- src[1]]
+        t |> equal(pairs[0].n, 4)
+        t |> equal(holder.pair.n, 0)
+        t |> equal(picked[0], "b")
+        t |> equal(src[1], "")
+        t |> equal(src[0], "a")
+    }
+    t |> run("fixed array literal") @(t : T?) {
+        var name = "one"
+        let lit = fixed_array(<- name, "two")
+        t |> equal(lit[0], "one")
+        t |> equal(name, "")
+    }
+    t |> run("tuple literal") @(t : T?) {
+        var name = "one"
+        var n = 7
+        let tup = (<- name, <- n)
+        t |> equal(tup._0, "one")
+        t |> equal(tup._1, 7)
+        t |> equal(name, "")
+        t |> equal(n, 0)
+    }
+    t |> run("named tuple literal") @(t : T?) {
+        var name = "one"
+        var pair = CopyablePair(name = "p", n = 2)
+        let tup = (text <- name, pair <- pair, k = 1)
+        t |> equal(tup.text, "one")
+        t |> equal(tup.pair.n, 2)
+        t |> equal(name, "")
+        t |> equal(pair.n, 0)
+    }
+    t |> run("table literal value") @(t : T?) {
+        var name = "one"
+        let tab <- { 1 => <- name }
+        t |> equal(tab?[1] ?? "", "one")
+        t |> equal(name, "")
+    }
+}
+
+[test(description = "under <- a temporary element arrives intact, the chosen arm of a ? : is left empty, and a call argument is left to the callee")]
+def test_literal_element_move_special_sources(t : T?) {
+    t |> run("temporary element under <-") @(t : T?) {
+        let pairs <- [ <- return_moved_local()]
+        let tup = (<- return_moved_local(), 1)
+        t |> equal(pairs[0].n, 3)
+        t |> equal(tup._0.name, "local")
+    }
+    t |> run("either arm of a ? : under <-") @(t : T?) {
+        var first = "one"
+        var second = "two"
+        let picked <- [ <- (first == "one" ? first : second)]
+        t |> equal(picked[0], "one")
+        t |> equal(first, "")
+        t |> equal(second, "two")
+    }
+    t |> run("call argument under <- is left to the callee") @(t : T?) {
+        var name = "one"
+        var pair = CopyablePair(name = "p", n = 2)
+        t |> equal(length_of_kept_argument(<- name), 3)
+        t |> equal(count_of_kept_argument(<- pair), 2)
+        t |> equal(name, "one")
+        t |> equal(pair.n, 2)
+    }
+}
+
+[test(description = "a comprehension element written with <- leaves each copyable source element empty, in the array, tuple-element and table forms")]
+def test_comprehension_element_move_of_copyable(t : T?) {
+    t |> run("array comprehension") @(t : T?) {
+        var src <- ["one", "two"]
+        let dst <- [for (x in src); <- x]
+        t |> equal(dst[1], "two")
+        t |> equal(src[0], "")
+        t |> equal(src[1], "")
+    }
+    t |> run("tuple element of a comprehension") @(t : T?) {
+        var src <- ["one", "two"]
+        let dst <- [for (x in src); (<- x, 1)]
+        t |> equal(dst[1]._0, "two")
+        t |> equal(src[1], "")
+    }
+    t |> run("table comprehension") @(t : T?) {
+        var src <- ["one", "two"]
+        let dst <- { for (i in range(2)); i => <- src[i] }
+        t |> equal(dst?[1] ?? "", "two")
+        t |> equal(src[1], "")
+    }
+}
+
+[never_inline]
+def return_moved_argument(var src : CopyablePair&) : CopyablePair => <- src
+
+def return_moved_argument_inlined(var src : CopyablePair&) : CopyablePair => <- src
+
+[never_inline]
+def return_moved_global() => <- g_moved_pair
+
+[never_inline]
+def return_moved_field(var holder : PairHolder&) => <- holder.pair
+
+[never_inline]
+def return_moved_element(var pairs : array<CopyablePair>) => <- pairs[1]
+
+[never_inline]
+def return_moved_string(var text : string&) : string => <- text
+
+[never_inline]
+def return_moved_either(var a, b : CopyablePair&; pick : bool) : CopyablePair => <- (pick ? a : b)
+
+[never_inline]
+def return_moved_loop_element(var pairs : array<CopyablePair>) : CopyablePair {
+    for (pair in pairs) {
+        return <- pair
+    }
+    return CopyablePair()
+}
+
+[never_inline]
+def return_moved_pointer_field(var holder : PairHolder?) : CopyablePair {
+    var own = holder
+    return <- own.pair
+}
+
+[never_inline]
+def return_copied_argument(var src : CopyablePair&) : CopyablePair => src
+
+[test(description = "return <- of a copyable argument, global, field, element, loop variable or ? : arm leaves it empty, from a call and an inlined call, and a plain return keeps its source")]
+def test_return_move_of_copyable(t : T?) {
+    t |> run("reference argument") @(t : T?) {
+        var src = CopyablePair(name = "a", n = 1)
+        let got = return_moved_argument(src)
+        t |> equal(got.name, "a")
+        t |> equal(got.n, 1)
+        t |> equal(src.name, "")
+        t |> equal(src.n, 0)
+    }
+    t |> run("reference argument of an inlined call") @(t : T?) {
+        var src = CopyablePair(name = "a", n = 1)
+        let got = return_moved_argument_inlined(src)
+        t |> equal(got.n, 1)
+        t |> equal(src.n, 0)
+    }
+    t |> run("global") @(t : T?) {
+        g_moved_pair = CopyablePair(name = "g", n = 7)
+        let got = return_moved_global()
+        t |> equal(got.n, 7)
+        t |> equal(g_moved_pair.n, 0)
+        t |> equal(g_moved_pair.name, "")
+    }
+    t |> run("field and element") @(t : T?) {
+        var holder = PairHolder(pair = CopyablePair(name = "h", n = 4))
+        var pairs <- [CopyablePair(name = "x", n = 5), CopyablePair(name = "y", n = 6)]
+        let field = return_moved_field(holder)
+        let element = return_moved_element(pairs)
+        t |> equal(field.n, 4)
+        t |> equal(holder.pair.n, 0)
+        t |> equal(element.n, 6)
+        t |> equal(pairs[1].n, 0)
+        t |> equal(pairs[0].n, 5)
+    }
+    t |> run("either arm of a ? :") @(t : T?) {
+        var first = CopyablePair(name = "f", n = 1)
+        var second = CopyablePair(name = "s", n = 2)
+        let got = return_moved_either(first, second, false)
+        t |> equal(got.n, 2)
+        t |> equal(second.n, 0)
+        t |> equal(first.n, 1)
+    }
+    t |> run("loop variable and a field read through a local pointer") @(t : T?) {
+        var pairs <- [CopyablePair(name = "x", n = 5), CopyablePair(name = "y", n = 6)]
+        var holder = new PairHolder(pair = CopyablePair(name = "h", n = 4))
+        let element = return_moved_loop_element(pairs)
+        let field = return_moved_pointer_field(holder)
+        t |> equal(element.n, 5)
+        t |> equal(pairs[0].n, 0)
+        t |> equal(pairs[1].n, 6)
+        t |> equal(field.n, 4)
+        t |> equal(holder.pair.n, 0)
+    }
+    t |> run("return with no <- keeps its source") @(t : T?) {
+        var src = CopyablePair(name = "a", n = 1)
+        let got = return_copied_argument(src)
+        t |> equal(got.n, 1)
+        t |> equal(src.n, 1)
+    }
+    t |> run("string") @(t : T?) {
+        var text = "one"
+        let got = return_moved_string(text)
+        t |> equal(got, "one")
+        t |> equal(text, "")
+    }
+}
+
+[test(description = "a block return <- leaves a copyable local of the enclosing function or a pointer empty, and the block's own local and a function's own local arrive intact")]
+def test_block_return_move_of_copyable(t : T?) {
+    t |> run("block") @(t : T?) {
+        var src = CopyablePair(name = "b", n = 8)
+        var text = "one"
+        let got = invoke($() : CopyablePair { return <- src })
+        let got_text = invoke($() : string { return <- text })
+        t |> equal(got.n, 8)
+        t |> equal(src.n, 0)
+        t |> equal(got_text, "one")
+        t |> equal(text, "")
+    }
+    t |> run("block returning a pointer and its own local") @(t : T?) {
+        var ptr = new CopyablePair(name = "p", n = 9)
+        let got_ptr = invoke($() : CopyablePair? { return <- ptr })
+        let got_own = invoke($() : CopyablePair {
+            var own = CopyablePair(name = "own", n = 10)
+            return <- own
+        })
+        t |> equal(got_ptr.n, 9)
+        t |> success(ptr == null)
+        t |> equal(got_own.name, "own")
+        t |> equal(got_own.n, 10)
+    }
+    t |> run("local") @(t : T?) {
+        let got = return_moved_local()
+        t |> equal(got.name, "local")
+        t |> equal(got.n, 3)
+    }
+}
+
+[never_inline]
+def length_of_taken_string(var text : string&) : int {
+    var taken <- text
+    taken = "{taken}!"
+    return length(taken)
+}
+
+[never_inline]
+def value_of_taken_int(var n : int&) : int {
+    let taken <- n
+    return taken
+}
+
+[test(description = "a variable initialized with <- from a copyable value leaves the source empty, whether the variable is var or let")]
+def test_variable_init_move_of_copyable(t : T?) {
+    var text = "one"
+    var n = 7
+    t |> equal(length_of_taken_string(text), 4)
+    t |> equal(text, "")
+    t |> equal(value_of_taken_int(n), 7)
+    t |> equal(n, 0)
+    var local_text = "two"
+    var pair = CopyablePair(name = "p", n = 2)
+    let taken_text <- local_text
+    let taken_pair <- pair
+    t |> equal(taken_text, "two")
+    t |> equal(local_text, "")
+    t |> equal(taken_pair.n, 2)
+    t |> equal(pair.n, 0)
+}
+
 def iterate_named_elements(var src : array<array<int>>) : tuple<type_name : string; total : int> {
     var total = 0
     unsafe {
