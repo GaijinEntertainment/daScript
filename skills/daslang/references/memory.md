@@ -76,6 +76,20 @@ or a call whose result is not a reference) and the type is moveable but not copy
 init, assignment, struct-literal fields, and `return`. A *named* source is never relaxed: `b = a`
 on two arrays is `error[30950]`. `options relaxed_assign = false` requires explicit `<-` everywhere.
 
+### Moving into a literal or a comprehension
+
+An element of an array, fixed-array, tuple or table literal, or of a comprehension, that names a
+non-copyable value needs `<-`: `[<- a, <- b]`, `(<- a, 1)`, `(xs <- a, n = 1)`, `{ k => <- a }`,
+`[for (x in src); <- x]`. The move empties the source. A temporary needs no marker
+(`[make(), [1, 2]]`). Without `<-` it is `error[30908]` (array element), `error[30949]` (tuple
+element, table value) or `error[30139]` (array comprehension element). To keep the source write
+`[clone_to_move(a)]`, or `xs := a` in a named tuple. `options relaxed_literal_move = true` turns
+the error off: the element then moves its source with no marker, and `xs := a` moves too. The
+iterator form,
+`[iterator for (x in src); x]`, moves no element - it yields references - and takes no `<-`. Like
+any generator it captures a local `src`: that needs `unsafe` and moves the container into the
+iterator.
+
 `var x := y` (clone-init) expands to `var x <- clone_to_move(y)`. Cloning is allowed across the
 regular/temporary (`#`) boundary.
 

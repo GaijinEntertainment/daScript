@@ -40,6 +40,7 @@ Whether to relax pointer constness rules.
 Allows use of version 2 syntax.
 Whether to use gen2 make syntax.
 Allows relaxing of the assignment rules.
+Allows a literal or comprehension element to move a named value without `<-`.
 Disables all unsafe operations.
 Local references are considered unsafe.
 User-written `with (module ...)` requires unsafe.
