@@ -99,6 +99,7 @@ namespace das {
         bool strictProperties = false;
         bool alwaysExportInitializer = false;
         bool relaxedAssign = false;
+        bool relaxedLiteralMove = false;
         bool relaxedPointerConst = false;
         bool promoteFoldedIntConstants = false;
         bool quietFolding = false;
@@ -646,6 +647,9 @@ namespace das {
         ExpressionPtr promoteStringInitToClone(const VariablePtr &var);
         ExpressionPtr promoteToCloneToMove(const VariablePtr &var);
         bool canRelaxAssign(Expression *init) const;
+        bool isMovableTemporary(Expression *init) const;
+        bool isTemporaryElement(Expression *init) const;
+        bool needsExplicitMove(const TypeDeclPtr &elemType, Expression *init);
         virtual ExpressionPtr visitLetInit(ExprLet *expr, const VariablePtr &var, Expression *init) override;
 
         void expandTupleName(const string &name, const LineInfo &varAt, bool canShadow = false,

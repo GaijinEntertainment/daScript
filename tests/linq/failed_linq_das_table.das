@@ -1,6 +1,6 @@
 //! A linq_das query over a table source with a typed range variable,
 //! or over a table with a non-copyable value type, must not compile
-//! (errors 50503 and 31400).
+//! (errors 50503, 31400 and 30949).
 options gen2
 
 // linq_das table-source rejections — INFER-level (FromInMacro),
@@ -15,8 +15,9 @@ options gen2
 // in tab`), both visible
 expect 50503:2
 // non-copyable value type: untyped from over table<int; array<int>> →
-// each_kv concept_assert
-expect 31400:1
+// each_kv concept_assert, and the value its yield would move out
+// of the table
+expect 31400:1, 30949:1
 
 require daslib/linq_das
 require daslib/linq_fold

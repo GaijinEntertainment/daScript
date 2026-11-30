@@ -7,7 +7,7 @@ namespace das {
 
     // bump when CodeOfPolicies changes layout or meaning without changing size — a field
     // reorder/repurpose, or an insert that lands in a padding pocket (sizeof can't see those)
-    #define DAS_POLICIES_VERSION    7
+    #define DAS_POLICIES_VERSION    8
 
     // per-binary linkage for the ABI-stamp functions: at -O0 gcc/clang emit them as weak
     // default-visibility symbols, and the dynamic linker would bind every binary to the FIRST
@@ -81,6 +81,7 @@ namespace das {
         bool version_2_syntax = true;                   // use syntax version 2 (per-file `options gen2 = false` still opts out)
         bool gen2_make_syntax = false;                  // only new make syntax is allowed (no [[...]] or [{...}])
         /*option*/ bool relaxed_assign = true;                     // allow = to <- substitution, in certain expressions
+        /*option*/ bool relaxed_literal_move = false;
         bool no_unsafe = false;
         bool local_ref_is_unsafe = true;                // var a & = ... unsafe. should be
         /*option*/ bool with_module_is_unsafe = false;             // user-written with (module foo) requires unsafe (inliner-generated ones are exempt)

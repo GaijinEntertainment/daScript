@@ -5,6 +5,7 @@ require _mint_macro
 require _dyn_register_decl
 require _find_call_macro_helper
 require _widget_dispatch_helper
+require _literal_wrap_macro
 
 // [mints] fails this file's compile unless every annotation its apply registers is found in the compiling module
 [mints]
@@ -73,4 +74,12 @@ def test_widget_global_visible_outside_call(t : T?) {
     BTN_B.value = 42
     let v2 = my_button(BTN_B, (text = "x"))
     t |> equal(v2, 42, "second call sees the mutated module global")
+}
+
+[test(description = "a call macro that emits `[<- x]` moves its argument into the literal and leaves it empty")]
+def test_macro_literal_explicit_move(t : T?) {
+    var a <- [1, 2]
+    let lit <- wrap_literal_moved(a)
+    t |> equal(length(lit[0]), 2)
+    t |> equal(length(a), 0)
 }

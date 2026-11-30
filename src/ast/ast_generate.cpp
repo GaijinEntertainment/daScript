@@ -171,13 +171,14 @@ namespace das {
     //          if where ....
     //              yield subexpr
     //      return false
+    // src/ast/ARCHITECTURE_LITERAL_MOVE.md#literal-element-move
     ExpressionPtr generateComprehensionIterator ( ExprArrayComprehension * expr ) {
         auto pClosure = new ExprBlock();
         pClosure->at = expr->subexpr->at;
         pClosure->returnType = new TypeDecl(Type::autoinfer, pClosure->at);
         // yield subexpr
         auto pYield = new ExprYield(expr->at, expr->subexpr->clone());
-        if ( !expr->subexpr->type->canCopy() ) {
+        if ( !expr->subexpr->type->canCopy() && !expr->subexpr->type->ref ) {
             pYield->moveSemantics = true;
         }
         // for ...

@@ -4,10 +4,11 @@
 // values (set form — use keys()), and dim-array values (no dedicated
 // overload). One statement per reject; the void/dim arms cascade the
 // standard "void iteration" pair (30192/30107) behind the
-// concept_assert.
+// concept_assert, and the non-copyable arm adds 30949 for the value
+// its yield would move out of the table.
 options gen2
 
-expect 31400:3, 30192:2, 30107:2
+expect 31400:3, 30192:2, 30107:2, 30949
 
 [export]
 def main() {

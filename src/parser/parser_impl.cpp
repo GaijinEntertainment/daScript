@@ -1551,4 +1551,11 @@ namespace das {
         moveExpr->arguments.push_back(expr);
         return moveExpr;
     }
+
+    // src/ast/ARCHITECTURE_LITERAL_MOVE.md#literal-element-move
+    Expression * ast_namedTupleValue ( yyscan_t scanner, MakeFieldDecl * decl ) {
+        decl->value->userSaidMove = decl->moveSemantics;
+        decl->value->userSaidClone = decl->cloneSemantics;
+        return decl->value;
+    }
  }

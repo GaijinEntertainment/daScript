@@ -49,6 +49,24 @@ def fixture_raw_assign(var out : int; src : int) : int {
     return out
 }
 
+[never_inline]
+def fixture_tuple_move() : int {
+    var xs <- [g_seed]
+    let tup <- (items <- xs, count = 1)
+    return length(tup.items) + tup.count
+}
+
+def described_fixture(t : T?; name : string) : string {
+    var txt = ""
+    compiling_module() |> for_each_function(name) $(var func) {
+        if (empty(txt)) {
+            txt = describe(func.body)
+        }
+    }
+    t |> success(!empty(txt), "{name} not found in the compiling module")
+    return txt
+}
+
 def printed_fixture(t : T?; name : string) : string {
     var txt = ""
     compiling_module() |> for_each_function(name) $(var func) {
@@ -114,4 +132,14 @@ def test_ast_print_function_arguments(t : T?) {
     t |> run("function arguments print their mutability and the unused marker") @(t : T?) {
         t |> equal(printed_fixture(t, "fixture_args"), golden)
     }
+}
+
+[test(description = "printing an AST keeps the <- of a named tuple field, in the das printer and in the C++ one")]
+def test_ast_print_tuple_move(t : T?) {
+    g_seed = 1
+    t |> equal(fixture_tuple_move(), 2)
+    let das_text = printed_fixture(t, "fixture_tuple_move")
+    t |> success(find(das_text, "(<- xs") >= 0, "the das printer: {das_text}")
+    let cpp_text = described_fixture(t, "fixture_tuple_move")
+    t |> success(find(cpp_text, "(<- xs") >= 0, "the C++ printer: {cpp_text}")
 }

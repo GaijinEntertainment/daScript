@@ -128,6 +128,7 @@ namespace das {
         strictProperties = prog->options.getBoolOption("strict_properties", prog->policies.strict_properties);
         alwaysExportInitializer = prog->options.getBoolOption("always_export_initializer", false);
         relaxedAssign = prog->options.getBoolOption("relaxed_assign", prog->policies.relaxed_assign);
+        relaxedLiteralMove = prog->options.getBoolOption("relaxed_literal_move", prog->policies.relaxed_literal_move);
         relaxedPointerConst = prog->options.getBoolOption("relaxed_pointer_const", prog->policies.relaxed_pointer_const);
         promoteFoldedIntConstants = prog->options.getBoolOption("promote_folded_int_constants", prog->policies.promote_folded_int_constants);
         unsafeTableLookup = prog->options.getBoolOption("unsafe_table_lookup", prog->policies.unsafe_table_lookup);
