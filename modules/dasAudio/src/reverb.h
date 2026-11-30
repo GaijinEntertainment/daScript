@@ -147,6 +147,7 @@ protected:
 #ifdef I3DL32_REVERB_IMPLEMENTATION
 
 #include <cmath>
+#include "daScript/simulate/aot_builtin_math.h"
 
 namespace das {
 
@@ -405,6 +406,8 @@ static I3DL2ReverbProperties ReverbPresets[] = {
 // modules/dasAudio/ARCHITECTURE.md#reverb-taps-inside-lines
 template<class T, class C>
 inline T Clamp(T val, const C lowerLimit, const C upperLimit) {
+	if(fisnan(val))
+		return lowerLimit;
 	return val > lowerLimit ? (val < upperLimit ? val : upperLimit) : lowerLimit;
 }
 
@@ -584,14 +587,14 @@ float I3DL2Reverb::CalcDecayCoeffs(int32_t index) {
 	float c2 = 0.0f;
 
 	float c21 = (pow(c1, 2.0f - 2.0f / decayHFRatio) - 1.0f) / (1.0f - cos(hfRef));
-	if(c21 != 0 && isfinite(c21)) {
+	if(c21 != 0 && fisfinite(c21)) {
 		float c22 = -2.0f * c21 - 2.0f;
 		float c23sq = c22 * c22 - c21 * c21 * 4.0f;
 		float c23 = c23sq > 0.0f ? sqrt(c23sq) : 0.0f;
 		c2 = (c23 - c22) / (c21 + c21);
 		if(abs(c2) > 1.0f)
 			c2 = (-c22 - c23) / (c21 + c21);
-        if(isnan(c2))
+        if(fisnan(c2))
             c2 = 0.0f;
 	}
 	m_delayCoeffs[index][0] = c1;
