@@ -55,7 +55,7 @@ def drag_under_voice(app : ImguiApp; dwell : uint; win : string;
     hold_content(app, lead)
     var ev : array<JsonValue?>
     ev |> drag_along(0, grip, corner, 900, 200)
-    post_command(app, "imgui_mouse_play", JV((events = ev)))
+    post_command(app, "imgui_mouse_play", JV((events <- ev)))
     unsafe { delete ev; }
     let play = uint(200 + 300 + 900) + 400u   // drag_along timeline + settle
     hold_content(app, play)

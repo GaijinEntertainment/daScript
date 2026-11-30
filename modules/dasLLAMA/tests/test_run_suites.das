@@ -1945,7 +1945,7 @@ def test_census_scope(t : T?) {
         var inscope chunks <- run_chunks(cfg, files, false)
         t |> equal(join(chunks[length(chunks) - 1], ","), CENSUS_VERDICT,
             "the verdict is the last child, alone (category '{cfg.category}')")
-        t |> equal(length([for (c in chunks); c; where has_value(c, CENSUS_VERDICT)]), 1,
+        t |> equal(length([for (c in chunks); <- c; where has_value(c, CENSUS_VERDICT)]), 1,
             "and rides no other child")
     }
 }

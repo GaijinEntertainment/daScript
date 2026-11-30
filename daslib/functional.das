@@ -534,7 +534,7 @@ def private partition_any(var src : iterator<auto(TT)>; predicate) : tuple<array
             no |> push(x)
         }
     }
-    return (yes, no)
+    return (<- yes, <- no)
 }
 
 def partition(var src : iterator<auto(TT)>; blk : lambda<(what : TT -&) : bool>) : tuple<array<TT -const -&>, array<TT -const -&>> {

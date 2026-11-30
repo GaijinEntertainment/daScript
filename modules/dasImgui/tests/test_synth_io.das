@@ -131,7 +131,7 @@ def test_imgui_synth_ctrl_shortcuts(t : T?) { // nolint:STYLE038
                 JV((t_ms = 50,  kind = "button", button = 0, action = "press")),
                 JV((t_ms = 100, kind = "button", button = 0, action = "release"))
             ]
-            post_command(d, "imgui_mouse_play", JV((events = click_events)))
+            post_command(d, "imgui_mouse_play", JV((events <- click_events)))
             t |> success(wait_for_mouse_idle(d, 4.0f), "imgui_mouse_play synth click completes")
 
             let activated = wait_until(d, 240) $(var snap) {

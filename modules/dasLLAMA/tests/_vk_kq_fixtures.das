@@ -370,7 +370,7 @@ def k16_probe_planes(slack_rows : int) : tuple<wq : array<uint>; ws : array<uint
             xf[r * K16_PROBE_K / 2 + j] = packHalf2x16(float2(row[2 * j], row[2 * j + 1]))
         }
     }
-    return <- (wq = wq, ws = ws, xf = xf)
+    return <- (wq <- wq, ws <- ws, xf <- xf)
 }
 
 //! the probe's readings (`y`, `K16_PROBE_D` a row) as roundings of the f16 accumulator a 16-deep step. A row reads 2050 when
@@ -409,7 +409,7 @@ def two_region_sched(cnt0, cnt1, wblk1, ttile, wtiles, extra : int) : tuple<word
     var inscope row0s <- [for (r in fixed_array(0, cnt0)); int64(r)]
     var inscope cnts <- [for (c in fixed_array(cnt0, cnt1)); int64(c)]
     sched_regions(unsafe(addr(words[0])), blks, row0s, cnts, tc, wt)
-    return <- (words = words, wgs = wgs)
+    return <- (words <- words, wgs = wgs)
 }
 
 //! a decode GEMV cell's host planes: the weight quants and scales, the region records, one activation row's quants and scales

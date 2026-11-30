@@ -29,7 +29,7 @@ def private float_results_and_no_contraction(words : array<uint>) : tuple<result
             no_contraction_targets |> push(target_id)
         }
     }
-    return <- (result_ids = result_ids, no_contraction_targets = no_contraction_targets)
+    return <- (result_ids <- result_ids, no_contraction_targets <- no_contraction_targets)
 }
 
 def private validate(t : T?; words : array<uint>; lbl : string) {

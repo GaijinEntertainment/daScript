@@ -476,7 +476,7 @@ def public catalog_state_json(dir : string; ram_gb : int; vram_mb : int64;
             : present ? invoke(pack_names, p) : stated_packs(specs, item.entry.name))
         let needs = !item.pack && (!present || !empty(packs))
         tts_items |> push(JV((file = item.entry.name, bytes = item.entry.bytes, pack = item.pack,
-            present = present, path = present ? p : "", needs_packs = needs, packs = packs)))
+            present = present, path = present ? p : "", needs_packs = needs, packs <- packs)))
     }
     var got = 0l
     if (g_dl_state == "downloading") {

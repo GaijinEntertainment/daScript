@@ -255,7 +255,7 @@ def nmt_ssru_ref(f : NmtSsruFix) : tuple<cell : array<float>; o : array<float>> 
         cell[NMT_FIX_D + i] = c
         o |> push(max(c, 0.0))
     }
-    return (cell = cell, o = o)
+    return (cell <- cell, o <- o)
 }
 
 //! One pick case: the logits row, the bias plane (the bias at `NMT_FIX_LEAD`), the state words before, the cap.
@@ -359,5 +359,5 @@ def nmt_pick_ref(c : NmtPickCase) : tuple<st : array<uint>; rec : uint> {
             }
         }
     }
-    return (st = st, rec = rec)
+    return (st <- st, rec = rec)
 }

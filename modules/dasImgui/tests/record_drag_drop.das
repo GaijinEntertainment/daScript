@@ -66,7 +66,7 @@ def main {
         let tgt_c = widget_center(snap_d, T_TARGET)
         var ev : array<JsonValue?>
         ev |> drag_along(0, src_c, tgt_c, 1100, 500)
-        post_command(app, "imgui_mouse_play", JV((events = ev)))
+        post_command(app, "imgui_mouse_play", JV((events <- ev)))
         unsafe { delete ev; }
         let play = uint(500 + 300 + 1100) + 400u   // approach + release-tail + drag + settle cushion
         hold_content(app, play)

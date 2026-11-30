@@ -113,7 +113,7 @@ def test_key_play_event_list_completes(t : T?) {
             JV((t_ms = 0,   kind = "char",    codepoint = 65u)),
             JV((t_ms = 30,  kind = "release", keycode = 65))
         ]
-        post_command(d, "key_play", JV((events = events)))
+        post_command(d, "key_play", JV((events <- events)))
 
         let done = wait_until(d, 240) $(var _snap) {
             let s = post_command(d, "key_status", null)
@@ -357,7 +357,7 @@ def test_mouse_play_event_list_completes(t : T?) {
             JV((t_ms = 250, kind = "button", button = 0, action = "press")),
             JV((t_ms = 300, kind = "button", button = 0, action = "release"))
         ]
-        post_command(d, "mouse_play", JV((events = events)))
+        post_command(d, "mouse_play", JV((events <- events)))
 
         // Convergence: playing flips to false and cursor lands on the last move waypoint.
         let done = wait_until(d, 300) $(var _snap) {
@@ -431,7 +431,7 @@ def test_synth_cursor_ownership_sticky(t : T?) {
             JV((t_ms = 0,  kind = "move", x = 50.0f,  y = 50.0f)),
             JV((t_ms = 80, kind = "move", x = 200.0f, y = 200.0f))
         ]
-        post_command(d, "mouse_play", JV((events = events)))
+        post_command(d, "mouse_play", JV((events <- events)))
         let drained = wait_until(d, 240) $(var _snap) {
             let s = post_command(d, "mouse_status", null)
             return !(s?["playing"] ?? true)

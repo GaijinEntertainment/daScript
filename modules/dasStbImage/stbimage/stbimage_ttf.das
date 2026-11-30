@@ -144,7 +144,7 @@ def public stbtt_codepoint_bitmap(info : stbtt_fontinfo; codepoint : int; scale_
         memcpy(addr(img.bytes[0]), ptr, w * h)
     }
     stbtt_FreeBitmap(ptr, null)
-    return (image = img, offset = int2(xoff, yoff))
+    return (image <- img, offset = int2(xoff, yoff))
 }
 
 def public stbtt_codepoint_bitmap_subpixel(info : stbtt_fontinfo; codepoint : int;
@@ -159,7 +159,7 @@ def public stbtt_codepoint_bitmap_subpixel(info : stbtt_fontinfo; codepoint : in
         memcpy(addr(img.bytes[0]), ptr, w * h)
     }
     stbtt_FreeBitmap(ptr, null)
-    return (image = img, offset = int2(xoff, yoff))
+    return (image <- img, offset = int2(xoff, yoff))
 }
 
 def public stbtt_make_codepoint_bitmap(info : stbtt_fontinfo; var buf : array<uint8>;

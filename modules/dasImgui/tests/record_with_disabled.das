@@ -79,7 +79,7 @@ def main {
         //! press into a stream of clicks at ImGui's repeat rate.
         var hold_ev : array<JsonValue?>
         hold_ev |> drag_along(0, p_step, p_step, 3000, 300)
-        post_command(app, "imgui_mouse_play", JV((events = hold_ev)))
+        post_command(app, "imgui_mouse_play", JV((events <- hold_ev)))
         unsafe { delete hold_ev; }
         let hold_play = 300u + 100u + 3000u + 200u + 300u        // drag_along timeline span (ms)
         // Prove genuine REPEAT, not one click: the count climbs off zero, then climbs AGAIN.

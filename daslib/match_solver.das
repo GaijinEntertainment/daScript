@@ -333,7 +333,7 @@ def private report(tab : SolverTable; columns : array<SolverColumn>; arms : arra
     } elif (is_unnamed(found[0])) {
         res.missing = SolverMissing(unnamed = true)
     } else {
-        var inscope shown <- [for (w in found); w; where !is_unnamed(w)]
+        var inscope shown <- [for (w in found); <- w; where !is_unnamed(w)]
         let more = length(found) > SOLVER_SHOWN_MISSING
         shown |> resize(min(length(shown), SOLVER_SHOWN_MISSING))
         let text = join([for (w in shown); "`{w.text}`"], ", ") + (more ? " and more" : "")

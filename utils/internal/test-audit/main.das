@@ -273,7 +273,7 @@ def main : int {
         }
     }
     if (cfg.tests_only) {
-        var inscope judged <- [for (c in files); c; where c.cls != TestFileClass.script]
+        var inscope judged <- [for (c in files); <- c; where c.cls != TestFileClass.script]
         delete files
         files <- judged
     }

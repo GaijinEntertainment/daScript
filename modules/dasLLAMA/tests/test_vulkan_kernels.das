@@ -843,7 +843,7 @@ def private ar_fixture(n, dim : int; xs : float = 0.11; xo : float = 5.0; as_ : 
     var x <- row_fill(n, 37, 0, xs, xo, 101)
     var a <- row_fill(n, 13, 0, as_, ao, 89)
     var w <- row_fill(dim, 1, 0, ws, -0.5, 17)
-    return <- (x = x, a = a, w = w)
+    return <- (x <- x, a <- a, w <- w)
 }
 
 //! the norms plane of a step with an output bias: the norm row `w`, then the bias row `b` past it
@@ -922,7 +922,7 @@ def private cls_ar_run(x, a, w : array<float>; pc; nrows : int) : tuple<y : arra
             x_out <- cp |> plane_run(px)
         }
     }
-    return <- (y = y_out, x = x_out)
+    return <- (y <- y_out, x <- x_out)
 }
 
 //! the E-series pre-step's finish (`PleFinish`, a `GkPleFinish` stamp): three layers' slices of 256 over two rows in place, side =
@@ -1622,7 +1622,7 @@ def private gemv_cell_planes(var cp; f : GemvFix; rows : int) {
 def private gu_regions(nreg, d, units : int) : tuple<g : array<uint>; u : array<uint>> {
     var g <- [for (i in range(nreg * 2)); i % 2 == 0 ? uint((i / 2) * d * units) : 0u]
     var u <- [for (i in range(nreg * 2)); i % 2 == 0 ? uint((nreg + i / 2) * d * units) : 0u]
-    return <- (g = g, u = u)
+    return <- (g <- g, u <- u)
 }
 
 //! a fused gate + up cell's hidden rows - the quants `oq` and the scales `os`, `nblk` Q8_0 blocks - against the activated
@@ -2318,7 +2318,7 @@ def private rope_kv_rows(q0h, kvh, bh, csh : array<float>; qoff, koff, voff, cso
         v[i] = invoke(round, v[i])
     }
     delete cs
-    return <- (q = q, k = k, v = v)
+    return <- (q <- q, k <- k, v <- v)
 }
 
 //! the rope + K/V store (`rope_kv_cls`, or under `f16` its half-mirror twin) on one row against the CPU oracle: the q rows roped
@@ -4222,7 +4222,7 @@ def private rope_kv_b_ref(q0h, kvh, bh, csh : array<float>; npos, pos0, layerbas
         }
         delete ref
     }
-    return <- (q = q_ref, mk = mk_ref, mv = mv_ref)
+    return <- (q <- q_ref, mk <- mk_ref, mv <- mv_ref)
 }
 
 //! the batched rope + K/V store (`rope_kv_b_cls`, or under `f16` its half-mirror twin) over five positions into the mirrors
@@ -7155,7 +7155,7 @@ def private ar_fused_fixture(dim, nrows, woff : int) : tuple<x : array<float>; a
     var x <- [for (i in range(nrows * dim)); 0.375 + float(i % 13) * 0.0625 - float(i % 5) * 0.125]
     var aa <- [for (i in range(nrows * dim)); float(i % 7) * 0.25 - 0.5]
     var wn <- [for (i in range(woff + dim)); 0.75 + float(i % 9) * 0.03125]
-    return <- (x = x, aa = aa, wn = wn)
+    return <- (x <- x, aa <- aa, wn <- wn)
 }
 
 //! the split and the fused legs' residual planes: IN-PLACE, so neither can hold a sentinel - the liveness pair is their witness - then bit for bit

@@ -635,7 +635,7 @@ class DecsTupUsageScanner : AstVisitor {
 def collect_decs_tup_usage(var e : Expression?; tupName : string; bridge : DecsBridgeShape?) : tuple<bool; array<string>> {
     var usesWholeRow = false
     var used : array<string>
-    if (e == null) return (usesWholeRow, used)
+    if (e == null) return (usesWholeRow, <- used)
     var iterToUser <- {for (i in 0 .. length(bridge.iterNames)); bridge.iterNames[i] => bridge.userNames[i]}
     var sc = new DecsTupUsageScanner(tupName, iterToUser)
     make_visitor(*sc) $(astVisitorAdapter) {
@@ -648,7 +648,7 @@ def collect_decs_tup_usage(var e : Expression?; tupName : string; bridge : DecsB
     unsafe {
         delete sc
     }
-    return (usesWholeRow, used)
+    return (usesWholeRow, <- used)
 }
 
 class DecsTupWholeRewriter : AstVisitor {

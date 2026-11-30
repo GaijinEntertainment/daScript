@@ -259,7 +259,7 @@ def private sdot4_tile_run(n, d, cnt0, cnt1, tile, wblk1 : int; p : Sdot4Planes;
         }
     }
     var sched <- sr.words
-    return <- (y = y, sched = sched)
+    return <- (y <- y, sched <- sched)
 }
 
 //! the kernel cells' approx bar with a poison past the expectation's largest magnitude, outside the bar at any scale

@@ -240,7 +240,7 @@ def test_groupjoin(t : T?) { // nolint:STYLE038 flat list of independent run arm
             pets.to_sequence(),
             $(p : Person) => p.name,
             $(pet : Pet) => pet.owner.name,
-            $(p : Person, var pets : array<Pet>) => (p.name, pets)
+            $(p : Person, var pets : array<Pet>) => (p.name, <- pets)
         )
         var expected = [
             ("Hedlund, Magnus", [daisy]),
@@ -261,7 +261,7 @@ def test_groupjoin(t : T?) { // nolint:STYLE038 flat list of independent run arm
             [iterator for(x in 0..5); ComplexType(a = [x, x * 10])],
             $(c : ComplexType) => c.a[0],
             $(c : ComplexType) => c.a[1] / 10,
-            $(c : ComplexType, var pets : array<ComplexType>) => (c.a[0], pets)
+            $(c : ComplexType, var pets : array<ComplexType>) => (c.a[0], <- pets)
         )
         var expected_complex = [
 
@@ -285,7 +285,7 @@ def test_groupjoin(t : T?) { // nolint:STYLE038 flat list of independent run arm
             pets,
             $(p : Person) => p.name,
             $(pet : Pet) => pet.owner.name,
-            $(p : Person, var pets : array<Pet>) => (p.name, pets)
+            $(p : Person, var pets : array<Pet>) => (p.name, <- pets)
         )
         var expected = [
             ("Hedlund, Magnus", [daisy]),
@@ -306,7 +306,7 @@ def test_groupjoin(t : T?) { // nolint:STYLE038 flat list of independent run arm
             pets.to_sequence(),
             $(p : Person) => p.name,
             $(pet : Pet) => pet.owner.name,
-            $(p : Person, var pets : array<Pet>) => (p.name, pets)
+            $(p : Person, var pets : array<Pet>) => (p.name, <- pets)
         )
         var expected = [
             ("Hedlund, Magnus", [daisy]),
@@ -327,7 +327,7 @@ def test_groupjoin(t : T?) { // nolint:STYLE038 flat list of independent run arm
             pets.to_sequence(),
             $(p : Person) => p.name,
             $(pet : Pet) => pet.owner.name,
-            $(p : Person, var pets : array<Pet>) => (p.name, pets)
+            $(p : Person, var pets : array<Pet>) => (p.name, <- pets)
         ).to_sequence()
         var expected = [
             ("Hedlund, Magnus", [daisy]),

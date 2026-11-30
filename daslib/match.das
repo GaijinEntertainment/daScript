@@ -2038,7 +2038,7 @@ def private guard_fact(var guard : Expression?; var names : table<string; TypeDe
                                  names, values)
     return <- fact if (!negated || fact is none)
     var inner <- fact as some
-    return <- some(SolverFact(node <- SolverFactNode(none_of <- [inner])))
+    return <- some(SolverFact(node <- SolverFactNode(none_of <- [ <- inner])))
 }
 
 [macro_function]

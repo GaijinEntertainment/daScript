@@ -148,7 +148,7 @@ def think_print(show_thinking : bool; rsn, cnt : string; var thought : bool&) : 
 //! The conversation as JSON: `{"system": ..., "turns": [{"user": ..., "assistant": ...}, ...]}`.
 def repl_save_json(st : ReplState) : string {
     var turns <- [for (tr in st.turns); JV((user = tr.user, assistant = tr.assistant))]
-    var doc = JV((system = st.system, turns = turns))
+    var doc = JV((system = st.system, turns <- turns))
     let text = write_json(doc)
     unsafe {
         delete doc

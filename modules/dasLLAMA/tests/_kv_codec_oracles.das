@@ -76,7 +76,7 @@ def ks_staged() : tuple<k : array<float>; v : array<float>> {
         v[2 * KS_KVD + i] *= PAST_HALF_RANGE
     }
     k[5] = -9.25   // a negative block maximum: the quant reads -127
-    return <- (k = k, v = v)
+    return <- (k <- k, v <- v)
 }
 
 //! tq4's sign row, as the CPU chain fills it
@@ -106,7 +106,7 @@ def codec_mirror_of_stored(kv : KVDtype; stored : array<float>; n, kvd, base_uni
         kv_store_row(at, kv, int64(kvd), int64(r), 0l, int64(kvd), unsafe(addr<float const?>(stored[r * kvd])))
         kv_load_row(at, kv, int64(kvd), int64(r), 0l, int64(kvd), unsafe(addr<float?>(deq[r * kvd])))
     }
-    return <- (bytes = bytes, deq = deq)
+    return <- (bytes <- bytes, deq <- deq)
 }
 
 //! the stamps and the CPU's `dot_q8q8kv` agree to this quantization of the query, not bit for bit to f32
