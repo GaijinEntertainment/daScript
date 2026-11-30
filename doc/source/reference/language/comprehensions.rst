@@ -15,6 +15,11 @@ style of brackets used:
 * ``{ for(...); key_expr => value_expr }`` — produces a table
 * ``{ for(...); key_expr }`` — produces a key-only table (set)
 
+In the array and table forms an element that names a value which cannot be copied is written
+``<- expr`` (``key_expr => <- value_expr`` in a table), and the move empties that value; see
+:ref:`Move, Copy, and Clone <move_copy_clone>`. The iterator form yields references to such
+elements.
+
 An optional ``where`` clause can filter elements.
 
 Examples:

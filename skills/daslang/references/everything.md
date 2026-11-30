@@ -4686,8 +4686,8 @@ The JOBQUE module provides low-level job queue and threading primitives. It incl
 - `Stream` - FIFO pipe of opaque byte buffers shared between contexts and threads.
 - `SeqBox.hasValue` - Returns true when a snapshot has been published and not since cleared.
 - `SeqBox` - Wait-free snapshot box.
-- `Jobserver` - The GNU make jobserver pool of a `with_jobserver` block.
 - `Atomic64` - Atomic 64 bit integer.
+- `Jobserver` - The GNU make jobserver pool of a `with_jobserver` block.
 - `Atomic32` - Atomic 32 bit integer.
 - `JobStatus.isReady` - Whether the job has completed execution.
 - `JobStatus.isValid` - Whether the job status object refers to a valid, active job.

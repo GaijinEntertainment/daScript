@@ -178,6 +178,7 @@ register their own.
 | `gc` / `persistent_heap` | bool | false | Garbage collection; never-releasing heap (they pair). |
 | `rtti` | bool | false | Extended runtime type info; needed by `daslib/rtti` and reflection. |
 | `relaxed_assign` | bool | true | Silently promote `=` to `<-` for non-copyable temporaries. |
+| `relaxed_literal_move` | bool | false | Let a literal or comprehension element move a named non-copyable value without `<-`. |
 | `default_init_containers` | bool | true | New `resize` slots and fresh `tab[key]` slots get `default<T>`, not zeros. |
 | `unsafe_table_lookup` | bool | false | Make every `tab[key]` require `unsafe`. |
 | `force_inscope_pod` | bool | false | Scope exit / move-assign collect POD-like contents; arms container collect on `erase`/`clear`/shrink; builds an array literal whose elements own no heap on the stack where it is passed to a non-`var` `array<T>` parameter of a function whose result cannot hold the array. |

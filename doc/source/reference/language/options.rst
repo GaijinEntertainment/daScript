@@ -413,6 +413,13 @@ Safety and Strictness
      - Allows the ``=`` operator to be silently promoted to ``<-`` when the right-hand side
        is a temporary value or function call result and the type cannot be copied.
        See :ref:`Move, Copy, and Clone <move_copy_clone>`.
+   * - ``relaxed_literal_move``
+     - bool
+     - false
+     - Lets an element of an array, fixed array, tuple or table literal, or of an array or
+       table comprehension, move a named non-copyable value with no ``<-`` written; the value
+       is left empty, and ``name := value`` in a named tuple moves too. When ``false``, such
+       an element is an error. See :ref:`Move, Copy, and Clone <move_copy_clone>`.
    * - ``promote_folded_int_constants``
      - bool
      - true

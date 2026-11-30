@@ -261,9 +261,11 @@ you stopped driving early, and is always safe on a sequenced-out one.
 **The element type says whether the loop variable writes through.** `each` over a `var` array
 yields `iterator<T&>`, so `for (x in it) { x++ }` mutates the array; over a const array - a `let`,
 a parameter without `var`, a field of either - it yields `iterator<T const&>`, and a loop that
-writes `x` does not compile. An iterator comprehension
-(`[iterator for (...); expr]`) and a plain `generator<T>` yield `iterator<T>` - a value per step,
-not a reference into any source. A generic parameter written `iterator<auto(TT) const>` takes both
+writes `x` does not compile. An iterator comprehension (`[iterator for (...); expr]`) takes its
+element type from `expr` as written: a reference - the loop variable, a field, an index - yields
+`iterator<T&>`, and a loop over it writes through to the source; a computed value (`x * 2`, a call
+result) yields `iterator<T>`. A plain `generator<T>` yields `iterator<T>` - a value per step, not
+a reference into any source. A generic parameter written `iterator<auto(TT) const>` takes both
 flavors through one instantiation, at the cost of a body that may not move from or mutate the
 elements. It must still be `var`: a non-`var` iterator parameter is const as a *handle* and cannot
 be iterated at all (`error[30939] can't iterate over const iterator`).

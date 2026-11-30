@@ -3077,7 +3077,7 @@ instantiations are excluded.
     // Good — comprehension
     var a <- [for (x in src); x * x]
 
-A comprehension moves an element that cannot be copied, so a ``push_clone``
+A comprehension does not copy an element that cannot be copied, so a ``push_clone``
 loop over such elements keeps its clone - the finding names
 ``clone_to_move(EXPR)`` as the item, and the source stays whole:
 

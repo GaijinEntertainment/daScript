@@ -129,6 +129,53 @@ Functions that return non-copyable types must use ``return <-``:
 
 A regular ``return`` would attempt to copy the value, which fails for non-copyable types.
 
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+Move into a literal or a comprehension
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+An array, fixed array, tuple or table literal builds each element in place, and so does an
+array or table comprehension. A temporary of a non-copyable type moves in as written.
+A named value - a variable, a field, an element of another container - needs ``<-``,
+because the move empties it:
+
+.. code-block:: das
+
+    def pack_literals() {
+        var first <- [1, 2]
+        var second <- [3]
+        var pair <- [<- first, <- second]       // array literal
+        var third <- [4]
+        var named <- (values <- third, count = 1) // named tuple
+        var fourth <- [5]
+        var plain <- (<- fourth, 1)              // tuple
+        var fifth <- [6]
+        var lookup <- { "five" => <- fifth }     // table value
+        var moved <- [for (x in pair); <- x]     // comprehension element
+        var fresh <- [[1], [2, 3]]               // temporaries need no <-
+    }
+
+Without ``<-`` the element is an error:
+
+.. das-doc: expect error[30908]
+.. code-block:: das
+
+    def pack_without_move() {
+        var first <- [1, 2]
+        var pair <- [first]     // error[30908]: array element can't be copied
+    }
+
+A tuple element and a table value, in a literal or a table comprehension, report
+``error[30949]``; the element of an array comprehension reports ``error[30139]``. To keep the
+source, clone it: ``[clone_to_move(first)]``, or ``name := value`` in a named tuple.
+
+The iterator form of a comprehension yields references to the elements:
+``[iterator for (x in pair); x]`` leaves every element where it is, and its element takes no
+``<-``.
+
+``options relaxed_literal_move = true`` turns the error off: such an element moves its source
+with no ``<-``, and ``name := value`` in a named tuple moves it too (see
+:ref:`Options <options>`).
+
 --------------------
 Clone (:=)
 --------------------
