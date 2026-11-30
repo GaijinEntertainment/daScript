@@ -1188,6 +1188,7 @@ namespace das
             if ( objModule->visibleEverywhere ) return true;
             return requireModule.find(objModule) != requireModule.end();
         }
+        friend struct daScriptEnvironment;
         friend DAS_CC_API bool compileBuiltinModule ( Module * module, const string & name, const unsigned char * const str, unsigned int str_len );
         static Module * require ( const string & name );
         static Module * requireEx ( const string & name, bool allowPromoted, const string & requireName = string(), const string & expectedFileName = string() );
@@ -1960,6 +1961,8 @@ namespace das
         vector<DynamicModuleInfo> *g_dyn_modules_resolve = nullptr;
         uint64_t        dataWalkerStringLimit = 0;
         bool            g_modulesInitialized = false;
+
+        void join ( const daScriptEnvironment & other );
 
         static daScriptEnvironment *getBound();
         static void setBound(daScriptEnvironment *bnd);

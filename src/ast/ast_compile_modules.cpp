@@ -10,6 +10,7 @@
 #include "daScript/simulate/das_qsort_r.h"
 
 #include <atomic>
+#include <string_view>
 #include <thread>
 
 // src/ast/ARCHITECTURE_COMPILE_MODULES.md#compile-dag
@@ -39,6 +40,7 @@ namespace das {
                         uint32_t len = 0;
                         fi->getSourceAndLength(src, len);
                         sourceBytes[node] = das::max(len, 1u);
+                        visibleEverywhere = std::string_view(src, len).find("module_exists") != std::string_view::npos;
                         string modName;
                         vector<FileInfo *> chain;
                         for ( auto & rec : getAllRequire(fi, modName, chain, access, &visibleEverywhere) ) {
@@ -376,6 +378,8 @@ namespace das {
             vector<ProgramPtr>              prepared;
             vector<uint64_t>                levels;
             vector<daScriptEnvironment>     envs;
+            daScriptEnvironment *           compiling;
+            mutex                           compilingLock;
             vector<CompiledModule>          results;
             std::unique_ptr<std::atomic<int32_t>[]> remaining;
             std::atomic<int32_t>            finished{0};
@@ -386,11 +390,10 @@ namespace das {
                     ModuleGroup & libGroup )
                 : modules(mods), dag(d), access(acc), policies(pol), initialModules(libGroup.getModules()),
                   prepared(mods.size()),
-                  envs(mods.size(), *daScriptEnvironment::getBound()), results(mods.size()), remaining(new std::atomic<int32_t>[mods.size()]()) {
+                  envs(mods.size()), compiling(daScriptEnvironment::getBound()), results(mods.size()), remaining(new std::atomic<int32_t>[mods.size()]()) {
                 policies.macro_context_collect = false;
                 auto count = int32_t(modules.size());
                 for ( int32_t node = 0; node != count; ++node ) {
-                    envs[node].g_Program = nullptr;
                     if ( libGroup.findModule(modules[node].moduleName) ) continue;
                     prepared[node] = make_smart<Program>();
                     prepared[node]->access = access;
@@ -408,6 +411,11 @@ namespace das {
 
             void compileNode ( JobQue & que, int32_t node ) {
                 auto bound = daScriptEnvironment::getBound();
+                {
+                    lock_guard<mutex> guard(compilingLock);
+                    envs[node] = *compiling;
+                    envs[node].g_Program = nullptr;
+                }
                 daScriptEnvironment::setBound(&envs[node]);
                 vector<const CompiledModule *> deps;
                 vector<bool> reach(node, false);
@@ -428,6 +436,10 @@ namespace das {
                     }
                 }
                 daScriptEnvironment::setBound(bound);
+                {
+                    lock_guard<mutex> guard(compilingLock);
+                    compiling->join(envs[node]);
+                }
                 vector<int32_t> ready;
                 for ( auto dependent : dag.dependents[node] ) {
                     if ( prepared[dependent] && --remaining[dependent] == 0 ) ready.push_back(dependent);

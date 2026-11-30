@@ -346,6 +346,16 @@ namespace das {
         }
     }
 
+    void daScriptEnvironment::join ( const daScriptEnvironment & other ) {
+        das_hash_set<Module *> shared;
+        for ( auto m = modules; m; m = m->next ) shared.insert(m);
+        Module * last = nullptr;
+        for ( auto m = other.modules; m && !shared.count(m); m = m->next ) last = m;
+        if ( !last ) return;
+        last->next = modules;
+        modules = other.modules;
+    }
+
     Module * Module::require ( const string & name ) {
         if ( !daScriptEnvironment::getBound() ) return nullptr;
         for ( auto m = daScriptEnvironment::getBound()->modules; m != nullptr; m = m->next ) {

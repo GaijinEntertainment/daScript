@@ -206,3 +206,54 @@ TEST_CASE("compile DAG: a module that writes or folds a global of a frozen modul
     REQUIRE(limit);
     CHECK_FALSE(bool(limit->access_fold));
 }
+
+namespace {
+    const char * const DEFERRED_PROBE = "test_compile_dag_deferred";
+
+    struct Module_DeferredProbe : Module {
+        Module_DeferredProbe () : Module(DEFERRED_PROBE) {}
+    };
+
+    bool g_deferredProbeRow = true;
+
+    bool loadDeferredProbe ( const string & name ) {
+        if ( name != DEFERRED_PROBE || !g_deferredProbeRow ) return false;
+        g_deferredProbeRow = false;
+        (new Module_DeferredProbe())->freeze();
+        return true;
+    }
+}
+
+TEST_CASE("compile DAG: a deferred module a job loads reaches the other jobs and the compiling environment") {
+    REQUIRE_FALSE(Module::require(DEFERRED_PROBE));
+    auto fAccess = make_smart<FsFileAccess>();
+    auto dir = getDasRoot() + "/tests-cpp/small/";
+    auto probe = []( const string & mod ) {
+        return "options gen2\nmodule " + mod + " public\n"
+            "def public " + mod + "_sees : bool {\n"
+            "    static_if (typeinfo builtin_module_exists(test_compile_dag_deferred)) {\n"
+            "        return true\n"
+            "    } else {\n"
+            "        return " + mod + "_found_no_deferred_module()\n"
+            "    }\n"
+            "}\n";
+    };
+    string first = probe("test_compile_dag_probe_a"), second = probe("test_compile_dag_probe_b");
+    string root = "options gen2\nrequire test_compile_dag_probe_a\nrequire test_compile_dag_probe_b\n";
+    fAccess->setFileInfo(dir + "test_compile_dag_probe_a.das", make_unique<TextFileInfo>(first.c_str(), uint32_t(first.size()), false));
+    fAccess->setFileInfo(dir + "test_compile_dag_probe_b.das", make_unique<TextFileInfo>(second.c_str(), uint32_t(second.size()), false));
+    fAccess->setFileInfo(dir + "test_compile_dag_probe_root.das", make_unique<TextFileInfo>(root.c_str(), uint32_t(root.size()), false));
+    g_deferredProbeRow = true;
+    setDeferredModuleLoader(&loadDeferredProbe);
+    {
+        TextWriter logs;
+        ModuleGroup libGroup;
+        CodeOfPolicies policies;
+        policies.compile_threads = 4;
+        auto program = compileDaScript(dir + "test_compile_dag_probe_root.das", fAccess, logs, libGroup, policies);
+        CHECK_MESSAGE(!program->failed(), logs.str());
+    }
+    setDeferredModuleLoader(nullptr);
+    CHECK_FALSE(g_deferredProbeRow);
+    CHECK(Module::require(DEFERRED_PROBE));
+}
