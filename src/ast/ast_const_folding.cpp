@@ -550,6 +550,7 @@ namespace das {
             return nullptr;
         }
         if ( !expr->type || expr->type->isAuto() || !expr->__rtti ) {
+            foldPending = true;
             return nullptr;
         }
         if ( strcmp(expr->__rtti, "ExprCall") != 0 ) {
@@ -559,7 +560,11 @@ namespace das {
         // arm as much as the operators.  Only a builtin can be evaluated in place, which is the
         // same gate the folding pass itself applies; a user function needs its own run.
         auto call = static_cast<ExprCall *>(expr);
-        if ( !call->func || !isConstExprFunc(call->func) ) {
+        if ( !call->func ) {
+            foldPending = true;
+            return nullptr;
+        }
+        if ( !isConstExprFunc(call->func) ) {
             return nullptr;
         }
         auto copy = static_cast<ExprCall *>(call->clone());
@@ -586,8 +591,10 @@ namespace das {
                 auto enumv = enumc->enumType->find(enumc->text);
                 if ( !enumv.second )
                     return nullptr; // not found???
-                if ( !enumv.first || !enumv.first->type )
+                if ( !enumv.first || !enumv.first->type ) {
+                    foldPending = true;
                     return nullptr; // not resolved
+                }
                 if ( !enumv.first->rtti_isConstant() )
                     return nullptr; // not a constant
                 // TODO: do we need to check if const is of the same size?
@@ -602,6 +609,9 @@ namespace das {
         if ( expr->rtti_isVar() ) { // global variable which happens to be constant
             auto var = static_cast<ExprVar *>(expr);
             auto variable = var->variable;
+            if ( !variable || !variable->type || variable->type->isAutoOrAlias() || (variable->init && !variable->init->type) ) {
+                foldPending = true;
+            }
             // A failed declaration can leave the declared type and initializer type
             // mismatched while inference continues to collect diagnostics.  Do not
             // substitute that initializer as the value of the declared type: an int
@@ -619,7 +629,9 @@ namespace das {
                         // a C++-registered constant has no location of its own, so the folded
                         // value reports where it was used
                         return namedConstValue(variable->init->clone(), expr->at);
-                    } else if ( constExprFolding.count(variable)==0 ) {
+                    } else if ( constExprFolding.count(variable) ) {
+                        foldPending = true;
+                    } else {
                         // a const read N times costs its whole init N times over without this,
                         // and a chain whose every level reads the one above it is exponential
                         // in the chain's length.  The value cannot change under the memo: it is
@@ -627,6 +639,7 @@ namespace das {
                         // always a fresh clone, since a node has exactly one parent
                         auto memo = constExprFolded.find(variable);
                         if ( memo != constExprFolded.end() ) {
+                            if ( !memo->second ) return nullptr;
                             if ( recordConstAccess && !isFrozenGlobal(variable) ) variable->access_fold = true;
                             return namedConstValue(memo->second->clone(), expr->at);
                         }
@@ -634,8 +647,12 @@ namespace das {
                         // revisited global reads as non-constant, and the standard init-loop
                         // diagnostic is what reports it
                         constExprFolding.insert(variable);
+                        bool outerPending = foldPending;
+                        foldPending = false;
                         auto folded = foldConstInit(variable->init);
                         constExprFolding.erase(variable);
+                        if ( !folded && !foldPending ) constExprFolded[variable] = nullptr;
+                        foldPending |= outerPending;
                         if ( folded ) {
                             if ( recordConstAccess && !isFrozenGlobal(variable) ) variable->access_fold = true;
                             constExprFolded[variable] = folded->clone();
@@ -649,6 +666,7 @@ namespace das {
             // the operand folds on a DETACHED clone, never in place, so a profile that keeps
             // source shapes for its lint rules still sees the expression it was given
             auto op1 = static_cast<ExprOp1 *>(expr);
+            if ( !op1->func || !op1->subexpr->type ) foldPending = true;
             if ( op1->func && op1->subexpr->type && isConstExprFunc(op1->func) ) {
                 if ( auto scc = foldConstInit(op1->subexpr) ) {
                     auto copy = static_cast<ExprOp1 *>(op1->clone());
@@ -662,6 +680,7 @@ namespace das {
         }
         if ( expr->rtti_isOp2() ) {
             auto op2 = static_cast<ExprOp2 *>(expr);
+            if ( !op2->func || !op2->left->type || !op2->right->type ) foldPending = true;
             if ( op2->func && op2->left->type && op2->right->type && isConstExprFunc(op2->func) ) {
                 auto lcc = foldConstInit(op2->left);
                 auto rcc = lcc ? foldConstInit(op2->right) : nullptr;
@@ -678,6 +697,7 @@ namespace das {
         }
         if ( expr->rtti_isOp3() ) {
             auto op3 = static_cast<ExprOp3 *>(expr);
+            if ( !op3->subexpr->type || !op3->left->type || !op3->right->type ) foldPending = true;
             if ( op3->subexpr->type && op3->left->type && op3->right->type ) {
                 auto ccc = foldConstInit(op3->subexpr);
                 auto lcc = ccc ? foldConstInit(op3->left) : nullptr;
@@ -696,6 +716,7 @@ namespace das {
         }
         if ( expr->rtti_isSwizzle() ) {
             auto swz = static_cast<ExprSwizzle *>(expr);
+            if ( !swz->value->type ) foldPending = true;
             if ( swz->value->type ) {
                 if ( auto cswz = getConstExpr(swz->value) ) {
                     int dim = swz->value->type->getVectorDim();
