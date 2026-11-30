@@ -15,6 +15,8 @@ require dasllama/dasllama_common   // apply_box_profile_runtime for the tower-im
 require dasllama/dasllama_image   // the dlim rail: mapped planes, no allocation or work at load
 require dasllama/dasllama_plane public
 require dasllama/dasllama_tower   // shared encoder-tower pieces: RMS rows, bias, attention, im2col
+require dasllama/dasllama_tower_image   // load_staged_image_src: the family's GPU-flavored image
+require dasllama/dasllama_tower_flavor   // [tower_flavor]: the family's GPU flavor seat
 require dasllama/dasllama_rope    // build_rope_tabs_vision — the (h, w) ladder table
 require dasllama/dasllama_vision   // encode_image_: geometry + letterbox + normalize ahead of the tower
 require dasllama/dasllama_env     // g_env_engine.image — the dlim-rail switch
@@ -59,10 +61,10 @@ struct Qwen25vTower {
     eps : float
     img_mean : float3    // CLIP per-channel normalize
     img_std : float3
-    blk_bf16 : bool      //! the file's GEMM element type - the twin's dispatch family only; every GEMM stages f32-in-blob
+    blk_bf16 : bool      //! the file's GEMM element type - the halfword plane's family
     mm_bf16 : bool
     blob : PlaneF = PlaneF()
-    wblob : PlaneU16 = PlaneU16()   //! the baked halfword GEMM twin ([[tower_bake_half_twin]]); empty = route-ineligible
+    wblob : PlaneU16 = PlaneU16()   //! a GPU home's image of a halfword file: the block and merger GEMMs as the file's halfwords (`blob` holds none); empty otherwise
     patch_w : int64      // [n_embd × q25v_patch_pad] f32 — W0 + W1 folded, padded rows (no patch bias, no pos table)
     post_ln_w : int64    // [n_embd] RMS weight
     mm0_w : int64        // [4·n_embd → 4·n_embd]
@@ -71,8 +73,11 @@ struct Qwen25vTower {
     mm2_b : int64
     layer_f : int64      //! per-block f32 region; q25v_layout names the members of layer_f_stride
     layer_f_stride : int64
-    layer_w : int64      //! per-block GEMM region, f32-in-blob; stride layer_w_stride (the FFN trio at ff_pad)
+    layer_w : int64      //! per-block GEMM region (`wblob` where it is not empty, else `blob`); stride layer_w_stride (the FFN trio at ff_pad)
     layer_w_stride : int64
+    dev_backend : TowerDev   //! the GPU flavor whose image this is (`#tower-dev-block`); `none` on the CPU image
+    dev : PlaneU8 = PlaneU8()
+    devplan : PlaneI64 = PlaneI64()
     image_map : void?
     image_bytes : uint64
 }
@@ -133,9 +138,9 @@ def finalize(var s : Qwen25vState) {
     delete s.unsort
 }
 
-// serialize_image_meta(Qwen25vTower) covers 26 fields; image_map + image_bytes are deliberate
-// skips (the two planes are sections, not meta)
-let private QWEN25V_META_FIELDS = 26 + 2
+// serialize_image_meta(Qwen25vTower) covers 27 fields; image_map + image_bytes are deliberate
+// skips (the planes are sections, not meta)
+let private QWEN25V_META_FIELDS = 27 + 2
 
 def private serialize_image_meta(var arch : Archive; var t : Qwen25vTower) {
     verify(count_meta_fields(t) == QWEN25V_META_FIELDS)   // grew Qwen25vTower? extend this list
@@ -165,6 +170,7 @@ def private serialize_image_meta(var arch : Archive; var t : Qwen25vTower) {
     arch |> serialize_raw(t.layer_f_stride)
     arch |> serialize_raw(t.layer_w)
     arch |> serialize_raw(t.layer_w_stride)
+    arch |> serialize_raw(t.dev_backend)
 }
 
 [unused_argument(t)]
@@ -175,6 +181,8 @@ struct Qwen25vStaging {
     t : Qwen25vTower = Qwen25vTower()
     blob : array<float>
     wblob : array<uint16>
+    @exact_size dev : array<uint8>       //!< a GPU-flavored mint's device block (`TowerDevBuild`)
+    @exact_size devplan : array<int64>   //!< ... and its plan
 }
 
 def private serialize_image_meta(var arch : Archive; var st : Qwen25vStaging) {
@@ -189,10 +197,12 @@ def finalize(var st : Qwen25vStaging) {
 def private image_post_load(var st : Qwen25vStaging) {}
 
 let private QWEN25V_TAG = "qwen25v"
+let QWEN25V_MERGER_LANE = "qwen25v-merger"   //! the merger GEMMs' key in `register_tower_exact_f32`: a home whose merger reads f32 widens them once
 
 [init]
 def private register_qwen25v_image_tags {
     register_image_family_tag(QWEN25V_TAG, true)   // config-free: the exact lane's planes are the file's own, no box property shapes them
+    register_tower_dev_tags(QWEN25V_TAG)
 }
 
 // the block GEMM tensors in QWEN25V_GEMM_* order; every per-GEMM list follows it
@@ -252,24 +262,35 @@ def private q25v_verify_tensors(m : GGUFMeta; t : Qwen25vTower) {
     }
 }
 
-[unused_argument(woff), arch(at="../ARCHITECTURE_MEDIA_TOWER.md#tower-padded-widths")]   // no wblob cursor: every GEMM stages f32-in-blob; woff keeps the shared layout signature
-def private q25v_layout(var t : Qwen25vTower; var off : int64&; var woff : int64&) {
+//! `n` elements of a GEMM at the cursor of its plane: `wblob`'s on the halfword lane (`half`), else `blob`'s
+def private q25v_gemm_at(half : bool; var off : int64&; var woff : int64&; n : int64) : int64 {
+    if (half) {
+        let at = woff
+        woff += n
+        return at
+    }
+    let at = off
+    off += n
+    return at
+}
+
+[arch(at="../ARCHITECTURE_MEDIA_TOWER.md#tower-padded-widths")]
+def private q25v_layout(var t : Qwen25vTower; half, merger_half : bool; var off : int64&; var woff : int64&) {
     let d = t.n_embd
     let ffp = t.ff_pad
     t.patch_w = off; off += q25v_patch_pad(t) * d
     t.post_ln_w = off; off += d
-    t.mm0_w = off; off += 16l * d * d
+    t.mm0_w = q25v_gemm_at(merger_half, off, woff, 16l * d * d)
     t.mm0_b = off; off += 4l * d
-    t.mm2_w = off; off += 4l * d * t.proj_dim
+    t.mm2_w = q25v_gemm_at(merger_half, off, woff, 4l * d * t.proj_dim)
     t.mm2_b = off; off += t.proj_dim
     t.layer_f_stride = 7l * d + 2l * ffp   // ln1_w, ln2_w, q_b, k_b, v_b, out_b, down_b [d ×7]; gate_b, up_b [ffp ×2]
     t.layer_f = off; off += t.n_layer * t.layer_f_stride
     t.layer_w_stride = 4l * d * d + 3l * d * ffp
-    t.layer_w = off
-    off += t.n_layer * t.layer_w_stride
+    t.layer_w = q25v_gemm_at(half, off, woff, t.n_layer * t.layer_w_stride)
 }
 
-def private q25v_read_planes(m : GGUFMeta; bytes : array<uint8> | #; var st : Qwen25vStaging; gemm_sizes : array<int64>) {
+def private q25v_read_planes(m : GGUFMeta; bytes : array<uint8> | #; var st : Qwen25vStaging; gemm_sizes : array<int64>; half, merger_half : bool) {
     let d = st.t.n_embd
     let ff = st.t.n_ff
     let fp = st.t.ff_pad
@@ -279,9 +300,9 @@ def private q25v_read_planes(m : GGUFMeta; bytes : array<uint8> | #; var st : Qw
     tower_read_conv_pair_folded(m, bytes, "v.patch_embd.weight", wscratch, 0l, st.t.patch_dim * d)
     tower_stage_f32_pad_row_stride(st.blob, wscratch, st.t.patch_w, d, st.t.patch_dim, q25v_patch_pad(st.t))
     gguf_read_tensor_f32(m, bytes, "v.post_ln.weight", st.blob, st.t.post_ln_w, d)
-    gguf_read_tensor_f32(m, bytes, "mm.0.weight", st.blob, st.t.mm0_w, 16l * d * d)
+    q25v_read_gemm(m, bytes, "mm.0.weight", st, merger_half, rowscratch, -1l, st.t.mm0_w, 16l * d * d)
     gguf_read_tensor_f32(m, bytes, "mm.0.bias", st.blob, st.t.mm0_b, 4l * d)
-    gguf_read_tensor_f32(m, bytes, "mm.2.weight", st.blob, st.t.mm2_w, 4l * d * st.t.proj_dim)
+    q25v_read_gemm(m, bytes, "mm.2.weight", st, merger_half, rowscratch, -1l, st.t.mm2_w, 4l * d * st.t.proj_dim)
     gguf_read_tensor_f32(m, bytes, "mm.2.bias", st.blob, st.t.mm2_b, st.t.proj_dim)
     let file_biases <- [ d, d, d, d, ff, ff, d ]
     for (l in range64(st.t.n_layer)) {
@@ -300,17 +321,47 @@ def private q25v_read_planes(m : GGUFMeta; bytes : array<uint8> | #; var st : Qw
         }
         var wo = st.t.layer_w + l * st.t.layer_w_stride
         for (g in range64(QWEN25V_GEMMS)) {
-            let wname = "{p}.{Q25V_BLK_GEMM_NAMES[g]}.weight"
-            if (g == QWEN25V_GEMM_GATE || g == QWEN25V_GEMM_UP) {
-                tower_stage_f32_zero_rows(m, bytes, wname, st.blob, wo, ff, fp, d)
-            } elif (g == QWEN25V_GEMM_DOWN) {
-                tower_stage_f32_pad_cols(m, bytes, wname, st.blob, rowscratch, wo, d, ff, fp)
-            } else {
-                gguf_read_tensor_f32(m, bytes, wname, st.blob, wo, gemm_sizes[g])
-            }
+            q25v_read_gemm(m, bytes, "{p}.{Q25V_BLK_GEMM_NAMES[g]}.weight", st, half, rowscratch, g, wo, gemm_sizes[g])
             wo += gemm_sizes[g]
         }
     }
+}
+
+//! GEMM `name` (`n` served elements; block GEMM `g`, -1 a merger GEMM) as f32 into `dst` at `wo`, the FFN trio at its padded width
+def private q25v_stage_gemm_f32(m : GGUFMeta; bytes : array<uint8> | #; name : string; t : Qwen25vTower; g : int64; var dst : array<float>;
+                                @scratch var rowscratch : array<float>; wo, n : int64) {
+    if (g == QWEN25V_GEMM_GATE || g == QWEN25V_GEMM_UP) {
+        tower_stage_f32_zero_rows(m, bytes, name, dst, wo, t.n_ff, t.ff_pad, t.n_embd)
+    } elif (g == QWEN25V_GEMM_DOWN) {
+        tower_stage_f32_pad_cols(m, bytes, name, dst, rowscratch, wo, t.n_embd, t.n_ff, t.ff_pad)
+    } else {
+        gguf_read_tensor_f32(m, bytes, name, dst, wo, n)
+    }
+}
+
+//! GEMM `name` onto its plane at `wo`: the file's halfwords into `wblob` on the halfword lane (`tower_put_halves`), else f32 in `blob`
+def private q25v_read_gemm(m : GGUFMeta; bytes : array<uint8> | #; name : string; var st : Qwen25vStaging; half : bool;
+                           @scratch var rowscratch : array<float>; g, wo, n : int64) {
+    let d = st.t.n_embd
+    if (half && (g == QWEN25V_GEMM_GATE || g == QWEN25V_GEMM_UP)) {
+        tower_put_halves(m, bytes, name, st.wblob, wo, st.t.n_ff, d, st.t.ff_pad, d, st.t.blk_bf16)
+    } elif (half && g == QWEN25V_GEMM_DOWN) {
+        tower_put_halves(m, bytes, name, st.wblob, wo, d, st.t.n_ff, d, st.t.ff_pad, st.t.blk_bf16)
+    } elif (half) {
+        tower_put_halves(m, bytes, name, st.wblob, wo, 1l, n, 1l, n, st.t.blk_bf16)
+    } else {
+        q25v_stage_gemm_f32(m, bytes, name, st.t, g, st.blob, rowscratch, wo, n)
+    }
+}
+
+//! qwen25v's device block on the discrete home `home` (`#tower-dev-block`): none - the chain reads the block GEMMs' f16
+//! halfwords and the merger's f32 rows as the image stores them; a staging without the halfwords (bf16 blocks) fails the mint
+[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
+def qwen25v_dev_bake(t : Qwen25vTower; home : TowerDev) : bool {
+    if (t.wblob.n == 0l || t.blk_bf16) {
+        panic("dasLLAMA {home} tower: qwen25v's {tower_dev_home_name(home)} chain reads the block GEMMs as f16 halfwords - this staging holds {t.blk_bf16 ? "bf16 blocks" : "none"}")
+    }
+    return true
 }
 
 //! Read the tower off an mmproj gguf into owned staging arrays — the mint side of the image rail.
@@ -374,15 +425,15 @@ def stage_qwen25v_tower(path : string) : Qwen25vStaging {
         st.t.mm_bf16 = gguf_tensor_type(m, "mm.0.weight") == GGML_TYPE_BF16
         let gemm_sizes <- q25v_gemm_sizes(d, st.t.ff_pad)
         q25v_verify_tensors(m, st.t)
+        let half = (tower_dev_halfword(tower_staging_dev())
+            && q25v_gemm_types_uniform(m, st.t.n_layer, st.t.blk_bf16 ? GGML_TYPE_BF16 : GGML_TYPE_F16))
+        let merger_half = half && tower_exact_halves(tower_staging_dev(), QWEN25V_MERGER_LANE)
         var off = 0l
         var woff = 0l
-        q25v_layout(st.t, off, woff)
+        q25v_layout(st.t, half, merger_half, off, woff)
         st.blob |> reserve_resize(off)
         st.wblob |> reserve_resize(woff)
-        q25v_read_planes(m, bytes, st, gemm_sizes)
-        if (q25v_gemm_types_uniform(m, st.t.n_layer, st.t.blk_bf16 ? GGML_TYPE_BF16 : GGML_TYPE_F16)) {
-            tower_bake_half_twin(st.blob, st.wblob, st.t.blk_bf16)
-        }
+        q25v_read_planes(m, bytes, st, gemm_sizes, half, merger_half)
     }
     fclose(f)
     return <- st
@@ -394,14 +445,28 @@ def load_qwen25v_tower(path : string) : Qwen25vTower {
     // the lane census every family tower load prints; this tower has a single tag, so the
     // line says so rather than leaving qwen25v the one family whose lane never appears
     to_log(LOG_INFO, "dasLLAMA qwen25v: tower GEMM lane f32 planes - exact-only, no q8 lane exists\n")
+    let dev = tower_load_dev(g_qwen25v_flavor, false, path)
+    if (dev != TowerDev.none) {
+        return <- load_staged_image_src(path, QWEN25V_TAG, "qwen25v-tower", "source mmproj gguf", type<Qwen25vTower>, dev, g_qwen25v_flavor.bake, QWEN25V_DEV_CONSUMED) {
+            return <- stage_qwen25v_tower(path)
+        }
+    }
     return <- load_staged_image(path, QWEN25V_TAG, "qwen25v-tower", "source mmproj gguf", type<Qwen25vTower>) {
         return <- stage_qwen25v_tower(path)
     }
 }
 
-//! Mint a served tower from a staged read WITHOUT touching disk — the off-rail control for suites.
-def mint_qwen25v_tower(var st : Qwen25vStaging; var out : Qwen25vTower) {
-    cache_via_image_staged(st, out, "", QWEN25V_TAG)
+//! A GPU driver's qwen25v flavor (`#tower-dev-block`): the backend whose image it mints, whether its chain serves the exact
+//! lane, and the bake over the image's own planes (the family has no q8 GEMMs, so `TowerSrc` is empty)
+[tower_flavor(family = "qwen25v", model = "Qwen25vTower")]
+struct Qwen25vFlavor {}
+
+let private QWEN25V_DEV_CONSUMED : array<string>   //! a qwen25v bake converts no plane: its GPU image's planes are the ones its chain reads
+
+//! Mint a served tower from a staged read WITHOUT touching disk — the off-rail control for suites; `dev` names the GPU flavor
+//! (the staging read under `with_tower_dev_staging(dev)`), `none` the CPU image.
+def mint_qwen25v_tower(var st : Qwen25vStaging; var out : Qwen25vTower; dev : TowerDev = TowerDev.none) {
+    tower_mint_flavor_src(st, out, QWEN25V_TAG, "qwen25v-tower", dev, g_qwen25v_flavor, QWEN25V_DEV_CONSUMED)
 }
 
 //! One block's offsets (elements): the f32 rows in ``blob``, the seven GEMM regions in the
@@ -638,6 +703,7 @@ def qwen25v_encode(t : Qwen25vTower; var s : Qwen25vState; planes : array<float>
         asr_prof_add("q25v.gpu", tp)
     }
     if (!gpu_served) {
+        tower_cpu_refuse(t, "dasLLAMA qwen25v", "block loop")
         tp = ref_time_ticks()
         if (g_q25v_gpu_set) {
             im2col_rgb_patches(planes, w, h, t.patch, s.x0, q25v_patch_pad(t))

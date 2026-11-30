@@ -17,11 +17,15 @@ require dasllama/dasllama_env
 require dasllama/dasllama_math
 require dasllama/dasllama_plane public
 require dasllama/dasllama_tower
+require dasllama/dasllama_tower_image   // tower_mint_src, load_staged_image_src: a GPU home's image minted from the source form
 require dasllama/dasllama_convert
 require dasllama/dasllama_common
 require dasllama/dasllama_image
 require dasllama/dasllama_spm public
 require dasllama/dasllama_gemm_schema   // Q8_BLOCK_ELEMS - the q8 lane's block
+require dasllama/dasllama_gpu_kernels_common   // NMT_ST_*: the greedy state's words the drivers start
+require dasllama/dasllama_gpu_tier   // gpu_want_arms_tier, gpu_home_: the home a translation is asked on
+require dasllama/dasllama_tower_image   // cpu_flavor_pinned: the CPU home asked
 
 //! The family a Bergamot student declares: the image tags' stem and the logs' name.
 let NMT_ARCH = "bergamot"
@@ -34,8 +38,8 @@ let NMT_LN_EPS = 1e-9
 //! students are served under in Firefox.
 let NMT_MAX_LEN_FACTOR = 2l
 
-//! The source tokens a sentence served on a GPU home may carry - every home's cap, so a sentence runs on the device on every
-//! box or on none; a longer one runs the CPU chain.
+//! The source tokens a sentence served on the Vulkan home may carry, its buffers' size; the Metal and CUDA homes grow theirs
+//! to the sentence. One attention chunk's keys besides.
 let NMT_DEVICE_SRC_CAP = 256l
 
 //! Whether a GPU home serves the model's geometry: heads of whole float4s, widths whole 64-wide GEMM tiles - every home's
@@ -96,9 +100,9 @@ struct NmtDecOffs {
     ffn_ln_b : int64
 }
 
-//! A loaded Bergamot student: hparams, the SentencePiece vocabulary and normalizer, and the weight planes. The tied
-//! embedding, the output bias and every bias and norm row are f32 in ``blob``; the block GEMMs serve off ``blob`` on the
-//! exact lane and off ``qblob``/``qscales`` as Q8_0 on the q8 lane.
+//! A loaded Bergamot student: hparams, the SentencePiece vocabulary and normalizer, and the weight planes. The output bias
+//! and every bias and norm row are f32 in ``blob``; the block GEMMs and the tied embedding serve off ``blob`` on the exact
+//! lane, off ``qblob``/``qscales`` as Q8_0 on the q8 lane's CPU image, and off the device block on a GPU home's.
 struct NmtModel {
     d : int64
     ff : int64
@@ -115,15 +119,18 @@ struct NmtModel {
     vocab : array<string>
     scores : array<float>
     charsmap : array<uint8>
-    emb_off : int64                 //!< [n_vocab][d] in ``blob``: the source and target embedding, and the output projection
+    emb_off : int64                 //!< [n_vocab][d] in ``blob`` on the exact lane: the source and target embedding, and the output projection; -1 on the q8 lane
     out_b : int64                   //!< [n_vocab] in ``blob``
     aux_off : int64                 //!< the rows: the encoder layers' ``nmt_enc_aux`` each, then the decoder layers' ``nmt_dec_aux``
     gemm_off : int64                //!< the GEMMs: the encoder layers' ``nmt_enc_gemm`` each, then the decoder layers'
-    cls_off : int64                 //!< [n_vocab][d] in ``qblob`` on the q8 lane: the output projection's Q8_0 copy; -1 on the exact lane
+    cls_off : int64                 //!< [n_vocab][d] in ``qblob`` on the q8 lane: the tied table once, the output projection and the embedding's rows; -1 on the exact lane
     q8 : bool
+    dev_backend : TowerDev          //! the GPU home whose image this is (`#tower-dev-block`); `none` on the CPU image
     blob : PlaneF = PlaneF()
     qblob : PlaneI8 = PlaneI8()
     qscales : PlaneF = PlaneF()
+    dev : PlaneU8 = PlaneU8()       //!< a GPU home's image: the block GEMMs and the classifier in that home's layout
+    devplan : PlaneI64 = PlaneI64()
     spm : SpmModelFile = SpmModelFile()   //!< rebuilt from the vocabulary fields at load
     image_map : void?
     image_bytes : uint64
@@ -172,9 +179,9 @@ def nmt_dec_offsets(m : NmtModel; l : int64) : NmtDecOffs {
                       b1 = a + 9l * d, b2 = a + 9l * d + ff, ffn_ln_s = a + 10l * d + ff, ffn_ln_b = a + 11l * d + ff)
 }
 
-//! serialize_image_meta(NmtModel) covers 21 fields, the two POD tables (scores, charsmap) among them uncounted; spm (rebuilt
+//! serialize_image_meta(NmtModel) covers 22 fields, the two POD tables (scores, charsmap) among them uncounted; spm (rebuilt
 //! at load), image_map, image_bytes and gen are skipped
-let private NMT_META_FIELDS = 20 + 3
+let private NMT_META_FIELDS = 21 + 3
 
 def private serialize_image_meta(var arch : Archive; var t : NmtModel) {
     verify(count_meta_fields(t) == NMT_META_FIELDS)
@@ -199,6 +206,7 @@ def private serialize_image_meta(var arch : Archive; var t : NmtModel) {
     arch |> serialize_raw(t.gemm_off)
     arch |> serialize_raw(t.cls_off)
     arch |> serialize_raw(t.q8)
+    arch |> serialize_raw(t.dev_backend)
 }
 
 //! The tokenizer the vocabulary fields describe: the lookup and the derived tables rebuilt.
@@ -228,6 +236,7 @@ def private image_post_load(var t : NmtModel) {
 def private register_nmt_image_tags {
     register_image_family_tag("bergamot-q8")
     register_image_family_tag("bergamot-f32", config_free = true)
+    register_tower_dev_tags("bergamot-q8")
 }
 
 //! The ``.dlim`` family tag of a weight lane: ``bergamot-q8``, or ``bergamot-f32`` for the exact lane.
@@ -239,6 +248,9 @@ struct NmtStaging {
     @exact_size blob : array<float>
     @exact_size qblob : array<int8>
     @exact_size qscales : array<float>
+    @exact_size qscales16 : array<uint16>   //!< a GPU home's q8 scales in their source form (`TowerSrc`), never in an image
+    @exact_size dev : array<uint8>          //!< a GPU home's device block (`TowerDevBuild`)
+    @exact_size devplan : array<int64>      //!< ... and its plan
 }
 
 def private serialize_image_meta(var arch : Archive; var st : NmtStaging) {
@@ -411,8 +423,8 @@ def private nmt_read_hparams(items : array<MarianItem>; b : array<uint8> | #; va
     nmt_expect(e.d > 0l && e.ff > 0l && e.n_head > 0l && e.d % e.n_head == 0l && e.n_enc > 0l && e.n_dec > 0l,
                "hparams d {e.d} ff {e.ff} heads {e.n_head} layers {e.n_enc}+{e.n_dec}")
     nmt_expect(e.d % Q8_BLOCK_ELEMS == 0l && e.ff % Q8_BLOCK_ELEMS == 0l, "d {e.d} / ff {e.ff} off the Q8_0 lattice")
-    e.emb_off = 0l
-    e.out_b = e.n_vocab * e.d
+    e.emb_off = e.q8 ? -1l : 0l
+    e.out_b = e.q8 ? 0l : e.n_vocab * e.d
     e.aux_off = e.out_b + e.n_vocab
     let aux_n = e.n_enc * nmt_enc_aux(e.d, e.ff) + e.n_dec * nmt_dec_aux(e.d, e.ff)
     let rows_end = (e.aux_off + aux_n + Q8_BLOCK_ELEMS - 1l) / Q8_BLOCK_ELEMS * Q8_BLOCK_ELEMS
@@ -441,16 +453,40 @@ def private nmt_row(items : array<MarianItem>; b : array<uint8> | #; name : stri
 }
 
 //! One named [out][in] GEMM into the GEMM plane at `at`: f32 into `blob` on the exact lane, Q8_0 into `qblob`/`qscales`
-//! on the q8 lane (through `scratch`).
+//! on the q8 lane - an intgemm8 item as stored (`nmt_int8_as_q8`), a float32 one quantized through `scratch`.
 def private nmt_gemm(items : array<MarianItem>; b : array<uint8> | #; name : string; e : NmtModel; var blob : array<float>;
                      var qblob : array<int8>; var qscales : array<float>; @scratch var scratch : array<float>; at, n : int64) {
     if (!e.q8) {
         nmt_row(items, b, name, blob, at, n)
         return
     }
+    return if (nmt_int8_as_q8(items, b, name, qblob, qscales, at, n))
     ensure_length(scratch, n)
     nmt_row(items, b, name, scratch, 0l, n)
     quantize_q8_0_into(scratch, n, qblob, qscales, at, at / Q8_BLOCK_ELEMS)
+}
+
+//! An intgemm8 item `name` of `n` elements into the Q8_0 planes at `at` as the file stores it: its int8 quants, and its one
+//! per-tensor scale (the reciprocal of the trailing multiplier) on every block - lossless; false where the item is not int8
+def private nmt_int8_as_q8(items : array<MarianItem>; b : array<uint8> | #; name : string; var qblob : array<int8>;
+                           var qscales : array<float>; at, n : int64) : bool {
+    let i = marian_find(items, name)
+    nmt_expect(i >= 0, "no item '{name}'")
+    return false if (items[i].kind != MARIAN_INTGEMM8)
+    var cnt = 1l
+    for (d in items[i].shape) {
+        cnt *= int64(d)
+    }
+    nmt_expect(cnt == n && items[i].bytes >= n + 4l, "'{name}' holds {cnt} int8 elements in {items[i].bytes} bytes, the layout {n}")
+    unsafe {
+        let qm = *addr<float?>(b[items[i].at + n])
+        let d = 1.0 / qm
+        memcpy(addr(qblob[at]), addr(b[items[i].at]), n)
+        for (k in range64(at / Q8_BLOCK_ELEMS, (at + n) / Q8_BLOCK_ELEMS)) {
+            qscales[k] = d
+        }
+    }
+    return true
 }
 
 //! Every weight of the file into the staging's planes per the layout.
@@ -465,7 +501,9 @@ def private nmt_fill(items : array<MarianItem>; b : array<uint8> | #; var st : N
     st.qscales |> reserve(sizes.q8_n / Q8_BLOCK_ELEMS)
     st.qscales |> resize(sizes.q8_n / Q8_BLOCK_ELEMS)
     var @scratch @exact_size scratch : array<float>
-    nmt_row(items, b, "Wemb", st.blob, st.e.emb_off, st.e.n_vocab * d)
+    if (!st.e.q8) {
+        nmt_row(items, b, "Wemb", st.blob, st.e.emb_off, st.e.n_vocab * d)
+    }
     nmt_row(items, b, "decoder_ff_logit_out_b", st.blob, st.e.out_b, st.e.n_vocab)
     for (l in range64(st.e.n_enc)) {
         let o = nmt_enc_offsets(st.e, l)
@@ -513,16 +551,14 @@ def private nmt_fill(items : array<MarianItem>; b : array<uint8> | #; var st : N
         nmt_row(items, b, "{p}_ffn_ffn_ln_bias", st.blob, o.ffn_ln_b, d)
     }
     if (st.e.q8) {
-        let n = st.e.n_vocab * d
-        ensure_length(scratch, n)
-        unsafe {
-            memcpy(addr(scratch[0]), addr(st.blob[st.e.emb_off]), n * 4l)
-        }
-        quantize_q8_0_into(scratch, n, st.qblob, st.qscales, st.e.cls_off, st.e.cls_off / Q8_BLOCK_ELEMS)
+        nmt_gemm(items, b, "Wemb", st.e, st.blob, st.qblob, st.qscales, scratch, st.e.cls_off, st.e.n_vocab * d)
     }
     delete scratch
-    if (st.e.q8 && select_matmul_backend_for_load_()) {
+    if (st.e.q8 && tower_repack_backend()) {
         nmt_repack_q8(st)
+    }
+    if (st.e.q8) {
+        tower_stage_scales_src(st.qscales, st.qscales16)
     }
 }
 
@@ -603,27 +639,59 @@ def stage_nmt_model(path : string; q8 : bool = false) : NmtStaging {
     return <- st
 }
 
-//! Mint a served model from a staging WITHOUT touching disk - the in-memory image rail, the suites' load.
-def mint_nmt_model(var st : NmtStaging; var out : NmtModel) {
-    cache_via_image_staged(st, out, "", nmt_image_tag(st.e.q8))
+//! `stage_nmt_model` for the image of the GPU home `dev` (`with_tower_dev_staging`): the q8 GEMMs row-major with their
+//! halfword scales, the source form a home's bake reads
+def stage_nmt_model(path : string; q8 : bool; dev : TowerDev) : NmtStaging {
+    return <- tower_dev_staged(dev) {
+        return <- stage_nmt_model(path, q8)
+    }
+}
+
+let private NMT_DEV_CONSUMED <- ["qblob", "qscales"]   //! the planes a GPU home's bake converts: its image carries the device block instead
+
+//! Mint a served model from a staging WITHOUT touching disk - the in-memory image rail, the suites' load: the CPU image, or
+//! where `dev` names a GPU home the image its bake writes from a staging staged for it (`stage_nmt_model(path, q8, dev)`)
+def mint_nmt_model(var st : NmtStaging; var out : NmtModel; dev : TowerDev = TowerDev.none) {
+    if (dev == TowerDev.none) {
+        cache_via_image_staged(st, out, "", nmt_image_tag(st.e.q8))
+        return
+    }
+    if (!st.e.q8 || (empty(st.qscales16) && !empty(st.qblob))) {
+        panic("{NMT_WHO}: a {dev} image is minted from the q8 lane staged for that home (stage_nmt_model(path, true, {dev}))")
+    }
+    let refusal = nmt_q8_embed_refusal(dev)
+    if (!empty(refusal)) {
+        panic(refusal)
+    }
+    tower_mint_src(st, out, "", nmt_image_tag(true), NMT_WHO, dev, nmt_bake_of(dev), NMT_DEV_CONSUMED)
 }
 
 //! Load a Bergamot student (a Marian ``model.<pair>.intgemm.alphas.bin`` with its ``vocab.<pair>.spm`` beside it, or a
-//! prepared ``.dlim`` of one). The exact lane serves the int8 weights widened to f32; ``q8`` serves the block GEMMs as Q8_0.
+//! prepared ``.dlim`` of one). The exact lane serves the int8 weights widened to f32; ``q8`` serves the block GEMMs as Q8_0,
+//! from the asked GPU home's own image where a GPU home is asked (`nmt_home_asked`), else from the CPU image.
 def load_nmt_model(path : string; q8 : bool = false) : NmtModel {
-    var m <- load_staged_image(path, nmt_image_tag(q8), NMT_ARCH, "source model", type<NmtModel>) {
+    let refusal = nmt_home_why()
+    if (!empty(refusal)) {
+        panic(refusal)
+    }
+    let dev = q8 ? nmt_home_dev(nmt_home_asked()) : TowerDev.none
+    var m <- load_staged_image_src(path, nmt_image_tag(q8), NMT_ARCH, "source model", type<NmtModel>, dev, nmt_bake_of(dev), NMT_DEV_CONSUMED) {
         return <- stage_nmt_model(path, q8)
     }
-    to_log(LOG_INFO, "{NMT_WHO}: {m.pair} d {m.d} ff {m.ff} layers {m.n_enc}+{m.n_dec}, {q8 ? "q8" : "f32"} lane\n")
+    nmt_load_refuse(m)
+    to_log(LOG_INFO, "{NMT_WHO}: {m.pair} d {m.d} ff {m.ff} layers {m.n_enc}+{m.n_dec}, {q8 ? "q8" : "f32"} lane, the {tower_dev_home_name(m.dev_backend)} image\n")
     return <- m
 }
 
 //! `load_nmt_model` for a prepared image its host holds in memory (`ARCHITECTURE_IMAGE.md#image-borrowed-memory`): the lane
 //! the image was baked on serves, its vocabulary rides the image, and the bytes stay the host's for as long as the model lives.
 [arch(at = "../ARCHITECTURE_IMAGE.md#image-borrowed-memory")]
-def load_nmt_model(base : void?; bytes : uint64) : NmtModel =>
-    <- load_through_memory(base, bytes, "bergamot-", NMT_ARCH, type<NmtModel>,
-                           $(m : NmtModel) => "{m.pair} d {m.d} ff {m.ff} layers {m.n_enc}+{m.n_dec}")
+def load_nmt_model(base : void?; bytes : uint64) : NmtModel {
+    var m <- load_through_memory(base, bytes, "bergamot-", NMT_ARCH, type<NmtModel>,
+                                 $(m : NmtModel) => "{m.pair} d {m.d} ff {m.ff} layers {m.n_enc}+{m.n_dec}")
+    nmt_load_refuse(m)
+    return <- m
+}
 
 //! Every buffer an encode and a decode reuse, so a translation allocates nothing past its first call.
 struct NmtState {
@@ -668,17 +736,28 @@ def nmt_positions(m : NmtModel; var st : NmtState; upto : int64) {
     st.n_pos = upto
 }
 
-//! Token `id`'s embedding row (a zero row for -1), scaled by sqrt(d), plus position `p`'s sinusoid, into row `r` of `x`.
+//! Token `id`'s embedding row (a zero row for -1), scaled by sqrt(d), plus position `p`'s sinusoid, into row `r` of `x`: the
+//! exact lane's f32 row, or the q8 lane's row of the classifier's Q8_0 table dequantized at the interleave the load selected
 def private nmt_embed_row(m : NmtModel; var st : NmtState; id : int64; var x : array<float>; r, p : int64) {
     let d = m.d
     let scale = sqrt(float(d))
-    let emb = plane_at(m.blob, m.emb_off)
     nmt_positions(m, st, p + 1l)
     unsafe {
         var xp = addr(x[r * d])
+        if (id < 0l) {
+            for (i in range64(d)) {
+                xp[i] = 0.0
+            }
+        } elif (m.q8) {
+            let q = plane_at(m.qblob, m.cls_off)
+            let qs = plane_at(m.qscales, m.cls_off / Q8_BLOCK_ELEMS)
+            q8_plane_row_f32(q, qs, d, m.n_vocab, active_q8_repack_layout(g_active_needs_repack), id, xp)
+        } else {
+            memcpy(xp, plane_at(m.blob, m.emb_off + id * d), d * 4l)
+        }
         let pp = addr<float const?>(st.pos[p * d])
         for (i in range64(d)) {
-            xp[i] = (id >= 0l ? emb[id * d + i] * scale : 0.0) + pp[i]
+            xp[i] = xp[i] * scale + pp[i]
         }
     }
 }
@@ -871,22 +950,234 @@ def nmt_encode_text(m : NmtModel; text : string) : array<int64> {
 def nmt_step_lanes(m : NmtModel) : int => step_lanes(m.ff * m.d)
 
 //! The GPU translate hook: the whole sentence - the encode and the greedy loop - on the device, the target ids into `out`
-//! (the end token excluded); false declines and the CPU chain runs.
+//! (the end token excluded); false declines, and the CPU chain runs only on the CPU image - a GPU image's decline fails naming both.
 typedef NmtGpuTranslateFn = function<(m : NmtModel; var st : NmtState; src : array<int64>; var out : array<int64>) : bool>
-var private g_nmt_gpu : NmtGpuTranslateFn
-var private g_nmt_gpu_set = false
+//! A GPU home's bake: the q8 lane's GEMMs and classifier from their source form into the home's device block.
+typedef NmtBakeFn = function<(m : NmtModel; src : TowerSrc; var b : TowerDevBuild) : bool>
+var private g_nmt_gpu : table<string; NmtGpuTranslateFn>
+var private g_nmt_bake : table<string; NmtBakeFn>
 
-def register_nmt_gpu(fn : NmtGpuTranslateFn) {
-    g_nmt_gpu = fn
-    g_nmt_gpu_set = true
+//! A home's load gate: "" where its driver serves `m`, else the refusal naming the reason.
+typedef NmtGpuGateFn = function<(m : NmtModel) : string>
+var private g_nmt_gate : table<string; NmtGpuGateFn>
+
+//! A home's translate driver, keyed by the home it serves (`metal`, `vulkan` or `cuda`), and the bake of its image.
+def register_nmt_gpu(home : string; fn : NmtGpuTranslateFn; bake : NmtBakeFn) {
+    g_nmt_gpu[home] = fn
+    g_nmt_bake[home] = bake
 }
 
-//! Translate already-tokenized source ids greedily: the target ids, the end token excluded - on a registered device driver
-//! that serves the model, else on the CPU.
+var private g_nmt_q8_embed : table<string; bool>
+
+//! `home`'s driver embeds off the q8 lane's one token table, the classifier's rows in its device block: a q8 image keeps no
+//! other copy, so a load on a home that never registered this refuses
+def register_nmt_q8_embed(home : string) {
+    g_nmt_q8_embed |> insert(home, true)
+}
+
+//! `home`'s driver embeds off the q8 table's rows (`register_nmt_q8_embed`)
+def nmt_q8_embeds(home : string) : bool => g_nmt_q8_embed |> key_exists(home)
+
+//! "" where the GPU home `dev`'s driver reads the q8 table's rows (`register_nmt_q8_embed`), else the refusal naming it
+def nmt_q8_embed_refusal(dev : TowerDev) : string {
+    let home = nmt_dev_home(dev)
+    return "" if (dev == TowerDev.none || nmt_q8_embeds(home))
+    return "{NMT_WHO}: the {home} home's q8 image keeps the tied token table once, as the classifier's Q8_0 rows, and its driver registers no embed off them (register_nmt_q8_embed)"
+}
+
+//! ... a discrete home's, its image written by the discrete homes' device writer (`nmt_dev_bake`)
+def register_nmt_gpu(home : string; fn : NmtGpuTranslateFn) {
+    register_nmt_gpu(home, fn, @@nmt_dev_bake)
+}
+
+//! A home's load gate (`NmtGpuGateFn`): every load asked on `home` refuses what it answers.
+def register_nmt_gpu_gate(home : string; fn : NmtGpuGateFn) {
+    g_nmt_gate[home] = fn
+}
+
+//! the bake of the GPU home `dev`'s image (a null function on the CPU home, which bakes nothing)
+def private nmt_bake_of(dev : TowerDev) : NmtBakeFn {
+    let home = nmt_dev_home(dev)
+    return g_nmt_bake?[home] ?? default<NmtBakeFn>
+}
+
+//! the GPU home a translation names (`metal`, `vulkan`, `cuda`) as its image flavor; `none` for the CPU ("")
+def nmt_home_dev(home : string) : TowerDev {
+    if (home == "metal") return TowerDev.metal
+    if (home == "vulkan") return TowerDev.vulkan
+    if (home == "cuda") return TowerDev.cuda
+    return TowerDev.none
+}
+
+//! ... and back: a flavor's home name, "" for the CPU image
+def nmt_dev_home(dev : TowerDev) : string => dev == TowerDev.none ? "" : "{dev}"
+
+//! every q8 GEMM of the lane and the classifier as regions at their element offsets, in the layer walk's order
+def nmt_q8_regions(m : NmtModel) : array<Q8Region> {
+    let d = m.d
+    let ff = m.ff
+    var regions : array<Q8Region>
+    regions |> reserve(m.n_enc * 6l + m.n_dec * 7l + 1l)
+    for (l in range64(m.n_enc)) {
+        let o = nmt_enc_offsets(m, l)
+        for (w in fixed_array(o.wq, o.wk, o.wv, o.wo)) {
+            regions |> push(Q8Region(woff = w, n = d, rows = d))
+        }
+        regions |> push(Q8Region(woff = o.w1, n = d, rows = ff))
+        regions |> push(Q8Region(woff = o.w2, n = ff, rows = d))
+    }
+    for (l in range64(m.n_dec)) {
+        let o = nmt_dec_offsets(m, l)
+        regions |> push(Q8Region(woff = o.wrnn, n = d, rows = 2l * d))
+        for (w in fixed_array(o.wq, o.wk, o.wv, o.wo)) {
+            regions |> push(Q8Region(woff = w, n = d, rows = d))
+        }
+        regions |> push(Q8Region(woff = o.w1, n = d, rows = ff))
+        regions |> push(Q8Region(woff = o.w2, n = ff, rows = d))
+    }
+    regions |> push(Q8Region(woff = m.cls_off, n = d, rows = m.n_vocab))
+    return <- regions
+}
+
+//! The discrete homes' translation device writer (`#tower-dev-block`): every q8 GEMM and the classifier of the source form `src`
+//! row-major at its own element offset into the pieces `nmt.wq` (the quants) and `nmt.ws` (the halfword scales) - the layout the
+//! Vulkan and CUDA q8 GEMVs read; a driver binds them as stored (`nmt_dev_q8`)
+[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
+def nmt_dev_bake(m : NmtModel; src : TowerSrc; var b : TowerDevBuild) : bool {
+    var inscope regions <- nmt_q8_regions(m)
+    tower_bake_q8(b, "nmt", src.q, src.s16, regions)
+    return true
+}
+
+//! A discrete home's image's q8 pieces as stored: the quants and the halfword scales, each with its bytes (null, 0 where absent)
+def nmt_dev_q8(m : NmtModel) : tuple<wq : uint8 const?; wq_bytes : int64; ws : uint8 const?; ws_bytes : int64> {
+    let q = tower_dev_find(m.devplan, "nmt.wq")
+    let s = tower_dev_find(m.devplan, "nmt.ws")
+    return (wq = q.off >= 0l ? plane_at(m.dev, q.off) : null, wq_bytes = max(q.bytes, 0l),
+            ws = s.off >= 0l ? plane_at(m.dev, s.off) : null, ws_bytes = max(s.bytes, 0l))
+}
+
+//! "" where the q8 model `m` is the image of the GPU home `dev`, else the refusal naming both: a driver serves its home's own
+//! image alone, and the exact lane (the CPU image every home maps) is the driver's own decline
+def nmt_image_refusal(m : NmtModel; dev : TowerDev) : string {
+    return "" if (!m.q8 || m.dev_backend == dev)
+    return own_home_refusal(NMT_WHO, tower_dev_home_name(dev), tower_dev_home_name(m.dev_backend))
+}
+
+let NMT_WORDS_QUANT_MODE = "the exact lane's f32 planes, not the q8 planes the driver serves"   //! the `quant_mode` reason's words
+let NMT_WORDS_SHAPE = "a geometry off the GPU homes' lattice (nmt_device_shape_ok)"   //! the `shape` reason's words
+
+//! a translate driver's refusal on the GPU home `dev`: the reason `why` and its words `words`
+def nmt_refusal_text(dev : TowerDev; why, words : string) : string
+    => "dasLLAMA {dev} nmt: the translation is asked on the {dev} home and the driver cannot serve it ({why}): {words}; it never falls to the CPU"
+
+//! A translate driver's one gate on the GPU home `dev`, the load's (`register_nmt_gpu_gate`) and every sentence's: "" where
+//! it serves `m`, else the refusal naming the reason - the exact lane, another home's image (`nmt_image_refusal`), a geometry
+//! off the lattice where the home's chain is `shape_gated`, a device `device_up` says cannot run it (`device_words`)
+def nmt_device_gate(m : NmtModel; dev : TowerDev; shape_gated : bool; device_words : string; device_up : block<() : bool>) : string {
+    return nmt_refusal_text(dev, "quant_mode", NMT_WORDS_QUANT_MODE) if (!m.q8)
+    let image = nmt_image_refusal(m, dev)
+    return image if (!empty(image))
+    return nmt_refusal_text(dev, "shape", NMT_WORDS_SHAPE) if (shape_gated && !nmt_device_shape_ok(m))
+    return nmt_refusal_text(dev, "device", device_words) if (!invoke(device_up))
+    return ""
+}
+
+let NMT_TAIL_STEPS = 4l   //! the steps a driver's batch carries after the first: a sentence's tail is short
+
+//! A translate driver's batch schedule: the first batch runs the source's estimated steps, each later one `NMT_TAIL_STEPS`;
+//! `rate` is the served sentences' steps a source token so far (the end token included)
+struct NmtStepSchedule {
+    rate : double = 1.0lf
+}
+
+//! the steps the next batch runs: `steps` already run of a sentence of `s` source tokens, capped at `cap`
+def nmt_batch_steps(sch : NmtStepSchedule; steps, s, cap : int64) : int64
+    => min(steps == 0l ? int64(double(s) * sch.rate) + 1l : NMT_TAIL_STEPS, cap - steps)
+
+//! the schedule learns a served sentence of `s` source tokens that recorded `nt`
+def nmt_schedule_learn(var sch : NmtStepSchedule; nt, s : int64) {
+    sch.rate = 0.9lf * sch.rate + 0.1lf * double(nt + 1l) / double(s)
+}
+
+//! a sentence's starting greedy state at `sp`, the kernels' words (`NMT_ST_*`): step 0, no token, not done, none recorded
+def nmt_state_words_start(var sp : uint?) {
+    unsafe {
+        sp[NMT_ST_T] = 0u
+        sp[NMT_ST_PREV] = NMT_NO_TOKEN
+        sp[NMT_ST_DONE] = 0u
+        sp[NMT_ST_NTOK] = 0u
+    }
+}
+
+//! The GPU home a translation is asked on: "" for the CPU - the CPU home pinned (`with_cpu_home_`), or no GPU home asked -
+//! else the Metal home on its build, the discrete home the tier is asked for.
+def nmt_home_asked : string {
+    return "" if (cpu_flavor_pinned())
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        return "metal"
+    } else {
+        return gpu_want_arms_tier() ? gpu_home_() : ""
+    }
+}
+
+//! "" when `home` is "" (the CPU) or among `drivers`, the homes with a translate driver; else the refusal naming both.
+def nmt_seat_refusal(home : string; drivers : array<string>) : string {
+    return "" if (empty(home) || has_value(drivers, home))
+    let seated = empty(drivers) ? "no home" : join(drivers, ", ")
+    return "the translation is asked on the {home} home and this build has no translate driver for it ({seated} has one)"
+}
+
+//! `nmt_seat_refusal` of the asked home over the registered drivers.
+def nmt_home_why : string {
+    var drivers <- [for (k in keys(g_nmt_gpu)); k]
+    sort(drivers)
+    return nmt_seat_refusal(nmt_home_asked(), drivers)
+}
+
+//! the refusal of a load of `m` on the asked home: no driver there, or the home's gate refusing it; "" where it serves
+def nmt_load_why(m : NmtModel) : string {
+    let seat = nmt_home_why()
+    return seat if (!empty(seat))
+    let embeds = m.q8 ? nmt_q8_embed_refusal(m.dev_backend) : ""
+    return embeds if (!empty(embeds))
+    let home = nmt_home_asked()
+    var gate : NmtGpuGateFn
+    g_nmt_gate |> get(home) $(fn) {
+        gate = fn
+    }
+    return gate == null ? "" : invoke(gate, m)
+}
+
+//! `m` released and the load refused where `nmt_load_why` names a reason
+def private nmt_load_refuse(var m : NmtModel) {
+    let why = nmt_load_why(m)
+    if (!empty(why)) {
+        delete m
+        panic(why)
+    }
+}
+
+//! Translate already-tokenized source ids greedily: the target ids, the end token excluded - on the asked home's driver, on
+//! the CPU when no GPU home is asked; a GPU home with no driver panics naming it, and a GPU home's image never reaches the
+//! CPU chain - the CPU home asked, or the driver declining the sentence, fails naming both.
 def nmt_translate_ids(m : NmtModel; var st : NmtState; src : array<int64>) : array<int64> {
     var out : array<int64>
-    if (g_nmt_gpu_set && invoke(g_nmt_gpu, m, st, src, out)) {
-        return <- out
+    let home = nmt_home_asked()
+    if (!empty(home)) {
+        let why = nmt_home_why()
+        if (!empty(why)) {
+            panic(why)
+        }
+        if (invoke(g_nmt_gpu[home], m, st, src, out)) {
+            return <- out
+        }
+    }
+    if (m.dev_backend != TowerDev.none) {
+        if (empty(home)) {
+            panic(own_home_refusal(NMT_WHO, "CPU", tower_dev_home_name(m.dev_backend)))
+        }
+        panic("{NMT_WHO}: the {home} driver declined the sentence and this model is the {tower_dev_home_name(m.dev_backend)} home's image, which the CPU chain never reads")
     }
     return <- nmt_translate_ids_cpu(m, st, src) $ [unused_argument(stage, x, rows)] (stage : string; x : array<float>; rows : int64) {}
 }
@@ -895,6 +1186,9 @@ def nmt_translate_ids(m : NmtModel; var st : NmtState; src : array<int64>) : arr
 [hot_path]
 def nmt_translate_ids_cpu(m : NmtModel; var st : NmtState; src : array<int64>;
                           tap : block<(stage : string; x : array<float>; rows : int64) : void>) : array<int64> {
+    if (m.dev_backend != TowerDev.none) {
+        panic(own_home_refusal(NMT_WHO, "CPU", tower_dev_home_name(m.dev_backend)))
+    }
     let cap = NMT_MAX_LEN_FACTOR * long_length(src)
     var out : array<int64>
     out |> reserve(cap)   // nolint:PERF026 - once a sentence, ahead of the per-step loop

@@ -113,8 +113,10 @@ struct Qwen3aStaging {
     cblob : array<float>
     qcblob : array<int8>
     qcscales : array<float>
+    @exact_size qcscales16 : array<uint16>   //!< a GPU flavor's trio q8 scales in their source form (`TowerSrc`), never in an image
     @exact_size wcblob : array<uint16>
     core : AudioTowerPlanes = AudioTowerPlanes()
+    @exact_size devrows : array<float>   //!< a Metal staging's three convs, each weights then bias (`tower_rows_piece_only`), a discrete staging's three convs' weights (`tower_rows_discrete`): the front piece's source, never in an image
 }
 
 def private serialize_image_meta(var arch : Archive; var st : Qwen3aStaging) {
@@ -145,12 +147,12 @@ def private qwen3a_lane_tag(q8, f16 : bool) : string => tower_lane_tag("qwen3a",
 def private qwen3a_tag(t : Qwen3aTower) : string => qwen3a_lane_tag(t.core.q8, t.core.gemm_f16)
 
 //! A GPU driver's qwen3a flavor (`#tower-dev-block`): the backend whose image it mints, whether its chains serve a load's lane, and
-//! the bake that converts a CPU-form tower into the driver's device block - the core's pieces and the front's and projector's
-//! in the core's one block
+//! the bake that writes the driver's device block off the image's planes and the GEMMs' source form (`TowerSrc`: the core's in
+//! `q` / `s16`, the trio's in `xq` / `xs16`) - the core's pieces and the front's and projector's in the core's one block
 [tower_flavor(family = "qwen3a", model = "Qwen3aTower")]
 struct Qwen3aFlavor {}
 
-let private QWEN3A_DEV_CONSUMED <- ["core.qblob", "core.qscales", "qcblob", "qcscales"]   //! the planes a qwen3a bake converts
+let private QWEN3A_DEV_CONSUMED <- ["core.qblob", "core.qscales16", "qcblob", "qcscales16"]   //! the planes a qwen3a bake converts
 
 //! the GPU projector hook: the MLP projector over the normed rows in `s.xb` into `s.out` - a GPU-flavored tower's, whose planes
 //! the CPU never reads
@@ -188,12 +190,12 @@ def qwen3a_serves_q8() : bool => q3a_serve_q8()
 //! ``DASLLAMA_IMAGE=0`` disables it, a ``.dlim`` path loads one directly.
 def load_qwen3a_tower(path : string) : Qwen3aTower {
     let q8 = q3a_serve_q8()
-    let dev = path |> ends_with(".dlim") ? TowerDev.none : tower_dev_flavor_announced(g_qwen3a_flavor, q8, path, "qwen3a")
+    let dev = path |> ends_with(".dlim") ? tower_dlim_dev(g_qwen3a_flavor) : tower_dev_flavor_announced(g_qwen3a_flavor, q8, path, "qwen3a")
     let f16 = tower_load_f16(path, q8, dev)
     let tag = qwen3a_lane_tag(q8, f16)
     announce_lane("qwen3a tower", q8, f16, "set_qwen3a_q8", g_q3a_pin != GemmLane.unset, false)
     if (dev != TowerDev.none) {
-        return <- load_staged_image_dev(path, tag, "qwen3a-tower", "source mmproj gguf", type<Qwen3aTower>, dev, g_qwen3a_flavor.bake,
+        return <- load_staged_image_src(path, tag, "qwen3a-tower", "source mmproj gguf", type<Qwen3aTower>, dev, g_qwen3a_flavor.bake,
                                         QWEN3A_DEV_CONSUMED) {
             return <- stage_qwen3a_tower(path, q8, f16)
         }
@@ -207,7 +209,10 @@ def load_qwen3a_tower(path : string) : Qwen3aTower {
 //! (no `.dlim` written, no sibling-lane GC); the tag is the staging's own lane.
 //! `dev` names the GPU flavor (the staging read under `with_tower_dev_staging(dev)`), `none` the CPU image (`tower_mint_flavor`).
 def mint_qwen3a_tower(var st : Qwen3aStaging; var out : Qwen3aTower; dev : TowerDev = TowerDev.none) {
-    tower_mint_flavor(st, out, qwen3a_tag(st.e), "qwen3a-tower", dev, g_qwen3a_flavor, QWEN3A_DEV_CONSUMED)
+    if (dev == TowerDev.none && st.e.c1_w_off < 0l) {
+        panic("dasLLAMA qwen3a: the staging was read for a GPU home - its front convs ride the device piece alone, and the CPU image cannot be minted from it")
+    }
+    tower_mint_flavor_src(st, out, qwen3a_tag(st.e), "qwen3a-tower", dev, g_qwen3a_flavor, QWEN3A_DEV_CONSUMED)
 }
 
 //! The mmproj-gguf reader proper on the policy's lane under the running staging's flavor (`tower_staging_f16`).
@@ -279,9 +284,12 @@ def stage_qwen3a_tower(path : string; q8, f16 : bool) : Qwen3aStaging {
         gguf_read_tensor_f32(m, bytes, "a.post_ln.bias", st.core.fblob, c.lnp_b_off, d)
         st.e.core <- c
         if (q8) {
-            tower_quantize(st.e.core, st.core)   // arm the shared core's q8 rail (encoder_blocks reads core.q8)
+            var inscope stored <- tower_gguf_stored_q8(m, st.e.core)
+            with_tq_stored_q8(bytes, stored) {
+                tower_quantize(st.e.core, st.core, st.devrows)   // arm the shared core's q8 rail (encoder_blocks reads core.q8)
+            }
         } elif (f16) {
-            tower_halve(st.e.core, st.core)
+            tower_halve(st.e.core, st.core, st.devrows)
         }
 
         // conv frontend + projector blob
@@ -297,13 +305,7 @@ def stage_qwen3a_tower(path : string; q8, f16 : bool) : Qwen3aStaging {
             panic("dasLLAMA: mm.a.mlp.2.weight missing from qwen3a mmproj")
         }
         st.e.proj_dim = m.tensors[i2].n_elem / d
-        var co = 0l
-        st.e.c1_w_off = co; co += nch * 9l               // cin = 1
-        st.e.c1_b_off = co; co += nch
-        st.e.c2_w_off = co; co += nch * nch * 9l
-        st.e.c2_b_off = co; co += nch
-        st.e.c3_w_off = co; co += nch * nch * 9l
-        st.e.c3_b_off = co; co += nch
+        var co = q3a_conv_layout(st.e, nch)
         st.e.cout_w_off = co; co += d * feat
         st.e.cout_b_off = co; co += d
         st.e.pos_off = co; co += QWEN3A_TOK_PER_CHUNK * d
@@ -312,12 +314,7 @@ def stage_qwen3a_tower(path : string; q8, f16 : bool) : Qwen3aStaging {
         st.e.mm2_w_off = co; co += st.e.proj_dim * d
         st.e.mm2_b_off = co; co += st.e.proj_dim
         st.cblob |> reserve_resize(co)
-        gguf_read_tensor_f32(m, bytes, "a.conv2d.1.weight", st.cblob, st.e.c1_w_off, nch * 9l)
-        gguf_read_tensor_f32(m, bytes, "a.conv2d.1.bias", st.cblob, st.e.c1_b_off, nch)
-        gguf_read_tensor_f32(m, bytes, "a.conv2d.2.weight", st.cblob, st.e.c2_w_off, nch * nch * 9l)
-        gguf_read_tensor_f32(m, bytes, "a.conv2d.2.bias", st.cblob, st.e.c2_b_off, nch)
-        gguf_read_tensor_f32(m, bytes, "a.conv2d.3.weight", st.cblob, st.e.c3_w_off, nch * nch * 9l)
-        gguf_read_tensor_f32(m, bytes, "a.conv2d.3.bias", st.cblob, st.e.c3_b_off, nch)
+        q3a_read_front_convs(m, bytes, st, nch)
         gguf_read_tensor_f32(m, bytes, "a.conv_out.weight", st.cblob, st.e.cout_w_off, d * feat)
         if (gguf_find_tensor(m, "a.conv_out.bias") >= 0) {   // absent in the shipped mmprojs — region stays zero
             gguf_read_tensor_f32(m, bytes, "a.conv_out.bias", st.cblob, st.e.cout_b_off, d)
@@ -330,10 +327,85 @@ def stage_qwen3a_tower(path : string; q8, f16 : bool) : Qwen3aStaging {
         gguf_read_tensor_f32(m, bytes, "mm.a.mlp.2.bias", st.cblob, st.e.mm2_b_off, st.e.proj_dim)
         if (q8 || f16) {
             q3a_cblob_compact(st.e, st.cblob, st.qcblob, st.qcscales, st.wcblob, f16)
+            tower_stage_scales_src(st.qcscales, st.qcscales16)
         }
     }
     fclose(f)
     return <- st
+}
+
+//! the three convs' elements, each weights then bias: the cblob's head on a CPU image, a Metal staging's ``devrows``
+def q3a_convs_len(nch : int64) : int64 => nch * 9l + 2l * nch * nch * 9l + 3l * nch
+
+//! the three convs' offsets in `cblob` on the running staging, the length of the span they open the plane with: a Metal
+//! staging's convs and biases ride its piece (`tower_rows_piece_only`), a discrete staging's weights its rows (`tower_rows_discrete`)
+def private q3a_conv_layout(var e : Qwen3aTower; nch : int64) : int64 {
+    let n_c1 = nch * 9l   // cin = 1
+    let n_c2 = nch * nch * 9l
+    if (tower_rows_piece_only()) {
+        e.c1_w_off = -1l
+        e.c1_b_off = -1l
+        e.c2_w_off = -1l
+        e.c2_b_off = -1l
+        e.c3_w_off = -1l
+        e.c3_b_off = -1l
+        return 0l
+    }
+    if (tower_rows_discrete()) {
+        e.c1_w_off = -1l
+        e.c2_w_off = -1l
+        e.c3_w_off = -1l
+        e.c1_b_off = 0l
+        e.c2_b_off = nch
+        e.c3_b_off = 2l * nch
+        return 3l * nch
+    }
+    e.c1_w_off = 0l
+    e.c1_b_off = n_c1
+    e.c2_w_off = n_c1 + nch
+    e.c2_b_off = n_c1 + nch + n_c2
+    e.c3_w_off = n_c1 + 2l * nch + n_c2
+    e.c3_b_off = n_c1 + 2l * nch + 2l * n_c2
+    return q3a_convs_len(nch)
+}
+
+//! the three convs off the file into the running staging's places (`q3a_conv_layout`)
+def private q3a_read_front_convs(m : GGUFMeta; bytes : array<uint8> | #; var st : Qwen3aStaging; nch : int64) {
+    if (tower_rows_piece_only()) {
+        st.devrows |> reserve_resize(q3a_convs_len(nch))
+        q3a_read_convs(m, bytes, st.devrows, nch)
+    } elif (tower_rows_discrete()) {
+        st.devrows |> reserve_resize(q3a_conv_weights_len(nch))
+        q3a_read_conv_parts(m, bytes, st.devrows, st.cblob, nch)
+    } else {
+        q3a_read_convs(m, bytes, st.cblob, nch)
+    }
+}
+
+//! the three convs' weights alone, c1 then c2 then c3: a discrete staging's rows (`tower_rows_discrete`)
+def q3a_conv_weights_len(nch : int64) : int64 => nch * 9l + 2l * nch * nch * 9l
+
+//! the three convs off the file split: their weights into `w` from element 0 (`q3a_conv_weights_len`), their biases into `b` from
+//! element 0, c1 then c2 then c3 each
+def private q3a_read_conv_parts(m : GGUFMeta; bytes : array<uint8> | #; var w, b : array<float>; nch : int64) {
+    var at = 0l
+    for (i in range64(1l, 4l)) {
+        let nw = i == 1l ? nch * 9l : nch * nch * 9l
+        gguf_read_tensor_f32(m, bytes, "a.conv2d.{i}.weight", w, at, nw)
+        gguf_read_tensor_f32(m, bytes, "a.conv2d.{i}.bias", b, (i - 1l) * nch, nch)
+        at += nw
+    }
+}
+
+//! the three convs read off the file into `dst` from element 0, each weights then bias (`q3a_convs_len`)
+def private q3a_read_convs(m : GGUFMeta; bytes : array<uint8> | #; var dst : array<float>; nch : int64) {
+    var at = 0l
+    for (i in range64(1l, 4l)) {
+        let nw = i == 1l ? nch * 9l : nch * nch * 9l
+        gguf_read_tensor_f32(m, bytes, "a.conv2d.{i}.weight", dst, at, nw)
+        gguf_read_tensor_f32(m, bytes, "a.conv2d.{i}.bias", dst, at + nw, nch)
+        at += nw + nch
+    }
 }
 
 //! qwen3a's own q8 regions: the conv-out GEMM, and with `proj` the projector's two behind it
@@ -367,12 +439,18 @@ def private q3a_cblob_compact(var t : Qwen3aTower; var cblob : array<float>; var
     var og = 0l
     var of = 0l
     let nch = t.n_ch
-    t.c1_w_off = tq_keep(nf, cblob, of, t.c1_w_off, nch * 9l)
-    t.c1_b_off = tq_keep(nf, cblob, of, t.c1_b_off, nch)
-    t.c2_w_off = tq_keep(nf, cblob, of, t.c2_w_off, nch * nch * 9l)
-    t.c2_b_off = tq_keep(nf, cblob, of, t.c2_b_off, nch)
-    t.c3_w_off = tq_keep(nf, cblob, of, t.c3_w_off, nch * nch * 9l)
-    t.c3_b_off = tq_keep(nf, cblob, of, t.c3_b_off, nch)
+    if (t.c1_w_off >= 0l) {   // a Metal staging's convs ride its piece alone (`tower_rows_piece_only`)
+        t.c1_w_off = tq_keep(nf, cblob, of, t.c1_w_off, nch * 9l)
+        t.c1_b_off = tq_keep(nf, cblob, of, t.c1_b_off, nch)
+        t.c2_w_off = tq_keep(nf, cblob, of, t.c2_w_off, nch * nch * 9l)
+        t.c2_b_off = tq_keep(nf, cblob, of, t.c2_b_off, nch)
+        t.c3_w_off = tq_keep(nf, cblob, of, t.c3_w_off, nch * nch * 9l)
+        t.c3_b_off = tq_keep(nf, cblob, of, t.c3_b_off, nch)
+    } elif (t.c1_b_off >= 0l) {   // a discrete staging's weights ride its rows, the biases stay (`tower_rows_discrete`)
+        t.c1_b_off = tq_keep(nf, cblob, of, t.c1_b_off, nch)
+        t.c2_b_off = tq_keep(nf, cblob, of, t.c2_b_off, nch)
+        t.c3_b_off = tq_keep(nf, cblob, of, t.c3_b_off, nch)
+    }
     t.cout_w_off = tq_gemm(f16, qblob, qscales, wblob, cblob, og, t.cout_w_off, d * feat)
     t.cout_b_off = tq_keep(nf, cblob, of, t.cout_b_off, d)
     t.pos_off = tq_keep(nf, cblob, of, t.pos_off, QWEN3A_TOK_PER_CHUNK * d)

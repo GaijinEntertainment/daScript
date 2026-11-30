@@ -135,28 +135,36 @@ def tower_ct_rec(rl : auto(R); ct : TowerChatTail; i : int64) : TowerSchedRec {
 def tower_aud_stem_kdp(t : AudioTower) : int64 => round_up(3l * t.n_mel, 64l)
 
 //! the stem's first conv as its f16 slab: each row's three taps a mel on the f16 GEMM's 64 lattice
-def tower_aud_stem16(t : AudioTower) : array<uint16> {
+def tower_aud_stem16(t : AudioTower) : array<uint16> => tower_aud_stem16(t, PlaneF())
+
+//! ... off the f32 plane, or off the staging's rows (`rows`, ``devrows``) where the plane skips the conv (`conv1_w_off` -1)
+def tower_aud_stem16(t : AudioTower; rows : PlaneF) : array<uint16> {
     let kreal = 3l * t.n_mel
     let kdp = tower_aud_stem_kdp(t)
+    let off_rows = t.conv1_w_off < 0l
+    if (off_rows && rows.n != t.d_model * kreal) {
+        panic("dasLLAMA audio tower: the stem's first conv rides the staging's rows, and they hold {rows.n} floats, not the conv's {t.d_model * kreal}")
+    }
     var slab : array<float>
     slab |> reserve_resize(t.d_model * kdp)
-    tower_stage_f32_pad_row_stride(slab, t.fblob, t.conv1_w_off, 0l, t.d_model, kreal, kdp)
+    tower_stage_f32_pad_row_stride(slab, off_rows ? rows : t.fblob, off_rows ? 0l : t.conv1_w_off, 0l, t.d_model, kreal, kdp)
     var slab16 <- cvt_f32_to_f16_sat_array(slab)
     delete slab
     return <- slab16
 }
 
-//! a whisper-class tower's device block under the home's prefix (`#tower-dev-block`): the q8 regions, and the stem's f16 slab where it has a stem
+//! a whisper-class tower's device block under the home's prefix (`#tower-dev-block`): the q8 regions off the GEMMs' source form `src`
+//! (`q` / `s16`), and the stem's f16 slab where it has a stem
 [arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
-def tower_aud_bake(t : AudioTower; var b : TowerDevBuild; home : string) {
+def tower_aud_bake(t : AudioTower; src : TowerSrc; var b : TowerDevBuild; home : string) {
     if (t.q8) {
         var inscope offs : array<LayerOffs>
         tower_aud_offs(t, offs)
         var inscope regions <- tower_aud_regions(t, offs)
-        tower_bake_q8(b, tower_family_piece(home, "aud"), t.qblob, t.qscales, regions)
+        tower_bake_q8(b, tower_family_piece(home, "aud"), src.q, src.s16, regions)
     }
     return if (!tower_aud_has_conv(t))
-    var inscope slab16 <- tower_aud_stem16(t)
+    var inscope slab16 <- tower_aud_stem16(t, src.rows)
     tower_dev_put(b, tower_front16_piece(home, "aud"), unsafe(addr<uint8 const?>(slab16[0])), long_length(slab16) * 2l)
 }
 

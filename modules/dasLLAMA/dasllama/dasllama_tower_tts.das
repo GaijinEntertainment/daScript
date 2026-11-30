@@ -102,11 +102,18 @@ def private ts_on(rl : auto(R)) : bool => invoke(g_ts_homes[int(_::rail_tts_dev(
 
 def private ts_arms(rl : auto(R)) : bool => invoke(g_ts_homes[int(_::rail_tts_dev(rl))].arms)
 
-//! the decline counted under the reason's name for the rail's home and said once a seat and reason; false
+//! the decline counted under the reason's name for the rail's home and said once a seat and reason; false. A discrete home
+//! handed another home's image (no device block of its own) fails naming it: an image is served by its own home alone
 [cold_path]
 def private ts_decline(rl : auto(R); seat : string; why : TowerDecline) : bool {
     let d = int(_::rail_tts_dev(rl))
-    return g_ts_declines[d] |> note("the {seat} seat", "{why}", "the seat stays on the CPU chain: {invoke(g_ts_homes[d].words, why)}")
+    if (why == TowerDecline.flavor && d != int(TowerDev.metal)) {
+        panic("dasLLAMA TTS: the {seat} seat is asked on the {tower_dev_home_name(_::rail_tts_dev(rl))} home over another home's image (it holds no device block of this home's); an image is served by its own home alone (load the source model: the home mints its own)")
+    }
+    if (d == int(TowerDev.metal) && why != TowerDecline.knob && get_metal_mode() != MetalMode.off) {
+        panic("dasLLAMA: metal mode `required`, but the {seat} seat declined: {why} - {invoke(g_ts_homes[d].words, why)}")
+    }
+    return g_ts_declines[d] |> note("the {seat} seat", "{why}", "the seat declines: {invoke(g_ts_homes[d].words, why)}")
 }
 
 def private ts_served(rl : auto(R)) {
@@ -253,7 +260,7 @@ def private ts_leaf_member(p : TtsStoredPlane; own, own_fmts : uint) : int {
 }
 
 let TS_OWN_ANY = 0xFFFFFFFFu   //! every format a dense tile reads
-let private TS_OWN_GEMV = (1u << uint(KqFmt.q8)) | (1u << uint(KqFmt.k4))   //! the formats the Metal row GEMV decodes in its own layout
+let TS_OWN_GEMV = (1u << uint(KqFmt.q8)) | (1u << uint(KqFmt.k4))   //! the formats the Metal row GEMV decodes in its own layout
 
 def private ts_shared_member(m : int) : int => m >= TS_ST_OWN ? m - TS_ST_OWN : m
 
@@ -284,12 +291,10 @@ def private ts_gather_member_metal(stored : array<TtsStoredPlane>; members : arr
         return if (bytes == 0l)
         wq |> reserve(round_up(bytes, 16l))
         wq |> resize(round_up(bytes, 16l))
-        let lay = active_q8_repack_layout(g_active_needs_repack)
         for (p, leaf, pm in stored, leaves, members) {
             continue if (pm != m)
             unsafe {
-                q8_region_to_metal_blob(reinterpret<int8 const?>(p.q), reinterpret<float const?>(p.s), p.k, p.rows, g_active_needs_repack, lay.mr, lay.kgroup, lay.wbias,
-                    addr(wq[leaf.woff]))
+                q8_region_to_metal_blob(reinterpret<int8 const?>(p.q), reinterpret<uint16 const?>(p.s), p.k, p.rows, addr(wq[leaf.woff]))
             }
         }
         return
@@ -349,18 +354,17 @@ def private ts_gather_member(stored : array<TtsStoredPlane>; members : array<int
     wq |> resize(qbytes)
     ws |> reserve(sbytes)
     ws |> resize(sbytes)
-    let lay = active_q8_repack_layout(g_active_needs_repack)
     var inscope no_site_words : array<uint>
     for (p, leaf, pm in stored, leaves, members) {
         continue if (pm != m)
         unsafe {
-            if (m == TS_ST_Q8) {
-                q8_gather_rows(reinterpret<int8 const?>(p.q), null, reinterpret<float const?>(p.s), p.k, p.rows, p.rows, lay.mr, lay.kgroup, lay.wbias, wq, ws,
-                    leaf.woff, leaf.woff / Q8_BLOCK_ELEMS)
+            if (m == TS_ST_Q8) {   //! a GPU staging's Q8_0 planes are the device rows already: quants and halfword scales copied
+                memcpy(addr(wq[leaf.woff]), p.q, uint64(p.rows * p.k))
+                memcpy(addr(ws[(leaf.woff / Q8_BLOCK_ELEMS) * Q8_SPB]), p.s, uint64((p.rows * p.k / Q8_BLOCK_ELEMS) * Q8_SPB))
             } elif (m == TS_ST_F16) {
-                tts_stored_half_rows(p, addr<uint16?>(wq[leaf.woff * 2l]))
+                memcpy(addr(wq[leaf.woff * 2l]), p.q, uint64(p.rows * p.k * 2l))
             } else {
-                kq_gather_rows_dev(p.fmt, p.q, p.s, p.k, p.rows, p.rows, false, 1l, wq, ws, (leaf.woff / KQ_SB_ELEMS) * qsb, (leaf.woff / KQ_SB_ELEMS) * ssb, no_site_words)
+                kq_gather_rows_dev(p.fmt, p.q, p.s, p.k, p.rows, p.rows, wq, ws, (leaf.woff / KQ_SB_ELEMS) * qsb, (leaf.woff / KQ_SB_ELEMS) * ssb, no_site_words)
             }
         }
     }
@@ -418,7 +422,7 @@ var private g_ts_released = 0l   //! the mapped block bytes let go after their u
 def tts_block_released_bytes_ : int64 => g_ts_released
 
 //! a Pocket model's device block as its seats attach it
-def private ts_pk_block(m : PocketModel) : TtsDevBlock => tts_dev_block(m.dev, m.devplan, false, image_backing_mapped(m.image_map))
+def private ts_pk_block(m : PocketModel) : TtsDevBlock => tts_dev_block(m.dev, m.devplan, image_backing_mapped(m.image_map))
 
 [cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block"), arch(at="../ARCHITECTURE_GPU_TOWER_TTS.md#tts-st2-seats")]
 def private ts_slab_attach(rl : auto(R); var sl : TsSlab; var slots : auto(SS); blk : TtsDevBlock; name, what : string) : bool {
@@ -3461,4 +3465,11 @@ def tts_pk_voice(var rl : auto(R); m : PocketModel; lat : array<float>; frames :
     vs.len = n
     g_ts_pk_voice.meta = tts_pk_voice_meta(vs, tts_pk_kv_width(tf))
     return true
+}
+
+//! a TTS family's pick on the GPU home `dev`: false where `armed` says no GPU home is asked, else its synthesis seats
+//! `ready` - asked only then - or the load fails naming them
+def tts_flavor_serves(dev : TowerDev; family : string; armed : bool; ready : block<() : bool>) : bool {
+    return false if (!armed)
+    return tower_flavor_needs(dev, family, invoke(ready), "the synthesis seats did not build on this device")
 }

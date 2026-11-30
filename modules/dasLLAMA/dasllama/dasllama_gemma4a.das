@@ -201,10 +201,12 @@ struct Gemma4aStaging {
     blob : array<float>
     qblob : array<int8>       // section names must match the served plane fields (bind-by-name)
     qscales : array<float>
+    @exact_size qscales16 : array<uint16>   //!< a GPU flavor's q8 scales in their source form (`TowerSrc`), never in an image
     @exact_size wblob : array<uint16>
     layers : array<G4aLayer>
     @exact_size dev : array<uint8>       //!< a GPU-flavored mint's device block (`TowerDevBuild`)
     @exact_size devplan : array<int64>   //!< ... and its plan
+    @exact_size devrows : array<float>   //!< a GPU staging's two subsample conv weights, c0 then c1: the front piece's source (`tower_front_rows_piece`), never in an image
 }
 
 def private serialize_image_meta(var arch : Archive; var st : Gemma4aStaging) {
@@ -306,12 +308,12 @@ def gemma4a_lane_tag(q8, f16 : bool) : string => tower_lane_tag("gemma4a", q8, f
 //! Load a gemma4a audio mmproj GGUF: the q8 lane transcodes the GEMMs to Q8_0, the exact lane keeps fp32 (f16 on a GPU flavor); image caching as ``load_model``.
 def load_gemma4a_encoder(path : string) : Gemma4aEncoder {
     let q8 = g4a_serve_q8()
-    let dev = path |> ends_with(".dlim") ? TowerDev.none : tower_dev_flavor_announced(g_gemma4a_flavor, q8, path, "gemma4a")
+    let dev = path |> ends_with(".dlim") ? tower_dlim_dev(g_gemma4a_flavor) : tower_dev_flavor_announced(g_gemma4a_flavor, q8, path, "gemma4a")
     let f16 = tower_load_f16(path, q8, dev)
     let tag = gemma4a_lane_tag(q8, f16)
     announce_lane("gemma4a encoder", q8, f16, "set_gemma4a_q8", g_g4a_pin != GemmLane.unset, false)
     if (dev != TowerDev.none) {
-        return <- load_staged_image_dev(path, tag, "gemma4a-encoder", "source mmproj gguf", type<Gemma4aEncoder>, dev, g_gemma4a_flavor.bake, GEMMA4A_DEV_CONSUMED) {
+        return <- load_staged_image_src(path, tag, "gemma4a-encoder", "source mmproj gguf", type<Gemma4aEncoder>, dev, g_gemma4a_flavor.bake, GEMMA4A_DEV_CONSUMED) {
             return <- stage_gemma4a_encoder(path, q8, f16)
         }
     }
@@ -324,11 +326,11 @@ def load_gemma4a_encoder(path : string) : Gemma4aEncoder {
 }
 
 //! A GPU driver's gemma4a flavor (`#tower-dev-block`): the backend whose image it mints, whether its chain serves a lane, and
-//! the bake that converts a CPU-form encoder into the driver's device block
+//! the bake that writes the driver's device block off the image's planes and the GEMMs' source form (`TowerSrc`)
 [tower_flavor(family = "gemma4a", model = "Gemma4aEncoder")]
 struct Gemma4aFlavor {}
 
-let private GEMMA4A_DEV_CONSUMED <- ["qblob", "qscales"]   //! the planes a gemma4a bake converts: a GPU flavor carries their device forms instead
+let private GEMMA4A_DEV_CONSUMED <- ["qblob", "qscales16"]   //! the planes a gemma4a bake converts: a GPU flavor carries their device forms instead
 
 //! The device flavor a load on the `q8` lane takes: the registered driver's where its chain serves the lane, else `none` - the
 //! CPU image
@@ -340,12 +342,12 @@ def private g4a_cpu_refuse(enc : Gemma4aEncoder; stage : string) => tower_cpu_re
 
 //! Mint a served encoder from a staged read - with no `img`, WITHOUT touching disk: the off-rail control for suites (no `.dlim`
 //! written, no sibling-lane GC); with one, the image written there under this box's identity, whatever the image rail says.
-//! `dev` names the GPU flavor of an in-memory mint (the staging read under `with_tower_dev_staging(dev)`, `tower_mint_flavor`).
+//! `dev` names the GPU flavor of an in-memory mint (the staging read under `with_tower_dev_staging(dev)`, `tower_mint_flavor_src`).
 def mint_gemma4a_encoder(var st : Gemma4aStaging; var out : Gemma4aEncoder; img : string = ""; dev : TowerDev = TowerDev.none) {
     // the tag is the staging's own precision — a caller-supplied flag could bake a lying tag
     let lane = gemma4a_lane_tag(st.e.q8, st.e.gemm_f16)
     if (dev != TowerDev.none) {
-        tower_mint_flavor(st, out, lane, "gemma4a-encoder", dev, g_gemma4a_flavor, GEMMA4A_DEV_CONSUMED)
+        tower_mint_flavor_src(st, out, lane, "gemma4a-encoder", dev, g_gemma4a_flavor, GEMMA4A_DEV_CONSUMED)
     } else {
         cache_via_image_staged(st, out, img, lane)
     }
@@ -382,7 +384,8 @@ def gemma4a_probe_proj_dim(path : string) : int64 {
     return dim
 }
 
-//! a GEMM read: q8 transcodes into qblob/qscales, f16 into wblob's halfwords (the fp32 blob holds neither), fp32 reads it as a plain tensor
+//! a GEMM read: q8 into qblob/qscales (a Q8_0 tensor's blocks as stored, else quantized), f16 into wblob's halfwords (the fp32
+//! blob holds neither), fp32 reads it as a plain tensor
 def private g4a_read_gemm(m : GGUFMeta; b : array<uint8> | #; name : string; var st : Gemma4aStaging;
                           @scratch var wscratch : array<float>; woff, n_elem : int64) {
     if (!st.e.q8 && !st.e.gemm_f16) {
@@ -395,6 +398,10 @@ def private g4a_read_gemm(m : GGUFMeta; b : array<uint8> | #; name : string; var
     if (long_length(wscratch) < n_elem) {
         wscratch |> reserve(n_elem)
         wscratch |> resize(n_elem)
+    }
+    if (!st.e.gemm_f16 && gguf_tensor_type(m, name) == GGML_TYPE_Q8_0) {
+        gguf_transcode_q8_0(m, b, name, st.qblob, st.qscales, woff, woff / 32l, n_elem)
+        return
     }
     gguf_read_tensor_f32(m, b, name, wscratch, 0l, n_elem)
     if (st.e.gemm_f16) {
@@ -506,9 +513,12 @@ def stage_gemma4a_encoder(path : string; q8, f16 : bool) : Gemma4aStaging {
         let gemms_own_plane = q8 || f16
         var o = 0l
         var qo = 0l
-        st.e.c0_w = o; o += st.e.sub_ch0 * 9l                // im2col n=9 — the conv exception
+        let convs_piece = tower_front_rows_piece()
+        let n_c0 = st.e.sub_ch0 * 9l
+        let n_c1 = st.e.sub_ch1 * st.e.sub_ch0 * 9l
+        st.e.c0_w = convs_piece ? -1l : o; o += convs_piece ? 0l : n_c0     // im2col n=9 — the conv exception
         st.e.norm0_w = o; o += st.e.sub_ch0
-        st.e.c1_w = o; o += st.e.sub_ch1 * st.e.sub_ch0 * 9l
+        st.e.c1_w = convs_piece ? -1l : o; o += convs_piece ? 0l : n_c1
         st.e.norm1_w = o; o += st.e.sub_ch1
         let feat = st.e.sub_ch1 * (st.e.n_mel / 4l)          // 32 × 32 = 1024
         st.e.inproj_w = take_cursor(gemms_own_plane, o, qo, d * feat)
@@ -555,9 +565,15 @@ def stage_gemma4a_encoder(path : string; q8, f16 : bool) : Gemma4aStaging {
 
         // read weights (GEMM set via the q8 transcode; everything else straight into the blob)
         var inscope wscratch : array<float>
-        gguf_read_tensor_f32(m, bytes, "a.conv1d.0.weight", st.blob, st.e.c0_w, st.e.sub_ch0 * 9l)
+        if (convs_piece) {
+            st.devrows |> reserve_resize(n_c0 + n_c1)
+            gguf_read_tensor_f32(m, bytes, "a.conv1d.0.weight", st.devrows, 0l, n_c0)
+            gguf_read_tensor_f32(m, bytes, "a.conv1d.1.weight", st.devrows, n_c0, n_c1)
+        } else {
+            gguf_read_tensor_f32(m, bytes, "a.conv1d.0.weight", st.blob, st.e.c0_w, n_c0)
+            gguf_read_tensor_f32(m, bytes, "a.conv1d.1.weight", st.blob, st.e.c1_w, n_c1)
+        }
         gguf_read_tensor_f32(m, bytes, "a.conv1d.0.norm.weight", st.blob, st.e.norm0_w, st.e.sub_ch0)
-        gguf_read_tensor_f32(m, bytes, "a.conv1d.1.weight", st.blob, st.e.c1_w, st.e.sub_ch1 * st.e.sub_ch0 * 9l)
         gguf_read_tensor_f32(m, bytes, "a.conv1d.1.norm.weight", st.blob, st.e.norm1_w, st.e.sub_ch1)
         g4a_read_gemm(m, bytes, "a.input_projection.weight", st, wscratch, st.e.inproj_w, d * feat)
         g4a_read_gemm(m, bytes, "a.pre_encode.out.weight", st, wscratch, st.e.outproj_w, mid * d)
@@ -606,6 +622,7 @@ def stage_gemma4a_encoder(path : string; q8, f16 : bool) : Gemma4aStaging {
         }
     }
     fclose(f)
+    tower_stage_scales_src(st.qscales, st.qscales16)
     g4a_repack_all(st, mid)
 
     // HTK filterbank, 512 Hann (320 at the front, zeros to 512), DFT twiddles, RPE table, ones

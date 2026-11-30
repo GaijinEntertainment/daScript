@@ -32,9 +32,6 @@ struct public DlimCpuConfig {
     q4032_mr : int64
     q5032_mr : int64
     wscale_f16 : bool
-    kquant_native : bool
-    kq_q40_native : bool
-    kq_q51_native : bool
     iq3s_lut : bool   //! the IQ3_S weights serve as iq3s4 planes (DASLLAMA_IQ3S_SERVE resolved at the load)
     rope_override : string   //! the rope-scaling override baked into the rope tables ("" = the file's keys; rope_override_spelling)
     rows_f32 : bool   //! a weight row a file or a mint holds as half floats is served as floats: the target converts halves in software
@@ -57,28 +54,15 @@ def public set_dlim_b32_mr(var c : DlimCpuConfig; mr_of : block<(fmt : KqFmt) : 
     c.q5032_mr = invoke(mr_of, KqFmt.q5032)
 }
 
-//! The vulkan flavor's plan inputs, RESOLVED — `coopmat_mode` is the running mode (not the raw
-//! env string), `vram_mb` the concrete budget the plan is computed against. The dense bits and
-//! `cls` are here so every walk-shaping switch is in the identity (the old tag missed them).
+//! The discrete flavor's plan inputs, RESOLVED — `coopmat_mode` is the running mode (not the raw
+//! env string), `vram_mb` the concrete budget the plan is computed against; every walk-shaping switch is in the identity.
 struct public DlimVulkanConfig {
     home : string   //!< the discrete home whose walk the section describes: "" or "vulkan" the Vulkan home, "cuda" the CUDA home (the tag's first word, the lane's name)
     coopmat_mode : int
     vram_mb : int64
-    moe_layers : int64
     moe_stream : int64
-    dn : bool
-    attn : bool
-    dnd : bool
-    shexp : bool
-    qkv : bool
-    cls : bool
-    dense : bool
-    dense_attn : bool
-    dense_shexp : bool
-    dense_ffn : bool   //!< the dense rail's FFN triples, on by default: the tag spells it only when on, so the images minted without it keep their identity
-    trim : bool   //!< P3: big CPU weight families dropped from the image (GPU-resident consumers only)
     split : bool   //!< held false: the streamed-layer split want is a run-time slot count under the plan's two-slot carve, not an identity
-    dn_native : bool   //!< the whole-model driver is attempted, so the walk bakes its arena placement in place of the per-op rails' (the two walks lay different images)
+    dn_native : bool   //!< the whole-model driver is attempted, so the walk bakes its arena placement
     subgroup_size : int
     max_storage_range : int64
 }
@@ -86,7 +70,6 @@ struct public DlimVulkanConfig {
 //! The metal flavor's half.
 struct public DlimMetalConfig {
     mode : string
-    devw : bool   //!< the dev-W lever: a blob image minted under it bakes the panels
 }
 
 //! The whole bake configuration. `vulkan_on`/`metal_on` are presence flags — a flavor section
@@ -171,19 +154,17 @@ def private kq_mr_identity(c : DlimCpuConfig) : string {
 let public DLIM_IDENTITY_FIELDS = 9
 
 //! The identity an image is keyed by: a pure formatter of the struct,
-//! `image_version`, `pack_version` (0: the pre-versioned spelling),
-//! `blob_devw` (a blob minted under the dev-W lever, as rope folds)
+//! `image_version`, `pack_version` (0: the pre-versioned spelling)
 def public dlim_identity(c : DlimConfiguration; image_version : int; tag : string = "";
-                         pack_version : int = 0; blob_devw : bool = false) : string {
+                         pack_version : int = 0) : string {
     let pk = pack_version > 0 ? "p{pack_version}" : ""
     return ("v{image_version}{pk}|{c.quant}|{c.cpu.backend}|{c.cpu.wscale_f16 ? "s16" : "s32"}"
         + "|q8 mr{c.cpu.q8_mr} b{c.cpu.q8_wbias} g{c.cpu.q8_kgroup}"
         + "|kq {kq_mr_identity(c.cpu)}"
         + "|q51 mr{c.cpu.q51_mr}|iq4nl32 mr{c.cpu.iq4nl32_mr} q4032 mr{c.cpu.q4032_mr} q5032 mr{c.cpu.q5032_mr}"
-        + "|nat {c.cpu.kquant_native ? 1 : 0}{c.cpu.kq_q40_native ? 1 : 0}{c.cpu.kq_q51_native ? 1 : 0}{c.cpu.iq3s_lut ? 1 : 0}"
+        + "|nat {c.cpu.iq3s_lut ? 1 : 0}"
         + (c.cpu.rope_override != "" ? " rope {c.cpu.rope_override}" : "")
         + (c.cpu.rows_f32 ? " f32rows" : "")
-        + (blob_devw ? " devw" : "")
         + (tag != "" ? "|{tag}" : ""))
 }
 
@@ -191,9 +172,7 @@ def public dlim_identity(c : DlimConfiguration; image_version : int; tag : strin
 //! first word is the home's (`home`), the lane's name
 def public dlim_vulkan_tag(v : DlimVulkanConfig) : string {
     return ("{empty(v.home) ? "vulkan" : v.home}|m{v.coopmat_mode} b{v.vram_mb}"
-        + " l{v.moe_layers} s{v.moe_stream}"
-        + " r{v.dn ? 1 : 0}{v.attn ? 1 : 0}{v.dnd ? 1 : 0}{v.shexp ? 1 : 0}{v.qkv ? 1 : 0}{v.cls ? 1 : 0}"
-        + "{v.dense ? 1 : 0}{v.dense_attn ? 1 : 0}{v.dense_shexp ? 1 : 0}{v.split ? 1 : 0}{v.dn_native ? 1 : 0}{v.trim ? " T" : ""}{v.dense_ffn ? " F" : ""}")
+        + " s{v.moe_stream} r{v.split ? 1 : 0}{v.dn_native ? 1 : 0}")
 }
 
 //! Round-trip: the JSON embedded in the image meta and consumed by `dasllama-convert --config`.

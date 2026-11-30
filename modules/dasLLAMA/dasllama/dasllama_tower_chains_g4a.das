@@ -62,13 +62,19 @@ def tower_whisper_mel_spec(n_fft, n_mel : int64) : TowerMelSpec
 
 let G4A_TAIL_GEMMS = 2l   //! the projector tail's records after the blocks' (`G4A_GEMMS` a block, `gemma4a_block_regions`): the out-proj, the mm-proj
 
-//! gemma4a's two subsample convs as the front's f16 slab, taps on the 64 lattice, the second conv's rows from element `sub_ch0 x 64`
-def tower_g4a_front16(t : Gemma4aEncoder) : array<uint16> {
+//! gemma4a's two subsample convs as the front's f16 slab, taps on the 64 lattice, the second conv's rows from element `sub_ch0 x 64` -
+//! off the f32 plane, or off the staging's rows (`rows`, ``devrows``: c0 then c1) where the plane skips them (`c0_w` -1)
+def tower_g4a_front16(t : Gemma4aEncoder; rows : PlaneF) : array<uint16> {
     let kd1 = t.sub_ch0 * 9l
+    let n_c0 = t.sub_ch0 * 9l
+    let off_rows = t.c0_w < 0l
+    if (off_rows && rows.n != n_c0 + t.sub_ch1 * kd1) {
+        panic("dasLLAMA gemma4a: the subsample convs ride the staging's rows, and they hold {rows.n} floats, not the convs' {n_c0 + t.sub_ch1 * kd1}")
+    }
     var slab : array<float>
     slab |> reserve_resize(t.sub_ch0 * 64l + t.sub_ch1 * round_up(kd1, 64l))
-    tower_stage_f32_pad_row_stride(slab, t.blob, t.c0_w, 0l, t.sub_ch0, 9l, 64l)
-    tower_stage_f32_pad_row_stride(slab, t.blob, t.c1_w, t.sub_ch0 * 64l, t.sub_ch1, kd1, round_up(kd1, 64l))
+    tower_stage_f32_pad_row_stride(slab, off_rows ? rows : t.blob, off_rows ? 0l : t.c0_w, 0l, t.sub_ch0, 9l, 64l)
+    tower_stage_f32_pad_row_stride(slab, off_rows ? rows : t.blob, off_rows ? n_c0 : t.c1_w, t.sub_ch0 * 64l, t.sub_ch1, kd1, round_up(kd1, 64l))
     var slab16 <- cvt_f32_to_f16_sat_array(slab)
     delete slab
     return <- slab16
@@ -393,41 +399,52 @@ def tower_q3a_front_bytes(t : Qwen3aTower; cap_chunks : int64) : tuple<xin : int
     return (xin = cap_chunks * QWEN3A_CHUNK * t.core.n_mel * 4l, col = col, y = y)
 }
 
-//! qwen3a's three convs as the front's f16 slab, each row's taps on the f16 GEMM's 64 lattice
-def tower_q3a_front16(t : Qwen3aTower) : array<uint16> {
+//! qwen3a's three convs as the front's f16 slab, each row's taps on the f16 GEMM's 64 lattice - off `cblob`, or off the staging's
+//! rows (`rows`, ``devrows``: the weights alone, c1 then c2 then c3) where the plane skips them (`c1_w_off` -1)
+def tower_q3a_front16(t : Qwen3aTower; rows : PlaneF) : array<uint16> {
     let nch = t.n_ch
     let st = tower_q3a_stages(t)
-    let woffs = fixed_array(t.c1_w_off, t.c2_w_off, t.c3_w_off)
+    let off_rows = t.c1_w_off < 0l
+    let n_c1 = nch * 9l
+    let n_c2 = nch * nch * 9l
+    if (off_rows && rows.n != n_c1 + 2l * n_c2) {
+        panic("dasLLAMA qwen3a: the front convs ride the staging's rows, and they hold {rows.n} floats, not the convs' weights' {n_c1 + 2l * n_c2}")
+    }
+    let woffs = off_rows ? fixed_array(0l, n_c1, n_c1 + n_c2) : fixed_array(t.c1_w_off, t.c2_w_off, t.c3_w_off)
     var slab : array<float>
     slab |> reserve_resize(st[2].slab_elem_off + nch * st[2].kdp)
     for (s in range(3)) {
-        tower_stage_f32_pad_row_stride(slab, t.cblob, woffs[s], st[s].slab_elem_off, nch, st[s].cin * 9l, st[s].kdp)
+        tower_stage_f32_pad_row_stride(slab, off_rows ? rows : t.cblob, woffs[s], st[s].slab_elem_off, nch, st[s].cin * 9l, st[s].kdp)
     }
     var slab16 <- cvt_f32_to_f16_sat_array(slab)
     delete slab
     return <- slab16
 }
 
+//! `tower_q3a_front16` off `cblob` (a tower whose plane holds the convs)
+def tower_q3a_front16(t : Qwen3aTower) : array<uint16> => <- tower_q3a_front16(t, PlaneF())
 
-//! gemma4a's device block under the home's prefix (`#tower-dev-block`): the q8 regions on the q8 lane, the conv slab on both
+//! gemma4a's device block under the home's prefix (`#tower-dev-block`): the q8 regions off the GEMMs' source form `src` on the q8
+//! lane, the conv slab on both
 [arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
-def tower_g4a_bake(t : Gemma4aEncoder; var b : TowerDevBuild; home : string) {
+def tower_g4a_bake(t : Gemma4aEncoder; src : TowerSrc; var b : TowerDevBuild; home : string) {
     if (t.q8) {
         var inscope regions <- gemma4a_all_regions(t)
-        tower_bake_q8(b, tower_family_piece(home, "g4a"), t.qblob, t.qscales, regions)
+        tower_bake_q8(b, tower_family_piece(home, "g4a"), src.q, src.s16, regions)
     }
-    var inscope slab16 <- tower_g4a_front16(t)
+    var inscope slab16 <- tower_g4a_front16(t, src.rows)
     tower_dev_put(b, tower_front16_piece(home, "g4a"), unsafe(addr<uint8 const?>(slab16[0])), long_length(slab16) * 2l)
 }
 
-//! qwen3a's pieces under the home's prefix, behind the core's: the front's f16 slab, and on the q8 lane the conv-out and projector GEMMs
+//! qwen3a's pieces under the home's prefix, behind the core's: the front's f16 slab, and on the q8 lane the conv-out and projector
+//! GEMMs off their source form (`src.xq` / `src.xs16`)
 [arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
-def tower_q3a_bake(t : Qwen3aTower; var b : TowerDevBuild; home : string) {
-    var inscope slab16 <- tower_q3a_front16(t)
+def tower_q3a_bake(t : Qwen3aTower; src : TowerSrc; var b : TowerDevBuild; home : string) {
+    var inscope slab16 <- tower_q3a_front16(t, src.rows)
     tower_dev_put(b, tower_front16_piece(home, "q3a"), unsafe(addr<uint8 const?>(slab16[0])), long_length(slab16) * 2l)
     return if (!t.cq8)
     var inscope regions <- tower_q3a_regions(t, true)
-    tower_bake_q8(b, tower_family_piece(home, "q3a"), t.qcblob, t.qcscales, regions)
+    tower_bake_q8(b, tower_family_piece(home, "q3a"), src.xq, src.xs16, regions)
 }
 
 //! the qwen3a front's shape over `n_chunks`: stage three the shuffle's 13 x 16 grid, channels and widths on the tiles' lattices

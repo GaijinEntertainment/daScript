@@ -138,6 +138,7 @@ def set_vad_model_path_probe_(path : string) : string {
 let private SV_HEADER_BYTES = 44l   //!< a bin's magic and its ten i32 header fields
 
 //! Load a converted Silero-VAD bin (harness/convert_silero_vad.py output, fp32).
+[arch(at = "../ARCHITECTURE_IMAGE_LEDGER.md#small-cpu-carriers")]
 def load_vad_model(path : string) : VadModel {
     var m = VadModel()
     let f = fopen(path, "rb")

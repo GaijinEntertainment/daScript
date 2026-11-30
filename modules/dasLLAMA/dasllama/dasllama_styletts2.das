@@ -264,7 +264,6 @@ struct StyleTts2Model {
     q8 : bool               // the lane this image was minted on: the rows GEMMs serve Q8_0 quants
     kq : bool               //! ... on the recipe lane: each weight group in the format `st2_recipe_default` names
     dev_backend : TowerDev  //! the GPU home this image was staged for: its K-quant planes sit in disk order, which that home's seats stage as stored; `none` on a CPU image
-    host_weights : bool     //! a cell's mint (`set_tts_host_weights_`): the weights its device block replaces are held too
     dev_layout : uint64     //! the layout of the device block this image carries (`set_styletts2_block_layout`); 0 on a CPU image
     kitten : KittenFamily
     kokoro : KokoroFamily
@@ -290,7 +289,7 @@ def weights_walk(var io : TtsBlobIo; var m : StyleTts2Model) {
 
 // serialize_image_meta covers 19 fields; the three voice tables (views bound from their spans), image_map and
 // image_bytes are the deliberate skips
-let private ST2_META_FIELDS = 21 + 6
+let private ST2_META_FIELDS = 20 + 6
 let ST2_IMAGE_PREFIX = "tts-"   //!< every lane tag of the family starts with it
 let ST2_IMAGE_TAG = "tts-f32"
 let ST2_IMAGE_TAG_Q8 = "tts-q8"
@@ -360,7 +359,6 @@ def private serialize_image_meta(var arch : Archive; var m : StyleTts2Model) {
     arch |> serialize_raw(m.q8)
     arch |> serialize_raw(m.kq)
     arch |> serialize_raw(m.dev_backend)
-    arch |> serialize_raw(m.host_weights)
     arch |> serialize_raw(m.dev_layout)
     // the family records are hand-listed too, so each pins its count - an unwritten field reads back zero
     verify(count_meta_fields(m.kitten) == 2)   // grew KittenFamily? extend this list
@@ -419,7 +417,7 @@ def private st2_tag_of(q8, kq : bool) : string => kq ? ST2_IMAGE_TAG_KQ : (q8 ? 
 
 //! The family's GPU flavor seat (`ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block`): the registered driver's backend, whether
 //! its seats serve the recipe lane (`serves`, the lane's kq flag), and its bake
-[tower_flavor(family = "styletts2", model = "StyleTts2Model")]
+[tower_flavor(family = "styletts2", model = "StyleTts2Model", form = "staging")]
 struct St2Flavor {}
 
 //! the flavor a load takes on the lane (`kq`: the recipe lane): the driver's where its seats serve it, else `none`, the CPU image
@@ -458,8 +456,8 @@ def private st2_announce_lane(dlim : bool; stored : string) {
     to_log(LOG_INFO, "dasLLAMA styletts2: rows GEMM lane {st2_serve_q8() ? "q8" : "f32 planes"} - {why}\n")
 }
 
-// what the readers mint while a stage runs: the lane's quant choice and whether the box's
-// backend wants the quants repacked
+// what the readers mint while a stage runs: the lane's quant choice and whether the quants are repacked
+// for the CPU backend (`tts_stage_repacks`)
 var private g_stage_q8 = false
 var private g_stage_repack = false
 var private g_stage_kq = false
@@ -493,15 +491,18 @@ def private captured_slot(name : string; gtype : int; dims : array<int64>) : int
 }
 
 // answers the capture's slot, -1 outside the writer's stage
-def private capture_q8(name : string; wq : array<int8>; wqs : array<float>; n : int64; dims : array<int64>) : int {
+def private capture_q8(name : string; wq : array<int8>; wqh : array<uint8>; n : int64; dims : array<int64>) : int {
     return -1 if (!g_stage_capture)
     let at = captured_slot(name, GGML_TYPE_Q8_0, dims)
     var bytes & = unsafe(g_captured[at].bytes)
     let from = long_length(bytes)
     bytes |> reserve(from + n / Q8_BLOCK_ELEMS * Q8_BLOCK_BYTES)
     bytes |> resize_no_init(from + n / Q8_BLOCK_ELEMS * Q8_BLOCK_BYTES)
-    unsafe {   // disk order is the unrepacked region's: the block writer the Metal blob takes, its scale clamped into a half
-        q8_region_to_metal_blob(addr<int8 const?>(wq[0]), addr<float const?>(wqs[0]), dims[0], n / dims[0], false, 1l, Q8_BLOCK_ELEMS, 0l, addr(bytes[from]))
+    if (long_length(wqh) != 2l * (n / Q8_BLOCK_ELEMS)) {
+        panic("dasLLAMA styletts2: '{name}' reached the writer with {long_length(wqh)} bytes of halfword scales for {n} quants - not the writer's stage")
+    }
+    unsafe {   // the stage's quants in disk order and their halves, narrowed once: the file's blocks as they are
+        q8_region_to_metal_blob(addr<int8 const?>(wq[0]), addr<uint16 const?>(wqh[0]), dims[0], n / dims[0], addr(bytes[from]))
     }
     return at
 }
@@ -512,7 +513,7 @@ def private capture_conv(wname : string; c : TtsConv1d; cin_src : int64) {
     return if (!g_stage_capture || (!c.q8 && c.kq_fmt == 0))
     var at = -1
     if (c.q8) {
-        at = capture_q8(wname, c.wq, c.wqs, long_length(c.wq), [c.q8_k, long_length(c.wq) / c.q8_k])
+        at = capture_q8(wname, c.wq, c.wqh, long_length(c.wq), [c.q8_k, long_length(c.wq) / c.q8_k])
     } else {
         let fmt = kq_fmt_of_id(c.kq_fmt, "a tts conv")
         let n = long_length(c.kq) / kq_qsb(fmt) * KQ_SB_ELEMS
@@ -744,7 +745,7 @@ def private read_conv(m : GGUFMeta; bytes : array<uint8> | #; wname, bname : str
     }
     let fmt = stage_fmt(wname)
     let quant_cm = st2_group(wname) == "text_encoder"   //! the one group whose channel-major convs take a quant matrix: the others' read a curve or the signal
-    if (st2_is_kq(fmt) && (rows || quant_cm) && conv1d_kq_eligible(c)) {
+    if (st2_is_kq(fmt) && (rows || quant_cm) && conv1d_kq_eligible(c) && conv1d_reduced_form_served(c)) {
         conv1d_prepare_kq(c, st2_kq(fmt), g_stage_repack)
     } else {
         let quant = g_stage_q8 && fmt != St2Fmt.f32
@@ -797,7 +798,7 @@ def private read_linear(m : GGUFMeta; bytes : array<uint8> | #; prefix : string;
         if (stored_as != KqFmt.q8) {
             panic("dasLLAMA styletts2: '{wname}' is stored {stored_as}; a dense layer's stored form is Q8_0")
         }
-        q8_matrix_read(m, bytes, wname, l.nin, l.nout, l.wq, l.wqs, g_stage_repack)
+        q8_matrix_read(m, bytes, wname, l.nin, l.nout, l.wq, l.wqs, l.wqh, g_stage_repack)
         l.q8 = true
         return <- l
     }
@@ -807,7 +808,7 @@ def private read_linear(m : GGUFMeta; bytes : array<uint8> | #; prefix : string;
     if (!vec_only) {
         stage_note(wname, fmt, l.q8 == (fmt == St2Fmt.q8))
         if (l.q8) {
-            capture_q8(wname, l.wq, l.wqs, l.nin * l.nout, [l.nin, l.nout])
+            capture_q8(wname, l.wq, l.wqh, l.nin * l.nout, [l.nin, l.nout])
         }
     }
     return <- l
@@ -842,8 +843,8 @@ def private read_lstm_dir(m : GGUFMeta; bytes : array<uint8> | #; prefix : strin
             let hh_what = hh_stored ? "{hh_as}" : "floats"
             panic("dasLLAMA styletts2: '{prefix}' stores {ih_what} and {hh_what}; an LSTM's stored form is both its matrices as Q8_0")
         }
-        q8_matrix_read(m, bytes, ih, l.nin, g4, l.wq_ih, l.wqs_ih, g_stage_repack, dir * g4 * l.nin)
-        q8_matrix_read(m, bytes, hh, l.hidden, g4, l.wq_hh, l.wqs_hh, g_stage_repack, dir * g4 * l.hidden)
+        q8_matrix_read(m, bytes, ih, l.nin, g4, l.wq_ih, l.wqs_ih, l.wqh_ih, g_stage_repack, dir * g4 * l.nin)
+        q8_matrix_read(m, bytes, hh, l.hidden, g4, l.wq_hh, l.wqs_hh, l.wqh_hh, g_stage_repack, dir * g4 * l.hidden)
         l.q8 = true
         return <- l
     }
@@ -857,8 +858,8 @@ def private read_lstm_dir(m : GGUFMeta; bytes : array<uint8> | #; prefix : strin
     }
     stage_note("lstm", fmt, l.q8 == (fmt == St2Fmt.q8))
     if (l.q8) {
-        capture_q8(ih, l.wq_ih, l.wqs_ih, g4 * l.nin, m.tensors[ti].dims)
-        capture_q8(hh, l.wq_hh, l.wqs_hh, g4 * l.hidden, m.tensors[need_tensor(m, hh)].dims)
+        capture_q8(ih, l.wq_ih, l.wqh_ih, g4 * l.nin, m.tensors[ti].dims)
+        capture_q8(hh, l.wq_hh, l.wqh_hh, g4 * l.hidden, m.tensors[need_tensor(m, hh)].dims)
     }
     return <- l
 }
@@ -874,7 +875,7 @@ def private read_bilstm(m : GGUFMeta; bytes : array<uint8> | #; prefix : string)
 def private stage_style_fc(var l : TtsLinear; wname : string) {
     let fmt = stage_fmt(".fc")
     if (g_stage_q8 && fmt != St2Fmt.f32 && linear_vec_prepare_q8(l, g_stage_repack)) {
-        capture_q8(wname, l.wq, l.wqs, l.nin * l.nout, [l.nin, l.nout])
+        capture_q8(wname, l.wq, l.wqh, l.nin * l.nout, [l.nin, l.nout])
     }
     stage_note(".fc", fmt, l.q8 == (fmt != St2Fmt.f32))
 }
@@ -1056,12 +1057,41 @@ def private st2_stage_planes(var st : St2Staging) {
     if (st.e.dev_backend != TowerDev.none) {
         tower_bake_block(g_styletts2_flavor, st, spent, "styletts2")
         st.e.dev_layout = g_st2_block_layout
-        st.e.host_weights = tts_host_weights_()
-        if (!st.e.host_weights) {
-            io.spent = unsafe(addr(spent))
-        }
+        io.spent = unsafe(addr(spent))
     }
     weights_walk(io, st.e)
+}
+
+//! every voice pack the file names into `e`: a stored Q8_0 pack as stored, else the lane's mint of the floats
+def private stage_voice_packs(m : GGUFMeta; bytes : array<uint8>#; var e : StyleTts2Model) {
+    for (v in e.voice_names) {
+        let vname = "voice.{v}"
+        var stored_as = KqFmt.q8
+        if (stored_quant(m, vname, stored_as)) {
+            let rows = m.tensors[need_tensor(m, vname)].n_elem / e.style_dim
+            if (stored_as != KqFmt.q8) {
+                panic("dasLLAMA styletts2: '{vname}' is stored {stored_as}; a voice pack's stored form is Q8_0")
+            }
+            q8_matrix_read(m, bytes, vname, e.style_dim, rows, e.voices_q[v], e.voices_qs[v], false)
+            continue
+        }
+        var inscope pack <- read_arr(m, bytes, vname)
+        let fmt = stage_fmt(vname)
+        let quant = g_stage_q8 && fmt == St2Fmt.q8 && e.style_dim % 32l == 0l
+        if (quant) {   // a style row is whole blocks of 32, so a row's scales are its own
+            let n = long_length(pack)
+            if (g_stage_capture) {   // the writer's file stores the pack's halves: its stage holds them and no float scales
+                var inscope qh : array<uint8>
+                q8_matrix_mint(pack, e.style_dim, n / e.style_dim, e.voices_q[v], e.voices_qs[v], qh, false)
+                capture_q8(vname, e.voices_q[v], qh, n, [e.style_dim, n / e.style_dim])
+            } else {
+                q8_matrix_mint(pack, e.style_dim, n / e.style_dim, e.voices_q[v], e.voices_qs[v], false)
+            }
+        } else {
+            e.voices[v] <- pack
+        }
+        stage_note(vname, fmt, quant == (fmt == St2Fmt.q8))
+    }
 }
 
 // `for_writer` is the writer's stage: the planes stay in disk order and every minted weight is recorded as its blocks
@@ -1080,7 +1110,7 @@ def private stage_styletts2_(path : string; q8, kq, for_writer : bool) : St2Stag
     g_stage_kq = kq
     g_stage_stored = false
     g_stage_capture = for_writer
-    g_stage_repack = q8 && !for_writer && select_matmul_backend_for_load_()
+    g_stage_repack = q8 && !for_writer && tts_stage_repacks()
     let f = fopen(path, "rb")
     if (f == null) {
         panic("dasLLAMA styletts2: cannot open model '{path}'")
@@ -1106,29 +1136,7 @@ def private stage_styletts2_(path : string; q8, kq, for_writer : bool) : St2Stag
         st.e.source.sample_rate = float(st.e.sample_rate)
         st.e.source.torch_math = gguf_has(m, "styletts2.resample") && gguf_str(m, bytes, "styletts2.resample") == "torch"
         st.e.voice_names <- gguf_str_array(m, bytes, "styletts2.voices")
-        for (v in st.e.voice_names) {
-            let vname = "voice.{v}"
-            var stored_as = KqFmt.q8
-            if (stored_quant(m, vname, stored_as)) {
-                let rows = m.tensors[need_tensor(m, vname)].n_elem / st.e.style_dim
-                if (stored_as != KqFmt.q8) {
-                    panic("dasLLAMA styletts2: '{vname}' is stored {stored_as}; a voice pack's stored form is Q8_0")
-                }
-                q8_matrix_read(m, bytes, vname, st.e.style_dim, rows, st.e.voices_q[v], st.e.voices_qs[v], false)
-                continue
-            }
-            var inscope pack <- read_arr(m, bytes, vname)
-            let fmt = stage_fmt(vname)
-            let quant = g_stage_q8 && fmt == St2Fmt.q8 && st.e.style_dim % 32l == 0l
-            if (quant) {   // a style row is whole blocks of 32, so a row's scales are its own
-                let n = long_length(pack)
-                q8_matrix_mint(pack, st.e.style_dim, n / st.e.style_dim, st.e.voices_q[v], st.e.voices_qs[v], false)
-                capture_q8(vname, st.e.voices_q[v], st.e.voices_qs[v], n, [st.e.style_dim, n / st.e.style_dim])
-            } else {
-                st.e.voices[v] <- pack
-            }
-            stage_note(vname, fmt, quant == (fmt == St2Fmt.q8))
-        }
+        stage_voice_packs(m, bytes, st.e)
         stage_family_data(m, bytes, st.e)
         read_albert(m, bytes, st.e.albert)
         read_text_encoder(m, bytes, st.e.text_encoder)
@@ -1164,7 +1172,7 @@ def private stage_stored_lane(m : GGUFMeta; bytes : array<uint8>#; path : string
     g_stage_stored = true
     g_stage_q8 = false
     g_stage_kq = false
-    g_stage_repack = select_matmul_backend_for_load_()
+    g_stage_repack = tts_stage_repacks()
 }
 
 //! The lane a StyleTTS2-lineage GGUF stores its weights on - "q8" or "kq" - and "" for a file of floats, which mints at
@@ -1278,7 +1286,7 @@ def private stored_file_data(w : file; m : GGUFMeta; bytes : array<uint8>#) : bo
 //! holds them, the stored layout and lane named. The file serves as stored, with no mint at load. false = not written.
 [arch(at = "../ARCHITECTURE_TTS_FORMATS.md#tts-stored-file"), cold_path]
 def write_styletts2_gguf(src, dst : string; kq : bool) : bool {
-    {
+    with_tts_writer_stage() {
         var inscope st <- stage_styletts2_(src, true, kq, true)
     }
     g_stage_capture = false
@@ -1311,7 +1319,6 @@ def write_styletts2_gguf(src, dst : string; kq : bool) : bool {
 //! file names its lane, and the gguf is not needed.
 [arch(at = "../ARCHITECTURE_TTS.md#tts-image-rail"), arch(at = "../ARCHITECTURE_IMAGE.md#image-identity-backend-order")]
 def load_styletts2(path : string) : StyleTts2Model {
-    tts_host_weights_refuse_load("dasLLAMA styletts2")
     bump_weights_epoch()   //! the previous model's GPU slabs drop before this one's weights can land at their addresses
     let dlim = path |> ends_with(".dlim")
     let stored = dlim ? "" : styletts2_stored_lane(path)   // a file that stores its weights as minted serves the lane it names
@@ -1325,7 +1332,7 @@ def load_styletts2(path : string) : StyleTts2Model {
         return <- pinned
     }
     let lane = image_path_lane(path, st2_tag_of(q8, kq), ST2_IMAGE_PREFIX)
-    let tag = dlim ? named_image_tag(path, lane) : tower_dev_tag(lane, styletts2_dev_flavor(kq))
+    let tag = tower_dev_tag(lane, dlim ? tower_dlim_dev(g_styletts2_flavor) : styletts2_dev_flavor(kq))
     var inscope m <- load_staged_image(path, tag, "styletts2", "source gguf", type<StyleTts2Model>, $ {
         return <- stage_styletts2_served(path, q8, kq)
     }, $(t : StyleTts2Model) => tower_block_current(t, g_st2_block_layout), $(t : StyleTts2Model; src : string) {
@@ -1473,10 +1480,10 @@ def private trace_rows_strided(var dst : array<float>; rows : array<float>; t, c
     transpose_tc_strided(rows, t, c, stride, dst)
 }
 
-//! a GPU image's stage reaching its CPU body (a declined seat, the knob off after load, a trace) refuses: the device block alone holds it
+//! a GPU image's stage reaching its CPU body (a declined seat, the CPU home asked, a trace) refuses: the device block alone holds it
 def private st2_cpu_refuse(sc : St2Scratch; stage : string) {
-    if (sc.blk.plan_n > 0l && !sc.blk.host) {
-        panic("dasLLAMA styletts2: the {stage} did not run on the device - a GPU image never runs on the CPU (the seat's log line names the reason; with the tower knob off or a stage trace asked, load the source model: it maps the CPU image)")
+    if (sc.blk.plan_n > 0l) {
+        panic("dasLLAMA styletts2: the {stage} did not run on the device - a GPU image never runs on the CPU (the seat's log line names the reason; for the CPU home or a stage trace, load the source model on the CPU home: it maps the CPU image)")
     }
 }
 
@@ -2242,7 +2249,7 @@ def private warn_truncated(n, cap : int64) {
 //! the carrier set to serve a pass of `m`: the trace rail (`traced`) keeps every seat off
 def private st2_carrier_arm(var sc : St2Scratch; m : StyleTts2Model; traced : bool) {
     sc.cpu_only = traced
-    sc.blk = tts_dev_block(m.dev, m.devplan, m.host_weights, image_backing_mapped(m.image_map))
+    sc.blk = tts_dev_block(m.dev, m.devplan, image_backing_mapped(m.image_map))
 }
 
 def private st2_carrier_disarm(var sc : St2Scratch) {

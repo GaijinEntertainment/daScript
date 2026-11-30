@@ -289,7 +289,7 @@ def gguf_is_side_file(path : string) : bool {
 def load_asr_model(path : string; mmproj : string) : AsrModel {
     //! The two-file route: ``path`` is the decoder GGUF, ``mmproj`` its audio front end — sniffed:
     //! ``qwen3a`` mmproj = Qwen3-ASR/Qwen3-Omni AuT tower, ``gemma4a`` = Gemma-4 Conformer, "CNRY"
-    //! bin = Canary-Qwen FastConformer. Every decoder loads Q8 (the tuned rail); the fp32 parity arm rides ``QuantMode.fp32 + image_fp32`` off-facade. Either file may be a prepared ``.dlim`` (the mmproj routes on its baked family tag).
+    //! bin = Canary-Qwen FastConformer. Every decoder loads Q8 (the tuned rail). Either file may be a prepared ``.dlim`` (the mmproj routes on its baked family tag).
     var emagic = 0u
     var eproj = ""
     //! the raw-bin default; a .dlim's baked tag overrides it
@@ -385,7 +385,6 @@ def load_asr_model(path : string; mmproj : string) : AsrModel {
 
 def private quant_fmt(q : QuantMode) : string {
     if (q == QuantMode.q8) return "q8"
-    if (q == QuantMode.q4_0) return "q4"
     return "f32"
 }
 

@@ -45,6 +45,7 @@ let CANARY_MAGIC = 0x59524e43u   // "CNRY"
 let private CN_MAX_NEW = 256l
 let private CN_PREEMPH = 0.97
 let private CN_HOP = 160l
+let private CN_C0_W = "pre_encode.conv.0.weight"   //! the subsample front's first conv: a Metal image holds it in its piece alone
 let private CN_MEL_FLOOR = 5.960464477539063e-08lf   // 2^-24 (the log zero guard)
 
 //! Loaded canary encoder: hparams, mel filterbank + STFT window from the bin, the FastConformer
@@ -186,9 +187,11 @@ struct CanaryStaging {
     layers : array<CanaryLayerOffs>
     qblob : array<int8>       // section names must match the served plane fields (bind-by-name)
     qscales : array<float>
+    @exact_size qscales16 : array<uint16>   //!< a GPU flavor's q8 scales in their source form (`TowerSrc`), never in an image
     @exact_size wblob : array<uint16>
     @exact_size dev : array<uint8>       //!< a GPU-flavored mint's device block (`TowerDevBuild`)
     @exact_size devplan : array<int64>   //!< ... and its plan
+    @exact_size devrows : array<float>   //!< a GPU staging's first conv weights, its piece's source (`tower_front_rows_piece`), never in an image
 }
 
 def private serialize_image_meta(var arch : Archive; var st : CanaryStaging) {
@@ -319,6 +322,10 @@ def private cn_read_gemm(var recs : table<string; CnRec>; b : array<uint8> | #; 
         unsafe {
             cvt_f32_to_f16_sat(addr(st.wblob[qo]), addr<float const?>(wscratch[0]), r.n_elem)
         }
+    } elif (tower_staging_dev() != TowerDev.none) {
+        var @scratch @exact_size sscratch : array<float>
+        tower_quantize_q8_s16(wscratch, r.n_elem, qo, st.qblob, st.qscales16, sscratch)
+        delete sscratch
     } else {
         quantize_q8_0_into(wscratch, r.n_elem, st.qblob, st.qscales, qo, qo / kq_elems(KqFmt.q8))
     }
@@ -403,17 +410,17 @@ def private cn_fold_bn(var blob : array<float>; w, b, mean, vr, dwb, d : int64; 
 //! With ``q8`` the GEMM weights transcode to Q8_0 straight from the mapped file (conv im2col, depthwise, biases, norms stay fp32).
 //! Caches a box/knob-specific PREPARED IMAGE like ``load_model``; ``DASLLAMA_IMAGE=0`` disables it, a ``.dlim`` path loads one directly.
 def load_canary_encoder(path : string; q8 : bool = false) : CanaryEncoder {
-    let dev = path |> ends_with(".dlim") ? TowerDev.none : canary_dev_flavor(q8)
+    let dev = path |> ends_with(".dlim") ? tower_dlim_dev(g_canary_flavor) : canary_dev_flavor(q8)
     let f16 = tower_load_f16(path, q8, dev)
     let tag = canary_lane_tag(q8, f16)
     announce_lane("canary encoder", q8, f16, "set_canary_enc_q8", g_cn_pin != GemmLane.unset, false)
-    return <- load_staged_image_dev(path, tag, "canary-encoder", "source bin", type<CanaryEncoder>, dev, g_canary_flavor.bake, CANARY_DEV_CONSUMED) {
+    return <- load_staged_image_src(path, tag, "canary-encoder", "source bin", type<CanaryEncoder>, dev, g_canary_flavor.bake, CANARY_DEV_CONSUMED) {
         return <- stage_canary_encoder(path, q8, f16)
     }
 }
 
 //! A GPU driver's Canary encoder flavor (`#tower-dev-block`): the backend whose image it mints, whether its chain serves a lane,
-//! and the bake that converts a CPU-form encoder into the driver's device block
+//! and the bake that writes the driver's device block off the image's planes and the GEMMs' source form
 [tower_flavor(family = "canary", model = "CanaryEncoder")]
 struct CanaryFlavor {}
 
@@ -437,10 +444,10 @@ def canary_encode_bucket : string => "cn.encode"
 
 //! Mint a served encoder from a staged read WITHOUT touching disk — the in-memory image rail.
 //! The off-rail control for suites: a live encoder that came from no `.dlim` file; `dev` names the GPU flavor (the staging read
-//! under `with_tower_dev_staging(dev)`), `none` the CPU image (`tower_mint_flavor`).
+//! under `with_tower_dev_staging(dev)`), `none` the CPU image (`tower_mint_flavor_src`).
 def mint_canary_encoder(var st : CanaryStaging; var out : CanaryEncoder; dev : TowerDev = TowerDev.none) {
     // the tag is the staging's own precision — a caller-supplied flag could bake a lying tag
-    tower_mint_flavor(st, out, canary_lane_tag(st.e.q8, st.e.gemm_f16), "canary-encoder", dev, g_canary_flavor, CANARY_DEV_CONSUMED)
+    tower_mint_flavor_src(st, out, canary_lane_tag(st.e.q8, st.e.gemm_f16), "canary-encoder", dev, g_canary_flavor, CANARY_DEV_CONSUMED)
 }
 
 //! The CNRY-bin reader proper under the running staging's flavor: its halfword lane is the staging's (`tower_load_f16`).
@@ -507,9 +514,12 @@ def stage_canary_encoder(path : string; q8, f16 : bool) : CanaryStaging {
         // size the planes exactly (reserve-exact — array growth rounds to pow2 otherwise)
         var total_plain = 0l
         var total_gemm = 0l
+        let c0_piece = tower_front_rows_piece()
         for (r in values(recs)) {
             if (gemms_own_plane && cn_is_gemm_name(r.name)) {
                 total_gemm += r.n_elem
+            } elif (c0_piece && r.name == CN_C0_W) {
+                st.devrows |> reserve_resize(r.n_elem)
             } else {
                 total_plain += r.n_elem
             }
@@ -519,8 +529,12 @@ def stage_canary_encoder(path : string; q8, f16 : bool) : CanaryStaging {
         if (q8) {
             st.qblob |> reserve(total_gemm)
             st.qblob |> resize(total_gemm)
-            st.qscales |> reserve(total_gemm / 32l)
-            st.qscales |> resize(total_gemm / 32l)
+            if (tower_staging_dev() != TowerDev.none) {   // a GPU flavor's source form: halfword scales (`TowerSrc`)
+                st.qscales16 |> reserve_resize(total_gemm / 32l)
+            } else {
+                st.qscales |> reserve(total_gemm / 32l)
+                st.qscales |> resize(total_gemm / 32l)
+            }
         } elif (st.e.gemm_f16) {
             st.wblob |> reserve_resize(total_gemm)
         }
@@ -530,7 +544,13 @@ def stage_canary_encoder(path : string; q8, f16 : bool) : CanaryStaging {
         var wscratch : array<float>
         var po = 0l
         var qo = 0l
-        st.e.c0_w = cn_read_plain(recs, bytes, "pre_encode.conv.0.weight", st.blob, po)
+        if (c0_piece) {
+            var ro = 0l
+            cn_read_plain(recs, bytes, CN_C0_W, st.devrows, ro)
+            st.e.c0_w = -1l
+        } else {
+            st.e.c0_w = cn_read_plain(recs, bytes, CN_C0_W, st.blob, po)
+        }
         st.e.c0_b = cn_read_plain(recs, bytes, "pre_encode.conv.0.bias", st.blob, po)
         st.e.c2_w = cn_read_plain(recs, bytes, "pre_encode.conv.2.weight", st.blob, po)
         st.e.c2_b = cn_read_plain(recs, bytes, "pre_encode.conv.2.bias", st.blob, po)
@@ -801,7 +821,7 @@ var private g_cn_gpu : CanaryGpuBlocksFn
 var private g_cn_gpu_set = false
 
 //! the GPU front hook: off the windowed frames ``st.xw``, the mel spectrum, the subsample stack and the input projection
-//! into ``st.x``; returns the encoder rows tt, or -1 declined (the CPU front runs whole)
+//! into ``st.x``; returns the encoder rows tt, or -1 declined (the CPU front runs a CPU image's whole; a GPU image's refuses by name)
 typedef CanaryFrontGpuFn = function<(m : CanaryEncoder; var st : CanaryState) : int64>
 var private g_cn_front : CanaryFrontGpuFn
 var private g_cn_front_set = false

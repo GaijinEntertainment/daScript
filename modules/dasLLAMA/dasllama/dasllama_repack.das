@@ -48,18 +48,38 @@ struct private RepackField {
     count : int64   //!< elements
 }
 
-//! Runs `blk` over a copy of the two planes: the interleave rewrites every byte of a group region
-//! in place, so rows read from the copy while their slots are written.
-def private repack_in_place(var kq : uint8?; var ks : uint8?; qbytes, sbytes : int64; blk : block<(tqp : uint8 const?; tsp : uint8 const?) : void>) {
+//! Runs `blk` with each plane's source rows: `sq` / `ss` where given (the interleave written once, the tail rows past the
+//! last whole group of `mr` copied verbatim), else a copy of the plane the interleave then rewrites in place
+def private repack_from(var kq : uint8?; var ks : uint8?; sq, ss : uint8 const?; qbytes, sbytes, d, mr : int64;
+                        blk : block<(tqp : uint8 const?; tsp : uint8 const?) : void>) {
     var tq, ts : array<uint8>
-    tq |> reserve(qbytes)
-    tq |> resize(qbytes)
-    ts |> reserve(sbytes)
-    ts |> resize(sbytes)
     unsafe {
-        memcpy(addr(tq[0]), kq, qbytes)
-        memcpy(addr(ts[0]), ks, sbytes)
-        invoke(blk, addr<uint8 const?>(tq[0]), addr<uint8 const?>(ts[0]))
+        var qp = sq
+        if (qp == null && qbytes > 0l) {
+            tq |> reserve(qbytes)
+            tq |> resize(qbytes)
+            memcpy(addr(tq[0]), kq, qbytes)
+            qp = addr<uint8 const?>(tq[0])
+        }
+        var sp = ss
+        if (sp == null && sbytes > 0l) {
+            ts |> reserve(sbytes)
+            ts |> resize(sbytes)
+            memcpy(addr(ts[0]), ks, sbytes)
+            sp = addr<uint8 const?>(ts[0])
+        }
+        invoke(blk, qp, sp)
+        let tail = (d / mr) * mr
+        if (tail < d) {
+            if (sq != null) {
+                let row = qbytes / d
+                memcpy(kq + tail * row, sq + tail * row, (d - tail) * row)
+            }
+            if (ss != null) {
+                let row = sbytes / d
+                memcpy(ks + tail * row, ss + tail * row, (d - tail) * row)
+            }
+        }
     }
     delete tq
     delete ts
@@ -68,9 +88,11 @@ def private repack_in_place(var kq : uint8?; var ks : uint8?; qbytes, sbytes : i
 //! The quant-plane interleave of a unit made of `colw`-byte columns: column c of unit u in row r
 //! lands at [g][u][c][r][colw] - the form the column kernels read, mr rows' columns adjacent.
 [arch(at = "../ARCHITECTURE_CPU_KERNELS.md#grp-repack-interleaves")]
-def private repack_columns(var dst : uint8?; src : uint8 const?; nunits, ubytes, colw, d, mr : int64) {
+def private repack_columns(var dst : uint8?; src : uint8 const?; nunits, ubytes, colw, d, mr : int64; xb : uint = 0u) {
     let row = nunits * ubytes
     let cols = ubytes / colw
+    let x4 = xb * 0x01010101u
+    let x8 = uint64(x4) | (uint64(x4) << 32ul)
     unsafe {
         for (g in range64(d / mr)) {
             for (u in range64(nunits)) {
@@ -81,18 +103,18 @@ def private repack_columns(var dst : uint8?; src : uint8 const?; nunits, ubytes,
                         var d4 = reinterpret<uint?>(dst + db)
                         let s4 = reinterpret<uint const?>(src + sb)
                         for (c in range64(cols)) {
-                            d4[c * mr + r] = s4[c]
+                            d4[c * mr + r] = s4[c] ^ x4
                         }
                     } elif (colw == 8l) {
                         var d8 = reinterpret<uint64?>(dst + db)
                         let s8 = reinterpret<uint64 const?>(src + sb)
                         for (c in range64(cols)) {
-                            d8[c * mr + r] = s8[c]
+                            d8[c * mr + r] = s8[c] ^ x8
                         }
                     } else {
                         for (c in range64(cols)) {
                             for (t in range64(colw)) {
-                                dst[db + (c * mr + r) * colw + t] = src[sb + c * colw + t]
+                                dst[db + (c * mr + r) * colw + t] = uint8(uint(src[sb + c * colw + t]) ^ xb)
                             }
                         }
                     }
@@ -147,71 +169,95 @@ def private k6_row_fields() : array<RepackField> => [RepackField(src = 0l, width
 def private verbatim_unit_field(width, count : int64) : array<RepackField> => [RepackField(src = 0l, width = width, count = count)]
 
 //! The unit form of a repack: `nunits` units of `qsb` quant bytes as four-byte columns, the scale row's `fields` interleaved
-def private repack_unit_form(var kq : uint8?; var ks : uint8?; nunits, d, mr, qsb, ssb : int64; fields : array<RepackField>) {
-    repack_in_place(kq, ks, d * nunits * qsb, d * nunits * ssb) $(tqp, tsp) {
+def private repack_unit_form(var kq : uint8?; var ks : uint8?; sq, ss : uint8 const?; nunits, d, mr, qsb, ssb : int64; fields : array<RepackField>) {
+    repack_from(kq, ks, sq, ss, d * nunits * qsb, d * nunits * ssb, d, mr) $(tqp, tsp) {
         repack_columns(kq, tqp, nunits, qsb, 4l, d, mr)
         repack_fields(ks, tsp, nunits, ssb, d, mr, fields)
     }
 }
 
 //! One weight tensor's planes ([d rows x n cols] at the pointers) into the grp<mr> interleave the
-//! format's kernels read, in place - the format's `repack_grp` overload through the stamp.
-def repack_kq_grp(fmt : KqFmt; var kq : uint8?; var ks : uint8?; n, d, mr : int64) {   // nolint:STYLE037 - the stamp's ladder, one arm per KqFmt member
+//! format's kernels read - in place, or read from the source planes `sq` / `ss` where given (the
+//! format's `repack_grp` overload through the stamp).
+def repack_kq_grp(fmt : KqFmt; var kq : uint8?; var ks : uint8?; n, d, mr : int64; sq : uint8 const? = null; ss : uint8 const? = null) {   // nolint:STYLE037 - the stamp's ladder, one arm per KqFmt member
     kq_fmt_stamp(fmt) $(F) {
-        repack_grp(kq, ks, n, d, mr, F)
+        repack_grp(kq, ks, sq, ss, n, d, mr, F)
     }
 }
 
-def repack_grp(var _kq : uint8?; var _ks : uint8?; _n, _d, _mr : int64; _f : KqTag_q8) {
+[unused_argument(_sq, _ss)]
+def repack_grp(var _kq : uint8?; var _ks : uint8?; _sq, _ss : uint8 const?; _n, _d, _mr : int64; _f : KqTag_q8) {
     panic("q8 planes repack through repack_q8q8_grp (int8 quants, f32 scales, the bias and k-group axes)")
 }
 
-//! mr-generalized Q8 interleave repack — the q8q8_repack_type(mr) layout for any mr (mr=4
-//! reproduces the old hand arm64-laneq interleave byte-for-byte). Group bytes biased by wbias
-//! (bias128 stamps bake w^0x80); tail rows stay row-major AND unbiased.
-def repack_q8q8_grp(var wp : int8?; var sp : float?; n, d, mr : int64; wbias : int64 = 0l; kgroup : int64 = 4l) {
+//! mr-generalized Q8 interleave repack (the q8q8_repack_type(mr) layout), the scale plane `swidth` bytes a block (4 = f32,
+//! 2 = binary16), read from the source planes `swp` / `ssp` where given, else in place. Group bytes biased by wbias
+//! (bias128: w^0x80) in the interleave's write; tail rows stay row-major AND unbiased.
+def repack_q8q8_planes(var wp : int8?; var sp : uint8?; swidth, n, d, mr : int64; wbias : int64 = 0l; kgroup : int64 = 4l;
+                       swp : int8 const? = null; ssp : uint8 const? = null) {
     // a zero here means the caller read layout numbers a lane context cannot see — name the
     // failure instead of a bare div0
     if (mr <= 0l || kgroup <= 0l) {
         panic("repack_q8q8_grp: mr={mr} kgroup={kgroup} - layout numbers unreadable (pool-lane context globals?)")
     }
+    if (wbias != 0l && wbias != 128l) {
+        panic("repack_q8q8_grp: a bias of {wbias} - the group bytes carry bias128 (the byte xor 0x80) or none")
+    }
     let nb = n / 32l
+    let xb = wbias != 0l ? 0x80u : 0u   //! int8 truncation makes +128 the byte xor 0x80
     unsafe {
         var wb = reinterpret<uint8?>(wp)
-        var sb = reinterpret<uint8?>(sp)
-        repack_in_place(wb, sb, d * n, d * nb * 4l) $(twp, tsp) {
-            repack_columns(wb, twp, 1l, n, kgroup, d, mr)
-            repack_fields(sb, tsp, nb, 4l, d, mr, verbatim_unit_field(4l, 1l))
-        }
-        if (wbias != 0l) {
-            // bias128: one pass over the GROUP region only (tails stay plain s8);
-            // int8 truncation makes +128 the byte xor 0x80
-            for (i in range64((d / mr) * mr * n)) {
-                wp[i] = int8(int(wp[i]) + int(wbias))
-            }
+        repack_from(wb, sp, reinterpret<uint8 const?>(swp), ssp, d * n, d * nb * swidth, d, mr) $(twp, tsp) {
+            repack_columns(wb, twp, 1l, n, kgroup, d, mr, xb)
+            repack_fields(sp, tsp, nb, swidth, d, mr, verbatim_unit_field(swidth, 1l))
         }
     }
+}
+
+//! repack_q8q8_planes over an f32 scale plane
+def repack_q8q8_grp(var wp : int8?; var sp : float?; n, d, mr : int64; wbias : int64 = 0l; kgroup : int64 = 4l) {
+    repack_q8q8_planes(wp, unsafe(reinterpret<uint8?>(sp)), 4l, n, d, mr, wbias, kgroup)
+}
+
+//! repack_q8q8_planes over a binary16 scale plane
+def repack_q8q8_grp(var wp : int8?; var sp : uint16?; n, d, mr : int64; wbias : int64 = 0l; kgroup : int64 = 4l) {
+    repack_q8q8_planes(wp, unsafe(reinterpret<uint8?>(sp)), 2l, n, d, mr, wbias, kgroup)
 }
 
 //! mr-generalized MXFP4 plane repack (mr=4 reproduces the old hand arm64-laneq mx interleave
 //! byte-for-byte): the nibble bytes as four-byte columns per block, mapping byte-for-byte onto
 //! the grp<mr> Q8 order (see expand_mx4_region_q8); the e8m0 scale one byte per block.
-def repack_grp(var np : uint8?; var ep : uint8?; n, d, mr : int64; _f : KqTag_mx4) {
-    repack_unit_form(np, ep, n / KQ_B32_ELEMS, d, mr, MX4_QB, MX4_SB, verbatim_unit_field(MX4_SB, 1l))
+def repack_grp(var np : uint8?; var ep : uint8?; sq, ss : uint8 const?; n, d, mr : int64; _f : KqTag_mx4) {
+    repack_unit_form(np, ep, sq, ss, n / KQ_B32_ELEMS, d, mr, MX4_QB, MX4_SB, verbatim_unit_field(MX4_SB, 1l))
 }
 
 //! mr-generalized per-32 plane repack (grp1 == disk order): quant bytes as four-byte columns in mx4 order; q20 and q10 panic past mr 1
-def repack_grp(var qp : uint8?; var sp : uint8?; n, d, mr : int64;
+def repack_grp(var qp : uint8?; var sp : uint8?; sq, ss : uint8 const?; n, d, mr : int64;
                f : KqTag_q51 | KqTag_iq4nl32 | KqTag_q4032 | KqTag_q5032 | KqTag_mlx4 | KqTag_mlx8 | KqTag_mlx4b | KqTag_mlx8b | KqTag_mlx6b | KqTag_q20 | KqTag_q10) {
     let sg = b32_sgroup(f)
     if (sg > 1l && mr > 1l) {
         panic("repack_grp: a {sg}-block scale group's planes sit in disk order - no grp<{mr}> interleave carries the group's shared unit")
     }
-    repack_unit_form(qp, sp, n / (KQ_B32_ELEMS * sg), d, mr, b32_qb(f) * sg, b32_sb(f), verbatim_unit_field(b32_sb(f), 1l))
+    repack_unit_form(qp, sp, sq, ss, n / (KQ_B32_ELEMS * sg), d, mr, b32_qb(f) * sg, b32_sb(f), verbatim_unit_field(b32_sb(f), 1l))
 }
 
-[unused_argument(kq, ks, n, d, mr, f)]
-def repack_grp(var kq : uint8?; var ks : uint8?; n, d, mr : int64; f : KqTag_iq1s | KqTag_iq1m) {}
+def private grid1_fmt(_f : KqTag_iq1s) : KqFmt => KqFmt.iq1s
+def private grid1_fmt(_f : KqTag_iq1m) : KqFmt => KqFmt.iq1m
+
+//! the 1-bit members keep disk order: in place nothing moves, from the source planes they are copied
+[unused_argument(mr)]
+def repack_grp(var kq : uint8?; var ks : uint8?; sq, ss : uint8 const?; n, d, mr : int64; f : KqTag_iq1s | KqTag_iq1m) {
+    let fmt = grid1_fmt(f)
+    let nsb = n / kq_elems(fmt)
+    unsafe {
+        if (sq != null) {
+            memcpy(kq, sq, d * nsb * kq_qsb(fmt))
+        }
+        if (ss != null) {
+            memcpy(ks, ss, d * kq_sbytes(fmt, nsb))
+        }
+    }
+}
 
 //! the bytes of the decoded scale rows a 1-bit group's panel carries past its weights: iq2xs's grp scale row a superblock and row
 def grid1_scale_panel_bytes(mr, nsb : int64) : int64 => mr * nsb * IQ2XS_SSB
@@ -335,17 +381,17 @@ def private repack_k45_quants(var kq : uint8?; tqp : uint8 const?; nsb, d, mr : 
 //! mr-generalized K-quant plane repack, one overload per format. k4/k5 (kq v2) also DECODE the
 //! 6-bit scale packing into the u8 sc/mn planes — the padded-disk 20B rows and the decoded
 //! 20B/row grp regions share one stride.
-def repack_grp(var kq : uint8?; var ks : uint8?; n, d, mr : int64; _f : KqTag_k4) {
+def repack_grp(var kq : uint8?; var ks : uint8?; sq, ss : uint8 const?; n, d, mr : int64; _f : KqTag_k4) {
     let nsb = n / 256l
-    repack_in_place(kq, ks, d * nsb * K4_QSB, d * nsb * K4_SSB) $(tqp, tsp) {
+    repack_from(kq, ks, sq, ss, d * nsb * K4_QSB, d * nsb * K4_SSB, d, mr) $(tqp, tsp) {
         repack_k45_quants(kq, tqp, nsb, d, mr, K4_QSB)
         repack_k45_scales(ks, tsp, nsb, d, mr)
     }
 }
 
-def repack_grp(var kq : uint8?; var ks : uint8?; n, d, mr : int64; _f : KqTag_k5) {
+def repack_grp(var kq : uint8?; var ks : uint8?; sq, ss : uint8 const?; n, d, mr : int64; _f : KqTag_k5) {
     let nsb = n / 256l
-    repack_in_place(kq, ks, d * nsb * K5_QSB, d * nsb * K5_SSB) $(tqp, tsp) {
+    repack_from(kq, ks, sq, ss, d * nsb * K5_QSB, d * nsb * K5_SSB, d, mr) $(tqp, tsp) {
         repack_k45_quants(kq, tqp, nsb, d, mr, K5_QSB)
         repack_k45_scales(ks, tsp, nsb, d, mr)
     }
@@ -354,9 +400,9 @@ def repack_grp(var kq : uint8?; var ks : uint8?; n, d, mr : int64; _f : KqTag_k5
 //! k6: the disk ql nibbles re-paired into four-byte columns of (blk, j), the qh two-bit tops
 //! re-packed per sub-block into the high plane; the k6 scale row verbatim.
 [arch(at = "../ARCHITECTURE_CPU_KERNELS.md#kq-subblock-planes")]
-def repack_grp(var kq : uint8?; var ks : uint8?; n, d, mr : int64; _f : KqTag_k6) {
+def repack_grp(var kq : uint8?; var ks : uint8?; sq, ss : uint8 const?; n, d, mr : int64; _f : KqTag_k6) {
     let nsb = n / 256l
-    repack_in_place(kq, ks, d * nsb * K6_QSB, d * nsb * K6_SSB) $(tqp, tsp) {
+    repack_from(kq, ks, sq, ss, d * nsb * K6_QSB, d * nsb * K6_SSB, d, mr) $(tqp, tsp) {
         repack_k6_quants(kq, tqp, nsb, d, mr)
         repack_fields(ks, tsp, nsb, K6_SSB, d, mr, k6_row_fields())
     }
@@ -401,37 +447,37 @@ def private repack_k6_quants(var kq : uint8?; tqp : uint8 const?; nsb, d, mr : i
 
 //! q40: the disk bytes already carry the k / k+16 nibble pairing, so the quants are a pure
 //! column gather; scales interleave per block: [blk 0..7][mr x f16 d].
-def repack_grp(var kq : uint8?; var ks : uint8?; n, d, mr : int64; _f : KqTag_q40) {
-    repack_unit_form(kq, ks, n / KQ_SB_ELEMS, d, mr, Q40_QSB, Q40_SSB, verbatim_unit_field(2l, 8l))
+def repack_grp(var kq : uint8?; var ks : uint8?; sq, ss : uint8 const?; n, d, mr : int64; _f : KqTag_q40) {
+    repack_unit_form(kq, ks, sq, ss, n / KQ_SB_ELEMS, d, mr, Q40_QSB, Q40_SSB, verbatim_unit_field(2l, 8l))
 }
 
 //! iq4nl: q40's plane shapes byte for byte.
-def repack_grp(var kq : uint8?; var ks : uint8?; n, d, mr : int64; _f : KqTag_iq4nl) {
-    repack_grp(kq, ks, n, d, mr, KqTag_q40())
+def repack_grp(var kq : uint8?; var ks : uint8?; sq, ss : uint8 const?; n, d, mr : int64; _f : KqTag_iq4nl) {
+    repack_grp(kq, ks, sq, ss, n, d, mr, KqTag_q40())
 }
 
 [arch(at="../ARCHITECTURE_ENGINE_FORMATS_NV4.md#nv4-planes")]
-def repack_grp(var kq : uint8?; var ks : uint8?; n, d, mr : int64; _f : KqTag_nv4) {
-    repack_unit_form(kq, ks, n / KQ_SB_ELEMS, d, mr, NV4_QSB, NV4_SSB, verbatim_unit_field(2l, 8l))
+def repack_grp(var kq : uint8?; var ks : uint8?; sq, ss : uint8 const?; n, d, mr : int64; _f : KqTag_nv4) {
+    repack_unit_form(kq, ks, sq, ss, n / KQ_SB_ELEMS, d, mr, NV4_QSB, NV4_SSB, verbatim_unit_field(2l, 8l))
 }
 
 //! iq4xs: the q40 quant gather (the disk k/k+16 pairing IS the k4 tiling) and the k4 row over
 //! the DECODED 20B scale row (its pad bytes are zero on the plane, so verbatim lands them).
-def repack_grp(var kq : uint8?; var ks : uint8?; n, d, mr : int64; _f : KqTag_iq4xs) {
-    repack_column_form(kq, ks, n, d, mr, IQ4XS_QSB, IQ4XS_SSB)
+def repack_grp(var kq : uint8?; var ks : uint8?; sq, ss : uint8 const?; n, d, mr : int64; _f : KqTag_iq4xs) {
+    repack_column_form(kq, ks, sq, ss, n, d, mr, IQ4XS_QSB, IQ4XS_SSB)
 }
 
 //! iq3s4: iq4xs's plane pair exactly (the k4 nibble tiling under the 20B signed-sub-scale row).
-def repack_grp(var kq : uint8?; var ks : uint8?; n, d, mr : int64; _f : KqTag_iq3s4) {
-    repack_grp(kq, ks, n, d, mr, KqTag_iq4xs())
+def repack_grp(var kq : uint8?; var ks : uint8?; sq, ss : uint8 const?; n, d, mr : int64; _f : KqTag_iq3s4) {
+    repack_grp(kq, ks, sq, ss, n, d, mr, KqTag_iq4xs())
 }
 
 //! k3: qs and hmask re-packed per sub-block into four-byte columns (the 2-bit lanes and the
 //! high bits gathered per column); scales interleave as k6's row ([16 x mr int8][mr x f16 d]).
 [arch(at = "../ARCHITECTURE_CPU_KERNELS.md#kq-subblock-planes")]
-def repack_grp(var kq : uint8?; var ks : uint8?; n, d, mr : int64; _f : KqTag_k3) {
+def repack_grp(var kq : uint8?; var ks : uint8?; sq, ss : uint8 const?; n, d, mr : int64; _f : KqTag_k3) {
     let nsb = n / 256l
-    repack_in_place(kq, ks, d * nsb * K3_QSB, d * nsb * K3_SSB) $(tqp, tsp) {
+    repack_from(kq, ks, sq, ss, d * nsb * K3_QSB, d * nsb * K3_SSB, d, mr) $(tqp, tsp) {
         repack_k3_quants(kq, tqp, nsb, d, mr)
         repack_fields(ks, tsp, nsb, K3_SSB, d, mr, k6_row_fields())
     }
@@ -472,44 +518,44 @@ def private repack_k3_quants(var kq : uint8?; tqp : uint8 const?; nsb, d, mr : i
 
 // the column-form formats: the whole quant row as four-byte columns (qs, qh, sign, aux and grid
 // bytes stay in place per column - the kernels compose per block), the k4 row for the scales
-def private repack_column_form(var kq : uint8?; var ks : uint8?; n, d, mr, qsb, ssb : int64) {
-    repack_unit_form(kq, ks, n / KQ_SB_ELEMS, d, mr, qsb, ssb, k4_row_fields())
+def private repack_column_form(var kq : uint8?; var ks : uint8?; sq, ss : uint8 const?; n, d, mr, qsb, ssb : int64) {
+    repack_unit_form(kq, ks, sq, ss, n / KQ_SB_ELEMS, d, mr, qsb, ssb, k4_row_fields())
 }
 
 //! iq3s: 26 four-byte columns of [qs 64][qh 8][signs 32], the k4 scale row.
-def repack_grp(var kq : uint8?; var ks : uint8?; n, d, mr : int64; _f : KqTag_iq3s) {
-    repack_column_form(kq, ks, n, d, mr, IQ3S_QSB, IQ3S_SSB)
+def repack_grp(var kq : uint8?; var ks : uint8?; sq, ss : uint8 const?; n, d, mr : int64; _f : KqTag_iq3s) {
+    repack_column_form(kq, ks, sq, ss, n, d, mr, IQ3S_QSB, IQ3S_SSB)
 }
 
 //! k2: the qs bytes as 16 four-byte columns (the 2-bit lanes stay in place - the kernels shift
 //! per group); the scale row interleaves FIELD-MAJOR as [16 sc/min bytes x mr][mr x f16 d]
 //! [mr x f16 dmin] (contiguous d rows for the emitter's f16 vector loads).
-def repack_grp(var kq : uint8?; var ks : uint8?; n, d, mr : int64; _f : KqTag_k2) {
-    repack_unit_form(kq, ks, n / KQ_SB_ELEMS, d, mr, K2_QSB, K2_SSB, [RepackField(src = 4l, width = 1l, count = 16l), RepackField(src = 0l, width = 2l, count = 1l), RepackField(src = 2l, width = 2l, count = 1l)])
+def repack_grp(var kq : uint8?; var ks : uint8?; sq, ss : uint8 const?; n, d, mr : int64; _f : KqTag_k2) {
+    repack_unit_form(kq, ks, sq, ss, n / KQ_SB_ELEMS, d, mr, K2_QSB, K2_SSB, [RepackField(src = 4l, width = 1l, count = 16l), RepackField(src = 0l, width = 2l, count = 1l), RepackField(src = 2l, width = 2l, count = 1l)])
 }
 
 def private tern_fmt(_f : KqTag_tq2) : KqFmt => KqFmt.tq2
 def private tern_fmt(_f : KqTag_tq1) : KqFmt => KqFmt.tq1
 
 //! the ternary members: the quant row as four-byte columns (tq2's 16 are k2's, tq1's 13), the scale row [mr x f16 d] alone.
-def repack_grp(var kq : uint8?; var ks : uint8?; n, d, mr : int64; f : KqTag_tq2 | KqTag_tq1) {
-    repack_unit_form(kq, ks, n / KQ_SB_ELEMS, d, mr, kq_qsb(tern_fmt(f)), kq_ssb(tern_fmt(f)), verbatim_unit_field(2l, 1l))
+def repack_grp(var kq : uint8?; var ks : uint8?; sq, ss : uint8 const?; n, d, mr : int64; f : KqTag_tq2 | KqTag_tq1) {
+    repack_unit_form(kq, ks, sq, ss, n / KQ_SB_ELEMS, d, mr, kq_qsb(tern_fmt(f)), kq_ssb(tern_fmt(f)), verbatim_unit_field(2l, 1l))
 }
 
 //! iq2s: 18 four-byte columns of [idx 32][signs 32][qh 8], the k4 row with 16 strips.
-def repack_grp(var kq : uint8?; var ks : uint8?; n, d, mr : int64; _f : KqTag_iq2s) {
-    repack_column_form(kq, ks, n, d, mr, IQ2S_QSB, IQ2S_SSB)
+def repack_grp(var kq : uint8?; var ks : uint8?; sq, ss : uint8 const?; n, d, mr : int64; _f : KqTag_iq2s) {
+    repack_column_form(kq, ks, sq, ss, n, d, mr, IQ2S_QSB, IQ2S_SSB)
 }
 
 //! iq2xs: 16 four-byte columns of the u16 qs words (a word's two bytes share a column), the
 //! k4 row with 16 strips.
-def repack_grp(var kq : uint8?; var ks : uint8?; n, d, mr : int64; _f : KqTag_iq2xs) {
-    repack_column_form(kq, ks, n, d, mr, IQ2XS_QSB, IQ2XS_SSB)
+def repack_grp(var kq : uint8?; var ks : uint8?; sq, ss : uint8 const?; n, d, mr : int64; _f : KqTag_iq2xs) {
+    repack_column_form(kq, ks, sq, ss, n, d, mr, IQ2XS_QSB, IQ2XS_SSB)
 }
 
 //! iq2xxs: 16 four-byte columns of [grid bytes][aux32] per block, the k4 row with 16 strips.
-def repack_grp(var kq : uint8?; var ks : uint8?; n, d, mr : int64; _f : KqTag_iq2xxs) {
-    repack_column_form(kq, ks, n, d, mr, IQ2XXS_QSB, IQ2XXS_SSB)
+def repack_grp(var kq : uint8?; var ks : uint8?; sq, ss : uint8 const?; n, d, mr : int64; _f : KqTag_iq2xxs) {
+    repack_column_form(kq, ks, sq, ss, n, d, mr, IQ2XXS_QSB, IQ2XXS_SSB)
 }
 
 // ===== grp<mr> panel unpack (the byte-expanded tile form the kq stamps load) =====
@@ -548,8 +594,8 @@ def unpack_iq3s_panel_grp(kqg : uint8 const?; var dst : uint8?; mr, nsb : int64)
 }
 
 //! iq3xxs: 24 four-byte columns of [qs][aux] per block, the k4 scale row (d halved, strips, pads).
-def repack_grp(var kq : uint8?; var ks : uint8?; n, d, mr : int64; _f : KqTag_iq3xxs) {
-    repack_column_form(kq, ks, n, d, mr, IQ3XXS_QSB, IQ3XXS_SSB)
+def repack_grp(var kq : uint8?; var ks : uint8?; sq, ss : uint8 const?; n, d, mr : int64; _f : KqTag_iq3xxs) {
+    repack_column_form(kq, ks, sq, ss, n, d, mr, IQ3XXS_QSB, IQ3XXS_SSB)
 }
 
 //! iq3xxs panel unpack: the halved-grid gather + ksigns sign apply, packed grp planes -> the

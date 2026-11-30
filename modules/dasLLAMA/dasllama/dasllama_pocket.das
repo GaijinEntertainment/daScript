@@ -13,6 +13,7 @@ require daslib/archive
 require daslib/math_bits   // float_bits_to_uint
 require dasllama/dasllama_gguf
 require dasllama/dasllama_common   // reserve_resize
+require dasllama/dasllama_lever   // with_put_back: a voice state dropped on a panic
 require dasllama/dasllama_math
 require dasllama/dasllama_plane
 require dasllama/dasllama_image
@@ -240,7 +241,6 @@ struct PocketModel {
     byte_fallback : bool
     q8 : bool                // the lane this model serves: the GEMM weights as Q8_0 quants, or f32
     dev_backend : TowerDev   //! the GPU home this image was staged for: its seat-served K-quant planes sit in disk order; `none` on a CPU image
-    host_weights : bool      //! a cell's mint (`set_tts_host_weights_`): the weights its device block replaces are held too
     dev_layout : uint64      //! the layout of the device block this image carries (`set_pocket_block_layout`); 0 on a CPU image
     blob : PlaneF = PlaneF()
     qblob : PlaneI8 = PlaneI8()
@@ -277,7 +277,7 @@ def weights_walk(var io : TtsBlobIo; var m : PocketModel) {
 
 // serialize_image_meta covers 47 fields and the reserved ids' array; the voice tables (views bound from their spans, and
 // what a run registers), image_map and image_bytes are the deliberate skips
-let private POCKET_META_FIELDS = 49 + 6
+let private POCKET_META_FIELDS = 48 + 6
 let POCKET_ARCH = "pocket-tts"              //!< a Pocket GGUF's `general.architecture`
 let POCKET_IMAGE_PREFIX = "pocket-"         //!< every lane tag of the family starts with it
 let POCKET_IMAGE_TAG = "pocket-native"     //!< the unpinned lane: a file's own quants, K-quant planes included
@@ -335,7 +335,6 @@ def private serialize_image_meta(var arch : Archive; var m : PocketModel) {
     arch |> serialize_raw(m.byte_fallback)
     arch |> serialize_raw(m.q8)
     arch |> serialize_raw(m.dev_backend)
-    arch |> serialize_raw(m.host_weights)
     arch |> serialize_raw(m.dev_layout)
 }
 
@@ -387,7 +386,7 @@ def set_pocket_block_layout(layout : uint64) : uint64 {
 
 //! The family's GPU flavor seat (`ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block`): the registered driver's backend, whether
 //! its seats serve the unpinned lane (`serves`, the lane's native flag), and its bake
-[tower_flavor(family = "pocket", model = "PocketModel")]
+[tower_flavor(family = "pocket", model = "PocketModel", form = "staging")]
 struct PocketFlavor {}
 
 //! the flavor a load takes on the lane (`native`: the unpinned lane): the driver's where its seats serve it, else `none`, the CPU image
@@ -395,8 +394,8 @@ def pocket_dev_flavor(native : bool) : TowerDev => tower_dev_flavor(g_pocket_fla
 
 //! a GPU image's stage reaching its CPU body refuses: the image holds that stage's weights in its device block alone; "" refuses nothing
 def private pocket_cpu_refuse(m : PocketModel; stage : string) {
-    if (!empty(stage) && m.devplan.n > 0l && !m.host_weights) {
-        panic("dasLLAMA pocket: the {stage} did not run on the device - a GPU image never runs on the CPU (the seat's log line names the reason; with the tower knob off, load the source model: it maps the CPU image)")
+    if (!empty(stage) && m.devplan.n > 0l) {
+        panic("dasLLAMA pocket: the {stage} did not run on the device - a GPU image never runs on the CPU (the seat's log line names the reason; for the CPU home, load the source model on the CPU home: it maps the CPU image)")
     }
 }
 
@@ -404,8 +403,7 @@ def private pocket_cpu_refuse(m : PocketModel; stage : string) {
 //! reads no lane) refuses at a synthesis's entry, before the voice table's walk holds its lock and
 //! before any scratch is touched
 def private pocket_entry_refuse(m : PocketModel) {
-    return if (m.devplan.n == 0l || m.host_weights
-        || (g_pocket_flavor.backend != TowerDev.none && g_pocket_flavor.backend == m.dev_backend
+    return if (m.devplan.n == 0l || (g_pocket_flavor.backend != TowerDev.none && g_pocket_flavor.backend == m.dev_backend
             && invoke(g_pocket_flavor.serves, true)))
     pocket_cpu_refuse(m, "synthesis")
 }
@@ -650,7 +648,7 @@ def private read_linear(m : GGUFMeta; bytes : array<uint8> | #; prefix : string;
     }
     if (g_stage_q8 && is_q8_tensor(m, wname)) {
         // a vector-only layer the file stores Q8_0 (the flow head) takes the blocks too: its GEMV runs on the q8 lane
-        q8_matrix_read(m, bytes, wname, l.nin, l.nout, l.wq, l.wqs, g_stage_repack)
+        q8_matrix_read(m, bytes, wname, l.nin, l.nout, l.wq, l.wqs, l.wqh, g_stage_repack)
         l.q8 = true
         return <- l
     }
@@ -781,8 +779,15 @@ def private read_transformer(m : GGUFMeta; bytes : array<uint8> | #; prefix : st
 // MLP, then the variance-scaled norm - the reference's `_rms_norm`, a variance with N - 1
 def private time_embed_at(m : GGUFMeta; bytes : array<uint8> | #; prefix : string; t : double) : array<float> {
     var inscope freqs <- read_arr(m, bytes, "{prefix}.freqs")
-    var inscope w1 <- read_linear(m, bytes, "{prefix}.mlp.0", true)
-    var inscope w2 <- read_linear(m, bytes, "{prefix}.mlp.2", true)
+    let staged = g_stage_repack
+    g_stage_repack = g_stage_q8 && select_matmul_backend_for_load_()   // the MLP runs here, on the CPU kernels: their layout
+    var inscope w1 <- tower_dev_staged(TowerDev.none)  {   // ... and their form, whichever staging holds the model
+        return <- read_linear(m, bytes, "{prefix}.mlp.0", true)
+    }
+    var inscope w2 <- tower_dev_staged(TowerDev.none)  {
+        return <- read_linear(m, bytes, "{prefix}.mlp.2", true)
+    }
+    g_stage_repack = staged
     var inscope alpha <- read_arr(m, bytes, "{prefix}.mlp.3.alpha")
     let half = long_length(freqs)
     var inscope emb : array<float>
@@ -968,7 +973,7 @@ def private read_text_table(g : GGUFMeta; bytes : array<uint8> | #; var m : Pock
     if (m.text_proj.nout != d || long_length(m.text_low.a) % m.text_proj.nin != 0l) {
         panic("dasLLAMA pocket: the text table's projection is [{m.text_proj.nout}][{m.text_proj.nin}] over a table of {long_length(m.text_low.a)} values; the backbone is {d} wide")
     }
-    linear_prepare(m.text_proj, true)
+    linear_prepare(m.text_proj, true, host_read = true)
 }
 
 [arch(at="../ARCHITECTURE_POCKET.md#pocket-one-step-head"), arch(at="../ARCHITECTURE_POCKET.md#pocket-chunker")]
@@ -1070,9 +1075,9 @@ def stage_pocket(path : string; q8, native : bool) : PocketStaging {
     st.native = native
     g_stage_q8 = q8
     g_stage_native = native
-    // the backend is selected for any quantized lane; its q8 layout may want a repack (g_stage_repack), and the
-    // K-quant planes repack wherever it carries kq kernels - linear_take_kq asks that itself
-    let selected = (q8 || native) ? select_matmul_backend_for_load_() : false
+    // the q8 planes repack where `tts_stage_repacks` says so; the K-quant planes repack on a CPU staging wherever the
+    // backend carries kq kernels - linear_take_kq asks that itself
+    let selected = (q8 || native) && tts_stage_repacks()
     g_stage_repack = q8 && selected
     st.e.dev_backend = tower_staging_dev()
     let kq_cpu = kernel_backend_has_kq() ? "repacked for {active_kernel_backend()}" : "in disk order (the portable GEMV)"
@@ -1089,10 +1094,7 @@ def stage_pocket(path : string; q8, native : bool) : PocketStaging {
     if (st.e.dev_backend != TowerDev.none) {
         tower_bake_block(g_pocket_flavor, st, spent, "pocket")
         st.e.dev_layout = g_pocket_block_layout
-        st.e.host_weights = tts_host_weights_()
-        if (!st.e.host_weights) {
-            io.spent = unsafe(addr(spent))
-        }
+        io.spent = unsafe(addr(spent))
     }
     weights_walk(io, st.e)
     return <- st
@@ -1190,7 +1192,6 @@ def bake_pocket_image(path, out : string; q8, native : bool) : bool {
 //! file names its lane, and the gguf is not needed. The roster's states are built on first use.
 [arch(at="../ARCHITECTURE_POCKET.md#pocket-image")]
 def load_pocket(path : string) : PocketModel {
-    tts_host_weights_refuse_load("dasLLAMA pocket")
     bump_weights_epoch()   //! the previous model's GPU slabs drop before this one's weights can land at their addresses
     let q8 = pocket_serve_q8_()
     let native = pocket_serves_native()
@@ -1198,8 +1199,8 @@ def load_pocket(path : string) : PocketModel {
         pocket_pin_not_applied()
     }
     let lane = image_path_lane(path, pocket_tag(q8, native), POCKET_IMAGE_PREFIX)
-    let dev = path |> ends_with(".dlim") ? TowerDev.none : pocket_dev_flavor(native)
-    let tag = path |> ends_with(".dlim") ? named_image_tag(path, lane) : tower_dev_tag(lane, dev)
+    let dev = path |> ends_with(".dlim") ? tower_dlim_dev(g_pocket_flavor) : pocket_dev_flavor(native)
+    let tag = tower_dev_tag(lane, dev)
     var inscope m <- load_staged_image(path, tag, "pocket", "source gguf", type<PocketModel>, $ {
         return <- stage_pocket_served(path, q8, native)
     }, $(t : PocketModel) => tower_block_current(t, g_pocket_block_layout), $(t : PocketModel; src : string) {
@@ -2372,8 +2373,29 @@ def pocket_speak(var m : PocketModel; chunk : string; voice : string; temp : flo
     rng_seed(sc.rng, seed)
     var inscope none : array<float>
     var frames = 0l
-    m.voice_states |> get(voice) $(var vs) {
+    pocket_with_voice_state(m, voice) $(var vs) {
         frames = pocket_synthesize(m, ids, vs, temp, fae, none, none, tm, sc)
     }
     return frames
+}
+
+//! `blk` over voice `name`'s held state, taken out of `voice_states` while it runs: a panic inside (a home's refusal) drops
+//! the state and leaves the table unlocked - a `get` block would keep it locked, and the model's delete would fail
+def pocket_with_voice_state(var m : PocketModel; name : string; blk : block<(var vs : PocketVoiceState) : void>) {
+    var vs : PocketVoiceState
+    m.voice_states |> get(name) $(var held) {
+        delete vs
+        vs <- held
+    }
+    m.voice_states |> erase(name)
+    var done = false
+    with_put_back($ {
+        if (!done) {
+            delete vs
+        }
+    }) {
+        invoke(blk, vs)
+        done = true
+    }
+    m.voice_states[name] <- vs
 }

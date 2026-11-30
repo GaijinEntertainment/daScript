@@ -46,13 +46,13 @@ struct private LayoutSizes {
     iq4nl32_n : int64
     q4032_n : int64
     q5032_n : int64
-    pleq8_n : int64   // the dedicated q8 plane holding ONLY the PLE table (fp32/q4 serving)
+    pleq8_n : int64   // the dedicated q8 plane holding ONLY the PLE table (fp32 serving)
 }
 
 // The big-weight layout cursors: one element cursor per storage plane. kq_take advances the
 // cursor a weight's format tag selects, so layout_offsets stays a single linear walk.
 struct private KqCursors {
-    wo : int64   // qblob / wblob / q4blob (the classic parallel-offset region)
+    wo : int64   // qblob / wblob (the classic parallel-offset region)
     @safe_when_uninitialized kq : int64[KQ_FMT_COUNT]   // the lattice planes, by int(KqFmt)
     q51 : int64
     iq4nl32 : int64
@@ -93,8 +93,8 @@ def private kq_take(var cur : KqCursors; f : KqFmt; n : int64) : int64 {
 
 
 
-var private g_blob_scale_plane : BlobScalePlaneFn
-var private g_devw_kq_mirror : DevwKqMirrorFn
+var private g_blob_scale_land : BlobScaleLandFn
+var private g_blob_scale_bytes : BlobScaleBytesFn
 
 // Fill the dense FFN offset tables (w1/w2/w3), each a contiguous per-layer region. Per-layer FFN
 // width (gemma-4 E2B) reads t.ffn_w; empty = uniform `hidden`. dense_below >= 0 limits the dense
@@ -122,7 +122,7 @@ var private g_blob_hooks_set = false
 
 
 // Fill both offset tables from the config; return the element counts of each region. Offsets are
-// 32-aligned (every dim/kv/hidden is a multiple of 32), so Q8/Q4 scale/byte indices divide cleanly.
+// 32-aligned (every dim/kv/hidden is a multiple of 32), so Q8 scale indices divide cleanly.
 // Attention tensors get PER-LAYER offsets (shapes differ per layer class on gemma4).
 def private layout_offsets(var t : Model) : LayoutSizes {   // nolint:STYLE037,STYLE038 — one linear offset walk; every region's offset depends on the running cursor
     let c = t.config
@@ -234,9 +234,9 @@ def private layout_offsets(var t : Model) : LayoutSizes {   // nolint:STYLE037,S
         fo += c.n_embd_per_layer
         t.ple_post_off = fo
         fo += layers * dim
-        if (t.ple_model_bf16) {
+        if (t.ple_model_bf16 || t.ple_model_f16) {   //! the f16 rows ride `ple16blob` from 0, sized at the load
             t.ple_model_off = 0l
-            bf16 = dim * c.n_embd_per_layer * layers
+            bf16 = t.ple_model_bf16 ? dim * c.n_embd_per_layer * layers : 0l
         } else {
             t.ple_model_off = fo
             fo += dim * c.n_embd_per_layer * layers
@@ -373,28 +373,25 @@ def private layout_offsets(var t : Model) : LayoutSizes {   // nolint:STYLE037,S
     }
     if (c.shared_weights) {
         if (t.cls_q8) {
-            // tied Q8: the classifier transcode + the linear embedding copy the row reads dequant from
+            // tied Q8: ONE plane copy, the classifier's transcode, serves the matmul and the embedding row reads
             t.wcls_off = cur.wo
-            cur.wo += c.vocab_size * dim
-            t.emb_q8_off = cur.wo
             cur.wo += c.vocab_size * dim
         } elif (cls_kq(t)) {
             // tied K-quant: ONE plane copy serves both the classifier matmul and the embedding row reads
             t.wcls_off = kq_take(cur, t.emb_fmt, c.vocab_size * dim)
-        } elif (t.cls_q8_copy) {
-            t.wcls_off = cur.wo
-            cur.wo += c.vocab_size * dim
         } else {
             t.wcls_off = 0l   // unused — the classifier reads the fp32 embedding from fblob
         }
     } else {
         t.wcls_off = kq_take(cur, t.wcls_fmt, c.vocab_size * dim)
         t.emb_kq_off = emb_kq(t) ? kq_take(cur, t.emb_fmt, c.vocab_size * dim) : -1l
-        if (t.emb_q8) {
-            // untied Q8: the embedding's own linear copy, beside the separately quantized classifier
-            t.emb_q8_off = cur.wo
-            cur.wo += c.vocab_size * dim
-        }
+    }
+    if (t.cls_q8) {
+        t.emb_q8_off = t.wcls_off
+    } elif (t.emb_q8) {
+        //! the q8 table's disk-order rows the embed dequants: an untied table's, or an embedding model's only copy
+        t.emb_q8_off = cur.wo
+        cur.wo += c.vocab_size * dim
     }
     if (c.hyper_conn) {   // qwen4exp mixers: two sites per layer (attn, ffn) + the head; norms and inject f32, down/up q8
         let hcd = hc_dim(c)
@@ -465,86 +462,108 @@ def private layout_offsets(var t : Model) : LayoutSizes {   // nolint:STYLE037,S
 }
 
 
-//! Load a llama2.c checkpoint: 7-int32 header, then fp32 weights in fixed file order. Distributes
-//! them into the split fp32 layout (embedding + norms -> fblob, the 2D matrices -> wblob).
-def load_checkpoint(path : string) : Model {
-    let HEADER_INTS = 7
-    let HEADER_BYTES = 28
-    var t = Model()
-    t.quant = QuantMode.fp32
-    let f = fopen(path, "rb")
-    if (f == null) {
-        panic("dasLLAMA: cannot open checkpoint '{path}'")
+//! Load a llama2.c checkpoint: the 7-int32 header, then fp32 weights in fixed file order, read through the meta
+//! `with_llama2c_checkpoint` builds over them - the q8 form on the CPU home is the streamed mint into memory
+def load_checkpoint(path : string; mode : QuantMode = QuantMode.q8) : Model => <- load_gguf(path, mode)
+
+let private LLAMA2C_HEADER_BYTES = 28l
+
+//! a llama2.c checkpoint: a `.bin` file of the 7-int32 header and its fp32 weights
+def llama2c_checkpoint(path : string) : bool => ends_with(path, ".bin") && stat(path).is_reg
+
+//! the checkpoint at `path` mapped, its meta built over the file's fp32 weights under the llama arch's tensor names, and `blk`
+//! invoked with the meta and the bytes its KVs live in; the mapping dies when `blk` returns
+def with_llama2c_checkpoint(path : string; blk : block<(m : GGUFMeta; bytes : array<uint8>) : void>) {
+    var bases : array<void?>
+    var sizes : array<int64>
+    var inscope files <- [path]
+    gguf_map_shards(files, 0, bases, sizes) {
+        var synth : array<uint8>
+        var m <- llama2c_meta(path, bases[0], sizes[0], synth)
+        synth |> push(0u8)
+        m.shard_base := bases
+        m.shard_base |> push(unsafe(addr<void?>(synth[0])))
+        m.shard_size := sizes
+        m.shard_size |> push(long_length(synth))
+        m.shard_data_off <- [LLAMA2C_HEADER_BYTES, 0l]
+        invoke(blk, m, synth)
+        m.shard_base |> clear()
+        delete m
+        delete synth
     }
-    fmap(f) $(var bytes : array<uint8>#) {
-        if (length(bytes) < HEADER_BYTES) {
-            panic("dasLLAMA: checkpoint too small")
-        }
-        unsafe {
-            let hdr = temp_array(addr < int? >(bytes[0]), HEADER_INTS, type<int>)
-            t.config.dim = int64(hdr[0])
-            t.config.hidden_dim = int64(hdr[1])
-            t.config.n_layers = int64(hdr[2])
-            t.config.n_heads = int64(hdr[3])
-            t.config.n_kv_heads = int64(hdr[4])
-            let vocab = hdr[5]
-            t.config.seq_len = int64(hdr[6])
-            // negative vocab is llama2.c's signal for unshared classifier weights
-            t.config.shared_weights = vocab > 0
-            t.config.vocab_size = int64(vocab > 0 ? vocab : -vocab)
-        }
-        t.config.head_size = t.config.dim / t.config.n_heads
-        t.config.kv_dim = (t.config.dim * t.config.n_kv_heads) / t.config.n_heads
-        t.config.rope_freq_base = 10000.0  // llama2.c checkpoints predate configurable θ
-        // resolve the swa-θ sentinel like load_gguf does, so code (or a test) that forces
-        // sliding_window on afterwards ropes those layers at the real θ, not 0
-        t.config.rope_freq_base_swa = t.config.rope_freq_base
-        let sz = layout_offsets(t)
-        reserve_resize(t.fblob, sz.fblob_n)
-        reserve_resize(t.wblob, sz.wblob_n)
-        let c = t.config
-        let dim = c.dim
-        let hidden = c.hidden_dim
-        let layers = c.n_layers
-        let kv = c.kv_dim
-        let qd = c.n_heads * c.head_size
-        unsafe {
-            let n_floats = (length(bytes) - HEADER_BYTES) / 4
-            let src = temp_array(addr < float? >(bytes[HEADER_BYTES]), n_floats, type<float>)
-            // file order: emb, rms_att, wq, wk, wv, wo, rms_ffn, w1, w2, w3, rms_final, freq_cis, [wcls]
-            // (uniform llama geometry: each kind's region base is its layer-0 offset)
-            var fc = 0l
-            copy_floats(src, fc, t.fblob, t.tok_emb_off, c.vocab_size * dim)
-            fc += c.vocab_size * dim
-            copy_floats(src, fc, t.fblob, t.rms_att_off, layers * dim)
-            fc += layers * dim
-            copy_floats(src, fc, t.wblob, t.wq_offs[0], layers * dim * qd)
-            fc += layers * dim * qd
-            copy_floats(src, fc, t.wblob, t.wk_offs[0], layers * dim * kv)
-            fc += layers * dim * kv
-            copy_floats(src, fc, t.wblob, t.wv_offs[0], layers * dim * kv)
-            fc += layers * dim * kv
-            copy_floats(src, fc, t.wblob, t.wo_offs[0], layers * qd * dim)
-            fc += layers * qd * dim
-            copy_floats(src, fc, t.fblob, t.rms_ffn_off, layers * dim)
-            fc += layers * dim
-            copy_floats(src, fc, t.wblob, t.w1_offs[0], layers * dim * hidden)
-            fc += layers * dim * hidden
-            copy_floats(src, fc, t.wblob, t.w2_offs[0], layers * hidden * dim)
-            fc += layers * hidden * dim
-            copy_floats(src, fc, t.wblob, t.w3_offs[0], layers * dim * hidden)
-            fc += layers * dim * hidden
-            copy_floats(src, fc, t.fblob, t.rms_final_off, dim)
-            fc += dim
-            fc += c.seq_len * c.head_size   // skip old freq_cis (real + imag halves)
-            if (!c.shared_weights) {
-                copy_floats(src, fc, t.wblob, t.wcls_off, c.vocab_size * dim)
-            }
+    bases |> clear()
+    delete bases
+    delete sizes
+}
+
+//! one fp32 tensor of the checkpoint at float `at` past the header, `at` moved past it
+def private llama2c_tensor(var m : GGUFMeta; name : string; dims : array<int64>; var at : int64&) {
+    var n = 1l
+    for (d in dims) {
+        n *= d
+    }
+    var ti = GGUFTensorInfo(name = name, ggml_type = GGML_TYPE_F32, offset = at * 4l, n_elem = n, shard = 0)
+    ti.dims := dims
+    m.tensors |> emplace(ti)
+    at += n
+}
+
+//! a per-layer kind of the checkpoint: every layer's `blk.<l>.<name>.weight` back to back
+def private llama2c_layers(var m : GGUFMeta; name : string; dims : array<int64>; layers : int64; var at : int64&) {
+    for (l in range64(layers)) {
+        llama2c_tensor(m, "blk.{l}.{name}.weight", dims, at)
+    }
+}
+
+//! The meta of the checkpoint mapped at `base`: the llama KVs its header names written to `synth`, and its tensors in the file's
+//! order - emb, rms_att, wq, wk, wv, wo, rms_ffn, w1, w2, w3, rms_final, freq_cis (skipped), the classifier where unshared
+def private llama2c_meta(path : string; base : void?; size : int64; var synth : array<uint8>) : GGUFMeta {
+    if (size < LLAMA2C_HEADER_BYTES) {
+        panic("dasLLAMA: checkpoint '{path}' is too small")
+    }
+    var m = GGUFMeta(alignment = 32l)
+    var h : int64[7]
+    unsafe {
+        let hp = reinterpret<int const?>(base)
+        for (i in range(7)) {
+            h[i] = int64(hp[i])
         }
     }
-    fclose(f)
-    resolve_arch(t, "llama")   // llama2.c checkpoints are always the llama arch — bind its blocks
-    return <- t
+    let dim = h[0]
+    let hidden = h[1]
+    let layers = h[2]
+    let hs = dim / h[3]
+    let kv = hs * h[4]
+    let vocab = abs(h[5])   // a negative vocab is llama2.c's mark of an unshared classifier
+    gguf_kv_put_str(m, synth, "general.architecture", "llama")
+    gguf_kv_put_int(m, synth, "llama.context_length", h[6])
+    gguf_kv_put_int(m, synth, "llama.embedding_length", dim)
+    gguf_kv_put_int(m, synth, "llama.block_count", layers)
+    gguf_kv_put_int(m, synth, "llama.feed_forward_length", hidden)
+    gguf_kv_put_int(m, synth, "llama.attention.head_count", h[3])
+    gguf_kv_put_int(m, synth, "llama.attention.head_count_kv", h[4])
+    gguf_kv_put_int(m, synth, "llama.rope.dimension_count", hs)
+    gguf_kv_put_f32(m, synth, "llama.rope.freq_base", 10000.0)   // llama2.c checkpoints predate configurable θ
+    var at = 0l
+    llama2c_tensor(m, "token_embd.weight", [dim, vocab], at)
+    llama2c_layers(m, "attn_norm", [dim], layers, at)
+    llama2c_layers(m, "attn_q", [dim, dim], layers, at)
+    llama2c_layers(m, "attn_k", [dim, kv], layers, at)
+    llama2c_layers(m, "attn_v", [dim, kv], layers, at)
+    llama2c_layers(m, "attn_output", [dim, dim], layers, at)
+    llama2c_layers(m, "ffn_norm", [dim], layers, at)
+    llama2c_layers(m, "ffn_gate", [dim, hidden], layers, at)
+    llama2c_layers(m, "ffn_down", [hidden, dim], layers, at)
+    llama2c_layers(m, "ffn_up", [dim, hidden], layers, at)
+    llama2c_tensor(m, "output_norm.weight", [dim], at)
+    at += h[6] * hs
+    if (h[5] < 0l) {
+        llama2c_tensor(m, "output.weight", [dim, vocab], at)
+    }
+    if (LLAMA2C_HEADER_BYTES + at * 4l > size) {
+        panic("dasLLAMA: checkpoint '{path}' holds {size} bytes, its header names {LLAMA2C_HEADER_BYTES + at * 4l}")
+    }
+    return <- m
 }
 
 // Read one big 2D weight tensor into the active representation: transcode straight from disk when
@@ -614,12 +633,10 @@ def conv_profile_report() {
     delete rows
 }
 
-//! The form a converted tensor is served in: a kq plane, the q8 rail's quants and scales, the
-//! q4_0 rail's nibbles and scales, or f32 rows.
+//! The form a converted tensor is served in: a kq plane, the q8 rail's quants and scales, or f32 rows.
 enum ConvServed {
     kq
     q8
-    q40
     f32
 }
 
@@ -639,11 +656,86 @@ struct private ConvReportRow {
 }
 
 var private g_conv_bytes : table<string; ConvBytes>
-var private g_load_demotions = 0l
 
-def private conv_reset() {
+//! a tensor the load serves through the q8 rail although it is quantized on disk in a type other than Q8_0: its name,
+//! its disk type, and the reason its demotion site named
+struct MintDemotion {
+    tensor : string
+    disk_type : string
+    reason : string
+}
+
+let private DEMOTE_EVERY_TENSOR = "*"   //! the `mint_demotion_note` key a model-wide reason sits under
+
+var private g_mint_source = ""
+var private g_demotion_why : table<string; string>
+var private g_mint_demotions : array<MintDemotion>
+var private g_demoted : table<string; bool>
+
+def private conv_reset(path : string) {
     g_conv_bytes |> clear()
-    g_load_demotions = 0l
+    g_mint_source = base_name(path)
+    g_demotion_why |> clear()
+    g_mint_demotions |> clear()
+    g_demoted |> clear()
+}
+
+//! a demotion site's reason for tensor `what` - `DEMOTE_EVERY_TENSOR` for every tensor of the model; the first reason a
+//! tensor is given stands
+def private mint_demotion_note(what, why : string) {
+    if (!key_exists(g_demotion_why, what)) {
+        g_demotion_why |> insert(what, why)
+    }
+}
+
+//! tensor `name` read onto the q8 rail: a demotion where the load serves q8 and the disk type is a quantized type other
+//! than Q8_0, recorded once a tensor under the reason its site named
+[arch(at="../ARCHITECTURE_ENGINE_FORMATS_TERMS.md#mint-demotions")]
+def private note_q8_rail(t : Model; m : GGUFMeta; name : string) {
+    return if (t.quant != QuantMode.q8 || key_exists(g_demoted, name))
+    let gt = gguf_tensor_type(m, name)
+    return if (gt < 0 || gt == GGML_TYPE_F32 || gt == GGML_TYPE_F16 || gt == GGML_TYPE_BF16 || gt == GGML_TYPE_Q8_0)
+    g_demoted |> insert(name, true)
+    let lane = kq_fmt_of(gt) == KqFmt.q8 ? "{ggml_type_name(gt)} has no native lane on this tensor" : "no demotion site named a reason"
+    let why = g_demotion_why?[name] ?? g_demotion_why?[DEMOTE_EVERY_TENSOR] ?? lane
+    g_mint_demotions |> emplace(MintDemotion(tensor = name, disk_type = ggml_type_name(gt), reason = why))
+}
+
+//! The tensors the last gguf load served through the q8 rail although quantized on disk in another type, in load order
+def load_mint_demotions() : array<MintDemotion> => <- [for (d in g_mint_demotions); d]
+
+//! The demotion report: one `LOG_WARNING` line a reason - its tensor count, disk types and first tensor - and one
+//! `LOG_INFO` line a tensor
+def private log_mint_demotions() {
+    var reasons <- [for (d, i in g_mint_demotions, count()); d.reason; where find_index_if(g_mint_demotions, $(e) => e.reason == d.reason) == i]
+    for (r in reasons) {
+        var types : array<string>
+        var n = 0
+        var first = ""
+        for (d in g_mint_demotions) {
+            continue if (d.reason != r)
+            n++
+            first = n == 1 ? d.tensor : first
+            if (find_index(types, d.disk_type) < 0) {
+                types |> push(d.disk_type)
+            }
+        }
+        to_log(LOG_WARNING, "dasLLAMA: {g_mint_source}: {n} tensor(s) served as q8, not as stored ({join(types, "/")}): {r} - first: {first}\n")
+        delete types
+    }
+    for (d in g_mint_demotions) {
+        to_log(LOG_INFO, "dasLLAMA: {g_mint_source}: {d.tensor} ({d.disk_type} on disk) served as q8: {d.reason}\n")
+    }
+    delete reasons
+}
+
+//! The tensors the last gguf load converted into a served form - 0 where it stopped before converting any
+def load_converted_tensors() : int64 {
+    var n = 0l
+    for (b in values(g_conv_bytes)) {
+        n += b.tensors
+    }
+    return n
 }
 
 //! A load report row's name: the tensor's site, its disk type, and the form it serves in - a kq plane by its `KqFmt` member, any
@@ -666,8 +758,7 @@ def private conv_account(m : GGUFMeta; name, kind : string; served : ConvServed;
 }
 
 //! Bytes the served form of `n` converted elements takes: kq planes by their stride sizes, q8 as
-//! the quants plus the scale plane the load leaves (f16 after the wscale pass, else f32), q4_0 as
-//! nibbles plus f32 scales, everything else as f32.
+//! the quants plus the scale plane the load leaves (f16 after the wscale pass, else f32), everything else as f32.
 def private served_bytes(t : Model; served : ConvServed; fmt : KqFmt; n : int64) : int64 {
     if (served == ConvServed.kq) {
         let nb = n / kq_elems(fmt)
@@ -675,9 +766,6 @@ def private served_bytes(t : Model; served : ConvServed; fmt : KqFmt; n : int64)
     }
     if (served == ConvServed.q8) {
         return n + n / 32l * (t.wscale_f16 ? 2l : 4l)
-    }
-    if (served == ConvServed.q40) {
-        return n / 2l + n / 32l * 4l
     }
     return n * 4l
 }
@@ -698,7 +786,7 @@ def private log_conversion_report(t : Model; file_bytes : int64) {
         served_total += s
     }
     rows |> sort() <| cmp_by(-(_.served_bytes - _.disk_bytes))
-    to_log(LOG_INFO, "dasLLAMA load: {file_bytes >> 20l} MB on disk; converted weights {disk_total >> 20l} MB -> {served_total >> 20l} MB served ({mb_delta(served_total, disk_total)}); {g_load_demotions} q8-rail demotion(s)\n")
+    to_log(LOG_INFO, "dasLLAMA load: {file_bytes >> 20l} MB on disk; converted weights {disk_total >> 20l} MB -> {served_total >> 20l} MB served ({mb_delta(served_total, disk_total)}); {length(g_mint_demotions)} q8-rail demotion(s)\n")
     for (r in rows) {
         to_log(LOG_INFO, "dasLLAMA load:   {r.name}: {r.disk_bytes >> 20l} MB -> {r.served_bytes >> 20l} MB ({mb_delta(r.served_bytes, r.disk_bytes)}) over {r.tensors} tensor(s)\n")
     }
@@ -717,6 +805,9 @@ struct FillJob {
     fmt : KqFmt
     kdim : int64   // the source tensor's row width (dims[0]), so n / kdim is the panel's row count; 0 = the plan resolved no tensor
     piece : bool   //!< one of the jobs a token table is cut into: a run of its rows, never a dev-W panel of its own
+    tile : bool    //!< one sub-slice of a tensor whose rows land permuted: the adjacent tile jobs of one name hold its repack regions together
+    perm_nk : int64   //!< a grouped out plane: the k-head count its input columns permute over (0 = no column permute)
+    perm_hv : int64   //!< a grouped out plane: the columns a v-head holds
 }
 
 //! One repack region over a plane (element offset + 2D shape). fmt is the format's stream code
@@ -729,18 +820,19 @@ struct StreamReg {
 }
 
 typedef StreamCollectFn = function<(t : Model; var regs : array<StreamReg>) : void>
-typedef StreamRepackFn = function<(fmt : int; qp, sp : void?; n, d : int64) : void>
-typedef BlobEligibleFn = function<(t : Model) : bool>
-typedef BlobScalePlaneFn = function<(var t : Model; name : string) : bool>
-typedef DevwKqMirrorFn = function<(fmt : KqFmt; kq : array<uint8>; ks : array<uint8>; d, kdim : int64; var dst : array<float16>) : bool>
+//! `swidth`: a q8 region's scale bytes a block; `sqp` / `ssp` the halves' source rows (null = in place)
+typedef StreamRepackFn = function<(fmt : int; qp, sp : void?; sqp, ssp : void const?; swidth, n, d : int64) : void>
+typedef BlobEligibleFn = function<(t : Model) : string>
+typedef BlobScaleLandFn = function<(f : KqFmt; rows : uint8 const?; nsb, sb0 : int64; var plane : array<uint8>) : bool>
+typedef BlobScaleBytesFn = function<(f : KqFmt; n : int64) : int64>
 
 [unused_argument(t, regs)]
 def private stream_no_collect(t : Model; var regs : array<StreamReg>) {
     panic("dasLLAMA: no stream-layout hooks registered (dasllama_layout's [init] provides them)")
 }
 
-[unused_argument(fmt, qp, sp, n, d)]
-def private stream_no_repack(fmt : int; qp, sp : void?; n, d : int64) {
+[unused_argument(fmt, qp, sp, sqp, ssp, swidth, n, d)]
+def private stream_no_repack(fmt : int; qp, sp : void?; sqp, ssp : void const?; swidth, n, d : int64) {
     panic("dasLLAMA: no stream-repack hook registered (dasllama_layout's [init] provides it)")
 }
 
@@ -762,57 +854,24 @@ var private g_blob_eligible : BlobEligibleFn
 //! the region collectors (the repack walkers' build halves), the
 //! one-region repack, and the metal-blob pair that mints the blob.
 def register_stream_layout(cq8, ckq : StreamCollectFn; cb32 : StreamCollectB32Fn;
-                           rr : StreamRepackFn; be : BlobEligibleFn; bsp : BlobScalePlaneFn) {
+                           rr : StreamRepackFn; be : BlobEligibleFn; bsl : BlobScaleLandFn; bsb : BlobScaleBytesFn) {
     g_stream_collect_q8 = cq8
     g_stream_collect_kq = ckq
     g_stream_collect_b32 = cb32
     g_stream_repack = rr
     g_blob_eligible = be
-    g_blob_scale_plane = bsp
+    g_blob_scale_land = bsl
+    g_blob_scale_bytes = bsb
     g_blob_hooks_set = true
-}
-
-def register_devw_kq_mirror(f : DevwKqMirrorFn) {
-    g_devw_kq_mirror = f
 }
 
 //! Can this model's streamed build mint the metal blob flavor? False on an unregistered layout
 //! module too — a caller without the hooks takes the planar rail rather than a wrong image.
-def blob_stream_eligible(t : Model) : bool => g_blob_hooks_set && invoke(g_blob_eligible, t)
+def blob_stream_eligible(t : Model) : bool => empty(blob_stream_why(t))
 
-//! Every Model plane field a blob build puts in its device form, in Model.blob_scaled bit order.
-let BLOB_SCALE_PLANES = fixed_array("k4s", "k5s", "k6s", "iq4xss", "k3s", "iq3ss", "iq3xxss",
-                                    "k2s", "iq2ss", "iq2xss", "iq2xxss", "iq3s4s")
-
-//! the bit of the plane `name` in `Model.blob_scaled` while the blob hooks are set; -1 for a plane off the blob set, or
-//! with no hooks
-def private blob_scale_bit(name : string) : int => g_blob_hooks_set ? find_index(BLOB_SCALE_PLANES, name) : -1
-
-//! True while a blob build still owes the plane `name` its device form: a scale plane of the blob set, the hooks set,
-//! and the transform not yet run on this carrier
-def blob_scale_plane_pending(t : Model; name : string) : bool {
-    let bit = blob_scale_bit(name)
-    return bit >= 0 && (t.blob_scaled & (1u << uint(bit))) == 0u
-}
-
-//! Put one kq scale plane into its device form during a blob build (see metal_blob_scale_plane),
-//! at most once per carrier: the transform rewrites the plane IN PLACE, and a writer that dies
-//! mid-walk hands the planes it already converted to the in-memory streamer, which walks them again.
-def blob_stream_scale_plane(var t : Model; name : string) : bool {
-    let bit = blob_scale_bit(name)
-    if (bit < 0) {
-        return false
-    }
-    let mask = 1u << uint(bit)
-    if ((t.blob_scaled & mask) != 0u) {
-        return true
-    }
-    if (!invoke(g_blob_scale_plane, t, name)) {
-        return false
-    }
-    t.blob_scaled |= mask
-    return true
-}
+//! "" where this model's streamed build mints the metal blob flavor, else what refuses it
+def blob_stream_why(t : Model) : string
+    => g_blob_hooks_set ? invoke(g_blob_eligible, t) : "the layout module that mints the blob is not registered"
 
 var private g_fill_plan_mode = false
 // the streamed build should mint the METAL BLOB flavor, not the planar one. Set for the length of
@@ -927,10 +986,13 @@ def private stream_zero_fill(gap : int64; var zeros : array<uint8>;
 }
 
 //! the per-job temps one streamed fill reuses across its jobs: the q half in `q` (the kq and per-32 formats) or `q8` (the q8
-//! family, int8), the scale half in `s` or `sf` (f32 scales), the blob flavor's 34B blocks in `m` with its halfword scales
+//! family, int8), the repacked q half staged in `rq` / `rq8` before it takes their place, the scale half in `s`, `sf` (f32
+//! scales) or `s16` (the q8 family's served halfwords), the blob flavor's 34B blocks in `m`
 struct StreamTemps {
     @exact_size q : array<uint8>
     @exact_size q8 : array<int8>
+    @exact_size rq : array<uint8>
+    @exact_size rq8 : array<int8>
     @exact_size s : array<uint8>
     @exact_size sf : array<float>
     @exact_size m : array<uint8>
@@ -938,9 +1000,150 @@ struct StreamTemps {
     @exact_size scratch : array<float>
 }
 
+//! the regions of code `rfmt` inside elements [woff, woff + n), in element order; a region an edge of the span cuts panics,
+//! `what` named
+def private stream_held_regions(regs : array<StreamReg>; rfmt : int; woff, n : int64; what : string) : array<StreamReg> {
+    var held : array<StreamReg>
+    for (r in regs) {
+        let fit = r.fmt == rfmt ? stream_region_in_job(r.off, r.n * r.d, woff, n) : StreamRegionFit.outside
+        continue if (fit == StreamRegionFit.outside)
+        if (fit == StreamRegionFit.crosses) {
+            panic("dasLLAMA: a repack region of {r.d} rows of {r.n} at element {r.off} crosses the edge of its streamed job '{what}' ({n} elements at {woff}) - a job holds whole regions")
+        }
+        held |> push(r)
+    }
+    sort(held) <| cmp_by(_.off)
+    return <- held
+}
+
+//! the byte offset of element `e` (a block's first) in a quant half: the q8 family's byte an element, else `rf`'s blocks
+def private stream_qoff(q8 : bool; rf : KqFmt; e : int64) : int64 => q8 ? e : (e / kq_elems(rf)) * kq_qsb(rf)
+
+//! ... in a scale half: the q8 family's `sw` bytes a block, else `rf`'s scale units
+def private stream_soff(q8 : bool; rf : KqFmt; sw, e : int64) : int64 => q8 ? (e / Q8_BLOCK_ELEMS) * sw : kq_soff(rf, e / kq_elems(rf))
+
+//! `blk` over the base of `dst`'s scale plane for format `rf` (the q8 family's f32 or halfword plane where `q8`) and the base
+//! of the decode temp's scale half (null where empty)
+def private with_scale_halves(var dst : Model; q8, s16 : bool; rf : KqFmt; var tmp : StreamTemps;
+                              blk : block<(var dp : uint8?; sp : uint8 const?) : void>) {
+    unsafe {
+        if (q8 && s16) {
+            invoke(blk, empty(dst.qscales16) ? null : addr<uint8?>(dst.qscales16[0]),
+                empty(tmp.s16) ? null : addr<uint8 const?>(tmp.s16[0]))
+        } elif (q8) {
+            invoke(blk, empty(dst.qscales) ? null : addr<uint8?>(dst.qscales[0]),
+                empty(tmp.sf) ? null : addr<uint8 const?>(tmp.sf[0]))
+        } else {
+            let paired = kq_plane_pair(dst, rf) $(var _q : array<uint8>; var s : array<uint8>) {
+                invoke(blk, empty(s) ? null : addr(s[0]), empty(tmp.s) ? null : addr<uint8 const?>(tmp.s[0]))
+            }
+            if (!paired) {
+                panic("dasLLAMA: a streamed job of {rf} has no plane pair for its scale half")
+            }
+        }
+    }
+}
+
+//! The job of code `rfmt` over elements [woff, woff + n) past its decode, each region read from the temps and written once: the
+//! quant half (`qb` bytes) into the staging that takes the temp's place, the scale half where `land` from the temp into `dst`'s
+//! plane at the offset less `rebase` (else in place there), the gaps between regions copied; `what` names a cut region
+def private stream_apply_regions(var dst : Model; regs : array<StreamReg>; rfmt : int; woff, n, qb, rebase : int64; var tmp : StreamTemps;
+                                 land : bool; what : string) {
+    var inscope held <- stream_held_regions(regs, rfmt, woff, n, what)
+    return if (n <= 0l || (empty(held) && !land))
+    let q8 = rfmt == Q8_STREAM_TAG
+    var rf = KqFmt.q8
+    if (!q8 && !kq_fmt_of_stream_code(rfmt, rf)) {
+        panic("dasLLAMA: a streamed repack region carries code {rfmt}, which names no plane-pair format")
+    }
+    let s16 = q8 && stream_q8_halves(dst)
+    let sw = s16 ? 2l : 4l
+    let staged = !empty(held)
+    if (staged && q8) {
+        tmp.rq8 |> grow_resize(qb)
+    } elif (staged) {
+        tmp.rq |> grow_resize(qb)
+    }
+    with_scale_halves(dst, q8, s16, rf, tmp) $(var dsp; ssp) {
+        unsafe {
+            var qd = !staged ? null : q8 ? addr<uint8?>(tmp.rq8[0]) : addr(tmp.rq[0])
+            let qs = !staged ? null : q8 ? addr<uint8 const?>(tmp.q8[0]) : addr<uint8 const?>(tmp.q[0])
+            var e = woff
+            for (i in range(length(held) + 1)) {
+                let e1 = i < length(held) ? held[i].off : woff + n
+                if (e1 > e) {
+                    let q0 = stream_qoff(q8, rf, e - woff)
+                    if (staged) {
+                        let q1 = i < length(held) ? stream_qoff(q8, rf, e1 - woff) : qb
+                        memcpy(qd + q0, qs + q0, q1 - q0)
+                    }
+                    if (land) {
+                        let s0 = stream_soff(q8, rf, sw, e - woff)
+                        memcpy(dsp + stream_soff(q8, rf, sw, e - rebase), ssp + s0, stream_soff(q8, rf, sw, e1 - woff) - s0)
+                    }
+                }
+                if (i < length(held)) {
+                    let r & = held[i]
+                    let qo = stream_qoff(q8, rf, r.off - woff)
+                    let sq = land ? reinterpret<void const?>(ssp + stream_soff(q8, rf, sw, r.off - woff)) : null
+                    invoke(g_stream_repack, rfmt, reinterpret<void?>(qd + qo), reinterpret<void?>(dsp + stream_soff(q8, rf, sw, r.off - rebase)),
+                        reinterpret<void const?>(qs + qo), sq, sw, r.n, r.d)
+                    e = r.off + r.n * r.d
+                }
+            }
+        }
+    }
+    if (staged && q8) {
+        var t <- tmp.q8
+        tmp.q8 <- tmp.rq8
+        tmp.rq8 <- t
+    } elif (staged) {
+        var t <- tmp.q
+        tmp.q <- tmp.rq
+        tmp.rq <- t
+    }
+}
+
+//! a streamed q8 load serves its scale plane as binary16: the switch is on and the load's kernel backend reads f16 scales
+def private stream_scales_f16() : bool {
+    return false if (!g_wscale_f16)
+    select_matmul_backend_for_load_()
+    return kernel_backend_has_wscale16()
+}
+
+//! the q8 family's scales land as binary16 halfwords: the blob flavor's blocks, or a scale plane the load serves as f16
+def private stream_q8_halves(t : Model) : bool => t.metal_blob || t.wscale_f16
+
+//! A q8-family job into `tmp.q8` and its scales into `tmp.s16` (`halves`) or `tmp.sf`: a Q8_0 / Q5_0 block's halfword as the file
+//! holds it, a requantized block's f32 scale through one cvt_f32_to_f16. Returns the conversion kind
+def private stream_q8_job_transcode(m : GGUFMeta; bytes : array<uint8> | #; j : FillJob; halves : bool; var tmp : StreamTemps) : string {
+    let nb = j.n / Q8_BLOCK_ELEMS
+    tmp.q8 |> grow_resize(j.n)
+    if (halves && j.perm_hv == 0l) {
+        tmp.s16 |> grow_resize(nb)
+        let exact = transcode_q8_exact(m, bytes, j.name, tmp.q8, tmp.s16, 0l, 0l, j.n, j.src_off)
+        return exact if (!empty(exact))
+    }
+    tmp.sf |> grow_resize(nb)
+    var kind = GROUPED_OUT_REQUANT
+    if (j.perm_hv > 0l) {
+        read_grouped_out_f32(m, bytes, j.name, j.n, j.kdim, j.perm_nk, j.perm_hv, tmp.scratch)
+        quantize_q8_0_into(tmp.scratch, j.n, tmp.q8, tmp.sf, 0l, 0l)
+    } else {
+        kind = transcode_q8_tensor(m, bytes, j.name, tmp.q8, tmp.sf, 0l, 0l, j.n, j.src_off, tmp.scratch)
+    }
+    if (halves && nb > 0l) {
+        tmp.s16 |> grow_resize(nb)
+        unsafe {
+            cvt_f32_to_f16(addr(tmp.s16[0]), addr < float const? >(tmp.sf[0]), nb)
+        }
+    }
+    return kind
+}
+
 //! `j` transcoded: the q half into `tmp` at offset 0, the scale half into `dst`'s plane at `j.woff - rebase` (`rebase`: the element
-//! `dst`'s planes start at), the job's repack regions applied to both; the q8 family's f32 scales take the caller's halfword pass
-//! over the whole plane; `account` books the job in the conversion profile - the fill does, a view of a booked job does not
+//! `dst`'s planes start at), the job's repack regions applied to both; `account` books the job in the conversion profile - the
+//! fill does, a view of a booked job does not
 def private stream_job_transcode(m : GGUFMeta; bytes : array<uint8> | #; var dst : Model; j : FillJob; regs : array<StreamReg>;
                                  rebase : int64; var tmp : StreamTemps; account : bool) {
     let sh = stream_job_shape(dst, j)
@@ -956,55 +1159,81 @@ def private stream_job_transcode(m : GGUFMeta; bytes : array<uint8> | #; var dst
         kind = transcode_kq_tensor(m, bytes, j.name, j.fmt, tmp.q, tmp.s, 0l, j.n, j.src_off)
         served = ConvServed.kq
     } else {
-        tmp.q8 |> grow_resize(j.n)
-        tmp.sf |> grow_resize(j.n / Q8_BLOCK_ELEMS)
-        kind = transcode_q8_tensor(m, bytes, j.name, tmp.q8, tmp.sf, 0l, 0l, j.n, j.src_off, tmp.scratch)
+        kind = stream_q8_job_transcode(m, bytes, j, stream_q8_halves(dst), tmp)
     }
     if (account && !empty(kind)) {
         conv_note(kind, t0, j.n)
         conv_account(m, j.name, kind, served, j.fmt, j.n)
     }
     let soff = j.woff - rebase
-    let paired = kq_plane_pair(dst, j.fmt) $(var q : array<uint8>; var s : array<uint8>) {
-        unsafe {
-            memcpy(addr<void?>(s[kq_soff(j.fmt, soff / kq_elems(j.fmt))]), addr<void?>(tmp.s[0]), sh.sb)
-        }
+    var land = false   //! the scale half lands from the temp (`stream_apply_regions`), not the blob's scale form
+    let paired = kq_plane_pair(dst, j.fmt) $(var _q : array<uint8>; var s : array<uint8>) {
+        land = !(dst.metal_blob && kq_sb(j.fmt) && sh.sb > 0l
+            && invoke(g_blob_scale_land, j.fmt, unsafe(addr<uint8 const?>(tmp.s[0])), j.n / kq_elems(j.fmt), soff / kq_elems(j.fmt), s))
     }
-    if (!paired && sh.sb == 0l && j.n > 0l && !dst.metal_blob) {
-        unsafe {
-            memcpy(addr<void?>(dst.qscales[soff / Q8_BLOCK_ELEMS]), addr<void?>(tmp.sf[0]), (j.n / Q8_BLOCK_ELEMS) * 4l)
-        }
+    if (!paired) {
+        land = sh.sb == 0l && j.n > 0l && !dst.metal_blob
     }
-    unsafe {
-        for (r in regs) {
-            let held = r.fmt == sh.rfmt ? stream_region_in_job(r.off, r.n * r.d, j.woff, j.n) : StreamRegionFit.outside
-            continue if (held == StreamRegionFit.outside)
-            if (held == StreamRegionFit.crosses) {
-                panic("dasLLAMA: a repack region of {r.d} rows of {r.n} at element {r.off} crosses the edge of its streamed job '{j.name}' ({j.n} elements at {j.woff}) - a job holds whole regions")
-            }
-            let roff = r.off - rebase
-            if (r.fmt == Q8_STREAM_TAG) {
-                invoke(g_stream_repack, Q8_STREAM_TAG, addr<void?>(tmp.q8[r.off - j.woff]),
-                    addr<void?>(dst.qscales[roff / Q8_BLOCK_ELEMS]), r.n, r.d)
+    stream_apply_regions(dst, regs, sh.rfmt, j.woff, j.n, sh.qb, rebase, tmp, land, j.name)
+}
+
+//! the index of the last job of the tile unit `mine[at]` opens: the run of tile jobs of one tensor name, each starting where the
+//! one before it ends; `at` itself where the job is no tile or stands alone
+def private tile_unit_last(mine : array<FillJob>; at : int) : int {
+    var last = at
+    while (mine[at].tile && last + 1 < length(mine) && mine[last + 1].tile && mine[last + 1].name == mine[at].name
+            && mine[last + 1].woff == mine[last].woff + mine[last].n) {
+        last++
+    }
+    return last
+}
+
+//! The tile unit `mine[first .. last]` filled: each job transcoded into the unit's staging at its own offset, then the unit's
+//! repack regions applied over the whole of it - a region spans the permuted slices - and the staging appended. Returns the
+//! plane bytes appended
+def private fill_tile_unit(m : GGUFMeta; bytes : array<uint8> | #; var t : Model; mine : array<FillJob>; first, last : int;
+                           regs : array<StreamReg>; var tmp : StreamTemps; var unit : StreamTemps;
+                           append : block<(p : void?; nbytes : uint64) : void>) : int64 {
+    let none : array<StreamReg>
+    let uoff = stream_job_qoff(t, mine[first])
+    let rfmt = stream_job_shape(t, mine[first]).rfmt
+    var qb = 0l
+    var n = 0l
+    for (k in first .. last + 1) {
+        qb += stream_job_shape(t, mine[k]).qb
+        n += mine[k].n
+    }
+    if (rfmt != 0) {
+        unit.q |> grow_resize(qb)
+    } else {
+        unit.q8 |> grow_resize(qb)
+    }
+    for (k in first .. last + 1) {
+        stream_job_transcode(m, bytes, t, mine[k], none, 0l, tmp, true)
+        let at = stream_job_qoff(t, mine[k]) - uoff
+        let jb = stream_job_shape(t, mine[k]).qb
+        unsafe {
+            if (rfmt != 0) {
+                memcpy(addr<void?>(unit.q[at]), addr<void?>(tmp.q[0]), jb)
             } else {
-                //! every plane-pair format's regions repack here, the quant half in the job's temp and the scale half in place
-                var rf = KqFmt.q8
-                let qrow = r.off - j.woff
-                let repacked = kq_fmt_of_stream_code(r.fmt, rf) && kq_plane_pair(dst, rf) $(var q : array<uint8>; var s : array<uint8>) {
-                    invoke(g_stream_repack, r.fmt, addr<void?>(tmp.q[(qrow / kq_elems(rf)) * kq_qsb(rf)]),
-                        addr<void?>(s[kq_soff(rf, roff / kq_elems(rf))]), r.n, r.d)
-                }
-                if (!repacked) {
-                    panic("dasLLAMA: a streamed repack region carries code {r.fmt}, which names no plane-pair format")
-                }
+                memcpy(addr<void?>(unit.q8[at]), addr<void?>(tmp.q8[0]), jb)
             }
         }
     }
+    stream_apply_regions(t, regs, rfmt, mine[first].woff, n, qb, 0l, unit, false, mine[first].name)
+    unsafe {
+        if (rfmt != 0) {
+            invoke(append, addr<void?>(unit.q[0]), uint64(qb))
+        } else {
+            invoke(append, addr<void?>(unit.q8[0]), uint64(qb))
+        }
+    }
+    return qb
 }
 
 //! Execute every recorded job targeting `field`: transcode into a job-sized temp (load_big's
-//! own arms at temp offset 0), land scales in the RAM plane, apply the job's repack regions
-//! (temp-biased q, in-place s), hand the temp to `append`; qblob's tail runs the wscale epilogue.
+//! own arms at temp offset 0), land scales in the RAM plane in their served width, apply the job's
+//! repack regions (temp-biased q, in-place s), hand the temp to `append`.
 def fill_stream_plane(m : GGUFMeta; bytes : array<uint8> | #; var t : Model; field : string;
                       jobs : array<FillJob>; regs : array<StreamReg>;
                       append : block<(p : void?; nbytes : uint64) : void>) : bool {
@@ -1019,19 +1248,38 @@ def fill_stream_plane(m : GGUFMeta; bytes : array<uint8> | #; var t : Model; fie
         return true
     }
     mine |> sort() $(a, b : FillJob) => a.woff < b.woff
-    var tmp : StreamTemps
+    var tmp, unit : StreamTemps
     var zeros : array<uint8>
     var cursor = 0l   // plane bytes appended so far — layout holes between jobs zero-fill
-    for (j in mine) {
+    var at = 0
+    while (at < length(mine)) {
+        let j = mine[at]
         let sh = stream_job_shape(t, j)
         stream_zero_fill(stream_job_qoff(t, j) - cursor, zeros, append)
+        let last = empty(regs) ? at : tile_unit_last(mine, at)
+        if (last > at) {
+            cursor = stream_job_qoff(t, j) + fill_tile_unit(m, bytes, t, mine, at, last, regs, tmp, unit, append)
+            at = last + 1
+            continue
+        }
+        at++
         cursor = stream_job_qoff(t, j) + sh.qb
+        if (t.metal_blob && sh.rfmt == 0 && sh.qb > 0l && j.perm_hv == 0l && gguf_tensor_type(m, j.name) == GGML_TYPE_Q8_0) {
+            //! the blob's block is the file's block: the tensor's bytes are the plane's
+            let t0 = g_conv_prof ? ref_time_ticks() : 0l
+            gguf_q8_0_blocks(m, bytes, j.name, j.n, j.src_off) $(p, nbytes) {
+                invoke(append, p, nbytes)
+            }
+            conv_note(Q8_0_VERBATIM, t0, j.n)
+            conv_account(m, j.name, Q8_0_VERBATIM, ConvServed.q8, j.fmt, j.n)
+            continue
+        }
         stream_job_transcode(m, bytes, t, j, regs, 0l, tmp, true)
         unsafe {
             if (sh.rfmt != 0) {
                 invoke(append, addr<void?>(tmp.q[0]), uint64(sh.qb))
             } elif (t.metal_blob) {
-                blob_pack_job(tmp.q8, tmp.sf, j.n / Q8_BLOCK_ELEMS, tmp.m, tmp.s16)
+                blob_pack_job(tmp.q8, tmp.s16, j.n / Q8_BLOCK_ELEMS, tmp.m)
                 invoke(append, addr<void?>(tmp.m[0]), uint64(sh.qb))
             } else {
                 invoke(append, addr<void?>(tmp.q8[0]), uint64(sh.qb))
@@ -1040,13 +1288,9 @@ def fill_stream_plane(m : GGUFMeta; bytes : array<uint8> | #; var t : Model; fie
     }
     // the layout's tail past the last job (never-written space) completes the plane
     stream_zero_fill(stream_plane_bytes(t, jobs, field) - cursor, zeros, append)
-    if (field == "qblob" && g_wscale_f16) {
-        // the epilogue: scales are complete and repacked; qscales16 lands BEFORE its field
-        // writes (qblob precedes qscales/qscales16 in Model field order)
-        wscale_convert_f16(t)
-    }
     delete mine
     delete tmp
+    delete unit
     delete zeros
     return true
 }
@@ -1078,17 +1322,36 @@ def stream_job_span(t : Model; jobs : array<FillJob>; fmt : KqFmt; woff, n : int
     return <- run
 }
 
-//! The jobs of `run` (ascending, adjacent - `stream_job_span`'s answer) transcoded into `sv`, a view of `t`'s planes whose offset 0
-//! is the first job's `woff` (returned): the q half in the plane `stream_field_of` names, the scale half beside it as the gathers
-//! read it, every job's repack regions applied, the frozen K-quant interleave copied - a gather over `sv` at `woff - rebase` reads `t` at `woff`
+//! true where every job of `run` is a Q8_0 tensor on disk: the run's blocks split into a discrete home's q8 pair as they are
+def stream_run_q8_on_disk(m : GGUFMeta; jobs : array<FillJob>; run : array<int>) : bool {
+    for (i in run) {
+        return false if (jobs[i].fmt != KqFmt.q8 || jobs[i].perm_hv > 0l || gguf_tensor_type(m, jobs[i].name) != GGML_TYPE_Q8_0)
+    }
+    return !empty(run)
+}
+
+//! elements [woff, woff + n) of the Q8_0 run `run` split straight off the file into the q8 pair a discrete home serves: `wq`
+//! the quant bytes row-major, `ws` a halfword scale a block
+def stream_run_split_q8(m : GGUFMeta; bytes : array<uint8> | #; jobs : array<FillJob>; run : array<int>; woff, n : int64;
+                        var wq : array<uint8>; var ws : array<uint8>) {
+    wq |> grow_resize(n)
+    ws |> grow_resize((n / Q8_BLOCK_ELEMS) * Q8_SPB)
+    for (i in run) {
+        let j = jobs[i]
+        let lo = max(woff, j.woff)
+        let hi = min(woff + n, j.woff + j.n)
+        continue if (hi <= lo)
+        gguf_split_q8_0(m, bytes, j.name, wq, ws, lo - woff, (lo - woff) / Q8_BLOCK_ELEMS, hi - lo, j.src_off + (lo - j.woff))
+    }
+}
+
+//! The adjacent jobs of `run` transcoded into `sv`, a view of `t`'s planes in the file's own order whose offset 0 is the first
+//! job's `woff` (returned): a gather over `sv` at `woff - rebase` reads `t` at `woff` - a discrete home's mint
 [arch(at = "../ARCHITECTURE_IMAGE_VULKAN.md#image-vulkan-mint")]
-def stream_job_view(m : GGUFMeta; bytes : array<uint8> | #; t : Model; jobs : array<FillJob>; run : array<int>;
-                    regs : array<StreamReg>; var sv : Model) : int64 {
+def stream_job_view(m : GGUFMeta; bytes : array<uint8> | #; t : Model; jobs : array<FillJob>; run : array<int>; var sv : Model) : int64 {
     sv.quant = t.quant
     sv.metal_blob = false
     sv.wscale_f16 = t.wscale_f16
-    sv.kq_repacked = t.kq_repacked
-    sv.mx4_repacked = t.mx4_repacked
     sv.kquant_native = t.kquant_native
     for (p, i in t.kq, count()) {
         sv.kq[i].mr = p.mr
@@ -1108,12 +1371,17 @@ def stream_job_view(m : GGUFMeta; bytes : array<uint8> | #; t : Model; jobs : ar
     }
     if (!paired) {
         sv.qblob |> grow_resize(qb)
-        sv.qscales |> grow_resize(sb)
+        if (sv.wscale_f16) {
+            sv.qscales16 |> grow_resize(sb)
+        } else {
+            sv.qscales |> grow_resize(sb)
+        }
     }
     var tmp : StreamTemps
     for (i in run) {
         let j = jobs[i]
-        stream_job_transcode(m, bytes, sv, j, regs, rebase, tmp, false)
+        let none : array<StreamReg>
+        stream_job_transcode(m, bytes, sv, j, none, rebase, tmp, false)
         let sh = stream_job_shape(sv, j)
         let qoff = strided ? ((j.woff - rebase) / kq_elems(f)) * kq_qsb(f) : j.woff - rebase
         let landed = kq_plane_pair(sv, f) $(var q : array<uint8>; var s : array<uint8>) {
@@ -1127,176 +1395,46 @@ def stream_job_view(m : GGUFMeta; bytes : array<uint8> | #; t : Model; jobs : ar
             }
         }
     }
-    if (!strided && sv.wscale_f16) {
-        wscale_convert_f16(sv)
-    }
     delete tmp
     return rebase
 }
 
-//! a k3/k6 source row carries its strip first and the d last; every other split format the d first and the strip at 4
-def kq_split_scale_plane(f : KqFmt; sp : uint8 const?; nsb : int64; var dst : array<uint8>) {
+//! `nsb` engine scale rows at `sp` laid at superblock `sb0` of the split form `dp` of a plane of `nsb_total` superblocks: a k3/k6
+//! source row carries its strip first and the d last, every other split format the d first and the strip at 4
+def kq_split_scale_rows(f : KqFmt; sp : uint8 const?; nsb, sb0, nsb_total : int64; var dp : uint8?) {
     let ssb = kq_ssb(f)
     let tail = kq_split_tail_bytes(f)
     let strip_at = f == KqFmt.k3 || f == KqFmt.k6 ? 0l : 4l
     let tail_at = f == KqFmt.k3 || f == KqFmt.k6 ? 16l : 0l
-    dst |> reserve_resize(kq_split_scale_bytes(f, nsb))
     unsafe {
-        var dp = addr(dst[0])
         for (sb in range64(nsb)) {
-            memcpy(reinterpret<void?>(dp + sb * 16l), reinterpret<void const?>(sp + sb * ssb + strip_at), 16)
+            let at = sb0 + sb
+            memcpy(reinterpret<void?>(dp + at * KQ_STRIP_BYTES), reinterpret<void const?>(sp + sb * ssb + strip_at), KQ_STRIP_BYTES)
             for (h in range64(tail)) {
-                dp[nsb * 16l + sb * tail + h] = sp[sb * ssb + tail_at + h]
+                dp[nsb_total * KQ_STRIP_BYTES + at * tail + h] = sp[sb * ssb + tail_at + h]
             }
         }
     }
 }
 
-//! mirrors the prefill DEVW_BIG_PANEL knee: a panel past it never serves the dev-W route,
-//! so baking it would only grow the image
-let DEVW_BAKE_PANEL_MAX = 48ul * 1024ul * 1024ul
-
-//! ascending woff — the ONE order both the table build and the plane fill walk
-def private devw_bake_jobs(t : Model; jobs : array<FillJob>) : array<FillJob> {
-    var mine <- [for (j in jobs); j; where !j.piece && devw_bake_covers(t, j) && uint64(j.n * 2l) <= DEVW_BAKE_PANEL_MAX]
-    mine |> sort() <| cmp_by(_.woff)
-    return <- mine
+//! a whole plane of `nsb` engine scale rows into its split form
+def kq_split_scale_plane(f : KqFmt; sp : uint8 const?; nsb : int64; var dst : array<uint8>) {
+    dst |> reserve_resize(kq_split_scale_bytes(f, nsb))
+    kq_split_scale_rows(f, sp, nsb, 0l, nsb, unsafe(addr(dst[0])))
 }
 
-//! The split-scale mirror refuses a panel whose row width is not a whole superblock or whose row
-//! count is not a multiple of 64, and one refusal aborts the whole image save - so a site the mirror
-//! would refuse is never covered, and neither is an expert stack's slice (no dev-W route).
-def private devw_bake_covers(t : Model; j : FillJob) : bool {
-    if (j.name |> ends_with("_exps.weight")) {
-        return false
-    }
-    let field = stream_field_of(t, j.fmt)
-    if (field == "mblob" || field == "k4q" || field == "k5q" || field == "k6q") {
-        return true
-    }
-    if (g_devw_kq_mirror == null || j.kdim <= 0l || (j.kdim % 256l) != 0l || ((j.n / j.kdim) % 64l) != 0l) {
-        return false
-    }
-    return (field == "iq4xsq" || field == "iq4nlq" || field == "q40q" || field == "k3q" || field == "iq3sq"
-        || field == "iq3xxsq" || field == "k2q" || field == "iq2sq" || field == "iq2xsq" || field == "iq2xxsq")
-}
+//! a token table whose f16 form is at most this many bytes streams as one job; a larger one is cut into pieces of rows
+let TABLE_WHOLE_JOB_BYTES = 48ul * 1024ul * 1024ul
 
-//! Fill the site tables (fmt/key/off/n) for the panels the plane fill will write — call BEFORE
-//! the image build so the tables serialize as regular planes. Returns total panel BYTES (page
-//! padding not included); 0 = nothing to bake.
-[arch(at="../ARCHITECTURE_IMAGE_GPU_PLANES.md#image-devw-plane")]
-def devw_bake_tables(var t : Model; jobs : array<FillJob>) : int64 {
-    var mine <- devw_bake_jobs(t, jobs)
-    // the tables are the WHOLE bake set, not an addition to one: a second call on the same
-    // carrier would otherwise double every row and desync the plane fill's verify
-    t.devwf16_fmt |> clear()
-    t.devwf16_key |> clear()
-    t.devwf16_off |> clear()
-    t.devwf16_n |> clear()
-    t.devwf16_fmt |> reserve(length(mine))
-    t.devwf16_key |> reserve(length(mine))
-    t.devwf16_off |> reserve(length(mine))
-    t.devwf16_n |> reserve(length(mine))
-    var cur = 0l
-    for (j in mine) {
-        //! the key is what the prefill's resident lookup recomputes: q8 = the site's mblob
-        //! BYTE offset, kq = the site's ELEM woff (kq_quants_of adds it to the plane buffer)
-        t.devwf16_fmt |> push(j.fmt == KqFmt.q8 ? 0 : kq_stream_code(j.fmt))
-        t.devwf16_key |> push(j.fmt == KqFmt.q8 ? (j.woff / Q8_BLOCK_ELEMS) * (Q8_QPB + Q8_SPB) : j.woff)
-        t.devwf16_off |> push(cur)
-        t.devwf16_n |> push(j.n)
-        cur += j.n
-    }
-    delete mine
-    return cur * 2l
-}
-
-//! Write the devwf16 plane: per baked site, transcode its data from the gguf mapping and run
-//! the format's devw_dequant_*_core (the CPU mirror of the runtime dev-W dequant kernel), so
-//! a baked panel is bit-equal to a runtime one. Walks the table build's sorted set verbatim
-[arch(at="../ARCHITECTURE_IMAGE_GPU_PLANES.md#image-devw-plane")]
-def fill_devwf16_plane(m : GGUFMeta; bytes : array<uint8> | #; var t : Model;
-                       jobs : array<FillJob>;
-                       append : block<(p : void?; nbytes : uint64) : void>) : bool {
-    var mine <- devw_bake_jobs(t, jobs)
-    verify(length(mine) == length(t.devwf16_key))
-    var temp_q8 : array<int8>
-    var temp_sf : array<float>
-    var temp_kq, temp_ks : array<uint8>
-    var scratch : array<float>
-    var panel : array<float16>
-    var ok = true
-    for (j in mine) {
-        panel |> grow_resize(j.n)
-        if (j.fmt == KqFmt.q8) {
-            temp_q8 |> grow_resize(j.n)
-            temp_sf |> grow_resize(j.n / Q8_BLOCK_ELEMS)
-            let kind = transcode_q8_tensor(m, bytes, j.name, temp_q8, temp_sf, 0l, 0l, j.n, j.src_off, scratch)
-            if (empty(kind)) {
-                ok = false
-                break
-            }
-            unsafe {
-                devw_dequant_q8_core(addr(temp_q8[0]), addr(temp_sf[0]), j.n / Q8_BLOCK_ELEMS, addr(panel[0]))
-            }
-        } else {
-            let nsb = j.n / 256l
-            temp_kq |> grow_resize(nsb * kq_qsb(j.fmt))
-            temp_ks |> grow_resize(nsb * kq_ssb(j.fmt))
-            let kind = transcode_kq_tensor(m, bytes, j.name, j.fmt, temp_kq, temp_ks, 0l, j.n, j.src_off)
-            if (empty(kind)) {
-                ok = false
-                break
-            }
-            unsafe {
-                if (j.fmt == KqFmt.k6) {
-                    devw_dequant_k6_core(addr(temp_kq[0]), addr(temp_ks[0]), K6_SSB, addr(temp_ks[16]), K6_SSB, nsb, addr(panel[0]))
-                } elif (j.fmt == KqFmt.k4 || j.fmt == KqFmt.k5) {
-                    devw_dequant_k45_core(addr(temp_kq[0]), addr(temp_ks[0]), K4_SSB, nsb, j.fmt == KqFmt.k5, addr(panel[0]))
-                } else {
-                    // the mirror eats the plane pair as the kernel binds it: the split scale plane, d rows of kdim
-                    var split : array<uint8>
-                    if (j.fmt == KqFmt.iq4nl || j.fmt == KqFmt.q40) {
-                        split := temp_ks
-                    } else {
-                        kq_split_scale_plane(j.fmt, addr < uint8 const? >(temp_ks[0]), nsb, split)
-                    }
-                    if (!invoke(g_devw_kq_mirror, j.fmt, temp_kq, split, j.n / j.kdim, j.kdim, panel)) {
-                        ok = false
-                        break
-                    }
-                }
-            }
-        }
-        unsafe {
-            invoke(append, addr<void?>(panel[0]), uint64(j.n * 2l))
-        }
-    }
-    delete mine
-    delete temp_q8
-    delete temp_sf
-    delete temp_kq
-    delete temp_ks
-    delete scratch
-    delete panel
-    return ok
-}
-
-// One job's q8 temps -> the gguf-native 34B blocks the blob plane carries. Scales convert through
-// cvt_f32_to_f16, the same kernel wscale_convert_f16 uses, so a streamed blob plane is bit-equal
-// to one the in-RAM transform builds from an already-converted qscales16.
-def private blob_pack_job(q : array<int8>; s : array<float>; nblk : int64;
-                          var dst : array<uint8>; var s16 : array<uint16>) {
+//! one job's q8 quants and halfword scales -> the gguf-native 34B blocks the blob plane carries
+def private blob_pack_job(q : array<int8>; s16 : array<uint16>; nblk : int64; var dst : array<uint8>) {
     if (nblk <= 0l) {
         return
     }
     let mbb = Q8_QPB + Q8_SPB
     dst |> ensure_capacity(nblk * mbb)
     dst |> resize_no_init(nblk * mbb)
-    s16 |> ensure_capacity(nblk)
-    s16 |> resize_no_init(nblk)
     unsafe {
-        cvt_f32_to_f16(addr(s16[0]), addr < float const? >(s[0]), nblk)
         var dp = addr(dst[0])
         let qp = addr < int8 const? >(q[0])
         let sp = addr < uint16 const? >(s16[0])
@@ -1344,18 +1482,30 @@ def private transcode_kq_tensor(m : GGUFMeta; bytes : array<uint8> | #; name : s
     return g_conv_prof ? "{fmt} transcode ({ggml_type_name(kq_ggml_type(fmt))})" : "kq transcode"
 }
 
-// The q8-family half of the same tree: verbatim Q8_0, exact Q5_0->Q8, or dequant+requant.
-def private transcode_q8_tensor(m : GGUFMeta; bytes : array<uint8> | #; name : string;
-                                var q : array<int8>; var s : array<float>; qoff, soff, n, src_off : int64;
-                                var scratch : array<float>) : string {
+let private Q8_0_VERBATIM = "q8 transcode (Q8_0 verbatim)"
+let private GROUPED_OUT_REQUANT = "q8 REQUANT (grouped column permute)"   //! the conversion profile's row for a Q8_0 tensor's blocks kept as stored
+
+//! the q8 family's exact arms - verbatim Q8_0, exact Q5_0->Q8 - into an f32 or a halfword scale plane; "" = the tensor is
+//! neither, a requant's
+def private transcode_q8_exact(m : GGUFMeta; bytes : array<uint8> | #; name : string; var q : array<int8>; var s : array<auto(ST)>;
+                               qoff, soff, n, src_off : int64) : string {
     let gt = gguf_tensor_type(m, name)
     if (gt == GGML_TYPE_Q8_0) {
         gguf_transcode_q8_0(m, bytes, name, q, s, qoff, soff, n, src_off)
-        return "q8 transcode (Q8_0 verbatim)"
+        return Q8_0_VERBATIM
     } elif (gt == GGML_TYPE_Q5_0) {
         gguf_transcode_q5_0_to_q8(m, bytes, name, q, s, qoff, soff, n, src_off)
         return "q8 transcode (Q5_0 exact)"
     }
+    return ""
+}
+
+// The q8-family half of the same tree: verbatim Q8_0, exact Q5_0->Q8, or dequant+requant.
+def private transcode_q8_tensor(m : GGUFMeta; bytes : array<uint8> | #; name : string;
+                                var q : array<int8>; var s : array<float>; qoff, soff, n, src_off : int64;
+                                var scratch : array<float>) : string {
+    let exact = transcode_q8_exact(m, bytes, name, q, s, qoff, soff, n, src_off)
+    return exact if (!empty(exact))
     scratch |> grow_resize(n)
     gguf_read_tensor_f32(m, bytes, name, scratch, 0l, n, src_off)
     quantize_q8_0_into(scratch, n, q, s, qoff, soff)
@@ -1382,18 +1532,21 @@ def stream_region_in_job(off, elems, woff, n : int64) : StreamRegionFit {
     return off >= woff && off + elems <= woff + n ? StreamRegionFit.inside : StreamRegionFit.crosses
 }
 
-//! the elements a job of a token table of `n` elements in rows of `kdim` holds: `TABLE_PIECE_ROWS` rows where the table is
-//! past a dev-W panel's size, the whole table where a panel holds it or the plan resolved no row width. Non-private: the
-//! job-shape cell reads it
+//! the elements a job of a token table of `n` elements in rows of `kdim` holds: `TABLE_PIECE_ROWS` rows where the table's
+//! f16 form is past `TABLE_WHOLE_JOB_BYTES`, the whole table where it is not or the plan resolved no row width.
+//! Non-private: the job-shape cell reads it
 def table_job_elems(n, kdim : int64) : int64 {
-    let cut = kdim > 0l && n > TABLE_PIECE_ROWS * kdim && uint64(n * 2l) > DEVW_BAKE_PANEL_MAX
+    let cut = kdim > 0l && n > TABLE_PIECE_ROWS * kdim && uint64(n * 2l) > TABLE_WHOLE_JOB_BYTES
     return cut ? TABLE_PIECE_ROWS * kdim : n
 }
 
-//! a token table's load: the plan-load records a job a piece of rows where the table is past a dev-W panel's size - one a
-//! panel holds stays one job, the panel's site - and any other load reads the table whole
+//! a token table's load: the plan-load records a job a piece of rows where the table is past `TABLE_WHOLE_JOB_BYTES` - a
+//! smaller one stays one job - and any other load reads the table whole
 [arch(at="../ARCHITECTURE_ENGINE_MEMORY.md#table-piece-jobs")]
 def private load_table(m : GGUFMeta; bytes : array<uint8> | #; name : string; var t : Model; woff, n : int64; var scratch : array<float>; fmt : KqFmt) {
+    if (fmt == KqFmt.q8) {
+        note_q8_rail(t, m, name)
+    }
     if (!g_fill_plan_mode) {
         load_big(m, bytes, name, t, woff, n, scratch, 0l, fmt)
         return
@@ -1409,9 +1562,13 @@ def private load_table(m : GGUFMeta; bytes : array<uint8> | #; name : string; va
     }
 }
 
-def private load_big(m : GGUFMeta; bytes : array<uint8> | #; name : string; var t : Model; woff, n : int64; var scratch : array<float>; src_off : int64 = 0l; fmt : KqFmt = KqFmt.q8) {
+def private load_big(m : GGUFMeta; bytes : array<uint8> | #; name : string; var t : Model; woff, n : int64; var scratch : array<float>; src_off : int64 = 0l; fmt : KqFmt = KqFmt.q8;
+                     tile : bool = false) {
+    if (fmt == KqFmt.q8) {
+        note_q8_rail(t, m, name)
+    }
     if (g_fill_plan_mode) {
-        g_fill_plan |> push(FillJob(name = name, woff = woff, n = n, src_off = src_off, fmt = fmt, kdim = fill_job_kdim(m, name)))
+        g_fill_plan |> push(FillJob(name = name, woff = woff, n = n, src_off = src_off, fmt = fmt, kdim = fill_job_kdim(m, name), tile = tile))
         return
     }
     let t0 = g_conv_prof ? ref_time_ticks() : 0l
@@ -1434,16 +1591,6 @@ def private load_big(m : GGUFMeta; bytes : array<uint8> | #; name : string; var 
         panic("dasLLAMA load: {name} is {ggml_type_name(gguf_tensor_type(m, name))} - an affine plane serves on its own planes alone (a q8-mode load with native planes), never a converted copy")
     } elif (t.quant == QuantMode.q8) {
         kind = transcode_q8_tensor(m, bytes, name, t.qblob, t.qscales, woff, woff / 32l, n, src_off, scratch)
-    } elif (t.quant == QuantMode.q4_0) {
-        if (gguf_tensor_type(m, name) == GGML_TYPE_Q4_0) {
-            gguf_transcode_q4_0(m, bytes, name, t.q4blob, t.q4scales, woff / 2l, woff / 32l, n, src_off)
-            kind = "q4_0 transcode (Q4_0 verbatim)"
-        } else {
-            scratch |> grow_resize(n)
-            gguf_read_tensor_f32(m, bytes, name, scratch, 0l, n, src_off)
-            quantize_q4_0_into(scratch, n, t.q4blob, t.q4scales, woff / 2l, woff / 32l)
-            kind = "q4_0 REQUANT (dequant+quant)"
-        }
     } else {
         gguf_read_tensor_f32(m, bytes, name, t.wblob, woff, n, src_off)
     }
@@ -1451,16 +1598,43 @@ def private load_big(m : GGUFMeta; bytes : array<uint8> | #; name : string; var 
     conv_account(m, name, kind, big_served_form(t, fmt), fmt, n)
 }
 
-//! The form load_big's ladder serves a tensor in: a kq plane by its format, else the model's q8 or
-//! q4_0 rail, else f32 rows.
+//! The form load_big's ladder serves a tensor in: a kq plane by its format, else the model's q8
+//! rail, else f32 rows.
 def private big_served_form(t : Model; fmt : KqFmt) : ConvServed {
     if (fmt != KqFmt.q8) {
         return ConvServed.kq
     }
-    if (t.quant == QuantMode.q8) {
-        return ConvServed.q8
+    return t.quant == QuantMode.q8 ? ConvServed.q8 : ConvServed.f32
+}
+
+//! A grouped out tensor's `n` elements read as f32 into `out`, the input columns of each row of `din` moved from the file's
+//! grouped v-head order to the tiled one (tiled j*nk+g <- grouped g*nvpk+j, `hv` columns a head)
+def private read_grouped_out_f32(m : GGUFMeta; bytes : array<uint8> | #; name : string; n, din, nk, hv : int64; var out : array<float>) {
+    let nvpk = din / hv / nk
+    var raw : array<float>
+    raw |> reserve_resize(n)
+    gguf_read_tensor_f32(m, bytes, name, raw, 0l, n)
+    out |> grow_resize(n)
+    unsafe {
+        let rawp = addr < float const? >(raw[0])
+        var outp = addr(out[0])
+        maybe_parallel_for(0, int(n / din), is_job_que_available() ? 16 : 1) $(rb, re) {
+            unsafe {
+                for (r in range64(int64(rb), int64(re))) {
+                    for (g in range64(nk)) {
+                        for (j in range64(nvpk)) {
+                            let src = r * din + (g * nvpk + j) * hv
+                            let dst = r * din + (j * nk + g) * hv
+                            for (x in range64(hv)) {
+                                outp[dst + x] = rawp[src + x]
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
-    return t.quant == QuantMode.q4_0 ? ConvServed.q40 : ConvServed.f32
+    delete raw
 }
 
 // qwen3next-layout deltanet big weights: same planes as the qwen35 arm, but the file's v-indexed
@@ -1475,50 +1649,30 @@ def private load_dn_grouped(m : GGUFMeta; bytes : array<uint8> | #; var t : Mode
     let fqkv = fmt_at(t.dnqkv_fmt, l)
     let fz = fmt_at(t.dngate_fmt, l)
     let fba = fmt_at(t.dnbeta_fmt, l)
-    load_big(m, bytes, "blk.{l}.attn_qkv.weight", t, t.dnqkv_offs[l], dim * qkr, scratch, 0l, fqkv)
+    load_big(m, bytes, "blk.{l}.attn_qkv.weight", t, t.dnqkv_offs[l], dim * qkr, scratch, 0l, fqkv, true)
     for (g in range64(nk)) {
         for (j in range64(nvpk)) {
             let vg = g * nvpk + j
             let vt = j * nk + g
-            load_big(m, bytes, "blk.{l}.attn_qkv.weight", t, t.dnqkv_offs[l] + (qkr + vt * hv) * dim, hv * dim, scratch, (qkr + vg * hv) * dim, fqkv)
-            load_big(m, bytes, "blk.{l}.attn_gate.weight", t, t.dngate_offs[l] + vt * hv * dim, hv * dim, scratch, vg * hv * dim, fz)
+            load_big(m, bytes, "blk.{l}.attn_qkv.weight", t, t.dnqkv_offs[l] + (qkr + vt * hv) * dim, hv * dim, scratch, (qkr + vg * hv) * dim, fqkv, true)
+            load_big(m, bytes, "blk.{l}.attn_gate.weight", t, t.dngate_offs[l] + vt * hv * dim, hv * dim, scratch, vg * hv * dim, fz, true)
             if (!t.dn_ba_f32) {   // fused ba rows per k-head group: [beta j.. ; alpha j..]
-                load_big(m, bytes, "blk.{l}.ssm_ba.weight", t, t.dnbeta_offs[l] + vt * dim, dim, scratch, (g * 2l * nvpk + j) * dim, fba)
-                load_big(m, bytes, "blk.{l}.ssm_ba.weight", t, t.dnalpha_offs[l] + vt * dim, dim, scratch, ((g * 2l + 1l) * nvpk + j) * dim, fba)
+                load_big(m, bytes, "blk.{l}.ssm_ba.weight", t, t.dnbeta_offs[l] + vt * dim, dim, scratch, (g * 2l * nvpk + j) * dim, fba, true)
+                load_big(m, bytes, "blk.{l}.ssm_ba.weight", t, t.dnalpha_offs[l] + vt * dim, dim, scratch, ((g * 2l + 1l) * nvpk + j) * dim, fba, true)
             }
         }
     }
     let n = t.config.ssm_d_inner * dim
-    var raw : array<float>
-    raw |> reserve_resize(n)
-    gguf_read_tensor_f32(m, bytes, "blk.{l}.ssm_out.weight", raw, 0l, n)
-    scratch |> grow_resize(n)
-    let din = t.config.ssm_d_inner
-    unsafe {   // column-permute threaded over output rows (disjoint writes per row)
-        let rawp = addr < float const? >(raw[0])
-        var scrp = addr(scratch[0])
-        maybe_parallel_for(0, int(dim), is_job_que_available() ? 16 : 1) $(rb, re) {
-            unsafe {
-                for (r in range64(int64(rb), int64(re))) {
-                    for (g in range64(nk)) {
-                        for (j in range64(nvpk)) {
-                            let src = r * din + (g * nvpk + j) * hv
-                            let dst = r * din + (j * nk + g) * hv
-                            for (x in range64(hv)) {
-                                scrp[dst + x] = rawp[src + x]
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    delete raw
     let woff = t.dnout_offs[l]
+    note_q8_rail(t, m, "blk.{l}.ssm_out.weight")
+    if (g_fill_plan_mode) {
+        g_fill_plan |> push(FillJob(name = "blk.{l}.ssm_out.weight", woff = woff, n = n, fmt = KqFmt.q8, kdim = t.config.ssm_d_inner,
+            perm_nk = nk, perm_hv = hv))
+        return
+    }
+    read_grouped_out_f32(m, bytes, "blk.{l}.ssm_out.weight", n, t.config.ssm_d_inner, nk, hv, scratch)
     if (t.quant == QuantMode.q8) {
         quantize_q8_0_into(scratch, n, t.qblob, t.qscales, woff, woff / 32l)
-    } elif (t.quant == QuantMode.q4_0) {
-        quantize_q4_0_into(scratch, n, t.q4blob, t.q4scales, woff / 2l, woff / 32l)
     } else {
         for (i in range64(n)) {
             t.wblob[woff + i] = scratch[i]
@@ -1542,9 +1696,9 @@ def private log_load_report(t : Model) {
         return
     }
     let mb = 1048576.0
-    to_log(LOG_INFO, "dasLLAMA noisy: backend '{active_kernel_backend()}' | kquant_native {get_kquant_native()} q40_native {get_kq_q40_native()}\n")
+    to_log(LOG_INFO, "dasLLAMA noisy: backend '{active_kernel_backend()}' | kquant_native {t.kquant_native}\n")
     // the tier arms at [init], before a --noisy CLI flag can land — restate it here so the flag alone suffices
-    to_log(LOG_INFO, "dasLLAMA noisy: GPU tier installed {moe_gpu_tier_installed()} | want auto {gpu_want_auto()}, moe layers {gpu_want_moe_layers()}, stream {gpu_want_moe_stream()}\n")
+    to_log(LOG_INFO, "dasLLAMA noisy: GPU tier installed {moe_gpu_tier_installed()} | want auto {gpu_want_auto()}, stream {gpu_want_moe_stream()}\n")
     to_log(LOG_INFO, "dasLLAMA noisy: format tags - q8 {tally_fmt(t, KqFmt.q8)}, k4 {tally_fmt(t, KqFmt.k4)}, k5 {tally_fmt(t, KqFmt.k5)}, k6 {tally_fmt(t, KqFmt.k6)}, q40 {tally_fmt(t, KqFmt.q40)}, q51 {tally_fmt(t, KqFmt.q51)}, iq4xs {tally_fmt(t, KqFmt.iq4xs)}, k3 {tally_fmt(t, KqFmt.k3)}, iq3s {tally_fmt(t, KqFmt.iq3s)}, iq3xxs {tally_fmt(t, KqFmt.iq3xxs)}, iq4nl {tally_fmt(t, KqFmt.iq4nl)}, k2 {tally_fmt(t, KqFmt.k2)}, iq2s {tally_fmt(t, KqFmt.iq2s)}, iq2xs {tally_fmt(t, KqFmt.iq2xs)}, iq2xxs {tally_fmt(t, KqFmt.iq2xxs)}, iq4nl32 {tally_fmt(t, KqFmt.iq4nl32)}, q4032 {tally_fmt(t, KqFmt.q4032)}, q5032 {tally_fmt(t, KqFmt.q5032)}\n")
     let planes <- [for (f in type<KqFmt>); "{f} {float(long_length(t.kq[int(f)].q) + long_length(t.kq[int(f)].s)) / mb}"; where kq_sb(f)]
     to_log(LOG_INFO, "dasLLAMA noisy: plane MB - q8 {float(long_length(t.qblob)) / mb} (+scales {float(long_length(t.qscales) * 4l) / mb}), {join(planes, ", ")}, q51 {float(long_length(t.q51q) + long_length(t.q51s)) / mb}, iq4nl32 {float(long_length(t.iq4nl32q) + long_length(t.iq4nl32s)) / mb}, q4032 {float(long_length(t.q4032q) + long_length(t.q4032s)) / mb}, q5032 {float(long_length(t.q5032q) + long_length(t.q5032s)) / mb}, f32 {float(long_length(t.wblob) * 4l) / mb}\n")
@@ -1569,13 +1723,13 @@ def kq_fmt_of(gt : int) : KqFmt {
     if (gt == GGML_TYPE_Q6_K) {
         return KqFmt.k6
     }
-    if (gt == GGML_TYPE_Q4_0 && get_kq_q40_native()) {
+    if (gt == GGML_TYPE_Q4_0) {
         return KqFmt.q40
     }
     if (gt == GGML_TYPE_Q5_0) {
         return KqFmt.q5032
     }
-    if (gt == GGML_TYPE_Q5_1 && get_kq_q51_native()) {
+    if (gt == GGML_TYPE_Q5_1) {
         return KqFmt.q51
     }
     return KqFmt.q8
@@ -1592,12 +1746,11 @@ def kq_tag(m : GGUFMeta; name : string; rows : int64) : KqFmt {
     return note_demotion(name, disk_fmt, kq_fmt_row_ok(disk_fmt, rows), why)
 }
 
-//! A tag that is not the disk format is a demotion to the q8 rail (logged, counted) - unless it
+//! A tag that is not the disk format is a demotion to the q8 rail, its reason noted - unless it
 //! is the disk format's own per-32 plane form (iq4nl -> iq4nl32), which serves the bytes exactly.
 def private note_demotion(name : string; disk_fmt, tag_fmt : KqFmt; why : string) : KqFmt {
     if (tag_fmt != disk_fmt && tag_fmt == KqFmt.q8) {
-        g_load_demotions++
-        to_log(LOG_WARNING, "dasLLAMA load: {name} ({disk_fmt} on disk) serves through the q8 rail - {why}\n")
+        mint_demotion_note(name, why)
     }
     return tag_fmt
 }
@@ -1629,13 +1782,48 @@ def private detect_hc_formats(var t : Model; m : GGUFMeta) : bool {
     return any
 }
 
-// Fill the per-kind weight format tags from the file's tensor types (q8-mode loads with the
-// kquant_native knob on). Fused-projection arches (Phi3) split attn_qkv/ffn_up at row-aligned
-// slice offsets, so every slice stays superblock-aligned; one disk tensor = one tag for its slices.
+//! the MoE expert stacks' tags, a tag per (layer, kind), true when any is not q8; biased (gpt-oss: no kq bias form) and
+//! native-MXFP4 (`experts_mx4`) stacks take none, and a stack that takes none for a bias or the lattice notes its demotion
+def private detect_expert_formats(var t : Model; m : GGUFMeta; layers : int64) : bool {
+    var any = false
+    if (t.config.n_expert > 0l && !t.config.moe_exps_bias && !t.experts_mx4
+            && (t.config.dim * t.config.n_ff_exp) % 256l == 0l) {
+        t.we1_fmt |> resize(layers)
+        t.we2_fmt |> resize(layers)
+        t.we3_fmt |> resize(layers)
+        let fused_gu = t.config.moe_dense_shexp   // gemma4: experts ship fused as ffn_gate_up_exps
+        for (l in range64(layers)) {
+            if (fused_gu) {
+                let f = kq_tag(m, "blk.{l}.ffn_gate_up_exps.weight", t.config.dim)
+                t.we1_fmt[l] = f
+                t.we3_fmt[l] = f
+            } else {
+                t.we1_fmt[l] = kq_tag(m, "blk.{l}.ffn_gate_exps.weight", t.config.dim)
+                t.we3_fmt[l] = kq_tag(m, "blk.{l}.ffn_up_exps.weight", t.config.dim)
+            }
+            t.we2_fmt[l] = kq_tag(m, "blk.{l}.ffn_down_exps.weight", t.config.n_ff_exp)
+            any ||= t.we1_fmt[l] != KqFmt.q8 || t.we2_fmt[l] != KqFmt.q8 || t.we3_fmt[l] != KqFmt.q8
+        }
+    } elif (t.config.n_expert > 0l && !t.experts_mx4) {
+        let why = (t.config.moe_exps_bias ? "the routed expert stacks carry a bias, which no native expert form holds"
+            : "an expert stack's {t.config.dim} x {t.config.n_ff_exp} is off the 256 lattice")
+        for (l in range64(layers)) {
+            for (stem in ["gate_up", "gate", "up", "down"]) {
+                mint_demotion_note("blk.{l}.ffn_{stem}_exps.weight", why)
+            }
+        }
+    }
+    return any
+}
+
+// Fill the per-kind weight format tags from the file's tensor types (q8-mode loads). Fused-projection
+// arches (Phi3) split attn_qkv/ffn_up at row-aligned slice offsets, so every slice stays
+// superblock-aligned; one disk tensor = one tag for its slices.
 [arch(at="../ARCHITECTURE_GPU_VULKAN_DECODE.md#hybrid-token-command"), arch(at="../ARCHITECTURE_ENGINE_FORMATS.md#kq-token-table")]
 def private detect_kq_formats(var t : Model; m : GGUFMeta) {   // nolint:STYLE038 — a flat tag-assignment run: one weight kind per line
-    if (t.quant != QuantMode.q8 || !get_kquant_native()
-            || (t.config.fused_qkv && t.config.dim % 256l != 0l)) {   // fused slice offsets are dim-multiples
+    return if (t.quant != QuantMode.q8)
+    if (t.config.fused_qkv && t.config.dim % 256l != 0l) {   // fused slice offsets are dim-multiples
+        mint_demotion_note(DEMOTE_EVERY_TENSOR, "the fused qkv / gate-up slices of a {t.config.dim}-wide model are off the 256 lattice, so every K-quant and per-32 tensor of the model serves as q8")
         return
     }
     let layers = t.config.n_layers + t.config.n_layer_nextn   // + the MTP block's tags at index n_layers
@@ -1670,26 +1858,8 @@ def private detect_kq_formats(var t : Model; m : GGUFMeta) {   // nolint:STYLE03
         any ||= t.wo_fmt[l] != KqFmt.q8 || t.w1_fmt[l] != KqFmt.q8 || t.w2_fmt[l] != KqFmt.q8
         any ||= t.w3_fmt[l] != KqFmt.q8
     }
-    // MoE expert stacks: a tag per (layer, kind); biased (gpt-oss: no kq bias form) and native-MXFP4 (`experts_mx4`) stacks take none
-    if (t.config.n_expert > 0l && !t.config.moe_exps_bias && !t.experts_mx4
-            && (t.config.dim * t.config.n_ff_exp) % 256l == 0l) {
-        t.we1_fmt |> resize(layers)
-        t.we2_fmt |> resize(layers)
-        t.we3_fmt |> resize(layers)
-        let fused_gu = t.config.moe_dense_shexp   // gemma4: experts ship fused as ffn_gate_up_exps
-        for (l in range64(layers)) {
-            if (fused_gu) {
-                let f = kq_tag(m, "blk.{l}.ffn_gate_up_exps.weight", t.config.dim)
-                t.we1_fmt[l] = f
-                t.we3_fmt[l] = f
-            } else {
-                t.we1_fmt[l] = kq_tag(m, "blk.{l}.ffn_gate_exps.weight", t.config.dim)
-                t.we3_fmt[l] = kq_tag(m, "blk.{l}.ffn_up_exps.weight", t.config.dim)
-            }
-            t.we2_fmt[l] = kq_tag(m, "blk.{l}.ffn_down_exps.weight", t.config.n_ff_exp)
-            any ||= t.we1_fmt[l] != KqFmt.q8 || t.we2_fmt[l] != KqFmt.q8 || t.we3_fmt[l] != KqFmt.q8
-        }
-    }
+    let ex_kq = detect_expert_formats(t, m, layers)   //! its own statement: `||=` would skip the tags once `any` holds
+    any ||= ex_kq
     //! the shared expert's tags: its planes in the file's format, on every load - the CPU chain and the devices read them (`shexp_plane`)
     if (t.config.n_expert > 0l && t.config.n_ff_shexp > 0l) {
         t.wsh1_fmt |> reserve(layers)
@@ -1728,6 +1898,8 @@ def private detect_kq_formats(var t : Model; m : GGUFMeta) {   // nolint:STYLE03
     if (has_ple(t.config) && (t.config.n_layers * t.config.n_embd_per_layer) % 256l == 0l) {
         t.ple_emb_fmt = kq_fmt_of(gguf_tensor_type(m, "per_layer_token_embd.weight"))
         any ||= t.ple_emb_fmt != KqFmt.q8
+    } elif (has_ple(t.config)) {
+        mint_demotion_note("per_layer_token_embd.weight", "the per-layer token table's {t.config.n_layers} x {t.config.n_embd_per_layer}-wide row is off the 256 lattice")
     }
     if (!any) {   // nothing K-quant in the file: drop the tags so fmt_at short-circuits on empty
         delete t.wq_fmt
@@ -1946,6 +2118,8 @@ def private detect_dn_formats(var t : Model; m : GGUFMeta; layers : int64) : boo
                 t.dngate_fmt[l] = kq_tag(m, "blk.{l}.attn_gate.weight", t.config.dim)
                 if (!t.dn_grouped) {
                     t.dnout_fmt[l] = kq_tag(m, "blk.{l}.ssm_out.weight", t.config.ssm_d_inner)
+                } else {
+                    mint_demotion_note("blk.{l}.ssm_out.weight", "a grouped deltanet file's out plane has its input columns permuted across superblocks")
                 }
                 if (!t.dn_ba_f32) {
                     t.dnbeta_fmt[l] = kq_tag(m, t.dn_grouped ? "blk.{l}.ssm_ba.weight" : "blk.{l}.ssm_beta.weight", t.config.dim)
@@ -1961,9 +2135,14 @@ def private detect_dn_formats(var t : Model; m : GGUFMeta; layers : int64) : boo
 
 
 
-def load_gguf(path : string; mode : QuantMode = QuantMode.fp32) : Model {
+def load_gguf(path : string; mode : QuantMode = QuantMode.q8) : Model {
     //! The conversion passes (transcode/repack/wscale) thread across the jobque; spin a scoped,
     //! configured one for the load when the caller hasn't (the server/tools start theirs after the model loads).
+    if (mode != QuantMode.q8 && discrete_home_asked()) {
+        panic("dasLLAMA: a {mode} load of '{path}' with the {moe_gpu_backend_name()} home asked - a discrete home serves the q8 load alone: load it q8, or load it on the CPU home")
+    }
+    return <- home_minted(path) if (home_mints(mode))
+    return <- discrete_home_minted(path) if (discrete_home_mints(mode))
     if (is_job_que_available()) {
         return <- load_gguf_impl(path, mode)
     }
@@ -1988,9 +2167,8 @@ def load_gguf_streaming(path : string; mode : QuantMode; var t : Model; var jobs
         return okj
     }
     g_stream_want_blob = want_blob
-    bump_weights_epoch()
     t.quant = mode
-    conv_reset()
+    conv_reset(path)
     if (g_env_engine.conv_prof) {
         set_conv_profile(true)
     }
@@ -2007,6 +2185,17 @@ def load_gguf_streaming(path : string; mode : QuantMode; var t : Model; var jobs
         }
         g_stream_want_blob = false
         return hok
+    }
+    if (llama2c_checkpoint(path)) {   //! the checkpoint carries no tokenizer: its model serves ids
+        var cok = false
+        with_llama2c_checkpoint(path) $(m, bytes) {
+            fill_plan_begin()
+            load_gguf_parsed(t, m, bytes, lmode0, ts_load)
+            fill_plan_take(jobs)
+            cok = invoke(blk, m, bytes)
+        }
+        g_stream_want_blob = false
+        return cok
     }
     var shards <- gguf_shard_paths(path)
     if (length(shards) > 1) {
@@ -2072,16 +2261,21 @@ def load_gguf_streaming(path : string; mode : QuantMode; var t : Model; var jobs
 }
 
 def private load_gguf_impl(path : string; var mode : QuantMode) : Model {
-    bump_weights_epoch()
     var t = Model()
     t.quant = mode
-    conv_reset()
+    conv_reset(path)
     if (g_env_engine.conv_prof) {
         set_conv_profile(true)
     }
     let ts_load = ref_time_ticks()
     if (hf_snapshot(path)) {
         with_hf_snapshot(path, false) $(m, bytes) {
+            load_gguf_parsed(t, m, bytes, mode, ts_load)
+        }
+        return <- t
+    }
+    if (llama2c_checkpoint(path)) {
+        with_llama2c_checkpoint(path) $(m, bytes) {
             load_gguf_parsed(t, m, bytes, mode, ts_load)
         }
         return <- t
@@ -2224,6 +2418,7 @@ def private load_gguf_parsed(var t : Model; m : GGUFMeta; bytes : array<uint8> |
         t.config.n_layer_nextn = nextn
         //! an embedding model names its pooling (Qwen3-Embedding: last); a chat model used as an embedder keeps the mean
         t.config.pooling = gguf_int_or(m, bytes, "{arch}.pooling_type", POOLING_MEAN)
+        let embeds = mode == QuantMode.q8 && gguf_int_or(m, bytes, "{arch}.pooling_type", POOLING_NONE) != POOLING_NONE
         // FFN width: a scalar for uniform arches, or a per-layer array (gemma-4 E2B: the elastic
         // MatFormer sub-model, 6144 for layers 0-14 then 12288). ffn_w holds the per-layer widths;
         // hidden_dim is the MAX (scratch sizing). Set before layout_offsets so the offsets vary per layer.
@@ -2338,7 +2533,7 @@ def private load_gguf_parsed(var t : Model; m : GGUFMeta; bytes : array<uint8> |
             if (t.config.hc_count < 2l || t.config.hc_low_rank <= 0l || t.config.hc_low_rank % 32l != 0l) {
                 panic("dasLLAMA: unsupported hyper-connection geometry (count {t.config.hc_count}, low_rank {t.config.hc_low_rank} - the low rank rides the q8 GEMV, a multiple of 32)")
             }
-            let unserved = hc_planes_unserved(m, t.quant == QuantMode.q8 && get_kquant_native())
+            let unserved = hc_planes_unserved(m, t.quant == QuantMode.q8)
             if (!empty(unserved)) {
                 panic("dasLLAMA: {unserved} - the load declines before it reads a weight")
             }
@@ -2710,11 +2905,6 @@ def private load_gguf_parsed(var t : Model; m : GGUFMeta; bytes : array<uint8> |
         }
         // a separate output.weight means the classifier is not tied to the embeddings
         t.config.shared_weights = gguf_find_tensor(m, "output.weight") < 0
-        // a Q8 load of a Q8_0 embedding keeps the table as its disk quants (Model.emb_q8: rows dequant on
-        // demand to the values the fp32 decode would hold); tied, the classifier matmuls those quants too (Model.cls_q8).
-        // Other disk types keep the exact fp32 path (a requantized classifier would drift from the oracle for no parity gain).
-        t.emb_q8 = mode == QuantMode.q8 && gguf_tensor_type(m, "token_embd.weight") == GGML_TYPE_Q8_0
-        t.cls_q8 = t.config.shared_weights && t.emb_q8
         // ssm_beta/ssm_alpha disk type routes their matmul (must precede layout_offsets): F32
         // files keep them fp32 in fblob (their matmul runs in f32); quantized files ride qblob.
         // Also before detect_kq_formats — the dn tags demote on grouped (qwen3next) files.
@@ -2735,14 +2925,16 @@ def private load_gguf_parsed(var t : Model; m : GGUFMeta; bytes : array<uint8> |
             || gguf_tensor_type(m, "blk.0.ffn_gate_up_exps.weight") == GGML_TYPE_MXFP4)
         t.experts_mx4 = (t.config.n_expert > 0l && mode == QuantMode.q8 && mx4_gu
             && gguf_tensor_type(m, "blk.0.ffn_down_exps.weight") == GGML_TYPE_MXFP4)
-        // per-tensor K-quant format tags (kquant_native rail; no-op when the knob is off or the
-        // file has no K-quant tensors) — must precede layout_offsets, which walks the tags
+        // per-tensor K-quant format tags (no-op on an fp32 load or a file with no K-quant
+        // tensors) — must precede layout_offsets, which walks the tags
         detect_kq_formats(t, m)
-        t.cls_q8_copy = mode == QuantMode.q8 && t.config.shared_weights && !t.cls_q8 && !cls_kq(t) && get_metal_mode() != MetalMode.off
-        if (t.cls_q8_copy) {
-            to_log(LOG_WARNING, "dasLLAMA load: the tied classifier ({ggml_type_name(gguf_tensor_type(m, "token_embd.weight"))} token table) serves on the device through a q8 converted copy; the embed and the CPU classifier read the exact fp32 rows\n")
-        }
-        // fp32/q4 serving: the PLE token table is STILL pinned to its disk format
+        //! a q8 load holds a Q8_0 token table as its disk quants (`emb_q8`), and a tied table no K-quant plane carries as the
+        //! same q8 rows minted once from the file when the model loads an output layer: the embed and the classifier
+        //! (`cls_q8`) read that one table. An embedding model's table serves the embed alone
+        let emb_disk_q8 = gguf_tensor_type(m, "token_embd.weight") == GGML_TYPE_Q8_0
+        t.emb_q8 = mode == QuantMode.q8 && (emb_disk_q8 || (t.config.shared_weights && !embeds && !cls_kq(t)))
+        t.cls_q8 = t.config.shared_weights && t.emb_q8 && !embeds
+        // fp32 serving: the PLE token table is STILL pinned to its disk format
         // (detect_kq_formats runs only on the q8 rail); same superblock-alignment gate
         if (t.quant != QuantMode.q8 && has_ple(t.config)
                 && (t.config.n_layers * t.config.n_embd_per_layer) % 256l == 0l) {
@@ -2778,18 +2970,21 @@ def private load_gguf_parsed(var t : Model; m : GGUFMeta; bytes : array<uint8> |
         t.config.layer_out_scale = gguf_find_tensor(m, "blk.0.layer_output_scale.weight") >= 0
         // gemma-4 E-series: keep per_layer_model_proj in its native BF16 — half the per-token
         // read; dot_bf16's widen is the exact bit shift, so the values match the fp32 expand
-        t.ple_model_bf16 = (has_ple(t.config)
+        t.ple_model_f16 = has_ple(t.config) && discrete_lane_mints()
+        t.ple_model_bf16 = (has_ple(t.config) && !t.ple_model_f16
             && gguf_tensor_type(m, "per_layer_model_proj.weight") == GGML_TYPE_BF16)
         let kv = t.config.kv_dim
         let qd = t.config.n_heads * t.config.head_size   // query width (== dim except Gemma2)
-        // streaming covers the q8-mode load_big rails and the native-MXFP4 expert stacks; models with direct-write
-        // loaders (grouped deltanet) disarm HERE — before sizing — so the eager path proceeds with fully
-        // materialized planes and an empty job list
-        if (g_fill_plan_mode && (mode != QuantMode.q8 || t.dn_grouped || m.hf_snapshot)) {
-            to_log(LOG_INFO, "dasLLAMA: streaming plan disarmed - unstreamed rail (mode {mode}, dn-grouped {t.dn_grouped}, snapshot {m.hf_snapshot}); converting eagerly\n")
+        // streaming covers the q8-mode load_big rails and the native-MXFP4 expert stacks; another mode disarms HERE — before
+        // sizing — so the eager path proceeds with fully materialized planes and an empty job list
+        if (g_fill_plan_mode && mode != QuantMode.q8) {
+            to_log(LOG_INFO, "dasLLAMA: streaming plan disarmed - unstreamed rail (mode {mode}); converting eagerly\n")
             g_fill_plan_mode = false
         }
         let sz = layout_offsets(t)
+        if (embeds && t.config.shared_weights && !t.cls_q8 && !cls_kq(t) && !has_ple(t.config)) {
+            t.wcls_off = -1l   //! `no_output_layer`: no classifier plane, the table held once in fblob
+        }
         detect_site_scales(t, m, bytes)
         // fp32 aux (embedding + norms) is always present; the big-weight storage matches `mode`
         reserve_resize(t.fblob, sz.fblob_n)
@@ -2797,17 +2992,12 @@ def private load_gguf_parsed(var t : Model; m : GGUFMeta; bytes : array<uint8> |
             t.bf16blob |> reserve(sz.bf16_n)
             t.bf16blob |> resize(sz.bf16_n)
         }
-        // streaming: big q-halves never materialize (jobs stream them to the writer); small
-        // scale halves stay in RAM. Decided HERE — offsets exist, nothing is sized yet — and a
-        // refusal disarms streaming outright, because a planar image is the wrong metal artifact
+        //! streaming: big q-halves never materialize (jobs stream them to the writer); small scale halves stay in RAM. A blob
+        //! mint asks its two gates HERE - offsets exist, nothing is sized or converted yet - and a refusal ends the load: the
+        //! caller names the gate off `t`, and no plane is converted for a mint that cannot happen
         if (g_fill_plan_mode && g_stream_want_blob) {
-            // the eager rail's two gates, both pure config/fmt reads: metal serves this shape,
-            // and the blob layout holds (bind alignment, no repack)
             t.metal_blob = metal_model_servable(t) && blob_stream_eligible(t)
-            if (!t.metal_blob) {
-                to_log(LOG_INFO, "dasLLAMA: streaming plan disarmed - the metal blob flavor is unavailable for this model; converting eagerly\n")
-                g_fill_plan_mode = false
-            }
+            return if (!t.metal_blob)
         }
         let stream_q = g_fill_plan_mode
         if (stream_q) {
@@ -2836,7 +3026,9 @@ def private load_gguf_parsed(var t : Model; m : GGUFMeta; bytes : array<uint8> |
                 if (!stream_q) {
                     reserve_resize(t.kq[int(f)].q, nsb * kq_qsb(f))
                 }
-                reserve_resize(t.kq[int(f)].s, nsb * kq_ssb(f))
+                //! the blob flavor's jobs land their scale rows straight in the Metal device form
+                let sbytes = nsb * kq_ssb(f)
+                reserve_resize(t.kq[int(f)].s, stream_q && t.metal_blob ? invoke(g_blob_scale_bytes, f, sbytes) : sbytes)
             }
         }
         for (f, ne in [KqFmt.q51, KqFmt.iq4nl32, KqFmt.q4032, KqFmt.q5032, KqFmt.mx4, KqFmt.mlx4, KqFmt.mlx8, KqFmt.mlx4b, KqFmt.mlx8b, KqFmt.mlx6b, KqFmt.q20, KqFmt.q10],
@@ -2856,19 +3048,17 @@ def private load_gguf_parsed(var t : Model; m : GGUFMeta; bytes : array<uint8> |
                 t.qblob |> reserve(sz.wblob_n)
                 t.qblob |> resize(sz.wblob_n)
             }
-            if (!t.metal_blob) {   // blob: scales ride inside mblob, so the split plane never exists
+            if (!t.metal_blob && stream_q && sz.wblob_n > 0l && stream_scales_f16()) {
+                t.wscale_f16 = true   //! the streamed jobs land their scales as the served halfwords
+                t.qscales16 |> reserve_resize(sz.wblob_n / 32l)
+            } elif (!t.metal_blob) {   // blob: scales ride inside mblob, so the split plane never exists
                 t.qscales |> reserve(sz.wblob_n / 32l)
                 t.qscales |> resize(sz.wblob_n / 32l)
             }
-        } elif (mode == QuantMode.q4_0) {
-            t.q4blob |> reserve(sz.wblob_n / 2l)
-            t.q4blob |> resize(sz.wblob_n / 2l)
-            t.q4scales |> reserve(sz.wblob_n / 32l)
-            t.q4scales |> resize(sz.wblob_n / 32l)
         } else {
             reserve_resize(t.wblob, sz.wblob_n)
         }
-        if (sz.pleq8_n > 0l) {   // fp32/q4: the dedicated q8 plane holding ONLY the PLE table
+        if (sz.pleq8_n > 0l) {   // fp32: the dedicated q8 plane holding ONLY the PLE table
             t.qblob |> reserve(sz.pleq8_n)
             t.qblob |> resize(sz.pleq8_n)
             t.qscales |> reserve(sz.pleq8_n / 32l)
@@ -2880,8 +3070,6 @@ def private load_gguf_parsed(var t : Model; m : GGUFMeta; bytes : array<uint8> |
         if (!t.emb_q8 && !emb_kq(t)) {
             gguf_read_tensor_f32(m, bytes, "token_embd.weight", t.fblob, t.tok_emb_off, vocab * dim)
             conv_account(m, "token_embd.weight", "f32 token table", ConvServed.f32, KqFmt.q8, vocab * dim)
-            let disk = gguf_tensor_type(m, "token_embd.weight")
-            t.emb_f32_exact = disk == GGML_TYPE_F32 || disk == GGML_TYPE_F16 || disk == GGML_TYPE_BF16
         }
         // gpt-oss names its pre-FFN norm post_attention_norm (same graph role as ffn_norm)
         let ffn_norm_name = t.config.post_attn_is_ffn_norm ? "post_attention_norm" : "ffn_norm"
@@ -2966,7 +3154,9 @@ def private load_gguf_parsed(var t : Model; m : GGUFMeta; bytes : array<uint8> |
         }
         if (has_ple(t.config)) {  // gemma-4 E-series PLE globals: model-proj (native bf16 when on disk) + proj-norm
             let ple = t.config.n_embd_per_layer
-            if (t.ple_model_bf16) {
+            if (t.ple_model_f16) {
+                t.ple16blob <- gguf_read_tensor_f16_rows(m, bytes, "per_layer_model_proj.weight", ple * layers, dim)
+            } elif (t.ple_model_bf16) {
                 gguf_transcode_bf16(m, bytes, "per_layer_model_proj.weight", t.bf16blob, t.ple_model_off, dim * ple * layers)
             } else {
                 gguf_read_tensor_f32(m, bytes, "per_layer_model_proj.weight", t.fblob, t.ple_model_off, dim * ple * layers)
@@ -3220,11 +3410,11 @@ def private load_gguf_parsed(var t : Model; m : GGUFMeta; bytes : array<uint8> |
         if (has_ple(t.config)) {  // the per-layer token-embedding table [vocab x (ple*layers)], gathered per token, never repacked
             let pn = vocab * t.config.n_embd_per_layer * layers
             if (t.ple_emb_fmt == KqFmt.q8 && t.quant != QuantMode.q8) {
-                // fp32/q4: the table stays on its q8 plane. Exact only from Q8_0/Q5_0 disk bits,
+                // fp32: the table stays on its q8 plane. Exact only from Q8_0/Q5_0 disk bits,
                 // and fp32 is the exactness instrument, so a lossy requant there fails closed.
                 let gt = gguf_tensor_type(m, "per_layer_token_embd.weight")
-                if (t.quant != QuantMode.q4_0 && gt != GGML_TYPE_Q8_0 && gt != GGML_TYPE_Q5_0) {
-                    panic("dasLLAMA: fp32 serving keeps the PLE table on its disk plane, and this file's table type ({gt}) has no exact q8 form - serve q8/q4, or use a Q8_0/K-quant-table file")
+                if (gt != GGML_TYPE_Q8_0 && gt != GGML_TYPE_Q5_0) {
+                    panic("dasLLAMA: fp32 serving keeps the PLE table on its disk plane, and this file's table type ({gt}) has no exact q8 form - serve q8, or use a Q8_0/K-quant-table file")
                 }
                 let t0 = g_conv_prof ? ref_time_ticks() : 0l
                 let kind = transcode_q8_tensor(m, bytes, "per_layer_token_embd.weight", t.qblob, t.qscales, t.ple_emb_off, t.ple_emb_off / 32l, pn, 0l, scratch)
@@ -3238,21 +3428,17 @@ def private load_gguf_parsed(var t : Model; m : GGUFMeta; bytes : array<uint8> |
             if (emb_kq(t)) {
                 load_table(m, bytes, "token_embd.weight", t, t.emb_kq_off, vocab * dim, scratch, t.emb_fmt)
             }
-            if (t.emb_q8) {
-                // untied Q8: the embedding's linear copy the row reads dequant from (never repacked)
-                load_table(m, bytes, "token_embd.weight", t, t.emb_q8_off, vocab * dim, scratch, KqFmt.q8)
-            }
         } elif (t.cls_q8) {
-            // tied Q8: classifier copy (repacked below) + the linear copy embedding rows read.
-            // Through load_big (its q8 arm is the same transcode) so the streaming plan records both.
+            // tied Q8: the classifier plane (repacked below), through load_big so the streaming plan records it
             load_table(m, bytes, "token_embd.weight", t, t.wcls_off, vocab * dim, scratch, KqFmt.q8)
-            load_table(m, bytes, "token_embd.weight", t, t.emb_q8_off, vocab * dim, scratch, KqFmt.q8)
         } elif (cls_kq(t)) {
             // tied K-quant: ONE plane copy serves the classifier matmul and embedding row reads
             // (the kq planes stay in disk order — no repack, so no second linear copy)
             load_table(m, bytes, "token_embd.weight", t, t.wcls_off, vocab * dim, scratch, t.emb_fmt)
-        } elif (t.cls_q8_copy) {
-            load_table(m, bytes, "token_embd.weight", t, t.wcls_off, vocab * dim, scratch, KqFmt.q8)
+        }
+        if (t.emb_q8 && !t.cls_q8) {
+            // the disk-order q8 rows the embed dequants (never repacked)
+            load_table(m, bytes, "token_embd.weight", t, t.emb_q8_off, vocab * dim, scratch, KqFmt.q8)
         }
         // Qwen2 Q/K/V projection biases — small fp32 tensors, kept dense
         if (t.config.attn_qkv_bias) {
@@ -3276,48 +3462,24 @@ def private load_gguf_parsed(var t : Model; m : GGUFMeta; bytes : array<uint8> |
         to_log(LOG_INFO, "dasLLAMA: load stage weights: {get_time_usec(ts_stage) / 1000} ms\n")
         conv_profile_report()   // the per-conversion-kind split of the stage just reported
         ts_stage = ref_time_ticks()
-        // arm64: switch to the laneq backend and repack the just-loaded Q8 weights into its interleaved
-        // layout. Returns false off-ARM (portable stays, weights stay row-major).
+        // arm64: the laneq backend reads the q8 planes in its interleaved layout. A q8 load is the streamed mint's plan, whose
+        // fill lays each job's region in that layout: set the marks the meta serializes BEFORE the planes fill
         if (mode == QuantMode.q8 && select_matmul_backend_for_load_()) {
-            if (g_fill_plan_mode) {
-                // streaming: the q-halves are not materialized — the fill applies the SAME
-                // regions per job. Set the marks the eager walkers would (the meta serializes
-                // BEFORE the streamed planes fill), run nothing.
-                t.mx4_repacked = true
-                if (t.kquant_native && kernel_backend_has_kq()) {
-                    t.kq_repacked = true
-                    kq_freeze_repack_mr(t)
-                }
-            } else {
-                layout_repack_q8(t)   //! the native-MXFP4 expert stacks ride the q8 walk's regions
-                for (f in type<KqFmt>) {
-                    if (kq_dense_b32(f) && active_b32_layout_mr(f) > 1l) {
-                        layout_repack_b32(t, f)
-                    }
-                }
-                if (t.kquant_native && kernel_backend_has_kq()) {
-                    layout_repack_kq(t)
-                    t.kq_repacked = true
-                    kq_freeze_repack_mr(t)
-                    to_log(LOG_INFO, "dasLLAMA: K-quant planes repacked to the '{active_kernel_backend()}' layouts ({kq_repack_mr_report(t)})\n")
-                }
+            t.mx4_repacked = true
+            if (t.kquant_native && kernel_backend_has_kq()) {
+                t.kq_repacked = true
+                kq_freeze_repack_mr(t)
             }
         }
         to_log(LOG_INFO, "dasLLAMA: load stage repack: {get_time_usec(ts_stage) / 1000} ms\n")
         ts_stage = ref_time_ticks()
-        if (mode == QuantMode.q8 && g_wscale_f16) {
-            if (g_fill_plan_mode) {
-                // the epilogue converts after qblob fills, so pre-mark for the meta, mirroring the
-                // convert's own outcome (empty scales = nothing converts, no flag). The drivers read
-                // this flag, so the streamed and eager rails must not disagree
-                let have_q8 = t.metal_blob ? g_stream_plane_total?["mblob"] ?? 0l : long_length(t.qscales)
-                t.wscale_f16 = have_q8 > 0l && kernel_backend_has_wscale16()
-            } else {
-                wscale_convert_f16(t)
-            }
+        if (mode == QuantMode.q8 && g_wscale_f16 && t.metal_blob) {
+            // the blob flavor marks the f16 scale plane here (empty scales = no flag); the planar flavor marked at sizing
+            t.wscale_f16 = (g_stream_plane_total?["mblob"] ?? 0l) > 0l && kernel_backend_has_wscale16()
         }
         to_log(LOG_INFO, "dasLLAMA: load stage wscale: {get_time_usec(ts_stage) / 1000} ms, total {get_time_usec(ts_load) / 1000} ms\n")
         log_conversion_report(t, long_length(bytes))
+        log_mint_demotions()
         log_load_report(t)
         if (!g_fill_plan_mode) {   // streaming converts only — no serving, no gathers over unmade planes
             ple_check_table(t, "gguf load")
@@ -3326,55 +3488,22 @@ def private load_gguf_parsed(var t : Model; m : GGUFMeta; bytes : array<uint8> |
     }
 }
 
-//! Quantize a fp32-loaded model's big weights to Q8_0 in place and switch forward onto the Q8 path.
-//! Requires the fp32 representation (wblob) — i.e. a model loaded with QuantMode.fp32. Keeps wblob
-//! so the same model can be re-quantized to another precision for an A/B comparison.
-def quantize_weights(var t : Model) {
-    if (has_ple(t.config)) {   // the PLE table rides its disk plane, which this requant would clobber
-        panic("dasLLAMA: quantize_weights cannot requant an E-series (PLE) model in place - load with the target quant mode instead")
-    }
-    let n = long_length(t.wblob)
-    var qt <- quantize_q8_0(t.wblob, n)
-    t.qblob <- qt.q
-    t.qscales <- qt.scales
-    t.quant = QuantMode.q8
-    // same backend-for-load select + in-place repack as the load_gguf Q8 path (no-op off-ARM)
-    if (select_matmul_backend_for_load_()) {
-        layout_repack_q8(t)
-    }
-    if (g_wscale_f16) {
-        wscale_convert_f16(t)
-    }
-    gpu_upload_resident(t)
-}
-
-//! Quantize a fp32-loaded model's big weights to Q4_0 in place and switch forward onto the Q4 path.
-//! Same fp32-required / wblob-kept contract as quantize_weights.
-def quantize_weights_q4(var t : Model) {
-    if (has_ple(t.config)) {   // same clobber as quantize_weights — the table plane is not wblob's to replace
-        panic("dasLLAMA: quantize_weights_q4 cannot requant an E-series (PLE) model in place - load with the target quant mode instead")
-    }
-    let n = long_length(t.wblob)
-    var qt <- quantize_q4_0(t.wblob, n)
-    t.q4blob <- qt.q
-    t.q4scales <- qt.scales
-    t.quant = QuantMode.q4_0
-}
-
-
-
 //! A load's tier arm: a want set after [init] (a worker's, the server's) arms here - the env path armed at [init], the image
 //! rail's identity probe arms on its own, and a load with neither must not fall to the CPU
 def load_arm_tier {
     if (!moe_gpu_tier_installed() && gpu_want_arms_tier()) {
         moe_gpu_tier_arm_()
     }
+    if (get_metal_mode() == MetalMode.off) {
+        gpu_home_unarmed_fail()
+    }
 }
 
 //! Load a model AND its tokenizer from a GGUF — the full user-facing entry point. Arch and
 //! tokenizer backend are both auto-selected from GGUF metadata; `mode` picks the weight quant.
 //! Applies the tune sidecar's "runtime" knobs first (see apply_box_profile_runtime).
-def load_model_(path : string; mode : QuantMode = QuantMode.fp32) : Model {
+def load_model_(path : string; mode : QuantMode = QuantMode.q8) : Model {
+    metal_refuse_quant(path, mode)
     apply_box_profile_runtime()   // before load: a backend pin must precede the backend-for-load select
     load_arm_tier()
     // same guard rail as load_model_cached: a GPU-armed env whose backend never registered
@@ -3382,9 +3511,86 @@ def load_model_(path : string; mode : QuantMode = QuantMode.fp32) : Model {
     if (get_metal_mode() == MetalMode.off) {
         warn_gpu_backend_absent()
     }
+    return <- home_minted(path) if (home_mints(mode))   //! the image carries the tokenizer
+    return <- discrete_home_minted(path) if (discrete_home_mints(mode))
     var m <- load_gguf(path, mode)
     m.tok <- load_tokenizer_auto(path)
     return <- m
+}
+
+//! A home's in-memory mint of a source file - the Metal home's blob flavor (`metal`), else the CPU home's planar one: "" where
+//! `out` serves the image the streamed mint builds, else the gate the home declined the model at. dasllama_image's [init]
+//! registers it
+typedef HomeMintFn = function<(path : string; metal : bool; var out : Model) : string>
+
+[unused_argument(path, metal, out)]
+def private home_mint_unregistered(path : string; metal : bool; var out : Model) : string {
+    panic("dasLLAMA: no home mint registered (dasllama_image's [init] provides it)")
+}
+
+var private g_home_mint = @@home_mint_unregistered
+
+def register_home_mint(f : HomeMintFn) {
+    g_home_mint = f
+}
+
+//! a q8 load the discrete home does not take: the streamed mint into memory of the home asked - the Metal home's under the
+//! Metal mode (it wins over an armed discrete home, as the image rail's does), else the CPU home's
+def home_mints(mode : QuantMode) : bool
+    => mode == QuantMode.q8 && !discrete_home_mints(mode)
+
+//! the Metal mode's refusal of a load outside the q8 mode: the Metal home serves the q8 load alone, so `path` asked under `mode`
+//! fails naming both
+def metal_refuse_quant(path : string; mode : QuantMode) {
+    if (get_metal_mode() != MetalMode.off && mode != QuantMode.q8) {
+        panic("dasLLAMA: metal mode `required`, and '{path}' was asked under QuantMode.{mode} - the Metal home serves the q8 load alone; load it with QuantMode.q8")
+    }
+}
+
+//! a q8 load the CPU home serves: `home_mints` with the Metal home off
+def cpu_home_mints(mode : QuantMode) : bool
+    => home_mints(mode) && get_metal_mode() == MetalMode.off
+
+//! a discrete GPU home is asked for this load: its tier installed and the want on (never inside `with_cpu_home_`)
+def discrete_home_asked() : bool => moe_gpu_tier_installed() && gpu_want_auto()
+
+//! the load builds a discrete home's model: a q8 load that home serves (`discrete_home_mints`) with its lane tag armed - the
+//! E-series projection is then minted in that home's f16 form (`ple16blob`)
+def discrete_lane_mints() : bool => discrete_home_mints(QuantMode.q8) && moe_gpu_bake_tag() != ""
+
+//! a q8 load the armed discrete home serves: the gguf streamed onto the card, no CPU plane built
+def discrete_home_mints(mode : QuantMode) : bool
+    => mode == QuantMode.q8 && discrete_home_asked() && get_metal_mode() == MetalMode.off
+
+//! The discrete home's load of a source file with no image written; dasllama_image's [init] registers it, and it fails the
+//! load naming why where the home cannot serve the model
+typedef DiscreteMintFn = function<(path : string) : Model>
+
+[unused_argument(path)]
+def private discrete_mint_unregistered(path : string) : Model {
+    panic("dasLLAMA: no discrete-home mint registered (dasllama_image's [init] provides it)")
+}
+
+var private g_discrete_mint = @@discrete_mint_unregistered
+
+def register_discrete_mint(f : DiscreteMintFn) {
+    g_discrete_mint = f
+}
+
+//! `path` streamed onto the armed discrete home and served; panics naming why where the home cannot serve it
+def discrete_home_minted(path : string) : Model => <- invoke(g_discrete_mint, path)
+
+//! `path`'s image of the home the Metal mode asks for, minted into memory and served
+def home_minted(path : string) : Model => <- home_minted(path, get_metal_mode() != MetalMode.off)
+
+//! `path`'s Metal (`metal`) or CPU image minted into memory and served; panics naming the gate where that home declines the model
+def home_minted(path : string; metal : bool) : Model {
+    var out = Model()
+    let why = invoke(g_home_mint, path, metal, out)
+    if (!empty(why)) {
+        panic("dasLLAMA: '{path}' has no {metal ? "Metal" : "CPU"} image - {why}")
+    }
+    return <- out
 }
 
 // Function values do not survive the -exe bake's global serialization (the
@@ -3403,5 +3609,11 @@ def private restore_load_fn_defaults {
     }
     if (g_stream_repack == null) {
         g_stream_repack = @@stream_no_repack
+    }
+    if (g_home_mint == null) {
+        g_home_mint = @@home_mint_unregistered
+    }
+    if (g_discrete_mint == null) {
+        g_discrete_mint = @@discrete_mint_unregistered
     }
 }

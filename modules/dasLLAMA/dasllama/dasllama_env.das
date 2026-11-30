@@ -31,17 +31,11 @@ require strings
 
 [EnvConfig(env_prefix = "DASLLAMA")]
 struct public EngineEnv {
-    @clarg_doc = "Use the prepared-image file beside a source model for millisecond reloads. 0 skips the file: LLM ggufs take the full parse - on an armed Vulkan or CUDA home a q8 load streams the gguf onto the card and keeps no weight plane on the host (DASLLAMA_HOST_PLANES=1 keeps them); audio carriers mint the image in memory and serve that (they are always image-backed)."
+    @clarg_doc = "Use the prepared-image file beside a source model for millisecond reloads. 0 skips the file: LLM ggufs take the full parse - on an armed Vulkan or CUDA home a q8 load streams the gguf onto the card and keeps no weight plane on the host; audio carriers mint the image in memory and serve that (they are always image-backed)."
     image : bool = true
 
     @clarg_doc = "Persist the prepared image beside the source; 0 leaves no .dlim behind: the image is built in memory and served, and where an armed Vulkan or CUDA home would take the lane the gguf streams onto the card with no lane built and no weight plane kept on the host."
     image_save : bool = true
-
-    @clarg_doc = "A development lever: also accept a prepared image of this older image version where its meta layout fingerprint is this build's, in place of re-minting it (0 = the build's version alone). The caller vouches that nothing the image's lane holds changed between the two versions - a version that moved another lane's bytes; an image whose planes did change reads wrong with no diagnostic."
-    image_accept_version : int = 0
-
-    @clarg_doc = "Keep the weight planes on the host beside a discrete home's device copy when a gguf loads with no image: the CPU chain's planes, for a test's device-against-CPU compare. Off, the load streams each plane off the gguf to the card and keeps none (a call that needs the CPU chain then panics by name)."
-    host_planes : bool = false
 
     @clarg_doc = "Allow the CPU prefill path even when a GPU prefill override is registered."
     cpu_prefill : bool = false
@@ -74,14 +68,8 @@ struct public EngineEnv {
     @clarg_doc = "Pin the matmul backend by name, bypassing the measured auto-selection."
     pin_backend : string = ""
 
-    @clarg_doc = "The streamed split's host share runs each (expert, row) pair's whole chain on one lane in one fork a batch - gate, up, act, requant, down, park; 0 = the three region-list GEMV passes with the act and requant between them (the A/B arm)."
-    rare_onepass : bool = true
-
     @clarg_doc = "The one-pass rare rail runs an expert's rows through the batched expert cores (the plane read once a tile); 0 = the rows core a row (the A/B arm)."
     rare_batched : bool = true
-
-    @clarg_doc = "The rare rail reads a streamed layer's experts off the tier's pinned device-layout planes through the format's row-major kernel - the prompt's host share and a token's host picks alike. =1 (the default) takes the rail where the load kept no planar planes (a trimmed lane: one copy of the experts); where the planar planes are loaded (the CUDA home, a lane minted with DASLLAMA_TRIM=0, DASLLAMA_IMAGE=0) the tuned planar kernels serve them. =2 takes the rail on the planar planes too (the A/B arm of the row-major kernels, the environment's twin of `set_rare_arena(1)`); =0 keeps every format on the planar planes."
-    rare_arena : int64 = 1l
 
     @clarg_doc = "The meet hands the host this many of a streamed layer's rarest experts before the device claims any (0 = none: the two sides claim at their own pace) - a measurement lever, so a carrier the device would take whole still runs the host rail."
     moe_host_first : int64 = 0l
@@ -142,15 +130,11 @@ struct public EngineEnv {
 [EnvConfig(env_prefix = "DASLLAMA")]
 struct public GpuTierEnv {
     @clarg_default_doc = "off"
-    @clarg_doc = "One switch for the measured-best GPU rail set; any DASLLAMA_GPU_* knob still overrides individually. On a Vulkan build it is also the want the tower driver reads before any device init: the vision and audio towers' block loops serve on the device only while it is on, and decline `device` otherwise."
+    @clarg_doc = "Ask for the GPU home: the whole-model driver serves the model - a MoE the card does not hold whole runs hybrid - or the load fails naming why. On a Vulkan build it is also the want the tower driver reads before any device init: the vision and audio towers' block loops serve on the device only while it is on, and decline `device` otherwise."
     gpu : Option<bool>
 
     @clarg_doc = "The environment's spelling of the GPU home (the program's is `set_gpu_home`, dasllama-server's its `--gpu vulkan | cuda` key): on, the CUDA home takes the GPU tier's seats in place of the Vulkan home (with DASLLAMA_GPU on) - the whole-model driver for a dense q8 model on an NVIDIA card through the driver API and NVRTC, no Vulkan call made, and the tower seats on the CUDA tower driver - the vision towers (gemma3v, gemma4v, gemma4uv, qwen3v, qwen25v), every audio tower (the whisper-class towers, qwen3a, gemma4a, canary, parakeet, GigaAM), the whisper decoder, the transducer and CTC heads and the silero VAD. Off, the Vulkan home holds the seats until a program moves them. A build without dasCUDA (`DAS_CUDA_DISABLED`, or a 32-bit host) has no CUDA home: the knob is ignored with one warning and the Vulkan home keeps the tier."
     cuda : bool = false
-
-    @clarg_default_doc = "-1 (auto)"
-    @clarg_doc = "How many MoE expert layers to hold resident on the GPU; -1 lets the upload walk place the split."
-    gpu_moe_layers : Option<int64>
 
     @clarg_default_doc = "-1 (auto)"
     @clarg_doc = "How many MoE layers to stream rather than hold resident; -1 is auto."
@@ -168,7 +152,7 @@ struct public GpuTierEnv {
     @clarg_doc = "Cap the resident driver's KV mirror at this many positions (the card's room and the 4 GiB binding cap on the widest layer's rows still bound it); a cap under the arming floor lowers the floor to the cap (never under 256), since the cap is the shape the caller serves; 0 follows the model's context; a server keeps the model's."
     gpu_ctx_max : int64 = 0l
 
-    @clarg_doc = "The context pin (DASLLAMA_GPU_CTX_MAX, set_gpu_ctx_max) is the context asked, not a cap: a K/V mirror the card cannot hold at it declines the resident driver instead of shortening, and the per-op rails serve the asked context; the load log names the room."
+    @clarg_doc = "The context pin (DASLLAMA_GPU_CTX_MAX, set_gpu_ctx_max) is the context asked, not a cap: a K/V mirror the card cannot hold at it fails the load instead of shortening the context; the load log names the room."
     gpu_ctx_strict : bool = false
 
     @clarg_default_doc = "0"
@@ -179,15 +163,11 @@ struct public GpuTierEnv {
     @clarg_doc = "The recurrent-state checkpoint rows a mirror region keeps on the device, 1 to 4: the positions of a parked context a later request can take up without a prefill (a shared opening, a retried or edited last message). Each row is a whole recurrent state a stream. 0 = the plan's pick: 4, or the most it holds whole down to 1."
     gpu_dn_snaps : int64 = 0l
 
-    @clarg_doc = "Stream each routed layer's expert stack to the device for the prompt, where the routed experts serve on the host (a hyper-connection model, or a plain MoE's host layers) - on the Vulkan tier over its transfer queue, on the CUDA home over its copy stream: pinned device-layout mirrors of every routed layer at load, a device slot (a layer's stack, or under DASLLAMA_GPU_MOE_SPLIT the per-expert chain's ring of experts), the copies landing while the chain computes, the host summing what the meet hands it. 0 keeps the host's sums and the hot pool's window chain."
+    @clarg_doc = "Stream each routed layer's expert stack to the device for the prompt, where the routed experts serve on the host (a hyper-connection model, or a plain MoE's host layers) - on the Vulkan tier over its transfer queue, on the CUDA home over its copy stream: a device slot (a layer's stack, or under DASLLAMA_GPU_MOE_SPLIT the per-expert chain's ring of experts), the copies landing while the chain computes, the host summing what the meet hands it. 0 keeps the host's sums and the hot pool's window chain for the prompt; either way the host layers' expert stacks are held once, in device layout, in pinned host memory, the host reading them through the row-major kernels."
     gpu_pf_stream : bool = true
 
     @clarg_doc = "The window chain's cut at a shared-K/V tail: where a model's last layers read a donor layer's K/V rows and keep no row state of their own (gemma-4's E series: 20 of E2B's 35 layers), a prompt row whose output nobody reads stops at the last layer that stores K/V rows, and only each segment's last row walks the tail. 0 walks every row through every layer. An embedding's call, the NextN head's prompt warm and a captured layer inside the tail keep every row whatever the value."
     gpu_pf_tail_cut : bool = true
-
-    @clarg_default_doc = "0 (every host layer)"
-    @clarg_doc = "Under DASLLAMA_GPU_PF_STREAM, mirror only the first this many host layers' expert stacks; the rest keep the host's sums. A parity cell's lever: a few layers' mirrors beside a planar load, where every layer's would not fit the box."
-    gpu_pf_stream_layers : int64 = 0l
 
     @clarg_default_doc = "0 (the plan's own count)"
     @clarg_doc = "Serve at least this many routed layers' experts on the host - the first in layer order - on the whole-model driver of any MoE that routes no more picks a row than the split command serves, the gemma-4 MoE with its parallel dense expert included, whatever the card holds (set_gpu_host_layers in process): the host-layers form, with its split token command and cut window chain, reached on any card. A hyper-connection model serves every routed layer on the host regardless."
@@ -196,51 +176,8 @@ struct public GpuTierEnv {
     @clarg_doc = "The K/V codec the whole-model driver's mirror is asked to arm at, where no caller set one in process (set_gpu_kv_dtype): auto (the default: f16, or q8_0 on a CPU with no hardware half-float convert), f16, q8_0 (half the f16 mirror's bytes) or tq4 (a quarter). Sessions of the armed codec are served; any other spelling reads as f16."
     gpu_kv : string = ""
 
-    @clarg_doc = "The whole-model resident driver for a model that fits the card, MoE included; 0 keeps the per-op rails (the A/B lever)."
-    gpu_resident : bool = true
-
     @clarg_doc = "A sliding-window layer's K/V mirror rows on a GPU home hold its window plus the rows one command writes, a position's row at its slot of that ring; 0 keeps every position's row (the flat slab, the A/B lever). A ringed history serves a continuation that starts no more than that slack under the rows it holds; one further back prefills again."
     gpu_kv_ring : bool = true
-
-    @clarg_default_doc = "follows DASLLAMA_GPU"
-    @clarg_doc = "DeltaNet rail on the GPU."
-    gpu_dn : Option<bool>
-
-    @clarg_default_doc = "follows DASLLAMA_GPU"
-    @clarg_doc = "DeltaNet decode rail on the GPU."
-    gpu_dnd : Option<bool>
-
-    @clarg_default_doc = "follows DASLLAMA_GPU"
-    @clarg_doc = "Attention rail on the GPU."
-    gpu_attn : Option<bool>
-
-    @clarg_default_doc = "follows DASLLAMA_GPU"
-    @clarg_doc = "Dense-weight rail on the GPU."
-    gpu_dense : Option<bool>
-
-    @clarg_doc = "The dense rail's attention half (per-layer q/o pairs); opt-OUT, measured a loss on gemma-4."
-    gpu_dense_attn : bool = true
-
-    @clarg_doc = "The dense rail's gemma-4 shared-expert w1/w3/w2 triple; opt-IN, measured a wash-to-loss."
-    gpu_dense_shexp : bool = false
-
-    @clarg_doc = "The dense rail's FFN half (each dense layer's w1/w3/w2 triple, the decode row's FFN on the device); 0 keeps a dense layer's FFN on the CPU (the A/B rail)."
-    gpu_dense_ffn : bool = true
-
-    @clarg_default_doc = "follows DASLLAMA_GPU"
-    @clarg_doc = "Shared-expert rail on the GPU."
-    gpu_shexp : Option<bool>
-
-    @clarg_default_doc = "off"
-    @clarg_doc = "Fused QKV rail on the GPU; stays off under DASLLAMA_GPU (measured a wash)."
-    gpu_qkv : Option<bool>
-
-    @clarg_default_doc = "on"
-    @clarg_doc = "Keep the classifier plane on the GPU - the best ms-per-GB region; 0 is the CPU A/B lever."
-    gpu_cls : Option<bool>
-
-    @clarg_doc = "Device-side routed MoE combine; 0 falls back to the host combine."
-    gpu_combine : bool = true
 
     @clarg_doc = "Split each STREAMED expert layer's prefill between the GPU (the experts it can stream in the CPU's time) and the CPU (the rest, concurrently); 0 streams whole layers."
     gpu_moe_split : bool = true
@@ -255,14 +192,8 @@ struct public GpuTierEnv {
     @clarg_doc = "The share of a decode step's pool misses the DMA fill admits past the heat gate - the warmest first, each into the coldest unpicked slot, landing for the next step while this step's host sums them - so the pool's working set follows the stream instead of the gate's hot few. 0 keeps the heat gate alone; 1 admits every miss the tier can copy. Needs DASLLAMA_GPU_HOT_DMA."
     gpu_hot_share : float = 0.0
 
-    @clarg_doc = "Decode FFN tail: a resident expert layer's FFN carries the combine, the residual and the next layer's attention feed on the device, so the two submits share one fence wait; 0 collects every FFN on the host."
-    gpu_dec_tail : bool = true
-
-    @clarg_doc = "Whole-token decode span: every resident expert layer's attention, router, top-k, FFN and combine as ONE recorded chain and one submit per token; 0 runs the per-layer submits."
-    gpu_dec_span : bool = true
-
     @clarg_default_doc = "0"
-    @clarg_doc = "Hot expert slots a layer. On the per-op tier: hold the N hottest experts of a streamed layer resident (unset = none). On the whole-model driver with the routed experts on the host (a hyper-connection MoE): the slots of the hot expert pool - unset = every slot that fits beside the weights and the mirror, else up to 32 out of the mirror's context; a count asks that many; 0 keeps every routed expert on the host."
+    @clarg_doc = "Hot expert slots a layer: on the whole-model driver with the routed experts on the host (a hyper-connection MoE, or a plain MoE's host layers), the slots of the hot expert pool - unset = every slot that fits beside the weights and the mirror, else up to 32 out of the mirror's context; a count asks that many; 0 keeps every routed expert on the host."
     gpu_heat : Option<int64>
 
     @clarg_doc = "Report lifetime GPU queue submissions (real commands plus staging round-trips), and trace every routed row the host sums - the split token command's host segment and the CPU forward alike - as one moe_k line (the layer, the session, the first pick, the L1 of the feed row and of the routed sum). The tower chains' and the TTS seats' device time by profile role, a report a chain (`<home> tower <chain> gpu:`): the Vulkan tower's chains and every home's TTS seats - Vulkan, CUDA and Metal."
@@ -299,35 +230,12 @@ struct public MetalEnv {
     @clarg_doc = "Directory to write each kernel's generated source as <entry>.metal when its pipeline is built - the SPIR-V dump's twin, for diffing a kernel across a change."
     msl_dump : string = ""
 
-    @clarg_doc = "Produce logits on the GPU; 0 pulls the classifier back to the CPU. Blob-only models force it on."
-    logits : bool = true
-
     @clarg_doc = "Tiled QK/AV prefill attention (~10x the trio GEMMs); 0 pins the trio."
     attn : bool = true
 
-    @clarg_doc = "Serve the non-causal media span on the prefill driver (AttnArgs.uend); 0 declines it to the CPU arm, which then needs declared CPU intent."
-    span : bool = true
-
-    @clarg_doc = "Serve tower/embedder encodes on the Metal tower driver - the gemma4uv chain, the gemma4v ViT and gemma3v SigLIP block loops (their exact-plane lanes), the whisper-class block loops with their projector tails, qwen3a's front and projector, the gemma4a Conformer and the canary / parakeet FastConformer block loops (every audio family's q8 lane off the q8 slab, and its exact lane on the halfword plane under DASLLAMA_METAL_TOWER_F16 and a tensor crown), the whole StyleTTS2 (kitten / kokoro) synthesis - PL-BERT, the text and duration encoders, the duration head, prosody, the decoder, the harmonic source, the generator and the inverse STFT - on its three weight lanes (f32, Q8_0 and the recipe's K-quants, each laid into the slab as floats), the Pocket TTS codec and frame loop, the conv frontends (whisper im2col + the qwen3a conv2d, which serves the q8 default), the GigaAM encode and CTC head (all three weight lanes: the f16 halfwords, the q8 slab, the kq lane's own planes), and the silero VAD seat; 0 loads each family's CPU image, the lane whole on the CPU."
-    tower : bool = true
-
-    @clarg_doc = "Serve a tower's halfword GEMM weights on the crowned tensor mul_mm twins: every audio family's exact lane on Metal - the whisper-class towers, qwen3a, canary, parakeet, gemma4a and GigaAM - whose image carries the halfword plane alone, and a vision tower's baked f16 twin plane where its mint bakes one (only for f16-sourced GEMMs, so it holds the file's own values). Needs a tensor crown: 0, or no crown, maps an audio family's exact lane to its CPU image and keeps a vision tower on the f32 route - the A/B rail."
-    tower_f16 : bool = true
 
     @clarg_doc = "Serve head-72 tower attention at %64 canvases on the lifted flash kernel (no score slab, no rowstat pass, no head restrides - the gemma3v-geometry ViTs); 0 pins the three-pass slab - the A/B rail."
     tower_flash : bool = true
-
-    @clarg_doc = "Serve the whisper decoder side (cross-KV; the decode step under wdec_step) on the Metal ASR-decoder driver; 0 loads the lane's CPU image, the whole lane on the CPU."
-    wdec : bool = true
-
-    @clarg_doc = "Serve the whisper DECODE STEP on the GPU too (needs wdec); 0 loads the lane's CPU image, the whole lane on the CPU."
-    wdec_step : bool = true
-
-    @clarg_doc = "Bake a whisper decoder narrower than 512 (tiny) into its Metal image with the decode STEP on the CPU - the device step's per-dispatch latency loses at that width; cross-KV stays on the device; that image is its own file (`-cstep`), keyed on the box's CPU configuration. 0 bakes the step onto the device at every width - the A/B rail."
-    wdec_small_cpu : bool = true
-
-    @clarg_doc = "Serve the transducer greedy decode (parakeet, GigaAM's RNNT head) on the Metal ASR-decoder driver: the joint's encoder projection off the encode's device rows and the whole loop in command buffers of rounds, the tokens read back once; 0 pins the CPU decoder on a CPU image - the A/B rail - while a Metal image's decode refuses: the image never runs on the CPU."
-    rnnt : bool = true
 
     @clarg_doc = "Fused single-pass decode attention (a head of 64, 96, 128, 256 or 512 on every KV codec; sliding windows, attention sinks, the logit soft cap and a second head class included), on the single row, the speculative verify's rows and the batch; 0 is the A/B rail to the chunked pair."
     attn_d : bool = true
@@ -398,9 +306,6 @@ struct public MetalEnv {
     @clarg_doc = "Apply the box profile's tensor-lane crowns (its runtime.metal_tensor set), so every family the box's race crowned serves its tensor twin; 0 leaves the set empty and every family on its base form past the routed twins' knee (`set_metal_moe_kq_twin_avg`) and the dev-W route, which ride the toolchain probe - what a GPU without the tensor lane (the M4 class) serves - the arm that proves a change, and the base kernel set, on that class from an M5."
     tensor : bool = true
 
-    @clarg_doc = "The dense Q8_0 and K-quant prefill sites read a stored f16 converted copy of their planes (the dev-W panels the image bakes, or the resident ones); the A/B rail of the default - per-window scratch panels past each site's row floor, its own bytes under it - which the image lane name carries as -devw."
-    devw : bool = false
-
     @clarg_doc = "Fused prefill qk_norm+rope pass (one panel rewrite, q panel dual-stores its f16 twin); 0 restores the split norm/rope/cvt dispatches (the A/B rail)."
     qk_rope : bool = true
 
@@ -422,10 +327,6 @@ struct public MetalEnv {
 
     @clarg_doc = "Skip per-dispatch retain/release on the prefill command buffers."
     unretained : bool = false
-
-    @clarg_default_doc = "0 (off)"
-    @clarg_doc = "MB budget for RESIDENT dev-W f16 panels under DASLLAMA_METAL_DEVW=1: static weights dequantize ONCE and the panels persist across forwards (vs the per-forward scratch re-dequant). Sites past the budget fall back to scratch."
-    devw_resident : int = 0
 
     @clarg_doc = "Record each prefill chunk as a step graph and replay on a concurrent encoder; 0 is serial-encode rollback."
     pf_capture : bool = true
@@ -455,7 +356,7 @@ struct public MetalEnv {
     @clarg_doc = "The decode step's fused dispatches: 0 the plain chain, 1 the fat-threadgroup iq4xs GEMV shape at every single-row site it serves and the deltanet conv + scan + gate as one dispatch wherever a group holds one row (the single row, the batch's rows), 2 the single row's fused chain as well - the layer norms in the GEMV prologues, the residual adds in the wo / deltanet-out epilogues, the router under its own norm, the routed gate, up and act in one dispatch and the routed down with the shared expert's and the combine onto the residual in one, no seam dispatch (a model every layer of which the chain serves; the plain chain elsewhere)."
     kq_fat : int = 2
 
-    @clarg_doc = "The device-side KV mirror's idle budget in MiB: the bytes idle mirrors evict down to once a step is served. A live step's demand is bounded by the device's largest buffer alone (unified memory: what fits, serves), and a step past that takes the CPU rails with one logged line."
+    @clarg_doc = "The device-side KV mirror's idle budget in MiB: the bytes idle mirrors evict down to once a step is served. A live step's demand is bounded by the device's largest buffer alone (unified memory: what fits, serves), and a batched step past that steps its rows one at a time with one logged line."
     kv_mirror_mb : int = 4096
 
     @clarg_doc = "A released paged session's KV mirror goes to the next session whose leading pages are the same pool groups, its rows not uploaded again; 0 uploads every attached row - the A/B rail."
@@ -580,23 +481,14 @@ struct public VulkanEnv {
     @clarg_doc = "The experts one bundle of the streamed expert chain takes at most (0 = a sixteenth of the layer's experts, 1 to 32). A bundle is the unit the device claims at the meet, at most two in flight, so the cap sets the device's pace against the host's share; the A/B lever."
     vk_xf_bundle : int64 = 0l
 
-    @clarg_doc = "Mint the TRIMMED GPU lane - the armed home's, vulkan or cuda (the default; =0 mints the lane with its planar families): the device twin plus the packed emb region the CPU embed reads, the planar weight families dropped - a MoE's expert stacks too, the device holding them or the host reading its streamed layers' pinned mirrors through the rare rail (so the prompt stream and the rail's arena arm must be on where routed layers serve on the host). A model the whole-model driver would not take whole keeps its families, and the load says so, as does a per-layer-embedding model whose table is not on the device (the host would gather its rows off a plane the lane does not carry); a call the driver passes to the CPU rails panics by name. Folded into the lane's identity, so a flip re-bakes the lane; `set_vulkan_trim` is the in-process lever."
-    trim : bool = true
-
     @clarg_doc = "Tag every device allocation priority 1.0 (VK_EXT_memory_priority). Off by default: on the NVIDIA WDDM driver the tag makes the tagged weights the pageable set, and a resident model then decodes at PCIe speed once anything is demoted."
     vk_memprio : bool = false
 
     @clarg_doc = "Vulkan flash attention: the decode fa kernel pick AND the cm2 prefill fa tile; 0 falls back to the chunked/scalar paths."
     vk_fa : bool = true
 
-    @clarg_doc = "Serve the vision towers' block loops (gemma4v, gemma3v, qwen3v, qwen25v), the audio towers' (the whisper-class towers, gemma4a, canary) and the TTS seats (the StyleTTS2 families kitten and kokoro, Pocket) on the Vulkan tower and TTS drivers - the announce is `dasLLAMA vulkan tower: <family> serves on the device`, once per model when it first serves; 0 loads every tower lane's CPU image, the whole lane on the CPU."
-    vk_tower : bool = true
-
-    @clarg_doc = "GigaAM's lane policy on the discrete tower homes (the Vulkan tower, and the CUDA tower under the CUDA ask): 1 prefers the exact lane - the block GEMMs on the f16 GEMM over the carrier's own halfwords - over the q8 image for an un-pinned load; 0 (the default, until the two lanes are timed on a discrete card) keeps the q8 image. Both lanes serve on the device on the f16 GEMM feed alone (off it, every lane loads the CPU image); the family's lane pin overrides it, `set_vulkan_gigaam_exact_lane` / `set_cuda_gigaam_exact_lane` are the in-process levers."
+    @clarg_doc = "GigaAM's lane policy on the discrete tower homes (the Vulkan tower, and the CUDA tower under the CUDA ask): 1 prefers the exact lane - the block GEMMs on the f16 GEMM over the carrier's own halfwords - over the q8 image for an un-pinned load; 0 (the default, until the two lanes are timed on a discrete card) keeps the q8 image. Both lanes serve on the device on the f16 GEMM feed alone (off it, the load fails naming the feed); the family's lane pin overrides it, `set_vulkan_gigaam_exact_lane` / `set_cuda_gigaam_exact_lane` are the in-process levers."
     vk_gigaam_exact : bool = false
-
-    @clarg_doc = "Serve the whisper decoder side (the per-window cross-KV and the decode step) on the Vulkan ASR-decoder driver - the announce is `dasLLAMA vulkan wdec: the whisper decoder serves on the device`, once per model; 0 loads the lane's CPU image, the whole lane on the CPU."
-    vk_wdec : bool = true
 
     @clarg_doc = "Serve the transducer greedy decode (parakeet, GigaAM's RNNT head) on the Vulkan ASR-decoder driver: the joint's encoder projection off the encode's device rows where the lane's projection is f32, and the whole loop in command buffers of rounds, the tokens read back once; 0 pins the CPU decoder on a CPU image - the A/B rail - while a Vulkan image's decode refuses: the image never runs on the CPU."
     vk_rnnt : bool = true
@@ -613,7 +505,7 @@ struct public VulkanEnv {
     @clarg_doc = "Layers one prefill submit holds at most (the overlap ramp's cap, 1..8); 0 = 1 on an integrated GPU, 8 on a discrete one. A Linux amdgpu resets the device under a job past its watchdog (about 10 s), which an iGPU's 8-layer chunk reaches on a long prompt."
     vk_chunk : int64 = 0l
 
-    @clarg_doc = "Device-side token-embedding gather for the resident prefill and every token command (the one-row step, the N-row command, the NextN verify and draft): a q8 or K-quant table off its own plane (the tied classifier's, or an untied table's where it fits the room past the weights and the K/V), an F32/F16/BF16 table off its exact f32 rows uploaded under a 512 MB cap; 0 keeps the CPU embed loop. `set_gpu_resident_embed` pins it for the next loads in process."
+    @clarg_doc = "Device-side token-embedding gather for the resident prefill and every token command (the one-row step, the N-row command, the NextN verify and draft): a q8 or K-quant table off its own plane (the tied classifier's, or an untied table's where it fits the room past the weights and the K/V); 0 keeps the CPU embed loop. `set_gpu_resident_embed` pins it for the next loads in process."
     vk_gpu_embed : bool = true
 
     @clarg_doc = "Pin REQUIRE_FULL_SUBGROUPS on every class pipeline (instrument; measured slower than plain pipelines on the mm_a gate shape, so those are the default)."

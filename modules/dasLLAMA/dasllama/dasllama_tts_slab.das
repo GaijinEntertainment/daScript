@@ -48,6 +48,7 @@ def private tsw_spend_conv(var w : TtsSlabWriter; c : TtsConv1d) {
     tsw_spend(w, c.wtrh)
     tsw_spend(w, c.wq)
     tsw_spend(w, c.wqs)
+    tsw_spend(w, c.wqh)
     tsw_spend(w, c.kq)
     tsw_spend(w, c.ks)
 }
@@ -58,6 +59,7 @@ def private tsw_spend_linear(var w : TtsSlabWriter; l : TtsLinear) {
     tsw_spend(w, l.wh)
     tsw_spend(w, l.wq)
     tsw_spend(w, l.wqs)
+    tsw_spend(w, l.wqh)
     tsw_spend(w, l.kq)
     tsw_spend(w, l.ks)
 }
@@ -72,12 +74,10 @@ enum TtsStoredSite {
     lstm   //!< an LSTM direction's recurrence
 }
 
-//! what a stored plane holds: a quant matrix in `fmt`, or half floats in one of the leaves' three layouts
+//! what a stored plane holds: a quant matrix in `fmt`, or half floats as the device reads them
 enum TtsStoredKind {
     quant
-    half_rows   //!< a dense layer's [rows][k], as the device reads it
-    half_conv   //!< a forward conv's rows-form B operand [taps][cin][cout_s]
-    half_lift   //!< a transposed conv's B operand [cin][taps * cout]
+    half_rows   //!< [rows][k]: a dense layer's, a conv's quant matrix (a GPU staging's `wkh` / `wtrh`)
 }
 
 //! A plane a slab left out of its rows: the leaf's own quants or halves, which the driver stages as stored - never a widened copy
@@ -88,40 +88,11 @@ struct TtsStoredPlane {
     k : int64            //!< ... each `k` wide, whole decode units
     pad_rows : int64     //!< zero rows the driver stages past them: a dense tile reads its N on the 64 lattice
     q : uint8 const?     //!< the quants: Q8_0's int8 plane in the load's layout, or the member's quant plane in disk order; a half plane's halves
-    s : uint8 const?     //!< the scales: Q8_0's f32 a block, or the member's scale plane
-    cin : int64          //!< a half conv's geometry: its inputs ...
-    taps : int64         //!< ... its kernel ...
-    cout : int64         //!< ... its outputs ...
-    cout_s : int64       //!< ... and a forward conv's B operand's column stride
-    site : TtsStoredSite //!< its reader; a conv's quant plane carries `cin`, `taps` and `cout` too ...
+    s : uint8 const?     //!< the scales: Q8_0's halfwords a block (a GPU staging's), or the member's scale plane
+    cin : int64          //!< a conv quant plane's inputs ...
+    cout : int64         //!< ... and outputs
+    site : TtsStoredSite //!< its reader ...
     transposed : bool    //!< ... and whether the plane is a transposed conv's lift
-}
-
-//! a stored half plane as a tile's [rows][k] at zeroed `dst`: a dense layer's as is, a conv's W[co][tap*cin+ci], a lift's [tap*cout+co][ci]
-def tts_stored_half_rows(p : TtsStoredPlane; var dst : uint16?) {
-    unsafe {
-        let src = reinterpret<uint16 const?>(p.q)
-        if (p.kind == TtsStoredKind.half_rows) {
-            memcpy(dst, src, uint64(p.rows * p.k * 2l))
-        } elif (p.kind == TtsStoredKind.half_conv) {
-            for (tap in range64(p.taps)) {
-                for (ci in range64(p.cin)) {
-                    let col = tap * p.cin + ci
-                    for (co in range64(p.cout)) {
-                        dst[co * p.k + col] = src[col * p.cout_s + co]
-                    }
-                }
-            }
-        } else {
-            for (ci in range64(p.cin)) {
-                for (tap in range64(p.taps)) {
-                    for (co in range64(p.cout)) {
-                        dst[(tap * p.cout + co) * p.k + ci] = src[(ci * p.taps + tap) * p.cout + co]
-                    }
-                }
-            }
-        }
-    }
 }
 
 //! record `p` where the driver stages its member (`stored_mask`); its 1-based index, 0 where the member stays f32 rows
@@ -133,24 +104,27 @@ def private tsw_store(var w : TtsSlabWriter; p : TtsStoredPlane) : int {
 
 //! a conv's stored quant plane - a forward conv's with cin on 8, a lift's on 32, a K-quant pair in disk order; 0: its rows go to the slab
 def private tts_conv_stored(var w : TtsSlabWriter; c : TtsConv1d) : int {
-    return 0 if (w.stored_mask == 0u || c.cin % (c.transposed ? 32l : 8l) != 0l)
+    return 0 if (w.stored_mask == 0u || !conv1d_stored_lattice(c))
     let rows = conv1d_quant_rows(c)
     let pad = c.transposed ? 0l : round_up(c.cout, 64l) - c.cout
     if (conv1d_host_halves(c)) {
+        if (!tts_stage_device_rows()) {
+            panic("dasLLAMA TTS: a conv holds its halves as the CPU kernels' operand; a device writer reads a GPU staging's rows")
+        }
         unsafe {
-            return tsw_store(w, TtsStoredPlane(kind = c.transposed ? TtsStoredKind.half_lift : TtsStoredKind.half_conv, rows = rows, k = round_up(conv1d_quant_k(c), 32l),
-                pad_rows = pad, q = addr<uint8 const?>(c.transposed ? c.wtrh[0] : c.wkh[0]), cin = c.cin, taps = c.k, cout = c.cout, cout_s = c.cout_s, site = TtsStoredSite.conv, transposed = c.transposed))
+            return tsw_store(w, TtsStoredPlane(kind = TtsStoredKind.half_rows, rows = rows, k = round_up(conv1d_quant_k(c), 32l), pad_rows = pad,
+                q = addr<uint8 const?>(c.transposed ? c.wtrh[0] : c.wkh[0]), cin = c.cin, cout = c.cout, site = TtsStoredSite.conv, transposed = c.transposed))
         }
     }
     return 0 if ((!c.q8 && c.kq_fmt == 0) || (c.kq_fmt != 0 && c.kq_repacked))
     unsafe {
         if (c.q8) {
             return 0 if (c.q8_k % 32l != 0l)
-            return tsw_store(w, TtsStoredPlane(fmt = KqFmt.q8, rows = rows, k = c.q8_k, pad_rows = pad, q = addr<uint8 const?>(c.wq[0]), s = addr<uint8 const?>(c.wqs[0]),
-                cin = c.cin, taps = c.k, cout = c.cout, site = TtsStoredSite.conv, transposed = c.transposed))
+            return tsw_store(w, TtsStoredPlane(fmt = KqFmt.q8, rows = rows, k = c.q8_k, pad_rows = pad, q = addr<uint8 const?>(c.wq[0]), s = tsw_q8_halves(c.wqh, "a conv"),
+                cin = c.cin, cout = c.cout, site = TtsStoredSite.conv, transposed = c.transposed))
         }
         return tsw_store(w, TtsStoredPlane(fmt = kq_fmt_of_id(c.kq_fmt, "a tts slab conv"), rows = rows, k = c.kq_k, pad_rows = pad, q = addr<uint8 const?>(c.kq[0]), s = addr<uint8 const?>(c.ks[0]),
-            cin = c.cin, taps = c.k, cout = c.cout, site = TtsStoredSite.conv, transposed = c.transposed))
+            cin = c.cin, cout = c.cout, site = TtsStoredSite.conv, transposed = c.transposed))
     }
 }
 
@@ -166,7 +140,7 @@ def private tts_linear_stored(var w : TtsSlabWriter; l : TtsLinear) : int {
     unsafe {
         if (l.q8) {
             return 0 if (l.nin % 32l != 0l)
-            return tsw_store(w, TtsStoredPlane(fmt = KqFmt.q8, rows = l.nout, k = l.nin, pad_rows = pad, q = addr<uint8 const?>(l.wq[0]), s = addr<uint8 const?>(l.wqs[0]), site = TtsStoredSite.lin))
+            return tsw_store(w, TtsStoredPlane(fmt = KqFmt.q8, rows = l.nout, k = l.nin, pad_rows = pad, q = addr<uint8 const?>(l.wq[0]), s = tsw_q8_halves(l.wqh, "a dense layer"), site = TtsStoredSite.lin))
         }
         return tsw_store(w, TtsStoredPlane(fmt = kq_fmt_of_id(l.kq_fmt, "a tts slab linear"), rows = l.nout, k = l.nin, pad_rows = pad, q = addr<uint8 const?>(l.kq[0]), s = addr<uint8 const?>(l.ks[0]), site = TtsStoredSite.lin))
     }
@@ -288,17 +262,25 @@ struct TtsDecSlab {
 }
 
 [arch(at = "../ARCHITECTURE_GPU_TOWER_TTS.md#tts-st2-seats")]
-def private tsw_put_q8(var w : TtsSlabWriter; q : array<int8>; qs : array<float>; rows, cols, w0, stride : int64) {
+//! a Q8_0 leaf's halfword scales as the writer reads them; a leaf in the CPU form (f32 scales, no halves) never reaches it
+def private tsw_q8_halves(qh : array<uint8>; what : string) : uint8 const? {
+    if (empty(qh)) {
+        panic("dasLLAMA TTS: {what} holds its Q8_0 scales in the CPU form; a device writer reads a GPU staging's halves")
+    }
+    return unsafe(addr<uint8 const?>(qh[0]))
+}
+
+def private tsw_put_q8(var w : TtsSlabWriter; q : array<int8>; qh : array<uint8>; rows, cols, w0, stride : int64) {
     return if (w.measure)
-    let lay = active_q8_repack_layout(g_active_needs_repack)
+    let sp = tsw_q8_halves(qh, "a widened leaf")
     unsafe {
         let qp = addr<int8 const?>(q[0])
-        let sp = addr<float const?>(qs[0])
-        var hp = addr(w.host[w0])
+        let hp = reinterpret<uint16 const?>(sp)
+        var dp = addr(w.host[w0])
         maybe_parallel_for(0, int(rows), lanes_for_work(rows * cols, 0)) $(rb, re) {
             unsafe {
                 for (r in range64(int64(rb), int64(re))) {
-                    q8_plane_row_f32(qp, sp, cols, rows, lay, r, hp + r * stride)
+                    q8_half_row_f32(qp, hp, cols, r, dp + r * stride)
                 }
             }
         }
@@ -346,7 +328,7 @@ def tts_slab_conv(var w : TtsSlabWriter; c : TtsConv1d) : TtsConvSlot {
     s.woff = tsw_alloc(w, s.cout_p * s.kdim_p)
     s.widened = c.q8 || c.kq_fmt != 0 || conv1d_host_halves(c)
     if (c.q8 && !c.transposed) {
-        tsw_put_q8(w, c.wq, c.wqs, c.cout, kc, s.woff, s.kdim_p)
+        tsw_put_q8(w, c.wq, c.wqh, c.cout, kc, s.woff, s.kdim_p)
     } elif (!w.measure) {   //! any other form the conv holds, a K-quant matrix and a transposed conv's lift among them, a row at a time
         for (co in range64(c.cout)) {
             conv1d_weight_row(c, co, w.host, s.woff + co * s.kdim_p)
@@ -362,7 +344,7 @@ def private tts_slab_linear_rows(var w : TtsSlabWriter; l : TtsLinear) : TtsConv
     s.woff = tsw_alloc(w, s.cout_p * s.kdim_p)
     s.widened = l.q8 || l.kq_fmt != 0 || linear_host_halves(l)
     if (l.q8) {
-        tsw_put_q8(w, l.wq, l.wqs, l.nout, l.nin, s.woff, s.kdim_p)
+        tsw_put_q8(w, l.wq, l.wqh, l.nout, l.nin, s.woff, s.kdim_p)
     } elif (l.kq_fmt != 0) {
         tsw_put_kq(w, l, s.woff, s.kdim_p)
     } elif (!w.measure) {
@@ -390,15 +372,15 @@ def private tts_slab_lstm_dir(var w : TtsSlabWriter; l : TtsLstm; var xs : TtsCo
     tsw_spend(w, l.w_hh)
     tsw_spend(w, l.wq_ih)
     tsw_spend(w, l.wqs_ih)
+    tsw_spend(w, l.wqh_ih)
     tsw_spend(w, l.wq_hh)
     tsw_spend(w, l.wqs_hh)
+    tsw_spend(w, l.wqh_hh)
     tsw_spend(w, l.b)
     var stored = 0
     if (l.q8 && w.stored_mask != 0u && l.nin % 32l == 0l) {
-        unsafe {
-            stored = tsw_store(w, TtsStoredPlane(fmt = KqFmt.q8, rows = 4l * hd, k = l.nin, pad_rows = round_up(4l * hd, 64l) - 4l * hd,
-                q = addr<uint8 const?>(l.wq_ih[0]), s = addr<uint8 const?>(l.wqs_ih[0]), site = TtsStoredSite.lin))
-        }
+        stored = tsw_store(w, TtsStoredPlane(fmt = KqFmt.q8, rows = 4l * hd, k = l.nin, pad_rows = round_up(4l * hd, 64l) - 4l * hd,
+            q = unsafe(addr<uint8 const?>(l.wq_ih[0])), s = tsw_q8_halves(l.wqh_ih, "an LSTM's input matrix"), site = TtsStoredSite.lin))
     }
     if (stored != 0) {   // the input gates' own Q8_0 plane: the layer's, not a copy a temporary would hold
         xs = TtsConvSlot(woff = -1l, cout_p = round_up(4l * hd, 64l), kdim_p = round_up(l.nin, 32l), gathers = false, stored = stored)
@@ -407,15 +389,13 @@ def private tts_slab_lstm_dir(var w : TtsSlabWriter; l : TtsLstm; var xs : TtsCo
         var inscope lin = TtsLinear(nin = l.nin, nout = 4l * hd, q8 = l.q8)
         lin.w := l.w_ih
         lin.wq := l.wq_ih
-        lin.wqs := l.wqs_ih
+        lin.wqh := l.wqh_ih
         lin.b := l.b
         xs = tts_slab_linear_rows(w, lin)
     }
     if (l.q8 && w.stored_mask != 0u && hd % 32l == 0l) {
-        unsafe {
-            hh_stored = tsw_store(w, TtsStoredPlane(fmt = KqFmt.q8, rows = 4l * hd, k = hd, pad_rows = 0l, q = addr<uint8 const?>(l.wq_hh[0]), s = addr<uint8 const?>(l.wqs_hh[0]),
-                site = TtsStoredSite.lstm))
-        }
+        hh_stored = tsw_store(w, TtsStoredPlane(fmt = KqFmt.q8, rows = 4l * hd, k = hd, pad_rows = 0l, q = unsafe(addr<uint8 const?>(l.wq_hh[0])),
+            s = tsw_q8_halves(l.wqh_hh, "an LSTM's recurrence"), site = TtsStoredSite.lstm))
         if (hh_stored != 0) {
             hh = -1l
             return

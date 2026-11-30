@@ -67,9 +67,9 @@ struct WhisperModel {
     dqscales : PlaneF = PlaneF()   // per-32-block scales, indexed at woff/32
     dqlayers_off : int64 = 0l      // q8 layout: per-layer GEMM base/stride in the dense dqblob
     dqlayer_stride : int64 = 0l
-    d_te_q_off : int64 = 0l        // the tied embedding's q8 copy (the logits GEMV weight); fp32 rows stay in dblob
+    d_te_q_off : int64 = 0l        // the tied token embedding on the q8 lane, in dqblob once: the logits GEMV and the lookups read it
     d_pe_off : int64
-    d_te_off : int64
+    d_te_off : int64               // the token embedding's fp32 rows in dblob on the f32 decoder; -1 on the q8 lane
     d_ln_w_off : int64
     d_ln_b_off : int64
     dlayers_off : int64
@@ -135,6 +135,7 @@ def private serialize_image_meta(var arch : Archive; var t : WhisperModel) {
 }
 
 def private image_post_load(var t : WhisperModel) {
+    whisper_te_rows_reader(t)
     t.mel <- build_whisper_mel_plan(AUDIO_N_FFT)   // derived tables — the parse-at-load carve-out
 }
 
@@ -147,7 +148,9 @@ struct WhisperStaging {
     dblob : array<float>
     dqblob : array<int8>
     dqscales : array<float>
+    @exact_size dqscales16 : array<uint16>   //!< a GPU flavor's decoder q8 scales in their source form (`TowerSrc`), never in an image
     enc : AudioTowerPlanes = AudioTowerPlanes()
+    @exact_size devrows : array<float>   //!< a GPU staging's encoder stem first conv where its piece takes it (`audio_conv1_piece_only`), never in an image
 }
 
 def private serialize_image_meta(var arch : Archive; var st : WhisperStaging) {
@@ -280,8 +283,8 @@ def whisper_exec_fmt(w : WhisperModel) : string =>
 def whisper_encode_bucket : string => "wh.encode_total"
 
 //! Quantizes the decoder's GEMM set to Q8_0 COMPACT planes: per-layer self/cross mats + fc1/fc2
-//! dense in dqblob; the tied token embedding gets a q8 copy (the logits GEMV weight) while its
-//! fp32 rows STAY in dblob for lookups; dblob is replaced by the non-GEMM remainder.
+//! dense in dqblob, the tied token embedding there once (the logits GEMV reads it, a lookup
+//! dequantizes its row - `whisper_te_rows`); dblob is replaced by the non-GEMM remainder.
 def whisper_dec_quantize(var st : WhisperStaging) {
     let d = st.e.n_text_state
     let ff = 4l * d
@@ -292,14 +295,13 @@ def whisper_dec_quantize(var st : WhisperStaging) {
     let qtotal = st.e.n_text_layer * qlayer + st.e.n_vocab * d
     st.dqblob |> reserve_resize(qtotal)
     st.dqscales |> reserve_resize(qtotal / 32l)
-    // the fp32 remainder keeps pe + the full te (row lookups) + vectors + final ln
     var nf : array<float>
-    nf |> reserve_resize(long_length(st.dblob) - st.e.n_text_layer * qlayer)
+    nf |> reserve_resize(long_length(st.dblob) - qtotal)
     var og = 0l
     var of = 0l
     st.e.d_pe_off = tq_keep(nf, st.dblob, of, st.e.d_pe_off, st.e.n_text_ctx * d)
     st.e.d_te_q_off = tq_quant(st.dqblob, st.dqscales, st.dblob, og, st.e.d_te_off, st.e.n_vocab * d)
-    st.e.d_te_off = tq_keep(nf, st.dblob, of, st.e.d_te_off, st.e.n_vocab * d)
+    st.e.d_te_off = -1l
     st.e.dqlayers_off = og
     st.e.dqlayer_stride = qlayer
     let old_base = st.e.dlayers_off
@@ -340,7 +342,8 @@ def whisper_dec_quantize(var st : WhisperStaging) {
     delete st.dblob
     st.dblob <- nf
     st.e.dq8 = true
-    if (!tower_repack_backend() && !whisper_dev_dq_repacked(tower_staging_dev(), d)) {
+    tower_stage_scales_src(st.dqscales, st.dqscales16)
+    if (!tower_repack_backend()) {
         return   // row-major backend reads the dense Q8_0 planes as-is
     }
     wm_repack(st.dqblob, st.dqscales, st.e.d_te_q_off, d, st.e.n_vocab)
@@ -444,15 +447,23 @@ def load_whisper_model(path : string; q8 : bool = false) : WhisperModel =>
 //! (false, true) - `set_asr_tower_fp32` routes here through the facade; a GPU home serves that encoder on its f16 lane.
 def load_whisper_model(path : string; enc_q8, dec_q8 : bool) : WhisperModel {
     let dlim = path |> ends_with(".dlim")
-    let dev = dlim || !dec_q8 ? TowerDev.none : tower_dev_flavor(g_whisper_flavor, enc_q8)
+    let dev = dlim ? tower_dlim_dev(g_whisper_flavor) : tower_dev_flavor(g_whisper_flavor, enc_q8)
+    if (!dlim && !dec_q8 && dev != TowerDev.none) {
+        panic("dasLLAMA whisper: the {tower_dev_home_name(dev)} home is asked, and '{path}' was asked with an f32 decoder - a GPU home's decoder serves the q8 one alone; load it with the q8 decoder")
+    }
     let enc_f16 = dec_q8 && (dlim ? !enc_q8 && image_tag_lane(image_family_tag(path)) == whisper_tag(false, true, true) : tower_lane_f16(enc_q8, dev))
+    if (dlim && enc_f16) {
+        tower_dlim_half_open(dev, "whisper")
+    }
     let tag = whisper_tag(enc_q8, dec_q8, enc_f16)
     announce_lane("whisper encoder", enc_q8, enc_f16, "set_asr_tower_fp32 / set_asr_fp32", !enc_q8 && !audio_lane_asked(false), false)
     if (dev != TowerDev.none) {
-        return <- load_staged_image_dev(path, whisper_dev_lane(tag, dev, whisper_bin_text_state(path)), "whisper", "source model", type<WhisperModel>, dev, g_whisper_flavor.bake,
-                                        WHISPER_DEV_CONSUMED) {
+        var m <- load_staged_image_src(path, tag, "whisper", "source model", type<WhisperModel>, dev, g_whisper_flavor.bake,
+                                       WHISPER_DEV_CONSUMED) {
             return <- stage_whisper_model(path, enc_q8, dec_q8, enc_f16)
         }
+        audio_conv1_reader(m.enc)
+        return <- m
     }
     return <- load_through_image(path, tag, "whisper", "source model", type<WhisperModel>, $(img : string; var out : WhisperModel) {
         return stream_whisper_model(path, enc_q8, dec_q8, img, tag, out)
@@ -462,9 +473,12 @@ def load_whisper_model(path : string; enc_q8, dec_q8 : bool) : WhisperModel {
 //! `load_whisper_model` for a prepared image its host holds in memory (`ARCHITECTURE_IMAGE.md#image-borrowed-memory`): the
 //! lane the image was baked on serves, and the bytes stay the host's for as long as the model lives.
 [arch(at = "../ARCHITECTURE_IMAGE.md#image-borrowed-memory")]
-def load_whisper_model(base : void?; bytes : uint64) : WhisperModel =>
-    <- load_through_memory(base, bytes, "whisper-", "whisper", type<WhisperModel>,
-                           $(m : WhisperModel) => "{m.enc.n_layer} encoder layers, vocab {m.n_vocab}")
+def load_whisper_model(base : void?; bytes : uint64) : WhisperModel {
+    var w <- load_through_memory(base, bytes, "whisper-", "whisper", type<WhisperModel>,
+                                 $(m : WhisperModel) => "{m.enc.n_layer} encoder layers, vocab {m.n_vocab}")
+    audio_conv1_reader(w.enc)
+    return <- w
+}
 
 [init]
 def private register_whisper_image_tags {
@@ -478,58 +492,13 @@ def private register_whisper_image_tags {
 }
 
 //! A GPU driver's whisper flavor (`#tower-dev-block`): the backend whose image it mints, whether its chains serve an encoder lane,
-//! and the bake that converts a CPU-form model into the driver's device block - the encoder's and the decoder's pieces in the
-//! encoder tower's one block
-typedef WhisperStepCpuFn = function<(n_text_state : int64) : bool>
-
+//! and the bake that writes the driver's device block off the image's planes and the GEMMs' source form (`TowerSrc`: the
+//! encoder's in `q` / `s16`, the decoder's in `xq` / `xs16`) - the encoder's and the decoder's pieces in the encoder tower's one block
 [tower_flavor(family = "whisper", model = "WhisperModel")]
-struct WhisperFlavor {
-    step_cpu : WhisperStepCpuFn   //! a decoder of that width bakes its step onto the CPU (`#tower-dev-step-cpu`)
-    step_cpu_set : bool
-}
+struct WhisperFlavor {}
 
-let private WHISPER_DEV_CONSUMED <- ["enc.qblob", "enc.qscales", "dqblob", "dqscales"]   //! the planes a whisper bake converts
+let private WHISPER_DEV_CONSUMED <- ["enc.qblob", "enc.qscales16", "dqblob", "dqscales16"]   //! the planes a whisper bake converts
 let WHISPER_DEV_CHUNK = 8l   //! the rows a GPU-flavored model's decode hands the device seat at once: every home's step cap covers it
-let WHISPER_CPU_STEP_PIECE = "wh.step.cpu"   //! a GPU-flavored image's decode step the bake left on the CPU (`#tower-dev-step-cpu`)
-let private WHISPER_CPU_STEP_FOLD = "-cstep"  //! the lane fold of such an image: its dq planes are the CPU backend's, so it keys on the box
-
-//! The registered flavor's CPU-step width rule (`#tower-dev-step-cpu`): its images of a decoder `step_cpu` takes fold the lane,
-//! registered as flavors of the lane keyed on the box configuration - their dq planes are laid for the CPU backend
-def register_whisper_step_cpu(step_cpu : WhisperStepCpuFn) {
-    g_whisper_flavor.step_cpu = step_cpu
-    g_whisper_flavor.step_cpu_set = true
-    for (lane in ["whisper-q8", "whisper-f32-q8", "whisper-f16-q8"]) {
-        register_image_flavor_tag(tower_dev_tag("{lane}{WHISPER_CPU_STEP_FOLD}", g_whisper_flavor.backend), lane, false)
-    }
-}
-
-//! A `dev`-flavored image of a decoder `n_text_state` wide bakes its decode step onto the CPU (`#tower-dev-step-cpu`)
-def whisper_dev_step_cpu(dev : TowerDev; n_text_state : int64) : bool =>
-    dev != TowerDev.none && dev == g_whisper_flavor.backend && g_whisper_flavor.step_cpu_set && invoke(g_whisper_flavor.step_cpu, n_text_state)
-
-//! A `dev`-flavored staging of that decoder lays its dq planes for the CPU backend: its step reads them
-def whisper_dev_dq_repacked(dev : TowerDev; n_text_state : int64) : bool =>
-    whisper_dev_step_cpu(dev, n_text_state) && select_matmul_backend_for_load_()
-
-//! The lane a `dev`-flavored image of `lane` takes: folded where the decoder's step bakes onto the CPU
-def whisper_dev_lane(lane : string; dev : TowerDev; n_text_state : int64) : string =>
-    whisper_dev_step_cpu(dev, n_text_state) ? "{lane}{WHISPER_CPU_STEP_FOLD}" : lane
-
-//! The decoder width a whisper.cpp bin declares, off its header alone; panics where the file is no ggml bin
-def whisper_bin_text_state(path : string) : int64 {
-    let f = fopen(path, "rb")
-    if (f == null) {
-        panic("dasLLAMA whisper: cannot open '{path}'")
-    }
-    var inscope head : array<uint8>
-    head |> resize(32)
-    let full = fread(f, head) == 32
-    fclose(f)
-    if (!full || rd_u32(head, 0l) != ASR_GGML_MAGIC) {
-        panic("dasLLAMA whisper: '{path}' is no ggml bin (want magic 0x67676d6c)")
-    }
-    return int64(rd_i32(head, 28l))   // the magic, then n_vocab, the four audio words and n_text_ctx ahead of it
-}
 
 //! the GPU home whose chains serve the loaded model's encoder on its lane (its image's flavor, where that driver serves the lane), else `none`: the CPU
 def whisper_device_home(w : WhisperModel) : TowerDev {
@@ -537,10 +506,6 @@ def whisper_device_home(w : WhisperModel) : TowerDev {
     return TowerDev.none if (dev == TowerDev.none || g_whisper_flavor.backend != dev || !invoke(g_whisper_flavor.serves, w.enc.q8))
     return dev
 }
-
-[arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-step-cpu")]
-def whisper_step_on_cpu(w : WhisperModel) : bool =>
-    w.enc.dev_backend != TowerDev.none && tower_dev_word(w.enc.dev, w.enc.devplan, WHISPER_CPU_STEP_PIECE, 0l) != 0l
 
 // One tensor's place in a destination blob — the SAME list drives staged reader and streamed mint.
 struct private WFillJob {
@@ -554,6 +519,24 @@ struct private WFillJob {
 def private wjob(var jobs : array<WFillJob>; name : string; off, n : int64;
                  conv_cin : int64 = 0l; gemm_n : int64 = 0l) {
     jobs |> emplace(WFillJob(name = name, off = off, n = n, conv_cin = conv_cin, gemm_n = gemm_n))
+}
+
+//! the jobs whose tensor the bin stores Q8_0 and lands unpermuted: the blob ranges `tq_quant` splits as stored
+def private wjobs_stored_q8(recs : table<string; WTensorRec>; jobs : array<WFillJob>) : array<TqStoredQ8> {
+    return <- [for (j in jobs); TqStoredQ8(off = j.off, n = j.n, at = (recs?[j.name] ?? default<WTensorRec>).off);
+        where j.conv_cin == 0l && (recs?[j.name] ?? default<WTensorRec>).ttype == GGML_TYPE_Q8_0]
+}
+
+//! a q8 plane's job the bin stores Q8_0 split as stored into `q8s` / `qss` at 0; false = another type, which the mint quantizes
+def private wjob_split_q8(recs : table<string; WTensorRec>; b : array<uint8> | #; j : WFillJob; var q8s : array<int8>;
+                          var qss : array<float>) : bool {
+    let r = recs?[j.name] ?? default<WTensorRec>
+    return false if (j.conv_cin != 0l || r.ttype != GGML_TYPE_Q8_0)
+    if (r.n_elem != j.n) {
+        panic("dasLLAMA whisper: tensor '{j.name}' has {r.n_elem} elements, want {j.n}")
+    }
+    ggml_bin_split_q8_0(b, r.off, j.n, q8s, qss, 0l, 0l)
+    return true
 }
 
 // replay one job into an owned blob (the staged reader's inner step)
@@ -575,8 +558,9 @@ def mint_whisper_model(var st : WhisperStaging; var out : WhisperModel; q8 : boo
 //! must match the tag's pair.
 //! `dev` names the GPU flavor (the staging read under `with_tower_dev_staging(dev)`), `none` the CPU image (`tower_mint_flavor`).
 def mint_whisper_model(var st : WhisperStaging; var out : WhisperModel; enc_q8, dec_q8 : bool; dev : TowerDev = TowerDev.none) {
-    let lane = whisper_dev_lane(whisper_tag(enc_q8, dec_q8, st.e.enc.gemm_f16), dev, st.e.n_text_state)
-    tower_mint_flavor(st, out, lane, "whisper", dev, g_whisper_flavor, WHISPER_DEV_CONSUMED)
+    let lane = whisper_tag(enc_q8, dec_q8, st.e.enc.gemm_f16)
+    tower_mint_flavor_src(st, out, lane, "whisper", dev, g_whisper_flavor, WHISPER_DEV_CONSUMED)
+    audio_conv1_reader(out.enc)
 }
 
 //! The ggml-bin reader proper: scalars land in the served model, plane bytes in the staging
@@ -605,31 +589,34 @@ def stage_whisper_model(path : string; enc_q8, dec_q8, enc_f16 : bool) : Whisper
             wjob_read(recs, bytes, j, st.enc.fblob, 0l)
         }
         if (enc_q8) {
-            tower_quantize(st.e.enc, st.enc)
+            var inscope stored <- wjobs_stored_q8(recs, encJobs)
+            with_tq_stored_q8(bytes, stored) {
+                tower_quantize(st.e.enc, st.enc, st.devrows)
+            }
         } elif (enc_f16) {
-            tower_halve(st.e.enc, st.enc)
+            tower_halve(st.e.enc, st.enc, st.devrows)
         }
         st.dblob |> reserve_resize(sz.dec_len)
         for (j in decJobs) {
             wjob_read(recs, bytes, j, st.dblob, 0l)
+        }
+        if (dec_q8) {
+            var inscope stored <- wjobs_stored_q8(recs, decJobs)
+            with_tq_stored_q8(bytes, stored) {
+                whisper_dec_quantize(st)
+            }
         }
         delete recs
         delete encJobs
         delete decJobs
     }
     fclose(f)
-    if (dec_q8) {
-        whisper_dec_quantize(st)
-    }
     return <- st
 }
 
 // a job's dense-q8 membership: a marked GEMM whose contraction is a 32-multiple
 def private wjob_quantizable(j : WFillJob) : bool => j.gemm_n != 0l && j.gemm_n % 32l == 0l
 
-
-// the tied token embedding streams into BOTH planes (fp32 rows for lookups, q8 for the logits GEMV)
-def private wjob_dual(j : WFillJob) : bool => j.name == "decoder.token_embedding.weight"
 
 // quantizable-GEMM element total of a job list — the dense q-plane length
 def private wq_total(jobs : array<WFillJob>) : int64 {
@@ -643,10 +630,10 @@ def private wq_total(jobs : array<WFillJob>) : int64 {
 }
 
 //! the bytes job `j` appends to a streamed plane of `kind` (0 = fp32, 1 = q8 quants, 2 = q8 scales), 0 where the plane skips it:
-//! under `q8` the fp32 plane keeps the non-GEMM jobs and the dual one, and the q kinds take the quantizable GEMM jobs alone
+//! under `q8` the fp32 plane keeps the non-GEMM jobs, and the q kinds take the quantizable GEMM jobs alone
 def private wjob_emits(j : WFillJob; kind : int; q8 : bool) : int64 {
     let qz = q8 && wjob_quantizable(j)
-    return (qz && !wjob_dual(j)) ? 0l : j.n * 4l if (kind == 0)
+    return qz ? 0l : j.n * 4l if (kind == 0)
     return 0l if (!qz)
     return kind == 1 ? j.n : (j.n / 32l) * 4l
 }
@@ -667,7 +654,7 @@ def private wstream_plane_bytes(jobs : array<WFillJob>; kind : int; q8 : bool) :
 }
 
 // stream one job list as a plane: per tensor, read+convert (+permute) into scratch, append.
-// COMPACT split: fp32 keeps the non-GEMM jobs (+ the dual te) with the old layout's vector
+// COMPACT split: fp32 keeps the non-GEMM jobs with the old layout's vector
 // holes zero-filled; the q kinds walk only the quantizable GEMM jobs, densely.
 def private wstream_plane(recs : table<string; WTensorRec>; b : array<uint8> | #;
                           jobs : array<WFillJob>;
@@ -691,21 +678,23 @@ def private wstream_plane(recs : table<string; WTensorRec>; b : array<uint8> | #
         }
         let emits = wjob_emits(j, kind, q8)
         continue if (emits == 0l)
-        if (long_length(scratch) < j.n) {
-            scratch |> grow_resize(int(j.n))
-        }
-        wjob_read(recs, b, j, scratch, -j.off)   // land the tensor at scratch[0]
-        if (kind == 0) {
-            unsafe {
-                w_append(w, addr<void?>(scratch[0]), uint64(emits))
-            }
-            continue
-        }
-        if (long_length(q8s) < j.n) {
+        if (kind != 0 && long_length(q8s) < j.n) {
             q8s |> grow_resize(int(j.n))
             qss |> grow_resize(int(j.n / 32l))
         }
-        quantize_q8_0_into(scratch, j.n, q8s, qss, 0l, 0l)
+        if (kind == 0 || !wjob_split_q8(recs, b, j, q8s, qss)) {
+            if (long_length(scratch) < j.n) {
+                scratch |> grow_resize(int(j.n))
+            }
+            wjob_read(recs, b, j, scratch, -j.off)   // land the tensor at scratch[0]
+            if (kind == 0) {
+                unsafe {
+                    w_append(w, addr<void?>(scratch[0]), uint64(emits))
+                }
+                continue
+            }
+            quantize_q8_0_into(scratch, j.n, q8s, qss, 0l, 0l)
+        }
         if (rep) {
             repack_q8q8_weight(q8s, qss, 0l, j.gemm_n, j.n / j.gemm_n)
         }
@@ -732,7 +721,7 @@ def private whisper_dec_compact_offsets(var e : WhisperModel) {
     var of = 0l
     e.d_pe_off = of; of += e.n_text_ctx * d
     e.d_te_q_off = og; og += e.n_vocab * d
-    e.d_te_off = of; of += e.n_vocab * d
+    e.d_te_off = -1l
     e.dqlayers_off = og
     e.dqlayer_stride = 16l * d * d
     og += e.n_text_layer * e.dqlayer_stride
@@ -1063,11 +1052,11 @@ struct DecoderState {
 }
 
 //! A decoder state for `w`: the window driver's scratch and the logits, and the CPU chain's caches and scratch only where the
-//! CPU chain decodes - a CPU image, or a GPU image whose bake left the step on the CPU (`#tower-dev-step-cpu`); a device step
-//! owns its caches on the device, and the CPU chain refuses that image (`tower_cpu_refuse`)
+//! CPU chain decodes - a CPU image; a GPU image's step owns its caches on the device, and the CPU chain refuses that image
+//! (`tower_cpu_refuse`)
 def make_decoder_state(w : WhisperModel) : DecoderState {
     var ds = DecoderState()
-    if (w.enc.dev_backend == TowerDev.none || whisper_step_on_cpu(w)) {
+    if (w.enc.dev_backend == TowerDev.none) {
         dec_cpu_buffers(w, ds)
     }
     ds.logits |> resize(w.n_vocab)
@@ -1360,13 +1349,100 @@ def private dec_cross_attn(w : WhisperModel; var ds : DecoderState; l, n : int64
 //! the decoder's input rows: each token's embedding plus its learned absolute position row, `n` rows from position `p0` into `dst`
 def whisper_embed_rows(w : WhisperModel; toks : int const?; n, p0 : int64; var dst : float?) {
     let d = w.n_text_state
-    unsafe {
-        for (r in range64(n)) {
-            let te = w.d_te_off + int64(toks[int(r)]) * d
-            let pe = w.d_pe_off + (p0 + r) * d
-            for (j in range64(d)) {
-                dst[r * d + j] = w.dblob[te + j] + w.dblob[pe + j]
+    whisper_te_rows(w, toks, n, dst)
+    for (r in range64(n)) {
+        let pe = w.d_pe_off + (p0 + r) * d
+        for (j in range64(d)) {
+            unsafe(dst[r * d + j]) += w.dblob[pe + j]
+        }
+    }
+}
+
+//! The token-table rows of `n` token ids into `dst` [n][d]: the f32 decoder's rows in dblob; the q8 lane's one table, the
+//! logits GEMV's - on the CPU image each row off dqblob at the interleave the load selected (read here, the calling
+//! thread), on a GPU image off that home's device piece through its registered reader (`register_whisper_te_rows_gpu`)
+def whisper_te_rows(w : WhisperModel; toks : int const?; n : int64; var dst : float?) {
+    let d = w.n_text_state
+    for (r in range64(n)) {
+        let tok = int64(unsafe(toks[r]))
+        if (tok < 0l || tok >= w.n_vocab) {
+            panic("dasLLAMA whisper: token {tok} is outside the {w.n_vocab}-row token table")
+        }
+    }
+    if (!w.dq8) {
+        unsafe {
+            for (r in range64(n)) {
+                memcpy(dst + r * d, plane_at(w.dblob, w.d_te_off + int64(toks[r]) * d), d * 4l)
             }
+        }
+    } elif (w.enc.dev_backend == TowerDev.none) {
+        let lay = active_q8_repack_layout(g_active_needs_repack)
+        unsafe {
+            let q = plane_at(w.dqblob, w.d_te_q_off)
+            let s = plane_at(w.dqscales, w.d_te_q_off / 32l)
+            for (r in range64(n)) {
+                q8_plane_row_f32(q, s, d, w.n_vocab, lay, int64(toks[r]), dst + r * d)
+            }
+        }
+    } else {
+        if (g_wh_te_rows_home != w.enc.dev_backend) {
+            whisper_te_rows_reader(w)
+        }
+        invoke(g_wh_te_rows_gpu, w, toks, n, dst)
+    }
+}
+
+//! A GPU home's token-table reader: the rows of `n` token ids off the q8 table in that home's device piece, into `dst` [n][d]
+typedef WhisperTeRowsGpuFn = function<(w : WhisperModel; toks : int const?; n : int64; var dst : float?) : void>
+var private g_wh_te_rows_gpu : WhisperTeRowsGpuFn
+var private g_wh_te_rows_home = TowerDev.none
+
+//! `home`'s token-table reader (`WhisperTeRowsGpuFn`): a q8 image of that home has no other copy of the table
+def register_whisper_te_rows_gpu(home : TowerDev; fn : WhisperTeRowsGpuFn) {
+    g_wh_te_rows_gpu = fn
+    g_wh_te_rows_home = home
+}
+
+//! the GPU home whose token-table reader this build registered (`register_whisper_te_rows_gpu`), `none` with none
+def whisper_te_rows_home : TowerDev => g_wh_te_rows_home
+
+//! "" where `w`'s token-table rows have a reader, else the refusal: a q8 GPU image whose home registered no reader
+//! (`register_whisper_te_rows_gpu`) has no other copy of the table to look its rows up in
+[cold_path]
+def whisper_te_rows_refusal(w : WhisperModel) : string {
+    let home = tower_dev_home_name(w.enc.dev_backend)
+    return "" if (!w.dq8 || w.enc.dev_backend == TowerDev.none || g_wh_te_rows_home == w.enc.dev_backend)
+    return "dasLLAMA whisper: the {home} image keeps its token table once, in the device piece, and this build registers no {home} reader for its rows (register_whisper_te_rows_gpu)"
+}
+
+[cold_path]
+def private whisper_te_rows_reader(w : WhisperModel) {
+    let why = whisper_te_rows_refusal(w)
+    if (!empty(why)) {
+        panic(why)
+    }
+}
+
+[cold_path]
+def private whisper_te_pieces_short(piece : string; n_vocab : int64) {
+    panic("dasLLAMA whisper: the device block's '{piece}' pieces do not hold the {n_vocab}-row token table")
+}
+
+//! the token-table rows of `n` token ids off a discrete home's q8 pieces `wq_piece` / `ws_piece` (`tower_bake_q8`'s `<prefix>.wq`
+//! / `<prefix>.ws`: row-major quants and halfword scales at the region's element offsets), into `dst` [n][d] - the reader a
+//! discrete home registers; the names come whole, as the decode step reads them every token
+def whisper_te_rows_halves(w : WhisperModel; wq_piece, ws_piece : string; toks : int const?; n : int64; var dst : float?) {
+    let d = w.n_text_state
+    let pq = tower_dev_find(w.enc.devplan, wq_piece)
+    let ps = tower_dev_find(w.enc.devplan, ws_piece)
+    if (pq.off < 0l || ps.off < 0l || w.d_te_q_off + w.n_vocab * d > pq.bytes || (w.d_te_q_off + w.n_vocab * d) / 32l * 2l > ps.bytes) {
+        whisper_te_pieces_short(wq_piece, w.n_vocab)
+    }
+    unsafe {
+        let q = reinterpret<int8 const?>(plane_at(w.enc.dev, pq.off + w.d_te_q_off))
+        let s = reinterpret<uint16 const?>(plane_at(w.enc.dev, ps.off + w.d_te_q_off / 32l * 2l))
+        for (r in range64(n)) {
+            q8_half_row_f32(q, s, d, int64(toks[r]), dst + r * d)
         }
     }
 }
@@ -1388,8 +1464,8 @@ def whisper_decode_batch(w : WhisperModel; var ds : DecoderState; tokens : array
     if (p0 + n > tmax) {
         panic("whisper_decode_batch: {p0}+{n} tokens exceed n_text_ctx {tmax}")
     }
-    let step_cpu = whisper_step_on_cpu(w)
-    if (w.enc.dev_backend != TowerDev.none && !step_cpu && empty(g_audio_ref_dir) && n > WHISPER_DEV_CHUNK) {   // a long first batch rides the device a chunk at a time: the last row's logits are the batch's
+    let gpu = w.enc.dev_backend != TowerDev.none
+    if (gpu && empty(g_audio_ref_dir) && n > WHISPER_DEV_CHUNK) {   // a long first batch rides the device a chunk at a time: the last row's logits are the batch's
         var c = 0l
         while (c < n) {
             let m = min(WHISPER_DEV_CHUNK, n - c)
@@ -1401,13 +1477,11 @@ def whisper_decode_batch(w : WhisperModel; var ds : DecoderState; tokens : array
         }
         return
     }
-    if (!step_cpu && g_wh_decode_gpu_set && empty(g_audio_ref_dir) && invoke(g_wh_decode_gpu, w, ds, unsafe(addr(tokens[0])), n)) {
+    if (g_wh_decode_gpu_set && empty(g_audio_ref_dir) && invoke(g_wh_decode_gpu, w, ds, unsafe(addr(tokens[0])), n)) {
         ds.n_past += n
         return
     }
-    if (!step_cpu) {
-        tower_cpu_refuse(w.enc, "dasLLAMA whisper", "decode")
-    }
+    tower_cpu_refuse(w.enc, "dasLLAMA whisper", "decode")
 
     whisper_embed_rows(w, unsafe(addr(tokens[0])), n, p0, unsafe(addr(ds.x[0])))
 

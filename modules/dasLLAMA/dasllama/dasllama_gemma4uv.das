@@ -13,6 +13,8 @@ require dasllama/dasllama_gguf
 require dasllama/dasllama_math     // dispatch_phase_encode — the encode's batch-phase pool wake
 require dasllama/dasllama_common   // apply_box_profile_runtime for the embedder-image identity
 require dasllama/dasllama_image   // the dlim rail: mapped planes, no allocation or work at load
+require dasllama/dasllama_tower_image   // tower_load_dev, load_staged_image_src: a GPU home's own image of the planes
+require dasllama/dasllama_tower_flavor   // [tower_flavor]: the family's GPU flavor seat
 require dasllama/dasllama_plane public   // PlaneF/PlaneU16 — re-exported so requirers can delete an embedder
 require dasllama/dasllama_tower   // layernorm rows, mm_plane_b, im2col, bias rows
 require dasllama/dasllama_vision   // encode_image_: geometry + letterbox + normalize ahead of the encoder
@@ -49,6 +51,7 @@ struct Gemma4uvEmbedder {
     ln3_w : int64; ln3_b : int64     // v.patch_norm.3 — after the pos adds
     pos_w : int64                    // [2][pos_entries][n_embd]: x table then y table
     proj_w : int64
+    dev_backend : TowerDev    //! the GPU home whose image this is, its planes read as stored (`#tower-dev-block`); `none` on the CPU image
     image_map : void?         // non-null when the planes borrow a mapped .dlim (dasllama_image)
     image_bytes : uint64
 }
@@ -69,9 +72,9 @@ def finalize(var t : Gemma4uvEmbedder) {
     }
 }
 
-// the tripwire: serialize_image_meta(Gemma4uvEmbedder) covers 18 fields; image_map + image_bytes
+// the tripwire: serialize_image_meta(Gemma4uvEmbedder) covers 19 fields; image_map + image_bytes
 // are deliberate skips (the two planes are sections, not meta).
-let private GEMMA4UV_META_FIELDS = 18 + 2
+let private GEMMA4UV_META_FIELDS = 19 + 2
 
 // every meta-carried Gemma4uvEmbedder field, explicitly, both directions (see dasllama_image)
 def private serialize_image_meta(var arch : Archive; var t : Gemma4uvEmbedder) {
@@ -94,6 +97,7 @@ def private serialize_image_meta(var arch : Archive; var t : Gemma4uvEmbedder) {
     arch |> serialize_raw(t.ln3_b)
     arch |> serialize_raw(t.pos_w)
     arch |> serialize_raw(t.proj_w)
+    arch |> serialize_raw(t.dev_backend)
 }
 
 [unused_argument(t)]
@@ -128,7 +132,15 @@ let private GEMMA4UV_TAG = "gemma4uv"
 [init]
 def private register_gemma4uv_image_tags {
     register_image_family_tag(GEMMA4UV_TAG, true)   // config-free: the exact lane's planes are the file's own, no box property shapes them
+    register_tower_dev_tags(GEMMA4UV_TAG)
 }
+
+//! A GPU driver's gemma4uv flavor (`#tower-dev-block`): its home's image holds the file's planes as stored, the bake
+//! answering whether the driver's chain stands up to read them
+[tower_flavor(family = "gemma4uv", model = "Gemma4uvEmbedder")]
+struct Gemma4uvFlavor {}
+
+let private GEMMA4UV_DEV_CONSUMED : array<string>   //! no plane is converted: a GPU home's image keeps every plane as stored
 
 def finalize(var s : Gemma4uvState) {
     delete s.x0
@@ -214,17 +226,30 @@ def stage_gemma4uv_embedder(path : string) : Gemma4uvStaging {
 //! borrows it, so there is no allocation and no processing at load; missing or stale, one is minted
 //! from the source mmproj first. Panics on any other projector (the E-series `gemma4v` is a v2 leg).
 def load_gemma4uv_embedder(path : string) : Gemma4uvEmbedder {
+    let dev = tower_load_dev(g_gemma4uv_flavor, false, path)
+    if (dev != TowerDev.none) {
+        var t <- load_staged_image_src(path, GEMMA4UV_TAG, "gemma4uv-embedder", "source mmproj gguf", type<Gemma4uvEmbedder>, dev,
+                                       g_gemma4uv_flavor.bake, GEMMA4UV_DEV_CONSUMED) {
+            return <- stage_gemma4uv_embedder(path)
+        }
+        uv_check_planes(t, path)
+        uv_load_refuse(t)
+        return <- t
+    }
     return <- load_staged_image(path, GEMMA4UV_TAG, "gemma4uv-embedder", "source mmproj gguf", type<Gemma4uvEmbedder>, $ {
         return <- stage_gemma4uv_embedder(path)
     }, $ [unused_argument(t)] (t : Gemma4uvEmbedder) => true, $(t : Gemma4uvEmbedder; src : string) {
         uv_check_planes(t, src)
+        uv_load_refuse(t)
     })
 }
 
-//! the embedder minted in memory from its staging - no `.dlim` written, the served form image-backed all the same
-def mint_gemma4uv_embedder(var st : Gemma4uvStaging; var out : Gemma4uvEmbedder) {
-    cache_via_image_staged(st, out, "", GEMMA4UV_TAG)
+//! the embedder minted in memory from its staging - no `.dlim` written, the served form image-backed all the same: `dev`'s
+//! image, the CPU's where `none` (`tower_mint_flavor_src`)
+def mint_gemma4uv_embedder(var st : Gemma4uvStaging; var out : Gemma4uvEmbedder; dev : TowerDev = TowerDev.none) {
+    tower_mint_flavor_src(st, out, GEMMA4UV_TAG, "gemma4uv-embedder", dev, g_gemma4uv_flavor, GEMMA4UV_DEV_CONSUMED)
     uv_check_planes(out, "staged")
+    uv_load_refuse(out)
 }
 
 // the bind walk skips a missing section silently (a pure-fp32 image legitimately has no wblob),
@@ -237,7 +262,7 @@ def private uv_check_planes(t : Gemma4uvEmbedder; src : string) {
 
 // ===== the GPU tower hook (registered by dasllama_metal_tower at [init]; requires-back, so it
 // cannot be required from here). It takes the planes and fills `out` (already
-// sized); false = declined, the CPU chain below stays the correct fallback.
+// sized); false = declined: a GPU image then refuses by name (`tower_cpu_refuse`), only a CPU image runs the chain below.
 typedef Gemma4uvGpuEncodeFn = function<(t : Gemma4uvEmbedder; var s : Gemma4uvState; planes : array<float>; w, h, npos, n_cols : int64; var out : array<float>) : bool>   //! the whole embedder from the planes
 var private g_uv_gpu : Gemma4uvGpuEncodeFn
 var private g_uv_gpu_set = false
@@ -245,6 +270,24 @@ var private g_uv_gpu_set = false
 def register_gemma4uv_gpu(fn : Gemma4uvGpuEncodeFn) {
     g_uv_gpu = fn
     g_uv_gpu_set = true
+}
+
+//! A device seat's load gate: "" where its chain serves the embedder, else the refusal naming the reason.
+typedef Gemma4uvGpuGateFn = function<(t : Gemma4uvEmbedder) : string>
+var private g_uv_gate : Gemma4uvGpuGateFn
+
+def register_gemma4uv_gpu_gate(fn : Gemma4uvGpuGateFn) {
+    g_uv_gate = fn
+}
+
+//! the registered seat's refusal of a load of `t`, "" where it serves or no seat gates loads
+def gemma4uv_load_why(t : Gemma4uvEmbedder) : string => g_uv_gate == null ? "" : invoke(g_uv_gate, t)
+
+def private uv_load_refuse(t : Gemma4uvEmbedder) {
+    let why = gemma4uv_load_why(t)
+    if (!empty(why)) {
+        panic(why)
+    }
 }
 
 //! Encode a letterboxed, normalized canvas (`vision_normalize` planes, w×h) into
@@ -269,6 +312,7 @@ def gemma4uv_encode(t : Gemma4uvEmbedder; var s : Gemma4uvState; planes : array<
             return npos
         }
     }
+    tower_cpu_refuse(t, "dasLLAMA gemma4uv", "embedder encode")
     im2col_rgb_patches(planes, w, h, t.patch, s.x0)
     ensure_length(s.x1, npos * d)
     ensure_length(s.x2, npos * d)

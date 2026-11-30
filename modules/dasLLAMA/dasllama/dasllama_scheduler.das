@@ -677,6 +677,28 @@ def private plain_batch_step(m : Model; var sch : Scheduler; var events : array<
     prof_add("sched_sample", ts_sample)
 }
 
+//! Finish every stream and queued request "unserved", `why` the finished event's `text`, and release them now with no
+//! step: the model cannot step (its home is gone), so nothing of theirs parks or joins the prefix cache
+def refuse_all(var sch : Scheduler; why : string; var events : array<SchedEvent>) {
+    for (st in sch.streams) {
+        if (st.state != StreamState.done) {
+            finish_stream(st, "unserved", events)
+            events[length(events) - 1].text = why
+        }
+        if (sch.paged) {
+            release_kv_pages(st.session)
+        }
+        sch.n_finished ++
+    }
+    delete sch.streams
+    events |> reserve(length(events) + length(sch.queue))
+    for (q in sch.queue) {
+        events |> push(SchedEvent(stream = q.id, kind = SchedEventKind.finished, finish = "unserved", text = why,
+                                  n_prompt = long_length(q.prompt)))
+    }
+    delete sch.queue
+}
+
 //! Evict a stream (the client disconnected): an active stream finishes "evicted" (its finished
 //! event appends NOW; the session is reaped next step), a queued request is dropped with the same
 //! event. False = unknown id.

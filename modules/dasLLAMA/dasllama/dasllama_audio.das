@@ -12,6 +12,7 @@ require strings
 require daslib/fio
 require daslib/apply
 require daslib/archive
+require daslib/rtti   // this_context().last_exception: the stored-Q8_0 seat re-raises a panic it restored state across
 require dasllama/dasllama_math
 require dasllama/dasllama_tower   // the family-neutral encoder-tower pieces this tower composes
 require dasllama/dasllama_plane public   // PlaneF/PlaneI8 — plane forms of the blob helpers; re-exported for deleters
@@ -742,6 +743,7 @@ struct AudioTowerPlanes {
     @exact_size wblob : array<uint16>
     qblob : array<int8>
     qscales : array<float>
+    @exact_size qscales16 : array<uint16>   //!< a GPU flavor's q8 scales in their source form (`TowerSrc`), never in an image
     @exact_size dev : array<uint8>       //!< a GPU-flavored mint's device block (`TowerDevBuild`)
     @exact_size devplan : array<int64>   //!< ... and its plan
 }
@@ -758,8 +760,10 @@ struct AudioTowerStaging {
     @exact_size wblob : array<uint16>
     qblob : array<int8>
     qscales : array<float>
+    @exact_size qscales16 : array<uint16>   //!< a GPU flavor's q8 scales in their source form (`TowerSrc`), never in an image
     @exact_size dev : array<uint8>       //!< a GPU-flavored mint's device block (`TowerDevBuild`)
     @exact_size devplan : array<int64>   //!< ... and its plan
+    @exact_size devrows : array<float>   //!< a GPU staging's stem first conv where its piece takes it (`audio_conv1_piece_only`), never in an image
 }
 
 def private serialize_image_meta(var arch : Archive; var st : AudioTowerStaging) {
@@ -885,20 +889,52 @@ def tw_repack(var qblob : array<int8>; var qscales : array<float>; woff, n, d : 
 //! conv1 stays fp32 (its 3·n_mel contraction isn't a 32-multiple on 80-mel models); non-GEMM slots
 //! are quantized-but-unread — fblob stays the fp32 truth for them.
 def tower_quantize(var st : AudioTowerStaging) {
-    tower_compact_(st.e, st.fblob, st.qblob, st.qscales, st.wblob, false)
+    tower_compact_(st.e, st.fblob, st.qblob, st.qscales, st.wblob, st.devrows, false)
+    tower_stage_scales_src(st.qscales, st.qscales16)
 }
 
-def tower_quantize(var t : AudioTower; var pl : AudioTowerPlanes) {
-    tower_compact_(t, pl.fblob, pl.qblob, pl.qscales, pl.wblob, false)
+//! ... of a nested tower's byte group `pl`, `devrows` its staging's (`audio_conv1_piece_only`)
+def tower_quantize(var t : AudioTower; var pl : AudioTowerPlanes; var devrows : array<float>) {
+    tower_compact_(t, pl.fblob, pl.qblob, pl.qscales, pl.wblob, devrows, false)
+    tower_stage_scales_src(pl.qscales, pl.qscales16)
 }
 
 [arch(at = "../ARCHITECTURE_GPU_TOWER_RAIL.md#whisper-chains")]
 def tower_halve(var st : AudioTowerStaging) {
-    tower_compact_(st.e, st.fblob, st.qblob, st.qscales, st.wblob, true)
+    tower_compact_(st.e, st.fblob, st.qblob, st.qscales, st.wblob, st.devrows, true)
 }
 
-def tower_halve(var t : AudioTower; var pl : AudioTowerPlanes) {
-    tower_compact_(t, pl.fblob, pl.qblob, pl.qscales, pl.wblob, true)
+def tower_halve(var t : AudioTower; var pl : AudioTowerPlanes; var devrows : array<float>) {
+    tower_compact_(t, pl.fblob, pl.qblob, pl.qscales, pl.wblob, devrows, true)
+}
+
+//! the stem's first conv padded to the 32 lattice in a Metal device block, its one copy where the fp32 plane skips it
+let AUDIO_CONV1_PIECE = "mt.aud.conv1"
+
+//! A discrete staging, or a Metal staging of a tower whose stem's first conv the Metal piece pads (`#tower-dev-block`, its
+//! 3 x n_mel off the 32 lattice): the conv goes to the staging's ``devrows`` and the fp32 plane skips it, `conv1_w_off` -1
+def audio_conv1_piece_only(t : AudioTower) : bool => tower_rows_discrete() || (tower_rows_piece_only() && (3l * t.n_mel) % 32l != 0l)
+
+//! the device piece an image whose fp32 plane skips the stem's first conv holds it in: Metal's padded piece, a discrete home's
+//! f16 slab (`tower_aud_bake`)
+def audio_conv1_piece(dev : TowerDev) : string => dev == TowerDev.metal ? AUDIO_CONV1_PIECE : "{tower_dev_piece_prefix(dev)}.aud.front16"
+
+//! "" where `t`'s stem has its first conv, else the refusal: an image whose fp32 plane skips it (`audio_conv1_piece_only`) and
+//! whose device block holds no `AUDIO_CONV1_PIECE` is malformed - no other copy of the conv exists
+[cold_path]
+def audio_conv1_refusal(t : AudioTower) : string {
+    let piece = audio_conv1_piece(t.dev_backend)
+    return "" if (t.conv1_w_off >= 0l || tower_dev_find(t.devplan, piece).bytes > 0l)
+    return "dasLLAMA audio tower: the {tower_dev_home_name(t.dev_backend)} image holds the stem's first conv in its device piece '{piece}' alone, and the image has no such piece - a malformed image, refused at its open"
+}
+
+//! the open's check (`audio_conv1_refusal`), once the planes are bound: a malformed image panics by name before any window reaches it
+[cold_path]
+def audio_conv1_reader(t : AudioTower) {
+    let why = audio_conv1_refusal(t)
+    if (!empty(why)) {
+        panic(why)
+    }
 }
 
 //! Copy one fp32 region into a compact blob, returning its new offset (the shared piece
@@ -912,10 +948,97 @@ def tq_keep(var nf : array<float>; fblob : array<float>; var of : int64&; off, n
     return r
 }
 
-//! Quantize one GEMM region into dense q planes, returning its new (32-aligned) offset.
+//! The encoder blocks' and projector's GEMMs a GGUF tower stores as Q8_0, each at its blob range (`enc_layer_offsets`, the
+//! projector offsets), for `with_tq_stored_q8`: `tq_quant` splits their blocks as stored
+def tower_gguf_stored_q8(m : GGUFMeta; t : AudioTower) : array<TqStoredQ8> {
+    var stored : array<TqStoredQ8>
+    for (l in range64(t.n_layer)) {
+        let lo = enc_layer_offsets(t, l)
+        for (name, off in fixed_array("attn_q", "attn_k", "attn_v", "attn_out", "ffn_up", "ffn_down"),
+                fixed_array(lo.q_w, lo.k_w, lo.v_w, lo.o_w, lo.fc1_w, lo.fc2_w)) {
+            tower_note_stored_q8(stored, m, "a.blk.{l}.{name}.weight", off)
+        }
+    }
+    if (t.proj_dim > 0l) {
+        tower_note_stored_q8(stored, m, "mm.a.fc.weight", t.proj_w_off)
+        tower_note_stored_q8(stored, m, "mm.a.mlp.1.weight", t.proj_w_off)
+        tower_note_stored_q8(stored, m, "mm.a.mlp.2.weight", t.mm2_w_off)
+    }
+    return <- stored
+}
+
+//! tensor `name`'s range at blob element `off` where the file stores it as Q8_0
+def private tower_note_stored_q8(var stored : array<TqStoredQ8>; m : GGUFMeta; name : string; off : int64) {
+    let q = gguf_q8_0_at(m, name)
+    if (q.at >= 0l) {
+        stored |> push(TqStoredQ8(off = off, n = q.n, at = q.at))
+    }
+}
+
+//! a staging blob's range its source file stores as Q8_0 blocks: element `off`, `n` elements, the first block at byte `at`
+struct TqStoredQ8 {
+    off : int64
+    n : int64
+    at : int64
+}
+
+var private g_tq_src : uint8 const?   //! the source bytes `g_tq_stored` points into, inside `with_tq_stored_q8` alone
+var private g_tq_src_n = 0l
+var private g_tq_stored : array<TqStoredQ8>
+
+//! `blk` with `stored` - the blob ranges `bytes` holds as Q8_0 blocks - seated for `tq_quant`, which splits those blocks as
+//! stored instead of quantizing the dequantized floats; put back however `blk` leaves
+def with_tq_stored_q8(bytes : array<uint8> | #; stored : array<TqStoredQ8>; blk : block<() : void>) {
+    with_tq_stored_q8_at(empty(bytes) ? null : unsafe(addr<uint8 const?>(bytes[0])), long_length(bytes), stored, blk)
+}
+
+//! ... over the `n` source bytes at `src`
+def with_tq_stored_q8_at(src : uint8 const?; n : int64; stored : array<TqStoredQ8>; blk : block<() : void>) {
+    let was_src = g_tq_src
+    let was_n = g_tq_src_n
+    var inscope was <- g_tq_stored
+    g_tq_src = src
+    g_tq_src_n = n
+    g_tq_stored := stored
+    try {
+        invoke(blk)
+    } recover {
+        g_tq_src = was_src
+        g_tq_src_n = was_n
+        delete g_tq_stored
+        g_tq_stored <- was
+        panic(this_context().last_exception)
+    }
+    g_tq_src = was_src
+    g_tq_src_n = was_n
+    delete g_tq_stored
+    g_tq_stored <- was
+}
+
+//! the region [off, off + n) split from the seated source's Q8_0 blocks into `qblob[og..]` / `qscales[og / 32..]`; false where no
+//! seated range holds it on a block boundary
+def private tq_split_stored(var qblob : array<int8>; var qscales : array<float>; og, off, n : int64) : bool {
+    for (r in g_tq_stored) {
+        continue if (off < r.off || off + n > r.off + r.n || (off - r.off) % 32l != 0l)
+        let at = r.at + ((off - r.off) / 32l) * 34l
+        if (at < 0l || at + (n / 32l) * 34l > g_tq_src_n || og + n > long_length(qblob) || og / 32l + n / 32l > long_length(qscales)) {
+            panic("tq_quant: a stored Q8_0 region [{off}, +{n}) at byte {at} lies past the source ({g_tq_src_n}) or the q planes")
+        }
+        unsafe {
+            q8_0_blocks_split(g_tq_src + at, n / 32l, addr(qblob[og]), addr(qscales[og / 32l]))
+        }
+        return true
+    }
+    return false
+}
+
+//! One GEMM region into dense q planes, returning its new (32-aligned) offset: the source's own blocks where it stores the
+//! region Q8_0 (`with_tq_stored_q8`), else quantized.
 def tq_quant(var qblob : array<int8>; var qscales : array<float>; fblob : array<float>; var og : int64&; off, n : int64) : int64 {
-    unsafe {
-        quantize_q8_0_into_ptr(addr(fblob[off]), n, addr(qblob[0]), addr(qscales[0]), og, og / 32l)
+    if (!tq_split_stored(qblob, qscales, og, off, n)) {
+        unsafe {
+            quantize_q8_0_into_ptr(addr(fblob[off]), n, addr(qblob[0]), addr(qscales[0]), og, og / 32l)
+        }
     }
     let r = og
     og += n
@@ -990,7 +1113,7 @@ def tower_compact_offsets(var t : AudioTower) {
 }
 
 //! the compact walk both dense lanes share: GEMM regions onto the lane's dense plane (Q8_0, or halfwords in `wblob` under `f16`), the rest into fblob
-def private tower_compact_(var t : AudioTower; var fblob : array<float>; var qblob : array<int8>; var qscales : array<float>; var wblob : array<uint16>; f16 : bool) { // nolint:STYLE037 — the walk mirrors enc_layer_offsets field-for-field; splitting would decouple the two orders
+def private tower_compact_(var t : AudioTower; var fblob : array<float>; var qblob : array<int8>; var qscales : array<float>; var wblob : array<uint16>; var devrows : array<float>; f16 : bool) { // nolint:STYLE037 — the walk mirrors enc_layer_offsets field-for-field; splitting would decouple the two orders
     let d = t.d_model
     let ff = t.n_ff
     if (d % 32l != 0l || ff % 32l != 0l) {
@@ -1016,12 +1139,21 @@ def private tower_compact_(var t : AudioTower; var fblob : array<float>; var qbl
         qblob |> reserve_resize(qtotal)
         qscales |> reserve_resize(qtotal / kq_elems(KqFmt.q8))
     }
+    let n_c1 = d * 3l * t.n_mel
+    let c1_piece = has_conv && audio_conv1_piece_only(t)
     var nf : array<float>
-    nf |> reserve_resize(long_length(fblob) - qtotal)
+    nf |> reserve_resize(long_length(fblob) - qtotal - (c1_piece ? n_c1 : 0l))
     var og = 0l
     var of = 0l
-    if (has_conv) {   // conv1 always stays fp32 (3·n_mel contraction; served via mm_blob_b)
-        t.conv1_w_off = tq_keep(nf, fblob, of, t.conv1_w_off, d * 3l * t.n_mel)
+    if (c1_piece) {
+        var ro = 0l
+        devrows |> reserve_resize(n_c1)
+        tq_keep(devrows, fblob, ro, t.conv1_w_off, n_c1)
+        t.conv1_w_off = -1l
+    } elif (has_conv) {   // conv1 stays fp32 (3·n_mel contraction; served via mm_blob_b)
+        t.conv1_w_off = tq_keep(nf, fblob, of, t.conv1_w_off, n_c1)
+    }
+    if (has_conv) {
         t.conv1_b_off = tq_keep(nf, fblob, of, t.conv1_b_off, d)
         t.conv2_w_off = tq_gemm(f16, qblob, qscales, wblob, fblob, og, t.conv2_w_off, 3l * d * d)
         t.conv2_b_off = tq_keep(nf, fblob, of, t.conv2_b_off, d)
@@ -1134,15 +1266,17 @@ def private tw_mm_rq(t : AudioTower; var y : array<float>; woff : int64; x : arr
 //! vision tensors in combined omni mmprojs. Like ``load_model``, caches a box/knob-specific
 //! PREPARED IMAGE for fast reload; ``DASLLAMA_IMAGE=0`` disables it, a ``.dlim`` path loads one directly; no ``q8``: the policy's.
 def load_audio_tower(path : string; q8 : bool = audio_tower_serves_q8()) : AudioTower {
-    let dev = path |> ends_with(".dlim") ? TowerDev.none : tower_dev_flavor_announced(g_audio_tower_flavor, q8, path, "audio tower")
+    let dev = path |> ends_with(".dlim") ? tower_dlim_dev(g_audio_tower_flavor) : tower_dev_flavor_announced(g_audio_tower_flavor, q8, path, "audio tower")
     let f16 = tower_load_f16(path, q8, dev)
     let tag = audio_tower_lane_tag(q8, f16)
     announce_lane("audio tower", q8, f16, "set_audio_tower_q8", g_atw_pin != GemmLane.unset, false)
     if (dev != TowerDev.none) {
-        return <- load_staged_image_dev(path, tag, "audio-tower", "source mmproj gguf", type<AudioTower>, dev, g_audio_tower_flavor.bake,
-                                        AUDIO_TOWER_DEV_CONSUMED) {
+        var m <- load_staged_image_src(path, tag, "audio-tower", "source mmproj gguf", type<AudioTower>, dev, g_audio_tower_flavor.bake,
+                                       AUDIO_TOWER_DEV_CONSUMED) {
             return <- stage_audio_tower(path, q8, f16)
         }
+        audio_conv1_reader(m)
+        return <- m
     }
     return <- load_staged_image(path, tag, "audio-tower", "source mmproj gguf", type<AudioTower>) {
         return <- stage_audio_tower(path, q8, f16)
@@ -1150,11 +1284,11 @@ def load_audio_tower(path : string; q8 : bool = audio_tower_serves_q8()) : Audio
 }
 
 //! A GPU driver's AudioTower flavor (`#tower-dev-block`): the backend whose image it mints, whether its chain serves a lane, and
-//! the bake that converts a CPU-form tower into the driver's device block
+//! the bake that writes the driver's device block off the image's planes and the GEMMs' source form (`TowerSrc`)
 [tower_flavor(family = "audio_tower", model = "AudioTower")]
 struct AudioTowerFlavor {}
 
-let AUDIO_TOWER_DEV_CONSUMED <- ["qblob", "qscales"]   //! the planes an AudioTower bake converts: a GPU flavor carries their device forms instead
+let private AUDIO_TOWER_DEV_CONSUMED <- ["qblob", "qscales16"]   //! the planes an AudioTower bake converts: a GPU flavor carries their device forms instead
 
 //! The device flavor a standalone tower's load on the `q8` lane takes: the registered driver's where its chain serves the lane,
 //! else `none` - the CPU image
@@ -1249,7 +1383,8 @@ def audio_tower_probe_span_bare(path : string) : bool {
 //! Mint a served tower from a staged read WITHOUT touching disk — the off-rail control for suites; `dev` names the GPU flavor
 //! (the staging read under `with_tower_dev_staging(dev)`), `none` the CPU image (`tower_mint_flavor`).
 def mint_audio_tower(var st : AudioTowerStaging; var out : AudioTower; q8 : bool = false; dev : TowerDev = TowerDev.none) {
-    tower_mint_flavor(st, out, audio_tower_lane_tag(q8, st.e.gemm_f16), "audio-tower", dev, g_audio_tower_flavor, AUDIO_TOWER_DEV_CONSUMED)
+    tower_mint_flavor_src(st, out, audio_tower_lane_tag(q8, st.e.gemm_f16), "audio-tower", dev, g_audio_tower_flavor, AUDIO_TOWER_DEV_CONSUMED)
+    audio_conv1_reader(out)
 }
 
 //! The mmproj-gguf reader proper under the running staging's flavor: its halfword lane is the staging's (`tower_staging_f16`).
@@ -1367,13 +1502,16 @@ def stage_audio_tower(path : string; q8, f16 : bool) : AudioTowerStaging {
             gguf_read_tensor_f32(m, bytes, "mm.a.mlp.1.weight", st.fblob, st.e.proj_w_off, st.e.mm1_out * m1in)
             gguf_read_tensor_f32(m, bytes, "mm.a.mlp.2.weight", st.fblob, st.e.mm2_w_off, st.e.proj_dim * st.e.mm1_out)
         }
+        if (q8) {
+            var inscope stored <- tower_gguf_stored_q8(m, st.e)
+            with_tq_stored_q8(bytes, stored) {
+                tower_quantize(st)
+            }
+        } elif (f16) {
+            tower_halve(st)
+        }
     }
     fclose(f)
-    if (q8) {
-        tower_quantize(st)
-    } elif (f16) {
-        tower_halve(st)
-    }
     return <- st
 }
 
@@ -1642,8 +1780,8 @@ def register_tower_blocks_gpu(fn : TowerBlocksGpuFn) {
 }
 
 //! The conv-frontend twin: serves conv1/conv2/pos-add for one mel chunk (s.x filled) or
-//! declines with false — the CPU conv above stays the correct fallback, best-effort inside
-//! the tower knob (a shape misfit like tiny's 3x80 im2col width just keeps the CPU conv).
+//! declines with false (a shape misfit like tiny's 3x80 im2col width): the CPU conv above serves a
+//! CPU image, and a GPU image's encode refuses by name.
 typedef TowerConvGpuFn = function<(t : AudioTower; var s : EncoderState; mel : MelChunk) : bool>
 var private g_tw_conv_gpu : TowerConvGpuFn
 var private g_tw_conv_gpu_set = false

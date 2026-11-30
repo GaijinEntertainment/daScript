@@ -1626,6 +1626,32 @@ def gguf_transcode_bf16(m : GGUFMeta; srcbytes : array<uint8> | #; name : string
     }
 }
 
+//! tensor `name` ([rows x n], any type `gguf_read_tensor_f32` decodes) as f16 halves, saturated at the half range, read a row band
+//! at a time so no f32 copy of the whole tensor is held
+def gguf_read_tensor_f16_rows(m : GGUFMeta; srcbytes : array<uint8> | #; name : string; rows, n : int64) : array<uint16> {
+    let ti = gguf_find_tensor(m, name)
+    let have = ti < 0 ? -1l : m.tensors[ti].n_elem
+    if (have != rows * n) {
+        panic("gguf: tensor '{name}' holds {have} elements (-1: absent), not [{rows} x {n}] - its f16 rows cannot be read")
+    }
+    var out : array<uint16>
+    out |> reserve_resize(rows * n)
+    let band = clamp((1l << 20l) / max(n, 1l), 1l, max(rows, 1l))
+    var scratch : array<float>
+    scratch |> reserve_resize(band * n)
+    var r0 = 0l
+    while (r0 < rows) {
+        let nr = min(band, rows - r0)
+        gguf_read_tensor_f32(m, srcbytes, name, scratch, 0l, nr * n, r0 * n)
+        unsafe {
+            cvt_f32_to_f16_sat(addr(out[r0 * n]), addr<float const?>(scratch[0]), nr * n)
+        }
+        r0 += nr
+    }
+    delete scratch
+    return <- out
+}
+
 //! tensor `ti`'s bytes handed to `sink` straight off the mapping (the right shard's), never copied: a streamed save's raw plane
 def gguf_stream_tensor_raw(m : GGUFMeta; srcbytes : array<uint8> | #; ti : int; sink : block<(p : void?; nbytes : uint64) : void>) {
     let nbytes = ggml_type_bytes(m.tensors[ti].ggml_type, m.tensors[ti].n_elem)
@@ -1671,10 +1697,28 @@ def gguf_tensor_type(m : GGUFMeta; name : string) : int {
     return ti < 0 ? -1 : m.tensors[ti].ggml_type
 }
 
+//! tensor `name`'s first Q8_0 block as a byte offset into a single-file mapping, and its element count; (-1, 0) where the
+//! tensor is absent, another type, or in a shard
+def gguf_q8_0_at(m : GGUFMeta; name : string) : tuple<at : int64; n : int64> {
+    let ti = gguf_find_tensor(m, name)
+    return (at = -1l, n = 0l) if (ti < 0 || !empty(m.shard_base) || m.tensors[ti].ggml_type != GGML_TYPE_Q8_0)
+    return (at = m.data_offset + m.tensors[ti].offset, n = m.tensors[ti].n_elem)
+}
+
+//! a q8 block's scale off its file halfword `h` into an f32 scale plane: widened
+def q8_scale_store(var p : float?; h : uint) {
+    unsafe(p[0]) = f16_to_f32(h)
+}
+
+//! a q8 block's scale off its file halfword `h` into a binary16 scale plane: the file's bits
+def q8_scale_store(var p : uint16?; h : uint) {
+    unsafe(p[0]) = uint16(h)
+}
+
 //! Transcode a Q8_0 tensor straight from disk into our Q8 layout — no fp32 round-trip. int8 quants
-//! copy verbatim to qdst[qoff..]; per-block fp16 scale widens to fp32 in sdst[soff..] (soff = qoff/32).
-//! Requires the tensor to be Q8_0 on disk (check gguf_tensor_type first).
-def gguf_transcode_q8_0(m : GGUFMeta; srcbytes : array<uint8> | #; name : string; var qdst : array<int8>; var sdst : array<float>; qoff, soff, expect_n : int64; src_off : int64 = 0l) {
+//! copy verbatim to qdst[qoff..]; per-block fp16 scale lands in sdst[soff..] (soff = qoff/32), widened to
+//! f32 or as the file's halfword (`q8_scale_store`). Requires the tensor to be Q8_0 on disk.
+def gguf_transcode_q8_0(m : GGUFMeta; srcbytes : array<uint8> | #; name : string; var qdst : array<int8>; var sdst : array<auto(ST)>; qoff, soff, expect_n : int64; src_off : int64 = 0l) {
     // src_off (32-aligned element offset) transcodes a sub-range — preserves the original Q8 blocks
     // when splitting a fused tensor (Phi3 attn_qkv / gate_up), so there's no lossy fp32 requantize
     let ti = kq_transcode_check(m, name, GGML_TYPE_Q8_0, "Q8_0", src_off, expect_n, 32l)
@@ -1684,21 +1728,83 @@ def gguf_transcode_q8_0(m : GGUFMeta; srcbytes : array<uint8> | #; name : string
     }
     guard_dst(name, "q8 quant", qoff, nb * 32l, long_length(qdst))
     guard_dst(name, "q8 scale", soff, nb, long_length(sdst))
-    // pointerized + threaded: the quant copy is a bit-reinterpret (uint8 -> int8, same bits), so a
-    // block is 4 unaligned u64 moves + one f16 scale widen. Blocks are disjoint — bit-exact at any
-    // lane count; jobs are floored to ~1MB of source each so small tensors stay inline.
+    with_tensor_view(m, srcbytes, ti) $(bytes, tbase) {
+        let base = tbase + (src_off / 32l) * 34l
+        unsafe {
+            q8_0_blocks_split(addr<uint8 const?>(bytes[base]), nb, addr(qdst[qoff]), addr(sdst[soff]))
+        }
+    }
+}
+
+//! `nb` Q8_0 blocks as a file holds them at `srcp` (34 bytes: a halfword scale, 32 quants) split into the quants at `qdp` and
+//! the scales at `sdp`, widened or as the file's halfword (`q8_scale_store`); blocks are disjoint, bit-exact at any lane count
+def q8_0_blocks_split(srcp : uint8 const?; nb : int64; var qdp : int8?; var sdp : auto(ST)?) {
+    let njobs = is_job_que_available() ? int(clamp(nb / 32768l, 1l, 64l)) : 1
+    maybe_parallel_for(0, int(nb), njobs) $(rb, re) {
+        unsafe {
+            for (blk in range64(int64(rb), int64(re))) {
+                let bo = blk * 34l
+                q8_scale_store(sdp + blk, uint(srcp[bo]) | (uint(srcp[bo + 1l]) << 8u))
+                let s64 = reinterpret<uint64 const?>(srcp + bo + 2l)
+                var d64 = reinterpret<uint64?>(qdp + blk * 32l)
+                d64[0] = s64[0]
+                d64[1] = s64[1]
+                d64[2] = s64[2]
+                d64[3] = s64[3]
+            }
+        }
+    }
+}
+
+//! `n` elements of a ggml bin's Q8_0 tensor at byte `off` split as stored (`q8_0_blocks_split`) into `qdst[qoff..]` and
+//! `sdst[soff..]`: the bin's own blocks, no value decoded
+def ggml_bin_split_q8_0(b : array<uint8> | #; off, n : int64; var qdst : array<int8>; var sdst : array<auto(ST)>; qoff, soff : int64) {
+    let nb = n / 32l
+    return if (nb == 0l)
+    if (n % 32l != 0l || off < 0l || off + nb * 34l > long_length(b) || qoff < 0l || qoff + n > long_length(qdst)
+            || soff < 0l || soff + nb > long_length(sdst)) {
+        panic("ggml_bin_split_q8_0: {n} elements at byte {off} of {long_length(b)}, into quants {qoff} of {long_length(qdst)} and scales {soff} of {long_length(sdst)}")
+    }
+    unsafe {
+        q8_0_blocks_split(addr<uint8 const?>(b[off]), nb, addr(qdst[qoff]), addr(sdst[soff]))
+    }
+}
+
+//! `expect_n` elements of the Q8_0 tensor `name` from element `src_off` handed to `blk` as the file holds them: 34-byte blocks,
+//! a halfword scale then 32 quants - the Metal blob's own form, served with no copy through a temp
+def gguf_q8_0_blocks(m : GGUFMeta; srcbytes : array<uint8> | #; name : string; expect_n : int64; src_off : int64;
+                     blk : block<(p : void?; nbytes : uint64) : void>) {
+    let ti = kq_transcode_check(m, name, GGML_TYPE_Q8_0, "Q8_0", src_off, expect_n, 32l)
+    with_tensor_view(m, srcbytes, ti) $(bytes, tbase) {
+        unsafe {
+            invoke(blk, addr<void?>(bytes[tbase + (src_off / 32l) * 34l]), uint64((expect_n / 32l) * 34l))
+        }
+    }
+}
+
+//! `expect_n` elements of the Q8_0 tensor `name` from element `src_off`, split into the plane pair a discrete home's q8
+//! kernels read: a block's 32 quant bytes at `q[qoff + 32 * blk]`, its halfword scale's two bytes as the file holds them at
+//! `s[2 * (sblk + blk)]`. No value is decoded: the image holds the file's own bits
+def gguf_split_q8_0(m : GGUFMeta; srcbytes : array<uint8> | #; name : string; var q : array<uint8>; var s : array<uint8>;
+                    qoff, sblk, expect_n : int64; src_off : int64 = 0l) {
+    let ti = kq_transcode_check(m, name, GGML_TYPE_Q8_0, "Q8_0", src_off, expect_n, 32l)
+    let nb = expect_n / 32l
+    return if (nb <= 0l)
+    guard_dst(name, "q8 quant", qoff, nb * 32l, long_length(q))
+    guard_dst(name, "q8 scale", sblk * 2l, nb * 2l, long_length(s))
     with_tensor_view(m, srcbytes, ti) $(bytes, tbase) {
         let base = tbase + (src_off / 32l) * 34l
         unsafe {
             let srcp = addr<uint8 const?>(bytes[base])
-            var qdp = addr(qdst[qoff])
-            var sdp = addr(sdst[soff])
+            var qdp = addr(q[qoff])
+            var sdp = addr(s[sblk * 2l])
             let njobs = is_job_que_available() ? int(clamp(nb / 32768l, 1l, 64l)) : 1
             maybe_parallel_for(0, int(nb), njobs) $(rb, re) {
                 unsafe {
                     for (blk in range64(int64(rb), int64(re))) {
                         let bo = blk * 34l
-                        sdp[blk] = f16_to_f32(uint(srcp[bo]) | (uint(srcp[bo + 1l]) << 8u))
+                        sdp[blk * 2l] = srcp[bo]
+                        sdp[blk * 2l + 1l] = srcp[bo + 1l]
                         let s64 = reinterpret<uint64 const?>(srcp + bo + 2l)
                         var d64 = reinterpret<uint64?>(qdp + blk * 32l)
                         d64[0] = s64[0]
@@ -1715,7 +1821,7 @@ def gguf_transcode_q8_0(m : GGUFMeta; srcbytes : array<uint8> | #; name : string
 //! Transcode a Q5_0 tensor straight from disk into our Q8 layout — exact, no fp32 round-trip: a
 //! Q5_0 block is 32 5-bit ints q in [0,32) times one fp16 scale, so int8 = q - 16 with the same
 //! scale is a bit-exact Q8 representation. qoff is the weight-element offset, soff = qoff / 32.
-def gguf_transcode_q5_0_to_q8(m : GGUFMeta; srcbytes : array<uint8> | #; name : string; var qdst : array<int8>; var sdst : array<float>; qoff, soff, expect_n : int64; src_off : int64 = 0l) {
+def gguf_transcode_q5_0_to_q8(m : GGUFMeta; srcbytes : array<uint8> | #; name : string; var qdst : array<int8>; var sdst : array<auto(ST)>; qoff, soff, expect_n : int64; src_off : int64 = 0l) {
     let ti = kq_transcode_check(m, name, GGML_TYPE_Q5_0, "Q5_0", src_off, expect_n, 32l)
     let nb = expect_n / 32l
     if (nb <= 0l) {
@@ -1735,7 +1841,7 @@ def gguf_transcode_q5_0_to_q8(m : GGUFMeta; srcbytes : array<uint8> | #; name : 
                 unsafe {
                     for (blk in range64(int64(rb), int64(re))) {
                         let bo = blk * 22l
-                        sdp[blk] = f16_to_f32(uint(srcp[bo]) | (uint(srcp[bo + 1l]) << 8u))
+                        q8_scale_store(sdp + blk, uint(srcp[bo]) | (uint(srcp[bo + 1l]) << 8u))
                         let qh = uint(srcp[bo + 2l]) | (uint(srcp[bo + 3l]) << 8u) | (uint(srcp[bo + 4l]) << 16u) | (uint(srcp[bo + 5l]) << 24u)
                         for (k in range64(16l)) {
                             let b = int(srcp[bo + 6l + k])
@@ -1747,25 +1853,6 @@ def gguf_transcode_q5_0_to_q8(m : GGUFMeta; srcbytes : array<uint8> | #; name : 
                     }
                 }
             }
-        }
-    }
-}
-
-//! Transcode a Q4_0 tensor straight from disk into our Q4 layout — no fp32 round-trip. The on-disk
-//! split-half nibble packing copies verbatim to qdst[qoff_bytes..] (= weight-offset/2); per-block
-//! fp16 scale widens to fp32 in sdst[soff..]. Requires the tensor to be Q4_0 on disk.
-def gguf_transcode_q4_0(m : GGUFMeta; srcbytes : array<uint8> | #; name : string; var qdst : array<uint8>; var sdst : array<float>; qoff_bytes, soff, expect_n : int64; src_off : int64 = 0l) {
-    let ti = kq_transcode_check(m, name, GGML_TYPE_Q4_0, "Q4_0", src_off, expect_n, 32l)
-    let nb = expect_n / 32l
-    with_tensor_view(m, srcbytes, ti) $(bytes, tbase) {
-        var bo = tbase + (src_off / 32l) * 18l
-        for (blk in range64(nb)) {
-            sdst[soff + blk] = f16_to_f32(rd_u16(bytes, bo))
-            bo += 2l
-            for (j in range64(16l)) {
-                qdst[qoff_bytes + blk * 16l + j] = bytes[bo + j]
-            }
-            bo += 16l
         }
     }
 }

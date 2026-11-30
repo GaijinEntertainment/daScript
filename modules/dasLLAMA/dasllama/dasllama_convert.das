@@ -1745,7 +1745,6 @@ def cvt_f16_to_f32(var d : float?; s : uint16 const?; n : int64) {}
 // f16-scale KV-cache twins live in dasllama_kv_codec (same math, different contractual bytes).
 
 let QK8 = 32l  // Q8_0 block size: 32 weights share one scale
-let QK4 = 32l  // Q4_0 block size: 32 weights share one scale
 
 //! A Q8_0-quantized tensor: int8 quants (length n) plus one fp32 scale per 32-element
 //! block. Dequant is w[i] ~= q[i] * scales[i / 32]. Symmetric (zero-centered, no offset).
@@ -1806,8 +1805,147 @@ def kq_plane_row_f32(f : KqFmt; kq, ks : array<uint8>; nin, nout, mr : int64; r 
     }
 }
 
-//! row r of the Q8_0 plane pair `q` / `s` as `lay` repacked them, dequantized to f32 at dst; a pointer core, a row range a job lane
-def q8_plane_row_f32(q : int8 const?; s : float const?; nin, nout : int64; lay : Q8RepackLayout; r : int64; var dst : float?) {
+let private KQ_UNIT_MAX_QB = 256   //! a superblock format's largest plane quant stride, the device decoder's scratch
+let private KQ_UNIT_MAX_SB = 32    //! ... and its largest plane scale stride
+
+//! the 4-bit value `v` of weight `k` into a disk-order k4/k5 nibble row (`k45_nib`'s inverse) or, `k6`, a k6 ql row (`k6_nib`'s)
+def private kq_disk_nib_put(var rowq : uint8?; k : int64; v : uint; k6 : bool) {
+    let at = k6 ? (k / 128l) * 64l + (((k % 128l) / 32l) % 2l) * 32l + k % 32l : (k / 64l) * 32l + (k % 64l) % 32l
+    let high = k6 ? (k % 128l) / 32l >= 2l : k % 64l >= 32l
+    unsafe {
+        rowq[at] = uint8(uint(rowq[at]) | (high ? v << 4u : v))
+    }
+}
+
+//! superblock unit `dq` / scale row `dsc` of a device-layout row written back as the format's disk-order plane superblock at
+//! `pq` / `ps` - the inverse of the device gather's disk arm, every byte the plane decoder reads
+def private kq_dev_unit_to_plane(f : KqFmt; dq, dsc : uint8 const?; var pq, ps : uint8?) {   // nolint:STYLE037 - one arm per device form
+    let qsb = kq_qsb(f)
+    let ssb = kq_ssb(f)
+    let k6 = f == KqFmt.k6
+    unsafe {
+        for (i in range64(qsb)) {
+            pq[i] = 0u8
+        }
+        for (i in range64(ssb)) {
+            ps[i] = 0u8
+        }
+        if (f == KqFmt.k4 || f == KqFmt.k5 || k6) {   // the device pairs nibbles k / k+16, the disk k / k+32
+            for (m in range64(128l)) {
+                let k = (m / 16l) * 32l + m % 16l
+                kq_disk_nib_put(pq, k, uint(dq[m]) & 15u, k6)
+                kq_disk_nib_put(pq, k + 16l, uint(dq[m]) >> 4u, k6)
+            }
+        } elif (f == KqFmt.nv4) {
+            for (g in range64(KQ_SB_ELEMS / KQ_B32_ELEMS)) {
+                for (j in range64(8l)) {
+                    let u0 = uint(dq[g * 16l + j])
+                    let u1 = uint(dq[g * 16l + 8l + j])
+                    pq[g * 16l + j] = uint8((u0 & 15u) | ((u1 & 15u) << 4u))
+                    pq[g * 16l + j + 8l] = uint8((u0 >> 4u) | (u1 & 0xF0u))
+                }
+            }
+        } else {
+            for (i in range64(qsb)) {
+                pq[i] = dq[i]
+            }
+        }
+        if (f == KqFmt.k5) {   // the device's high-bit byte bj holds weights k..k+3 and k+16..k+19 of its 32-group
+            for (bj in range64(32l)) {
+                let k = (bj / 4l) * 32l + (bj % 4l) * 4l
+                for (tt in range64(8l)) {
+                    let e = k + (tt < 4l ? tt : 12l + tt)
+                    let bit = (uint(dq[128l + bj]) >> uint(tt)) & 1u
+                    let at = 128l + (e % 64l) % 32l
+                    pq[at] = uint8(uint(pq[at]) | (bit << uint(2l * (e / 64l) + (e % 64l >= 32l ? 1l : 0l))))
+                }
+            }
+        } elif (k6) {
+            for (p in range64(64l)) {
+                pq[128l + p] = dq[128l + p]
+            }
+        }
+        if (f == KqFmt.k4 || f == KqFmt.k5) {   // d and dmin, then the decoded sub-scales and mins packed back to the 6-bit block
+            for (i in range64(4l)) {
+                ps[i] = dsc[i]
+            }
+            for (j in range64(4l)) {
+                let sc = uint(dsc[4l + j])
+                let mn = uint(dsc[12l + j])
+                let sc4 = uint(dsc[8l + j])
+                let mn4 = uint(dsc[16l + j])
+                ps[4l + j] = uint8(sc | ((sc4 >> 4u) << 6u))
+                ps[8l + j] = uint8(mn | ((mn4 >> 4u) << 6u))
+                ps[12l + j] = uint8((sc4 & 15u) | ((mn4 & 15u) << 4u))
+            }
+        } elif (kq_two_word_row(f)) {   // word 0: d, the fields' high bits; word 1: their low nibbles
+            ps[0] = dsc[0]
+            ps[1] = dsc[1]
+            let hi = uint(dsc[2]) | (uint(dsc[3]) << 8u)
+            let lo = uint(dsc[4]) | (uint(dsc[5]) << 8u) | (uint(dsc[6]) << 16u) | (uint(dsc[7]) << 24u)
+            for (ib in range64(8l)) {
+                let fv = int(((lo >> uint(4l * ib)) & 15u) | (((hi >> uint(2l * ib)) & 3u) << 4u))
+                ps[4l + ib] = uint8((f == KqFmt.iq4xs ? fv - 32 : 2 * fv + 1) & 0xFF)
+            }
+        } elif (f == KqFmt.nv4) {
+            for (i in range64(NV4_SSB)) {
+                ps[i] = dq[NV4_QSB + i]
+            }
+        } else {
+            for (i in range64(ssb)) {
+                ps[i] = dsc[i]
+            }
+        }
+    }
+}
+
+//! row `r` of `n` weights of a token table in a discrete home's device layout (`dev_rows_bytes`: q8's row-major quants and an
+//! f16 scale a block, a superblock format's device units and scale rows, a per-32 format's disk-order planes) as f32 at `dst`
+def kq_dev_row_f32(f : KqFmt; wq, ws : array<uint8>; n, r : int64; var dst : float?) {
+    if (f == KqFmt.q8) {
+        let nb = n / Q8_BLOCK_ELEMS
+        unsafe {
+            let qp = reinterpret<int8 const?>(addr<uint8 const?>(wq[r * n]))
+            for (b in range64(nb)) {
+                let so = (r * nb + b) * Q8_SPB
+                let sc = f16_to_f32(uint(ws[so]) | (uint(ws[so + 1l]) << 8u))
+                for (k in range64(Q8_BLOCK_ELEMS)) {
+                    dst[b * Q8_BLOCK_ELEMS + k] = float(qp[b * Q8_BLOCK_ELEMS + k]) * sc
+                }
+            }
+        }
+        return
+    }
+    var row <- unsafe(temp_array(dst, n, type<float>))
+    if (!kq_sb(f)) {
+        kq_plane_row_f32(f, wq, ws, n, r + 1l, 1l, r, row, 0l)
+        return
+    }
+    let nsb = n / KQ_SB_ELEMS
+    let dqsb = kq_dev_qsb(f)
+    let dssb = kq_dev_ssb(f)
+    var qbuf : uint8[KQ_UNIT_MAX_QB]
+    var sbuf : uint8[KQ_UNIT_MAX_SB]
+    unsafe {
+        var pq <- temp_array(addr(qbuf[0]), kq_qsb(f), type<uint8>)
+        var ps <- temp_array(addr(sbuf[0]), kq_ssb(f), type<uint8>)
+        for (s in range64(nsb)) {
+            let u = r * nsb + s
+            kq_dev_unit_to_plane(f, addr<uint8 const?>(wq[u * dqsb]), addr<uint8 const?>(ws[u * dssb]), addr(qbuf[0]), addr(sbuf[0]))
+            dequant_kq_plane_sb(f, pq, ps, 0l, false, row, s * KQ_SB_ELEMS)
+        }
+    }
+}
+
+//! scale `i` of an f32 scale plane
+def q8_plane_scale(s : float const?; i : int64) : float => unsafe(s[i])
+
+//! scale `i` of an f16 scale plane, widened
+def q8_plane_scale(s : uint16 const?; i : int64) : float => f16_to_f32(uint(unsafe(s[i])))
+
+//! row r of the Q8_0 plane pair `q` / `s` (f32 or f16 scales) as `lay` repacked them, dequantized to f32 at dst; a pointer
+//! core, a row range a job lane
+def q8_plane_row_f32(q : int8 const?; s : auto(ST); nin, nout : int64; lay : Q8RepackLayout; r : int64; var dst : float?) {
     let nb = nin / QK8
     let mr = lay.mr
     let kg = lay.kgroup
@@ -1816,7 +1954,7 @@ def q8_plane_row_f32(q : int8 const?; s : float const?; nin, nout : int64; lay :
             let rg = r % mr
             let gq = q + (r / mr) * mr * nin + rg * kg
             for (bi in range64(nb)) {
-                let d = s[((r / mr) * nb + bi) * mr + rg]
+                let d = q8_plane_scale(s, ((r / mr) * nb + bi) * mr + rg)
                 for (c in range64(bi * QK8 / kg, (bi + 1l) * QK8 / kg)) {
                     for (j in range64(kg)) {
                         dst[c * kg + j] = float(int8(uint8(int(gq[c * kg * mr + j]) ^ int(lay.wbias)))) * d
@@ -1825,10 +1963,23 @@ def q8_plane_row_f32(q : int8 const?; s : float const?; nin, nout : int64; lay :
             }
         } else {
             for (bi in range64(nb)) {
-                let d = s[r * nb + bi]
+                let d = q8_plane_scale(s, r * nb + bi)
                 for (j in range64(bi * QK8, bi * QK8 + QK8)) {
                     dst[j] = float(q[r * nin + j]) * d
                 }
+            }
+        }
+    }
+}
+
+//! row `r` of a disk-order Q8_0 matrix `cols` wide with halfword scales (a GPU staging's form) read back as floats at `dst`
+def q8_half_row_f32(qp : int8 const?; hp : uint16 const?; cols, r : int64; var dst : float?) {
+    let nb = cols / Q8_BLOCK_ELEMS
+    unsafe {
+        for (bi in range64(nb)) {
+            let d = f16_to_f32(uint(hp[r * nb + bi]))
+            for (j in range64(Q8_BLOCK_ELEMS)) {
+                dst[bi * Q8_BLOCK_ELEMS + j] = float(qp[r * cols + bi * Q8_BLOCK_ELEMS + j]) * d
             }
         }
     }
@@ -2001,102 +2152,6 @@ def dequantize_q8_0(qt : Q8Tensor; var dst : array<float> | #) {
     }
 }
 
-//! A Q4_0-quantized tensor in the exact on-disk block layout: 32 weights/block as 16 bytes split-half
-//! packed nibbles (byte j: low nibble = element j, high nibble = element j+16) + one scale.
-//! w[i] ~= (nibble - 8) * scales[block]; scale is fp32 (GGUF loader transcodes fp16 disk once).
-struct Q4Tensor {
-    q : array<uint8>
-    scales : array<float>
-    n : int64
-}
-
-//! Quantize a flat fp32 tensor to Q4_0, on-disk convention. Per block: pick the signed element of
-//! largest magnitude `smax`, set d = smax / -8 (so that element maps to nibble 0), then
-//! nibble = clamp(round(w/d) + 8, 0, 15). The scale factors out so a later dot is d * sum(q[i]*x[i]).
-def quantize_q4_0(src : array<float> | #; n : int64) : Q4Tensor {
-    assert(n % QK4 == 0l, "Q4_0 requires n to be a multiple of 32")
-    let half = QK4 / 2l  // 16 packed bytes per 32-weight block
-    var qt : Q4Tensor
-    qt.n = n
-    qt.q |> reserve(n / 2l)
-    qt.q |> resize(n / 2l)
-    let nblocks = n / QK4
-    qt.scales |> reserve(nblocks)
-    qt.scales |> resize(nblocks)
-    for (b in range64(nblocks)) {
-        let base = b * QK4
-        var amax = 0.0
-        var smax = 0.0  // signed value achieving amax (the sign is kept)
-        for (i in range64(QK4)) {
-            let v = src[base + i]
-            if (abs(v) > amax) {
-                amax = abs(v)
-                smax = v
-            }
-        }
-        let d = smax / -8.0
-        let id = d != 0.0 ? 1.0 / d : 0.0  // all-zero block: scale 0, nibbles 8 (-> 0)
-        qt.scales[b] = d
-        let bbyte = b * half
-        for (j in range64(half)) {
-            let lo = clamp(int(src[base + j] * id + 8.5), 0, 15)
-            let hi = clamp(int(src[base + half + j] * id + 8.5), 0, 15)
-            qt.q[bbyte + j] = uint8(lo | (hi << 4))
-        }
-    }
-    return <- qt
-}
-
-//! Quantize a flat fp32 tensor to Q4_0 (split-half packing) directly into pre-allocated slices:
-//! packed nibble bytes land at qdst[qoff_bytes..] (qoff_bytes = weight-element-offset / 2), scales
-//! at sdst[soff..]. No allocation — the memory-honest loader's one-tensor-at-a-time path. n % 32 == 0.
-def quantize_q4_0_into(src : array<float> | #; n : int64; var qdst : array<uint8>; var sdst : array<float>; qoff_bytes, soff : int64) {
-    assert(n % QK4 == 0l, "quantize_q4_0_into requires n to be a multiple of 32")
-    let half = QK4 / 2l
-    let nblocks = n / QK4
-    for (b in range64(nblocks)) {
-        let base = b * QK4
-        var amax = 0.0
-        var smax = 0.0
-        for (i in range64(QK4)) {
-            let v = src[base + i]
-            if (abs(v) > amax) {
-                amax = abs(v)
-                smax = v
-            }
-        }
-        let d = smax / -8.0
-        let id = d != 0.0 ? 1.0 / d : 0.0
-        sdst[soff + b] = d
-        let bbyte = qoff_bytes + b * half
-        for (j in range64(half)) {
-            let lo = clamp(int(src[base + j] * id + 8.5), 0, 15)
-            let hi = clamp(int(src[base + half + j] * id + 8.5), 0, 15)
-            qdst[bbyte + j] = uint8(lo | (hi << 4))
-        }
-    }
-}
-
-//! Dequantize Q4_0 back to fp32 in place: low nibbles -> elements 0..15, high nibbles -> 16..31,
-//! dst[i] = (nibble - 8) * scales[block]. The exact reference the dequant-in-dot kernel must
-//! reproduce, and the input to the fp32 forward when measuring quant loss. dst pre-sized to qt.n.
-def dequantize_q4_0(qt : Q4Tensor; var dst : array<float> | #) {
-    let half = QK4 / 2l
-    let nblocks = qt.n / QK4
-    for (b in range64(nblocks)) {
-        let base = b * QK4
-        let d = qt.scales[b]
-        let bbyte = b * half
-        for (j in range64(half)) {
-            let raw = int(qt.q[bbyte + j])
-            let lo = (raw & int(0x0F)) - 8
-            let hi = ((raw >> 4) & int(0x0F)) - 8
-            dst[base + j] = float(lo) * d
-            dst[base + half + j] = float(hi) * d
-        }
-    }
-}
-
 //! Quantization-error report between an original tensor and its dequantized approximation.
 //! snr_db (signal-to-noise ratio) is the headline number: higher = less loss. Q8 typically
 //! lands ~45-50 dB, Q4 ~25-30 dB.
@@ -2197,91 +2252,4 @@ def cvt_f32_to_f16_sat_array(src : array<float>) : array<uint16> {
         }
     }
     return <- out
-}
-
-//! CPU mirror of the GPU dev-W q8 dequant (MetalDequantQ8H), bit-exact: the scale narrows to
-//! f16 exactly as the blob stores it, the product computes in f32 (exact for half x int8) and
-//! rounds ONCE to f16 — a baked panel equals what the runtime dequant kernel writes
-def devw_dequant_q8_core(qp : int8 const?; sf : float const?; nblk : int64; var dst : float16?) {
-    unsafe {
-        for (b in range64(nblk)) {
-            let sh = float16(clamp(sf[b], -65504.0, 65504.0))
-            let sw = float(sh)
-            for (k in range64(32l)) {
-                dst[b * 32l + k] = float16(sw * float(qp[b * 32l + k]))
-            }
-        }
-    }
-}
-
-//! CPU mirror of the GPU dev-W k4/k5 dequant (MetalDequantK45T), bit-exact: every f32 product
-//! is exact (d*sc <=17 sig bits, dsc*q <=22), so contraction cannot move the one f16 round.
-//! sstride = scale row stride: 20 on the raw transcode temp, 16 on the GPU compact form
-def devw_dequant_k45_core(kq : uint8 const?; ks : uint8 const?; sstride, nsb : int64; qh : bool; var dst : float16?) {
-    let blkw = qh ? 40l : 32l
-    unsafe {
-        for (sb in range64(nsb)) {
-            let sp = reinterpret<float16 const?>(ks + sb * sstride)
-            let sv = reinterpret<uint const?>(ks + sb * sstride)
-            let qp = reinterpret<uint const?>(kq + sb * blkw * 4l)
-            for (jsi in range(8)) {
-                let js = uint(jsi)
-                var sc = 0u
-                var mn = 0u
-                if (js < 4u) {
-                    sc = (sv[1] >> (8u * js)) & 63u
-                    mn = (sv[2] >> (8u * js)) & 63u
-                } else {
-                    let j2 = js - 4u
-                    let hi = sv[3] >> (8u * j2)
-                    sc = (hi & 15u) | (((sv[1] >> (8u * j2 + 6u)) & 3u) << 4u)
-                    mn = ((hi >> 4u) & 15u) | (((sv[2] >> (8u * j2 + 6u)) & 3u) << 4u)
-                }
-                let dsc = float(sp[0]) * float(sc)
-                let dmn = float(sp[1]) * float(mn)
-                for (ei in range(32)) {
-                    let e = uint(ei)
-                    var q = (qp[(js / 2u) * 8u + e / 4u] >> (8u * (e % 4u) + (js & 1u) * 4u)) & 15u
-                    if (qh) {
-                        q |= ((qp[32u + e / 4u] >> (8u * (e % 4u) + js)) & 1u) << 4u
-                    }
-                    dst[sb * 256l + int64(js) * 32l + int64(e)] = float16(dsc * float(q) - dmn)
-                }
-            }
-        }
-    }
-}
-
-//! CPU mirror of the GPU dev-W k6 dequant (MetalDequantK6H), bit-exact: every f32 product is
-//! exact (d*s6 <=18 sig bits, dsc*q <=24), so contraction cannot move the one f16 round.
-//! ks/sstride = 16B sub-scale rows; kd/dstride = f16 d rows (raw temp 18, GPU split form 2)
-def devw_dequant_k6_core(kq : uint8 const?; ks : uint8 const?; sstride : int64; kd : uint8 const?; dstride, nsb : int64; var dst : float16?) {
-    unsafe {
-        for (sb in range64(nsb)) {
-            let dall = float(reinterpret<float16 const?>(kd + sb * dstride)[0])
-            let sbp = ks + sb * sstride
-            let qp = reinterpret<uint const?>(kq + sb * 192l)
-            for (jsi in range(8)) {
-                let js = uint(jsi)
-                let half6 = js / 4u
-                let gg = js % 4u
-                let nsh = (gg / 2u) * 4u
-                let hsh = gg * 2u
-                for (h in range(2)) {
-                    let ile = uint(h)
-                    let si = half6 * 8u + gg * 2u + ile
-                    let s6 = float((int(sbp[si]) ^ 128) - 128)
-                    let dsc = dall * s6
-                    for (ti in range(16)) {
-                        let k = uint(ti) / 4u
-                        let c = uint(ti) % 4u
-                        let u = qp[half6 * 16u + (gg & 1u) * 8u + ile * 4u + k]
-                        let hu = qp[32u + half6 * 8u + ile * 4u + k]
-                        let q = ((u >> (nsh + 8u * c)) & 15u) | (((hu >> (hsh + 8u * c)) & 3u) << 4u)
-                        dst[sb * 256l + int64(js) * 32l + int64(ile) * 16l + int64(ti)] = float16(dsc * (float(q) - 32.0))
-                    }
-                }
-            }
-        }
-    }
 }
