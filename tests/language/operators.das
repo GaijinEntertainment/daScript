@@ -627,6 +627,33 @@ def sab_panic_time(msg : string) : bool {
     panic(msg)
 }
 
+def private mark(var order : string&; i : int; res : bool) : bool {
+    order = "{order}{i},"
+    return res
+}
+
+[test(description = "a && or || chain of more than seven operands evaluates them left to right and stops at the first operand that decides it")]
+def test_long_logical_chain(t : T?) {
+    var order = ""
+    let stops = (mark(order, 1, true) && mark(order, 2, true) && mark(order, 3, true) && mark(order, 4, true)
+        && mark(order, 5, true) && mark(order, 6, true) && mark(order, 7, true) && mark(order, 8, true)
+        && mark(order, 9, false) && mark(order, 10, true))
+    t |> success(!stops, "&& with a false ninth operand")
+    t |> equal(order, "1,2,3,4,5,6,7,8,9,")
+    order = ""
+    let every = (mark(order, 1, true) && mark(order, 2, true) && mark(order, 3, true) && mark(order, 4, true)
+        && mark(order, 5, true) && mark(order, 6, true) && mark(order, 7, true) && mark(order, 8, true)
+        && mark(order, 9, true) && mark(order, 10, true))
+    t |> success(every, "&& with every operand true")
+    t |> equal(order, "1,2,3,4,5,6,7,8,9,10,")
+    order = ""
+    let any = (mark(order, 1, false) || mark(order, 2, false) || mark(order, 3, false) || mark(order, 4, false)
+        || mark(order, 5, false) || mark(order, 6, false) || mark(order, 7, false) || mark(order, 8, false)
+        || mark(order, 9, true) || mark(order, 10, false))
+    t |> success(any, "|| with a true ninth operand")
+    t |> equal(order, "1,2,3,4,5,6,7,8,9,")
+}
+
 [test(description = "||= and &&= short-circuit like || and && and never evaluate the right side once the result is decided")]
 def test_setand_and_setor_bool(t : T?) {
     t |> run("short-circuit ||= and &&=") @(t : T?) {
