@@ -523,3 +523,23 @@ def test_scoped_splices_do_not_count_against_the_frame(t : T?) {
     t |> equal(optimizer_log_lines(t, "scoped_4", scoped_calls_source(4), "AUTO-INLINE DECLINED"),
         optimizer_log_lines(t, "scoped_24", scoped_calls_source(24), "AUTO-INLINE DECLINED"))
 }
+
+def private guarded_callee_source(guards : int) : string {
+    return build_string() $(w) {
+        w |> write("options gen2\n")
+        w |> write("def private guarded(src : int[1]; blk : block<(v : int) : int>) : int \{\n")
+        for (i in range(guards)) {
+            w |> write("    if (src[0] == {i}) \{\n        return -{i}\n    \}\n")
+        }
+        w |> write("    return invoke(blk, src[0])\n\}\n")
+        w |> write("def target(src : int[1]) : int => src |> guarded() $(v) => v * 3\n")
+        w |> write("[export]\ndef main \{\n    var src : int[1]\n    src[0] = 100\n")
+        w |> write("    print(\"\{target(src)\}\\n\")\n\}\n")
+    }
+}
+
+[test(description = "a block-literal call into a callee with 12 guard returns inlines in as many rounds as one with 2: the nested ternary around the call lowers in one step")]
+def test_nested_ternary_lowers_in_one_round(t : T?) {
+    t |> equal(optimizer_log_lines(t, "guarded_2", guarded_callee_source(2), "INLINE: "),
+        optimizer_log_lines(t, "guarded_12", guarded_callee_source(12), "INLINE: "))
+}
