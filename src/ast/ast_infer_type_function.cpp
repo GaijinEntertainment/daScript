@@ -530,7 +530,6 @@ namespace das {
                         const bool modVisFromThis = thisModule->isVisibleDirectly(mod);
                         auto & goodFunctions = itFnList->second;
                         for ( auto & pFn : goodFunctions ) {
-                            if ( pFn->jitOnly && !jitEnabled() ) continue;
                             if ( pFn->isTemplate ) continue;
                             const bool funcVis = !visCheck ? true
                                               : !pFn->fromGeneric ? modVis
@@ -788,7 +787,6 @@ namespace das {
                         const bool modVis = visCheck ? isVisibleFunc(inWhichModule, mod) : true;
                         const bool modVisFromThis = thisModule->isVisibleDirectly(mod);
                         for ( auto & pFn : itFnList->second ) {
-                            if ( pFn->jitOnly && !jitEnabled() ) continue;
                             if ( pFn->isTemplate ) continue;
                             const bool funcVis = !visCheck ? true
                                               : !pFn->fromGeneric ? modVis
@@ -997,7 +995,6 @@ namespace das {
                     const bool modVisFromThis = thisModule->isVisibleDirectly(mod);
                     auto & goodFunctions = itFnList->second;
                     for ( auto & pFn : goodFunctions ) {
-                        if ( pFn->jitOnly && !jitEnabled() ) continue;
                         if ( pFn->isTemplate ) continue;
                         const bool funcVis = !visCheck ? true
                                           : !pFn->fromGeneric ? modVis
@@ -1098,7 +1095,6 @@ namespace das {
                         const bool modVis = isVisibleFunc(inWhichModule, mod);
                         auto & goodFunctions = itFnList->second;
                         for ( auto & pFn : goodFunctions ) {
-                            if ( pFn->jitOnly && !jitEnabled() ) continue;
                             if ( pFn->isTemplate ) continue;
                             const bool funcVis = !pFn->fromGeneric ? modVis
                                               : isVisibleInstanceFunc(inWhichModule, pFn);
@@ -1129,7 +1125,6 @@ namespace das {
                         const bool modVisFromThis = thisModule->isVisibleDirectly(mod);
                         auto & goodFunctions = itFnList->second;
                         for ( auto & pFn : goodFunctions ) {
-                            if ( pFn->jitOnly && !jitEnabled() ) continue;
                             if ( pFn->isTemplate ) continue;
                             const bool funcVis = !visCheck ? true
                                               : !pFn->fromGeneric ? modVis
