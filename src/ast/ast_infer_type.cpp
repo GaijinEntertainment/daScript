@@ -5377,13 +5377,20 @@ namespace das {
                       expr->at, CompilationError::invalid_with_type);
             }
             if (pSt) {
-                for (auto fi : pSt->fields) {
-                    local.forEachNamed(fi.name, [&](Variable * lv) {
-                        error("with expression shadows local variable " +
-                                  lv->name + " at line " + to_string(lv->at.line),
-                              "", "",
-                              expr->at, CompilationError::already_declared_with_shadow);
-                    });
+                auto shadows = [&](Variable * lv) {
+                    error("with expression shadows local variable " +
+                              lv->name + " at line " + to_string(lv->at.line),
+                          "", "",
+                          expr->at, CompilationError::already_declared_with_shadow);
+                };
+                if (local.size() < pSt->fields.size()) {
+                    for (auto &lv : local) {
+                        if (pSt->findField(lv->name)) shadows(lv);
+                    }
+                } else {
+                    for (const auto &fi : pSt->fields) {
+                        local.forEachNamed(fi.name, shadows);
+                    }
                 }
             }
         }
