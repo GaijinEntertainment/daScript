@@ -42,6 +42,12 @@ struct private SolverTable {
     domains : array<array<string>>
 }
 
+struct private EarlierRows {
+    rows : array<int>
+    by_key : table<string; array<int>>
+    wild : array<int>
+}
+
 def private span_cuts(spans : array<range64>) : array<int64> {
     //! Where integer spans split a column - at every span end - so a
     //! range and a constant name the same pieces; empty when every span
@@ -69,8 +75,14 @@ def private column_domain(col : SolverColumn; c : int;
     //! rows name plus "anything else".
     return <- clone_to_move(col.domain as some) if (col.domain is some)
     var values : array<string>
+    var inscope seen : table<string>
     for (r in rows) {
-        values |> push_from([for (k in r[c].keys); k; where !has_value(values, k)])
+        for (k in r[c].keys) {
+            if (!key_exists(seen, k)) {
+                seen |> insert(k)
+                values |> push(k)
+            }
+        }
     }
     values |> push(SOLVER_ANY_OTHER)
     return <- values
@@ -110,21 +122,52 @@ def private solver_table(columns : array<SolverColumn>; arms : array<SolverArm>)
 def private cell_covers(cell : SolverCell; value : string) : bool =>
     cell.any || cell.keys |> has_value(value)
 
-def private is_useful(tab : SolverTable; live : array<int>; cand : array<SolverCell>;
-                      col : int) : bool {
+def private file_under(var index : table<string; array<int>>; key : string; at : int) {
+    index[key] |> push(at)
+}
+
+def private add_earlier(tab : SolverTable; var prev : EarlierRows; rows : array<int>) {
+    prev.rows |> push_from(rows)
+    for (ri in rows) {
+        continue if (empty(tab.rows[ri]))
+        assume cell = tab.rows[ri][0]
+        if (cell.any) {
+            prev.wild |> push(ri)
+        } else {
+            for (k in cell.keys) {
+                file_under(prev.by_key, k, ri)
+            }
+        }
+    }
+}
+
+def private covering(tab : SolverTable; prev : EarlierRows; live : array<int>; col : int;
+                     value : string) : array<int> {
+    if (col != 0) {
+        return <- [for (ri in live); ri; where cell_covers(tab.rows[ri][col], value)]
+    }
+    var res := prev.wild
+    get(prev.by_key, value) $(rows) {
+        res |> push_from(rows)
+    }
+    return <- res
+}
+
+def private is_useful(tab : SolverTable; prev : EarlierRows; live : array<int>;
+                      cand : array<SolverCell>; col : int) : bool {
     //! True when ``cand`` matches some value none of the ``live`` rows
     //! matches.
     return empty(live) if (col == length(cand))
     assume cell = cand[col]
     for (v in cell.any || cell.opaque ? tab.domains[col] : cell.keys) {
-        var inscope sub <- [for (ri in live); ri; where cell_covers(tab.rows[ri][col], v)]
-        return true if (is_useful(tab, sub, cand, col + 1))
+        var inscope sub <- covering(tab, prev, live, col, v)
+        return true if (is_useful(tab, prev, sub, cand, col + 1))
     }
     return false
 }
 
-def private uncovered(tab : SolverTable; live : array<int>; col : int; limit : int;
-                      path : array<string>) : array<array<string>> {
+def private uncovered(tab : SolverTable; prev : EarlierRows; live : array<int>; col : int;
+                      limit : int; path : array<string>) : array<array<string>> {
     //! Value combinations no ``live`` row matches, one value per column -
     //! one more than a message shows, so it can say there are more.
     var found : array<array<string>>
@@ -139,8 +182,8 @@ def private uncovered(tab : SolverTable; live : array<int>; col : int; limit : i
     for (v in all_any ? [SOLVER_ANY_OTHER] : tab.domains[col]) {
         var inscope next := path
         next |> push(v)
-        var inscope sub <- [for (ri in live); ri; where cell_covers(tab.rows[ri][col], v)]
-        found |> push_clone_from(uncovered(tab, sub, col + 1, limit, next))
+        var inscope sub <- covering(tab, prev, live, col, v)
+        found |> push_clone_from(uncovered(tab, prev, sub, col + 1, limit, next))
         break if (length(found) > limit)
     }
     return <- found
@@ -151,13 +194,14 @@ def private describe_row(row : array<SolverCell>) : string {
     return length(cells) == 1 ? cells[0] : "({join(cells, ", ")})"
 }
 
-def private dead_keys(tab : SolverTable; prev : array<int>;
+def private dead_keys(tab : SolverTable; prev : EarlierRows;
                       row : array<SolverCell>) : array<string> {
     //! In a single-column row, the named alternatives an earlier arm
     //! already matches.
     var dead : array<string>
     return <- dead if (length(row) != 1 || row[0].any || row[0].opaque || length(row[0].keys) < 2)
-    dead <- [for (k in row[0].keys); k; where !is_useful(tab, prev, [SolverCell(keys <- [k])], 0)]
+    dead <- [for (k in row[0].keys); k;
+        where !is_useful(tab, prev, prev.rows, [SolverCell(keys <- [k])], 0)]
     return <- dead
 }
 
@@ -279,12 +323,12 @@ def private analyze(tab : SolverTable; arms : array<SolverArm>;
     //! what they match once the arm is unguarded or its guards complete.
     var res : Analysis
     res.rows |> resize(length(tab.rows))
-    var inscope prev : array<int>
+    var inscope prev : EarlierRows
     var inscope asked : array<AskedQuestion>
     for (arm, ai in arms, count()) {
         continue if (empty(arm.rows))
         for (ri in tab.arm_rows[ai]) {
-            if (is_useful(tab, prev, tab.rows[ri], 0)) {
+            if (is_useful(tab, prev, prev.rows, tab.rows[ri], 0)) {
                 var taken <- dead_keys(tab, prev, tab.rows[ri])
                 res.rows[ri] <- move_some(taken)
             }
@@ -295,9 +339,10 @@ def private analyze(tab : SolverTable; arms : array<SolverArm>;
             let full = answer.truth ? SOLVER_ALL_TRUTH : SOLVER_ALL_ORDER
             covered = joined_cover(asked, answer, arm.rows) == full
         }
-        prev |> push_from(tab.arm_rows[ai]) if (covered)
+        add_earlier(tab, prev, tab.arm_rows[ai]) if (covered)
     }
-    res.uncovered <- uncovered(tab, prev, 0, SOLVER_SHOWN_MISSING, default<array<string>>)
+    res.uncovered <- uncovered(tab, prev, prev.rows, 0, SOLVER_SHOWN_MISSING,
+        default<array<string>>)
     return <- res
 }
 
@@ -527,11 +572,57 @@ def private intersect_from(cells : array<SolverCell>; i : int) : SolverCell {
     return <- cell_intersection(resolved(cells[i]), intersect_from(cells, i + 1))
 }
 
+def private first_names(arm : SolverArm) : array<string> {
+    var names : array<string>
+    for (r in arm.rows) {
+        if (empty(r) || r[0].any || r[0].opaque
+                || has_value([for (sp in r[0].spans); sp.y - sp.x != 1l], true)) {
+            names |> clear()
+            return <- names
+        }
+        names |> push_from(r[0].keys, [for (sp in r[0].spans); "\{int\}{sp.x}"])
+    }
+    return <- names
+}
+
+def private named_earlier(by_name : table<string; array<int>>; wide : array<int>;
+                          names : array<string>) : array<int> {
+    var inscope seen : table<int>
+    for (aj in wide) {
+        seen |> insert(aj)
+    }
+    for (n in names) {
+        get(by_name, n) $(named) {
+            for (aj in named) {
+                seen |> insert(aj)
+            }
+        }
+    }
+    var earlier <- [for (aj in keys(seen)); aj]
+    sort(earlier)
+    return <- earlier
+}
+
 def private arm_overlaps(arms : array<SolverArm>) : array<array<int>> {
     //! Per arm, the earlier arms some value of it also matches.
-    return <- [for (arm, ai in arms, count()); [for (aj in range(ai)); aj;
-        where has_value([for (ra in arm.rows);
-            has_value([for (rb in arms[aj].rows); cells_overlap(ra, rb)], true)], true)]]
+    var res : array<array<int>>
+    var inscope by_name : table<string; array<int>>
+    var inscope wide : array<int>
+    for (arm, ai in arms, count()) {
+        var inscope names <- first_names(arm)
+        var inscope earlier <- (empty(names) ? [for (aj in range(ai)); aj]
+            : named_earlier(by_name, wide, names))
+        res |> emplace([for (aj in earlier); aj;
+            where has_value([for (ra in arm.rows);
+                has_value([for (rb in arms[aj].rows); cells_overlap(ra, rb)], true)], true)])
+        if (empty(names)) {
+            wide |> push(ai)
+        }
+        for (n in names) {
+            file_under(by_name, n, ai)
+        }
+    }
+    return <- res
 }
 
 def public solve_coverage(columns : array<SolverColumn>;
