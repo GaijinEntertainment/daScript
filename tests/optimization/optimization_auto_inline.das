@@ -565,6 +565,30 @@ def test_block_literal_callee_size_cap(t : T?) {
     t |> success(has(large, "big("), "large callee stays a call: {large}")
 }
 
+def private repeated_invoke_source(invokes, stmts : int) : string {
+    return build_string() $(w) {
+        w |> write("options gen2\nvar g = 0\ndef many(blk : block<(v : int) : void>) \{\n")
+        for (i in range(invokes)) {
+            w |> write("    invoke(blk, {i})\n")
+        }
+        w |> write("\}\n[export]\ndef main \{\n    many() $(v) \{\n")
+        for (_i in range(stmts)) {
+            w |> write("        g += v * 7777\n")
+        }
+        w |> write("    \}\n    print(\"\{g\}\\n\")\n\}\n")
+    }
+}
+
+[test(description = "a block literal invoked from several sites splices into each of them while the copies stay small, and stays a block once they would not")]
+def test_repeated_invoke_size_cap(t : T?) {
+    let small = compiled_body_of(t, "repeated_small", repeated_invoke_source(3, 2), "main")
+    t |> equal(length(split(small, "g += ")) - 1, 6,
+        "3 invokes of a 2-statement block splice: {small}")
+    let large = compiled_body_of(t, "repeated_large", repeated_invoke_source(20, 40), "main")
+    t |> success(length(split(large, "g += ")) - 1 <= 40,
+        "20 invokes of a 40-statement block do not: {large}")
+}
+
 def private call_chain_source(depth : int) : string {
     return build_string() $(w) {
         w |> write("options gen2\ndef f0(x : int) : int \{\n    return x + 1\n\}\n")
