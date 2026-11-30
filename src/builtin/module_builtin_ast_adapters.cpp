@@ -2597,8 +2597,9 @@ namespace das {
 
     void addModuleReaderMacro ( Module * module, ReaderMacroPtr newM, Context * context, LineInfoArg * at ) {
         module->noteRegistrationAtCompile();
+        string macroName = newM->name;
         if ( !module->addReaderMacro(newM, true) ) {
-            context->throw_error_at(at, "can't add reader macro %s to module %s", newM->name.c_str(), module->name.c_str());
+            context->throw_error_at(at, "can't add reader macro %s to module %s", macroName.c_str(), module->name.c_str());
         }
     }
 
@@ -2657,8 +2658,9 @@ namespace das {
 
     void addModuleTypeInfoMacro ( Module * module, TypeInfoMacroPtr newM, Context * context, LineInfoArg * at ) {
         module->noteRegistrationAtCompile();
+        string macroName = newM->name;
         if ( ! module->addTypeInfoMacro(newM,true) ) {
-            context->throw_error_at(at, "can't add type info macro %s to module %s", newM->name.c_str(), module->name.c_str());
+            context->throw_error_at(at, "can't add type info macro %s to module %s", macroName.c_str(), module->name.c_str());
         }
     }
 
