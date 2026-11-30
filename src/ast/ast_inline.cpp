@@ -2044,13 +2044,6 @@ namespace das {
 
     namespace {
 
-        bool blockHasLabel ( ExprBlock * blk ) {
-            for ( auto & e : blk->list ) {
-                if ( e->rtti_isLabel() ) return true;
-            }
-            return false;
-        }
-
         void scopeStatements ( ExprBlock * blk, int from, int count, das_hash_map<ExprBlock *, int> & indexShift ) {
             if ( count<=0 ) return;
             auto & list = blk->list;
@@ -2239,6 +2232,12 @@ namespace das {
                 das_hash_map<Variable *, BlockBinding> bindings;    // let-bound block literals invokes may resolve to
                 das_hash_set<string> callerDeclNames;               // caller decl names (can_shadow capture check)
                 das_hash_map<ExprBlock *, int> indexShift;          // statement index drift per block after splices
+                das_hash_map<ExprBlock *, bool> labeled;
+                bool hasLabel ( ExprBlock * blk ) {
+                    auto it = labeled.find(blk);
+                    if ( it!=labeled.end() ) return it->second;
+                    return labeled[blk] = any_of(blk->list.begin(), blk->list.end(), []( const ExpressionPtr & e ) { return e->rtti_isLabel(); });
+                }
             };
 
             // what a site splices: a callee function, or an invoke's block literal
@@ -2920,7 +2919,7 @@ namespace das {
                     }
                 }
                 auto & list = site.anchor.block->list;
-                bool labeled = blockHasLabel(site.anchor.block);
+                bool labeled = state.hasLabel(site.anchor.block);
                 if ( labeled && site.stmt->rtti_isLet() ) {
                     siteFail(site, "can't inline " + subjName + " here: a declaration in a block with labels - hoist the call into its own statement", callLike->at);
                     return true;
@@ -3043,7 +3042,7 @@ namespace das {
                     return;
                 }
             }
-            bool labeled = blockHasLabel(site.anchor.block);
+            bool labeled = state.hasLabel(site.anchor.block);
             if ( labeled && site.stmt->rtti_isLet() ) {
                 siteFail(site, "can't inline " + subjName + " here: a declaration in a block with labels - hoist the call into its own statement", callLike->at);
                 return;
