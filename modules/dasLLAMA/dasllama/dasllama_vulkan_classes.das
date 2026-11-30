@@ -403,7 +403,7 @@ class ActF16B : ActF16T {
 class PleActF32 : GkPleAct {
     override OUT = true
 
-    [spirv_kernel(local_size_x = 256), arch(at="../ARCHITECTURE_GPU_VULKAN_DECODE.md#whole-token-decode-span")]
+    [spirv_kernel(local_size_x = 256), arch(at="../ARCHITECTURE_GPU_SHARED_KERNELS.md#gpu-kernel-pairs")]
     def run {
         act_elem(gl_GlobalInvocationID.x)
     }
@@ -421,16 +421,6 @@ class PleFinish : GkPleFinish {
 
 [vk_dispatch(name = "emb_gather_cls", grid = "wgs", params = "wgs : int64")]
 class EmbGather : EmbGatherT {
-    [spirv_kernel(local_size_x = 256)]
-    def run {
-        emb_body()
-    }
-}
-
-[vk_dispatch(name = "emb_gather_f32_cls", grid = "wgs", params = "wgs : int64")]
-class EmbGatherF32 : EmbGatherT {
-    override WF = true
-
     [spirv_kernel(local_size_x = 256)]
     def run {
         emb_body()
@@ -535,73 +525,25 @@ class MoeCombineRow : GkMoeCombine {
     }
 }
 
-struct DecCombineArgs {
-    n : uint      //! row width
-    k : uint      //! routed slots
-    gidx : uint   //! the shared expert's gate logit index in `gate` (the shared-row stamp)
-    gated : uint  //! ... and whether that gate applies
-}
-
-//! the decode MoE combine, x + sum_j w_j d_j over the k routed rows; under `SH` the shared expert's row joins, gated by its logit
-[ |> template_struct_instance]
-class template DecCombineT {
-    @template_constant SH : bool = false
-    @ssbo @binding = 0 xin : array<float>        //! the residual row before the FFN
-    @ssbo @binding = 1 w : array<float>          //! the k routing weights
-    @ssbo @binding = 2 down_rows : array<float>  //! the routed down GEMV's k rows
-    @ssbo @binding = 3 @template_gate = SH sh_row : array<float>   //! the shared expert's down GEMV row
-    @ssbo @binding = 4 @template_gate = SH gate : array<float>     //! the logits row carrying the gate at pa.gidx
-    @ssbo @binding = 5 xout : array<float>       //! the residual row after the FFN - past the shared-row members, one set order for both stamps
-    @push_constant pa : DecCombineArgs
-
-    [spirv_kernel(local_size_x = 256), arch(at="../ARCHITECTURE_GPU_VULKAN_DECODE.md#decode-attention-block"), arch(at="../ARCHITECTURE_GPU_VULKAN_DECODE.md#whole-token-decode-span")]
-    def run {
-        let i = gl_GlobalInvocationID.x
-        if (i < pa.n) {
-            var acc = 0.0
-            var j = 0u
-            while (j < pa.k) {
-                acc += w[j] * down_rows[j * pa.n + i]
-                j++
-            }
-            static_if (SH) {
-                let g = pa.gated != 0u ? sigmoid_f32(gate[pa.gidx]) : 1.0
-                xout[i] = xin[i] + acc + g * sh_row[i]
-            } else {
-                xout[i] = xin[i] + acc
-            }
-        }
-    }
-}
-
-[vk_dispatch(name = "dec_combine_cls", grid = "wgs", params = "wgs : int64")]
-class DecCombine : DecCombineT {}
-
-[vk_dispatch(name = "dec_combine_sh_cls", grid = "wgs", params = "wgs : int64")]
-class DecCombineSh : DecCombineT {
-    override SH = true
-}
-
 //! the router GEMV over the f32 rows (`RouterGemvT`, the template both discrete homes stamp)
 [vk_dispatch(name = "router_gemv_cls", grid = "ne", params = "ne : int64")]
 class RouterGemv : RouterGemvT {
     typedef KT = float
     typedef XT = float
 
-    [spirv_kernel(local_size_x = 256), arch(at="../ARCHITECTURE_GPU_VULKAN_DECODE.md#whole-token-decode-span")]
+    [spirv_kernel(local_size_x = 256), arch(at="../ARCHITECTURE_GPU_VULKAN_MOE.md#resident-moe-token")]
     def run {
         router_body()
     }
 }
 
-//! the router GEMV (`RouterGemvT`) over the bf16 rows read as bf16 pairs, one word a step (the E-series pre-step's projection,
-//! its own rows on the device)
-[vk_dispatch(name = "router_gemv_bf16_cls", grid = "ne", params = "ne : int64")]
-class RouterGemvBf16 : RouterGemvT {
+//! the router GEMV (`RouterGemvT`) over the f16 rows read as f16 pairs, one word a step (the E-series pre-step's projection,
+//! the image's rows on the device)
+[vk_dispatch(name = "router_gemv_f16_cls", grid = "ne", params = "ne : int64")]
+class RouterGemvF16 : RouterGemvT {
     typedef KT = uint
     typedef XT = float
     override VW = 2u
-    override BF16 = true
 
     [spirv_kernel(local_size_x = 256)]
     def run {
@@ -609,13 +551,13 @@ class RouterGemvBf16 : RouterGemvT {
     }
 }
 
-//! the router GEMV stamp (`RouterGemvT` over the template both homes stamp, `GkRouterGemv`) over the bf16 rows a halfword a lane,
+//! the router GEMV stamp (`RouterGemvT` over the template both homes stamp, `GkRouterGemv`) over the f16 rows a halfword a lane,
 //! for an odd dim or base: a row then starts mid-word, off the pairs' word grid
-[vk_dispatch(name = "router_gemv_bf16_hw_cls", grid = "ne", params = "ne : int64")]
-class RouterGemvBf16Hw : RouterGemvT {
+[vk_dispatch(name = "router_gemv_f16_hw_cls", grid = "ne", params = "ne : int64")]
+class RouterGemvF16Hw : RouterGemvT {
     typedef KT = uint16
     typedef XT = float
-    override BF16 = true
+    override F16 = true
 
     [spirv_kernel(local_size_x = 256)]
     def run {
@@ -623,19 +565,15 @@ class RouterGemvBf16Hw : RouterGemvT {
     }
 }
 
-//! the pre-step projection's bf16 rows of model dim `dim` take the halfword stamp: every row starts at a multiple of `dim`, so an odd
-//! dim puts every other row mid-word
-def public ple_proj_bf16_hw(dim : int64) : bool => !gk_bf16_pairs(dim, 0l)
-
 //! the router GEMV over `pc.ncols` columns (0 or 1 = one row), past `GEMV_COL_TILE` in tiles of that many, each tile's `col0` its first
-//! column; `bf16` the bf16 rows' stamp (`hw` its halfword walk), else the f32 rows'
+//! column; `f16` the f16 rows' stamp (`hw` its halfword walk), else the f32 rows'
 [arch(at="../ARCHITECTURE_GPU_VULKAN_NROW.md#nrow-col-tiles")]
-def router_enc_cols(bf16 : bool; raw : VkCommandBuffer; var h : VkHaz; var set_ : VkDescriptorSet; var pc : GkRouterArgs; ne : int64; hw : bool = false) {
+def router_enc_cols(f16 : bool; raw : VkCommandBuffer; var h : VkHaz; var set_ : VkDescriptorSet; var pc : GkRouterArgs; ne : int64; hw : bool = false) {
     each_col_tile(pc, max(pc.ncols, 1u), GEMV_COL_TILE) $ {
-        if (bf16 && hw) {
-            enc_router_gemv_bf16_hw_cls(raw, h, set_, pc, ne)
-        } elif (bf16) {
-            enc_router_gemv_bf16_cls(raw, h, set_, pc, ne)
+        if (f16 && hw) {
+            enc_router_gemv_f16_hw_cls(raw, h, set_, pc, ne)
+        } elif (f16) {
+            enc_router_gemv_f16_cls(raw, h, set_, pc, ne)
         } else {
             enc_router_gemv_cls(raw, h, set_, pc, ne)
         }
@@ -657,7 +595,7 @@ class DnBaGemm : DnBaGemmT {
 //! `TopKRecords` under this home's kernel
 [ |> template_struct_instance]
 class template TopKRowsT : TopKRecords {
-    [spirv_kernel(local_size_x = 256), arch(at="../ARCHITECTURE_GPU_VULKAN_NROW.md#nrow-token-command"), arch(at="../ARCHITECTURE_GPU_VULKAN_DECODE.md#whole-token-decode-span"),
+    [spirv_kernel(local_size_x = 256), arch(at="../ARCHITECTURE_GPU_VULKAN_NROW.md#nrow-token-command"),
      arch(at="../ARCHITECTURE_GPU_VULKAN_MOE.md#vk-prefill-moe-block")]
     def run {
         row_picks(gl_WorkGroupID.x)
@@ -930,21 +868,9 @@ class HcNorm : GkHcNorm {
     }
 }
 
-struct HcLoArgs {
-    nblk : uint      //! the low-rank row's 32-blocks
-    inv_hc : float   //! 1 / hc: the mixer's low-rank row is silu(lo / hc) before the up projection
-}
-
-//! the mixer's low-rank row activated and requantized for the up GEMV: silu(lo / hc) into Q8_0 blocks
+//! the mixer's low-rank row activated and requantized for the up GEMV on the template both discrete homes stamp (`HcLoRqT`)
 [vk_dispatch(name = "hc_lo_rq_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
-class HcLoRq : RqT {
-    @ssbo @binding = 0 src : array<float>
-    @ssbo @binding = 1 outq : array<int8>
-    @ssbo @binding = 2 outs : array<float>
-    @push_constant pa : HcLoArgs
-
-    def override load1(e : uint) : float => silu_f32(src[e] * pa.inv_hc)
-
+class HcLoRq : HcLoRqT {
     [spirv_kernel(local_size_x = 256)]
     def run {
         rq_body()
@@ -973,91 +899,30 @@ class HcCombine : GkHcCombine {
     }
 }
 
-//! a window's `pos0` that reads the first position off the token record (`tok[0].pos`): a command recorded once and resubmitted at every position
-let PLE_POS_TOK = 0xFFFFFFFFu
-
-//! the n-gram side input's gate on the template both homes stamp (`GkPleGate`): `rows` 0 lands the recorded token's conv input
-//! row in the ring's slot of its position (`tok[0].pos % nrows` of the row's region `dnslot`), else a window's rows in the panel
+//! the n-gram side input's gate on the ring template both discrete homes stamp (`PleGateRingT`)
 [vk_dispatch(name = "ple_gate_cls", grid = "wgs", params = "wgs : int64")]
-class PleGate : GkPleGate {
-    @ssbo @binding = 4 hist : array<float>    //! the conv ring: [regions x nrows x hc x dim]
-    @ssbo @binding = 6 tok : array<TokMeta>
-    @ssbo @binding = 7 panel : array<float>   //! the window's normed gated rows [rows x hc x dim] (the ring itself when `rows` is 0)
-
-    def override cin_base(r, c : uint) : uint {
-        if (pa.rows == 0u) {
-            return (tok[0].dnslot * pa.nrows + tok[0].pos % max(1u, pa.nrows)) * pa.hc * pa.dim + c * pa.dim
-        }
-        return (r * pa.hc + c) * pa.dim
-    }
-
-    def override cin_store(e : uint; v : float) {
-        if (pa.rows == 0u) {
-            hist[e] = v
-        } else {
-            panel[e] = v
-        }
-    }
-
+class PleGate : PleGateRingT {
     [spirv_kernel(local_size_x = 256, name = "ple_gate_cls_spv")]
     def run {
         ple_gate_body()
     }
 }
 
-//! the side input's landing on the template both homes stamp (`GkPleConv`): `rows` 0 is the recorded token's row off `tok`,
-//! every tap off the ring; else `rows` rows from `pos0` (`PLE_POS_TOK`: off `tok`), a tap inside the window off the panel
+//! the side input's landing on the ring template both discrete homes stamp (`PleConvRingT`)
 [vk_dispatch(name = "ple_conv_cls", grid = "wgs", params = "wgs : int64")]
-class PleConv : GkPleConv {
-    @ssbo @binding = 2 hist : array<float>
-    @ssbo @binding = 4 tok : array<TokMeta>
-    @ssbo @binding = 5 panel : array<float>   //! the window's normed gated rows (the ring itself when `rows` is 0)
-
-    def win_pos0 : uint => pa.pos0 == PLE_POS_TOK ? tok[0].pos : pa.pos0
-
-    def override row_pos(r : uint) : int => int(pa.rows == 0u ? tok[0].pos : win_pos0() + r)
-
-    def override tap(e : uint; src_pos : int; nrows : uint) : float {
-        let hcd = pa.hc * pa.dim
-        let pos0 = win_pos0()
-        if (pa.rows != 0u && src_pos >= int(pos0)) {
-            return panel[uint(src_pos - int(pos0)) * hcd + e]
-        }
-        return hist[tok[0].dnslot * nrows * hcd + uint(src_pos) % nrows * hcd + e]
-    }
-
+class PleConv : PleConvRingT {
     [spirv_kernel(local_size_x = 256, name = "ple_conv_cls_spv")]
     def run {
         ple_conv_body()
     }
 }
 
-struct PleCommitArgs {
-    dim : uint
-    hc : uint
-    nrows : uint   //! the conv ring's rows
-    rows : uint    //! the panel rows committed: row r lands in the ring's slot of position tok[0].pos + r
-}
-
-//! the window's normed gated rows into the conv ring, one element a thread: the verify's rows land after the conv read them,
-//! at the slot of each row's position off the token record (the ring's slots wrap at `nrows`)
+//! the window's normed gated rows into the conv ring on the template both discrete homes stamp (`PleCommitT`)
 [vk_dispatch(name = "ple_commit_cls", grid = "wgs", params = "wgs : int64")]
-class PleCommit {
-    @ssbo @binding = 0 @readonly panel : array<float>   //! the window's normed gated rows [rows x hc x dim]
-    @ssbo @binding = 1 hist : array<float>              //! the conv ring [regions x nrows x hc x dim]
-    @ssbo @binding = 2 @readonly tok : array<TokMeta>
-    @push_constant pa : PleCommitArgs
-
+class PleCommit : PleCommitT {
     [spirv_kernel(local_size_x = 256, name = "ple_commit_cls_spv")]
     def run {
-        let g = gl_GlobalInvocationID.x
-        let hcd = pa.hc * pa.dim
-        if (g < pa.rows * hcd) {
-            let r = g / hcd
-            let e = g - r * hcd
-            let slot = tok[0].dnslot * pa.nrows + (tok[0].pos + r) % max(1u, pa.nrows)
-            hist[slot * hcd + e] = panel[g]
-        }
+        ple_commit_body()
     }
 }
 
@@ -1519,210 +1384,8 @@ class DnScanP3Sig : DnScanP3T {
 
 // ===== prefill attention: the prep pass =====
 
-let AT_FLAG_GATED_Q = 1u   //! `AtPrepArgs.flags`: the q rows interleave with their gate rows
-let AT_FLAG_QK_NORM = 2u   //! `AtPrepArgs.flags`: the head RMSNorm runs
 
-struct AtPrepArgs {
-    d : uint         //! this pass's row width (qd for q, kvd for k/v)
-    nh : uint        //! heads in this pass
-    hs : uint
-    half : uint      //! partial-rope half (0 = no rope; the v pass runs here)
-    flags : uint     //! AT_FLAG_* bits
-    rms_off : uint   //! this pass's norm-weight row in smalls
-    cos_off : uint   //! per-position cos rows in smalls
-    sin_off : uint
-    obase : uint     //! output panel's row base (0 for q, npos for k)
-    is_q_pass : uint //! 1 on the q pass, where the gating applies
-    boff : uint      //! this pass's row base in the [q | k | v] bias rows
-    hasb : uint
-    eps : float
-}
 
-//! deinterleave, head RMSNorm, NEOX rope; a dispatch a pass (q, k/v)
-[ |> template_struct_instance]
-class template AtPrepT {
-    @ssbo @binding = 0 src : array<float>      //! the projection rows
-    @ssbo @binding = 1 outp : array<float>     //! the prepped panel rows
-    @ssbo @binding = 2 gates : array<float>    //! the gate stash (gated-q models; written only then)
-    @ssbo @binding = 3 smalls : array<float>   //! cos/sin rows + norm weights (push offsets)
-    @ssbo @binding = 4 bias : array<float>     //! per-layer [q | k | v] projection biases (hasb), else a placeholder
-    @push_constant pa : AtPrepArgs
-    @workgroup row : float[int(ROW_CAP)]       //! one position's projection row (d <= ROW_CAP)
-    @workgroup hsinv : float[64]               //! per-head inverse rms (heads <= 64)
-    @template_constant ROW_CAP : uint = 8192u  //!< the row's floats: RDEC_AR_SMALL_DIM on the small-slab twin - a pass wider than its stamp's is not that stamp's to serve
-
-    [spirv_inline]
-    def row_at(i : uint) : float => row[i]
-
-    [spirv_inline]
-    def row_put(i : uint; v : float) {
-        row[i] = v
-    }
-
-    [spirv_inline]
-    def at_prep_body {
-        let p = gl_WorkGroupID.x
-        let hs = pa.hs
-        let half = pa.half
-        let gated = pa.is_q_pass != 0u ? (pa.flags & AT_FLAG_GATED_Q) : 0u
-        let qknorm = pa.flags & AT_FLAG_QK_NORM
-        let tid = gl_LocalInvocationID.x
-        var i = tid
-        while (i < pa.d) {
-            let h = i / hs
-            let j = i % hs
-            if (gated != 0u) {
-                row_put(i, src[p * 2u * pa.d + h * 2u * hs + j] + (pa.hasb != 0u ? bias[pa.boff + i] : 0.0))
-                gates[p * pa.d + i] = src[p * 2u * pa.d + h * 2u * hs + hs + j]
-            } else {
-                row_put(i, src[p * pa.d + i] + (pa.hasb != 0u ? bias[pa.boff + i] : 0.0))
-            }
-            i += 256u
-        }
-        barrier()
-        if (qknorm != 0u && tid < pa.nh) {
-            var ss = 0.0
-            var j = 0u
-            while (j < hs) {
-                let v = row_at(tid * hs + j)
-                ss += v * v
-                j++
-            }
-            hsinv[tid] = 1.0 / sqrt(ss / float(hs) + pa.eps)
-        }
-        barrier()
-        i = tid
-        while (i < pa.d) {
-            let h = i / hs
-            let j = i % hs
-            var v = row_at(i)
-            if (qknorm != 0u) {
-                v = smalls[pa.rms_off + j] * (v * hsinv[h])
-            }
-            var outv = v
-            if (j < half) {
-                var v1 = row_at(h * hs + j + half)
-                if (qknorm != 0u) {
-                    v1 = smalls[pa.rms_off + j + half] * (v1 * hsinv[h])
-                }
-                outv = v * smalls[pa.cos_off + p * half + j] - v1 * smalls[pa.sin_off + p * half + j]
-            } elif (j < 2u * half) {
-                let jj = j - half
-                var v0 = row_at(h * hs + jj)
-                if (qknorm != 0u) {
-                    v0 = smalls[pa.rms_off + jj] * (v0 * hsinv[h])
-                }
-                outv = v0 * smalls[pa.sin_off + p * half + jj] + v * smalls[pa.cos_off + p * half + jj]
-            }
-            outp[(pa.obase + p) * pa.d + i] = outv
-            i += 256u
-        }
-    }
-}
-
-[vk_dispatch(name = "at_prep_cls", grid = "npos", params = "npos : int64")]
-class AtPrep : AtPrepT {
-    [spirv_kernel(local_size_x = 256, name = "at_prep_cls_spv")]
-    def run {
-        at_prep_body()
-    }
-}
-
-//! `AtPrep` off `AtPrepT` on the small slab: the stamp its pipe slot builds where the shared-memory cap is under its own footprint
-[vk_dispatch(name = "at_prep_cls_s", wg_twin_of = "at_prep_cls", grid = "npos", params = "npos : int64")]
-class AtPrepS : AtPrepT {
-    override ROW_CAP = 8064u
-
-    [spirv_kernel(local_size_x = 256, name = "at_prep_cls_s_spv")]
-    def run {
-        at_prep_body()
-    }
-}
-//! prefill attention Q tile: a workgroup a (head, 8-query tile)
-[vk_dispatch(name = "at_attn_cls", grid = "wgs", params = "wgs : int64")]
-class AtAttn : AtAttnTileT {
-    typedef KT = float
-    @ssbo @binding = 3 outp : array<float>   //! attention out (gated models read the gate stash here)
-    @push_constant pa : AtAttnArgs
-
-    [spirv_kernel(local_size_x = 256, name = "at_attn_cls_spv")]
-    def run {
-        let qtiles = (pa.rows + (TQ - 1u)) / TQ
-        let h = gl_WorkGroupID.x / qtiles
-        let q0 = (gl_WorkGroupID.x % qtiles) * TQ
-        let tid = gl_LocalInvocationID.x
-        let r = tid / KS
-        let c = tid % KS
-        let kvh = h / pa.kv_mul
-        load_q(q0, pa.rows, pa.qd, h, pa.hs, pa.hs)
-        var o0 = 0.0
-        var o1 = 0.0
-        var o2 = 0.0
-        var o3 = 0.0
-        var o4 = 0.0
-        var o5 = 0.0
-        var o6 = 0.0
-        var o7 = 0.0
-        barrier()
-        let gq = pa.w0 + q0 + r
-        let kend = pa.w0 + min(q0 + TQ, pa.rows)   // causal bound (exclusive) of the tile's last row
-        var k0 = 0u
-        while (k0 < kend) {
-            load_k(k0, kend, 0u, pa.kvd, kvh, pa.hs, 0u)
-            barrier()
-            qk_score(r, c, pa.hs, k0, gq, q0, pa.rows, 0u, pa.scale, 0.0)   //! the per-op tile serves no softcap model
-            barrier()
-            softmax_update()
-            barrier()
-            let av = fal[r]
-            o0 *= av
-            o1 *= av
-            o2 *= av
-            o3 *= av
-            if (pa.dpl > 4u) {
-                o4 *= av
-                o5 *= av
-                o6 *= av
-                o7 *= av
-            }
-            load_v(k0, kend, 0u, pa.kvd, kvh, pa.hs, 0u)
-            barrier()
-            var c2 = 0u
-            while (c2 < KS) {
-                let pw = score_tile[r * KS + c2]
-                let vb = c2 * LD + c
-                o0 += pw * kv_stage[vb]
-                o1 += pw * kv_stage[vb + 32u]
-                o2 += pw * kv_stage[vb + 64u]
-                o3 += pw * kv_stage[vb + 96u]
-                if (pa.dpl > 4u) {
-                    o4 += pw * kv_stage[vb + 128u]
-                    o5 += pw * kv_stage[vb + 160u]
-                    o6 += pw * kv_stage[vb + 192u]
-                    o7 += pw * kv_stage[vb + 224u]
-                }
-                c2++
-            }
-            barrier()
-            k0 += KS
-        }
-        if (q0 + r < pa.rows) {
-            let inv = 1.0 / fl[r]
-            let ob = (q0 + r) * pa.qd + h * pa.hs + c
-            let gated = pa.flags & AT_ATTN_FLAG_GATED
-            var jj = 0u
-            while (jj < pa.dpl) {
-                var v = (jj == 0u ? o0 : (jj == 1u ? o1 : (jj == 2u ? o2 : (jj == 3u ? o3
-                    : (jj == 4u ? o4 : (jj == 5u ? o5 : (jj == 6u ? o6 : o7))))))) * inv
-                if (gated != 0u) {
-                    v = sig_gate(v, outp[ob + jj * 32u])
-                }
-                outp[ob + jj * 32u] = v
-                jj++
-            }
-        }
-    }
-}
 
 // ===== cm2 flash attention (Br=Bc=64, online softmax on
 // whole-workgroup tiles). One wg per (head, 64-query tile); Q loads as an f32 accumulator and
@@ -8156,19 +7819,6 @@ class TowerClampCvt : GkClampRows {
     }
 }
 
-//! bf16 rows widened by their bit shift and stored f16 (saturated at the half range), on the template both homes stamp
-//! (`GkClampRows`): the E-series projection's per-window f16 panel
-[vk_dispatch(name = "ple_bf16_cvt_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
-class PleBf16Cvt : GkClampRows {
-    override OUT16 = true
-    override BF16IN = true
-
-    [spirv_kernel(local_size_x = 256, name = "ple_bf16_cvt_cls_spv")]
-    def run {
-        clamp_rows_body()
-    }
-}
-
 //! the f32 copy of a clamped GEMM input (the exact lane's f32 tile): the input bounds applied into `dst` so the normed rows stay
 //! whole for the next GEMM's own bounds
 [vk_dispatch(name = "tower_clamp_copy_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
@@ -8560,12 +8210,12 @@ class CtcPick : GkCtcPick {
     }
 }
 
-//! the Bergamot translation step's embed rows (`GkNmtEmbed`)
-[vk_dispatch(name = "nmt_embed_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
-class NmtEmbed : GkNmtEmbed {
+//! the Bergamot translation step's embed rows off the q8 image's classifier rows (`GkNmtEmbedQ8`)
+[vk_dispatch(name = "nmt_embed_q8_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class NmtEmbedQ8 : GkNmtEmbedQ8 {
     [spirv_kernel(local_size_x = 256)]
     def run {
-        nmt_embed_body()
+        nmt_embed_q8_body()
     }
 }
 
@@ -11452,18 +11102,6 @@ def emb_cls_set(fmt : int; p : tuple<wq : uint64; ws : uint64; wqb : int64; wsb 
         fixed_array(0u, 0u, ids_bit, ids_bit, 0u, ybit, 0u))
 }
 
-//! the f32 gather's set over an F32/F16/BF16 table's exact rows `wf` (`wf_bytes`), the ids, the host's staged rows and the rows out
-[arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#vk-token-gather")]
-def emb_f32_set(wf : uint64; wf_bytes : int64; ids : uint64; ids_bytes : int64; ids_bit : uint; xh : uint64; xh_bytes : int64;
-                y : uint64; y_bytes : int64; ybit : uint) : VkDescriptorSet
-    => set_emb_gather_f32_cls(fixed_array(wf, ids, y, xh), fixed_array(wf_bytes, ids_bytes, y_bytes, xh_bytes), fixed_array(0u, ids_bit, ybit, 0u))
-
-//! `npos` rows of `dim` gathered off the f32 table
-[arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#vk-token-gather")]
-def emb_f32_enc(raw : VkCommandBuffer; var h : VkHaz; var set_ : VkDescriptorSet; npos, dim : int64; escale : float) {
-    var pce = EmbArgs(npos = uint(npos), dim = uint(dim), wblk0 = 0u, embed_scale = escale)
-    enc_emb_gather_f32_cls(raw, h, set_, pce, (npos * dim / 4l + 255l) / 256l)
-}
 
 //! `npos` rows of `dim` gathered off the table at slab-local block `wblk0` (q8: 32-element blocks, a superblock format: superblocks)
 [arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#vk-token-gather")]

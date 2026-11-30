@@ -26,7 +26,7 @@ require dasllama/dasllama_tower_tts
 var private g_vts_rail : VtRail
 [cold_path]
 def private vulkan_tts_words(why : TowerDecline) : string
-    => tower_decline_words(why, "Vulkan", VK_DECLINE_WORDS_TOWER_KNOB, VK_DECLINE_WORDS_DEVICE,
+    => tower_decline_words(why, "Vulkan", VK_DECLINE_WORDS_DEVICE,
         "{VK_DECLINE_WORDS_MEMORY}, or a buffer would bind past the device's storage range")
 
 var private g_vts_cm2_said : table<string>   //! the cm2 fallback's reasons said, cleared with the model
@@ -111,10 +111,12 @@ def private vulkan_tts_release {
 def private vulkan_tts_held : tuple<weights : int64; activations : int64> => tts_held(g_vts_rail)
 
 [unused_argument(kq), arch(at="../ARCHITECTURE_GPU_TOWER_TTS.md#tts-st2-seats")]
-def private vulkan_styletts2_serves(kq : bool) : bool => vulkan_tower_on() && vulkan_tower_arms() && tts_st2_ready(g_vts_rail)
+def private vulkan_styletts2_serves(kq : bool) : bool
+    => tts_flavor_serves(TowerDev.vulkan, "styletts2", vt_flavor_armed("styletts2")) <| $() => tts_st2_ready(g_vts_rail)
 
 [unused_argument(native), arch(at="../ARCHITECTURE_GPU_TOWER_TTS.md#tts-st2-seats")]
-def private vulkan_pocket_serves(native : bool) : bool => vulkan_tower_on() && vulkan_tower_arms() && tts_pk_ready(g_vts_rail)
+def private vulkan_pocket_serves(native : bool) : bool
+    => tts_flavor_serves(TowerDev.vulkan, "pocket", vt_flavor_armed("pocket")) <| $() => tts_pk_ready(g_vts_rail)
 
 def private vulkan_styletts2_bake(m : StyleTts2Model; var b : TowerDevBuild) : bool => tts_st2_bake(m, b, TowerDev.vulkan)
 

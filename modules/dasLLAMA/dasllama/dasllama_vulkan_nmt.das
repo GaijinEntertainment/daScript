@@ -9,10 +9,10 @@ require dasllama/dasllama_lint public
 require vulkan
 require math
 require dasllama/dasllama_kqformat
-require dasllama/dasllama_math   // the active repack layout - the q8 planes carry the CPU backend's
+require dasllama/dasllama_math
 require dasllama/dasllama_plane
 require dasllama/dasllama_nmt
-require dasllama/dasllama_tower   // Q8Region
+require dasllama/dasllama_tower   // TowerDev
 require dasllama/dasllama_gpu_math   // the row stamps' activation codes
 require dasllama/dasllama_gpu_kernels_common
 require dasllama/dasllama_vulkan_common
@@ -26,7 +26,6 @@ require dasllama/dasllama_vulkan_tower
 
 let private NV_ENC_SITES = 4l          //! an encoder layer's GEMV sites: [q | k | v], o, w1, w2
 let private NV_DEC_SITES = 6l          //! a decoder layer's: the cross [k | v] (the encode's), the SSRU's [W | Wf], q, o, w1, w2
-let private NV_TAIL_STEPS = 4l         //! the steps a command buffer carries after the first: a sentence's tail is short
 
 //! the hazard bits of the driver's buffers
 let private NV_IDS = 0x1u
@@ -48,7 +47,6 @@ let private NV_TOKS = 0x8000u
 let private NV_LG = 0x10000u
 
 enum private VulkanNmtDecline {
-    knob         //! set_vulkan_nmt(false)
     quant_mode   //! the exact lane: the driver serves the q8 planes
     shape        //! a head width off the attention's 4 lattice, or a width off the requant's 32 blocks
     length       //! a source longer than the resident's `NMT_DEVICE_SRC_CAP` rows
@@ -118,7 +116,6 @@ struct private NvResident {
 }
 
 var private g_nv : NvResident
-var private g_nv_env = true
 var private g_nv_declines : VkDeclineCounter
 var private g_nv_sentences = 0l
 var private g_nv_steps = 0l
@@ -126,36 +123,40 @@ var private g_nv_cbs = 0l
 var private g_nv_tokens = 0l
 var private g_nv_us_gpu = 0l
 var private g_nv_us_encode = 0l
-var private g_nv_rate = 1.0lf   //! the served sentences' steps a source token so far (the end token included), the first command buffer's estimate
-
-//! Serve the translation family's sentences on the device (default on).
-def set_vulkan_nmt(on : bool) {
-    g_nv_env = on
-}
-
-def vulkan_nmt_knob() : bool => g_nv_env
+var private g_nv_sched = NmtStepSchedule()
 
 //! `sentences` served whole on the device, the greedy `steps` they ran (a command buffer's tail past a sentence's end
-//! included), the command buffers, the tokens they landed, `declines` every decline but the knob's.
-def vulkan_nmt_stats : tuple<sentences : int64; steps : int64; cbs : int64; tokens : int64; declines : int64> {
-    let policy = g_nv_declines.counts?["{VulkanNmtDecline.knob}"] ?? 0l
-    return (sentences = g_nv_sentences, steps = g_nv_steps, cbs = g_nv_cbs, tokens = g_nv_tokens, declines = g_nv_declines.total - policy)
-}
+//! included), the command buffers, the tokens they landed, `declines` every decline.
+def vulkan_nmt_stats : tuple<sentences : int64; steps : int64; cbs : int64; tokens : int64; declines : int64>
+    => (sentences = g_nv_sentences, steps = g_nv_steps, cbs = g_nv_cbs, tokens = g_nv_tokens, declines = g_nv_declines.total)
 
-//! The declines-by-reason table (a copy), keyed by `VulkanNmtDecline` value names, the knob's among them.
+//! The declines-by-reason table (a copy), keyed by `VulkanNmtDecline` value names.
 def vulkan_nmt_declines : table<string; int64> => <- clone_to_move(g_nv_declines.counts)
 
 //! The command buffers' submit walls and the host's work around them (the state init, the readbacks), microseconds, summed.
 def vulkan_nmt_times : tuple<us_gpu : int64; us_encode : int64> => (us_gpu = g_nv_us_gpu, us_encode = g_nv_us_encode)
 
-[cold_path]
-def private nv_decline(why : VulkanNmtDecline) : bool {
-    let words = (why == VulkanNmtDecline.knob ? "the translation knob is off (set_vulkan_nmt(false))"
-        : why == VulkanNmtDecline.quant_mode ? "the exact lane's f32 planes, not the q8 planes the driver serves"
-        : why == VulkanNmtDecline.shape ? "a geometry off the GPU homes' lattice (nmt_device_shape_ok)"
+//! a reason's words
+def private nv_words(why : VulkanNmtDecline) : string {
+    return (why == VulkanNmtDecline.quant_mode ? NMT_WORDS_QUANT_MODE
+        : why == VulkanNmtDecline.shape ? NMT_WORDS_SHAPE
         : why == VulkanNmtDecline.length ? "a source longer than the device's {NMT_DEVICE_SRC_CAP} rows"
         : why == VulkanNmtDecline.memory ? VK_DECLINE_WORDS_MEMORY : VK_DECLINE_WORDS_DEVICE)
-    return g_nv_declines |> note("the translation driver", "{why}", "the sentence stays on the CPU chain: {words}")
+}
+
+//! a refusal's text: the home, the reason and its words
+def private nv_refusal_text(why : VulkanNmtDecline) : string
+    => nmt_refusal_text(TowerDev.vulkan, "{why}", nv_words(why))
+
+[cold_path]
+def private nv_refuse(why : VulkanNmtDecline) : bool {
+    panic(nv_refusal_text(why))
+}
+
+//! the driver's one gate (`nmt_device_gate`); "" where no GPU home is asked
+def private vulkan_nmt_load_why(m : NmtModel) : string {
+    return "" if (!gpu_want_arms_tier())
+    return nmt_device_gate(m, TowerDev.vulkan, true, VK_DECLINE_WORDS_DEVICE) <| $() => vulkan_tower_arms() && nv_classes()
 }
 
 [cold_path]
@@ -192,7 +193,7 @@ def private nv_forget {
         delete g_nv   // the arrays' buffers alone: HostBuf's mapped pointer and the descriptor sets are handles, not das heap
     }
     g_nv <- NvResident()
-    g_nv_rate = 1.0lf
+    g_nv_sched = NmtStepSchedule()
     g_nv_declines |> unsay("the translation driver")
 }
 
@@ -219,7 +220,7 @@ def private nv_cls_site : int => int(g_nv.nenc * NV_ENC_SITES + g_nv.ndec * NV_D
 //! every class a sentence dispatches, built
 [cold_path]
 def private nv_classes : bool {
-    return (gemv_cls_ensure(int(KqFmt.q8)) && gemv_cls_ensure_n(int(KqFmt.q8), 8l) && ensure_nmt_embed_cls() && ensure_nmt_ssru_cls()
+    return (gemv_cls_ensure(int(KqFmt.q8)) && gemv_cls_ensure_n(int(KqFmt.q8), 8l) && ensure_nmt_embed_q8_cls() && ensure_nmt_ssru_cls()
         && ensure_nmt_pick_cls() && ensure_nmt_attn_part_cls() && ensure_nmt_attn_comb_cls() && ensure_tower_wdec_kv16_cls()
         && ensure_tower_post_add_ln_cls() && ensure_tower_post_add_ln_nb_cls() && ensure_tower_bias_act_cls() && ensure_tower_clamp_rq_cls())
 }
@@ -234,50 +235,35 @@ def private nv_sizes(r : NvResident) : tuple<bx : int64; bh : int64; bq : int64;
             bpms = nch * r.hh * rows * 2l * 4l, bpy = nch * r.hh * rows * r.hs * 4l, bpos = NMT_MAX_LEN_FACTOR * rows * r.d * 4l)
 }
 
-//! the block GEMMs gathered row-major at their own element offsets - each its own repack unit, so a layer's [q | k | v] and
-//! [k | v] lie back to back and one site reads them as one region - and every site's region pair
+//! the Vulkan image's q8 pieces (`nmt_dev_bake`: the block GEMMs row-major at their own element offsets, so a layer's
+//! [q | k | v] and [k | v] lie back to back and one site reads them as one region) uploaded as stored, and every site's
+//! region pair
 [cold_path]
 def private nv_upload_weights(m : NmtModel) {
     var r & = g_nv
-    let d = m.d
-    let ff = m.ff
-    r.wq_bytes = m.qblob.n
-    r.ws_bytes = m.qscales.n * 2l
+    let src = vt_dev_src(m)
+    r.wq_bytes = vt_piece_bytes(src, "nmt.wq")
+    r.ws_bytes = vt_piece_bytes(src, "nmt.ws")
     r.wq_nv = nv_dev_buf(r.wq_bytes)
     r.ws_nv = nv_dev_buf(r.ws_bytes)
-    var regions : array<Q8Region>
-    regions |> reserve(m.n_enc * 6l + m.n_dec * 7l + 1l)
     r.site_meta |> reserve(m.n_enc * NV_ENC_SITES + m.n_dec * NV_DEC_SITES + 1l)
     for (l in range64(m.n_enc)) {
         let o = nmt_enc_offsets(m, l)
-        for (w in fixed_array(o.wq, o.wk, o.wv, o.wo)) {
-            regions |> push(Q8Region(woff = w, n = d, rows = d))
-        }
-        regions |> push(Q8Region(woff = o.w1, n = d, rows = ff))
-        regions |> push(Q8Region(woff = o.w2, n = ff, rows = d))
         for (w in fixed_array(o.wq, o.wo, o.w1, o.w2)) {
             r.site_meta |> push(q8_site_meta(r.oom, [w]))
         }
     }
     for (l in range64(m.n_dec)) {
         let o = nmt_dec_offsets(m, l)
-        regions |> push(Q8Region(woff = o.wrnn, n = d, rows = 2l * d))
-        for (w in fixed_array(o.wq, o.wk, o.wv, o.wo)) {
-            regions |> push(Q8Region(woff = w, n = d, rows = d))
-        }
-        regions |> push(Q8Region(woff = o.w1, n = d, rows = ff))
-        regions |> push(Q8Region(woff = o.w2, n = ff, rows = d))
         for (w in fixed_array(o.wk, o.wrnn, o.wq, o.wo, o.w1, o.w2)) {
             r.site_meta |> push(q8_site_meta(r.oom, [w]))
         }
     }
-    regions |> push(Q8Region(woff = m.cls_off, n = d, rows = m.n_vocab))
     r.site_meta |> push(q8_site_meta(r.oom, [m.cls_off]))
     if (!r.oom) {
-        vt_upload_regions(m.qblob, m.qscales, regions, active_q8_repack_layout(kernel_backend_needs_repack(active_kernel_backend())), r.wq_nv,
-            r.ws_nv, r.wq_bytes, r.ws_bytes)
+        vt_put_piece(src, "nmt.wq", r.wq_nv)
+        vt_put_piece(src, "nmt.ws", r.ws_nv)
     }
-    delete regions
 }
 
 [cold_path]
@@ -288,10 +274,10 @@ def private nv_sets {
     let bst = int64(NMT_ST_WORDS) * 4l
     let btoks = NMT_MAX_LEN_FACTOR * NMT_DEVICE_SRC_CAP * 4l
     let blg = r.nvocab * 4l
-    r.s_embed_src = set_nmt_embed_cls(fixed_array(r.ids_nv, r.wn_nv, r.pos_nv, r.x_nv), fixed_array(NMT_DEVICE_SRC_CAP * 4l, r.wn_bytes, z.bpos, z.bx),
-        fixed_array(NV_IDS, 0u, NV_POS, NV_X))
-    r.s_embed_step = set_nmt_embed_cls(fixed_array(r.st_nv, r.wn_nv, r.pos_nv, r.x_nv), fixed_array(bst, r.wn_bytes, z.bpos, z.bx),
-        fixed_array(NV_ST, 0u, NV_POS, NV_X))
+    r.s_embed_src = set_nmt_embed_q8_cls(fixed_array(r.ids_nv, r.wq_nv, r.ws_nv, r.pos_nv, r.x_nv),
+        fixed_array(NMT_DEVICE_SRC_CAP * 4l, r.wq_bytes, r.ws_bytes, z.bpos, z.bx), fixed_array(NV_IDS, 0u, 0u, NV_POS, NV_X))
+    r.s_embed_step = set_nmt_embed_q8_cls(fixed_array(r.st_nv, r.wq_nv, r.ws_nv, r.pos_nv, r.x_nv),
+        fixed_array(bst, r.wq_bytes, r.ws_bytes, z.bpos, z.bx), fixed_array(NV_ST, 0u, 0u, NV_POS, NV_X))
     r.s_ssru = set_nmt_ssru_cls(fixed_array(r.h_nv, r.wn_nv, r.cell_nv, r.y_nv), fixed_array(z.bh, r.wn_bytes, r.ndec * r.d * 4l, z.bx),
         fixed_array(NV_H, 0u, NV_CELL, NV_Y))
     r.s_pick = set_nmt_pick_cls(fixed_array(r.lg_nv, r.wn_nv, r.st_nv, r.toks_nv), fixed_array(blg, r.wn_bytes, bst, btoks),
@@ -336,8 +322,7 @@ def private nv_sets {
 }
 
 def private nv_attach(m : NmtModel) : bool {
-    let lay = active_q8_repack_layout(kernel_backend_needs_repack(active_kernel_backend()))
-    let key = vt_key(m.qblob, m.qscales, m.blob, 0l, m.blob.n, 0l, m.n_enc + m.n_dec, lay.mr, lay.kgroup, lay.wbias)
+    let key = vt_key_dev(vt_dev_src(m), m.blob, 0l, m.blob.n, m.n_enc + m.n_dec)
     return true if (g_nv.key != 0ul && key == g_nv.key)
     return nv_build(m, key)
 }
@@ -358,8 +343,8 @@ def private nv_build(m : NmtModel; key : uint64) : bool {
     nv.oom = false
     let z = nv_sizes(nv)
     nv.wn_bytes = m.blob.n * 4l
-    if (!vk_range_ok(max(m.qblob.n, nv.wn_bytes)) || !vk_range_ok(nv.ndec * z.bkv)) {
-        return nv_decline(VulkanNmtDecline.memory)
+    if (!vk_range_ok(max(vt_piece_bytes(vt_dev_src(m), "nmt.wq"), nv.wn_bytes)) || !vk_range_ok(nv.ndec * z.bkv)) {
+        return nv_refuse(VulkanNmtDecline.memory)
     }
     nv.key = key
     nv_upload_weights(m)
@@ -387,7 +372,7 @@ def private nv_build(m : NmtModel; key : uint64) : bool {
     nv.hout = soft_host_buf(nv.oom, int64(NMT_ST_WORDS) * 4l + NMT_MAX_LEN_FACTOR * NMT_DEVICE_SRC_CAP * 4l, true)
     if (nv.oom) {
         nv_release()
-        return nv_decline(VulkanNmtDecline.memory)
+        return nv_refuse(VulkanNmtDecline.memory)
     }
     upload_float_ranges(nv.wn_nv, [(p = plane_at(m.blob, 0l), n = m.blob.n)])
     nv_sets()
@@ -462,8 +447,8 @@ def private nv_encode(raw : VkCommandBuffer; var h : VkHaz; m : NmtModel; s, npo
     cmd_copy_range(raw, r.hin.buf, st_at, r.st_nv, 0l, int64(NMT_ST_WORDS) * 4l)
     cmd_copy_range(raw, r.hin.buf, st_at + int64(NMT_ST_WORDS) * 4l, r.pos_nv, 0l, npos * d * 4l)
     cmd_fill(raw, r.cell_nv, 0l, r.ndec * d * 4l, 0u)
-    var pe = GkNmtEmbedArgs(d = uint(d), rows = uint(s), emb_off = uint(m.emb_off), scale = sqrt(float(d)), from_state = 0u)
-    enc_nmt_embed_cls(raw, h, r.s_embed_src, pe, (s * d + 255l) / 256l)
+    var pe = GkNmtEmbedArgs(d = uint(d), rows = uint(s), emb_off = uint(m.cls_off), scale = sqrt(float(d)), from_state = 0u)
+    enc_nmt_embed_q8_cls(raw, h, r.s_embed_src, pe, (s * d + 255l) / 256l)
     nv_rq(raw, h, r.s_rq_x, s * d)
     for (l in range64(r.nenc)) {
         let o = nmt_enc_offsets(m, l)
@@ -487,8 +472,8 @@ def private nv_encode(raw : VkCommandBuffer; var h : VkHaz; m : NmtModel; s, npo
 def private nv_step(raw : VkCommandBuffer; var h : VkHaz; m : NmtModel; s, cap : int64) {
     var r & = g_nv
     let d = r.d
-    var pe = GkNmtEmbedArgs(d = uint(d), rows = 1u, emb_off = uint(m.emb_off), scale = sqrt(float(d)), from_state = 1u)
-    enc_nmt_embed_cls(raw, h, r.s_embed_step, pe, (d + 255l) / 256l)
+    var pe = GkNmtEmbedArgs(d = uint(d), rows = 1u, emb_off = uint(m.cls_off), scale = sqrt(float(d)), from_state = 1u)
+    enc_nmt_embed_q8_cls(raw, h, r.s_embed_step, pe, (d + 255l) / 256l)
     nv_rq(raw, h, r.s_rq_x, d)
     for (l in range64(r.ndec)) {
         let o = nmt_dec_offsets(m, l)
@@ -516,10 +501,7 @@ def private nv_stage_inputs(st : NmtState; src : array<int64>; npos : int64) {
             ip[i] = uint(id)
         }
         var sp = ip + NMT_DEVICE_SRC_CAP
-        sp[NMT_ST_T] = 0u
-        sp[NMT_ST_PREV] = NMT_NO_TOKEN
-        sp[NMT_ST_DONE] = 0u
-        sp[NMT_ST_NTOK] = 0u
+        nmt_state_words_start(sp)
         memcpy(reinterpret<void?>(sp + int64(NMT_ST_WORDS)), addr(st.pos[0]), npos * r.d * 4l)
     }
 }
@@ -527,21 +509,14 @@ def private nv_stage_inputs(st : NmtState; src : array<int64>; npos : int64) {
 //! The whole sentence on the device: the encode and every decoder layer's cross keys and values in one command buffer, then
 //! command buffers of greedy steps - the argmax and the state on the device - until the pick marks the sentence done.
 def private vulkan_nmt_translate(m : NmtModel; var st : NmtState; src : array<int64>; var out : array<int64>) : bool {
-    if (!g_nv_env) {
-        return nv_decline(VulkanNmtDecline.knob)
-    }
-    if (!m.q8) {
-        return nv_decline(VulkanNmtDecline.quant_mode)
-    }
-    if (!nmt_device_shape_ok(m)) {
-        return nv_decline(VulkanNmtDecline.shape)
+    return false if (!gpu_want_arms_tier())
+    let why = vulkan_nmt_load_why(m)
+    if (!empty(why)) {
+        panic(why)
     }
     let s = long_length(src)
     if (s < 1l || s > NMT_DEVICE_SRC_CAP) {
-        return nv_decline(VulkanNmtDecline.length)
-    }
-    if (!vulkan_tower_arms() || !nv_classes()) {
-        return nv_decline(VulkanNmtDecline.device)
+        return nv_refuse(VulkanNmtDecline.length)
     }
     if (!nv_attach(m)) {
         return false
@@ -562,7 +537,7 @@ def private vulkan_nmt_translate(m : NmtModel; var st : NmtState; src : array<in
     var cbs = 1l
     let words = unsafe(reinterpret<uint const?>(r.hout.mapped))
     while (steps < cap) {
-        let n = min(steps == 0l ? int64(double(s) * g_nv_rate) + 1l : NV_TAIL_STEPS, cap - steps)
+        let n = nmt_batch_steps(g_nv_sched, steps, s, cap)
         t0 = ref_time_ticks()
         vt_chain_one_shot("bergamot steps", m.n_dec, n) $(raw : VkCommandBuffer; var h : VkHaz) {
             for (_t in range64(n)) {
@@ -589,7 +564,7 @@ def private vulkan_nmt_translate(m : NmtModel; var st : NmtState; src : array<in
     g_nv_steps += steps
     g_nv_cbs += cbs
     g_nv_tokens += nt
-    g_nv_rate = 0.9lf * g_nv_rate + 0.1lf * double(nt + 1l) / double(s)
+    g_nv_sched |> nmt_schedule_learn(nt, s)
     g_nv_us_gpu += us_chains
     g_nv_us_encode += int64(get_time_usec(te0)) - us_chains
     return true
@@ -599,6 +574,8 @@ def private vulkan_nmt_translate(m : NmtModel; var st : NmtState; src : array<in
 def private dasllama_vulkan_nmt_register {
     register_vk_drop_hook(@@nv_forget)
     static_if (!typeinfo builtin_module_exists(das_metal)) {
-        register_nmt_gpu(@@vulkan_nmt_translate)
+        register_nmt_gpu("vulkan", @@vulkan_nmt_translate)
+        register_nmt_q8_embed("vulkan")
+        register_nmt_gpu_gate("vulkan", @@vulkan_nmt_load_why)
     }
 }

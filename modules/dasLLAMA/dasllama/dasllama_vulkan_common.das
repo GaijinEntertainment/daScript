@@ -276,29 +276,10 @@ let STREAM_RESERVE = 1_100_000_000l  // LEGACY fallback stream-slot carve — us
                                              // (moe_gpu_stream_need; big-expert geometries like
                                              // GLM Air exceed this constant by design)
 
-// heat-cache pool stacks live in a SYNTHETIC element-offset space far above any real plane
-// offset, so find_stack / fill_stack_sched_rows / the whole FFN GEMV rail run verbatim on them
-let HEAT_BASE = 1l << 42l
 let HEAT_STRIDE = 1l << 32l          // per pool-stack offset room (>> nslots * ege)
-let HOT_BASE = 1l << 45l             //! the resident driver's hot expert pools: their stacks' offsets, past every per-op pool's
-let HEAT_UPLOAD_CAP = 2              // steady-state expert uploads per advise call
-let HEAT_UPLOAD_CAP_FILL = 8         // while the pool is underfull (warmup fills fast)
+let HOT_BASE = 1l << 45l             //! the resident driver's hot expert pools: their stacks' offsets
 
-// attention chain capacities: roped K / raw V persist device-side at ABSOLUTE batch positions
-// across windows, so later windows attend the whole batch — the engine arm gates on start_pos == 0.
-// Maxima cover the qwen3 family; vk_moe_attn asserts them (fail-closed on bigger geometry).
-let AT_WINDOW = 512l
-let AT_CTX = 4_096l
-let AT_MAX_QD = 8_192l
-let AT_MAX_KV = 2_048l   // an MHA 16 x 128 layer (Qwen1.5-MoE) - the k/v planes and their f16 shadows grow with it, nothing in a workgroup does
-let AT_MAX_HS = 256l
 let AT_META_BYTES = 128l
-// smalls plane float offsets: [eps, scale] consts, the per-head qk-rms weight rows, then the
-// window's cos/sin rope rows packed contiguously (sin offset = AT_SM_COS + rows*half, meta [13])
-let AT_SM_RMSQ = 16l
-let AT_SM_RMSK = AT_SM_RMSQ + AT_MAX_HS
-let AT_SM_COS = AT_SM_RMSK + AT_MAX_HS
-let AT_SMALLS_BYTES = (AT_SM_COS + 2l * AT_WINDOW * (AT_MAX_HS / 2l) + 64l) * 4l
 
 struct HostBuf {
     buf : uint64       // VkBuffer
@@ -367,80 +348,6 @@ struct StreamSlot {
     wait_value : uint64      // timeline value of the slot's in-flight transfer-queue fill (0 = none)
 }
 
-//! one attention layer's decode-block state: its f16 K/V mirror (rows [0, cnt) valid for the
-//! owning session) and the chain's class sets over the layer's resident quad
-struct DatLayer {
-    k_mir : uint64           // f16 K rows at absolute positions
-    v_mir : uint64
-    cnt : int64              // positions the mirror holds (contiguous from 0)
-    filled : bool            // a prefill window filled this mirror since the last claim
-    sets_made : bool
-    cmd : VkCommandBuffer    // the layer's token chain, recorded ONCE (pos rides TokMeta; the readback sits at fixed offsets)
-    recorded : bool
-    fq : int
-    fk : int
-    fv : int
-    fo : int
-    norms : uint64           // the layer's qk-norm rows (q then k, hs floats each)
-    bias : uint64            // the layer's [q | k | v] projection bias row (has_bias), else unread
-    has_bias : bool
-    s_q : VkDescriptorSet
-    s_k : VkDescriptorSet
-    s_v : VkDescriptorSet
-    s_qkr : VkDescriptorSet  // qk-norm+rope (or plain rope) writing the mirror row
-    s_attn : VkDescriptorSet
-    s_rq : VkDescriptorSet
-    s_wo : VkDescriptorSet
-}
-
-// pre-recorded decode-form FFN chain per (gate, up, down) stack triple: GEMV pair, fused
-// act+requant, down GEMV, y DMA — refreshed per token via the stacks' host-visible metas,
-// resubmitted as-is
-struct FfnCmd {
-    cmd : VkCommandBuffer
-    actrq_set : VkDescriptorSet   // gate y_dev + up y_dev -> hq/hs device planes (class set)
-    down_set : VkDescriptorSet    // down stack planes + hq/hs as activations + its y_dev (class set)
-    nrows : int64                 // row count cmd was recorded with
-    act : uint                    //! the activation code recorded into the push (re-record key with nrows and bias_off)
-    bias_off : int64 = -1l        //! the routed form's bias row base recorded (-1 = unbiased)
-    actrq_b_set : VkDescriptorSet //! the biased twin's set: gate / up y_dev, hq/hs, the bias planes, the row -> expert words
-}
-
-//! the decode FFN tail: the resident FFN chain plus combine -> add-rms -> requant into the NEXT
-//! layer's attention acts image, recorded once per layer pair, submitted without a fence
-struct TailCmd {
-    cmd : VkCommandBuffer
-    an_dev : uint64               // the next layer's attention rms weight row
-    s_comb : VkDescriptorSet
-    s_ar : VkDescriptorSet
-    s_rq : VkDescriptorSet
-    nrows : int64                 // the routed slot count the chain was recorded with
-}
-
-//! one decode-span layer's own sets; its attention chain's and FFN chain's sets stay the per-layer ones
-struct SpanLayer {
-    woq : int64
-    sq : int
-    s1 : int
-    s3 : int
-    s2 : int
-    s_ar_ffn : VkDescriptorSet    // x += xb2; xb = rms(x) * ffn_norm
-    s_rq_g1 : VkDescriptorSet     // xb -> the gate stack's feed image
-    s_rq_g3 : VkDescriptorSet     // xb -> the up stack's feed image
-    s_router : VkDescriptorSet
-    s_topk : VkDescriptorSet
-    s_comb : VkDescriptorSet      // x += sum w_j * down_j
-    s_ar_att : VkDescriptorSet    // xb = rms(x) * the NEXT layer's att_norm (absent on the last)
-    s_rq_att : VkDescriptorSet    // xb -> the next layer's q-stack feed image
-    sh1 : int = -1                //! the shared expert's q8 gate stack (-1 = the model has none)
-    sh3 : int = -1                //! ... its up stack
-    sh2 : int = -1                //! ... its down stack
-    s_rq_sh1 : VkDescriptorSet    //! xb -> the shared gate stack's feed image
-    s_rq_sh3 : VkDescriptorSet    //! xb -> the shared up stack's feed image
-    s_shgate : VkDescriptorSet    //! the gate row . xb -> the logit slot past the router's
-    s_comb_sh : VkDescriptorSet   //! x += sum w_j * down_j + sigmoid(gate) * the shared down row
-}
-
 //! one recurrent layer's pre-recorded deltanet decode-step chain + its device-resident state
 struct DnStep {
     state_dev : uint64       // nvh·ds·ds f32 — the fused step advances it in place (its binding 1)
@@ -460,14 +367,6 @@ struct DnStep {
     hist_off : int64 = DN_SM_HIST   //! floats: this slot's ring pair, the parity image ring_image_bytes past it
     tok : HostBuf            // the step's TokMeta block (parity, host-poked per step)
     own : DnSlotOwner        //! the session the slot holds and the ring image it reads
-}
-
-struct QkvCmd {
-    cmd : VkCommandBuffer   // the warm q/k/v group, recorded once (planes fixed per layer)
-    k_set : VkDescriptorSet // k/v read the Q stack's shared acts image and write its shared y
-    v_set : VkDescriptorSet
-    sq : int
-    ybytes : int64
 }
 
 struct HeatPool {
@@ -567,37 +466,11 @@ struct GpuState {
     da_out_host : HostBuf
     da_set : VkDescriptorSet
     da_ready : bool
-    ffn_cmds : table<int64; FfnCmd>   // (gate, up, down stack idx triple) -> decode FFN chain
     resident_bytes : int64
     // heat-pinned expert cache (decode split-FFN) + the one-in-flight async FFN discipline
     heat_pools : table<int64; HeatPool>   // layer -> slot pool
     ffn_pend_s2 : int = -1        // down stack of the pending async FFN (-1 = none in flight)
-    tail_cmds : table<int64; TailCmd>   // the next layer's q plane offset -> its FFN-plus-tail chain
-    tail_ready : bool
-    tail_xin : HostBuf            // the residual row in (host-staged per token)
-    tail_w : HostBuf              // the routing weights (host-staged per token)
-    tail_xres_dev : uint64        // the residual row out
-    tail_xb_dev : uint64          // the normed row (scratch)
-    tail_xres : HostBuf           // the residual row's readback staging
     tail_pending_key : int64 = -1l   //! the layer (`dat_key`) whose attention submit collects the pending tail (-1 = none)
-    tail_xout : float?            // where the collected residual row lands on the host
-    span_x_dev : uint64           // the residual row across the span
-    span_xb_dev : uint64          // the normed row (scratch)
-    span_w_dev : uint64           // the combine weights the top-k writes
-    span_eidx_dev : uint64        //! the top-k's picks (the span carries no bias, so nothing reads them)
-    span_logits_dev : uint64      // the router logits
-    span_router_dev : uint64      // the span's router planes, f32, layer-major
-    span_shgate_dev : uint64      //! the shared expert's gate rows per span layer, f32 (gated models)
-    span_norms_dev : uint64       // [att | ffn] norm rows per span layer
-    span_xin : HostBuf            // the residual row in (host-staged per token, copied at the chain's head)
-    span_out : HostBuf            // per-layer raw k/v rows, then the residual row (readback staging)
-    span_cmd : VkCommandBuffer
-    span_key : int64 = -1l        // the recorded span's first q plane offset (-1 = none)
-    span_nl : int64
-    span_form : int64             //! ... and the routing shape the record depends on (experts, slots, the shared expert's width, its gate)
-    span_layers : array<SpanLayer>
-    ffn_pend_bytes : int64
-    qkv_cmds : table<int64; QkvCmd>   // q plane offset -> the layer's decode q/k/v group
     dev_mem : table<uint64; uint64>   // device buffer -> its VkDeviceMemory (rollback destroy needs it)
     kq_grid_dev : uint64          // the grid formats' codebook buffer (kq_grid_dev builds it; model-owned, 0 = not yet)
     @scratch dev_mapped : table<uint64; uint64>   // ReBAR: device buffer -> persistent CPU mapping (uploads write direct)
@@ -613,9 +486,6 @@ struct GpuState {
     hq_dev : uint64          // device requantized-hidden quants (the down GEMM's activation image)
     hs_dev : uint64          // ... its scales
     ffn_ready : bool
-    ffn_gb_dev : uint64      //! the routed experts' gate-bias plane, every routed layer's rows (`vk_moe_upload_ffn_bias`; 0 = none)
-    ffn_ub_dev : uint64      //! ... the up-bias plane
-    ffn_bias_bytes : int64
     ffn_rex : HostBuf        //! the expert-chain's row -> expert words the biased act reads (host-written a call)
     // prefill batch state (lazy — first batch dispatch creates it; decode-only runs skip it)
     batch_xq_dev : uint64    // device-local gathered-activation quants (chunk window)
@@ -626,7 +496,7 @@ struct GpuState {
     batch_y1_dev : uint64    // gate / single output plane (kernel writes; also the down output)
     batch_y2_dev : uint64    // up output plane (the fused pair's second write target)
     batch_y1 : HostBuf       // host-cached readback staging for batch_y1_dev
-    batch_actrq_set : VkDescriptorSet   // batch twin of FfnCmd's fused act+requant set (y1/y2
+    batch_actrq_set : VkDescriptorSet   // the batch's fused act+requant set (y1/y2
                                         // planes; the actrq family shares one layout — one set)
     batch_acts_cls_ready : bool         // both act sets built (by prefill; reset on drop)
     batch_actrq_b_set : VkDescriptorSet //! the biased twin's set over y1/y2, the routed bias planes and the row -> expert words
@@ -706,50 +576,7 @@ struct GpuState {
     dnd_oq_dev : uint64           // the o row's Q8_0 image (fused-step out, the out GEMV's activations)
     dnd_os_dev : uint64
     dnd_of_dev : uint64           // the step's f32 o row binding (unused on this rail: its out planes are q8)
-    dnd_steps : table<int64; DnStep>   // qkv plane offset -> the layer's step chain
     dnd_ready : bool
-    // attention chain state (lazy — first attention dispatch creates it)
-    at_smalls : HostBuf           // eps/scale/rms rows + the window's cos/sin rope rows
-    at_smalls_dev : uint64
-    at_q_dev : uint64             // the window's normed+roped q rows
-    at_g_dev : uint64             // gate rows in, attention o rows out (same element, same thread)
-    at_k_dev : uint64             // roped k rows at ABSOLUTE batch positions (windows accumulate)
-    at_v_dev : uint64             // raw v rows at absolute positions
-    at_vraw_dev : uint64          // the v GEMM's window-relative output (device-copied into at_v_dev)
-    at_kv_host : HostBuf          // host-cached k/v readback (k at 0, v at AT_WINDOW*AT_MAX_KV floats)
-    at_bias_dev : uint64          // the biased layer's [q | k | v] projection bias row (hasb), uploaded per layer
-    at_prep_q_set : VkDescriptorSet
-    at_prep_k_set : VkDescriptorSet
-    at_prep_v_set : VkDescriptorSet   // the v bias-add pass (half 0, qk-norm off): a copy plus bias, in place on at_vraw
-    at_attn_set : VkDescriptorSet
-    at_rq_set : VkDescriptorSet      // the o-requant family set (the encoder picks q8k/q8 per window)
-    at_ready : bool
-    // the cm2 flash-attention arm (lazy - first non-gated 64/128-head window on a coopmat2-fa device):
-    // f16 shadows of the roped-k / raw-v planes, the two converts that fill them, the fa set
-    at_k16_dev : uint64
-    at_v16_dev : uint64
-    at_k16cvt_set : VkDescriptorSet
-    at_v16cvt_set : VkDescriptorSet
-    at_fa_set : VkDescriptorSet
-    at_fa_ready : bool
-    // the per-op tier's decode attention block (lazy): per-layer f16 K/V mirrors keyed by the q plane
-    // offset, the token planes the chain writes, the cos|sin row, TokMeta, and the readback
-    // (wo row f32 | raw k row f32 | raw v row f32)
-    dat_layers : table<int64; DatLayer>
-    dat_ready : bool
-    dat_qd : int64
-    dat_kvd : int64
-    dat_dim : int64
-    dat_hs : int64
-    dat_q_dev : uint64
-    dat_kv_dev : uint64
-    dat_attn_dev : uint64
-    dat_aq_dev : uint64
-    dat_as_dev : uint64
-    dat_xb2_dev : uint64
-    dat_cos : HostBuf
-    dat_tok : HostBuf
-    dat_out : HostBuf
 }
 
 var g_gpu : GpuState?
@@ -1420,7 +1247,7 @@ def public vk_ext_roster(phys : VkPhysicalDevice) : array<VkExtEntry> {
             knob = "DASLLAMA_VK_REBAR", off = !g_env_vulkan.vk_rebar,
             rides = "uploads write straight into VRAM; without it every upload stages through host memory"),
         VkExtEntry(name = "maxStorageBufferRange", present = props.limits.maxStorageBufferRange > 0u,
-            rides = "one side of a whole-model driver's K/V mirror slab - a contiguous run of attention layers - binds as one range ({int(props.limits.maxStorageBufferRange >> 20u)} MiB here): every stream's region shares it, so the region count divides each stream's context, and the widest layer's rows bound it; a layer past it declines the driver and the per-op tier serves; a hyper-connection model's mixer inject rows and window panels bind as one range each and decline the seats past it, and a routed layer's hot expert pool binds each plane as one range and keeps its experts on the host past it; the tower driver (the vision and audio towers, the audio fronts and the VAD) binds a tower's gathered weights, its largest scratch buffer, canary's rel table and the VAD's slab as one range each, and declines `shape` past it; the transducer seat (`register_rnnt_gpu`'s Vulkan decode) binds its weight planes and per-clip planes as one range each, and declines `shape` past it; the TTS seats bind each weight slab and each scratch slot as one range and decline a slot past it (the Pocket codec's column slots at a long chunk)"),
+            rides = "one side of a whole-model driver's K/V mirror slab - a contiguous run of attention layers - binds as one range ({int(props.limits.maxStorageBufferRange >> 20u)} MiB here): every stream's region shares it, so the region count divides each stream's context, and the widest layer's rows bound it; a layer past it declines the driver, and the load fails; a hyper-connection model's mixer inject rows and window panels bind as one range each and decline the seats past it, and a routed layer's hot expert pool binds each plane as one range and keeps its experts on the host past it; the tower driver (the vision and audio towers, the audio fronts and the VAD) binds a tower's gathered weights, its largest scratch buffer, canary's rel table and the VAD's slab as one range each, and declines `shape` past it; the transducer seat (`register_rnnt_gpu`'s Vulkan decode) binds its weight planes and per-clip planes as one range each, and declines `shape` past it; the TTS seats bind each weight slab and each scratch slot as one range and decline a slot past it (the Pocket codec's column slots at a long chunk)"),
         VkExtEntry(name = "minStorageBufferOffsetAlignment dividing {RAIL_META_ALIGN} B",
             present = props.limits.minStorageBufferOffsetAlignment > 0ul && RAIL_META_ALIGN % int64(props.limits.minStorageBufferOffsetAlignment) == 0l,
             rides = "the whisper decoder's GEMV records, each bound as a view of the schedule plane at a {RAIL_META_ALIGN}-byte multiple ({int64(props.limits.minStorageBufferOffsetAlignment)} B here); without it the decoder declines `align` and the CPU chain decodes"),
@@ -1577,7 +1404,7 @@ def vk_moe_init : bool {
         g_gpu.subgroup_size = int64(g_vk_dry_cfg.subgroup_size)
         g_gpu.msr = g_vk_dry_cfg.max_storage_range
         g_gpu.weight_budget = g_vk_dry_cfg.vram_mb * 1_000_000l
-
+        vk_mint_dry_adopt()
         return true
     }
     let host_why = vulkan_host_decline()
@@ -1715,10 +1542,7 @@ def vk_moe_init : bool {
     g_gpu.dn_shared_ok = g_gpu.max_wg_bytes >= ROW_SLAB_SMALL_WG_BYTES
     let cap_pinned = g_gpu.max_wg_bytes < pdp.limits.maxComputeSharedMemorySize ? " (DASLLAMA_VK_WG_CAP, under the device's {int(pdp.limits.maxComputeSharedMemorySize)})" : ""
     if (!g_gpu.dn_shared_ok) {
-        set_moe_gpu_dn_route(false)
-        set_moe_gpu_dnd_route(false)
-        set_moe_gpu_attn_route(false)
-        to_log(LOG_INFO, "dasLLAMA vulkan tier: deltanet + prefill-attention chains declined - device shared-memory cap {int(g_gpu.max_wg_bytes)} B{cap_pinned} < the {int(ROW_SLAB_SMALL_WG_BYTES)} B of the add+rms family's small-slab twins; those layers stay on the CPU rail\n")
+        to_log(LOG_INFO, "dasLLAMA vulkan tier: device shared-memory cap {int(g_gpu.max_wg_bytes)} B{cap_pinned} < the {int(ROW_SLAB_SMALL_WG_BYTES)} B of the add+rms family's small-slab twins - the whole-model driver's arm refuses this device\n")
     } elif (g_gpu.max_wg_bytes < ROW_SLAB_WG_BYTES) {
         to_log(LOG_INFO, "dasLLAMA vulkan tier: device shared-memory cap {int(g_gpu.max_wg_bytes)} B{cap_pinned} < the {int(ROW_SLAB_WG_BYTES)} B of the add+rms family's row slab - the family and the attention prep serve from their small-slab twins, rows to {RDEC_AR_SMALL_DIM} wide\n")
     }
@@ -1742,6 +1566,7 @@ def vk_moe_init : bool {
         to_log(LOG_INFO, "dasLLAMA vulkan tier: limits allocs {pdp.limits.maxMemoryAllocationCount} storage-range {pdp.limits.maxStorageBufferRange} desc-storage {pdp.limits.maxDescriptorSetStorageBuffers}\n")
     }
     vk_alt_device_arm()
+    vk_mint_dry_adopt()
     return true
 }
 
@@ -1819,7 +1644,7 @@ def staged_upload(dst : uint64; dst_off : int64; bytes : int64) {
 }
 
 // Stage `total` bytes into `dst` starting at `dst_off`. The arena packs many tensors into one
-// buffer, so it needs the offset; the per-op tier's own planes start at 0. ReBAR buffers skip
+// buffer, so it needs the offset. ReBAR buffers skip
 // staging outright — the CPU writes the mapped VRAM; visibility comes from the next queue submit.
 def upload_region_at(dst : uint64; dst_off : int64; src : uint8 const?; total : int64) {
     let t0 = ref_time_ticks()
@@ -1963,16 +1788,6 @@ def make_stack_shell(base, elems : int64; fmt : int; wqcap, wscap : int64; xfer_
 def ws_floored(bytes : int64) : int64 => max(bytes, 64l)
 
 def ws_range(si : int) : int64 => ws_floored(g_gpu.stacks[si].wsbytes)
-
-// decode/GEMV scratch for one stack (per-stack host bufs + the written 6-binding set). Lazy:
-// only stacks that actually serve GEMV or cls dispatches pay for it — dense-GEMM planes never do.
-def ensure_gemv_scratch(si : int) {
-    if (g_gpu.stacks[si].gemv_made) {
-        return
-    }
-    make_gemv_scratch(g_gpu.stacks[si])
-    g_gpu.stacks[si].gemv_made = true
-}
 
 //! a GEMV scratch set - a stack's or an arena's: the region meta, the activation's quants and scales, the readback staging, the device y
 def private make_gemv_scratch(var o : auto(TT)) {
@@ -2123,17 +1938,25 @@ def vk_pinned_free(b : PinnedBuf) {
 //! MoeGpuHostBytesFn: the host-visible bytes the tier holds now
 def vk_host_bytes : int64 => g_gpu == null ? 0l : g_gpu.host_bytes
 
-var private g_vk_mint_dry_was = false   //! the live tier's dry flag as the mint found it
+var private g_vk_mint_dry_was = false   //! the tier's dry flag as the mint's span found it
+var private g_vk_mint_dry_span = false   //! inside a mint's span: a tier made during it is taken dry (`vk_mint_dry_adopt`)
 
 //! MoeGpuMintDryFn: the live tier's walk dry for the mint's span (every device-side site skips its allocation and its upload); the flag goes back as it was
 def vk_mint_dry(on : bool) {
-    return if (g_gpu == null)
+    let was_span = g_vk_mint_dry_span
+    g_vk_mint_dry_span = on
     if (on) {
-        g_vk_mint_dry_was = g_gpu.dry
-        g_gpu.dry = true
-    } else {
+        vk_mint_dry_adopt()
+    } elif (was_span && g_gpu != null) {
         g_gpu.dry = g_vk_mint_dry_was
     }
+}
+
+//! a tier made (or found) inside a mint's span records its own dry flag and walks dry until the span ends
+def private vk_mint_dry_adopt {
+    return if (!g_vk_mint_dry_span || g_gpu == null)
+    g_vk_mint_dry_was = g_gpu.dry
+    g_gpu.dry = true
 }
 
 // The resident-accept arithmetic, shared by the upload path and the slice replay's would-accept
@@ -2192,31 +2015,6 @@ def vk_moe_upload_stack(wq : uint8 const?; ws : uint8 const?; woff : int64; n : 
         upload_region(g_gpu.stacks[si].wsbuf, ws, wsbytes)
     }
     g_gpu.resident_bytes += wqbytes + wsbytes
-    return true
-}
-
-//! MoeGpuFfnBiasFn: the routed experts' gate and up bias planes, every routed layer's rows in layer order, resident beside the
-//! stacks for the biased act (`Q8ActRqB`); the form's `bias_off` names a layer's row base in them
-def vk_moe_upload_ffn_bias(gb : array<float>; ub : array<float>) : bool {
-    if (!vk_moe_init() || empty(gb) || length(gb) != length(ub)) {   // the tier's init is the gate, as the stacks' upload has it: a want pin is the walk's, not the seat's
-        return false
-    }
-    let bytes = long_length(gb) * 4l
-    if (!vk_range_ok(bytes)) {   // each bias plane binds whole in every act set that reads it
-        to_log(LOG_WARNING, "dasLLAMA vulkan tier: the routed experts' bias planes ({bytes} bytes each) pass the device's storage range {vk_max_storage_range()} - the biased act stays on the host\n")
-        return false
-    }
-    if (g_gpu.resident_bytes + 2l * bytes > carved_budget()) {
-        return false
-    }
-    if (!g_gpu.dry) {
-        g_gpu.ffn_gb_dev = make_device_buf(bytes)
-        g_gpu.ffn_ub_dev = make_device_buf(bytes)
-        upload_region(g_gpu.ffn_gb_dev, unsafe(addr<uint8 const?>(gb[0])), bytes)
-        upload_region(g_gpu.ffn_ub_dev, unsafe(addr<uint8 const?>(ub[0])), bytes)
-    }
-    g_gpu.ffn_bias_bytes = bytes
-    g_gpu.resident_bytes += 2l * bytes
     return true
 }
 
@@ -2373,26 +2171,13 @@ def vk_drop_model_state {
     g_gpu.af_gate_sets |> clear()
     g_gpu.af_up_sets |> clear()
     g_gpu.af_down_sets |> clear()
-    g_gpu.ffn_cmds |> clear()
-    g_gpu.qkv_cmds |> clear()
-    g_gpu.dat_layers |> clear()
-    g_gpu.tail_cmds |> clear()
-    g_gpu.span_layers |> clear()
     g_gpu.tail_pending_key = -1l
-    g_gpu.tail_xout = null
-    g_gpu.span_key = -1l
-    g_gpu.span_nl = 0l
-    g_gpu.span_form = 0l
-    g_gpu.dnd_steps |> clear()
     delete g_gpu.heat_pools
     g_gpu.ar_ready = false
     g_gpu.af_ready = false
     g_gpu.rks_ready = false
     g_gpu.da_ready = false
     g_gpu.ffn_ready = false
-    g_gpu.ffn_gb_dev = 0ul
-    g_gpu.ffn_ub_dev = 0ul
-    g_gpu.ffn_bias_bytes = 0l
     g_gpu.ffn_rex = HostBuf()
     g_gpu.batch_ready = false
     g_gpu.batch_acts_cls_ready = false
@@ -2401,9 +2186,6 @@ def vk_drop_model_state {
     g_gpu.comb_ready = false
     g_gpu.batch_actf16_b_gb = 0ul   // the biased-act sets bind the dropped model's bias plane: a handle value the next model reuses must not revive them
     g_gpu.stream_ready = false
-    g_gpu.dat_ready = false
-    g_gpu.tail_ready = false
-    g_gpu.at_fa_ready = false
     g_gpu.xf_ready = false
     g_gpu.xf_cmds |> clear()   //! the commands themselves went with model_cmds / model_xcmds above
     g_gpu.xf_vals |> clear()
@@ -2414,9 +2196,7 @@ def vk_drop_model_state {
     g_gpu.dn_ready = false
     g_gpu.dn_cls_ready = false
     g_gpu.dnd_ready = false
-    g_gpu.at_ready = false
     g_gpu.ffn_pend_s2 = -1
-    g_gpu.ffn_pend_bytes = 0l
     g_gpu.resident_bytes = 0l
 }
 
@@ -2694,9 +2474,6 @@ let RKS_MAX_KVD = 1_024l
 let RKS_MAX_CTX = 4_096l   // K/V mirror rows in the standalone-kernel scratch
 let KV_READBACK_ROWS = 256l   // bulk mirror->host hydration chunk (rows per submit)
 
-// ensure_rks_state / ensure_da_state / vk_rope_kv_store / vk_decode_attn moved to
-// dasllama_vulkan_seams (the class rail).
-
 // ===== resident-driver state + the fill-meta family (the driver itself is decode/prefill) =====
 // One cb/token: residual + KV mirror stay device-side, host only uploads x + rope row, reads logits.
 // v1 re-records per token (still 1 submit). Activations quantized on-device before each GEMV.
@@ -2936,6 +2713,7 @@ struct RDec {
     // the hybrid (deltanet) form: geometry + the buffers every recurrent layer shares
     hybrid : bool
     dn_cd, dn_kd, dn_di, dn_nvh, dn_nkh, dn_ds, dn_dconv : int64
+    dn_decay_grows : bool   //! some recurrent head's `a` is positive: its decay passes 1, its state grows past the chunked scan's f16 pairs
     dn_ba_f32 : bool              //! beta/alpha rows come as f32 in the file (dn_ba_dev, f32 on the device) rather than arena planes
     dn_zsig : bool                //! the deltanet out-gate is sigmoid(z): the step kernel's `ZSIG` stamp serves (qwen4exp)
     dn_proj_dev : uint64          // [cd + di] floats: the fused qkv row, the z row at cd
@@ -3019,6 +2797,7 @@ struct RDec {
     v_cmd_unsplit : array<VkCommandBuffer>
     v_recorded : array<bool>
     v_rail : NRail = NRail.unasked   //! the verify's form on the armed model: the head, the N-row rail and the head planes' N-column leaves, decided once
+    v_why : string   //! why the verify rail declined ("" where it built)
     verify_rows : int64           //! the rows one stream's verify steps at once: the round's depth plus one, within `nb` (0 = the head off or the verify uninstalled)
     roll_dev : uint64             //! the verify's rollback scratch: a row per verify row the round can reject past (`roll_rows` = `verify_rows` - 1), each row every recurrent layer's slot state and ring pair in layer order (`RLayer.roll_off`); 0 = none
     roll_rows : int64
@@ -3084,12 +2863,9 @@ struct RDec {
     // the pre-step's projection on device (cm2 route): the per-layer model projection as an f16 mirror [layers*ple x dim],
     // its [ple] norm row, the window's f16 embedding rows and the projected [np x layers*ple] plane, and the three steps' sets
     ple_gpu : bool
-    ple_wp_dev, ple_pnorm_dev : uint64   //! the projection's own rows (bf16 halves under `ple_wp_bf16`, else f32) and its norm row
+    ple_wp_dev, ple_pnorm_dev : uint64   //! the projection - the image's f16 rows as they sit, the token GEMV's and the window tile's one form - and its norm row
     ple_wp_bytes : int64
-    ple_wp_bf16 : bool
-    ple_w16_dev : uint64                 //! the window's f16 panel of the projection, rewritten every window (0 where no f16 tile serves it)
-    ple_w16_bytes : int64
-    pf_ple_wcvt_set : VkDescriptorSet    //! the panel's conversion off the own rows
+    ple_tile : bool                      //! the window projects on an f16 tile over `ple_wp_dev`; false = the router GEMV
     pf_plexf, pf_plep : uint64
     pf_ple_cvt_set, pf_ple_gemm_set, pf_ple_ar_set : VkDescriptorSet
     //! the token command's half of the pre-step: the projected [layers*ple] row and the two steps' sets (the f16 GEMV over the embedded row, the per-slice finish)
@@ -3121,8 +2897,6 @@ struct RDec {
     pf_cmd : VkCommandBuffer
     pf_cmd_ring : array<VkCommandBuffer>
     emb_blk : int64 = -1l              //! the token table's arena block (`vk_rdec_set_emb`): -1 = no quantized table placed
-    emb_f32 : uint64                   //! an F32/F16/BF16 table's exact rows uploaded whole (`vk_rdec_upload_emb_f32`): 0 = none
-    emb_f32_bytes : int64
     emb_fmt : int                      //! ... its format, the gather's stamp (`emb_cls_ensure`)
     emb_scale : float                  //! ... and the embed scale the one-row command's gather applies
     tok_ids_host : HostBuf             //! the token commands' ids a row, read by their gathers where a row brings one (`EMB_ID_HOST` = the row below)
@@ -3222,6 +2996,7 @@ struct RDec {
     s_ple_commit : VkDescriptorSet      //! the panel's rows into the ring's slots after the rows
     @exact_size v_seg : array<VkCommandBuffer>   //! the split command's verify segments per (region, row count), `nseg` each, recorded at the first verify of that count
     @exact_size v_seg_recorded : array<bool>
+    @exact_size n_seg : array<VkCommandBuffer>   //! the split command's N-row token segments per row count, `nseg` each, recorded with `tok_n_recorded`
     s_hc_init, s_hc_norm, s_hc_inj, s_hc_xnrq, s_hc_lorq, s_hc_mix : VkDescriptorSet
     s_hc_comb_a, s_hc_comb_f : VkDescriptorSet   //! the scatter after the attention head (the wo row) and after the FFN (the shared row plus the host's routed sum)
     //! the n-gram side input before layer `ngram_layer`'s attention mixer (`vk_rdec_set_ngram`)
@@ -3627,42 +3402,17 @@ let VHB_Y2 = 0x8u         // batch_y2 (up / z / k out)
 let VHB_HQ = 0x10u        // hq+hs requant image
 let VHB_COMB = 0x20u      // combine weight/bucket planes
 let VHB_CY = 0x40u        // combine accumulator
-let VHB_SM = 0x80u        // smalls image (dn/at)
-let VHB_ST = 0x100u       // dn recurrent state
-let VHB_WS = 0x200u       // dn o-row scratch
-let VHB_ATQ = 0x400u      // at deinterleaved q rows
-let VHB_ATG = 0x800u      // at gate/o rows
-let VHB_ATK = 0x1000u     // at roped-k panel
-let VHB_ATV = 0x2000u     // at v panel (absolute positions)
-let VHB_VRAW = 0x4000u    // at raw-v window
 let VHB_XF = 0x8000u      // the cm2 expert chain's f32 activation rows (batch_xf_dev)
-let VHB_ATK16 = 0x10000u  // at roped-k f16 shadow (the fa tile's K)
-let VHB_ATV16 = 0x20000u  // at v f16 shadow (the fa tile's V)
-let VHB_ATBIAS = 0x40000u // at projection bias row (the biased layer's [q | k | v])
 
 // serial-seam region bits (decode GEMV preps, arena + standalone seams) — third namespace, same rail
 let VHG_META = 0x1u       // ffn/dn params staged to device
-let VHG_SM = 0x2u         // dn smalls image (β/γ + parity ring)
 let VHG_Y1 = 0x4u         // gate / qkv / q out
 let VHG_Y2 = 0x8u         // up / z / k out
 let VHG_Y3 = 0x10u        // v out (qkv group, rope v mirror)
 let VHG_HQ = 0x20u        // hq+hs requant image
-let VHG_ST = 0x40u        // dn recurrent state (in place)
-let VHG_WS = 0x80u        // dn o scratch (oq+os)
 let VHG_X = 0x100u        // add_rms residual x (in place)
 let VHG_YO = 0x200u       // the host-bound result plane (the DMA source)
-let VHG_XRES = 0x400u     // the decode FFN tail's residual row (the combine's out, the add-rms's in)
-let VHG_XB = 0x800u       // the tail's normed row
-let VHG_ACTS = 0x1000u    // the tail's requant target: the next layer's q-stack acts image
 
-// the decode span's own regions - above every VHZ/VHG bit (VHZ_SK, 0x40000, is the highest), so an edge
-// of the span aliases nothing (a collision would only cost a spurious barrier; a MISSED edge is the hazard)
-let VHS_X = 0x80000u      // the residual row across the span
-let VHS_XB = 0x100000u     // the span's normed row
-let VHS_ACTS = 0x200000u   // an attention feed image (the next layer's q-stack xq/xs)
-let VHS_GACTS = 0x400000u  // the gate/up feed images
-let VHS_LOG = 0x800000u   // the router logits
-let VHS_META = 0x1000000u  // the three stacks' slot metas + the combine weights
 let VHZ_SK = 0x40000u     // cm2 split-k partial planes (the reduce's input scratch), and a block codec's f16 shadow — shares the VHZ namespace with the roles it interleaves
 let VHZ_DNP = 0x80000u    // deltanet projection row: the qkv half (the z half rides VHZ_DNZ, so the two GEMVs co-run)
 let VHZ_DNST = 0x100000u  // deltanet per-layer state (in place)
@@ -3707,19 +3457,6 @@ struct SetBits {
 //! zero row.
 def vkd_census_seed(kernel : string; rmask, wmask : uint) {
     g_kernel_access[kernel] = uint2(rmask, wmask)
-}
-
-// declare the region bits sitting at each of a set's 6 bindings (0 = untracked); a set must be
-// declared before hz_dispatch can serve it — the strict rail panics on an undeclared set
-def hz_set_bits(set_ : VkDescriptorSet; b0, b1, b2, b3, b4, b5 : uint) {
-    var sb : SetBits
-    sb.b[0] = b0
-    sb.b[1] = b1
-    sb.b[2] = b2
-    sb.b[3] = b3
-    sb.b[4] = b4
-    sb.b[5] = b5
-    g_set_bits[intptr(set_)] = sb
 }
 
 // ===== the class-kernel dispatch rail ([vk_dispatch]-generated code calls these) =====
@@ -4845,52 +4582,10 @@ def submit_wait(var raw : VkCommandBuffer) {
     wait_fence()
 }
 
-// refresh a stack's mapped class-GEMV regions, one (rel_wblock, xblock) pair per ROW (cnt > 1
-// regions expand so output lands row-major); n/d/nreg/ybase ride the GemvArgs push instead
-def fill_stack_sched_rows(si : int; offs : int64 const?; nregions : int64; nrows, xnb : int64) {
-    assert(nrows * 2l * 4l <= META_BYTES, "dasLLAMA vulkan tier: FFN regions exceed capacity")
-    let unit = kq_unit(g_gpu.stacks[si].fmt)
-    unsafe {
-        var mp = reinterpret<uint?>(g_gpu.stacks[si].meta.mapped)
-        for (r in range64(nregions)) {
-            let rel = offs[r * 3l] - g_gpu.stacks[si].base
-            let row0 = offs[r * 3l + 1l]
-            let cnt = offs[r * 3l + 2l]
-            assert(rel % unit == 0l, "dasLLAMA vulkan tier: unaligned region offset")
-            for (i in range64(cnt)) {
-                mp[(row0 + i) * 2l] = uint(rel / unit)
-                mp[(row0 + i) * 2l + 1l] = uint((row0 + i) * xnb)
-            }
-        }
-    }
-}
-
-def fill_stack_acts(si : int; xqp : int8 const?; xsp : float const?; xq_bytes : int64) {
-    assert(xq_bytes <= XQ_BYTES, "dasLLAMA vulkan tier: dispatch exceeds scratch capacity")
-    assert(g_gpu.stacks[si].gemv_made, "dasLLAMA vulkan tier: a stack fill before its GEMV scratch was made")
-    let unit = kq_unit(g_gpu.stacks[si].fmt)
-    unsafe {
-        memcpy(g_gpu.stacks[si].xq.mapped, reinterpret<void?>(xqp), xq_bytes)
-        memcpy(g_gpu.stacks[si].xs.mapped, reinterpret<void?>(xsp), (xq_bytes / unit) * 4l)
-    }
-}
-
 // ===== the decode attention block's per-layer mirrors =====
 
 
 let DAT_KEY_FMTS = 32l
-
-def dat_key(woq : int64; fq : int) : int64 => woq * DAT_KEY_FMTS + int64(fq)
-
-//! The layer's decode-block state exists after this, its f16 K/V mirror allocated on first sight
-//! (keyed by `dat_key` - the identity both the prefill chain and the decode block carry).
-[cold_path]   // once per layer: the mirror pair
-def dat_layer_ensure(key, kvd : int64) {
-    if (!key_exists(g_gpu.dat_layers, key)) {
-        let bytes = DAT_MIRROR_ROWS * kvd * 2l
-        g_gpu.dat_layers |> insert(key, DatLayer(k_mir = make_call_buf(bytes), v_mir = make_call_buf(bytes), cnt = 0l))
-    }
-}
 
 // ===== the FFN mid-chain state (shared by the decode-GEMV and batch arms) =====
 

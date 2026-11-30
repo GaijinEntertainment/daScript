@@ -29,7 +29,6 @@ require dasllama/dasllama_tower
 //! The whisper ASR-decoder Vulkan driver, q8-native: the per-window cross-KV and the decode step, each the shared body
 //! (`dasllama_asr_dec_chains`) on the decoder's own Vulkan rail; the Metal ASR-decoder driver fills the same hooks on an Apple build.
 
-var private g_wd_env = true
 var private g_wd_declines : VkDeclineCounter
 var private g_wd_windows = 0l
 var private g_wd_handoffs = 0l   //! cross-KV windows whose encoder rows came device to device off the tower's plane
@@ -98,26 +97,17 @@ var private g_wd_window_uid = 0ul     //! the live window: ONE DecoderState at a
 var private g_wd_window_live = false
 
 //! Engage / decline counters: `windows` = cross-KV windows served, `steps` = decode batches, `tokens` = rows across them,
-//! `declines` = every decline but the knob's (a pinned-off driver is policy, not a failure), `handoffs` = the served windows
-//! whose encoder rows came off the tower's device plane, no host upload.
-def vulkan_wdec_stats : tuple<windows : int64; steps : int64; tokens : int64; declines : int64; handoffs : int64> {
-    let policy = (g_wd_declines.counts?["{WdecDecline.knob}"] ?? 0l)
-    return (windows = g_wd_windows, steps = g_wd_steps, tokens = g_wd_tokens, declines = g_wd_declines.total - policy, handoffs = g_wd_handoffs)
-}
+//! `declines` = every decline, `handoffs` = the served windows whose encoder rows came off the tower's device plane, no host
+//! upload.
+def vulkan_wdec_stats : tuple<windows : int64; steps : int64; tokens : int64; declines : int64; handoffs : int64>
+    => (windows = g_wd_windows, steps = g_wd_steps, tokens = g_wd_tokens, declines = g_wd_declines.total, handoffs = g_wd_handoffs)
 
 //! The declines-by-reason table (a copy), keyed by `WdecDecline` value names.
 def vulkan_wdec_declines : table<string; int64> => <- clone_to_move(g_wd_declines.counts)
 
-//! Test A/B seat: pin the ASR-decoder driver on / off in-process (the env knob's setter twin).
-def set_vulkan_wdec(on : bool) {
-    g_wd_env = on
-}
-
-def vulkan_wdec_on : bool => g_wd_env
-
 [cold_path]
 def private wd_decline(why : WdecDecline) : bool {
-    let words = wdec_decline_words(why, "Vulkan", "the decoder knob is off (DASLLAMA_VK_WDEC=0 or set_vulkan_wdec(false))", VK_DECLINE_WORDS_DEVICE, VK_DECLINE_WORDS_MEMORY)
+    let words = wdec_decline_words(why, "Vulkan", VK_DECLINE_WORDS_DEVICE, VK_DECLINE_WORDS_MEMORY)
     return g_wd_declines |> note("the whisper decoder", "{why}", "the decoder leaves the device - a CPU image decodes on the CPU chain, a Vulkan image refuses: {words}")
 }
 
@@ -220,18 +210,21 @@ def private wd_upload_weights(w : WhisperModel) {
 }
 
 let private WD_PIECE = "vk.wdec"   //! the whisper decoder's q8 pieces' prefix, in the encoder tower's device block
+let private WD_WQ_PIECE = "vk.wdec.wq"   //! ... its quants piece and its scales piece, `tower_bake_q8`'s names under the prefix
+let private WD_WS_PIECE = "vk.wdec.ws"
 
-//! whisper's Vulkan device block (`#tower-dev-block`): the encoder tower's pieces, then the decoder's q8 regions gathered
+//! whisper's Vulkan device block (`#tower-dev-block`) off the GEMMs' source form `src`: the encoder tower's pieces, then the
+//! decoder's q8 regions (`src.xq` / `src.xs16`)
 [cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
-def private vulkan_whisper_bake(w : WhisperModel; var b : TowerDevBuild) : bool {
-    vulkan_audio_tower_bake_into(w.enc, b)
+def private vulkan_whisper_bake(w : WhisperModel; src : TowerSrc; var b : TowerDevBuild) : bool {
+    vulkan_audio_tower_bake_into(w.enc, src, b)
     var inscope regions <- wdec_regions(w)
-    tower_bake_q8(b, WD_PIECE, w.dqblob, w.dqscales, regions)
+    tower_bake_q8(b, WD_PIECE, src.xq, src.xs16, regions)
     return true
 }
 
-//! whisper's Vulkan chains serve the encoder's lane (`q8`, else exact beside the q8 decoder): the encoder's and the decoder's knobs on
-def private vulkan_whisper_serves_model(q8 : bool) : bool => g_wd_env && vulkan_whisper_tower_serves(q8)
+//! whisper's Vulkan chains serve the encoder's lane (`q8`, else exact beside the q8 decoder)
+def private vulkan_whisper_serves_model(q8 : bool) : bool => vulkan_whisper_tower_serves(q8)
 
 [cold_path]
 def private wd_upload_norms(w : WhisperModel) {
@@ -324,7 +317,9 @@ def private vulkan_whisper_cross_kv(w : WhisperModel; var ds : DecoderState; enc
     let uid = wdec_uid(ds)
     g_wd_window_live = false
     ds.gpu_kv_gen = 0l
-    return false if (!wdec_gate(w, g_wd_env, TowerDev.vulkan, $(why : WdecDecline) => wd_decline(why)))
+    return false if (!wdec_gate(w, !cpu_flavor_pinned(), TowerDev.vulkan, $(why : WdecDecline) {
+        return (why == WdecDecline.flavor && tower_foreign_image(TowerDev.vulkan, "the whisper decoder", w.enc.dev_backend, vulkan_tower_on())) || wd_decline(why)
+    }))
     return wd_decline(WdecDecline.device) if (!vulkan_tower_arms())
     return wd_decline(WdecDecline.align) if (!vk_rail_view_aligned())
     if (!wd_attach(w)) {
@@ -349,6 +344,11 @@ def private vulkan_whisper_cross_kv(w : WhisperModel; var ds : DecoderState; enc
     g_wd_window_live = true
     wdec_announce(r.served_said, "vulkan", r.g) if (!r.served_said)
     return true
+}
+
+//! the Vulkan image's token-table rows (`WhisperTeRowsGpuFn`): the q8 table the logits GEMV reads, in the decoder's pieces
+def private vulkan_whisper_te_rows(w : WhisperModel; toks : int const?; n : int64; var dst : float?) {
+    whisper_te_rows_halves(w, WD_WQ_PIECE, WD_WS_PIECE, toks, n, dst)
 }
 
 [hot_path, arch(at = "../ARCHITECTURE_GPU_TOWER_RAIL.md#whisper-decoder")]
@@ -465,7 +465,7 @@ def set_vulkan_rnnt(on : bool) : bool {
 [cold_path]
 def private rv_decline(why : RnntDevDecline) : bool {
     let words = rnnt_dev_decline_words(why, "Vulkan", "the transducer knob is off (DASLLAMA_VK_RNNT=0 or set_vulkan_rnnt(false))", VK_DECLINE_WORDS_DEVICE, VK_DECLINE_WORDS_MEMORY)
-    return g_rv_declines |> note("the transducer decode", "{why}", "the decode stays on the CPU loop: {words}")
+    return g_rv_declines |> note("the transducer decode", "{why}", "the decode declines: {words}")
 }
 
 [cold_path]
@@ -775,8 +775,8 @@ def vulkan_ctc_stats : tuple<heads : int64; handoffs : int64; uploads : int64; d
 
 [cold_path]
 def private cv_decline(why : CtcDevDecline) : bool {
-    let words = ctc_dev_decline_words(why, "Vulkan", VK_DECLINE_WORDS_TOWER_KNOB, VK_DECLINE_WORDS_DEVICE, VK_DECLINE_WORDS_MEMORY)
-    return g_cv_declines |> note("the CTC head", "{why}", "the head stays on the CPU: {words}")
+    let words = ctc_dev_decline_words(why, "Vulkan", VK_DECLINE_WORDS_DEVICE, VK_DECLINE_WORDS_MEMORY)
+    return g_cv_declines |> note("the CTC head", "{why}", "the head declines: {words}")
 }
 
 [cold_path]
@@ -892,7 +892,7 @@ def private vulkan_gigaam_ctc(m : GigaamModel; var st : GigaamState; n_frames : 
     if (!vulkan_tower_on()) {
         return cv_decline(CtcDevDecline.knob)
     }
-    if (m.dev_backend != TowerDev.vulkan) {
+    if (!tower_own_image(TowerDev.vulkan, "GigaAM's CTC head", m.dev_backend, vulkan_tower_on())) {
         return cv_decline(CtcDevDecline.flavor)
     }
     let d = m.d_model
@@ -955,6 +955,7 @@ def vulkan_asr_dec_install_of(fam : TowerAudioFamily) {
         if (fam == TowerAudioFamily.whisper) {
             register_whisper_cross_kv_gpu(@@vulkan_whisper_cross_kv)
             register_whisper_decode_gpu(@@vulkan_whisper_decode)
+            register_whisper_te_rows_gpu(TowerDev.vulkan, @@vulkan_whisper_te_rows)
             register_whisper_flavor(TowerDev.vulkan, @@vulkan_whisper_serves_model, @@vulkan_whisper_bake)
         } elif (fam == TowerAudioFamily.gigaam) {
             register_gigaam_gpu_ctc(@@vulkan_gigaam_ctc)
@@ -973,7 +974,6 @@ def vulkan_asr_dec_install {
 
 [init]
 def dasllama_vulkan_asr_dec_register {
-    g_wd_env = g_env_vulkan.vk_wdec
     g_rv_env = g_env_vulkan.vk_rnnt
     register_vk_drop_hook(@@wd_forget)
     register_vk_drop_hook(@@rv_forget)

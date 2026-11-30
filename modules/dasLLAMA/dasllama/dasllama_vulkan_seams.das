@@ -11,11 +11,11 @@ require dasllama/dasllama_vulkan_common
 require dasllama/dasllama_vulkan_classes
 require dasllama/dasllama_gpu_tier
 
-// The single-op resident-driver seams (vk_add_rms / vk_rope_kv_store / vk_decode_attn) on the
+// The single-op seams the kernel tests call (vk_add_rms / vk_rope_kv_store / vk_decode_attn) on the
 // CLASS rail: generated per-class sets + push-constant params — no meta buffers.
 // Scratch buffers live on g_gpu (dasllama_vulkan_common); this module owns their class sets.
 
-// residual-stream scratch for the add+rms kernel (lazy — only a resident-driver run creates it)
+// residual-stream scratch for the add+rms kernel (lazy — only a vk_add_rms call creates it)
 def private ensure_ar_state {
     if (g_gpu.ar_ready) {
         return

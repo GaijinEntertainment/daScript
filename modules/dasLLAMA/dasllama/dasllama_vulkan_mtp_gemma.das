@@ -12,7 +12,6 @@ require dasllama/dasllama_math   // grow_resize - the scratch sizing
 require dasllama/dasllama_kqformat
 require dasllama/dasllama_gemm_schema   // Q8_BLOCK_ELEMS - the activation scale rows
 require dasllama/dasllama_mtp_gemma
-require dasllama/dasllama_layout   // q8_repack - the drafter's q8 planes off the GGUF blocks
 require dasllama/dasllama_gpu_math   // ACT_GELU
 require dasllama/dasllama_gpu_kernels_common   // gk_rope_kv_args, GkQkRmsArgs
 require dasllama/dasllama_gpu_resident   // the tier's assistant seams: the bind, the N-row verify, the commit, the rope row
@@ -164,7 +163,7 @@ def private vk_buffers_release(var g : GemmaDrafterVk) {
 def private vk_classes_ok(fmt : KqFmt; dt : KVDtype; slabs : array<DaSlab>) : bool {
     var ok = (ensure_cls_ar_rq_b() && ensure_cls_dn_rq() && ensure_q8_actrq_cls() && ensure_qk_rms_cls() && ensure_rope_kv_cls()
         && gemv_cls_ensure(int(fmt)) && ensure_cls_argmax_part() && ensure_cls_argmax_fin()
-        && (g_rd.emb_blk >= 0l ? emb_cls_ensure(g_rd.emb_fmt) : ensure_emb_gather_f32_cls())
+        && (g_rd.emb_blk < 0l || emb_cls_ensure(g_rd.emb_fmt))
         && (dt != KVDtype.tq4 || (ensure_kv_tq4_store_cls() && ensure_kv_tq4_unrot_cls())))
     for (sl in slabs) {
         ok = ok && da_attn_stamp_ensure(dt, sl)
@@ -180,7 +179,7 @@ def private vk_trunk_facts() : DrafterTrunk {
     f.served = moe_gpu_resident_active() && g_rd != null && g_rd.ready
     return <- f if (!f.served)
     f.hc = g_rd.hc
-    f.emb_table = g_rd.emb_blk >= 0l || g_rd.emb_f32 != 0ul
+    f.emb_table = g_rd.emb_blk >= 0l
     f.assist_rows = gpu_resident_assist_rows()
     f.own_kv <- [for (ly in g_rd.layers); ly.mir_idx >= 0l && !ly.kv_shared]
     return <- f
@@ -213,22 +212,12 @@ def private vk_drafter_init(dr : GemmaDrafter; var g : GemmaDrafterVk) : bool {
     if (!vk_classes_ok(dr.fmt, dt, slabs)) {
         return false
     }
-    var @exact_size quants : array<uint8>
-    var @exact_size scales : array<uint16>
-    var tensors <- q8_tensors(dr)
-    var bases <- q8_repack(dr.blob, tensors, quants, scales)
-    delete tensors
-    let made = vk_buffers_make(dr, g, quants, scales)
-    delete quants
-    delete scales
-    if (!made) {
-        delete bases
+    if (!vk_buffers_make(dr, g)) {
         delete slabs
         vk_buffers_release(g)
         return false
     }
-    g.gemvs <- vk_gemvs_make(dr, g, bases)
-    delete bases
+    g.gemvs <- vk_gemvs_make(dr, g, dr.dev_base)
     vk_sets_make(dr, g, slabs)
     delete slabs
     let ncmd = g_rd.regions * (DRAFT_K_MAX + 1l)
@@ -241,20 +230,20 @@ def private vk_drafter_init(dr : GemmaDrafter; var g : GemmaDrafterVk) : bool {
     return true
 }
 
-//! the drafter's weight planes (the repacked q8 `quants` / `scales`, the f32 blob) and scratch on the device and its host
-//! buffers; false where the card has no room
-def private vk_buffers_make(dr : GemmaDrafter; var g : GemmaDrafterVk; quants : array<uint8>; scales : array<uint16>) : bool {
+//! the drafter's weight planes (its image's device-form `dq` / `ds`, the f32 blob) copied onto the device, its scratch and its
+//! host buffers; false where the card has no room
+def private vk_buffers_make(dr : GemmaDrafter; var g : GemmaDrafterVk) : bool {
     g.fmt = dr.fmt
     var oom = false
-    g.wqb = long_length(quants)
-    g.wsb = long_length(scales) * 2l
+    g.wqb = long_length(dr.dq)
+    g.wsb = long_length(dr.ds)
     g.fblob_bytes = long_length(dr.fblob) * 4l
     if (!vk_range_ok(max(max(g.wqb, g.wsb), max(g.fblob_bytes, dr.vocab * 4l)))) {   //! each plane binds whole in every GEMV set it feeds
         to_log(LOG_WARNING, "dasLLAMA gemma drafter: a plane (quants {g.wqb} bytes, scales {g.wsb}, f32 rows {g.fblob_bytes}, logits {dr.vocab * 4l}) passes the device's storage range {vk_max_storage_range()}\n")
         return false
     }
-    g.wq = vk_dev_from(oom, unsafe(addr<uint8 const?>(quants[0])), g.wqb)
-    g.ws = vk_dev_from(oom, unsafe(addr<uint8 const?>(scales[0])), g.wsb)
+    g.wq = vk_dev_from(oom, unsafe(addr<uint8 const?>(dr.dq[0])), g.wqb)
+    g.ws = vk_dev_from(oom, unsafe(addr<uint8 const?>(dr.ds[0])), g.wsb)
     g.fblob = vk_dev_from(oom, unsafe(addr<uint8 const?>(dr.fblob[0])), g.fblob_bytes)
     let qdm = dr.n_heads * g.hs_mx
     let cat_n = 2l * dr.tdim
@@ -327,16 +316,12 @@ def private vk_sets_make(dr : GemmaDrafter; var g : GemmaDrafterVk; slabs : arra
     g.s_rope = set_rope_kv_cls(fixed_array(g.q, g.q, g.q, g.q, g.q, g.q, g.cos.buf, g.cos.buf, g.tok.buf),
         fixed_array(qdm * 4l, qdm * 4l, qdm * 4l, qdm * 4l, qdm * 4l, qdm * 4l, cosb, cosb, TOK_META_BYTES),
         fixed_array(B_Q, B_Q, B_Q, B_Q, B_Q, 0u, B_COS, B_COS, 0u))
-    if (g_rd.emb_blk >= 0l) {
-        g.s_emb = emb_cls_set(g_rd.emb_fmt, arena_planes(g_rd.emb_fmt, g_rd.emb_blk), g.ids, 16l, B_IDS, g.cat, cat_n * 4l, g.cat, cat_n * 4l, B_CAT)
-    } else {
-        g.s_emb = emb_f32_set(g_rd.emb_f32, g_rd.emb_f32_bytes, g.ids, 16l, B_IDS, g.cat, cat_n * 4l, g.cat, cat_n * 4l, B_CAT)
-    }
+    g.s_emb = emb_cls_set(g_rd.emb_fmt, arena_planes(g_rd.emb_fmt, g_rd.emb_blk), g.ids, 16l, B_IDS, g.cat, cat_n * 4l, g.cat, cat_n * 4l, B_CAT)   //! the attach wants the table on the device (`emb_table`)
     g.s_pick_part = set_cls_argmax_part(fixed_array(g.logits, g.pmax, g.pid), fixed_array(dr.vocab * 4l, pbytes, pbytes), fixed_array(B_LOG, B_LOG, B_LOG))
     g.s_pick_fin = set_cls_argmax_fin(fixed_array(g.pmax, g.pid, g.ids), fixed_array(pbytes, pbytes, 16l), fixed_array(B_LOG, B_LOG, B_IDS))
     g.s_attn |> reserve(dr.n_layers)
     for (l in range64(dr.n_layers)) {
-        let L & = unsafe(g_rd.layers[dr.kv_layer[l]])
+        let L & = unsafe(g_rd.layers[dr.kv.layer[l]])
         let (kmir, vmir) = rd_slab(L)
         let mirb = rd_mir_bytes()
         g.s_attn |> push(da_attn_stamp_set(dt, slabs[l],
@@ -371,7 +356,7 @@ def private vk_encode_layer(var g : GemmaDrafterVk; dr : GemmaDrafter; raw : VkC
     let hs = dr.hs[l]
     let qd = dr.n_heads * hs
     let kv_mul = dr.n_heads / dr.kvh[l]
-    let L & = unsafe(g_rd.layers[dr.kv_layer[l]])
+    let L & = unsafe(g_rd.layers[dr.kv.layer[l]])
     let dt = g_rd.kv_dt
     gemv_site(g, raw, h, g_layer(l, 0))
     var pcn = GkQkRmsArgs(hs = uint(hs), nh = uint(dr.n_heads), nkvh = 0u, qstride = uint(qd), qwoff = uint(dr.q_norm_offs[l]), eps = dr.eps, qhs = uint(hs))
@@ -423,11 +408,7 @@ def private vk_record_chain(var g : GemmaDrafterVk; dr : GemmaDrafter; r, k : in
             vhz_dep(raw, h, B_HN, B_CAT, true)
             cmd_copy_range(raw, g.hnext, 0l, g.cat, tb, tb)
         }
-        if (g_rd.emb_blk >= 0l) {
-            emb_cls_enc(g_rd.emb_fmt, raw, h, g.s_emb, 1l, dr.tdim, arena_local_blk(g_rd.emb_blk), g_rd.emb_scale)
-        } else {
-            emb_f32_enc(raw, h, g.s_emb, 1l, dr.tdim, g_rd.emb_scale)
-        }
+        emb_cls_enc(g_rd.emb_fmt, raw, h, g.s_emb, 1l, dr.tdim, arena_local_blk(g_rd.emb_blk), g_rd.emb_scale)
         rq_enc(raw, h, g.s_cat_rq, false, 0l, 2l * dr.tdim)
         gemv_site(g, raw, h, G_PRE)
         ar_site(g, dr, raw, h, false, dr.attn_norm_offs[0], 0l, 1.0)
@@ -513,7 +494,7 @@ def private vk_attach(t : Model; path : string) : string {
     if (!moe_gpu_resident_active()) {   //! before the sidecar's read: a trunk this driver does not serve takes no drafter here
         return "the Vulkan resident driver does not serve the trunk whole (the load log names why)"
     }
-    var dr <- load_gemma_drafter(path, t.config.n_layers)
+    var dr <- load_gemma_drafter(path, t.config.n_layers, GEMMA_LANE_VULKAN)
     if (!dr.ok) {
         let why = clone_string(dr.why)
         delete dr
@@ -526,7 +507,7 @@ def private vk_attach(t : Model; path : string) : string {
         delete facts
     }
     if (empty(why) && !vk_drafter_init(dr, g_vk_g)) {
-        why = "the device has no room for the drafter's {long_length(dr.blob) >> 20l} MB of planes, a plane passes the storage range, or a class it dispatches did not compile (the line above names a range)"
+        why = "the device has no room for the drafter's {(long_length(dr.dq) + long_length(dr.ds)) >> 20l} MB of planes, a plane passes the storage range, or a class it dispatches did not compile (the line above names a range)"
     }
     if (empty(why) && !vk_rdec_carry_arm(true)) {
         why = "the driver took no carry landing"
@@ -537,12 +518,13 @@ def private vk_attach(t : Model; path : string) : string {
         return why
     }
     delete g_vk_dr
-    g_vk_dr <- dr
+    g_vk_dr <- gemma_drafter_shape(dr)
+    delete dr
     gpu_resident_assist_set(true)
     set_mtp_round_kind(MtpRoundKind.assistant_discrete)
     g_vk_attached = true
     discrete_round_reset(g_vk_round)
-    to_log(LOG_INFO, "dasLLAMA gemma drafter attached on the Vulkan resident driver: {path} ({g_vk_dr.n_layers} Q-only layers over target layers {g_vk_dr.kv_layer})\n")
+    to_log(LOG_INFO, "dasLLAMA gemma drafter attached on the Vulkan resident driver: {path} ({g_vk_dr.n_layers} Q-only layers over target layers {g_vk_dr.kv.layer})\n")
     return ""
 }
 

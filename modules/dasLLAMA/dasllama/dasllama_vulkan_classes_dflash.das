@@ -84,3 +84,14 @@ class DflashWalk : GkDflashWalk {
         walk_body()
     }
 }
+
+//! the sampled walk (`GkDflashWalk` under `SOFT`): each position's draw from its candidates' softmax at `temp`, its q in `qo`
+[vk_dispatch(name = "dflash_walk_soft_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class DflashWalkSoft : GkDflashWalk {
+    override SOFT = true
+
+    [spirv_kernel(local_size_x = 256)]
+    def run {
+        walk_body()
+    }
+}

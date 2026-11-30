@@ -31,7 +31,8 @@ require math
 // into one of two device slots whose pseudo-stacks re-base onto the layer, so the batch rail
 // runs verbatim. After a layer's fenced chain, the NEXT layer's copy submits UNFENCED and rides
 // the GPU-idle window while the CPU runs attention — the following chain's transfer->compute
-// barrier orders it (in-order queue). Decode of streamed layers stays on the CPU planes.
+// barrier orders it (in-order queue). A decode token's host picks on a streamed layer read the same
+// pinned mirrors on the CPU; the hot pool's hits run on the device.
 
 // ===== the resident prefill driver (batched, npos rows, one submit) =====
 // Batch-kernel twin of vk_rdec_token; only the LAST row's logits are produced (reuses the decode
@@ -59,9 +60,10 @@ def private pf_gu6(l : int64) : bool => g_env_vulkan.vk_f16_ffn && pf_f16_feed(g
 
 var private g_dn_chunk_announced = false
 
-//! the chunked scan serves the window's recurrent layers: the knob on and the KHR tiles present; the form announced once, with why not
+//! the chunked scan serves the window's recurrent layers: the knob on, every head's decay at most 1 (its f16 pairs hold a bounded
+//! state) and the KHR tiles present; the form announced once, with why not
 def private vk_dn_chunk_on : bool {
-    let on = vk_dn_chunk_wanted() && ensure_dn_scan_chunk_cls()
+    let on = vk_dn_chunk_wanted() && !g_rd.dn_decay_grows && ensure_dn_scan_chunk_cls()
     announce_dn_chunk(on) if (!g_dn_chunk_announced)
     return on
 }
@@ -70,7 +72,8 @@ def private vk_dn_chunk_on : bool {
 def private announce_dn_chunk(on : bool) {
     g_dn_chunk_announced = true
     let why = (g_env_vulkan.dn_chunk == 0l ? "DASLLAMA_DN_CHUNK=0"
-        : (!khr_kq_tile_on() ? "no KHR cooperative-matrix tile at subgroup 32" : "the box's served set, vk_alt_stamps"))
+        : (g_rd.dn_decay_grows ? "a head's decay passes 1 (a positive `a`): its state outgrows the chunked form's f16 pairs"
+        : (!khr_kq_tile_on() ? "no KHR cooperative-matrix tile at subgroup 32" : "the box's served set, vk_alt_stamps")))
     let form = on ? "the chunked form" : "a token at a time ({why})"
     to_log(LOG_INFO, "dasLLAMA vulkan tier: the window's deltanet scan: {form}\n")
 }
@@ -512,29 +515,6 @@ def private pf_dn_end {
     for (sg in g_pf_segs) {
         g_rd.dn_parity[sg.region] = g_rd.pf_dn_cur[sg.region]
     }
-}
-
-//! the per-op tier's window over one state: the conv over the history in the layout `hist_mode` names, the scan, the gated out-norm
-def private dn_window_enc(raw : VkCommandBuffer; var h : VkHaz; var conv_set, scan_set, p3_set : VkDescriptorSet; rows, cd, kd, nvh, nkh, ds, di, dconv : int64;
-                          hist_mode, hist_off, state_base : uint; sig : bool; eps : float) {
-    var pcc = GkDnConvArgs(npos = uint(rows), cd = uint(cd), kd = uint(kd), ds = uint(ds), dconv = uint(dconv),
-        hist_mode = hist_mode, taps_off = uint(DN_SM_TAPS), hist_off = hist_off,
-        eps = eps, qscale = 1.0 / sqrt(float(ds)))
-    enc_dn_conv_cls(raw, h, conv_set, pcc, dn_conv_wgs(cd, rows))
-    pfq_ts(raw)
-    var pcs = DnScanArgs(npos = uint(rows), cd = uint(cd), kd = uint(kd), nvh = uint(nvh), nkh = uint(nkh), ds = uint(ds),
-        beta_off = uint(DN_SM_BETA), g_off = uint(DN_SM_G), a_off = uint(DN_SM_A), dt_off = uint(DN_SM_DT),
-        o_off = uint(DN_O_OFF), di = uint(di), region_state_base = state_base)
-    enc_dn_scan_cls(raw, h, scan_set, pcs, dn_scan_wgs(nvh, ds))
-    pfq_ts(raw)
-    var pc3 = GkDnGateArgs(nvh = uint(nvh), di = uint(di), ds = uint(ds), o_off = uint(DN_O_OFF),
-        wnorm_off = uint(DN_SM_WNORM), eps = eps)
-    if (sig) {
-        enc_dn_scan_p3_sig_cls(raw, h, p3_set, pc3, rows)
-    } else {
-        enc_dn_scan_p3_cls(raw, h, p3_set, pc3, rows)
-    }
-    pfq_ts(raw)
 }
 
 //! every window part's recurrent conv, scan and ring tail over its own region's slot - the part's rows `row0` on, its history the
@@ -1317,26 +1297,22 @@ def private pf_setup {
         if (g_rd.ple_gpu) {
             // the pre-step on device: the projected plane (the f16 tile over the window's panel, else the router GEMV), then the finish
             g_rd.pf_plep = make_device_buf(np * all * 4l)
-            if (g_rd.ple_w16_dev != 0ul) {
+            if (g_rd.ple_tile) {
                 let ple_khr = g_gpu.coopmat_mode != COOPMAT_CM2
-                verify(ensure_tower_clamp_cvt_cls() && ensure_ple_bf16_cvt_cls() && f16_gemm_ensure(ple_khr) && ensure_ple_finish_cls(),
+                verify(ensure_tower_clamp_cvt_cls() && f16_gemm_ensure(ple_khr) && ensure_ple_finish_cls(),
                     "vk prefill: the per-layer-embedding pre-step's rails must engage")
                 g_rd.pf_plexf = make_device_buf(np * dim * 2l)
                 g_rd.pf_ple_cvt_set = set_tower_clamp_cvt_cls(fixed_array(g_rd.pf_x, g_rd.pf_plexf),
                     fixed_array(np * dim * 4l, np * dim * 2l), fixed_array(VHZ_X, VHZ_SK))
-                let wbufs = fixed_array(g_rd.ple_wp_dev, g_rd.ple_w16_dev)
-                let wsizes = fixed_array(g_rd.ple_wp_bytes, g_rd.ple_w16_bytes)
-                let wbits = fixed_array(0u, VHZ_SK)
-                g_rd.pf_ple_wcvt_set = g_rd.ple_wp_bf16 ? set_ple_bf16_cvt_cls(wbufs, wsizes, wbits) : set_tower_clamp_cvt_cls(wbufs, wsizes, wbits)
-                let gbufs = fixed_array(g_rd.ple_w16_dev, g_rd.pf_plexf, g_rd.pf_plep)
-                let gsizes = fixed_array(g_rd.ple_w16_bytes, np * dim * 2l, np * all * 4l)
-                let ggbits = fixed_array(VHZ_SK, VHZ_SK, VHZ_MRT)
+                let gbufs = fixed_array(g_rd.ple_wp_dev, g_rd.pf_plexf, g_rd.pf_plep)
+                let gsizes = fixed_array(g_rd.ple_wp_bytes, np * dim * 2l, np * all * 4l)
+                let ggbits = fixed_array(0u, VHZ_SK, VHZ_MRT)
                 g_rd.pf_ple_gemm_set = f16_gemm_set(ple_khr, gbufs, gsizes, ggbits)
             } else {
                 let gbufs = fixed_array(g_rd.ple_wp_dev, g_rd.pf_x, g_rd.pf_plep, g_rd.ple_pnorm_dev)
                 let gsizes = fixed_array(g_rd.ple_wp_bytes, np * dim * 4l, np * all * 4l, g_rd.ple * 4l)
                 let ggbits = fixed_array(0u, VHZ_X, VHZ_MRT, 0u)
-                g_rd.pf_ple_gemm_set = g_rd.ple_wp_bf16 ? ple_proj_bf16_set(gbufs, gsizes, ggbits) : set_router_gemv_cls(gbufs, gsizes, ggbits)
+                g_rd.pf_ple_gemm_set = ple_proj_f16_set(gbufs, gsizes, ggbits)
             }
             //! the finish over [np x layers] slices of ple: side = (gathered + pnorm . rms(projected)) / sqrt(2)
             g_rd.pf_ple_ar_set = set_ple_finish_cls(fixed_array(g_rd.pf_plep, g_rd.ple_pnorm_dev, g_rd.pf_ple),
@@ -1356,15 +1332,9 @@ def private pf_setup {
     g_rd.pf_cap_dev = make_call_buf(PF_CAP_WORDS * 4l)
     if (rd_emb_on()) {   //! the window's rows gather off their ids; no window row is the host's, so `xh` binds the one-row command's staging unread
         g_rd.pf_ids = make_call_buf(np * 4l)
-        if (g_rd.emb_blk >= 0l) {
-            verify(emb_cls_ensure(g_rd.emb_fmt), "vk prefill: the embed-gather class rail must engage")
-            g_rd.pf_emb_set = emb_cls_set(g_rd.emb_fmt, arena_planes(g_rd.emb_fmt, g_rd.emb_blk), g_rd.pf_ids, np * 4l, 0u,
-                g_rd.tok_xh_host.buf, dim * 4l, g_rd.pf_x, np * dim * 4l, VHZ_X)
-        } else {
-            verify(ensure_emb_gather_f32_cls(), "vk prefill: the f32 embed-gather class rail must engage")
-            g_rd.pf_emb_set = emb_f32_set(g_rd.emb_f32, g_rd.emb_f32_bytes, g_rd.pf_ids, np * 4l, 0u, g_rd.tok_xh_host.buf, dim * 4l,
-                g_rd.pf_x, np * dim * 4l, VHZ_X)
-        }
+        verify(emb_cls_ensure(g_rd.emb_fmt), "vk prefill: the embed-gather class rail must engage")
+        g_rd.pf_emb_set = emb_cls_set(g_rd.emb_fmt, arena_planes(g_rd.emb_fmt, g_rd.emb_blk), g_rd.pf_ids, np * 4l, 0u,
+            g_rd.tok_xh_host.buf, dim * 4l, g_rd.pf_x, np * dim * 4l, VHZ_X)
     }
     if (g_rd.ple_tbl_blk >= 0l && g_rd.pf_ids != 0ul) {   //! the token table's gather into the side rows (the pre-step's finish reads them under the cos plane's bit)
         let all = g_rd.n_layers * g_rd.ple
@@ -1769,7 +1739,7 @@ def private pf_hc_head_warm(raw : VkCommandBuffer; var h : VkHaz; w0, wlen, pos0
         var pce = GkAddRmsArgs(dim = uint(dim), add_on = 0u, woff = hbn + uint(RDEC_HEAD_ENORM * dim), eps = g_rd.eps, ascale = 1.0, row0 = src_row0)
         enc_cls_ar(raw, h, g_rd.head_pf_s_enorm, pce, nh)
         var pcc = GkCat2Args(d = uint(dim), rows = uint(nh * hc), rep = uint(hc), smaj = 1u, np = uint(nh), a0 = src_row0,
-            b0 = src_row0 * uint(hc))
+            b0 = 0u)   //! the hc norm writes its rows from row 0, the enorm at its source rows
         enc_cat2_cls(raw, h, g_rd.head_pf_s_cat2_hc, pcc, (nh * hc * dim + 255l) / 256l)
         pf_head_eh_enc(raw, h, nh, hc, g_rd.head_pf_wsm, np * hcd * 4l)
     }
@@ -2025,71 +1995,67 @@ def vk_rdec_hidden_rows(var dst : array<float>; src_row, dst_off, nrows : int64)
 //! Resident-driver prefill: `npos` embedded rows (x_batch, [npos x dim]) + per-position rope rows
 //! (cos_batch, [npos x hs]) -> the last row's logits, filling the selected mirror region at positions [pos0, pos0 + npos).
 [hot_path]   // the per-window resident prefill — encode + one submit per window
-def vk_rdec_prefill(x_batch : array<float>; cos_batch : array<float>; ple_rows : array<float>; ple_raw : bool; npos, pos0 : int64; var logits : array<float>; experts : RdecHostExpertsRowsFn) {
+def vk_rdec_prefill(x_batch : array<float>; cos_batch : array<float>; ple_rows : array<float>; npos, pos0 : int64; var logits : array<float>; experts : RdecHostExpertsRowsFn) {
     rd_chain_settle()
     let noids : array<int64>
     vk_demotion_check("prefill")
-    assert(!ple_raw || g_rd.ple_gpu, "vk_rdec_prefill: raw per-layer-embedding rows without the projection on device")
     let nosegs : array<RdecPfSeg>
-    pf_run(x_batch, noids, false, 1.0, cos_batch, ple_rows, ple_raw, npos, pos0, logits, experts, nosegs)
+    pf_run(x_batch, true, noids, false, 1.0, cos_batch, ple_rows, false, npos, pos0, logits, experts, nosegs)
 }
 
 def ple_proj_shape_ok(dim, all : int64) : bool
     => f16g_shape_ok(dim) || (g_gpu.coopmat_mode == COOPMAT_MM && khr_kq_tile_on() && dim % 16l == 0l && all % 16l == 0l)
 
 //! why the window's projection takes the router GEMV over the f16 tile ("" where the tile serves it)
-def ple_proj_gemv_why(dim, all, w16_bytes : int64) : string {
-    if (!ple_proj_shape_ok(dim, all)) {
-        return "no f16 tile serves it (the cm2 tile wants a row width of {int64(F16G_BK) * F16G_SPLIT}-multiples, the KHR tile 16-multiples; dim {dim}, {all} rows)"
-    }
-    return vk_range_ok(w16_bytes) ? "" : "its f16 panel ({w16_bytes} bytes) passes the device's storage range {vk_max_storage_range()}"
+def ple_proj_gemv_why(dim, all : int64) : string {
+    return "" if (ple_proj_shape_ok(dim, all))
+    return "no f16 tile serves it (the cm2 tile wants a row width of {int64(F16G_BK) * F16G_SPLIT}-multiples, the KHR tile 16-multiples; dim {dim}, {all} rows)"
 }
 
-//! the projection rows' GEMV class rail: the f32 rows', or the bf16 rows' word-pair or halfword stamp by the model dim
-def private ple_proj_rail_ensure(bf16 : bool) : bool {
-    if (!bf16) return ensure_router_gemv_cls()
-    return ple_proj_bf16_hw(g_rd.dim) ? ensure_router_gemv_bf16_hw_cls() : ensure_router_gemv_bf16_cls()
-}
+//! the f16 projection rows' GEMV class rail: the word-pair or the halfword stamp by the model dim
+def private ple_proj_rail_ensure() : bool
+    => ple_proj_hw(g_rd.dim) ? ensure_router_gemv_f16_hw_cls() : ensure_router_gemv_f16_cls()
 
-//! the bf16 projection rows' GEMV set over `bufs`: the word-pair stamp at an even model dim, the halfword stamp at an odd one (every
+//! the f16 projection rows' GEMV set over `bufs`: the word-pair stamp at an even model dim, the halfword stamp at an odd one (every
 //! row then starts mid-word)
-def private ple_proj_bf16_set(bufs : uint64 const[4]; sizes : int64 const[4]; gbits : uint const[4]) : VkDescriptorSet
-    => ple_proj_bf16_hw(g_rd.dim) ? set_router_gemv_bf16_hw_cls(bufs, sizes, gbits) : set_router_gemv_bf16_cls(bufs, sizes, gbits)
+def private ple_proj_f16_set(bufs : uint64 const[4]; sizes : int64 const[4]; gbits : uint const[4]) : VkDescriptorSet
+    => ple_proj_hw(g_rd.dim) ? set_router_gemv_f16_hw_cls(bufs, sizes, gbits) : set_router_gemv_f16_cls(bufs, sizes, gbits)
 
-//! The pre-step's projection on device off the file's own rows (bf16 halves `w16`, else f32 `w32`) and its norm row: the router GEMV
-//! under 1/sqrt(dim) at the token command, the window's f16 tile over a panel it converts each window (else the router GEMV) before
-//! layer 0. Refused past `pf_ready`: these sets build with the prefill buffers.
+//! The pre-step's projection on device - the image's f16 rows `w16` uploaded as they sit - and its norm row: the router GEMV under
+//! 1/sqrt(dim) at the token command, the window's f16 tile over the same rows (else the router GEMV) before layer 0. Refused past
+//! `pf_ready`: these sets build with the prefill buffers.
 [arch(at="../ARCHITECTURE_GPU_VULKAN_NROW.md#nrow-token-command")]
-def vk_rdec_set_ple_proj(w16 : array<uint16>; w32 : array<float>; pnorm : array<float>; all : int64) : bool {
-    if (g_gpu != null && g_gpu.dry) {
-        return false
-    }
+def vk_rdec_set_ple_proj(w16 : array<uint16>; pnorm : array<float>; all : int64) : bool {
+    return true if (g_gpu != null && g_gpu.dry)   //! the mint's walk: the rows are the image's host smalls, seated by the load
     assert(g_rd != null && g_rd.ple > 0l, "vk_rdec_set_ple_proj before set_ple")
-    let bf16 = !empty(w16)
-    let n = bf16 ? long_length(w16) : long_length(w32)
-    if (n != all * g_rd.dim || long_length(pnorm) != g_rd.ple || g_rd.pf_ready
-            || !(ple_proj_rail_ensure(bf16) && ensure_ple_finish_cls())) {
+    let n = long_length(w16)
+    let wp_bytes = n * 2l
+    var why = ""
+    if (n != all * g_rd.dim || long_length(pnorm) != g_rd.ple) {
+        why = "its f16 rows ({n}) or norm row ({long_length(pnorm)}) do not match {all} x {g_rd.dim} and {g_rd.ple}"
+    } elif (g_rd.pf_ready) {
+        why = "the prefill sets were built before it"
+    } elif (!ple_proj_rail_ensure()) {
+        why = "the f16 rows' GEMV class did not build"
+    } elif (!ensure_ple_finish_cls()) {
+        why = "the finish class did not build"
+    } elif (!vk_range_ok(wp_bytes)) {   //! the rows bind whole in the token command's GEMV and the window's tile
+        why = "its rows ({wp_bytes} bytes) pass the device's storage range {vk_max_storage_range()}"
+    }
+    if (!empty(why)) {
+        to_log(LOG_WARNING, "dasLLAMA vulkan resident: the per-layer-embedding projection does not seat: {why}\n")
         return false
     }
-    let wp_bytes = n * (bf16 ? 2l : 4l)
-    if (!vk_range_ok(wp_bytes)) {   //! the own rows bind whole in the token command's GEMV and the window's
-        to_log(LOG_WARNING, "dasLLAMA vulkan resident: the per-layer-embedding projection rows ({wp_bytes} bytes) pass the device's storage range {vk_max_storage_range()}\n")
-        return false
-    }
-    g_rd.ple_wp_bf16 = bf16
     g_rd.ple_wp_bytes = wp_bytes
     g_rd.ple_wp_dev = make_device_buf(g_rd.ple_wp_bytes)
     g_rd.ple_pnorm_dev = make_device_buf(g_rd.ple * 4l)
     unsafe {
-        upload_region_at(g_rd.ple_wp_dev, 0l, bf16 ? addr<uint8 const?>(w16[0]) : addr<uint8 const?>(w32[0]), g_rd.ple_wp_bytes)
+        upload_region_at(g_rd.ple_wp_dev, 0l, addr<uint8 const?>(w16[0]), g_rd.ple_wp_bytes)
         upload_region_at(g_rd.ple_pnorm_dev, 0l, addr<uint8 const?>(pnorm[0]), g_rd.ple * 4l)
     }
-    let gemv_why = ple_proj_gemv_why(g_rd.dim, all, n * 2l)
-    if (gemv_why == "") {   //! the window's f16 panel, rewritten off the own rows every window
-        g_rd.ple_w16_bytes = n * 2l
-        g_rd.ple_w16_dev = make_device_buf(g_rd.ple_w16_bytes)
-    }
-    let form = gemv_why == "" ? "the f16 tile ({g_gpu.coopmat_mode == COOPMAT_CM2 ? "cm2" : "KHR"})" : "the router GEMV: {gemv_why}"
+    let gemv_why = ple_proj_gemv_why(g_rd.dim, all)
+    g_rd.ple_tile = gemv_why == ""
+    let form = g_rd.ple_tile ? "the f16 tile ({g_gpu.coopmat_mode == COOPMAT_CM2 ? "cm2" : "KHR"})" : "the router GEMV: {gemv_why}"
     to_log(LOG_INFO, "dasLLAMA vulkan resident: the per-layer-embedding window projection runs on {form}\n")
     // the token command's half: the projected row plane, the row GEMV over the embedded row (no norm: the wn slot binds the norm row
     // unread) and the per-slice finish in place on the gathered row
@@ -2098,7 +2064,7 @@ def vk_rdec_set_ple_proj(w16 : array<uint16>; w32 : array<float>; pnorm : array<
     let pbufs = fixed_array(g_rd.ple_wp_dev, g_rd.x_dev, g_rd.tok_plep, g_rd.ple_pnorm_dev)
     let psizes = fixed_array(g_rd.ple_wp_bytes, g_rd.dim * 4l * nb, all * 4l * nb, g_rd.ple * 4l)
     let pbits = fixed_array(0u, VHZ_X, VHZ_MRT, 0u)
-    g_rd.s_tok_pleproj = bf16 ? ple_proj_bf16_set(pbufs, psizes, pbits) : set_router_gemv_cls(pbufs, psizes, pbits)
+    g_rd.s_tok_pleproj = ple_proj_f16_set(pbufs, psizes, pbits)
     g_rd.s_tok_ple_ar = set_ple_finish_cls(fixed_array(g_rd.tok_plep, g_rd.ple_pnorm_dev, g_rd.ple_dev),
         fixed_array(all * 4l * nb, g_rd.ple * 4l, all * 4l * nb), fixed_array(VHZ_MRT, 0u, VHZ_COS))
     g_rd.ple_gpu = true
@@ -2115,7 +2081,20 @@ def vk_rdec_prefill_ids(tokens : array<int64>; emb_scale : float; cos_batch : ar
     let ple_tbl = pf_ple_tbl_on()
     assert(g_rd.ple == 0l || ple_tbl, "vk_rdec_prefill_ids: a per-layer-embedding model without its token table and projection on device")
     let nosegs : array<RdecPfSeg>
-    pf_run(nox, tokens, true, emb_scale, cos_batch, nox, ple_tbl, npos, pos0, logits, experts, nosegs)
+    pf_run(nox, false, tokens, true, emb_scale, cos_batch, nox, ple_tbl, npos, pos0, logits, experts, nosegs)
+}
+
+//! the prefill over the host's rows with the side rows gathered off the per-layer table at `side_ids` and finished under the
+//! projection on the device (`RdecPrefillSideIdsFn`: a media span, its rows embedded on the host, its side rows the pad id's)
+[hot_path]
+def vk_rdec_prefill_side_ids(x_batch : array<float>; side_ids : array<int64>; cos_batch : array<float>; npos, pos0 : int64; var logits : array<float>; experts : RdecHostExpertsRowsFn) {
+    rd_chain_settle()
+    verify(g_rd != null && g_rd.ple > 0l && rd_emb_on() && pf_ple_tbl_on(), "vk_rdec_prefill_side_ids without the per-layer table and the projection on the device")
+    verify(long_length(side_ids) >= npos && long_length(x_batch) >= npos * g_rd.dim, "vk prefill: the rows or the side ids are short of the span")
+    let nox : array<float>
+    vk_demotion_check("prefill")
+    let nosegs : array<RdecPfSeg>
+    pf_run(x_batch, true, side_ids, true, 1.0, cos_batch, nox, true, npos, pos0, logits, experts, nosegs)
 }
 
 [hot_path, arch(at="../ARCHITECTURE_GPU_VULKAN_WINDOW.md#vk-prefill-segments")]
@@ -2133,7 +2112,7 @@ def vk_rdec_prefill_segs(x_batch : array<float>; tokens : array<int64>; use_ids 
     for (sg in segs) {
         npos += sg.npos
     }
-    pf_run(x_batch, tokens, use_ids, emb_scale, cos_batch, nox, ple_tbl, npos, segs[0].pos0, logits, experts, segs)
+    pf_run(x_batch, !use_ids, tokens, use_ids, emb_scale, cos_batch, nox, ple_tbl, npos, segs[0].pos0, logits, experts, segs)
 }
 
 //! The windows that held several sessions' chunks as segments in this process (a cell's witness)
@@ -2184,31 +2163,6 @@ def private rd_tok_emb_staging(escale : float) {
     g_rd.emb_scale = escale
     g_rd.tok_ids_host = make_host_buf(4l * g_rd.nb, true)
     g_rd.tok_xh_host = make_host_buf(g_rd.dim * 4l * g_rd.nb, true)
-}
-
-//! An F32/F16/BF16 table's exact rows uploaded whole as the gather's f32 plane, for the window and the one-row command. False past
-//! RDEC_EMB_F32_CAP, the device's SSBO range or the weight budget, or when the gather rail cannot build (the caller keeps the CPU embed)
-[arch(at="../ARCHITECTURE_GPU.md#gpu-backends"), arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#vk-token-gather")]
-def vk_rdec_upload_emb_f32(fblob : array<float>; off, vocab, dim : int64; escale : float) : bool {
-    if (g_gpu != null && g_gpu.dry) {
-        return false
-    }
-    assert(g_rd != null, "vk_rdec_upload_emb_f32 before prepare")
-    let bytes = vocab * dim * 4l
-    if (bytes > RDEC_EMB_F32_CAP || !vk_range_ok(bytes) || g_gpu.resident_bytes + bytes > g_gpu.weight_budget
-            || !ensure_emb_gather_f32_cls()) {
-        return false
-    }
-    g_rd.emb_f32 = make_device_buf(bytes)
-    g_rd.emb_f32_bytes = bytes
-    g_gpu.resident_bytes += bytes
-    upload_region_at(g_rd.emb_f32, 0l, unsafe(addr<uint8 const?>(fblob[int(off)])), bytes)
-    rd_tok_emb_staging(escale)
-    g_rd.s_tok_emb = emb_f32_set(g_rd.emb_f32, bytes, g_rd.tok_ids_host.buf, 4l * g_rd.nb, 0u, g_rd.tok_xh_host.buf, g_rd.dim * 4l * g_rd.nb,
-        g_rd.x_dev, g_rd.dim * 4l * g_rd.nb, VHZ_X)
-    rd_ple_tok_set()
-    rd_invalidate_token()
-    return true
 }
 
 def private rd_gather_seat(ready : bool; what : string; fmt : int; seat : block) : bool {
@@ -2683,7 +2637,7 @@ def private pf_ffn_block(raw : VkCommandBuffer; var h : VkHaz; l : int64; b : in
 }
 
 [hot_path, arch(at="../ARCHITECTURE_GPU_VULKAN.md#vk-prefill-window-chain"), arch(at="../ARCHITECTURE_GPU_VULKAN_MTP.md#resident-head-prompt-warm"), arch(at="../ARCHITECTURE_GPU_VULKAN_LANDING.md#logits-transfer-queue"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-window-chain")]
-def private pf_run(x_batch : array<float>; ids : array<int64>; use_ids : bool; emb_scale : float;
+def private pf_run(x_batch : array<float>; x_host : bool; ids : array<int64>; use_ids : bool; emb_scale : float;
                    cos_batch : array<float>; ple_rows : array<float>; ple_raw : bool; npos, pos0 : int64; var logits : array<float>;
                    experts : RdecHostExpertsRowsFn; segs : array<RdecPfSeg>) {
     assert(g_rd != null && g_rd.ready, "vk prefill before prepare/set_cls")
@@ -2746,7 +2700,8 @@ def private pf_run(x_batch : array<float>; ids : array<int64>; use_ids : bool; e
                     g_pf_ids_stage[int(i)] = uint(id)
                 }
                 upload_region_at(g_rd.pf_ids, 0l, addr<uint8 const?>(g_pf_ids_stage[0]), wlen * 4l)
-            } else {
+            }
+            if (x_host) {
                 upload_region_at(g_rd.pf_x, 0l, addr<uint8 const?>(x_batch[int(w0 * dim)]), wlen * dim * 4l)
             }
             upload_region_at(g_rd.pf_cos, 0l, addr<uint8 const?>(cos_batch[int(w0 * cos_elems)]), wlen * cos_elems * 4l)
@@ -2765,22 +2720,15 @@ def private pf_run(x_batch : array<float>; ids : array<int64>; use_ids : bool; e
                 pf_dn_zero_fresh(raw, h)
             }
             pfq_ts(raw)   // q1: kept for the role-aggregation stamp shape (params ride push now)
-            if (use_ids) {
-                // no extra pfq_ts - the gather cost folds into the prologue stamp
+            if (use_ids && !x_host) {   // no extra pfq_ts - the gather cost folds into the prologue stamp
                 rd_emb_enc(raw, h, g_rd.pf_emb_set, wlen, emb_scale)
-                if (ple_tbl) {   //! the side rows off the token table, sqrt(ple)-scaled as the host gather leaves them
-                    emb_cls_enc(g_rd.ple_tbl_fmt, raw, h, g_rd.pf_ple_tbl_set, wlen, g_rd.n_layers * g_rd.ple, arena_local_blk(g_rd.ple_tbl_blk), sqrt(float(g_rd.ple)))
-                }
+            }
+            if (ple_tbl) {   //! the side rows off the token table at the window's ids, sqrt(ple)-scaled as the host gather leaves them
+                emb_cls_enc(g_rd.ple_tbl_fmt, raw, h, g_rd.pf_ple_tbl_set, wlen, g_rd.n_layers * g_rd.ple, arena_local_blk(g_rd.ple_tbl_blk), sqrt(float(g_rd.ple)))
             }
             if (ple_raw) {   //! the per-layer-embedding pre-step's finish: the projection of the embedded rows under 1/sqrt(dim), normed per slice and averaged into the gathered rows
                 let all = g_rd.n_layers * g_rd.ple
-                if (g_rd.ple_w16_dev != 0ul) {   //! the window's f16 panel of the projection, then the rows as f16 under the 1/sqrt(dim)
-                    var pcw = gk_f16_rows_args(uint(all * dim))
-                    if (g_rd.ple_wp_bf16) {
-                        enc_ple_bf16_cvt_cls(raw, h, g_rd.pf_ple_wcvt_set, pcw, (all * dim / 4l + 255l) / 256l)
-                    } else {
-                        enc_tower_clamp_cvt_cls(raw, h, g_rd.pf_ple_wcvt_set, pcw, (all * dim / 4l + 255l) / 256l)
-                    }
+                if (g_rd.ple_tile) {   //! the rows as f16 under the 1/sqrt(dim) into the f16 tile over the projection's f16 rows
                     var pcc = gk_f16_rows_args(uint(wlen * dim), 1.0 / sqrt(float(dim)))
                     enc_tower_clamp_cvt_cls(raw, h, g_rd.pf_ple_cvt_set, pcc, (wlen * dim / 4l + 255l) / 256l)
                     var pcg = F16GemmArgs(n = uint(dim), d = uint(all), rows = uint(wlen), woff = 0u, ybase = 0u, ystride = uint(all), ksplit = 0u)
@@ -3241,8 +3189,8 @@ def vk_arena_gemm(var y : array<float>; blk : int64; n, d, npos : int64; fmt : i
     }
 }
 
-//! Arena seam: one GEMV of the [d x n] tensor at block index `blk` into y[0..d). Same kernels as
-//! the per-op tier — only the weight base is an arena index, not stack-relative.
+//! Arena seam the tier tests call: one GEMV of the [d x n] tensor at block index `blk` into y[0..d);
+//! the weight base is an arena index, not stack-relative.
 def vk_arena_gemv(var y : array<float>; blk : int64; n, d : int64; fmt : int; xq : array<int8>; xs : array<float>) {
     assert(g_gpu != null && key_exists(g_gpu.arenas, fmt), "dasLLAMA vulkan arena: format not reserved")
     var yp = unsafe(addr(y[0]))
@@ -3272,19 +3220,6 @@ def vk_arena_gemv(var y : array<float>; blk : int64; n, d : int64; fmt : int; xq
 }
 
 // ===== prefill batch dispatch (the FFN's batched-GEMM arm) =====
-
-// the fused act+requant class sets (both forms — the mid-step form follows the down stack)
-def private ensure_batch_acts_cls {
-    if (g_gpu.batch_acts_cls_ready) {
-        return
-    }
-    verify(ensure_q8_actrq_cls() && ensure_q8k_actrq_cls(), "vk batch: the actrq class rails must engage on a live device")
-    let abufs = fixed_array(g_gpu.batch_y1_dev, g_gpu.batch_y2_dev, g_gpu.hq_dev, g_gpu.hs_dev)
-    let asizes = fixed_array(BATCH_Y_BYTES, BATCH_Y_BYTES, BATCH_HQ_BYTES, BATCH_HS_BYTES)
-    let agbits = fixed_array(VHB_Y1, VHB_Y2, VHB_HQ, VHB_HQ)
-    g_gpu.batch_actrq_set = set_actrq_cls(abufs, asizes, agbits)   // one family set serves both forms
-    g_gpu.batch_acts_cls_ready = true
-}
 
 def private ensure_comb_state {
     if (g_gpu.comb_ready) {
@@ -3355,36 +3290,6 @@ def private ffn_stacks(offs1 : int64 const?; offs3 : int64 const?; offs2 : int64
     => (s1 = find_stack(unsafe(offs1[0]), f1, "prefill ffn gate"), s3 = find_stack(unsafe(offs3[0]), f3, "prefill ffn up"),
         s2 = find_stack(unsafe(offs2[0]), f2, "prefill ffn down"))
 
-// chunk row cap: the gathered x window, both hidden planes, the requant planes, and the down
-// output (which reuses y1) must all fit their buffers. Two activation units: `in` = gate/up
-// image, `mid` = intermediate (follows the DOWN stack, may differ). 32 for Q8_0, 256 for Q8_K.
-def private ffn_chunk_rows(n, nfe, xunit_in, xunit_mid : int64) : int64 {
-    var r = min(BATCH_XQ_BYTES / n, BATCH_XS_BYTES / ((n / xunit_in) * 4l))
-    r = min(r, BATCH_Y_BYTES / (max(nfe, n) * 4l))
-    r = min(r, min(BATCH_HQ_BYTES / nfe, BATCH_HS_BYTES / ((nfe / xunit_mid) * 4l)))
-    // tile-aligned so a partial last tile never reads past a buffer-derived cap (cmi8 loads unstaged)
-    return min(r, BATCH_CHUNK_ROWS) / BATCH_TILE * BATCH_TILE
-}
-
-// stage the chunk's activation rows [r0, r0+rows) into the staging window (xq at 0, xs at
-// BATCH_XQ_BYTES); the staging->device copies ride the HEAD of the chain submit — a separate
-// synchronous copy submit here measured a full extra round trip per chunk
-def private upload_batch_acts(xqp : int8 const?; xsp : float const?; r0, rows, n, xunit : int64) {
-    let xq_bytes = rows * n
-    let xs_bytes = rows * (n / xunit) * 4l
-    unsafe {
-        var sp = reinterpret<uint8?>(g_gpu.staging.mapped)
-        par_memcpy(g_gpu.staging.mapped, reinterpret<void?>(xqp + r0 * n), xq_bytes)
-        par_memcpy(reinterpret<void?>(sp + BATCH_XQ_BYTES), reinterpret<void?>(xsp + r0 * (n / xunit)), xs_bytes)
-    }
-}
-
-// the chain-head acts copies the fold above defers to record time
-def private cmd_copy_batch_acts(raw : VkCommandBuffer; xq_bytes, xs_bytes : int64) {
-    cmd_copy_range(raw, g_gpu.staging.buf, 0l, g_gpu.batch_xq_dev, 0l, xq_bytes)
-    cmd_copy_range(raw, g_gpu.staging.buf, BATCH_XQ_BYTES, g_gpu.batch_xs_dev, 0l, xs_bytes)
-}
-
 //! the second activation image's device planes and host staging (`moe_gpu_image2`), made at its first use
 def private ensure_batch_x2 {
     if (g_gpu.batch_x2_ready) {
@@ -3395,22 +3300,6 @@ def private ensure_batch_x2 {
     g_gpu.batch_x2_stage = make_host_buf(BATCH_XQ_BYTES + BATCH_XS_BYTES, false)
     g_gpu.resident_bytes += BATCH_XQ_BYTES + BATCH_XS_BYTES
     g_gpu.batch_x2_ready = true
-}
-
-//! the second image's rows [r0, r0+rows) staged like `upload_batch_acts`'s
-def private upload_batch_acts2(xqp : int8 const?; xsp : float const?; r0, rows, n, xunit : int64) {
-    unsafe {
-        var sp = reinterpret<uint8?>(g_gpu.batch_x2_stage.mapped)
-        par_memcpy(g_gpu.batch_x2_stage.mapped, reinterpret<void?>(xqp + r0 * n), rows * n)
-        par_memcpy(reinterpret<void?>(sp + BATCH_XQ_BYTES), reinterpret<void?>(xsp + r0 * (n / xunit)), rows * (n / xunit) * 4l)
-    }
-}
-
-//! the second image's chain-head copies, `xq_bytes` / `xs_bytes` of them; none at 0
-def private cmd_copy_batch_acts2(raw : VkCommandBuffer; xq_bytes, xs_bytes : int64) {
-    return if (xq_bytes == 0l)
-    cmd_copy_range(raw, g_gpu.batch_x2_stage.buf, 0l, g_gpu.batch_xq2_dev, 0l, xq_bytes)
-    cmd_copy_range(raw, g_gpu.batch_x2_stage.buf, BATCH_XQ_BYTES, g_gpu.batch_xs2_dev, 0l, xs_bytes)
 }
 
 // build the chunk's schedule: regions clipped to the row window [r0, r1) (row0 re-based to the
@@ -3477,648 +3366,11 @@ def private stack_batch_enc_cm2(raw : VkCommandBuffer; var h : VkHaz; si : int; 
     }
 }
 
-// one stack batch tile on the class rail: the class picked by the stack's format (q8 rides the
-// tile router; kq formats are fixed), a per-(stack, variant) cached set over the planes
-// ensure_batch_set recorded, BatchArgs push. n/d must MATCH the fill's values.
-def private stack_batch_enc(raw : VkCommandBuffer; var h : VkHaz; si : int; nwg : uint; n, d : int64) {
-    var st & = unsafe(g_gpu.stacks[si])
-    let fmt = st.fmt
-    // Q4_0 rides the f16 coopmat arm too (no s8-native for nibbles — mode 2 falls back to sdot4)
-    let q40cm = kq_batch_q40cm(fmt)
-    var v = 6   // the stack's fixed class (kq); 5 = the q40 f16 MMA twin
-    if (fmt == int(KqFmt.q8)) {
-        v = q8_batch_cls_variant(st.batch_tile, st.batch_aligned)
-    } elif (q40cm) {
-        v = 5
-    }
-    if ((st.batch_cls_ready & (1u << uint(v))) == 0u) {
-        let bufs = fixed_array(st.wqbuf, st.wsbuf, st.batch_meta_dev, st.batch_xq, st.batch_xs, st.batch_y)
-        let sizes = fixed_array(st.wqbytes, ws_range(si), BATCH_META_BYTES, st.batch_xq_bytes, st.batch_xs_bytes, st.batch_y_bytes)
-        let gbits = fixed_array(0u, 0u, VHB_META, st.batch_xbit, st.batch_xbit, st.batch_ybit)
-        if (fmt == int(KqFmt.q8)) {
-            verify(q8_batch_cls_ensure(v), "vk batch: the q8 batch class rail must engage")
-            st.batch_cls_sets[v] = q8_batch_cls_set(v, bufs, sizes, gbits)
-        } elif (q40cm || kq_sb(fmt) || blk32_rail(fmt)) {
-            verify(kq_batch_cls_ensure(fmt, q40cm), "vk batch: the kq batch class rail must engage")
-            st.batch_cls_sets[v] = kq_batch_cls_set_for(fmt, q40cm, bufs, sizes, gbits)
-        } else {
-            panic("dasLLAMA vulkan tier: no batch class for stack format {fmt}")
-        }
-        st.batch_cls_ready |= 1u << uint(v)
-    }
-    var pc = BatchArgs(n = uint(n), d = uint(d), map_off = uint(st.batch_map_off))
-    if (fmt == int(KqFmt.q8)) {
-        q8_batch_cls_enc(v, raw, h, st.batch_cls_sets[v], pc, int64(nwg))
-    } elif (q40cm || kq_sb(fmt) || blk32_rail(fmt)) {
-        kq_batch_cls_enc_for(fmt, q40cm, raw, h, st.batch_cls_sets[v], pc, int64(nwg))
-    } else {
-        panic("dasLLAMA vulkan tier: no batch class for stack format {fmt}")
-    }
-}
-
 def private cmd_copy_batch_meta(raw : VkCommandBuffer; si : int) {
     cmd_copy_range(raw, g_gpu.stacks[si].batch_meta.buf, int64(g_gpu.stacks[si].batch_meta_at) * BATCH_META_BYTES, g_gpu.stacks[si].batch_meta_dev, 0l, BATCH_META_BYTES)
 }
 
-def private batch_acts_head(raw : VkCommandBuffer; var h : VkHaz; axq_bytes, axs_bytes : int64; x2q_bytes : int64 = 0l; x2s_bytes : int64 = 0l) {
-    vhz_dep(raw, h, 0u, VHB_ACT, true)
-    cmd_copy_batch_acts(raw, axq_bytes, axs_bytes)
-    cmd_copy_batch_acts2(raw, x2q_bytes, x2s_bytes)
-    vhz_dep(raw, h, 0u, VHB_META, true)
-}
-
-def private batch_y1_land(raw : VkCommandBuffer; var h : VkHaz; bytes : int64) {
-    vhz_dep(raw, h, VHB_Y1, 0u, true)
-    cmd_copy_whole(raw, g_gpu.batch_y1_dev, g_gpu.batch_y1.buf, bytes)
-}
-
-// one reusable cmd buffer, re-recorded per submit — prefill submits are few and multi-ms, so
-// recording cost is noise. comb_npos > 0: down rows stay device-side, accumulating into comb_y_dev;
-// only the last chunk appends the k-fold-smaller combined DMA. Hidden planes never leave the device.
-def private record_ffn_batch_cmd(s1, s3, s2 : int; nwg_gu, nwg_dn : uint; rows, n, nfe, gout_bytes : int64;
-                                 axq_bytes, axs_bytes : int64; is_gelu : bool;
-                                 comb_npos : uint = 0u; comb_first : bool = false; comb_last : bool = false;
-                                 comb_wi_bytes : int64 = 0l; comb_y_bytes : int64 = 0l;
-                                 comb_n : int64 = 0l; comb_k : int64 = 0l; comb_r0 : int64 = 0l; comb_r1 : int64 = 0l;
-                                 x2q_bytes : int64 = 0l; x2s_bytes : int64 = 0l) {
-    let raw = batch_cmd_raw()
-    var h = cmd_open(raw, true)
-    batch_acts_head(raw, h, axq_bytes, axs_bytes, x2q_bytes, x2s_bytes)
-    cmd_copy_batch_meta(raw, s1)
-    cmd_copy_batch_meta(raw, s3)
-    cmd_copy_batch_meta(raw, s2)
-    if (comb_npos > 0u && comb_first) {
-        vhz_dep(raw, h, 0u, VHB_COMB, true)
-        cmd_copy_whole(raw, g_gpu.comb_stage.buf, g_gpu.comb_w_dev, comb_wi_bytes)
-        cmd_copy_range(raw, g_gpu.comb_stage.buf, COMB_WI_BYTES, g_gpu.comb_inv_dev, 0l, comb_wi_bytes)
-    }
-    stack_batch_enc(raw, h, s1, nwg_gu, n, nfe)
-    stack_batch_enc(raw, h, s3, nwg_gu, n, nfe)
-    // the mid-step form follows the DOWN stack — its GEMM is the consumer of the hidden plane
-    var pca = ffn_form_act(rows * nfe, nfe, is_gelu)
-    ffn_actrq_enc(raw, h, g_gpu.batch_actrq_set, g_gpu.batch_actrq_b_set, kq_sb(g_gpu.stacks[s2].fmt), pca, rows * nfe)
-    stack_batch_enc(raw, h, s2, nwg_dn, nfe, n)
-    if (comb_npos > 0u) {
-        var pcc = GkMoeCombArgs(n = uint(comb_n), k = uint(comb_k), r0 = uint(comb_r0), r1 = uint(comb_r1))
-        enc_combine_cls(raw, h, g_gpu.comb_set, pcc, int64(comb_npos))
-        if (comb_last) {
-            vhz_dep(raw, h, VHB_CY, 0u, true)
-            cmd_copy_whole(raw, g_gpu.comb_y_dev, g_gpu.comb_y.buf, comb_y_bytes)
-        }
-    } else {
-        batch_y1_land(raw, h, gout_bytes)
-    }
-    cmd_close(raw, h, "vk_ffnb")
-}
-
-// batch arm: chunked over row windows, down GEMM reuses y1 for output. npos > 0: the combine
-// kernel folds each chunk's down rows into comb_y_dev, read back once after the last chunk.
-def vk_moe_ffn_batch(var goutp : float?; offs1 : int64 const?; offs3 : int64 const?; offs2 : int64 const?; nregions : int64; xqp : int8 const?; xsp : float const?; wp : float const?; invp : uint const?; n, nfe, nrows, npos : int64; f1, f3, f2 : int; is_gelu : bool) {
-    let (s1, s3, s2) = ffn_stacks(offs1, offs3, offs2, f1, f3, f2)
-    let i2 = moe_gpu_image2()
-    verify(i2.on || kq_block32(f3) == kq_block32(f1),
-        "dasLLAMA vulkan tier: gate/up form mismatch with no second image")
-    let xunit_in = kq_unit(f1)
-    let xunit_up = kq_unit(f3)
-    let xunit_mid = kq_unit(f2)
-    ensure_batch_state()
-    ensure_batch_acts_cls()
-    ensure_batch_sets3_x2(s1, s3, s2, i2.on)
-    let comb = npos > 0l
-    var comb_k = 0l
-    if (comb) {
-        ensure_comb_state()
-        comb_k = nrows / npos
-        assert(comb_k * npos == nrows, "dasLLAMA vulkan tier: combined rows must be npos x k")
-        assert(nrows * 4l <= COMB_WI_BYTES && npos * n * 4l <= BATCH_Y_BYTES,
-            "dasLLAMA vulkan tier: combined output exceeds capacity")
-        unsafe {
-            var cp = reinterpret<uint8?>(g_gpu.comb_stage.mapped)
-            par_memcpy(g_gpu.comb_stage.mapped, reinterpret<void?>(wp), nrows * 4l)
-            par_memcpy(reinterpret<void?>(cp + COMB_WI_BYTES), reinterpret<void?>(invp), nrows * 4l)
-        }
-    }
-    let chunk = ffn_chunk_rows(n, nfe, min(xunit_in, xunit_up), xunit_mid)
-    var r0 = 0l
-    while (r0 < nrows) {
-        let r1 = min(r0 + chunk, nrows)
-        let rows = r1 - r0
-        let ts0 = ref_time_ticks()
-        let nwg1 = fill_batch_meta(s1, offs1, nregions, n, nfe, r0, r1)
-        let nwg3 = fill_batch_meta(s3, offs3, nregions, n, nfe, r0, r1)
-        assert(nwg1 == nwg3, "dasLLAMA vulkan tier: fused batch pair region mismatch")
-        let nwg2 = fill_batch_meta(s2, offs2, nregions, nfe, n, r0, r1)
-        let ts1 = ref_time_ticks()
-        upload_batch_acts(xqp, xsp, r0, rows, n, xunit_in)
-        if (i2.on) {
-            upload_batch_acts2(i2.xq, i2.xs, r0, rows, n, xunit_up)
-        }
-        if (moe_gpu_ffn_form().bias_off >= 0l) {
-            ffn_rex_fill(offs1, nregions, r0, r1)
-            if (!g_gpu.batch_actrq_b_ready) {
-                g_gpu.batch_actrq_b_set = ffn_actrq_b_set(g_gpu.batch_y1_dev, g_gpu.batch_y2_dev, BATCH_Y_BYTES, VHB_Y1, VHB_Y2, VHB_HQ)
-                g_gpu.batch_actrq_b_ready = true
-            }
-        }
-        let ts2 = ref_time_ticks()
-        record_ffn_batch_cmd(s1, s3, s2, nwg1, nwg2, rows, n, nfe, rows * n * 4l, rows * n, rows * (n / xunit_in) * 4l, is_gelu,
-            [comb_npos = comb ? uint(npos) : 0u, comb_first = r0 == 0l, comb_last = r1 == nrows,
-             comb_wi_bytes = nrows * 4l, comb_y_bytes = npos * n * 4l,
-             comb_n = comb ? n : 0l, comb_k = comb_k, comb_r0 = r0, comb_r1 = r1,
-             x2q_bytes = i2.on ? rows * n : 0l, x2s_bytes = i2.on ? rows * (n / xunit_up) * 4l : 0l])
-        let ts3 = ref_time_ticks()
-        submit_wait(g_gpu.batch_cmd)
-        let ts4 = ref_time_ticks()
-        if (!comb) {
-            unsafe {
-                par_memcpy(reinterpret<void?>(goutp + r0 * n), g_gpu.batch_y1.mapped, rows * n * 4l)
-            }
-        }
-        if (vk_prof()) {
-            to_log(LOG_INFO, "vk_ffn_batch acts {get_time_usec(ts1) - get_time_usec(ts2)} submit {get_time_usec(ts3) - get_time_usec(ts4)} copy {get_time_usec(ts4)}\n")
-        }
-        r0 = r1
-    }
-    if (comb) {
-        par_memcpy(unsafe(reinterpret<void?>(goutp)), g_gpu.comb_y.mapped, npos * n * 4l)
-    }
-}
-
-// one dense chunk: acts + meta staging copies, one tile GEMM over the single whole-plane
-// region, y DMA
-def private record_dense_cmd(si : int; nwg : uint; n, d, y_bytes : int64; axq_bytes, axs_bytes : int64) {
-    record_cmd(batch_cmd_raw(), true) $(raw : VkCommandBuffer; var h : VkHaz) {
-        batch_acts_head(raw, h, axq_bytes, axs_bytes)
-        cmd_copy_batch_meta(raw, si)
-        stack_batch_enc(raw, h, si, nwg, n, d)
-        batch_y1_land(raw, h, y_bytes)
-    }
-}
-
-//! MoeGpuDenseFn: dense batched GEMM — y [nrows x d] = X · Wᵀ over the resident plane
-//! ([d x n] at element offset woff), a one-region ride on the batch tile rail. Chunked like
-//! the FFN arm; activations arrive pre-quantized in the plane's own form.
-def vk_moe_dense(var yp : float?; woff : int64; xqp : int8 const?; xsp : float const?; n, d, nrows : int64; fmt : int) {
-    let si = find_stack(woff, fmt, "dense batch")
-    let xunit = kq_unit(fmt)
-    ensure_batch_state()
-    ensure_batch_set(si, g_gpu.batch_y1_dev, g_gpu.batch_xq_dev, g_gpu.batch_xs_dev, BATCH_XQ_BYTES, BATCH_XS_BYTES, VHB_ACT, VHB_Y1)
-    var chunk = min(BATCH_XQ_BYTES / n, BATCH_XS_BYTES / ((n / xunit) * 4l))
-    chunk = min(chunk, BATCH_Y_BYTES / (d * 4l))
-    chunk = min(chunk, BATCH_CHUNK_ROWS) / BATCH_TILE * BATCH_TILE
-    var region = fixed_array(woff, 0l, nrows)
-    var r0 = 0l
-    while (r0 < nrows) {
-        let r1 = min(r0 + chunk, nrows)
-        let rows = r1 - r0
-        let ts0 = ref_time_ticks()
-        let nwg = fill_batch_meta(si, unsafe(addr(region[0])), 1l, n, d, r0, r1)
-        let ts1 = ref_time_ticks()
-        upload_batch_acts(xqp, xsp, r0, rows, n, xunit)
-        let ts2 = ref_time_ticks()
-        record_dense_cmd(si, nwg, n, d, rows * d * 4l, rows * n, rows * (n / xunit) * 4l)
-        let ts3 = ref_time_ticks()
-        submit_wait(g_gpu.batch_cmd)
-        let ts4 = ref_time_ticks()
-        unsafe {
-            par_memcpy(reinterpret<void?>(yp + r0 * d), g_gpu.batch_y1.mapped, rows * d * 4l)
-        }
-        if (vk_prof()) {
-            to_log(LOG_INFO, "vk_dense acts {get_time_usec(ts1) - get_time_usec(ts2)} submit {get_time_usec(ts3) - get_time_usec(ts4)} copy {get_time_usec(ts4)}\n")
-        }
-        r0 = r1
-    }
-}
-
-// ===== deltanet dispatch (the recurrent-layer attention chain) =====
-
-// the window chain's class sets over the dn scratch (built here — common cannot require classes)
-def private ensure_dn_cls_sets {
-    if (g_gpu.dn_cls_ready) {
-        return
-    }
-    verify(ensure_dn_conv_cls() && ensure_dn_scan_cls() && ensure_dn_scan_p3_cls() && ensure_cls_dn_rq() && ensure_cls_q8k_rq(),
-        "vk deltanet chain: the class rails must engage on a live device")
-    g_gpu.dn_conv_set = set_dn_conv_cls(
-        fixed_array(g_gpu.batch_y1_dev, g_gpu.hq_dev, g_gpu.dn_smalls_dev),
-        fixed_array(BATCH_Y_BYTES, BATCH_HQ_BYTES, DN_SMALLS_BYTES),
-        fixed_array(VHB_Y1, VHB_HQ, VHB_SM))
-    g_gpu.dn_scan_set = set_dn_scan_cls(   //! the per-op chain captures nothing: the smalls stand in for the records and the checkpoint rows, unread
-        fixed_array(g_gpu.hq_dev, g_gpu.dn_state_dev, g_gpu.dn_smalls_dev, g_gpu.dn_ws_dev, g_gpu.dn_smalls_dev, g_gpu.dn_smalls_dev),
-        fixed_array(BATCH_HQ_BYTES, DN_STATE_BYTES, DN_SMALLS_BYTES, DN_WS_BYTES, DN_SMALLS_BYTES, DN_SMALLS_BYTES),
-        fixed_array(VHB_HQ, VHB_ST, VHB_SM, VHB_WS, 0u, VHB_SM))
-    g_gpu.dn_scan_p3_set = set_dn_scan_p3_cls(
-        fixed_array(g_gpu.batch_y2_dev, g_gpu.dn_ws_dev, g_gpu.dn_smalls_dev),
-        fixed_array(BATCH_Y_BYTES, DN_WS_BYTES, DN_SMALLS_BYTES),
-        fixed_array(VHB_Y2, VHB_WS, VHB_SM))
-    g_gpu.dn_rq_set = set_rq_cls(
-        fixed_array(g_gpu.dn_ws_dev, g_gpu.hq_dev, g_gpu.hs_dev),
-        fixed_array(DN_WS_BYTES, BATCH_HQ_BYTES, BATCH_HS_BYTES),
-        fixed_array(VHB_WS, VHB_HQ, VHB_HQ))
-    g_gpu.dn_cls_ready = true
-}
-
-// one deltanet window: acts/meta/smalls staging copies, qkv + z tiles, conv, scan, the conv-tail
-// extraction (before out-proj overwrites the qkv rows in y1), o requant, out-proj tile, y DMA;
-// the state uploads on the first window and reads back on the last
-[arch(at="../ARCHITECTURE_GPU_SHARED_KERNELS.md#dn-discrete-kernels")]
-def private record_dn_cmd(s_qkv, s_z, s_o : int; nwg_qkv, nwg_z, nwg_out : uint;
-                          rows, cd, kd, di, dim, taps, nvh, nkh, ds : int64;
-                          axq_bytes, axs_bytes : int64; first, last, o_kq : bool; eps : float; x2q_bytes : int64 = 0l; x2s_bytes : int64 = 0l) {
-    let raw = batch_cmd_raw()
-    var h = cmd_open(raw, true)
-    pfq_begin(raw)
-    pfq_ts(raw)   // q0: submit start
-    batch_acts_head(raw, h, axq_bytes, axs_bytes, x2q_bytes, x2s_bytes)
-    cmd_copy_batch_meta(raw, s_qkv)
-    cmd_copy_batch_meta(raw, s_z)
-    cmd_copy_batch_meta(raw, s_o)
-    // stops SHORT of the hist region — later windows read the device-copied tail rows there
-    vhz_dep(raw, h, 0u, VHB_SM, true)
-    cmd_copy_range(raw, g_gpu.dn_smalls.buf, 0l, g_gpu.dn_smalls_dev, 0l, DN_SM_HIST * 4l)
-    if (first) {
-        cmd_copy_range(raw, g_gpu.dn_smalls.buf, DN_SM_HIST * 4l, g_gpu.dn_smalls_dev, DN_SM_HIST * 4l, cd * taps * 4l)
-        vhz_dep(raw, h, 0u, VHB_ST, true)
-        cmd_copy_whole(raw, g_gpu.dn_state_stage.buf, g_gpu.dn_state_dev, nvh * ds * ds * 4l)
-    }
-    pfq_ts(raw)   // q1: uploads
-    stack_batch_enc(raw, h, s_qkv, nwg_qkv, dim, cd)
-    stack_batch_enc(raw, h, s_z, nwg_z, dim, di)
-    pfq_ts(raw)   // q2: qkv+z GEMMs
-    dn_window_enc(raw, h, g_gpu.dn_conv_set, g_gpu.dn_scan_set, g_gpu.dn_scan_p3_set, rows, cd, kd, nvh, nkh, ds, di, taps + 1l,
-        first ? 1u : 2u, uint(DN_SM_HIST), 0u, false, eps)   // q3 conv, q4 the scan, q5 the out-norm
-    // conv-tail extraction: last `taps` RAW qkv rows out of y1 before out-proj reuses it
-    if (!last) {
-        vhz_dep(raw, h, VHB_Y1, VHB_SM, true)
-        cmd_copy_range(raw, g_gpu.batch_y1_dev, (rows - taps) * cd * 4l, g_gpu.dn_smalls_dev, DN_SM_HIST * 4l, taps * cd * 4l)
-    } else {
-        vhz_dep(raw, h, VHB_Y1, 0u, true)
-        cmd_copy_range(raw, g_gpu.batch_y1_dev, (rows - taps) * cd * 4l, g_gpu.dn_tail_host.buf, 0l, taps * cd * 4l)
-        vhz_dep(raw, h, VHB_ST, 0u, true)
-        cmd_copy_whole(raw, g_gpu.dn_state_dev, g_gpu.dn_state_host.buf, nvh * ds * ds * 4l)
-    }
-    pfq_ts(raw)   // q6: tail copies
-    rq_enc(raw, h, g_gpu.dn_rq_set, o_kq, DN_O_OFF, rows * di)
-    pfq_ts(raw)   // q7: o requant
-    stack_batch_enc(raw, h, s_o, nwg_out, di, dim)
-    pfq_ts(raw)   // q8: out GEMM
-    batch_y1_land(raw, h, rows * dim * 4l)
-    pfq_end(raw)
-    cmd_close(raw, h, "vk_dn")
-}
-
-//! MoeGpuDnFn: one recurrent layer's whole deltanet attention block as one submit chain per
-//! DN_WINDOW rows. yp gets npos x dim rows; tailp gets the last taps qkv rows for the caller's history store.
-def vk_moe_dn(var yp : float?; woq, woz, woo : int64; fq, fz, fo : int;
-              xqp : int8 const?; xsp : float const?; bp : float const?; gp : float const?;
-              convw : float const?; wnormp : float const?; ap : float const?; dtp : float const?;
-              var stp : float?; var tailp : float?; histp : float const?;
-              npos, dim, cd, kd, di, nvh, nkh, ds, dconv : int64; eps : float) {
-    let s_qkv = find_stack(woq, fq, "dn qkv")
-    let s_z = find_stack(woz, fz, "dn z-gate")
-    let s_o = find_stack(woo, fo, "dn out")
-    //! the z plane reads the qkv plane's image unless the call carries its own (`moe_gpu_image2`)
-    let i2 = moe_gpu_image2()
-    verify(i2.on || kq_sb(fq) == kq_sb(fz), "dasLLAMA vulkan tier: the deltanet qkv and z stacks mix activation forms with no second image")
-    let xunit = kq_unit(fq)
-    let zunit = kq_unit(fz)
-    let taps = dconv - 1l
-    if (npos == 1l) {   // the decode step — device-resident state, one pre-recorded submit
-        vk_moe_dn_step(yp, s_qkv, s_z, s_o, woq, woz, woo, xqp, xsp, bp, gp,
-            convw, wnormp, ap, dtp, stp, histp, dim, cd, kd, di, nvh, nkh, ds, dconv, eps)
-        return
-    }
-    verify(dn_geom_fits(ds, nvh, nkh, kd, di, cd, dconv) && npos > taps && dim % 32l == 0l, "dasLLAMA vulkan tier: deltanet geometry outside chain capacity")
-    ensure_batch_state()
-    ensure_dn_state()
-    ensure_dn_cls_sets()
-    ensure_batch_sets3_x2(s_qkv, s_z, s_o, i2.on)
-    dn_stage_colds(convw, wnormp, ap, dtp, cd, dconv, nvh, ds, eps)
-    unsafe {
-        memcpy(reinterpret<void?>(reinterpret<float?>(g_gpu.dn_smalls.mapped) + DN_SM_HIST), reinterpret<void?>(histp), cd * taps * 4l)
-        memcpy(g_gpu.dn_state_stage.mapped, reinterpret<void?>(stp), nvh * ds * ds * 4l)
-    }
-    var qkv_region = fixed_array(woq, 0l, 0l)
-    var z_region = fixed_array(woz, 0l, 0l)
-    var o_region = fixed_array(woo, 0l, 0l)
-    var r0 = 0l
-    while (r0 < npos) {
-        let rows = min(DN_WINDOW, npos - r0)
-        let ts0 = ref_time_ticks()
-        qkv_region[2] = rows
-        z_region[2] = rows
-        o_region[2] = rows
-        var nwg_qkv = 0u
-        var nwg_z = 0u
-        var nwg_out = 0u
-        unsafe {
-            nwg_qkv = fill_batch_meta(s_qkv, addr(qkv_region[0]), 1l, dim, cd, 0l, rows)
-            nwg_z = fill_batch_meta(s_z, addr(z_region[0]), 1l, dim, di, 0l, rows)
-            nwg_out = fill_batch_meta(s_o, addr(o_region[0]), 1l, di, dim, 0l, rows)
-        }
-        upload_batch_acts(xqp, xsp, r0, rows, dim, xunit)
-        if (i2.on) {
-            upload_batch_acts2(i2.xq, i2.xs, r0, rows, dim, zunit)
-        }
-        unsafe {
-            var sp = reinterpret<float?>(g_gpu.dn_smalls.mapped)
-            par_memcpy(reinterpret<void?>(sp + DN_SM_BETA), reinterpret<void?>(bp + r0 * nvh), rows * nvh * 4l)
-            par_memcpy(reinterpret<void?>(sp + DN_SM_G), reinterpret<void?>(gp + r0 * nvh), rows * nvh * 4l)
-        }
-        let ts1 = ref_time_ticks()
-        record_dn_cmd(s_qkv, s_z, s_o, nwg_qkv, nwg_z, nwg_out, rows, cd, kd, di, dim, taps, nvh, nkh, ds,
-            rows * dim, rows * (dim / xunit) * 4l, r0 == 0l, r0 + rows == npos, kq_sb(fo), eps,
-            i2.on ? rows * dim : 0l, i2.on ? rows * (dim / zunit) * 4l : 0l)
-        submit_wait(g_gpu.batch_cmd)
-        let ts2 = ref_time_ticks()
-        unsafe {
-            par_memcpy(reinterpret<void?>(yp + r0 * dim), g_gpu.batch_y1.mapped, rows * dim * 4l)
-        }
-        if (vk_prof()) {
-            to_log(LOG_INFO, "vk_dn prep {get_time_usec(ts0) - get_time_usec(ts1)} submit {get_time_usec(ts1) - get_time_usec(ts2)} copy {get_time_usec(ts2)}\n")
-            to_log(LOG_INFO, "vk_dn gpu upl {int(pfq_us(1u))} qkv_z {int(pfq_us(2u))} conv {int(pfq_us(3u))} scan_p1 {int(pfq_us(4u))} scan_p2 {int(pfq_us(5u))} tailcp {int(pfq_us(6u))} rq {int(pfq_us(7u))} out {int(pfq_us(8u))}\n")
-        }
-        r0 += rows
-    }
-    unsafe {
-        par_memcpy(reinterpret<void?>(stp), g_gpu.dn_state_host.mapped, nvh * ds * ds * 4l)
-        memcpy(reinterpret<void?>(tailp), g_gpu.dn_tail_host.mapped, taps * cd * 4l)
-    }
-}
-
 // ===== attention dispatch (the full-attention-layer chain) =====
-
-def private ensure_at_state {
-    if (g_gpu.at_ready) {
-        return
-    }
-    ensure_batch_state()
-    verify(ensure_at_prep_cls() && ensure_at_attn_cls() && ensure_cls_q8k_rq() && ensure_cls_dn_rq(),
-        "vk attention chain: the class rails must engage on a live device")
-    g_gpu.at_smalls = make_host_buf(AT_SMALLS_BYTES, false)
-    g_gpu.at_smalls_dev = make_device_buf(AT_SMALLS_BYTES)
-    g_gpu.at_q_dev = make_device_buf(AT_WINDOW * AT_MAX_QD * 4l)
-    g_gpu.at_g_dev = make_device_buf(AT_WINDOW * AT_MAX_QD * 4l)
-    g_gpu.at_k_dev = make_device_buf(AT_CTX * AT_MAX_KV * 4l)
-    g_gpu.at_v_dev = make_device_buf(AT_CTX * AT_MAX_KV * 4l)
-    g_gpu.at_vraw_dev = make_device_buf(AT_WINDOW * AT_MAX_KV * 4l)
-    g_gpu.at_kv_host = make_host_buf(2l * AT_WINDOW * AT_MAX_KV * 4l, true, [cached = true])
-    g_gpu.at_bias_dev = make_call_buf((AT_MAX_QD + 2l * AT_MAX_KV) * 4l)
-    // prep (class: GEMM rows, prepped panel, gate stash, smalls, projection bias) — the k/v forms' gate view never fires
-    g_gpu.at_prep_q_set = set_at_prep_cls(
-        fixed_array(g_gpu.batch_y1_dev, g_gpu.at_q_dev, g_gpu.at_g_dev, g_gpu.at_smalls_dev, g_gpu.at_bias_dev),
-        fixed_array(BATCH_Y_BYTES, AT_WINDOW * AT_MAX_QD * 4l, AT_WINDOW * AT_MAX_QD * 4l, AT_SMALLS_BYTES, (AT_MAX_QD + 2l * AT_MAX_KV) * 4l),
-        fixed_array(VHB_Y1, VHB_ATQ, VHB_ATG, VHB_SM, VHB_ATBIAS))
-    g_gpu.at_prep_k_set = set_at_prep_cls(
-        fixed_array(g_gpu.batch_y2_dev, g_gpu.at_k_dev, g_gpu.at_g_dev, g_gpu.at_smalls_dev, g_gpu.at_bias_dev),
-        fixed_array(BATCH_Y_BYTES, AT_CTX * AT_MAX_KV * 4l, AT_WINDOW * AT_MAX_QD * 4l, AT_SMALLS_BYTES, (AT_MAX_QD + 2l * AT_MAX_KV) * 4l),
-        fixed_array(VHB_Y2, VHB_ATK, 0u, VHB_SM, VHB_ATBIAS))
-    // IN PLACE on at_vraw: src and outp are the same buffer
-    g_gpu.at_prep_v_set = set_at_prep_cls(
-        fixed_array(g_gpu.at_vraw_dev, g_gpu.at_vraw_dev, g_gpu.at_g_dev, g_gpu.at_smalls_dev, g_gpu.at_bias_dev),
-        fixed_array(AT_WINDOW * AT_MAX_KV * 4l, AT_WINDOW * AT_MAX_KV * 4l, AT_WINDOW * AT_MAX_QD * 4l, AT_SMALLS_BYTES, (AT_MAX_QD + 2l * AT_MAX_KV) * 4l),
-        fixed_array(VHB_VRAW, VHB_VRAW, VHB_ATG, VHB_SM, VHB_ATBIAS))
-    // attn (class: q panel, k panel, v rows, gate/out plane)
-    g_gpu.at_attn_set = set_at_attn_cls(
-        fixed_array(g_gpu.at_q_dev, g_gpu.at_k_dev, g_gpu.at_v_dev, g_gpu.at_g_dev),
-        fixed_array(AT_WINDOW * AT_MAX_QD * 4l, AT_CTX * AT_MAX_KV * 4l, AT_CTX * AT_MAX_KV * 4l, AT_WINDOW * AT_MAX_QD * 4l),
-        fixed_array(VHB_ATQ, VHB_ATK, VHB_ATV, VHB_ATG))
-    // o requant: ONE family set serves both forms — the encoder picks the kernel per window
-    g_gpu.at_rq_set = set_rq_cls(fixed_array(g_gpu.at_g_dev, g_gpu.hq_dev, g_gpu.hs_dev),
-        fixed_array(AT_WINDOW * AT_MAX_QD * 4l, BATCH_HQ_BYTES, BATCH_HS_BYTES),
-        fixed_array(VHB_ATG, VHB_HQ, VHB_HQ))
-    g_gpu.at_ready = true
-    to_log(LOG_INFO, "dasLLAMA vulkan tier: attention chain engaged\n")
-}
-
-//! Does the cm2 flash-attention tile serve this window? A coopmat2-fa device, the fa knob, head 64
-//! or 128, and no gate (this chain wires neither the h256 stamps nor their gated epilogue - gated models keep at_attn).
-[arch(at="../ARCHITECTURE_GPU_VULKAN_GEMM.md#cm2-expert-chain")]
-def private at_fa_serves(hs : int64; gated : bool) : bool =>
-    !gated && cm2_fa_on() && vk_fa_on() && (hs == 64l || hs == 128l)
-
-[arch(at="../ARCHITECTURE_GPU_VULKAN_GEMM.md#cm2-expert-chain")]
-def private ensure_at_fa_state(hs : int64) {
-    if (g_gpu.at_fa_ready) {
-        return
-    }
-    verify(ensure_tower_clamp_cvt_cls() && fa_stamp_ensure(false, hs, false, false, false, false),
-        "vk attention chain: the fa class rails must engage on a live device")
-    let kvbytes = AT_CTX * AT_MAX_KV * 4l
-    let kv16bytes = AT_CTX * AT_MAX_KV * 2l
-    g_gpu.at_k16_dev = make_device_buf(kv16bytes)
-    g_gpu.at_v16_dev = make_device_buf(kv16bytes)
-    g_gpu.at_k16cvt_set = set_tower_clamp_cvt_cls(fixed_array(g_gpu.at_k_dev, g_gpu.at_k16_dev),
-        fixed_array(kvbytes, kv16bytes), fixed_array(VHB_ATK, VHB_ATK16))
-    g_gpu.at_v16cvt_set = set_tower_clamp_cvt_cls(fixed_array(g_gpu.at_v_dev, g_gpu.at_v16_dev),
-        fixed_array(kvbytes, kv16bytes), fixed_array(VHB_ATV, VHB_ATV16))
-    g_gpu.at_fa_set = fa_stamp_set(false,
-        fixed_array(g_gpu.at_q_dev, g_gpu.at_k16_dev, g_gpu.at_v16_dev, g_gpu.at_g_dev),
-        fixed_array(AT_WINDOW * AT_MAX_QD * 4l, kv16bytes, kv16bytes, AT_WINDOW * AT_MAX_QD * 4l),
-        fixed_array(VHB_ATQ, VHB_ATK16, VHB_ATV16, VHB_ATG))
-    g_gpu.at_fa_ready = true
-    to_log(LOG_INFO, "dasLLAMA vulkan tier: attention chain on the cm2 flash tile (hs {hs})\n")
-}
-
-// one attention window: acts/meta/smalls staging copies, q|gate + k + v tiles, the prep pair
-// (deinterleave/qk-rms/rope; k lands at absolute positions), v append, the flash attention pass,
-// o requant, wo tile, y DMA
-[arch(at="../ARCHITECTURE_GPU_VULKAN.md#vk-prefill-window-chain"), arch(at="../ARCHITECTURE_GPU_VULKAN_DECODE.md#decode-attention-block")]
-def private record_at_cmd(s_q, s_k, s_v, s_o : int; nwg_q, nwg_k, nwg_v, nwg_o : uint;
-                          rows, w0, qd, kv_dim, dim, n_heads, hs, half, n_kv, kv_mul : int64;
-                          axq_bytes, axs_bytes, sm_bytes : int64; o_kq, gated, qknorm, fa, hasb : bool;
-                          eps, scale : float; woq : int64) {
-    let raw = batch_cmd_raw()
-    var h = cmd_open(raw, true)
-    pfq_begin(raw)
-    pfq_ts(raw)
-    batch_acts_head(raw, h, axq_bytes, axs_bytes)
-    cmd_copy_batch_meta(raw, s_q)
-    cmd_copy_batch_meta(raw, s_k)
-    cmd_copy_batch_meta(raw, s_v)
-    cmd_copy_batch_meta(raw, s_o)
-    vhz_dep(raw, h, 0u, VHB_SM, true)
-    cmd_copy_range(raw, g_gpu.at_smalls.buf, 0l, g_gpu.at_smalls_dev, 0l, sm_bytes)
-    pfq_ts(raw)
-    stack_batch_enc(raw, h, s_q, nwg_q, dim, gated ? 2l * qd : qd)
-    stack_batch_enc(raw, h, s_k, nwg_k, dim, kv_dim)
-    stack_batch_enc(raw, h, s_v, nwg_v, dim, kv_dim)
-    pfq_ts(raw)
-    let pflags = (gated ? AT_FLAG_GATED_Q : 0u) | (qknorm ? AT_FLAG_QK_NORM : 0u)
-    let hb = hasb ? 1u : 0u
-    var pcq = AtPrepArgs(d = uint(qd), nh = uint(n_heads), hs = uint(hs), half = uint(half),
-        flags = pflags, rms_off = uint(AT_SM_RMSQ), cos_off = uint(AT_SM_COS),
-        sin_off = uint(AT_SM_COS + rows * half), obase = 0u, is_q_pass = 1u, boff = 0u, hasb = hb, eps = eps)
-    enc_at_prep_cls(raw, h, g_gpu.at_prep_q_set, pcq, rows)
-    var pck = AtPrepArgs(d = uint(kv_dim), nh = uint(n_kv), hs = uint(hs), half = uint(half),
-        flags = pflags, rms_off = uint(AT_SM_RMSK), cos_off = uint(AT_SM_COS),
-        sin_off = uint(AT_SM_COS + rows * half), obase = uint(w0), is_q_pass = 0u, boff = uint(qd), hasb = hb, eps = eps)
-    enc_at_prep_cls(raw, h, g_gpu.at_prep_k_set, pck, rows)
-    if (hasb) {
-        var pcv = AtPrepArgs(d = uint(kv_dim), nh = uint(n_kv), hs = uint(hs), half = 0u,
-            flags = 0u, rms_off = 0u, cos_off = 0u, sin_off = 0u, obase = 0u, is_q_pass = 0u,
-            boff = uint(qd + kv_dim), hasb = 1u, eps = eps)
-        enc_at_prep_cls(raw, h, g_gpu.at_prep_v_set, pcv, rows)
-    }
-    pfq_ts(raw)
-    // append raw v at absolute positions
-    vhz_dep(raw, h, VHB_VRAW, VHB_ATV, true)
-    cmd_copy_range(raw, g_gpu.at_vraw_dev, 0l, g_gpu.at_v_dev, w0 * kv_dim * 4l, rows * kv_dim * 4l)
-    if (fa) {
-        var pcv = gk_f16_rows_args(uint((w0 + rows) * kv_dim))
-        let cvtwgs = ((w0 + rows) * kv_dim / 4l + 255l) / 256l
-        enc_tower_clamp_cvt_cls(raw, h, g_gpu.at_k16cvt_set, pcv, cvtwgs)
-        enc_tower_clamp_cvt_cls(raw, h, g_gpu.at_v16cvt_set, pcv, cvtwgs)
-        if (w0 + rows <= DAT_MIRROR_ROWS) {
-            let dkey = dat_key(woq, g_gpu.stacks[s_q].fmt)
-            dat_layer_ensure(dkey, kv_dim)
-            var DL & = unsafe(g_gpu.dat_layers[dkey])
-            vhz_dep(raw, h, VHB_ATK16 | VHB_ATV16, 0u, true)
-            cmd_copy_range(raw, g_gpu.at_k16_dev, 0l, DL.k_mir, 0l, (w0 + rows) * kv_dim * 2l)
-            cmd_copy_range(raw, g_gpu.at_v16_dev, 0l, DL.v_mir, 0l, (w0 + rows) * kv_dim * 2l)
-            DL.cnt = w0 + rows
-            DL.filled = true
-            g_dat_mirror_fills++
-        }
-        var pcf = FaArgs(rows = uint(rows), w0 = uint(w0), qd = uint(qd), kvd = uint(kv_dim),
-            kv_mul = uint(kv_mul), kvbase = 0u, scale = scale)
-        fa_stamp_enc(false, hs, false, false, false, false, raw, h, g_gpu.at_fa_set, pcf, fa_stamp_wgs(false, n_heads, rows))
-    } else {
-        var pca = AtAttnArgs(rows = uint(rows), w0 = uint(w0), qd = uint(qd), kvd = uint(kv_dim),
-            hs = uint(hs), kv_mul = uint(kv_mul), flags = gated ? AT_ATTN_FLAG_GATED : 0u, dpl = uint(hs / 32l), scale = scale)
-        enc_at_attn_cls(raw, h, g_gpu.at_attn_set, pca, at_attn_tile_wgs(n_heads, rows))
-    }
-    pfq_ts(raw)
-    rq_enc(raw, h, g_gpu.at_rq_set, o_kq, 0l, rows * qd)
-    pfq_ts(raw)
-    stack_batch_enc(raw, h, s_o, nwg_o, qd, dim)
-    pfq_ts(raw)
-    batch_y1_land(raw, h, rows * dim * 4l)
-    //! the K/V host DMAs stay at the END of the chain (ARCHITECTURE_GPU_VULKAN.md#vk-prefill-window-chain: a driver drops the in-cmd barrier)
-    vhz_dep(raw, h, VHB_ATK, 0u, true)
-    cmd_copy_range(raw, g_gpu.at_k_dev, w0 * kv_dim * 4l, g_gpu.at_kv_host.buf, 0l, rows * kv_dim * 4l)
-    vhz_dep(raw, h, VHB_VRAW, 0u, true)
-    cmd_copy_range(raw, g_gpu.at_vraw_dev, 0l, g_gpu.at_kv_host.buf, AT_WINDOW * AT_MAX_KV * 4l, rows * kv_dim * 4l)
-    pfq_ts(raw)
-    pfq_end(raw)
-    cmd_close(raw, h, "vk_attn")
-}
-
-//! MoeGpuAttnFn: one full-attention layer's whole softmax attention block as one submit chain per
-//! AT_WINDOW rows. yp gets npos x dim rows; kp/vp the roped-k / raw-v rows for the caller's cache store.
-//! K/V persist device-side at absolute positions, so later windows attend the whole batch.
-def vk_moe_attn(var yp : float?; var kp : float?; var vp : float?;
-                woq, wok, wov, woo : int64; fq, fk, fv, fo : int;
-                xqp : int8 const?; xsp : float const?;
-                rmsqp : float const?; rmskp : float const?;
-                bqp : float const?; bkp : float const?; bvp : float const?;
-                cosp : float const?; sinp : float const?;
-                npos, dim, qd, kv_dim, hs, rot, n_heads : int64;
-                scale : float; eps : float; gated : bool; qknorm : bool) {
-    let s_q = find_stack(woq, fq, "prefill attn q")
-    let s_k = find_stack(wok, fk, "prefill attn k")
-    let s_v = find_stack(wov, fv, "prefill attn v")
-    let s_o = find_stack(woo, fo, "prefill attn o")
-    // q/k/v share one activation image, so their format class must agree (the FFN triple rule);
-    // the wo stack is free — the requant form follows it
-    let kq = fq != 0
-    assert((fk != 0) == kq && (fv != 0) == kq,
-        "dasLLAMA vulkan tier: q/k/v stack format class mismatch in one attention chain")
-    let half = rot / 2l
-    let n_kv = kv_dim / hs
-    let kv_mul = n_kv > 0l ? n_heads / n_kv : 0l
-    let qd_cap = min(AT_MAX_QD, row_slab_dim(g_gpu.max_wg_bytes))   // the prep's row: its small-slab twin holds less
-    assert(npos <= AT_CTX && qd <= qd_cap && kv_dim <= AT_MAX_KV
-           && (hs == 128l || hs == 256l) && half >= 1l && 2l * half <= hs
-           && n_heads * hs == qd && n_kv * hs == kv_dim && n_heads == n_kv * kv_mul
-           && n_heads <= 64l && dim % 32l == 0l && kv_dim % 32l == 0l
-           && qd % (fo != 0 ? 256l : 32l) == 0l
-           && (gated ? 2l : 1l) * qd * AT_WINDOW * 4l <= BATCH_Y_BYTES
-           && qd * AT_WINDOW <= BATCH_HQ_BYTES && npos * dim * 4l <= BATCH_Y_BYTES,
-        "dasLLAMA vulkan tier: attention geometry outside chain capacity")
-    let xunit = kq ? 256l : 32l
-    ensure_batch_state()
-    ensure_at_state()
-    let fa = at_fa_serves(hs, gated)
-    if (fa) {
-        ensure_at_fa_state(hs)
-    }
-    ensure_batch_set(s_q, g_gpu.batch_y1_dev, g_gpu.batch_xq_dev, g_gpu.batch_xs_dev, BATCH_XQ_BYTES, BATCH_XS_BYTES, VHB_ACT, VHB_Y1)
-    ensure_batch_set(s_k, g_gpu.batch_y2_dev, g_gpu.batch_xq_dev, g_gpu.batch_xs_dev, BATCH_XQ_BYTES, BATCH_XS_BYTES, VHB_ACT, VHB_Y2)
-    ensure_batch_set(s_v, g_gpu.at_vraw_dev, g_gpu.batch_xq_dev, g_gpu.batch_xs_dev, BATCH_XQ_BYTES, BATCH_XS_BYTES,
-        VHB_ACT, VHB_VRAW, [ybytes = AT_WINDOW * AT_MAX_KV * 4l])
-    ensure_batch_set(s_o, g_gpu.batch_y1_dev, g_gpu.hq_dev, g_gpu.hs_dev, BATCH_HQ_BYTES, BATCH_HS_BYTES, VHB_HQ, VHB_Y1)
-    unsafe {
-        var sp = reinterpret<float?>(g_gpu.at_smalls.mapped)
-        sp[0] = eps
-        sp[1] = scale
-        if (qknorm) {
-            memcpy(reinterpret<void?>(sp + AT_SM_RMSQ), reinterpret<void?>(rmsqp), hs * 4l)
-            memcpy(reinterpret<void?>(sp + AT_SM_RMSK), reinterpret<void?>(rmskp), hs * 4l)
-        }
-    }
-    let hasb = bqp != null
-    if (hasb) {
-        unsafe {
-            upload_region_at(g_gpu.at_bias_dev, 0l, reinterpret<uint8 const?>(bqp), qd * 4l)
-            upload_region_at(g_gpu.at_bias_dev, qd * 4l, reinterpret<uint8 const?>(bkp), kv_dim * 4l)
-            upload_region_at(g_gpu.at_bias_dev, (qd + kv_dim) * 4l, reinterpret<uint8 const?>(bvp), kv_dim * 4l)
-        }
-    }
-    var q_region = fixed_array(woq, 0l, 0l)
-    var k_region = fixed_array(wok, 0l, 0l)
-    var v_region = fixed_array(wov, 0l, 0l)
-    var o_region = fixed_array(woo, 0l, 0l)
-    var r0 = 0l
-    while (r0 < npos) {
-        let rows = min(AT_WINDOW, npos - r0)
-        let ts0 = ref_time_ticks()
-        q_region[1] = r0
-        q_region[2] = rows
-        k_region[1] = r0
-        k_region[2] = rows
-        v_region[1] = r0
-        v_region[2] = rows
-        o_region[1] = r0
-        o_region[2] = rows
-        var nwg_q = 0u
-        var nwg_k = 0u
-        var nwg_v = 0u
-        var nwg_o = 0u
-        unsafe {
-            nwg_q = fill_batch_meta(s_q, addr(q_region[0]), 1l, dim, gated ? 2l * qd : qd, r0, r0 + rows)
-            nwg_k = fill_batch_meta(s_k, addr(k_region[0]), 1l, dim, kv_dim, r0, r0 + rows)
-            nwg_v = fill_batch_meta(s_v, addr(v_region[0]), 1l, dim, kv_dim, r0, r0 + rows)
-            nwg_o = fill_batch_meta(s_o, addr(o_region[0]), 1l, qd, dim, r0, r0 + rows)
-        }
-        upload_batch_acts(xqp, xsp, r0, rows, dim, xunit)
-        unsafe {
-            var sp = reinterpret<float?>(g_gpu.at_smalls.mapped)
-            par_memcpy(reinterpret<void?>(sp + AT_SM_COS), reinterpret<void?>(cosp + r0 * half), rows * half * 4l)
-            par_memcpy(reinterpret<void?>(sp + AT_SM_COS + rows * half), reinterpret<void?>(sinp + r0 * half), rows * half * 4l)
-        }
-        let ts1 = ref_time_ticks()
-        record_at_cmd(s_q, s_k, s_v, s_o, nwg_q, nwg_k, nwg_v, nwg_o,
-            rows, r0, qd, kv_dim, dim, n_heads, hs, half, n_kv, kv_mul,
-            rows * dim, rows * (dim / xunit) * 4l, (AT_SM_COS + 2l * rows * half) * 4l,
-            fo != 0, gated, qknorm, fa, hasb, eps, scale, woq)
-        submit_wait(g_gpu.batch_cmd)
-        let ts2 = ref_time_ticks()
-        unsafe {
-            par_memcpy(reinterpret<void?>(yp + r0 * dim), g_gpu.batch_y1.mapped, rows * dim * 4l)
-            var kvp8 = reinterpret<uint8?>(g_gpu.at_kv_host.mapped)
-            par_memcpy(reinterpret<void?>(kp + r0 * kv_dim), g_gpu.at_kv_host.mapped, rows * kv_dim * 4l)
-            par_memcpy(reinterpret<void?>(vp + r0 * kv_dim), reinterpret<void?>(kvp8 + AT_WINDOW * AT_MAX_KV * 4l), rows * kv_dim * 4l)
-        }
-        if (vk_prof()) {
-            to_log(LOG_INFO, "vk_attn prep {get_time_usec(ts0) - get_time_usec(ts1)} submit {get_time_usec(ts1) - get_time_usec(ts2)} copy {get_time_usec(ts2)}\n")
-            if (g_pfq_n == 8u) {
-                to_log(LOG_INFO, "vk_attn gpu copies {int(pfq_us(1u))} qkv {int(pfq_us(2u))} prep {int(pfq_us(3u))} attn {int(pfq_us(4u))} rq {int(pfq_us(5u))} wo {int(pfq_us(6u))} dma {int(pfq_us(7u))}\n")
-            }
-        }
-        r0 += rows
-    }
-}
 
 // ===== streamed-prefill dispatch (pinned-mirror layers) =====
 
@@ -4276,12 +3528,6 @@ def private stream_group_prefetch(g : int) {
     }
 }
 
-def vk_moe_ffn_streamed(g : int; var goutp : float?; offs1 : int64 const?; offs3 : int64 const?; offs2 : int64 const?; nregions : int64; xqp : int8 const?; xsp : float const?; wp : float const?; invp : uint const?; n, nfe, nrows, npos : int64; f1, f3, f2 : int; is_gelu : bool) {
-    stream_group_bind(g, nrows, f3, f2)
-    vk_moe_ffn_batch(goutp, offs1, offs3, offs2, nregions, xqp, xsp, wp, invp, n, nfe, nrows, npos, f1, f3, f2, is_gelu)
-    stream_group_prefetch(g)
-}
-
 def vk_moe_ffn_streamed_xf(g : int; var goutp : float?; offs1 : int64 const?; offs3 : int64 const?; offs2 : int64 const?; nregions : int64; xp : float const?; wp : float const?; invp : uint const?; n, nfe, nrows, npos : int64; f1, f3, f2 : int; is_gelu : bool) {
     let t0 = ref_time_ticks()
     let nslots = length(g_gpu.stream_slots)   //! none before the first bind makes them
@@ -4396,9 +3642,9 @@ def private xf_record_chunk(s1, s3, s2 : int; offs1 : int64 const?; offs3 : int6
     record_ffn_cm2_cmd(s1, s3, s2, nwg1, nwg2, r1 - r0, n, nfe, nrows, npos, r0, r1, is_gelu)
 }
 
-//! the chain's bias planes: the resident driver's under its form, the per-op upload's otherwise
+//! the chain's bias planes: the resident driver's
 def private xf_bias_planes : tuple<gb : uint64; ub : uint64; bytes : int64> =>
-    moe_gpu_ffn_form().bias_resident ? (gb = g_rd.moe_gb_dev, ub = g_rd.moe_ub_dev, bytes = g_rd.moe_gub_bytes) : (gb = g_gpu.ffn_gb_dev, ub = g_gpu.ffn_ub_dev, bytes = g_gpu.ffn_bias_bytes)
+    (gb = g_rd.moe_gb_dev, ub = g_rd.moe_ub_dev, bytes = g_rd.moe_gub_bytes)
 
 //! the biased act's two sets over the chain's planes, (re)made when the bias planes change: the per-expert form reads the row-expert
 //! ring copied into `comb_rex_dev`, the window form the row-expert words `ffn_rex_fill` writes
@@ -4441,7 +3687,7 @@ def vk_xf_biased_acts : int64 => g_xf_biased_acts
 
 //! MoeGpuFfnXfFn: the cm2 route of the batch arm. `xp` = the window's f32 rows (npos x n, one
 //! per position); `invp`/`wp` = the combine's slot map and weights over nrows = npos x k bucket
-//! rows. Chunked over bucket-row windows like the quant arm; combined rows read back once at the end.
+//! rows. Chunked over bucket-row windows; combined rows read back once at the end.
 [arch(at="../ARCHITECTURE_GPU_VULKAN_GEMM.md#cm2-expert-chain")]
 def vk_moe_ffn_batch_xf(var goutp : float?; offs1 : int64 const?; offs3 : int64 const?; offs2 : int64 const?; nregions : int64; xp : float const?; wp : float const?; invp : uint const?; n, nfe, nrows, npos : int64; f1, f3, f2 : int; is_gelu : bool) {
     let st = xf_prepare(offs1, offs3, offs2, xp, wp, invp, n, nrows, npos, f1, f3, f2)
