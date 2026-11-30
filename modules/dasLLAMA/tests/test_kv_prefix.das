@@ -1042,9 +1042,8 @@ def test_prefix_warm_equals_cold(t : T?) {   // nolint:STYLE038 — cold/warm/di
             t |> skip("stories15M.bin not present")
             return
         }
-        var tr <- load_checkpoint(MODEL_PATH)
+        var tr <- load_checkpoint(MODEL_PATH, QuantMode.q8)
         let c = tr.config
-        quantize_weights(tr)
         let saved_mode = get_prefill_attn_mode()
         with_threaded_jobque() {
             // classic prefill is bit-exact under ANY chunking (test_prefill's contract), so the
@@ -1173,9 +1172,8 @@ def test_prefix_tail_copy(t : T?) {
             t |> skip("stories15M.bin not present")
             return
         }
-        var tr <- load_checkpoint(MODEL_PATH)
+        var tr <- load_checkpoint(MODEL_PATH, QuantMode.q8)
         let c = tr.config
-        quantize_weights(tr)
         let saved_mode = get_prefill_attn_mode()
         with_threaded_jobque() {
             set_prefill_attn_mode(AttnPrefillMode.classic)

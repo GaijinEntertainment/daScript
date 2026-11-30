@@ -38,10 +38,6 @@ def deltanet_chunked_prefill_cell(t : T?; var tr : Model) {
                 // derail the id lockstep (the exp4 paths are parity-gated by the frozen fixtures instead)
                 let prev_vec = get_act_vec()
                 set_act_vec(false)
-                let prev_dn_route = moe_gpu_dn_route()
-                let prev_dnd_route = moe_gpu_dnd_route()
-                set_moe_gpu_dn_route(false)
-                set_moe_gpu_dnd_route(false)
                 with_dasllama_jobque_() {
                     let n = 150l
                     var prompt <- [for (i in range64(n)); 1000l + (i * 37l) % 5000l]
@@ -90,8 +86,6 @@ def deltanet_chunked_prefill_cell(t : T?; var tr : Model) {
                     delete s1
                     delete s2
                 }
-                set_moe_gpu_dn_route(prev_dn_route)
-                set_moe_gpu_dnd_route(prev_dnd_route)
                 set_act_vec(prev_vec)
                 set_deltanet_prefill_mode(prev_dn)
             }

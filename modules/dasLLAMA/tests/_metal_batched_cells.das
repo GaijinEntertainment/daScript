@@ -33,7 +33,7 @@ require _resident_feed   // nolint:STYLE029,LINT019 - batched_logits_rows, insid
 // their own rounds, token-exact against each stream alone; a two-row sampled tick the driver declines steps its rows one at a
 // time, each stream token-exact against sampling right after its own forward. The refusal contract lives in
 // test_batch_decode.das.
-// Each cell runs on the Metal form of its model's block (`metal_form`, the blob twin under `MetalMode.when_available`), inside
+// Each cell runs on the Metal form of its model's block (`metal_form`, the blob twin under `MetalMode.required`), inside
 // the block's job queue, its sessions' context cut to the cell's own (`metal_cell`): the form skips as one cell on a build
 // without das_metal, off the JIT and without the carrier under models_dir() - the large-tier shexp carrier unless
 // DASLLAMA_PARITY_FULL=1 - and a cell skips where the run's family filter leaves its family out.
@@ -178,13 +178,10 @@ def private batched_row_shexp_sameslab(t : T?; tr : Model) {   // nolint:LINT012
         var prompt <- encode(tr, "The capital of France is Paris, the capital of Italy is", true, false)
         var sa = make_run_state(c, KVDtype.f16, KVDtype.f16)
         var sb = make_run_state(c, KVDtype.f16, KVDtype.f16)
-        let floor_before = get_metal_prefill_min_npos()
         select_prefill_override("metal")
-        set_metal_prefill_min_npos(1l)
         eval_(tr, sa, prompt)
         eval_(tr, sb, prompt)
         select_prefill_override("")
-        set_metal_prefill_min_npos(floor_before)
         select_decode_override("metal")
         var ws <- create_batch_workspace_(tr)
         let before = metal_batch_decode_stats().steps

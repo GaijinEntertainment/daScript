@@ -14,6 +14,7 @@ require dasllama/dasllama_image   // image_family_tag - the per-arm dlim selecti
 require dasllama/dasllama         // add_user_audio_rows: the carrier rows on a plain chat
 require dasllama/dasllama_common public   // Model
 require dasllama/dasllama_gemma4a // stage_ + mint_gemma4a_encoder: the box's own image, minted into scratch
+require dasllama/dasllama_gpu_tier   // with_cpu_home_: that image is the CPU's, asked on the CPU home
 require daslib/jobque_boost
 require daslib/fio
 require strings
@@ -99,9 +100,11 @@ def embedder_scratch_image(t : T?) {
     var current <- dlim_current_identities()
     t |> equal(dlim_image_verdict(image_peek(img), current), "CURRENT", "an image baked on this box reads CURRENT, the verdict the scan above admits")
     delete current
-    var inscope ei <- load_audio_embedder(img)
-    t |> equal(audio_family(ei), "gemma4a", "the box's own image routes on its baked family tag")
-    t |> equal(audio_proj_dim(ei), 1536l, "the box's own image reports the E2B width")
+    with_cpu_home_() {   // the staged mint's CPU image, asked on the home it serves
+        var inscope ei <- load_audio_embedder(img)
+        t |> equal(audio_family(ei), "gemma4a", "the box's own image routes on its baked family tag")
+        t |> equal(audio_proj_dim(ei), 1536l, "the box's own image reports the E2B width")
+    }
 }
 
 // The E4B mmproj probes its own decoder's width, read off the embedder's rows: a header read, no load.

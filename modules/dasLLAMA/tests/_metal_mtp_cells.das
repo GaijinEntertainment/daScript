@@ -136,7 +136,7 @@ def private ff_pair(m : Model; prompt : array<int64>; nsteps : int64; verify : b
             var sa = make_run_state(c, KVDtype.f16, KVDtype.f16)
             var sb = make_run_state(c, KVDtype.f16, KVDtype.f16)
             gpu_prefill_pair(m, sa, sb, prompt)
-            with_metal_rails(MetalRails(prefill = false, min_npos = 0l)) {
+            with_metal_rails(MetalRails(prefill = false)) {
                 let before = metal_decode_stats().decodes
                 var tok = argmax_of(sa.logits, vocab)
                 var one <- [tok]
@@ -237,7 +237,7 @@ def private free_run_pair(m : Model; prompt : array<int64>; n : int64;
             var sa = make_run_state(m.config, kdt, kdt)
             var sb = make_run_state(m.config, kdt, kdt)
             gpu_prefill_pair(m, sa, sb, prompt)
-            with_metal_rails(MetalRails(prefill = false, min_npos = 0l)) {
+            with_metal_rails(MetalRails(prefill = false)) {
                 let before = metal_decode_stats().decodes
                 var one <- [argmax_of(sa.logits, vocab)]
                 eval_(m, sa, one)
@@ -666,7 +666,7 @@ def private vff_pair(m : Model; prompt : array<int64>; nrounds, nr : int64; var 
             var sa = make_run_state(c, KVDtype.f16, KVDtype.f16)
             var sb = make_run_state(c, KVDtype.f16, KVDtype.f16)
             gpu_prefill_pair(m, sa, sb, prompt)
-            with_metal_rails(MetalRails(prefill = false, min_npos = 0l)) {
+            with_metal_rails(MetalRails(prefill = false)) {
                 let before = metal_batch_decode_stats().steps
                 var ws <- create_batch_workspace_(m)
                 var tok = argmax_of(sa.logits, vocab)
@@ -728,7 +728,7 @@ def private dff_pair(m : Model; prompts : array<array<int64>>; nsteps : int64; v
                 sb |> emplace <| make_run_state(c, KVDtype.f16, KVDtype.f16)
                 gpu_prefill_pair(m, sa[i], sb[i], prompts[i])
             }
-            with_metal_rails(MetalRails(prefill = false, min_npos = 0l)) {
+            with_metal_rails(MetalRails(prefill = false)) {
                 let before = metal_batch_decode_stats().steps
                 var ws <- create_batch_workspace_(m)
                 var sessb : array<Session?>
@@ -987,7 +987,7 @@ def private select_cell(t : T?; m : Model; tag : string; prompt : array<int64>) 
         with_dasllama_jobque() {
             var sp = SamplingParams(temp = 0.7, top_p = 0.9)
             let sel0 = get_select_landing()
-            with_metal_rails(MetalRails(prefill = false, min_npos = 0l)) {
+            with_metal_rails(MetalRails(prefill = false)) {
                 let served0 = metal_decode_stats().decodes
                 set_select_landing(false)
                 var rows <- sampled_stream(m, 40l, sp, 4242, KVDtype.f16) $(var s : Session) {

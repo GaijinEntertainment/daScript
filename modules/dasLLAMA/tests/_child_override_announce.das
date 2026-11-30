@@ -6,7 +6,7 @@ module _child_override_announce shared
 require dasllama/dasllama_common
 require dasllama/dasllama_gpu_resident
 require dasllama/dasllama_gpu_tier   // set_gpu_hot_dma, set_gpu_dec_meet
-require dasllama/dasllama_blocks     // set_rare_onepass, set_rare_batched, set_rare_arena, set_moe_host_first
+require dasllama/dasllama_blocks     // set_rare_batched, set_moe_host_first
 require dasllama/dasllama_env        // set_pf_window_rows_pin
 require ?das_metal dasllama/dasllama_metal_common
 require ?das_metal dasllama/dasllama_metal_decode
@@ -76,7 +76,7 @@ def private embed_cases {
         set_gpu_resident_embed(1)
         resident_emb_pin_say(c, true)
         mark("embed_gather_lines")
-        resident_emb_gather_say("the table's exact f32 rows")
+        resident_emb_gather_say("the tied classifier's q8 plane")
         resident_emb_gather_say("the table's own Q4_1 plane")
     }
 }
@@ -120,18 +120,14 @@ def private stream_lever_cases {
     mark("stream_levers_moved")
     set_gpu_hot_dma(0)
     set_gpu_dec_meet(1)
-    set_rare_onepass(0)
     set_rare_batched(0)
-    set_rare_arena(0)
     set_moe_host_first(8l)
     set_pf_window_rows_pin(300l)
     stream_levers_say()
     mark("stream_levers_restored")
     set_gpu_hot_dma(-1)
     set_gpu_dec_meet(-1)
-    set_rare_onepass(-1)
     set_rare_batched(-1)
-    set_rare_arena(-1)
     set_moe_host_first(-1l)
     set_pf_window_rows_pin(0l)
     stream_levers_say()

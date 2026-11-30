@@ -7,27 +7,77 @@ require dasllama/dasllama_lint public
 require dastest/testing_boost
 require math
 require daslib/math_bits   // float_bits_to_uint: the kept check's bit compare
+require daslib/f16_cvt   // the q8 embed fixture's halfword scales
 require strings
 require dasllama/dasllama_gpu_kernels_common   // the greedy state's words, `NMT_NO_TOKEN`
 require _compares   // check_exact, sentinel_off: the cells' shared verdicts
 require dasllama/dasllama_nmt   // NmtModel: the seat's poison seam reads its classifier
-require ?das_metal dasllama/dasllama_metal_nmt      // the Metal translation seat's knob, counters, poison seam and shutdown
+require dasllama/dasllama_tower   // TowerDev: the seat's image flavor
+require dasllama/dasllama_gpu_tier   // gpu_want_arms_tier: whether the run asks a GPU home, so the Vulkan seat refuses
+require ?das_metal dasllama/dasllama_metal_nmt      // the Metal translation seat's counters, poison seam and shutdown
 require ?das_metal dasllama/dasllama_metal_common   // metal_common_init: whether the box has a Metal device
 require ?das_metal dasllama/dasllama_metal_decode   // metal_decode_shutdown: the leak count follows every driver's release
 require ?das_metal dasllama/dasllama_metal_prefill  // metal_prefill_shutdown: the same
 require ?das_metal metal/das_metal_boost            // metal_log_leaks_if_any
 require ?vulkan dasllama/dasllama_vulkan_nmt        // the Vulkan seat's, on a build without das_metal
 require ?vulkan dasllama/dasllama_vulkan_tower      // vulkan_tower_arms: whether the tier serves on this box
+require ?cuda dasllama/dasllama_cuda_nmt            // the CUDA seat's, where the tier is asked for the CUDA home
+require ?cuda dasllama/dasllama_cuda_tower_seat     // cuda_tower_arms: whether the CUDA home serves on this box
+require dasllama/dasllama_gpu_tier                  // gpu_want_cuda: which discrete home the tier is asked for
+require daslib/rtti                                 // this_context().last_exception: a refusing seat's text
 
-// The Bergamot step's device kernels' fixtures and CPU references (`GkNmtEmbed`, `GkNmtSsru`, `GkNmtPick`), shared by the
+// The Bergamot step's device kernels' fixtures and CPU references (`GkNmtEmbedQ8`, `GkNmtSsru`, `GkNmtPick`), shared by the
 // Metal and the Vulkan cells. Every value is a formula of its index, so a cell knows each element. Then the build's device
-// translation seat (`nmt_seat_*`: Metal, else Vulkan, else none) that the device cell and `../harness/nmt_probe.das` drive.
+// translation seat (`nmt_seat_*`: Metal, else CUDA where the tier asks for it, else Vulkan, else none) that the device cell and
+// `../harness/nmt_probe.das` drive.
 
-//! The build's device translation seat: Metal, else Vulkan, else none.
+//! whether the build's seat is the CUDA home's: a build with dasCUDA and no das_metal whose tier is asked for the CUDA home
+def nmt_seat_cuda : bool {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        return false
+    } else {
+        static_if (typeinfo builtin_module_exists(cuda)) {
+            return gpu_want_cuda()
+        } else {
+            return false
+        }
+    }
+}
+
+//! whether the build's seat fails a sentence it cannot serve, naming the reason: the Metal seat, and the CUDA or the Vulkan
+//! seat where the run asks a GPU home
+def nmt_seat_refuses : bool {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        return true
+    } else {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            return nmt_seat_cuda() || gpu_want_arms_tier()
+        } else {
+            return nmt_seat_cuda()
+        }
+    }
+}
+
+//! whether the build's seat also fails the load of a model it cannot serve, naming the reason: the Metal and the CUDA seats
+def nmt_seat_gates_load : bool => nmt_seat_refuses()
+
+//! the panic text of `blk`, "" where it returned
+def nmt_refusal_of(blk : block<() : void>) : string {
+    var why = ""
+    try {
+        invoke(blk)
+    } recover {
+        why = this_context().last_exception |> rtrim
+    }
+    return why
+}
+
+//! The build's device translation seat: Metal, else CUDA where the tier asks for it, else Vulkan, else none.
 def nmt_seat_name : string {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         return "metal"
     } else {
+        return "cuda" if (nmt_seat_cuda())
         static_if (typeinfo builtin_module_exists(vulkan)) {
             return "vulkan"
         } else {
@@ -42,6 +92,9 @@ def nmt_seat_ready : bool {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         return metal_common_init()
     } else {
+        static_if (typeinfo builtin_module_exists(cuda)) {
+            return cuda_tower_arms() if (nmt_seat_cuda())
+        }
         static_if (typeinfo builtin_module_exists(vulkan)) {
             return vulkan_tower_arms()
         } else {
@@ -50,30 +103,26 @@ def nmt_seat_ready : bool {
     }
 }
 
-//! the build's seat pinned on or off; answers the setting it replaced (false with no seat)
-[unused_argument(on)]
-def nmt_seat_pin(on : bool) : bool {
-    static_if (typeinfo builtin_module_exists(das_metal)) {
-        let was = metal_nmt_knob()
-        set_metal_nmt(on)
-        return was
-    } else {
-        static_if (typeinfo builtin_module_exists(vulkan)) {
-            let was = vulkan_nmt_knob()
-            set_vulkan_nmt(on)
-            return was
-        } else {
-            return false
-        }
-    }
+//! the image flavor of the build's seat: the GPU home it serves (`none` with no seat)
+def nmt_seat_dev : TowerDev => nmt_home_dev(nmt_seat_name())
+
+//! `blk` on the CPU home (`with_cpu_home_`): every q8 load the CPU image, every translation the CPU chain
+def with_nmt_cpu_home(blk : block<() : void>) {
+    with_cpu_home_(blk)
 }
 
-//! the build's seat's counters: the sentences it served whole and its declines (zeros with no seat)
+//! the build's seat's counters: the sentences it served whole and its declines - a refusing seat's refusals (zeros with no seat)
 def nmt_seat_stats : tuple<sentences : int64; declines : int64> {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         let s = metal_nmt_stats()
-        return (sentences = s.sentences, declines = s.declines)
+        return (sentences = s.sentences, declines = s.refusals)
     } else {
+        static_if (typeinfo builtin_module_exists(cuda)) {
+            if (nmt_seat_cuda()) {
+                let c = cuda_nmt_stats()
+                return (sentences = c.sentences, declines = c.refusals)
+            }
+        }
         static_if (typeinfo builtin_module_exists(vulkan)) {
             let s = vulkan_nmt_stats()
             return (sentences = s.sentences, declines = s.declines)
@@ -83,17 +132,14 @@ def nmt_seat_stats : tuple<sentences : int64; declines : int64> {
     }
 }
 
-//! the build's seat's declines of reason `why` (0 with no seat)
+//! the build's seat's declines of reason `why` (0 with no seat, and on a seat that refuses: it declines nothing)
 [unused_argument(why)]
 def nmt_seat_declines(why : string) : int64 {
-    static_if (typeinfo builtin_module_exists(das_metal)) {
-        return metal_nmt_declines()?[why] ?? 0l
+    return 0l if (nmt_seat_refuses())
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        return vulkan_nmt_declines()?[why] ?? 0l
     } else {
-        static_if (typeinfo builtin_module_exists(vulkan)) {
-            return vulkan_nmt_declines()?[why] ?? 0l
-        } else {
-            return 0l
-        }
+        return 0l
     }
 }
 
@@ -103,6 +149,12 @@ def nmt_seat_poison(m : NmtModel) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         metal_nmt_zero_cls_probe_(m)
     } else {
+        static_if (typeinfo builtin_module_exists(cuda)) {
+            if (nmt_seat_cuda()) {
+                cuda_nmt_zero_cls_probe_(m)
+                return
+            }
+        }
         static_if (typeinfo builtin_module_exists(vulkan)) {
             vulkan_nmt_zero_cls_probe_(m)
         }
@@ -125,6 +177,12 @@ def nmt_seat_shutdown {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         metal_nmt_shutdown()
     } else {
+        static_if (typeinfo builtin_module_exists(cuda)) {
+            if (nmt_seat_cuda()) {
+                cuda_nmt_shutdown()
+                return
+            }
+        }
         static_if (typeinfo builtin_module_exists(vulkan)) {
             vulkan_nmt_shutdown()
         }
@@ -146,7 +204,7 @@ def nmt_seat_shutdown_leaks : int64 {
 //! what the box lacks for the build's device translation seat - no seat on the build, or no device for it; "" where it serves
 def nmt_seat_why : string {
     return "" if (nmt_seat_name() != "" && nmt_seat_ready())
-    return "no device translation seat on this build or box (Metal, or Vulkan under DASLLAMA_GPU=1 on a build without das_metal)"
+    return "no device translation seat on this build or box (Metal, or Vulkan / CUDA under DASLLAMA_GPU=1 on a build without das_metal)"
 }
 
 //! true, with the cell skipped, where the build has no device translation seat or the box no device for it
@@ -205,26 +263,54 @@ def nmt_check_kept(t : T?; tag : string; whole, kept : array<float>; lo, n : int
     t |> equal(off, 0, "{tag}: the elements outside the run keep their values")
 }
 
-//! The embed cell's plane: `NMT_FIX_LEAD` floats, then the [V][d] table; and the [positions][d] sinusoid stand-in.
-struct NmtEmbedFix {
-    wn : array<float>
+let NMT_Q8_D = 96       //! the q8 table's row width: three Q8_0 blocks, off the 64-thread grid and the 256-lane grid at four rows
+let NMT_Q8_LEAD = 64    //! the quants ahead of the table - a kernel reading the table from 0 misses
+let NMT_Q8_BLOB_PAD = 16   //! the bytes ahead of Metal's first block: a region's 16-byte alignment, off the 34-byte block grid
+
+//! The classifier's split Q8_0 rows the q8 embed reads: the quant bytes (every int8 value), a halfword scale a 32-element
+//! block (one spare), and the position rows.
+struct NmtQ8Fix {
+    q : array<uint8>
+    s : array<uint16>
     pos : array<float>
 }
 
-def nmt_embed_fix(npos : int) : NmtEmbedFix {
-    return <- NmtEmbedFix(wn <- [for (i in range(NMT_FIX_LEAD + NMT_FIX_V * NMT_FIX_D)); float((i * 37) % 101) * 0.01 - 0.5],
-                          pos <- [for (i in range(npos * NMT_FIX_D)); float((i * 13) % 17) * 0.1 - 0.8])
+def nmt_q8_fix : NmtQ8Fix {
+    let n = NMT_Q8_LEAD + NMT_FIX_V * NMT_Q8_D
+    return <- NmtQ8Fix(q <- [for (i in range(n)); uint8((i * 37 + 3) % 256)],
+                       s <- [for (b in range(n / 32 + 1)); uint16(f32_to_f16(0.01 + float(b % 7) * 0.003))],
+                       pos <- [for (i in range(8 * NMT_Q8_D)); float((i * 13) % 17) * 0.1 - 0.8])
 }
 
-//! The CPU `nmt_embed_row` over `ids` at positions `p0..`: the table row times `scale` (a zero row for `NMT_NO_TOKEN`) plus
-//! the position row.
-def nmt_embed_ref(f : NmtEmbedFix; ids : array<uint>; p0 : int; scale : float) : array<float> {
+//! the split rows as the Metal image lays them: `NMT_Q8_BLOB_PAD` bytes, then each 32-element block's halfword scale and its
+//! 32 quants; the table's first block at byte `NMT_Q8_BLOB_PAD + NMT_Q8_LEAD / 32 * 34`
+def nmt_q8_blob(f : NmtQ8Fix) : array<uint8> {
+    var blob : array<uint8>
+    blob |> resize(NMT_Q8_BLOB_PAD + length(f.q) / 32 * 34)
+    for (b in range(length(f.q) / 32)) {
+        let at = NMT_Q8_BLOB_PAD + b * 34
+        blob[at] = uint8(uint(f.s[b]) & 255u)
+        blob[at + 1] = uint8(uint(f.s[b]) >> 8u)
+        for (k in range(32)) {
+            blob[at + 2 + k] = f.q[b * 32 + k]
+        }
+    }
+    return <- blob
+}
+
+//! The CPU `nmt_embed_row` off the split rows: the quant times its block's scale times `scale` (a zero row for
+//! `NMT_NO_TOKEN`) plus the position row, over `ids` at positions `p0..`
+def nmt_q8_embed_ref(f : NmtQ8Fix; ids : array<uint>; p0 : int; scale : float) : array<float> {
     var out : array<float>
-    out |> reserve(length(ids) * NMT_FIX_D)
+    out |> reserve(length(ids) * NMT_Q8_D)
     for (r, id in count(), ids) {
-        for (i in range(NMT_FIX_D)) {
-            let e = id == NMT_NO_TOKEN ? 0.0 : f.wn[NMT_FIX_LEAD + int(id) * NMT_FIX_D + i] * scale
-            out |> push(e + f.pos[(p0 + r) * NMT_FIX_D + i])
+        for (i in range(NMT_Q8_D)) {
+            var e = 0.0
+            if (id != NMT_NO_TOKEN) {
+                let el = NMT_Q8_LEAD + int(id) * NMT_Q8_D + i
+                e = float(int8(f.q[el])) * f16_to_f32(uint(f.s[el / 32])) * scale
+            }
+            out |> push(e + f.pos[(p0 + r) * NMT_Q8_D + i])
         }
     }
     return <- out

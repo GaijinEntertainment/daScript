@@ -17,27 +17,23 @@ require daslib/jobque_boost
 require daslib/fio
 require math
 require dasllama/dasllama_math   // with_dasllama_jobque_ + set_prefill_attn_mode
-require dasllama/dasllama_load   // quantize_weights_q4: the q4_0 requant leg
+require dasllama/dasllama_load   // load_checkpoint: the f32 form
 
 // The non-causal image span (eval_embd_/forward_prefill_embd non_causal=true): every query of
 // the span attends [the sliding-window floor, span_end) — the non-causal decode semantics gemma
 // vision decodes under. The reference here is the MASK DIRECTION itself: under causal
 // attention position 0's residual cannot depend on later rows; under the span it must.
 // Needs llama2.c's stories15M.bin (test_prefill's fixture); skips cleanly when absent. The checkpoint loads once a form, in
-// its one `with_model_once_at` block (`stories15m_form`): the float weights, then the q4_0 requant; a cell that stamps the
-// toy's config puts it back.
+// its one `with_model_once_at` block (`stories15m_form`): the float weights; a cell that stamps the toy's config puts it
+// back.
 
 //! One form of llama2.c's stories15M checkpoint, its block's form loader: `f32` the float weights as `load_checkpoint`
-//! reads them, `q4` the same requantized to q4_0 (`quantize_weights_q4`).
+//! reads them.
 def private stories15m_form(path, form : string) : Model {
-    if (form != "f32" && form != "q4") {
+    if (form != "f32") {
         panic("the span tests: '{form}' names no form of the checkpoint")
     }
-    var inscope m <- load_checkpoint(path)
-    if (form == "q4") {
-        quantize_weights_q4(m)
-    }
-    return <- m
+    return <- load_checkpoint(path, QuantMode.fp32)
 }
 
 let NPOS = 48l
@@ -194,26 +190,6 @@ def private test_attn_span(tt : T?; var tr : Model) {
             reset_diff = max(reset_diff, row_maxdiff(causal_a, causal_after, r, dim))
         }
         tt |> equal(reset_diff, 0.0, "causal after span == fresh causal, bit-exact")
-    }
-    set_prefill_attn_mode(attn_mode)
-}
-
-// The q4_0 requant tier takes the embedding prefill too, on the `q4` form: the same mask direction on q4_0 weights.
-[cold_path]
-def private attn_span_q4(tt : T?; var tq : Model) {
-    let dim = tq.config.dim
-    let embd_a <- make_embd(dim, 0)
-    let embd_b <- make_embd(dim, 1)   // differs ONLY in the last row
-    let attn_mode = get_prefill_attn_mode()
-    with_dasllama_jobque_() {
-        set_prefill_attn_mode(AttnPrefillMode.classic)
-        let q4_causal_a <- span_prefill(tq, embd_a, false)
-        let q4_causal_b <- span_prefill(tq, embd_b, false)
-        let q4_span_a <- span_prefill(tq, embd_a, true)
-        let q4_span_b <- span_prefill(tq, embd_b, true)
-        tt |> equal(row_maxdiff(q4_causal_a, q4_causal_b, 0l, dim), 0.0, "q4_0 causal: row 0 blind to a last-row perturbation")
-        let q4_d0 = row_maxdiff(q4_span_a, q4_span_b, 0l, dim)
-        tt |> success(q4_d0 > 1e-4, "q4_0 span: row 0 sees the last row (d0 = {q4_d0})")
     }
     set_prefill_attn_mode(attn_mode)
 }
@@ -538,18 +514,14 @@ def private test_deepstack_rail(tt : T?; var tr : Model) {
 }
 
 // llama2.c's stories15M checkpoint, one block.
-[test(description = "stories15M.bin loads once a form. A causal prefill keeps row 0 bit-blind to a last-row perturbation while the non-causal span lets it see it on f32 and q4_0, flash agrees with classic within 1e-2, and a later causal prefill is bit-exact. The mrope span quantum gives bit-exact fused and spliced decode logits, sets rope_pos_delta to max grid minus span rows, and its grid positions and grid shape both change the logits. The fused mid-turn span eval leaves the same cache as the three-eval splice (bit-exact decode logits on classic, within 1e-2 on flash) and in one eval keeps head rows causal while span rows see each other. Inverted or foreign span bounds and a recurrent graph panic the prefill, a split-span override sees three calls and a fused one one, and an override without the mrope or deepstack seat is never asked. Deepstack wide rows with zero tails match the narrow eval bit-exact, nonzero tail slices move the logits at slice-dependent depths, and a following text eval sees no stale plane")]
+[test(description = "stories15M.bin loads once a form. A causal prefill keeps row 0 bit-blind to a last-row perturbation while the non-causal span lets it see it on f32, flash agrees with classic within 1e-2, and a later causal prefill is bit-exact. The mrope span quantum gives bit-exact fused and spliced decode logits, sets rope_pos_delta to max grid minus span rows, and its grid positions and grid shape both change the logits. The fused mid-turn span eval leaves the same cache as the three-eval splice (bit-exact decode logits on classic, within 1e-2 on flash) and in one eval keeps head rows causal while span rows see each other. Inverted or foreign span bounds and a recurrent graph panic the prefill, a split-span override sees three calls and a fused one one, and an override without the mrope or deepstack seat is never asked. Deepstack wide rows with zero tails match the narrow eval bit-exact, nonzero tail slices move the logits at slice-dependent depths, and a following text eval sees no stale plane")]
 def test_attn_span_stories15m(t : T?) {
-    with_model_once_at(t, "vision", "stories15M.bin", ["f32", "q4"], llama2c_dir(), @@stories15m_form) $(var tr; form) {
-        t |> equal(tr.quant, form == "q4" ? QuantMode.q4_0 : QuantMode.fp32, "stories15M.bin: the {form} form holds the weights it names")
-        if (form == "f32") {
-            tower_cell(t, "the non-causal span: direction, propagation, mode agreement, flag reset", tr, @@test_attn_span)
-            tower_cell(t, "the mrope quantum: fused == splice, the delta advances, the map reaches the math", tr, @@test_mrope_span)
-            tower_cell(t, "the fused mid-turn span: splice equivalence + per-query mask direction", tr, @@test_attn_span_fused)
-            tower_cell(t, "the guards and the split-span capability seat", tr, @@test_attn_span_guards)
-            tower_cell(t, "the deepstack wide-row seam: split, per-layer adds, clean reset", tr, @@test_deepstack_rail)
-        } else {
-            tower_cell(t, "the non-causal span on the q4_0 requant", tr, @@attn_span_q4)
-        }
+    with_model_once_at(t, "vision", "stories15M.bin", ["f32"], llama2c_dir(), @@stories15m_form) $(var tr; form) {
+        t |> equal(tr.quant, QuantMode.fp32, "stories15M.bin: the {form} form holds the weights it names")
+        tower_cell(t, "the non-causal span: direction, propagation, mode agreement, flag reset", tr, @@test_attn_span)
+        tower_cell(t, "the mrope quantum: fused == splice, the delta advances, the map reaches the math", tr, @@test_mrope_span)
+        tower_cell(t, "the fused mid-turn span: splice equivalence + per-query mask direction", tr, @@test_attn_span_fused)
+        tower_cell(t, "the guards and the split-span capability seat", tr, @@test_attn_span_guards)
+        tower_cell(t, "the deepstack wide-row seam: split, per-layer adds, clean reset", tr, @@test_deepstack_rail)
     }
 }

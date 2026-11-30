@@ -150,61 +150,6 @@ def test_vkd_da_attn_tile(t0 : T?) {
     }
 }
 
-[test(description = "The prefill attention class matches the causal CPU oracle within 2e-3 on a partial 8-row tile past a nonzero window base, at head 64 plain and head 256 under the sigmoid gate")]
-def test_vkd_at_attn(t0 : T?) {
-    t0 |> run("prefill attention class kernel == the CPU oracle (partial tiles, gated)") <| @(t : T?) {
-        static_if (typeinfo builtin_module_exists(vulkan)) {
-            if (!vk_moe_init()) {
-                t |> skip("no Vulkan device")
-                return
-            }
-            if (!ensure_at_attn_cls()) {
-                t |> skip("at_attn class declined on this device (workgroup cap)")
-                return
-            }
-            let nheads = 4
-            let kv_mul = 2
-            let rows = 13   // partial 8-tile: q0=8 has 5 valid rows — the row masks run
-            let w0 = 32     // nonzero window base: kend crosses the 32-position K tile → alpha rescale runs
-            let scale = 0.125
-            for (hs in [64, 256]) {   // dpl 2 (o0/o1 only) and dpl 8 (the o4..o7 arm); gate the wide one
-                let gated = hs == 256
-                let qd = nheads * hs
-                let kvd = (nheads / kv_mul) * hs
-                var f <- da_attn_b_fix(rows, nheads, kv_mul, hs, w0, 0, 0, 0.05, 1.8, 0.03, 1.4, false)   // K/V panels hold absolute positions [0, w0+rows)
-                var inscope gh <- row_fill(rows * qd, 29, 0, 0.06, 1.9, 61)
-                // oracle: causal rows (row r attends [0, w0 + r]); gated = out * sigmoid(gate)
-                var inscope y_ref <- da_attn_b_ref(f, scale, 0, 0.0)
-                if (gated) {
-                    for (i in range(rows * qd)) {
-                        y_ref[i] = sig_gate(y_ref[i], gh[i])
-                    }
-                }
-                with_cell_planes() $(var cp : CellPlanes) {
-                    // the class kernel: q@0, K@1, V@2, out@3 (pre-loaded with the gates)
-                    let pq = cp |> in_(f.qh)
-                    let pk = cp |> in_(f.kh)
-                    let pv = cp |> in_(f.vh)
-                    let py = cp |> io_(gh)
-                    var sc = cp |> cls_set(fixed_array(pq, pk, pv, py), @@set_at_attn_cls)
-                    var pc = AtAttnArgs(rows = uint(rows), w0 = uint(w0), qd = uint(qd),
-                        kvd = uint(kvd), hs = uint(hs), kv_mul = uint(kv_mul),
-                        flags = gated ? AT_ATTN_FLAG_GATED : 0u, dpl = uint(hs / 32), scale = scale)
-                    cp |> cell_record() $(raw2 : VkCommandBuffer; var h2 : VkHaz) {
-                        enc_at_attn_cls(raw2, h2, sc, pc, int64(nheads * ((rows + 7) / 8)))
-                    }
-                    check_rows(t, "at_attn hs {hs}{gated ? " gated" : ""} against the CPU oracle", cp |> plane_run(py), y_ref, BAR_APPROX_CTRL, qd, hs)
-                }
-                delete f
-                delete gh
-                delete y_ref
-            }
-        } else {
-            t |> skip("dasVulkan not present")
-        }
-    }
-}
-
 //! the cells' dispatch of one flash stamp through the prefill's ladders, the grid from the arm's rows a workgroup; generic so a build without the vulkan module never infers it
 def private enc_fa_tile(khr : bool; hs : int; gated, cap, sink, f16 : bool; raw; var h; var s; var pc; nheads, rows : int) {
     fa_stamp_enc(khr, int64(hs), gated, cap, sink, f16, raw, h, s, pc, fa_stamp_wgs(khr, int64(nheads), int64(rows)))

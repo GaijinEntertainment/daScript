@@ -176,24 +176,24 @@ def private ga_discrete_mel_twin_cell(t : T?; m : GigaamModel; samples : array<f
 [unused_argument(t)]   // without a discrete home the gated body is empty
 def private ga_discrete_lane_policy_cell(t : T?) {
     static_if (typeinfo builtin_module_exists(vulkan) || typeinfo builtin_module_exists(cuda)) {
-        with_gpu_knobs() {
+        {
             reset_gigaam_q8()   // the cell reads the un-pinned policy's lane
-            set_serving_gpu_tower(true, TowerFamily.gigaam)
             let was = set_gpu_gigaam_exact_lane(false)
             t |> success(gigaam_gpu_serves() && gigaam_serves_q8(), "the lane knob off: the un-pinned lane is the q8 image")
             set_gpu_gigaam_exact_lane(true)
             t |> success(!gigaam_serves_q8(), "the lane knob on: the un-pinned lane is the exact planes")
-            set_serving_gpu_tower(false, TowerFamily.gigaam)
-            t |> success(gigaam_serves_q8(), "the tower off: the un-pinned lane is the q8 image whatever the knob (the control)")
-            set_gpu_gigaam_exact_lane(was)
+            with_cpu_home_() {
+                t |> success(gigaam_serves_q8(), "the CPU home: the un-pinned lane is the q8 image whatever the lane knob (the control)")
+                set_gpu_gigaam_exact_lane(was)
+            }
         }
     }
 }
 
-//! the K-quant members of a carrier's members' names `members`, Q8_0 aside, by the names their tiles take
-def private kq_members_of(members : string) : array<string> {
+//! the K-quant members of a carrier's members' names `members`, Q8_0 and empty names aside, by the names their tiles take
+def kq_members_of(members : string) : array<string> {
     let names <- split(members, "+")
-    return <- [for (name in names); name; where name != "q8"]
+    return <- [for (name in names); name; where name != "q8" && !empty(name)]
 }
 
 //! the clips the e2e transducer's twins read, in the order the kept twins index them
@@ -296,13 +296,14 @@ def private kq_str(k : GaKept; what : string) : string {
 [unused_argument(t, mc, k, samples, clip)]   // off-Apple the gated body is empty
 def private ga_metal_exact_cpu(t : T?; mc : GigaamModel; var k : GaKept; samples : array<float>; clip : string) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        set_metal_tower(false)
-        let c0 = metal_tower_stats()
-        var cpu <- ga_leg(mc, samples)
-        let c1 = metal_tower_stats()
-        t |> equal(c1.encodes - c0.encodes, 0l, "{clip}: the tower-off leg never dispatched")
-        t |> success(c1.declines - c0.declines >= 1l, "{clip}: the tower-off leg counted the knob decline")
-        ga_keep(k, "{clip}/cpu", cpu)
+        with_cpu_home_() {
+            let c0 = metal_tower_stats()
+            var cpu <- ga_leg(mc, samples)
+            let c1 = metal_tower_stats()
+            t |> equal(c1.encodes - c0.encodes, 0l, "{clip}: the CPU-home leg never dispatched")
+            t |> success(c1.declines - c0.declines >= 1l, "{clip}: the CPU-home leg counted its flavor decline")
+            ga_keep(k, "{clip}/cpu", cpu)
+        }
     }
 }
 
@@ -312,9 +313,6 @@ def private ga_metal_exact_cpu(t : T?; mc : GigaamModel; var k : GaKept; samples
 [unused_argument(t, m, k, samples, clip)]   // off-Apple the gated body is empty
 def private ga_metal_exact_dev(t : T?; m : GigaamModel; var k : GaKept; samples : array<float>; clip : string) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        let f16_found = get_metal_tower_f16()
-        set_metal_tower_f16(true)
-        set_metal_tower(true)
         ga_mel_twin_cell(t, m, samples, clip)
         let g0 = metal_tower_stats()
         let f0 = metal_tower_f16_encodes()
@@ -329,7 +327,6 @@ def private ga_metal_exact_dev(t : T?; m : GigaamModel; var k : GaKept; samples 
         t |> equal(g1.convs - g0.convs, 1l, "{clip}: the conv front ran on the device")
         t |> equal(g1.blocks - g0.blocks, m.n_layer, "{clip}: every block ran on the driver")
         var bad <- ga_leg(m, samples, 3.0)
-        set_metal_tower_f16(f16_found)
         ga_keep(k, "{clip}/dev", dev)
         ga_keep(k, "{clip}/bad", bad)
     }
@@ -341,7 +338,6 @@ def private ga_metal_exact_dev(t : T?; m : GigaamModel; var k : GaKept; samples 
 def private ga_metal_q8_dev(t : T?; mqd : GigaamModel; var k : GaKept; poisoned : bool; samples : array<float>; clip : string) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         let tag = "gigaam {clip} q8 lane"
-        set_metal_tower(true)
         if (poisoned) {
             var bad <- ga_leg(mqd, samples)
             ga_keep(k, "{clip}/q8_bad", bad)
@@ -360,18 +356,17 @@ def private ga_metal_q8_dev(t : T?; mqd : GigaamModel; var k : GaKept; poisoned 
     }
 }
 
-//! the GigaAM device seats' side arms on one clip, on the `f16@dev` form: the mel seat's declines (the knob, a clip under one
+//! the GigaAM device seats' side arms on one clip, on the `f16@dev` form: the mel seat's declines (a CPU-home run, a clip under one
 //! window, a scratch past the largest buffer), the encode off an uploaded mel - its rows kept for the compare with the CPU
 //! chain's -, the held rows' key, and a scratch the tower cannot take refusing the CPU chain
 [cold_path, unused_argument(t, m, k, samples)]   // off-Apple the gated body is empty
 def private ga_seat_arms_dev(t : T?; m : GigaamModel; var k : GaKept; samples : array<float>) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        set_metal_tower(true)
         var inscope dev : array<float>
         let mel0 = metal_tower_ga_mels()
-        set_metal_tower(false)
-        t |> equal(metal_gigaam_mel(m, samples, dev), -1l, "mel seat: the knob off declines")
-        set_metal_tower(true)
+        with_cpu_home_() {
+            t |> equal(metal_gigaam_mel(m, samples, dev), -1l, "mel seat: a CPU-home run declines")
+        }
         var inscope tiny : array<float>
         tiny |> resize(int(m.n_fft) - 1)
         t |> equal(metal_gigaam_mel(m, tiny, dev), -1l, "mel seat: a clip under one window declines")
@@ -426,15 +421,16 @@ def private ga_prof_cpu_leg(t : T?; mc : GigaamModel; var k : GaKept; samples : 
         let prof_found = asr_prof_on()
         set_asr_prof(true)
         asr_prof_reset()
-        set_metal_tower(false)
-        var cpu <- ga_leg(mc, samples)
-        for (b in ["ga.mel", "ga.front", "ga.blocks", GIGAAM_ENCODE_BUCKET, "ga.ffn", "ga.attn_heads", "ga.conv_module"]) {
-            t |> success(asr_prof_ms(b) > 0.0lf, "tower off: the CPU chain fills {b} ({asr_prof_ms(b)} ms)")
+        with_cpu_home_() {
+            var cpu <- ga_leg(mc, samples)
+            for (b in ["ga.mel", "ga.front", "ga.blocks", GIGAAM_ENCODE_BUCKET, "ga.ffn", "ga.attn_heads", "ga.conv_module"]) {
+                t |> success(asr_prof_ms(b) > 0.0lf, "the CPU home: the CPU chain fills {b} ({asr_prof_ms(b)} ms)")
+            }
+            t |> equal(asr_prof_ms("ga.encode.gpu"), 0.0lf, "the CPU home: no device time")
+            asr_prof_reset()
+            set_asr_prof(prof_found)
+            ga_keep(k, "prof/cpu", cpu)
         }
-        t |> equal(asr_prof_ms("ga.encode.gpu"), 0.0lf, "tower off: no device time")
-        asr_prof_reset()
-        set_asr_prof(prof_found)
-        ga_keep(k, "prof/cpu", cpu)
     }
 }
 
@@ -447,7 +443,6 @@ def private ga_prof_dev_leg(t : T?; m : GigaamModel; var k : GaKept; samples : a
         let replay_found = set_metal_fc_prof_replay(false)
         let prof_found = asr_prof_on()
         set_asr_prof(true)
-        set_metal_tower(true)
         asr_prof_reset()
         var dev <- ga_leg(m, samples)
         for (b in ["ga.encode.gpu", "ga.encode.record", GIGAAM_ENCODE_BUCKET]) {
@@ -475,27 +470,24 @@ def private ga_prof_dev_leg(t : T?; m : GigaamModel; var k : GaKept; samples : a
 [unused_argument(t, m, k, f, samples, clip)]   // off-Apple the gated body is empty
 def private ga_metal_clip_legs(t : T?; m : GigaamModel; var k : GaKept; f : TowerForm; samples : array<float>; clip : string) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        with_gpu_knobs() {
-            if (f.lane == "f16" && f.dev) {
-                ga_metal_exact_dev(t, m, k, samples, clip)
-            } elif (f.lane == "f16") {
-                ga_metal_exact_cpu(t, m, k, samples, clip)
-            } elif (f.dev) {
-                ga_metal_q8_dev(t, m, k, f.zero_block >= 0l, samples, clip)
-            } else {
-                set_metal_tower(false)
+        if (f.lane == "f16" && f.dev) {
+            ga_metal_exact_dev(t, m, k, samples, clip)
+        } elif (f.lane == "f16") {
+            ga_metal_exact_cpu(t, m, k, samples, clip)
+        } elif (f.dev) {
+            ga_metal_q8_dev(t, m, k, f.zero_block >= 0l, samples, clip)
+        } else {
+            with_cpu_home_() {
                 var cpu <- ga_leg(m, samples)
                 ga_keep(k, "{clip}/q8_cpu", cpu)
             }
         }
         if (clip == "ru_short" && f.lane == "f16") {
-            with_gpu_knobs() {
-                if (f.dev) {
-                    ga_seat_arms_dev(t, m, k, samples)
-                    ga_prof_dev_leg(t, m, k, samples)
-                } else {
-                    ga_prof_cpu_leg(t, m, k, samples)
-                }
+            if (f.dev) {
+                ga_seat_arms_dev(t, m, k, samples)
+                ga_prof_dev_leg(t, m, k, samples)
+            } else {
+                ga_prof_cpu_leg(t, m, k, samples)
             }
         }
     }
@@ -506,13 +498,11 @@ def private ga_metal_clip_legs(t : T?; m : GigaamModel; var k : GaKept; f : Towe
 [unused_argument(t)]   // off-Apple the gated body is empty
 def private ga_metal_lane_policy(t : T?) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        with_gpu_knobs() {
-            set_metal_tower(true)
-            let ga_q8 = gigaam_serves_q8()
-            t |> equal(ga_q8, !gigaam_gpu_exact_serves(), "the tower on: the un-pinned lane follows the driver's faster lane")
-            t |> equal(!ga_q8, get_metal_tower_f16() && pf_hmm_ready(), "the tower on: the un-pinned lane is the f16 planes where the toolchain compiled the half tensor GEMM, the q8 slab on a box without it")
-            set_metal_tower(false)
-            t |> success(gigaam_serves_q8(), "the tower off: the un-pinned lane is the q8 planes (the control)")
+        let ga_q8 = gigaam_serves_q8()
+        t |> equal(ga_q8, !gigaam_gpu_exact_serves(), "the tower on: the un-pinned lane follows the driver's faster lane")
+        t |> equal(!ga_q8, pf_hmm_ready(), "the tower on: the un-pinned lane is the f16 planes where the toolchain compiled the half tensor GEMM, the q8 slab on a box without it")
+        with_cpu_home_() {
+            t |> success(gigaam_serves_q8(), "the CPU home: the un-pinned lane is the q8 planes (the control)")
         }
     }
 }
@@ -645,30 +635,27 @@ def ga_metal_kq_legs(t : T?; m : GigaamModel; var k : GaKept) {
                 }
                 var inscope samples <- load_audio_16k_mono(asr_clip("{clip}.wav"))
                 let tag = "gigaam {clip} kq lane {kq_str(k, "members")}"
-                with_gpu_knobs() {
-                    if (f.zero_block >= 0l) {
-                        set_metal_tower(true)
-                        t |> success(m.kq_lane && m.dev_backend == TowerDev.metal, "{tag}: the poisoned carrier is a {TowerDev.metal}-flavored kq lane image")
-                        var bad <- ga_leg(m, samples)
-                        ga_keep(k, kq_key(k, clip, "kq_bad"), bad)
-                    } elif (f.dev) {
-                        set_metal_tower(true)
-                        let q0 = metal_tower_stats()
-                        let mel0 = metal_tower_ga_mels()
-                        let qd0 = metal_tower_declines()?["quant_mode"] ?? 0l
-                        let mm0 = kq_mm_count()
-                        var dev <- ga_leg(m, samples)
-                        let q1 = metal_tower_stats()
-                        t |> equal(q1.encodes - q0.encodes, 1l, "{tag}: the device served the encode")
-                        t |> equal(q1.blocks - q0.blocks, m.n_layer, "{tag}: every block ran on the driver")
-                        t |> equal(metal_tower_ga_mels() - mel0, 1l, "{tag}: the log-mel ran on the device")
-                        t |> equal((metal_tower_declines()?["quant_mode"] ?? 0l) - qd0, 0l, "{tag}: no quant_mode decline")
-                        t |> success(kq_mm_count() > mm0, "{tag}: a K-quant mul_mm stamp served the K-quant seats (the census counter rose)")
-                        ga_keep(k, kq_key(k, clip, "kq_dev"), dev)
-                    } else {
-                        t |> success(m.kq_lane, "{tag}: the carrier serves as its own planes")
-                        t |> equal(gigaam_exec_fmt(m), k.fmt, "{tag}: the lane's name - its one K-quant member's disk type, or `kq` where the members mix")
-                        set_metal_tower(false)
+                if (f.zero_block >= 0l) {
+                    t |> success(m.kq_lane && m.dev_backend == TowerDev.metal, "{tag}: the poisoned carrier is a {TowerDev.metal}-flavored kq lane image")
+                    var bad <- ga_leg(m, samples)
+                    ga_keep(k, kq_key(k, clip, "kq_bad"), bad)
+                } elif (f.dev) {
+                    let q0 = metal_tower_stats()
+                    let mel0 = metal_tower_ga_mels()
+                    let qd0 = metal_tower_declines()?["quant_mode"] ?? 0l
+                    let mm0 = kq_mm_count()
+                    var dev <- ga_leg(m, samples)
+                    let q1 = metal_tower_stats()
+                    t |> equal(q1.encodes - q0.encodes, 1l, "{tag}: the device served the encode")
+                    t |> equal(q1.blocks - q0.blocks, m.n_layer, "{tag}: every block ran on the driver")
+                    t |> equal(metal_tower_ga_mels() - mel0, 1l, "{tag}: the log-mel ran on the device")
+                    t |> equal((metal_tower_declines()?["quant_mode"] ?? 0l) - qd0, 0l, "{tag}: no quant_mode decline")
+                    t |> success(kq_mm_count() > mm0, "{tag}: a K-quant mul_mm stamp served the K-quant seats (the census counter rose)")
+                    ga_keep(k, kq_key(k, clip, "kq_dev"), dev)
+                } else {
+                    t |> success(m.kq_lane, "{tag}: the carrier serves as its own planes")
+                    t |> equal(gigaam_exec_fmt(m), k.fmt, "{tag}: the lane's name - its one K-quant member's disk type, or `kq` where the members mix")
+                    with_cpu_home_() {
                         var cpu <- ga_leg(m, samples)
                         ga_keep(k, kq_key(k, clip, "kq_cpu"), cpu)
                     }
@@ -728,12 +715,11 @@ def private ga_twin_named(var k : TwinRows; clip : string; n_layer : int64) {
     k.spec = TwinSpec(family = "gigaam", tag = "gigaam {clip}", n_layer = n_layer, metric = TwinMetric.rel_l2, seat_family = TowerFamily.gigaam)
 }
 
-//! one leg of `m` over `samples` with gigaam's tower knob `on`, the knobs put back
+//! one leg of `m` over `samples` on gigaam's GPU home (`on`) or the CPU home, the knobs put back
 def private ga_knob_leg(m : GigaamModel; samples : array<float>; on : bool) : GaLeg {
     var r = GaLeg()
-    with_gpu_knobs() {
+    with_tower_home(!on) {
         with_dasllama_jobque_() {
-            set_serving_gpu_tower(on, TowerFamily.gigaam)
             delete r
             r <- ga_leg(m, samples)
         }
@@ -750,9 +736,8 @@ def private ga_discrete_q8_dev(t : T?; md : GigaamModel; var k : GaKept; samples
     twin_rows_leg(k.twins[ci], TwinLeg.dev, md, std) $(e; var s; var out) => ga_twin_encode(e, s, samples, out)
     delete std
     ga_discrete_mel_twin_cell(t, md, samples, clip)
-    with_gpu_knobs() {
+    {
         with_dasllama_jobque_() {
-            set_serving_gpu_tower(true, TowerFamily.gigaam)
             let k4_0 = kq_tile_count("k4")
             var dev <- ga_leg(md, samples)
             t |> equal(kq_tile_count("k4") - k4_0, 0l, "{tag}: the q8 lane dispatches no k4 tile (the kq lane counter's control)")
@@ -770,9 +755,8 @@ def private ga_discrete_q8_dev(t : T?; md : GigaamModel; var k : GaKept; samples
 def private ga_discrete_exact_dev(t : T?; mxd : GigaamModel; var k : GaKept; samples : array<float>; clip : string) {
     let tag = "gigaam {clip} exact lane"
     k.strs["x_backend"] = "{mxd.dev_backend}"
-    with_gpu_knobs() {
+    {
         with_dasllama_jobque_() {
-            set_serving_gpu_tower(true, TowerFamily.gigaam)
             let s0 = gpu_tower_counters(TowerFamily.gigaam)
             let dq0 = gpu_tower_quant_declines(TowerFamily.gigaam)
             let dd0 = off_device_declines()
@@ -960,10 +944,10 @@ def ga_discrete_kq_legs(t : T?; m : GigaamModel; var k : GaKept) {
 [cold_path]
 def private ga_discrete_kq_dev(t : T?; mkd : GigaamModel; var k : GaKept; samples : array<float>; clip, tag : string) {
     k.strs["{k.carrier}/backend"] = "{mkd.dev_backend}"
-    with_gpu_knobs() {
+    {
         with_dasllama_jobque_() {
             let members <- kq_members_of(kq_str(k, "members"))
-            set_serving_gpu_tower(true, TowerFamily.gigaam)
+            t |> success(!empty(members), "{tag}: the kq form's CPU cell named the carrier's K-quant members ('{kq_str(k, "members")}')")
             let s0 = gpu_tower_counters(TowerFamily.gigaam)
             let dk0 = gpu_tower_declines_of("kq_lane", TowerFamily.gigaam)
             let dq0 = gpu_tower_quant_declines(TowerFamily.gigaam)
@@ -1045,9 +1029,8 @@ def ga_ctc_dev_leg(t : T?; m : GigaamModel; var k : GaKept; who, tag : string; d
     if (discrete) {
         t |> success(m.ctc_f16 && m.dw_f16, "the head and the depthwise taps serve off the carrier's halfwords")
     }
-    with_gpu_knobs() {
+    {
         with_dasllama_jobque_() {
-            set_serving_gpu_tower(true, TowerFamily.gigaam)
             var st = GigaamState()
             c.n = gigaam_encode_span(samples, 0l, min(long_length(samples), GIGAAM_MAX_CLIP_S * AUDIO_SAMPLE_RATE), m, st)
             let held = st.enc_gen != 0ul
@@ -1085,21 +1068,20 @@ def ga_ctc_dev_leg(t : T?; m : GigaamModel; var k : GaKept; who, tag : string; d
 }
 
 // The CPU leg of every CTC head twin of the form's lane, on the CPU form: the CPU head over the device form's kept rows
-// (an f16 head's over half-rounded rows) with the tower knob off, never counted on the device.
+// (an f16 head's over half-rounded rows) on the CPU home, never counted on the device.
 [cold_path]
 def ga_ctc_cpu_leg(t : T?; mc : GigaamModel; var k : GaKept) {
     for (c in k.ctc) {
         continue if (c.q8 != mc.q8 || c.legs != 1)
-        with_gpu_knobs() {
+        with_cpu_home_() {
             with_dasllama_jobque_() {
-                set_serving_gpu_tower(false, TowerFamily.gigaam)
                 var sc = GigaamState()
                 sc.x := c.rows
                 c.cpu <- ctc_cpu_leg(mc, sc, c.n)
                 delete sc
             }
         }
-        t |> equal(c.cpu.served, 0l, "{c.tag}: the tower knob off - the head stays on the CPU")
+        t |> equal(c.cpu.served, 0l, "{c.tag}: the CPU home - the head stays on the CPU")
         c.legs = 2
     }
 }

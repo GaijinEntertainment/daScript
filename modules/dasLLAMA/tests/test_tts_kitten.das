@@ -207,8 +207,7 @@ def private test_kitten_decode_hook(t : T?; var m : TtsModel; path : string) {
     unsafe {
         t |> run("nano: the decode hook declines into the CPU chain and serves when it answers") @capture(& m)(t : T ?) {
             return if (tts_data_missing(t, path, false))
-            with_gpu_knobs() {
-                set_serving_gpu_tower(true, TowerFamily.tts)   // the stub is asked whatever the knob; set, so no earlier cell's value rides in
+            {
                 let r = hook_probe(m)
                 t |> equal(r.calls_after_decline, 1, "one chunk, one hook call")
                 t |> equal(r.served_after_decline, 0, "a decline serves nothing")
@@ -235,31 +234,31 @@ def private test_kitten_over_long_chunk(t : T?; m : TtsModel) {
     }
 }
 
-//! the unpinned lane's `@dev` form of kitten nano, a GPU home's image as a load serves it, with its tower knob flipped off
+//! the unpinned lane's `@dev` form of kitten nano, a GPU home's image as a load serves it, run on the CPU home
 [cold_path]
-def private test_kitten_knob_flip_refuses(t : T?; var m : TtsModel; path : string) {
+def private test_kitten_cpu_home_refuses(t : T?; var m : TtsModel; path : string) {
     unsafe {
         t |> run("nano: a GPU image with its tower turned off refuses the synthesis by name") @capture(& m)(t : T ?) {
             return if (tts_data_missing(t, path))
-            tts_knob_flip_refuses(t, m, "kitten-nano.gguf", "The tower was on when this model loaded.", "Bella")
+            tts_cpu_home_refuses(t, m, "kitten-nano.gguf", "The tower was on when this model loaded.", "Bella")
         }
     }
 }
 
-[test(description = "With the GPU seats' classes read as not built the flavor pick names no home and kitten-nano loads the CPU image, which speaks with no seat served; with them built the pick names the home")]
-def test_kitten_unbuilt_seats_take_cpu_image(t : T?) {
-    own_load("the cell asserts on the load itself: the image flavor it lands on with the GPU seats' classes read as not built")
-    t |> run("nano: seats whose classes did not build leave the load on the CPU image") @(t : T?) {
+[test(description = "With the GPU seats' classes read as not built the flavor pick and the kitten-nano load each fail naming the synthesis seats, never mapping the CPU image; with them built the pick names the home and the load after the refusal mints the home's image")]
+def test_kitten_unbuilt_seats_fail_the_load(t : T?) {
+    own_load("the cell asserts on the load itself: its refusal with the GPU seats' classes read as not built")
+    t |> run("nano: seats whose classes did not build fail the load by name") @(t : T?) {
         return if (tts_data_missing(t, path_join(models_dir(), "kitten-nano.gguf")))
-        tts_unbuilt_seats_take_cpu_image(t, path_join(models_dir(), "kitten-nano.gguf"), "The seats did not build, and the words still land.", "Bella", false)
+        tts_unbuilt_seats_fail_the_load(t, path_join(models_dir(), "kitten-nano.gguf"), false)
     }
 }
 
 // Kitten nano's file of floats, one block: the image form carries the facade's cells (`_tts_facade_cells.das` and this
-// file's), the `image_cpu` form the cells that hold the CPU chain, the lane forms the served synthesis across the tower
-// knob and the parity rail - a lane's CPU form its CPU leg, its `@dev` form its tower leg, the two held after the block -
-// and the unpinned lane's `@dev` form the knob flip.
-[test(description = "kitten-nano.gguf loads once a form. Its image form through the facade lists 8 voices at 24 kHz and speaks a 51-character sentence as 1 to 10 seconds of finite audio peaking above 0.05, with every stage clock running and the total covering its parts; a chunk 64 ids past the encoder's max positions is truncated instead of panicking, producing samples that the timings count; `tts_phonemize` reproduces the pinned corpus rows' misaki phonemes exactly, bare and with en-us, the model declares en-us alone and an undeclared language panics; the model's own chunker appends the driver's comma to unpunctuated chunks and keeps the text's own punctuation. On its CPU image a registered decode hook is called once per chunk, serves nothing when it declines while the CPU chain speaks, and its silent waveform reaches the facade and is counted when it serves; streaming synthesis at one lane emits one chunk a sentence whose concatenation equals the buffered synthesis at the box's lane count sample for sample, with the summed timings counting every sample; the source window and `tts_release_scratch` leave the next synthesis sample-identical while the release frees the carrier, and a 24-codepoint cap yields more chunks of audible speech of about the same length. Its lane forms, each lane's CPU image and the image the box's GPU home serves, hold the f32 reference lane on the GPU tower against the CPU, then serve every seat once a chunk on the served lane, the recipe lane and the recipe lane with its upsamplers pinned Q5_K, above the 0.05 peak floor within a twentieth of the CPU chain's sample count, launching the stamps of each stored format a lane holds and of no other and the f32 tiles at fewer dense sites than the f32 lane's image, which launches no quant format's stamp, the home's dense dispatches over widened rows one a chunk per off-lattice noise conv and none with the tower off; on the served lane's image the idle release gives the home's activation rows back and keeps its weights while the next synthesis speaks the same samples, and once every form is deleted the home holds no device byte for the TTS driver; the home's image speaks with the tower knob on, and with the knob flipped off its next synthesis refuses by name and points at the source model, every later stage entered on its own refusing by its own name and the image speaking again with the knob back on, on the CUDA home a failed readback refuses its synthesis by name and the image speaks again with the seam put back, and under the profile pin its decode shot's ledger holds stamps and device time on every role the decode seat stamps while the same synthesis with the pin off reports none; against onnxruntime dumps with captured noise every case's token ids and sample count match the oracle and each traced stage holds 1e-4 of the oracle's peak, with poisoned controls, each seat's stage on the tower within its bar of the CPU stage and the q8 and recipe lanes' decode on the tower within theirs")]
+// file's), the `image_cpu` form the cells that hold the CPU chain, the lane forms the served synthesis across the CPU home
+// and the device, and the parity rail - a lane's CPU form its CPU leg, its `@dev` form its tower leg, the two held after the block -
+// and the unpinned lane's `@dev` form the CPU-home refusal.
+[test(description = "kitten-nano.gguf loads once a form. Its image form through the facade lists 8 voices at 24 kHz and speaks a 51-character sentence as 1 to 10 seconds of finite audio peaking above 0.05, with every stage clock running and the total covering its parts; a chunk 64 ids past the encoder's max positions is truncated instead of panicking, producing samples that the timings count; `tts_phonemize` reproduces the pinned corpus rows' misaki phonemes exactly, bare and with en-us, the model declares en-us alone and an undeclared language panics; the model's own chunker appends the driver's comma to unpunctuated chunks and keeps the text's own punctuation. On its CPU image a registered decode hook is called once per chunk, serves nothing when it declines while the CPU chain speaks, and its silent waveform reaches the facade and is counted when it serves; streaming synthesis at one lane emits one chunk a sentence whose concatenation equals the buffered synthesis at the box's lane count sample for sample, with the summed timings counting every sample; the source window and `tts_release_scratch` leave the next synthesis sample-identical while the release frees the carrier, and a 24-codepoint cap yields more chunks of audible speech of about the same length. Its lane forms, each lane's CPU image and the image the box's GPU home serves, hold the f32 reference lane on the GPU tower against the CPU, then serve every seat once a chunk on the served lane, the recipe lane and the recipe lane with its upsamplers pinned Q5_K, above the 0.05 peak floor within a twentieth of the CPU chain's sample count, launching the stamps of each stored format a lane holds and of no other and the f32 tiles at fewer dense sites than the f32 lane's image, which launches no quant format's stamp, the home's dense dispatches over widened rows one a chunk per off-lattice noise conv and none with the tower off; on the served lane's image the idle release gives the home's activation rows back and keeps its weights while the next synthesis speaks the same samples, and once every form is deleted the home holds no device byte for the TTS driver; the home's image speaks on its home, and on the CPU home its synthesis refuses by name and points at the source model, every later stage entered on its own refusing by its own name and the image speaking again back on its home, on the CUDA home a failed readback refuses its synthesis by name and the image speaks again with the seam put back, and under the profile pin its decode shot's ledger holds stamps and device time on every role the decode seat stamps while the same synthesis with the pin off reports none; against onnxruntime dumps with captured noise every case's token ids and sample count match the oracle and each traced stage holds 1e-4 of the oracle's peak, with poisoned controls, each seat's stage on the tower within its bar of the CPU stage and the q8 and recipe lanes' decode on the tower within theirs")]
 def test_kitten_nano(t : T?) {
     let path = path_join(models_dir(), "kitten-nano.gguf")
     var inscope rows = St2LaneRows()
@@ -273,8 +272,10 @@ def test_kitten_nano(t : T?) {
                 test_kitten_over_long_chunk(t, m)
                 tts_facade_kitten_cells(t, m, path)
             } elif (form == "image_cpu") {
-                test_kitten_decode_hook(t, m, path)
-                tts_facade_kitten_cpu_cells(t, m, path)
+                with_cpu_home_() {   //! the CPU image's cells on the CPU home, in their own turn
+                    test_kitten_decode_hook(t, m, path)
+                    tts_facade_kitten_cpu_cells(t, m, path)
+                }
             } else {
                 test_kitten_synthesis_metal(t, m, form, path, rows)
                 test_kitten_oracle(t, m, form, "nano", rows)
@@ -289,7 +290,7 @@ def test_kitten_nano(t : T?) {
                     tts_seat_profile_cell(t, m, "nano")
                     tts_cuda_take_fault_cell(t, m, path, "The readback reads the rows.",
                         "Bella")
-                    test_kitten_knob_flip_refuses(t, m, path)
+                    test_kitten_cpu_home_refuses(t, m, path)
                 }
             }
         }

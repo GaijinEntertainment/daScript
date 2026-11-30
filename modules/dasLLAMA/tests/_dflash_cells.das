@@ -97,7 +97,8 @@ def planes_tag_disk_types(t : T?; path : string; tag : string) {
 }
 
 //! the drafter file `drafter` on the CPU arm over `m`: its planes held to their disk types where `tags`, then the lossless walk
-//! (`walk_text(chat)`), the drafter detached after it
+//! (`walk_text(chat)`), then the CPU arm over the device arm's tape of the file (`cpu_arm_on_device_tape`), the drafter
+//! detached after each
 def cpu_drafter_lossless(t : T?; m : Model; drafter, tag : string; tags : bool; chat : bool = false) {
     let path = path_join(_model_tier::models_dir(), drafter)
     return if (!model_available(t, path))
@@ -106,6 +107,155 @@ def cpu_drafter_lossless(t : T?; m : Model; drafter, tag : string; tags : bool; 
     }
     lossless_walk(t, m, drafter, false, tag, walk_text(chat), chat)
     detach_dflash_drafter()
+    cpu_arm_on_device_tape(t, m, drafter, tag, chat)
+}
+
+//! a device arm's taped speculative walk: its drafter's calls in order, the walk's ids, the drafts it accepted, the block
+//! passes the device ran for it
+struct DeviceTape {
+    calls : array<DflashTapeCall>
+    ids : array<int64>
+    na : int64
+    passes : int64
+}
+
+//! each device arm's taped walk this run, by drafter file and text form: what the CPU home's arm replays in its own turn
+var g_device_tapes : table<string; DeviceTape>
+
+def private tape_key(drafter : string; chat : bool) : string => "{drafter}|{chat}"
+
+//! the device arm's tape (`set_dflash_tape`) of the speculative walk `walk` of the drafter file `drafter` over the text
+//! form `chat`, kept with its ids for the CPU home's turn (its accepted count -1 until the caller's walk reads it); the ids back
+def private taped_walk(drafter : string; chat : bool; walk : block<() : array<int64>>) : array<int64> {
+    set_dflash_tape(true)
+    let p0 = metal_dflash_passes()
+    var ids <- invoke(walk)
+    let passes = metal_dflash_passes() - p0
+    g_device_tapes[tape_key(drafter, chat)] <- DeviceTape(calls <- dflash_taped(), ids := ids, na = -1l, passes = passes)
+    set_dflash_tape(false)
+    return <- ids
+}
+
+def private total(xs : array<int64>) : int64 {
+    var n = 0l
+    for (x in xs) {
+        n += x
+    }
+    return n
+}
+
+def private same_counts(a, b : array<int64>) : bool {
+    return false if (length(a) != length(b))
+    for (x, y in a, b) {
+        return false if (x != y)
+    }
+    return true
+}
+
+//! a taped round's truth: the ids the walk `ids` took after the anchor at `pos` for the device's `a` accepted drafts `dev`
+//! and the id past them - the walk's where it reaches, the accepted drafts and the next anchor `next` where it ends
+def private round_truth(ids, dev : array<int64>; pos, a, next : int64) : array<int64> {
+    var truth : array<int64>
+    for (i in range64(a + 1l)) {
+        if (pos + i < long_length(ids)) {
+            truth |> push(ids[pos + i])
+        } elif (i < a) {
+            truth |> push(dev[i])
+        } elif (next >= 0l) {
+            truth |> push(next)
+        }
+    }
+    return <- truth
+}
+
+//! the leading drafts of `d` each its round's truth id
+def private leading_hits(d, truth : array<int64>) : int64 {
+    var a = 0l
+    while (a < long_length(d) && a < long_length(truth) && d[a] == truth[a]) {
+        a++
+    }
+    return a
+}
+
+//! a tape's rounds: each block's index among the calls, the device's accepted count (its round's commit at the anchor, rows
+//! less one) and the next block's anchor where it starts at the commit's end (-1 else)
+struct private TapeRound {
+    call : int
+    a : int64
+    next : int64
+}
+
+def private tape_rounds(calls : array<DflashTapeCall>) : array<TapeRound> {
+    var rounds : array<TapeRound>
+    for (c, i in calls, count()) {
+        continue if (!c.draft)
+        var a = -1l
+        var next = -1l
+        for (j in range(i + 1, length(calls))) {
+            if (a < 0l && !calls[j].draft && calls[j].pos == c.pos) {
+                a = calls[j].rows - 1l
+            } elif (a >= 0l && calls[j].draft) {
+                next = calls[j].pos == c.pos + a + 1l ? calls[j].tok : -1l
+                break
+            }
+        }
+        rounds |> push(TapeRound(call = i, a = a, next = next))
+    }
+    return <- rounds
+}
+
+//! the count the drafts `d` accept against the truth of the tape `tp`'s round `r`
+def private round_hits(tp : DeviceTape; r : TapeRound; d : array<int64>) : int64 {
+    var inscope truth <- round_truth(tp.ids, tp.calls[r.call].drafts, tp.calls[r.call].pos, r.a, r.next)
+    return leading_hits(d, truth)
+}
+
+//! a round's accepted count over `drafts` (one array a taped block, `dflash_tape_drafts`) against the tape `tp`'s truth
+def private replay_accepts(tp : DeviceTape; rounds : array<TapeRound>; drafts : array<array<int64>>) : array<int64> =>
+    <- [for (r, d in rounds, drafts); round_hits(tp, r, d)]
+
+//! The CPU arm over the device arm's taped walk of the drafter file `drafter` (`g_device_tapes`), where one ran this run: the
+//! drafter attached on the CPU home's trunk `m`, the tape's captures committed and its blocks drafted over the device
+//! classifier's taped candidate lists (`dflash_tape_drafts`), every one of the walk's rounds accepting the device's count
+//! against the walk's truth, the device's own drafts reading that count back and its counts summing the walk's; the
+//! control - every capture zeroed and the CPU trunk's own classifier, the arm accepts fewer
+def cpu_arm_on_device_tape(t : T?; m : Model; drafter, tag : string; chat : bool) {
+    let key = tape_key(drafter, chat)
+    return if (!key_exists(g_device_tapes, key))
+    g_device_tapes |> get(key) $(tp) {
+        let why = attach_dflash_drafter(m, path_join(_model_tier::models_dir(), drafter))
+        t |> equal(why, "", "{tag} on the device's tape: the drafter attaches")
+        return if (!empty(why))
+        t |> success(!dflash_on_device(), "{tag} on the device's tape: the pass runs on the CPU home")
+        var inscope rounds <- tape_rounds(tp.calls)
+        var inscope dev <- [for (r in rounds); round_hits(tp, r, tp.calls[r.call].drafts)]
+        var inscope dev_a <- [for (r in rounds); r.a]
+        t |> equal(total(dev_a), tp.na, "{tag} on the device's tape: the rounds' commits sum the device walk's accepted count")
+        t |> success(same_counts(dev, dev_a), "{tag} on the device's tape: the device's drafts read back its accepted counts {dev_a} ({dev})")
+        let listed = length([for (r in rounds); 1; where !empty(tp.calls[r.call].cids)])
+        t |> equal(listed, length(rounds), "{tag} on the device's tape: every round carries the device classifier's candidate lists")
+        var s = make_run_state(m.config, KVDtype.f16, KVDtype.f16)
+        var inscope drafts <- dflash_tape_drafts(m, s, tp.calls)
+        delete s
+        var inscope cpu <- replay_accepts(tp, rounds, drafts)
+        to_log(LOG_INFO, "{tag} on the device's tape: {length(cpu)} rounds compared, {tp.passes} device passes in the walk\n")
+        t |> success(!empty(cpu) && long_length(cpu) == tp.passes, "{tag} on the device's tape: the rounds compared ({length(cpu)}) are the walk's device passes ({tp.passes})")
+        t |> success(same_counts(cpu, dev_a), "{tag}: the CPU arm on the device's captures accepts the device arm's counts round for round: CPU {cpu}, device {dev_a}")
+        var inscope zeroed := tp.calls
+        for (c in zeroed) {
+            for (v in c.caps) {
+                v = 0.0
+            }
+            delete c.cids
+            delete c.cvals
+        }
+        var s0 = make_run_state(m.config, KVDtype.f16, KVDtype.f16)
+        var inscope drafts0 <- dflash_tape_drafts(m, s0, zeroed)
+        delete s0
+        var inscope cpu0 <- replay_accepts(tp, rounds, drafts0)
+        t |> success(total(cpu0) < tp.na, "{tag}: the control - the CPU arm on zeroed captures accepts {total(cpu0)}, under the device's {tp.na}")
+        detach_dflash_drafter()
+    }
 }
 
 //! a walk's prompt ids: `text` raw, or as one user turn of the model's chat template with thinking off (`chat`) - the form a
@@ -132,10 +282,7 @@ typedef WalkServed = block<(spec : bool; walk : block<() : array<int64>>) : arra
 //! equal, drafts accepted; the accepted count back for the arms' compare, the drafter left attached for the caller's witnesses,
 //! the arm's knob put back as found; `served` runs each walk (`spec` false for the plain one) inside the caller's counter readings
 def lossless_walk(t : T?; m : Model; drafter : string; device : bool; tag : string; text : string; chat : bool; served : WalkServed) : int64 {
-    let device0 = dflash_device_knob()
-    set_dflash_device(device)
     let why = attach_dflash_drafter(m, path_join(_model_tier::models_dir(), drafter))
-    set_dflash_device(device0)
     t |> equal(why, "", "{tag}: the drafter attaches")
     return 0l if (!empty(why))
     t |> equal(dflash_on_device(), device, "{tag}: the pass runs on the {device ? "device" : "CPU"}")
@@ -215,21 +362,21 @@ def draws_spent(rng : int4; limit : int) : int {
     return -1
 }
 
-//! the device selector's ended passes so far (0 off the Metal build)
+//! the device selector's ended passes so far: the Metal driver's count, else the discrete home's
 def device_selections() : int64 {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         return metal_dflash_selected().selected
     } else {
-        return 0l
+        return dflash_device_stats().selected
     }
 }
 
-//! the device selector's passes that drew a sampled round's drafts so far (0 off the Metal build)
+//! the device selector's passes that drew a sampled round's drafts so far: the Metal driver's count, else the discrete home's
 def device_soft_picks() : int64 {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         return metal_dflash_soft_picked()
     } else {
-        return 0l
+        return dflash_device_stats().soft
     }
 }
 
@@ -261,14 +408,17 @@ def set_verify_ahead(level : int) : int {
     }
 }
 
-//! the device selector's draw of a sampled round's drafts on or off, the prior one back (true off the Metal build)
+//! the device selector's draw of a sampled round's drafts on or off, the prior one back: Metal's soft pick, else the discrete
+//! homes' walk switch (`set_dflash_device_selector`, off = the host's walk over the landed logits, the reference)
 def set_device_soft_pick(on : bool) : bool {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         let prior = get_metal_dflash_soft_pick()
         set_metal_dflash_soft_pick(on)
         return prior
     } else {
-        return true
+        let prior = dflash_device_selector()
+        set_dflash_device_selector(prior.topk, on)
+        return prior.walk
     }
 }
 
@@ -316,10 +466,7 @@ def private sampled_ahead_check(t : T?; tag : string; joint : bool) {
 //! the same stream
 def sampled_modes_walk(t : T?; m : Model; drafter : string; device : bool; tag : string;
                        tokens_hold : bool = false; joint : bool = false) {
-    let device0 = dflash_device_knob()
-    set_dflash_device(device)
     let why = attach_dflash_drafter(m, path_join(_model_tier::models_dir(), drafter))
-    set_dflash_device(device0)
     t |> equal(why, "", "{tag}: the drafter attaches")
     return if (!empty(why))
     let prompt <- encode(m, PROMPT, true)
@@ -481,10 +628,7 @@ def discrete_stop_leg(t : T?; m : Model; drafter, tag : string) {
         return true
     }
     delete s1
-    let device0 = dflash_device_knob()
-    set_dflash_device(true)
     t |> equal(attach_block_drafter(m, path_join(_model_tier::models_dir(), drafter)), "", "{tag}: the drafter attaches through the facade")
-    set_dflash_device(device0)
     t |> equal(dflash_on_device(), true, "{tag}: the pass runs on the device")
     var s2 = make_run_state(m.config, KVDtype.f16, KVDtype.f16)
     var inscope drafted_ids, no_stops : array<int64>
@@ -522,10 +666,7 @@ let EMBED_TEXT_REPS = 24   //! the embedding call's text: the counting prompt th
 //! with the drafter attached committing context is the control
 def discrete_embed_leg(t : T?; m : Model; drafter, tag : string) {
     return if (!model_available(t, path_join(_model_tier::models_dir(), drafter)))
-    let device0 = dflash_device_knob()
-    set_dflash_device(true)
     t |> equal(attach_dflash_drafter(m, path_join(_model_tier::models_dir(), drafter)), "", "{tag}: the drafter attaches")
-    set_dflash_device(device0)
     t |> equal(dflash_on_device(), true, "{tag}: the pass runs on the device")
     let ctrl_prompt <- encode(m, COUNT_PROMPT, true)
     let c0 = dflash_device_stats()
@@ -581,6 +722,20 @@ def discrete_drafter_cell(t : T?; m : Model; title, arm : string; drafters : arr
     }
 }
 
+//! the sampled DFlash walks on the discrete home's device arm (`sampled_modes_walk`) as the cell `title` on the drafter form
+//! `m`; a home whose walk draws no sampled round on the device skips it by name
+def discrete_sampled_cell(t : T?; m : Model; title, drafter, tag : string) {
+    static_if (typeinfo module_exists(dasllama_cuda_dflash) || typeinfo module_exists(dasllama_vulkan_dflash)) {
+        unsafe {   //! the cell captures the loaded trunk by reference
+            t |> run(title) @capture(& m)(t : T ?) {
+                sampled_modes_walk(t, m, drafter, device = true, tag = tag, joint = true)
+            }
+        }
+    } else {
+        skip_cell(t, "{tag}: no discrete GPU home in this build")
+    }
+}
+
 let DENSE_CTX = 8192l                  //! the dense cell's trunk context: a prompt past two of the drafter's windows fits
 let private DENSE_TEXT_ITEMS = 520     //! ... the prompt's items, each a number no neighbour predicts, then the ask to list them again: the walk copies lines only a reading past the window still holds
 let private DENSE_STEPS = 64l          //! ... and the ids each walk generates past it
@@ -621,8 +776,6 @@ def private dense_walk_drafts(t : T?; m : Model; drafter, tag : string; prompt :
 def dense_ring_leg(t : T?; m : Model; drafter, tag : string; items : int; ctx, grows_min : int64; metal : bool) {
     return if (!model_available(t, path_join(_model_tier::models_dir(), drafter)))
     let record0 = dflash_record_on()
-    let device0 = dflash_device_knob()
-    set_dflash_device(true)
     let text = build_string() $(var w) {
         for (i in range(items)) {
             w |> write("item {i + 1}: {(i * 7919 + 13) % 9973}\n")
@@ -639,7 +792,6 @@ def dense_ring_leg(t : T?; m : Model; drafter, tag : string; items : int; ctx, g
     var inscope reserved <- dense_walk_drafts(t, m, drafter, "{tag}, a ring reserved for the context", prompt, true, ctx, metal, held)
     var inscope windowed <- dense_walk_drafts(t, m, drafter, "{tag}, every layer at the window", prompt, false, 0l, metal, none)
     set_dflash_record(record0)
-    set_dflash_device(device0)
     t |> success(grew >= grows_min, "{tag}: the first walk's ring grew past the window ({grew} times, {grows_min} asked)")
     t |> success(held == 0l && none == 0l, "{tag}: the reserved ring and the windowed ring never grew ({held}, {none})")
     same_drafts(t, m, grown, reserved, "{tag}: the grown ring's drafts are the reserved ring's")
@@ -692,33 +844,46 @@ def metal_trunk_calls() : int64 {
     }
 }
 
-//! the lossless walk over the Metal-served trunk, each walk's trunk calls asserted rising on the Metal drivers
-def metal_lossless_walk(t : T?; m : Model; drafter : string; device : bool; tag : string; chat : bool = false) : int64 {
-    return lossless_walk(t, m, drafter, device, tag, walk_text(chat), chat) $(spec; walk) {
+//! the Metal block drafter's passes since its attach (0 off the Metal build)
+def metal_dflash_passes() : int64 {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        return metal_dflash_stats().passes
+    } else {
+        return 0l
+    }
+}
+
+//! the lossless walk over the Metal-served trunk, each walk's trunk calls asserted rising on the Metal drivers; where `tape`,
+//! the speculative walk taped for the CPU home's turn (`taped_walk`)
+def metal_lossless_walk(t : T?; m : Model; drafter : string; device : bool; tag : string; chat : bool = false; tape : bool = false) : int64 {
+    let na = lossless_walk(t, m, drafter, device, tag, walk_text(chat), chat) $(spec; walk) {
         let c0 = metal_trunk_calls()
-        var ids <- invoke(walk)
+        var ids <- spec && tape ? taped_walk(drafter, chat, walk) : invoke(walk)
         let c1 = metal_trunk_calls()
         t |> success(c1 > c0, "{tag}: the {spec ? "speculative" : "plain"} walk's trunk ran {c1 - c0} prefills and steps on the Metal device")
         return <- ids
     }
+    let key = tape_key(drafter, chat)
+    if (tape && key_exists(g_device_tapes, key)) {
+        g_device_tapes[key].na = na
+    }
+    return na
 }
 
 let QWEN3_4B_DEVICE_GAP = "a regular DFlash drafter's Metal device pass does not reproduce the CPU arm's drafts on this trunk - the walk parts from the plain walk at its third generated id, tokens doubled"
 
 //! the lossless gate on the Metal device arm over the Metal-served trunk `m`, every walk over a chat turn: the device arm's
 //! walk, where `joint` (a trunk the single-stream verify seat does not take, a gemma-4 shape) every block round run as the home's
-//! joint round on the batch rail, and the CPU arm over the device's captures accepting the same count; a `device_gap` holds the
-//! device arm and the count compare as a counted skip of their own naming it, the CPU arm's walk still lossless
+//! joint round on the batch rail, taped for the CPU home's arm (`cpu_arm_on_device_tape`); a `device_gap` holds the device arm
+//! and the tape as a counted skip of their own naming it
 def private metal_drafter_arms(t : T?; m : Model; drafter, tag : string; joint : bool; device_gap : string) {   // nolint:LINT012,LINT019 - the body is the das_metal half
     static_if (typeinfo builtin_module_exists(das_metal)) {
         if (!empty(device_gap)) {
             skip_cell(t, "{tag} device arm: {device_gap}")
-            metal_lossless_walk(t, m, drafter, false, "{tag}, the CPU arm on the device's captures", true)
-            detach_dflash_drafter()
             return
         }
         let rounds0 = metal_dflash_joint_rounds().rounds
-        let dev = metal_lossless_walk(t, m, drafter, true, "{tag} device arm", true)
+        metal_lossless_walk(t, m, drafter, true, "{tag} device arm", true, true)
         let rounds = metal_dflash_joint_rounds().rounds - rounds0
         let held = metal_dflash_selected().held
         detach_dflash_drafter()
@@ -726,9 +891,6 @@ def private metal_drafter_arms(t : T?; m : Model; drafter, tag : string; joint :
             t |> success(rounds > 0l, "{tag}: the block rounds ran as the home's joint rounds on the batch rail ({rounds})")
             t |> equal(held, 0l, "{tag}: a joint round lands its drafts ahead of its verify, so no pass is held for the verify seat")
         }
-        let cpu = metal_lossless_walk(t, m, drafter, false, "{tag}, the CPU arm on the device's captures", true)
-        detach_dflash_drafter()
-        t |> equal(dev, cpu, "{tag}: both arms accept the same count")
     }
 }
 
@@ -828,7 +990,8 @@ def private sched_streams(m : Model; prompts : array<array<int64>>; budget : int
 //! pass and verify in one joint step, each stream the plain scheduler's token for token (the driver against itself) and the
 //! two together accepting what each accepts alone within a fifth (the joint pass's drafts are each stream's own: a pass
 //! reading another stream's rows drafts noise and accepts next to nothing); the rounds before it carried one stream each (the
-//! joint count's control), and on a hybrid the joint verifies ride the seat's groups
+//! joint count's control), and on a hybrid the joint verifies ride the seat's groups; no pass of a joint tick is held for the
+//! verify seat (a tick left one stream, the other at its budget, may hold - the single-stream round's form)
 def joint_streams_leg(t : T?; m : Model) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         var inscope prompts <- [for (turn in CHAT_TURNS); encode(m, turn, true)]
@@ -846,11 +1009,10 @@ def joint_streams_leg(t : T?; m : Model) {
         }
         let j0 = metal_dflash_joint_rounds()
         let gv0 = metal_mtp_group_verifies()
-        let held0 = metal_dflash_selected().held
         var inscope drafted <- sched_streams(m, prompts, CHAT_MAX_NEW, true, together, joined)
         restore_mtp_depth(depth_pin)
-        let held = metal_dflash_selected().held - held0
         let j1 = metal_dflash_joint_rounds()
+        let held = j1.held - j0.held
         if (metal_rows8_on()) {
             t |> success(alone > 0l, "each stream alone accepts drafts ({alone})")
             t |> success(together * 5l >= alone * 4l, "the two streams together accept what they accept alone within a fifth ({together} against {alone})")
@@ -884,10 +1046,7 @@ def private e2b_facade_legs(t : T?; var m : Model; drafter : string) {
             return true
         }
         delete s1
-        let device0 = dflash_device_knob()
-        set_dflash_device(true)
         t |> equal(attach_block_drafter(m, drafter), "", "the drafter attaches through the facade")
-        set_dflash_device(device0)
         t |> success(block_drafter_attached(m), "the facade reports it attached")
         let st0 = metal_dflash_stats()
         let dev0 = metal_decode_stats().decodes + metal_batch_decode_stats().steps
@@ -937,7 +1096,7 @@ def private e2b_facade_legs(t : T?; var m : Model; drafter : string) {
 }
 
 //! The E2B facade's Metal cells on the E2B block's required blob twin
-//! `m` (`metal_form(required = true, ctx = HOST_CTX)`), as a subtest
+//! `m` (`metal_form(ctx = HOST_CTX)`), as a subtest
 //! of `t` under the arm `dflash-e2b-facade`, the drafter file
 //! present; the decode and prefill drivers down after
 def dflash_e2b_facade_cell(t : T?; var m : Model) {

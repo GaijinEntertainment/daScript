@@ -17,6 +17,9 @@ require dasllama/dasllama_cuda_decode
 require dasllama/dasllama_env
 require _model_tier
 require _resident_feed
+require strings   // find: the refusal's words
+require daslib/rtti   // this_context().last_exception: the host-embedded call's refusal
+require dasllama/dasllama_ple   // ple_host_gather_rows: the host-embedded window's per-layer witness
 
 // The segmented window's cells on a model the caller loaded - a form at two regions on the `SEG_WINDOW`-row window of the
 // llama, E2B, hybrid and qwen35moe cut's blocks (`test_gpu_resident_llama.das`, `test_gpu_resident_gemma4_e2b.das`,
@@ -88,8 +91,8 @@ def tails_as_segments(t : T?; tr : Model; ta, tb : int64; what : string) {
     var tail_a <- ramp_ids(ta, 3l, 2000l, 53l, 4000l)
     var tail_b <- ramp_ids(tb, 11l, 2000l, 53l, 4000l)
     let toks <- resident_feed(SEG_STEPS)
-    var want_a <- seg_solo_rows(tr, open_a, tail_a, toks)
-    var want_b <- seg_solo_rows(tr, open_b, tail_b, toks)
+    let want_a <- seg_solo_rows(tr, open_a, tail_a, toks)
+    let want_b <- seg_solo_rows(tr, open_b, tail_b, toks)
     var sa <- create_session(tr, mirror_kv_dtype())
     var sb <- create_session(tr, mirror_kv_dtype())
     seg_open_session(tr, sa, open_a)
@@ -107,8 +110,8 @@ def tails_as_segments(t : T?; tr : Model; ta, tb : int64; what : string) {
     t |> equal(gpu_resident_prefills_() - pf0, 2l, "{what}: the driver counted a prefill a segment")
     t |> equal(sa.n_past, SEG_OPEN_ROWS + ta, "{what}: session A's position moved by its tail")
     t |> equal(sb.n_past, SEG_OPEN_ROWS + tb, "{what}: session B's position moved by its tail")
-    var got_a <- steps_after(tr, sa, toks)
-    var got_b <- steps_after(tr, sb, toks)
+    let got_a <- steps_after(tr, sa, toks)
+    let got_b <- steps_after(tr, sb, toks)
     seg_hold_rows(t, "{what}: session A, the tail as a segment", got_a, want_a)
     seg_hold_rows(t, "{what}: session B, the tail as a segment", got_b, want_b)
     log_argmax_rows(tr, "{what}: session A: solo window, then the tail as a segment", got_a, want_a)
@@ -494,9 +497,8 @@ def decline_arms_cell(t : T?; tr : Model) {
 }
 
 //! the E-series window whose rows the host embedded: with the tier's token-table gate unseated the prefill embeds every row on
-//! the host, so the side rows have no ids to gather off and the segmented form declines the call - the counter unmoved (the
-//! openings' segmented window in `segments_cell` its control), each session's opening then its own window, its last row within
-//! the bar of the same opening prefilled alone with the gate back
+//! the host; a planes-trimmed lane holds the per-layer table on the device alone, so a home with the side-ids form gathers the
+//! side rows there by id and the host gathers none, a home without it fails naming them (`segments_cell`'s window, the control)
 def host_embedded_cell(t : T?; tr : Model) {
     var open_a <- resident_prompt(SEG_OPEN_ROWS, 0l)
     var open_b <- resident_prompt(SEG_OPEN_ROWS, 7l)
@@ -510,31 +512,30 @@ def host_embedded_cell(t : T?; tr : Model) {
     let had_gate = embed_gpu_gate_installed()
     let gate = embed_gpu_gate()
     unregister_embed_gpu_gate()
-    let sw0 = segment_windows()
-    eval_segments_(tr, sess, opens)
+    var why = ""
+    let host0 = ple_host_gather_rows()
+    try {
+        eval_segments_(tr, sess, opens)
+    } recover {
+        why = clone_string(this_context().last_exception)
+    }
     if (had_gate) {
         register_embed_gpu_gate(gate)
     }
     sess |> clear()
     t |> success(had_gate, "the tier seats the token-table gate the cell unseats")
-    t |> equal(segment_windows() - sw0, 0l, "host-embedded rows on a per-layer-embedding model: no segmented window{seg_counter()}")
-    t |> equal(sa.n_past, SEG_OPEN_ROWS, "session A prefilled its opening alone")
-    t |> equal(sb.n_past, SEG_OPEN_ROWS, "session B prefilled its opening alone")
-    let got <- [ <- logits_of(sa, tr.config.vocab_size), <- logits_of(sb, tr.config.vocab_size)]
-    delete sa   //! the two regions go free before the references take them
-    delete sb
-    var ra <- create_session(tr, mirror_kv_dtype())
-    var rb <- create_session(tr, mirror_kv_dtype())
-    seg_open_session(tr, ra, open_a)
-    seg_open_session(tr, rb, open_b)
-    let want <- [ <- logits_of(ra, tr.config.vocab_size), <- logits_of(rb, tr.config.vocab_size)]
-    rows_within_control(t, "the host-embedded openings, each alone", got, want, g_seg_bar_rel, 1l, 1.0, $(r) => r == 0l ? "session A's last row (B's as the control)" : "session B's last row")
-    log_argmax_rows(tr, "the host-embedded openings: the gathered solo rows, then the host-embedded rows", got, want)
+    if (rdec_prefill_side_ids_installed()) {
+        t |> equal(why, "", "host-embedded rows serve, their side rows off the device's table by id")
+        t |> equal(ple_host_gather_rows() - host0, 0l, "the host gathered no per-layer row")
+    } else {
+        t |> success(find(why, "per-layer-embedding rows") >= 0 && find(why, "not placed") >= 0,
+            "a home without the side-ids form fails naming the per-layer rows: '{why}'")
+    }
     unsafe {
         delete sess
     }
-    delete ra
-    delete rb
+    delete sa
+    delete sb
     delete opens
     delete open_a
     delete open_b

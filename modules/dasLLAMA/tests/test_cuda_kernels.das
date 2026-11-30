@@ -41,7 +41,7 @@ require _mmq_ref   // the MMQ leaves' CPU references, shared with the GEMM race
 require _moe_routing_oracles   // the routed block's routing kernels' fixtures and oracles, the Vulkan kernel file's too
 require dasllama/dasllama_common   // MoeGate: the routing cells' select oracle takes the softmax router
 require dasllama/dasllama_gemm_schema   // nolint:STYLE029,LINT019 — the schedule widths, read only inside the vulkan arm
-require dasllama/dasllama_convert   // nolint:STYLE029,LINT019 — the plane converters, read only inside the vulkan arm
+require dasllama/dasllama_convert   // nolint:STYLE029,LINT019 — the plane converters: the vulkan arm's, the f16 router cell's rows
 require dasllama/dasllama_gpu_kernels_discrete
 require _kv_codec_oracles
 require dasllama/dasllama_kv_dtype
@@ -1391,10 +1391,9 @@ def private cud_gather_rows(t : T?; fmt : int; wq, ws, ids : array<uint>; xh : a
 }
 
 //! the token-table gathers: every superblock format's `KqEmb<Fmt>` leaf against the class lane decode (the Vulkan cell's oracle),
-//! the per-32 leaves against the engine's plane dequant, and the exact f32 table's leaf against the rows' own floats - four rows,
-//! three ids off a five-row table past a one-row lead, one `EMB_ID_HOST` row copying the host's staged row
-[test(description = "The token-table gathers of all 19 superblock formats, 6 per-32 formats and the f32 table match their oracles on three ids past a one-row lead plus a host-staged row within 2e-3, the f32 grid's footprint kept at the sentinel.")]
-def test_cud_emb_family(t0 : T?) {   // nolint:STYLE038 - one flat arm per gather stamp (every kq leaf, the q8 and the f32 table), a split would hide the arm list
+//! and the per-32 leaves against the engine's plane dequant - four rows, three ids off a five-row table past a one-row lead, one `EMB_ID_HOST` row copying the host's staged row
+[test(description = "The token-table gathers of all 19 superblock formats and 6 per-32 formats match their oracles on three ids past a one-row lead plus a host-staged row within 2e-3.")]
+def test_cud_emb_family(t0 : T?) {   // nolint:STYLE038,LINT019 - one flat arm per gather stamp (every kq leaf and the q8), a split would hide the arm list; the body sits under the CUDA module
     t0 |> run("CUDA token-table gather leaves == the oracles (19 superblock formats, 6 per-32 ones)") <| @(t : T?) {
         static_if (typeinfo builtin_module_exists(vulkan)) {
             if (!ensure_emb_gather_cls()) {
@@ -1450,31 +1449,6 @@ def test_cud_emb_family(t0 : T?) {   // nolint:STYLE038 - one flat arm per gathe
                 var inscope y <- cud_gather_rows(t, fmt, wq, ws, ids, xh32, n32, lead * nb, escale)
                 check_rows(t, "{f} token-table gather against the engine's plane dequant", y, y_ref, BAR_APPROX_CTRL, n32)
             }
-            let n32 = 96
-            var inscope xh32 <- row_fill(rows * n32, 7, 3, 0.01, -0.5)
-            // the exact table's gather (`CuEmbGatherF32`, the `WF` arm): the row's floats scaled, the `EMB_ID_HOST` row the host's
-            t |> success(ensure_emb_gather_f32_cls(), "the f32 table gather compiles")
-            var inscope wf <- row_fill(vocab * n32, 11, 5, 0.02, -0.7)
-            var inscope yf_ref : array<float>
-            yf_ref |> resize(rows * n32)
-            for (r in range(rows)) {
-                for (e in range(n32)) {
-                    yf_ref[r * n32 + e] = ids[r] == EMB_ID_HOST ? xh32[r * n32 + e] : wf[int(ids[r]) * n32 + e] * escale
-                }
-            }
-            var sf = g_cud.stream
-            let fwgs = (rows * n32 / 4 + 255) / 256
-            let footprint = fwgs * 256 * 4   // the grid's lanes, four elements each: a broken lane guard writes up to here
-            let fbufs = fixed_array(buf_upload(wf, sf), buf_upload(ids, sf), buf_fill(footprint, Y_SENTINEL, sf), buf_upload(xh32, sf))
-            var pcf = EmbArgs(npos = uint(rows), dim = uint(n32), wblk0 = 0u, embed_scale = escale)
-            enc_emb_gather_f32_cls(sf, fbufs, pcf, int64(fwgs))
-            t |> success(cud_sync(), "f32 table gather: the launch completes ({cuda_last_error()})")
-            var inscope yf_all <- buf_download(fbufs[2], footprint, type<float>)
-            cuda_mem_free(fbufs)
-            var inscope yf <- copy_span(yf_all, 0, rows * n32)
-            check_rows(t, "the f32 table gather against the rows' own floats", yf, yf_ref, BAR_APPROX_CTRL, n32)
-            var inscope kept_f <- [for (_i in range(footprint - rows * n32)); Y_SENTINEL]
-            check_exact(t, "the f32 table gather: the {footprint - rows * n32} elements of the grid's footprint past the rows keep the sentinel", copy_span(yf_all, rows * n32, footprint - rows * n32), kept_f)
         } else {
             t |> skip("dasVulkan not present: the gather oracle runs the Vulkan leaves' decodes on the CPU")
         }
@@ -1530,14 +1504,14 @@ def test_cud_ple_finish(t0 : T?) {
     }
 }
 
-//! the bf16 router-form GEMV stamps: the pairs stamp at an even dim and the halfword stamp at an odd one, ne rows at a row base,
-//! three columns in one dispatch under the output scale (`yscale`), against the CPU dot at the approx bar; the sentinel past the
-//! last column stands, a poisoned output the control
-[test(description = "The bf16 router GEMV stamps (pairs at dim 1536, halfword at odd dim 1537) match the CPU dot of 32 rows over three columns at a row base and an output base under yscale within 2e-3, the sentinel outside kept.")]
-def test_cud_router_gemv_bf16(t0 : T?) {
+//! the f16 router-form GEMV stamps (the E-series projection's rows): the pairs stamp at an even dim and the halfword stamp at an odd
+//! one, ne rows at a row base, three columns in one dispatch under the output scale (`yscale`), against the CPU dot at the approx
+//! bar; the sentinel past the last column stands, a poisoned output the control
+[test(description = "The f16 router GEMV stamps (pairs at dim 1536, halfword at odd dim 1537) match the CPU dot of 32 rows over three columns at a row base and an output base under yscale within 2e-3, the sentinel outside kept.")]
+def test_cud_router_gemv_f16(t0 : T?) {
     for (spec in [(dim = 1536, hw = false), (dim = 1537, hw = true)]) {
-        t0 |> run("router_gemv_bf16{spec.hw ? "_hw" : ""} (dim {spec.dim}) == the CPU dot at a row base, an output base and three columns") <| @(t : T?) {
-            if (!(spec.hw ? ensure_router_gemv_bf16_hw_cls() : ensure_router_gemv_bf16_cls())) {
+        t0 |> run("router_gemv_f16{spec.hw ? "_hw" : ""} (dim {spec.dim}) == the CPU dot at a row base, an output base and three columns") <| @(t : T?) {
+            if (!(spec.hw ? ensure_router_gemv_f16_hw_cls() : ensure_router_gemv_f16_cls())) {
                 t |> skip("no CUDA device with NVRTC")
                 return
             }
@@ -1549,7 +1523,7 @@ def test_cud_router_gemv_bf16(t0 : T?) {
             let out_n = obase + ncols * ne + 8
             var inscope wh <- hash_fill(layer1_woff + ne * dim, 4242u, 1000u, 500.0, 1.0)
             var inscope xh <- hash_fill(ncols * dim, 99u, 1000u, 500.0, 1.0)
-            var inscope w16 <- pack_bf16(wh)
+            var inscope w16 <- cvt_f32_to_f16_sat_array(wh)
             let yscale = 1.0 / sqrt(float(dim))
             var inscope want : array<float>
             want |> resize(out_n)
@@ -1560,7 +1534,7 @@ def test_cud_router_gemv_bf16(t0 : T?) {
                 for (e in range(ne)) {
                     var acc = 0.0
                     for (k in range(dim)) {
-                        acc += bf16_value(w16[layer1_woff + e * dim + k]) * xh[c * dim + k]
+                        acc += f16_to_f32(uint(w16[layer1_woff + e * dim + k])) * xh[c * dim + k]
                     }
                     want[obase + c * ne + e] = acc * yscale
                 }
@@ -1569,11 +1543,11 @@ def test_cud_router_gemv_bf16(t0 : T?) {
             var bufs = fixed_array(buf_upload(w16, s), buf_upload(xh, s), buf_fill(out_n, Y_SENTINEL, s), buf_upload(xh, s))
             var pc = GkRouterArgs(ne = uint(ne), dim = uint(dim), woff = uint(layer1_woff), obase = uint(obase), ncols = uint(ncols), yscale = yscale)
             if (spec.hw) {
-                enc_router_gemv_bf16_hw_cls(s, bufs, pc, int64(ne))
+                enc_router_gemv_f16_hw_cls(s, bufs, pc, int64(ne))
             } else {
-                enc_router_gemv_bf16_cls(s, bufs, pc, int64(ne))
+                enc_router_gemv_f16_cls(s, bufs, pc, int64(ne))
             }
-            let tag = spec.hw ? "router_gemv_bf16_hw" : "router_gemv_bf16"
+            let tag = spec.hw ? "router_gemv_f16_hw" : "router_gemv_f16"
             t |> success(cud_sync(), "{tag}: the launch completes ({cuda_last_error()})")
             var inscope got <- buf_download(bufs[2], out_n, type<float>)
             cuda_mem_free(bufs)
@@ -1643,40 +1617,6 @@ def test_cud_f16_gemm(t0 : T?) {
                 check_exact(t, "f16 GEMM {shape.tag}: the {past} words of the tile grid's footprint past the rows keep the sentinel", past_bits, past_sentinel)
             }
         }
-    }
-}
-
-//! the per-layer-embedding projection's f16 panel (`CuPleBf16Cvt`, the Vulkan cell's form): bf16 halves widened by their bit shift
-//! and stored f16 bit for bit the language's half cast of the widened value, a value past the half range saturated, the elements
-//! past the count kept
-[test(description = "ple_bf16_cvt stores 1030 bf16 values as f16 bit for bit the half of each widened value, saturating past the half range at 65504, and leaves the grid's footprint past the count untouched.")]
-def test_cud_ple_bf16_cvt(t0 : T?) {
-    t0 |> run("ple_bf16_cvt: the bf16 rows as f16 == the widened value's half, saturated") <| @(t : T?) {
-        if (!ensure_ple_bf16_cvt_cls()) {
-            t |> skip("no CUDA device with NVRTC")
-            return
-        }
-        let n = 1030
-        var inscope src <- [for (i in range(n)); 0.37 * float(i % 61) - 11.0]
-        src[7] = 1.0e6   // past the half range: saturates at 65504
-        src[8] = -1.0e6
-        var inscope w16 <- pack_bf16(src)
-        var inscope want <- [for (h in w16); float(float16(clamp(bf16_value(h), -65504.0, 65504.0)))]
-        var s = g_cud.stream
-        let wgs = (n / 4 + 255) / 256 + 1   // a workgroup past the count: its lanes are the guard under test
-        let footprint = wgs * 256 * 4
-        let bufs = fixed_array(buf_upload(w16, s), buf_fill(footprint, uint16(0xFFFF), s))
-        var pc = gk_f16_rows_args(uint(n))
-        enc_ple_bf16_cvt_cls(s, bufs, pc, int64(wgs))
-        t |> success(cud_sync(), "ple_bf16_cvt: the launch completes ({cuda_last_error()})")
-        var inscope got <- buf_download(bufs[1], n, type<float16>)
-        var inscope tail <- buf_download(bufs[1], footprint, type<uint16>)
-        cuda_mem_free(bufs)
-        var inscope gotf <- [for (i in range(n)); float(got[i])]
-        check_exact(t, "ple_bf16_cvt: every element the widened value's half", gotf, want)
-        t |> equal(float(got[7]), 65504.0, "ple_bf16_cvt: a value past the half range saturates")
-        var inscope kept <- [for (_i in range(footprint - n)); uint16(0xFFFF)]
-        check_exact(t, "ple_bf16_cvt: the {footprint - n} elements of the grid's footprint past the count kept", copy_span(tail, n, footprint - n), kept)
     }
 }
 

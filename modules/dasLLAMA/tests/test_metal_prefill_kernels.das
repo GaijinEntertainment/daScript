@@ -13,7 +13,7 @@ require dasllama/dasllama_gemm_schema  // kq_qsb — the ONE per-format quant-pl
 require dasllama/dasllama_kqformat  // KqFmt: the expert GEMV and per-32 mul_mm cells' format key
 require ?das_metal dasllama/dasllama_metal_prefill  // the Phase-6 prefill kernel set (Apple builds)
 require ?das_metal dasllama/dasllama_metal_kernels  // the Wave C MoE routing kernel set (Apple builds)
-require dasllama/dasllama_gpu_kernels_common  // gk_bf16_pairs: the bf16 projection cell's stamp pick, the dispatcher's
+require dasllama/dasllama_gpu_kernels_common  // gk_half_pairs: the bf16 projection cell's stamp pick, the dispatcher's
 require ?das_metal dasllama/dasllama_metal_common   // the pipeline globals the generated builders read
 require ?das_metal metal/das_metal_boost  // device/pipeline/buffer plumbing + the leak gate
 require ?das_metal _metal_kernel_common   // the MetalCell record, check_buf, the device shell, fixtures
@@ -3679,7 +3679,7 @@ def private router_gemv_gate(t : T?; var dev, queue; tag : string; dim, ne, npos
 def private ple_proj_bf16_gate(t : T?; var dev, queue; dim, ne, npos, lead : int; one : bool = false; skew : int = 0) {
     let tag = "ple_proj_bf16{one ? " one" : ""} dim={dim} ne={ne} np={npos} lead={lead} skew={skew}"
     let base = lead * 2 + skew
-    let pairs = gk_bf16_pairs(int64(dim), int64(base))
+    let pairs = gk_half_pairs(int64(dim), int64(base))
     let st = (pairs ? (one ? stamp_of(@@enc_ple_proj_bf16_one) : stamp_of(@@enc_ple_proj_bf16))
         : (one ? stamp_of(@@enc_ple_proj_bf16_hw_one) : stamp_of(@@enc_ple_proj_bf16_hw)))
     router_gemv_gate(t, dev, queue, tag, dim, ne, npos, base, true, false, st) $(enc, bw, bx, by, _brb; var ka) {
@@ -4049,7 +4049,7 @@ def private moe_select_rows(bsel; nst, k : int) : tuple<idx : array<uint>; w : a
     var inscope fw <- buf_download(bsel, nst * 2 * k, type<float>)
     var idx <- [for (i in range(nst * k)); words[(i / k) * 2 * k + i % k]]
     var w <- [for (i in range(nst * k)); fw[(i / k) * 2 * k + k + i % k]]
-    return <- (idx = idx, w = w)
+    return <- (idx <- idx, w <- w)
 }
 
 // The select kernel vs the host select `moe_select_core` (softmax + top-k + norm_topk renorm),
@@ -4209,7 +4209,7 @@ def private moe_gemv_planes(fmt : KqFmt; rows, n) : tuple<p0 : array<uint8>; p1 
             }
         }
     }
-    return <- (p0 = p0, p1 = p1, wref = wref)
+    return <- (p0 <- p0, p1 <- p1, wref <- wref)
 }
 
 //! The expert-indexed GEMV BIT-exact over a net-expert stack in `fmt`, sel picking k planes a stream; `perslot` the down site's x stride, nst > 1 the batch strides;
@@ -5232,36 +5232,6 @@ def test_pf_bf16_tile_pick(t : T?) {
     }
 }
 
-//! the resident panel registry's two classes on the driver's device: an uncharged panel (a routed layer's router rows)
-//! is served outside the dev-W budget and charges nothing, a charged one answers to the budget
-[test(description = "The Metal resident panel registry makes an uncharged panel once at zero charge and reuses it by key, refuses a hit of another size, charges a budgeted panel exactly its bytes, and drops everything on shutdown with no leaks")]
-def test_resident_panel_charge(t : T?) {
-    static_if (typeinfo builtin_module_exists(das_metal)) {
-        with_metal_decode_gate(t) $(var queue : MetalCommandQueue?) {
-            t |> success(queue != null, "the driver's device is up")
-            metal_prefill_shutdown()
-            let before = metal_prefill_resident_ask(0x51ul, 4096ul, false)
-            t |> success(before.got && before.fresh, "an uncharged ask makes its panel")
-            t |> equal(before.charged_bytes, 0ul, "and charges nothing")
-            let again = metal_prefill_resident_ask(0x51ul, 4096ul, false)
-            t |> success(again.got && !again.fresh, "the same key answers with the panel it made")
-            let foreign = metal_prefill_resident_ask(0x51ul, 8192ul, false)
-            t |> success(!foreign.got, "a hit of another size is refused")
-            let charged = metal_prefill_resident_ask(0x52ul, 4096ul, true)
-            let want = charged.got ? 4096ul : 0ul
-            t |> equal(charged.charged_bytes, want, "a charged ask counts its bytes exactly when the budget serves it")
-            t |> success(charged.got || !charged.fresh, "a refused ask makes nothing")
-            metal_prefill_shutdown()
-            let after = metal_prefill_resident_ask(0x52ul, 4096ul, false)
-            t |> success(after.got && after.fresh, "the shutdown dropped the registry: the key is made again")
-            t |> equal(after.charged_bytes, 0ul, "with the charge back at zero")
-            metal_prefill_shutdown()
-        }
-        t |> equal(metal_log_leaks_if_any(), 0l)
-    } else {
-        t |> skip("das_metal is not built on this platform; the registry is not compiled")
-    }
-}
 
 def private moe_mulmm_b32_gate(t : T?; var dev, queue; fmt : KqFmt; kdim, ndim : int; counts : array<int>) {
     let tag = "moe {fmt} mulmm"
@@ -6642,47 +6612,52 @@ def test_metal_ctc_pick_kernel(t : T?) {
     }
 }
 
-//! The Bergamot step's embed rows (`MetalNmtEmbed` on `GkNmtEmbed`, `enc_nmt_embed`) against `nmt_embed_ref`, bit for bit: the
-//! encoder's form over four ids at positions 0..3 (a `NMT_NO_TOKEN` row among them, the table behind `NMT_FIX_LEAD` floats) and the
-//! step's form, one row whose token and position the state words name; the plane sized to the 256-lane grid past the rows, its
-//! slack under the sentinel. The control a poisoned table element of a gathered row, through `check_exceeds`.
+//! The Bergamot step's embed rows off the classifier's Q8_0 blocks (`MetalNmtEmbedQ8` on `GkNmtEmbedQ8`, `enc_nmt_embed_q8`)
+//! against `nmt_q8_embed_ref`, bit for bit: the encoder's form over four ids at positions 0..3 (a `NMT_NO_TOKEN` row among them)
+//! and the step's form, one row whose token and position the state words name; the table at a byte off the block grid
+//! (`nmt_q8_blob`), the plane sized to the 256-lane grid past the rows, its slack under the sentinel. The control a poisoned
+//! quant of a gathered row.
 def private nmt_embed_gate(t : T?; var dev, queue) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         for (step in [false, true]) {
-            let tag = "nmt_embed {step ? "step" : "encode"}"
+            let tag = "nmt_embed_q8 {step ? "step" : "encode"}"
             with_metal_cell(dev, queue) $(var mc : MetalCell) {
                 var err : string
-                let kd = kernel_of(@@enc_nmt_embed)
+                let kd = kernel_of(@@enc_nmt_embed_q8)
                 var pso = mc |> keep_stamp(kd, err)
                 return if (!pso_ok(t, tag, pso, err))
-                var inscope fx <- nmt_embed_fix(8)
+                var inscope fx <- nmt_q8_fix()
+                var inscope blob <- nmt_q8_blob(fx)
                 var inscope ids <- step ? [5u, 2u, 0u, 1u] : [3u, NMT_NO_TOKEN, 0u, 4u]
                 let rows = step ? 1 : 4
-                let n = rows * NMT_FIX_D
+                let n = rows * NMT_Q8_D
                 var inscope want_ids <- step ? [2u] : [3u, NMT_NO_TOKEN, 0u, 4u]
-                let scale = sqrt(float(NMT_FIX_D))
+                let scale = sqrt(float(NMT_Q8_D))
                 let bids = mc |> in_plain(ids)
-                let bwn = mc |> in_(fx.wn)
+                let bq = mc |> in_plain(blob)
                 let bpos = mc |> in_(fx.pos)
                 let bx = mc |> out_(n, 0, nmt_slack(n))
-                var ka = GkNmtEmbedArgs(d = uint(NMT_FIX_D), rows = uint(rows), emb_off = uint(NMT_FIX_LEAD), scale = scale, from_state = step ? 1u : 0u)
+                var ka = GkNmtEmbedArgs(d = uint(NMT_Q8_D), rows = uint(rows), emb_off = uint(NMT_Q8_BLOB_PAD + NMT_Q8_LEAD / 32 * 34),
+                    scale = scale, from_state = step ? 1u : 0u)
                 for (leg in range(2)) {
                     if (leg == 1) {
-                        fx.wn[NMT_FIX_LEAD + int(want_ids[0]) * NMT_FIX_D + 3]++
-                        mc |> plane_upload(bwn, fx.wn)
+                        let at = NMT_Q8_LEAD + int(want_ids[0]) * NMT_Q8_D + 3
+                        fx.q[at] = uint8(uint(fx.q[at]) ^ 0x40u)
+                        var inscope poisoned <- nmt_q8_blob(fx)
+                        mc |> plane_upload(bq, poisoned)
                         mc |> plane_refill(bx)
                     }
                     let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
-                        invoke(kd.enc, enc, pso, mc.buf[bids], mc.buf[bwn], mc.buf[bpos], mc.buf[bx], ka, int64(n))
+                        invoke(kd.enc, enc, pso, mc.buf[bids], mc.buf[bq], mc.buf[bq], mc.buf[bpos], mc.buf[bx], ka, int64(n))
                     }
                     return if (!ran)
                     var inscope got <- mc |> plane_run(bx)
-                    var inscope fresh <- nmt_embed_fix(8)
-                    var inscope want <- nmt_embed_ref(fresh, want_ids, step ? 5 : 0, scale)
+                    var inscope fresh <- nmt_q8_fix()
+                    var inscope want <- nmt_q8_embed_ref(fresh, want_ids, step ? 5 : 0, scale)
                     if (leg == 0) {
                         check_exact(t, "{tag}: the rows", got, want)
                     } else {
-                        check_exceeds(t, "{tag}: the control - a poisoned table element of a gathered row moves the rows", got, want, BAR_EXACT)
+                        check_exceeds(t, "{tag}: the control - a poisoned quant of a gathered row moves the rows", got, want, BAR_EXACT)
                     }
                     var inscope whole <- mc |> plane_whole(bx)
                     nmt_check_slack(t, "{tag} leg {leg}", whole, n)

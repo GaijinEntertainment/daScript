@@ -23,39 +23,57 @@ def tower_form(form : string) : TowerForm => tower_form_of(form, ["f32", "q8"], 
 //! whether the form `f` is a copy the serving home's device chain reads (`@dev`, `@seat`), not the CPU chain's
 def tower_form_on_device(f : TowerForm) : bool => f.dev || f.seat
 
-//! the image flavor the minted form `f` asks: the serving home's under `@dev`, else the CPU image
-def tower_form_dev(f : TowerForm) : TowerDev => tower_form_dev_of(f, TowerFamily.vision)
+//! the image flavor the minted form `f` asks: the serving home's under `@dev` and `@seat` - the device chain reads its own
+//! home's image alone - else the CPU image
+def tower_form_dev(f : TowerForm) : TowerDev => tower_form_on_device(f) ? serving_tower_dev(TowerFamily.vision) : TowerDev.none
 
 var private g_policy_q8 = false   //! the lane the family's policy named as the last unpinned image form's load started
 
 //! An image-rail form `f` of a lane family's tower file, as the carrier holds it: `load_vision_embedder` on `path` under
-//! the family's lane pin - unset for `image`, whose lane the policy `serves_q8` names as the load starts - with every GPU
-//! tower knob off for the q8 form's load; the pin unset and the knobs put back however the load leaves, a panic included.
+//! the family's lane pin - unset for `image`, whose lane the policy `serves_q8` names as the load starts, on the asked home -
+//! a pinned lane's load on the CPU home (`with_cpu_home_`); the pin unset however the load leaves, a panic included.
 def image_tower_form(path : string; f : TowerForm; pin : function<(on : bool) : void>; unpin : function<() : void>;
                      serves_q8 : function<() : bool>) : VisionEmbedder {
-    let knobs = gpu_knobs()
     invoke(unpin)
     if (empty(f.lane)) {
         g_policy_q8 = invoke(serves_q8)
     } else {
         invoke(pin, f.lane == "q8")
     }
-    if (f.lane == "q8") {
-        set_every_gpu_tower(false)
-    }
     var inscope e = VisionEmbedder()
     with_put_back($ {
         invoke(unpin)
-        set_gpu_knobs(knobs)
     }) {
         delete e
-        e <- load_vision_embedder(path)
+        if (!empty(f.lane)) {
+            with_cpu_home_() {
+                e <- load_vision_embedder(path)
+            }
+        } else {
+            e <- load_vision_embedder(path)
+        }
     }
     return <- e
 }
 
+//! `encode` of a GPU home's image on the CPU home (`with_cpu_home_`) is refused by name: an image is served by its own home alone
+def cpu_home_refused(tt : T?; what : string; encode : block<() : void>) {
+    var refused = false
+    with_cpu_home_() {
+        try {
+            invoke(encode)
+        } recover {
+            refused = true
+        }
+    }
+    tt |> success(refused, "{what}: the CPU home refuses the GPU home's image")
+}
+
 //! the staged read a lane family's tower form is minted from (`tower_stage_key_of`)
-def tower_stage_key(form : string) : string => tower_stage_key_of(tower_form(form))
+def tower_stage_key(form : string) : string {
+    let f = tower_form(form)
+    return f.seat ? "{f.lane}@dev" : tower_stage_key_of(f)
+}
 
 //! the staging of a lane family's tower file the key `key` names (`tower_stage_key`): `staged_twin_tower` on its lane and flavor
 def staged_tower_form(path, key : string; pin : function<(on : bool) : void>; unpin : function<() : void>;

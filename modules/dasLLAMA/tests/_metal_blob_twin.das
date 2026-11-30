@@ -5,7 +5,9 @@ module _metal_blob_twin shared public
 
 require dastest/testing_boost public
 require dasllama/dasllama   // load_model_ - the engine load (a tokenizer rides it; load_gguf has none)
-require dasllama/dasllama_layout   // convert_model_to_metal_blob - the blob-flavor transform
+require dasllama/dasllama_image   // load_model_metal_memory - the Metal image minted into memory
+require dasllama/dasllama_gemm_schema   // Q8_QPB, Q8_SPB, Q8_BLOCK_ELEMS - the blob block's shape
+require daslib/f16_cvt   // f32_to_f16 - a float scale plane's halfword
 require dasllama/dasllama_common   // get_metal_mode / set_metal_mode: the home's mode a Metal form puts back
 require dasllama/dasllama_math   // kernel_backend_seat: the backend pin a Metal mode leaves
 require ?das_metal dasllama/dasllama_metal_common   // metal_kernel_coverage_of - the dispatch census
@@ -122,37 +124,25 @@ def with_metal_attn_tile_far(far : int64; body : block<void>) {
     }
 }
 
-//! the overrides a Metal cell selects and the prefill's npos floor it lowers, as the process held them before the cell's first
-//! write: `metal_overrides_seat` reads them, `restore_metal_overrides` puts them back
+//! the overrides a Metal cell selects, as the process held them before the cell's first write: `metal_overrides_seat` reads
+//! them, `restore_metal_overrides` puts them back
 struct MetalOverridesSeat {
     prefill : string
     decode : string
-    min_npos : int64
 }
 
-def metal_overrides_seat() : MetalOverridesSeat {
-    var seat = MetalOverridesSeat(prefill = active_prefill_override(), decode = active_decode_override())
-    static_if (typeinfo builtin_module_exists(das_metal)) {
-        seat.min_npos = get_metal_prefill_min_npos()
-    }
-    return seat
-}
+def metal_overrides_seat() : MetalOverridesSeat => MetalOverridesSeat(prefill = active_prefill_override(), decode = active_decode_override())
 
 def restore_metal_overrides(seat : MetalOverridesSeat) {
-    static_if (typeinfo builtin_module_exists(das_metal)) {
-        set_metal_prefill_min_npos(seat.min_npos)
-    }
     select_decode_override(seat.decode)
     select_prefill_override(seat.prefill)
 }
 
-//! which overrides a Metal cell selects, to which rail, and the
-//! prefill floor it lowers to (0 leaves it)
+//! which overrides a Metal cell selects, and to which rail
 struct MetalRails {
     prefill : bool = true
     decode : bool = true
     rail : string = "metal"
-    min_npos : int64 = 1l
 }
 
 //! what the selects of `select_rails` answered
@@ -169,16 +159,11 @@ def private select_rails(rails : MetalRails) : RailsSelected {
     if (rails.decode) {
         got.decode = select_decode_override(rails.rail)
     }
-    static_if (typeinfo builtin_module_exists(das_metal)) {
-        if (rails.min_npos > 0l) {
-            set_metal_prefill_min_npos(rails.min_npos)
-        }
-    }
     return got
 }
 
-//! `body` under `rails`: both overrides and the floor put back from
-//! the seat after, whichever `rails` wrote
+//! `body` under `rails`: both overrides put back from the seat after,
+//! whichever `rails` wrote
 def with_metal_rails(rails : MetalRails; body : block<void>) {
     let seat = metal_overrides_seat()
     select_rails(rails)
@@ -196,19 +181,15 @@ def with_metal_rails(t : T?; tag : string; rails : MetalRails; body : block<void
     restore_metal_overrides(seat)
 }
 
-//! `prompt` through `s` on the Metal prefill, its floor at 1: the
-//! prefill override and the floor put back, the decode override
-//! never written; nothing off das_metal
+//! `prompt` through `s` on the Metal prefill: the prefill override
+//! put back, the decode override never written; nothing off das_metal
 [unused_argument(m, s, prompt)]
 def metal_prefill_eval(m : Model; var s : Session; prompt : array<int64>) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        let floor0 = get_metal_prefill_min_npos()
         let prefill0 = active_prefill_override()
         select_prefill_override("metal")
-        set_metal_prefill_min_npos(1l)
         eval_(m, s, prompt)
         select_prefill_override(prefill0)
-        set_metal_prefill_min_npos(floor0)
     }
 }
 
@@ -440,11 +421,48 @@ def restore_metal_home(seat : MetalHomeSeat) {
     restore_kernel_backend(seat.backend)
 }
 
+//! FNV-1a over `n` bytes at `p`, continuing from `h`
+def private fnv_bytes(h : uint64; p : uint8 const?; n : int64) : uint64 {
+    var r = h
+    for (i in range64(n)) {
+        r = (r ^ uint64(unsafe(p[i]))) * 0x100000001b3ul
+    }
+    return r
+}
+
+let private FNV_SEED = 0xcbf29ce484222325ul
+
+//! the Metal blob plane the q8 planes of `planar` (a row-major CPU load) lay - a halfword scale, then its 32 quants, a
+//! block - hashed as `blob_hash` hashes the minted plane: the CPU turn's side of the compare, its load deleted after
+def planar_blob_hash(planar : Model) : uint64 {
+    let blocks = long_length(planar.qblob) / Q8_BLOCK_ELEMS
+    var h = FNV_SEED
+    for (b in range64(blocks)) {
+        let sc = (empty(planar.qscales16) ? f32_to_f16(clamp(planar.qscales[b], -65504.0, 65504.0))
+            : uint(planar.qscales16[b]))
+        var half = fixed_array<uint8>(uint8(sc & 0xffu), uint8((sc >> 8u) & 0xffu))
+        unsafe {
+            h = fnv_bytes(h, addr<uint8 const?>(half[0]), 2l)
+            h = fnv_bytes(h, addr<uint8 const?>(planar.qblob[b * Q8_BLOCK_ELEMS]), Q8_QPB)
+        }
+    }
+    return h
+}
+
+//! a minted Metal blob plane hashed byte for byte (`planar_blob_hash`'s order)
+def blob_hash(blob : array<uint8>) : uint64 => blob_hash(blob, long_length(blob))
+
+//! the first `n` bytes of a plane hashed as `blob_hash` hashes the whole
+def blob_hash(blob : array<uint8>; n : int64) : uint64 {
+    return FNV_SEED if (empty(blob) || n <= 0l)
+    return fnv_bytes(FNV_SEED, unsafe(addr<uint8 const?>(blob[0])), min(n, long_length(blob)))
+}
+
 //! the blob-flavor twin of a model file, its context capped: what every Metal parity and serving
 //! cell loads as the device arm
 def blob_twin(t : T?; path : string; seq_cap : int64) : Model {
-    var tg <- load_model_(path, QuantMode.q8)
-    t |> success(convert_model_to_metal_blob(tg), "metal-blob transform")
+    var tg <- load_model_metal_memory(path)
+    t |> success(tg.metal_blob, "the in-memory Metal mint serves the blob flavor")
     tg.config.seq_len = min(tg.config.seq_len, seq_cap)
     return <- tg
 }

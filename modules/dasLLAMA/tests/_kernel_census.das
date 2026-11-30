@@ -375,8 +375,8 @@ let private CENSUS_NEVER_DISPATCHED <- [
     // kq_mulmm_gate(fmt 49) in test_metal_gemm_kernels.das
     "MetalKqMulMmNv4T_metal_kq_mulmm_iq4xs_t", "MetalKqMulMmNv4TH_metal_kq_mulmm_iq4xs_t",
     // the dev-W dequant kernels of the split-scale and iquant
-    // formats: the image mint's dev-W bake runs one per format, and
-    // no cell of the run bakes a dev-W image in these. Their coverage
+    // formats: a dense site's scratch panel runs one per format, and
+    // no cell of the run holds such a site past its floor. Their coverage
     // is kq_devw_gate in test_metal_gemm_kernels.das, whose
     // kq_dq_kernel picks the stamp per format
     "MetalKqDequantIq4nl", "MetalKqDequantK3",
@@ -1018,11 +1018,11 @@ let private VK_CENSUS_NEVER_DISPATCHED <- [
     // q5032: no stocked file carries a Q5_0 down stack;
     //        test_vkd_q5032_gemv
     "q4032_gemv_sum_cls_spv", "q5032_gemv_sum_cls_spv",
-    // the E-series BF16 projection's halfword stamp, which serves an
+    // the E-series f16 projection's halfword stamp, which serves an
     // odd model dim or base - every stocked E-series carrier's dim is
     // even on an even base, so no file reaches it;
     // test_vkd_router_gemv_cols's halfword arms
-    "router_gemv_bf16_hw_cls_spv",
+    "router_gemv_f16_hw_cls_spv",
     // the N-column decode GEMV leaves no carrier's N-row token
     // command reaches on a whole run; the q8 row-pair stamps serve
     // only past `g_q8_n2_min_n`, off until a box's token command

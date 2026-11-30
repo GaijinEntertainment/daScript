@@ -21,7 +21,7 @@ require math
 // (`{arch}.pooling_type`) and ends every text with EOS (`add_eos_token`), and the vector it was trained to be read at is the
 // last row; a chat model names neither and is read by the mean. Qwen3-Embedding-0.6B's own model-card example is the oracle:
 // its published cosine matrix over two queries and two passages, which the last-token read lands within 0.02 on the Q8_0 file
-// while the mean read does not. The CPU cells run on Qwen3-Embedding (q8 uncached, q8, q4_0) and tinyllama (q8 uncached); the
+// while the mean read does not. The CPU cells run on Qwen3-Embedding (q8 uncached and q8) and tinyllama (q8 uncached); the
 // device cells on a load the whole-model Vulkan or CUDA driver serves (Qwen3-Embedding, gemma-3-1b, gemma-4 E2B), each skipping
 // where no tier is armed or the driver declines the model.
 
@@ -164,25 +164,6 @@ def embeddings_lone_forwards_cell(t : T?; m : Model) {
     }
 }
 
-//! every text of Qwen3-Embedding `q4` (loaded as q4_0, its device state dropped) runs `embed_forward` alone and lands its single
-//! vector, a shifted-text control missing
-def embeddings_lone_forwards_q4_0_cell(t : T?; q4 : Model) {
-    unsafe {
-        t |> run("every text of a q4_0 model runs embed_forward alone, outside the shared window, and lands the vector embed gives it (0.6B Q8_0 loaded as q4_0)") @capture(& q4)(tt : T ?) {
-            moe_gpu_drop_model()
-            var texts <- ["", EMB_DOCS[0], EMB_DOCS[1]]
-            tt |> equal(q4.quant, QuantMode.q4_0, "the model serves its q4_0 planes")
-            let lone2 = embed_lone_forwards()
-            let q4_batch = batch_vs_single(q4, texts, -1l, 0l, EMBED_WINDOW_ROWS)
-            tt |> equal(embed_lone_forwards() - lone2, length(texts), "every text of the q4_0 batch ran embed_forward alone")
-            tt |> success(q4_batch > 0.9999, "the q4_0 model's batch against its singles: the least cosine is {q4_batch}")
-            let q4_ctrl = batch_vs_single(q4, texts, -1l, 0l, EMBED_WINDOW_ROWS, 1)
-            tt |> success(q4_ctrl < 0.9999, "the control: against another text's single the bar misses ({q4_ctrl})")
-            delete texts
-        }
-    }
-}
-
 //! on tinyllama `m` (q8, uncached), its context cut to PAST_CONTEXT_SEQ for the cell, a text running past the context embeds to
 //! a finite unit vector at cosine above 0.9999 to its leading seq_len tokens, the overflow text alone elsewhere
 def embeddings_past_the_context_cell(t : T?; var m : Model) {
@@ -290,15 +271,6 @@ def private served(tt : T?) : bool {
     return true
 }
 
-//! the route-off leg of a device cell: `text` on a host-cached session in the driver's codec with the resident prefill pinned
-//! off - the driver passes it to the CPU rails, so no device counter moves; the pin is put back
-def private host_route_off(m : Model; text : string) {
-    let was = resident_prefill_allowed()
-    set_resident_prefill_allowed(false)
-    var inscope v <- embed_batch_(m, [text], m.config.pooling, 0l, EMBED_WINDOW_ROWS, gpu_device_session_dtype(), false)
-    set_resident_prefill_allowed(was)
-}
-
 //! the windows `embed_batch_` cuts `lens` into under `window_rows`: a window takes texts while their rows fit, and always one
 def private windows_for(lens : array<int64>; window_rows : int64) : int64 {
     var windows = 0l
@@ -333,11 +305,6 @@ def embeddings_on_the_resident_driver_cell(t : T?; var m : Model) : array<float>
             dev_mean <- embed(m, long_text, POOLING_MEAN)
             var inscope passes <- gpu_cpu_passes()
             tt |> equal(length(passes), 0, "no call passed to the CPU rails ({passes})")
-            let served2 = gpu_resident_prefills_()
-            let scratch2 = moe_gpu_resident_scratch_windows()
-            host_route_off(m, EMB_DOCS[0])
-            tt |> equal(gpu_resident_prefills_(), served2, "the control: a host-cached text with the resident prefill pinned off prefills nothing on the device")
-            tt |> equal(moe_gpu_resident_scratch_windows(), scratch2, "... and takes no scratch window")
         }
     }
     return <- dev_mean
@@ -450,9 +417,6 @@ def embeddings_window_rows_cell(t : T?; var m : Model) : bool {
             tt |> success(worst > 0.9999, "the split batch against its singles: least cosine {worst}")
             let other = batch_vs_single(m, texts, -1l, 0l, embed_window_rows(m), 1)
             tt |> success(other < 0.9999, "the control: each batch vector against another text's single misses the bar ({other})")
-            let windows1 = moe_gpu_resident_scratch_windows()
-            host_route_off(m, texts[0])
-            tt |> equal(moe_gpu_resident_scratch_windows(), windows1, "the control: a host-cached text with the resident prefill pinned off takes no scratch window")
             delete lens
             delete texts
         }
@@ -467,42 +431,49 @@ def embeddings_unserved_window_rows(t : T?; cpu : Model) {
     t |> equal(embed_window_rows(cpu), EMBED_WINDOW_ROWS, "an unserved model's window is EMBED_WINDOW_ROWS")
 }
 
-//! with every device region of the driver serving Qwen3-Embedding `m` (q8) held by a live session, `embed_batch` takes
-//! host-cached sessions and no scratch window yet reads the free region's vectors, and parking the streams frees every region
-def embeddings_every_region_held_cell(t : T?; var m : Model) {
+let EMB_DEV_F32_BAR = 0.999   //! the device's last-token vector of a passage (q8 activations, f16 mirror) against the CPU f32 model's
+
+//! a passage's vector off the device and the CPU f32 form's vectors of it and of the other passage (each empty where its
+//! cell did not run)
+struct EmbPassageRows {
+    dev : array<float>
+    f32_doc : array<float>
+    f32_other : array<float>
+}
+
+//! the whole-model driver serving Qwen3-Embedding `m` (q8): a passage's vector off the device into `r`, for the compare with
+//! the CPU f32 form's after the block (`embeddings_device_f32_within`)
+def embeddings_device_passage_cell(t : T?; var m : Model; var r : EmbPassageRows) {
     unsafe {
-        t |> run("with every region held by a live device-home session the embedding takes host-cached sessions, not the scratch window, and reads the vectors the free region gives (0.6B Q8_0)") @capture(& m)(tt : T ?) {
+        t |> run("the driver embeds a passage on the device (0.6B Q8_0)") @capture(& m, & r)(tt : T ?) {
             return if (!served(tt))
-            var texts <- [for (d in EMB_DOCS); d]   //! two texts: with no region free each takes a host cache of the model's context
-            var inscope free_v <- embed_batch(m, texts)
-            tt |> equal(embed_pool_device_sessions(), length(texts), "the control: with a region free the batch rides device-home sessions")
-            var held : array<Session>
-            held |> reserve(gpu_device_sessions())
-            for (_ in range64(gpu_device_sessions())) {
-                held |> emplace(create_device_session(m, gpu_device_session_dtype()))
-                var inscope ids <- encode(m, EMB_DOCS[1])
-                eval(m, held[length(held) - 1], ids)
-            }
-            tt |> equal(gpu_free_regions(), 0l, "every region holds a live stream")
-            let scratch0 = moe_gpu_resident_scratch_windows()
-            var inscope held_v <- embed_batch(m, texts)
-            tt |> equal(moe_gpu_resident_scratch_windows(), scratch0, "no scratch window with every region held")
-            tt |> equal(embed_pool_device_sessions(), 0, "... the texts took host-cached sessions")
-            var worst = 1.0
-            for (a, b in free_v, held_v) {
-                let c = cosine(a, b)
-                worst = is_nan(c) ? -1.0 : min(worst, c)
-            }
-            tt |> success(worst > EMB_MEAN_BAR, "the held run reads the free run's vectors (least cosine {worst})")
-            tt |> success(cosine(free_v[0], held_v[1]) < EMB_MEAN_BAR, "the control: another text's vector misses the bar ({cosine(free_v[0], held_v[1])})")
-            for (h in held) {
-                gpu_device_kv_park(h)   //! a finished device-home stream lets go of its region
-            }
-            delete held
-            tt |> equal(gpu_free_regions(), gpu_device_sessions(), "the streams' end frees their regions")
-            delete texts
+            r.dev <- embed(m, EMB_DOCS[1])
+            tt |> success(!empty(r.dev), "the device gave the passage a vector")
         }
     }
+}
+
+//! on the CPU f32 form `f32`, in the CPU home's own turn, where the device cell ran: the passage's vector and the other
+//! passage's into `r`
+def embeddings_f32_passage_rows(f32 : Model; var r : EmbPassageRows) {
+    return if (empty(r.dev))
+    r.f32_doc <- embed(f32, EMB_DOCS[1])
+    r.f32_other <- embed(f32, EMB_DOCS[0])
+}
+
+//! after the block, where the device cell ran: its passage vector is the CPU f32 model's within EMB_DEV_F32_BAR, and the other
+//! passage's f32 vector misses it
+def embeddings_device_f32_within(t : T?; r : EmbPassageRows) {
+    return if (empty(r.dev))
+    if (empty(r.f32_doc)) {
+        t |> failure("Qwen3-Embedding: the device's passage vector has no CPU half - the f32 CPU form collected none")
+        return
+    }
+    let doc_c = cosine(r.dev, r.f32_doc)
+    let other_c = cosine(r.dev, r.f32_other)
+    to_log(LOG_INFO, "qwen3-embedding passage: the device against the CPU f32 model cosine {doc_c}, against the other passage {other_c}\n")
+    t |> success(doc_c >= EMB_DEV_F32_BAR, "the device's passage vector is the CPU f32 model's (cosine {doc_c})")
+    t |> success(is_finite(other_c) && other_c < EMB_DEV_F32_BAR, "the control: against the other passage's f32 vector it misses the bar ({other_c})")
 }
 
 //! on the driver serving gemma-4 E2B `m` (q8), with per-layer embeddings and sliding layers, no scratch window is promised or
@@ -528,13 +499,17 @@ def embeddings_ple_no_scratch_cell(t : T?; var m : Model) {
 let private EMB_F32_BAR = 0.9999   //! the Metal window's vector against the CPU f32 model's, one row or many (reads 0.9999991 to 1.0 on the M5 Max)
 
 //! the Metal cell's reads of Qwen3-Embedding for the compares after its block: the Metal window's one-row vector (`metal` where
-//! its cell ran), the q8 CPU form's one-row vector, and the f32 CPU form's one-row vector and another text's
+//! its cell ran) and a passage's, the q8 CPU form's one-row vector, and the f32 CPU form's one-row vector, another text's,
+//! the passage's and the other passage's
 struct EmbMetalRows {
     metal : bool
     one_row : array<float>
+    doc : array<float>
     q8_one : array<float>
     f32_one : array<float>
     f32_x : array<float>
+    f32_doc : array<float>
+    f32_doc_x : array<float>
 }
 
 //! the q8 blob's split-K stamps' dispatches since the census reset: the 32- and 16-row stamps, half and f32 activations
@@ -569,8 +544,8 @@ def private q8_split_leg(tt : T?; m : Model) {
 }
 
 //! on the blob twin `m` of Qwen3-Embedding, under the Metal mode and the prefill mirror the caller pins: the embedding rides one
-//! Metal window with no classifier and no decode mirror where a chat forward does both, takes split-K on q8 sites, and lands
-//! the card's matrix; the one-row window's vector kept into `r` for the f32 compare after the block
+//! Metal window with no classifier and no decode mirror, takes split-K on q8 sites, and lands the card's matrix; the one-row
+//! window's vector and a passage's kept into `r` for the f32 compare after the block
 def embeddings_metal_window_rows(tt : T?; var m : Model; var r : EmbMetalRows) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         let served0 = metal_prefill_stats().prefills
@@ -579,13 +554,7 @@ def embeddings_metal_window_rows(tt : T?; var m : Model; var r : EmbMetalRows) {
         let fe = metal_prefill_window_forms()
         tt |> equal(fe.logits, "none", "the embedding's window runs no classifier (logits={fe.logits})")
         tt |> equal(fe.kv, "panels", "... and converts no K/V row into a decode mirror (kv={fe.kv})")
-        var s <- create_session(m)
-        var inscope toks <- encode(m, EMB_DOCS[1])
-        eval(m, s, toks)
-        let fc = metal_prefill_window_forms()
-        tt |> equal(fc.logits, "gpu", "the control: a chat forward's window lands its logits on the GPU (logits={fc.logits})")
-        tt |> success(fc.kv != "panels", "... and feeds the decode mirror (kv={fc.kv})")
-        delete s
+        r.doc <- embed(m, EMB_DOCS[1])
         q8_split_leg(tt, m)
         //! a one-row text - the EOS alone - is a one-row window too
         var inscope eos_ids <- encode(m, "", true, false)
@@ -637,6 +606,8 @@ def embeddings_f32_one_rows(f32 : Model; var r : EmbMetalRows) {
     return if (!r.metal)
     r.f32_one <- embed(f32, "")
     r.f32_x <- embed(f32, "x")
+    r.f32_doc <- embed(f32, EMB_DOCS[1])
+    r.f32_doc_x <- embed(f32, EMB_DOCS[0])
 }
 
 //! after the block, where the Metal cell ran: the one-row Metal window's vector is the CPU f32 model's within EMB_F32_BAR and
@@ -645,7 +616,7 @@ def embeddings_f32_one_rows(f32 : Model; var r : EmbMetalRows) {
 def embeddings_metal_f32_within(t : T?; r : EmbMetalRows) {
     return if (!r.metal)
     unsafe {
-        let name = "the one-row Metal vector is the f32 CPU form's, another text's missing it (0.6B)"
+        let name = "the one-row and the passage's Metal vectors are the f32 CPU form's, another text's missing each (0.6B)"
         t |> run(name) @capture(& r)(tt : T ?) {
             if (empty(r.f32_one)) {
                 tt |> failure("the f32 CPU form collected no vector: the Metal vector's reference")
@@ -658,6 +629,10 @@ def embeddings_metal_f32_within(t : T?; r : EmbMetalRows) {
                 + "against its \"x\" {other_c}; the CPU q8 chain against f32 {q8_c}\n")
             tt |> success(one_c >= EMB_F32_BAR, "the one-row window's vector is the CPU f32 model's (cosine {one_c})")
             tt |> success(is_finite(other_c) && other_c < EMB_F32_BAR, "the control: against another text's f32 vector it misses the bar ({other_c})")
+            let doc_c = cosine(r.doc, r.f32_doc)
+            let doc_x = cosine(r.doc, r.f32_doc_x)
+            tt |> success(doc_c >= EMB_F32_BAR, "the passage's Metal vector is the CPU f32 model's (cosine {doc_c})")
+            tt |> success(is_finite(doc_x) && doc_x < EMB_F32_BAR, "the control: against the other passage's f32 vector it misses the bar ({doc_x})")
         }
     }
 }

@@ -689,12 +689,15 @@ struct private DeclineCase {
     budget : int64 = 0l
 }
 
-//! every decline the build's seat counts, each run on its own: the knob off on the CPU net - the CPU loop decodes the reference's
-//! tokens, no device decode - and every other reason on the GPU-flavored net, whose decline refuses (`#tower-dev-block`); each
-//! counts the one decline of its reason
+//! every decline the build's seat counts, each run on its own: the CPU net - its `flavor` decline on the Metal seat, which has
+//! no knob, the knob off on a discrete seat - the CPU loop decodes the reference's tokens, no device decode; every other reason
+//! on the GPU-flavored net, whose decline refuses (`#tower-dev-block`); each counts the one decline of its reason
 def private decline_cases : array<DeclineCase> {
+    let cpu_net = (rnnt_seat_name() == "metal"
+        ? DeclineCase(tag = "a CPU net", spec = NetSpec(seed = 31u), why = "flavor", on = false)
+        : DeclineCase(tag = "the knob off", spec = NetSpec(seed = 31u), why = "knob", on = false))
     var cases <- [
-        DeclineCase(tag = "the knob off", spec = NetSpec(seed = 31u), why = "knob", on = false),
+        cpu_net,
         DeclineCase(tag = "a joint past the staged hidden rows", spec = NetSpec(jd = 776l, seed = 33u), why = "shape"),
         DeclineCase(tag = "a device failure", spec = NetSpec(seed = 35u), why = "device", fault = RnntDevFault.device),
         DeclineCase(tag = "the round budget spent", spec = NetSpec(tok0_bias = 40.0, max_symbols = 1, n_frames = 4l, seed = 37u), why = "overrun", budget = 1l)]
@@ -706,9 +709,9 @@ def private decline_cases : array<DeclineCase> {
     return <- cases
 }
 
-[test(description = "With the seat knob off a CPU net decodes on the CPU loop to the reference's tokens; shape, device, overrun and memory or gpu_error declines refuse a GPU-flavored net, each counting one decline of its reason")]
+[test(description = "A CPU net decodes on the CPU loop to the reference's tokens - on the Metal seat by its flavor decline, on a discrete seat with the knob off; shape, device, overrun and memory or gpu_error declines refuse a GPU-flavored net, each counting one decline of its reason")]
 def test_rnnt_device_declines(t : T?) {
-    t |> run("the knob off keeps a CPU net on the CPU loop; every other seat decline refuses a GPU-flavored net; each counts its reason") @(t : T?) {
+    t |> run("a CPU net stays on the CPU loop; every other seat decline refuses a GPU-flavored net; each counts its reason") @(t : T?) {
         return if (rnnt_seat_skip(t, "declines"))
         with_dasllama_jobque_() {
             for (c in decline_cases()) {
@@ -719,7 +722,7 @@ def test_rnnt_device_declines(t : T?) {
                     same_tokens(t, c.tag, r.leg)
                     t |> equal(r.run.decodes, 0l, "{c.tag}: no device decode")
                     t |> equal(r.run.why, 1l, "{c.tag}: one {c.why} decline")
-                    t |> equal(r.run.declines, 0l, "{c.tag}: the knob's decline is policy, not counted among the declines")
+                    t |> equal(r.run.declines, c.why == "knob" ? 0l : 1l, "{c.tag}: a knob's decline is policy, any other counted among the declines")
                 } else {
                     var f <- build(c.spec)
                     make_dev(f)

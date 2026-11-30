@@ -59,11 +59,12 @@ def rnnt_seat_ready : bool {
     }
 }
 
-//! the build's device transducer seat pinned on or off; answers the setting it replaced (false with no seat)
+//! the build's device transducer seat pinned on or off; answers the setting it replaced (false with no seat). The Metal seat
+//! has no pin - it serves its own image and declines a CPU net's `flavor` - so it answers true there
 [unused_argument(on)]
 def rnnt_seat_pin(on : bool) : bool {
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        return set_metal_rnnt(on)
+        return true
     } else {
         static_if (typeinfo builtin_module_exists(cuda)) {
             return set_cuda_rnnt(on) if (tower_family_cuda(TowerFamily.transducer))
@@ -76,8 +77,8 @@ def rnnt_seat_pin(on : bool) : bool {
     }
 }
 
-//! the build's device transducer seat's counters: decodes, handoffs, projects, weight uploads, declines but the knob's (zeros
-//! with no seat)
+//! the build's device transducer seat's counters: decodes, handoffs, projects, weight uploads, declines but a discrete
+//! seat's knob's (zeros with no seat)
 def rnnt_seat_stats : tuple<decodes : int64; handoffs : int64; projects : int64; uploads : int64; declines : int64> {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         let s = metal_rnnt_stats()
@@ -98,7 +99,7 @@ def rnnt_seat_stats : tuple<decodes : int64; handoffs : int64; projects : int64;
     }
 }
 
-//! the build's device transducer seat's declines of reason `why`, the knob's included (0 with no seat)
+//! the build's device transducer seat's declines of reason `why`, a knob's included (0 with no seat)
 [unused_argument(why)]
 def rnnt_seat_declines(why : string) : int64 {
     static_if (typeinfo builtin_module_exists(das_metal)) {

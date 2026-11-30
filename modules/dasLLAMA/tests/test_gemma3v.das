@@ -12,12 +12,12 @@ require daslib/fio
 require _model_tier   // models_dir() + model_available() gate
 require _model_once   // with_model_once: the tower file's one block in the area; own_load
 require _vision_oracle   // the mtmd dump parser, fixture generators, per-token compare
-require ?das_metal dasllama/dasllama_metal_tower   // the GPU tier-1 attempt; the CPU gates pin the knob off
+require ?das_metal dasllama/dasllama_metal_tower   // the GPU tier-1 attempt; the CPU gates run on the CPU home
 require ?das_metal dasllama/dasllama_metal_prefill   // metal_prefill_shutdown - the twin-W leg re-arms crowned PSOs
 require ?vulkan dasllama/dasllama_vulkan_tower
 require dasllama/dasllama_common   // set_metal_tensor_crowns - the twin-W leg's crown pin
 require math   // nolint:STYLE030,LINT019 — used only inside the GPU static_if arms; the no-GPU lane sees it unused
-require _tower_twin   // set_every_gpu_tower, the Vulkan twin's seat and instrument
+require _tower_twin   // the Vulkan twin's seat and instrument
 require _vision_forms   // the towers' forms, the twin's kept canvases, a block's cell
 require _cpu_gpu_model   // with_cpu_and_gpu_model: a chat decoder's one block in the area
 require _vision_chat_cells   // the image chat turn's cells, run under the tower's image form
@@ -101,8 +101,7 @@ def private load_refusals(tt : T?) {
 // The exact f32 lane on the CPU, on the `image_f32` form.
 [cold_path]
 def private test_gemma3v_tier1(tt : T?; tw : Gemma3vTower) {
-    with_gpu_knobs() {
-        set_every_gpu_tower(false)
+    with_cpu_home_() {
         var st = Gemma3vState()
         tt |> success(!tw.q8, "exact-plane lane")
         tt |> equal(int(tw.patch), 14, "patch")
@@ -143,15 +142,9 @@ def private test_gemma3v_tier1(tt : T?; tw : Gemma3vTower) {
 [cold_path]
 def private test_gemma3v_tier1_gpu(tt : T?; tw : Gemma3vTower) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        // every lever the legs read pinned at the head - the tower on, the flash attention on, the f16 twin route on - and
-        // put back as found at the end
-        let knobs_found = gpu_knobs()
+        // the flash attention lever pinned on at the head and put back as found at the end
         let flash_found = get_metal_tower_flash()
-        let f16_found = get_metal_tower_f16()
-        set_metal_tower(true)
         set_metal_tower_flash(true)
-        set_metal_tower_f16(true)
-        let knobs_pinned = gpu_knobs()
         reset_gemma3v_q8()
         let policy_q8 = gemma3v_serves_q8()   // metal armed: the policy default is the exact lane
         var st = Gemma3vState()
@@ -171,17 +164,15 @@ def private test_gemma3v_tier1_gpu(tt : T?; tw : Gemma3vTower) {
             device_leg_served(tt, "cb, flash off", sf0, metal_tower_stats(), tw.n_layer, -1l)
         }
         set_metal_tower_flash(true)
-        // the knob-off leg: the same tower, the CPU chain, no dispatch
-        set_metal_tower(false)
+        // the CPU-home leg: the Metal image is refused on the CPU chain, no dispatch
         let sc0 = metal_tower_stats()
-        tt |> gate_encode(tw, st, "cb", "g3.encode.cb896.log")
+        cpu_home_refused(tt, "gemma3v") $ {
+            gate_encode(tt, tw, st, "cb", "g3.encode.cb896.log")
+        }
         let sc1 = metal_tower_stats()
-        tt |> equal(sc1.encodes, sc0.encodes, "knob-off leg never dispatched")
-        tt |> equal(sc1.declines - sc0.declines, 1l, "knob-off leg recorded the knob decline")
-        set_gpu_knobs(knobs_pinned)
-        set_metal_tower_f16(f16_found)
+        tt |> equal(sc1.encodes, sc0.encodes, "the CPU-home leg never dispatched")
+        tt |> equal(sc1.declines - sc0.declines, 1l, "the CPU-home leg recorded the flavor decline")
         set_metal_tower_flash(flash_found)
-        set_gpu_knobs(knobs_found)
         delete st
     } else {
         feint("das_metal is not built on this platform - the GPU rung is Apple-only\n")
@@ -193,16 +184,13 @@ def private test_gemma3v_tier1_gpu(tt : T?; tw : Gemma3vTower) {
 [cold_path]
 def private gpu_q8_lane(tt : T?; twq : Gemma3vTower) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        with_gpu_knobs() {
-            set_metal_tower(true)
-            var stq = Gemma3vState()
-            tt |> success(twq.q8, "the q8 lane minted under the pin")
-            q8_lane_served(tt, "q8 tower", TowerFamily.vision, twq.n_layer) $() : bool {
-                return tt |> gate_encode(twq, stq, "cb", "g3.encode.cb896.log", TIER1_REL_Q8)
-            }
-            delete stq
-            tt |> success(metal_tower_vis_slab_live(), "the q8 lane attached the vision slab")
+        var stq = Gemma3vState()
+        tt |> success(twq.q8, "the q8 lane minted under the pin")
+        q8_lane_served(tt, "q8 tower", TowerFamily.vision, twq.n_layer) $() : bool {
+            return tt |> gate_encode(twq, stq, "cb", "g3.encode.cb896.log", TIER1_REL_Q8)
         }
+        delete stq
+        tt |> success(metal_tower_vis_slab_live(), "the q8 lane attached the vision slab")
     }
 }
 
@@ -222,17 +210,13 @@ def private g3v_poison_leg(tt : T?; twp : Gemma3vTower) {
     }
 }
 
-// The GPU rung's f16 twin route, on the `image_f32` form - the exact lane is the one that bakes the twin.
+// The GPU rung's f16 halfword route, on the `image` form - the Metal home's exact image holds the file's halfwords.
 [cold_path]
 def private gpu_twin_route(tt : T?; twt : Gemma3vTower) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        let knobs_found = gpu_knobs()
         let flash_found = get_metal_tower_flash()
-        let f16_found = get_metal_tower_f16()
         let crowns_found = get_metal_tensor_crowns()
-        set_metal_tower(true)
         set_metal_tower_flash(true)
-        set_metal_tower_f16(true)
         set_metal_tensor_crowns("mulmm_q8")
         metal_prefill_shutdown()
         var stt = Gemma3vState()
@@ -240,29 +224,24 @@ def private gpu_twin_route(tt : T?; twt : Gemma3vTower) {
         if (gate_encode(tt, twt, stt, "cb", "g3.encode.cb896.log", TIER1_REL_GPU)) {
             tt |> success(metal_tower_f16_encodes() - tw0 >= 1l, "the f16-sourced tower rode the twin route")
         }
-        set_metal_tower_f16(f16_found)
         set_metal_tower_flash(flash_found)
         set_metal_tensor_crowns(crowns_found)
-        set_gpu_knobs(knobs_found)
         metal_prefill_shutdown()
         delete stt
     }
 }
 
 // The kernel census's f16-route row, on the `f32@seat` form - the
-// exact lane's image holds the halfword twin: the tower's half knob
-// on and the crowns `mulmm_q8` set around the encode, the prefill
+// exact lane's image holds the halfword twin: the crowns `mulmm_q8`
+// set around the encode, the prefill
 // driver shut down on each side so its half GEMMs arm under them.
 [cold_path, unused_argument(tt, what, twt)]
 def private twin_w_census_leg(tt : T?; what : string; var twt : Gemma3vTower) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        let f16_found = get_metal_tower_f16()
         let crowns_found = get_metal_tensor_crowns()
-        set_metal_tower_f16(true)
         set_metal_tensor_crowns("mulmm_q8")
         metal_prefill_shutdown()
         coverage_tower_gemma3v_twin_w_metal(tt, what, twt)
-        set_metal_tower_f16(f16_found)
         set_metal_tensor_crowns(crowns_found)
         metal_prefill_shutdown()
     }
@@ -290,12 +269,11 @@ def private tail_cpu_leg(tt : T?; tw : Gemma3vTower; var k : TailKept) {
         var inscope cb <- make_planes("cb", px, px)
         k.n_layer = tw.n_layer
         k.proj_dim = tw.proj_dim
-        with_gpu_knobs() {
+        with_cpu_home_() {
             with_dasllama_jobque_() {
-                set_metal_tower(false)
                 let e0 = metal_tower_stats().encodes
                 k.n = gemma3v_encode(tw, st, cb, tw.image_px, tw.image_px, k.cpu_out)
-                tt |> equal(metal_tower_stats().encodes - e0, 0l, "the tower off: the CPU chain, no dispatch")
+                tt |> equal(metal_tower_stats().encodes - e0, 0l, "the CPU home: the CPU chain, no dispatch")
             }
         }
         delete st
@@ -311,16 +289,13 @@ def private tail_dev_leg(tt : T?; tw : Gemma3vTower; var k : TailKept) {
         let px = int(tw.image_px)
         var inscope cb <- make_planes("cb", px, px)
         var inscope green <- make_planes("green", px, px)
-        with_gpu_knobs() {
-            with_dasllama_jobque_() {
-                set_metal_tower(true)
-                let e0 = metal_tower_stats().encodes
-                let t0 = metal_tower_tail_encodes()
-                k.n_dev = gemma3v_encode(tw, st, cb, tw.image_px, tw.image_px, k.dev_out)
-                tt |> equal(metal_tower_stats().encodes - e0, 1l, "the tower on: the blocks ride the device")
-                tt |> equal(metal_tower_tail_encodes() - t0, 1l, "the tower on: the tail rides the device behind the blocks")
-                gemma3v_encode(tw, st, green, tw.image_px, tw.image_px, k.other)
-            }
+        with_dasllama_jobque_() {
+            let e0 = metal_tower_stats().encodes
+            let t0 = metal_tower_tail_encodes()
+            k.n_dev = gemma3v_encode(tw, st, cb, tw.image_px, tw.image_px, k.dev_out)
+            tt |> equal(metal_tower_stats().encodes - e0, 1l, "the Metal home: the blocks ride the device")
+            tt |> equal(metal_tower_tail_encodes() - t0, 1l, "the Metal home: the tail rides the device behind the blocks")
+            gemma3v_encode(tw, st, green, tw.image_px, tw.image_px, k.other)
         }
         delete st
     }
@@ -350,8 +325,7 @@ def private test_gemma3v_tier1_q8(tt : T?; via_carrier : VisionEmbedder) {
     let tw & = unsafe(via_carrier.gemma3v)
     tt |> equal(vision_family(via_carrier), "gemma3v", "the carrier sniffs the family")
     tt |> equal(vision_exec_fmt(via_carrier), "q8", "the carrier stamps the q8 lane")
-    with_gpu_knobs() {
-        set_every_gpu_tower(false)
+    with_cpu_home_() {
         var st = Gemma3vState()
         tt |> success(tw.q8, "q8 lane loaded")
         tt |> gate_encode(tw, st, "cb", "g3.encode.cb896.log", TIER1_REL_Q8)
@@ -369,8 +343,7 @@ def private q8_device_rung(tt : T?; tw : Gemma3vTower) {
         tt |> skip("no device stands up for the serving discrete home's tower ({serving_tower_dev(TowerFamily.vision)}) - the q8 lane's device rung")
         return
     }
-    with_gpu_knobs() {
-        set_serving_gpu_tower(true, TowerFamily.vision)
+    {
         var st = Gemma3vState()
         for (fx in [(kind = "cb", log = "g3.encode.cb896.log"), (kind = "green", log = "g3.encode.green896.log")]) {
             let v0 = gpu_tower_counters(TowerFamily.vision)
@@ -430,7 +403,7 @@ def private gemma3_4b_decoder(t : T?; var emb : VisionEmbedder) {
 }
 
 // The gemma-3-4b mmproj, one block.
-[test(description = "The gemma-3-4b SigLIP tower's mmproj loads once a form. On the exact f32 lane it reads its geometry off the mmproj and matches the llama-mtmd encode dumps of five 896 canvases within 4e-3 of token rms, panics on a non-896 canvas, and refuses a gemma4v mmproj and the over-cap f32 twin. On the Metal tower it matches the dumps within 4e-2 of token rms with flash attention on and off, the knob-off leg runs the CPU chain with one decline, the q8 lane serves with a red poison control, and the f16 twin route serves; with the tower on, the post-norm, grid pool, soft norm and projection run on the device behind the blocks in one tail encode, landing within the deep-tower bar of the CPU chain while another canvas lands outside it. The q8 block-GEMM serving lane matches the dumps within 0.32 of token rms on the CPU and on the serving discrete home's device rung, with a mid-stack zeroed-block poison red, and the vision carrier stamps q8 or f32 by lane. The serving discrete home's chain matches the CPU q8 chain on one- and two-block towers and the full tower, a zeroed-block poison reds the one-block bar, and the exact f32 lane is served on the device. Under the mmproj's image form the gemma-3-4b decoder loads once: the pair sniffs as gemma3v at 56 px, splices the fixed 256 rows between start_of_image and end_of_image, and greedily captions the cats in over 40 characters")]
+[test(description = "The gemma-3-4b SigLIP tower's mmproj loads once a form. On the exact f32 lane it reads its geometry off the mmproj and matches the llama-mtmd encode dumps of five 896 canvases within 4e-3 of token rms, panics on a non-896 canvas, and refuses a gemma4v mmproj and the over-cap f32 twin. On the Metal tower it matches the dumps within 4e-2 of token rms with flash attention on and off, the CPU home refuses the Metal image with one decline, the q8 lane serves with a red poison control, and the f16 halfword route serves; with the tower on, the post-norm, grid pool, soft norm and projection run on the device behind the blocks in one tail encode, landing within the deep-tower bar of the CPU chain while another canvas lands outside it. The q8 block-GEMM serving lane matches the dumps within 0.32 of token rms on the CPU and on the serving discrete home's device rung, with a mid-stack zeroed-block poison red, and the vision carrier stamps q8 or f32 by lane. The serving discrete home's chain matches the CPU q8 chain on one- and two-block towers and the full tower, a zeroed-block poison reds the one-block bar, and the exact f32 lane is served on the device. Under the mmproj's image form the gemma-3-4b decoder loads once: the pair sniffs as gemma3v at 56 px, splices the fixed 256 rows between start_of_image and end_of_image, and greedily captions the cats in over 40 characters")]
 def test_gemma3v_tower(t : T?) {
     return if (!family_on(t, "gemma3v"))
     var inscope twin <- gemma3v_twin()
@@ -449,11 +422,11 @@ def test_gemma3v_tower(t : T?) {
         twin.form = form
         if (form == "image") {
             tower_cell(t, "tier-1 GPU attempt vs the mtmd encode dumps (scale-relative rung)", e.gemma3v, @@test_gemma3v_tier1_gpu)
+            tower_cell(t, "tier-1 GPU attempt: the f16 halfword route", e.gemma3v, @@gpu_twin_route)
             gemma3_4b_decoder(t, e)
         } elif (form == "image_f32") {
             tower_cell(t, "tier-1 tower parity vs the mtmd encode dumps (gemma-3-4b)", e.gemma3v, @@test_gemma3v_tier1)
             tower_cell(t, "tier-1 on the q8 block-GEMM lane: the exact lane's carrier stamp", e, @@carrier_stamps_exact)
-            tower_cell(t, "tier-1 GPU attempt: the f16 twin route", e.gemma3v, @@gpu_twin_route)
         } elif (form == "image_q8") {
             tower_cell(t, "tier-1 on the q8 block-GEMM lane (the serving default)", e, @@test_gemma3v_tier1_q8)
         } elif (form == "q8_z13@dev") {

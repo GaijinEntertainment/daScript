@@ -13,7 +13,7 @@ require dasllama/dasllama                               // facade: load/encode/g
 require dasllama/dasllama_blocks   // embed_text_rows: the media arms build rows from the prompt's own tokens
 require dasllama/dasllama_common   // layer_is_recurrent: the deltanet-on-GPU cell finds a recurrent layer to probe; eval_ / forward_prefill: the one-token segment cell's two dispatches
 require _compares   // mismatch_exact
-require dasllama/dasllama_gpu_tier   // moe_gpu_dnd_on_gpu: that cell skips unless the tier serves the decode step
+require dasllama/dasllama_gpu_tier   // rdec_dn_snaps: the recurrent checkpoint pin
 require dasllama/dasllama_gpu_resident   // moe_gpu_resident_active / moe_gpu_resident_verifies: the resident pick-ask cell's witnesses
 require daslib/jobque_boost
 require daslib/strings_boost   // join: the decoded stream logs beside the token-exact compares
@@ -21,6 +21,7 @@ require math
 require strings
 require _model_tier
 require _cpu_gpu_model   // with_ctx_cut: a cell's context cut on the load it runs on
+require ?vulkan dasllama/dasllama_vulkan_decode   // vk_rdec_poison_mirror: the mirror poisoned before a speculative stream, where the module exists
 require _resident_feed   // census, pass_total: the deltanet-on-GPU cell's device witnesses
 
 // The continuous-batching scheduler's model cells, all through the SchedEvent seam, zero HTTP: each takes a loaded model
@@ -71,15 +72,6 @@ def private log_streams(la : string; ea : array<SchedEvent>; ida : int64; lb : s
     to_log(LOG_INFO, "{la}: {join(pieces_of(ea, ida), "")}\n{lb}: {join(pieces_of(eb, idb), "")}\n")
 }
 
-def private has_gpu_dn_layer(c : Config) : bool {
-    for (l in range64(c.n_layers)) {
-        if (layer_is_recurrent(c, l) && moe_gpu_dnd_on_gpu(l)) {
-            return true
-        }
-    }
-    return false
-}
-
 def private text_of(pieces : array<string>) : string {
     return build_string() $(var w) {
         for (p in pieces) {
@@ -115,15 +107,12 @@ def scheduler_batching_deltanet_gpu_cell(t : T?; var m : Model) {
     with_ctx_cut(m, 256l) {
         unsafe {
             t |> run("two interleaved deltanet streams on the GPU tier match their solo references, their deltanet steps counted on the device (needs Qwen3.5-0.8B-Q8_0, DASLLAMA_GPU=1)") @capture(& m)(t : T ?) {
-                let prev_dnd_route = moe_gpu_dnd_route()
-                set_moe_gpu_dnd_route(true)   // the claim is about the tier's decode step: pin its route on, whatever an earlier cell left
-                if (!moe_gpu_resident_active() && !has_gpu_dn_layer(m.config)) {
-                    t |> skip("the GPU tier's deltanet decode step is not armed - needs DASLLAMA_GPU=1 on a device that serves it")
-                    set_moe_gpu_dnd_route(prev_dnd_route)
+                if (!moe_gpu_resident_active()) {
+                    t |> skip("the whole-model driver is not armed - needs DASLLAMA_GPU=1 on a device that serves it")
                     return
                 }
                 let nrec = recurrent_layer_count(m.config)
-                let step0 = census("dn_step_cls_spv")   //! the device's fused deltanet step: recorded per layer by the per-op step and by the driver's token commands
+                let step0 = census("dn_step_cls_spv")   //! the device's fused deltanet step: recorded per layer by the driver's token commands
                 let passes0 = pass_total()
                 let greedy = SamplingParams()
                 var none : array<int64>
@@ -172,7 +161,6 @@ def scheduler_batching_deltanet_gpu_cell(t : T?; var m : Model) {
                 delete refs
                 delete pa
                 delete pb
-                set_moe_gpu_dnd_route(prev_dnd_route)
             }
         }
     }
@@ -748,6 +736,39 @@ def test_eval_segments_one_token_chunk(t : T?; m : Model) {
     }
 }
 
+// ===== a model that cannot step: every stream and queued request finishes unserved =====
+
+//! `refuse_all` finishes an active stream and a queued request "unserved" naming the reason, releases both with no step, and
+//! a following step emits nothing for them
+def test_scheduler_refuse_all(t : T?; m : Model) {
+    unsafe {
+        t |> run("a scheduler whose model cannot step finishes its streams unserved, naming why (needs SmolLM2-135M)") @capture(& m)(t : T ?) {
+            let greedy = SamplingParams()
+            var none : array<int64>
+            var pa <- encode(m, "Once upon a time", true, false)
+            var sch <- create_scheduler(m, 1l, 2l, 64l)
+            var events : array<SchedEvent>
+            t |> success(submit(m, sch, make_req(30l, pa, greedy, 8l, none)), "stream A queued")
+            scheduler_step(m, sch, events)
+            t |> success(submit(m, sch, make_req(31l, pa, greedy, 8l, none)), "stream B queued behind A")
+            t |> equal(n_active(sch), 1l, "A is active, B waits in the queue")
+            let why = "the card is gone"
+            refuse_all(sch, why, events)
+            t |> equal(finished_of(events, 30l).finish, "unserved", "the active stream finishes unserved")
+            t |> equal(finished_of(events, 30l).text, why, "... naming why")
+            t |> equal(finished_of(events, 31l).finish, "unserved", "the queued request finishes unserved")
+            t |> equal(finished_of(events, 31l).text, why, "... naming why")
+            t |> equal(n_active(sch) + n_queued(sch), 0l, "both are released with no step")
+            let n_events = length(events)
+            scheduler_step(m, sch, events)
+            t |> equal(length(events), n_events, "the next step emits nothing for them")
+            delete events
+            delete sch
+            delete pa
+        }
+    }
+}
+
 // ===== staggered admit, queue overflow, queued eviction, multi-stream token match =====
 
 //! Two-slot batching with staggered admit matches each stream's solo greedy reference, a full queue rejects submit, a queued eviction emits nothing, and no batch row pointer outlives its reaped stream
@@ -995,6 +1016,16 @@ def scheduler_evict_and_context_length_cell(t : T?; var m : Model) {
 }
 
 
+//! the Vulkan driver's K/V mirror poisoned before a speculative stream, so a head or trunk row nothing wrote reads NaN and the
+//! stream's tokens and accepts part from the plain scheduler's; where no Vulkan driver is up the stream starts as it is
+def private poison_mirror() {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        if (moe_gpu_resident_active() && vk_rdec_poison_mirror()) {
+            to_log(LOG_INFO, "the Vulkan mirror poisoned before the speculative stream\n")
+        }
+    }
+}
+
 // ===== scheduler mtp: greedy self-spec ticks are output-invariant vs the plain scheduler =====
 
 //! On Qwen3.5-0.8B-MTP with bit-exact kernels pinned, MTP self-speculative greedy, seeded top-k 1 and penalized-greedy streams equal the plain scheduler's tokens, draft and accept, and count per-row ticks, `m`'s context cut to 512 for it
@@ -1015,6 +1046,7 @@ def scheduler_mtp_cell(t : T?; var m : Model) {   // nolint:STYLE038 — one cel
                 // spec: mtp on — the chunked prefill crosses the warm's seam rows, and the paged
                 // sessions ride the pool's draft-block slab (the server default rail)
                 set_mtp_spec(true)
+                poison_mirror()
                 var sch <- create_scheduler(m, 1l, 4l, 8l, 16l, 0l, KVDtype.f16, true, 0l)
                 var events : array<SchedEvent>
                 t |> success(submit(m, sch, make_req(2l, prompt, greedy, 24l, none)), "spec stream queued")
@@ -1037,6 +1069,7 @@ def scheduler_mtp_cell(t : T?; var m : Model) {   // nolint:STYLE038 — one cel
                 let sp = SamplingParams(temp = 0.7, top_k = 1l, penalty = 1.1)
                 var ref_s <- plain_reply(m, prompt, 24l, 3l, 8l, sp, 4242)
                 set_mtp_spec(true)
+                poison_mirror()
                 var sch2 <- create_scheduler(m, 1l, 4l, 8l, 16l, 0l, KVDtype.f16, true, 0l)
                 var events2 : array<SchedEvent>
                 t |> success(submit(m, sch2, make_req(4l, prompt, sp, 24l, none, 4242)), "spec sampled stream queued")

@@ -6,8 +6,14 @@ options persistent_heap   // a dastest root frees what it deletes only on this h
 require dastest/testing_boost public
 require dasllama/dasllama_convert  // the codec layer under test — direct require pins the new module API
 require dasllama/dasllama_gguf
+require dasllama/dasllama_layout   // q8_gather_rows - the row-major gather the device split equals
 require dasllama/dasllama_common    // dequant_kq_plane_sb - the plane dequant the f32 fallback must match
 require dasllama/dasllama_load   // load_model_ - the load's decline of an unread tensor type
+require dasllama/dasllama_image   // the home mint a q8 load runs through (its [init] registers it)
+require dasllama/dasllama_tower   // tower_read_gemm_q8: the q8 lane's read of a Q8_0 GEMM as stored
+require dasllama/dasllama_arch_llama   // the llama arch the demotion cells' synthetic files declare
+require dasllama/dasllama_arch_phi3   // the phi3 arch: its fused slices
+require dasllama/dasllama_math   // select_matmul_backend_for_load_, kernel_backend_has_kq - the backend a load picks and whether it repacks a K-quant region
 require daslib/fio
 require math
 require strings
@@ -118,6 +124,63 @@ def test_gguf_load_declines_unread_types(t : T?) {
     }
 }
 
+//! the demotions a plan-load of a synthetic one-layer `arch` model records - `dim` wide, a 512-wide FFN, its matrices
+//! Q8_0 but those `types` retypes - its file removed after
+def private plan_demotions(arch : string; dim : int64; types : table<string; int>) : array<MintDemotion> {
+    own_load("plan-loads a synthetic file: the load's demotion records are the subject, no model form")
+    let path = path_join(test_temp_dir(), "dasllama_demote_{arch}_{dim}.gguf")
+    var inscope ts <- tiny_model_tensors(dim, 512l, 64l, arch == "phi3")
+    for (x in ts) {
+        x.gtype = types?[x.name] ?? x.gtype
+    }
+    var empty_set : array<MintDemotion>
+    return <- empty_set if (!write_tiny_gguf(path, arch, dim, 512l, 64l, ts))
+    let prior_backend = kernel_backend_seat()   //! the load picks a backend: later cells read the one they found
+    var mt = Model()
+    var jobs : array<FillJob>
+    load_gguf_streaming(path, QuantMode.q8, mt, jobs) $ [unused_argument(gm, gb)] (gm : GGUFMeta; gb : array<uint8>) => true
+    restore_kernel_backend(prior_backend)
+    delete jobs
+    fill_plan_begin()   //! an empty plan in its place: the plane totals the load left would size the later cells' direct fills
+    fill_plan_take(jobs)
+    delete mt
+    remove(path)
+    return <- load_mint_demotions()
+}
+
+[test(description = "A plan-load records a tensor the native tier cannot serve as stored, once, with its disk type and its site's reason: a Q5_K row off the 256 lattice, a dense MXFP4 matrix with no native lane, and every K-quant tensor of a phi3 whose fused slices are off the lattice; Q4_K and Q8_0 rows on the lattice record none")]
+def test_mint_demotion_records(t : T?) {
+    t |> run("a clean file records no demotion (the control)") @(t : T?) {
+        var inscope d <- plan_demotions("llama", 256l, {"blk.0.attn_q.weight" => GGML_TYPE_Q4_K})
+        t |> equal(length(d), 0, "a Q4_K row on the lattice and Q8_0 everywhere else serve as stored")
+    }
+    t |> run("a row off its format's block size") @(t : T?) {
+        var inscope d <- plan_demotions("llama", 320l, {"blk.0.attn_q.weight" => GGML_TYPE_Q5_K})
+        t |> equal(length(d), 1, "the one Q5_K tensor alone")
+        return if (length(d) != 1)
+        t |> equal(d[0].tensor, "blk.0.attn_q.weight")
+        t |> equal(d[0].disk_type, "Q5_K")
+        t |> equal(d[0].reason, "a 320-wide row is no multiple of 256")
+    }
+    t |> run("a type with no native lane") @(t : T?) {
+        var inscope d <- plan_demotions("llama", 256l, {"blk.0.attn_k.weight" => GGML_TYPE_MXFP4})
+        t |> equal(length(d), 1, "the one dense MXFP4 tensor alone")
+        return if (length(d) != 1)
+        t |> equal(d[0].tensor, "blk.0.attn_k.weight")
+        t |> equal(d[0].disk_type, "MXFP4")
+        t |> equal(d[0].reason, "MXFP4 has no native lane on this tensor")
+    }
+    t |> run("a fused model off the lattice demotes every quantized tensor") @(t : T?) {
+        var inscope d <- plan_demotions("phi3", 320l, {"blk.0.ffn_down.weight" => GGML_TYPE_Q4_K,
+            "blk.0.attn_output.weight" => GGML_TYPE_Q4_0})
+        t |> equal(length(d), 2, "the Q4_K and Q4_0 tensors, each once")
+        for (x in d) {
+            t |> success(find(x.reason, "every K-quant and per-32 tensor of the model serves as q8") >= 0,
+                "{x.tensor} names the model-wide reason: {x.reason}")
+        }
+    }
+}
+
 [test(description = "On a synthetic two-group Q2_0 tensor the plane transcode lands a group at a group-aligned element offset and refuses one inside a 64-weight group, the offset form refuses a quant or scale offset off the group stride, and the f32 reader refuses a slice that starts inside a group, each refusal naming the tensor")]
 def test_gguf_grouped_offsets_refuse(t : T?) {
     let f = KqFmt.q20
@@ -219,6 +282,177 @@ def test_gguf_q5_0(t : T?) {
         }
         delete m
     }
+}
+
+//! five Q8_0 blocks: a halfword scale with an exact float value, then 32 quant bytes that differ by block and lane
+let Q8_SPLIT_D_BITS <- fixed_array(0x3C00, 0xB800, 0x3400, 0x4500, 0x0400)
+
+def private synth_q8_0_bytes : array<uint8> {
+    var data : array<uint8>
+    data |> reserve(5 * 34)
+    for (blk in range(5)) {
+        gguf_put_le(data, uint64(Q8_SPLIT_D_BITS[blk]), 2)
+        for (j in range(32)) {
+            data |> push(uint8((j * 11 + blk * 37 + 5) & 255))
+        }
+    }
+    return <- data
+}
+
+[test(description = "On a synthetic 5-block Q8_0 tensor whose blocks reach -128 the f32-scale q8 lane read (`tower_read_gemm_q8`) keeps the file's quants and widened scales as stored, where dequantizing and requantizing them (the control) moves blocks; `gguf_q8_0_at` names the tensor's first block byte in the mapping and its element count, and (-1, 0) for a missing tensor")]
+def test_tower_read_gemm_q8_stored(t : T?) {
+    let data <- synth_q8_0_bytes()
+    let gg <- synth_gguf(GGML_TYPE_Q8_0, 160l, data)
+    var m <- parse_gguf_meta(gg)
+    let at = gguf_q8_0_at(m, "t")
+    t |> equal(at.n, 160l, "the tensor's element count")
+    t |> equal(mismatch_exact(gg, data, int(at.at), 0, length(data)), 0, "the first block's byte is the tensor's data in the mapping")
+    t |> equal(gguf_q8_0_at(m, "missing").at, -1l, "a missing tensor has no block")
+    var q : array<int8>
+    var s : array<float>
+    q |> resize(160)
+    s |> resize(5)
+    var @scratch wscratch : array<float>
+    tower_read_gemm_q8(m, gg, "t", q, s, wscratch, 0l, 160l, "test")
+    var bad = 0
+    for (blk in range(5)) {
+        bad += s[blk] == f16_to_f32(Q8_SPLIT_D_BITS[blk]) ? 0 : 1
+        for (j in range(32)) {
+            bad += uint8(q[blk * 32 + j]) == data[blk * 34 + 2 + j] ? 0 : 1
+        }
+    }
+    t |> equal(bad, 0, "every block's quants and scale are the file's")
+    var f : array<float>
+    f |> resize(160)
+    gguf_read_tensor_f32(m, gg, "t", f, 0l, 160l)
+    var rq : array<int8>
+    var rs : array<float>
+    rq |> resize(160)
+    rs |> resize(5)
+    quantize_q8_0_into(f, 160l, rq, rs, 0l, 0l)
+    var moved = 0
+    for (i in range(160)) {
+        moved += rq[i] == q[i] ? 0 : 1
+    }
+    t |> success(moved > 0, "the control - the dequantized blocks requantize to other quants ({moved} moved)")
+}
+
+[test(description = "On a synthetic 10-block Q8_0 tensor (10 rows of 32) the laid q8 read (`tower_read_gemm_q8_laid`) under the load's repacking backend writes the bytes of a plain read repacked in place, at its offset alone, and without `rep` the plain read's; the control - the backend's interleave differs from the row-major read", timeout = 600)]
+def test_tower_read_gemm_q8_laid(t : T?) {
+    var data <- synth_q8_0_bytes()
+    data |> push_from(synth_q8_0_bytes())   //! 10 rows: a full row group of the interleave and a tail
+    let gg <- synth_gguf(GGML_TYPE_Q8_0, 320l, data)
+    var m <- parse_gguf_meta(gg)
+    let rep = select_matmul_backend_for_load_()
+    t |> success(rep, "this box's load backend repacks the q8 planes - the case under test")
+    var @scratch wscratch : array<float>
+    var ref_q, laid_q, flat_q : array<int8>
+    var ref_s, laid_s, flat_s : array<float>
+    ref_q |> resize(352)
+    laid_q |> resize(352)
+    for (i in range(352)) {
+        ref_q[i] = int8(i % 7 - 3)
+        laid_q[i] = ref_q[i]
+    }
+    ref_s |> resize(11)
+    laid_s |> resize(11)
+    tower_read_gemm_q8(m, gg, "t", ref_q, ref_s, wscratch, 32l, 320l, "test")
+    flat_q := ref_q
+    flat_s := ref_s
+    repack_q8q8_weight(ref_q, ref_s, 32l, 32l, 10l)
+    tower_read_gemm_q8_laid(m, gg, "t", laid_q, laid_s, wscratch, 32l, 32l, 320l, true, "test")
+    var differ = 0
+    var moved = 0
+    for (i in range(352)) {
+        differ += laid_q[i] == ref_q[i] ? 0 : 1
+        moved += flat_q[i] == ref_q[i] ? 0 : 1
+    }
+    for (i in range(11)) {
+        differ += laid_s[i] == ref_s[i] ? 0 : 1
+    }
+    t |> equal(differ, 0, "the laid read equals the plain read repacked in place, the bytes before its offset untouched")
+    t |> success(moved > 0, "the control - the interleave moves {moved} quants off the row-major read")
+    var plain_q : array<int8>
+    var plain_s : array<float>
+    plain_q |> resize(352)
+    plain_s |> resize(11)
+    tower_read_gemm_q8_laid(m, gg, "t", plain_q, plain_s, wscratch, 32l, 32l, 320l, false, "test")
+    var unlaid = 0
+    for (i in range(32, 352)) {
+        unlaid += plain_q[i] == flat_q[i] ? 0 : 1
+    }
+    t |> equal(unlaid, 0, "without `rep` the laid read is the plain read")
+}
+
+[test(description = "A synthetic F16 tensor [2][3] laid by `tower_put_halves` at [3][4] past an offset lands its halfwords as stored on the padded pitch, zero halfwords in the pad column and the pad row, and leaves the bytes before its offset alone; the control - the prefill differs from every byte it writes", timeout = 600)]
+def test_tower_put_halves(t : T?) {
+    let halves <- [uint16(0x3c00), uint16(0xfc00), uint16(0x0001), uint16(0x7e01), uint16(0x8000), uint16(0x4248)]
+    var data : array<uint8>
+    for (h in halves) {
+        gguf_put_le(data, uint64(h), 2)
+    }
+    let gg <- synth_gguf(GGML_TYPE_F16, 6l, data)
+    var m <- parse_gguf_meta(gg)
+    var w : array<uint16>
+    w |> resize(14)
+    for (i in range(14)) {
+        w[i] = uint16(0xaaaa)
+    }
+    tower_put_halves(m, gg, "t", w, 2l, 2l, 3l, 3l, 4l, false)
+    let want <- [uint16(0xaaaa), uint16(0xaaaa), uint16(0x3c00), uint16(0xfc00), uint16(0x0001), uint16(0), uint16(0x7e01), uint16(0x8000),
+                 uint16(0x4248), uint16(0), uint16(0), uint16(0), uint16(0), uint16(0)]
+    var bad = 0
+    for (i in range(14)) {
+        bad += w[i] == want[i] ? 0 : 1
+    }
+    t |> equal(bad, 0, "the halfwords as stored on the padded pitch, the pad zero, the head untouched")
+    var same = 0
+    for (i in range(2, 14)) {
+        same += want[i] == uint16(0xaaaa) ? 1 : 0
+    }
+    t |> equal(same, 0, "the control - no written halfword equals the prefill")
+}
+
+[test(description = "On a synthetic 5-block Q8_0 tensor the device split lands each block's 32 quant bytes and its two scale bytes as the file holds them, equals the row-major gather of the transcoded planes byte for byte, a sub-range from an element offset lands the same blocks, and the raw block view hands a sub-range's 34-byte blocks unchanged")]
+def test_gguf_q8_0_split(t : T?) {
+    let data <- synth_q8_0_bytes()
+    let gg <- synth_gguf(GGML_TYPE_Q8_0, 160l, data)
+    var m <- parse_gguf_meta(gg)
+    var wq, ws : array<uint8>
+    wq |> resize(160)
+    ws |> resize(10)
+    gguf_split_q8_0(m, gg, "t", wq, ws, 0l, 0l, 160l)
+    var bad = 0
+    for (blk in range(5)) {
+        bad += mismatch_exact(ws, data, blk * 2, blk * 34, 2) + mismatch_exact(wq, data, blk * 32, blk * 34 + 2, 32)
+    }
+    t |> equal(bad, 0, "every block's scale and quant bytes are the file's")
+    var q : array<int8>
+    var s : array<float>
+    q |> resize(160)
+    s |> resize(5)
+    gguf_transcode_q8_0(m, gg, "t", q, s, 0l, 0l, 160l)
+    var gq, gs : array<uint8>
+    gq |> resize(160)
+    gs |> resize(10)
+    unsafe {
+        q8_gather_rows(addr<int8 const?>(q[0]), null, addr<float const?>(s[0]), 32l, 5l, 5l, gq, gs)
+    }
+    t |> equal(mismatch_exact(wq, gq) + mismatch_exact(ws, gs), 0, "the split is the transcoded planes' row-major gather, byte for byte")
+    var pq, ps : array<uint8>
+    pq |> resize(96)
+    ps |> resize(6)
+    gguf_split_q8_0(m, gg, "t", pq, ps, 32l, 1l, 64l, 64l)
+    t |> equal(mismatch_exact(pq, wq, 32, 64, 64) + mismatch_exact(ps, ws, 2, 4, 4), 0, "blocks 2 and 3 land at the destination's block 1")
+    var raw_bad = -1
+    gguf_q8_0_blocks(m, gg, "t", 64l, 64l) $(p, nbytes) {
+        raw_bad = nbytes == 68ul ? 0 : 1
+        unsafe {
+            raw_bad += memcmp(p, addr<void?>(data[2 * 34]), 68) != 0 ? 1 : 0
+        }
+    }
+    t |> equal(raw_bad, 0, "the raw view hands blocks 2 and 3 as the file holds them, 34 bytes a block")
+    delete m
 }
 
 // Deterministic pseudo-weights with a per-sub-block scale ladder (1x..8x across the 8 sub-blocks
@@ -367,6 +601,200 @@ def test_q5k_encoder(t : T?) {
         delete kq
         delete ks
     }
+}
+
+let private TILE_COLS = 256l   //! a row one Q4_K superblock
+let private TILE_NK = 2l       //! k-head groups
+let private TILE_NVPK = 2l     //! v-heads a group
+let private TILE_HV = 4l       //! rows a v-head: two v-heads fill one eight-row repack group, so a region spans the slices
+
+//! `jobs` filled onto the Q4_K plane of a q8-mode model: the bytes the fill appends, then the scale plane it leaves
+def private fill_k4_plane(m : GGUFMeta; gg : array<uint8>; jobs : array<FillJob>; regs : array<StreamReg>; n : int64;
+                          var got_q : array<uint8>; var got_s : array<uint8>) {
+    var md = Model()
+    md.quant = QuantMode.q8
+    md.kq[int(KqFmt.k4)].s |> resize(kq_sbytes(KqFmt.k4, n / kq_elems(KqFmt.k4)))
+    fill_stream_plane(m, gg, md, stream_field_of(md, KqFmt.k4), jobs, regs) $(p : void?; nb : uint64) {
+        let at = long_length(got_q)
+        got_q |> resize(at + int64(nb))
+        unsafe {
+            memcpy(addr<void?>(got_q[at]), p, int64(nb))
+        }
+    }
+    got_s := md.kq[int(KqFmt.k4)].s
+    delete md
+}
+
+[test(description = "The tile jobs of a tensor whose row slices land permuted fill the plane and scale bytes one whole job over the same rows in landed order fills, a repack region spanning the slices included")]
+def test_stream_tile_unit(t : T?) {
+    let rows = TILE_NK * TILE_NVPK * TILE_HV
+    let n = rows * TILE_COLS
+    let chunk = TILE_HV * ggml_type_bytes(GGML_TYPE_Q4_K, TILE_COLS)
+    let grouped <- synth_sb_bytes(ggml_type_bytes(GGML_TYPE_Q4_K, n) / 2l, 41)
+    var tiled : array<uint8>
+    tiled |> resize(long_length(grouped))
+    var jobs : array<FillJob>
+    jobs |> reserve(TILE_NK * TILE_NVPK)
+    for (g in range64(TILE_NK)) {
+        for (j in range64(TILE_NVPK)) {
+            let vg = g * TILE_NVPK + j
+            let vt = j * TILE_NK + g
+            for (b in range64(chunk)) {
+                tiled[vt * chunk + b] = grouped[vg * chunk + b]
+            }
+            jobs |> push(FillJob(name = "t", woff = vt * TILE_HV * TILE_COLS, n = TILE_HV * TILE_COLS, src_off = vg * TILE_HV * TILE_COLS,
+                fmt = KqFmt.k4, kdim = TILE_COLS, tile = true))
+        }
+    }
+    let gg <- synth_gguf(GGML_TYPE_Q4_K, n, grouped)
+    let gt <- synth_gguf(GGML_TYPE_Q4_K, n, tiled)
+    var mg <- parse_gguf_meta(gg)
+    var mt <- parse_gguf_meta(gt)
+    var regs : array<StreamReg>
+    if (select_matmul_backend_for_load_() && kernel_backend_has_kq()) {   //! the load's own pick: a backend that repacks a K-quant region
+        regs |> push(StreamReg(off = 0l, n = TILE_COLS, d = rows, fmt = kq_stream_code(KqFmt.k4)))
+    }
+    let whole <- [FillJob(name = "t", woff = 0l, n = n, fmt = KqFmt.k4, kdim = TILE_COLS)]
+    var got_q, got_s, want_q, want_s : array<uint8>
+    fill_k4_plane(mg, gg, jobs, regs, n, got_q, got_s)
+    fill_k4_plane(mt, gt, whole, regs, n, want_q, want_s)
+    t |> equal(long_length(want_q), (n / kq_elems(KqFmt.k4)) * kq_qsb(KqFmt.k4), "the whole job fills the plane's bytes")
+    t |> equal(mismatch_exact(got_q, want_q), 0, "the tile jobs' quant plane is the whole job's")
+    t |> equal(mismatch_exact(got_s, want_s), 0, "... and so is the scale plane")
+    delete mg
+    delete mt
+}
+
+[test(description = "A grouped out plane's job requantizes the tensor with each row's input columns moved from grouped to tiled v-head order: the q8 plane and its block scales equal a hand permute of the f32 rows quantized")]
+def test_stream_grouped_out_job(t : T?) {
+    let hv = 2l
+    let din = TILE_NK * TILE_NVPK * hv
+    let dim = 8l
+    let n = din * dim
+    var raw : array<uint8>
+    raw |> resize(n * 4l)
+    var perm : array<float>
+    perm |> resize(n)
+    for (r in range64(dim)) {
+        for (g in range64(TILE_NK)) {
+            for (j in range64(TILE_NVPK)) {
+                for (x in range64(hv)) {
+                    let src = r * din + (g * TILE_NVPK + j) * hv + x
+                    let v = float(src % 23l) * 0.125 - float(src % 7l)
+                    *unsafe(addr<float?>(raw[src * 4l])) = v
+                    perm[r * din + (j * TILE_NK + g) * hv + x] = v
+                }
+            }
+        }
+    }
+    let gg <- synth_gguf(GGML_TYPE_F32, n, raw)
+    var m <- parse_gguf_meta(gg)
+    var want_q : array<int8>
+    var want_s : array<float>
+    want_q |> resize(n)
+    want_s |> resize(n / 32l)
+    quantize_q8_0_into(perm, n, want_q, want_s, 0l, 0l)
+    var md = Model()
+    md.quant = QuantMode.q8
+    md.qscales |> resize(n / 32l)
+    let jobs <- [FillJob(name = "t", woff = 0l, n = n, fmt = KqFmt.q8, kdim = din, perm_nk = TILE_NK, perm_hv = hv)]
+    let none : array<StreamReg>
+    var got_q : array<int8>
+    fill_stream_plane(m, gg, md, "qblob", jobs, none) $(p : void?; nb : uint64) {
+        let at = long_length(got_q)
+        got_q |> resize(at + int64(nb))
+        unsafe {
+            memcpy(addr<void?>(got_q[at]), p, int64(nb))
+        }
+    }
+    t |> equal(mismatch_exact(got_q, want_q), 0, "the job's q8 plane is the permuted rows quantized")
+    var bad = 0
+    for (i in range64(n / 32l)) {
+        if (empty(md.qscales16)) {
+            bad += md.qscales[i] == want_s[i] ? 0 : 1
+        } else {
+            bad += uint(md.qscales16[i]) == f32_to_f16(want_s[i]) ? 0 : 1
+        }
+    }
+    t |> equal(bad, 0, "... and its block scales are theirs")
+    t |> success(!stream_run_q8_on_disk(m, jobs, [0]), "the permuted plane never takes a file-order split")
+    delete m
+    delete md
+}
+
+//! two Q8_0 blocks whose scales are a plain halfword and a NaN carrying a payload bit an f32 round trip quiets
+let private HALF_SCALE_BITS <- fixed_array(0x3C00, 0x7D01)
+
+//! `jobs` filled onto the q8 plane of a model that serves halfword scales: the quant bytes appended, the model kept for its planes
+def private fill_q8_halves(m : GGUFMeta; gg : array<uint8>; jobs : array<FillJob>; n : int64; var md : Model) : array<int8> {
+    md.quant = QuantMode.q8
+    md.wscale_f16 = true
+    md.qscales16 |> resize(n / 32l)
+    let none : array<StreamReg>
+    var got_q : array<int8>
+    fill_stream_plane(m, gg, md, "qblob", jobs, none) $(p : void?; nb : uint64) {
+        let at = long_length(got_q)
+        got_q |> resize(at + int64(nb))
+        unsafe {
+            memcpy(addr<void?>(got_q[at]), p, int64(nb))
+        }
+    }
+    return <- got_q
+}
+
+[test(description = "A streamed q8 job on a model serving halfword scales lands a Q8_0 block's scale as the file's halfword, a NaN payload included, and a requantized block's as its f32 scale rounded once to f16, with no f32 scale plane allocated")]
+def test_stream_q8_halfword_scales(t : T?) {
+    var data : array<uint8>
+    data |> reserve(2 * 34)
+    for (blk in range(2)) {
+        gguf_put_le(data, uint64(HALF_SCALE_BITS[blk]), 2)
+        for (j in range(32)) {
+            data |> push(uint8((j * 7 + blk * 29 + 3) & 255))
+        }
+    }
+    let gg <- synth_gguf(GGML_TYPE_Q8_0, 64l, data)
+    var m <- parse_gguf_meta(gg)
+    var md = Model()
+    let got_q <- fill_q8_halves(m, gg, [FillJob(name = "t", woff = 0l, n = 64l, fmt = KqFmt.q8, kdim = 32l)], 64l, md)
+    var bad = 0
+    for (blk in range(2)) {
+        bad += uint(md.qscales16[blk]) == HALF_SCALE_BITS[blk] ? 0 : 1
+        for (j in range(32)) {
+            bad += uint8(got_q[blk * 32 + j]) == data[blk * 34 + 2 + j] ? 0 : 1
+        }
+    }
+    t |> equal(bad, 0, "each block's quants and halfword are the file's")
+    t |> success(empty(md.qscales), "no f32 scale plane exists")
+    delete m
+    delete md
+    let n = 96l
+    var raw : array<uint8>
+    raw |> resize(n * 4l)
+    var vals : array<float>
+    vals |> reserve(n)
+    for (i in range64(n)) {
+        let v = float(i % 19l) * 0.3125 - float(i % 5l) * 1.7
+        vals |> push(v)
+        *unsafe(addr<float?>(raw[i * 4l])) = v
+    }
+    let gf <- synth_gguf(GGML_TYPE_F32, n, raw)
+    var mf <- parse_gguf_meta(gf)
+    var want_q : array<int8>
+    var want_s : array<float>
+    want_q |> resize(n)
+    want_s |> resize(n / 32l)
+    quantize_q8_0_into(vals, n, want_q, want_s, 0l, 0l)
+    var mr = Model()
+    let rq <- fill_q8_halves(mf, gf, [FillJob(name = "t", woff = 0l, n = n, fmt = KqFmt.q8, kdim = 32l)], n, mr)
+    t |> equal(mismatch_exact(rq, want_q), 0, "the requantized job's quants are the f32 rows quantized")
+    var sbad = 0
+    for (i in range64(n / 32l)) {
+        sbad += uint(mr.qscales16[i]) == f32_to_f16(want_s[i]) ? 0 : 1
+    }
+    t |> equal(sbad, 0, "... and each block's halfword is its f32 scale rounded once")
+    t |> success(empty(mr.qscales), "... with no f32 scale plane")
+    delete mf
+    delete mr
 }
 
 // the superblock disk types the native tier reads: the f32 fallback decodes every one of them,
@@ -562,12 +990,12 @@ def test_gguf_source_release(t : T?) {
     }
 }
 
-[test(description = "A streamed token table past a dev-W panel's size is cut into jobs of TABLE_PIECE_ROWS rows and one a panel holds, one of a piece's rows or fewer, or one with no row width stays whole; a repack region reads inside its job, outside it, or crossing an edge on either side")]
+[test(description = "A streamed token table whose f16 form is past TABLE_WHOLE_JOB_BYTES is cut into jobs of TABLE_PIECE_ROWS rows and one under it, one of a piece's rows or fewer, or one with no row width stays whole; a repack region reads inside its job, outside it, or crossing an edge on either side")]
 def test_stream_job_shapes(t : T?) {
-    let panel = int64(DEVW_BAKE_PANEL_MAX) / 2l
+    let panel = int64(TABLE_WHOLE_JOB_BYTES) / 2l
     t |> equal(table_job_elems(262144l * 2560l, 2560l), TABLE_PIECE_ROWS * 2560l, "a 262144-row table of 2560-wide rows: a job is a piece of rows")
-    t |> equal(table_job_elems(262144l * 64l, 64l), 262144l * 64l, "a table a dev-W panel holds stays one job, past a piece's rows or not")
-    t |> success(262144l * 64l <= panel && 262144l * 2560l > panel, "control: the two tables sit either side of the panel's size ({panel} elements)")
+    t |> equal(table_job_elems(262144l * 64l, 64l), 262144l * 64l, "a table under the whole-job size stays one job, past a piece's rows or not")
+    t |> success(262144l * 64l <= panel && 262144l * 2560l > panel, "control: the two tables sit either side of the whole-job size ({panel} elements)")
     t |> equal(table_job_elems(TABLE_PIECE_ROWS * 4096l, 4096l), TABLE_PIECE_ROWS * 4096l, "a table of exactly a piece's rows is one job")
     t |> equal(table_job_elems(262144l * 2560l, 0l), 262144l * 2560l, "no row width resolved: the table whole")
     t |> equal(stream_region_in_job(100l, 50l, 100l, 200l), StreamRegionFit.inside, "a region from the job's first element")
@@ -577,4 +1005,119 @@ def test_stream_job_shapes(t : T?) {
     t |> equal(stream_region_in_job(280l, 50l, 100l, 200l), StreamRegionFit.crosses, "a region running past the job's end crosses it")
     t |> equal(stream_region_in_job(80l, 50l, 100l, 200l), StreamRegionFit.crosses, "... and so does one starting before the job")
     t |> equal(stream_region_in_job(50l, 400l, 100l, 200l), StreamRegionFit.crosses, "... and one holding the whole job")
+}
+
+// Q8_0 round-trip properties. fp scaling isn't bit-exact, so we assert bounds, not values.
+
+[test(description = "Q8_0 round trip: a constant block recovers, a zero block stays zero with scale 0, error stays within half a step at scale 1, and a ramp and a ragged 40-element tail clear 30 dB SNR")]
+def test_quant(t : T?) {
+    // A constant block recovers (near-)exactly: amax=|c|, every q hits +-127, dq == c.
+    t |> run("constant block round-trips") @(t : T?) {
+        var src : array<float>
+        src |> resize(32)
+        for (i in range(32)) {
+            src[i] = 3.0
+        }
+        let qt <- quantize_q8_0(src, 32l)
+        var deq : array<float>
+        deq |> resize(32)
+        dequantize_q8_0(qt, deq)
+        for (i in range(32)) {
+            t |> success(abs(deq[i] - 3.0) < 1.0e-4, "constant must round-trip")
+        }
+    }
+    // An all-zero block stays zero (the d==0 guard must not divide by zero).
+    t |> run("zero block stays zero") @(t : T?) {
+        var src : array<float>
+        src |> resize(32)
+        let qt <- quantize_q8_0(src, 32l)
+        t |> equal(qt.scales[0], 0.0)
+        var deq : array<float>
+        deq |> resize(32)
+        dequantize_q8_0(qt, deq)
+        for (i in range(32)) {
+            t |> equal(deq[i], 0.0)
+        }
+    }
+    // With amax=127 the scale is exactly 1, so per-element error is |round(w)-w| <= 0.5,
+    // and the max-magnitude element comes back exactly (it sets the scale).
+    t |> run("error bounded by half a step") @(t : T?) {
+        let src <- [127.0, 0.4, -0.4, 1.6, -1.6, 2.5, -2.5, 10.3,
+                    -10.3, 50.7, -50.7, 3.0, -3.0, 99.9, -99.9, 0.1,
+                    -0.1, 7.7, -7.7, 64.0, -64.0, 0.49, -0.49, 31.5,
+                    -31.5, 12.0, -12.0, 88.0, -88.0, 5.5, -5.5, 2.0]
+        let qt <- quantize_q8_0(src, 32l)
+        var deq : array<float>
+        deq |> resize(32)
+        dequantize_q8_0(qt, deq)
+        let d = qt.scales[0]
+        t |> success(abs(d - 1.0) < 1.0e-4, "amax=127 => scale 1")
+        t |> success(abs(deq[0] - 127.0) < 1.0e-3, "max element recovers exactly")
+        for (i in range(32)) {
+            t |> success(abs(deq[i] - src[i]) <= 0.5 + 1.0e-4, "error within half a step")
+        }
+    }
+    // quant_error_stats over a multi-block ramp: bounded max error, healthy SNR.
+    t |> run("error stats on a ramp") @(t : T?) {
+        let n = 96l
+        var src : array<float>
+        src |> resize(n)
+        for (i in range64(n)) {
+            src[i] = float(i) * 0.25 - 12.0  // -12 .. +11.75 across 3 blocks
+        }
+        let qt <- quantize_q8_0(src, n)
+        var deq : array<float>
+        deq |> resize(n)
+        dequantize_q8_0(qt, deq)
+        let st = quant_error_stats(src, deq, n)
+        t |> success(st.max_abs_err < 0.2lf, "ramp max error stays small")
+        t |> success(st.snr_db > 30.0lf, "Q8 SNR should clear 30 dB")
+    }
+    // A short final block (n not a multiple of 32) is quantized too.
+    t |> run("partial final block") @(t : T?) {
+        let n = 40l  // one full block + a 8-wide tail
+        var src : array<float>
+        src |> resize(n)
+        for (i in range64(n)) {
+            src[i] = float(i) + 1.0
+        }
+        let qt <- quantize_q8_0(src, n)
+        t |> equal(long_length(qt.scales), 2l)
+        var deq : array<float>
+        deq |> resize(n)
+        dequantize_q8_0(qt, deq)
+        let st = quant_error_stats(src, deq, n)
+        t |> success(st.snr_db > 30.0lf, "tail block still quantizes well")
+    }
+}
+
+// The *_into variants quantize directly into a pre-allocated, offset slice — the path the
+// memory-honest loader uses. They must produce byte-identical quants/scales to the alloc versions
+// (writing at the given offsets), so a loaded model is the same whether built tensor-at-a-time or not.
+
+[test(description = "`quantize_q8_0_into` writing at a non-zero offset produces quants and scales identical to the allocating `quantize_q8_0`")]
+def test_quant_into(t : T?) {
+    // Q8: quantize_q8_0_into at a non-zero offset must match quantize_q8_0 element-for-element.
+    t |> run("quantize_q8_0_into matches alloc version at offset") @(t : T?) {
+        let n = 96l  // 3 blocks
+        var src : array<float>
+        src |> resize(n)
+        for (i in range64(n)) {
+            src[i] = float(i) * 0.37 - 15.0  // arbitrary multi-block signal
+        }
+        let qoff = 64l  // 2-block lead-in, exercises the offset arithmetic
+        let soff = qoff / 32l
+        let ref <- quantize_q8_0(src, n)
+        var q : array<int8>
+        q |> resize(qoff + n)
+        var s : array<float>
+        s |> resize(soff + n / 32l)
+        quantize_q8_0_into(src, n, q, s, qoff, soff)
+        for (i in range64(n)) {
+            t |> equal(int(q[qoff + i]), int(ref.q[i]))
+        }
+        for (b in range64(n / 32l)) {
+            t |> equal(s[soff + b], ref.scales[b])
+        }
+    }
 }

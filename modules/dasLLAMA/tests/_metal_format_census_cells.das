@@ -31,10 +31,9 @@ require _kernel_census   // nolint:STYLE029,STYLE030,LINT019 - kernel_census_res
 //! model file's largest
 let CENSUS_CELLS_CTX = 512l
 
-//! the tied-F16 carrier's bar against the CPU chain: the device
-//! classifier reads the table's q8 copy, the CPU its fp32 rows -
-//! the window and six steps read 0.21-0.30 on the M5 Max, the
-//! one-step-off rows 10.4 and up
+//! the tied-F16 carrier's bar against the CPU chain: both read the
+//! one q8 table - the window and six steps read 0.24-0.33 on the
+//! M5 Max, the one-step-off rows 10.3 and up
 let private TIED_F16_BAR = 1.0
 //! the qwen35moe support-matrix row's bar for the 35B against the CPU
 //! chain (`qwen35_row`'s cont_tol)
@@ -86,7 +85,6 @@ struct CensusRow {
     kind : CensusKind
     hy : bool        //!< a hybrid carrier: the deltanet and NextN sites too
     f : KqFmt        //!< a per-32 MoE row's routed member, a ternary row's dense one
-    kq_native : KqNative   //!< the CPU form's K-quant knob: `on` where the block already loads that form
     blocks : int64   //!< past 0: the trunk blocks a cut's name claims
     stacks : int64   //!< a low-bit routed carrier: the routed stacks its member sits on
     cut_tag : string   //!< the cut claim's message opening
@@ -262,7 +260,7 @@ def private metal_window_steps(t : T?; m : Model; row : CensusRow; var kept : Ce
             kept.gpu_window := sg.logits
             keep_piece_of(kept, m, argmax_of(sg.logits, vocab))
             var de0 = 0l
-            with_metal_rails(MetalRails(prefill = false, min_npos = 0l)) {
+            with_metal_rails(MetalRails(prefill = false)) {
                 de0 = metal_decode_stats().decodes
                 kernel_census_reset_metal()
                 var one <- [0l]
@@ -628,12 +626,12 @@ def private per32_moe_metal(t : T?; m : Model; row : CensusRow;
 def private tied_f16_metal(t : T?; m : Model; row : CensusRow;
                            var kept : CensusKept) {   // nolint:LINT012,LINT019 - das_metal half
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        let kept_q8 = m.config.shared_weights && m.cls_q8_copy && cls_fmt_of(m) == KqFmt.q8
-        t |> success(kept_q8 && !cls_tied_f32(m), ("the file's F16 table is tied and the load " +
-            "kept a q8 copy for the device classifier (cls_q8_copy {m.cls_q8_copy})"))
+        let one_q8 = m.config.shared_weights && m.cls_q8 && m.emb_q8 && m.tok_emb_off < 0l
+        t |> success(one_q8, ("the file's F16 table is tied and the load holds it once, the q8 table " +
+            "the embed and the classifier read (cls_q8 {m.cls_q8}, fp32 rows at {m.tok_emb_off})"))
         metal_window_steps(t, m, row, kept) $ {
-            t |> equal(metal_kernel_count("metal_embed_q8"), 0l,
-                "tied-f16: the window read no q8 table - its rows are the exact fp32 ones")
+            t |> equal(metal_kernel_count("metal_row_gather"), 0l,
+                "tied-f16: the window gathered no fp32 rows - its rows are the q8 table's")
         }
     }
 }
@@ -691,7 +689,7 @@ def format_census_metal(t : T?; var m : Model; form : ModelForm; row : CensusRow
 //! the CPU form the row's controls wait for: the portable backend,
 //! IQ3_S served as the row's pin
 def census_cpu_form(row : CensusRow) : ModelForm =>
-    cpu_cells_form(backend = "portable", kq_native = row.kq_native, iq3s_serve = row.iq3s)
+    cpu_cells_form(backend = "portable", iq3s_serve = row.iq3s)
 
 //! the row's CPU cells on `census_cpu_form(row)` alone, cut to
 //! `CENSUS_CELLS_CTX`: the census and the Metal stream's replay
@@ -794,7 +792,7 @@ def private dense_row(file, fam, arm, emb : string; kind : CensusKind; hy : bool
 //! K-quant-native form
 def private lowbit_sb_row(file : string; f : KqFmt; emb : string) : CensusRow => CensusRow(
     file = file, fam = "llama", arm = "census-{f}", tag = "{f}", emb = emb,
-    bar = DENSE_KQ_BAR, kind = CensusKind.lowbit_sb, f = f, kq_native = KqNative.on)
+    bar = DENSE_KQ_BAR, kind = CensusKind.lowbit_sb, f = f)
 
 def private per32_moe_row(file, arm, emb : string; f : KqFmt) : CensusRow {
     return CensusRow(file = file, fam = "qwen2moe", arm = arm, tag = arm, emb = emb,
@@ -878,7 +876,7 @@ def format_census_nv4_moe() : CensusRow => CensusRow(
 //! the CPU chain reads those stacks off their own bytes
 def format_census_moe_lowbit(file : string; f : KqFmt; stacks : int64) : CensusRow => CensusRow(file = file, fam = "qwen2moe",
     arm = "census-moe-{f}", tag = "census-moe-{f}", emb = "metal_embed_q8", bar = PLAIN_MOE_BAR,
-    kind = CensusKind.lowbit_moe, f = f, kq_native = KqNative.on_q40, stacks = stacks)
+    kind = CensusKind.lowbit_moe, f = f, stacks = stacks)
 
 def format_census_moe_q51() : CensusRow => per32_moe_row("Qwen1.5-MoE-A2.7B-4L-Q5_1-local.gguf",
     "census-moe-q51", "MetalEmbedB32Q51_metal_embed_b32", KqFmt.q51)
@@ -893,7 +891,7 @@ def format_census_moe_q5032() : CensusRow => per32_moe_row(
 //! the canary decoder: a qwen3 1.7B, every plane and tied table F16
 def format_census_tied_f16() : CensusRow => CensusRow(
     file = "canary-qwen-2.5b-decoder-f16.gguf", fam = "qwen3", arm = "census-f16", tag = "tied-f16",
-    emb = "metal_row_gather", bar = TIED_F16_BAR, kind = CensusKind.tied_f16)
+    emb = "metal_embed_q8", bar = TIED_F16_BAR, kind = CensusKind.tied_f16)
 
 //! the mlx-community Qwen3.6-35B-A3B 4-bit snapshot (large tier):
 //! every site but the router in its own mlx4b member, the routed

@@ -101,9 +101,10 @@ def stored_mat(member : string; w : array<float>; d, k : int; own : bool = false
         m.ws |> resize(own ? 0 : d * k / 32 * 2)
         unsafe {
             if (own) {
-                q8_region_to_metal_blob(addr<int8 const?>(q[0]), addr<float const?>(qs[0]), int64(k), int64(d), false, 1l, 1l, 0l, addr(m.wq[0]))
+                var inscope qh <- [for (sc in qs); uint16(f32_to_f16(sc))]
+                q8_region_to_metal_blob(addr<int8 const?>(q[0]), addr<uint16 const?>(qh[0]), int64(k), int64(d), addr(m.wq[0]))
             } else {
-                q8_gather_rows(addr<int8 const?>(q[0]), null, addr<float const?>(qs[0]), int64(k), int64(d), int64(d), 1l, 4l, 0l, m.wq, m.ws)
+                q8_gather_rows(addr<int8 const?>(q[0]), null, addr<float const?>(qs[0]), int64(k), int64(d), int64(d), m.wq, m.ws)
             }
         }
         for (r in range(d)) {
@@ -128,7 +129,7 @@ def stored_mat(member : string; w : array<float>; d, k : int; own : bool = false
             m.wq |> resize(nsb * kq_qsb(f))
             m.ws |> resize(nsb * kq_dev_ssb(f))
             unsafe {
-                kq_gather_rows_dev(f, addr<uint8 const?>(kq[0]), addr<uint8 const?>(ks[0]), int64(k), int64(d), int64(d), false, 1l, m.wq, m.ws, 0l, 0l, no_site_words)
+                kq_gather_rows_dev(f, addr<uint8 const?>(kq[0]), addr<uint8 const?>(ks[0]), int64(k), int64(d), int64(d), m.wq, m.ws, 0l, 0l, no_site_words)
             }
         }
     }

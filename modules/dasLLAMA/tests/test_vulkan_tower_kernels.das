@@ -9,12 +9,16 @@ require daslib/f16_cvt   // nolint:STYLE030,LINT019 — used only inside the vul
 require dasllama/dasllama_plane   // nolint:STYLE030,LINT019 — the same
 require dasllama/dasllama_tower   // nolint:STYLE030,LINT019 — the same
 require dasllama/dasllama_common
+require dasllama/dasllama_gpu_kernels_common   // nolint:STYLE030,LINT019 — NMT_NO_TOKEN: the q8 embed cell's no-token id, inside the vulkan arm alone
 require dasllama/dasllama_convert   // nolint:STYLE030,LINT019 — the same
 require dasllama/dasllama_qwen3a   // nolint:STYLE030,LINT019 — QWEN3A_TOK_PER_CHUNK: the front movers' qwen3a fixture, inside the vulkan arm alone
 require ?vulkan vulkan
 require ?vulkan dasllama/dasllama_vulkan_common
 require ?vulkan dasllama/dasllama_vulkan_classes
 require ?vulkan dasllama/dasllama_vulkan_classes_dflash
+require ?vulkan dasllama/dasllama_vulkan_dflash   // vk_dflash_walk_why: the attach's walk refusal
+require dasllama/dasllama_dflash   // nolint:STYLE030,LINT019 - DflashDrafter, DflashW: the refusal cell's synthetic selector, inside the vulkan arm alone
+require strings   // nolint:STYLE030,LINT019 - find: the refusal cell's words, inside the vulkan arm alone
 require ?vulkan _vkd_oracles
 require _compares   // nolint:STYLE030,LINT019 — the compares, inside the vulkan arms alone
 require _attn_oracle   // nolint:STYLE030,LINT019 — attn_row_scored: the softmax row the attention oracles share, inside the vulkan arms alone
@@ -1291,6 +1295,31 @@ def test_vkt_dflash_topk(t0 : T?) {
     }
 }
 
+[test(description = "A selector drafter whose codebook carries a per-tensor scale, or whose rank passes the walk's staged row, has no device walk on the Vulkan home and its attach is refused naming why, while the same drafter with unscaled NVFP4 codebooks on the block lattice walks on the device, and a drafter with no selector asks no walk")]
+def test_vkt_dflash_walk_refusals(t0 : T?) {
+    t0 |> run("the Vulkan home's selector walk refuses a scaled codebook and an oversized rank by name, an unscaled NVFP4 pair walks") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            if (!vk_moe_init()) {
+                t |> skip("no Vulkan device")
+                return
+            }
+            var dr = DflashDrafter(v2 = true, rank = KQ_SB_ELEMS, topk = 2l, sel_prev = DflashW(fmt = KqFmt.nv4, off = 0l), sel_next = DflashW(fmt = KqFmt.nv4, off = KQ_SB_ELEMS))
+            t |> equal(vk_dflash_walk_why(dr), "", "control: unscaled NVFP4 codebooks on the block lattice walk on the device")
+            dr.sel_next.scale = 2.0
+            let scaled = vk_dflash_walk_why(dr)
+            t |> success(find(scaled, "next-token codebook carries a per-tensor scale") >= 0, "a scaled codebook has no device walk, named: '{scaled}'")
+            dr.sel_next.scale = 0.0
+            dr.rank = 2048l
+            let wide = vk_dflash_walk_why(dr)
+            t |> success(find(wide, "staged row") >= 0, "a rank past the staged row has no device walk, named: '{wide}'")
+            dr.v2 = false
+            t |> equal(vk_dflash_walk_why(dr), "", "a drafter with no selector asks no walk")
+        } else {
+            t |> skip("dasVulkan not present")
+        }
+    }
+}
+
 [test(description = "The block drafter's selector walk on the Vulkan home picks the oracle's and the host walk's ids over Q8_0, Q4_K, Q5_K, Q6_K and NVFP4 codebooks, the last-best rule and the logit-alone walk the controls (the CUDA and Metal cells' legs).")]
 def test_vkt_dflash_walk(t0 : T?) {
     t0 |> run("the block drafter's selector walk on the Vulkan home == the oracle's and the host's walk") <| @(t : T?) {
@@ -1331,13 +1360,13 @@ def test_vkt_ctc_pick(t0 : T?) {
     }
 }
 
-//! The Bergamot step's three stamps (`NmtEmbed`, `NmtSsru`, `NmtPick`) on the legs the Metal cells run (`test_metal_nmt_kernels`),
+//! The Bergamot step's three stamps (`NmtEmbedQ8`, `NmtSsru`, `NmtPick`) on the legs the Metal cells run (`test_metal_nmt_kernels`),
 //! against `_nmt_oracle.das`
 [test(description = "The Bergamot step's embed rows bit for bit, SSRU cell within 1e-6 relative with layer 0 kept, and greedy pick records exact at vocabularies 200, 1000 and 32000 match the `_nmt_oracle` references, each with a poisoned-input control")]
 def test_vkt_nmt(t0 : T?) {
     t0 |> run("the Bergamot step's embed, SSRU cell and pick == their CPU references") <| @(t : T?) {
         static_if (typeinfo builtin_module_exists(vulkan)) {
-            if (!vk_moe_init() || !ensure_nmt_embed_cls() || !ensure_nmt_ssru_cls() || !ensure_nmt_pick_cls()) {
+            if (!vk_moe_init() || !ensure_nmt_embed_q8_cls() || !ensure_nmt_ssru_cls() || !ensure_nmt_pick_cls()) {
                 t |> skip("no Vulkan device")
                 return
             }
@@ -1350,43 +1379,46 @@ def test_vkt_nmt(t0 : T?) {
     }
 }
 
-//! the embed rows bit for bit in both forms: the encoder's over four ids at positions 0..3 (a `NMT_NO_TOKEN` row among them) and
-//! the step's, one row whose token and position the state words name; the plane sized to the dispatch's 256-lane grid, its slack
-//! under the sentinel; the control a poisoned table element of a gathered row, through `check_exceeds`
+//! the q8 embed rows (`NmtEmbedQ8`, the `GkNmtEmbedQ8` stamp) bit for bit in both forms: the encoder's over four ids at positions 0..3 (a `NMT_NO_TOKEN`
+//! row among them) and the step's, one row whose token and position the state words name; the plane sized to the dispatch's
+//! 256-lane grid, its slack under the sentinel; the control a poisoned quant of a gathered row, through `check_exceeds`
 [unused_argument(t)]
 def private vkt_nmt_embed(t : T?) {
     static_if (typeinfo builtin_module_exists(vulkan)) {
         for (step in fixed_array(false, true)) {
-            let tag = "nmt_embed {step ? "step" : "encode"}"
-            var inscope fx <- nmt_embed_fix(8)
+            let tag = "nmt_embed_q8 {step ? "step" : "encode"}"
+            var inscope fx <- nmt_q8_fix()
             var inscope ids <- step ? [5u, 2u, 0u, 1u] : [3u, NMT_NO_TOKEN, 0u, 4u]
             let rows = step ? 1 : 4
-            let n = rows * NMT_FIX_D
+            let n = rows * NMT_Q8_D
             var inscope want_ids <- step ? [2u] : [3u, NMT_NO_TOKEN, 0u, 4u]
-            let scale = sqrt(float(NMT_FIX_D))
+            let scale = sqrt(float(NMT_Q8_D))
             with_cell_planes() $(var cp : CellPlanes) {
                 let ip = cp |> in_plain(ids)
-                let wp = cp |> in_(fx.wn)
+                let qp = cp |> in_plain(fx.q)
+                let sp = cp |> in_plain(fx.s)
                 let pp = cp |> in_(fx.pos)
                 let xp = cp |> out_(n, 0, nmt_slack(n))
-                var s = cp |> cls_set(fixed_array(ip, wp, pp, xp), @@set_nmt_embed_cls)
-                var ka = GkNmtEmbedArgs(d = uint(NMT_FIX_D), rows = uint(rows), emb_off = uint(NMT_FIX_LEAD), scale = scale, from_state = step ? 1u : 0u)
+                var s = cp |> cls_set(fixed_array(ip, qp, sp, pp, xp), @@set_nmt_embed_q8_cls)
+                var ka = GkNmtEmbedArgs(d = uint(NMT_Q8_D), rows = uint(rows), emb_off = uint(NMT_Q8_LEAD), scale = scale,
+                    from_state = step ? 1u : 0u)
                 for (leg in range(2)) {
                     if (leg == 1) {
-                        fx.wn[NMT_FIX_LEAD + int(want_ids[0]) * NMT_FIX_D + 3]++
-                        cp |> plane_upload(wp, fx.wn)
+                        let at = NMT_Q8_LEAD + int(want_ids[0]) * NMT_Q8_D + 3
+                        fx.q[at] = uint8(uint(fx.q[at]) ^ 0x40u)
+                        cp |> plane_upload(qp, fx.q)
                         cp |> plane_refill(xp)
                     }
                     cp |> cell_record() $(raw : VkCommandBuffer; var h : VkHaz) {
-                        enc_nmt_embed_cls(raw, h, s, ka, int64((n + 255) / 256))
+                        enc_nmt_embed_q8_cls(raw, h, s, ka, int64((n + 255) / 256))
                     }
                     var inscope got <- cp |> plane_run(xp)
-                    var inscope fresh <- nmt_embed_fix(8)
-                    var inscope want <- nmt_embed_ref(fresh, want_ids, step ? 5 : 0, scale)
+                    var inscope fresh <- nmt_q8_fix()
+                    var inscope want <- nmt_q8_embed_ref(fresh, want_ids, step ? 5 : 0, scale)
                     if (leg == 0) {
                         check_exact(t, "{tag}: the rows", got, want)
                     } else {
-                        check_exceeds(t, "{tag}: the control - a poisoned table element of a gathered row moves the rows", got, want, BAR_EXACT)
+                        check_exceeds(t, "{tag}: the control - a poisoned quant of a gathered row moves the rows", got, want, BAR_EXACT)
                     }
                     var inscope whole <- cp |> plane_whole(xp)
                     nmt_check_slack(t, "{tag} leg {leg}", whole, n)

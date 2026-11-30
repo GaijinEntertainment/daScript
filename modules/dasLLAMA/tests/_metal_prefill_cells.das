@@ -575,7 +575,7 @@ def private mm_tail_metal(t : T?; m : Model; var kept : PrefillKept;
             var cell <- new_cell(m, PrefillReplay.continuation, KVDtype.f32, 24)
             cell.chunks |> emplace(slice_ids(prompt, 0l, nres))
             var served, dsites, drows, sites1 = 0l
-            with_metal_rails(t, "mm-tail {nres}", MetalRails(decode = false, min_npos = 0l)) {
+            with_metal_rails(t, "mm-tail {nres}", MetalRails(decode = false)) {
                 let served0 = metal_prefill_stats().prefills
                 let tail0 = metal_prefill_tail_stats()
                 metal_leg(m, cell, ("npos={nres}: 24-token continuation matches the all-CPU " +
@@ -701,7 +701,6 @@ def private fused_splice(t : T?; m : Model; cell : PrefillCell;
         let kdt = cell.kdt
         let prior_tail = get_metal_prefill_mm_tail()
         let prior_devw = get_metal_prefill_dev_w()
-        let prior_npos = get_metal_prefill_min_npos()
         let prior_sk = get_metal_prefill_split_k()
         let prior_half_x = get_metal_prefill_half_x()
         let prior_tall = get_metal_prefill_tall()
@@ -716,7 +715,6 @@ def private fused_splice(t : T?; m : Model; cell : PrefillCell;
         metal_prefill_shutdown()
         var inscope lg_fused <- prefill_rows(m, kdt, cell.replay, cell.chunks, cell.grid, true)
         set_span_fuse(false)
-        set_metal_prefill_min_npos(1l)
         let pfsp0 = metal_prefill_stats().prefills
         var inscope lg_splice <- prefill_rows(m, kdt, cell.replay, cell.chunks, cell.grid, true)
         set_metal_tensor_crowns(box_crowns)
@@ -728,7 +726,6 @@ def private fused_splice(t : T?; m : Model; cell : PrefillCell;
         set_metal_prefill_split_k(prior_sk)
         t |> success(metal_prefill_stats().prefills - pfsp0 == 3l,
             "{kdt} splice leg served as THREE GPU prefills")
-        set_metal_prefill_min_npos(prior_npos)
         set_span_fuse(prior_fuse)
         let lmax = logits_maxdiff(lg_fused, lg_splice)
         let amax_f = argmax_of(lg_fused)
@@ -762,7 +759,7 @@ def private fused_metal(t : T?; m : Model; var kept : PrefillKept;
         for (kdt in [KVDtype.f16, KVDtype.q8_0, KVDtype.tq4]) {
             var cell <- new_cell(m, PrefillReplay.fused, kdt, 24)
             cell.chunks := chunks
-            with_metal_rails(MetalRails(decode = false, min_npos = 0l)) {
+            with_metal_rails(MetalRails(decode = false)) {
                 let pff0 = metal_prefill_stats().prefills
                 metal_leg(m, cell, "{kdt} fused turn matches the all-CPU control",
                     "span-fused/{kdt}")
@@ -819,7 +816,7 @@ def private media_arm_metal(t : T?; var m : Model; var kept : PrefillKept; promp
             var cell <- new_cell(m, a.replay, kdt, 24)
             cell.chunks := chunks
             cell.grid = a.grid
-            with_metal_rails(MetalRails(decode = false, min_npos = 0l)) {
+            with_metal_rails(MetalRails(decode = false)) {
                 let pf0 = metal_prefill_stats().prefills
                 metal_leg(m, cell, "{kdt} {a.what} turn matches the all-CPU control",
                     "{a.arm}/{kdt}")
@@ -1622,7 +1619,7 @@ def private smol_metal(t : T?; m : Model) {   // nolint:LINT012,LINT019 - das_me
         let prior_lastrow = get_metal_prefill_lastrow()
         let prior_split = get_metal_prefill_split_k()
         set_metal_prefill_mm_tail(true)
-        with_metal_rails(t, "mm-tail smol", MetalRails(decode = false, min_npos = 0l)) {
+        with_metal_rails(t, "mm-tail smol", MetalRails(decode = false)) {
             set_metal_prefill_lastrow(false)   //! every layer's FFN rides the mm path
             var ssites : int64[4]
             var sserved_all = true
@@ -2004,7 +2001,6 @@ def private scratch_metal(t : T?; m : Model; p : PrefillRow;
         var inscope prompt <- encode(m, counting_prompt(ATTN_DEV_COUNT_TO), true, false)
         t |> success(long_length(prompt) > SCRATCH_LONG,
             "{tag}: the prompt covers the long window ({length(prompt)} tokens)")
-        t |> equal(long_length(m.devwf16), 0l, "{tag}: the blob carries no stored dev-W panel")
         kept.panels.on = true
         kept.panels.ctx = m.config.seq_len
         kept.panels.long_w <- slice_ids(prompt, 0l, SCRATCH_LONG)
@@ -2050,7 +2046,6 @@ def private moe_base_leg(t : T?; m : Model; p : PrefillRow; var kb : PrefillBase
         metal_decode_shutdown()
         metal_prefill_shutdown()
         select_prefill_override("metal")
-        set_metal_prefill_min_npos(1l)
         t |> success(metal_prefill_pso_init(),
             "{tag}/{leg}: the prefill kernels compiled under the leg's crowns")
         let prior_gx = set_metal_moe_gather_min(base_leg ? 1000000l : 1l)
@@ -2270,7 +2265,7 @@ def private cpu_cell(t : T?; var m : Model; var cell : PrefillCell) {
 def prefill_parity_cpu(t : T?; var m : Model; form : ModelForm; var kept : PrefillKept) {
     return if (!kept.metal_ran || !alone_pass_of(form, prefill_cpu_form(kept.cpu_iq3s)))
     kept.cpu_ran = true
-    with_metal_rails(MetalRails(rail = "", min_npos = 0l)) {
+    with_metal_rails(MetalRails(rail = "")) {
         for (cell in kept.cells) {
             cpu_cell(t, m, cell)
         }

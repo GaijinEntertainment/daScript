@@ -50,7 +50,7 @@ let private POOL_HOST_LAYERS = 20l     //! the pool cells' host layers: past the
 
 
 //! `body` with the meet's host counter as the witness: the cell's windows handed the host experts; under `dev_rows` the
-//! one-pass rail read them off the device planes (the three-pass rail reads the planar planes); under `one_row_rail` the fed
+//! one-pass rail read them off the device planes; under `one_row_rail` the fed
 //! steps' picks went through the one-row rail (a decode-meet cell routes them through the window's meet instead); a cell that
 //! served no window (its carrier not minted, the driver declined) skipped and is not asked
 def private witnessed(t : T?; one_row_rail, dev_rows : bool; body : block<() : void>) {
@@ -89,12 +89,10 @@ def private witness_since(var h : Held; at : HostRailAt; one_row_rail, dev_rows 
 }
 
 //! the lever a matrix cell pins around its feed - a run-time setting the rare rail and the pool read a window or a step at a
-//! time: the matrix's plain rail, the rare rail's three A/B arms off, the pool's knobs
+//! time: the matrix's plain rail, the rare rail's batched arm off, the pool's knobs
 enum private CellRail {
     plain       //! the one-copy rail as the block pins it
-    three_pass  //! set_rare_onepass(0)
     row_core    //! set_rare_batched(0)
-    planar      //! set_rare_arena(0)
     share       //! the DMA fill on, the fill's share at 1
     dma         //! the DMA fill on
     no_route    //! the DMA fill off and the decode meet off
@@ -134,6 +132,7 @@ struct private MatrixRows {
     prompts : array<int64>
     cpu : array<FeedRows>
     pools_seen : int
+    dev_ran : bool   //! a device form reached the block: the q8 CPU load answers it
 }
 
 //! which of a carrier's cells its block runs: the two format cells, with the pool's knob cells, or every cell (the Q4_K file's:
@@ -184,14 +183,11 @@ def private add_knob_cells(var r : MatrixRows; tag : string) {
         CellForm(layers = POOL_HOST_LAYERS), 40l, CellRail.dec_meet)
 }
 
-//! the rare rail's three A/B arms pinned off on the Q4_K file, one cell each: the three region-list passes in place of the
-//! one-pass lane, the rows core a row in place of the batched cores, and the planar planes in place of the arena - the same
+//! the rare rail's batched arm pinned off on the Q4_K file: the rows core a row in place of the batched cores - the same
 //! compare at the matrix's bar, the arm's counter the witness; then the hot pool over twenty streamed layers, its slots filled
 //! off the layers' pinned mirrors
 def private add_rail_cells(var r : MatrixRows) {
-    add_cell(r, "Q4_K experts on four host layers through the three-pass rail (DASLLAMA_RARE_ONEPASS=0): the token command vs the CPU chain", FOUR_LAYERS, 40l, CellRail.three_pass)
     add_cell(r, "Q4_K experts on four host layers, the rows core a row (DASLLAMA_RARE_BATCHED=0): the token command vs the CPU chain", FOUR_LAYERS, 40l, CellRail.row_core)
-    add_cell(r, "Q4_K experts on four host layers off the planar planes (DASLLAMA_RARE_ARENA=0): the token command vs the CPU chain", FOUR_LAYERS, 40l, CellRail.planar)
     add_cell(r, "Q4_K experts on twenty host layers with the hot pool: the slots filled off the mirrors, the token command vs the CPU chain",
         CellForm(layers = POOL_HOST_LAYERS, pool = 2), 40l, CellRail.host_fill, pool_unasked_why())
 }
@@ -261,12 +257,8 @@ def private pool_at() : PoolAt {
 
 //! the cell's lever pinned for its feed; the stream pins put it back
 def private rail_pin(rail : CellRail) {
-    if (rail == CellRail.three_pass) {
-        set_rare_onepass(0)
-    } elif (rail == CellRail.row_core) {
+    if (rail == CellRail.row_core) {
         set_rare_batched(0)
-    } elif (rail == CellRail.planar) {
-        set_rare_arena(0)
     } elif (rail == CellRail.share || rail == CellRail.dma) {
         set_gpu_hot_dma(1)
         if (rail == CellRail.share) {
@@ -329,8 +321,7 @@ def private pool_witness(var h : Held; rail : CellRail; p0 : PoolAt) {
 }
 
 //! one cell's feed on its form: its lever pinned around a forced feed of its prompt (`moe_feed_rows`, the census bound to the
-//! form's first feed), then the rail's witnesses - the arena off reading no device row, the meet's and the rare rail's
-//! counters, the pool's - held into the cell
+//! form's first feed), then the rail's witnesses - the meet's and the rare rail's counters, the pool's - held into the cell
 def private matrix_feed(var c : MatrixCell; m : Model; form : ModelForm; fx : MoeFixture; host_layers : int64; first : bool) {
     let pins = stream_pins()
     rail_pin(c.rail)
@@ -338,14 +329,10 @@ def private matrix_feed(var c : MatrixCell; m : Model; form : ModelForm; fx : Mo
     let p0 = pool_at()
     c.gpu <- moe_feed_rows(c.h, m, form, fx, c.n, FED_STEPS, host_layers, first)
     c.fed = true
-    if (c.rail == CellRail.planar) {
-        c.h |> held_equal(g_rare_dev_rows, at.dev_rows, "the arena off: the rail read no row off the device planes")
-    } else {
-        let one_row = c.rail == CellRail.plain || c.rail == CellRail.three_pass || c.rail == CellRail.row_core || c.rail == CellRail.host_fill
-        witness_since(c.h, at, one_row, c.rail != CellRail.three_pass, "the cell's windows")
-        if (c.rail != CellRail.plain && c.rail != CellRail.three_pass && c.rail != CellRail.row_core) {
-            pool_witness(c.h, c.rail, p0)
-        }
+    let one_row = c.rail == CellRail.plain || c.rail == CellRail.row_core || c.rail == CellRail.host_fill
+    witness_since(c.h, at, one_row, true, "the cell's windows")
+    if (c.rail != CellRail.plain && c.rail != CellRail.row_core) {
+        pool_witness(c.h, c.rail, p0)
     }
     restore_stream_pins(pins)
 }
@@ -415,7 +402,7 @@ def private with_matrix(t : T?; tag : string; fx : MoeFixture; set : MatrixCells
                         blk : block<(var r : MatrixRows; forms : array<ModelForm>) : bool>) {
     var r <- matrix_rows(tag, fx, set)
     var forms <- matrix_forms(r)
-    let pins = pin_stream(MOE_HOST_FIRST, pf_stream = 1, arena = 1, plain_steps = false)
+    let pins = pin_stream(MOE_HOST_FIRST, pf_stream = 1, plain_steps = false)
     let ran = invoke(blk, r, forms)
     restore_stream_pins(pins)
     held_within(t, r.h, "{fx.file}: ", false)
@@ -450,7 +437,7 @@ def test_moe_formats_Q3_K(t : T?) {
     }
 }
 
-[test(description = "Q4_K routed experts on four host layers, read off the device planes through the one-copy rare rail, hold the CPU chain's logits within the routed bar over one and two windows, and each rare-rail A/B arm pinned off - the three-pass rail, the row-at-a-time core, the planar planes reading no device row - still holds them; with Q4_K experts on twenty host layers the hot pool's DMA fill, heat-gate share and decode meet each run as their counters show, DMA-off the control, the unasked hot pool fills each slot off the pinned mirrors - three plane copies an upload, no planar read - and the fed steps hold the CPU chain within the routed bar; each form loads once, a pool cell on a form of its own")]
+[test(description = "Q4_K routed experts on four host layers, read off the device planes through the one-copy rare rail, hold the CPU chain's logits within the routed bar over one and two windows, and the rare rail's row-at-a-time core pinned in place of the batched cores still holds them; with Q4_K experts on twenty host layers the hot pool's DMA fill, heat-gate share and decode meet each run as their counters show, DMA-off the control, the unasked hot pool fills each slot off the pinned mirrors - three plane copies an upload, no planar read - and the fed steps hold the CPU chain within the routed bar; each form loads once, a pool cell on a form of its own")]
 def test_moe_formats_Q4_K(t : T?) {
     with_matrix(t, "Q4_K", carrier("Q4_K"), MatrixCells.every) $(var r, forms) {
         return with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-Q4_K.gguf", MATRIX_CTX, forms) $(m, form) {
@@ -613,7 +600,7 @@ def test_moe_formats_NVFP4_30B_cut(t : T?) {
             forms |> push(census_cpu)
         }
     }
-    let pins = pin_stream(MOE_HOST_FIRST, pf_stream = 1, arena = 1, plain_steps = false)
+    let pins = pin_stream(MOE_HOST_FIRST, pf_stream = 1, plain_steps = false)
     var ran = false
     with_cuda_mmq_winners() {
         ran = with_cpu_and_gpu_model(t, "llm", "Qwen3-30B-A3B-7L-NVFP4-pure-local.gguf", MOE_CUT_CTX, forms) $(var m, form) {
@@ -728,7 +715,7 @@ def test_moe_formats_Q5_1(t : T?) {
 }
 
 //! a 1-bit carrier's K-quant native CPU form: its cell reads layer 3's routed gate and up stacks off their own bytes
-def private lowbit_sites_form() : ModelForm => cpu_cells_form(kq_native = KqNative.on_q40)
+def private lowbit_sites_form() : ModelForm => cpu_cells_form()
 
 //! the matrix's forms of a low-bit carrier, under `sites` its K-quant native CPU form (`lowbit_sites_form`), and where the
 //! arm filter reaches the Metal census row `cs` the blob twin and, on a das_metal build, the row's CPU form
@@ -754,11 +741,13 @@ def private lowbit_matrix_rows(t : T?; var r : MatrixRows; var m : Model; form :
                                var kept : CensusKept) {
     return if (format_census_pass(t, m, form, cs, kept))
     let f = cs.f
+    r.dev_ran ||= on_device_home(form)
     lowbit_census_ran(t, f, form, "the {f} gate and up stacks") {
-        if (!alone_pass_of(form, lowbit_sites_form())) {
+        let sites = alone_pass_of(form, lowbit_sites_form())
+        if (!sites || r.dev_ran) {
             matrix_form_rows(t, r, m, form)
-            return
         }
+        return if (!sites)
         let path = path_join(models_dir(), r.fx.file)
         unsafe {   //! the cell reads the block's model by reference
             t |> run("{r.fx.file}: layer 3's routed gate and up stacks serve their own {f} bytes on the CPU") @capture(& m)(t : T ?) {
@@ -839,13 +828,11 @@ def test_moe_formats_expert_cache(t : T?) {
             ct |> skip("the expert cache reads its misses off the lane file, and DASLLAMA_IMAGE=0 mints none")
             return
         }
-        let pins = pin_stream(MOE_HOST_FIRST, pf_stream = 1, arena = 1, plain_steps = false)
+        let pins = pin_stream(MOE_HOST_FIRST, pf_stream = 1, plain_steps = false)
         let cache_was = expert_cache_mb_pin()
         set_expert_cache_mb(3500l)
         let home = gpu_want_cuda() ? "cuda" : "vulkan"
         remove("{path_join(models_dir(), fx.file)}.{home}.dlim.heat")   //! an earlier run's profile would seat the first feed's hottest experts already
-        let trim_pin = vulkan_trim_pin()   //! the lane mints untrimmed: the cell's reference pass is the all-CPU chain, which reads the planar planes
-        set_vulkan_trim(false)
         with_gpu_kv_dtype(ct, KVDtype.f16) {
             let f0 = moe_gpu_stream_cache_stats().fetches
             let p0 = gpu_resident_prefills_()
@@ -862,7 +849,6 @@ def test_moe_formats_expert_cache(t : T?) {
                 ct |> success(reads2 < reads1, "the profile-ordered cache read {reads2} planes on demand against {reads1} with the first ids resident")
             }
         }
-        restore_vulkan_trim(trim_pin)
         set_expert_cache_mb(cache_was)
         restore_stream_pins(pins)
     }

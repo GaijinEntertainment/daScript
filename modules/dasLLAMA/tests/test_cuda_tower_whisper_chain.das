@@ -204,17 +204,19 @@ def private mel_rows(chunks : array<MelChunk>) : array<float> {
     return <- rows
 }
 
-//! `mel` over `mel_signal(7)` with the knob off (the CPU, no device mel) and on (the home's device): one device mel, no decline,
-//! within `MEL_BAR`; the CPU mel of `mel_signal(11)` outside it the control
+//! `mel` over `mel_signal(7)` in a CPU-home turn (no device mel) and on the home's device: one device mel, no decline, within
+//! `MEL_BAR`; the CPU mel of `mel_signal(11)` outside it the control
 def private mel_twin(t : T?; tag : string; mel : block<(s : array<float>) : array<float>>) {
     let sig <- mel_signal(7)
     let other <- mel_signal(11)
-    set_serving_gpu_tower(false, TowerFamily.whisper)
     let off0 = gpu_tower_counters(TowerFamily.whisper)
-    let cpu <- invoke(mel, sig)
-    let cpu_other <- invoke(mel, other)
-    t |> equal(gpu_tower_counters(TowerFamily.whisper).mels - off0.mels, 0l, "{tag}: the knob-off mels ran on the CPU (the mels counter's control)")
-    set_serving_gpu_tower(true, TowerFamily.whisper)
+    let cpu <- cpu_flavor_value() $ {
+        return <- invoke(mel, sig)
+    }
+    let cpu_other <- cpu_flavor_value() $ {
+        return <- invoke(mel, other)
+    }
+    t |> equal(gpu_tower_counters(TowerFamily.whisper).mels - off0.mels, 0l, "{tag}: the CPU home's mels ran on the CPU (the mels counter's control)")
     let c0 = gpu_tower_counters(TowerFamily.whisper)
     let dev <- invoke(mel, sig)
     let c1 = gpu_tower_counters(TowerFamily.whisper)
@@ -233,7 +235,7 @@ def test_device_mel_twin(t : T?) {
                 return
             }
             with_dasllama_jobque_() {
-                with_gpu_knobs() {
+                {
                     gpu_tower_shutdown(TowerFamily.whisper)
                     mel_twin(t, "whisper 80-mel chunks") $(s) {
                         var inscope chunks <- log_mel_chunks(s, 80l)

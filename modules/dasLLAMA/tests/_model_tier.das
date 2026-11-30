@@ -25,7 +25,7 @@ require dasllama/dasllama_tokenizer   // TokKind — a model loaded without its 
 require dasllama/dasllama_env
 require dasllama/dasllama_math
 require dasllama/dasllama_audio_io   // load_audio_16k_mono: a corpus clip's samples
-require dasllama/dasllama_load   // load_checkpoint, quantize_weights: the stories15M load-once blocks
+require dasllama/dasllama_load   // load_checkpoint: the stories15M load-once blocks
 require dasllama/dasllama_gpu_resident   // resident_mirror_dtype — the mirror codec the box arms
 require ../performance/model_specs.das   // prefix_match_len / fixture_ok — the fixture compare the board gates read too
 require _compares public
@@ -317,12 +317,16 @@ def kv_rows_differ(var sa : Session; var sb : Session; c : Config; npos : int64)
     return (k = dk, v = dv)
 }
 
-//! `prompt` greedily continued `n_gen` ids through `generate` on a fresh session: the prompt's echo past its first id, then the
-//! continuation
+//! the K/V codec a test session on `tr` takes: the armed mirror's where the model holds no host plane (the device serves
+//! every call), else f32 - the CPU rails' exact reference
+def served_session_kv(tr : Model) : KVDtype => tr.planes_trimmed ? mirror_kv_dtype() : KVDtype.f32
+
+//! `prompt` greedily continued `n_gen` ids through `generate` on a fresh session (`served_session_kv`): the prompt's echo past
+//! its first id, then the continuation
 def greedy_gen(tr : Model; prompt : array<int64>; n_gen : int) : array<int64> {
     var out : array<int64>
     with_dasllama_jobque_() {
-        var s = make_run_state(tr.config)
+        var s = make_run_state(tr.config, served_session_kv(tr), served_session_kv(tr))
         delete out
         out <- generate(tr, s, prompt, length(prompt) + n_gen)
         delete s
@@ -626,8 +630,8 @@ def with_threaded_jobque(blk : block<void>) {
     set_target_chunk_work(prev_thresh)
 }
 
-//! llama2.c's stories15M.bin, loaded once and quantized to Q8_0 for `blk`'s cells, then deleted; a `backend` pinned for the
-//! load and the cells and cleared after. Skips off the JIT or without the file
+//! llama2.c's stories15M.bin, loaded once as Q8_0 for `blk`'s cells, then deleted; a `backend` pinned for the load and the
+//! cells and cleared after. Skips off the JIT or without the file
 def with_stories15m(t : T?; backend : string; blk : block<(var tr : Model) : void>) {
     return if (!jit_only(t))
     let path = path_join(llama2c_dir(), "stories15M.bin")
@@ -638,8 +642,7 @@ def with_stories15m(t : T?; backend : string; blk : block<(var tr : Model) : voi
     if (!empty(backend)) {
         pin_kernel_backend(backend)
     }
-    var tr <- load_checkpoint(path)
-    quantize_weights(tr)
+    var tr <- load_checkpoint(path, QuantMode.q8)
     invoke(blk, tr)
     if (!empty(backend)) {
         clear_kernel_backend_pin()

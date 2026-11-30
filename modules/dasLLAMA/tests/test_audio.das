@@ -6,6 +6,7 @@ options _dasllama_internal = true
 require dastest/testing_boost public
 require dasllama/dasllama_audio
 require dasllama/dasllama_tower
+require dasllama/dasllama_tower_image   // with_cpu_home_: a CPU image the cells load back by path, asked on the CPU home
 require dasllama/dasllama_math   // with_dasllama_jobque_
 require daslib/jobque_boost
 require daslib/fio
@@ -26,9 +27,11 @@ require dasllama/dasllama_gguf   // GGML_TYPE_*: the retyped carriers' tensor ty
 require _gguf_writer   // gguf_retyped_copy: the retyped carriers the kq planner refuses
 require dasllama/dasllama_kqformat   // kq_fmt_of_slot / kq_qsb: the poisoned kq leg's member planes
 require dasllama/dasllama_gemma4a
+require dasllama/dasllama_ple   // ple_host_gather_rows, ple_cpu_pre_rows: the E2B decoder's per-layer witnesses
 require dasllama/dasllama_canary
 require dasllama/dasllama_qwen3a
 require dasllama/dasllama_parakeet
+require dasllama/dasllama_rnnt   // with_rnnt_device_refusing: the seat a GPU flavor's named refusal is reached through
 require dasllama/dasllama_asr   // load_asr_model, asr_needs_mmproj: the facade's Parakeet GGUF route
 require dasllama/dasllama_gigaam
 require dasllama/dasllama_audio_io
@@ -241,7 +244,7 @@ def private finalize(var h : AudForm) {
 }
 
 //! One form of a chat tower mmproj, its block's form loader. `image_f32` is the tower's own load (`load_audio_tower`) on its
-//! exact lane's CPU image - every GPU tower knob off for the load, put back however it leaves - and `image_emb` the audio
+//! exact lane's CPU image - loaded on the CPU home (`with_cpu_home_`) - and `image_emb` the audio
 //! carrier's load (`load_audio_embedder`). Any other form is minted in memory (`mint_aud`) from `stg`, its own copy of the
 //! mmproj's staging on the lane it names: `_z<block>` zeroes the poison's blocks from that block on, `@dev` is the image
 //! flavor of the whisper-class tower's serving home.
@@ -258,11 +261,7 @@ def private aud_form(path, form : string; var stg : AudioTowerStaging) : AudForm
     if (f.lane == "emb") {
         h.e <- load_audio_embedder(path)
     } elif (f.lane == "f32") {
-        let knobs = gpu_knobs()
-        set_every_gpu_tower(false)
-        with_put_back($ {
-            set_gpu_knobs(knobs)
-        }) {
+        with_cpu_home_() {
             h.tw <- load_audio_tower(path, false)
         }
     } else {
@@ -449,8 +448,7 @@ def private ultravox_1b_tower(t : T?; tw : AudioTower) {
             mel.data[i] = 1.0
         }
         var enc <- make_encoder_state(tw)
-        with_gpu_knobs() {
-            set_every_gpu_tower(false)
+        with_cpu_home_() {
             with_dasllama_jobque_() {
                 audio_encode(tw, enc, mel)
             }
@@ -499,8 +497,7 @@ def private test_voxtral_tower(t : T?; tw : AudioTower) {
             mel.data[i] = 1.0
         }
         var enc <- make_encoder_state(tw)
-        with_gpu_knobs() {
-            set_every_gpu_tower(false)
+        with_cpu_home_() {
             with_dasllama_jobque_() {
                 audio_encode(tw, enc, mel)
             }
@@ -744,9 +741,8 @@ def private short_clip_leg(var k : ShortClipsKept; fam : TowerFamily; dev : bool
         var n_rows = 0l
         var s0 = GpuTowerCounters()
         var s1 = GpuTowerCounters()
-        with_gpu_knobs() {
+        with_tower_home(!dev) {   //! the CPU image's leg on the CPU home, in its own turn
             with_dasllama_jobque_() {
-                set_serving_gpu_tower(true, fam)
                 s0 = gpu_tower_counters(fam)
                 n_rows = invoke(encode, tw, st, clip, rows)
                 s1 = gpu_tower_counters(fam)
@@ -766,9 +762,8 @@ def private short_clip_leg(var k : ShortClipsKept; fam : TowerFamily; dev : bool
     if (dev) {
         var seed = 12345u
         var inscope noise <- [for (_i in range64(SHORT_CLIP_SAMPLES[length(SHORT_CLIP_SAMPLES) - 1])); short_clip_noise(seed)]
-        with_gpu_knobs() {
+        {
             with_dasllama_jobque_() {
-                set_serving_gpu_tower(true, fam)
                 invoke(encode, tw, st, noise, k.other)
             }
         }
@@ -961,9 +956,8 @@ def private test_parakeet_kq_metal_twin(t : T?; k : PkKept) {
 def private pk_cpu_rows(m : ParakeetModel; samples : array<float>) : array<float> {
     var out : array<float>
     var st = ParakeetState()
-    with_gpu_knobs() {
+    with_cpu_home_() {
         with_dasllama_jobque_() {
-            set_serving_gpu_tower(false, TowerFamily.parakeet)
             pk_twin_encode(m, st, samples, out)
         }
     }
@@ -971,11 +965,17 @@ def private pk_cpu_rows(m : ParakeetModel; samples : array<float>) : array<float
     return <- out
 }
 
-//! the encoder rows of `samples` through the image file `dlim`, mapped for the call alone; inside a job queue
+//! the encoder rows of `samples` through the CPU image file `dlim`, mapped for the call alone on the CPU home it serves; inside
+//! a job queue
 [cold_path]
 def private pk_image_file_rows(dlim : string; samples : array<float>) : array<float> {
-    var inscope m <- load_parakeet_model(dlim, true)
-    return <- pk_cpu_rows(m, samples)
+    var rows : array<float>
+    with_cpu_home_() {
+        var inscope m <- load_parakeet_model(dlim, true)
+        delete rows
+        rows <- pk_cpu_rows(m, samples)
+    }
+    return <- rows
 }
 
 [test(description = "A Parakeet image its host holds in memory loads from the bytes on the lane it was baked on and encodes jfk to the rows the image's file gives, with the file gone, and `load_asr_model` routes the bytes to parakeet; with its planes zeroed the load encodes other rows")]
@@ -987,8 +987,7 @@ def test_parakeet_from_memory(tst : T?) {
         let samples <- asr_samples(t, "jfk.wav")
         return if (empty(samples))
         with_dasllama_jobque_() {
-            with_gpu_knobs() {
-                set_serving_gpu_tower(false, TowerFamily.parakeet)   // the CPU image: the one an image in memory serves
+            with_cpu_home_() {
                 reset_parakeet_q8()   // the un-pinned load: the kq lane for this quantized carrier
                 let dlim = path_join(test_temp_dir(), "pk_memory.dlim")
                 var minted_kq = false
@@ -1158,6 +1157,29 @@ def private pk_retyped_refusal(name : string; retype : table<string; int>) : str
     }
 }
 
+[test(description = "With the device decode seat answering no (`with_rnnt_device_refusing`), a Parakeet load asked for a GPU home fails naming the family, the home and the reason - never the CPU image in its place; the control: with the seat serving, the same lane picks that home")]
+def test_parakeet_gpu_flavor_refused(t : T?) {
+    let home = parakeet_dev_flavor(true)
+    if (home == TowerDev.none) {
+        t |> skip("no GPU home serves parakeet on this box: nothing to refuse")
+        return
+    }
+    let control = panic_text() {
+        let picked = parakeet_dev_flavor(true)
+        t |> equal(picked, home, "the control: the seat serving, the q8 lane picks the {home} home")
+    }
+    t |> equal(control, "", "the control loads no refusal")
+    let path = path_join(whisper_dir(), "for-tests-ggml-parakeet-tdt.bin")
+    let why = panic_text() {
+        with_rnnt_device_refusing() {
+            var inscope m <- load_parakeet_model(path, true)
+        }
+    }
+    t |> success(find(why, "parakeet cannot load on the") >= 0 && find(why, "its device decode does not take the TDT head") >= 0,
+        "the load fails naming parakeet and the reason: '{why}'")
+    t |> equal(parakeet_dev_flavor(true), home, "the seat put back")
+}
+
 [test(description = "Over retyped copies of the Q4_K_M Parakeet carrier the kq planner refuses a Q5_1 seat, q in Q8_0 beside K-quant k and v, and one block's position linear in Q8_0, each by name, stages an unchanged copy, refuses a ggml bin, and the load tag is the kq lane's for a quantized GGUF asked for q8 un-pinned alone"), arch(at = "../ARCHITECTURE_MEDIA_ASR.md#parakeet-kq-seats")]
 def test_parakeet_kq_refusals(tst : T?) {
     let path = path_join(models_dir(), "parakeet-tdt-0.6b-v3-Q4_K_M.gguf")
@@ -1199,9 +1221,8 @@ def test_parakeet_kq_refusals(tst : T?) {
 def private pk_cpu_text(m : ParakeetModel; samples : array<float>) : string {
     var text = ""
     var st = ParakeetState()
-    with_gpu_knobs() {
+    with_cpu_home_() {
         with_dasllama_jobque_() {
-            set_serving_gpu_tower(false, TowerFamily.parakeet)
             parakeet_log_mel(samples, m, st)
             let tt = parakeet_encode(m, st)
             parakeet_tdt_decode(m, st, tt)
@@ -1282,8 +1303,7 @@ def test_parakeet_gguf_facade(tst : T?) {
         let samples <- asr_samples(t, "jfk.wav")
         return if (empty(samples))
         t |> success(!asr_needs_mmproj(path), "a Parakeet GGUF is a one-file carrier")
-        with_gpu_knobs() {
-            set_serving_gpu_tower(false, TowerFamily.parakeet)
+        with_cpu_home_() {
             reset_parakeet_q8()
             var inscope am <- load_asr_model(path)
             t |> success(am.kind == AsrKind.parakeet && am.pk.kq_lane && am.pk.dev_backend == TowerDev.none, "the GGUF routes to parakeet on the kq lane's CPU image")
@@ -1293,9 +1313,11 @@ def test_parakeet_gguf_facade(tst : T?) {
             let img = "{path}.{PARAKEET_KQ_TAG}.dlim"
             var fs : FStat
             if (stat(img, fs) && fs.is_reg) {
-                var inscope im <- load_asr_model(img)
-                t |> success(im.kind == AsrKind.parakeet && im.pk.kq_lane, "the image routes by its tag to the kq lane")
-                t |> equal(pk_cpu_text(im.pk, samples), text, "the image by path transcribes as the load that minted it")
+                with_cpu_home_() {   // the kq lane's CPU image, asked on the home it serves
+                    var inscope im <- load_asr_model(img)
+                    t |> success(im.kind == AsrKind.parakeet && im.pk.kq_lane, "the image routes by its tag to the kq lane")
+                    t |> equal(pk_cpu_text(im.pk, samples), text, "the image by path transcribes as the load that minted it")
+                }
             } else {
                 t |> skip("no prepared image beside the carrier (the image rail is off)")
             }
@@ -1478,6 +1500,17 @@ def private finalize(var h : G4aForm) {
     delete h.asr
 }
 
+//! `body` where the `image_asr` form's oracle pair lives: the Metal home on a das_metal build, else the CPU home in its own
+//! turn (`with_cpu_home_`: the decoder and the tower) - the discrete homes' trimmed decoder serves
+//! no f32 K/V session
+def private g4a_oracle_home(body : block<() : void>) {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        invoke(body)
+    } else {
+        with_cpu_home_(body)
+    }
+}
+
 //! whether the form `f` is the ASR facade's two-file load
 def private g4a_form_asr(f : TowerForm) : bool
     => f.image && (f.lane == "asr" || f.lane == "asrdev" || f.lane == "asrq8" || f.lane == "asrf32")
@@ -1489,8 +1522,9 @@ def private g4a_form_asr(f : TowerForm) : bool
 //! and `image_asr` the ASR facade's two-file load with `decoder`
 //! (`load_asr_model`, which sniffs the pair's route and bakes each
 //! file's image), each with the family's lane pin unset, as the run's
-//! knobs route it, the facade's load keeping the host planes its f32
-//! K/V cells read; `image_asrdev` is the facade's load with gemma4a's
+//! knobs route it - on a discrete build the CPU home's load
+//! (`g4a_oracle_home`), the f32 K/V parity rail its cells pin
+//! being the CPU rails'; `image_asrdev` is the facade's load with gemma4a's
 //! serving tower knob on for the load, which the load's flavor pick
 //! reads; `image_asrq8` and `image_asrf32` the facade's load with the
 //! lane pinned to q8 or to f32 - the knobs and the pin put back
@@ -1510,24 +1544,20 @@ def private gemma4a_form(path, form, decoder : string; var stg : Gemma4aStaging)
         h.e.gemma4a <- mint_g4a(stg, f.zero_block, tower_form_dev_of(f, TowerFamily.gemma4a))
         return <- h
     }
-    let knobs = gpu_knobs()
-    let planes = host_planes_pin()
     reset_gemma4a_q8()
     if (f.lane == "asrq8" || f.lane == "asrf32") {
         set_gemma4a_q8(f.lane == "asrq8")
     }
     if (f.lane == "asrdev") {
-        set_serving_gpu_tower(true, TowerFamily.gemma4a)
-    }
-    if (f.lane == "asr" || f.lane == "asrq8" || f.lane == "asrf32") {
-        set_host_planes(true)   //! its cells ride the f32 K/V CPU rail: a load onto a discrete home keeps no plane on the host
     }
     with_put_back($ {
         reset_gemma4a_q8()
-        set_gpu_knobs(knobs)
-        restore_host_planes(planes)
     }) {
-        if (g4a_form_asr(f)) {
+        if (f.lane == "asr") {
+            g4a_oracle_home() {
+                h.asr <- load_asr_model(path_join(models_dir(), decoder), path)
+            }
+        } elif (g4a_form_asr(f)) {
             h.asr <- load_asr_model(path_join(models_dir(), decoder), path)
         } else {
             h.e <- load_audio_embedder(path)
@@ -1705,17 +1735,14 @@ def private test_canary_metal_holds_no_rows(t : T?; enc : CanaryEncoder) {
         var inscope samples <- asr_samples(t, "jfk.wav")
         return if (empty(samples))
         with_dasllama_jobque_() {
-            with_gpu_knobs() {
-                set_metal_tower(true)
-                var st = CanaryState()
-                let e0 = metal_tower_stats()
-                canary_log_mel(enc, samples, st)
-                canary_encode(enc, st)
-                t |> equal(metal_tower_stats().encodes - e0.encodes, 1l, "the encode served on the device")
-                t |> equal(metal_tower_held_rows_elems(), 0l, "no rows held past it")
-                delete st
-                metal_tower_shutdown()
-            }
+            var st = CanaryState()
+            let e0 = metal_tower_stats()
+            canary_log_mel(enc, samples, st)
+            canary_encode(enc, st)
+            t |> equal(metal_tower_stats().encodes - e0.encodes, 1l, "the encode served on the device")
+            t |> equal(metal_tower_held_rows_elems(), 0l, "no rows held past it")
+            delete st
+            metal_tower_shutdown()
         }
     }
 }
@@ -1780,8 +1807,8 @@ def private q3a_form_asr(f : TowerForm) : bool
 
 //! One form of the Qwen3-ASR mmproj, its block's form loader.
 //! `image_f32` is the tower's own load (`load_qwen3a_tower`) on the
-//! exact lane's CPU image: the lane pinned and every GPU tower knob
-//! off for the load, put back however it leaves; `image` that load
+//! exact lane's CPU image: the lane pinned and the load on the
+//! CPU home, put back however it leaves; `image` that load
 //! with no lane pinned and the serving GPU tower on. `image_asrq8`
 //! and
 //! `image_asrf32` are the ASR facade's two-file load with
@@ -1811,13 +1838,9 @@ def private qwen3a_form(path, form : string; var stg : Qwen3aStaging) : Q3aForm 
         }
         return <- h
     }
-    let knobs = gpu_knobs()
     if (empty(f.lane)) {
         reset_qwen3a_q8()
-        set_serving_gpu_tower(true, TowerFamily.qwen3a)
-        with_put_back($ {
-            set_gpu_knobs(knobs)
-        }) {
+        {
             h.tw <- load_qwen3a_tower(path)
         }
         return <- h
@@ -1825,13 +1848,13 @@ def private qwen3a_form(path, form : string; var stg : Qwen3aStaging) : Q3aForm 
     if (f.lane != "f32") {
         panic("the qwen3a tests: '{form}' names no load of the image rail")
     }
-    set_every_gpu_tower(false)
     set_qwen3a_q8(false)
     with_put_back($ {
         reset_qwen3a_q8()
-        set_gpu_knobs(knobs)
     }) {
-        h.tw <- load_qwen3a_tower(path)
+        with_cpu_home_() {
+            h.tw <- load_qwen3a_tower(path)
+        }
     }
     return <- h
 }
@@ -1867,10 +1890,10 @@ def private q3a_leg_state(tw : Qwen3aTower) : Q3aLegState {
     return <- s
 }
 
-//! the device leg (the knob on) encodes the device mel's `dev_win`, the CPU legs the CPU mel's `win`
+//! the device leg (no CPU home asked) encodes the device mel's `dev_win`, the CPU legs the CPU mel's `win`
 [cold_path]
 def private q3a_twin_encode(tw : Qwen3aTower; var s : Q3aLegState; win, dev_win : MelChunk; var out : array<float>) : int64 {
-    if (serving_gpu_tower(TowerFamily.qwen3a)) {
+    if (!cpu_flavor_pinned()) {
         qwen3a_encode(tw, s.enc, s.conv, dev_win)
     } else {
         qwen3a_encode(tw, s.enc, s.conv, win)
@@ -1925,18 +1948,16 @@ struct private Q3aKept {
     exact : ExactFlavorKept
 }
 
-// jfk's log-mel on qwen3a's discrete home against the CPU's, both kept for every leg of the twin: the knob-off mel ran on
+// jfk's log-mel on qwen3a's discrete home against the CPU's, both kept for every leg of the twin: the CPU-home mel ran on
 // the CPU, the device mel served with no decline within 1e-3 of it, and the storage-range seam (`q3a_mel_range_legs`).
 [cold_path]
 def private q3a_mel_leg(t : T?; tw : Qwen3aTower; var k : Q3aKept) {
     let samples <- load_audio_16k_mono(asr_clip("jfk.wav"))
-    with_gpu_knobs() {
-        set_serving_gpu_tower(false, TowerFamily.qwen3a)
+    {
         let m0 = gpu_tower_counters(TowerFamily.qwen3a)
-        var mel <- log_mel_qwen3a(samples, tw.core.n_mel)
+        var mel <- cpu_flavor_value() $ { return <- log_mel_qwen3a(samples, tw.core.n_mel) }
         let m1 = gpu_tower_counters(TowerFamily.qwen3a)
-        t |> equal(m1.mels - m0.mels, 0l, "qwen3a jfk mel: the knob-off mel ran on the CPU (mels delta)")
-        set_serving_gpu_tower(true, TowerFamily.qwen3a)
+        t |> equal(m1.mels - m0.mels, 0l, "qwen3a jfk mel: the CPU-home mel ran on the CPU (mels delta)")
         var dev_mel <- log_mel_qwen3a(samples, tw.core.n_mel)
         let m2 = gpu_tower_counters(TowerFamily.qwen3a)
         t |> equal(m2.mels - m1.mels, 1l, "qwen3a jfk mel: the device mel served (mels delta)")
@@ -2017,7 +2038,7 @@ def private q3a_window_held(t : T?; w : Q3aWindowKept) {
         front_served(t, tag, legs.dev.convs - legs.pre.convs, n_chunks, legs.dev.declines - legs.cpu.declines)
         t |> equal(legs.dev.encodes - legs.pre.encodes, 1l, "{tag}: the block loop served the window")
     }
-    t |> equal(w.tail, 1l, "{tag}: the projector ran on the device behind the device leg's blocks and on neither knob-off leg (tail encodes delta)")
+    t |> equal(w.tail, 1l, "{tag}: the projector ran on the device behind the device leg's blocks and on neither CPU-home leg (tail encodes delta)")
 }
 
 // Qwen3-ASR on the discrete home, after its mmproj's block: front, blocks and projector on windows 0 and the tail within
@@ -2156,17 +2177,19 @@ def test_qwen3a_carrier(t : T?) {
                 @@q3a_q8_words_leg)
             return
         }
-        if (form == "q8" || form == "f32") {
-            tower_cell(t, "qwen3a tower: the {form} form's rail on jfk window 0", h.tw, rows,
-                @@q3a_q8_rows_leg)
-        }
-        if (form == "q8@dev") {
-            tower_cell(t, "{Q3A}: jfk's log-mel on the discrete home's mel seat against the CPU's, the {form} form's",
-                h.tw, kept, @@q3a_mel_leg)
-        }
-        if (discrete_on) {
-            tower_cell(t, "{Q3A}: the discrete twin, the {form} form's legs", h.tw, kept,
-                @@q3a_twin_leg)
+        with_image_home(h.tw.core.dev_backend) {   //! a CPU image's cells on the CPU home, a CUDA or Vulkan image's under the ask
+            if (form == "q8" || form == "f32") {
+                tower_cell(t, "qwen3a tower: the {form} form's rail on jfk window 0", h.tw, rows,
+                    @@q3a_q8_rows_leg)
+            }
+            if (form == "q8@dev") {
+                tower_cell(t, "{Q3A}: jfk's log-mel on the discrete home's mel seat against the CPU's, the {form} form's",
+                    h.tw, kept, @@q3a_mel_leg)
+            }
+            if (discrete_on) {
+                tower_cell(t, "{Q3A}: the discrete twin, the {form} form's legs", h.tw, kept,
+                    @@q3a_twin_leg)
+            }
         }
     }
     if (ran && empty(ab_why)) {
@@ -2193,15 +2216,12 @@ def test_log_mel_chunks_gpu(t : T?) {
             return if (!jit_only(t))
             var inscope samples <- [for (i in range(16000 * 5)); 0.3 * sin(float(i) * 0.05) + 0.1 * sin(float(i) * 0.31)]
             var inscope other <- [for (i in range(16000 * 5)); 0.3 * sin(float(i) * 0.11)]
-            let was = metal_tower_knob()
             with_dasllama_jobque_() {
-                set_metal_tower(false)
                 let m0 = metal_tower_mel_encodes()
-                var inscope cpu <- log_mel_chunks(samples, 128l)
-                t |> equal(metal_tower_mel_encodes() - m0, 0l, "tower off: the CPU spectrum")
-                set_metal_tower(true)
+                var inscope cpu <- cpu_flavor_value() $ { return <- log_mel_chunks(samples, 128l) }
+                t |> equal(metal_tower_mel_encodes() - m0, 0l, "the CPU home: the CPU spectrum")
                 var inscope dev <- log_mel_chunks(samples, 128l)
-                t |> equal(metal_tower_mel_encodes() - m0, 1l, "tower on: one device mel a clip")
+                t |> equal(metal_tower_mel_encodes() - m0, 1l, "the Metal home: one device mel a clip")
                 var inscope dev2 <- log_mel_chunks(other, 128l)
                 var inscope m80 <- log_mel_chunks(samples, 80l)
                 t |> equal(metal_tower_mel_encodes() - m0, 2l, "an 80-mel call is off the seat's lattice: the CPU serves it")
@@ -2213,7 +2233,6 @@ def test_log_mel_chunks_gpu(t : T?) {
                     t |> success(ctl > 1e-3, "another clip's mel lands outside the bar (max diff {ctl}) - the control")
                 }
             }
-            set_metal_tower(was)
         }
     }
 }
@@ -2246,8 +2265,7 @@ def private test_encoder_oracle(t : T?; tw : AudioTower) {
         mel.data[i] = 1.0
     }
     var enc <- make_encoder_state(tw)
-    with_gpu_knobs() {
-        set_every_gpu_tower(false)
+    with_cpu_home_() {
         with_dasllama_jobque_() {
             audio_encode(tw, enc, mel)
         }
@@ -2396,11 +2414,7 @@ let private PK_DEVICE_PLOG_BAR = 1e-4   //!< the device decode's plog off the CP
 def private pk_decode_dev_legs(t : T?; m : ParakeetModel; var k : PkKept) {
     let q8 = m.q8
     let home = serving_tower_dev(TowerFamily.parakeet)
-    var dev = TowerDev.none
-    with_gpu_knobs() {
-        set_serving_gpu_tower(true, TowerFamily.parakeet)
-        dev = parakeet_dev_flavor(q8)
-    }
+    let dev = parakeet_dev_flavor(q8)
     t |> equal(dev, home, "parakeet {k.tag}: the serving tower flavors the lane its chain serves")
     return if (dev == TowerDev.none)
     let projected = m.q8 && !m.jenc_exact ? 0l : 1l
@@ -2414,8 +2428,7 @@ def private pk_decode_dev_legs(t : T?; m : ParakeetModel; var k : PkKept) {
         continue if (rnnt_seat_skip(t, tag))
         var inscope samples <- load_audio_16k_mono(wav)
         var d = RnntDecodeTwin(tag = tag, q8 = q8, cpu_q8 = q8 && !m.jenc_exact)
-        with_gpu_knobs() {
-            set_serving_gpu_tower(true, TowerFamily.parakeet)
+        {
             var st = ParakeetState()
             parakeet_log_mel(samples, m, st)
             d.tt = parakeet_encode(m, st)
@@ -2439,8 +2452,7 @@ def private pk_decode_dev_legs(t : T?; m : ParakeetModel; var k : PkKept) {
 def private pk_decode_cpu_legs(t : T?; mc : ParakeetModel; var k : PkKept) {
     for (d in k.decode) {
         continue if (d.cpu_q8 != mc.q8 || d.legs != 1)
-        with_gpu_knobs() {
-            set_serving_gpu_tower(true, TowerFamily.parakeet)
+        {
             var stc = ParakeetState()
             rnnt_decode_cpu_legs(t, "test_audio: {d.tag}", d) $(rows; tt; var toks) {
                 stc.x := rows
@@ -2503,28 +2515,30 @@ def test_parakeet_carrier_v2(t : T?) {
     add_served_forms(t, forms, PK_V2, ["q8"], either)
     forms |> push("f32")
     let ran = with_model_once_at(t, "audio", "ggml-parakeet-tdt-0.6b-v2-f32.bin", forms, whisper_dir(), @@parakeet_stage_key, @@parakeet_stage, @@parakeet_form) $(var m; form) {
-        parakeet_form_is(t, PK_V2, form, m)
-        kept.form = form
-        let f = parakeet_form_of(form)
-        if (form == "image") {
-            tower_cell(t, "parakeet-TDT greedy on jfk.wav is token-for-token with parakeet-cli", m, kept.oracle, @@test_parakeet_oracle)
-            return
-        }
-        if (form == "f32") {
-            tower_cell(t, "parakeet-TDT v2: jfk's tokens on the other weight lane", m, kept.oracle, @@parakeet_other_lane_leg)
-        }
-        if (discrete_on) {
-            tower_cell(t, "{PK_V2}: the discrete twin, the {form} form's legs", m.pk, kept, @@pk_twin_leg)
-            if (f.lane == "q8" && f.zero_block < 0l) {
-                tower_cell(t, "{PK_V2}: the short clips, the {form} form's leg", m.pk, kept, @@pk_short_clip_leg)
+        with_image_home(m.pk.dev_backend) {
+            parakeet_form_is(t, PK_V2, form, m)
+            kept.form = form
+            let f = parakeet_form_of(form)
+            if (form == "image") {
+                tower_cell(t, "parakeet-TDT greedy on jfk.wav is token-for-token with parakeet-cli", m, kept.oracle, @@test_parakeet_oracle)
+                return
             }
-        }
-        if (decode_on && f.zero_block < 0l) {
-            tower_cell(t, "parakeet v2: the TDT decode twin, the {form} form's legs", m.pk, kept, @@pk_decode_legs)
-        }
-        if (form == "f32@dev" && empty(metal_build_why())) {
-            coverage_tower_parakeet_metal(t,
-                "parakeet v2: the kernel census's jfk on the Metal exact image", m.pk)
+            if (form == "f32") {
+                tower_cell(t, "parakeet-TDT v2: jfk's tokens on the other weight lane", m, kept.oracle, @@parakeet_other_lane_leg)
+            }
+            if (discrete_on) {
+                tower_cell(t, "{PK_V2}: the discrete twin, the {form} form's legs", m.pk, kept, @@pk_twin_leg)
+                if (f.lane == "q8" && f.zero_block < 0l) {
+                    tower_cell(t, "{PK_V2}: the short clips, the {form} form's leg", m.pk, kept, @@pk_short_clip_leg)
+                }
+            }
+            if (decode_on && f.zero_block < 0l) {
+                tower_cell(t, "parakeet v2: the TDT decode twin, the {form} form's legs", m.pk, kept, @@pk_decode_legs)
+            }
+            if (form == "f32@dev" && empty(metal_build_why())) {
+                coverage_tower_parakeet_metal(t,
+                    "parakeet v2: the kernel census's jfk on the Metal exact image", m.pk)
+            }
         }
     }
     return if (!ran)
@@ -2556,22 +2570,24 @@ def test_parakeet_carrier_v3(t : T?) {
     add_served_forms(t, forms, PK_V3, ["q8"], decode_why)
     forms |> push("f32")
     let ran = with_model_once_at(t, "audio", "ggml-parakeet-tdt-0.6b-v3-f32.bin", forms, whisper_dir(), @@parakeet_stage_key, @@parakeet_stage, @@parakeet_form) $(var m; form) {
-        parakeet_form_is(t, PK_V3, form, m)
-        kept.form = form
-        let f = parakeet_form_of(form)
-        if (form == "image") {
-            tower_cell(t, "parakeet-TDT v3 (25-lang) greedy on jfk.wav is token-for-token with parakeet-cli", m, @@test_parakeet_v3_oracle)
-            return
-        }
-        if (form == "f32") {
-            tower_cell(t, "parakeet-TDT 0.6B v3: the f32 ggml bin's rows and transcript on jfk, the F32 GGUF's reference", m.pk, kept, @@pk_bin_carrier_leg)
-            tower_cell(t, "{PK_V3}: jfk on the exact lane, the q8_0 bin's reference text", m, kept.text, @@parakeet_f32_text_leg)
-        }
-        if (metal_on) {
-            tower_cell(t, "{PK_V3}: the Metal twin, the {form} form's legs", m.pk, kept, @@pk_twin_leg)
-        }
-        if (decode_on && f.zero_block < 0l) {
-            tower_cell(t, "parakeet v3: the TDT decode twin, the {form} form's legs", m.pk, kept, @@pk_decode_legs)
+        with_image_home(m.pk.dev_backend) {
+            parakeet_form_is(t, PK_V3, form, m)
+            kept.form = form
+            let f = parakeet_form_of(form)
+            if (form == "image") {
+                tower_cell(t, "parakeet-TDT v3 (25-lang) greedy on jfk.wav is token-for-token with parakeet-cli", m, @@test_parakeet_v3_oracle)
+                return
+            }
+            if (form == "f32") {
+                tower_cell(t, "parakeet-TDT 0.6B v3: the f32 ggml bin's rows and transcript on jfk, the F32 GGUF's reference", m.pk, kept, @@pk_bin_carrier_leg)
+                tower_cell(t, "{PK_V3}: jfk on the exact lane, the q8_0 bin's reference text", m, kept.text, @@parakeet_f32_text_leg)
+            }
+            if (metal_on) {
+                tower_cell(t, "{PK_V3}: the Metal twin, the {form} form's legs", m.pk, kept, @@pk_twin_leg)
+            }
+            if (decode_on && f.zero_block < 0l) {
+                tower_cell(t, "parakeet v3: the TDT decode twin, the {form} form's legs", m.pk, kept, @@pk_decode_legs)
+            }
         }
     }
     if (ran && decode_on) {
@@ -2584,8 +2600,10 @@ def test_parakeet_carrier_v3(t : T?) {
         serving_tower_shutdown(TowerFamily.parakeet)
     }
     with_model_once_at(t, "audio", "ggml-parakeet-tdt-0.6b-v3-q8_0.bin", ["f32"], whisper_dir(), @@parakeet_stage_key, @@parakeet_stage, @@parakeet_form) $(var m8; form8) {
-        parakeet_form_is(t, PK_V3_Q8_0, form8, m8)
-        tower_cell(t, "ggml-parakeet-tdt-0.6b-v3-q8_0.bin: a q8_0 bin loads and reads jfk as the f32 bin does", m8, kept.text, @@test_parakeet_q8_0_file)
+        with_image_home(m8.pk.dev_backend) {
+            parakeet_form_is(t, PK_V3_Q8_0, form8, m8)
+            tower_cell(t, "ggml-parakeet-tdt-0.6b-v3-q8_0.bin: a q8_0 bin loads and reads jfk as the f32 bin does", m8, kept.text, @@test_parakeet_q8_0_file)
+        }
     }
     with_model_once(t, "audio", "parakeet-tdt-0.6b-v3-F32.gguf", ["f32"], @@parakeet_stage_key, @@parakeet_stage, @@parakeet_form) $(var mg; formg) {
         parakeet_form_is(t, PK_F32, formg, mg)
@@ -2652,8 +2670,7 @@ def private canary_encoder_block(t : T?; var dec : Model?) {
     kept.clips.tag = "canary"
     var walk_form = ""
     if (dec != null) {
-        with_gpu_knobs() {
-            set_serving_gpu_tower(true, TowerFamily.canary)
+        {
             reset_canary_enc_q8()
             let q8 = canary_enc_serves_q8()
             if (canary_dev_flavor(q8) == TowerDev.none) {
@@ -2811,11 +2828,17 @@ def private g4a_q8_words_leg(t : T?; m : AsrModel; var k : AsrWordsKept) {
     } else {
         t |> success(!m.g4a.q8, "leg B tower is on the f32 rail")
     }
+    let host0 = ple_host_gather_rows()
+    let cpu0 = ple_cpu_pre_rows()
     asr_words_leg(t, m, "", k.form == "image_asrq8", k)
+    if (m.dec.planes_trimmed) {   //! the discrete decoder's media span takes its per-layer rows off the device's table
+        t |> equal(ple_host_gather_rows() - host0, 0l, "the trimmed decoder's prompts gathered no per-layer row on the host")
+        t |> equal(ple_cpu_pre_rows() - cpu0, 0l, "the trimmed decoder's prompts ran no CPU per-layer pre-step")
+    }
 }
 
 // The gemma-4 E2B mmproj's audio tower, one block; E2B's audio embedder is square on the encoder's 1536.
-[test(description = "mmproj-gemma-4-E2B-it-bf16.gguf loads its audio tower once a form. The carrier's load probes and loads as gemma4a at width 1536 and pads a sub-frame clip to one soft token, and a CURRENT gemma4a .dlim routes on its baked tag - the one the load baked beside the mmproj, and one minted into the scratch directory. The ASR facade's two-file load pairs it with gemma-4-E2B-it-Q8_0.gguf: on the f32 KV rail the pair transcribes gemma4a_test2.wav with the first 40 token ids of llama-mtmd-cli's greedy output, the confident prefix before its own near-tie, with a flat heap across reuse. On a form minted in memory the log-mel of jfk computed twice on one reused state is bit-identical, and under it gemma-4-E2B-it-Q4_K_M.gguf loads once: gemma4a rows on a plain chat append across clips, prefill as head plus rows plus tail and are consumed by the turn, while rows of the wrong length or beside a queued image panic. On the Metal Conformer chain the encoder serves every block on the q8 slab within the three-way bar on jfk, a poison exceeds it, and the exact f16 lane holds its bar. On the discrete home it stays within the three-way bar the CPU q8 chain sets against the exact chain on jfk, across regrown and fresh residencies, a zeroed-blocks poison exceeds it, the exact lane holds its bar, and clips of 320 to 1600 samples serve as one device encode with no decline within SHORT_CLIP_BAR of the CPU image's rows, a noise clip outside it. The pair transcribing jfk through the q8 tower yields the same word list as through the f32 tower, punctuation aside, while jfk with its second half silenced through the q8 tower reads other words")]
+[test(description = "mmproj-gemma-4-E2B-it-bf16.gguf loads its audio tower once a form. The carrier's load probes and loads as gemma4a at width 1536 and pads a sub-frame clip to one soft token, and a CURRENT gemma4a .dlim routes on its baked tag - the one the load baked beside the mmproj, and one minted into the scratch directory. The ASR facade's two-file load pairs it with gemma-4-E2B-it-Q8_0.gguf: on the f32 KV rail the pair transcribes gemma4a_test2.wav with the first 40 token ids of llama-mtmd-cli's greedy output, the confident prefix before its own near-tie, with a flat heap across reuse. On a form minted in memory the log-mel of jfk computed twice on one reused state is bit-identical, and under it gemma-4-E2B-it-Q4_K_M.gguf loads once: gemma4a rows on a plain chat append across clips, prefill as head plus rows plus tail and are consumed by the turn, while rows of the wrong length or beside a queued image panic. On the Metal Conformer chain the encoder serves every block on the q8 slab within the three-way bar on jfk, a poison exceeds it, and the exact f16 lane holds its bar. On the discrete home it stays within the three-way bar the CPU q8 chain sets against the exact chain on jfk, across regrown and fresh residencies, a zeroed-blocks poison exceeds it, the exact lane holds its bar, and clips of 320 to 1600 samples serve as one device encode with no decline within SHORT_CLIP_BAR of the CPU image's rows, a noise clip outside it. The pair transcribing jfk through the q8 tower yields the same word list as through the f32 tower, punctuation aside, while jfk with its second half silenced through the q8 tower reads other words; a planes-trimmed discrete decoder takes the media span's per-layer rows off its device table, gathering none on the host")]
 def test_gemma4a_carrier_e2b(t : T?) {
     return if (!family_on(t, "gemma4a"))
     var inscope kept = EncTwinKept(want_proj = 1536l)
@@ -2847,7 +2870,9 @@ def test_gemma4a_carrier_e2b(t : T?) {
             return
         }
         if (form == "image_asr") {
-            tower_cell(t, "Gemma-4 E2B audio greedy is token-for-token with llama-mtmd-cli (confident prefix)", h.asr, @@test_gemma4a_audio_oracle)
+            g4a_oracle_home() {
+                tower_cell(t, "Gemma-4 E2B audio greedy is token-for-token with llama-mtmd-cli (confident prefix)", h.asr, @@test_gemma4a_audio_oracle)
+            }
             return
         }
         if (form == "image_asrq8" || form == "image_asrf32") {
@@ -2856,15 +2881,17 @@ def test_gemma4a_carrier_e2b(t : T?) {
                 @@g4a_q8_words_leg)
             return
         }
-        if (form == policy) {
-            tower_cell(t, "gemma4a log-mel is bit-identical across calls on one reused state", h.e.gemma4a, @@test_mel_state_reuse_deterministic)
-            g4a_e2b_q4_decoder(t, h.e)
-        }
-        g4a_twin_cells(t, G4A_E2B, form, h.e.gemma4a, kept, metal_on, discrete_on, true)
-        if (metal_on && form == "f32@dev") {
-            coverage_tower_gemma4a_metal(t,
-                "gemma4a E2B: the kernel census's jfk on the exact lane's Metal image",
-                h.e.gemma4a)
+        with_image_home(h.e.gemma4a.dev_backend) {   //! a CPU image's cells on the CPU home, a CUDA or Vulkan image's under the ask
+            if (form == policy) {
+                tower_cell(t, "gemma4a log-mel is bit-identical across calls on one reused state", h.e.gemma4a, @@test_mel_state_reuse_deterministic)
+                g4a_e2b_q4_decoder(t, h.e)
+            }
+            g4a_twin_cells(t, G4A_E2B, form, h.e.gemma4a, kept, metal_on, discrete_on, true)
+            if (metal_on && form == "f32@dev") {
+                coverage_tower_gemma4a_metal(t,
+                    "gemma4a E2B: the kernel census's jfk on the exact lane's Metal image",
+                    h.e.gemma4a)
+            }
         }
     }
     t |> run("an E2B gemma4a image minted for this box into the scratch directory reads CURRENT and maps by the direct route") @(t : T?) {

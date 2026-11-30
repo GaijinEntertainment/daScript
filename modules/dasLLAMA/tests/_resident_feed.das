@@ -35,6 +35,7 @@ require dasllama/dasllama_gguf   // parse_gguf_meta
 require daslib/fio   // fopen, fmap
 require daslib/f16_cvt   // f16_to_f32: the stored f16 rows' distance
 require math   // abs
+require daslib/rtti   // this_context().last_exception: a panic inside `with_rdec_draft_unset` raised again
 
 //! the served tile arm, so a red names which prefill tile it came from
 def tile_arm_tag() : string {
@@ -198,11 +199,9 @@ def cuda_model_path(t : T?; file : string) : string {
     return resident_ready(t, path) ? path : ""
 }
 
-//! the levers a resident load pins, as the cell found them: the whole-model route's lever (never `gpu_want_resident`, which
-//! folds the environment's knob in and would pin the lever off under DASLLAMA_GPU_RESIDENT=0), the mirror regions asked
+//! the levers a resident load pins, as the cell found them: the mirror regions asked
 //! for, the context pins, the host-layers pin, the prompt-window pin, and the Vulkan fuse pin where the module exists
 struct ResidentLevers {
-    route : bool
     regions : int64
     ctx_max : int64
     ctx_strict : bool
@@ -214,7 +213,7 @@ struct ResidentLevers {
 
 def resident_levers() : ResidentLevers {
     let pins = gpu_ctx_pins()
-    var l = ResidentLevers(route = gpu_resident_route_lever(), regions = gpu_resident_regions_want(), ctx_max = pins.ctx_max, ctx_strict = pins.strict,
+    var l = ResidentLevers(regions = gpu_resident_regions_want(), ctx_max = pins.ctx_max, ctx_strict = pins.strict,
                            host_layers = gpu_host_layers_pin(), pf_rows = pf_window_rows_pin(), fuse = -1,
                            block_rounds = gpu_resident_block_rounds_want())
     static_if (typeinfo builtin_module_exists(vulkan)) {
@@ -224,7 +223,6 @@ def resident_levers() : ResidentLevers {
 }
 
 def restore_resident_levers(l : ResidentLevers) {
-    set_gpu_resident_route(l.route)
     set_gpu_resident_regions_(l.regions)
     set_gpu_ctx_max(l.ctx_max)
     set_gpu_ctx_strict(l.ctx_strict)
@@ -237,31 +235,27 @@ def restore_resident_levers(l : ResidentLevers) {
 }
 
 //! the streamed prompt's levers the host-experts cells pin, as a cell found them (`restore_stream_pins`): the prompt stream, the
-//! rare rail's arena, the meet's host share, the pool's DMA fill and share, the decode meet, the rare rail's one-pass and batched
-//! arms, and the tier want's slot ask; a file pins the subset its cells shape and puts every lever back through the one record
+//! meet's host share, the pool's DMA fill and share, the decode meet, the rare rail's batched arm, and the tier want's slot ask;
+//! a file pins the subset its cells shape and puts every lever back through the one record
 struct StreamPins {
     pf_stream : int
-    arena : int
     host_first : int64
     hot_dma : int
     hot_share : float
     dec_meet : int
-    onepass : int
     batched : int
     heat : int64
 }
 
-def stream_pins() : StreamPins => StreamPins(pf_stream = gpu_want_pf_stream_pin(), arena = rare_arena_pin(), host_first = moe_host_first_pin(),
-    hot_dma = gpu_hot_dma_pin(), hot_share = gpu_hot_share_pin(), dec_meet = gpu_dec_meet_pin(), onepass = rare_onepass_pin(), batched = rare_batched_pin(), heat = g_gpu_want.heat)
+def stream_pins() : StreamPins => StreamPins(pf_stream = gpu_want_pf_stream_pin(), host_first = moe_host_first_pin(),
+    hot_dma = gpu_hot_dma_pin(), hot_share = gpu_hot_share_pin(), dec_meet = gpu_dec_meet_pin(), batched = rare_batched_pin(), heat = g_gpu_want.heat)
 
 def restore_stream_pins(was : StreamPins) {
     set_gpu_want_pf_stream(was.pf_stream)
-    set_rare_arena(was.arena)
     set_moe_host_first(was.host_first)
     set_gpu_hot_dma(was.hot_dma)
     set_gpu_hot_share(was.hot_share)
     set_gpu_dec_meet(was.dec_meet)
-    set_rare_onepass(was.onepass)
     set_rare_batched(was.batched)
     want_heat(was.heat)
 }
@@ -275,18 +269,13 @@ def want_heat(slots : int64) {
 
 //! the streamed prompt's pins a host-experts cell takes, the levers
 //! as found returned (`restore_stream_pins`): the meet's host share
-//! `host_first`, the prompt stream and the rare rail's arena where
-//! `pf_stream` and `arena` are 0 or 1, and under `plain_steps` the
-//! fed steps on the plain rail - the pool's DMA fill, no decode meet,
-//! no heat slot
-def pin_stream(host_first : int64; pf_stream : int = -1; arena : int = -1;
-               plain_steps : bool = true) : StreamPins {
+//! `host_first`, the prompt stream where `pf_stream` is 0 or 1, and
+//! under `plain_steps` the fed steps on the plain rail - the pool's
+//! DMA fill, no decode meet, no heat slot
+def pin_stream(host_first : int64; pf_stream : int = -1; plain_steps : bool = true) : StreamPins {
     let was = stream_pins()
     if (pf_stream >= 0) {
         set_gpu_want_pf_stream(pf_stream)
-    }
-    if (arena >= 0) {
-        set_rare_arena(arena)
     }
     set_moe_host_first(host_first)
     if (plain_steps) {
@@ -512,7 +501,6 @@ def private load_resident_by(path : string; regions, strict_ctx, host_layers : i
         set_gpu_ctx_strict(true)
     }
     set_gpu_host_layers(host_layers)
-    set_gpu_resident_route(true)
     var tr <- Model()
     if (how == ResidentLoad.image) {
         tr <- load_model_cached(path, QuantMode.q8)
@@ -668,6 +656,24 @@ def draft_from(tr : Model; var s : Session; tok, row : int64; h0 : array<float>)
     copy_floats(h0, 0l, s.mtp_h, 0l, long_length(h0))
     forward_mtp(tr, s, tok, row)
     return <- Draft(logits <- [for (x in s.logits); x], h <- [for (x in s.mtp_h); x])
+}
+
+//! `body` with the NextN draft seat unset, the seat put back as found however `body` leaves - its panic raised again after
+def with_rdec_draft_unset(body : block<() : void>) {
+    let was = rdec_draft_installed()
+    let seat = unset_rdec_draft()
+    var why = ""
+    try {
+        invoke(body)
+    } recover {
+        why = this_context().last_exception
+    }
+    if (was) {
+        reinstall_rdec_draft(seat)
+    }
+    if (!empty(why)) {
+        panic(why)
+    }
 }
 
 //! `body` over a batch workspace for `tr` and the borrowed handles of `sa` and `sb`; the handles cleared before the array goes (a
@@ -853,6 +859,10 @@ def home_rounds_alike() : bool {
 
 //! `got` within `bar` of `want` - its largest difference, a NaN read past the bar - asserted under `what`; the difference back
 def row_within(t : T?; what : string; got, want : array<float>; bar : float) : float {
+    if (empty(got) || empty(want)) {   //! a compare with no row on a side compared nothing: a red, never a pass
+        t |> failure("{what}: no row to compare ({length(got)} against {length(want)} values)")
+        return INFINITE_DIFF
+    }
     let diff = logits_maxdiff(got, want)
     t |> success(diff <= bar, "{what}: within {bar} (maxdiff {diff})")
     return diff
@@ -943,6 +953,10 @@ def rows_within_control(t : T?; what : string; gpu, cpu : array<array<float>>; r
     var tight_bar = 0.0
     var tight_row = -1l
     let n = long_length(gpu)
+    if (n == 0l || long_length(cpu) < n) {   //! zero rows, or a reference short of the device's rows, compares nothing row for row: a red
+        t |> failure("{what}: {n} device rows against {long_length(cpu)} reference rows - nothing compared row for row")
+        return
+    }
     for (r in range64(n)) {
         let tag = "{what} {invoke(row_tag, r)}"
         let bar = row_bar(cpu[r], rel)
@@ -1339,6 +1353,17 @@ def layer_rows(tr : Model; var s : Session; l, rows : int64) : array<uint8> {
         memcpy(addr(bytes[rows * rowb]), kv_layer_vbase(s, l, tr.config.seq_len), rows * rowb)
     }
     return <- bytes
+}
+
+//! `bytes` - `layer_rows`' K rows then V rows - written into `s`'s layer `l` at its first rows: another session's history
+//! of one layer, on the same codec, replayed into this one
+def layer_rows_into(tr : Model; var s : Session; l : int64; bytes : array<uint8>) {
+    let rows = long_length(bytes) / (2l * kv_row_bytes(s.kv_dtype_k, layer_kv_dim(tr.config, l)))
+    let rowb = kv_row_bytes(s.kv_dtype_k, layer_kv_dim(tr.config, l))
+    unsafe {
+        memcpy(kv_layer_kbase(s, l, tr.config.seq_len), addr(bytes[0]), rows * rowb)
+        memcpy(kv_layer_vbase(s, l, tr.config.seq_len), addr(bytes[rows * rowb]), rows * rowb)
+    }
 }
 
 //! the share of `n` bytes at which `a` from byte `a_at` differs from `b` from byte `b_at`

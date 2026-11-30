@@ -14,7 +14,6 @@ require ?das_metal metal/das_metal_boost  // device/pipeline/buffer plumbing + t
 require ?das_metal _metal_kernel_common   // the MetalCell record, check_buf, the device shell, kq plane builders
 require ?das_metal _metal_kq_kernels   // kq_mm_form_kernel / kq_dq_kernel: the dense kq kernel pickers
 require ?das_metal _rows8_probe   // rows8_probe_ok: the rows8 cells' layout skip
-require dasllama/dasllama_convert         // devw_dequant_*_core — the image mint's dev-W bake mirrors
 require dasllama/dasllama_gemm_schema     // kq_qsb — the ONE per-format quant-plane stride source
 require dasllama/dasllama_kqformat        // KqFmt: the per-format stamp tables' key
 require dasllama/dasllama_gpu_math        // e8m0_half_f32: the mx4 truth's scale decode, the kernels' own
@@ -607,106 +606,6 @@ def private bf16_split_gate(t : T?; var dev, queue; m, kdim, ndim, nsk : int; ha
         split_cell(t, mc, tag, m, kdim, ndim, nsk, false, ref.want, ref.env, staged_bar(0, kdim, ref.env)) $(enc; bo, bk, bn) {
             invoke(kt.enc, enc, pso, mc.buf[bw], 0ul, mc.buf[bx], 0ul, bo, 0ul, bk, bn, int64(m), int64(ndim), int64(nsk))
         }
-    }
-}
-
-[arch(at="../ARCHITECTURE_IMAGE_GPU_PLANES.md#image-devw-plane")]
-def private devw_bake_mirror_gate(t : T?; var dev, queue; fmt : int; ndim, kdim : int) {
-    let tag = "devw_bake_mirror fmt{fmt} n={ndim} k={kdim}"
-    with_metal_cell(dev, queue) $(var mc : MetalCell) {
-        var err : string
-        let kd = kernel_of(@@enc_dequant_q8h)
-        var dq_pso = fmt == 0 ? (mc |> keep_stamp(kd, err)) : kq_dq_pso(mc, fmt, err)
-        // the split-scale dequants are tensor-toolchain stamps; q8 and the k4/k5/k6 forms are base stamps and red
-        return if (!(fmt != 0 && fmt != 4 && fmt != 5 && fmt != 6 ? tensor_pso_or_skip(t, tag, dq_pso, dev, err) : pso_ok(t, tag, dq_pso, err)))
-        let nblk = ndim * (kdim / 32)
-        var inscope mir : array<float16>
-        mir |> resize(ndim * kdim)
-        let bwh = mc |> out_words(ndim * kdim, float16(-100.0))
-        var dka = CvtArgs(total = uint(nblk))
-        var ran = false
-        if (fmt == 0) {
-            var inscope blob : array<uint8>
-            var inscope wdeq : array<float>
-            q8_blob_fill(ndim, kdim / 32, blob, wdeq)
-            //! the mirror eats the transcode pair (int8 quants + f32 scales) - the blob's f16 scales
-            //! widen to f32 and re-narrow exactly, so the pair IS the blob's content
-            var inscope q : array<int8>
-            var inscope sf : array<float>
-            q |> resize(nblk * 32)
-            sf |> resize(nblk)
-            unsafe {
-                for (b in range(nblk)) {
-                    sf[b] = float(addr<float16 const?>(blob[b * 34])[0])
-                    for (c in range(32)) {
-                        q[b * 32 + c] = int8(blob[b * 34 + 2 + c])
-                    }
-                }
-                devw_dequant_q8_core(addr(q[0]), addr(sf[0]), int64(nblk), addr(mir[0]))
-            }
-            let bw = mc |> in_plain(blob)
-            ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
-                invoke(kd.enc, enc, dq_pso, mc.buf[bw], 0ul, mc.buf[bw], mc.buf[bwh], dka, int64(nblk))
-            }
-        } else {
-            let nsb = ndim * (kdim / 256)
-            var inscope kq, ks : array<uint8>
-            kq_fill_planes(fmt, nsb, kq, ks)
-            unsafe {
-                if (fmt == 6) {
-                    devw_dequant_k6_core(addr(kq[0]), addr(ks[0]), 16l, addr(ks[nsb * 16]), 2l, int64(nsb), addr(mir[0]))
-                } elif (fmt == 4 || fmt == 5) {
-                    devw_dequant_k45_core(addr(kq[0]), addr(ks[0]), 16l, int64(nsb), fmt == 5, addr(mir[0]))
-                } else {
-                    var kf : KqFmt
-                    t |> success(kq_fmt_of_stream_code(fmt == 2 ? K2_STREAM_TAG : fmt, kf), "{tag}: format id {fmt} names a KqFmt")
-                    t |> success(devw_dequant_kq_mirror(kf, kq, ks, int64(ndim), int64(kdim), mir), "{tag}: the mirror serves the shape")
-                }
-            }
-            let bks = mc |> in_plain(ks)
-            let bkq = mc |> in_plain(kq)
-            let bk = mc |> in_plain([uint(kdim)])
-            let bn = mc |> in_plain([uint(ndim)])
-            ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
-                kq_dq_dispatch(enc, fmt, dq_pso, mc.buf[bks], mc.buf[bkq], mc.buf[bwh], mc.buf[bk], mc.buf[bn], nsb, kdim / 256, 0, ndim, kdim)
-            }
-        }
-        return if (!ran)
-        // the halfword compare stays bitwise (a float16 == would read two NaN payloads as different and -0 as +0); its
-        // control flips the FIRST halfword's low bit
-        var bad = 0
-        var first = -1
-        unsafe {
-            let p = reinterpret<uint16 const?>(metal_buffer_contents(mc.buf[bwh]))
-            let mp = addr<uint16 const?>(mir[0])
-            for (i in range(ndim * kdim)) {
-                if (p[i] != mp[i]) {
-                    bad++
-                    if (first < 0) {
-                        first = i
-                    }
-                    if (bad <= 4) {
-                        to_log(LOG_ERROR, "{tag}: [{i}] gpu={uint(p[i])} cpu={uint(mp[i])}\n")
-                    }
-                }
-            }
-        }
-        if (bad != 0) {
-            to_log(LOG_ERROR, "{tag}: {bad} halfwords differ, first at {first}\n")
-        }
-        t |> equal(bad, 0)
-        var bad_p = 0
-        unsafe {
-            let p = reinterpret<uint16 const?>(metal_buffer_contents(mc.buf[bwh]))
-            var mp = addr<uint16?>(mir[0])
-            mp[0] = uint16(uint(mp[0]) ^ 1u)
-            for (i in range(ndim * kdim)) {
-                if (p[i] != mp[i]) {
-                    bad_p++
-                }
-            }
-        }
-        t |> success(bad_p != 0, "{tag}: flipped-halfword control must miss the GPU panel")
     }
 }
 
@@ -2640,9 +2539,6 @@ def test_metal_gemm_kernels(t : T?) {
                 for (fmt in [4, 5, 6, 44, 35, 45, 40, 49, 3, 33, 34, 2, 22, 21, 13, 16, 23, 24, 25]) {
                     kq_devw_gate(t, dev, queue, fmt, 64, 512, 64)
                     kq_devw_gate(t, dev, queue, fmt, 32, 512, 128)   // ndim%128: the tiled leg runs
-                }
-                for (fmt in [0, 4, 5, 6, 44, 45, 40, 49, 3, 33, 34, 2, 22, 21, 13, 16, 23, 24, 25]) {
-                    devw_bake_mirror_gate(t, dev, queue, fmt, 64, 512)
                 }
                 q8_dbuf_gate(t, dev, queue, 128, 256, 64)
                 q8_dbuf_gate(t, dev, queue, 128, 288, 128)   //! kdim%64 == 32: the tail chunk on both arms

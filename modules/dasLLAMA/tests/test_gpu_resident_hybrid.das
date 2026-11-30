@@ -43,7 +43,7 @@ require _resident_regions   // the regions cells, REGIONS_RIG_CTX, short_control
 require _kv_codec_cells   // codec_env_why, codec_distances_within: the gated carrier under a block-codec mirror
 require _mtp_resident_cells   // the NextN head's cells, one body for every discrete home
 require _segment_cells   // recurrent_segments_cell, SEG_WINDOW: the segmented window's cells
-require _mtp_cpu_cells   // mtp_cpu_cells, mtp_q4_0_cell: the -MTP- file's CPU forms' own cells
+require _mtp_cpu_cells   // mtp_cpu_cells: the -MTP- file's CPU forms' own cells
 require _chat_cells   // chat_qwen35_cells: the Q8_0 file's uncached CPU form's cells
 require _deltanet_cells   // deltanet_chunked_prefill_cell: the Q8_0 file's CPU form's chunked-prefill cell
 require _scheduler_cells   // the -MTP- file's speculative scheduler cells, on its CPU form and its scheduler form
@@ -91,7 +91,7 @@ require ../harness/_parity_dump.das   // the parity dump round trip on the -MTP-
 //   (`_mtp_resident_cells.das`), the depth-8 verify and its depth-1 control, the sampled selection at depth 2, the head kept
 //   off the device, the head over q8_0 and tq4 mirrors, the peel with speculation off, the pool's openings under a
 //   speculating scheduler, the segmented window's cells first on the two-region form, and on the CUDA home the trunk's
-//   forced feed; on its q8 and q4_0 CPU forms, on every box, the file's CPU cells (`_mtp_cpu_cells.das`) and the speculative
+//   forced feed; on its q8 CPU form, on every box, the file's CPU cells (`_mtp_cpu_cells.das`) and the speculative
 //   scheduler's; the self-speculative streams against the plain scheduler on the driver's own regions where the tier arms, on
 //   the q8 CPU form where it does not.
 // - The NVFP4 twin (`..._nv4`): on the CUDA home alone its deltanet sites on the FP4 leaf and pinned off MMQ on the cm2 tiles;
@@ -502,10 +502,9 @@ let private LONG_PROMPT = 5000l         //! past DN_WINDOW: the cut has rows to 
 let private PAST_WINDOW = 5120l         //! past DN_WINDOW: two deltanet chunks a window were the cap absent (the cell asserts it passes)
 let private LONG_BAR_REL = 0.10         //! the device chain against the CPU's on a plain hybrid: the arms read 3%; a window past the planes read 30-72%
 
-//! why the window cells skip on this run: the CUDA home is asked (the cells are the Vulkan home's), or DASLLAMA_VK_KV32=1 arms
-//! the f32 mirror, which passes every f16 session as codec; "" where they run
+//! why the window cells skip on this run: DASLLAMA_VK_KV32=1 arms the f32 mirror, which passes every f16 session as codec;
+//! "" where they run
 def private window_cells_why() : string {
-    return "the CUDA home is asked: the continuation and long-window cells are the Vulkan home's" if (gpu_want_cuda())
     static_if (typeinfo builtin_module_exists(vulkan)) {
         return "DASLLAMA_VK_KV32=1: the f32 mirror passes every f16 session as codec" if (g_env_vulkan.vk_kv32 != 0l)
     }
@@ -514,12 +513,13 @@ def private window_cells_why() : string {
 
 //! a prompt continued on the default form: its second half as a continuation window from the first half's position (the
 //! regions' `continue_at`), and the same second half from a checkpoint a fresh session adopts - each against the whole prompt
-//! through one window, the prompt one token short as the control
-def private continuation_cell(t : T?; tr : Model) {
+//! through one window, the prompt one token short as the control; the prefill rows hold CONT_BAR_REL, the decoded steps
+//! `step_bar` - the forced feed's K-quant bar (`hybrid_bar`), the decode noise of the same planes on the same home
+def private continuation_cell(t : T?; tr : Model; step_bar : float) {
     unsafe {
         t |> run("Qwen3.5-0.8B: a prompt continued from its position on the device, and from an adopted checkpoint, against one window") @capture(& tr)(t : T ?) {
             t |> success(tr.config.recr_mask != 0ul, "the carrier is the hybrid with the recurrent state a continuation carries")
-            continue_at(t, tr, 2l * HALF, HALF, CONT_BAR_REL)
+            continue_at(t, tr, 2l * HALF, HALF, CONT_BAR_REL, step_bar)
             var prompt <- resident_prompt(2l * HALF)
             var short_logits <- short_control(tr, prompt, 2l * HALF)
             var whole <- prefill_row(tr, prompt, 2l * HALF, mirror_kv_dtype())
@@ -589,7 +589,7 @@ def private hybrid_kq_rows(t : T?; var r : HybridKqRows; var m : Model; form : M
     }
     let side = hybrid_rows(r.feed, m, form)
     if (side == MainSide.device && empty(window_cells_why())) {
-        continuation_cell(t, m)
+        continuation_cell(t, m, hybrid_bar(r.feed))
     } elif (side == MainSide.cpu && (r.wide.ran || r.past.ran)) {
         var prompt <- resident_prompt(LONG_PROMPT)
         r.cpu_row <- prefill_row(m, prompt, LONG_PROMPT, form.kv)
@@ -619,7 +619,7 @@ def private long_row_within(t : T?; r : HybridKqRows; l : LongPromptRow; name : 
     }
 }
 
-[test(description = "Qwen3.5-0.8B-Q4_K_M keeps its deltanet planes K-quant and holds the CPU chain within the K-quant bar over one and two windows - on the Vulkan home the f16 feed riding the k4 cm2 tiles, no further from the f32 chain than the CPU; on the CUDA home within 10 percent with every position served; on the Vulkan home a prompt's second half continued in place and from an adopted checkpoint lands within 5 percent of the whole prompt in one window while the prompt one token short lands past it, and a 5000-token prompt lands its last row within 10 percent of the CPU chain's at the wide window equal to DN_WINDOW and at a 5120-row window the recurrent cut bounds; on the parity row's CPU form, on every box, the file's frozen greedy ids token for token with its chunked-prefill arm and its deltanet planes K-quant native; each form loads once")]
+[test(description = "Qwen3.5-0.8B-Q4_K_M keeps its deltanet planes K-quant and holds the CPU chain within the K-quant bar over one and two windows - on the Vulkan home the f16 feed riding the k4 cm2 tiles, no further from the f32 chain than the CPU; on the CUDA home within 10 percent with every position served; on either discrete home a prompt's second half continued in place and from an adopted checkpoint lands within 5 percent of the whole prompt in one window while the prompt one token short lands past it, its four decoded steps within the forced feed's K-quant bar, and a 5000-token prompt lands its last row within 10 percent of the CPU chain's at the wide window equal to DN_WINDOW and at a 5120-row window the recurrent cut bounds; on the parity row's CPU form, on every box, the file's frozen greedy ids token for token with its chunked-prefill arm and its deltanet planes K-quant native; each form loads once")]
 def test_gpu_resident_hybrid_kq(t : T?) {
     let window_was = pin_window_rows()
     defer() {
@@ -714,10 +714,11 @@ struct HybridMtpRows {
     batched : MtpBatchedRows
     warms : array<MtpWarmRows>
     rounds : MtpRoundsRows
+    draft : MtpDraftRows
     q8_ran : bool
+    q8_draft : MtpDraftRows
     q8_warms : array<MtpWarmRows>
     q8_rounds : MtpRoundsRows
-    head_off : MtpHeadOffRows
     trunk : FeedRows
     trunk_cpu : FeedRows
     cuda_counters : Held
@@ -847,7 +848,7 @@ def private hybrid_mtp_main_rows(t : T?; var r : HybridMtpRows; var m : Model; f
     r.main_kv = form.kv
     mtp_carry_rows(r.carry, m)
     mtp_carry_gate_cell(t, m)
-    mtp_draft_cell(t, m)
+    mtp_draft_cell(t, m, r.draft)
     mtp_draft_upload_cell(t, m)
     mtp_draft_unwarmed_cell(t, m)
     mtp_verify_cell(t, m)
@@ -914,17 +915,13 @@ def private hybrid_mtp_rows(t : T?; var r : HybridMtpRows; var m : Model; form :
         hybrid_mtp_metal_rows(t, m, form)
         return
     }
-    if (!form.on_gpu && form.quant == QuantMode.q4_0) {
-        mtp_q4_0_cell(t, m)
-        return
-    }
     if (!form.on_gpu) {
         if (r.main_ran && form.kv == r.main_kv) {
             mtp_carry_cpu_rows(r.carry, m, form.kv)
             mtp_carry_batched_cpu_rows(r.batched, m, form.kv)
             mtp_head_warm_cpu_rows(r.warms, m, form.kv)
             mtp_rounds_cpu_rows(r.rounds, m, form.kv)
-            mtp_head_off_cpu_rows(r.head_off, m, form.kv)
+            mtp_draft_cpu_rows(r.draft, m, form.kv)
             if (r.cuda) {
                 with_cpu_counters_still(r.cuda_counters, true) {
                     r.trunk_cpu <- resident_feed_rows(m, form, 40l, DENSE_FED_STEPS)
@@ -934,6 +931,7 @@ def private hybrid_mtp_rows(t : T?; var r : HybridMtpRows; var m : Model; form :
         if (r.q8_ran && form.kv == KVDtype.q8_0) {
             mtp_head_warm_cpu_rows(r.q8_warms, m, form.kv)
             mtp_rounds_cpu_rows(r.q8_rounds, m, form.kv)
+            mtp_draft_cpu_rows(r.q8_draft, m, form.kv)
         }
         if (form.alone) {
             mtp_cpu_cells(t, m)
@@ -951,9 +949,6 @@ def private hybrid_mtp_rows(t : T?; var r : HybridMtpRows; var m : Model; form :
     } elif (form.ctx == MTP_SCHED_CTX) {
         test_scheduler_mtp_resident_picks(t, m)
         test_scheduler_mtp_device_home(t, m)
-    } elif (form.head_off) {
-        mtp_head_off_rows(r.head_off, m)
-        reset_gpu_cpu_passes()   //! the head-off round passes as verify_rows and verify_window by design
     } elif (form.block_rounds) {
         mtp_block_rounds_cell(t, m)
     } elif (form.mtp_depth == 8l) {
@@ -964,9 +959,9 @@ def private hybrid_mtp_rows(t : T?; var r : HybridMtpRows; var m : Model; form :
         mtp_sampled_selection_cell(t, m)
     } elif (form.kv_asked && form.kv == KVDtype.q8_0) {
         r.q8_ran = true
-        unsafe {
-            t |> run("the NextN head over a q8_0 mirror: the draft, the verify, the warmed head rows, six rounds") @capture(& m)(t : T ?) {
-                mtp_draft_cell(t, m)
+        unsafe {   //! `r` by reference: a lambda moves an uncaptured non-copyable local in, zeroing the block's rows
+            t |> run("the NextN head over a q8_0 mirror: the draft, the verify, the warmed head rows, six rounds") @capture(& m, & r)(t : T ?) {
+                mtp_draft_cell(t, m, r.q8_draft)
                 mtp_verify_cell(t, m)
             }
         }
@@ -990,12 +985,11 @@ def private hybrid_mtp_rows(t : T?; var r : HybridMtpRows; var m : Model; form :
     }
 }
 
-//! the -MTP- file's forms: the device forms, every one with the planes on the host (the head cells run the CPU head on the
-//! model) - one region, two on the rig's context, the head kept off the device, the depth-8 verify and its depth-1 control,
+//! the -MTP- file's forms: the device forms - one region, two on the rig's context, the head kept off the device, the depth-8 verify and its depth-1 control,
 //! depth 2 for the sampled selection, the q8_0 and tq4 mirrors (a codec the environment keeps off held as a skip), one region
 //! on MTP_SCHED_CTX for the resident scheduler cells, whose device-home streams leave parked claims and whose pass read is the
 //! form's whole history, and the driver's own regions for the self-speculative streams against the plain scheduler, whose
-//! census reads no tick of theirs a device step with the tier installed - and the q8 and q4_0 CPU forms whose cells stand
+//! census reads no tick of theirs a device step with the tier installed - and the q8 CPU form whose cells stand
 //! alone (`_mtp_cpu_cells.das`, the speculative scheduler's CPU cells)
 def private hybrid_mtp_forms(t : T?; var r : HybridMtpRows) : array<ModelForm> {
     var forms : array<ModelForm>
@@ -1006,20 +1000,54 @@ def private hybrid_mtp_forms(t : T?; var r : HybridMtpRows) : array<ModelForm> {
             + "(DASLLAMA_CUDA=1), whose seat the form pins")
     }
     forms |> push_from([device_form(regions = 1l, host = true), device_form(regions = 2l, host = true, ctx = REGIONS_RIG_CTX),
-        device_form(regions = 1l, host = true, head_off = true), device_form(regions = 1l, host = true, mtp_depth = 8l),
+        device_form(regions = 1l, host = true, mtp_depth = 8l),
         device_form(regions = 1l, host = true, mtp_depth = 1l), device_form(regions = 1l, host = true, mtp_depth = 2l),
         device_form(regions = 1l, host = true, block_rounds = true)])
     codec_forms(forms, r.cuda_counters, [KVDtype.q8_0, KVDtype.tq4], device_form(regions = 1l, host = true)) $(kv) => "the NextN head over a {kv} mirror"
     forms |> push(device_form(regions = 1l, host = true, ctx = MTP_SCHED_CTX))
     forms |> push(device_form(host = true))
     forms |> push(cpu_cells_form())
-    forms |> push(cpu_cells_form(QuantMode.q4_0))
     forms |> push(metal_form(ctx = METAL_NEXTN_CTX))
     forms |> push(metal_form(image = true, ctx = METAL_MTP_CELLS_CTX))
     return <- forms
 }
 
-[test(description = "On Qwen3.5-0.8B-MTP the resident prefill and every step land the post-norm hidden as the speculative carry at its row's watermark within the deltanet bar of the CPU chain's, one row at a time and through the N-row command, and with speculation off no carry lands; a NextN draft through the resident head matches the CPU forward_mtp, uploads past the device's rows, pins a suppressed pick, and is bit-identical despite NaN-poisoned host residual rows; the round's verify rows sit within twice the deltanet bar of one-row steps, a forced reject rolls back on the device, the head's warmed K rows sit within an eighth of the row's max of the CPU warm's over one and two windows, and six rounds match the CPU rounds up to near-ties; the depth-8 knob prepares nine verify rows (depth 1 two) and its walk emits the plain decode, a seeded sampled stream at depth 2 decodes the rows-landed stream; a NaN carry panics the draft by row, the pass arms hand the round to the CPU rails by name, a rewind is refused, a head kept off the device passes the verify as verify_rows; the head holds its bars over q8_0 and tq4 mirrors; the peel with speculation off; pooled openings carry the draft head's rows; on the CUDA home the trunk's forced feed holds 4 percent of the CPU chain with every position served; at two regions segmented windows hold the split bar of solo windows, and checkpoint stops captured inside one call adopt and continue at their rows; on the q8 CPU form, on every box, the NextN extras load and the spec-off trunk continues the plain file's fixture, self-speculative greedy decode emits plain decode's tokens on the counting and prose prompts, the k-deep round at depths 2, 3 and 4 decodes the plain stream with depth 4 accepting more than depth 1, a poisoned verify and a forced-reject round roll back to plain decode, the continuation prefill's seam row is written exactly where no seat serves it, and a prefill driver serving the verify window panics the round naming it; on the q4_0 CPU form self-speculative decode emits plain decode's counting tokens; on the Metal home's blob twin, one load on a das_metal build: on Qwen3.5-0.8B-MTP Q8 with speculation off, the batched row serves through the device driver, and after plain batched steps each stream's NextN carry trails its position by at most one; on Qwen3.5-0.8B-MTP Q8 with self-speculation on, the batched row refuses by name (each stream's round runs alone), reads no rate, and counts no device or CPU batched step; on Qwen3.5-0.8B-MTP Q8, a depth-2 greedy MTP walk emits the depth-1 walk's tokens over 24 reply tokens while drafting more than it and accepting some drafts; on Qwen3.5-0.8B-MTP Q8, a greedy scheduler stream lands its device pick at most once a token and emits what `generate` emits off the host argmax, while a non-argmax sampler lands no pick; on Qwen3.5-0.8B-MTP Q8, three self-speculative streams admitted together emit each solo stream's tokens, every tick stepping each through its own round, with draft and accept counts equal to the solo sums; on Qwen3.5-0.8B-MTP Q8, three speculating streams, the last on a prompt past 200 tokens across 64-row chunk boundaries, emit each solo stream's tokens with every tick stepping their own rounds; on Qwen3.5-0.8B-MTP Q8, a self-speculative stream of 150 reply tokens on 64-row pages, spanning three pages, emits the flat stream's tokens with drafts accepted on both sides; on Qwen3.5-0.8B-MTP Q8, a third prompt on a shared opening attaches the checkpoint the second left and replies as an uncached run at the same cut, and a marked stop inside a later window is captured; on Qwen3.5-0.8B-MTP Q8, a request marked with its stable opening leaves that checkpoint at once, which the next prompt attaches and replies with as uncached, while an unmarked request leaves none there; on Qwen3.5-0.8B-MTP Q8, a session attached at an off-boundary checkpoint lands the donor's logits bit for bit after the same tail, while the checkpoint with its recurrent state zeroed lands 5% of the largest logit away or more; on Qwen3.5-0.8B-MTP Q8, a checkpoint captured at a marked stop inside one prefill window, attached and fed the tail, lands within 0.2% of an uncached prefill's largest logit, and zeroing its recurrent state misses by 5% or more; on Qwen3.5-0.8B-MTP Q8, a conversation's next turn attaches the finished turn's checkpoint, prompt plus 40 tokens, and continues the count token for token against an uncached 80-token stream; on the Metal home's served image, one load on a das_metal build, the Metal MTP rail's verify rows within 0.5 of the plain GPU step on forced feed with a one-step-off control, and speculative free-run emitting the plain run's tokens exactly; on the driver's own regions the device arm's parity dump reads back bit-exact, the CPU arm replayed on its prompt, feed and tape off the q8 CPU form matches every row within the 0.20 relative bar, a one-row poison reds only that row, and a changed feed is refused; each form loads once")]
+//! the head seat's fault: the device declines the NextN head's classes at its upload
+[unused_argument(beh, feh, bq, bk, bv, bo, b1, b3, b2, fq, fk, fv, fo, f1, f3, f2, g)]
+def private head_classes_decline(beh : int64; feh : int; bq, bk, bv, bo, b1, b3, b2 : int64; fq, fk, fv, fo, f1, f3, f2 : int; g : RdecLayerGeom) : bool => false
+
+[test(description = "On a discrete home a Qwen3.5-0.8B-MTP load whose device declines the NextN head's classes at the upload fails naming the head kept off the device and why, instead of serving a CPU draft; the hybrid_mtp forms' loads, the seat installed, are its control")]
+def test_gpu_resident_hybrid_mtp_head_seat_refused(t : T?) {
+    own_load("a load the product refuses: the NextN head's classes declined at the upload")
+    return if (!family_on(t, "qwen35") || !discrete_home_asked())
+    let path = path_join(models_dir(), MTP_CARRY_FILE)
+    return if (!model_available(t, path))
+    let seat = g_rdec_set_head
+    g_rdec_set_head = @@head_classes_decline
+    let why = panic_text() $ {
+        var m <- load_resident(path, 1l)
+        delete m
+    }
+    g_rdec_set_head = seat
+    t |> success(find(why, "the NextN draft head stays off the device (the device declined its classes") >= 0, "the load fails naming the head and why: '{why}'")
+}
+
+[test(description = "On a discrete home a Qwen3.5-0.8B-MTP load with the draft seat unset fails naming the NextN draft head kept off the device; the hybrid_mtp forms' loads, the seat installed, are its control")]
+def test_gpu_resident_hybrid_mtp_head_off_refused(t : T?) {
+    own_load("a load the product refuses: the NextN head with no draft seat")
+    return if (!family_on(t, "qwen35") || !discrete_home_asked())
+    let path = path_join(models_dir(), MTP_CARRY_FILE)
+    return if (!model_available(t, path))
+    let seat = unset_rdec_draft()
+    let why = panic_text() $ {
+        var m <- load_resident(path, 1l)
+        delete m
+    }
+    reinstall_rdec_draft(seat)
+    t |> success(find(why, "NextN draft head stays off the device") >= 0, "the load fails naming the head kept off the device: '{why}'")
+}
+
+[test(description = "On Qwen3.5-0.8B-MTP the resident prefill and every step land the post-norm hidden as the speculative carry at its row's watermark within the deltanet bar of the CPU chain's, one row at a time and through the N-row command, and with speculation off no carry lands; a NextN draft through the resident head matches a CPU-home load's forward_mtp, a draft or round with the seat unset fails naming the missing host plane, pins a suppressed pick, and is bit-identical despite NaN-poisoned host residual rows; the round's verify rows sit within twice the deltanet bar of one-row steps, a forced reject rolls back on the device, the head's warmed K rows sit within an eighth of the row's max of the CPU warm's over one and two windows, and six rounds match the CPU rounds up to near-ties; the depth-8 knob prepares nine verify rows (depth 1 two) and its walk emits the plain decode, a seeded sampled stream at depth 2 decodes the rows-landed stream; a NaN carry panics the draft by row, every call the driver passes to the CPU rails fails naming the missing host plane, a rewind is refused, the head holds its bars over q8_0 and tq4 mirrors; the peel with speculation off; pooled openings carry the draft head's rows; on the CUDA home the trunk's forced feed holds 4 percent of the CPU chain with every position served; at two regions segmented windows hold the split bar of solo windows, and checkpoint stops captured inside one call adopt and continue at their rows; on the q8 CPU form, on every box, the NextN extras load and the spec-off trunk continues the plain file's fixture, self-speculative greedy decode emits plain decode's tokens on the counting and prose prompts, the k-deep round at depths 2, 3 and 4 decodes the plain stream with depth 4 accepting more than depth 1, a poisoned verify and a forced-reject round roll back to plain decode, the continuation prefill's seam row is written exactly where no seat serves it, and a prefill driver serving the verify window panics the round naming it; on the Metal home's blob twin, one load on a das_metal build: on Qwen3.5-0.8B-MTP Q8 with speculation off, the batched row serves through the device driver, and after plain batched steps each stream's NextN carry trails its position by at most one; on Qwen3.5-0.8B-MTP Q8 with self-speculation on, the batched row refuses by name (each stream's round runs alone), reads no rate, and counts no device or CPU batched step; on Qwen3.5-0.8B-MTP Q8, a depth-2 greedy MTP walk emits the depth-1 walk's tokens over 24 reply tokens while drafting more than it and accepting some drafts; on Qwen3.5-0.8B-MTP Q8, a greedy scheduler stream lands its device pick at most once a token and emits what `generate` emits off the host argmax, while a non-argmax sampler lands no pick; on Qwen3.5-0.8B-MTP Q8, three self-speculative streams admitted together emit each solo stream's tokens, every tick stepping each through its own round, with draft and accept counts equal to the solo sums; on Qwen3.5-0.8B-MTP Q8, three speculating streams, the last on a prompt past 200 tokens across 64-row chunk boundaries, emit each solo stream's tokens with every tick stepping their own rounds; on Qwen3.5-0.8B-MTP Q8, a self-speculative stream of 150 reply tokens on 64-row pages, spanning three pages, emits the flat stream's tokens with drafts accepted on both sides; on Qwen3.5-0.8B-MTP Q8, a third prompt on a shared opening attaches the checkpoint the second left and replies as an uncached run at the same cut, and a marked stop inside a later window is captured; on Qwen3.5-0.8B-MTP Q8, a request marked with its stable opening leaves that checkpoint at once, which the next prompt attaches and replies with as uncached, while an unmarked request leaves none there; on Qwen3.5-0.8B-MTP Q8, a session attached at an off-boundary checkpoint lands the donor's logits bit for bit after the same tail, while the checkpoint with its recurrent state zeroed lands 5% of the largest logit away or more; on Qwen3.5-0.8B-MTP Q8, a checkpoint captured at a marked stop inside one prefill window, attached and fed the tail, lands within 0.2% of an uncached prefill's largest logit, and zeroing its recurrent state misses by 5% or more; on Qwen3.5-0.8B-MTP Q8, a conversation's next turn attaches the finished turn's checkpoint, prompt plus 40 tokens, and continues the count token for token against an uncached 80-token stream; on the Metal home's served image, one load on a das_metal build, the Metal MTP rail's verify rows within 0.5 of the plain GPU step on forced feed with a one-step-off control, and speculative free-run emitting the plain run's tokens exactly; on the driver's own regions the device arm's parity dump reads back bit-exact, the CPU arm replayed on its prompt, feed and tape off the q8 CPU form matches every row within the 0.20 relative bar, a one-row poison reds only that row, and a changed feed is refused; each form loads once")]
 def test_gpu_resident_hybrid_mtp(t : T?) {
     let window_was = pin_window_rows()
     defer() {
@@ -1039,11 +1067,12 @@ def test_gpu_resident_hybrid_mtp(t : T?) {
             held_within(t, r.cuda_counters, "Qwen3.5-0.8B-MTP: ", false)
             mtp_carry_within(t, r.carry)
             mtp_carry_batched_within(t, r.batched)
-            mtp_head_warm_within(t, "", r.warms)
+            mtp_head_warm_within(t, "Qwen3.5-0.8B-MTP: ", r.warms)
             mtp_rounds_within(t, "", r.rounds)
-            mtp_head_warm_within(t, "the NextN head over a q8_0 mirror - ", r.q8_warms)
+            mtp_draft_within(t, "", r.draft)
+            mtp_head_warm_within(t, "Qwen3.5-0.8B-MTP: the NextN head over a q8_0 mirror - ", r.q8_warms)
             mtp_rounds_within(t, "the NextN head over a q8_0 mirror - ", r.q8_rounds)
-            mtp_head_off_within(t, r.head_off)
+            mtp_draft_within(t, "the NextN head over a q8_0 mirror - ", r.q8_draft)
             if (r.cuda && r.main_ran) {
                 feed_rows_within(t, "{MTP_CARRY_FILE} cuda, the trunk with the head unused, 40 tokens: ", r.trunk, r.trunk_cpu, _mtp_resident_cells::DN_LOGIT_BAR_REL)
             }
@@ -1148,11 +1177,11 @@ def test_gpu_resident_hybrid_nv4(t : T?) {
     var r : CudaOnlyRows
     var forms : array<ModelForm>
     nv4_device_forms(t, r, forms)
-    forms |> push(cpu_cells_form(backend = "portable", kq_native = KqNative.on))
+    forms |> push(cpu_cells_form(backend = "portable"))
     var ran = false
     with_cuda_mmq_winners() {
         ran = with_cpu_and_gpu_model(t, "llm", "Qwen3.5-0.8B-NVFP4-MTP.gguf", CARRY_RIG_CTX, forms) $(m, form) {
-            if (form.kq_native == KqNative.on) {
+            if (alone_pass_of(form, cpu_cells_form(backend = "portable"))) {
                 unsafe {
                     t |> run("nv4 load tags the NVFP4 planes, reads their per-tensor scales and places them at their cursor offsets (Qwen3.5-0.8B NVFP4)") @capture(& m)(t : T ?) {
                         kq_nv4_load_layout_cell(t, m)

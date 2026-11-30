@@ -10,6 +10,7 @@ require dasllama/dasllama_audio_io
 require dasllama/dasllama_vad   // set_vad_model_path_probe_: the missing-weights refusal's seam
 require daslib/env_registry   // env_value_of: the corpus harness child's image-rail knob, read the sanctioned way
 require dasllama/dasllama_tower
+require dasllama/dasllama_rnnt   // with_rnnt_device_refusing: the seat a GPU flavor's named refusal is reached through
 require dasllama/dasllama_audio
 require dasllama/dasllama_math
 require daslib/jobque_boost
@@ -24,14 +25,15 @@ require _npy   // read_npy: the oracle's per-stage dumps
 require _daslang_argv   // daslang_argv: the corpus tool leaves out the modules this run leaves out
 require _compares   // nan_wide_diff: a NaN probability reads as outside the bar
 require _rnnt_oracle   // rnnt_seat_*: the build's device transducer seat, its pin and counters
-require _gpu_knobs   // with_gpu_knobs / set_serving_gpu_tower: the device decode's tower pin
+require dasllama/dasllama_tower_image   // with_cpu_home_: the widened lane asked on the CPU home
+require _gpu_knobs   // the device decode's home routing
 require dasllama/dasllama_load   // load_gguf: the foreign family's image the loader refuses
 require dasllama/dasllama_gguf   // parse_gguf_meta: the Q8_0 seats' disk blocks; gguf_put_*: the retyped carriers' bytes
 require daslib/f16_cvt           // f16_to_f32: a disk block's scale
 require _gguf_writer             // gguf_retyped_copy: the retyped carriers the planner refuses
 require dasllama/dasllama_image   // save_model_image
 require dasllama/dasllama_common   // QuantMode
-require ?das_metal dasllama/dasllama_metal_tower   // set_metal_tower: the Metal CTC cell's pin
+require ?das_metal dasllama/dasllama_metal_tower   // metal_tower_shutdown: the Metal cells' teardown
 require _ctc_oracle   // ctc_seat_heads: the build's device CTC seat's count
 require _example_rail   // example_daslang: the corpus harness's child runs on this binary
 require _image_memory   // read_page_aligned: a host's own copy of an image
@@ -39,6 +41,7 @@ require _model_once   // with_model_once: a carrier's one block in the area; own
 require _audio_twin   // poison_fc_blocks / poison_kq_seats: a poisoned form's staging
 require _audio_gigaam_cells   // the device twins' legs and compares, run under this file's blocks
 require _kernel_coverage_cells   // coverage_tower_gigaam_metal: the kernel census's GigaAM encode
+require dasllama/dasllama_lever   // with_put_back: the half-gate cell puts the seam back however its pick leaves
 
 // GigaAM v3 against the upstream package's per-stage dumps (benchmarks/asr/gigaam_oracle.py into the model root's
 // `asr_oracle/gigaam/<clip>_<variant>/`, minted by the `mint_gigaam.sh` stocked beside them over the corpus clips the
@@ -258,8 +261,7 @@ def private reference_clip(t : T?; m : GigaamModel; clip, kind : string) {
     var tk = OracleTokens()
     t |> success(load_json_file("{dir}/tokens.json", tk), "{tag}: tokens.json read")
     t |> equal(int64(tk.n_enc_frames), tt, "{tag}: the encoder frame count")
-    with_gpu_knobs() {
-        set_serving_gpu_tower(false, TowerFamily.gigaam)   // the CPU chain stage by stage: the device head's own oracle cell is test_gigaam_ctc_head_oracle
+    with_cpu_home_() {
         gigaam_decode(m, st, tt)
     }
     let ids <- [for (x in st.toks); x.id]
@@ -492,8 +494,7 @@ def private test_gigaam_kq_lane(t : T?; m : GigaamModel; k : E2eKept) {
         }
         return
     }
-    with_gpu_knobs() {
-        set_serving_gpu_tower(true, TowerFamily.gigaam)
+    {
         let dev = gigaam_dev_flavor(GigaamModel(kq_lane = true))
         t |> equal(dev, serving_tower_dev(TowerFamily.gigaam), "the serving tower's flavor serves the kq lane where its device stands up")
         return if (dev == TowerDev.none)
@@ -631,14 +632,14 @@ def test_gigaam_kq_lane_pins(tst : T?) {
     }
 }
 
-//! The facade's fp32 pin over the Q4_K carrier: the exact lane widens the carrier to f32, which no GPU chain reads, so the load
-//! maps the CPU image whatever the box serves.
-[test(description = "The facade fp32 pin on the Q4_K GigaAM carrier loads the widened f32 lane on the CPU image, never a GPU flavor, and still transcribes the clip")]
+//! The facade's fp32 pin over the Q4_K carrier: the exact lane widens the carrier to f32, which no GPU chain reads, so the CPU
+//! home serves it and a GPU home asked fails the load by name.
+[test(description = "The facade fp32 pin on the Q4_K GigaAM carrier loads the widened f32 lane on the CPU home and transcribes the clip; on a box whose GPU tower serves gigaam the same load asked on that home fails naming the f32 GEMMs")]
 def test_gigaam_fp32_pin_load(tst : T?) {
     with_dasllama_jobque_() {
         let path = path_join(models_dir(), "gigaam-v3-e2e-rnnt-q4_k.gguf")
         return if (!model_available(tst, path))
-        tst |> run("e2e_rnnt q4_k: the facade's fp32 pin loads the widened carrier on the CPU image - no GPU chain reads f32 block GEMMs") @(t : T?) {
+        tst |> run("e2e_rnnt q4_k: the facade's fp32 pin loads the widened carrier on the CPU home - no GPU chain reads f32 block GEMMs") @(t : T?) {
             own_load("asserts on the load itself: the lane and the image flavor the facade's fp32 pin loads, minted into scratch")
             let clip = asr_clip("ru_short.wav")
             if (!stat(clip).is_valid) {
@@ -646,15 +647,37 @@ def test_gigaam_fp32_pin_load(tst : T?) {
                 return
             }
             let dlim = path_join(test_temp_dir(), "ga_fp32_pin.dlim")
-            with_image_destination(dlim) {   // the cold mint lands in scratch, not beside the carrier
-                var inscope m <- load_gigaam_model(path, false, true)
-                t |> equal(gigaam_exec_fmt(m), "f32", "the pin widens the carrier's planes")
-                t |> equal(m.dev_backend, TowerDev.none, "and the load maps the CPU image")
-                t |> success(!empty(transcript_of(m, load_audio_16k_mono(clip))), "the widened lane transcribes")
+            with_cpu_home_() {
+                with_image_destination(dlim) {   // the cold mint lands in scratch, not beside the carrier
+                    var inscope m <- load_gigaam_model(path, false, true)
+                    t |> equal(gigaam_exec_fmt(m), "f32", "the pin widens the carrier's planes")
+                    t |> equal(m.dev_backend, TowerDev.none, "and the CPU home maps its CPU image")
+                    t |> success(!empty(transcript_of(m, load_audio_16k_mono(clip))), "the widened lane transcribes")
+                }
             }
             remove(dlim)
+            gigaam_fp32_pin_gpu_refusal(t, path, dlim)
         }
     }
+}
+
+//! the widened lane asked on the serving GPU home: the load fails naming the f32 GEMMs no GPU chain reads
+def private gigaam_fp32_pin_gpu_refusal(t : T?; path, dlim : string) {
+    let dev = serving_tower_dev(TowerFamily.gigaam)
+    if (dev == TowerDev.none || !serving_tower_device_up(TowerFamily.gigaam)) {
+        t |> skip("no GPU tower serves gigaam on this box - the GPU refusal leg")
+        return
+    }
+    let home = tower_dev_home_name(dev)
+    {
+        let why = panic_text() {
+            with_image_destination(dlim) {
+                var inscope g <- load_gigaam_model(path, false, true)
+            }
+        }
+        t |> success(find(why, "f32") >= 0 && find(why, "{home} home asked") >= 0, "the {home} home refuses the widened lane by name: '{why}'")
+    }
+    remove(dlim)
 }
 
 //! the GPU flavor a load of `path` under the serving tower mints, read into memory: its bytes are refused by name
@@ -665,8 +688,7 @@ def private gpu_flavor_refused(t : T?) {
         t |> skip("no GPU device stands up for the serving tower - no GPU flavor to mint")
         return
     }
-    with_gpu_knobs() {
-        set_serving_gpu_tower(true, TowerFamily.gigaam)
+    {
         let dlim = path_join(test_temp_dir(), "ga_memory_dev.dlim")
         var flavored = false
         with_image_destination(dlim) {
@@ -701,8 +723,7 @@ def test_gigaam_from_memory(tst : T?) {
                 t |> skip("ru_short.wav not present - the transcript leg")
                 return
             }
-            with_gpu_knobs() {
-                set_serving_gpu_tower(false, TowerFamily.gigaam)   // the CPU image: the one an image in memory serves
+            with_cpu_home_() {
                 let dlim = path_join(test_temp_dir(), "ga_memory.dlim")
                 var from_file = ""
                 var lane = ""
@@ -806,8 +827,7 @@ def private test_gigaam_kq_load_flavor(t : T?; refs : ExactRefs) {
     own_load("asserts on the load itself: the flavor the family's load lands on under the serving tower, minted into scratch")
     let path = path_join(models_dir(), "gigaam-v3-e2e-rnnt-q4_k.gguf")
     reset_gigaam_q8()
-    with_gpu_knobs() {
-        set_serving_gpu_tower(true, TowerFamily.gigaam)
+    {
         let kq_dev = serving_tower_device_up(TowerFamily.gigaam) ? serving_tower_dev(TowerFamily.gigaam) : TowerDev.none   // the box fact: the device the chain rides stands up
         let dlim = path_join(test_temp_dir(), "ga_load_flavor.dlim")
         with_image_destination(dlim) {   // the cold mint lands in scratch, not beside the carrier
@@ -1145,6 +1165,15 @@ def test_gigaam_hparam_clauses(t : T?) {
 
 def private span_list(spans : array<SpeechSegment>) : string => join([for (s in spans); "[{s.start},{s.end})"], " ")
 
+[test(description = "`kq_members_of` names a kq carrier's K-quant members by their tiles' names with Q8_0 aside, and names none for an empty members string, so a carrier whose CPU cell wrote no members reaches no tile census")]
+def test_kq_members_of(t : T?) {
+    t |> run("the members' names split on '+', Q8_0 and empty names dropped") @(t : T?) {
+        t |> equal(join(kq_members_of("k4+k6+q8"), "+"), "k4+k6", "the mixed carrier's K-quant members, Q8_0 aside")
+        t |> equal(length(kq_members_of("")), 0, "an unwritten members string names no member")
+        t |> equal(length(kq_members_of("q8")), 0, "control: a carrier whose every seat is Q8_0 names no K-quant member")
+    }
+}
+
 [test(description = "`gigaam_spans` merges short speech regions under the cap, closes a span when the next region would pass it, cuts a region longer than the cap into ascending cap-sized spans, and yields none for no regions")]
 def test_gigaam_spans(t : T?) {
     t |> run("two short regions merge into one span under the cap") @(t : T?) {
@@ -1193,6 +1222,93 @@ def test_gigaam_long_clip_needs_the_vad(t : T?) {
             delete st2
             t |> equal(taken, "", "the shipped weights: no refusal")
         }
+    }
+}
+
+[test(description = "With the device decode seat answering no (`with_rnnt_device_refusing`), GigaAM's GPU flavor pick fails naming the family, the home and the reason - its device decode does not take the RNNT head; the control: with the seat serving, the same lane picks that home")]
+def test_gigaam_gpu_flavor_refused(t : T?) {
+    let meta = GigaamModel(q8 = true)
+    let home = gigaam_dev_flavor(meta)
+    if (home == TowerDev.none || !gigaam_gpu_serves()) {
+        t |> skip("no GPU home's encoder seat serves gigaam on this box: nothing to refuse")
+        return
+    }
+    let why = panic_text() {
+        with_rnnt_device_refusing() {
+            let picked = gigaam_dev_flavor(meta)
+            t |> equal(picked, TowerDev.none, "unreached: the pick fails first")
+        }
+    }
+    t |> success(find(why, "gigaam cannot load on the") >= 0 && find(why, "its device decode does not take the RNNT head") >= 0,
+        "the pick fails naming gigaam and the reason: '{why}'")
+    t |> equal(gigaam_dev_flavor(meta), home, "the control: the seat put back, the pick is the {home} home again")
+}
+
+[test(description = "A Metal staging's f32 CTC head moves whole off the f32 plane's tail into the head piece's source rows (`tower_tail_rows_cut`): the plane keeps the floats ahead of it, and the piece the Metal bake pads from the rows holds the weights' rows zero-padded to 64 then the bias; a range short of the tail is refused, and a model that kept its head in the plane bakes no piece (the controls)")]
+def test_gigaam_ctc_rows_piece(t : T?) {
+    t |> run("the f32 CTC head's one copy on a Metal image") @(t : T?) {
+        let pre = 5l
+        let nc = 3l
+        let d = 4l
+        let n = nc * d + nc
+        var inscope blob <- [for (i in range64(pre + n)); i < pre ? float(i) : 100.0 + float(i - pre)]
+        var inscope rows : array<float>
+        let short = panic_text() $ {
+            tower_tail_rows_cut(blob, pre, n - 1l, rows, "test")
+        }
+        t |> success(find(short, "is not the f32 plane's tail") >= 0 && long_length(blob) == pre + n, "a range short of the tail is refused, the plane whole: '{short}'")
+        tower_tail_rows_cut(blob, pre, n, rows, "test")
+        t |> equal(long_length(blob), pre, "the plane keeps the floats ahead of the head alone")
+        t |> equal(long_length(rows), n, "the rows are the head's weights and bias")
+        return if (long_length(rows) != n)
+        t |> success(rows[0] == 100.0 && rows[n - 1l] == 100.0 + float(n - 1l), "in the file's order")
+        static_if (typeinfo builtin_module_exists(das_metal)) {
+            var b : TowerDevBuild
+            var pr = PlaneF()
+            plane_view(pr, rows)
+            t |> success(metal_gigaam_ctc_bake(GigaamModel(d_model = d, n_classes = nc, ctc_w = -1l), pr, b), "the Metal bake pads the piece off the rows")
+            let off = b.plan[1]
+            t |> equal(b.plan[2], (64l * d + nc) * 4l, "the piece is the weights at 64 rows, then the bias")
+            unsafe {
+                let p = addr<float const?>(b.blob[off])
+                t |> success(p[0] == 100.0 && p[nc * d - 1l] == 100.0 + float(nc * d - 1l) && p[nc * d] == 0.0 && p[64l * d - 1l] == 0.0,
+                    "the weights' rows, then zero rows to the tile")
+                t |> success(p[64l * d] == 100.0 + float(nc * d) && p[64l * d + nc - 1l] == 100.0 + float(n - 1l), "the bias behind them")
+            }
+            var nb : TowerDevBuild
+            t |> success(!metal_gigaam_ctc_bake(GigaamModel(d_model = d, n_classes = nc, ctc_w = 5l), pr, nb), "a model that kept its head in the plane bakes no piece")
+            delete b
+            delete nb
+        }
+    }
+}
+
+[test(description = "On the Metal home with the half tensor GEMM read as not compiled (`set_metal_tower_hmm_off_`), a q8 GigaAM carrier whose CTC head is F16 fails its flavor pick naming the F16 head - at the load, never at the first clip; the controls: the same lane with an f32 head picks the Metal home, and the F16 head picks it with the half GEMM compiled")]
+def test_gigaam_f16_head_half_gate(t : T?) {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        let meta = GigaamModel(q8 = true, ctc_f16 = true)
+        let home = gigaam_dev_flavor(meta)
+        if (home != TowerDev.metal) {
+            t |> skip("the q8 lane picks the {home} home on this box: no Metal flavor to gate")
+            return
+        }
+        let was = set_metal_tower_hmm_off_(true)
+        var why = ""
+        var f32_head = TowerDev.none
+        with_put_back($ {
+            set_metal_tower_hmm_off_(was)
+        }) {
+            f32_head = gigaam_dev_flavor(GigaamModel(q8 = true))
+            why = panic_text() {
+                let picked = gigaam_dev_flavor(meta)
+                t |> equal(picked, TowerDev.none, "unreached: the pick fails first")
+            }
+        }
+        t |> success(find(why, "gigaam cannot load on the Metal home asked") >= 0 && find(why, "F16 CTC head") >= 0,
+            "the pick fails naming the F16 head: '{why}'")
+        t |> equal(f32_head, TowerDev.metal, "the control: an f32 head needs no half GEMM and picks the Metal home")
+    } else {
+        t |> skip("no das_metal on this build")
     }
 }
 
@@ -1305,8 +1421,7 @@ def private decode_dev_legs(t : T?; m : GigaamModel; var k : DecodeKept) {
             continue
         }
         var d = RnntDecodeTwin(tag = tag, q8 = m.q8, cpu_q8 = m.q8)
-        with_gpu_knobs() {
-            set_serving_gpu_tower(true, TowerFamily.gigaam)
+        {
             var inscope samples <- load_audio_16k_mono(path)
             var st = GigaamState()
             d.tt = gigaam_encode_span(samples, 0l, min(long_length(samples), GIGAAM_MAX_CLIP_S * AUDIO_SAMPLE_RATE), m, st)
@@ -1330,8 +1445,7 @@ def private decode_dev_legs(t : T?; m : GigaamModel; var k : DecodeKept) {
 def private decode_cpu_legs(t : T?; mc : GigaamModel; var k : DecodeKept) {
     for (d in k.twins) {
         continue if (d.cpu_q8 != mc.q8 || d.legs != 1)
-        with_gpu_knobs() {
-            set_serving_gpu_tower(true, TowerFamily.gigaam)
+        {
             var stc = GigaamState()
             rnnt_decode_cpu_legs(t, "test_gigaam: {d.tag}", d) $(rows; tt; var toks) {
                 stc.x := rows
@@ -1427,8 +1541,7 @@ def private ctc_oracle_leg(m : GigaamModel; enc, lp : Npy; device : bool) : CtcO
     var r : CtcOracleLeg
     var st = GigaamState()
     st.x := enc.data
-    with_gpu_knobs() {
-        set_serving_gpu_tower(device, TowerFamily.gigaam)
+    with_tower_home(!device) {
         let c0 = ctc_seat_heads()
         gigaam_decode(m, st, enc.rows)
         r.served = ctc_seat_heads() - c0
@@ -1558,15 +1671,15 @@ def private kq_twin_forms(t : T?; var forms : array<string>; file : string) {
 }
 
 //! a kq carrier's twin cells of the form `form`: the Metal twin's under the portable backend - the CPU kq leg in disk
-//! order on the portable batch GEMM, as the Metal image holds its planes - and the discrete twin's
-def private kq_twin_cells(t : T?; var m : GigaamModel; form : string; var kept : GaKept) {
+//! order on the portable batch GEMM, as the Metal image holds its planes - and the discrete twin's where `discrete`
+def private kq_twin_cells(t : T?; var m : GigaamModel; form : string; discrete : bool; var kept : GaKept) {
     let f = gigaam_form_of(form)
     if (f.edit == "portable") {
         let pinned = with_kernel_backend("portable") {
             tower_cell(t, "{kept.carrier}: the kq lane's Metal twin, the {form} form's legs", m, kept, @@ga_metal_kq_legs)
         }
         t |> success(pinned, "{kept.carrier}: the portable backend pinned for the kq lane's {form} form")
-    } elif (empty(audio_discrete_form_why(TowerFamily.gigaam)) && (form == "kq" || form == "kq+served" || form == "kq_z8@dev")) {
+    } elif (discrete && (form == "kq" || form == "kq+served" || form == "kq_z8@dev")) {
         tower_cell(t, "{kept.carrier}: the kq lane's discrete twin, the {form} form's legs", m, kept, @@ga_discrete_kq_legs)
     }
 }
@@ -1598,32 +1711,34 @@ def private e2e_rnnt_f16_block(t : T?; var kept : GaKept; var e2e : E2eKept) {
     add_served_forms(t, forms, E2E_RNNT, ["f16@dev"], metal_build_why())
     add_served_forms(t, forms, E2E_RNNT, ["f16_z8@dev"], audio_discrete_form_why(TowerFamily.gigaam))
     let ran = with_model_once(t, "audio", "gigaam-v3-e2e-rnnt-f16.gguf", forms, @@gigaam_form) $(var m; form) {
-        gigaam_form_is(t, E2E_RNNT, form, m.ga)
-        kept.form = form
-        e2e.form = form
-        dec.form = form
-        let served = form == "f16+served" || form == "q8+served"
-        if (form == "f16") {
-            tower_cell(t, "e2e_rnnt: the f16 lane matches the external reference stage by stage", m.ga, kept, @@test_gigaam_e2e_rnnt)
-            tower_cell(t, "e2e_rnnt: the exact lane's transcripts and rows, the quantized carriers' reference", m.ga, e2e, @@exact_reference_kept)
-            tower_cell(t, "ru_long: past the cap the clip splits at silences into spans of at most 25 s, the words the references'", m.ga, @@test_gigaam_long_form)
-            tower_cell(t, "the facade's gigaam arms: caps, exec format, the one-file carrier, session language, transcribe", m, @@gigaam_facade_arms)
-        } elif (form == "q8") {
-            tower_cell(t, "e2e_rnnt: the q8 lane's transcript agrees with the oracle's words", m.ga, kept, @@test_gigaam_e2e_rnnt)
-        }
-        if (seat_on && (served || form == "f16" || form == "q8")) {
-            tower_cell(t, "e2e_rnnt: the transducer decode twin, the {form} form's legs", m.ga, dec, @@decode_legs)
-        }
-        if (metal_on && form == "f16@dev") {
-            coverage_tower_gigaam_metal(t,
-                "GigaAM v3 e2e-rnnt: the kernel census's jfk on the Metal f16 image",
-                m.ga)
-        }
-        if (metal_on && !served) {
-            tower_cell(t, "GigaAM v3 e2e-rnnt: the Metal twin, the {form} form's legs", m.ga, kept, @@ga_metal_legs)
-        }
-        if (discrete_on && form != "q8+served") {
-            tower_cell(t, "GigaAM v3 e2e-rnnt: the discrete twin, the {form} form's legs", m.ga, kept, @@ga_discrete_legs)
+        with_image_home(m.ga.dev_backend) {
+            gigaam_form_is(t, E2E_RNNT, form, m.ga)
+            kept.form = form
+            e2e.form = form
+            dec.form = form
+            let served = form == "f16+served" || form == "q8+served"
+            if (form == "f16") {
+                tower_cell(t, "e2e_rnnt: the f16 lane matches the external reference stage by stage", m.ga, kept, @@test_gigaam_e2e_rnnt)
+                tower_cell(t, "e2e_rnnt: the exact lane's transcripts and rows, the quantized carriers' reference", m.ga, e2e, @@exact_reference_kept)
+                tower_cell(t, "ru_long: past the cap the clip splits at silences into spans of at most 25 s, the words the references'", m.ga, @@test_gigaam_long_form)
+                tower_cell(t, "the facade's gigaam arms: caps, exec format, the one-file carrier, session language, transcribe", m, @@gigaam_facade_arms)
+            } elif (form == "q8") {
+                tower_cell(t, "e2e_rnnt: the q8 lane's transcript agrees with the oracle's words", m.ga, kept, @@test_gigaam_e2e_rnnt)
+            }
+            if (seat_on && (served || form == "f16" || form == "q8")) {
+                tower_cell(t, "e2e_rnnt: the transducer decode twin, the {form} form's legs", m.ga, dec, @@decode_legs)
+            }
+            if (metal_on && form == "f16@dev") {
+                coverage_tower_gigaam_metal(t,
+                    "GigaAM v3 e2e-rnnt: the kernel census's jfk on the Metal f16 image",
+                    m.ga)
+            }
+            if (metal_on && !served) {
+                tower_cell(t, "GigaAM v3 e2e-rnnt: the Metal twin, the {form} form's legs", m.ga, kept, @@ga_metal_legs)
+            }
+            if (discrete_on && form != "q8+served") {
+                tower_cell(t, "GigaAM v3 e2e-rnnt: the discrete twin, the {form} form's legs", m.ga, kept, @@ga_discrete_legs)
+            }
         }
     }
     if (ran && seat_on) {
@@ -1649,25 +1764,28 @@ def private e2e_rnnt_q4_k_block(t : T?; var kept : GaKept; var e2e : E2eKept) {
     add_served_forms(t, kq_forms, KQ, ["kq@dev"], device_up_why(TowerFamily.gigaam))
     kq_forms |> push_from(["kq+q8flag", "q8+pinned", "f32+pinned"])
     kq_twin_forms(t, kq_forms, KQ)
+    let kq_discrete = empty(audio_discrete_form_why(TowerFamily.gigaam))   //! asked outside the forms: the kq form runs on the CPU home
     kept.carrier = "k4"
     kept.fmt = "k4"
     let kq_ran = with_model_once(t, "audio", "gigaam-v3-e2e-rnnt-q4_k.gguf", kq_forms, @@gigaam_form) $(var m; form) {
-        gigaam_form_is(t, KQ, form, m.ga)
-        kept.form = form
-        e2e.form = form
-        if (form == "kq") {
-            tower_cell(t, "e2e_rnnt q4_k: the kq lane serves the carrier's own planes", m.ga, e2e, @@test_gigaam_kq_lane)
-            tower_cell(t, "e2e_rnnt q4_k: the un-pinned mint's lane name, transcript and rows", m.ga, e2e, @@kq_flag_leg)
-        } elif (form == "kq@dev") {
-            tower_cell(t, "e2e_rnnt q4_k: the kq lane serves the carrier's own planes, on the GPU flavor too", m.ga, e2e, @@test_gigaam_kq_lane)
-        } elif (form == "kq+q8flag") {
-            tower_cell(t, "e2e_rnnt q4_k: the mint that took the q8 flag, its lane name and transcript", m.ga, e2e, @@kq_flag_leg)
-        } elif (form == "q8+pinned") {
-            tower_cell(t, "e2e_rnnt q4_k: a pinned q8 lane dequantizes the carrier into Q8_0 planes", m.ga, e2e, @@kq_pinned_q8_cell)
-        } elif (form == "f32+pinned") {
-            tower_cell(t, "e2e_rnnt q4_k: a pinned exact lane widens the carrier to f32", m.ga, e2e, @@kq_pinned_exact_cell)
+        with_image_home(m.ga.dev_backend) {
+            gigaam_form_is(t, KQ, form, m.ga)
+            kept.form = form
+            e2e.form = form
+            if (form == "kq") {
+                tower_cell(t, "e2e_rnnt q4_k: the kq lane serves the carrier's own planes", m.ga, e2e, @@test_gigaam_kq_lane)
+                tower_cell(t, "e2e_rnnt q4_k: the un-pinned mint's lane name, transcript and rows", m.ga, e2e, @@kq_flag_leg)
+            } elif (form == "kq@dev") {
+                tower_cell(t, "e2e_rnnt q4_k: the kq lane serves the carrier's own planes, on the GPU flavor too", m.ga, e2e, @@test_gigaam_kq_lane)
+            } elif (form == "kq+q8flag") {
+                tower_cell(t, "e2e_rnnt q4_k: the mint that took the q8 flag, its lane name and transcript", m.ga, e2e, @@kq_flag_leg)
+            } elif (form == "q8+pinned") {
+                tower_cell(t, "e2e_rnnt q4_k: a pinned q8 lane dequantizes the carrier into Q8_0 planes", m.ga, e2e, @@kq_pinned_q8_cell)
+            } elif (form == "f32+pinned") {
+                tower_cell(t, "e2e_rnnt q4_k: a pinned exact lane widens the carrier to f32", m.ga, e2e, @@kq_pinned_exact_cell)
+            }
+            kq_twin_cells(t, m.ga, form, kq_discrete, kept)
         }
-        kq_twin_cells(t, m.ga, form, kept)
     }
     if (kq_ran) {
         kept_cell(t, "e2e_rnnt q4_k: the q8 flag a kq carrier's staging and mint take changes nothing - the carrier's planes decide", e2e, @@kq_flag_held)
@@ -1690,24 +1808,29 @@ def private e2e_rnnt_q4_k_block(t : T?; var kept : GaKept; var e2e : E2eKept) {
 def private e2e_rnnt_other_blocks(t : T?; var kept : GaKept; var e2e : E2eKept) {
     var inscope mix_forms <- ["kq", "kq+held"]
     kq_twin_forms(t, mix_forms, KQ_MIX)
+    let mix_discrete = empty(audio_discrete_form_why(TowerFamily.gigaam))   //! asked outside the forms: the kq form runs on the CPU home
     kept.carrier = "mix"
     kept.fmt = "kq"
     let mix_ran = with_model_once(t, "audio", "gigaam-v3-e2e-rnnt-q4_k-mix-local.gguf", mix_forms, @@gigaam_form) $(var m; form) {
-        gigaam_form_is(t, KQ_MIX, form, m.ga)
-        kept.form = form
-        e2e.form = form
-        if (form == "kq" || form == "kq+held") {
-            tower_cell(t, "e2e_rnnt q4_k + q6_k: the kq lane serves a carrier mixing two K-quant members, the {form} form", m.ga, e2e, @@test_gigaam_kq_other_carriers)
+        with_image_home(m.ga.dev_backend) {
+            gigaam_form_is(t, KQ_MIX, form, m.ga)
+            kept.form = form
+            e2e.form = form
+            if (form == "kq" || form == "kq+held") {
+                tower_cell(t, "e2e_rnnt q4_k + q6_k: the kq lane serves a carrier mixing two K-quant members, the {form} form", m.ga, e2e, @@test_gigaam_kq_other_carriers)
+            }
+            kq_twin_cells(t, m.ga, form, mix_discrete, kept)
         }
-        kq_twin_cells(t, m.ga, form, kept)
     }
     if (mix_ran) {
         kept_cell(t, "e2e_rnnt q4_k + q6_k: the held staging mints the streamed mint's model", e2e, @@kq_mix_held)
         kq_twin_held(t, KQ_MIX, kept)
     }
     let q8_0_ran = with_model_once(t, "audio", "gigaam-v3-e2e-rnnt-q8_0.gguf", ["kq"], @@gigaam_form) $(var m; form) {
-        gigaam_form_is(t, KQ_Q8_0, form, m.ga)
-        tower_cell(t, "e2e_rnnt q8_0: a carrier whose every block GEMM is Q8_0 serves them on the kq lane", m.ga, e2e, @@kq_q8_0_cell)
+        with_image_home(m.ga.dev_backend) {
+            gigaam_form_is(t, KQ_Q8_0, form, m.ga)
+            tower_cell(t, "e2e_rnnt q8_0: a carrier whose every block GEMM is Q8_0 serves them on the kq lane", m.ga, e2e, @@kq_q8_0_cell)
+        }
     }
     if (q8_0_ran) {
         t |> run("e2e_rnnt q8_0: a carrier whose every block GEMM is Q8_0 serves them exactly on the kq lane") @(t : T?) {
@@ -1799,8 +1922,10 @@ def private e2e_ctc_block(t : T?) {
     kept.strs["kind"] = "e2e_ctc"
     var inscope forms <- ctc_carrier_forms(t, E2E_CTC)
     let ran = with_model_once(t, "audio", "gigaam-v3-e2e-ctc-f16.gguf", forms, @@gigaam_form) $(var m; form) {
-        gigaam_form_is(t, E2E_CTC, form, m.ga)
-        ctc_carrier_cells(t, m.ga, form, kept, @@test_gigaam_e2e_ctc)
+        with_image_home(m.ga.dev_backend) {
+            gigaam_form_is(t, E2E_CTC, form, m.ga)
+            ctc_carrier_cells(t, m.ga, form, kept, @@test_gigaam_e2e_ctc)
+        }
     }
     if (ran) {
         ctc_carrier_held(t, kept)
@@ -1821,8 +1946,10 @@ def private ctc_block(t : T?) {
     kept.strs["kind"] = "ctc"
     var inscope forms <- ctc_carrier_forms(t, CTC)
     let ran = with_model_once(t, "audio", "gigaam-v3-ctc-f16.gguf", forms, @@gigaam_form) $(var m; form) {
-        gigaam_form_is(t, CTC, form, m.ga)
-        ctc_carrier_cells(t, m.ga, form, kept, @@test_gigaam_ctc)
+        with_image_home(m.ga.dev_backend) {
+            gigaam_form_is(t, CTC, form, m.ga)
+            ctc_carrier_cells(t, m.ga, form, kept, @@test_gigaam_ctc)
+        }
     }
     if (ran) {
         ctc_carrier_held(t, kept)
@@ -1846,16 +1973,18 @@ def private charwise_rnnt_block(t : T?) {
     add_served_forms(t, forms, RNNT, ["f16+served", "q8+served"], ga_seat_why())
     forms |> push_from(["f16", "q8"])
     let ran = with_model_once(t, "audio", "gigaam-v3-rnnt-f16.gguf", forms, @@gigaam_form) $(var m; form) {
-        gigaam_form_is(t, RNNT, form, m.ga)
-        kept.form = form
-        dec.form = form
-        if (form == "f16") {
-            tower_cell(t, "rnnt: the f16 lane matches the external reference stage by stage", m.ga, kept, @@test_gigaam_charwise_rnnt)
-        } elif (form == "q8") {
-            tower_cell(t, "rnnt: the q8 lane's transcript agrees with the oracle's words", m.ga, kept, @@test_gigaam_charwise_rnnt)
-        }
-        if (seat_on) {
-            tower_cell(t, "rnnt: the transducer decode twin, the {form} form's legs", m.ga, dec, @@decode_legs)
+        with_image_home(m.ga.dev_backend) {
+            gigaam_form_is(t, RNNT, form, m.ga)
+            kept.form = form
+            dec.form = form
+            if (form == "f16") {
+                tower_cell(t, "rnnt: the f16 lane matches the external reference stage by stage", m.ga, kept, @@test_gigaam_charwise_rnnt)
+            } elif (form == "q8") {
+                tower_cell(t, "rnnt: the q8 lane's transcript agrees with the oracle's words", m.ga, kept, @@test_gigaam_charwise_rnnt)
+            }
+            if (seat_on) {
+                tower_cell(t, "rnnt: the transducer decode twin, the {form} form's legs", m.ga, dec, @@decode_legs)
+            }
         }
     }
     if (ran && seat_on) {

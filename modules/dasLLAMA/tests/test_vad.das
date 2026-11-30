@@ -10,14 +10,14 @@ require daslib/jobque_boost
 require math
 require dasllama/dasllama_audio_io
 require ?das_metal dasllama/dasllama_metal_tower   // metal_tower_vad_stats: the device seat's served counters
-require ?vulkan dasllama/dasllama_vulkan_tower     // the Vulkan seat's knob and shutdown: its decline legs
+require ?vulkan dasllama/dasllama_vulkan_tower     // the Vulkan seat's shutdown: its decline legs
 require ?vulkan dasllama/dasllama_vulkan_common    // g_gpu: the Vulkan device and memory decline legs' levers
 require ?cuda dasllama/dasllama_cuda_tower_g4a     // set_cuda_vad_faults_: the CUDA seat's device and memory decline legs
 require daslib/fio
 require _model_tier
 require _model_once   // with_model_once_at: the bin's one block in the area
 require _compares   // check / check_exceeds: the twin's bar and its control
-require _gpu_knobs   // with_gpu_knobs / set_serving_gpu_tower: the seat cells' tower pin
+require _gpu_knobs   // the seat cells' home routing and counters
 require ?das_metal dasllama/dasllama_metal_common   // metal_common_init: whether the box has a Metal device
 require _kernel_coverage_cells   // coverage_tower_vad: the kernel census's VAD row
 
@@ -209,8 +209,7 @@ def private twin_probs(t : T?; m : VadModel; tag : string; sig : array<float>) :
 [cold_path]
 def private test_vad_gpu_twin(t : T?; m : VadModel) {
     with_dasllama_jobque_() {
-        with_gpu_knobs() {
-            set_serving_gpu_tower(true, TowerFamily.vad)
+        {
             let sig <- lcg_signal(10 * 512)
             return if (!twin_probs(t, m, "lcg-10", sig))
             let ragged <- lcg_signal(37 * 512 + 100)
@@ -228,8 +227,6 @@ def private vad_twin_stream(t : T?; m : VadModel) {
         return
     }
     with_dasllama_jobque_() {
-        let knobs = gpu_knobs()
-        set_serving_gpu_tower(true, TowerFamily.vad)
         let was = set_vad_stream_gpu(false)
         let off0 = gpu_vad_chunks()
         let cpu <- stream_events(m, samples, 1300)
@@ -239,7 +236,6 @@ def private vad_twin_stream(t : T?; m : VadModel) {
         let dev <- stream_events(m, samples, 1300)
         let served = gpu_vad_chunks() - c0
         set_vad_stream_gpu(was)
-        set_gpu_knobs(knobs)
         if (served == 0l && !vad_device_expected()) {
             t |> skip("no GPU VAD seat served on this box")
             return
@@ -261,8 +257,6 @@ def private vad_twin_stream(t : T?; m : VadModel) {
 [cold_path]
 def private vad_twin_segmenter(t : T?; m : VadModel) {
     with_dasllama_jobque_() {
-        let knobs = gpu_knobs()
-        set_serving_gpu_tower(true, TowerFamily.vad)
         var ran = 0
         for (wav in [asr_clip("jfk.wav"), asr_clip("ru_long.wav")]) {
             var inscope samples <- load_audio_16k_mono(wav)
@@ -281,7 +275,6 @@ def private vad_twin_segmenter(t : T?; m : VadModel) {
             t |> success(same_segments(dev, cpu), "{tag}: every device speech region is the CPU's ({length(dev)} against {length(cpu)})")
             ran++
         }
-        set_gpu_knobs(knobs)
         if (ran == 0) {
             t |> skip("neither jfk.wav nor ru_long.wav is present")
         }
@@ -295,13 +288,10 @@ def private test_vad_metal_declines(t : T?; m : VadModel) {
         t |> skip("not a Metal build")
     } else {
         with_dasllama_jobque_() {
-            let knobs = gpu_knobs()
-            set_metal_tower(true)
             let sig <- lcg_signal(10 * 512)
             twin_probs(t, m, "the seat serves", sig)
-            let tower_was = metal_tower_knob()
-            vad_decline_leg(t, m, sig, "knob") $(on) {
-                set_metal_tower(on ? false : tower_was)
+            with_cpu_home_() {
+                vad_decline_leg(t, m, sig, "flavor") $(_on) {}
             }
             var bare := m
             bare.slab |> clear()
@@ -323,7 +313,6 @@ def private test_vad_metal_declines(t : T?; m : VadModel) {
                 }
             }
             twin_probs(t, m, "the seat serves again with every pin put back", sig)
-            set_gpu_knobs(knobs)
         }
     }
 }
@@ -363,14 +352,8 @@ def private test_vad_vulkan_declines(t : T?; m : VadModel) {
             return
         }
         with_dasllama_jobque_() {
-            let knobs = gpu_knobs()
-            set_vulkan_tower(true)
             let sig <- lcg_signal(10 * 512)
             twin_probs(t, m, "the seat serves", sig)
-            let tower_was = vulkan_tower_on()
-            vad_decline_leg(t, m, sig, "knob") $(on) {
-                set_vulkan_tower(on ? false : tower_was)
-            }
             var bare := m
             bare.slab |> clear()
             vad_decline_leg(t, bare, sig, "shape") $(_on) {}
@@ -396,7 +379,6 @@ def private test_vad_vulkan_declines(t : T?; m : VadModel) {
             // the range decline must leave no capacity behind: the next call builds its scratch, never dispatching into
             // the buffers the declined build released
             twin_probs(t, m, "the seat serves on a scratch rebuilt after the range decline", sig)
-            set_gpu_knobs(knobs)
         }
     }
 }
@@ -416,13 +398,9 @@ def private test_vad_cuda_declines(t : T?; m : VadModel) {
             return
         }
         with_dasllama_jobque_() {
-            with_gpu_knobs() {
-                set_serving_gpu_tower(true, TowerFamily.vad)
+            {
                 let sig <- lcg_signal(10 * 512)
                 twin_probs(t, m, "the seat serves", sig)
-                vad_decline_leg(t, m, sig, "knob") $(on) {
-                    set_serving_gpu_tower(!on, TowerFamily.vad)
-                }
                 var bare := m
                 bare.slab |> clear()
                 vad_decline_leg(t, bare, sig, "shape") $(_on) {}
@@ -441,7 +419,7 @@ def private test_vad_cuda_declines(t : T?; m : VadModel) {
 }
 
 // The checked-in Silero-VAD bin, one block.
-[test(description = "The checked-in Silero-VAD bin loads once a form. On the run's own route a deterministic LCG signal yields 10 per-frame probabilities each within 1e-3 of the values frozen from onnxruntime op15; an empty clip yields no probability from `vad_probs` or `vad_probs_cpu`, no speech region, and no streaming event, also with the stream GPU lever on; and `find_speech_timestamps` on jfk.wav returns exactly the four segments silero get_speech_timestamps gives, start and end sample for sample. With the VAD home's tower pinned on, the GPU seat serves every chunk with probabilities within 1e-5 absolute of the CPU chunk step (a silenced-chunk control must exceed it), streams the CPU feed's exact events, and segments jfk and ru_long to the CPU's exact regions. The Metal seat declines once per call on its knob, a slab-less model, a sub-1024-lane pipeline and an untakeable scratch; the Vulkan seat on its knob, a slab-less model, no tile family, and a slab or scratch past the storage range, then serves on a rebuilt scratch; the CUDA seat on its knob, a slab-less model, a failed class build and a failed allocation, then serves on a rebuilt resident - each decline stepping no device chunk and answering the CPU probabilities bit for bit")]
+[test(description = "The checked-in Silero-VAD bin loads once a form. On the run's own route a deterministic LCG signal yields 10 per-frame probabilities each within 1e-3 of the values frozen from onnxruntime op15; an empty clip yields no probability from `vad_probs` or `vad_probs_cpu`, no speech region, and no streaming event, also with the stream GPU lever on; and `find_speech_timestamps` on jfk.wav returns exactly the four segments silero get_speech_timestamps gives, start and end sample for sample. With the VAD home's tower pinned on, the GPU seat serves every chunk with probabilities within 1e-5 absolute of the CPU chunk step (a silenced-chunk control must exceed it), streams the CPU feed's exact events, and segments jfk and ru_long to the CPU's exact regions. The Metal seat declines once per call on its knob, a slab-less model, a sub-1024-lane pipeline and an untakeable scratch; the Vulkan seat on a slab-less model, no tile family, and a slab or scratch past the storage range, then serves on a rebuilt scratch; the CUDA seat on its knob, a slab-less model, a failed class build and a failed allocation, then serves on a rebuilt resident - each decline stepping no device chunk and answering the CPU probabilities bit for bit")]
 def test_vad_silero(t : T?) {
     with_model_once_at(t, "audio", "silero_vad.bin", ["env", "device"], vad_root(), @@vad_form) $(var m; form) {
         if (form == "env") {
@@ -455,8 +433,8 @@ def test_vad_silero(t : T?) {
             coverage_tower_vad(t,
                 "the kernel census's batch and stream probabilities on the VAD seat",
                 cov_home_of(TowerFamily.vad), m)
-            tower_cell(t, "the Metal VAD seat declines on its knob, a model with no slab, a recurrence pipeline under 1024 lanes and a scratch it cannot take", m, @@test_vad_metal_declines)
-            tower_cell(t, "the Vulkan VAD seat declines on its knob, a model with no slab, a device with neither tile family, a slab past the storage range on a released resident and a scratch past it, then serves on a rebuilt scratch", m, @@test_vad_vulkan_declines)
+            tower_cell(t, "the Metal VAD seat declines on a CPU-home run, a model with no slab, a recurrence pipeline under 1024 lanes and a scratch it cannot take", m, @@test_vad_metal_declines)
+            tower_cell(t, "the Vulkan VAD seat declines on a model with no slab, a device with neither tile family, a slab past the storage range on a released resident and a scratch past it, then serves on a rebuilt scratch", m, @@test_vad_vulkan_declines)
             tower_cell(t, "the CUDA VAD seat declines on its knob, a model with no slab, a class that failed to build and an allocation it cannot take, then serves on a rebuilt resident", m, @@test_vad_cuda_declines)
         }
     }

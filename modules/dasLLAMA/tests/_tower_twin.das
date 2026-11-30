@@ -15,7 +15,7 @@ require dastest/testing_boost public
 require dasllama/dasllama_math   // with_dasllama_jobque_
 require daslib/jobque_boost
 require _f32_tile_pin   // with_put_back: a staging's lane pin put back however the stage leaves
-require daslib/rtti   // this_context().last_exception: a knob-off leg's refusal as text
+require daslib/rtti   // this_context().last_exception: a CPU-home leg's refusal as text
 require strings   // rtrim
 require daslib/strings_boost   // split: a form's name
 require _compares   // logits_maxdiff
@@ -133,8 +133,8 @@ def discrete_audio_twin_seat_why(fam : TowerFamily) : string => tower_family_cud
 def discrete_audio_twin_seat(tt : T?; fam : TowerFamily) : bool => seat_or_skip(tt, discrete_audio_twin_seat_why(fam))
 
 //! A tower's form, read off its name. `image`, `image_f32` and `image_q8` are the family's own load through the image
-//! rail: with no lane pinned (the facade's load), on the exact lane, and on the q8 lane with every GPU tower knob off for
-//! the load (the lane's CPU image). Any other name is a tower minted in memory from the file's staging, no `.dlim` baked -
+//! rail: with no lane pinned (the facade's load), on the exact lane, and on the q8 lane loaded on the CPU home
+//! (`with_cpu_home_`, the lane's CPU image). Any other name is a tower minted in memory from the file's staging, no `.dlim` baked -
 //! `<lane>[_<n>L][_z<block>][@dev|@seat][+<edit>]`: the lane one of the family's own (`f32` or `q8` for a vision tower);
 //! cut to `n` blocks; block `block`'s GEMM planes zeroed, the input poison; `+<edit>` a change to the staged planes the
 //! family's loader knows by that name. A form with no home is the CPU image the CPU chain's cells read; `@dev` is the
@@ -233,13 +233,13 @@ struct TwinLegs {
     n_dev : int64
 }
 
-//! a twin's legs by the driver's counters: both chains' token counts equal; the knob-off leg, between `cpu0` and `cpu1`,
+//! a twin's legs by the driver's counters: both chains' token counts equal; the CPU-home leg, between `cpu0` and `cpu1`,
 //! never dispatched and counted its decline; the device leg, between `dev0` and `dev1`, served one encode, every block, the
 //! patch grid's rows
 def twin_counted(tt : T?; tag : string; n_cpu, n_dev : int64; cpu0, cpu1, dev0, dev1 : GpuTowerCounters; n_layer, npos : int64) {
     tt |> equal(n_cpu, n_dev, "{tag}: token count on both chains")
-    tt |> equal(cpu1.encodes - cpu0.encodes, 0l, "{tag}: the knob-off leg never dispatched")
-    tt |> equal(cpu1.declines - cpu0.declines, 1l, "{tag}: the knob-off leg recorded the knob decline")
+    tt |> equal(cpu1.encodes - cpu0.encodes, 0l, "{tag}: the CPU-home leg never dispatched")
+    tt |> equal(cpu1.declines - cpu0.declines, 1l, "{tag}: the CPU-home leg recorded the flavor decline")
     device_leg_served(tt, tag, dev0, dev1, n_layer, npos)
 }
 
@@ -253,13 +253,12 @@ def device_leg_served(tt : T?; tag : string; s0, s1 : auto; n_layer, npos : int6
     }
 }
 
-//! a route counter's control: `encode` with family `fam`'s tower knob off moves no device encode (a flavored image's refusal of
+//! a route counter's control: `encode` on the CPU home (`with_cpu_home_`) moves no device encode (a flavored image's refusal of
 //! the CPU recovered and logged)
-def knob_off_unrouted(tt : T?; tag : string; fam : TowerFamily; encode : block<() : void>) {
+def cpu_home_unrouted(tt : T?; tag : string; fam : TowerFamily; encode : block<() : void>) {
     let e0 = gpu_tower_encodes(fam)
     var refusal = ""
-    with_gpu_knobs() {
-        set_serving_gpu_tower(false, fam)
+    with_cpu_home_() {
         try {
             invoke(encode)
         } recover {
@@ -267,8 +266,8 @@ def knob_off_unrouted(tt : T?; tag : string; fam : TowerFamily; encode : block<(
         }
     }
     let how = empty(refusal) ? "the encode ran off the device" : "refused - " + refusal
-    to_log(LOG_INFO, "{tag} with the tower knob off: {how}\n")
-    tt |> equal(gpu_tower_encodes(fam) - e0, 0l, "{tag}: with the tower knob off no encode reached the device (the route counter's control)")
+    to_log(LOG_INFO, "{tag} on the CPU home: {how}\n")
+    tt |> equal(gpu_tower_encodes(fam) - e0, 0l, "{tag}: on the CPU home no encode reached the device (the route counter's control)")
 }
 
 //! a q8-lane leg on family `fam`'s GPU tower: where `encode`'s gate ran (true), one encode served, every block, no `quant_mode` decline
@@ -318,14 +317,13 @@ def private counters_summed(a, b : GpuTowerCounters) : GpuTowerCounters =>
     (encodes = a.encodes + b.encodes, rows = a.rows + b.rows, blocks = a.blocks + b.blocks,
         declines = a.declines + b.declines, convs = a.convs + b.convs, mels = a.mels + b.mels)
 
-//! The leg `leg` of the twin `k`, on the form's tower `tw`: `encode` with the family's tower knob off (the exact chain, the
-//! CPU q8 chain) or on (the device chain), the rows, the encode's count and the counters the leg moved kept.
+//! The leg `leg` of the twin `k`, on the form's tower `tw`: `encode` on the CPU home (the exact chain, the CPU q8 chain) or
+//! on the GPU home (the device chain), the rows, the encode's count and the counters the leg moved kept.
 def twin_rows_leg(var k : TwinRows; leg : TwinLeg; tw : auto(TW); var st : auto(ST);
                   encode : block<(t : TW; var s : ST; var out : array<float>) : int64>) {
     let fam = k.spec.seat_family
     var moved : GpuTowerCounters
-    with_gpu_knobs() {
-        set_serving_gpu_tower(leg == TwinLeg.dev, fam)
+    with_tower_home(leg != TwinLeg.dev) {
         let s0 = gpu_tower_counters(fam)
         if (leg == TwinLeg.exact) {
             k.n_exact = queued_encode(tw, st, k.exact, encode)
@@ -424,12 +422,11 @@ def private queued_encode(tw : auto(TW); var st : auto(ST); var out : array<floa
     return n
 }
 
-//! a poison's device leg: `encode` over the zeroed tower `twp` with family `fam`'s tower knob on, one device encode asserted; the rows it wrote
+//! a poison's device leg: `encode` over the zeroed tower `twp` on family `fam`'s GPU home, one device encode asserted; the rows it wrote
 def private device_poison_leg(tt : T?; tag : string; twp : auto(TW); var stp : auto(ST); encode : block<(t : TW; var s : ST; var out : array<float>) : int64>; fam : TowerFamily) : array<float> {
     var inscope out : array<float>
     let e0 = gpu_tower_encodes(fam)
-    with_gpu_knobs() {
-        set_serving_gpu_tower(true, fam)
+    {
         queued_encode(twp, stp, out, encode)
     }
     tt |> equal(gpu_tower_encodes(fam) - e0, 1l, "{tag} poison: device-served (encodes delta)")
@@ -437,7 +434,7 @@ def private device_poison_leg(tt : T?; tag : string; twp : auto(TW); var stp : a
 }
 
 //! one canvas of a vision tower's twin as the forms of its file keep it - each chain's rows, the token counts and the
-//! driver's counters around the knob-off and the device legs - for the compare after the file's block (`twin_kept_held`).
+//! driver's counters around the CPU-home and the device legs - for the compare after the file's block (`twin_kept_held`).
 //! The canvas is `kind` at `w` x `h` on a tower cut to `nl` blocks (0 = the file's count); `zero_block` >= 0 adds the input
 //! poison's leg
 struct TwinKept {
@@ -468,9 +465,9 @@ def twin_canvas(nl : int64; kind : string; w, h : int; zero_block : int64 = -1l)
 def twin_tag(k : TwinKept) : string => "{k.kind} {k.w}x{k.h}"
 
 //! The legs one form of a vision tower's file adds to its twin's canvases `kept`: on each canvas cut to the form's `nl`
-//! blocks, `encode` of the canvas's planes over the form's tower `tw` - with the tower knob off the exact chain (`q8`
-//! false) or the knob-off chain the device answers to (`q8`: a lane family's CPU q8 chain, the counters around it kept);
-//! with the knob on the device chain (`dev`, the counters kept), or, on a form with `zero_block` zeroed, the input poison
+//! blocks, `encode` of the canvas's planes over the form's tower `tw` - on the CPU home the exact chain (`q8` false) or
+//! the CPU chain the device answers to (`q8`: a lane family's CPU q8 chain, the counters around it kept); on the GPU home
+//! the device chain (`dev`, the counters kept), or, on a form with `zero_block` zeroed, the input poison
 //! of the canvases that take that block. `n_layer` is the tower's block count.
 def twin_keep_legs(tt : T?; var kept : array<TwinKept>; nl, n_layer : int64; q8, dev : bool; zero_block : int64; tw : auto(TW); var st : auto(ST);
                    encode : block<(t : TW; var s : ST; planes : array<float>; w, h : int; var out : array<float>) : int64>) {
@@ -485,8 +482,7 @@ def twin_keep_legs(tt : T?; var kept : array<TwinKept>; nl, n_layer : int64; q8,
             k.poisoned <- device_poison_leg(tt, twin_tag(k), tw, st, $(t; var s; var out) => invoke(encode, t, s, planes, w, h, out), fam)
             continue
         }
-        with_gpu_knobs() {
-            set_serving_gpu_tower(dev, fam)
+        with_tower_home(!dev) {
             let s0 = gpu_tower_counters(fam)
             var inscope rows : array<float>
             let n = queued_encode(tw, st, rows, $(t; var s; var out) => invoke(encode, t, s, planes, w, h, out))
@@ -597,23 +593,21 @@ struct ExactLaneKept {
     dq : int64
 }
 
-//! the exact lane's CPU leg: `encode` over `tw_cpu` with the tower knob off, its rows kept
+//! the exact lane's CPU leg: `encode` over `tw_cpu` on the CPU home, its rows kept
 def exact_lane_cpu_leg(var k : ExactLaneKept; tw_cpu : auto(TW); var st_cpu : auto(ST);
                        encode : block<(t : TW; var s : ST; var out : array<float>) : int64>) {
-    with_gpu_knobs() {
-        set_serving_gpu_tower(false, k.fam)
+    with_cpu_home_() {
         k.n_cpu = queued_encode(tw_cpu, st_cpu, k.cpu, encode)
     }
 }
 
-//! the exact lane's device leg: `encode` over `tw_dev` with the tower knob on, its rows kept with the driver's counters
+//! the exact lane's device leg: `encode` over `tw_dev` on the GPU home, its rows kept with the driver's counters
 //! around it and its `quant_mode` declines
 def exact_lane_dev_leg(var k : ExactLaneKept; tw_dev : auto(TW); var st_dev : auto(ST);
                        encode : block<(t : TW; var s : ST; var out : array<float>) : int64>) {
     let fam = k.fam
     k.n_layer = twin_facts(tw_dev).n_layer
-    with_gpu_knobs() {
-        set_serving_gpu_tower(true, fam)
+    {
         k.s0 = gpu_tower_counters(fam)
         let dq0 = gpu_tower_quant_declines(fam)
         k.n_dev = queued_encode(tw_dev, st_dev, k.dev, encode)
@@ -777,12 +771,13 @@ def truncate_and_poison(var stg : auto; nl, zero_block : int64) {
                     stg.qblob[base + i] = int8(0)
                 }
             }
+        } elif (long_length(stg.wblob) >= base + stride) {   //! a GPU home's exact staging: the block GEMMs are the halfwords alone
+            for (i in range64(stride)) {
+                stg.wblob[base + i] = uint16(0)
+            }
         } else {
             for (i in range64(long_length(stg.blob) >= base + stride ? stride : 0l)) {
                 stg.blob[base + i] = 0.0
-            }
-            for (i in range64(long_length(stg.wblob) >= base + stride ? stride : 0l)) {
-                stg.wblob[base + i] = uint16(0)
             }
         }
     }

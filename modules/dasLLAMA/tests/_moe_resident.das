@@ -20,7 +20,6 @@ require dasllama/dasllama_math   // with_dasllama_jobque_ (the engine-standard j
 require dasllama/dasllama_gpu_tier   // moe_gpu_tier_installed / gpu_want_auto: is the tier armed
 require dasllama/dasllama_gpu_resident   // moe_gpu_resident_active: did the whole-model driver take the MoE
 require dasllama/dasllama_gpu_math   // nolint:STYLE030,LINT019 — the grid helpers, read under the vulkan static_if, unused in the darwin world
-require dasllama/dasllama_moe   // heat_totals, heat_reset and the shared expert's row counters: the per-op heat cell's witnesses
 require ?vulkan dasllama/dasllama_vulkan_common   // the resolved coopmat mode and the kernel census, where the module exists
 require ?cuda dasllama/dasllama_cuda_decode   // the same witnesses on the CUDA home
 require ?cuda dasllama/dasllama_cuda_stream   // cud_stream_stats: the host-layers forms' stream witnesses
@@ -433,131 +432,6 @@ def moe_prompt_feeds(var feeds : array<FeedRows>; var h : Held; m : Model; form 
     }
 }
 
-//! where the per-op tier's walk put a fixture's routed layers: the
-//! routed layers, and those whose stacks the device holds; zeros
-//! where the heat cell skipped
-struct HeatPlacement {
-    routed : int64
-    placed : int64
-}
-
-let HEAT_CELL_STEPS = 80l   //! fed steps past the heat pool's re-pin interval (64 tokens a layer), so every pooled layer is pinned and then hit
-
-//! what the heat cell's device side hands its CPU side: where the
-//! walk put the routed layers, the window's and the fed steps'
-//! rows, the codec they ran on
-struct HeatKept {
-    placement : HeatPlacement
-    gpu : array<array<float>>
-    kv : KVDtype
-    ran : bool       //! the device side fed its steps
-    cpu_ran : bool   //! the CPU side fed and compared them
-}
-
-let private HEAT_PROMPT = 40l
-
-//! the heat cell's device side on `tr`, loaded on the per-op tier
-//! under the heat pool's want: the walk's placement, a
-//! `HEAT_PROMPT`-token prompt and `HEAT_CELL_STEPS` fed steps, the
-//! pool's hits and the shared expert's rows
-def private heat_device_side(t : T?; tr : Model; kv : KVDtype; fx : MoeFixture) : HeatKept {
-    var kept : HeatKept
-    t |> success(!moe_gpu_resident_active(), "the whole-model route is off: the per-op rails serve")
-    var routed = 0l
-    var placed = 0l
-    for (l in range64(tr.config.n_layers)) {
-        continue if (!layer_is_moe(tr, l))
-        routed++
-        placed += moe_gpu_layer_on_gpu(l) ? 1l : 0l
-    }
-    t |> success(placed > 0l && placed < routed, "the expert walk placed {placed} of {routed} routed layers, the rest streamed under the heat pool")
-    kept.placement = HeatPlacement(routed = routed, placed = placed)
-    kept.kv = kv
-    with_dasllama_jobque_() {
-        var prompt <- resident_prompt(HEAT_PROMPT)
-        var toks <- resident_feed(HEAT_CELL_STEPS)
-        let heat0 = heat_totals()
-        let over0 = shexp_gpu_decode_rows()
-        let after0 = shexp_gpu_after_rows()
-        let gemm0 = shexp_gpu_gemm_rows()
-        var sg <- create_session(tr, kept.kv)
-        kept.gpu <- feed_logits(tr, sg, prompt, toks)
-        delete sg
-        let heat = heat_totals()
-        to_log(LOG_INFO, "heat pool: {heat.hits - heat0.hits} of {heat.picks - heat0.picks} streamed picks served by the slots; shared expert rows overlapped {shexp_gpu_decode_rows() - over0}, after {shexp_gpu_after_rows() - after0}, GEMMs {shexp_gpu_gemm_rows() - gemm0}\n")
-        t |> success(heat.hits > heat0.hits, "the heat pool served {heat.hits - heat0.hits} of {heat.picks - heat0.picks} streamed picks on the device")
-        if (fx.shexp) {
-            t |> equal(shexp_gpu_after_rows() - after0, HEAT_CELL_STEPS * routed, "every routed layer's shared expert ran on the device after the routed chain or the pool's hits, every step")
-            t |> equal(shexp_gpu_decode_rows() - over0, 0l, "no shared expert overlapped CPU experts under the heat pool")
-            t |> equal(shexp_gpu_gemm_rows() - gemm0, 0l, "no shared expert on the three dense GEMMs: one activation form a layer")
-        }
-        delete prompt
-        delete toks
-    }
-    kept.ran = true
-    return <- kept
-}
-
-//! the heat cell's CPU side on `tr`, its device state gone: the same
-//! prompt and fed steps on the CPU chain against the device side's
-//! rows at the fixture's bar, the rows freed after
-def private heat_cpu_side(t : T?; tr : Model; fx : MoeFixture; var kept : HeatKept) {
-    with_dasllama_jobque_() {
-        var prompt <- resident_prompt(HEAT_PROMPT)
-        var toks <- resident_feed(HEAT_CELL_STEPS)
-        var cpu <- feed_alone(tr, kept.kv, prompt, toks)
-        feed_steps_within(t, tr, "heat pool ", HEAT_PROMPT, kept.gpu, cpu, toks, fx.bar_rel,
-            "per-op heat")
-        delete cpu
-        delete prompt
-        delete toks
-    }
-    delete kept.gpu
-    kept.cpu_ran = true
-}
-
-//! the heat cell's device side on a block's per-op form (`m`, loaded
-//! on the per-op tier under the heat pool's want: `fx`'s resident
-//! routed layers placed, the rest streamed under the pool's slots),
-//! its rows kept for `moe_perop_heat_cpu`; no load
-def moe_perop_heat_rows(t : T?; var m : Model; form : ModelForm; fx : MoeFixture;
-                        var kept : HeatKept) {
-    return if (!vulkan_home_asked(t, "the per-op tier and its heat pool are the Vulkan home's"))
-    if (!form.perop) {
-        t |> failure(("{fx.file}: the heat cell's device side runs on a per-op form, not " +
-            "{form_name(form)}"))
-        return
-    }
-    delete kept
-    kept <- heat_device_side(t, m, form.kv, fx)   //! no mirror arms on a per-op load: the form names the codec
-}
-
-//! the CPU load the heat cell's CPU side runs on: the q8 CPU chain
-//! the block's device forms answer to
-def heat_cpu_form() : ModelForm => cpu_quant_form(QuantMode.q8)
-
-//! the heat cell's CPU side on the first pass of `heat_cpu_form()`'s
-//! load (`m`, no device state), where the device side ran; other
-//! passes pass by; no load
-def moe_perop_heat_cpu(t : T?; var m : Model; form : ModelForm; fx : MoeFixture;
-                       var kept : HeatKept) {
-    return if (!kept.ran || kept.cpu_ran || form.on_gpu || !same_cpu_load(form, heat_cpu_form()))
-    heat_cpu_side(t, m, fx, kept)
-}
-
-//! after the block: a device side whose CPU side never ran fails
-//! naming the file; where the walk put the routed layers returned,
-//! the rows freed
-def moe_perop_heat_verdict(t : T?; fx : MoeFixture; var kept : HeatKept) : HeatPlacement {
-    if (kept.ran && !kept.cpu_ran) {
-        t |> failure(("{fx.file}: the heat pool's steps lost their CPU side (no " +
-            "`heat_cpu_form` pass)"))
-    }
-    let placement = kept.placement
-    delete kept
-    return placement
-}
-
 //! what a MoE cut's host-layers forms collect - the prompt stream on
 //! and off - the routed layers asked onto the host by `fx`:
 //! - the pinned feeds: `prompts` on the stream-on form, the routed
@@ -616,8 +490,8 @@ def private moe_twin_feed(var r : MoeHostRows; m : Model; form : ModelForm) : Fe
 //! the CUDA home's host cells on a host-layers form, the meet's host
 //! share pinned `r.host_first` (put back): with the stream on the
 //! exact host-layer count asked, each prompt's feed under the driver's
-//! counters, the stream's windows and the meet's split, the one-window
-//! feed's N-row decline; with it off the control - no window streamed,
+//! counters, the stream's windows and the meet's split, the N-row
+//! command's rows; with it off the control - no window streamed,
 //! no expert met
 def private moe_cuda_host_rows(var r : MoeHostRows; m : Model; form : ModelForm) {
     static_if (typeinfo builtin_module_exists(cuda)) {
@@ -638,9 +512,9 @@ def private moe_cuda_host_rows(var r : MoeHostRows; m : Model; form : ModelForm)
                     to_log(LOG_INFO, "{r.fx.file}: {gpu_resident_hot_slots()} pool slots a " +
                         "layer; the pool launched {hot.submits} hit chains serving " +
                         "{hot.hits} picks\n")
-                    r.h |> held_equal(rdec_token_n_rows(), 0l,
-                        "the N-row command declines a plan with routed experts on the host: " +
-                        "the split command steps a row at a time")
+                    r.h |> held_fact(rdec_token_n_rows() >= 2l,
+                        "the N-row command steps a plan with routed experts on the host " +
+                        "({rdec_token_n_rows()} rows): its segments with the host's sums between")
                 }
             }
         } else {

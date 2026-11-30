@@ -38,29 +38,9 @@ def test_batch_decode_fp32(t : T?) {
         if (model_missing(t)) {
             return
         }
-        var tr <- load_checkpoint(MODEL_PATH)
+        var tr <- load_checkpoint(MODEL_PATH, QuantMode.fp32)
         with_unfused_jobque() {
             batch_vs_ref(t, tr, KVDtype.f32, 8l, 1.0e-6, "fp32")
-        }
-        delete tr
-    }
-}
-
-[test(description = "With Q4_0 weights every batched step runs on the CPU batched stack and reproduces the sequential greedy tokens, logits and caches bit-exact, since the batched GEMM is the GEMV dot over rows")]
-def test_batch_decode_q4(t : T?) {
-    t |> run("batched decode == sequential, Q4_0 weights on the CPU batched stack (needs stories15M.bin)") @(t : T?) {
-        if (model_missing(t)) {
-            return
-        }
-        var tr <- load_checkpoint(MODEL_PATH)
-        quantize_weights_q4(tr)  // all 2D weights -> Q4_0, tr.quant = q4_0
-        //! one code path: the batched Q4_0 GEMM is the GEMV's dot_q4 run over the rows, so the bar is exact
-        with_unfused_jobque() {
-            let c0 = batch_step_census()
-            batch_vs_ref(t, tr, KVDtype.f32, 6l, 0.0, "q4_0")
-            let c1 = batch_step_census()
-            t |> equal(c1.cpu_stack - c0.cpu_stack, 6l, "q4_0: every step ran on the CPU batched stack")
-            t |> equal(c1.per_row - c0.per_row, 0l, "q4_0: ... none of them a row at a time")
         }
         delete tr
     }

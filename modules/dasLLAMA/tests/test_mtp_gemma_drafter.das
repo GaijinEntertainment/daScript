@@ -32,7 +32,10 @@ require _gemma_resident   // gemma_rows, ppl_within, GEMMA_RIG_CTX: the whole fi
 require _dflash_cells   // cpu_drafter_lossless, discrete_drafter_cells: the regular DFlash drafter's legs
 require dasllama/dasllama_dflash   // attach_dflash_drafter: the prompt-capture rows
 require ?das_metal dasllama/dasllama_metal_dflash   // nolint:STYLE030,LINT019 - the drafter's device arm registers at init
-require _compares   // mismatch_rel: the prompt-capture cell's sums
+require _compares   // mismatch_rel: the prompt-capture cell's sums; mismatch_exact: the lane images' planes
+require dasllama/dasllama_gguf   // gguf_header, gguf_tensor_info, gguf_put_le: the synthesized sidecar
+require dasllama/dasllama_layout   // q8_repack: the attach-time route the discrete lanes are held to
+require daslib/math_bits   // float_bits_to_uint: the fixture's float planes compared as bits
 require dasllama/dasllama_env   // g_env_test: the arm filter a block with no cell left names
 require _metal_mtp_cells   // mtp_verify_metal: the 26B trunk's served image's same-slab verify
 require _model_once   // with_model_once: the drafter sidecar's block
@@ -169,16 +172,16 @@ def test_gemma_drafter_attach_checks(t : T?) {
         static_if (typeinfo builtin_module_exists(vulkan)) {
             let c = g26_config()
             var dr <- g26_drafter(c)
-            dr.kv_layer <- [28l, 28l, 28l, 29l]
+            dr.kv.layer <- [28l, 28l, 28l, 29l]
             var f = VkDrafterTrunk(served = true, emb_table = true, assist_rows = 16l)
             f.own_kv <- [for (_l in range64(c.n_layers)); true]
             t |> equal(vk_drafter_trunk_why(f, dr), "", "the control: a driver holding every fact takes the drafter")
             f.own_kv[29] = false
             t |> success(find(vk_drafter_trunk_why(f, dr), "the capture layer 29 keeps no K/V rows") >= 0, "a capture layer sharing its donor's rows refuses")
             f.own_kv[29] = true
-            dr.kv_layer[3] = 30l
+            dr.kv.layer[3] = 30l
             t |> success(find(vk_drafter_trunk_why(f, dr), "the capture layer 30 keeps no K/V rows") >= 0, "a capture layer past the trunk refuses")
-            dr.kv_layer[3] = 29l
+            dr.kv.layer[3] = 29l
             f.assist_rows = 1l
             t |> success(find(vk_drafter_trunk_why(f, dr), "the N-row token command declined the trunk") >= 0, "a driver with no N-row command refuses")
             f.emb_table = false
@@ -192,6 +195,37 @@ def test_gemma_drafter_attach_checks(t : T?) {
         } else {
             t |> skip("no dasVulkan module on this build")
         }
+    }
+}
+
+[test(description = "An assistant attach whose backend refuses by panic leaves the backend registry unlocked: the next registration inserts and the next attach walks the registry and declines by name")]
+def test_mtp_assistant_registry_after_a_refusal(t : T?) {
+    t |> run("an attach that refuses by panic leaves the backend registry usable: the next registration and attach run") @(t : T?) {
+        register_mtp_assistant("zz_panics", MtpAssistantSeams(
+            attach = @@(m : Model; path : string) : string { panic("zz_panics refuses {path}"); },
+            attached = @@(m : Model) : bool => false,
+            rounds = @@(m : Model; var sessions : array<Session?>; toks : array<int64>; k : int64; var acc : array<int64>) : int64 => 0l,
+            detach = @@() {},
+            stats = @@() : MtpAssistantStats => MtpAssistantStats()))
+        var shell = Model()
+        let why = panic_text() {
+            attach_mtp_drafter_(shell, "zz-drafter.gguf")
+        }
+        t |> success(find(why, "zz_panics refuses") >= 0, "the backend's refusal raised out of the attach: '{why}'")
+        let after = panic_text() {
+            register_mtp_assistant("zz_after", MtpAssistantSeams(attach = @@(m : Model; path : string) : string => "zz_after declines",
+                attached = @@(m : Model) : bool => false,
+                rounds = @@(m : Model; var sessions : array<Session?>; toks : array<int64>; k : int64; var acc : array<int64>) : int64 => 0l,
+                detach = @@() {},
+                stats = @@() : MtpAssistantStats => MtpAssistantStats()))
+        }
+        t |> equal(after, "", "a registration after the refusal inserts: the registry is not locked")
+        drop_mtp_assistant("zz_panics")
+        let declined = attach_mtp_drafter_(shell, "zz-drafter.gguf")
+        t |> success(find(declined, "zz_after: zz_after declines") >= 0, "and the next attach walks the registry again: '{declined}'")
+        t |> success(!mtp_assistant_attached(shell), "with nothing attached")
+        drop_mtp_assistant("zz_after")
+        delete shell
     }
 }
 
@@ -217,6 +251,211 @@ def test_gemma_drafter_bind_ladder(t : T?) {
     }
 }
 
+let private GGUF_I32 = 5ul   //! the GGUF value types the synthesized header writes beside `dasllama_gguf.das`'s
+let private GGUF_ARRAY = 9ul
+
+//! a GGUF key `key` holding the i32 array `v`
+def private gguf_kv_i32_array(var b : array<uint8>; key : string; v : array<uint64>) {
+    gguf_put_str(b, key)
+    gguf_put_le(b, GGUF_ARRAY, 4)
+    gguf_put_le(b, GGUF_I32, 4)
+    gguf_put_le(b, uint64(long_length(v)), 8)
+    for (x in v) {
+        gguf_put_le(b, x, 4)
+    }
+}
+
+//! a whole two-layer gemma4-assistant sidecar at toy width - a sliding layer then a global, every weight Q8_0, the norms and
+//! layer scales f32, every data byte hashed - written to `name` in the scratch folder; its path back
+def private synth_gemma_sidecar(name : string) : string {
+    let d = 64ul
+    let td = 96ul
+    let f32 = GGML_TYPE_F32
+    let q8 = GGML_TYPE_Q8_0
+    var ts <- [(name = "nextn.pre_projection.weight", k = 2ul * td, rows = d, gt = q8),
+        (name = "nextn.post_projection.weight", k = d, rows = td, gt = q8), (name = "token_embd.weight", k = d, rows = 8ul, gt = q8),
+        (name = "output_norm.weight", k = d, rows = 1ul, gt = f32)]
+    ts |> reserve(4 + 2 * 11)
+    for (l, hs in range(2), fixed_array(32ul, 64ul)) {
+        ts |> push((name = "blk.{l}.attn_q.weight", k = d, rows = 2ul * hs, gt = q8))
+        ts |> push((name = "blk.{l}.attn_output.weight", k = 2ul * hs, rows = d, gt = q8))
+        for (w in fixed_array("ffn_gate", "ffn_up")) {
+            ts |> push((name = "blk.{l}.{w}.weight", k = d, rows = d, gt = q8))
+        }
+        ts |> push((name = "blk.{l}.ffn_down.weight", k = d, rows = d, gt = q8))
+        for (w in fixed_array("attn_norm", "post_attention_norm", "ffn_norm", "post_ffw_norm")) {
+            ts |> push((name = "blk.{l}.{w}.weight", k = d, rows = 1ul, gt = f32))
+        }
+        ts |> push((name = "blk.{l}.attn_q_norm.weight", k = hs, rows = 1ul, gt = f32))
+        ts |> push((name = "blk.{l}.layer_output_scale.weight", k = 1ul, rows = 1ul, gt = f32))
+    }
+    var b : array<uint8>
+    gguf_header(b, uint64(long_length(ts)), 14ul)
+    let p = "gemma4-assistant."
+    gguf_kv_str(b, "general.architecture", "gemma4-assistant")
+    for (kv in [("block_count", 2ul), ("embedding_length", d), ("embedding_length_out", td), ("feed_forward_length", d),
+                ("attention.head_count", 2ul), ("attention.sliding_window", 16ul), ("attention.key_length", 64ul),
+                ("attention.key_length_swa", 32ul)]) {
+        gguf_kv_u32(b, "{p}{kv._0}", kv._1)
+    }
+    for (kv in [("attention.layer_norm_rms_epsilon", 0x358637BDul), ("rope.freq_base", 0x49742400ul), ("rope.freq_base_swa", 0x461C4000ul)]) {
+        gguf_kv_f32_bits(b, "{p}{kv._0}", kv._1)   //! 1e-6, 1e6 and 1e4 as f32 bits
+    }
+    gguf_kv_i32_array(b, "{p}attention.head_count_kv", [1ul, 1ul])
+    gguf_kv_i32_array(b, "{p}attention.sliding_window_pattern", [1ul, 0ul])
+    var off = 0l
+    for (te in ts) {
+        gguf_tensor_info(b, te.name, te.rows == 1ul ? [te.k] : [te.k, te.rows], te.gt, uint64(off))
+        off += (ggml_type_bytes(te.gt, int64(te.k * te.rows)) + 31l) & ~31l
+    }
+    gguf_pad_data(b)
+    let data0 = long_length(b)
+    b |> resize(data0 + off)
+    for (i in range64(off)) {
+        b[data0 + i] = uint8(((uint(i) + 11u) * 2654435761u) >> 24u)
+    }
+    let path = path_join(scratch_path("."), name)
+    fopen(path, "wb") $(f) {
+        fwrite(f, b)
+    }
+    delete b
+    delete ts
+    return path
+}
+
+//! the drafter at `path` minted on `lane` into the lane's image beside it, the mints the load ran
+def private mint_gemma_lane(path, lane : string; var mints : int64&) : GemmaDrafter {
+    let m0 = gemma_drafter_mints()
+    var dr : GemmaDrafter
+    with_image_destination(image_path_for(path, lane)) {
+        delete dr
+        dr <- load_gemma_drafter(path, 0l, lane)
+    }
+    mints = gemma_drafter_mints() - m0
+    return <- dr
+}
+
+def private f32_bits(a : array<float>) : array<uint> => <- [for (v in a); float_bits_to_uint(v)]
+
+[test(description = "The assistant drafter is served from its home's lane image: the CPU lane mints once, maps back with no mint and holds the sidecar's Q8_0 blocks, the Metal lane the same blocks, and the Vulkan and CUDA lanes hold no blob but the device form byte for byte what the attach-time q8_repack of the CPU blob built, which the discrete attach's shape keeps none of")]
+def test_gemma_drafter_image_lanes(t : T?) {
+    return if (!arm_on(t, "mtp-gdraft-refuse"))
+    let p = synth_gemma_sidecar("lanes_gemma_assistant.gguf")
+    var mints = 0l
+    var cpu <- mint_gemma_lane(p, GEMMA_LANE_CPU, mints)
+    t |> success(cpu.ok, "the whole sidecar loads: '{cpu.why}'")
+    return if (!cpu.ok)
+    t |> equal(mints, 1l, "the CPU lane's first load mints")
+    t |> success(cpu.image_map != null && !empty(cpu.blob) && empty(cpu.dq), "... serves its blob from the image it minted")
+    t |> success(cpu.kv.layer[0] == -2l && cpu.kv.layer[1] == -1l && !cpu.kv.bound, "the capture layers stand unbound: {cpu.kv.layer}")
+    let img = image_path_for(p, GEMMA_LANE_CPU)
+    let m0 = gemma_drafter_mints()
+    var warm <- load_gemma_drafter(img, 0l, GEMMA_LANE_CPU)
+    t |> equal(gemma_drafter_mints() - m0, 0l, "the image maps back with no mint")
+    t |> success(warm.ok && warm.image_map != null && warm.lane == GEMMA_LANE_CPU, "... served from the mapping")
+    t |> success(mismatch_exact(warm.blob, cpu.blob) == 0 && mismatch_exact(f32_bits(warm.fblob), f32_bits(cpu.fblob)) == 0
+        && mismatch_exact(warm.wq_offs, cpu.wq_offs) == 0, "... with the mint's planes")
+    delete warm
+    var metal <- mint_gemma_lane(p, GEMMA_LANE_METAL, mints)
+    t |> equal(mints, 1l, "the Metal lane mints its own image")
+    t |> success(mismatch_exact(metal.blob, cpu.blob) == 0 && empty(metal.dq), "the Metal lane's blob is the sidecar's blocks, as the CPU lane's")
+    delete metal
+    var @exact_size oq : array<uint8>
+    var @exact_size os : array<uint16>
+    var tensors <- q8_tensors(cpu)
+    var obase <- q8_repack(cpu.blob, tensors, oq, os)
+    var osb : array<uint8>
+    osb |> resize(length(os) * 2)
+    unsafe {
+        memcpy(addr(osb[0]), addr(os[0]), length(os) * 2)
+    }
+    for (lane in fixed_array(GEMMA_LANE_VULKAN, GEMMA_LANE_CUDA)) {
+        var dev <- mint_gemma_lane(p, lane, mints)
+        t |> success(dev.ok && empty(dev.blob) && !empty(dev.dq) && !empty(dev.ds), "{lane}: no blob, the Q8_0 sites in the device form")
+        t |> success(mismatch_exact(dev.dq, oq) == 0 && mismatch_exact(dev.ds, osb) == 0 && mismatch_exact(dev.dev_base, obase) == 0,
+            "{lane}: the quants, scales and site bases are the attach-time route's bytes")
+        t |> success(mismatch_exact(f32_bits(dev.fblob), f32_bits(cpu.fblob)) == 0, "{lane}: the f32 rows are the sidecar's")
+        var sh <- gemma_drafter_shape(dev)
+        t |> success(sh.ok && empty(sh.dq) && empty(sh.ds) && empty(sh.fblob) && empty(sh.blob) && sh.image_map == null,
+            "{lane}: the shape a discrete attach keeps holds no plane and no image")
+        t |> success(sh.dim == dev.dim && sh.tdim == dev.tdim && mismatch_exact(sh.dev_base, dev.dev_base) == 0
+            && mismatch_exact(sh.hs, dev.hs) == 0 && mismatch_exact(sh.kv.layer, dev.kv.layer) == 0, "{lane}: ... and the geometry whole")
+        delete sh
+        delete dev
+    }
+    delete osb
+    delete obase
+    delete tensors
+    delete oq
+    delete os
+    delete cpu
+    for (lane in fixed_array(GEMMA_LANE_CPU, GEMMA_LANE_METAL, GEMMA_LANE_VULKAN, GEMMA_LANE_CUDA)) {
+        remove(image_path_for(p, lane))
+    }
+    remove(p)
+}
+
+//! a metal-blob trunk shell of the synthesized sidecar's geometry: six layers, the fifth sliding (32-wide heads), the sixth
+//! global (64-wide), one kv head each, a q8 token table the device gathers
+def private synth_trunk_shell() : Model {
+    var m = Model(metal_blob = true, emb_q8 = true)
+    m.config = Config(dim = 96l, hidden_dim = 32l, n_layers = 6l, n_heads = 2l, n_kv_heads = 1l, n_kv_heads_swa = 1l, head_size = 64l,
+        head_size_swa = 32l, sliding_window = 16l, swa_pattern = 6l, vocab_size = 8l, seq_len = 64l, kv_dim = 64l)
+    return <- m
+}
+
+[test(description = "A Metal attach of the assistant drafter caches its planes' regions and its detach leaves none of them in the address-keyed region cache, so a later drafter whose planes land at the same address uploads its own rows; a second attach of the same file caches them again (the control)")]
+def test_gemma_drafter_metal_regions_released(t : T?) {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        return if (!arm_on(t, "mtp-gdraft-refuse"))
+        let p = synth_gemma_sidecar("regions_gemma_assistant.gguf")
+        var shell <- synth_trunk_shell()
+        with_image_destination(image_path_for(p, GEMMA_LANE_METAL)) {
+            for (round in range(2)) {
+                let r0 = weight_regions_cached()
+                let why = attach_mtp_drafter_(shell, p)
+                t |> equal(why, "", "round {round}: the shell takes the drafter")
+                continue if (!empty(why))
+                t |> success(weight_regions_cached() > r0, "round {round}: the attach cached the drafter's regions ({weight_regions_cached() - r0})")
+                detach_mtp_drafter_(shell)
+                t |> equal(weight_regions_cached(), r0, "round {round}: the detach leaves no region of the drafter cached")
+            }
+        }
+        delete shell
+        remove(image_path_for(p, GEMMA_LANE_METAL))
+        remove(p)
+    } else {
+        t |> skip("the Metal attach: no das_metal module on this build")
+    }
+}
+
+[test(description = "A Metal-attached assistant drafter stays attached, its regions cached, while an unrelated image - the CPU oracle's copy of the drafter - is mapped and let go; detaching it then leaves none of its regions")]
+def test_gemma_drafter_survives_an_unrelated_map(t : T?) {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        return if (!arm_on(t, "mtp-gdraft-refuse"))
+        let p = synth_gemma_sidecar("survive_gemma_assistant.gguf")
+        var shell <- synth_trunk_shell()
+        with_image_destination(image_path_for(p, GEMMA_LANE_METAL)) {
+            let r0 = weight_regions_cached()
+            t |> equal(attach_mtp_drafter_(shell, p), "", "the shell takes the drafter")
+            let held = weight_regions_cached()
+            t |> success(held > r0, "the attach cached the drafter's regions ({held - r0})")
+            var oracle <- load_gemma_drafter(p, shell.config.n_layers)
+            t |> success(oracle.ok, "the CPU oracle's copy maps (why='{oracle.why}')")
+            delete oracle
+            t |> success(mtp_assistant_attached(shell), "the map and release of an unrelated image leave the drafter attached")
+            t |> equal(weight_regions_cached(), held, "... and its regions cached")
+            detach_mtp_drafter_(shell)
+            t |> equal(weight_regions_cached(), r0, "the control: the detach leaves none of them")
+        }
+        delete shell
+        remove(image_path_for(p, GEMMA_LANE_METAL))
+        remove(p)
+    } else {
+        t |> skip("the Metal attach: no das_metal module on this build")
+    }
+}
+
 //! the gemma-4-26B-A4B trunk's attention geometry: thirty layers, every sixth global (512-wide heads, two kv heads), the rest sliding
 //! (256-wide, eight kv heads) - the shape the drafter's capture layers read
 def private g26_config() : Config {
@@ -228,10 +467,10 @@ def private g26_config() : Config {
 //! head size and kv heads off `c` at its capture layer
 def private g26_drafter(c : Config) : GemmaDrafter {
     var dr = GemmaDrafter(tdim = c.dim, n_layers = 4l)
-    dr.kv_layer <- [-2l, -2l, -2l, -1l]
-    dr.sliding <- [for (rel in dr.kv_layer); layer_is_sliding(c, c.n_layers + rel)]
-    dr.hs <- [for (rel in dr.kv_layer); layer_head_size(c, c.n_layers + rel)]
-    dr.kvh <- [for (rel in dr.kv_layer); layer_n_kv_heads(c, c.n_layers + rel)]
+    dr.kv.layer <- [-2l, -2l, -2l, -1l]
+    dr.sliding <- [for (rel in dr.kv.layer); layer_is_sliding(c, c.n_layers + rel)]
+    dr.hs <- [for (rel in dr.kv.layer); layer_head_size(c, c.n_layers + rel)]
+    dr.kvh <- [for (rel in dr.kv.layer); layer_n_kv_heads(c, c.n_layers + rel)]
     return <- dr
 }
 
@@ -306,9 +545,9 @@ def private load_shape_cell(t : T?; dr : GemmaDrafter) {
         "kvh = 8,8,8,2 (got {dr.kvh})")
     t |> success(dr.sliding[0] && dr.sliding[1] && dr.sliding[2] && !dr.sliding[3],
         "sliding = T,T,T,F (got {dr.sliding})")
-    t |> success(dr.kv_bound, "kv_layer is bound by the load's target_n_layers")
-    t |> success(dr.kv_layer[0] == 28l && dr.kv_layer[1] == 28l && dr.kv_layer[2] == 28l && dr.kv_layer[3] == 29l,
-        "kv_layer = 28,28,28,29 (got {dr.kv_layer})")
+    t |> success(dr.kv.bound, "kv is bound by the load's target_n_layers")
+    t |> success(dr.kv.layer[0] == 28l && dr.kv.layer[1] == 28l && dr.kv.layer[2] == 28l && dr.kv.layer[3] == 29l,
+        "kv.layer = 28,28,28,29 (got {dr.kv.layer})")
     t |> success(abs(dr.layer_scale[0] - 0.29101562) < 1.0e-6 && abs(dr.layer_scale[1] - 0.50390625) < 1.0e-6
         && abs(dr.layer_scale[2] - 0.52734375) < 1.0e-6 && abs(dr.layer_scale[3] - 0.41210938) < 1.0e-6,
         "layer_output_scale = {dr.layer_scale}")
@@ -456,7 +695,6 @@ def private gdraft_pin() : MetalOverridesSeat {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         select_prefill_override("metal")
         select_decode_override("metal")
-        set_metal_prefill_min_npos(1l)
     }
     return seat
 }
@@ -697,7 +935,9 @@ def private dev_reuploaded_draft(t : T?; trg : Model; var s : Session; prompt : 
         var dg = -1l
         var hg : array<float>
         hg |> resize(long_length(h))
+        let pf1 = gpu_resident_prefills_()
         t |> success(dev_draft_step(trg, s, seed, anchor, h, dg, hg), "the device draft step over the brought-up rows served")
+        t |> equal(gpu_resident_prefills_(), pf1, "the draft step counts no device prefill - the stealing prefill's control")
         dev_drafter_last_logits(lg)
         if (row >= 0l) {
             unsafe {
@@ -722,7 +962,7 @@ def private dev_window_witness(t : T?; trg : Model; dr : GemmaDrafter; var s : S
     var ls = -1l
     for (l in range64(dr.n_layers)) {
         if (ls < 0l && dr.sliding[l]) {
-            ls = dr.kv_layer[l]
+            ls = dr.kv.layer[l]
         }
     }
     let ro = anchor - dr.sliding_window
@@ -738,28 +978,42 @@ def private dev_window_witness(t : T?; trg : Model; dr : GemmaDrafter; var s : S
     log_logits_pair(trg, "gdraft gpu {tag}: the window's first key {ro + 1l} poisoned, against the clean draft", pi, base, dpi)
     t |> equal(dpo, 0.0, "{tag}: layer {ls}'s key {ro}, one past the sliding window, moves nothing")
     t |> success(dpi > 0.01, "{tag}: the window's first key {ro + 1l} moves the draft (maxd {dpi}) - the control")
-    //! the prefill counter's control: a prompt the CPU rails read under the server's prefill pin counts no device prefill
-    let pin = resident_prefill_allowed()
-    set_resident_prefill_allowed(false)
-    var s3 <- make_run_state(trg.config, s.kv_dtype_k, s.kv_dtype_v)
-    var p40 <- [for (i in range64(min(40l, long_length(prompt)))); prompt[i]]
-    let pf0 = gpu_resident_prefills_()
-    eval_(trg, s3, p40)
-    t |> equal(gpu_resident_prefills_(), pf0, "{tag}: a prompt read on the CPU rails under the prefill pin counts no device prefill - the re-upload's control")
-    set_resident_prefill_allowed(pin)
-    reset_gpu_cpu_passes()   //! the control's pass is by design: the form's served witness reads the calls after it
-    delete p40
-    delete s3
     delete pi
     delete po
     delete base
 }
 
-// the GPU drafter step against the CPU oracle on the served twin: same seed token, same carried hidden, same anchor, so the two
-// agree on the argmax and sit within the home's feed rounding - a Q8_0 feed at a rounding tie lands one level over when the sums
-// differ by ulps, and the levels such ties flip move the 26B's draft by up to half a logit (`VK_FEED_FLIP_BAR`)
+//! one device draft step on the served trunk, collected for the oracle: the seed token, its anchor and carried hidden, the
+//! draft's token, logits and h_next, and the target K/V rows [0, anchor) of every layer the drafter reads
+struct private GStepRow {
+    tag : string
+    window_control : bool
+    seed : int64
+    anchor : int64
+    dg : int64
+    h : array<float>
+    hg : array<float>
+    lg : array<float>
+    kv_layers : array<int64>
+    kv_rows : array<array<uint8>>   //! a layer's K rows then V rows (`layer_rows`)
+}
+
+//! the target layers `dr`'s layers read, each once
+def private drafter_kv_layers(dr : GemmaDrafter) : array<int64> {
+    var out : array<int64>
+    for (l in range64(dr.n_layers)) {
+        let kvl = dr.kv.layer[l]
+        if (find_index(out, kvl) < 0) {
+            out |> push(kvl)
+        }
+    }
+    return <- out
+}
+
+//! the GPU drafter step on the served `trg` over `prompt`: one decode step lands the carry, the device drafts off its argmax,
+//! a discrete home's window witness runs on the live rows, and the step's inputs, outputs and the drafter's K/V rows come back
 [cold_path]
-def private gpu_step_vs_oracle(t : T?; trg : Model; var dr : GemmaDrafter; prompt : array<int64>; tag : string; window_control : bool) {
+def private gstep_collect(t : T?; trg : Model; dr : GemmaDrafter; prompt : array<int64>; tag : string; window_control : bool) : GStepRow {
     let npos = long_length(prompt)
     var s <- make_run_state(trg.config, KVDtype.f16, KVDtype.f16)
     var head <- [for (i in range64(npos - 1l)); prompt[i]]
@@ -772,76 +1026,109 @@ def private gpu_step_vs_oracle(t : T?; trg : Model; var dr : GemmaDrafter; promp
     }
     trunk_served_since(t, m0, "{tag}: the trunk under the draft")
     t |> equal(s.mtp_h_pos1, s.n_past, "{tag}: the decode carried the post-norm hidden for the drafter")
-    let anchor = s.n_past
-    let seed = argmax_of(s.logits, trg.config.vocab_size)
-    var h := s.mtp_h
-    var dg = -1l
-    var hg : array<float>
-    hg |> resize(dr.tdim)
-    var lg : array<float>
+    var row = GStepRow(tag = tag, window_control = window_control, anchor = s.n_past, dg = -1l, seed = argmax_of(s.logits, trg.config.vocab_size))
+    row.h := s.mtp_h
+    row.hg |> resize(dr.tdim)
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        t |> success(gemma_draft_step_gpu(trg, s, seed, anchor, h, dg, hg), "{tag}: the GPU draft step served")
-        gemma_drafter_last_logits(lg)
+        t |> success(gemma_draft_step_gpu(trg, s, row.seed, row.anchor, row.h, row.dg, row.hg), "{tag}: the GPU draft step served")
+        gemma_drafter_last_logits(row.lg)
     } else {
-        t |> success(dev_draft_step(trg, s, seed, anchor, h, dg, hg), "{tag}: the device draft step served")
-        dev_drafter_last_logits(lg)
+        t |> success(dev_draft_step(trg, s, row.seed, row.anchor, row.h, row.dg, row.hg), "{tag}: the device draft step served")
+        dev_drafter_last_logits(row.lg)
     }
-    let q8 = !(typeinfo builtin_module_exists(das_metal)) && (typeinfo builtin_module_exists(vulkan) || typeinfo builtin_module_exists(cuda))   // the oracle's GEMVs read the device's rows: the discrete homes' are Q8_0 activation rows, Metal's f32
-    moe_gpu_hydrate_session(trg, s)   //! the oracle reads the host cache: the resident driver's device-only rows come down first
+    moe_gpu_hydrate_session(trg, s)   //! the rows come off the host cache: the resident driver's device-only rows come down first
+    if (window_control && oracle_q8()) {
+        dev_window_witness(t, trg, dr, s, prompt, row.seed, row.anchor, row.h, row.lg, tag)
+    }
+    row.kv_layers <- drafter_kv_layers(dr)
+    row.kv_rows |> reserve(long_length(row.kv_layers))
+    for (l in row.kv_layers) {
+        row.kv_rows |> emplace <| layer_rows(trg, s, l, row.anchor)
+    }
+    delete one
+    delete head
+    delete s
+    return <- row
+}
+
+//! the oracle's GEMVs read the device's rows: the discrete homes' are Q8_0 activation rows, Metal's f32
+def private oracle_q8 : bool => !(typeinfo builtin_module_exists(das_metal)) && (typeinfo builtin_module_exists(vulkan) || typeinfo builtin_module_exists(cuda))
+
+// the GPU drafter step against the CPU oracle on `m`, a load of the same file: same seed token, same carried hidden, same anchor,
+// the device's own K/V rows, so the two agree on the argmax and sit within the home's feed rounding - a Q8_0 feed at a rounding tie
+// lands one level over when the sums differ by ulps, and the levels such ties flip move the 26B's draft by up to half a logit
+// (`VK_FEED_FLIP_BAR`)
+[cold_path]
+def private gstep_oracle_within(t : T?; m : Model; var dr : GemmaDrafter; row : GStepRow) {
+    let tag = row.tag
+    let q8 = oracle_q8()
+    var s <- make_run_state(m.config, KVDtype.f16, KVDtype.f16)
+    for (l, rows in row.kv_layers, row.kv_rows) {
+        layer_rows_into(m, s, l, rows)
+    }
     var out : GemmaDraftOut
-    gemma_draft_step_cpu(trg, s, dr, seed, h, anchor, out, q8)
-    let dl = logits_maxdiff(lg, out.logits)
-    let dh = logits_maxdiff(hg, out.h_next)
-    t |> equal(out.token, dg, "{tag}: GPU and CPU drafts agree on the token")
+    gemma_draft_step_cpu(m, s, dr, row.seed, row.h, row.anchor, out, q8)
+    let dl = logits_maxdiff(row.lg, out.logits)
+    let dh = logits_maxdiff(row.hg, out.h_next)
+    t |> equal(out.token, row.dg, "{tag}: GPU and CPU drafts agree on the token")
     let lbar = q8 ? VK_FEED_FLIP_BAR : 0.25
     let hbar = q8 ? VK_FEED_FLIP_BAR : 0.05
     t |> success(dl <= lbar, "{tag}: draft logits within {lbar} of the oracle (maxd {dl})")
     t |> success(dh <= hbar, "{tag}: h_next within {hbar} of the oracle (maxd {dh})")
-    let gpu_piece = dg >= 0l ? eyeball_str(piece(trg, dg)) : "no draft"
-    to_log(LOG_INFO, "gdraft gpu {tag}: anchor {anchor} seed {seed} '{eyeball_str(piece(trg, seed))}' -> gpu {dg} '{gpu_piece}' cpu {out.token} '{eyeball_str(piece(trg, out.token))}'; h_next maxd {dh}\n")
-    log_logits_pair(trg, "gdraft gpu {tag}: the device draft's logits against the oracle's", lg, out.logits, dl)
+    let gpu_piece = row.dg >= 0l ? eyeball_str(piece(m, row.dg)) : "no draft"
+    to_log(LOG_INFO, "gdraft gpu {tag}: anchor {row.anchor} seed {row.seed} '{eyeball_str(piece(m, row.seed))}' -> gpu {row.dg} '{gpu_piece}' cpu {out.token} '{eyeball_str(piece(m, out.token))}'; h_next maxd {dh}\n")
+    log_logits_pair(m, "gdraft gpu {tag}: the device draft's logits against the oracle's", row.lg, out.logits, dl)
     {   //! the bars' control: the oracle drafting off the next token id lands past both
         var other : GemmaDraftOut
-        gemma_draft_step_cpu(trg, s, dr, (seed + 1l) % trg.config.vocab_size, h, anchor, other, q8)
-        let dlo = logits_maxdiff(lg, other.logits)
-        let dho = logits_maxdiff(hg, other.h_next)
-        log_logits_pair(trg, "gdraft gpu {tag}: the device draft's logits against the oracle off another seed", lg, other.logits, dlo)
+        gemma_draft_step_cpu(m, s, dr, (row.seed + 1l) % m.config.vocab_size, row.h, row.anchor, other, q8)
+        let dlo = logits_maxdiff(row.lg, other.logits)
+        let dho = logits_maxdiff(row.hg, other.h_next)
+        log_logits_pair(m, "gdraft gpu {tag}: the device draft's logits against the oracle off another seed", row.lg, other.logits, dlo)
         t |> success(dlo > lbar, "{tag}: the oracle off another seed token reads past the logits bar ({dlo}) - the control")
         t |> success(dho > hbar, "{tag}: the oracle off another seed token reads past the h_next bar ({dho}) - the control")
         delete other
     }
-    if (window_control && q8) {
-        dev_window_witness(t, trg, dr, s, prompt, seed, anchor, h, lg, tag)
-    } elif (window_control) {   //! the control: the oracle's sliding layers one key wider - a device pass over the whole window reads as it does
+    if (row.window_control && !q8) {   //! the control: the oracle's sliding layers one key wider - a device pass over the whole window reads as it does
         dr.sliding_window++
         var wide : GemmaDraftOut
-        gemma_draft_step_cpu(trg, s, dr, seed, h, anchor, wide, q8)
+        gemma_draft_step_cpu(m, s, dr, row.seed, row.h, row.anchor, wide, q8)
         dr.sliding_window--
-        let dlw = logits_maxdiff(lg, wide.logits)
+        let dlw = logits_maxdiff(row.lg, wide.logits)
         t |> success(dl * 8.0 < dlw, "{tag}: the device's sliding layers attend the oracle's window - its logits sit far nearer the oracle ({dl}) than one a key wider ({dlw})")
         to_log(LOG_INFO, "gdraft gpu {tag}: the one-key-wider oracle reads logits maxd {dlw}\n")
         delete wide
     }
     delete out
-    delete lg
-    delete hg
-    delete h
-    delete one
-    delete head
     delete s
 }
 
-//! the GPU drafter step against the CPU oracle on the served `trg`, at a short anchor and one past the sliding window
-def private gdraft_gpu_step_cell(t : T?; trg : Model) {
-    var dr <- load_gemma_drafter(mtp_drafter_sidecar(path_join(models_dir(), TARGET_FILE)), trg.config.n_layers)
+//! the GPU drafter step on the served `trg`, at a short anchor and one past the sliding window: the steps collected
+def private gdraft_gpu_step_rows(t : T?; trg : Model) : array<GStepRow> {
+    var rows : array<GStepRow>
+    var dr <- load_gemma_drafter(mtp_drafter_sidecar(path_join(models_dir(), TARGET_FILE)), trg.config.n_layers)   //! its map alone: the layers it reads and its window
+    t |> success(dr.ok, "the drafter's map loads (why='{dr.why}')")
+    if (dr.ok) {
+        var short <- encode(trg, "The capital of France is", true, false)
+        rows |> emplace <| gstep_collect(t, trg, dr, short, "short", false)
+        var long <- encode(trg, counting_prompt(1, 300), true, false)
+        t |> success(long_length(long) > dr.sliding_window + 8l, "the long prompt ({long_length(long)} tokens) passes the sliding window ({dr.sliding_window})")
+        rows |> emplace <| gstep_collect(t, trg, dr, long, "past the window", true)
+        delete long
+        delete short
+    }
+    delete dr
+    return <- rows
+}
+
+//! the collected steps against the CPU oracle's on `m`: the drafter's oracle copy over each step's own rows
+def private gdraft_oracle_cell(t : T?; m : Model; rows : array<GStepRow>) {
+    var dr <- load_gemma_drafter(mtp_drafter_sidecar(path_join(models_dir(), TARGET_FILE)), m.config.n_layers)
     t |> success(dr.ok, "the oracle's drafter copy loads (why='{dr.why}')")
-    var short <- encode(trg, "The capital of France is", true, false)
-    gpu_step_vs_oracle(t, trg, dr, short, "short", false)
-    var long <- encode(trg, counting_prompt(1, 300), true, false)
-    t |> success(long_length(long) > dr.sliding_window + 8l, "the long prompt ({long_length(long)} tokens) passes the sliding window ({dr.sliding_window})")
-    gpu_step_vs_oracle(t, trg, dr, long, "past the window", true)
-    delete long
-    delete short
+    if (dr.ok) {
+        for (row in rows) {
+            gstep_oracle_within(t, m, dr, row)
+        }
+    }
     delete dr
 }
 
@@ -1127,7 +1414,7 @@ def private gdraft_capture_ring(trg : Model; dr : GemmaDrafter) : int64 {
     for (l in range64(dr.n_layers)) {
         continue if (!dr.sliding[l])
         static_if (typeinfo builtin_module_exists(das_metal)) {
-            return mirror_ring(trg, dr.kv_layer[l])
+            return mirror_ring(trg, dr.kv.layer[l])
         } else {
             let slack = gpu_resident_kv_ring_slack()
             return slack > 0l ? round_up(trg.config.sliding_window + slack, 64l) : 0l
@@ -1277,10 +1564,8 @@ struct private CaptureRows {
 }
 
 //! what the forward of `prompt` hands the drafter on `m`: the prompt commit's last row, a sum of magnitudes a captured layer,
-//! off a speculative walk of CAPTURE_STEPS tokens with the drafter attached on the asked arm
-def private prompt_capture_sums(t : T?; m : Model; prompt : array<int64>; device : bool;
-                                tag : string) : array<float> {
-    set_dflash_device(device)
+//! off a speculative walk of CAPTURE_STEPS tokens with the drafter attached on the home's arm
+def private prompt_capture_sums(t : T?; m : Model; prompt : array<int64>; tag : string) : array<float> {
     let why = attach_dflash_drafter(m, path_join(_model_tier::models_dir(), G26_DRAFTER_FILE))
     t |> equal(why, "", "{tag}: the drafter attaches")
     return <- array<float>() if (!empty(why))
@@ -1301,9 +1586,9 @@ def private prompt_capture_sums(t : T?; m : Model; prompt : array<int64>; device
 def private capture_cpu_rows(t : T?; var r : CaptureRows; var m : Model) {
     with_cpu_drafter_scope(m) {
         var inscope prompt <- encode(m, PROMPT, true)
-        r.cpu <- prompt_capture_sums(t, m, prompt, false, "26B capture, CPU route")
+        r.cpu <- prompt_capture_sums(t, m, prompt, "26B capture, CPU route")
         var inscope short_prompt <- [for (i in range(length(prompt) - 1)); prompt[i]]
-        r.cpu_short <- prompt_capture_sums(t, m, short_prompt, false,
+        r.cpu_short <- prompt_capture_sums(t, m, short_prompt,
             "26B capture, CPU route a token short")
     }
     r.cpu_ran = true
@@ -1317,7 +1602,7 @@ def private capture_metal_rows(t : T?; var r : CaptureRows; var m : Model) {
             with_ctx_cut(m, HOST_CTX) {
                 var inscope prompt <- encode(m, PROMPT, true)
                 let pf0 = metal_prefill_stats().prefills
-                r.dev <- prompt_capture_sums(t, m, prompt, true, "26B capture, Metal window")
+                r.dev <- prompt_capture_sums(t, m, prompt, "26B capture, Metal window")
                 t |> success(metal_prefill_stats().prefills > pf0,
                     "the prompt ran as a device prefill window")
             }
@@ -1337,6 +1622,7 @@ struct private G26TrunkRows {
     host_ran : bool
     served : bool   //! the Metal form runs the assistant drafter's served cells: an arm of theirs is on and the sidecar stands
     prompt_rows : CaptureRows
+    gsteps : array<GStepRow>   //! the discrete form's device draft steps, for the CPU form's oracle
 }
 
 //! the drafter forms' cells, one form each (the `drafter` tag on the form's knobs): each cell under its arm and the drafter
@@ -1344,11 +1630,12 @@ struct private G26TrunkRows {
 def private g26_drafter_cells(t : T?; var r : G26TrunkRows; var m : Model; form : ModelForm) {
     unsafe {   //! the cells capture the loaded trunk and the block's collection by reference
         if (form.host) {
-            t |> run("the GPU drafter step matches the CPU oracle (argmax, logits, h_next), at a short anchor and one past the sliding window") @capture(& m)(t : T ?) {
+            t |> run("the GPU drafter step at a short anchor and one past the sliding window, collected for the CPU form's oracle") @capture(& m, & r)(t : T ?) {
                 return if (!arm_on(t, "mtp-gdraft-gpu"))
                 with_ctx_cut(m, 2048l) {
                     gdraft_attached(t, m, TARGET_FILE) $(trg) {
-                        gdraft_gpu_step_cell(t, trg)
+                        delete r.gsteps
+                        r.gsteps <- gdraft_gpu_step_rows(t, trg)
                     }
                 }
             }
@@ -1434,7 +1721,9 @@ def private g26_metal_cells(t : T?; var m : Model) {
             return if (!arm_on(t, "mtp-gdraft-gpu"))
             with_ctx_cut(m, 2048l) {
                 gdraft_attached(t, m, TARGET_FILE) $(trg) {
-                    gdraft_gpu_step_cell(t, trg)
+                    var rows <- gdraft_gpu_step_rows(t, trg)
+                    gdraft_oracle_cell(t, trg, rows)
+                    delete rows
                 }
             }
         }
@@ -1490,10 +1779,19 @@ def private g26_metal_cells(t : T?; var m : Model) {
     }
 }
 
-//! the trunk's CPU cells on the CPU form, its first codec: the drafter's CPU oracle step, the regular DFlash drafter's
-//! lossless walk over a chat turn on the CPU arm (the context cut to HOST_CTX, the Metal mode off)
-def private g26_cpu_cells(t : T?; var m : Model) {
-    unsafe {   //! the cells capture the loaded trunk by reference
+//! the trunk's CPU cells on the CPU form, its first codec: the drafter's CPU oracle step, the discrete form's device draft
+//! steps against the oracle, the regular DFlash drafter's lossless walk over a chat turn on the CPU arm (the context cut to
+//! HOST_CTX, the Metal mode off)
+def private g26_cpu_cells(t : T?; r : G26TrunkRows; var m : Model) {
+    unsafe {   //! the cells capture the loaded trunk and the block's collection by reference
+        if (!empty(r.gsteps)) {
+            t |> run("the GPU drafter step matches the CPU oracle (argmax, logits, h_next), at a short anchor and one past the sliding window") @capture(& m, & r)(t : T ?) {
+                return if (!arm_on(t, "mtp-gdraft-gpu"))
+                with_ctx_cut(m, 2048l) {
+                    gdraft_oracle_cell(t, m, r.gsteps)
+                }
+            }
+        }
         t |> run("one CPU drafter step over the target's live K/V produces a finite token and hidden") @capture(& m)(t : T ?) {
             return if (!arm_on(t, "mtp-gdraft-cpu"))
             gdraft_cpu_step_cell(t, m)
@@ -1524,7 +1822,7 @@ def private g26_trunk_rows(t : T?; var r : G26TrunkRows; var m : Model; form : M
     if (form.on_metal) {
         // under the form's required mode, ahead of the served cells' own pins
         if (empty(arm_why("dflash-26b-metal"))) {
-            metal_drafter_cell(t, m, "On the Metal device arm over the gemma-4-26B Q4_K_M trunk the greedy DFlash walk over a chat turn is lossless, its block rounds run as joint rounds on the batch rail with no pass held, and the CPU arm accepts the same count",
+            metal_drafter_cell(t, m, "On the Metal device arm over the gemma-4-26B Q4_K_M trunk the greedy DFlash walk over a chat turn is lossless, its block rounds run as joint rounds on the batch rail with no pass held, and the CPU arm on the device's captures accepts the same counts in the CPU home's turn",
                 "dflash-26b-metal", G26_DRAFTER_FILE, "26B metal", true)
         }
         if (g26_capture_on(t)) {
@@ -1555,7 +1853,7 @@ def private g26_trunk_rows(t : T?; var r : G26TrunkRows; var m : Model; form : M
         gemma_walk_rows(r.walks, m, form, G26_WALKS)
     }
     if (!form.on_gpu && form.alone) {
-        g26_cpu_cells(t, m)
+        g26_cpu_cells(t, r, m)
         if (g26_capture_on(t)) {
             capture_cpu_rows(t, r.prompt_rows, m)
         }
@@ -1616,7 +1914,7 @@ def private g26_trunk_forms(t : T?; var r : G26TrunkRows;
         t |> skip("26B discrete: no discrete GPU home in this build")
     }
     if (empty(arm_why("mtp-gdraft-cpu")) || empty(arm_why("dflash-26b-cpu"))
-        || empty(arm_why(G26_CAPTURE_ARM))) {
+        || empty(arm_why(G26_CAPTURE_ARM)) || (sidecar && oracle_q8() && empty(arm_why("mtp-gdraft-gpu")))) {
         forms |> push(cpu_cells_form())
     }
     return <- forms

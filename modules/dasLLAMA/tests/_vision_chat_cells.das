@@ -17,7 +17,7 @@ require _model_tier   // models_dir, family_on
 require _model_form public   // ModelForm, cpu_cells_form: the decoder forms the cells run on
 require _gpu_knobs   // the tower knobs a cell pins and puts back
 require ../performance/box_ident.das   // box_ram_gb - the room a large decoder's served planes need
-require ?das_metal dasllama/dasllama_metal_tower   // the tower engage/knob legs (the facade registers the hook)
+require ?das_metal dasllama/dasllama_metal_tower   // the tower engage and CPU-home legs (the facade registers the hook)
 
 // The image chat turn: the prompt stream shape around the soft-token splice (tier 2) and the
 // greedy caption (tier 3). Pinned: marker ids, media-first order, span length from the
@@ -66,30 +66,35 @@ def vision_chat_gate(t : T?; family, decoder : string; need_gb : int) : bool {
 }
 
 //! a cell of an image chat turn: `cell` on the decoder's form `m` and the tower `emb` with the cats photo, as the subtest
-//! `name` under the CPU-prefill intent, where the form is the CPU load asked alone (`form.alone`) and `uncached` says
-//! which loader's
+//! `name`, where the form is a Metal form or the CPU load asked alone (`form.alone`) and `uncached` says which loader's; a CPU
+//! form runs under the CPU-prefill intent, a Metal form without it, so a prompt off the Metal home panics
 def vision_chat_cell(t : T?; name : string; var m : Model; form : ModelForm; uncached : bool; var emb : VisionEmbedder;
-                     cell : function<(t : T?; var m : Model; var emb : VisionEmbedder; img : VisionImage) : void>) {
-    return if (!form.alone || form.uncached != uncached)
+                     var cell : lambda<(t : T?; var m : Model; var emb : VisionEmbedder; img : VisionImage) : void>) {
+    return if ((!form.on_metal && !form.alone) || form.uncached != uncached)
+    let cpu_prefill = !form.on_metal
     unsafe {
-        t |> run(name) @capture(& m, & emb)(t : T ?) {
+        t |> run(name) @capture(& m, & emb, & cell)(t : T ?) {
             let img <- load_image_rgb(path_join(models_dir(), CATS))
-            with_cpu_prefill(true) {
+            with_cpu_prefill(cpu_prefill) {
                 invoke(cell, t, m, emb, img)
             }
         }
     }
 }
 
-// The gemma-4 12B turn, on the gemma4uv embedder: shape, caption, then the tower legs.
+//! the same with the cell a function
+def vision_chat_cell(t : T?; name : string; var m : Model; form : ModelForm; uncached : bool; var emb : VisionEmbedder;
+                     cell : function<(t : T?; var m : Model; var emb : VisionEmbedder; img : VisionImage) : void>) {
+    vision_chat_cell(t, name, m, form, uncached, emb) @(t : T?; var m : Model; var emb : VisionEmbedder; img : VisionImage) {
+        invoke(cell, t, m, emb, img)
+    }
+}
+
+//! the gemma-4 12B turn on the gemma4uv embedder: shape, caption, the tower leg; the greedy caption, for the turn's caller
 [cold_path]
-def test_vision_chat(t : T?; var m : Model; var emb : VisionEmbedder; img : VisionImage) {
+def test_vision_chat(t : T?; var m : Model; var emb : VisionEmbedder; img : VisionImage) : string {
     t |> equal(img.width, 640, "cats fixture width")
     t |> equal(img.height, 480, "cats fixture height")
-    let knobs = gpu_knobs()
-    static_if (typeinfo builtin_module_exists(das_metal)) {
-        set_metal_tower(true)
-    }
     let tower0_encodes = gpu_tower_counters(TowerFamily.vision).encodes   // nolint:LINT002,LINT019 — read in the apple static_if half; the linux flavor sees it unused
     var chat <- create_chat_(m, emb, "", 96l)
     add_user_image_(chat, img)
@@ -132,32 +137,39 @@ def test_vision_chat(t : T?; var m : Model; var emb : VisionEmbedder; img : Visi
     t |> success(length(reply) > 40, "the caption is a description, not a fragment")
     emb <- chat.embedder   // the chat took the tower; the block's form gets it back
     delete chat
-    // The tower legs. The caption is the FLOOR, not token parity
-    // (freeform token cells are banned; the soft-token numeric bars live in the tier-1 GPU
-    // and gemma4uv-metal gates) - here the contract is engage evidence plus "still cats"
-    // with the knob off.
+    // The tower leg: the caption is the FLOOR, not token parity (freeform token cells are banned; the soft-token numeric bars
+    // live in the tier-1 GPU and gemma4uv-metal gates) - here the contract is engage evidence on the embedder's own home.
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        t |> equal(metal_tower_stats().encodes - tower0_encodes, 1l,
-                    "the image encode above was GPU-served (encodes delta)")
-        set_metal_tower(false)
-        let sc0 = metal_tower_stats()
-        var chat2 <- create_chat_(m, emb, "", 96l)   // the tower the first chat gave back
-        add_user_image_(chat2, img)
-        add_user_(chat2, "describe this image")
-        let reply2 = respond_(m, chat2, params) $(_piece : string) {
-            return true
-        }
-        to_log(LOG_INFO, "vision caption (tower off): {replace(reply2, "\n", "\\n")}\n")
-        let low2 = to_lower(reply2)
-        t |> success(find(low2, "cat") >= 0, "knob-off leg still describes the cats")
-        t |> success(length(reply2) > 40, "knob-off caption is a description, not a fragment")
-        let sc1 = metal_tower_stats()
-        t |> equal(sc1.encodes, sc0.encodes, "knob-off leg never dispatched")
-        t |> equal(sc1.declines - sc0.declines, 1l, "knob-off leg recorded the knob decline")
-        emb <- chat2.embedder
-        delete chat2
+        let on_metal = emb.gemma4uv.dev_backend == TowerDev.metal
+        t |> equal(metal_tower_stats().encodes - tower0_encodes, on_metal ? 1l : 0l,
+                    on_metal ? "the image encode above was GPU-served (encodes delta)" : "the CPU home's image encoded on the CPU home: no Metal dispatch")
     }
-    set_gpu_knobs(knobs)
+    return reply
+}
+
+//! the image turn's control on `m` and the tower `emb`: a gray canvas of the cats photo's size under the same prompt captions
+//! apart from `cats`, the greedy caption of the photo
+[cold_path]
+def vision_chat_gray_control(t : T?; var m : Model; var emb : VisionEmbedder; cats : string) {
+    var gray = VisionImage(width = 640, height = 480)
+    gray.rgb |> reserve(640 * 480 * 3)
+    gray.rgb |> resize(640 * 480 * 3)
+    for (b in gray.rgb) {
+        b = 128u8
+    }
+    var chat <- create_chat_(m, emb, "", 96l)
+    add_user_image_(chat, gray)
+    add_user_(chat, "describe this image")
+    t |> equal(chat.n_image_rows, CATS_ROWS, "the gray canvas splices the photo's span")
+    var params = SamplingParams()
+    params.temp = 0.0
+    let reply = respond_(m, chat, params) $(_piece : string) {
+        return true
+    }
+    to_log(LOG_INFO, "vision caption (gray control): {replace(reply, "\n", "\\n")}\n")
+    t |> success(reply != cats, "the gray canvas's caption is not the cats photo's: the caption reads the image")
+    emb <- chat.embedder
+    delete chat
 }
 
 // The same turn through the gemma4v ViT tower (E-series): the carrier sniffs the family, the

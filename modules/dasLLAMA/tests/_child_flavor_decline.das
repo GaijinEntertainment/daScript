@@ -7,14 +7,13 @@ require daslib/fio   // base_name: a file's record names it by its name alone
 require dasllama/dasllama_qwen3a   // Qwen3aFlavor: the record a qwen3a load hands its flavor pick
 require dasllama/dasllama_tower_image   // tower_dev_flavor_announced
 require dasllama/dasllama_tower   // TowerDev
-require ?cuda dasllama/dasllama_cuda_tower_seat   // nolint:STYLE030,LINT019 - cut_lane_arms and the tower knob, inside the dasCUDA half
+require ?cuda dasllama/dasllama_cuda_tower_seat   // nolint:STYLE030,LINT019 - cut_lane_arms, inside the dasCUDA half
 
 // The fixture test_asr_verbs.das and test_cuda_tower_blocks.das spawn at the info floor: the line a load's flavor pick says where
 // it names a source's conversion prints through to_log, which no in-process cell reads. `src <gguf>...` asks qwen3a's pick under a
 // CUDA flavor whose chain serves every lane and then under no driver over each file, on both lanes, one
 // `FLAVOR <file> <backend> q8=<lane> <flavor>` record each;
-// `cut` asks the CUDA seat's lane arms on a dasCUDA build, the tower knob off and then on with no home armed, one
-// `CUT <case> <answer>` record each. Every case opens with a `CASE <name>` record.
+// `cut` asks the CUDA seat's lane arms on a dasCUDA build with no home armed, one `CUT <case> <answer>` record. Every case opens with a `CASE <name>` record.
 
 [unused_argument(lane)]
 def private serves_every_lane(lane : bool) : bool => true
@@ -34,11 +33,7 @@ def private src_case(paths : array<string>) {
 def private cut_case() {
     static_if (typeinfo builtin_module_exists(cuda)) {
         to_log(LOG_INFO, "CASE cut\n")
-        let was = cuda_tower_on()
-        set_cuda_tower(false)
-        to_log(LOG_INFO, "CUT knob {cut_lane_arms("qwen3a", true)}\n")
-        set_cuda_tower(was)
-        to_log(LOG_INFO, "CUT device {cut_lane_arms("qwen3a", false)}\n")
+        to_log(LOG_INFO, "CUT device {cut_lane_arms("qwen3a", true)}\n")
     }
 }
 

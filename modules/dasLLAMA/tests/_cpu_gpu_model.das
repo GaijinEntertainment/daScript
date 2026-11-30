@@ -14,7 +14,7 @@ require dasllama/dasllama_core   // resident_prefill_allowed: the pin a device f
 require dasllama/dasllama_gpu_resident   // moe_gpu_resident_active, gpu_resident_prefills_
 require dasllama/dasllama_gpu_tier   // set_gpu_ctx_max
 require dasllama/dasllama_env   // the context pins, the image rail's switch
-require dasllama/dasllama_image   // image_save_enabled, dlim_names_beside, load_model_uncached, the host_planes lever
+require dasllama/dasllama_image   // image_save_enabled, dlim_names_beside
 require ?vulkan dasllama/dasllama_vulkan_common   // g_vk_fuse, the fuse bisect's pin: a device form's knobs
 require ?vulkan dasllama/dasllama_vulkan_decode   // vk_rdec_token_gathered: the gather cell's step rows
 require dasllama/dasllama_kqformat   // kq_block32: the gather stamp's name
@@ -31,10 +31,6 @@ require _kv_codec_cells   // codec_env_why: a codec form the environment keeps o
 require ?cuda _cuda_feed   // with_cuda_feed_served, with_cuda_counters_still: the CUDA home's feed witnesses
 require _metal_blob_twin   // blob_twin, metal_home_seat: a Metal form's load and the home it puts back
 require _kernel_census   // kernel_census_write: a GPU form's census file
-
-//! a per-op form for each cell of `run` (`perop_next`): a cell a load, as the census counts a kernel as its command records
-//! and a later session replays it
-def perop_forms(run : PeropRun) : array<ModelForm> => <- [for (_c in run.cells); device_form(perop = true)]
 
 //! `base` asking each codec of `kvs` (`asking`) pushed onto `forms`; a codec the environment keeps off (`codec_env_why`) held
 //! into `h` as a skip, `what` naming the cells it drops
@@ -111,7 +107,6 @@ def private device_form_run(t : T?; path : string; ctx : int64; form : ModelForm
                             body : block<(var m : Model; form : ModelForm) : void>) : tuple<ran : bool; kv : KVDtype> {
     let levers = resident_levers()
     let pins = stream_pins()
-    let want = g_gpu_want
     if (form.pf_window_rows > 0l) {
         set_pf_window_rows_pin(form.pf_window_rows)   //! the cells read the window live
     }
@@ -129,24 +124,11 @@ def private device_form_run(t : T?; path : string; ctx : int64; form : ModelForm
     if (form.fuse_bisect >= 0l) {
         pin_fuse_bisect(form.fuse_bisect)   //! the decode plan reads the bits at load
     }
-    let dense = gpu_dense_ffn_pin()
-    if (form.dense_ffn >= 0) {
-        set_gpu_want_dense_ffn(form.dense_ffn)   //! the dense walk marks the FFN triples at load
-    }
-    if (form.moe_layers > 0l) {
-        want_routed_layers(t, form.moe_layers)
-    }
     let out = device_form_seated(t, path, ctx, form, lane, body)
     pin_fuse_bisect(bisect)
-    set_gpu_want_dense_ffn(dense)
     restore_mtp_depth(depth)
     restore_resident_levers(levers)
     restore_stream_pins(pins)
-    if (form.moe_layers > 0l) {
-        set_gpu_tier_want_(want)
-        moe_gpu_tier_arm_()
-        heat_reset()
-    }
     return out
 }
 
@@ -204,17 +186,6 @@ def private device_form_seated(t : T?; path : string; ctx : int64; form : ModelF
     return out
 }
 
-//! the tier's want asking the last `resident` routed layers resident and the prompt streaming every layer below them, the
-//! pool's slot ask kept, the tier re-armed on it and the heat counters reset before the load
-def private want_routed_layers(t : T?; resident : int64) {
-    var want = g_gpu_want
-    want.moe_layers = resident
-    want.moe_stream = -1l
-    set_gpu_tier_want_(want)
-    t |> success(moe_gpu_tier_arm_(), "the tier re-armed at {resident} resident routed layers")
-    heat_reset()
-}
-
 //! the fuse bisect's pin as found (`g_vk_fuse_bisect_pin`): -1 with no vulkan module
 def private fuse_bisect_found() : int64 {
     static_if (typeinfo builtin_module_exists(vulkan)) {
@@ -254,7 +225,6 @@ def private device_form_pinned(t : T?; path : string; ctx : int64; form : ModelF
 def private device_form_load(t : T?; path : string; call_ctx : int64; form : ModelForm; lane : bool;
                              body : block<(var m : Model; form : ModelForm) : void>) : tuple<ran : bool; kv : KVDtype> {
     let ctx = form.ctx > 0l ? form.ctx : call_ctx
-    return perop_form_load(t, path, ctx, form, body) if (form.perop)
     let levers = resident_levers()
     set_gpu_ctx_max(ctx)
     if (form.strict_ctx) {
@@ -269,15 +239,7 @@ def private device_form_load(t : T?; path : string; call_ctx : int64; form : Mod
     let t0 = ref_time_ticks()
     var dev <- resident_trunk(t, path, form.host_ctx > 0l ? form.host_ctx : ctx, "") $() : Model => <- load_pinned(form) $() : Model {
         return <- load_resident_lane(path, form.regions) if (lane)
-        var seat : RdecDraftFn
-        if (form.head_off) {
-            seat = unset_rdec_draft()
-        }
-        var m <- form.cuda_window_fault ? faulted_load(t, form, path) : load_resident_as(form.host, path, form.regions, 0l, form.host_layers)
-        if (form.head_off) {
-            reinstall_rdec_draft(seat)
-        }
-        return <- m
+        return <- form.cuda_window_fault ? faulted_load(t, form, path) : load_resident_as(form.host, path, form.regions, 0l, form.host_layers)
     }
     restore_resident_levers(levers)
     var out = (ran = false, kv = form.kv)
@@ -347,29 +309,6 @@ def private faulted_load(t : T?; form : ModelForm; path : string) : Model {
     return <- m
 }
 
-//! a per-op form: `path` loaded with the whole-model route pinned off - the per-op rails - its sessions' context cut to `ctx`,
-//! `body` once on it, the driver held off the model through the form, its device state dropped and the model gone before the
-//! return
-def private perop_form_load(t : T?; path : string; ctx : int64; form : ModelForm;
-                            body : block<(var m : Model; form : ModelForm) : void>) : tuple<ran : bool; kv : KVDtype> {
-    let levers = resident_levers()
-    set_gpu_resident_route(false)
-    moe_gpu_tier_arm_()   //! the form before dropped its model, which zeroes the tier's layer ask: the arm reads the want again
-    let t0 = ref_time_ticks()
-    var m <- load_model_(path, QuantMode.q8)
-    restore_resident_levers(levers)
-    m.config.seq_len = min(m.config.seq_len, ctx)
-    t |> success(!moe_gpu_resident_active(), "the route lever kept the whole-model driver off the model through {form_name(form)}")
-    let t1 = ref_time_ticks()
-    invoke(body, m, form)
-    log_form_seconds(form_name(form), get_time_usec(t0) - get_time_usec(t1), get_time_usec(t1))
-    t |> success(!moe_gpu_resident_active(), "the whole-model driver stayed off through {form_name(form)}")
-    kernel_census_write()
-    drop_device_state()
-    delete m
-    return (ran = true, kv = form.kv)
-}
-
 //! the block's Metal forms of `forms`, in the list's order, one load each (`metal_form_run`), each marked as it went; on a build
 //! with no das_metal each is a skipped cell of its own and `body` never sees it (`metal_pass`)
 def private metal_forms_run(t : T?; src : BlockSource; ctx : int64; forms : array<ModelForm>;
@@ -399,23 +338,21 @@ def private metal_form_run(t : T?; src : BlockSource; ctx : int64; form : ModelF
     let path = src.path
     let file = src.name
     let seat = metal_home_seat()
-    set_metal_mode(metal_form_mode(form))
-    t |> equal(get_metal_mode(), metal_form_mode(form),
+    set_metal_mode(MetalMode.required)
+    t |> equal(get_metal_mode(), MetalMode.required,
         "{file}, {form_name(form)}: the Metal mode took for the load")
     let t0 = ref_time_ticks()
     var m <- load_pinned(form) {
         return <- form.metal_image ? load_model_cached(path, QuantMode.q8) : blob_twin(t, path, ctx)
     }
     let served = m.metal_blob
+    t |> success(served, "{file}, {form_name(form)}: the Metal load serves the metal-blob flavor")
     if (served) {
         m.config.seq_len = min(m.config.seq_len, ctx)
         let t1 = ref_time_ticks()
         invoke(body, m, form)
         log_form_seconds(form_name(form), get_time_usec(t0) - get_time_usec(t1), get_time_usec(t1))
         kernel_census_write()
-    } elif (form.metal_image) {
-        skip_cell(t,
-            "{file}, {form_name(form)}: the served image is not the metal-blob flavor on this box")
     }
     restore_metal_home(seat)
     metal_form_close(t, m, "{file}, {form_name(form)}")
@@ -511,47 +448,25 @@ def private backend_pinned(t : T?; name : string; f : ModelForm; run : block<voi
     t |> success(pinned, "{what}: the pin took for the form's load and cells")
 }
 
-//! the form's load knobs held on its load `m`: the load ran on the pinned backend, and the K-quant knob - the Q4_0 one too where
-//! the form asks it - held through the load as the form set it (`kq_load`, the engine's settings the load left - a box
-//! profile's runtime section sets them at every load), no native K-quant plane loaded where it is off
-def private load_knobs_held(t : T?; f : ModelForm; m : Model; kq_load : tuple<kq : bool; q40 : bool>) {
+//! the form's load knobs held on its load: the load ran on the pinned backend
+def private load_knobs_held(t : T?; f : ModelForm) {
     if (!empty(f.backend)) {
         t |> equal(active_kernel_backend(), f.backend, "{form_name(f)} loaded on the pinned backend")
     }
-    if (f.kq_native != KqNative.kept) {
-        t |> equal(kq_load.kq, f.kq_native != KqNative.off, "{form_name(f)}: the K-quant native knob held through the load")
-        t |> success(f.kq_native != KqNative.off || !m.kquant_native, "{form_name(f)}: no native K-quant plane loaded")
-    }
-    if (f.kq_native == KqNative.on_q40) {
-        t |> success(kq_load.q40, "{form_name(f)}: the Q4_0 native knob held through the load")
-    }
 }
 
-//! `cpu_form_run`'s load and cells: the K-quant knobs set for the load alone
+//! `cpu_form_run`'s load and cells
 def private cpu_form_load(t : T?; path : string; ctx : int64; form : ModelForm; kvs : array<KVDtype>;
                           body : block<(var m : Model; form : ModelForm) : void>) {
     let levers = resident_levers()
     if (pf_window_rows_pin() <= 0l) {
         set_pf_window_rows_pin(PF_WINDOW_ROWS)   //! the prompt window a load latches: the cells' own, as `load_resident` pins it
     }
-    let kq_was = (kq = get_kquant_native(), q40 = get_kq_q40_native())
-    if (form.kq_native != KqNative.kept) {
-        set_kquant_native(form.kq_native != KqNative.off)
-    }
-    if (form.kq_native == KqNative.on_q40) {
-        set_kq_q40_native(true)
-    }
-    let planes = host_planes_pin()
-    set_host_planes(true)   //! an uncached load onto a discrete home keeps no plane on the host: the CPU chain needs them
     let t0 = ref_time_ticks()
-    var cpu <- load_pinned(form) $() : Model => <- form.uncached ? load_model_uncached(path, form.quant) : load_model_(path, form.quant)
-    restore_host_planes(planes)
-    let kq_load = (kq = get_kquant_native(), q40 = get_kq_q40_native())
-    if (form.kq_native != KqNative.kept) {
-        set_kquant_native(kq_was.kq)
-    }
-    if (form.kq_native == KqNative.on_q40) {
-        set_kq_q40_native(kq_was.q40)
+    var cpu = Model()
+    with_cpu_home_() {   //! the CPU form is the CPU home's load, whatever home the run asked for
+        delete cpu
+        cpu <- load_pinned(form) $() : Model => <- load_model_(path, form.quant)
     }
     restore_resident_levers(levers)
     drop_device_state()   //! whatever device state the load installed goes: the form is the CPU chain's
@@ -559,7 +474,7 @@ def private cpu_form_load(t : T?; path : string; ctx : int64; form : ModelForm; 
     var f = form
     t |> success(!moe_gpu_resident_active(), "no driver is armed through {form_name(f)}")
     t |> success(!cpu.planes_trimmed, "{form_name(f)} holds its weight planes on the host")
-    load_knobs_held(t, f, cpu, kq_load)
+    load_knobs_held(t, f)
     let t1 = ref_time_ticks()
     for (kv, i in kvs, count()) {
         f = codec_pass(form, kv, i == 0)
@@ -701,9 +616,9 @@ def private device_forms_run(t : T?; path, file : string; ctx : int64; forms : a
 }
 
 //! the same with the model_specs parity row of `file` where `parity` (a bool): its CPU form (`parity_spec_form`) beside `forms`,
-//! the row's cell (`parity_spec_cell`) on it, and `body` on that form only where another form of `forms` is the same load
-//! (`parity_spec_spares`). A generic: the parity calls resolve where the caller instantiates it (`_::`), the caller requiring
-//! `_parity_cells`, which requires this module
+//! the row's cell (`parity_spec_cell`) on it, and `body` on that form only where another form of `forms` is the same load or it
+//! is the q8 load answering the device forms that ran (`reference_spares`). A generic: the parity calls resolve where the caller
+//! instantiates it (`_::`), the caller requiring `_parity_cells`, which requires this module
 def with_cpu_and_gpu_model(t : T?; area, file : string; ctx : int64; forms : array<ModelForm>; cpu : bool = true; parity : auto(Flag);
                            body : block<(var m : Model; form : ModelForm) : void>) : bool {
     static_assert(typeinfo stripped_typename(parity) == "bool", "parity: whether the block runs the file's parity row")
@@ -713,11 +628,13 @@ def with_cpu_and_gpu_model(t : T?; area, file : string; ctx : int64; forms : arr
         all |> push(pf)
     }
     var row_passes = 0
+    var dev_ran = false
     let ran = with_cpu_and_gpu_model(t, area, file, ctx, all, cpu) $(var m, form) {
+        dev_ran ||= on_device_home(form)
         if (parity) {
             row_passes += alone_pass_of(form, pf) ? 1 : 0
             _::parity_spec_cell(t, m, form, file)
-            return if (!_::parity_spec_spares(form, all, file))
+            return if (!reference_spares(form, pf, all, dev_ran && cpu))
         }
         invoke(body, m, form)
     }

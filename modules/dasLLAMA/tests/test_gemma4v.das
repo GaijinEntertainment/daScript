@@ -14,9 +14,9 @@ require math
 require _model_tier   // models_dir() + model_available() gate
 require _model_once   // with_model_once: a tower file's one block in the area
 require _vision_oracle   // the mtmd dump parser, fixture generators, per-token compare
-require ?das_metal dasllama/dasllama_metal_tower   // the GPU tier-1 attempt; the CPU gates pin the knob off
+require ?das_metal dasllama/dasllama_metal_tower   // the GPU tier-1 attempt; the CPU gates run on the CPU home
 require ?vulkan dasllama/dasllama_vulkan_tower
-require _tower_twin   // set_every_gpu_tower, the Vulkan twin's seat and instrument
+require _tower_twin   // the Vulkan twin's seat and instrument
 require _vision_forms   // the towers' forms, the twin's kept canvases, a block's cell
 require _cpu_gpu_model   // with_cpu_and_gpu_model: a chat decoder's one block in the area
 require _vision_chat_cells   // the image chat turn's cells, run under the tower's image form
@@ -119,8 +119,7 @@ def private gate_encode(t : T?; tw : Gemma4vTower; var st : Gemma4vState; kind :
 // The exact lane on the CPU, on the E2B file's `image_f32` form.
 [cold_path]
 def private test_gemma4v_tier1(tt : T?; tw : Gemma4vTower) {
-    with_gpu_knobs() {
-        set_every_gpu_tower(false)
+    with_cpu_home_() {
         var st = Gemma4vState()
         tt |> success(!tw.q8, "exact-plane lane")
         tt |> equal(int(tw.patch), 16, "patch")
@@ -178,12 +177,11 @@ def private test_gemma4v_tier1(tt : T?; tw : Gemma4vTower) {
 [cold_path]
 def private test_gemma4v_tier1_gpu(tt : T?; tw : Gemma4vTower) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        let knobs_found = gpu_knobs()
         reset_gemma4v_q8()
-        set_metal_tower(false)
-        tt |> success(gemma4v_serves_q8(), "with the Metal tower off (and no accelerate tier) the default lane is q8")
-        set_metal_tower(true)
-        tt |> success(!gemma4v_serves_q8(), "with the Metal tower armed the default lane is the file's planes")
+        with_cpu_home_() {
+            tt |> success(gemma4v_serves_q8(), "on the CPU home (and no accelerate tier) the default lane is q8")
+        }
+        tt |> success(!gemma4v_serves_q8(), "on the Metal home the default lane is the file's planes")
         let policy_q8 = gemma4v_serves_q8()
         var st = Gemma4vState()
         tt |> equal(tw.q8, policy_q8, "the load took the policy's unpinned lane under the Metal tower (q8 = {policy_q8})")
@@ -198,14 +196,14 @@ def private test_gemma4v_tier1_gpu(tt : T?; tw : Gemma4vTower) {
                 device_leg_served(tt, "{fx.kind} {fx.w}x{fx.h}", s0, metal_tower_stats(), tw.n_layer, -1l)
             }
         }
-        // the knob-off leg: the same tower, the CPU chain, no dispatch
-        set_metal_tower(false)
+        // the CPU-home leg: the Metal image is refused on the CPU chain, no dispatch
         let sc0 = metal_tower_stats()
-        tt |> gate_encode(tw, st, "cb", 336, 336, "e2b.encode.cb336.log")
+        cpu_home_refused(tt, "gemma4v") $ {
+            gate_encode(tt, tw, st, "cb", 336, 336, "e2b.encode.cb336.log")
+        }
         let sc1 = metal_tower_stats()
-        tt |> equal(sc1.encodes, sc0.encodes, "knob-off leg never dispatched")
-        tt |> equal(sc1.declines - sc0.declines, 1l, "knob-off leg recorded the knob decline")
-        set_gpu_knobs(knobs_found)
+        tt |> equal(sc1.encodes, sc0.encodes, "the CPU-home leg never dispatched")
+        tt |> equal(sc1.declines - sc0.declines, 1l, "the CPU-home leg recorded the flavor decline")
         delete st
     } else {
         feint("das_metal is not built on this platform - the GPU rung is Apple-only\n")
@@ -217,15 +215,12 @@ def private test_gemma4v_tier1_gpu(tt : T?; tw : Gemma4vTower) {
 [cold_path]
 def private gpu_q8_lane(tt : T?; twq : Gemma4vTower) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        with_gpu_knobs() {
-            set_metal_tower(true)
-            var stq = Gemma4vState()
-            tt |> success(twq.q8, "the q8 lane minted under the pin")
-            q8_lane_served(tt, "q8 tower", TowerFamily.vision, twq.n_layer) $() : bool {
-                return gate_encode(tt, twq, stq, "cb", 336, 336, "e2b.encode.cb336.log", TIER1_REL_Q8)
-            }
-            delete stq
+        var stq = Gemma4vState()
+        tt |> success(twq.q8, "the q8 lane minted under the pin")
+        q8_lane_served(tt, "q8 tower", TowerFamily.vision, twq.n_layer) $() : bool {
+            return gate_encode(tt, twq, stq, "cb", 336, 336, "e2b.encode.cb336.log", TIER1_REL_Q8)
         }
+        delete stq
     }
 }
 
@@ -253,8 +248,7 @@ def private knockout_miss(tt : T?; tw : Gemma4vTower) : float {
         return -1.0
     }
     var maxdiff = 0.0
-    with_gpu_knobs() {
-        set_every_gpu_tower(false)
+    with_cpu_home_() {
         var st = Gemma4vState()
         let planes <- make_planes("cb", 336, 336)
         var out : array<float>
@@ -306,8 +300,7 @@ def private std_guard_encode(tt : T?; tw : Gemma4vTower; var k : StdKept) {
     } else {
         tt |> success(tw.has_std, "arm {k.form == "f32+std_neutral" ? 0 : 1}: the served tower carries the std pair")
     }
-    with_gpu_knobs() {
-        set_every_gpu_tower(false)
+    with_cpu_home_() {
         let planes <- make_planes("cb", 96, 96)
         var s = Gemma4vState()
         with_dasllama_jobque_() {
@@ -345,8 +338,7 @@ def private test_gemma4v_std_guard(tt : T?; k : StdKept) {
 def private test_gemma4v_tier1_q8(tt : T?; via_carrier : VisionEmbedder) {
     let tw & = unsafe(via_carrier.gemma4v)
     tt |> equal(vision_exec_fmt(via_carrier), "q8", "the carrier stamps the q8 lane")
-    with_gpu_knobs() {
-        set_every_gpu_tower(false)   // a CPU-chain claim: the knob-off load took the lane's CPU image (`#tower-dev-block`)
+    with_cpu_home_() {
         var st = Gemma4vState()
         tt |> success(tw.q8, "q8 lane loaded")
         tt |> success(length(tw.qblob) == tw.n_layer * tw.layer_w_stride, "qblob holds exactly the block GEMM set")
@@ -362,8 +354,7 @@ def private test_gemma4v_tier1_q8(tt : T?; via_carrier : VisionEmbedder) {
 // arithmetic with f16 weight scales and its own summation order.
 [cold_path]
 def private test_gemma4v_tier1_vulkan(tt : T?; tw : Gemma4vTower) {
-    with_gpu_knobs() {
-        set_every_gpu_tower(true)
+    {
         var st = Gemma4vState()
         let fixtures = [(kind = "cb", w = 96, h = 96, log = "e2b.encode.cb96.log"),
                         (kind = "cb", w = 336, h = 336, log = "e2b.encode.cb336.log"),
@@ -443,7 +434,7 @@ def private e2b_q4_decoder(t : T?; var emb : VisionEmbedder) {
 }
 
 // The E2B mmproj, one block.
-[test(description = "The gemma4v E2B tower's mmproj loads once a form. On the exact lane it reads its geometry and plane split off the mmproj and matches the mtmd encode dumps on eight canvases within 4e-3 of token rms, panicking on a grid past the position table or a ragged canvas. The lane policy is q8 with the Metal tower off and exact with it armed, and the Metal tower matches the dumps within 8e-3 of token rms on five canvases, with a knob-off decline leg and the q8 lane served with a red poison control. A knockout: every block GEMM carries an active clamp, and disarming them all moves the encode more than 1e-3 off the mtmd dump on both the exact and the q8 lane, so the clamp scalars are load-bearing. A synthesized std_bias / std_scale pair leaves the encode bit-identical at bias 0 and scale 1, and bias 0.25 with scale -1 moves the tokens by more than 1e-2. The q8 serving lane holds exactly the block GEMM set in its qblob and matches the dumps within 0.12 of token rms on four canvases, the vision carrier stamps q8 or f32 by lane, and on the serving discrete home's device the q8 tower matches four dumps within that bar, each device-served, while a mid-stack zeroed-block poison exceeds it. The serving discrete home's chain matches the CPU q8 chain on one- and two-block towers and the full tower across square, non-square and 128-aligned canvases, a zeroed-block poison reds, and the exact lane is served on the device. Under the mmproj's image form each E2B decoder loads once: through the Q8_0 decoder the mmproj sniffs as gemma4v at 48 px, a carrier with no vision arm is refused at create, the cats turn splices 130 rows between the image markers, and the greedy caption names the cats; the Q4_K_M decoder's turn with thinking off under the sampled preset ends on a stop before the budget, files any leading thought block as reasoning, and leaves a cats answer with no channel marker in the content and the history")]
+[test(description = "The gemma4v E2B tower's mmproj loads once a form. On the exact lane it reads its geometry and plane split off the mmproj and matches the mtmd encode dumps on eight canvases within 4e-3 of token rms, panicking on a grid past the position table or a ragged canvas. The lane policy is q8 on the CPU home and exact on the Metal home, and the Metal tower matches the dumps within 8e-3 of token rms on five canvases, with a CPU-home decline leg and the q8 lane served with a red poison control. A knockout: every block GEMM carries an active clamp, and disarming them all moves the encode more than 1e-3 off the mtmd dump on both the exact and the q8 lane, so the clamp scalars are load-bearing. A synthesized std_bias / std_scale pair leaves the encode bit-identical at bias 0 and scale 1, and bias 0.25 with scale -1 moves the tokens by more than 1e-2. The q8 serving lane holds exactly the block GEMM set in its qblob and matches the dumps within 0.12 of token rms on four canvases, the vision carrier stamps q8 or f32 by lane, and on the serving discrete home's device the q8 tower matches four dumps within that bar, each device-served, while a mid-stack zeroed-block poison exceeds it. The serving discrete home's chain matches the CPU q8 chain on one- and two-block towers and the full tower across square, non-square and 128-aligned canvases, a zeroed-block poison reds, and the exact lane is served on the device. Under the mmproj's image form each E2B decoder loads once: through the Q8_0 decoder the mmproj sniffs as gemma4v at 48 px, a carrier with no vision arm is refused at create, the cats turn splices 130 rows between the image markers, and the greedy caption names the cats; the Q4_K_M decoder's turn with thinking off under the sampled preset ends on a stop before the budget, files any leading thought block as reasoning, and leaves a cats answer with no channel marker in the content and the history")]
 def test_gemma4v_e2b(t : T?) {
     return if (!family_on(t, "gemma4v"))
     var inscope twin <- gemma4v_twin()
@@ -507,8 +498,7 @@ def test_gemma4v_e2b(t : T?) {
 // the orientation gate; mint_e4b.sh), with one GPU and one q8-lane fixture on their own forms.
 [cold_path]
 def private test_gemma4v_tier1_e4b(tt : T?; tw : Gemma4vTower) {
-    with_gpu_knobs() {
-        set_every_gpu_tower(false)
+    with_cpu_home_() {
         var st = Gemma4vState()
         tt |> success(!tw.q8, "exact-plane lane")
         tt |> equal(int(tw.proj_dim), 2560, "soft-token width - the one dimension E4B changes")
@@ -528,24 +518,20 @@ def private test_gemma4v_tier1_e4b(tt : T?; tw : Gemma4vTower) {
 [cold_path]
 def private e4b_gpu_leg(tt : T?; tw : Gemma4vTower) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        with_gpu_knobs() {
-            set_metal_tower(true)
-            var st = Gemma4vState()
-            let s0 = metal_tower_stats()
-            let ran = gate_encode(tt, tw, st, "cb", 336, 336, "e4b.encode.cb336.log", TIER1_REL_GPU)
-            if (ran) {
-                device_leg_served(tt, "GPU", s0, metal_tower_stats(), tw.n_layer, -1l)
-            }
-            delete st
+        var st = Gemma4vState()
+        let s0 = metal_tower_stats()
+        let ran = gate_encode(tt, tw, st, "cb", 336, 336, "e4b.encode.cb336.log", TIER1_REL_GPU)
+        if (ran) {
+            device_leg_served(tt, "GPU", s0, metal_tower_stats(), tw.n_layer, -1l)
         }
+        delete st
     }
 }
 
 // The E4B serving lane on its own bar, on the E4B file's `q8` form - minted in memory (a load under the pin bakes a q8 image).
 [cold_path]
 def private e4b_q8_lane(tt : T?; twq : Gemma4vTower) {
-    with_gpu_knobs() {
-        set_every_gpu_tower(false)
+    with_cpu_home_() {
         var stq = Gemma4vState()
         tt |> success(twq.q8, "q8 lane loaded")
         tt |> gate_encode(twq, stq, "cb", 336, 336, "e4b.encode.cb336.log", TIER1_REL_Q8)
@@ -556,8 +542,7 @@ def private e4b_q8_lane(tt : T?; twq : Gemma4vTower) {
 // The E4B q8 lane's device leg on the serving discrete home, on the E4B file's `q8@dev` form.
 [cold_path]
 def private e4b_q8_device_leg(tt : T?; twv : Gemma4vTower) {
-    with_gpu_knobs() {
-        set_serving_gpu_tower(true, TowerFamily.vision)
+    {
         var stv = Gemma4vState()
         let v0 = gpu_tower_counters(TowerFamily.vision)
         let ran = gate_encode(tt, twv, stv, "cb", 336, 336, "e4b.encode.cb336.log", TIER1_REL_Q8)

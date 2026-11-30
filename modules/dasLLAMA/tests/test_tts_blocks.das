@@ -8,6 +8,7 @@ require dasllama/dasllama_tts_blocks
 require dasllama/dasllama_tts_slab   // tts_slab_build, tts_slab_linear: the tower slab's read of a K-quant linear
 require dasllama/dasllama_math   // with_dasllama_jobque_
 require dasllama/dasllama_tower
+require dasllama/dasllama_tower_tts   // tts_part_bake, TS_OWN_GEMV: the frame part's bake of a fixture leaf
 require dasllama/dasllama_kqformat   // KqFmt, kq_schema_id: the K-quant conv cells' formats
 require dasllama/dasllama_convert    // dequant_kq_plane_sb: the weights a K-quant conv's planes read back as
 require _kq_fixtures   // the salted k4 planes and the leaf per row: the Q8_K rows and the disk-order dot
@@ -744,15 +745,21 @@ def private slab_widened_marks(t : T?) {
     for (cin in [64l, 66l]) {
         var inscope c0 <- make_conv(r, cin, 64l, 3l, 1l, 1l, 1l, false, true)
         var inscope cf <- prepared(c0, true)
-        var inscope ch := c0
-        ch.served_rows = true
-        conv1d_prepare(ch, false, false, false, true)
-        t |> success(conv1d_host_halves(ch) && !conv1d_host_halves(cf),
-            "cin {cin}: one conv of halves, one of floats")
+        var inscope ch <- tower_dev_staged(TowerDev.vulkan) $ {   // a device writer reads a GPU staging's halves
+            return <- prepared_halves(c0)
+        }
         let lattice = cin % 8l == 0l
+        t |> success(conv1d_host_halves(ch) == lattice && !conv1d_host_halves(cf),
+            "cin {cin}: a GPU staging's conv asked for halves takes them on the 8 lattice alone, the floats off it")
         slot_is(t, "conv of floats, cin {cin}", slab_slot(cf, SLAB_STAGED), stored = false, widened = false)
-        slot_is(t, "conv of halves, cin {cin}", slab_slot(ch, SLAB_STAGED), stored = lattice, widened = !lattice)
-        slot_is(t, "conv of halves, cin {cin}, none staged", slab_slot(ch, 0u), stored = false, widened = true)
+        with_tower_dev_staging(TowerDev.vulkan) {
+            slot_is(t, "staged conv asked for halves, cin {cin}", slab_slot(ch, SLAB_STAGED), stored = lattice, widened = false)
+            slot_is(t, "staged conv asked for halves, cin {cin}, none staged", slab_slot(ch, 0u), stored = false, widened = lattice)
+        }
+        var inscope cc := c0
+        cc.served_rows = true
+        conv1d_prepare(cc, false, false, false, true)
+        t |> success(conv1d_host_halves(cc), "cin {cin}: a CPU staging's conv takes its halves on any lattice (the control)")
         var inscope ck <- prepared_kq(c0, KqFmt.k4, false)
         t |> success(ck.kq_fmt == kq_schema_id(KqFmt.k4) && !ck.kq_repacked && !ck.q8 && !conv1d_host_halves(ck),
             "cin {cin}: one Q4_K conv in disk order, no Q8_0 matrix and no halves beside its planes")
@@ -764,7 +771,9 @@ def private slab_widened_marks(t : T?) {
             stored = lattice && !cr.kq_repacked, widened = !lattice || cr.kq_repacked)
     }
     var inscope q0 <- make_conv(r, 128l, 128l, 3l, 1l, 1l, 1l, false, true)
-    var inscope cq <- prepared(q0, true, true)
+    var inscope cq <- tower_dev_staged(TowerDev.vulkan) $ {   // a device writer reads a GPU staging's Q8_0 form
+        return <- prepared(q0, true, true)
+    }
     t |> success(cq.q8, "the Q8_0 conv holds its quant matrix")
     slot_is(t, "Q8_0 conv", slab_slot(cq, SLAB_STAGED), stored = true, widened = false)
     slot_is(t, "Q8_0 conv, no member staged", slab_slot(cq, 0u), stored = false, widened = true)
@@ -778,6 +787,13 @@ def private slab_widened_marks(t : T?) {
         let lattice = nin % 32l == 0l
         slot_is(t, "layer of floats, nin {nin}", slab_slot(lf, SLAB_STAGED), stored = false, widened = false)
         slot_is(t, "layer of halves, nin {nin}", slab_slot(lh, SLAB_STAGED), stored = lattice, widened = !lattice)
+        var inscope lg <- tower_dev_staged(TowerDev.vulkan) $ {
+            var x := lf
+            linear_prepare(x, false, false, false, true, true)
+            return <- x
+        }
+        t |> equal(linear_host_halves(lg), lattice, "nin {nin}: a GPU staging's layer asked for halves takes them on the 32 lattice alone")
+        slot_is(t, "staged layer asked for halves, nin {nin}", slab_slot(lg, SLAB_STAGED), stored = lattice, widened = false)
     }
     for (repack in [true, false]) {
         var inscope lk = TtsLinear(nin = 256l, nout = 24l)
@@ -1697,7 +1713,7 @@ def private halves_conv_off(cin, cout, k, stride, pad, dil : int64; transposed, 
     return off
 }
 
-[test(description = "The tower slab's writer marks a slot widened where it reads a leaf held as quants or halves back into the slab as float rows - a conv of halves or of Q4_K quants off the 8 lattice, a dense layer of halves off the 32 lattice, a repacked K-quant conv or layer, any such leaf with no member staged - and leaves a leaf staged as stored and a leaf of floats unmarked")]
+[test(description = "The tower slab's writer marks a slot widened where it reads a leaf held as quants or halves back into the slab as float rows - a CPU staging's conv of Q4_K quants off the 8 lattice, a dense layer of halves off the 32 lattice, a repacked K-quant conv or layer, any such leaf with no member staged - and leaves a leaf staged as stored and a leaf of floats unmarked; a GPU staging gives a conv or layer halves on the stored lattice alone, so it widens none")]
 def test_slab_widened_marks(t : T?) {
     with_dasllama_jobque_() {
         t |> run("the slab writer marks the leaves it widens, and no other") @(t : T?) {
@@ -2571,5 +2587,288 @@ def test_source_windows(t : T?) {
             sine_window_arm(t, false)
             sine_window_arm(t, true)
         }
+    }
+}
+
+[test(description = "A GPU flavor's TTS staging keeps its Q8_0 planes in disk order and its writer reads them so; a CPU staging, the control, repacks where the CPU backend reads an interleave")]
+def test_tts_stage_repacks_gpu_staging(t : T?) {
+    with_dasllama_jobque_() {
+        let cpu = tts_stage_repacks()
+        t |> equal(cpu, select_matmul_backend_for_load_(), "a CPU staging repacks exactly where the backend reads an interleave")
+        t |> equal(tts_q8_planes_repacked(), cpu, "a CPU staging's writer reads the layout it was given")
+        with_tower_dev_staging(TowerDev.metal) {
+            t |> success(!tts_stage_repacks(), "a GPU staging repacks none")
+            t |> success(!tts_q8_planes_repacked(), "a GPU staging's writer reads disk order")
+        }
+    }
+}
+
+//! where a lone dense K-quant leaf lands when the frame part bakes: its member plane pair's index and its bytes (quants, then scales)
+struct private FrameLeafPlace {
+    member : int
+    held : int   //! the quant planes the bake left non-empty
+    bytes : array<uint8>
+}
+
+//! a `fmt` dense leaf of 4 x 256 in disk order baked as the frame part bakes its leaves for `dev`, its rows-form arm `dense`
+def private frame_leaf_place(fmt : KqFmt; dev : TowerDev; dense : bool) : FrameLeafPlace {
+    let nin = 256l
+    let nout = 4l
+    var inscope w <- [for (i in range64(nin * nout)); float(i % 97l) * 0.01 - 0.48]
+    var kq, ks : array<uint8>
+    kq |> resize(nin * nout / KQ_SB_ELEMS * kq_qsb(fmt))
+    ks |> resize(nin * nout / KQ_SB_ELEMS * kq_ssb(fmt))
+    quantize_kq_plane(fmt, w, nin * nout, kq, ks, 0l)
+    var inscope l = TtsLinear(nin = nin, nout = nout)
+    l.b <- [for (_ in range64(nout)); 0.0]
+    linear_take_kq(l, kq_schema_id(fmt), kq, ks, false)
+    var inscope b : TowerDevBuild
+    var slot : TtsConvSlot
+    tts_part_bake(b, dev, "fx", slot, $(var wr : TtsSlabWriter; var s : TtsConvSlot) {
+        s = tts_slab_linear(wr, l)
+    }, true, dense, TS_OWN_GEMV)
+    var place = FrameLeafPlace(member = -1)
+    var m = 0
+    while (tower_dev_find(b, "fx.wq{m}").off >= 0) {
+        let q = tower_dev_find(b, "fx.wq{m}")
+        let sc = tower_dev_find(b, "fx.ws{m}")
+        if (q.bytes > 0l) {
+            place.member = m
+            place.held++
+            place.bytes |> clear()
+            place.bytes |> reserve(q.bytes + sc.bytes)
+            for (i in range64(q.bytes)) {
+                place.bytes |> push(b.blob[q.off + i])
+            }
+            for (i in range64(sc.bytes)) {
+                place.bytes |> push(b.blob[sc.off + i])
+            }
+        }
+        m++
+    }
+    return <- place
+}
+
+[test(description = "The frame part's bake lands a disk-order Q5_K or Q6_K dense leaf in that format's shared member plane on the discrete homes and on Metal, the same bytes, while Metal holds a Q4_K leaf in its own layout outside the shared Q4_K plane; baked off the rows-form arm (the control) Metal's Q4_K leaf sits in the shared plane with the discrete homes' bytes")]
+def test_tts_frame_leaf_layouts(t : T?) {
+    with_dasllama_jobque_() {
+        var inscope k4 <- frame_leaf_place(KqFmt.k4, TowerDev.vulkan, true)
+        for (f in fixed_array(KqFmt.k5, KqFmt.k6)) {
+            var inscope disc <- frame_leaf_place(f, TowerDev.vulkan, true)
+            var inscope metal <- frame_leaf_place(f, TowerDev.metal, true)
+            t |> success(disc.held == 1 && metal.held == 1, "{f}: one member plane holds the leaf on each home ({disc.held}, {metal.held})")
+            t |> success(disc.member >= 0 && disc.member != k4.member, "{f}: the leaf leaves the Q4_K member plane ({k4.member}) for its own ({disc.member})")
+            t |> equal(metal.member, disc.member, "{f}: the Metal home keeps the leaf in the shared layout's member plane")
+            t |> success(!empty(disc.bytes) && mismatch_exact(disc.bytes, metal.bytes) == 0, "{f}: the planes are the same bytes on both ({length(disc.bytes)}, {length(metal.bytes)})")
+        }
+        var inscope own <- frame_leaf_place(KqFmt.k4, TowerDev.metal, true)
+        t |> success(own.held == 1 && k4.held == 1, "Q4_K: one member plane holds the leaf on each home ({k4.held}, {own.held})")
+        t |> success(own.member >= 0 && own.member != k4.member, "Q4_K: the Metal home holds its leaf outside the shared Q4_K plane ({own.member} vs {k4.member})")
+        t |> success(!empty(own.bytes) && mismatch_exact(own.bytes, k4.bytes) > 0, "Q4_K: in its own layout, not the discrete homes' bytes")
+        var inscope off_arm <- frame_leaf_place(KqFmt.k4, TowerDev.metal, false)
+        t |> equal(off_arm.member, k4.member, "the control: off the rows-form arm Metal's Q4_K leaf sits in the shared plane")
+        t |> success(!empty(off_arm.bytes) && mismatch_exact(off_arm.bytes, k4.bytes) == 0, "the control: with the discrete homes' bytes")
+    }
+}
+
+[test(description = "The frame part's bake lays a GPU staging's Q8_0 dense leaf on a discrete home as the staging holds it - its quants and its halfword scales copied in their own order, the CPU's interleave never read; the control: the Metal home lays the same leaf in its own block form, other bytes")]
+def test_tts_discrete_q8_leaf_as_staged(t : T?) {
+    with_dasllama_jobque_() {
+        let nin = 64l
+        let nout = 8l
+        var inscope w <- [for (i in range64(nin * nout)); float(i % 89l) * 0.02 - 0.8]
+        var inscope l <- tower_dev_staged(TowerDev.vulkan) $ {
+            var inscope lq = TtsLinear(nin = nin, nout = nout, w := w)
+            lq.b <- [for (_ in range64(nout)); 0.0]
+            q8_matrix_mint(lq.w, nin, nout, lq.wq, lq.wqs, lq.wqh, false)
+            lq.q8 = true
+            return <- lq
+        }
+        var got : array<array<uint8>>
+        for (dev in fixed_array(TowerDev.vulkan, TowerDev.metal)) {
+            var inscope b : TowerDevBuild
+            var slot : TtsConvSlot
+            tts_part_bake(b, dev, "fx", slot, $(var wr : TtsSlabWriter; var s : TtsConvSlot) {
+                s = tts_slab_linear(wr, l)
+            }, true, true, TS_OWN_GEMV)
+            var bytes : array<uint8>
+            var m = 0
+            while (tower_dev_find(b, "fx.wq{m}").off >= 0) {
+                let q = tower_dev_find(b, "fx.wq{m}")
+                let sc = tower_dev_find(b, "fx.ws{m}")
+                if (q.bytes > 0l && empty(bytes)) {
+                    bytes |> reserve(nin * nout + nin * nout / 16l)
+                    for (i in range64(min(q.bytes, nin * nout))) {
+                        bytes |> push(b.blob[q.off + i])
+                    }
+                    for (i in range64(min(sc.bytes, nin * nout / 16l))) {
+                        bytes |> push(b.blob[sc.off + i])
+                    }
+                }
+                m++
+            }
+            got |> emplace(bytes)
+        }
+        var want : array<uint8>
+        want |> reserve(long_length(l.wq) + long_length(l.wqh))
+        for (q in l.wq) {
+            want |> push(uint8(int(q) & 255))
+        }
+        want |> push_from(l.wqh)
+        t |> success(long_length(got[0]) == long_length(want) && mismatch_exact(got[0], want) == 0, "the discrete home's planes are the staged quants then halves ({length(got[0])} bytes)")
+        t |> success(mismatch_exact(got[1], want) > 0, "the control: the Metal home's form is other bytes")
+        delete got
+    }
+}
+
+[test(description = "A GPU staging mints a TTS Q8_0 matrix with its scales narrowed once into halves and no float scales, the quants the CPU staging's in disk order; the CPU staging, the control, holds float scales the halves widen to bit for bit and no halves")]
+def test_tts_gpu_staging_q8_halves(t : T?) {
+    with_dasllama_jobque_() {
+        let nin = 64l
+        let nout = 8l
+        var r = TtsRng()
+        rng_seed(r, 0x4a1ful)
+        var inscope w : array<float>
+        rand_fill(r, w, nin * nout, 3.0)
+        var inscope wc := w
+        var inscope cq : array<int8>
+        var inscope cs : array<float>
+        var inscope ch : array<uint8>
+        q8_matrix_mint(wc, nin, nout, cq, cs, ch, false)
+        t |> success(empty(ch) && long_length(cs) == nin * nout / 32l, "the CPU staging holds float scales and no halves")
+        var inscope gq : array<int8>
+        var inscope gs : array<float>
+        var inscope gh : array<uint8>
+        with_tower_dev_staging(TowerDev.vulkan) {
+            q8_matrix_mint(w, nin, nout, gq, gs, gh, false)
+        }
+        t |> success(empty(gs) && long_length(gh) == nin * nout / 32l * 2l, "a GPU staging holds halves and no float scales")
+        t |> equal(mismatch_exact(gq, cq), 0, "the quants are the CPU staging's, in disk order")
+        var widened = 0
+        for (i in range64(long_length(cs))) {
+            let h = uint(gh[2l * i]) | (uint(gh[2l * i + 1l]) << 8u)
+            widened += f16_to_f32(h) == cs[i] ? 0 : 1
+        }
+        t |> equal(widened, 0, "each half widens to the CPU staging's float scale")
+    }
+}
+
+//! weight (co, tap, ci) of raw conv `c` in its source order
+def private conv_w(c : TtsConv1d; co, tap, ci : int64) : float =>
+    c.transposed ? c.w[(ci * c.cout + co) * c.k + tap] : c.w[(co * c.cin + ci) * c.k + tap]
+
+//! the halves a GPU staging's conv `ch` stages, against raw `c0`'s weights narrowed into the device rows [rows][k on 32]: the
+//! halves' kind and width wrong (-1) or the count of halves off
+def private staged_half_rows_off(c0, ch : TtsConv1d) : int {
+    var built <- tts_slab_build_stored(TtsConvSlot(), $(var w : TtsSlabWriter; var s : TtsConvSlot) {
+        s = tts_slab_conv(w, ch)
+    }, TTS_STORED_HALVES)
+    var off = -1
+    let kc = c0.transposed ? c0.cin : c0.k * c0.cin
+    let kp = round_up(kc, 32l)
+    let rows = c0.transposed ? c0.k * c0.cout : c0.cout
+    if (length(built.stored) == 1 && built.stored[0].kind == TtsStoredKind.half_rows && built.stored[0].k == kp && built.stored[0].rows == rows) {
+        off = 0
+        unsafe {
+            let hp = reinterpret<uint16 const?>(built.stored[0].q)
+            for (j in range64(rows)) {
+                for (col in range64(kp)) {
+                    var want = 0u
+                    if (col < kc) {
+                        let co = c0.transposed ? j % c0.cout : j
+                        let tap = c0.transposed ? j / c0.cout : col / c0.cin
+                        let ci = c0.transposed ? col : col % c0.cin
+                        want = f32_to_f16(conv_w(c0, co, tap, ci))
+                    }
+                    off += uint(hp[j * kp + col]) == want ? 0 : 1
+                }
+            }
+        }
+    }
+    unsafe {
+        delete built
+    }
+    return off
+}
+
+//! the f32 rows the slab writer lays for raw conv `c0` minted and written under `dev`; `held_w` whether the conv held its
+//! source-order `w` and no rows layout
+def private conv_slab_rows(c0 : TtsConv1d; dev : TowerDev; var held_w : bool&) : array<float> {
+    return <- tower_dev_staged(dev) $ {
+        var inscope c <- prepared(c0, true)
+        held_w = !empty(c.w) && empty(c.wk) && empty(c.wtr)
+        return <- tts_slab_build(TtsConvSlot(), $(var w : TtsSlabWriter; var s : TtsConvSlot) {
+            s = tts_slab_conv(w, c)
+        })
+    }
+}
+
+[test(description = "A GPU staging narrows a rows conv's halves once, straight into the device rows its writer copies - a forward conv's [cout][tap*cin+ci], a lift's [tap*cout+co][cin], k on 32, `w` dropped - and keeps a conv of floats in the source's order, which the writer lays as the CPU staging's rows; a CPU staging's halves (the control) reach no device writer")]
+def test_tts_gpu_staging_conv_rows(t : T?) {
+    with_dasllama_jobque_() {
+        var r = TtsRng()
+        rng_seed(r, 0xc0f1ul)
+        for (cfg in fixed_array((cin = 64l, cout = 40l, k = 3l, stride = 1l, tr = false), (cin = 32l, cout = 24l, k = 4l, stride = 2l, tr = true))) {
+            let name = cfg.tr ? "transposed" : "forward"
+            var inscope c0 <- make_conv(r, cfg.cin, cfg.cout, cfg.k, cfg.stride, 1l, 1l, cfg.tr, true)
+            for (v in c0.w) {
+                v = f16_to_f32(f32_to_f16(v))
+            }
+            var inscope ch <- tower_dev_staged(TowerDev.vulkan) $ {
+                return <- prepared_halves(c0)
+            }
+            t |> success(conv1d_host_halves(ch) && empty(ch.w) && empty(ch.wk) && empty(ch.wtr), "{name}: the staged conv holds its halves alone")
+            var off = -1
+            with_tower_dev_staging(TowerDev.vulkan) {
+                off = staged_half_rows_off(c0, ch)
+            }
+            t |> equal(off, 0, "{name}: the staged halves are the device rows of the source's weights")
+            var held_w = false
+            var cpu_w = false
+            var inscope got <- conv_slab_rows(c0, TowerDev.vulkan, held_w)
+            var inscope want <- conv_slab_rows(c0, TowerDev.none, cpu_w)
+            t |> success(held_w && !cpu_w, "{name}: a GPU staging's conv of floats holds `w` and no rows layout, the CPU staging's a rows layout")
+            t |> success(!empty(got) && mismatch_exact(got, want) == 0, "{name}: its slab rows are the CPU staging's conv's")
+            var inscope hc <- prepared_halves(c0)
+            var why = "no panic"
+            try {
+                off = staged_half_rows_off(c0, hc)
+            } recover {
+                why = this_context().last_exception |> rtrim
+            }
+            t |> success(why |> find("a device writer reads a GPU staging's rows") >= 0, "{name}: the control - a CPU staging's halves are refused by name, got '{why}'")
+        }
+    }
+}
+
+//! the slab rows of raw dense layer `l0` prepared rows-only under `dev`; `held` whether it held `w` and no `wt`
+def private linear_slab_rows(l0 : TtsLinear; dev : TowerDev; host_read : bool; var held : bool&) : array<float> {
+    return <- tower_dev_staged(dev) $ {
+        var inscope l = TtsLinear(nin = l0.nin, nout = l0.nout, w := l0.w, b := l0.b)
+        linear_prepare(l, true, host_read = host_read)
+        held = !empty(l.w) && empty(l.wt)
+        return <- tts_slab_build(TtsConvSlot(), $(var w : TtsSlabWriter; var s : TtsConvSlot) {
+            s = tts_slab_linear(w, l)
+        })
+    }
+}
+
+[test(description = "A GPU staging keeps a dense layer's `w` in the slab's row order (no transposed `wt` the writer transposes back) and the slab rows equal the CPU staging's; `host_read` (a layer the host reads on every home) and the CPU staging (the control) mint `wt` and drop `w`")]
+def test_tts_gpu_staging_linear_rows(t : T?) {
+    with_dasllama_jobque_() {
+        var r = TtsRng()
+        rng_seed(r, 0x11eaul)
+        var inscope l0 = TtsLinear(nin = 64l, nout = 48l)
+        rand_fill(r, l0.w, l0.nout * l0.nin, 0.125)
+        rand_fill(r, l0.b, l0.nout, 0.5)
+        var dev_w = false
+        var cpu_w = true
+        var host_w = true
+        var inscope got <- linear_slab_rows(l0, TowerDev.vulkan, false, dev_w)
+        var inscope want <- linear_slab_rows(l0, TowerDev.none, false, cpu_w)
+        var inscope host <- linear_slab_rows(l0, TowerDev.vulkan, true, host_w)
+        t |> success(dev_w, "a GPU staging's layer holds `w` and no `wt`")
+        t |> success(!cpu_w && !host_w, "the control: the CPU staging and a host-read layer hold `wt` alone")
+        t |> success(!empty(got) && mismatch_exact(got, want) == 0 && mismatch_exact(host, want) == 0, "the slab rows are the CPU staging's")
     }
 }

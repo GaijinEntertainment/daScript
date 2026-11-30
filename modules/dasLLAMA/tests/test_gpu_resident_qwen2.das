@@ -27,11 +27,6 @@ require _kernel_coverage_cells   // the coverage zoo's and the codec census's qw
 require _metal_blob_twin   // blob_twin: the own-load test's twins
 require dasllama/dasllama_bpe   // the 1.5B file's raw tokenizer: its ChatML render's truth
 
-[init]
-def private allow_cpu_prefill_intent() {
-    allow_cpu_prefill()   // each block's CPU form, and the by-design passes, prefill on the CPU
-}
-
 // The qwen2 family on the whole-model driver under DASLLAMA_GPU=1, on the Vulkan home or under DASLLAMA_CUDA=1 on the CUDA
 // home (the CUDA pass keeps the file by its `resident_qwen2` token). Each model file is ONE block (`with_cpu_and_gpu_model`):
 // its forms load once each and the CPU form once a mirror codec, the cells collect what the compares read and the compares
@@ -53,7 +48,7 @@ def private allow_cpu_prefill_intent() {
 //   rows sit off the superblock lattice, so every dense plane serves off the per-32 iq4nl32 planes - the window's GEMMs on the
 //   s tile on the f16 feed and the per-32 batch tile off it, the steps on the per-32 GEMVs; the token table demotes to q8.
 //   The forced feed over one window and two on the Vulkan home, one window on the CUDA home.
-// - Qwen2.5-1.5B-Instruct IQ3_XS (`test_gpu_perop_iq`): the per-op rails on the grid format, the Vulkan home's; on every box
+// - Qwen2.5-1.5B-Instruct IQ3_XS (`test_gpu_census_iq3xs`): the Metal home's census on the grid format; on every box
 //   its parity row's frozen greedy ids on the row's CPU form.
 // Every test skips off the JIT, without DASLLAMA_GPU=1 on a device the driver serves, without the file under models_dir(),
 // or where the plan does not fit the card; a codec form is a held skip where DASLLAMA_VK_KV32=1 arms an f32 mirror over its
@@ -61,6 +56,11 @@ def private allow_cpu_prefill_intent() {
 // cells - the bias and iq4nl32 feeds' Vulkan form, the q8_0 mirror's feed, distance and stored rows, the tq4 ask, the per-op
 // rails - give way to the CUDA feeds. A parity row's form (the row's load mode and K-quant knob under DASLLAMA_PIN_BACKEND's
 // pin) loads on every box and skips where the box cannot take that pin.
+
+[init]
+def private allow_cpu_prefill_intent() {
+    allow_cpu_prefill()   // each block's CPU form, and the by-design passes, prefill on the CPU
+}
 
 //! of the step's max |logit|: the 0.5B's CPU-vs-device rounding sits flat at 0.30-0.50 of a 9.5-18 max logit
 //! at every step, while a dropped bias lands whole logits off - the hybrid file's K-quant bar; the CUDA home holds it too
@@ -245,8 +245,6 @@ def private qwen2_rows(t : T?; var r : Qwen2Rows; var m : Model; form : ModelFor
     } elif (form.uncached) {
         chat_qwen25_cells(t, m)
         kv_codec_step_down_cell(t, m)
-    } elif (form.perop) {
-        regions_route_off_cell(t, m)
     } elif (form.on_gpu && form.regions == 1l) {
         regions_taken_cell(t, m)
     } elif (form.on_gpu && form.regions == 2l && form.kv_asked) {
@@ -300,7 +298,7 @@ def test_gpu_resident_qwen2(t : T?) {
     delete forms
 }
 
-[test(description = "On Qwen2.5-0.5B Q8, forced-feed Metal decode stays within 4.0 of the CPU logits both on a fresh load and after one foreign Metal prefill that registers the shared bias regions plain first")]
+[test(description = "On Qwen2.5-0.5B Q8, the CPU turn's tokens forced through the Metal decode of a blob twin, its prompt fed through the decode too, stay within 4.0 of the CPU logits - collected on the planar load in its own turn before any twin loads - both on a fresh twin and on a second one after one foreign Metal prefill that registers the shared bias regions plain first")]
 def test_metal_prefill_poison(t : T?) {
     own_load("reloads the model: fresh loads move the weights epoch, the poison on them")
     return if (!family_on(t, "qwen2"))
@@ -314,16 +312,14 @@ def test_metal_prefill_poison(t : T?) {
         pin_kernel_backend("portable")
         var tr <- load_model_(path, QuantMode.q8)
         tr.config.seq_len = min(tr.config.seq_len, DECODE_POISON_CTX)
+        var inscope cpu <- decode_poison_cpu(tr)
+        delete tr   // the CPU turn ends before the first twin loads
         var trg <- blob_twin(t, path, DECODE_POISON_CTX)
-        let clean = decode_poison_clean(t, tr, trg)
-        delete tr
+        let clean = decode_poison_clean(t, trg, cpu)
         delete trg
         if (clean.served) {
-            var tr2 <- load_model_(path, QuantMode.q8)
-            tr2.config.seq_len = min(tr2.config.seq_len, DECODE_POISON_CTX)
             var trg2 <- blob_twin(t, path, DECODE_POISON_CTX)
-            decode_poison_within(t, tr2, trg2, clean.maxd)
-            delete tr2
+            decode_poison_within(t, trg2, cpu, clean.maxd)
             delete trg2
         }
         restore_kernel_backend(prior_backend)
@@ -387,27 +383,10 @@ def test_gpu_resident_qwen2_iq4nl32(t : T?) {
     delete forms
 }
 
-// The per-op rails under a block-codec session on a grid-format carrier (Qwen2.5-1.5B-Instruct IQ3_XS, `DASLLAMA_GPU=1`, the
-// whole-model route pinned off), one of the three weight formats a codec's parity owes (Q8_0, a K-quant, a grid format): a tq4
-// ask and a q8_0 session at a 40-token prompt, a per-op load each with no CPU form - each cell's CPU chains run on its own load
-// once the device state is dropped. Skips where the tier took no attention layer of the model.
-
-//! the device's summed distance from the f16 chain, as a ratio of the CPU codec chain's own: reads 0.79 (8.6 against 11.0), the
-//! f16 rows one step off 6.2 times it. The serving rule on the biased carrier: a tq4 ask serves at q8_0 on both chains (the
-//! carrier's K bias outliers would set every 4-bit block's scale), so the session holds the q8_0 bars, and the cache's rows are
-//! the CPU's q8_0 rows
-let private QWEN25_IQ_Q8_BARS = PeropBars(rows = 0.05, dist_rel = 1.0)
-
-[test(description = "On the per-op rails with Qwen2.5-1.5B IQ3_XS, a tq4 ask served at q8_0 by the serving rule and a q8_0 session each keep layer 0's cache bytes within 5 percent of the CPU chain's and the device no further from the f16 chain than the CPU codec chain; on the Metal home's blob twin, IQ3_S served as the lut on both loads on a das_metal build, every site read as iq3s4 beside IQ3_XXS, Q4_K and the tied Q6_K, the Metal window and six steps within the census bar of the portable CPU chain's replay; on the parity row's CPU form, on every box, the file's frozen greedy ids token for token; each form loads once")]
-def test_gpu_perop_iq(t : T?) {
+[test(description = "With Qwen2.5-1.5B IQ3_XS, on the Metal home's blob twin, IQ3_S served as the lut on both loads on a das_metal build, every site read as iq3s4 beside IQ3_XXS, Q4_K and the tied Q6_K, the Metal window and six steps within the census bar of the portable CPU chain's replay; on the parity row's CPU form, on every box, the file's frozen greedy ids token for token; each form loads once")]
+def test_gpu_census_iq3xs(t : T?) {
     return if (!family_on(t, "qwen2"))
-    var run = PeropRun(cells <- [PeropCell(n = 40l, kv = KVDtype.tq4, bars = QWEN25_IQ_Q8_BARS),
-        PeropCell(n = 40l, kv = KVDtype.q8_0, bars = QWEN25_IQ_Q8_BARS)])
-    let why = vulkan_home_why("the per-op rails' cells are the Vulkan home's")
-    var forms <- empty(why) ? perop_forms(run) : array<ModelForm>()
-    if (!empty(why)) {
-        skip_cell(t, "Qwen2.5-1.5B-Instruct-IQ3_XS.gguf: the per-op forms: {why}")
-    }
+    var forms : array<ModelForm>
     let row = format_census_iq3s4_dense()
     forms |> push(metal_form(ctx = CENSUS_CELLS_CTX, iq3s_serve = row.iq3s))
     if (empty(metal_build_why())) {
@@ -420,12 +399,9 @@ def test_gpu_perop_iq(t : T?) {
             format_census_metal(t, m, form, row, kept)
         } elif (alone_pass_of(form, census_cpu_form(row))) {
             format_census_cpu(t, m, form, row, kept)
-        } elif (form.on_gpu) {
-            perop_next(t, run, m)
         }
     }
     format_census_verdict(t, row, kept)
-    delete run
     delete forms
 }
 

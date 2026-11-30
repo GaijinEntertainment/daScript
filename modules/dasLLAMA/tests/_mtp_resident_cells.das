@@ -28,7 +28,7 @@ require dasllama/dasllama_gpu_tier
 require dasllama/dasllama_gpu_resident   // the driver's counters: drafts, verifies, rollbacks, head rows
 require dasllama/dasllama_kv_dtype
 require ?vulkan dasllama/dasllama_vulkan_decode   // vk_rdec_head_embed_gathered: the head's rows gathered off their ids, where the module exists
-require ?cuda dasllama/dasllama_cuda_decode   // cuda_head_warm_declined: the driver's word on the head's prompt warm, where the module exists
+require ?cuda dasllama/dasllama_cuda_decode   // cuda_head_warm_declined, the head's embed-gather counters: the CUDA driver's words, where the module exists
 require _model_tier
 require _resident_feed
 require _compares
@@ -435,56 +435,85 @@ def private dn_row_within(t : T?; what : string; gpu, cpu, off : array<float>) {
     row_within_ctrl(t, what, gpu, cpu, off, DN_LOGIT_BAR_REL, "(the CPU row one away as the control)")
 }
 
+//! a NextN draft's device half and its CPU half on a CPU-home load: the device draft's logits, hidden and pick; the CPU
+//! draft from the CPU prompt's own carry, and one row back (the control past the bar)
+struct MtpDraftRows {
+    ran : bool
+    gpu : Draft
+    pick : int64
+    cpu : Draft
+    back : Draft
+    cpu_ran : bool
+}
+
 [cold_path]
-def mtp_draft_cell(t : T?; var tr : Model) {
+def mtp_draft_cell(t : T?; var tr : Model; var r : MtpDraftRows) {
     unsafe {
-        t |> run("Qwen3.5-0.8B-MTP: one NextN draft through the resident head against the CPU forward_mtp on the same token, carry and row") @capture(& tr)(t : T ?) {
+        t |> run("Qwen3.5-0.8B-MTP: one NextN draft through the resident head on the device, its pick the argmax of the logits it landed") @capture(& tr, & r)(t : T ?) {
             with_warm_carrier(t, tr) $(prompt; var s) {
                 t |> equal(s.mtp_h_pos1, DRAFT_PROMPT, "the resident prefill landed the carry at the prompt's end")
-                var h0 <- [for (x in s.mtp_h); x]
+                var inscope h0 <- [for (x in s.mtp_h); x]
                 let row = DRAFT_PROMPT - 1l   // the head's row pos - 1: the round's draft at position pos
                 let drafts0 = moe_gpu_resident_drafts()
-                var gpu <- draft_from(tr, s, DRAFT_TOKEN, row, h0)
+                r.gpu <- draft_from(tr, s, DRAFT_TOKEN, row, h0)
                 t |> equal(moe_gpu_resident_drafts(), drafts0 + 1l, "the resident head drafted")
                 t |> equal(s.mtp_h_pos1, 0l, "the draft's hidden is the head's own: its watermark stays 0")
-                let pick = moe_gpu_resident_draft_pick()
-                let seat = unset_rdec_draft()
-                var cpu <- draft_from(tr, s, DRAFT_TOKEN, row, h0)
-                var one_row_back <- draft_from(tr, s, prompt[row], row - 1l, h0)
-                reinstall_rdec_draft(seat)
-                t |> equal(moe_gpu_resident_drafts(), drafts0 + 1l, "the unset seat left both CPU drafts to forward_mtp")
+                r.pick = moe_gpu_resident_draft_pick()
+                t |> equal(r.pick, argmax_of(r.gpu.logits), "the device pick is the argmax of the logits it landed")
                 served_every_call(t)
-                let ag = argmax_of(gpu.logits)
-                let ac = argmax_of(cpu.logits)
-                to_log(LOG_INFO, "draft (row {row}, token {DRAFT_TOKEN}): argmax cpu {ac} '{decode_(tr, [ac])}' ({cpu.logits[ac]}), resident {ag} '{decode_(tr, [ag])}' ({gpu.logits[ag]}), device pick {pick}\n")
-                dn_row_within(t, "draft logits", gpu.logits, cpu.logits, one_row_back.logits)
-                dn_row_within(t, "draft hidden", gpu.h, cpu.h, one_row_back.h)
-                t |> equal(pick, ag, "the device pick is the argmax of the logits it landed")
-                pick_agrees(t, tr, "draft (row {row}, token {DRAFT_TOKEN})", pick, cpu.logits, DN_LOGIT_BAR_REL)
-                delete gpu
-                delete cpu
-                delete one_row_back
-                delete h0
+                r.ran = true
             }
         }
     }
     unsafe {
-        t |> run("Qwen3.5-0.8B-MTP: the speculative round drafts on the CPU with the draft seat unset, and on the device with it back") @capture(& tr)(t : T ?) {
+        t |> run("Qwen3.5-0.8B-MTP: with the draft seat unset the speculative round fails naming that no host plane can serve the draft, and with it back the round drafts on the device") @capture(& tr)(t : T ?) {
             with_warm_carrier(t, tr) $(prompt; var s) {
                 let spec0 = get_mtp_spec()
                 set_mtp_spec(true)
                 let drafts0 = moe_gpu_resident_drafts()
                 let seat = unset_rdec_draft()
                 var acc = 0l
-                mtp_spec_eval(tr, s, DRAFT_TOKEN, acc)
+                let why = panic_text() $ {
+                    mtp_spec_eval(tr, s, DRAFT_TOKEN, acc)
+                }
                 reinstall_rdec_draft(seat)
-                t |> equal(s.mtp_drafted, 1l, "the first round drafted")
-                t |> equal(moe_gpu_resident_drafts(), drafts0, "the first round's draft ran on the CPU: the unset seat left the head's counter")
-                mtp_spec_eval(tr, s, argmax_of(s.logits), acc)
+                t |> success(find(why, "NextN draft step") >= 0 && find(why, "no weight plane") >= 0, "the unseated round fails naming the draft and the missing host plane: '{why}'")
+                t |> equal(moe_gpu_resident_drafts(), drafts0, "the refused round drafted nothing on the device")
+                var inscope fresh <- create_session(tr, mirror_kv_dtype())
+                prefill_warm(tr, fresh, prompt)
+                mtp_spec_eval(tr, fresh, DRAFT_TOKEN, acc)
                 set_mtp_spec(spec0)
-                t |> equal(s.mtp_drafted, 2l, "the second round drafted")
-                t |> equal(moe_gpu_resident_drafts(), drafts0 + 1l, "the second round's draft ran on the device: the seat back took it")
+                t |> equal(fresh.mtp_drafted, 1l, "the round with the seat back drafted")
+                t |> equal(moe_gpu_resident_drafts(), drafts0 + 1l, "the round with the seat back drafted on the device")
             }
+        }
+    }
+}
+
+//! the draft cell's CPU half on sessions of `kv`: the CPU prompt's carry drafts the device's token at its row, and one row back
+def mtp_draft_cpu_rows(var r : MtpDraftRows; tr : Model; kv : KVDtype) {
+    return if (!r.ran)
+    var inscope prompt <- resident_prompt(DRAFT_PROMPT)
+    var inscope s <- create_session(tr, kv)
+    prefill_warm(tr, s, prompt)
+    var inscope h0 <- [for (x in s.mtp_h); x]
+    let row = DRAFT_PROMPT - 1l
+    r.cpu <- draft_from(tr, s, DRAFT_TOKEN, row, h0)
+    r.back <- draft_from(tr, s, prompt[row], row - 1l, h0)
+    r.cpu_ran = true
+}
+
+def mtp_draft_within(t : T?; tag : string; r : MtpDraftRows) {
+    return if (!r.ran)
+    if (!r.cpu_ran) {
+        t |> failure("{tag}the device drafted, and the CPU form collected no draft to compare it against")
+        return
+    }
+    unsafe {
+        t |> run("{tag}Qwen3.5-0.8B-MTP: the device's NextN draft against a CPU-home load's forward_mtp on the same token and row, one row back the control") @capture(& r)(t : T ?) {
+            dn_row_within(t, "draft logits", r.gpu.logits, r.cpu.logits, r.back.logits)
+            dn_row_within(t, "draft hidden", r.gpu.h, r.cpu.h, r.back.h)
+            pick_agrees(t, "draft (row {DRAFT_PROMPT - 1l}, token {DRAFT_TOKEN})", r.pick, r.cpu.logits, DN_LOGIT_BAR_REL) $(id) => "{id}"
         }
     }
 }
@@ -492,35 +521,28 @@ def mtp_draft_cell(t : T?; var tr : Model) {
 [cold_path]
 def mtp_draft_upload_cell(t : T?; var tr : Model) {
     unsafe {
-        t |> run("Qwen3.5-0.8B-MTP: a device draft past the rows the device holds brings the host's rows up with it and counts the device's rows through its own; the pass after it brings the drafted row down, and the CPU draft over the same rows picks the same token") @capture(& tr)(t : T ?) {
+        t |> run("Qwen3.5-0.8B-MTP: a draft with the seat unset fails naming the missing host plane and moves neither copy of the head's rows; the head's device rows below a row come down to the host on the cell's read, and a device draft past them reads its own") @capture(& tr)(t : T ?) {
             with_warm_carrier(t, tr) $(prompt; var s) {
                 let pos = DRAFT_PROMPT
-                var h0 <- [for (x in s.mtp_h); x]
-                declined_draft(tr, s, DRAFT_TOKEN, pos - 1l)
-                declined_draft(tr, s, DRAFT_TOKEN, pos)
-                t |> equal(moe_gpu_resident_head_rows(s), pos - 1l, "the device's rows stop below the CPU's two")
-                t |> equal(moe_gpu_resident_head_host_rows(s), pos + 1l, "the host holds every row through the CPU's second")
-                var stale_row <- head_k_row_marked(tr, s, pos + 1l)
+                var inscope h0 <- [for (x in s.mtp_h); x]
+                let dev0 = moe_gpu_resident_head_rows(s)
+                let host0 = moe_gpu_resident_head_host_rows(s)
+                let why = refused_draft(tr, s, DRAFT_TOKEN, pos - 1l)
+                t |> success(find(why, "NextN draft step") >= 0 && find(why, "no weight plane") >= 0, "the unseated draft fails naming the missing host plane: '{why}'")
+                t |> equal(moe_gpu_resident_head_rows(s), dev0, "the refused draft moved no device head row")
+                t |> equal(moe_gpu_resident_head_host_rows(s), host0, "... and no host head row")
+                moe_gpu_resident_head_down(tr, s, dev0)
+                t |> equal(moe_gpu_resident_head_host_rows(s), dev0, "the device's head rows came down: the host holds every row the device does")
+                var inscope stale_row <- head_k_row_marked(tr, s, pos - 1l)
                 let drafts0 = moe_gpu_resident_drafts()
-                var gpu <- draft_from(tr, s, DRAFT_TOKEN, pos + 1l, h0)
-                t |> equal(moe_gpu_resident_drafts(), drafts0 + 1l, "the device drafted row {pos + 1l}")
-                let pick = moe_gpu_resident_draft_pick()
-                t |> equal(moe_gpu_resident_head_rows(s), pos + 2l, "the device holds every row through the draft's: the two it uploaded and its own")
-                t |> equal(moe_gpu_resident_head_host_rows(s), pos + 1l, "the host's copy stops below the draft's row")
-                declined_draft(tr, s, DRAFT_TOKEN, pos + 2l)
-                t |> equal(moe_gpu_resident_head_host_rows(s), pos + 3l, "the pass brought the device's row down and the CPU wrote the next: the host holds every row through it")
-                var landed_row <- head_k_row_bytes(tr, s, pos + 1l)
-                t |> success(mismatch_exact(landed_row, stale_row) > 0, "the device's K row {pos + 1l} came down on the pass: the host row moved")
-                let seat = unset_rdec_draft()
-                var cpu <- draft_from(tr, s, DRAFT_TOKEN, pos + 1l, h0)
-                reinstall_rdec_draft(seat)
+                var inscope gpu <- draft_from(tr, s, DRAFT_TOKEN, pos - 1l, h0)
+                t |> equal(moe_gpu_resident_drafts(), drafts0 + 1l, "the device drafted row {pos - 1l}")
+                t |> equal(moe_gpu_resident_head_rows(s), pos, "the device holds every row through the draft's")
+                t |> equal(moe_gpu_resident_head_host_rows(s), pos - 1l, "the host's copy stops below the draft's row")
+                moe_gpu_resident_head_down(tr, s, pos)
+                var inscope landed_row <- head_k_row_bytes(tr, s, pos - 1l)
+                t |> success(mismatch_exact(landed_row, stale_row) > 0, "the draft's K row {pos - 1l} came down on the read: the host row moved")
                 served_every_call(t)
-                pick_agrees(t, tr, "draft over uploaded rows (row {pos + 1l}, token {DRAFT_TOKEN})", pick, cpu.logits, DN_LOGIT_BAR_REL)
-                delete cpu
-                delete gpu
-                delete landed_row
-                delete stale_row
-                delete h0
             }
         }
     }
@@ -595,10 +617,7 @@ def mtp_draft_suppressed_cell(t : T?; var tr : Model) {
                 moe_gpu_drop_model()
                 tr.suppress <- [free.pick]
                 moe_gpu_model_marks_restore(slot)
-                let levers = resident_levers()
-                set_gpu_resident_route(true)
                 let armed = gpu_slot_rearm(g_gpu_want, tr)
-                restore_resident_levers(levers)
                 t |> equal(armed, "gpu:resident", "the whole-model driver re-armed with the suppressed id")
                 let drafts0 = moe_gpu_resident_drafts()
                 var held <- device_draft(tr, prompt)
@@ -673,13 +692,19 @@ def private draft_ahead(tr : Model; var s : Session; tok, row : int64) : array<f
     return <- out
 }
 
-//! a draft the seat declines (unset for the call): the CPU head at row `row` reads the head's host rows below it, so the
-//! device's rows come down first - the pass a cell reads the device's head rows through; the carry is put back after
-def private declined_draft(tr : Model; var s : Session; tok, row : int64) {
+//! a draft with the seat unset for the call: no host plane serves it, so it fails; the panic's text answered, the seat and the
+//! carry put back
+def private refused_draft(tr : Model; var s : Session; tok, row : int64) : string {
+    var inscope h0 <- [for (x in s.mtp_h); x]
+    let pos1 = s.mtp_h_pos1
     let seat = unset_rdec_draft()
-    var logits <- draft_ahead(tr, s, tok, row)
+    let why = panic_text() $ {
+        forward_mtp(tr, s, tok, row)
+    }
     reinstall_rdec_draft(seat)
-    delete logits
+    copy_floats(h0, 0l, s.mtp_h, 0l, long_length(h0))
+    s.mtp_h_pos1 = pos1
+    return why
 }
 
 //! one speculative round's record: the draft the round verified, whether it accepted it, the position it left, the token the
@@ -738,43 +763,39 @@ def private spec_rounds(tr : Model; var s : Session; toks : array<int64>; ask : 
     return <- out
 }
 
-//! `toks` through rounds on `s` with the draft seat unset: the CPU head drafts over the host's rows, which the declined seat
-//! hydrates from the device first, and the device verifies
-def private declined_draft_rounds(tr : Model; var s : Session; toks : array<int64>) : array<RoundRec> {
-    let seat = unset_rdec_draft()
-    var out <- spec_rounds(tr, s, toks)
-    reinstall_rdec_draft(seat)
-    return <- out
-}
-
-//! the NextN head rows and the N-row command's rows the device gathered off their ids so far; zeros with no vulkan module
 def private head_gathers() : int2 {
+    static_if (typeinfo builtin_module_exists(cuda)) {
+        return int2(int(cud_rdec_head_embed_gathered()), int(cud_rdec_nrow_embed_gathered())) if (gpu_want_cuda())
+    }
     static_if (typeinfo builtin_module_exists(vulkan)) {
         return int2(int(vk_rdec_head_embed_gathered()), int(vk_rdec_nrow_embed_gathered()))
-    } else {
-        return int2(0, 0)
     }
+    return int2(0, 0)
+}
+
+def private home_token_gather_on() : bool {
+    static_if (typeinfo builtin_module_exists(cuda)) {
+        return cud_rdec_token_gather_on() if (gpu_want_cuda())
+    }
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        return vk_rdec_token_gather_on()
+    }
+    return false
 }
 
 //! since `g0`: `head` NextN head rows and `trunk` verify trunk rows gathered off their ids where the driver holds the table (the
-//! draft's embed half, the re-warm's halves and the verify's trunk rows), none where the host embeds them; the counters are the
-//! Vulkan driver's, so the compare skips on the CUDA home and on a build without the module
+//! draft's embed half, the re-warm's halves and the verify's trunk rows), none where the host embeds them - the asked home's counters
 def private head_gathers_held(t : T?; g0 : int2; head, trunk : int64) {
-    return if (!vulkan_home_asked(t, "the head's embed-gather counters are the Vulkan driver's, this home counts none"))
-    static_if (typeinfo builtin_module_exists(vulkan)) {
-        let on = vk_rdec_token_gather_on()
-        let d = head_gathers() - g0
-        t |> equal(int64(d.x), on ? head : 0l, "the head's embed halves gathered off their ids on the device ({d.x}; the table {on ? "on" : "off"} the device)")
-        t |> equal(int64(d.y), on ? trunk : 0l, "the verify's trunk rows gathered off their ids on the device ({d.y})")
-    } else {
-        t |> skip("no dasVulkan module: the head's embed-gather counters are its driver's")
-    }
+    let on = home_token_gather_on()
+    let d = head_gathers() - g0
+    t |> equal(int64(d.x), on ? head : 0l, "the head's embed halves gathered off their ids on the device ({d.x}; the table {on ? "on" : "off"} the device)")
+    t |> equal(int64(d.y), on ? trunk : 0l, "the verify's trunk rows gathered off their ids on the device ({d.y})")
 }
 
 [cold_path]
 def mtp_verify_cell(t : T?; var tr : Model) {
     unsafe {
-        t |> run("Qwen3.5-0.8B-MTP: the round's two verify rows as same-slab rows through the resident seat, within twice the deltanet bar of the two one-row steps of the same tokens, the argmax the same; the head's rows stay on the device and come down on a pass, the re-warm's row bit for bit the draft's") @capture(& tr)(t : T ?) {
+        t |> run("Qwen3.5-0.8B-MTP: the round's two verify rows as same-slab rows through the resident seat, within twice the deltanet bar of the two one-row steps of the same tokens, the argmax the same; the head's rows stay on the device and come down on the cell's read, the re-warm's row bit for bit the draft's") @capture(& tr)(t : T ?) {
             mtp_cell_served(t) $ {
                 let c = tr.config
                 var prompt <- resident_prompt(DRAFT_PROMPT)
@@ -791,12 +812,10 @@ def mtp_verify_cell(t : T?; var tr : Model) {
                 t |> equal(moe_gpu_resident_head_host_rows(s), pos - 1l, "the host's copy stops below the draft's row: nothing came down")
                 copy_floats(h0, 0l, s.mtp_h, 0l, c.dim)
                 s.mtp_h_pos1 = pos
-                declined_draft(tr, s, DRAFT_TOKEN, pos)
-                t |> equal(moe_gpu_resident_drafts(), drafts0 + 1l, "the unset seat left the draft to the CPU head")
-                t |> equal(moe_gpu_resident_head_host_rows(s), pos + 1l, "the pass brought the device's rows down and the CPU wrote row {pos}: the host holds every row through it")
-                t |> equal(moe_gpu_resident_head_rows(s), pos, "the device's copy stops below the CPU's row")
+                moe_gpu_resident_head_down(tr, s, pos)
+                t |> equal(moe_gpu_resident_head_host_rows(s), pos, "the read brought the device's rows down: the host holds every row through the draft's")
                 var draft_row <- head_k_row_bytes(tr, s, pos - 1l)
-                t |> success(mismatch_exact(head_row0, draft_row) > 0, "the draft's K row {pos - 1l} came down on the pass: the host row moved")
+                t |> success(mismatch_exact(head_row0, draft_row) > 0, "the draft's K row {pos - 1l} came down on the read: the host row moved")
                 let spec0 = get_mtp_spec()
                 set_mtp_spec(true)
                 let verifies0 = moe_gpu_resident_verifies()
@@ -821,8 +840,8 @@ def mtp_verify_cell(t : T?; var tr : Model) {
                 t |> equal(s.n_past, pos + (hit ? VERIFY_ROWS : 1l), "the round committed the draft on an accept, the token alone on a reject")
                 t |> equal(moe_gpu_resident_rows(s), s.n_past, "the region's rows end at the session's position ({hit ? "an accept keeps both verify rows" : "the reject's replay rewrote row pos"})")
                 t |> equal(moe_gpu_resident_head_host_rows(s), pos - 1l, "the round's head rows stayed on the device: the host's copy stops below the draft's row again")
-                declined_draft(tr, s, DRAFT_TOKEN, s.n_past - 1l)
-                t |> equal(moe_gpu_resident_head_host_rows(s), s.n_past, "the pass brought the round's rows down through the CPU draft's")
+                moe_gpu_resident_head_down(tr, s, s.n_past)
+                t |> equal(moe_gpu_resident_head_host_rows(s), moe_gpu_resident_head_rows(s), "the read brought the round's head rows down: the host holds every row the device does")
                 var warm_row <- head_k_row_bytes(tr, s, pos - 1l)
                 t |> success(mismatch_exact(warm_row, draft_row) * 100 <= length(warm_row), "the re-warm's K row {pos - 1l} - the store-only pass over the k heads - is the draft command's row but for a quant on a rounding edge: the same [enorm(token) ; hnorm(carry)] input ({mismatch_exact(warm_row, draft_row)} of {length(warm_row)} bytes apart)")
                 delete s
@@ -1214,8 +1233,8 @@ def mtp_head_warm_declined_cell(t : T?; tr : Model) {
 
 def mtp_head_warm_within(t : T?; tag : string; warms : array<MtpWarmRows>) {
     return if (empty(warms))
-    let labels = fixed_array("Qwen3.5-0.8B-MTP: the head's K rows the window chain warmed, read back to the host, against the CPU warm's rows on the same prompt within an eighth of the row's max, the row one down past it",
-        "Qwen3.5-0.8B-MTP: the same over two windows - the second window's carry row is its row 0, the head's rope a row behind the trunk's - every head K row of a prompt one window plus 88 rows long against the CPU warm's")
+    let labels = fixed_array("the head's K rows the window chain warmed, read back to the host, against the CPU warm's rows on the same prompt within an eighth of the row's max, the row one down past it",
+        "the same over two windows - the second window's carry row is its row 0, the head's rope a row behind the trunk's - every head K row of a prompt one window plus 88 rows long against the CPU warm's")
     for (w, name in warms, labels) {
         unsafe {
             t |> run("{tag}{name}") @capture(& w)(t : T ?) {
@@ -1240,8 +1259,8 @@ def private agreed_rows_within(t : T?; hydrated, crows : array<array<float>>; ag
     head_rows_within(t, "six rounds, hydrated ({agreed_rows} of {nrows} rows)", got, want)
 }
 
-//! the rounds cell's halves: six device rounds from one prompt, then two whose draft the seat declines - the CPU head over the
-//! head's rows hydrated from the device - with the hydrated rows, its reads held; the CPU form's rounds from the same prompt
+//! the rounds cell's halves: six device rounds from one prompt, the head's rows brought down to the host, then two more device
+//! rounds, its reads held; the CPU form's rounds from the same prompt
 //! (each keeping its CPU draft's logits), the CPU session's head rows, its seventh round, and its eighth over poisoned head
 //! rows (the control), every id the compares log decoded
 struct MtpRoundsRows {
@@ -1278,11 +1297,12 @@ def mtp_rounds_rows(var r : MtpRoundsRows; tr : Model) {
     let nrows = r.nrows
     r.h |> held_equal(moe_gpu_resident_head_rows(s), nrows, "the region holds {nrows} head rows after six rounds, the session's position {s.n_past} less one: head row i needs the token at i + 1, the last committed token sits at {s.n_past - 1l}, so rows 0 .. {s.n_past - 2l} exist - a reject cuts the count to pos + a, an accept counts pos + 1, both the position less one")
     r.h |> held_fact(moe_gpu_resident_head_host_rows(s) < nrows, "the rounds' head rows stayed on the device: the host's copy stops short of them ({moe_gpu_resident_head_host_rows(s)} of {nrows} rows)")
-    r.round7 <- declined_draft_rounds(tr, s, [toks[ROUNDS]])
-    r.h |> held_equal(moe_gpu_resident_drafts(), drafts0 + ROUNDS, "the seventh round's draft ran on the CPU head: the unset seat left the counter")
-    r.h |> held_equal(moe_gpu_resident_verifies(), verifies0 + ROUNDS + 1l, "... and its verify on the device")
+    moe_gpu_resident_head_down(tr, s, nrows)
     r.hydrated <- head_k_rows_f32(tr, s, nrows)
-    r.round8 <- declined_draft_rounds(tr, s, [toks[ROUNDS + 1l]])
+    r.round7 <- spec_rounds(tr, s, [toks[ROUNDS]])
+    r.h |> held_equal(moe_gpu_resident_drafts(), drafts0 + ROUNDS + 1l, "the seventh round's draft ran on the device over the rows that came down")
+    r.h |> held_equal(moe_gpu_resident_verifies(), verifies0 + ROUNDS + 1l, "... and its verify on the device")
+    r.round8 <- spec_rounds(tr, s, [toks[ROUNDS + 1l]])
     r.h |> held_served()
     delete s
     r.h |> held_cuda_served(c0, 1l, "the cell's device rows")
@@ -1335,7 +1355,7 @@ def mtp_rounds_cpu_rows(var r : MtpRoundsRows; tr : Model; kv : KVDtype) {
 def mtp_rounds_within(t : T?; tag : string; r : MtpRoundsRows) {
     return if (!r.ran)
     unsafe {
-        t |> run("{tag}Qwen3.5-0.8B-MTP: six speculative rounds on the resident driver against the CPU round from the same prompt - every round's draft the CPU round's or a near-tie of it, accept and position equal while the drafts agree; then two rounds whose draft the seat declines - the CPU head over the head's rows hydrated from the device - against the CPU round, the hydrated rows within an eighth of the row's max, the CPU round on poisoned head rows as the control") @capture(& r)(t : T ?) {
+        t |> run("{tag}Qwen3.5-0.8B-MTP: six speculative rounds on the resident driver against the CPU round from the same prompt - every round's draft the CPU round's or a near-tie of it, accept and position equal while the drafts agree; then the head's rows brought down from the device within an eighth of the row's max of the CPU session's, and two more device rounds against the CPU rounds, the CPU round on poisoned head rows as the control") @capture(& r)(t : T ?) {
             held_within(t, r.h)
             t |> equal(length(r.cpu), length(r.gpu), "the CPU form ran as many rounds as the device")
             return if (length(r.cpu) != length(r.gpu) || empty(r.c7) || empty(r.c8))
@@ -1361,16 +1381,16 @@ def mtp_rounds_within(t : T?; tag : string; r : MtpRoundsRows) {
             }
             t |> equal(long_length(r.hydrated), nrows, "{nrows} hydrated head rows read back")
             agreed_rows_within(t, r.hydrated, r.crows, agreed_head_rows)
-                    to_log(LOG_INFO, "round 6 (declined draft): CPU head over hydrated rows drafts {r.round7[0].draft} '{r.pieces?[r.round7[0].draft] ?? ""}' hit {r.round7[0].hit} at {r.round7[0].n_past}, the CPU round {r.c7[0].draft} '{r.pieces?[r.c7[0].draft] ?? ""}' hit {r.c7[0].hit} at {r.c7[0].n_past}\n")
+                    to_log(LOG_INFO, "round 6 (after the head's rows came down): the device drafts {r.round7[0].draft} '{r.pieces?[r.round7[0].draft] ?? ""}' hit {r.round7[0].hit} at {r.round7[0].n_past}, the CPU round {r.c7[0].draft} '{r.pieces?[r.c7[0].draft] ?? ""}' hit {r.c7[0].hit} at {r.c7[0].n_past}\n")
             if (agreed) {
-                let picked = pick_agrees(t, "round 6 draft (the CPU head over the hydrated rows)", r.round7[0].draft, r.c7[0].draft_logits, DN_LOGIT_BAR_REL) $(id) => r.pieces?[id] ?? ""
+                let picked = pick_agrees(t, "round 6 draft (the device, after the head's rows came down)", r.round7[0].draft, r.c7[0].draft_logits, DN_LOGIT_BAR_REL) $(id) => r.pieces?[id] ?? ""
                 if (picked) {
                     accepts_agree(t, "round 6", r.round7[0], r.c7[0]) $(id) => r.pieces?[id] ?? ""
                 }
             }
             let d8 = r.round8[0].draft
             let c8 = r.c8[0].draft
-            to_log(LOG_INFO, "control round: the draft over hydrated rows {d8} '{r.pieces?[d8] ?? ""}', the CPU draft over poisoned head rows {c8} '{r.pieces?[c8] ?? ""}' (its verify row 0 finite {r.c8_finite})\n")
+            to_log(LOG_INFO, "control round: the device's draft {d8} '{r.pieces?[d8] ?? ""}', the CPU draft over poisoned head rows {c8} '{r.pieces?[c8] ?? ""}' (its verify row 0 finite {r.c8_finite})\n")
             t |> success(d8 != c8 || !r.c8_finite, "control: the CPU round over poisoned head rows drafts another token or lands non-finite rows")
         }
     }
@@ -1400,16 +1420,6 @@ def mtp_nonfinite_cell(t : T?; var tr : Model) {
 
 //! a session prefilled on the device with the speculative warm on, its position and the pass counters of `reason` and the
 //! device counters read before a round; the round of `tok` then runs with the speculative gate on
-struct private PassArm {
-    reason : string
-    passes0 : int64
-    drafts0 : int64
-    verifies0 : int64
-}
-
-def private pass_arm_begin(reason : string) : PassArm
-    => PassArm(reason = reason, passes0 = pass_count(reason), drafts0 = moe_gpu_resident_drafts(), verifies0 = moe_gpu_resident_verifies())
-
 //! one speculative round of `tok` on `s`, any panic's text answered (the round's outcome logged decoded)
 def private pass_arm_round(tr : Model; var s : Session; tok : int64) : string {
     let spec0 = get_mtp_spec()
@@ -1425,101 +1435,60 @@ def private pass_arm_round(tr : Model; var s : Session; tok : int64) : string {
     return why
 }
 
-//! the arm's counters: `arm.reason` passed at least `min_passes` calls, the device draft counter moved by `drafts`, the verify counter unmoved
-def private pass_arm_counted(t : T?; arm : PassArm; min_passes, drafts : int64) {
-    held_on(t) $(var h) {
-        pass_arm_counted(h, arm, min_passes, drafts)
+//! a call the driver passes to the CPU rails, refused: the text names the missing host plane, and the device ran no draft or verify
+def private pass_refused(t : T?; what, why : string; drafts0, verifies0 : int64) {
+    t |> success(find(why, "no weight plane") >= 0, "{what} fails naming the missing host plane: '{why}'")
+    t |> equal(moe_gpu_resident_drafts(), drafts0, "{what}: no device draft ran")
+    t |> equal(moe_gpu_resident_verifies(), verifies0, "{what}: no device verify ran")
+}
+
+//! a prefill of `toks` from `start` under the server's prefill pin (the call passes to the CPU rails as pinned_off), the pin
+//! put back whether the call panics or not; the panic's text answered
+def private pinned_prefill(tr : Model; var s : Session; toks : array<int64>; start : int64) : string {
+    let allowed0 = resident_prefill_allowed()
+    set_resident_prefill_allowed(false)
+    let why = panic_text() $ {
+        prefill_warm(tr, s, toks, start)
     }
+    set_resident_prefill_allowed(allowed0)
+    return why
 }
 
-def private pass_arm_counted(var h : Held; arm : PassArm; min_passes, drafts : int64) {
-    let n = pass_count(arm.reason) - arm.passes0
-    h |> held_fact(n >= min_passes, "{arm.reason}: at least {min_passes} call(s) passed to the CPU rails as {arm.reason} ({n} counted)")
-    h |> held_equal(moe_gpu_resident_drafts() - arm.drafts0, drafts, "{arm.reason}: {drafts} device draft(s) - the draft seat {drafts > 0l ? "has no such arm and served" : "passed too"}")
-    h |> held_equal(moe_gpu_resident_verifies() - arm.verifies0, 0l, "{arm.reason}: no device verify ran")
-}
-
-//! the arm's witnesses: the round completed on the CPU rails without a panic, and its counters
-def private pass_arm_holds(t : T?; arm : PassArm; why : string; min_passes, drafts : int64) {
-    held_on(t) $(var h) {
-        pass_arm_holds(h, arm, why, min_passes, drafts)
-    }
-}
-
-def private pass_arm_holds(var h : Held; arm : PassArm; why : string; min_passes, drafts : int64) {
-    h |> held_fact(empty(why), "{arm.reason}: the round completed without a panic ({why})")
-    pass_arm_counted(h, arm, min_passes, drafts)
-}
-
-let private GAP_ROWS = 5l   //! the rows the CPU rails serve past the region's, so the round's position is past the mirror's
+let private GAP_ROWS = 5l   //! the continuation's rows past the region's, so the round's position is past the mirror's
 
 [cold_path]
 def mtp_pass_arms_cell(t : T?; var tr : Model) {
     unsafe {
-        t |> run("Qwen3.5-0.8B-MTP: an f32 session under the f16 mirror - the prefill, the draft and the verify each pass to the CPU rails as codec, the round completing on the CPU") @capture(& tr)(t : T ?) {
+        t |> run("Qwen3.5-0.8B-MTP: on a model with no host plane every call the driver passes to the CPU rails fails naming it - an f32 session's round under the f16 mirror, a prompt under the server's prefill pin, a continuation past the region's rows under the pin; the region's rows stay at the prompt") @capture(& tr)(t : T ?) {
             if (mirror_kv_dtype() != KVDtype.f16) {
                 t |> skip("the codec arm shapes an f32 session under the f16 mirror; under DASLLAMA_VK_KV32=1 the mirror is f32")
                 return
             }
-            {   // no served witness around it: every call of the f32 session passes as codec, so the CUDA home serves none of it
-                var prompt <- resident_prompt(DRAFT_PROMPT)
-                var s <- create_session(tr, KVDtype.f32)
-                let arm = pass_arm_begin("codec")
-                prefill_warm(tr, s, prompt)
-                let why = pass_arm_round(tr, s, DRAFT_TOKEN)
-                pass_arm_holds(t, arm, why, 3l, 0l)
-                delete s
-                delete prompt
+            var inscope prompt <- resident_prompt(DRAFT_PROMPT)
+            let drafts0 = moe_gpu_resident_drafts()
+            let verifies0 = moe_gpu_resident_verifies()
+            {
+                var inscope s <- create_session(tr, KVDtype.f32)
+                let why = panic_text() $ {
+                    prefill_warm(tr, s, prompt)
+                }
+                pass_refused(t, "an f32 session's prompt under the f16 mirror (codec)", why, drafts0, verifies0)
             }
-        }
-    }
-    unsafe {
-        t |> run("Qwen3.5-0.8B-MTP: a session the device never homed - its prompt read on the CPU rails under the server's prefill pin - drafts and verifies on the CPU rails as unhomed, the CPU verify over the recurrent state the CPU rails left at the prompt's end; the CUDA home's position counter unmoved (the control of the cells' served witness)") @capture(& tr)(t : T ?) {
-            {   // no served witness around it: nothing in the arm reaches the driver, so the witness `mtp_cell_served` asserts would stand on nothing
-                var prompt <- resident_prompt(DRAFT_PROMPT)
-                var s <- create_session(tr, mirror_kv_dtype())
-                let pinned0 = pass_count("pinned_off")
-                let c0 = cuda_positions_served()
-                let allowed0 = resident_prefill_allowed()
-                set_resident_prefill_allowed(false)
-                prefill_warm(tr, s, prompt)
-                set_resident_prefill_allowed(allowed0)
-                t |> success(pass_count("pinned_off") - pinned0 >= 1l, "the prompt passed to the CPU rails as pinned_off ({pass_count("pinned_off") - pinned0} counted)")
-                t |> equal(moe_gpu_resident_rows(s), -1l, "the session holds no mirror region: the device never homed it")
-                t |> equal(s.dn_pos, DRAFT_PROMPT, "the CPU rails left the recurrent state at the prompt's end")
-                t |> equal(s.mtp_h_pos1, DRAFT_PROMPT, "... and stashed the carry there")
-                let arm = pass_arm_begin("unhomed")
-                let why = pass_arm_round(tr, s, DRAFT_TOKEN)
-                pass_arm_holds(t, arm, why, 2l, 0l)
-                cuda_served_at_most(t, c0, 1l, "control: the unhomed session's prompt and round", "the CPU verify's two-row window leaves the trunk's one row on the device; the prompt, the draft and the verify serve none")
-                delete s
-                delete prompt
+            {
+                var inscope s <- create_session(tr, mirror_kv_dtype())
+                let why = pinned_prefill(tr, s, prompt, 0l)
+                pass_refused(t, "a prompt under the server's prefill pin (pinned_off)", why, drafts0, verifies0)
+                t |> equal(moe_gpu_resident_rows(s), -1l, "the refused prompt left the session with no mirror region")
             }
-        }
-    }
-    unsafe {
-        t |> run("Qwen3.5-0.8B-MTP: a round five rows past the region's rows - rows the CPU rails served as a continuation under the server's prefill pin - the draft, which has no gap arm, serves on the device; the verify passes as gap and the CPU verify completes over the recurrent state the CPU rails left") @capture(& tr)(t : T ?) {
-            mtp_cell_served(t) $ {
-                var prompt <- resident_prompt(DRAFT_PROMPT)
-                var more <- [for (i in range64(GAP_ROWS)); 3000l + (i * 61l) % 4000l]
-                var s <- create_session(tr, mirror_kv_dtype())
+            {
+                var inscope more <- [for (i in range64(GAP_ROWS)); 3000l + (i * 61l) % 4000l]
+                var inscope s <- create_session(tr, mirror_kv_dtype())
                 prefill_warm(tr, s, prompt)
-                t |> equal(moe_gpu_resident_rows(s), DRAFT_PROMPT, "the region's rows end at the prompt")
-                let pinned0 = pass_count("pinned_off")
-                let allowed0 = resident_prefill_allowed()
-                set_resident_prefill_allowed(false)
-                prefill_warm(tr, s, more, DRAFT_PROMPT)
-                set_resident_prefill_allowed(allowed0)
-                t |> success(pass_count("pinned_off") - pinned0 >= 1l, "the continuation passed to the CPU rails under the prefill pin ({pass_count("pinned_off") - pinned0} counted)")
-                t |> equal(moe_gpu_resident_rows(s), DRAFT_PROMPT, "the region's rows still end at the prompt: the CPU rails served the {GAP_ROWS} past it")
-                t |> equal(s.dn_pos, DRAFT_PROMPT + GAP_ROWS, "the recurrent state sits past the CPU-served rows")
-                t |> equal(s.mtp_h_pos1, DRAFT_PROMPT + GAP_ROWS, "the CPU tail stashed the carry at the last CPU-served row")
-                let arm = pass_arm_begin("gap")
-                let why = pass_arm_round(tr, s, DRAFT_TOKEN)
-                pass_arm_holds(t, arm, why, 1l, 1l)
-                delete s
-                delete more
-                delete prompt
+                t |> equal(moe_gpu_resident_rows(s), DRAFT_PROMPT, "control: the unpinned prompt prefilled on the device")
+                let d1 = moe_gpu_resident_drafts()
+                let why = pinned_prefill(tr, s, more, DRAFT_PROMPT)
+                pass_refused(t, "a continuation under the server's prefill pin (pinned_off)", why, d1, verifies0)
+                t |> equal(moe_gpu_resident_rows(s), DRAFT_PROMPT, "the region's rows still end at the prompt")
             }
         }
     }
@@ -1528,79 +1497,20 @@ def mtp_pass_arms_cell(t : T?; var tr : Model) {
 [cold_path]
 def mtp_rewind_refused_cell(t : T?; var tr : Model) {
     unsafe {
-        t |> run("Qwen3.5-0.8B-MTP: a round off the recurrent state's position - the draft, which has no rewind arm, serves on the device; the verify passes as rewind, and the CPU rails refuse the rewind by name: the recurrent state is forward-only on every rail") @capture(& tr)(t : T ?) {
+        t |> run("Qwen3.5-0.8B-MTP: a round off the recurrent state's position - the draft, which has no rewind arm, serves on the device; the verify passes as rewind and fails naming the forward-only state and the missing host plane, the recurrent state forward-only on every rail") @capture(& tr)(t : T ?) {
             with_warm_carrier(t, tr) $(prompt; var s) {
                 t |> equal(s.dn_pos, DRAFT_PROMPT, "the recurrent state sits at the prompt's end")
                 s.dn_pos = DRAFT_PROMPT - 1l
-                let arm = pass_arm_begin("rewind")
+                let passes0 = pass_count("rewind")
+                let drafts0 = moe_gpu_resident_drafts()
+                let verifies0 = moe_gpu_resident_verifies()
                 let why = pass_arm_round(tr, s, DRAFT_TOKEN)
-                t |> success(contains(why, "deltanet state is forward-only") && contains(why, "position {DRAFT_PROMPT}") && contains(why, "session is at {DRAFT_PROMPT - 1l}"), "the CPU verify refused the rewind by name, both positions in the text: '{why}'")
-                pass_arm_counted(t, arm, 1l, 1l)
+                t |> success(contains(why, "forward-only") && contains(why, "no weight plane"), "the verify's rewind pass fails naming the forward-only state and the missing host plane: '{why}'")
+                t |> success(pass_count("rewind") - passes0 >= 1l, "the verify passed as rewind ({pass_count("rewind") - passes0} counted)")
+                t |> equal(moe_gpu_resident_drafts() - drafts0, 1l, "the draft, which has no rewind arm, served on the device")
+                t |> equal(moe_gpu_resident_verifies() - verifies0, 0l, "no device verify ran")
             }
         }
     }
 }
 
-//! the head-off cell's halves on the form whose load kept the NextN head off the device (the draft seat unset for the load):
-//! the plan carries no verify rows, so a round's verify passes as verify_rows and the CPU verify's two-row window passes the
-//! resident prefill as verify_window - no panic, the verify counter unmoved, the driver still armed - its reads held and the
-//! CPU verify's row 0 kept; the CPU form's prefill and step of the same token, every logged id decoded
-struct MtpHeadOffRows {
-    ran : bool
-    h : Held
-    truth : array<float>
-    pf : array<float>
-    step : array<float>
-    pieces : table<int64; string>
-}
-
-def mtp_head_off_rows(var r : MtpHeadOffRows; tr : Model) {
-    let c0 = cuda_positions_served()
-    r.h |> held_equal(rdec_verify_rows(), 0l, "the plan carries no verify rows: the head is off the device")
-    var prompt <- resident_prompt(DRAFT_PROMPT)
-    var s <- create_session(tr, mirror_kv_dtype())
-    prefill_warm(tr, s, prompt)
-    r.h |> held_equal(moe_gpu_resident_head_rows(s), 0l, "the chain warmed no head row: the head is off the device")
-    let rows_arm = pass_arm_begin("verify_rows")
-    let win0 = pass_count("verify_window")
-    let why = pass_arm_round(tr, s, DRAFT_TOKEN)
-    pass_arm_holds(r.h, rows_arm, why, 1l, 0l)
-    r.h |> held_fact(pass_count("verify_window") - win0 >= 1l, "the resident prefill declined the CPU verify's window as verify_window ({pass_count("verify_window") - win0} counted)")
-    r.h |> held_fact(moe_gpu_resident_active(), "the driver stays armed on the model after the CPU verify")
-    r.truth <- [for (x in s.mtp_logits); x]
-    delete s
-    r.h |> held_cuda_served(c0, 1l, "the cell's device rows")
-    r.ran = true
-    delete prompt
-}
-
-//! the head-off cell's CPU half on sessions of `kv`: the prefill's logits, the control, and the CPU chain's step of the token
-def mtp_head_off_cpu_rows(var r : MtpHeadOffRows; tr : Model; kv : KVDtype) {
-    return if (!r.ran)
-    var prompt <- resident_prompt(DRAFT_PROMPT)
-    var c <- create_session(tr, kv)
-    prefill_warm(tr, c, prompt)
-    r.pf <- [for (x in c.logits); x]
-    forward(tr, c, DRAFT_TOKEN, DRAFT_PROMPT)
-    r.step <- [for (x in c.logits); x]
-    for (id in fixed_array(argmax_of(r.truth), argmax_of(r.step))) {
-        keep_piece(r.pieces, tr, id)
-    }
-    delete c
-    delete prompt
-}
-
-def mtp_head_off_within(t : T?; r : MtpHeadOffRows) {
-    return if (!r.ran)
-    unsafe {
-        t |> run("Qwen3.5-0.8B-MTP: with the NextN head kept off the device (the draft seat unset for the load) the plan carries no verify rows, so a round's verify passes as verify_rows and the CPU verify's two-row window passes the resident prefill as verify_window - no panic, the verify counter unmoved, the driver still armed - and the CPU verify's row 0 sits within the deltanet bar of the CPU chain's step of the same token, the prefill's logits as the control") @capture(& r)(t : T ?) {
-            held_within(t, r.h)
-            t |> success(!empty(r.step) && !empty(r.pf), "the CPU form ran the step the verify row is held to")
-            return if (empty(r.step) || empty(r.pf))
-            let at = argmax_of(r.truth)
-            let ac = argmax_of(r.step)
-            to_log(LOG_INFO, "head off: the CPU verify's row 0 argmax {at} '{r.pieces?[at] ?? ""}' ({r.truth[at]}), the CPU chain's step {ac} '{r.pieces?[ac] ?? ""}' ({r.step[ac]}); maxdiff {logits_maxdiff(r.truth, r.step)}\n")
-            dn_row_within(t, "head off: the CPU verify's row 0 over the rows the decline brought down", r.truth, r.step, r.pf)
-        }
-    }
-}

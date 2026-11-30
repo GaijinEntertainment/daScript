@@ -23,6 +23,7 @@ require dasllama/dasllama_par
 require daslib/jobque_boost
 require _kq_fixtures   // quantize_rows: the plane's Q8_0 rows
 require strings   // find: the low-bit interleave refusal read as text
+require daslib/enum_trait   // the from-source cells walk the KqFmt enum
 
 // deterministic byte source (LCG) — no Math.random in tests
 struct private Rng {
@@ -274,6 +275,39 @@ def test_repack_q8q8_wbias(t : T?) {
 }
 
 // ===== mx4: identity at mr=1, inverse map at mr=4 =====
+
+
+[test(description = "`repack_q8q8_grp` over a binary16 scale plane lays each halfword where the f32 plane's repack lays its scale, and the weight bytes match the f32 repack's, at mr=4 kgroup=4 with bias128")]
+def test_repack_q8q8_halfword_scales(t : T?) {
+    let n = 64l
+    let d = 10l
+    let mr = 4l
+    var w0 : array<int8>
+    var s0 : array<float>
+    build_q8q8(n, d, w0, s0)
+    var w := w0
+    var s := s0
+    var wh := w0
+    var sh <- [for (v in s0); uint16(f32_to_f16(v))]
+    unsafe {
+        repack_q8q8_grp(addr(w[0]), addr(s[0]), n, d, mr, 128l, 4l)
+        repack_q8q8_grp(addr(wh[0]), addr(sh[0]), n, d, mr, 128l, 4l)
+    }
+    var bad = 0
+    for (a, b in w, wh) {
+        bad += a == b ? 0 : 1
+    }
+    for (a, b in s, sh) {
+        bad += f32_to_f16(a) == uint(b) ? 0 : 1
+    }
+    t |> equal(bad, 0, "the halfword plane's repack is the f32 plane's, scale for scale")
+    delete w0
+    delete s0
+    delete w
+    delete s
+    delete wh
+    delete sh
+}
 
 [test(description = "The mx4 grp repack is byte-identical at mr=1, and at mr=4 its nibble dwords and exponent plane match the documented inverse map")]
 def test_repack_mx4(t : T?) {
@@ -587,6 +621,91 @@ def test_repack_iq4nl32(t : T?) {
         delete s0
         delete q
         delete s
+    }
+}
+
+let private FROM_FILL = 0xA5u   //! the destination's prefill: a byte the from-source repack leaves unwritten shows against the in-place plane
+
+//! `n` bytes of the prefill
+def private prefilled(n : int64) : array<uint8> {
+    var a : array<uint8>
+    a |> resize(n)
+    for (c in a) {
+        c = uint8(FROM_FILL)
+    }
+    return <- a
+}
+
+[test(description = "Every plane-pair format's grp repack read from source planes into prefilled destinations writes the bytes its in-place repack leaves, tail rows included, the sources untouched; q8 likewise at both scale widths, both k-groups and bias128")]
+def test_repack_from_source_planes(t : T?) {
+    let n = 512l
+    let d = 9l   //! two groups of 4 and a tail row
+    for (f in type<KqFmt>) {
+        continue if (f == KqFmt.q8)
+        t |> run("{f}") @(t : T?) {
+            let mr = kq_sgroup(f) > 1l ? 1l : 4l
+            var rng = Rng(state = 0x66726f6dul + uint64(int(f)))
+            var q0, s0 : array<uint8>
+            q0 |> resize(d * (n / kq_elems(f)) * kq_qsb(f))
+            s0 |> resize(d * kq_sbytes(f, n / kq_elems(f)))
+            fill_bytes(q0, rng)
+            fill_bytes(s0, rng)
+            var qi := q0
+            var si := s0
+            var inscope qd <- prefilled(long_length(q0))
+            var inscope sd <- prefilled(long_length(s0))
+            let missed = bytes_differ(qd, qi) + bytes_differ(sd, si)
+            unsafe {
+                repack_kq_grp(f, addr(qi[0]), addr(si[0]), n, d, mr)
+                repack_kq_grp(f, addr(qd[0]), addr(sd[0]), n, d, mr, addr<uint8 const?>(q0[0]), addr<uint8 const?>(s0[0]))
+            }
+            var qr := q0
+            var sr := s0
+            unsafe {
+                repack_kq_grp(f, addr(qr[0]), addr(sr[0]), n, d, mr)
+            }
+            t |> equal(bytes_differ(qd, qi), 0l, "{f} mr={mr}: the quant plane from its source equals the in-place repack")
+            t |> equal(bytes_differ(sd, si), 0l, "{f} mr={mr}: the scale plane from its source equals the in-place repack")
+            t |> equal(bytes_differ(qr, qi) + bytes_differ(sr, si), 0l, "{f}: the sources read unchanged (a second in-place repack of them agrees)")
+            t |> success(missed > 0l, "{f}: the control - the prefill differs from the in-place planes in {missed} bytes, so an unwritten byte shows")
+            delete q0
+            delete s0
+            delete qi
+            delete si
+            delete qr
+            delete sr
+        }
+    }
+    for (sw in [4l, 2l]) {
+        for (kg in [4l, 8l]) {
+            for (wb in [0l, 128l]) {
+                t |> run("q8 swidth={sw} kgroup={kg} wbias={wb}") @(t : T?) {
+                    let nq = 96l
+                    let mr = 4l
+                    var rng = Rng(state = 0x71386672ul + uint64(sw * 16l + kg + wb))
+                    var q0, s0 : array<uint8>
+                    q0 |> resize(d * nq)
+                    s0 |> resize(d * (nq / 32l) * sw)
+                    fill_bytes(q0, rng)
+                    fill_bytes(s0, rng)
+                    var qi := q0
+                    var si := s0
+                    var inscope qd <- prefilled(long_length(q0))
+                    var inscope sd <- prefilled(long_length(s0))
+                    unsafe {
+                        repack_q8q8_planes(addr<int8?>(qi[0]), addr(si[0]), sw, nq, d, mr, wb, kg)
+                        repack_q8q8_planes(addr<int8?>(qd[0]), addr(sd[0]), sw, nq, d, mr, wb, kg,
+                            addr<int8 const?>(q0[0]), addr<uint8 const?>(s0[0]))
+                    }
+                    t |> equal(bytes_differ(qd, qi) + bytes_differ(sd, si), 0l, "q8 sw={sw} kg={kg} wbias={wb}: both planes from their source equal the in-place repack")
+                    t |> success(bytes_differ(qi, q0) > 0l, "q8: the control - the in-place repack moved bytes")
+                    delete q0
+                    delete s0
+                    delete qi
+                    delete si
+                }
+            }
+        }
     }
 }
 
@@ -923,8 +1042,8 @@ def test_repack_slot_is_context_proof(t : T?) {
         // main-thread repack — the reference bytes
         repack_q8q8_weight(q_main, s_main, 0l, n, d)
 
-        // the same repack from a plain fifo jobque lane — the eager loader's fan shape:
-        // the slot FN is hoisted as a value (repack_regions' discipline), the body runs in the
+        // the same repack from a plain fifo jobque lane: the slot FN is hoisted as a value,
+        // the body runs in the
         // lane. NO team setup on purpose: pool contexts are the divergent ones.
         let rq8 = active_repack_q8q8()
         with_job_que() {
@@ -935,7 +1054,7 @@ def test_repack_slot_is_context_proof(t : T?) {
                 var dp = addr(done)
                 parallel_for(0, 1, 1) $(rb, re, wg) {
                     feint("{rb} {re}")
-                    invoke(rq8, qp, sp, n, d)
+                    invoke(rq8, qp, unsafe(reinterpret<uint8?>(sp)), null, null, 4l, n, d)
                     unsafe(dp[0]) = 1
                     wg |> notify_and_release
                 }

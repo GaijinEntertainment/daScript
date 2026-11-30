@@ -35,7 +35,6 @@ def child_resident_load(args : array<string>) {
         set_gpu_ctx_max(ctx)
     }
     set_gpu_ctx_strict(ctx > 0l)
-    set_gpu_resident_route(true)
     with_dasllama_jobque_() {
         var m <- load_model_(path, QuantMode.q8)
         print("RESIDENT_LOAD active={moe_gpu_resident_active()} host_layers={gpu_resident_host_layers()}\n")

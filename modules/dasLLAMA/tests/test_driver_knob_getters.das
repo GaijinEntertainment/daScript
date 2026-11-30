@@ -8,8 +8,7 @@ require dastest/testing_boost public
 require dasllama/dasllama_common   // mtp_depth_pin / restore_mtp_depth, the decode-override registry
 require dasllama/dasllama_lever   // [lever]: the probe levers below
 require dasllama/dasllama_gguf   // the source_release lever
-require dasllama/dasllama_image   // the image_save and host_planes levers
-require dasllama/dasllama_gpu_tier   // the vulkan_trim lever
+require dasllama/dasllama_image   // the image_save lever
 require dasllama/dasllama_gpu_resident   // the lane_read and gpu_kv_want levers
 require _override_probes   // decode_declines: the fake override's step
 require dasllama/dasllama_kv_codec   // cvt_q8kv_to_f32: a poisoned q8_0 row read back
@@ -23,7 +22,6 @@ require ?das_metal dasllama/dasllama_metal_prefill   // the prefill knobs' gette
 require ?das_metal dasllama/dasllama_metal_common   // get_metal_decode_skip
 require ?das_metal dasllama/dasllama_metal_mtp_gemma   // gemma_trace, gemma_carry_pre_norm
 require ?das_metal dasllama/dasllama_metal_dflash   // get_metal_dflash_soft_pick
-require ?das_metal dasllama/dasllama_metal_asr_dec   // get_metal_wdec_step
 
 // The driver knobs' getters and the registries' removal verbs, model-free and device-free: each setter's value read back through
 // its getter, then the value found put back and read back as found - the form every cell that pins a knob restores through.
@@ -138,7 +136,7 @@ def test_unregister_prefill_override(t : T?) {
     }
 }
 
-[test(description = "Each Metal driver knob getter (decode fuse, prefill last row, prefill span, decode concurrent rail, which reads any negative as the env default, batch split-chain pin, decode knockout, gemma trace, gemma carry pre-norm) reads back what its setter set and the value found restores, and the carry choice leaves the decode carry alone with no drafter attached")]
+[test(description = "Each Metal driver knob getter (decode fuse, prefill last row, decode concurrent rail, which reads any negative as the env default, batch split-chain pin, decode knockout, gemma trace, gemma carry pre-norm) reads back what its setter set and the value found restores, and the carry choice leaves the decode carry alone with no drafter attached")]
 def test_metal_knob_getters(t : T?) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         t |> run("get_metal_decode_fuse reads the rail set_metal_decode_fuse set") @(t : T?) {
@@ -158,15 +156,6 @@ def test_metal_knob_getters(t : T?) {
             }
             set_metal_prefill_lastrow(found)
             t |> equal(get_metal_prefill_lastrow(), found, "the tail found is put back")
-        }
-        t |> run("get_metal_prefill_span reads the span serving set_metal_prefill_span set") @(t : T?) {
-            let found = get_metal_prefill_span()
-            for (v in fixed_array(!found, found)) {
-                set_metal_prefill_span(v)
-                t |> equal(get_metal_prefill_span(), v, "the span serving reads {v}")
-            }
-            set_metal_prefill_span(found)
-            t |> equal(get_metal_prefill_span(), found, "the span serving found is put back")
         }
         t |> run("get_metal_decode_concurrent reads the rail set_metal_decode_concurrent set, any negative as the env default") @(t : T?) {
             let found = get_metal_decode_concurrent()
@@ -216,7 +205,7 @@ def test_metal_knob_getters(t : T?) {
     }
 }
 
-[test(description = "Each Metal form seat getter (prefill half-X, prefill tall stamps, legacy-GEMM pin, dflash soft pick, ASR-decoder step half) reads back what its setter set and the value found restores")]
+[test(description = "Each Metal form seat getter (prefill half-X, prefill tall stamps, legacy-GEMM pin, dflash soft pick) reads back what its setter set and the value found restores")]
 def test_metal_form_seat_getters(t : T?) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         t |> run("get_metal_prefill_half_x reads the half-X seat set_metal_prefill_half_x set") @(t : T?) {
@@ -255,15 +244,6 @@ def test_metal_form_seat_getters(t : T?) {
             set_metal_dflash_soft_pick(found)
             t |> equal(get_metal_dflash_soft_pick(), found, "the soft pick knob found is put back")
         }
-        t |> run("get_metal_wdec_step reads the decode-step half set_metal_wdec_step set") @(t : T?) {
-            let found = get_metal_wdec_step()
-            for (v in fixed_array(!found, found)) {
-                set_metal_wdec_step(v)
-                t |> equal(get_metal_wdec_step(), v, "the decode-step half reads {v}")
-            }
-            set_metal_wdec_step(found)
-            t |> equal(get_metal_wdec_step(), found, "the decode-step half found is put back")
-        }
     } else {
         t |> skip("das_metal is not built on this platform; the Metal drivers' knobs are not compiled")
     }
@@ -279,19 +259,6 @@ def test_span_fuse_getter(t : T?) {
         }
         set_span_fuse(found)
         t |> equal(get_span_fuse(), found, "the span fuse found is put back")
-    }
-}
-
-[test(description = "`get_moe_gpu_shexp_route` reads back the shared-expert routing gate `set_moe_gpu_shexp_route` set, and the value found restores")]
-def test_shexp_route_getter(t : T?) {
-    t |> run("get_moe_gpu_shexp_route reads the gate set_moe_gpu_shexp_route set") @(t : T?) {
-        let found = get_moe_gpu_shexp_route()
-        for (v in fixed_array(!found, found)) {
-            set_moe_gpu_shexp_route(v)
-            t |> equal(get_moe_gpu_shexp_route(), v, "the shared-expert gate reads {v}")
-        }
-        set_moe_gpu_shexp_route(found)
-        t |> equal(get_moe_gpu_shexp_route(), found, "the shared-expert gate found is put back")
     }
 }
 
@@ -476,13 +443,11 @@ def private bool_lever_walk(t : T?; name : string; get : function<() : bool>; se
     t |> success(back.pinned == found.pinned && (!found.pinned || back.value == found.value), "{name}: the pin is back as found")
 }
 
-[test(description = "Each of the engine's levers - source_release, image_save, host_planes, vulkan_trim, lane_read, cpu_prefill, and the enum levers kv_init and gpu_kv_want - reads its knob unpinned, the pinned value once set, `with_`'s value inside its block alone, and comes back as found through `_pin` / `restore_`, and `allow_cpu_prefill` writes the cpu_prefill lever")]
+[test(description = "Each of the engine's levers - source_release, image_save, lane_read, cpu_prefill, and the enum levers kv_init and gpu_kv_want - reads its knob unpinned, the pinned value once set, `with_`'s value inside its block alone, and comes back as found through `_pin` / `restore_`, and `allow_cpu_prefill` writes the cpu_prefill lever")]
 def test_engine_levers(t : T?) {
-    t |> run("the six bool levers") @(t : T?) {
+    t |> run("the four bool levers") @(t : T?) {
         bool_lever_walk(t, "source_release", @@source_release, @@set_source_release, @@reset_source_release, @@source_release_pin, @@restore_source_release, @@with_source_release)
         bool_lever_walk(t, "image_save", @@image_save_enabled, @@set_image_save, @@reset_image_save, @@image_save_pin, @@restore_image_save, @@with_image_save)
-        bool_lever_walk(t, "host_planes", @@host_planes, @@set_host_planes, @@reset_host_planes, @@host_planes_pin, @@restore_host_planes, @@with_host_planes)
-        bool_lever_walk(t, "vulkan_trim", @@vulkan_trim, @@set_vulkan_trim, @@reset_vulkan_trim, @@vulkan_trim_pin, @@restore_vulkan_trim, @@with_vulkan_trim)
         bool_lever_walk(t, "lane_read", @@lane_read, @@set_lane_read, @@reset_lane_read, @@lane_read_pin, @@restore_lane_read, @@with_lane_read)
         bool_lever_walk(t, "cpu_prefill", @@cpu_prefill_allowed, @@set_cpu_prefill, @@reset_cpu_prefill, @@cpu_prefill_pin, @@restore_cpu_prefill, @@with_cpu_prefill)
     }

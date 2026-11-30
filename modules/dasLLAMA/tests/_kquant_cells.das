@@ -18,9 +18,9 @@ require _model_tier   // rel_l2, mirror_kv_dtype
 require _compares   // check, the bars and shapes
 require _format_census   // census_cell: a low-bit carrier's sites in their own formats
 
-// The K-quant load's placement cells on a model loaded kq-native under the portable backend's pin (`kq_native_load` in
-// `test_kquant.das`: `set_kquant_native(true)` around a q8 `load_gguf`, inside `with_kernel_backend("portable")` so no
-// kq-capable backend repacks the planes and they stay disk-order - the placement oracle), each against the file's own
+// The K-quant load's placement cells on a q8 load under the portable backend's pin (its block's
+// `cpu_cells_form(backend = "portable")`: no kq-capable backend repacks the planes and they stay disk-order - the
+// placement oracle), each against the file's own
 // dequant: the NVFP4 planes and their per-tensor scales (Qwen3.5-0.8B-NVFP4-MTP), Phi-3.5's fused attn_qkv slices and its
 // LongRoPE factors (Phi-3.5-mini Q4_K_M), and the E-series per-layer token table (gemma-4-E2B Q4_K_M). Beside them the plane
 // and file dequants `test_kquant.das`'s own cells read.
