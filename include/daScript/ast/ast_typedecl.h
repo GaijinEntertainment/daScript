@@ -152,6 +152,7 @@ namespace das {
         int getTupleAlign() const;
         int getTupleAlignFailed(bool & failed) const;
         int getTupleFieldOffset ( int index ) const;
+        vector<int> getTupleFieldOffsets () const;
         int getVariantSize() const;
         uint64_t getVariantSize64() const;
         uint64_t getVariantSize64(bool & failed) const;
