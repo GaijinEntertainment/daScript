@@ -222,9 +222,9 @@ session.
 We size this before the load. ``set_gpu_resident_regions`` says how many
 streams we serve, and ``set_gpu_ctx_max`` caps the positions one region
 holds. ``set_gpu_ctx_strict`` turns that cap into the context *asked*: the
-driver holds it for every region or declines - a MoE the card does not hold
-beside it moves routed layers' experts to the host first - instead of quietly
-shortening the mirror, and the load log says which happened; the server sets
+driver holds it for every region or the load fails naming the room - a MoE the
+card does not hold beside it moves routed layers' experts to the host first -
+instead of quietly shortening the mirror; the server sets
 it for every explicit ``--ctx``. ``gpu_ctx_pins`` reads both pins back, so a
 rig restores what it found. ``set_gpu_kv_dtype`` picks the codec the driver
 holds the cache in, which is the codec its sessions are made in:
@@ -238,7 +238,7 @@ device memory traded for speed, the in-process ``DASLLAMA_GPU_HOST_LAYERS``;
 ``0`` leaves the split to the card and a negative *n* lifts the pin.
 ``gpu_host_layers_pin`` reads it back (``-1`` where nobody pinned).
 After the load we ask what we got: ``gpu_device_sessions`` answers the
-region count (0 on a CPU box, under the per-op rails, and on Metal),
+region count (0 on a CPU box and on Metal),
 ``gpu_resident_decline`` says why the driver does not serve,
 ``gpu_device_session_ctx`` answers the positions per region,
 ``gpu_device_session_dtype`` the K/V codec a device-home session carries,

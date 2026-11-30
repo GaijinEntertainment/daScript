@@ -3195,12 +3195,14 @@ CPU large-language-model inference in pure daslang: load a GGUF model, tokenize,
 - `default_kv_dtype` - The codec `KVDtype.automatic` names on this machine - what a session, a pool, a chat and the GPU mirror take where none is asked: `f16`, or `q8_0` where the CPU converts half floats in software (WebAssembly, x86 without F16C), where an `f16` cache pays a convert on every read.
 - `detach_block_drafter` - Detach the process's block drafter, if one is attached; plain decode serves.
 - `detach_mtp_drafter` - Detach `model`'s assistant drafter, if one is attached; its rounds stop and plain decode serves.
-- `load_model` - Load a model AND its tokenizer from a GGUF file — architecture and tokenizer backend are auto-selected from metadata; `mode` picks the weight quantization.
+- `load_model` - Load a model AND its tokenizer from a GGUF file (architecture and tokenizer auto-selected); `mode` defaults to `q8`, what every home serves (`fp32` is the CPU's exact reference).
+- `load_model_on_cpu_home` - `load_model` on the CPU home, whatever GPU home the environment or the process asks: the CPU home's image, served on the host - a server's `cpu` slot beside its GPU slots.
 - `mtp_capable` - Whether `model` can run a speculative round: a NextN head of its own, or an assistant drafter attached - what a scheduler's `mtp` asks for.
 - `mtp_drafter_sidecar` - The assistant drafter file a model ships beside it (gemma-4: `mtp-<stem>-Q8_0.gguf`, `<stem>` the file name before its quant token, an unsloth `-UD` tag dropped where the head has none), "" where there is none.
 - `mtp_drafter_stats` - The attached drafter's device rounds since its attach: drafts made, drafts accepted, rounds, and the verifies whose rows carried two streams or more.
 - `release_kv_pages` - Return `session`'s KV pages to its pool (no-op on flat sessions).
 - `setup_dasllama_jobque` - Configure the job queue for dasLLAMA's fork/join matmul dispatch: pooled fork contexts, batched dispatch, the worker spin-before-park window (`jobque_spin_us`; 0 disables).
+- `with_cpu_home` - The CPU home inside `blk`, put back however it leaves: no load, carrier pick or seat inside asks a GPU home, so a lane a GPU home refuses by name (the `exact` translator's f32 planes) loads and runs there; the Metal LLM mode is `set_metal_mode`'s own.
 - `with_dasllama_jobque` - Run `blk` inside a fresh `with_job_que()` that `setup_dasllama_jobque()` has configured — the one-call form of the pair.
 
 ### Prefix cache
@@ -3352,9 +3354,10 @@ CPU large-language-model inference in pure daslang: load a GGUF model, tokenize,
 - `gpu_home` - The discrete GPU home whose seats the tier holds, `"vulkan"` or `"cuda"`: the environment's spelling (`DASLLAMA_CUDA`) until `set_gpu_home` moves it.
 - `gpu_homes` - The discrete homes this build carries - the names `set_gpu_home` takes.
 - `gpu_model_marks_init` - A fresh no-model marks holder — one per model slot; the marks save/restore pair swaps tier state across switches.
-- `gpu_slot_capture` - Capture the INSTALLED model's tier state into `st` right after its `load_model` and classify it — "gpu:resident" | "gpu:rails" | "cpu" — from the CAPTURED marks, never the process-global VRAM counter (it still holds the previous load's bytes on a later CPU load).
+- `gpu_slot_capture` - Capture the INSTALLED model's tier state into `st` right after its `load_model` and classify it — "gpu:resident" | "cpu" — from the CAPTURED marks, never the process-global VRAM counter (it still holds the previous load's bytes on a later CPU load).
 - `gpu_slot_rearm` - Re-arm the INSTALLED model onto the GPU tier — want, arm, resident upload (bake-slice path for a mapped vulkan-flavor `t`).
 - `gpu_tier_status` - Snapshot of the GPU tier in force: VRAM budget, resident/streamed layer counts, dense planes, engage/decline state — the server's GPU badge reads this.
+- `metal_device_available` - True when this build carries the Metal home and the box has a Metal device - the detection probe behind the server's GPU auto-pick.
 - `moe_gpu_drop_model` - Drop the INSTALLED model's whole device state (resident stacks, mirrors, VRAM) — the evict half of a slot switch.
 - `moe_gpu_hydrate_session` - Pull `s`'s host KV back from the device mirror when it owns live mirror rows (no-op otherwise).
 - `moe_gpu_model_marks_restore` - Install `st` as the per-model GPU tier state — `moe_gpu_model_marks_save`'s inverse; `st` reads as no-model after.
@@ -3387,7 +3390,7 @@ CPU large-language-model inference in pure daslang: load a GGUF model, tokenize,
 - `gpu_resident_experts_host` - Whether the whole-model driver serving the model loaded last sums some routed layers' experts on the host (a hyper-connection MoE, a plain MoE the card does not hold whole, or one whose host-layers ask - `set_gpu_host_layers`, `DASLLAMA_GPU_HOST_LAYERS` - moved them): the form whose speculative round pays at the NextN depth alone (`mtp_auto_arms`).
 - `reset_gpu_kv_dtype` - Lift the in-process ask `set_gpu_kv_dtype` made: `DASLLAMA_GPU_KV` decides the next load's mirror codec again.
 - `set_gpu_ctx_max` - Cap the whole-model GPU driver's K/V context at `n` positions per region for the models loaded next (0 lifts it): a server's `ctx`.
-- `set_gpu_ctx_strict` - The `set_gpu_ctx_max` pin is the context asked, not a cap, for the models loaded next: a K/V mirror the card cannot hold at it declines the whole-model GPU driver instead of shortening the context, and the per-op rails serve the asked context (DASLLAMA_GPU_CTX_STRICT in the environment).
+- `set_gpu_ctx_strict` - The `set_gpu_ctx_max` pin is the context asked, not a cap, for the models loaded next: a K/V mirror the card cannot hold at it fails the load instead of shortening the context (DASLLAMA_GPU_CTX_STRICT in the environment).
 - `set_gpu_host_layers` - Serve at least `n` routed layers' experts on the host - the first in layer order - on the whole-model GPU driver of a plain MoE loaded next, whatever the card holds (DASLLAMA_GPU_HOST_LAYERS in the environment): the host-layers form reached on any card.
 - `set_gpu_kv_dtype` - Ask the whole-model GPU driver to hold its K/V mirror in codec `dt` for the models loaded next - the codec of their sessions (`gpu_device_session_dtype` reads what armed; `q8_0` is about half the `f16` mirror's bytes, `tq4` a quarter; `f32` reads as `f16`).
 - `set_gpu_resident_block_rounds` - Tell the whole-model GPU driver the models loaded next take a block drafter (`attach_block_drafter`): a model with its own NextN head then verifies the drafter's whole round on the device, for more device scratch - without the ask its round stops at the head's depth.

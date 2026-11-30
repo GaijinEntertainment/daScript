@@ -19,8 +19,8 @@ release call that names it, and licenses none.
 
 **Metal device memory is the drivers', never the model's.** A model's weight regions, whole-plane buffers and concat
 regions sit in `dasllama_metal_common`'s address-keyed tables, and a `Model` holds no Metal handle, so `delete` of a model
-frees its host planes and leaves its regions cached until the weights epoch moves (the next load drops them,
-`ARCHITECTURE_RUNTIME.md#weights-epoch-on-load`) or the drivers shut down. The KV mirror arena (grown up to its ceiling,
+frees its host planes and its image, and the release drops the regions cached over them
+(`ARCHITECTURE_RUNTIME.md#weights-drop-on-release`); the drivers' shutdown drops the rest. The KV mirror arena (grown up to its ceiling,
 `DASLLAMA_METAL_KV_MIRROR_MB`), the deltanet mirror pool and the buffer pools live until `metal_decode_shutdown` /
 `metal_prefill_shutdown`, bounded by the largest shape the process served; a boundary that must hand the device back calls
 both, and a context's end calls both for it (`metal_context_shutdown`, a `[finalize]`, where the device came up; the

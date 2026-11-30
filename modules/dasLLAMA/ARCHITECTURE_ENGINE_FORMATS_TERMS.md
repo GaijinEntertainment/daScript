@@ -3,7 +3,8 @@
 Companion to `ARCHITECTURE_ENGINE_FORMATS.md`; a section is cited by its anchor. This document
 defines the terms the weight-format rules use: a site, a lever and a converted copy
 (`#kq-format-terms`), the served form, a second member over the same disk type, with its case
-`iq3s4` (`#served-form`), and the width of a set of members (`#kq-member-set`).
+`iq3s4` (`#served-form`), the width of a set of members (`#kq-member-set`), and the tensors the
+mint serves as q8 rather than as stored (`#mint-demotions`).
 
 ### The weight-format terms {#kq-format-terms}
 
@@ -12,8 +13,8 @@ every GPU backend: one plane is one site, and each backend whose serving call re
 in some form.
 
 **A lever** is an env knob or a setter that changes which form a site reads. A lever at its
-default leaves the site on its default form; `DASLLAMA_METAL_DEVW` and `set_metal_devw_panels`,
-which make the Metal dense prefill sites read stored f16 panels, are levers.
+default leaves the site on its default form; `DASLLAMA_IQ3S_SERVE`, which picks an IQ3_S
+weight's served form, is one.
 
 **A converted copy** is another form of a site's weights whose bytes outlive the kernel call or
 the window that made them, or reach the `.dlim` image. Two cases are not converted copies:
@@ -28,7 +29,7 @@ the window that made them, or reach the `.dlim` image. Two cases are not convert
   their own disk type (GigaAM's F16 halfwords).
 
 So a lasting form that widens the element type or changes the values is a converted copy even
-when its values come close: the q8 transcode of an F16 classifier (`cls_q8_copy`), a Q8_0
+when its values come close: the q8 table of a tied F16 token table, a Q8_0
 requantization, an f32 widening.
 
 ### A served form is a second member over the same disk type {#served-form}
@@ -61,5 +62,28 @@ its image header and in the drivers that walk it. The Vulkan decode block keys a
 `woq * DAT_KEY_FMTS + int(member)` with a radix of 32 (`dasllama_vulkan_common.das`). The enum holds 32
 members, so the word and the radix are full; a 33rd member widens both in the change that adds it.
 `check_kq_member_count` (`REVIEW.das`) counts the members of `enum KqFmt` against that width; it licenses none.
+
+### A demotion is a quantized tensor the mint serves as q8 {#mint-demotions}
+
+A demotion is a tensor quantized on disk in a type other than Q8_0 that a q8 load serves through
+the q8 transcode - a converted copy the native tier takes where no member serves the stored
+bytes. F16, BF16 and F32 tensors on the q8 rail are mint requantization, not demotions. The
+sites, each a condition in `dasllama_load.das`:
+
+- A fused-projection model (Phi-3) whose `dim` is off the 256 lattice: no tensor is tagged, so
+  every K-quant and per-32 tensor of the model serves as q8.
+- A routed expert stack that is not native MXFP4 and carries a bias, or whose
+  `dim x n_ff_exp` is off the 256 lattice: its gate, up and down stacks.
+- A row off its format's block (`kq_fmt_row_ok`): Q5_1 or Q5_0 off 32, a grouped per-32
+  member off its group, IQ4_NL or Q4_0 off 32, Q5_K or NVFP4 off 256.
+- A grouped (qwen3next) deltanet file's `ssm_out`, whose input columns the load permutes.
+- The PLE token table where `n_layers x n_embd_per_layer` is off the 256 lattice.
+- A type no member carries: MXFP4 outside a native routed stack.
+
+A type the reader has no arm for (Q4_1, Q8_1, Q8_K) is declined at load, not demoted. A site
+names its reason (`mint_demotion_note`); the q8 ladder's entries (`note_q8_rail`) record each
+demoted tensor once, on the eager and the streamed load alike, and the load ends with one
+`LOG_WARNING` line a reason - the count, the disk types, the first tensor - and one `LOG_INFO`
+line a tensor. `load_mint_demotions` hands the records to a caller.
 
 The nv4 member - its planes' bytes and the per-tensor scale beside them - is `ARCHITECTURE_ENGINE_FORMATS_NV4.md`; the ternary members tq2 and tq1 are `ARCHITECTURE_ENGINE_FORMATS_TQ2.md`; the snapshot source and its affine members are `ARCHITECTURE_ENGINE_FORMATS_MLX.md`.

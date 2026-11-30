@@ -83,8 +83,6 @@ them; a whole run is as `../REVIEW_GPU_KERNEL_CLASSES.md` defines it. The pinned
   CPU finish a slice at a time, one norm over every slice its control.
 - `test_vulkan_kernels.das`'s `test_vkd_ple_act_f32` cell must hold gelu(gate) x the side rows' layer slice,
   position-major rows apart, the contiguous read its control.
-- `test_vulkan_kernels.das`'s `test_vkd_ple_bf16_cvt` cell must hold the bf16 rows as f16 bit for bit the widened
-  value's half, saturated past the half range, the elements past the count kept.
 - `test_vulkan_kernels.das`'s `test_vkd_dn_cap_tail` cell must hold the checkpoint capture's history write
   (`dn_cap_tail_cls`) bit for bit to the ring hand-off's CPU form for a window cut at the capture's row - two captures
   in one dispatch, one past the taps and one under them reading its first row off the entry image - the words between
@@ -93,11 +91,11 @@ them; a whole run is as `../REVIEW_GPU_KERNEL_CLASSES.md` defines it. The pinned
   oracle on every row: the ids at or above the K-th largest logit with their logits, the max, the denominator at the
   row's temperature, the overflow flag past the slots and the recent ids' logits, at a wide and a narrow vocabulary, a
   poisoned denominator reddening the bar.
-- `test_vulkan_kernels.das`'s `test_vkd_router_gemv_bf16` cell must hold the bf16 router-form rows against the CPU dot
+- `test_vulkan_kernels.das`'s `test_vkd_router_gemv_f16` cell must hold the f16 router-form rows against the CPU dot
   at a row base and an output base, the two-base form and the norm-folded form.
 - `test_vulkan_kernels.das`'s `test_vkd_router_gemv_cols` cell must hold the router GEMV over x rows as columns
   against the one-row dispatch bit for bit - at the approx bar where `vk_rounds_alike` is false, a device whose compiler
-  rounds a shader at a time (`../ARCHITECTURE_GPU_SHARED_ROWS.md#token-table-gather`) - and the CPU dot, the bf16 rows'
+  rounds a shader at a time (`../ARCHITECTURE_GPU_SHARED_ROWS.md#token-table-gather`) - and the CPU dot, the f16 rows'
   halfword stamp at an odd dim among its arms.
 - `test_vulkan_kernels_gemm.das`'s `test_vkd_f32_khr_batch` cell must hold the staged KHR tile over f32 rows against
   the CPU oracle with each weight rounded to f16, whole and in two k chunks through the reduce.

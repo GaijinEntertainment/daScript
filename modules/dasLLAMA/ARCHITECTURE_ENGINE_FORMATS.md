@@ -63,8 +63,8 @@ anchor.
   mapping, and the record writers and rewritten head a file written from another takes. Codecs live
   in `dasllama_convert`; this file finds bytes, it does not decode them.
 - **`dasllama_layout.das`** - disk-format -> compute-layout transforms at LOAD scope: the blob
-  transform, the CPU repack walkers, the GPU tier gathers, the per-region q8->Metal-34B
-  un-repack (`q8_region_to_metal_blob`, the ASR-decoder driver's upload form), the GGUF Q8_0 blocks'
+  transform, the CPU repack walkers, the GPU tier gathers, the per-region Q8_0 quants and
+  halfword scales -> Metal-34B block writer (`q8_region_to_metal_blob`), the GGUF Q8_0 blocks'
   split into the quant and f16 scale planes (`q8_repack`, the Vulkan assistant drafter's upload form), the VAD's
   device weight slab (`vad_build_slab` and its offsets record `VadSlabOffs`), a K-quant leaf's Metal bind offsets (`kq_bind_offs`), and the refusal
   half (`can this model take the blob form`) split out so the image writer can commit without
@@ -145,7 +145,7 @@ row, else q8 with the demotion logged. So the token table, the classifier, the N
 deltanet five and the shared expert's triple carry a per-32 tag on the same terms as a dense
 plane, and each home reads it in that form: the CPU through `embed_b32_row` and the per-32 arms of
 `mm_f` / `mm_b_f` (`mm_cls` included); Vulkan through the `Blk32GemvRunT` leaves - the token gather
-is its `EMB` axis, the classifier and the per-op sites `resident_plane_ok`; Metal through the
+is its `EMB` axis, the classifier and the driver's sites `resident_plane_ok`; Metal through the
 `MetalBlk32GemvT` stamps and the `MetalEmbedB32T` gather. A tied per-32 table is the classifier's
 plane at `wcls_off`; an untied one sits past it at `emb_kq_off`.
 
@@ -174,8 +174,8 @@ the panic naming the tensor and its type (`gguf_decline_unread_types`). Every bi
 conversion is accounted as it runs (`conv_account`, on both the eager and the streamed ladder),
 and a load that converts ends with the report: the file's bytes, then each (disk type ->
 conversion kind) as bytes on disk against bytes served with the delta, biggest overhead first,
-and the count of tags the row-length rule demoted to the q8 rail (each demotion logged by
-name as it is decided). The delta column is where a served form costs more than the file - a
+and the count of demotions to the q8 rail, each reported by reason
+(`ARCHITECTURE_ENGINE_FORMATS_TERMS.md#mint-demotions`). The delta column is where a served form costs more than the file - a
 decoded scale row, an f32 copy of a quantized token table - and it is read as a number, not
 inferred from image sizes. A hybrid's deltanet planes - qkv, z, out, beta and alpha - carry the
 file's format on every load, whatever backend is armed: one plane a tag, no q8 transcode beside
@@ -225,12 +225,12 @@ The token table is one plane in the file's format wherever its tag is a `KqFmt` 
 repacked with its format's plane like every region of it. No fp32 table rides beside it, and the
 CPU's `embed_row` and the devices' row gathers read that plane, tied or untied: the Vulkan
 window and token commands gather an untied table's rows on the device off its plane as the Metal
-drivers do. A table whose disk type no member carries (F16, BF16) keeps its
-exact fp32 rows; tied, a load under a Metal mode adds a q8 transcode of it at `wcls_off`
-(`cls_q8_copy`) - a converted copy, logged at the load - for the device classifier, while the
-embed and the CPU classifier read the fp32 rows; under no Metal mode no device plane carries such
-a tied classifier, so the Vulkan whole-model driver declines the model by name
-(`resident_cls_decline`) and the per-op rails take it. A float per-layer-embedding table (F16, BF16,
+drivers do. A q8 load holds a Q8_0 table as its q8 rows (`emb_q8`, at `emb_q8_off`), and so a tied table whose disk
+type no member carries (F16, BF16, F32), minted once as q8 on every home: one table, the classifier's plane at `wcls_off`
+(`cls_q8`, `emb_q8_off` = `wcls_off`, the CPU embed's row read through its grp<mr> interleave, `embed_q8_row`). A file declaring an embedding model (`{arch}.pooling_type`) loads no output layer (`no_output_layer`,
+`wcls_off` -1, logits fail by name): its table is held once, as the q8 rows of a Q8_0 file or the exact fp32 rows of a
+float one. An untied float table keeps its exact fp32 rows, and so does a tied one on an fp32 load, whose
+classifier no device plane carries (`resident_cls_decline` names it). A float per-layer-embedding table (F16, BF16,
 F32) tags q8 and reads its q8 transcode at every home - a converted copy, the gap no stocked file
 reaches. The E-series per-layer `inp_gate` and `proj` planes carry one tag a layer from their disk type
 (`ple_gate_fmt` / `ple_proj_fmt`, `ple_plane`), carved from that format's planes; a kind that ships F32

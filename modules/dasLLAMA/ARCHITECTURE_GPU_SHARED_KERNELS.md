@@ -122,7 +122,7 @@ struct and the body; a stamp sets the template constants its home needs and maps
 | `GkMoeCombine` | `MetalMoeCombine`, `MetalMoeReduce` (`GATHERED`) | `MoeCombine` (`WINDOW`: the chunk window, the accumulate, the zero-weight skip), `MoeCombineRow` (`BYROW`: a bundle's region rows) | `GATHERED`, `WINDOW`, `BYROW`, `SLOT_X4` |
 | `GkDnGate` | `MetalDnGate` / `Sig` (`rsqrt`), `MetalDnGateHX` (the window: the out projection's twin beside the rows) | `DnScanP3` / `Sig` | `ZSIG`, `RSQRT`, `HX` |
 | `GkQknRopeKv` | `MetalQknRope16` / `32` (one row), `MetalQknRopeB16` / `B32` (rows), `MetalPfQkn` / `HX` (the window, the q twin) | `QknRopeKv` / `F16` | `KT`, `CLAMP16`, `V_WG`, `LANES` / `EPT`, `HX` |
-| `GkRouterGemv` | one Metal shell (`MetalRouterGemvT`: the grid onto the rows under `ROW_WG`) under two formats - the f32 rows (`MetalMoeRouterT`: `MetalMoeRouter`, a workgroup a row, the decode column; `MetalMoeRouterB`, a subgroup a row, `COL_CLAMP`, 8 columns) and the E-series side rows' projection's bf16 words (`MetalPleProjBf16T`: `MetalPleProjBf16One`, `MetalPleProjBf16`, the same two shapes; `MetalPleProjBf16HwT`: `MetalPleProjBf16HwOne`, `MetalPleProjBf16Hw`, a bf16 halfword a lane), and the f32 rows a lane an element (`MetalF32RowsT`: `MetalF32RowsOne`, `MetalF32RowsB`, the same two shapes) | `RouterGemv` (a workgroup a row, `NORM`), `RouterGemvBf16` (the bf16 words under `YSCALE`), `RouterGemvBf16Hw` (the same rows a bf16 halfword a lane) | `ROW_WG`, `VW`, `NC`, `COL_CLAMP`, `NORM`, `BIAS`, `BF16`, `YSCALE` |
+| `GkRouterGemv` | one Metal shell (`MetalRouterGemvT`: the grid onto the rows under `ROW_WG`) under two formats - the f32 rows (`MetalMoeRouterT`: `MetalMoeRouter`, a workgroup a row, the decode column; `MetalMoeRouterB`, a subgroup a row, `COL_CLAMP`, 8 columns) and the E-series side rows' projection's bf16 words (`MetalPleProjBf16T`: `MetalPleProjBf16One`, `MetalPleProjBf16`, the same two shapes; `MetalPleProjBf16HwT`: `MetalPleProjBf16HwOne`, `MetalPleProjBf16Hw`, a bf16 halfword a lane), and the f32 rows a lane an element (`MetalF32RowsT`: `MetalF32RowsOne`, `MetalF32RowsB`, the same two shapes) | `RouterGemv` (a workgroup a row, `NORM`), `RouterGemvF16` (the f16 words under `YSCALE`), `RouterGemvF16Hw` (the same rows an f16 halfword a lane) | `ROW_WG`, `VW`, `NC`, `COL_CLAMP`, `NORM`, `BIAS`, `BF16`, `F16`, `YSCALE` |
 | `GkPkGemv` | `MtTtsPkGemv*` (f32 rows), `MtTtsPkGemvSt*` (stored leaves, with the home's row dot for its own layout), `ROWS` 16 | `TtsPkGemv*`, `TtsPkGemvSt*` (`QUAD`), `ROWS` 4 | the epilogues, `QUAD`, `RSQRT`, `ROWS` |
 | `GkMoeCombine` `SH` | `MetalMoeCombineSh`, `MetalMoeReduceSh` | the combine twins' `gated` arm | `SH`: the shared row under its gate logit, the router's row `ne` |
 | `GkCat2` | `MetalCat2` | `Cat2` | nothing; position- or stream-major, the a row repeated over the streams |
@@ -152,7 +152,7 @@ per-32 pair bound on the 16-byte grid below it with the blocks past the bind in 
 `b32_bind_rem`), the q8 copy at any element. The finish's lanes stride a slice, so a ple width past 256 runs in as many
 passes as it takes and one off the 32-lane step leaves its last lanes idle. The projection's bf16 rows step word pairs where
 the dim and the base are even and one halfword a lane where a row would start mid-word (`MetalPleProjBf16HwT`, picked by
-`enc_ple_proj_bf16_rows`; Vulkan's `RouterGemvBf16Hw` the same; both homes pick through `gk_bf16_pairs`); the f32 rows step float4 words where the dim, the base and the column stride sit on that
+`enc_ple_proj_bf16_rows`; the discrete homes' f16 rows the same, `RouterGemvF16Hw`; every home picks through `gk_half_pairs`); the f32 rows step float4 words where the dim, the base and the column stride sit on that
 lattice and one element a lane elsewhere (`MetalF32RowsT`, picked by `enc_f32_rows_gemv`). The narrow walks are stamps of
 their own, so the word stamps' bodies and both homes' router words stay as they are. The window projects on the bf16 tile where the model dim is whole 32-element chunks and
 layers x ple whole 64-row tiles (`pf_bf16_tile_ok`), else on the position-blocked bf16 GEMV. `metal_ple_pre_unserved`
@@ -225,7 +225,7 @@ traffic at about six FMAs per staged float4. The 64-wide K step is why the MoE s
 router plane holds every MoE layer's f32 rows, and a gated shared expert's gate vector rides as one more row past the
 experts, so one dispatch writes the logits row `[ne | gate]` per position.
 
-**The bucket schedule writes what the host fill writes for the per-op chain,** one workgroup: the experts' slot counts
+**The bucket schedule is written on the device,** one workgroup: the experts' slot counts
 are an atomic tally over the window (a thread an expert, 256 of them or the 512-thread stamp past 256 experts, stride the
 picks, one workgroup atomic per slot), exclusive scans place each bucket's rows, its region indices (experts with rows, in
 expert order) and its tile workgroups, and the three expert planes' schedules land as 4-word records plus per-workgroup
@@ -256,8 +256,8 @@ Q8_0 blocks or as floats under `out_f32`; the row's region slot and ring parity 
 ahead of the recurrence, a capture record writing the state after its row into the checkpoint rows) and its chunked form `DnScanChunkT` (the CPU
 chain's chunked WY rule on the 16 x 16 f16 tiles, hi/lo pairs throughout: a workgroup one head's sixteen state columns, sixteen tokens a chunk - Q S,
 K S, the decayed Grams, T = (I + beta A)^-1, solved = T delta, o = decay Q S + P solved, S <- decay S + K^T (solved decay-to-end), a capture row
-ending its chunk; picked under `DASLLAMA_DN_CHUNK` where the home has the tiles - the Vulkan classes file holds this body, stamped under KHR
-cooperative matrices at subgroup 32, the CUDA one its own `DnScanChunkCuT`, `ARCHITECTURE_GPU_ASYMMETRIES_CUDA.md#cuda-asymmetries` - the per-token
+ending its chunk; picked under `DASLLAMA_DN_CHUNK` where the home has the tiles and no head's `a` is positive - a decay past 1 grows the state past the f16 pairs' range - the
+Vulkan classes file holds this body, stamped under KHR cooperative matrices at subgroup 32, the CUDA one its own `DnScanChunkCuT`, `ARCHITECTURE_GPU_ASYMMETRIES_CUDA.md#cuda-asymmetries` - the per-token
 scan otherwise), the conv front's bindings `DnConvT` over the common `GkDnConv` (the taps and the history out of the layer's smalls, the history per
 channel under `hist_mode` 1), the gate shell `DnScanP3T` over the common `GkDnGate` (a workgroup a row, its subgroups walking the value heads), the
 ring hand-off `DnTailRingT` over `DnTailT` (the window's last `taps` projected rows into the other ring image, a part shorter than the taps taking its
@@ -279,11 +279,11 @@ driver that moves a row moves it for both homes in the one place.
 **The chain's capacities are fixed constants, sized for the qwen35 family with headroom.** A window runs `DN_WINDOW`
 (4096) positions at a time with the state carried on the device, and the `DN_MAX_*` maxima (state size 128, 64 value
 heads, conv width 16384, q + k region 8192, 4 taps) cover the family through Qwen3.8-27B (state size 128, 48 value
-heads, conv width 10240, 4 taps). The per-op drivers assert them, and each home's resident plan (`vk_rdec_prepare`,
+heads, conv width 10240, 4 taps). Each home's resident plan (`vk_rdec_prepare`,
 `cud_rdec_prepare`) declines a larger deltanet geometry by name.
 
-The ring region sits last in the smalls plane, so a window's re-stage of a layer's smalls (`record_dn_cmd`) copies only
-the floats below `DN_SM_HIST` and never overwrites the conv history the previous window left on the device.
+The ring region sits last in the smalls plane, so a layer's constants upload (`rdn_upload_constants`) copies only
+the floats below `DN_SM_HIST` and never overwrites the conv history on the device.
 
 The decode step's own smalls (`DND_SMALLS_BYTES`) carry a second conv-ring image after the shared layout, beside the
 step's scratch: the raw beta and g staging with the ring parity word (`DND_BG_BYTES`), and the o row's Q8_0 image the

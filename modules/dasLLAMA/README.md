@@ -152,13 +152,13 @@ modules/dasLLAMA/
     dasllama_kv_codec.das     #   the KV-cache codec — per cache format (f16/q8_0/tq4) the WHOLE family: store/read/dot/axpy (+ tq4 FWHT rotation)
     dasllama_kqformat.das     #   format identity — the KqFmt enum, its descriptor rows, the per-format tag structs and the kq_fmt_stamp macro that binds them
     dasllama_rope.das         #   RoPE angle/table generation (theta schedule, rope_freqs, every materialized layout)
-    dasllama_gpu_tier.das     #   the device-cooperation SPI — hook types, install slots, want/status (vulkan implements; metal uses common's override registries)
+    dasllama_gpu_tier.das     #   the device-cooperation SPI — hook types, install slots, want/status (the Vulkan and CUDA homes implement it; metal uses common's override registries)
     dasllama_repack.das       #   disk-order -> compute-order kernel-layout transforms (grp<mr> interleaves, extractors, panel unpacks)
     dasllama_convert.das      #   tensor format conversion — codec byte readers, superblock dequants, transcodes, Q5_K encoder, the fp32->Q8/Q4 quantizers, f16 rows
     dasllama_math_default.das #   the portable Q8·Q8 kernel backend (the fallback; platform backends out-rank it)
     dasllama_math_aarch64_neon.das # arm64 SDOT row-major Q8·Q8 backend + the laneq dot leaves the gen tier composes ([init]-registered; no-op off-ARM)
     dasllama_math_accelerate.das #  the "+AMX" float tier — Accelerate BLAS (AMX on M1-M3, SME on M4+) over the float-plane batch shapes
-    dasllama_metal_gemm.das   #   Metal GPU prefill-GEMM backend (batch-only donor; decode GEMV stays CPU)
+    dasllama_metal_gemm.das   #   Metal Q8 GEMM kernels' fixture entry and the Metal device witness
     dasllama_metal_prefill.das #  Metal full-GPU-resident prefill kernel set (requant, rmsnorm, rope, attention)
     dasllama_metal_decode.das  #   Metal GPU-resident DECODE driver — one command buffer per token step, the layer stack as fused dispatches
     dasllama_metal_kernels.das #  the family-agnostic Metal kernel + PSO registry (GEMV/GEMM forms, single-query attn per KV codec, fused rope+KV-store)
@@ -169,13 +169,13 @@ modules/dasLLAMA/
     dasllama_vulkan_classes.das #  the Vulkan KERNEL home — every kernel a [spirv_kernel]/[vk_dispatch] class (no device state)
     dasllama_vulkan_dispatch.das # the [vk_dispatch] structure macro — generates ensure_/set_/enc_ + the census seed per class
     dasllama_vulkan_common.das #   Vulkan device state (GpuState/g_gpu) + buffer/command plumbing + hazard rail + arena + profiler
-    dasllama_vulkan_seams.das #    the per-op class-rail seams (vk_add_rms / vk_rope_kv_store / vk_decode_attn)
-    dasllama_vulkan_decode.das #   Vulkan resident DECODE driver + decode arms (FFN GEMV, qkv, cls, dnd step, heat cache)
-    dasllama_vulkan_prefill.das #  Vulkan resident PREFILL driver + batch arms (FFN batch, dense, dn, attention, streamed mirrors)
+    dasllama_vulkan_seams.das #    the single-op class-rail seams (vk_add_rms / vk_rope_kv_store / vk_decode_attn) the kernel tests call
+    dasllama_vulkan_decode.das #   Vulkan resident DECODE driver - the one-row, split, N-row and sequence token commands, the deltanet step's state
+    dasllama_vulkan_prefill.das #  Vulkan resident PREFILL driver - the window chain, the streamed layers' expert chain and pinned mirrors
     dasllama_kernel_access.das #  the shared body-walk read/write classifier the GPU lenses run on
     dasllama_gpu_math.das     #   the ALU helpers both kernel homes splice into shader bodies (ksign7, iq3s_signed, softcap_exp)
     dasllama_gpu_kernels_common.das # the kernels both GPU homes stamp from one class template
-    dasllama_gpu_resident.das #   the vulkan MoE GPU-resident expert tier — bake plan, upload/stream slots, per-layer placement
+    dasllama_gpu_resident.das #   the whole-model resident driver both discrete homes share — residency plan, upload, a MoE's host layers, a declined load failing by name
     dasllama_math_gen.das     #   the generated GEMM tier — registers "arm64-gen"/"x64-gen" (load-select repack backends; traversals read the stamped layout)
     dasllama_gemm_schema.das  #   tune_perm grid + layout schema shared by the generator and the runtime
     dasllama_gemm_gen.das     #   the GEMM tile generator (emits per-perm kernels under llvm_tune)
@@ -199,7 +199,7 @@ modules/dasLLAMA/
     dasllama_wordpiece.das    #   WordPiece backend (the BERT / ELECTRA encoders - normalizer tables, ## longest match, piece spans)
     dasllama_common.das       #   engine core — Config / Model / Session, load + forward + generate + sample (incl. MTP/NextN self-spec decode)
     dasllama_blocks.das       #   the shared dense/grouped transformer block helpers (FFN, embed rows, eval bridges)
-    dasllama_moe.das          #   MoE routing — select, expert dispatch, the GPU expert-tier hooks
+    dasllama_moe.das          #   MoE routing — select, expert dispatch
     dasllama_ple.das          #   gemma-4 E-series per-layer embeddings + the gemma4 MoE FFN (hook-registered into the forward)
     dasllama_attn_prefill.das #   the CPU batch-attention prefill driver
     dasllama_batch.das        #   batch decode — BatchWorkspace stepping over multiple sequences

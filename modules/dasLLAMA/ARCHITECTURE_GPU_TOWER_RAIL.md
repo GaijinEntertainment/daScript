@@ -154,13 +154,13 @@ and flavor (`vulkan_tower_install_audio_of`) and the decoders' (`vulkan_asr_dec_
 `TowerAudioFamily`: the whisper class with whisper's decoder and device mel, qwen3a's front and
 projector (its core rides the whisper class's blocks), gemma4a, canary, parakeet, gigaam with its CTC
 head, the transducer parakeet and gigaam share with the FastConformer rows' handoff, and the VAD.
-Under the CUDA ask the CUDA home's audio installer (`cuda_tower_install_audio`,
-`dasllama_cuda_tower_audio`) seats each family from the home its row of `CUDA_AUDIO_HOMES` names: the
-Vulkan home's seats until the family's chains ride the rail on CUDA, its own after, each such family an
-arm of `cuda_tower_install_audio_family`. The CUDA tower requires that module, so every program holding
-the CUDA tower seats its audio families under the ask. Every CUDA audio flavor's pick arms its lane first (`cut_lane_arms`:
-the q8 lane's cm2 tile at every column, the f16 lane the knob and the device), then its chain's classes. The tests route a
-family's cells by their own row (`CUDA_AUDIO_FAMILIES` in `tests/_gpu_knobs.das`).
+Under the CUDA ask the CUDA home's audio installer (`cuda_tower_install_audio`, `dasllama_cuda_tower_audio`) seats each family
+from the home its row of `CUDA_AUDIO_HOMES` names: the Vulkan home's seats until the family's chains ride the rail on CUDA,
+its own after, each such family an arm of `cuda_tower_install_audio_family`. The CUDA tower requires that module, so every
+program holding the CUDA tower seats its audio families under the ask. Every CUDA audio flavor's pick arms its lane first
+(`cut_lane_arms`: the knob, the device, on the q8 lane the cm2 tile at every column), then its chain's classes: the knob off
+or no GPU home asked stands it down to the CPU image; on the CUDA home asked a missing device, tile or class fails the load
+naming the family and the condition (`tower_flavor_needs`). Tests route by `CUDA_AUDIO_FAMILIES` (`tests/_gpu_knobs.das`).
 
 ### The spectral fronts, gemma4a, qwen3a's front and the VAD on the rail {#g4a-chains}
 
@@ -218,7 +218,7 @@ transducer's greedy rounds with the first one's encoder projection (`asr_dec_rnn
 sites, rows and groups (`tower_fc_site`, `tower_fc_rec`), the front's three records (`tower_fc_front_rec` - raw rows on every
 column, the stage planes being sized to them), the shape gate (`tower_fc_shape_ok`, a scalar function in `dasllama_gpu_math`), the subsample geometry
 (`tower_fc_geom`), the fronts' plane bytes at a frame capacity (`tower_fc_front_bytes`, `tower_ga_front_bytes`), and the
-device-block bakes (`tower_fc_bake`, `tower_cn_front_bake`, `tower_ga_front_bake`): the same bytes
+device-block bakes (`tower_fc_bake`, `tower_cn_front_bake`, `tower_ga_front_bake`, `tower_ga_dev_bake`, `tower_pk_dev_bake`, `tower_cn_dev_bake`): the same bytes
 on both homes under the home's piece prefix (`tower_fc_piece`, `vk.fc.*` and `cu.fc.*`); and the decoders' decline reasons
 and their words (`RnntDevDecline`, `CtcDevDecline`), each home naming its own knob and device.
 
@@ -269,8 +269,8 @@ GEMM on both lanes. A seat on the f16 lane uploads the compact f32 blob as the n
 no site and walks no schedule, and its bake carries the stem's slab alone.
 
 The stem and the blocks are two hooks, so the stem's rows stay on the device between them on both homes: the stem's seat
-marks them pending against the host array they are owed to, the blocks' seat takes them in place of the upload, and a
-blocks seat that declines first lands them in that array, since the CPU block loop reads it. The stem's seat grows the
+marks them pending against the host array they are owed to, the blocks' seat takes them in place of the upload, and a blocks
+seat that declines lands them there first; the stem serves on its home's image alone, whose CPU block loop refuses (`tower_cpu_refuse`). The stem's seat grows the
 blocks' scratch at the blocks' own shape, so the blocks' seat regrows nothing the rows sit in. A served post-normed encode
 leaves its `xb` rows on the device under the host array's address and length - one `TowerEncOut` a home
 (`dasllama_gpu_rail`, read through `enc_out_dev`; `vulkan_tower_enc_out`, `cuda_tower_enc_out`); every audio hook entry clears that handoff, so it names the encode in flight alone. The CUDA seats

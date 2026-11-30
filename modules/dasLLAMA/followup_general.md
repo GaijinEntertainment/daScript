@@ -273,19 +273,11 @@
     the owed quiet-box mint landed with the release-scope re-mint
     (`performance/last_known_good_sidecar.json` and the rig sidecars are fresh under it).
 
-23. **Uniform-bound non-causal prefill kernels for Metal and Vulkan.** The image span
-    currently serves on the CPU loop by decline: `attn_gpu_prefill_ready`,
-    `prefill_decline` (`MetalPrefillDecline.non_causal_span`) and `vulkan_resident_prefill`
-    all refuse `s.attn_uniform_end != 0`, and metal-blob models refuse a vision arm outright
-    at create (no CPU weights to fall back on). Done = the GPU prefill chains take the
-    uniform bound, the three declines and the blob refusals are deleted, and the kernel
-    census (`tests/test_kernel_coverage.das`) counts a dispatch of the non-causal arm. Scheduled for the Metal arc's tail -
-    pulled forward only if CPU-fallback vision proves a blocker (Boris 2026-08-14).
-    **Metal half DONE (metal-media chunk 1, 2026-08-16):** the trio takes the bound as
-    `AttnArgs.uend` (no separate kernel - the census criterion is moot), the declines and
-    blob refusals are deleted, and the span parity arm + support-matrix engage cell gate it.
-    REMAINING: the Vulkan half (`vk_moe_attn` signature surgery, device KV pre-seed,
-    `AT_CTX`), on the PC box.
+23. **Uniform-bound non-causal prefill on the discrete homes.** The resident prefill refuses an
+    image span by name (`rdec_prefill_gate`: `RdecPass.span` on `s.attn_uniform_end != 0`), so a
+    non-causal image turn fails on Vulkan and CUDA, where Metal's trio takes the bound as
+    `AttnArgs.uend`. Done = the resident prefill takes the uniform bound, the span pass is deleted,
+    and the span parity arm runs on a discrete home.
 
 24. **Stream the over-line audio-carrier mints (the 1 GiB staging rule, 2026-08-14).**
     `REVIEW.md` caps `cache_via_image_staged` at a 1 GiB source file; six carriers on the
@@ -353,17 +345,6 @@
     modules/dasLLAMA/tests/run.das", instead of letting the suite die deep. Design choice
     for implementation: refuse outright vs loud-warn; and keep single-file dastest runs
     OUTSIDE the metal-suite set (test_whisper.das etc.) unaffected.
-
-28. **CPU fallback on anything but tiny should be LOUD (2026-08-17).** The review round's
-    pattern: the GPU drivers decline silently by design (best-effort inside knobs), which is
-    right for tiny - the floor genuinely serves it better on CPU - but on any above-floor
-    model a silent CPU fallback is a performance cliff the user only finds by profiling.
-    Discussion to have: a single loudness policy for the serving paths - e.g. every decline
-    of a model the driver WOULD normally serve (above the floor, right quant, registered
-    family) logs one line naming the reason, while policy-class declines (floor, knob-off)
-    stay counter-only. Touches the tower conv frontends' bare-false contract, the wdec
-    decline notes (partly landed in the review round), and the required-mode asymmetry the
-    round ledgered. Decide the policy once, then sweep the drivers to it.
 
 29. **The f32-fallback REVIEW rule's form defects - parked for REVIEW.das (2026-08-17).**
     The rule as landed has a stale name census (misses `matmul`, `gemm_f32_jo`, `mm_fblob*`,
@@ -1550,14 +1531,6 @@
     Done = each row that earns a board seat gets `official = true`, its `url`/`bytes`/`sha256`
     (or a `recipe`) and its card, and the rows that do not are ruled sweep-only in one line
     here.
-146. **ACCEPTED, not planned: the dev-W bake set follows the minting program, not the box.** The
-    split-scale `devwf16` panels bake only where the Metal prefill module registered its CPU
-    mirror (`ARCHITECTURE_IMAGE_GPU_PLANES.md#image-devw-plane`), so a program on the same box built without that
-    module mints a thinner image at the SAME identity and every site it skipped serves off the
-    runtime dequant until a program carrying the mirror re-mints. Ruled acceptable: a `.dlim` is
-    a box-local cache, so the thinner image costs a dequant pass and never a different answer.
-    This row exists so the next reader who finds a thin image stops looking for a bug; nothing
-    is owed unless a minting program that should carry the mirror stops carrying it.
 147. **Checklist grooming - the structural findings the rule-document round did not open a file
     for.** Each is a followability class from `skills/review_md.md` (repo root), named by file
     and rule head; none blocks a verdict today, and each is settled by a rewrite, not a ruling.
@@ -1602,9 +1575,9 @@
     streamed rail runs `save_model_image_streaming` over the streamed `Model`, and on a decline
     (the writer died mid-plane - a full volume past the preallocation) runs
     `image_from_model_streaming` over the same carrier: the whole plane set is transcoded and the
-    dev-W panels dequantized a second time, minutes on a 26B. The in-place split-scale transform
-    is memoized per carrier (`Model.blob_scaled`), so the second walk is correct however far the
-    writer got before it died - only doubled. Unquirked: one
+    dev-W panels dequantized a second time, minutes on a 26B. Each walk reads the source bytes
+    afresh - nothing transforms the carrier in place - so the second walk is correct however far
+    the writer got before it died - only doubled. Unquirked: one
     walk into the in-memory chunk, then `write_chunk` to persist it (the shape `chunk_rail` already
     takes), with the memory-sink decline dropping to the eager rail. The bar is one transcode per
     load on either outcome.
@@ -1617,8 +1590,8 @@
     base). Unquirked: before a continuation joins `performance/model_specs.das`, run the CPU chain
     over it and refuse a fixture whose top-2 margin at any step sits under a floor (2 logits),
     a `test_model_specs` cell over the stocked fixtures. The bar is no parity row a rounding
-    order can flip. The margins: the CPU chain through `harness/parity.das` (kq-native, the M5
-    Max's default backend) and the Metal chain through the same harness under `--ngl 99` with
+    order can flip. The margins: the CPU chain through `harness/parity.das` (the M5 Max's
+    default backend) and the Metal chain through the same harness under `--ngl 99` with
     `DAS_TUNE_MANIFEST` naming the box sidecar minus one crown at a time, top-2 logits read at
     position 117 of the counting fixture; the kernel error from
     `tests/test_metal_gemm_kernels.das`'s production-width cells.
@@ -1630,11 +1603,11 @@
     f16 activations and Metal f32 (decode) and f16 (prefill), never 8-bit. On the gemma-4-26B
     activations (absmax over rms 18.5) the per-256 form carries twice the activation-quantization
     error of the per-32 one, and the Google QAT file's counting fixture flips a top-8 router pick
-    at layer 29 on an 8e-5 margin under the native CPU rails where the q8 requant of the same
-    planes holds (the ggml-org file of the same checkpoint holds on both). The reference dot read
+    at layer 29 on an 8e-5 margin under the native CPU rails (the ggml-org file of the same
+    checkpoint holds). The reference dot read
     for the per-32 pairing is `ggml_vec_dot_q4_0_q8_0`; the margins and the error ratio come from
-    a forced-feed probe over `harness/parity.das`'s chain on the M5 Max (arm64-gen backend,
-    `KQ_NATIVE=1` against `=0`), the router logits dumped at the flip position. Ruled left as is: the
+    a forced-feed probe over `harness/parity.das`'s chain on the M5 Max (arm64-gen backend),
+    the router logits dumped at the flip position. Ruled left as is: the
     model is coherent, tracking llama.cpp's exact tokens is not the bar. The option, if a carrier
     ever needs it: a Q8_0-form activation path for q40 and iq4nl through the CPU kq cores and the
     Vulkan decode GEMV, the q51 pairing as the template.
@@ -1704,8 +1677,7 @@
     `set/get_embed_par_threshold` pair goes with it.
 161. **`kq_fmt_of`'s native-knob gates branch on the format by hand.** Which formats a box's knobs
     admit natively is an if-ladder over the enum where every other lookup walks `kq_desc`. Done
-    looks like: a native-knob predicate column on the descriptor row and the one site reading it
-    (the device gather's grouped-row branch is `followup_vulkan.md`'s row 82).
+    looks like: a native-knob predicate column on the descriptor row and the one site reading it.
 162. **The kq batch gates hold kernels to a kernel.** `tests/test_prefill_cpu_kernels.das`'s
     `kq_batch_gate` and `tests/test_tts_blocks.das`'s kq rows hold `matmul_kq` / `matmul_kq_batch`
     to the per-row `dot_kq` of `tests/_kq_dot.das`, and `dot_kq`'s own plain-code oracle sits in
@@ -1833,20 +1805,6 @@
    cells stand against it until the rig fetches jfk (it is whisper.cpp's sample) and the gemma4a
    clip is replaced by a traceable one or built by the test. Done = both clips come from the rig
    or the repository and the cells' expectations are re-pinned on them.
-
-181. **The Qwen3-VL 4B deepstack cell (`_vision_chat_cells.das`, run from `test_qwen3v.das`'s 4B block) is SIGKILLed on the pod under its 62 GB cgroup cap.**
-   `test_vision_chat_deepstack` (Qwen3-VL 4B, the 300-row mrope image quantum declined to the CPU
-   prefill loop - "the `vulkan` override does not rope from per-row tables") dies with "Killed"
-   (exit 137) in every stocked run on the RTX PRO 4500 pod since 09-24, on master's code, while
-   the container's `memory.max` reads 62 GB against the box's 251 GB (`memory.events` counts 18
-   kills); the file's earlier cells pass, so a `--changed` run on the pod reads one red it did not
-   cause. Measured alone (the cell under a 2 s sampler of the cgroup and the process): the daslang
-   process itself reaches 60.7 GB resident before the kill, page cache aside - a 4B model and a
-   300-row quantum have no business there. The suspect is the session's K/V at the file's full
-   context on the CPU rails (a Qwen3-VL 4B session at 262144 positions in f32 is ~77 GB of cache,
-   and the CPU loop the mrope quantum falls to is the one path that touches it row by row), so
-   the fix is the cell's session sized to its turn (or the cache grown lazily on that path), never
-   a documented pod cap.
 
 182. **`test_scheduler_media_splice`'s span control reads vacuous on the Zen2 box.** The cell's
    "the span moves the stream (the flag is load-bearing here)" assert - eight greedy SmolLM2 tokens
@@ -2343,7 +2301,7 @@
     nibbles re-paired into the k4 tiling, the sixteen UE4M3 sub-block scales verbatim, the doubled `mx4_lut` under the
     scale at half (`ue4m3_half_f32`), the per-tensor `.scale` as the matmul epilogue
     (`ARCHITECTURE_ENGINE_FORMATS_NV4.md#nv4-site-scale`) - with the CPU dot, grp repack and reference GEMV / tile bodies,
-    the shared `Nv4GemvT` and `Nv4Cm2T` templates stamped on Vulkan (the per-op `KqBatchNv4` beside them) and CUDA, and
+    the shared `Nv4GemvT` and `Nv4Cm2T` templates stamped on Vulkan (the window's sdot4 batch tile `KqBatchNv4` beside them) and CUDA, and
     the kernel cells of both homes, the per-tensor factor riding the device scale plane's word a superblock so the whole-model
     drivers serve it (the nv4 cm2 tiles race at Q4_0's time on both homes, `harness/gemm_cuda_vs_vulkan --only nv4,q40`).
     Not yet served: (1) the pp512 / tg128 rows on the 5060 Ti - the ModelOpt files keep BF16 k/v planes beside an nv4 q,
@@ -2497,7 +2455,7 @@
     rtxpro4500) with `--ref-cuda` against the b10660 CUDA build (a `cuda` flavor of `benchmarks/setup_lcpp_ref.das` at the
     pin, or that build ledgered as a sanctioned case in the section above), the rows beside the dasCUDA entries' figures in
     dated `PERF_LEDGER.md` entries, and the legs whose timed path the arc changed re-read on the released exe - the vulkan
-    leg's 35B UD-Q4_K_M and 26B Q4_K_M cells on rtx5060ti (the rare rail's gate, `rare_arena_serves`) and the cuda leg's
+    leg's 35B UD-Q4_K_M and 26B Q4_K_M cells on rtx5060ti (the rare rail's gate, `rare_dev_layer`) and the cuda leg's
     short windows (the `CUD_MMQ_S_ROWS` gate and the wave split).
 273. **The CUDA s stamp's short window trails the Vulkan driver's.** On a 20-row window of Llama-3.2-1B the split s column
     serves every format on the pod, and the 4-bit lattice and K-quant stamps read 19-25 percent under the Vulkan home's
@@ -2523,14 +2481,11 @@
     `dasllama_mtp_gemma`), the home's primitive a block or seam parameter as `knee_rungs` and `discrete_gemma_rounds` take
     theirs, the asks and counters the tests read kept in the tier's state so the wrappers go, and the CUDA pass and the
     Vulkan home's whole run green on the fold alone - one pass, every pair, no pair ledgered on.
-275. **Two knobs the cells cannot ask for in-process.** The hot pool's slot ask reads `g_env_gpu.gpu_heat`, then the want's
+275. **A knob the cells cannot ask for in-process.** The hot pool's slot ask reads `g_env_gpu.gpu_heat`, then the want's
     `heat` where it is above 0, else `HOT_SLOTS_AUTO` (`resident_hot_ask`, `dasllama_gpu_resident.das`): a want of 0 means
     auto, so no pin asks for NO pool, and the pool-off control in `tests/test_gpu_resident_qwen_moe.das` is a fourth
-    load with no host layer instead of a leg on the same load. And `DASLLAMA_RARE_ARENA=2` (the rail on every lane) has no
-    setter spelling of its own - `set_rare_arena(1)` is its in-process twin, so the cell names the twin where the knob list
-    names 2. Done = `set_gpu_hot_slots_pin(n)` / `gpu_hot_slots_pin()` (-1 unpinned, 0 = `HOT_SLOTS_NONE`, n a count) read by
-    `resident_hot_ask` ahead of the environment and the pool-off control a same-load leg; `set_rare_arena` taking the knob's
-    own 2; landed with row 272's hot-pool fold, which rewrites that host side.
+    load with no host layer instead of a leg on the same load. Done = `set_gpu_hot_slots_pin(n)` / `gpu_hot_slots_pin()` (-1 unpinned, 0 = `HOT_SLOTS_NONE`, n a count) read by
+    `resident_hot_ask` ahead of the environment and the pool-off control a same-load leg; landed with row 272's hot-pool fold, which rewrites that host side.
 276. **zen4 has no vulkan board row.** `performance/records/zen4.json` carries the box's CPU rows alone, while its Radeon
     760M serves the stocked files on the Vulkan home (the 35B-A3B Q4_K_M at 324 / 19.2 tok/s on the released exe,
     `PERF_LEDGER.md` 2026-11-01). Done = the release re-mint's `performance/gen_bench_records.das -- --legs vulkan` on zen4
@@ -2668,7 +2623,7 @@
 
 288. **The towers' f16 lane and the CUDA tower bakes mint whole in RAM, on carriers the streaming rail does not
     cover.** On every GPU home the exact-lane pick stages f16 (`tower_staging_f16`, `dasllama/dasllama_tower_image.das`):
-    the staged mint (`load_staged_image_dev` -> `tower_mint_dev`) holds every block GEMM of the tower as halfwords in one
+    the staged mint (`load_staged_image_src` -> `tower_mint_src`) holds every block GEMM of the tower as halfwords in one
     host plane, beside the f32 source planes it reads them from - the whisper-class tower (`tower_compact_`,
     `dasllama/dasllama_audio.das`), whisper's encoder (`stage_whisper_model`), canary (`stage_canary_encoder`), parakeet
     (`stage_parakeet_model`), gemma4a (`stage_gemma4a_encoder`), and qwen3a's core and its conv-out, mm1 and mm2 trio
@@ -2893,16 +2848,14 @@
     `test_gpu_resident_llama.das`'s 1B Q8_0 block does; the asymmetry entry removed with it.
 310. **Three Vulkan-home test files fail under the CUDA ask where their headers say they skip.**
     `test_gpu_resident_gptoss.das`, `test_gpu_resident_gemma4_e2b.das` and `test_gpu_resident_format_census.das`
-    hold cells that place layers on the per-op tier the CUDA home
-    lacks, read the Vulkan driver's witnesses with the CUDA driver armed, or hold a bar measured on the Vulkan home;
+    hold cells that read the Vulkan driver's witnesses with the CUDA driver armed, or hold a bar measured on the Vulkan home;
     the documented CUDA pass names none of them. Done = each cell
     skipping by name under the ask or reading the armed home's witness and bar, and a run of the three under
     `DASLLAMA_GPU=1 DASLLAMA_CUDA=1` green.
-311. **A batched step the whole-model driver declines reads host K/V the host never held.** `rdec_batch_rows_served`
-    passes a batch to the CPU on a row past the mirror's cap or a recurrent row off its position without hydrating the
-    batch's sessions, where the one-row step's declines hydrate first (`rdec_pass_hydrated`); `attention_batch_decode`
-    then reads rows the device alone wrote. Done = a declined batch hydrating every session whose host cache is
-    behind, held by a cell that walks a batch across the cap under `tests/run.das -- --poison-kv`.
+311. **A batched step the whole-model driver declines passes to the CPU rails, which the armed lane cannot run.**
+    `rdec_batch_rows_served` passes a batch on a row past the mirror's cap or a recurrent row off its position, where the
+    one-row step's passes fail by name (`rdec_pass_fail`); the armed lane holds no weight plane on the host. Done = a
+    declined batch failing by name, held by a cell that walks a batch across the cap.
 312. **The TTS staged mints hold the whole model in RAM.** `stage_pocket` and `stage_styletts2` read every tensor of
     the GGUF into a staging carrier (`PocketStaging`, `St2Staging`) under one file mapping
     (`stage_pocket_gguf`'s `fmap` holds its pages until the close), and `cache_via_image_staged` writes the image from it,
@@ -2921,7 +2874,7 @@
     no x86 or arm64 reading of the codec's real-time factor on that form sits beside the f32 kernel's. Done = the
     codec's real-time factor on an x86 and an arm64 box on both forms, in `PERF_LEDGER.md`.
 314. **The server's speech worker runs the CPU chain at a third of the facade's rate, and the recipe lane further
-    behind.** On the M5 with the seats off (`DASLLAMA_METAL_TOWER=0`) a served kitten-nano request takes 241.9 ms for
+    behind.** On the M5 on the CPU home a served kitten-nano request takes 241.9 ms for
     5.32 s of speech where the facade's line takes 105.6 to 110.3 ms for 7.14 s, and the recipe lane's image serves
     at 1.45 times the q8 lane's wall (1.49 on kokoro-82m) where the rig reads 1.10 to 1.15 (`PERF_LEDGER.md`'s "TTS
     weight formats" entry). Done = the stage that loses the time named from the worker's timings line, and a served
@@ -3013,13 +2966,10 @@
     lane race carrying shapes with n at or under 1536 - the MoE down's 1408 x 2048 and one at or under 768 - timed on
     both homes, the 8-lane branch kept or changed by the result; (b) the grid-form race run on both homes with each
     backend's noise beside its rows, and the shipped form read against it.
-328. **The arms behind a declined stream collect a device twin they do not save, and no cell holds them.** The
-    streaming mint (`ARCHITECTURE_IMAGE_VULKAN.md#image-vulkan-mint`) alone writes a trimmed lane. Where the streamed
-    build declines, the two arms behind it - the planar image mapped (`serve_planar_image`) and the eager rail - and the
-    planar image mapped under a held mint run the walk under `vulkan_bake_begin`, which collects the twin into RAM;
-    `vulkan_bake_flavor` deletes it unsaved under a held mint, under `DASLLAMA_IMAGE_SAVE=0` and where the run serves
-    the trim. No seam declines a streamed build, so no cell reaches the planar fallback or the no-write arm behind it,
-    and none loads a lane with its planar families under frozen artifacts (`remint_planar_lane`). An fp32 token table
-    rides `fblob` whole under the trim (nothing packs it). Done = a seam that declines the streamed build and a cell
-    over both arms, a cell under frozen artifacts, the collect skipped where nothing saves, and the fp32 table packed
-    or its lane's size stated.
+329. **The translate chain is written once a discrete home.** `dasllama_cuda_nmt.das` (`cn_encode`, `cn_step`) and
+    `dasllama_vulkan_nmt.das` (`nv_encode`, `nv_step`) dispatch the same kernels in the same order over the same
+    buffers; the two files share the kernels, the word constants, the device gate and the step schedule
+    (`dasllama_nmt.das`) and not the chain. The Metal gemma4uv encode (`metal_gemma4uv_encode`) likewise walks the
+    stages `tower_gemma4uv_chain` walks for the discrete homes. Done = one rail-generic translate chain both discrete
+    homes stamp, the Metal gemma4uv encode on the shared chain, and `check_kernel_twin_bodies`' reach widened to a
+    driver chain so a second copy reds.

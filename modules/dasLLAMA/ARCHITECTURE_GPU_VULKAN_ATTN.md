@@ -23,12 +23,7 @@ read it, before the rotation (or the norm) and before the v copy, so no dispatch
 chain adds the bias between the projection and the norm, and so does this. A model without a bias
 binds the norms buffer in that slot as a placeholder the kernel never reads (`hasb` 0). The seat
 installs separately (`install_moe_gpu_resident_bias`), so a tier without it names the bias in its
-decline instead of serving the model unbiased. The per-op tier carries the same rows through its
-hooks: the decode block binds the layer's row to the same rope kernels
-(`ARCHITECTURE_GPU_VULKAN_DECODE.md#decode-attention-block`), and the prefill chain's `AtPrep` stage adds the q
-and k rows before its norm and rope and runs a third pass over the raw v window - `AtPrep` with no
-rope and no norm is a copy plus bias, in place - so the attention and the v rows that come home both
-carry it (`ARCHITECTURE_GPU_VULKAN_GEMM.md`, the per-op chain).
+decline instead of serving the model unbiased.
 
 **A sink model's attention (gpt-oss) takes the flash tiles' `SINK` stamps, the 64-wide head's
 alone, on either arm.** The head's sink logit is a phantom key with no value row: the stamp seeds

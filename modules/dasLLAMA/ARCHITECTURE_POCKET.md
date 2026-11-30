@@ -44,8 +44,8 @@ The TTS block home, facade and phoneme families are `ARCHITECTURE_TTS.md`.
   `pocket_encode_gpu_stats`; `ARCHITECTURE_GPU_TOWER_TTS.md#tts-pocket-seats`): a registered driver gets the first refusal of
   `pocket_encode_latents`, of the voice state's rows, of `pocket_decode_latents`, of the
   prompt's rows into the caches (`prompt_rows`, over the embedding rows `pocket_prompt_embed` gathers on
-  either rail) and of the loop inside `pocket_synthesize` once those rows sit there, and the CPU form
-  serves a decline; a served loop's wall reads as the backbone's timing, its head timing zero. A prompt's
+  either rail) and of the loop inside `pocket_synthesize` once those rows sit there; the CPU form
+  serves a CPU image's decline, and a GPU image's refuses by name (`pocket_cpu_refuse`); a served loop's wall reads as the backbone's timing, its head timing zero. A prompt's
   residual is read by nothing after its last layer's keys and values, so the CPU chain runs the prompt and
   the voice state through `transformer_rows` under `kv_only_last` - every layer whole but the last, which ends at its cache append.
   The driver runs the served loop's host side through `pocket_frames_batched` (the batch of

@@ -10,6 +10,13 @@ only when it names them, and the work each one covers; `followup_general.md` / `
 `PERF_LEDGER.md` is the measured record; `tests/CLAUDE.md` is the test discipline (run suites
 ONLY through `tests/run.das`).
 
+**A `.dlim` is a serving image: one home's memory image (the CPU, Vulkan, CUDA, Metal each have
+their own), minted once straight from the source file and never processed again.** Nothing
+repacks, requantizes or gathers weight bytes at load, arm, re-arm or serve, no home is built
+from another home's planes, and a discrete home's host half reads the device image through the
+row-major CPU kernels. The rules are the serving-image block of `REVIEW_IMAGE.md`; every PR that
+touches this module runs the `serving-image-auditor` agent (`skills/internal/make_pr.md`, row 0a).
+
 ## Test workflow
 
 Suites run through `tests/run.das` under `-jit`. Pick the smallest run that covers the edit (`R` = `./bin/daslang -jit modules/dasLLAMA/tests/run.das --`):

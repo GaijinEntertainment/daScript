@@ -104,9 +104,7 @@ def parse_args : Args {
     return a
 }
 
-[export]
-def main {
-    let args = parse_args()
+def run(args : Args) {
     let model_path = args.model_path
     let exact = args.exact
     let text = args.text
@@ -175,5 +173,21 @@ def main {
         if (tr.kind == TranslatorKind.marian && ends_with(model_path, ".dlim")) {
             translate_from_memory(model_path, lines[0])
         }
+    }
+}
+
+[export]
+def main {
+    let args = parse_args()
+    // The f32 lane is the CPU home's. A GPU home - Metal on a Mac, picked
+    // without asking - serves the Q8_0 lane alone and refuses the other
+    // by name, so the exact run asks for the CPU home: with_cpu_home
+    // turns every GPU home off for what runs inside it.
+    if (args.exact) {
+        with_cpu_home() {
+            run(args)
+        }
+    } else {
+        run(args)
     }
 }

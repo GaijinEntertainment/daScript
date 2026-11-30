@@ -171,6 +171,11 @@ Run under ``-jit`` --- the interpreter is refused, it is far too slow for infere
        [--ctx 4096] [--streams 4] [--chunk 512] [--chunk-idle 2048] [--page-rows 64] [--prefix N] \
        [--prefix-states N] [--prefix-state-mb 0] [--tune]
 
+An unknown value of ``--quant``, ``--kv-dtype``, ``--metal``, ``--gpu`` or ``--tts-lane`` - as the flag, as
+its config key, as a ``[[models]]`` entry's ``quant`` / ``kv_dtype`` / ``backend`` or as a ``[[tts]]`` entry's
+``lane`` - fails the boot (exit 2) before any model opens, naming the flag, the value and the known spellings;
+no default stands in for it.
+
 .. list-table::
    :header-rows: 1
    :widths: 14 6 10 70
@@ -199,7 +204,7 @@ Run under ``-jit`` --- the interpreter is refused, it is far too slow for infere
    * - ``--quant``
      - ``-q``
      - ``q8``
-     - Weight serving mode: ``fp32`` | ``q8`` | ``q4`` (the legacy requant tier); the file-format spellings ``q8_0`` | ``q4_0`` | ``q4_k`` | ``q5_k`` | ``q6_k`` | ``mxfp4`` | ``f16`` | ``bf16`` select ``q8``, where those planes serve natively
+     - Weight serving mode: ``fp32`` | ``q8``; the file-format spellings ``q8_0`` | ``q4_0`` | ``q4_k`` | ``q5_k`` | ``q6_k`` | ``mxfp4`` | ``f16`` | ``bf16`` select ``q8``, where those planes serve natively. ``fp32`` is the exactness instrument: the CPU home, every weight widened to f32 at each load, no prepared image
    * - ``--kv-dtype``
      -
      - ``auto``
@@ -211,27 +216,11 @@ Run under ``-jit`` --- the interpreter is refused, it is far too slow for infere
    * - ``--metal``
      -
      - ``off``
-     - Metal serving mode when ``--gpu`` is unset: ``off`` | ``auto`` (the GPU when a path's gates pass, the CPU otherwise) | ``required`` (a call the GPU cannot serve is a hard failure). A set flag keeps the legacy env-driven path
-   * - ``--gpu-layers``
-     -
-     - *auto*
-     - vulkan: resident MoE expert-stack layers, offloaded from the end (config key ``gpu_layers``; *The gpu key*)
+     - Metal serving mode when ``--gpu`` is unset: ``off`` | ``required`` (the Metal home serves: a model it cannot take fails the load, a call it cannot serve is a hard failure). A set flag keeps the legacy env-driven path
    * - ``--gpu-stream``
      -
      - *auto*
      - vulkan: streamed prefill MoE layers below the resident set (config key ``gpu_stream``)
-   * - ``--gpu-dn``
-     -
-     - on
-     - vulkan: deltanet (recurrent) layers through the device chain
-   * - ``--gpu-attn``
-     -
-     - on
-     - vulkan: full-attention layers through the device chain
-   * - ``--gpu-dense``
-     -
-     - off
-     - vulkan: dense attention-side planes resident
    * - ``--gpu-vram-mb``
      -
      - *device*
@@ -255,7 +244,7 @@ Run under ``-jit`` --- the interpreter is refused, it is far too slow for infere
    * - ``--tts-lane``
      -
      - ``default``
-     - Weight lane of the speech worker's load: ``default`` pins nothing, so the model serves the formats its file stores (a Pocket file's own quants; an f32 KittenTTS or Kokoro file as Q8_0); ``q8`` pins every quantized layer to Q8_0 and ``f32`` pins the reference lane. An unknown spelling warns and serves ``default``. With several TTS models, the first one's
+     - Weight lane of the speech worker's load: ``default`` pins nothing, so the model serves the formats its file stores (a Pocket file's own quants; an f32 KittenTTS or Kokoro file as Q8_0); ``q8`` pins every quantized layer to Q8_0 and ``f32`` pins the reference lane. An unknown spelling fails the boot naming the lanes. With several TTS models, the first one's
    * - ``--tts-voices-dir``
      -
      - ---
@@ -275,7 +264,7 @@ Run under ``-jit`` --- the interpreter is refused, it is far too slow for infere
    * - ``--ctx``
      -
      - *model*
-     - Context length in tokens, served whole: the whole-model GPU driver holds it for every stream or declines to the per-op rails, and the load log names the room. Default: the model's trained ``context_length``, shortened to what the card holds (the log says by how much and why). A Metal model served from its image alone (no host weights) is cut to the rows its device KV mirror holds (``DASLLAMA_METAL_KV_MIRROR_MB``), with a warning --- a boot load and a live ``/v1/models/load`` alike.
+     - Context length in tokens, served whole: the whole-model GPU driver holds it for every stream or the load fails, and the load log names the room. Default: the model's trained ``context_length``, shortened to what the card holds (the log says by how much and why). A Metal model served from its image alone (no host weights) is cut to the rows its device KV mirror holds (``DASLLAMA_METAL_KV_MIRROR_MB``), with a warning --- a boot load and a live ``/v1/models/load`` alike.
    * - ``--max-tokens``
      -
      - ``16384``
@@ -333,7 +322,7 @@ Run under ``-jit`` --- the interpreter is refused, it is far too slow for infere
    * - ``--mtp``
      -
      - *off*
-     - MTP/NextN self-speculative decode. Unset, a slot leaves it off, except one that runs one stream (``streams = 1``) on a GPU the model's catalog row lists under ``serve_mtp`` (``modules/dasLLAMA/performance/model_specs.das``: the platforms, ``metal`` or ``vulkan``, where that model's self-speculation measured a win) --- Metal, or the whole model resident on a Vulkan device. A model with no catalog row, a model whose row lists another platform, several streams and the CPU decode plain: on the CPU the round's second verify row costs a second decode step, at several streams the plain batched step is faster. A MoE whose routed experts the resident driver sums on the host arms too. A NextN round on a Vulkan or CUDA home drafts three. A drafting Vulkan slot (``--gpu vulkan``) keeps its streams' caches on the card (device-home) where the whole-model driver runs the draft head, its verify and a rejected round's rollback on the device; where any of them stays on the host (the load log names which), the slot serves host-cached sessions. ``true`` / ``false`` set it outright. It needs a model with an in-file NextN head (the ``-MTP-`` GGUFs), or an assistant drafter GGUF beside the model file (gemma-4: ``mtp-<stem>-Q8_0.gguf``, ``<stem>`` the file name before its quant token, an unsloth ``-UD`` tag dropped; the catalog's gemma-4 26B card fetches it with ``"tower": "drafter"``), which the load attaches on Metal or on the Vulkan resident driver and which drafts at the box's ``runtime.mtp_depth_assistant`` depth on Metal and three a round on a Vulkan or CUDA home; on any other model the server logs one line and serves plain. Greedy requests are output-invariant; a sampled request draws each verify row with its own sampler and keeps the plain sampled distribution, at a lower acceptance rate. ``/v1/stats`` reports ``mtp_drafted`` / ``mtp_accepted``. A constrained reply (``response_format``, a forced ``tool_choice``) decodes plain.
+     - MTP/NextN self-speculative decode. Unset, a slot leaves it off, except one that runs one stream (``streams = 1``) on a GPU the model's catalog row lists under ``serve_mtp`` (``modules/dasLLAMA/performance/model_specs.das``: the platforms, ``metal`` or ``vulkan``, where that model's self-speculation measured a win) --- Metal, or the whole model resident on a Vulkan device. A model with no catalog row, a model whose row lists another platform, several streams and the CPU decode plain: on the CPU the round's second verify row costs a second decode step, at several streams the plain batched step is faster. A MoE whose routed experts the resident driver sums on the host arms too. A NextN round on a Vulkan or CUDA home drafts three. A drafting Vulkan slot (``--gpu vulkan``) keeps its streams' caches on the card (device-home) where the whole-model driver runs the draft head, its verify and a rejected round's rollback on the device; where any of them stays on the host (the load log names which), the load is refused naming it. ``true`` / ``false`` set it outright. It needs a model with an in-file NextN head (the ``-MTP-`` GGUFs), or an assistant drafter GGUF beside the model file (gemma-4: ``mtp-<stem>-Q8_0.gguf``, ``<stem>`` the file name before its quant token, an unsloth ``-UD`` tag dropped; the catalog's gemma-4 26B card fetches it with ``"tower": "drafter"``), which the load attaches on Metal or on the Vulkan resident driver and which drafts at the box's ``runtime.mtp_depth_assistant`` depth on Metal and three a round on a Vulkan or CUDA home; on any other model the server logs one line and serves plain. Greedy requests are output-invariant; a sampled request draws each verify row with its own sampler and keeps the plain sampled distribution, at a lower acceptance rate. ``/v1/stats`` reports ``mtp_drafted`` / ``mtp_accepted``. A constrained reply (``response_format``, a forced ``tool_choice``) decodes plain.
    * - ``--mtp-accept``
      -
      - *engine*
@@ -567,10 +556,10 @@ name the discrete home the whole-model driver runs on, and this key is the one
 switch that picks it: the boot moves the engine's tier onto that home before any
 load, and ``DASLLAMA_CUDA=1`` is only the environment's spelling of the same
 choice. A home the build does not carry, or one the environment's
-``DASLLAMA_GPU`` already armed the tier away from, is refused by name in the boot
-log and the slot serves on the CPU. ``gpu = off`` is the explicit opt-out, and
-``DASLLAMA_GPU=0`` in the environment keeps its meaning. A model the armed tier
-cannot serve falls back to the CPU with the reason on the control page. Every
+``DASLLAMA_GPU`` already armed the tier away from, fails the boot by name, as does
+a home whose tier does not arm - a GPU ask never serves another home or the CPU. ``gpu = off`` is the explicit opt-out, and
+``DASLLAMA_GPU=0`` in the environment keeps its meaning. A model the armed home
+cannot serve fails its load, naming the reason. Every
 rule below applies to both homes alike.
 
 ``gpu = vulkan`` asks for the whole-model resident driver first: a model that
@@ -586,15 +575,12 @@ recurrent state kept in the stream's region beside its rows; a recurrent model
 with hyper-connections (Qwen3.8-Flash-Next) differs in two ways: a prompt
 prefills in one piece, and a next turn re-prefills its whole transcript. A slot with a vision or audio tower keeps host-cached
 sessions, and so does a self-speculative slot where any seat of the round (the
-draft head, its verify, a rejected round's rollback) stays on the host. Beneath the driver the per-op rails arm as the
-fallback for a model that does not fit: expert stacks sized automatically
-(resident layers fill the VRAM budget, the rest stream) plus the deltanet
-rail (each deltanet plane in its own format), the attention rail, the dense
-layers' attention projections and the shared expert, each over its own planes;
-a dense layer's FFN rides the per-op FFN rail (``DASLLAMA_GPU_DENSE_FFN=0`` keeps it on the CPU). The config keys ``gpu_layers`` / ``gpu_stream`` are
-``0`` = auto; ``gpu_dn`` / ``gpu_attn`` / ``gpu_dense`` / ``gpu_vram_mb``
-override the rest, and the ``DASLLAMA_GPU_*`` environment variables override
-everything.
+draft head, its verify, a rejected round's rollback) stays on the host. A MoE whose expert
+stacks do not all fit the card holds its first routed layers' experts on the
+host and the card the rest; a model whose plan fits in no form fails its load
+naming the room. The config key ``gpu_stream`` is ``0`` = auto, ``gpu_vram_mb``
+overrides the device's VRAM budget, and the ``DASLLAMA_GPU_*`` environment
+variables override everything.
 
 
 Endpoints

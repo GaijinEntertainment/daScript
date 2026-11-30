@@ -3,13 +3,13 @@
 Companion to `ARCHITECTURE_GPU_VULKAN.md`; a section is cited by its anchor. This document carries the residency plan
 that sizes a whole model before a byte uploads, the checkpoints a device-home recurrent stream keeps on the device, the
 token rows' gather off the table's own plane, the marks swap that lets one GPU slot serve many models, the one device every
-thread's context shares, and the hydrate a
-call passing to the CPU rails takes first. The room the plan may fill on a shared card - the OS's answer, the
+thread's context shares, and the failure a
+call the driver passes off the device takes. The room the plan may fill on a shared card - the OS's answer, the
 headroom, the guards, the pageable allocation shapes - is `ARCHITECTURE_GPU_VULKAN_ROOM.md`. The driver's other parts are its siblings': the logits landing in
 `ARCHITECTURE_GPU_VULKAN_LANDING.md`, the NextN draft head in `ARCHITECTURE_GPU_VULKAN_MTP.md`, the N-row token command
 in `ARCHITECTURE_GPU_VULKAN_NROW.md`, the prefill chain in `ARCHITECTURE_GPU_VULKAN.md`, the byte stores and the
 gather kernels in `ARCHITECTURE_GPU_SHARED_ROWS.md`, the cooperative-matrix GEMM tiles in `ARCHITECTURE_GPU_VULKAN_GEMM.md`
-and `ARCHITECTURE_GPU_SHARED_GEMM.md`, the per-op tier's decode era in
+and `ARCHITECTURE_GPU_SHARED_GEMM.md`, the deltanet decode step and the hybrid token command in
 `ARCHITECTURE_GPU_VULKAN_DECODE.md`; the GPU backend role table stays in `ARCHITECTURE_GPU.md#gpu-backends`.
 
 ### The residency plan sizes a whole model before a byte uploads {#resident-plan}
@@ -47,7 +47,8 @@ fragmentation: a mirror sized to the last byte fails on a heap the previous mode
 four-stream bench row home a 12B at 648 positions a region on a 16 GB card, where the binding
 cap's 6238 a region asks for more K/V than the weights leave. **A layer's q/k/v, and its gate/up, read one activation image, so a
 group of two activation forms declines the driver** (`resident_layer_decline`); no stocked gemma file mixes them - each group shares
-one form layer by layer - and a file that mixes gate and up rides the per-op dense FFN rail, which feeds each plane its own image.
+one form layer by layer - and a file that mixes gate and up fails its load on a discrete home, naming the layer
+(`rdec_load_refused`).
 
 **The mirror is a run of slabs, each a buffer pair bound as one SSBO range a side, and the
 device's single-binding range caps the context at the widest layer's row before any byte is
@@ -69,8 +70,7 @@ most the range over the widest owning layer's bytes a position (`resident_bindin
 `resident_widest_kv_row`; a block codec's f16 shadow caps it too, `resident_shadow_ctx`), and that is where a hybrid is
 right - a recurrent layer's KV width is zero, so the widest row is an attention layer's; read
 from layer 0 instead - recurrent on Qwen3.5 - the width is zero, the cap is skipped, the plan
-sizes a mirror the device prepare refuses, and the whole driver declines to the per-op rails
-with the dense FFN on the CPU. The prepare keeps its own guard for direct callers.
+sizes a mirror the device prepare refuses, and the load fails. The prepare keeps its own guard for direct callers.
 
 **Each slab is `regions` consecutive copies of its layers' layout, and a region is one
 session's whole history.** A host asks for the count before the load (`set_gpu_resident_regions`, the facade's verb,
@@ -138,8 +138,7 @@ An OPTIONAL plane rides only the room left under the budget at THIS context - wh
 stays unfilled. It never shrinks any of the three, and it reports zero bytes when it does not
 fit - so the same model plans the plane in at a short context and out at a long one. Two planes are
 optional: the token table's gather plane (`#vk-token-gather`: an untied quantized table's own plane,
-`ResidentPlan.emb_bytes`, or a float table's exact f32 rows under `RDEC_EMB_F32_CAP`,
-`ResidentPlan.emb_f32_bytes`), and after it the gemma-4 E-series' per-layer-embedding token table (`ResidentPlan.ple_tbl_bytes`, a
+`ResidentPlan.emb_bytes`), and after it the gemma-4 E-series' per-layer-embedding token table (`ResidentPlan.ple_tbl_bytes`, a
 plane [vocab x layers*ple] in the table's own tag - q8, superblock or per-32 - gathered in disk order, no repack touching it). Both place first, into the empty arena, in pieces of 65536 rows the host
 gather's 2 GB array admits (`resident_place_table`), which must land back to back in one slab because
 a gather reads a table off one block base; the side-row gather is the tag's `EMB` leaf at the row width
@@ -177,13 +176,15 @@ the state (`RDec.snap_ring_off`), saved, loaded and peeked with it (`vk_rdec_dn_
 command brings a row across the bus: the window gathers its rows off the token ids, the one-row step
 off its one token id, the N-row command, the verify and the draft off their rows' ids.** Which gather
 a table takes is its disk type's (`ARCHITECTURE_GPU_SHARED_ROWS.md#token-table-gather`).
-`resident_arm_emb` hands the plane to the tier (`rdec_set_emb` for a quantized plane in the arena,
-`rdec_upload_emb_f32` for the f32 rows) and logs why the host embeds where it does: a prepared image (it does not carry `emb_f32_exact`), a plane past the room or the cap,
+`resident_arm_emb` hands the plane to the tier (`rdec_set_emb`, a quantized plane in the arena) and logs why the host
+embeds where it does: a table with no plane the device gathers off, a plane past the room,
 a per-layer-embedding model whose side table stays on the host, a hyper-connection model (its
 window reads the pre-step's rows). A model with no planar plane still places an untied table's plane: a gguf streamed live
 gathers it off the mapping like every other plane, and a trimmed lane - which bakes no entry for it, the plan charging
-it only where it fits - places it at the map off the packed emb region the lane keeps for the CPU embed
-(`trim_emb_gather`; the region holds a K-quant table in the model's row interleave, and the gather reads it at that interleave as the CPU embed does), so a table that does not fit one run's card leaves the lane and its baked plan as they are. The window binds its ids plane (`pf_ids`); every token command but the in-order rows
+it only where it fits - places it at the map off the table the lane stores in device layout (`embq` / `embs`, the
+layout the device gather writes: `dev_rows_bytes`), copying each piece's slice as it sits (`resident_place_packed`), so a
+table that does not fit one run's card leaves the lane and its baked plan as they are. A tied table is the classifier's
+plane, which the lane bakes; the device gathers off that. The window binds its ids plane (`pf_ids`); every token command but the in-order rows
 command (the recurrent peel) records the gather in place of the x upload, each row's id read from `tok_ids_host` and, for a row
 with none (`EMB_ID_HOST`: a non-text row, the split command's caller), the host's row staged in `tok_xh_host` (`nb` of each).
 A step that brings no id writes `EMB_ID_HOST` into the id word itself, the split command's entry (`vk_rdec_token_split`)
@@ -196,7 +197,7 @@ experts on the host), and embeds them late where the override declines; the spli
 
 **A MoE is planned like a dense model with bigger FFN planes.** Its weight planes are the
 attention quads, every MoE layer's expert triple (`[ne x nfe x dim]` twice and `[ne x dim x
-nfe]`, sliced per expert as the per-op walk gathers them), its shared expert's triple where it
+nfe]`), its shared expert's triple where it
 has one - in the file's K-quant format where the loader kept those planes beside the q8
 transcode the CPU chain reads (`wshk*_offs`, `shexp_plane`; it keeps them on a load a device reads
 them on - an armed GPU tier or a Metal mode - so a CPU-only load carries the transcode alone), the
@@ -206,15 +207,12 @@ rows, the gate and up rows, the f16 hidden rows and the routed down rows over `p
 bucket rows plus `TILE_READ_SLACK` rows of tile slack (128 - the m column's unclamped partial
 load, `dasllama/dasllama_gpu_tier.das`), and the routing smalls. The dense planes size at the shared
 expert's width, or the expert width where no layer has one. The plan is all-or-nothing as ever:
-a MoE whose stacks do not fit takes the per-op rails, which stream what the card cannot hold.
-The plan is sized BEFORE the per-op reserves (the streamed slot, the decode mirrors), and a
-fitting plan forgoes them - they would only shrink its room - so a decline past the plan (a
-placement, a class rail) leaves the per-op rails without a streamed slot, said out loud. The
-tile family the routed block rides is the f16-fed cm2 tiles (`ARCHITECTURE_GPU_VULKAN_MOE.md#vk-prefill-moe-block`), and `DASLLAMA_GPU_RESIDENT=0` keeps the per-op rails for any model, the A/B lever.
-The driver is attempted only when asked for (`gpu_resident_requested`): the measured-best set
-asks (`DASLLAMA_GPU=1`, or `auto_tier` on the want), and so does a want that spells its rails
-out one by one and sets `resident` - the server's serving shape, where `gpu_dn = false` must
-still turn one rail off. Rails alone, by env or by want, keep the per-op tier.
+a plain MoE whose stacks do not fit serves the first routed layers' experts on the host
+(`ARCHITECTURE_GPU_VULKAN_POOL.md#hc-hot-pool`), and a plan that fits in no form fails the load naming the room.
+The tile family the routed block rides is the f16-fed cm2 tiles (`ARCHITECTURE_GPU_VULKAN_MOE.md#vk-prefill-moe-block`).
+The driver is attempted only when asked for (`gpu_resident_requested`): `DASLLAMA_GPU=1`, or `auto_tier` on the want, under
+no CPU-home ask. Asked, it serves the model or the load fails naming why (`rdec_load_refused`): no part of the model serves
+on the CPU in the home's place.
 
 ### One GPU slot, many models: the marks swap {#gpu-slot-marks}
 
@@ -238,8 +236,7 @@ model's device state before uploading its own, carrying the load's MoE layer req
 the drop (the one mark the drop's reset would otherwise zero before the rail reads it).
 Without that drop the second model's stacks
 land beside the first's, and the offset-keyed stack lookup serves whichever model's plane
-registered that offset first: the decode attention block asserts on the geometry change, and a
-model whose geometry matches decodes the earlier model's weights.
+registered that offset first: a model whose geometry matches decodes the earlier model's weights.
 
 ### One device a process, shared by every context {#vk-shared-device}
 
@@ -269,23 +266,25 @@ bookkeeping (`g_gpu_owner`, the marks swap above) is its own slots' alone.
 
 Within a context the overrides are global too, so they serve only the model they armed: the upload records the model's
 planes (`model_planes_key` - the mapped image's base, else the first plane array's), and `moe_gpu_resident_serves` tells the
-armed model from another loaded beside it; `embed` makes its sessions in the mirror codec only for the model the driver
-serves (`embed_session_dtype`), f32 - the CPU rails - for any other. A mapped planes-trimmed lane the driver did not arm for
-is refused at its load by name (`trimmed_lane_unarmed_panic`, from `moe_gpu_upload_lane`), never at its first CPU forward;
+armed model from another loaded beside it. Every resident entry point a call on a model reaches - the prefill, the
+decode, the batched step, the segmented window, the speculative round's owner, the embedding and side-row gates, the
+assistant's bind - opens with `rdec_takes` over the one claim (`resident_claim_of`): the armed model is served; a model
+holding its host planes (the CPU home's), or any model while the driver holds none, is the CPU chain's, no pass counted;
+a model holding no host plane that the driver does not hold fails naming the re-arm. `embed` makes its sessions in the
+mirror codec only for the model the driver serves (`embed_session_dtype`), f32 - the CPU rails - for any other. A mapped
+planes-trimmed lane the driver did not arm for is refused at its load by name (`trimmed_lane_unarmed_panic`, from `moe_gpu_upload_lane`), never at its first CPU forward;
 the server refuses at its start a slot whose trimmed lane cannot give every stream a region (`trimmed_slot_refusal`), since
 the scheduler keeps host-cached streams' prompts off the driver.
 
-### A call that passes to the CPU rails hydrates first {#resident-pass-hydrate}
+### A call the driver passes off the device fails; host caches hydrate {#resident-pass-hydrate}
 
-Every pass of a host-cached session's call to the CPU rails - whatever the reason - brings the
-region's device-only rows down to the host cache first (`rdec_pass_hydrated`), so the CPU
-computes over the rows the mirror holds: an image turn's media rows attend the head the device
-prefilled, and a decode past the region's rows reads them beside the CPU-served ones. A
-device-home session has no host cache to fill, so its pass panics with the reason. The pass
-still answers false, and the CPU rails serve the call.
+The driver arms a planes-trimmed lane alone, which holds no weight plane on the host, so no CPU
+rail can take a call: every pass - whatever the reason - is counted and fails naming it
+(`rdec_pass_fail`), and a NextN draft or seam the device did not serve fails the same way
+(`rdec_draft_trimmed_panic`).
 
 A region another host-cached session takes may hold rows its owner's cache lacks (a window prefill, a one-row step): the taker saves them first (`rdec_bind_region` reads the region's `host_behind` and head counts, `rdec_stash_region` the rows), and the
-owner, back for a bind or a pass, writes them into its cache before anything reads it (`rdec_unstash`); the owner's own bind drops a save its steps outdated, and a released session's save goes with it.
+owner, back for a bind, writes them into its cache before anything reads it (`rdec_unstash`); the owner's own bind drops a save its steps outdated, and a released session's save goes with it.
 
 Every row that moves between a host cache and the mirror - up for a take, down for a hydrate, a
 batched row's write-back, the NextN head's rows, a saved claim - moves through `rdec_host_runs`: a flat cache as

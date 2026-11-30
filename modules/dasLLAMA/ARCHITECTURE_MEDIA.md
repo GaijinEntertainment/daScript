@@ -41,12 +41,12 @@ carriers name, and no TTS family file (`dasllama_kitten`, `dasllama_kokoro`, `da
   file that re-implements one of these is a defect, and nothing here names a family type.
 - **`dasllama_tower_image.das`** - a GPU-flavored tower image's mint and staged load (`#tower-dev-block`): the flavor pick
   (`tower_dev_flavor`), the CPU refusal of a GPU image (`tower_cpu_refuse`), the flavor tags (`register_tower_dev_tags`),
-  the mint that bakes a driver's device block over the CPU form and copies every unconsumed plane beside it
-  (`tower_dev_image`, `tower_mint_dev`, `tower_mint_flavor`), a span carrier's bake of its block while the staging owns the
-  weights (`tower_bake_block`) with the load's check that an image's block is the registered driver's (`tower_block_current`),
-  and the staged load that takes a flavor
-  (`load_staged_image_dev`), the q8 gather both discrete homes bake their blocks with (`tower_gather_q8_regions`,
-  `tower_bake_q8`: the regions in the row-major device layout under a driver's piece prefix), the lane picks every
+  the staged load that takes a flavor and the mint straight from a staging's source form (`load_staged_image_src`,
+  `tower_mint_src`, `tower_mint_flavor_src`, the scales' one narrowing `tower_stage_scales_src` in `dasllama_tower.das`), a span
+  carrier's bake of its block while the staging owns the weights (`tower_bake_block`) with the load's check that an image's
+  block is the registered driver's (`tower_block_current`), the discrete homes' writer off a GEMM's source form
+  (`tower_dev_write_q8`, `tower_bake_q8`: the regions in the row-major device layout under a driver's piece prefix; its
+  kq-lane seat read `tower_kq_seat_src`), the lane picks every
   family's load and staging read (`#tower-weight-lane`: `tower_dev_halfword`, the halfword lane on every GPU
   flavor; `tower_lane_f16`, the exact pick's halfword lane on a lane and a flavor; `tower_load_f16`, a load's - a
   `.dlim` by its baked tag; `tower_staging_f16`, the running staging's) and the lane's tag spelling (`tower_lane_fmt`,
@@ -158,7 +158,8 @@ the driver's seats survive the test.
 
 Every hook answers "declined" in its own return - `false` for the block hooks and the whisper mel and qwen3a's
 front hooks, `-1` for the hooks that return a row count (gemma4a's whole chunk, canary's front) -
-so a decline is a fallback, never an outage, and the CPU form stays the reference. A family calls
+so a decline never crashes the driver: the caller then runs the CPU form, the reference, on a CPU
+image, and refuses by name on a GPU image (`tower_cpu_refuse`). A family calls
 its hook on either lane: the vision towers' chains read both lanes on both drivers
 (`ARCHITECTURE_GPU_TOWER.md#tower-encode-chains`, `ARCHITECTURE_GPU_TOWER_VULKAN_VISION.md#vk-vision-chains`);
 every GPU driver - Metal's included - serves both lanes of every audio family, and a Metal image whose
@@ -166,7 +167,7 @@ f16 lane finds no half tensor GEMM declines `device`, which under the driver's r
 caller that pins a lane pins one its driver serves. While the stage-diff witness is
 armed (`set_audio_encode_ref_dir`), the whisper-class tower skips its conv and block hooks and runs
 the CPU forms: the witness diffs the CPU stages' rows against reference dumps, and a stage the
-device served leaves nothing to diff.
+device served leaves nothing to diff, so the witness reads a CPU image alone - a GPU image refuses by name.
 
 A hook that serves past its seat - the gemma4a whole-chunk hook running the projector tail - says so
 on the state it filled (`Gemma4aState.out_ready`), and the family's CPU tail reads the flag before
@@ -193,9 +194,9 @@ take one lane set on every GPU home - Vulkan, CUDA and Metal - for the ASR famil
 never defaulted, and its form on a GPU home is the
 f16 lane - the file's GEMMs as halfwords, the image's only GEMM plane, f32 accumulation, its own image tag (`*-f16`,
 `whisper-f16-q8`; `tower_lane_tag`, `tower_dev_halfword`). On Metal the f16 lane rides the half tensor GEMM: where the
-Metal toolchain did not compile it (it carries no tensor ops), or `DASLLAMA_METAL_TOWER_F16=0`, the exact pick maps the CPU
-image and the load says so in one line naming the family and the missing condition (`tw_half_pick`, the homes' shared
-`tower_flavor_refused`); the q8 lane serves on that device.
+Metal toolchain did not compile it (it carries no tensor ops), the exact pick fails the load
+naming the family and the missing condition (`tw_half_pick`, the homes' shared `tower_flavor_fails`) - a GPU home asked
+never maps the CPU image; the q8 lane serves on that device.
 The f32 planes are the exact lane on the CPU; a box with no GPU tower takes q8 for the ASR families, and the chat towers
 keep their f32 load there. Un-pinned, no audio family but GigaAM asks a serving home which lane it prefers - the chat
 towers ask only whether one exists. GigaAM and the vision towers ask: a GPU tower registered with its exact lane served
@@ -224,7 +225,7 @@ vision tower, TTS family or LLM load. Precedence, highest first: a pin (`set_<fa
 `set_audio_tower_q8`, the facade's fp32 rails), the knob (`8` the q8 lane, `16` the exact one), the family's policy.
 Unset, or at any other value (a warning names it), every family keeps its policy. Whisper has no trio: the facade asks the
 seam for its encoder (`whisper_tower_serves_q8`), an fp32 rail standing as its pin. The knob asks a lane and nothing more:
-the lane's serving conditions are a pin's - an exact ask on a Metal box whose toolchain compiled no half tensor GEMM maps the CPU image - and a quantized GigaAM carrier keeps its own planes, which a pin alone dequantizes. It says
+the lane's serving conditions are a pin's - an exact ask on a Metal box whose toolchain compiled no half tensor GEMM fails the load naming it - and a quantized GigaAM carrier keeps its own planes, which a pin alone dequantizes. It says
 itself once a process where it moves a family off its policy.
 
 Every family load logs its GEMM lane and the reason at LOG_INFO - the pin, `DASLLAMA_AUDIO_LANE` where it asked the lane

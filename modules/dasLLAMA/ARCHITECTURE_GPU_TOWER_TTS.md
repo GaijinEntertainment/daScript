@@ -45,9 +45,9 @@ the shot every home reports through the one report (`rail_prof_report`, `dasllam
 `<home> tower <chain> gpu:` line, then a line a role in microseconds, stamps and share - so two homes' logs compare
 role by role; the dispatches past a shot's last mark run uncharged.
 
-The kitten and kokoro families' synthesis rides the home's tower knob (`DASLLAMA_VK_TOWER`, the CUDA tower's,
-`DASLLAMA_METAL_TOWER`) through the family's hook record (`ARCHITECTURE_MEDIA.md#tower-gpu-hook`), one seat per stage. A
-seat the driver does not fill stays on the CPU chain; every home registers every seat, so the parity rail reds a stage no seat serves.
+The kitten and kokoro families' synthesis rides the home's seats (the CUDA tower's knob gates CUDA's; the Vulkan and
+Metal seats serve but on a CPU-home run, `with_cpu_home_`, which stands them down) through the family's hook record (`ARCHITECTURE_MEDIA.md#tower-gpu-hook`), one seat per stage. A
+stage no seat serves reaches the CPU chain, which a GPU image refuses by name (`st2_cpu_refuse`); every home registers every seat, so the parity rail reds a stage no seat serves.
 
 Every seat computes in f32 but the decoder's and generator's wide convs over a stored leaf on a home with an f16 feed. A part's weights live in two
 places the shared host writer lays out (`dasllama_tts_slab.das`, `tts_slab_build_stored`). The slab holds f32 rows: every norm as a scale and a shift
@@ -56,7 +56,7 @@ with an LSTM direction's f32 recurrence transposed to [H][4H], so the recurrence
 carrier holds quantized or as half floats stays out of the slab and is staged as stored (`ts_gather_member`), a member a format: Q8_0 blocks, Q4_K,
 Q5_K and Q6_K superblocks and half floats, each leaf at its element offset in the member's plane pair, in the layout every shared stamp reads - a Q8_0
 row row-major under an f16 scale a block (`q8_gather_rows`), a K-quant row's quants under the five-word scale row a superblock (`kq_gather_rows_dev`),
-a half plane as the rows a tile reads (`tts_stored_half_rows`). Four more members hold the quant formats again in a home's own layout (`TS_ST_OWN`):
+a half plane copied as the rows a tile reads (a GPU staging narrows a conv's halves straight into them, `conv1d_prepare_dev`). Four more members hold the quant formats again in a home's own layout (`TS_ST_OWN`):
 the writer tags each stored leaf with its site (`TtsStoredSite`: a conv, a dense layer, a recurrence, other), and a leaf at a site the home's own tile
 serves goes to that layout (`ts_leaf_member`, `ts_own_sites` - the Metal home's alone, `ARCHITECTURE_GPU_TOWER.md#tower-tts-chain`), which no shared
 stamp reads (`ts_mm_stored` asserts it). The served cells hold each format on a file that stores it - Q8_0, Q4_K, Q6_K and half floats: the loader's
@@ -64,15 +64,15 @@ tag on a leaf, then that format's stamps launched on the serving home (`gpu_serv
 Q5_K, whose stamps the kernel cells alone hold. The exact tile's stored members read the shared planes (`F32GemmT` under `WSTORED`): a thread widens
 eight weights of one row at the stage as the CPU reader widens them - w = A q + B off the block's scale and minimum, a half as its float - so the
 products are the f32 rows' own; a transposed conv's leaf is its lift [tap * cout + co][cin], which the tile addresses as row co, column tap * cin + ci
-(`F32GemmArgs.tcin`). So the served lane's weights are the CPU lane's exactly - a load-time Q8_0 mint keeps a block's scale as the half a file stores
-(`q8_matrix_mint`), the value the device plane holds - and what still parts the two is that lane's quantization of the activations, which the exact
-seat does not do. A leaf off the members' lattices - a conv whose inputs sit off 8 (32 for a transposed one), a K-quant plane the CPU backend repacked
+(`F32GemmArgs.tcin`). So the served lane's weights are the CPU lane's exactly - a GPU staging holds a Q8_0 leaf's scales as halves (`wqh`, the file's own
+or narrowed once, `tts_stage_halves`), the value the device plane holds - and what still parts the two is that lane's quantization of the activations, which the exact
+seat does not do. A GPU staging mints a conv's halves or K-quant form on the members' lattice alone (`conv1d_reduced_form_served`). A leaf off the lattices - a
+file's stored Q8_0 or K-quant conv whose inputs sit off 8 (32 for a transposed one), a K-quant plane the CPU backend repacked
 (a GPU flavor's staging repacks none, `kq_planes_seat`), a Q8_0 recurrence whose hidden width sits off 32 - is read back into the slab as f32 rows
 through the active repack (`conv1d_weight_row`, `q8_plane_row_f32`, `kq_plane_row_f32`). The writer marks such a slot (`TtsConvSlot.widened`), and the
 driver counts every dense dispatch over one for the rail's home - a dense layer, a conv, a row GEMV, the f32 recurrence of a Q8_0 direction
-(`ts_count_widened`, read as `tts_home_stats(dev).widened`). The cells hold the count exact, so every other stored leaf of their files is read as stored: a
-StyleTTS2 chunk dispatches the generator's two noise convs, whose 22 inputs - the harmonic source's spectrum - a home's image holds as halves
-(`st2_stored_formats_held`), and a Pocket clip's encode its first conv, one input channel wide, a window (`test_pocket_voice_seats`); the English
+(`ts_count_widened`, read as `tts_home_stats(dev).widened`). The cells hold the count exact - one a chunk for each off-lattice noise conv a
+form holds quantized (`st2_stored_formats_held`) - so every other stored leaf of their files is read as stored; the English
 file's synthesis and its Q8_0 and K-quant forms' frames, prompt and voice seats dispatch none (`pocket_dev_formats_held`,
 `test_pocket_stored_members`).
 
@@ -81,10 +81,10 @@ A part's slab is baked into the flavored image, not built at attach. The flavor'
 puts the part into the image's device block as pieces a name: the f32 rows, each member's plane pair, the leaf
 records (`TsLeaf`) and the archived slot record. The parts are `st2.albert`, `st2.text`, `st2.pred` and `st2.dec`,
 and Pocket's `pk.codec`, `pk.frames` and - a cloning model's - `pk.enc`. The bake spends the planes the slab took
-(`TowerDevBuild.spent`), so a flavored image holds them once; the flavor's serve gate maps the CPU image where the
-home's seats would decline the load. Each home's StyleTTS2 and Pocket serve gate admits every lane (the lane flag
-goes unread) on three answers: the home's tower knob, its device, and every class the seats dispatch
-(`tts_st2_ready`, `tts_pk_ready`). The block's layout hash (`tts_st2_block_layout`, `tts_pk_block_layout`) folds
+(`TowerDevBuild.spent`), so a flavored image holds them once. Each home's StyleTTS2 and Pocket serve gate admits
+every lane (the lane flag goes unread) on three answers: the home's tower knob, its device, and every class the
+seats dispatch (`tts_st2_ready`, `tts_pk_ready`); the knob off maps the CPU image, and on Metal a device or class
+that did not stand up fails the load naming it (`tw_device_up`, `tts_flavor_serves`). The block's layout hash (`tts_st2_block_layout`, `tts_pk_block_layout`) folds
 the slot records, the leaf record and the home's layout, so an image baked for another layout is not this flavor's.
 A seat's attach (`ts_slab_attach`) uploads each piece byte for byte and reads the leaves and slots back, the slab
 resident under the address of the block's rows piece; a failed upload releases the slab and the seat declines

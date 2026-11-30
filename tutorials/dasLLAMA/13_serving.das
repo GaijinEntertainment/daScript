@@ -269,10 +269,12 @@ def section_gpu_slots(m : Model) {
 // host cache at all. Two calls before load_model size this:
 // set_gpu_resident_regions says how many streams we serve, set_gpu_ctx_max caps
 // the positions one region holds. set_gpu_ctx_strict makes that cap the context
-// ASKED: the driver holds it for every region or declines (a MoE moves the experts
-// the card cannot hold to the host first) instead of quietly shortening it; the
-// load log says which. gpu_ctx_pins reads both pins back, so a rig puts them
-// where it found them. set_gpu_kv_dtype picks the codec the driver holds that
+// ASKED: the driver holds it for every region or the load
+// fails naming the room (a MoE moves the experts the card
+// cannot hold to the host first) instead of quietly
+// shortening it. gpu_ctx_pins reads both pins back, so a rig
+// puts them where it found them. set_gpu_kv_dtype picks the
+// codec the driver holds that
 // cache in, which is the codec its sessions are made in:
 // default_kv_dtype() where none is asked (f16 on a CPU with hardware
 // half floats), q8_0
@@ -286,7 +288,7 @@ def section_gpu_slots(m : Model) {
 // gpu_host_layers_pin reads it back (-1 = none).
 //
 // After the load, gpu_device_sessions answers how many regions the driver armed
-// (0 on a CPU box, under the per-op rails, and on Metal). gpu_resident_decline
+// (0 on a CPU box and on Metal). gpu_resident_decline
 // says why the driver does not serve, gpu_device_session_ctx the positions per
 // region, gpu_device_session_dtype the K/V codec a device-home session carries.
 // gpu_resident_experts_host says the driver serves a MoE whose routed experts

@@ -1,7 +1,7 @@
 # dasLLAMA image rail Code Review Checklist
 
 **Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture
-docs: `ARCHITECTURE_IMAGE.md`, `ARCHITECTURE_IMAGE_LEDGER.md`. Planned work: `followup_general.md`.
+docs: `ARCHITECTURE_IMAGE.md`, `ARCHITECTURE_IMAGE_SERVING.md`, `ARCHITECTURE_IMAGE_LEDGER.md`. Planned work: `followup_general.md`.
 
 A mint is the step that builds a `.dlim` image from a source file; a flavor is the
 backend-and-layout variant an image is baked for, one part of its identity.
@@ -11,17 +11,79 @@ version - or changes their byte layout, updates `examples/dasLLAMA/wasm/mint_mod
 same change.** That script reads both words at their offsets to gate a browser deploy, and no
 compile catches it when they move; a bump of the version's value needs nothing there.
 
-**A transform on the go-live path - repacking, quantizing, folding, permuting - is a defect;
-it belongs to the mint.** Going live is `parse_image` pointing a live carrier's planes into the
-mapped `.dlim`.
+A home is one of the four serving backends - the CPU, Vulkan, CUDA, Metal. Each home has its own
+image, in the layout that home's kernels read; the host half of a discrete home reads that home's
+image through the row-major CPU kernels.
+
+**A `.dlim` is served as stored: code that runs at load, arm, re-arm or serve never repacks,
+re-interleaves, requantizes, widens, narrows, folds, permutes or gathers an image's weight bytes
+into another layout - copying them onto a device or into a pool is the only move.** Going live is
+`parse_image` pointing a live carrier's planes into the mapped `.dlim`
+(`ARCHITECTURE_IMAGE_SERVING.md#serving-image-copy-only`).
+
+**A home's weight bytes are built from the source file only: a diff never builds one home's bytes
+out of another home's planes or image.** Loading the CPU's planes and then gathering them for a
+device, or packing them into the Metal blob, is that defect.
+
+**Code that reads one home's layout and writes another's is a defect by existing, whoever calls
+it: a diff never adds such a function, an arm of one, or a caller of one, and a diff that removes
+the last caller removes the function.** The mint's writers read the source file's own block
+order.
+
+**A diff that adds a function writing weight bytes from one layout into another adds its row to
+`SI_CONVERTERS` in `REVIEW.das` - the converter and the mint functions that call it - in the same
+change, and a diff that deletes a converter or knob under these rules adds its name and reason to
+`SI_DELETED`; a row never licenses a function that runs at load, attach or serve.** The census
+check fails any other caller and any definition under a deleted name
+(`ARCHITECTURE_IMAGE_SERVING.md#serving-image-mint-only`).
+
+**A weight is converted once, in the mint: source tensor to the home's layout.** A mint pass that
+writes a form a later pass of the same mint undoes - a scale widened and then narrowed, an
+interleave applied and then removed - is a defect, and so is a requantization anywhere but the
+mint.
+
+**A load with no image on disk mints into memory and then serves that image.**
+
+**A load asked for a home serves that home or fails naming the reason: serving another home in
+its place - the CPU where a GPU home was asked, a CPU image where a GPU image was asked, one GPU
+home's driver where another GPU home was asked - is a defect, and so is a source format the mint
+has no reader for.** The reader is written in the change that meets the format.
+
+**A device seat is registered under its home and serves only when that home is the one asked: a
+diff never registers a driver as "the GPU" with no home named, and a carrier whose asked home has
+no driver fails the load naming the home asked and the home that has one.**
+
+**An image is opened by its own home alone: every loader checks the image's lane against the home
+asked before it reads a plane, and refuses any other image naming both - a diff never adds a load,
+an attach or a flavor pick that takes another home's image and converts, gathers or serves it.**
+
+**With a GPU home asked for, every product of activations with a weight plane - a decode step, a
+prefill of any length, a tower encode, a decoder step - runs on that home or fails naming the
+reason, at the load where the reason is knowable there: a diff never adds a path, a mode, a
+decline or a rail that runs one on the CPU instead.** Work that multiplies no weight plane -
+sampling, token selection, the tokenizer, strings - runs wherever it is faster, and so do the two
+pre-processing models that sit outside a carrier's bulk: the streaming VAD and the stress-marking
+BERT are CPU carriers whatever home is asked. A discrete home's host half computing the MoE
+experts it holds is that home serving. An env knob or setter that asks
+for a CPU arm by name is not this defect while its arm reads the same image.
+
+**One loaded model holds a weight in one layout: a diff never keeps a second layout of a weight
+beside the one its home serves.**
 
 **A diff that adds a weight carrier - anything that reads weights from a file and serves
 inference from them - serves it from its `.dlim`, minted first where it is missing, or records it
-in `ARCHITECTURE_IMAGE_LEDGER.md` as a carrier served without an image, in the same change.**
+in `ARCHITECTURE_IMAGE_LEDGER.md` as a carrier served without an image, in the same change.** The ledger's place among the image's readers:
+`ARCHITECTURE_IMAGE_SERVING.md#serving-image-carriers`.
 
 **A weight carrier the image rail serves becomes live only through `build_image` and
 `parse_image` in `dasllama/dasllama_image.das`, and releases its image backing only through
 `image_backing_release` in the carrier's `finalize`.**
+
+**A struct an image stores as its bytes - the element of an array field the image walk writes as
+a plane, or a record a device-block piece carries - declares every byte: each alignment gap is a
+field its constructor zeroes, never padding the compiler leaves.** Undeclared padding carries what
+the building stack held, so one input mints different bytes from run to run and the file holds
+process memory.
 
 **A second mint path - per family, per format, or per backend - is a defect even where its
 output is identical - add the family, format or backend to the existing mint instead.**
@@ -155,8 +217,3 @@ a conversion made and dropped inside one forward pass persists nothing and is no
 **A load that picks a persisted converted form and does not print the picked form after the pick
 is a defect.**
 
-**Never regroup or refactor the float products in a mint-side dequant mirror
-(`devw_dequant_q8_core` / `devw_dequant_k45_core` / `devw_dequant_k6_core`,
-`dasllama/dasllama_convert.das`) - keep the multiply grouping and the subtraction order the code
-already has.** The GPU kernel's factored form decides the sign of a zero result, so a
-regrouping makes a baked panel differ from the runtime one.

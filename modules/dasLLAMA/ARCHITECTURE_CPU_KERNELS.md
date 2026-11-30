@@ -226,7 +226,7 @@ The tier kernels run from lambdas the job dispatch lifts out of the function tha
 
 ### A grp<mr> repack is two interleaves {#grp-repack-interleaves}
 
-Every format's repack is made of the same two moves over a row of units - a 256-weight superblock, or a 32-block - of `ubytes`: the quant-plane interleave, which stacks mr rows per group and lands column c of unit u in row r at `[g][u][c][r][colw]`, and the scale-plane interleave, which is field-major, `[g][u][field][i][r][width]`, the fields in destination order with their source offsets. Tail rows (`d % mr`) stay disk-order and the row-major dots serve them.
+Every format's repack is made of the same two moves over a row of units - a 256-weight superblock, or a 32-block - of `ubytes`: the quant-plane interleave, which stacks mr rows per group and lands column c of unit u in row r at `[g][u][c][r][colw]`, and the scale-plane interleave, which is field-major, `[g][u][field][i][r][width]`, the fields in destination order with their source offsets. Tail rows (`d % mr`) stay disk-order and the row-major dots serve them. A repack reads its rows from a copy of the plane it rewrites in place, or from source planes - the streamed mint's decode temps - into the plane it writes once, the tail rows copied verbatim.
 
 ### A hot leaf is instantiated in its caller's JIT partition {#jit-partition-inlining}
 

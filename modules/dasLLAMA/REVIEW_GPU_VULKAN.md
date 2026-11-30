@@ -88,9 +88,8 @@ same change.** The roster's text is what the device-init log prints. Weakening
 `check_vk_extension_roster` (`REVIEW.das`) is a defect.
 
 **Never leave a K/V codec unserved by the kernels that read or write the whole-model driver's
-`k_slabs`/`v_slabs` mirror slabs, or the decode block's per-layer `DatLayer.k_mir`/`v_mir` pair -
-a K/V codec is a storage form those buffers take: a value of `RDec.kv_dt` on the driver's slabs,
-an element type on the decode block's pair.** Three shapes serve a codec: stamps of one template
+`k_slabs`/`v_slabs` mirror slabs - a K/V codec is a storage form those slabs take: a value of
+`RDec.kv_dt`.** Three shapes serve a codec: stamps of one template
 cover it; a single-codec kernel has a sibling behind an arming gate on the driver's codec
 (`RDec.kv_dt`); or a kernel that reads f16 or f32 rows binds, in the mirror's place, the float
 rows a block codec's store quantizes from (`RDec.kst_dev`/`vst_dev`, `pf_kst`/`pf_vst`) or its
@@ -107,9 +106,9 @@ binds the wrong rows for every layer in another slab, with no error.
 `check_mirror_slab_access` in the same change; weakening that check is a defect.**
 
 **Never write a block codec's mirror bytes from any kernel but the codec's store kernel
-(`KvQ8StoreT`, `KvTq4StoreT`).** When a session passes to the CPU chain, the tier copies the
-mirror's bytes into the CPU K/V cache unchanged, so a second quantizer that rounds another way
-hands the CPU chain rows its own store never writes.
+(`KvQ8StoreT`, `KvTq4StoreT`).** A hydrate copies the mirror's bytes into the session's host K/V
+cache unchanged, so a second quantizer that rounds another way hands the host cache rows its own
+store never writes.
 
 **Under a tq4 mirror, never let anything read an attention output row before `KvTq4Unrot` has run
 on it - the requant folded into the decode attention's store (`DaAttnArgs.rqk`), the head gate

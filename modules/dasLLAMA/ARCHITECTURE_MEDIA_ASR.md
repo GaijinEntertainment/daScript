@@ -77,7 +77,7 @@ The transcribe's span encode (`gigaam_encode_span`) hands the GPU encode hook th
 cut the same mel on the device ahead of the conv front, in its command buffer: the window product
 (`GkFrameWindow`) is the CPU frame loop's, and the filterbank (`GkMelLog`'s clamp form) sums in float and takes
 `ln(clamp(sum, GIGAAM_MEL_FLOOR, GIGAAM_MEL_CEIL))`, so the device mel reads within an ulp of the clip's loudest
-value. `st.mel` then stays as it was; a declined hook cuts it on the CPU.
+value. `st.mel` then stays as it was; after a declined hook a CPU image cuts it on the CPU, and a GPU image's encode refuses by name (`gg_cpu_refuse`).
 
 ### GigaAM rotates the normed rows before the q and k projections {#gigaam-rotary-input}
 
@@ -149,7 +149,7 @@ forms (`ARCHITECTURE_GPU_TOWER_FC.md#tower-fc-kq`, `ARCHITECTURE_GPU_TOWER_VULKA
 exact and kq lanes read the f16 GEMM feed (`ARCHITECTURE_GPU_TOWER_VULKAN_FC.md#vk-tower-fc-rotary`), and its conv front
 rides that feed on every lane, so a device off the feed (`DASLLAMA_COOPMAT=sdot4`) serves no lane: the load maps the CPU
 image. A flavor serves a lane only over block GEMM planes its chain reads (`gigaam_gpu_lane_planes`: the q8 image, the kq
-lane's own planes, the exact lane's halfwords) - a K-quant carrier widened to f32 by a pin takes the CPU image. A load no
+lane's own planes, the exact lane's halfwords) - a K-quant carrier widened to f32 by a pin fails the Metal load naming its f32 GEMMs, and takes the CPU image on the discrete homes. A load no
 flavor serves maps the CPU image and runs whole on the CPU.
 
 The un-pinned lane follows the device's faster lane (`ARCHITECTURE_MEDIA.md#tower-weight-lane`): the Metal driver
@@ -168,7 +168,8 @@ of the largest tensor - so the load and the mint hold the mapping and one tensor
 
 On a Metal build the CTC head serves on the device on both lanes (`register_gigaam_gpu_ctc`): an f16 head's half GEMM
 (`pf_enc_hmm`) over its halfwords in `wblob` and the encode's held rows converted to half (else `st.x` uploaded) - a box
-without the half tensor crown declines the device and the CPU serves the halfwords - or an f32 head's f32 GEMM over its
+without the half tensor crown fails the load of an f16 head by name on every lane (the flavor pick and an image's open ask
+the half gate) - or an f32 head's f32 GEMM over its
 rows copied to a panel padded to the 64-row tile; then one pick kernel (`MetalCtcPick`) that adds the bias off `blob` and
 writes each frame's argmax (the lowest index of a tie, as the CPU's; an all-NaN row picks 0) and the emitted class's
 -log sum exp, two words a frame read back; the host collapses repeats and blanks.
@@ -179,8 +180,8 @@ f32 head's rows off `blob` - and the bias row; the encoder rows the FastConforme
 generation (`vulkan_tower_fc_rows`), else `st.x` uploaded; an f16 head's half feed (`TowerClampCvt`) and the f16 GEMM over
 its rows (the cm2 tile or the KHR one), an f32 head's f32 tile (`F32Gemm`); then the pick, the same body as Metal's
 (`GkCtcPick`, stamped `CtcPick`). The seat rides the tower knob and declines by name (`CtcDevDecline`: `knob`, `shape`
-- d off the f16 GEMM's 64 lattice -, `device` - an f16 head on a device with no f16 GEMM tile -, `memory`); a decline leaves
-the head to the CPU.
+- d off the f16 GEMM's 64 lattice -, `device` - an f16 head on a device with no f16 GEMM tile -, `memory`); a decline on a
+CPU image leaves the head to the CPU chain, and on a Vulkan image fails naming the head (`gg_cpu_refuse`).
 
 ### Parakeet reads two containers into one staging {#parakeet-gguf}
 
@@ -285,7 +286,7 @@ a predictor step a frame. A round past the clip's end is four dispatches that ex
 the frames left take at the rate the clip has shown, the last clip's rate before its first; the host reads the state words a
 command buffer and the token records once. A token round emits one of at most `max_symbols` a frame and any other round spends
 its window or ends the clip, so a clip takes at most n_frames x (`max_symbols` + 1) rounds; a loop past that budget with the
-clip not done declines (`overrun`) and the CPU loop decodes, as it does after a failed command buffer. The pick's argmax keeps the CPU's first index of a tie, and its duration argmax
+clip not done declines (`overrun`), as a failed command buffer does, and the decode refuses by name: a GPU image's net never decodes on the CPU (`RnntNet.dev_only`). The pick's argmax keeps the CPU's first index of a tie, and its duration argmax
 compares exp(logit - max) as the CPU's float rounds it, the subnormal range a tier of its own, so a duration the CPU flushes to
 zero ties at index 0 on both.
 

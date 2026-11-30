@@ -4,7 +4,7 @@ Companion to `ARCHITECTURE_GPU_VULKAN_RESIDENCY.md`; a section is cited by its a
 document carries the NextN draft head the resident driver homes beside the trunk - the draft
 command that steps it, the prompt warm the window chain gives its slab, the rollback a
 rejected device verify takes from the copies the verify command made, the verify window a
-declined verify seat runs the CPU verify in, and the speculative knob's per-step gate on the
+declined verify seat's CPU verify fails in, and the speculative knob's per-step gate on the
 carry - the gemma-4 assistant drafter the driver runs beside a head-less trunk, and the seams a block drafter rides the driver through (`#resident-block-caps`). A head that rides the hyper-connection chain - its routed experts on the host beside the
 trunk's - is `ARCHITECTURE_GPU_VULKAN_HC.md#hc-draft-head`, its verify `#hc-verify-rows`. The model's residency
 the head rides is in `ARCHITECTURE_GPU_VULKAN_RESIDENCY.md`, the logits landing in
@@ -18,13 +18,13 @@ these sections build on stays in `ARCHITECTURE_GPU.md#gpu-backends`.
 **A NextN-headed model's draft head rides the arena as layer `n_layers`, and a recorded draft
 command steps it.** Where the tier installed the draft seat (`install_rdec_draft`) and the carry
 landing, and the head has the trunk's attention shape and planes the resident GEMVs serve
-(`resident_head_decline` logs any other head at load, whose draft stays the CPU's), the plan counts
+(`resident_head_decline` names any other head, and the load fails with it), the plan counts
 eight planes - eh_proj [2dim -> dim] in its own format, the q/k/v/o quad, the FFN triple (a routed
 head's dense triple is its shared expert's, `shexp_plane`) - a routed head's expert stacks where its
 experts ride the device (index `n_layers` of the loader's tags, the router slot past the trunk's
 routed layers, `resident_head_routed`; on the hyper-connection chain they sum on the host,
 `ARCHITECTURE_GPU_VULKAN_HC.md#hc-draft-head`, and a plain chain whose plan moved every routed layer
-to the host keeps the head's draft on the CPU, said at load), the chain's planes for a head on it,
+to the host fails its load naming the head, `resident_place_head`), the chain's planes for a head on it,
 and one more K/V slot a region past the trunk's; a headless model plans what it always did. The
 norms plane takes the head's q/k rows at index `n_layers` of the q/k block and five rows past it -
 the attention, FFN, embed, carry and head norms, the final norm's row where the file ships no head
@@ -47,19 +47,19 @@ transfer twin (`ARCHITECTURE_GPU_VULKAN_LANDING.md#logits-transfer-queue`); `for
 callers and a sampled walk land the logits too, and the landing's finite check reads them there.
 The head's rows the device writes stay on the device: the region counts the rows its slot holds
 (`RdecRegion.head_cnt`: a claim zeroes it, every prefill call lowers it to `start_pos - 1` and the
-chain's prompt warm raises it to the prompt's end, a draft raises it past its row - the host's rows
-past the held ones go up with the draft - and a verify past its rows, the draft before it holding
+chain's prompt warm raises it to the prompt's end, a draft raises it past its row - no host row
+goes up with it: no CPU writes a head row on a discrete model - and a verify past its rows, the draft before it holding
 the rows below the re-warm's (the seat panics by name where it does not), a host write lowers it to
 the written row) beside the rows the host cache holds as the session's (`RdecRegion.head_host`:
 the prompt warm's readback raises it with `head_cnt`, a device write lowers it to the written row,
 a host write raises it past the rows written), so every row written so far is current on the side
 with the higher count (`rdec_head_device_wrote`, `rdec_head_host_writes`;
-`test_gpu_resident_hybrid_mtp_draft_upload` holds a draft's upload counted and hydrated back).
+`mtp_draft_upload_cell` holds a refused draft moving neither count and the device's rows hydrated back).
 The device's rows come down on a pass
 (`rdec_head_hydrate`: the rows below the row the CPU reads next that the device holds and the host
 does not, through the K/V row read seat at layer `n_layers`, `rdec_kv_read`) - a draft or a verify the seat declines, the
-continuation's seam, which the driver's seam seat (`register_mtp_seam_override("vulkan", ...)`)
-hydrates for and leaves to the CPU seam, a steal and a drop (`rdec_hydrate_host`) - so no served
+continuation's seam the driver's seam seat (`register_mtp_seam_override("vulkan", ...)`) declines,
+a steal and a drop (`rdec_hydrate_host`) - so no served
 round reads a head row back, and the CPU round's reject path and a draft the seat declines read
 what the device holds. The "vulkan" owner (`register_mtp_seat_owner`: the driver armed on a NextN
 model) registers the seam, draft and verify seats (`register_mtp_seam_override`,
@@ -99,8 +99,7 @@ their norms at the head's q/k slot and the rope store for the head's mirror slot
 own rope rows (`pf_head_warm`) - the prefill tiles and encoders the trunk's layers take, the
 head's rows carrying no profiler stamp. The chain writes `npos - 1` head rows a prompt
 (`vk_rdec_head_warm_rows`); the override reads them back into the host cache, uploads the host
-rows below `start_pos` the device never saw - the seam row the CPU seam wrote, and any stale
-stretch under it - and counts the region's head rows to `start_pos + npos - 1`
+rows below `start_pos` the device never saw - a stale stretch a lost region left - and counts the region's head rows to `start_pos + npos - 1`
 (`rdec_prefill_head_rows`), so the next draft hydrates nothing and the host copy the CPU round
 reads stays the device's. A chain that cannot warm - the head off the device, a scaled embed, a
 feed plane the chain does not carry, the round off at the prompt - says so once and zeroes the
@@ -111,7 +110,7 @@ hydrates the device-only rows below `start_pos` first (`rdec_head_hydrate`, befo
 continuation whose seam did not run - a rewind, a foreign handoff - raises the host's count only over
 rows the host holds current, never over a stale copy of a row the device wrote. The warm's cost is
 eh_proj and the head's k and v projections over the prompt plus the last layer's FFN over the whole
-window (`PERF_LEDGER.md`'s entry, which the pod measures).
+window (`PERF_LEDGER.md`'s entry, which the pod measures). No warm runs the head's FFN (dead rows).
 
 ### A rejected device verify rolls the region back on the device {#resident-verify-rollback}
 
@@ -171,39 +170,36 @@ state the device holds. `REVIEW.das`'s `check_verify_decline_before_state_move` 
 `vulkan_resident_verify_gated` and `vulkan_resident_verify_go` and fails a `return false` after
 that call; it licenses no names. A round of depth k asks k + 1 rows and rejects to any
 `a < k` through the same copies, scratch row `a` the state after the accepted prefix; the round caps its depth at
-the rows the driver prepared at the load (`register_mtp_verify_rows_override`, `rdec_verify_rows`), so a depth
-knob set after the load lowers the round instead of passing a deeper verify to the CPU, which a
-planes-trimmed image cannot run. `test_gpu_resident_hybrid_mtp_verify_reject` holds the
-rolled-back slots and the next step bit for bit to a one-row session's, the large carriers'
-forced-reject rounds (`forced_invariance_ok`, `tests/_mtp_cpu_cells.das`) hold the stream to plain decode on both rails, and the profiler's
+the rows the driver prepared at the load (`register_mtp_verify_rows_override`, `rdec_verify_rows`), so a depth knob
+set after the load lowers the round instead of passing a deeper verify to the CPU, which a planes-trimmed image cannot run; a
+round asking more panics naming the rows and `rdec_verify_why`, and a discrete home's block-drafter attach under 2 rows is
+refused with it. `test_gpu_resident_hybrid_mtp_verify_reject` holds the rolled-back slots and the next step bit for bit
+to a one-row session's, the large carriers' forced-reject rounds (`forced_invariance_ok`, `tests/_mtp_cpu_cells.das`) hold the stream to plain decode on both rails, and the profiler's
 `mtp.rollback` section prices the reject where `mtp.snapshot` and `mtp.replay` did.
 
-### A declined verify seat runs the CPU verify inside a window the resident prefill declines {#resident-verify-window}
+### A declined verify seat's CPU verify fails in a window the resident prefill refuses {#resident-verify-window}
 
-**A speculative round whose verify seat declines runs the CPU verify's two-row `forward_prefill`
-inside a verify window the session carries, and the resident prefill declines that window by name
-as the first rung of its ladder.** The CPU verify (`mtp_verify_rows`) names the session in
-`mtp_verify_window_active` around its k+1-row prefill; the resident prefill override reads it
-before it binds a region, takes or claims a mirror or touches a recurrent slot, and passes the call
-as `RdecPass.verify_window` through the hydrate every pass takes (`rdec_pass_hydrated`,
-`ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#resident-pass-hydrate`): the region's device-only trunk K/V
-rows and head rows come down to the host cache, and the CPU rails take the two rows - the head
-over the host rows the seat's decline hydrated, the trunk's rows the region holds staying on the
-device, the round reading only rows the side that ran them wrote. A hybrid's recurrent state
-needs no hydrate of the window's own: the CPU verify's snapshot (`mtp_state_snapshot`,
-`dn_flush_all`) and the CPU chain's per-layer `dn_flush_layer` send each device slot home before
-the CPU reads it, and the CPU chain runs only at the session's recurrent position
-(`dn_forward_only_guard`) - a round off it, which the verify seat passes as `rewind`, the CPU
-rails refuse by name, since the recurrent state is forward-only on every rail
-(`test_gpu_resident_hybrid_mtp_rewind_refused` holds the pass and the refusal by name).
-The window is the session's (`Session.uid`), so a panic inside it - that refusal among them -
-strands the window on the session that died and every other session's prefill serves as before.
-Without the window a model with no recurrent layer - a routed-head carrier in GLM-4.5-Air's
-shape, whose head the driver declines - would have its two rows served by the window chain,
-which leaves the host `x_b` rows the CPU verify's classifier reads unwritten; the fail-closed
-guard for that case stays (`mtp_verify_served_panic`: a prefill driver that landed the logits
-inside the window), and the decline is what keeps it unreachable. The resident verify seat and
-this window are the two ways a round's verify rows run, and a round never mixes them.
+**A speculative round whose verify seat declines hands its rows to the CPU verify's two-row
+`forward_prefill` inside a verify window the session carries, and the resident prefill fails that
+window by name as the first rung of its ladder.** The CPU verify (`mtp_verify_rows`) names the
+session in `mtp_verify_window_active` around its k+1-row prefill; the resident prefill override
+reads it before it binds a region, takes or claims a mirror or touches a recurrent slot, and
+passes the call as `RdecPass.verify_window`, and that pass fails naming the window
+(`rdec_pass_fail`, `ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#resident-pass-hydrate`): the armed lane
+holds no weight plane on the host, so no CPU verify runs on a discrete home. The seat declines
+where it cannot take the round at all - the driver unarmed, no verify seat installed, the
+speculative knob off, a block drafter the plain verify does not step, or a session it holds no
+region for (`rdec_head_seat_region`: another codec, past the cap, superseded, never homed). A
+round past the region's rows (`RdecPass.gap`) or off the recurrent state's position
+(`RdecPass.rewind`, the state forward-only on every rail) fails inside the seat by name
+(`vulkan_resident_verify_gated`; `mtp_rewind_refused_cell` holds the rewind's refusal).
+The window is the session's (`Session.uid`), so a panic inside it strands the window on the
+session that died and every other session's prefill serves as before. Without the window a model
+with no recurrent layer would have its two rows served by the window chain, which leaves the host
+`x_b` rows the CPU verify's classifier reads unwritten; the fail-closed guard for that case stays
+(`mtp_verify_served_panic`: a prefill driver that landed the logits inside the window), and the
+window's refusal is what keeps it unreachable. The resident verify seat is the one way a round's
+verify rows run on a discrete home.
 
 ### The speculative knob gates the carry per step, never the plan {#resident-spec-knob-gate}
 
@@ -226,7 +222,7 @@ lands the carry from its first step: a NextN model with speculation off carries 
 and runs the step a headless model runs. The draft's hidden is the head's own row and lands
 whatever the knob says - the draft command copies it itself wherever the transfer command would
 not (no transfer family, or the knob off) - and a verify with the knob off has no stored row to
-land, so the verify seat declines it to the CPU verify. An attached assistant drafter
+land, so the verify seat declines it and the CPU verify's window fails (`#resident-verify-window`). An attached assistant drafter
 (`#resident-assistant-drafter`) reads the carry every round whatever the knob says: its attach
 arms the landing on a head-less trunk after the load (`vk_rdec_carry_arm` makes `hid_host` and
 sets `RDec.carry`; `xb_dev` is transfer-shared on every model for it), `RDec.carry_assist` holds
@@ -238,10 +234,9 @@ sets `RDec.carry`; `xb_dev` is transfer-shared on every model for it), `RDec.car
 **A device-home session's round runs every seat on the device - the draft, its verify, a rejected
 round's rollback and a continuation's seam row - because the session has no host cache any seat could
 fall back on.** The head's rows live in the region alone: the prompt warm's rows are counted where
-the chain wrote them with no readback (`rdec_prefill_head_rows`), a draft uploads no host row (its
-hydrate start is its own row, its cache pointers null), and the seam the CPU writes for a host-cached
-session runs the draft command at row `pos - 1` instead (`vulkan_resident_seam`), its pick unread and
-counted as no draft. A seat that declines such a session panics by name (`rdec_device_home_guard`),
+the chain wrote them with no readback (`rdec_prefill_head_rows`), a draft uploads no host row, and
+the seam runs the draft command at row `pos - 1` (`vulkan_resident_seam`, every session's: a
+host-cached one's row comes down on a pass), its pick unread and counted as no draft. A seat that declines such a session panics by name (`rdec_device_home_guard`),
 as a declined decode or prefill does. The engine answers whether the installed model's round can run
 so (`gpu_resident_mtp_device_home_`: a verify seat of two rows or more, a recurrent model's rollback
 seat, and the draft's own seat - the head armed, an attached assistant drafter (its draft a command of its own, its verify on

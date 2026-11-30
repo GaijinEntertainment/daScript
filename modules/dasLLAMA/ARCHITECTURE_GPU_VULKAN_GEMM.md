@@ -14,8 +14,8 @@ the prefill window chain that dispatches them (`ARCHITECTURE_GPU_VULKAN.md#vk-pr
 the decode GEMV family's grid codebook buffer
 (`ARCHITECTURE_GPU_VULKAN.md#kq-gemv-grid-buffer`), and the tile probe's shared descriptor set layout (`ARCHITECTURE_GPU_VULKAN.md#khrx-shared-set-layout`);
 the Q8 requant byte store is `ARCHITECTURE_GPU_SHARED_ROWS.md#q8-requant-byte-store`. What a model has to
-fit on the card first is in `ARCHITECTURE_GPU_VULKAN_RESIDENCY.md`; the per-op
-tier's decode-era mechanisms are in `ARCHITECTURE_GPU_VULKAN_DECODE.md`; the GPU
+fit on the card first is in `ARCHITECTURE_GPU_VULKAN_RESIDENCY.md`; the recurrent
+decode mechanisms are in `ARCHITECTURE_GPU_VULKAN_DECODE.md`; the GPU
 backend role table these sections build on stays in `ARCHITECTURE_GPU.md#gpu-backends`.
 
 ### The cm2 tile pick and the coopmat default ladder {#cm2-tile-pick-and-default}
@@ -26,11 +26,11 @@ some number of workgroups; a grid runs in whole waves over the device's SM count
 its k steps at the column's step weight - m 10, l 16, s 5 - since the l column does twice m's work
 in 1.6 times its step (RTX PRO 4500: an m step 1.4 us, an l step 2.24). The whole GEMM takes the
 column of fewer units, a tie to l (E4B's 16384-wide gate l 424 us against m 474, E2B's 6144-wide
-gate l 126 against m 112). Four rules sit ahead of the comparison: a region of 64 rows or fewer takes the s tile (32-row columns - the per-op
-tier's MoE expert-bucket shape, ~32 rows to each of 128 experts a 512-token window), a window of 128 rows or fewer takes m (the l column would run half empty), a GEMM whose m columns fill a quarter of the SMs or fewer takes s (gemma-3-1b's k and v, 8 m tiles on 82 SMs: 805 -> 574 us a window), and a device
+gate l 126 against m 112). Four rules sit ahead of the comparison: a region of 64 rows or fewer takes the s tile (32-row columns - a routed
+window's expert-bucket shape, ~32 rows to each of 128 experts a 512-token window), a window of 128 rows or fewer takes m (the l column would run half empty), a GEMM whose m columns fill a quarter of the SMs or fewer takes s (gemma-3-1b's k and v, 8 m tiles on 82 SMs: 805 -> 574 us a window), and a device
 that reports no SM count takes l and never splits k. Beyond `(d, cnt, sm_count)` the pick reads only
 two values fixed at init - the served mode and `DASLLAMA_CM2_TILE` - so the class the pipeline binds and the tile rule the meta fill
-writes can never disagree; `cnt` is the AVERAGE rows per active region of the dispatch, so one tile serves every region of a per-op MoE schedule. The resident MoE
+writes can never disagree; `cnt` is the AVERAGE rows per active region of the dispatch, so one tile serves every region of a MoE schedule. The resident MoE
 block makes no pick: its device schedule cuts every bucket into s and m pieces by size and
 dispatches both classes per plane (`ARCHITECTURE_GPU_VULKAN_MOE.md#vk-prefill-moe-block`) - the s stamp and
 the e stamp, the m column at the format's k step, keyed `CM2_TC_E` in the class ladders - which a
@@ -260,41 +260,13 @@ loops. The cells are `test_vkd_q8_gemv_ahead` and `test_vkd_q8_gemv_ar_rot` (`te
 
 ### The MoE expert batch arm rides the cm2 tiles through a device-side f16 gather {#cm2-expert-chain}
 
-The per-op tier's expert FFN batch arm has two forms over the same region schedule. The quant
-form takes the CPU's gathered activation image (the engine requantizes the normed rows, then
-copies each bucket row's quants into expert order) and encodes the kq batch tiles. The f16 form
-takes the window's f32 activation rows themselves - one per position - plus the combine's slot
-map, and does the gather on the device: one workgroup per (position, slot) grid entry scatters
+The streamed expert layers' FFN batch arm takes the window's f32 activation rows themselves - one per
+position - plus the combine's slot map, and does the gather on the device: one workgroup per (position, slot) grid entry scatters
 its position's row as f16 into the entry's bucket row, the inverse walk of the combine over the
 same map. Gate and up then run the cm2 decode-in-load tiles over that f16 image, the act writes
 the hidden plane as f16, and down runs the cm2 tiles again - the resident dense chain's
-`pf_gemm_enc` feed, with the region records the quant form already fills. The engine asks the
+`pf_gemm_enc` feed, over the window's region records. The engine asks the
 tier per layer (`moe_gpu_ffn_xf_ok`): the answer is yes only in cm2 mode on a coopmat2 device,
 for a gate/up/down triple whose every format the f16 feed admits (`ARCHITECTURE_GPU_VULKAN_GEMM.md#cm2-tile-pick-and-default`), with the window
-inside the x plane's cap - and on yes it skips its own requant and gather, so the CPU cost of
-the layer's FFN is the routing alone. The f16 form is the combined (`npos > 0`) form only: the
+inside the x plane's cap - and on yes the device's share of the layer costs the CPU the routing alone. The arm is the combined (`npos > 0`) form only: the
 combine is what makes the device-side gather pay, since neither the gathered image nor the bucket rows cross PCIe. Streamed groups take the same arm after the slot bind.
-
-**The shared expert of a qwen2moe-class layer takes the same arm as ONE region over every
-position of the window** - its triple is resident under the shexp mark in the file's own formats (a superblock gate and up
-read the rows' Q8_K image, a q8 pair the Q8_0 one), the slot map is the identity and the combine runs at unit weight, so the host reduce scales its rows by the per-row
-sigmoid gate in the CPU form's order. The CPU form of the same triple costs 582 ms of a 945 ms
-window on Qwen1.5-MoE-A2.7B (`benchmarks/lcpp_bench.das -p 512 --prof`, the Q4_K_M mint, RTX 5060 Ti) - the term the arm moves.
-
-**The per-op attention chain runs the same cm2 flash-attention tile the resident chain runs**
-(`fa_cm2_h64` / `h128`, `ARCHITECTURE_GPU_SHARED_ATTN.md#flash-attn-tile`) when `has_coopmat2_fa` holds - the
-device reports the cm2 flash features (reductions, conversions, per-element ops) AND was created in
-cm2 mode, since a forced mode enables no coopmat2 extension - the fa knob is on, the head size is 64 or 128, and the model's attention is
-not gated - this chain wires neither the h256 stamps nor their gated epilogue, so gated models
-keep the flash-style `at_attn` pass. The tile reads f16 K/V: the chain keeps its f32 roped-k /
-raw-v planes at absolute positions for the host readback the CPU cache store consumes, and
-fills f16 shadows of them with the base-less `tower_clamp_cvt` at the half range (`f16_rows_args`) over the whole attended prefix each window; the fa
-output lands in the same out plane `at_attn` writes, so the requant and `wo` stages never learn which pass ran.
-
-**The per-op attention chain adds a q/k/v projection bias (qwen2moe) in its prep stage.** The
-layer's `[q | k | v]` row uploads to one device buffer per call and binds to `AtPrep`, whose q
-and k passes add their slice (`boff` 0 and `qd`) to each projection element before the norm and
-the rope - where the CPU chain adds it. v has no prep pass of its own, so a biased layer runs a
-third `AtPrep` over the raw v window with the rope half 0 and the norm off - a copy plus bias in
-place (`boff` `qd + kv_dim`) - so the copy into the absolute-position v plane and the host readback both
-carry the bias. A model without the bias runs the two passes with `hasb` 0 and never reads the binding, and the attention-quad rail's `arch_ok` test does not name the bias.

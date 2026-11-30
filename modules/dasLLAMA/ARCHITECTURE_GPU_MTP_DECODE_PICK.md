@@ -23,7 +23,7 @@ or a penalty at temp 0 (`sampler_is_argmax` is the negation) - and the driver ne
 session, because the chain predicts the raw argmax the penalty then rejects. Only a bare argmax
 sampler (temp 0, penalties off) and a caller feeding the argmax directly keep the adaptive chain.
 The winner's embed gather reads the table the host's `embed_row` would (`enc_embed_dev`): the Q8
-linear copy (`MetalEmbedQ8`), the table's K-quant plane in its own format, tied or untied (the
+rows at `emb_q8_off` (`MetalEmbedQ8`), the table's K-quant plane in its own format, tied or untied (the
 `MetalEmbedKqT` stamp of that format), or the fp32 token table in fblob (one row through
 `MetalRowGather` under the embed scale, the plane wrapped zero-copy through `plane_of`). The same gather opens every unchained
 single-row step, off the token `forward()` pokes, and the MTP round's depth-1 chain takes every table

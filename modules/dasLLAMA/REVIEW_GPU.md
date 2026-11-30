@@ -63,7 +63,7 @@ depends on both, and a host-only change reaches no kernel file.
 external-reference evidence (a run's output held to values another implementation recorded)
 whose run is GPU-served - a run, a log, a claim - or changes the text of a Vulkan or CUDA serving
 log line a parity rule reads - the resident driver's `resident driver armed (...)` line, the
-per-op tier's `GPU MoE tier:` report, the `resident override passed a call` line - applies
+`resident override passed a call` line - applies
 `REVIEW_GPU_PARITY.md` too.**
 
 **A diff that makes a GPU backend serve a call, changes a served call's stages, or hands one to the CPU path; lands a
@@ -71,7 +71,7 @@ model family, backend arm or session shape with a batched decode step; calls `cr
 or `moe_gpu_drop_model`; calls or defines a `set_*` or `reset_*` function or an `install_moe_gpu_resident_*`
 declaration in `dasllama/dasllama_core.das`, `dasllama/dasllama_env.das` or a GPU driver file (a
 `dasllama/dasllama_{gpu,metal}*.das` or `dasllama/dasllama_*{vulkan,cuda}*.das` file, or any other `dasllama/` file
-whose code serves only GPU backends); adds an `RdecPass` value; changes `trim_model_planes` or
+whose code serves only GPU backends); adds an `RdecPass` value; changes
 `resident_trim_decline`; adds a model family, weight format or model feature a discrete home serves; allocates device
 memory after the residency plan has sized it; stores into, gathers from or releases a device buffer holding K or V
 rows; adds or changes a resident override (a decode/prefill hook the resident driver registers) or a byte copy of
@@ -243,12 +243,6 @@ exposes - lands the same capability on every other backend that serves that fami
 that weight format at the site the capability reads, in the same change, wherever that backend's API
 offers the operations it uses on any device it supports.** A capability one backend has makes a
 served model's behavior depend on its box. The same path served faster or slower is not a capability.
-
-**A diff that changes how a dev-W resident panel's cache key is built - a dev-W panel is a
-weight plane dequantized once into a device f16 panel - changes both the seed site and the
-lookup site in the same change** - `pf_devw_seed_baked` and `pf_devw_resident_panel` in
-`dasllama/dasllama_metal_prefill.das`. A seed keyed differently from the lookup never hits,
-and every baked site silently re-dequantizes.
 
 **A servability gate in `dasllama/dasllama_metal_shapes.das` never reads process-global
 runtime state - the active kernel backend, a mode toggle - on its mint-time path: such a read

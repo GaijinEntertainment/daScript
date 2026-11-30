@@ -46,7 +46,7 @@ GEMM (`rail_mm16`, the cm2 tile or its KHR twin) over the f16 feed the cm2 route
 one GEMM a site at the region's element offset, no schedule (the body picks the form a site off `TowerFc.f16w`); the
 norms, biases and taps stay the f32 rows of `blob`. Every lane of a FastConformer family needs the f16 feed, the
 conv front's GEMMs riding it: off it (the sdot4 mode) the flavor pick (`vulkan_gigaam_serves_model`, `vulkan_fc_serves_model`)
-refuses, and the load maps the CPU image. A carrier whose block GEMMs hold no f16 declines `quant_mode`.
+fails the load on the Vulkan home asked, naming the feed. A carrier whose block GEMMs hold no f16 declines `quant_mode`.
 
 ### The kq lane on the discrete homes' chain {#vk-tower-fc-kq}
 
@@ -61,7 +61,8 @@ bind carries the format: on a K-quant seat the body binds the site to the member
 (`ARCHITECTURE_GPU_TOWER_RAIL.md#fc-chains`), the chain's tile at the same column decoding the member, and the prefill's K-quant
 cm2 tile - or its KHR twin - decodes the superblocks on the way in, over the f16 feed the cm2 route already converts each
 input into. The lane therefore needs the f16 feed as every lane does: off it (the sdot4 mode) the flavor pick
-(`vulkan_gigaam_serves_model`) refuses, and the load maps the CPU image (`ARCHITECTURE_MEDIA_ASR.md#gigaam-planes`). Every superblock format has its cm2 and KHR tiles, so a member whose tile class
+(`vulkan_gigaam_serves_model`) fails the load on the Vulkan home asked, naming the feed (`tower_flavor_needs`); the knob off or
+no GPU home asked stands it down to the CPU image (`ARCHITECTURE_MEDIA_ASR.md#gigaam-planes`). Every superblock format has its cm2 and KHR tiles, so a member whose tile class
 fails to compile (`vt_fc_kq_tiles_ok`, asked at the chain's three widths) is a device fault: the chain declines `kq_lane`
 naming the carrier's members, and the Vulkan image's encode refuses rather than reach the CPU; a carrier the lane refuses at
 load never reaches the chain.

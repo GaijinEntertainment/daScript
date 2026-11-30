@@ -76,7 +76,8 @@ The text front end's charters - `dasllama_textnorm.das`, `dasllama_textnorm_ru.d
   (`St2GpuDriver`, `register_styletts2_gpu`, `styletts2_gpu_stats(seat)`): six seats - PL-BERT,
   the text encoder, the duration encoder, the duration head, prosody and the decode seat (the
   decoder through the source, the generator and the inverse STFT) - each fed the stage's inputs and answering with its
-  rows or declining; the trace rail keeps the CPU chain, and engage is read from the counters.
+  rows or declining; the trace rail keeps the CPU chain, which a GPU image refuses by name (`st2_cpu_refuse`), and engage
+  is read from the counters.
   The TTS driver fills every seat on every GPU home and both lanes (`ARCHITECTURE_GPU_TOWER_TTS.md#tts-st2-seats`). The carrier also holds each family's DATA - the `KittenFamily` /
   `KokoroFamily` records of `dasllama_tts_types.das`, read from the GGUF's `kitten.*` /
   `kokoro.symbol_*` / `kokoro.voice_langs` metadata by `stage_family_data` - because the image meta serializes them and a

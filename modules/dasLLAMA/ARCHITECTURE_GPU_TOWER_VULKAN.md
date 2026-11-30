@@ -64,8 +64,8 @@ back into the family's state. A front chain is the same shape over the family's 
 from the CPU-windowed frames (`canary_window_frames`, gemma4a's and qwen3a's windowing halves - the
 one host phase every audio chain keeps) and runs the spectrum, the mel, the subsample convs and the
 input projection in one command buffer, so the blocks chain reads the residual rows the front wrote
-and the tail (the projector, the post-norm) stays on the CPU except where a bullet below says
-the chain runs it (the vision tails, the projector tails of gemma4a and of the chat towers). Where a chain and its family part on the seat:
+and the tail (the projector, the post-norm) rides the device too - the vision tails, whisper's post-norm, the projector
+tails of gemma4a, qwen3a (`vulkan_q3a_proj`) and the chat towers; a GPU image's tail the chain does not serve refuses by name (`tower_cpu_refuse`). Where a chain and its family part on the seat:
 
 - **The vision chains** - gemma4v, gemma3v, qwen3v, qwen25v and the gemma4uv embedder - run whole off the image
   planes on both weight lanes, their stems and tails on the device: `ARCHITECTURE_GPU_TOWER_VULKAN_VISION.md#vk-vision-chains`;
@@ -89,8 +89,8 @@ the chain runs it (the vision tails, the projector tails of gemma4a and of the c
   over an f16 slab of the file's f32 weights (3 n_mel padded to 64), conv2 as an im2col into the chain's f16 feed and the q8
   tile over the plane the upload gathers (the f16 lane's arm: `ARCHITECTURE_GPU_TOWER_RAIL.md#whisper-chains`), the biases, GELU and
   position rows off a plane of the stem's own; the residual rows read back into the state and left in the
-  chain's x buffer, which the block loop reads without its upload (`x_ready`). The mel stays on the CPU, and
-  the mul_mm arm keeps the CPU stem. The chat projector tail rides the chain behind the last block
+  chain's x buffer, which the block loop reads without its upload (`x_ready`). The mel stays on the CPU; a
+  device without the cm2 feed fails a whisper-class load by name (`vt_whisper_class_serves`). The chat projector tail rides the chain behind the last block
   (`register_tower_blocks_tail_gpu`, `tower_chat_tail`): the CPU `audio_projector_tail`'s steps at its widths - the pair
   pool and the post-norm (ultravox norms every position, then rms-norms the stacked rows), the projector GEMMs
   off the arm's feed over the q8 projector planes uploaded beside the block records, qwen2a's bias, the swapped
@@ -223,12 +223,13 @@ sizes, past the row cap (`VT_MAX_ENCODE_ROWS`; the canary chain reads the range 
 a weight plane or scratch buffer over `vk_max_storage_range()`, or where the family's constants
 differ from the ones the kernel home stamps (`Q3A_TOK_PER_CHUNK`, qwen3a's 13 positions a chunk;
 `GK_G4A_ATTN_PAST` and `GK_G4A_ATTN_CAP`, gemma4a's 12-row window and cap 50),
-`knob` (`DASLLAMA_VK_TOWER`), `device` where the tier's want (`DASLLAMA_GPU`, read before any
+`knob` where the CPU home is asked (`with_cpu_home_`: every seat stands down, as on Metal), `device` where the tier's want (`DASLLAMA_GPU`, read before any
 device init) or a class declines, where the device has neither tile family the chains ride
 (`vulkan_tower_tiles_on`: cm2, or the KHR tile at subgroup 32; the twin tests skip off it), or for every front where the f16 GEMM feed is off
-(`vulkan_tower_front_route`: the `DASLLAMA_COOPMAT=sdot4` mode - a family whose encode runs a conv front takes its CPU
-image there, its flavor pick asking the feed), `memory` where an allocation fails (the partial
-upload or scratch is released, the CPU chain serves). Each decline is logged once per reason per model.
+(`vulkan_tower_front_route`: the `DASLLAMA_COOPMAT=sdot4` mode - a family whose encode runs a conv front fails its
+load there by name, its flavor pick asking the feed), `memory` where an allocation fails (the partial
+upload or scratch is released). A declined encode serves on the CPU chain for a CPU image alone; a Vulkan
+image's refuses by name (`tower_cpu_refuse`). Each decline is logged once per reason per model.
 Engage is `vulkan_tower_stats` and `vulkan_tower_declines` deltas - the stats count encodes, rows and
 blocks, the front dispatches (`convs`) and qwen3a's device mels (`mels`) - and the bench's image
 and ASR cells print them around their timed turns.
@@ -237,8 +238,8 @@ and ASR cells print them around their timed turns.
 
 `dasllama_vulkan_asr_dec.das` fills the whisper decoder's two hook slots
 (`register_whisper_cross_kv_gpu`, `register_whisper_decode_gpu`) on a build without das_metal, the
-Metal ASR-decoder driver's twin, q8-native: the f32 decoder rail declines `quant_mode` and the CPU
-chain serves it; the CUDA home's seat (`dasllama_cuda_asr_dec`) fills the same slots under the CUDA ask
+Metal ASR-decoder driver's twin, q8-native: the f32 decoder rail is the CPU home's, a GPU home asked
+with it failing the load by name (`load_whisper_model`); the CUDA home's seat (`dasllama_cuda_asr_dec`) fills the same slots under the CUDA ask
 on the same templates' stamps (`dasllama_cuda_classes_asr`). Both chains are shared bodies
 (`ARCHITECTURE_GPU_TOWER_RAIL.md#whisper-decoder`), so the dispatch sequence below is both homes'. The
 decoder attaches once per model, its residency key over the flavored image's decoder pieces and f32 rows
@@ -287,11 +288,10 @@ panics. Engage is the `vulkan_wdec_stats` / `cuda_wdec_stats` deltas (windows, s
 handoffs); the parity instrument is `test_whisper_discrete_twin`.
 
 The decoder's declines (`vulkan_wdec_declines`, `cuda_wdec_declines`), one gate both homes read
-(`wdec_gate`, `WdecDecline`): `knob` (`DASLLAMA_VK_WDEC=0`, or `set_vulkan_wdec(false)` /
-`set_cuda_wdec(false)`), `quant_mode` on the f32 oracle rail (the driver reads the q8 image),
+(`wdec_gate`, `WdecDecline`): `knob` (the CPU home asked), `quant_mode` on the f32 oracle rail (the driver reads the q8 image),
 `flavor` on another home's image, `shape` on a width off the tile's lattice or a head width other
 than the kernel home's `WDEC_HS` (64), `device` where the tier has no device, a class fails to
 build, or a Vulkan device asks a storage-offset alignment the GEMV records' spacing does not keep
 (`vk_rail_view_aligned`), and `memory` where a device or pinned allocation fails. Each is counted at
-the window's claim, where a CPU image's window falls to the CPU chain and a flavored image refuses
-it; mid-window the device owns the self-KV, and a failure there panics.
+the window's claim, where a CPU image's window falls to the CPU chain on the CPU home, a CPU image under the Vulkan ask
+fails naming both homes (`tower_foreign_image`) and a flavored image refuses it; mid-window the device owns the self-KV, and a failure there panics.

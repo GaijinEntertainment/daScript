@@ -90,12 +90,14 @@ Each companion's sections are anchored by topic; a citation spells `<doc>.md#<an
 
 - `ARCHITECTURE_IMAGE_VULKAN.md` - the vulkan lane's mint: the GPU walk inside the streaming save, the job-span view, the
   trimmed lane, the walk's decline
-- `ARCHITECTURE_IMAGE_LEDGER.md` - the image rail's ledgered cases: the assistant drafter's non-image lane and the suite
+- `ARCHITECTURE_IMAGE_SERVING.md` - what a serving image is, the mints that alone convert weight bytes, the converter
+  census the folder gate holds, and the copy a load, an attach and a switch-in make
+- `ARCHITECTURE_IMAGE_LEDGER.md` - the image rail's ledgered cases: the live discrete load and the suite
   cells that mint a model image by design
 - `ARCHITECTURE_CELL_BARS.md` - the kernel cells' bars re-derived from a measured cause, each home's own: the StyleTTS2
   source's noise draw and mixed signal, and the inverse STFT's envelope bar
 - `ARCHITECTURE_IMAGE_GPU_PLANES.md` - the planes a mint bakes for a GPU route: the dev-W f16 panel plane, the tower
-  twin-W plane, a GPU-flavored tower image's device block and the Metal whisper image's decode step baked onto the CPU
+  twin-W plane, a GPU-flavored tower image's device block, the block and the assistant drafters' lane images
 - `ARCHITECTURE_IMAGE.md` - the prepared-image rail, the lattice-only
   per-format plane table both halves of the rail skip around, the
   layout stamp `REVIEW.das` keeps over the byte-placing code, the meta-field tripwire every
@@ -179,14 +181,14 @@ Each companion's sections are anchored by topic; a citation spells `<doc>.md#<an
 - `ARCHITECTURE_GPU_VULKAN_RESIDENCY.md` - what a model has to fit on the card before the driver
   runs - the residency plan, the checkpoints a device-home recurrent stream keeps on the device,
   the token rows' gather off the table's own plane, the GPU-slot marks swap that lets one slot
-  serve many models, the hydrate a call passing to the CPU rails takes first, and the one Vulkan
+  serve many models, the failure a call the driver passes off the device takes, and the one Vulkan
   device every context of a process shares (`ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#vk-shared-device`).
 - `ARCHITECTURE_GPU_VULKAN_LANDING.md` - the token command's logits landing on the transfer queue, and
   the selection landing a sampled stream's step takes in place of its rows.
 - `ARCHITECTURE_GPU_VULKAN_MTP.md` - the NextN draft head the resident driver homes beside the
   trunk: the draft command that steps it, the prompt warm the window chain gives its slab, the
   rollback a rejected device verify takes from the verify command's own copies, the verify
-  window a declined verify seat runs the CPU verify in, and the speculative knob's per-step
+  window a declined verify seat's CPU verify fails in, and the speculative knob's per-step
   gate on the carry; the assistant drafter beside a head-less trunk
   (`ARCHITECTURE_GPU_VULKAN_MTP.md#resident-assistant-drafter`), and the seams a block drafter rides it through (`#resident-block-caps`).
 
@@ -201,18 +203,14 @@ Each companion's sections are anchored by topic; a citation spells `<doc>.md#<an
 - `ARCHITECTURE_GPU_VULKAN_POOL.md` - the whole-model driver's hot expert pool: the slots a routed
   layer's hottest experts hold beside the mirror, the decode step's DMA fill of its misses, a
   prompt window's pool prefix, and the decode meet's window over the pool.
-- `ARCHITECTURE_GPU_VULKAN_DECODE.md` - the per-op tier's decode era - the decode attention block
-  over per-layer K/V mirrors, the whole-token decode span, the deltanet decode step's per-session
-  resident state, and the whole-model driver's hybrid token command and prefill (recurrent
-  layers, gated attention, partial rotary, the prefill-to-decode state handoff).
+- `ARCHITECTURE_GPU_VULKAN_DECODE.md` - the deltanet decode step's per-session resident state, and
+  the whole-model driver's hybrid token command and prefill (recurrent layers, gated attention,
+  partial rotary, the prefill-to-decode state handoff).
 - `ARCHITECTURE_GPU_VULKAN_STREAM.md` - the streamed expert layers: the prefill GPU/CPU split of
   a layer whose stacks live on the host, the per-expert chain its GPU head runs - an expert a
   transfer submit and a compute submit waiting its own copy - the pinned stacks in the device
   layout the host reads through row-major kernels, the streamed slot as a ring of experts, and
   the expert cache whose misses read off the lane on demand.
-- `ARCHITECTURE_GPU_VULKAN_PEROP.md` - the per-op tier's dense FFN rail: a dense layer's FFN triple on the dense rail
-  and the decode row it runs on the device; the attention-quad chain's gemma decline
-  (`ARCHITECTURE_GPU_VULKAN_PEROP.md#perop-attn-gemma`).
 
 - `ARCHITECTURE_GPU_VULKAN_MOE.md` - the resident driver's routed block in its two eras - the MoE
   block of the prefill window with its Q8-fed chain, and the whole-model driver's MoE token

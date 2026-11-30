@@ -80,8 +80,8 @@ provenance (`ARCHITECTURE_MEDIA_VISION.md#vision-charters`).
   quantize fine at 0.007 x rms, and a float-activation q8 GEMM wins nothing on these
   compute-bound shapes since the CPU speedup IS the int8xint8 dot). It stages every GEMM
   f32-in-blob at the served padded widths (`ARCHITECTURE_MEDIA_TOWER.md#tower-padded-widths`) whatever the file's element type, and
-  bakes the halfword twin (`ARCHITECTURE_IMAGE_GPU_PLANES.md#image-tower-twin-plane`) when the block and merger GEMMs
-  share one halfword type; the Metal tower serves stem, blocks and merger tail off `s.x0`
+  holds them as halfwords on a GPU home's image (`ARCHITECTURE_IMAGE_GPU_PLANES.md#image-tower-twin-plane`) when the
+  block and merger GEMMs share one halfword type; the Metal tower serves stem, blocks and merger tail off `s.x0`
   through `register_qwen25v_gpu`.
 - **`dasllama_vision_embedder.das`** - the vision carrier: `VisionEmbedder` / `VisionState`, the
   `AsrModel` shape for vision - one union through every seam, the family sniffed from the mmproj

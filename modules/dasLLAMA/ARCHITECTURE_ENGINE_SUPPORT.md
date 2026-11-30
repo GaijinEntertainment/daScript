@@ -154,9 +154,8 @@ the GPU tier is not armed each device form is a skipped cell of its own. The CPU
 `cpu_quant_form` reference, load only where a device form ran; a CPU form whose cells stand alone (`cpu_cells_form`)
 loads on every box, so a CPU file's cells on a block keep running on a box with no discrete home. A CPU form's load
 knobs - the load mode, the uncached loader, the NextN head file pinned for the load (`mtp_head`), the kernel backend
-pinned for the load and its cells (`backend`), the K-quant native switches set for the load (`kq_native`: `kept`, `on`,
-`on_q40` with the native Q4_0 planes, `off`) - make CPU forms differing in any of them separate loads, and a pinned or
-K-quant form answers no device form. The body sees a CPU load once a codec the device forms armed, and `form.alone`
+pinned for the load and its cells (`backend`), the f32 weight scale (`wscale_f32`), the IQ3_S serving mode
+(`iq3s_serve`) - make CPU forms differing in any of them separate loads, and a pinned form answers no device form. The body sees a CPU load once a codec the device forms armed, and `form.alone`
 holds on one pass a load, so a cell that stands alone runs once a block. A device form marked `drops_device` holds the
 driver armed up to its one drop cell (`device_drop_cell`), run last. The block accounts for every form it was asked:
 each form, and the parity row's form where the knob is on, reaches the body or skips loudly, else the block fails naming
@@ -205,11 +204,11 @@ for a form - a function of the form's name, empty where the box serves it - make
 its own (`skip_cell`), named the file, the form and the reason, and leaves it out of the list, so its load never starts.
 The translate area's forms are `translator_form`'s (`tests/test_nmt.das`), each answering the facade's `Translator`: a
 Bergamot student minted in memory on the exact lane (`f32`), on the q8 lane (`q8`), on the q8 lane with its classifier
-zeroed (`q8_cls_zeroed`, the q8 cell's control) and on the q8 lane as the copy the build's translation seat serves
-(`device`), or loaded as the facade loads it (`image`, `image_f32`). The device form's cells pin the seat on; the q8
-form's cell that keeps the CPU chain's lines pins it off, and the compare of the two follows the block. The seat holds
-one student at a time, so the cell that swaps it between two files runs in nested blocks: en-ru's block is called from
-ru-en's device form, and after ru-en's block where that form did not run.
+zeroed (`q8_cls_zeroed`, the q8 cell's control) and as the q8 lane's image of the home the build's translation seat
+serves (`device`, staged and minted for that home), or loaded as the facade loads it (`image`, `image_f32`). The q8
+form's cell that keeps the CPU chain's lines runs on the CPU home (`with_nmt_cpu_home`), and the compare of the two
+follows the block. The seat holds one student at a time, so the cell that swaps it between two files runs in nested
+blocks: en-ru's block is called from ru-en's device form, and after ru-en's block where that form did not run.
 
 The vision area's tower blocks answer the vision carrier, `VisionEmbedder`, each family's form loader beside its
 block (`gemma3v_form`, `gemma4v_form`, `gemma4uv_form`, `qwen3v_form`, `qwen25v_form`); the form names are
@@ -273,8 +272,8 @@ that load each file cannot drift apart. The llama2.c `stories15M.bin` checkpoint
 `load_checkpoint` (27 loads in 10 test files, under a second in all), outside the blocks: in an area `GGUF_ONLY_AREAS`
 lists - `llm`, whose `.bin` names are checkpoints - the check drops every `.bin` site, so a checkpoint load there is not
 a site. No test file is exempt: every finding fails the gate. The same gate's `check_cell_pins` holds the fixture cell
-modules (`tests/_*_cells.das`) to no call that pins, clears or re-pins the kernel backend or the K-quant native knob,
-since both are a property of the form's load; `check_census_resets` (`check_census_resets_in`) holds every tests file
+modules (`tests/_*_cells.das`) to no call that pins, clears or re-pins the kernel backend, a property of the form's
+load; `check_census_resets` (`check_census_resets_in`) holds every tests file
 but `tests/_kernel_census.das` to no direct call of an engine census reset (`CENSUS_RESETS`), which would drop the
 dispatches the process's census has not folded yet; `check_tests_placed` holds every test file to a run list of
 `run.das` - an area of `area_tests`, a model-free or kernel suite of `suite_files` (`PLACED_SUITES`), or

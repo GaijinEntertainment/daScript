@@ -149,20 +149,17 @@ Mode       Resident              Throughput
 =========  ====================  ====================================================
 ``fp32``   544 MB                prefill 905 t/s, gen 170 t/s — the token-exact reference
 ``q8``     7 MB (+175 MB map)    prefill 2260 t/s, gen 441 t/s — the everyday choice
-``q4_0``   187 MB                prefill 281 t/s, gen 273 t/s — the legacy requant tier
 =========  ====================  ====================================================
 
 The q8 heap number is small because a q8 load rides the mmap'd *prepared
 image* minted beside the GGUF on the first load — the OS pages the weight
 planes in on demand, and later loads take milliseconds. ``DASLLAMA_IMAGE=0``
-disables the cache; fp32 and q4_0 requant from the GGUF on the heap.
+disables the cache. fp32 keeps no image: it widens every weight from the GGUF
+onto the heap at each load, the exact reference other forms are measured against.
 
 Generation is bandwidth-bound, so between fp32 and q8 smaller weights are also
-faster. ``q4_0`` is the legacy requant tier — it squeezes *this* f32/q8 load
-down to 4-bit blocks on the portable dot, batched prefill and batched decode
-included, so it is the smallest footprint, not the fastest path. For small *and* fast, prefer a
-K-quant / mxfp4 / Q4_0 GGUF (Q4_K_M / Q5_K_M / Q6_K): under ``QuantMode.q8``
-those files keep their native 4-6 bit planes on the same fast rails, so both
+faster. For small *and* fast, prefer a K-quant / mxfp4 / Q4_0 GGUF
+(Q4_K_M / Q5_K_M / Q6_K): under ``QuantMode.q8`` those files keep their native 4-6 bit planes on the same fast rails, so both
 phases stay at full speed with a q4-class footprint.
 
 The load's two caches

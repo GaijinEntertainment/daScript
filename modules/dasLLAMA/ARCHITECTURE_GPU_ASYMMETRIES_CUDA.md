@@ -136,12 +136,12 @@ prefill, the MXFP4 expert pieces on the FP4 tensor rung, the nv4 nibble decode, 
   its driver sizes the shared-memory split, its hazard rail overlaps independent dispatches with no marks, and its front
   hands its rows to the blocks through the host.
 - **The CUDA home takes its window chain's planes when the driver arms; the Vulkan home takes its own at the first window** (`crd_pf_setup` from `cud_rdec_upload_norms`, `ARCHITECTURE_ENGINE_MEMORY.md#cuda-window-planes-at-arm`): a CUDA drafter attached later checks its own room against a card already holding the window's planes, and a window whose planes found no room refuses by name (`crd_pf_ready`), where Vulkan's `pf_setup` allocates inside the first prefill. `set_cuda_window_fault_` is the CUDA-only test seat that reads the planes as missing at every arm until pinned back, answering the value it replaced; `cuda_window_planes_held` is its witness. `set_cuda_head_warm_fault_` is its twin for the NextN head's prompt-warm planes, `cuda_head_warm_declined` the witness.
-- **The CUDA tower serves the vision, the audio and the TTS families; the translation seats stay the Vulkan tower's**
+- **The CUDA home serves the vision, the audio, the TTS and the translation families**
   (`dasllama_cuda_tower`: gemma3v, gemma4v, gemma4uv, qwen3v, qwen25v - `ARCHITECTURE_GPU_TOWER_VULKAN_VISION.md#vk-vision-chains`;
   the audio and ASR-decoder seats from the home each family's row of `CUDA_AUDIO_HOMES` names, every row the CUDA home's -
-  `ARCHITECTURE_GPU_TOWER_RAIL.md#rail-audio-installs`; the TTS seats from the driver both discrete homes instantiate). A process serving a translation tower beside the CUDA home
-  holds both APIs - the Vulkan device armed for that tower, the CUDA context for the rest - and the Vulkan tower's vision
-  seats stand down there (`vulkan_tower_install_vision` is the Vulkan home's installer,
+  `ARCHITECTURE_GPU_TOWER_RAIL.md#rail-audio-installs`; the TTS seats from the driver both discrete homes instantiate; the
+  translation driver `dasllama_cuda_nmt`, `ARCHITECTURE_TRANSLATE.md#nmt-device-homes`). Under the CUDA ask the Vulkan
+  tower's vision seats stand down (`vulkan_tower_install_vision` is the Vulkan home's installer,
   `ARCHITECTURE_GPU_TOWER.md#tower-reach`). The CUDA tower keeps no hazard rail and no descriptor sets (the `cud_`
   rail's launches are stream-ordered), carries no per-role GPU profile on its vision and audio chains (their encode is
   timed by the lane probe's wall; its TTS seats keep every home's ledger), declines no tile family (one feed, cm2), and takes its
@@ -243,8 +243,8 @@ formats and on a 2B model's Q8_0 planes, narrow or small, whose turn is not wait
 **The round is the drafter's pass and the verify command on one stream under one wait, the recurrent commit beside the pass on a second.**
 The pass (`dasllama_cuda_dflash`) stamps the templates Metal stamps (`GkDflashConv`, `GkDflashQkn`, `GkDflashAttnTile`,
 `GkDflashAttnMerge`, `GkDflashTopk`, `GkDflashWalk`), runs its weight sites through the token chain's GEMV leaves in each plane's own format
-(`cud_rows_gemv`), and ends in the device selector - the top-k, then the walk over the two codebooks uploaded in the CPU form
-(`dflash_device_stats().walked`; `set_dflash_device_selector` lands the lists for the host's walk, the reference the device walk is held to).
+(`cud_rows_gemv`), and ends in the device selector - the top-k, then the walk over the two codebooks copied up from the image's book planes
+(`dflash_device_stats().walked`; a sampled round's draw too, off the stream's LCG state under `SOFT` - its candidates, q and stepped state land behind the picks and no logits leave, `dflash_device_stats().soft`; `set_dflash_device_selector` lands the lists for the host's walk, and a sampled round's logits, the reference the device walk is held to; a selector the walk has no form for - a per-tensor-scaled codebook, a rank past the staged row - fails the attach naming it, `df_walk_why`).
 Where the round lets the pass hold, nothing waits it: its drafts - the walk's picks, or a selector-less file's one candidate a row - are
 copied on the device into the verify's in block (`cud_rdec_verify_dev_ids`), the verify's wait covers both, and the verify seat lands the
 drafts ahead of its walk (`rdec_held_drafts`). The verify lands every row's pick and no logits, and the host walks the picks for the count
