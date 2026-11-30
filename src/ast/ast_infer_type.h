@@ -130,7 +130,8 @@ namespace das {
             vector<uint32_t> candidates;
             for ( auto & [argIndex, positions] : byArgument ) {
                 auto passType = argIndex<types.size() ? types[argIndex] : nullptr;
-                if ( !passType || passType->baseType!=Type::tStructure || !passType->structType ) {
+                if ( passType && passType->baseType!=Type::tStructure && !passType->isAutoOrAlias() ) continue;
+                if ( !passType || !passType->structType ) {
                     candidates.insert(candidates.end(), positions.begin(), positions.end());
                     continue;
                 }
