@@ -72,6 +72,17 @@ class CuDflashWalk : GkDflashWalk {
     }
 }
 
+//! the sampled walk (`GkDflashWalk` under `SOFT`): each position's draw from its candidates' softmax at `temp`, its q in `qo`
+[cuda_dispatch(name = "dflash_walk_soft_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class CuDflashWalkSoft : GkDflashWalk {
+    override SOFT = true
+
+    [cuda_kernel(local_size_x = 256, name = "dflash_walk_soft_cls_cuda")]
+    def run {
+        walk_body()
+    }
+}
+
 //! the top-k's merge stage (`GkDflashTopk`): a workgroup a row over its slices' lists
 [cuda_dispatch(name = "dflash_topk_merge_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
 class CuDflashTopkMerge : GkDflashTopk {

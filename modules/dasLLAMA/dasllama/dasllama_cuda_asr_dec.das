@@ -29,7 +29,6 @@ require dasllama/dasllama_cuda_tower_whisper   // cuda_tower_enc_out, cuda_audio
 require dasllama/dasllama_whisper
 require dasllama/dasllama_asr_dec_chains
 
-var private g_cud_wd_on = true
 var private g_cud_wd_declines = GpuDeclineCounter(home = "cuda")
 var private g_cud_wd_windows = 0l
 var private g_cud_wd_handoffs = 0l   //! cross-KV windows whose encoder rows came device to device off the tower's plane
@@ -72,26 +71,19 @@ var private @scratch @exact_size g_cud_wd_rows : array<float>   //! the step's e
 var private g_cud_wd_logits_row = 0u   //! the logits record's activation block, staged for its upload
 
 let private CUD_WD_PIECE = "cu.wdec"   //! the whisper decoder's q8 pieces' prefix, in the encoder tower's device block
+let private CUD_WD_WQ = "cu.wdec.wq"   //! its quants piece, the token table's rows among them
+let private CUD_WD_WS = "cu.wdec.ws"   //! its halfword scales piece
 
-//! Engage / decline counters: `windows` served, `steps` batches, `tokens` rows, `declines` all but the knob's (policy), `handoffs` windows off the tower's device rows.
-def cuda_wdec_stats : tuple<windows : int64; steps : int64; tokens : int64; declines : int64; handoffs : int64> {
-    let policy = (g_cud_wd_declines.counts?["{WdecDecline.knob}"] ?? 0l)
-    return (windows = g_cud_wd_windows, steps = g_cud_wd_steps, tokens = g_cud_wd_tokens, declines = g_cud_wd_declines.total - policy, handoffs = g_cud_wd_handoffs)
-}
+//! Engage / decline counters: `windows` served, `steps` batches, `tokens` rows, `declines` every decline, `handoffs` windows off the tower's device rows.
+def cuda_wdec_stats : tuple<windows : int64; steps : int64; tokens : int64; declines : int64; handoffs : int64>
+    => (windows = g_cud_wd_windows, steps = g_cud_wd_steps, tokens = g_cud_wd_tokens, declines = g_cud_wd_declines.total, handoffs = g_cud_wd_handoffs)
 
 //! The declines-by-reason table (a copy), keyed by `WdecDecline` value names.
 def cuda_wdec_declines : table<string; int64> => <- clone_to_move(g_cud_wd_declines.counts)
 
-//! Test A/B seat: pin the ASR-decoder driver on / off in-process.
-def set_cuda_wdec(on : bool) {
-    g_cud_wd_on = on
-}
-
-def cuda_wdec_on : bool => g_cud_wd_on
-
 [cold_path]
 def private cud_wd_decline(why : WdecDecline) : bool {
-    let words = wdec_decline_words(why, "CUDA", "the decoder knob is off (set_cuda_wdec(false))", CUT_DECLINE_WORDS_DEVICE, CUT_DECLINE_WORDS_MEMORY)
+    let words = wdec_decline_words(why, "CUDA", CUT_DECLINE_WORDS_DEVICE, CUT_DECLINE_WORDS_MEMORY)
     return g_cud_wd_declines |> note("the whisper decoder", "{why}", "the decoder leaves the device - a CPU image decodes on the CPU chain, a CUDA image refuses: {words}")
 }
 
@@ -167,8 +159,8 @@ def private cud_wd_build(w : WhisperModel; key : uint64) : bool {
     let rows = rail_site_rows(rl, RailSite.cross, ta)
     var t & = r.t
     t.key = key
-    cut_put_piece(t, t.wq, w.enc, "{CUD_WD_PIECE}.wq")
-    cut_put_piece(t, t.ws, w.enc, "{CUD_WD_PIECE}.ws")
+    cut_put_piece(t, t.wq, w.enc, CUD_WD_WQ)
+    cut_put_piece(t, t.ws, w.enc, CUD_WD_WS)
     var inscope norm_rows <- wdec_norm_rows(w, r.g)
     cut_grow(t, t.norms, long_length(norm_rows) * 4l)
     cut_grow(t, t.sched, r.g.meta_bytes)
@@ -214,7 +206,9 @@ def private cuda_whisper_cross_kv(w : WhisperModel; var ds : DecoderState; enc_o
     let uid = wdec_uid(ds)
     g_cud_wd_window_live = false
     ds.gpu_kv_gen = 0l
-    return false if (!wdec_gate(w, g_cud_wd_on, TowerDev.cuda, $(why : WdecDecline) => cud_wd_decline(why)))
+    return false if (!wdec_gate(w, !cpu_flavor_pinned(), TowerDev.cuda, $(why : WdecDecline) {
+        return (why == WdecDecline.flavor && tower_foreign_image(TowerDev.cuda, "the whisper decoder", w.enc.dev_backend, cuda_tower_on())) || cud_wd_decline(why)
+    }))
     return cud_wd_decline(WdecDecline.device) if (!cuda_tower_arms())
     cud_bind()
     return false if (!cud_wd_attach(w))
@@ -261,24 +255,31 @@ def private cuda_whisper_decode(w : WhisperModel; var ds : DecoderState; toks : 
     return true
 }
 
-//! whisper's CUDA device block (`#tower-dev-block`): the encoder tower's pieces, then the decoder's q8 regions gathered
+//! whisper's CUDA device block (`#tower-dev-block`) off the GEMMs' source form `src`: the encoder tower's pieces, then the
+//! decoder's q8 regions (`src.xq` / `src.xs16`)
 [cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
-def private cuda_whisper_bake(w : WhisperModel; var b : TowerDevBuild) : bool {
-    cuda_audio_tower_bake_into(w.enc, b)
+def private cuda_whisper_bake(w : WhisperModel; src : TowerSrc; var b : TowerDevBuild) : bool {
+    cuda_audio_tower_bake_into(w.enc, src, b)
     var inscope regions <- wdec_regions(w)
-    tower_bake_q8(b, CUD_WD_PIECE, w.dqblob, w.dqscales, regions)
+    tower_bake_q8(b, CUD_WD_PIECE, src.xq, src.xs16, regions)
     return true
 }
 
-//! whisper's CUDA chains serve the encoder's lane (`q8`, else exact beside the q8 decoder): the encoder's chains on the armed home and the decoder's knob on
+//! whisper's CUDA chains serve the encoder's lane (`q8`, else exact beside the q8 decoder) on the armed home
 def private cuda_whisper_serves_model(q8 : bool) : bool
-    => (g_cud_wd_on || cut_flavor_refused("whisper", "the decoder knob is off (set_cuda_wdec(false))")) && cut_whisper_class_serves("whisper", q8)
+    => cut_whisper_class_serves("whisper", q8)
 
-//! the CUDA home's whisper decoder seats - the cross-KV and decode hooks - and the whisper flavor
+//! the token-table rows off the CUDA image's decoder pieces (`whisper_te_rows_halves`): the table's one copy
+def private cuda_whisper_te_rows(w : WhisperModel; toks : int const?; n : int64; var dst : float?) {
+    whisper_te_rows_halves(w, CUD_WD_WQ, CUD_WD_WS, toks, n, dst)
+}
+
+//! the CUDA home's whisper decoder seats - the cross-KV, decode and token-table hooks - and the whisper flavor
 [arch(at = "../ARCHITECTURE_GPU_TOWER_RAIL.md#rail-audio-installs")]
 def cuda_whisper_install_decoder {
     register_whisper_cross_kv_gpu(@@cuda_whisper_cross_kv)
     register_whisper_decode_gpu(@@cuda_whisper_decode)
+    register_whisper_te_rows_gpu(TowerDev.cuda, @@cuda_whisper_te_rows)
     register_whisper_flavor(TowerDev.cuda, @@cuda_whisper_serves_model, @@cuda_whisper_bake)
 }
 

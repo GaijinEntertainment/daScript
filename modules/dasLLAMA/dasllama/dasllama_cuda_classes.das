@@ -302,17 +302,6 @@ class CuPleActF32 : GkPleAct {
     }
 }
 
-//! the token-table gather off an F32 / F16 / BF16 table's exact f32 rows (`EmbGatherT` under `WF`)
-[cuda_dispatch(name = "emb_gather_f32_cls", grid = "wgs", params = "wgs : int64")]
-class CuEmbGatherF32 : EmbGatherT {
-    override WF = true
-
-    [cuda_kernel(local_size_x = 256, name = "emb_gather_f32_cls_cuda")]
-    def run {
-        emb_body()
-    }
-}
-
 //! the classifier tail's epilogue on the template both homes stamp (`GkClsEpilogue`), an invocation a logit
 [cuda_dispatch(name = "cls_epi", grid = "wgs", params = "wgs : int64")]
 class CuClsEpilogue : GkClsEpilogue {
@@ -1945,15 +1934,15 @@ def cud_gu_n_enc(var s : void?; bufs : uint64 const[8]; var pc : GuNArgs; wgs : 
     }
 }
 
-//! the router GEMV over `pc.ncols` columns (0 or 1 = one row) in tiles of GEMV_COL_TILE: `bf16` the bf16 rows' stamp (`hw` its
+//! the router GEMV over `pc.ncols` columns (0 or 1 = one row) in tiles of GEMV_COL_TILE: `f16` the f16 rows' stamp (`hw` its
 //! halfword walk), else the f32 rows'
 [arch(at="../ARCHITECTURE_GPU_VULKAN_NROW.md#nrow-col-tiles")]
-def cud_router_enc_cols(bf16 : bool; var s : void?; bufs : uint64 const[4]; var pc : GkRouterArgs; ne : int64; hw : bool = false) {
+def cud_router_enc_cols(f16 : bool; var s : void?; bufs : uint64 const[4]; var pc : GkRouterArgs; ne : int64; hw : bool = false) {
     each_col_tile(pc, max(pc.ncols, 1u), GEMV_COL_TILE) $ {
-        if (bf16 && hw) {
-            enc_router_gemv_bf16_hw_cls(s, bufs, pc, ne)
-        } elif (bf16) {
-            enc_router_gemv_bf16_cls(s, bufs, pc, ne)
+        if (f16 && hw) {
+            enc_router_gemv_f16_hw_cls(s, bufs, pc, ne)
+        } elif (f16) {
+            enc_router_gemv_f16_cls(s, bufs, pc, ne)
         } else {
             enc_router_gemv_cls(s, bufs, pc, ne)
         }
@@ -5024,19 +5013,6 @@ class CuF16GemmCm2 : F16GemmCm2T {
     }
 }
 
-//! bf16 rows widened by their bit shift and stored f16 (saturated at the half range), on the template both homes stamp
-//! (`GkClampRows`): the E-series projection's f16 panel, written once at the seat
-[cuda_dispatch(name = "ple_bf16_cvt_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
-class CuPleBf16Cvt : GkClampRows {
-    override OUT16 = true
-    override BF16IN = true
-
-    [cuda_kernel(local_size_x = 256, name = "ple_bf16_cvt_cls_cuda")]
-    def run {
-        clamp_rows_body()
-    }
-}
-
 //! `FaMmaCuT` serves heads 512 and 256 on one block shape, these constants: another tile makes them its template constants and
 //! stamps it (`REVIEW_GPU_KERNEL_CLASSES.md`)
 let FMC_KEYS = 32u      //! the keys a step
@@ -5515,30 +5491,29 @@ class CuRouterGemv : RouterGemvT {
     }
 }
 
-//! the router GEMV (`RouterGemvT`) over the bf16 rows read as bf16 pairs, one word a step (the E-series pre-step's projection,
-//! its own rows on the device)
-[cuda_dispatch(name = "router_gemv_bf16_cls", grid = "ne", params = "ne : int64")]
-class CuRouterGemvBf16 : RouterGemvT {
+//! the router GEMV (`RouterGemvT`) over the f16 rows read as f16 pairs, one word a step (the E-series pre-step's projection,
+//! the image's rows on the device)
+[cuda_dispatch(name = "router_gemv_f16_cls", grid = "ne", params = "ne : int64")]
+class CuRouterGemvF16 : RouterGemvT {
     typedef KT = uint
     typedef XT = float
     override VW = 2u
-    override BF16 = true
 
-    [cuda_kernel(local_size_x = 256, name = "router_gemv_bf16_cls_cuda")]
+    [cuda_kernel(local_size_x = 256, name = "router_gemv_f16_cls_cuda")]
     def run {
         router_body()
     }
 }
 
-//! the router GEMV stamp (`RouterGemvT`) over the bf16 rows a halfword a lane, for an odd dim or base: a row then starts mid-word,
+//! the router GEMV stamp (`RouterGemvT`) over the f16 rows a halfword a lane, for an odd dim or base: a row then starts mid-word,
 //! off the pairs' word grid
-[cuda_dispatch(name = "router_gemv_bf16_hw_cls", grid = "ne", params = "ne : int64")]
-class CuRouterGemvBf16Hw : RouterGemvT {
+[cuda_dispatch(name = "router_gemv_f16_hw_cls", grid = "ne", params = "ne : int64")]
+class CuRouterGemvF16Hw : RouterGemvT {
     typedef KT = uint16
     typedef XT = float
-    override BF16 = true
+    override F16 = true
 
-    [cuda_kernel(local_size_x = 256, name = "router_gemv_bf16_hw_cls_cuda")]
+    [cuda_kernel(local_size_x = 256, name = "router_gemv_f16_hw_cls_cuda")]
     def run {
         router_body()
     }
@@ -6087,6 +6062,103 @@ class CuCat2 : GkCat2 {
     [cuda_kernel(local_size_x = 256, name = "cat2_cls_cuda")]
     def run {
         cat2_body()
+    }
+}
+
+//! the wide residual's opening copies (`GkHcInit`, the template every home stamps)
+[cuda_dispatch(name = "hc_init_cls", grid = "wgs", params = "wgs : int64"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command")]
+class CuHcInit : GkHcInit {
+    [cuda_kernel(local_size_x = 256, name = "hc_init_cls_cuda")]
+    def run {
+        hc_init_body()
+    }
+}
+
+//! the grouped rms of the wide rows, a workgroup a stream row (`GkHcNorm`)
+[cuda_dispatch(name = "hc_norm_cls", grid = "wgs", params = "wgs : int64")]
+class CuHcNorm : GkHcNorm {
+    [cuda_kernel(local_size_x = 256, name = "hc_norm_cls_cuda")]
+    def run {
+        hc_norm_body()
+    }
+}
+
+//! the mixer's low-rank row activated and requantized (`HcLoRqT`, the template both discrete homes stamp)
+[cuda_dispatch(name = "hc_lo_rq_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class CuHcLoRq : HcLoRqT {
+    [cuda_kernel(local_size_x = 256, name = "hc_lo_rq_cls_cuda")]
+    def run {
+        rq_body()
+    }
+}
+
+//! the mixer's tail into the block input rows (`GkHcMix`)
+[cuda_dispatch(name = "hc_mix_cls", grid = "wgs", params = "wgs : int64")]
+class CuHcMix : GkHcMix {
+    [cuda_kernel(local_size_x = 256, name = "hc_mix_cls_cuda")]
+    def run {
+        hc_mix_body()
+    }
+}
+
+//! the scatter into the streams (`GkHcCombine`), its MoE arm on: a routed layer's output row is the host's routed sum in `acc`
+//! plus the shared expert's row at its gate
+[cuda_dispatch(name = "hc_comb_cls", grid = "wgs", params = "wgs : int64")]
+class CuHcCombine : GkHcCombine {
+    override MOE = true
+
+    [cuda_kernel(local_size_x = 256, name = "hc_comb_cls_cuda")]
+    def run {
+        hc_combine_body()
+    }
+}
+
+//! the n-gram side input's gate on the discrete homes' ring (`PleGateRingT`)
+[cuda_dispatch(name = "ple_gate_cls", grid = "wgs", params = "wgs : int64")]
+class CuPleGate : PleGateRingT {
+    [cuda_kernel(local_size_x = 256, name = "ple_gate_cls_cuda")]
+    def run {
+        ple_gate_body()
+    }
+}
+
+//! the side input's landing on the discrete homes' ring (`PleConvRingT`)
+[cuda_dispatch(name = "ple_conv_cls", grid = "wgs", params = "wgs : int64")]
+class CuPleConv : PleConvRingT {
+    [cuda_kernel(local_size_x = 256, name = "ple_conv_cls_cuda")]
+    def run {
+        ple_conv_body()
+    }
+}
+
+//! the verify rows' normed gated rows into the conv ring (`PleCommitT`)
+[cuda_dispatch(name = "ple_commit_cls", grid = "wgs", params = "wgs : int64")]
+class CuPleCommit : PleCommitT {
+    [cuda_kernel(local_size_x = 256, name = "ple_commit_cls_cuda")]
+    def run {
+        ple_commit_body()
+    }
+}
+
+struct HcLoF16Args {
+    nelem : uint
+    inv_hc : float
+}
+
+//! the window mixer's low-rank rows activated as the up GEMM's f16 feed, CUDA-only (the Vulkan window feeds its q8 GEMM): silu(lo / hc),
+//! an element an invocation
+[cuda_dispatch(name = "hc_lo_f16_cls", grid = "wgs", params = "wgs : int64")]
+class CuHcLoF16 {
+    @ssbo @binding = 0 @readonly src : array<float>
+    @ssbo @binding = 1 outh : array<float16>
+    @kargs pa : HcLoF16Args
+
+    [cuda_kernel(local_size_x = 256, name = "hc_lo_f16_cls_cuda")]
+    def run {
+        let e = gl_GlobalInvocationID.x
+        if (e < pa.nelem) {
+            outh[e] = half_sat(silu_f32(src[e] * pa.inv_hc))
+        }
     }
 }
 

@@ -44,7 +44,7 @@ def private cut_aud_drop_pending {
     g_cut_aud_pend_bytes = 0l
 }
 
-//! the stem's pending rows landed in the encoder state's `x` (the CPU block loop reads them); nothing pending after it
+//! the stem's pending rows landed in the encoder state's `x`; nothing pending after it
 def private cut_aud_flush {
     return if (g_cut_aud_pend_bytes == 0l)
     cut_dtoh(unsafe(reinterpret<void?>(g_cut_aud_pend_ptr)), g_cut_aud.x.dev, g_cut_aud_pend_bytes)
@@ -52,7 +52,7 @@ def private cut_aud_flush {
     cut_aud_drop_pending()
 }
 
-//! a decline after the stem served: the stem's rows land in `s.x` first, since the CPU block loop reads them
+//! a decline after the stem served: the stem's rows land in `s.x`, then the decline counts
 def private cut_aud_flush_decline(why : TowerDecline) : bool {
     cut_aud_flush()
     return cut_decline(g_cut_aud, why)
@@ -242,7 +242,7 @@ def private cut_aud_blocks(t : AudioTower; var s : EncoderState; npos : int64; l
     return cut_served(r, r.x.dev, s.x, bx, npos, nl)
 }
 
-//! the blocks, with the projector tail behind where `tower_ct_shape_ok` admits it; answers which served, so the CPU tail runs exactly when the device's did not
+//! the blocks, with the projector tail behind where `tower_ct_shape_ok` admits it; answers which served, so the CPU tail - which a GPU image refuses - runs exactly when the device's did not
 [hot_path]
 def private cuda_audio_tower_blocks_tail(t : AudioTower; var s : EncoderState; npos : int64) : TowerTailServed {
     var ct = TowerChatTail()
@@ -268,15 +268,15 @@ def private cuda_audio_tower_blocks_ln_post(t : AudioTower; var s : EncoderState
     return cut_aud_blocks(t, s, npos, true, ct)
 }
 
-//! A whisper-class tower's CUDA device block (`#tower-dev-block`): `tower_aud_bake` under this home's prefix
+//! A whisper-class tower's CUDA device block (`#tower-dev-block`): `tower_aud_bake` off the GEMMs' source form under this home's prefix
 [cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
-def cuda_audio_tower_bake_into(t : AudioTower; var b : TowerDevBuild) {
-    tower_aud_bake(t, b, CUT_HOME)
+def cuda_audio_tower_bake_into(t : AudioTower; src : TowerSrc; var b : TowerDevBuild) {
+    tower_aud_bake(t, src, b, CUT_HOME)
 }
 
 [cold_path]
-def private cuda_audio_tower_bake(t : AudioTower; var b : TowerDevBuild) : bool {
-    cuda_audio_tower_bake_into(t, b)
+def private cuda_audio_tower_bake(t : AudioTower; src : TowerSrc; var b : TowerDevBuild) : bool {
+    cuda_audio_tower_bake_into(t, src, b)
     return true
 }
 

@@ -562,7 +562,9 @@ var private g_cuf_ga_exact = false
 def set_cuda_gigaam_exact_lane(on : bool) : bool {
     let was = g_cuf_ga_exact
     g_cuf_ga_exact = on
-    register_gigaam_gpu(@@cuda_tower_on, on)
+    if (gpu_want_cuda()) {   //! the gigaam seat is installed only while the CUDA home is the one asked
+        register_gigaam_gpu(@@cuda_tower_on, on)
+    }
     return was
 }
 
@@ -573,32 +575,24 @@ def private cuda_fc_serves_model(q8 : bool) : bool
 //! parakeet's lanes (`e`, the lane's meta) on this chain: q8, the exact pick's f16 image, and the kq lane on the tiles of the f16 feed
 def private cuda_parakeet_serves_model(e : ParakeetModel) : bool => cuda_fc_serves_model(e.q8)
 
-//! GigaAM's chain serves a carrier on its lane: the knob, the device, the chain's and the front's classes, the block GEMM planes it reads
+//! GigaAM's chain serves a carrier on its lane: the device, the block GEMM planes it reads, the chain's and the front's classes -
+//! each missing fails the load by name
 def private cuda_gigaam_serves_model(m : GigaamModel) : bool
-    => (gigaam_gpu_lane_planes(m) && cut_lane_arms("gigaam", m.q8)
+    => (cut_lane_arms("gigaam", m.q8)
+        && tower_flavor_needs(TowerDev.cuda, "gigaam", gigaam_gpu_lane_planes(m), "its lane holds f32 block GEMMs - the CUDA chains read the q8, K-quant and f16 lanes")
         && cut_flavor_classes("gigaam", cuf_blocks_ensure(true, 64l) && cuf_ga_front_ensure()))
 
 [cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
-def private cuda_canary_bake(m : CanaryEncoder; var b : TowerDevBuild) : bool {
-    let fc = tower_fc_of_cn(m, g_cuf_offs)
-    tower_fc_bake(fc, g_cuf_offs, g_cuf_gseats, b, CUT_HOME)
-    tower_cn_front_bake(fc, b, CUT_HOME)
-    return true
-}
+def private cuda_canary_bake(m : CanaryEncoder; src : TowerSrc; var b : TowerDevBuild) : bool
+    => tower_cn_dev_bake(m, src, b, CUT_HOME, g_cuf_offs, g_cuf_gseats)
 
 [cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
-def private cuda_parakeet_bake(m : ParakeetModel; var b : TowerDevBuild) : bool {
-    let fc = tower_fc_of_pk(m, CUT_FC_KQ_FMTS_PIECE, g_cuf_offs, g_cuf_gseats)
-    tower_fc_bake(fc, g_cuf_offs, g_cuf_gseats, b, CUT_HOME)
-    tower_cn_front_bake(fc, b, CUT_HOME)
-    return true
-}
+def private cuda_parakeet_bake(m : ParakeetModel; src : TowerSrc; var b : TowerDevBuild) : bool
+    => tower_pk_dev_bake(m, src, b, CUT_HOME, CUT_FC_KQ_FMTS_PIECE, g_cuf_offs, g_cuf_gseats)
 
 [cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
-def private cuda_gigaam_bake(m : GigaamModel; var b : TowerDevBuild) : bool {
-    tower_fc_bake(tower_fc_of_ga(m, CUT_FC_KQ_FMTS_PIECE, g_cuf_offs, g_cuf_gseats), g_cuf_offs, g_cuf_gseats, b, CUT_HOME)
-    return tower_ga_front_bake(m, b, CUT_HOME)
-}
+def private cuda_gigaam_bake(m : GigaamModel; src : TowerSrc; var b : TowerDevBuild) : bool
+    => tower_ga_dev_bake(m, src, b, CUT_HOME, CUT_FC_KQ_FMTS_PIECE, g_cuf_offs, g_cuf_gseats)
 
 //! the FastConformer families' tower seats on this home - their hooks and flavors: canary's, parakeet's and GigaAM's
 [arch(at = "../ARCHITECTURE_GPU_TOWER_RAIL.md#rail-audio-installs")]

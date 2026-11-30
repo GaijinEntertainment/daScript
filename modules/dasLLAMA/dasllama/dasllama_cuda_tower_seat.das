@@ -15,6 +15,7 @@ require dasllama/dasllama_kqformat
 require dasllama/dasllama_math   // grow_resize
 require dasllama/dasllama_plane
 require dasllama/dasllama_tower
+require dasllama/dasllama_tower_image   // cpu_flavor_pinned: the CPU home asked stands the seats down
 require dasllama/dasllama_env   // g_env_vulkan.cuda_graphs
 require dasllama/dasllama_gpu_tier  // gpu_want_arms_tier, TILE_READ_SLACK, GpuDeclineCounter
 require dasllama/dasllama_gpu_math   // cm2_tiles_at
@@ -24,7 +25,6 @@ require dasllama/dasllama_cuda_classes
 require dasllama/dasllama_cuda_decode   // cud_cm2_pick: the window GEMM's column and k split, register_cud_drop_hook
 require dasllama/dasllama_cuda_rail
 
-var private g_cut_on = true
 var private g_cut_encodes = 0l
 var private g_cut_rows = 0l
 var private g_cut_blocks = 0l
@@ -34,7 +34,7 @@ var private g_cut_mels = 0l   //! the log-mels served on the device
 var private g_cut_declines = GpuDeclineCounter(home = "cuda")
 var private g_cut_releases : array<function<() : void>>   //! every seat module's resident release, the shutdown's sweep
 
-let CUT_HOME = "cu"   //! this home's device-block pieces' prefix (`tower_family_piece`, `tower_fc_piece`)
+let CUT_HOME = tower_dev_piece_prefix(TowerDev.cuda)   //! this home's device-block pieces' prefix (`tower_family_piece`, `tower_fc_piece`)
 
 //! Engage / decline counters; `blocks` = transformer blocks the driver ran. Model-level gates assert DELTAS on these.
 def cuda_tower_stats : tuple<encodes : int64; rows : int64; blocks : int64; declines : int64; convs : int64; mels : int64> =>
@@ -43,12 +43,8 @@ def cuda_tower_stats : tuple<encodes : int64; rows : int64; blocks : int64; decl
 //! The declines-by-reason table (a copy), keyed by `TowerDecline` value names.
 def cuda_tower_declines : table<string; int64> => <- clone_to_move(g_cut_declines.counts)
 
-//! Test A/B seat: pin the tower driver on / off in-process.
-def set_cuda_tower(on : bool) {
-    g_cut_on = on
-}
-
-def cuda_tower_on : bool => g_cut_on
+//! the CUDA seats serve: the device armed and no CPU home asked (`with_cpu_home_` stands them down, as on Metal)
+def cuda_tower_on : bool => !cpu_flavor_pinned() && cuda_tower_arms()
 
 //! the encodes whose projector tail the device ran (the soft tokens read back, the blocks' rows never)
 def cuda_tower_tail_encodes : int64 => g_cut_tail_encodes
@@ -124,7 +120,6 @@ def set_cuda_tower_cm2_col(tc : int64) : int64 {
 def cuda_tower_cm2_col : int64 => g_cut_cm2_col
 
 let CUT_DECLINE_WORDS_DEVICE = "the home has no device (DASLLAMA_GPU=1 DASLLAMA_CUDA=1 arm it), or a class failed to build"
-let CUT_DECLINE_WORDS_TOWER_KNOB = "the tower knob is off (set_cuda_tower(false))"
 let CUT_DECLINE_WORDS_MEMORY = "a device or pinned allocation failed"
 
 struct CutBuf {
@@ -189,18 +184,23 @@ struct CutResident {
 
 [cold_path]
 def cut_decline_words(why : TowerDecline) : string
-    => tower_decline_words(why, "CUDA", CUT_DECLINE_WORDS_TOWER_KNOB, CUT_DECLINE_WORDS_DEVICE, CUT_DECLINE_WORDS_MEMORY)
+    => tower_decline_words(why, "CUDA", CUT_DECLINE_WORDS_DEVICE, CUT_DECLINE_WORDS_MEMORY)
 
 [cold_path]
 def cut_decline(r : CutResident; why : TowerDecline) : bool
-    => g_cut_declines |> note("the {r.family} tower", "{why}", "the tower stays on the CPU chain: {cut_decline_words(why)}")
+    => g_cut_declines |> note("the {r.family} tower", "{why}", "the tower declines: {cut_decline_words(why)}")
 
-//! the gate a seat reads first: the knob, then the lane (`served_lane`) and the CUDA-flavored image (`dev`); false with the decline counted
+//! the gate a seat reads first: no CPU home asked, then the CUDA-flavored image (`dev`, `cut_own_image`) and the lane
+//! (`served_lane`); false with the decline counted
 def cut_gate(r : CutResident; served_lane : bool; dev : TowerDev) : bool {
-    return cut_decline(r, TowerDecline.knob) if (!g_cut_on)
-    return cut_decline(r, TowerDecline.quant_mode) if (!served_lane)
-    return dev == TowerDev.cuda || cut_decline(r, TowerDecline.flavor)
+    return cut_decline(r, TowerDecline.knob) if (cpu_flavor_pinned())
+    return false if (!cut_own_image(r, dev))   //! ahead of the lane: a foreign image under the CUDA ask fails on any lane
+    return served_lane || cut_decline(r, TowerDecline.quant_mode)
 }
+
+//! a seat's own-image gate: true where `dev` is the CUDA image, else the decline counted under `flavor` (`tower_own_image`)
+def cut_own_image(r : CutResident; dev : TowerDev) : bool
+    => tower_own_image(TowerDev.cuda, r.family, dev, cuda_tower_on()) || cut_decline(r, TowerDecline.flavor)
 
 def cut_arm(r : CutResident) : bool {
     if (!cuda_tower_arms()) {
@@ -416,13 +416,10 @@ def cut_upload_planes(var r : CutResident; key : uint64; blob : PlaneF; wblob : 
     return true
 }
 
-//! the device-block piece `name` of `m` into `b`, as stored; a missing piece panics - the block was baked by another driver
+//! the device-block piece `name` of `m` into `b`, as stored; a piece the image lacks fails by name (`tower_dev_piece`)
 [cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
 def cut_put_piece(var r : CutResident; var b : CutBuf; m; name : string) {
-    let p = tower_dev_find(m.devplan, name)
-    if (p.off < 0l) {
-        panic("dasLLAMA cuda tower: the {r.family} CUDA image carries no `{name}` piece - its block was baked by another driver")
-    }
+    let p = tower_dev_piece(m.devplan, TowerDev.cuda, r.family, name)
     cut_up(r, b, unsafe(reinterpret<void?>(plane_at(m.dev, p.off))), p.bytes)
 }
 
@@ -780,28 +777,24 @@ def cut_served(var r : CutResident; dev : uint64; var dst : array<float>; bytes,
     return true
 }
 
-//! the q8 lane's pick before the family's own classes: the knob, the device, the q8 cm2 tile at every column `cut_pick` maps to
-def cut_q8_pick_arms(q8 : bool) : bool {
-    return false if (!q8 || !g_cut_on || !cuda_tower_arms())
-    cud_bind()
-    return (cud_cm2_ensure(int(KqFmt.q8), CUD_CM2_TC_L) && cud_cm2_ensure(int(KqFmt.q8), CUD_CM2_TC_M)
+//! the q8 cm2 tile at every column `cut_pick` maps to, built on the bound device
+def private cut_q8_tiles : bool
+    => (cud_cm2_ensure(int(KqFmt.q8), CUD_CM2_TC_L) && cud_cm2_ensure(int(KqFmt.q8), CUD_CM2_TC_M)
         && cud_cm2_ensure(int(KqFmt.q8), CUD_CM2_TC_S))
-}
 
-//! a family's CUDA flavor stood down at load with the failing condition said (`tower_flavor_refused`)
-def cut_flavor_refused(family, why : string) : bool => tower_flavor_refused(TowerDev.cuda, family, why)
-
+//! false where no GPU home is asked (the CPU home serves as asked), else the CUDA home asked with no device, or the q8 lane's
+//! tiles unbuilt, fails the load naming it
 [arch(at = "../ARCHITECTURE_GPU_TOWER_RAIL.md#rail-audio-installs")]
 def cut_lane_arms(family : string; q8 : bool) : bool {
-    return cut_flavor_refused(family, CUT_DECLINE_WORDS_TOWER_KNOB) if (!g_cut_on)
-    return cut_flavor_refused(family, CUT_DECLINE_WORDS_DEVICE) if (!cuda_tower_arms())
-    return cut_q8_pick_arms(true) || cut_flavor_refused(family, "the q8 lane's cm2 tile did not build at every column") if (q8)
+    return false if (!gpu_want_arms_tier())
+    return tower_flavor_fails(TowerDev.cuda, family, "the home has no CUDA device (the cuda tier's log names why)") if (!cud_init())
     cud_bind()
-    return true
+    return !q8 || tower_flavor_needs(TowerDev.cuda, family, cut_q8_tiles(), "the q8 lane's cm2 tile at every column did not build on this device")
 }
 
-//! a flavor pick's chain classes built (`ok`), else the stand-down said for `family`
-def cut_flavor_classes(family : string; ok : bool) : bool => ok || cut_flavor_refused(family, "a class of its chains did not build")
+//! a flavor pick's chain classes built (`ok`), else the load fails naming them for `family`
+def cut_flavor_classes(family : string; ok : bool) : bool
+    => tower_flavor_needs(TowerDev.cuda, family, ok, "a class of its chains did not build on this device")
 
 [init]
 def dasllama_cuda_tower_seat_register {

@@ -12,7 +12,6 @@ require dasllama/dasllama_kqformat
 require dasllama/dasllama_kv_dtype
 require dasllama/dasllama_gemm_schema   // Q8_BLOCK_ELEMS - the activation scale rows
 require dasllama/dasllama_mtp_gemma
-require dasllama/dasllama_layout   // q8_repack - the drafter's q8 planes off the GGUF blocks
 require dasllama/dasllama_gpu_math   // ACT_GELU
 require dasllama/dasllama_gpu_tier   // rdec_mir_region_base, gpu_said_once
 require dasllama/dasllama_gpu_kernels_common   // GkAddRmsArgs
@@ -123,7 +122,7 @@ def private cud_classes_ok(fmt : KqFmt; dt : KVDtype) : bool {
     } else {
         attn = ensure_da_attn_cls() && ensure_da_attn_g2_cls()
     }
-    let emb = g_crd.emb_blk >= 0l ? cud_emb_ensure(g_crd.emb_fmt) : ensure_emb_gather_f32_cls()
+    let emb = g_crd.emb_blk < 0l || cud_emb_ensure(g_crd.emb_fmt)
     return (attn && emb && ensure_cls_ar_rq_b() && ensure_cls_dn_rq() && ensure_q8_actrq_cls() && ensure_qkn_rope_cls() && cud_gemv_ensure(int(fmt))
         && ensure_cls_argmax_part() && ensure_cls_argmax_fin() && ensure_words_copy()
         && (dt != KVDtype.tq4 || (ensure_kv_tq4_store_cls() && ensure_kv_tq4_unrot_cls())))
@@ -155,21 +154,11 @@ def private cud_drafter_init(dr : GemmaDrafter; var g : GemmaDrafterCud) : bool 
     if (!cud_classes_ok(dr.fmt, g_crd.kv_dt)) {
         return false
     }
-    var @exact_size quants : array<uint8>
-    var @exact_size scales : array<uint16>
-    var tensors <- q8_tensors(dr)
-    var bases <- q8_repack(dr.blob, tensors, quants, scales)
-    delete tensors
-    let made = cud_buffers_make(dr, g, quants, scales)
-    delete quants
-    delete scales
-    if (!made) {
-        delete bases
+    if (!cud_buffers_make(dr, g)) {
         cud_buffers_release(g)
         return false
     }
-    g.gemvs <- cud_gemvs_make(dr, bases)
-    delete bases
+    g.gemvs <- cud_gemvs_make(dr, dr.dev_base)
     let ngraph = g_crd.regions * (DRAFT_K_MAX + 1l)
     g.graphs |> resize(ngraph)
     verify(cud_sync(), "cud gemma drafter: the planes did not land")
@@ -177,13 +166,13 @@ def private cud_drafter_init(dr : GemmaDrafter; var g : GemmaDrafterCud) : bool 
     return true
 }
 
-//! the drafter's weight planes (the repacked q8 `quants` / `scales`, the f32 blob) and scratch on the device and its mapped host
-//! blocks; false where the card has no room
-def private cud_buffers_make(dr : GemmaDrafter; var g : GemmaDrafterCud; quants : array<uint8>; scales : array<uint16>) : bool {
+//! the drafter's weight planes (its image's device-form `dq` / `ds`, the f32 blob) copied onto the device, its scratch and its
+//! mapped host blocks; false where the card has no room
+def private cud_buffers_make(dr : GemmaDrafter; var g : GemmaDrafterCud) : bool {
     g.fmt = dr.fmt
     var oom = false
-    g.wq = cud_dev_from(oom, unsafe(addr<void?>(quants[0])), long_length(quants))
-    g.ws = cud_dev_from(oom, unsafe(addr<void?>(scales[0])), long_length(scales) * 2l)
+    g.wq = cud_dev_from(oom, unsafe(addr<void?>(dr.dq[0])), long_length(dr.dq))
+    g.ws = cud_dev_from(oom, unsafe(addr<void?>(dr.ds[0])), long_length(dr.ds))
     g.fblob = cud_dev_from(oom, unsafe(addr<void?>(dr.fblob[0])), long_length(dr.fblob) * 4l)
     let qdm = dr.n_heads * g.hs_mx
     let cat_n = 2l * dr.tdim
@@ -259,7 +248,7 @@ def private attn_site(g : GemmaDrafterCud; dr : GemmaDrafter; var s : void?; l, 
     let hs = uint(dr.hs[l])
     let qd = uint(dr.n_heads) * hs
     let kv_mul = dr.n_heads / dr.kvh[l]
-    let L & = unsafe(g_crd.layers[dr.kv_layer[l]])
+    let L & = unsafe(g_crd.layers[dr.kv.layer[l]])
     let dt = g_crd.kv_dt
     let kmir = g_crd.k_slabs[L.mir_slab]
     let vmir = g_crd.v_slabs[L.mir_slab]
@@ -301,7 +290,7 @@ def private attn_site(g : GemmaDrafterCud; dr : GemmaDrafter; var s : void?; l, 
 def private cud_encode_layer(g : GemmaDrafterCud; dr : GemmaDrafter; var s : void?; l, r : int64) {
     let hs = dr.hs[l]
     let qd = dr.n_heads * hs
-    let L & = unsafe(g_crd.layers[dr.kv_layer[l]])
+    let L & = unsafe(g_crd.layers[dr.kv.layer[l]])
     let dt = g_crd.kv_dt
     gemv_site(g, s, g_layer(l, 0), g.xq, g.xs, g.q)
     // the q heads' norm and the rope on the query alone (no k head: nothing stores); the row's class rides its capture layer's rope rows
@@ -451,7 +440,7 @@ def private cud_attach(t : Model; path : string) : string {
     if (!moe_gpu_resident_active() || g_crd == null || !g_crd.ready) {   // before the sidecar's read: a trunk this driver does not serve takes no drafter here
         return "the CUDA resident driver does not serve the trunk whole (the load log names why)"
     }
-    var dr <- load_gemma_drafter(path, t.config.n_layers)
+    var dr <- load_gemma_drafter(path, t.config.n_layers, GEMMA_LANE_CUDA)
     if (!dr.ok) {
         let why = clone_string(dr.why)
         delete dr
@@ -464,7 +453,7 @@ def private cud_attach(t : Model; path : string) : string {
         delete facts
     }
     if (empty(why) && !cud_drafter_init(dr, g_cud_g)) {
-        why = "the device has no room for the drafter's {long_length(dr.blob) >> 20l} MB of planes, or a class it launches did not compile"
+        why = "the device has no room for the drafter's {(long_length(dr.dq) + long_length(dr.ds)) >> 20l} MB of planes, or a class it launches did not compile"
     }
     if (empty(why) && !cud_rdec_carry_arm(true)) {
         why = "the driver took no carry landing"
@@ -475,12 +464,13 @@ def private cud_attach(t : Model; path : string) : string {
         return why
     }
     delete g_cud_dr
-    g_cud_dr <- dr
+    g_cud_dr <- gemma_drafter_shape(dr)
+    delete dr
     gpu_resident_assist_set(true)
     set_mtp_round_kind(MtpRoundKind.assistant_discrete)
     g_cud_attached = true
     discrete_round_reset(g_cud_round)
-    to_log(LOG_INFO, "dasLLAMA gemma drafter attached on the CUDA resident driver: {path} ({g_cud_dr.n_layers} Q-only layers over target layers {g_cud_dr.kv_layer})\n")
+    to_log(LOG_INFO, "dasLLAMA gemma drafter attached on the CUDA resident driver: {path} ({g_cud_dr.n_layers} Q-only layers over target layers {g_cud_dr.kv.layer})\n")
     return ""
 }
 

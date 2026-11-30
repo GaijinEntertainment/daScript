@@ -162,3 +162,48 @@ class CuTowerBiasActRq : TowerBiasActRqT {
         rq_body()
     }
 }
+
+//! the Bergamot translation step's embed rows off the q8 image's classifier rows (`GkNmtEmbedQ8`)
+[cuda_dispatch(name = "nmt_embed_q8_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class CuNmtEmbedQ8 : GkNmtEmbedQ8 {
+    [cuda_kernel(local_size_x = 256, name = "nmt_embed_q8_cls_cuda")]
+    def run {
+        nmt_embed_q8_body()
+    }
+}
+
+//! ... its SSRU cell (`GkNmtSsru`)
+[cuda_dispatch(name = "nmt_ssru_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class CuNmtSsru : GkNmtSsru {
+    [cuda_kernel(local_size_x = 256, name = "nmt_ssru_cls_cuda")]
+    def run {
+        nmt_ssru_body()
+    }
+}
+
+//! ... its greedy pick, a workgroup of 256 (`GkNmtPick`)
+[cuda_dispatch(name = "nmt_pick_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class CuNmtPick : GkNmtPick {
+    [cuda_kernel(local_size_x = 256, name = "nmt_pick_cls_cuda")]
+    def run {
+        nmt_pick_body()
+    }
+}
+
+//! ... its attention partials at the head width `pa.hs` names, on the whisper decoder's template
+[cuda_dispatch(name = "nmt_attn_part_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class CuNmtAttnPart : GkWdecAttnPart {
+    [cuda_kernel(local_size_x = 128, name = "nmt_attn_part_cls_cuda")]
+    def run {
+        wdec_attn_part_body()
+    }
+}
+
+//! ... and their combine, the f32 store
+[cuda_dispatch(name = "nmt_attn_comb_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class CuNmtAttnComb : GkWdecAttnComb {
+    [cuda_kernel(local_size_x = 64, name = "nmt_attn_comb_cls_cuda")]
+    def run {
+        wdec_attn_comb_body()
+    }
+}

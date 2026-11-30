@@ -14,6 +14,7 @@ require dasllama/dasllama_kqformat
 require dasllama/dasllama_math   // ensure_length
 require dasllama/dasllama_plane
 require dasllama/dasllama_tower
+require dasllama/dasllama_tower_image   // cpu_flavor_pinned: the CPU home asked stands the seats down
 require dasllama/dasllama_gpu_tier   // TILE_READ_SLACK
 require dasllama/dasllama_gpu_math
 require dasllama/dasllama_gpu_kernels_common
@@ -103,7 +104,7 @@ let private CUT_MEL_FLOOR_FRAMES = 4096l   //! the mel scratch's frames at least
 def cuda_whisper_mel(xw : array<float>; n_len, n_fft, n_bins, n_mel : int64; twiddles, filters : array<float>; var m : WhisperMel) : bool {
     var r & = g_cut_mel
     var p & = g_cp_mel
-    return cut_decline(r, TowerDecline.knob) if (!cuda_tower_on())
+    return cut_decline(r, TowerDecline.knob) if (cpu_flavor_pinned())
     if (n_len < 1l || n_bins != n_fft / 2l + 1l || long_length(xw) < n_len * n_fft || long_length(twiddles) < n_fft * 2l * n_bins
             || long_length(filters) < n_mel * n_bins || long_length(m.data) < n_mel * n_len) {
         return cut_decline(r, TowerDecline.shape)
@@ -135,8 +136,8 @@ let private CUT_G4A_FRONT16_PIECE = tower_front16_piece(CUT_HOME, "g4a")  //! ..
 let private CUT_G4A_FRONT_FRAMES = 3008l              //! the front scratch's frames at least: a 30 s chunk's
 
 [cold_path]
-def private cuda_gemma4a_bake(t : Gemma4aEncoder; var b : TowerDevBuild) : bool {
-    tower_g4a_bake(t, b, CUT_HOME)
+def private cuda_gemma4a_bake(t : Gemma4aEncoder; src : TowerSrc; var b : TowerDevBuild) : bool {
+    tower_g4a_bake(t, src, b, CUT_HOME)
     return true
 }
 
@@ -284,9 +285,9 @@ let private CUT_Q3A_FRONT16_PIECE = tower_front16_piece(CUT_HOME, "q3a")  //! ..
 
 //! qwen3a's CUDA device block (`#tower-dev-block`): the core's whisper-class pieces, then qwen3a's own
 [cold_path]
-def private cuda_qwen3a_bake(t : Qwen3aTower; var b : TowerDevBuild) : bool {
-    cuda_audio_tower_bake_into(t.core, b)
-    tower_q3a_bake(t, b, CUT_HOME)
+def private cuda_qwen3a_bake(t : Qwen3aTower; src : TowerSrc; var b : TowerDevBuild) : bool {
+    cuda_audio_tower_bake_into(t.core, src, b)
+    tower_q3a_bake(t, src, b, CUT_HOME)
     return true
 }
 
@@ -401,7 +402,7 @@ def private cut_q3a_proj_sched(var rl : CutRail; var r : CutResident; t : Qwen3a
 def private cuda_q3a_proj(t : Qwen3aTower; var s : EncoderState; npos : int64) : bool {
     var r & = g_cut_q3a
     var p & = g_cp_q3a
-    return cut_decline(r, TowerDecline.flavor) if (t.core.dev_backend != TowerDev.cuda)
+    return false if (!cut_own_image(r, t.core.dev_backend))
     let d = t.core.d_model
     let pdim = t.proj_dim
     let featw = 16l * t.n_ch
@@ -441,7 +442,7 @@ let private CUT_VAD_FLOOR_CHUNKS = 64l   //! the VAD scratch's chunks at least
 def private cuda_vad_chunks(m : VadModel; var st : VadState; src : float const?; n : int64; var probs : array<float>) : bool {
     var r & = g_cut_vad
     var p & = g_cp_vad
-    return cut_decline(r, TowerDecline.knob) if (!cuda_tower_on())
+    return cut_decline(r, TowerDecline.knob) if (cpu_flavor_pinned())
     return cut_decline(r, TowerDecline.shape) if (!gk_vad_shape_ok(m, st, n))
     return false if (!cut_arm(r))
     if (!ensure_tower_vad_enc_cls() || !ensure_tower_vad_lstm_cls() || g_cut_vad_faults.device) {

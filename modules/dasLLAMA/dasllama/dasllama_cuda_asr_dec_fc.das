@@ -14,6 +14,7 @@ require dasllama/dasllama_math   // grow_resize
 require dasllama/dasllama_env   // g_env_vulkan.vk_rnnt: the transducer knob's env twin both homes read
 require dasllama/dasllama_plane
 require dasllama/dasllama_tower
+require dasllama/dasllama_tower_image   // cpu_flavor_pinned: the CPU home asked stands the seats down
 require dasllama/dasllama_gpu_tier   // GpuDeclineCounter
 require dasllama/dasllama_gpu_math
 require dasllama/dasllama_gpu_kernels_common   // GkRnntArgs and the transducer stamps' staged widths
@@ -74,7 +75,7 @@ def set_cuda_rnnt(on : bool) : bool {
 [cold_path]
 def private cur_decline(why : RnntDevDecline) : bool {
     let words = rnnt_dev_decline_words(why, "CUDA", "the transducer knob is off (DASLLAMA_VK_RNNT=0 or set_cuda_rnnt(false))", CUT_DECLINE_WORDS_DEVICE, CUT_DECLINE_WORDS_MEMORY)
-    return g_cur_declines |> note("the transducer decode", "{why}", "the decode stays on the CPU loop: {words}")
+    return g_cur_declines |> note("the transducer decode", "{why}", "the decode declines: {words}")
 }
 
 [cold_path]
@@ -267,8 +268,8 @@ def cuda_ctc_stats : tuple<heads : int64; handoffs : int64; uploads : int64; dec
 
 [cold_path]
 def private cuc_decline(why : CtcDevDecline) : bool {
-    let words = ctc_dev_decline_words(why, "CUDA", CUT_DECLINE_WORDS_TOWER_KNOB, CUT_DECLINE_WORDS_DEVICE, CUT_DECLINE_WORDS_MEMORY)
-    return g_cuc_declines |> note("the CTC head", "{why}", "the head stays on the CPU: {words}")
+    let words = ctc_dev_decline_words(why, "CUDA", CUT_DECLINE_WORDS_DEVICE, CUT_DECLINE_WORDS_MEMORY)
+    return g_cuc_declines |> note("the CTC head", "{why}", "the head declines: {words}")
 }
 
 [cold_path]
@@ -310,8 +311,8 @@ def private cuc_attach(m : GigaamModel) : bool {
 //! GigaAM's CTC head here (`asr_dec_ctc`, `#gigaam-planes`): device rows by generation (else `st.x` uploaded), picks and plogs into `st.picks` / `st.plogs`; false declines
 [hot_path, arch(at = "../ARCHITECTURE_GPU_TOWER_RAIL.md#fc-chains")]
 def private cuda_gigaam_ctc(m : GigaamModel; var st : GigaamState; n_frames : int64) : bool {
-    return cuc_decline(CtcDevDecline.knob) if (!cuda_tower_on())
-    return cuc_decline(CtcDevDecline.flavor) if (m.dev_backend != TowerDev.cuda)
+    return cuc_decline(CtcDevDecline.knob) if (cpu_flavor_pinned())
+    return cuc_decline(CtcDevDecline.flavor) if (!tower_own_image(TowerDev.cuda, "GigaAM's CTC head", m.dev_backend, cuda_tower_on()))
     let d = m.d_model
     let nc = m.n_classes
     let ncp = round_up(nc, GIGAAM_CTC_ROW_TILE)
