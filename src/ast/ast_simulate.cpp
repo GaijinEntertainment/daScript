@@ -1125,9 +1125,10 @@ namespace das
             }
             if (init0) simlist.push_back(init0);
         }
+        auto offsets = mkt->makeType->getTupleFieldOffsets();
         for ( int index=0; index != total; ++index ) {
             auto & val = mkt->values[index];
-            uint32_t offset = mkt->extraOffset + mkt->makeType->getTupleFieldOffset(index);
+            uint32_t offset = mkt->extraOffset + offsets[index];
             SimNode * cpy;
             if ( val->rtti_isMakeLocal() ) {
                 // so what happens here, is we ask it for the generated commands and append it to this list only

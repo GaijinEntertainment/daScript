@@ -3404,6 +3404,20 @@ namespace das
         return -1;
     }
 
+    vector<int> TypeDecl::getTupleFieldOffsets () const {
+        DAS_ASSERT(baseType==Type::tTuple);
+        vector<int> offsets;
+        offsets.reserve(argTypes.size());
+        int size = 0;
+        for ( const auto & argT : argTypes ) {
+            int al = argT->getAlignOf() - 1;
+            size = (size + al) & ~al;
+            offsets.push_back(size);
+            size += argT->getSizeOf();
+        }
+        return offsets;
+    }
+
     int TypeDecl::getTupleSize() const {
         uint64_t size = getTupleSize64();
         DAS_ASSERTF(size<=0x7fffffff,"tuple size is too big %lu",(unsigned long)size);
