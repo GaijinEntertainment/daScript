@@ -6711,7 +6711,7 @@ namespace das {
                     failed = true;
                     break;
                 }
-                if (auto carg = getConstExpr(arg)) {
+                if (auto carg = foldedOperand(arg)) {
                     cargs.push_back(carg);
                 } else if (arg->type->baseType == Type::fakeContext || arg->type->baseType == Type::fakeLineInfo) {
                     cargs.push_back(cloneWithType(arg));
