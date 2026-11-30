@@ -188,7 +188,7 @@ let CUDA_CLASSES_TEXT = ("options gen2\n\nrequire spirv/spirv_markers\n\n" +
 //! the Vulkan home's class surface over `discrete_kernels_text`'s
 //! templates (the schedule widths, the e-column alias roster is the
 //! kqformat fixture). Green: the row-slab stamps, one of them a
-//! small-slab twin, AtPrepT's row stash, the GEMV stamp, the k4 and
+//! small-slab twin, the GEMV stamp, the k4 and
 //! q8 khr / m / s stamps (both formats alias the m stamp, so no e
 //! stamp), each khr stamp with its rotated-walk alternate, both
 //! ladder trios stamped. Red: no stamp of K5; a K4 e
@@ -202,7 +202,6 @@ def private vk_classes_text(red : bool) : string {
         "class VkArRows : ArBase \{\n\}\n\n" +
         "class VkArRowsSmall : ArBase \{\n    override ROW_CAP = 2048u\n\}\n\n" +
         "class VkArComb : ArCombG4T \{\n\}\n\n" +
-        row_stash_class("AtPrepT", "8192u") +
         "class VkK4Gemv : K4GemvT \{\n    override RR = 2\n\}\n\n")]
     parts |> reserve(24)
     for (fmt in fixed_array((stem = "kq_batch_k4", pfx = "K4"), (stem = "q8_batch", pfx = "Q8"))) {
@@ -229,14 +228,13 @@ def private kqformat_text(aliases : string) : string =>
     ("options gen2\n\nenum KqFmt : uint8 \{\n    q8\n    k4\n    mlx4\n\}\n\n" +
         "let KQ_CM2E_ALIASES_M = \"{aliases}\"\nlet KQ_DISCRETE_UNSTAMPED = \"mlx4\"\n")
 
-//! the blocks fixture: the add+rms row gate and the one-copy rail's
-//! roster of the two stamped members
+//! the blocks fixture: the one-copy rail's roster of the two stamped
+//! members
 let DASLLAMA_BLOCKS_GREEN = ("options gen2\n\n" +
-    "def private attn_dec_shape_ok(c : Config) : bool \{\n" +
-    "    return !(c.dim > 8192l)\n\}\n\ndef rm_dev_serves(f : KqFmt) : bool \{\n" +
+    "def rm_dev_serves(f : KqFmt) : bool \{\n" +
     "    return f == KqFmt.q8 || f == KqFmt.k4\n\}\n")
 
-//! the tier's two row-stash constants: the add+rms slab triple's
+//! the tier's two row-stash constants: the add+rms slab pair's
 //! (`dim` its value) and the small-slab twins'
 def private gpu_tier_text(dim : string) : string =>
     ("options gen2\n\nlet public RDEC_AR_MAX_DIM = {dim}\n" +
@@ -407,11 +405,9 @@ let DASLLAMA_RED_NEEDLE_CENSUS <- [
     "format k9 stamps dense twins and has no dev-W dequant pass",
     "dasllama_image.das: the image layout closure changed",
     "dasllama_gpu_kernels_discrete.das: khr_stage16 on KqCm2BatchT has a body",
-    ("the add+rms row slab triple disagrees: RDEC_AR_MAX_DIM 4096 (dasllama_gpu_tier.das), " +
-        "ArBase's ROW_CAP 8192, attn_dec_shape_ok's c.dim cap 8192"),
+    ("the add+rms row slab pair disagrees: RDEC_AR_MAX_DIM 4096 (dasllama_gpu_tier.das), " +
+        "ArBase's ROW_CAP 8192"),
     ("`class template ArCombG4T`'s row stash disagrees with the add+rms slab: " +
-        "RDEC_AR_MAX_DIM 4096 (dasllama_gpu_tier.das), the class's ROW_CAP default 8192"),
-    ("`class template AtPrepT`'s row stash disagrees with the add+rms slab: " +
         "RDEC_AR_MAX_DIM 4096 (dasllama_gpu_tier.das), the class's ROW_CAP default 8192"),
     "K5Cm2T has no `class K5KhrBatch : K5Cm2T`",
     "K5Cm2T has no `[vk_dispatch(name = \"kq_batch_k5_khr_cls\"` stamp",
@@ -738,9 +734,9 @@ def private dasllama_slab_plants() : array<GatePlant> {
             to = row_stash_class("ArCombG4T : GkMoeCombG4", "4096u"),
             needle = "`class template ArCombG4T`'s {stash} (dasllama_gpu_tier.das), " +
             "the class's ROW_CAP default 4096"),
-        GatePlant(at = classes, from = row_stash_class("AtPrepT", "8192u"),
-            to = "class template AtPrepT \{\n\}\n\n",
-            needle = "`class template AtPrepT`'s {stash} (dasllama_gpu_tier.das), " +
+        GatePlant(at = discrete, from = row_stash_class("ArCombG4T : GkMoeCombG4", "8192u"),
+            to = "class template ArCombG4T : GkMoeCombG4 \{\n\}\n\n",
+            needle = "`class template ArCombG4T`'s {stash} (dasllama_gpu_tier.das), " +
             "the class's ROW_CAP default -1"),
         GatePlant(at = discrete, from = row_stash_class("ArBase : ResidualT", "8192u"),
             to = "class template ArBase : ResidualT \{\n    @workgroup row : float[8192]\n\}\n\n",

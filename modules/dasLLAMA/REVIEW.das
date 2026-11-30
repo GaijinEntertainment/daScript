@@ -84,6 +84,7 @@ def private read_rst(folder : string; prefix : string; var out : array<string>) 
 }
 
 var private FACADE_DEFS_WITHOUT_TUTORIAL <- {
+    "load_model_on_cpu_home",   //! a server's `cpu` slot beside its GPU slots; a user's program asks its one home
     "finalize", "tts_finish_styletts2", "tts_ru_stress_model_path",   //! the runtime or a loader chain calls them, never a user - `ARCHITECTURE_TTS.md#text-to-speech` lists them
     "gpu_resident_mtp_device_home", "gpu_device_prefill_segments",   //! the scheduler's device-mode and segmented-window decisions; a user's program asks the scheduler
     "gpu_device_kv_claim", "gpu_device_kv_victim_claims", "gpu_device_kv_parked_pos",   //! the scheduler's region bookkeeping behind park and adopt
@@ -94,6 +95,7 @@ var private FACADE_DEFS_WITHOUT_TUTORIAL <- {
     "prefix_share_pages", "prefix_insert_snapshot",   //! the scheduler's writes of shared pages and device-taken checkpoints into its prefix cache
     "gpu_device_kv_pool_armed",   //! the scheduler reads DASLLAMA_DEVICE_POOL through it; a user sets the variable
     "gpu_device_kv_pool_moves",   //! the region-pool traffic counter a fixture or a bench reads
+    "metal_device_available",   //! the server's GPU auto-pick asks it; a user picks a home
     "gpu_free_regions", "gpu_resident_prefills",   //! the server's region check before a chat-route embedding and its embedder's device-prefill report
     "embed_session_dtype", "embed_window_rows",   //! the codec and window embed / embed_batch pass the embedding sessions; a user program calls embed / embed_batch
     "stage_gigaam_model", "mint_gigaam_model", "load_gigaam_model",   //! the ASR loader chain and dasllama-convert stage, mint and load GigaAM; a user program calls load_asr_model
@@ -114,6 +116,7 @@ var private FACADE_DEFS_WITHOUT_TUTORIAL <- {
     "set_rnnt_trace",   //! the CPU transducer decode's per-frame trace an engine developer flips while bringing a family up
     "gigaam_gemm_stride", "gigaam_lane_tag", "gigaam_kq_members",   //! the kq lane's seat geometry, image tag and members - the next line's reasons
     "gigaam_fc_record_seats", "tower_kq_members_of",   //! the kq lane's seat geometry a test pins, the lane's image tag the bake tool names, the lane's members the load log and the tests read, the record seats the device chains read
+    "with_rnnt_device_refusing",   //! a test's seat: the device decode answering no, the GPU flavors' named refusals reached on a box whose seat serves
     "gigaam_dev_flavor", "rnnt_gpu_projects", "gigaam_gpu_lane_planes"   //! the load's and the tests' pick of the GPU flavor, the transducer halves a driver's bake places in its device block (`#tower-dev-block`), the lane's planes a driver's serves predicate asks
 }
 
@@ -304,7 +307,7 @@ var private GPU_ROLES_VULKAN <- {
 var private GPU_ROLES_CUDA <- {
     "classes", "classes_front", "classes_blocks", "classes_asr", "common", "dispatch", "decode", "stream", "rail",
     "tower", "tower_seat", "tower_audio", "tower_whisper", "tower_fc", "tower_g4a", "asr_dec", "asr_dec_fc", "mtp_gemma",
-    "classes_rows", "classes_dflash", "dflash", "classes_tts", "tts"
+    "classes_rows", "classes_dflash", "dflash", "classes_tts", "tts", "nmt"
 }
 
 // the fastmath default, mechanically: a [metal_kernel] or [cuda_kernel] declaring fastmath=false reds unless
@@ -1438,6 +1441,266 @@ def private check_image_backing_release {
     delete files
 }
 
+// ===== the serving-image converter census (REVIEW_IMAGE.md) =====
+
+let private SI_SECTION = "ARCHITECTURE_IMAGE_SERVING.md#serving-image-mint-only"
+
+//! every function that writes weight bytes from one layout into another - the source's block order into a home's
+//! interleave, blob, scale form or device rows - with the functions licensed to call it, each a writer inside a mint
+var private SI_CONVERTERS <- {
+    "stream_repack_one" => ["register_layout_hooks"],
+    "active_repack_q8q8" => ["stream_repack_one"],
+    "active_repack_kq" => ["stream_repack_one"],
+    "active_repack_b32" => ["stream_repack_one"],
+    "active_repack_mx4" => ["stream_repack_one"],
+    "stream_job_transcode" => ["fill_stream_plane", "fill_tile_unit", "stream_job_view"],
+    "blob_pack_job" => ["fill_stream_plane"],
+    "q8_region_to_metal_blob" => ["capture_q8", "ts_gather_member_metal"],
+    "kq_region_to_metal_planes" => ["ts_gather_member_metal"],
+    "metal_kq_scale_form" => ["ts_gather_member_metal", "tw_kq_stage_member"],
+    "metal_kq_scale_land" => ["append_kq", "register_layout_hooks"],
+    "vk_mint_gather_hook" => ["vk_mint_walk", "gguf_live_walk", "vk_mint_emb_decline"],
+    "vk_mint_split_q8" => ["vk_mint_gather_hook"],
+    "stream_run_split_q8" => ["vk_mint_split_q8"],
+    "gguf_split_q8_0" => ["stream_run_split_q8"],
+    "gguf_transcode_q8_0" => ["g4a_read_gemm", "pk_split_stored_q8", "q8_matrix_read", "tower_read_gemm_q8", "transcode_q8_exact"],
+    "q8_0_blocks_split" => ["ggml_bin_split_q8_0", "gguf_transcode_q8_0", "tq_split_stored"],
+    "ggml_bin_split_q8_0" => ["pk_split_stored_q8", "wjob_split_q8"],
+    "gguf_read_tensor_f16_rows" => ["load_gguf_parsed"],
+    "layout_gather_dispatch" => ["vk_mint_gather_hook", "dflash_dev_w"],
+    "moe_gpu_gather_stack" => ["register_layout_hooks"],
+    "moe_gpu_gather_stack_kq" => ["register_layout_hooks"],
+    "moe_gpu_gather_b32_stack" => ["register_layout_hooks"],
+    "moe_gpu_gather_stack_mx4" => ["register_layout_hooks"],
+    "q8_gather_rows" => ["moe_gpu_gather_stack"],
+    "kq_gather_rows_dev" => ["moe_gpu_gather_stack_kq", "tower_fc_gather_kq_member", "ts_gather_member"],
+    "q8_repack" => ["dflash_dev_w", "gemma_dev_w"],
+    "tower_dev_write_q8" => ["tower_bake_q8", "tower_fc_bake"],
+    "tower_ga_front16" => ["tower_ga_front_bake"],
+    "tower_ga_front_bake" => ["tower_ga_dev_bake"],
+    "q3a_wpad_bake" => ["metal_qwen3a_bake"],
+    "metal_gigaam_ctc_bake" => ["tw_ga_bake"],
+    "tw_fc_conv0_bake" => ["tw_cn_bake", "tw_pk_bake"],
+    "metal_audio_tower_bake_into" => ["metal_audio_tower_bake", "metal_qwen3a_bake", "metal_whisper_bake"],
+    "tower_put_halves" => ["g3v_put_halves", "q25v_read_gemm", "q3v_put_halves", "q3v_read_gemm"],
+    "tower_bake_q8" => ["cuda_gemma3v_bake", "cuda_gemma4v_bake", "cuda_qwen3v_bake", "cuda_whisper_bake", "nmt_dev_bake", "tower_aud_bake",
+                        "tower_g4a_bake", "tower_q3a_bake", "vulkan_gemma3v_bake", "vulkan_gemma4v_bake", "vulkan_qwen3v_bake", "vulkan_whisper_bake"],
+    "tw_repack" => ["tower_compact_", "q3a_cblob_compact"],
+    "wm_repack" => ["whisper_dec_quantize"],
+    "nmt_repack_q8" => ["nmt_fill"],
+    "cn_repack" => ["cn_repack_all"],
+    "cn_repack_all" => ["stage_canary_encoder"],
+    "pk_repack" => ["pk_repack_all"],
+    "pk_repack_all" => ["stage_parakeet_model"],
+    "g4a_repack" => ["g4a_repack_all"],
+    "g4a_repack_all" => ["stage_gemma4a_encoder"],
+    "tower_kq_seat_fill" => ["gg_fill", "pk_kq_fill"],
+    "tower_read_gemm_q8_laid" => ["g3v_read_planes", "g4v_read_planes", "gg_fill", "q3v_read_planes", "tower_kq_seat_fill"],
+    "tower_quantize_q8_laid" => ["tower_stage_q8_pad_cols", "tower_stage_q8_zero_rows"],
+    "repack_q8q8_weight_from" => ["q8_matrix_seat", "tower_quantize_q8_laid", "tower_read_gemm_q8_laid"],
+    "repack_kq_weight_at" => ["tower_kq_seat_fill"],
+    "q8_matrix_seat" => ["q8_matrix_mint", "q8_matrix_read"],
+    "kq_planes_seat" => ["conv1d_prepare_kq", "conv1d_read_quant", "linear_take_kq"],
+    "repack_kq_weight" => ["kq_planes_seat"]
+}
+
+//! the converters and knobs the serving-image rule deleted - each read one home's layout and wrote another's, converted mapped
+//! bytes at load, or loaded a second layout of a weight - with the reason a definition under its name is a finding
+var private SI_DELETED <- {
+    "layout_repack_q8" => "the eager q8 arm interleaved loaded planes at load",
+    "layout_repack_kq" => "the eager q8 arm interleaved loaded planes at load",
+    "layout_repack_b32" => "the eager q8 arm interleaved loaded planes at load",
+    "repack_q8_weights" => "the eager q8 arm interleaved loaded planes at load",
+    "repack_kq_weights" => "the eager q8 arm interleaved loaded planes at load",
+    "repack_b32_stacks" => "the eager q8 arm interleaved loaded planes at load",
+    "repack_regions" => "the eager q8 arm interleaved loaded planes at load",
+    "repack_in_place" => "the eager q8 arm interleaved loaded planes at load",
+    "wscale_convert_f16" => "narrowed a loaded f32 scale plane at load",
+    "eager_q8_loads" => "counted the eager q8 arm's loads",
+    "quantize_weights" => "requantized loaded planes outside the mint",
+    "quantize_weights_q4" => "requantized loaded planes outside the mint",
+    "convert_model_to_metal_blob" => "packed the CPU's planes into the Metal blob",
+    "metal_blob_commit" => "packed the CPU's planes into the Metal blob",
+    "metal_derive_plane" => "derived a Metal plane from the CPU's planes",
+    "metal_blob_fill_blocks" => "packed the CPU's planes into the Metal blob",
+    "metal_blob_scale_plane" => "narrowed a loaded scale plane for the Metal blob",
+    "blob_stream_scale_plane" => "narrowed a loaded scale plane for the Metal blob",
+    "q8_region_append" => "packed the CPU's planes into the Metal block stream",
+    "serve_planar_image" => "gathered a discrete home's rows off the CPU image",
+    "tower_gather_q8_regions" => "gathered a discrete home's tower rows off the CPU image",
+    "vulkan_bake_flavor" => "gathered a discrete home's rows off the CPU's planes",
+    "trim_gather_emb" => "gathered the device token table off the CPU's planes",
+    "set_host_planes" => "kept the CPU's planes beside a device copy",
+    "set_vulkan_trim" => "kept an untrimmed lane, the CPU's planes beside the device twin",
+    "set_tts_host_weights_" => "kept the TTS CPU weights beside the device copy",
+    "set_metal_nmt" => "served the translator's CPU image under the Metal mode",
+    "set_metal_devw_panels" => "rebuilt device weight panels off the CPU's planes",
+    "set_resilient_load" => "served the CPU where a GPU home was asked",
+    "PkMint.both" => "minted Pocket's CPU and device forms into one loaded model"
+}
+
+//! `text` with every comment and string literal blanked to spaces, its newlines kept: a name in prose or a message is no code
+def private code_only(text : string) : string {
+    return build_string() $(var b : StringBuilderWriter) {
+        peek_data(text) $(d) {
+            let n = length(d)
+            var i = 0
+            var quote = false
+            var line_comment = false
+            var block_comment = false
+            while (i < n) {
+                let c = int(d[i])
+                let next = i + 1 < n ? int(d[i + 1]) : 0
+                if (c == '\n') {
+                    line_comment = false
+                    b |> write_char('\n')
+                } elif (line_comment) {
+                    b |> write_char(' ')
+                } elif (block_comment) {
+                    if (c == '*' && next == '/') {
+                        block_comment = false
+                        b |> write_char(' ')
+                        i++
+                    }
+                    b |> write_char(' ')
+                } elif (quote) {
+                    if (c == '\\' && next != 0 && next != '\n') {
+                        b |> write_char(' ')
+                        i++
+                    } elif (c == '"') {
+                        quote = false
+                    }
+                    b |> write_char(' ')
+                } elif (c == '"') {
+                    quote = true
+                    b |> write_char(' ')
+                } elif (c == '/' && next == '/') {
+                    line_comment = true
+                    b |> write_char(' ')
+                } elif (c == '/' && next == '*') {
+                    block_comment = true
+                    b |> write_char(' ')
+                } else {
+                    b |> write_char(c)
+                }
+                i++
+            }
+        }
+    }
+}
+
+//! the name a `def` line declares, past its `private` / `public` / `static` / `template` words; "" on any other line
+def private si_def_name(line : string) : string {
+    let rest = strip(line)
+    return "" if (!(rest |> starts_with("def ")))
+    for (w in split(rest, " ")) {
+        continue if (empty(w) || w == "def" || w == "private" || w == "public" || w == "static" || w == "template" || w == "inline")
+        return ident_prefix(w)
+    }
+    return ""
+}
+
+//! the 1-based line of byte `at` of `text`
+def private si_line_of(text : string; at : int) : int {
+    var line = 1
+    peek_data(text) $(d) {
+        for (i in range(at)) {
+            if (int(d[i]) == '\n') {
+                line++
+            }
+        }
+    }
+    return line
+}
+
+//! true where the whole word at `at` of `code` (`len` bytes) is a call or a reference: taken as `@@name`, followed past blanks
+//! and newlines by `(`, a `$` block or `<|`, or following a `|>`
+def private si_is_call(code : string; at, len : int) : bool {
+    var call = false
+    peek_data(code) $(d) {
+        let n = length(d)
+        var j = at + len
+        while (j < n && is_white_space(int(d[j]))) {
+            j++
+        }
+        let after = j < n ? int(d[j]) : 0
+        call = after == '(' || after == '$' || (after == '<' && j + 1 < n && int(d[j + 1]) == '|')
+        var k = at - 1
+        while (k >= 0 && is_white_space(int(d[k]))) {
+            k--
+        }
+        call ||= k >= 1 && ((int(d[k]) == '>' && int(d[k - 1]) == '|') || (int(d[k]) == '@' && int(d[k - 1]) == '@' && k == at - 1))
+    }
+    return call
+}
+
+//! the census over `call_files` (each call of a converter sits in a function its row licenses) and `def_files` (no function
+//! carries a deleted name)
+def private check_serving_image_converters(call_files, def_files : array<string>) {
+    for (p in def_files) {
+        let code = code_only(read_lf(p))
+        var line_no = 0
+        for (line in split(code, "\n")) {
+            line_no++
+            let fn = si_def_name(line)
+            let why = SI_DELETED?[fn] ?? ""
+            if (!empty(why)) {
+                gate_finding(p, line_no, "`{fn}` is defined, and the serving-image rule deleted it - {why}. A .dlim is served as stored and a weight is converted once, in the mint, straight from the source - lay the bytes in the home's mint writer instead ({SI_SECTION})")
+            }
+        }
+        for (name, why in keys(SI_DELETED), values(SI_DELETED)) {
+            if (find(name, ".") >= 0 && find(code, name) >= 0) {
+                gate_finding(p, find_line(code, name), "`{name}` is back, and the serving-image rule deleted it - {why}. One loaded model holds a weight in one layout - mint the home's form alone ({SI_SECTION})")
+            }
+        }
+    }
+    for (p in call_files) {
+        let code = code_only(read_lf(p))
+        var defs : array<tuple<at : int; name : string>>
+        var at = 0
+        for (line in split(code, "\n")) {
+            let fn = si_def_name(line)
+            if (!empty(fn)) {
+                defs |> push((at = at, name = fn))
+            }
+            at += length(line) + 1
+        }
+        for (name, callers in keys(SI_CONVERTERS), values(SI_CONVERTERS)) {
+            var hit = word_index(code, name)
+            while (hit >= 0) {
+                var fn = ""
+                for (dl in defs) {
+                    break if (dl.at > hit)
+                    fn = dl.name
+                }
+                let licensed = fn == name || find_index(callers, fn) >= 0   //! a converter's own body and its overloads are the conversion
+                if (!licensed && si_is_call(code, hit, length(name))) {
+                    let line_no = si_line_of(code, hit)
+                    let who = empty(fn) ? "top-level code" : "`{fn}`"
+                    gate_finding(p, line_no, "{who} calls the converter `{name}` outside its licensed callers ({join(callers, ", ")}): a .dlim is served as stored, and a weight is converted once, in the mint, straight from the source - a load, an attach or a serve copies the image's bytes. Call the home's mint; where {who} is itself a writer inside a mint, add it to `{name}`'s row of SI_CONVERTERS in modules/dasLLAMA/REVIEW.das ({SI_SECTION})")
+                }
+                hit = word_index(code, name, hit + length(name))
+            }
+        }
+        delete defs
+    }
+}
+
+//! the census over the tree: calls in the engine and the shipped tools, definitions anywhere under the module and the tools
+def private check_serving_image_converters {
+    var inscope call_files : array<string>
+    collect_das_files(DASLLAMA_DIR, call_files)
+    var inscope def_files : array<string>
+    collect_das_files("modules/dasLLAMA", def_files)
+    dir("utils") $(fname) {
+        if (fname |> starts_with("dasllama-")) {
+            collect_das_files("utils/{fname}", call_files)
+            collect_das_files("utils/{fname}", def_files)
+        }
+    }
+    check_serving_image_converters(call_files, def_files)
+}
+
 // ===== the image rail's two mechanical checks (REVIEW_IMAGE.md) =====
 
 let private DASLLAMA_DIR = "modules/dasLLAMA/dasllama"
@@ -1448,15 +1711,15 @@ let private TTS_BLOCKS_FILE = "modules/dasLLAMA/dasllama/dasllama_tts_blocks.das
 // the TTS block file's *_prepare mints, the layout helpers and the layout constants' declaration
 // lines, hashed in file order. A closure change with IMAGE_VERSION unmoved is red; the finding prints the
 // value to re-stamp with.
-let private IMAGE_LAYOUT_STAMP_VERSION = 70
-let private IMAGE_LAYOUT_STAMP_HASH = 0x5b96d7e2ba070c91ul
+let private IMAGE_LAYOUT_STAMP_VERSION = 197
+let private IMAGE_LAYOUT_STAMP_HASH = 0x4804179f3e5ee5a8ul
 
 // The helpers that decide WHERE bytes land: the page pad, the plane and total sizing, the
 // writer's append / zero-fill / header patch, the header's scalar stores, the lattice
 // plane's section name, and the TTS blob's aligned append, its per-weight walk slot and the
 // conv's stacked-row gather the q8 mint quantizes, and the device gathers, region and record lists, kq plan, piece writer
-// and halfword slab stagers a GPU flavor's bakes lay their pieces by, and the trim's pick of the planes a trimmed lane
-// carries. Changing one moves every plane offset (or renames every lattice section, or adds or drops a plane) while every
+// and halfword slab stagers a GPU flavor's bakes lay their pieces by, the trim's pick of the planes a trimmed lane
+// carries, and the block drafter's mint writers of each lane. Changing one moves every plane offset (or renames every lattice section, or adds or drops a plane) while every
 // serializer body reads the same.
 var private LAYOUT_HELPERS <- {
     "pad_to_page", "w_page", "plane_end", "image_total_bytes",
@@ -1466,15 +1729,18 @@ var private LAYOUT_HELPERS <- {
     "kq_sbytes", "kq_soff", "kq_sgroup",
     "vk_mint_plane", "vk_mint_walk", "vk_mint_sink_append",
     "gg_stream_plane", "gg_job_span", "gg_plane_total", "tower_dev_put", "tower_bake_q8",
-    "kq_gather_rows_dev", "nv4_dev_unit", "kq_dev_qsb", "kq_dev_ssb", "pack_iq_dev_row", "wd_gather", "tower_fc_gather_kq_member", "tower_gather_q8_regions",
+    "gg_hold_source", "tower_kq_seat_src", "tower_dev_write_q8", "q8_src_region_append", "tower_ga_dev_bake",
+    "tower_quantize_q8_s16", "tower_stage_scales_src", "tower_mint_src", "tower_pk_dev_bake", "tower_cn_dev_bake",
+    "kq_gather_rows_dev", "nv4_dev_unit", "kq_dev_qsb", "kq_dev_ssb", "pack_iq_dev_row", "wd_gather", "tower_fc_gather_kq_member",
     "fc_kq_records", "tower_kq_seat_take", "parakeet_fc_record_seats", "tw_fc_kq_attach",
     "q8_gather_rows", "q8_gather_slice", "rnnt_dev_slab", "rnnt_dev_layout", "rnnt_bake", "rnnt_pred_rows", "rnnt_joint_cols",
     "ts_gather_member", "ts_gather_member_metal", "tsw_store", "tts_slab_build_stored", "kq_scale_doff", "kq_scale_d_tail", "metal_kq_scale_moves", "metal_kq_scale_row", "metal_kq_scale_form_of", "metal_kq_scale_form_bytes", "image_config_for", "kq_region_to_metal_planes", "kq_bind_offs",
     "fc_q8_regions", "fc_gemm_records", "fc_front_records", "tower_fc_kq_plan", "tower_aud_regions", "ln_block_regions",
     "tower_ct_regions", "tower_q3a_regions", "gemma4a_all_regions", "gemma4a_block_regions",
-    "tower_aud_stem16", "tower_aud_stem_kdp", "tower_g4a_front16", "tower_q3a_front16", "tower_q3a_stages", "tower_conv_stage",
+    "tower_aud_stem16", "tower_aud_stem_kdp", "tower_g4a_front16", "tower_ga_front16", "tower_q3a_front16", "q3a_read_conv_parts", "q3a_conv_weights_len", "q3a_conv_layout", "tower_q3a_stages", "tower_conv_stage",
     "tower_stage_conv0_panel", "tower_stage_f32_pad_row_stride",
-    "trim_plane_dropped", "trim_drop_planes"
+    "trim_plane_dropped", "trim_drop_planes", "trim_emb_tied", "trim_emb_dev_bytes", "trim_emb_plane_bytes", "vk_mint_emb_decline",
+    "plan_planes", "plan_w", "plan_f32", "append_kq", "dflash_book_w", "dflash_dev_w", "dflash_sizing", "size_metal_kq_planes", "mint_dflash_drafter"
 }
 
 // The constants those helpers place bytes by, and the bands the two streaming writers stage
@@ -1483,7 +1749,7 @@ var private LAYOUT_HELPERS <- {
 // change that provably moves nothing re-stamps the hash alone.
 var private LAYOUT_CONSTANTS <- {
     "IMAGE_PAGE", "IMAGE_HEADER_BYTES", "IMAGE_STAMP_AT", "IMAGE_HEAD_STAMP_AT", "IMAGE_HEAD_PATH_AT", "IMAGE_HEAD_PATH_MAX", "SECTION_TABLE_SLACK",
-    "DWRITE_STAGING_BAND", "METAL_BAND_BLOCKS", "BLOB_ALIGN_FLOATS", "TOWER_DEV_ALIGN",
+    "DWRITE_STAGING_BAND", "BLOB_ALIGN_FLOATS", "TOWER_DEV_ALIGN",
     "NV4_DEV_QSB", "NV4_DEV_SSB"
 }
 
@@ -1752,41 +2018,30 @@ def private row_cap_default(lines : array<string>) : int {
     return -1
 }
 
-// The add+rms row slab triple agrees: the constant, the extent of ArBase's @workgroup row slab (its ROW_CAP), and the
-// dense-width cap of the Vulkan servability gate. A cap raised without the slab writes past the slab's end on the device.
+// The add+rms row slab pair agrees: the constant and the extent of ArBase's @workgroup row slab (its ROW_CAP). A cap raised
+// without the slab writes past the slab's end on the device.
 def private check_ar_max_dim_triple {
     var inscope common_lines <- split(strip_line_comments(fread(GPU_TIER)), "\n")
     let constant = literal_after(common_lines, "let public RDEC_AR_MAX_DIM = ")
     var inscope ar_lines <- class_lines(DISCRETE_KERNELS, "class template ArBase")
     let slab = row_cap_default(ar_lines)
     check_small_row_caps(literal_after(common_lines, "let public RDEC_AR_SMALL_DIM = "))
-    var gate = -1
-    var inscope fns <- function_bodies(BLOCKS_FILE) $(header) {
-        return header |> starts_with("def private attn_dec_shape_ok") || header |> starts_with("def attn_dec_shape_ok")
-    }
-    for (f in fns) {
-        var inscope body_lines <- split(f.body, "\n")
-        gate = literal_after(body_lines, "c.dim > ")
-    }
     if (constant < 0) {
-        gate_finding(GPU_TIER, "no `let public RDEC_AR_MAX_DIM = N` line - the add+rms slab triple has no constant to compare against")
+        gate_finding(GPU_TIER, "no `let public RDEC_AR_MAX_DIM = N` line - the add+rms slab pair has no constant to compare against")
     }
     if (slab < 0) {
-        gate_finding(DISCRETE_KERNELS, "no `row : float[int(ROW_CAP)]` member with a `@template_constant ROW_CAP : uint = N` inside `class template ArBase` - the add+rms slab triple has no slab to compare")
+        gate_finding(DISCRETE_KERNELS, "no `row : float[int(ROW_CAP)]` member with a `@template_constant ROW_CAP : uint = N` inside `class template ArBase` - the add+rms slab pair has no slab to compare")
     }
-    if (gate < 0) {
-        gate_finding(BLOCKS_FILE, "no `c.dim > N` inside attn_dec_shape_ok - the add+rms slab triple has no servability cap to compare")
-    }
-    return if (constant < 0 || slab < 0 || gate < 0)
-    for (stash in fixed_array((path = DISCRETE_KERNELS, header = "class template ArCombG4T"), (path = VK_CLASSES, header = "class template AtPrepT"))) {
+    return if (constant < 0 || slab < 0)
+    for (stash in fixed_array((path = DISCRETE_KERNELS, header = "class template ArCombG4T"))) {
         var inscope stash_lines <- class_lines(stash.path, stash.header)
         let cap = row_cap_default(stash_lines)
         if (cap != constant) {
             gate_finding(stash.path, "`{stash.header}`'s row stash disagrees with the add+rms slab: RDEC_AR_MAX_DIM {constant} (dasllama_gpu_tier.das), the class's ROW_CAP default {cap} (-1: no `row : float[int(ROW_CAP)]` member with a `@template_constant ROW_CAP : uint = N` in the class) - a row the tier admits past the stash writes past its end on the device; keep the two equal")
         }
     }
-    if (constant != slab || constant != gate) {
-        gate_finding(VK_CLASSES, "the add+rms row slab triple disagrees: RDEC_AR_MAX_DIM {constant} (dasllama_gpu_tier.das), ArBase's ROW_CAP {slab}, attn_dec_shape_ok's c.dim cap {gate} (dasllama_blocks.das) - a cap past the slab writes past its end on the device; change the three together")
+    if (constant != slab) {
+        gate_finding(VK_CLASSES, "the add+rms row slab pair disagrees: RDEC_AR_MAX_DIM {constant} (dasllama_gpu_tier.das), ArBase's ROW_CAP {slab} - a cap past the slab writes past its end on the device; change the two together")
     }
 }
 
@@ -2470,13 +2725,6 @@ def private check_cuda_stream_discipline {
 // ledger row rules, named here with its ruling - a new Vulkan seat lands on the CUDA home in the same change, or lands a row.
 let private SEAT_PREFIXES <- [ "install_rdec_", "install_moe_gpu_resident", "set_moe_gpu_", "set_dlim_", "register_" ]
 var private CUDA_SEATS_RULED <- {
-    "install_rdec_dn_snap_ring" => "a hyper-connection seat (the n-gram conv ring) - the CUDA home declines the chain by name",
-    "set_moe_gpu_attn_dec_hooks" => "a per-op tier hook - the Vulkan family's",
-    "set_moe_gpu_ffn_bias_hook" => "a per-op tier hook - the Vulkan family's",
-    "set_moe_gpu_ffn_tail_hooks" => "a per-op tier hook - the Vulkan family's",
-    "set_moe_gpu_heat_hooks" => "a per-op tier hook - the Vulkan family's",
-    "set_moe_gpu_qkv_hook" => "a per-op tier hook - the Vulkan family's",
-    "set_moe_gpu_span_dec_hook" => "a per-op tier hook - the Vulkan family's",
     "set_moe_gpu_host_bytes_fn" => "the mint census's host-bytes line - the CUDA home keeps no host-visible count",
     "set_moe_gpu_unmap_notify" => "the mapping's unmap notice - the CUDA home imports no mapping"
 }
@@ -2507,7 +2755,7 @@ def private check_discrete_seat_parity {
     var cud <- seats_called(cud_path)
     for (seat in keys(vk)) {
         continue if (key_exists(cud, seat) || key_exists(CUDA_SEATS_RULED, seat))
-        gate_finding(cud_path, "the Vulkan registration installs `{seat}` and the CUDA registration does not - install it on the CUDA home, or rule it in this gate's CUDA_SEATS_RULED where it serves a mechanism the CUDA home does not have (a per-op tier, the hyper-connection chain, a host-visible plane count, a mapped import - the property ARCHITECTURE_GPU_ASYMMETRIES.md#gpu-asymmetries' seats entry names), and name it in that entry; a seat the CUDA home could fill is a finding, never a ruling")
+        gate_finding(cud_path, "the Vulkan registration installs `{seat}` and the CUDA registration does not - install it on the CUDA home, or rule it in this gate's CUDA_SEATS_RULED where it serves a mechanism the CUDA home does not have (a host-visible plane count, a mapped import - the property ARCHITECTURE_GPU_ASYMMETRIES.md#gpu-asymmetries' seats entry names), and name it in that entry; a seat the CUDA home could fill is a finding, never a ruling")
     }
     for (seat in keys(CUDA_SEATS_RULED)) {
         if (key_exists(cud, seat)) {
@@ -3052,6 +3300,168 @@ def private check_shared_template_homes {
                 "lives in that home's kernel file"))
         }
     }
+}
+
+//! the dispatch stems whose homes keep their own bodies by a measured ruling, each with the anchor that rules it
+let private TWIN_BODY_RULED <- {
+    "dn_conv" => "ARCHITECTURE_GPU_SHARED_KERNELS.md#gpu-kernel-pairs",
+    "dn_scan" => "ARCHITECTURE_GPU_SHARED_KERNELS.md#gpu-kernel-pairs"
+}
+
+//! one class of a kernel file: where it is declared, its home ("" in a shared file), its base and its `@kargs` type
+struct private KernelDecl {
+    path : string
+    line : int
+    home : string
+    base : string
+    kargs : string
+}
+
+//! a dispatch name with its home's spelling cut: `enc_` and `metal_` ahead, `_cls` behind
+def private dispatch_stem(name : string) : string {
+    var s = name |> starts_with("enc_") ? slice(name, length("enc_")) : name
+    s = s |> starts_with("metal_") ? slice(s, length("metal_")) : s
+    return s |> ends_with("_cls") ? slice(s, 0, length(s) - length("_cls")) : s
+}
+
+//! the quoted name of a `[*_dispatch(name = "N" ...)]` line; "" where the line is none
+def private dispatch_name_of(line : string) : string {
+    return "" if (!(line |> starts_with("[")))
+    let at = find(line, "_dispatch(name")
+    return "" if (at < 0)
+    let q = find(line, "\"", at)
+    return "" if (q < 0)
+    let e = find(line, "\"", q + 1)
+    return e < 0 ? "" : slice(line, q + 1, e)
+}
+
+//! every class of `path` into `decls` by name, and a home class into `groups` under the stem of each dispatch line above it
+def private scan_kernel_decls(path, home : string; var decls : table<string; KernelDecl>; var groups : table<string; array<string>>) {
+    var stems : array<string>
+    var cur = ""
+    for (line, ln in split(read_lf(path), "\n"), count(1)) {
+        let dn = dispatch_name_of(line)
+        if (!empty(dn)) {
+            stems |> push(dispatch_stem(dn))
+            continue
+        }
+        let hdr = class_header(line)
+        if (!empty(hdr.name)) {
+            cur = hdr.name
+            decls[cur] = KernelDecl(path = path, line = ln, home = home, base = hdr.base)
+            if (!empty(home)) {
+                for (st in stems) {
+                    groups[st] |> push(cur)   // nolint:PERF006 - a stem names a class a home, a few in all
+                }
+            }
+            stems |> clear()
+        } elif (line |> starts_with("}")) {
+            cur = ""
+        } elif (!empty(cur)) {
+            let k = find(line, "@kargs ")
+            if (k >= 0) {
+                let c = find(line, " : ", k)
+                if (c >= 0) {
+                    decls[cur].kargs = ident_prefix(slice(line, c + 3))
+                }
+            }
+        }
+    }
+}
+
+//! the shared template `name`'s chain reaches, "" where it reaches none; and the first `@kargs` type up the chain
+def private shared_root_of(name : string; decls : table<string; KernelDecl>) : tuple<root : string; kargs : string> {
+    var root = ""
+    var kargs = ""
+    var c = name
+    var seen : table<string>
+    while (!empty(c) && !key_exists(seen, c) && key_exists(decls, c)) {
+        seen |> insert(c)
+        let d = decls?[c] ?? KernelDecl()
+        kargs = empty(kargs) ? d.kargs : kargs
+        root = empty(root) && empty(d.home) ? c : root
+        c = d.base
+    }
+    return (root = root, kargs = kargs)
+}
+
+//! the twin-body scan over the shared files `shared_files` (the discrete file first) and the home files `homes`, a home read off
+//! the file's `dasllama_<home>_` name
+[arch(at = "ARCHITECTURE_GPU_SHARED_KERNELS.md#gpu-shared-kernels")]
+def private check_kernel_twin_bodies(shared_files, homes : array<string>) {
+    var decls : table<string; KernelDecl>
+    var groups : table<string; array<string>>
+    for (path in shared_files) {
+        scan_kernel_decls(path, "", decls, groups)
+    }
+    for (path in homes) {
+        for (home in ["metal", "vulkan", "cuda"]) {
+            if (base_name(path) |> starts_with("dasllama_{home}_")) {
+                scan_kernel_decls(path, home, decls, groups)
+            }
+        }
+    }
+    for (path in shared_files) {
+        continue if (base_name(path) != base_name(shared_files[0]))
+        for (line, ln in split(read_lf(path), "\n"), count(1)) {
+            let hdr = class_header(line)
+            if (hdr.is_template && hdr.name |> starts_with("Gk")) {
+                gate_finding(path, ln, ("`{hdr.name}` is a `Gk` template in the discrete file - the `Gk` prefix names a template " +
+                    "every home may stamp, which lives in dasllama_gpu_kernels_common.das " +
+                    "(ARCHITECTURE_GPU_SHARED_KERNELS.md#gpu-shared-kernels); a body Metal also runs moves there with its " +
+                    "home's one differing method as a hook, a body only the discrete homes run drops the prefix"))
+            }
+        }
+    }
+    for (stem, names in keys(groups), values(groups)) {
+        continue if (key_exists(TWIN_BODY_RULED, stem))
+        var stamp = ""
+        var stamp_root = ""
+        var inscope own : array<string>
+        var inscope kargs : table<string; string>
+        for (name in names) {
+            let r = shared_root_of(name, decls)
+            if (empty(r.root)) {
+                own |> push(name)
+            } elif (empty(stamp)) {
+                stamp = name
+                stamp_root = r.root
+            }
+            if (!empty(r.kargs) && !key_exists(kargs, r.kargs)) {
+                kargs[r.kargs] = name
+            }
+        }
+        continue if (empty(stamp))
+        let sd = decls?[stamp] ?? KernelDecl()
+        for (name in own) {
+            let d = decls?[name] ?? KernelDecl()
+            continue if (d.home == sd.home)
+            gate_finding(d.path, d.line, ("`{name}` ({d.home}) dispatches `{stem}` with its own body while `{stamp}` " +
+                "({sd.home}) stamps the shared template `{stamp_root}` - a kernel more than one home runs is written " +
+                "once (ARCHITECTURE_GPU_SHARED_KERNELS.md#gpu-shared-kernels): derive `{name}` from `{stamp_root}` and override " +
+                "the one method its home lowers differently, or, where a measurement keeps the pair per home, rule it in " +
+                "ARCHITECTURE_GPU_SHARED_KERNELS.md#gpu-kernel-pairs and name `{stem}` in TWIN_BODY_RULED in REVIEW.das"))
+        }
+        if (length(kargs) > 1) {
+            let first = decls?[names[0]] ?? KernelDecl()
+            var inscope spelled <- [for (k, n in keys(kargs), values(kargs)); "`{k}` (`{n}`)"]
+            spelled |> sort()
+            gate_finding(first.path, first.line, ("the classes dispatching `{stem}` bind {length(kargs)} argument structs, " +
+                "{join(spelled, ", ")} - a kernel's twins bind one argument struct, the shared template's " +
+                "(REVIEW_GPU_KERNEL_CLASSES.md); a field one home leaves unread is the smaller cost than a second struct"))
+        }
+    }
+}
+
+//! the twin-body scan over the tree's shared kernel files and every home file of the engine
+def private check_kernel_twin_bodies {
+    var homes : array<string>
+    dir(ENGINE_DIR) $(name) {
+        if (ends_with(name, ".das")) {
+            homes |> push("{ENGINE_DIR}/{name}")
+        }
+    }
+    check_kernel_twin_bodies(SHARED_KERNEL_FILES, homes)
 }
 
 [arch(at = "ARCHITECTURE_GPU_SHARED_KERNELS.md#gpu-shared-kernels")]
@@ -4042,6 +4452,16 @@ def private fixture_rail_verdict : int {
         check_pso_release(pso_fixtures)
         return gate_verdict("dasllama --pso-release")
     }
+    let twin_fixtures <- gate_flag_args("--twin-bodies")
+    if (length(twin_fixtures) >= 3) {
+        check_kernel_twin_bodies([twin_fixtures[0], twin_fixtures[1]], [for (f, i in twin_fixtures, count()); f; where i > 1])
+        return gate_verdict("dasllama --twin-bodies")
+    }
+    let si_fixtures <- gate_flag_args("--serving-image")
+    if (!empty(si_fixtures)) {
+        check_serving_image_converters(si_fixtures, si_fixtures)
+        return gate_verdict("dasllama --serving-image")
+    }
     return -1
 }
 
@@ -4065,6 +4485,7 @@ def main() : int {
     check_per_call_buffers()
     check_metal_kernel_load_addressing()
     check_image_backing_release()
+    check_serving_image_converters()
     check_khr_stage16_abstract()
     check_ar_max_dim_triple()
     check_khr_rot_alternates()
@@ -4091,6 +4512,7 @@ def main() : int {
     check_arch_cites_by_name()
     check_require_bans()
     check_shared_template_homes()
+    check_kernel_twin_bodies()
     check_shared_file_spelling()
     check_shared_file_cites()
     check_test_heap_model()

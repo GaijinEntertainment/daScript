@@ -207,21 +207,21 @@ let private ENGINE_LOADERS = fixed_array("load_model_", "load_model", "load_gguf
     "stage_gemma4uv_embedder", "stage_qwen3v_tower", "stage_qwen25v_tower", "stage_styletts2", "stage_styletts2_served", "stage_pocket",
     "stage_pocket_served", "stage_nmt_model")
 let private LOADERS = fixed_array("aud_form", "aud_stage", "beside_cpu_lane_cell", "blob_twin", "canary_form",
-    "canary_stage", "cuda_feed_rig", "cuda_forced_feed", "dense_feeds_block", "family_lane_cell",
+    "canary_stage", "cuda_feed_rig", "cuda_forced_feed", "dense_feeds_block", "device_unheld_cycle", "family_lane_cell",
     "g2p_pack_form", "g4a_stage", "gemma3v_12b_form", "gemma3v_form", "gemma3v_stage",
     "gemma4a_e2b_form", "gemma4a_e4b_form", "gemma4a_form", "gemma4uv_form", "gemma4uv_stage",
-    "gemma4v_form", "gemma4v_stage", "gemma_format_cell", "gemma_model", "gigaam_form",
+    "gemma4v_form", "gemma4v_stage", "gemma_format_cell", "gemma_model", "gigaam_form", "gigaam_fp32_pin_gpu_refusal",
     "gigaam_minted", "greedy_turn", "image_file_transcript", "image_tower_form",
     "kq_clone_over_roster", "kquant_cell", "kv_codecs_cell", "lanes_cell", "live_cell",
     "load_and_drop", "load_capped", "load_model_and_drop", "load_outcome", "load_refusal",
     "load_resident_lane", "moe_forced_feed", "moe_forced_feed_pinned", "parakeet_form",
-    "parakeet_stage", "parity_row_load", "parity_spec_arms", "pk_image_file_rows", "planar_lane_reminted_cell",
-    "pocket_form", "pocket_minted", "pocket_tts_minted", "ppl_compare", "q3omni_form", "qwen25v_form",
+    "parakeet_stage", "parity_row_load", "parity_spec_arms", "pk_image_file_rows",
+    "pocket_cpu_load_refusal", "pocket_form", "pocket_minted", "pocket_tts_minted", "pool_fault_load", "ppl_compare", "q3omni_form", "qwen25v_form",
     "qwen25v_stage", "qwen3a_form", "qwen3a_stage", "qwen3v_form", "qwen3v_stage", "ru_pack_form",
     "ru_stress_form", "slot_swap_cycle", "speak_line_of", "stage_panic", "staged_tokens_at",
     "staged_tower_form", "staged_twin_tower", "stored_file_pins", "stories15m_form",
     "stream_twin_within", "styletts2_form", "tagger_pack_form", "tail_after_load",
-    "translator_form", "translator_stage", "tts_unbuilt_seats_take_cpu_image", "vad_form",
+    "translator_form", "translator_stage", "tts_unbuilt_seats_fail_the_load", "vad_form",
     "whisper_form", "whisper_stage", "with_cold_lane", "with_gemma_rig")
 
 //! the parity spec walk's loader (`test_parity.das`): a call of it
@@ -1270,11 +1270,11 @@ def private check_tests_placed(run_path : string; files : array<string>) {
 }
 
 let private CELL_PINS = fixed_array("pin_kernel_backend", "pin_kernel_backend_env", "clear_kernel_backend_pin",
-    "restore_kernel_backend", "with_kernel_backend", "select_kernel_backend", "select_batch_backend", "set_kquant_native")
+    "restore_kernel_backend", "with_kernel_backend", "select_kernel_backend", "select_batch_backend")
 
-let private CELL_PIN = ("a fixture cell module (`tests/_*_cells.das`) never pins, clears or re-pins the kernel backend or the K-quant "
-    + "native knob: the backend and the knob a cell runs on are properties of its form's load - give the form "
-    + "`cpu_cells_form(backend = \"<name>\", kq_native = KqNative.<on|off>)` and call the cell on it "
+let private CELL_PIN = ("a fixture cell module (`tests/_*_cells.das`) never pins, clears or re-pins the kernel backend: "
+    + "the backend a cell runs on is a property of its form's load - give the form "
+    + "`cpu_cells_form(backend = \"<name>\")` and call the cell on it "
     + "(ARCHITECTURE_ENGINE_SUPPORT.md#test-load-once)")
 
 //! no call of a CELL_PINS name in `files`, comments aside
