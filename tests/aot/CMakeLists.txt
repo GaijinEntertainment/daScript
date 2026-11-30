@@ -167,6 +167,7 @@ IF(NOT DAS_AUDIO_DISABLED)
         tests/strudel/test_sfx.das
         tests/strudel/test_one_shot.das
         tests/audio/test_hrtf_budget.das
+        tests/audio/test_reverb.das
         tests/audio/uncategorized.das
     )
 ENDIF()
