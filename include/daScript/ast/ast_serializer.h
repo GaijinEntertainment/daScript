@@ -361,7 +361,7 @@ namespace das {
         AstSerializer & serializeModule ( Module & module, bool already_exists );
 
         static constexpr uint32_t getVersion () {
-            return 293;   // 293: a literal or comprehension element that moves a named value is an error
+            return 294;   // 294: <- on a copyable literal element or return becomes a call of move_to_local
         }
 
         void serializeProgram ( ProgramPtr program, ModuleGroup & libGroup ) noexcept;

@@ -1454,6 +1454,63 @@ namespace das {
             return false;
         return !elemType->canCopy() && elemType->canMove() && !isTemporaryElement(init);
     }
+    bool InferTypes::isUnresolvedCall(Expression *source) const {
+        return source->rtti_isCall() && !static_cast<ExprCall *>(source)->func;
+    }
+    bool InferTypes::isNamedSource(Expression *source) const {
+        return (source->type->ref || source->type->isRefType()) && !isTemporaryElement(source);
+    }
+    ExpressionPtr InferTypes::moveToLocal(Expression *source) {
+        auto moveExpr = new ExprCall(source->at, "builtin::move_to_local");
+        moveExpr->arguments.push_back(source);
+        reportAstChanged();
+        return moveExpr;
+    }
+    // src/ast/ARCHITECTURE_LITERAL_MOVE.md#copyable-move
+    ExpressionPtr InferTypes::moveCopyableElement(Expression *init) {
+        if (!init->type || init->type->isAutoOrAlias() || !init->type->canCopy())
+            return nullptr;
+        if (isConsumeArgumentCall(init)) {
+            auto source = static_cast<ExprCall *>(init)->arguments[0];
+            if (isUnresolvedCall(source))
+                return nullptr;
+            if (isNamedSource(source))
+                return moveToLocal(source->clone());
+            reportAstChanged();
+            return source->clone();
+        }
+        if (!init->userSaidMove || isUnresolvedCall(init) || !isNamedSource(init))
+            return nullptr;
+        if (init->type->isConst()) {
+            error("can't move from a constant value " + describeType(init->type), "", "",
+                  init->at, CompilationError::cant_tuple);
+            return nullptr;
+        }
+        init->userSaidMove = false;
+        return moveToLocal(init);
+    }
+    // src/ast/ARCHITECTURE_LITERAL_MOVE.md#copyable-move
+    ExpressionPtr InferTypes::moveCopyableReturn(ExprReturn *expr, const TypeDeclPtr &resType, bool inBlock) {
+        auto source = expr->subexpr;
+        if (!expr->moveSemantics || resType->ref || source->type->isAutoOrAlias() || isUnresolvedCall(source) || !isNamedSource(source))
+            return nullptr;
+        if (!source->type->canCopy() || source->type->isConst())
+            return nullptr;
+        bool tiersDisagree = source->type->isRefType() || (source->type->isWorkhorseType() && !source->type->isPointer());
+        if (!inBlock && !tiersDisagree)
+            return nullptr;
+        auto root = source;
+        while (root->rtti_isField() && !static_cast<ExprField *>(root)->value->type->isPointer()) {
+            root = static_cast<ExprField *>(root)->value;
+        }
+        if (root->rtti_isVar()) {
+            auto var = static_cast<ExprVar *>(root)->variable;
+            auto own = local.begin() + (inBlock ? blockFirstLocal.back() : 0);
+            if (var && !var->type->ref && find(own, local.end(), var) != local.end())
+                return nullptr;
+        }
+        return moveToLocal(source);
+    }
     void InferTypes::expandTupleName(const string &name, const LineInfo &varAt, bool canShadow, CompilationError shadowError) {
         // split name which consits of multiple names separated by ` into parts
         vector<string> parts;

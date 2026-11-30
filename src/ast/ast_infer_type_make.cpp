@@ -1307,6 +1307,9 @@ namespace das {
         if (!init->type) {
             return Visitor::visitMakeTupleIndex(expr, index, init, lastField);
         }
+        if (auto moved = moveCopyableElement(init)) {
+            return moved;
+        }
         if (expr->recordType && expr->recordType->baseType == Type::tTuple) {
             if (int64_t(expr->recordType->argTypes.size()) <= index) {
                 error("tuple element _" + to_string(index) + " out of element range", "", "",
@@ -1330,7 +1333,7 @@ namespace das {
                                    "can't initialize tuple element " + to_string(index), CompilationError::cant_copy, init->at)) {
             }
         }
-        if (init->userSaidClone && !relaxedLiteralMove) {
+        if (init->userSaidClone) {
             init->userSaidClone = false;
             auto cloneExpr = new ExprCall(init->at, "builtin::clone_to_move");
             cloneExpr->arguments.push_back(init);
@@ -1510,6 +1513,9 @@ namespace das {
     ExpressionPtr InferTypes::visitMakeArrayIndex(ExprMakeArray *expr, int index, Expression *init, bool last) {
         if (expr->makeType && expr->makeType->isExprType()) {
             return Visitor::visitMakeArrayIndex(expr, index, init, last);
+        }
+        if (auto moved = moveCopyableElement(init)) {
+            return moved;
         }
         if (!expr->recordType) {
             if (index == 0) {
@@ -1743,6 +1749,10 @@ namespace das {
     ExpressionPtr InferTypes::visit(ExprArrayComprehension *expr) {
         popVarStack();
         if (expr->subexpr->type) {
+            if (auto moved = expr->generatorSyntax ? nullptr : moveCopyableElement(expr->subexpr)) {
+                expr->subexpr = moved;
+                return Visitor::visit(expr);
+            }
             if (!expr->subexpr->type->canCopy() && !expr->subexpr->type->canMove()) {
                 error("comprehension element has to be copyable or moveable", "", "",
                       expr->at, CompilationError::invalid_comprehension_element_type);

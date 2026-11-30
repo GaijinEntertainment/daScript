@@ -3803,6 +3803,7 @@ namespace das {
         if (block->isClosure) {
             if (block->returnType) {
                 blocks.push_back(block);
+                blockFirstLocal.push_back(local.size());
                 TypeDecl::clone(block->type, block->returnType);
             } else {
                 error("malformed AST, closure is missing return type", "", "",
@@ -3953,6 +3954,7 @@ namespace das {
         inFinally.pop_back();
         if (block->isClosure && block->returnType) {
             blocks.pop_back();
+            blockFirstLocal.pop_back();
             if (block->list.size()) {
                 uint32_t flags = block->getEvalFlags();
                 if (flags & EvalFlags::stopForBreak) {
@@ -4752,6 +4754,11 @@ namespace das {
                     reportUnresolvedReturnValue(expr);
                     return Visitor::visit(expr);
                 }
+                if (auto moved = moveCopyableReturn(expr, block->returnType, true)) {
+                    expr->subexpr = moved;
+                    expr->moveSemantics = false;
+                    return Visitor::visit(expr);
+                }
                 if (!block->returnType->ref) {
                     expr->subexpr = Expression::autoDereference(expr->subexpr);
                 } else {
@@ -4797,6 +4804,11 @@ namespace das {
                 }
                 if (!expr->subexpr->type) {
                     reportUnresolvedReturnValue(expr);
+                    return Visitor::visit(expr);
+                }
+                if (auto moved = moveCopyableReturn(expr, func->result, false)) {
+                    expr->subexpr = moved;
+                    expr->moveSemantics = false;
                     return Visitor::visit(expr);
                 }
                 if (!func->result->ref) {

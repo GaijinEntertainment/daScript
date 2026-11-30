@@ -45,6 +45,12 @@ Companion to `ARCHITECTURE.md` in this folder; section numbers are unique across
   Both pairs move together. A renamed builtin leaves the AOT sites unarmed: the strings go to
   the heap, which is correct and slower, and no test fails. A renamed arm function fails only
   the full `test_aot` build.
+- **A let that moves out of a reference hands `das_move` the source itself**: `das_move`
+  (`include/daScript/simulate/aot.h`) zeroes its second argument through its address, so a
+  cast around the source gives it a temporary and the source keeps its value. For a `<-`
+  initializer whose source is a reference (`movesOutOfReference`) the let-init emitter writes
+  neither the string cast nor the constant cast. The pair moves together; `test_aot` fails on
+  a mismatch.
 - **A `finally` is a guard, and a panic skips it**: the emitter writes a `finally` as
   `das_finally([&](){...})`, and `das_final_call` in `include/daScript/simulate/aot.h` runs
   nothing when its destructor fires during an unwind

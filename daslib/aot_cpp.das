@@ -1769,8 +1769,12 @@ class public CppAot : AstVisitor {
         }
         return variable;
     }
+    def movesOutOfReference(variable : VariablePtr; expr : ExpressionPtr) : bool =>
+        variable.flags.init_via_move && !(variable.init is ExprMakeBlock) && expr._type.flags.ref
+
     def override preVisitExprLetVariableInit(let_ : ExprLet?; variable : VariablePtr; expr : ExpressionPtr) {
         return if (isBlockLet(variable))
+        let keepSource = movesOutOfReference(variable, expr)
         if (variable.flags.init_via_move && variable.init is ExprMakeBlock) {
             write(*ss, " = ");
         } elif (variable.flags.init_via_move) {
@@ -1783,7 +1787,7 @@ class public CppAot : AstVisitor {
         } else {
             write(*ss, " = ");
         }
-        if (variable._type.flags.constant) {
+        if (variable._type.flags.constant && !keepSource) {
             if (!variable._type.isGoodBlockType) {
                 write(*ss, "((");
                 describeVarLocalCppType(ss, variable._type, cross_platform);
@@ -1811,14 +1815,15 @@ class public CppAot : AstVisitor {
                 && !is_same_type(variable._type.firstType, expr._type.firstType, false, false, false, false)) {
             write(*ss, "das_auto_cast<{describeCppType(variable._type, DescribeConfig(cross_platform=cross_platform))}>::cast(");
         }
-        if (expr._type.isString) {
+        if (expr._type.isString && !keepSource) {
             let maybeRef = variable._type.flags.ref ? " &" : "";
             write(*ss, "(char *{maybeRef})(");
         }
     }
     def override visitExprLetVariableInit(let_ : ExprLet?; variable : VariablePtr; expr : ExpressionPtr) {
         return expr if (isBlockLet(variable))
-        if (expr._type.isString) {
+        let keepSource = movesOutOfReference(variable, expr)
+        if (expr._type.isString && !keepSource) {
             write(*ss, ")");
         }
         if (needPtrCast(variable._type, expr._type, expr)) {
@@ -1837,7 +1842,7 @@ class public CppAot : AstVisitor {
         if (variable.flags.init_via_move && !(variable.init is ExprMakeBlock)) {
             write(*ss, ")");
         }
-        if (variable._type.flags.constant) {
+        if (variable._type.flags.constant && !keepSource) {
             write(*ss, ")");
         }
         return expr;
