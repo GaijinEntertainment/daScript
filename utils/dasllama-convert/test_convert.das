@@ -148,6 +148,42 @@ def test_bake_to_destination(t : T?) {
     remove(path_join(dir, "vocab.ruen.spm"))
 }
 
+[test(description = "a decoder mint at -q fp32 is refused by name with nothing written, -q q4_0 is no quant spelling, and at -q q8 it lands", timeout = 1200)]
+def test_decoder_mint_quant(t : T?) {
+    let src = path_join(models_dir(), "SmolLM2-135M-Instruct-Q8_0.gguf")
+    return if (!model_available(t, src))
+    t |> run("a decoder at -q fp32 is refused, naming the quant") @(t : T?) {
+        let out = path_join(test_temp_dir(), "decoder-fp32.dlim")
+        remove(out)
+        var log = ""
+        let argv <- ["--model", src, "--quant", "fp32", "-o", out]
+        let rc = convert_run(argv, log)
+        t |> equal(rc, 2, "the mint refuses: {log}")
+        t |> success(find(log, "a decoder mint at quant fp32 is refused") >= 0, "and names the quant: {log}")
+        t |> success(!stat(out).is_valid, "nothing landed at -o")
+    }
+    t |> run("-q q4_0 is refused as no quant the converter knows, nothing written") @(t : T?) {
+        let out = path_join(test_temp_dir(), "decoder-q4_0.dlim")
+        remove(out)
+        var log = ""
+        let argv <- ["--model", src, "--quant", "q4_0", "-o", out]
+        let rc = convert_run(argv, log)
+        t |> equal(rc, 2, "the parse refuses: {log}")
+        t |> success(find(log, "invalid enum value 'q4_0'") >= 0, "and names the spelling: {log}")
+        t |> success(!stat(out).is_valid, "nothing landed at -o")
+    }
+    t |> run("a decoder at -q q8 mints its image to -o") @(t : T?) {
+        let out = path_join(test_temp_dir(), "decoder-q8.dlim")
+        remove(out)
+        var log = ""
+        let argv <- ["--model", src, "--quant", "q8", "-o", out]
+        let rc = convert_run(argv, log)
+        t |> equal(rc, 0, "the mint exits 0: {log}")
+        t |> success(stat(out).is_valid, "{base_name(out)} landed: {log}")
+        remove(out)
+    }
+}
+
 [test(description = "the q4_k GigaAM carrier bakes each lane's image to -o and a destination mint reaps no stale image", timeout = 1200)]
 def test_bake_gigaam_lanes(t : T?) {
     let src = path_join(models_dir(), "gigaam-v3-e2e-rnnt-q4_k.gguf")
