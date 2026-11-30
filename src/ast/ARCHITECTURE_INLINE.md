@@ -10,6 +10,9 @@ current pass. For a user declaration it first hoists the expression into a gener
 temporary, then splits that temporary immediately: the split declaration keeps the
 temporary's `Variable`, so every read the hoist bound stays bound, and no later
 round has to rediscover the call.
+An arm that holds the call and is itself a ternary that splits is split in the same step,
+so the nested ternary that return canonicalization builds from a run of guard returns
+lowers in one round, however many guards it has.
 
 ## A call under a node the walk does not list {#inline-unlisted-position}
 

@@ -2767,6 +2767,15 @@ namespace das {
             inlineId ++;
         }
 
+        static bool ternaryLowers ( ExprOp3 * op3 ) {
+            auto & lt = op3->left->type;
+            auto & rt = op3->right->type;
+            return lt && rt && op3->type && !op3->type->ref
+                && !lt->isVoid() && !rt->isVoid()
+                && !lt->isVoidPointer() && !rt->isVoidPointer()
+                && lt->isSameType(*rt, RefMatters::no, ConstMatters::no, TemporaryMatters::yes);
+        }
+
         // a statement-needing splice in a conditionally- or repeatedly-evaluated position must wait: rewrite
         // the position into a splice-friendly shape and let the next round splice there.
         // true = the site was consumed (lowered, or refused with a report); false = the
@@ -2849,17 +2858,8 @@ namespace das {
                         return true;
                     }
                 }
-                // splitting into arm stores loses the ternary's per-arm coercion (void? panic
-                // arms, null literals) and would copy a ref result - only same-typed by-value arms survive
                 if ( condOp->rtti_isOp3() ) {
-                    auto op3 = static_cast<ExprOp3 *>(condOp);
-                    auto & lt = op3->left->type;
-                    auto & rt = op3->right->type;
-                    bool armsMatch = lt && rt && condOp->type && !condOp->type->ref
-                        && !lt->isVoid() && !rt->isVoid()
-                        && !lt->isVoidPointer() && !rt->isVoidPointer()
-                        && lt->isSameType(*rt, RefMatters::no, ConstMatters::no, TemporaryMatters::yes);
-                    if ( !armsMatch ) {
+                    if ( !ternaryLowers(static_cast<ExprOp3 *>(condOp)) ) {
                         siteFail(site, "can't inline " + subjName + " inside a mixed-type ternary - hoist the call into its own statement", callLike->at);
                         return true;
                     }
@@ -2933,14 +2933,28 @@ namespace das {
                 };
                 if ( condOp->rtti_isOp3() ) {
                     // let t = c ? A : call()   =>   var t; if (c) { t = A } else { t = call() }
-                    auto op3 = static_cast<ExprOp3 *>(condOp);
-                    auto thenBlk = new ExprBlock();
-                    thenBlk->at = op3->at;
-                    thenBlk->list.push_back(armStore(op3->at, op3->left));
-                    auto elseBlk = new ExprBlock();
-                    elseBlk->at = op3->at;
-                    elseBlk->list.push_back(armStore(op3->at, op3->right));
-                    replacement.push_back(makeIf(op3->at, op3->subexpr, thenBlk, elseBlk));
+                    Expression * lowered = nullptr;
+                    ExprBlock * into = nullptr;
+                    for ( auto op3 = static_cast<ExprOp3 *>(condOp); op3; ) {
+                        ExprOp3 * next = nullptr;
+                        ExprBlock * nextInto = nullptr;
+                        auto lowerArm = [&]( Expression * arm ) -> ExprBlock * {
+                            auto blk = new ExprBlock();
+                            blk->at = op3->at;
+                            if ( arm->rtti_isOp3() && exprContains(arm, callLike) && ternaryLowers(static_cast<ExprOp3 *>(arm)) ) {
+                                next = static_cast<ExprOp3 *>(arm);
+                                nextInto = blk;
+                            } else {
+                                blk->list.push_back(armStore(op3->at, arm));
+                            }
+                            return blk;
+                        };
+                        auto ifx = makeIf(op3->at, op3->subexpr, lowerArm(op3->left), lowerArm(op3->right));
+                        if ( into ) into->list.push_back(ifx); else lowered = ifx;
+                        into = nextInto;
+                        op3 = next;
+                    }
+                    replacement.push_back(lowered);
                 } else if ( condOp->rtti_isOp2() ) {
                     // let t = a && call()   =>   var t; t = a; if (t) { t = call() }   (|| negates the guard)
                     auto op2 = static_cast<ExprOp2 *>(condOp);
