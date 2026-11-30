@@ -179,6 +179,11 @@ let CANARY_SECTIONS : array<CanarySection> <- [
         snippet = "require daslib/option\n\nstruct CanHolder \{\n    maybe : Option<int>\n\}\n\ntypedef CanMaybe = Option<string>"),
     CanarySection(name = "move into an array element",
         snippet = "def can_move_element() \{\n    var inner <- [1, 2]\n    var outer <- [<- inner]\n    print(\"\{length(outer)\}\\n\")\n\}"),
+    CanarySection(name = "move into a table value and a comprehension element",
+        snippet = ("def can_move_table_value() \{\n    var inner <- [1, 2]\n"
+            + "    var tab <- \{ 1 => <- inner \}\n    var outer <- [[3], [4]]\n"
+            + "    var moved <- [for (x in outer); <- x]\n"
+            + "    print(\"\{length(tab)\} \{length(moved)\}\\n\")\n\}")),
     CanarySection(name = "half literals without a fraction",
         snippet = "def can_half_whole() \{\n    let zero = 0h\n    let three = 3h\n    let one = 1.0h\n    print(\"\{float(zero)\} \{float(three)\} \{float(one)\}\\n\")\n\}"),
     CanarySection(name = "\\v, \\x and \\U escapes",

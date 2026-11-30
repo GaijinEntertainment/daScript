@@ -21,6 +21,8 @@ on those copies.
   - An `int64`, a negative `int64`, a `uint64`, a `uint`, a `uint8`, and a negative `int` or `float` constant as an
     annotation argument.
   - `=>` at the end of a line: the line end after it returns no semicolon.
+  - `<- x` as the value after `=>` in a table constructor, and as the element of a `[for ...]` or `{for ...}`
+    comprehension.
 - An input that the compiler accepts parses without ERROR or MISSING nodes, and `has_error` of the root node is false.
   An input that the compiler rejects for its syntax produces ERROR wherever the grammar can see the defect.
 - The syntax verdict of the compiler comes from its parser: the compiler rejects the syntax when the parse reports a
@@ -137,7 +139,8 @@ on those copies.
     and `array variant<...>(...)` forms. `make_table` covers `{...}` and `table(...)`, which build an `ExprMakeArray`
     inside a call. `make_tuple` covers `tuple<...>(...)`, which builds an `ExprMakeStruct`.
   - `parenthesized_expression` has no class and no reference name.
-  - `move_argument` is the `<- x` argument of a call, which builds a call of `consume_argument`.
+  - `move_argument` is `<- x` wherever a list takes it - a call argument, an element of an array or tuple, the value
+    after `=>`, the element of a `[for ...]` or `{for ...}` comprehension - which builds a call of `consume_argument`.
   - `unsafe_call` is `unsafe(x)`; the reference calls it an unsafe expression, a name that `unsafe_expression` (the
     `unsafe { }` block, `ExprUnsafe`) takes.
   - `modified_type` holds a type and one of the modifiers `const`, `&`, `#`, `implicit`, `explicit`, `-const`, `-&`,
