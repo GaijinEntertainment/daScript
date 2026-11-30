@@ -211,6 +211,8 @@ inside the line it reads.
 the early taps there: it limits the reflections delay to 0.3 s and the reverb delay to 0.1 s,
 the I3DL2 ranges the 407 ms and 400 ms early lines are sized for.
 
+The two early allpass lines are 4 ms long for taps of 3.25 and 3.53 ms.
+
 A late allpass tap is 67 or 75 ms x density x 0.93^p. At full Density it runs up to 0.9 ms past
 the whole-millisecond length of its line, so `PositionChanged` pads each late line with one
 more millisecond. A tap longer than its line wraps to a few frames, and the tail then decays

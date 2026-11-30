@@ -464,8 +464,8 @@ void I3DL2Reverb::PositionChanged() {
     m_delayLines[10].Init(36, latePadding, sampleRate, m_delayTaps[10]);
     m_delayLines[11].Init(25, latePadding, sampleRate, m_delayTaps[11]);
     m_delayLines[12].Init(0, 0, 0);	// Dummy for array index consistency with both tap and coefficient arrays
-    m_delayLines[13].Init(3, 0, sampleRate, m_delayTaps[13]);
-    m_delayLines[14].Init(3, 0, sampleRate, m_delayTaps[14]);
+    m_delayLines[13].Init(4, 0, sampleRate, m_delayTaps[13]);
+    m_delayLines[14].Init(4, 0, sampleRate, m_delayTaps[14]);
     m_delayLines[15].Init(407, 1, sampleRate);
     m_delayLines[16].Init(400, 1, sampleRate);
     m_delayLines[17].Init(10, 0, sampleRate, -1);
