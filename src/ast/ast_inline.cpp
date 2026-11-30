@@ -756,6 +756,7 @@ namespace das {
             int  unrollBudget = 0;
             Module * thisModule = nullptr;  // heuristic tier is same-module-only
             das_hash_map<Function *, string> * budgetCache = nullptr;   // why a body is over the budget; empty when it fits
+            das_hash_map<Function *, bool> * blockBudgetCache = nullptr;
             das_hash_set<Function *> * budgetExempt = nullptr;  // private, referenced exactly once: moves, not duplicates
             das_hash_set<Function *> * overBudgetLogged = nullptr;
         };
@@ -795,13 +796,23 @@ namespace das {
             return autoCandidateFn(fn, cfg) && fitsAutoInlineBudget(fn, cfg);
         }
 
+        bool fitsBlockLiteralBudget ( Function * fn, const AutoInlineCfg & cfg ) {
+            if ( !cfg.blockBudgetCache ) return true;
+            if ( cfg.budgetExempt && cfg.budgetExempt->find(fn)!=cfg.budgetExempt->end() ) return true;
+            auto it = cfg.blockBudgetCache->find(fn);
+            if ( it != cfg.blockBudgetCache->end() ) return it->second;
+            bool ok = bodyCost(fn->body).nodes <= cfg.budget;
+            (*cfg.blockBudgetCache)[fn] = ok;
+            return ok;
+        }
+
         bool autoEligibleCall ( const ExprCall * call, const AutoInlineCfg & cfg ) {
             if ( !call->func || call->func->mustInline || call->func->builtIn ) return false;
             if ( !call->func->body || call->func->isTemplate ) return false;
             if ( call->func->neverInline ) return false;    // explicit opt-out, both tiers
             if ( cfg.blockLiterals ) {
                 for ( auto & a : call->arguments ) {
-                    if ( a->rtti_isMakeBlock() ) return true;   // we look for block variables in BlockBindingScan
+                    if ( a->rtti_isMakeBlock() ) return fitsBlockLiteralBudget(call->func, cfg);   // we look for block variables in BlockBindingScan
                 }
             }
             return autoEligibleFn(call->func, cfg);
@@ -3513,6 +3524,7 @@ namespace das {
         bool autoFns = autoEnabled
             && options.getBoolOption("auto_inline_functions", policies.auto_inline_functions);
         das_hash_map<Function *, string> budgetCache;
+        das_hash_map<Function *, bool> blockBudgetCache;
         das_hash_set<Function *> budgetExempt;
         AutoInlineCfg autoCfg;
         autoCfg.blockLiterals = autoEnabled;
@@ -3521,6 +3533,7 @@ namespace das {
         autoCfg.unrollBudget = autoEnabled ? options.getIntOption("loop_unroll_cost", policies.loop_unroll_cost) : 0;
         autoCfg.thisModule = thisModule.get();
         autoCfg.budgetCache = &budgetCache;
+        autoCfg.blockBudgetCache = &blockBudgetCache;
         autoCfg.budgetExempt = &budgetExempt;
         das_hash_set<Function *> overBudgetLogged;
         autoCfg.overBudgetLogged = &overBudgetLogged;
