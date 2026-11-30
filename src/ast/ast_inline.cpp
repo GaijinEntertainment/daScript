@@ -1003,11 +1003,13 @@ namespace das {
         struct BlockBinding {
             ExprMakeBlock * literal = nullptr;
             string          withModule;
+            int             invokes = 0;
         };
         class BlockBindingScan : public Visitor {
         public:
             das_hash_map<Variable *, BlockBinding> binding;
             das_hash_set<Variable *> disq;
+            das_hash_map<Variable *, int> invokes;
         protected:
             das_hash_set<Expression *> invokeArg0;
             vector<string> withModules;
@@ -1033,7 +1035,10 @@ namespace das {
                 if ( expr->arguments.empty() ) return;
                 Expression * a0 = expr->arguments[0];
                 if ( a0->rtti_isR2V() ) a0 = static_cast<ExprRef2Value *>(a0)->subexpr;
-                if ( a0->rtti_isVar() ) invokeArg0.insert(a0);
+                if ( a0->rtti_isVar() ) {
+                    invokeArg0.insert(a0);
+                    if ( auto var = static_cast<ExprVar *>(a0)->variable ) invokes[var] ++;
+                }
             }
             virtual void preVisit ( ExprVar * expr ) override {
                 Visitor::preVisit(expr);
@@ -2240,6 +2245,7 @@ namespace das {
             struct SpliceSubject {
                 Function *      fn = nullptr;       // MustCall / AutoCall
                 ExprMakeBlock * literal = nullptr;  // InvokeBlock
+                int             literalInvokes = 1;
                 string          name;
             };
 
@@ -2361,7 +2367,11 @@ namespace das {
                     BlockBindingScan bscan;
                     caller->body->visit(bscan);
                     for ( auto & kv : bscan.binding ) {
-                        if ( bscan.disq.find(kv.first)==bscan.disq.end() ) state.bindings[kv.first] = kv.second;
+                        if ( bscan.disq.find(kv.first)==bscan.disq.end() ) {
+                            auto & b = state.bindings[kv.first];
+                            b = kv.second;
+                            b.invokes = bscan.invokes[kv.first];
+                        }
                     }
                 }
                 {
@@ -2417,6 +2427,7 @@ namespace das {
                                 return false;
                             }
                             subj.literal = bit->second.literal;
+                            subj.literalInvokes = bit->second.invokes;
                         }
                     }
                 }
@@ -2464,6 +2475,10 @@ namespace das {
             if ( site.kind==SiteKind::InvokeBlock ) {
                 string why;
                 if ( !invokeBlockShapeOk(subj.literal, why) ) { decline(site, why, callLike->at); return false; }
+                if ( subj.literalInvokes > 1 && bodyCost(subj.literal->block).nodes > moduleAutoCfg.budget ) {
+                    decline(site, "a block literal invoked from several sites is over the size cap", callLike->at);
+                    return false;
+                }
                 auto blk = static_cast<ExprBlock *>(subj.literal->block);
                 auto inv = static_cast<ExprInvoke *>(callLike);
                 if ( inv->arguments.size() != blk->arguments.size()+1 ) { decline(site, "argument count mismatch", callLike->at); return false; }
