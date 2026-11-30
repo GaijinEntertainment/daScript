@@ -366,7 +366,7 @@ namespace das {
         AstSerializer & serializeModule ( Module & module, bool already_exists );
 
         static constexpr uint32_t getVersion () {
-            return 312;   // 312: sort with a block literal names the das sort under the JIT
+            return 313;   // 313: the function flag word lost jitOnly, so later bits moved
         }
 
         void serializeProgram ( ProgramPtr program, ModuleGroup & libGroup ) noexcept;
