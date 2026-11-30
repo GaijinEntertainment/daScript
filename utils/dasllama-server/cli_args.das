@@ -65,7 +65,7 @@ struct CommonArgs {
     model : string
 
     @clarg_short = "q"
-    @clarg_doc = "Weight serving mode: fp32 | q8 (default; file-format spellings serve natively under q8) | q4 = legacy requant"
+    @clarg_doc = "Weight serving mode: fp32 | q8 (default; file-format spellings serve natively under q8); fp32 = the exactness instrument: CPU home, weights widened at each load, no image"
     quant : string
 
     @clarg_doc = "DFlash / DFlash2 block drafter GGUF: a path, or a file name under --models-dir. The model speculates through it on the Metal home - the drafter proposes a block of tokens, the model's own verify accepts a run of them"
@@ -77,28 +77,16 @@ struct CommonArgs {
     @clarg_doc = "GPU backend: auto (default: metal, else the home DASLLAMA_CUDA spells, else vulkan when a Vulkan device answers, else cuda when the CUDA home answers, else CPU) | off | metal | metal-required | vulkan | cuda"
     gpu : string
 
-    @clarg_doc = "Metal serving mode when --gpu is unset: off | auto | required"
+    @clarg_doc = "Metal serving mode when --gpu is unset: off | required"
     metal : string
-
-    @clarg_doc = "vulkan: resident MoE expert-stack layers K, offloaded from the end (default auto under --gpu vulkan)"
-    gpu_layers : int
 
     @clarg_doc = "vulkan: streamed prefill MoE layers below the resident set (default auto under --gpu vulkan)"
     gpu_stream : int
 
-    @clarg_doc = "vulkan: deltanet (recurrent) layers through the device chain (default on under --gpu vulkan)"
-    gpu_dn : bool
-
-    @clarg_doc = "vulkan: full-attention layers through the device chain (default on under --gpu vulkan)"
-    gpu_attn : bool
-
-    @clarg_doc = "vulkan: dense attention-side planes resident (default off)"
-    gpu_dense : bool
-
     @clarg_doc = "vulkan: resident-weight VRAM cap override in MB (default: query the device)"
     gpu_vram_mb : int
 
-    @clarg_doc = "Context length in tokens, served whole: the whole-model GPU driver holds it for every stream or declines to the per-op rails (the load log names the room). Default: the model's trained context_length, shortened to what the card holds"
+    @clarg_doc = "Context length in tokens, served whole: the whole-model GPU driver holds it for every stream or the load fails (the load log names the room). Default: the model's trained context_length, shortened to what the card holds"
     ctx : int
 
     @clarg_doc = "RoPE scaling override: yarn | linear | none (default: the model file's own rope.scaling keys; none drops them, a file's per-pair factor tensors stay). The Qwen families publish the YaRN recipe and enable it as a setting, for long conversations only: --rope-scaling yarn --rope-scale 4; no other vendor validates it, and a non-Qwen file logs a warning"
@@ -249,7 +237,7 @@ struct TranslateArgs {
     @clarg_doc = "Read the sentences from this file instead of the terminal, one a line (slash commands work); the translation follows each"
     script : string
 
-    @clarg_doc = "Serve the weights widened to f32 (default: the Q8_0 lane, the faster one)"
+    @clarg_doc = "Serve the weights widened to f32 - the CPU home's lane, a GPU home refuses it by name: pass --gpu off with it (default: the Q8_0 lane, the faster one)"
     exact : bool
 
     @clarg_doc = "A TTS model GGUF: speaks every translation from the start, translation_<n>.wav under --out-dir (/speak off stops, /speak on resumes); pick one that speaks the target language"
@@ -666,15 +654,8 @@ struct CliConfig {
     kv_dtype : string
     gpu : string
     metal : string
-    gpu_layers : int
-    gpu_layers_set : bool
     gpu_stream : int
     gpu_stream_set : bool
-    gpu_dn : bool
-    gpu_dn_set : bool
-    gpu_attn : bool
-    gpu_attn_set : bool
-    gpu_dense : bool
     gpu_vram_mb : int
     ctx : int
     rope_scaling : string
@@ -764,18 +745,11 @@ def parse_cli_config(body : string; var cfg : CliConfig) : bool {
     cfg.kv_dtype = root?["kv_dtype"] ?? ""
     cfg.gpu = root?["gpu"] ?? ""
     cfg.metal = root?["metal"] ?? ""
-    cfg.gpu_layers_set = key_exists(root, "gpu_layers")
-    cfg.gpu_layers = int(root?["gpu_layers"] ?? 0l)
     cfg.gpu_stream_set = key_exists(root, "gpu_stream")
     cfg.gpu_stream = int(root?["gpu_stream"] ?? 0l)
-    cfg.gpu_dn_set = key_exists(root, "gpu_dn")
-    cfg.gpu_dn = root?["gpu_dn"] ?? false
-    cfg.gpu_attn_set = key_exists(root, "gpu_attn")
-    cfg.gpu_attn = root?["gpu_attn"] ?? false
     cfg.rope_scaling = root?["rope_scaling"] ?? ""
     cfg.rope_scale = float(root?["rope_scale"] ?? 0.0lf)
     cfg.yarn_orig_ctx = int(root?["yarn_orig_ctx"] ?? 0l)
-    cfg.gpu_dense = root?["gpu_dense"] ?? false
     cfg.gpu_vram_mb = int(root?["gpu_vram_mb"] ?? 0l)
     cfg.ctx = int(root?["ctx"] ?? 0l)
     cfg.threads_set = key_exists(root, "threads")

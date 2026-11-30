@@ -41,7 +41,7 @@ def private with_mtp_server(t : T?; model_path : string; port : int; streams : i
     with_job_status(1) $(finished) {
         new_thread() @() {
             if (metal) {
-                set_metal_mode(MetalMode.when_available)   // before the load: the slot maps the Metal flavor
+                set_metal_mode(MetalMode.required)   // before the load: the slot maps the Metal flavor
             } else {
                 allow_cpu_prefill()   // deliberate CPU serving: deterministic across boxes, no blob twin needed
             }
@@ -118,8 +118,8 @@ def test_mtp_default_on_metal(t : T?) {
     if (model_missing(t, MTP_PATH)) {
         return
     }
-    if (!kernel_backend_available("metal")) {
-        t |> skip("no Metal backend on this box")
+    if (!metal_device_available()) {
+        t |> skip("no Metal device on this box")
         return
     }
     t |> run("unset, one stream on Metal: the NextN-headed slot decodes plain, its file has no catalog row listing Metal") @(t : T?) {
@@ -216,7 +216,7 @@ def test_mtp_default_no_head(t : T?) {
     if (model_missing(t, PLAIN_PATH)) {
         return
     }
-    let metal = kernel_backend_available("metal")   // the backend the default would arm on
+    let metal = metal_device_available()   // the home the default would arm on
     t |> run("unset, one stream, no NextN head: the default is ignored and the chat serves") @(t : T?) {
         with_mtp_server(t, PLAIN_PATH, TEST_PORT + 6, 1l, -1, metal) $(base_url) {
             t |> equal(0l, drafted_after_chat(t, base_url), "a head-less model drafts nothing and answers")

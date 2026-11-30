@@ -17,6 +17,10 @@ require strings                                         // find (control-page co
 require daslib/utf8_utils                               // is_utf8_string_valid: a sanitized tool call's name and arguments
 require daslib/strings_boost                            // split: the SSE body into its data lines
 require daslib/env_registry                             // env_value_of: the stress cell's saved DASLLAMA_GC_STRESS
+require serving_knobs                                   // vulkan_serving_want: the GPU slot's want (sibling)
+require dasllama/dasllama_common                        // kq_plane_pair, KqFmt: the planes a slot holds
+require dasllama/dasllama_gpu_resident                  // moe_gpu_resident_serves: what the card serves
+require daslib/enum_trait                               // for (f in type<KqFmt>): every format's plane pair
 
 // End-to-end conformance for the OpenAI-compatible server: spin it up on its own thread (a separate
 // context — so the model loads INSIDE that thread, since g_model is a per-context module global),
@@ -1369,7 +1373,7 @@ def test_bench_inprocess(t : T?) {   // nolint:STYLE038 — one live server sess
                     for (lv in logs as _array) {
                         let line : string = lv ?? ""
                         sanity = sanity || find(line, "sanity (pp512)") >= 0
-                        warned = warned || find(line, "ran on the CPU instead of the GPU") >= 0
+                        warned = warned || find(line, "the device handed back") >= 0
                     }
                 }
                 t |> success(sanity, "the pp warmup passed the logit sanity check and said so")
@@ -1497,9 +1501,9 @@ def test_asr_worker_panic_boundary(t : T?) {
 
 // ===== parse_tool_calls (model-free) =====
 
-[test(description = "a server in metal mode when_available serves, which is the --metal flag's engine effect", timeout = 1200)]
+[test(description = "a server in metal mode required serves on the Metal home, which is the --metal flag's engine effect", timeout = 1200)]
 def test_openai_server_metal_mode(t : T?) {
-    t |> run("OpenAI server: metal mode when_available serves (the --metal flag's engine effect)") @(t : T?) {
+    t |> run("OpenAI server: metal mode required serves (the --metal flag's engine effect)") @(t : T?) {
         if (!jit_enabled()) {
             t |> skip("interpreted (dasLLAMA server test is JIT-only)")
             return
@@ -1508,9 +1512,11 @@ def test_openai_server_metal_mode(t : T?) {
             t |> skip("{base_name(MODEL_PATH)} not present (set DASLLAMA_MODELS_DIR)")
             return
         }
-        // when_available: engages the GPU where the gates pass (Apple), quietly stays CPU
-        // elsewhere — serving must work identically either way
-        with_llama_server(MODEL_PATH, TEST_PORT + 2, MetalMode.when_available) $(base_url) {
+        if (!has_decode_override("metal")) {
+            t |> skip("no Metal driver in this build: the mode panics there")
+            return
+        }
+        with_llama_server(MODEL_PATH, TEST_PORT + 2, MetalMode.required) $(base_url) {
             POST("{base_url}/v1/chat/completions",
                  "\{\"messages\":[\{\"role\":\"user\",\"content\":\"Say hi\"}],\"max_tokens\":8}") $(resp) {
                 t |> equal(int(resp.status_code), int(http_status.OK))
@@ -1899,6 +1905,231 @@ def test_openai_server_multimodel(t : T?) {   // nolint:STYLE038 — one live tw
 
 let STREAM_PORT = 18105   // 18099 + 2 = 18101 is test_openai_server.das's; 18097-18147 and 18150-18156 belong to the sibling suites
 let STREAM_CTX = 1024l   // big enough that the eviction arm's 900-token budget outlasts a 1s client timeout
+
+//! the bytes `t` holds on the host in a planar CPU-layout weight family (the planes a trimmed load drops)
+def private host_plane_bytes(var t : Model) : int64 {
+    var n = long_length(t.qblob) + long_length(t.qscales) + long_length(t.qscales16) + long_length(t.wblob)
+    for (f in type<KqFmt>) {
+        kq_plane_pair(t, f) $(var q : array<uint8>; var s : array<uint8>) {
+            n += long_length(q) + long_length(s)
+        }
+    }
+    return n
+}
+
+def private same_ids(a, b : array<int64>) : bool {
+    return false if (length(a) != length(b))
+    for (x, y in a, b) {
+        return false if (x != y)
+    }
+    return true
+}
+
+//! slot `si`'s greedy tokens over a fixed prompt on a device-home session, or the panic text a step raised
+def private slot_greedy(si : int; var why : string&) : array<int64> {
+    var ids : array<int64>
+    var s <- create_device_session(g_slots[si].model, KVDtype.f16)
+    var prompt <- encode(g_slots[si].model, "Once upon a time, in a small village", true, false)
+    try {
+        generate(g_slots[si].model, s, prompt, SamplingParams(), 8l) $(id, _piece) {
+            ids |> push(id)
+            return true
+        }
+    } recover {
+        why = clone_string(this_context().last_exception)
+    }
+    delete prompt
+    delete s
+    return <- ids
+}
+
+//! true where a discrete home takes `want`; on a box with none the asked load would fail by name before the claim, so
+//! the want is withdrawn and the cell skips
+def private discrete_home_takes(t : T?; want : GpuTierWant) : bool {
+    set_gpu_tier_want(want)
+    return true if (moe_gpu_tier_arm())
+    set_gpu_tier_want(GpuTierWant())
+    t |> skip("no discrete GPU home on this box (needs DASLLAMA_GPU=1 on a Vulkan or CUDA card)")
+    return false
+}
+
+//! one GPU slot loaded the way main.das loads a non-cpu roster entry on a discrete home
+def private boot_gpu_slot(path, name : string; want : GpuTierWant) {
+    gpu_slot_load_begin()
+    set_gpu_tier_want(want)
+    gpu_residency_ask(1l, 256l)
+    var m <- load_model(path, QuantMode.q8)
+    add_model(m, name, SlotOpts(backend = "auto"), path)
+    set_slot_gpu_want(name, want)
+}
+
+[test(description = "a two-GPU-slot start loads both slots on the discrete home: the slot that does not hold the card holds no CPU-layout weight plane and nothing on the card, and its switch-in serves the tokens its first turn on the card served", timeout = 1200)]
+def test_openai_server_gpu_slot_park(t : T?) {
+    t |> run("the non-holder holds its home's image alone and its switch-in serves (needs tinyllama + SmolLM2-135M q8, a discrete GPU home)") @(t : T?) {
+        if (!jit_enabled()) {
+            t |> skip("interpreted (dasLLAMA server test is JIT-only)")
+            return
+        }
+        if (!stat(MODEL_PATH).is_valid || !stat(MODEL2_PATH).is_valid) {
+            t |> skip("tinyllama/SmolLM2-135M not present (set DASLLAMA_MODELS_DIR)")
+            return
+        }
+        var probe = Model()
+        probe.qblob |> resize(16)
+        t |> equal(host_plane_bytes(probe), 16l, "control: the plane count sees a planar family's bytes")
+        delete probe
+        let want = vulkan_serving_want(GpuKnobs())
+        set_runtime_load_policy(want, 256l)
+        return if (!discrete_home_takes(t, want))
+        boot_gpu_slot(MODEL_PATH, "b", want)
+        if (g_gpu_owner != 0) {
+            t |> skip("the discrete home did not take the slot (needs DASLLAMA_GPU=1 on a Vulkan or CUDA card)")
+            shutdown_server()
+            return
+        }
+        boot_gpu_slot(MODEL2_PATH, "a", want)
+        set_default_model("a")
+        t |> success(init_server(0, max_streams = 1l), "the start's check passes every GPU slot: {server_boot_refusal()}")
+        t |> equal(g_gpu_owner, 1, "the default GPU slot holds the card after the start")
+        activate_slot(0)
+        var ref_why = ""
+        var ref <- slot_greedy(0, ref_why)
+        t |> success(empty(ref_why) && length(ref) == 8, "the first turn on the card serves: {ref} {ref_why}")
+        activate_slot(1)
+        t |> equal(g_gpu_owner, 1, "the switch back moved the card")
+        t |> success(g_slots[0].model.planes_trimmed, "the non-holder loaded its home's trimmed image, not the CPU image")
+        t |> equal(host_plane_bytes(g_slots[0].model), 0l, "the non-holder holds no CPU-layout weight plane")
+        t |> success(!moe_gpu_resident_serves(g_slots[0].model), "the non-holder holds nothing on the card")
+        activate_slot(0)
+        t |> equal(g_gpu_owner, 0, "the switch-in moved the card")
+        t |> equal(g_slots[0].backend_effective, "gpu:resident", "the switch-in armed the whole-model driver: {g_slots[0].resident_decline}")
+        var why = ""
+        var ids <- slot_greedy(0, why)
+        t |> success(empty(why) && same_ids(ids, ref), "the switch-in serves the first turn's own tokens ({ids} vs {ref}; {why})")
+        t |> equal(host_plane_bytes(g_slots[1].model), 0l, "the slot the switch-in evicted holds no CPU-layout weight plane either")
+        delete ref
+        delete ids
+        shutdown_server()
+    }
+}
+
+//! slot `si`'s greedy tokens over the fixed prompt on a host session (a CPU slot's), or the panic text a step raised
+def private slot_greedy_host(si : int; var why : string&) : array<int64> {
+    var ids : array<int64>
+    var s <- create_session(g_slots[si].model, KVDtype.f16)
+    var prompt <- encode(g_slots[si].model, "Once upon a time, in a small village", true, false)
+    try {
+        generate(g_slots[si].model, s, prompt, SamplingParams(), 8l) $(id, _piece) {
+            ids |> push(id)
+            return true
+        }
+    } recover {
+        why = clone_string(this_context().last_exception)
+    }
+    delete prompt
+    delete s
+    return <- ids
+}
+
+[test(description = "a start with a GPU slot and a `backend = \"cpu\"` slot loads the cpu slot on the CPU home - the planar image, whatever the environment asks - the start passing and its turn serving on the host, while the same file loaded under the GPU ask takes its home's trimmed image (the control)", timeout = 1200)]
+def test_openai_server_cpu_slot_on_cpu_home(t : T?) {
+    t |> run("the cpu slot loads and serves on the CPU home beside a GPU slot (needs tinyllama + SmolLM2-135M q8, a discrete GPU home)") @(t : T?) {
+        if (!jit_enabled()) {
+            t |> skip("interpreted (dasLLAMA server test is JIT-only)")
+            return
+        }
+        if (!stat(MODEL_PATH).is_valid || !stat(MODEL2_PATH).is_valid) {
+            t |> skip("tinyllama/SmolLM2-135M not present (set DASLLAMA_MODELS_DIR)")
+            return
+        }
+        let want = vulkan_serving_want(GpuKnobs())
+        set_runtime_load_policy(want, 256l)
+        return if (!discrete_home_takes(t, want))
+        set_gpu_tier_want(want)
+        gpu_residency_ask(1l, 256l)
+        var gpu_load <- slot_load_model(MODEL_PATH, QuantMode.q8, false)
+        if (!gpu_load.planes_trimmed) {
+            t |> skip("the discrete home did not take the load (needs DASLLAMA_GPU=1 on a Vulkan or CUDA card)")
+            delete gpu_load
+            return
+        }
+        t |> equal(host_plane_bytes(gpu_load), 0l, "the control: the same file under the GPU ask is its home's trimmed image")
+        moe_gpu_drop_model()
+        delete gpu_load
+        boot_gpu_slot(MODEL2_PATH, "a", want)
+        t |> equal(g_gpu_owner, 0, "the GPU slot holds the card")
+        set_gpu_tier_want(GpuTierWant())
+        var c <- slot_load_model(MODEL_PATH, QuantMode.q8, true)
+        t |> success(!c.planes_trimmed && host_plane_bytes(c) > 0l, "the cpu slot loaded the CPU home's planar image")
+        add_model(c, "c", SlotOpts(backend = "cpu"), MODEL_PATH)
+        set_default_model("a")
+        t |> success(init_server(0, max_streams = 1l), "the start passes with the cpu slot: {server_boot_refusal()}")
+        activate_slot(1)
+        t |> equal(g_slots[1].backend_effective, "cpu", "the cpu slot serves on the CPU home")
+        var why = ""
+        var ids <- slot_greedy_host(1, why)
+        t |> success(empty(why) && length(ids) == 8, "the cpu slot's turn serves on the host: {ids} {why}")
+        delete ids
+        shutdown_server()
+    }
+}
+
+let E2B_PATH = path_join(models_dir(), "gemma-4-E2B-it-Q8_0.gguf")
+let E2B_MMPROJ_PATH = path_join(models_dir(), "mmproj-gemma-4-E2B-it-bf16.gguf")
+let TEST_PORT_GPU_LOAD = 18195   // beside 18194, the slot-files boot
+
+[test(description = "a runtime load of a GPU slot whose streams cannot all live on the card - an image projector armed on it - answers 400 naming the projector, the slot unwound and the server still serving, where the same route loads a plain GPU model onto the card", timeout = 1800)]
+def test_openai_server_runtime_load_refusal(t : T?) {
+    t |> run("the runtime load refuses a projector-armed GPU slot by name (needs tinyllama, SmolLM2-135M, gemma-4-E2B + its mmproj, a discrete GPU home)") @(t : T?) {
+        if (!jit_enabled()) {
+            t |> skip("interpreted (dasLLAMA server test is JIT-only)")
+            return
+        }
+        if (!stat(MODEL_PATH).is_valid || !stat(MODEL2_PATH).is_valid || !stat(E2B_PATH).is_valid || !stat(E2B_MMPROJ_PATH).is_valid) {
+            t |> skip("tinyllama / SmolLM2-135M / gemma-4-E2B-it-Q8_0 + mmproj not present (set DASLLAMA_MODELS_DIR)")
+            return
+        }
+        let takes = discrete_home_takes(t, vulkan_serving_want(GpuKnobs()))
+        set_gpu_tier_want(GpuTierWant())   //! the server's own thread asks for itself
+        return if (!takes)
+        with_job_status(1) $(finished) {
+            new_thread() @() {
+                let want = vulkan_serving_want(GpuKnobs())
+                set_runtime_load_policy(want, 256l)
+                boot_gpu_slot(MODEL_PATH, "tiny", want)
+                set_default_max_tokens(4l)
+                run_server(TEST_PORT_GPU_LOAD, 1l)
+                finished |> notify_and_release
+            }
+            let ready = serve_clients(TEST_PORT_GPU_LOAD, 600, "/v1/models") $(base_url) {
+                var on_card = false
+                POST("{base_url}/v1/models/load", "\{\"path\":{json_str(MODEL2_PATH)},\"id\":\"smol\",\"ctx\":256}") $(resp) {
+                    let body = string(resp.body)
+                    t |> equal(int(resp.status_code), int(http_status.OK), body)
+                    on_card = find(body, "gpu:resident") >= 0
+                }
+                if (!on_card) {
+                    t |> skip("the discrete home did not take the runtime load (needs DASLLAMA_GPU=1 on a Vulkan or CUDA card)")
+                    return
+                }
+                POST("{base_url}/v1/models/load", "\{\"path\":{json_str(E2B_PATH)},\"id\":\"e2b\",\"ctx\":256,\"image_mmproj\":{json_str(E2B_MMPROJ_PATH)},\"activate\":false}") $(resp) {
+                    let body = string(resp.body)
+                    t |> equal(int(resp.status_code), int(http_status.BAD_REQUEST), body)
+                    t |> success(find(body, "refused") >= 0 && find(body, "projector") >= 0, "the refusal names the projector: {body}")
+                }
+                GET("{base_url}/v1/models") $(resp) {
+                    let body = string(resp.body)
+                    t |> success(find(body, "\"e2b\"") < 0 && find(body, "\"smol\"") >= 0, "the refused slot is unwound, the loaded one stays: {body}")
+                }
+                POST("{base_url}/v1/chat/completions", "\{\"model\":\"smol\",\"messages\":[\{\"role\":\"user\",\"content\":\"Say hi.\"}],\"max_tokens\":4}") $(resp) {
+                    t |> equal(int(resp.status_code), int(http_status.OK), "the server still serves on the card after the refusal: {resp.body}")
+                }
+            }
+            finished |> join
+            t |> success(ready, "the GPU server became ready")
+        }
+    }
+}
 
 let STREAM_MODEL_PATH = path_join(models_dir(), "SmolLM2-135M-Instruct-Q8_0.gguf")
 

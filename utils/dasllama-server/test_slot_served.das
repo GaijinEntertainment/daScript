@@ -38,15 +38,11 @@ def test_slot_served(t : T?) {
         let on_card = slot_served(whole, true, true)
         let on_host = slot_served(whole, false, true)
         t |> success(find(on_card, "every stream's cache on the card") >= 0, "the whole model with the caches on the card: {on_card}")
-        t |> success(find(on_host, "caches on the host") >= 0, "the whole model with the caches on the host: {on_host}")
+        t |> success(find(on_host, "streams refused") >= 0, "the whole model on the card with its streams refused: {on_host}")
         let waiting = slot_served(whole, true, false)
         t |> success(find(waiting, "another model holds it") >= 0, "a GPU slot that does not hold the card says so: {waiting}")
         t |> equal(slot_served_note(whole, true, false), "", "and carries no note: nothing of its own holds it back")
         drop(whole)
-        var part <- gpu_slot("gpu:rails")
-        let in_part = slot_served(part, false, true)
-        t |> success(find(in_part, "GPU in part") >= 0 && find(in_part, "caches on the host") >= 0, "the per-layer offload says where the caches sit: {in_part}")
-        drop(part)
     }
     t |> run("served_note: what holds the slot back, each reason its own sentence") @(t : T?) {
         var asked_cpu <- gpu_slot("cpu")
@@ -54,27 +50,43 @@ def test_slot_served(t : T?) {
         asked_cpu.resident_decline = "anything"
         t |> equal(slot_served_note(asked_cpu, false, false), "", "a slot that asked for the CPU has nothing holding it back")
         drop(asked_cpu)
-        var declined <- gpu_slot("gpu:rails")
-        t |> equal(slot_served_note(declined, false, true), "", "no decline recorded: no note")
+        var declined <- gpu_slot("cpu")
+        t |> equal(slot_served_note(declined, false, false), "", "no decline recorded: no note")
         declined.resident_decline = "THE-ENGINE-TEXT"
-        let note = slot_served_note(declined, false, true)
+        let note = slot_served_note(declined, false, false)
         t |> success(find(note, "THE-ENGINE-TEXT") > 0 && find(note, "The engine's reason") > 0, "the engine's decline rides after a plain lead: {note}")
-        t |> success(find(note, "only part of the work") >= 0, "a slot served in part says so: {note}")
-        declined.backend_effective = "cpu"
-        t |> success(find(slot_served_note(declined, false, false), "serves nothing") >= 0, "a slot the GPU serves nothing of says that instead")
+        t |> success(find(note, "serves nothing") >= 0, "a slot the GPU serves nothing of says so: {note}")
         drop(declined)
         var whole <- gpu_slot("gpu:resident")
         t |> equal(slot_served_note(whole, true, true), "", "caches on the card: nothing to say")
         whole.audio_armed = true
-        t |> success(find(slot_served_note(whole, false, true), "images or audio") >= 0, "a media tower keeps the caches on the host")
-        whole.audio_armed = false
-        whole.sched.mtp = true
-        t |> success(find(slot_served_note(whole, false, true), "self-speculation") >= 0, "so does self-speculation")
-        whole.sched.mtp = false
-        whole.gpu_regions = 2l
-        let short = slot_served_note(whole, false, true)
-        t |> success(find(short, "room for 2 stream caches") >= 0 && find(short, "serves 4 streams") >= 0, "fewer cache slots than streams names both counts: {short}")
+        let media = slot_served_note(whole, false, true)
+        t |> success(find(media, "refuses") >= 0 && find(media, "audio projector") >= 0, "a media tower refuses the streams, naming it: {media}")
+        t |> success(find(media, "CPU") < 0, "and claims no CPU step: {media}")
         drop(whole)
+    }
+}
+
+[test(description = "the reason a slot's streams cannot all live on the card names the term that failed: the driver, a media projector, self-speculation, fewer regions than streams; none when every term holds")]
+def test_slot_device_kv_why(t : T?) {
+    t |> run("each failed term is its own reason, and every term holding is none") @(t : T?) {
+        var s <- gpu_slot("gpu:resident")
+        t |> equal(slot_device_kv_why(s), "", "control: every term holds, no reason")
+        s.backend_effective = "cpu"
+        s.resident_decline = "THE-DECLINE"
+        let off = slot_device_kv_why(s)
+        t |> success(find(off, "not armed") >= 0 && find(off, "THE-DECLINE") >= 0, "the driver not armed, with the engine's decline: {off}")
+        s.backend_effective = "gpu:resident"
+        s.audio_armed = true
+        t |> success(find(slot_device_kv_why(s), "projector") >= 0, "a media projector: {slot_device_kv_why(s)}")
+        s.audio_armed = false
+        s.sched.mtp = true
+        t |> success(find(slot_device_kv_why(s), "self-speculation") >= 0, "self-speculation off the card: {slot_device_kv_why(s)}")
+        s.sched.mtp = false
+        s.gpu_regions = 2l
+        let short = slot_device_kv_why(s)
+        t |> success(find(short, "4 streams") >= 0 && find(short, "2 regions") >= 0, "fewer regions than streams names both counts: {short}")
+        drop(s)
     }
 }
 
@@ -83,8 +95,8 @@ def test_slot_wants_device_kv(t : T?) {
     t |> run("the streams' caches go to the card only when every term holds") @(t : T?) {
         var s <- gpu_slot("gpu:resident")
         t |> success(slot_wants_device_kv(s), "the whole model on the card, a cache slot per stream, text only")
-        s.backend_effective = "gpu:rails"
-        t |> success(!slot_wants_device_kv(s), "not under the per-layer offload")
+        s.backend_effective = "cpu"
+        t |> success(!slot_wants_device_kv(s), "not on the CPU")
         s.backend_effective = "gpu:resident"
         s.audio_armed = true
         t |> success(!slot_wants_device_kv(s), "not with an audio tower")
@@ -127,12 +139,11 @@ def test_slot_wants_device_kv(t : T?) {
             reset_gpu_kv_dtype()
         }
     }
-    t |> run("a --kv-dtype spelling picks the streams' codec, none or auto picks the machine's default, and one that names none picks f16") @(t : T?) {
+    t |> run("a --kv-dtype spelling picks the streams' codec, none or auto picks the machine's default") @(t : T?) {
         t |> equal(pick_kv_dtype("tq4"), KVDtype.tq4, "tq4")
         t |> equal(pick_kv_dtype("Q8_0"), KVDtype.q8_0, "any case")
         t |> equal(pick_kv_dtype(""), default_kv_dtype(), "no flag: the machine's default")
         t |> equal(pick_kv_dtype("auto"), default_kv_dtype(), "auto: the machine's default")
-        t |> equal(pick_kv_dtype("bogus"), KVDtype.f16, "a spelling that names no codec: f16, said in the log")
     }
 }
 
@@ -141,8 +152,7 @@ def test_vulkan_serving_want(t : T?) {
     t |> run("the vulkan backend asks for the whole-model driver on every GPU slot") @(t : T?) {
         let cfg = ServerArgs()
         let want = vulkan_serving_want(cfg)
-        t |> success(want.resident, "the want names the whole-model driver outright")
-        t |> success(!want.auto_tier, "and rides no auto pick: each rail is spelled out")
-        t |> success(want.shexp, "the shared expert rides with the expert stacks")
+        t |> success(want.auto_tier, "the want asks for the discrete home: the whole-model driver, hybrid for a MoE the card does not hold whole")
+        t |> equal(want.moe_stream, -1l, "an unset stream count is the auto pick")
     }
 }
