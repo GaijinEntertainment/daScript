@@ -80,7 +80,7 @@ def public move_to(app : ImguiApp; pos : tuple<float; float>; duration_ms : int 
         JV((t_ms = dur,         kind = "move", x = pos._0,        y = pos._1)),
         JV((t_ms = dur + 300,   kind = "move", x = pos._0,        y = pos._1))
     ]
-    post_command(app, "imgui_mouse_play", JV((events = events)))
+    post_command(app, "imgui_mouse_play", JV((events <- events)))
     unsafe { delete events; }
     last_cursor_x = pos._0
     last_cursor_y = pos._1
@@ -500,7 +500,7 @@ def public double_click(app : ImguiApp; target : string) : JsonValue? {
         JV((t_ms = 5, kind = "button", button = 0,        action = "release")),
         JV((t_ms = 6, kind = "move",   x = pos._0,        y = pos._1))
     ]
-    var r = post_command(app, "imgui_mouse_play", JV((events = events, frame_paced = true)))
+    var r = post_command(app, "imgui_mouse_play", JV((events <- events, frame_paced = true)))
     unsafe { delete events; }
     last_cursor_x = pos._0
     last_cursor_y = pos._1
@@ -580,7 +580,7 @@ def public drag(app : ImguiApp; target : string;
         JV((t_ms = 3 + dframes, kind = "button", button = button, action = "release")),
         JV((t_ms = 4 + dframes, kind = "move",   x = ex, y = ey))
     ]
-    let resp = post_command(app, "imgui_mouse_play", JV((events = events, frame_paced = true)))
+    let resp = post_command(app, "imgui_mouse_play", JV((events <- events, frame_paced = true)))
     unsafe { delete events; }
     if (resp == null) return JV((ok = false, error = "drag post failed: {target}"))
     return JV((ok = true, value = target))
@@ -635,7 +635,7 @@ def public key_chord_tap(app : ImguiApp; mods : array<string>; key : int;
     for (mod in mods) {
         events |> push(JV((t_ms = at, kind = "release", key = modifier_key_code(mod))))
     }
-    post_command(app, "imgui_key_play", JV((frame_paced = true, events = events)))
+    post_command(app, "imgui_key_play", JV((frame_paced = true, events <- events)))
 }
 
 def private modifier_key_code(mod : string) : int {
@@ -1058,7 +1058,7 @@ def public drag_through_voice(app : ImguiApp; dwell : uint; target : string;
     hold_content(app, lead)
     var ev : array<JsonValue?>
     ev |> drag_along(0, from_pos, to_pos, scrub_ms, 150)
-    post_command(app, "imgui_mouse_play", JV((events = ev)))
+    post_command(app, "imgui_mouse_play", JV((events <- ev)))
     unsafe { delete ev; }
     let play = uint(150 + 100 + scrub_ms + 200 + 300) + 250u   // drag_along timeline + settle
     hold_content(app, play)
@@ -1104,7 +1104,7 @@ def public type_into_voice(app : ImguiApp; dwell : uint; target : string;
     var ev : array<JsonValue?>
     ev |> push(JV((t_ms = 0,                kind = "button", x = click_pos._0, y = click_pos._1, action = "press")))
     ev |> push(JV((t_ms = CLICK_RELEASE_MS, kind = "button", x = click_pos._0, y = click_pos._1, action = "release")))
-    post_command(app, "imgui_mouse_play", JV((events = ev)))
+    post_command(app, "imgui_mouse_play", JV((events <- ev)))
     unsafe { delete ev; }
     // SYNC: the field is editable once it reports focus — poll for it (no fixed settle sleep).
     wait_until(app, TYPE_EFFECT_FRAMES) $(var snap) {
@@ -1161,7 +1161,7 @@ def public combo_pick_voice(app : ImguiApp; dwell : uint; target : string; item 
     let open_pos = (bx + min(COMBO_OPEN_INSET, (bz - bx) * 0.15f), (by + bw) * 0.5f)
     var ev0 : array<JsonValue?>
     ev0 |> click_at(0, open_pos, COMBO_TRAVEL_MS, 0)
-    post_command(app, "imgui_mouse_play", JV((events = ev0)))
+    post_command(app, "imgui_mouse_play", JV((events <- ev0)))
     unsafe { delete ev0; }
     // SYNC: let the OPEN click's timeline fully play (its release must fire) before the item click —
     // a second imgui_mouse_play REPLACES the one in flight, so without this the open's release is lost
@@ -1174,7 +1174,7 @@ def public combo_pick_voice(app : ImguiApp; dwell : uint; target : string; item 
     let item_pos = widget_component_point(opened, target, item)
     var ev1 : array<JsonValue?>
     ev1 |> click_at(0, item_pos, COMBO_TRAVEL_MS, 0)
-    post_command(app, "imgui_mouse_play", JV((events = ev1)))
+    post_command(app, "imgui_mouse_play", JV((events <- ev1)))
     unsafe { delete ev1; }
     wait_for_mouse_idle(app)                                            // SYNC: the item click fully played
     record_check_value(app, target, "value", item, COMBO_POLL_FRAMES)   // SYNC: selection committed
@@ -1209,7 +1209,7 @@ def public toggle_tree_voice(app : ImguiApp; dwell : uint; header_target : strin
     let click_x = on_arrow ? bx + (bw - by) * TREE_ARROW_FRAC : (bx + bz) * 0.5f
     var ev : array<JsonValue?>
     ev |> click_at(0, (click_x, cy), TREE_TRAVEL_MS, 0)
-    post_command(app, "imgui_mouse_play", JV((events = ev)))
+    post_command(app, "imgui_mouse_play", JV((events <- ev)))
     unsafe { delete ev; }
     wait_for_mouse_idle(app)                                            // SYNC: the click fully played
     record_check_rendered(app, child_target, expect_child_rendered, TREE_POLL_FRAMES)   // SYNC: toggle landed
@@ -1232,7 +1232,7 @@ def public close_button_voice(app : ImguiApp; dwell : uint; header_target : stri
     let click_x = bz - (bw - by) * CLOSE_BTN_FRAC
     var ev : array<JsonValue?>
     ev |> click_at(0, (click_x, cy), TREE_TRAVEL_MS, 0)
-    post_command(app, "imgui_mouse_play", JV((events = ev)))
+    post_command(app, "imgui_mouse_play", JV((events <- ev)))
     unsafe { delete ev; }
     wait_for_mouse_idle(app)                                            // SYNC: the click fully played
     record_check_rendered(app, child_target, false, TREE_POLL_FRAMES)  // SYNC: the strip closed
@@ -1268,7 +1268,7 @@ def public menu_pick_voice(app : ImguiApp; dwell : uint; header_target : string;
     let icy = ((ib?["y"] ?? 0.0f) + (ib?["w"] ?? 0.0f)) * 0.5f
     var ev : array<JsonValue?>
     ev |> click_at(0, (hcx, icy), TREE_TRAVEL_MS, 0)          // vertical drop down the column, then click
-    post_command(app, "imgui_mouse_play", JV((events = ev)))
+    post_command(app, "imgui_mouse_play", JV((events <- ev)))
     unsafe { delete ev; }
     wait_for_mouse_idle(app)                                            // SYNC: the click fully played
     record_check_rendered(app, item_target, false, TREE_POLL_FRAMES)  // SYNC: pick landed, menu closed

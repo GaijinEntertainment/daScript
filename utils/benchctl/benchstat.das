@@ -23,11 +23,11 @@ struct BenchmarkStats {
 
 def as_list(var stats : BenchmarkStats?) : array<SampleStats> {
     return <- [
-        stats.time_ns,
-        stats.allocs,
-        stats.heap_bytes,
-        stats.string_allocs,
-        stats.string_heap_bytes,
+        <- stats.time_ns,
+        <- stats.allocs,
+        <- stats.heap_bytes,
+        <- stats.string_allocs,
+        <- stats.string_heap_bytes,
     ]
 }
 

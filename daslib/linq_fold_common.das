@@ -136,7 +136,7 @@ class RowUsageScanner : AstVisitor {
 def collect_row_usage(var body : Expression?; bindName : string) : tuple<bool; array<string>> {
     var usesWholeRow = false
     var used : array<string>
-    if (body == null) return (usesWholeRow, used)
+    if (body == null) return (usesWholeRow, <- used)
     var sc = new RowUsageScanner(bindName)
     make_visitor(*sc) $(astVisitorAdapter) {
         visit_expression(body, astVisitorAdapter)
@@ -148,7 +148,7 @@ def collect_row_usage(var body : Expression?; bindName : string) : tuple<bool; a
     unsafe {
         delete sc
     }
-    return (usesWholeRow, used)
+    return (usesWholeRow, <- used)
 }
 
 [macro_function]
@@ -780,7 +780,7 @@ def flatten_linq(var expr : Expression?)  {
         }
     }
     calls.reverse_inplace()
-    return <- (top, calls)
+    return <- (top, <- calls)
 }
 
 [macro_function]

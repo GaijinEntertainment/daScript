@@ -2689,7 +2689,7 @@ def private ufn_hidden(ctx : CudaCtx; idx : int) : tuple<builtins : array<string
     delete seen
     delete bi
     delete mem
-    return <- (builtins = bnames, members = mnames)
+    return <- (builtins <- bnames, members <- mnames)
 }
 
 //! the hidden trailing arguments at a call: the builtins by name, then the members' emitted names - the order `hidden_params` declares

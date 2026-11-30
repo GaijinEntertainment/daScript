@@ -132,7 +132,7 @@ def padded_bases(counts : array<int>) : tuple<cnt : array<uint>; base : array<ui
         base |> push(uint(pad))
         pad += (c + 31) / 32 * 32
     }
-    return <- (cnt = cnt, base = base, pad = pad)
+    return <- (cnt <- cnt, base <- base, pad = pad)
 }
 
 //! the one activation formula (`gk_act_mul`'s shape): tanh-GELU(v) * u, or silu(v) * u - definitional, kept in sync by the arm bars
@@ -771,7 +771,7 @@ def biased_row(src : array<float>; soff : int; bh : array<float>; boff, n : int)
 def cossin_rows(csh : array<float>; at, hs : int) : tuple<c : array<float>; s : array<float>> {
     var c <- [for (j in range(hs / 2)); csh[at + j]]
     var s <- [for (j in range(hs / 2)); csh[at + hs / 2 + j]]
-    return <- (c = c, s = s)
+    return <- (c <- c, s <- s)
 }
 
 //! the fused qk-norm + rope + KV-store oracle at one position (both homes' `QknRopeKvT` cells): each head row biased when `bh` is set, rmsnormed on `wnh` (q heads on its first `hs`, k heads on the next), table-roped on the cos | sin row `csh`; k lands at mirror row `krow`, v copies its raw row plus bias, both through `round`
@@ -813,7 +813,7 @@ def qkn_rope_rows(q0h, kvh, bh, wnh, csh : array<float>; bpad, nh, nkvh, hs, kro
         delete nrow
     }
     delete cs
-    return <- (q = q, mk = mk, mv = mv)
+    return <- (q <- q, mk <- mk, mv <- mv)
 }
 
 //! The f16-tap depthwise cells' case (gigaam's conv, `GkDwConvRows` FORM 3 tap-major): `np` rows of `d` channels, `nk` taps

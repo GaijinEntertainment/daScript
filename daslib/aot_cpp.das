@@ -4652,7 +4652,7 @@ def public getRequiredModulesFor(program : ProgramPtr; prune_to_used : bool = fa
             });
         }
     });
-    return (modules_str, noAotModule)
+    return (<- modules_str, noAotModule)
 }
 
 def public compile_and_simulate(input : string, var access; var mg : ModuleGroup?, cop, blk) {

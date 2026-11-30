@@ -1957,7 +1957,7 @@ def private min_max_by_impl(var src; tt : auto(TT); key) : tuple<TT -& -const, T
             }
         }
     }
-    return <- (minn, maxx)
+    return <- (<- minn, <- maxx)
 }
 
 [unused_argument(tt)]
@@ -2212,7 +2212,7 @@ def private min_max_average_by_impl(var src; tt : auto(TT); key) : tuple<TT -con
             total /= count
         }
     }
-    return <- (minn, maxx, total)
+    return <- (<- minn, <- maxx, <- total)
 }
 
 [unused_argument(tt)]
@@ -2654,7 +2654,7 @@ def private group_by_lazy_impl(var source; tt : auto(TT); key)  {
             tab[k]._1.push_clone(it)
         } else {
             var cloned := it    // nolint:LINT003,LINT019 — the array literal moves out of its element, so clone first; the loop var must survive the iteration
-            tab[k] = (kIT, [cloned])
+            tab[k] = (kIT, [ <- cloned])
         }
     }
     var buffer : array<ResultType -const -&>
@@ -3673,7 +3673,7 @@ def private select_impl(var src; tt : auto(TT)) : array<tuple<int, TT -const -&>
             buffer.emplace((index, it))
         } else {
             var cloned := it
-            buffer.emplace((index, cloned))
+            buffer.emplace((index, <- cloned))
         }
     }
     return <- buffer
@@ -3898,7 +3898,7 @@ def private zip_impl(var a; tt : auto(TT); var b; var uu : auto(UU)) : array<tup
         } else {
             var cloneA := itA
             var cloneB := itB
-            buffer.emplace((cloneA, cloneB)) // nolint:PERF006,LINT019 — iterator sources have no length to reserve; the array/dim case reserves above
+            buffer.emplace((<- cloneA, <- cloneB)) // nolint:PERF006,LINT019 — as the copy arm above
         }
     }
     return <- buffer
@@ -4008,7 +4008,7 @@ def private zip3_impl(var a; tt : auto(TT); var b; uu : auto(UU); var c; ww : au
             var cloneA := itA
             var cloneB := itB
             var cloneC := itC
-            buffer.emplace((cloneA, cloneB, cloneC))
+            buffer.emplace((<- cloneA, <- cloneB, <- cloneC))
         }
     }
     return <- buffer
@@ -4080,7 +4080,7 @@ def private zip4_impl(var a; tt : auto(TT); var b; uu : auto(UU); var c; ww : au
             var cloneB := itB
             var cloneC := itC
             var cloneD := itD
-            buffer.emplace((cloneA, cloneB, cloneC, cloneD))
+            buffer.emplace((<- cloneA, <- cloneB, <- cloneC, <- cloneD))
         }
     }
     return <- buffer
@@ -4153,7 +4153,7 @@ def private zip5_impl(var a; tt : auto(TT); var b; uu : auto(UU); var c; ww : au
             var cloneC := itC
             var cloneD := itD
             var cloneE := itE
-            buffer.emplace((cloneA, cloneB, cloneC, cloneD, cloneE))
+            buffer.emplace((<- cloneA, <- cloneB, <- cloneC, <- cloneD, <- cloneE))
         }
     }
     return <- buffer
@@ -4227,7 +4227,7 @@ def private zip6_impl(var a; tt : auto(TT); var b; uu : auto(UU); var c; ww : au
             var cloneD := itD
             var cloneE := itE
             var cloneF := itF
-            buffer.emplace((cloneA, cloneB, cloneC, cloneD, cloneE, cloneF))
+            buffer.emplace((<- cloneA, <- cloneB, <- cloneC, <- cloneD, <- cloneE, <- cloneF))
         }
     }
     return <- buffer
@@ -4302,7 +4302,8 @@ def private zip7_impl(var a; tt : auto(TT); var b; uu : auto(UU); var c; ww : au
             var cloneE := itE
             var cloneF := itF
             var cloneG := itG
-            buffer.emplace((cloneA, cloneB, cloneC, cloneD, cloneE, cloneF, cloneG))
+            buffer.emplace((<- cloneA, <- cloneB, <- cloneC, <- cloneD,
+                <- cloneE, <- cloneF, <- cloneG))
         }
     }
     return <- buffer
@@ -4378,7 +4379,8 @@ def private zip8_impl(var a; tt : auto(TT); var b; uu : auto(UU); var c; ww : au
             var cloneF := itF
             var cloneG := itG
             var cloneH := itH
-            buffer.emplace((cloneA, cloneB, cloneC, cloneD, cloneE, cloneF, cloneG, cloneH))
+            buffer.emplace((<- cloneA, <- cloneB, <- cloneC, <- cloneD,
+                <- cloneE, <- cloneF, <- cloneG, <- cloneH))
         }
     }
     return <- buffer

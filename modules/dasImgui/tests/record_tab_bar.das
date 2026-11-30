@@ -104,7 +104,7 @@ def main { // nolint:STYLE038
         hold_content(app, lead)
         var ev : array<JsonValue?>
         click_at(ev, 0, x_pt, 500)
-        post_command(app, "imgui_mouse_play", JV((events = ev)))
+        post_command(app, "imgui_mouse_play", JV((events <- ev)))
         unsafe { delete ev; }
         hold_content(app, 1300u)                         // click_at timeline (~1000ms) + close settle
         record_check_value(app, T_DRAFT, "open", false, 180)

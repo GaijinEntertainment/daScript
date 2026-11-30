@@ -221,7 +221,7 @@ def private lift_acceptance(root : string) : JsonValue? {
             continue   // a token reference: outside the byte acceptor's dialect
         }
         cases |> push(JV((kind = name == "test_grammar" ? "grammar" : "schema", name = desc, text = body,
-                           passing = passing, failing = failing)))
+                           passing <- passing, failing <- failing)))
     }
     return JV(cases)
 }

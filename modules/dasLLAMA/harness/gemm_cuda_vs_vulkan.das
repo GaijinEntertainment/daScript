@@ -185,7 +185,7 @@ def moe_sched(nreg, rows_per, wblk_stride, ttile, wtiles : int) : tuple<words : 
     var inscope cnts <- [for (_r in range(nreg)); int64(rows_per)]
     let wrote = sched_regions(unsafe(addr(words[0])), blks, row0s, cnts, int64(ttile), int64(wtiles))
     assert(wrote == int64(wgs), "the expert schedule's map is sized by its own rule")
-    return <- (words = words, wgs = wgs)
+    return <- (words <- words, wgs = wgs)
 }
 
 //! `nreg` expert planes of `d` rows of `k` elements in a format's device layout (superblock or per-32), one hashed plane pair,

@@ -10,7 +10,7 @@ def private key(k : string) : SolverCell => SolverCell(keys <- [k])
 def private span(lo, hi : int64) : SolverCell => SolverCell(spans <- [interval(lo, hi)])
 
 def private one(var c : SolverCell; var guard : SolverGuard = SolverGuard(unguarded)) : SolverArm =>
-    SolverArm(rows <- [[c]], guard <- guard)
+    SolverArm(rows <- [[ <- c]], guard <- guard)
 
 def private coverage(columns : array<SolverColumn>; var arms : array<SolverArm>) : SolverCoverage {
     //! The exact backend's answer, for arms it decides.
@@ -140,11 +140,11 @@ def private overlap(var a, b : array<SolverCell>) : bool {
     //! The second of two arms shares a value with the first, as the
     //! solver reports it.
     let cov <- coverage([for (_c in a); SolverColumn()],
-                        [SolverArm(rows <- [a]), SolverArm(rows <- [b])])
+                        [SolverArm(rows <- [ <- a]), SolverArm(rows <- [ <- b])])
     return has_value(cov.overlaps[1], 0)
 }
 
-def private both(var a, b : SolverCell) : SolverCell => SolverCell(all_of <- [a, b])
+def private both(var a, b : SolverCell) : SolverCell => SolverCell(all_of <- [ <- a, <- b])
 
 [test(description = "Key, span and any cells overlap exactly when they share a value, and rows overlap only when every column does")]
 def test_overlaps(t : T?) {

@@ -82,7 +82,7 @@ def private softmax_sink_ref(x : array<float>; sink : float) : tuple<array<float
     for (o, e in out, terms) {
         o = float(e / sum)
     }
-    return out => float(sk / sum)
+    return (<- out, float(sk / sum))
 }
 
 def private sweep_softmax_sink(sink : float; seed : uint) : Sweep {
@@ -791,7 +791,7 @@ def test_silu(t : T?) {
 def private gate_inputs() : tuple<array<float>; array<float>> {
     var g <- [0.0, 1.0, 2.0, -1.0, 3.5, -4.0, 0.25, -0.1, 5.0, -2.5, 0.75, -0.5]
     var u <- [1.0, 2.0, -1.0, 0.5, 2.0, -0.5, 3.0, 1.0, -1.5, 0.25, -2.0, 4.0]
-    return g => u
+    return (<- g, <- u)
 }
 
 [test(description = "Scalar `swiglu` / `geglu` equal the activation-then-multiply reference bit for bit on 12 mixed-sign inputs, and the exp4 fused `swiglu4` / `geglu4` stay within 1e-3 max abs diff of them")]

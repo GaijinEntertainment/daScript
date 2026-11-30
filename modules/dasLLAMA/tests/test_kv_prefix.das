@@ -244,9 +244,10 @@ def test_prefix_first_page_edges(t : T?) {
         prefix_insert_(cache, pool, sc, tc)
         release_kv_pages_(sc)
         t |> success(find_index(cache.roots, 0ul) < 0 && length(cache.roots) == length([for (k in cache.roots); k; where key_exists(cache.entries, k)]), "every candidate is a held page: {cache.roots}")
-        for (w in [w0, w1, w2, w3]) {
-            release_kv_pages_(w)
-        }
+        release_kv_pages_(w0)
+        release_kv_pages_(w1)
+        release_kv_pages_(w2)
+        release_kv_pages_(w3)
         prefix_release_(cache, pool)
         t |> equal(long_length(pool.free_groups), pool.capacity_groups, "every page is back in the pool")
         delete ta

@@ -74,7 +74,7 @@ def main {
         hold_content(app, 700u)
         var ev : array<JsonValue?>
         ev |> drag_along(0, (bbRO.x + 14.0f, cyRO), (bbRO.x + 0.70f * (bbRO.z - bbRO.x), cyRO), 1400, 150)
-        post_command(app, "imgui_mouse_play", JV((events = ev)))
+        post_command(app, "imgui_mouse_play", JV((events <- ev)))
         unsafe { delete ev; }
         wait_for_mouse_idle(app)
         record_check_unchanged(app, T_RO, "value", before)

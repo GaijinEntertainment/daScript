@@ -911,7 +911,7 @@ def private syn_items(spec : SynSpec) : array<SynItem> {
                   ("ffn_b2", d), ("ffn_ffn_ln_scale", d), ("ffn_ffn_ln_bias", d)]
     syn_layer(items, "encoder_l1", enc_g, enc_r, salt, spec)
     syn_layer(items, "decoder_l1", dec_g, dec_r, salt, spec)
-    return <- [for (it in items); it; where it.name != spec.drop]
+    return <- [for (it in items); <- it; where it.name != spec.drop]
 }
 
 //! The Marian binary of `items`: version, count, four u64 an item, the names, the shapes, a pad to 256, the blobs;

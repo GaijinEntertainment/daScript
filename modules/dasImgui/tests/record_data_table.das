@@ -44,7 +44,7 @@ def sort_under_voice(app : ImguiApp; dwell : uint; pt : tuple<float; float>;
     }
     var ev : array<JsonValue?>
     ev |> click_at(0, pt, 450)
-    post_command(app, "imgui_mouse_play", JV((events = ev)))
+    post_command(app, "imgui_mouse_play", JV((events <- ev)))
     unsafe { delete ev; }
     let play = 450u + 400u   // travel-to-header + settle for the re-sort to land
     hold_content(app, play)

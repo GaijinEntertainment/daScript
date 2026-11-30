@@ -124,7 +124,7 @@ def parse_input_file(filename : string) {
             }
         }
     }
-    return <- (aot_files, aot_lib_files, ctx_files)
+    return <- (<- aot_files, <- aot_lib_files, <- ctx_files)
 }
 
 // aot / aotlib / ctx work lists, either from an -in_file manifest or from the argv triplets
@@ -134,7 +134,7 @@ def collect_inputs(args : array<string>) {
     var aot_files <- get_list_of_files(args, "-aot")
     var aotlib_files <- get_list_of_files(args, "-aotlib")
     var ctx_files <- get_list_of_files(args, "-ctx")
-    return <- (aot_files, aotlib_files, ctx_files)
+    return <- (<- aot_files, <- aotlib_files, <- ctx_files)
 }
 
 def find_bool(args : array<string>; key : string) {

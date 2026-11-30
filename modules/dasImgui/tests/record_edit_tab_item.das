@@ -70,7 +70,7 @@ def main {
         hold_content(app, lead2)
         var ev : array<JsonValue?>
         ev |> click_at(0, x_pos, 300)
-        post_command(app, "imgui_mouse_play", JV((events = ev)))
+        post_command(app, "imgui_mouse_play", JV((events <- ev)))
         unsafe { delete ev; }
         let play2 = 300u + 500u + 200u   // click_at timeline (travel + dwell tail) + settle
         hold_content(app, play2)

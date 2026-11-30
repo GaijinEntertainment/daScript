@@ -716,7 +716,7 @@ def private drive(lines : array<string>; speak_ok : bool = false) : tuple<st : R
     eng.speak_ok = speak_ok
     var st = ReplState(speak = speak_ok)
     repl_run(st, eng)
-    return <- (st = st, eng = eng)
+    return <- (st <- st, eng = eng)
 }
 
 [test(description = "the chat loop sends messages in order, handles /regen, /clear, /system, /image, /audio and /read, and stops on /exit")]

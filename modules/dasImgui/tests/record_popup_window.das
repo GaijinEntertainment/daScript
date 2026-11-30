@@ -38,7 +38,7 @@ def open_under_voice(app : ImguiApp; dwell : uint; pt : tuple<float; float>;
     hold_content(app, lead)
     var ev : array<JsonValue?>
     ev |> click_at(0, pt, 450, button)
-    post_command(app, "imgui_mouse_play", JV((events = ev)))
+    post_command(app, "imgui_mouse_play", JV((events <- ev)))
     unsafe { delete ev; }
     let play = 450u + 450u
     hold_content(app, play)
@@ -55,7 +55,7 @@ def pick_under_voice(app : ImguiApp; dwell : uint; pt : tuple<float; float>;
     hold_content(app, lead)
     var ev : array<JsonValue?>
     ev |> click_at(0, pt, 450)
-    post_command(app, "imgui_mouse_play", JV((events = ev)))
+    post_command(app, "imgui_mouse_play", JV((events <- ev)))
     unsafe { delete ev; }
     let play = 450u + 450u
     hold_content(app, play)

@@ -513,9 +513,9 @@ def timeline_get_selection(input : JsonValue?) : JsonValue? {
     if (!g_ui[args.file].sel_active) {
         return JV((active = false))
     }
-    // local compute — a tuple field would MOVE (zero) the cache's stats, not copy them
     var st <- compute_range_stats(g_docs[args.file], g_ui[args.file].sel_t0, g_ui[args.file].sel_t1)
-    return JV((active = true, t0 = g_ui[args.file].sel_t0, t1 = g_ui[args.file].sel_t1, stats = st))
+    return JV((active = true, t0 = g_ui[args.file].sel_t0, t1 = g_ui[args.file].sel_t1,
+        stats <- st))
 }
 
 [live_command(description = "set the selection range (shown in the UI, stats computed): args \{file,t0,t1\}")]
@@ -528,9 +528,8 @@ def timeline_set_selection(input : JsonValue?) : JsonValue? {
     ui.sel_active = true
     ui.sel_t0 = min(args.t0, args.t1)
     ui.sel_t1 = max(args.t0, args.t1)
-    // local compute — a tuple field would MOVE (zero) the cache's stats, not copy them
     var st <- compute_range_stats(g_docs[args.file], ui.sel_t0, ui.sel_t1)
-    return JV((active = true, t0 = ui.sel_t0, t1 = ui.sel_t1, stats = st))
+    return JV((active = true, t0 = ui.sel_t0, t1 = ui.sel_t1, stats <- st))
 }
 
 struct TLLaunchArg {

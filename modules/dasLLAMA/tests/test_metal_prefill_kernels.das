@@ -279,7 +279,7 @@ def private f16_qkv_rows(n : int) : tuple<q : array<float>; k : array<float>; v 
         k[i] = float(float16(0.07 * float((i * 13) % 41) - 1.3))
         v[i] = float(float16(0.05 * float((i * 7) % 53) - 1.1))
     }
-    return <- (q = q, k = k, v = v)
+    return <- (q <- q, k <- k, v <- v)
 }
 
 // ===== the tower flash (the dk72 lifted flash + its per-head-contiguous f16 K/V restride) =====
@@ -3462,7 +3462,7 @@ def private csr_ref(sel : array<uint>; npos, ne, nk : int) : tuple<cnt : array<u
         }
     }
     delete counts
-    return <- (cnt = cnt, base = base, bkt = bkt, inv = inv, pad = pad)
+    return <- (cnt <- cnt, base <- base, bkt <- bkt, inv <- inv, pad = pad)
 }
 
 //! `MetalMoeBucket` as production dispatches it, all four outputs exact; bkt seeded off the 0xFFFFFFFF pad sentinel it must stamp
@@ -4611,7 +4611,7 @@ def private b32_mm_want(wref : array<float>; kdim, ndim, mp : int) : tuple<xv : 
         }
     }
     delete ref.env
-    return <- (xv = xv, want = ref.want)
+    return <- (xv <- xv, want <- ref.want)
 }
 
 //! a per-32 dense tensor twin on the exact fixture, BIT-exact against the CPU product: `form` t / th / th128 / thdb / thdb128;
@@ -5487,7 +5487,7 @@ def private dn_rule_oracle(cv, braw, graw, aa, dtb, st0 : array<float>; nkh, nvh
             }
         }
     }
-    return <- (beta = beta, decay = decay, o = o, st = st, stmid = stmid)
+    return <- (beta <- beta, decay <- decay, o <- o, st <- st, stmid <- stmid)
 }
 
 //! MetalDnPrep + MetalDnScanH vs the sequential rule on f16-lattice rows (so the f32 bar); gates compared alone; a rerun on the left state must miss
@@ -5757,7 +5757,7 @@ def private dn_group_conv_oracle(xq, hist, cw : array<float>; row0, npos, cd, kd
             hw[ch * taps + k] = src >= 0 ? xq[(row0 + src) * cd + ch] : hist[ch * taps + src + taps]
         }
     }
-    return <- (cv = cv, h = hw)
+    return <- (cv <- cv, h <- hw)
 }
 
 //! Two groups of rows (two and three) against two states at their own bases in ONE pool buffer, each stage one dispatch
