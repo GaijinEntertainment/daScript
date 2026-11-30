@@ -172,12 +172,20 @@ callback descriptor writes use those copies, never initialization-stack pointers
 Clearing the pointers is insufficient because channel selection dereferences them.
 The callback uses the long-lived device type rather than the caller's config.
 
+The capture callback reads only the channels its input carries; a channel the input
+lacks is silence. Nothing is connected to the worklet's input until `getUserMedia`
+resolves, so the input then has no channels and its data pointer is the output area on
+the worklet stack - memory nothing has written on the first block. A NaN read from
+there stays in the capture resampler's filter state and makes every later sample NaN.
+
 `tests/test_web_audio_startup.cjs` builds the fetched, patched miniaudio header and
 checks delayed mono/stereo/four-channel playback plus fake-input capture and duplex.
 Run with `MINIAUDIO_H` naming the fetched header, `EMCC` naming Emscripten's compiler,
 and Playwright available to Node. `BROWSER_EXECUTABLE` optionally selects a browser.
 The test uses a temporary directory and removes it afterward. It verifies patch
-idempotence, requested node channels and actual audio callbacks.
+idempotence, requested node channels and actual audio callbacks. It fills every
+miniaudio allocation with 0xFF and delays `getUserMedia`, and checks that no capture
+callback receives a non-finite sample.
 
 ## Per-channel pause fades {#channel-pause-fades}
 
