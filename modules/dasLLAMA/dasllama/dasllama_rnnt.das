@@ -14,6 +14,7 @@ require dasllama/dasllama_convert
 require dasllama/dasllama_repack   // the halves' layouts
 require dasllama/dasllama_kv_codec
 require dasllama/dasllama_par
+require daslib/rtti   // this_context().last_exception: the refusing seat re-raises a panic it restored state across
 require dasllama/dasllama_gpu_kernels_common   // GkRnntArgs and the state's layout: the device seats' host form below
 
 //! One decoded transducer token: vocab id, chosen duration (index + frames, both 0 on a plain RNN-T), the
@@ -512,7 +513,7 @@ struct RnntEnc {
 
 //! The device decode hook: the whole greedy loop over `n_frames` encoder rows `x` - the encode's own device rows where it left
 //! them there - the projection on the device where the home `projects` the lane, else off the family's biased `encp`; false
-//! declines to the CPU loop.
+//! declines: the CPU loop decodes a CPU image's net, a GPU image's (`dev_only`) refuses by name.
 typedef RnntGpuGreedyFn = function<(net : RnntNet; var s : RnntState; enc : RnntEnc; x, encp : array<float>; n_frames : int64; var toks : array<RnntToken>) : bool>
 //! Whether the device home projects a lane's encoder half itself; where it does not, the family projects ahead of the hook.
 typedef RnntGpuProjectsFn = function<(enc : RnntEnc) : bool>
@@ -527,18 +528,34 @@ def register_rnnt_gpu(fn : RnntGpuGreedyFn; projects : RnntGpuProjectsFn) {
     g_rnnt_gpu_set = true
 }
 
+var private g_rnnt_seat_refuses = false   //! a test's seat: the device decode answers no for every lane and net (`with_rnnt_device_refusing`)
+
+//! `blk` with the device decode seat answering no - no lane projected, no net decoded - put back however `blk` leaves: a test's
+//! way to the GPU flavors' named refusals on a box whose seat serves
+def with_rnnt_device_refusing(blk : block<() : void>) {
+    let was = g_rnnt_seat_refuses
+    g_rnnt_seat_refuses = true
+    try {
+        invoke(blk)
+    } recover {
+        g_rnnt_seat_refuses = was
+        panic(this_context().last_exception)
+    }
+    g_rnnt_seat_refuses = was
+}
+
 //! A device decode seat is registered and projects the encoder half of `enc` itself - a GPU flavor's decode runs whole on it
-def rnnt_gpu_projects(enc : RnntEnc) : bool => g_rnnt_gpu_set && invoke(g_rnnt_gpu_projects, enc)
+def rnnt_gpu_projects(enc : RnntEnc) : bool => g_rnnt_gpu_set && !g_rnnt_seat_refuses && invoke(g_rnnt_gpu_projects, enc)
 
 //! The greedy decode over the encoder rows `x`: the device hook first, else `project` lays the joint's encoder projection
-//! of every row into `encp` and the CPU loop runs (`rnnt_greedy`). Where the device home does not project the lane, the
+//! of every row into `encp` and the CPU loop runs a CPU image's net (`rnnt_greedy`). Where the device home does not project the lane, the
 //! family projects first and the hook decodes off the result. Tokens land in `toks`.
 [arch(at="../ARCHITECTURE_MEDIA_ASR.md#rnnt-decode-step")]
 def rnnt_decode(net : RnntNet; var s : RnntState; enc : RnntEnc; x : array<float>; @scratch var encp : array<float>; n_frames : int64;
                 @scratch var toks : array<RnntToken>; project : block<(var encp : array<float>) : void>) {
     toks |> clear()
     var projected = false
-    if (g_rnnt_gpu_set) {
+    if (g_rnnt_gpu_set && !g_rnnt_seat_refuses) {
         if (!invoke(g_rnnt_gpu_projects, enc)) {
             invoke(project, encp)
             projected = true

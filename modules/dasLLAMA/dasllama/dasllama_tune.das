@@ -48,7 +48,7 @@ def private build_grid() : array<TunePerm> {
                 hints <- [TuneHint(tune = 1, vectorize = true, width = w, unroll = u)]))
         }
     }
-    grid |> emplace(TunePerm(suffix = "vec4_u4", hints <- [TuneHint(tune = 1, vectorize = true, width = 4, unroll = 4)]))   // dot_q4's pinned NEON nibble-widening winner
+    grid |> emplace(TunePerm(suffix = "vec4_u4", hints <- [TuneHint(tune = 1, vectorize = true, width = 4, unroll = 4)]))   // the NEON lane-width-4 seat dot_mx4q8 / dot_q8kv crown on arm
     return <- grid
 }
 

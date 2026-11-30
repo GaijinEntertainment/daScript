@@ -90,6 +90,20 @@ def plane_bind(var pl : BorrowedPlane; base : uint8 const?; off, nbytes : int64)
     return true
 }
 
+//! Point a plane at the elements of `arr`, which the caller keeps alive and unmoved for as long as the view is read; an empty
+//! array leaves the plane empty
+def plane_view(var pl; arr : array<auto(ET)>) {
+    let es = int64(typeinfo sizeof(*pl.p))
+    let nbytes = long_length(arr) * int64(typeinfo sizeof(type<ET>))
+    if (nbytes % es != 0l) {
+        panic("dasLLAMA plane: {nbytes} bytes do not divide into the plane's elements")
+    }
+    unsafe {
+        pl.p = empty(arr) ? null : addr<typedecl(pl.p)>(arr[0])
+    }
+    pl.n = nbytes / es
+}
+
 //! Drop a plane's view. A plane never owns bytes, so this frees nothing — it exists so a
 //! carrier's teardown reads as an intent rather than as two field writes.
 def plane_release(var pl : BorrowedPlane) {

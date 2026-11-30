@@ -20,8 +20,8 @@ var private g_batch_steps_cpu_stack = 0l
 var private g_batch_steps_per_row = 0l
 
 //! how the batched steps since load were served: a device driver ran the whole stack in one pass, the
-//! CPU batched stack ran it, or the rows stepped one at a time - a weight pass a row (one row, a q4_0
-//! model, a non-standard graph, or a blob-only model whose device driver declined the step)
+//! CPU batched stack ran it, or the rows stepped one at a time - a weight pass a row (one row, a
+//! non-standard graph, or a blob-only model whose device driver declined the step)
 def public batch_step_census() : tuple<device : int64; cpu_stack : int64; per_row : int64> =>
     (device = g_batch_steps_device, cpu_stack = g_batch_steps_cpu_stack, per_row = g_batch_steps_per_row)
 
@@ -345,8 +345,9 @@ def verify_batch_groups(t : Model; var ws : BatchWorkspace; var sessions : array
 
 //! One synchronous batched decode step: row i evals tokens[i] at sessions[i]'s position; each
 //! session advances by one. Sessions must be distinct, same-geometry (one model, equal cache
-//! sizes, uniform KV dtype); B == 1, q4_0, non-std attention, or classic rope fall back to forward().
+//! sizes, uniform KV dtype); B == 1, non-std attention, or classic rope fall back to forward().
 def eval_batch_(t : Model; var ws : BatchWorkspace; var sessions : array<Session?>; tokens : array<int64>) {   // nolint:STYLE037,STYLE038 — one decode step: workspace grow, rope rows, override-or-loop, then the final classifier scatter; the phases share ws and must stay in order
+    output_layer_check(t, "a batched decode step")
     let c = t.config
     let nrows = long_length(sessions)
     if (nrows <= 0l) {
@@ -464,7 +465,7 @@ def eval_batch_(t : Model; var ws : BatchWorkspace; var sessions : array<Session
         ws.logits_b |> grow_resize(nrows * vocab)
         let cls_fmt = c.shared_weights ? t.emb_fmt : t.wcls_fmt
         if (c.shared_weights && !t.cls_q8 && cls_fmt == KqFmt.q8) {
-            // tied weights (fp32/q4_0 loads): the classifier IS the fp32 embedding table
+            // tied weights (fp32 loads): the classifier IS the fp32 embedding table
             mm_fblob_b(ws.logits_b, t, t.tok_emb_off, ws.scr.xb_b, dim, vocab, nrows)
         } elif (cls_fmt != KqFmt.q8) {
             mm_b_f(ws.scr, ws.logits_b, t, cls_fmt, t.wcls_off, ws.scr.xb_b, dim, vocab, nrows)

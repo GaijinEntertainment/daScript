@@ -55,7 +55,7 @@ struct Gemma3vTower {
     // qblob/qscales; everything else is f32 in blob — the file's f16 widens exactly at read
     q8 : bool
     blob : PlaneF = PlaneF()
-    wblob : PlaneU16 = PlaneU16()   //! the exact lane's f16 GEMM twin (f16-sourced files; empty = ineligible)
+    wblob : PlaneU16 = PlaneU16()   //! a GPU home's exact image of an f16 file: the block GEMMs as the file's halfwords (layer_w indexes it, `blob` holds none); empty otherwise
     qblob : PlaneI8 = PlaneI8()
     qscales : PlaneF = PlaneF()
     patch_w : int64      // [n_embd × patch_dim]
@@ -120,8 +120,8 @@ def finalize(var s : Gemma3vState) {
     delete s.xsi
 }
 
-// the tripwire: serialize_image_meta(Gemma3vTower) covers 23 fields; image_map + image_bytes
-// are deliberate skips (the three planes are sections, not meta).
+// the tripwire: serialize_image_meta(Gemma3vTower) covers 24 fields; image_map + image_bytes
+// are deliberate skips (the planes are sections, not meta).
 let private GEMMA3V_META_FIELDS = 24 + 2
 
 // every meta-carried Gemma3vTower field, explicitly, both directions (see dasllama_image)
@@ -165,6 +165,7 @@ struct Gemma3vStaging {
     wblob : array<uint16>
     qblob : array<int8>       // q8 lane: the block GEMMs as Q8_0 (repacked for the active backend)
     qscales : array<float>
+    @exact_size qscales16 : array<uint16>   //!< a GPU flavor's q8 scales in their source form (`TowerSrc`), never in an image
     @exact_size dev : array<uint8>       //!< a GPU-flavored mint's device block (`TowerDevBuild`)
     @exact_size devplan : array<int64>   //!< ... and its plan
 }
@@ -191,6 +192,7 @@ def private register_gemma3v_image_tags {
     register_image_family_tag(GEMMA3V_TAG, true)   // config-free: the exact lane's planes are the file's own, no box property shapes them
     register_image_family_tag(GEMMA3V_TAG_Q8)
     register_tower_dev_tags(GEMMA3V_TAG_Q8)
+    register_tower_dev_tags(GEMMA3V_TAG)
 }
 
 typedef Gemma3vGpuChainFn = function<(t : Gemma3vTower; var s : Gemma3vState; planes : array<float>; w, h, npos : int64) : bool>   //! the whole chain from the planes
@@ -297,7 +299,7 @@ def private g3v_verify_tensors(m : GGUFMeta; t : Gemma3vTower; names : array<str
 def gemma3v_patch_pad(t : Gemma3vTower) : int64 => (t.patch_dim + 63l) / 64l * 64l
 
 // the plane layout: fp32 cursor `off` (blob), q8 cursor `qo` (qblob; scales at qo/32)
-def private g3v_layout(var t : Gemma3vTower; var off : int64&; var qo : int64&) {
+def private g3v_layout(var t : Gemma3vTower; half : bool; var off : int64&; var woff : int64&; var qo : int64&) {
     let d = t.n_embd
     let n_side = t.image_px / t.patch
     t.patch_w = off; off += gemma3v_patch_pad(t) * d
@@ -314,6 +316,9 @@ def private g3v_layout(var t : Gemma3vTower; var off : int64&; var qo : int64&) 
     if (t.q8) {
         t.layer_w = qo
         qo += t.n_layer * t.layer_w_stride
+    } elif (half) {
+        t.layer_w = woff
+        woff += t.n_layer * t.layer_w_stride
     } else {
         t.layer_w = off
         off += t.n_layer * t.layer_w_stride
@@ -322,38 +327,54 @@ def private g3v_layout(var t : Gemma3vTower; var off : int64&; var qo : int64&) 
 
 // stage the up GEMM into its padded region: the file's [ff × d] rows land first, then ff_pad−ff
 // zero weight rows — the pad outputs are exactly zero
-def private g3v_stage_up(m : GGUFMeta; b : array<uint8> | #; name : string; var st : Gemma3vStaging;
-                         @scratch var wscratch : array<float>; wo : int64) {
-    let d = st.t.n_embd
-    if (st.t.q8) {
-        tower_stage_q8_zero_rows(m, b, name, st.qblob, st.qscales, wscratch, wo, st.t.n_ff, st.t.ff_pad, d, "dasLLAMA gemma3v q8")
-    } else {
-        tower_stage_f32_zero_rows(m, b, name, st.blob, wo, st.t.n_ff, st.t.ff_pad, d)
-    }
+def private g3v_stage_up_q8(m : GGUFMeta; b : array<uint8> | #; name : string; var st : Gemma3vStaging;
+                            @scratch var wscratch : array<float>; wo : int64; rep : bool) {
+    tower_stage_q8_zero_rows(m, b, name, st.qblob, st.qscales, wscratch, wo, st.t.n_ff, st.t.ff_pad, st.t.n_embd, rep, "dasLLAMA gemma3v q8")
 }
 
 // stage the down GEMM into its padded region: each of the file's d rows ([ff] wide) expands to
 // [ff_pad] with zero tail columns — the pads multiply the up GEMM's zero pad outputs
-def private g3v_stage_down(m : GGUFMeta; b : array<uint8> | #; name : string; var st : Gemma3vStaging;
-                           @scratch var wscratch : array<float>; @scratch var rowscratch : array<float>; wo : int64) {
+def private g3v_stage_down_q8(m : GGUFMeta; b : array<uint8> | #; name : string; var st : Gemma3vStaging;
+                              @scratch var wscratch : array<float>; @scratch var rowscratch : array<float>; wo : int64; rep : bool) {
     let d = st.t.n_embd
-    let ff = st.t.n_ff
-    let fp = st.t.ff_pad
-    if (st.t.q8) {
-        tower_stage_q8_pad_cols(m, b, name, st.qblob, st.qscales, wscratch, rowscratch, wo, d, ff, fp, "dasLLAMA gemma3v q8")
-        return
+    tower_stage_q8_pad_cols(m, b, name, st.qblob, st.qscales, wscratch, rowscratch, wo, d, st.t.n_ff, st.t.ff_pad, rep, "dasLLAMA gemma3v q8")
+}
+
+//! block GEMM `g` (`name`) as f32 into `dst` at `wo`, the up and down GEMMs at their padded widths
+def private g3v_stage_gemm_f32(m : GGUFMeta; b : array<uint8> | #; name : string; t : Gemma3vTower; g : int64; var dst : array<float>;
+                               @scratch var rowscratch : array<float>; wo, n : int64) {
+    let d = t.n_embd
+    if (g == GEMMA3V_GEMM_UP) {
+        tower_stage_f32_zero_rows(m, b, name, dst, wo, t.n_ff, t.ff_pad, d)
+    } elif (g == GEMMA3V_GEMM_DOWN) {
+        tower_stage_f32_pad_cols(m, b, name, dst, rowscratch, wo, d, t.n_ff, t.ff_pad)
+    } else {
+        gguf_read_tensor_f32(m, b, name, dst, wo, n)
     }
-    tower_stage_f32_pad_cols(m, b, name, st.blob, rowscratch, wo, d, ff, fp)
+}
+
+//! exact-lane block GEMM `g` (`name`, `n` served elements) as the file's F16 halfwords into `wblob` at `wo`, the FFN pair at its
+//! padded width (`tower_put_halves`)
+def private g3v_put_halves(m : GGUFMeta; b : array<uint8> | #; name : string; var st : Gemma3vStaging; g, wo, n : int64) {
+    let d = st.t.n_embd
+    if (g == GEMMA3V_GEMM_UP) {
+        tower_put_halves(m, b, name, st.wblob, wo, st.t.n_ff, d, st.t.ff_pad, d, false)
+    } elif (g == GEMMA3V_GEMM_DOWN) {
+        tower_put_halves(m, b, name, st.wblob, wo, d, st.t.n_ff, d, st.t.ff_pad, false)
+    } else {
+        tower_put_halves(m, b, name, st.wblob, wo, 1l, n, 1l, n, false)
+    }
 }
 
 // the reads, in layout order — the per-block f32 region is ln1 w/b ln2 w/b, then the six GEMM
 // biases in GEMMA3V_GEMM_* order; the GEMM region follows the same order
 def private g3v_read_planes(m : GGUFMeta; bytes : array<uint8> | #; var st : Gemma3vStaging;
-                            names : array<string>; gemm_sizes : array<int64>) {
+                            names : array<string>; gemm_sizes : array<int64>; half : bool) {
     let d = st.t.n_embd
     let ff = st.t.n_ff
     let fp = st.t.ff_pad
     let n_side = st.t.image_px / st.t.patch
+    let rep = st.t.q8 && tower_repack_backend()   //! each block GEMM laid once in the CPU backend's interleave
     var wscratch : array<float>   // the padded-GEMM f32 staging, one GEMM at a time
     var rowscratch : array<float>   // the down GEMM's unpadded file rows ahead of the expand
     wscratch |> reserve_resize(st.t.patch_dim * d)
@@ -376,14 +397,18 @@ def private g3v_read_planes(m : GGUFMeta; bytes : array<uint8> | #; var st : Gem
         var wo = st.t.layer_w + l * st.t.layer_w_stride
         for (g in range64(GEMMA3V_GEMMS)) {
             let wname = "{p}.{names[g]}.weight"
-            if (g == GEMMA3V_GEMM_UP) {
-                g3v_stage_up(m, bytes, wname, st, wscratch, wo)
+            if (!st.t.q8) {
+                if (half) {
+                    g3v_put_halves(m, bytes, wname, st, g, wo, gemm_sizes[g])
+                } else {
+                    g3v_stage_gemm_f32(m, bytes, wname, st.t, g, st.blob, rowscratch, wo, gemm_sizes[g])
+                }
+            } elif (g == GEMMA3V_GEMM_UP) {
+                g3v_stage_up_q8(m, bytes, wname, st, wscratch, wo, rep)
             } elif (g == GEMMA3V_GEMM_DOWN) {
-                g3v_stage_down(m, bytes, wname, st, wscratch, rowscratch, wo)
-            } elif (st.t.q8) {
-                tower_read_gemm_q8(m, bytes, wname, st.qblob, st.qscales, wscratch, wo, gemm_sizes[g], "dasLLAMA gemma3v q8")
+                g3v_stage_down_q8(m, bytes, wname, st, wscratch, rowscratch, wo, rep)
             } else {
-                gguf_read_tensor_f32(m, bytes, wname, st.blob, wo, gemm_sizes[g])
+                tower_read_gemm_q8_laid(m, bytes, wname, st.qblob, st.qscales, wscratch, wo, d, gemm_sizes[g], rep, "dasLLAMA gemma3v q8")
             }
             wo += gemm_sizes[g]
             gguf_read_tensor_f32(m, bytes, "{p}.{names[g]}.bias", st.blob, fo, bias_sizes[g])
@@ -417,18 +442,9 @@ def private g3v_read_projection(m : GGUFMeta; bytes : array<uint8> | #; var st :
     delete pscratch
 }
 
-def private g3v_repack_all(var st : Gemma3vStaging; gemm_sizes : array<int64>) {
-    if (!st.t.q8) {
-        return
-    }
-    let d = st.t.n_embd
-    let widths <- [ d, d, d, d, d, st.t.ff_pad ]   // q k v o up down: the input width of each
-    tower_repack_q8_blocks(st.qblob, st.qscales, st.t.layer_w, st.t.layer_w_stride, st.t.n_layer, widths, gemm_sizes)
-}
-
-//! Read the tower off an mmproj gguf into owned staging arrays — the mint side of the image rail,
-//! the only path that touches the source file. Every plane lands f32 in `blob` (the file's f16
-//! widens exactly); the q8 lane transcodes the block GEMMs to Q8_0 at read.
+//! Read the tower off an mmproj gguf into owned staging arrays - the mint side of the image rail. Planes land f32 in `blob`;
+//! the q8 lane transcodes the block GEMMs to Q8_0 at read, a GPU home's exact lane on an f16 file lands them as the file's
+//! halfwords in `wblob`.
 [arch(at="../ARCHITECTURE_IMAGE_GPU_PLANES.md#image-tower-twin-plane")]
 def stage_gemma3v_tower(path : string) : Gemma3vStaging {
     var st = Gemma3vStaging()
@@ -485,17 +501,18 @@ def stage_gemma3v_tower(path : string) : Gemma3vStaging {
         st.t.ff_pad = (st.t.n_ff + 63l) / 64l * 64l
         let gemm_sizes <- g3v_gemm_sizes(d, st.t.ff_pad)
         g3v_verify_tensors(m, st.t, names)
+        let half = (!st.t.q8 && tower_exact_halves(tower_staging_dev(), "gemma3v")
+            && g3v_gemm_types_uniform(m, names, st.t.n_layer, GGML_TYPE_F16))
         var off = 0l
+        var woff = 0l
         var qo = 0l
-        g3v_layout(st.t, off, qo)
+        g3v_layout(st.t, half, off, woff, qo)
         st.blob |> reserve_resize(off)
+        st.wblob |> reserve_resize(woff)
         st.qblob |> reserve_resize(qo)
         st.qscales |> reserve_resize(qo / 32l)
-        g3v_read_planes(m, bytes, st, names, gemm_sizes)
-        g3v_repack_all(st, gemm_sizes)
-        if (!st.t.q8 && g3v_gemm_types_uniform(m, names, st.t.n_layer, GGML_TYPE_F16)) {
-            tower_bake_half_twin(st.blob, st.wblob, false)
-        }
+        g3v_read_planes(m, bytes, st, names, gemm_sizes, half)
+        tower_stage_scales_src(st.qscales, st.qscales16)
     }
     fclose(f)
     return <- st
@@ -514,9 +531,9 @@ def load_gemma3v_tower(path : string) : Gemma3vTower {
     } else {
         g3v_announce_lane()
     }
-    let dev = path |> ends_with(".dlim") ? TowerDev.none : tower_dev_flavor(g_gemma3v_flavor, tag == GEMMA3V_TAG_Q8)
+    let dev = tower_load_dev(g_gemma3v_flavor, tag == GEMMA3V_TAG_Q8, path)
     if (dev != TowerDev.none) {
-        return <- load_staged_image_dev(path, tag, "gemma3v-tower", "source mmproj gguf", type<Gemma3vTower>, dev, g_gemma3v_flavor.bake, GEMMA3V_DEV_CONSUMED) {
+        return <- load_staged_image_src(path, tag, "gemma3v-tower", "source mmproj gguf", type<Gemma3vTower>, dev, g_gemma3v_flavor.bake, GEMMA3V_DEV_CONSUMED) {
             return <- stage_gemma3v_tower(path)
         }
     }
@@ -528,16 +545,16 @@ def load_gemma3v_tower(path : string) : Gemma3vTower {
 }
 
 //! A GPU driver's gemma3v flavor (`#tower-dev-block`): the backend whose image it mints, whether its chain serves a lane, and
-//! the bake that converts a CPU-form tower into the driver's device block
+//! the bake that writes the driver's device block off the image's planes and the GEMMs' source form (`TowerSrc`)
 [tower_flavor(family = "gemma3v", model = "Gemma3vTower")]
 struct Gemma3vFlavor {}
 
-let private GEMMA3V_DEV_CONSUMED <- ["qblob", "qscales"]   //! the planes a gemma3v bake converts: a GPU flavor carries their device forms instead
+let private GEMMA3V_DEV_CONSUMED <- ["qblob", "qscales16"]   //! the planes a gemma3v bake converts: a GPU flavor carries their device forms instead
 
 //! Mint a served tower from a staged read WITHOUT touching disk — the off-rail control for suites; `dev` names the GPU flavor
-//! (the staging read under `with_tower_dev_staging(dev)`), `none` the CPU image (`tower_mint_flavor`).
+//! (the staging read under `with_tower_dev_staging(dev)`), `none` the CPU image (`tower_mint_flavor_src`).
 def mint_gemma3v_tower(var st : Gemma3vStaging; var out : Gemma3vTower; dev : TowerDev = TowerDev.none) {
-    tower_mint_flavor(st, out, st.t.q8 ? GEMMA3V_TAG_Q8 : GEMMA3V_TAG, "gemma3v-tower", dev, g_gemma3v_flavor, GEMMA3V_DEV_CONSUMED)
+    tower_mint_flavor_src(st, out, st.t.q8 ? GEMMA3V_TAG_Q8 : GEMMA3V_TAG, "gemma3v-tower", dev, g_gemma3v_flavor, GEMMA3V_DEV_CONSUMED)
 }
 
 // the bind walk skips a missing section silently, so the flag=>plane invariant must be checked
@@ -562,7 +579,7 @@ def private g3v_gemm_biased(var y : array<float>; t : Gemma3vTower; var s : Gemm
 }
 
 //! One block's offsets (elements): the f32 rows in ``blob``, the six GEMM regions in the block
-//! GEMM plane (``qblob`` when q8, else ``blob``), in GEMMA3V_GEMM_* order.
+//! GEMM plane (``qblob`` when q8, ``wblob`` where it is not empty, else ``blob``), in GEMMA3V_GEMM_* order.
 struct Gemma3vBlockOffs {
     ln1_w : int64; ln1_b : int64
     ln2_w : int64; ln2_b : int64

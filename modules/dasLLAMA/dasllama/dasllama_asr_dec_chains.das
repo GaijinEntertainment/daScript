@@ -32,7 +32,7 @@ let private WDEC_S_FC2 = 5l
 
 //! why a discrete home's whisper decoder leaves a window or a step to the CPU chain; the decline counters key on the value names
 enum WdecDecline {
-    knob         //! the home's decoder knob is off
+    knob         //! the CPU home is asked (`with_cpu_home_`): the decoder seats stand down
     quant_mode   //! the decoder is the f32 oracle rail, not the q8 image the driver reads
     shape        //! a width off the tile's lattice, or a head width other than the family's 64
     device       //! the tier has no device, or a class failed to build
@@ -43,9 +43,9 @@ enum WdecDecline {
 
 //! a decoder decline in words: `home` the home's name in its image flavor, `knob`, `device` and `memory` its own spelling of those reasons
 [cold_path]
-def wdec_decline_words(why : WdecDecline; home, knob, device, memory : string) : string {
+def wdec_decline_words(why : WdecDecline; home, device, memory : string) : string {
     if (why == WdecDecline.knob) {
-        return knob
+        return TOWER_DECLINE_WORDS_CPU_HOME
     } elif (why == WdecDecline.quant_mode) {
         return "the decoder's planes are the f32 rail, not the q8 image the driver serves"
     } elif (why == WdecDecline.shape) {

@@ -313,79 +313,8 @@ def private attention_qwen35_batch(t : Model; var ws : BatchWorkspace; var sessi
     }
 }
 
-// The deltanet decode step as ONE device chain (npos=1 through MoeGpuDnFn): CPU keeps norm +
-// raw β/α + the q8 image.
-[arch(at="../ARCHITECTURE_GPU_VULKAN_DECODE.md#dn-step-owner")]
-def private deltanet_decode_gpu(t : Model; var s : Session; l : int64) {
-    let c = t.config
-    let dim = c.dim
-    let cd = dn_conv_dim(c)
-    let kd = dn_key_dim(c)
-    let di = c.ssm_d_inner
-    let nvh = c.ssm_dt_rank
-    let nkh = c.ssm_n_group
-    let ds = c.ssm_d_state
-    let dconv = c.ssm_d_conv
-    let taps = dconv - 1l
-    let ts_norm0 = prof_ticks()
-    block_in(t, s, t.rms_att_off + l * dim)
-    prof_add("norm", ts_norm0)
-    let ts_qkv = prof_ticks()
-    if (t.dn_ba_f32) {   // F32-on-disk beta/alpha matmul fp32
-        mm_fblob(s.dn_beta, t, t.dn_betaf_off + l * dim * nvh, s.xb, dim, nvh)
-        mm_fblob(s.dn_g, t, t.dn_alphaf_off + l * dim * nvh, s.xb, dim, nvh)
-    } else {
-        mm_f(s.dn_beta, t, fmt_at(t.dnbeta_fmt, l), t.dnbeta_offs[l], s.xb, s.xq, s.xs, s.xbs, dim, nvh)
-        mm_f(s.dn_g, t, fmt_at(t.dnalpha_fmt, l), t.dnalpha_offs[l], s.xb, s.xq, s.xs, s.xbs, dim, nvh)
-    }
-    let fq = fmt_at(t.dnqkv_fmt, l)
-    let qkv_reads_q8k = kq_sb(fq)
-    //! the qkv plane's image - Q8_K for a superblock format, else Q8_0 - and, where the z plane takes the other class, both
-    let z_own_image = qkv_reads_q8k != kq_sb(fmt_at(t.dngate_fmt, l))
-    if (qkv_reads_q8k || z_own_image) {
-        s.kxqb |> resize(dim)
-        s.kxsb |> resize(dim / 256l)
-        s.kxbsb |> resize(dim / 16l)
-        requant_rows_q8k_bs(s.xb, dim, 1l, s.kxqb, s.kxsb, s.kxbsb)
-    }
-    if (!qkv_reads_q8k || z_own_image) {
-        quantize_q8_0_into(s.xb, dim, s.xq, s.xs, 0l, 0l)
-    }
-    if (z_own_image) {
-        if (qkv_reads_q8k) {
-            set_moe_gpu_image2(s.xq, s.xs)
-        } else {
-            set_moe_gpu_image2(s.kxqb, s.kxsb)
-        }
-    }
-    prof_add("mm_qkv", ts_qkv)
-    let ts_gpu = prof_ticks()
-    s.dn_tail |> resize(taps * cd)   // contract slot only — the step arm never writes it
-    unsafe {
-        matmul_moe_gpu_dn(s.xb2, t.dnqkv_offs[l], t.dngate_offs[l], t.dnout_offs[l],
-            int(fq), int(fmt_at(t.dngate_fmt, l)), int(fmt_at(t.dnout_fmt, l)),
-            qkv_reads_q8k ? s.kxqb : s.xq, qkv_reads_q8k ? s.kxsb : s.xs, s.dn_beta, s.dn_g,
-            addr < float const? >(t.fblob[t.dn_conv_off + l * dconv * cd]),
-            addr < float const? >(t.fblob[t.dn_norm_off + l * ds]),
-            addr < float const? >(t.fblob[t.dn_a_off + l * nvh]),
-            addr < float const? >(t.fblob[t.dn_dt_off + l * nvh]),
-            addr(s.dn_state[s.dn_state_prefix[l]]), s.dn_tail,
-            addr < float const? >(s.dn_conv_state[s.dn_conv_prefix[l]]),
-            1l, dim, cd, kd, di, nvh, nkh, ds, dconv, c.norm_eps)
-    }
-    clear_moe_gpu_image2()
-    prof_add("dn_gpu", ts_gpu)
-    let ts_resid = prof_ticks()
-    block_resid(t, s, s.xb2)
-    prof_add("act_resid", ts_resid)
-}
-
 // attn-norm → fused qkv/z/β/α projections → per-token deltanet core → ssm_out projection → residual.
 def private deltanet_decode(t : Model; var s : Session; l : int64) {
-    if (!t.config.dn_z_sigmoid && moe_gpu_dnd_on_gpu(l)) {   // the device chain gates with silu(z) only
-        deltanet_decode_gpu(t, s, l)
-        return
-    }
     dn_flush_layer(s, l)   // device state may be dirty from earlier GPU steps (route flip)
     let c = t.config
     let dim = c.dim
@@ -910,88 +839,11 @@ def private dn_capture_token(var s : Session; c : Config; l, cd, ci : int64) {
     }
 }
 
-// The GPU arm: the whole block (qkv/z GEMMs, conv, chunked scan, gated out-norm, out-proj) as one
-// device chain per window; norm, raw beta/alpha GEMMs, residual, conv-history store stay CPU.
-// Numerics drift-class vs CPU (GPU exp/f32 accumulation) — the DN parity bar (qwen35 knife-edge).
-def private deltanet_prefill_gpu(t : Model; var s : Session; l : int64; npos : int64) {
-    let c = t.config
-    let dim = c.dim
-    let cd = dn_conv_dim(c)
-    let kd = dn_key_dim(c)
-    let di = c.ssm_d_inner
-    let nvh = c.ssm_dt_rank
-    let nkh = c.ssm_n_group
-    let ds = c.ssm_d_state
-    let dconv = c.ssm_d_conv
-    let taps = dconv - 1l
-    let ts_norm0 = prof_ticks()
-    block_in_b(t, s, t.rms_att_off + l * dim, npos)
-    prof_add("dn_norm", ts_norm0)
-    let ts_in = prof_ticks()
-    dn_beta_alpha_proj(t, s, l, npos)   // raw beta/alpha rows - the transforms run in-kernel
-    let fq = fmt_at(t.dnqkv_fmt, l)
-    let qkv_reads_q8k = kq_sb(fq)
-    //! the qkv plane's image - Q8_K for a superblock format, else Q8_0 - and, where the z plane takes the other class, both
-    let z_own_image = qkv_reads_q8k != kq_sb(fmt_at(t.dngate_fmt, l))
-    if (qkv_reads_q8k || z_own_image) {
-        s.kxqb |> resize(npos * dim)
-        s.kxsb |> resize(npos * dim / 256l)
-        s.kxbsb |> resize(npos * dim / 16l)
-        requant_rows_q8k_bs(s.xb_b, dim, npos, s.kxqb, s.kxsb, s.kxbsb)
-    }
-    if (!qkv_reads_q8k || z_own_image) {
-        requant_rows_q8(s.xb_b, dim, npos, s.xqb, s.xsb)
-    }
-    if (z_own_image) {
-        if (qkv_reads_q8k) {
-            set_moe_gpu_image2(s.xqb, s.xsb)
-        } else {
-            set_moe_gpu_image2(s.kxqb, s.kxsb)
-        }
-    }
-    prof_add("dn_mm_in", ts_in)
-    if (!empty(s.dn_captures)) {
-        panic("dasLLAMA: the per-op deltanet arm keeps no state at a row inside its window - serve a checkpoint stop inside a window through the whole-model GPU driver (the load log names why it declined), the Metal prefill or the CPU chain (no --gpu)")
-    }
-    let ts_gpu = prof_ticks()
-    s.dn_tail |> resize(taps * cd)
-    unsafe {
-        matmul_moe_gpu_dn(s.xb2_b, t.dnqkv_offs[l], t.dngate_offs[l], t.dnout_offs[l],
-            int(fq), int(fmt_at(t.dngate_fmt, l)), int(fmt_at(t.dnout_fmt, l)),
-            qkv_reads_q8k ? s.kxqb : s.xqb, qkv_reads_q8k ? s.kxsb : s.xsb, s.dn_beta_b, s.dn_g_b,
-            addr<float const?>(t.fblob[t.dn_conv_off + l * dconv * cd]),
-            addr<float const?>(t.fblob[t.dn_norm_off + l * ds]),
-            addr<float const?>(t.fblob[t.dn_a_off + l * nvh]),
-            addr<float const?>(t.fblob[t.dn_dt_off + l * nvh]),
-            addr(s.dn_state[s.dn_state_prefix[l]]), s.dn_tail,
-            addr<float const?>(s.dn_conv_state[s.dn_conv_prefix[l]]),
-            npos, dim, cd, kd, di, nvh, nkh, ds, dconv, c.norm_eps)
-    }
-    clear_moe_gpu_image2()
-    prof_add("dn_gpu", ts_gpu)
-    let ts_resid = prof_ticks()
-    unsafe {   // conv-history advance from the tail rows (channel-major — the decode layout)
-        var st = addr(s.dn_conv_state[s.dn_conv_prefix[l]])
-        let tp = addr < float const? >(s.dn_tail[0])
-        for (k in range64(taps)) {
-            for (ch in range64(cd)) {
-                st[ch * taps + k] = tp[k * cd + ch]
-            }
-        }
-    }
-    block_resid_b(t, s, s.xb2_b, npos)
-    prof_add("dn_resid", ts_resid)
-}
-
 // qwen35 deltanet prefill: batched projections, then the inherently sequential per-token core
 // (state carried across positions), then one batched ssm_out projection + residual.
 def private deltanet_prefill(t : Model; var s : Session; l : int64; npos : int64) {
     trace_tag(TRACE_TAG_DN)   // override the loop's attn_std stamp: dn layers color separately
     dn_flush_layer(s, l)   // every prefill branch reads/round-trips CPU state buffers
-    if (g_dn_prefill_mode == DnPrefillMode.chunked && npos >= 32l && !t.config.dn_z_sigmoid && moe_gpu_dn_on_gpu(l)) {
-        deltanet_prefill_gpu(t, s, l, npos)   // buckets dn_norm / dn_mm_in / dn_gpu / dn_resid
-        return
-    }
     let c = t.config
     let cd = dn_conv_dim(c)
     let di = c.ssm_d_inner

@@ -502,6 +502,7 @@ def private pk_read_gemm(src : PkSource; b : array<uint8> | #; name : string;
     if (woff % 32l != 0l) {
         panic("parakeet q8: GEMM weight at {woff} is not 32-aligned")
     }
+    return if (!st.e.gemm_f16 && pk_split_stored_q8(src, b, name, st, woff, n))
     if (long_length(scratch) < n) {
         scratch |> reserve(n)
         scratch |> resize(n)
@@ -511,10 +512,43 @@ def private pk_read_gemm(src : PkSource; b : array<uint8> | #; name : string;
         unsafe {
             cvt_f32_to_f16_sat(addr(st.wblob[woff]), addr<float const?>(scratch[0]), n)
         }
+    } elif (pk_src_form()) {
+        var @scratch @exact_size sscratch : array<float>
+        tower_quantize_q8_s16(scratch, n, woff, st.qblob, st.qscales16, sscratch)
+        delete sscratch
     } else {
         quantize_q8_0_into(scratch, n, st.qblob, st.qscales, woff, woff / kq_elems(KqFmt.q8))
     }
 }
+
+//! a q8 GEMM the file stores Q8_0: its blocks split as stored into `qblob` and the scales (`qscales16` as the file's halfwords on a
+//! GPU flavor's staging, `qscales` widened on the CPU's); false = the tensor is another type, which the lane quantizes
+def private pk_split_stored_q8(src : PkSource; b : array<uint8> | #; name : string; var st : ParakeetStaging; woff, n : int64) : bool {
+    if (src.gguf) {
+        let gname = pk_gguf_name(name)
+        return false if (gguf_tensor_type(src.meta, gname) != GGML_TYPE_Q8_0)
+        if (pk_src_form()) {
+            gguf_transcode_q8_0(src.meta, b, gname, st.qblob, st.qscales16, woff, woff / 32l, n)
+        } else {
+            gguf_transcode_q8_0(src.meta, b, gname, st.qblob, st.qscales, woff, woff / 32l, n)
+        }
+        return true
+    }
+    let r = src.recs?[name] ?? default<PkTensorRec>
+    return false if (r.ttype != GGML_TYPE_Q8_0)
+    if (r.n_elem != n) {
+        panic("{PK_WHO}: tensor '{name}' has {r.n_elem} elements, want {n}")
+    }
+    if (pk_src_form()) {
+        ggml_bin_split_q8_0(b, r.off, n, st.qblob, st.qscales16, woff, woff / 32l)
+    } else {
+        ggml_bin_split_q8_0(b, r.off, n, st.qblob, st.qscales, woff, woff / 32l)
+    }
+    return true
+}
+
+//! the running staging is a GPU flavor's: its GEMMs land in their source form (`TowerSrc`), the q8 scales as halfwords
+def private pk_src_form() : bool => tower_staging_dev() != TowerDev.none
 
 //! a ggml bin's header into the staging and its tensor records into `src`
 def private pk_bin_header(var st : ParakeetStaging; var src : PkSource; bytes : array<uint8>#; n_bytes : int64; path : string) {
@@ -778,16 +812,25 @@ def private pk_kq_fill(var st : ParakeetStaging; src : PkSource; b : array<uint8
     st.e.kq_fmt = tower_kq_lane_fmt(st.gemm_seats)
     st.qblob |> reserve(cur.q8)
     st.qblob |> resize(cur.q8)
-    st.qscales |> reserve(cur.q8 / KQ_B32_ELEMS)
-    st.qscales |> resize(cur.q8 / KQ_B32_ELEMS)
+    if (pk_src_form()) {
+        st.qscales16 |> reserve_resize(cur.q8 / KQ_B32_ELEMS)
+    } else {
+        st.qscales |> reserve(cur.q8 / KQ_B32_ELEMS)
+        st.qscales |> resize(cur.q8 / KQ_B32_ELEMS)
+    }
     st.kq |> reserve_resize(cur.kq)
     st.ks |> reserve_resize(cur.ks)
     let repack_q8 = tower_repack_backend()
     st.e.kq_repacked = repack_q8 && kernel_backend_has_kq()
-    var inscope scratch : array<float>
+    var inscope scratch, sscratch : array<float>
     for (j, i in jobs, count()) {
-        tower_kq_seat_fill(src.meta, b, j.name, tower_gemm_seat(st, int64(i)), j.width, j.width * j.rows, repack_q8, st.e.kq_repacked,
-            st.qblob, st.qscales, st.kq, st.ks, scratch, PK_WHO)
+        let seat = tower_gemm_seat(st, int64(i))
+        if (pk_src_form()) {
+            tower_kq_seat_src(src.meta, b, j.name, seat, j.width * j.rows, st.qblob, st.qscales16, st.kq, st.ks, scratch, sscratch, PK_WHO)
+        } else {
+            tower_kq_seat_fill(src.meta, b, j.name, seat, j.width, j.width * j.rows, repack_q8, st.e.kq_repacked,
+                st.qblob, st.qscales, st.kq, st.ks, scratch, PK_WHO)
+        }
     }
     let front = st.e.n_layer * PK_LAYER_SEATS
     st.e.c3_w = front
@@ -806,8 +849,8 @@ def load_parakeet_model(path : string; q8 : bool = false) : ParakeetModel {
     let is_dlim = path |> ends_with(".dlim")
     let kq = is_dlim ? image_tag_lane(image_family_tag(path)) == PARAKEET_KQ_TAG : parakeet_load_tag(path, q8) == PARAKEET_KQ_TAG
     if (kq) {
-        let kq_dev = is_dlim ? TowerDev.none : parakeet_dev_flavor(ParakeetModel(kq_lane = true))
-        var m <- load_staged_image_dev(path, PARAKEET_KQ_TAG, "parakeet", "source model", type<ParakeetModel>, kq_dev, g_parakeet_flavor.bake, PARAKEET_DEV_CONSUMED) {
+        let kq_dev = is_dlim ? tower_dlim_dev(g_parakeet_flavor) : parakeet_dev_flavor(ParakeetModel(kq_lane = true))
+        var m <- load_staged_image_src(path, PARAKEET_KQ_TAG, "parakeet", "source model", type<ParakeetModel>, kq_dev, g_parakeet_flavor.bake, PARAKEET_DEV_CONSUMED) {
             return <- stage_parakeet_kq_model(path)
         }
         var layout = m.kq_repacked ? "repacked for {active_kernel_backend()}" : "in disk order (the portable batch GEMM)"
@@ -818,11 +861,11 @@ def load_parakeet_model(path : string; q8 : bool = false) : ParakeetModel {
         to_log(LOG_INFO, "{PK_WHO}: GEMM lane kq ({parakeet_exec_fmt(m)}) - the GEMMs as the carrier's own planes, {layout}{unheard}\n")
         return <- m
     }
-    let dev = is_dlim ? TowerDev.none : parakeet_dev_flavor(q8)
+    let dev = is_dlim ? tower_dlim_dev(g_parakeet_flavor) : parakeet_dev_flavor(q8)
     let f16 = tower_load_f16(path, q8, dev)
     let tag = parakeet_lane_tag(q8, f16)
     announce_lane("parakeet", q8, f16, "set_parakeet_q8", g_pk_pin != GemmLane.unset, false)
-    return <- load_staged_image_dev(path, tag, "parakeet", "source model", type<ParakeetModel>, dev, g_parakeet_flavor.bake, PARAKEET_DEV_CONSUMED) {
+    return <- load_staged_image_src(path, tag, "parakeet", "source model", type<ParakeetModel>, dev, g_parakeet_flavor.bake, PARAKEET_DEV_CONSUMED) {
         return <- stage_parakeet_model(path, q8, f16)
     }
 }
@@ -853,16 +896,20 @@ def pk_is_kq_carrier(path : string) : bool {
 }
 
 //! A GPU driver's Parakeet flavor (`#tower-dev-block`): the backend whose image it mints, whether its chain serves a lane, and
-//! the bake that converts a CPU-form model into the driver's device block
+//! the bake that writes the driver's device block off the image's planes and the GEMMs' source form
 [tower_flavor(family = "parakeet", model = "ParakeetModel", lane = "model")]
 struct ParakeetFlavor {}
 
 let private PARAKEET_DEV_CONSUMED <- ["qblob", "qscales", "kq", "ks", "gemm_seats"]   //! the planes a Parakeet bake converts: a GPU flavor carries their device forms instead
 
-//! The device flavor a load of a carrier with lane meta `e` takes: the registered driver's where its chain and the device
-//! decode serve the lane, else `none` - the CPU image
-def parakeet_dev_flavor(e : ParakeetModel) : TowerDev =>
-    rnnt_gpu_projects(RnntEnc()) ? tower_dev_flavor(g_parakeet_flavor, e) : TowerDev.none
+//! The device flavor a load of a carrier with lane meta `e` takes: the registered driver's where its chain serves the lane,
+//! else `none` - the CPU image; a home its flavor picks whose device decode does not take the head fails the load by name
+def parakeet_dev_flavor(e : ParakeetModel) : TowerDev {
+    let dev = tower_dev_flavor(g_parakeet_flavor, e)
+    return dev if (dev == TowerDev.none || rnnt_gpu_projects(RnntEnc()))
+    tower_flavor_fails(dev, "parakeet", "its device decode does not take the TDT head")
+    return TowerDev.none
+}
 
 //! ... of a load on the `q8` lane, or the exact one
 def parakeet_dev_flavor(q8 : bool) : TowerDev => parakeet_dev_flavor(ParakeetModel(q8 = q8))
@@ -884,12 +931,14 @@ struct ParakeetStaging {
     @exact_size rnnt_jw : array<uint16>
     qblob : array<int8>
     qscales : array<float>
+    @exact_size qscales16 : array<uint16>   //!< a GPU flavor's q8 scales in their source form (`TowerSrc`), never in an image
     @exact_size wblob : array<uint16>
     @exact_size kq : array<uint8>
     @exact_size ks : array<uint8>
     @exact_size gemm_seats : array<int64>
     @exact_size dev : array<uint8>       //!< a GPU-flavored mint's device block (`TowerDevBuild`)
     @exact_size devplan : array<int64>   //!< ... and its plan
+    @exact_size devrows : array<float>   //!< a GPU staging's first conv weights tap-major, its piece's source (`tower_front_rows_piece`), never in an image
 }
 
 def private serialize_image_meta(var arch : Archive; var st : ParakeetStaging) {
@@ -908,7 +957,7 @@ def private image_post_load(var st : ParakeetStaging) {}
 //! under `with_tower_dev_staging(dev)`), `none` the CPU image (`tower_mint_flavor`).
 def mint_parakeet_model(var st : ParakeetStaging; var out : ParakeetModel; q8 : bool = false; dev : TowerDev = TowerDev.none) {
     let tag = st.e.kq_lane ? PARAKEET_KQ_TAG : parakeet_lane_tag(q8, st.e.gemm_f16)
-    tower_mint_flavor(st, out, tag, "parakeet", dev, g_parakeet_flavor, PARAKEET_DEV_CONSUMED)
+    tower_mint_flavor_src(st, out, tag, "parakeet", dev, g_parakeet_flavor, PARAKEET_DEV_CONSUMED)
 }
 
 //! The carrier reader proper (a ggml bin or a GGUF) under the running staging's flavor: its halfword lane is the staging's (`tower_load_f16`).
@@ -959,7 +1008,10 @@ def stage_parakeet_model(path : string; q8, f16, kq : bool) : ParakeetStaging {
         st.e.jenc_exact = (q8 || kq) && gj == 1l
         var bo = 0l
         var ao = 0l
-        st.e.c0_w = ao; ao += nch * 9l; bo += nch * 9l
+        let c0_piece = tower_front_rows_piece()   // the fp32 walk's GEMM offsets index blob: its full layout skips c0 too
+        st.e.c0_w = c0_piece ? -1l : ao
+        ao += c0_piece ? 0l : nch * 9l
+        bo += c0_piece && g == 1l ? 0l : nch * 9l
         st.e.c0_b = ao; ao += nch; bo += nch
         st.e.c2_w = ao; ao += nch * 9l; bo += nch * 9l          // depthwise: per-channel 3x3
         st.e.c2_b = ao; ao += nch; bo += nch
@@ -996,15 +1048,25 @@ def stage_parakeet_model(path : string; q8, f16, kq : bool) : ParakeetStaging {
         } elif (q8) {
             st.qblob |> reserve(bo)
             st.qblob |> resize(bo)
-            st.qscales |> reserve(bo / 32l)
-            st.qscales |> resize(bo / 32l)
+            if (pk_src_form()) {
+                st.qscales16 |> reserve_resize(bo / 32l)
+            } else {
+                st.qscales |> reserve(bo / 32l)
+                st.qscales |> resize(bo / 32l)
+            }
         } elif (st.e.gemm_f16) {
             st.wblob |> reserve_resize(bo)
         }
 
         var wscratch : array<float>   // q8 transcode staging, one GEMM tensor at a time
-        pk_read(src, bytes, "encoder.pre_encode.conv.0.weight", st.blob, st.e.c0_w, nch * 9l)
-        pk_conv_tap_major(st.blob, st.e.c0_w, nch, 9l)   // c0 kernel reads tap-major too
+        if (c0_piece) {
+            st.devrows |> reserve_resize(nch * 9l)
+            pk_read(src, bytes, "encoder.pre_encode.conv.0.weight", st.devrows, 0l, nch * 9l)
+            pk_conv_tap_major(st.devrows, 0l, nch, 9l)
+        } else {
+            pk_read(src, bytes, "encoder.pre_encode.conv.0.weight", st.blob, st.e.c0_w, nch * 9l)
+            pk_conv_tap_major(st.blob, st.e.c0_w, nch, 9l)   // c0 kernel reads tap-major too
+        }
         pk_read(src, bytes, "encoder.pre_encode.conv.0.bias", st.blob, st.e.c0_b, nch)
         pk_read(src, bytes, "encoder.pre_encode.conv.2.weight", st.blob, st.e.c2_w, nch * 9l)
         pk_conv_tap_major(st.blob, st.e.c2_w, nch, 9l)

@@ -238,7 +238,7 @@ def private attention_chain_decode(t : Model; var s : Session; l : int64; pos : 
         var flmp = nsl > 1 ? addr(s.fl_m[0]) : null
         var fllp = nsl > 1 ? addr(s.fl_l[0]) : null
         var flop = nsl > 1 ? addr(s.fl_o[0]) : null
-        team_parallel_stages(s.chain_stages) <| @(stage : int; jb : int; je : int) {   // nolint:PERF026 — the lambda's capture frame is heap per call: the dispatch API's cost, not this kernel's
+        team_parallel_stages(s.chain_stages) <| @(stage : int; jb : int; je : int) {
             if (stage == 0) {
                 // qkv rows in 32-row groups (row-local); a group never straddles a q/k/v region boundary
                 unsafe {
@@ -522,386 +522,7 @@ def private attention_chain_decode(t : Model; var s : Session; l : int64; pos : 
     }
 }
 
-var private @scratch g_dat_cossin : array<float>
-
-var private g_dat_hyd_k : array<float>   // a non-f16/f32 KV session's rows decoded for the hydrate
-var private g_dat_hyd_v : array<float>
-
-// any codec but f16/f32: the host decodes the rows [0, pos) to f32 (kv_load_row), the block converts
-[cold_path]   // a remedy leg, not the served token
-def private attn_dec_hydrate_codec(var s : Session; l, pos, woq : int64; fq : int; kvd, head_size, seq_len : int64) {
-    g_dat_hyd_k |> resize(pos * kvd)
-    g_dat_hyd_v |> resize(pos * kvd)
-    unsafe {
-        let kb = kv_layer_kbase(s, l, seq_len)
-        let vb = kv_layer_vbase(s, l, seq_len)
-        for (r in range64(pos)) {
-            kv_load_row(kb, s.kv_dtype_k, kvd, r, 0l, kvd, addr(g_dat_hyd_k[r * kvd]))
-            kv_load_row(vb, s.kv_dtype_v, kvd, r, 0l, kvd, addr(g_dat_hyd_v[r * kvd]))
-        }
-        tq4_unrotate_from_store(s, g_dat_hyd_k, g_dat_hyd_v, pos, kvd, head_size)
-        matmul_moe_gpu_attn_dec_hydrate(woq, fq, addr<uint8 const?>(g_dat_hyd_k[0]), addr<uint8 const?>(g_dat_hyd_v[0]), pos, kvd, false)
-    }
-}
-
-[arch(at="../ARCHITECTURE_GPU_VULKAN_DECODE.md#decode-attention-block")]
-def private attn_dec_shape_ok(t : Model; s : Session; l : int64) : bool {
-    let c = t.config
-    if (!moe_gpu_attn_on_gpu(l) || t.kv_src[l] != l || s.kv_pool != null || c.attn_out_bias
-            || c.v_norm || c.attn_sinks || c.attn_logit_softcap != 0.0 || c.q_gated || layer_is_sliding(c, l)
-            || (c.rope_dim > 0l && c.rope_dim != layer_head_size(c, l))
-            || c.dim > 8192l || layer_head_size(c, l) > 256l   // the chain's add-rms stages a row of at most AR_MAX_DIM (8192), the attention a head of at most 256
-            || layer_kv_dim(c, l) != layer_kv_dim(c, 0l) || layer_head_size(c, l) != layer_head_size(c, 0l)) {   // the block holds ONE geometry
-        return false
-    }
-    let fq = fmt_at(t.wq_fmt, l)
-    return kq_sb(fq) == kq_sb(fmt_at(t.wk_fmt, l)) && kq_sb(fq) == kq_sb(fmt_at(t.wv_fmt, l))
-}
-
-[arch(at="../ARCHITECTURE_GPU_VULKAN_DECODE.md#decode-attention-block")]
-def private attn_dec_gpu_next_serves(t : Model; s : Session; l, pos : int64) : bool {
-    if (l >= t.config.n_layers || !attn_dec_shape_ok(t, s, l)) {
-        return false
-    }
-    return moe_gpu_attn_dec_ok(t.wq_offs[l], int(fmt_at(t.wq_fmt, l)), pos, s.dat_gen) == DAT_SERVE
-}
-
-[arch(at="../ARCHITECTURE_GPU_VULKAN_DECODE.md#decode-attention-block")]
-def private attn_dec_gpu_serves(t : Model; var s : Session; l, pos : int64) : bool {
-    let c = t.config
-    if (!attn_dec_shape_ok(t, s, l)) {
-        return false
-    }
-    let woq = t.wq_offs[l]
-    let fq = int(fmt_at(t.wq_fmt, l))
-    var verdict = moe_gpu_attn_dec_ok(woq, fq, pos, s.dat_gen)
-    if (verdict == DAT_STALE_GEN) {   // once per token: the claim makes every later layer current
-        s.dat_gen = moe_gpu_attn_dec_claim(true)
-        verdict = moe_gpu_attn_dec_ok(woq, fq, pos, s.dat_gen)
-    }
-    if (verdict == DAT_HYDRATE) {
-        let kv_is_f16 = s.kv_dtype_k == KVDtype.f16 && s.kv_dtype_v == KVDtype.f16
-        let kv_is_f32 = s.kv_dtype_k == KVDtype.f32 && s.kv_dtype_v == KVDtype.f32
-        let kvd = layer_kv_dim(c, l)
-        if (pos == 0l || kv_is_f16 || kv_is_f32) {
-            matmul_moe_gpu_attn_dec_hydrate(woq, fq, kv_layer_kbase(s, l, c.seq_len), kv_layer_vbase(s, l, c.seq_len), pos, kvd, kv_is_f16)
-        } else {
-            attn_dec_hydrate_codec(s, l, pos, woq, fq, kvd, layer_head_size(c, l), c.seq_len)
-        }
-        verdict = moe_gpu_attn_dec_ok(woq, fq, pos, s.dat_gen)
-    }
-    return verdict == DAT_SERVE
-}
-
-[arch(at="../ARCHITECTURE_GPU_VULKAN_DECODE.md#decode-attention-block")]
-def private attention_gpu_decode(t : Model; var s : Session; l : int64; pos : int64) {
-    let c = t.config
-    let dim = c.dim
-    let kv_dim = layer_kv_dim(c, l)
-    let head_size = layer_head_size(c, l)
-    let n_heads = c.n_heads
-    let qd = n_heads * head_size
-    let kv_mul = n_heads / layer_n_kv_heads(c, l)
-    let scale = c.attn_scale > 0.0 ? c.attn_scale : 1.0 / sqrt(float(head_size))
-    let fq = fmt_at(t.wq_fmt, l)
-    let ts_norm0 = prof_ticks()
-    let q8 = fq == KqFmt.q8
-    if (!moe_gpu_ffn_tail_pending()) {
-        rms_at(s.xb, t, t.rms_att_off + l * dim, s.x, dim)
-        if (q8) {
-            quantize_q8_0_into(s.xb, dim, s.xq, s.xs, 0l, 0l)
-        } else {
-            quantize_q8_k_into(s.xb, dim, s.kxq, s.kxs, s.kxbs, 0l, 0l, 0l)
-        }
-    }
-    prof_add("norm", ts_norm0)
-    g_dat_cossin |> resize(head_size)
-    build_rope_row_packed(g_dat_cossin, 0l, pos + s.rope_pos_delta, head_size, c.rope_freq_base, c.rope_freq_scale, c.rope_mscale, t.rope_freqs)
-    let ts_gpu = prof_ticks()
-    unsafe {
-        let rq = c.qk_norm ? addr<float const?>(t.fblob[t.rms_q_offs[l]]) : null
-        let rk = c.qk_norm ? addr<float const?>(t.fblob[t.rms_k_offs[l]]) : null
-        let bq = c.attn_qkv_bias ? addr<float const?>(t.bq[l * qd]) : null
-        let bk = c.attn_qkv_bias ? addr<float const?>(t.bk[l * kv_dim]) : null
-        let bv = c.attn_qkv_bias ? addr<float const?>(t.bv[l * kv_dim]) : null
-        if (q8) {
-            matmul_moe_gpu_attn_dec(s.xb2, s.k, s.v, t.wq_offs[l], t.wk_offs[l], t.wv_offs[l], t.wo_offs[l],
-                int(fq), int(fmt_at(t.wk_fmt, l)), int(fmt_at(t.wv_fmt, l)), int(fmt_at(t.wo_fmt, l)),
-                s.xq, s.xs, g_dat_cossin, rq, rk, bq, bk, bv, pos, dim, qd, kv_dim, head_size, n_heads, kv_mul, scale, c.norm_eps, c.rope_neox, c.qk_norm)
-        } else {
-            matmul_moe_gpu_attn_dec(s.xb2, s.k, s.v, t.wq_offs[l], t.wk_offs[l], t.wv_offs[l], t.wo_offs[l],
-                int(fq), int(fmt_at(t.wk_fmt, l)), int(fmt_at(t.wv_fmt, l)), int(fmt_at(t.wo_fmt, l)),
-                s.kxq, s.kxs, g_dat_cossin, rq, rk, bq, bk, bv, pos, dim, qd, kv_dim, head_size, n_heads, kv_mul, scale, c.norm_eps, c.rope_neox, c.qk_norm)
-        }
-    }
-    prof_add("attn_gpu", ts_gpu)
-    attn_dec_store_kv(t, s, l, pos)
-    let ts_resid0 = prof_ticks()
-    if (c.pre_post_norm) {
-        rms_at(s.xb2, t, t.rms_post_att_off + l * dim, s.xb2, dim)
-    }
-    add_inplace(unsafe(addr(s.x[0])), unsafe(addr(s.xb2[0])), dim)
-    prof_add("act_resid", ts_resid0)
-    let tail_shape = (g_env_gpu.gpu_dec_tail && moe_gpu_ffn_tail_ok() && c.n_ff_shexp == 0l && !c.pre_post_norm && !c.layer_out_scale
-        && !t.experts_mx4 && c.ffn_act != FfnAct.swiglu_oai && t.quant == QuantMode.q8 && c.n_expert_used <= 64l && !c.hyper_conn)
-    s.tail_next1 = 0l
-    if (tail_shape && !c.moe_exps_bias && l >= c.n_layer_dense_lead && moe_gpu_layer_on_gpu(l) && attn_dec_gpu_next_serves(t, s, l + 1l, pos)) {
-        s.tail_next1 = l + 1l
-    }
-}
-
-[arch(at="../ARCHITECTURE_GPU_VULKAN_DECODE.md#decode-attention-block")]
-def private attn_dec_store_kv(t : Model; var s : Session; l, pos : int64) {
-    let c = t.config
-    let kv_dim = layer_kv_dim(c, l)
-    let head_size = layer_head_size(c, l)
-    let ts_kv = prof_ticks()
-    if (c.attn_qkv_bias) {   // the block returns the projection rows before the bias; the cache row carries it, as on the CPU path
-        add_bias(s.k, 0l, t.bk, l * kv_dim, kv_dim)
-        add_bias(s.v, 0l, t.bv, l * kv_dim, kv_dim)
-    }
-    if (c.qk_norm) {
-        rms_batch(s.k, s.k, t, t.rms_k_offs[l], head_size, layer_n_kv_heads(c, l))
-    }
-    unsafe {
-        let crow = addr<float const?>(g_dat_cossin[0])
-        let srow = addr<float const?>(g_dat_cossin[head_size / 2l])
-        if (c.rope_neox) {
-            rope_scaled_neox_tab(addr(s.k[0]), head_size, kv_dim, crow, srow)
-        } else {
-            rope_scaled_tab(addr(s.k[0]), head_size, kv_dim, crow, srow)
-        }
-    }
-    tq4_rotate_for_store(s, s.k, s.v, 1l, kv_dim, head_size)
-    var kcl = kv_layer_kbase(s, l, c.seq_len)
-    var vcl = kv_layer_vbase(s, l, c.seq_len)
-    unsafe {
-        kv_store_row(kcl, s.kv_dtype_k, kv_dim, kv_phys_row(s, pos), 0l, kv_dim, addr<float const?>(s.k[0]))
-        kv_store_row(vcl, s.kv_dtype_v, kv_dim, kv_phys_row(s, pos), 0l, kv_dim, addr<float const?>(s.v[0]))
-    }
-    prof_add("kv_store", ts_kv)
-}
-
-// ===== the whole-token decode override: the resident suffix as one device chain =====
-
-var private g_span_args : MoeSpanDec   // reused per token: the per-layer arrays keep their capacity
-var private g_span_k : array<float>
-var private g_span_v : array<float>
-var private g_span_tokens = 0l   //! tokens the span served - the tests' engage witness (read on the main context only)
-def public span_tokens() : int64 => g_span_tokens
-
-[arch(at="../ARCHITECTURE_GPU_VULKAN_DECODE.md#whole-token-decode-span")]
-def private span_first_layer(t : Model; var s : Session; pos : int64) : int64 {
-    let c = t.config
-    var l0 = c.n_layers
-    while (l0 > 0l) {
-        let l = l0 - 1l
-        if (l < c.n_layer_dense_lead || !moe_gpu_layer_on_gpu(l) || kq_sb(fmt_at(t.we1_fmt, l)) != kq_sb(fmt_at(t.we3_fmt, l))
-                || (c.n_ff_shexp > 0l && (!moe_gpu_shexp_on_gpu(l) || shexp_gpu_mixed_forms(l))) || !attn_dec_gpu_serves(t, s, l, pos)) {
-            break
-        }
-        l0 = l
-    }
-    return l0
-}
-
-[arch(at="../ARCHITECTURE_GPU_VULKAN_DECODE.md#whole-token-decode-span")]
-def private span_model_ok(t : Model) : bool {
-    let c = t.config
-    if (!g_env_gpu.gpu_dec_span || !moe_gpu_span_ok() || t.quant != QuantMode.q8 || c.n_expert == 0l
-            || c.n_expert_used > 64l || c.n_expert > 256l || c.moe_gate != MoeGate.softmax || c.moe_router_bias || c.moe_exp_probs
-            || c.n_layers * c.n_expert * c.dim * 4l > moe_gpu_binding_cap(1l) || !t.blocks.std_chain
-            || (c.n_ff_shexp > 0l && c.moe_dense_shexp) || c.pre_post_norm || c.layer_out_scale || c.moe_exps_bias || t.experts_mx4) {
-        return false
-    }
-    return c.ffn_act != FfnAct.swiglu_oai && !has_ple(c) && c.n_layer_nextn == 0l
-}
-
-[cold_path]   // once per span shape: the arrays keep their capacity
-def private span_fill_layers(t : Model; var a : MoeSpanDec; l0, nl : int64) {
-    let c = t.config
-    let dim = c.dim
-    a.woq |> resize(nl)
-    a.wok |> resize(nl)
-    a.wov |> resize(nl)
-    a.woo |> resize(nl)
-    a.fq |> resize(nl)
-    a.fk |> resize(nl)
-    a.fv |> resize(nl)
-    a.fo |> resize(nl)
-    a.we1 |> resize(nl)
-    a.we3 |> resize(nl)
-    a.we2 |> resize(nl)
-    a.f1 |> resize(nl)
-    a.f3 |> resize(nl)
-    a.f2 |> resize(nl)
-    a.wsh1 |> reserve(nl)
-    a.wsh1 |> resize(nl)
-    a.wsh3 |> reserve(nl)
-    a.wsh3 |> resize(nl)
-    a.wsh2 |> reserve(nl)
-    a.wsh2 |> resize(nl)
-    a.fsh1 |> resize(nl)
-    a.fsh3 |> resize(nl)
-    a.fsh2 |> resize(nl)
-    a.rmsq |> resize(nl)
-    a.rmsk |> resize(nl)
-    a.bq |> reserve(nl)
-    a.bq |> resize(nl)
-    a.bk |> reserve(nl)
-    a.bk |> resize(nl)
-    a.bv |> reserve(nl)
-    a.bv |> resize(nl)
-    unsafe {
-        for (li in range64(nl)) {
-            let l = l0 + li
-            a.woq[li] = t.wq_offs[l]
-            a.wok[li] = t.wk_offs[l]
-            a.wov[li] = t.wv_offs[l]
-            a.woo[li] = t.wo_offs[l]
-            a.fq[li] = int(fmt_at(t.wq_fmt, l))
-            a.fk[li] = int(fmt_at(t.wk_fmt, l))
-            a.fv[li] = int(fmt_at(t.wv_fmt, l))
-            a.fo[li] = int(fmt_at(t.wo_fmt, l))
-            a.we1[li] = t.we1_offs[l]
-            a.we3[li] = t.we3_offs[l]
-            a.we2[li] = t.we2_offs[l]
-            a.f1[li] = int(fmt_at(t.we1_fmt, l))
-            a.f3[li] = int(fmt_at(t.we3_fmt, l))
-            a.f2[li] = int(fmt_at(t.we2_fmt, l))
-            let sp = moe_gpu_shexp_planes(l)   //! the planes the tier holds for the layer's shared expert (none where it has none)
-            a.wsh1[li] = c.n_ff_shexp > 0l ? sp.o1 : -1l
-            a.wsh3[li] = c.n_ff_shexp > 0l ? sp.o3 : -1l
-            a.wsh2[li] = c.n_ff_shexp > 0l ? sp.o2 : -1l
-            a.fsh1[li] = sp.f1
-            a.fsh3[li] = sp.f3
-            a.fsh2[li] = sp.f2
-            a.rmsq[li] = c.qk_norm ? addr<float const?>(t.fblob[t.rms_q_offs[l]]) : null
-            a.rmsk[li] = c.qk_norm ? addr<float const?>(t.fblob[t.rms_k_offs[l]]) : null
-            a.bq[li] = c.attn_qkv_bias ? addr<float const?>(t.bq[l * a.qd]) : null
-            a.bk[li] = c.attn_qkv_bias ? addr<float const?>(t.bk[l * a.kvd]) : null
-            a.bv[li] = c.attn_qkv_bias ? addr<float const?>(t.bv[l * a.kvd]) : null
-        }
-        a.router = addr<float const?>(t.fblob[t.router_off + l0 * c.n_expert * dim])
-        a.shgate = c.n_ff_shexp > 0l && c.moe_shexp_gated ? addr<float const?>(t.fblob[t.shexp_gate_off + l0 * dim]) : null
-        a.att_norm = addr<float const?>(t.fblob[t.rms_att_off + l0 * dim])
-        a.ffn_norm = addr<float const?>(t.fblob[t.rms_ffn_off + l0 * dim])
-        a.blob = addr<float const?>(t.fblob[0])
-    }
-    g_span_k |> resize(nl * layer_kv_dim(c, l0))
-    g_span_v |> resize(nl * layer_kv_dim(c, l0))
-}
-
-//! the cached span arguments still describe (t, l0, nl): the same carrier (the router and norm
-//! rows are raw pointers into it), the same suffix length and the same first attention offset
-def public span_args_current(a : MoeSpanDec; t : Model; l0, nl : int64) : bool {
-    if (nl <= 0l || long_length(a.woq) != nl || a.woq[0] != t.wq_offs[l0]) {
-        return false
-    }
-    var blob : float const?
-    if (!empty(t.fblob)) {
-        blob = unsafe(addr<float const?>(t.fblob[0]))
-    }
-    return a.blob == blob
-}
-
-[arch(at="../ARCHITECTURE_GPU_VULKAN_DECODE.md#whole-token-decode-span")]
-def private span_run(t : Model; var s : Session; pos, l0 : int64) {
-    let c = t.config
-    let dim = c.dim
-    let nl = c.n_layers - l0
-    let hs = layer_head_size(c, l0)
-    let kvd = layer_kv_dim(c, l0)
-    var a & = g_span_args
-    a.pos = pos
-    a.dim = dim
-    a.qd = c.n_heads * hs
-    a.kvd = kvd
-    a.hs = hs
-    a.n_heads = c.n_heads
-    a.kv_mul = c.n_heads / layer_n_kv_heads(c, l0)
-    a.ne = c.n_expert
-    a.k = c.n_expert_used
-    a.nfe = c.n_ff_exp
-    a.scale = c.attn_scale > 0.0 ? c.attn_scale : 1.0 / sqrt(float(hs))
-    a.eps = c.norm_eps
-    a.wscale = c.expert_weights_scale
-    a.neox = c.rope_neox
-    a.qk_norm = c.qk_norm
-    a.norm_topk = c.norm_topk_prob
-    a.is_gelu = c.ffn_act == FfnAct.gelu
-    a.nsh = c.n_ff_shexp
-    a.sh_gated = c.moe_shexp_gated
-    if (!span_args_current(a, t, l0, nl)) {
-        span_fill_layers(t, a, l0, nl)
-    }
-    let ts_norm = prof_ticks()
-    rms_at(s.xb, t, t.rms_att_off + l0 * dim, s.x, dim)
-    unsafe {
-        if (fmt_at(t.wq_fmt, l0) == KqFmt.q8) {
-            quantize_q8_0_into(s.xb, dim, s.xq, s.xs, 0l, 0l)
-            a.xq = addr<int8 const?>(s.xq[0])
-            a.xs = addr<float const?>(s.xs[0])
-        } else {
-            quantize_q8_k_into(s.xb, dim, s.kxq, s.kxs, s.kxbs, 0l, 0l, 0l)
-            a.xq = addr<int8 const?>(s.kxq[0])
-            a.xs = addr<float const?>(s.kxs[0])
-        }
-    }
-    prof_add("norm", ts_norm)
-    g_dat_cossin |> resize(hs)
-    build_rope_row_packed(g_dat_cossin, 0l, pos + s.rope_pos_delta, hs, c.rope_freq_base, c.rope_freq_scale, c.rope_mscale, t.rope_freqs)
-    unsafe {
-        a.cossin = addr<float const?>(g_dat_cossin[0])
-        a.x = addr(s.x[0])
-        a.kout = addr(g_span_k[0])
-        a.vout = addr(g_span_v[0])
-    }
-    let ts_span = prof_ticks()
-    matmul_moe_gpu_span_dec(a)
-    prof_add("span_gpu", ts_span)
-    for (li in range64(nl)) {
-        copy_floats(g_span_k, li * kvd, s.k, 0l, kvd)
-        copy_floats(g_span_v, li * kvd, s.v, 0l, kvd)
-        attn_dec_store_kv(t, s, l0 + li, pos)
-    }
-}
-
-[hot_path, arch(at="../ARCHITECTURE_GPU_VULKAN_DECODE.md#whole-token-decode-span")]   // per token
-def private moe_span_decode(t : Model; var s : Session; _token, pos : int64) : bool {
-    let c = t.config
-    if (!span_model_ok(t)) {
-        return false
-    }
-    let l0 = span_first_layer(t, s, pos)
-    if (c.n_layers - l0 < 2l || (l0 > 0l && moe_gpu_layer_on_gpu(l0 - 1l))) {
-        return false
-    }
-    for (l in range64(l0)) {
-        let ts_blk_attn = prof_ticks()
-        t.blocks.attn_decode(t, s, l, pos)
-        prof_add("blk_attn", ts_blk_attn)
-        let ts_blk_ffn = prof_ticks()
-        t.blocks.ffn_decode(t, s, l)
-        prof_add("blk_ffn", ts_blk_ffn)
-    }
-    span_run(t, s, pos, l0)
-    g_span_tokens++
-    return true
-}
-
-//! registered at init, dormant until the MoE placement selects it by name; dastest runs no
-//! [init], so a test registers through this entry and then selects - never calls the override
-[init]
-def dasllama_blocks_span_register() {
-    register_decode_override("vulkan_moe_span", @@moe_span_decode)
-}
-
 def attention_std_decode(t : Model; var s : Session; l : int64; pos : int64) { // nolint:STYLE037,STYLE038 — dispatches every attention flavour (fused/flash/blocked/classic, GPU or CPU) from one place; the ladder IS the contract
-    if (attn_dec_gpu_serves(t, s, l, pos)) {
-        attention_gpu_decode(t, s, l, pos)
-        return
-    }
     if (fused_attn_ok(t, l)) {
         attention_chain_decode(t, s, l, pos)
         return
@@ -1096,86 +717,9 @@ def attention_std_decode(t : Model; var s : Session; l : int64; pos : int64) { /
     prof_add("act_resid", ts_resid0)
 }
 
-def attention_gpu_prefill(t : Model; var s : Session; l : int64; npos : int64; gated : bool) {
-    let c = t.config
-    let dim = c.dim
-    let kv_dim = layer_kv_dim(c, l)
-    let head_size = layer_head_size(c, l)
-    let n_heads = c.n_heads
-    let qd = n_heads * head_size
-    let scale = c.attn_scale > 0.0 ? c.attn_scale : 1.0 / sqrt(float(head_size))
-    let rot = c.rope_dim > 0l ? c.rope_dim : head_size
-    let fq = fmt_at(t.wq_fmt, l)
-    let kq_cls = fq != KqFmt.q8
-    let ts_norm0 = prof_ticks()
-    rms_batch(s.xb_b, s.x_b, t, t.rms_att_off + l * dim, dim, npos)
-    if (kq_cls) {   // the chain's activation image follows the q/k/v stack class
-        s.kxqb |> resize(npos * dim)
-        s.kxsb |> resize(npos * dim / 256l)
-        s.kxbsb |> resize(npos * dim / 16l)
-        requant_rows_q8k_bs(s.xb_b, dim, npos, s.kxqb, s.kxsb, s.kxbsb)
-    } else {
-        requant_rows_q8(s.xb_b, dim, npos, s.xqb, s.xsb)
-    }
-    if (!g_use_rope_table) {   // the GPU rope consumes table rows — build them (bit-identical values)
-        build_rope_table(s.rope_cos, s.rope_sin, t, c.rope_freq_base, c.rope_freq_scale, 0l, npos, rot, true)
-    }
-    prof_add("at_norm", ts_norm0)
-    let ts_gpu = prof_ticks()
-    unsafe {
-        let rq = c.qk_norm ? addr<float const?>(t.fblob[t.rms_q_offs[l]]) : null
-        let rk = c.qk_norm ? addr<float const?>(t.fblob[t.rms_k_offs[l]]) : null
-        let bq = c.attn_qkv_bias ? addr<float const?>(t.bq[l * qd]) : null
-        let bk = c.attn_qkv_bias ? addr<float const?>(t.bk[l * kv_dim]) : null
-        let bv = c.attn_qkv_bias ? addr<float const?>(t.bv[l * kv_dim]) : null
-        if (kq_cls) {
-            matmul_moe_gpu_attn(s.xb2_b, s.k_b, s.v_b,
-                t.wq_offs[l], t.wk_offs[l], t.wv_offs[l], t.wo_offs[l],
-                int(fq), int(fmt_at(t.wk_fmt, l)), int(fmt_at(t.wv_fmt, l)), int(fmt_at(t.wo_fmt, l)),
-                s.kxqb, s.kxsb, rq, rk, bq, bk, bv,
-                addr<float const?>(s.rope_cos[0]), addr<float const?>(s.rope_sin[0]),
-                npos, dim, qd, kv_dim, head_size, rot, n_heads,
-                scale, c.norm_eps, gated, c.qk_norm)
-        } else {
-            matmul_moe_gpu_attn(s.xb2_b, s.k_b, s.v_b,
-                t.wq_offs[l], t.wk_offs[l], t.wv_offs[l], t.wo_offs[l],
-                int(fq), int(fmt_at(t.wk_fmt, l)), int(fmt_at(t.wv_fmt, l)), int(fmt_at(t.wo_fmt, l)),
-                s.xqb, s.xsb, rq, rk, bq, bk, bv,
-                addr<float const?>(s.rope_cos[0]), addr<float const?>(s.rope_sin[0]),
-                npos, dim, qd, kv_dim, head_size, rot, n_heads,
-                scale, c.norm_eps, gated, c.qk_norm)
-        }
-    }
-    prof_add("at_gpu", ts_gpu)
-    // the cache store runs the normal CPU codec off the DMA'd k/v rows
-    let ts_kv = prof_ticks()
-    tq4_rotate_for_store(s, s.k_b, s.v_b, npos, kv_dim, head_size)
-    var kcl = kv_layer_kbase(s, l, c.seq_len)
-    var vcl = kv_layer_vbase(s, l, c.seq_len)
-    let store_nrun = kv_runs(s, 0l, npos, s.kv_runs)
-    kv_store_batch(kcl, vcl, s.kv_dtype_k, s.kv_dtype_v, s.k_b, s.v_b,
-        unsafe(addr < KVRun const? >(s.kv_runs[0])), store_nrun, 0l, npos, kv_dim)
-    prof_add("kv_store", ts_kv)
-    let ts_resid = prof_ticks()
-    add_batch(unsafe(addr(s.x_b[0])), unsafe(addr(s.xb2_b[0])), npos * dim)
-    prof_add("at_resid", ts_resid)
-}
-
-// npos >= 32 (a batch worth dispatching), start of sequence only (the chain reads the batch's own
-// K/V device-side). A non-causal image span always
-// declines: the GPU chains encode the causal mask — the guard survives lifting start_pos == 0.
-def attn_gpu_prefill_ready(s : Session; l : int64; npos : int64; start_pos : int64) : bool {
-    return (npos >= 32l && npos <= 4096l && start_pos == 0l && s.attn_uniform_end == 0l
-        && moe_gpu_attn_on_gpu(l))
-}
-
 // attn-norm → batched QKV(+bias) → RoPE → KV-store → prefill attention → out-proj(+post-norm) → residual.
 [no_alloc, no_env, no_io]
 def attention_std_prefill(t : Model; var s : Session; l : int64; npos : int64; start_pos : int64) {
-    if (attn_gpu_prefill_ready(s, l, npos, start_pos)) {
-        attention_gpu_prefill(t, s, l, npos, t.config.q_gated)
-        return
-    }
     let c = t.config
     let kv_dim = layer_kv_dim(c, l)
     let head_size = layer_head_size(c, l)
@@ -1414,59 +958,9 @@ def private expand_mx4_region_q8(t : Model; woff, n, d : int64; @scratch var wq 
 // touched expert instead of npos*k single-token matmuls. Bit-exact vs the per-position reference
 // path (native-MXFP4 experts are the one exception — differ by kernel summation order only).
 
-var private g_gpu_combine = true
-var private g_gpu_combine_probed = false
-
-[cold_path]   // one-time env resolution; the accessor is a global test after the first call
-def private load_gpu_combine() {
-    g_gpu_combine_probed = true
-    g_gpu_combine = g_env_gpu.gpu_combine
-}
-
-def gpu_combine_on : bool {
-    if (!g_gpu_combine_probed) {
-        load_gpu_combine()
-    }
-    return g_gpu_combine
-}
-
-let private SPLIT_BUS_BPS = 13.5e9
-let private SPLIT_GPU_ROW_S = 1.2e-6
-let private SPLIT_CPU_ROW_S = 10.0e-6
-
 //! bytes per weight of a repacked plane: the superblock quant payload + its scale row, off the
 //! stride table; q8 is 32 quants + an f16 scale per block
 def kq_bytes_per_weight(f : KqFmt) : float => kq_sb(f) ? float(kq_qsb(f) + kq_ssb(f)) / float(kq_elems(f)) : 34.0 / 32.0
-
-//! Runtime routing gate over the device-side routed combine (overrides the
-//! ``DASLLAMA_GPU_COMBINE`` env probe) — the in-process A/B lever: both arms share one
-//! process, one residency, one paging weather, so the measured delta is the combine alone.
-def set_gpu_combine_route(on : bool) {
-    g_gpu_combine_probed = true
-    g_gpu_combine = on
-}
-
-var private g_gpu_prefill_route = true
-
-//! Runtime routing gate over the GPU MoE PREFILL arm (`fused_gpu`) in both grouped prefills —
-//! the generic one and gemma-4's twin. Routing-only: uploads and residency stay put, so an
-//! in-process A/B isolates device-side prefill against the same resident set (decode is untouched).
-def set_moe_gpu_prefill_route(on : bool) {
-    g_gpu_prefill_route = on
-}
-
-def gpu_prefill_route_on() : bool => g_gpu_prefill_route
-
-var private g_shexp_gpu_layers = 0l   //! layers whose shared expert the device chain served in a prefill - the arm's engage witness (read on the main context only)
-def public shexp_gpu_prefill_layers() : int64 => g_shexp_gpu_layers
-
-//! why this prefill's shared expert stays on the CPU rail: the model's shape, the tier's marks, or the call's size and route
-def private shexp_gpu_decline_reason(c : Config; l, npos : int64) : string {
-    if (c.moe_dense_shexp) return "the model's shared expert is a dense FFN, not the device chain's call shape"
-    if (!moe_gpu_shexp_on_gpu(l)) return "the shared expert's planes are not resident on the tier"
-    if (npos < 32l) return "a prefill under 32 positions"
-    return "the prefill route lever is off"
-}
 
 //! the (position, slot) pairs bucketed by expert - a CSR built in place: moe_cnt[e] ends as expert e's run END, moe_bkt the pairs in expert order
 def private moe_prefill_bucket(var s : Session; nk, ne : int64) {
@@ -1628,30 +1122,10 @@ def private moe_prefill_per_expert(t : Model; var s : Session; l : int64; moe_kf
     }
 }
 
-var private g_rare_arena_pin = -1     //! `set_rare_arena`'s pin: -1 reads the environment
-var private g_rare_onepass_pin = -1   //! `set_rare_onepass`'s pin: -1 reads the environment
 var private g_rare_batched_pin = -1   //! `set_rare_batched`'s pin: -1 reads the environment
-
-//! the rare rail's arena arm (`DASLLAMA_RARE_ARENA`): the host share reads streamed experts off the tier's pinned device-layout planes through the row-major kernels; the pin is a fixture's in-process twin, -1 lifts it
-def rare_arena_on() : bool => g_rare_arena_pin >= 0 ? g_rare_arena_pin == 1 : g_env_engine.rare_arena != 0l
-
-//! whether the arena arm serves model `t`'s host picks and window rows: a pin of 1 or the knob at 2 outright (the formats
-//! witness and the row-major kernels' A/B arm), else the arm where the load kept no planar planes - a trimmed lane holds a
-//! streamed expert once, in the pinned mirror; where the planar planes are loaded the tuned planar kernels serve
-[arch(at="../ARCHITECTURE_GPU_VULKAN_STREAM.md#streamed-layer-arena")]
-def rare_arena_serves(t : Model) : bool => g_rare_arena_pin >= 0 ? g_rare_arena_pin == 1 : g_env_engine.rare_arena == 2l || (g_env_engine.rare_arena != 0l && t.planes_trimmed)
-
-//! the one-pass lane (`DASLLAMA_RARE_ONEPASS`): each (expert, row) pair's whole chain on one lane, one fork a batch; off = the three region-list passes
-def rare_onepass_on() : bool => g_rare_onepass_pin >= 0 ? g_rare_onepass_pin == 1 : g_env_engine.rare_onepass
 
 //! the batched expert cores on the one-pass lane (`DASLLAMA_RARE_BATCHED`): an expert's rows through the tiles, the plane read once; off = the rows core a row
 def rare_batched_on() : bool => g_rare_batched_pin >= 0 ? g_rare_batched_pin == 1 : g_env_engine.rare_batched
-
-def set_rare_onepass(pin : int) {
-    g_rare_onepass_pin = pin
-}
-
-def rare_onepass_pin : int => g_rare_onepass_pin
 
 def set_rare_batched(pin : int) {
     g_rare_batched_pin = pin
@@ -1659,7 +1133,7 @@ def set_rare_batched(pin : int) {
 
 def rare_batched_pin : int => g_rare_batched_pin
 
-//! the formats whose device layout a row-major kernel reads (the one-copy rail): every expert format the tier streams
+//! the formats whose device layout a row-major kernel reads: every member the discrete homes stamp (`kq_discrete_unstamped`)
 def rm_dev_serves(f : KqFmt) : bool {
     return (f == KqFmt.q8 || f == KqFmt.iq4nl32 || f == KqFmt.q4032 || f == KqFmt.q51 || f == KqFmt.q5032 || f == KqFmt.mx4 || f == KqFmt.q20 || f == KqFmt.q10
         || f == KqFmt.k4 || f == KqFmt.k5 || f == KqFmt.k6 || f == KqFmt.k3 || f == KqFmt.k2 || f == KqFmt.tq2 || f == KqFmt.tq1 || f == KqFmt.q40
@@ -1667,31 +1141,13 @@ def rm_dev_serves(f : KqFmt) : bool {
         || f == KqFmt.iq3s || f == KqFmt.iq3xxs || f == KqFmt.iq2s || f == KqFmt.iq2xs || f == KqFmt.iq2xxs || f == KqFmt.iq1s || f == KqFmt.iq1m)
 }
 
-def set_rare_arena(pin : int) {
-    g_rare_arena_pin = pin
-}
-
-//! the pin as it was written (-1 = none): a fixture puts back what it found
-def rare_arena_pin : int => g_rare_arena_pin
-
-//! one plane of the routed triple as the lanes read it: its format, its plane bases, the strides a region's offset resolves
-//! through, and the rows core - every pointer taken in the main context
+//! one plane of the routed triple as the lanes read it: the tier's pinned device-layout stack, read through the format's
+//! row-major kernel - its format and the strides a region's offset resolves through, taken in the main context
 struct private RarePlane {
     f : KqFmt
-    sid : int              //! the schema id (a superblock format)
-    q : uint8 const?       //! the quant plane (a superblock or per-32 format)
-    s : uint8 const?       //! ... and its scale plane
     bb : DevBlockBytes     //! bytes a block in each plane (the scale plane's a unit of `sgroup` blocks), elements a block: 256 or 32
-    tb : int64             //! the batched core's token block
-    panel_bytes : int64    //! the batched core's panel scratch a lane (a superblock format whose tile reads an unpacked panel)
-    kqfn : MatmulKqRowsFn  //! the backend's rows core (a superblock format)
-    q8q : int8 const?      //! the q8 planes
-    q8s : float const?
-    q8fn : MatmulQ8Q8RowsFn
-    dev_layout : bool      //! the planes are the tier's pinned device-layout stack, read through the format's row-major kernel
     base : int64           //! the stack's first element (the region offsets are relative to it)
     ege : int64            //! an expert's elements, the stack's slots an expert each
-    scales : float const?  //! the stack's per-expert scales (`exps_scale_ptr`), null where it carries none
     view : MoeGpuStreamView   //! the cache's layout of the stack, captured in the main context: a lane resolves experts off it alone
 }
 
@@ -1825,21 +1281,17 @@ def private rare_ready_prefix(t : Model; s : Session; l, g, g_hi : int64) : int6
     return g_hi
 }
 
-//! a lane's scratch for the batched rail: an expert's activation rows gathered contiguous, the cores' panel and block sums
+//! a lane's scratch for the batched rail: an expert's activation rows gathered contiguous
 struct private RareLane {
     xq : array<int8>
     xs : array<float>
     xbs : array<int>
-    panel : array<uint8>
-    bsums : array<int>
 }
 
 struct private RareLaneP {
     xq : int8?
     xs : float?
     xbs : int?
-    panel : uint8?
-    bsums : int?
     hist : int64?   //! RARE_HIST_N pairs of (runs, us) by run row count, this lane's (the gpu_prof report)
 }
 
@@ -1854,8 +1306,8 @@ var private @scratch g_rare_lanes : array<RareLane>
 var private @scratch g_rare_lanep : array<RareLaneP>
 var private @scratch g_rare_hist : array<int64>
 
-//! the lanes' scratch sized for `rows` rows of `n` under the batch's planes, its pointers taken here in the main context
-def private rare_lanes_size(rows, n, xs_per_row, xbs_per_row : int64; p1, p3, p2 : RarePlane) : RareLaneP? {
+//! the lanes' scratch sized for `rows` rows of `n`, its pointers taken here in the main context
+def private rare_lanes_size(rows, n, xs_per_row, xbs_per_row : int64) : RareLaneP? {
     let slots = get_dispatch_slot_bound()
     ensure_length(g_rare_lanes, int64(slots))
     ensure_length(g_rare_lanep, int64(slots))
@@ -1863,106 +1315,48 @@ def private rare_lanes_size(rows, n, xs_per_row, xbs_per_row : int64; p1, p3, p2
     for (h in g_rare_hist) {
         h = 0l
     }
-    let panel = max(max(p1.panel_bytes, p3.panel_bytes), p2.panel_bytes)
-    let bsums = max(max(b32_expert_bsum_ints(p1.f, n, rows), b32_expert_bsum_ints(p3.f, n, rows)), b32_expert_bsum_ints(p2.f, n, rows))
     unsafe {
         for (i in range(slots)) {
             var ln & = g_rare_lanes[i]
             ensure_length(ln.xq, rows * n)
             ensure_length(ln.xs, rows * xs_per_row)
             ensure_length(ln.xbs, max(rows * xbs_per_row, 1l))
-            ensure_length(ln.panel, max(panel, 1l))
-            ensure_length(ln.bsums, max(bsums, 1l))
-            g_rare_lanep[i] = RareLaneP(xq = addr(ln.xq[0]), xs = addr(ln.xs[0]), xbs = addr(ln.xbs[0]), panel = addr(ln.panel[0]), bsums = addr(ln.bsums[0]),
-                hist = addr(g_rare_hist[int64(i) * RARE_LANE_STATS]))
+            g_rare_lanep[i] = RareLaneP(xq = addr(ln.xq[0]), xs = addr(ln.xs[0]), xbs = addr(ln.xbs[0]), hist = addr(g_rare_hist[int64(i) * RARE_LANE_STATS]))
         }
         return addr(g_rare_lanep[0])
     }
 }
 
 //! the region at element offset `woff` of plane `p` as a batched GEMM over `ntok` contiguous activation rows, on the calling
-//! lane: the superblock and per-32 batch cores read the plane once a tile; a q8 plane has no lane core and runs its rows
-//! core a row
+//! lane: four rows a tile through the format's row-major tile, the tail a row
 def private rare_batch_core(p : RarePlane; var yp : float?; woff : int64; xq : int8 const?; xs : float const?; xbs : int const?; n, d, ntok : int64; var ln : RareLaneP) {
     unsafe {
-        if (p.dev_layout) {
-            let t_dev = ref_time_ticks()
-            var t = 0l
-            let xs_row = n / p.bb.belems   // a superblock plane's activation carries a scale a superblock, the rest a 32-block; the Q8_K sums sixteen a superblock
-            let ptrs = rare_dev_ptrs(p, woff)
-            while (t + 4l <= ntok) {
-                rm_dev_tile4(p, yp + t * d, ptrs.q, ptrs.s, xq + t * n, xs + t * xs_row, xbs != null ? xbs + t * (n / 16l) : null, n, d)
-                t += 4l
-            }
-            while (t < ntok) {
-                rare_rows_core(p, yp + t * d, woff, xq + t * n, xs + t * xs_row, xbs != null ? xbs + t * (n / 16l) : null, n, 0l, d)
-                t++
-            }
-            ln.hist[RARE_HIST_N * 2l + 1l] += int64(get_time_usec(t_dev))
-            return
+        let t_dev = ref_time_ticks()
+        var t = 0l
+        let xs_row = n / p.bb.belems   // a superblock plane's activation carries a scale a superblock, the rest a 32-block; the Q8_K sums sixteen a superblock
+        let ptrs = rare_dev_ptrs(p, woff)
+        while (t + 4l <= ntok) {
+            rm_dev_tile4(p, yp + t * d, ptrs.q, ptrs.s, xq + t * n, xs + t * xs_row, xbs != null ? xbs + t * (n / 16l) : null, n, d)
+            t += 4l
         }
-        if (p.f == KqFmt.q8) {
-            for (t in range64(ntok)) {
-                invoke(p.q8fn, yp + t * d, p.q8q + woff, p.q8s + woff / 32l, xq + t * n, xs + t * (n / 32l), n, 0l, d)
-            }
-            return
+        while (t < ntok) {
+            rare_rows_core(p, yp + t * d, woff, xq + t * n, xs + t * xs_row, xbs != null ? xbs + t * (n / 16l) : null, n, 0l, d)
+            t++
         }
-        let blk = woff / p.bb.belems
-        let qp = p.q + blk * p.bb.qsb
-        let sp = p.s + dev_scale_off(p.bb, blk)
-        if (p.bb.belems == KQ_SB_ELEMS) {
-            kq_expert_batch_core(p.sid, yp, qp, sp, xq, xs, xbs, n, d, ntok, p.tb, p.panel_bytes > 0l ? ln.panel : null)
-        } else {
-            b32_expert_batch_core(p.f, yp, qp, sp, xq, xs, n, d, ntok, p.tb, ln.bsums)
-        }
-        rare_scale_planar_rows(p, yp, woff, ntok * d)
+        ln.hist[RARE_HIST_N * 2l + 1l] += int64(get_time_usec(t_dev))
     }
 }
 
-//! the plane record of format `f`'s region space, `n` the plane's row width; `on` false where the format has no rows core
-//! (mx4, a q8 plane under f16 scales)
+//! the plane record of format `f`'s stack at `woff`: the tier's pinned device-layout planes; `on` false where no pinned
+//! stack holds it (no stream mirror) or the format has no row-major kernel
 [arch(at="../ARCHITECTURE_GPU_VULKAN_STREAM.md#streamed-layer-arena")]
-def private rare_plane(t : Model; f : KqFmt; n, woff : int64) : tuple<on : bool; p : RarePlane> {
-    var p = RarePlane(f = f, base = woff, ege = expert_elems(t.config), scales = exps_scale_ptr(t, woff))
-    unsafe {
-        if (rare_arena_serves(t) && rm_dev_serves(f)) {
-            p.view = moe_gpu_stream_view(woff, int(f))
-            if (p.view.q != null) {   //! the stack's pinned planes, where it holds every expert resident; an unmapped stack views null and the ring serves it
-                p.dev_layout = true
-                p.q = p.view.q
-                p.s = p.view.s
-                p.bb = dev_block_bytes(f)
-                return (on = true, p = p)
-            }
-        }
-        if (kq_sb(f) && t.kq_repacked) {
-            let i = int(f)   //! the plane slot; the rows core is keyed by the schema id
-            p.sid = kq_schema_id(f)
-            p.q = addr<uint8 const?>(t.kq[i].q[0])
-            p.s = addr<uint8 const?>(t.kq[i].s[0])
-            p.bb = (qsb = kq_qsb(f), ssb = kq_ssb(f), belems = KQ_SB_ELEMS, sgroup = kq_sgroup(f))
-            p.tb = kq_token_block(p.sid, n)
-            p.panel_bytes = kq_walk_panel_bytes(p.sid, n, kq_layout_of(p.sid))
-            p.kqfn = kq_rows_fn(p.sid)
-            return (on = true, p = p)
-        }
-        if (f == KqFmt.iq4nl32 || f == KqFmt.q51 || f == KqFmt.q4032 || f == KqFmt.q5032) {
-            kq_plane_pair(t, f) $(q, sp) {
-                p.q = addr<uint8 const?>(q[0])
-                p.s = addr<uint8 const?>(sp[0])
-            }
-            p.bb = dev_block_bytes(f)
-            p.tb = effective_token_block(get_q8_token_block(), n)
-            return (on = true, p = p)
-        }
-        if (f == KqFmt.q8 && !t.wscale_f16) {
-            p.q8q = addr<int8 const?>(t.qblob[0])
-            p.q8s = addr<float const?>(t.qscales[0])
-            p.q8fn = mm_q8q8_rows_fn()
-            return (on = true, p = p)
-        }
-    }
-    return (on = false, p = p)
+def private rare_plane(t : Model; f : KqFmt; woff : int64) : tuple<on : bool; p : RarePlane> {
+    var p = RarePlane(f = f, base = woff, ege = expert_elems(t.config))
+    return (on = false, p = p) if (!rm_dev_serves(f))
+    p.view = moe_gpu_stream_view(woff, int(f))
+    return (on = false, p = p) if (p.view.q == null)
+    p.bb = dev_block_bytes(f)
+    return (on = true, p = p)
 }
 
 //! four activation rows against every row of a device plane's region at `dq` / `ds` through the format's row-major
@@ -1976,50 +1370,11 @@ def private rm_dev_tile4(p : RarePlane; var yp : float?; dq, ds : uint8 const?; 
 
 //! the region at element offset `woff` of plane `p` dotted with one activation row over rows [rb, re), on the calling lane
 def private rare_rows_core(p : RarePlane; var yp : float?; woff : int64; xq : int8 const?; xs : float const?; xbs : int const?; n, rb, re : int64) {   // nolint:STYLE037 - kq_fmt_stamp's generated arms, one a format
-    unsafe {
-        if (p.dev_layout) {
-            let ptrs = rare_dev_ptrs(p, woff)
-            let f = p.f
-            kq_fmt_stamp(f) $(F) {
-                rm_gemv_gen(yp, ptrs.q, ptrs.s, xq, xs, xbs, n, rb, re, F)
-            }
-            return
-        }
-        if (p.f == KqFmt.q8) {
-            invoke(p.q8fn, yp, p.q8q + woff, p.q8s + woff / 32l, xq, xs, n, rb, re)
-            return
-        }
-        let blk = woff / p.bb.belems
-        let qp = p.q + blk * p.bb.qsb
-        let sp = p.s + dev_scale_off(p.bb, blk)
-        if (p.bb.belems == KQ_SB_ELEMS) {
-            invoke(p.kqfn, yp, qp, sp, xq, xs, xbs, n, rb, re)
-        } elif (p.f == KqFmt.iq4nl32) {
-            iq4nl32q8_gemv_gen(yp, qp, sp, xq, xs, xbs, n, rb, re)
-        } elif (p.f == KqFmt.q51) {
-            q51q8_gemv_gen(yp, qp, sp, xq, xs, xbs, n, rb, re)
-        } elif (p.f == KqFmt.q4032) {
-            q4032q8_gemv_gen(yp, qp, sp, xq, xs, xbs, n, rb, re)
-        } else {
-            q5032q8_gemv_gen(yp, qp, sp, xq, xs, xbs, n, rb, re)
-        }
-        rare_scale_planar_rows(p, yp + rb, woff, re - rb)
+    let ptrs = rare_dev_ptrs(p, woff)
+    let f = p.f
+    kq_fmt_stamp(f) $(F) {
+        rm_gemv_gen(yp, ptrs.q, ptrs.s, xq, xs, xbs, n, rb, re, F)
     }
-}
-
-//! the planar read's rows multiplied by expert `woff`'s scale
-def private rare_scale_planar_rows(p : RarePlane; var yp : float?; woff, count : int64) {
-    return if (p.scales == null)
-    scale_inplace(yp, unsafe(p.scales[(woff - p.base) / p.ege]), count)
-}
-
-//! whether every plane of layer l's routed triple has a rows core the one-pass rail can call
-def private rare_onepass_serves(t : Model; l : int64) : bool {
-    let ep = expert_planes(t, l)
-    for (f, off in ep.fmts, ep.offs) {
-        return false if (!rare_plane(t, f, 256l, off).on)
-    }
-    return true
 }
 
 //! `k` rows of `width` in `y`, row j plus expert `idx[j]`'s bias row of layer `l` (`bias_off`: the gate, up or down bias
@@ -2031,13 +1386,12 @@ def private rail_add_bias(t : Model; l : int64; var y : array<float>; idx : arra
     }
 }
 
-//! whether layer l's routed triple is the tier's pinned device-layout stack, so a token's host picks read it through the rail
-//! (one copy of a streamed layer's experts): every plane device-served, the one-pass rail serving the layer
+//! whether layer l's routed triple is the tier's pinned device-layout stack, so the host's share of its picks reads it through
+//! the rail (one copy of a streamed layer's experts): every plane held pinned in a format a row-major kernel reads
 def private rare_dev_layer(t : Model; l : int64) : bool {
-    return false if (!rare_arena_serves(t) || !rare_onepass_serves(t, l))
     let ep = expert_planes(t, l)
     for (f, off in ep.fmts, ep.offs) {
-        return false if (!rare_plane(t, f, 256l, off).p.dev_layout)
+        return false if (!rare_plane(t, f, off).on)
     }
     return true
 }
@@ -2053,11 +1407,13 @@ def trim_planar_guard(t : Model; l : int64; what : string) {
     }
 }
 
-//! the expert plane at `eoff` of the stack at `base` copied in the device layout off the tier's pinned mirror into `wq` / `ws`; false where the stack is not device-served, and the caller gathers off the planar planes
+//! the expert plane at `eoff` of the stack at `base` copied in the device layout off the tier's pinned mirror into `wq` / `ws`;
+//! false where no pinned mirror holds the stack
 def rare_expert_slot_copy(t : Model; f : KqFmt; n, rows, base, eoff : int64; @scratch var wq : array<uint8>; @scratch var ws : array<uint8>) : bool {
-    return false if (!rare_arena_on() || !rm_dev_serves(f) || !moe_gpu_stream_fetch(base, int(f), (eoff - base) / (t.config.dim * t.config.n_ff_exp)))
-    let p = rare_plane(t, f, n, base).p   //! after the fetch: the ring the view carries may be born by it
-    return false if (!p.dev_layout)
+    return false if (!rm_dev_serves(f) || !moe_gpu_stream_fetch(base, int(f), (eoff - base) / (t.config.dim * t.config.n_ff_exp)))
+    let rp = rare_plane(t, f, base)   //! after the fetch: the ring the view carries may be born by it
+    return false if (!rp.on)
+    let p = rp.p
     let ptrs = rare_dev_ptrs(p, eoff)
     let nblk = n * rows / p.bb.belems
     let sbytes = dev_scale_bytes(p.bb, nblk)
@@ -2141,9 +1497,9 @@ def moe_routed_rail_k(t : Model; var s : Session; l, k : int64) : bool {
     for (j in range64(k)) {
         rare_fetch_expert(t, l, s.moe_idx[j])
     }
-    let p1 = rare_plane(t, f1, dim, t.we1_offs[l]).p
-    let p3 = rare_plane(t, f3, dim, t.we3_offs[l]).p
-    let p2 = rare_plane(t, f2, nfe, t.we2_offs[l]).p
+    let p1 = rare_plane(t, f1, t.we1_offs[l]).p
+    let p3 = rare_plane(t, f3, t.we3_offs[l]).p
+    let p2 = rare_plane(t, f2, t.we2_offs[l]).p
     var woffs, xoffs : int64[RDEC_RAIL_PICKS]
     assert(k <= int64(RDEC_RAIL_PICKS), "moe_routed_rail_k: more picks than the rail's region list holds")
     let ts_gu = prof_ticks()
@@ -2214,13 +1570,14 @@ def moe_host_first_pin : int64 => g_moe_host_first_pin
 
 def private moe_meet_host_first() : int64 => g_moe_host_first_pin >= 0l ? g_moe_host_first_pin : g_env_engine.moe_host_first
 
-//! returns the device's expert count, -1 where the knob is off or the chain declined to open; the host experts' rows sit in s.moe_eout under s.moe_w_cpu, and the caller joins s.moe_gpu_out and sums the two
+//! returns the device's expert count, -1 where the knob is off, no pinned mirror holds the layer's stack or the chain declined to open;
+//! the host experts' rows sit in s.moe_eout under s.moe_w_cpu, and the caller joins s.moe_gpu_out and sums the two
 [arch(at="../ARCHITECTURE_GPU_VULKAN_STREAM.md#streamed-layer-split")]
 def moe_prefill_meet(t : Model; var s : Session; l, nrows, nreg : int64; f1, f3, f2 : int; dev_limit : int64 = -1l) : int64 {
     let c = t.config
     let dim = c.dim
     let nk = nrows * c.n_expert_used
-    return -1l if (!gpu_want_moe_split() || !matmul_moe_gpu_ffn_combined_xf_open(s.moe_offs1, s.moe_offs3, s.moe_offs2, nreg, s.xb_b, s.moe_w_b, s.moe_inv,
+    return -1l if (!gpu_want_moe_split() || !rare_dev_layer(t, l) || !matmul_moe_gpu_ffn_combined_xf_open(s.moe_offs1, s.moe_offs3, s.moe_offs2, nreg, s.xb_b, s.moe_w_b, s.moe_inv,
         dim, c.n_ff_exp, nk, nrows, f1, f3, f2, c.ffn_act == FfnAct.gelu))
     for (r in range64(nreg)) {
         rare_request_expert(t, l, int64(s.moe_ord[r].x))
@@ -2295,16 +1652,6 @@ def moe_prefill_meet(t : Model; var s : Session; l, nrows, nreg : int64; f1, f3,
     return g
 }
 
-//! regions [lo, hi] of s.moe_ord as (expert, row) pairs, each row's chain parked into s.moe_eout at its slot; the three-pass region-list form serves the formats with no rows core, and the A/B arm
-def moe_prefill_rare_rows(t : Model; var s : Session; l, lo, hi : int64) {
-    if (rare_onepass_on() && rare_onepass_serves(t, l)) {
-        moe_prefill_rare_rows_onepass(t, s, l, lo, hi)
-    } else {
-        trim_planar_guard(t, l, "the meet's three-pass host share") if (t.planes_trimmed)
-        moe_prefill_rare_rows_passes(t, s, l, lo, hi)
-    }
-}
-
 //! the pairs of regions [lo, hi] of s.moe_ord: each row's expert, its bucket row and its position
 def private rare_pairs(s : Session; k, lo, hi : int64; @scratch var pe : array<int64>; @scratch var pb : array<int64>; @scratch var pp : array<int64>) : int64 {
     var np = 0l
@@ -2332,8 +1679,10 @@ var private @scratch g_rare_pe : array<int64>
 var private @scratch g_rare_pb : array<int64>
 var private @scratch g_rare_pp : array<int64>
 
+//! regions [lo, hi] of s.moe_ord as (expert, row) pairs, each pair's whole chain on one lane, parked into s.moe_eout at its
+//! slot; the layer's stack is the tier's pinned device-layout mirror (`rare_dev_layer`)
 [arch(at="../ARCHITECTURE_GPU_VULKAN_STREAM.md#streamed-layer-split")]
-def private moe_prefill_rare_rows_onepass(t : Model; var s : Session; l, lo, hi : int64) {   // nolint:STYLE038 — one lane body: the region lists, the fork, the report
+def private moe_prefill_rare_rows(t : Model; var s : Session; l, lo, hi : int64) {   // nolint:STYLE038 — one lane body: the region lists, the fork, the report
     let c = t.config
     let dim = c.dim
     let nfe = c.n_ff_exp
@@ -2359,13 +1708,13 @@ def private moe_prefill_rare_rows_onepass(t : Model; var s : Session; l, lo, hi 
     let we1 = t.we1_offs[l]
     let we3 = t.we3_offs[l]
     let we2 = t.we2_offs[l]
-    let p1 = rare_plane(t, f1, dim, we1).p
-    let p3 = rare_plane(t, f3, dim, we3).p
-    let p2 = rare_plane(t, f2, nfe, we2).p
+    let p1 = rare_plane(t, f1, we1).p
+    let p3 = rare_plane(t, f3, we3).p
+    let p2 = rare_plane(t, f2, we2).p
     let xs_stride = kform ? dim / 256l : dim / 32l
     let xbs_stride = kform ? dim / 16l : 0l
     let batched = rare_batched_on()
-    var lanes = rare_lanes_size(np, dim, xs_stride, xbs_stride, p1, p3, p2)
+    var lanes = rare_lanes_size(np, dim, xs_stride, xbs_stride)
     let biased = c.moe_exps_bias   //! each row takes its expert's gate and up bias before the activation, its down bias after the down GEMV
     let bias_l = l * c.n_expert
     unsafe {
@@ -2465,9 +1814,7 @@ def private moe_prefill_rare_rows_onepass(t : Model; var s : Session; l, lo, hi 
                     let hb = rare_hist_bin(ntok) * 2l
                     ln.hist[hb]++
                     ln.hist[hb + 1l] += int64(get_time_usec(t_run))
-                    if (p1.dev_layout) {
-                        ln.hist[RARE_HIST_N * 2l] += ntok
-                    }
+                    ln.hist[RARE_HIST_N * 2l] += ntok
                     j = run_end
                 }
             }
@@ -2495,88 +1842,6 @@ def private moe_prefill_rare_rows_onepass(t : Model; var s : Session; l, lo, hi 
         line += " dev_core_us {dev_us}"   // nolint:PERF026,PERF028,LINT019 — gpu_prof-gated report line
         to_log(LOG_INFO, "{line}\n")   // nolint:PERF026,PERF028,LINT019 — gpu_prof-gated report line
     }
-}
-
-//! the three-pass form: one region-list GEMV chain over the pairs - the decode's routed chain's shape, three fork/joins a batch
-def private moe_prefill_rare_rows_passes(t : Model; var s : Session; l, lo, hi : int64) {
-    let c = t.config
-    let dim = c.dim
-    let nfe = c.n_ff_exp
-    let ne = c.n_expert
-    let k = c.n_expert_used
-    let ege = expert_elems(c)
-    let f1 = fmt_at(t.we1_fmt, l)
-    let f2 = fmt_at(t.we2_fmt, l)
-    let f3 = fmt_at(t.we3_fmt, l)
-    var np = 0l
-    for (r in range64(lo, hi + 1l)) {
-        np += int64(s.moe_ord[r].y)
-    }
-    return if (np == 0l)
-    //! grow-only: the decode's routed chain shares these at its own k-row size, and a shorter window must not cut them
-    ensure_length(s.moe_offs, np * 2l)
-    ensure_length(s.moe_boffs, np)
-    ensure_length(s.moe_gu, np * nfe)
-    ensure_length(s.moe_gu2, np * nfe)
-    ensure_length(s.moe_dq, np * nfe)
-    ensure_length(s.moe_ds, np * nfe / 32l)
-    ensure_length(s.moe_dbs, np * nfe / 16l)
-    ensure_length(s.moe_dn, np * dim)
-    for (leg in range(3)) {
-        var j = 0l
-        for (r in range64(lo, hi + 1l)) {
-            let e = int64(s.moe_ord[r].x)
-            let b0 = e == 0l ? 0l : s.moe_cnt[e - 1l]
-            let eg = l * ne + e
-            for (b in range64(int64(s.moe_ord[r].y))) {
-                let p = s.moe_bkt[b0 + b] / k
-                if (leg == 0) {
-                    s.moe_offs[j * 2l] = t.we1_offs[l] + e * ege
-                    s.moe_offs[j * 2l + 1l] = p * dim
-                    s.moe_boffs[j] = t.web1_off + eg * nfe
-                } elif (leg == 1) {
-                    s.moe_offs[j * 2l] = t.we3_offs[l] + e * ege
-                    s.moe_offs[j * 2l + 1l] = p * dim
-                    s.moe_boffs[j] = t.web3_off + eg * nfe
-                } else {
-                    s.moe_offs[j * 2l] = t.we2_offs[l] + e * ege
-                    s.moe_offs[j * 2l + 1l] = j * nfe
-                    s.moe_boffs[j] = t.web2_off + eg * dim
-                }
-                j++
-            }
-        }
-        if (leg == 0) {
-            let ts_gu = prof_ticks()
-            mm_at_f_groupn(s.moe_gu, t, f1, s.moe_offs, s.moe_boffs, c.moe_exps_bias, np, s.xqb, s.xsb, s.kxqb, s.kxsb, s.kxbsb, dim, nfe)
-            prof_add("rare_gate", ts_gu)
-        } elif (leg == 1) {
-            let ts_up = prof_ticks()
-            mm_at_f_groupn(s.moe_gu2, t, f3, s.moe_offs, s.moe_boffs, c.moe_exps_bias, np, s.xqb, s.xsb, s.kxqb, s.kxsb, s.kxbsb, dim, nfe)
-            prof_add("rare_up", ts_up)
-            let ts_act = prof_ticks()
-            gate_batch(s.moe_gu, s.moe_gu2, c.ffn_act, nfe, np)
-            prof_add("rare_act", ts_act)
-            let ts_rq = prof_ticks()
-            requant_rows_f(f2, s.moe_gu, nfe, np, s.moe_dq, s.moe_ds, s.moe_dbs)
-            prof_add("rare_requant", ts_rq)
-        } else {
-            let ts_dn = prof_ticks()
-            mm_at_f_groupn(s.moe_dn, t, f2, s.moe_offs, s.moe_boffs, c.moe_exps_bias, np, s.moe_dq, s.moe_ds, s.moe_dq, s.moe_ds, s.moe_dbs, nfe, dim)
-            prof_add("rare_down", ts_dn)
-        }
-    }
-    let ts_park = prof_ticks()
-    var j = 0l
-    for (r in range64(lo, hi + 1l)) {
-        let e = int64(s.moe_ord[r].x)
-        let b0 = e == 0l ? 0l : s.moe_cnt[e - 1l]
-        for (b in range64(int64(s.moe_ord[r].y))) {
-            copy_floats(s.moe_dn, j * dim, s.moe_eout, s.moe_bkt[b0 + b] * dim, dim)
-            j++
-        }
-    }
-    prof_add("rare_park", ts_park)
 }
 
 //! one expert's chain over its bucket rows - the gather, gate and up, the act, the requant, down - parked into s.moe_eout at the rows' slots
@@ -2855,45 +2120,12 @@ def private shexp_prefill_planes(t : Model; var s : Session; l, npos : int64) {
     shexp_plane_rows(t, s, s.moe_gout, p2, s.moe_hq, s.moe_hs, nsh, dim, npos)
 }
 
-var private @scratch g_up_bq : array<int8>   //! the up stacks' own bucket-row image where a gate and up take two activation forms
-var private @scratch g_up_bs : array<float>
-
-//! the bucket rows' image off one form's quantized rows (`unit` elements a scale): bucket row r reads position bkt[r] / k
-def private moe_gather_image(bkt : array<int64>; xq : array<int8>; xs : array<float>; nk, dim, k, unit : int64; @scratch var gq : array<int8>; @scratch var gs : array<float>) {
-    let nb = dim / unit
-    gq |> grow_resize(nk * dim)
-    gs |> grow_resize(nk * nb)
-    for (r in range64(nk)) {
-        let p = bkt[r] / k
-        unsafe {
-            memcpy(addr(gq[r * dim]), addr(xq[p * dim]), dim)
-            memcpy(addr(gs[r * nb]), addr(xs[p * nb]), nb * 4l)
-        }
-    }
-}
-
-//! the device combine's rows plus each position's routed down biases under its weights: the expert chain's down GEMM adds none
-def private moe_prefill_down_bias(t : Model; var s : Session; l, npos : int64) {
-    let c = t.config
-    let k = c.n_expert_used
-    let dim = c.dim
-    for (p in range64(npos)) {
-        for (j in range64(k)) {
-            let e = l * c.n_expert + s.moe_idx_b[p * k + j]
-            unsafe {
-                axpy(addr(s.moe_eout[p * dim]), addr<float const?>(t.fblob[t.web2_off + e * dim]), s.moe_w_b[p * k + j], dim)
-            }
-        }
-    }
-}
-
 [arch(at="../ARCHITECTURE_GPU_VULKAN_STREAM.md#streamed-layer-split"), arch(at="../ARCHITECTURE_RUNTIME_JOBQUE.md#moe-region-split")]
-def private ffn_moe_prefill_grouped(t : Model; var s : Session; l : int64; npos : int64) { // nolint:STYLE037,STYLE038 — the grouped MoE prefill is one bucketed pipeline over experts; each stage feeds the next through shared scratch
+def private ffn_moe_prefill_grouped(t : Model; var s : Session; l : int64; npos : int64) { // nolint:STYLE038 — the grouped MoE prefill is one bucketed pipeline over experts; each stage feeds the next through shared scratch
     let c = t.config
     let dim = c.dim
     let ne = c.n_expert
     let k = c.n_expert_used
-    let nfe = c.n_ff_exp
     let nsh = c.n_ff_shexp
     let nk = npos * k
     // fused (native mx4-batch): gather/hidden/output images span every routed row at once, bucket-ordered
@@ -2907,20 +2139,7 @@ def private ffn_moe_prefill_grouped(t : Model; var s : Session; l : int64; npos 
         && (kq_sb(f1) ? sb_fusable : f1 == KqFmt.q51)
         && (kq_sb(f2) ? sb_fusable : f2 == KqFmt.q51)
         && (kq_sb(f3) ? sb_fusable : f3 == KqFmt.q51))
-    // GPU MoE tier: offloaded layers run the whole expert FFN chain device-side; tiny batches stay CPU (GPU submit cost > the GEMM)
-    let ef1 = expert_fmt(t, t.we1_fmt, l)
-    let ef3 = expert_fmt(t, t.we3_fmt, l)
-    let ef2 = expert_fmt(t, t.we2_fmt, l)
-    //! gpt-oss's routed form (the clamped swiglu, the per-expert biases) rides the Q8-fed chain with the device combine
-    let routed_plain = !c.moe_exps_bias && c.ffn_act != FfnAct.swiglu_oai
-    let fused_gpu = ((routed_plain || gpu_combine_on())
-        && (moe_gpu_layer_on_gpu(l) || moe_gpu_layer_streamed(l)) && g_moe_fused_expert_gemms && npos >= 32l && gpu_prefill_route_on())
-    // device-side combine rides fused_gpu; DASLLAMA_GPU_COMBINE=0 falls back to park + CPU reduce
-    let gpu_comb = fused_gpu && gpu_combine_on()
-    let gpu_xf = gpu_comb && routed_plain && moe_gpu_ffn_xf_ok(npos, dim, int(ef1), int(ef3), int(ef2))
-    var split_gpu_regions = 0l
-    var split_meet = false   //! the meet ran this layer: the host's rows in s.moe_eout, the device's in s.moe_gpu_out
-    let fused = (t.experts_mx4 && g_active_mx4_native_batch && g_moe_fused_expert_gemms) || fused_kq || fused_gpu
+    let fused = (t.experts_mx4 && g_active_mx4_native_batch && g_moe_fused_expert_gemms) || fused_kq
     moe_prefill_scratch(t, s, npos, fused ? nk : npos, kq_layer)
 
     // 1. route every position: one batched router GEMM, then the shared select per row; shexp gate dots ride along
@@ -2969,20 +2188,8 @@ def private ffn_moe_prefill_grouped(t : Model; var s : Session; l : int64; npos 
     prof_add("moe_route", ts_select)
 
     // 2. quantize every normed activation row ONCE; kq v2 gate/up gathers off Q8_K, q8 stacks off Q8_0
-    let mixed_gpu = kq_layer && kq_sb(f1) != kq_sb(f3) && fused_gpu   //! the f16-fed chain reads no image; the Q8-fed one two
-    let two_forms = mixed_gpu && !gpu_xf   //! a gate and up of two forms ride the device chain alone, each stack fed its own image (`moe_gpu_image2`)
-    let moe_kform = mixed_gpu ? kq_sb(f1) : kq_layer && moe_pair_kform(f1, f3)
-    if (gpu_xf) {
-        if (nsh > 0l) {   // the shared expert's GEMM reads the Q8_0 image whatever the routed feed is
-            requant_rows_q8(s.xb_b, dim, npos, s.xqb, s.xsb)
-        }
-    } elif (two_forms) {
-        s.kxqb |> resize(npos * dim)
-        s.kxsb |> resize(npos * dim / 256l)
-        s.kxbsb |> resize(npos * dim / 16l)
-        requant_rows_q8k_bs(s.xb_b, dim, npos, s.kxqb, s.kxsb, s.kxbsb)
-        requant_rows_q8(s.xb_b, dim, npos, s.xqb, s.xsb)
-    } elif (moe_kform) {
+    let moe_kform = kq_layer && moe_pair_kform(f1, f3)
+    if (moe_kform) {
         s.kxqb |> resize(npos * dim)
         s.kxsb |> resize(npos * dim / 256l)
         s.kxbsb |> resize(npos * dim / 16l)
@@ -2995,206 +2202,16 @@ def private ffn_moe_prefill_grouped(t : Model; var s : Session; l : int64; npos 
         requant_rows_q8(s.xb_b, dim, npos, s.xqb, s.xsb)
     }
 
-    // 2b. the shared expert on the device
-    let sh_gpu = (nsh > 0l && !c.moe_dense_shexp && moe_gpu_shexp_on_gpu(l) && npos >= 32l && gpu_prefill_route_on())
-    if (nsh > 0l && !sh_gpu) {
-        moe_gpu_shexp_declined(shexp_gpu_decline_reason(c, l, npos))
-    }
-    if (sh_gpu) {
-        trace_tag(TRACE_TAG_SHEXP)
-        let ts_shg = prof_ticks()
-        let p = moe_gpu_shexp_planes(l)   //! the planes the tier holds: the file's own, the gate and up on one activation class
-        s.moe_shout |> grow_resize(npos * dim)
-        s.moe_offs1 |> clear()
-        s.moe_offs1 |> push(p.o1)   // nolint:STYLE012 — one region into reused scratch
-        s.moe_offs1 |> push(0l)
-        s.moe_offs1 |> push(npos)
-        s.moe_offs3 |> clear()
-        s.moe_offs3 |> push(p.o3)   // nolint:STYLE012 — one region into reused scratch
-        s.moe_offs3 |> push(0l)
-        s.moe_offs3 |> push(npos)
-        s.moe_offs2 |> clear()
-        s.moe_offs2 |> push(p.o2)   // nolint:STYLE012 — one region into reused scratch
-        s.moe_offs2 |> push(0l)
-        s.moe_offs2 |> push(npos)
-        if (gpu_combine_on() && moe_gpu_ffn_xf_ok(npos, dim, p.f1, p.f3, p.f2)) {
-            s.moe_sh_inv |> resize(npos)
-            s.moe_sh_w |> resize(npos)
-            for (r in range64(npos)) {
-                s.moe_sh_inv[r] = uint(r)
-                s.moe_sh_w[r] = 1.0
-            }
-            matmul_moe_gpu_ffn_combined_xf(s.moe_shout, s.moe_offs1, s.moe_offs3, s.moe_offs2, 1l,
-                s.xb_b, s.moe_sh_w, s.moe_sh_inv, dim, nsh, npos, npos, p.f1, p.f3, p.f2, c.ffn_act == FfnAct.gelu)
-        } elif (shexp_gpu_mixed_forms(l)) {   //! a gate and up of two activation forms: each GEMM fed its own image
-            shexp_gpu_gemms(t, l, npos, s.xb_b, s.moe_shout)
-        } elif (kq_sb(p.f1)) {   //! a superblock gate and up read the rows' Q8_K image, made here where the routed feed made none
-            if (gpu_xf || !moe_kform) {
-                s.kxqb |> resize(npos * dim)
-                s.kxsb |> resize(npos * dim / 256l)
-                s.kxbsb |> resize(npos * dim / 16l)
-                requant_rows_q8k_bs(s.xb_b, dim, npos, s.kxqb, s.kxsb, s.kxbsb)
-            }
-            matmul_moe_gpu_ffn(s.moe_shout, s.moe_offs1, s.moe_offs3, s.moe_offs2, 1l,
-                s.kxqb, s.kxsb, dim, nsh, npos, p.f1, p.f3, p.f2, c.ffn_act == FfnAct.gelu)
-        } else {
-            matmul_moe_gpu_ffn(s.moe_shout, s.moe_offs1, s.moe_offs3, s.moe_offs2, 1l,
-                s.xqb, s.xsb, dim, nsh, npos, p.f1, p.f3, p.f2, c.ffn_act == FfnAct.gelu)
-        }
-        prof_add("shexp_gpu", ts_shg)
-        g_shexp_gpu_layers++
-    }
-
     // 3F. fused: gate/up/down each run as ONE region-list dispatch (3 fork/joins/layer, not 3/expert)
     if (fused) {
         trace_tag(TRACE_TAG_MOE)
         let ts_gather = prof_ticks()
-        if (!gpu_xf) {
-            moe_gather_rows(s, 0l, nk, dim, k, moe_kform && !fused_gpu, moe_kform)
-        }
-        if (two_forms) {   //! the up stacks' own image: the bucket rows off the other form's quantized rows
-            if (moe_kform) {
-                moe_gather_image(s.moe_bkt, s.xqb, s.xsb, nk, dim, k, 32l, g_up_bq, g_up_bs)
-            } else {
-                moe_gather_image(s.moe_bkt, s.kxqb, s.kxsb, nk, dim, k, 256l, g_up_bq, g_up_bs)
-            }
-            set_moe_gpu_image2(g_up_bq, g_up_bs)
-        }
+        moe_gather_rows(s, 0l, nk, dim, k, moe_kform, moe_kform)
         prof_add("moe_gather", ts_gather)
-        let split_cap = !gpu_comb && !fused_gpu ? 32l : 0l
-        let nreg = moe_prefill_regions_lpt(t, s, l, nk, split_cap)
-        let split_ok = (gpu_xf && moe_gpu_layer_streamed(l) && gpu_want_moe_split() && sb_fusable
-            && moe_gpu_ffn_xf_ok(npos, dim, int(f1), int(f3), int(f2)) && nreg > 0l && int64(s.moe_ord[0].y) <= moe_gpu_ffn_xf_async_rows(dim, nfe))
-        if (split_ok && gpu_comb) {
-            s.moe_inv |> resize(nk)
-            for (j in range64(nk)) {
-                s.moe_inv[s.moe_bkt[j]] = uint(j)
-            }
-            let ts_meet = prof_ticks()
-            let g = moe_prefill_meet(t, s, l, npos, nreg, int(f1), int(f3), int(f2))
-            if (g >= 0l) {
-                split_meet = true
-                split_gpu_regions = g
-                prof_add("moe_meet", ts_meet)
-                let ts_join = prof_ticks()
-                s.moe_gpu_out |> grow_resize(npos * dim)
-                matmul_moe_gpu_ffn_combined_xf_join(s.moe_gpu_out)
-                prof_add("split_wait", ts_join)
-            }
-        }
-        if (split_ok && !split_meet) {
-            let bytes_e = float(nfe * dim) * (kq_bytes_per_weight(f1) + kq_bytes_per_weight(f3) + kq_bytes_per_weight(f2))
-            var rows_gpu = 0l
-            var rows_cpu = nk
-            for (oe in s.moe_ord) {
-                let cnt = int64(oe.y)
-                let t_gpu = float(split_gpu_regions + 1l) * bytes_e / SPLIT_BUS_BPS + float(rows_gpu + cnt) * SPLIT_GPU_ROW_S
-                let t_cpu = float(rows_cpu - cnt) * SPLIT_CPU_ROW_S
-                if (t_gpu > t_cpu) {
-                    break
-                }
-                split_gpu_regions++
-                rows_gpu += cnt
-                rows_cpu -= cnt
-            }
-            if (split_gpu_regions >= nreg) {
-                split_gpu_regions = 0l
-            }
-        }
-        let ts_g1 = prof_ticks()
-        if (split_meet) {
-        } elif (gpu_comb) {   // GPU tier: gate+up/act/requant/down AND the routed weighted-sum combine
-            // gout comes back as npos combined rows; the 33MB-class bucket-row readback + park scatter disappear
-            s.moe_inv |> resize(nk)
-            for (j in range64(nk)) {
-                s.moe_inv[s.moe_bkt[j]] = uint(j)
-            }
-            if (split_gpu_regions > 0l) {
-                s.moe_exp_gpu |> resize(ne)
-                for (e in range64(ne)) {
-                    s.moe_exp_gpu[e] = int8(0)
-                }
-                for (r in range64(split_gpu_regions)) {
-                    s.moe_exp_gpu[s.moe_ord[r].x] = int8(1)
-                }
-                s.moe_w_gpu |> resize(nk)
-                s.moe_w_cpu |> resize(nk)
-                for (j in range64(nk)) {
-                    let on_gpu = s.moe_exp_gpu[s.moe_idx_b[j]] != int8(0)
-                    s.moe_w_gpu[j] = on_gpu ? s.moe_w_b[j] : 0.0
-                    s.moe_w_cpu[j] = on_gpu ? 0.0 : s.moe_w_b[j]
-                }
-                let nreg_c = nreg - split_gpu_regions
-                s.moe_offs1_cpu |> resize(nreg_c * 3l)
-                s.moe_offs3_cpu |> resize(nreg_c * 3l)
-                s.moe_offs2_cpu |> resize(nreg_c * 3l)
-                for (i in range64(nreg_c * 3l)) {
-                    s.moe_offs1_cpu[i] = s.moe_offs1[split_gpu_regions * 3l + i]
-                    s.moe_offs3_cpu[i] = s.moe_offs3[split_gpu_regions * 3l + i]
-                    s.moe_offs2_cpu[i] = s.moe_offs2[split_gpu_regions * 3l + i]
-                }
-                matmul_moe_gpu_ffn_combined_xf_begin(s.moe_offs1, s.moe_offs3, s.moe_offs2, split_gpu_regions,
-                    s.xb_b, s.moe_w_gpu, s.moe_inv, dim, nfe, nk, npos, int(f1), int(f3), int(f2), c.ffn_act == FfnAct.gelu)
-                prof_add("moe_gpu", ts_g1)
-                let ts_c = prof_ticks()
-                s.kxqb |> resize(npos * dim)
-                s.kxsb |> resize(npos * dim / 256l)
-                s.kxbsb |> resize(npos * dim / 16l)
-                requant_rows_q8k_bs(s.xb_b, dim, npos, s.kxqb, s.kxsb, s.kxbsb)
-                moe_gather_rows(s, 0l, nk, dim, k, true, true)
-                mm_b_kq_groupn(s.moe_ghb, t, f1, s.moe_offs1_cpu, nreg_c, s.moe_gxq, s.moe_gxs, s.moe_gxbs, dim, nfe)
-                mm_b_kq_groupn(s.moe_ghb2, t, f3, s.moe_offs3_cpu, nreg_c, s.moe_gxq, s.moe_gxs, s.moe_gxbs, dim, nfe)
-                gate_batch(s.moe_ghb, s.moe_ghb2, c.ffn_act, nfe, nk)
-                requant_rows_q8k_bs(s.moe_ghb, nfe, nk, s.moe_hq, s.moe_hs, s.moe_hbs)
-                mm_b_kq_groupn(s.moe_gout, t, f2, s.moe_offs2_cpu, nreg_c, s.moe_hq, s.moe_hs, s.moe_hbs, nfe, dim)
-                unsafe {
-                    let gp = addr<float const?>(s.moe_gout[0])
-                    var ep = addr(s.moe_eout[0])
-                    for (r in range64(nreg_c)) {
-                        let b0 = s.moe_offs1_cpu[r * 3l + 1l]
-                        let b1 = b0 + s.moe_offs1_cpu[r * 3l + 2l]
-                        for (b in range64(b0, b1)) {
-                            copy_floats(ep + s.moe_bkt[b] * dim, gp + b * dim, dim)
-                        }
-                    }
-                }
-                prof_add("mm_gemm", ts_c)
-                let ts_join = prof_ticks()
-                s.moe_gpu_out |> grow_resize(npos * dim)
-                matmul_moe_gpu_ffn_combined_xf_join(s.moe_gpu_out)
-                prof_add("split_wait", ts_join)   // GPU residue after the CPU tail - 0 = fully hidden
-            } elif (gpu_xf) {
-                matmul_moe_gpu_ffn_combined_xf(s.moe_eout, s.moe_offs1, s.moe_offs3, s.moe_offs2, nreg,
-                    s.xb_b, s.moe_w_b, s.moe_inv, dim, nfe, nk, npos, int(ef1), int(ef3), int(ef2), c.ffn_act == FfnAct.gelu)
-                prof_add("moe_gpu", ts_g1)
-            } else {
-                if (!routed_plain) {
-                    set_moe_gpu_ffn_form(moe_routed_form(t, l))
-                }
-                matmul_moe_gpu_ffn_combined(s.moe_eout, s.moe_offs1, s.moe_offs3, s.moe_offs2, nreg,
-                    s.moe_gxq, s.moe_gxs, s.moe_w_b, s.moe_inv, dim, nfe, nk, npos, int(ef1), int(ef3), int(ef2), c.ffn_act == FfnAct.gelu)
-                if (!routed_plain) {
-                    clear_moe_gpu_ffn_form()
-                }
-                if (c.moe_exps_bias) {
-                    moe_prefill_down_bias(t, s, l, npos)
-                }
-                prof_add("moe_gpu", ts_g1)
-            }
-        } elif (fused_gpu) {   // combine off: per-row gout + the park/CPU-reduce path below
-            matmul_moe_gpu_ffn(s.moe_gout, s.moe_offs1, s.moe_offs3, s.moe_offs2, nreg,
-                s.moe_gxq, s.moe_gxs, dim, nfe, nk, int(ef1), int(ef3), int(ef2), c.ffn_act == FfnAct.gelu)
-            prof_add("moe_gpu", ts_g1)
-        } else {
-            moe_prefill_fused_cpu(t, s, l, nreg, nk, ts_g1)
-        }
-        if (two_forms) {
-            clear_moe_gpu_image2()
-        }
+        let nreg = moe_prefill_regions_lpt(t, s, l, nk, 32l)
+        moe_prefill_fused_cpu(t, s, l, nreg, nk, prof_ticks())
         // threaded bucket scatter: serial was an ~8ms ALL-LANE hole here (~67MB traffic at pp512/30B)
-        if (!gpu_comb) {
-            moe_prefill_park(s, nk, dim)
-        }
+        moe_prefill_park(s, nk, dim)
     }
 
     // 3. one batched GEMM chain per touched expert; raw down rows park for the ordered reduce (skipped when fused ran)
@@ -3204,10 +2221,10 @@ def private ffn_moe_prefill_grouped(t : Model; var s : Session; l : int64; npos 
     }
 
     // 4. shared expert for ALL positions — a plain dense batched FFN off the whole-batch image
-    if (nsh > 0l && !sh_gpu && shexp_tagged(t, l)) {
+    if (nsh > 0l && shexp_tagged(t, l)) {
         trace_tag(TRACE_TAG_SHEXP)
         shexp_prefill_planes(t, s, l, npos)
-    } elif (nsh > 0l && !sh_gpu) {
+    } elif (nsh > 0l) {
         trace_tag(TRACE_TAG_SHEXP)
         let she = dim * nsh
         mm_b_q8_pre(s.moe_ghb, t, t.wsh1_off + l * she, s.xqb, s.xsb, dim, nsh, npos)
@@ -3225,38 +2242,15 @@ def private ffn_moe_prefill_grouped(t : Model; var s : Session; l : int64; npos 
     unsafe {
         var ap = addr(s.xb2_b[0])
         let ep = addr<float const?>(s.moe_eout[0])
-        let split_on = split_gpu_regions > 0l || split_meet
-        let wp = split_on ? addr<float const?>(s.moe_w_cpu[0]) : addr<float const?>(s.moe_w_b[0])
-        let split_gpu_rows = split_on ? addr<float const?>(s.moe_gpu_out[0]) : null
-        let sp = nsh > 0l ? (sh_gpu ? addr<float const?>(s.moe_shout[0]) : addr<float const?>(s.moe_gout[0])) : null
+        let wp = addr<float const?>(s.moe_w_b[0])
+        let sp = nsh > 0l ? addr<float const?>(s.moe_gout[0]) : null
         let gp = nsh > 0l && c.moe_shexp_gated ? addr<float const?>(s.moe_gl_b[0]) : null
         maybe_parallel_for(nk * dim >= g_act_par_threshold, 0, int(npos), get_dispatch_lanes()) $(rb, re) {
             unsafe {
                 for (p in range(rb, re)) {
                     let pp = int64(p)
                     var arow = ap + pp * dim
-                    if (split_gpu_rows != null) {
-                        let cr = split_gpu_rows + pp * dim
-                        for (i in range64(dim)) {
-                            arow[i] = cr[i]
-                        }
-                        for (j in range64(k)) {
-                            let w = wp[pp * k + j]
-                            if (w != 0.0) {
-                                let er = ep + (pp * k + j) * dim
-                                for (i in range64(dim)) {
-                                    arow[i] += w * er[i]
-                                }
-                            }
-                        }
-                    } elif (gpu_comb) {
-                        let cr = ep + pp * dim
-                        for (i in range64(dim)) {
-                            arow[i] = cr[i]
-                        }
-                    } else {
-                        moe_reduce_row(arow, ep + pp * k * dim, wp + pp * k, k, dim)
-                    }
+                    moe_reduce_row(arow, ep + pp * k * dim, wp + pp * k, k, dim)
                     if (sp != null) {
                         let g = gp != null ? gp[pp] : 1.0   // ungated shexp (glm4moe) adds at weight 1
                         let sr = sp + pp * dim
@@ -3283,8 +2277,7 @@ def private ffn_moe_prefill_grouped(t : Model; var s : Session; l : int64; npos 
 }
 
 // MoE FFN, prefill: norm, then either the grouped expert-bucketed path (Q8, default) or the
-// per-position reference path through the decode scratch (fp32 models — q4_0 never prefills — and
-// the bit-identical A/B switch).
+// per-position reference path through the decode scratch (fp32 models and the bit-identical A/B switch).
 [no_alloc, no_env, no_io]
 def ffn_moe_prefill(t : Model; var s : Session; l : int64; npos : int64) {
     let c = t.config
@@ -3597,21 +2590,11 @@ def embed_forward(t : Model; var s : Session; tokens : array<int64>; npos : int6
     }
     let first = embed_first_row(pooling, npos)
     let last = embed_end_row(pooling, npos)
-    if (t.quant != QuantMode.q4_0) {
-        // batched prefill - one row included: a decode override's step lands no hidden row - fills s.x_b (npos × dim residual)
-        // and leaves it intact; the body norms only the last position, so re-apply the final RMSNorm to the pooled positions.
-        s.keep_hidden = true
-        forward_prefill(t, s, tokens, npos, 0l, true)
-        embed_pool_rows(t, s, first, last, out)
-    } else {
-        // q4_0 (no batched prefill): per-token forward leaves s.xb = post-final-norm hidden.
-        for (p in range64(npos)) {
-            forward(t, s, tokens[p], p)
-            if (p >= first && p < last) {
-                add_inplace(unsafe(addr(out[0])), unsafe(addr(s.xb[0])), dim)
-            }
-        }
-    }
+    // batched prefill - one row included: a decode override's step lands no hidden row - fills s.x_b (npos × dim residual)
+    // and leaves it intact; the body norms only the last position, so re-apply the final RMSNorm to the pooled positions.
+    s.keep_hidden = true
+    forward_prefill(t, s, tokens, npos, 0l, true)
+    embed_pool_rows(t, s, first, last, out)
     s.n_past = npos   // KV now holds npos positions (start_pos was 0) — keep the session cursor consistent
     embed_finish(out, last - first, dims, dim)
 }
@@ -3660,7 +2643,7 @@ var private g_embed_lone_forwards = 0
 //! how many times this context built its embed session pool - the test's view of the rebuild on a model change
 def embed_pool_builds() : int => g_embed_pool_builds
 
-//! how many batch texts ran `embed_forward` alone, outside the shared window (a one-row text, every q4_0 text) - the test's view
+//! how many batch texts ran `embed_forward` alone, outside the shared window (a one-row text) - the test's view
 def embed_lone_forwards() : int => g_embed_lone_forwards
 
 //! how many of the pool's sessions are device-home - no host K/V - the test's view of the scratch window's sessions
@@ -3730,7 +2713,7 @@ def embed_(m : Model; text : string; pooling : int64 = POOLING_MEAN; dims : int6
 let EMBED_WINDOW_ROWS = 4096l
 
 //! `embed_` over many texts, each its own unit vector, in input order: the texts share one prefill window (a segment and a
-//! session a text, every row's hidden state kept) up to `window_rows` rows; a one-token or q4_0 text runs `embed_forward` alone,
+//! session a text, every row's hidden state kept) up to `window_rows` rows; a one-token text runs `embed_forward` alone,
 //! except under `device`, where every text rides the driver's scratch window on a device-home session. `kvdt` as in `embed_`.
 def embed_batch_(m : Model; texts : array<string>; pooling : int64 = POOLING_MEAN; dims : int64 = 0l; window_rows : int64 = EMBED_WINDOW_ROWS;
                  kvdt : KVDtype = KVDtype.f32; device : bool = false) : array<array<float>> {
@@ -3779,7 +2762,7 @@ def private embed_window(m : Model; toks : array<array<int64>>; lo, hi, pooling,
             sess |> emplace(create_session_(m, kvdt, kvdt))
         }
         assume s = pooled ? g_embed_pool[k - lo] : sess[k - lo]
-        if (!device && (m.quant == QuantMode.q4_0 || np <= 1l)) {
+        if (!device && np <= 1l) {
             g_embed_lone_forwards++
             embed_forward(m, s, toks[k], np, out[k], pooling, dims)
         } else {
@@ -3825,10 +2808,6 @@ def ffn_moe_decode(t : Model; var s : Session; l : int64) {
     block_in(t, s, t.rms_ffn_off + l * dim)
     prof_add("norm", ts_norm)
     moe_ffn_core(t, s, l)
-    if (s.tail_taken) {
-        s.tail_taken = false
-        return
-    }
     let ts_resid = prof_ticks()
     if (c.pre_post_norm) {
         rms_at(s.moe_acc, t, t.rms_post_ffn_off + l * dim, s.moe_acc, dim)
@@ -3841,13 +2820,6 @@ def ffn_moe_decode(t : Model; var s : Session; l : int64) {
     prof_add("act_resid", ts_resid)
 }
 // ===== dense FFN block kernels (decode) =====
-//! layer `l`'s dense FFN triple sits on the per-op tier's FFN rail: its decode row runs on the device
-[arch(at="../ARCHITECTURE_GPU_VULKAN_PEROP.md#perop-dense-ffn")]
-def private dense_ffn_gpu(t : Model; l : int64) : bool {
-    return (moe_gpu_tier_installed() && long_length(t.w1_offs) > l
-        && moe_gpu_dense_ffn_on_gpu(int(fmt_at(t.w1_fmt, l)), int(fmt_at(t.w3_fmt, l)), int(fmt_at(t.w2_fmt, l)), t.w1_offs[l], t.w3_offs[l], t.w2_offs[l]))
-}
-
 def dense_ffn_inplace(t : Model; var s : Session; l : int64) {
     let c = t.config
     let dim = c.dim
@@ -3856,21 +2828,6 @@ def dense_ffn_inplace(t : Model; var s : Session; l : int64) {
     let f1 = fmt_at(t.w1_fmt, l)
     let f2 = fmt_at(t.w2_fmt, l)
     let f3 = fmt_at(t.w3_fmt, l)
-    if (dense_ffn_gpu(t, l)) {
-        let gelu = c.ffn_act == FfnAct.gelu
-        if (kq_sb(f1) != kq_sb(f3)) {   //! a gate and up of two activation forms: each GEMM over its own image (`x` is read before `y` is written)
-            ffn_gpu_gemms(t.w1_offs[l], t.w3_offs[l], t.w2_offs[l], int(f1), int(f3), int(f2), c.ffn_act, dim, hidden, 1l, s.xb, s.xb)
-            moe_gpu_dense_ffn_note(1l)
-        } elif (fmt_reads_q8k(f1)) {
-            quantize_q8_k_into(s.xb, dim, s.kxq, s.kxs, s.kxbs, 0l, 0l, 0l)
-            matmul_gpu_dense_ffn(s.xb, t.w1_offs[l], t.w3_offs[l], t.w2_offs[l], s.kxq, s.kxs, dim, hidden, int(f1), int(f3), int(f2), gelu)
-        } else {
-            quantize_q8_0_into(s.xb, dim, s.xq, s.xs, 0l, 0l)
-            matmul_gpu_dense_ffn(s.xb, t.w1_offs[l], t.w3_offs[l], t.w2_offs[l], s.xq, s.xs, dim, hidden, int(f1), int(f3), int(f2), gelu)
-        }
-        prof_add("ffn_gpu", ts_ffn)
-        return
-    }
     if (f1 != KqFmt.q8 || f2 != KqFmt.q8 || f3 != KqFmt.q8) {
         // K-quant FFN (formats mix, e.g. Q4_K_M keeps ffn_down at Q6_K): one bs-quantize serves every format
         if (!fmt_reads_q8k(f1) || !fmt_reads_q8k(f3)) {
@@ -3927,7 +2884,7 @@ def dense_ffn_inplace(t : Model; var s : Session; l : int64) {
 
 [no_alloc, no_env, no_io]
 def ffn_dense_decode(t : Model; var s : Session; l : int64) {
-    if (fused_ffn_ok(t, l) && !dense_ffn_gpu(t, l)) {
+    if (fused_ffn_ok(t, l)) {
         ffn_chain_decode(t, s, l)
         return
     }

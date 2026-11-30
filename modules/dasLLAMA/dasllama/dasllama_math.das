@@ -373,14 +373,11 @@ def dasllama_jobque_affinity_default() {
 }
 
 // Chunks-per-hw-job for the quantized matmuls' row split (the fp32 kernels use 1). Q8's
-// dequant-in-dot is compute-bound and balances better at 2 chunks/job; Q4's heavy nibble
-// unpack at 4 (both measured M1 Max). Per-box knobs; clamped to >= 1.
+// dequant-in-dot is compute-bound and balances better at 2 chunks/job (measured M1 Max).
+// A per-box knob; clamped to >= 1.
 var g_q8_chunks_per_job = 2
-var g_q4_chunks_per_job = 4
 def public set_q8_chunks_per_job(v : int) { g_q8_chunks_per_job = max(v, 1) }
 def public get_q8_chunks_per_job() : int => g_q8_chunks_per_job
-def public set_q4_chunks_per_job(v : int) { g_q4_chunks_per_job = max(v, 1) }
-def public get_q4_chunks_per_job() : int => g_q4_chunks_per_job
 
 // Oversplit factor for the quantized BATCH matmuls (prefill GEMM): chunks = hw_jobs * this.
 // More chunks than workers lets awake workers pop a late-woken worker's remaining chunks off the
@@ -1463,9 +1460,10 @@ def public effective_token_block(tb, n : int64) : int64 =>
 typedef MatmulQ8Q8Fn = function<(var yp : float?; wp : int8 const?; sp : float const?; xqp : int8 const?; xsp : float const?; n : int64; d : int64) : void>
 typedef MatmulQ8Q8BatchFn = function<(var yp : float?; wp : int8 const?; sp : float const?; xqp : int8 const?; xsp : float const?; n : int64; d : int64; ntok : int64) : void>
 typedef MatmulQ8Q8Group3Fn = function<(var y0p : float?; var y1p : float?; var y2p : float?; wp : int8 const?; sp : float const?; woff0 : int64; woff1 : int64; woff2 : int64; xqp : int8 const?; xsp : float const?; n : int64; d0 : int64; d1 : int64; d2 : int64) : void>
-// In-place repack of one Q8 weight region [d rows x n cols] (raw pointers at the region start) into
-// the active backend's preferred layout. Default = no-op (row-major). n % 32 == 0.
-typedef RepackQ8Q8Fn = function<(var wp : int8?; var sp : float?; n : int64; d : int64) : void>
+// Repack of one Q8 weight region [d rows x n cols] (raw pointers at the region start, `swidth` scale bytes a
+// block: 4 = f32, 2 = binary16) into the active backend's preferred layout: read from the source planes `swp` / `ssp`
+// where given, else in place. Default = disk order (in place a no-op, from a source a copy). n % 32 == 0.
+typedef RepackQ8Q8Fn = function<(var wp : int8?; var sp : uint8?; swp : int8 const?; ssp : uint8 const?; swidth : int64; n : int64; d : int64) : void>
 // MXFP4·Q8 GEMV: W kept in its native 4-bit form as two planes — `wn` packed nibbles (16 bytes per
 // 32-block, row stride n/2) + `we` RAW E8M0 scale bytes (1 per block, row stride n/32) — against a
 // pre-quantized Q8 activation. Native half-traffic path for MoE expert stacks (gpt-oss decode).
@@ -1474,12 +1472,12 @@ typedef MatmulMx4Q8Fn = function<(var yp : float?; wn : uint8 const?; we : uint8
 // pre-quantized per token like MatmulQ8Q8BatchFn). Grouped MoE prefill dispatches here INSTEAD of
 // expanding the expert to Q8 scratch when the backend sets mx4_native_batch.
 typedef MatmulMx4Q8BatchFn = function<(var yp : float?; wn : uint8 const?; we : uint8 const?; xqp : int8 const?; xsp : float const?; n : int64; d : int64; ntok : int64) : void>
-// In-place repack of one MXFP4 region [d rows x n cols] (raw plane pointers at the region start)
-// into the active backend's preferred layout. Default = no-op (row-major). n % 32 == 0.
-typedef RepackMx4Fn = function<(var np : uint8?; var ep : uint8?; n : int64; d : int64) : void>
-// In-place repack of one q51 region [d rows x n cols] (quant + scale plane pointers at the
-// region start) into the active backend's grp<mr> layout. Default = no-op (disk order).
-typedef RepackQ51Fn = function<(var qp : uint8?; var sp : uint8?; n : int64; d : int64) : void>
+// Repack of one MXFP4 region [d rows x n cols] (raw plane pointers at the region start) into the active backend's
+// preferred layout, from the source planes `snp` / `sep` where given, else in place. Default = row-major. n % 32 == 0.
+typedef RepackMx4Fn = function<(var np : uint8?; var ep : uint8?; snp : uint8 const?; sep : uint8 const?; n : int64; d : int64) : void>
+// Repack of one per-32 region [d rows x n cols] (quant + scale plane pointers at the region start) into the active
+// backend's grp<mr> layout, from the source planes `sqp` / `ssp` where given, else in place. Default = disk order.
+typedef RepackQ51Fn = function<(var qp : uint8?; var sp : uint8?; sqp : uint8 const?; ssp : uint8 const?; n : int64; d : int64) : void>
 // Region-list GEMV, ONE dispatch for N same-shape [d x n] projections (MoE decode fuse: all k
 // routed experts' gates/ups/downs in one fork/join). `offs` packs PAIRS [weight offset, activation
 // offset] per region; region r -> yp+r*d. bp folds a per-region bias at the store (~36us/layer saved).
@@ -1520,7 +1518,7 @@ typedef MatmulQ51Q8BatchGroupNFn = function<(var yp : float?; wq : uint8 const?;
 typedef MatmulKqRowsFn = function<(var yp : float?; kqp : uint8 const?; ksp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n : int64; rb : int64; re : int64) : void>
 // The fmt-branched full K-quant GEMV (fmt 4/5/6; internal fork over d rows) and plane repack.
 typedef MatmulKqFn = function<(fmt : int; var yp : float?; kqp : uint8 const?; ksp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n : int64; d : int64) : void>
-typedef RepackKqFn = function<(fmt : int; var kq : uint8?; var ks : uint8?; n : int64; d : int64) : void>
+typedef RepackKqFn = function<(fmt : int; var kq : uint8?; var ks : uint8?; skq : uint8 const?; sks : uint8 const?; n : int64; d : int64) : void>
 // Batched K-quant GEMM (the kq prefill tile): activations an [ntok x n] image with per-token
 // scale (n/32) and bsum (n/16) rows; Y token-major [ntok x d]. Bit-for-bit ntok x the fmt's
 // per-position GEMV over the same repacked planes.
@@ -1706,21 +1704,43 @@ var g_backend_pin = ""              // A/B: force this backend by name; "" = aut
 var g_batch_pin = ""                // hybrid: donor backend for the BATCH-shaped slots; "" = whole-backend
 var g_active_batch_backend = ""     // == g_active_backend unless a batch pin overrode the batch slots
 
-//! Default repack: no-op — weights stay row-major for the portable / sdot4x4 kernels.
-[unused_argument(wp, sp, n, d)]
-def repack_q8q8_identity(var wp : int8?; var sp : float?; n, d : int64) {}
+//! the source planes copied where given: `qbytes` quant and `sbytes` scale bytes
+def private copy_planes(var qp : uint8?; var sp : uint8?; sqp, ssp : uint8 const?; qbytes, sbytes : int64) {
+    unsafe {
+        if (sqp != null) {
+            memcpy(qp, sqp, qbytes)
+        }
+        if (ssp != null) {
+            memcpy(sp, ssp, sbytes)
+        }
+    }
+}
 
-//! Default MXFP4 repack: no-op — the planes stay row-major for the portable / row-major kernels.
-[unused_argument(np, ep, n, d)]
-def repack_mx4_identity(var np : uint8?; var ep : uint8?; n, d : int64) {}
+//! Default repack: weights stay row-major for the portable / sdot4x4 kernels (in place a no-op, from a source a copy).
+def repack_q8q8_identity(var wp : int8?; var sp : uint8?; swp : int8 const?; ssp : uint8 const?; swidth, n, d : int64) {
+    unsafe {
+        copy_planes(reinterpret<uint8?>(wp), sp, reinterpret<uint8 const?>(swp), ssp, d * n, d * (n / 32l) * swidth)
+    }
+}
 
-//! Default K-quant repack: no-op — the kq planes stay disk-order for the portable kernels.
-[unused_argument(fmt, kq, ks, n, d)]
-def repack_kq_identity(fmt : int; var kq : uint8?; var ks : uint8?; n, d : int64) {}
+//! Default MXFP4 repack: the planes stay row-major for the portable / row-major kernels.
+def repack_mx4_identity(var np : uint8?; var ep : uint8?; snp, sep : uint8 const?; n, d : int64) {
+    copy_planes(np, ep, snp, sep, d * (n / 2l), d * (n / 32l))
+}
 
-//! Default per-32 repack: no-op — the planes stay disk-order.
+//! Default K-quant repack: the kq planes stay disk-order for the portable kernels.
+def repack_kq_identity(fmt : int; var kq : uint8?; var ks : uint8?; skq, sks : uint8 const?; n, d : int64) {
+    copy_planes(kq, ks, skq, sks, d * (n / 256l) * kq_qsb(fmt), d * (n / 256l) * kq_ssb(fmt))
+}
+
+//! Default per-32 repack: the planes stay disk-order, in place only - `stream_collect_regions` collects a per-32 format's
+//! regions only past mr 1, where the gen slot repacks
 [unused_argument(qp, sp, n, d)]
-def repack_b32_identity(var qp : uint8?; var sp : uint8?; n, d : int64) {}
+def repack_b32_identity(var qp : uint8?; var sp : uint8?; sqp, ssp : uint8 const?; n, d : int64) {
+    if (sqp != null || ssp != null) {
+        panic("repack_b32_identity: a per-32 region from source planes - its format's byte counts are not this slot's")
+    }
+}
 
 // ===== the per-32 slot tables, by int(KqFmt) =====
 
@@ -1936,7 +1956,7 @@ def set_bake_kq_repack(f : RepackKqFn) {
     g_bake_kq_repack = f
 }
 
-//! The repack to HOIST as a value (repack_regions) or call inline (stream_repack_one): the
+//! The repack to HOIST as a value into a job lane or call inline (stream_repack_one): the
 //! registered slot normally, the bake twin while a cross-box override is armed.
 def active_repack_q8q8() : RepackQ8Q8Fn => g_bake_cpu_override ? g_bake_q8q8_repack : g_repack_q8q8
 
@@ -2133,6 +2153,15 @@ def register_kernel_backend(be : KernelBackend) {
         activate(be)
     }
 }
+
+var private g_metal_device_witness : function<() : bool>
+
+//! the Metal home's device witness, registered by the Metal GEMM module's [init] on a das_metal build
+def register_metal_device_witness(fn : function<() : bool>) {
+    g_metal_device_witness = fn
+}
+
+def metal_device_available_() : bool => g_metal_device_witness != null && invoke(g_metal_device_witness)
 
 def kernel_backend_available_(name : string) : bool {
     if (!key_exists(g_kernel_backends, name)) {
@@ -2398,7 +2427,7 @@ def matmul_kq_batch_at(fmt : int; var y : float?; kq, ks : uint8 const?; xq : in
 
 //! `repack_kq_weight` over the region's own base pointers (the quant plane's and the scale plane's), IN PLACE.
 def repack_kq_weight_at(fmt : int; var kq, ks : uint8?; n, d : int64) {
-    invoke(g_repack_kq, fmt, kq, ks, n, d)
+    invoke(g_repack_kq, fmt, kq, ks, null, null, n, d)
 }
 
 //! Native K-quant GEMV over a REPACKED plane pair at plane-local element offset `woff`
@@ -2424,7 +2453,7 @@ def repack_kq_weight(fmt : int; var kq : array<uint8>; var ks : array<uint8>; wo
     let qsb = kq_qsb(fmt)
     let ssb = kq_ssb(fmt)
     unsafe {
-        invoke(g_repack_kq, fmt, addr(kq[sb * qsb]), addr(ks[sb * ssb]), n, d)
+        invoke(g_repack_kq, fmt, addr(kq[sb * qsb]), addr(ks[sb * ssb]), null, null, n, d)
     }
 }
 
@@ -2453,7 +2482,18 @@ def private kernel_backend_read(name : string; miss : auto(TT); field : block<(b
 //! the active backend's layout, IN PLACE. No-op unless the laneq backend is enabled. n % 32 == 0.
 def repack_q8q8_weight(var qblob : array<int8>; var qscales : array<float>; woff, n, d : int64) {
     unsafe {
-        invoke(g_repack_q8q8, addr(qblob[woff]), addr(qscales[woff / 32l]), n, d)
+        invoke(g_repack_q8q8, addr(qblob[woff]), addr<uint8?>(qscales[woff / 32l]), null, null, 4l, n, d)
+    }
+}
+
+//! `repack_q8q8_weight` read from the region's planar quants `sq` and f32 scales `ss` (both from element 0) into qblob /
+//! qscales at `woff`: the destination written once, in the active backend's layout (row-major without one)
+def repack_q8q8_weight_from(var qblob : array<int8>; var qscales : array<float>; woff, n, d : int64; sq : array<int8>; ss : array<float>) {
+    if (long_length(sq) < n * d || long_length(ss) < n * d / 32l) {
+        panic("repack_q8q8_weight_from: source planes of {long_length(sq)} quants / {long_length(ss)} scales, want {n * d} / {n * d / 32l}")
+    }
+    unsafe {
+        invoke(g_repack_q8q8, addr(qblob[woff]), addr<uint8?>(qscales[woff / 32l]), addr<int8 const?>(sq[0]), addr<uint8 const?>(ss[0]), 4l, n, d)
     }
 }
 
@@ -2462,7 +2502,7 @@ def repack_q8q8_weight(var qblob : array<int8>; var qscales : array<float>; woff
 //! repack backend is enabled. n % 32 == 0.
 def repack_mx4_weight(var mxq : array<uint8>; var mxs : array<uint8>; woff, n, d : int64) {
     unsafe {
-        invoke(g_repack_mx4, addr(mxq[woff / 2l]), addr(mxs[woff / 32l]), n, d)
+        invoke(g_repack_mx4, addr(mxq[woff / 2l]), addr(mxs[woff / 32l]), null, null, n, d)
     }
 }
 
@@ -2733,68 +2773,6 @@ def matmul_mx4q8_groupn(var y : array<float>; wn : array<uint8> | #; we : array<
             addr<int64 const?>(offs[0]), nregions,
             addr<int8 const?>(xq[0]), addr<float const?>(xs[0]),
             addr<float const?>(bias[0]), addr<int64 const?>(boffs[0]), n, d)
-    }
-}
-
-[hint(unsafe_range_check, noalias = x, noalias = wq, noalias = ws)]
-def template dot_q4_template(wq : uint8 const ?; ws : float const ?; x : float const ?; n : int64) : float {
-    var acc = 0.0
-    let nb = n / 32l
-    for (bi in range64(nb)) {
-        let base = bi * 32l
-        let bbyte = bi * 16l
-        let s = unsafe(ws[bi])
-        var bs = 0.0
-        for [tune = 1] (j in range64(16l)) {
-            let byte = int(unsafe(wq[bbyte + j]))
-            bs += float((byte & 0x0F) - 8) * unsafe(x[base + j]) + float((byte >> 4) - 8) * unsafe(x[base + 16l + j])
-        }
-        acc += s * bs
-    }
-    return acc
-}
-
-//! Q4_0 dequant-in-dot: `wq` is the on-disk split-half nibble packing (byte j = elem j low / j+16 high) +
-//! fp32 scale `ws` per 32-block. Widens nibbles at NEON lane width 4 (width 8 loses ~7% to cross-lane
-//! shuffles, hence fallback vec4_u4) — won the kernel bench (see matmul_variants). n % 32 == 0.
-[hint(unsafe_range_check, noalias = x, noalias = wq, noalias = ws), tuned(fallback = "vec4_u4")]
-def dot_q4(wq : uint8 const?; ws : float const?; x : float const?; n : int64) : float {}
-
-//! The Q4_0 weight-stationary nest every Q4_0 matmul form runs: Y [ntok x d] = X [ntok x n]·Wᵀ over
-//! `dot_q4`, output rows threaded at `g_q4_chunks_per_job` chunks/job (the nibble unpack is compute-bound,
-//! so finer splitting balances better than the Q8 path's). n % 32 == 0; ntok 1 is the GEMV.
-def private matmul_q4_nest(var yp : float?; wp : uint8 const?; sp : float const?; xp : float const?; n, d, ntok : int64) {
-    let nb = n / 32l
-    let nh = n / 2l
-    maybe_parallel_for(0, int(d), matmul_chunks_gemv(int(d), g_q4_chunks_per_job, n * d * ntok)) $(rb, re) {
-        unsafe {
-            for (i in range(rb, re)) {
-                let wrow = wp + int64(i) * nh
-                let srow = sp + int64(i) * nb
-                for (tk in range64(ntok)) {
-                    yp[tk * d + int64(i)] = dot_q4(wrow, srow, xp + tk * n, n)
-                }
-            }
-        }
-    }
-}
-
-//! Q4_0 matmul: y = W·x, W as 4-bit quants `wq` [d x n/2 bytes] + per-block scales `ws` [d x n/32].
-//! Blob+offset: woff in elements.
-def matmul_q4(var y : array<float>; wq : array<uint8>; ws : array<float>; woff : int64; x : array<float>; n, d : int64) {
-    matmul_q4_batch(y, wq, ws, woff, x, n, d, 1l)
-}
-
-//! Batched Q4_0 GEMM (Y [ntok x d] = X [ntok x n]·Wᵀ): the same dot per (row, token) as ntok x matmul_q4, bit for bit.
-def matmul_q4_batch(var y : array<float>; wq : array<uint8>; ws : array<float>; woff : int64; x : array<float>; n, d, ntok : int64) {
-    unsafe {
-        matmul_q4_nest(addr(y[0]), addr<uint8 const?>(wq[woff / 2l]), addr<float const?>(ws[woff / 32l]), addr<float const?>(x[0]), n, d, ntok)
-    }
-}
-
-def matmul_q4(var y : array<float>; wq : array<uint8> | #; ws : array<float> | #; x : array<float>; n, d : int64) {
-    unsafe {
-        matmul_q4_nest(addr(y[0]), addr<uint8 const?>(wq[0]), addr<float const?>(ws[0]), addr<float const?>(x[0]), n, d, 1l)
     }
 }
 

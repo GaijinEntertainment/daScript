@@ -14,13 +14,13 @@ require math
 require daslib/math_boost   // round_up: the GigaAM front's 64 and 128 lattices
 require dasllama/dasllama_kqformat
 require dasllama/dasllama_gemm_schema   // dev_rows_bytes, kq_dev_ssb: the kq lane's device plane strides
-require dasllama/dasllama_math   // active_q8_repack_layout, active_kq_layout_mr
+require dasllama/dasllama_math   // reserve_resize: the device planes' exact sizes
 require dasllama/dasllama_layout   // kq_gather_rows_dev
 require dasllama/dasllama_plane
 require dasllama/dasllama_convert   // cvt_f32_to_f16_sat_array: the front slabs
 require dasllama/dasllama_asr_types   // CanaryLayerOffs
 require dasllama/dasllama_tower
-require dasllama/dasllama_tower_image   // tower_gather_q8_regions
+require dasllama/dasllama_tower_image   // tower_dev_write_q8: the discrete homes' q8 writer
 require dasllama/dasllama_gpu_math
 require dasllama/dasllama_gpu_tier   // TILE_READ_SLACK: the f16 feeds' read slack behind their rows
 require dasllama/dasllama_gpu_kernels_common
@@ -240,9 +240,10 @@ def private tower_fc_kq_plan(recs : array<Q8Region>; gseats : array<TowerGemmSea
     return <- p
 }
 
-//! one K-quant member's seats gathered in the tier's device layout at their block bases (`seats`) into `wq` / `ws`
+//! one K-quant member's seats - disk-order superblocks in `kq` / `ks` - gathered in the tier's device layout at their block bases
+//! (`seats`) into `wq` / `ws`
 [cold_path]
-def private tower_fc_gather_kq_member(fc : TowerFc; recs : array<Q8Region>; gseats : array<TowerGemmSeat>; fmt : int; seats : array<TowerFcSeat>;
+def private tower_fc_gather_kq_member(kq, ks : PlaneU8; recs : array<Q8Region>; gseats : array<TowerGemmSeat>; fmt : int; seats : array<TowerFcSeat>;
                                       q_bytes, s_bytes : int64; var wq, ws : array<uint8>) {
     var inscope no_site_words : array<uint>
     wq |> reserve_resize(q_bytes)
@@ -250,16 +251,16 @@ def private tower_fc_gather_kq_member(fc : TowerFc; recs : array<Q8Region>; gsea
     for (r, seat, ps in recs, gseats, seats) {
         continue if (r.rows == 0l || int(seat.fmt) != fmt)
         let kf = seat.fmt
-        kq_gather_rows_dev(kf, plane_at(fc.kq, seat.qoff), plane_at(fc.ks, seat.soff), r.n, r.rows, r.rows,
-            fc.kq_repacked, fc.kq_repacked ? active_kq_layout_mr(kq_schema_id(kf)) : 1l,
+        kq_gather_rows_dev(kf, plane_at(kq, seat.qoff), plane_at(ks, seat.soff), r.n, r.rows, r.rows,
             wq, ws, ps.wblk0 * kq_dev_qsb(kf), ps.wblk0 * kq_dev_ssb(kf), no_site_words)
     }
 }
 
-//! a FastConformer chain's planes for home `home`'s device block: the q8 planes or the kq lane's member planes and seats, none on the exact lane
+//! A FastConformer chain's planes for home `home`'s device block off the GEMMs' source form `src` (`tower_dev_write_q8`): the q8
+//! planes or the kq lane's member planes and seats, none on the exact lane
 [cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
-def tower_fc_bake(fc : TowerFc; offs : array<CanaryLayerOffs>; gseats : array<TowerGemmSeat>; var b : TowerDevBuild; home : string) {
-    let lay = active_q8_repack_layout(false)
+def tower_fc_bake(fc : TowerFc; offs : array<CanaryLayerOffs>; gseats : array<TowerGemmSeat>; src : TowerSrc; var b : TowerDevBuild; home : string) {
+    assert(!fc.kq_repacked, "a GPU flavor stages its K-quant planes in disk order")
     var wq, ws : array<uint8>
     if (fc.kq_lane) {
         var kq_front : Q8Region[3]
@@ -268,10 +269,10 @@ def tower_fc_bake(fc : TowerFc; offs : array<CanaryLayerOffs>; gseats : array<To
         }
         var inscope recs <- fc_kq_records(offs, fc.n_layer, fc.d, fc.ff, kq_front)
         var inscope p <- tower_fc_kq_plan(recs, gseats)
-        if (fc.qblob.n > 0l) {
-            wq |> reserve_resize(fc.qblob.n)
-            ws |> reserve_resize(fc.qscales.n * 2l)
-            tower_gather_q8_regions(fc.qblob, fc.qscales, p.regions, lay, wq, ws)
+        if (src.q.n > 0l) {
+            wq |> reserve_resize(src.q.n)
+            ws |> reserve_resize(src.s16.n * 2l)
+            tower_dev_write_q8(src, p.regions, wq, ws)
         }
         var seats : array<int64>
         for (s in p.seats) {
@@ -283,7 +284,7 @@ def tower_fc_bake(fc : TowerFc; offs : array<CanaryLayerOffs>; gseats : array<To
         tower_dev_put(b, tower_fc_kq_fmts_piece(home), fmts)
         for (fmt, qb in keys(p.qbytes), values(p.qbytes)) {
             var kq, ks : array<uint8>
-            tower_fc_gather_kq_member(fc, recs, gseats, fmt, p.seats, qb, p.sbytes?[fmt] ?? 0l, kq, ks)
+            tower_fc_gather_kq_member(src.kq, src.ks, recs, gseats, fmt, p.seats, qb, p.sbytes?[fmt] ?? 0l, kq, ks)
             tower_dev_put(b, tower_fc_kq_piece(home, fmt, false), unsafe(addr<uint8 const?>(kq[0])), long_length(kq))
             tower_dev_put(b, tower_fc_kq_piece(home, fmt, true), unsafe(addr<uint8 const?>(ks[0])), long_length(ks))
             delete kq
@@ -296,9 +297,9 @@ def tower_fc_bake(fc : TowerFc; offs : array<CanaryLayerOffs>; gseats : array<To
         }
         let proj = Q8Region(woff = fc.proj_w, n = fc.d, rows = fc.proj_w >= 0l ? fc.proj_dim : 0l)
         var inscope regions <- fc_q8_regions(offs, fc.n_layer, fc.d, fc.ff, front, proj)
-        wq |> reserve_resize(fc.qblob.n)
-        ws |> reserve_resize(fc.qscales.n * 2l)
-        tower_gather_q8_regions(fc.qblob, fc.qscales, regions, lay, wq, ws)
+        wq |> reserve_resize(src.q.n)
+        ws |> reserve_resize(src.s16.n * 2l)
+        tower_dev_write_q8(src, regions, wq, ws)
     }
     if (!empty(wq)) {
         tower_dev_put(b, tower_fc_wq_piece(home), wq)
@@ -325,11 +326,16 @@ def tower_fc_dev_seats(fc : TowerFc; home : string; @scratch @exact_size var sea
     }
 }
 
-//! the FastConformer front's f16 conv panel for home `home`'s device block, staged as the upload stages it
+//! the FastConformer front's f16 conv panel for home `home`'s device block, staged as the upload stages it - off the f32 plane, or
+//! off the staging's rows (`rows`, ``devrows``) where the plane skips the conv (`c0_w` -1); rows of another length panic
 [cold_path]
-def tower_cn_front_bake(fc : TowerFc; var b : TowerDevBuild; home : string) {
+def tower_cn_front_bake(fc : TowerFc; rows : PlaneF; var b : TowerDevBuild; home : string) {
+    let off_rows = fc.c0_w < 0l
+    if (off_rows && rows.n != fc.nch * 9l) {
+        panic("dasLLAMA tower: the front's first conv rides the staging's rows, and they hold {rows.n} floats, not the conv's {fc.nch * 9l}")
+    }
     var slab : array<float>
-    tower_stage_conv0_panel(slab, fc.blob, fc.c0_w, fc.nch, 64l, fc.tap_major)
+    tower_stage_conv0_panel(slab, off_rows ? rows : fc.blob, off_rows ? 0l : fc.c0_w, fc.nch, 64l, fc.tap_major)
     var inscope slab16 <- cvt_f32_to_f16_sat_array(slab)
     delete slab
     tower_dev_put(b, tower_front16_piece(home, "fc"), unsafe(addr<uint8 const?>(slab16[0])), long_length(slab16) * 2l)
@@ -338,23 +344,36 @@ def tower_cn_front_bake(fc : TowerFc; var b : TowerDevBuild; home : string) {
 //! GigaAM's device-mel twin piece: the DFT twiddles [n_fft][2 n_bins], the window behind them (`tower_ga_mel_woff`)
 def tower_ga_twin_piece(home : string) : string => "{home}.ga.twin"
 
-//! GigaAM's front for `home`'s device block: conv0 [nch][kd0] then conv2 [d][kd2] as one f16 slab on the 64 lattice, then the mel's twiddles and window
-[cold_path]
-def tower_ga_front_bake(m : GigaamModel; var b : TowerDevBuild; home : string) : bool {
+//! GigaAM's two front convs as one f16 slab on the 64 lattice, conv0 [nch][kd0] then conv2 [d][kd2] - off the f32 plane, or off
+//! the staging's rows (`rows`, ``devrows``: c0 then c2) where the plane skips them (`c0_w` -1)
+def tower_ga_front16(m : GigaamModel; rows : PlaneF) : array<uint16> {
     let k = m.subs_kernel
     let nch = m.n_sub_ch
     let d = m.d_model
     let kd0 = round_up(k * m.n_mel, 64l)
     let kd2 = round_up(k * nch, 64l)
+    let n_c0 = nch * k * m.n_mel
+    let off_rows = m.c0_w < 0l
+    if (off_rows && rows.n != n_c0 + d * k * nch) {
+        panic("dasLLAMA gigaam: the front convs ride the staging's rows, and they hold {rows.n} floats, not the convs' {n_c0 + d * k * nch}")
+    }
+    var slab : array<float>
+    slab |> reserve_resize(nch * kd0 + d * kd2)
+    tower_stage_f32_pad_row_stride(slab, off_rows ? rows : m.blob, off_rows ? 0l : m.c0_w, 0l, nch, k * m.n_mel, kd0)
+    tower_stage_f32_pad_row_stride(slab, off_rows ? rows : m.blob, off_rows ? n_c0 : m.c2_w, nch * kd0, d, k * nch, kd2)
+    var slab16 <- cvt_f32_to_f16_sat_array(slab)
+    delete slab
+    return <- slab16
+}
+
+//! GigaAM's front for `home`'s device block: the two convs' f16 slab (`tower_ga_front16`, off `rows` where the plane skips
+//! them), then the mel's twiddles and window
+[cold_path]
+def tower_ga_front_bake(m : GigaamModel; rows : PlaneF; var b : TowerDevBuild; home : string) : bool {
     let n_bins = m.n_fft / 2l + 1l
     let ntw = m.n_fft * 2l * n_bins
     return false if (long_length(m.tabs.twiddles) < ntw || length(m.window) < m.n_fft || length(m.filters) < m.n_mel * n_bins)
-    var slab : array<float>
-    slab |> reserve_resize(nch * kd0 + d * kd2)
-    tower_stage_f32_pad_row_stride(slab, m.blob, m.c0_w, 0l, nch, k * m.n_mel, kd0)
-    tower_stage_f32_pad_row_stride(slab, m.blob, m.c2_w, nch * kd0, d, k * nch, kd2)
-    var inscope slab16 <- cvt_f32_to_f16_sat_array(slab)
-    delete slab
+    var inscope slab16 <- tower_ga_front16(m, rows)
     tower_dev_put(b, tower_front16_piece(home, "fc"), unsafe(addr<uint8 const?>(slab16[0])), long_length(slab16) * 2l)
     var inscope twin : array<float>
     twin |> reserve(ntw + m.n_fft)
@@ -365,6 +384,37 @@ def tower_ga_front_bake(m : GigaamModel; var b : TowerDevBuild; home : string) :
         twin |> push(m.window[j])
     }
     tower_dev_put(b, tower_ga_twin_piece(home), twin)
+    return true
+}
+
+//! GigaAM's device block for discrete home `home` (`#tower-dev-block`): the chain's planes off the GEMMs' source form `src`, then
+//! the front's f16 conv slab with its mel tables; `offs` / `gseats` the home's scratch
+[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
+def tower_ga_dev_bake(m : GigaamModel; src : TowerSrc; var b : TowerDevBuild; home, kq_fmts_piece : string;
+                      @scratch @exact_size var offs : array<CanaryLayerOffs>; @scratch @exact_size var gseats : array<TowerGemmSeat>) : bool {
+    tower_fc_bake(tower_fc_of_ga(m, kq_fmts_piece, offs, gseats), offs, gseats, src, b, home)
+    return tower_ga_front_bake(m, src.rows, b, home)
+}
+
+//! Canary's device block for discrete home `home` (`#tower-dev-block`): the chain's planes with the projector's off the GEMMs'
+//! source form `src`, then the front's f16 conv panel; `offs` / `gseats` the home's scratch
+[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
+def tower_cn_dev_bake(m : CanaryEncoder; src : TowerSrc; var b : TowerDevBuild; home : string;
+                      @scratch @exact_size var offs : array<CanaryLayerOffs>; gseats : array<TowerGemmSeat>) : bool {
+    let fc = tower_fc_of_cn(m, offs)
+    tower_fc_bake(fc, offs, gseats, src, b, home)
+    tower_cn_front_bake(fc, src.rows, b, home)
+    return true
+}
+
+//! Parakeet's device block for discrete home `home` (`#tower-dev-block`): the chain's planes off the GEMMs' source form `src`,
+//! then the front's f16 conv panel; `offs` / `gseats` the home's scratch
+[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
+def tower_pk_dev_bake(m : ParakeetModel; src : TowerSrc; var b : TowerDevBuild; home, kq_fmts_piece : string;
+                      @scratch @exact_size var offs : array<CanaryLayerOffs>; @scratch @exact_size var gseats : array<TowerGemmSeat>) : bool {
+    let fc = tower_fc_of_pk(m, kq_fmts_piece, offs, gseats)
+    tower_fc_bake(fc, offs, gseats, src, b, home)
+    tower_cn_front_bake(fc, src.rows, b, home)
     return true
 }
 
@@ -906,7 +956,7 @@ def tower_fc_cpu_mel_say(home, family : string) {
 
 //! why a discrete home's CTC head leaves a clip to the CPU head; the decline counters key on the value names
 enum CtcDevDecline {
-    knob     //! the home's tower knob is off
+    knob     //! the CPU home is asked (`with_cpu_home_`): the seats stand down
     shape    //! d off the f16 GEMM's 64-wide K lattice, no frames, or a buffer past the device's range
     device   //! the home has no device, a class failed to build, or an f16 head on a device with no f16 GEMM tile
     memory   //! a device or host allocation failed
@@ -915,9 +965,9 @@ enum CtcDevDecline {
 
 //! a CTC head decline in words: `home` the home's name in its image flavor, `knob`, `device` and `memory` the home's own spelling of those reasons
 [cold_path]
-def ctc_dev_decline_words(why : CtcDevDecline; home, knob, device, memory : string) : string {
+def ctc_dev_decline_words(why : CtcDevDecline; home, device, memory : string) : string {
     if (why == CtcDevDecline.knob) {
-        return knob
+        return TOWER_DECLINE_WORDS_CPU_HOME
     } elif (why == CtcDevDecline.shape) {
         return "d off the f16 GEMM's 64-wide lattice, no frames, or a buffer past the device's range"
     } elif (why == CtcDevDecline.memory) {

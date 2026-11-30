@@ -3334,24 +3334,24 @@ def q8q8_tile_gen(var yp : float?; wg : int8 const?; sg : float const?; xqp : in
 // the backend repack slot — STAMPED companions only, NO math globals: the eager loader fans
 // these across pool lanes whose contexts can't read math's globals (the div0 of 2026-07-28);
 // cross-box bakes use the _bake twins via math's selectors, inline on the converter main thread
-def private repack_q8q8_gen(var wp : int8?; var sp : float?; n, d : int64) {
-    repack_q8q8_grp(wp, sp, n, d, int64(q8q8_layout_gen()), int64(q8q8_wbias_gen()), int64(q8q8_kgroup_gen()))
+def private repack_q8q8_gen(var wp : int8?; var sp : uint8?; swp : int8 const?; ssp : uint8 const?; swidth, n, d : int64) {
+    repack_q8q8_planes(wp, sp, swidth, n, d, int64(q8q8_layout_gen()), int64(q8q8_wbias_gen()), int64(q8q8_kgroup_gen()), swp, ssp)
 }
 
 // the cross-box bake twin: the TARGET's numbers via math's override getters (main thread only)
-def private repack_q8q8_bake(var wp : int8?; var sp : float?; n, d : int64) {
-    repack_q8q8_grp(wp, sp, n, d, active_q8_layout_mr(), active_q8_wbias(), active_q8_kgroup())
+def private repack_q8q8_bake(var wp : int8?; var sp : uint8?; swp : int8 const?; ssp : uint8 const?; swidth, n, d : int64) {
+    repack_q8q8_planes(wp, sp, swidth, n, d, active_q8_layout_mr(), active_q8_wbias(), active_q8_kgroup(), swp, ssp)
 }
 
 
 // the backend mx4 repack slot: same layout companion as the Q8 repack — planes and weights
 // interleave at the ONE stamped mr. Stamped only; bake twin below (see repack_q8q8_gen).
-def private repack_mx4_gen(var np : uint8?; var ep : uint8?; n, d : int64) {
-    repack_kq_grp(KqFmt.mx4, np, ep, n, d, int64(q8q8_layout_gen()))
+def private repack_mx4_gen(var np : uint8?; var ep : uint8?; snp, sep : uint8 const?; n, d : int64) {
+    repack_kq_grp(KqFmt.mx4, np, ep, n, d, int64(q8q8_layout_gen()), snp, sep)
 }
 
-def private repack_mx4_bake(var np : uint8?; var ep : uint8?; n, d : int64) {
-    repack_kq_grp(KqFmt.mx4, np, ep, n, d, active_q8_layout_mr())
+def private repack_mx4_bake(var np : uint8?; var ep : uint8?; snp, sep : uint8 const?; n, d : int64) {
+    repack_kq_grp(KqFmt.mx4, np, ep, n, d, active_q8_layout_mr(), snp, sep)
 }
 
 // ===== the q51 family (tile + GEMV; q51 does NOT ride the Q8 mr — its layout companion
@@ -3366,12 +3366,12 @@ def q51q8_layout_gen() : int => 1
 // the backend q51 repack slot: stamped only; set_bake_b32_repack
 // registers the bake twin below (see repack_q8q8_gen — lanes cannot
 // read math's globals)
-def private repack_q51_gen(var qp : uint8?; var sp : uint8?; n, d : int64) {
-    repack_kq_grp(KqFmt.q51, qp, sp, n, d, int64(q51q8_layout_gen()))
+def private repack_q51_gen(var qp : uint8?; var sp : uint8?; sqp, ssp : uint8 const?; n, d : int64) {
+    repack_kq_grp(KqFmt.q51, qp, sp, n, d, int64(q51q8_layout_gen()), sqp, ssp)
 }
 
-def private repack_q51_bake(var qp : uint8?; var sp : uint8?; n, d : int64) {
-    repack_kq_grp(KqFmt.q51, qp, sp, n, d, active_b32_layout_mr(KqFmt.q51))
+def private repack_q51_bake(var qp : uint8?; var sp : uint8?; sqp, ssp : uint8 const?; n, d : int64) {
+    repack_kq_grp(KqFmt.q51, qp, sp, n, d, active_b32_layout_mr(KqFmt.q51), sqp, ssp)
 }
 
 //! One row's dot off the grp<mr> q51 planes, scalar — the q51 stub's reference body and the
@@ -3453,12 +3453,12 @@ def q51q8_tile_gen(var yp : float?; qgp : uint8 const?; sgp : uint8 const?; xqp 
 //! The iq4nl32 layout companion: reference body = 1 (grp1 IS the disk order), the q51 rule.
 def iq4nl32q8_layout_gen() : int => 1
 
-def private repack_iq4nl32_gen(var qp : uint8?; var sp : uint8?; n, d : int64) {
-    repack_kq_grp(KqFmt.iq4nl32, qp, sp, n, d, int64(iq4nl32q8_layout_gen()))
+def private repack_iq4nl32_gen(var qp : uint8?; var sp : uint8?; sqp, ssp : uint8 const?; n, d : int64) {
+    repack_kq_grp(KqFmt.iq4nl32, qp, sp, n, d, int64(iq4nl32q8_layout_gen()), sqp, ssp)
 }
 
-def private repack_iq4nl32_bake(var qp : uint8?; var sp : uint8?; n, d : int64) {
-    repack_kq_grp(KqFmt.iq4nl32, qp, sp, n, d, active_b32_layout_mr(KqFmt.iq4nl32))
+def private repack_iq4nl32_bake(var qp : uint8?; var sp : uint8?; sqp, ssp : uint8 const?; n, d : int64) {
+    repack_kq_grp(KqFmt.iq4nl32, qp, sp, n, d, active_b32_layout_mr(KqFmt.iq4nl32), sqp, ssp)
 }
 
 //! One row's dot off the grp<mr> iq4nl32 planes, scalar — the iq4nl32 stub's reference body and the
@@ -3528,12 +3528,12 @@ def iq4nl32q8_tile_gen(var yp : float?; qgp : uint8 const?; sgp : uint8 const?; 
 //! The q4032 layout companion: reference body = 1 (grp1 IS the disk order), the q51 rule.
 def q4032q8_layout_gen() : int => 1
 
-def private repack_q4032_gen(var qp : uint8?; var sp : uint8?; n, d : int64) {
-    repack_kq_grp(KqFmt.q4032, qp, sp, n, d, int64(q4032q8_layout_gen()))
+def private repack_q4032_gen(var qp : uint8?; var sp : uint8?; sqp, ssp : uint8 const?; n, d : int64) {
+    repack_kq_grp(KqFmt.q4032, qp, sp, n, d, int64(q4032q8_layout_gen()), sqp, ssp)
 }
 
-def private repack_q4032_bake(var qp : uint8?; var sp : uint8?; n, d : int64) {
-    repack_kq_grp(KqFmt.q4032, qp, sp, n, d, active_b32_layout_mr(KqFmt.q4032))
+def private repack_q4032_bake(var qp : uint8?; var sp : uint8?; sqp, ssp : uint8 const?; n, d : int64) {
+    repack_kq_grp(KqFmt.q4032, qp, sp, n, d, active_b32_layout_mr(KqFmt.q4032), sqp, ssp)
 }
 
 //! The q4032 GEMV kernel: iq4nl32's contract over the linear code; `xbsp` unread
@@ -3575,12 +3575,12 @@ def q4032q8_tile_gen(var yp : float?; qgp : uint8 const?; sgp : uint8 const?; xq
 //! The q5032 layout companion: reference body = 1 (grp1 IS the disk order), the q51 rule.
 def q5032q8_layout_gen() : int => 1
 
-def private repack_q5032_gen(var qp : uint8?; var sp : uint8?; n, d : int64) {
-    repack_kq_grp(KqFmt.q5032, qp, sp, n, d, int64(q5032q8_layout_gen()))
+def private repack_q5032_gen(var qp : uint8?; var sp : uint8?; sqp, ssp : uint8 const?; n, d : int64) {
+    repack_kq_grp(KqFmt.q5032, qp, sp, n, d, int64(q5032q8_layout_gen()), sqp, ssp)
 }
 
-def private repack_q5032_bake(var qp : uint8?; var sp : uint8?; n, d : int64) {
-    repack_kq_grp(KqFmt.q5032, qp, sp, n, d, active_b32_layout_mr(KqFmt.q5032))
+def private repack_q5032_bake(var qp : uint8?; var sp : uint8?; sqp, ssp : uint8 const?; n, d : int64) {
+    repack_kq_grp(KqFmt.q5032, qp, sp, n, d, active_b32_layout_mr(KqFmt.q5032), sqp, ssp)
 }
 
 //! One row's dot off the grp<mr> q5032 planes, scalar — the q5032 stub's reference body and the tests' repack oracle: q51's
@@ -3972,12 +3972,12 @@ def kq_grp_row_dot_b(fmt : int64; kqg : uint8 const?; ksg : uint8 const?; r, mr 
 
 // the backend kq repack slot: per-format stamped companions only; bake twin below (see
 // repack_q8q8_gen — lanes cannot read math's globals)
-def private repack_kq_gen(fmt : int; var kq : uint8?; var ks : uint8?; n, d : int64) {
-    repack_kq_grp(kq_fmt_of_id(fmt, "repack_kq_gen"), kq, ks, n, d, kq_layout_of(fmt))
+def private repack_kq_gen(fmt : int; var kq : uint8?; var ks : uint8?; skq, sks : uint8 const?; n, d : int64) {
+    repack_kq_grp(kq_fmt_of_id(fmt, "repack_kq_gen"), kq, ks, n, d, kq_layout_of(fmt), skq, sks)
 }
 
-def private repack_kq_bake(fmt : int; var kq : uint8?; var ks : uint8?; n, d : int64) {
-    repack_kq_grp(kq_fmt_of_id(fmt, "repack_kq_bake"), kq, ks, n, d, active_kq_layout_mr(fmt))
+def private repack_kq_bake(fmt : int; var kq : uint8?; var ks : uint8?; skq, sks : uint8 const?; n, d : int64) {
+    repack_kq_grp(kq_fmt_of_id(fmt, "repack_kq_bake"), kq, ks, n, d, active_kq_layout_mr(fmt), skq, sks)
 }
 
 //! Generic grp<mr> single-token dot for mr != 4 slots and tails: scalar, correct anywhere, same

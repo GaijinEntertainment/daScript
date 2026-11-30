@@ -508,12 +508,42 @@ def tower_dev_home_name(dev : TowerDev) : string {
     return "CPU"
 }
 
-//! a family's `dev` flavor stood down at load with the failing condition `why` said: false, the load maps the CPU image
+//! a discrete home's device-block pieces' prefix (`tower_front16_piece`, `tower_family_piece`): "vk" / "cu", "" elsewhere
+def tower_dev_piece_prefix(dev : TowerDev) : string {
+    if (dev == TowerDev.vulkan) return "vk"
+    if (dev == TowerDev.cuda) return "cu"
+    return ""
+}
+
+//! a family's `dev` flavor the asked home cannot serve, the failing condition `why`: the load fails naming both - a GPU home asked
+//! never maps the CPU image in its place
 [cold_path]
-def tower_flavor_refused(dev : TowerDev; family, why : string) : bool {
-    to_log(LOG_INFO, "dasLLAMA {dev} tower: {family} takes no {tower_dev_home_name(dev)} flavor - {why}; the load maps the CPU image\n")
+def tower_flavor_fails(dev : TowerDev; family, why : string) : bool {
+    panic("dasLLAMA {dev} tower: {family} cannot load on the {tower_dev_home_name(dev)} home asked - {why}; a GPU home asked never maps the CPU image in its place")
+}
+
+//! `family`'s pick on the GPU home `dev` needs `ok`, else the load fails naming `what` (`tower_flavor_fails`)
+def tower_flavor_needs(dev : TowerDev; family : string; ok : bool; what : string) : bool
+    => ok || tower_flavor_fails(dev, family, what)
+
+//! the refusal of an image another home holds (`ARCHITECTURE_IMAGE_GPU_PLANES.md#image-own-home`): `who` the refusing site,
+//! `asked` the home asked, `held` the image's home
+def own_home_refusal(who, asked, held : string) : string
+    => "{who}: the {asked} home was asked and this is the {held} home's image - an image is served by its own home alone: load the source model on the {asked} home, which mints that home's image"
+
+//! `family`'s image of the home `held` handed to a seat of the GPU home `asked`: with that home on (`on`) the encode fails
+//! naming both homes, else false - the CPU home serves as asked
+def tower_foreign_image(asked : TowerDev; family : string; held : TowerDev; on : bool) : bool {
+    if (on) {
+        panic(own_home_refusal("dasLLAMA {asked} tower: {family}", tower_dev_home_name(asked), tower_dev_home_name(held)))
+    }
     return false
 }
+
+//! `family`'s image of the home `held` at a seat of the GPU home `home`: true on that home's own image, else the foreign
+//! image's refusal (`tower_foreign_image`, `on` the home asked)
+def tower_own_image(home : TowerDev; family : string; held : TowerDev; on : bool) : bool
+    => held == home || tower_foreign_image(home, family, held, on)
 
 let TOWER_DEV_PIECE_WORDS = 3l   //! a piece's words in a ``devplan`` plane: its name's key, its byte offset in ``dev``, its bytes
 let TOWER_DEV_ALIGN = 16384l     //! a piece's alignment in ``dev``: the image page, so a mapped piece wraps as a device buffer with no copy
@@ -542,8 +572,12 @@ def tower_dev_staged(dev : TowerDev; stage : block<() : auto(S)>) : S -const {
 def tower_staging_dev() : TowerDev => g_tower_stage_dev
 
 //! A staging's quantized planes repack for the CPU backend: never under a GPU flavor's staging (`with_tower_dev_staging`), else
-//! where the load selects a repacking backend
-def tower_repack_backend() : bool => g_tower_stage_dev == TowerDev.none && select_matmul_backend_for_load_()
+//! where the load selects a repacking backend. Every staging selects the load's backend, so a CPU product a mint computes
+//! never reads the backend an earlier load left active
+def tower_repack_backend() : bool {
+    let repacks = select_matmul_backend_for_load_()
+    return g_tower_stage_dev == TowerDev.none && repacks
+}
 
 //! a GPU flavor's image tag: the lane's tag, the driver's name after it; the lane's own on the CPU flavor
 def tower_dev_tag(lane : string; dev : TowerDev) : string => dev == TowerDev.none ? lane : "{lane}-{dev}"
@@ -557,6 +591,45 @@ struct TowerDevBuild {
     @exact_size plan : array<int64>
     kept : array<string>   //! the family's consumed planes this bake left in their CPU form: the image stores them beside the block
     spent : array<uint64>  //! a span carrier's bake (the TTS families'): the data address of every weight array the block replaces - its staging drops them
+}
+
+//! A GPU flavor's block GEMMs in the source file's own form, the input a driver's device writer reads (`#tower-dev-block`): Q8_0
+//! rows row-major (`q` quants, `s16` halfword scales at the offset over 32), K-quant superblocks in disk order at their seats
+//! (`kq` / `ks`), `xq` / `xs16` a second Q8_0 set (whisper's decoder, qwen3a's trio), `rows` a Metal piece's f32 rows (``devrows``)
+struct TowerSrc {
+    q : PlaneI8 = PlaneI8()
+    s16 : PlaneU16 = PlaneU16()
+    kq : PlaneU8 = PlaneU8()
+    ks : PlaneU8 = PlaneU8()
+    xq : PlaneI8 = PlaneI8()
+    xs16 : PlaneU16 = PlaneU16()
+    rows : PlaneF = PlaneF()
+}
+
+//! A Metal staging (`#tower-dev-block`): the front / head rows its bake pads into a piece of their own go to the staging's
+//! ``devrows`` in the family's order, and the f32 plane skips them (their offsets -1)
+def tower_rows_piece_only() : bool => g_tower_stage_dev == TowerDev.metal
+
+//! A discrete staging (`#tower-dev-block`): the front convs its bake stages into the home's f16 slab go to the staging's
+//! ``devrows`` in the family's order, and the f32 plane skips them (their offsets -1)
+def tower_rows_discrete() : bool => g_tower_stage_dev == TowerDev.vulkan || g_tower_stage_dev == TowerDev.cuda
+
+//! A GPU staging whose bake builds the front convs' piece off ``devrows`` - Metal's padded piece, a discrete home's f16 slab
+def tower_front_rows_piece() : bool => tower_rows_piece_only() || tower_rows_discrete()
+
+//! The `n` floats of `blob` from `at`, its tail, moved into `rows` (a Metal staging's ``devrows``) and cut off `blob`; a range
+//! that is not the tail panics naming `who`
+def tower_tail_rows_cut(var blob : array<float>; at, n : int64; var rows : array<float>; who : string) {
+    if (at < 0l || at + n != long_length(blob)) {
+        panic("dasLLAMA {who}: [{at}, {at + n}) is not the f32 plane's tail of {long_length(blob)} - the Metal staging cannot cut it into its piece")
+    }
+    rows |> reserve_resize(n)
+    if (n > 0l) {
+        unsafe {
+            memcpy(addr(rows[0]), addr(blob[at]), n * 4l)
+        }
+    }
+    blob |> reserve_resize(at)
 }
 
 def private tower_dev_scan(plan; words : int64; name : string) : tuple<off : int64; bytes : int64> {
@@ -575,6 +648,17 @@ def tower_dev_find(plan : PlaneI64; name : string) : tuple<off : int64; bytes : 
 
 //! ... of a block still in its build
 def tower_dev_find(b : TowerDevBuild; name : string) : tuple<off : int64; bytes : int64> => tower_dev_scan(b.plan, long_length(b.plan), name)
+
+//! the device piece `name` of a GPU home `dev`'s image of `family` (empty: unnamed): a piece the image does not carry is a
+//! malformed image and fails naming the piece - its block was baked by another driver
+def tower_dev_piece(plan; dev : TowerDev; family, name : string) : tuple<off : int64; bytes : int64> {
+    let p = tower_dev_find(plan, name)
+    if (p.off < 0l) {
+        let fam = empty(family) ? "" : "{family} "
+        panic("dasLLAMA {dev} tower: the {fam}{dev} image carries no `{name}` piece - its block was baked by another driver")
+    }
+    return p
+}
 
 //! `arr`'s bytes appended to `b` as the piece `name` - an empty array an empty piece
 def tower_dev_put(var b : TowerDevBuild; name : string; arr : array<auto(T)>) {
@@ -750,14 +834,18 @@ def tower_read_gemm(m : GGUFMeta; b : array<uint8> | #; name : string; var wblob
     }
 }
 
-//! Read one GEMM weight transcoded to Q8_0 — the q8 serving lane's read: the file's tensor
-//! (any f32-widenable type) widens into ``wscratch``, then quantizes into qblob/qscales at the
-//! 32-aligned region (``wo/32`` indexes the scales). ``family`` names the panic.
+//! Read one GEMM weight onto the q8 serving lane: a Q8_0 tensor's blocks as the file holds them (scales widened), any other
+//! f32-widenable type widened into ``wscratch`` and quantized into qblob/qscales at the 32-aligned region (``wo/32`` indexes
+//! the scales). ``family`` names the panic.
 def tower_read_gemm_q8(m : GGUFMeta; b : array<uint8> | #; name : string; var qblob : array<int8>;
                        var qscales : array<float>; @scratch var wscratch : array<float>;
                        wo, n_elem : int64; family : string) {
     if (n_elem % 32l != 0l || wo % 32l != 0l) {
         panic("{family}: GEMM tensor '{name}' ({n_elem} elements at {wo}) is not 32-aligned")
+    }
+    if (gguf_tensor_type(m, name) == GGML_TYPE_Q8_0) {
+        gguf_transcode_q8_0(m, b, name, qblob, qscales, wo, wo / 32l, n_elem)
+        return
     }
     if (long_length(wscratch) < n_elem) {   // inline: PERF026 can't see @scratch through reserve_resize
         wscratch |> reserve(n_elem)
@@ -767,12 +855,95 @@ def tower_read_gemm_q8(m : GGUFMeta; b : array<uint8> | #; name : string; var qb
     quantize_q8_0_into(wscratch, n_elem, qblob, qscales, wo, wo / 32l)
 }
 
+//! `tower_read_gemm_q8` of a GEMM `width` elements wide laid at `wo` in the backend's interleave where `rep`: read into decode
+//! temps and repacked from them, so the region is written once; row-major in place without `rep`
+def tower_read_gemm_q8_laid(m : GGUFMeta; b : array<uint8> | #; name : string; var qblob : array<int8>; var qscales : array<float>;
+                            @scratch var wscratch : array<float>; wo, width, n_elem : int64; rep : bool; family : string) {
+    if (!rep) {
+        tower_read_gemm_q8(m, b, name, qblob, qscales, wscratch, wo, n_elem, family)
+        return
+    }
+    if (wo % 32l != 0l) {
+        panic("{family}: GEMM tensor '{name}' ({n_elem} elements at {wo}) is not 32-aligned")
+    }
+    var inscope tq : array<int8>
+    var inscope ts : array<float>
+    tq |> reserve_resize(n_elem)
+    ts |> reserve_resize(n_elem / 32l)
+    tower_read_gemm_q8(m, b, name, tq, ts, wscratch, 0l, n_elem, family)
+    repack_q8q8_weight_from(qblob, qscales, wo, width, n_elem / width, tq, ts)
+}
+
+//! `n` f32 elements of `src` quantized to Q8_0 at `wo` of qblob / qscales, a GEMM `width` wide: laid once in the backend's
+//! interleave where `rep` (quantized into decode temps, repacked from them), row-major in place without it
+def tower_quantize_q8_laid(src : array<float>; n : int64; var qblob : array<int8>; var qscales : array<float>; wo, width : int64; rep : bool) {
+    if (!rep) {
+        quantize_q8_0_into(src, n, qblob, qscales, wo, wo / 32l)
+        return
+    }
+    var inscope tq : array<int8>
+    var inscope ts : array<float>
+    tq |> reserve_resize(n)
+    ts |> reserve_resize(n / 32l)
+    quantize_q8_0_into(src, n, tq, ts, 0l, 0l)
+    repack_q8q8_weight_from(qblob, qscales, wo, width, n / width, tq, ts)
+}
+
+//! `tower_read_gemm_q8` into a halfword scale plane, a GPU flavor's source form (`TowerSrc`): a Q8_0 tensor's blocks as the
+//! file holds them, any other type quantized with its scale narrowed once (`cvt_f32_to_f16_sat`), the f32 scales in ``sscratch``
+def tower_read_gemm_q8(m : GGUFMeta; b : array<uint8> | #; name : string; var qblob : array<int8>;
+                       var qscales16 : array<uint16>; @scratch var wscratch : array<float>; @scratch var sscratch : array<float>;
+                       wo, n_elem : int64; family : string) {
+    if (gguf_tensor_type(m, name) == GGML_TYPE_Q8_0) {
+        gguf_transcode_q8_0(m, b, name, qblob, qscales16, wo, wo / 32l, n_elem)
+        return
+    }
+    if (n_elem % 32l != 0l || wo % 32l != 0l) {
+        panic("{family}: GEMM tensor '{name}' ({n_elem} elements at {wo}) is not 32-aligned")
+    }
+    if (long_length(wscratch) < n_elem) {
+        wscratch |> reserve(n_elem)
+        wscratch |> resize(n_elem)
+    }
+    gguf_read_tensor_f32(m, b, name, wscratch, 0l, n_elem)
+    tower_quantize_q8_s16(wscratch, n_elem, wo, qblob, qscales16, sscratch)
+}
+
+//! `n` f32 elements of `src` quantized to Q8_0 into `qblob` at `wo`, their scales narrowed once (`cvt_f32_to_f16_sat`) into
+//! `qscales16` at `wo / 32` - a float tensor's source form on a GPU flavor (`TowerSrc`); ``sscratch`` holds the f32 scales
+def tower_quantize_q8_s16(src : array<float>; n, wo : int64; var qblob : array<int8>; var qscales16 : array<uint16>; @scratch var sscratch : array<float>) {
+    if (long_length(sscratch) < n / 32l) {
+        sscratch |> reserve(n / 32l)
+        sscratch |> resize(n / 32l)
+    }
+    quantize_q8_0_into(src, n, qblob, sscratch, wo, 0l)
+    if (wo < 0l || wo / 32l + n / 32l > long_length(qscales16)) {
+        panic("tower_quantize_q8_s16: scales [{wo / 32l}, +{n / 32l}) exceed the halfword plane ({long_length(qscales16)})")
+    }
+    unsafe {
+        cvt_f32_to_f16_sat(addr(qscales16[wo / 32l]), addr(sscratch[0]), n / 32l)
+    }
+}
+
+//! A staging's quantized Q8_0 scales `qscales` as the source form's halfwords `qscales16` (`TowerSrc`) under a GPU flavor's
+//! staging (`with_tower_dev_staging`): narrowed once (`cvt_f32_to_f16_sat`), the f32 plane emptied; the CPU flavor's keeps them
+def tower_stage_scales_src(var qscales : array<float>; var qscales16 : array<uint16>) {
+    return if (g_tower_stage_dev == TowerDev.none)
+    qscales16 |> reserve_resize(long_length(qscales))
+    if (!empty(qscales)) {
+        unsafe {
+            cvt_f32_to_f16_sat(addr(qscales16[0]), addr(qscales[0]), long_length(qscales))
+        }
+    }
+    delete qscales
+}
+
 //! Stage a [file_rows × width] GEMM into a q8 region padded to [pad_rows × width] with zero
 //! rows appended — their quantized outputs are exactly zero, so a non-32-aligned FFN's up/gate
-//! half can emit the padded width its down partner consumes.
+//! half can emit the padded width its down partner consumes; laid once in the backend's interleave where `rep`.
 def tower_stage_q8_zero_rows(m : GGUFMeta; b : array<uint8> | #; name : string; var qblob : array<int8>;
                              var qscales : array<float>; @scratch var wscratch : array<float>;
-                             wo, file_rows, pad_rows, width : int64; family : string) {
+                             wo, file_rows, pad_rows, width : int64; rep : bool; family : string) {
     let file_n = file_rows * width
     let served = pad_rows * width
     // the row width itself must quantize: repack and the row requant both take n % 32 == 0
@@ -785,14 +956,15 @@ def tower_stage_q8_zero_rows(m : GGUFMeta; b : array<uint8> | #; name : string; 
     }
     gguf_read_tensor_f32(m, b, name, wscratch, 0l, file_n)
     tower_zero_span(wscratch, file_n, served - file_n)
-    quantize_q8_0_into(wscratch, served, qblob, qscales, wo, wo / 32l)
+    tower_quantize_q8_laid(wscratch, served, qblob, qscales, wo, width, rep)
 }
 
 //! Stage a [rows × ff] GEMM into a q8 region with each row zero-padded to [rows × fp] — the
-//! down half: the pad columns multiply the up pad's zero outputs, so the padded dot is exact.
+//! down half: the pad columns multiply the up pad's zero outputs, so the padded dot is exact;
+//! laid once in the backend's interleave where `rep`.
 def tower_stage_q8_pad_cols(m : GGUFMeta; b : array<uint8> | #; name : string; var qblob : array<int8>;
                             var qscales : array<float>; @scratch var wscratch : array<float>;
-                            @scratch var rowscratch : array<float>; wo, rows, ff, fp : int64; family : string) {
+                            @scratch var rowscratch : array<float>; wo, rows, ff, fp : int64; rep : bool; family : string) {
     let served = rows * fp
     // the padded row width itself must quantize: repack and the row requant both take n % 32 == 0
     if (fp % 32l != 0l || served % 32l != 0l || wo % 32l != 0l) {
@@ -817,25 +989,7 @@ def tower_stage_q8_pad_cols(m : GGUFMeta; b : array<uint8> | #; name : string; v
             }
         }
     }
-    quantize_q8_0_into(wscratch, served, qblob, qscales, wo, wo / 32l)
-}
-
-//! Repack every block-GEMM region of a staged q8 layout for the active backend's q8q8 kernels —
-//! per-row alignment (each region's input width, ``widths``/``sizes`` in the family's GEMM
-//! order) keeps blocks from straddling rows; no repack backend selected = the flat image serves.
-def tower_repack_q8_blocks(var qblob : array<int8>; var qscales : array<float>;
-                           layer_w, layer_w_stride, n_layer : int64;
-                           widths : array<int64>; sizes : array<int64>) {
-    if (!tower_repack_backend()) {
-        return
-    }
-    for (l in range64(n_layer)) {
-        var wo = layer_w + l * layer_w_stride
-        for (w, sz in widths, sizes) {
-            repack_q8q8_weight(qblob, qscales, wo, w, sz / w)
-            wo += sz
-        }
-    }
+    tower_quantize_q8_laid(wscratch, served, qblob, qscales, wo, fp, rep)
 }
 
 //! The f32 twin of ``tower_stage_q8_zero_rows``: stage a ``[file_rows × width]`` GEMM into its
@@ -949,9 +1103,9 @@ def tower_read_conv_tap_major(m : GGUFMeta; b : array<uint8> | #; name : string;
     repack_conv_out_tap_in(raw, dst, off, nout, cin, k)
 }
 
-//! Per-op activation-quant calibration range: clamp(x, imin, imax) before
-//! the matmul, clamp the result to (omin, omax) after. ``active`` false = no sidecar scalars on
-//! disk, which means ±FLT_MAX — an identity clamp, so callers may skip the pass.
+//! Per-op activation-quant calibration range: clamp(x, imin, imax) before the matmul, the result to (omin, omax) after;
+//! ``active`` false = no sidecar scalars on disk (±FLT_MAX, an identity clamp callers may skip). Stored as its bytes in
+//! the `G4aLayer` image plane: `pad` declares the alignment gap, so no byte is left to what memory held.
 [safe_when_uninitialized]
 struct Clamp {
     imin : float = -NO_CLAMP
@@ -959,6 +1113,7 @@ struct Clamp {
     omin : float = -NO_CLAMP
     omax : float = NO_CLAMP
     active : bool = false
+    pad : uint8[3]
 }
 
 let NO_CLAMP = 3.4028235e38   //! an inactive ClippableLinear bound: the CPU chain skips the clamp, a GPU tower clamps to the float range
@@ -1137,28 +1292,30 @@ def geglu_quick_lut_rows(var h : array<float>; gate, up : array<float>; ff, npos
     }
 }
 
-//! Bake a tower's halfword GEMM twin off its staged f32 blob - the file's own bits (an f16
-//! source round-trips exactly; bf16 = the f32 word's top halfword). Whole-blob at the same
-//! element offsets; ride-along f32 regions clamp on the f16 form and the route never reads them.
+//! Tensor `name` stored as the lane's halfwords (BF16 where `bf16`, else F16) copied as stored into `wblob` at `wo`, its
+//! [rows][cols] laid at [pad_rows][pad_cols] with zero halfwords in the pad - the exact lane's GEMM as the file's own bits
 [arch(at="../ARCHITECTURE_IMAGE_GPU_PLANES.md#image-tower-twin-plane")]
-def tower_bake_half_twin(blob : array<float>; var wblob : array<uint16>; bf16 : bool) {
-    let n = long_length(blob)
-    if (long_length(wblob) < n) {
-        wblob |> reserve(n)
+def tower_put_halves(m : GGUFMeta; b : array<uint8> | #; name : string; var wblob : array<uint16>; wo, rows, cols, pad_rows, pad_cols : int64;
+                     bf16 : bool) {
+    let ti = gguf_find_tensor(m, name)
+    if (ti < 0 || m.tensors[ti].ggml_type != (bf16 ? GGML_TYPE_BF16 : GGML_TYPE_F16)) {
+        panic("tower_put_halves: '{name}' is not stored {bf16 ? "BF16" : "F16"} - the halfword lane takes a file whose GEMMs share that type")
     }
-    wblob |> resize(n)
-    unsafe {
-        if (bf16) {
-            let up = addr<uint const?>(blob[0])
-            var dp = addr(wblob[0])
-            for (i in range64(n)) {
-                dp[i] = uint16(up[i] >> 16u)
+    if (m.tensors[ti].n_elem != rows * cols || pad_rows < rows || pad_cols < cols || wo + pad_rows * pad_cols > long_length(wblob)) {
+        panic("tower_put_halves: '{name}' holds {m.tensors[ti].n_elem} halfwords, laid as [{rows}][{cols}] in [{pad_rows}][{pad_cols}] at {wo} of {long_length(wblob)}")
+    }
+    gguf_stream_tensor_raw(m, b, ti) $(p, _nbytes) {
+        unsafe {
+            let sp = reinterpret<uint16 const?>(p)
+            var dp = addr(wblob[wo])
+            for (r in range64(rows)) {
+                memcpy(dp + r * pad_cols, sp + r * cols, cols * 2l)
+                for (i in range64(cols, pad_cols)) {
+                    dp[r * pad_cols + i] = uint16(0)
+                }
             }
-        } else {
-            let sp = addr<float const?>(blob[0])
-            var dp = addr<float16?>(wblob[0])
-            for (i in range64(n)) {
-                dp[i] = float16(clamp(sp[i], -65504.0, 65504.0))
+            for (i in range64(rows * pad_cols, pad_rows * pad_cols)) {
+                dp[i] = uint16(0)
             }
         }
     }

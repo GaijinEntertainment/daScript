@@ -236,6 +236,7 @@ def private read_model(m : GGUFMeta; bytes : array<uint8> | #; q8 : bool) : RuSt
 
 //! Load a converted stress-context GGUF (`harness/convert_ru_stress.py`). A K-quant layer serves the
 //! file's own planes; an f32 layer its planes, or with `q8` Q8_0 quants minted at load.
+[arch(at = "../ARCHITECTURE_IMAGE_LEDGER.md#small-cpu-carriers")]
 def load_ru_stress(path : string; q8 : bool = false) : RuStressModel {
     var m = RuStressModel()
     let f = fopen(path, "rb")

@@ -62,12 +62,12 @@ struct Qwen3vTower {
     blk_bf16 : bool
     mm_bf16 : bool
     // q8: the 4·n_layer block GEMMs SERVE as Q8_0 planes (read-time transcode) and layer_w
-    // indexes qblob; the exact lane serves them as f32 in blob (the Metal tower / float-batch
-    // read). The FFN pair serves padded to ff_pad in BOTH lanes (n_ff is not 32-aligned).
+    // indexes qblob; the CPU's exact lane serves them as f32 in blob (a GPU home's: `wblob`'s
+    // halfwords). The FFN pair serves padded to ff_pad in BOTH lanes (n_ff is not 32-aligned).
     q8 : bool
     ff_pad : int64       // n_ff rounded up to 64 — the served FFN width, both lanes
     blob : PlaneF = PlaneF()
-    wblob : PlaneU16 = PlaneU16()   // empty since the f32 unification - kept for the meta/section shape
+    wblob : PlaneU16 = PlaneU16()   //! a GPU home's exact image of a halfword file: the block, merger and tap GEMMs as the file's halfwords (`blk_bf16` their family, `blob` holds none); empty otherwise
     qblob : PlaneI8 = PlaneI8()
     qscales : PlaneF = PlaneF()
     patch_w : int64      // [n_embd × patch_dim] f32 — W0 + W1 folded (stills eval both convs on one frame)
@@ -160,7 +160,7 @@ def finalize(var s : Qwen3vState) {
 }
 
 // serialize_image_meta(Qwen3vTower) covers 35 fields; image_map + image_bytes are deliberate
-// skips (the two planes are sections, not meta)
+// skips (the planes are sections, not meta)
 let private QWEN3V_META_FIELDS = 36 + 2
 
 def private serialize_image_meta(var arch : Archive; var t : Qwen3vTower) {
@@ -213,6 +213,7 @@ struct Qwen3vStaging {
     wblob : array<uint16>
     qblob : array<int8>       // q8 lane: the block GEMMs as Q8_0 (repacked for the active backend)
     qscales : array<float>
+    @exact_size qscales16 : array<uint16>   //!< a GPU flavor's q8 scales in their source form (`TowerSrc`), never in an image
     @exact_size dev : array<uint8>       //!< a GPU-flavored mint's device block (`TowerDevBuild`)
     @exact_size devplan : array<int64>   //!< ... and its plan
 }
@@ -238,6 +239,7 @@ def private register_qwen3v_image_tags {
     register_image_family_tag(QWEN3V_TAG, true)   // config-free: the exact lane's planes are the file's own, no box property shapes them
     register_image_family_tag(QWEN3V_TAG_Q8)
     register_tower_dev_tags(QWEN3V_TAG_Q8)
+    register_tower_dev_tags(QWEN3V_TAG)
 }
 
 // the lane policy follows the fastest GEMM path on the box: a serving GPU chain or the armed
@@ -249,7 +251,7 @@ var private g_q3v_gpu : Qwen3vGpuChainFn
 var private g_q3v_seat = GpuLaneSeat()
 
 //! The whole-chain seat ([init]): the fn runs the stem off the planes, the blocks, the tap mergers and the tail on the
-//! device, landing proj outputs in `s.ds_stash`/`s.ds_slice` (caller-sized) - false = decline, the CPU loop serves; `serves`
+//! device, landing proj outputs in `s.ds_stash`/`s.ds_slice` (caller-sized) - false = decline, the CPU loop serves a CPU image and a GPU image refuses by name; `serves`
 //! answers the knob so the encode skips the CPU im2col; `f32_lane` says whether the policy prefers the file's planes over the q8 image (true where the device's f32 tiles are its faster lane).
 def register_qwen3v_gpu(fn : Qwen3vGpuChainFn; serves : function<() : bool>; f32_lane : bool = true) {
     g_q3v_gpu = fn
@@ -345,8 +347,19 @@ def private q3v_verify_tensors(m : GGUFMeta; t : Qwen3vTower; gemm_sizes : array
     }
 }
 
-[unused_argument(woff)]   // the f32 unification left no wblob planes; the cursor stays for the stage's shape
-def private q3v_layout(var t : Qwen3vTower; var off : int64&; var woff : int64&; var qo : int64&) {
+//! `n` elements of an exact-lane GEMM at the cursor of its plane: `wblob`'s on the halfword lane (`half`), else `blob`'s
+def private q3v_gemm_at(half : bool; var off : int64&; var woff : int64&; n : int64) : int64 {
+    if (half) {
+        let at = woff
+        woff += n
+        return at
+    }
+    let at = off
+    off += n
+    return at
+}
+
+def private q3v_layout(var t : Qwen3vTower; half : bool; var off : int64&; var woff : int64&; var qo : int64&) {
     let d = t.n_embd
     let ffs = t.ff_pad   // the served FFN width, BOTH lanes: %64 fits Metal tiles, %32 quantizes
     t.patch_w = off; off += t.patch_dim * d
@@ -354,9 +367,9 @@ def private q3v_layout(var t : Qwen3vTower; var off : int64&; var woff : int64&;
     t.pos_w = off; off += t.pos_side * t.pos_side * d
     t.post_ln_w = off; off += d
     t.post_ln_b = off; off += d
-    t.mm0_w = off; off += 16l * d * d   // merger/tap GEMMs stage f32-in-blob like the blocks
+    t.mm0_w = q3v_gemm_at(half, off, woff, 16l * d * d)   // merger/tap GEMMs stage on the blocks' exact plane
     t.mm0_b = off; off += 4l * d
-    t.mm2_w = off; off += 4l * d * t.proj_dim
+    t.mm2_w = q3v_gemm_at(half, off, woff, 4l * d * t.proj_dim)
     t.mm2_b = off; off += t.proj_dim
     t.layer_f_stride = 4l * d + 3l * d + d + t.ff_pad + d   // the up-bias slot is ff_pad both lanes (zero tail)
     t.layer_f = off; off += t.n_layer * t.layer_f_stride
@@ -365,24 +378,22 @@ def private q3v_layout(var t : Qwen3vTower; var off : int64&; var woff : int64&;
         t.layer_w = qo
         qo += t.n_layer * t.layer_w_stride
     } else {
-        // f32-in-blob whatever the file dtype — the Metal tower / float-batch read f32 planes
-        t.layer_w = off
-        off += t.n_layer * t.layer_w_stride
+        t.layer_w = q3v_gemm_at(half, off, woff, t.n_layer * t.layer_w_stride)
     }
     if (t.n_deepstack > 0l) {
         t.ds_f_stride = 12l * d + t.proj_dim
         t.ds_f = off; off += t.n_deepstack * t.ds_f_stride
         t.ds_w_stride = 16l * d * d + 4l * d * t.proj_dim
-        t.ds_w = off
-        off += t.n_deepstack * t.ds_w_stride
+        t.ds_w = q3v_gemm_at(half, off, woff, t.n_deepstack * t.ds_w_stride)
     }
 }
 
 // gemm_sizes here are the SERVED sizes (the q8 lane's FFN pair at ff_pad); the file expectations
 // were checked with the file's own sizes in q3v_verify_tensors
-def private q3v_read_planes(m : GGUFMeta; bytes : array<uint8> | #; var st : Qwen3vStaging; gemm_sizes : array<int64>) {
+def private q3v_read_planes(m : GGUFMeta; bytes : array<uint8> | #; var st : Qwen3vStaging; gemm_sizes : array<int64>; half : bool) {
     let d = st.t.n_embd
     let ff = st.t.n_ff
+    let rep = st.t.q8 && tower_repack_backend()   //! each block GEMM laid once in the CPU backend's interleave
     var wscratch : array<float>   // the q8 transcode's f32 staging, one GEMM at a time
     var rowscratch : array<float>   // the down GEMM's unpadded file rows ahead of the expand
     tower_read_conv_pair_folded(m, bytes, "v.patch_embd.weight", st.blob, st.t.patch_w, st.t.patch_dim * d)
@@ -390,9 +401,9 @@ def private q3v_read_planes(m : GGUFMeta; bytes : array<uint8> | #; var st : Qwe
     gguf_read_tensor_f32(m, bytes, "v.position_embd.weight", st.blob, st.t.pos_w, st.t.pos_side * st.t.pos_side * d)
     gguf_read_tensor_f32(m, bytes, "v.post_ln.weight", st.blob, st.t.post_ln_w, d)
     gguf_read_tensor_f32(m, bytes, "v.post_ln.bias", st.blob, st.t.post_ln_b, d)
-    gguf_read_tensor_f32(m, bytes, "mm.0.weight", st.blob, st.t.mm0_w, 16l * d * d)
+    q3v_read_gemm(m, bytes, "mm.0.weight", st, half, st.t.mm0_w, 16l * d * d)
     gguf_read_tensor_f32(m, bytes, "mm.0.bias", st.blob, st.t.mm0_b, 4l * d)
-    gguf_read_tensor_f32(m, bytes, "mm.2.weight", st.blob, st.t.mm2_w, 4l * d * st.t.proj_dim)
+    q3v_read_gemm(m, bytes, "mm.2.weight", st, half, st.t.mm2_w, 4l * d * st.t.proj_dim)
     gguf_read_tensor_f32(m, bytes, "mm.2.bias", st.blob, st.t.mm2_b, st.t.proj_dim)
     for (k in range64(st.t.n_deepstack)) {
         let dl = qwen3v_tap_layer(st.t, k)
@@ -403,8 +414,8 @@ def private q3v_read_planes(m : GGUFMeta; bytes : array<uint8> | #; var st : Qwe
         gguf_read_tensor_f32(m, bytes, "{p}.fc1.bias", st.blob, dfo, 4l * d); dfo += 4l * d
         gguf_read_tensor_f32(m, bytes, "{p}.fc2.bias", st.blob, dfo, st.t.proj_dim)
         let dwo = st.t.ds_w + k * st.t.ds_w_stride
-        gguf_read_tensor_f32(m, bytes, "{p}.fc1.weight", st.blob, dwo, 16l * d * d)
-        gguf_read_tensor_f32(m, bytes, "{p}.fc2.weight", st.blob, dwo + 16l * d * d, 4l * d * st.t.proj_dim)
+        q3v_read_gemm(m, bytes, "{p}.fc1.weight", st, half, dwo, 16l * d * d)
+        q3v_read_gemm(m, bytes, "{p}.fc2.weight", st, half, dwo + 16l * d * d, 4l * d * st.t.proj_dim)
     }
     for (l in range64(st.t.n_layer)) {
         let p = "v.blk.{l}"
@@ -422,20 +433,16 @@ def private q3v_read_planes(m : GGUFMeta; bytes : array<uint8> | #; var st : Qwe
         var wo = st.t.layer_w + l * st.t.layer_w_stride
         for (g in range64(QWEN3V_GEMMS)) {
             let wname = "{p}.{Q3V_BLK_GEMM_NAMES[g]}.weight"
-            if (!st.t.q8) {
-                if (g == QWEN3V_GEMM_UP) {
-                    tower_stage_f32_zero_rows(m, bytes, wname, st.blob, wo, ff, st.t.ff_pad, d)
-                } elif (g == QWEN3V_GEMM_DOWN) {
-                    tower_stage_f32_pad_cols(m, bytes, wname, st.blob, rowscratch, wo, d, ff, st.t.ff_pad)
-                } else {
-                    gguf_read_tensor_f32(m, bytes, wname, st.blob, wo, gemm_sizes[g])
-                }
+            if (half) {
+                q3v_put_halves(m, bytes, wname, st, g, wo, gemm_sizes[g])
+            } elif (!st.t.q8) {
+                q3v_stage_gemm_f32(m, bytes, wname, st.t, g, st.blob, rowscratch, wo, gemm_sizes[g])
             } elif (g == QWEN3V_GEMM_UP) {
-                tower_stage_q8_zero_rows(m, bytes, wname, st.qblob, st.qscales, wscratch, wo, ff, st.t.ff_pad, d, "dasLLAMA qwen3v q8")
+                tower_stage_q8_zero_rows(m, bytes, wname, st.qblob, st.qscales, wscratch, wo, ff, st.t.ff_pad, d, rep, "dasLLAMA qwen3v q8")
             } elif (g == QWEN3V_GEMM_DOWN) {
-                tower_stage_q8_pad_cols(m, bytes, wname, st.qblob, st.qscales, wscratch, rowscratch, wo, d, ff, st.t.ff_pad, "dasLLAMA qwen3v q8")
+                tower_stage_q8_pad_cols(m, bytes, wname, st.qblob, st.qscales, wscratch, rowscratch, wo, d, ff, st.t.ff_pad, rep, "dasLLAMA qwen3v q8")
             } else {
-                tower_read_gemm_q8(m, bytes, wname, st.qblob, st.qscales, wscratch, wo, gemm_sizes[g], "dasLLAMA qwen3v q8")
+                tower_read_gemm_q8_laid(m, bytes, wname, st.qblob, st.qscales, wscratch, wo, d, gemm_sizes[g], rep, "dasLLAMA qwen3v q8")
             }
             wo += gemm_sizes[g]
         }
@@ -444,13 +451,38 @@ def private q3v_read_planes(m : GGUFMeta; bytes : array<uint8> | #; var st : Qwe
     delete rowscratch
 }
 
-def private q3v_repack_all(var st : Qwen3vStaging; gemm_sizes : array<int64>) {
-    if (!st.t.q8) {
-        return
+//! exact-lane block GEMM `g` (`name`) as f32 into `dst` at `wo`, the FFN pair at its padded width
+def private q3v_stage_gemm_f32(m : GGUFMeta; bytes : array<uint8> | #; name : string; t : Qwen3vTower; g : int64; var dst : array<float>;
+                               @scratch var rowscratch : array<float>; wo, n : int64) {
+    if (g == QWEN3V_GEMM_UP) {
+        tower_stage_f32_zero_rows(m, bytes, name, dst, wo, t.n_ff, t.ff_pad, t.n_embd)
+    } elif (g == QWEN3V_GEMM_DOWN) {
+        tower_stage_f32_pad_cols(m, bytes, name, dst, rowscratch, wo, t.n_embd, t.n_ff, t.ff_pad)
+    } else {
+        gguf_read_tensor_f32(m, bytes, name, dst, wo, n)
     }
+}
+
+//! exact-lane block GEMM `g` (`name`, `n` served elements) as the file's halfwords into `wblob` at `wo`, the FFN pair at its
+//! padded width (`tower_put_halves`)
+def private q3v_put_halves(m : GGUFMeta; bytes : array<uint8> | #; name : string; var st : Qwen3vStaging; g, wo, n : int64) {
     let d = st.t.n_embd
-    let widths <- [ d, d, d, st.t.ff_pad ]   // qkv o up down: the input width of each
-    tower_repack_q8_blocks(st.qblob, st.qscales, st.t.layer_w, st.t.layer_w_stride, st.t.n_layer, widths, gemm_sizes)
+    if (g == QWEN3V_GEMM_UP) {
+        tower_put_halves(m, bytes, name, st.wblob, wo, st.t.n_ff, d, st.t.ff_pad, d, st.t.blk_bf16)
+    } elif (g == QWEN3V_GEMM_DOWN) {
+        tower_put_halves(m, bytes, name, st.wblob, wo, d, st.t.n_ff, d, st.t.ff_pad, st.t.blk_bf16)
+    } else {
+        tower_put_halves(m, bytes, name, st.wblob, wo, 1l, n, 1l, n, st.t.blk_bf16)
+    }
+}
+
+//! an exact-lane merger or tap GEMM `name` (`n` elements) onto its plane at `wo`: the file's halfwords into `wblob` on the halfword lane, else f32 in `blob`
+def private q3v_read_gemm(m : GGUFMeta; bytes : array<uint8> | #; name : string; var st : Qwen3vStaging; half : bool; wo, n : int64) {
+    if (half) {
+        tower_put_halves(m, bytes, name, st.wblob, wo, 1l, n, 1l, n, st.t.blk_bf16)
+    } else {
+        gguf_read_tensor_f32(m, bytes, name, st.blob, wo, n)
+    }
 }
 
 // collect the deepstack tap layers from the TENSOR list, never the metadata (is_deepstack_layers
@@ -535,19 +567,18 @@ def stage_qwen3v_tower(path : string) : Qwen3vStaging {
         let file_sizes <- q3v_gemm_sizes(d, st.t.n_ff)
         q3v_verify_tensors(m, st.t, file_sizes)
         let serve_sizes <- q3v_gemm_sizes(d, st.t.ff_pad)   // both lanes pad the FFN pair
+        let half = (!st.t.q8 && tower_exact_halves(tower_staging_dev(), "qwen3v") && (!st.t.blk_bf16 || st.t.n_deepstack == 0l)
+            && q3v_gemm_types_uniform(m, st.t, st.t.blk_bf16 ? GGML_TYPE_BF16 : GGML_TYPE_F16))
         var off = 0l
         var woff = 0l
         var qo = 0l
-        q3v_layout(st.t, off, woff, qo)
+        q3v_layout(st.t, half, off, woff, qo)
         st.blob |> reserve_resize(off)
         st.wblob |> reserve_resize(woff)
         st.qblob |> reserve_resize(qo)
         st.qscales |> reserve_resize(qo / 32l)
-        q3v_read_planes(m, bytes, st, serve_sizes)
-        q3v_repack_all(st, serve_sizes)
-        if (!st.t.q8 && q3v_gemm_types_uniform(m, st.t, st.t.blk_bf16 ? GGML_TYPE_BF16 : GGML_TYPE_F16)) {
-            q3v_bake_half_twin(st, st.t.blk_bf16)
-        }
+        q3v_read_planes(m, bytes, st, serve_sizes, half)
+        tower_stage_scales_src(st.qscales, st.qscales16)
     }
     fclose(f)
     return <- st
@@ -577,13 +608,6 @@ def private q3v_gemm_types_uniform(m : GGUFMeta; t : Qwen3vTower; gt : int) : bo
     return true
 }
 
-//! The exact lane's halfword GEMM twin ([[tower_bake_half_twin]]): plane absence IS the
-//! ineligibility flag (mixed/f32/q8), and `blk_bf16` names the format the route dispatches.
-[arch(at="../ARCHITECTURE_IMAGE_GPU_PLANES.md#image-tower-twin-plane")]
-def private q3v_bake_half_twin(var st : Qwen3vStaging; bf16 : bool) {
-    tower_bake_half_twin(st.blob, st.wblob, bf16)
-}
-
 //! Load the qwen3v tower, image-backed (`dasllama_gemma4v`'s load shape: a prepared `.dlim`
 //! maps and every plane borrows; missing or stale, one is minted from the source mmproj).
 def load_qwen3v_tower(path : string) : Qwen3vTower {
@@ -596,9 +620,9 @@ def load_qwen3v_tower(path : string) : Qwen3vTower {
     } else {
         q3v_announce_lane()
     }
-    let dev = path |> ends_with(".dlim") ? TowerDev.none : tower_dev_flavor(g_qwen3v_flavor, tag == QWEN3V_TAG_Q8)
+    let dev = tower_load_dev(g_qwen3v_flavor, tag == QWEN3V_TAG_Q8, path)
     if (dev != TowerDev.none) {
-        return <- load_staged_image_dev(path, tag, "qwen3v-tower", "source mmproj gguf", type<Qwen3vTower>, dev, g_qwen3v_flavor.bake, QWEN3V_DEV_CONSUMED) {
+        return <- load_staged_image_src(path, tag, "qwen3v-tower", "source mmproj gguf", type<Qwen3vTower>, dev, g_qwen3v_flavor.bake, QWEN3V_DEV_CONSUMED) {
             return <- stage_qwen3v_tower(path)
         }
     }
@@ -610,16 +634,16 @@ def load_qwen3v_tower(path : string) : Qwen3vTower {
 }
 
 //! A GPU driver's qwen3v flavor (`#tower-dev-block`): the backend whose image it mints, whether its chain serves a lane, and
-//! the bake that converts a CPU-form tower into the driver's device block
+//! the bake that writes the driver's device block off the image's planes and the GEMMs' source form (`TowerSrc`)
 [tower_flavor(family = "qwen3v", model = "Qwen3vTower")]
 struct Qwen3vFlavor {}
 
-let private QWEN3V_DEV_CONSUMED <- ["qblob", "qscales"]   //! the planes a qwen3v bake converts: a GPU flavor carries their device forms instead
+let private QWEN3V_DEV_CONSUMED <- ["qblob", "qscales16"]   //! the planes a qwen3v bake converts: a GPU flavor carries their device forms instead
 
 //! Mint a served tower from a staged read WITHOUT touching disk — the off-rail control for suites.
-//! `dev` names the GPU flavor (the staging read under `with_tower_dev_staging(dev)`), `none` the CPU image (`tower_mint_flavor`).
+//! `dev` names the GPU flavor (the staging read under `with_tower_dev_staging(dev)`), `none` the CPU image (`tower_mint_flavor_src`).
 def mint_qwen3v_tower(var st : Qwen3vStaging; var out : Qwen3vTower; dev : TowerDev = TowerDev.none) {
-    tower_mint_flavor(st, out, st.t.q8 ? QWEN3V_TAG_Q8 : QWEN3V_TAG, "qwen3v-tower", dev, g_qwen3v_flavor, QWEN3V_DEV_CONSUMED)
+    tower_mint_flavor_src(st, out, st.t.q8 ? QWEN3V_TAG_Q8 : QWEN3V_TAG, "qwen3v-tower", dev, g_qwen3v_flavor, QWEN3V_DEV_CONSUMED)
 }
 
 // the bind walk skips a missing section silently, so the flag=>plane invariant must be checked

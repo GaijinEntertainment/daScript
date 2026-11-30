@@ -21,7 +21,7 @@ require dasllama/dasllama_plane public
 require dasllama/dasllama_asr_types public
 require dasllama/dasllama_audio
 require dasllama/dasllama_tower
-require dasllama/dasllama_tower_image   // tower_dev_image: the GPU-flavored image of a CPU-form model
+require dasllama/dasllama_tower_image   // tower_kq_seat_src: a GPU flavor's GEMMs in their source form
 require dasllama/dasllama_tower_flavor   // [tower_flavor]: the family's GPU flavor seat
 require dasllama/dasllama_load   // kq_tag: the one mapping a plane's disk type takes to the format it serves in
 require dasllama/dasllama_convert
@@ -217,6 +217,7 @@ enum GigaamPlane {
     wblob   //!< the carrier's f16 halfwords: the block GEMMs, the depthwise taps (permuted tap-major), an f16 CTC head
     q8      //!< the block GEMMs quantized to Q8_0 into ``qblob``, their scales at ``off / 32`` in ``qscales``; on the kq lane a Q8_0 GEMM's own blocks, moved exactly
     kq      //!< the kq lane's K-quant GEMMs: a tensor's superblocks transcoded into ``kq`` at the byte offset ``off``, its scales into ``ks`` at ``soff``
+    rows    //!< a discrete staging's front convs (`tower_rows_discrete`), tap-major into ``devrows``: the f16 slab's source, never in an image
 }
 
 //! One tensor's place in a GigaAM plane - the plan the held staging and the streamed mint both replay.
@@ -240,6 +241,7 @@ struct GigaamPlan {
     jobs : array<GigaamFillJob>
     blob_n : int64
     wblob_n : int64
+    rows_n : int64
     q8_n : int64
     kq_n : int64
     ks_n : int64
@@ -265,6 +267,7 @@ struct GigaamStaging {
     @exact_size rnnt_jw : array<uint16>
     @exact_size dev : array<uint8>          //!< a GPU-flavored mint's device block (`TowerDevBuild`)
     @exact_size devplan : array<int64>      //!< ... and its plan
+    @exact_size devrows : array<float>      //!< a discrete staging's two front convs, c0 then c2 (`GigaamPlane.rows`), never in an image
     src : string
     plan : GigaamPlan = GigaamPlan()
 }
@@ -543,9 +546,9 @@ def private gg_read_hparams(m : GGUFMeta; b : array<uint8> | #; var e : GigaamMo
     }
 }
 
-//! Every weight tensor's job on the lane, its offset set in the served model ``e``: the f32 plane laid out front convs,
-//! then the blocks' aux rows, then (where no other plane takes them) the block GEMMs, then the head; the halfword plane the
-//! block GEMMs where they are f16, then the depthwise taps where they are f16, then an f16 CTC head's padded rows.
+//! Every weight tensor's job on the lane, its offset set in ``e``: the f32 plane the front convs (a discrete staging's in ``devrows``),
+//! the blocks' aux rows, the block GEMMs where no other plane takes them, the head; the halfword plane the f16 block GEMMs, the
+//! f16 depthwise taps, an f16 CTC head's padded rows.
 [arch(at="../ARCHITECTURE_MEDIA_ASR.md#gigaam-planes")]
 def private gg_plan(m : GGUFMeta; var e : GigaamModel; q8, kq : bool) : GigaamPlan {
     var p = GigaamPlan()
@@ -558,9 +561,13 @@ def private gg_plan(m : GGUFMeta; var e : GigaamModel; q8, kq : bool) : GigaamPl
     e.gemm_f16 = gplane == GigaamPlane.wblob
     e.dw_f16 = gg_dw_f16(m, e.n_layer)
     var ao = 0l
-    e.c0_w = gg_take(ao, nch * ks * e.n_mel)
+    var ro = 0l
+    let fr = tower_rows_discrete() ? GigaamPlane.rows : GigaamPlane.blob
+    let c0_at = fr == GigaamPlane.rows ? gg_take(ro, nch * ks * e.n_mel) : gg_take(ao, nch * ks * e.n_mel)
+    e.c0_w = fr == GigaamPlane.rows ? -1l : c0_at
     e.c0_b = gg_take(ao, nch)
-    e.c2_w = gg_take(ao, d * ks * nch)
+    let c2_at = fr == GigaamPlane.rows ? gg_take(ro, d * ks * nch) : gg_take(ao, d * ks * nch)
+    e.c2_w = fr == GigaamPlane.rows ? -1l : c2_at
     e.c2_b = gg_take(ao, d)
     e.aux_stride = gg_aux_stride(d, ff, nk, !e.dw_f16)
     e.aux_off = gg_take(ao, e.n_layer * e.aux_stride)
@@ -584,11 +591,12 @@ def private gg_plan(m : GGUFMeta; var e : GigaamModel; q8, kq : bool) : GigaamPl
     }
     p.blob_n = ao
     p.wblob_n = hw
+    p.rows_n = ro
     p.q8_n = gplane == GigaamPlane.q8 ? gemm_n : 0l
     let fb = GigaamPlane.blob
-    gg_conv_job(p, m, "encoder.pre.conv.0.weight", fb, e.c0_w, nch, e.n_mel, ks)
+    gg_conv_job(p, m, "encoder.pre.conv.0.weight", fr, c0_at, nch, e.n_mel, ks)
     gg_job(p, m, "encoder.pre.conv.0.bias", fb, e.c0_b, nch)
-    gg_conv_job(p, m, "encoder.pre.conv.2.weight", fb, e.c2_w, d, nch, ks)
+    gg_conv_job(p, m, "encoder.pre.conv.2.weight", fr, c2_at, d, nch, ks)
     gg_job(p, m, "encoder.pre.conv.2.bias", fb, e.c2_b, d)
     let shapes <- gg_gemm_shapes(d, ff)
     var cur = TowerKqCursor()
@@ -670,7 +678,7 @@ def private gg_kq_gemm_jobs(var p : GigaamPlan; m : GGUFMeta; lp : string; shape
 //! one job's tensor into its plane's array at `at` (a K-quant job's scales at `scale_at`), every quantized region repacked where `rep`
 def private gg_fill(m : GGUFMeta; b : array<uint8> | #; j : GigaamFillJob; at, scale_at : int64; rep : GgRepack; var blob : array<float>;
                     var wblob : array<uint16>; var qblob : array<int8>; var qscales : array<float>; var kq, ks : array<uint8>;
-                    @scratch var wscratch : array<float>) {
+                    var rows : array<float>; @scratch var wscratch : array<float>) {
     if (j.plane == GigaamPlane.wblob && j.conv_out != 0l) {
         gg_conv_f16_tap_major(m, b, j, wblob, at)
     } elif (j.plane == GigaamPlane.wblob) {
@@ -683,10 +691,9 @@ def private gg_fill(m : GGUFMeta; b : array<uint8> | #; j : GigaamFillJob; at, s
         let seat = TowerGemmSeat(fmt = kq_fmt_of_slot(j.fmt), qoff = at, soff = j.plane == GigaamPlane.kq ? scale_at : at / KQ_B32_ELEMS)
         tower_kq_seat_fill(m, b, j.name, seat, j.width, j.n, rep.q8, rep.kq, qblob, qscales, kq, ks, wscratch, GG_WHO)
     } elif (j.plane == GigaamPlane.q8) {
-        tower_read_gemm_q8(m, b, j.name, qblob, qscales, wscratch, at, j.n, GG_WHO)
-        if (rep.q8) {
-            repack_q8q8_weight(qblob, qscales, at, j.width, j.n / j.width)
-        }
+        tower_read_gemm_q8_laid(m, b, j.name, qblob, qscales, wscratch, at, j.width, j.n, rep.q8, GG_WHO)
+    } elif (j.plane == GigaamPlane.rows) {
+        tower_read_conv_tap_major(m, b, j.name, rows, at, j.conv_out, j.conv_in, j.conv_k, GIGAAM_ARCH)
     } elif (j.conv_out != 0l) {
         tower_read_conv_tap_major(m, b, j.name, blob, at, j.conv_out, j.conv_in, j.conv_k, GIGAAM_ARCH)
     } else {
@@ -781,7 +788,7 @@ def private gg_stream_plane(m : GGUFMeta; b : array<uint8> | #; plan : GigaamPla
             ensure_length(q8s, j.n)
             ensure_length(qss, j.n / KQ_B32_ELEMS)
         }
-        gg_fill(m, b, j, 0l, 0l, rep, f32s, halves, q8s, qss, kqs, kss, wscratch)
+        gg_fill(m, b, j, 0l, 0l, rep, f32s, halves, q8s, qss, kqs, kss, f32s, wscratch)
         unsafe {
             if (plane == GigaamPlane.wblob) {
                 w_append(w, addr<void?>(halves[0]), uint64(span.bytes))
@@ -910,6 +917,7 @@ def private gg_hold_planes(m : GGUFMeta; b : array<uint8> | #; var st : GigaamSt
     st.kq |> resize(st.plan.kq_n)
     st.ks |> reserve(st.plan.ks_n)
     st.ks |> resize(st.plan.ks_n)
+    st.devrows |> reserve_resize(st.plan.rows_n)
     var @scratch @exact_size wscratch : array<float>
     for (j in st.plan.jobs) {
         if (j.dec) {
@@ -918,7 +926,7 @@ def private gg_hold_planes(m : GGUFMeta; b : array<uint8> | #; var st : GigaamSt
             }
             continue
         }
-        gg_fill(m, b, j, j.off, j.soff, rep, st.blob, st.wblob, st.qblob, st.qscales, st.kq, st.ks, wscratch)
+        gg_fill(m, b, j, j.off, j.soff, rep, st.blob, st.wblob, st.qblob, st.qscales, st.kq, st.ks, st.devrows, wscratch)
     }
     delete wscratch
 }
@@ -945,7 +953,7 @@ def gigaam_lane_tag(path : string; q8, pinned : bool) : string {
         if (pinned && tag != want && !(tag |> starts_with("{want}-"))) {
             panic("{GG_WHO}: '{path}' is an image of the {tag} lane, and the load pins the {want} lane - load the source model, or that lane's image")
         }
-        return tag
+        return image_tag_lane(tag)
     }
     var kq = false
     if (!pinned) {
@@ -1006,14 +1014,15 @@ def gigaam_kq_members(m : GigaamModel) : string {
 //! as held, one it leaves empty streams off ``st.src`` one tensor at a time. True only when the file was written.
 [arch(at="../ARCHITECTURE_MEDIA_ASR.md#gigaam-planes")]
 def private gg_mint(var st : GigaamStaging; var out : GigaamModel; img : string) : bool {
-    let tag = gigaam_image_tag(st.e.q8, st.e.kq_lane)
+    let tag = tower_dev_tag(gigaam_image_tag(st.e.q8, st.e.kq_lane), st.e.dev_backend)
     let rep = gg_select_repack(st.e)
     var plan : GigaamPlan
     plan := st.plan
+    let cpu = st.e.dev_backend == TowerDev.none   // a GPU flavor's block GEMMs live in its device block alone
     let s_blob = empty(st.blob) && plan.blob_n > 0l
     let s_wblob = empty(st.wblob) && plan.wblob_n > 0l
-    let s_q8 = empty(st.qblob) && plan.q8_n > 0l
-    let s_kq = empty(st.kq) && plan.kq_n > 0l
+    let s_q8 = cpu && empty(st.qblob) && plan.q8_n > 0l
+    let s_kq = cpu && empty(st.kq) && plan.kq_n > 0l
     var extra = 0ul
     extra += s_blob ? section_bytes(gg_plane_total(plan, GigaamPlane.blob, false)) : 0ul
     extra += s_wblob ? section_bytes(gg_plane_total(plan, GigaamPlane.wblob, false)) : 0ul
@@ -1046,17 +1055,34 @@ def private gg_mint(var st : GigaamStaging; var out : GigaamModel; img : string)
 [tower_flavor(family = "gigaam", model = "GigaamModel", lane = "model")]
 struct GigaamFlavor {}
 
-let private GIGAAM_DEV_CONSUMED <- ["qblob", "qscales", "kq", "ks", "gemm_seats"]   //! the planes a GigaAM bake converts: a GPU flavor carries their device forms instead
-
-//! The device flavor a load of a carrier with meta `e` takes: the registered driver's where its knob is on and its chain serves
-//! the carrier, else `none` - the CPU image
+//! The device flavor a load of a carrier with meta `e` takes: the registered driver's where its chain serves the carrier, else
+//! `none` - the CPU image; a home its flavor picks whose encoder seat or device decode says no fails the load by name
 def gigaam_dev_flavor(e : GigaamModel) : TowerDev {
-    return TowerDev.none if (!gigaam_gpu_serves() || !rnnt_gpu_projects(RnntEnc()))
-    return tower_dev_flavor(g_gigaam_flavor, e)
+    let dev = tower_dev_flavor(g_gigaam_flavor, e)
+    return dev if (dev == TowerDev.none || (gigaam_gpu_serves() && rnnt_gpu_projects(RnntEnc())))
+    tower_flavor_fails(dev, "gigaam", gigaam_gpu_serves() ? "its device decode does not take the RNNT head" : "its encoder seat does not serve")
+    return TowerDev.none
 }
 
-//! the lane flags a lane's tag names - the meta a flavor's `serves` reads before the staging exists
-def private gg_lane_meta(lane : string; gemm_f16 : bool) : GigaamModel => GigaamModel(q8 = lane == "gigaam-q8", kq_lane = lane == GIGAAM_KQ_TAG, gemm_f16 = gemm_f16)
+//! the lane flags a lane's tag names and the head's form - the meta a flavor's `serves` reads before the staging exists
+def private gg_lane_meta(lane : string; gemm_f16, ctc_f16 : bool) : GigaamModel
+    => GigaamModel(q8 = lane == "gigaam-q8", kq_lane = lane == GIGAAM_KQ_TAG, gemm_f16 = gemm_f16, ctc_f16 = ctc_f16)
+
+//! the carrier at `path` stores its CTC head F16 - rows every lane serves as the carrier's halfwords (`ctc_f16`)
+def private gg_carrier_ctc_f16(path : string) : bool {
+    var f16 = false
+    gguf_header_read(path) $(m; _bytes) {
+        f16 = gguf_find_tensor(m, "head.ctc.weight") >= 0 && gguf_tensor_type(m, "head.ctc.weight") == GGML_TYPE_F16
+    }
+    return f16
+}
+
+//! a loaded image's F16 CTC head on a GPU home: the home's halfword gate asked at the load, ahead of the first clip
+def private gg_ctc_half_open(m : GigaamModel) {
+    if (m.ctc_f16) {
+        tower_dlim_half_open(m.dev_backend, "gigaam")
+    }
+}
 
 //! every block GEMM of the carrier at `path` is F16 - the exact lane's halfword planes a GPU chain reads; a widened K-quant
 //! carrier's exact lane is f32
@@ -1077,15 +1103,136 @@ def gigaam_gpu_lane_planes(e : GigaamModel) : bool => e.q8 || e.kq_lane || e.gem
 //! that image (`#tower-dev-block`)
 def private gg_cpu_refuse(m : GigaamModel; stage : string) => tower_cpu_refuse(m, GG_WHO, stage)
 
+//! A GPU flavor's mint (`#tower-dev-block`): the planes the image serves as stored held off the source, the block GEMMs read once
+//! into their source form (`TowerSrc`), the driver's bake writing its device block from both, then the image of the planes and
+//! the block - no CPU-form model is built. True only where the FILE was written.
 [cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
 def private gg_mint_gpu(var st : GigaamStaging; var out : GigaamModel; img : string; dev : TowerDev) : bool {
-    var cpu = GigaamModel()
+    var @exact_size q : array<int8>
+    var @exact_size s16 : array<uint16>
+    var @exact_size kq : array<uint8>
+    var @exact_size ks : array<uint8>
+    var @exact_size rows : array<float>
     with_tower_dev_staging(dev) {
-        gg_mint(st, cpu, "")
+        if (empty(st.blob)) {
+            gg_hold_source(st, q, s16, kq, ks)
+        } else {
+            gg_take_held(st, q, s16, kq, ks)
+        }
+        gg_ctc_rows(st, rows)
+        if (st.plan.rows_n > 0l) {   //! a discrete staging: the front convs are the rows its slab is baked from
+            delete rows
+            rows <- st.devrows
+        }
     }
-    let tag = tower_dev_tag(gigaam_image_tag(cpu.q8, cpu.kq_lane), dev)
-    var gst = GigaamStaging(src = st.src)
-    return tower_dev_image(cpu, gst, out, img, tag, dev, g_gigaam_flavor.bake, GIGAAM_DEV_CONSUMED, GG_WHO)
+    var inscope view <- gg_served_view(st)
+    var inscope b : TowerDevBuild
+    var src = TowerSrc()
+    plane_view(src.q, q)
+    plane_view(src.s16, s16)
+    plane_view(src.kq, kq)
+    plane_view(src.ks, ks)
+    plane_view(src.rows, rows)
+    if (!invoke(g_gigaam_flavor.bake, view, src, b)) {
+        panic("{GG_WHO}: the {dev} driver could not bake the model - its chain declined a model the load handed it")
+    }
+    delete q
+    delete s16
+    delete kq
+    delete ks
+    delete rows
+    st.e.dev_backend = dev
+    st.dev <- b.blob
+    st.devplan <- b.plan
+    delete st.gemm_seats
+    var wrote = false
+    with_tower_dev_staging(dev) {
+        wrote = gg_mint(st, out, img)
+    }
+    return wrote
+}
+
+//! A Metal staging's f32 CTC head (`tower_rows_piece_only`): its weights then bias, the blob's tail, moved into `rows` - the
+//! head piece's source - and cut off the blob, `ctc_w` / `ctc_b` -1; every other staging keeps the head in the blob
+def private gg_ctc_rows(var st : GigaamStaging; var rows : array<float>) {
+    return if (!tower_rows_piece_only() || st.e.head != GigaamHead.ctc || st.e.ctc_f16)
+    let nc = st.e.n_classes
+    if (st.e.ctc_b != st.e.ctc_w + nc * st.e.d_model) {
+        panic("{GG_WHO}: the f32 CTC head's bias does not follow its weights - the Metal staging cannot cut them into its piece")
+    }
+    tower_tail_rows_cut(st.blob, st.e.ctc_w, nc * st.e.d_model + nc, rows, "{GG_WHO} f32 CTC head")
+    st.plan.blob_n = st.e.ctc_w
+    st.e.ctc_w = -1l
+    st.e.ctc_b = -1l
+}
+
+//! A GPU flavor's planes off the source: the planes the image serves as stored into the staging's arrays, the block GEMMs into
+//! their source form - `q` / `s16` the Q8_0 rows (the file's blocks, or quantized once), `kq` / `ks` the K-quant superblocks in disk order
+def private gg_hold_source(var st : GigaamStaging; var q : array<int8>; var s16 : array<uint16>; var kq, ks : array<uint8>) {
+    let f = fopen(st.src, "rb")
+    if (f == null) {
+        panic("{GG_WHO}: cannot open model '{st.src}'")
+    }
+    let rep = gg_select_repack(st.e)
+    assert(!rep.q8 && !rep.kq, "a GPU flavor's staging lays no plane for the CPU backend")
+    st.blob |> reserve_resize(st.plan.blob_n)
+    st.wblob |> reserve_resize(st.plan.wblob_n)
+    q |> reserve_resize(st.plan.q8_n)
+    s16 |> reserve_resize(st.plan.q8_n / KQ_B32_ELEMS)
+    kq |> reserve_resize(st.plan.kq_n)
+    ks |> reserve_resize(st.plan.ks_n)
+    st.devrows |> reserve_resize(st.plan.rows_n)
+    fmap(f) $(var bytes : array<uint8>#) {
+        var inscope m <- parse_gguf_meta(bytes)
+        var @scratch @exact_size wscratch : array<float>
+        var @scratch @exact_size sscratch : array<float>
+        var @scratch @exact_size no_qs : array<float>
+        for (j in st.plan.jobs) {
+            if (j.dec) {
+                for (v, i in st.plan.dec_wf, count()) {
+                    st.blob[j.off + int64(i)] = v
+                }
+            } elif (j.plane == GigaamPlane.kq || (j.plane == GigaamPlane.q8 && j.fmt >= 0)) {
+                let seat = TowerGemmSeat(fmt = kq_fmt_of_slot(j.fmt), qoff = j.off, soff = j.plane == GigaamPlane.kq ? j.soff : j.off / KQ_B32_ELEMS)
+                tower_kq_seat_src(m, bytes, j.name, seat, j.n, q, s16, kq, ks, wscratch, sscratch, GG_WHO)
+            } elif (j.plane == GigaamPlane.q8) {
+                tower_read_gemm_q8(m, bytes, j.name, q, s16, wscratch, sscratch, j.off, j.n, GG_WHO)
+            } else {
+                gg_fill(m, bytes, j, j.off, j.soff, rep, st.blob, st.wblob, st.qblob, no_qs, st.kq, st.ks, st.devrows, wscratch)
+            }
+        }
+        delete wscratch
+        delete sscratch
+        delete no_qs
+    }
+    fclose(f)
+}
+
+//! A held staging's GEMMs as their source form (`stage_gigaam_model` with `hold`, read under the flavor's staging): the planes a
+//! control edited are the ones the bake reads - the Q8_0 rows moved out, their scales narrowed once, the K-quant superblocks moved out
+def private gg_take_held(var st : GigaamStaging; var q : array<int8>; var s16 : array<uint16>; var kq, ks : array<uint8>) {
+    assert(!st.e.kq_repacked && long_length(st.qblob) == st.plan.q8_n, "a GPU flavor's held staging was read under the flavor's staging")
+    delete q
+    delete kq
+    delete ks
+    q <- st.qblob
+    tower_stage_scales_src(st.qscales, s16)
+    kq <- st.kq
+    ks <- st.ks
+}
+
+//! the GPU image's meta and its as-stored planes borrowed off the staging - the model a driver's bake reads beside the GEMMs' source form
+def private gg_served_view(st : GigaamStaging) : GigaamModel {
+    var v = GigaamModel()
+    v := st.e
+    plane_view(v.blob, st.blob)
+    plane_view(v.wblob, st.wblob)
+    plane_view(v.filters, st.filters)
+    plane_view(v.window, st.window)
+    plane_view(v.gemm_seats, st.gemm_seats)
+    plane_view(v.rnnt_wh, st.rnnt_wh)
+    plane_view(v.rnnt_jw, st.rnnt_jw)
+    return <- v
 }
 
 //! Mint a served model from a staged read WITHOUT touching disk - the in-memory image rail, the suites' load.
@@ -1095,6 +1242,9 @@ def mint_gigaam_model(var st : GigaamStaging; var out : GigaamModel; q8 : bool =
         panic("{GG_WHO}: the staging was read on the {gigaam_image_tag(st.e.q8)} lane, the mint asks {gigaam_image_tag(q8)}")
     }
     if (dev == TowerDev.none) {
+        if (st.plan.rows_n > 0l) {
+            panic("{GG_WHO}: the staging was read for a discrete home - its front convs ride the device slab alone, and the CPU image cannot be minted from it")
+        }
         gg_mint(st, out, "")
         return
     }
@@ -1109,12 +1259,15 @@ def load_gigaam_model(path : string; q8 : bool = false; facade_fp32_pin : bool =
     let pinned = facade_fp32_pin || gigaam_lane_pinned()
     let lane = gigaam_lane_tag(path, q8, pinned)
     let exact = lane != GIGAAM_KQ_TAG && lane != gigaam_image_tag(true)
-    let dev = path |> ends_with(".dlim") ? TowerDev.none : gigaam_dev_flavor(gg_lane_meta(lane, exact && gg_carrier_gemm_f16(path)))
+    let dev = path |> ends_with(".dlim") ? tower_dlim_dev(g_gigaam_flavor) : gigaam_dev_flavor(gg_lane_meta(lane, exact && gg_carrier_gemm_f16(path), gg_carrier_ctc_f16(path)))
     let tag = tower_dev_tag(lane, dev)
     var m <- load_through_image(path, tag, GIGAAM_ARCH, "source model", type<GigaamModel>, $(img : string; var out : GigaamModel) {
-        var inscope st <- stage_gigaam_model(path, q8, false, pinned)
+        var inscope st <- tower_dev_staged(dev) $ {   //! a discrete home's plan lays the front convs in the rows its slab is baked from
+            return <- stage_gigaam_model(path, q8, false, pinned)
+        }
         return dev == TowerDev.none ? gg_mint(st, out, img) : gg_mint_gpu(st, out, img, dev)
     }, $ [unused_argument(t)] (t : GigaamModel) => true, $ [unused_argument(t, src)] (t : GigaamModel; src : string) {})
+    gg_ctc_half_open(m)
     if (m.kq_lane) {
         let unheard = audio_lane_unheard("a quantized carrier's own planes (set_gigaam_q8 dequantizes them)")
         if (m.dev_backend != TowerDev.none) {   // the seats live in the device block: the image names no member on the host
@@ -1132,9 +1285,12 @@ def load_gigaam_model(path : string; q8 : bool = false; facade_fp32_pin : bool =
 //! `load_gigaam_model` for a prepared image its host holds in memory (`ARCHITECTURE_IMAGE.md#image-borrowed-memory`): the lane
 //! the image was baked on serves, and the bytes stay the host's for as long as the model lives.
 [arch(at = "../ARCHITECTURE_IMAGE.md#image-borrowed-memory")]
-def load_gigaam_model(base : void?; bytes : uint64) : GigaamModel =>
-    <- load_through_memory(base, bytes, "gigaam-", GIGAAM_ARCH, type<GigaamModel>,
-                           $(m : GigaamModel) => gigaam_exec_fmt(m))
+def load_gigaam_model(base : void?; bytes : uint64) : GigaamModel {
+    var m <- load_through_memory(base, bytes, "gigaam-", GIGAAM_ARCH, type<GigaamModel>,
+                                 $(m : GigaamModel) => gigaam_exec_fmt(m))
+    gg_ctc_half_open(m)
+    return <- m
+}
 
 //! The loaded lane's name: the facade's exec-format arm - the kq lane's one K-quant member (`k4`), `kq` where its seats mix.
 def gigaam_exec_fmt(m : GigaamModel) : string {

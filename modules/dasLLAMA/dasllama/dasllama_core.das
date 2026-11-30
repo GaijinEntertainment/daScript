@@ -66,11 +66,17 @@ def with_dasllama_jobque(blk : block<void>) {
     with_dasllama_jobque_(blk)
 }
 
-def load_model(path : string; mode : QuantMode = QuantMode.fp32) : Model {
-    //! Load a model AND its tokenizer from a GGUF file — architecture and tokenizer backend are
-    //! auto-selected from metadata; ``mode`` picks the weight quantization. Q8 loads cache a PREPARED
-    //! IMAGE beside the gguf for millisecond reloads (``DASLLAMA_IMAGE=0`` disables); under an active Metal mode the image is the BLOB-ONLY metal flavor (CPU inference against it panics).
+def load_model(path : string; mode : QuantMode = QuantMode.q8) : Model {
+    //! Load a model AND its tokenizer from a GGUF file (architecture and tokenizer auto-selected); ``mode`` defaults to ``q8``,
+    //! what every home serves (``fp32`` is the CPU's exact reference). Q8 loads cache a PREPARED IMAGE beside the gguf
+    //! (``DASLLAMA_IMAGE=0`` disables); under an active Metal mode it is the blob-only Metal flavor (CPU inference panics).
     return <- load_model_cached(path, mode)
+}
+
+def load_model_on_cpu_home(path : string; mode : QuantMode = QuantMode.q8) : Model {
+    //! ``load_model`` on the CPU home, whatever GPU home the environment or the process asks: the CPU home's image, served on
+    //! the host - a server's ``cpu`` slot beside its GPU slots. A failed load panics once the CPU-home scope has closed.
+    return <- load_model_on_cpu_home_(path, mode)
 }
 
 def create_session(model : Model; kv_dtype : KVDtype = KVDtype.automatic) : Session {
@@ -764,6 +770,12 @@ def kernel_backend_available(name : string) : bool {
     return kernel_backend_available_(name)
 }
 
+def metal_device_available() : bool {
+    //! True when this build carries the Metal home and the box has a Metal device - the detection probe
+    //! behind the server's GPU auto-pick.
+    return metal_device_available_()
+}
+
 def set_gpu_tier_want(want : dasllama_gpu_tier::GpuTierWant) {
     //! Record the GPU tier request the NEXT ``moe_gpu_tier_arm``/``load_model`` honors — the
     //! programmatic form of the core ``DASLLAMA_GPU_*`` knobs (an env var present overrides its
@@ -786,6 +798,13 @@ def gpu_home() : string {
 def gpu_homes() : array<string> {
     //! The discrete homes this build carries - the names ``set_gpu_home`` takes.
     return <- gpu_homes_()
+}
+
+def with_cpu_home(blk : block<() : void>) {
+    //! The CPU home inside ``blk``, put back however it leaves: no load, carrier pick or seat inside asks a GPU home, so a
+    //! lane a GPU home refuses by name (the ``exact`` translator's f32 planes) loads and runs there; the Metal LLM mode
+    //! is ``set_metal_mode``'s own.
+    with_cpu_home_(blk)
 }
 
 def set_gpu_home(name : string) : bool {
@@ -855,7 +874,7 @@ def gpu_dn_room(n : int64) {
 
 def gpu_slot_capture(var st : dasllama_gpu_resident::GpuModelMarks) : string {
     //! Capture the INSTALLED model's tier state into ``st`` right after its ``load_model`` and
-    //! classify it — "gpu:resident" | "gpu:rails" | "cpu" — from the CAPTURED marks, never the
+    //! classify it — "gpu:resident" | "cpu" — from the CAPTURED marks, never the
     //! process-global VRAM counter (it still holds the previous load's bytes on a later CPU load).
     return gpu_slot_capture_(st)
 }
@@ -863,7 +882,7 @@ def gpu_slot_capture(var st : dasllama_gpu_resident::GpuModelMarks) : string {
 def gpu_slot_rearm(want : dasllama_gpu_tier::GpuTierWant; t : Model) : string {
     //! Re-arm the INSTALLED model onto the GPU tier — want, arm, resident upload (bake-slice
     //! path for a mapped vulkan-flavor ``t``). Its marks are installed and the device holds no other
-    //! model (``moe_gpu_drop_model`` first). Returns "gpu:resident" | "gpu:rails" | "cpu".
+    //! model (``moe_gpu_drop_model`` first). Returns "gpu:resident" | "cpu".
     return gguf_live_rearm(want, t) if (gguf_live_loaded(t))
     return gpu_slot_rearm_(want, t)
 }
@@ -952,8 +971,8 @@ def gpu_ctx_pins() : tuple<ctx_max : int64; strict : bool> {
 
 def set_gpu_ctx_strict(on : bool) {
     //! The ``set_gpu_ctx_max`` pin is the context asked, not a cap, for the models loaded next: a K/V
-    //! mirror the card cannot hold at it declines the whole-model GPU driver instead of shortening the
-    //! context, and the per-op rails serve the asked context (DASLLAMA_GPU_CTX_STRICT in the environment).
+    //! mirror the card cannot hold at it fails the load instead of shortening the context
+    //! (DASLLAMA_GPU_CTX_STRICT in the environment).
     set_gpu_ctx_strict_(on)
 }
 

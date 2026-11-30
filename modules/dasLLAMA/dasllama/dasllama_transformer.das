@@ -18,6 +18,7 @@ require dasllama/dasllama_sampling public   // generate_/sample_/set_seed_/stats
 require dasllama/dasllama_ple  // [init]-only: registers the gemma-4 PLE pre-step hooks into dasllama_common; it requires the engine back, so the umbrella breaks the cycle
 require dasllama/dasllama_gpu_resident  // [init]-only: registers the whole-model GPU residency rail (overrides "vulkan" + the upload hook). Like the metal drivers below it requires the engine back, so the umbrella breaks the cycle; no device module, so it compiles everywhere
 require dasllama/dasllama_load public   // the GGUF load walk: load_model_/load_gguf* — re-exported so every consumer of this umbrella keeps the load API
+require dasllama/dasllama_image   // [init]-only: registers the CPU home's in-memory mint, which a q8 load_gguf / load_model_ serves; unset, the load panics
 require dasllama/dasllama_arch_llama   // side-effect require: fires the arch's [init] registration
 require dasllama/dasllama_arch_qwen2   // side-effect require: fires the arch's [init] registration
 require dasllama/dasllama_arch_qwen3   // side-effect require: fires the arch's [init] registration
@@ -56,3 +57,4 @@ require ?cuda dasllama/dasllama_cuda_dflash  // [init]-only: the block drafter's
 require ?cuda dasllama/dasllama_cuda_tower  // [init]-only: the CUDA home's vision tower seats
 require ?cuda dasllama/dasllama_cuda_tower_audio  // [init]-only: the CUDA home's audio seats, each family from the home its row names
 require ?cuda dasllama/dasllama_cuda_tts  // [init]-only: the CUDA home's StyleTTS2 and Pocket seats
+require ?cuda dasllama/dasllama_cuda_nmt  // [init]-only: the CUDA home's Bergamot translation seat (`register_nmt_gpu`)

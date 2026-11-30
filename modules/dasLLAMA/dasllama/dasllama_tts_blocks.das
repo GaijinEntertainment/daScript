@@ -22,6 +22,7 @@ require dasllama/dasllama_kv_codec   // dot_f16: a vector layer's rows served as
 require dasllama/dasllama_gguf
 require dasllama/dasllama_gemm_schema   // Q8K_SUM_ELEMS - the Q8_K activation form's sum block
 require dasllama/dasllama_image   // count_meta_fields - the leaf serializers' field tripwire
+require daslib/rtti   // this_context().last_exception: the writer stage re-raises a panic it restored state across
 
 //! The StyleTTS2-lineage block home: every operator the TTS families assemble, on f32
 //! buffers in one of two layouts - channel-major [C][T] (the reference form, the oracle the
@@ -93,31 +94,50 @@ struct TtsDevBlock {
     dev_n : int64
     plan : uint64    //! the plan's words
     plan_n : int64
-    host : bool      //! the model kept the weights the block replaces (`set_tts_host_weights_`): its CPU chain still runs
     mapped : bool    //! the bytes are a file mapping the model owns (`image_backing_mapped`): a piece's pages go once its upload ends, and read back off the file on a re-arm
 }
 
-def tts_dev_block(dev : PlaneU8; plan : PlaneI64; host : bool = false; mapped : bool = false) : TtsDevBlock
-    => TtsDevBlock(dev = intptr(dev.p), dev_n = dev.n, plan = intptr(plan.p), plan_n = plan.n, host = host, mapped = mapped)
+def tts_dev_block(dev : PlaneU8; plan : PlaneI64; mapped : bool = false) : TtsDevBlock
+    => TtsDevBlock(dev = intptr(dev.p), dev_n = dev.n, plan = intptr(plan.p), plan_n = plan.n, mapped = mapped)
 
-var private g_tts_host_weights = false
-
-//! a cell's seat, the old pin back: a GPU image minted under it keeps the weights its block replaces (compare legs); a load under it panics
-[cold_path]
-def set_tts_host_weights_(on : bool) : bool {
-    let was = g_tts_host_weights
-    g_tts_host_weights = on
-    return was
+//! a TTS stage repacks its Q8_0 planes for the CPU backend on a CPU staging over a repacking backend; a GPU staging keeps
+//! disk order. The stage selects the CPU backend either way: the mint's stage-time products run on it
+def tts_stage_repacks() : bool {
+    let repacks = select_matmul_backend_for_load_()
+    return repacks && tower_staging_dev() == TowerDev.none
 }
 
-def tts_host_weights_() : bool => g_tts_host_weights
+var private g_tts_writer_stage = false   //! `with_tts_writer_stage` runs
 
-//! panics where `set_tts_host_weights_` stands: a load would write a GPU image that carries its weights twice
-def tts_host_weights_refuse_load(who : string) {
-    if (g_tts_host_weights) {
-        panic("{who}: a load under set_tts_host_weights_ - the pin is an in-memory mint's, a cell's two legs on one model")
+//! `blk` run as the writer's stage: the file it writes stores every Q8_0 scale as a half, so the stage holds the halves
+def with_tts_writer_stage(blk : block<() : void>) {
+    let was = g_tts_writer_stage
+    g_tts_writer_stage = true
+    try {
+        invoke(blk)
+    } recover {
+        g_tts_writer_stage = was
+        panic(this_context().last_exception)
     }
+    g_tts_writer_stage = was
 }
+
+//! a TTS stage holds its Q8_0 scales as halves, narrowed once (`wqh` beside the quants): a GPU staging's form and the
+//! writer's; a CPU staging holds them as floats
+def tts_stage_halves() : bool => g_tts_writer_stage || tower_staging_dev() != TowerDev.none
+
+//! a stage whose leaves a device writer lays: a GPU staging's
+def tts_stage_device_rows() : bool => tower_staging_dev() != TowerDev.none
+
+//! the conv's inputs sit on the lattice a device writer stores a quant or half plane at as is: 8, a transposed conv's 32
+def conv1d_stored_lattice(c : TtsConv1d) : bool => c.cin % (c.transposed ? 32l : 8l) == 0l
+
+//! the conv takes a quant or half form: any on a CPU staging; on a GPU staging only on the stored lattice, off which the
+//! device writer would widen the form back to floats - there it keeps the source's floats
+def conv1d_reduced_form_served(c : TtsConv1d) : bool => !tts_stage_device_rows() || conv1d_stored_lattice(c)
+
+//! the Q8_0 planes a stage's writer reads sit in the CPU backend's layout (`tts_stage_repacks` held at the stage)
+def tts_q8_planes_repacked() : bool => g_active_needs_repack && tower_staging_dev() == TowerDev.none
 
 //! the block's bytes and its plan as planes
 def tts_block_dev(b : TtsDevBlock) : PlaneU8 => PlaneU8(p = unsafe(reinterpret<uint8 const?>(b.dev)), n = b.dev_n)
@@ -162,10 +182,10 @@ struct TtsWeight {
 // Every field a TTS leaf struct carries into the image meta is hand-listed in its serialize
 // overload; the counts below are the tripwires that catch a field added without a line.
 let private TTS_WEIGHT_META_FIELDS = 1
-let private TTS_CONV1D_META_FIELDS = 28
-let private TTS_LINEAR_META_FIELDS = 13
+let private TTS_CONV1D_META_FIELDS = 29
+let private TTS_LINEAR_META_FIELDS = 14
 let private TTS_NORM_META_FIELDS = 2
-let private TTS_LSTM_META_FIELDS = 10
+let private TTS_LSTM_META_FIELDS = 12
 
 def serialize(var arch : Archive; var w : TtsWeight) {
     verify(count_meta_fields(w) == TTS_WEIGHT_META_FIELDS)   // grew TtsWeight? extend this list
@@ -188,10 +208,11 @@ struct TtsConv1d {
     wt : array<float>    // [cout*k][cin] - the channel-major transposed conv's GEMM form
     wk : array<float>    // [k][cin][cout_s] - the rows form's per-tap B operand, cout_s on the 16-column tile
     wtr : array<float>   // [cin][k*cout] - the rows form's transposed-conv B operand
-    @exact_size wkh : array<uint8>    //! `wk` as the half floats a file stores, two bytes a value: the rows form's B operand of a conv served as stored
+    @exact_size wkh : array<uint8>    //! `wk` as the half floats a file stores, two bytes a value - a GPU staging's as the device's rows (`conv1d_half_index`)
     @exact_size wtrh : array<uint8>   //! `wtr` the same way
     wq : array<int8>     // [cout][k*cin] Q8_0 quants, the taps stacked along K, repacked for the backend - the q8 rows form's W
     wqs : array<float>   // the Q8_0 scales of wq, one per 32
+    @exact_size wqh : array<uint8>   //! the Q8_0 scales as halves, two bytes a scale: a GPU staging's form, `wqs` empty there
     @exact_size kq : array<uint8>    //! [cout][kq_k] as a K-quant plane pair, the taps stacked along K and K zero-padded to the format's 256, repacked for a backend that carries kq
     @exact_size ks : array<uint8>
     b : array<float>
@@ -203,6 +224,7 @@ struct TtsConv1d {
     wtrh_span : TtsSpan = TtsSpan()
     wq_span : TtsSpan = TtsSpan()
     wqs_span : TtsSpan = TtsSpan()
+    wqh_span : TtsSpan = TtsSpan()
     kq_span : TtsSpan = TtsSpan()
     ks_span : TtsSpan = TtsSpan()
     b_span : TtsSpan = TtsSpan()
@@ -235,6 +257,7 @@ def serialize(var arch : Archive; var c : TtsConv1d) {
     arch |> serialize(c.wtrh_span)
     arch |> serialize(c.wq_span)
     arch |> serialize(c.wqs_span)
+    arch |> serialize(c.wqh_span)
     arch |> serialize(c.kq_span)
     arch |> serialize(c.ks_span)
     arch |> serialize(c.b_span)
@@ -266,6 +289,7 @@ def finalize(var c : TtsConv1d) {
     release_plane(c.wtrh)
     release_plane(c.wq)
     release_plane(c.wqs)
+    release_plane(c.wqh)
     release_plane(c.kq)
     release_plane(c.ks)
     release_plane(c.b)
@@ -280,19 +304,21 @@ def weights_walk(var io : TtsBlobIo; var c : TtsConv1d) {
     weight_slot(io, c.wtrh, c.wtrh_span)
     weight_slot(io, c.wq, c.wq_span)
     weight_slot(io, c.wqs, c.wqs_span)
+    weight_slot(io, c.wqh, c.wqh_span)
     weight_slot(io, c.kq, c.kq_span)
     weight_slot(io, c.ks, c.ks_span)
     weight_slot(io, c.b, c.b_span)
 }
 
 //! A dense layer, w [nout][nin] with an optional bias; `wt` [nin][nout] is the tiled GEMM's B
-//! operand, minted by `linear_prepare` when `nout` sits on the 16-column tile.
+//! operand, minted by `linear_prepare` when `nout` sits on the 16-column tile, off a GPU staging.
 struct TtsLinear {
     w : array<float>
     wt : array<float>
     @exact_size wh : array<uint8>   //! `w` as the half floats a file stores, two bytes a value: a vector layer served as stored
     wq : array<int8>     // [nout][nin] Q8_0 quants, repacked for the backend - the q8 rows form's W
     wqs : array<float>
+    @exact_size wqh : array<uint8>   //! the Q8_0 scales as halves, two bytes a scale: a GPU staging's form, `wqs` empty there
     kq : array<uint8>    // [nout][nin] as a K-quant plane pair (the file's own format), repacked for a backend that carries kq
     ks : array<uint8>
     b : array<float>
@@ -301,6 +327,7 @@ struct TtsLinear {
     wh_span : TtsSpan = TtsSpan()
     wq_span : TtsSpan = TtsSpan()
     wqs_span : TtsSpan = TtsSpan()
+    wqh_span : TtsSpan = TtsSpan()
     kq_span : TtsSpan = TtsSpan()
     ks_span : TtsSpan = TtsSpan()
     b_span : TtsSpan = TtsSpan()
@@ -318,6 +345,7 @@ def serialize(var arch : Archive; var l : TtsLinear) {
     arch |> serialize(l.wh_span)
     arch |> serialize(l.wq_span)
     arch |> serialize(l.wqs_span)
+    arch |> serialize(l.wqh_span)
     arch |> serialize(l.kq_span)
     arch |> serialize(l.ks_span)
     arch |> serialize(l.b_span)
@@ -334,6 +362,7 @@ def finalize(var l : TtsLinear) {
     release_plane(l.wh)
     release_plane(l.wq)
     release_plane(l.wqs)
+    release_plane(l.wqh)
     release_plane(l.kq)
     release_plane(l.ks)
     release_plane(l.b)
@@ -345,6 +374,7 @@ def weights_walk(var io : TtsBlobIo; var l : TtsLinear) {
     weight_slot(io, l.wh, l.wh_span)
     weight_slot(io, l.wq, l.wq_span)
     weight_slot(io, l.wqs, l.wqs_span)
+    weight_slot(io, l.wqh, l.wqh_span)
     weight_slot(io, l.kq, l.kq_span)
     weight_slot(io, l.ks, l.ks_span)
     weight_slot(io, l.b, l.b_span)
@@ -381,15 +411,19 @@ struct TtsLstm {
     w_hh : array<float>
     @exact_size wq_ih : array<int8>     //! [4 hidden][nin] Q8_0 quants, repacked for the backend - the q8 form's input matrix, in place of `w_ih`
     @exact_size wqs_ih : array<float>
+    @exact_size wqh_ih : array<uint8>   //! its scales as halves: a GPU staging's form
     @exact_size wq_hh : array<int8>     //! [4 hidden][hidden] the same for the recurrence, in place of `w_hh`
     @exact_size wqs_hh : array<float>
+    @exact_size wqh_hh : array<uint8>   //! its scales as halves: a GPU staging's form
     b : array<float>
     w_ih_span : TtsSpan = TtsSpan()
     w_hh_span : TtsSpan = TtsSpan()
     wq_ih_span : TtsSpan = TtsSpan()
     wqs_ih_span : TtsSpan = TtsSpan()
+    wqh_ih_span : TtsSpan = TtsSpan()
     wq_hh_span : TtsSpan = TtsSpan()
     wqs_hh_span : TtsSpan = TtsSpan()
+    wqh_hh_span : TtsSpan = TtsSpan()
     b_span : TtsSpan = TtsSpan()
     nin : int64
     hidden : int64
@@ -402,8 +436,10 @@ def serialize(var arch : Archive; var l : TtsLstm) {
     arch |> serialize(l.w_hh_span)
     arch |> serialize(l.wq_ih_span)
     arch |> serialize(l.wqs_ih_span)
+    arch |> serialize(l.wqh_ih_span)
     arch |> serialize(l.wq_hh_span)
     arch |> serialize(l.wqs_hh_span)
+    arch |> serialize(l.wqh_hh_span)
     arch |> serialize(l.b_span)
     arch |> serialize_raw(l.nin)
     arch |> serialize_raw(l.hidden)
@@ -415,8 +451,10 @@ def finalize(var l : TtsLstm) {
     release_plane(l.w_hh)
     release_plane(l.wq_ih)
     release_plane(l.wqs_ih)
+    release_plane(l.wqh_ih)
     release_plane(l.wq_hh)
     release_plane(l.wqs_hh)
+    release_plane(l.wqh_hh)
     release_plane(l.b)
 }
 
@@ -425,8 +463,10 @@ def weights_walk(var io : TtsBlobIo; var l : TtsLstm) {
     weight_slot(io, l.w_hh, l.w_hh_span)
     weight_slot(io, l.wq_ih, l.wq_ih_span)
     weight_slot(io, l.wqs_ih, l.wqs_ih_span)
+    weight_slot(io, l.wqh_ih, l.wqh_ih_span)
     weight_slot(io, l.wq_hh, l.wq_hh_span)
     weight_slot(io, l.wqs_hh, l.wqs_hh_span)
+    weight_slot(io, l.wqh_hh, l.wqh_hh_span)
     weight_slot(io, l.b, l.b_span)
 }
 
@@ -442,16 +482,22 @@ def q8_matrix_mint(var w : array<float>; nin, nout : int64; @exact_size var wq :
     release_plane(w)
 }
 
-// The planes of a Q8_0 matrix [nout][nin] sized, filled by `fill` in disk order, then repacked for the backend where
-// `repack` says so: what a mint from floats and a read of a stored tensor share.
+// The planes of a Q8_0 matrix [nout][nin] sized and filled by `fill` in disk order - where `repack` says so into decode
+// temps the backend's repack lays them from, the planes written once: what a mint from floats and a read of a stored tensor share.
 def private q8_matrix_seat(nin, nout : int64; @exact_size var wq : array<int8>; @exact_size var wqs : array<float>; repack : bool;
                            fill : block<(var q : array<int8>; var qs : array<float>) : void>) {
     wq |> reserve_resize(nout * nin)
     wqs |> reserve_resize(nout * nin / Q8_BLOCK_ELEMS)
-    invoke(fill, wq, wqs)
-    if (repack) {
-        repack_q8q8_weight(wq, wqs, 0l, nin, nout)
+    if (!repack) {
+        invoke(fill, wq, wqs)
+        return
     }
+    var inscope tq : array<int8>
+    var inscope ts : array<float>
+    tq |> reserve_resize(nout * nin)
+    ts |> reserve_resize(nout * nin / Q8_BLOCK_ELEMS)
+    invoke(fill, tq, ts)
+    repack_q8q8_weight_from(wq, wqs, 0l, nin, nout, tq, ts)
 }
 
 //! A matrix [nout][nin] a file stores as Q8_0 - tensor `name`'s blocks from element `src_off` on - taken as quants and
@@ -466,12 +512,57 @@ def q8_matrix_read(m : GGUFMeta; bytes : array<uint8> | #; name : string; nin, n
     }
 }
 
+//! `q8_matrix_mint` into the staging's form: under a GPU staging (`tts_stage_halves`) the quants in disk order and the scales
+//! narrowed once into halves at `wqh`, `wqs` left empty; else the CPU form
+def q8_matrix_mint(var w : array<float>; nin, nout : int64; @exact_size var wq : array<int8>; @exact_size var wqs : array<float>;
+                   @exact_size var wqh : array<uint8>; repack : bool) {
+    if (!tts_stage_halves()) {
+        q8_matrix_mint(w, nin, nout, wq, wqs, repack)
+        return
+    }
+    let n = nout * nin
+    wq |> reserve_resize(n)
+    var inscope @exact_size qs : array<float>
+    qs |> reserve_resize(n / Q8_BLOCK_ELEMS)
+    quantize_q8_0_into(w, n, wq, qs, 0l, 0l)
+    wqh |> reserve_resize(long_length(qs) * 2l)
+    unsafe {
+        var hp = addr<uint16?>(wqh[0])
+        for (i in range64(long_length(qs))) {
+            hp[i] = uint16(f32_to_f16(clamp(qs[i], -65504.0, 65504.0)))
+        }
+    }
+    release_plane(w)
+}
+
+//! `q8_matrix_read` into the staging's form: under a GPU staging the file's quants and its halfword scales as stored, `wqs`
+//! left empty; else the CPU form
+def q8_matrix_read(m : GGUFMeta; bytes : array<uint8> | #; name : string; nin, nout : int64; @exact_size var wq : array<int8>;
+                   @exact_size var wqs : array<float>; @exact_size var wqh : array<uint8>; repack : bool; src_off : int64 = 0l) {
+    if (!tts_stage_halves()) {
+        q8_matrix_read(m, bytes, name, nin, nout, wq, wqs, repack, src_off)
+        return
+    }
+    if (nin % Q8_BLOCK_ELEMS != 0l) {
+        panic("dasLLAMA tts: '{name}' is stored Q8_0 with rows of {nin}, which are not whole blocks of {Q8_BLOCK_ELEMS}")
+    }
+    let n = nout * nin
+    wq |> reserve_resize(n)
+    var inscope @exact_size h16 : array<uint16>
+    h16 |> reserve_resize(n / Q8_BLOCK_ELEMS)
+    gguf_transcode_q8_0(m, bytes, name, wq, h16, 0l, 0l, n, src_off)
+    wqh |> reserve_resize(long_length(h16) * 2l)
+    unsafe {
+        memcpy(addr(wqh[0]), addr(h16[0]), long_length(wqh))
+    }
+}
+
 //! Mint an LSTM direction's Q8_0 form - both matrices, each step's input row and state requantized ahead of a q8 GEMV -
 //! where its input and hidden widths quantize per 32; false = the direction keeps its f32 matrices.
 def lstm_prepare_q8(var l : TtsLstm; repack : bool) : bool {
     return false if (l.nin % 32l != 0l || l.hidden % 32l != 0l || empty(l.w_ih))
-    q8_matrix_mint(l.w_ih, l.nin, 4l * l.hidden, l.wq_ih, l.wqs_ih, repack)
-    q8_matrix_mint(l.w_hh, l.hidden, 4l * l.hidden, l.wq_hh, l.wqs_hh, repack)
+    q8_matrix_mint(l.w_ih, l.nin, 4l * l.hidden, l.wq_ih, l.wqs_ih, l.wqh_ih, repack)
+    q8_matrix_mint(l.w_hh, l.hidden, 4l * l.hidden, l.wq_hh, l.wqs_hh, l.wqh_hh, repack)
     l.q8 = true
     return true
 }
@@ -653,8 +744,14 @@ def kq_matrix_row(kq, ks : array<uint8>; kq_fmt : int; repacked : bool; cols, ro
 // row `r` of a dense conv's quant matrix, Q8_0 or K-quant, its first `n` columns as floats at dst[doff ..]
 def private conv1d_quant_matrix_row(c : TtsConv1d; r, n : int64; var dst : array<float>; doff : int64) {
     let rows = conv1d_quant_rows(c)
+    if (c.q8 && !empty(c.wqh)) {
+        unsafe {
+            q8_half_row_f32(addr<int8 const?>(c.wq[0]), addr<uint16 const?>(c.wqh[0]), c.q8_k, r, addr(dst[doff]))
+        }
+        return
+    }
     if (c.q8) {
-        q8_matrix_row(c.wq, c.wqs, true, c.q8_k, rows, r, dst, doff)
+        q8_matrix_row(c.wq, c.wqs, tts_q8_planes_repacked(), c.q8_k, rows, r, dst, doff)
         return
     }
     var row & = g_quant_row
@@ -730,13 +827,24 @@ def conv1d_weight_row(c : TtsConv1d; co : int64; var dst : array<float>; doff : 
     for (ci in range64(c.cin)) {
         for (tap in range64(c.k)) {
             if (conv1d_host_halves(c)) {
-                dst[doff + tap * c.cin + ci] = conv1d_half_at(c, c.transposed ? (ci * c.k + tap) * c.cout + co : (tap * c.cin + ci) * c.cout_s + co)
+                dst[doff + tap * c.cin + ci] = conv1d_half_at(c, conv1d_half_index(c, co, tap, ci))
                 continue
             }
-            dst[doff + tap * c.cin + ci] = (c.transposed ? (!empty(c.wtr) ? c.wtr[(ci * c.k + tap) * c.cout + co] : c.wt[(co * c.k + tap) * c.cin + ci])
+            dst[doff + tap * c.cin + ci] = (c.transposed ? (!empty(c.wtr) ? c.wtr[(ci * c.k + tap) * c.cout + co]
+                    : !empty(c.wt) ? c.wt[(co * c.k + tap) * c.cin + ci] : c.w[(ci * c.cout + co) * c.k + tap])
                 : (!empty(c.wk) ? c.wk[(tap * c.cin + ci) * c.cout_s + co] : c.w[(co * c.cin + ci) * c.k + tap]))
         }
     }
+}
+
+//! where weight (co, tap, ci) sits in the conv's half plane: a GPU staging's device rows [rows][k on 32] (`conv1d_prepare_dev`),
+//! else the CPU kernels' B operand - a forward conv's [taps][cin][cout_s], a lift's [cin][taps * cout]
+def private conv1d_half_index(c : TtsConv1d; co, tap, ci : int64) : int64 {
+    if (tts_stage_device_rows()) {
+        let kp = round_up(conv1d_quant_k(c), 32l)
+        return c.transposed ? (tap * c.cout + co) * kp + ci : co * kp + tap * c.cin + ci
+    }
+    return c.transposed ? (ci * c.k + tap) * c.cout + co : (tap * c.cin + ci) * c.cout_s + co
 }
 
 //! the layer's rows are a plane of halves (`wh`)
@@ -798,7 +906,7 @@ def private conv1d_prepare_q8(var c : TtsConv1d; repack : bool) {
     for (j in range64(rows)) {
         conv1d_quant_row(c, j, slab, j * kc)
     }
-    q8_matrix_mint(slab, kc, rows, c.wq, c.wqs, repack)
+    q8_matrix_mint(slab, kc, rows, c.wq, c.wqs, c.wqh, repack)
     c.q8_k = kc
     c.q8 = true
     delete c.w
@@ -862,7 +970,7 @@ def conv1d_read_quant(var c : TtsConv1d; m : GGUFMeta; bytes : array<uint8> | #;
     if (fmt == KqFmt.q8) {
         c.cout_s = c.cout
         c.q8_k = conv1d_quant_k(c)
-        q8_matrix_read(m, bytes, name, c.q8_k, conv1d_quant_rows(c), c.wq, c.wqs, repack)
+        q8_matrix_read(m, bytes, name, c.q8_k, conv1d_quant_rows(c), c.wq, c.wqs, c.wqh, repack)
         c.q8 = true
         return
     }
@@ -879,6 +987,10 @@ def conv1d_prepare(var c : TtsConv1d; q8 : bool = false; repack : bool = false; 
     return if (c.groups != 1l)
     if (q8 && (c.served_rows || q8_channel_major) && conv1d_q8_eligible(c)) {
         conv1d_prepare_q8(c, repack)
+        return
+    }
+    if (c.served_rows && tts_stage_device_rows()) {
+        conv1d_prepare_dev(c, halves && conv1d_reduced_form_served(c))
         return
     }
     if (c.transposed) {
@@ -922,6 +1034,31 @@ def conv1d_prepare(var c : TtsConv1d; q8 : bool = false; repack : bool = false; 
             rows_narrow(c.wk, c.wkh)
         }
     }
+}
+
+//! A GPU staging's rows conv: the device writer reads `w` in the source's order, one pass; `halves` narrows it once
+//! into the device's rows instead - [rows][k on 32] of its quant matrix (`conv1d_quant_rows` / `conv1d_quant_k`) - and drops `w`.
+def private conv1d_prepare_dev(var c : TtsConv1d; halves : bool) {
+    if (!c.transposed) {
+        c.cout_s = round_up(c.cout, 16l)
+    }
+    return if (!halves)
+    let kc = conv1d_quant_k(c)
+    let kp = round_up(kc, 32l)
+    var inscope rows : array<float>
+    rows |> reserve_resize(conv1d_quant_rows(c) * kp)
+    for (j in range64(conv1d_quant_rows(c))) {
+        conv1d_quant_row(c, j, rows, j * kp)
+        for (i in range64(kc, kp)) {
+            rows[j * kp + i] = 0.0
+        }
+    }
+    if (c.transposed) {
+        rows_narrow(rows, c.wtrh)
+    } else {
+        rows_narrow(rows, c.wkh)
+    }
+    delete c.w
 }
 
 // ===== layout =====
@@ -1536,7 +1673,7 @@ def conv1d_rows_transposed_depthwise(c : TtsConv1d; x : array<float>; t_in : int
 
 // a layer's [nout][nin] weight as its Q8_0 form
 def private linear_mint_q8(var l : TtsLinear; repack : bool) {
-    q8_matrix_mint(l.w, l.nin, l.nout, l.wq, l.wqs, repack)
+    q8_matrix_mint(l.w, l.nin, l.nout, l.wq, l.wqs, l.wqh, repack)
     l.q8 = true
 }
 
@@ -1547,11 +1684,12 @@ def linear_vec_prepare_q8(var l : TtsLinear; repack : bool) : bool {
     return true
 }
 
-//! tiled GEMM B `wt` [nin][nout], 16-column tile; `rows_only` drops `w`, `q8` the Q8_0 form, `vec_only` none, `halves` narrows `w` to `wh`
+//! tiled GEMM B `wt` [nin][nout], 16-column tile; `rows_only` drops `w`, `q8` the Q8_0 form, `vec_only` none, `halves` narrows `w` to `wh`;
+//! a GPU staging keeps `w`, the slab's row order, unless `host_read` (a layer the host's `linear_rows` reads on every home)
 def linear_prepare(var l : TtsLinear; rows_only : bool = false; q8 : bool = false; repack : bool = false;
-                   vec_only : bool = false; halves : bool = false) {
+                   vec_only : bool = false; halves : bool = false; host_read : bool = false) {
     if (vec_only) {
-        if (halves) {
+        if (halves && (!tts_stage_device_rows() || l.nin % 32l == 0l)) {   // off the 32 lattice a device writer would widen them back
             rows_narrow(l.w, l.wh)
         }
         return
@@ -1560,7 +1698,7 @@ def linear_prepare(var l : TtsLinear; rows_only : bool = false; q8 : bool = fals
         linear_mint_q8(l, repack)
         return
     }
-    return if (l.nout % 16l != 0l)
+    return if (l.nout % 16l != 0l || (tts_stage_device_rows() && !host_read))
     l.wt |> reserve_resize(l.nin * l.nout)
     for (o in range64(l.nout)) {
         for (i in range64(l.nin)) {

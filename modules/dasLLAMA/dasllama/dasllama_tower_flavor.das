@@ -23,18 +23,22 @@ def private flavor_arg(args : AnnotationArgumentList; name, dflt : string) : str
     return dflt
 }
 
-//! `[tower_flavor(family = "<family>", model = "<Model>", lane = "bool" | "model")]` on a struct: the fields `backend : TowerDev`,
-//! `serves` - whether the driver's chain serves a load's lane, the q8 flag (`lane = "bool"`, the default) or the model's own
-//! meta record (`lane = "model"`) - and `bake` - the model into the driver's `TowerDevBuild` - beside any the struct declares; the
-//! private global `g_<family>_flavor`; and `register_<family>_flavor(backend, serves, bake)`, which replaces the whole record
+//! `[tower_flavor(family = "<family>", model = "<Model>", lane = "bool" | "model", form = "source" | "staging")]` on a struct:
+//! the fields `backend : TowerDev`, `serves` - whether the driver's chain serves a load's lane, the q8 flag (`lane = "bool"`, the
+//! default) or the model's own meta record (`lane = "model"`) - and `bake` - into the driver's `TowerDevBuild`, off the GPU
+//! image's own planes and the GEMMs' source form (`form = "source"`, `TowerSrc`, the default) or off the GPU staging's own model,
+//! a span carrier's weights in that staging's form (`form = "staging"`) - beside any the struct declares; the private global
+//! `g_<family>_flavor`; and
+//! `register_<family>_flavor(backend, serves, bake)`, which replaces the whole record
 [structure_macro(name = tower_flavor), arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
 class TowerFlavorSeat : AstStructureAnnotation {
     def override apply(var st : StructurePtr; var group : ModuleGroup; args : AnnotationArgumentList; var errors : das_string) : bool {
         let family = flavor_arg(args, "family", "")
         let model = flavor_arg(args, "model", "")
         let lane = flavor_arg(args, "lane", "bool")
-        if (empty(family) || empty(model) || (lane != "bool" && lane != "model")) {
-            errors := "[tower_flavor] {st.name}: needs family = and model = (strings), and lane = \"bool\" or \"model\" where given"
+        let form = flavor_arg(args, "form", "source")
+        if (empty(family) || empty(model) || (lane != "bool" && lane != "model") || (form != "source" && form != "staging")) {
+            errors := "[tower_flavor] {st.name}: needs family = and model = (strings), lane = \"bool\" or \"model\" and form = \"source\" or \"staging\" where given"
             return false
         }
         let at = st.at
@@ -42,7 +46,8 @@ class TowerFlavorSeat : AstStructureAnnotation {
         var lane_t = lane == "bool" ? new TypeDecl(at = at, baseType = Type.tBool) : mk_alias_t(at, model, false)
         lane_t.flags.constant = true
         var serves_t = qmacro_type(type<function<(lane : $t(lane_t)) : bool>>)
-        var bake_t = qmacro_type(type<function<(m : $t(model_t); var b : TowerDevBuild) : bool>>)
+        var bake_t = (form == "staging" ? qmacro_type(type<function<(m : $t(model_t); var b : TowerDevBuild) : bool>>)
+            : qmacro_type(type<function<(m : $t(model_t); src : TowerSrc; var b : TowerDevBuild) : bool>>))
         st |> add_structure_field("backend", mk_alias_t(at, "TowerDev", false), default<ExpressionPtr>)
         st |> add_structure_field("serves", clone_type(serves_t), default<ExpressionPtr>)
         st |> add_structure_field("bake", clone_type(bake_t), default<ExpressionPtr>)

@@ -58,6 +58,9 @@ def private ple_pre_finish(t : Model; var s : Session; embd_scaled : array<float
     let all = c.n_layers * ple
     scale_inplace(unsafe(addr(s.ple_inp[0])), sqrt(float(ple)), npos * all)
     // model_proj · embedding, then × 1/√dim — native-BF16 rows when kept (exact widen), else fp32 expand
+    if (t.ple_model_f16) {
+        panic("dasLLAMA: the per-layer-embedding projection is a discrete home's f16 rows (`ple16blob`) - the device runs the pre-step, and the host holds no form of it")
+    }
     if (t.ple_model_bf16) {
         matmul_bf16_batch(s.ple_proj, t.bf16blob, t.ple_model_off, embd_scaled, c.dim, all, npos)
     } else {
@@ -367,17 +370,13 @@ def private gemma4_moe_prefill_grouped(t : Model; var s : Session; l : int64; np
     let f1 = fmt_at(t.we1_fmt, l)
     let f2 = fmt_at(t.we2_fmt, l)
     let f3 = fmt_at(t.we3_fmt, l)
-    // GPU tier: offloaded layers run the routed chain device-side; the fused arm gathers ALL nk bucket rows at once (grows)
-    let fused_gpu = (!c.moe_exps_bias && !t.experts_mx4 && c.ffn_act != FfnAct.swiglu_oai
-        && (moe_gpu_layer_on_gpu(l) || moe_gpu_layer_streamed(l)) && g_moe_fused_expert_gemms && npos >= 32l && gpu_prefill_route_on())
-    let gpu_comb = fused_gpu && gpu_combine_on()
     // fused CPU: one region-list GEMM per projection; a q8 stack keeps the per-expert chain (mirror of blocks.das fused_kq)
     let sb_fusable = t.kq_repacked && kernel_backend_has_kq_batch_groupn()
     let fused_kq = (kq_layer && g_moe_fused_expert_gemms
         && (kq_sb(f1) ? sb_fusable : f1 == KqFmt.q51)
         && (kq_sb(f2) ? sb_fusable : f2 == KqFmt.q51)
         && (kq_sb(f3) ? sb_fusable : f3 == KqFmt.q51))
-    let fused = fused_gpu || fused_kq
+    let fused = fused_kq
     let grows = fused ? nk : npos
     s.moe_rlog |> grow_resize(npos * ne)
     s.moe_idx_b |> grow_resize(nk)
@@ -443,11 +442,10 @@ def private gemma4_moe_prefill_grouped(t : Model; var s : Session; l : int64; np
     if (fused) {
         trace_tag(TRACE_TAG_MOE)
         let ts_gather = prof_ticks()
-        // the GPU tile computes activation block sums in-kernel — skip the per-16 sum gather there
-        moe_gather_rows(s, 0l, nk, dim, k, moe_kform && !fused_gpu, moe_kform)
+        moe_gather_rows(s, 0l, nk, dim, k, moe_kform, moe_kform)
         prof_add("moe_gather", ts_gather)
-        let split_cap = !gpu_comb && !fused_gpu ? 32l : 0l
-        let cap_reg = split_cap > 0l ? ne + nk / split_cap + 1l : ne
+        let split_cap = 32l
+        let cap_reg = ne + nk / split_cap + 1l
         s.moe_offs1 |> clear(); s.moe_offs1 |> reserve(cap_reg * 3l)
         s.moe_offs3 |> clear(); s.moe_offs3 |> reserve(cap_reg * 3l)
         s.moe_offs2 |> clear(); s.moe_offs2 |> reserve(cap_reg * 3l)
@@ -470,7 +468,7 @@ def private gemma4_moe_prefill_grouped(t : Model; var s : Session; l : int64; np
             let base = e * dim * nfe
             var sub0 = 0l
             while (sub0 < cnt) {
-                let scnt = split_cap > 0l ? min(cnt - sub0, split_cap) : cnt
+                let scnt = min(cnt - sub0, split_cap)
                 s.moe_offs1 |> push(t.we1_offs[l] + base)   // nolint:STYLE012 — loop-append into reused scratch
                 s.moe_offs1 |> push(b0 + sub0)
                 s.moe_offs1 |> push(scnt)
@@ -485,48 +483,33 @@ def private gemma4_moe_prefill_grouped(t : Model; var s : Session; l : int64; np
             }
         }
         let ts_g1 = prof_ticks()
-        if (gpu_comb) {   // gout comes back as npos combined rows — the park + CPU reduce disappear
-            s.moe_inv |> resize(nk)
-            for (j in range64(nk)) {
-                s.moe_inv[s.moe_bkt[j]] = uint(j)
-            }
-            matmul_moe_gpu_ffn_combined(s.moe_eout, s.moe_offs1, s.moe_offs3, s.moe_offs2, nreg,
-                s.moe_gxq, s.moe_gxs, s.moe_w_b, s.moe_inv, dim, nfe, nk, npos, int(f1), int(f3), int(f2), c.ffn_act == FfnAct.gelu)
-            prof_add("moe_gpu", ts_g1)
-        } elif (fused_gpu) {
-            matmul_moe_gpu_ffn(s.moe_gout, s.moe_offs1, s.moe_offs3, s.moe_offs2, nreg,
-                s.moe_gxq, s.moe_gxs, dim, nfe, nk, int(f1), int(f3), int(f2), c.ffn_act == FfnAct.gelu)
-            prof_add("moe_gpu", ts_g1)
-        } else {   // fused_kq: native-plane region-list chain, one batched GEMM per projection
-            mm_b_f_groupn(s.moe_ghb, t, f1, s.moe_offs1, s.moe_boffs1, false, nreg, s.moe_gxq, s.moe_gxs, s.moe_gxbs, dim, nfe)
-            mm_b_f_groupn(s.moe_ghb2, t, f3, s.moe_offs3, s.moe_boffs3, false, nreg, s.moe_gxq, s.moe_gxs, s.moe_gxbs, dim, nfe)
-            prof_add("mm_gemm", ts_g1)
-            let ts_act = prof_ticks()
-            gate_batch(s.moe_ghb, s.moe_ghb2, c.ffn_act, nfe, nk)
-            prof_add("act", ts_act)
-            requant_rows_f(f2, s.moe_ghb, nfe, nk, s.moe_hq, s.moe_hs, s.moe_hbs)
-            let ts_g3 = prof_ticks()
-            mm_b_f_groupn(s.moe_gout, t, f2, s.moe_offs2, s.moe_boffs2, false, nreg, s.moe_hq, s.moe_hs, s.moe_hbs, nfe, dim)
-            prof_add("mm_moe_dn", ts_g3)   // down separately from gate/up — the q51-vs-kq lane split is the diagnostic
-        }
-        if (!gpu_comb) {   // combine off: park the raw down rows in bucket order for the reduce
-            trace_tag(TRACE_TAG_PARK)
-            let ts_park = prof_ticks()
-            unsafe {
-                let gp = addr<float const?>(s.moe_gout[0])
-                var ep = addr(s.moe_eout[0])
-                let bp = addr<int64 const?>(s.moe_bkt[0])
-                maybe_parallel_for(nk * dim >= g_act_par_threshold, 0, int(nk), get_dispatch_lanes()) $(rb, re) {
-                    unsafe {
-                        for (j in range(rb, re)) {
-                            let jj = int64(j)
-                            copy_floats(ep + bp[jj] * dim, gp + jj * dim, dim)
-                        }
+        // fused_kq: native-plane region-list chain, one batched GEMM per projection
+        mm_b_f_groupn(s.moe_ghb, t, f1, s.moe_offs1, s.moe_boffs1, false, nreg, s.moe_gxq, s.moe_gxs, s.moe_gxbs, dim, nfe)
+        mm_b_f_groupn(s.moe_ghb2, t, f3, s.moe_offs3, s.moe_boffs3, false, nreg, s.moe_gxq, s.moe_gxs, s.moe_gxbs, dim, nfe)
+        prof_add("mm_gemm", ts_g1)
+        let ts_act = prof_ticks()
+        gate_batch(s.moe_ghb, s.moe_ghb2, c.ffn_act, nfe, nk)
+        prof_add("act", ts_act)
+        requant_rows_f(f2, s.moe_ghb, nfe, nk, s.moe_hq, s.moe_hs, s.moe_hbs)
+        let ts_g3 = prof_ticks()
+        mm_b_f_groupn(s.moe_gout, t, f2, s.moe_offs2, s.moe_boffs2, false, nreg, s.moe_hq, s.moe_hs, s.moe_hbs, nfe, dim)
+        prof_add("mm_moe_dn", ts_g3)   // down separately from gate/up — the q51-vs-kq lane split is the diagnostic
+        trace_tag(TRACE_TAG_PARK)
+        let ts_park = prof_ticks()
+        unsafe {
+            let gp = addr<float const?>(s.moe_gout[0])
+            var ep = addr(s.moe_eout[0])
+            let bp = addr<int64 const?>(s.moe_bkt[0])
+            maybe_parallel_for(nk * dim >= g_act_par_threshold, 0, int(nk), get_dispatch_lanes()) $(rb, re) {
+                unsafe {
+                    for (j in range(rb, re)) {
+                        let jj = int64(j)
+                        copy_floats(ep + bp[jj] * dim, gp + jj * dim, dim)
                     }
                 }
             }
-            prof_add("moe_park", ts_park)
         }
+        prof_add("moe_park", ts_park)
     }
 
     // 3. one batched GEMM chain per touched expert, parking raw down rows (skipped when 3F ran)
@@ -567,21 +550,14 @@ def private gemma4_moe_prefill_grouped(t : Model; var s : Session; l : int64; np
                 for (p in range(rb, re)) {
                     let pp = int64(p)
                     var arow = ap + pp * dim
-                    if (gpu_comb) {   // the device already reduced: eout's head IS the combined row
-                        let cr = ep + pp * dim
+                    for (i in range64(dim)) {
+                        arow[i] = 0.0
+                    }
+                    for (j in range64(k)) {
+                        let w = wp[pp * k + j]
+                        let er = ep + (pp * k + j) * dim
                         for (i in range64(dim)) {
-                            arow[i] = cr[i]
-                        }
-                    } else {
-                        for (i in range64(dim)) {
-                            arow[i] = 0.0
-                        }
-                        for (j in range64(k)) {
-                            let w = wp[pp * k + j]
-                            let er = ep + (pp * k + j) * dim
-                            for (i in range64(dim)) {
-                                arow[i] += w * er[i]
-                            }
+                            arow[i] += w * er[i]
                         }
                     }
                 }

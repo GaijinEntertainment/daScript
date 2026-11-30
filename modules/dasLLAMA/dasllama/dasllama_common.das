@@ -13,7 +13,7 @@ require dasllama/dasllama_config  // DlimConfiguration — this module registers
 require dasllama/dasllama_kqformat public   // KqFmt + kq_sb + the stride truth — re-exported so every requirer keeps seeing the enum
 require dasllama/dasllama_rope       // the RoPE angle/table generation (Model-facing wrappers below pass config params in)
 require dasllama/dasllama_gpu_tier   // the device-cooperation seam (hooks the loader/dispatch arms call)
-require daslib/array_boost // nolint:STYLE030 — temp_array is [template]; STYLE030 misses template-fn refs and false-flags this as unused
+require daslib/array_boost   // temp_array
 require dasllama/dasllama_math
 require dasllama/dasllama_gpu_math
 require dasllama/dasllama_gemm_schema   // Q8_BLOCK_ELEMS / Q8_BLOCK_BYTES: the Q8_0 blob rows' block strides
@@ -26,7 +26,7 @@ require dasllama/dasllama_math_aarch64_neon  // registers the arm64 SDOT Q8·Q8 
 require dasllama/dasllama_math_gen  // [init]-only: registers "arm64-gen" / "x64-gen" (the generated GEMM family) under the JIT alone; compiles everywhere - its reference bodies are the portable tier's kq kernels
 require daslib/tune public  // the tune annotations + the auto-policy pass, inert without dasLLVM; PUBLIC for the same reach as the line below
 require [tune_framework] public  // re-export ONLY llvm_tune (not math_gen's whole public surface — its jobque_boost would flood requirers with ambiguities): tune_status reaches every app that requires this module
-require ?das_metal dasllama/dasllama_metal_gemm  // [init]-only: registers "metal" (the GPU prefill-GEMM batch donor). STRICT guard: the C++ das_metal module exists on Apple builds only, so non-Apple lanes never compile the Metal driver
+require ?das_metal dasllama/dasllama_metal_gemm  // [init]-only: registers the Metal home's device witness. STRICT guard: the C++ das_metal module exists on Apple builds only, so non-Apple lanes never compile the Metal driver
 require ?das_accelerate dasllama/dasllama_math_accelerate  // [init]-only: arms the "+AMX" float-batch override when DASLLAMA_ACCEL=1. Same Apple-only guard shape as the metal driver
 require dasllama/dasllama_gguf
 require dasllama/dasllama_tokenizer  // Model owns its tokenizer; load_model populates it
@@ -48,12 +48,10 @@ require daslib/apply  // the Model finalizer + the image save/load walk both ite
 // slack, and a reserved resize never trips max_unreserved_size.
 
 //! Which weight representation forward routes its 2D matmuls through. fp32 is the default;
-//! q8 selects the fast integer rails (K-quant / mxfp4 / Q4_0 files keep their native planes);
-//! q4_0 is the legacy requant tier — weights held as q4_0 blocks on the portable dot, batched prefill and decode included.
+//! q8 selects the fast integer rails (K-quant / mxfp4 / Q4_0 files keep their native planes).
 enum QuantMode {
     fp32
     q8
-    q4_0
 }
 
 //! FFN gate activation: silu = SwiGLU (Llama family), gelu = GeGLU (Gemma), swiglu_oai = the
@@ -90,6 +88,7 @@ enum DnPrefillMode {
 }
 
 //! GGUF `{arch}.pooling_type` values an embedding file names (0 = none and 4 = rank read as mean here)
+let POOLING_NONE = 0l
 let POOLING_MEAN = 1l
 let POOLING_CLS = 2l
 let POOLING_LAST = 3l
@@ -587,7 +586,7 @@ typedef MtpSeamOverrideFn = function<(t : Model; var s : Session; token, pos : i
 var private g_mtp_seam_overrides : table<string; MtpSeamOverrideFn>
 
 //! The MTP draft seat (`forward_mtp`'s GPU twin): the head's row `pos` from (embed(token), s.mtp_h) - the draft's id answered, `s.mtp_h`
-//! the head's own hidden at `mtp_h_pos1` 0, `s.logits` the draft's unless `pick_only`; -1 declines to the CPU draft; a seat that drafts inside
+//! the head's own hidden at `mtp_h_pos1` 0, `s.logits` the draft's unless `pick_only`; -1 declines (the CPU draft, which a blob-only or planes-trimmed model fails by name); a seat that drafts inside
 //! its verify's command answers the committed token and writes the draft into `s.mtp_vbatch[1]` at the join. Consulted under `mtp_seats_own`
 typedef MtpDraftOverrideFn = function<(t : Model; var s : Session; token, pos : int64; pick_only : bool) : int64>
 var private g_mtp_draft_overrides : table<string; MtpDraftOverrideFn>
@@ -1285,6 +1284,16 @@ def register_mtp_assistant(backend : string; seams : MtpAssistantSeams) {
     g_mtp_assistants[backend] = seams
 }
 
+//! Test seam: `backend`'s seams out of the registry
+def drop_mtp_assistant(backend : string) {
+    g_mtp_assistants |> erase(backend)
+}
+
+//! the registered backends and their seams, copied out: a seam runs after the walk, so a seam that panics never leaves the
+//! registry locked
+def private mtp_assistant_seats : array<tuple<name : string; seams : MtpAssistantSeams>> =>
+    <- [for (name, seams in keys(g_mtp_assistants), values(g_mtp_assistants)); (name = name, seams = seams)]
+
 //! The assistant drafter's sidecar resolver - backend-free, registered by the drafter's loader
 def register_mtp_sidecar(fn : function<(model_path : string) : string>) {
     g_mtp_sidecar = fn
@@ -1304,11 +1313,13 @@ def mtp_attach_refusal(whys : array<string>) : string
 
 //! Attach the assistant drafter at `path` to `t` on the backend that serves it: "" attached, else every backend's refusal, logged.
 def attach_mtp_drafter_(t : Model; path : string) : string {
+    var inscope seats <- mtp_assistant_seats()
     var whys : array<string>
-    for (name, seams in keys(g_mtp_assistants), values(g_mtp_assistants)) {
-        let why = invoke(seams.attach, t, path)
+    whys |> reserve(length(seats))
+    for (seat in seats) {
+        let why = invoke(seat.seams.attach, t, path)
         return "" if (empty(why))
-        whys |> push("{name}: {why}")
+        whys |> push("{seat.name}: {why}")
     }
     let none = mtp_attach_refusal(whys)
     to_log(LOG_WARNING, "dasLLAMA: the assistant drafter {path} is not attached - {none}\n")
@@ -1324,7 +1335,7 @@ def attach_mtp_sidecar_(t : Model; model_path : string) : string {
 
 //! The backend `t`'s assistant drafter is attached on ("" = none)
 def private mtp_assistant_backend(t : Model) : string {
-    for (name, seams in keys(g_mtp_assistants), values(g_mtp_assistants)) {
+    for (name, seams in keys(g_mtp_assistants), values(g_mtp_assistants)) {   //! `attached` only reads: no seam that refuses runs in the walk
         return name if (invoke(seams.attached, t))
     }
     return ""
@@ -1391,10 +1402,9 @@ var private g_mtp_seam_declines = 0l
 //! Lifetime continuation windows whose seam seat declined on a blob model, leaving the draft head's seam row stale.
 def mtp_seam_declines() : int64 => g_mtp_seam_declines
 
-// "would the metal drivers serve this loaded model?" — the model-level gate, registered by the
-// metal driver module at [init] (it owns the path masks). load_model consults it to pick the
-// image flavor: servable -> the blob-only metal flavor, else the planar CPU flavor.
-typedef MetalServableFn = function<(t : Model) : bool>
+//! "would the metal drivers serve this loaded model?" - the model-level gate, registered at [init] by the module owning the
+//! path masks: "" where they serve it, else the first gate that refuses it. Under a Metal mode a refusal fails the load.
+typedef MetalServableFn = function<(t : Model) : string>
 
 var private g_metal_servable : MetalServableFn
 var private g_metal_servable_set = false
@@ -1404,7 +1414,11 @@ def register_metal_servable(fn : MetalServableFn) {
     g_metal_servable_set = true
 }
 
-def metal_model_servable(t : Model) : bool => g_metal_servable_set && invoke(g_metal_servable, t)
+def metal_model_servable(t : Model) : bool => empty(metal_model_unserved(t))
+
+//! "" where the Metal drivers serve `t`'s shape, else the gate that refuses it
+def metal_model_unserved(t : Model) : string
+    => g_metal_servable_set ? invoke(g_metal_servable, t) : "no Metal servability gate is registered in this program"
 
 // ===== disk->compute layout hooks (registered by dasllama_layout at [init]) =====
 
@@ -1412,32 +1426,17 @@ def metal_model_servable(t : Model) : bool => g_metal_servable_set && invoke(g_m
 // the loader reaches them through these hooks. Unset hooks PANIC at first use — a program that
 // loads models must require dasllama/dasllama_layout (umbrella + transformer facade both do).
 
-typedef ModelRepackFn = function<(var t : Model) : void>
-typedef GatherStackFn = function<(t : Model; woff : int64; n, rows, slice_rows : int64;
-                                  mr, kgroup, wbias : int64;
-                                  var wq : array<uint8>; var ws : array<uint8>) : void>
-typedef GatherStackKqFn = function<(t : Model; fmt : KqFmt; woff : int64; n, rows, slice_rows : int64;
-                                    repacked : bool; mr : int64;
-                                    var wq : array<uint8>; var ws : array<uint8>) : void>
-var private g_layout_repack_q8 : ModelRepackFn
-var private g_layout_repack_kq : ModelRepackFn
-//! one per-32 format's planes repacked in place
-typedef ModelRepackB32Fn = function<(var t : Model; fmt : KqFmt) : void>
-var private g_layout_repack_b32 : ModelRepackB32Fn
-typedef GatherStackB32Fn = function<(t : Model; woff : int64; n, rows, slice_rows : int64;
-                                     repacked : bool; mr : int64; var wq : array<uint8>; var ws : array<uint8>) : void>
+typedef GatherStackFn = function<(t : Model; woff : int64; n, rows, slice_rows : int64; var wq : array<uint8>; var ws : array<uint8>) : void>
+typedef GatherStackKqFn = function<(t : Model; fmt : KqFmt; woff : int64; n, rows, slice_rows : int64; var wq : array<uint8>;
+                                    var ws : array<uint8>) : void>
+typedef GatherStackB32Fn = function<(t : Model; woff : int64; n, rows, slice_rows : int64; var wq : array<uint8>; var ws : array<uint8>) : void>
 var private g_layout_gather : GatherStackFn
 var private g_layout_gather_kq : GatherStackKqFn
 var private g_layout_gather_b32 : GatherStackKqFn
 var private g_layout_gather_mx4 : GatherStackB32Fn
 var private g_layout_hooks_set = false
 
-def register_model_layout(rq8, rkq : ModelRepackFn; rb32 : ModelRepackB32Fn;
-                          gs : GatherStackFn; gskq, gsb32 : GatherStackKqFn;
-                          gsmx4 : GatherStackB32Fn) {
-    g_layout_repack_q8 = rq8
-    g_layout_repack_kq = rkq
-    g_layout_repack_b32 = rb32
+def register_model_layout(gs : GatherStackFn; gskq, gsb32 : GatherStackKqFn; gsmx4 : GatherStackB32Fn) {
     g_layout_gather = gs
     g_layout_gather_kq = gskq
     g_layout_gather_b32 = gsb32
@@ -1445,23 +1444,20 @@ def register_model_layout(rq8, rkq : ModelRepackFn; rb32 : ModelRepackB32Fn;
     g_layout_hooks_set = true
 }
 
-//! the per-format layout gather over `src`'s planes - the model's, or a job view whose offset 0 is the job's `woff`; `disk`: the
-//! region sits in disk order whatever interleave its plane's other regions took (the per-layer-embedding table, outside every
-//! repack), so a superblock or per-32 region gathers unrepacked
-def layout_gather_dispatch(src : Model; f : KqFmt; woff, n, rows, slice_rows, mr, kgroup, wbias : int64;
-                           var wq : array<uint8>; var ws : array<uint8>; disk : bool = false) {
+//! the per-format gather over `src`'s planes in the file's own order - a job view of the mint, whose offset 0 is the job's
+//! `woff`, or a fixture's planes - into the device layout: a q8 region at one row a group and no bias, a superblock or
+//! per-32 region unrepacked; no CPU interleave is ever read
+def layout_gather_dispatch(src : Model; f : KqFmt; woff, n, rows, slice_rows : int64; var wq : array<uint8>; var ws : array<uint8>) {
+    layout_hooks_check()
     let srows = slice_rows > 0l ? slice_rows : rows
     if (f == KqFmt.q8) {
-        layout_gather_stack(src, woff, n, rows, srows, mr, kgroup, wbias, wq, ws)
+        invoke(g_layout_gather, src, woff, n, rows, srows, wq, ws)
     } elif (kq_dense_b32(f)) {
-        // in the active grp<mr> layout (repack_b32_stacks); mr 1 = disk
-        let qmr = disk ? 1l : active_b32_layout_mr(f)
-        layout_gather_stack_b32(src, f, woff, n, rows, srows, qmr > 1l, qmr, wq, ws)
+        invoke(g_layout_gather_b32, src, f, woff, n, rows, srows, wq, ws)
     } elif (f == KqFmt.mx4) {
-        // the mx4 stacks ride the Q8 layout's grp<mr> interleave when the CPU repacked them (the q8 walk's mx4 regions under the q8q8 perm), disk order otherwise
-        layout_gather_stack_mx4(src, woff, n, rows, srows, src.mx4_repacked, active_q8_layout_mr(), wq, ws)
+        invoke(g_layout_gather_mx4, src, woff, n, rows, srows, wq, ws)
     } else {
-        layout_gather_stack_kq(src, f, woff, n, rows, srows, src.kq_repacked && !disk, disk ? 1l : kq_active_mr(src, f), wq, ws)
+        invoke(g_layout_gather_kq, src, f, woff, n, rows, srows, wq, ws)
     }
 }
 
@@ -1470,50 +1466,6 @@ def private layout_hooks_check {
         panic("dasLLAMA: layout hooks unset - the program must require dasllama/dasllama_layout")
     }
 }
-
-def layout_repack_q8(var t : Model) {
-    layout_hooks_check()
-    invoke(g_layout_repack_q8, t)
-}
-
-def layout_repack_kq(var t : Model) {
-    layout_hooks_check()
-    invoke(g_layout_repack_kq, t)
-}
-
-def layout_repack_b32(var t : Model; fmt : KqFmt) {
-    layout_hooks_check()
-    invoke(g_layout_repack_b32, t, fmt)
-}
-
-// The GPU walk's gather half of the same hook contract. The residency rail intercepts each gather
-// for the flavor bake before calling through, so these stay thin and the hook globals stay private.
-
-def layout_gather_stack(t : Model; woff : int64; n, rows, slice_rows : int64; mr, kgroup, wbias : int64;
-                        var wq : array<uint8>; var ws : array<uint8>) {
-    layout_hooks_check()
-    invoke(g_layout_gather, t, woff, n, rows, slice_rows, mr, kgroup, wbias, wq, ws)
-}
-
-def layout_gather_stack_kq(t : Model; fmt : KqFmt; woff : int64; n, rows, slice_rows : int64;
-                           repacked : bool; mr : int64; var wq : array<uint8>; var ws : array<uint8>) {
-    layout_hooks_check()
-    invoke(g_layout_gather_kq, t, fmt, woff, n, rows, slice_rows, repacked, mr, wq, ws)
-}
-
-def layout_gather_stack_b32(t : Model; fmt : KqFmt; woff : int64; n, rows, slice_rows : int64;
-                            repacked : bool; mr : int64; var wq : array<uint8>;
-                            var ws : array<uint8>) {
-    layout_hooks_check()
-    invoke(g_layout_gather_b32, t, fmt, woff, n, rows, slice_rows, repacked, mr, wq, ws)
-}
-
-def layout_gather_stack_mx4(t : Model; woff : int64; n, rows, slice_rows : int64;
-                            repacked : bool; mr : int64; var wq : array<uint8>; var ws : array<uint8>) {
-    layout_hooks_check()
-    invoke(g_layout_gather_mx4, t, woff, n, rows, slice_rows, repacked, mr, wq, ws)
-}
-
 
 // ===== whole-model GPU residency hook (registered by dasllama_gpu_resident at [init]) =====
 
@@ -1555,8 +1507,7 @@ def discrete_unstamped_plane(t : Model) : string {
 def gpu_upload_resident(t : Model) {
     let unstamped = moe_gpu_tier_installed() ? discrete_unstamped_plane(t) : ""
     if (!empty(unstamped)) {
-        to_log(LOG_WARNING, "dasLLAMA: the GPU tier declines the model - {unstamped}, a format the Vulkan and CUDA homes stamp no kernels for; the CPU serves it\n")
-        return
+        panic("dasLLAMA: a discrete GPU home is armed and the model cannot load on it - {unstamped}, a format the Vulkan and CUDA homes stamp no kernels for; the CPU does not serve a model in a GPU home's place")
     }
     if (g_gpu_upload_resident == null) {
         // A tier CAN arm without the rail — a program may require dasllama/dasllama_math_vulkan
@@ -1677,7 +1628,7 @@ def blob_only_panic(t : Model; what : string) {
     }
     if (t.planes_trimmed) {
         // the resident overrides serve only sessions in the ARMED mirror codec (f16 default)
-        panic("dasLLAMA: CPU {what} on a planes-trimmed model (a trimmed GPU lane, or a gguf streamed onto the device: no weight plane is on the host) - the resident driver must serve it (create the session in the armed mirror codec, KVDtype.f16 by default, keep the tier armed), or load with the planes kept (DASLLAMA_TRIM=0 for a lane, DASLLAMA_HOST_PLANES=1 for a gguf with no image)")
+        panic("dasLLAMA: CPU {what} on a planes-trimmed model (a GPU home's lane, or a gguf streamed onto the device: no weight plane is on the host) - the resident driver must serve it: create the session in the armed mirror codec (KVDtype.f16 by default), and a model whose slot is dropped is re-armed first (gpu_slot_rearm); the CPU does not serve in its place")
     }
 }
 
@@ -1703,18 +1654,17 @@ def unregister_decode_override(name : string) {
 }
 
 //! How the Metal pipeline engages — ONE knob for all three GPU paths (prefill, single-stream
-//! decode, batched decode).
+//! decode, batched decode). Asked for, the Metal home serves the bulk or the load or the call fails naming the reason.
 enum MetalMode {
     off             //!< CPU loops only (deselects the "metal" overrides)
-    when_available  //!< GPU when a path's gates pass, silent CPU fallback otherwise
-    required        //!< GPU or fail: a capability decline (the GPU cannot serve) panics
+    required        //!< the Metal home serves: a model it cannot take fails the load, a capability decline panics
 }
 
 var private g_metal_mode = MetalMode.off
 
-//! Select how the Metal pipeline engages (see `MetalMode`). Any mode but `off` pins the row-major
+//! Select how the Metal pipeline engages (see `MetalMode`). `required` pins the row-major
 //! "portable" kernel backend (call this BEFORE `load_model`, or the ARM repack backend interleaves
-//! weights at load) and activates the "metal" overrides. `required` panics on any capability decline.
+//! weights at load), activates the "metal" overrides, and panics on a build without them.
 def set_metal_mode(mode : MetalMode) {
     if (mode == MetalMode.off) {
         select_prefill_override("")
@@ -1723,12 +1673,7 @@ def set_metal_mode(mode : MetalMode) {
         return
     }
     if (!has_prefill_override("metal") || !has_decode_override("metal")) {
-        if (mode == MetalMode.required) {
-            panic("dasLLAMA: metal mode `required`, but the metal overrides are not registered (non-Apple build or dasMetal missing)")
-        }
-        to_log(LOG_WARNING, "dasLLAMA: metal mode requested, but the metal overrides are not registered - staying on the CPU paths\n")
-        g_metal_mode = MetalMode.off
-        return
+        panic("dasLLAMA: metal mode `required`, but the metal overrides are not registered (non-Apple build or dasMetal missing)")
     }
     pin_kernel_backend("portable")
     select_prefill_override("metal")
@@ -1814,8 +1759,8 @@ struct KqPlanes {
 }
 
 //! The whole model. `fblob` holds the fp32 embedding + norm weights; the big 2D weights live in
-//! exactly one of wblob (fp32) / qblob+qscales (Q8) / q4blob+q4scales (Q4) per `quant`. A Q8 load of
-//! a Q8_0 embedding (emb_q8) drops the fp32 table: rows read qblob; tied (cls_q8), the classifier reads it too.
+//! exactly one of wblob (fp32) / qblob+qscales (Q8) per `quant`. A Q8 load of
+//! a q8 token table (emb_q8) drops the fp32 table: rows read qblob; tied (cls_q8), the classifier reads it too.
 struct Model {
     config : Config = Config()
     arch : string = ""              // GGUF general.architecture, resolved at load — drives the chat template
@@ -1869,8 +1814,8 @@ struct Model {
     qblob : array<int8>
     qscales : array<float>
     // wscale_f16 rail: the Q8 weight-scale plane as raw binary16 halfwords — upstream byte
-    // parity (34 vs 36 B per 32 weights). Built by wscale_convert_f16 post-repack (qscales is
-    // then freed); exactly one of qscales/qscales16 is populated for a q8 model.
+    // parity (34 vs 36 B per 32 weights), written by the mint; exactly one of qscales/qscales16
+    // is populated for a q8 model.
     qscales16 : array<uint16>
     wscale_f16 : bool = false
     // Metal-flavor blob rail (blob-only .dlim): q8 weights as 34-byte q8_0 blocks populated
@@ -1878,21 +1823,9 @@ struct Model {
     // scale strips, k6s the GPU split form. CPU inference on a blob-only model PANICS.
     mblob : array<uint8>
     metal_blob : bool = false
-    //! the kq scale planes already put in their device form, one bit per BLOB_SCALE_PLANES entry:
-    //! those transforms rewrite a plane IN PLACE, so a second walk over the same carrier shreds it.
-    //! Build-time bookkeeping about this process's carrier, never about the image - so never serialized.
-    blob_scaled : uint = 0u
-    //! Baked dev-W f16 panels (metal flavor): bound zero-copy by the prefill dev-W route; empty = runtime dequant
-    devwf16 : array<float16>
-    devwf16_fmt : array<int>
-    devwf16_key : array<int64>
-    devwf16_off : array<int64>   // site's ELEM offset into devwf16
-    devwf16_n : array<int64>     // site's element count
     // P3-trimmed image: the big CPU weight families are EMPTY (GPU-resident consumers only);
-    // embed reads embq/embs, re-gathers must slice from vkblob, CPU fallbacks fail closed
+    // embed reads embq/embs (device layout), re-gathers must slice from vkblob, CPU fallbacks fail closed
     planes_trimmed : bool = false
-    q4blob : array<uint8>
-    q4scales : array<float>
     // Native-MXFP4 expert stacks (valid when experts_mx4): the routed we1/we2/we3 stacks live here
     // as RAW disk bits (packed nibbles + E8M0 scale bytes) instead of qblob, halving resident size
     // and decode traffic vs the old MXFP4->Q8 transcode (and dropping its requant error).
@@ -1904,6 +1837,10 @@ struct Model {
     // expand bit-for-bit. ple_model_off indexes bf16blob when set, fblob otherwise.
     bf16blob : array<uint16>
     ple_model_bf16 : bool = false
+    // a discrete home's per_layer_model_proj: f16 rows [(ple*layers) x dim] minted once off the file's rows, the one form the
+    // device's token GEMV and window tile both read; ple_model_off indexes it under ple_model_f16, and the host reads none of it
+    ple16blob : array<uint16>
+    ple_model_f16 : bool = false
     // Native K-quant planes, by int(KqFmt), valid when kquant_native; the matching *_fmt tag says which pair a weight indexes.
     @safe_when_uninitialized kq : KqPlanes[KQ_FMT_COUNT]
     // the q51 tier's plane pair, per 32-BLOCK: 20B nibbles+qh / 4B f16 d+m (never repacked)
@@ -1935,7 +1872,7 @@ struct Model {
     // From then on every kq matmul MUST run the backend slots — disk-order portable kernels would
     // read garbage — and embed_row gathers rows through the grp layout too.
     kq_repacked : bool = false
-    mx4_repacked : bool = false   // the CPU repack pass ran (set by repack_q8_weights; mx4 stacks laneq when present — no GPU carry)
+    mx4_repacked : bool = false   // the mint laid the q8 planes in the CPU backend's interleave (mx4 stacks laneq when present — no GPU carry)
     // per-layer weight format tags (KqFmt; empty = all q8). Filled by detect_kq_formats before
     // layout_offsets so the layout walks each tensor into its format's cursor.
     wq_fmt : array<KqFmt>
@@ -2021,20 +1958,13 @@ struct Model {
     wshk2_offs : array<int64>   //! ... its down plane's
     wshk3_offs : array<int64>   //! ... its up plane's
     wcls_off : int64
-    // Tied-classifier Q8: the classifier lives in qblob at wcls_off (repacked); set only by
-    // load_gguf for shared_weights + QuantMode.q8 + Q8_0 token_embd on disk.
+    //! a tied q8 table that loads an output layer: the classifier reads it in qblob at wcls_off (repacked)
     cls_q8 : bool = false
-    // Q8 embedding: the fp32 table is NOT in fblob — token rows dequant from the LINEAR transcode
-    // at emb_q8_off. Any QuantMode.q8 load of a Q8_0 token_embd, tied (cls_q8 implies it) or not.
+    //! a q8 token table: no fp32 rows in fblob, the embed dequants its rows at emb_q8_off - a Q8_0 table, or a
+    //! tied table no K-quant plane carries minted as q8 (cls_q8 implies it)
     emb_q8 : bool = false
-    emb_q8_off : int64
+    emb_q8_off : int64   //! cls_q8: wcls_off, the classifier's plane is the one copy (`embed_q8_row`)
     emb_kq_off : int64 = -1l   //! an untied K-quant token table's offset in emb_fmt's planes (the tied table is the classifier's plane at wcls_off)
-    //! a tied table whose disk type no KqFmt carries (F16, BF16): the fp32 rows serve the embed and the CPU classifier, and a
-    //! q8 transcode at wcls_off - a converted copy - serves the device classifier (loads under a Metal mode)
-    cls_q8_copy : bool = false
-    //! the fp32 table holds the file's own values: F32 on disk, or F16/BF16 widened without loss; the Vulkan
-    //! gather's f32 seat serves this table alone
-    emb_f32_exact : bool = false
     quant : QuantMode
     rope_freqs : array<float>   // per-pair RoPE scaling (Llama-3.1 NTK-by-parts); empty = none
     // QKV projection biases (Qwen2) — fp32, per layer (q: layers×dim, k/v: layers×kv_dim);
@@ -2119,9 +2049,9 @@ struct Model {
     // views on a flavor load — the generic finalizer walk covers both.
     vkblob : array<uint8>
     vkplan : array<VkPlanEntry>
-    // trimmed-flavor embedding planes (P3): the emb/cls tensor's rows kept CPU-readable after
-    // the big weight families drop. q8: mblob-style 34B interleaved blocks (embs empty);
-    // kq: the region's quant + scale planes copied verbatim (repack layout preserved, rebased to 0).
+    // trimmed-flavor token table: the table's quant and scale planes in the home's device layout (`dev_rows_bytes`),
+    // which the device placement copies and the host embed decodes (`kq_dev_row_f32`); a tied table's pair is a
+    // view of the classifier's baked entry in the mapped `vkblob`, stored once.
     @exact_size embq : array<uint8>
     @exact_size embs : array<uint8>
     // prepared-model image backing (dasllama_image): when set, every locked array field above
@@ -2195,10 +2125,12 @@ def image_backing_mapped(map : void?) : bool {
 //! Let go of a carrier's image backing - a chunk, a mapping, or memory its host holds — the ONE
 //! release. Every weight carrier's finalizer routes here; nothing else may call ``fmap_close`` on an image.
 def image_backing_release(map : void?; bytes : uint64) {
-    if (map == null || image_chunk_free(map)) {
-        return
-    }
+    return if (map == null)
     let key = ptr_key(map)
+    if (key_exists(g_image_chunks, key) || (g_image_borrowed?[key] ?? 0) <= 1) {
+        weights_released(map, bytes)
+    }
+    return if (image_chunk_free(map))
     let borrowers = g_image_borrowed?[key] ?? 0
     if (borrowers > 1) {
         g_image_borrowed[key] = borrowers - 1
@@ -2217,6 +2149,9 @@ def release_plane(var a : array<auto(TT)>) {
     if (lock_count(a) != 0) {
         unsafe(_builtin_forget_temp_array(a))
     } else {
+        if (!empty(a)) {
+            weights_released(unsafe(addr<void?>(a[0])), uint64(long_length(a)) * uint64(typeinfo sizeof(type<TT>)))
+        }
         delete a
     }
 }
@@ -2272,9 +2207,8 @@ def model_weights_bytes(t : Model) : int64 {
     let kqb = kq_plane_bytes(t)
     return (long_length(t.fblob) * 4l + long_length(t.wblob) * 4l
         + long_length(t.qblob) + long_length(t.qscales) * 4l + long_length(t.qscales16) * 2l
-        + long_length(t.q4blob) + long_length(t.q4scales) * 4l
         + long_length(t.mxq) + long_length(t.mxs)
-        + long_length(t.bf16blob) * 2l
+        + long_length(t.bf16blob) * 2l + long_length(t.ple16blob) * 2l
         + kqb.q + kqb.s
         + long_length(t.q51q) + long_length(t.q51s)
         + long_length(t.iq4nl32q) + long_length(t.iq4nl32s)
@@ -2284,8 +2218,11 @@ def model_weights_bytes(t : Model) : int64 {
         + long_length(t.q10q) + long_length(t.q10s)
         + mlx_plane_bytes(t).q + mlx_plane_bytes(t).s
         + long_length(t.mblob) + long_length(t.vkblob)
-        + long_length(t.embq) + long_length(t.embs))
+        + (emb_views_lane(t) ? 0l : long_length(t.embq) + long_length(t.embs)))
 }
+
+//! a mapped trimmed lane's tied token table: `embq` / `embs` view the classifier's entry in `vkblob`, no bytes of their own
+def emb_views_lane(t : Model) : bool => t.planes_trimmed && t.config.shared_weights && t.image_map != null
 
 // ===== Arch registry: per-architecture blocks + chat template =====
 
@@ -2409,11 +2346,21 @@ def emb_kq(t : Model) : bool => t.kquant_native && t.emb_fmt != KqFmt.q8
 //! The K-quant token table's offset in emb_fmt's planes: the classifier's plane when tied, its own when untied.
 def emb_kq_plane_off(t : Model) : int64 => t.config.shared_weights ? t.wcls_off : t.emb_kq_off
 
-//! The classifier's format: the tied table's own, or the untied output plane's (a tied q8 copy reads q8).
+//! The classifier's format: the tied table's own, or the untied output plane's.
 def cls_fmt_of(t : Model) : KqFmt => t.config.shared_weights ? t.emb_fmt : t.wcls_fmt
 
-//! A device reads the tied classifier off nothing but the fp32 table: no q8 plane, no K-quant plane, no q8 copy.
-def cls_tied_f32(t : Model) : bool => t.config.shared_weights && !t.cls_q8 && !t.cls_q8_copy && t.emb_fmt == KqFmt.q8
+//! a q8 load of a file that declares an embedding model (`{arch}.pooling_type` set, not none) over a tied table no K-quant
+//! plane holds: it loads no output layer, the table held once in the form the embed reads
+def no_output_layer(t : Model) : bool => t.wcls_off < 0l
+
+let NO_OUTPUT_LAYER = "an embedding model loads no output layer"
+
+//! panics where `t` has no output layer to compute logits with
+def output_layer_check(t : Model; what : string) {
+    if (no_output_layer(t)) {
+        panic("dasLLAMA: {what} asks for logits - {NO_OUTPUT_LAYER}")
+    }
+}
 
 // Format tag for layer l of a per-kind tag array; empty array (non-kq load) = q8.
 def fmt_at(a : array<KqFmt>; l : int64) : KqFmt => empty(a) ? KqFmt.q8 : a[l]
@@ -2576,22 +2523,6 @@ def public set_wscale_f16(on : bool) {
 }
 def public get_wscale_f16() : bool => g_wscale_f16
 
-// Two error rails for unsupported model/quant combos at load: API-facing tools (probes,
-// harnesses, benchmarks) fail loud — panic with the exact reason. A user-facing server opts
-// into resilient loads: log the problem, pick the nearest working rail, keep serving.
-var private g_resilient_load = false
-
-//! Resilient load mode: unsupported combos log + degrade to a working mode instead of panicking.
-def public set_resilient_load(on : bool) {
-    g_resilient_load = on
-}
-def public get_resilient_load() : bool => g_resilient_load
-
-// Native K-quant weight planes: Q4_K/Q5_K/Q6_K tensors stay packed in per-format planes instead of
-// requantizing to Q8. Default ON since the kernel tier landed; OFF loads through the q8-requant
-// fallback exactly as before — the A/B opt-out.
-var private g_kquant_native = true
-
 def private apply_i64_knob(rt : JsonValue const?; key : string; blk : block<(v : int64) : void>) {
     let v = read_json_field(rt, key, -1l)
     if (v >= 0l) {
@@ -2750,14 +2681,11 @@ def apply_box_profile_runtime_at(ppath : string) {   // nolint:STYLE038 — a fl
     apply_i64_knob(rt, "act_par_threshold") $(v) { set_act_par_threshold(v) }
     // the int-typed knobs clamp into int range before the cast — int() wraps silently on int64
     apply_i64_knob(rt, "q8_chunks_per_job") $(v) { set_q8_chunks_per_job(int(min(v, 2147483647l))) }
-    apply_i64_knob(rt, "q4_chunks_per_job") $(v) { set_q4_chunks_per_job(int(min(v, 2147483647l))) }
     apply_i64_knob(rt, "q8_batch_chunks_per_job") $(v) { set_q8_batch_chunks_per_job(int(min(v, 2147483647l))) }
     apply_i64_knob(rt, "matmul_min_chunk_rows") $(v) { set_matmul_min_chunk_rows(int(min(v, 2147483647l))) }
     apply_i64_knob(rt, "matmul_min_chunk_rows_gemv") $(v) { set_matmul_min_chunk_rows_gemv(int(min(v, 2147483647l))) }
     apply_i64_knob(rt, "gemv_chunks_per_lane") $(v) { set_gemv_chunks_per_lane(int(min(v, 2147483647l))) }
     apply_i64_knob(rt, "wscale_f16") $(v) { set_wscale_f16(v != 0l) }
-    apply_i64_knob(rt, "kquant_native") $(v) { set_kquant_native(v != 0l) }
-    apply_i64_knob(rt, "kq_q40_native") $(v) { set_kq_q40_native(v != 0l) }
     apply_i64_knob(rt, "noisy") $(v) { set_dasllama_noisy(v != 0l) }
     apply_i64_knob(rt, "gemv_lane_cap") $(v) {
         if (v != 0l || !is_slow_tier_compute()) {
@@ -2824,34 +2752,6 @@ def apply_box_profile_runtime_at(ppath : string) {   // nolint:STYLE038 — a fl
     }
 }
 
-//! Enable/disable native K-quant weight planes for subsequent loads (A/B rail; default ON).
-def public set_kquant_native(on : bool) {
-    g_kquant_native = on
-}
-def public get_kquant_native() : bool => g_kquant_native
-
-// The q40 tier's bring-up knob (like kquant_native had): OFF keeps Q4_0 tensors on the
-// q8-requant fallback (2x memory, exact) — the zero-risk A/B rail while the tier proves out.
-var private g_kq_q40_native = true
-
-//! Enable/disable the native Q4_0 plane tier for subsequent loads (A/B rail; default ON —
-//! flipped after the QAT parity gate; requires kquant_native).
-def public set_kq_q40_native(on : bool) {
-    g_kq_q40_native = on
-}
-def public get_kq_q40_native() : bool => g_kq_q40_native
-
-// The q51 tier's bring-up knob: OFF keeps Q5_1 tensors on the q8-requant fallback (~1.4x expert
-// memory, exact) — the zero-risk A/B rail while the tier proves out.
-var private g_kq_q51_native = true
-
-//! Enable/disable the native Q5_1 plane tier for subsequent loads (A/B rail; default ON;
-//! requires kquant_native): the expert stacks and the dense planes keep the file's Q5_1 bytes.
-def public set_kq_q51_native(on : bool) {
-    g_kq_q51_native = on
-}
-def public get_kq_q51_native() : bool => g_kq_q51_native
-
 var private g_iq3s_serve_pin = ""   //! a process pin over DASLLAMA_IQ3S_SERVE for later loads; "" reads the knob
 
 //! Pin the IQ3_S served form later loads take - "lut", "grid", "auto", or "" to read DASLLAMA_IQ3S_SERVE again - a cell's lane pin
@@ -2869,28 +2769,6 @@ def public get_iq3s_serve_pin() : string => g_iq3s_serve_pin
 
 //! The IQ3_S serve mode a load reads: the pin, else DASLLAMA_IQ3S_SERVE
 def public iq3s_serve_mode() : string => empty(g_iq3s_serve_pin) ? g_env_engine.iq3s_serve : g_iq3s_serve_pin
-
-var private g_metal_devw_panels = false
-
-//! A/B seat: the Metal prefill's STORED dev-W f16 panels - a converted copy of a dense site's plane, baked into a metal
-//! image (its lane folds the lever) or resident across windows - against the default, the per-window scratch panels.
-//! Default off; the pin or DASLLAMA_METAL_DEVW=1 (the served A/B rail) turns it on.
-[arch(at="../ARCHITECTURE_GPU_PREFILL_GEMM.md#devw-panel-knees")]
-def public set_metal_devw_panels(v : bool) {
-    g_metal_devw_panels = v
-    to_log(LOG_WARNING, "dasLLAMA: set_metal_devw_panels({v}) - the dense Q8_0 and K-quant prefill sites {v ? "read a stored f16 converted copy of their planes" : "read per-window scratch panels past their row floor, their own bytes under it"}\n")
-}
-
-def public metal_devw_panels() : bool => g_metal_devw_panels || g_env_metal.devw
-
-[init]
-def private metal_devw_env_announce {
-    if (g_env_metal.devw) {
-        to_log(LOG_WARNING, ("dasLLAMA: DASLLAMA_METAL_DEVW=1 - the dense Q8_0 and K-quant"
-            + " prefill sites read a stored f16 converted copy of their planes,"
-            + " the metal image lane -devw\n"))
-    }
-}
 
 //! Whether an IQ3_S weight loads as the iq3s4 served form (DASLLAMA_IQ3S_SERVE): `lut` / `grid` decide
 //! outright, every home serving both forms at every site; `auto` = each home's form - the LUT form on the CPU
@@ -2978,11 +2856,8 @@ def private dlim_cpu_source_impl(var c : DlimCpuConfig) {
         }
     }
     set_dlim_b32_mr(c) $(f) => active_b32_layout_mr(f)
-    // OUTCOME, not request: a backend without s16 twins keeps f32 scale planes (wscale_convert_f16)
+    // OUTCOME, not request: a backend without s16 twins keeps f32 scale planes
     c.wscale_f16 = g_wscale_f16 && kernel_backend_has_wscale16()
-    c.kquant_native = g_kquant_native
-    c.kq_q40_native = g_kq_q40_native
-    c.kq_q51_native = g_kq_q51_native
     c.iq3s_lut = iq3s_serve_lut()
     c.rope_override = rope_override_spelling()
     c.rows_f32 = active_rows_f32()
@@ -2993,7 +2868,6 @@ def private dlim_metal_source_impl(var c : DlimMetalConfig) : bool {
         return false
     }
     c.mode = "{get_metal_mode()}"
-    c.devw = metal_devw_panels()
     return true
 }
 
@@ -3121,40 +2995,6 @@ def moe_layer_kq(t : Model; l : int64) : bool =>
 def moe_layer_sb_kq(t : Model; l : int64) : bool =>
     kq_sb(fmt_at(t.we1_fmt, l)) || kq_sb(fmt_at(t.we2_fmt, l)) || kq_sb(fmt_at(t.we3_fmt, l))
 
-// Convert the (already repacked/permuted) f32 scale plane to raw binary16 halfwords and free the
-// f32 plane. f16->f32->f16 round-trips exactly for gguf-Q8 tensors (bit-identical dots);
-// runtime-quantized tensors take one f16 rounding. Gated on the backend carrying f16-scale kernels.
-def wscale_convert_f16(var t : Model) {
-    if (!kernel_backend_has_wscale16()) {
-        to_log(LOG_WARNING, "dasLLAMA: wscale_f16 requested but backend '{active_kernel_backend()}' has no f16-scale kernels - keeping the f32 scale plane\n")
-        return
-    }
-    let n = long_length(t.qscales)
-    if (n == 0l) {   // every big weight lives in a native plane (kq/mx4) — nothing to convert
-        return
-    }
-    t.qscales16 |> reserve_resize(n)   // int64 resize — an 80B-weight Q8 model has >2^31 scales
-    unsafe {
-        var dp = addr(t.qscales16[0])
-        let sp = addr < float const? >(t.qscales[0])
-        // 32-aligned chunks keep any vectorized cvt kernel on whole groups
-        let nch = int(clamp(n / 1048576l, 1l, 64l))
-        maybe_parallel_for(0, int(n / 32l), is_job_que_available() ? nch : 1) $(rb, re) {
-            unsafe {
-                cvt_f32_to_f16(dp + int64(rb) * 32l, sp + int64(rb) * 32l, int64(re - rb) * 32l)
-            }
-        }
-        if (n % 32l != 0l) {
-            let t0 = (n / 32l) * 32l
-            cvt_f32_to_f16(dp + t0, sp + t0, n - t0)
-        }
-    }
-    delete t.qscales
-    t.wscale_f16 = true
-    to_log(LOG_INFO, "dasLLAMA: weight-scale plane converted to f16 ({n} scales, -{n * 2l} bytes)\n")
-}
-
-
 // the active grp<mr> interleave of a repacked kq plane (1 = disk order / not repacked)
 def kq_active_mr(t : Model; f : KqFmt) : int64 => t.kq_repacked ? t.kq[int(f)].mr : 1l
 
@@ -3179,33 +3019,45 @@ def kq_repack_mr_report(t : Model) : string {
 }
 
 //! Load a llama-architecture GGUF into the split layout at the requested precision — straight into
-//! `mode`'s storage (pre-quantized tensors transcode block-for-block; a Q8/Q4 load never holds the
+//! `mode`'s storage (pre-quantized tensors transcode block-for-block; a Q8 load never holds the
 //! dense fp32 weights). Norms stay fp32 in fblob; vocab derives from token_embd.
 var private g_weights_epoch = 0l
 
-//! Monotonic count of model loads this process. Weight caches keyed by HOST ADDRESS flush when it
-//! moves — a new load can land arrays at a deleted model's recycled addresses, and an address-keyed
-//! cache would silently serve the dead model's buffers.
+//! Monotonic count of global weight drops this process (`bump_weights_epoch`): the carriers whose loads drop their own
+//! device slabs whole (Pocket, StyleTTS2) and the tests' explicit drops. A map or a load moves it no more.
 def public weights_epoch() : int64 => g_weights_epoch
 
-// the push half of the contract: caches don't poll for staleness (a poll is a call every
-// consumer must remember), the bump invokes them — dasllama_metal_common subscribes its drop
 var private g_weights_epoch_listeners : array<function<void>>
 
-//! Subscribe a drop-everything reaction to weight-address recycling — for GPU caches keyed by
-//! HOST ADDRESS. Invoked synchronously by every ``bump_weights_epoch`` ([init]-time is the
-//! registration home; bumps only happen at load/map boundaries, never mid-step).
+//! Subscribe a drop-everything reaction to the global drop (`bump_weights_epoch`) - for device caches keyed by HOST
+//! ADDRESS ([init]-time is the registration home; a drop never runs mid-step).
 def public register_weights_epoch_listener(f : function<void>) {
     g_weights_epoch_listeners |> push(f)
 }
 
-//! The image loader's half of the same contract: mapping a prepared image lands planes at
-//! fresh (possibly recycled) addresses exactly like a gguf load does, so it must move the
-//! epoch too — dasllama_image calls this on every successful load_image.
+//! Drop every address-keyed device cache at once: the global drop a carrier whose load replaces its own slabs whole asks for
 def public bump_weights_epoch() {
     g_weights_epoch++
     for (f in g_weights_epoch_listeners) {
         invoke(f)
+    }
+}
+
+var private g_weights_release_listeners : array<function<(base : void?; bytes : uint64) : void>>
+
+//! Subscribe a reaction to a weight backing let go - for device caches keyed by HOST ADDRESS: each drops what it keyed
+//! inside the released range ([init]-time is the registration home)
+def public register_weights_release_listener(f : function<(base : void?; bytes : uint64) : void>) {
+    g_weights_release_listeners |> push(f)
+}
+
+//! The bytes at [base, base + bytes) stop being weights: every release listener drops what it keyed inside them, before
+//! the memory goes - `image_backing_release` and `release_plane` report every backing they let go
+[arch(at = "../ARCHITECTURE_RUNTIME.md#weights-drop-on-release")]
+def public weights_released(base : void?; bytes : uint64) {
+    return if (base == null || bytes == 0ul)
+    for (f in g_weights_release_listeners) {
+        invoke(f, base, bytes)
     }
 }
 //! Resident memory footprint of a loaded model, in bytes, broken down by region. aux_fp32 is the
@@ -3216,8 +3068,6 @@ struct MemFootprint {
     weight_fp32_bytes : int64
     q8_bytes : int64
     q8_scale_bytes : int64
-    q4_bytes : int64
-    q4_scale_bytes : int64
     mx4_bytes : int64
     mx4_scale_bytes : int64
     kq_bytes : int64         // native K-quant planes: quant payloads (k4q+k5q+k6q+q40q)
@@ -3232,8 +3082,6 @@ def footprint(t : Model) : MemFootprint {
     let wf = long_length(t.wblob) * 4l
     let q8 = long_length(t.qblob)                 // int8 -> 1 byte each
     let q8s = long_length(t.qscales) * 4l + long_length(t.qscales16) * 2l
-    let q4 = long_length(t.q4blob)                // uint8 (two nibbles) -> 1 byte each
-    let q4s = long_length(t.q4scales) * 4l
     let mx4 = long_length(t.mxq)                  // uint8 (two nibbles) -> 1 byte each
     let mx4s = long_length(t.mxs)                 // raw E8M0 -> 1 byte per 32-block
     let kqb = kq_plane_bytes(t)
@@ -3241,9 +3089,9 @@ def footprint(t : Model) : MemFootprint {
     let kq = kqb.q + long_length(t.q51q) + long_length(t.iq4nl32q) + long_length(t.q4032q) + long_length(t.q5032q) + long_length(t.q20q) + long_length(t.q10q) + mlx.q
     let kqs = kqb.s + long_length(t.q51s) + long_length(t.iq4nl32s) + long_length(t.q4032s) + long_length(t.q5032s) + long_length(t.q20s) + long_length(t.q10s) + mlx.s
     return MemFootprint(aux_fp32_bytes = aux, weight_fp32_bytes = wf, q8_bytes = q8, q8_scale_bytes = q8s,
-                        q4_bytes = q4, q4_scale_bytes = q4s, mx4_bytes = mx4, mx4_scale_bytes = mx4s,
+                        mx4_bytes = mx4, mx4_scale_bytes = mx4s,
                         kq_bytes = kq, kq_scale_bytes = kqs,
-                        total = aux + wf + q8 + q8s + q4 + q4s + mx4 + mx4s + kq + kqs)
+                        total = aux + wf + q8 + q8s + mx4 + mx4s + kq + kqs)
 }
 
 //! A caller-owned paged KV-cache pool (`create_kv_pool_`). Pages chunk POSITIONS; ONE allocation
@@ -3465,9 +3313,6 @@ struct Session {
     rdec_host_current : bool
     device_kv : bool            //! the K/V lives ONLY in the armed GPU driver's mirror region: no host cache is allocated
     kv_ring_floor : int64       //! the earliest position a continuation may start at: a GPU mirror that rings the sliding layers holds their history from there on (0 = everywhere)
-    dat_gen : int64             // the per-op decode attention block's mirror generation this session claimed (0 = none)
-    tail_next1 : int64          // 1 + the layer whose resident FFN may take the decode tail this token (0 = none)
-    tail_taken : bool           // the tail took this layer's FFN: the residual add is the device's
     kv_signs : array<float>   // tq4 rotation signs (±1, max head_size; smaller heads use a prefix)
     @exact_size key_cache : array<uint8>
     @exact_size value_cache : array<uint8>
@@ -4003,17 +3848,64 @@ def make_run_state(c : Config; kdt : KVDtype = KVDtype.f32; vdt : KVDtype = KVDt
     return <- s
 }
 
+typedef SessionAdmitFn = function<(model : Model; kdt, vdt : KVDtype) : void>   //! a home's check of a session about to be made
+
+var private g_session_admits : array<SessionAdmitFn>
+
+//! Subscribe a check every session constructor runs on its model and served codecs before it allocates: a home that cannot
+//! hold the session's whole context panics there, naming its limit
+def public register_session_admit(f : SessionAdmitFn) {
+    g_session_admits |> push(f)
+}
+
+def private session_admit(model : Model; kdt, vdt : KVDtype) {
+    for (f in g_session_admits) {
+        invoke(f, model, kdt, vdt)
+    }
+}
+
+typedef DeviceSessionCheckFn = function<(t : Model; s : Session; what : string) : void>   //! the driver's hold check
+
+var private g_device_session_check : DeviceSessionCheckFn
+
+//! Subscribe the whole-model driver's check every step of a device-home session runs first: a session whose model the
+//! driver does not hold panics there, naming both, before any host row is touched (the session has none)
+def public register_device_session_check(f : DeviceSessionCheckFn) {
+    g_device_session_check = f
+}
+
+//! a device-home session's step (`what`) on `t`: the driver's hold check; a host session passes
+def private device_session_gate(t : Model; s : Session; what : string) {
+    if (s.device_kv) {
+        device_session_check(t, s, what)
+    }
+}
+
+//! the driver's hold check of a device-home session's step, else - no driver registered - a panic naming it
+[cold_path]
+def private device_session_check(t : Model; s : Session; what : string) {
+    if (g_device_session_check == null) {
+        panic("dasLLAMA: {what} of a device-home session on a {t.arch} model and no whole-model GPU driver is registered - its K/V lives only on a card")
+    }
+    invoke(g_device_session_check, t, s, what)
+}
+
 //! Create a fresh session (KV cache + scratch) sized to `model`: one model, many independent conversations. `kdt`/`vdt` pick
 //! the KV-cache codec (per-session state, no globals); a codec the model cannot serve steps down here (`kv_codec_for`), so
 //! every constructor over this one - the facade's, the chat's, the ASR's - serves what the model can.
-def create_session_(model : Model; kdt : KVDtype = KVDtype.f32; vdt : KVDtype = KVDtype.f32) : Session =>
-    <- make_run_state(model.config, kv_codec_for(model.config, kdt), kv_codec_for(model.config, vdt))
+def create_session_(model : Model; kdt : KVDtype = KVDtype.f32; vdt : KVDtype = KVDtype.f32) : Session {
+    let k = kv_codec_for(model.config, kdt)
+    let v = kv_codec_for(model.config, vdt)
+    session_admit(model, k, v)
+    return <- make_run_state(model.config, k, v)
+}
 
 //! Create a DEVICE-HOME session: scratch and no host cache - its K/V lives only in the armed GPU driver's mirror
 //! region, so nothing crosses the bus per token and nothing is allocated per request. The caller holds as many live
 //! ones as the driver has regions; the driver panics where it would hand such a session to the CPU rails.
 def create_device_session_(model : Model; kdt : KVDtype) : Session {
     let kdt_served = kv_codec_for(model.config, kdt)   // the serving rule, as create_session_ applies it
+    session_admit(model, kdt_served, kdt_served)
     var s <- make_run_state(model.config, kdt_served, kdt_served, false)
     s.device_kv = true
     return <- s
@@ -4040,8 +3932,10 @@ def make_run_state_paged(c : Config; var pool : KVPool) : Session {
 }
 
 //! `create_session_`'s paged twin — see make_run_state_paged / create_kv_pool_.
-def create_session_(model : Model; var pool : KVPool) : Session =>
-    <- make_run_state_paged(model.config, pool)
+def create_session_(model : Model; var pool : KVPool) : Session {
+    session_admit(model, pool.kdt, pool.vdt)
+    return <- make_run_state_paged(model.config, pool)
+}
 
 //! THE eval primitive: run `tokens` at the session's current position and advance it. Prefill =
 //! eval(prompt); each step = eval([token]) — same call, different batch size. Logits → `s.logits`.
@@ -5269,12 +5163,6 @@ def tq4_rotate_for_store(s : Session; var k, v : array<float>; nrows, kv_dim, he
     tq4_sides(s, unsafe(addr(k[0])), unsafe(addr(v[0])), nrows, kv_dim, head_size, false)
 }
 
-//! ... and rows a tq4 side of the cache dequantized, taken back into the model's basis for a device mirror of floats
-def tq4_unrotate_from_store(s : Session; var k, v : array<float>; nrows, kv_dim, head_size : int64) {
-    return if (!tq4_any_side(s) || nrows <= 0l)
-    tq4_sides(s, unsafe(addr(k[0])), unsafe(addr(v[0])), nrows, kv_dim, head_size, true)
-}
-
 //! a window's q, k and v rows moved into tq4's basis at the RoPE seam: q and k under a tq4 K side, v under a tq4 V side;
 //! a layer that reads another layer's K/V stores none, so its k and v rows stay
 def tq4_rotate_qkv(var q, k, v : array<float>; nrows, qd, kv_dim, head_size : int64; signs : float const?; ktq4, vtq4, kv_shared : bool) {
@@ -5354,12 +5242,6 @@ def private mm_at_q8(var y : array<float>; t : Model; woff : int64; x : array<fl
     }
 }
 
-// Q4 matmul with the weight in the quantized blob (4-bit, two per byte) + its per-block scales.
-// Bytes at woff/2 (woff is even), scales at woff/32 — the kernel's woff form does the math.
-def private mm_at_q4(var y : array<float>; t : Model; woff : int64; x : array<float>; n, d : int64) {
-    matmul_q4(y, t.q4blob, t.q4scales, woff, x, n, d)
-}
-
 // Fuse the attention Q/K/V projections into one parallel dispatch when Q8 and the combined matmul
 // clears the parallel threshold: small K/V projections ride along on the worker pool, activation
 // quantized once. Otherwise fall back to three separate matmuls.
@@ -5374,19 +5256,6 @@ def mm_qkv(var s : Session; t : Model; l : int64) {
     let fq = fmt_at(t.wq_fmt, l)
     let fk = fmt_at(t.wk_fmt, l)
     let fv = fmt_at(t.wv_fmt, l)
-    if (moe_gpu_qkv_on_gpu(l)) {   // resident triple: all three projections in one device submit
-        let qrows = c.q_gated ? 2l * qd : qd
-        if (fq == KqFmt.q8) {
-            quantize_q8_0_into(s.xb, dim, s.xq, s.xs, 0l, 0l)
-            matmul_gpu_qkv(s.q, s.k, s.v, qoff, koff, voff, int(fq), int(fk), int(fv),
-                s.xq, s.xs, dim, qrows, kv, kv)
-        } else {
-            quantize_q8_k_into(s.xb, dim, s.kxq, s.kxs, s.kxbs, 0l, 0l, 0l)
-            matmul_gpu_qkv(s.q, s.k, s.v, qoff, koff, voff, int(fq), int(fk), int(fv),
-                s.kxq, s.kxs, dim, qrows, kv, kv)
-        }
-        return
-    }
     if (voff < 0l) {
         // no attn_v tensor (gemma4 global layers): V = the pre-norm K projection, fused into the weightless V-norm
         mm_f(s.q, t, fq, qoff, s.xb, s.xq, s.xs, s.xbs, dim, qd)
@@ -5527,15 +5396,6 @@ def private apply_site_scale(var y : array<float>; t : Model; fmt : KqFmt; woff,
 //! one routed expert's element count - a gate / up / down plane of the stack (expert e of a stack at `base` sits at base + e * expert_elems)
 def expert_elems(c : Config) : int64 => c.dim * c.n_ff_exp
 
-//! the per-expert scales of the routed stack at `base` as the lanes read them, null for a stack carrying none
-def exps_scale_ptr(t : Model; base : int64) : float const? {
-    var p : float const?
-    t.exps_scale |> get(base) $(v) {
-        p = unsafe(addr<float const?>(v[0]))
-    }
-    return p
-}
-
 // K-quant GEMV against a PRE-quantized activation (xq/xs/xbs already filled by the bs quantizer).
 // kq_repacked loads run the backend's stamped cores; disk-order loads run the portable kernels.
 def mm_at_kq_pre(var y : array<float>; t : Model; fmt : KqFmt; woff : int64; xq : array<int8>; xs : array<float>; xbs : array<int>; n, d : int64; yoff : int64 = 0l) {
@@ -5560,10 +5420,6 @@ def private mm_kq(var y : array<float>; t : Model; fmt : KqFmt; woff : int64; x 
 [arch(at="../ARCHITECTURE_ENGINE_FORMATS_NV4.md#nv4-site-scale")]
 def mm_b_kq(var s : Session; var y : array<float>; t : Model; fmt : KqFmt; woff : int64; x : array<float>; n, d, npos : int64) {
     requant_rows_q8k_bs(x, n, npos, s.xqb, s.xsb, s.xbsb)
-    if (t.kq_repacked && npos >= 32l && moe_gpu_dense_on_gpu(int(fmt), woff)) {
-        matmul_gpu_dense(y, woff, s.xqb, s.xsb, n, d, npos, int(fmt))   // in-kernel bsums, xbsb unused
-        return
-    }
     mm_b_kq_pre(y, t, fmt, woff, s.xqb, s.xsb, s.xbsb, n, d, npos)
 }
 
@@ -5667,28 +5523,22 @@ def moe_pair_kform(f1, f3 : KqFmt) : bool {
     return k1
 }
 
-//! the grp<mr> interleave a per-32 pair sits in: the active layout
-//! the load's repack laid (`layout_repack_b32`, `mr > 1` alone), disk
-//! order on a Metal blob, which no CPU repack touches
+//! the grp<mr> interleave a per-32 pair sits in: the active layout the mint laid (`mr > 1` alone), disk order on a Metal blob,
+//! which no CPU repack touches
 def b32_active_mr(t : Model; fmt : KqFmt) : int64 => t.metal_blob ? 1l : active_b32_layout_mr(fmt)
 
 //! the per-32 token table's grp<mr>, read on the calling thread: the active layout is a module global, which a job lane's
 //! context holds at its own value, so a parallel embed reads it once outside the lanes (1 where the table is not per-32)
 def embed_b32_mr(t : Model) : int64 => emb_kq(t) && kq_dense_b32(t.emb_fmt) ? b32_active_mr(t, t.emb_fmt) : 1l
 
-//! row `token` of a per-32 token table at interleave `mr`, dequantized into dst: the table's plane pair (the trimmed lane's
-//! packed region, rebased to 0)
+//! row `token` of a per-32 token table at interleave `mr`, dequantized into dst off the table's plane pair
 def private embed_b32_row(t : Model; fmt : KqFmt; token : int64; var dst : float?; mr : int64) {
     let dim = t.config.dim
     let vocab = t.config.vocab_size
     var row <- unsafe(temp_array(dst, dim, type<float>))
-    if (t.planes_trimmed) {
-        kq_plane_row_f32(fmt, t.embq, t.embs, dim, vocab, mr, token, row, 0l)
-    } else {
-        let blk0 = emb_kq_plane_off(t) / KQ_B32_ELEMS
-        kq_plane_pair(t, fmt) $(q, s) {
-            kq_plane_row_f32(fmt, q, s, dim, vocab, mr, token, row, 0l, blk0)
-        }
+    let blk0 = emb_kq_plane_off(t) / KQ_B32_ELEMS
+    kq_plane_pair(t, fmt) $(q, s) {
+        kq_plane_row_f32(fmt, q, s, dim, vocab, mr, token, row, 0l, blk0)
     }
 }
 
@@ -5729,11 +5579,7 @@ def mm_b_f(var s : Session; var y : array<float>; t : Model; fmt : KqFmt; woff :
         mm_b(y, t, woff, x, s.xqb, s.xsb, n, d, npos)
     } elif (kq_dense_b32(fmt)) {
         requant_rows_q8(x, n, npos, s.xqb, s.xsb)
-        if (npos >= 32l && moe_gpu_dense_on_gpu(int(fmt), woff)) {
-            matmul_gpu_dense(y, woff, s.xqb, s.xsb, n, d, npos, int(fmt))
-        } else {
-            mm_b32_pre(y, t, woff, s.xqb, s.xsb, n, d, npos, fmt)
-        }
+        mm_b32_pre(y, t, woff, s.xqb, s.xsb, n, d, npos, fmt)
     } else {
         mm_b_kq(s, y, t, fmt, woff, x, n, d, npos)
     }
@@ -5801,13 +5647,11 @@ def mm_b_f_pre(var y : array<float>; t : Model; fmt : KqFmt; woff : int64; xq : 
     }
 }
 
-// Route a big-weight matmul through the Q8, Q4, or fp32 kernel depending on the model's quant mode.
+// Route a big-weight matmul through the Q8 or fp32 kernel depending on the model's quant mode.
 // xq/xs are the run-state activation-quant scratch (used only by the Q8 path).
 def mm(var y : array<float>; t : Model; woff : int64; x : array<float>; var xq : array<int8>; var xs : array<float>; n, d : int64) {
     if (t.quant == QuantMode.q8) {
         mm_at_q8(y, t, woff, x, xq, xs, n, d)
-    } elif (t.quant == QuantMode.q4_0) {
-        mm_at_q4(y, t, woff, x, n, d)
     } else {
         mm_at(y, t, woff, x, n, d)
     }
@@ -5875,17 +5719,11 @@ def mm_b_q8_pre(var y : array<float>; t : Model; woff : int64; xqb : array<int8>
 
 // Batched big-weight matmul for prefill: Y [npos x d] from X [npos x n], via the slice-1 GEMM
 // kernels. Q8 quantizes each of the npos activation columns into the batched xqb/xsb scratch first;
-// fp32 goes straight through; q4_0 rides the weight-stationary nest over the GEMV's dot.
+// fp32 goes straight through.
 def mm_b(var y : array<float>; t : Model; woff : int64; x : array<float>; var xqb : array<int8>; var xsb : array<float>; n, d, npos : int64) {
     if (t.quant == QuantMode.q8) {
         requant_rows_q8(x, n, npos, xqb, xsb)
-        if (npos >= 32l && moe_gpu_dense_on_gpu(int(KqFmt.q8), woff)) {
-            matmul_gpu_dense(y, woff, xqb, xsb, n, d, npos, int(KqFmt.q8))
-        } else {
-            mm_b_q8_pre(y, t, woff, xqb, xsb, n, d, npos)
-        }
-    } elif (t.quant == QuantMode.q4_0) {
-        matmul_q4_batch(y, t.q4blob, t.q4scales, woff, x, n, d, npos)
+        mm_b_q8_pre(y, t, woff, xqb, xsb, n, d, npos)
     } else {
         matmul_batch(y, t.wblob, woff, x, n, d, npos)
     }
@@ -6123,7 +5961,7 @@ def has_dual_rope(c : Config) : bool => (c.sliding_window > 0l
     && (c.rope_freq_base_swa != c.rope_freq_base || c.rope_freq_scale_swa != c.rope_freq_scale
         || (c.head_size_swa > 0l && c.head_size_swa != c.head_size)))
 
-// Q8_0 row dequant from the linear embedding copy: dst[i] = q[i] * scale[i/32] — the same
+// Q8_0 row dequant from disk-order rows: dst[i] = q[i] * scale[i/32] — the same
 // arithmetic gguf_read_tensor_f32 used to fill fblob, so the values are bit-identical to the
 // fp32 table this replaces.
 def dequant_q8_row(t : Model; off, n : int64; var dst : float?) {
@@ -6159,40 +5997,61 @@ def dequant_q8_row(t : Model; off, n : int64; var dst : float?) {
     }
 }
 
-// trimmed-flavor q8 embedding read: embq holds the emb region as mblob-style Q8_0 blocks, region-rebased
-def private dequant_embq_row(t : Model; off, n : int64; var dst : float?) {
-    dequant_q8_blocks(unsafe(addr<uint8 const?>(t.embq[(off / Q8_BLOCK_ELEMS) * Q8_BLOCK_BYTES])), n / Q8_BLOCK_ELEMS, dst)
+//! the interleave a tied q8 table's rows are read through (`embed_q8_row`), read on the calling thread: a job lane's
+//! context carries no backend selection
+def embed_q8_layout(t : Model) : Q8RepackLayout => active_q8_repack_layout(t.cls_q8 && !t.metal_blob && t.mx4_repacked)
+
+//! token `token`'s row of a q8 token table: the rows at emb_q8_off, or - a tied table on a repacked CPU home, whose
+//! emb_q8_off is wcls_off - row `token` of the classifier's grp<mr> plane at the interleave `lay`, the one copy the
+//! classifier matmul reads
+def private embed_q8_row(t : Model; token : int64; var dst : float?; lay : Q8RepackLayout) {
+    let dim = t.config.dim
+    if (!t.cls_q8 || t.metal_blob || !t.mx4_repacked) {
+        dequant_q8_row(t, t.emb_q8_off + token * dim, dim, dst)
+        return
+    }
+    let off = t.wcls_off
+    let vocab = t.config.vocab_size
+    if (token < 0l || token >= vocab || off < 0l || off + vocab * dim > long_length(t.qblob)) {
+        panic("embed_q8_row OOB: token={token} vocab={vocab} wcls_off={off} qblob={long_length(t.qblob)}")
+    }
+    unsafe {
+        let q = addr<int8 const?>(t.qblob[off])
+        if (t.wscale_f16) {
+            q8_plane_row_f32(q, addr<uint16 const?>(t.qscales16[off / Q8_BLOCK_ELEMS]), dim, vocab, lay, token, dst)
+        } else {
+            q8_plane_row_f32(q, addr<float const?>(t.qscales[off / Q8_BLOCK_ELEMS]), dim, vocab, lay, token, dst)
+        }
+    }
 }
 
 // Copy token `token`'s embedding row into dst — from fp32 fblob, or (emb_q8) dequanted from the
-// linear Q8 copy at emb_q8_off (embq when trimmed), or (emb_kq) from the table's K-quant plane at
-// emb_kq_plane_off (embq/embs when trimmed). Rows are whole superblocks (the K-quant row invariant).
+// q8 table (`embed_q8_row`), or (emb_kq) from the table's K-quant plane at emb_kq_plane_off; a
+// trimmed model's table is `embq` / `embs` in its home's device layout. Rows are whole superblocks.
 def embed_row(t : Model; token : int64; var dst : float?) {
-    embed_row(t, token, dst, embed_b32_mr(t))
+    embed_row(t, token, dst, embed_b32_mr(t), embed_q8_layout(t))
 }
 
-//! `embed_row` with a per-32 table's interleave read by the caller (`embed_b32_mr`): the form a job lane calls
+//! `embed_row` with a per-32 table's interleave `b32mr` named by the caller
 def embed_row(t : Model; token : int64; var dst : float?; b32mr : int64) {
+    embed_row(t, token, dst, b32mr, embed_q8_layout(t))
+}
+
+//! `embed_row` with both table interleaves read by the caller (`embed_b32_mr`, `embed_q8_layout`): the form a job lane calls
+def embed_row(t : Model; token : int64; var dst : float?; b32mr : int64; q8lay : Q8RepackLayout) {
     let dim = t.config.dim
-    if (t.emb_q8) {
-        if (t.planes_trimmed) {
-            dequant_embq_row(t, token * dim, dim, dst)
-        } else {
-            dequant_q8_row(t, t.emb_q8_off + token * dim, dim, dst)
-        }
+    if (t.planes_trimmed && (t.emb_q8 || emb_kq(t))) {
+        kq_dev_row_f32(t.emb_q8 ? KqFmt.q8 : t.emb_fmt, t.embq, t.embs, dim, token, dst)
+    } elif (t.emb_q8) {
+        embed_q8_row(t, token, dst, q8lay)
     } elif (emb_kq(t) && kq_dense_b32(t.emb_fmt)) {
         embed_b32_row(t, t.emb_fmt, token, dst, b32mr)
     } elif (emb_kq(t)) {
-        // trimmed: embq/embs hold the region's pair verbatim, rebased to 0; else the pair sits at its plane offset, split-scale when metal_blob
+        // the pair sits at its plane offset, split-scale when metal_blob
         let fmt = t.emb_fmt
         var row = unsafe(temp_array(dst, dim, type<float>))
-        let mr = kq_active_mr(t, fmt)
-        if (t.planes_trimmed) {
-            kq_plane_row_f32(fmt, t.embq, t.embs, dim, t.config.vocab_size, mr, token, row, 0l)
-        } else {
-            let i = kq_slot("embed_row", fmt)
-            kq_plane_row_f32(fmt, t.kq[i].q, t.kq[i].s, dim, t.config.vocab_size, mr, token, row, 0l, emb_kq_plane_off(t) / kq_elems(fmt), t.metal_blob)
-        }
+        let i = kq_slot("embed_row", fmt)
+        kq_plane_row_f32(fmt, t.kq[i].q, t.kq[i].s, dim, t.config.vocab_size, kq_active_mr(t, fmt), token, row, 0l, emb_kq_plane_off(t) / kq_elems(fmt), t.metal_blob)
     } else {
         copy_floats(dst, unsafe(addr(t.fblob[t.tok_emb_off + token * dim])), dim)
     }
@@ -6204,19 +6063,11 @@ def embed_row(t : Model; token : int64; var dst : float?; b32mr : int64) {
 def private mm_cls(var y : array<float>; t : Model; x : array<float>; var xq : array<int8>; var xs : array<float>; var xbs : array<int>; n, d : int64) {
     let cls_fmt = t.config.shared_weights ? t.emb_fmt : t.wcls_fmt
     let tied_f32 = t.config.shared_weights && !t.cls_q8 && cls_fmt == KqFmt.q8
-    if (t.planes_trimmed && !moe_gpu_cls_on_gpu(t.wcls_off)) {
-        // fail closed LOUDLY: the CPU classifier path reads the trimmed families
-        panic("dasLLAMA: planes_trimmed image - the classifier must serve on the GPU (rebake without trim, or arm the tier as the image's config says)")
+    if (t.planes_trimmed) {
+        panic("dasLLAMA: planes_trimmed image - the classifier's planes are the device's, and only the whole-model driver reads them")
     }
-    if (moe_gpu_cls_on_gpu(t.wcls_off)) {
-        if (fmt_reads_q8k(cls_fmt)) {
-            quantize_q8_k_into(x, n, xq, xs, xbs, 0l, 0l, 0l)
-        } else {
-            quantize_q8_0_into(x, n, xq, xs, 0l, 0l)
-        }
-        matmul_moe_gpu_cls(y, t.wcls_off, xq, xs, n, d, int(cls_fmt))
-    } elif (tied_f32) {
-        // tied weights (fp32/q4_0 loads): the classifier IS the fp32 embedding table
+    if (tied_f32) {
+        // tied weights (fp32 loads): the classifier IS the fp32 embedding table
         mm_fblob(y, t, t.tok_emb_off, x, n, d)
     } elif (cls_fmt != KqFmt.q8) {
         mm_f(y, t, cls_fmt, t.wcls_off, x, xq, xs, xbs, n, d)
@@ -6327,6 +6178,8 @@ def private embed_token_row(t : Model; var s : Session; token : int64) {
 //! One forward pass: token at position `pos` -> s.logits.
 [no_alloc, no_env, no_io]
 def forward(t : Model; var s : Session; token, pos : int64) {   // nolint:STYLE038 — one decode step; the phases share s and must stay in order
+    output_layer_check(t, "a decode step")
+    device_session_gate(t, s, "a decode step")
     let c = t.config
     let dim = c.dim
     sel_reset(s)
@@ -6371,9 +6224,9 @@ def forward(t : Model; var s : Session; token, pos : int64) {   // nolint:STYLE0
         prof_add("rope_build", ts_rope_build)
     }
 
-    // per-layer transformer stack — attention then FFN, each through the arch's registered block.
-    // An active whole-decode override (select_decode_override) may claim the entire stack; it
-    // returns false to decline (unsupported shape/config), which falls back to the CPU loop.
+    // the per-layer stack, attention then FFN: an active whole-decode override may claim it whole; where it declines
+    // (false) the CPU loop serves a model with host planes and a blob-only or planes-trimmed one fails by name
+    // (blob_only_panic)
     var stack_done = false
     g_decode_logits_done = false
     if (!empty(g_decode_override_name)) {
@@ -6412,7 +6265,7 @@ def forward(t : Model; var s : Session; token, pos : int64) {   // nolint:STYLE0
     }
     let cls_fmt = c.shared_weights ? t.emb_fmt : t.wcls_fmt
     let tied_f32 = c.shared_weights && !t.cls_q8 && cls_fmt == KqFmt.q8
-    if (c.final_logit_softcap > 0.0 && !tied_f32 && !moe_gpu_cls_on_gpu(t.wcls_off) && fused_cls_ok(t)) {
+    if (c.final_logit_softcap > 0.0 && !tied_f32 && fused_cls_ok(t)) {
         // Gemma2/E-series: soft-cap fused into the classifier chunks (Q8 or repacked-kq wcls)
         cls_softcap_chain(t, s, c.final_logit_softcap)
     } else {
@@ -6972,7 +6825,7 @@ def private mtp_cls_batch_ok(t : Model) : bool {
     let c = t.config
     let cls_fmt = c.shared_weights ? t.emb_fmt : t.wcls_fmt
     let tied_f32 = c.shared_weights && !t.cls_q8 && cls_fmt == KqFmt.q8
-    return g_mtp_batch_cls && !tied_f32 && !moe_gpu_cls_on_gpu(t.wcls_off)
+    return g_mtp_batch_cls && !tied_f32
 }
 
 // One classifier pass for the whole verify window: normalize every row, then a single batched GEMM
@@ -7045,8 +6898,7 @@ def private mtp_prefill_warm(t : Model; var s : Session; tokens : array<int64>; 
             }
             mm_b_f(s, s.x_b, t, t.mtp_ehproj_fmt, t.mtp_ehproj_off, s.mtp_cat_b, 2l * dim, dim, npos - 1l)
         }
-        t.blocks.attn_prefill(t, s, c.n_layers, npos - 1l, start_pos)
-        t.blocks.ffn_prefill(t, s, c.n_layers, npos - 1l)
+        t.blocks.attn_prefill(t, s, c.n_layers, npos - 1l, start_pos)   // the warm's product is the head's K/V rows alone: no FFN, its rows would die under the restore
         copy_floats(s.mtp_xb_save, 0l, s.x_b, 0l, npos * dim)
         if (c.hyper_conn) {
             copy_floats(s.mtp_hc_save, 0l, s.hc_res_b, 0l, npos * hc_dim(c))
@@ -8036,11 +7888,12 @@ def private embed_rows(t : Model; var s : Session; tokens : array<int64>; npos :
     let tkp = unsafe(addr(tokens[0]))
     var xp = unsafe(addr(s.x_b[0]))
     let b32mr = embed_b32_mr(t)
+    let q8lay = embed_q8_layout(t)
     maybe_parallel_for(dim * npos >= g_embed_par_threshold, 0, int(npos), get_dispatch_lanes()) $(rb, re) {
         unsafe {
             for (p in range(rb, re)) {
                 var dp = xp + int64(p) * dim
-                embed_row(*tp, tkp[p], dp, b32mr)
+                embed_row(*tp, tkp[p], dp, b32mr, q8lay)
             }
         }
     }
@@ -8054,6 +7907,7 @@ def forward_prefill(t : Model; var s : Session; tokens : array<int64>; npos, sta
     if (npos <= 0l) {
         return
     }
+    device_session_gate(t, s, "a prefill")
     sel_reset(s)
     if (!empty(s.dn_stops)) {
         dn_capture_begin(s, tokens, npos, start_pos)
@@ -8362,29 +8216,24 @@ def embed_backfill_rows(t : Model; var s : Session; npos : int64) {
 // the shared prefill core: rope table + layer stack + final norm/classifier, over a pre-filled
 // s.x_b residual stream (token or embedding sourced)
 [arch(at="../ARCHITECTURE_GPU.md#gpu-backends")]
-// the decode block's mirrors: ONE claim per prefill, after every window and layer; the tier mints
-// only when a window filled a mirror, and 0 says keep your own generation
-def private prefill_claim_mirrors(var s : Session) {
-    let dat_gen = moe_gpu_attn_dec_claim(false)
-    if (dat_gen != 0l) {
-        s.dat_gen = dat_gen
-    }
-}
-
 def forward_prefill_body(t : Model; var s : Session; npos, start_pos : int64; skip_logits : bool = false) {
+    if (!skip_logits) {
+        output_layer_check(t, "a prefill")
+    }
     let c = t.config
     let dim = c.dim
     prefill_rope_tables(t, s, npos, start_pos)
 
-    // an active whole-prefill override may claim the entire stack (false = decline, fall back
-    // to the CPU loop); a claimer must honor s.attn_uniform_end (metal: AttnArgs.uend)
+    // an active whole-prefill override may claim the entire stack (false = decline: the CPU loop
+    // serves a model with host planes, a blob-only or planes-trimmed one fails there by name);
+    // a claimer must honor s.attn_uniform_end (metal: AttnArgs.uend)
     var stack_done = false
     g_prefill_logits_done = false
     g_prefill_logits_skipped = skip_logits
     if (!empty(g_prefill_override_name) && !empty(s.mrope_pos) && !active_prefill_serves_mrope()) {
-        to_log(LOG_INFO, "dasLLAMA: mrope image quantum ({npos} rows) declined to the CPU prefill loop - the `{g_prefill_override_name}` override does not rope from per-row tables\n")   // nolint:PERF026,PERF028 — once per image quantum, never per token
+        to_log(LOG_INFO, "dasLLAMA: mrope image quantum ({npos} rows) declined by the `{g_prefill_override_name}` override, which does not rope from per-row tables - the CPU prefill loop takes it on a model with host planes\n")   // nolint:PERF026,PERF028 — once per image quantum, never per token
     } elif (!empty(g_prefill_override_name) && s.ds_active && !active_prefill_serves_ds()) {
-        to_log(LOG_INFO, "dasLLAMA: deepstack image quantum ({npos} rows) declined to the CPU prefill loop - the `{g_prefill_override_name}` override has no per-layer slice-add arm\n")   // nolint:PERF026,PERF028 — once per image quantum, never per token
+        to_log(LOG_INFO, "dasLLAMA: deepstack image quantum ({npos} rows) declined by the `{g_prefill_override_name}` override, which has no per-layer slice-add arm - the CPU prefill loop takes it on a model with host planes\n")   // nolint:PERF026,PERF028 — once per image quantum, never per token
     } elif (!empty(g_prefill_override_name)) {
         stack_done = invoke(g_prefill_override, t, s, npos, start_pos)
         if (stack_done && g_mtp_verify_window_uid != s.uid) {
@@ -8452,7 +8301,7 @@ def private prefill_cpu_logits(t : Model; var s : Session; npos, start_pos : int
     }
     let cls_fmt = c.shared_weights ? t.emb_fmt : t.wcls_fmt
     let tied_f32 = c.shared_weights && !t.cls_q8 && cls_fmt == KqFmt.q8
-    if (c.final_logit_softcap > 0.0 && !tied_f32 && !moe_gpu_cls_on_gpu(t.wcls_off) && fused_cls_ok(t)) {
+    if (c.final_logit_softcap > 0.0 && !tied_f32 && fused_cls_ok(t)) {
         cls_softcap_chain(t, s, c.final_logit_softcap)
     } else {
         mm_cls(s.logits, t, s.xb, s.xq, s.xs, s.xbs, dim, c.vocab_size)
@@ -8464,5 +8313,4 @@ def private prefill_cpu_logits(t : Model; var s : Session; npos, start_pos : int
         s.logits[id] = -1.0e30
     }
     prof_add("final", ts_final)
-    prefill_claim_mirrors(s)
 }

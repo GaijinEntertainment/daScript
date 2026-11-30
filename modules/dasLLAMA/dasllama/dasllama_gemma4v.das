@@ -191,6 +191,7 @@ struct Gemma4vStaging {
     wblob : array<uint16>
     qblob : array<int8>       // q8 lane: the block GEMMs as Q8_0 (repacked for the active backend)
     qscales : array<float>
+    @exact_size qscales16 : array<uint16>   //!< a GPU flavor's q8 scales in their source form (`TowerSrc`), never in an image
     @exact_size dev : array<uint8>       //!< a GPU-flavored mint's device block (`TowerDevBuild`)
     @exact_size devplan : array<int64>   //!< ... and its plan
 }
@@ -350,6 +351,7 @@ def private g4v_layout(var t : Gemma4vTower; var off : int64&; var woff : int64&
 def private g4v_read_planes(m : GGUFMeta; bytes : array<uint8> | #; var st : Gemma4vStaging; gemm_sizes : array<int64>) {
     let d = st.t.n_embd
     let hd = d / st.t.n_head
+    let rep = st.t.q8 && tower_repack_backend()   //! each block GEMM laid once in the CPU backend's interleave
     var wscratch : array<float>   // the q8 transcode's f32 staging, one GEMM at a time
     tower_read_gemm(m, bytes, "v.patch_embd.weight", st.wblob, st.blob, st.t.patch_bf16, st.t.patch_w, st.t.patch_dim * d)
     gguf_read_tensor_f32(m, bytes, "v.position_embd.weight", st.blob, st.t.pos_w, 2l * st.t.pos_entries * d)
@@ -372,7 +374,8 @@ def private g4v_read_planes(m : GGUFMeta; bytes : array<uint8> | #; var st : Gem
         for (g in range64(GEMMA4V_GEMMS)) {
             let base = "{p}.{G4V_BLK_GEMM_NAMES[g]}"
             if (st.t.q8) {
-                tower_read_gemm_q8(m, bytes, "{base}.weight", st.qblob, st.qscales, wscratch, wo, gemm_sizes[g], "dasLLAMA gemma4v q8")
+                let width = g == GEMMA4V_GEMMS - 1l ? st.t.n_ff : d   // q k v o gate up down: the input width of each
+                tower_read_gemm_q8_laid(m, bytes, "{base}.weight", st.qblob, st.qscales, wscratch, wo, width, gemm_sizes[g], rep, "dasLLAMA gemma4v q8")
             } else {
                 tower_read_gemm(m, bytes, "{base}.weight", st.wblob, st.blob, st.t.blk_bf16, wo, gemm_sizes[g])
             }
@@ -381,16 +384,6 @@ def private g4v_read_planes(m : GGUFMeta; bytes : array<uint8> | #; var st : Gem
             fo += GEMMA4V_CLAMP_F
         }
     }
-}
-
-def private g4v_repack_all(var st : Gemma4vStaging; gemm_sizes : array<int64>) {
-    if (!st.t.q8) {
-        return
-    }
-    let d = st.t.n_embd
-    let ff = st.t.n_ff
-    let widths <- [ d, d, d, d, d, d, ff ]   // q k v o gate up down: the input width of each
-    tower_repack_q8_blocks(st.qblob, st.qscales, st.t.layer_w, st.t.layer_w_stride, st.t.n_layer, widths, gemm_sizes)
 }
 
 //! Read the tower off an mmproj gguf into owned staging arrays — the mint side of the image rail,
@@ -452,7 +445,7 @@ def stage_gemma4v_tower(path : string) : Gemma4vStaging {
         st.qblob |> reserve_resize(qo)
         st.qscales |> reserve_resize(qo / 32l)
         g4v_read_planes(m, bytes, st, gemm_sizes)
-        g4v_repack_all(st, gemm_sizes)
+        tower_stage_scales_src(st.qscales, st.qscales16)
     }
     fclose(f)
     return <- st
@@ -468,9 +461,9 @@ def load_gemma4v_tower(path : string) : Gemma4vTower {
     if (!(path |> ends_with(".dlim"))) {
         g4v_announce_lane()
     }
-    let dev = path |> ends_with(".dlim") ? TowerDev.none : tower_dev_flavor(g_gemma4v_flavor, tag == GEMMA4V_TAG_Q8)
+    let dev = tower_load_dev(g_gemma4v_flavor, tag == GEMMA4V_TAG_Q8, path)
     if (dev != TowerDev.none) {
-        return <- load_staged_image_dev(path, tag, "gemma4v-tower", "source mmproj gguf", type<Gemma4vTower>, dev, g_gemma4v_flavor.bake, GEMMA4V_DEV_CONSUMED) {
+        return <- load_staged_image_src(path, tag, "gemma4v-tower", "source mmproj gguf", type<Gemma4vTower>, dev, g_gemma4v_flavor.bake, GEMMA4V_DEV_CONSUMED) {
             return <- stage_gemma4v_tower(path)
         }
     }
@@ -482,17 +475,17 @@ def load_gemma4v_tower(path : string) : Gemma4vTower {
 }
 
 //! A GPU driver's gemma4v flavor (`#tower-dev-block`): the backend whose image it mints, whether its chain serves a lane, and
-//! the bake that converts a CPU-form tower into the driver's device block
+//! the bake that writes the driver's device block off the image's planes and the GEMMs' source form (`TowerSrc`)
 [tower_flavor(family = "gemma4v", model = "Gemma4vTower")]
 struct Gemma4vFlavor {}
 
-let private GEMMA4V_DEV_CONSUMED <- ["qblob", "qscales"]   //! the planes a gemma4v bake converts: a GPU flavor carries their device forms instead
+let private GEMMA4V_DEV_CONSUMED <- ["qblob", "qscales16"]   //! the planes a gemma4v bake converts: a GPU flavor carries their device forms instead
 
 //! Mint a served tower from a staged read WITHOUT touching disk — the off-rail control for suites
 //! (a knockout edits the staging planes, then serves the result through the same image walk).
-//! `dev` names the GPU flavor (the staging read under `with_tower_dev_staging(dev)`), `none` the CPU image (`tower_mint_flavor`).
+//! `dev` names the GPU flavor (the staging read under `with_tower_dev_staging(dev)`), `none` the CPU image (`tower_mint_flavor_src`).
 def mint_gemma4v_tower(var st : Gemma4vStaging; var out : Gemma4vTower; dev : TowerDev = TowerDev.none) {
-    tower_mint_flavor(st, out, st.t.q8 ? GEMMA4V_TAG_Q8 : GEMMA4V_TAG, "gemma4v-tower", dev, g_gemma4v_flavor, GEMMA4V_DEV_CONSUMED)
+    tower_mint_flavor_src(st, out, st.t.q8 ? GEMMA4V_TAG_Q8 : GEMMA4V_TAG, "gemma4v-tower", dev, g_gemma4v_flavor, GEMMA4V_DEV_CONSUMED)
 }
 
 // the bind walk skips a missing section silently (a pure-fp32 image legitimately has no wblob),

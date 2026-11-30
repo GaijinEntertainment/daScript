@@ -10,6 +10,10 @@ require dasllama/dasllama_gguf     // the container reader (+ f16_to_f32 through
 require dasllama/dasllama_math     // rmsnorm / geglu / softmax / rope_scaled_neox_tab
 require dasllama/dasllama_rope     // build_rope_tabs — the anchor's two RoPE class rows
 require dasllama/dasllama_convert  // dot_q8_blocks: the Q8_0 blob rows' dot
+require dasllama/dasllama_image   // load_through_image, cache_via_image: the drafter's one load
+require dasllama/dasllama_layout   // q8_repack: the discrete lanes' mint form
+require daslib/apply   // finalize: every plane released
+require daslib/archive   // serialize_image_meta
 require daslib/fio
 require daslib/strings_boost   // trim_suffix — the sidecar name stem
 require strings
@@ -17,17 +21,19 @@ require math
 
 // The gemma-4 assistant drafter ("gemma4-assistant"): a 4-layer Q-only head that borrows the
 // TARGET trunk's K/V at two capture layers and drafts k tokens at ONE frozen anchor position.
-// This file owns the sidecar loader and the CPU reference forward; the GPU encoder consumes
+// This file owns the sidecar's image, its loader and the CPU reference forward; the GPU encoders consume
 // the same `GemmaDrafter` struct.
 
-//! The drafter's weights and geometry, loaded from an `mtp-<model>` sidecar GGUF.
-//! `blob` is raw GGUF Q8_0 — 34 bytes per 32 elements (f16 scale then 32 int8), rows of `n`
-//! input elements per output row, each tensor 32-byte aligned. That is byte-identical to the
-//! engine's Metal 34B blob form (`dequant_q8_row`'s mblob arm), so it uploads with no repack.
-//! `*_off` name BYTE offsets into `blob` and ELEMENT offsets into `fblob`.
-//! `kv_layer[l]` is NEGATIVE until bound: -2/-1 are the offsets from the target's layer count
-//! (sliding reads the last sliding layer, full the last global). `gemma_drafter_bind_target`
-//! resolves them to absolute target layer indices and sets `kv_bound`.
+//! A drafter layer's capture layer in the target: `layer[l]` NEGATIVE until bound (-2 the target's last sliding layer, -1
+//! its last global), absolute once `gemma_drafter_bind_target` sets `bound`. The attach's, outside the image
+struct GemmaKvBind {
+    layer : array<int64>
+    bound : bool
+}
+
+//! The drafter served from its home's image (`ARCHITECTURE_IMAGE_GPU_PLANES.md#assistant-drafter-image`). A host lane's `blob`
+//! is the sidecar's Q8_0 blocks verbatim (34 bytes a 32 elements, each tensor 32-byte aligned; `*_off` its BYTE offsets),
+//! a discrete lane's `dq` / `ds` the device form (`dev_base` a GEMV site's first block); `fblob` the f32 rows (ELEMENT offsets)
 struct GemmaDrafter {
     ok : bool
     why : string
@@ -45,8 +51,8 @@ struct GemmaDrafter {
     hs : array<int64>
     kvh : array<int64>
     sliding : array<bool>
-    kv_layer : array<int64>
-    kv_bound : bool
+    kv : GemmaKvBind            //! the attach's capture layers, outside the image
+    lane : string               //! the image lane the planes are laid for
     layer_scale : array<float>
     blob : array<uint8>
     pre_proj_off : int64
@@ -66,7 +72,74 @@ struct GemmaDrafter {
     ffn_norm_offs : array<int64>
     post_ffn_norm_offs : array<int64>
     q_norm_offs : array<int64>
+    dq : array<uint8>           //! a discrete lane's Q8_0 planes in the device form: 32 quant bytes a block
+    ds : array<uint8>           //! ... and an f16 scale a block
+    dev_base : array<int64>     //! ... each GEMV site's first block, in `q8_tensors`' order
+    image_map : void?
+    image_bytes : uint64
 }
+
+let GEMMA_LANE_CPU = "gemma-assistant-cpu"
+let GEMMA_LANE_METAL = "gemma-assistant-metal"
+let GEMMA_LANE_VULKAN = "gemma-assistant-vulkan"
+let GEMMA_LANE_CUDA = "gemma-assistant-cuda"
+
+//! a lane whose GEMV planes are the discrete homes' device form
+def gemma_lane_discrete(lane : string) : bool => lane == GEMMA_LANE_VULKAN || lane == GEMMA_LANE_CUDA
+
+[init]
+def private register_gemma_image_tags {
+    for (lane in fixed_array(GEMMA_LANE_CPU, GEMMA_LANE_METAL, GEMMA_LANE_VULKAN, GEMMA_LANE_CUDA)) {
+        register_image_family_tag(lane, true)   //! config-free: every lane's bytes follow the file and the lane alone
+    }
+}
+
+//! every plane forgotten or freed, then the image backing released
+def finalize(var dr : GemmaDrafter) {
+    apply(dr) $ [unused_argument(name)] (name : string; var field) {
+        static_if (typeinfo is_array(field)) {
+            release_plane(field)
+        } static_elif (typeinfo is_struct(field)) {
+            delete field
+        }
+    }
+    if (dr.image_map != null) {
+        image_backing_release(dr.image_map, dr.image_bytes)
+        dr.image_map = null
+        dr.image_bytes = 0ul
+    }
+}
+
+//! the meta fields `serialize_image_meta` lists, and the three it skips: `kv` is the attach's, `image_map` / `image_bytes` the
+//! backing's
+let private GEMMA_META_FIELDS = 20 + 3
+
+def private serialize_image_meta(var arch : Archive; var dr : GemmaDrafter) {
+    verify(count_meta_fields(dr) == GEMMA_META_FIELDS)
+    arch |> serialize_raw(dr.ok)
+    arch |> serialize(dr.why)
+    arch |> serialize_raw(dr.fmt)
+    arch |> serialize_raw(dr.dim)
+    arch |> serialize_raw(dr.tdim)
+    arch |> serialize_raw(dr.hidden)
+    arch |> serialize_raw(dr.vocab)
+    arch |> serialize_raw(dr.n_layers)
+    arch |> serialize_raw(dr.n_heads)
+    arch |> serialize_raw(dr.eps)
+    arch |> serialize_raw(dr.sliding_window)
+    arch |> serialize_raw(dr.rope_theta)
+    arch |> serialize_raw(dr.rope_theta_swa)
+    arch |> serialize(dr.lane)
+    arch |> serialize_raw(dr.pre_proj_off)
+    arch |> serialize_raw(dr.post_proj_off)
+    arch |> serialize_raw(dr.tok_emb_off)
+    arch |> serialize_raw(dr.out_norm_off)
+    arch |> serialize_raw(dr.rope_freqs_off)
+    arch |> serialize_raw(dr.rope_freqs_n)
+}
+
+[unused_argument(dr)]
+def private image_post_load(var dr : GemmaDrafter) {}
 
 //! One drafter step's output: the greedy token, the 2816-wide hidden the NEXT step consumes in
 //! the target hidden's slot, and the full-vocab logits the token came from.
@@ -250,12 +323,10 @@ def private read_drafter_meta(var dr : GemmaDrafter; m : GGUFMeta; bytes : array
     dr.kvh <- kvh
     dr.hs |> reserve(dr.n_layers)
     dr.sliding |> reserve(dr.n_layers)
-    dr.kv_layer |> reserve(dr.n_layers)
     for (l in range64(dr.n_layers)) {
         let sl = pat[l] != 0l
         dr.sliding |> push(sl)
         dr.hs |> push(sl ? hs_swa : hs_full)
-        dr.kv_layer |> push(sl ? -2l : -1l)
         if (dr.kvh[l] <= 0l || dr.n_heads % dr.kvh[l] != 0l) {
             return refuse(dr, "layer {l}: {dr.n_heads} q heads do not divide over {dr.kvh[l]} kv heads")
         }
@@ -320,14 +391,45 @@ def private plan_drafter(var dr : GemmaDrafter; m : GGUFMeta; var plans : array<
     return true
 }
 
+//! The discrete homes' device form of the sidecar's Q8_0 tensor `ti`, the one writer of the Vulkan and CUDA lanes: the file's
+//! blocks split (`q8_repack`) into `dq` (32 quant bytes a block) and `ds` (an f16 scale a block); its first block back
+def private gemma_dev_w(var dr : GemmaDrafter; m : GGUFMeta; bytes : array<uint8> | #; ti : int; n : int64) : int64 {
+    var raw : array<uint8>
+    gguf_read_tensor_raw(m, bytes, m.tensors[ti].name, raw)
+    var @exact_size tq : array<uint8>
+    var @exact_size ts : array<uint16>
+    var tensor <- [(boff = 0l, n = n)]
+    var qb <- q8_repack(raw, tensor, tq, ts)
+    let base = long_length(dr.dq) / Q8_BLK_ELEMS
+    dr.dq |> push_from(tq)
+    let s0 = long_length(dr.ds)
+    dr.ds |> resize(s0 + long_length(ts) * 2l)
+    unsafe {
+        memcpy(addr(dr.ds[s0]), addr(ts[0]), long_length(ts) * 2l)
+    }
+    delete qb
+    delete tensor
+    delete tq
+    delete ts
+    delete raw
+    return base
+}
+
+//! the planned tensors into the lane's planes: a host lane's Q8_0 blocks verbatim into `blob`, a discrete lane's through
+//! `gemma_dev_w`; the f32 rows into `fblob` on every lane
 def private copy_planned(var dr : GemmaDrafter; m : GGUFMeta; bytes : array<uint8> | #;
                          plans : array<DrPlan>; nblob, nfblob : int64) {
-    dr.blob |> reserve(nblob)
-    dr.blob |> resize(nblob)
+    let dev = gemma_lane_discrete(dr.lane)
+    if (!dev) {
+        dr.blob |> reserve(nblob)
+        dr.blob |> resize(nblob)
+    }
     dr.fblob |> reserve(nfblob)
     dr.fblob |> resize(nfblob)
     for (pl in plans) {
-        if (pl.q8) {
+        if (pl.q8 && dev) {
+            dr.dev_base |> push(gemma_dev_w(dr, m, bytes, pl.ti, pl.n))
+        } elif (pl.q8) {
             let nbytes = (pl.n / Q8_BLK_ELEMS) * Q8_BLK_BYTES
             unsafe {
                 memcpy(addr<void?>(dr.blob[pl.dst]), addr<void?>(bytes[tensor_byte_base(m, pl.ti)]), nbytes)
@@ -364,7 +466,7 @@ def public drafter_trunk_why(home : string; f : DrafterTrunk; dr : GemmaDrafter)
         return "the N-row token command declined the trunk (its line above), and the round's verify rides it"
     }
     for (l in range64(dr.n_layers)) {
-        let kvl = dr.kv_layer[l]
+        let kvl = dr.kv.layer[l]
         if (kvl < 0l || kvl >= long_length(f.own_kv) || !f.own_kv[kvl]) {
             return "the capture layer {kvl} keeps no K/V rows of its own on the device"
         }
@@ -372,16 +474,16 @@ def public drafter_trunk_why(home : string; f : DrafterTrunk; dr : GemmaDrafter)
     return ""
 }
 
-//! Resolve `kv_layer` against the target's layer count: a sliding drafter layer reads the target's
+//! Resolve `kv.layer` against the target's layer count: a sliding drafter layer reads the target's
 //! LAST sliding layer (n_layers-2), a full one its last global layer (n_layers-1). Idempotent.
 def gemma_drafter_bind_target(var dr : GemmaDrafter; target_n_layers : int64) {
-    if (dr.kv_bound || target_n_layers <= 2l) {
+    if (dr.kv.bound || target_n_layers <= 2l) {
         return
     }
     for (l in range64(dr.n_layers)) {
-        dr.kv_layer[l] = target_n_layers + dr.kv_layer[l]
+        dr.kv.layer[l] = target_n_layers + dr.kv.layer[l]
     }
-    dr.kv_bound = true
+    dr.kv.bound = true
 }
 
 //! Why the drafter `dr` cannot serve the trunk `t` ("" = it can): a per-layer-embedding trunk (the E-series) has no sidecar and
@@ -400,7 +502,7 @@ def gemma_drafter_target_why(t : Model; dr : GemmaDrafter) : string {
         return "the trunk has {c.n_layers} layers, short of the two capture layers"
     }
     for (l in range64(dr.n_layers)) {
-        let kvl = dr.kv_bound ? dr.kv_layer[l] : c.n_layers + dr.kv_layer[l]
+        let kvl = dr.kv.bound ? dr.kv.layer[l] : c.n_layers + dr.kv.layer[l]
         if (layer_is_sliding(c, kvl) != dr.sliding[l] || layer_head_size(c, kvl) != dr.hs[l] || layer_n_kv_heads(c, kvl) != dr.kvh[l]) {
             return "drafter layer {l} reads trunk layer {kvl}, which is {layer_n_kv_heads(c, kvl)}x{layer_head_size(c, kvl)} sliding {layer_is_sliding(c, kvl)} - the drafter wants {dr.kvh[l]}x{dr.hs[l]} sliding {dr.sliding[l]}"
         }
@@ -408,12 +510,15 @@ def gemma_drafter_target_why(t : Model; dr : GemmaDrafter) : string {
     return ""
 }
 
-//! Load the gemma-4 assistant drafter sidecar at `path`. Never panics: any refusal - a wrong
-//! architecture, a missing or non-Q8_0 weight, a stray K/V tensor - lands as `ok = false` plus a
-//! `why`. `target_n_layers > 0` binds `kv_layer` in the same call.
-[arch(at="../ARCHITECTURE_IMAGE_LEDGER.md#drafter-non-image-lane")]
-def load_gemma_drafter(path : string; target_n_layers : int64 = 0l) : GemmaDrafter {
-    var dr : GemmaDrafter
+var private g_gemma_mints = 0l
+
+//! the drafter mints this process ran: a load that maps its image adds none
+def gemma_drafter_mints() : int64 => g_gemma_mints
+
+//! The drafter at `path` minted for `lane` straight from the sidecar, owning its planes; `ok` false names why it refused
+def private mint_gemma_drafter(path, lane : string) : GemmaDrafter {
+    g_gemma_mints++
+    var dr <- GemmaDrafter(lane = lane)
     if (!fexist(path)) {
         dr.why = "no such file: '{path}'"
         return <- dr
@@ -450,10 +555,58 @@ def load_gemma_drafter(path : string; target_n_layers : int64 = 0l) : GemmaDraft
             }
         }
     }
+    return <- dr
+}
+
+//! The gemma-4 assistant drafter at `path` served from its `lane` image, minted from the sidecar where the image is missing.
+//! Never panics: a refusal - a wrong architecture, a missing or non-Q8_0 weight, a stray K/V tensor - lands as `ok = false`
+//! plus a `why`, owning nothing. `target_n_layers > 0` binds `kv` in the same call.
+[arch(at="../ARCHITECTURE_IMAGE_GPU_PLANES.md#assistant-drafter-image")]
+def load_gemma_drafter(path : string; target_n_layers : int64 = 0l; lane : string = GEMMA_LANE_CPU) : GemmaDrafter {
+    var dr <- load_through_image(path, lane, "gemma drafter", "source drafter gguf", type<GemmaDrafter>, $(img : string; var out : GemmaDrafter) {
+        var built <- mint_gemma_drafter(path, lane)
+        if (!built.ok) {
+            out <- built   // nolint:PERF030 - `out` is the load's fresh carrier
+            return false
+        }
+        return cache_via_image(built, out, img, lane)
+    }, $(t : GemmaDrafter) => t.lane == lane, $ [unused_argument(t, src)] (t : GemmaDrafter; src : string) {})
+    if (dr.ok) {
+        dr.kv.layer <- [for (sl in dr.sliding); sl ? -2l : -1l]
+    }
     if (dr.ok && target_n_layers > 0l) {
         gemma_drafter_bind_target(dr, target_n_layers)
     }
     return <- dr
+}
+
+//! `dr`'s geometry and capture layers alone, owning every array it holds: what a discrete home keeps once the planes are on
+//! the device, so no host copy of a weight stays beside the device's
+def gemma_drafter_shape(dr : GemmaDrafter) : GemmaDrafter {
+    var s <- GemmaDrafter(ok = dr.ok, fmt = dr.fmt, dim = dr.dim, tdim = dr.tdim, hidden = dr.hidden, vocab = dr.vocab,
+        n_layers = dr.n_layers, n_heads = dr.n_heads, eps = dr.eps, sliding_window = dr.sliding_window, rope_theta = dr.rope_theta,
+        rope_theta_swa = dr.rope_theta_swa, pre_proj_off = dr.pre_proj_off, post_proj_off = dr.post_proj_off,
+        tok_emb_off = dr.tok_emb_off, out_norm_off = dr.out_norm_off, rope_freqs_off = dr.rope_freqs_off, rope_freqs_n = dr.rope_freqs_n)
+    s.why = clone_string(dr.why)
+    s.lane = clone_string(dr.lane)
+    s.hs := dr.hs
+    s.kvh := dr.kvh
+    s.sliding := dr.sliding
+    s.kv.layer := dr.kv.layer
+    s.kv.bound = dr.kv.bound
+    s.layer_scale := dr.layer_scale
+    s.wq_offs := dr.wq_offs
+    s.wo_offs := dr.wo_offs
+    s.w1_offs := dr.w1_offs
+    s.w3_offs := dr.w3_offs
+    s.w2_offs := dr.w2_offs
+    s.attn_norm_offs := dr.attn_norm_offs
+    s.post_attn_norm_offs := dr.post_attn_norm_offs
+    s.ffn_norm_offs := dr.ffn_norm_offs
+    s.post_ffn_norm_offs := dr.post_ffn_norm_offs
+    s.q_norm_offs := dr.q_norm_offs
+    s.dev_base := dr.dev_base
+    return <- s
 }
 
 [init]
@@ -524,7 +677,7 @@ def private drafter_attention(t : Model; var s : Session; dr : GemmaDrafter; l, 
                               q : array<float>; var attn : array<float>; var scores : array<float>;
                               var kvrow : array<float>) {
     let c = t.config
-    let kvl = dr.kv_layer[l]
+    let kvl = dr.kv.layer[l]
     let hs = dr.hs[l]
     if (layer_head_size(c, kvl) != hs || layer_n_kv_heads(c, kvl) != dr.kvh[l]) {
         panic("gemma drafter layer {l}: target layer {kvl} is {layer_n_kv_heads(c, kvl)}x{layer_head_size(c, kvl)}, drafter wants {dr.kvh[l]}x{hs}")
@@ -571,8 +724,11 @@ def gemma_draft_step_cpu(t : Model; var s : Session; dr : GemmaDrafter; tok : in
     if (!dr.ok) {
         panic("gemma_draft_step_cpu: drafter did not load ({dr.why})")
     }
-    if (!dr.kv_bound) {
-        panic("gemma_draft_step_cpu: kv_layer is unbound - call gemma_drafter_bind_target first")
+    if (gemma_lane_discrete(dr.lane)) {
+        panic("gemma_draft_step_cpu: the {dr.lane} image holds the device form, not the blob the oracle dots")
+    }
+    if (!dr.kv.bound) {
+        panic("gemma_draft_step_cpu: kv.layer is unbound - call gemma_drafter_bind_target first")
     }
     if (long_length(h) < dr.tdim) {
         panic("gemma_draft_step_cpu: hidden is {long_length(h)} wide, expected {dr.tdim}")
