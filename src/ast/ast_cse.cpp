@@ -642,10 +642,15 @@ namespace das {
                 }
             }
             if ( pairs.empty() ) return;
-            das_hash_map<Variable *, vector<int>> pairsTouchingVar;
+            das_hash_map<Variable *, vector<pair<int, uint64_t>>> pairsTouchingVar;
+            auto touch = [&]( Variable * v, int i ) {
+                auto & words = pairsTouchingVar[v];
+                if ( words.empty() || words.back().first!=i>>6 ) words.push_back({i>>6, 0});
+                words.back().second |= 1ull<<(i&63);
+            };
             for ( int i=0, is=int(pairs.size()); i!=is; ++i ) {
-                pairsTouchingVar[pairs[i].var].push_back(i);
-                for ( auto m : pairs[i].mentions ) pairsTouchingVar[m].push_back(i);
+                touch(pairs[i].var, i);
+                for ( auto m : pairs[i].mentions ) touch(m, i);
             }
             size_t np = pairs.size();
             size_t nw = (np + 63) / 64;
@@ -658,7 +663,7 @@ namespace das {
             auto killVar = [&]( Variable * v, vector<uint64_t> & avail ) {
                 auto it = pairsTouchingVar.find(v);
                 if ( it==pairsTouchingVar.end() ) return;
-                for ( int pi : it->second ) avail[pi>>6] &= ~(1ull<<(pi&63));
+                for ( auto [w, bits] : it->second ) avail[w] &= ~bits;
             };
             // kills first, then gen: a store's rhs was computed before the store
             // landed, and pairs whose inputs die in their own statement were
