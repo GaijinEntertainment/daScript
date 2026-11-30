@@ -129,6 +129,21 @@ Functions that return non-copyable types must use ``return <-``:
 
 A regular ``return`` would attempt to copy the value, which fails for non-copyable types.
 
+``return <-`` moves a value that can be copied too, and leaves its source empty:
+
+.. code-block:: das
+
+    struct Pair {
+        name : string
+        n : int
+    }
+
+    def take_pair(var from : Pair&) : Pair {
+        return <- from          // the caller's value is empty after the call
+    }
+
+Write a plain ``return`` to keep the source.
+
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 Move into a literal or a comprehension
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -168,13 +183,27 @@ A tuple element and a table value, in a literal or a table comprehension, report
 ``error[30949]``; the element of an array comprehension reports ``error[30139]``. To keep the
 source, clone it: ``[clone_to_move(first)]``, or ``name := value`` in a named tuple.
 
+``<-`` moves a value that can be copied too - a string, a number, a pointer, a plain
+structure - and leaves it empty:
+
+.. code-block:: das
+
+    def pack_copyable() {
+        var name = "one"
+        var count = 7
+        var names <- [<- name]                  // name is "" after this line
+        var pair = (<- count, 1)                // count is 0 after this line
+    }
+
+The source has to be a value that can be written: ``<-`` on a constant is an error.
+
 The iterator form of a comprehension yields references to the elements:
 ``[iterator for (x in pair); x]`` leaves every element where it is, and its element takes no
 ``<-``.
 
-``options relaxed_literal_move = true`` turns the error off: such an element moves its source
-with no ``<-``, and ``name := value`` in a named tuple moves it too (see
-:ref:`Options <options>`).
+``options relaxed_literal_move = true`` turns the error off: an element that names a
+non-copyable value moves it with no ``<-``. ``<-`` moves and ``:=`` clones under either setting
+(see :ref:`Options <options>`).
 
 --------------------
 Clone (:=)

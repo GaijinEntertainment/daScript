@@ -84,7 +84,12 @@ non-copyable value needs `<-`: `[<- a, <- b]`, `(<- a, 1)`, `(xs <- a, n = 1)`, 
 (`[make(), [1, 2]]`). Without `<-` it is `error[30908]` (array element), `error[30949]` (tuple
 element, table value) or `error[30139]` (array comprehension element). To keep the source write
 `[clone_to_move(a)]`, or `xs := a` in a named tuple. `options relaxed_literal_move = true` turns
-the error off: the element then moves its source with no marker, and `xs := a` moves too. The
+the error off: the element then moves its source with no marker; `xs := a` still clones.
+`<-` moves a copyable value too and leaves it empty: after `[<- name]` a string `name` is `""`,
+after `(<- n, 1)` an int `n` is `0`; the source must be writable, a constant is an error.
+`return <- x` does the same to a copyable `x` that outlives the call - an argument, a global, a
+field, an element. A call argument is the one exception: `f(<- x)` lets `f` consume `x`, and
+`x` is emptied only if `f` does. The
 iterator form,
 `[iterator for (x in src); x]`, moves no element - it yields references - and takes no `<-`. Like
 any generator it captures a local `src`: that needs `unsafe` and moves the container into the

@@ -418,8 +418,9 @@ Safety and Strictness
      - false
      - Lets an element of an array, fixed array, tuple or table literal, or of an array or
        table comprehension, move a named non-copyable value with no ``<-`` written; the value
-       is left empty, and ``name := value`` in a named tuple moves too. When ``false``, such
-       an element is an error. See :ref:`Move, Copy, and Clone <move_copy_clone>`.
+       is left empty. When ``false``, such an element is an error. ``name := value`` in a
+       named tuple clones under either setting.
+       See :ref:`Move, Copy, and Clone <move_copy_clone>`.
    * - ``promote_folded_int_constants``
      - bool
      - true
