@@ -14,6 +14,7 @@ require dasllama/dasllama_audio_io
 require dasllama/dasllama_tts_types
 require dasllama/dasllama_tts_blocks
 require dasllama/dasllama_tts_slab   // the prompt's cache admission and residency record, model-free
+require dasllama/dasllama_gpu_tier   // with_cpu_home_: a CPU image the cells bake, asked on the CPU home
 require dasllama/dasllama_tower_tts   // set_tts_codec_window_, tts_codec_windows_: the codec seat's window and its count; tts_home_said_
 require dasllama/dasllama_math   // with_dasllama_jobque_
 require dasllama/dasllama   // moe_gpu_drop_model: the LLM tier's model drop between two syntheses
@@ -57,14 +58,15 @@ require _kernel_coverage_cells   // coverage_tower_pocket*: the kernel census's 
 // the served-lane cells run a published file at a time - pocket-tts-en-q8.gguf's block, pocket-tts-en-kq.gguf's -
 // and a block skips without its own file, its served frames cell also unless the oracle carries two voices' stage cases; the
 // stored-plane Metal cells skip off an Apple build, where no device serves the TTS seats, and - the control cell - where
-// the CPU backend carries no K-quant layout; the knob-flip cell and the served synthesis's tower leg run on a `@dev` form,
+// the CPU backend carries no K-quant layout; the CPU-home refusal cell and the served synthesis's tower leg run on a `@dev` form,
 // a skipped cell where no device serves the seats, and the served synthesis's CPU leg, read only beside that tower leg,
 // is a skipped cell there too; the head-halves verdict skips where the oracle carries no stage case of alba's; the
 // unbuilt-seats and frame-leaf-layout cells skip where no device serves; the
 // said-again cell skips where the build has no GPU tower; the cells that hold the CPU chain run on a `@cpu` form, the CPU
-// image, or pin the tower off for their run. Each file loads once a form, through its one `with_model_once` block
-// (`pocket_form`: the image; no lane pinned, the f32 pin, the q8 pin, each as the box's GPU home serves it with the host's
-// weights kept, as its CPU image `@cpu`, or as a load serves it `@dev`); the F16 table's, the quiet floor's, the head
+// image, or pin the tower off for their run; a seat's compare runs its CPU legs on the `@cpu` form's turn and keeps them
+// for the device form's turn (`PocketCpuKept`). Each file loads once a form, through its one `with_model_once` block
+// (`pocket_form`: the image; no lane pinned, the f32 pin, the q8 pin, each as a load serves it - `@dev` names the same -
+// or as its CPU image `@cpu`); the F16 table's, the quiet floor's, the head
 // halves' and the served synthesis's forms are forms of their file's block, compared after it; the cells that hold
 // several lanes or files at once, the from-memory cell, and the unbuilt-seats and row-form cells, which assert on a load
 // under a seat or a pin, hold their own loads.
@@ -368,24 +370,25 @@ def test_pocket_parity(t : T?; m : PocketModel) {
     var inscope man <- stocked_manifest(t)
     return if (empty(man.cases))
     pocket_lane_cell(PocketLane.f32) {
-        set_serving_gpu_tower(false, TowerFamily.tts)
-        var inscope sc = PocketScratch()
-        t |> success(!m.q8, "the reference lane serves f32")
-        t |> equal(m.lang, "en", "the English model reports en")
-        t |> equal(m.default_voice, "alba")
-        t |> equal(m.frame_samples, 1920l, "samples per latent frame")
-        var voiced = 0
-        for (c in man.cases) {
-            continue if (!c.stages)
-            var inscope dump <- load_tts_dump(path_join(oracle_dir(), c.file))
-            let tag = "{c.id} {c.voice}"
-            // the codec decoder over the oracle's own latents, one shot
-            var inscope wave : array<float>
-            pocket_decode_latents(m, dump["latent"].f, int64(c.n_frames), sc, wave)
-            bar_diff(t, "{tag} codec decode", wave, dump["waveform_oneshot"].f, CODEC_BAR, BarMetric.of_peak)
-            if (voiced < 2) {
-                voice_prompt_cells(t, m, dump, c.voice_frames, sc, tag)
-                voiced++
+        with_cpu_home_() {
+            var inscope sc = PocketScratch()
+            t |> success(!m.q8, "the reference lane serves f32")
+            t |> equal(m.lang, "en", "the English model reports en")
+            t |> equal(m.default_voice, "alba")
+            t |> equal(m.frame_samples, 1920l, "samples per latent frame")
+            var voiced = 0
+            for (c in man.cases) {
+                continue if (!c.stages)
+                var inscope dump <- load_tts_dump(path_join(oracle_dir(), c.file))
+                let tag = "{c.id} {c.voice}"
+                // the codec decoder over the oracle's own latents, one shot
+                var inscope wave : array<float>
+                pocket_decode_latents(m, dump["latent"].f, int64(c.n_frames), sc, wave)
+                bar_diff(t, "{tag} codec decode", wave, dump["waveform_oneshot"].f, CODEC_BAR, BarMetric.of_peak)
+                if (voiced < 2) {
+                    voice_prompt_cells(t, m, dump, c.voice_frames, sc, tag)
+                    voiced++
+                }
             }
         }
     }
@@ -436,44 +439,45 @@ def private test_pocket_codec_stream(t : T?; m : PocketModel) {
         defer() {
             set_pocket_codec_window(window_found)
         }
-        set_serving_gpu_tower(false, TowerFamily.tts)
-        var inscope dump <- load_tts_dump(path_join(oracle_dir(), c.file))
-        let frames = int64(c.n_frames)
-        set_pocket_codec_window(0l)
-        var inscope whole = PocketScratch()
-        var inscope ref_wave : array<float>
-        pocket_decode_latents(m, dump["latent"].f, frames, whole, ref_wave)
-        var inscope ref_lat : array<float>
-        let ref_frames = pocket_encode_latents(m, dump["voice_pcm"].f, whole, ref_lat)
-        let whole_bytes = codec_scratch_bytes(whole)
-        t |> equal(long_length(ref_wave), frames * m.frame_samples, "the whole run decodes frames * frame_samples samples")
-        for (w in [1l, POCKET_CODEC_WINDOW_DEFAULT]) {
-            set_pocket_codec_window(w)
-            var inscope sc = PocketScratch()
-            var inscope wave : array<float>
-            pocket_decode_latents(m, dump["latent"].f, frames, sc, wave)
-            bar_diff(t, "{c.id} decode, window {w}", wave, ref_wave, STREAM_BAR, BarMetric.absolute)
-            var inscope lat : array<float>
-            let lframes = pocket_encode_latents(m, dump["voice_pcm"].f, sc, lat)
-            t |> equal(lframes, ref_frames, "window {w}: the clip's frame count")
-            bar_diff(t, "{c.id} encode, window {w}", lat, ref_lat, STREAM_BAR, BarMetric.absolute)
-            let bytes = codec_scratch_bytes(sc)
-            to_log(LOG_INFO, "pocket codec scratch: window {w} {bytes} bytes, whole run {whole_bytes}\n")
-            if (frames > 4l * w) {
-                t |> success(bytes * 2l < whole_bytes, "window {w}: the codec scratch is under half the whole run's ({bytes} against {whole_bytes})")
+        with_cpu_home_() {
+            var inscope dump <- load_tts_dump(path_join(oracle_dir(), c.file))
+            let frames = int64(c.n_frames)
+            set_pocket_codec_window(0l)
+            var inscope whole = PocketScratch()
+            var inscope ref_wave : array<float>
+            pocket_decode_latents(m, dump["latent"].f, frames, whole, ref_wave)
+            var inscope ref_lat : array<float>
+            let ref_frames = pocket_encode_latents(m, dump["voice_pcm"].f, whole, ref_lat)
+            let whole_bytes = codec_scratch_bytes(whole)
+            t |> equal(long_length(ref_wave), frames * m.frame_samples, "the whole run decodes frames * frame_samples samples")
+            for (w in [1l, POCKET_CODEC_WINDOW_DEFAULT]) {
+                set_pocket_codec_window(w)
+                var inscope sc = PocketScratch()
+                var inscope wave : array<float>
+                pocket_decode_latents(m, dump["latent"].f, frames, sc, wave)
+                bar_diff(t, "{c.id} decode, window {w}", wave, ref_wave, STREAM_BAR, BarMetric.absolute)
+                var inscope lat : array<float>
+                let lframes = pocket_encode_latents(m, dump["voice_pcm"].f, sc, lat)
+                t |> equal(lframes, ref_frames, "window {w}: the clip's frame count")
+                bar_diff(t, "{c.id} encode, window {w}", lat, ref_lat, STREAM_BAR, BarMetric.absolute)
+                let bytes = codec_scratch_bytes(sc)
+                to_log(LOG_INFO, "pocket codec scratch: window {w} {bytes} bytes, whole run {whole_bytes}\n")
+                if (frames > 4l * w) {
+                    t |> success(bytes * 2l < whole_bytes, "window {w}: the codec scratch is under half the whole run's ({bytes} against {whole_bytes})")
+                }
+                // the release: every carried buffer gone, and the next run grows them back to the same output
+                pocket_release_scratch(sc)
+                t |> equal(codec_scratch_bytes(sc), 0l, "window {w}: the released carrier holds no codec rows")
+                t |> equal(long_capacity(sc.qkv) + long_capacity(sc.h), 0l, "window {w}: the released carrier holds no transformer rows")
+                var inscope again : array<float>
+                pocket_decode_latents(m, dump["latent"].f, frames, sc, again)
+                bar_diff(t, "{c.id} decode after the release, window {w}", again, ref_wave, STREAM_BAR, BarMetric.absolute)
             }
-            // the release: every carried buffer gone, and the next run grows them back to the same output
-            pocket_release_scratch(sc)
-            t |> equal(codec_scratch_bytes(sc), 0l, "window {w}: the released carrier holds no codec rows")
-            t |> equal(long_capacity(sc.qkv) + long_capacity(sc.h), 0l, "window {w}: the released carrier holds no transformer rows")
-            var inscope again : array<float>
-            pocket_decode_latents(m, dump["latent"].f, frames, sc, again)
-            bar_diff(t, "{c.id} decode after the release, window {w}", again, ref_wave, STREAM_BAR, BarMetric.absolute)
+            // a voice's caches reserve the rows a chunk of the budget can take, not a flat slack
+            var inscope vs <- pocket_voice_state(m, dump["voice_pcm"].f, whole)
+            let budget = int64(POCKET_MAX_TOKENS) + pocket_max_frames(int64(POCKET_MAX_TOKENS)) + 1l
+            t |> equal(vs.caches[0].cap, vs.len + budget, "the voice's caches hold the clip plus one chunk of the budget ({vs.len} + {budget} rows)")
         }
-        // a voice's caches reserve the rows a chunk of the budget can take, not a flat slack
-        var inscope vs <- pocket_voice_state(m, dump["voice_pcm"].f, whole)
-        let budget = int64(POCKET_MAX_TOKENS) + pocket_max_frames(int64(POCKET_MAX_TOKENS)) + 1l
-        t |> equal(vs.caches[0].cap, vs.len + budget, "the voice's caches hold the clip plus one chunk of the budget ({vs.len} + {budget} rows)")
     }
 }
 
@@ -482,43 +486,44 @@ def private test_pocket_frames(t : T?; m : PocketModel) {
     var inscope man <- stocked_manifest(t)
     return if (empty(man.cases))
     pocket_lane_cell(PocketLane.f32) {
-        set_serving_gpu_tower(false, TowerFamily.tts)
-        var inscope sc = PocketScratch()
-        var done = 0
-        for (c in man.cases) {
-            continue if (!c.stages || c.voice != "alba")
-            let tag = "{c.id} {c.voice}"
-            var inscope k <- forced_case(m, c, man, sc)
-            t |> equal(length(k.ids), c.n_tokens, "{tag}: token count")
-            // teacher-forced: the oracle's noise and the oracle's frames fed back, so every frame
-            // is one backbone step and one head step away from the reference
-            let frames = forced_frames(m, k, k.x0, k.x1, sc)
-            t |> equal(int(frames), c.n_frames, "{tag}: frame count under teacher forcing")
-            var inscope rows <- frame_rows(m, sc, frames)
-            // the head alone, fed the oracle's own conditioning and noise: the seam between the two
-            var inscope head_x1 <- head_over_frames(m, sc, k.dump["cond"].f, k.x0, frames)
-            bar_diff(t, "{tag} flow head on the oracle's conditioning", head_x1, k.x1, FRAME_BAR, BarMetric.of_peak)
-            bar_diff(t, "{tag} backbone conditioning (teacher-forced)", rows.conds, k.dump["cond"].f, FRAME_BAR, BarMetric.of_peak)
-            bar_diff(t, "{tag} eos logits (teacher-forced)", rows.eos, k.dump["eos_logit"].f, FRAME_BAR, BarMetric.of_peak)
-            bar_diff(t, "{tag} latents (teacher-forced)", rows.lat, k.dump["latent"].f, FRAME_BAR, BarMetric.of_peak)
-            bar_diff(t, "{tag} waveform (teacher-forced)", sc.wave, k.dump["waveform"].f, CODEC_BAR * 4.0, BarMetric.of_peak)
-            to_log(LOG_INFO, "pocket {tag}: {timings_line(k.tm, m.sample_rate)}\n")
-            // free-running on the oracle's noise: the frames drift as the errors feed back; logged
-            var inscope none : array<float>
-            let free = pocket_synthesize(m, k.ids, k.vs, man.temp, k.fae, k.x0, none, k.tm, sc)
-            to_log(LOG_INFO, "pocket {tag}: free run {free} frames against the oracle's {c.n_frames}, {timings_line(k.tm, m.sample_rate)}\n")
-            done++
-            break if (done >= 2)
+        with_cpu_home_() {
+            var inscope sc = PocketScratch()
+            var done = 0
+            for (c in man.cases) {
+                continue if (!c.stages || c.voice != "alba")
+                let tag = "{c.id} {c.voice}"
+                var inscope k <- forced_case(m, c, man, sc)
+                t |> equal(length(k.ids), c.n_tokens, "{tag}: token count")
+                // teacher-forced: the oracle's noise and the oracle's frames fed back, so every frame
+                // is one backbone step and one head step away from the reference
+                let frames = forced_frames(m, k, k.x0, k.x1, sc)
+                t |> equal(int(frames), c.n_frames, "{tag}: frame count under teacher forcing")
+                var inscope rows <- frame_rows(m, sc, frames)
+                // the head alone, fed the oracle's own conditioning and noise: the seam between the two
+                var inscope head_x1 <- head_over_frames(m, sc, k.dump["cond"].f, k.x0, frames)
+                bar_diff(t, "{tag} flow head on the oracle's conditioning", head_x1, k.x1, FRAME_BAR, BarMetric.of_peak)
+                bar_diff(t, "{tag} backbone conditioning (teacher-forced)", rows.conds, k.dump["cond"].f, FRAME_BAR, BarMetric.of_peak)
+                bar_diff(t, "{tag} eos logits (teacher-forced)", rows.eos, k.dump["eos_logit"].f, FRAME_BAR, BarMetric.of_peak)
+                bar_diff(t, "{tag} latents (teacher-forced)", rows.lat, k.dump["latent"].f, FRAME_BAR, BarMetric.of_peak)
+                bar_diff(t, "{tag} waveform (teacher-forced)", sc.wave, k.dump["waveform"].f, CODEC_BAR * 4.0, BarMetric.of_peak)
+                to_log(LOG_INFO, "pocket {tag}: {timings_line(k.tm, m.sample_rate)}\n")
+                // free-running on the oracle's noise: the frames drift as the errors feed back; logged
+                var inscope none : array<float>
+                let free = pocket_synthesize(m, k.ids, k.vs, man.temp, k.fae, k.x0, none, k.tm, sc)
+                to_log(LOG_INFO, "pocket {tag}: free run {free} frames against the oracle's {c.n_frames}, {timings_line(k.tm, m.sample_rate)}\n")
+                done++
+                break if (done >= 2)
+            }
+            t |> success(done > 0, "at least one stage case ran")
         }
-        t |> success(done > 0, "at least one stage case ran")
     }
 }
 
 
 //! The codec seat on the Metal tower against the CPU chain over the oracle's latents, on the f32
-//! lane: the served leg within GPU_CODEC_BAR with the bar's control and the compare's control, one
-//! tower encode a call, and the knob-off leg bit-equal to the CPU chain with its decline recorded.
-def test_pocket_codec_metal(t : T?; m : PocketModel) {
+//! lane: the CPU turn's leg on the CPU image kept, then the served leg within GPU_CODEC_BAR with
+//! the bar's control and the compare's control, one tower encode a call.
+def test_pocket_codec_metal(t : T?; m : PocketModel; var kept : PocketCpuKept) {
     var inscope man <- stocked_manifest(t)
     return if (empty(man.cases))
     static_if (typeinfo builtin_module_exists(das_metal) || typeinfo builtin_module_exists(vulkan) || typeinfo builtin_module_exists(cuda)) {
@@ -530,13 +535,7 @@ def test_pocket_codec_metal(t : T?; m : PocketModel) {
                 var inscope dump <- load_tts_dump(path_join(oracle_dir(), c.file))
                 let frames = int64(c.n_frames)
                 let tag = "{c.id} {c.voice}"
-                var inscope a : array<float>
-                return if (!codec_served_leg(t, m, tag, dump["latent"].f, frames, GPU_CODEC_BAR, sc, a))
-                knob_off_leg(t, "{tag} GPU codec", 1l, $ => pocket_gpu_stats("codec")) $ {
-                    var inscope off : array<float>
-                    pocket_decode_latents(m, dump["latent"].f, frames, sc, off)
-                    return length(off) == length(a) && rel_l2(off, a) == 0.0
-                }
+                return if (!codec_served_leg(t, m, tag, dump["latent"].f, frames, GPU_CODEC_BAR, sc, kept))
                 done++
                 break if (done >= 2)
             }
@@ -550,13 +549,12 @@ def test_pocket_codec_metal(t : T?; m : PocketModel) {
 //! The codec seat on the served planes of the q8 and kq files against each file's own CPU chain
 //! over the oracle's latents, within GPU_CODEC_SERVED_BAR with the bar's one-sample control, one
 //! hook call served and one encode a call.
-def test_pocket_codec_metal_served(t : T?; m : PocketModel; file : string) {
+def test_pocket_codec_metal_served(t : T?; m : PocketModel; file : string; var kept : PocketCpuKept) {
     pocket_served_leg(t) $(man : PocketManifest; var sc : PocketScratch) {
         for (c in man.cases) {
             continue if (!c.stages)
             var inscope dump <- load_tts_dump(path_join(oracle_dir(), c.file))
-            var inscope a : array<float>
-            codec_served_leg(t, m, "{c.id} {file} served", dump["latent"].f, int64(c.n_frames), GPU_CODEC_SERVED_BAR, sc, a)
+            codec_served_leg(t, m, "{c.id} {file} served", dump["latent"].f, int64(c.n_frames), GPU_CODEC_SERVED_BAR, sc, kept)
             return
         }
     }
@@ -579,47 +577,56 @@ def private pocket_served_leg(t : T?; leg : block<(man : PocketManifest; var sc 
 }
 
 //! the prompt seat's K/V rows on the served planes of a published file against the file's own CPU chain
-def private test_pocket_prompt_served(t : T?; m : PocketModel; file : string) {
+def private test_pocket_prompt_served(t : T?; m : PocketModel; file : string; var kept : PocketCpuKept) {
     pocket_served_leg(t) $(man : PocketManifest; var sc : PocketScratch) {
         for (c in man.cases) {
             continue if (!c.stages || c.voice != "alba")
-            var inscope k <- forced_case(m, c, man, sc)
-            prompt_seat_leg(t, m, k, "{c.id} {c.voice} {file} prompt served", GPU_PROMPT_SERVED_BAR, sc)
+            let tag = "{c.id} {c.voice} {file} prompt served"
+            var inscope k <- turn_case(t, m, c, man, sc, kept, tag)
+            prompt_seat_leg(t, m, k, tag, GPU_PROMPT_SERVED_BAR, sc, kept)
             return
         }
     }
 }
 
-//! the served cells of `m`, the native form of the published file `file` (the q8 file, the kq file): the codec seat and its
-//! windows, the encoder and voice seats, the frames seat, the prompt seat and the stored members on its served planes
+//! the served cells of `m`, a form of the published file `file` (the q8 file, the kq file): the codec seat and its windows,
+//! the encoder and voice seats, the frames seat, the prompt seat and the stored members on its served planes - on the CPU
+//! turn (`kept`, the CPU image) the CPU legs of the cells that compare against them, kept for the device turn
 [cold_path]
-def private pocket_served_cells(t : T?; m : PocketModel; file : string) {
+def private pocket_served_cells(t : T?; m : PocketModel; file : string; var kept : PocketCpuKept) {
+    let turn = kept.device ? "" : ", the CPU turn"
     unsafe {
-        t |> run("test_pocket_codec_metal_served: {file}") @capture(& m)(t : T ?) {
-            test_pocket_codec_metal_served(t, m, file)
+        t |> run("test_pocket_codec_metal_served: {file}{turn}") @capture(& m, & kept)(t : T ?) {
+            test_pocket_codec_metal_served(t, m, file, kept)
         }
-        t |> run("test_pocket_codec_windows: {file}") @capture(& m)(t : T ?) {
-            test_pocket_codec_windows(t, m, file)
+        t |> run("test_pocket_codec_windows: {file}{turn}") @capture(& m, & kept)(t : T ?) {
+            test_pocket_codec_windows(t, m, file, kept)
         }
-        t |> run("test_pocket_voice_seats: {file}") @capture(& m)(t : T ?) {
-            test_pocket_voice_seats(t, m, file)
+        t |> run("test_pocket_voice_seats: {file}{turn}") @capture(& m, & kept)(t : T ?) {
+            test_pocket_voice_seats(t, m, file, kept)
         }
-        t |> run("test_pocket_stored_members: {file}") @capture(& m)(t : T ?) {
-            test_pocket_stored_members(t, m, file)
+        if (kept.device) {
+            t |> run("test_pocket_stored_members: {file}") @capture(& m)(t : T ?) {
+                test_pocket_stored_members(t, m, file)
+            }
         }
-        t |> run("test_pocket_frames_metal_served: {file}") @capture(& m)(t : T ?) {
-            test_pocket_frames_metal_served(t, m, file)
+        t |> run("test_pocket_frames_metal_served: {file}{turn}") @capture(& m, & kept)(t : T ?) {
+            test_pocket_frames_metal_served(t, m, file, kept)
         }
-        t |> run("test_pocket_prompt_gpu: {file}, the served planes") @capture(& m)(t : T ?) {
-            test_pocket_prompt_served(t, m, file)
+        t |> run("test_pocket_prompt_gpu: {file}, the served planes{turn}") @capture(& m, & kept)(t : T ?) {
+            test_pocket_prompt_served(t, m, file, kept)
         }
     }
 }
 
-//! The codec seat over `latents` through `seat_leg`, the x3-scaled latents the compare's control; the CPU leg's samples into `cpu`, the knob left on.
+//! The codec seat over `latents` through `seat_leg`, the x3-scaled latents the compare's control: the CPU turn keeps its
+//! CPU leg's samples in `kept`, the device turn compares against them
 def private codec_served_leg(t : T?; m : PocketModel; tag : string; latents : array<float>; frames : int64; bar : float; var sc : PocketScratch;
-                             var cpu : array<float>) : bool {
-    return seat_leg(t, TtsFamily.pocket, tag, "codec", bar, cpu) $(leg : TowerLeg; var out : array<float>) {
+                             var kept : PocketCpuKept) : bool {
+    let key = "{tag} codec"
+    var inscope cpu <- kept_rows(t, kept, key)
+    return false if (kept.device && empty(cpu))
+    let held = seat_leg(t, TtsFamily.pocket, tag, "codec", bar, cpu, !kept.device) $(leg : TowerLeg; var out : array<float>) {
         if (leg == TowerLeg.poisoned) {
             var inscope lat_x <- scaled_copy(latents, 3.0)
             pocket_decode_latents(m, lat_x, frames, sc, out)
@@ -627,6 +634,10 @@ def private codec_served_leg(t : T?; m : PocketModel; tag : string; latents : ar
             pocket_decode_latents(m, latents, frames, sc, out)
         }
     }
+    if (!kept.device) {
+        kept.rows[key] <- cpu
+    }
+    return held
 }
 
 //! `frames` latent frames tiled from an oracle case's own
@@ -638,14 +649,17 @@ def private tiled_latents(src : array<float>; frames, ld : int64) : array<float>
 //! The codec seat's windows on the served planes of `file`, `m` its native form: a 40-frame call
 //! in one, ten and five windows bit for bit (another call the control), a no-frame window held
 //! at one, and a 600-frame call within GPU_CODEC_SERVED_BAR of the file's own CPU chain.
-def private test_pocket_codec_windows(t : T?; m : PocketModel; file : string) {
+def private test_pocket_codec_windows(t : T?; m : PocketModel; file : string; var kept : PocketCpuKept) {
     pocket_served_leg(t) $(man : PocketManifest; var sc : PocketScratch) {
-        set_serving_gpu_tower(true, TowerFamily.tts)
         for (c in man.cases) {
             continue if (!c.stages)
             var inscope dump <- load_tts_dump(path_join(oracle_dir(), c.file))
             var inscope lat <- tiled_latents(dump["latent"].f, 600l, m.latent_dim)
             let tag = "{c.id} {file}"
+            if (!kept.device) {
+                codec_served_leg(t, m, "{tag} 600 frames", lat, 600l, GPU_CODEC_SERVED_BAR, sc, kept)
+                return
+            }
             let c0 = pocket_gpu_stats("codec")
             let was = set_tts_codec_window_(64l)
             let w0 = tts_codec_windows_()
@@ -677,8 +691,7 @@ def private test_pocket_codec_windows(t : T?; m : PocketModel; file : string) {
             t |> equal(off[0], 0, "{tag}: a 40-frame call in windows of 4 frames is the one-window call's samples bit for bit")
             t |> equal(off[1], 0, "{tag}: a 40-frame call in windows of 9 frames is the one-window call's samples bit for bit")
             t |> success(mismatch_exact(other, whole) != 0, "{tag}: a 41-frame call's samples are another call's (the equality's control)")
-            var inscope cpu : array<float>
-            codec_served_leg(t, m, "{tag} 600 frames", lat, 600l, GPU_CODEC_SERVED_BAR, sc, cpu)
+            codec_served_leg(t, m, "{tag} 600 frames", lat, 600l, GPU_CODEC_SERVED_BAR, sc, kept)
             return
         }
     }
@@ -723,10 +736,11 @@ def private voice_seats_widened(t : T?; tag : string; m : PocketModel;
     t |> equal(widened_voice, 0l, "{tag}: the voice seat dispatches over no widened rows")
 }
 
-//! The encoder and voice seats on the served planes of `file`, `m` its native form, vs the file's
-//! CPU encoder and backbone pass over an oracle clip: each served once, a tower-off leg serving
-//! none, the reversed clip outside both bars; a file that carries no encoder skips.
-def private test_pocket_voice_seats(t : T?; m : PocketModel; file : string) {
+//! The encoder and voice seats on the served planes of `file` vs the file's CPU encoder and backbone
+//! pass over an oracle clip: the CPU turn (`kept`, the CPU image) asks both seats on the CPU home,
+//! neither serving, and keeps its latents and voice rows; the device turn serves each once, the
+//! reversed clip outside both bars; a file that carries no encoder skips.
+def private test_pocket_voice_seats(t : T?; m : PocketModel; file : string; var kept : PocketCpuKept) {
     pocket_served_leg(t) $(man : PocketManifest; var sc : PocketScratch) {
         if (!m.cloning) {
             t |> skip("{file} carries no encoder")
@@ -736,19 +750,20 @@ def private test_pocket_voice_seats(t : T?; m : PocketModel; file : string) {
             continue if (!c.stages)
             var inscope dump <- load_tts_dump(path_join(oracle_dir(), c.file))
             let tag = "{c.id} {file}"
-            var inscope lat_c, lat_g, lat_x : array<float>
-            set_serving_gpu_tower(false, TowerFamily.tts)
-            let e0 = pocket_encode_gpu_stats()
-            let v0 = pocket_voice_gpu_stats()
-            let w0 = gpu_widened()
-            let fc = pocket_encode_latents(m, dump["voice_pcm"].f, sc, lat_c)
-            var inscope vs_c <- voice_state_from_latents(m, lat_c, fc, sc)
+            if (!kept.device) {
+                voice_seats_cpu_leg(t, m, tag, dump["voice_pcm"].f, sc, kept)
+                return
+            }
+            var inscope lat_c <- kept_rows(t, kept, "{tag} encoded")
+            var inscope kc_k <- kept_rows(t, kept, "{tag} voice keys")
+            var inscope kc_v <- kept_rows(t, kept, "{tag} voice values")
+            let fc = kept.counts?["{tag} encoded"] ?? -1l
+            let widened_off = kept.counts?["{tag} widened"] ?? -1l
+            return if (empty(lat_c) || empty(kc_k) || fc < 0l)
+            var inscope lat_g, lat_x : array<float>
             let e1 = pocket_encode_gpu_stats()
             let v1 = pocket_voice_gpu_stats()
             let w1 = gpu_widened()
-            set_serving_gpu_tower(true, TowerFamily.tts)
-            t |> success(e1.calls > e0.calls && v1.calls > v0.calls, "{tag}: every home registers the encoder and voice seats, each asked with the tower off")
-            t |> success(e1.served == e0.served && v1.served == v0.served, "{tag}: the tower off, neither seat serves")
             let fg = pocket_encode_latents(m, dump["voice_pcm"].f, sc, lat_g)
             let w2 = gpu_widened()
             var inscope vs_g <- voice_state_from_latents(m, lat_c, fc, sc)
@@ -757,13 +772,12 @@ def private test_pocket_voice_seats(t : T?; m : PocketModel; file : string) {
             let v2 = pocket_voice_gpu_stats()
             return if ((e2.served - e1.served != 1 || v2.served - v1.served != 1) && !tower_served(t, tag, "{gpu_declines()}"))
             t |> equal(fg, fc, "{tag}: the encoder seat's frame count")
-            voice_seats_widened(t, tag, m, fg, w1 - w0, w2 - w1, w3 - w2)
+            voice_seats_widened(t, tag, m, fg, widened_off, w2 - w1, w3 - w2)
             let de = rel_l2(lat_g, lat_c)
-            var inscope kc <- kv_rows(vs_c, 0l, vs_c.len)
             var inscope kg <- kv_rows(vs_g, 0l, vs_g.len)
-            let dk = rel_l2(kg.k, kc.k)
-            let dv = rel_l2(kg.v, kc.v)
-            to_log(LOG_INFO, "pocket {tag}: encoder latents rel-l2 {de} over {fc} frames (bar {GPU_ENCODE_SERVED_BAR}); voice keys {dk} values {dv} over {vs_c.len} rows x {length(vs_c.caches)} layers (bar {GPU_VOICE_SERVED_BAR})\n")
+            let dk = rel_l2(kg.k, kc_k)
+            let dv = rel_l2(kg.v, kc_v)
+            to_log(LOG_INFO, "pocket {tag}: encoder latents rel-l2 {de} over {fc} frames (bar {GPU_ENCODE_SERVED_BAR}); voice keys {dk} values {dv} over {vs_g.len} rows x {length(vs_g.caches)} layers (bar {GPU_VOICE_SERVED_BAR})\n")
             t |> success(de <= GPU_ENCODE_SERVED_BAR, "{tag}: the encoder seat's latents within {GPU_ENCODE_SERVED_BAR} (rel-l2 {de})")
             t |> success(dk <= GPU_VOICE_SERVED_BAR && dv <= GPU_VOICE_SERVED_BAR, "{tag}: the voice seat's keys and values within {GPU_VOICE_SERVED_BAR} (rel-l2 {dk} / {dv})")
             let pn = long_length(dump["voice_pcm"].f)
@@ -773,12 +787,37 @@ def private test_pocket_voice_seats(t : T?; m : PocketModel; file : string) {
             t |> success(xe > GPU_ENCODE_SERVED_BAR, "{tag}: the clip reversed reds the encoder's bar (rel-l2 {xe}, the compare's control)")
             var inscope vs_x <- voice_state_from_latents(m, lat_x, fc, sc)
             var inscope kx <- kv_rows(vs_x, 0l, vs_x.len)
-            let xk = rel_l2(kx.k, kc.k)
-            let xv = rel_l2(kx.v, kc.v)
+            let xk = rel_l2(kx.k, kc_k)
+            let xv = rel_l2(kx.v, kc_v)
             t |> success(xk > GPU_VOICE_SERVED_BAR && xv > GPU_VOICE_SERVED_BAR, "{tag}: the reversed clip's voice reds the voice bar (rel-l2 {xk} / {xv}, the compare's control)")
             return
         }
     }
+}
+
+//! the voice seats' CPU turn on `m`, the CPU image: the clip's encode and the voice pass on the CPU home, each seat asked and
+//! neither serving, the latents, the voice rows, the frame count and the widened count kept under `tag`
+def private voice_seats_cpu_leg(t : T?; m : PocketModel; tag : string; pcm : array<float>; var sc : PocketScratch; var kept : PocketCpuKept) {
+    var inscope lat_c : array<float>
+    let e0 = pocket_encode_gpu_stats()
+    let v0 = pocket_voice_gpu_stats()
+    let w0 = gpu_widened()
+    let fc = cpu_flavor_value() $ {
+        return pocket_encode_latents(m, pcm, sc, lat_c)
+    }
+    var inscope vs_c <- cpu_flavor_value() $ {
+        return <- voice_state_from_latents(m, lat_c, fc, sc)
+    }
+    let e1 = pocket_encode_gpu_stats()
+    let v1 = pocket_voice_gpu_stats()
+    t |> success(e1.calls > e0.calls && v1.calls > v0.calls, "{tag}: every home registers the encoder and voice seats, each asked on the CPU home")
+    t |> success(e1.served == e0.served && v1.served == v0.served, "{tag}: on the CPU home, neither seat serves")
+    var inscope kc <- kv_rows(vs_c, 0l, vs_c.len)
+    kept.counts["{tag} encoded"] = fc
+    kept.counts["{tag} widened"] = gpu_widened() - w0
+    kept.rows["{tag} encoded"] <- lat_c
+    kept.rows["{tag} voice keys"] <- kc.k
+    kept.rows["{tag} voice values"] <- kc.v
 }
 
 //! One oracle case set up for teacher forcing: its dump, token ids and voice state, the oracle's noise (`x0`) and
@@ -805,6 +844,50 @@ def private forced_case(m : PocketModel; c : PocketCase; man : PocketManifest; v
     return <- k
 }
 
+//! What a cell's CPU turn keeps for its device turn, by the leg's tag: each case's inputs built on the CPU image and the CPU
+//! chain's rows, counts and generator ends over them. `device` names the turn: a cell runs its CPU legs on the CPU image's
+//! turn and its seats on the device image's, against what the CPU turn kept
+struct private PocketCpuKept {
+    device : bool
+    cases : table<string; ForcedCase>
+    rows : table<string; array<float>>
+    counts : table<string; int64>
+    rngs : table<string; TtsRng>
+}
+
+//! the rows the CPU turn kept under `key`, moved out on the device turn; empty on the CPU turn, and a red where it kept none
+def private kept_rows(t : T?; var kept : PocketCpuKept; key : string) : array<float> {
+    var r : array<float>
+    return <- r if (!kept.device)
+    if (!key_exists(kept.rows, key)) {
+        t |> failure("{key}: the CPU turn kept no rows - it runs before the device turn")
+        return <- r
+    }
+    r <- kept.rows[key]
+    kept.rows |> erase(key)
+    return <- r
+}
+
+//! case `c`'s inputs for the turn `kept` names: the CPU turn builds them on the CPU home and keeps a copy under `key`; the
+//! device turn takes that copy, so its seats read the CPU chain's own inputs
+def private turn_case(t : T?; m : PocketModel; c : PocketCase; man : PocketManifest; var sc : PocketScratch; var kept : PocketCpuKept;
+                      key : string; odir : string = oracle_dir()) : ForcedCase {
+    if (!kept.device) {
+        var kc <- cpu_flavor_value() $ {
+            return <- forced_case(m, c, man, sc, odir)
+        }
+        kept.cases[key] := kc
+        return <- kc
+    }
+    if (!key_exists(kept.cases, key)) {
+        t |> failure("{key}: the CPU turn kept no case - it runs before the device turn")
+        return <- forced_case(m, c, man, sc, odir)
+    }
+    var k <- kept.cases[key]
+    kept.cases |> erase(key)
+    return <- k
+}
+
 //! The frame loop over `k` from its seed plus `reseed`, fed `captured` noise and `forced` frames; the frame count.
 def private forced_frames(m : PocketModel; var k : ForcedCase; captured, forced : array<float>; var sc : PocketScratch; reseed : uint64 = 0ul) : int64 {
     rng_seed(sc.rng, k.seed + reseed)
@@ -825,18 +908,71 @@ def private same_rng(a, b : TtsRng) : bool =>
 
 typedef FrameRows = tuple<lat : array<float>; conds : array<float>; eos : array<float>>
 
-//! The frames seat teacher-forced on `k` against the CPU leg, `all_rows` adding conds and EOS; the CPU leg's frame count (-1 unserved) and rows; the knob stays on.
-[unused_argument(t, m, k, tag, bar, all_rows, sc)]   // off-Apple the gated body is empty
+typedef FreeRun = tuple<fc : int64; rows : FrameRows; rng : TtsRng>
+
+//! the free run the CPU turn kept under `tag`: its frame count (-1 none kept), its latents and where its generator ended
+def private kept_free_run(t : T?; var kept : PocketCpuKept; tag : string) : FreeRun {
+    var r : FreeRun
+    r.fc = kept.counts?["{tag} free"] ?? -1l
+    r.rng = kept.rngs?["{tag} free"] ?? TtsRng()
+    r.rows.lat <- kept_rows(t, kept, "{tag} free latents")
+    return <- r
+}
+
+//! `test_pocket_frames_metal`'s CPU turn on `m`, the f32 lane's CPU image: the teacher-forced leg and the free run of `k` on
+//! the CPU home kept under `tag`; then on the CPU home an empty driver record reaches no hook while the CPU chain makes the
+//! frame count, and the registration given back reaches the hook again
+def private frames_metal_cpu_turn(t : T?; m : PocketModel; var k : ForcedCase; tag : string; var sc : PocketScratch; var kept : PocketCpuKept) {
+    var inscope leg <- frames_seat_leg(t, m, k, tag, GPU_FRAME_BAR, true, sc, kept)
+    return if (leg.fc < 0l)
+    with_cpu_home_() {
+        var inscope none : array<float>
+        let free = forced_frames(m, k, none, none, sc)
+        var inscope rows <- frame_rows(m, sc, free)
+        kept.counts["{tag} free"] = free
+        kept.rngs["{tag} free"] = sc.rng
+        kept.rows["{tag} free latents"] <- rows.lat
+        register_pocket_gpu(PocketGpuDriver())   // the seats taken by an empty record: the tower's registration is displaced
+        let ht0 = pocket_gpu_stats("frames")
+        let ft = forced_frames(m, k, k.x0, k.x1, sc)
+        let ht1 = pocket_gpu_stats("frames")
+        unregister_pocket_gpu()   // given back: the displaced registration is asked again
+        t |> equal(ht1.calls - ht0.calls, 0, "{tag}: an empty record reaches no hook")
+        t |> equal(ft, leg.fc, "{tag}: and the CPU chain speaks")
+        let hr0 = pocket_gpu_stats("frames")
+        let fr = forced_frames(m, k, k.x0, k.x1, sc)
+        let hr1 = pocket_gpu_stats("frames")
+        t |> equal(hr1.calls - hr0.calls, 1, "{tag}: the registration given back reaches the hook again (the empty record's control)")
+        t |> equal(fr, leg.fc, "{tag}: at the frame count")
+    }
+}
+
+//! The frames seat teacher-forced on `k`, `all_rows` adding conds and EOS: the CPU turn (`kept`) runs the CPU-home leg and
+//! keeps it, the device turn compares the seat against it; the CPU leg's frame count (-1 unserved) and rows.
+[unused_argument(t, m, k, tag, bar, all_rows, sc, kept)]   // off-Apple the gated body is empty
 def private frames_seat_leg(t : T?; m : PocketModel; var k : ForcedCase; tag : string; bar : float; all_rows : bool;
-                            var sc : PocketScratch) : tuple<fc : int64; cpu : FrameRows> {
+                            var sc : PocketScratch; var kept : PocketCpuKept) : tuple<fc : int64; cpu : FrameRows> {
     var r : tuple<fc : int64; cpu : FrameRows>
     r.fc = -1l
     static_if (typeinfo builtin_module_exists(das_metal) || typeinfo builtin_module_exists(vulkan) || typeinfo builtin_module_exists(cuda)) {
-        set_serving_gpu_tower(false, TowerFamily.tts)
-        let fc = forced_frames(m, k, k.x0, k.x1, sc)
-        r.cpu <- frame_rows(m, sc, fc)
-        let rng_cpu = sc.rng
-        set_serving_gpu_tower(true, TowerFamily.tts)
+        if (!kept.device) {
+            with_cpu_home_() {
+                r.fc = forced_frames(m, k, k.x0, k.x1, sc)
+                r.cpu <- frame_rows(m, sc, r.fc)
+                kept.rngs[tag] = sc.rng
+            }
+            kept.counts[tag] = r.fc
+            kept.rows["{tag} latents"] := r.cpu.lat
+            kept.rows["{tag} conds"] := r.cpu.conds
+            kept.rows["{tag} eos"] := r.cpu.eos
+            return <- r
+        }
+        let fc = kept.counts?[tag] ?? -1l
+        let rng_cpu = kept.rngs?[tag] ?? TtsRng()
+        r.cpu.lat <- kept_rows(t, kept, "{tag} latents")
+        r.cpu.conds <- kept_rows(t, kept, "{tag} conds")
+        r.cpu.eos <- kept_rows(t, kept, "{tag} eos")
+        return <- r if (fc < 0l)
         let h0 = pocket_gpu_stats("frames")
         let p0 = pocket_gpu_stats("prompt")
         let c0 = pocket_gpu_stats("codec")
@@ -953,16 +1089,26 @@ def test_pocket_seat_stats(t : T?) {
 }
 
 //! The prompt seat against the CPU chain over one case's text: every layer's K and V rows within `bar` with the bar's
-//! one-element control and the text rotated by one token as the compare's control, one hook call served, one encode,
-//! the knob-off leg bit-equal with its decline recorded; false where no device serves (the skip registered).
-[unused_argument(t, m, k, tag, bar, sc)]   // off-Apple the gated body is empty
-def private prompt_seat_leg(t : T?; m : PocketModel; var k : ForcedCase; tag : string; bar : float; var sc : PocketScratch) : bool {
+//! one-element control and the text rotated by one token as the compare's control, one hook call served, one encode -
+//! the CPU turn (`kept`) runs the CPU-home leg and keeps its rows; false where no device serves (the skip registered).
+[unused_argument(t, m, k, tag, bar, sc, kept)]   // off-Apple the gated body is empty
+def private prompt_seat_leg(t : T?; m : PocketModel; var k : ForcedCase; tag : string; bar : float; var sc : PocketScratch;
+                            var kept : PocketCpuKept) : bool {
     static_if (typeinfo builtin_module_exists(das_metal) || typeinfo builtin_module_exists(vulkan) || typeinfo builtin_module_exists(cuda)) {
         let n = long_length(k.ids)
-        set_serving_gpu_tower(false, TowerFamily.tts)
-        pocket_prompt_rows(m, k.ids, k.vs, sc)
-        var inscope cpu <- kv_rows(k.vs, k.vs.len, k.vs.len + n)
-        set_serving_gpu_tower(true, TowerFamily.tts)
+        if (!kept.device) {
+            with_cpu_home_() {
+                pocket_prompt_rows(m, k.ids, k.vs, sc)
+            }
+            var inscope rows <- kv_rows(k.vs, k.vs.len, k.vs.len + n)
+            kept.rows["{tag} keys"] <- rows.k
+            kept.rows["{tag} values"] <- rows.v
+            return true
+        }
+        var inscope cpu : PromptRows
+        cpu.k <- kept_rows(t, kept, "{tag} keys")
+        cpu.v <- kept_rows(t, kept, "{tag} values")
+        return false if (empty(cpu.k))
         let h0 = pocket_gpu_stats("prompt")
         let e0 = gpu_encodes()
         pocket_prompt_rows(m, k.ids, k.vs, sc)
@@ -978,12 +1124,6 @@ def private prompt_seat_leg(t : T?; m : PocketModel; var k : ForcedCase; tag : s
         t |> success(dk <= bar && dv <= bar, "{tag}: the keys and values within {bar}")
         var inscope w <- one_wrong(gpu.v, cpu.v, bar)
         t |> success(rel_l2(w, cpu.v) > bar, "{tag}: one value moved by twice the bar reds it (the bar's control)")
-        knob_off_leg(t, tag, 1l, $ => pocket_gpu_stats("prompt")) $ {
-            pocket_prompt_rows(m, k.ids, k.vs, sc)
-            var inscope off <- kv_rows(k.vs, k.vs.len, k.vs.len + n)
-            return rel_l2(off.k, cpu.k) == 0.0 && rel_l2(off.v, cpu.v) == 0.0
-        }
-        set_serving_gpu_tower(true, TowerFamily.tts)
         var inscope ids_rot <- [for (i in range64(n)); k.ids[(i + 1l) % n]]
         pocket_prompt_rows(m, ids_rot, k.vs, sc)
         var inscope gx <- kv_rows(k.vs, k.vs.len, k.vs.len + n)
@@ -995,7 +1135,7 @@ def private prompt_seat_leg(t : T?; m : PocketModel; var k : ForcedCase; tag : s
 }
 
 //! The prompt seat on the f32 lane and on the served planes of the q8 and kq files, as `prompt_seat_leg` holds it.
-def private test_pocket_prompt_gpu(t : T?; m : PocketModel) {
+def private test_pocket_prompt_gpu(t : T?; m : PocketModel; var kept : PocketCpuKept) {
     var inscope man <- stocked_manifest(t)
     return if (empty(man.cases))
     static_if (typeinfo builtin_module_exists(das_metal) || typeinfo builtin_module_exists(vulkan) || typeinfo builtin_module_exists(cuda)) {
@@ -1003,8 +1143,9 @@ def private test_pocket_prompt_gpu(t : T?; m : PocketModel) {
             var inscope sc = PocketScratch()
             for (c in man.cases) {
                 continue if (!c.stages || c.voice != "alba")
-                var inscope k <- forced_case(m, c, man, sc)
-                return if (!prompt_seat_leg(t, m, k, "{c.id} {c.voice} prompt", GPU_PROMPT_BAR, sc))
+                let tag = "{c.id} {c.voice} prompt"
+                var inscope k <- turn_case(t, m, c, man, sc, kept, tag)
+                return if (!prompt_seat_leg(t, m, k, tag, GPU_PROMPT_BAR, sc, kept))
                 break
             }
         }
@@ -1026,10 +1167,11 @@ def private no_widened_leaf(t : T?; tag : string; launched : table<string; int64
 //! oracle's noise and frames: the latents, the conditioning rows and the EOS logits within
 //! GPU_FRAME_BAR with the bar's one-element control and the x3-scaled noise as the compare's
 //! control, the generator left where the CPU loop leaves it, one hook call served, one encode a
-//! batch, the knob-off leg bit-equal to the CPU chain with its decline recorded; then the free run
-//! served.
+//! batch; then the free run served. The CPU turn (`kept`, the CPU image) keeps the teacher-forced
+//! and free CPU legs, and on the CPU home an empty driver record reaches no hook while the CPU
+//! chain speaks, the registration given back reaching it again.
 [cold_path]
-def test_pocket_frames_metal(t : T?; m : PocketModel) {
+def test_pocket_frames_metal(t : T?; m : PocketModel; var kept : PocketCpuKept) {
     var inscope man <- stocked_manifest(t)
     return if (empty(man.cases))
     static_if (typeinfo builtin_module_exists(das_metal) || typeinfo builtin_module_exists(vulkan) || typeinfo builtin_module_exists(cuda)) {
@@ -1039,41 +1181,39 @@ def test_pocket_frames_metal(t : T?; m : PocketModel) {
             for (c in man.cases) {
                 continue if (!c.stages || c.voice != "alba")
                 let tag = "{c.id} {c.voice} frames"
-                var inscope k <- forced_case(m, c, man, sc)
+                var inscope k <- turn_case(t, m, c, man, sc, kept, tag)
+                if (!kept.device) {
+                    frames_metal_cpu_turn(t, m, k, tag, sc, kept)
+                    done++
+                    break if (done >= 2)
+                    continue
+                }
                 var inscope before <- gpu_census()
-                var inscope leg <- frames_seat_leg(t, m, k, tag, GPU_FRAME_BAR, true, sc)
+                var inscope leg <- frames_seat_leg(t, m, k, tag, GPU_FRAME_BAR, true, sc, kept)
                 return if (leg.fc < 0l)
                 var inscope after <- gpu_census()
                 var inscope launched <- census_gain(before, after)
                 f32_lane_held(t, tag, launched, census_launches(launched, [F32_ROW_GEMV]),
                     "the frame loop's f32 row GEMV")
                 let fc = leg.fc
-                knob_off_leg(t, tag, 3l, $ => pocket_gpu_stats("frames")) $ {
-                    let fo = forced_frames(m, k, k.x0, k.x1, sc)
-                    var inscope off <- frame_rows(m, sc, fo)
-                    return fo == fc && rel_l2(off.lat, leg.cpu.lat) == 0.0
-                }
                 var inscope none : array<float>
-                let free_cpu = forced_frames(m, k, none, none, sc)
-                var inscope cpu_free <- frame_rows(m, sc, free_cpu)
-                let rng_free = sc.rng
-                set_serving_gpu_tower(true, TowerFamily.tts)
+                var inscope cf <- kept_free_run(t, kept, tag)
                 let hf0 = pocket_gpu_stats("frames")
                 let free = forced_frames(m, k, none, none, sc)
                 let hf1 = pocket_gpu_stats("frames")
                 t |> equal(hf1.served - hf0.served, 1, "{tag}: the free run serves on the tower")
                 t |> success(speech_level(sc.wave).rms > 0.01, "{tag}: the free run carries speech")
-                t |> equal(free, free_cpu, "{tag}: the free run makes the CPU chain's frame count")
-                t |> success(same_rng(sc.rng, rng_free), "{tag}: the free run's generator ends where the CPU loop's does")
-                var inscope gpu_free <- frame_rows(m, sc, min(free, free_cpu))
-                let df = rel_l2_common(gpu_free.lat, cpu_free.lat)
+                t |> equal(free, cf.fc, "{tag}: the free run makes the CPU chain's frame count")
+                t |> success(same_rng(sc.rng, cf.rng), "{tag}: the free run's generator ends where the CPU loop's does")
+                var inscope gpu_free <- frame_rows(m, sc, min(free, cf.fc))
+                let df = rel_l2_common(gpu_free.lat, cf.rows.lat)
                 to_log(LOG_INFO, "pocket {tag}: free run {free} frames against the oracle's {c.n_frames}, rel-l2 latents {df} against the CPU chain's free run on the same seed (bar {GPU_FRAME_FREE_BAR}), {timings_line(k.tm, m.sample_rate)}\n")
                 t |> success(df <= GPU_FRAME_FREE_BAR, "{tag}: the free run's latents within {GPU_FRAME_FREE_BAR} of the CPU chain's on the same noise")
-                var inscope wf <- one_wrong(gpu_free.lat, cpu_free.lat, GPU_FRAME_FREE_BAR)
-                t |> success(rel_l2_common(wf, cpu_free.lat) > GPU_FRAME_FREE_BAR, "{tag}: one latent moved by twice the bar reds it (the bar's control)")
+                var inscope wf <- one_wrong(gpu_free.lat, cf.rows.lat, GPU_FRAME_FREE_BAR)
+                t |> success(rel_l2_common(wf, cf.rows.lat) > GPU_FRAME_FREE_BAR, "{tag}: one latent moved by twice the bar reds it (the bar's control)")
                 let free_other = forced_frames(m, k, none, none, sc, 1ul)
-                var inscope gpu_other <- frame_rows(m, sc, min(free_other, free_cpu))
-                t |> success(rel_l2_common(gpu_other.lat, cpu_free.lat) > GPU_FRAME_FREE_BAR, "{tag}: the next seed's free run reds the bar (the compare's control)")
+                var inscope gpu_other <- frame_rows(m, sc, min(free_other, cf.fc))
+                t |> success(rel_l2_common(gpu_other.lat, cf.rows.lat) > GPU_FRAME_FREE_BAR, "{tag}: the next seed's free run reds the bar (the compare's control)")
                 let batch_found = pocket_frame_batch()
                 set_pocket_frame_batch(3l)
                 let eb0 = gpu_encodes()
@@ -1088,18 +1228,6 @@ def test_pocket_frames_metal(t : T?; m : PocketModel) {
                 set_pocket_frame_batch(0l)
                 t |> equal(pocket_frame_batch(), 1l, "{tag}: a batch below one clamps to one")
                 set_pocket_frame_batch(batch_found)
-                register_pocket_gpu(PocketGpuDriver())   // the seats taken by an empty record: the tower's registration is displaced
-                let ht0 = pocket_gpu_stats("frames")
-                let ft = forced_frames(m, k, k.x0, k.x1, sc)
-                let ht1 = pocket_gpu_stats("frames")
-                t |> equal(ht1.calls - ht0.calls, 0, "{tag}: an empty record reaches no hook")
-                t |> equal(ft, fc, "{tag}: and the CPU chain speaks")
-                unregister_pocket_gpu()   // given back: the displaced registration serves again
-                let hr0 = pocket_gpu_stats("frames")
-                let fr = forced_frames(m, k, k.x0, k.x1, sc)
-                let hr1 = pocket_gpu_stats("frames")
-                t |> equal(hr1.served - hr0.served, 1, "{tag}: the registration given back serves again")
-                t |> equal(fr, fc, "{tag}: at the frame count")
                 done++
                 break if (done >= 2)
             }
@@ -1114,14 +1242,15 @@ def test_pocket_frames_metal(t : T?; m : PocketModel) {
 //! teacher-forced on the oracle's noise and frames: the latents within GPU_FRAME_SERVED_BAR with
 //! the bar's one-element control, the frame count equal, one hook call served, one encode a batch;
 //! the distance to the f32 oracle logged beside the CPU chain's.
-def test_pocket_frames_metal_served(t : T?; m : PocketModel; file : string) {
+def test_pocket_frames_metal_served(t : T?; m : PocketModel; file : string; var kept : PocketCpuKept) {
     pocket_served_leg(t) $(man : PocketManifest; var sc : PocketScratch) {
         var voices_seen : table<string; bool>
         for (c in man.cases) {
             continue if (!c.stages || key_exists(voices_seen, c.voice))   // one case a voice: the second voice's slot displaces the first's within the process
             voices_seen[c.voice] = true
-            var inscope k <- forced_case(m, c, man, sc)
-            var inscope leg <- frames_seat_leg(t, m, k, "{c.id} {c.voice} {file} frames served", GPU_FRAME_SERVED_BAR, false, sc)
+            let tag = "{c.id} {c.voice} {file} frames served"
+            var inscope k <- turn_case(t, m, c, man, sc, kept, tag)
+            var inscope leg <- frames_seat_leg(t, m, k, tag, GPU_FRAME_SERVED_BAR, false, sc, kept)
             return if (leg.fc < 0l)
         }
         if (length(voices_seen) < 2) {
@@ -1131,7 +1260,7 @@ def test_pocket_frames_metal_served(t : T?; m : PocketModel; file : string) {
 }
 
 //! a Metal-flavor cell's leg: `leg` on the English oracle's manifest and a scratch of its own, on a set-up job queue with the
-//! GPU knobs put back after, no lane pinned and the tower on; a skip where the dumps are not stocked, off an Apple build and
+//! GPU knobs put back after, no lane pinned; a skip where the dumps are not stocked, off an Apple build and
 //! where no Metal device serves the TTS seats
 def private pocket_metal_leg(t : T?; leg : block<(man : PocketManifest; var sc : PocketScratch) : void>) {
     var inscope man <- stocked_manifest(t)
@@ -1139,7 +1268,6 @@ def private pocket_metal_leg(t : T?; leg : block<(man : PocketManifest; var sc :
     static_if (typeinfo builtin_module_exists(das_metal)) {
         with_gpu_cell() {
             reset_pocket_q8()
-            set_serving_gpu_tower(true, TowerFamily.tts)
             if (!serving_tower_device_up(TowerFamily.tts)) {
                 t |> skip("no Metal device serves the TTS seats on this box: the stored-plane seats are the flavor's")
                 return
@@ -1227,11 +1355,10 @@ def private test_pocket_kq_cpu_staged(t : T?; mc : PocketModel) {
 //! launches it - the control).
 def private test_pocket_stored_members(t : T?; m : PocketModel; file : string) {
     pocket_served_leg(t) $(man : PocketManifest; var sc : PocketScratch) {
-        set_serving_gpu_tower(true, TowerFamily.tts)
         let tag = file
         let bb & = unsafe(m.backbone.layers[0].in_proj)
         let hd & = unsafe(m.head.input_proj)
-        let head_halves = linear_host_halves(hd)
+        let head_halves = hd.wh_span.n > 0l   // the halves the device block holds in the host's place
         t |> success(bb.kq_fmt == 4 || bb.q8, "{tag}: the loader tags the backbone's linears Q4_K planes or Q8_0 blocks (kq id {bb.kq_fmt}, q8 {bb.q8})")
         t |> success(hd.q8 || head_halves, "{tag}: the loader tags the head's linears Q8_0 blocks or half-float rows (q8 {hd.q8}, halves {head_halves})")
         for (c in man.cases) {
@@ -1261,7 +1388,7 @@ def private test_pocket_stored_members(t : T?; m : PocketModel; file : string) {
 //! The frames seat after the LLM tier's model drop in the same process (a slot switch, a reload): the seat serves again on
 //! the same voice and reads the same frames, the slabs, the scratch and the voice slot rebuilt behind the drop.
 [cold_path]
-def test_pocket_frames_after_model_drop(t : T?; m : PocketModel) {
+def test_pocket_frames_after_model_drop(t : T?; m : PocketModel; var kept : PocketCpuKept) {
     var inscope man <- stocked_manifest(t)
     return if (empty(man.cases))
     static_if (typeinfo builtin_module_exists(das_metal) || typeinfo builtin_module_exists(vulkan) || typeinfo builtin_module_exists(cuda)) {
@@ -1270,11 +1397,13 @@ def test_pocket_frames_after_model_drop(t : T?; m : PocketModel) {
             var inscope sc = PocketScratch()
             for (c in man.cases) {
                 continue if (!c.stages)
-                var inscope k <- forced_case(m, c, man, sc)
-                var inscope before <- frames_seat_leg(t, m, k, "{c.id} {c.voice} frames before the model drop", GPU_FRAME_SERVED_BAR, false, sc)
+                var inscope k <- turn_case(t, m, c, man, sc, kept, "{c.id} {c.voice} model drop")
+                var inscope before <- frames_seat_leg(t, m, k, "{c.id} {c.voice} frames before the model drop", GPU_FRAME_SERVED_BAR, false, sc, kept)
                 return if (before.fc < 0l)
-                moe_gpu_drop_model()
-                var inscope after <- frames_seat_leg(t, m, k, "{c.id} {c.voice} frames after the model drop", GPU_FRAME_SERVED_BAR, false, sc)
+                if (kept.device) {
+                    moe_gpu_drop_model()
+                }
+                var inscope after <- frames_seat_leg(t, m, k, "{c.id} {c.voice} frames after the model drop", GPU_FRAME_SERVED_BAR, false, sc, kept)
                 return if (after.fc < 0l)
                 t |> equal(after.fc, before.fc, "{c.id}: the frame count after the drop")
                 return
@@ -1300,36 +1429,37 @@ def private test_pocket_decline_said_again_after_reload(t : T?; m : PocketModel)
         var inscope sc = PocketScratch()
         var inscope lat <- [for (_ in range64(2l * m.latent_dim)); 0.0]
         var inscope wave : array<float>
-        set_serving_gpu_tower(false, TowerFamily.tts)
-        bump_weights_epoch()   // whatever an earlier cell's declines left said
-        t |> equal(tts_home_said_(dev), 0, "a weights reload leaves no reason said")
-        pocket_decode_latents(m, lat, 2l, sc, wave)
-        let said = tts_home_said_(dev)
-        t |> success(said > 0, "the tower off, the codec seat's decline is said ({said})")
-        pocket_decode_latents(m, lat, 2l, sc, wave)
-        t |> equal(tts_home_said_(dev), said, "the same decline again says nothing more")
-        bump_weights_epoch()
-        t |> equal(tts_home_said_(dev), 0, "the reload forgets what was said")
-        pocket_decode_latents(m, lat, 2l, sc, wave)
-        t |> equal(tts_home_said_(dev), said, "the next model's decline is said anew")
+        with_cpu_home_() {
+            bump_weights_epoch()   // whatever an earlier cell's declines left said
+            t |> equal(tts_home_said_(dev), 0, "a weights reload leaves no reason said")
+            pocket_decode_latents(m, lat, 2l, sc, wave)
+            let said = tts_home_said_(dev)
+            t |> success(said > 0, "the tower off, the codec seat's decline is said ({said})")
+            pocket_decode_latents(m, lat, 2l, sc, wave)
+            t |> equal(tts_home_said_(dev), said, "the same decline again says nothing more")
+            bump_weights_epoch()
+            t |> equal(tts_home_said_(dev), 0, "the reload forgets what was said")
+            pocket_decode_latents(m, lat, 2l, sc, wave)
+            t |> equal(tts_home_said_(dev), said, "the next model's decline is said anew")
+        }
     }
 }
 
-[test(description = "With the GPU seats' classes read as not built the flavor pick names no home and the Pocket file loads the CPU image, which speaks with no seat served; with them built the pick names the home")]
-def test_pocket_unbuilt_seats_take_cpu_image(t : T?) {
-    own_load("the cell asserts on the load itself: the image flavor it lands on with the GPU seats' classes read as not built")
+[test(description = "With the GPU seats' classes read as not built the flavor pick and the Pocket file's load each fail naming the synthesis seats, never mapping the CPU image; with them built the pick names the home and the load after the refusal mints the home's image")]
+def test_pocket_unbuilt_seats_fail_the_load(t : T?) {
+    own_load("the cell asserts on the load itself: its refusal with the GPU seats' classes read as not built")
     let path = path_join(models_dir(), "pocket-tts-en-kq.gguf")   // a published file: the cell runs wherever a box stocks from the hub
     return if (!model_available(t, path))
-    tts_unbuilt_seats_take_cpu_image(t, path, "The seats did not build, and the words still land.", "alba", true)
+    tts_unbuilt_seats_fail_the_load(t, path, true)
 }
 
-//! the K-quant file's `native@dev` form, a GPU home's image as a load serves it, with its tower knob flipped off
+//! the K-quant file's `native@dev` form, a GPU home's image as a load serves it, run on the CPU home
 [cold_path]
-def private test_pocket_knob_flip_refuses(t : T?; var m : TtsModel) {
-    tts_knob_flip_refuses(t, m, "pocket-tts-en-kq.gguf", "The tower was on when this model loaded.", "alba")
+def private test_pocket_cpu_home_refuses(t : T?; var m : TtsModel) {
+    tts_cpu_home_refuses(t, m, "pocket-tts-en-kq.gguf", "The tower was on when this model loaded.", "alba")
 }
 
-//! One leg of the served synthesis across the tower knob on the served lane, kept in `k`, on `m`, a form of the English
+//! One leg of the served synthesis across the CPU home and the device on the served lane, kept in `k`, on `m`, a form of the English
 //! file with no lane pinned: its CPU image (`native@cpu`) the tower-off leg; the image a load serves, its weights the
 //! device block's alone (`native@dev`), the tower-on leg - each held to its own verdict (`synth_leg_held`)
 [cold_path]
@@ -1371,8 +1501,8 @@ def private pocket_dev_formats_held(t : T?; k : SynthLane) {
     no_widened_leaf(t, name, k.launched, k.widened, "codec, frame and prompt leaf")
 }
 
-//! The served synthesis across the tower knob on the served lane: every chunk's codec and frame
-//! loop on the tower, one codec encode a chunk, the knob-off leg declining every seat per chunk,
+//! The served synthesis across the CPU home and the device on the served lane: every chunk's codec and frame
+//! loop on the tower, one codec encode a chunk, the CPU-home leg declining every seat per chunk,
 //! both legs speaking.
 [cold_path]
 def test_pocket_synthesis_metal(t : T?; k : SynthLane) {
@@ -1444,45 +1574,47 @@ def test_pocket_q8_file(t : T?) {
     }
     var inscope man <- stocked_manifest(t)
     return if (empty(man.cases))
-    pocket_lane_cell(PocketLane.q8) {
-        var inscope sc = PocketScratch()
-        var inscope mq <- pocket_minted(q8path)
-        var inscope mf <- pocket_minted(path)
-        t |> success(mq.q8 && mf.q8, "both loads serve the q8 lane")
-        var from_file = 0
-        for (l in mq.backbone.layers) {
-            from_file += (l.in_proj.q8 && l.out_proj.q8 && l.ffn1.q8 && l.ffn2.q8) ? 1 : 0
-        }
-        t |> equal(from_file, length(mq.backbone.layers), "every backbone layer's four GEMMs came in as Q8_0")
-        t |> success(!mq.mimi.dec_in.q8 && !mq.mimi.enc_out.q8 && !mq.mimi.dec_res[0].conv1.q8 && !mf.mimi.dec_in.q8,
-            "the codec's convs serve f32 on the q8 lane, whichever form the file stores them in")
-        for (c in man.cases) {
-            continue if (!c.stages || c.voice != "alba")
-            var inscope a <- forced_latents(mq, c, man, sc)
-            var inscope b <- forced_latents(mf, c, man, sc)
-            // a file whose quants were minted from another rounding of the weights than the halves the f16
-            // file stores moves a frame through the flow head; the published file's own rig row is its quality gate
-            bar_diff(t, "pocket {c.id} q8 file vs the load-time quants of the q8 lane", a, b, Q8_FILE_BAR, BarMetric.rel_l2, 2.0)
-            break
-        }
-        // the same file on the f32 lane: every Q8_0 tensor dequantized and re-laid, against the f16
-        // file's f32 lane - the published file's other lane, the one a --tts-lane f32 boot serves
-        set_pocket_q8(false)
-        var inscope mq32 <- pocket_minted(q8path)
-        var inscope mf32 <- pocket_minted(path)
-        t |> success(!mq32.q8 && !mf32.q8, "both loads serve the f32 lane")
-        t |> success(!mq32.backbone.layers[0].in_proj.q8 && !mq32.mimi.dec_in.q8, "the published file's Q8_0 tensors dequantized into f32 planes")
-        for (c in man.cases) {
-            continue if (!c.stages || c.voice != "alba")
-            var inscope a <- forced_latents(mq32, c, man, sc)
-            var inscope b <- forced_latents(mf32, c, man, sc)
-            t |> equal(length(a), length(b), "{c.id}: the two files' teacher-forced latents")
-            if (length(a) == length(b)) {
-                let rel = rel_l2(a, b)
-                to_log(LOG_INFO, "pocket {c.id} q8 file on the f32 lane vs the f16 file: rel-l2 {rel}\n")
-                t |> success(rel < Q8_FILE_BAR, "{c.id}: the dequantized file serves the f16 file's frames (rel-l2 {rel})")
+    with_cpu_home_() {   //! the CPU images the cell mints, asked on the CPU home they serve
+        pocket_lane_cell(PocketLane.q8) {
+            var inscope sc = PocketScratch()
+            var inscope mq <- pocket_minted(q8path)
+            var inscope mf <- pocket_minted(path)
+            t |> success(mq.q8 && mf.q8, "both loads serve the q8 lane")
+            var from_file = 0
+            for (l in mq.backbone.layers) {
+                from_file += (l.in_proj.q8 && l.out_proj.q8 && l.ffn1.q8 && l.ffn2.q8) ? 1 : 0
             }
-            break
+            t |> equal(from_file, length(mq.backbone.layers), "every backbone layer's four GEMMs came in as Q8_0")
+            t |> success(!mq.mimi.dec_in.q8 && !mq.mimi.enc_out.q8 && !mq.mimi.dec_res[0].conv1.q8 && !mf.mimi.dec_in.q8,
+                "the codec's convs serve f32 on the q8 lane, whichever form the file stores them in")
+            for (c in man.cases) {
+                continue if (!c.stages || c.voice != "alba")
+                var inscope a <- forced_latents(mq, c, man, sc)
+                var inscope b <- forced_latents(mf, c, man, sc)
+                // a file whose quants were minted from another rounding of the weights than the halves the f16
+                // file stores moves a frame through the flow head; the published file's own rig row is its quality gate
+                bar_diff(t, "pocket {c.id} q8 file vs the load-time quants of the q8 lane", a, b, Q8_FILE_BAR, BarMetric.rel_l2, 2.0)
+                break
+            }
+            // the same file on the f32 lane: every Q8_0 tensor dequantized and re-laid, against the f16
+            // file's f32 lane - the published file's other lane, the one a --tts-lane f32 boot serves
+            set_pocket_q8(false)
+            var inscope mq32 <- pocket_minted(q8path)
+            var inscope mf32 <- pocket_minted(path)
+            t |> success(!mq32.q8 && !mf32.q8, "both loads serve the f32 lane")
+            t |> success(!mq32.backbone.layers[0].in_proj.q8 && !mq32.mimi.dec_in.q8, "the published file's Q8_0 tensors dequantized into f32 planes")
+            for (c in man.cases) {
+                continue if (!c.stages || c.voice != "alba")
+                var inscope a <- forced_latents(mq32, c, man, sc)
+                var inscope b <- forced_latents(mf32, c, man, sc)
+                t |> equal(length(a), length(b), "{c.id}: the two files' teacher-forced latents")
+                if (length(a) == length(b)) {
+                    let rel = rel_l2(a, b)
+                    to_log(LOG_INFO, "pocket {c.id} q8 file on the f32 lane vs the f16 file: rel-l2 {rel}\n")
+                    t |> success(rel < Q8_FILE_BAR, "{c.id}: the dequantized file serves the f16 file's frames (rel-l2 {rel})")
+                }
+                break
+            }
         }
     }
 }
@@ -1511,28 +1643,29 @@ def private head_halves_leg(t : T?; m : PocketModel; form : string; var kept : H
     var inscope man <- stocked_manifest(t)
     return if (empty(man.cases))
     with_gpu_cell() {
-        set_every_gpu_tower(false)   // the half matvec is the CPU chain's: a seat reads the same rows widened
-        var inscope sc = PocketScratch()
-        let unpinned = form == "native@cpu"
-        if (unpinned) {
-            let halves = !active_rows_f32()
-            head_linear_form(t, m.head.input_proj, "input_proj", halves)
-            head_linear_form(t, m.head.cond_embed, "cond_embed", halves)
-            head_linear_form(t, m.head.blocks[0].mlp1, "blocks[0].mlp1", halves)
-            head_linear_form(t, m.head.final_linear, "final_linear", halves)
-        } else {
-            t |> success(!linear_host_halves(m.head.input_proj) && !empty(m.head.input_proj.w), "pinned q8, the head's rows are floats: the halves are the unpinned lane's (the control)")
-        }
-        for (c in man.cases) {
-            continue if (!c.stages || c.voice != "alba")
-            kept.case_id = c.id
+        with_cpu_home_() {
+            var inscope sc = PocketScratch()
+            let unpinned = form == "native@cpu"
             if (unpinned) {
-                kept.halves <- forced_latents(m, c, man, sc)
+                let halves = !active_rows_f32()
+                head_linear_form(t, m.head.input_proj, "input_proj", halves)
+                head_linear_form(t, m.head.cond_embed, "cond_embed", halves)
+                head_linear_form(t, m.head.blocks[0].mlp1, "blocks[0].mlp1", halves)
+                head_linear_form(t, m.head.final_linear, "final_linear", halves)
             } else {
-                kept.floats <- forced_latents(m, c, man, sc)
-                kept.floats_x3 <- forced_latents(m, c, man, sc, oracle_dir(), 3.0)
+                t |> success(!linear_host_halves(m.head.input_proj) && !empty(m.head.input_proj.w), "pinned q8, the head's rows are floats: the halves are the unpinned lane's (the control)")
             }
-            break
+            for (c in man.cases) {
+                continue if (!c.stages || c.voice != "alba")
+                kept.case_id = c.id
+                if (unpinned) {
+                    kept.halves <- forced_latents(m, c, man, sc)
+                } else {
+                    kept.floats <- forced_latents(m, c, man, sc)
+                    kept.floats_x3 <- forced_latents(m, c, man, sc, oracle_dir(), 3.0)
+                }
+                break
+            }
         }
     }
 }
@@ -1557,74 +1690,6 @@ def private test_pocket_head_halves(t : T?; kept : HeadHalvesKept) {
     bar_diff(t, "pocket {kept.case_id} the head's halves vs the same rows as floats", kept.halves, kept.floats, HEAD_HALVES_BAR, BarMetric.rel_l2, 2.0)
     let moved = rel_l2(kept.halves, kept.floats_x3)
     t |> success(all_finite(kept.halves) && all_finite(kept.floats_x3) && moved >= HEAD_HALVES_BAR, "pocket {kept.case_id} control: the float rows fed the noise x3 land outside the bar (rel-l2 {moved})")
-}
-
-//! the bytes of each stored member's quant plane in the frame part of `m`'s device block baked for `dev`; empty where the bake declines
-[unused_argument(m, dev)]   // a build with no GPU module carries no bake
-def private frame_member_bytes(m : PocketModel; dev : TowerDev) : array<int64> {
-    var bytes : array<int64>
-    static_if (typeinfo builtin_module_exists(das_metal) || typeinfo builtin_module_exists(vulkan) || typeinfo builtin_module_exists(cuda)) {
-        var inscope b : TowerDevBuild
-        return <- bytes if (!tts_pk_bake(m, b, dev))
-        bytes |> reserve(16)
-        for (i in range(16)) {
-            bytes |> push(tower_dev_find(b, "pk.frames.wq{i}").bytes)
-        }
-    }
-    return <- bytes
-}
-
-//! A Pocket frame leaf re-minted Q5_K or Q6_K lands in that format's shared member plane on
-//! every home, while the Metal home holds its Q4_K leaves outside the shared Q4_K plane: on `m`,
-//! the K-quant file's native form. Skips where no GPU device serves the TTS seats.
-[unused_argument(m)]   // on a build with no GPU module the gated body is a skip
-def private test_pocket_frame_leaf_layouts(t : T?; var m : PocketModel) {
-    static_if (typeinfo builtin_module_exists(das_metal) || typeinfo builtin_module_exists(vulkan) || typeinfo builtin_module_exists(cuda)) {
-        with_gpu_cell() {
-            if (serving_tower_dev(TowerFamily.tts) == TowerDev.none || !serving_tower_device_up(TowerFamily.tts)) {
-                t |> skip("no GPU device serves the TTS seats on this box: the staging mints for the CPU backend, and its block holds no stored leaf")
-                return
-            }
-            set_serving_gpu_tower(true, TowerFamily.tts)
-            var l & = unsafe(m.backbone.layers[0].in_proj)
-            t |> success(l.kq_fmt == 4 && !l.kq_repacked, "staged for the GPU home, the backbone's projection holds its Q4_K planes as the file stores them (kq id {l.kq_fmt}, repacked {l.kq_repacked})")
-            return if (l.kq_fmt != 4 || l.kq_repacked)
-            var inscope disc0 <- frame_member_bytes(m, TowerDev.vulkan)
-            var inscope metal0 <- frame_member_bytes(m, TowerDev.metal)
-            t |> success(!empty(disc0) && !empty(metal0), "the model bakes for the discrete homes and for Metal")
-            return if (empty(disc0) || empty(metal0))
-            let n = l.nout * l.nin
-            var inscope w <- [for (i in range64(n)); float(i % 97l) * 0.01 - 0.48]
-            for (f in fixed_array(KqFmt.k6, KqFmt.k5)) {
-                var inscope kq, ks : array<uint8>
-                kq |> resize(n / KQ_SB_ELEMS * kq_qsb(f))
-                ks |> resize(n / KQ_SB_ELEMS * kq_ssb(f))
-                quantize_kq_plane(f, w, n, kq, ks, 0l)
-                swap(l.kq, kq)
-                swap(l.ks, ks)
-                l.kq_fmt = kq_schema_id(f)
-                var inscope disc <- frame_member_bytes(m, TowerDev.vulkan)
-                var inscope metal <- frame_member_bytes(m, TowerDev.metal)
-                swap(l.kq, kq)
-                swap(l.ks, ks)
-                l.kq_fmt = 4
-                t |> success(!empty(disc) && !empty(metal), "{f}: the model with one {f} projection bakes for both")
-                continue if (empty(disc) || empty(metal))
-                var held = -1
-                var k4 = -1
-                for (i in range(length(disc))) {
-                    held = disc0[i] == 0l && disc[i] > 0l ? i : held
-                    k4 = disc[i] < disc0[i] ? i : k4
-                }
-                t |> success(held >= 0 && k4 >= 0, "{f}: on the discrete homes the leaf leaves the Q4_K member plane ({k4}) for one that held nothing ({held})")
-                continue if (held < 0 || k4 < 0)
-                t |> success(metal0[held] == 0l && metal[held] > 0l, "{f}: the Metal home keeps the leaf in the shared layout's member plane ({metal[held]} bytes, none before)")
-                t |> success(metal0[k4] == 0l && metal[k4] == 0l, "{f}: the Metal home holds its Q4_K leaves in its own layout, outside the shared Q4_K plane (the control)")
-            }
-        }
-    } else {
-        t |> skip("no GPU module in this build")
-    }
 }
 
 [test(description = "Pinned to float rows, a Pocket load holds the F16 flow head and an F16 codec conv as floats with no halves; pinned to halves it holds them as the file's halves with no float copy")]
@@ -1682,69 +1747,71 @@ def test_pocket_kq_file(t : T?) {
     }
     var inscope man <- stocked_manifest(t)
     return if (empty(man.cases))
-    with_dasllama_jobque_() {
-        var inscope sc = PocketScratch()
-        defer() {
+    with_cpu_home_() {   //! the CPU images the cell mints, asked on the CPU home they serve
+        with_dasllama_jobque_() {
+            var inscope sc = PocketScratch()
+            defer() {
+                reset_pocket_q8()
+            }
             reset_pocket_q8()
+            t |> success(pocket_serves_native(), "unpinned, a K-quant tensor serves as its own planes")
+            var inscope mk <- pocket_minted(kqpath)
+            var kq_layers = 0
+            for (l in mk.backbone.layers) {
+                kq_layers += (l.in_proj.kq_fmt == 4 && l.out_proj.kq_fmt == 4 && l.ffn1.kq_fmt == 4 && l.ffn2.kq_fmt == 4) ? 1 : 0
+            }
+            t |> equal(kq_layers, length(mk.backbone.layers), "every backbone layer's four GEMMs came in as Q4_K planes")
+            t |> success(mk.mimi.dec_tf.layers[0].ffn1.kq_fmt == 4 && mk.mimi.enc_tf.layers[0].in_proj.kq_fmt == 4, "the codec transformers' matrices too")
+            t |> success(mk.head.blocks[0].mlp1.q8 && mk.head.final_linear.q8 && mk.head.cond_embed.q8 && mk.head.input_proj.q8, "the flow head's matrices came in as Q8_0 blocks, its 32-wide input projection included")
+            t |> success(!mk.speaker_proj.q8 && mk.speaker_proj.kq_fmt == 0, "the speaker projection stays f32")
+            t |> success(mk.text_kq.kq_fmt == 4 && mk.text_kq.nout == 4001l && empty(mk.text_emb.a), "the Q4_K embedding table serves as its own planes, with no f32 copy")
+            kq_codec_convs_form(t, mk.mimi)
+            // the same file on the q8 lane: every Q4_K tensor dequantized and requantized to Q8_0 (a
+            // re-encode of the same values), so the two lanes differ by that re-encode and their
+            // activation quants; the head is the same Q8_0 blocks on both
+            set_pocket_q8(true)
+            var inscope mq <- pocket_minted(kqpath)
+            t |> success(mq.backbone.layers[0].in_proj.q8 && mq.backbone.layers[0].in_proj.kq_fmt == 0, "pinned q8, the K-quant tensor is Q8_0 blocks")
+            t |> success(!conv1d_host_halves(mq.mimi.dec_in) && !empty(mq.mimi.dec_in.wk), "pinned q8, a codec conv is floats: the halves are the unpinned lane's (the control)")
+            // the exact lane over the K-quant file: dequantized f32 planes, the head dequantized too -
+            // the one load whose head is not the Q8_0 route, so it is what pins that route
+            set_pocket_q8(false)
+            var inscope m32 <- pocket_minted(kqpath)
+            t |> success(!m32.q8 && m32.backbone.layers[0].in_proj.kq_fmt == 0 && !m32.backbone.layers[0].in_proj.q8, "pinned f32, the K-quant tensor is an f32 plane")
+            t |> success(!m32.head.blocks[0].mlp1.q8, "pinned f32, the head is f32 too")
+            t |> success(m32.text_kq.kq_fmt == 0 && long_length(m32.text_emb.a) == 4001l * m32.backbone.d, "pinned f32, the table is the file's planes dequantized")
+            {   // a prompt's rows off the planes are the dequantized table's rows, bit for bit
+                let ids <- [0l, 1l, 17l, 2048l, 4000l]
+                var inscope sk = PocketScratch()
+                var inscope sf = PocketScratch()
+                pocket_prompt_embed(mk, ids, sk)
+                pocket_prompt_embed(m32, ids, sf)
+                let next <- [1l, 2l, 18l, 2049l, 3999l]
+                var inscope sn = PocketScratch()
+                pocket_prompt_embed(m32, next, sn)
+                let differing = mismatch_exact(sk.rows, sf.rows)
+                let control = mismatch_exact(sk.rows, sn.rows)
+                let peak = logits_maxabs(sf.rows)
+                to_log(LOG_INFO, "pocket kq table, token ids {ids}: {differing} of {length(sk.rows)} elements differ from the dequantized table's rows, peak {peak}; against ids {next}, {control} differ\n")
+                t |> equal(length(sk.rows), length(ids) * int(mk.backbone.d))
+                t |> success(differing == 0 && peak > 0.0, "the planes' rows of five tokens equal the dequantized table's: {differing} elements differ, peak {peak}")
+                t |> success(all_finite(sk.rows) && all_finite(sn.rows) && control > 0, "and the next tokens' rows are other rows ({control} elements differ)")
+                t |> equal(pocket_text_rows(mk), 4001l, "the plane table answers its rows")
+            }
+            // the f16 file on its f32 lane: the reference the whole small form is measured against
+            var inscope mf <- pocket_minted(path)
+            t |> success(!mf.q8 && !mf.backbone.layers[0].in_proj.q8, "the f16 reference serves its f32 lane")
+            reset_pocket_q8()
+            var compared = 0
+            for (c in man.cases) {
+                continue if (!c.stages || c.voice != "alba")
+                compared++
+                kq_lanes_case(t, c, man, mk, mq, m32, mf, sc)
+                break
+            }
+            t |> success(compared > 0, "the oracle manifest carries a stages case in alba - the lanes were compared")
+            kq_clone_over_roster(t, kqpath)
         }
-        reset_pocket_q8()
-        t |> success(pocket_serves_native(), "unpinned, a K-quant tensor serves as its own planes")
-        var inscope mk <- pocket_minted(kqpath)
-        var kq_layers = 0
-        for (l in mk.backbone.layers) {
-            kq_layers += (l.in_proj.kq_fmt == 4 && l.out_proj.kq_fmt == 4 && l.ffn1.kq_fmt == 4 && l.ffn2.kq_fmt == 4) ? 1 : 0
-        }
-        t |> equal(kq_layers, length(mk.backbone.layers), "every backbone layer's four GEMMs came in as Q4_K planes")
-        t |> success(mk.mimi.dec_tf.layers[0].ffn1.kq_fmt == 4 && mk.mimi.enc_tf.layers[0].in_proj.kq_fmt == 4, "the codec transformers' matrices too")
-        t |> success(mk.head.blocks[0].mlp1.q8 && mk.head.final_linear.q8 && mk.head.cond_embed.q8 && mk.head.input_proj.q8, "the flow head's matrices came in as Q8_0 blocks, its 32-wide input projection included")
-        t |> success(!mk.speaker_proj.q8 && mk.speaker_proj.kq_fmt == 0, "the speaker projection stays f32")
-        t |> success(mk.text_kq.kq_fmt == 4 && mk.text_kq.nout == 4001l && empty(mk.text_emb.a), "the Q4_K embedding table serves as its own planes, with no f32 copy")
-        kq_codec_convs_form(t, mk.mimi)
-        // the same file on the q8 lane: every Q4_K tensor dequantized and requantized to Q8_0 (a
-        // re-encode of the same values), so the two lanes differ by that re-encode and their
-        // activation quants; the head is the same Q8_0 blocks on both
-        set_pocket_q8(true)
-        var inscope mq <- pocket_minted(kqpath)
-        t |> success(mq.backbone.layers[0].in_proj.q8 && mq.backbone.layers[0].in_proj.kq_fmt == 0, "pinned q8, the K-quant tensor is Q8_0 blocks")
-        t |> success(!conv1d_host_halves(mq.mimi.dec_in) && !empty(mq.mimi.dec_in.wk), "pinned q8, a codec conv is floats: the halves are the unpinned lane's (the control)")
-        // the exact lane over the K-quant file: dequantized f32 planes, the head dequantized too -
-        // the one load whose head is not the Q8_0 route, so it is what pins that route
-        set_pocket_q8(false)
-        var inscope m32 <- pocket_minted(kqpath)
-        t |> success(!m32.q8 && m32.backbone.layers[0].in_proj.kq_fmt == 0 && !m32.backbone.layers[0].in_proj.q8, "pinned f32, the K-quant tensor is an f32 plane")
-        t |> success(!m32.head.blocks[0].mlp1.q8, "pinned f32, the head is f32 too")
-        t |> success(m32.text_kq.kq_fmt == 0 && long_length(m32.text_emb.a) == 4001l * m32.backbone.d, "pinned f32, the table is the file's planes dequantized")
-        {   // a prompt's rows off the planes are the dequantized table's rows, bit for bit
-            let ids <- [0l, 1l, 17l, 2048l, 4000l]
-            var inscope sk = PocketScratch()
-            var inscope sf = PocketScratch()
-            pocket_prompt_embed(mk, ids, sk)
-            pocket_prompt_embed(m32, ids, sf)
-            let next <- [1l, 2l, 18l, 2049l, 3999l]
-            var inscope sn = PocketScratch()
-            pocket_prompt_embed(m32, next, sn)
-            let differing = mismatch_exact(sk.rows, sf.rows)
-            let control = mismatch_exact(sk.rows, sn.rows)
-            let peak = logits_maxabs(sf.rows)
-            to_log(LOG_INFO, "pocket kq table, token ids {ids}: {differing} of {length(sk.rows)} elements differ from the dequantized table's rows, peak {peak}; against ids {next}, {control} differ\n")
-            t |> equal(length(sk.rows), length(ids) * int(mk.backbone.d))
-            t |> success(differing == 0 && peak > 0.0, "the planes' rows of five tokens equal the dequantized table's: {differing} elements differ, peak {peak}")
-            t |> success(all_finite(sk.rows) && all_finite(sn.rows) && control > 0, "and the next tokens' rows are other rows ({control} elements differ)")
-            t |> equal(pocket_text_rows(mk), 4001l, "the plane table answers its rows")
-        }
-        // the f16 file on its f32 lane: the reference the whole small form is measured against
-        var inscope mf <- pocket_minted(path)
-        t |> success(!mf.q8 && !mf.backbone.layers[0].in_proj.q8, "the f16 reference serves its f32 lane")
-        reset_pocket_q8()
-        var compared = 0
-        for (c in man.cases) {
-            continue if (!c.stages || c.voice != "alba")
-            compared++
-            kq_lanes_case(t, c, man, mk, mq, m32, mf, sc)
-            break
-        }
-        t |> success(compared > 0, "the oracle manifest carries a stages case in alba - the lanes were compared")
-        kq_clone_over_roster(t, kqpath)
     }
 }
 
@@ -2044,28 +2111,53 @@ def private small_shape_cells(t : T?; m : PocketModel; S : PocketSmall) {
 }
 
 //! the f32-lane rail on the f32 reference: external-reference compares against the oracle's dumps (the prompt trim, the encoder, the voice state, the codec over the oracle's latents (one-shot, no fade), the teacher-forced frames and faded waveform, the head alone), then the GPU seats' GPU-vs-CPU compares
-def private small_parity_cells(t : T?; m : PocketModel; S : PocketSmall; man : PocketManifest; odir : string; var sc : PocketScratch) {
+def private small_parity_cells(t : T?; m : PocketModel; S : PocketSmall; man : PocketManifest; odir : string; var sc : PocketScratch;
+                               var kept : PocketCpuKept) {
     var done = 0
     for (c in man.cases) {
         continue if (!c.stages || c.voice != "alba")
         let tag = "{S.config} {c.id} {c.voice}"
         var inscope dump <- load_tts_dump(path_join(odir, c.file))
-        if (done == 0) {
-            voice_prompt_cells(t, m, dump, c.voice_frames, sc, tag)
-        }
-        var inscope wave : array<float>
-        pocket_decode_latents(m, dump["latent"].f, int64(c.n_frames), sc, wave)
-        to_log(LOG_INFO, "pocket {tag}: codec decode rel-l2 {rel_l2_common(wave, dump["waveform_oneshot"].f)} against the oracle's one-shot decode\n")
-        bar_diff(t, "{tag} codec decode", wave, dump["waveform_oneshot"].f, CODEC_BAR, BarMetric.of_peak)
-        bar_off_row(t, "{tag} codec decode", wave, dump["waveform_oneshot"].f, CODEC_BAR, int64(m.sample_rate) / 100l)
-        if (S.codec_seat) {
-            static_if (typeinfo builtin_module_exists(das_metal) || typeinfo builtin_module_exists(vulkan) || typeinfo builtin_module_exists(cuda)) {
-                var inscope cpu : array<float>
-                codec_served_leg(t, m, "{tag} codec seat", dump["latent"].f, int64(c.n_frames), GPU_CODEC_BAR, sc, cpu)
-                set_serving_gpu_tower(false, TowerFamily.tts)
+        if (!kept.device) {
+            with_cpu_home_() {
+                if (done == 0) {
+                    voice_prompt_cells(t, m, dump, c.voice_frames, sc, tag)
+                }
+                var inscope wave : array<float>
+                pocket_decode_latents(m, dump["latent"].f, int64(c.n_frames), sc, wave)
+                to_log(LOG_INFO, "pocket {tag}: codec decode rel-l2 {rel_l2_common(wave, dump["waveform_oneshot"].f)} against the oracle's one-shot decode\n")
+                bar_diff(t, "{tag} codec decode", wave, dump["waveform_oneshot"].f, CODEC_BAR, BarMetric.of_peak)
+                bar_off_row(t, "{tag} codec decode", wave, dump["waveform_oneshot"].f, CODEC_BAR, int64(m.sample_rate) / 100l)
             }
         }
-        var inscope k <- forced_case(m, c, man, sc, odir)
+        if (S.codec_seat) {
+            static_if (typeinfo builtin_module_exists(das_metal) || typeinfo builtin_module_exists(vulkan) || typeinfo builtin_module_exists(cuda)) {
+                codec_served_leg(t, m, "{tag} codec seat", dump["latent"].f, int64(c.n_frames), GPU_CODEC_BAR, sc, kept)
+            }
+        }
+        var inscope k <- turn_case(t, m, c, man, sc, kept, tag, odir)
+        if (!kept.device) {
+            small_forced_cells(t, m, c, k, tag, sc)
+        }
+        static_if (typeinfo builtin_module_exists(das_metal) || typeinfo builtin_module_exists(vulkan) || typeinfo builtin_module_exists(cuda)) {
+            if (S.frames_seat) {
+                var inscope leg <- frames_seat_leg(t, m, k, "{tag} frames seat", GPU_FRAME_BAR, true, sc, kept)
+                t |> success(leg.fc != 0l, "{tag}: the frames seat served the teacher-forced case, or declined with its skip")
+            }
+            if (S.prompt_seat) {
+                prompt_seat_leg(t, m, k, "{tag} prompt seat", GPU_PROMPT_BAR, sc, kept)
+            }
+        }
+        done++
+        break if (done >= 2)
+    }
+    t |> success(done > 0, "{S.config}: at least one stage case ran")
+}
+
+//! a small model's teacher-forced case `k` on the CPU home against the oracle: the token and frame counts, the flow head on
+//! the oracle's conditioning, the conditioning, EOS logits, latents and waveform within their bars, each with its one-row control
+def private small_forced_cells(t : T?; m : PocketModel; c : PocketCase; var k : ForcedCase; tag : string; var sc : PocketScratch) {
+    with_cpu_home_() {
         t |> equal(length(k.ids), c.n_tokens, "{tag}: token count")
         let frames = forced_frames(m, k, k.x0, k.x1, sc)
         t |> equal(int(frames), c.n_frames, "{tag}: frame count under teacher forcing")
@@ -2081,20 +2173,7 @@ def private small_parity_cells(t : T?; m : PocketModel; S : PocketSmall; man : P
         bar_off_row(t, "{tag} waveform (teacher-forced, faded in)", sc.wave, k.dump["waveform"].f, CODEC_BAR * 4.0, int64(m.sample_rate) / 100l)
         t |> equal(sc.wave[0], 0.0, "{tag}: the chunk's first sample is faded to zero")
         to_log(LOG_INFO, "pocket {tag}: {timings_line(k.tm, m.sample_rate)}\n")
-        static_if (typeinfo builtin_module_exists(das_metal) || typeinfo builtin_module_exists(vulkan) || typeinfo builtin_module_exists(cuda)) {
-            if (S.frames_seat) {
-                var inscope leg <- frames_seat_leg(t, m, k, "{tag} frames seat", GPU_FRAME_BAR, true, sc)
-                t |> success(leg.fc != 0l, "{tag}: the frames seat served the teacher-forced case, or declined with its skip")
-            }
-            if (S.prompt_seat) {
-                prompt_seat_leg(t, m, k, "{tag} prompt seat", GPU_PROMPT_BAR, sc)
-            }
-            set_serving_gpu_tower(false, TowerFamily.tts)
-        }
-        done++
-        break if (done >= 2)
     }
-    t |> success(done > 0, "{S.config}: at least one stage case ran")
 }
 
 //! a bar's control over the inputs: the reference one row off (its rows rotated by `row` elements) lands outside the of-peak bar
@@ -2116,11 +2195,10 @@ def private cache_rows(kc : TtsKvCache; tt : int64) : array<float> {
     return <- ours
 }
 
-// the published file: its served lane's teacher-forced latents against the oracle at the q8 bar,
-// the tokenizer and the chunker on the 2026-10 fixture, one sentence through the facade with the
-// GPU seats armed, every seat serving
+// the published file's CPU image: its served lane's teacher-forced latents against the oracle at the q8 bar and the
+// tokenizer on the 2026-10 fixture, on the CPU home
 [cold_path]
-def private small_published_cells(t : T?; var tm : TtsModel; S : PocketSmall) {
+def private small_published_cpu_cells(t : T?; var tm : TtsModel; S : PocketSmall) {
     let odir = path_join(models_dir(), "tts_oracle/pocket_{S.config}")
     var inscope man <- stocked_manifest(t, odir, S.config)
     return if (empty(man.cases))
@@ -2132,37 +2210,47 @@ def private small_published_cells(t : T?; var tm : TtsModel; S : PocketSmall) {
         }
         reset_pocket_q8()
         let q8_lane = pocket_serves_q8()   //! the unpinned default lane, read before the load
-        set_serving_gpu_tower(false, TowerFamily.tts)
-        t |> equal(tm.pocket.backbone.layers[0].in_proj.q8, q8_lane && S.q8_file, "{S.config}: the published file's backbone GEMMs serve {S.q8_file ? "Q8_0 blocks on the q8 lane" : "f32 planes (its widths are off the 32 lattice)"}")
-        var bad = 0
-        for (r in fx.rows) {
-            var inscope ours <- pocket_text_ids(tm.pocket, r.prepared)
-            bad += ids_equal(ours, r.ids) ? 0 : 1
-        }
-        for (p in fx.probes) {
-            var inscope ours <- pocket_text_ids(tm.pocket, p.text)
-            bad += ids_equal(ours, p.ids) ? 0 : 1
-        }
-        t |> equal(bad, 0, "{S.config}: sentences and probes whose ids differ from the reference")
-        prepared_probes(t, tm.pocket, fx, S.config)
-        for (c in man.cases) {
-            continue if (!c.stages || c.voice != "alba")
-            var inscope lat <- forced_latents(tm.pocket, c, man, sc, odir)
-            var inscope dump <- load_tts_dump(path_join(odir, c.file))
-            let n = min(long_length(lat), long_length(dump["latent"].f))
-            var inscope a <- copy_span(lat, 0l, n)
-            var inscope b <- copy_span(dump["latent"].f, 0l, n)
-            bar_diff(t, "pocket {S.config} {c.id} published file latents (teacher-forced)", a, b, Q8_RMS_BAR, BarMetric.rel_l2, rms(b))
-            break
+        with_cpu_home_() {
+            t |> equal(tm.pocket.backbone.layers[0].in_proj.q8, q8_lane && S.q8_file, "{S.config}: the published file's backbone GEMMs serve {S.q8_file ? "Q8_0 blocks on the q8 lane" : "f32 planes (its widths are off the 32 lattice)"}")
+            var bad = 0
+            for (r in fx.rows) {
+                var inscope ours <- pocket_text_ids(tm.pocket, r.prepared)
+                bad += ids_equal(ours, r.ids) ? 0 : 1
+            }
+            for (p in fx.probes) {
+                var inscope ours <- pocket_text_ids(tm.pocket, p.text)
+                bad += ids_equal(ours, p.ids) ? 0 : 1
+            }
+            t |> equal(bad, 0, "{S.config}: sentences and probes whose ids differ from the reference")
+            prepared_probes(t, tm.pocket, fx, S.config)
+            for (c in man.cases) {
+                continue if (!c.stages || c.voice != "alba")
+                var inscope lat <- forced_latents(tm.pocket, c, man, sc, odir)
+                var inscope dump <- load_tts_dump(path_join(odir, c.file))
+                let n = min(long_length(lat), long_length(dump["latent"].f))
+                var inscope a <- copy_span(lat, 0l, n)
+                var inscope b <- copy_span(dump["latent"].f, 0l, n)
+                bar_diff(t, "pocket {S.config} {c.id} published file latents (teacher-forced)", a, b, Q8_RMS_BAR, BarMetric.rel_l2, rms(b))
+                break
+            }
         }
     }
+}
+
+// the published file as a load serves it: the chunker on the 2026-10 fixture and one sentence through the facade with the
+// GPU seats armed, every seat serving
+[cold_path]
+def private small_published_cells(t : T?; var tm : TtsModel; S : PocketSmall) {
+    let odir = path_join(models_dir(), "tts_oracle/pocket_{S.config}")
+    var inscope man <- stocked_manifest(t, odir, S.config)
+    return if (empty(man.cases))
+    var inscope fx <- load_tokens_fixture(small_fixture_path())
     with_dasllama_jobque_() {
         var inscope c2 <- caps(tm)
         t |> success(c2.cloning && length(c2.voices) == 19 && c2.langs[0] == "en", "{S.config}: the facade reports a cloning English model with the roster")
         chunk_probes(t, tm, fx, S.config)
         static_if (typeinfo builtin_module_exists(das_metal) || typeinfo builtin_module_exists(vulkan) || typeinfo builtin_module_exists(cuda)) {
-            with_gpu_knobs() {
-                set_serving_gpu_tower(true, TowerFamily.tts)
+            {
                 let d0 <- gpu_declines()
                 let c0 = pocket_gpu_stats("codec")
                 let f0 = pocket_gpu_stats("frames")
@@ -2265,49 +2353,83 @@ def private small_decimal_cells(t : T?; m : PocketModel; S : PocketSmall) {
 
 // a small model's cells on `m`, the f32 form of its f32 reference file
 [cold_path]
-def private small_reference_cells(t : T?; var m : PocketModel; S : PocketSmall) {
+//! a small model's reference lane on one turn (`kept`): on the CPU image its shape, admission and decimal cells and the CPU
+//! legs of its parity cells, kept; on the device image the seats against them
+def private small_reference_cells(t : T?; var m : PocketModel; S : PocketSmall; var kept : PocketCpuKept) {
     let odir = path_join(models_dir(), "tts_oracle/pocket_{S.config}")
     var inscope man <- stocked_manifest(t, odir, S.config)
     return if (empty(man.cases))
     pocket_lane_cell(PocketLane.f32) {
-        set_serving_gpu_tower(false, TowerFamily.tts)   // the form is the serving flavor's image with the host's weights kept: the cells below flip the knob on it
         t |> success(!m.q8, "{S.config}: the reference lane serves f32")
-        small_shape_cells(t, m, S)
-        small_admission_cells(t, m, S)
-        small_decimal_cells(t, m, S)
+        if (!kept.device) {
+            with_cpu_home_() {
+                small_shape_cells(t, m, S)
+                small_admission_cells(t, m, S)
+                small_decimal_cells(t, m, S)
+            }
+        }
         var inscope sc = PocketScratch()
-        small_parity_cells(t, m, S, man, odir, sc)
+        small_parity_cells(t, m, S, man, odir, sc, kept)
     }
 }
 
 [test(description = "Each small Pocket model (18M, 7M, 2M) loads its declared shape and driver rules, refuses each broken frames-admission clause, keeps decimals in one chunk, holds the oracle's stage bars and GPU seat bars, and its published file tokenizes exactly and speaks; the 18M published file keeps the two voice states used last: a third voice frees the least recently used and never the one a repeat just touched, and a freed voice rebuilt from its stored frames speaks the same samples, another voice's differing as the control")]
 def test_pocket_small_models(t : T?) {
     with_dasllama_jobque_() {
-        with_model_once(t, "tts", "pocket-tts-en-18m.gguf", ["f32"], @@pocket_form) $(var m; form) {
-            pocket_form_is(t, m, form)
-            small_reference_cells(t, m.pocket, SMALL[0])
+        let lacks = tts_dev_why()
+        {
+            var inscope kept = PocketCpuKept()
+            var inscope forms <- ["f32@cpu"]
+            add_served_forms(t, forms, "pocket-tts-en-18m.gguf", ["f32"], lacks)
+            with_model_once(t, "tts", "pocket-tts-en-18m.gguf", forms, @@pocket_form) $(var m; form) {
+                small_reference_turn(t, m, form, SMALL[0], kept)
+            }
         }
-        with_model_once(t, "tts", "pocket-tts-en-18m-q8.gguf", ["native"], @@pocket_form) $(var m; form) {
-            pocket_form_is(t, m, form)
-            small_published_cells(t, m, SMALL[0])
-            pocket_cell(t, "test_pocket_voice_state_cap", m, @@test_pocket_voice_state_cap)
+        with_model_once(t, "tts", "pocket-tts-en-18m-q8.gguf", ["native@cpu", "native"], @@pocket_form) $(var m; form) {
+            small_published_turn(t, m, form, SMALL[0])
+            if (form == "native") {
+                pocket_cell(t, "test_pocket_voice_state_cap", m, @@test_pocket_voice_state_cap)
+            }
         }
-        with_model_once(t, "tts", "pocket-tts-en-7m.gguf", ["f32"], @@pocket_form) $(var m; form) {
-            pocket_form_is(t, m, form)
-            small_reference_cells(t, m.pocket, SMALL[1])
+        {
+            var inscope kept = PocketCpuKept()
+            var inscope forms <- ["f32@cpu"]
+            add_served_forms(t, forms, "pocket-tts-en-7m.gguf", ["f32"], lacks)
+            with_model_once(t, "tts", "pocket-tts-en-7m.gguf", forms, @@pocket_form) $(var m; form) {
+                small_reference_turn(t, m, form, SMALL[1], kept)
+            }
         }
-        with_model_once(t, "tts", "pocket-tts-en-7m-q8.gguf", ["native"], @@pocket_form) $(var m; form) {
-            pocket_form_is(t, m, form)
-            small_published_cells(t, m, SMALL[1])
+        with_model_once(t, "tts", "pocket-tts-en-7m-q8.gguf", ["native@cpu", "native"], @@pocket_form) $(var m; form) {
+            small_published_turn(t, m, form, SMALL[1])
         }
-        with_model_once(t, "tts", "pocket-tts-en-2m-f32.gguf", ["f32"], @@pocket_form) $(var m; form) {
-            pocket_form_is(t, m, form)
-            small_reference_cells(t, m.pocket, SMALL[2])
+        {
+            var inscope kept = PocketCpuKept()
+            var inscope forms <- ["f32@cpu"]
+            add_served_forms(t, forms, "pocket-tts-en-2m-f32.gguf", ["f32"], lacks)
+            with_model_once(t, "tts", "pocket-tts-en-2m-f32.gguf", forms, @@pocket_form) $(var m; form) {
+                small_reference_turn(t, m, form, SMALL[2], kept)
+            }
         }
-        with_model_once(t, "tts", "pocket-tts-en-2m.gguf", ["native"], @@pocket_form) $(var m; form) {
-            pocket_form_is(t, m, form)
-            small_published_cells(t, m, SMALL[2])
+        with_model_once(t, "tts", "pocket-tts-en-2m.gguf", ["native@cpu", "native"], @@pocket_form) $(var m; form) {
+            small_published_turn(t, m, form, SMALL[2])
         }
+    }
+}
+
+//! a small model's reference form on its turn: `f32@cpu` the CPU image's cells and CPU legs kept in `kept`, `f32` the seats
+def private small_reference_turn(t : T?; var m : TtsModel; form : string; S : PocketSmall; var kept : PocketCpuKept) {
+    pocket_form_is(t, m, form)
+    kept.device = form == "f32"
+    small_reference_cells(t, m.pocket, S, kept)
+}
+
+//! a small model's published form on its turn: `native@cpu` the CPU image's cells, `native` the image a load serves
+def private small_published_turn(t : T?; var m : TtsModel; form : string; S : PocketSmall) {
+    pocket_form_is(t, m, form)
+    if (form == "native@cpu") {
+        small_published_cpu_cells(t, m, S)
+    } else {
+        small_published_cells(t, m, S)
     }
 }
 
@@ -2542,8 +2664,7 @@ def private test_pocket_long_chunk(t : T?; var m : TtsModel) {
         var inscope ids <- pocket_text_ids(m.pocket, chunks[0])
         t |> success(length(ids) > POCKET_MAX_TOKENS, "{length(ids)} tokens: past the budget the caches were sized for")
         static_if (typeinfo builtin_module_exists(das_metal) || typeinfo builtin_module_exists(vulkan) || typeinfo builtin_module_exists(cuda)) {
-            with_gpu_knobs() {
-                set_serving_gpu_tower(true, TowerFamily.tts)
+            {
                 let d0 <- gpu_declines()
                 let c0 = pocket_gpu_stats("codec")
                 var inscope a <- synthesize(m, text, "alba")
@@ -2580,8 +2701,23 @@ def private speak_line(var m : TtsModel; voice : string = "") : array<float> {
 
 [cold_path]
 def private speak_line_of(path : string) : array<float> {
-    var inscope m <- load_tts_model(path)
-    return <- speak_line(m)
+    var samples : array<float>
+    with_cpu_home_() {   // the CPU image the cell baked, asked on the home it serves
+        var inscope m <- load_tts_model(path)
+        delete samples
+        samples <- speak_line(m)
+    }
+    return <- samples
+}
+
+//! the text of the panic a Pocket load of the CPU image `dlim` raises on the CPU home, the home that image is for
+[cold_path]
+def private pocket_cpu_load_refusal(dlim : string) : string {
+    return panic_text() {
+        with_cpu_home_() {
+            var inscope wrong <- load_pocket(dlim)
+        }
+    }
 }
 
 [test(description = "A Pocket image its host holds in memory loads on the lane it was baked on with the file gone and speaks the image file's samples, its one borrow dropped at release; the ASR loader, another family's lane read and a base off the page refuse it by name; with its planes zeroed it speaks otherwise")]
@@ -2589,79 +2725,79 @@ def test_pocket_from_memory(t : T?) {
     own_load("the cell reloads the model: it bakes the file's image, holds the bytes in memory and loads from them, the image's file loaded as its control and a stage of the file refused")
     let path = path_join(models_dir(), "pocket-tts-en-18m-q8.gguf")
     return if (!model_available(t, path))
-    with_dasllama_jobque_() {
-        let dlim = path_join(test_temp_dir(), "pocket_memory.dlim")
-        t |> success(bake_pocket_image(path, dlim, true, true), "the native lane's image bakes")
-        t |> equal(image_family_tag(dlim), POCKET_IMAGE_TAG, "under the native lane's tag")
-        let refused = panic_text() {
-            var inscope st <- stage_pocket(path, false, true)
-        }
-        t |> success(find(refused, "the native lane serves a file's Q8_0 tensors as quants") >= 0, "the native lane without q8 is no lane, refused by name: '{refused}'")
-        var inscope want <- speak_line_of(dlim)
-        t |> success(length(want) >= 24000, "the image's file speaks ({length(want)} samples)")
-        var raw : array<uint8>
-        var size = 0ul
-        let base = read_page_aligned(dlim, raw, size)
-        var raw_skew : array<uint8>
-        var size_skew = 0ul
-        let off_page_copy = read_page_aligned(dlim, raw_skew, size_skew, 8l)
-        remove(dlim)
-        t |> success(base != null, "the image reads into memory")
-        if (base != null) {
-            {
-                t |> success(tts_loads_from_memory(base, size), "the facade says the bytes load")
-                t |> equal(image_memory_lane(base, size, POCKET_IMAGE_PREFIX, "pocket"), POCKET_IMAGE_TAG, "the bytes carry the native lane")
-                var inscope m <- load_tts_model(base, size)
-                t |> success(m.kind == TtsKind.pocket && m.pocket.q8, "the bytes load as a Pocket model on that lane")
-                t |> equal(image_backing_borrowers(base), 1, "the model borrows the bytes")
-                var inscope got <- speak_line(m)
-                let md = logits_maxdiff(got, want)
-                to_log(LOG_INFO, "pocket 18m-q8 from memory, 'Whose woods these are I think I know.' in {m.pocket.default_voice}: {length(got)} samples, max difference {md} from the image file's {length(want)}\n")
-                t |> equal(length(got), length(want), "the bytes speak the file's length")
-                t |> equal(md, 0.0, "and the file's samples")
+    with_cpu_home_() {   //! a CPU image the cell bakes and loads: the CPU home serves it, in its own turn
+        with_dasllama_jobque_() {
+            let dlim = path_join(test_temp_dir(), "pocket_memory.dlim")
+            t |> success(bake_pocket_image(path, dlim, true, true), "the native lane's image bakes")
+            t |> equal(image_family_tag(dlim), POCKET_IMAGE_TAG, "under the native lane's tag")
+            let refused = panic_text() {
+                var inscope st <- stage_pocket(path, false, true)
             }
-            t |> success(!tts_loads_from_memory(unsafe(reinterpret<void?>(intptr(base) + 8ul)), size - 8ul), "bytes off the image page do not load, asked first")
-            t |> success(off_page_copy != null && !tts_loads_from_memory(off_page_copy, size_skew), "nor does the whole image at an address off the page")
-            t |> success(!tts_loads_from_memory(base, 64ul), "nor do bytes too short to be an image")
-            t |> success(!tts_loads_from_memory(null, 0ul), "nor no bytes at all")
-            t |> equal(image_backing_borrowers(base), 0, "the release forgets the bytes")
-            let foreign = panic_text() {
-                image_memory_lane(base, size, "whisper-", "whisper")
+            t |> success(find(refused, "the native lane serves a file's Q8_0 tensors as quants") >= 0, "the native lane without q8 is no lane, refused by name: '{refused}'")
+            var inscope want <- speak_line_of(dlim)
+            t |> success(length(want) >= 24000, "the image's file speaks ({length(want)} samples)")
+            var raw : array<uint8>
+            var size = 0ul
+            let base = read_page_aligned(dlim, raw, size)
+            var raw_skew : array<uint8>
+            var size_skew = 0ul
+            let off_page_copy = read_page_aligned(dlim, raw_skew, size_skew, 8l)
+            remove(dlim)
+            t |> success(base != null, "the image reads into memory")
+            if (base != null) {
+                {
+                    t |> success(tts_loads_from_memory(base, size), "the facade says the bytes load")
+                    t |> equal(image_memory_lane(base, size, POCKET_IMAGE_PREFIX, "pocket"), POCKET_IMAGE_TAG, "the bytes carry the native lane")
+                    var inscope m <- load_tts_model(base, size)
+                    t |> success(m.kind == TtsKind.pocket && m.pocket.q8, "the bytes load as a Pocket model on that lane")
+                    t |> equal(image_backing_borrowers(base), 1, "the model borrows the bytes")
+                    var inscope got <- speak_line(m)
+                    let md = logits_maxdiff(got, want)
+                    to_log(LOG_INFO, "pocket 18m-q8 from memory, 'Whose woods these are I think I know.' in {m.pocket.default_voice}: {length(got)} samples, max difference {md} from the image file's {length(want)}\n")
+                    t |> equal(length(got), length(want), "the bytes speak the file's length")
+                    t |> equal(md, 0.0, "and the file's samples")
+                }
+                t |> success(!tts_loads_from_memory(unsafe(reinterpret<void?>(intptr(base) + 8ul)), size - 8ul), "bytes off the image page do not load, asked first")
+                t |> success(off_page_copy != null && !tts_loads_from_memory(off_page_copy, size_skew), "nor does the whole image at an address off the page")
+                t |> success(!tts_loads_from_memory(base, 64ul), "nor do bytes too short to be an image")
+                t |> success(!tts_loads_from_memory(null, 0ul), "nor no bytes at all")
+                t |> equal(image_backing_borrowers(base), 0, "the release forgets the bytes")
+                let foreign = panic_text() {
+                    image_memory_lane(base, size, "whisper-", "whisper")
+                }
+                t |> success(find(foreign, "not a whisper image") >= 0, "another family's lane read refuses the image by name: '{foreign}'")
+                let not_speech = panic_text() {
+                    var inscope asr <- load_asr_model(base, size)
+                }
+                t |> success(find(not_speech, "loads from memory") >= 0, "the ASR loader refuses a synthesis image by name: '{not_speech}'")
+                let off_page = panic_text() {
+                    var inscope skewed <- load_tts_model(unsafe(reinterpret<void?>(intptr(base) + 8ul)), size - 8ul)
+                }
+                t |> success(find(off_page, "boundary") >= 0, "a base off the image page is refused by name: '{off_page}'")
+                zero_planes(base, size)
+                {
+                    var inscope poisoned <- load_tts_model(base, size)
+                    var inscope other <- speak_line(poisoned)
+                    let differs = mismatch_exact(other, want)
+                    to_log(LOG_INFO, "pocket 18m-q8 from memory, planes zeroed: {length(other)} samples, {differs} differ from the image file's\n")
+                    t |> success(all_finite(want) && differs > 0, "its planes zeroed, the load speaks otherwise (the control)")
+                }
             }
-            t |> success(find(foreign, "not a whisper image") >= 0, "another family's lane read refuses the image by name: '{foreign}'")
-            let not_speech = panic_text() {
-                var inscope asr <- load_asr_model(base, size)
+            delete raw
+            delete raw_skew
+            let kitten = path_join(models_dir(), "kitten-nano.gguf")
+            if (model_available(t, kitten)) {
+                let other_dlim = path_join(test_temp_dir(), "kitten_memory.dlim")
+                t |> success(bake_styletts2_image(kitten, other_dlim, true), "a KittenTTS image bakes")
+                var raw_other : array<uint8>
+                var size_other = 0ul
+                let other_base = read_page_aligned(other_dlim, raw_other, size_other)
+                t |> success(other_base != null && !tts_loads_from_memory(other_base, size_other), "a phoneme family's image in memory does not load, asked first")
+                let not_pocket = pocket_cpu_load_refusal(other_dlim)
+                t |> success(find(not_pocket, "not a prepared pocket image") >= 0, "and a Pocket load of its file refuses it by name: '{not_pocket}'")
+                remove(other_dlim)
+                delete raw_other
             }
-            t |> success(find(not_speech, "loads from memory") >= 0, "the ASR loader refuses a synthesis image by name: '{not_speech}'")
-            let off_page = panic_text() {
-                var inscope skewed <- load_tts_model(unsafe(reinterpret<void?>(intptr(base) + 8ul)), size - 8ul)
-            }
-            t |> success(find(off_page, "boundary") >= 0, "a base off the image page is refused by name: '{off_page}'")
-            zero_planes(base, size)
-            {
-                var inscope poisoned <- load_tts_model(base, size)
-                var inscope other <- speak_line(poisoned)
-                let differs = mismatch_exact(other, want)
-                to_log(LOG_INFO, "pocket 18m-q8 from memory, planes zeroed: {length(other)} samples, {differs} differ from the image file's\n")
-                t |> success(all_finite(want) && differs > 0, "its planes zeroed, the load speaks otherwise (the control)")
-            }
-        }
-        delete raw
-        delete raw_skew
-        let kitten = path_join(models_dir(), "kitten-nano.gguf")
-        if (model_available(t, kitten)) {
-            let other_dlim = path_join(test_temp_dir(), "kitten_memory.dlim")
-            t |> success(bake_styletts2_image(kitten, other_dlim, true), "a KittenTTS image bakes")
-            var raw_other : array<uint8>
-            var size_other = 0ul
-            let other_base = read_page_aligned(other_dlim, raw_other, size_other)
-            t |> success(other_base != null && !tts_loads_from_memory(other_base, size_other), "a phoneme family's image in memory does not load, asked first")
-            let not_pocket = panic_text() {
-                var inscope wrong <- load_pocket(other_dlim)
-            }
-            t |> success(find(not_pocket, "not a prepared pocket image") >= 0, "and a Pocket load of its file refuses it by name: '{not_pocket}'")
-            remove(other_dlim)
-            delete raw_other
         }
     }
 }
@@ -2765,52 +2901,54 @@ def test_pocket_prepared_prompt_transfer(t : T?) {
     let sender_path = path_join(models_dir(), "pocket-tts-en-kq.gguf")
     let receiver_path = path_join(models_dir(), "pocket-tts-en-stuart-kq.gguf")
     if (!model_available(t, sender_path) || !model_available(t, receiver_path)) { return }
-    with_dasllama_jobque_() {
-        var serialized = ""
-        {
-            var inscope sender <- pocket_tts_minted(sender_path)
-            var inscope clip <- load_audio_mono("{get_das_root()}/modules/dasLLAMA/models/jfk_ask_not.wav", 24000)
-            t |> success(length(clip) >= 24000, "reference decoded")
-            resize(clip, 24000)
-            var inscope prompt <- tts_prepare_voice_prompt(sender, clip, 24000)
-            t |> success(tts_voice_prompt_valid(sender, prompt))
-            t |> success(!empty(prompt.latents), "encoder produced frames")
-            serialized = sprint_json(prompt, false)
+    with_cpu_home_() {   //! the CPU images the cell mints, asked on the CPU home they serve
+        with_dasllama_jobque_() {
+            var serialized = ""
+            {
+                var inscope sender <- pocket_tts_minted(sender_path)
+                var inscope clip <- load_audio_mono("{get_das_root()}/modules/dasLLAMA/models/jfk_ask_not.wav", 24000)
+                t |> success(length(clip) >= 24000, "reference decoded")
+                resize(clip, 24000)
+                var inscope prompt <- tts_prepare_voice_prompt(sender, clip, 24000)
+                t |> success(tts_voice_prompt_valid(sender, prompt))
+                t |> success(!empty(prompt.latents), "encoder produced frames")
+                serialized = sprint_json(prompt, false)
+            }
+            var inscope receiver <- pocket_tts_minted(receiver_path)
+            t |> success(!receiver.pocket.cloning, "receiving file has no encoder")
+            var inscope restored = TtsVoicePrompt()
+            t |> success(sscan_json(serialized, restored))
+            restored.latent_space ^= 1ul
+            t |> success(!tts_register_voice_prompt(receiver, "prepared", restored), "another latent space is refused")
+            restored.latent_space ^= 1ul
+            t |> success(tts_register_voice_prompt(receiver, "prepared", restored))
+            t |> success(!key_exists(receiver.pocket.voice_states, "prepared"), "conditioning is lazy")
+            var inscope audio <- synthesize(receiver, "Hello from a prepared voice.", "prepared")
+            let stats = speech_level(audio.pcm)
+            t |> success(stats.finite && stats.rms > .001, "restored voice produces finite audible speech")
+            t |> success(length(audio.pcm) >= 2400, "nonempty speech")
+            t |> success(key_exists(receiver.pocket.voice_states, "prepared"), "synthesis built conditioning")
+            let small_path = path_join(models_dir(), "pocket-tts-en-18m-q8.gguf")
+            if (!model_available(t, small_path)) { return }
+            var inscope small <- pocket_tts_minted(small_path)
+            t |> success(small.pocket.language != restored.language, "the small model carries another config name")
+            t |> success(tts_register_voice_prompt(small, "prepared", restored), "a 2026-04 prompt conditions a 2026-10 model")
+            var inscope small_audio <- synthesize(small, "Hello from a prepared voice.", "prepared")
+            let small_stats = speech_level(small_audio.pcm)
+            t |> success(small_stats.finite && small_stats.rms > .001, "the small model speaks the transferred voice")
+            var inscope clip2 <- load_audio_mono("{get_das_root()}/modules/dasLLAMA/models/jfk_ask_not.wav", 24000)
+            resize(clip2, 24000)
+            var inscope padded := clip2
+            padded |> resize(36000)   //! the clip then half a second of near-silence: the 4.0.1 trim cuts it back to the last loud frame plus 80 ms
+            for (i in range(24000, 36000)) {
+                padded[i] = 1.0e-4 * sin(float(i) * 0.3)
+            }
+            var inscope p1 <- tts_prepare_voice_prompt(small, clip2, 24000)
+            var inscope p2 <- tts_prepare_voice_prompt(small, padded, 24000)
+            let f1 = long_length(p1.latents) / small.pocket.latent_dim
+            let f2 = long_length(p2.latents) / small.pocket.latent_dim
+            t |> success(f2 <= f1 + 2l, "the small model trims the clip to end on a pause before the encoder: {f2} frames against {f1} for the clip alone (an untrimmed clip adds six)")
         }
-        var inscope receiver <- pocket_tts_minted(receiver_path)
-        t |> success(!receiver.pocket.cloning, "receiving file has no encoder")
-        var inscope restored = TtsVoicePrompt()
-        t |> success(sscan_json(serialized, restored))
-        restored.latent_space ^= 1ul
-        t |> success(!tts_register_voice_prompt(receiver, "prepared", restored), "another latent space is refused")
-        restored.latent_space ^= 1ul
-        t |> success(tts_register_voice_prompt(receiver, "prepared", restored))
-        t |> success(!key_exists(receiver.pocket.voice_states, "prepared"), "conditioning is lazy")
-        var inscope audio <- synthesize(receiver, "Hello from a prepared voice.", "prepared")
-        let stats = speech_level(audio.pcm)
-        t |> success(stats.finite && stats.rms > .001, "restored voice produces finite audible speech")
-        t |> success(length(audio.pcm) >= 2400, "nonempty speech")
-        t |> success(key_exists(receiver.pocket.voice_states, "prepared"), "synthesis built conditioning")
-        let small_path = path_join(models_dir(), "pocket-tts-en-18m-q8.gguf")
-        if (!model_available(t, small_path)) { return }
-        var inscope small <- pocket_tts_minted(small_path)
-        t |> success(small.pocket.language != restored.language, "the small model carries another config name")
-        t |> success(tts_register_voice_prompt(small, "prepared", restored), "a 2026-04 prompt conditions a 2026-10 model")
-        var inscope small_audio <- synthesize(small, "Hello from a prepared voice.", "prepared")
-        let small_stats = speech_level(small_audio.pcm)
-        t |> success(small_stats.finite && small_stats.rms > .001, "the small model speaks the transferred voice")
-        var inscope clip2 <- load_audio_mono("{get_das_root()}/modules/dasLLAMA/models/jfk_ask_not.wav", 24000)
-        resize(clip2, 24000)
-        var inscope padded := clip2
-        padded |> resize(36000)   //! the clip then half a second of near-silence: the 4.0.1 trim cuts it back to the last loud frame plus 80 ms
-        for (i in range(24000, 36000)) {
-            padded[i] = 1.0e-4 * sin(float(i) * 0.3)
-        }
-        var inscope p1 <- tts_prepare_voice_prompt(small, clip2, 24000)
-        var inscope p2 <- tts_prepare_voice_prompt(small, padded, 24000)
-        let f1 = long_length(p1.latents) / small.pocket.latent_dim
-        let f2 = long_length(p2.latents) / small.pocket.latent_dim
-        t |> success(f2 <= f1 + 2l, "the small model trims the clip to end on a pause before the encoder: {f2} frames against {f1} for the clip alone (an untrimmed clip adds six)")
     }
 }
 
@@ -2826,6 +2964,48 @@ def test_pocket_eos_guard(t : T?) {
     var eos_at0 = -1l
     t |> success(!pocket_eos_stops(m, 0.0, 3l, 2, eos_at0) && eos_at0 == 3l, "with no guard frame 3 pins EOS (the control)")
     t |> success(!pocket_eos_stops(m, -2.0, 3l, 2, eos_at) && eos_at == 6l, "a logit under the threshold moves nothing")
+}
+
+[test(description = "`pocket_with_voice_state` hands its block the held state and puts it back; a panic inside it - a home's refusal - is re-raised, drops the state and leaves `voice_states` taking an insert and the model deleting; a `get` block over the same table that a panic leaves refuses the insert as locked (the control)")]
+def test_pocket_voice_state_after_a_refusal(t : T?) {
+    var inscope m = PocketModel()
+    m.voice_states["alba"] <- PocketVoiceState(len = 2l, used = 3l)
+    var seen = 0l
+    pocket_with_voice_state(m, "alba") $(var vs) {
+        seen = vs.used
+    }
+    t |> equal(seen, 3l, "the block reads the held state")
+    t |> success(key_exists(m.voice_states, "alba"), "a block that returns puts the state back")
+    let why = panic_text() $ {
+        pocket_with_voice_state(m, "alba") $(var vs) {
+            vs.len = 0l
+            panic("refused on this home")
+        }
+    }
+    t |> success(find(why, "refused on this home") >= 0, "the block's panic is re-raised: '{why}'")
+    t |> success(!key_exists(m.voice_states, "alba"), "the panic drops the state: the next use rebuilds it")
+    let after = panic_text() $ {
+        m.voice_states["bella"] <- PocketVoiceState(len = 1l)
+    }
+    t |> equal(after, "", "after the refusal the table takes an insert")
+    let gone = panic_text() $ {
+        delete m
+    }
+    t |> equal(gone, "", "after the refusal the model deletes")
+    var inscope held : table<string; PocketVoiceState>
+    held["alba"] <- PocketVoiceState(len = 2l)
+    let inner = panic_text() $ {
+        held |> get("alba") $(var vs) {
+            vs.len = 0l
+            panic("refused on this home")
+        }
+    }
+    t |> success(find(inner, "refused on this home") >= 0, "the control's block panics")
+    let locked = panic_text() $ {
+        held["bella"] <- PocketVoiceState(len = 1l)
+    }
+    t |> success(find(locked, "locked") >= 0, "a `get` block a panic left keeps the table locked: '{locked}' (the control)")
+    __builtin_table_unlock(held)   // the control's lock released, so its delete runs
 }
 
 def private fingerprint_of(rate : int; ld, fs : int64; mean0, std0 : float) : uint64 {
@@ -2911,18 +3091,29 @@ def private pocket_cell(t : T?; name : string; var m : auto(MODEL); cell : auto(
     }
 }
 
+//! `cell` on `m` as the subtest `name`, on the turn `kept` names (a device turn's legs compare against the CPU turn's)
+def private pocket_turn_cell(t : T?; name : string; var m : PocketModel; var kept : PocketCpuKept;
+                             cell : function<(t : T?; m : PocketModel; var kept : PocketCpuKept) : void>) {
+    unsafe {
+        t |> run(kept.device ? name : "{name}: the CPU turn") @capture(& m, & kept)(t : T ?) {
+            invoke(cell, t, m, kept)
+        }
+    }
+}
+
 // The English file, one block: the facade's cells on the image form, the cells that pin no lane, the f32 lane's and the
 // q8 lane's, each a subtest under the name of the test it was - the f32 lane's CPU chain on its CPU image (`f32@cpu`); the
 // F16 table's rows are kept on the unpinned and the f32 form, the served synthesis's legs on the unpinned lane's CPU image
 // and on its image as a load serves it, each compared once the block has dropped both.
-[test(description = "pocket-tts-en.gguf loads once a form. On the image form: Pocket through the facade reports a cloning English model with 19 voices and no speed, matches the reference chunker, speaks 1 to 8 seconds, clones a voice from the checked-in clip, and refuses unknown voice, speed, phonemes, wrong rate and over-long clips by name. With no lane pinned: `prepare_pocket_text` matches the reference's prepared string and frames-after-EOS on all 200 corpus rows and the fixture probes, applies the terminal-mark and word-count rules, and panics on blank text while the chunker yields none; An unsplittable chunk past POCKET_MAX_TOKENS speaks instead of panicking, the GPU codec seat declining it by shape, the voice's caches grow to the chunk's need, and a following short sentence on the same voice still speaks. On the f32 lane, its CPU image holding the CPU chain: On the f32 CPU lane the Pocket codec decoder and encoder hold 2e-3 of the oracle's peak, the prompt trim 1e-6, and the trimmed prompt's frame count and per-layer KV rows hold 5e-3, against the oracle dumps; The windowed Pocket codec decode and encode match the whole-run output within 1e-5 absolute at window 1 and the default, using under half the scratch, and after `pocket_release_scratch` frees every buffer the next decode matches again; Teacher-forced on the oracle's noise and frames, Pocket reproduces the token and frame counts, and the flow head, conditioning, EOS logits and latents hold 5e-3 of the oracle's peak, the waveform 8e-3; The Pocket codec seat on the GPU tower, f32 lane, holds rel-l2 1e-5 of the CPU chain over the oracle's latents with one encode a call, and with the knob off the CPU result is bit-equal and the decline recorded; The Pocket prompt seat's per-layer K/V rows hold rel-l2 1e-5 of the CPU chain on the f32 lane, one call and encode, knob-off bit-equal, with one-element and rotated-text controls; The Pocket frames seat on the tower, f32 lane, teacher-forced holds latents, conditioning and EOS at rel-l2 2e-5 of the CPU chain with the RNG ending equal, launching the f32 row GEMV and no quant format's stamp, the free run 5e-3, batches of 3 too, and an empty driver record reaches no hook. On the q8 lane: On the pinned q8 lane the Pocket backbone GEMMs serve q8 and codec convs f32, teacher-forced latents hold rel-l2 0.5 of the f32 oracle with an rms-shift control, and the free run lands within 4 frames of the oracle with speech. Across the unpinned and the f32 form: the file's F16 text table serves unpinned as the file's halfwords with no f32 copy, a prompt's rows the pinned f32 lane's bit for bit, and the rows of the next token ids differing as the control. Across the unpinned lane's CPU image and its image as a load serves it: Pocket served-lane synthesis serves every seat once a chunk with the knob on and declines each with it off, encoding more than once a chunk, both legs finite and over a second of speech, the image a load serves launching the stamps that read its stored leaves and no f32 row GEMV, the home counting no dense dispatch over widened rows; on the image a load serves the idle release gives the home's activation rows back and keeps its weights while the next synthesis speaks the same samples, and once every form is deleted the home holds no device byte for the TTS driver")]
+[test(description = "pocket-tts-en.gguf loads once a form. On the image form: Pocket through the facade reports a cloning English model with 19 voices and no speed, matches the reference chunker, speaks 1 to 8 seconds, clones a voice from the checked-in clip, and refuses unknown voice, speed, phonemes, wrong rate and over-long clips by name. With no lane pinned: `prepare_pocket_text` matches the reference's prepared string and frames-after-EOS on all 200 corpus rows and the fixture probes, applies the terminal-mark and word-count rules, and panics on blank text while the chunker yields none; An unsplittable chunk past POCKET_MAX_TOKENS speaks instead of panicking, the GPU codec seat declining it by shape, the voice's caches grow to the chunk's need, and a following short sentence on the same voice still speaks. On the f32 lane, its CPU image holding the CPU chain: On the f32 CPU lane the Pocket codec decoder and encoder hold 2e-3 of the oracle's peak, the prompt trim 1e-6, and the trimmed prompt's frame count and per-layer KV rows hold 5e-3, against the oracle dumps; The windowed Pocket codec decode and encode match the whole-run output within 1e-5 absolute at window 1 and the default, using under half the scratch, and after `pocket_release_scratch` frees every buffer the next decode matches again; Teacher-forced on the oracle's noise and frames, Pocket reproduces the token and frame counts, and the flow head, conditioning, EOS logits and latents hold 5e-3 of the oracle's peak, the waveform 8e-3; The Pocket codec seat on the GPU tower, f32 lane, holds rel-l2 1e-5 of the CPU chain its CPU image ran on the CPU home over the oracle's latents with one encode a call; The Pocket prompt seat's per-layer K/V rows hold rel-l2 1e-5 of that CPU chain on the f32 lane, one call and encode, with one-element and rotated-text controls; The Pocket frames seat on the tower, f32 lane, teacher-forced on the CPU image's inputs holds latents, conditioning and EOS at rel-l2 2e-5 of the CPU chain with the RNG ending equal, launching the f32 row GEMV and no quant format's stamp, the free run 5e-3, batches of 3 too, and on the CPU image an empty driver record reaches no hook while the CPU chain speaks, the registration given back reaching it again. On the q8 lane: On the pinned q8 lane the Pocket backbone GEMMs serve q8 and codec convs f32, teacher-forced latents hold rel-l2 0.5 of the f32 oracle with an rms-shift control, and the free run lands within 4 frames of the oracle with speech. Across the unpinned and the f32 form: the file's F16 text table serves unpinned as the file's halfwords with no f32 copy, a prompt's rows the pinned f32 lane's bit for bit, and the rows of the next token ids differing as the control. Across the unpinned lane's CPU image and its image as a load serves it: Pocket served-lane synthesis serves every seat once a chunk on its home and declines each on the CPU home, encoding more than once a chunk, both legs finite and over a second of speech, the image a load serves launching the stamps that read its stored leaves and no f32 row GEMV, the home counting no dense dispatch over widened rows; on the image a load serves the idle release gives the home's activation rows back and keeps its weights while the next synthesis speaks the same samples, and once every form is deleted the home holds no device byte for the TTS driver")]
 def test_pocket_en(t : T?) {
     var inscope f16 = F16TableKept()
     var inscope served = SynthLane(lane = "native")
     var dev_held = TtsDevHeld()
+    var inscope kept = PocketCpuKept()
     var ran = false
     with_dasllama_jobque_() {
-        var inscope forms <- ["image", "native", "f32", "f32@cpu", "q8"]
+        var inscope forms <- ["image", "native", "f32@cpu", "f32", "q8"]
         let lacks = tts_dev_why()
         let cpu_leg_why = tts_cpu_leg_why(lacks)
         add_served_forms(t, forms, "pocket-tts-en.gguf", ["native@cpu"], cpu_leg_why)
@@ -2953,6 +3144,10 @@ def test_pocket_en(t : T?) {
                 pocket_cell(t, "test_pocket_parity", m.pocket, @@test_pocket_parity)
                 pocket_cell(t, "test_pocket_codec_stream", m.pocket, @@test_pocket_codec_stream)
                 pocket_cell(t, "test_pocket_frames", m.pocket, @@test_pocket_frames)
+                kept.device = false
+                pocket_turn_cell(t, "test_pocket_codec_metal", m.pocket, kept, @@test_pocket_codec_metal)
+                pocket_turn_cell(t, "test_pocket_prompt_gpu", m.pocket, kept, @@test_pocket_prompt_gpu)
+                pocket_turn_cell(t, "test_pocket_frames_metal", m.pocket, kept, @@test_pocket_frames_metal)
             } elif (form == "native") {
                 pocket_cell(t, "test_prepare_pocket_text", m.pocket, @@test_prepare_pocket_text)
                 pocket_cell(t, "test_pocket_long_chunk", m, @@test_pocket_long_chunk)
@@ -2967,9 +3162,10 @@ def test_pocket_en(t : T?) {
                         f16_table_floats(t, m.pocket, f16)
                     }
                 }
-                pocket_cell(t, "test_pocket_codec_metal", m.pocket, @@test_pocket_codec_metal)
-                pocket_cell(t, "test_pocket_prompt_gpu", m.pocket, @@test_pocket_prompt_gpu)
-                pocket_cell(t, "test_pocket_frames_metal", m.pocket, @@test_pocket_frames_metal)
+                kept.device = true
+                pocket_turn_cell(t, "test_pocket_codec_metal", m.pocket, kept, @@test_pocket_codec_metal)
+                pocket_turn_cell(t, "test_pocket_prompt_gpu", m.pocket, kept, @@test_pocket_prompt_gpu)
+                pocket_turn_cell(t, "test_pocket_frames_metal", m.pocket, kept, @@test_pocket_frames_metal)
             } else {
                 pocket_cell(t, "test_pocket_q8_lane", m.pocket, @@test_pocket_q8_lane)
             }
@@ -2995,16 +3191,16 @@ def test_pocket_en(t : T?) {
 [test(description = "pocket-tts-en-q8.gguf loads once a form. With no lane pinned, on its served planes the Pocket codec seat holds rel-l2 2e-1 of the file's own CPU chain over the oracle's latents, served once a call, with one-sample and x3-scaled controls; the frames seat, teacher-forced for one case a voice, makes the CPU chain's frame count with latents within rel-l2 1e-1 of the file's own CPU chain, served once with one encode a batch; the prompt seat's K/V rows hold rel-l2 5e-2 of the file's own CPU chain; the codec seat decodes a call in windows: a 40-frame call decodes in one window under a 64-frame window, ten at a 4-frame one and five at a 9-frame one, its samples at either the one-window call's bit for bit (another call's samples the control), a window asked at no frames is held at one, and a 600-frame call, past the old one-pass cap, is served within rel-l2 2e-1 of the file's own CPU chain with one-sample and x3-scaled controls; where the file carries its encoder, the encoder seat's latent frames of an oracle clip and the voice seat's keys and values over them sit within rel-l2 3e-2 and 8e-2 of the file's own CPU encoder and CPU backbone pass, each served once with a tower-off leg that serves none, the clip reversed outside both bars, the home's dense dispatches over widened rows the encoder seat's first conv alone, one a window of 8 latent frames, none on the voice seat and none with the tower off; the file's leaves launch the stamps of the formats the loader tagged them: over one forced case the frames and prompt seats serve, the backbone's tag (Q4_K planes or Q8_0 blocks) and the head's (Q8_0 blocks or half-float rows) each see their format's stamps launch on the serving home, and Q5_K and Q6_K, which the file does not hold, and the f32 row GEMV, which a frame matrix widened into the slab would launch, launch none, the home counting no dense dispatch over widened rows; and after the LLM tier's `moe_gpu_drop_model` in the same process the frames seat serves again and holds the same bar against the CPU chain at the same frame count as before the drop. On its CPU image a text of 400 words with no mark in it is cut at its spaces into chunks of at most POCKET_HARD_TOKENS tokens with every word kept in order, and a 60-word run under that cap stays one chunk. Across its unpinned and its pinned q8 CPU image: unpinned, the F16 flow head holds its rows as halves with no float copy where the target converts halves in hardware (floats elsewhere), the pinned q8 lane holds floats, and the two loads' teacher-forced latents agree to rel-l2 1e-4 on the CPU chain")]
 def test_pocket_en_q8(t : T?) {
     var inscope halves = HeadHalvesKept()
+    var inscope kept = PocketCpuKept()
     var ran = false
     with_dasllama_jobque_() {
-        ran = with_model_once(t, "tts", "pocket-tts-en-q8.gguf", ["native", "native@cpu", "q8@cpu"], @@pocket_form) $(var m; form) {
+        ran = with_model_once(t, "tts", "pocket-tts-en-q8.gguf", ["native@cpu", "native", "q8@cpu"], @@pocket_form) $(var m; form) {
             pocket_form_is(t, m, form)
-            if (form == "native") {
-                pocket_served_cells(t, m.pocket, "pocket-tts-en-q8.gguf")
-                pocket_cell(t, "test_pocket_frames_after_model_drop", m.pocket, @@test_pocket_frames_after_model_drop)
-                return
-            }
-            if (form == "native@cpu") {
+            if (form == "native@cpu" || form == "native") {
+                kept.device = form == "native"
+                pocket_served_cells(t, m.pocket, "pocket-tts-en-q8.gguf", kept)
+                pocket_turn_cell(t, "test_pocket_frames_after_model_drop", m.pocket, kept, @@test_pocket_frames_after_model_drop)
+                return if (kept.device)
                 pocket_cell(t, "test_pocket_hard_split", m.pocket, @@test_pocket_hard_split)
             }
             unsafe {
@@ -3024,24 +3220,27 @@ def test_pocket_en_q8(t : T?) {
 
 // The published K-quant file, one block: the seats on its served planes with no lane pinned, the Metal flavor's stored
 // planes and a frame leaf's layouts beside them; on its CPU image the stored planes' control and a decline said again
-// after a reload; on its image as a load serves it the knob flip; then one sentence rendered on the q8 form and on the
+// after a reload; on its image as a load serves it the CPU-home refusal; then one sentence rendered on the q8 form and on the
 // f32 form, their quiet floors compared once the block has dropped both.
-[test(description = "pocket-tts-en-kq.gguf loads once a form. With no lane pinned, on its served planes the Pocket codec seat holds rel-l2 2e-1 of the file's own CPU chain over the oracle's latents, served once a call, with one-sample and x3-scaled controls; the frames seat, teacher-forced for one case a voice, makes the CPU chain's frame count with latents within rel-l2 1e-1 of the file's own CPU chain, served once with one encode a batch; and the prompt seat's K/V rows hold rel-l2 5e-2 of the file's own CPU chain; the codec seat decodes a call in windows: a 40-frame call decodes in one window under a 64-frame window, ten at a 4-frame one and five at a 9-frame one, its samples at either the one-window call's bit for bit (another call's samples the control), a window asked at no frames is held at one, and a 600-frame call, past the old one-pass cap, is served within rel-l2 2e-1 of the file's own CPU chain with one-sample and x3-scaled controls; where the file carries its encoder, the encoder seat's latent frames of an oracle clip and the voice seat's keys and values over them sit within rel-l2 3e-2 and 8e-2 of the file's own CPU encoder and CPU backbone pass, each served once with a tower-off leg that serves none, the clip reversed outside both bars, the home's dense dispatches over widened rows the encoder seat's first conv alone, one a window of 8 latent frames, none on the voice seat and none with the tower off; the file's leaves launch the stamps of the formats the loader tagged them: over one forced case the frames and prompt seats serve, the backbone's tag (Q4_K planes or Q8_0 blocks) and the head's (Q8_0 blocks or half-float rows) each see their format's stamps launch on the serving home, and Q5_K and Q6_K, which the file does not hold, and the f32 row GEMV, which a frame matrix widened into the slab would launch, launch none, the home counting no dense dispatch over widened rows; under the Metal flavor the backbone linears stay Q4_K planes in disk order, and a forced case launches the K4 row GEMV for its frames and the K4 mul_mm for its prompt; a frame leaf re-minted Q5_K or Q6_K lands in the shared layout's member plane of that format on the Metal home as on the discrete homes - the plane empty before the re-mint - while the Metal home holds its Q4_K leaves outside the shared Q4_K plane the discrete homes fill. On its CPU image the same file holds the backend's interleave, and its frames seat declines by flavor or by shape with neither K4 kernel launched; a decline reason the serving home said is said once while the model stays and again after a weights reload: with the tower off the codec seat's decline is recorded said, a second call records no more, `bump_weights_epoch` empties the said set, and the next call records it again. Its image as a load serves it speaks with the tower knob on, with the knob flipped off its next synthesis refuses by name and points at the source model, the codec, the codec encoder, the voice state's pass and the prompt's pass refuse by their own names, with the tower on and the frames seat withdrawn the frame loop refuses by its own, and with the knob back on the image speaks again. Across its q8 and f32 forms the q8 lane's quiet floor (the quietest twentieth of differenced 100 ms windows) sits within 6 dB of the f32 lane's, while the f32 render with a -60 dBFS hiss mixed in lands past that bar")]
+[test(description = "pocket-tts-en-kq.gguf loads once a form. With no lane pinned, on its served planes the Pocket codec seat holds rel-l2 2e-1 of the file's own CPU chain over the oracle's latents, served once a call, with one-sample and x3-scaled controls; the frames seat, teacher-forced for one case a voice, makes the CPU chain's frame count with latents within rel-l2 1e-1 of the file's own CPU chain, served once with one encode a batch; and the prompt seat's K/V rows hold rel-l2 5e-2 of the file's own CPU chain; the codec seat decodes a call in windows: a 40-frame call decodes in one window under a 64-frame window, ten at a 4-frame one and five at a 9-frame one, its samples at either the one-window call's bit for bit (another call's samples the control), a window asked at no frames is held at one, and a 600-frame call, past the old one-pass cap, is served within rel-l2 2e-1 of the file's own CPU chain with one-sample and x3-scaled controls; where the file carries its encoder, the encoder seat's latent frames of an oracle clip and the voice seat's keys and values over them sit within rel-l2 3e-2 and 8e-2 of the file's own CPU encoder and CPU backbone pass, each served once with a tower-off leg that serves none, the clip reversed outside both bars, the home's dense dispatches over widened rows the encoder seat's first conv alone, one a window of 8 latent frames, none on the voice seat and none with the tower off; the file's leaves launch the stamps of the formats the loader tagged them: over one forced case the frames and prompt seats serve, the backbone's tag (Q4_K planes or Q8_0 blocks) and the head's (Q8_0 blocks or half-float rows) each see their format's stamps launch on the serving home, and Q5_K and Q6_K, which the file does not hold, and the f32 row GEMV, which a frame matrix widened into the slab would launch, launch none, the home counting no dense dispatch over widened rows; under the Metal flavor the backbone linears stay Q4_K planes in disk order, and a forced case launches the K4 row GEMV for its frames and the K4 mul_mm for its prompt; a frame leaf re-minted Q5_K or Q6_K lands in the shared layout's member plane of that format on the Metal home as on the discrete homes - the plane empty before the re-mint - while the Metal home holds its Q4_K leaves outside the shared Q4_K plane the discrete homes fill. On its CPU image the same file holds the backend's interleave, and its frames seat declines by flavor or by shape with neither K4 kernel launched; a decline reason the serving home said is said once while the model stays and again after a weights reload: with the tower off the codec seat's decline is recorded said, a second call records no more, `bump_weights_epoch` empties the said set, and the next call records it again. Its image as a load serves it speaks on its home, on the CPU home its synthesis refuses by name and points at the source model, the codec, the codec encoder, the voice state's pass and the prompt's pass refuse by their own names, on the device with the frames seat withdrawn the frame loop refuses by its own, and back on its home the image speaks again. Across its q8 and f32 forms the q8 lane's quiet floor (the quietest twentieth of differenced 100 ms windows) sits within 6 dB of the f32 lane's, while the f32 render with a -60 dBFS hiss mixed in lands past that bar")]
 def test_pocket_en_kq(t : T?) {
     var inscope floor = QuietFloorKept()
+    var inscope kept = PocketCpuKept()
     var ran = false
     with_dasllama_jobque_() {
-        var inscope forms <- ["native", "native@cpu", "q8", "f32"]
+        var inscope forms <- ["native@cpu", "native", "q8", "f32"]
         add_served_forms(t, forms, "pocket-tts-en-kq.gguf", ["native@dev"], tts_dev_why())
         ran = with_model_once(t, "tts", "pocket-tts-en-kq.gguf", forms, @@pocket_form) $(var m; form) {
             pocket_form_is(t, m, form)
             if (form == "native") {
-                pocket_served_cells(t, m.pocket, "pocket-tts-en-kq.gguf")
+                kept.device = true
+                pocket_served_cells(t, m.pocket, "pocket-tts-en-kq.gguf", kept)
                 pocket_cell(t, "test_pocket_kq_metal_stored", m.pocket, @@test_pocket_kq_metal_stored)
-                pocket_cell(t, "test_pocket_frame_leaf_layouts", m.pocket, @@test_pocket_frame_leaf_layouts)
                 return
             }
             if (form == "native@cpu") {
+                kept.device = false
+                pocket_served_cells(t, m.pocket, "pocket-tts-en-kq.gguf", kept)
                 pocket_cell(t, "test_pocket_kq_metal_stored: the same file staged for the CPU", m.pocket, @@test_pocket_kq_cpu_staged)
                 pocket_cell(t, "test_pocket_decline_said_again_after_reload", m.pocket, @@test_pocket_decline_said_again_after_reload)
                 return
@@ -3050,7 +3249,7 @@ def test_pocket_en_kq(t : T?) {
                 coverage_tower_pocket_kq(t,
                     "pocket-tts-en-kq.gguf: the census's line on the home image",
                     cov_home_of(TowerFamily.tts), m.pocket)
-                pocket_cell(t, "test_pocket_knob_flip_refuses", m, @@test_pocket_knob_flip_refuses)
+                pocket_cell(t, "test_pocket_cpu_home_refuses", m, @@test_pocket_cpu_home_refuses)
                 return
             }
             unsafe {

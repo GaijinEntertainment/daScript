@@ -22,11 +22,14 @@ require dasllama/dasllama_lint public
 require dasllama/dasllama_cuda_classes   // the f16 GEMM's s and m column stamps
 require dasllama/dasllama_cuda_classes_blocks
 require dasllama/dasllama_cuda_tower_seat   // cut_cm2_tc, cut_pick and their seams, cut_lane_arms
+require dasllama/dasllama_cuda_tower   // cut_vis_pick: a vision flavor's pick
 require dasllama/dasllama_gpu_math   // f16_cm2_col
 require dasllama/dasllama_env   // g_env_vulkan: the column and split-count knobs the pick reads
 require _cuda_cell
 require _discrete_cells
 require _child_run   // a load's flavor refusal prints through to_log, which no in-process cell reads
+require daslib/rtti   // this_context().last_exception: the failed pick's text
+require dasllama/dasllama_gpu_tier   // gpu_want_arms_tier: whether a GPU home is asked
 
 [test(description = "The CUDA Conformer row stamps (GLU, causal depthwise conv, windowed RPE attention at both head widths) match the CPU forms on the shared discrete-cell case")]
 def test_cud_tower_conformer(t0 : T?) {
@@ -278,26 +281,65 @@ def test_cud_tower_cm2_pick(t0 : T?) {
     }
 }
 
-//! a family's CUDA flavor stood down at load: the tower knob off, then no home armed - the line a load says read off a child's log
-[test(description = "qwen3a takes no CUDA flavor with the tower knob off or with no home armed, and a child load logs the exact line naming each condition")]
+//! a family's CUDA flavor stood down at load only where no GPU home is asked (the CPU home serves as asked), read off a child's
+//! log; the CUDA home asked and armed takes it in process (the control)
+[test(description = "qwen3a takes no CUDA flavor in a child with no GPU home asked, the pick answering false with no panic, while the armed CUDA home in process takes it")]
 def test_cud_tower_flavor_refusals(t0 : T?) {
-    t0 |> run("a family takes no CUDA flavor with the tower knob off or no home armed, its line naming the condition") <| @(t : T?) {
-        let was = cuda_tower_on()
-        set_cuda_tower(false)
-        let knob = cut_lane_arms("qwen3a", true)
-        set_cuda_tower(was)
-        t |> equal(knob, false, "the tower knob off: no CUDA flavor")
-        t |> equal(cuda_tower_on(), was, "the knob put back as found")
+    t0 |> run("a family takes no CUDA flavor with no home asked; the armed home takes it") <| @(t : T?) {
+        if (!cuda_tower_arms()) {
+            t |> skip("no CUDA home armed in process (DASLLAMA_GPU=1 DASLLAMA_CUDA=1)")
+            return
+        }
+        t |> success(cut_lane_arms("qwen3a", true), "the control: the armed CUDA home takes the q8 lane")
         var out : string
         let envs <- [(name = "DAS_LOG_LEVEL", value = "info"), (name = "DASLLAMA_GPU", value = ""), (name = "DASLLAMA_CUDA", value = "")]
         let rc = run_verb_child(child_verb_cmd("flavor-decline", envs, "cut"), out)
         t |> equal(rc, 0, "the decline root ran:\n{out}")
         t |> success(find(out, "ROOT_DONE") >= 0, "the decline root reached its end:\n{out}")
-        t |> success(find(out, "CUT knob false") >= 0 && find(out, "CUT device false") >= 0, "both arms refuse:\n{out}")
-        t |> success(find(out, "dasLLAMA cuda tower: qwen3a takes no CUDA flavor - the tower knob is off (set_cuda_tower(false)); the load maps the CPU image") >= 0,
-            "the knob's line")
-        t |> success(find(out, "dasLLAMA cuda tower: qwen3a takes no CUDA flavor - the home has no device (DASLLAMA_GPU=1 DASLLAMA_CUDA=1 arm it), or a class failed to build; the load maps the CPU image") >= 0,
-            "with no home armed, the device's line")
+        t |> success(find(out, "CUT device false") >= 0, "no home asked: the pick stands down:\n{out}")
+    }
+}
+
+//! a pick the armed CUDA home cannot serve fails the load naming the family, the home and the condition - never the CPU image
+[test(description = "On the armed CUDA home a flavor pick whose chain classes did not build fails naming the family, the CUDA home and the classes, never the CPU image; built, the same pick serves")]
+def test_cud_tower_flavor_fails(t0 : T?) {
+    t0 |> run("an armed CUDA home's pick over unbuilt classes fails by name; over built ones it serves") <| @(t : T?) {
+        return if (!cuda_up(t))
+        if (!gpu_want_arms_tier()) {
+            t |> skip("no GPU home asked (DASLLAMA_GPU=1 DASLLAMA_CUDA=1): the pick stands down to the CPU image by design")
+            return
+        }
+        t |> success(cut_lane_arms("qwen3a", false) && cut_flavor_classes("qwen3a", true), "control: the armed home's pick over built classes serves")
+        var why = "no panic"
+        try {
+            why = cut_flavor_classes("qwen3a", false) ? "returned true" : "returned false"
+        } recover {
+            why = clone_string(this_context().last_exception) |> rtrim
+        }
+        t |> success(find(why, "qwen3a cannot load on the CUDA home asked - a class of its chains did not build on this device") >= 0,
+            "unbuilt classes fail the pick naming the family, the home and the classes: '{why}'")
+        t |> success(find(why, "never maps the CPU image") >= 0, "and say the CPU image is not served in its place: '{why}'")
+    }
+}
+
+//! a vision pick on the armed CUDA home whose chain classes did not build fails the load naming them - never the CPU image
+[test(description = "On the armed CUDA home a vision flavor pick on the q8 lane whose chain classes did not build fails naming the family, the CUDA home and the classes, never the CPU image; with its classes built the same pick serves")]
+def test_cud_vision_pick_fails(t0 : T?) {
+    t0 |> run("an armed CUDA home's vision pick over unbuilt classes fails by name; over built ones it serves") <| @(t : T?) {
+        return if (!cuda_up(t))
+        if (!gpu_want_arms_tier()) {
+            t |> skip("no GPU home asked (DASLLAMA_GPU=1 DASLLAMA_CUDA=1): the pick stands down to the CPU image by design")
+            return
+        }
+        t |> success(cut_vis_pick("gemma3v", true, $ => true), "control: the armed home's vision pick over built classes serves")
+        var why = "no panic"
+        try {
+            why = cut_vis_pick("gemma3v", true, $ => false) ? "returned true" : "returned false"
+        } recover {
+            why = clone_string(this_context().last_exception) |> rtrim
+        }
+        t |> success(find(why, "gemma3v cannot load on the CUDA home asked - a class of its chains did not build on this device") >= 0,
+            "unbuilt classes fail the vision pick naming the family, the home and the classes: '{why}'")
     }
 }
 

@@ -24,8 +24,8 @@ require dasllama/dasllama_qwen3a public
 require daslib/fio   // base_name
 require math
 require _compares   // argmax_of, nan_wide_diff
-require _tower_twin   // knob_off_unrouted, the tower knobs and counters
-require _f32_tile_pin   // with_put_back: a pair's pieces handed back however its cell leaves
+require _tower_twin   // cpu_home_unrouted, the tower knobs and counters
+require dasllama/dasllama_lever   // with_put_back: a pair's pieces handed back however its cell leaves
 
 //! a fresh session over `m` (an `AsrModel` or a `WhisperModel`) transcribing `samples`, its segments collected; `lang` names the
 //! session's language where the cell sets one
@@ -389,12 +389,7 @@ def private check_canary_clip(t : T?; m : AsrModel; wav, route : string; device 
         t |> skip("{base_name(wav)} not present")
         return
     }
-    with_gpu_knobs() {
-        if (device) {
-            set_serving_gpu_tower(true, TowerFamily.canary)
-        } else {
-            set_every_gpu_tower(false)
-        }
+    with_tower_home(!device) {
         let e0 = gpu_tower_encodes(TowerFamily.canary)
         check_canary_route(t, m, wav, route, samples, expected)
         let encodes = gpu_tower_encodes(TowerFamily.canary) - e0
@@ -418,12 +413,27 @@ def private canary_oracle_clips() : array<tuple<wav : string; ids : array<int>>>
     ]
 }
 
+//! `body` with the ASR decoder's K/V cache pinned to `dt`, the prior pin put back however `body` leaves, a panic included
+def private with_asr_kv(dt : KVDtype; body : block<() : void>) {
+    let prior = get_asr_kv()
+    set_asr_kv(dt)
+    with_put_back($ {
+        set_asr_kv(prior)
+    }, body)
+}
+
 // Canary-Qwen 2.5B against the frozen NeMo SALM ids on the CPU chain: the pair of the decoder GGUF (a LoRA-merged
 // Qwen3-1.7B) its block loaded and the "CNRY" FastConformer bin's `f32` form, the encoder's CPU image on its exact lane.
 [cold_path]
 def test_canary_qwen_oracle(t : T?; m : AsrModel) {
-    let prior_kv = get_asr_kv()
-    set_asr_kv(KVDtype.f32)   // the frozen NeMo ids are the f32 parity rail
+    with_asr_kv(KVDtype.f32) {   //! the frozen NeMo ids are the f32 parity rail
+        canary_qwen_oracle_cells(t, m)
+    }
+}
+
+//! `test_canary_qwen_oracle`'s cells, on the f32 parity rail
+[cold_path]
+def private canary_qwen_oracle_cells(t : T?; m : AsrModel) {
     let c <- caps(m)
     t |> equal(length(c.languages), 1, "English-only")
     t |> success(!c.translate && c.timestamps == AsrTimestamps.none && !c.streaming, "no translate / timestamps / streaming")
@@ -440,24 +450,22 @@ def test_canary_qwen_oracle(t : T?; m : AsrModel) {
             heap_flat_leg(t, m, hs, jfk, "canary")
         }
     }
-    set_asr_kv(prior_kv)
 }
 
 // The oracle's device walk: the pair whose encoder is the form minted on the lane the home's tower serves canary by
 // default, in that tower's flavor.
 [cold_path]
 def canary_oracle_device_walk(t : T?; m : AsrModel) {
-    let prior_kv = get_asr_kv()
-    set_asr_kv(KVDtype.f32)
     let q8 = m.cenc.q8
     let dev = m.cenc.dev_backend
     var inscope clips <- canary_oracle_clips()
-    with_dasllama_jobque_() {
-        for (clip in clips) {
-            check_canary_clip(t, m, clip.wav, "{dev} {q8 ? "q8" : "exact"} lane", true, clip.ids)
+    with_asr_kv(KVDtype.f32) {
+        with_dasllama_jobque_() {
+            for (clip in clips) {
+                check_canary_clip(t, m, clip.wav, "{dev} {q8 ? "q8" : "exact"} lane", true, clip.ids)
+            }
         }
     }
-    set_asr_kv(prior_kv)
 }
 
 // Gemma-4 E2B audio: greedy no-think transcription is token-for-token with llama-mtmd-cli through
@@ -480,33 +488,32 @@ def test_gemma4a_audio_oracle(t : T?; m : AsrModel) {
         t |> skip("gemma4a_test2.wav not present")
         return
     }
-    let prior_kv = get_asr_kv()
-    set_asr_kv(KVDtype.f32)   // the frozen mtmd-prefix ids are the f32 parity rail; below every skip
-    with_dasllama_jobque_() {
-        var inscope s <- create_session(m, "en")
-        var inscope segs <- session_segs(m, s, samples)
-        heap_flat_leg(t, m, s, samples, "gemma4a")
-        t |> equal(length(segs), 1, "one segment")
-        to_log(LOG_INFO, "gemma4a eyeball: '{segs[0].text}'\n")
-        // frozen llama-mtmd-cli no-think greedy ids (first 40 tokens — the confident prefix
-        // before the model's own ~0.6-logit near-tie at step 48). "The New York Times from
-        // July 21st, 1969. This isn't just newsprint and ink. This is the moment when..."
-        let expected = [818, 1799, 3773, 11922, 699, 5505, 236743, 236778, 236770, 540,
-                        236764, 236743, 236770, 236819, 236825, 236819, 236761, 1174, 5889, 236789,
-                        236745, 1164, 4668, 1995, 532, 19764, 236761, 1174, 563, 506,
-                        3479, 1056, 27069, 236789, 236751, 24625, 9156, 5452, 3645, 236772]
-        t |> success(long_length(segs[0].tokens) >= long_length(expected),
-            "emitted at least {long_length(expected)} tokens ({long_length(segs[0].tokens)})")
-        var mismatches = 0
-        for (i in range(min(length(expected), length(segs[0].tokens)))) {
-            if (segs[0].tokens[i] != expected[i]) {
-                mismatches++
+    with_asr_kv(KVDtype.f32) {   //! the frozen mtmd-prefix ids are the f32 parity rail; below every skip
+        with_dasllama_jobque_() {
+            var inscope s <- create_session(m, "en")
+            var inscope segs <- session_segs(m, s, samples)
+            heap_flat_leg(t, m, s, samples, "gemma4a")
+            t |> equal(length(segs), 1, "one segment")
+            to_log(LOG_INFO, "gemma4a eyeball: '{segs[0].text}'\n")
+            // frozen llama-mtmd-cli no-think greedy ids (first 40 tokens — the confident prefix
+            // before the model's own ~0.6-logit near-tie at step 48). "The New York Times from
+            // July 21st, 1969. This isn't just newsprint and ink. This is the moment when..."
+            let expected = [818, 1799, 3773, 11922, 699, 5505, 236743, 236778, 236770, 540,
+                            236764, 236743, 236770, 236819, 236825, 236819, 236761, 1174, 5889, 236789,
+                            236745, 1164, 4668, 1995, 532, 19764, 236761, 1174, 563, 506,
+                            3479, 1056, 27069, 236789, 236751, 24625, 9156, 5452, 3645, 236772]
+            t |> success(long_length(segs[0].tokens) >= long_length(expected),
+                "emitted at least {long_length(expected)} tokens ({long_length(segs[0].tokens)})")
+            var mismatches = 0
+            for (i in range(min(length(expected), length(segs[0].tokens)))) {
+                if (segs[0].tokens[i] != expected[i]) {
+                    mismatches++
+                }
             }
+            t |> success(mismatches == 0, "confident prefix token-for-token ({mismatches} mismatches)")
+            t |> equal(s.detected_lang, "en", "english")
         }
-        t |> success(mismatches == 0, "confident prefix token-for-token ({mismatches} mismatches)")
-        t |> equal(s.detected_lang, "en", "english")
     }
-    set_asr_kv(prior_kv)
 }
 
 // Gemma-4 E4B audio through the facade, on the E4B mmproj's `image_asrdev` form - the facade's two-file load with the
@@ -520,8 +527,7 @@ def test_gemma4a_e4b_audio_facade(t : T?; m : AsrModel) {
         t |> skip("jfk.wav not present")
         return
     }
-    with_gpu_knobs() {
-        set_serving_gpu_tower(true, TowerFamily.gemma4a)   // the tower knob the load's flavor pick and the encode read
+    {
         t |> equal(gemma4a_mid_dim(m.g4a), 1536l, "the encoder's own width")
         t |> equal(m.g4a.proj_dim, 2560l, "the embedder widens to the decoder's width")
         let device_up = serving_tower_device_up(TowerFamily.gemma4a)
@@ -535,10 +541,10 @@ def test_gemma4a_e4b_audio_facade(t : T?; m : AsrModel) {
             }
             if (device_up) {
                 t |> success(gpu_tower_encodes(TowerFamily.gemma4a) > e0, "the soft tokens came off the {serving_tower_dev(TowerFamily.gemma4a)} tower")
-                knob_off_unrouted(t, "gemma4a E4B jfk", TowerFamily.gemma4a) {
+                cpu_home_unrouted(t, "gemma4a E4B jfk", TowerFamily.gemma4a) {
                     var inscope so <- create_session(m, "en")
                     var inscope off_segs <- session_segs(m, so, samples)
-                    to_log(LOG_INFO, "gemma4a E4B jfk with the tower knob off: {length(off_segs)} segments\n")
+                    to_log(LOG_INFO, "gemma4a E4B jfk on the CPU home: {length(off_segs)} segments\n")
                 }
             }
         }
@@ -615,8 +621,7 @@ def test_qwen3a_tower(t : T?; tw : Qwen3aTower) {
         t |> skip("jfk.wav not present")
         return
     }
-    with_gpu_knobs() {
-        set_every_gpu_tower(false)
+    with_cpu_home_() {
         t |> equal(tw.core.d_model, 896l, "d_model")
         t |> equal(tw.core.n_layer, 18l, "layers")
         t |> equal(tw.core.n_head, 14l, "heads")

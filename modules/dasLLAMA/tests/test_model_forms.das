@@ -14,7 +14,7 @@ require dasllama/dasllama_kqformat   // KqFmt, kq_dense_b32: the plane tags coun
 // The load-once forms and blocks (`_model_form.das`): a form's knobs, name and pairing, a block's account of its
 // forms, and the block loops over fake loaders - no model file is read.
 
-[test(description = "The load-once forms: a device form defaults to the driver's default form, drops_device no load knob, the context asked whole, the window-fault seat and a NextN head pin load knobs - the last two loading off no device lane; the uncached loader and a head pin each a CPU load of its own; a cells form loads q8 cached on every box with no pin; a backend pin or a K-quant knob - the Q4_0 native one too - makes a load of its own that names its knobs and answers no device form; the knob-free cells form answers the default form on its armed codec; a cells load stands alone on its first codec's pass only; a Metal form defaults to the blob twin under when_available at the call's context, a served image always loads under required, each names its flavor and mode, and neither is the driver's default form, a lane form or a side of the default pair; a block's Metal pass loads a Metal form where the build serves the home, skips it where the build lacks it and passes any other form by")]
+[test(description = "The load-once forms: a device form defaults to the driver's default form, drops_device no load knob, the context asked whole, the window-fault seat and a NextN head pin load knobs - the last two loading off no device lane; the uncached loader and a head pin each a CPU load of its own; a cells form loads q8 cached on every box with no pin; a backend pin or the f32 weight scale makes a load of its own that names its knobs and answers no device form; the knob-free cells form answers the default form on its armed codec; a cells load stands alone on its first codec's pass only; a Metal form defaults to the blob twin at the call's context, a served image keeps its context, each names its flavor, and neither is the driver's default form, a lane form or a side of the default pair; a block's Metal pass loads a Metal form where the build serves the home, skips it where the build lacks it and passes any other form by")]
 def test_model_form_knobs(t : T?) {
     let dev = device_form()
     t |> success(dev.on_gpu && device_default(dev) && dev.quant == QuantMode.q8 && dev.fuse_bisect == -1l && !dev.kv_asked,
@@ -36,28 +36,24 @@ def test_model_form_knobs(t : T?) {
     t |> success(device_default(drops), "drops_device is no load knob: the marked form is the driver's default form")
     let plain = cpu_cells_form()
     t |> success(plain.alone && !plain.on_gpu && !plain.uncached && empty(plain.backend) && empty(plain.mtp_head)
-        && plain.kq_native == KqNative.kept && plain.quant == QuantMode.q8, "a cells form defaults to the q8 cached load, alone, no pin")
+        && !plain.wscale_f32 && empty(plain.iq3s_serve) && plain.quant == QuantMode.q8, "a cells form defaults to the q8 cached load, alone, no pin")
     t |> success(!cpu_quant_form(QuantMode.q8).alone, "the control: the CPU form answering the device forms is not alone")
     let pinned = cpu_cells_form(backend = "portable")
-    let kq_off = cpu_cells_form(kq_native = KqNative.off)
-    let both = cpu_cells_form(backend = "portable", kq_native = KqNative.on)
+    let wscale = cpu_cells_form(wscale_f32 = true)
+    let both = cpu_cells_form(backend = "portable", wscale_f32 = true)
     t |> success(same_cpu_load(plain, cpu_quant_form(QuantMode.q8)), "the knob-free cells form is the q8 load the default pair's CPU side takes")
-    t |> success(!same_cpu_load(plain, pinned) && !same_cpu_load(plain, kq_off) && !same_cpu_load(pinned, both) && !same_cpu_load(kq_off, both),
+    t |> success(!same_cpu_load(plain, pinned) && !same_cpu_load(plain, wscale) && !same_cpu_load(pinned, both) && !same_cpu_load(wscale, both),
         "each knob makes a load of its own")
     t |> success(!same_cpu_load(plain, cpu_cells_form(uncached = true)), "the uncached loader makes a load of its own")
     t |> success(!same_cpu_load(plain, cpu_cells_form(mtp_head = "x.gguf")), "a NextN head pin makes a load of its own")
     t |> equal(form_name(pinned), "the CPU form (f16 sessions, the portable backend pinned)", "the pinned form names its backend")
-    t |> equal(form_name(both), "the CPU form (f16 sessions, the portable backend pinned, K-quant native on)", "the form names both knobs")
-    t |> equal(form_name(cpu_cells_form(QuantMode.fp32, kq_native = KqNative.off)), "the fp32 CPU form, K-quant native off", "an f32 form names its knob")
-    let q40 = cpu_cells_form(kq_native = KqNative.on_q40)
-    t |> success(!same_cpu_load(q40, cpu_cells_form(kq_native = KqNative.on)) && !same_cpu_load(q40, plain), "the Q4_0 native knob makes a load of its own")
-    t |> equal(form_name(q40), "the CPU form (f16 sessions, K-quant native on_q40)", "the Q4_0 native form names its knob")
+    t |> equal(form_name(both), "the CPU form (f16 sessions, the portable backend pinned, the f32 weight scale)", "the form names both knobs")
     var p : MainPair
     t |> equal(main_side(p, plain), MainSide.neither, "before the default form ran the cells form answers nothing")
     t |> equal(main_side(p, drops), MainSide.device, "the marked default form is the pair's device side")
     t |> equal(main_side(p, plain), MainSide.cpu, "the knob-free cells form answers it on its codec")
     t |> equal(main_side(p, pinned), MainSide.neither, "the pinned form answers no device form")
-    t |> equal(main_side(p, kq_off), MainSide.neither, "the K-quant form answers no device form")
+    t |> equal(main_side(p, wscale), MainSide.neither, "the f32 weight-scale form answers no device form")
     let first = codec_pass(plain, KVDtype.q8_0, true)
     let later = codec_pass(plain, KVDtype.tq4, false)
     t |> success(first.alone && first.kv == KVDtype.q8_0, "a cells load's first codec pass stands alone on that codec")
@@ -65,16 +61,12 @@ def test_model_form_knobs(t : T?) {
     t |> equal(main_side(p, later), MainSide.neither, "the later pass answers the default form only on the codec it armed")
     t |> success(!codec_pass(cpu_quant_form(QuantMode.q8), KVDtype.f16, true).alone, "the control: a load no form asks alone never stands alone")
     let twin = metal_form()
-    t |> success(twin.on_metal && twin.on_gpu && !twin.metal_image && !twin.metal_required && twin.ctx == 0l,
+    t |> success(twin.on_metal && twin.on_gpu && !twin.metal_image && twin.ctx == 0l,
         "a knob-free Metal form is the blob twin, no CPU load, at the call's context")
-    t |> equal(metal_form_mode(twin), MetalMode.when_available, "the blob twin loads under when_available")
-    t |> equal(metal_form_mode(metal_form(required = true)), MetalMode.required, "the control: the mode asked required")
     let image = metal_form(image = true, ctx = 512l)
     t |> success(image.metal_image && image.ctx == 512l, "a served image form keeps its flavor and its context")
-    t |> equal(metal_form_mode(image), MetalMode.required, "a served image always loads under required: the mode is in its identity")
-    t |> equal(form_name(twin), "the Metal form (the blob twin, when_available)", "the twin names its flavor and mode")
-    t |> equal(form_name(metal_form(required = true)), "the Metal form (the blob twin, required)", "the required twin names its mode")
-    t |> equal(form_name(image), "the Metal form (the served image, required)", "the image names its flavor")
+    t |> equal(form_name(twin), "the Metal form (the blob twin)", "the twin names its flavor")
+    t |> equal(form_name(image), "the Metal form (the served image)", "the image names its flavor")
     t |> success(!device_default(twin) && !is_lane_form(twin) && !device_default(image) && !is_lane_form(image),
         "a Metal form is no form of the whole-model driver: not its default form, and off no device lane")
     var q : MainPair
@@ -86,7 +78,7 @@ def test_model_form_knobs(t : T?) {
     t |> equal(metal_pass(plain, "das_metal not present"), MetalPass.other, "the control: a CPU form is passed by, whatever the build")
 }
 
-[test(description = "A load-once block's account: a form that reached its cells or skipped loudly is owed nothing; a pending form asked alone or on the device is a failure, a device form ran or not; a pending CPU form not asked alone skips loudly where no device form ran and is a failure where one did; a load's pass stands alone only off the device, asked alone and on that load; a pending Metal form is a failure and no CPU load's pass")]
+[test(description = "A load-once block's account: a form that reached its cells or skipped loudly is owed nothing; a pending form asked alone or on the device is a failure, a device form ran or not; a pending CPU form not asked alone skips loudly where no device form ran and is a failure where one did; a load's pass stands alone only off the device, asked alone and on that load; a CPU load a block adds for one reference cell is that cell's alone unless another form is that load or it is the q8 load answering the device forms that ran; a pending Metal form is a failure and no CPU load's pass")]
 def test_model_form_account(t : T?) {
     let plain = cpu_cells_form()
     let answer = f32_form()
@@ -100,7 +92,7 @@ def test_model_form_account(t : T?) {
     t |> equal(form_owed(answer, FormMark.pending, true), FormOwed.failure, "the same form a device form's run asked for is lost")
     t |> success(alone_pass_of(plain, cpu_quant_form(QuantMode.q8)), "the cells form's pass is the q8 load's pass that stands alone")
     t |> success(!alone_pass_of(cpu_quant_form(QuantMode.q8), plain), "the control: a pass not asked alone does not stand alone")
-    t |> success(!alone_pass_of(plain, cpu_cells_form(kq_native = KqNative.off)), "the control: another load's pass is not this load's")
+    t |> success(!alone_pass_of(plain, cpu_cells_form(wscale_f32 = true)), "the control: another load's pass is not this load's")
     var dev_alone = device_form()
     dev_alone.alone = true
     t |> success(!alone_pass_of(dev_alone, plain), "the control: a device pass is no CPU load's")
@@ -108,6 +100,13 @@ def test_model_form_account(t : T?) {
     var metal_alone = metal_form()
     metal_alone.alone = true
     t |> success(!alone_pass_of(metal_alone, plain), "a Metal pass is no CPU load's: the CPU pass and the parity row pass it by")
+    let pinned = cpu_cells_form(backend = "portable")
+    t |> success(!reference_spares(pinned, pinned, [pinned], true), "a reference load no other form asks is the reference cell's alone")
+    t |> success(reference_spares(pinned, pinned, [pinned, pinned], false), "another form that is the reference's load sees its pass")
+    t |> success(reference_spares(plain, plain, [plain], true), "the q8 reference load answering the device forms that ran is theirs too")
+    t |> success(!reference_spares(plain, plain, [plain], false), "the control: with no device form run the q8 reference load is the cell's alone")
+    t |> success(reference_spares(device_form(), plain, [plain], false) && reference_spares(answer, pinned, [pinned], false),
+        "a device pass and another load's pass are the other cells'")
 }
 
 //! what `metal_form_held` answers for `form` and `want`, and the failures it raised on a probe
@@ -156,7 +155,7 @@ def test_metal_form_guard_and_plane_census(t : T?) {
     t |> equal(sites_count(Model(), true, true, $(_f : KqFmt) : bool => true), 0l, "empty tag arrays count none")
 }
 
-[test(description = "A form's load pins: the f32 weight scale and the IQ3_S serving mode each make a CPU load of its own; the dense-FFN want, the resident routed layers and the coopmat mode each make a device form no default form and load off no lane; each pin's words in the form's name, a CPU, Metal, device and per-op form's")]
+[test(description = "A form's load pins: the f32 weight scale and the IQ3_S serving mode each make a CPU load of its own; the coopmat mode makes a device form no default form and loads off no lane; each pin's words in the form's name, a CPU, Metal and device form's")]
 def test_model_form_pins(t : T?) {
     let plain = cpu_cells_form()
     let scale = cpu_cells_form(wscale_f32 = true)
@@ -165,32 +164,20 @@ def test_model_form_pins(t : T?) {
     t |> success(!same_cpu_load(plain, iq3s), "the IQ3_S serving mode makes a load of its own")
     t |> success(same_cpu_load(iq3s, cpu_cells_form(iq3s_serve = "iq3s4")),
         "the control: one mode, one load")
-    let knobs = fixed_array(device_form(dense_ffn = 0), device_form(moe_layers = 2l),
-        device_form(coopmat = 0))
-    let names = fixed_array("the dense-FFN want", "resident routed layers", "the coopmat mode")
-    for (f, what in knobs, names) {
-        t |> success(!device_default(f), "{what}: a load knob, no default form")
-        t |> success(!is_lane_form(f), "{what}: baked into a lane, so its form loads off none")
-    }
+    let coop = device_form(coopmat = 0)
+    t |> success(!device_default(coop), "the coopmat mode: a load knob, no default form")
+    t |> success(!is_lane_form(coop), "the coopmat mode: baked into a lane, so its form loads off none")
     t |> equal(form_name(scale), "the CPU form (f16 sessions, the f32 weight scale)",
         "the scale pin's words")
     t |> equal(form_name(iq3s), "the CPU form (f16 sessions, IQ3_S served as iq3s4)",
         "the IQ3_S pin's words")
     let metal = metal_form(mtp_head = "heads/h.gguf", wscale_f32 = true, iq3s_serve = "iq3s4")
-    t |> equal(form_name(metal), ("the Metal form (the blob twin, when_available, " +
+    t |> equal(form_name(metal), ("the Metal form (the blob twin, " +
         "the NextN head h.gguf, the f32 weight scale, IQ3_S served as iq3s4)"),
         "a Metal form names its head and both pins")
-    let tier = device_form(pool_slots = 4l, dense_ffn = 1, moe_layers = 2l, coopmat = 0)
-    t |> equal(form_name(tier), ("the device form (f16 mirror, rings, device gather, " +
-        "4 pool slots, " +
-        "2 resident routed layers, the dense FFN rail on, coopmat mode 0)"),
+    let tier = device_form(pool_slots = 4l, coopmat = 0)
+    t |> equal(form_name(tier), "the device form (f16 mirror, rings, device gather, 4 pool slots, coopmat mode 0)",
         "a device form names the tier's and drivers' asks")
-    t |> equal(form_name(device_form(dense_ffn = 0)),
-        "the device form (f16 mirror, rings, device gather, the dense FFN rail off)",
-        "the dense rail asked off")
-    t |> equal(form_name(device_form(perop = true, moe_layers = 3l)),
-        "the per-op form (f16 asked, the whole-model route off, 3 resident routed layers)",
-        "a per-op form names the tier's asks")
 }
 
 var private g_once_live = 0   //! the fake models a load made that no drop has taken back
@@ -355,8 +342,8 @@ def private served_forms_cell(t : T?) {
     t |> equal(length(cells) + skips, 1, "and runs no cell")
     forms_or_skips(p, forms, "once.model", [metal_form(), f32_form()], "no home")
     t |> equal(length(forms), 3, "with a reason it adds none")
-    t |> equal(join(cells, " | "), ("once.model, the Metal form (the blob twin, " +
-        "when_available): no home | once.model, the fp32 CPU form: no home"),
+    t |> equal(join(cells, " | "), ("once.model, the Metal form (the blob twin): " +
+        "no home | once.model, the fp32 CPU form: no home"),
         "each asked form one cell, named the file, the form and the reason")
     t |> equal(skips, 3, "and each of those cells skipped")
     delete forms

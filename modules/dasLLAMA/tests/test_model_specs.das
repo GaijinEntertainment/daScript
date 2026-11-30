@@ -47,7 +47,7 @@ def test_model_specs_invariants(t : T?) {
                 t |> success(!s.parity.prefix_bar || length(s.parity.gen) >= 2,
                     "a prefix_bar fixture holds at least two ids, so its half-span bar is a token or more: {s.file}")
             } else {
-                t |> success(!(s.parity.kq_native || s.parity.dn_chunked || s.parity.moe_reference
+                t |> success(!(s.parity.dn_chunked || s.parity.moe_reference
                         || s.parity.moe_per_expert || s.parity.require_dn_kq || s.parity.prefix_bar),
                     "arm flags without evidence are dead data: {s.file}")
             }

@@ -64,44 +64,43 @@ def df_topk_oracle(lg : array<float>; rows, vocab, k : int; ids_desc : bool) : t
     return (ids <- ids, vals <- vals)
 }
 
-//! one selector codebook of `vocab` rows `rank` wide appended to `dr` in format `f`, behind a lead of foreign bytes (two, so a Q8_0
+//! one selector codebook of `vocab` rows `rank` wide appended to `dr`'s book planes in format `f`, behind a lead of foreign bytes (two, so a Q8_0
 //! codebook sits two bytes off a word) or two foreign superblocks; quants hashed off `salt`, every half scale a sane magnitude
 def df_codebook(var dr : DflashDrafter; f : KqFmt; vocab, rank, salt : int) : DflashW {
     if (f == KqFmt.q8) {
-        let lead = length(dr.blob)
+        let lead = length(dr.book_q)
         let off = lead + 2
         let nb = vocab * rank / 32
-        dr.blob |> resize(off + nb * 34)
-        dr.blob[lead] = uint8(0x5a)
-        dr.blob[lead + 1] = uint8(0xa5)
+        dr.book_q |> resize(off + nb * 34)
+        dr.book_q[lead] = uint8(0x5a)
+        dr.book_q[lead + 1] = uint8(0xa5)
         for (b in range(nb)) {
             let h = f32_to_f16(0.01 + 0.0003 * float(df_hash(b + salt) % 100) * ((b & 1) == 0 ? 1.0 : -1.0))
             let bo = off + b * 34
-            dr.blob[bo] = uint8(h & 0xffu)
-            dr.blob[bo + 1] = uint8(h >> 8u)
+            dr.book_q[bo] = uint8(h & 0xffu)
+            dr.book_q[bo + 1] = uint8(h >> 8u)
             for (k in range(32)) {
-                dr.blob[bo + 2 + k] = uint8(df_hash(b * 32 + k + salt * 7) & 0xff)
+                dr.book_q[bo + 2 + k] = uint8(df_hash(b * 32 + k + salt * 7) & 0xff)
             }
         }
         return DflashW(fmt = f, off = int64(off))
     }
-    let fi = int(f)
     let qsb = int(kq_qsb(f))
     let ssb = int(kq_ssb(f))
-    let sb_lead = length(dr.kq[fi].q) / qsb
+    let sb_lead = max((length(dr.book_q) + qsb - 1) / qsb, (length(dr.book_s) + ssb - 1) / ssb)
     let sb0 = sb_lead + 2
     let nsb = vocab * rank / 256
-    dr.kq[fi].q |> resize((sb0 + nsb) * qsb)
-    dr.kq[fi].s |> resize((sb0 + nsb) * ssb)
+    dr.book_q |> resize((sb0 + nsb) * qsb)
+    dr.book_s |> resize((sb0 + nsb) * ssb)
     for (i in range(sb_lead * qsb, (sb0 + nsb) * qsb)) {
-        dr.kq[fi].q[i] = uint8(df_hash(i + salt * 13) & 0xff)
+        dr.book_q[i] = uint8(df_hash(i + salt * 13) & 0xff)
     }
     for (i in range(sb_lead * ssb, (sb0 + nsb) * ssb)) {
-        dr.kq[fi].s[i] = uint8(df_hash(i + salt * 29) & 0xff)
+        dr.book_s[i] = uint8(df_hash(i + salt * 29) & 0xff)
     }
     if (f == KqFmt.nv4) {   // sixteen UE4M3 sub-block scales a superblock and no header: a narrow band of exponents
         for (i in range(sb_lead * ssb, (sb0 + nsb) * ssb)) {
-            dr.kq[fi].s[i] = uint8((uint(dr.kq[fi].s[i]) & 0x0Fu) | 0x30u)
+            dr.book_s[i] = uint8((uint(dr.book_s[i]) & 0x0Fu) | 0x30u)
         }
         return DflashW(fmt = f, off = int64(sb0 * 256))
     }
@@ -109,11 +108,11 @@ def df_codebook(var dr : DflashDrafter; f : KqFmt; vocab, rank, salt : int) : Df
         let d = f32_to_f16(0.002 + 0.00005 * float(df_hash(sb + salt) % 100))
         let dmin = f32_to_f16(0.001 + 0.00003 * float(df_hash(sb * 3 + salt) % 100))
         let at = f == KqFmt.k6 ? sb * ssb + 16 : sb * ssb
-        dr.kq[fi].s[at] = uint8(d & 0xffu)
-        dr.kq[fi].s[at + 1] = uint8(d >> 8u)
+        dr.book_s[at] = uint8(d & 0xffu)
+        dr.book_s[at + 1] = uint8(d >> 8u)
         if (f != KqFmt.k6) {
-            dr.kq[fi].s[at + 2] = uint8(dmin & 0xffu)
-            dr.kq[fi].s[at + 3] = uint8(dmin >> 8u)
+            dr.book_s[at + 2] = uint8(dmin & 0xffu)
+            dr.book_s[at + 3] = uint8(dmin >> 8u)
         }
     }
     return DflashW(fmt = f, off = int64(sb0 * 256))
@@ -124,20 +123,19 @@ def df_copy_row(var dr : DflashDrafter; w : DflashW; rank, src, dst : int) {
     if (w.fmt == KqFmt.q8) {
         let rowb = rank / 32 * 34
         for (i in range(rowb)) {
-            dr.blob[int(w.off) + dst * rowb + i] = dr.blob[int(w.off) + src * rowb + i]
+            dr.book_q[int(w.off) + dst * rowb + i] = dr.book_q[int(w.off) + src * rowb + i]
         }
         return
     }
-    let fi = int(w.fmt)
     let qsb = int(kq_qsb(w.fmt))
     let ssb = int(kq_ssb(w.fmt))
     let sb0 = int(w.off) / 256
     let per = rank / 256
     for (i in range(per * qsb)) {
-        dr.kq[fi].q[(sb0 + dst * per) * qsb + i] = dr.kq[fi].q[(sb0 + src * per) * qsb + i]
+        dr.book_q[(sb0 + dst * per) * qsb + i] = dr.book_q[(sb0 + src * per) * qsb + i]
     }
     for (i in range(per * ssb)) {
-        dr.kq[fi].s[(sb0 + dst * per) * ssb + i] = dr.kq[fi].s[(sb0 + src * per) * ssb + i]
+        dr.book_s[(sb0 + dst * per) * ssb + i] = dr.book_s[(sb0 + src * per) * ssb + i]
     }
 }
 
@@ -149,9 +147,9 @@ def df_book_row(dr : DflashDrafter; w : DflashW; rank, row : int) : array<float>
         let rowb = rank / 32 * 34
         for (b in range(rank / 32)) {
             let bo = int(w.off) + row * rowb + b * 34
-            let d = f16_to_f32(uint(dr.blob[bo]) | (uint(dr.blob[bo + 1]) << 8u))
+            let d = f16_to_f32(uint(dr.book_q[bo]) | (uint(dr.book_q[bo + 1]) << 8u))
             for (k in range(32)) {
-                let q = int(dr.blob[bo + 2 + k])
+                let q = int(dr.book_q[bo + 2 + k])
                 out[b * 32 + k] = float(q >= 128 ? q - 256 : q) * d
             }
         }
@@ -159,7 +157,7 @@ def df_book_row(dr : DflashDrafter; w : DflashW; rank, row : int) : array<float>
     }
     let sb0 = (w.off + int64(row * rank)) / 256l
     for (b in range64(int64(rank / 256))) {
-        dequant_kq_plane_sb(w.fmt, dr.kq[int(w.fmt)].q, dr.kq[int(w.fmt)].s, sb0 + b, false, out, b * 256l)
+        dequant_kq_plane_sb(w.fmt, dr.book_q, dr.book_s, sb0 + b, false, out, b * 256l)
     }
     return <- out
 }
@@ -230,12 +228,11 @@ def df_walk_fixture(pf, nf : KqFmt; rank, vocab, k : int) : DfWalkFixture {
 //! between, two on a Q8_0 book by `df_codebook`'s lead) and the scales from its first superblock; a Q8_0 book has no scale plane
 def df_book_planes(dr : DflashDrafter; w : DflashW) : tuple<q : array<uint8>; s : array<uint8>; q0 : uint> {
     if (w.fmt == KqFmt.q8) {
-        return (q <- [for (i in range64(w.off & ~3l, long_length(dr.blob))); dr.blob[i]], s <- array<uint8>(), q0 = uint(w.off & 3l))
+        return (q <- [for (i in range64(w.off & ~3l, long_length(dr.book_q))); dr.book_q[i]], s <- array<uint8>(), q0 = uint(w.off & 3l))
     }
     let sb0 = w.off / 256l
-    let fi = int(w.fmt)
-    return (q <- [for (i in range64(sb0 * kq_qsb(w.fmt), long_length(dr.kq[fi].q))); dr.kq[fi].q[i]],
-        s <- [for (i in range64(sb0 * kq_ssb(w.fmt), long_length(dr.kq[fi].s))); dr.kq[fi].s[i]], q0 = 0u)
+    return (q <- [for (i in range64(sb0 * kq_qsb(w.fmt), long_length(dr.book_q))); dr.book_q[i]],
+        s <- [for (i in range64(sb0 * kq_ssb(w.fmt), long_length(dr.book_s))); dr.book_s[i]], q0 = 0u)
 }
 
 //! `got` against `want` as lists of `k`, list i's first `live[i]` slots through the exact compare - its poisoned-expectation

@@ -19,11 +19,12 @@ require dasllama/dasllama_par    // set_single_thread_ / get_disp_count - the pa
 require daslib/jobque_boost
 require daslib/fio
 require daslib/defer
+require daslib/rtti   // this_context().last_exception: the f32-decoder refusal's text
 require math
 require strings
 require _model_tier   // model_available() presence/size-tier gate (see the file's header)
-require ?das_metal dasllama/dasllama_metal_asr_dec   // set_metal_wdec — the CPU-claim cells pin the GPU cross-KV hook off
-require ?das_metal dasllama/dasllama_metal_tower     // set_metal_tower — the mtmd-oracle cells pin the GPU conv hook off
+require ?das_metal dasllama/dasllama_metal_asr_dec   // metal_wdec_stats, metal_wdec_shutdown
+require ?das_metal dasllama/dasllama_metal_tower     // metal_tower_stats, metal_tower_shutdown: the device cells' counters and teardown
 require ?das_metal dasllama/dasllama_metal_prefill   // metal_prefill_shutdown — the crown-pin cell drops the trio's cached flags
 require ?vulkan dasllama/dasllama_math_vulkan   // vk_drop_model - the lifetime cell's model drop between two windows
 require ?vulkan dasllama/dasllama_vulkan_common   // g_gpu.storage_align: the decoder's alignment decline leg
@@ -261,12 +262,68 @@ def private test_asr_surface(t : T?; m : AsrModel) {
     t |> equal(s.w.lang_id, -1, "auto defers detection")
 }
 
-//! `samples` transcribed in English through the ASR image file `dlim`, mapped for the call alone; inside a job queue
+//! `samples` transcribed in English through the CPU image file `dlim`, mapped for the call alone on the CPU home it serves;
+//! inside a job queue
 [cold_path]
 def private image_file_transcript(dlim : string; samples : array<float>) : string {
-    var inscope m <- load_asr_model(dlim)
-    var inscope s <- create_session(m, "en")
-    return strip(transcribe(m, s, samples))
+    var text = ""
+    with_cpu_home_() {
+        var inscope m <- load_asr_model(dlim)
+        var inscope s <- create_session(m, "en")
+        text = strip(transcribe(m, s, samples))
+    }
+    return text
+}
+
+[test(description = "Under `with_tq_stored_q8` a GEMM region its source stores as Q8_0 blocks is split as stored - quants and widened scales bit-equal to the file's, a block whose largest quant is under 127 included - and `ggml_bin_split_q8_0` lays the quants and the halfword scales as the file holds them; with no seat (the control) the region is quantized from the floats, which rescales that block")]
+def test_tq_quant_stored_q8(t : T?) {
+    let halves = fixed_array(f32_to_f16(0.015625), f32_to_f16(0.0234375))
+    var bytes : array<uint8>
+    bytes |> reserve(68)
+    var floats : array<float>
+    floats |> resize(32 + 64)
+    for (blk in range(2)) {
+        bytes |> push(uint8(halves[blk] & 255u))
+        bytes |> push(uint8(halves[blk] >> 8u))
+        for (k in range(32)) {
+            let q = blk == 0 ? (k == 5 ? -127 : k * 3 - 40) : (k * 5 - 80) / 2   //! block 1's largest |q| is 40
+            bytes |> push(uint8(q & 255))
+            floats[32 + blk * 32 + k] = float(q) * f16_to_f32(halves[blk])
+        }
+    }
+    var q, qc : array<int8>
+    var s, sc : array<float>
+    q |> resize(64)
+    qc |> resize(64)
+    s |> resize(2)
+    sc |> resize(2)
+    var stored <- [TqStoredQ8(off = 32l, n = 64l, at = 0l)]
+    var og = 0l
+    with_tq_stored_q8(bytes, stored) {
+        tq_quant(q, s, floats, og, 32l, 64l)
+    }
+    var og_c = 0l
+    tq_quant(qc, sc, floats, og_c, 32l, 64l)
+    var off_q = 0
+    var off_c = 0
+    for (i in range(64)) {
+        let want = int8(int(bytes[(i / 32) * 34 + 2 + i % 32]))
+        off_q += q[i] == want ? 0 : 1
+        off_c += qc[i] == want ? 0 : 1
+    }
+    t |> equal(off_q, 0, "the seated region's quants are the file's")
+    t |> success(s[0] == f16_to_f32(halves[0]) && s[1] == f16_to_f32(halves[1]), "its scales the file's halves widened")
+    t |> success(off_c > 0, "the control: unseated, the block under 127 is requantized ({off_c} quants differ)")
+    var q2 : array<int8>
+    var s16 : array<uint16>
+    q2 |> resize(64)
+    s16 |> resize(2)
+    ggml_bin_split_q8_0(bytes, 0l, 64l, q2, s16, 0l, 0l)
+    var off_b = 0
+    for (i in range(64)) {
+        off_b += q2[i] == q[i] ? 0 : 1
+    }
+    t |> success(off_b == 0 && uint(s16[0]) == halves[0] && uint(s16[1]) == halves[1], "the bin split lays the same quants and the file's halfwords")
 }
 
 [test(description = "A Whisper image its host holds in memory loads through `load_asr_model` from the bytes as whisper and transcribes jfk as the image's file does, at jfk's word floor and with the file gone; with its planes zeroed the load transcribes otherwise")]
@@ -277,9 +334,7 @@ def test_whisper_from_memory(t : T?) {
         return if (!jit_model_available(t, model_path))
         let samples <- asr_samples(t, "jfk.wav")
         return if (empty(samples))
-        with_gpu_knobs() {
-            set_every_gpu_tower(false)   // the CPU image: the one an image in memory serves
-            set_every_gpu_wdec(false)
+        with_cpu_home_() {
             with_dasllama_jobque_() {
                 let dlim = path_join(test_temp_dir(), "whisper_memory.dlim")
                 with_image_destination(dlim) {   // the cold mint lands in scratch, not beside the carrier
@@ -456,58 +511,27 @@ def private mint_whisper(var stg : WhisperStaging; enc_q8, dec_q8 : bool; zero_f
     return <- w
 }
 
-//! the edit naming a Metal bake whose narrow decoder steps on the
-//! device: the bake `set_metal_wdec_small_cpu(false)` mints
-//! (`#tower-dev-step-cpu`)
-let private DEV_STEP = "dev_step"
-
 //! a whisper bin's form read off its name (`tower_form_of`): the
 //! lanes `q8` (both halves q8), `f32` (both exact) and `mixed` (the
-//! exact encoder beside the q8 decoder); the one edit `+dev_step`
+//! exact encoder beside the q8 decoder); no edit
 def private whisper_form_of(form : string) : TowerForm {
     let f = tower_form_of(form, ["q8", "f32", "mixed"], "whisper")
-    if (!empty(f.edit) && f.edit != DEV_STEP) {
+    if (!empty(f.edit)) {
         panic("the whisper tests: '{form}' names no whisper edit")
     }
     return f
 }
 
-//! the staged read a whisper bin's form is minted from
-//! (`tower_stage_key_of`), its edit kept: the knob it pins lays the
-//! staging's planes
-def private whisper_stage_key(form : string) : string {
-    let f = whisper_form_of(form)
-    let key = tower_stage_key_of(f)
-    return empty(key) || empty(f.edit) ? key : "{key}+{f.edit}"
-}
-
-//! `stage` - a staging or a mint - under the narrow decoder's
-//! CPU-step knob the form `f` names, what it builds handed back: its
-//! `+dev_step` edit pins the knob off for it, read by the staging and
-//! the bake; any other form's `stage` alone
-[unused_argument(f)]
-def private form_step_staged(f : TowerForm; stage : block<() : auto(S)>) : S -const {
-    static_if (typeinfo builtin_module_exists(das_metal)) {
-        if (f.edit == DEV_STEP) {
-            let was = metal_wdec_small_cpu()
-            set_metal_wdec_small_cpu(false)
-            var st <- invoke(stage)
-            set_metal_wdec_small_cpu(was)
-            return <- st
-        }
-    }
-    return <- invoke(stage)
-}
+//! the staged read a whisper bin's form is minted from (`tower_stage_key_of`)
+def private whisper_stage_key(form : string) : string => tower_stage_key_of(whisper_form_of(form))
 
 //! a whisper bin's staged read the key `key` names: its lanes, in
-//! its image flavor, under its knob
+//! its image flavor
 def private whisper_stage(path, key : string) : WhisperStaging {
     let f = whisper_form_of(key)
     let dev = tower_form_dev_of(f, TowerFamily.whisper)
-    return <- form_step_staged(f) $ {
-        return <- tower_dev_staged(dev) $ {
-            return <- stage_whisper_model(path, f.lane == "q8", f.lane != "f32")
-        }
+    return <- tower_dev_staged(dev) $ {
+        return <- stage_whisper_model(path, f.lane == "q8", f.lane != "f32")
     }
 }
 
@@ -517,30 +541,28 @@ def private whisper_stage(path, key : string) : WhisperStaging {
 //! included. Any other form is minted in memory (`mint_whisper`) from `stg`, its own copy of the bin's staging: a
 //! `_z<block>` form with its encoder's blocks zeroed from that block on, an `@dev` form in the image flavor of whisper's
 //! serving home.
-//! A `+dev_step` form mints under the knob it was staged under.
 def private whisper_form(path, form : string; var stg : WhisperStaging) : AsrModel {
     let f = whisper_form_of(form)
     var inscope m = AsrModel(kind = AsrKind.whisper)
     if (!f.image) {
         let dev = tower_form_dev_of(f, TowerFamily.whisper)
-        m.whisper <- form_step_staged(f) $ {
-            return <- mint_whisper(stg, f.lane == "q8", f.lane != "f32", f.zero_block, dev)
-        }
+        m.whisper <- mint_whisper(stg, f.lane == "q8", f.lane != "f32", f.zero_block, dev)
         return <- m
-    }
-    let knobs = gpu_knobs()
-    if (!empty(f.lane)) {
-        set_every_gpu_tower(false)
-        set_every_gpu_wdec(false)
     }
     set_asr_fp32(f.lane == "f32")
     set_asr_tower_fp32(false)
     with_put_back($ {
         set_asr_fp32(false)
-        set_gpu_knobs(knobs)
     }) {
-        delete m
-        m <- load_asr_model(path)
+        if (empty(f.lane)) {
+            delete m
+            m <- load_asr_model(path)
+        } else {
+            with_cpu_home_() {
+                delete m
+                m <- load_asr_model(path)
+            }
+        }
     }
     return <- m
 }
@@ -554,6 +576,10 @@ def private whisper_form_is(t : T?; file, form : string; m : AsrModel) {
     //! an image form pins no encoder lane short of f32: its q8 lane is whisper_tower_serves_q8's unpinned answer
     let enc_q8 = f.image && f.lane == "q8" ? whisper_tower_serves_q8() : f.lane == "q8"
     t |> success(m.whisper.enc.q8 == enc_q8 && m.whisper.dq8 == (f.lane != "f32"), "{file}: the {form} form serves the lanes it names")
+    if (m.whisper.dq8) {
+        t |> success(m.whisper.d_te_off < 0l && m.whisper.dblob.n < m.whisper.n_vocab * m.whisper.n_text_state,
+            "{file}: the {form} form holds the tied token table once, the q8 one (fp32 rows at {m.whisper.d_te_off}, dblob {m.whisper.dblob.n})")
+    }
     if (!f.image) {
         t |> equal(m.whisper.enc.dev_backend, tower_form_dev_of(f, TowerFamily.whisper), "{file}: the {form} form is the image flavor it names")
     }
@@ -618,19 +644,17 @@ def private twin_q8_cpu_leg(tt : T?; m : AsrModel; samples : array<float>; var k
         tt |> success(!empty(dsc.kcache) && !empty(dsc.kx) && !empty(dsc.h), "the CPU image's carries them")
     }
     with_dasllama_jobque_() {
-        with_gpu_knobs() {
-            set_serving_gpu_tower(false, TowerFamily.whisper)
-            set_gpu_wdec(false)
+        with_cpu_home_() {
             let d0 = gpu_tower_counters(TowerFamily.whisper)
             let w0 = gpu_wdec_stats()
             k.q8.cpu_segs <- transcribe_segs(m, samples)
             let d1 = gpu_tower_counters(TowerFamily.whisper)
             let w1 = gpu_wdec_stats()
             tt |> equal(d1.encodes - d0.encodes, 0l, "the CPU leg's encoder never dispatched")
-            tt |> success(d1.declines - d0.declines >= 1l, "the CPU leg recorded the tower knob's decline")
+            tt |> success(d1.declines - d0.declines >= 1l, "the CPU leg recorded the tower's flavor decline")
             tt |> equal(w1.windows - w0.windows, 0l, "the CPU leg's decoder never served a window")
             tt |> equal(w1.steps - w0.steps, 0l, "the CPU leg's decoder never served a decode step")
-            tt |> success(key_exists(gpu_wdec_declines(), "knob"), "the CPU leg recorded the decoder knob's decline")
+            tt |> success(key_exists(gpu_wdec_declines(), "knob") || key_exists(gpu_wdec_declines(), "flavor"), "the CPU leg recorded the decoder's decline: CUDA's knob, or the CPU image's flavor")
             tt |> equal(w1.handoffs, w0.handoffs, "and the CPU leg took none")
         }
     }
@@ -653,9 +677,7 @@ def private twin_q8_dev_leg(tt : T?; md : AsrModel; samples : array<float>; var 
         tt |> success(empty(dsd.kcache) && empty(dsd.kx) && empty(dsd.h) && empty(dsd.xqi), "the {home} image's decoder state carries no CPU chain buffers")
     }
     with_dasllama_jobque_() {
-        with_gpu_knobs() {
-            set_serving_gpu_tower(true, TowerFamily.whisper)
-            set_gpu_wdec(true)
+        {
             let d1 = gpu_tower_counters(TowerFamily.whisper)
             let w1 = gpu_wdec_stats()
             k.q8.dev_segs <- transcribe_segs(md, samples)
@@ -684,7 +706,7 @@ def private twin_q8_dev_leg(tt : T?; md : AsrModel; samples : array<float>; var 
     }
 }
 
-// The exact encoder's rows for the twin's bar and the f32 decoder's decline, on the `f32` form.
+// The exact encoder's rows for the twin's bar, on the `f32` form (the CPU home's image, encoded on the CPU home).
 [cold_path]
 def private twin_f32_leg(tt : T?; mx : AsrModel; samples : array<float>; var k : WhisperTwin) {
     twin_named(k, mx.whisper.enc)
@@ -693,11 +715,6 @@ def private twin_f32_leg(tt : T?; mx : AsrModel; samples : array<float>; var k :
     var inscope win <- jfk_window(mx.whisper, samples)
     var inscope esx <- make_encoder_state(mx.whisper.enc)
     twin_rows_leg(k.rows, TwinLeg.exact, mx.whisper.enc, esx) $(e; var s; var out) => whisper_rows_encode(e, s, win, out)
-    with_gpu_knobs() {
-        set_serving_gpu_tower(true, TowerFamily.whisper)
-        set_gpu_wdec(true)
-        wdec_f32_declines(tt, k.name, mx.whisper, samples)
-    }
 }
 
 // The input poison of the encoder rows' bar, on the `q8_z<half>@dev` form: the home-flavored q8 encoder with every
@@ -721,9 +738,7 @@ def private twin_mixed_cpu_leg(mx : AsrModel; samples : array<float>; var k : Wh
     var inscope es <- make_encoder_state(mx.whisper.enc)
     exact_lane_cpu_leg(k.exact, mx.whisper.enc, es) $(e; var s; var out) => whisper_rows_encode(e, s, win, out)
     with_dasllama_jobque_() {
-        with_gpu_knobs() {
-            set_serving_gpu_tower(false, TowerFamily.whisper)
-            set_gpu_wdec(false)
+        with_cpu_home_() {
             k.mixed.cpu_segs <- transcribe_segs(mx, samples)
         }
     }
@@ -744,9 +759,7 @@ def private twin_mixed_dev_leg(tt : T?; mxd : AsrModel; samples : array<float>; 
     var inscope esd <- make_encoder_state(mxd.whisper.enc)
     exact_lane_dev_leg(k.exact, mxd.whisper.enc, esd) $(e; var s; var out) => whisper_rows_encode(e, s, win, out)
     with_dasllama_jobque_() {
-        with_gpu_knobs() {
-            set_serving_gpu_tower(true, TowerFamily.whisper)
-            set_gpu_wdec(true)
+        {
             let d0 = gpu_tower_counters(TowerFamily.whisper)
             let w0 = gpu_wdec_stats()
             k.mixed.dev_segs <- transcribe_segs(mxd, samples)
@@ -867,26 +880,6 @@ def private wdec_align_declines(tt : T?; name : string; md : WhisperModel) {
     }
 }
 
-//! the f32 decoder `mf` never serves on whisper's discrete decoder: it records the `quant_mode` decline and the CPU transcribes jfk
-[cold_path]
-def private wdec_f32_declines(tt : T?; name : string; mf : WhisperModel; samples : array<float>) {
-    let tag = "{name} jfk f32 decoder"
-    tt |> success(!mf.dq8, "{tag}: the mint carries the f32 decoder")
-    with_dasllama_jobque_() {
-        let f0 = gpu_wdec_stats()
-        var inscope sf <- create_session(mf)
-        var n_segs = 0
-        transcribe(mf, sf, samples) $(_seg) {
-            n_segs++
-        }
-        let f1 = gpu_wdec_stats()
-        tt |> equal(f1.windows, f0.windows, "{tag}: never serves")
-        tt |> success(f1.declines - f0.declines >= 1l, "{tag}: records a decline")
-        tt |> success(key_exists(gpu_wdec_declines(), "quant_mode"), "{tag}: the decline reason is quant_mode")
-        tt |> success(n_segs > 0, "{tag}: the f32 rail still transcribes on the CPU")
-    }
-}
-
 //! what the tiny bin's forms keep for the compares after its block: the form whose cells run, the q8 mint's jfk text (the
 //! q8_0 bin's reference), the q8 gate's two transcriptions, the post-norm seat's rows
 struct private TinyKept {
@@ -954,11 +947,10 @@ def private ln_post_cpu_leg(tt : T?; m : AsrModel; var k : LnPostKept) {
         let samples <- asr_samples(tt, "jfk.wav")
         return if (empty(samples))
         with_dasllama_jobque_() {
-            with_gpu_knobs() {
+            with_cpu_home_() {
                 var inscope win <- jfk_window(m.whisper, samples)
                 var inscope es <- make_encoder_state(m.whisper.enc)
-                set_metal_tower(false)
-                tt |> success(!audio_encode_blocks_ln_post(m.whisper.enc, es, win), "tower off: the seat declines and the CPU owes the post-norm")
+                tt |> success(!audio_encode_blocks_ln_post(m.whisper.enc, es, win), "the CPU home: the seat declines and the CPU owes the post-norm")
                 k.raw := es.x   // the blocks' rows before the post-norm: the control's reference
                 whisper_encode(m.whisper.enc, es, win)
                 k.cpu := es.xb
@@ -981,17 +973,14 @@ def private ln_post_dev_leg(tt : T?; md : AsrModel; var k : LnPostKept) {
         let samples <- asr_samples(tt, "jfk.wav")
         return if (empty(samples))
         with_dasllama_jobque_() {
-            with_gpu_knobs() {
-                var inscope win <- jfk_window(md.whisper, samples)
-                set_metal_tower(true)
-                var inscope esd <- make_encoder_state(md.whisper.enc)
-                let s0 = metal_tower_stats()
-                tt |> success(audio_encode_blocks_ln_post(md.whisper.enc, esd, win), "tower on: the seat served the blocks and the post-norm")
-                tt |> equal(metal_tower_stats().encodes - s0.encodes, 1l, "one device encode")
-                k.normed := esd.xb
-                audio_encode_blocks(md.whisper.enc, esd, win)
-                k.blocks := esd.x
-            }
+            var inscope win <- jfk_window(md.whisper, samples)
+            var inscope esd <- make_encoder_state(md.whisper.enc)
+            let s0 = metal_tower_stats()
+            tt |> success(audio_encode_blocks_ln_post(md.whisper.enc, esd, win), "tower on: the seat served the blocks and the post-norm")
+            tt |> equal(metal_tower_stats().encodes - s0.encodes, 1l, "one device encode")
+            k.normed := esd.xb
+            audio_encode_blocks(md.whisper.enc, esd, win)
+            k.blocks := esd.x
         }
         metal_tower_shutdown()
     }
@@ -1030,8 +1019,6 @@ def private wdec_lifetime_cell(tt : T?; body : block<(m : AsrModel; var s : AsrS
         own_load("drops the model before its last step: the device model is swept between two transcriptions of one session")
         let model_path = path_join(whisper_dir(), "ggml-tiny.bin")
         jfk_twin_cell(tt, model_path, true, TowerFamily.whisper) $(samples) {
-            set_serving_gpu_tower(true, TowerFamily.whisper)
-            set_gpu_wdec(true)
             var inscope stg <- whisper_stage(model_path, whisper_stage_key("q8@dev"))
             var inscope m <- whisper_form(model_path, "q8@dev", stg)
             with_dasllama_jobque_() {
@@ -1079,9 +1066,7 @@ def private q8_gate_leg(t : T?; m : AsrModel; var k : TinyKept) {
     return if (!jit_only(t))
     let samples <- asr_samples(t, "jfk.wav")
     return if (empty(samples))
-    with_gpu_knobs() {
-        set_every_gpu_tower(false)
-        set_every_gpu_wdec(false)
+    with_cpu_home_() {
         with_dasllama_jobque_() {
             if (k.form == "image_q8") {
                 t |> equal(m.whisper.enc.q8, whisper_tower_serves_q8(), "the default load takes the lane whisper_tower_serves_q8 picks unpinned")
@@ -1131,8 +1116,6 @@ def test_whisper_tower_fp32_knob(t : T?) {
             metal_wdec_shutdown()       // every driver the encode rides rebuilds under the pin
             metal_prefill_shutdown()    // the attention trio's crown flags cache at prefill init
         }
-        let knobs_was = gpu_knobs()
-        set_serving_gpu_tower(true, TowerFamily.whisper)   // the loads' flavor pick reads the tower knob
         set_asr_fp32(false)   // a leaked whole-model pin would put the decoder on f32 too
         set_asr_tower_fp32(true)
         var inscope mm <- load_asr_model(model_path)
@@ -1167,7 +1150,6 @@ def test_whisper_tower_fp32_knob(t : T?) {
             }
             t |> success(mismatches == 0, "q8-default/mixed token-identical ({mismatches}/{total} flips)")
         }
-        set_gpu_knobs(knobs_was)
         unpin_metal_tensor_crowns()
         set_metal_tensor_crowns(prev_crowns)
         static_if (typeinfo builtin_module_exists(das_metal)) {
@@ -1247,14 +1229,6 @@ def test_whisper_crowned_word_level(t : T?) {
             // garbled kernel on the mixed lane's route does not. Per-VARIANT dispatch
             // witnesses (kcov row asserts) are followup 60's stronger form - tiny's hs=64
             // attention may not take the tensor QK route at all
-            let tower_was = metal_tower_knob()
-            let wdec_was = metal_wdec_knob()
-            let small_was = metal_wdec_small_cpu()
-            let step_was = get_metal_wdec_step()
-            set_metal_tower(true)
-            set_metal_wdec(true)
-            set_metal_wdec_step(true)
-            set_metal_wdec_small_cpu(false)   // the crowned step on the device: tiny's default bake runs it on the CPU
             let prev_crowns = get_metal_tensor_crowns()
             pin_metal_tensor_crowns("attn_qkmm,mulmm_bf16,mulmm_q8,gemmb_q8,gemmb_sk_q8,gemm64b_q8,kq_mulmm_k4,kq_mulmm_k5,kq_mulmm_k6")
             metal_tower_shutdown()
@@ -1300,10 +1274,6 @@ def test_whisper_crowned_word_level(t : T?) {
             metal_tower_shutdown()
             metal_wdec_shutdown()
             metal_prefill_shutdown()
-            set_metal_tower(tower_was)
-            set_metal_wdec(wdec_was)
-            set_metal_wdec_step(step_was)
-            set_metal_wdec_small_cpu(small_was)
             delete m
             delete mm
         } else {
@@ -1368,16 +1338,7 @@ def private q3omni_form(path, form : string) : AsrModel {
     if (form != "image_asr") {
         panic("the Qwen3-Omni tests: '{form}' names no form - the pair loads through the facade alone")
     }
-    let planes = host_planes_pin()
-    set_host_planes(true)   //! its cell rides the f32 K/V CPU rail: a load onto a discrete home keeps no plane on the host
-    var inscope m = AsrModel()
-    with_put_back($ {
-        restore_host_planes(planes)
-    }) {
-        delete m
-        m <- load_asr_model(path_join(models_dir(), "Qwen3-Omni-30B-A3B-Instruct-Q8_0.gguf"), path)
-    }
-    return <- m
+    return <- load_asr_model(path_join(models_dir(), "Qwen3-Omni-30B-A3B-Instruct-Q8_0.gguf"), path)
 }
 
 // The Qwen3-Omni-30B pair: the mmproj's block, whose one form is the facade's load with the thinker - the qwen3omni-30b category run's alone.
@@ -1391,8 +1352,55 @@ def test_qwen3omni_pair(t : T?) {
     }
 }
 
+[test(description = "A q8 whisper image keeps its tied token table once: a GPU home's image whose home registered no token-table reader refuses by name (the image has no other copy to look its rows up in), the registered home's image and every CPU image or f32 decoder take their rows, and a Metal build registers the Metal reader")]
+def test_whisper_te_rows_refusal(t : T?) {
+    t |> run("the token-table reader gate") @(t : T?) {
+        for (home in [TowerDev.metal, TowerDev.vulkan, TowerDev.cuda]) {
+            var w = WhisperModel(dq8 = true)
+            w.enc.dev_backend = home
+            let why = whisper_te_rows_refusal(w)
+            t |> equal(empty(why), home == whisper_te_rows_home(), "the {home} image takes its rows only where its home registered the reader: '{why}'")
+            t |> success(empty(why) || find(why, "{tower_dev_home_name(home)} image") >= 0, "the refusal names the home: '{why}'")
+            w.dq8 = false
+            t |> equal(whisper_te_rows_refusal(w), "", "the control - an f32 decoder's rows are its own table's on the {home} image")
+        }
+        t |> equal(whisper_te_rows_refusal(WhisperModel(dq8 = true)), "", "the CPU image reads its rows off dqblob")
+        static_if (typeinfo builtin_module_exists(das_metal)) {
+            t |> equal(whisper_te_rows_home(), TowerDev.metal, "a Metal build registers the Metal reader")
+        }
+    }
+}
+
 // Whisper tiny, one block, and the q8_0 bin of the same model after it.
-[test(description = "ggml-tiny.bin loads once a form. The facade's load sniffs it as whisper and its caps report exactly the 99 languages ending before yue, translate and segment timestamps, no streaming or prompt, an auto session deferring language detection. The exact load yields whisper tiny's hyperparameters (51865 vocab, 384 wide, 4 layers, 99 languages), its special token ids, the tanh-LUT GELU flag and known vocab strings, and greedy on jfk.wav emits whisper-cli's 26 token ids, one 0-10.5 s segment and its exact text, two-chunk feed+flush and an auto session that detects English landing on the same text, avg_logprob in (-1, 0). With GPU towers off the default q8 load and the knob-pinned fp32 load transcribe jfk token-identical, same segment count and text. The Metal tower's blocks-with-post-norm seat serves one device encode whose normed rows are the CPU post-norm of its own block rows within 1e-4 relative, while the un-normed rows miss by over 0.1. On the discrete GPU home the q8 lane reads jfk with the CPU q8 lane's text while counters prove each side ran where claimed, encoder rows hold the twin bar with a poison control, the f32 decoder and a bad alignment decline, and the exact encoder's lane is served within its bar. A whisper.cpp ggml-tiny-q8_0.bin loads with its Q8_0 tensors read as scale times quants and transcribes jfk to exactly the text the f16 tiny bin produces")]
+[test(description = "ggml-tiny.bin asked with an f32 decoder (the exact encoder beside it) on a GPU home whose whisper flavor serves that encoder fails the load naming the home and the decoder - a GPU home's decoder serves the q8 one alone, never the CPU image in its place; on the CPU home the same load serves its f32 decoder (the control)")]
+def test_whisper_f32_decoder_refused(t : T?) {
+    own_load("the refusal is the load itself: the asked GPU home fails it, the CPU home's control loads it")
+    let path = path_join(whisper_dir(), "ggml-tiny.bin")
+    return if (!jit_model_available(t, path))
+    if (!serving_tower_device_up(TowerFamily.whisper)) {
+        t |> skip("no GPU home serves whisper's tower on this box")
+        return
+    }
+    let dlim = path_join(test_temp_dir(), "whisper_f32_decoder.dlim")
+    var why = "no panic"
+    with_image_destination(dlim) {
+        try {
+            var inscope w <- load_whisper_model(path, false, false)
+        } recover {
+            why = this_context().last_exception |> rtrim
+        }
+    }
+    t |> success(find(why, "was asked with an f32 decoder - a GPU home's decoder serves the q8 one alone") >= 0, "the refusal: '{why}'")
+    with_cpu_home_() {
+        with_image_destination(dlim) {
+            var inscope c <- load_whisper_model(path, false, false)
+            t |> success(!c.dq8, "the control: the CPU home loads the f32 decoder")
+        }
+    }
+    remove(dlim)
+}
+
+[test(description = "ggml-tiny.bin loads once a form. The facade's load sniffs it as whisper and its caps report exactly the 99 languages ending before yue, translate and segment timestamps, no streaming or prompt, an auto session deferring language detection. The exact load yields whisper tiny's hyperparameters (51865 vocab, 384 wide, 4 layers, 99 languages), its special token ids, the tanh-LUT GELU flag and known vocab strings, and greedy on jfk.wav emits whisper-cli's 26 token ids, one 0-10.5 s segment and its exact text, two-chunk feed+flush and an auto session that detects English landing on the same text, avg_logprob in (-1, 0). With GPU towers off the default q8 load and the knob-pinned fp32 load transcribe jfk token-identical, same segment count and text. The Metal tower's blocks-with-post-norm seat serves one device encode whose normed rows are the CPU post-norm of its own block rows within 1e-4 relative, while the un-normed rows miss by over 0.1. On the discrete GPU home the q8 lane reads jfk with the CPU q8 lane's text while counters prove each side ran where claimed, encoder rows hold the twin bar with a poison control, a bad alignment declines, and the exact encoder's lane is served within its bar. A whisper.cpp ggml-tiny-q8_0.bin loads with its Q8_0 tensors read as scale times quants and transcribes jfk to exactly the text the f16 tiny bin produces")]
 def test_whisper_tiny(t : T?) {
     var inscope kept = TinyKept()
     var inscope twin = WhisperTwin(name = TINY, half = 2l)
@@ -1402,37 +1410,36 @@ def test_whisper_tiny(t : T?) {
     var inscope forms <- ["image", "image_f32", "image_q8", "q8"]
     add_served_forms(t, forms, TINY, ["f32", "mixed@dev"], either_why(metal_build_why(), twin_why))
     add_served_forms(t, forms, TINY, ["mixed_z2@dev", "q8@dev", "q8_z2@dev", "mixed"], twin_why)
-    if (metal_on && jit_enabled()) {   //! the kernel census's second Metal bake
-        add_served_forms(t, forms, TINY, ["mixed@dev+{DEV_STEP}"], arm_why("coverage"))
-    }
     let ran = with_model_once_at(t, "audio", "ggml-tiny.bin", forms, whisper_dir(), @@whisper_stage_key, @@whisper_stage, @@whisper_form) $(var m; form) {
-        whisper_form_is(t, TINY, form, m)
-        kept.form = form
-        twin.form = form
-        if (form == "image") {
-            tower_cell(t, "load_asr_model sniffs the bin + caps report whisper honestly", m, @@test_asr_surface)
-        } elif (form == "image_f32") {
-            tower_cell(t, "tiny bin: hparams, special ids, vocab (needs ggml-tiny.bin)", m.whisper, @@test_whisper_loader)
-            tower_cell(t, "tiny greedy on jfk.wav is token-for-token with whisper-cli", m.whisper, @@test_whisper_transcribe_oracle)
-            tower_cell(t, "tiny on jfk under the facade's fp32 pin, the q8 gate's exact leg", m, kept, @@q8_gate_leg)
-        } elif (form == "image_q8") {
-            tower_cell(t, "tiny on jfk on the facade's default load, the q8 gate's q8 leg", m, kept, @@q8_gate_leg)
-        } else {
-            if (form == "q8") {
-                tower_cell(t, "{TINY}: jfk off the q8 mint, the q8_0 bin's reference text", m, kept, @@q8_bin_text_leg)
-            }
-            if (metal_on && form == "f32") {
-                tower_cell(t, "{TINY}: the post-norm seat's CPU leg", m, kept.ln, @@ln_post_cpu_leg)
-            } elif (metal_on && form == "mixed@dev") {
-                tower_cell(t, "{TINY}: the post-norm seat's device leg", m, kept.ln, @@ln_post_dev_leg)
-            }
-            if (metal_on && (form == "mixed@dev" || form == "mixed@dev+{DEV_STEP}")) {
-                coverage_tower_whisper_metal(t,
-                    "{TINY}: the kernel census's jfk on the {form} form's Metal bake",
-                    m.whisper)
-            }
-            if (twin_on) {
-                tower_cell(t, "{TINY}: the discrete twin, the {form} form's legs", m, twin, @@whisper_twin_leg)
+        with_image_home(m.whisper.enc.dev_backend) {
+            whisper_form_is(t, TINY, form, m)
+            kept.form = form
+            twin.form = form
+            if (form == "image") {
+                tower_cell(t, "load_asr_model sniffs the bin + caps report whisper honestly", m, @@test_asr_surface)
+            } elif (form == "image_f32") {
+                tower_cell(t, "tiny bin: hparams, special ids, vocab (needs ggml-tiny.bin)", m.whisper, @@test_whisper_loader)
+                tower_cell(t, "tiny greedy on jfk.wav is token-for-token with whisper-cli", m.whisper, @@test_whisper_transcribe_oracle)
+                tower_cell(t, "tiny on jfk under the facade's fp32 pin, the q8 gate's exact leg", m, kept, @@q8_gate_leg)
+            } elif (form == "image_q8") {
+                tower_cell(t, "tiny on jfk on the facade's default load, the q8 gate's q8 leg", m, kept, @@q8_gate_leg)
+            } else {
+                if (form == "q8") {
+                    tower_cell(t, "{TINY}: jfk off the q8 mint, the q8_0 bin's reference text", m, kept, @@q8_bin_text_leg)
+                }
+                if (metal_on && form == "f32") {
+                    tower_cell(t, "{TINY}: the post-norm seat's CPU leg", m, kept.ln, @@ln_post_cpu_leg)
+                } elif (metal_on && form == "mixed@dev") {
+                    tower_cell(t, "{TINY}: the post-norm seat's device leg", m, kept.ln, @@ln_post_dev_leg)
+                }
+                if (metal_on && form == "mixed@dev") {
+                    coverage_tower_whisper_metal(t,
+                        "{TINY}: the kernel census's jfk on the {form} form's Metal bake",
+                        m.whisper)
+                }
+                if (twin_on) {
+                    tower_cell(t, "{TINY}: the discrete twin, the {form} form's legs", m, twin, @@whisper_twin_leg)
+                }
             }
         }
     }
@@ -1449,8 +1456,10 @@ def test_whisper_tiny(t : T?) {
         gpu_tower_shutdown(TowerFamily.whisper)
     }
     with_model_once_at(t, "audio", "ggml-tiny-q8_0.bin", ["q8"], whisper_dir(), @@whisper_stage_key, @@whisper_stage, @@whisper_form) $(var m8; form8) {
-        whisper_form_is(t, TINY_Q8_0, form8, m8)
-        tower_cell(t, "{TINY_Q8_0}: a q8_0 bin loads and reads jfk as the f16 bin does", m8, kept, @@test_whisper_q8_0_file)
+        with_image_home(m8.whisper.enc.dev_backend) {
+            whisper_form_is(t, TINY_Q8_0, form8, m8)
+            tower_cell(t, "{TINY_Q8_0}: a q8_0 bin loads and reads jfk as the f16 bin does", m8, kept, @@test_whisper_q8_0_file)
+        }
     }
 }
 
@@ -1471,8 +1480,7 @@ def private turbo_metal_cpu_leg(tt : T?; m : AsrModel; var k : TurboMetalKept) {
         let samples <- asr_samples(tt, "jfk.wav")
         return if (empty(samples))
         with_dasllama_jobque_() {
-            with_gpu_knobs() {
-                set_metal_tower(false)
+            with_cpu_home_() {
                 k.cpu = segs_text(transcribe_segs(m, samples))
             }
         }
@@ -1489,15 +1497,12 @@ def private turbo_metal_dev_leg(tt : T?; md : AsrModel; var k : TurboMetalKept) 
         let samples <- asr_samples(tt, "jfk.wav")
         return if (empty(samples))
         with_dasllama_jobque_() {
-            with_gpu_knobs() {
-                set_metal_tower(true)
-                let s3 = metal_tower_stats()
-                k.gpu = segs_text(transcribe_segs(md, samples))
-                let s4 = metal_tower_stats()
-                tt |> equal(s4.encodes - s3.encodes, 1l, "large: one GPU chunk")
-                tt |> equal(s4.blocks - s3.blocks, 32l, "large: blocks delta = n_layer (32)")
-                tt |> equal(s4.convs - s3.convs, 1l, "large: the conv frontend served on the GPU")
-            }
+            let s3 = metal_tower_stats()
+            k.gpu = segs_text(transcribe_segs(md, samples))
+            let s4 = metal_tower_stats()
+            tt |> equal(s4.encodes - s3.encodes, 1l, "large: one GPU chunk")
+            tt |> equal(s4.blocks - s3.blocks, 32l, "large: blocks delta = n_layer (32)")
+            tt |> equal(s4.convs - s3.convs, 1l, "large: the conv frontend served on the GPU")
         }
         k.legs++
     }
@@ -1521,7 +1526,7 @@ def private test_turbo_metal_tower(tt : T?; k : TurboMetalKept) {
 
 // Whisper large-v3-turbo, one block: the discrete twin's forms and
 // the Metal tower's exact lane.
-[test(description = "ggml-large-v3-turbo.bin loads once a form: on the discrete GPU home turbo's q8 lane reads jfk with the CPU q8 lane's text while counters prove each side ran where claimed; encoder rows hold the twin bar with a poison control, the f32 decoder and a bad alignment decline, and the exact encoder's lane is served on the device within its bar with a poison control, both exact lanes reading the same text. On the Metal tower the exact lane's 32 blocks and conv front serve jfk in one device encode and transcribe it exactly as the CPU image does")]
+[test(description = "ggml-large-v3-turbo.bin loads once a form: on the discrete GPU home turbo's q8 lane reads jfk with the CPU q8 lane's text while counters prove each side ran where claimed; encoder rows hold the twin bar with a poison control, a bad alignment declines, and the exact encoder's lane is served on the device within its bar with a poison control, both exact lanes reading the same text. On the Metal tower the exact lane's 32 blocks and conv front serve jfk in one device encode and transcribe it exactly as the CPU image does")]
 def test_whisper_turbo(t : T?) {
     var inscope twin = WhisperTwin(name = TURBO, half = 16l)
     var inscope metal = TurboMetalKept()
@@ -1536,18 +1541,20 @@ def test_whisper_turbo(t : T?) {
     add_served_forms(t, forms, TURBO, ["mixed@dev"], either)
     add_served_forms(t, forms, TURBO, ["mixed_z16@dev"], twin_why)
     let ran = with_model_once_at(t, "audio", "ggml-large-v3-turbo.bin", forms, whisper_dir(), @@whisper_stage_key, @@whisper_stage, @@whisper_form) $(var m; form) {
-        whisper_form_is(t, TURBO, form, m)
-        twin.form = form
-        if (metal_on && form == "mixed") {
-            tower_cell(t, "{TURBO}: the Metal tower's exact lane, the CPU leg", m, metal,
-                @@turbo_metal_cpu_leg)
-        } elif (metal_on && form == "mixed@dev") {
-            tower_cell(t, "{TURBO}: the Metal tower's exact lane, the device leg", m, metal,
-                @@turbo_metal_dev_leg)
-        }
-        if (twin_on) {
-            tower_cell(t, "{TURBO}: the discrete twin, the {form} form's legs", m, twin,
-                @@whisper_twin_leg)
+        with_image_home(m.whisper.enc.dev_backend) {
+            whisper_form_is(t, TURBO, form, m)
+            twin.form = form
+            if (metal_on && form == "mixed") {
+                tower_cell(t, "{TURBO}: the Metal tower's exact lane, the CPU leg", m, metal,
+                    @@turbo_metal_cpu_leg)
+            } elif (metal_on && form == "mixed@dev") {
+                tower_cell(t, "{TURBO}: the Metal tower's exact lane, the device leg", m, metal,
+                    @@turbo_metal_dev_leg)
+            }
+            if (twin_on) {
+                tower_cell(t, "{TURBO}: the discrete twin, the {form} form's legs", m, twin,
+                    @@whisper_twin_leg)
+            }
         }
     }
     if (ran && metal_on) {

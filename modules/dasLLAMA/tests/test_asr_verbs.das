@@ -488,7 +488,7 @@ def test_tower_kq_source_conversion(t : T?) {
         let cpu = Qwen3aFlavor(backend = TowerDev.none, serves = @@serves_every_lane)
         t |> equal(tower_dev_flavor_announced(cpu, true, q4k, "qwen3a"), TowerDev.none, "no driver registered: the CPU image")
         var pinned = TowerDev.cuda
-        with_cpu_flavor() ${
+        with_cpu_home_() ${
             pinned = tower_dev_flavor_announced(cuda, true, q4k, "qwen3a")
         }
         t |> equal(pinned, TowerDev.none, "the CPU flavor pin: the CPU image")

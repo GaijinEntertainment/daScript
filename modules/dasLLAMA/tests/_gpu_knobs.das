@@ -1,8 +1,6 @@
-// The GPU driver knobs the tests pin and put back - the tower knob and the ASR-decoder knob of whichever of the Metal, Vulkan
-// and CUDA drivers this build carries - one record the TTS rail, the tower twins and the audio and vision cells capture and
-// restore; and the tower families' routing: a cell names its family, and the helpers answer from the home that family's seats
-// serve on - the CUDA home's under the CUDA ask for the vision families and the rows of `CUDA_AUDIO_FAMILIES` turned on, else
-// the Vulkan home's (Metal's on a das_metal build).
+// The tower families' routing the tests read: a cell names its family, and the helpers answer from the home that family's
+// seats serve on - the CUDA home's under the CUDA ask for the vision families and the rows of `CUDA_AUDIO_FAMILIES` turned on,
+// else the Vulkan home's (Metal's on a das_metal build); and the CPU home a cell's CPU turn runs under (`with_cpu_home_`).
 
 options gen2
 options _dasllama_internal = true
@@ -10,10 +8,9 @@ options _dasllama_internal = true
 module _gpu_knobs shared public
 
 require dasllama/dasllama_lint public
-require daslib/defer
 require dasllama/dasllama_tower public   // TowerDev
+require dasllama/dasllama_tower_image public   // with_cpu_home_: the CPU home's loads and encodes
 require ?das_metal dasllama/dasllama_metal_tower
-require ?das_metal dasllama/dasllama_metal_asr_dec
 require ?vulkan dasllama/dasllama_vulkan_tower
 require ?vulkan dasllama/dasllama_vulkan_asr_dec
 require ?vulkan dasllama/dasllama_vulkan_common   // vulkan_tower_tiles_on: the device-up box fact
@@ -21,7 +18,7 @@ require ?cuda dasllama/dasllama_cuda_tower   // the vision seats under the CUDA 
 require ?cuda dasllama/dasllama_cuda_tower_g4a   // cuda_tower_vad_stats: the VAD's counters on the CUDA home
 require ?cuda dasllama/dasllama_cuda_tower_fc   // set_cuda_gigaam_exact_lane: GigaAM's lane knob on the CUDA home
 require ?cuda dasllama/dasllama_cuda_asr_dec_fc   // cuda_ctc_stats: the CTC head on the CUDA home
-require ?cuda dasllama/dasllama_cuda_asr_dec   // cuda_wdec_stats, set_cuda_wdec: the whisper decoder on the CUDA home
+require ?cuda dasllama/dasllama_cuda_asr_dec   // cuda_wdec_stats: the whisper decoder on the CUDA home
 require dasllama/dasllama_gpu_tier   // gpu_want_cuda: the home the tier holds
 
 //! the tower families a cell names its seats by: every vision family and the TTS seats (their seats follow the GPU home), and
@@ -52,16 +49,6 @@ let CUDA_AUDIO_FAMILIES <- {
     TowerFamily.vad => true
 }
 
-//! Every GPU knob, as a cell found them: false for a driver the build omits.
-struct GpuKnobs {
-    metal_tower : bool
-    metal_wdec : bool
-    vulkan_tower : bool
-    vulkan_wdec : bool
-    cuda_tower : bool
-    cuda_wdec : bool
-}
-
 //! the CUDA home holds the tier on a build that carries it (DASLLAMA_CUDA=1 or `set_gpu_home("cuda")`)
 def cuda_tower_asked() : bool {
     static_if (typeinfo builtin_module_exists(cuda)) {
@@ -75,101 +62,22 @@ def cuda_tower_asked() : bool {
 def tower_family_cuda(fam : TowerFamily) : bool
     => cuda_tower_asked() && (fam == TowerFamily.vision || fam == TowerFamily.tts || (CUDA_AUDIO_FAMILIES?[fam] ?? false))
 
-def gpu_knobs() : GpuKnobs {
-    var k = GpuKnobs()
-    static_if (typeinfo builtin_module_exists(das_metal)) {
-        k.metal_tower = metal_tower_knob()
-        k.metal_wdec = metal_wdec_knob()
-    }
-    static_if (typeinfo builtin_module_exists(vulkan)) {
-        k.vulkan_tower = vulkan_tower_on()
-        k.vulkan_wdec = vulkan_wdec_on()
-    }
-    static_if (typeinfo builtin_module_exists(cuda)) {
-        k.cuda_tower = cuda_tower_on()
-        k.cuda_wdec = cuda_wdec_on()
-    }
-    return k
-}
-
-[unused_argument(k)]
-def set_gpu_knobs(k : GpuKnobs) {
-    static_if (typeinfo builtin_module_exists(das_metal)) {
-        set_metal_tower(k.metal_tower)
-        set_metal_wdec(k.metal_wdec)
-    }
-    static_if (typeinfo builtin_module_exists(vulkan)) {
-        set_vulkan_tower(k.vulkan_tower)
-        set_vulkan_wdec(k.vulkan_wdec)
-    }
-    static_if (typeinfo builtin_module_exists(cuda)) {
-        set_cuda_tower(k.cuda_tower)
-        set_cuda_wdec(k.cuda_wdec)
-    }
-}
-
-//! `body` with every GPU knob put back as it found them, however `body` leaves
-def with_gpu_knobs(body : block<() : void>) {
-    let k = gpu_knobs()
-    defer() {
-        set_gpu_knobs(k)
-    }
-    invoke(body)
-}
-
-//! the CPU-lane claims pin every GPU tower driver off (a hook that serves silently stops the cell measuring the CPU chain)
-[unused_argument(on)]
-def set_every_gpu_tower(on : bool) {
-    static_if (typeinfo builtin_module_exists(das_metal)) {
-        set_metal_tower(on)
-    }
-    static_if (typeinfo builtin_module_exists(vulkan)) {
-        set_vulkan_tower(on)
-    }
-    static_if (typeinfo builtin_module_exists(cuda)) {
-        set_cuda_tower(on)
-    }
-}
-
-//! the CPU-decoder claims pin every whisper ASR-decoder driver off
-[unused_argument(on)]
-def set_every_gpu_wdec(on : bool) {
-    static_if (typeinfo builtin_module_exists(das_metal)) {
-        set_metal_wdec(on)
-    }
-    static_if (typeinfo builtin_module_exists(vulkan)) {
-        set_vulkan_wdec(on)
-    }
-    static_if (typeinfo builtin_module_exists(cuda)) {
-        set_cuda_wdec(on)
-    }
-}
-
-//! the tower knob of the home family `fam`'s seats serve on: Metal's with das_metal, else CUDA's for a CUDA-home family, else Vulkan's
-[unused_argument(on, fam)]
-def set_serving_gpu_tower(on : bool; fam : TowerFamily) {
-    static_if (typeinfo builtin_module_exists(das_metal)) {
-        set_metal_tower(on)
+//! a form's cells in the home its image `dev` is: a CPU image's on the CPU home in their own turn (`with_cpu_home_`), never
+//! under a GPU home's ask, a GPU image's under the ask the block runs in
+def with_image_home(dev : TowerDev; body : block<() : void>) {
+    if (dev == TowerDev.none) {
+        with_cpu_home_(body)
     } else {
-        static_if (typeinfo builtin_module_exists(cuda)) {
-            if (tower_family_cuda(fam)) {
-                set_cuda_tower(on)
-                return
-            }
-        }
-        static_if (typeinfo builtin_module_exists(vulkan)) {
-            set_vulkan_tower(on)
-        }
+        invoke(body)
     }
 }
 
-//! the tower knob of the home family `fam`'s seats serve on (`set_serving_gpu_tower`'s getter); false with no driver
-def serving_gpu_tower(fam : TowerFamily) : bool {
-    let k = gpu_knobs()
-    static_if (typeinfo builtin_module_exists(das_metal)) {
-        return k.metal_tower
+//! `body` on the CPU home (`with_cpu_home_`) where `cpu`, else on the GPU home the run asks
+def with_tower_home(cpu : bool; body : block<() : void>) {
+    if (cpu) {
+        with_cpu_home_(body)
     } else {
-        return tower_family_cuda(fam) ? k.cuda_tower : k.vulkan_tower
+        invoke(body)
     }
 }
 
@@ -352,20 +260,6 @@ def set_gpu_gigaam_exact_lane(on : bool) : bool {
         return set_vulkan_gigaam_exact_lane(on)
     } else {
         return false
-    }
-}
-
-//! the whisper decoder's device knob on whisper's home
-[unused_argument(on)]
-def set_gpu_wdec(on : bool) {
-    static_if (typeinfo builtin_module_exists(cuda)) {
-        if (tower_family_cuda(TowerFamily.whisper)) {
-            set_cuda_wdec(on)
-            return
-        }
-    }
-    static_if (typeinfo builtin_module_exists(vulkan)) {
-        set_vulkan_wdec(on)
     }
 }
 

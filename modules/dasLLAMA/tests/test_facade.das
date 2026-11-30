@@ -20,6 +20,7 @@ require daslib/strings_boost
 require strings
 require daslib/env_registry
 require _model_tier   // llama2c_dir
+require _model_form   // own_load: the default-mode cell's own load
 require _facade_cells   // facade_model_cell: the model facade's cell on a loaded Qwen2.5-0.5B
 require _daslang_argv   // daslang_argv: the exe build leaves out the modules this run leaves out
 require _compares   // full_suite_only: the exe smoke's two builds run in the full suite alone
@@ -235,6 +236,28 @@ def test_pp_rows_capacity(t : T?) {
 def private self_daslang() : string {
     let argv <- get_command_line_arguments()
     return find(to_generic_path(argv[0]), "/") < 0 ? argv[0] : get_full_file_name(normalize(argv[0]))
+}
+
+[test(description = "The facade load with no mode loads SmolLM2 in q8, the mode every home serves: on the CPU home, and under a required Metal mode as the served Metal image")]
+def test_load_model_default_is_q8(t : T?) {
+    own_load("the default-mode facade load is the assertion")
+    let path = path_join(models_dir(), "SmolLM2-135M-Instruct-Q8_0.gguf")
+    return if (!model_available(t, path))
+    if (moe_gpu_bake_tag() != "" || get_metal_mode() != MetalMode.off) {
+        t |> skip("the CPU and Metal homes' loads: a GPU home is armed")
+        return
+    }
+    var m <- load_model(path)
+    t |> equal(int(m.quant), int(QuantMode.q8), "the CPU home's default-mode load is q8")
+    delete m
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        let prior = get_metal_mode()
+        set_metal_mode(MetalMode.required)
+        var g <- load_model(path)
+        t |> success(g.quant == QuantMode.q8 && g.metal_blob, "under a required Metal mode the default-mode load serves the Metal image")
+        delete g
+        set_metal_mode(prior)
+    }
 }
 
 //! `build_says` is the line the build must announce, `build_never` the one it must not (the form a dropped or a leaked flag would take)

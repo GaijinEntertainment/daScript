@@ -6,7 +6,6 @@ options _dasllama_internal = true
 require dastest/testing_boost public
 require ../benchmarks/lcpp_bench.das   // parity_check — the board pregate's verdict, driven with a controlled spec
 require ../performance/model_specs.das   // spec_by_file — the table rows the pregate binds
-require dasllama/dasllama_common       // get_kquant_native — the mode the kq arm must restore
 require dasllama/dasllama_image   // load_model_uncached: the product's load with no image
 require daslib/fio
 require _model_tier                    // models_dir + model_available (presence/size gate)
@@ -15,7 +14,7 @@ require _model_form                   // own_load: each cell declares the load i
 
 // The board parity pregate (lcpp_bench --parity), fed a controlled spec: the real fixture
 // passes, a deliberately wrong fixture fails, an evidence-less spec is refused, the text-form
-// prompt encodes through the tokenizer, the kq-native load arm engages, and a `prefix_bar`
+// prompt encodes through the tokenizer, a K-quant row reproduces on its native planes, and a `prefix_bar`
 // fixture holds as a half-span prefix. Small carriers
 // only; every arm skips honestly when its model is absent. Requires the bench by relative
 // path (like test_tok_seed), so it pays the bench's full engine compile.
@@ -94,18 +93,15 @@ def test_parity_pregate_text_form(t : T?) {
     }
 }
 
-[test(description = "The Qwen3-4B Q4_K_M row's kq-native load reproduces its pinned continuation under `parity_check`, and the pregate restores the kquant-native mode it flipped")]
-def test_parity_pregate_kq_native(t : T?) {
+[test(description = "The Qwen3-4B Q4_K_M row, served on its native K-quant planes, reproduces its pinned continuation under `parity_check`")]
+def test_parity_pregate_kquant_row(t : T?) {
     own_load("loads it through a bench or tool: lcpp_bench's `parity_check`, the board pregate, a bench the model's block file must not compile")
-    t |> run("a kq_native fixture loads native K-quant planes and reproduces") @(t : T?) {
+    t |> run("a K-quant row reproduces on its native planes") @(t : T?) {
         return if (!jit_only(t))
         var inscope spec <- spec_by_file("Qwen3-4B-Instruct-2507-Q4_K_M.gguf")
         let path = path_join(models_dir(), spec.file)
         if (!model_available(t, path)) return
-        t |> success(spec.parity.kq_native, "the Q4_K_M row declares the kq-native arm")
-        let before = get_kquant_native()
-        t |> success(parity_check(path, spec), "the kq-native load reproduces the pinned continuation")
-        t |> equal(get_kquant_native(), before, "the pregate restores the kq-native mode it flipped")
+        t |> success(parity_check(path, spec), "the native K-quant load reproduces the pinned continuation")
     }
 }
 

@@ -9,7 +9,6 @@ require dastest/testing_boost public
 require dasllama/dasllama   // the public facade - engine + arch registrations (incl. forward_mtp / generate_mtp_greedy)
 require dasllama/dasllama_math   // parallel_argmax (engine-level, not re-exported by the facade)
 require dasllama/dasllama_gpu_resident
-require dasllama/dasllama_gpu_tier   // moe_gpu_tier_installed: the depth cell is the CPU rails' claim
 require dasllama/dasllama_kv_dtype   // kv_row_bytes / kv_layer_kbase: the head's K row the seam writes
 require daslib/jobque_boost
 require daslib/linq
@@ -20,7 +19,7 @@ require _override_probes   // decode_declines: the fake override's step
 require _resident_feed   // head_k_row_bytes
 
 // MTP/NextN self-speculative decode's CPU cells on the qwen35-family Qwen3.5-0.8B-MTP file, on the CPU forms its block in
-// `test_gpu_resident_hybrid.das` loads (`mtp_cpu_cells` on the q8 form, `mtp_q4_0_cell` on the q4_0 form), the Flash-Next
+// `test_gpu_resident_hybrid.das` loads (`mtp_cpu_cells` on the q8 form), the Flash-Next
 // carrier's invariance cell on the head-pinned CPU form of its block in `test_gpu_resident_hc.das`, and the invariance pair
 // `test_dflash_drafter.das`'s large -MTP- carriers run. The -MTP- file ships one extra trunk-shaped draft block at layer index
 // n_layers plus nextn.{eh_proj,enorm,hnorm,...}. Three layers of gate:
@@ -181,14 +180,10 @@ def private mtp_output_invariance_cell(t : T?; tr : Model) {
     }
 }
 
-//! On the CPU rails the k-deep MTP round at depths 2, 3 (forced rejects) and 4 decodes the plain stream token for token, and depth 4 drafts and accepts more than depth 1 over the same 48 tokens, a rerun of depth 1 being the control
+//! On the CPU home's form (its own load, on every box) the k-deep MTP round at depths 2, 3 (forced rejects) and 4 decodes the plain stream token for token, and depth 4 drafts and accepts more than depth 1 over the same 48 tokens, a rerun of depth 1 being the control
 def private mtp_kdeep_cell(t : T?; tr : Model) {
     unsafe {
         t |> run("the k-deep round on the CPU rails: depths 2 and 4 decode token-for-token the plain stream, depth 4 drafts and accepts more than depth 1 over the same tokens, and the forced reject at depth 3 rolls back to the accepted prefix") @capture(& tr)(t : T ?) {
-            if (moe_gpu_tier_installed()) {   // the CPU rails' claim: a GPU tier takes the classifier, and the CPU round then caps its depth at one
-                t |> skip("a GPU tier is armed (DASLLAMA_GPU): the k-deep CPU round needs the batched CPU classifier")
-                return
-            }
             let pin = mtp_depth_pin()
             with_pinned_kernels() {
                 var prose <- encode(tr, "Once upon a time, there was a", true, false)
@@ -419,20 +414,6 @@ def mtp_cpu_cells(t : T?; var tr : Model) {
         mtp_reject_rollback_cell(t, tr)
         mtp_prefill_seam_cell(t, tr)
         mtp_verify_window_cell(t, tr)
-    }
-}
-
-//! the q4_0 CPU form's cell on `tr` (the Q8 file requantized to the q4_0 tier), its context cut to MTP_CELLS_CTX: self-spec
-//! greedy decode emits plain decode's tokens exactly on the counting prompt and the head drafts
-def mtp_q4_0_cell(t : T?; var tr : Model) {
-    with_ctx_cut(tr, MTP_CELLS_CTX) {
-        unsafe {
-            t |> run("MTP self-spec greedy decode rides the q4_0 requant tier (Qwen3.5-0.8B-MTP Q8 -> q4_0)") @capture(& tr)(t : T ?) {
-                with_pinned_kernels() {
-                    t |> invariance_ok(tr, MTP_PROMPT, 48, "q4_0 counting")
-                }
-            }
-        }
     }
 }
 

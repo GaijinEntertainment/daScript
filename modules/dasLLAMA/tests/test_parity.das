@@ -122,16 +122,12 @@ def test_parity_untied_emb_q8_rows(t : T?) {
     delete q8
 }
 
-//! `path` loaded as the parity row `spec` loads its file: under the
-//! row's K-quant native knob, put back after the load, in its load
-//! mode, the K/V context cut to 2048 - only about prompt plus
+//! `path` loaded as the parity row `spec` loads its file: in its
+//! load mode, the K/V context cut to 2048 - only about prompt plus
 //! generation positions are used, the K/V stride changes no computed
 //! token, and Llama-3's native 131072 would burn ~8GB of K/V RAM
 def private parity_row_load(path : string; spec : ModelSpec) : Model {
-    let prev_kq = get_kquant_native()
-    set_kquant_native(spec.parity.kq_native)
     var tr <- load_model_(path, spec.parity.quant)
-    set_kquant_native(prev_kq)
     tr.config.seq_len = min(tr.config.seq_len, PARITY_ROW_CTX)
     return <- tr
 }

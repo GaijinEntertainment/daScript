@@ -11,6 +11,7 @@ require dasllama/dasllama_gpu_tier   // moe_gpu_bake_tag: the device cell's arme
 require dasllama/dasllama_gpu_resident   // moe_gpu_resident_active / gpu_resident_prefills_: the device cell's served witness
 require dasllama/dasllama_image   // load_model_uncached: the product's load with no image
 require daslib/fio   // nolint:STYLE030,LINT019 - path_join, inside the model-gated cells
+require daslib/rtti   // this_context: the logits asks' panic text
 require _model_tier
 require _cpu_gpu_model   // own_load: the fresh-session cell's loads
 require _embedding_cells   // the embedding cells on a loaded model, and the card's example they share
@@ -83,5 +84,75 @@ def test_embeddings_batch_fresh_sessions(t : T?) {
         delete texts
         delete m
         delete emb
+    }
+}
+
+//! `m`'s decode step and its prefill with logits, each asked once: the panic text each raised, "" where it ran
+def private logits_asks(m : Model) : tuple<step : string; prefill : string> {
+    var step = ""
+    var prefill = ""
+    with_dasllama_jobque() {
+        var s <- make_run_state(m.config)
+        try {
+            forward(m, s, 1l, 0l)
+        } recover {
+            step = this_context().last_exception
+        }
+        try {
+            eval_(m, s, [1l, 2l, 3l, 4l])
+        } recover {
+            prefill = this_context().last_exception
+        }
+        delete s
+    }
+    return (step = step, prefill = prefill)
+}
+
+//! one table, held once in the form the embed reads: the exact fp32 rows of a float table, the q8 rows of a Q8_0 one
+def private table_held_once(m : Model; q8 : bool) : bool {
+    let rows = q8 ? m.emb_q8 && m.tok_emb_off < 0l : !m.emb_q8 && m.tok_emb_off >= 0l
+    return no_output_layer(m) && !m.cls_q8 && rows
+}
+
+//! the no-output-layer cells of the embedding file `file`'s load `m` on `home` (`q8`: its table is Q8_0, `logits`: ask for them)
+def private no_output_layer_cells(t : T?; m : Model; file, home : string; q8, logits : bool) {
+    t |> success(table_held_once(m, q8), "{file}: the {home} load holds no classifier plane, the table once")
+    var cm <- cosine_matrix(m, -1l)
+    t |> equal(card_misses(cm), 0, "{file}: the {home} embed reads the card's matrix ({cm})")
+    delete cm
+    return if (!logits)
+    let asks = logits_asks(m)
+    t |> success(find(asks.step, NO_OUTPUT_LAYER) >= 0, "{file}: a decode step fails naming the missing output layer: '{asks.step}'")
+    t |> success(find(asks.prefill, NO_OUTPUT_LAYER) >= 0, "{file}: a prefill with logits fails naming it: '{asks.prefill}'")
+}
+
+[test(description = "Qwen3-Embedding-0.6B f16 and Q8_0, files that declare an embedding model over a tied table, load with no output layer and the table held once - the f16 file's as its exact fp32 rows, the Q8_0 file's as its q8 rows - on the CPU home and on the Metal home, read the card's cosine matrix within EMB_BAR on both, and a decode step or a prefill asking either for logits fails naming the missing output layer")]
+def test_embedding_model_has_no_output_layer(t : T?) {
+    own_load("asserts on the load itself - the staged planes it lands on: no classifier plane on either home")
+    if (moe_gpu_bake_tag() != "" || get_metal_mode() != MetalMode.off) {
+        t |> skip("the CPU and Metal homes' loads: a discrete home is armed")
+        return
+    }
+    let f16 = path_join(models_dir(), "Qwen3-Embedding-0.6B-f16.gguf")
+    let q8 = path_join(models_dir(), "Qwen3-Embedding-0.6B-Q8_0.gguf")
+    return if (!jit_model_available(t, f16) || !jit_model_available(t, q8))
+    var m <- load_model_(f16, QuantMode.q8)
+    no_output_layer_cells(t, m, "f16", "CPU", false, true)
+    delete m
+    var mq <- load_model_(q8, QuantMode.q8)
+    no_output_layer_cells(t, mq, "Q8_0", "CPU", true, true)
+    delete mq
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        let prior = get_metal_mode()
+        set_metal_mode(MetalMode.required)
+        var g <- load_model_metal_memory(f16)
+        t |> success(g.metal_blob, "the f16 file's Metal load is the blob image")
+        no_output_layer_cells(t, g, "f16", "Metal", false, false)
+        delete g
+        var gq <- load_model_metal_memory(q8)
+        t |> success(gq.metal_blob, "the Q8_0 file's Metal load is the blob image")
+        no_output_layer_cells(t, gq, "Q8_0", "Metal", true, false)
+        delete gq
+        set_metal_mode(prior)
     }
 }

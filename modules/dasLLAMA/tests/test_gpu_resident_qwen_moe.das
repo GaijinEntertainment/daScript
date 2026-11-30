@@ -13,9 +13,8 @@ require dasllama/dasllama_gpu_resident   // moe_gpu_resident_active
 require dasllama/dasllama_transformer   // umbrella fires each arch [init] registration (qwen2moe)
 require daslib/jobque_boost
 require daslib/fio
-require dasllama/dasllama_gpu_tier   // moe_gpu_shexp_on_gpu / set_moe_gpu_shexp_route / set_gpu_resident_route
+require dasllama/dasllama_gpu_tier
 require _gpu_tier_armed   // gpu_tier_armed: the armed-tier skip
-require dasllama/dasllama_blocks   // shexp_gpu_prefill_layers: the device arm's engage witness
 require _model_tier   // models_dir() + model_available() presence/size-tier gate, the logits compares
 require _resident_feed   // feed_logits, the per-step bar, Held
 require _cpu_gpu_model   // with_cpu_and_gpu_model, the forms, FeedRows
@@ -28,7 +27,6 @@ require dasllama/dasllama_core   // gpu_device_session_ctx: the context the pool
 require dasllama/dasllama_cuda_decode   // cud_rdec_hot_stats: the pool's hit chains; set_cuda_mmq_pin: the 35B cells' MMQ route
 require dasllama/dasllama_cuda_stream   // cud_stream_stats, cud_stream_dma_fills: the pool's witnesses
 require _cuda_feed   // cuda_forced_feed, stream_witness: the CUDA home's own cells
-require dasllama/dasllama_moe   // shexp_gpu_decode_rows: the 35B per-op form's shared-expert rows
 require _segment_cells   // recurrent_segments_cell, SEG_WINDOW: the 35B cut's segmented windows
 require _parity_cells   // parity_qwen2moe_cut_cell, parity_qwen35moe_cut_cell: the cuts' parity streams on their pinned CPU forms; the 30B's parity row
 require _batch_decode_cells   // batch_decode_hybrid_moe_cell: the 35B UD-Q4_K_M cut's portable-pinned CPU form
@@ -60,7 +58,7 @@ require _kernel_coverage_cells   // coverage_zoo_metal, coverage_vk_routed: the 
 //   one-window feed; on its CPU form under the environment's backend pin (DASLLAMA_PIN_BACKEND, none where unset), on every
 //   box, the parity reference's greedy stream (`_parity_cells.das`); a pin the box cannot take skips that form loudly.
 // - The per-32 cuts (`test_gpu_resident_moe_per32`, arm `vk-per32-moe`): Q5_1, Q4_0 and Q5_0, each read site by site in its
-//   own format, a 40-token window against the CPU chain; on the Q5_1 cut's per-op form the heat pool cell.
+//   own format, a 40-token window against the CPU chain.
 // The Qwen3-30B UD-IQ2_XXS, the MoE with no shared expert (the residual step's add partner off), holds the format census
 // first - every site the file carries read in its own format - as does the Q4_K_M host-layer fixture; the Qwen3.6-35B
 // cuts' blocks follow. Qwen3-Coder-Next
@@ -71,8 +69,7 @@ require _kernel_coverage_cells   // coverage_zoo_metal, coverage_vk_routed: the 
 // compiles no Metal-4 tensor twin). The file is -jit only, and skips without the file or the armed tier; a codec form skips where
 // DASLLAMA_VK_KV32=1 arms the f32 mirror over its codec; the two-window feeds where the prompt window is not PF_WINDOW_ROWS
 // rows; the CUDA home's own cells off DASLLAMA_CUDA=1, the pool cells where DASLLAMA_GPU_HEAT shadows their slot ask or the
-// plan seats no pool; the per-op heat cells skip under DASLLAMA_CUDA=1 (the per-op tier and its heat pool are the Vulkan
-// home's); the driver's admission of every fixture is asserted, never skipped - on a device with neither the cm2 tile
+// plan seats no pool; the driver's admission of every fixture is asserted, never skipped - on a device with neither the cm2 tile
 // family nor KHR cooperative matrices at subgroup 32 (or under DASLLAMA_COOPMAT=sdot4) the expert pieces ride the Q8-fed
 // chain's batch tiles.
 
@@ -894,13 +891,16 @@ def test_gpu_resident_moe_q10(t : T?) {
     var mk = MetalKept()
     var forms : array<ModelForm>
     forms_or_skips(t, forms, PER32_Q10.file, [device_form(host_layers = PER32_Q10.host_layers_ask)], arm_why("vk-per32-moe-q10"))
-    forms |> push(cpu_cells_form(kq_native = KqNative.on_q40))
+    forms |> push(cpu_cells_form())
     metal_rows_forms(forms, mr, CENSUS_CELLS_CTX, [mr.cs.arm], [mr.cs.arm])
+    var dev_ran = false
     if (with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps3-Q1_0.gguf", MOE_CUT_CTX, forms) $(var m, form) {
+                dev_ran ||= on_device_home(form)
                 return if (metal_rows_pass(t, m, form, mr, mk))
                 if (form.alone) {
                     lowbit_moe_sites_cell(t, m, PER32_Q10, KqFmt.q10)
-                } else {
+                }
+                if (!form.alone || dev_ran) {
                     lowbit_moe_rows(t, r, m, form, KqFmt.q10, PER32_Q10)
                 }
             }) {
@@ -911,57 +911,12 @@ def test_gpu_resident_moe_q10(t : T?) {
     delete forms
 }
 
-//! the heat pool's resident routed layers of a four-block cut: two
-//! placed, two streamed
-let private HEAT_RESIDENT = 2l
-let private HEAT_SLOTS_QWEN2MOE = 8l   //! the Q5_1 cut's hot experts a layer
-let private HEAT_SLOTS_QWEN35MOE = 16l   //! the 35B cut's
 
-//! the heat pool cell's per-op form on a cut, off the CUDA home (the
-//! per-op tier and its pool are the Vulkan home's), `slots` hot
-//! experts a layer; else a skipped cell naming `file`
-def private push_heat_form(t : T?; var forms : array<ModelForm>; file : string; slots : int64) {
-    let why = vulkan_home_why("the per-op tier and its heat pool are the Vulkan home's")
-    if (empty(why)) {
-        forms |> push(device_form(perop = true, pool_slots = slots, moe_layers = HEAT_RESIDENT))
-    } else {
-        skip_cell(t, "{file}, the heat pool cell: {why}")
-    }
-}
-
-//! the heat pool cell's sides on a block's pass: the device side on
-//! its per-op form, the CPU side on the CPU form; true on the per-op
-//! form's pass
-def private heat_pass(t : T?; var m : Model; form : ModelForm; fx : MoeFixture;
-                      var kept : HeatKept) : bool {
-    if (form.perop && form.pool_slots > 0l) {
-        moe_perop_heat_rows(t, m, form, fx, kept)
-        return true
-    }
-    moe_perop_heat_cpu(t, m, form, fx, kept)
-    return false
-}
-
-//! the heat pool cell's compare after its block: where the walk put
-//! the cut's `blocks` routed layers
-def private heat_within(t : T?; fx : MoeFixture; var kept : HeatKept; blocks : int64) {
-    let placement = moe_perop_heat_verdict(t, fx, kept)
-    if (placement.routed > 0l) {
-        t |> equal(placement.routed, blocks, "every block of the {blocks}-block cut routes")
-        t |> equal(placement.placed, HEAT_RESIDENT,
-            "the walk placed two of the {placement.routed} routed layers")
-        t |> equal(placement.routed - placement.placed, HEAT_RESIDENT,
-            "... and streamed the other two")
-    }
-}
-
-//! a per-32 cut's block: the device rows, its Metal census row, and
-//! on the Q5_1 cut the heat pool cell's
+//! a per-32 cut's block: the device rows and its Metal census row
 struct private Per32Block {
     rows : Per32Rows
     metal : MetalRows = MetalRows()
     kept : MetalKept
-    heat : HeatKept
 }
 
 //! a per-32 cut's block on the Metal census row `cs`
@@ -971,26 +926,20 @@ def private per32_block(cs : CensusRow) : Per32Block {
 }
 
 //! a per-32 cut's forms: the default where the `vk-per32-moe` arm
-//! runs (`device`), on the Q5_1 cut the heat pool's (`heat`), the
-//! Metal census row's
-def private per32_forms(t : T?; b : Per32Block; file : string;
-                        device, heat : bool) : array<ModelForm> {
+//! runs (`device`), the Metal census row's
+def private per32_forms(b : Per32Block; device : bool) : array<ModelForm> {
     var forms : array<ModelForm>
     if (device) {
         forms |> push(device_form())
-    }
-    if (heat) {
-        push_heat_form(t, forms, file, HEAT_SLOTS_QWEN2MOE)
     }
     metal_rows_forms(forms, b.metal, CENSUS_CELLS_CTX, [b.metal.cs.arm], [b.metal.cs.arm])
     return <- forms
 }
 
-//! a per-32 cut's pass: the Metal census row, the heat pool cell, the
-//! device rows
+//! a per-32 cut's pass: the Metal census row, the device rows
 def private per32_pass(t : T?; var b : Per32Block; var m : Model; form : ModelForm;
                        fx : MoeFixture) {
-    return if (metal_rows_pass(t, m, form, b.metal, b.kept) || heat_pass(t, m, form, fx, b.heat))
+    return if (metal_rows_pass(t, m, form, b.metal, b.kept))
     per32_rows(t, b.rows, m, form, fx)
 }
 
@@ -1000,11 +949,10 @@ def private per32_within(t : T?; fx : MoeFixture; var b : Per32Block; ran : bool
         per32_rows_within(t, fx, b.rows)
     }
     metal_rows_verdict(t, b.metal, b.kept)
-    heat_within(t, fx, b.heat, QWEN2MOE_BLOCKS)
     delete b
 }
 
-[test(description = "The per-32 four-block cuts of Qwen1.5-MoE - Q5_1, Q4_0 and Q5_0 routed and shared expert stacks - read every site in its own format on the device and hold the CPU chain's logits within the routed bar over one window (arm vk-per32-moe); on the Q5_1 cut's per-op tier, two routed layers placed and two streamed under the heat pool's q51 slots, the fed steps hold the CPU chain's routed bar with the q51 shared expert on the device after the routed chain or the pool's hits; on the Metal home's blob twin each cut's routed and shared expert stacks load in their per-32 form with every site native and the window and steps ride their routed stamps within 2.0 of the portable CPU chain; each form loads once")]
+[test(description = "The per-32 four-block cuts of Qwen1.5-MoE - Q5_1, Q4_0 and Q5_0 routed and shared expert stacks - read every site in its own format on the device and hold the CPU chain's logits within the routed bar over one window (arm vk-per32-moe); on the Metal home's blob twin each cut's routed and shared expert stacks load in their per-32 form with every site native and the window and steps ride their routed stamps within 2.0 of the portable CPU chain; each form loads once")]
 def test_gpu_resident_moe_per32(t : T?) {
     return if (!family_on(t, "qwen2moe"))
     let why = arm_why("vk-per32-moe")
@@ -1013,19 +961,19 @@ def test_gpu_resident_moe_per32(t : T?) {
     }
     let device = empty(why)
     var q51 <- per32_block(format_census_moe_q51())
-    var q51_forms <- per32_forms(t, q51, PER32_Q51.file, device, true)
+    var q51_forms <- per32_forms(q51, device)
     let q51_ran = with_cpu_and_gpu_model(t, "llm", "Qwen1.5-MoE-A2.7B-4L-Q5_1-local.gguf", MOE_CUT_CTX, q51_forms) $(var m, form) {
         per32_pass(t, q51, m, form, PER32_Q51)
     }
     per32_within(t, PER32_Q51, q51, q51_ran)
     var q4032 <- per32_block(format_census_moe_q4032())
-    var q4032_forms <- per32_forms(t, q4032, PER32_Q4032.file, device, false)
+    var q4032_forms <- per32_forms(q4032, device)
     let q4032_ran = with_cpu_and_gpu_model(t, "llm", "Qwen1.5-MoE-A2.7B-4L-Q4_0-local.gguf", MOE_CUT_CTX, q4032_forms) $(var m, form) {
         per32_pass(t, q4032, m, form, PER32_Q4032)
     }
     per32_within(t, PER32_Q4032, q4032, q4032_ran)
     var q5032 <- per32_block(format_census_moe_q5032())
-    var q5032_forms <- per32_forms(t, q5032, PER32_Q5032.file, device, false)
+    var q5032_forms <- per32_forms(q5032, device)
     let q5032_ran = with_cpu_and_gpu_model(t, "llm", "Qwen1.5-MoE-A2.7B-4L-Q5_0-pure-local.gguf", MOE_CUT_CTX, q5032_forms) $(var m, form) {
         per32_pass(t, q5032, m, form, PER32_Q5032)
     }
@@ -1067,8 +1015,7 @@ def test_metal_moe_qwen15_whole(t : T?) {
 //   from the region's live recurrent state and the pool's openings; at two regions with the planes on the host the
 //   routed NextN head against the CPU head (arm `vk-census`); at two regions on the 512-row window the segmented
 //   windows and the stops one call captures; at ten regions the command groups on column tiles and, on the CUDA
-//   home, the rows tensor leaf; the per-op form's deltanet and shared-expert rails (arm `vk-census`, the Vulkan
-//   home's).
+//   home, the rows tensor leaf.
 // - The MTP-UD-Q4_K_M cut (`test_gpu_resident_moe_host_35b`, the CUDA home's): the first routed layer's experts
 //   asked onto the host, the split token command and the cut window chain against the CPU chain with the hot pool
 //   and the stream's meet, and six speculative rounds drafted and verified on the device.
@@ -1077,7 +1024,7 @@ def test_metal_moe_qwen15_whole(t : T?) {
 //   environment's backend pin (DASLLAMA_PIN_BACKEND, none where unset) with the K-quant planes requantized to q8 the parity
 //   reference's greedy stream (`_parity_cells.das`); a pin the box cannot take skips its form loudly.
 // The whole UD-IQ2_XXS file's room-forced host split at 131072 positions (`test_gpu_resident_moe_ctx_strict`) stays
-// on it, the `qwen35moe-35b` category's. Skips: the vk-census arms filtered out, the per-op form under the CUDA ask,
+// on it, the `qwen35moe-35b` category's. Skips: the vk-census arms filtered out,
 // the rows leaf on a home with none, the pool assert where the plan seats no pool, the two-window feed where the
 // prompt window is not PF_WINDOW_ROWS rows, the segmented window's capture cell under DASLLAMA_GPU_DN_SNAPS=1 (a region
 // then keeps one checkpoint row, and the cell plants two).
@@ -1091,7 +1038,7 @@ let private BA_F32 = MoeFixture(file = "Qwen3.6-35B-A3B-4L-UD-IQ2_XXS-local.gguf
 //! every big plane IQ4_XS on disk, the beta/alpha and the NextN block's
 let private CENSUS35 = MoeFixture(file = "Qwen3.6-35B-A3B-4L-MTP-IQ4_XS-pure-local.gguf", shexp = true,
     bar_rel = MOE_LOGIT_BAR_REL)
-let private Q35_PROMPT = 40l   //! one window, past the per-op deltanet chain's 32-row floor
+let private Q35_PROMPT = 40l   //! one window
 let private Q35_STEPS = 6l
 let private Q35_ROUNDS = 6l   //! the speculative rounds a NextN cell runs a session
 let private WIDE_ROWS = 10l   //! past the N-row command's eight rows and its GEMVs' eight-column tile
@@ -1152,12 +1099,12 @@ let private BATCH_CUT_CTX = 64l
 [test(description = "On Qwen3.6-35B-A3B-4L UD-Q4_K_M, the 35B's first four blocks, on its CPU forms on every box: under the portable pin every batched step over its f32-on-disk beta/alpha rows runs on the CPU stack and matches sequential logits, KV, deltanet state and conv history within 1e-6 under f16 KV, and decoding below the deltanet position panics; fed the parity reference's greedy stream after the counting fixture every reference id keeps within 3.5% of its row's top logit, the stream one step late outside on all but one row in eight; each form loads once")]
 def test_gpu_resident_moe_35b_cut_cpu(t : T?) {
     return if (!family_on(t, "qwen35moe"))
-    var forms <- [cpu_cells_form(backend = "portable"),
-        cpu_cells_form(backend = g_env_engine.pin_backend, kq_native = KqNative.off)]
+    var forms <- [cpu_cells_form(backend = "portable"), cut_parity_form()]
     with_cpu_and_gpu_model(t, "llm", "Qwen3.6-35B-A3B-4L-UD-Q4_K_M-local.gguf", PARITY_CUT_CTX, forms) $(var m, form) {
-        if (form.kq_native == KqNative.off) {
+        if (on_cut_parity_form(form)) {
             parity_qwen35moe_cut_cell(t, m)
-        } else {
+        }
+        if (reference_spares(form, cut_parity_form(), forms, false)) {
             with_ctx_cut(m, BATCH_CUT_CTX) {
                 batch_decode_hybrid_moe_cell(t, m)
             }
@@ -1311,9 +1258,8 @@ def private rounds_agree(t : T?; tr : Model; host, home : array<Round>; bar_rel 
 }
 
 //! what the MTP IQ4_XS cut's forms collect for the compares after the
-//! block: the census form's feed and its IQ4_XS counts, the per-op
-//! form's feed and its rails' reads, the CPU form's feed of the same
-//! prompt, and the regions cells' readings
+//! block: the census form's feed and its IQ4_XS counts, the CPU
+//! form's feed of the same prompt, and the regions cells' readings
 struct private Iq4xsRows {
     census : Held
     census_ran : bool
@@ -1325,9 +1271,6 @@ struct private Iq4xsRows {
     st_rows : int64
     census_read : bool
     gathers : bool
-    perop : Held
-    perop_ran : bool
-    perop_gpu : FeedRows
     cpu : FeedRows
     cpu_ran : bool
     chain : Held
@@ -1390,68 +1333,6 @@ def private iq4xs_census_within(t : T?; r : Iq4xsRows) {
                 } else {
                     t |> equal(r.st_rows, 0l, "the table's plane stayed on the host (the load log names the room): no step row gathered on the device")
                 }
-            }
-        }
-    }
-}
-
-//! the per-op cell's device half: every recurrent layer's deltanet planes and every layer's shared expert on the per-op
-//! rails in the file's own formats, a window and the fed steps with the rails' scans, steps, tiles and shared-expert rows
-def private iq4xs_perop_rows(var r : Iq4xsRows; m : Model; form : ModelForm) {
-    cut_held(r.perop, m, QWEN35MOE_BLOCKS, "qwen35moe")
-    let nrec = recurrent_layer_count(m.config)
-    var marked = 0l
-    for (l in range64(m.config.n_layers)) {
-        continue if (!layer_is_recurrent(m.config, l))
-        r.perop |> held_equal(perop_dn_decline(m, l), "", "layer {l}'s deltanet planes are the per-op chain's formats")
-        marked += moe_gpu_dn_on_gpu(l) ? 1l : 0l
-    }
-    r.perop |> held_equal(marked, nrec, "the per-op deltanet rail holds every recurrent layer on the device ({marked} of {nrec}) - none left on the CPU rail")
-    var shexp_native = 0l
-    for (l in range64(m.config.n_layers)) {
-        shexp_native += moe_gpu_shexp_on_gpu(l) && perop_shexp_native(m, l) ? 1l : 0l
-    }
-    r.perop |> held_equal(shexp_native, m.config.n_layers, "the per-op rail holds every layer's shared expert in the file's own format ({shexp_native} of {m.config.n_layers}) - no q8 transcode")
-    let sh_pf0 = shexp_gpu_prefill_layers()
-    let sh_ovl0 = shexp_gpu_decode_rows()
-    let sh_gemm0 = shexp_gpu_gemm_rows()
-    let sh_aft0 = shexp_gpu_after_rows()
-    let sh_dec0 = sh_ovl0 + sh_aft0 + shexp_gpu_gemm_rows() + span_tokens()
-    var inscope prompt <- resident_prompt(Q35_PROMPT)
-    var inscope toks <- resident_feed(Q35_STEPS)
-    let scan0 = census("dn_scan_cls_spv")
-    let step0 = census("dn_step_cls_spv")
-    let tile0 = census("kq_batch_iq4xs_cls_spv")
-    r.perop_gpu <- feed_rows(m, form, prompt, toks)
-    let scan = census("dn_scan_cls_spv") - scan0
-    let step = census("dn_step_cls_spv") - step0
-    let tile = census("kq_batch_iq4xs_cls_spv") - tile0
-    if (scan0 != NO_CENSUS) {
-        r.perop |> held_fact(scan >= nrec, "the per-op window chain scanned every recurrent layer on the device ({scan} of {nrec})")
-        r.perop |> held_fact(tile >= 3l * nrec, "its qkv, z and out GEMMs read the IQ4_XS stacks ({tile} dispatches, {3l * nrec} planes)")
-        r.perop |> held_fact(step >= nrec, "the per-op decode step recorded every recurrent layer's chain ({step} of {nrec})")
-    }
-    r.perop |> held_fact(shexp_gpu_prefill_layers() - sh_pf0 >= m.config.n_layers, "the window ran every layer's shared expert on the device over its own planes ({shexp_gpu_prefill_layers() - sh_pf0} layers)")
-    let sh_dec = shexp_gpu_decode_rows() + shexp_gpu_after_rows() + shexp_gpu_gemm_rows() + span_tokens() - sh_dec0
-    r.perop |> held_fact(sh_dec >= Q35_STEPS, "every fed step ran the shared expert on the device - the span or the per-layer chain ({sh_dec} rows)")
-    to_log(LOG_INFO, "per-op shared expert rows: overlapped chain {shexp_gpu_decode_rows() - sh_ovl0}, after the routed chain {shexp_gpu_after_rows() - sh_aft0}, dense GEMMs {shexp_gpu_gemm_rows() - sh_gemm0}\n")
-    r.perop |> held_equal(shexp_gpu_gemm_rows() - sh_gemm0, 0l, "one activation form a layer: no layer took the dense GEMMs - the overlapped chain or the span serves every one")
-    r.perop_ran = true
-}
-
-def private iq4xs_perop_within(t : T?; r : Iq4xsRows) {
-    unsafe {
-        t |> run("{CENSUS35.file} with the whole-model route off: the per-op rails keep every deltanet layer on the device over its IQ4_XS planes, the window and steps against the CPU chain") @capture(& r)(t : T ?) {
-            held_within(t, r.perop)
-            return if (!r.perop_ran)
-            if (!r.cpu_ran) {
-                t |> failure("IQ4_XS per-op, the window and steps against the CPU chain: the CPU form ran no feed")
-                return
-            }
-            var inscope c <- feed_prefix(r.cpu, Q35_STEPS)
-            feed_steps_within(t, "IQ4_XS per-op ", Q35_PROMPT, r.perop_gpu.rows, c.rows, r.perop_gpu.toks,
-                    CENSUS35.bar_rel, "per-op", "the CPU chain") $(id) {
-                return feed_piece(r.perop_gpu, c, id)
             }
         }
     }
@@ -1546,10 +1427,13 @@ def private nextn_cell(t : T?; tr : Model) {
             let drafts0 = moe_gpu_resident_drafts()
             var dev <- draft_from(tr, s, toks[0], row, h0)
             t |> equal(moe_gpu_resident_drafts(), drafts0 + 1l, "the routed head drafted on the device")
-            let seat = unset_rdec_draft()
-            var cpu <- draft_from(tr, s, toks[0], row, h0)
-            var ctrl <- draft_from(tr, s, toks[Q35_ROUNDS], row, h0)
-            reinstall_rdec_draft(seat)
+            var cpu, ctrl : Draft
+            with_rdec_draft_unset() {
+                delete cpu
+                cpu <- draft_from(tr, s, toks[0], row, h0)
+                delete ctrl
+                ctrl <- draft_from(tr, s, toks[Q35_ROUNDS], row, h0)
+            }
             t |> equal(moe_gpu_resident_drafts(), drafts0 + 1l, "the unset seat left both CPU drafts to forward_mtp")
             row_within_ctrl(t, "the routed head's draft", dev.logits, cpu.logits, ctrl.logits, CENSUS35.bar_rel, "(the CPU draft of another token as the control)")
             pick_agrees(t, tr, "the routed head's draft", argmax_of(dev.logits), cpu.logits, CENSUS35.bar_rel)
@@ -1611,8 +1495,6 @@ def private iq4xs_rows(t : T?; var r : Iq4xsRows; var m : Model; form : ModelFor
         delete r.cpu
         r.cpu <- resident_feed_rows(m, form, Q35_PROMPT, Q35_STEPS)
         r.cpu_ran = true
-    } elif (form.perop) {
-        iq4xs_perop_rows(r, m, form)
     } elif (form.regions == 1l) {
         iq4xs_one_region_rows(t, r, m, form, census_armed)
     } elif (form.regions == WIDE_ROWS) {
@@ -1635,28 +1517,20 @@ def private iq4xs_rows(t : T?; var r : Iq4xsRows; var m : Model; form : ModelFor
     }
 }
 
-[test(description = "On Qwen3.6-35B-A3B-4L-MTP IQ4_XS-pure, the four-block cut with its NextN block: every site tagged with the file's own format and the whole-model driver armed with no layer decline, its forced-feed steps within 20 percent of the CPU chain on the IQ4_XS tile, GEMV and table gather; the greedy chain forced on and adaptive bit for bit the plain walk's and a short tail peeled within the routed bar of one-row steps, speculation off; a device verify accepting exactly where row 0's argmax is the draft, its rows within 20 percent of one-row steps and four rounds landing the stream stepped; a prefill continued past zero within the routed bar of the one-call prefill; the pool's openings taken up as the host prefix cache does; the routed NextN head's draft within 20 percent of the CPU head's, every round drafted and verified on the device and a device-home session's rounds matching the host-cached session's while drafts agree; segmented windows within the routed bar of solo windows and captured stops adopting at their rows; ten sessions in command groups within the wide bar of each alone and on the CUDA home's rows leaf nearer each alone than its previous step; with the whole-model route off the per-op rails holding every deltanet layer and shared expert in the file's format within 20 percent of the CPU chain; on the per-op tier with two routed layers placed and two streamed under the heat pool the fed steps within the routed bar of the CPU chain, every shared expert on the device; on the Metal home's blob twin every site in its own format by census and the window and steps on the IQ4_XS kernels within 6.0 of the portable CPU chain, and on its served image the MTP rail's verify rows within the MoE bar of the plain GPU step and speculative free-run emitting the plain run's tokens; each form loads once")]
+[test(description = "On Qwen3.6-35B-A3B-4L-MTP IQ4_XS-pure, the four-block cut with its NextN block: every site tagged with the file's own format and the whole-model driver armed with no layer decline, its forced-feed steps within 20 percent of the CPU chain on the IQ4_XS tile, GEMV and table gather; the greedy chain forced on and adaptive bit for bit the plain walk's and a short tail peeled within the routed bar of one-row steps, speculation off; a device verify accepting exactly where row 0's argmax is the draft, its rows within 20 percent of one-row steps and four rounds landing the stream stepped; a prefill continued past zero within the routed bar of the one-call prefill; the pool's openings taken up as the host prefix cache does; the routed NextN head's draft within 20 percent of the CPU head's, every round drafted and verified on the device and a device-home session's rounds matching the host-cached session's while drafts agree; segmented windows within the routed bar of solo windows and captured stops adopting at their rows; ten sessions in command groups within the wide bar of each alone and on the CUDA home's rows leaf nearer each alone than its previous step; on the Metal home's blob twin every site in its own format by census and the window and steps on the IQ4_XS kernels within 6.0 of the portable CPU chain, and on its served image the MTP rail's verify rows within the MoE bar of the plain GPU step and speculative free-run emitting the plain run's tokens; each form loads once")]
 def test_gpu_resident_moe_iq4xs(t : T?) {
     return if (!family_on(t, "qwen35moe"))
     var r : Iq4xsRows
     let why = arm_why("vk-census")
     let census_armed = empty(why)
     if (!census_armed) {
-        r.census |> held_cell_skip("the census, verify-rows, NextN and per-op cells: {why}")
+        r.census |> held_cell_skip("the census, verify-rows and NextN cells: {why}")
     }
     var forms <- [device_form(regions = 1l, ctx = REGIONS_RIG_CTX), device_form(regions = 2l, ctx = REGIONS_RIG_CTX),
         device_form(regions = 2l, pf_window_rows = SEG_WINDOW), device_form(regions = WIDE_ROWS, ctx = REGIONS_RIG_CTX)]
     if (census_armed) {
         forms |> push(device_form(regions = 2l, host = true))
-        let perop_why = vulkan_home_why("the per-op cell - the per-op rails' cells are the Vulkan home's")
-        if (!empty(perop_why)) {
-            r.perop |> held_cell_skip(perop_why)
-        } else {
-            forms |> push(device_form(perop = true))
-        }
     }
-    push_heat_form(t, forms, CENSUS35.file, HEAT_SLOTS_QWEN35MOE)
-    var heat : HeatKept
     let mr = MetalRows(cpu = cpu_cells_form(backend = "portable"), census = true,
         cs = format_census_iq4xs_pure(), mtp = true, mp = mtp_parity_qwen36_35b_iq4xs_cut())
     var mk = MetalKept()
@@ -1664,17 +1538,15 @@ def test_gpu_resident_moe_iq4xs(t : T?) {
     var ran = false
     with_cuda_mmq_winners() {
         ran = with_cpu_and_gpu_model(t, "llm", "Qwen3.6-35B-A3B-4L-MTP-IQ4_XS-pure-local.gguf", REGIONS_RIG_CTX, forms) $(var m, form) {
-            return if (metal_rows_pass(t, m, form, mr, mk) || heat_pass(t, m, form, CENSUS35, heat))
+            return if (metal_rows_pass(t, m, form, mr, mk))
             iq4xs_rows(t, r, m, form, census_armed)
         }
     }
     metal_rows_verdict(t, mr, mk)
-    heat_within(t, CENSUS35, heat, QWEN35MOE_BLOCKS)
     if (ran) {
         with_dasllama_jobque_() {
             if (census_armed) {
                 iq4xs_census_within(t, r)
-                iq4xs_perop_within(t, r)
             } else {
                 held_within(t, r.census, "", false)
             }
@@ -2031,6 +1903,17 @@ struct private Q30HostRows {
     rows : CodecSides
     rows_dev : bool
     rows_host : bool
+    batched : Held
+}
+
+//! the two-region host-layer form: two sessions batched through the segmented N-row command, each row held to the
+//! regions rig's routed bar of the session stepped alone through the one-row command
+def private q30_batched_rows(var r : Q30HostRows; var m : Model) {
+    let host_layers = gpu_resident_host_layers()
+    r.batched |> held_fact(host_layers > 0l, "the routed layers' experts serve on the host ({host_layers} layers)")
+    return if (host_layers == 0l)
+    let bar = home_ncol_rotates() ? LogitsBar.routed_bar : LogitsBar.wide_bar
+    regions_batched_rows(r.batched, m, bar)
 }
 
 //! the host-split form: the admission, the census, each prompt's routed feed (the census bound to the first), then the
@@ -2077,6 +1960,8 @@ def private q30_host_rows(t : T?; var r : Q30HostRows; var m : Model; form : Mod
         }
     } elif (form.kv_asked) {
         q30_stored_rows(t, r, m)
+    } elif (form.regions == 2l) {
+        q30_batched_rows(r, m)
     } elif (form.host_layers > 0l) {
         let host_layers = moe_fixture_admitted(r.asked_h, m, Q30_HOST_SPLIT_ASKED)
         if (host_layers >= 0l) {
@@ -2092,6 +1977,7 @@ def private q30_host_rows(t : T?; var r : Q30HostRows; var m : Model; form : Mod
 def private q30_host_rows_within(t : T?; r : Q30HostRows) {
     held_within(t, r.carrier, "Qwen3-30B-A3B-Q4_K_M, the host split: ", false)
     held_within(t, r.asked_h, "Qwen3-30B-A3B-Q4_K_M, 30 routed layers asked onto the host: ", false)
+    held_within(t, r.batched, "Qwen3-30B-A3B-Q4_K_M, two sessions batched over host-layer experts: ", false)
     with_dasllama_jobque_() {
         feeds_within(t, "Qwen3-30B-A3B-Q4_K_M, the host split, ", r.feeds, r.cpu, Q30_HOST_SPLIT.bar_rel)
         for (f in r.asked) {
@@ -2111,13 +1997,14 @@ def private q30_host_rows_within(t : T?; r : Q30HostRows) {
 //! the device prefill's f16 K/V rows read 0.006 (K) and 0.013 (V) of the CPU rows' magnitude from them, a row held to the next 0.68
 let private ROWS_BARS = StoredRowsBars(k = 0.02, v_step = 0.05, v_prefill_of_ctrl = 0.6, f16_dist = 0.05)
 
-[test(description = "Qwen3-30B Q4_K_M at 32768 context serves the experts the card cannot hold on the host, the split token command and cut window holding the CPU chain over one and two windows; a 30-layer ask raises the host count; on a MoE whose experts serve on the host a two-token prompt runs through the window chain, because the token command's short-tail peel declines host experts; with host-layer experts at a strict 32768 context layer 0's f16 mirror rows written by the cut window chain and split token command sit within 2% (K) and 5% (V) of the CPU cache's; on the parity row's CPU form, on every box, the file's frozen greedy ids token for token with its reference-prefill arm; on the Metal home's blob twin qwen3 attention and the GPU MoE route engage on every path, the metal-overrides generate token for token the portable CPU chain's and the continuation within 6.0, and the short prefill window on the gathered expert route holds the CPU chain's argmax; each form loads once")]
+[test(description = "Qwen3-30B Q4_K_M at 32768 context serves the experts the card cannot hold on the host, the split token command and cut window holding the CPU chain over one and two windows; a 30-layer ask raises the host count; on a MoE whose experts serve on the host a two-token prompt runs through the window chain, because the token command's short-tail peel declines host experts; on two regions with 30 routed layers' experts on the host two sessions batched through the segmented N-row command hold the routed bar of each alone; with host-layer experts at a strict 32768 context layer 0's f16 mirror rows written by the cut window chain and split token command sit within 2% (K) and 5% (V) of the CPU cache's; on the parity row's CPU form, on every box, the file's frozen greedy ids token for token with its reference-prefill arm; on the Metal home's blob twin qwen3 attention and the GPU MoE route engage on every path, the metal-overrides generate token for token the portable CPU chain's and the continuation within 6.0, and the short prefill window on the gathered expert route holds the CPU chain's argmax; each form loads once")]
 def test_gpu_resident_moe_host_layers(t : T?) {
     return if (!family_on(t, "qwen3moe"))
     var r : Q30HostRows
     r.prompts <- window_prompts(r.carrier)
     var forms <- [device_form(regions = 1l, strict_ctx = true), device_form(regions = 1l, host_layers = Q30_HOST_SPLIT_ASKED.host_layers_ask, strict_ctx = true),
-        device_form(strict_ctx = true) |> asking(KVDtype.f16)]
+        device_form(strict_ctx = true) |> asking(KVDtype.f16),
+        device_form(regions = 2l, ctx = REGIONS_RIG_CTX, host_layers = Q30_HOST_SPLIT_ASKED.host_layers_ask)]
     let mr = MetalRows(cpu = prefill_cpu_form(), prefill = true, pf = prefill_qwen3_30b(),
         family = true, fam = matrix_row_qwen3moe_30b())
     var mk = MetalKept()
@@ -2154,80 +2041,11 @@ def private allow_cpu_prefill_intent() {
     allow_cpu_prefill()   // the CPU-form arm prefills its shared expert on the CPU by design
 }
 
-// The shared expert's prefill on the device: a qwen2moe layer's shexp triple rides the routed
-// experts' chain as one region over every position (ARCHITECTURE_GPU_VULKAN_GEMM.md#cm2-expert-chain). The
-// device chain and the CPU form are not bit-identical (the f16 gather, f32 accumulation order),
-// so the gate is the forced-feed logits-tolerance form over the tier's in-process route lever:
-// the same prompt and fed tokens with the route ON (the device arm) and OFF (the CPU form), the
-// logits within a bar of the CPU arm after the prefill and at every step, the one-step-off
-// control past it, and the engage witness - the arm's layer count grows by the model's layer
-// count per prefill on the device arm and not at all on the CPU arm. The whole-model driver is
-// pinned off for the load: it would take the twin whole (the blocks above are its gate). The carrier is the whole Q4_K_M
-// file, the `qwen15-moe` category's: on the four-block cut the decode span serves no fed step and the prefill row sits past
-// the bar.
-
-//! of the step's max |logit|. The arms agree to 1e-8 at layer 0 and part from layer 1 on: the device chain's
-//! summation order moves the residual by ulps, the next layer's Q8 requant rounds a few elements the
-//! other way and the router flips a near-tie, and 24 layers of that read 0.05-0.10 on the twin under both
-//! tile modes (the routed chain is bit-stable session to session; the shared expert's rows themselves sit
-//! within 1e-4 of the CPU form on the sdot4 feed and 0.5% on the f16 feed - test_vulkan_moe_cm2's cells)
-let private SHEXP_LOGIT_BAR_REL = 0.12
-let private SHEXP_FED_STEPS = 4l
-
-//! one prompt of `n` tokens plus the fed steps through both arms of
-//! the route lever on the per-op form's model `tr`
-def private shexp_forced_feed(t : T?; tr : Model; n : int64) {
-    t |> success(!moe_gpu_resident_active(), "the route lever kept the whole-model driver off the twin")
-    t |> success(tr.config.n_ff_shexp > 0l && !tr.config.moe_dense_shexp, "the twin carries a gated shared expert")
-    let layers = tr.config.n_layers
-    var marked = 0l
-    for (l in range64(layers)) {
-        if (moe_gpu_shexp_on_gpu(l)) {
-            marked++
-        }
-    }
-    if (marked != layers) {
-        t |> skip("the shared experts are resident on {marked} of {layers} layers - the tier's budget or the shexp mark declined (the load log says which)")
-        return
-    }
-    with_dasllama_jobque_() {
-        var prompt <- resident_prompt(n)
-        var toks <- resident_feed(SHEXP_FED_STEPS)
-        let route_was = get_moe_gpu_shexp_route()
-        set_moe_gpu_shexp_route(true)
-        let served0 = shexp_gpu_prefill_layers()
-        let span0 = span_tokens()
-        var dev <- feed_alone(tr, KVDtype.f16, prompt, toks)
-        t |> equal(shexp_gpu_prefill_layers(), served0 + layers, "the device arm served the shared expert of every layer over the {n}-token prompt")
-        t |> equal(span_tokens(), span0 + SHEXP_FED_STEPS, "the decode span served every fed step on the device arm (the shared expert inside it)")
-        set_moe_gpu_shexp_route(false)
-        var cpu <- feed_alone(tr, KVDtype.f16, prompt, toks)
-        set_moe_gpu_shexp_route(route_was)
-        t |> equal(shexp_gpu_prefill_layers(), served0 + layers, "the CPU arm served no shared expert on the device")
-        t |> equal(span_tokens(), span0 + SHEXP_FED_STEPS, "the CPU arm's steps took the per-layer path - the span declines a shared expert off the device")
-        feed_steps_within(t, tr, "", n, dev, cpu, toks, SHEXP_LOGIT_BAR_REL, "the device shared expert", "the CPU form")
-        delete dev
-        delete cpu
-        delete prompt
-        delete toks
-    }
-}
-
-[test(description = "On Qwen1.5-MoE Q4_K_M with the per-op tier, the shared expert prefilled on the device serves every layer and keeps forced-feed logits within 12 percent of max logit of the CPU form over 64- and 600-token prompts, with a one-step-off control red; on the parity row's CPU form, on every box, the file's frozen greedy ids token for token with its reference-prefill arm; each form loads once")]
-def test_gpu_moe_shexp_prefill(t : T?) {
+[test(description = "On Qwen1.5-MoE Q4_K_M's parity row CPU form, on every box, the file's frozen greedy ids token for token with its reference-prefill arm; the form loads once")]
+def test_gpu_moe_q4km_parity(t : T?) {
     return if (!family_on(t, "qwen2moe"))
-    var forms <- [device_form(perop = true)]
-    with_cpu_and_gpu_model(t, "llm", "Qwen1.5-MoE-A2.7B-Chat-Q4_K_M-local.gguf", PARITY_ROW_CTX, forms, false, true) $(var m, form) {
-        return if (!form.perop)
-        unsafe {   //! the cells read the block's model by reference
-            t |> run("Qwen1.5-MoE-A2.7B-Q4_K_M: the shared expert's prefill on the device vs the CPU form, one 64-token prompt") @capture(& m)(t : T ?) {
-                shexp_forced_feed(t, m, 64l)
-            }
-            t |> run("Qwen1.5-MoE-A2.7B-Q4_K_M: the same over a 600-token prompt (the chain's chunking)") @capture(& m)(t : T ?) {
-                shexp_forced_feed(t, m, 600l)
-            }
-        }
-    }
+    var forms : array<ModelForm>
+    with_cpu_and_gpu_model(t, "llm", "Qwen1.5-MoE-A2.7B-Chat-Q4_K_M-local.gguf", PARITY_ROW_CTX, forms, false, true) $(var _m, _form) {}
     delete forms
 }
 

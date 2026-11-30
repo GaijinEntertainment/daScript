@@ -1079,6 +1079,7 @@ let private CUDA_REACH_NO_CELL <- [
     "test_fat_start.das",   // its Vulkan race cells skip on the CUDA home
     "test_gpu_home.das",   // a unit of the home pick itself, on no device
     "test_run_suites.das",   // this file, which names the reach text
+    "test_vulkan_mint.das",   // its CUDA branch only skips
     "test_vulkan_moe_cm2.das",   // its CUDA branch only skips
     "uncategorized__dasllama_internal_persistent_heap_stack_524288.das" ]   // a twin's verdict on synthetic rows
 

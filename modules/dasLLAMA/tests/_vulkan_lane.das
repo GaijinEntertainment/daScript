@@ -75,19 +75,17 @@ def with_mint_file(t : T?; family, file : string; body : block<(path : string) :
     return if (!family_on(t, family))
     let path = path_join(models_dir(), file)
     return if (mint_skip(t, path))
-    let levers = pin_lane_levers()
     invoke(body, path)
-    restore_lane_levers(levers)
 }
 
 //! a cold load on the armed home of `path` with both lanes' images removed first, `body` over it and the home's lane path (the
 //! body drops its models), the image removed after; a skip naming `what` where the whole-model driver did not take the model
 def with_cold_lane(t : T?; path, what : string; body : block<(var cold : Model; img_v : string) : void>) {
-    let img_v = image_path_for(path, moe_gpu_bake_tag())
     let img_p = image_path_for(path, "", "q8")
-    remove(img_v)
+    remove(image_path_for(path, moe_gpu_bake_tag()))
     remove(img_p)
     var cold <- load_cached_q8(path)
+    let img_v = image_path_for(path, moe_gpu_bake_tag(), "q8", gpu_resident_host_layers())   //! the lane the run's host-layer split names
     if (moe_gpu_resident_active()) {
         t |> success(stat(img_v).is_valid && !stat(img_p).is_valid, "the cold load minted {what}'s {image_lane_name(moe_gpu_bake_tag())} lane and no planar lane")
         invoke(body, cold, img_v)
@@ -124,26 +122,6 @@ def load_cached_q8(path : string; planar_only : bool = false) : Model {
     return <- m
 }
 
-//! the levers a lane cell pins for its loads, as it found them
-struct LaneLevers {
-    route : bool
-    trim : tuple<pinned : bool; value : bool>
-}
-
-//! the levers captured, then the resident route pinned on (the trimmed lane's admission reads it) and the trim off
-def pin_lane_levers() : LaneLevers {
-    let l = LaneLevers(route = gpu_resident_route_lever(), trim = vulkan_trim_pin())
-    set_gpu_resident_route(true)
-    set_vulkan_trim(false)
-    return l
-}
-
-//! the route and the trim put back as `pin_lane_levers` found them
-def restore_lane_levers(l : LaneLevers) {
-    set_gpu_resident_route(l.route)
-    restore_vulkan_trim(l.trim)
-}
-
 //! the text a forward on `tr` through an f32 session panics with, "" where it served: the armed mirror is f16, so the driver
 //! passes the call to the CPU rails
 def private cpu_call_refusal(tr : Model) : string {
@@ -163,7 +141,7 @@ def private cpu_call_refusal(tr : Model) : string {
 //! whether `tr` holds a planar weight plane on the host
 def private holds_planes(tr : Model) : bool {
     let f = footprint(tr)
-    return (f.weight_fp32_bytes + f.q8_bytes + f.q8_scale_bytes + f.q4_bytes + f.q4_scale_bytes + f.mx4_bytes + f.mx4_scale_bytes
+    return (f.weight_fp32_bytes + f.q8_bytes + f.q8_scale_bytes + f.mx4_bytes + f.mx4_scale_bytes
         + f.kq_bytes + f.kq_scale_bytes) > 0l
 }
 
@@ -180,9 +158,8 @@ def private rearm_dropped(var m : Model) : string {
 //! the live-load cell both homes run over `path`: the lane's tokens as the reference, then - the image save off, so there is no
 //! lane to write - the gguf streamed onto the device (`gguf_live_loads` up by one, no planar plane and no image on the host, no
 //! lane on disk) serving the lane's tokens and embed row, re-armed off the gguf to the same tokens, a call the driver passes to
-//! the CPU refused by name; and under the host-planes ask the same load keeping its planes, counting no live load, the same tokens.
-//! Every load here places one transcode of the gguf's planes on the device - baked into the lane, gathered live, or uploaded
-//! off the host's planes - so the driver's logits are bit-identical and the greedy tokens compare exactly
+//! the CPU refused by name. Every load here places one transcode of the gguf's planes on the device - baked into the lane or
+//! gathered live - so the driver's logits are bit-identical and the greedy tokens compare exactly
 [cold_path]
 def live_cell(t : T?; path : string) {
     with_cold_lane(t, path, "the model") $(var lane; img_v) {
@@ -192,9 +169,7 @@ def live_cell(t : T?; path : string) {
         moe_gpu_drop_model()
         remove(img_v)
         let save_pin = image_save_pin()
-        let planes_pin = host_planes_pin()
         set_image_save(false)
-        set_host_planes(false)
         let live0 = gguf_live_loads()
         var live <- load_cached_q8(path)
         t |> equal(gguf_live_loads(), live0 + 1l, "with no lane to write the gguf streams onto the device")
@@ -205,29 +180,18 @@ def live_cell(t : T?; path : string) {
         var b <- witness_steps(t, live, "the live load")
         log_gen_texts(live, "lane / live load", a.ids, b.ids)
         t |> equal(mismatch_exact(a.ids, b.ids), 0, "the live load's greedy tokens are the lane's, token for token (both streams decoded above)")
-        t |> equal(mismatch_exact(a.row, b.row), 0, "its CPU embed row off the packed emb region is the lane's, bit for bit")
+        t |> equal(mismatch_exact(a.row, b.row), 0, "its CPU embed row off the device-layout table is the lane's, bit for bit")
         t |> equal(rearm_dropped(live), "gpu:resident", "the dropped live load re-arms by streaming its gguf again")
         var r <- witness_steps(t, live, "the re-armed live load")
         log_gen_texts(live, "live load / re-armed live load", b.ids, r.ids)
         t |> equal(mismatch_exact(a.ids, r.ids), 0, "... and serves the same tokens (both streams decoded above)")
         let why = cpu_call_refusal(live)
-        t |> success(find(why, "planes-trimmed") >= 0, "a call the driver passes to the CPU is refused by name: '{why}'")
+        t |> success(find(why, "the model holds no weight plane on the host") >= 0, "a call the driver passes to the CPU is refused by name: '{why}'")
         delete live
         moe_gpu_drop_model()
-        set_host_planes(true)
-        var kept <- load_cached_q8(path)
-        t |> equal(gguf_live_loads(), live0 + 1l, "under the host-planes ask the load streams nothing live")
-        t |> success(!kept.planes_trimmed && holds_planes(kept), "... and keeps its planes on the host")
-        var c <- witness_steps(t, kept, "the load with its planes kept")
-        log_gen_texts(kept, "live load / planes kept", b.ids, c.ids)
-        t |> equal(mismatch_exact(b.ids, c.ids), 0, "... serving the live load's tokens (both streams decoded above)")
-        delete kept
-        moe_gpu_drop_model()
         restore_image_save(save_pin)
-        restore_host_planes(planes_pin)
         delete a
         delete b
-        delete c
         delete r
     }
 }
@@ -252,7 +216,6 @@ def beside_cpu_lane_cell(t : T?; path : string) {
     moe_gpu_drop_model()
     let minted = stat(img_p)
     t |> success(minted.is_valid && !stat(img_v).is_valid, "the planar-only load minted the CPU lane and no {lane} lane")
-    set_vulkan_trim(true)
     var m <- load_cached_q8(path)
     if (moe_gpu_resident_active()) {
         t |> success(serves_trimmed_lane(m), "with the CPU lane on disk the armed load serves the trimmed {lane} lane, no planar family on the host")
@@ -268,46 +231,11 @@ def beside_cpu_lane_cell(t : T?; path : string) {
     remove(img_p)
 }
 
-//! both homes: a lane with its planar families under the trimmed identity is deleted by the armed load and minted again trimmed
-[cold_path]
-def planar_lane_reminted_cell(t : T?; path : string) {
-    set_vulkan_trim(true)
-    let lane = image_lane_name(moe_gpu_bake_tag())
-    let img_v = image_path_for(path, moe_gpu_bake_tag())
-    let img_p = image_path_for(path, "", "q8")
-    remove(img_v)
-    remove(img_p)
-    var planar <- load_cached_q8(path, true)
-    var armed = false
-    var baked = false
-    with_dasllama_jobque_() {
-        vulkan_bake_begin()
-        moe_gpu_upload_resident(planar)
-        armed = moe_gpu_resident_active()
-        baked = vulkan_bake_take(planar) && armed && save_model_image(planar, img_v, moe_gpu_bake_tag())
-    }
-    delete planar
-    moe_gpu_drop_model()
-    remove(img_p)
-    if (armed) {
-        t |> success(baked, "the walk's twin over the planar planes is saved at the {lane} lane's path under the trimmed identity")
-        let planar_bytes = stat(img_v).size
-        var m <- load_cached_q8(path)
-        t |> success(moe_gpu_resident_active() && serves_trimmed_lane(m),
-            "the armed load mints the {lane} lane again trimmed: the whole-model driver serves it, no planar family on the host")
-        t |> success(stat(img_v).size < planar_bytes, "the trimmed lane replaced the one with its planar families ({stat(img_v).size} against {planar_bytes} bytes)")
-        delete m
-        moe_gpu_drop_model()
-    } else {
-        skip_driver_declined(t, path)
-    }
-    remove(img_v)
-}
-
 //! the trimmed-lane cell both homes run over `path`: a staged load with its planes on the host says whether the model's token
 //! rows gather on the device; the gguf streamed live (the image save off) is the reference - the same gather, its tokens;
 //! then, the trim on, the lane minted cold with no planar family and served by the whole-model driver to the reference's
-//! tokens, the token rows gathered where the staged load's are, mapped warm and re-armed the same. The live load and the lane
+//! tokens, every load's token rows gathered on the device, mapped warm and re-armed the same, and each one's CPU embed
+//! row the staged load's planar row bit for bit. The live load and the lane
 //! place one transcode of the gguf's planes through one gather, so the driver's logits are bit-identical and the greedy
 //! tokens compare exactly; the staged load uploads its repacked planes, and its tokens are logged, not held
 [cold_path]
@@ -319,36 +247,38 @@ def family_lane_cell(t : T?; path : string) {
         t |> skip("the whole-model driver did not take the model on this box (the decline line above)")
         return
     }
-    let gathers = gpu_resident_embed_gathers()
+    t |> success(gpu_resident_embed_gathers(), "the staged load: the token rows gather on the device (the load log names a host embed)")
     var p <- witness_steps(t, staged, "the staged load")
     delete staged
     moe_gpu_drop_model()
-    set_vulkan_trim(true)
-    let img_t = image_path_for(path, moe_gpu_bake_tag())
-    remove(img_t)
+    remove(image_path_for(path, moe_gpu_bake_tag()))
     let save_pin = image_save_pin()
     set_image_save(false)
     let live0 = gguf_live_loads()
     var live <- load_cached_q8(path)
     restore_image_save(save_pin)
+    let img_t = image_path_for(path, moe_gpu_bake_tag(), "q8", resident_run_host_layers(live))   //! the lane this run's split names
+    remove(img_t)
     t |> success(gguf_live_loads() == live0 + 1l && moe_gpu_resident_active(), "with no lane to write the gguf streams onto the device and the whole-model driver serves it")
-    t |> equal(gpu_resident_embed_gathers(), gathers, "live: the token rows gather on the device exactly where the staged load's do ({gathers})")
+    t |> success(gpu_resident_embed_gathers(), "live: the token rows gather on the device, as the staged load's do")
     var a <- witness_steps(t, live, "the live load")
     log_gen_texts(live, "staged load / live load", p.ids, a.ids)
+    t |> equal(mismatch_exact(p.row, a.row), 0, "live: the CPU embed row off the host's device-layout table is the staged load's planar row, bit for bit")
     delete live
     moe_gpu_drop_model()
     for (leg in ["cold", "warm"]) {
         var lane <- load_cached_q8(path)
         t |> success(moe_gpu_resident_active(), "{leg}: the trimmed lane is served by the whole-model driver (the load log names any decline)")
         t |> success(lane.image_map != null && lane.planes_trimmed && !holds_planes(lane) && stat(img_t).is_valid, "{leg}: the lane maps with no planar family on the host")
-        t |> equal(gpu_resident_embed_gathers(), gathers, "{leg}: the token rows gather on the device exactly where the staged load's do ({gathers})")
+        t |> success(gpu_resident_embed_gathers(), "{leg}: the token rows gather on the device, as the staged load's do")
         var b <- witness_steps(t, lane, "the {leg} trimmed lane")
         log_gen_texts(lane, "live load / {leg} trimmed lane", a.ids, b.ids)
         t |> equal(mismatch_exact(a.ids, b.ids), 0, "{leg}: the trimmed lane's greedy tokens are the live load's, token for token (both streams decoded above)")
+        t |> equal(mismatch_exact(p.row, b.row), 0, "{leg}: the CPU embed row off the lane's device-layout table is the staged load's planar row, bit for bit")
         delete b
         if (leg == "warm") {
             t |> equal(rearm_dropped(lane), "gpu:resident", "the dropped lane re-arms onto the whole-model driver")
-            t |> equal(gpu_resident_embed_gathers(), gathers, "re-armed: the token rows gather on the device where the staged load's do")
+            t |> success(gpu_resident_embed_gathers(), "re-armed: the token rows gather on the device, as the staged load's do")
             var r <- witness_steps(t, lane, "the re-armed lane")
             log_gen_texts(lane, "live load / re-armed lane", a.ids, r.ids)
             t |> equal(mismatch_exact(a.ids, r.ids), 0, "re-armed: the same tokens (both streams decoded above)")
@@ -363,43 +293,32 @@ def family_lane_cell(t : T?; path : string) {
 }
 
 //! the lanes cell both homes run over a cold load of `path` (`with_cold_lane`): `lane_check` over the lane's path first (the CUDA
-//! home names the lane; the Vulkan home checks nothing), the served image the home's lane with the planar families kept, the
-//! untrimmed lane's witness, the trimmed lane cold - served by the whole-model driver without the planar families off the packed
-//! emb region, the smaller file, the untrimmed lane's tokens token for token and its CPU embed row bit for bit - and warm, the
-//! same tokens again
+//! home names the lane; the Vulkan home checks nothing), the served image the home's lane - served by the whole-model driver
+//! with no planar family on the host, its token table in device layout - the cold mint's witness, then warm: read off the lane
+//! file, re-armed, and copied out of the mapping, each serving the cold mint's tokens
 [cold_path]
 def lanes_cell(t : T?; path : string; lane_check : block<(img : string) : void>) {
-    with_cold_lane(t, path, "the model") $(var plain; img_v) {
+    with_cold_lane(t, path, "the model") $(var cold; img_v) {
         invoke(lane_check, img_v)
-        t |> success(plain.image_map != null && long_length(plain.vkplan) > 0l && long_length(plain.qblob) > 0l, "the served image is the {image_lane_name(moe_gpu_bake_tag())} lane, the planar families kept with the trim off")
-        let plain_bytes = stat(img_v).size
-        var a <- witness_steps(t, plain, "the untrimmed lane")
-        delete plain
-        moe_gpu_drop_model()
-        set_vulkan_trim(true)
-        remove(img_v)
-        var trimmed <- load_cached_q8(path)
-        t |> success(moe_gpu_resident_active(), "the trimmed lane is served by the whole-model driver")
-        t |> success(trimmed.image_map != null && trimmed.planes_trimmed && long_length(trimmed.qblob) == 0l && long_length(trimmed.embq) > 0l,
-            "the trimmed lane serves without the planar families, the emb region packed")
-        t |> success(stat(img_v).size < plain_bytes, "the trimmed lane is the smaller file ({stat(img_v).size} against {plain_bytes} bytes)")
-        var b <- witness_steps(t, trimmed, "the trimmed lane")
-        log_gen_texts(trimmed, "untrimmed lane / trimmed lane", a.ids, b.ids)
-        t |> equal(mismatch_exact(a.ids, b.ids), 0, "the trimmed lane's greedy tokens are the untrimmed lane's, token for token (both streams decoded above)")
-        t |> equal(mismatch_exact(a.row, b.row), 0, "the CPU embed row off the packed emb region is the planar plane's, bit for bit")
-        delete trimmed
+        t |> success(cold.image_map != null && long_length(cold.vkplan) > 0l && cold.planes_trimmed && long_length(cold.qblob) == 0l && long_length(cold.embq) > 0l,
+            "the served image is the {image_lane_name(moe_gpu_bake_tag())} lane, no planar family on the host, the token table in device layout")
+        var a <- witness_steps(t, cold, "the cold lane")
+        var b <- witness_steps(t, cold, "the cold lane again")
+        t |> equal(mismatch_exact(a.ids, b.ids), 0, "control: the cold lane's two greedy streams agree, token for token")
+        delete cold
         moe_gpu_drop_model()
         let read_pin = lane_read_pin()
         set_lane_read(true)
         let reads0 = vk_slice_file_reads()
         var warm <- load_cached_q8(path)
         let reads1 = vk_slice_file_reads()
-        t |> success(moe_gpu_resident_active(), "the warm trimmed lane is served by the whole-model driver")
-        t |> success(warm.image_map != null && warm.planes_trimmed, "the trimmed lane maps back warm")
+        t |> success(moe_gpu_resident_active(), "the warm lane is served by the whole-model driver")
+        t |> success(warm.image_map != null && warm.planes_trimmed, "the lane maps back warm")
         t |> success(reads1 > reads0, "the warm load's planes are read off the lane file ({reads1 - reads0} reads)")
         var c <- witness_steps(t, warm, "the warm lane")
-        log_gen_texts(warm, "untrimmed lane / warm trimmed lane", a.ids, c.ids)
-        t |> equal(mismatch_exact(a.ids, c.ids), 0, "... and serves the same tokens (both streams decoded above)")
+        log_gen_texts(warm, "cold lane / warm lane", a.ids, c.ids)
+        t |> equal(mismatch_exact(a.ids, c.ids), 0, "... and serves the cold mint's tokens (both streams decoded above)")
+        t |> equal(mismatch_exact(a.row, c.row), 0, "the CPU embed row off the device-layout table is the cold mint's, bit for bit")
         let reads2 = vk_slice_file_reads()
         t |> equal(rearm_dropped(warm), "gpu:resident", "the dropped lane re-arms onto the whole-model driver")
         t |> equal(vk_slice_file_reads() - reads2, reads1 - reads0, "the re-arm reads the planes the load read, off the lane file again")
@@ -460,8 +379,7 @@ def kv_codecs_cell(t : T?; path : string; lane_check : block<(img : string) : vo
         if (empty(want[0])) {
             t |> skip("the whole-model driver did not take the model on this box (the decline line above)")
         } else {
-            set_vulkan_trim(true)
-            let img_t = image_path_for(path, moe_gpu_bake_tag())
+                    let img_t = image_path_for(path, moe_gpu_bake_tag())
             remove(img_t)
             var minted_size = 0ul
             var minted_at = 0l

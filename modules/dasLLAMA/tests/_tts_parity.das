@@ -23,7 +23,7 @@ require ?cuda dasllama/dasllama_cuda_tts   // nolint:STYLE030,LINT019 — the CU
 require ?cuda dasllama/dasllama_cuda_rail   // nolint:STYLE030,LINT019 - set_cuda_tts_take_fault_: the take's error arm, read only under the CUDA ask
 require ?cuda dasllama/dasllama_cuda_common   // nolint:STYLE030,LINT019 — cud_kernel_coverage: the CUDA home's launch census, read only under the CUDA ask
 require dasllama/dasllama_tower_tts   // tts_home_stats, tts_home_declines: the serving home's seat counters
-require dasllama/dasllama_tower_image   // with_cpu_flavor: the image_cpu form's load
+require dasllama/dasllama_gpu_tier   // with_cpu_home_: the image_cpu form's load
 require dasllama/dasllama_gpu_rail   // set_rail_prof_pin, rail_prof_last: the speech seats' profile ledger
 require dasllama/dasllama_image   // image_tag_lane, image_save_enabled: a form's image origin
 require dasllama/dasllama_env   // g_env_engine.image: the image rail's switch
@@ -243,10 +243,10 @@ def st2_off_lattice_convs(m : StyleTts2Model) : int64 {
 //! that home's declines by reason name
 def gpu_declines() : table<string; int64> => tts_home_declines(serving_tower_dev(TowerFamily.tts))
 
-//! `body` on a set-up job queue, every GPU knob put back after as the cell found them
+//! `body` on a set-up job queue
 def with_gpu_cell(body : block<() : void>) {
     with_dasllama_jobque_() {
-        with_gpu_knobs(body)
+        invoke(body)
     }
 }
 
@@ -275,15 +275,10 @@ def tts_gpu_build() : bool {
     }
 }
 
-//! what the box lacks for a `@dev` form (a GPU home up with the tower knob on), "" where it serves
+//! what the box lacks for a `@dev` form (a GPU home up), "" where it serves
 def tts_dev_why() : string {
     return "no GPU module in this build" if (!tts_gpu_build())
-    var up = false
-    with_gpu_knobs() {
-        set_serving_gpu_tower(true, TowerFamily.tts)
-        up = serving_tower_device_up(TowerFamily.tts)
-    }
-    return up ? "" : "no GPU device serves the TTS seats on this box"
+    return serving_tower_device_up(TowerFamily.tts) ? "" : "no GPU device serves the TTS seats on this box"
 }
 
 //! "" where the box serves the lane's `@dev` form (`dev_why` empty, `tts_dev_why`), else why its CPU form is skipped too
@@ -368,11 +363,11 @@ def styletts2_form(path, form : string) : TtsModel {
     //! One form of a StyleTTS2 voice file (KittenTTS, Kokoro) as the facade holds it, its block's
     //! form loader. `image` is the facade's own load, through the image rail on the lane an
     //! unpinned load serves, in the flavor the box's GPU home serves; `image_cpu` is that load
-    //! under `with_cpu_flavor`, the CPU image the CPU chain's cells run. Any other form (`TtsForm`)
+    //! under `with_cpu_home_`, the CPU image the CPU chain's cells run. Any other form (`TtsForm`)
     //! is minted in memory from the GGUF's staging, no `.dlim` baked: `f32`, `q8` and `kq` the
     //! reference, served and recipe lanes' CPU image, `<lane>@dev` the lane as a load stages it for
-    //! the serving home with the tower knob on, `+<pins>` the recipe lane with those groups
-    //! pinned - the pin unset and the knobs put back however the mint leaves, a panic included. The
+    //! the serving home, `+<pins>` the recipe lane with those groups pinned - the pin unset however
+    //! the mint leaves, a panic included. The
     //! front-end packs load where every pack the file's voices ask for sits beside it; without them
     //! the form carries the voice alone.
     let packs = voice_packs_present(path)
@@ -388,23 +383,20 @@ def styletts2_form(path, form : string) : TtsModel {
             }
         }
         if (form == "image_cpu") {
-            with_cpu_flavor(load)
+            with_cpu_home_(load)
         } else {
             invoke(load)
         }
         return <- m
     }
     let f = tts_form_of(form)
-    let knobs = gpu_knobs()
     if (!empty(f.pins)) {
         set_styletts2_recipe(f.pins)
     }
     with_put_back($ {
         reset_styletts2_recipe()
-        set_gpu_knobs(knobs)
     }) {
         if (f.home == "dev") {
-            set_serving_gpu_tower(true, TowerFamily.tts)
             var inscope stg <- stage_styletts2_served(path, f.lane != "f32", f.lane == "kq")
             mint_styletts2(stg, m.model)
         } else {
@@ -481,62 +473,49 @@ def pocket_form_is(t : T?; m : TtsModel; form : string) {
     t |> success(pocket_serves_native(), "the {form} form's load leaves no lane pinned")
 }
 
-//! what a cell's Pocket mint holds: the image the box's GPU home serves with the weights its device block replaces kept
-//! beside it (one model for a compare's CPU leg and its served legs), that image as a load serves it, or the CPU image
+//! what a cell's Pocket mint holds: the image the box's GPU home serves, as a load serves it, or the CPU image
 enum PkMint {
-    both
     device
     cpu
 }
 
-def pocket_minted(path : string; mint : PkMint = PkMint.both) : PocketModel {
+def pocket_minted(path : string; mint : PkMint = PkMint.cpu) : PocketModel {
     //! A Pocket model minted in memory from the GGUF's staging on the lane the pins name, with no
-    //! `.dlim` baked beside the stocked file: `both` for the cells that flip the tower knob on one
-    //! model, `device` what `load_pocket` serves
-    let was = set_tts_host_weights_(mint == PkMint.both)
+    //! `.dlim` baked beside the stocked file: `cpu` the CPU image, `device` what `load_pocket` serves
     var inscope st <- mint == PkMint.cpu ? stage_pocket(path, pocket_serves_q8(), pocket_serves_native()) : stage_pocket_served(path, pocket_serves_q8(), pocket_serves_native())
-    set_tts_host_weights_(was)
     var inscope m = PocketModel()
     mint_pocket(st, m)
     return <- m
 }
 
 //! `pocket_minted` as the facade holds it.
-def pocket_tts_minted(path : string; mint : PkMint = PkMint.both) : TtsModel {
+def pocket_tts_minted(path : string; mint : PkMint = PkMint.cpu) : TtsModel {
     var inscope m = TtsModel()
     m.kind = TtsKind.pocket
     m.pocket <- pocket_minted(path, mint)
     return <- m
 }
 
-//! the mint a Pocket form's home names (`TtsForm`)
-def private pocket_form_mint(home : string) : PkMint =>
-    home == "cpu" ? PkMint.cpu : (home == "dev" ? PkMint.device : PkMint.both)
+//! the mint a Pocket form's home names (`TtsForm`): `cpu` the CPU image, any other the image a load serves
+def private pocket_form_mint(home : string) : PkMint => home == "cpu" ? PkMint.cpu : PkMint.device
 
 def pocket_form(path, form : string) : TtsModel {
     //! One form of a Pocket TTS file as the facade holds it, its block's form loader: `image` is
     //! the facade's own load, through the image rail; `native`, `q8` and `f32` are the lane minted
     //! in memory from the GGUF's staging with no `.dlim` baked - the file's own quants with no lane
-    //! pinned, the q8 pin, the f32 pin - as the image the box's GPU home serves with the weights
-    //! its device block replaces kept beside it (`PkMint.both`: one model for a compare's CPU leg
-    //! and its served legs); `<lane>@dev` is the image a load serves, its weights the device
-    //! block's alone - both minted with the tower knob on - and `<lane>@cpu` the lane's CPU image.
-    //! The lane is unset and the knobs put back however the mint leaves, a panic included.
+    //! pinned, the q8 pin, the f32 pin - as the image a load serves, its weights the device
+    //! block's alone (`<lane>@dev` names the same mint); `<lane>@cpu` is the lane's CPU image, a
+    //! compare's CPU turn. The lane is unset however the mint leaves, a panic included.
     tts_pins_unset("pocket_form({form})")
     return <- load_tts_model(path) if (form == "image")
     let f = tts_form_of(form)
     if (f.lane != "native") {
         set_pocket_q8(f.lane == "q8")
     }
-    let knobs = gpu_knobs()
     var inscope m = TtsModel()
     with_put_back($ {
         reset_pocket_q8()
-        set_gpu_knobs(knobs)
     }) {
-        if (f.home != "cpu") {
-            set_serving_gpu_tower(true, TowerFamily.tts)
-        }
         delete m
         m <- pocket_tts_minted(path, pocket_form_mint(f.home))
     }
@@ -654,7 +633,7 @@ def private seam_check(t : T?; m : StyleTts2Model; tag : string; dump : table<st
     var inscope wave : array<float>
     styletts2_generator(m.decoder, gen_in, cw, f2, style_dec, spec, frames, tr, wave, sc)
     if (keep_stages) {
-        with_gpu_knobs() {
+        with_cpu_home_() {
             cases |> emplace(cpu_stage_rows(m, tag, dump, noise))
         }
     }
@@ -692,23 +671,6 @@ def private seam_check(t : T?; m : StyleTts2Model; tag : string; dump : table<st
     }
 }
 
-//! `run` with the tower knob off: one call and no serve at `stats`' seat, `declines` knob declines, `run` answering CPU-equal; the knob stays off after.
-[unused_argument(t, tag, declines, stats, run)]   // off-Apple the gated body is empty
-def knob_off_leg(t : T?; tag : string; declines : int64; stats : block<() : tuple<calls : int; served : int>>; run : block<() : bool>) {
-    static_if (typeinfo builtin_module_exists(das_metal) || typeinfo builtin_module_exists(vulkan) || typeinfo builtin_module_exists(cuda)) {
-        set_serving_gpu_tower(false, TowerFamily.tts)
-        let h0 = invoke(stats)
-        let d0 <- gpu_declines()
-        let same = invoke(run)
-        let h1 = invoke(stats)
-        let d1 <- gpu_declines()
-        t |> equal(h1.calls - h0.calls, 1, "{tag}: the knob-off leg still reaches the hook")
-        t |> equal(h1.served - h0.served, 0, "{tag}: the knob-off leg serves nothing")
-        t |> equal((d1?["knob"] ?? 0l) - (d0?["knob"] ?? 0l), declines, "{tag}: the knob-off leg records its decline at every seat it reaches")
-        t |> success(same, "{tag}: the knob-off leg is the CPU chain")
-    }
-}
-
 //! `g` with one element moved by twice what the rel-l2 bar tolerates over the whole row: the smallest wrong output the bar must catch.
 def one_wrong(g, cpu : array<float>; bar : float) : array<float> {
     var w := g
@@ -742,9 +704,9 @@ def gpu_stage_verdict(t : T?; tag, stage : string; g, cpu, gp : array<float>; ba
 
 //! The three runs a seat leg compares.
 enum TowerLeg {
-    cpu        //! the knob off: the CPU stage, the reference
-    served     //! the knob on: the stage on its seat
-    poisoned   //! the knob on over a scaled or reversed input: the compare's control
+    cpu        //! on the CPU home: the CPU stage, the reference
+    served     //! the stage on its seat
+    poisoned   //! the seat over a scaled or reversed input: the compare's control
 }
 
 //! The seat record a stage's seats sit in: kitten and kokoro share the StyleTTS2 one.
@@ -828,20 +790,19 @@ def private parity_case(tag : string) : ParityCase {
 }
 
 //! a case's decode on the CPU chain of `m`, a lane's CPU form, over the f32 form's inputs - the CPU leg of the lane's
-//! decode seat `seat`. The knob stays off.
+//! decode seat `seat`; the caller holds the CPU home.
 def private cpu_decode_leg(m : StyleTts2Model; var c : ParityCase; seat : int) {
     var inscope sc = St2Scratch()
     var inscope asr : array<float>
     align_expand_channels(c.seats[SEAT_TEXT].cpu, c.text_c, c.n_tok, c.dur_c, asr)
     var tm = TtsTimings()
-    set_serving_gpu_tower(false, TowerFamily.tts)
     styletts2_decode(m.decoder, c.text_c, m.source, asr, c.frames, c.seats[SEAT_PROSODY].cpu, c.n_c, c.f2, c.style_dec, c.noise, 0ul, null, tm, sc)
     c.seats[seat].cpu := sc.wave
 }
 
-//! One bring-up case's stages off the CPU chain of `m`, the f32 form, the tower knob off: PL-BERT, the text encoder, the
+//! One bring-up case's stages off the CPU chain of `m`, the f32 form, on the CPU home the caller holds: PL-BERT, the text encoder, the
 //! duration encoder, the durations, prosody and the decode over the oracle's ids, style and captured noise - each seat's CPU
-//! leg, and the inputs the `@dev` forms' legs and the q8 and recipe forms' decodes feed. The knob stays off.
+//! leg, and the inputs the `@dev` forms' legs and the q8 and recipe forms' decodes feed.
 def private cpu_stage_rows(m : StyleTts2Model; tag : string; dump : table<string; TtsDumpTensor>; noise : TtsNoise) : ParityCase {
     var c <- parity_case(tag)
     c.ids <- dump_tensor(dump, type<int>, "input_ids")
@@ -855,7 +816,6 @@ def private cpu_stage_rows(m : StyleTts2Model; tag : string; dump : table<string
     c.noise := noise
     var inscope sc = St2Scratch()
     var inscope en : array<float>
-    set_serving_gpu_tower(false, TowerFamily.tts)
     styletts2_albert(m.albert, c.ids, c.seats[SEAT_ALBERT].cpu, sc)
     styletts2_text_encoder(m.text_encoder, c.ids, c.seats[SEAT_TEXT].cpu, sc)
     styletts2_duration_encoder(m.predictor, c.seats[SEAT_ALBERT].cpu, c.n_tok, c.style_pro, c.seats[SEAT_DUR_ENC].cpu, sc)
@@ -874,12 +834,11 @@ def private on_dev(var sc : St2Scratch; md : StyleTts2Model; run : block<() : vo
     sc.blk = TtsDevBlock()
 }
 
-//! A seat's legs on its `@dev` form, the tower knob on: `run` fills the served leg, the seat's counters read across it,
+//! A seat's legs on its `@dev` form: `run` fills the served leg, the seat's counters read across it,
 //! then the poisoned leg; all kept in `s` for the compare after the block. False where the seat did not serve once - the
 //! case's later seats then keep no leg. Both drivers register every StyleTTS2 seat: a stage no seat serves is a red.
 def private seat_dev_legs(t : T?; var s : SeatLegs; run : block<(poisoned : bool; var out : array<float>) : void>) : bool {
     return false if (s.family == TtsFamily.styletts2 && !seat_present(t, s.tag, s.stage))
-    set_serving_gpu_tower(true, TowerFamily.tts)
     let h0 = seat_stats(s.family, s.stage)
     let e0 = gpu_encodes()
     invoke(run, false, s.dev)
@@ -894,13 +853,20 @@ def private seat_dev_legs(t : T?; var s : SeatLegs; run : block<(poisoned : bool
     return s.served == 1
 }
 
-//! One stage on the `family`'s seat `stage`: `run` fills each leg (the CPU leg's into `cpu`, which the caller keeps), then the verdict; the knob stays on. A StyleTTS2 stage no seat serves is a red.
-[unused_argument(t, family, tag, stage, bar, cpu, run)]   // off-Apple the gated body is empty
-def seat_leg(t : T?; family : TtsFamily; tag, stage : string; bar : float; var cpu : array<float>; run : block<(leg : TowerLeg; var out : array<float>) : void>) : bool {
+//! One stage on the `family`'s seat `stage`, one turn of a cell: the CPU turn (`cpu_turn`, on the CPU image) runs `run`'s CPU
+//! leg on the CPU home into `cpu`, which the caller keeps, and answers true; the device turn holds the served and poisoned
+//! legs against `cpu`, the CPU turn's rows, to the verdict
+[unused_argument(t, family, tag, stage, bar, cpu, cpu_turn, run)]   // off-Apple the gated body is empty
+def seat_leg(t : T?; family : TtsFamily; tag, stage : string; bar : float; var cpu : array<float>; cpu_turn : bool;
+             run : block<(leg : TowerLeg; var out : array<float>) : void>) : bool {
     static_if (typeinfo builtin_module_exists(das_metal) || typeinfo builtin_module_exists(vulkan) || typeinfo builtin_module_exists(cuda)) {
+        if (cpu_turn) {
+            with_cpu_home_() {
+                invoke(run, TowerLeg.cpu, cpu)
+            }
+            return true
+        }
         var inscope s = SeatLegs(family = family, stage = stage, tag = tag, bar = bar)
-        set_serving_gpu_tower(false, TowerFamily.tts)
-        invoke(run, TowerLeg.cpu, cpu)
         seat_dev_legs(t, s) $(poisoned : bool; var out : array<float>) {
             invoke(run, poisoned ? TowerLeg.poisoned : TowerLeg.served, out)
         }
@@ -1044,14 +1010,14 @@ def private tts_parity_legs(t : T?; rig : TtsParityRig; m : StyleTts2Model; form
     let seat = decode_seat(f.lane)
     with_reference_f32_tile(t) {   // the bars are measured at the tile's reference order, whatever this box crowned
         for (c in cases) {
-            with_gpu_knobs() {
-                if (f.home != "dev") {
+            if (f.home != "dev") {
+                with_cpu_home_() {
                     cpu_decode_leg(m, c, seat)
-                } elif (f.lane == "f32") {
-                    dev_stage_legs(t, m, c)
-                } else {
-                    dev_decode_legs(t, m, c, seat)
                 }
+            } elif (f.lane == "f32") {
+                dev_stage_legs(t, m, c)
+            } else {
+                dev_decode_legs(t, m, c, seat)
             }
             let first = f.home == "dev" && f.lane == "f32" ? SEAT_ALBERT : seat
             for (i in range(first, seat + 1)) {
@@ -1061,7 +1027,7 @@ def private tts_parity_legs(t : T?; rig : TtsParityRig; m : StyleTts2Model; form
     }
 }
 
-//! every later StyleTTS2 stage of the GPU image `md`, called on its own with the tower off: each refuses by its own name
+//! every later StyleTTS2 stage of the GPU image `md`, called on its own on the CPU home: each refuses by its own name
 def private st2_stage_refusals(t : T?; name : string; md : StyleTts2Model) {
     var inscope sc = St2Scratch()
     var inscope ids <- [1, 2, 3]
@@ -1073,28 +1039,30 @@ def private st2_stage_refusals(t : T?; name : string; md : StyleTts2Model) {
     for (i, stage in count(), stages) {
         sc.blk = tts_dev_block(md.dev, md.devplan)
         let why = panic_text() $ {
-            if (i == 0) {
-                styletts2_text_encoder(md.text_encoder, ids, out, sc)
-            } elif (i == 1) {
-                styletts2_duration_encoder(md.predictor, none, 0l, none, out, sc)
-            } elif (i == 2) {
-                styletts2_durations(md.predictor, none, 0l, 1.0, dur, out, sc)
-            } elif (i == 3) {
-                styletts2_prosody(md.predictor, none, 0l, 0l, none, out, aux, sc)
-            } elif (i == 4) {
-                styletts2_generator_rows(md.decoder, aux, 0l, 0l, none, none, 0l, null, out, sc)
-            } else {
-                styletts2_decode(md.decoder, 0l, md.source, none, 0l, none, none, 0l, none, noise, 0ul, null, tm, sc)
+            with_cpu_home_() {
+                if (i == 0) {
+                    styletts2_text_encoder(md.text_encoder, ids, out, sc)
+                } elif (i == 1) {
+                    styletts2_duration_encoder(md.predictor, none, 0l, none, out, sc)
+                } elif (i == 2) {
+                    styletts2_durations(md.predictor, none, 0l, 1.0, dur, out, sc)
+                } elif (i == 3) {
+                    styletts2_prosody(md.predictor, none, 0l, 0l, none, out, aux, sc)
+                } elif (i == 4) {
+                    styletts2_generator_rows(md.decoder, aux, 0l, 0l, none, none, 0l, null, out, sc)
+                } else {
+                    styletts2_decode(md.decoder, 0l, md.source, none, 0l, none, none, 0l, none, noise, 0ul, null, tm, sc)
+                }
             }
         }
         sc.blk = TtsDevBlock()
-        t |> success(find(why, "the {stage} did not run on the device") >= 0, "{name}: with the tower off the {stage} called on its own refuses by name: '{why}'")
+        t |> success(find(why, "the {stage} did not run on the device") >= 0, "{name}: on the CPU home the {stage} called on its own refuses by name: '{why}'")
     }
 }
 
 //! every Pocket stage of the GPU image `pm`, entered on its own over a scratch of its own: the
-//! codec, the codec encoder, the voice state's pass and the prompt's pass each refuse by name with
-//! the tower off, and the frame loop with the tower on and its seat withdrawn
+//! codec, the codec encoder, the voice state's pass and the prompt's pass each refuse by name on
+//! the CPU home, and the frame loop on the device with its seat withdrawn
 def private pocket_stage_refusals(t : T?; name : string; pm : PocketModel) {
     var inscope sc = PocketScratch()
     var inscope none : array<float>
@@ -1104,26 +1072,31 @@ def private pocket_stage_refusals(t : T?; name : string; pm : PocketModel) {
         t |> success(find(why, "the {stage} did not run on the device") >= 0, "{name}: the {stage} refuses by name: '{why}'")
     }
     refused(panic_text() $ {
-        var inscope wave : array<float>
-        pocket_decode_latents(pm, lat, 2l, sc, wave)
+        with_cpu_home_() {
+            var inscope wave : array<float>
+            pocket_decode_latents(pm, lat, 2l, sc, wave)
+        }
     }, "codec")
     if (pm.cloning) {
         var inscope pcm <- [for (_ in range(4800)); 0.0]
         var inscope got : array<float>
         refused(panic_text() $ {
-            pocket_encode_latents(pm, pcm, sc, got)
+            with_cpu_home_() {
+                pocket_encode_latents(pm, pcm, sc, got)
+            }
         }, "codec encoder")
     }
     refused(panic_text() $ {
-        var inscope lost <- voice_state_from_latents(pm, lat, 2l, sc)
+        with_cpu_home_() {
+            var inscope lost <- voice_state_from_latents(pm, lat, 2l, sc)
+        }
     }, "voice state's backbone pass")
-    set_serving_gpu_tower(true, TowerFamily.tts)
-    var inscope vs <- voice_state_from_latents(pm, lat, 2l, sc)   // the tower on: a voice state for the two stages after it
-    set_serving_gpu_tower(false, TowerFamily.tts)
+    var inscope vs <- voice_state_from_latents(pm, lat, 2l, sc)   // on the device: a voice state for the two stages after it
     refused(panic_text() $ {
-        pocket_prompt_rows(pm, ids, vs, sc)
+        with_cpu_home_() {
+            pocket_prompt_rows(pm, ids, vs, sc)
+        }
     }, "prompt's backbone pass")
-    set_serving_gpu_tower(true, TowerFamily.tts)
     let drv = pocket_gpu_driver()
     register_pocket_gpu(PocketGpuDriver(encode = drv.encode, voice = drv.voice, codec = drv.codec, prompt = drv.prompt))
     let why = panic_text() $ {
@@ -1131,48 +1104,44 @@ def private pocket_stage_refusals(t : T?; name : string; pm : PocketModel) {
         pocket_synthesize(pm, ids, vs, 0.7, 2, none, none, tm, sc)
     }
     unregister_pocket_gpu()
-    set_serving_gpu_tower(false, TowerFamily.tts)
     refused(why, "frame loop")
 }
 
-def tts_knob_flip_refuses(t : T?; var m : TtsModel; name, text, voice : string) {
+def tts_cpu_home_refuses(t : T?; var m : TtsModel; name, text, voice : string) {
     //! On `m`, a `@dev` form on the unpinned lane - a GPU home's image as a load serves it - named
-    //! `name`, the tower knob going off after the mint: it spoke with the knob on, and its next
-    //! synthesis refuses by name and points at the source model: a GPU image never runs on the
-    //! CPU; then every other stage, entered on its own over a scratch of its own, refuses by its
-    //! own name; and with the knob back on the model speaks again.
-    with_gpu_knobs() {
-        set_serving_gpu_tower(true, TowerFamily.tts)
-        let pieces = m.kind == TtsKind.pocket ? m.pocket.devplan.n : m.model.devplan.n
-        t |> success(pieces > 0l, "{name}: with the device up the home's flavor mints a device block ({pieces} pieces)")
-        return if (pieces == 0l)
-        var inscope on <- synthesize(m, text, voice)
-        t |> success(logits_maxabs(on.pcm) > 0.05, "{name}: the home's image speaks with its tower on")
-        set_serving_gpu_tower(false, TowerFamily.tts)
-        let why = panic_text() $ {
+    //! `name`: it speaks on its home, and a synthesis on the CPU home (`with_cpu_home_`) refuses by
+    //! name and points at the source model: a GPU image never runs on the CPU; then every other
+    //! stage, entered on its own over a scratch of its own, refuses by its own name; and back on its
+    //! home the model speaks again.
+    let pieces = m.kind == TtsKind.pocket ? m.pocket.devplan.n : m.model.devplan.n
+    t |> success(pieces > 0l, "{name}: with the device up the home's flavor mints a device block ({pieces} pieces)")
+    return if (pieces == 0l)
+    var inscope on <- synthesize(m, text, voice)
+    t |> success(logits_maxabs(on.pcm) > 0.05, "{name}: the home's image speaks on its home")
+    let why = panic_text() $ {
+        with_cpu_home_() {
             var inscope off <- synthesize(m, text, voice)
         }
-        t |> success(find(why, "never runs on the CPU") >= 0 && find(why, "load the source model") >= 0,
-            "{name}: with the tower off the image's next synthesis refuses by name: '{why}'")
-        if (m.kind == TtsKind.pocket) {
-            pocket_stage_refusals(t, name, m.pocket)
-        } else {
-            st2_stage_refusals(t, name, m.model)
-        }
-        set_serving_gpu_tower(true, TowerFamily.tts)
-        var inscope again <- synthesize(m, text, voice)
-        t |> success(logits_maxabs(again.pcm) > 0.05,
-            "{name}: with the tower back on the refused image speaks again")
     }
+    t |> success(find(why, "never runs on the CPU") >= 0 && find(why, "load the source model") >= 0,
+        "{name}: on the CPU home the image's synthesis refuses by name: '{why}'")
+    if (m.kind == TtsKind.pocket) {
+        pocket_stage_refusals(t, name, m.pocket)
+    } else {
+        st2_stage_refusals(t, name, m.model)
+    }
+    var inscope again <- synthesize(m, text, voice)
+    t |> success(logits_maxabs(again.pcm) > 0.05,
+        "{name}: back on its home the refused image speaks again")
 }
 
 [cold_path]
-def tts_unbuilt_seats_take_cpu_image(t : T?; path, text, voice : string; pocket : bool) {
-    //! A home whose seats' classes did not build (`set_tts_ready_fault_`, put back) picks no
-    //! flavor: the load of the file at `path` mints the CPU image, which speaks on the CPU chain
-    //! with no seat served; the same pick with the classes built names the home (the control). The
-    //! cell's own load - it asserts on the image flavor the load lands on. Skips where no GPU
-    //! device serves the TTS seats.
+def tts_unbuilt_seats_fail_the_load(t : T?; path : string; pocket : bool) {
+    //! A home whose seats' classes did not build (`set_tts_ready_fault_`, put back) cannot serve
+    //! the file at `path`: its flavor pick and its load each fail naming the synthesis seats - a
+    //! GPU home asked never maps the CPU image in its place; with the classes built the pick names
+    //! the home (the control) and, after the refusal, the load mints the home's image. The cell's
+    //! own load. Skips where no GPU device serves the TTS seats.
     let name = base_name(path)
     let lacks = tts_dev_why()
     if (!empty(lacks)) {
@@ -1180,27 +1149,33 @@ def tts_unbuilt_seats_take_cpu_image(t : T?; path, text, voice : string; pocket 
         return
     }
     with_gpu_cell() {
-        set_serving_gpu_tower(true, TowerFamily.tts)
         tts_pins_unset("{name}: the unbuilt-seats cell")
         let pick = $ => pocket ? pocket_dev_flavor(pocket_serves_native()) : styletts2_dev_flavor(false)
-        t |> success(pick() != TowerDev.none, "{name}: with the seats' classes built the home's flavor is picked (the control)")
+        let home = pick()
+        t |> success(home != TowerDev.none, "{name}: with the seats' classes built the home's flavor is picked (the control)")
+        let family = pocket ? "pocket" : "styletts2"
         let was = set_tts_ready_fault_(true)
-        var unbuilt = TowerDev.none
-        var inscope m = TtsModel()
+        var picked = ""
+        var loaded = ""
         with_put_back($ {
-            set_tts_ready_fault_(was)   // a mint that panics leaves no fault on for the file's other cells
+            set_tts_ready_fault_(was)   // a refusal leaves no fault on for the file's other cells
         }) {
-            unbuilt = pick()
-            delete m
-            m <- pocket ? pocket_tts_minted(path, PkMint.device) : styletts2_form(path, "q8@dev")
+            picked = panic_text() $ {
+                let lost = pick()
+                to_log(LOG_INFO, "the pick answered {lost}\n")
+            }
+            loaded = panic_text() $ {
+                var inscope lost <- pocket ? pocket_tts_minted(path, PkMint.device) : styletts2_form(path, "q8@dev")
+            }
         }
-        t |> equal(unbuilt, TowerDev.none, "{name}: with the classes read as not built no flavor is picked")
+        for (why, what in [picked, loaded], ["flavor pick", "load"]) {
+            t |> success(find(why, "{family} cannot load on the {tower_dev_home_name(home)} home asked") >= 0
+                && find(why, "the synthesis seats") >= 0 && find(why, "never maps the CPU image") >= 0,
+                "{name}: with the classes read as not built the {what} fails naming the seats: '{why}'")
+        }
+        var inscope m <- pocket ? pocket_tts_minted(path, PkMint.device) : styletts2_form(path, "q8@dev")
         let pieces = pocket ? m.pocket.devplan.n : m.model.devplan.n
-        t |> equal(pieces, 0l, "{name}: the load mints the CPU image, no device block")
-        let e0 = gpu_encodes()
-        var inscope a <- synthesize(m, text, voice)
-        t |> success(logits_maxabs(a.pcm) > 0.05, "{name}: the CPU image speaks")
-        t |> equal(gpu_encodes() - e0, 0l, "{name}: no seat served it")
+        t |> success(pieces > 0l, "{name}: after the refusal, the classes built, the load mints the home's image ({pieces} pieces)")
     }
 }
 
@@ -1248,8 +1223,8 @@ def private seat_counters(family : TtsFamily; seats : array<string>) : array<tup
 def private counters_moved(before, after : array<tuple<calls : int; served : int>>) : array<tuple<calls : int; served : int>>
     => <- [for (x, y in before, after); (calls = y.calls - x.calls, served = y.served - x.served)]
 
-//! One lane of the served synthesis across the tower knob as its two forms keep it: the CPU form's tower-off leg (`a`, the
-//! seats' counters, the knob declines, the loader's tags) and the `@dev` form's tower-on leg (`b`, the counters, the
+//! One lane of the served synthesis across the CPU home and the device as its two forms keep it: the CPU form's CPU-home leg (`a`, the
+//! seats' counters, the knob declines, the loader's tags) and the `@dev` form's device leg (`b`, the counters, the
 //! encodes, the stored members' launches), held after the block
 struct SynthLane {
     lane : string   //! the lane's CPU form's name
@@ -1258,24 +1233,24 @@ struct SynthLane {
     a : TtsAudio = TtsAudio()
     b : TtsAudio = TtsAudio()
     seats : array<string>
-    off : array<tuple<calls : int; served : int>>   //! each seat's calls and serves across the tower-off leg
-    on : array<tuple<calls : int; served : int>>    //! ... across the tower-on leg
-    knob_declines : int64   //! the knob declines the tower-off leg recorded
+    off : array<tuple<calls : int; served : int>>   //! each seat's calls and serves across the CPU-home leg
+    on : array<tuple<calls : int; served : int>>    //! ... across the device leg
+    home_declines : int64   //! the declines the CPU-home leg recorded: CUDA's tower knob, or the CPU image's flavor
     voice_calls : int       //! the voice seat's calls across it: a voice's first line builds its state, the voice seat once
-    cpu_encodes : int64     //! the home's encodes across the tower-off leg
+    cpu_encodes : int64     //! the home's encodes across the CPU-home leg
     cpu_launches : int64    //! ... and its kernel launches
-    encodes : int64         //! ... across the tower-on leg
+    encodes : int64         //! ... across the device leg
     declines : string
-    launched : table<string; int64>   //! the kernels the tower-on leg launched (`census_gain`)
-    widened : int64       //! the home's dense dispatches over widened rows across the tower-on leg
-    cpu_widened : int64   //! ... across the tower-off leg, the count's control
+    launched : table<string; int64>   //! the kernels the device leg launched (`census_gain`)
+    widened : int64       //! the home's dense dispatches over widened rows across the device leg
+    cpu_widened : int64   //! ... across the CPU-home leg, the count's control
     off_lattice_noise_convs : int64   //! the `@dev` form's noise convs off the stored members' lattice
     te_fmt : int   //! the K-quant format the loader tagged the CPU image's text-encoder convs, 0 none
     up_fmt : int   //! ... its upsamplers
-    stored : int64[5]   //! the tower-on leg's launches of each stored member's stamps (`STORED_MEMBERS`)
+    stored : int64[5]   //! the device leg's launches of each stored member's stamps (`STORED_MEMBERS`)
     tile : int64        //! ... of the Q4_K tiles (`k4_tile_launches`)
-    metal_on : int64[3]    //! the Metal home's stored-plane launches across the tower-on leg (`metal_stored_now`)
-    metal_off : int64[3]   //! ... across the tower-off leg, the launch counts' control
+    metal_on : int64[3]    //! the Metal home's stored-plane launches across the device leg (`metal_stored_now`)
+    metal_off : int64[3]   //! ... across the CPU-home leg, the launch counts' control
     noise_rows : int64   //! the reference lane's captured-noise rows, sized off the CPU form's untrimmed count
     dec_served : int     //! the reference lane's decodes served
 }
@@ -1307,11 +1282,10 @@ def synth_lane(var lanes : array<SynthLane>; form : string) : int {
 }
 
 def served_lane_cpu_leg(var k : SynthLane; var mc : TtsModel; text, voice : string) {
-    //! The tower-off leg of a served lane on `mc`, the lane's CPU image: the knob off, each seat's
-    //! calls and serves and the knob declines across one synthesis of `text`. The knob stays off.
+    //! The CPU-home leg of a served lane on `mc`, the lane's CPU image: each seat's calls and serves
+    //! and the `knob` declines across one synthesis of `text` on the CPU home (`with_cpu_home_`).
     let family = tts_family(mc.kind)
     k.seats <- family == TtsFamily.pocket ? pocket_gpu_seats() : styletts2_gpu_seats()
-    set_serving_gpu_tower(false, TowerFamily.tts)
     var inscope h0 <- seat_counters(family, k.seats)
     var inscope d0 <- gpu_declines()
     let v0 = family == TtsFamily.pocket ? pocket_voice_gpu_stats().calls : 0
@@ -1319,7 +1293,9 @@ def served_lane_cpu_leg(var k : SynthLane; var mc : TtsModel; text, voice : stri
     let e0 = gpu_encodes()
     let w0 = gpu_widened()
     var inscope before <- gpu_census()
-    k.a <- synthesize(mc, text, voice)
+    with_cpu_home_() {
+        k.a <- synthesize(mc, text, voice)
+    }
     var inscope after <- gpu_census()
     k.cpu_launches = census_total(after) - census_total(before)
     k.cpu_encodes = gpu_encodes() - e0
@@ -1329,7 +1305,7 @@ def served_lane_cpu_leg(var k : SynthLane; var mc : TtsModel; text, voice : stri
     let m1 = metal_stored_now()
     k.voice_calls = (family == TtsFamily.pocket ? pocket_voice_gpu_stats().calls : 0) - v0
     k.off <- counters_moved(h0, h1)
-    k.knob_declines = (d1?["knob"] ?? 0l) - (d0?["knob"] ?? 0l)
+    k.home_declines = (d1?["knob"] ?? 0l) - (d0?["knob"] ?? 0l) + (d1?["flavor"] ?? 0l) - (d0?["flavor"] ?? 0l)
     for (i in range(3)) {
         k.metal_off[i] = m1[i] - m0[i]
     }
@@ -1337,12 +1313,11 @@ def served_lane_cpu_leg(var k : SynthLane; var mc : TtsModel; text, voice : stri
 }
 
 def served_lane_dev_leg(var k : SynthLane; var m : TtsModel; text, voice : string) {
-    //! The tower-on leg of a served lane on `m`, the lane's image as the box's GPU home serves it:
-    //! the knob on, each seat's calls and serves, the encodes, the kernels launched and the stored
-    //! members' launches among them across one synthesis of `text`. The knob stays on.
+    //! The device leg of a served lane on `m`, the lane's image as the box's GPU home serves it:
+    //! each seat's calls and serves, the encodes, the kernels launched and the stored members'
+    //! launches among them across one synthesis of `text`.
     let family = tts_family(m.kind)
     var inscope seats <- family == TtsFamily.pocket ? pocket_gpu_seats() : styletts2_gpu_seats()
-    set_serving_gpu_tower(true, TowerFamily.tts)
     var inscope h1 <- seat_counters(family, seats)
     let tile0 = k4_tile_launches()
     let m0 = metal_stored_now()
@@ -1368,25 +1343,25 @@ def served_lane_dev_leg(var k : SynthLane; var m : TtsModel; text, voice : strin
 }
 
 def served_lane_held(t : T?; k : SynthLane; msg : string; extra : block<(a, b : TtsAudio; chunks : int; encodes : int64) : void>) : bool {
-    //! A served lane held, after its block, `msg` its name: tower off on the CPU image each seat
+    //! A served lane held, after its block, `msg` its name: on the CPU home the CPU image each seat
     //! reached once a chunk on every lane, none served, one knob decline each and the voice seat
     //! one a state it built;
-    //! tower on, the home's image served each seat once a chunk; then `extra`. False where a leg is
+    //! on the device, the home's image served each seat once a chunk; then `extra`. False where a leg is
     //! missing, or where the tower served nothing - a skip where no GPU device serves, a red where
     //! a present device declined.
     return false if (!k.cpu_ran || !k.dev_ran)
     return tower_served(t, msg, k.declines) if (seats_served(k.on) == 0)
     let chunks = k.on[0].calls
     let off_chunks = k.off[0].calls
-    t |> success(chunks >= 1, "{msg}: {chunks} chunk(s) reached the seats with the tower on")
-    t |> equal(off_chunks, chunks, "{msg}: every tower-off chunk reached the seats on any lane")
+    t |> success(chunks >= 1, "{msg}: {chunks} chunk(s) reached the seats on the device")
+    t |> equal(off_chunks, chunks, "{msg}: every CPU-home chunk reached the seats on any lane")
     for (s, x, z in k.seats, k.off, k.on) {
-        t |> equal(x.calls, off_chunks, "{msg}: every tower-off chunk that reached a seat reached the {s} seat")
-        t |> equal(x.served, 0, "{msg}: the tower-off chunks served nothing at the {s} seat")
+        t |> equal(x.calls, off_chunks, "{msg}: every CPU-home chunk that reached a seat reached the {s} seat")
+        t |> equal(x.served, 0, "{msg}: the CPU-home chunks served nothing at the {s} seat")
         t |> equal(z.served, chunks, "{msg}: every chunk served on the tower at the {s} seat")
     }
-    t |> equal(k.knob_declines, int64(off_chunks) * long_length(k.seats) + int64(k.voice_calls),
-        "{msg}: every tower-off chunk that reached the seats recorded a knob decline per seat, and the voice seat one a state it built ({k.voice_calls})")
+    t |> equal(k.home_declines, int64(off_chunks) * long_length(k.seats) + int64(k.voice_calls),
+        "{msg}: every CPU-home chunk that reached the seats recorded a knob or flavor decline per seat, and the voice seat one a state it built ({k.voice_calls})")
     invoke(extra, k.a, k.b, chunks, k.encodes)
     return true
 }
@@ -1434,7 +1409,7 @@ def st2_stored_formats_held(t : T?; lanes : array<SynthLane>; file, form : strin
     //! dense sites than on that lane's image, whose `@dev` leg is the control
     //! (`reference_formats_held`); and the home's count of dense dispatches over widened rows,
     //! exact: one a chunk for each noise conv the form holds off the members' lattice
-    //! (`st2_off_lattice_convs`), none with the tower off. A red where the form, or the f32 lane
+    //! (`st2_off_lattice_convs`), none on the CPU home. A red where the form, or the f32 lane
     //! asked for, kept no tower leg.
     let at = lane_at(lanes, form)
     let ref = f32_lane ? lane_at(lanes, "f32") : -1
@@ -1465,13 +1440,13 @@ def st2_stored_formats_held(t : T?; lanes : array<SynthLane>; file, form : strin
     t |> equal(k.widened, chunks * k.off_lattice_noise_convs, "{msg}: the dense dispatches over widened rows "
         + "are the {k.off_lattice_noise_convs} noise conv(s) off the 8 lattice, one a chunk over {chunks} "
         + "chunk(s) - no leaf on a stored member's lattice was widened into the slab")
-    t |> equal(k.cpu_widened, 0l, "{msg}: the tower off, no dispatch over widened rows is counted "
+    t |> equal(k.cpu_widened, 0l, "{msg}: on the CPU home, no dispatch over widened rows is counted "
         + "(the count's control)")
     static_if (typeinfo builtin_module_exists(das_metal)) {
         to_log(LOG_INFO, "{msg}: stored-plane launches - Q8_0 GEMM {k.metal_on[0]}, Q8_0 recurrence {k.metal_on[1]}, K-quant GEMM {k.metal_on[2]}\n")
         t |> success(k.metal_on[0] > 0l && k.metal_on[1] > 0l, "{msg}: the Q8_0 planes were read as stored ({k.metal_on[0]} GEMM launches, {k.metal_on[1]} recurrence launches)")
         t |> success(recipe ? k.metal_on[2] > 0l : k.metal_on[2] == 0l, "{msg}: {recipe ? "the recipe's K-quant planes were read as stored" : "a lane with no K-quant plane launches no K-quant stamp"} ({k.metal_on[2]})")
-        t |> success(k.metal_off[0] == 0l && k.metal_off[1] == 0l, "{msg}: the tower off, the CPU image launches no stored-plane stamp (the launch counts' control)")
+        t |> success(k.metal_off[0] == 0l && k.metal_off[1] == 0l, "{msg}: on the CPU home, the CPU image launches no stored-plane stamp (the launch counts' control)")
         let own = metal_own_f32_launches(k.launched)
         t |> equal(own, 0l, "{msg}: the Metal home's own f32 tiles and the f32 recurrence launched "
             + "none - every dense layer, lattice conv and recurrence the lane stores read its "
@@ -1512,32 +1487,32 @@ def synth_leg_held(t : T?; name : string; audio : TtsAudio; encodes, launches : 
         t |> success(encodes > 0l && launches > 0l,
             "{name}: the home's seats encoded the leg ({encodes} encodes, {launches} launches)")
     } else {
-        t |> equal(encodes, 0l, "{name}: the tower off, no seat encoded the CPU chain's leg")
-        t |> equal(launches, 0l, "{name}: the tower off, the home launched no kernel")
+        t |> equal(encodes, 0l, "{name}: on the CPU home, no seat encoded the CPU chain's leg")
+        t |> equal(launches, 0l, "{name}: on the CPU home, the home launched no kernel")
     }
 }
 
-//! The reference lane's tower-off leg on `mc`, the f32 form - the lane where alone the durations round as the CPU's: the
-//! untrimmed count sizes the captured noise both legs read, then the synthesis over it. The knob stays off.
+//! The reference lane's CPU-home leg on `mc`, the f32 form - the lane where alone the durations round as the CPU's: the
+//! untrimmed count sizes the captured noise both legs read, then the synthesis over it.
 def private reference_lane_cpu_leg(var k : SynthLane; var mc : TtsModel; text, voice : string) {
-    set_serving_gpu_tower(false, TowerFamily.tts)
     let e0 = gpu_encodes()
     var inscope before <- gpu_census()
-    var inscope sized <- synthesize(mc, text, voice)   // the untrimmed count the captured stream covers
-    k.noise_rows = 2l * sized.timings.samples + 65536l   // the source's sample count runs past the generator's output; twice covers it
-    mc.scratch.noise <- captured_noise(mc.model.source.n_harm, k.noise_rows, 0x5eedul)
-    k.a <- synthesize(mc, text, voice)
+    with_cpu_home_() {
+        var inscope sized <- synthesize(mc, text, voice)   // the untrimmed count the captured stream covers
+        k.noise_rows = 2l * sized.timings.samples + 65536l   // the source's sample count runs past the generator's output; twice covers it
+        mc.scratch.noise <- captured_noise(mc.model.source.n_harm, k.noise_rows, 0x5eedul)
+        k.a <- synthesize(mc, text, voice)
+    }
     var inscope after <- gpu_census()
     k.cpu_launches = census_total(after) - census_total(before)
     k.cpu_encodes = gpu_encodes() - e0
     k.cpu_ran = true
 }
 
-//! The reference lane's tower-on leg on `m`, the f32 lane's `@dev` form, over the noise the CPU leg captured, the kernels it
-//! launched kept. The knob stays on.
+//! The reference lane's device leg on `m`, the f32 lane's `@dev` form, over the noise the CPU leg captured, the kernels it
+//! launched kept.
 def private reference_lane_dev_leg(var k : SynthLane; var m : TtsModel; text, voice : string) {
     m.scratch.noise <- captured_noise(m.model.source.n_harm, k.noise_rows, 0x5eedul)
-    set_serving_gpu_tower(true, TowerFamily.tts)
     let h1 = styletts2_gpu_stats("decode")
     let e1 = gpu_encodes()
     var inscope before <- gpu_census()
@@ -1561,10 +1536,10 @@ def private reference_lane_held(t : T?; k : SynthLane; file, voice : string) {
 }
 
 def tts_gpu_synthesis_lane(t : T?; var m : TtsModel; path, form, text, voice : string; var lanes : array<SynthLane>) {
-    //! One form's leg of the served synthesis across the tower knob on the voice at `path`, kept in
+    //! One form's leg of the served synthesis across the CPU home and the device on the voice at `path`, kept in
     //! `lanes` for the compare after the block: the f32 forms the reference lane, the q8 forms the
     //! lane an unpinned load serves, the kq forms the recipe lane and, pinned, the recipe lane with
-    //! those groups pinned - a lane's CPU form its tower-off leg, its `@dev` form its tower-on leg.
+    //! those groups pinned - a lane's CPU form its CPU-home leg, its `@dev` form its device leg.
     //! The leg holds its own verdict (`synth_leg_held`), the f32 lane's tower leg also the stored
     //! lanes' control (`reference_formats_held`). Skips without the front-end packs, and on the f32
     //! form where no device serves the tower leg its CPU leg is read beside; an `@dev` form whose
@@ -1579,7 +1554,7 @@ def tts_gpu_synthesis_lane(t : T?; var m : TtsModel; path, form, text, voice : s
             return
         }
     }
-    with_gpu_knobs() {
+    {
         var k & = unsafe(lanes[synth_lane(lanes, form)])
         if (f.home != "dev") {
             if (f.lane == "f32") {
@@ -1591,7 +1566,7 @@ def tts_gpu_synthesis_lane(t : T?; var m : TtsModel; path, form, text, voice : s
             }
             synth_leg_held(t, name, k.a, k.cpu_encodes, k.cpu_launches, on_tower = false, declines = "")
         } elif (!k.cpu_ran) {
-            t |> failure("{base_name(path)}: the {form} form ran with no tower-off leg of its lane kept")
+            t |> failure("{base_name(path)}: the {form} form ran with no CPU-home leg of its lane kept")
         } else {
             if (f.lane == "f32") {
                 reference_lane_dev_leg(k, m, text, voice)
@@ -1661,7 +1636,7 @@ def tts_seat_profile_cell(t : T?; m : TtsModel; name : string) {
     //! none of PL-BERT's attention rows; then the same synthesis with the pin off leaves the last
     //! report as it found it and speaks the same samples - a skipped cell where
     //! `DASLLAMA_GPU_PROF=1` keeps the ledger on.
-    //! The pin and the knobs are put back however a cell leaves.
+    //! The pin is put back however a cell leaves.
     var pinned = ProfiledLeg()
     let pinned_cell = "{name}: the decode seat's profile ledger times each role it runs"
     let plain_cell = "{name}: the profile pin off, a synthesis reports no ledger"
@@ -1672,13 +1647,10 @@ def tts_seat_profile_cell(t : T?; m : TtsModel; name : string) {
             with_put_back($ {
                 set_rail_prof_pin(was)
             }) {
-                with_gpu_knobs() {
-                    set_serving_gpu_tower(true, TowerFamily.tts)
-                    let served0 = styletts2_gpu_stats("decode").served
-                    pinned.samples = styletts2_spoken(m.model, 24).samples
-                    served = styletts2_gpu_stats("decode").served - served0
-                    pinned.sums = rail_prof_last()
-                }
+                let served0 = styletts2_gpu_stats("decode").served
+                pinned.samples = styletts2_spoken(m.model, 24).samples
+                served = styletts2_gpu_stats("decode").served - served0
+                pinned.sums = rail_prof_last()
             }
             let s & = unsafe(pinned.sums)
             t |> equal(served, 1, "the decode seat served the profiled synthesis ({gpu_declines()})")
@@ -1703,12 +1675,9 @@ def tts_seat_profile_cell(t : T?; m : TtsModel; name : string) {
             with_put_back($ {
                 set_rail_prof_pin(was)
             }) {
-                with_gpu_knobs() {
-                    set_serving_gpu_tower(true, TowerFamily.tts)
-                    before = rail_prof_last()
-                    samples = styletts2_spoken(m.model, 24).samples
-                    after = rail_prof_last()
-                }
+                before = rail_prof_last()
+                samples = styletts2_spoken(m.model, 24).samples
+                after = rail_prof_last()
             }
             t |> equal(samples, pinned.samples,
                 "the profiled synthesis speaks the samples the plain one does")
@@ -1722,7 +1691,7 @@ def tts_seat_profile_cell(t : T?; m : TtsModel; name : string) {
 
 [cold_path]
 def tts_cuda_take_fault_cell(t : T?; var m : TtsModel; path, text, voice : string) {
-    //! On `m`, an image the CUDA home serves, the tower knob on: with the readback's copy read as
+    //! On `m`, an image the CUDA home serves: with the readback's copy read as
     //! failed a synthesis refuses naming the readback, and with the seam put back the image speaks
     //! again. Skips on any other home
     let name = base_name(path)
@@ -1736,7 +1705,6 @@ def tts_cuda_take_fault_cell(t : T?; var m : TtsModel; path, text, voice : strin
                 }
                 return if (tts_data_missing(t, path))
                 with_gpu_cell() {
-                    set_serving_gpu_tower(true, TowerFamily.tts)
                     let was = set_cuda_tts_take_fault_(true)
                     var why = ""
                     with_put_back($ {
@@ -1768,7 +1736,7 @@ struct TtsDevHeld {
 [cold_path, arch(at = "../ARCHITECTURE_TTS_MEMORY.md#tts-device-release")]
 def tts_device_release_cell(t : T?; var m : TtsModel; path, text, voice : string; packs : bool;
                             var kept : TtsDevHeld) {
-    //! On `m`, an image of the file at `path` the box's GPU home serves, the tower knob on: a
+    //! On `m`, an image of the file at `path` the box's GPU home serves: a
     //! synthesis leaves the home holding weights and activation rows; `tts_release_scratch` gives
     //! every activation byte back and keeps the weights, and the next synthesis grows the rows
     //! again and speaks the same samples. `packs`: the voice reads the front end's packs, a skip
@@ -1782,7 +1750,6 @@ def tts_device_release_cell(t : T?; var m : TtsModel; path, text, voice : string
             var samples = 0
             var differing = 0
             with_gpu_cell() {
-                set_serving_gpu_tower(true, TowerFamily.tts)
                 let dev = serving_tower_dev(TowerFamily.tts)
                 var inscope a <- synthesize(m, text, voice)
                 h[0] = tts_home_held(dev)
@@ -1930,7 +1897,7 @@ def private st2_leg_name(form : string) : string {
 
 def styletts2_synthesis_cell(t : T?; var m : TtsModel; form, path, cell, text, voice : string;
                              var rows : St2LaneRows; f32_lane : bool = true) {
-    //! A lane form's cell of the served synthesis across the tower knob (a minted form of the voice
+    //! A lane form's cell of the served synthesis across the CPU home and the device (a minted form of the voice
     //! at `path`, `TtsForm`), named `cell` and its leg: `tts_gpu_synthesis_lane`, the leg kept in
     //! `rows`; then, on a quantized lane's `@dev` form, the cell of the formats the form stores
     //! (`st2_stored_formats_held`), skipped without the front-end packs as the leg is. `f32_lane`

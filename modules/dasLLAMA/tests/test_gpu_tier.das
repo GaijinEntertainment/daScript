@@ -23,6 +23,7 @@ require dasllama/dasllama_common   // segs_served_by_override, the prefill overr
 require strings
 require math   // max: the prompt window's rounding cell
 require daslib/strings_boost
+require daslib/rtti   // this_context().last_exception: the seat cell's panic, the seat put back after it
 require _child_run   // the override announces print through to_log and DASLLAMA_METAL_FUSE is read at context init
 
 // ===== rdec doubles: record what arrives, answer distinctively =====
@@ -111,8 +112,8 @@ def private d_token(x : array<float>; cossin : array<float>; ple_row : array<flo
     return -1l
 }
 
-[unused_argument(x_batch, cos_batch, ple_rows, ple_raw, npos, pos0, logits, experts)]
-def private d_prefill(x_batch : array<float>; cos_batch : array<float>; ple_rows : array<float>; ple_raw : bool; npos, pos0 : int64; var logits : array<float>; experts : RdecHostExpertsRowsFn) {}
+[unused_argument(x_batch, cos_batch, ple_rows, npos, pos0, logits, experts)]
+def private d_prefill(x_batch : array<float>; cos_batch : array<float>; ple_rows : array<float>; npos, pos0 : int64; var logits : array<float>; experts : RdecHostExpertsRowsFn) {}
 
 var private g_sync_l = -1l
 var private g_sync_row0 = -1l
@@ -160,14 +161,6 @@ def private d_set_emb(emb_block : int64; fmt : int; escale : float) : bool {
     return emb_block >= 0l
 }
 
-var private g_emb_f32_vocab = -1l
-
-[unused_argument(fblob, off, dim, escale)]
-def private d_upload_emb_f32(fblob : array<float>; off, vocab, dim : int64; escale : float) : bool {
-    g_emb_f32_vocab = vocab
-    return vocab > 0l
-}
-
 var private g_carry_row = -1l
 
 def private d_land_carry(row : int64; var dst : array<float>) {
@@ -178,7 +171,6 @@ def private d_land_carry(row : int64; var dst : array<float>) {
 var private g_head_feh = -1
 var private g_draft_row = -1l
 var private g_draft_token = -2l
-var private g_draft_hyd0 = -1l
 var private g_draft_pick_only = false
 
 [unused_argument(beh, bq, bk, bv, bo, b1, b3, b2, fq, fk, fv, fo, f1, f3, f2, g)]
@@ -197,12 +189,11 @@ def private d_no_experts_rows(l : int64; xb : float const?; logits : float const
     panic("the test's verify double never asks the host for experts")
 }
 
-//! the draft double: the token, the row, the hydrate start and the pick ask it was asked for, a sentinel logit where the logits land, a distinctive pick
-[unused_argument(x, h, cossin, kp, vp, experts)]
-def private d_draft(x : array<float>; token : int64; h : array<float>; cossin : array<float>; row, hyd0 : int64; var kp : uint8?; var vp : uint8?; pick_only : bool; var logits : array<float>; experts : RdecHostExpertsFn) : int64 {
+//! the draft double: the token, the row and the pick ask it was asked for, a sentinel logit where the logits land, a distinctive pick
+[unused_argument(x, h, cossin, experts)]
+def private d_draft(x : array<float>; token : int64; h : array<float>; cossin : array<float>; row : int64; pick_only : bool; var logits : array<float>; experts : RdecHostExpertsFn) : int64 {
     g_draft_token = token
     g_draft_row = row
-    g_draft_hyd0 = hyd0
     g_draft_pick_only = pick_only
     if (!pick_only) {
         logits[0] = 44.0
@@ -302,25 +293,17 @@ def test_gpu_tier_contract(t : T?) {
         // env-backed: DASLLAMA_GPU* may be exported (the vulkan census boxes); assert only the
         // DELTA our set_gpu_tier_want_ introduces, and restore to the ambient answer
         let ambient_any = gpu_want_arms_tier()
-        let want = GpuTierWant(moe_layers = 3l, moe_stream = 2l, vram_mb = 1234l,
-                               dn = true, attn = true, heat = 5l, qkv = true)
+        let want = GpuTierWant(auto_tier = true, moe_stream = 2l, vram_mb = 1234l, heat = 5l)
         set_gpu_tier_want_(want)
-        t |> equal(gpu_want_moe_layers(), 3l)
         t |> equal(gpu_want_moe_stream(), 2l)
         t |> equal(gpu_want_vram_mb(), 1234l)
-        t |> success(gpu_want_dn(), "dn wanted")
-        t |> success(gpu_want_attn(), "attn wanted")
         t |> equal(gpu_want_heat(), 5l)
-        t |> success(gpu_want_qkv(), "qkv wanted")
-        t |> equal(gpu_want_auto(), g_env_gpu.gpu ?? false, "auto follows an exported DASLLAMA_GPU, else the set state (not requested)")
+        t |> success(gpu_want_auto(), "the discrete home asked for")
         t |> success(gpu_want_arms_tier(), "arms-tier reflects the set state")
-        // membership witness: ONE rail alone must flip the predicate (the aggregate case
-        // above cannot see a dropped member)
-        set_gpu_tier_want_(GpuTierWant(qkv = true))
-        t |> success(gpu_want_arms_tier(), "a single rail flips arms-tier")
+        set_gpu_tier_want_(GpuTierWant(moe_stream = 2l))
+        t |> equal(gpu_want_arms_tier(), ambient_any, "a stream count alone asks for no GPU: the tier arms only on the home's ask")
         set_gpu_tier_want_(GpuTierWant())
         t |> success(gpu_want_arms_tier() == ambient_any, "arms-tier resets to the ambient env state")
-        warn_gpu_backend_absent()   // the no-backend-registered path must not crash whatever the env says
     }
     t |> run("arm gate reflects the registered hook; reset to unarmed") @(t : T?) {
         set_moe_gpu_arm("testtier", @@arm_on)
@@ -332,17 +315,18 @@ def test_gpu_tier_contract(t : T?) {
     }
 }
 
-//! env-backed: an exported DASLLAMA_GPU answers ahead of the want, so the rails-alone arms assert the DELTA against the ambient answer, never false
-[test(description = "`gpu_resident_requested` turns on for an explicit resident want or the measured-best set and otherwise follows the ambient DASLLAMA_GPU, and resident alone does not turn `gpu_want_auto` on")]
+//! env-backed: an exported DASLLAMA_GPU answers ahead of the want, so the arms without the home's ask assert the DELTA against the ambient answer
+[test(description = "`gpu_resident_requested` turns on for the discrete home's ask and otherwise follows the ambient DASLLAMA_GPU: a stream count alone asks for nothing, and a CPU-home load scope asks for nothing")]
 def test_gpu_tier_resident_ask(t : T?) {
     let ambient = g_env_gpu.gpu ?? false
-    set_gpu_tier_want_(GpuTierWant(dn = true, attn = true, shexp = true))
-    t |> equal(gpu_resident_requested(), ambient, "rails spelled out without resident ask for no whole-model driver")
-    set_gpu_tier_want_(GpuTierWant(resident = true, dn = true, attn = true, shexp = true))
-    t |> success(gpu_resident_requested(), "resident beside explicit rails asks for the whole-model driver")
-    t |> equal(gpu_want_auto(), ambient, "resident does not turn the measured-best set on")
+    set_gpu_tier_want_(GpuTierWant(moe_stream = 3l, heat = 2l))
+    t |> equal(gpu_resident_requested(), ambient, "knobs without the home's ask ask for no whole-model driver")
     set_gpu_tier_want_(GpuTierWant(auto_tier = true))
-    t |> success(gpu_resident_requested(), "the measured-best set asks for the whole-model driver")
+    t |> success(gpu_resident_requested(), "the home's ask asks for the whole-model driver")
+    with_cpu_home_() {
+        t |> success(!gpu_resident_requested() && !gpu_want_arms_tier(), "a CPU-home load asks for no GPU, whatever the want and the environment ask")
+    }
+    t |> success(gpu_resident_requested(), "the scope ended: the home's ask asks again (the control)")
     set_gpu_tier_want_(GpuTierWant())
     t |> equal(gpu_resident_requested(), ambient, "a zero want resets to the ambient env answer")
 }
@@ -401,41 +385,57 @@ def test_rdec_carry_seat(t : T?) {
     }
 }
 
-[test(description = "The NextN draft seat declines unset, forwards token, row, hydrate start and pick ask to its double, survives an unset and reinstall, and the head's norms block sits past the trunk's q/k slots")]
+//! the draft seat's install, forward, unset and reinstall over the doubles, from an unset seat; the caller puts back the seat it found
+def private rdec_draft_seat_cell(t : T?) {
+    let rows : array<float>
+    var logits : array<float>
+    logits |> resize(4)
+    t |> success(!rdec_draft_installed(), "no draft seat before its install")
+    t |> equal(rdec_draft(rows, -1l, rows, rows, 3l, false, logits, @@d_no_experts), -1l, "an unset draft seat declines")
+    install_rdec_draft(@@d_set_head, @@d_draft)
+    t |> success(rdec_draft_installed(), "the draft install must flip its witness")
+    t |> success(rdec_set_head(1l, 5, 2l, 3l, 4l, 5l, 6l, 7l, 8l, 0, 0, 0, 0, 0, 0, 0, RdecLayerGeom()), "the head double's answer forwards")
+    t |> equal(g_head_feh, 5)
+    t |> equal(rdec_draft(rows, 31l, rows, rows, 9l, false, logits, @@d_no_experts), 7l, "the double's pick forwards")
+    t |> equal(g_draft_token, 31l, "the token's id forwards")
+    t |> equal(g_draft_row, 9l)
+    t |> success(!g_draft_pick_only, "the logits ask forwards")
+    t |> equal(logits[0], 44.0, "the double writes through the logits the forwarder handed it")
+    logits[0] = 0.0
+    t |> equal(rdec_draft(rows, -1l, rows, rows, 9l, true, logits, @@d_no_experts), 7l, "the pick ask forwards and the double still answers the pick")
+    t |> success(g_draft_pick_only, "the pick ask reaches the double")
+    t |> equal(g_draft_token, -1l, "a host row's -1 forwards")
+    t |> equal(logits[0], 0.0, "under the pick ask the double leaves the logits alone")
+    let seat = unset_rdec_draft()
+    t |> success(!rdec_draft_installed(), "the unset flips the witness back")
+    g_draft_row = -1l
+    t |> equal(rdec_draft(rows, -1l, rows, rows, 9l, false, logits, @@d_no_experts), -1l, "the unset seat declines")
+    t |> equal(g_draft_row, -1l, "the unset seat never reaches the installed double")
+    reinstall_rdec_draft(seat)
+    t |> success(rdec_draft_installed(), "the reinstall flips the witness")
+    t |> equal(rdec_draft(rows, -1l, rows, rows, 11l, false, logits, @@d_no_experts), 7l, "the seat the unset answered serves again")
+    t |> equal(g_draft_row, 11l)
+    delete logits
+}
+
+[test(description = "The NextN draft seat declines unset, forwards token, row and pick ask to its double, survives an unset and reinstall, and the head's norms block sits past the trunk's q/k slots")]
 def test_rdec_draft_seat(t : T?) {
-    t |> run("the NextN draft seat installs apart, forwards the row, the hydrate start and the pick ask, and unsets to a declining form the caller puts back") @(t : T?) {
-        let rows : array<float>
-        var logits : array<float>
-        logits |> resize(4)
-        t |> success(!rdec_draft_installed(), "no draft seat before its install")
-        t |> equal(rdec_draft(rows, -1l, rows, rows, 3l, 1l, null, null, false, logits, @@d_no_experts), -1l, "an unset draft seat declines - the CPU draft serves")
-        install_rdec_draft(@@d_set_head, @@d_draft)
-        t |> success(rdec_draft_installed(), "the draft install must flip its witness")
-        t |> success(rdec_set_head(1l, 5, 2l, 3l, 4l, 5l, 6l, 7l, 8l, 0, 0, 0, 0, 0, 0, 0, RdecLayerGeom()), "the head double's answer forwards")
-        t |> equal(g_head_feh, 5)
-        t |> equal(rdec_draft(rows, 31l, rows, rows, 9l, 4l, null, null, false, logits, @@d_no_experts), 7l, "the double's pick forwards")
-        t |> equal(g_draft_token, 31l, "the token's id forwards")
-        t |> equal(g_draft_row, 9l)
-        t |> equal(g_draft_hyd0, 4l)
-        t |> success(!g_draft_pick_only, "the logits ask forwards")
-        t |> equal(logits[0], 44.0, "the double writes through the logits the forwarder handed it")
-        logits[0] = 0.0
-        t |> equal(rdec_draft(rows, -1l, rows, rows, 9l, 4l, null, null, true, logits, @@d_no_experts), 7l, "the pick ask forwards and the double still answers the pick")
-        t |> success(g_draft_pick_only, "the pick ask reaches the double")
-        t |> equal(g_draft_token, -1l, "a host row's -1 forwards")
-        t |> equal(logits[0], 0.0, "under the pick ask the double leaves the logits alone")
-        let seat = unset_rdec_draft()
-        t |> success(!rdec_draft_installed(), "the unset flips the witness back")
-        g_draft_row = -1l
-        t |> equal(rdec_draft(rows, -1l, rows, rows, 9l, 4l, null, null, false, logits, @@d_no_experts), -1l, "the unset seat declines")
-        t |> equal(g_draft_row, -1l, "the unset seat never reaches the installed double")
-        reinstall_rdec_draft(seat)
-        t |> success(rdec_draft_installed(), "the reinstall flips the witness")
-        t |> equal(rdec_draft(rows, -1l, rows, rows, 11l, 0l, null, null, false, logits, @@d_no_experts), 7l, "the seat the unset answered serves again")
-        t |> equal(g_draft_row, 11l)
-        unset_rdec_draft()   // back to the declining form the cell found: a later cell in this process reads the seat as it was
-        t |> success(!rdec_draft_installed(), "the seat is back at its uninstalled state for the rest of the process")
-        delete logits
+    t |> run("the NextN draft seat installs apart, forwards the row and the pick ask, and unsets to a declining form the caller puts back") @(t : T?) {
+        let found_on = rdec_draft_installed()
+        let found_head = g_rdec_set_head
+        let found_draft = unset_rdec_draft()   //! the seat this process holds, put back as found however the cell leaves
+        try {
+            rdec_draft_seat_cell(t)
+        } recover {
+            t |> failure("the seat cell panicked: {this_context().last_exception}")
+        }
+        g_rdec_set_head = found_head
+        if (found_on) {
+            reinstall_rdec_draft(found_draft)
+        } else {
+            unset_rdec_draft()
+        }
+        t |> equal(rdec_draft_installed(), found_on, "the seat is back at the state the cell found")
     }
     t |> run("the norms plane: the head's block past the trunk's q/k rows and its own q/k slot, never on the final norm's row") @(t : T?) {
         let trunk = (24l * RDEC_NORM_ROWS + 1l) * 1024l
@@ -558,24 +558,18 @@ def test_rdec_dn_seats(t : T?) {
     }
 }
 
-[test(description = "The ids-form prefill seat declines embed setup and f32 upload unset, the f32 table charge is zero past its cap, and installed doubles receive block, format, scale, vocab and positions")]
+[test(description = "The ids-form prefill seat declines embed setup unset, and installed doubles receive block, format, scale and positions")]
 def test_rdec_prefill_ids_seam(t : T?) {
     t |> run("the ids-form prefill seat: unset declines, installed doubles receive the forwarded values") @(t : T?) {
         t |> success(!rdec_prefill_ids_installed(), "the seat starts uninstalled")
         t |> success(!rdec_set_emb(3l, int(KqFmt.q8), 1.0), "an unset set_emb declines - the engine keeps the CPU embed")
-        let nofblob : array<float>
-        t |> success(!rdec_upload_emb_f32(nofblob, 0l, 16l, 8l, 1.0), "an unset f32 upload declines")
-        t |> equal(rdec_emb_f32_bytes(1000l, 256l), 1000l * 256l * 4l)
-        t |> equal(rdec_emb_f32_bytes(1l << 20l, 4096l), 0l)   // past RDEC_EMB_F32_CAP the arm declines, so the plan counts nothing
-        install_rdec_prefill_ids(@@d_prefill_ids, @@d_set_emb, @@d_upload_emb_f32)
+        install_rdec_prefill_ids(@@d_prefill_ids, @@d_set_emb)
         t |> success(rdec_prefill_ids_installed(), "install must flip the witness")
         t |> success(rdec_set_emb(9l, int(KqFmt.iq4xs), 2.5), "the double's answer forwards")
         t |> equal(g_emb_block, 9l)
         t |> equal(g_emb_fmt, int(KqFmt.iq4xs))
         t |> equal(g_emb_scale, 2.5)
         t |> success(!rdec_set_emb(-1l, int(KqFmt.q8), 1.0), "the double's decline forwards")
-        t |> success(rdec_upload_emb_f32(nofblob, 4l, 32000l, 2048l, 1.0), "the f32 double's answer forwards")
-        t |> equal(g_emb_f32_vocab, 32000l)
         var ids : array<int64>
         ids |> push(5l)
         let cosb : array<float>
@@ -705,7 +699,8 @@ def test_unset_seats_name_their_module(t : T?) {
         let token_why = panic_text() $ {
             var picks : array<int64>
             rdec_token_n(default<array<float>>, default<array<float>>, default<array<float>>, false, default<array<int64>>,
-                default<array<int64>>, default<array<int64>>, default<array<int64>>, 2l, default<array<float?>>, picks)
+                default<array<int64>>, default<array<int64>>, default<array<int64>>, 2l, default<array<float?>>, picks,
+                @@d_no_experts_rows)
         }
         t |> success(find(token_why, "require dasllama/dasllama_math_vulkan") >= 0, "the N-row token command names the module: {token_why}")
         let ple_why = panic_text() $ {
@@ -732,9 +727,7 @@ let private METAL_RING_OFF = "dasLLAMA: metal decode - the sliding layers' K/V r
 let private EMBED_OFF = "dasLLAMA: resident driver - the host embeds every token row as asked (set_gpu_resident_embed, DASLLAMA_VK_GPU_EMBED=0)"
 let private HOT_DMA_OFF = "dasLLAMA: resident driver - the hot expert pool's misses fill on the host (set_gpu_hot_dma, DASLLAMA_GPU_HOT_DMA=0; =1 fills by DMA on the home's copy queue)"
 let private DEC_MEET_ON = "dasLLAMA: resident driver - a decode token's picks on a streamed layer go through the prefill's meet (set_gpu_dec_meet, DASLLAMA_GPU_DEC_MEET=1; =0 takes the one-row host step)"
-let private ONEPASS_OFF = "dasLLAMA: resident driver - the rare rail runs its three region-list passes (set_rare_onepass, DASLLAMA_RARE_ONEPASS=0; =1 runs the one-pass lane)"
 let private BATCHED_OFF = "dasLLAMA: resident driver - the one-pass lane runs the rows core a row (set_rare_batched, DASLLAMA_RARE_BATCHED=0; =1 runs the batched expert cores)"
-let private ARENA_OFF = "dasLLAMA: resident driver - the rare rail reads the planar planes (set_rare_arena, DASLLAMA_RARE_ARENA=0; =1 reads the pinned device-layout planes on a trimmed lane and the planar planes where the load kept them, =2 the pinned planes on every lane)"
 let private HOST_FIRST_8 = "dasLLAMA: resident driver - the meet hands the host its 8 rarest experts before the device claims (set_moe_host_first, DASLLAMA_MOE_HOST_FIRST=8; 0 lets the sides claim at their own pace)"
 let private PF_ROWS_300 = "dasLLAMA: resident driver - the prompt window is 256 rows (set_pf_window_rows_pin, DASLLAMA_GPU_PF_ROWS=300: rounded down to a multiple of 128, never under it; a recurrent model's window is cut at its deltanet chunk; unasked, the plan picks 4096 where it fits with its scratch, else 2048)"
 let private GATHER_TAIL = " for the prefill window, the one-row step, the N-row command and the NextN draft and verify (set_gpu_resident_embed, DASLLAMA_VK_GPU_EMBED=0 keeps the host embed)"
@@ -783,7 +776,7 @@ def test_override_announces(t : T?) {
         t |> success(find(case_lines(out, "embed_pinned_off_hc"), EMBED_OFF) < 0, "a hyper-connection model, no line")
         t |> success(find(case_lines(out, "embed_on"), EMBED_OFF) < 0, "the gather on, no line")
         let lines = case_lines(out, "embed_gather_lines")
-        t |> success(find(lines, "the token rows gather on the device off the table's exact f32 rows{GATHER_TAIL}") >= 0, "the f32 rows' line:\n{lines}")
+        t |> success(find(lines, "the token rows gather on the device off the tied classifier's q8 plane{GATHER_TAIL}") >= 0, "the tied plane's line:\n{lines}")
         t |> success(find(lines, "the token rows gather on the device off the table's own Q4_1 plane{GATHER_TAIL}") >= 0, "the plane's line:\n{lines}")
     }
     t |> run("the assistant drafter's sidecar lookup with no resolver registered finds none and names the module to require") @(t : T?) {
@@ -795,7 +788,7 @@ def test_override_announces(t : T?) {
         let quiet = case_lines(out, "stream_levers_default")
         t |> success(find(quiet, "resident driver - the") < 0, "every lever at its default, no line:\n{quiet}")
         let moved = case_lines(out, "stream_levers_moved")
-        for (line in [HOT_DMA_OFF, DEC_MEET_ON, ONEPASS_OFF, BATCHED_OFF, ARENA_OFF, HOST_FIRST_8, PF_ROWS_300]) {
+        for (line in [HOT_DMA_OFF, DEC_MEET_ON, BATCHED_OFF, HOST_FIRST_8, PF_ROWS_300]) {
             t |> equal(count(moved, line), 1, "the moved lever's line once:\n{line}\nin\n{moved}")
         }
         let back = case_lines(out, "stream_levers_restored")
@@ -849,8 +842,7 @@ def test_override_announces(t : T?) {
     }
 }
 
-let private FALLBACK_CUDA = "the CPU rails serve (DASLLAMA_CUDA=1: this home has no per-op tier)"
-let private FALLBACK_PEROP = "the per-op rails serve"
+let private FALLBACK_FAILS = "the load fails"
 let private FOREIGN_HOME_VULKAN = "dasLLAMA vulkan tier: dry-bake config names home 'cuda' - this process bakes the vulkan lane alone"
 let private FOREIGN_HOME_CUDA = "dasLLAMA cuda tier: dry-bake config names home 'vulkan' - this process bakes the cuda lane alone"
 
@@ -863,20 +855,16 @@ def private home_words_child(t : T?; cuda : string) : string {
     return out
 }
 
-//! the texts that follow the asked home, read off a child under each ask: what serves a model the whole-model driver declined
-//! (`rdec_fallback_words`: the per-op rails, or the CPU rails on the CUDA home, which has none), and each discrete home's
+//! the texts that follow the asked home, read off a child under each ask: what follows a model the whole-model driver declined
+//! (`rdec_fallback_words`: the load fails, on either home), and each discrete home's
 //! dry-bake arm refusing by name a config the other home wrote (a lane minted off it would lie about its plan)
-[test(description = "In child runs a declined model falls to the per-op rails, or to the CPU rails under DASLLAMA_CUDA=1 on a dasCUDA build, and each home's dry-bake arm refuses the other home's config by name")]
+[test(description = "In child runs a model the whole-model driver declines fails its load under either home's ask, and each home's dry-bake arm refuses the other home's config by name")]
 def test_home_words(t : T?) {
     let plain = home_words_child(t, "")
     let cuda = home_words_child(t, "1")
-    t |> run("a declined model falls to the per-op rails with no CUDA ask, and to the CPU rails under DASLLAMA_CUDA=1 on a dasCUDA build") @(t : T?) {
-        t |> success(find(case_lines(plain, "fallback"), "FALLBACK {FALLBACK_PEROP}") >= 0, "no CUDA ask: the per-op rails serve:\n{case_lines(plain, "fallback")}")
-        static_if (typeinfo builtin_module_exists(cuda)) {
-            t |> success(find(case_lines(cuda, "fallback"), "FALLBACK {FALLBACK_CUDA}") >= 0, "DASLLAMA_CUDA=1: the CPU rails serve, this home having no per-op tier:\n{case_lines(cuda, "fallback")}")
-        } else {
-            t |> success(find(case_lines(cuda, "fallback"), "FALLBACK {FALLBACK_PEROP}") >= 0, "no dasCUDA module: the ask arms no home, the per-op rails serve:\n{case_lines(cuda, "fallback")}")
-        }
+    t |> run("a declined model fails its load with no CUDA ask and under DASLLAMA_CUDA=1") @(t : T?) {
+        t |> success(find(case_lines(plain, "fallback"), "FALLBACK {FALLBACK_FAILS}") >= 0, "no CUDA ask: the load fails:\n{case_lines(plain, "fallback")}")
+        t |> success(find(case_lines(cuda, "fallback"), "FALLBACK {FALLBACK_FAILS}") >= 0, "DASLLAMA_CUDA=1: the load fails:\n{case_lines(cuda, "fallback")}")
     }
     t |> run("the Vulkan home's dry-bake arm refuses a config whose home is cuda, naming the home") @(t : T?) {
         static_if (typeinfo builtin_module_exists(vulkan)) {
@@ -895,6 +883,47 @@ def test_home_words(t : T?) {
         } else {
             t |> skip("no dasCUDA module on this build")
         }
+    }
+}
+
+let private UNARMED_HOME = "home was asked for (DASLLAMA_GPU) and its device did not arm"   //! `gpu_home_unarmed_fail`'s words
+
+//! the resident-load verb's output on a model path no load opens, with `gpu` as DASLLAMA_GPU and the home's device hidden: the
+//! Vulkan loader pointed at no driver, or (`cuda`) the CUDA home asked with no visible device - the probe declines, the home
+//! cannot arm
+def private unarmed_home_child(gpu : string; cuda : bool) : string {
+    var out : string
+    let nowhere = "/nonexistent/dasllama_no_icd.json"
+    let envs <- (cuda ? [(name = "DASLLAMA_GPU", value = gpu), (name = "DASLLAMA_CUDA", value = "1"), (name = "CUDA_VISIBLE_DEVICES", value = "-1")]
+        : [(name = "DASLLAMA_GPU", value = gpu), (name = "DASLLAMA_CUDA", value = ""), (name = "VK_ICD_FILENAMES", value = nowhere),
+            (name = "VK_DRIVER_FILES", value = nowhere)])
+    run_verb_child(child_verb_cmd("resident-load", envs, "\"/nonexistent/dasllama_unarmed.gguf\" 0"), 240.0, out)   //! the root compiles where no child exe stands
+    return out
+}
+
+//! the asked home's load fails naming the home and `probe` (the device probe's reason); the same load with no home asked does not
+def private unarmed_home_cell(t : T?; cuda : bool; probe : string) {
+    let asked = unarmed_home_child("1", cuda)
+    t |> success(find(asked, UNARMED_HOME) >= 0 && find(asked, probe) >= 0 && find(asked, "ROOT_DONE") < 0, "the asked home's load fails naming it and the probe's reason:\n{asked}")
+    let plain = unarmed_home_child("", cuda)
+    t |> success(find(plain, UNARMED_HOME) < 0, "the control: no home asked, no such failure:\n{plain}")
+}
+
+[test(description = "In child runs with the asked home's device hidden (the Vulkan loader finding no driver; the CUDA home with no visible device), a load with that home asked fails naming the home and the probe's reason before any CPU lane is chosen, while the same load with no home asked fails on the missing file alone")]
+def test_unarmed_home_fails_the_load(t : T?) {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        t |> run("vulkan") @(t : T?) {
+            unarmed_home_cell(t, false, "vkCreateInstance")
+        }
+    } else {
+        t |> skip("no dasVulkan module on this build")
+    }
+    static_if (typeinfo builtin_module_exists(cuda)) {
+        t |> run("cuda") @(t : T?) {
+            unarmed_home_cell(t, true, "the cuda home was asked for (DASLLAMA_GPU) and its device did not arm (no ")
+        }
+    } else {
+        t |> skip("no dasCUDA module on this build")
     }
 }
 
@@ -941,15 +970,6 @@ def test_ple_window_seed(t : T?) {
     ple_window_seed(win, tokens, 0l)
     t |> equal("{win}", "{[-1l, -1l, -1l, -1l]}", "position zero sees no id")
     t |> equal(long_length(win), 4l, "the window keeps its length")
-}
-
-//! the vulkan lane mints trimmed unless DASLLAMA_TRIM=0 or set_vulkan_trim says otherwise
-[test(description = "The vulkan lane's trim knob defaults to trimmed, and with no `set_vulkan_trim` lever set `vulkan_trim` follows the knob")]
-def test_vulkan_trim_default(t : T?) {
-    t |> success(VulkanEnv().trim, "the knob's default is the trimmed lane")
-    if (!vulkan_trim_pin().pinned) {
-        t |> equal(vulkan_trim(), g_env_vulkan.trim, "with no lever set the lane follows the knob")
-    }
 }
 
 [test(description = "`rdec_caps_slots` maps each captured layer to its place in the list and every other layer to -1, refusing a layer off the trunk with the slots left unset; `rdec_caps_layer` reads that map; `rdec_caps_unpack` lays the drivers' slot-major captured rows out row-major from `row0`")]

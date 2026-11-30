@@ -21,12 +21,14 @@ require dasllama/dasllama_math   // with_kernel_backend - the layout arm needs d
 require dasllama/dasllama_math_default   // dot_kq on the format tag — the kernel arms gate it vs the plane dequant
 require dasllama/dasllama_math_gen   // dequant_kq_row_grp, kq_groupn_gen, the bf16 panels
 require dasllama/dasllama_repack     // repack_kq_grp
+require dasllama/dasllama_par   // maybe_parallel_for: the tied table's rows on job lanes
 require dasllama/dasllama_gemm_schema   // kq_qsb/kq_ssb — the fmt-id plane strides
 require dasllama/dasllama_gpu_math   // ue4m3_half_f32 - the nv4 plane cell's scale formula
 require daslib/math_bits   // float_bits_to_uint - the nv4 device row's per-tensor scale word
 require dasllama/dasllama_transformer   // umbrella fires each arch [init] registration for load_gguf
 require daslib/jobque_boost   // team_parallel_for - the lane-context arm of the iq4nl dequant
 require daslib/algorithm   // fill - the NaN sentinel over a reused output
+require daslib/enum_trait   // the device-row decode cell walks every KqFmt member
 require math
 require daslib/fio   // the cell's temp directory, its dumps
 require _child_run   // child_cmd / run_child - the compile-only dump children
@@ -490,9 +492,8 @@ def private p32_batch_groupn(var y : array<float>; kq, ks : array<uint8>; offs :
                              nreg : int64; xq : array<int8>; xs : array<float>; n, d : int64; f) {
     matmul_b32q8_batch_groupn(y, kq, ks, offs, nreg, xq, xs, n, d, p32_fmt(f))
 }
-def private p32_gather(m : Model; n, d : int64; repacked : bool; mr : int64;
-                       var wq, ws : array<uint8>; f) {
-    moe_gpu_gather_b32_stack(m, p32_fmt(f), 0l, n, d, d, repacked, mr, wq, ws)
+def private p32_gather(m : Model; n, d : int64; var wq, ws : array<uint8>; f) {
+    moe_gpu_gather_b32_stack(m, p32_fmt(f), 0l, n, d, d, wq, ws)
 }
 def private p32_grp_row_dot(qg : uint8 const?; sg : uint8 const?; r, mr : int64; xq : int8 const?; xs : float const?; xbs : int const?; n : int64; _f : KqTag_q51) : float => q51_grp_row_dot(qg, sg, r, mr, xq, xs, xbs, n)
 def private p32_grp_row_dot(qg : uint8 const?; sg : uint8 const?; r, mr : int64; xq : int8 const?; xs : float const?; _xbs : int const?; n : int64; _f : KqTag_iq4nl32) : float => iq4nl32_grp_row_dot(qg, sg, r, mr, xq, xs, n)
@@ -532,15 +533,6 @@ def private p32_put_planes(var m : Model; kq, ks : array<uint8>; f : auto(TT)) {
     kq_plane_pair(m, p32_fmt(f)) $(var q : array<uint8>; var s : array<uint8>) {
         q := kq
         s := ks
-    }
-}
-
-//! `m`'s per-32 plane pair of the tag's format repacked grp<mr> in place
-def private p32_repack_model(var m : Model; n, d, mr : int64; f : auto(TT)) {
-    kq_plane_pair(m, p32_fmt(f)) $(var q : array<uint8>; var s : array<uint8>) {
-        unsafe {
-            repack_kq_grp(p32_fmt(f), addr(q[0]), addr(s[0]), n, d, mr)
-        }
     }
 }
 
@@ -722,32 +714,22 @@ def private p32_grp_gate(t : T?; f : auto(TT)) {
     }
 }
 
-//! the GPU tier's per-32 expert gather: the device planes (disk order, row-major) gathered off the grp<mr> plane must
-//! equal the ones gathered off the disk-order plane, byte for byte, groups and the disk-order tail alike
+//! the GPU tier's per-32 expert gather: the device planes (disk order, row-major) gathered off the disk-order plane are the
+//! plane itself, byte for byte
 def private p32_gather_gate(t : T?; f : auto(TT)) {
     let n = p32_n(f)
     let kf = p32_fmt(f)
     let nb = n / 32l
-    let d = 26l   // 3 grp8 groups + a 2-row disk-order tail
+    let d = 26l
     var inscope kq, ks : array<uint8>
     p32_fill_planes(kq, ks, d, n, f)
     var m = Model()
     p32_put_planes(m, kq, ks, f)
     var inscope wqDisk, wsDisk : array<uint8>
-    p32_gather(m, n, d, false, 1l, wqDisk, wsDisk, f)
+    p32_gather(m, n, d, wqDisk, wsDisk, f)
     check_exact(t, "the {kf} disk-order gather against the plane itself", wqDisk, kq)
     t |> equal(long_length(wqDisk), d * nb * kq_qsb(kf))
     t |> equal(long_length(wsDisk), d * nb * kq_ssb(kf))
-    for (mr in fixed_array(4l, 8l)) {
-        var g = Model()
-        p32_put_planes(g, kq, ks, f)
-        p32_repack_model(g, n, d, mr, f)
-        var inscope wqGrp, wsGrp : array<uint8>
-        p32_gather(g, n, d, true, mr, wqGrp, wsGrp, f)
-        check_exact(t, "grp{mr}: the gathered {kf} quant bytes against the disk-order gather", wqGrp, wqDisk)
-        check_exact(t, "grp{mr}: the gathered {kf} scale words against the disk-order gather", wsGrp, wsDisk)
-        delete g
-    }
     delete m
 }
 
@@ -761,7 +743,7 @@ def private p32_cells(t : T?; f : auto(TT)) {
     t |> run("dot_{kf}q8_scalar matches the fp64 plane-dequant reference at n={int(n)}") @(t : T?) {
         p32_dot_gate(t, f)
     }
-    t |> run("the GPU tier's {kf} gather off grp4 and grp8 planes matches the disk-order gather byte for byte") @(t : T?) {
+    t |> run("the GPU tier's {kf} gather off the disk-order plane is the plane itself") @(t : T?) {
         p32_gather_gate(t, f)
     }
     t |> run("{kf} groupn bit-matches scalar row dots") @(t : T?) {
@@ -1173,7 +1155,7 @@ def private p32_rows_gate(t : T?; f : auto(TT)) {
     var inscope want <- p32_row_dots(kq, ks, xq, xs, n, d - rb, $(i) => rb + i, $(_i) => 0l, f)
     var inscope y <- nan_plane(int(d))
     unsafe {
-        invoke(active_repack_b32(kf), addr(kq[0]), addr(ks[0]), n, d)
+        invoke(active_repack_b32(kf), addr(kq[0]), addr(ks[0]), null, null, n, d)
         invoke(b32_rows_fn(kf), addr(y[0]), addr<uint8 const?>(kq[0]), addr<uint8 const?>(ks[0]), addr<int8 const?>(xq[0]),
             addr<float const?>(xs[0]), null, n, rb, d)
     }
@@ -1836,10 +1818,10 @@ def private q40_placement_cell(t : T?; tr : Model; path : string) {
 let private Q40_CTX = 4096l   //! the 26B Q4_0 forms' context: their cells read planes, no session
 let private Q20_EXPS_CTX = 4096l   //! the Q2_0 expert mint's form's context: its cell reads planes, no session
 
-[test(description = "gemma-4-26B Q4_0 QAT, loaded once a form with the native K-quant and Q4_0 planes on: under the portable pin every Q4_0 plane-dequant prefix bit-matches the file dequant at its cursor offset; on the box's own backend the repacked expert gate and up regions dot the fused tensor's rows exactly on an exact Q8_K row, the tied k6 embedding matches the file, and the region-list dispatch matches per-region GEMVs; on the parity row's CPU form (the native K-quant planes, the Q4_0 knob as found), the file's frozen greedy ids token for token; each form loads once")]
+[test(description = "gemma-4-26B Q4_0 QAT, loaded once a form with the native K-quant and Q4_0 planes on: under the portable pin every Q4_0 plane-dequant prefix bit-matches the file dequant at its cursor offset; on the box's own backend the repacked expert gate and up regions dot the fused tensor's rows exactly on an exact Q8_K row, the tied k6 embedding matches the file, and the region-list dispatch matches per-region GEMVs; on the parity row's CPU form (the native K-quant planes), the file's frozen greedy ids token for token; each form loads once")]
 def test_kq_q40_planes(t : T?) {
     return if (!family_on(t, "gemma4moe"))
-    let forms <- [cpu_cells_form(backend = "portable", kq_native = KqNative.on_q40), cpu_cells_form(kq_native = KqNative.on_q40)]
+    let forms <- [cpu_cells_form(backend = "portable"), cpu_cells_form()]
     with_cpu_and_gpu_model(t, "llm", "gemma-4-26B_q4_0-it.gguf", Q40_CTX, forms, parity = true) $(var m, form) {
         let path = path_join(models_dir(), "gemma-4-26B_q4_0-it.gguf")
         unsafe {   //! the cells capture the loaded model by reference
@@ -1957,7 +1939,7 @@ def private routed_dispatch_cell(t : T?; tr : Model; x : array<float>; var xq : 
 [test(description = "The Qwen1.5-MoE mint with every routed expert stack Q2_0, on its K-quant native CPU form, on every box: every routed site loads native - the expert planes as q20 - and layer 0's expert gate, up and down rows match the file rows' dot within f32 reassociation; the form loads once")]
 def test_q20_expert_sites_cpu(t : T?) {
     return if (!family_on(t, "qwen2moe"))
-    let forms <- [cpu_cells_form(kq_native = KqNative.on_q40)]
+    let forms <- [cpu_cells_form()]
     with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-Q2_0.gguf", Q20_EXPS_CTX, forms, false) $(var m, form) {
         return if (!form.alone)
         let path = path_join(models_dir(), "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-Q2_0.gguf")
@@ -2088,7 +2070,7 @@ def private iq4nl_lane_cell(t : T?) {
 
 // the Metal-blob carrier splits a format's scale plane into [16B strips of every superblock]
 // [the d tails] (ARCHITECTURE_GPU_QUANT_PLANES.md#metal-kq-split-scale-plane); this rebuilds that form from the
-// CPU row form the way metal_blob_scale_plane does for the 20B rows: [f16 d][2 pad][16B strips]
+// CPU row form the way metal_kq_scale_land does for the 20B rows: [f16 d][2 pad][16B strips]
 def private split_scale_plane(ks : array<uint8>; ssb : int64) : array<uint8> {
     let nsb = long_length(ks) / ssb
     var out : array<uint8>
@@ -2218,31 +2200,6 @@ def test_vbmi_lattice_tables(t : T?) {
     }
 }
 
-// The GPU device-plane gather's own invariant ("device bytes are identical either way"): gathering
-// from disk-order planes and from the grp<mr>-repacked planes must produce byte-identical wq/ws.
-// This is the only k3/k6 sub-block-plane reader with no dot-product oracle - the byte equality IS its gate.
-def private kq_gpu_gather_gate(t : T?; fmt : int) {
-    let n = 512l
-    let d = 32l
-    let mr = kq_layout_of(fmt)
-    let kf = kq_fmt_of_id(fmt, "kq_gpu_gather_gate")
-    var inscope kq, ks : array<uint8>
-    synth_kq_region(fmt, kq, ks, d, n, 0xC0FFEEu, 0x9E3779Bu)
-    var m = Model()
-    m.kq[int(kf)].q := kq
-    m.kq[int(kf)].s := ks
-    var inscope wqDisk, wsDisk : array<uint8>
-    moe_gpu_gather_stack_kq(m, kf, 0l, n, d, d, false, mr, wqDisk, wsDisk)
-    unsafe {
-        repack_kq_grp(kf, addr(m.kq[int(kf)].q[0]), addr(m.kq[int(kf)].s[0]), n, d, mr)
-    }
-    var inscope wqGrp, wsGrp : array<uint8>
-    moe_gpu_gather_stack_kq(m, kf, 0l, n, d, d, true, mr, wqGrp, wsGrp)
-    check_exact(t, "kq {fmt}: quant device bytes from the grp planes against the disk-order ones", wqGrp, wqDisk)
-    check_exact(t, "kq {fmt}: scale device bytes from the grp planes against the disk-order ones", wsGrp, wsDisk)
-    delete m
-}
-
 //! the decoded sub-scale byte a synthetic plane row carries at (row, blk): iq4xs's ls - 32, the iq3 family's 1 + 2s
 def private iq_plane_sc(fmt : KqFmt; r, blk : int64) : int =>
     fmt == KqFmt.iq4xs ? int((r * 5l + blk * 7l) % 64l) - 32 : 1 + 2 * int((r * 3l + blk * 5l) % 16l)
@@ -2253,7 +2210,6 @@ def private kq_gpu_gather_iq_gate(t : T?; fmt : KqFmt) {
     let n = 512l
     let d = 16l
     let nsb = n / 256l
-    let mr = kq_layout_of(int(fmt))
     let qsb = kq_qsb(fmt)
     let ssb = kq_ssb(fmt)
     var kq, ks : array<uint8>
@@ -2279,7 +2235,7 @@ def private kq_gpu_gather_iq_gate(t : T?; fmt : KqFmt) {
     m.kq[int(fmt)].q := kq
     m.kq[int(fmt)].s := ks
     var wqDisk, wsDisk : array<uint8>
-    moe_gpu_gather_stack_kq(m, fmt, 0l, n, d, d, false, mr, wqDisk, wsDisk)
+    moe_gpu_gather_stack_kq(m, fmt, 0l, n, d, d, wqDisk, wsDisk)
     // the device row is two words: word 0 = the f16 d with iq4xs's high scale bits above it, word 1 = eight 4-bit fields
     var bad = 0
     for (r in range64(d)) {
@@ -2301,23 +2257,12 @@ def private kq_gpu_gather_iq_gate(t : T?; fmt : KqFmt) {
     }
     t |> equal(bad, 0, "kq {fmt}: the two-word device scale rows decode back to the plane's d and sub-scales")
     t |> equal(long_length(wqDisk), d * nsb * qsb, "kq {fmt}: the quant plane gathers whole")
-    if (fmt == KqFmt.iq4xs || fmt == KqFmt.iq3s || fmt == KqFmt.iq3s4) {
-        unsafe {
-            repack_kq_grp(fmt, addr(m.kq[int(fmt)].q[0]), addr(m.kq[int(fmt)].s[0]), n, d, mr)
-        }
-        var wqGrp, wsGrp : array<uint8>
-        moe_gpu_gather_stack_kq(m, fmt, 0l, n, d, d, true, mr, wqGrp, wsGrp)
-        check_exact(t, "kq {fmt}: quant device bytes from the grp planes against the disk-order ones", wqGrp, wqDisk)
-        check_exact(t, "kq {fmt}: scale device bytes from the grp planes against the disk-order ones", wsGrp, wsDisk)
-        delete wqGrp
-        delete wsGrp
-    }
     delete wqDisk
     delete wsDisk
     delete m
 }
 
-[test(description = "For the iq4xs, iq3 and iq2xxs codebook formats, the GPU expert gather's two-word device scale rows decode back to the plane's f16 d and sub-scales, and grp-plane gathers equal disk-order gathers byte for byte")]
+[test(description = "For the iq4xs, iq3 and iq2xxs codebook formats, the GPU expert gather's two-word device scale rows decode back to the plane's f16 d and sub-scales")]
 def test_kq_gpu_gather_iq(t : T?) {
     for (fmt in [KqFmt.iq4xs, KqFmt.iq3s, KqFmt.iq3xxs, KqFmt.iq2xxs, KqFmt.iq3s4]) {
         t |> run("moe_gpu_gather_stack_kq {fmt}: the codebook format's two-word device scale rows") @(t : T?) {
@@ -2326,21 +2271,11 @@ def test_kq_gpu_gather_iq(t : T?) {
     }
 }
 
-[test(description = "For the k3, k6 and nv4 planes, the GPU expert gather off grp-repacked planes writes byte-identical quant and scale device bytes to the gather off disk-order planes")]
-def test_kq_gpu_gather_grp(t : T?) {
-    for (fmt in [3, 6, 49]) {
-        t |> run("moe_gpu_gather_stack_kq kq {fmt}: disk-order and grp planes gather identically") @(t : T?) {
-            kq_gpu_gather_gate(t, fmt)
-        }
-    }
-}
-
 let private NV4_ROW_LENGTH_OFF = 1000000   //! `nv4_gather_row_misses` when the gathered planes are not 144 quant bytes and one scale word a superblock
 
 //! the count of codes, bytes and words off the nv4 device unit the gather writes under a slice's site scale: the plane's 256 codes in the file's pairing (a sub-block's byte j its element j low and j + 8 high), the sixteen UE4M3 codes verbatim in sub-block order after them, and that scale's f32 bits the scale plane's word
-//! a two-expert stack of two row groups each gathered as two slices, the first expert under `scale0`, the second under `scale1`;
-//! `repacked` gathers off the grp planes (an expert's rows are whole groups, as a model's are)
-def private nv4_gather_row_misses(scale0, scale1 : float; repacked : bool = false) : int {
+//! a two-expert stack of two row groups each gathered as two slices, the first expert under `scale0`, the second under `scale1`
+def private nv4_gather_row_misses(scale0, scale1 : float) : int {
     let n = 512l
     let nv4_id = kq_schema_id(KqFmt.nv4)
     let mr = kq_layout_of(nv4_id)
@@ -2351,15 +2286,10 @@ def private nv4_gather_row_misses(scale0, scale1 : float; repacked : bool = fals
     var m = Model()
     m.kq[int(KqFmt.nv4)].q := kq
     m.kq[int(KqFmt.nv4)].s := ks
-    if (repacked) {
-        unsafe {
-            repack_kq_grp(KqFmt.nv4, addr(m.kq[int(KqFmt.nv4)].q[0]), addr(m.kq[int(KqFmt.nv4)].s[0]), n, rows, mr)
-        }
-    }
     m.site_scale[site_scale_key(KqFmt.nv4, 0l)] = scale0
     m.site_scale[site_scale_key(KqFmt.nv4, slice * n)] = scale1
     var inscope wq, ws : array<uint8>
-    moe_gpu_gather_stack_kq(m, KqFmt.nv4, 0l, n, rows, slice, repacked, mr, wq, ws)
+    moe_gpu_gather_stack_kq(m, KqFmt.nv4, 0l, n, rows, slice, wq, ws)
     if (long_length(ws) != rows * (n / 256l) * 4l || long_length(wq) != rows * (n / 256l) * 144l) {
         delete m
         return NV4_ROW_LENGTH_OFF
@@ -2381,13 +2311,120 @@ def private nv4_gather_row_misses(scale0, scale1 : float; repacked : bool = fals
     return miss
 }
 
-[test(description = "The nv4 GPU gather writes each 144-byte device unit as the superblock's codes in the file's pairing, then its sixteen UE4M3 codes verbatim, and its slice's site-scale f32 word in the scale plane, per expert and off disk or grp planes alike")]
+[test(description = "The nv4 GPU gather writes each 144-byte device unit as the superblock's codes in the file's pairing, then its sixteen UE4M3 codes verbatim, and its slice's site-scale f32 word in the scale plane, per expert")]
 def test_kq_gpu_gather_nv4_row(t : T?) {
     t |> run("moe_gpu_gather_stack_kq nv4: the device unit is the codes in the file's pairing and the UE4M3 codes, the scale plane the slice's scale word") @(t : T?) {
         t |> equal(nv4_gather_row_misses(1.0299681e-4, 1.0299681e-4), 0, "every unit carries its codes and scales and the 0.8B's scale word")
         t |> equal(nv4_gather_row_misses(1.0, 1.0), 0, "a plane with no `.scale` carries 1.0")
         t |> equal(nv4_gather_row_misses(1.0299681e-4, 7.5e-3), 0, "a stack whose experts carry their own scales lands each expert's word on its slice")
-        t |> equal(nv4_gather_row_misses(1.0299681e-4, 7.5e-3, true), 0, "the grp-plane gather lands the same codes and words")
+    }
+}
+
+def private float_bits(v : array<float>) : array<uint> => [for (x in v); float_bits_to_uint(x)]
+
+//! the rows of a plane pair in format `f` - a superblock format's synthetic superblocks with LCG-salted quants, a per-32 format's
+//! LCG bytes - gathered to device layout by the device gather off disk order, each decoded off the device pair by
+//! `kq_dev_row_f32` and held bit for bit to the plane row decoder at mr 1 over the source pair
+def private dev_row_gate(t : T?; f : KqFmt) {
+    let rows = 6l
+    let n = kq_sb(f) ? 512l : 1024l
+    var inscope kq, ks : array<uint8>
+    if (kq_sb(f)) {
+        synth_kq_region(kq_schema_id(f), kq, ks, rows, n, 0xC0FFEEu, 0x9E3779Bu)
+    } else {
+        let nb = n / KQ_B32_ELEMS
+        kq |> resize(rows * nb * kq_qsb(f))
+        ks |> resize(rows * kq_sbytes(f, nb))
+        var st = 0x2545F491u
+        for (b in kq) {
+            st = st * 1664525u + 1013904223u
+            b = uint8(st >> 24u)
+        }
+        for (b in ks) {
+            st = st * 1664525u + 1013904223u
+            b = uint8(st >> 24u)
+        }
+    }
+    var m = Model()
+    kq_plane_pair(m, f) $(var q : array<uint8>; var s : array<uint8>) {
+        q := kq
+        s := ks
+    }
+    var inscope wq, ws : array<uint8>
+    if (kq_sb(f)) {
+        moe_gpu_gather_stack_kq(m, f, 0l, n, rows, rows, wq, ws)
+    } else {
+        moe_gpu_gather_b32_stack(m, f, 0l, n, rows, rows, wq, ws)
+    }
+    let want = dev_rows_bytes(f, n, rows)
+    t |> equal(long_length(wq), want.q, "{f}: the device quant plane is `dev_rows_bytes`'s")
+    t |> equal(long_length(ws), want.s, "{f}: the device scale plane is `dev_rows_bytes`'s")
+    var inscope got, ref : array<float>
+    got |> resize(rows * n)
+    ref |> resize(rows * n)
+    for (r in range64(rows)) {
+        kq_dev_row_f32(f, wq, ws, n, r, unsafe(addr(got[r * n])))
+        kq_plane_row_f32(f, kq, ks, n, rows, 1l, r, ref, r * n)
+    }
+    var inscope gb <- float_bits(got)
+    var inscope rb <- float_bits(ref)
+    check_exact(t, "{f}: the device rows decode to the plane rows", gb, rb)
+    delete m
+}
+
+//! q8: LCG int8 quants under finite f16 scales as Q8_0 blocks, split to the device pair by the q8 gather at one row a group,
+//! each row decoded off the pair by `kq_dev_row_f32` and held bit for bit to the Q8_0 block decoder over the blocks
+def private dev_row_gate_q8(t : T?) {
+    let rows = 6l
+    let n = 512l
+    let nb = rows * n / Q8_BLOCK_ELEMS
+    var inscope blocks : array<uint8>
+    var inscope qplane : array<int8>
+    var inscope s16 : array<uint16>
+    blocks |> resize(nb * Q8_BLOCK_BYTES)
+    qplane |> resize(rows * n)
+    s16 |> resize(nb)
+    var st = 0x9E3779B9u
+    for (b in range64(nb)) {
+        s16[b] = uint16(f32_to_f16(0.001953125 * float(1l + b % 37l) * (b % 2l == 0l ? 1.0 : -1.0)))
+        blocks[b * Q8_BLOCK_BYTES] = uint8(uint(s16[b]) & 0xFFu)
+        blocks[b * Q8_BLOCK_BYTES + 1l] = uint8(uint(s16[b]) >> 8u)
+        for (k in range64(Q8_BLOCK_ELEMS)) {
+            st = st * 1664525u + 1013904223u
+            let q = int8(int(st >> 24u) - 128)
+            qplane[b * Q8_BLOCK_ELEMS + k] = q
+            blocks[b * Q8_BLOCK_BYTES + 2l + k] = uint8(int(q) & 0xFF)
+        }
+    }
+    var inscope wq, ws : array<uint8>
+    let want = dev_rows_bytes(KqFmt.q8, n, rows)
+    wq |> resize(want.q)
+    ws |> resize(want.s)
+    unsafe {
+        q8_gather_rows(addr<int8 const?>(qplane[0]), addr<uint16 const?>(s16[0]), null, n, rows, rows, wq, ws)
+    }
+    var inscope got, ref : array<float>
+    got |> resize(rows * n)
+    ref |> resize(rows * n)
+    for (r in range64(rows)) {
+        kq_dev_row_f32(KqFmt.q8, wq, ws, n, r, unsafe(addr(got[r * n])))
+    }
+    dequant_q8_blocks(unsafe(addr<uint8 const?>(blocks[0])), nb, unsafe(addr(ref[0])))
+    var inscope gb <- float_bits(got)
+    var inscope rb <- float_bits(ref)
+    check_exact(t, "q8: the device rows decode to the Q8_0 blocks' rows", gb, rb)
+}
+
+[test(description = "For q8, every superblock format and every per-32 format, a token-table row in device layout - the plane pair gathered by the device gather - decodes through `kq_dev_row_f32` to the plane row decoder's f32 row over the source pair bit for bit")]
+def test_kq_dev_row_decode(t : T?) {
+    t |> run("q8: device rows against the Q8_0 block decoder") @(t : T?) {
+        dev_row_gate_q8(t)
+    }
+    for (f in type<KqFmt>) {
+        continue if (!kq_sb(f) && !kq_dense_b32(f))
+        t |> run("{f}: device rows against the plane row decoder") @(t : T?) {
+            dev_row_gate(t, f)
+        }
     }
 }
 
@@ -2502,6 +2539,133 @@ def test_q8_plane_row_f32(t : T?) {
     }
 }
 
+//! a q8 token table of `vocab` rows of Q8P_NIN on a bare Model: disk-order rows at emb_q8_off 0, or (`tied`) the same
+//! rows repacked as a tied classifier plane at `lay`, its embed reading the plane; `rep_mark` false reads it as disk rows
+def private q8_table_model(q : array<int8>; s : array<float>; vocab : int64; f16, tied, rep_mark : bool; lay : Q8RepackLayout) : Model {
+    var m = Model()
+    m.config.dim = Q8P_NIN
+    m.config.vocab_size = vocab
+    m.config.shared_weights = tied
+    m.emb_q8 = true
+    m.cls_q8 = tied
+    m.mx4_repacked = tied && rep_mark
+    m.wcls_off = tied ? 0l : -1l
+    m.emb_q8_off = 0l
+    m.wscale_f16 = f16
+    m.qblob := q
+    if (f16) {
+        m.qscales16 <- [for (v in s); uint16(f32_to_f16(v))]
+    } else {
+        m.qscales := s
+    }
+    if (tied) {
+        unsafe {
+            if (f16) {
+                repack_q8q8_grp(addr(m.qblob[0]), addr(m.qscales16[0]), Q8P_NIN, vocab, lay.mr, lay.wbias, lay.kgroup)
+            } else {
+                repack_q8q8_grp(addr(m.qblob[0]), addr(m.qscales[0]), Q8P_NIN, vocab, lay.mr, lay.wbias, lay.kgroup)
+            }
+        }
+    }
+    return <- m
+}
+
+//! the rows of `m` and `lin` whose `embed_row` words differ
+def private embed_row_misses(m, lin : Model) : int {
+    var a, b : array<float>
+    a |> resize(Q8P_NIN)
+    b |> resize(Q8P_NIN)
+    var miss = 0
+    for (r in range64(lin.config.vocab_size)) {
+        embed_row(m, r, unsafe(addr(a[0])))
+        embed_row(lin, r, unsafe(addr(b[0])))
+        var same = true
+        for (x, y in a, b) {
+            same = same && float_bits_to_uint(x) == float_bits_to_uint(y)
+        }
+        miss += same ? 0 : 1
+    }
+    delete a
+    delete b
+    return miss
+}
+
+//! the rows of `m` embedded on job lanes, the interleaves read on this thread (`embed_q8_layout`), that miss the rows
+//! `embed_row` reads here
+def private lane_embed_misses(m : Model) : int {
+    let vocab = m.config.vocab_size
+    var here, lanes : array<float>
+    here |> resize(vocab * Q8P_NIN)
+    lanes |> resize(vocab * Q8P_NIN)
+    for (r in range64(vocab)) {
+        embed_row(m, r, unsafe(addr(here[r * Q8P_NIN])))
+    }
+    let b32mr = embed_b32_mr(m)
+    let q8lay = embed_q8_layout(m)
+    let mp = unsafe(addr(m))
+    var lp = unsafe(addr(lanes[0]))
+    with_dasllama_jobque_() {
+        maybe_parallel_for(true, 0, int(vocab), get_dispatch_lanes()) $(rb, re) {
+            for (r in range(rb, re)) {
+                embed_row(*mp, int64(r), unsafe(lp + int64(r) * Q8P_NIN), b32mr, q8lay)
+            }
+        }
+    }
+    var miss = 0
+    for (x, y in here, lanes) {
+        miss += float_bits_to_uint(x) == float_bits_to_uint(y) ? 0 : 1
+    }
+    delete here
+    delete lanes
+    return miss
+}
+
+//! the active backend's tied q8 table read by `embed_row` through the classifier plane against the disk-order rows, f16 and
+//! f32 scales, a row tail included; the control reads the plane as disk rows and misses
+def private tied_q8_embed_arm(t : T?; backend : string) {
+    let lay = active_q8_repack_layout(true)
+    let vocab = 5l * lay.mr + max(lay.mr - 1l, 0l)
+    let tag = "{backend} mr {lay.mr} kgroup {lay.kgroup} wbias {lay.wbias} vocab {vocab}"
+    let n = vocab * Q8P_NIN
+    var src <- [for (i in range64(n)); float((i * 37l + 11l) % 101l) * 0.0123457 - 0.61]
+    var q : array<int8>
+    var s : array<float>
+    q |> resize(n)
+    s |> resize(n / 32l)
+    quantize_q8_0_into(src, n, q, s, 0l, 0l)
+    for (f16 in fixed_array(true, false)) {
+        var lin <- q8_table_model(q, s, vocab, f16, false, false, lay)
+        var tied <- q8_table_model(q, s, vocab, f16, true, true, lay)
+        var blind <- q8_table_model(q, s, vocab, f16, true, false, lay)
+        t |> equal(embed_row_misses(tied, lin), 0, "{tag} f16 {f16}: every row off the classifier plane is the disk row, word for word")
+        t |> equal(lane_embed_misses(tied), 0, "{tag} f16 {f16}: rows embedded on job lanes, the interleave read on the caller's thread, are the rows read here")
+        let groups = (vocab / lay.mr) * lay.mr
+        t |> success(lay.mr == 1l || embed_row_misses(blind, lin) == int(groups),
+            "{tag} f16 {f16}: the plane read as disk rows misses each of the {groups} group rows (the control)")
+        delete lin
+        delete tied
+        delete blind
+    }
+    delete src
+    delete q
+    delete s
+}
+
+[test(description = "A tied q8 token table held once as the classifier's repacked plane: `embed_row` reads every row, the row tail included, word for word what the disk-order rows held, at every repacking kernel backend's layout on this box with f16 and f32 scales, on job lanes too with the interleave read on the caller's thread")]
+def test_tied_q8_embed_reads_the_classifier_plane(t : T?) {
+    var ran = 0
+    for (name in kernel_backend_names()) {
+        continue if (!kernel_backend_needs_repack(name))
+        let done = with_kernel_backend(name) $ {
+            t |> run("tied q8 embed row off the classifier plane: {name}") @(tt : T?) {
+                tied_q8_embed_arm(tt, name)
+            }
+        }
+        ran += done ? 1 : 0
+    }
+    t |> success(ran > 0, "at least one repacking backend ran ({ran})")
+}
+
 //! whether a loop of the dumped function `fname` (`_rm_row_jam_ir_root.das`'s stubs, every one on the q8 row
 //! signature) carries `llvm.loop.unroll_and_jam.disable`; false where `dump` defines no such function
 def private row_loop_unjammed(dump : string; fname : string) : bool {
@@ -2553,7 +2717,7 @@ def test_rm_row_loop_unjam_metadata(t : T?) {
         let dump = path_join(work, "{triple}.ll")
         var out = ""
         let cmd = child_cmd("_rm_row_jam_ir_root.das", [(name = "DAS_JIT_X64_FORCE_FEATURES", value = "avx2,f16c,fma")],
-            "--jit-compile-only --jit-target={triple} --jit-dump=\"{dump}\"", true)
+            "--jit-compile-only --jit-wrappers=wrapper --jit-target={triple} --jit-dump=\"{dump}\"", true)
         let rc = run_child(replace(cmd, " -jit ", " -jit -jit-no-cache -no-module-cache "), out)
         t |> equal(0, rc, "the {triple} compile-only child runs: {out}")
         let text = fread(dump)

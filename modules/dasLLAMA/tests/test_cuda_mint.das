@@ -4,7 +4,7 @@ options stack = 524288   // every dasLLAMA program root takes this budget (optio
 options _dasllama_internal = true
 
 require dastest/testing_boost public
-require dasllama/dasllama_transformer   // nolint:STYLE029 — the umbrella fires each arch [init] registration (qwen35) and the CUDA home's; no symbol of its own is read
+require dasllama/dasllama_transformer   // the umbrella fires each arch [init] registration (qwen35) and the CUDA home's; no symbol of its own is read
 require dasllama/dasllama_image   // image_lane_name, dlim_file_lane: the lane's names
 require dasllama/dasllama_gpu_tier
 require dasllama/dasllama_kv_dtype
@@ -12,13 +12,17 @@ require dasllama/dasllama_env   // g_env_gpu.gpu_vram_mb: the environment's VRAM
 require ?cuda dasllama/dasllama_cuda_common   // cud_init, g_cud.cc: the card whose total memory the lane's identity reads
 require daslib/fio   // base_name
 require strings
+require daslib/rtti   // this_context().last_exception: the refused load's text
 require _resident_feed   // cuda_home_asked, with_gpu_kv_dtype
 require _vulkan_lane   // the lane cells both homes run, the mint's frame
 require _model_form
+require dasllama/dasllama_core   // moe_gpu_drop_model: a load the refusal test did not refuse leaves no device state
+require dasllama/dasllama_gpu_resident   // moe_gpu_resident_active: the lane's driver
+require _model_tier   // hf_snapshot_dir: the MLX snapshot's directory in the Hugging Face cache
 
 // The CUDA home's lane (`DASLLAMA_GPU=1 DASLLAMA_CUDA=1`), the Vulkan mint file's cells on this home: a cold load mints the `cuda`
 // lane and no other - the walk the Vulkan home mints by, under this home's dry flag - the trimmed lane serves the same greedy
-// tokens off the same device twin and the same CPU embed rows off the packed emb region, and maps back warm to the same tokens;
+// tokens off the same device twin and the same CPU embed rows off the device-layout token table, and maps back warm to the same tokens;
 // the K-quant twin's lane mints off its native planes; and a trimmed lane minted under one K/V mirror codec maps under the others
 // and serves each codec's own tokens; every lane cell pins the f16 mirror for its loads (`with_gpu_kv_dtype`). The identity cell
 // holds the lane's budget word to the card's total memory less the headroom, and to the pinned figure under a VRAM pin. Skips
@@ -49,7 +53,7 @@ def test_cuda_mint_lanes(tst : T?) {
     }
 }
 
-[test(description = "With no lane to write, a CUDA-armed load of Qwen3.5-0.8B-MTP streams the gguf onto the device and keeps no planar plane on the host; it serves the lane tokens, re-arms off the gguf, refuses a CPU call by name, and keeps its planes under the host-planes ask")]
+[test(description = "With no lane to write, a CUDA-armed load of Qwen3.5-0.8B-MTP streams the gguf onto the device and keeps no planar plane on the host; it serves the lane tokens, re-arms off the gguf, and refuses a CPU call by name")]
 def test_cuda_live_load(tst : T?) {
     own_load("reloads the model: the gguf streamed onto the device, re-armed, loaded again")
     tst |> run("Qwen3.5-0.8B-MTP: the gguf streamed onto the CUDA home with no host planes serves the lane's tokens, re-arms, and refuses the CPU by name; the host-planes ask keeps the planes") @(t : T?) {
@@ -75,26 +79,13 @@ def test_cuda_mint_beside_cpu_lane(tst : T?) {
     }
 }
 
-[test(description = "A cuda lane of Qwen3.5-0.8B-MTP that carries its planar families under the trimmed identity is deleted by the armed load under the trim and minted again trimmed, the smaller file, served with no planar family on the host")]
-def test_cuda_mint_planar_lane_reminted(tst : T?) {
-    own_load("writes `.dlim` images beside the file: a lane with its planar families, then the trimmed lane over it")
-    tst |> run("Qwen3.5-0.8B-MTP: a cuda lane with its planar families under the trimmed identity is minted again trimmed by the armed load, the smaller file") @(t : T?) {
-        return if (!cuda_home_asked(t))
-        with_mint_file(t, "qwen35", MINT_FILE) $(path) {
-            with_gpu_kv_dtype(t, KVDtype.f16) {
-                planar_lane_reminted_cell(t, path)
-            }
-        }
-    }
-}
-
 //! the families whose trimmed lane the whole-model driver serves beside the dense q8 one: biased routed experts over an untied
 //! q8 token table, per-layer embeddings, the gemma-4 routed block with its dense shared expert, and K-quant routed stacks
 //! under an untied K-quant token table - a test a family:
 //! its trimmed cuda lane minted with no planar family on the host, then served cold, warm and re-armed
 def private family_lane_test(tst : T?; family, file : string) {
     own_load("writes a `.dlim` image beside the file: the trimmed lane, cold, warm and re-armed")
-    tst |> run("{file}: the trimmed cuda lane serves the live load's tokens cold, warm and re-armed, the token rows gathered where the staged load's are") @(t : T?) {
+    tst |> run("{file}: the trimmed cuda lane serves the live load's tokens cold, warm and re-armed, every load's token rows gathered on the device") @(t : T?) {
         return if (!cuda_home_asked(t))
         with_mint_file(t, family, file) $(path) {
             with_gpu_kv_dtype(t, KVDtype.f16) {
@@ -107,6 +98,47 @@ def private family_lane_test(tst : T?; family, file : string) {
 [test(description = "gpt-oss-4L mints a trimmed cuda lane with no planar family on the host, and the lane - cold, warm and re-armed - serves the live load's greedy tokens exactly with the token rows gathered on the device wherever a load with its planes on the host gathers them")]
 def test_cuda_mint_family_lane_gptoss(tst : T?) {
     family_lane_test(tst, "gptoss", "gpt-oss-4L-mxfp4-local.gguf")
+}
+
+let private MLX_SNAPSHOT = "mlx-community/Llama-3.2-1B-Instruct-8bit"
+
+//! the text a CUDA-armed cached load of `snap` panics with, "" where it loaded; a model it loaded is dropped
+def private load_refusal(snap : string) : string {
+    var why = ""
+    try {
+        var m <- load_cached_q8(snap)
+        delete m
+        moe_gpu_drop_model()
+    } recover {
+        why = this_context().last_exception
+    }
+    return why
+}
+
+[test(description = "With the CUDA home asked, the Llama-3.2-1B MLX 8-bit snapshot - its planes mlx8, a format the home stamps no kernels for - fails the load naming the format, and no lane is left beside it")]
+def test_cuda_mint_mlx_snapshot(tst : T?) {
+    own_load("writes a `.dlim` image beside the snapshot directory: a lane the refused load must not leave")
+    tst |> run("{MLX_SNAPSHOT}: the CUDA-armed load refuses the mlx8 planes by name") @(t : T?) {
+        return if (!cuda_home_asked(t) || !family_on(t, "llama") || !jit_only(t))
+        let snap = hf_snapshot_dir(MLX_SNAPSHOT)
+        if (empty(snap)) {
+            t |> skip("{MLX_SNAPSHOT}: the snapshot is not in the Hugging Face cache")
+            return
+        }
+        return if (mint_skip(t, snap))
+        let img = image_path_for(snap, moe_gpu_bake_tag())
+        remove(img)
+        let why = load_refusal(snap)
+        t |> success(find(why, "mlx8") >= 0, "the CUDA-armed load fails naming the format it has no kernels for: '{why}'")
+        t |> success(!moe_gpu_resident_active(), "no driver is left armed")
+        t |> success(!stat(img).is_valid, "no cuda lane is left beside the snapshot")
+        remove(img)
+    }
+}
+
+[test(description = "TinyLlama-1.1B, a dense model over an untied q8 token table, mints a trimmed cuda lane with no planar family on the host, and the lane - cold, warm and re-armed - serves the live load's greedy tokens exactly, its CPU embed row off the lane's device-layout table the staged load's planar row bit for bit")]
+def test_cuda_mint_family_lane_tinyllama(tst : T?) {
+    family_lane_test(tst, "llama", "tinyllama-1.1b-chat-v1.0.Q8_0.gguf")
 }
 
 [test(description = "gemma-4-E2B, with its per-layer embeddings, mints a trimmed cuda lane with no planar family on the host, and the lane - cold, warm and re-armed - serves the live load's greedy tokens exactly")]
@@ -165,7 +197,7 @@ def private tag_budget_mb(tag : string) : int64 {
 
 //! the lane's identity carries the card's weight cap: unpinned, the total memory less the headroom (`cud_identity_cap`); under
 //! a VRAM pin (`set_gpu_tier_want_`'s `vram_mb`), the pinned figure
-[test(description = "The cuda bake tag budget word reads the card total memory less at most 1 GB of headroom unpinned, and exactly the pinned figure under a 4096 MB VRAM pin")]
+[test(description = "The cuda bake tag budget word reads the card total memory less at most 1 GB of headroom unpinned, and exactly the pinned figure under a 4096 MB VRAM pin; the plan's weight budget reads the card's free memory unpinned and the pin less the streamed carve pinned")]
 def test_cuda_mint_identity_cap(tst : T?) {
     tst |> run("the cuda bake tag's budget word reads the card's total memory less the headroom unpinned, and the pinned figure under a VRAM pin of {VRAM_PIN_MB} MB") @(t : T?) {
         return if (!cuda_home_asked(t))
@@ -185,16 +217,96 @@ def test_cuda_mint_identity_cap(tst : T?) {
             want.vram_mb = 0l
             set_gpu_tier_want_(want)
             let unpinned = tag_budget_mb(moe_gpu_bake_tag())
+            let budget_free = moe_gpu_weight_budget_()
             to_log(LOG_INFO, "cuda identity: the card's total {total_mb} MB, the unpinned tag {moe_gpu_bake_tag()}\n")
             t |> success(unpinned > 0l && unpinned < total_mb && unpinned >= total_mb - 1024l, "unpinned, the budget word reads the card's total memory ({total_mb} MB) less the headroom ({unpinned} MB)")
             want.vram_mb = VRAM_PIN_MB
             set_gpu_tier_want_(want)
             let pinned = tag_budget_mb(moe_gpu_bake_tag())
+            let budget_pin = moe_gpu_weight_budget_()
+            let carve = moe_gpu_weight_carve_()
             set_gpu_tier_want_(want0)
+            t |> equal(budget_pin, VRAM_PIN_MB * 1_000_000l - carve, "under the VRAM pin the plan's weight budget is the pinned figure less the streamed slots' carve ({carve} bytes)")
+            t |> success(budget_free > budget_pin, "control: unpinned the budget is the card's free memory ({budget_free >> 20l} MB), above the pin")
             t |> equal(pinned, VRAM_PIN_MB, "under the VRAM pin the budget word reads the pinned figure ({moe_gpu_bake_tag()})")
             t |> success(pinned != unpinned, "control: the pin moved the identity off the card's figure ({unpinned} MB)")
         } else {
             t |> skip("no dasCUDA module on this build")
+        }
+    }
+}
+
+//! the mint's span holds the home dry once: an arm inside the span (the walk re-arms the home) leaves the flag the span found,
+//! which the span's end puts back
+[test(description = "A CUDA mint's dry span walks the armed home dry, an arm inside the span keeps it dry, and the span's end gives the home back the dry flag the span found")]
+def test_cuda_mint_dry_span(tst : T?) {
+    tst |> run("the cuda home walks dry inside a mint's span, re-armed inside it, and is live again after it") @(t : T?) {
+        return if (!cuda_home_asked(t))
+        static_if (typeinfo builtin_module_exists(cuda)) {
+            if (!moe_gpu_tier_arm_()) {
+                t |> skip("no CUDA home armed (the cuda tier's log names why)")
+                return
+            }
+            let found = g_cud.dry
+            t |> success(!found, "control: the armed home walks live before the span")
+            moe_gpu_mint_dry(true)
+            t |> success(g_cud.dry, "inside the span the home walks dry")
+            t |> success(moe_gpu_tier_arm_(), "the home re-arms inside the span")
+            t |> success(g_cud.dry, "re-armed inside the span the home still walks dry")
+            moe_gpu_mint_dry(false)
+            t |> equal(g_cud.dry, found, "the span's end gives the home back the flag it found, not the dry one the re-arm saw")
+        } else {
+            t |> skip("no dasCUDA module on this build")
+        }
+    }
+}
+
+//! `m` dropped and re-armed as a slot switch does it: the re-arm's answer, or the text it panicked with
+def private rearm_or_why(var m : Model) : string {
+    var why = ""
+    try {
+        var slot = gpu_model_marks_init()
+        gpu_slot_capture(slot)
+        moe_gpu_drop_model()
+        moe_gpu_model_marks_restore(slot)
+        why = gpu_slot_rearm(g_gpu_want, m)
+    } recover {
+        why = clone_string(this_context().last_exception)
+    }
+    return why
+}
+
+[test(description = "On the CUDA home a gguf-streamed Qwen3.5-0.8B-MTP whose re-arm source is gone fails the re-arm naming the file, never answering cpu, where its own source re-arms it onto the driver; an fp32 load with the home asked fails naming the q8 rule")]
+def test_cuda_live_rearm_fails_by_name(tst : T?) {
+    own_load("reloads the model: the gguf streamed onto the device, re-armed off a missing source and off its own, then an fp32 load refused")
+    tst |> run("Qwen3.5-0.8B-MTP: a re-arm off a missing gguf fails by name, its own gguf re-arms; an fp32 load on the CUDA home fails by name") @(t : T?) {
+        return if (!cuda_home_asked(t))
+        with_mint_file(t, "qwen35", MINT_FILE) $(path) {
+            with_gpu_kv_dtype(t, KVDtype.f16) {
+                let save_pin = image_save_pin()
+                set_image_save(false)
+                var live <- load_cached_q8(path)
+                t |> success(live.planes_trimmed && moe_gpu_resident_active(), "the gguf streamed onto the card")
+                let key = model_planes_key(live)
+                let src = rearm_source(key)
+                rearm_source_set(key, "{path}.absent", 0l, 0l)
+                let why = rearm_or_why(live)
+                t |> success(find(why, "did not stream onto the cuda home again") >= 0 && find(why, ".absent") >= 0, "a re-arm off a missing gguf fails naming it: '{why}'")
+                rearm_source_set(key, src.path, src.off, src.bytes)
+                t |> equal(rearm_or_why(live), "gpu:resident", "control: its own gguf re-arms it")
+                delete live
+                moe_gpu_drop_model()
+                restore_image_save(save_pin)
+                var mode_why = ""
+                try {
+                    var m <- load_model_(path, QuantMode.fp32)
+                    delete m
+                    moe_gpu_drop_model()
+                } recover {
+                    mode_why = clone_string(this_context().last_exception)
+                }
+                t |> success(find(mode_why, "serves the q8 load alone") >= 0, "an fp32 load with the home asked fails naming the q8 rule: '{mode_why}'")
+            }
         }
     }
 }

@@ -118,7 +118,7 @@ def test_prefill_fp32(t : T?) {
             t |> skip("stories15M.bin not present")
             return
         }
-        var tr <- load_checkpoint(MODEL_PATH)
+        var tr <- load_checkpoint(MODEL_PATH, QuantMode.fp32)
         var tk <- load_tokenizer(TOKENIZER_PATH, tr.config.vocab_size)
         let prompt <- encode(tk, "Once upon a time, there was a little girl", true, false)
         let long_prompt <- [for (i in range64(200l)); i % 200l + 1l]
@@ -147,8 +147,7 @@ def test_prefill_q8(t : T?) {
         // under any tune stamp; a tuned tile (e.g. kstep4 vs the gemv's gkstep2) legally folds in
         // a different order. Tuned-tier cross-kernel numerics live in test_batch_decode_tuned.
         pin_kernel_backend("portable")
-        var tr <- load_checkpoint(MODEL_PATH)
-        quantize_weights(tr)
+        var tr <- load_checkpoint(MODEL_PATH, QuantMode.q8)
         moe_gpu_drop_model()   // the claim is the CPU layer loop against forward(): an armed per-op tier would serve the Q8 planes' batched GEMMs on the device
         var tk <- load_tokenizer(TOKENIZER_PATH, tr.config.vocab_size)
         let prompt <- encode(tk, "Once upon a time, there was a little girl", true, false)
@@ -161,28 +160,6 @@ def test_prefill_q8(t : T?) {
         delete tr
     }
 }
-
-[test(description = "On q4_0 stories15M the batched prefill through the Q4_0 GEMM and a start_pos 4 continuation match per-token `forward` bit for bit in last logits and KV cache")]
-def test_prefill_q4_batched(t : T?) {
-    t |> run("q4_0 prefill rides the batched stack and matches (needs stories15M.bin)") @(t : T?) {
-        return if (!jit_only(t))
-        if (!stat(MODEL_PATH).is_valid || !stat(TOKENIZER_PATH).is_valid) {
-            t |> skip("stories15M.bin not present")
-            return
-        }
-        // the q4_0 tier's prefill rides the batched stack through the Q4_0 GEMM - the same dot per
-        // (row, token) as the decode GEMV, so the prefill and the per-token loop agree
-        var tr <- load_checkpoint(MODEL_PATH)
-        quantize_weights_q4(tr)
-        var tk <- load_tokenizer(TOKENIZER_PATH, tr.config.vocab_size)
-        let prompt <- encode(tk, "Once upon a time, there was a little girl", true, false)
-        check_prefill(t, tr, prompt, AttnPrefillMode.classic)
-        check_continuation(t, tr, prompt, 4l, AttnPrefillMode.classic)
-        delete tk
-        delete tr
-    }
-}
-
 
 // Flash prefill attention is online-softmax (NOT bit-exact vs classic — the FP sums reorder), so it
 // is gated on (a) the predicted next token matching classic on a confident prompt and (b) the full
@@ -251,7 +228,7 @@ def test_flash_fp32(t : T?) {
             t |> skip("stories15M.bin not present")
             return
         }
-        var tr <- load_checkpoint(MODEL_PATH)
+        var tr <- load_checkpoint(MODEL_PATH, QuantMode.fp32)
         var tk <- load_tokenizer(TOKENIZER_PATH, tr.config.vocab_size)
         run_all(t, tr, tk)
         delete tk
@@ -267,13 +244,11 @@ def test_flash_q8(t : T?) {
             t |> skip("stories15M.bin not present")
             return
         }
-        var tr <- load_checkpoint(MODEL_PATH)
-        quantize_weights(tr)
+        var tr <- load_checkpoint(MODEL_PATH, QuantMode.q8)
         var tk <- load_tokenizer(TOKENIZER_PATH, tr.config.vocab_size)
         run_all(t, tr, tk)
         // exercise the flash sliding-window key-range bounds (Gemma2-style SWA)
-        var trs <- load_checkpoint(MODEL_PATH)
-        quantize_weights(trs)
+        var trs <- load_checkpoint(MODEL_PATH, QuantMode.q8)
         trs.config.sliding_window = 8l
         let lng <- [for (i in range64(200l)); i % 200l + 1l]
         check_flash(t, trs, lng, 0l, false)

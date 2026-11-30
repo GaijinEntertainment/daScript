@@ -227,7 +227,7 @@ def private planar_rows(m : Model; f : KqFmt; x : array<float>; n, rows : int64)
 //! the twin's rows over the device planes the engine's gather made of the shell's stack
 def private twin_rows(m : Model; f : KqFmt; x : array<float>; n, rows : int64) : array<float> {
     var wq, ws : array<uint8>
-    layout_gather_dispatch(m, f, 0l, n, rows, rows, 1l, 32l, 0l, wq, ws, true)
+    layout_gather_dispatch(m, f, 0l, n, rows, rows, wq, ws)
     var xq : array<int8>
     var xs : array<float>
     var xbs : array<int>
@@ -292,7 +292,7 @@ def test_host_rm_q8(t : T?) {
     var inscope x <- x_row(n)
     var inscope want <- planar_rows(m, f, x, n, ROWS)
     var wq, ws : array<uint8>
-    layout_gather_dispatch(m, f, 0l, n, ROWS, ROWS, 1l, 32l, 0l, wq, ws, true)
+    layout_gather_dispatch(m, f, 0l, n, ROWS, ROWS, wq, ws)
     var xq : array<int8>
     var xs : array<float>
     xq |> resize(n)
@@ -308,7 +308,7 @@ def test_host_rm_q8(t : T?) {
 //! the per-32 and MXFP4 row-major kernels over the device planes against the planar kernels
 def private rm_b32_rows(m : Model; f : KqFmt; x : array<float>; n, rows : int64) : array<float> {
     var wq, ws : array<uint8>
-    layout_gather_dispatch(m, f, 0l, n, rows, rows, 1l, 32l, 0l, wq, ws, true)
+    layout_gather_dispatch(m, f, 0l, n, rows, rows, wq, ws)
     var xq : array<int8>
     var xs : array<float>
     xq |> resize(n)
@@ -395,7 +395,7 @@ def test_q10_float_witness(t0 : T?) {
 //! the K-quant row-major kernels over the device planes against the planar kernels, under the Q8_K activation
 def private rm_kq_rows(m : Model; f : KqFmt; x : array<float>; n, rows : int64) : array<float> {   // nolint:STYLE037 - kq_fmt_stamp's generated arms, one a format
     var wq, ws : array<uint8>
-    layout_gather_dispatch(m, f, 0l, n, rows, rows, 1l, 32l, 0l, wq, ws, true)
+    layout_gather_dispatch(m, f, 0l, n, rows, rows, wq, ws)
     var xq : array<int8>
     var xs : array<float>
     var xbs : array<int>
@@ -436,7 +436,7 @@ def test_host_rm_superblock(t : T?) {
 //! four activation rows through a format's row-major tile over the device planes, against the planar kernels a row
 def private rm_tile4_rows(m : Model; f : KqFmt; xs4 : array<float>; n, rows : int64) : array<float> {   // nolint:STYLE037 - kq_fmt_stamp's generated arms, one a format
     var wq, ws : array<uint8>
-    layout_gather_dispatch(m, f, 0l, n, rows, rows, 1l, 32l, 0l, wq, ws, true)
+    layout_gather_dispatch(m, f, 0l, n, rows, rows, wq, ws)
     let sb = kq_sb(f)
     let nsc = sb ? n / 256l : n / 32l
     var xq : array<int8>

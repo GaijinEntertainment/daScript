@@ -66,7 +66,7 @@ struct GemmaFile {
 
 [init]
 def private gemma_rig_init() {
-    allow_cpu_prefill()   // the control arm (the model dropped off the device) prefills on the CPU by design
+    allow_cpu_prefill()   // the control arm (the CPU home's load of the file) prefills on the CPU by design
 }
 require math
 require daslib/jobque_boost
@@ -402,7 +402,8 @@ def private words_off(a, b : array<float>) : int64 {
 
 //! `n` prose ids prefilled twice on fresh sessions read one set of logits, word for word: a routed bucket's rows ride m and
 //! s tiles by their place in the bucket, the two tiles need not round alike, so the place holds from pass to pass; the
-//! control is the prompt one id shorter, which reads other logits
+//! control is the prompt one id shorter, which reads other logits. A model whose experts the host holds is not asked: a
+//! window's experts go to the device or the host by arrival, and the two sides round apart
 def prefill_repeats(t : T?; tr : Model; n : int64; what : string) {
     var ids <- prose_tokens(tr, n + 1l)
     var first <- prefill_logits(tr, ids, n)
@@ -540,29 +541,50 @@ def gemma_walk_twin_within(t : T?; tag : string; r : GemmaWalkRows; walks; i : i
 //! On the 12B the logits sit within a few points at whole stretches of positions (the reference exe's own
 //! margins read 0.6 to 16 on this text), so a maxdiff bar on a single position measures the model, not the driver;
 //! a routed model's near-tie flips move whole positions, so its slack is wider.
+//! The CPU reference is the CPU home's own load of the file, made after the device model is gone: the device model holds no
+//! weight plane on the host.
 [cold_path]
 def ppl_compare(t : T?; n, steps : int64; gf : GemmaFile; hits_slack : int64 = 3l; ppl_ratio : float = GEMMA_PPL_RATIO) {
+    var ids : array<int64>
+    var g : ForcedNll
+    var kv = KVDtype.f16
+    var ran = false
     with_gemma_rig(t, gf) $(tr) {
-        var ids <- prose_tokens(tr, n + steps + 1l)
+        delete ids
+        ids <- prose_tokens(tr, n + steps + 1l)
+        kv = mirror_kv_dtype()
         static_if (typeinfo builtin_module_exists(vulkan)) {   // the discrete homes: the Metal home's repeat is its own pass
-            prefill_repeats(t, tr, n, gf.file)
+            if (!gf.host_experts) {
+                prefill_repeats(t, tr, n, gf.file)
+            }
         }
-        var sg <- create_session(tr, mirror_kv_dtype())
+        var sg <- create_session(tr, kv)
         let served0 = gpu_resident_prefills_()
         let c0 = cuda_positions_served()
-        let g = forced_nll(tr, sg, ids, n, steps)
+        g = forced_nll(tr, sg, ids, n, steps)
         t |> success(moe_gpu_resident_active(), "the whole-model driver stayed armed through the run")
         t |> equal(gpu_resident_prefills_(), served0 + 1l, "the resident window chain served the {n}-token prompt")
         cuda_served_since(t, c0, n + steps - 1l, "the {n}-id prefill and {steps - 1l} teacher-forced steps")
         served_every_call(t)
         delete sg
-        moe_gpu_drop_model()   // every later step is the CPU chain
-        var sc <- create_session(tr, mirror_kv_dtype())
-        let c = forced_nll(tr, sc, ids, n, steps)
-        delete sc
-        ppl_within(t, n, steps, g, c, hits_slack, ppl_ratio)
-        delete ids
+        moe_gpu_drop_model()
+        ran = true
     }
+    if (ran) {
+        var c : ForcedNll
+        with_cpu_home_() {
+            var cpu <- load_model_(path_join(models_dir(), gf.file), QuantMode.q8)
+            t |> success(!cpu.planes_trimmed && !moe_gpu_resident_active(), "the CPU reference is the CPU home's load, holding its planes on the host")
+            with_dasllama_jobque_() {
+                var sc <- create_session(cpu, kv)
+                c = forced_nll(cpu, sc, ids, n, steps)
+                delete sc
+            }
+            delete cpu
+        }
+        ppl_within(t, n, steps, g, c, hits_slack, ppl_ratio)
+    }
+    delete ids
 }
 
 let GEMMA_RING_IDS = 1300l   //! the ring cells' prose ids: past the 512-position window, three windows over

@@ -10,11 +10,12 @@ require dasllama/dasllama            // the facade: load_model's image cache is 
 require dasllama/dasllama_whisper
 require dasllama/dasllama_tower     // TowerDev/with_tower_dev_staging - the Metal arms mint each side's flavor (`#tower-dev-block`)
 require dasllama/dasllama_tower_image   // tower_dev_halfword - the discrete homes' exact lane is the f16 one
-require _gpu_knobs                  // with_gpu_knobs/set_every_gpu_tower/serving_tower_dev - each round trip's CPU image and GPU flavor
-require _tower_twin                 // knob_off_unrouted - the f16 by-path cells' route-counter control
+require _gpu_knobs                  // with_cpu_home_/serving_tower_dev - each round trip's CPU image and GPU flavor
+require _tower_twin                 // cpu_home_unrouted - the f16 by-path cells' route-counter control
 require dasllama/dasllama_gguf       // rd_u32/rd_u16 — the wav fixture reader
 require dasllama/dasllama_image
 require dasllama/dasllama_plane   // PlaneF — the served side of the round-trip comparisons
+require dasllama/dasllama_lever   // with_put_back: the half-GEMM seam put back on a panic too
 require dasllama/dasllama_canary  // CanaryStaging/stage_canary_encoder — the off-rail truth read
 require dasllama/dasllama_gemma4a // Gemma4aStaging/stage_gemma4a_encoder — same, for the gemma4a arm
 require dasllama/dasllama_gemma4uv // Gemma4uvStaging/stage_gemma4uv_embedder — same, for the vision arm
@@ -24,7 +25,7 @@ require dasllama/dasllama_vision_embedder // the carrier's .dlim route
 require dasllama/dasllama_parakeet // ParakeetStaging/stage_parakeet_model — same, for the parakeet arm
 require dasllama/dasllama_gigaam   // stage_gigaam_model/mint_gigaam_model/gigaam_serves_q8 — the gigaam arm's off-rail truth
 require dasllama/dasllama_nmt      // stage_nmt_model/mint_nmt_model/load_nmt_model — the bergamot arm
-require _nmt_oracle                // nmt_seat_pin — the bergamot arm pins the device seat off
+require _nmt_oracle                // with_nmt_cpu_home — the bergamot arm runs on the CPU home
 require dasllama/dasllama_config     // DlimConfiguration — the peek/round-trip mechanics arms
 require dasllama/dasllama_styletts2  // stage_styletts2/load_styletts2/mint_styletts2 + the two lane tags — the kitten arm's carrier, its family data riding the image meta
 require dasllama/dasllama_tts        // load_tts_model/caps/synthesize — the kitten arm's facade leg
@@ -37,15 +38,13 @@ require dasllama/dasllama_tts_blocks // TtsSpan — the staged blob's span table
 require daslib/defer
 require daslib/rtti   // this_context().last_exception: the facade's decline is read as text
 require dasllama/dasllama_math   // pin_kernel_backend — the metal-flavor arm's donor contract
-require ?das_metal dasllama/dasllama_metal_tower   // the mtower arms' knob and stats
+require ?das_metal dasllama/dasllama_metal_tower   // the mtower arms' stats
 require ?das_metal dasllama/dasllama_metal_prefill  // metal_prefill_shutdown — the mtower re-arm leg
-require ?das_metal dasllama/dasllama_metal_asr_dec  // set_metal_wdec/metal_wdec_stats — the cross-KV gate + the tower cell's pin
+require ?das_metal dasllama/dasllama_metal_asr_dec  // metal_wdec_stats — the cross-KV gate
 require ?das_metal dasllama/dasllama_metal_decode   // metal_decode_shutdown — same
 require ?das_metal metal/das_metal_boost   // metal_create_system_default_device: the mlx-metal arms' device skip
-require dasllama/dasllama_gemm_schema // Q8_BLOCK_ELEMS/Q8_QPB/Q8_SPB — the dev-W bake key arithmetic
 require dasllama/dasllama_gpu_tier    // moe_gpu_bake_tag — the lane a cold load under an armed tier mints
 require dasllama/dasllama_env   // parity_full_mode: the cells the full suite alone runs
-require dasllama/dasllama_layout // convert_model_to_metal_blob — the derive cell's in-RAM control
 require daslib/jobque_boost
 require daslib/archive
 require daslib/apply
@@ -57,7 +56,11 @@ require math
 require dasllama/dasllama_audio_io
 require _model_tier
 require _child_run   // run_child / das_exe - the mx4-stream arm's mint child
+require dasllama/dasllama_layout   // metal_kq_scale_land - a streamed job's scale rows in the Metal device form
 require _model_form   // own_load: a load no block can hold
+require _gguf_writer   // gguf_retyped_copy: the tied F16 table's carrier
+require _metal_blob_twin   // planar_blob_hash / blob_hash - a blob plane against the CPU load's q8 planes, a turn each
+require dasllama/dasllama_dflash   // DflashW - the drafter's plane record, stored as its bytes
 
 // The prepared-model image (.dlim) rail. The mechanics arm exercises save/load on a synthetic
 // carrier (no models, runs everywhere incl. CI): value round trip, dotted nested-carrier
@@ -182,8 +185,7 @@ def private gpu_lane_roundtrip(t : T?; tag : string; fam : TowerFamily; path, la
         t |> skip("{tag}: no GPU device stands up for the serving tower on this box")
         return
     }
-    with_gpu_knobs() {
-        set_serving_gpu_tower(true, fam)
+    {
         let img = image_path_for(path, tower_dev_tag(lane, dev))
         remove(img)
         var inscope cold <- invoke(load)
@@ -329,11 +331,13 @@ def private patch_u32(t : T?; path : string; at : int64; v : uint) {
 def private facade_decline_of(path : string) : string {
     own_load("asserts on the load itself - its refusal of a synthetic probe image")
     var why = ""
-    try {
-        var m <- load_model_cached(path, QuantMode.q8)
-        delete m
-    } recover {
-        why = this_context().last_exception |> rtrim
+    with_cpu_home_() {   //! the probe is the CPU home's image: its decline is the CPU home's, whatever home the run asks for
+        try {
+            var m <- load_model_cached(path, QuantMode.q8)
+            delete m
+        } recover {
+            why = this_context().last_exception |> rtrim
+        }
     }
     return why
 }
@@ -640,6 +644,29 @@ def test_image_tmp_does_not_outlive_a_save(t : T?) {
         remove(path)
         set_image_write_fault(fault_found)
         delete p
+    }
+}
+
+[test(description = "A panic inside `with_image_destination` reaches its caller with the destination put back: the scope's own destination is gone and the one an enclosing scope named stands again")]
+def test_image_destination_put_back_on_panic(t : T?) {
+    t |> run("a mint's destination does not outlive its scope's panic") @(t : T?) {
+        if (!arm_on(t, "mechanics")) {
+            return
+        }
+        let outer = path_join(test_temp_dir(), "dasllama_dest_outer.dlim")
+        let inner = path_join(test_temp_dir(), "dasllama_dest_inner.dlim")
+        with_image_destination(outer) {
+            var inside = ""
+            let why = panic_text() $ {
+                with_image_destination(inner) {
+                    inside = g_image_destination
+                    panic("a mint inside the scope fails")
+                }
+            }
+            t |> equal(inside, inner, "control: inside its scope the inner destination is the sink")
+            t |> success(find(why, "a mint inside the scope fails") >= 0, "the panic reaches the caller ('{why}')")
+            t |> equal(g_image_destination, outer, "the enclosing scope's destination stands again after the panic")
+        }
     }
 }
 
@@ -969,10 +996,7 @@ def test_image_mechanics(t : T?) {
         var m = ImgProbe()
         let epoch0 = weights_epoch()
         t |> success(load_image(path, m, "img-probe"), "load")
-        // the Metal drivers' weight caches key by HOST ADDRESS and flush on the weights epoch;
-        // an image load that lands planes at a deleted model's recycled addresses without
-        // moving the epoch makes them serve the dead model's buffers (arm10-kq, 2026-07-16)
-        t |> success(weights_epoch() > epoch0, "an image load moves the weights epoch")
+        t |> equal(weights_epoch(), epoch0, "an image load moves no weights epoch: a map invalidates no other carrier's device state")
         t |> success(m.image_map != null, "image-backed")
         t |> equal(m.tagv, p.tagv)
         t |> equal(m.n, p.n)
@@ -1082,7 +1106,7 @@ def test_image_mechanics(t : T?) {
         let epoch0 = weights_epoch()
         t |> success(image_from_carrier(src, cold, path, "img-probe"), "cold build + adopt")
         t |> success(cold.image_map != null, "the cold load serves an image, not the carrier")
-        t |> success(weights_epoch() > epoch0, "a chunk adopt moves the weights epoch too")
+        t |> equal(weights_epoch(), epoch0, "nor does a chunk adopt")
         t |> success(long_length(src.plane_f) == 0l, "the build consumed the source planes")
         delete src
         t |> equal(cold.tagv, truth.tagv)
@@ -1149,7 +1173,6 @@ def test_image_mechanics(t : T?) {
         t |> equal(image_lane_name(METAL_IMAGE_TAG, "q8", true), "metal-mtp", "a split head riding the load suffixes the lane")
         t |> equal(image_lane_name("vulkan", "q8", true, "D:/models/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf"), "vulkan-mtp-Qwen3-8-Flash-Next-shared-Q8_0", "... with the head file's stem folded in, its mtp- prefix dropped and its dots sanitized, so two heads take two lanes")
         let prev_serve = get_iq3s_serve_pin()
-        let prev_devw = metal_devw_panels()
         set_iq3s_serve_pin("auto")
         let planar_auto = image_lane_name()
         set_iq3s_serve_pin("lut")
@@ -1157,23 +1180,11 @@ def test_image_mechanics(t : T?) {
         t |> equal(image_lane_name(), "{planar_auto}-lut", "and the planar lane")
         set_iq3s_serve_pin("grid")
         t |> equal(image_lane_name(METAL_IMAGE_TAG), "metal-grid", "the grid pin too")
-        set_metal_devw_panels(true)
-        t |> equal(image_lane_name(METAL_IMAGE_TAG), "metal-grid-devw", "the dev-W panel lever suffixes the blob lane")
         set_iq3s_serve_pin("auto")
-        t |> equal(image_lane_name(METAL_IMAGE_TAG), "metal-devw", "the lever alone")
-        t |> success(find(image_lane_name(), "devw") < 0, "and never the planar lane, which carries no panel")
-        set_metal_devw_panels(false)
-        t |> equal(image_lane_name(METAL_IMAGE_TAG), "metal", "auto and the lever off read the bare blob lane")
-        set_metal_devw_panels(prev_devw)
+        t |> equal(image_lane_name(METAL_IMAGE_TAG), "metal", "auto reads the bare blob lane")
         set_iq3s_serve_pin(prev_serve)
-        var dc = DlimConfiguration(metal_on = true)
-        let blob_plain = image_identity_of(dc, METAL_IMAGE_TAG)
-        let planar_plain = image_identity_of(dc)
-        dc.metal.devw = true
-        let blob_devw = image_identity_of(dc, METAL_IMAGE_TAG)
-        t |> success(blob_devw != blob_plain, "the dev-W lever folds into the blob identity")
-        t |> equal(image_identity_of(dc), planar_plain, "and never into the planar one")
-        t |> equal(dlim_identity_tag(blob_devw), METAL_IMAGE_TAG, "the tag stays parseable")
+        let dc = DlimConfiguration(metal_on = true)
+        t |> equal(dlim_identity_tag(image_identity_of(dc, METAL_IMAGE_TAG)), METAL_IMAGE_TAG, "the blob identity's tag stays parseable")
         static_if (typeinfo builtin_module_exists(llvm)) {
             t |> equal(image_lane_name(), "cpu-{cpu_class_name(tune_native_target().klass)}", "the planar lane names the box's tune class")
         } else {
@@ -1257,6 +1268,42 @@ def test_image_mechanics(t : T?) {
     }
 }
 
+//! whether the load of `path` under `tag` panics - an image refused at its open
+def private open_refused(path, tag : string) : bool {
+    var refused = false
+    try {
+        var m = ImgProbe()
+        load_image(path, m, tag)
+        delete m
+    } recover {
+        refused = true
+    }
+    return refused
+}
+
+[test(description = "An image is opened by its own home alone: the synthetic carrier saved as the CPU's, Metal's, a discrete model lane's and a lane's Metal flavor is refused where another home is asked - a CPU image under Metal, a Metal image under the CPU, a discrete lane under the CPU, a Metal flavor under its CPU lane - and each maps under its own home's tag; `image_tag_home` names every tag's home")]
+def test_image_opened_by_its_own_home(t : T?) {
+    register_image_flavor_tag("img-probe-metal", "img-probe")
+    t |> equal(image_tag_home(""), "CPU", "the model's CPU lane")
+    t |> equal(image_tag_home("img-probe"), "CPU", "a lane's own tag")
+    t |> equal(image_tag_home(METAL_IMAGE_TAG), "Metal", "the model's Metal lane")
+    t |> equal(image_tag_home("vulkan|m0 b0"), "Vulkan", "a Vulkan model lane")
+    t |> equal(image_tag_home("cuda|m0 b0"), "CUDA", "a CUDA model lane")
+    t |> equal(image_tag_home("img-probe-metal"), "Metal", "a lane's Metal flavor")
+    let path = path_join(test_temp_dir(), "dasllama_img_home.dlim")
+    var p <- make_probe()
+    for (baked, asked in fixed_array("img-probe", METAL_IMAGE_TAG, "vulkan|m0 b0", "img-probe-metal"),
+            fixed_array(METAL_IMAGE_TAG, "", "", "img-probe")) {
+        t |> success(save_image(p, path, baked), "the {image_tag_home(baked)} image '{baked}' saves")
+        t |> success(open_refused(path, asked), "the {image_tag_home(baked)} image '{baked}' is refused where the {image_tag_home(asked)} home is asked")
+        var own = ImgProbe()
+        t |> success(load_image(path, own, baked), "the control: '{baked}' maps where its own home is asked")
+        delete own
+    }
+    delete p
+    remove(path)
+}
+
 // ===== real carriers: gguf load vs mapped image load =====
 
 // first config field whose value differs between two loads ("" = none) — catches an arch
@@ -1283,17 +1330,10 @@ def private config_diff_field(a, b : Config) : string {
 
 def private text_image_roundtrip(t : T?; path : string; n_gen : int) {
     own_load("writes a `.dlim` image beside the file: cold mint, warm map, re-map")
-    // the trim off: the round trip's sessions run the CPU rails, which a trimmed lane refuses - and an earlier cell's GPU
-    // flavor leaves the tier armed, where the default trim would admit this model
-    let trim_pin = vulkan_trim_pin()
-    set_vulkan_trim(false)
-    defer() {
-        restore_vulkan_trim(trim_pin)
-    }
     let img = image_path_for(path, moe_gpu_bake_tag())   // each lane is its mode's: an armed tier's cold load mints the vulkan lane
     remove(img)   // cold start: the first facade load must build + save
-    // the truth is the OFF-RAIL gguf read: cold and warm are both image-backed now, so a
-    // cold-vs-warm compare alone would only prove the file matches the chunk it came from
+    // the truth is the load that writes no file - the CPU home's mint into memory, the GPU homes' own rails - so the
+    // saved image's cold, warm and re-mapped loads answer to a model that never touched the disk
     var g <- load_model_(path, QuantMode.q8)
     var cfg_a := g.config   // kept past delete for the round-trip compare
     if (g.config.seq_len > 2048l) {
@@ -1371,46 +1411,256 @@ def test_model_image_roundtrip(t : T?) {
     }
 }
 
+//! 0 where `m` serves an image chunk holding the file `img`'s bytes, else nonzero
+def private chunk_vs_file(m : Model; img : string) : int {
+    var file : array<uint8>
+    fopen(img, "rb") $(f) {
+        file |> reserve_resize(int64(stat(img).size))
+        fread(f, file)
+    }
+    var diff = m.image_map == null || m.image_bytes < uint64(long_length(file)) ? 1 : 0
+    if (diff == 0 && !empty(file)) {
+        unsafe {
+            diff = memcmp(m.image_map, addr(file[0]), long_length(file))
+        }
+    }
+    delete file
+    return diff
+}
+
+let private TINY_DIM = 256l
+let private TINY_FF = 512l
+let private TINY_VOCAB = 64l
+
+//! a one-layer llama of Q8_0 weights - `TINY_DIM` wide, heads of 64, a `TINY_VOCAB`-token SentencePiece vocabulary, the table
+//! tied - written to `path`: the smallest file a q8 load reads whole. False where the write failed
+def private write_tiny_q8_llama(path : string) : bool {
+    var inscope tensors <- tiny_model_tensors(TINY_DIM, TINY_FF, TINY_VOCAB, false)
+    return write_tiny_gguf(path, "llama", TINY_DIM, TINY_FF, TINY_VOCAB, tensors)
+}
+
+//! the load of `path` under the mode found, its panic's text back where it fails; `blk` reads the model where it loads
+def private q8_load_or_refusal(path : string; blk : block<(m : Model) : void>) : string {
+    own_load("loads a synthetic file under each home's mode: the routing is the subject, no model form")
+    var why = ""
+    try {
+        var m <- load_gguf(path, QuantMode.q8)
+        invoke(blk, m)
+        delete m
+    } recover {
+        why = this_context().last_exception |> rtrim
+    }
+    return why
+}
+
+[test(description = "A q8 load with no discrete tier armed is the streamed mint of the home asked: a synthetic one-layer llama's `load_gguf` on the CPU home serves the CPU home's in-memory image, and under the Metal mode it serves the Metal home's image or fails naming that home's gate")]
+def test_q8_load_serves_the_home_image(t : T?) {
+    if (moe_gpu_bake_tag() != "") {
+        t |> skip("the CPU and Metal homes' loads: a discrete home is armed")
+        return
+    }
+    let path = path_join(test_temp_dir(), "dasllama_tiny_q8_llama.gguf")
+    t |> success(write_tiny_q8_llama(path), "the synthetic file is written")
+    let prior_mode = get_metal_mode()
+    let prior_backend = kernel_backend_seat()
+    set_metal_mode(MetalMode.off)
+    var cpu_served = false
+    let cpu_why = q8_load_or_refusal(path) $(m) {
+        cpu_served = m.image_map != null && !m.metal_blob
+    }
+    t |> success(cpu_served, "the CPU home's load serves its in-memory image ('{cpu_why}')")
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        if (has_decode_override("metal")) {
+            set_metal_mode(MetalMode.required)
+            var metal_served = false
+            let metal_why = q8_load_or_refusal(path) $(m) {
+                metal_served = m.metal_blob
+            }
+            t |> success(metal_served || find(metal_why, "has no Metal image") >= 0,
+                "under the Metal mode the load serves the Metal image or fails naming the Metal home's gate ('{metal_why}')")
+        }
+    }
+    set_metal_mode(prior_mode)
+    restore_kernel_backend(prior_backend)
+    remove(path)
+}
+
+[test(description = "On the CPU home a q8 `load_gguf` and a q8 `load_model_` of SmolLM2 each serve an in-memory chunk byte-identical to the image a save of the streamed mint writes")]
+def test_cpu_q8_load_is_the_image(t : T?) {
+    own_load("compares the q8 loads' own image chunks with a saved mint of the same file")
+    if (!family_on(t, "llama") || !arm_on(t, "smol")) return
+    let path = path_join(models_dir(), "SmolLM2-135M-Instruct-Q8_0.gguf")
+    return if (!jit_model_available(t, path))
+    if (moe_gpu_bake_tag() != "" || get_metal_mode() != MetalMode.off) {
+        t |> skip("the CPU home's mint only: a GPU home is armed")
+        return
+    }
+    let img = path_join(test_temp_dir(), "dasllama_cpu_q8_load.dlim")
+    var mt = Model()
+    var jobs : array<FillJob>
+    var saved = false
+    load_gguf_streaming(path, QuantMode.q8, mt, jobs) $(gm : GGUFMeta; gb : array<uint8>) {
+        saved = save_model_image_streaming(mt, gm, gb, jobs, img)
+        return saved
+    }
+    delete jobs
+    delete mt
+    t |> success(saved, "the streamed mint saves its image")
+    var g <- load_gguf(path, QuantMode.q8)
+    t |> equal(chunk_vs_file(g, img), 0, "load_gguf's chunk holds the saved image's bytes")
+    delete g
+    var m <- load_model_(path, QuantMode.q8)
+    t |> equal(chunk_vs_file(m, img), 0, "load_model_'s chunk holds the saved image's bytes")
+    var ids <- encode(m, "Once upon a time")
+    t |> success(long_length(ids) > 1l, "the served image's tokenizer encodes")
+    delete ids
+    delete m
+    remove(img)
+}
+
+[test(description = "SmolLM2's CPU load with no image read or written serves an in-memory chunk byte-identical to the image a save of the same streamed mint writes, and its greedy ids and first-step logits equal the mapped image's")]
+def test_cpu_memory_mint_is_the_image(t : T?) {
+    own_load("compares the unsaved load's own image chunk with a saved mint of the same file")
+    if (!family_on(t, "llama") || !arm_on(t, "smol")) return
+    let path = path_join(models_dir(), "SmolLM2-135M-Instruct-Q8_0.gguf")
+    return if (!jit_model_available(t, path))
+    if (moe_gpu_bake_tag() != "" || get_metal_mode() != MetalMode.off) {
+        t |> skip("the CPU home's mint only: a GPU home is armed")
+        return
+    }
+    let img = path_join(test_temp_dir(), "dasllama_cpu_memory_mint.dlim")
+    var mt = Model()
+    var jobs : array<FillJob>
+    var saved = false
+    load_gguf_streaming(path, QuantMode.q8, mt, jobs) $(gm : GGUFMeta; gb : array<uint8>) {
+        saved = save_model_image_streaming(mt, gm, gb, jobs, img)
+        return saved
+    }
+    delete jobs
+    delete mt
+    t |> success(saved, "the streamed mint saves its image")
+    var u <- load_model_uncached(path, QuantMode.q8)
+    t |> success(u.image_map != null, "the unsaved load serves an image chunk")
+    t |> equal(chunk_vs_file(u, img), 0, "the chunk holds the saved image's bytes")
+    var w = Model()
+    t |> success(load_model_image(img, w), "the saved image maps")
+    u.config.seq_len = min(u.config.seq_len, 2048l)
+    w.config.seq_len = min(w.config.seq_len, 2048l)
+    var prompt <- encode(u, "Once upon a time")
+    var gu <- greedy_gen(u, prompt, 16)
+    var gw <- greedy_gen(w, prompt, 16)
+    t |> success(!empty(gu) && count_mismatch(gu, gw) == 0l, "greedy ids equal")
+    var lmax = 0.0
+    with_dasllama_jobque() {
+        var su = make_run_state(u.config)
+        var sw = make_run_state(w.config)
+        eval_(u, su, prompt)
+        eval_(w, sw, prompt)
+        for (a, b in su.logits, sw.logits) {
+            lmax = max(lmax, nan_wide_diff(a, b))
+        }
+        delete su
+        delete sw
+    }
+    t |> equal(lmax, 0.0, "first-step logits equal")
+    delete prompt
+    delete gu
+    delete gw
+    delete u
+    delete w
+    remove(img)
+}
+
+//! a tied table held in one layout: no fp32 rows beside a q8 classifier plane, the embed's rows the plane itself
+def private tied_table_once(m : Model) : bool => m.config.shared_weights && m.cls_q8 && m.emb_q8 && m.tok_emb_off < 0l && m.emb_q8_off == m.wcls_off
+
+//! `m`'s tied-table layout against the Q8_0 file's `q`: the same flags and the same offsets
+def private same_table_layout(m, q : Model) : bool => (tied_table_once(m) && tied_table_once(q) && m.wcls_off == q.wcls_off
+    && m.emb_q8_off == q.emb_q8_off && long_length(m.fblob) == long_length(q.fblob))
+
+[test(description = "SmolLM2's tied Q8_0 file and its copy whose token table is retyped F16 load on the CPU home and on the Metal home with one q8 table the embed and the classifier read - no fp32 rows beside a q8 classifier plane - the F16 copy laid out exactly as the Q8_0 file")]
+def test_tied_float_table_is_one_q8_table(t : T?) {
+    own_load("asserts on the loads themselves: a retyped carrier written to scratch beside its source file")
+    if (!family_on(t, "llama") || !arm_on(t, "smol")) return
+    let path = path_join(models_dir(), "SmolLM2-135M-Instruct-Q8_0.gguf")
+    return if (!jit_model_available(t, path))
+    if (moe_gpu_bake_tag() != "" || get_metal_mode() != MetalMode.off) {
+        t |> skip("the CPU and Metal homes' loads: a discrete home is armed")
+        return
+    }
+    let f16 = path_join(test_temp_dir(), "dasllama_tied_f16_table.gguf")
+    var inscope retype <- { "token_embd.weight" => GGML_TYPE_F16 }
+    gguf_retyped_copy(path, f16, retype)
+    var q <- load_model_(path, QuantMode.q8)
+    var m <- load_model_(f16, QuantMode.q8)
+    t |> success(tied_table_once(q), "the control: the Q8_0 file's tied table is one q8 table")
+    t |> success(same_table_layout(m, q), "the F16 table is the q8 table a Q8_0 file gets (fp32 rows at {m.tok_emb_off}, cls_q8 {m.cls_q8})")
+    delete m
+    delete q
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        let prior = get_metal_mode()
+        set_metal_mode(MetalMode.required)
+        var gq <- load_model_metal_memory(path)
+        var gm <- load_model_metal_memory(f16)
+        t |> success(gm.metal_blob && same_table_layout(gm, gq), "the Metal image holds the F16 table as the Q8_0 file's q8 table")
+        delete gm
+        delete gq
+        set_metal_mode(prior)
+    }
+    remove(f16)
+}
+
 // ===== the metal (blob-only) flavor =====
 
 // counting prompt: confident continuations — the decode-parity suite's CPU-vs-GPU token bar
 def private counting_ids(tr : Model) : array<int64> =>
     <- encode(tr, "The numbers from one to ten are: one, two, three,")
 
-// Teacher-forced max-logits-diff: both models step through the SAME token sequence and the
-// per-step logits compare — the valid cross-backend instrument for a 135M (greedy token
-// equality is not: the model rides genuine near-ties that flip on ~0.02 gaps, while real
-// breakage moves logits 15+; measured cross-backend noise here is ~0.75). With metal mode
-// on, the planar model CPU-serves (the gates decline `planar`) and the blob model GPU-serves
-// — no override juggling.
+// Teacher-forced max-logits-diff: both models step through the SAME token sequence and the per-step logits compare - the
+// valid cross-home instrument for a 135M (greedy token equality is not: the model rides genuine near-ties that flip on ~0.02
+// gaps, while real breakage moves logits 15+; measured cross-home noise here is ~0.75).
 
-def private forced_logits_maxd(tc, tg : Model; prompt, teach : array<int64>; tag : string) : float {
+//! the CPU control's teacher-forced logits, in its own turn: `prompt` through `tc`, then each id of `teach` - one row a step,
+//! the prompt's last position first
+def private forced_logit_rows(tc : Model; prompt, teach : array<int64>) : array<array<float>> {
+    var rows : array<array<float>>
+    with_dasllama_jobque() {
+        var sa = make_run_state(tc.config)
+        eval_(tc, sa, prompt)
+        rows |> push_clone(sa.logits)
+        for (tok in teach) {
+            var inscope one <- [tok]
+            eval_(tc, sa, one)
+            rows |> push_clone(sa.logits)
+        }
+        delete sa
+    }
+    return <- rows
+}
+
+//! the largest logit gap of the Metal model `tg` stepped through `prompt` and `teach` against the CPU control's rows `cpu` of the
+//! same feed (`forced_logit_rows`)
+def private forced_rows_maxd(cpu : array<array<float>>; tg : Model; prompt, teach : array<int64>; tag : string) : float {
     var maxd = 0.0
     var picks : array<int64>   // the GPU's greedy would-be choice per teach position — eyeball rail
     with_dasllama_jobque() {
-        var sa = make_run_state(tc.config)
         var sb = make_run_state(tg.config)
-        eval_(tc, sa, prompt)
         eval_(tg, sb, prompt)
-        for (a, b in sa.logits, sb.logits) {
+        for (a, b in cpu[0], sb.logits) {
             maxd = max(maxd, nan_wide_diff(a, b))
         }
-        for (tok in teach) {
+        for (tok, i in teach, count(1)) {
             picks |> push(argmax_of(sb.logits))
-            var inscope one : array<int64>
-            one |> push(tok)
-            eval_(tc, sa, one)
+            var inscope one <- [tok]
             eval_(tg, sb, one)
-            for (a, b in sa.logits, sb.logits) {
+            for (a, b in cpu[i], sb.logits) {
                 maxd = max(maxd, nan_wide_diff(a, b))
             }
-            delete one
         }
-        delete sa
         delete sb
     }
-    to_log(LOG_INFO, "{tag} eyeball - prompt: {eyeball_text(tc, prompt)}\n")
-    to_log(LOG_INFO, "{tag} eyeball - CPU cont: {eyeball_text(tc, teach)} | GPU greedy-would-be: {eyeball_text(tc, picks)}\n")
+    to_log(LOG_INFO, "{tag} eyeball - prompt: {eyeball_text(tg, prompt)}\n")
+    to_log(LOG_INFO, "{tag} eyeball - CPU cont: {eyeball_text(tg, teach)} | GPU greedy-would-be: {eyeball_text(tg, picks)}\n")
     delete picks
     return maxd
 }
@@ -1431,7 +1681,7 @@ def test_metal_flavor_image(tst : T?) {
             // the k4 and k6 scale planes take their device forms on the way into the image, after the sizing pass read them
             let img_m = image_path_for(path, METAL_IMAGE_TAG)
             remove(img_m)
-            set_metal_mode(MetalMode.when_available)
+            set_metal_mode(MetalMode.required)
             var cold <- load_model(path, QuantMode.q8)
             t |> success(cold.metal_blob && cold.image_map != null, "the cold load serves the blob image it built")
             t |> success(stat(img_m).is_valid, "... and saved it")
@@ -1454,20 +1704,22 @@ def test_metal_flavor_image(tst : T?) {
             if (!model_available(t, path)) {
                 return
             }
-            // CPU control on the portable backend (the metal donor contract) — planar flavor
             let prior_backend = kernel_backend_seat()
             let prior_mode = get_metal_mode()
-            pin_kernel_backend("portable")
+            clear_kernel_backend_pin()   //! the CPU control is the CPU home's own load, in its own turn: no backend pin
             set_metal_mode(MetalMode.off)
             var tc <- load_model(path, QuantMode.q8)
             t |> success(!tc.metal_blob, "CPU-mode load stays planar")
             var prompt <- counting_ids(tc)
             var g_cpu <- greedy_gen(tc, prompt, 16)
+            // generate's echo is np-1 tokens (BOS dropped), so the continuation starts at np-1
+            var teach <- [for (i in range64(long_length(prompt) - 1l, long_length(g_cpu))); g_cpu[i]]
+            var cpu_rows <- forced_logit_rows(tc, prompt, teach)
             delete tc
             // cold metal mint: the blob flavor regenerates + saves under its own identity tag
             let img_m = image_path_for(path, METAL_IMAGE_TAG)
             remove(img_m)
-            set_metal_mode(MetalMode.when_available)
+            set_metal_mode(MetalMode.required)
             var tm <- load_model(path, QuantMode.q8)
             t |> success(tm.metal_blob, "metal-mode load is blob-form")
             t |> success(tm.image_map != null, "cold metal load serves the image it built")
@@ -1475,17 +1727,11 @@ def test_metal_flavor_image(tst : T?) {
             t |> success(empty(tm.qblob), "planar q8 planes are gone")
             var g_mint <- greedy_gen(tm, prompt, 16)   // a blob model CANNOT silently CPU-serve —
                                                     // completing at all proves the GPU served
-            // teacher-forced parity vs a fresh planar CPU control (engine entry, no image
-            // cache) — probe-measured noise ~0.75, breakage class 15+; 4.0 = ~4x SNR
-            var tp <- load_model_(path, QuantMode.q8)
-            // generate's echo is np-1 tokens (BOS dropped), so the continuation starts at
-            // np-1 — slicing from np skipped the first generated token and denatured the feed
-            let np = long_length(prompt)
-            var teach <- [for (i in range64(np - 1l, long_length(g_cpu))); g_cpu[i]]
-            let maxd = forced_logits_maxd(tp, tm, prompt, teach, "SmolLM2 metal forced")
+            // teacher-forced parity vs the CPU control's rows - probe-measured noise ~0.75, breakage class 15+; 4.0 = ~4x SNR
+            let maxd = forced_rows_maxd(cpu_rows, tm, prompt, teach, "SmolLM2 metal forced")
             t |> success(maxd < 4.0, "teacher-forced GPU logits within 4.0 of the CPU control (maxd {maxd})")
             delete teach
-            delete tp
+            delete cpu_rows
             delete tm
             // warm map + the direct-.dlim path form (both flavors' identities probed)
             var tw <- load_model(path, QuantMode.q8)
@@ -1534,30 +1780,29 @@ def test_metal_flavor_image(tst : T?) {
             }
             let prior_backend = kernel_backend_seat()
             let prior_mode = get_metal_mode()
-            pin_kernel_backend("portable")
+            clear_kernel_backend_pin()   //! the CPU control is the CPU home's own load, in its own turn: no backend pin
             set_metal_mode(MetalMode.off)
             var tc <- load_model(path, QuantMode.q8)
             t |> success(!tc.metal_blob && tc.emb_q8 && !tc.cls_q8, "CPU-mode load stays planar and serves the untied q8 table")
             let table_floats = tc.config.vocab_size * tc.config.dim
             var prompt <- counting_ids(tc)
             var g_cpu <- greedy_gen(tc, prompt, 16)
+            var teach <- [for (i in range64(long_length(prompt) - 1l, long_length(g_cpu))); g_cpu[i]]
+            var cpu_rows <- forced_logit_rows(tc, prompt, teach)
             delete tc
             let img_m = image_path_for(path, METAL_IMAGE_TAG)
             remove(img_m)
-            set_metal_mode(MetalMode.when_available)
+            set_metal_mode(MetalMode.required)
             var tm <- load_model(path, QuantMode.q8)
             t |> success(tm.metal_blob, "metal-mode load is blob-form - the layout gate admits the untied emb_q8 copy")
             t |> success(tm.image_map != null && stat(img_m).is_valid, "cold metal load saved and serves the metal-flavor image")
             t |> success(tm.emb_q8 && !tm.cls_q8 && tm.tok_emb_off < 0l && long_length(tm.fblob) < table_floats,
                 "the blob flavor keeps the untied q8 table and no fp32 copy (fblob {long_length(tm.fblob)} floats against a {table_floats}-float table)")
             var g_mint <- greedy_gen(tm, prompt, 16)   // every token's embedding row read from the blob copy
-            var tp <- load_model_(path, QuantMode.q8)
-            let np = long_length(prompt)
-            var teach <- [for (i in range64(np - 1l, long_length(g_cpu))); g_cpu[i]]
-            let maxd = forced_logits_maxd(tp, tm, prompt, teach, "TinyLlama metal forced")
+            let maxd = forced_rows_maxd(cpu_rows, tm, prompt, teach, "TinyLlama metal forced")
             t |> success(maxd < 4.0, "teacher-forced GPU logits within 4.0 of the CPU control (maxd {maxd})")
             delete teach
-            delete tp
+            delete cpu_rows
             delete tm
             var tw <- load_model(path, QuantMode.q8)
             t |> success(tw.image_map != null && tw.metal_blob && tw.emb_q8 && !tw.cls_q8, "warm metal load maps the blob image with the untied q8 table")
@@ -1594,7 +1839,7 @@ def test_gemma4e_flavor_image(tst : T?) {
             let prior_backend = kernel_backend_seat()
             let prior_mode = get_metal_mode()
             pin_kernel_backend("portable")   // BEFORE image_path_for — the identity carries the pin
-            set_metal_mode(MetalMode.when_available)
+            set_metal_mode(MetalMode.required)
             let img_m = image_path_for(path, METAL_IMAGE_TAG)
             remove(img_m)
             var tm <- load_model(path, QuantMode.q8)
@@ -1625,13 +1870,10 @@ def test_gemma4e_flavor_image(tst : T?) {
     }
 }
 
-// The blob plane exists on two rails: the in-RAM transform builds it, the image writer derives it
-// band by band from the planar planes so a cold metal mint never holds a second copy. They must
-// agree byte for byte — this is the only thing keeping the cheap rail honest.
-[test(description = "The blob plane and kq scale strips a cold Metal image mint derives band by band from SmolLM2's planar planes are byte-identical to the in-RAM `convert_model_to_metal_blob` transform's")]
-def test_metal_flavor_derive(tst : T?) {
-    own_load("writes a `.dlim` image beside the file: the Metal mint against the in-RAM one")
-    tst |> run("SmolLM2 q8: the derived blob plane equals the in-RAM transform's") @(t : T?) {
+[test(description = "The blob plane a cold Metal image mint streams off SmolLM2's file holds, block for block, the scale halfword and the quants of the row-major CPU load's q8 planes")]
+def test_metal_blob_blocks(tst : T?) {
+    own_load("writes a `.dlim` image beside the file: the Metal mint against the CPU load's planes")
+    tst |> run("SmolLM2 q8: the minted blob plane's blocks are the CPU planes' scales and quants") @(t : T?) {
         static_if (typeinfo builtin_module_exists(das_metal)) {
             if (!family_on(t, "llama") || !arm_on(t, "metal")) return
             let path = path_join(models_dir(), "SmolLM2-135M-Instruct-Q8_0.gguf")
@@ -1639,25 +1881,134 @@ def test_metal_flavor_derive(tst : T?) {
             let prior_backend = kernel_backend_seat()
             let prior_mode = get_metal_mode()
             pin_kernel_backend("portable")
-            // the control: the in-RAM transform, which is what the writer must reproduce
             var tr <- load_model_(path, QuantMode.q8)
-            t |> success(convert_model_to_metal_blob(tr), "in-RAM metal-blob transform")
-            // the derived image: a cold metal mint writes the plane straight out of the planar ones
+            let want = planar_blob_hash(tr)
+            delete tr   // the CPU turn: its planes' blob hash collected, the load gone before the Metal form loads
             let img_m = image_path_for(path, METAL_IMAGE_TAG)
             remove(img_m)
-            set_metal_mode(MetalMode.when_available)
+            set_metal_mode(MetalMode.required)
             var tm <- load_model(path, QuantMode.q8)
-            t |> success(tm.image_map != null && tm.metal_blob, "cold metal mint serves a derived blob image")
-            t |> equal(long_length(tm.mblob), long_length(tr.mblob), "blob plane length")
-            t |> equal(count_mismatch(tr.mblob, tm.mblob), 0l, "derived blob plane is byte-identical")
-            // the kq scale strips take their device form on the same rail (empty on a pure q8)
-            t |> equal(count_mismatch(tr.kq[int(KqFmt.k4)].s, tm.kq[int(KqFmt.k4)].s), 0l, "k4 scale strip")
-            t |> equal(count_mismatch(tr.kq[int(KqFmt.k5)].s, tm.kq[int(KqFmt.k5)].s), 0l, "k5 scale strip")
-            t |> equal(count_mismatch(tr.kq[int(KqFmt.k6)].s, tm.kq[int(KqFmt.k6)].s), 0l, "k6 scale strip")
+            t |> success(tm.image_map != null && tm.metal_blob, "the cold metal mint serves a blob image")
+            let minted = blob_hash(tm.mblob)
             delete tm
-            delete tr
+            t |> equal(minted, want, "every blob block is the CPU planes' scale and quants (the blob's hash, the CPU turn's)")
+            var mem <- load_model_metal_memory(path)
+            t |> success(mem.metal_blob, "the in-memory mint serves the blob flavor")
+            t |> equal(blob_hash(mem.mblob), minted, "... and its blob plane is the image's")
+            delete mem
             set_metal_mode(prior_mode)
             restore_kernel_backend(prior_backend)
+        }
+    }
+}
+
+//! the text of the panic a load of `path` under `mode` raises (empty when it loads)
+def private load_refusal_of(path : string; mode : QuantMode) : string => load_refusal_by(path, mode) $(p : string; q : QuantMode) : Model {
+    own_load("asserts on the load itself - its refusal")
+    return <- load_model_cached(p, q)
+}
+
+//! the panic `load` raises loading `path` under `mode`, "" where it loads
+def private load_refusal_by(path : string; mode : QuantMode; load : block<(p : string; q : QuantMode) : Model>) : string {
+    own_load("asserts on the load itself - its refusal")
+    var why = ""
+    try {
+        var m <- invoke(load, path, mode)
+        delete m
+    } recover {
+        why = this_context().last_exception |> rtrim
+    }
+    return why
+}
+
+[test(description = "Under the Metal mode a load the Metal home cannot serve fails naming its gate: a load asked outside the q8 mode names the mode through `load_model`, `load_model_` and `load_model_uncached` alike while the unsaved q8 load serves the blob image, a planar `.dlim` named directly names the planar image, a shape the drivers refuse names the width - a model file's off its plan, no tensor converted - and a weight plane off the bind alignment names the plane; the control: SmolLM2's q8 load passes both gates")]
+def test_metal_load_refusals(tst : T?) {
+    own_load("writes a `.dlim` image beside the file: the planar image the Metal mode refuses")
+    tst |> run("SmolLM2 q8: the Metal mode refuses what its home cannot serve, by name") @(t : T?) {
+        static_if (typeinfo builtin_module_exists(das_metal)) {
+            if (!family_on(t, "llama") || !arm_on(t, "metal")) return
+            let path = path_join(models_dir(), "SmolLM2-135M-Instruct-Q8_0.gguf")
+            return if (!image_rail_on(t) || !jit_model_available(t, path))
+            let prior_backend = kernel_backend_seat()
+            let prior_mode = get_metal_mode()
+            set_metal_mode(MetalMode.off)
+            var tc <- load_model(path, QuantMode.q8)   //! the box's CPU home: the image every CPU run maps
+            let img = image_path_for(path, "")
+            t |> success(!tc.metal_blob && stat(img).is_valid, "the CPU-mode load stands on the planar image")
+            delete tc
+            pin_kernel_backend("portable")   //! the gates' load: row-major planes, nothing saved
+            var tr <- load_model_(path, QuantMode.q8)   //! the gates' cells edit the model: its planes and tables its own, no mapping
+            t |> equal(metal_model_unserved(tr), "", "the control: the drivers serve SmolLM2's shape")
+            t |> equal(metal_blob_form_why(tr), "", "the control: its planes take the blob layout")
+            let sw = tr.config.sliding_window
+            tr.config.sliding_window = 64l
+            let shape = metal_model_unserved(tr)
+            t |> success(find(shape, "shape") >= 0 && find(shape, "sliding window of 64") >= 0, "a shape refusal names the width: '{shape}'")
+            tr.config.sliding_window = sw
+            let wq0 = tr.wq_offs[0]
+            tr.wq_offs[0] = wq0 + 32l
+            let layout = metal_blob_form_why(tr)
+            t |> success(find(layout, "layer 0 attn_q") >= 0, "a layout refusal names the plane: '{layout}'")
+            tr.wq_offs[0] = wq0
+            delete tr
+            set_metal_mode(MetalMode.required)
+            let fp32 = load_refusal_of(path, QuantMode.fp32)
+            t |> success(find(fp32, "QuantMode.fp32") >= 0, "a load outside the q8 mode names the mode: '{fp32}'")
+            let eager = load_refusal_by(path, QuantMode.fp32) $(p : string; q : QuantMode) : Model {
+                own_load("asserts on the load itself - its refusal")
+    return <- load_model_(p, q)
+            }
+            t |> success(find(eager, "QuantMode.fp32") >= 0, "... through `load_model_` too: '{eager}'")
+            let unsaved = load_refusal_by(path, QuantMode.fp32) $(p : string; q : QuantMode) : Model {
+                own_load("asserts on the load itself - its refusal")
+    return <- load_model_uncached(p, q)
+            }
+            t |> success(find(unsaved, "QuantMode.fp32") >= 0, "... and through `load_model_uncached`: '{unsaved}'")
+            {
+                var inscope u <- load_model_uncached(path, QuantMode.q8)
+                t |> success(u.metal_blob, "the control: the unsaved q8 load serves the Metal home's blob image, minted in memory")
+            }
+            let planar = load_refusal_of(img, QuantMode.q8)
+            t |> success(find(planar, "the CPU home's image") >= 0 && find(planar, "the Metal home was asked") >= 0, "a planar image named directly is refused at its open, naming both homes: '{planar}'")
+            let narrow = path_join(models_dir(), "stories15M-Q8_0.gguf")   //! a head of 48: off the drivers' 32-wide grids
+            if (model_available(t, narrow)) {
+                let shape_load = load_refusal_of(narrow, QuantMode.q8)
+                t |> success(find(shape_load, "shape") >= 0 && find(shape_load, "head 48") >= 0, "a shape the drivers refuse fails the load naming the width: '{shape_load}'")
+                t |> equal(load_converted_tensors(), 0l, "the refusal comes off the plan: no tensor was converted")
+            }
+            set_metal_mode(prior_mode)
+            restore_kernel_backend(prior_backend)
+        }
+    }
+}
+
+[test(description = "Under the Metal mode a session of a Metal-image model whose whole context's K/V mirror passes the device's largest buffer is refused at its creation, naming the device's bound and the rows it holds; the control: the model's own context creates a session")]
+def test_metal_session_room_refusal(tst : T?) {
+    own_load("edits the loaded model's context to a length no device buffer holds")
+    tst |> run("SmolLM2 q8 on Metal: a context past the device's largest buffer fails the session's creation") @(t : T?) {
+        static_if (typeinfo builtin_module_exists(das_metal)) {
+            if (!family_on(t, "llama") || !arm_on(t, "metal")) return
+            let path = path_join(models_dir(), "SmolLM2-135M-Instruct-Q8_0.gguf")
+            return if (!image_rail_on(t) || !jit_model_available(t, path))
+            let prior_mode = get_metal_mode()
+            set_metal_mode(MetalMode.required)
+            var inscope m <- load_model(path, QuantMode.q8)
+            t |> success(m.metal_blob, "the Metal mode serves the Metal image")
+            {
+                var inscope s <- create_session(m)
+                t |> success(true, "the control: the model's own context creates a session")
+            }
+            let ctx = m.config.seq_len
+            m.config.seq_len = 1l << 36l   //! no device buffer holds this many rows of any model
+            var why = ""
+            try {
+                var inscope d <- create_device_session(m)   //! no host cache: past the check nothing sizes by the context
+            } recover {
+                why = this_context().last_exception |> rtrim
+            }
+            m.config.seq_len = ctx
+            t |> success(find(why, "largest buffer") >= 0 && find(why, "rows of this model") >= 0, "the refusal names the bound and the rows: '{why}'")
+            set_metal_mode(prior_mode)
         }
     }
 }
@@ -1708,19 +2059,21 @@ def private b32_streamed_mint(t : T?; path : string) {
     own_load("writes a `.dlim` image beside the file: the streamed mint against the eager load")
     let img = image_path_for(path, "")
     remove(img)
-    var tm <- load_model_cached(path, QuantMode.q8, [planar_only = true])
-    t |> success(tm.image_map != null && stat(img).is_valid, "the cold load mints the planar image and maps it")
-    var te <- load_model_(path, QuantMode.q8)
-    served_plane_mismatches(t, te, tm)
-    var ids <- encode(te, "The numbers from one to ten are: one, two, three,")
-    var le <- prompt_logits(te, ids)
-    var lm <- prompt_logits(tm, ids)
-    t |> equal(count_mismatch(le, lm), 0l, "the mapped image's logits are the eager load's")
-    delete lm
-    delete le
-    delete ids
-    delete te
-    delete tm
+    with_cpu_home_() {   //! the planar image is the CPU home's, minted and served there whatever home the run asks for
+        var tm <- load_model_cached(path, QuantMode.q8, [planar_only = true])
+        t |> success(tm.image_map != null && stat(img).is_valid, "the cold load mints the planar image and maps it")
+        var te <- load_model_(path, QuantMode.q8)
+        served_plane_mismatches(t, te, tm)
+        var ids <- encode(te, "The numbers from one to ten are: one, two, three,")
+        var le <- prompt_logits(te, ids)
+        var lm <- prompt_logits(tm, ids)
+        t |> equal(count_mismatch(le, lm), 0l, "the mapped image's logits are the eager load's")
+        delete lm
+        delete le
+        delete ids
+        delete te
+        delete tm
+    }
     remove(img)
 }
 
@@ -1795,17 +2148,19 @@ def private mlx_metal_lane(tst : T?; repo, fam, arm : string; f : KqFmt; bar : f
             }
             let prior_backend = kernel_backend_seat()
             let prior_mode = get_metal_mode()
-            pin_kernel_backend("portable")
+            clear_kernel_backend_pin()   //! the CPU control is the CPU home's own load, in its own turn: no backend pin
             set_metal_mode(MetalMode.off)
             var tc <- load_model(snap, QuantMode.q8)
             t |> success(!tc.metal_blob, "CPU-mode load stays planar")
             var prompt <- counting_ids(tc)
             var g_cpu <- greedy_gen(tc, prompt, 16)
+            var teach <- [for (i in range64(long_length(prompt) - 1l, long_length(g_cpu))); g_cpu[i]]
+            var cpu_rows <- forced_logit_rows(tc, prompt, teach)
             delete tc
             let img_m = image_path_for(snap, METAL_IMAGE_TAG)
             t |> success(ends_with(img_m, ".metal.dlim") && dir_name(img_m) == dir_name(snap), "the metal lane lands beside the snapshot directory")
             remove(img_m)
-            set_metal_mode(MetalMode.when_available)
+            set_metal_mode(MetalMode.required)
             var tm <- load_model(snap, QuantMode.q8)
             t |> success(tm.metal_blob, "metal-mode load is blob-form")
             t |> success(tm.image_map != null, "cold metal load serves the image it built")
@@ -1816,13 +2171,10 @@ def private mlx_metal_lane(tst : T?; repo, fam, arm : string; f : KqFmt; bar : f
             if (exact_walk) {
                 t |> success(count_mismatch(g_cpu, g_mint) == 0l, "the minted lane's device steps pick the CPU rails' ids")
             }
-            var tp <- load_model_(snap, QuantMode.q8)
-            let np = long_length(prompt)
-            var teach <- [for (i in range64(np - 1l, long_length(g_cpu))); g_cpu[i]]
-            let maxd = forced_logits_maxd(tp, tm, prompt, teach, "{f} metal forced")
+            let maxd = forced_rows_maxd(cpu_rows, tm, prompt, teach, "{f} metal forced")
             t |> success(maxd < bar, "teacher-forced device logits within {bar} of the CPU control (maxd {maxd})")
             delete teach
-            delete tp
+            delete cpu_rows
             delete tm
             var tw <- load_model(snap, QuantMode.q8)
             t |> success(tw.image_map != null && tw.metal_blob, "warm metal load maps the lane")
@@ -1870,13 +2222,15 @@ def private mx4_streamed_mint(t : T?; path : string) {
         t |> skip("the peak-footprint leg reads `/usr/bin/time -l`, a macOS form - the byte compare below still runs")
         remove(img)
     }
+    var te <- load_model_(path, QuantMode.q8)
+    let eager = (q = blob_hash(te.mxq), s = blob_hash(te.mxs), repacked = te.mx4_repacked)
+    delete te   // the eager turn: its expert planes' hashes collected, the load gone before the image maps
     var tm <- load_model_cached(path, QuantMode.q8, [planar_only = true])
     t |> success(tm.image_map != null && stat(img).is_valid, "the planar image maps")
-    var te <- load_model_(path, QuantMode.q8)
-    t |> equal(count_mismatch(te.mxq, tm.mxq), 0l, "the minted nibble plane is the eager load's")
-    t |> equal(count_mismatch(te.mxs, tm.mxs), 0l, "the minted E8M0 plane is the eager load's")
-    t |> success(te.mx4_repacked == tm.mx4_repacked, "both forms took the same repack ({te.mx4_repacked})")
-    delete te
+    t |> equal(blob_hash(tm.mxq), eager.q, "the minted nibble plane is the eager load's (its hash, the eager turn's)")
+    t |> equal(blob_hash(tm.mxs), eager.s, "the minted E8M0 plane is the eager load's")
+    t |> success(blob_hash(tm.mxq, long_length(tm.mxq) - 1l) != eager.q, "control: the nibble plane short of one byte is not")
+    t |> success(eager.repacked == tm.mx4_repacked, "both forms took the same repack ({tm.mx4_repacked})")
     delete tm
     remove(img)
     static_if (typeinfo builtin_module_exists(das_metal)) {
@@ -1884,10 +2238,10 @@ def private mx4_streamed_mint(t : T?; path : string) {
     }
 }
 
-//! the metal flavor's cold mint of the same file streams too: its blob plane and native-MXFP4 planes are the in-RAM
-//! transform's byte for byte
+//! the metal flavor's cold mint of the same file streams too: its blob blocks are the row-major CPU load's scales and quants, its
+//! native-MXFP4 planes that load's byte for byte - the CPU load in its own turn, compared by hash
 def private mx4_streamed_metal_mint(t : T?; path : string) {
-    own_load("writes a `.dlim` image beside the file: the Metal mint against the in-RAM one")
+    own_load("writes a `.dlim` image beside the file: the Metal mint against the CPU load's planes")
     static_if (typeinfo builtin_module_exists(das_metal)) {
         if (!has_decode_override("metal")) {
             t |> skip("no metal decode override registered - the metal flavor leg needs the Metal tier")
@@ -1897,17 +2251,18 @@ def private mx4_streamed_metal_mint(t : T?; path : string) {
         let prior_mode = get_metal_mode()
         pin_kernel_backend("portable")
         var tr <- load_model_(path, QuantMode.q8)
-        t |> success(convert_model_to_metal_blob(tr), "the in-RAM metal-blob transform")
+        let cpu = (blob = planar_blob_hash(tr), q = blob_hash(tr.mxq), s = blob_hash(tr.mxs))
+        delete tr   // the CPU turn: its planes' hashes collected, the load gone before the Metal form loads
         let img_m = image_path_for(path, METAL_IMAGE_TAG)
         remove(img_m)
-        set_metal_mode(MetalMode.when_available)
+        set_metal_mode(MetalMode.required)
         var tm <- load_model(path, QuantMode.q8)
         t |> success(tm.image_map != null && tm.metal_blob && tm.experts_mx4, "the cold metal mint serves a blob image, the expert stacks native-MXFP4")
-        t |> equal(count_mismatch(tr.mblob, tm.mblob), 0l, "the streamed blob plane is the in-RAM transform's")
-        t |> equal(count_mismatch(tr.mxq, tm.mxq), 0l, "the streamed nibble plane is the in-RAM transform's")
-        t |> equal(count_mismatch(tr.mxs, tm.mxs), 0l, "the streamed E8M0 plane is the in-RAM transform's")
+        t |> equal(blob_hash(tm.mblob), cpu.blob, "every streamed blob block is the CPU planes' scale and quants (the CPU turn's hash)")
+        t |> equal(blob_hash(tm.mxq), cpu.q, "the streamed nibble plane is the CPU load's")
+        t |> equal(blob_hash(tm.mxs), cpu.s, "the streamed E8M0 plane is the CPU load's")
+        t |> success(blob_hash(tm.mblob, long_length(tm.mblob) - 1l) != cpu.blob, "control: the blob short of one byte is not")
         delete tm
-        delete tr
         remove(img_m)
         set_metal_mode(prior_mode)
         restore_kernel_backend(prior_backend)
@@ -2004,7 +2359,7 @@ def private kitten_image_roundtrip(path : string; q8 : bool) : KittenRoundtrip {
 // on both lanes, and the image loaded by its own path with the kitten family data riding its meta
 [test(description = "On both the f32 and q8 lanes the kitten-nano image (cold, warm and in-memory mint) serves every sampled weight span and all 8 voices element-exact against the staged read, the image loaded by path carries the alias and speed-prior data, and a synthesis served off the mapped GPU image lets the device block's host pages go where an in-memory mint lets none, that image past its block under half the CPU image; the q8 GPU image loaded by its own path under a block layout another build registered refuses by name, and loads again with the layout put back"), arch(at = "../ARCHITECTURE_TTS.md#tts-image-rail")]
 def test_kitten_image(t : T?) {
-    with_cpu_flavor() {
+    with_cpu_home_() {
         kitten_image_cells(t)
     }
     kitten_flavor_cells(t)
@@ -2059,9 +2414,8 @@ def private block_release_cell(t : T?; arm, path : string; reset : block<() : vo
     }
     return if (!image_rail_on(t))
     with_dasllama_jobque_() {
-        with_gpu_knobs() {
+        {
             invoke(reset)
-            set_serving_gpu_tower(true, TowerFamily.tts)
             var inscope mapped <- invoke(load)
             t |> success(mapped.image_map != null && mapped.dev_backend != TowerDev.none, "the load maps the GPU flavor's image")
             let dev_bytes = int64(mapped.image_bytes)
@@ -2073,7 +2427,7 @@ def private block_release_cell(t : T?; arm, path : string; reset : block<() : vo
             let minted_leg = block_released(minted)
             t |> success(minted_leg.served, "the seats serve the in-memory mint: its block uploads anew")
             t |> equal(minted_leg.released, 0l, "a block on the heap lets nothing go (the control)")
-            with_cpu_flavor() {
+            with_cpu_home_() {
                 var inscope plain <- invoke(load)
                 let plain_leg = block_released(plain)
                 t |> success(!plain_leg.served && plain_leg.released == 0l, "the CPU image serves no seat and lets nothing go (the served flag's control)")
@@ -2100,9 +2454,8 @@ def private block_layout_cell(t : T?; arm, path, lane : string; pin, reset : blo
     }
     return if (!image_rail_on(t))
     with_dasllama_jobque_() {
-        with_gpu_knobs() {
+        {
             invoke(pin)
-            set_serving_gpu_tower(true, TowerFamily.tts)
             let img = image_path_for(path, tower_dev_tag(lane, dev))
             var baked = TowerDev.none
             {
@@ -2393,7 +2746,7 @@ def private pocket_image_roundtrip(path : string; q8, native : bool) : PocketRou
 
 [test(description = "On its native, q8 and f32 lanes the pocket 18m-kq image (cold, warm and in-memory mint) serves both planes element-exact against the staged read; the image copied away from its GGUF loads by its own path on the lane it was baked on and speaks the GGUF load's samples; a roster voice cleared on an image-served model leaves the rest speaking; the q8 GPU image loaded by its own path under a block layout another build registered refuses by name, and loads again with the layout put back"), arch(at = "../ARCHITECTURE_POCKET.md#pocket-image")]
 def test_pocket_image(t : T?) {
-    with_cpu_flavor() {
+    with_cpu_home_() {
         pocket_image_cells(t)
     }
     pocket_flavor_cells(t)
@@ -2601,8 +2954,7 @@ def test_tower_image_roundtrip(t : T?) {
 //! the ultravox tower's exact-lane CPU image round trip, loaded with every GPU tower off (`#tower-dev-block`)
 def private tower_cpu_roundtrip(t : T?; path : string) {
     own_load("writes a `.dlim` image beside the file: the lane image against the staged read")
-    with_gpu_knobs() {
-        set_every_gpu_tower(false)
+    with_cpu_home_() {
         let img = image_path_for(path, "tower-f32")
         remove(img)
         // the truth is the OFF-RAIL staged read: cold and warm are both image-backed now, so a
@@ -2664,8 +3016,7 @@ def test_whisper_image_roundtrip(t : T?) {
         }
         whisper_cpu_roundtrip(t, path, samples)
         for (enc_q8 in [true, false]) {
-            // tiny's flavor bakes its step onto the CPU where the driver's width rule says so: its lane folds (`#tower-dev-step-cpu`)
-            let lane = whisper_dev_lane(enc_q8 ? "whisper-q8" : exact_lane_tag(TowerFamily.whisper, "whisper-f32-q8", "whisper-f16-q8"), serving_tower_dev(TowerFamily.whisper), whisper_bin_text_state(path))
+            let lane = enc_q8 ? "whisper-q8" : exact_lane_tag(TowerFamily.whisper, "whisper-f32-q8", "whisper-f16-q8")
             gpu_lane_roundtrip(t, "whisper tiny {enc_q8 ? "q8" : "f32-enc q8-dec"} lane", TowerFamily.whisper, path, lane, lane_flavored(TowerFamily.whisper, enc_q8),
                     $ => load_whisper_model(path, enc_q8, true)) $(dev) {
                 var inscope stg <- tower_dev_staged(dev) $ { return <- stage_whisper_model(path, enc_q8, true) }
@@ -2691,18 +3042,14 @@ def private f16_home_up(t : T?; fam : TowerFamily) : bool {
 //! skip (the image rail off) or a failed mint
 def private f16_image_by_path(t : T?; tag : string; fam : TowerFamily; img : string; mint : block<() : bool>; serve : block<() : void>) : bool {
     return false if (!image_rail_on(t))
-    var minted_image = false
-    with_gpu_knobs() {
-        set_serving_gpu_tower(true, fam)
-        t |> success(invoke(mint), "{tag}: the exact-pinned load takes the {serving_tower_dev(fam)} flavor's f16 image")
-        minted_image = stat(img).is_valid
-        t |> success(minted_image, "{tag}: the exact-pinned load left its f16 image at {img}")
-        return if (!minted_image)
-        with_dasllama_jobque_() {
-            invoke(serve)
-        }
+    t |> success(invoke(mint), "{tag}: the exact-pinned load takes the {serving_tower_dev(fam)} flavor's f16 image")
+    let minted_image = stat(img).is_valid
+    t |> success(minted_image, "{tag}: the exact-pinned load left its f16 image at {img}")
+    return false if (!minted_image)
+    with_dasllama_jobque_() {
+        invoke(serve)
     }
-    return minted_image
+    return true
 }
 
 //! an ASR family's f16 image by path through the facade (`f16_image_by_path`), jfk transcribed in `lang` off the device chain
@@ -2724,7 +3071,7 @@ def private asr_f16_by_path(t : T?; tag : string; fam : TowerFamily; img, lang :
             text += seg.text
         }
         t |> success(gpu_tower_encodes(fam) > e0, "{tag}: the encoder rows came off the {dev} device chain")
-        knob_off_unrouted(t, tag, fam) {
+        cpu_home_unrouted(t, tag, fam) {
             var inscope so <- create_session(m, lang)
             transcribe(m, so, samples) $ [unused_argument(seg)] (seg) {}
         }
@@ -2743,7 +3090,7 @@ def test_whisper_f16_image_by_path(t : T?) {
         let path = path_join(whisper_dir(), "ggml-tiny.bin")
         return if (!model_available(t, path) || !f16_home_up(t, TowerFamily.whisper))
         let dev = serving_tower_dev(TowerFamily.whisper)
-        let img = image_path_for(path, tower_dev_tag(whisper_dev_lane("whisper-f16-q8", dev, whisper_bin_text_state(path)), dev))
+        let img = image_path_for(path, tower_dev_tag("whisper-f16-q8", dev))
         asr_f16_by_path(t, "whisper tiny f16 image", TowerFamily.whisper, img, "", $ {
             set_asr_fp32(false)   // a leaked whole-model pin would put the decoder on f32 too
             set_asr_tower_fp32(true)
@@ -2761,9 +3108,7 @@ def test_whisper_f16_image_by_path(t : T?) {
 //! the whisper round trip's CPU images, every flavor of lane, loaded with every GPU tower and decoder off (`#tower-dev-block`)
 def private whisper_cpu_roundtrip(t : T?; path : string; samples : array<float>) {
     own_load("writes a `.dlim` image beside the file: each lane's, and a mint it refuses")
-    with_gpu_knobs() {
-        set_every_gpu_tower(false)
-        set_every_gpu_wdec(false)
+    with_cpu_home_() {
         let img = image_path_for(path, "whisper-f32")
         remove(img)
         // off-rail truth: both cached loads are image-backed, so they cannot check each other
@@ -2810,9 +3155,11 @@ def private whisper_cpu_roundtrip(t : T?; path : string; samples : array<float>)
         t |> equal(count_mismatch(stgm.dqscales, wm.dqscales), 0l, "mixed streamed dqscales element-exact vs staged")
         t |> equal(count_mismatch(stgm.dblob, wm.dblob), 0l, "mixed streamed dblob element-exact vs staged")
         t |> equal(count_mismatch(stgm.enc.fblob, wm.enc.fblob), 0l, "mixed enc.fblob element-exact (full f32 layout)")
-        var inscope am <- load_asr_model(imgm)
-        t |> success(am.kind == AsrKind.whisper, "facade routes the mixed tag")
-        t |> success(!am.whisper.enc.q8 && am.whisper.dq8, "facade .dlim route lands the mixed halves")
+        with_cpu_home_() {   // the mixed lane's CPU image, asked on the home it serves
+            var inscope am <- load_asr_model(imgm)
+            t |> success(am.kind == AsrKind.whisper, "facade routes the mixed tag")
+            t |> success(!am.whisper.enc.q8 && am.whisper.dq8, "facade .dlim route lands the mixed halves")
+        }
         // the REJECTED half pair: enc-q8/dec-f32 stages but has no serving mode - the mint panics
         var inscope stgb <- stage_whisper_model(path, true, false)
         var inscope wb = WhisperModel()
@@ -2823,6 +3170,35 @@ def private whisper_cpu_roundtrip(t : T?; path : string; samples : array<float>)
             tag_tripped = true
         }
         t |> success(tag_tripped, "enc-q8/dec-f32 mint panics (not a served combination)")
+    }
+}
+
+//! whisper tiny's exact-encoder Metal image saved to scratch, then opened with the half tensor GEMM read as not compiled:
+//! the open fails naming it before any encode; the same image opens with it compiled (the control)
+def private whisper_half_dlim_open(t : T?) {
+    own_load("asserts on the load itself - the open of a saved halfword image: its refusal and its control")
+    static_if (typeinfo builtin_module_exists(das_metal)) {   // the half tensor GEMM seat is the Metal tower's
+        let path = path_join(whisper_dir(), "ggml-tiny.bin")
+        return if (!image_rail_on(t) || !jit_model_available(t, path))
+        let dlim = path_join(test_temp_dir(), "whisper_tiny_exact_metal.dlim")
+        with_image_destination(dlim) {
+            var inscope minted <- load_whisper_model(path, false, true)
+            t |> equal(minted.enc.dev_backend, TowerDev.metal, "the exact encoder's mint is the Metal image")
+        }
+        let was = set_metal_tower_hmm_off_(true)
+        var why = ""
+        with_put_back($ {
+            set_metal_tower_hmm_off_(was)
+        }) {
+            why = panic_text() $ {
+                var inscope opened <- load_whisper_model(dlim, false, true)
+            }
+        }
+        t |> success(find(why, "cannot load on the Metal home asked") >= 0 && find(why, "half tensor GEMM") >= 0,
+            "the halfword image's open refuses by name, ahead of the first encode: '{why}'")
+        var inscope opened <- load_whisper_model(dlim, false, true)
+        t |> equal(opened.enc.dev_backend, TowerDev.metal, "with the half tensor GEMM compiled the same image opens on the Metal home (the control)")
+        remove(dlim)
     }
 }
 
@@ -2844,12 +3220,58 @@ def private whisper_lane_text(path : string; samples : array<float>; enc_q8 : bo
 
 // The whisper-class tower blocks on the GPU (arm `mtower`): the lane whole on each side - the CPU image on the CPU, the
 // Metal-flavored image on the device, encoder and decoder - transcript equality on the corpus clip + geometry-derived counter
-// deltas, the knob-off leg on the CPU image. The exact encoder's Metal image is its f16 one, the CPU image's the f32 planes.
+// deltas, the CPU-home leg on the CPU image. The exact encoder's Metal image is its f16 one, the CPU image's the f32 planes.
 // Numeric bars live in the kernels suite; the transcript is the backend-portable oracle (battery: stated claims).
-[test(description = "Whisper tiny's exact (f16) and q8 encoders on the Metal tower transcribe jfk identically to the CPU with block, row and conv counter deltas from the geometry, a zeroed layer changing the text, and knob-off, required-mode and re-arm legs holding")]
+[test(description = "Whisper tiny's exact (f16) and q8 encoders on the Metal tower transcribe jfk identically to the CPU with block, row and conv counter deltas from the geometry, a zeroed layer changing the text, and knob-off and re-arm legs holding; with the half tensor GEMM read as not compiled an exact-lane flavor pick and the open of the exact encoder's saved Metal image each fail naming it, where the pick takes the Metal flavor and the image opens with it (the controls). The q8 Metal image holds the stem's first conv once, in its padded piece, its f32 plane none; a mint whose bake leaves the piece out is refused at its open naming the piece")]
 def test_whisper_metal_tower(tst : T?) {
     own_load("holds several models loaded at once: the CPU and Metal flavors side by side")
-    tst |> run("whisper tiny exact encoder: the Metal tower blocks on the f16 image - transcript + counters + knob") @(t : T?) {
+    tst |> run("the exact lane without the half tensor GEMM: the Metal flavor pick fails by name, never the CPU image") @(t : T?) {
+        static_if (typeinfo builtin_module_exists(das_metal)) {
+            t |> equal(canary_dev_flavor(false), TowerDev.metal, "with the half tensor GEMM compiled the exact lane picks the Metal flavor (the control)")
+            let was = set_metal_tower_hmm_off_(true)
+            var why = ""
+            with_put_back($ {
+                set_metal_tower_hmm_off_(was)
+            }) {
+                why = panic_text() $ {
+                    let lost = canary_dev_flavor(false)
+                    to_log(LOG_INFO, "the pick answered {lost}\n")
+                }
+            }
+            t |> success(find(why, "canary cannot load on the Metal home asked") >= 0 && find(why, "half tensor GEMM") >= 0
+                && find(why, "never maps the CPU image") >= 0,
+                "without it the pick refuses by name: '{why}'")
+            whisper_half_dlim_open(t)
+        } else {
+            t |> skip("no das_metal on this build")
+        }
+    }
+    tst |> run("the stem's first conv lives once, in the Metal image's piece: an image without the piece is refused at its open") @(t : T?) {
+        static_if (typeinfo builtin_module_exists(das_metal)) {
+            let path = path_join(whisper_dir(), "ggml-tiny.bin")
+            return if (!jit_model_available(t, path))
+            var inscope w <- whisper_lane_model(path, true, TowerDev.metal)
+            let k1 = round_up(3l * w.enc.n_mel, 32l)
+            t |> equal(w.enc.conv1_w_off, -1l, "the Metal image's f32 plane holds no first conv")
+            t |> equal(tower_dev_find(w.enc.devplan, AUDIO_CONV1_PIECE).bytes, w.enc.d_model * k1 * 4l, "its piece holds the conv padded to the 32 lattice")
+            t |> equal(audio_conv1_refusal(w.enc), "", "the whole image opens (the control)")
+            let was = set_metal_conv1_piece_fault_(true)
+            var why = ""
+            with_put_back($ {
+                set_metal_conv1_piece_fault_(was)
+            }) {
+                why = panic_text() $ {
+                    var inscope lost <- whisper_lane_model(path, true, TowerDev.metal)
+                    to_log(LOG_INFO, "the pieceless image opened, conv1_w_off {lost.enc.conv1_w_off}\n")
+                }
+            }
+            t |> success(find(why, "'{AUDIO_CONV1_PIECE}' alone") >= 0 && find(why, "malformed image") >= 0,
+                "the image the bake left the piece out of is refused at its open: '{why}'")
+        } else {
+            t |> skip("no das_metal on this build")
+        }
+    }
+    tst |> run("whisper tiny exact encoder: the Metal tower blocks on the f16 image - transcript + counters + the CPU home") @(t : T?) {
         static_if (typeinfo builtin_module_exists(das_metal)) {
             if (!family_on(t, "whisper") || !arm_on(t, "mtower")) return
             let path = path_join(whisper_dir(), "ggml-tiny.bin")
@@ -2859,16 +3281,11 @@ def test_whisper_metal_tower(tst : T?) {
                 t |> skip("jfk.wav not present")
                 return
             }
-            let knobs0 = gpu_knobs()
-            let f16_0 = get_metal_tower_f16()
-            let mode0 = get_metal_mode()
-            set_metal_tower(false)
             let s0 = metal_tower_stats()
             let cpu = whisper_lane_text(path, samples, false, TowerDev.none)
-            set_metal_tower(true)
             let s1 = metal_tower_stats()
-            t |> equal(s1.encodes, s0.encodes, "OFF leg never dispatches")
-            t |> equal(s1.declines - s0.declines, 1l, "OFF leg records the knob decline")
+            t |> equal(s1.encodes, s0.encodes, "the CPU-home leg never dispatches")
+            t |> equal(s1.declines - s0.declines, 1l, "the CPU-home leg records the flavor decline")
             var inscope wg <- whisper_lane_model(path, false, TowerDev.metal)
             t |> success(wg.enc.gemm_f16 && wg.enc.dev_backend == TowerDev.metal, "the exact encoder's Metal image is its f16 one")
             let h0 = metal_tower_f16_encodes()
@@ -2884,17 +3301,6 @@ def test_whisper_metal_tower(tst : T?) {
             to_log(LOG_INFO, "whisper tiny mtower GPU eyeball: '{gpu}'\n")
             t |> success(!empty(gpu), "non-empty transcript")
             t |> success(cpu == gpu, "transcript-exact CPU vs GPU")
-            // the twin knob off: the exact lane's flavor pick is the CPU image, which the CPU serves
-            set_metal_tower_f16(false)
-            let hf0 = metal_tower_f16_encodes()
-            let sf0 = metal_tower_stats()
-            var inscope wf <- load_whisper_model(path, false, true)
-            let twf = wdec_transcribe(wf, samples)
-            set_metal_tower_f16(true)
-            t |> equal(wf.enc.dev_backend, TowerDev.none, "twin knob off: the exact lane maps the CPU image")
-            t |> equal(metal_tower_stats().encodes, sf0.encodes, "twin knob off: no device encode")
-            t |> equal(metal_tower_f16_encodes(), hf0, "twin knob off: the halfword plane never engaged")
-            t |> success(twf == cpu, "twin knob off: the CPU image's transcript is the CPU chain's")
             // the f16 image's halfword plane is the GEMMs' only weight plane: one layer of it zeroed changes the transcript
             var inscope wpz = WhisperModel()
             var inscope stgz <- tower_dev_staged(TowerDev.metal) $ { return <- stage_whisper_model(path, false, true) }
@@ -2910,9 +3316,7 @@ def test_whisper_metal_tower(tst : T?) {
             var inscope w8 <- whisper_lane_model(path, true, TowerDev.none)
             var inscope w8d <- whisper_lane_model(path, true, TowerDev.metal)
             t |> success(w8.enc.q8 && w8d.enc.q8, "the q8 flavor is on the q8 rail")
-            set_metal_tower(false)
-            let q8_cpu = wdec_transcribe(w8, samples)
-            set_metal_tower(true)
+            let q8_cpu = cpu_flavor_value() $ { return wdec_transcribe(w8, samples) }
             let sq0 = metal_tower_stats()
             let tq0 = metal_tower_f16_encodes()
             let dq0 = metal_tower_declines()?["quant_mode"] ?? 0l
@@ -2937,15 +3341,6 @@ def test_whisper_metal_tower(tst : T?) {
             let zq_text = wdec_transcribe(wz8, samples)
             t |> equal(metal_tower_stats().encodes - sz0.encodes, 1l, "q8 control: the zeroed tower served on the device")
             t |> success(zq_text != q8_gpu, "q8 control: a zeroed layer CHANGES the GPU transcript (the q8 blob is read)")
-            // the POLICY class: a knob decline never panics, even under required mode - on the CPU image the knob-off lane loads
-            set_metal_mode(MetalMode.required)
-            set_metal_tower(false)
-            let sp0 = metal_tower_stats()
-            let pol = whisper_lane_text(path, samples, false, TowerDev.none)
-            set_metal_tower(true)
-            set_metal_mode(mode0)
-            t |> success(!empty(pol), "required mode + knob off: the policy decline serves CPU, no panic")
-            t |> equal(metal_tower_stats().declines - sp0.declines, 1l, "the knob decline is counted, not escalated")
             // re-arm after the shutdown seats: the registry PSOs and the tower's own objects
             // release, and the next encode brings everything back up
             metal_tower_shutdown()
@@ -2956,8 +3351,6 @@ def test_whisper_metal_tower(tst : T?) {
             let rearm = whisper_lane_text(path, samples, false, TowerDev.metal)
             t |> equal(metal_tower_stats().encodes - sr0.encodes, 1l, "post-shutdown encode re-arms and serves")
             t |> success(rearm == cpu, "post-shutdown transcript unchanged")
-            set_gpu_knobs(knobs0)
-            set_metal_tower_f16(f16_0)
             delete samples
         }
     }
@@ -2975,14 +3368,13 @@ def private wdec_transcribe(w : WhisperModel; samples : array<float>) : string {
     return text
 }
 
-// The whisper ASR-decoder driver (arm `mtower`, decoder half): the q8 serving default's two Metal-flavored bakes of tiny - the
-// default's step on the CPU beside the device cross-KV (`#tower-dev-step-cpu`), the knob off's step on the device too - each
-// transcript-exact against the CPU chain on the CPU image, window/step counter deltas, the knob/quant_mode decline classes,
-// required-mode contract, and the shutdown re-arm.
-[test(description = "Whisper tiny q8's Metal decoder, with the step on the CPU or on the device, transcribes jfk identically to the CPU chain, counts its windows and steps, declines the knob and the f32 decoder by reason, and panics only on the capability decline under required")]
+// The whisper ASR-decoder driver (arm `mtower`, decoder half): the q8 serving default's Metal-flavored bake of tiny, its
+// cross-KV and every decode step on the device, transcript-exact against the CPU chain on the CPU image, window/step counter
+// deltas, the flavor/quant_mode decline classes, required-mode contract, and the shutdown re-arm.
+[test(description = "Whisper tiny q8's Metal decoder, its narrow step on the device, transcribes jfk identically to the CPU chain, counts its windows and steps, declines the CPU image and the f32 decoder by reason, and panics on the f32 decoder under required")]
 def test_whisper_metal_cross_kv(tst : T?) {
-    own_load("holds several models loaded at once: each step placement's bake")
-    tst |> run("whisper tiny q8: GPU cross-KV - transcript + counters + knob + declines") @(t : T?) {
+    own_load("holds several models loaded at once: the CPU image and the Metal bake")
+    tst |> run("whisper tiny q8: GPU cross-KV - transcript + counters + the CPU home + declines") @(t : T?) {
         static_if (typeinfo builtin_module_exists(das_metal)) {
             if (!family_on(t, "whisper") || !arm_on(t, "mtower")) return
             let path = path_join(whisper_dir(), "ggml-tiny.bin")
@@ -2992,40 +3384,17 @@ def test_whisper_metal_cross_kv(tst : T?) {
                 t |> skip("jfk.wav not present")
                 return
             }
-            let knobs0 = gpu_knobs()
             let mode0 = get_metal_mode()
-            let step0 = get_metal_wdec_step()
             var inscope w8 <- whisper_lane_model(path, true, TowerDev.none)
-            // tiny's two Metal bakes (`#tower-dev-step-cpu`): the default leaves the step on the CPU, the knob off the device's
-            let small_was = metal_wdec_small_cpu()
-            set_metal_wdec_small_cpu(true)
-            var inscope w8c <- whisper_lane_model(path, true, TowerDev.metal)
-            set_metal_wdec_small_cpu(false)
             var inscope w8d <- whisper_lane_model(path, true, TowerDev.metal)
-            set_metal_wdec_small_cpu(small_was)
-            t |> success(whisper_step_on_cpu(w8c), "the default bake leaves tiny's step on the CPU")
-            t |> success(!whisper_step_on_cpu(w8d), "the knob off bakes it onto the device")
-            t |> success(length(w8c.dqblob) > 0 && length(w8d.dqblob) == 0, "the CPU step's image keeps the dq planes, the device step's drops them")
-            t |> equal(image_tag_lane("whisper-q8-cstep-metal"), "whisper-q8", "the CPU-step image's tag is a flavor of the lane")
+            t |> success(length(w8d.dqblob) == 0, "the Metal bake drops the dq planes: tiny's step is the device's")
             {
                 var inscope dsd <- make_decoder_state(w8d)
-                var inscope dsc <- make_decoder_state(w8c)
                 var inscope dsn <- make_decoder_state(w8)
                 t |> success(empty(dsd.kcache) && empty(dsd.kx) && empty(dsd.h) && empty(dsd.xqi), "the device step's decoder state carries no CPU chain buffers")
-                t |> success(!empty(dsc.kcache) && !empty(dsc.kx) && !empty(dsc.h), "the CPU step's carries them")
-                t |> success(!empty(dsn.kcache) && !empty(dsn.kx), "and so does the CPU image's")
+                t |> success(!empty(dsn.kcache) && !empty(dsn.kx), "the CPU image's carries them")
                 t |> success(length(dsd.logits) == length(dsn.logits) && length(dsd.win.data) == length(dsn.win.data), "the window driver's scratch on every flavor")
             }
-            set_metal_wdec(true)
-            set_metal_wdec_step(true)
-            // CPU-step leg: the window's cross-KV on the driver, every decode batch on the CPU chain
-            let c0 = metal_wdec_stats()
-            let cstep_text = wdec_transcribe(w8c, samples)
-            let c1 = metal_wdec_stats()
-            t |> equal(c1.windows - c0.windows, 1l, "the CPU-step image's window: cross-KV on the device")
-            t |> equal(c1.steps - c0.steps, 0l, "and no decode batch on it")
-            t |> equal(c1.declines, c0.declines, "the step's note is a served window's, no refusal")
-            t |> success(key_exists(metal_wdec_declines(), "small"), "the window noted `small`")
             // GPU leg: the device-step image's cross-KV AND decode steps land on the driver
             let s0 = metal_wdec_stats()
             let gpu_text = wdec_transcribe(w8d, samples)
@@ -3033,21 +3402,17 @@ def test_whisper_metal_cross_kv(tst : T?) {
             t |> equal(s1.windows - s0.windows, 1l, "jfk is one cross-KV window")
             t |> success(s1.steps - s0.steps >= 20l, "the decode batches served on the GPU")
             t |> success(s1.tokens - s0.tokens >= s1.steps - s0.steps, "token rows cover the steps")
-            // OFF leg on the CPU image: knob decline counted, CPU serves, transcript identical
-            set_metal_wdec(false)
+            // CPU-home leg on the CPU image: the flavor decline counted, the CPU chain serves, transcript identical
             let cpu_text = wdec_transcribe(w8, samples)
             let s2 = metal_wdec_stats()
-            set_metal_wdec(true)
-            t |> equal(s2.windows, s1.windows, "OFF leg never serves")
-            t |> equal(s2.steps, s1.steps, "OFF leg never steps")
-            t |> equal(s2.declines - s1.declines, 1l, "OFF leg records the knob decline")
-            t |> success(key_exists(metal_wdec_declines(), "knob"), "the decline reason is knob")
+            t |> equal(s2.windows, s1.windows, "the CPU image never serves on the device")
+            t |> equal(s2.steps, s1.steps, "the CPU image never steps on the device")
+            t |> equal(s2.declines - s1.declines, 1l, "the CPU image records the flavor decline")
+            t |> success(key_exists(metal_wdec_declines(), "flavor"), "the decline reason is flavor")
             to_log(LOG_INFO, "whisper tiny cross-kv CPU eyeball: '{cpu_text}'\n")
             to_log(LOG_INFO, "whisper tiny cross-kv GPU eyeball: '{gpu_text}'\n")
-            to_log(LOG_INFO, "whisper tiny cross-kv CPU-step eyeball: '{cstep_text}'\n")
             t |> success(!empty(gpu_text), "non-empty transcript")
             t |> success(cpu_text == gpu_text, "transcript-exact CPU vs GPU cross-KV")
-            t |> success(cpu_text == cstep_text, "transcript-exact CPU vs the CPU-step image")
             // the f32 ORACLE RAIL declines (quant_mode) — the driver is q8-native
             var inscope wf = WhisperModel()
             var inscope stgf <- stage_whisper_model(path)
@@ -3059,7 +3424,7 @@ def test_whisper_metal_cross_kv(tst : T?) {
             t |> success(sf1.declines - sf0.declines >= 1l, "f32 decoder records a decline")
             t |> success(key_exists(metal_wdec_declines(), "quant_mode"), "the decline reason is quant_mode")
             t |> success(!empty(f32_text), "f32 oracle rail still transcribes (CPU serves)")
-            // required-mode contract: the capability decline panics, the knob decline never does
+            // required-mode contract: the capability decline panics
             set_metal_mode(MetalMode.required)
             var tripped = false
             try {
@@ -3074,16 +3439,7 @@ def test_whisper_metal_cross_kv(tst : T?) {
                 tripped = true
             }
             t |> success(tripped, "required mode: the f32-decoder decline panics")
-            // the POLICY leg rides the F32 model: its tower SERVES under required, so the only
-            // decline is wdec's knob — policy, never escalated (the q8 model would panic here
-            // on the TOWER's capability decline instead)
-            set_metal_wdec(false)
-            let sp0 = metal_wdec_stats()
-            let pol_text = wdec_transcribe(wf, samples)
-            set_metal_wdec(true)
             set_metal_mode(mode0)
-            t |> success(!empty(pol_text), "required mode + knob off: the policy decline serves CPU, no panic")
-            t |> equal(metal_wdec_stats().declines - sp0.declines, 1l, "the knob decline is counted, not escalated")
             // re-arm after the shutdown seat: the weight blob re-uploads on the next window
             metal_wdec_shutdown()
             let sr0 = metal_wdec_stats()
@@ -3096,8 +3452,6 @@ def test_whisper_metal_cross_kv(tst : T?) {
             // is grp-mr, so the un-repack's GROUPED arm ran above (negative-controlled: it can go
             // dead silently when this reads 1)
             t |> success(active_q8_layout_mr() > 1l, "grp-mr backend active - the grouped blob arm was exercised")
-            set_metal_wdec_step(step0)
-            set_gpu_knobs(knobs0)
             delete samples
         } else {
             feint("das_metal is not built on this platform; the wdec gates need it\n")
@@ -3139,15 +3493,13 @@ def test_parakeet_tower_metal(tst : T?) {
             var rows_gpu = 0l
             var twin_delta = 0l
             var twin_rel_l2 = 0.0
-            var knob_off_flavor = TowerDev.metal
-            var knob_on_flavor = TowerDev.none
+            var exact_flavor = TowerDev.none
             var front_delta = 0l
             var dev_delta = 0l
             var dev_off_delta = 0l
             var dev_rel_l2 = 0.0
             var dev_off_rel_l2 = 0.0
             var dev_text = ""
-            let tower_was = metal_tower_knob()
             with_dasllama_jobque_() {
                 var inscope m <- pk_asr_model(path, TowerDev.none)
                 var inscope md <- pk_asr_model(path, TowerDev.metal)
@@ -3157,9 +3509,6 @@ def test_parakeet_tower_metal(tst : T?) {
                 // every lever a leg below depends on, set here and put back at the cell's end
                 let crowns_prev = get_metal_tensor_crowns()
                 let dev_prev = set_metal_fc_attn_dev(true)
-                let twin_prev = get_metal_tower_f16()
-                set_metal_tower_f16(true)
-                set_metal_tower(false)
                 let d0 = metal_tower_stats()
                 var inscope s <- create_session(m, "en")
                 transcribe(m, s, samples) $(seg) {
@@ -3170,7 +3519,6 @@ def test_parakeet_tower_metal(tst : T?) {
                 off_encodes = d1.encodes - d0.encodes
                 off_declines = d1.declines - d0.declines
                 let s0 = metal_tower_stats()
-                set_metal_tower(true)
                 var inscope s2 <- create_session(md, "en")
                 transcribe(md, s2, samples) $(seg) {
                     gpu_toks |> push_from(seg.tokens)
@@ -3182,10 +3530,10 @@ def test_parakeet_tower_metal(tst : T?) {
                 front_delta = s1.convs - s0.convs
                 var inscope stc = ParakeetState()
                 var inscope stg2 = ParakeetState()
-                set_metal_tower(false)
-                parakeet_log_mel(samples, m.pk, stc)
-                parakeet_encode(m.pk, stc)
-                set_metal_tower(true)
+                with_cpu_home_() {
+                    parakeet_log_mel(samples, m.pk, stc)
+                    parakeet_encode(m.pk, stc)
+                }
                 parakeet_log_mel(samples, md.pk, stg2)
                 let e0 = metal_tower_stats().encodes
                 parakeet_encode(md.pk, stg2)
@@ -3197,7 +3545,7 @@ def test_parakeet_tower_metal(tst : T?) {
                 }
                 parakeet_encode(md.pk, stg2)
                 poison_rel_l2 = rel_l2(stg2.x, stc.x)
-                // a pinned tensor crown puts the halfwords on the half tensor GEMM; twin knob off, the flavor pick maps the CPU image (no Metal f32 GEMM plane)
+                // a pinned tensor crown puts the halfwords on the half tensor GEMM; no Metal image carries an f32 GEMM plane
                 set_metal_tensor_crowns("mulmm_q8")
                 metal_prefill_shutdown()
                 var inscope mdt <- pk_asr_model(path, TowerDev.metal)
@@ -3206,10 +3554,7 @@ def test_parakeet_tower_metal(tst : T?) {
                 parakeet_encode(mdt.pk, stg2)
                 twin_delta = metal_tower_f16_encodes() - tw0
                 twin_rel_l2 = rel_l2(stg2.x, stc.x)
-                set_metal_tower_f16(false)
-                knob_off_flavor = parakeet_dev_flavor(false)
-                set_metal_tower_f16(true)
-                knob_on_flavor = parakeet_dev_flavor(false)
+                exact_flavor = parakeet_dev_flavor(false)
                 // the all-heads attention under the device pair's crown, then its lever off: the per-head loop serves
                 set_metal_tensor_crowns("mulmm_q8,attn_dev")
                 metal_prefill_shutdown()
@@ -3227,11 +3572,9 @@ def test_parakeet_tower_metal(tst : T?) {
                 dev_off_delta = metal_tower_fc_dev_encodes() - dv1
                 dev_off_rel_l2 = rel_l2(stg2.x, stc.x)
                 set_metal_fc_attn_dev(dev_prev)
-                set_metal_tower_f16(twin_prev)
                 set_metal_tensor_crowns(crowns_prev)
                 metal_prefill_shutdown()
             }
-            set_metal_tower(tower_was)
             t |> equal(dev_delta, 1l, "under the device pair's crown the attention ran over every head at once")
             t |> success(dev_rel_l2 < 5.0e-2, "the all-heads attention tracks the CPU rail (rel-l2 {dev_rel_l2})")
             t |> equal(dev_text, cpu_text, "the all-heads attention's transcript is the CPU's")
@@ -3242,13 +3585,12 @@ def test_parakeet_tower_metal(tst : T?) {
             t |> equal(front_delta, enc_delta, "every GPU encode ran the subsample front on the device ({front_delta} of {enc_delta})")
             t |> equal(twin_delta, 1l, "under a tensor crown the encode rode the halfword plane")
             t |> success(twin_rel_l2 < 5.0e-2, "the halfword plane tracks the CPU rail (rel-l2 {twin_rel_l2})")
-            t |> equal(knob_off_flavor, TowerDev.none, "twin knob off: the exact lane maps the CPU image")
-            t |> equal(knob_on_flavor, TowerDev.metal, "twin knob on: the exact lane takes the Metal flavor (the knob's control)")
+            t |> equal(exact_flavor, TowerDev.metal, "the exact lane takes the Metal flavor: the halfwords ride the half tensor GEMM")
             to_log(LOG_INFO, "parakeet mtower encode rel-l2 on the halfword plane under the crown: {twin_rel_l2}\n")
             reset_parakeet_q8()
             t |> success(parakeet_serves_q8(), "the un-pinned lane is the policy's: q8 on every home")
             t |> equal(off_encodes, 0l, "the tower-off leg never dispatched")
-            t |> success(off_declines >= 1l, "the tower-off leg recorded the knob decline ({off_declines})")
+            t |> success(off_declines >= 1l, "the CPU-home leg recorded its flavor decline ({off_declines})")
             t |> equal(rows_gpu, 1l, "the rows compare's GPU encode dispatched")
             t |> success(enc_delta >= 1l, "GPU leg dispatched ({enc_delta} encodes)")
             t |> equal(blk_delta, nlayer * enc_delta, "blocks delta = n_layer x encodes")
@@ -3272,8 +3614,8 @@ def test_parakeet_tower_metal(tst : T?) {
     }
 }
 
-//! the q8 parakeet's Metal image serves off its q8 slab to the CPU q8 text; a capability decline panics naming the mode, a policy decline serves the CPU
-[test(description = "Parakeet's q8 lane on the Metal chain reads its q8 slab and emits the CPU q8 chain's jfk token ids exactly, while under required mode a halfword image with the twin knob off panics on `device` and a knob-off policy decline serves the CPU")]
+//! the q8 parakeet's Metal image serves off its q8 slab to the CPU q8 text; under required the CPU image fails on the Metal home
+[test(description = "Parakeet's q8 lane on the Metal chain reads its q8 slab and emits the CPU q8 chain's jfk token ids exactly, while under required mode the CPU image's flavor decline panics")]
 def test_parakeet_tower_q8_metal(tst : T?) {
     tst |> run("parakeet tower: the q8 lane serves on the Metal chain off its q8 slab, and the seat's required-mode contract") @(t : T?) {
         static_if (typeinfo builtin_module_exists(das_metal)) {
@@ -3287,26 +3629,24 @@ def test_parakeet_tower_q8_metal(tst : T?) {
             }
             var cpu_text = ""
             var gpu_text = ""
-            var policy_text = ""
             var inscope cpu_toks, gpu_toks : array<int>
             var enc_delta = 0l
             var off_delta = 0l
             var quant_delta = 0l
             var f16_delta = 0l
-            let tower_was = metal_tower_knob()
             with_dasllama_jobque_() {
                 var inscope mc <- pk_asr_model(path, TowerDev.none, true)
                 var inscope md <- pk_asr_model(path, TowerDev.metal, true)
                 t |> success(mc.pk.q8 && md.pk.q8 && md.pk.dev_backend == TowerDev.metal, "the q8 lane's CPU image and its Metal image")
-                set_metal_tower(false)
-                let c0 = metal_tower_stats()
-                var inscope sc <- create_session(mc, "en")
-                transcribe(mc, sc, samples) $(seg) {
-                    cpu_toks |> push_from(seg.tokens)
-                    cpu_text += seg.text
+                with_cpu_home_() {
+                    let c0 = metal_tower_stats()
+                    var inscope sc <- create_session(mc, "en")
+                    transcribe(mc, sc, samples) $(seg) {
+                        cpu_toks |> push_from(seg.tokens)
+                        cpu_text += seg.text
+                    }
+                    off_delta = metal_tower_stats().encodes - c0.encodes
                 }
-                off_delta = metal_tower_stats().encodes - c0.encodes
-                set_metal_tower(true)
                 let s0 = metal_tower_stats()
                 let q0 = metal_tower_declines()?["quant_mode"] ?? 0l
                 let f0 = metal_tower_f16_encodes()
@@ -3326,36 +3666,24 @@ def test_parakeet_tower_q8_metal(tst : T?) {
             t |> success(!empty(gpu_toks), "the Metal leg emitted token ids")
             t |> equal(count_mismatch(cpu_toks, gpu_toks), 0l, "the q8 lane's Metal token ids are the CPU q8 chain's, id for id ({length(gpu_toks)} against {length(cpu_toks)})")
             t |> success(enc_delta >= 1l, "the q8 lane encoded on the device ({enc_delta} encodes)")
-            t |> equal(off_delta, 0l, "the knob-off CPU leg encoded nothing on the device (the route counter's control)")
+            t |> equal(off_delta, 0l, "the CPU-home leg encoded nothing on the device (the route counter's control)")
             t |> equal(quant_delta, 0l, "the q8 lane declined nothing (`quant_mode`)")
             t |> equal(f16_delta, 0l, "the q8 lane read the q8 slab, not the halfword plane")
-            var tripped = ""
             let mode_was = get_metal_mode()
-            let f16_was = get_metal_tower_f16()
             set_metal_mode(MetalMode.required)
+            var tripped = ""
             try {
                 with_dasllama_jobque_() {
-                    set_metal_tower_f16(true)
-                    var inscope mx <- pk_asr_model(path, TowerDev.metal)   // minted with the twin knob on: the halfword image
-                    set_metal_tower_f16(false)
-                    var inscope s <- create_session(mx, "en")
-                    transcribe(mx, s, samples)
+                    var inscope mc <- pk_asr_model(path, TowerDev.none, true)
+                    var inscope s <- create_session(mc, "en")
+                    transcribe(mc, s, samples)
                 }
             } recover {
                 tripped = this_context().last_exception |> rtrim
             }
-            set_metal_tower_f16(f16_was)
-            with_dasllama_jobque_() {
-                var inscope mc <- pk_asr_model(path, TowerDev.none, true)
-                set_metal_tower(false)
-                var inscope s <- create_session(mc, "en")
-                policy_text = transcribe(mc, s, samples)
-            }
-            set_metal_tower(tower_was)
             set_metal_mode(mode_was)
-            t |> success(find(tripped, "metal mode `required`") >= 0 && find(tripped, "device") >= 0,
-                "required mode: the exact image's halfwords with the twin knob off decline `device`, and the decline panics ('{tripped}')")
-            t |> equal(policy_text, cpu_text, "required mode + knob off: the policy decline serves the CPU, no panic")
+            t |> success(find(tripped, "metal mode `required`") >= 0 && find(tripped, "flavor") >= 0,
+                "required mode: the CPU image declines `flavor` on the Metal home, and the decline panics ('{tripped}')")
             delete samples
         } else {
             t |> skip("no Metal build - the parakeet FastConformer driver has no device to serve")
@@ -3373,8 +3701,9 @@ def private parakeet_transcribe_text(path : string; samples : array<float>; cach
         // file with the canonical image the other two arms load
         m.kind = AsrKind.parakeet
         let cached_lane_q8 = parakeet_serves_q8()   // the lane the cached loads take on this box
-        var inscope stg <- stage_parakeet_model(path, cached_lane_q8)
-        mint_parakeet_model(stg, m.pk, cached_lane_q8)
+        let dev = parakeet_dev_flavor(cached_lane_q8)   //! the serving home's mint: a home serves its own image alone
+        var inscope stg <- tower_dev_staged(dev) $ { return <- stage_parakeet_model(path, cached_lane_q8) }
+        mint_parakeet_model(stg, m.pk, cached_lane_q8, dev)
     }
     var text = ""
     with_dasllama_jobque() {
@@ -3473,11 +3802,11 @@ def test_gigaam_image_roundtrip(t : T?) {
         with_dasllama_jobque_() {
             let q8 = gigaam_serves_q8()
             ga_remove_lane_images(path, gigaam_image_tag(q8))
-            var inscope truth = AsrModel(kind = AsrKind.gigaam)
-            var inscope stg <- stage_gigaam_model(path, q8)
-            mint_gigaam_model(stg, truth.ga, q8)
-            let want = asr_text(truth, samples)
             var inscope cold <- load_asr_model(path)
+            var inscope truth = AsrModel(kind = AsrKind.gigaam)   //! an in-memory mint of the home the cold load serves
+            var inscope stg <- tower_dev_staged(cold.ga.dev_backend) $ { return <- stage_gigaam_model(path, q8) }
+            mint_gigaam_model(stg, truth.ga, q8, cold.ga.dev_backend)
+            let want = asr_text(truth, samples)
             let img = image_path_for(path, tower_dev_tag(gigaam_image_tag(q8), cold.ga.dev_backend))
             t |> equal(cold.kind, AsrKind.gigaam, "the GGUF's architecture routes to gigaam")
             t |> equal(cold.ga.q8, q8, "the cold load takes the lane policy's form")
@@ -3509,15 +3838,15 @@ def test_gigaam_kq_image_roundtrip(t : T?) {
         let samples <- load_audio_16k_mono(wav)
         with_dasllama_jobque_() {
             ga_remove_lane_images(path, GIGAAM_KQ_TAG)
-            var inscope truth = AsrModel(kind = AsrKind.gigaam)
-            var inscope stg <- stage_gigaam_model(path, false)
-            mint_gigaam_model(stg, truth.ga, false)
-            t |> success(truth.ga.kq_lane, "the staged read takes the kq lane")
-            let want = asr_text(truth, samples)
             reset_gigaam_q8()   // the cold load's lane is the carrier's: no family pin, no facade fp32 rail
             set_asr_fp32(false)
             set_asr_tower_fp32(false)
             var inscope cold <- load_asr_model(path)
+            var inscope truth = AsrModel(kind = AsrKind.gigaam)   //! an in-memory mint of the home the cold load serves
+            var inscope stg <- tower_dev_staged(cold.ga.dev_backend) $ { return <- stage_gigaam_model(path, false) }
+            mint_gigaam_model(stg, truth.ga, false, cold.ga.dev_backend)
+            t |> success(truth.ga.kq_lane, "the staged read takes the kq lane")
+            let want = asr_text(truth, samples)
             let img = image_path_for(path, tower_dev_tag(GIGAAM_KQ_TAG, cold.ga.dev_backend))
             t |> success(cold.ga.kq_lane, "the cold load takes the kq lane")
             t |> equal(asr_exec_fmt(cold), "k4", "the lane names the carrier's one K-quant member")
@@ -3538,7 +3867,7 @@ def test_gigaam_kq_image_roundtrip(t : T?) {
 }
 
 //! The in-memory mint, the cold-built image and the mapped image translate through one entry point (`nmt_translate`) on one
-//! lane - the CPU chain, the device seat pinned off and put back - so the three sides' logits are bit-identical and the lines
+//! lane - the CPU chain, on the CPU home - so the three sides' logits are bit-identical and the lines
 //! compare exactly.
 [test(description = "On both the f32 and q8 lanes the bergamot ru-en tiny cold-built and mapped images translate three Russian lines on the CPU chain exactly as the in-memory mint does")]
 def test_bergamot_image_roundtrip(t : T?) {
@@ -3548,33 +3877,33 @@ def test_bergamot_image_roundtrip(t : T?) {
         let path = path_join(models_dir(), "bergamot/ru-en-tiny/model.ruen.intgemm.alphas.bin")
         return if (!image_rail_on(t) || !jit_model_available(t, path))
         let lines <- ["Лечи меня, у меня мало здоровья!", "Где ближайшая аптека?", "Сегодня мы идём в горы."]   // nolint:STYLE039
-        let seat = nmt_seat_pin(false)
-        with_dasllama_jobque_() {
-            for (q8 in [false, true]) {
-                let img = image_path_for(path, nmt_image_tag(q8))
-                remove(img)
-                var inscope truth = NmtModel()
-                var inscope stg <- stage_nmt_model(path, q8)
-                mint_nmt_model(stg, truth)
-                var inscope want <- nmt_lines(truth, lines)
-                var inscope cold <- load_nmt_model(path, q8)
-                t |> success(stat(img).is_valid, "q8={q8}: the cold load baked the image")
-                t |> equal(cold.q8, q8, "q8={q8}: the cold load serves the asked lane")
-                var inscope mapped <- load_nmt_model(img, q8)
-                t |> equal(mapped.q8, q8, "q8={q8}: the mapped image serves the baked lane")
-                var inscope got_cold <- nmt_lines(cold, lines)
-                var inscope got_mapped <- nmt_lines(mapped, lines)
-                for (li, w, c, mp in count(), want, got_cold, got_mapped) {
-                    to_log(LOG_INFO, "bergamot image q8={q8} line {li} in-memory: {w}\n")
-                    to_log(LOG_INFO, "bergamot image q8={q8} line {li} cold-built: {c}\n")
-                    to_log(LOG_INFO, "bergamot image q8={q8} line {li} mapped: {mp}\n")
-                    t |> success(!empty(w), "q8={q8}: the in-memory mint translates")
-                    t |> equal(c, w, "q8={q8}: the cold-built image's translation")
-                    t |> equal(mp, w, "q8={q8}: the mapped image's translation")
+        with_nmt_cpu_home() {
+            with_dasllama_jobque_() {
+                for (q8 in [false, true]) {
+                    let img = image_path_for(path, nmt_image_tag(q8))
+                    remove(img)
+                    var inscope truth = NmtModel()
+                    var inscope stg <- stage_nmt_model(path, q8)
+                    mint_nmt_model(stg, truth)
+                    var inscope want <- nmt_lines(truth, lines)
+                    var inscope cold <- load_nmt_model(path, q8)
+                    t |> success(stat(img).is_valid, "q8={q8}: the cold load baked the image")
+                    t |> equal(cold.q8, q8, "q8={q8}: the cold load serves the asked lane")
+                    var inscope mapped <- load_nmt_model(img, q8)
+                    t |> equal(mapped.q8, q8, "q8={q8}: the mapped image serves the baked lane")
+                    var inscope got_cold <- nmt_lines(cold, lines)
+                    var inscope got_mapped <- nmt_lines(mapped, lines)
+                    for (li, w, c, mp in count(), want, got_cold, got_mapped) {
+                        to_log(LOG_INFO, "bergamot image q8={q8} line {li} in-memory: {w}\n")
+                        to_log(LOG_INFO, "bergamot image q8={q8} line {li} cold-built: {c}\n")
+                        to_log(LOG_INFO, "bergamot image q8={q8} line {li} mapped: {mp}\n")
+                        t |> success(!empty(w), "q8={q8}: the in-memory mint translates")
+                        t |> equal(c, w, "q8={q8}: the cold-built image's translation")
+                        t |> equal(mp, w, "q8={q8}: the mapped image's translation")
+                    }
                 }
             }
         }
-        nmt_seat_pin(seat)
     }
 }
 
@@ -3634,7 +3963,7 @@ def test_tower_f16_image_by_path(t : T?) {
             t |> success(chunks >= 1l, "the soft tokens came off the {dev} device chain ({chunks} encodes)")
             t |> equal(long_length(out), n * audio_proj_dim(e), "{n} soft tokens of the projector's width")
             t |> success(n > 0l && all_finite(out), "every soft token finite")
-            knob_off_unrouted(t, "ultravox-1b f16 image", TowerFamily.whisper) {
+            cpu_home_unrouted(t, "ultravox-1b f16 image", TowerFamily.whisper) {
                 var inscope so = AudioState()
                 var inscope oo : array<float>
                 encode_audio_(e, so, samples, oo)
@@ -3712,8 +4041,7 @@ def test_qwen3a_tower_image_roundtrip(t : T?) {
 //! the qwen3a round trip's CPU images, both lanes, loaded with every GPU tower off (`#tower-dev-block`)
 def private qwen3a_cpu_roundtrip(t : T?; path : string) {
     own_load("writes a `.dlim` image beside the file: the lane image against the staged read")
-    with_gpu_knobs() {
-        set_every_gpu_tower(false)
+    with_cpu_home_() {
         set_qwen3a_q8(true)
         let img = image_path_for(path, "qwen3a-q8")
         remove(img)
@@ -3765,7 +4093,10 @@ def test_gemma4uv_embedder_image_roundtrip(t : T?) {
         // off-rail truth: the staged read — both cached loads are image-backed and cannot check
         // each other. A served embedder has no array-owning shape at all.
         var inscope a <- stage_gemma4uv_embedder(path)
-        var inscope cold <- load_gemma4uv_embedder(path)
+        var inscope cold = Gemma4uvEmbedder()
+        with_cpu_home_() {   // the CPU home's own image: the path the roundtrip names
+            cold <- load_gemma4uv_embedder(path)
+        }
         t |> success(cold.image_map != null, "cold load serves the image it built")
         t |> success(stat(img).is_valid, "cold load saved an image")
         // gemma-4's shipped "BF16" mmproj is MIXED: the patch embedder is F32 on disk, only the
@@ -3773,7 +4104,10 @@ def test_gemma4uv_embedder_image_roundtrip(t : T?) {
         t |> success(!cold.patch_bf16, "the F32 patch embedder stays on the fp32 plane")
         t |> success(cold.proj_bf16, "the BF16 projection rides the bf16 plane")
         t |> equal(count_mismatch(a.blob, cold.blob), 0l, "cold-built blob element-exact")
-        var inscope b <- load_gemma4uv_embedder(path)
+        var inscope b = Gemma4uvEmbedder()
+        with_cpu_home_() {   // the CPU home's own image: the path the roundtrip names
+            b <- load_gemma4uv_embedder(path)
+        }
         t |> success(b.image_map != null, "warm load is image-backed")
         t |> success(b.patch_bf16 == cold.patch_bf16 && b.proj_bf16 == cold.proj_bf16,
                      "warm load keeps both plane choices")
@@ -3797,7 +4131,10 @@ def test_gemma4uv_embedder_image_roundtrip(t : T?) {
             let img32 = image_path_for(f32path, "gemma4uv")
             remove(img32)
             var inscope a32 <- stage_gemma4uv_embedder(f32path)
-            var inscope c32 <- load_gemma4uv_embedder(f32path)
+            var inscope c32 = Gemma4uvEmbedder()
+            with_cpu_home_() {
+                c32 <- load_gemma4uv_embedder(f32path)
+            }
             t |> success(!c32.patch_bf16 && !c32.proj_bf16, "an all-F32 mmproj mints no bf16 plane")
             t |> equal(long_length(a32.wblob), 0l, "the all-fp32 source leaves wblob empty")
             t |> equal(count_mismatch(a32.blob, c32.blob), 0l, "f32 blob element-exact")
@@ -3840,8 +4177,7 @@ def test_gemma4v_tower_image_roundtrip(t : T?) {
 //! the gemma4v round trip's CPU images, both lanes, loaded with every GPU tower off (`#tower-dev-block`)
 def private gemma4v_cpu_roundtrip(t : T?; path : string) {
     own_load("writes a `.dlim` image beside the file: the lane image against the staged read")
-    with_gpu_knobs() {
-        set_every_gpu_tower(false)
+    with_cpu_home_() {
         let img = image_path_for(path, "gemma4v")
         remove(img)
         set_gemma4v_q8(false)   // the exact-plane lane first; the q8 serving lane is the second half
@@ -3880,20 +4216,23 @@ def private gemma4v_cpu_roundtrip(t : T?; path : string) {
         t |> equal(long_length(aq.qblob), aq.t.n_layer * aq.t.layer_w_stride, "qblob is exactly the block GEMM set")
         t |> equal(long_length(aq.wblob), aq.t.n_embd * aq.t.proj_dim, "q8 lane: the bf16 plane is exactly the projection")
         reset_gemma4v_q8()
-        // a .dlim named directly loads on its BAKED lane, whatever the pin, and the carrier sniffs it
-        set_gemma4v_q8(false)
-        var inscope dq <- load_gemma4v_tower(imgq)
-        t |> success(dq.q8 && dq.image_map != null, "the q8 .dlim serves its q8 lane under an exact pin")
-        reset_gemma4v_q8()
-        var inscope dcarrier <- load_vision_embedder(imgq)
-        t |> equal(vision_family(dcarrier), "gemma4v", "the carrier routes the q8-tagged .dlim to gemma4v")
-        t |> equal(vision_exec_fmt(dcarrier), "q8", "...and stamps its lane")
-        var inscope dx <- load_gemma4v_tower(img)
-        t |> success(!dx.q8, "the exact-plane .dlim serves its lane")
+        // a .dlim named directly loads on its BAKED lane, whatever the pin, and the carrier sniffs it - each a CPU image, asked
+        // on the CPU home
+        with_cpu_home_() {
+            set_gemma4v_q8(false)
+            var inscope dq <- load_gemma4v_tower(imgq)
+            t |> success(dq.q8 && dq.image_map != null, "the q8 .dlim serves its q8 lane under an exact pin")
+            reset_gemma4v_q8()
+            var inscope dcarrier <- load_vision_embedder(imgq)
+            t |> equal(vision_family(dcarrier), "gemma4v", "the carrier routes the q8-tagged .dlim to gemma4v")
+            t |> equal(vision_exec_fmt(dcarrier), "q8", "...and stamps its lane")
+            var inscope dx <- load_gemma4v_tower(img)
+            t |> success(!dx.q8, "the exact-plane .dlim serves its lane")
+        }
     }
 }
 
-[test(description = "The gemma3v tower's exact and q8 images serve every plane element-exact against the staged read and route by baked lane, the q8 GPU flavor carries the mint's device block, and with the tower off that image's first encode refuses by name")]
+[test(description = "The gemma3v tower's exact and q8 images serve every plane element-exact against the staged read and route by baked lane, the q8 GPU flavor carries the mint's device block, and under the CPU home that image's open refuses by name")]
 def test_gemma3v_tower_image_roundtrip(t : T?) {
     own_load("writes a `.dlim` image beside the file: each GPU flavor's mint, and a refusal")
     t |> run("gemma3v tower: mapped image planes are element-exact vs mmproj, both lanes") @(t : T?) {
@@ -3923,18 +4262,14 @@ def test_gemma3v_tower_image_roundtrip(t : T?) {
         reset_gemma3v_q8()
         dev_block_roundtrip(t, "gemma3v q8 lane", dev, imgd, gc, gw, gf)
         t |> success(gp.dev_backend == dev && !empty(gp.dev), "gemma3v q8 lane: the {dev} image loads by its path, its device block bound")
-        with_gpu_knobs() {   // the same image where the driver does not serve: its first encode refuses, naming the remedy
-            set_every_gpu_tower(false)
-            var inscope off <- load_gemma3v_tower(imgd)
-            var inscope planes : array<float>
-            planes |> resize(int(3l * off.image_px * off.image_px))
-            var st = Gemma3vState()
-            var inscope out : array<float>
-            let why = panic_text() $ {
-                gemma3v_encode(off, st, planes, off.image_px, off.image_px, out)
+        {   // the same image under the CPU home: the open refuses, naming both homes and the remedy
+            with_cpu_home_() {
+                let why = panic_text() $ {
+                    var inscope off <- load_gemma3v_tower(imgd)
+                }
+                t |> success(find(why, "home's image") >= 0 && find(why, "the CPU home was asked") >= 0 && find(why, "load the source") >= 0,
+                    "gemma3v q8 lane: under the CPU home the {dev} image's open refuses by name: '{why}'")
             }
-            delete st
-            t |> success(find(why, "never runs on the CPU") >= 0 && find(why, "load the source model") >= 0, "gemma3v q8 lane: with the {dev} tower off its image's first encode refuses by name: '{why}'")
         }
     }
 }
@@ -3942,8 +4277,7 @@ def test_gemma3v_tower_image_roundtrip(t : T?) {
 //! the gemma3v round trip's CPU images, both lanes, loaded with every GPU tower off (`#tower-dev-block`)
 def private gemma3v_cpu_roundtrip(t : T?; path : string) {
     own_load("writes a `.dlim` image beside the file: the lane image against the staged read")
-    with_gpu_knobs() {
-        set_every_gpu_tower(false)
+    with_cpu_home_() {
         let img = image_path_for(path, "gemma3v")
         remove(img)
         set_gemma3v_q8(false)   // the exact-plane (f32-widened) lane first; the q8 serving lane follows
@@ -3976,16 +4310,19 @@ def private gemma3v_cpu_roundtrip(t : T?; path : string) {
         t |> equal(count_mismatch(aq.qscales, cq.qscales), 0l, "q8 lane: qscales element-exact")
         t |> equal(long_length(aq.qblob), aq.t.n_layer * aq.t.layer_w_stride, "qblob is exactly the padded block GEMM set")
         reset_gemma3v_q8()
-        // a .dlim named directly loads on its BAKED lane, whatever the pin, and the carrier sniffs it
-        set_gemma3v_q8(false)
-        var inscope dq <- load_gemma3v_tower(imgq)
-        t |> success(dq.q8 && dq.image_map != null, "the q8 .dlim serves its q8 lane under an exact pin")
-        reset_gemma3v_q8()
-        var inscope dcarrier <- load_vision_embedder(imgq)
-        t |> equal(vision_family(dcarrier), "gemma3v", "the carrier routes the q8-tagged .dlim to gemma3v")
-        t |> equal(vision_exec_fmt(dcarrier), "q8", "...and stamps its lane")
-        var inscope dx <- load_gemma3v_tower(img)
-        t |> success(!dx.q8, "the exact-plane .dlim serves its lane")
+        // a .dlim named directly loads on its BAKED lane, whatever the pin, and the carrier sniffs it - each a CPU image, asked
+        // on the CPU home
+        with_cpu_home_() {
+            set_gemma3v_q8(false)
+            var inscope dq <- load_gemma3v_tower(imgq)
+            t |> success(dq.q8 && dq.image_map != null, "the q8 .dlim serves its q8 lane under an exact pin")
+            reset_gemma3v_q8()
+            var inscope dcarrier <- load_vision_embedder(imgq)
+            t |> equal(vision_family(dcarrier), "gemma3v", "the carrier routes the q8-tagged .dlim to gemma3v")
+            t |> equal(vision_exec_fmt(dcarrier), "q8", "...and stamps its lane")
+            var inscope dx <- load_gemma3v_tower(img)
+            t |> success(!dx.q8, "the exact-plane .dlim serves its lane")
+        }
     }
 }
 
@@ -4010,8 +4347,7 @@ def test_canary_encoder_image_roundtrip(t : T?) {
 //! the canary exact lane's CPU image round trip, loaded with every GPU tower off (`#tower-dev-block`)
 def private canary_cpu_roundtrip(t : T?; path : string) {
     own_load("writes a `.dlim` image beside the file: the lane image against the staged read")
-    with_gpu_knobs() {
-        set_every_gpu_tower(false)
+    with_cpu_home_() {
         let img = image_path_for(path, "canary-f32")
         remove(img)
         // off-rail truth: both cached loads are image-backed, so they cannot check each other.
@@ -4054,8 +4390,7 @@ def test_canary_encoder_q8_image_roundtrip(t : T?) {
 //! the canary q8 lane's CPU image round trip, loaded with every GPU tower off (`#tower-dev-block`)
 def private canary_q8_cpu_roundtrip(t : T?; path : string) {
     own_load("writes a `.dlim` image beside the file: the lane image against the staged read")
-    with_gpu_knobs() {
-        set_every_gpu_tower(false)
+    with_cpu_home_() {
         let img = image_path_for(path, "canary-q8")
         remove(img)
         // off-rail truth: the staging carrier re-runs the read-time transcode + repack under
@@ -4112,8 +4447,7 @@ def test_gemma4a_encoder_image_roundtrip(t : T?) {
 //! the gemma4a round trip's CPU images, both lanes, loaded with every GPU tower off (`#tower-dev-block`)
 def private gemma4a_cpu_roundtrip(t : T?; path : string) {
     own_load("writes a `.dlim` image beside the file: the lane image against the staged read")
-    with_gpu_knobs() {
-        set_every_gpu_tower(false)
+    with_cpu_home_() {
         set_gemma4a_q8(true)
         let img = image_path_for(path, "gemma4a-q8")
         remove(img)
@@ -4214,19 +4548,16 @@ def private g4a_tower_metal_cell(tst : T?; tag, dec_file, mmp_file : string; wan
             var q8_enc_delta = 0l
             var q8_off_delta = 0l
             var q8_quant_delta = 0l
-            let tower_was = metal_tower_knob()
             with_dasllama_jobque_() {
                 var dec <- load_model_(dec_path, QuantMode.q8)
                 dec.config.seq_len = min(dec.config.seq_len, 8192l)
                 set_gemma4a_q8(false)
-                set_metal_tower(true)
                 var inscope enc <- load_gemma4a_encoder(mmp_path)
-                set_metal_tower(false)   // the knob-off load takes the lane's CPU image (`#tower-dev-block`): the CPU legs run it
-                var inscope encc <- load_gemma4a_encoder(mmp_path)
+                var inscope encc <- cpu_flavor_value() $ { return <- load_gemma4a_encoder(mmp_path) }
                 t |> success(!enc.q8 && !encc.q8, "tower is on the exact lane")
                 t |> success(enc.gemm_f16 && !encc.gemm_f16, "the Metal image's exact GEMMs are its halfwords, the CPU image's the file's f32")
-                t |> equal(enc.dev_backend, TowerDev.metal, "the knob-on load is the Metal-flavored image")
-                t |> equal(encc.dev_backend, TowerDev.none, "the knob-off load is the CPU image")
+                t |> equal(enc.dev_backend, TowerDev.metal, "the Metal-home load is the Metal-flavored image")
+                t |> equal(encc.dev_backend, TowerDev.none, "the CPU-home load is the CPU image")
                 t |> equal(enc.proj_dim, want_proj, "the embedder projects to the decoder's width")
                 t |> equal(enc.proj_dim, dec.config.dim)
                 t |> equal(gemma4a_mid_dim(enc), 1536l, "the encoder's own output width")
@@ -4236,7 +4567,6 @@ def private g4a_tower_metal_cell(tst : T?; tag, dec_file, mmp_file : string; wan
                     cpu_text += seg.text
                 }, lang)
                 let s0 = metal_tower_stats()
-                set_metal_tower(true)
                 var inscope s2 <- create_gemma4a_asr_session(dec)
                 gemma4a_transcribe(dec, enc, s2, samples, $(seg : TranscribeSegment) {
                     gpu_text += seg.text
@@ -4255,27 +4585,27 @@ def private g4a_tower_metal_cell(tst : T?; tag, dec_file, mmp_file : string; wan
                 var inscope stc = Gemma4aState()
                 var inscope stg = Gemma4aState()
                 var inscope rows_c, rows_g : array<float>
-                set_metal_tower(false)
-                gemma4a_encode_all(encc, stc, samples, rows_c)
-                set_metal_tower(true)
+                with_cpu_home_() {
+                    gemma4a_encode_all(encc, stc, samples, rows_c)
+                }
                 gemma4a_encode_all(enc, stg, samples, rows_g)   // the whole chunk on the device: the Metal image's one encode route
                 enc_rel_l2 = rel_l2(rows_g, rows_c)
                 t |> success(stg.out_ready && !stc.out_ready, "the device leg ran the projector tail, the CPU leg its own")
-                // the q8 lane the same way: the knob-on load the Metal image off its q8 slab, the knob-off load the CPU q8 chain
+                // the q8 lane the same way: the Metal-home load the Metal image off its q8 slab, the CPU-home load the CPU q8 chain
                 set_gemma4a_q8(true)
                 var inscope encq <- load_gemma4a_encoder(mmp_path)
-                set_metal_tower(false)
-                var inscope encqc <- load_gemma4a_encoder(mmp_path)
-                t |> success(encq.q8 && encqc.q8 && encq.dev_backend == TowerDev.metal && encqc.dev_backend == TowerDev.none,
-                    "the q8 lane's knob-on load is its Metal image, the knob-off load its CPU image")
-                let qc0 = metal_tower_stats()
-                var inscope s4 <- create_gemma4a_asr_session(dec)
-                gemma4a_transcribe(dec, encqc, s4, samples, $(seg : TranscribeSegment) {
-                    q8_cpu_toks |> push_from(seg.tokens)
-                    q8_cpu_text += seg.text
-                }, lang)
-                q8_off_delta = metal_tower_stats().encodes - qc0.encodes
-                set_metal_tower(true)
+                with_cpu_home_() {
+                    var inscope encqc <- load_gemma4a_encoder(mmp_path)
+                    t |> success(encq.q8 && encqc.q8 && encq.dev_backend == TowerDev.metal && encqc.dev_backend == TowerDev.none,
+                        "the q8 lane's Metal-home load is its Metal image, the CPU-home load its CPU image")
+                    let qc0 = metal_tower_stats()
+                    var inscope s4 <- create_gemma4a_asr_session(dec)
+                    gemma4a_transcribe(dec, encqc, s4, samples, $(seg : TranscribeSegment) {
+                        q8_cpu_toks |> push_from(seg.tokens)
+                        q8_cpu_text += seg.text
+                    }, lang)
+                    q8_off_delta = metal_tower_stats().encodes - qc0.encodes
+                }
                 let q0 = metal_tower_stats()
                 let qd0 = metal_tower_declines()?["quant_mode"] ?? 0l
                 var inscope s5 <- create_gemma4a_asr_session(dec)
@@ -4285,12 +4615,11 @@ def private g4a_tower_metal_cell(tst : T?; tag, dec_file, mmp_file : string; wan
                 }, lang)
                 q8_enc_delta = metal_tower_stats().encodes - q0.encodes
                 q8_quant_delta = (metal_tower_declines()?["quant_mode"] ?? 0l) - qd0
-                set_metal_tower(tower_was)
                 reset_gemma4a_q8()
                 delete dec
             }
             t |> success(q8_enc_delta >= 1l, "q8 lane: the GPU leg dispatched ({q8_enc_delta} encodes)")
-            t |> equal(q8_off_delta, 0l, "q8 lane: the knob-off CPU leg dispatched nothing (the route counter's control)")
+            t |> equal(q8_off_delta, 0l, "q8 lane: the CPU-home leg dispatched nothing (the route counter's control)")
             t |> equal(q8_quant_delta, 0l, "q8 lane: no quant_mode decline")
             to_log(LOG_INFO, "gemma4a mtower q8 CPU eyeball: {q8_cpu_text}\n")
             to_log(LOG_INFO, "gemma4a mtower q8 GPU eyeball: {q8_gpu_text}\n")
@@ -4341,19 +4670,16 @@ def test_canary_tower_metal(t : T?) {
             var q8_enc_delta = 0l
             var q8_off_delta = 0l
             var q8_quant_delta = 0l
-            let tower_was = metal_tower_knob()
             with_dasllama_jobque_() {
                 var dec <- load_model_(dec_path, QuantMode.q8)
                 dec.config.seq_len = min(dec.config.seq_len, 8192l)
                 set_canary_enc_q8(false)
-                set_metal_tower(true)
                 var inscope enc <- load_canary_encoder(mmp_path, false)
-                set_metal_tower(false)   // the knob-off load takes the lane's CPU image (`#tower-dev-block`): the CPU legs run it
-                var inscope encc <- load_canary_encoder(mmp_path, false)
+                var inscope encc <- cpu_flavor_value() $ { return <- load_canary_encoder(mmp_path, false) }
                 t |> success(!enc.q8 && !encc.q8, "encoder is on the exact lane")
                 t |> success(enc.gemm_f16 && !encc.gemm_f16, "the Metal image's exact GEMMs are its halfwords, the CPU image's the file's f32")
-                t |> equal(enc.dev_backend, TowerDev.metal, "the knob-on load is the Metal-flavored image")
-                t |> equal(encc.dev_backend, TowerDev.none, "the knob-off load is the CPU image")
+                t |> equal(enc.dev_backend, TowerDev.metal, "the Metal-home load is the Metal-flavored image")
+                t |> equal(encc.dev_backend, TowerDev.none, "the CPU-home load is the CPU image")
                 nlayer = enc.n_layer
                 var inscope s <- create_canary_asr_session(dec, "en")
                 var lang = ""
@@ -4361,7 +4687,6 @@ def test_canary_tower_metal(t : T?) {
                     cpu_text += seg.text
                 }, lang)
                 let s0 = metal_tower_stats()
-                set_metal_tower(true)
                 var inscope s2 <- create_canary_asr_session(dec, "en")
                 canary_transcribe(dec, enc, s2, samples, $(seg : TranscribeSegment) {
                     gpu_text += seg.text
@@ -4371,10 +4696,10 @@ def test_canary_tower_metal(t : T?) {
                 blk_delta = s1.blocks - s0.blocks
                 var inscope stc = CanaryState()
                 var inscope stg = CanaryState()
-                set_metal_tower(false)
-                canary_log_mel(encc, samples, stc)
-                canary_encode(encc, stc)
-                set_metal_tower(true)
+                with_cpu_home_() {
+                    canary_log_mel(encc, samples, stc)
+                    canary_encode(encc, stc)
+                }
                 canary_log_mel(enc, samples, stg)
                 let e0 = metal_tower_stats()
                 canary_encode(enc, stg)
@@ -4388,22 +4713,21 @@ def test_canary_tower_metal(t : T?) {
                 }
                 canary_encode(enc, stg)
                 poison_rel_l2 = rel_l2(stg.out, stc.out)
-                // the q8 lane the same way: the knob-on load the Metal image off its q8 slab, the knob-off load the CPU q8 chain
+                // the q8 lane the same way: the Metal-home load the Metal image off its q8 slab, the CPU-home load the CPU q8 chain
                 set_canary_enc_q8(true)
-                set_metal_tower(true)
                 var inscope encq <- load_canary_encoder(mmp_path, true)
-                set_metal_tower(false)
-                var inscope encqc <- load_canary_encoder(mmp_path, true)
-                t |> success(encq.q8 && encqc.q8 && encq.dev_backend == TowerDev.metal && encqc.dev_backend == TowerDev.none,
-                    "the q8 lane's knob-on load is its Metal image, the knob-off load its CPU image")
-                let qc0 = metal_tower_stats()
-                var inscope s3 <- create_canary_asr_session(dec, "en")
-                canary_transcribe(dec, encqc, s3, samples, $(seg : TranscribeSegment) {
-                    q8_cpu_toks |> push_from(seg.tokens)
-                    q8_cpu_text += seg.text
-                }, lang)
-                q8_off_delta = metal_tower_stats().encodes - qc0.encodes
-                set_metal_tower(true)
+                with_cpu_home_() {
+                    var inscope encqc <- load_canary_encoder(mmp_path, true)
+                    t |> success(encq.q8 && encqc.q8 && encq.dev_backend == TowerDev.metal && encqc.dev_backend == TowerDev.none,
+                        "the q8 lane's Metal-home load is its Metal image, the CPU-home load its CPU image")
+                    let qc0 = metal_tower_stats()
+                    var inscope s3 <- create_canary_asr_session(dec, "en")
+                    canary_transcribe(dec, encqc, s3, samples, $(seg : TranscribeSegment) {
+                        q8_cpu_toks |> push_from(seg.tokens)
+                        q8_cpu_text += seg.text
+                    }, lang)
+                    q8_off_delta = metal_tower_stats().encodes - qc0.encodes
+                }
                 let q0 = metal_tower_stats()
                 let qd0 = metal_tower_declines()?["quant_mode"] ?? 0l
                 var inscope s4 <- create_canary_asr_session(dec, "en")
@@ -4413,12 +4737,11 @@ def test_canary_tower_metal(t : T?) {
                 }, lang)
                 q8_enc_delta = metal_tower_stats().encodes - q0.encodes
                 q8_quant_delta = (metal_tower_declines()?["quant_mode"] ?? 0l) - qd0
-                set_metal_tower(tower_was)
                 reset_canary_enc_q8()
                 delete dec
             }
             t |> success(q8_enc_delta >= 1l, "q8 lane: the GPU leg dispatched ({q8_enc_delta} encodes)")
-            t |> equal(q8_off_delta, 0l, "q8 lane: the knob-off CPU leg dispatched nothing (the route counter's control)")
+            t |> equal(q8_off_delta, 0l, "q8 lane: the CPU-home leg dispatched nothing (the route counter's control)")
             t |> equal(q8_quant_delta, 0l, "q8 lane: no quant_mode decline")
             to_log(LOG_INFO, "canary mtower q8 CPU eyeball: {q8_cpu_text}\n")
             to_log(LOG_INFO, "canary mtower q8 GPU eyeball: {q8_gpu_text}\n")
@@ -4442,7 +4765,7 @@ def test_canary_tower_metal(t : T?) {
     }
 }
 
-// The qwen3a tower on the GPU (arm `mtower`), each lane whole on each side: the knob-off load's CPU image against the knob-on
+// The qwen3a tower on the GPU (arm `mtower`), each lane whole on each side: the CPU-home load's CPU image against the Metal-home
 // load's Metal image - the exact lane's f16 image beside the CPU's f32 one, then the q8 lane, the serving default, on both -
 // transcript equality, the blocks counter from the tower's own n_layer, the front and the projector counted on the device, the
 // exact lane's window-0 encode element-level, the halfword counter on the exact lane alone.
@@ -4480,19 +4803,17 @@ def private q3a_metal_lane_cell(t : T?; dec_path, mmp_path : string; samples : a
         var enc_rel_l2 = 0.0
         var d = (enc = 0l, blk = 0l, conv = 0l, tail = 0l, f16 = 0l)
         with_dasllama_jobque_() {
-            with_gpu_knobs() {
+            {
                 var dec <- load_model_(dec_path, QuantMode.q8)
                 dec.config.seq_len = min(dec.config.seq_len, 8192l)
                 set_qwen3a_q8(q8)
-                set_metal_tower(true)
                 var inscope tw <- load_qwen3a_tower(mmp_path)
-                set_metal_tower(false)   // the knob-off load takes the lane's CPU image (`#tower-dev-block`): the CPU legs run it
-                var inscope twc <- load_qwen3a_tower(mmp_path)
+                var inscope twc <- cpu_flavor_value() $ { return <- load_qwen3a_tower(mmp_path) }
                 reset_qwen3a_q8()
                 t |> success(tw.core.q8 == q8 && tw.cq8 == q8 && twc.core.q8 == q8, "{tag}: both images on the lane")
                 t |> success(tw.core.gemm_f16 == !q8 && tw.cf16 == !q8 && !twc.core.gemm_f16, "{tag}: the Metal image's exact lane is its f16 one, the CPU image's its f32 planes")
-                t |> equal(tw.core.dev_backend, TowerDev.metal, "{tag}: the knob-on load is the Metal-flavored image")
-                t |> equal(twc.core.dev_backend, TowerDev.none, "{tag}: the knob-off load is the CPU image")
+                t |> equal(tw.core.dev_backend, TowerDev.metal, "{tag}: the Metal-home load is the Metal-flavored image")
+                t |> equal(twc.core.dev_backend, TowerDev.none, "{tag}: the CPU-home load is the CPU image")
                 nlayer = tw.core.n_layer
                 var inscope s <- create_qwen3a_asr_session(dec, twc, "auto", false)
                 qwen3a_transcribe(dec, twc, s, "", samples, $(seg : TranscribeSegment) {
@@ -4501,7 +4822,6 @@ def private q3a_metal_lane_cell(t : T?; dec_path, mmp_path : string; samples : a
                 let s0 = metal_tower_stats()
                 let tl0 = metal_tower_tail_encodes()
                 let f0 = metal_tower_f16_encodes()
-                set_metal_tower(true)
                 var inscope s2 <- create_qwen3a_asr_session(dec, tw, "auto", false)
                 qwen3a_transcribe(dec, tw, s2, "", samples, $(seg : TranscribeSegment) {
                     gpu_text += seg.text
@@ -4515,10 +4835,10 @@ def private q3a_metal_lane_cell(t : T?; dec_path, mmp_path : string; samples : a
                     var inscope egpu <- make_encoder_state(tw.core)
                     var inscope c1 = Qwen3aConvState()
                     var inscope c2 = Qwen3aConvState()
-                    set_metal_tower(false)
-                    var inscope w1 <- qwen3a_mel_window(mel, 0l)
-                    qwen3a_encode(twc, ecpu, c1, w1)
-                    set_metal_tower(true)
+                    with_cpu_home_() {
+                        var inscope w1 <- qwen3a_mel_window(mel, 0l)
+                        qwen3a_encode(twc, ecpu, c1, w1)
+                    }
                     var inscope w2 <- qwen3a_mel_window(mel, 0l)
                     qwen3a_encode(tw, egpu, c2, w2)
                     enc_rel_l2 = rel_l2(egpu.out, ecpu.out)
@@ -4543,42 +4863,6 @@ def private q3a_metal_lane_cell(t : T?; dec_path, mmp_path : string; samples : a
         t |> success(!empty(gpu_text), "{tag}: non-empty transcript")
         // a legitimate near-tie flip means converting this cell to forced-feed, not loosening the compare
         t |> equal(cpu_text, gpu_text, "{tag}: transcript equality CPU vs GPU")
-    }
-}
-
-[test(description = "The canary decoder's opt-in fp32 image, cold-built and warm-mapped, emits the off-rail fp32 GGUF load's 16 greedy tokens exactly")]
-def test_fp32_decoder_image_roundtrip(t : T?) {
-    own_load("writes a `.dlim` image beside the file: the fp32 image, reloaded")
-    t |> run("canary decoder fp32: gguf load vs mapped image, token-for-token") @(t : T?) {
-        if (!family_on(t, "canary") || !arm_on(t, "canary-dec")) return
-        let path = path_join(models_dir(), "canary-qwen-2.5b-decoder-f16.gguf")
-        return if (!image_rail_on(t) || !jit_model_available(t, path))
-        // the fp32 rail is opt-in (image_fp32) — the parity-pinned ASR decoders' lane
-        let img = image_path_for(path, "", "fp32")
-        remove(img)
-        // off-rail truth: both cached loads are image-backed, so they cannot check each other
-        var g <- load_model_(path, QuantMode.fp32)
-        g.config.seq_len = min(g.config.seq_len, 2048l)
-        var prompt <- encode(g, "Once upon a time")
-        var ga <- greedy_gen(g, prompt, 16)
-        delete g
-        var a <- load_model_cached(path, QuantMode.fp32, planar_only = true, image_fp32 = true)
-        t |> success(a.image_map != null, "cold load serves the image it built")
-        t |> success(stat(img).is_valid, "cold load saved an image")
-        a.config.seq_len = min(a.config.seq_len, 2048l)
-        var gcold <- greedy_gen(a, prompt, 16)
-        t |> success(!empty(ga) && count_mismatch(ga, gcold) == 0l, "gguf vs cold-built image tokens")
-        delete gcold
-        delete a
-        var b <- load_model_cached(path, QuantMode.fp32, planar_only = true, image_fp32 = true)
-        t |> success(b.image_map != null, "warm load is image-backed")
-        b.config.seq_len = min(b.config.seq_len, 2048l)
-        var gb <- greedy_gen(b, prompt, 16)
-        t |> success(!empty(ga) && count_mismatch(ga, gb) == 0l, "gguf vs image tokens")
-        delete b
-        delete ga
-        delete gb
-        delete prompt
     }
 }
 
@@ -4667,20 +4951,37 @@ def test_dlim_flavor_lanes(t : T?) {
 
 // Model-free: the k6 scale-plane GPU split at 27B scale — a ~1.8B-weight q6 region is a strip
 // past the 64 MB max_unreserved_size guard, so the staging copy must reserve, not bare-resize.
-// Split layout owner: metal_blob_scale_plane in dasllama_layout.das.
-[test(description = "Only lattice member spellings plus s name split scale planes, a 72 MB k6 strip past the unreserved-size guard splits into sub-scale and d strips in place, and k3/k6 lead with the 16-byte strip while other formats lead with d, a poison byte moving only its tail")]
+[test(description = "A streamed job's scale rows landed at their superblock of a Metal-form plane equal the whole plane's form - the k4 strip, the k6 and k2 split - kept formats decline the landing, a 72 MB k6 strip past the unreserved-size guard splits into sub-scale and d strips in place, and k3/k6 lead with the 16-byte strip while other formats lead with d, a poison byte moving only its tail")]
 def test_k6_scale_split_sizing(t : T?) {
-    t |> run("a scale-plane name is a lattice format's member spelling plus s, and nothing else") @(t : T?) {
+    t |> run("two jobs' rows landed at their superblocks build the plane's whole Metal form; kept formats decline") @(t : T?) {
         if (!arm_on(t, "mechanics")) {
             return
         }
-        var m = Model()
-        t |> success(metal_blob_scale_plane(m, "k4s") && metal_blob_scale_plane(m, "iq2xxss"), "k4s and iq2xxss name lattice scale planes")
-        t |> success(!metal_blob_scale_plane(m, "k6"), "no s suffix")
-        t |> success(!metal_blob_scale_plane(m, "zzs"), "no such format")
-        t |> success(!metal_blob_scale_plane(m, "q8s"), "q8 is off the lattice")
-        t |> success(!metal_blob_scale_plane(m, "q40s") && !metal_blob_scale_plane(m, "iq4nls") && !metal_blob_scale_plane(m, "nv4s"),
-            "q40, iq4nl and nv4 carry no split scale plane")
+        let nsb = 5l
+        for (f in [KqFmt.k4, KqFmt.k6, KqFmt.k2]) {
+            let ssb = kq_ssb(f)
+            var inscope src <- split_scale_src(ssb, nsb)
+            var inscope whole := src
+            metal_kq_scale_form(f, whole)
+            var inscope plane : array<uint8>
+            plane |> resize(metal_kq_scale_form_bytes(f, nsb * ssb))
+            unsafe {
+                let ok0 = metal_kq_scale_land(f, addr<uint8 const?>(src[0]), 2l, 0l, plane)
+                let ok1 = metal_kq_scale_land(f, addr<uint8 const?>(src[2l * ssb]), nsb - 2l, 2l, plane)
+                t |> success(ok0 && ok1, "{f}: its Metal form moves, so the jobs land")
+            }
+            t |> equal(long_length(plane), long_length(whole), "{f}: the plane is sized at the whole form")
+            var moved = 0l
+            for (i in range64(min(long_length(plane), long_length(whole)))) {
+                moved += plane[i] == whole[i] ? 0l : 1l
+            }
+            t |> equal(moved, 0l, "{f}: the landed jobs are the whole plane's form byte for byte")
+        }
+        var inscope kept : array<uint8>
+        kept |> resize(64)
+        for (f in [KqFmt.q40, KqFmt.iq4nl, KqFmt.nv4]) {
+            t |> success(!metal_kq_scale_land(f, unsafe(addr<uint8 const?>(kept[0])), 1l, 0l, kept), "{f}: a kept plane declines the landing")
+        }
     }
     t |> run("k6 scale split at 27B-scale strip clears max_unreserved_size") @(t : T?) {
         if (!arm_on(t, "mechanics")) {
@@ -4694,7 +4995,7 @@ def test_k6_scale_split_sizing(t : T?) {
             m.kq[k6].s[i] = uint8(100l + i)
             m.kq[k6].s[(nsb - 1l) * K6_SSB + i] = uint8(200l + i)
         }
-        t |> success(metal_blob_scale_plane(m, "k6s"), "k6s is a kq scale plane")
+        metal_kq_scale_form(KqFmt.k6, m.kq[k6].s)
         t |> equal(long_length(m.kq[k6].s), nsb * K6_SSB, "split form keeps the byte count")
         t |> equal(int(m.kq[k6].s[0]), 100, "sb0 sub-scales lead the strip")
         t |> equal(int(m.kq[k6].s[15l]), 115, "sb0 sub-scale 15 in place")
@@ -4750,53 +5051,6 @@ def test_k6_scale_split_sizing(t : T?) {
     }
 }
 
-// Model-free: the streamed save transforms each kq scale plane in place as its turn comes, and a
-// writer that dies mid-walk hands the carrier - planes already converted - to the in-memory
-// streamer, which walks it again. The per-carrier memo is what makes that second walk correct.
-[test(description = "`blob_stream_scale_plane` called twice on one carrier leaves the k6 scale plane byte-equal to a single split, while a hand-doubled split shreds it - proving the per-carrier memo, not the transform, keeps it once")]
-def test_blob_stream_scale_plane_once(t : T?) {
-    t |> run("the streamed blob build converts a named scale plane at most once per carrier") @(tt : T?) {
-        if (!arm_on(tt, "mechanics")) {
-            return
-        }
-        let nsb = 3l
-        var src <- split_scale_src(K6_SSB, nsb)
-        var once : array<uint8>
-        kq_split_scale_plane(KqFmt.k6, unsafe(addr<uint8 const?>(src[0])), nsb, once)
-        var m = Model()
-        let k6 = int(KqFmt.k6)
-        m.kq[k6].s <- split_scale_src(K6_SSB, nsb)
-        tt |> success(blob_scale_plane_pending(m, "k6s"), "the plane is owed its device form before the walk")
-        tt |> success(!blob_scale_plane_pending(m, "q8s"), "a plane off the blob set is owed none")
-        tt |> success(blob_stream_scale_plane(m, "k6s"), "the first walk converts the plane")
-        tt |> success(!blob_scale_plane_pending(m, "k6s"), "and the plane is owed nothing after it")
-        tt |> success(blob_stream_scale_plane(m, "k6s"), "the second walk answers for a plane already converted")
-        tt |> equal(long_length(m.kq[k6].s), long_length(once), "the plane keeps its device-form size")
-        var moved = 0l
-        for (i in range64(min(long_length(m.kq[k6].s), long_length(once)))) {
-            if (m.kq[k6].s[i] != once[i]) {
-                moved++
-            }
-        }
-        tt |> equal(moved, 0l, "and every byte is the once-transformed form")
-        // the must-red control: the split is NOT a no-op on its own output, so the equality above
-        // is the memo's doing and not an accident of the transform
-        var twice : array<uint8>
-        kq_split_scale_plane(KqFmt.k6, unsafe(addr<uint8 const?>(once[0])), long_length(once) / K6_SSB, twice)
-        var differs = 0l
-        for (i in range64(min(long_length(twice), long_length(once)))) {
-            if (twice[i] != once[i]) {
-                differs++
-            }
-        }
-        tt |> success(differs > 0l, "a hand-doubled transform shreds the plane - the memo is load-bearing")
-        delete src
-        delete once
-        delete twice
-        delete m
-    }
-}
-
 //! one scale plane's source superblocks, every byte naming its own (superblock, offset) pair
 def private split_scale_src(ssb, nsb : int64) : array<uint8> {
     var @exact_size s : array<uint8>
@@ -4849,89 +5103,6 @@ struct FpRowsPlus {
     rows : array<FpPairPlus>
 }
 
-// the dev-W bake tables: devw_bake_tables fills the four site tables from the job list, and it
-// is the WHOLE bake set each time - a second call on the same carrier must not append to the
-// first. Model-free: the tables are pure taxonomy over a job list, no plane bytes are read.
-[test(description = "`devw_bake_tables` rebuilds rather than appends its four site tables, keys q8 sites by mblob byte offset and kq by elem woff, skips routed _exps slices but bakes the shared expert, and bakes split-scale panels only on whole superblocks and 64-row lattices"), arch(at="../ARCHITECTURE_IMAGE_GPU_PLANES.md#image-devw-plane")]
-def test_devw_bake_tables(t : T?) {
-    t |> run("the bake tables are rebuilt, not appended, and key by format") @(tt : T?) {
-        if (!arm_on(tt, "mechanics")) {
-            return
-        }
-        var m = Model()
-        m.quant = QuantMode.q8
-        m.metal_blob = true   // q8 then streams as the one mblob plane, which the bake covers
-        var jobs <- [ FillJob(name = "blk.0.attn_q.weight", woff = 64l, n = 256l, src_off = 0l, fmt = KqFmt.q8),
-                      FillJob(name = "blk.0.ffn_up.weight", woff = 512l, n = 512l, src_off = 0l, fmt = KqFmt.k4) ]
-        let bytes = devw_bake_tables(m, jobs)
-        tt |> equal(bytes, (256l + 512l) * 2l, "panel bytes = the f16 element total")
-        tt |> equal(long_length(m.devwf16_key), 2l, "both sites landed")
-        // the key is what the prefill's resident lookup recomputes: q8 = the site's mblob BYTE
-        // offset, kq = the site's ELEM woff
-        tt |> equal(m.devwf16_key[0], (64l / Q8_BLOCK_ELEMS) * (Q8_QPB + Q8_SPB), "q8 key is a byte offset")
-        tt |> equal(m.devwf16_key[1], 512l, "kq key is the elem woff")
-        tt |> equal(m.devwf16_fmt[0], 0, "q8 sites stamp fmt 0")
-        tt |> equal(m.devwf16_fmt[1], kq_stream_code(KqFmt.k4), "kq sites stamp their stream code")
-        tt |> equal(m.devwf16_off[0], 0l, "the first panel opens the plane")
-        tt |> equal(m.devwf16_off[1], 256l, "the second follows it")
-        let again = devw_bake_tables(m, jobs)
-        tt |> equal(again, bytes, "a second call reports the same panel bytes")
-        tt |> equal(long_length(m.devwf16_key), 2l, "and does not double the key table")
-        tt |> equal(long_length(m.devwf16_fmt), 2l, "nor the fmt table")
-        tt |> equal(long_length(m.devwf16_off), 2l, "nor the offset table")
-        tt |> equal(long_length(m.devwf16_n), 2l, "nor the length table")
-        // an expert stack's slice (the per-expert fused gate/up split, or a whole down stack) has no
-        // dev-W reader: the routed block reads the quantized planes, so the bake leaves it out. The
-        // routed block's SHARED expert reaches dev-W through enc_gemm_mm like any dense site: the
-        // exclusion matches "_exps.weight" and not "_shexp.weight", so the shared expert still bakes
-        var routed <- [ FillJob(name = "blk.0.attn_q.weight", woff = 64l, n = 256l, src_off = 0l, fmt = KqFmt.q8),
-                        FillJob(name = "blk.0.ffn_gate_shexp.weight", woff = 512l, n = 128l, src_off = 0l, fmt = KqFmt.q8),
-                        FillJob(name = "blk.0.ffn_gate_up_exps.weight", woff = 1024l, n = 256l, src_off = 0l, fmt = KqFmt.q8),
-                        FillJob(name = "blk.0.ffn_down_exps.weight", woff = 2048l, n = 512l, src_off = 0l, fmt = KqFmt.k4) ]
-        tt |> equal(devw_bake_tables(m, routed), (256l + 128l) * 2l, "the expert slices bake nothing - the dense site and the shared expert do")
-        tt |> equal(long_length(m.devwf16_key), 2l, "two sites in the key table")
-        // and the control that the suffix is doing the work: mis-spell it and the same row bakes
-        var misspelt <- [ FillJob(name = "blk.0.ffn_gate_up_exps.weights", woff = 1024l, n = 256l, src_off = 0l, fmt = KqFmt.q8) ]
-        tt |> equal(devw_bake_tables(m, misspelt), 256l * 2l, "a mis-spelt suffix bakes - the refusal reads the suffix, not the word 'exps'")
-        tt |> equal(long_length(m.devwf16_key), 1l, "the mis-spelt row is the one site")
-        delete misspelt
-        delete routed
-        delete jobs
-        delete m
-    }
-    t |> run("a split-scale panel bakes only at a whole-superblock row width and a row count on the 64 lattice") @(tt : T?) {
-        if (!arm_on(tt, "mechanics")) {
-            return
-        }
-        var m = Model()
-        m.quant = QuantMode.q8
-        m.metal_blob = true
-        // iq4xs streams as its own split scale pair, so its bake runs through the registered
-        // split-scale mirror - and that mirror refuses a panel it cannot walk. One refusal aborts
-        // the whole image save, so a site the mirror would refuse is never covered.
-        var whole <- [ FillJob(name = "blk.0.ffn_down.weight", woff = 0l, n = 256l * 64l, src_off = 0l, fmt = KqFmt.iq4xs, kdim = 256l) ]
-        var odd_width <- [ FillJob(name = "blk.0.ffn_down.weight", woff = 0l, n = 384l * 64l, src_off = 0l, fmt = KqFmt.iq4xs, kdim = 384l) ]
-        var odd_rows <- [ FillJob(name = "blk.0.ffn_down.weight", woff = 0l, n = 256l * 32l, src_off = 0l, fmt = KqFmt.iq4xs, kdim = 256l) ]
-        static_if (typeinfo builtin_module_exists(das_metal)) {
-            tt |> equal(devw_bake_tables(m, whole), 256l * 64l * 2l, "256 wide x 64 rows: whole superblocks on the 64 lattice, baked")
-            tt |> equal(long_length(m.devwf16_key), 1l, "the admitted panel is the one site")
-            tt |> equal(devw_bake_tables(m, odd_width), 0l, "384 wide: not a whole superblock, refused")
-            tt |> equal(long_length(m.devwf16_key), 0l, "and the tables rebuild empty - never left carrying the admitted panel")
-            tt |> equal(devw_bake_tables(m, odd_rows), 0l, "32 rows: off the 64 lattice, refused")
-        } else {
-            // the mirror is the Metal prefill module's [init]; with no module there is no mirror,
-            // and the cover predicate refuses every split-scale panel whatever its shape
-            tt |> equal(devw_bake_tables(m, whole), 0l, "no split-scale mirror registered: a whole-superblock panel is refused too")
-            tt |> equal(devw_bake_tables(m, odd_width), 0l, "and so is an odd width")
-            tt |> equal(devw_bake_tables(m, odd_rows), 0l, "and an odd row count")
-        }
-        delete whole
-        delete odd_width
-        delete odd_rows
-        delete m
-    }
-}
-
 [test(description = "`layout_fingerprint` is deterministic per type and moves on field reorder, retype, add, nesting and array element shape, the Model closure fingerprints nonzero with its description written once, and a flipped fingerprint byte at header offset 48 declines the image load")]
 def test_layout_fingerprint(t : T?) {
     t |> run("the fingerprint moves on any field-shape change and holds on none") @(t : T?) {
@@ -4982,6 +5153,134 @@ def test_layout_fingerprint(t : T?) {
         delete m
         delete p
         remove(path)
+    }
+}
+
+//! the drafter's plane record as it stood with its alignment gaps undeclared: the control the byte check must see
+struct PadW {
+    fmt : KqFmt
+    off : int64
+    scale : float
+}
+
+//! `v`'s fields copied into `dst` at their offsets from `base`, nested records field by field
+def private put_fields(dst : uint8?; base : uint8?; var v : auto(VT)&) {
+    apply(v) $ [unused_argument(name)] (name : string; var f) {
+        static_if (typeinfo is_struct(f)) {
+            put_fields(dst, base, f)
+        } else {
+            static_if (typeinfo is_dim(f)) {
+                static_if (typeinfo is_struct(f[0])) {
+                    for (e in f) {
+                        put_fields(dst, base, e)
+                    }
+                } else {
+                    put_bytes(dst, base, f)
+                }
+            } else {
+                put_bytes(dst, base, f)
+            }
+        }
+    }
+}
+
+//! `f`'s bytes copied into `dst` at its offset from `base`
+def private put_bytes(dst : uint8?; base : uint8?; var f : auto(FT)&) {
+    unsafe {
+        let at = intptr(addr(f)) - intptr(base)
+        memcpy(dst + at, addr(f), typeinfo sizeof(f))
+    }
+}
+
+//! the bytes `rec`'s fields write over memory filled with `fill`: a byte no field covers keeps the fill
+def private fieldwise_bytes(var rec : auto(TT); fill : uint8) : array<uint8> {
+    var out : array<uint8>
+    out |> resize(typeinfo sizeof(type<TT>))
+    unsafe {
+        memset8(addr(out[0]), fill, typeinfo sizeof(type<TT>))
+        put_fields(addr(out[0]), addr<uint8?>(rec), rec)
+    }
+    return <- out
+}
+
+//! the bytes a plane write copies of `rec`
+def private stored_bytes(var rec : auto(TT)) : array<uint8> {
+    var out : array<uint8>
+    out |> resize(typeinfo sizeof(type<TT>))
+    unsafe {
+        memcpy(addr(out[0]), addr(rec), typeinfo sizeof(type<TT>))
+    }
+    return <- out
+}
+
+def private bytes_differ(a, b : array<uint8>) : int => length([for (x, y in a, b); x; where x != y])
+
+//! the stack below the caller written with `v`: what a record built next finds in its temporaries
+def private stain_stack(v : uint8) : int {
+    var junk : uint8[16384]
+    for (i in range(16384)) {
+        junk[i] = v
+    }
+    var sum = 0
+    for (b in junk) {
+        sum += int(b)
+    }
+    return sum
+}
+
+//! the drafter's plane records as its mint builds them, over a stack written with `v` first
+def private dflash_records(v : uint8) : array<uint8> {
+    let s = stain_stack(v)
+    var ws <- [for (i in range(4)); DflashW(fmt = KqFmt.k4, off = int64(i + s % 2) * 4096l, scale = 0.25)]
+    var out : array<uint8>
+    out |> resize(length(ws) * typeinfo sizeof(type<DflashW>))
+    unsafe {
+        memcpy(addr(out[0]), addr(ws[0]), length(out))
+    }
+    delete ws
+    return <- out
+}
+
+//! a gemma4a layer record as its mint builds one, a clamp set as the file's sidecar sets it
+def private g4a_record() : G4aLayer {
+    let lo = G4aLayer(q = 4096l, c_q = Clamp(imin = -2.0, imax = 2.0, omin = -3.0, omax = 3.0, active = true))
+    return lo
+}
+
+//! every byte of `rec` is a field's: the fill under it never shows, and the stored bytes are the fields' alone
+def private record_fully_declared(t : T?; var rec : auto(TT); what : string) {
+    var a <- fieldwise_bytes(rec, 0xA5u8)
+    var b <- fieldwise_bytes(rec, 0x5Au8)
+    var s <- stored_bytes(rec)
+    t |> equal(bytes_differ(a, b), 0, "{what}: every byte is a declared field's")
+    t |> equal(bytes_differ(s, a), 0, "{what}: the stored record holds its fields' bytes, nothing a temporary held")
+    delete a
+    delete b
+    delete s
+}
+
+[test(description = "A record an image stores as its bytes - the drafter's `DflashW` planes, the gemma4a `G4aLayer` plane and its `Clamp`s, the canary layer offsets, the Vulkan plan entries - declares every byte, so the same input mints the same bytes whatever memory held: written field by field over two fills and built after two stack fills, the bytes agree, and the drafter record's undeclared-gap shape shows its eleven gap bytes")]
+def test_image_records_fully_declared(t : T?) {
+    t |> run("every byte of an image plane record is a declared field") @(t : T?) {
+        if (!arm_on(t, "mechanics")) {
+            return
+        }
+        record_fully_declared(t, DflashW(fmt = KqFmt.nv4, off = 256l, scale = 0.5), "DflashW")
+        record_fully_declared(t, Clamp(imin = -1.0, imax = 1.0, omin = -2.0, omax = 2.0, active = true), "Clamp")
+        record_fully_declared(t, g4a_record(), "G4aLayer")
+        record_fully_declared(t, CanaryLayerOffs(), "CanaryLayerOffs")
+        record_fully_declared(t, VkPlanEntry(), "VkPlanEntry")
+        var x <- dflash_records(0xA5u8)
+        var y <- dflash_records(0x5Au8)
+        t |> equal(bytes_differ(x, y), 0, "the drafter's records built after two different stack fills store the same bytes")
+        delete x
+        delete y
+        var pw = PadW(fmt = KqFmt.nv4, off = 256l, scale = 0.5)
+        var a <- fieldwise_bytes(pw, 0xA5u8)
+        var b <- fieldwise_bytes(pw, 0x5Au8)
+        t |> equal(bytes_differ(a, b), 11, "the control: the undeclared-gap shape leaves its 7 + 4 gap bytes to whatever memory held")
+        delete a
+        delete b
     }
 }
 

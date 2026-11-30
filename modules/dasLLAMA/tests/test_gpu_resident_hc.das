@@ -234,13 +234,17 @@ def private hc_mtp_draft_cell(t : T?; tr : Model) {
     t |> equal(moe_gpu_resident_drafts(), drafts0 + 1l, "the resident head drafted on the chain")
     t |> equal(s.mtp_h_pos1, 0l, "the draft's carry is the head's own: its watermark stays 0")
     let pick = moe_gpu_resident_draft_pick()
-    let seat = unset_rdec_draft()
-    moe_pick_tape(MoePickTape.replay)
-    var cpu <- draft_from(tr, s, DRAFT_TOKEN, row, h0)
-    let tape = moe_pick_tape_stats()
-    moe_pick_tape(MoePickTape.off)
-    var one_row_back <- draft_from(tr, s, prompt[row], row - 1l, h0)
-    reinstall_rdec_draft(seat)
+    var cpu, one_row_back : Draft
+    var tape = moe_pick_tape_stats()
+    with_rdec_draft_unset() {
+        moe_pick_tape(MoePickTape.replay)
+        delete cpu
+        cpu <- draft_from(tr, s, DRAFT_TOKEN, row, h0)
+        tape = moe_pick_tape_stats()
+        moe_pick_tape(MoePickTape.off)
+        delete one_row_back
+        one_row_back <- draft_from(tr, s, prompt[row], row - 1l, h0)
+    }
     t |> equal(moe_gpu_resident_drafts(), drafts0 + 1l, "the unset seat left both CPU drafts to forward_mtp")
     served_every_call(t)
     let ag = argmax_of(gpu.logits)

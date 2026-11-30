@@ -228,7 +228,7 @@ def test_gpu_resident_gemma4_prefill_vs_decode(t : T?) {
     if (arm_on(t, cuda ? "cuda-g4k" : "g4x")) {
         gaps |> push(300l)
     }
-    var forms <- [cpu_cells_form(backend = g_env_engine.pin_backend, kq_native = KqNative.off)]
+    var forms <- [cut_parity_form()]
     if (!empty(gaps)) {
         forms |> push(device_form())
     }
@@ -242,17 +242,23 @@ def test_gpu_resident_gemma4_prefill_vs_decode(t : T?) {
     }
     var r : G4DenseRows
     var ran = false
+    var dev_ran = false
     with_cuda_mmq_winners() {
         ran = with_cpu_and_gpu_model(t, "llm", "gemma-4-12B-12L-Q4_K_M-local.gguf", GEMMA_RIG_CTX, forms) $(var m, form) {
+            dev_ran ||= on_device_home(form)
             if (form.metal_image) {
                 mtp_verify_metal(t, m, form, verify)
+                return
             } elif (form.on_metal) {
                 coverage_zoo_metal(t, m, form, cov_zoo_c11_gemma4_12b())
-            } elif (form.kq_native == KqNative.off) {
+                return
+            }
+            if (on_cut_parity_form(form)) {
                 with_ctx_cut(m, PARITY_CUT_CTX) {
                     parity_gemma4_12b_cut_cell(t, m)
                 }
-            } else {
+            }
+            if (reference_spares(form, cut_parity_form(), forms, dev_ran)) {
                 g4dense_rows(r, m, form, array<int64>(), gaps)
             }
         }

@@ -178,8 +178,7 @@ def private wd_served(t : T?; name : string; r : WidenedRun) {
 //! over an input linear of halves, and no count over the model of floats. Skips where no GPU device serves the TTS seats.
 def tts_widened_counts_case(t : T?) {
     with_dasllama_jobque_() {
-        with_gpu_knobs() {
-            set_serving_gpu_tower(true, TowerFamily.tts)
+        {
             let dev = serving_tower_dev(TowerFamily.tts)
             if (dev == TowerDev.none || !serving_tower_device_up(TowerFamily.tts)) {
                 t |> skip("no GPU device serves the TTS seats on this box")

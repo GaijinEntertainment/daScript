@@ -239,7 +239,7 @@ def private g4moe_k_forms(var r : G4MoeKRows) : array<ModelForm> {
             "the Vulkan driver's")
     }
     forms |> push(device_form(regions = 3l, split_forms = true, ctx = REGIONS_RIG_CTX))
-    forms |> push(cpu_cells_form(backend = g_env_engine.pin_backend, kq_native = KqNative.off))
+    forms |> push(cut_parity_form())
     return <- forms
 }
 
@@ -261,18 +261,21 @@ def test_gpu_resident_gemma4_26b_k_cut(t : T?) {
         forms |> push(metal_form(image = true, ctx = METAL_MTP_CELLS_CTX))
     }
     var ran = false
+    var dev_ran = false
     with_cuda_mmq_winners() {
         ran = with_cpu_and_gpu_model(t, "llm", "gemma-4-26B-A4B-6L-Q4_K_M-local.gguf", GEMMA_RIG_CTX, forms) $(var m, form) {
+            dev_ran ||= on_device_home(form)
             if (form.metal_image) {
                 mtp_verify_metal(t, m, form, verify)
                 return
             }
-            return if (moe_row_cells(t, m, form, row, kept))
-            if (form.kq_native == KqNative.off) {
+            if (on_cut_parity_form(form)) {
                 with_ctx_cut(m, PARITY_CUT_CTX) {
                     parity_gemma4_26b_cut_cell(t, m)
                 }
-            } else {
+            }
+            return if (moe_row_cells(t, m, form, row, kept))
+            if (reference_spares(form, cut_parity_form(), forms, dev_ran)) {
                 g4moe_k_rows(t, r, m, form, format)
             }
         }

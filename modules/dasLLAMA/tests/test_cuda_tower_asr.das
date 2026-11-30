@@ -18,6 +18,9 @@ require dasllama/dasllama_lint public
 require dasllama/dasllama_cuda_classes
 require dasllama/dasllama_cuda_classes_asr
 require dasllama/dasllama_cuda_classes_dflash
+require dasllama/dasllama_cuda_dflash   // df_walk_why: the attach's walk refusal
+require dasllama/dasllama_dflash   // DflashDrafter, DflashW: the refusal cell's synthetic selector
+require strings   // find: the refusal cell's words
 require _cuda_cell
 require _discrete_cells
 
@@ -93,6 +96,24 @@ def test_cud_dflash_walk(t0 : T?) {
         with_cu_planes() $(var cp) {
             df_walk_case(t, cp)
         }
+    }
+}
+
+[test(description = "A selector drafter whose codebook carries a per-tensor scale, or whose rank passes the walk's staged row, has no device walk on the CUDA home and its attach is refused naming why, while the same drafter with unscaled NVFP4 codebooks on the block lattice walks on the device")]
+def test_cud_dflash_walk_refusals(t0 : T?) {
+    t0 |> run("the CUDA home's selector walk refuses a scaled codebook and an oversized rank by name, an unscaled NVFP4 pair walks") <| @(t : T?) {
+        return if (!cuda_up(t))
+        var dr = DflashDrafter(v2 = true, rank = KQ_SB_ELEMS, topk = 2l, sel_prev = DflashW(fmt = KqFmt.nv4, off = 0l), sel_next = DflashW(fmt = KqFmt.nv4, off = KQ_SB_ELEMS))
+        t |> equal(df_walk_why(dr), "", "control: unscaled NVFP4 codebooks on the block lattice walk on the device")
+        dr.sel_next.scale = 2.0
+        let scaled = df_walk_why(dr)
+        t |> success(find(scaled, "next-token codebook carries a per-tensor scale") >= 0, "a scaled codebook has no device walk, named: '{scaled}'")
+        dr.sel_next.scale = 0.0
+        dr.rank = 2048l
+        let wide = df_walk_why(dr)
+        t |> success(find(wide, "staged row") >= 0, "a rank past the staged row has no device walk, named: '{wide}'")
+        dr.v2 = false
+        t |> equal(df_walk_why(dr), "", "a drafter with no selector asks no walk")
     }
 }
 

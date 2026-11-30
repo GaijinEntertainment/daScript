@@ -28,7 +28,7 @@ def test_forward_end_to_end(t : T?) {
             t |> skip("stories15M.bin / tokenizer.bin not present")
             return
         }
-        var tr <- load_checkpoint(MODEL_PATH)
+        var tr <- load_checkpoint(MODEL_PATH, QuantMode.fp32)
         let c = tr.config
         var tk <- load_tokenizer(TOKENIZER_PATH, c.vocab_size)
         // BPE encoder vs llama2.c tokenization
@@ -58,10 +58,12 @@ def test_forward_q8(t : T?) {
             t |> skip("stories15M.bin / tokenizer.bin not present")
             return
         }
-        var tr <- load_checkpoint(MODEL_PATH)
+        var tr <- load_checkpoint(MODEL_PATH, QuantMode.q8)
+        if (cpu_home_mints(QuantMode.q8)) {
+            t |> success(tr.image_map != null, "the CPU home's q8 checkpoint load serves the streamed mint's image")
+        }
         let c = tr.config
         var tk <- load_tokenizer(TOKENIZER_PATH, c.vocab_size)
-        quantize_weights(tr)  // all 2D weights -> Q8_0, tr.quant = q8
         // Q8 is effectively lossless at greedy decode on stories15M: still token-for-token.
         let prev_act = get_act_vec()
         set_act_vec(false)   // token-exact oracle => bit-exact scalar act (exp4 tolerance: test_silu)
@@ -78,35 +80,6 @@ def test_forward_q8(t : T?) {
     }
 }
 
-[test(description = "With every 2-D weight of stories15M quantized to Q4_0, empty-prompt greedy decode still matches the llama2.c fp32 oracle over its 12-token prefix")]
-def test_forward_q4(t : T?) {
-    t |> run("all-weights Q4 forward matches the fp32 oracle prefix (needs stories15M.bin)") @(t : T?) {
-        return if (!jit_only(t))
-        if (!stat(MODEL_PATH).is_valid || !stat(TOKENIZER_PATH).is_valid) {
-            t |> skip("stories15M.bin / tokenizer.bin not present")
-            return
-        }
-        var tr <- load_checkpoint(MODEL_PATH)
-        let c = tr.config
-        var tk <- load_tokenizer(TOKENIZER_PATH, c.vocab_size)
-        quantize_weights_q4(tr)  // all 2D weights -> Q4_0, tr.quant = q4
-        // Q4 is lossier than Q8 — greedy diverges from fp32 around token ~19 — but the per-step
-        // loss hasn't flipped an argmax yet over the 12-token ORACLE prefix, so it still matches.
-        let prev_act = get_act_vec()
-        set_act_vec(false)   // token-exact oracle => bit-exact scalar act (exp4 tolerance: test_silu)
-        with_dasllama_jobque_() {
-            var s <- make_run_state(c)
-            let bos_only <- encode(tk, "", true, false)
-            let ids <- generate(tr, s, bos_only, length(ORACLE))
-            t |> success(ids_equal(ids, ORACLE), "Q4 empty-prompt greedy matches oracle prefix")
-            delete s
-        }
-        delete tk
-        delete tr
-        set_act_vec(prev_act)
-    }
-}
-
 [test(description = "Decode attention forced fully threaded and forced inline leaves bit-identical logits after five stories15M positions, so any difference is a race in the head loop")]
 def test_forward_threaded_decode_attention(t : T?) {
     t |> run("threaded decode attention is bit-exact vs inline (needs stories15M.bin)") @(t : T?) {
@@ -115,7 +88,7 @@ def test_forward_threaded_decode_attention(t : T?) {
             t |> skip("stories15M.bin not present")
             return
         }
-        var tr <- load_checkpoint(MODEL_PATH)
+        var tr <- load_checkpoint(MODEL_PATH, QuantMode.fp32)
         let c = tr.config
         var s_thr <- make_run_state(c)
         var s_inl <- make_run_state(c)

@@ -12,17 +12,20 @@ require dastest/testing_boost public
 require dasllama/dasllama_common
 require _override_probes   // decode_declines: the fake override's step
 require _kernel_census   // nolint:STYLE030,LINT019 - kernel_census_reset_vulkan, in the vulkan arms
+require _model_form   // own_load: the CPU-image cell loads a shell image of its own
 require dasllama/dasllama_sampling
 require dasllama/dasllama_gpu_resident
+require dasllama/dasllama_blocks   // rm_dev_serves - the formats the host reads a host layer's experts in, device layout
+require dasllama/dasllama_kqformat   // KqFmt - every member walked against rm_dev_serves
 require dasllama/dasllama_gpu_tier   // install_moe_gpu_resident_bias - the bias seat a served qwen2 needs
 require dasllama/dasllama_env   // set_pf_window_rows_pin - the ring cells' 512-row window
 require ?vulkan dasllama/dasllama_vulkan_decode   // rd_routed_slots_fit - the N-row command's slot cap, where the module exists
 require ?vulkan dasllama/dasllama_vulkan_prefill  // ple_proj_gemv_why - the window projection's tile gate, where the module exists
-require dasllama/dasllama_gpu_kernels_common  // gk_bf16_pairs - the bf16 projection's stamp pick on both homes; the DFlash2 top-k's slice arithmetic
+require dasllama/dasllama_gpu_kernels_common  // gk_half_pairs, ple_proj_hw - the halfword projections' stamp picks on every home; the DFlash2 top-k's slice arithmetic
 require dasllama/dasllama_gpu_kernels_discrete   // fa_dec_groups, fa_dec_pieces - the decode tile's dispatch arithmetic on both discrete homes
 require dasllama/dasllama_gpu_rail   // kernel_skip_parse, kernel_skip_hit: the pricing rail's skip list
 require dasllama/dasllama_gpu_knee   // vk_alt_gemv_by_vendor - the load-ahead GEMV's device rule
-require ?vulkan dasllama/dasllama_vulkan_classes   // ple_proj_bf16_hw - the resident projection's halfword pick, where the module exists
+require ?vulkan dasllama/dasllama_vulkan_classes
 require ?vulkan dasllama/dasllama_vulkan_common   // GpuState / g_gpu - the device shell ple_proj_gemv_why reads, where the module exists
 require ?vulkan vulkan/vulkan_boost   // subgroup_properties / compute_subgroup_size_pinnable - the pin cell's own reading of the device
 require ?vulkan dasllama/dasllama_vulkan_tower   // vulkan_tower_front_route - the fronts' route asked before any device is up, where the module exists
@@ -118,41 +121,8 @@ def test_resident_unserved_features(t : T?) {
         t |> equal(resident_unserved_features(c), "attention qkv bias")
         install_moe_gpu_resident_bias(@@test_upload_bias)
         t |> equal(resident_unserved_features(c), "")
-        t |> equal(attn_chain_unserved_features(c), "", "the per-op chain carries the bias through its hooks - no seat to install")
         g_rdec_upload_bias = saved_seat
         g_rdec_bias_installed = saved_installed
-    }
-}
-
-[test(description = "The per-op attention chain names interleaved rope and the output bias but serves NEOX, partial rope and the qkv bias, and names each gemma generation's attention by its exact feature list")]
-def test_attn_chain_unserved_features(t : T?) {
-    t |> run("interleaved rope is the one thing a plain config lacks; NEOX or partial rope serves") @(t : T?) {
-        var c = Config()
-        t |> equal(attn_chain_unserved_features(c), "interleaved (non-NEOX) rope")
-        c.rope_neox = true
-        t |> equal(attn_chain_unserved_features(c), "")
-        c.attn_qkv_bias = true
-        t |> equal(attn_chain_unserved_features(c), "", "the q/k/v projection bias is served (qwen2moe)")
-        c.attn_out_bias = true
-        t |> equal(attn_chain_unserved_features(c), "attention output bias")
-        var p = Config()
-        p.head_size = 256l
-        p.rope_dim = 64l
-        t |> equal(attn_chain_unserved_features(p), "")
-    }
-    t |> run("the chain names every gemma generation's attention as unserved: the sandwich norms, gemma-2's softcap, gemma-4's v-norm") @(t : T?) {
-        var g3 = Config()
-        g3.rope_neox = true
-        g3.qk_norm = true
-        g3.pre_post_norm = true
-        t |> equal(attn_chain_unserved_features(g3), "pre/post norms", "gemma-3")
-        var g2 := g3
-        g2.qk_norm = false
-        g2.attn_logit_softcap = 50.0
-        t |> equal(attn_chain_unserved_features(g2), "attention logit softcap, pre/post norms", "gemma-2")
-        var g4 := g3
-        g4.v_norm = true
-        t |> equal(attn_chain_unserved_features(g4), "v-norm, pre/post norms", "gemma-4")
     }
 }
 
@@ -173,7 +143,7 @@ def private dn_shell() : Model {
     return <- m
 }
 
-[test(description = "On a deltanet shell both the whole-model driver and the per-op chain accept q8, K-quant and per-32 recurrent planes (q20 and q10 among them) by tag and name an mx4 plane, the per-op chain also naming a layer without the triple")]
+[test(description = "On a deltanet shell the whole-model driver accepts q8, K-quant and per-32 recurrent planes (q20 and q10 among them) by tag and names an mx4 plane")]
 def test_dn_plane_format_declines(t : T?) {
     t |> run("the whole-model driver reads q8, superblock and per-32 beta/alpha planes by tag and names an mx4 one") @(t : T?) {
         var m <- dn_shell()
@@ -192,59 +162,22 @@ def test_dn_plane_format_declines(t : T?) {
         t |> success(contains(resident_layer_decline(m, 1l), "layer 1's beta/alpha planes carry a format"), "an mx4 beta plane is named: no resident GEMV or tile reads it (the control)")
         delete m
     }
-    t |> run("the per-op deltanet chain takes superblock and per-32 planes by tag and qkv/z planes of two classes; an mx4 plane and a missing triple are named") @(t : T?) {
-        var m <- dn_shell()
-        t |> equal(perop_dn_decline(m, 1l), "", "the per-op deltanet chain takes K-quant qkv/z/out planes by tag")
-        m.dngate_fmt[1] = KqFmt.q8
-        t |> equal(perop_dn_decline(m, 1l), "", "a K-quant qkv beside a q8 z rides the chain: the z plane reads its own image")
-        m.dngate_fmt[1] = KqFmt.k4
-        for (f in [KqFmt.q51, KqFmt.iq4nl32, KqFmt.q4032, KqFmt.q5032, KqFmt.q20, KqFmt.q10]) {
-            m.dnout_fmt[1] = f
-            t |> success(!contains(perop_dn_decline(m, 1l), "outside the chain"), "a {f} out plane rides the chain's per-32 GEMVs")
-        }
-        m.dnout_fmt[1] = KqFmt.mx4
-        t |> success(contains(perop_dn_decline(m, 1l), "outside the chain"), "an mx4 out plane is named (the control)")
-        t |> success(contains(perop_dn_decline(m, 0l), "no deltanet planes"), "a layer without the triple is named")
-        delete m
-    }
 }
 
-[test(description = "`perop_dense_ffn_decline` admits a per-32 gate beside a K-quant up and a single-form FFN, and names an mx4 up plane by site and `KqFmt` members in its exact decline text")]
-def test_perop_dense_ffn_mixed_forms(t : T?) {
-    t |> run("the per-op FFN rail takes a gate and up of two activation forms - each GEMM over its own image; an unservable plane is named") @(t : T?) {
-        var m = Model()
-        m.config.dim = 256l
-        m.config.hidden_dim = 512l
-        m.kq_repacked = true
-        m.w1_offs <- [0l]
-        m.w3_offs <- [0l]
-        m.w2_offs <- [0l]
-        m.w1_fmt <- [KqFmt.q51]
-        m.w3_fmt <- [KqFmt.k4]
-        m.w2_fmt <- [KqFmt.k6]
-        t |> equal(perop_dense_ffn_decline(m, 0l), "", "a per-32 gate beside a K-quant up rides the rail")
-        m.w1_fmt[0] = KqFmt.k4
-        t |> equal(perop_dense_ffn_decline(m, 0l), "", "one activation form rides the rail")
-        m.w3_fmt[0] = KqFmt.mx4
-        t |> equal(perop_dense_ffn_decline(m, 0l), "FFN gate/up/down formats k4/mx4/k6 not tier-servable", "an mx4 up plane is named by site and member (the control)")
-        delete m
-    }
-}
-
-//! the tied classifier on a table no device plane carries: an F16 table (no q8 tag, no K-quant plane, no Metal-mode copy) is named,
-//! where the resident plan would seat a q8 plane at an offset that holds no bytes; a Q8_0, a K-quant and an untied table pass
-[test(description = "`resident_cls_decline` names a tied classifier over a float token table with no classifier plane, and passes a tied Q8_0 table, a kept q8 copy, a tied K-quant table and an untied classifier")]
+//! the tied classifier on a table no device plane carries: an fp32 table (no q8 plane, no K-quant plane) is named, where the
+//! resident plan would seat a q8 plane at an offset that holds no bytes; a q8, a K-quant and an untied table pass
+[test(description = "`resident_cls_decline` names a tied classifier over a float token table with no classifier plane, and passes a model with no output layer, a tied q8 table, a tied K-quant table and an untied classifier")]
 def test_resident_cls_decline(t : T?) {
-    t |> run("the tied classifier of an F32/F16/BF16 token table declines the whole-model driver by name") @(t : T?) {
+    t |> run("the tied classifier of a token table with no q8 or K-quant plane declines the whole-model driver by name") @(t : T?) {
         var m = Model()
         m.config.shared_weights = true
         t |> success(contains(resident_cls_decline(m), "tied classifier"), "a tied table with no classifier plane is named")
+        m.wcls_off = -1l
+        t |> equal(resident_cls_decline(m), "", "a model that loads no output layer (an embedding model) has no classifier to seat")
+        m.wcls_off = 0l
         m.cls_q8 = true
-        t |> equal(resident_cls_decline(m), "", "a tied Q8_0 table's plane serves (the control)")
+        t |> equal(resident_cls_decline(m), "", "a tied q8 table's plane serves (the control)")
         m.cls_q8 = false
-        m.cls_q8_copy = true
-        t |> equal(resident_cls_decline(m), "", "a tied F16 table whose load kept the classifier's q8 copy serves off the copy")
-        m.cls_q8_copy = false
         m.kquant_native = true
         m.emb_fmt = KqFmt.k6
         t |> equal(resident_cls_decline(m), "", "a tied K-quant table's plane serves")
@@ -989,28 +922,14 @@ let private TRIM_KIND_PROBE = "trim-kind-probe"
 [unused_argument(tr, s, npos, start_pos)]
 def private pass_prefill_probe(tr : Model; var s : Session; npos : int64; start_pos : int64) : bool => false
 
-//! the trim's admission tells this run's declines (the route, a prefill pin or override, the tier's seams, the card's room) from the
-//! model's (experts, the residual, a feature): a lane minted under the first would be wrong for the next run, so the mint writes none
-[test(description = "`resident_trim_decline_is_run_mode` classes route, room, seam, MoE-seat, host-split and a foreign prefill override's declines as the run's and shape or feature declines as the model's, so a lane mints only under the latter")]
+[test(description = "A foreign prefill override selected in-process is the decline the resident chain names, and the override put back clears it")]
 def test_trim_decline_kind(t : T?) {
-    t |> run("a trimmed lane's decline is this run's or the model's") @(t : T?) {
-        t |> success(resident_trim_decline_is_run_mode("the whole-model driver is not asked for (DASLLAMA_GPU_RESIDENT, set_gpu_resident_route)"), "the route is the run's")
-        t |> success(resident_trim_decline_is_run_mode("the residency plan does not fit the card"), "the card's room is the run's")
-        t |> success(resident_trim_decline_is_run_mode("the tier installed no resident-driver seams"), "the tier's seams are the run's")
-        t |> success(resident_trim_decline_is_run_mode("routed experts (64) - the tier installed no MoE seats; the per-op tier's expert rails serve"), "the MoE seats are the run's")
-        t |> success(resident_trim_decline_is_run_mode("{TRIM_SPLIT_DECLINE} (18 routed layers' experts on the host in the lane, 20 in this run's plan)"), "a lane minted under another host-layer split is this run's decline: the mint holds")
-        t |> success(resident_trim_decline_is_run_mode(TRIM_PLE_DECLINE), "a per-layer embedding table this run left off the device is the run's: the lane stays for a run that places it")
-        t |> success(!resident_trim_decline_is_run_mode("the device gathers no per-layer embedding table of format f32, and the host's gather reads a plane the lane does not carry"), "the model's shape is the model's")
-        t |> success(!resident_trim_decline_is_run_mode("no arm for: sinks"), "a feature is the model's")
-        t |> success(!resident_trim_decline_is_run_mode(""), "an empty decline is no decline")
-    }
     t |> run("a foreign prefill override selected in-process is a run-mode decline the chain names") @(t : T?) {
         let found = active_prefill_override()
         register_prefill_override(TRIM_KIND_PROBE, @@pass_prefill_probe)
         select_prefill_override(TRIM_KIND_PROBE)
         let why = resident_run_mode_decline()
         t |> equal(why, "the '{TRIM_KIND_PROBE}' prefill override is active")
-        t |> success(resident_trim_decline_is_run_mode(why), "the override's decline is this run's")
         select_prefill_override(found)
         t |> success(empty(resident_run_mode_decline()) || active_prefill_override() == found, "control: the override put back, the decline reads as the process found it")
     }
@@ -1262,6 +1181,15 @@ def test_resident_arm_floor(t : T?) {
     }
 }
 
+[test(description = "Every KqFmt member the discrete homes stamp is a format the host reads a host layer's experts in, device layout through its row-major kernel (`rm_dev_serves`), and no member they leave unstamped (the MLX group formats) is")]
+def test_host_reads_every_expert_format(t : T?) {
+    t |> run("each stamped member reads in device layout, each unstamped one has no device layout to read") @(t : T?) {
+        for (f in type<KqFmt>) {
+            t |> equal(rm_dev_serves(f), !kq_discrete_unstamped(f), "{f}: read in device layout exactly where a discrete home stamps it")
+        }
+    }
+}
+
 [test(description = "With dasVulkan, `rd_routed_slots_fit` admits a rows-times-picks product up to the 128 routed slots (16x8, 12x10, 4x32) and rejects one past it (16x9, 5x32)")]
 def test_routed_slots_fit(t : T?) {
     t |> run("the routed planes' slot cap: every row's picks fit the 128 slots or the N-row command declines the model") @(t : T?) {
@@ -1351,6 +1279,22 @@ def private seat_dispatch(name : string; owns : bool) : SeatDispatch {
     delete m
     delete accepted
     return out
+}
+
+[test(description = "`resident_claim_of` serves a call on the armed model's planes, declines one on a model holding its host planes or any call while the driver is not armed, and refuses one on another model holding no host plane, an armed key of 0 holding no model")]
+def test_resident_claim_of(t : T?) {
+    t |> run("the armed driver serves its own model, leaves a CPU-home model to the CPU chain and refuses an unheld discrete-home model") @(t : T?) {
+        let own = resident_claim_of(true, 7ul, 7ul, false)
+        t |> success(own == ResidentClaim.serves, "the armed model's call is served ({own})")
+        let cpu_home = resident_claim_of(true, 7ul, 9ul, true)
+        t |> success(cpu_home == ResidentClaim.declines, "a model holding its host planes is the CPU chain's ({cpu_home})")
+        let unheld = resident_claim_of(true, 7ul, 9ul, false)
+        t |> success(unheld == ResidentClaim.refuses, "a model holding no host plane the driver does not hold is refused ({unheld})")
+        let unarmed = resident_claim_of(false, 7ul, 7ul, false)
+        t |> success(unarmed == ResidentClaim.declines, "with the driver not armed every call is the CPU chain's ({unarmed})")
+        let none = resident_claim_of(true, 0ul, 0ul, false)
+        t |> success(none == ResidentClaim.refuses, "an armed key of 0 holds no model, so a key of 0 is not served ({none})")
+    }
 }
 
 [test(description = "Under a probe decode override the speculative seats are read only when its owner claims the model, returning the seat's rows cap and cold reason, while both round entries always open the common round")]
@@ -1680,10 +1624,21 @@ def test_resident_ring_mirror(t : T?) {
     }
 }
 
+//! the decline mapping the image at `path` raises (empty where it maps), and whether it mapped
+def private lane_map(path : string) : tuple<why : string; mapped : bool> {
+    var mapped = false
+    let why = panic_text() $ {
+        var back = Model()
+        mapped = load_model_image(path, back)
+        delete back
+    }
+    return (why = why, mapped = mapped)
+}
+
 //! the ring pin sits outside a trimmed vulkan lane's identity (`../ARCHITECTURE_IMAGE_VULKAN.md#image-vulkan-mint`): it moves the
 //! mirror the plan charges, the plan a lane's map asks again, and no byte of the image - so a lane mapped by name declines under
 //! the run's knobs and names the pin among the knobs its identity leaves out
-[test(description = "The KV ring pin leaves a trimmed vulkan lane's image identity unchanged while moving its planned mirror, and mapping a trimmed lane declines naming the ring pin, a planar shell mapping cleanly as control")]
+[test(description = "The KV ring pin leaves a trimmed vulkan lane's image identity unchanged while moving its planned mirror, and mapping a trimmed lane declines naming the ring pin, a planar shell mapping cleanly on the CPU home as control")]
 def test_trim_lane_ring_pin(t : T?) {
     t |> run("the ring pin moves the plan a trimmed lane's map asks again, never the lane's identity, and the map's decline names it") @(t : T?) {
         var m <- gemma4_26b_shell()
@@ -1701,35 +1656,79 @@ def test_trim_lane_ring_pin(t : T?) {
         t |> equal(ids[0], ids[1], "the lane's identity reads the same under either pin: the image holds no K/V row")
         t |> success(mirrors[0] * 7l < mirrors[1], "the plan charges the ringed mirror under one pin and the flat one under the other ({mirrors[0] >> 20l} MB against {mirrors[1] >> 20l} MB)")
         var terr = ""
-        let path = path_join(temp_directory(terr), "dasllama_trim_lane_ring_{ref_time_ticks()}.vulkan.dlim")
-        let route = gpu_resident_route_lever()
-        set_gpu_resident_route(false)   //! the route off: the decline is this run's on every box, a device or none
+        let stem = path_join(temp_directory(terr), "dasllama_trim_lane_ring_{ref_time_ticks()}")
         for (trimmed in [true, false]) {
+            let path = trimmed ? "{stem}.vulkan.dlim" : "{stem}.dlim"   //! the trimmed shell a vulkan lane, the planar one the CPU's
             var lane = Model()
             lane.arch = "llama"
             lane.quant = QuantMode.q8
             lane.config.n_layers = 2l
             lane.planes_trimmed = trimmed
             t |> success(save_model_image(lane, path), "a {trimmed ? "trimmed" : "planar"} shell's image saves")
-            var mapped = false
-            let why = panic_text() $ {
-                var back = Model()
-                mapped = load_model_image(path, back)
-                delete back
-            }
+            var r = (why = "", mapped = false)
             if (trimmed) {
-                t |> success(find(why, "is a trimmed vulkan lane") >= 0 && find(why, "DASLLAMA_GPU_KV_RING / set_gpu_kv_ring") >= 0
-                    && find(why, "sit outside the lane's identity") >= 0, "the trimmed lane's map declines under this run's knobs, naming the ring pin: {why}")
+                r = lane_map(path)
+            } else {
+                with_cpu_home_() {   //! the planar shell is a CPU image: the CPU home maps it, in its own turn
+                    r = lane_map(path)
+                }
+            }
+            let why = r.why
+            let mapped = r.mapped
+            if (trimmed) {
+                t |> success(find(why, "is a vulkan lane the whole-model driver does not serve this run") >= 0
+                    && find(why, "DASLLAMA_GPU_KV_RING / set_gpu_kv_ring") >= 0 && find(why, "sit outside the lane's identity") >= 0, "the trimmed lane's map declines under this run's knobs, naming the ring pin: {why}")
             } else {
                 t |> success(empty(why) && mapped, "control: the planar shell maps with no decline ({why})")
             }
             delete lane
             remove(path)
         }
-        set_gpu_resident_route(route)
         delete ids
         delete mirrors
         delete m
+    }
+}
+
+//! a planar shell's image - the CPU home's - asked onto a GPU home: the map fails naming that a CPU-home image arms no GPU
+//! home (`cpu_image_arm_refused`), the same file's `planar_only` load is the CPU home's and maps it, as `with_cpu_home_` does
+[test(description = "With a GPU home asked, mapping a planar shell's CPU-home image fails naming that a CPU-home image cannot arm a GPU home, while its planar_only load and its map under with_cpu_home_ both map it cleanly")]
+def test_cpu_image_arm_refused(t : T?) {
+    own_load("maps a planar shell image the cell writes itself - no model file, so no form of a model's block")
+    t |> run("a CPU-home image never arms a GPU home: the map refuses by name, planar_only loads it on the CPU home") @(t : T?) {
+        var terr = ""
+        let path = path_join(temp_directory(terr), "dasllama_cpu_image_arm_{ref_time_ticks()}.dlim")
+        var shell = Model()
+        shell.arch = "llama"
+        shell.quant = QuantMode.q8
+        shell.config.n_layers = 2l
+        t |> success(save_model_image(shell, path), "the planar shell's image saves")
+        delete shell
+        let want0 = g_gpu_want
+        var want = want0
+        want.auto_tier = true
+        set_gpu_tier_want_(want)
+        if (!gpu_want_auto()) {
+            t |> skip("DASLLAMA_GPU turns every GPU home off in this environment: no home is asked, so nothing reaches the arm")
+        } else {
+            let r = lane_map(path)
+            t |> success(!r.mapped && find(r.why, "this is the CPU home's image") >= 0,
+                "the map with a GPU home asked fails by name: '{r.why}'")
+            var mapped = false
+            let why = panic_text() $ {
+                var m <- load_model_cached(path, QuantMode.q8, [planar_only = true])
+                mapped = m.image_map != null
+                delete m
+            }
+            t |> success(empty(why) && mapped, "control: the planar_only load maps it on the CPU home ({why})")
+        }
+        set_gpu_tier_want_(want0)
+        var c = (why = "", mapped = false)
+        with_cpu_home_() {
+            c = lane_map(path)
+        }
+        t |> success(empty(c.why) && c.mapped, "control: the CPU home maps it ({c.why})")
+        remove(path)
     }
 }
 
@@ -1782,8 +1781,8 @@ def test_resident_host_layers_pin(t : T?) {
 
 //! the E-series pre-step's shape gates: Metal's `metal_ple_dev_ok` serves any model dim on either projection form, any ple width,
 //! and a table bound on its own format's blocks, naming a table off them; Vulkan's bf16 projection takes the word-pair stamp at an
-//! even dim and base and the halfword stamp off them (`gk_bf16_pairs`)
-[test(description = "`metal_ple_dev_ok` serves any dim and ple width and names a PLE table off its format's blocks by offset and block, `gk_bf16_pairs` needs an even dim and base, and Vulkan names an f16 panel past the storage range")]
+//! even dim and base and the halfword stamp off them (`gk_half_pairs`); the Vulkan window names a width no f16 tile walks
+[test(description = "`metal_ple_dev_ok` serves any dim and ple width and names a PLE table off its format's blocks by offset and block, `gk_half_pairs` needs an even dim and base, and the Vulkan window names a row width no f16 tile walks")]
 def test_ple_proj_dim_gates(t : T?) {
     t |> run("the pre-step's shapes on each home") @(t : T?) {
         var m = Model()
@@ -1812,7 +1811,7 @@ def test_ple_proj_dim_gates(t : T?) {
         let off = metal_ple_pre_unserved(m)
         t |> success(find(off, "PLE table") >= 0 && find(off, "q51") >= 0 && find(off, "112") >= 0 && find(off, "32-element") >= 0,
             "... a base off them is named by site, format, offset and block: '{off}'")
-        t |> success(!metal_ple_dev_said("decode", m), "the driver's verdict is the predicate's, its reason logged")
+        t |> success(!metal_ple_dev_said("decode", m), "the driver's verdict is the predicate's")
         m.ple_emb_off = 0l
         m.config.n_embd_per_layer = 40l
         t |> success(find(metal_ple_pre_unserved(m), "80 elements a row") >= 0, "... and a row off them")
@@ -1821,22 +1820,19 @@ def test_ple_proj_dim_gates(t : T?) {
         t |> success(metal_ple_dev_ok(m), "a superblock table on its superblocks serves (256 elements a row)")
         m.ple_emb_off = 32l
         t |> success(find(metal_ple_pre_unserved(m), "256-element") >= 0, "... off them is named at the superblock")
-        t |> success(gk_bf16_pairs(1536l, 0l), "the bf16 rows step word pairs at an even dim (the E2B's 1536)")
-        t |> success(!gk_bf16_pairs(1537l, 0l), "... and halfwords at an odd one")
-        t |> success(!gk_bf16_pairs(1536l, 3l), "... or off an odd base")
+        t |> success(gk_half_pairs(1536l, 0l), "the bf16 rows step word pairs at an even dim (the E2B's 1536)")
+        t |> success(!gk_half_pairs(1537l, 0l), "... and halfwords at an odd one")
+        t |> success(!gk_half_pairs(1536l, 3l), "... or off an odd base")
     }
-    t |> run("the window's projection names an f16 panel past the device's storage range") @(t : T?) {
+    t |> run("the window's projection names a row width no f16 tile walks") @(t : T?) {
         static_if (typeinfo builtin_module_exists(vulkan)) {
-            var shell = GpuState(coopmat_mode = COOPMAT_CM2, msr = 1l << 20l)   //! a cm2 device shell whose storage range is 1 MiB
+            var shell = GpuState(coopmat_mode = COOPMAT_CM2, msr = 1l << 20l)   //! a cm2 device shell
             var live = g_gpu
             g_gpu = unsafe(addr(shell))
             let dim = int64(F16G_BK) * F16G_SPLIT
-            t |> equal(ple_proj_gemv_why(dim, 256l, 1l << 20l), "", "the control: a panel at the range takes the tile")
-            let past = ple_proj_gemv_why(dim, 256l, (1l << 20l) + 2l)
-            t |> success(find(past, "f16 panel ({(1l << 20l) + 2l} bytes) passes the device's storage range {1l << 20l}") >= 0,
-                "a panel two bytes past the range names both: '{past}'")
-            t |> success(find(ple_proj_gemv_why(dim + 1l, 256l, (1l << 20l) + 2l), "no f16 tile serves it") >= 0,
-                "an off-lattice width names the tile first")
+            t |> equal(ple_proj_gemv_why(dim, 256l), "", "the control: a width on the cm2 tile's k chunks takes the tile")
+            t |> success(find(ple_proj_gemv_why(dim + 1l, 256l), "no f16 tile serves it") >= 0,
+                "an off-lattice width names the tile")
             g_gpu = live
         } else {
             t |> skip("no dasVulkan module on this build")
@@ -1845,8 +1841,8 @@ def test_ple_proj_dim_gates(t : T?) {
 }
 
 //! the window's f32 per-layer rows: the staged tile on its k step under the knob, the scalar tile off either; the gate's k chunks
-//! fit the split-k scratch; the resident projection's bf16 rows take the halfword stamp at an odd dim
-[test(description = "On a Vulkan shell the f32 PLE rows take the staged tile only with the knob on, dims on the 32 k step and subgroup 32, `pf_f32_split` never splits past the scratch, and odd dims take the bf16 halfword stamp")]
+//! fit the split-k scratch; the resident projection's f16 rows take the halfword stamp at an odd dim
+[test(description = "On a Vulkan shell the f32 PLE rows take the staged tile only with the knob on, dims on the 32 k step and subgroup 32, `pf_f32_split` never splits past the scratch, and odd dims take the f16 halfword stamp")]
 def test_ple_f32_tile_gates(t : T?) {
     t |> run("the window's f32 per-layer rows take the staged tile only on its k step") @(t : T?) {
         static_if (typeinfo builtin_module_exists(vulkan)) {
@@ -1865,8 +1861,8 @@ def test_ple_f32_tile_gates(t : T?) {
             t |> success(!ple_f32_tile_ok(1536l, 48l, true), "... and so does a ple width off it")
             shell.subgroup_size = 64l
             t |> success(!ple_f32_tile_ok(1536l, 256l, true), "... and a wave64 device, which has no KHR kq tile")
-            t |> success(!ple_proj_bf16_hw(1536l), "the resident projection's bf16 rows take the word-pair stamp at the E2B's even dim")
-            t |> success(ple_proj_bf16_hw(1537l), "... and the halfword stamp at an odd one")
+            t |> success(!ple_proj_hw(1536l), "the resident projection's f16 rows take the word-pair stamp at the E2B's even dim")
+            t |> success(ple_proj_hw(1537l), "... and the halfword stamp at an odd one")
             g_gpu = live
         } else {
             t |> skip("dasVulkan not present")

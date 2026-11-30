@@ -21,7 +21,8 @@ require ?vulkan _vkd_oracles   // vkd_k16_roundings: the accumulation bar's scal
 // plane to f16 after the act. Unlike test_vulkan_tier this file leaves the coopmat mode at the
 // router's default - the chain serves only in mode 4 on an NV_coopmat2 device, and skips
 // loudly anywhere else. Without dasVulkan (or with no Vulkan device) every check feints cleanly.
-// The async split cell skips under the CUDA ask (DASLLAMA_CUDA=1), where the Vulkan per-op tier stands aside.
+// The streamed and async split cells skip under the CUDA ask (DASLLAMA_CUDA=1), where the Vulkan per-op tier stands aside
+// and a streamed stack draws its pinned memory from the CUDA home.
 
 let NE = 3l   // experts per synthetic stack
 
@@ -187,6 +188,7 @@ def test_vulkan_moe_cm2_one_region(t : T?) {
 def test_vulkan_moe_cm2_streamed(t : T?) {
     t |> run("cm2 expert chain over a streamed group (slot rebase + the timeline hand-off) == the CPU reference") @(t : T?) {
         static_if (typeinfo builtin_module_exists(vulkan)) {
+            return if (vulkan_home_skipped(t, "cm2 expert chain over a streamed group"))
             install_vk_moe_hooks()
             chain_cell(t, "streamed (DASLLAMA_GPU_MOE_SPLIT={g_env_gpu.gpu_moe_split ? 1 : 0})", 512l, 512l, 40l, 2l, 48l, 41000000l, 1000000l, true)
         } else {

@@ -7,7 +7,7 @@ require dasllama/dasllama_math
 require dasllama/dasllama_math_default        // registers the "portable" backend at [init]
 require dasllama/dasllama_math_aarch64_neon   // registers "arm64-sdot" on arm64+jit
 require ?llvm dasllama/dasllama_math_gen
-require ?das_metal dasllama/dasllama_metal_gemm   // registers the batch-only "metal" donor on Apple builds
+require ?das_metal dasllama/dasllama_metal_gemm   // the Metal GEMM module: it registers no batch backend
 require ?vulkan dasllama/dasllama_math_vulkan     // registers the batch-only "vulkan" donor where dasVulkan builds
 require ?cuda dasllama/dasllama_math_cuda         // registers the batch-only "cuda" donor where dasCUDA builds
 require dasllama/dasllama_kqformat            // KqFmt + kq_fmt_stamp: the registry cell walks every format
@@ -248,8 +248,8 @@ def private unavailable_batch(var yp : float?; wp : int8 const?; sp : float cons
 def private unavailable_group3(var y0p : float?; var y1p : float?; var y2p : float?; wp : int8 const?; sp : float const?; woff0, woff1, woff2 : int64; xqp : int8 const?; xsp : float const?; n, d0, d1, d2 : int64) {
     panic("test-unavailable backend activated")
 }
-[unused_argument(wp, sp, n, d)]
-def private unavailable_repack(var wp : int8?; var sp : float?; n, d : int64) {
+[unused_argument(wp, sp, swp, ssp, swidth, n, d)]
+def private unavailable_repack(var wp : int8?; var sp : uint8?; swp : int8 const?; ssp : uint8 const?; swidth, n, d : int64) {
     panic("test-unavailable backend activated")
 }
 def private never_available() : bool => false
@@ -385,7 +385,7 @@ def test_batch_backend_pin(t : T?) {
     }
 }
 
-[test(description = "Every batch-only backend, including each metal, vulkan or cuda donor the build registers, leaves the active backend and pin unchanged under pin or select, and on macOS vulkan is unavailable without DASLLAMA_VK_MAC")]
+[test(description = "Every batch-only backend, including each vulkan or cuda donor the build registers, leaves the active backend and pin unchanged under pin or select, on macOS vulkan is unavailable without DASLLAMA_VK_MAC, and a das_metal build registers no metal batch backend while its Metal device witness answers")]
 def test_batch_only_backends_refuse_the_whole_seat(t : T?) {
     t |> run("a batch-only backend is never pinned or selected as the whole backend") @(t : T?) {
         t |> success(!kernel_backend_batch_only("portable"), "the portable backend serves every slot")
@@ -404,8 +404,10 @@ def test_batch_only_backends_refuse_the_whole_seat(t : T?) {
         restore_kernel_backend(seat)
         var donors = 0
         static_if (typeinfo builtin_module_exists(das_metal)) {
-            t |> success(registered("metal") && kernel_backend_batch_only("metal"), "the metal donor registers batch-only")
-            donors++
+            t |> success(!registered("metal"), "no metal batch backend registers: the Metal home serves through its own drivers")
+            t |> success(metal_device_available_(), "the Metal GEMM module registers the device witness and it answers on this box")
+        } else {
+            t |> success(!metal_device_available_(), "the control: a build without das_metal has no Metal device witness")
         }
         static_if (typeinfo builtin_module_exists(vulkan)) {
             t |> success(registered("vulkan") && kernel_backend_batch_only("vulkan"), "the vulkan donor registers batch-only")

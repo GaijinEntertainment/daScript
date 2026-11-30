@@ -3711,6 +3711,46 @@ def test_metal_region_cat_keys(t : T?) {
     }
 }
 
+//! a weight region drops with its backing: a plain region over one owned plane and a concat over two others stay cached while
+//! an unrelated plane and an unrelated image chunk are let go, and each drops (running the reload preps) when its own backing goes
+[test(description = "The Metal region caches drop when a backing a cached region reads is let go - a plain region's plane, a concat's second piece - and stay cached, with no reload prep run, while an unrelated owned plane or an unrelated image chunk is let go")]
+def test_metal_region_drop_follows_its_backing(t : T?) {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        with_metal_decode_gate(t) $(var _queue) {
+            bump_weights_epoch()
+            var held <- [for (i in range(64)); float(i)]
+            var lead <- [for (i in range(64)); 100.0 + float(i)]
+            var tail <- [for (i in range(64)); 200.0 + float(i)]
+            var other <- [for (i in range(64)); 300.0 + float(i)]
+            let rb = 256ul
+            unsafe {
+                plane_buffer(dasllama_metal_common::g_dev, addr<void?>(held[0]), rb, false)
+                upload_region_cat(addr<void?>(lead[0]), rb, addr<void?>(tail[0]), rb)
+            }
+            t |> equal(weight_regions_cached(), 2l, "a plain region and a concat cached")
+            let preps0 = reload_preps_run()
+            release_plane(other)
+            let chunk = image_chunk_alloc(16384ul, 16384ul)
+            image_backing_release(chunk, 16384ul)
+            t |> equal(weight_regions_cached(), 2l, "an unrelated plane and an unrelated image chunk let go leave both cached")
+            t |> equal(reload_preps_run(), preps0, "... and run no reload prep")
+            release_plane(held)
+            t |> equal(weight_regions_cached(), 0l, "the plain region's plane let go drops the caches")
+            t |> success(reload_preps_run() > preps0, "... through the reload preps")
+            unsafe {
+                upload_region_cat(addr<void?>(lead[0]), rb, addr<void?>(tail[0]), rb)
+            }
+            let preps1 = reload_preps_run()
+            release_plane(tail)
+            t |> equal(weight_regions_cached(), 0l, "a concat's second piece let go drops it")
+            t |> success(reload_preps_run() > preps1, "... through the reload preps")
+            release_plane(lead)
+        }
+    } else {
+        t |> skip("das_metal is not built on this platform; the Metal drivers are not compiled")
+    }
+}
+
 //! a model swap returns the mirror rings' slack to its floor: the next model's rings are cut at its own windows, not the
 //! outgoing model's widest, and the steps encoded over the old layout are stale
 [test(description = "A weights reload drops the mirror ring slack back to `MIRROR_RING_SLACK_MIN` and bumps the arena epoch to stale old encoded steps; a reload already at the floor leaves the epoch where it was.")]

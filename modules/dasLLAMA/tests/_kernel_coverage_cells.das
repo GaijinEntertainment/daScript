@@ -34,11 +34,9 @@ require dasllama/dasllama_env   // nolint:STYLE030,LINT019 - g_env_test
 require dasllama/dasllama_math   // nolint:STYLE030,LINT019 - reserve_resize
 require ?das_metal dasllama/dasllama_metal_common   // nolint:STYLE030,LINT019 - the census
 require ?das_metal dasllama/dasllama_metal_tower   // nolint:STYLE030,LINT019 - the tower knobs
-require ?das_metal dasllama/dasllama_metal_asr_dec   // nolint:STYLE030,LINT019 - set_metal_wdec
-require ?das_metal dasllama/dasllama_metal_nmt   // nolint:STYLE030,LINT019 - set_metal_nmt
+require ?das_metal dasllama/dasllama_metal_nmt   // nolint:STYLE030,LINT019 - the Metal translate driver seated
 require ?das_metal dasllama/dasllama_audio_io   // nolint:STYLE030,LINT019 - the jfk clip
 require ?vulkan dasllama/dasllama_vulkan_common   // nolint:STYLE030,LINT019 - the census
-require ?vulkan dasllama/dasllama_vulkan_tower   // nolint:STYLE030,LINT019 - set_vulkan_tower
 require ?vulkan dasllama/dasllama_vulkan_classes   // nolint:STYLE030,LINT019 - the tile routers
 require daslib/jobque_boost
 require math   // nolint:STYLE030,LINT019 - sin, inside the GPU halves
@@ -49,7 +47,6 @@ require _model_form   // with_ctx_cut: a cell's context on the form's one load
 require _metal_blob_twin   // with_metal_rails: the zoo row's Metal overrides
 require _kernel_census public   // the notes, the census tables a verdict reads
 require _compares   // nolint:STYLE030,LINT019 - jit_only, inside the das_metal half
-require _gpu_knobs   // nolint:STYLE030,LINT019 - with_gpu_knobs, inside the GPU halves
 require _gpu_tier_armed   // nolint:STYLE030,LINT019 - gpu_tier_armed, the vulkan gate
 require _tts_parity   // nolint:STYLE030,LINT019 - styletts2_spoken, inside the GPU halves
 require ../performance/model_specs.das   // nolint:STYLE030,LINT019 - counting_prompt
@@ -111,26 +108,6 @@ def private cov_on(t : T?; home : CovHome; family : string) : bool {
         return arm_on(t, "coverage") && jit_only(t)
     }
     return arm_on(t, "coverage-vk") && gpu_tier_armed(t)
-}
-
-//! `body` with the home's tower knob pinned on - on Metal the ASR
-//! decoder's too - every knob put back after it
-[unused_argument(home)]
-def private with_census_towers(home : CovHome; body : block<() : void>) {
-    with_gpu_knobs() {
-        static_if (typeinfo builtin_module_exists(das_metal)) {
-            if (home == CovHome.metal) {
-                set_metal_tower(true)
-                set_metal_wdec(true)
-            }
-        }
-        static_if (typeinfo builtin_module_exists(vulkan)) {
-            if (home == CovHome.vulkan) {
-                set_vulkan_tower(true)
-            }
-        }
-        invoke(body)
-    }
 }
 
 //! a prefill of the counting prompt to `last` and two greedy decode
@@ -209,7 +186,7 @@ def private zoo_census(t : T?; var m : Model; row : CovZooRow) {
             cut_within(t, "{row.file}: ", m, row.blocks)
         }
         note_metal_crowns()
-        with_metal_rails(MetalRails(min_npos = 0l)) {
+        with_metal_rails(MetalRails()) {
             with_ctx_cut(m, KERNEL_COVERAGE_CTX) {
                 with_dasllama_jobque() {
                     for (kdt in row.kdts) {
@@ -371,14 +348,11 @@ def private coverage_cell(t : T?; what : string; home : CovHome; var tw : auto(T
     }
 }
 
-//! a tower cell's census on `home`: the row's gates (`cov_on`), then
-//! `encode` with the home's tower knobs pinned, on a job queue
+//! a tower cell's census on `home`: the row's gates (`cov_on`), then `encode` on a job queue
 def private tower_census(t : T?; home : CovHome; family : string; encode : block<() : void>) {
     return if (!cov_on(t, home, family))
-    with_census_towers(home) {
-        with_dasllama_jobque() {
-            invoke(encode)
-        }
+    with_dasllama_jobque() {
+        invoke(encode)
     }
 }
 
@@ -527,13 +501,10 @@ def coverage_tower_bergamot_metal(t : T?; what : string; var m : NmtModel) {
 def private bergamot_census(t : T?; var m : NmtModel; home : CovHome) {
     tower_census(t, home, "bergamot") {
         static_if (typeinfo builtin_module_exists(das_metal)) {
-            let was = metal_nmt_knob()
-            set_metal_nmt(true)
             var inscope st = NmtState()
             for (ln in BERGAMOT_LINES) {
                 nmt_translate(m, st, ln)
             }
-            set_metal_nmt(was)
         }
     }
 }
@@ -775,9 +746,8 @@ def private vk_cov_twin_builds(fmt : int) : bool {
     }
 }
 
-//! the device form a census model or routed row runs on: the planes
-//! kept on the host beside the device's copy, which the row's f32
-//! sessions read; `coopmat` the mode a sweep leg pins
+//! the device form a census model or routed row runs on; `coopmat` the
+//! mode a sweep leg pins
 def vk_census_form(coopmat : int = -1) : ModelForm
     => device_form(host = true, coopmat = coopmat)
 
@@ -799,12 +769,12 @@ def vk_census_form_is(f : ModelForm) : bool {
     return f.host && !f.drops_device && device_default(plain)
 }
 
-//! one row's sweep on a `vk_census_form`'s model: an f32 session (the
-//! CPU rails over the host's planes) and an f16 one (the whole-model
-//! driver), each a prefill, two greedy steps and a continuation, then
-//! one batched step of f32 sessions a shape - the passes those leave
-//! cleared where the form had none; false where the gate, or on a
-//! twin leg the device's decline of that twin, leaves the row out
+//! one row's sweep on a `vk_census_form`'s model: a session in the
+//! armed mirror's codec (the whole-model driver serves every call; the
+//! model holds no host plane), a prefill, two greedy steps and a
+//! continuation, then one batched step of such sessions a shape; false
+//! where the gate, or on a twin leg the device's decline of that twin,
+//! leaves the row out
 [unused_argument(t, m, row)]   // without vulkan the gated body is empty
 def private vk_cov_sweep(t : T?; var m : Model; row : CovVkRow) : bool {
     static_if (typeinfo builtin_module_exists(vulkan)) {
@@ -819,24 +789,17 @@ def private vk_cov_sweep(t : T?; var m : Model; row : CovVkRow) : bool {
             cut_within(t, "{row.file}: ", m, row.blocks)
         }
         note_vk_device()
-        var passed <- gpu_cpu_passes_()
-        let served = empty(passed)
-        delete passed
+        let kdt = mirror_kv_dtype()
         with_ctx_cut(m, VK_KERNEL_COVERAGE_CTX) {
             with_dasllama_jobque() {
-                for (kdt in fixed_array(KVDtype.f32, KVDtype.f16)) {
-                    var s = make_run_state(m.config, kdt, kdt)
-                    cov_prefill_two_steps(m, s, 40)
-                    cov_continuation(m, s)
-                    delete s
-                }
+                var s = make_run_state(m.config, kdt, kdt)
+                cov_prefill_two_steps(m, s, 40)
+                cov_continuation(m, s)
+                delete s
                 for (nb in row.nbs) {
-                    cov_batch_step(m, KVDtype.f32, nb)
+                    cov_batch_step(m, kdt, nb)
                 }
             }
-        }
-        if (served) {
-            reset_gpu_cpu_passes()   //! the f32 sessions pass to the CPU rails by design
         }
         return true
     } else {

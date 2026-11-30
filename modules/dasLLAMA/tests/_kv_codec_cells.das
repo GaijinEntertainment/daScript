@@ -1,6 +1,6 @@
 // The K/V codec cells' halves on a model loaded with the device mirror asked at a block codec: the forms that hold the
-// device to the CPU chain under it - the three-chain distance form, the stored rows, and the per-op rails' form (`ARCHITECTURE_GPU_SHARED_ATTN.md#vk-kv-block-codecs`,
-// `ARCHITECTURE_GPU_VULKAN_DECODE.md#decode-attention-block`). A file states its carrier's bars with the readings behind them.
+// device to the CPU chain under it - the three-chain distance form and the stored rows
+// (`ARCHITECTURE_GPU_SHARED_ATTN.md#vk-kv-block-codecs`). A file states its carrier's bars with the readings behind them.
 
 options gen2
 options _dasllama_internal = true
@@ -12,10 +12,10 @@ module _kv_codec_cells shared public
 require dasllama/dasllama_lint public
 require dastest/testing_boost public
 require dasllama/dasllama_common   // Model, Session, kv_row_bytes
-require dasllama/dasllama   // create_session, moe_gpu_drop_model, set_gpu_resident_route
+require dasllama/dasllama   // create_session, moe_gpu_drop_model
 require dasllama/dasllama_kv_dtype   // kv_block_codec: the stored-rows cell's f16 arm
 require dasllama/dasllama_env   // the prompt window's pin: the plan probe's staged rows read the window
-require dasllama/dasllama_gpu_tier   // moe_gpu_attn_on_gpu: the per-op attention block's layer marks
+require dasllama/dasllama_gpu_tier
 require dasllama/dasllama_gpu_resident   // moe_gpu_resident_active, the resident prefill pin and its getter
 require _model_tier public
 require _resident_feed public
@@ -218,114 +218,4 @@ def codec_stored_cell(t : T?; title : string; kv : KVDtype; s : CodecSides; bars
             codec_stored_within(t, kv, s.kvd, s.stored_dev, s.stored_host, bars)
         }
     }
-}
-
-//! the per-op form's bars
-struct PeropBars {
-    rows : float       //! the share of layer 0's cache bytes at which the device arm may differ from the CPU chain's
-    dist_rel : float   //! the device's summed distance from the f16 chain, of the CPU codec chain's own
-}
-
-let PEROP_PREFILL_FLOOR = 32l   //! the shortest prompt the per-op device prefill takes (`attn_gpu_prefill_ready`)
-
-//! one per-op cell: an `n`-token prompt and `CODEC_FED_STEPS` fed steps on a session of `kv`, held to `bars`
-struct PeropCell {
-    n : int64
-    kv : KVDtype
-    bars : PeropBars
-}
-
-//! per-op cells a form each (`perop_forms`), run in order by the forms' loads (`perop_next`); `at` the cell the next load runs
-struct PeropRun {
-    cells : array<PeropCell>
-    at : int
-}
-
-//! the next cell of `run` on its per-op form's load (`perop_codec_cells`)
-def perop_next(t : T?; var run : PeropRun; tr : Model) {
-    perop_codec_cells(t, tr, [run.cells[run.at]])
-    run.at++
-}
-
-//! a per-op cell's device side: its rows, layer 0's cache bytes, and the attention block's and its prep kernel's dispatches
-//! over the feed (NO_CENSUS with no census)
-struct private PeropRows {
-    gpu : array<array<float>>
-    dev : array<uint8>
-    attn : int64
-    prep : int64
-}
-
-//! The per-op rails under block-codec sessions, on a model the caller loaded with the whole-model route pinned off: each
-//! cell of `cells` feeds the device, then the device state goes and each cell's CPU chains run - at its codec and at f16 - on
-//! the same model. Layer 0's cache bytes within `bars.rows` of the CPU chain's (a row held to the next the control); the
-//! device's summed distance from the CPU chain at f16 within `bars.dist_rel` of the CPU codec chain's own, the f16 rows one
-//! step off past that bound. The census holds that the block's attention served each cell's steps and the CPU chains did
-//! not, and that the device prefilled a prompt at `PEROP_PREFILL_FLOOR` or longer and no shorter one. Skips where the tier
-//! marked no attention layer of the model for the block.
-[cold_path]
-def perop_codec_cells(t : T?; tr : Model; cells : array<PeropCell>) {
-    if (!moe_gpu_attn_on_gpu(0l)) {
-        t |> skip("the per-op tier took no attention layer of this model on this device (the load log's GPU MoE tier lines say why)")
-        return
-    }
-    var rows : array<PeropRows>
-    rows |> reserve(length(cells))
-    for (c in cells) {
-        rows |> emplace <| perop_device(tr, c)
-    }
-    let attn_off = census("da_attn_f16_cls_spv")
-    moe_gpu_drop_model()
-    for (c, p in cells, rows) {
-        perop_within(t, tr, c, p, attn_off)
-    }
-    delete rows
-}
-
-def private perop_device(tr : Model; c : PeropCell) : PeropRows {
-    var attn0, prep0, attn, prep : int64
-    var f <- codec_feed(tr, c.n, c.kv, false) $(after) {
-        if (!after) {
-            attn0 = census("da_attn_f16_cls_spv")
-            prep0 = census("at_prep_cls_spv")
-        } else {
-            attn = census_since("da_attn_f16_cls_spv", attn0)
-            prep = census_since("at_prep_cls_spv", prep0)
-        }
-    }
-    return <- PeropRows(gpu <- f.logits, dev <- f.rows, attn = attn, prep = prep)
-}
-
-//! one per-op cell's CPU chains and compares, the device state gone: `attn_off` the attention block's census as it went
-def private perop_within(t : T?; tr : Model; c : PeropCell; p : PeropRows; attn_off : int64) {
-    var prompt <- resident_prompt(c.n)
-    var toks <- resident_feed(CODEC_FED_STEPS)
-    let rows = c.n + CODEC_FED_STEPS
-    var f <- codec_feed(tr, c.n, c.kv)
-    var f16_rows <- feed_alone(tr, KVDtype.f16, prompt, toks)
-    let what = "{c.kv}, {c.n} tokens on the per-op rails"
-    if (p.attn != NO_CENSUS) {
-        t |> success(p.attn >= CODEC_FED_STEPS, "{what}: the device's attention block served the steps ({p.attn} dispatches)")
-        t |> equal(census("da_attn_f16_cls_spv"), attn_off, "{what} control: the CPU chains dispatch no device attention")
-        if (c.n >= PEROP_PREFILL_FLOOR) {
-            t |> success(p.prep > 0l, "{what}: the device prefilled the prompt ({p.prep} dispatches of its prep kernel)")
-        } else {
-            t |> equal(p.prep, 0l, "{what}: a prompt under the device prefill's floor of {PEROP_PREFILL_FLOOR} prefills on the CPU")
-        }
-    }
-    let rowb = kv_row_bytes(c.kv, layer_kv_dim(tr.config, 0l))
-    let k_bytes = rows * rowb
-    let k_diff = bytes_differing(p.dev, f.rows, 0l, 0l, k_bytes)
-    let v_diff = bytes_differing(p.dev, f.rows, k_bytes, k_bytes, k_bytes)
-    let k_ctrl = bytes_differing(p.dev, f.rows, 0l, rowb, k_bytes - rowb)
-    to_log(LOG_INFO, "{what}, layer 0: K differs at {k_diff} of its bytes, V at {v_diff}; a K row against the next {k_ctrl}\n")
-    t |> success(k_diff <= c.bars.rows && v_diff <= c.bars.rows, "{what}: the cache's rows are the CPU chain's but for a quant on a rounding edge (K {k_diff}, V {v_diff} of the bytes differ)")
-    t |> success(k_ctrl >= CODEC_ROWS_CTRL, "{what} control: a row held to the next one reads apart ({k_ctrl})")
-    let dist = chain_distances(t, tr, what, p.gpu, f.logits, f16_rows, 0)
-    t |> success(dist.dev_ref <= c.bars.dist_rel * dist.cpu_ref, "{what}: the device reads no further from the f16 chain than {c.bars.dist_rel} of the CPU codec chain's distance ({dist.dev_ref} against {dist.cpu_ref})")
-    t |> success(dist.dev_ref_ctrl > c.bars.dist_rel * dist.cpu_ref, "{what} control: the f16 rows one step off sit past that bound ({dist.dev_ref_ctrl} against {c.bars.dist_rel * dist.cpu_ref})")
-    delete f
-    delete f16_rows
-    delete prompt
-    delete toks
 }

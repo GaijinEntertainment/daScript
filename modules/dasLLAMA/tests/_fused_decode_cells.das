@@ -230,12 +230,12 @@ def private fused_row_within(t : T?; tr : Model; row : FusedRow) {
 //! the CPU form a row's cell runs on: a pre/post-norm row on
 //! `cpu_cells_form(backend = "portable")` (the chains defer the
 //! residual add, the post-norm a serial tail after the rendezvous); a
-//! K-quant row on the auto backend's q8 form with the native K-quant
-//! planes on (Q8_K activations: the layer-input quantize, the
+//! K-quant row on the auto backend's q8 form, its K-quant planes
+//! native (Q8_K activations: the layer-input quantize, the
 //! w2-input requant at 256-row stage-0 grain, the wo-input requant
 //! per head group)
 def fused_row_form(row : FusedRow) : ModelForm {
-    return cpu_cells_form(kq_native = KqNative.on) if (row.kquant)
+    return cpu_cells_form() if (row.kquant)
     return cpu_cells_form(backend = "portable")
 }
 

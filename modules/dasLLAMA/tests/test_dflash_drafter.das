@@ -10,6 +10,9 @@ require dasllama/dasllama_dflash   // the subject: the DFlash2 block drafter's l
 require dasllama/dasllama_sampling   // generate_, generate_mtp_sampled, set_seed_: the sampled walks
 require dasllama/dasllama_gguf   // gguf_header_read, gguf_find_tensor: the drafter file's disk types against the loader's tags; gguf_put_le, gguf_put_str: the synthesized header's words
 require dasllama/dasllama_math   // with_dasllama_jobque
+require dasllama/dasllama_image   // with_image_destination, image_path_for: the drafter's lane images
+require dasllama/dasllama_layout   // q8_repack, metal_kq_scale_form: the attach-time route the lanes are held to
+require dasllama/dasllama_gemm_schema   // dev_block_bytes, Q8_BLOCK_ELEMS: the device planes' strides
 require ?das_metal dasllama/dasllama_metal_kernels   // nolint:STYLE030,LINT019 - the Metal decode driver, inside the das_metal half
 require ?das_metal dasllama/dasllama_metal_dflash   // nolint:STYLE030,LINT019 - the drafter's device arm registers at init; its site counters
 require ?das_metal dasllama/dasllama_metal_decode   // nolint:STYLE030,LINT019 - the Metal decode driver registers at init
@@ -17,9 +20,9 @@ require ?das_metal dasllama/dasllama_metal_prefill   // nolint:STYLE030,LINT019 
 require ?das_metal metal/das_metal_boost   // nolint:STYLE030,LINT019 - the system device the rows8 layout probe runs on
 require ?das_metal _metal_kernel_common   // nolint:STYLE030,LINT019 - with_metal_cell: the probe's planes
 require ?das_metal _rows8_probe   // nolint:STYLE030,LINT019 - rows8_probe_ok: the rows8 witnesses' layout fact
-require dasllama/dasllama_layout   // convert_model_to_metal_blob - the device arm's trunk off the image rail
 require dasllama/dasllama_env   // nolint:STYLE030,LINT019 - g_env_metal.rows_mt, inside the das_metal half
 require daslib/fio
+require daslib/math_bits   // float_bits_to_uint: the fixture's float planes compared as bits
 require strings   // find: the refusal text's words
 require _gguf_writer   // gguf_header, gguf_tensor_info, gguf_pad_data: the synthesized drafter header
 require _model_tier   // _model_tier::models_dir() + model_available() presence/size-tier gate
@@ -42,7 +45,7 @@ require _mlx_cells   // the 27B snapshot's own cells against mlx-lm, on its snap
 // The DFlash2 block drafter (`dasllama/dasllama_dflash`): the loader's refusal contract, and the lossless gate every arm of
 // the pass is held to - a greedy speculative walk's ids equal the plain walk's, with drafts accepted along the way - on the
 // CPU arm over the planar Qwen3.8-27B (the `qwen35-27b` category) and on the Metal home's device arm over the served
-// trunk, where the CPU arm fed by the device's captures accepts the same count. The drafter sidecars are the 27B's own
+// trunk, whose taped walk the CPU arm replays in the CPU home's turn at the same counts. The drafter sidecars are the 27B's own
 // DFlash2 Q8_0 file and its Q4_K_M file (Q4_K planes, Q6_K at some layers' v and down) under `drafters/`; the regular DFlash
 // drafter runs on the routed gemma-4-26B and, on the Metal home, on the dense Qwen3-4B (its Q8_0 file), whose device arm is a
 // counted skip: its device pass does not reproduce the CPU arm's drafts. The 27B trunk's CPU cells and its discrete-home legs
@@ -204,16 +207,228 @@ def test_dflash_refusals(t : T?) {
     }
 }
 
+//! a whole one-layer DFlash2 drafter of `vocab` 4 and width 256: the selector projection, predecessor codebook and the
+//! attention and FFN planes across Q4_K / Q5_K / Q6_K, the successor codebook and the rest Q8_0, the norms and conv bases f32,
+//! every data byte hashed
+def private synth_dflash_full() : array<uint8> {
+    let d = 256ul
+    let f32 = GGML_TYPE_F32
+    let q8 = GGML_TYPE_Q8_0
+    let ts <- [(name = "fc.weight", k = d, rows = d, gt = q8), (name = "selector_hidden.weight", k = d, rows = d, gt = GGML_TYPE_Q4_K),
+        (name = "selector_predecessor.weight", k = d, rows = 4ul, gt = GGML_TYPE_Q4_K), (name = "selector_successor.weight", k = d, rows = 4ul, gt = q8),
+        (name = "enc.output_norm.weight", k = d, rows = 1ul, gt = f32), (name = "output_norm.weight", k = d, rows = 1ul, gt = f32),
+        (name = "blk.0.attn_q.weight", k = d, rows = d, gt = GGML_TYPE_Q4_K), (name = "blk.0.attn_k.weight", k = d, rows = 128ul, gt = GGML_TYPE_Q6_K),
+        (name = "blk.0.attn_v.weight", k = d, rows = 128ul, gt = q8), (name = "blk.0.attn_output.weight", k = d, rows = d, gt = GGML_TYPE_Q5_K),
+        (name = "blk.0.ffn_gate.weight", k = d, rows = d, gt = GGML_TYPE_Q4_K), (name = "blk.0.ffn_up.weight", k = d, rows = d, gt = q8),
+        (name = "blk.0.ffn_down.weight", k = d, rows = d, gt = GGML_TYPE_Q6_K), (name = "blk.0.attn_conv_proj.weight", k = d, rows = 16ul, gt = q8),
+        (name = "blk.0.ffn_conv_proj.weight", k = d, rows = 16ul, gt = q8), (name = "blk.0.attn_conv_base", k = 4ul * d, rows = 1ul, gt = f32),
+        (name = "blk.0.ffn_conv_base", k = 4ul * d, rows = 1ul, gt = f32), (name = "blk.0.attn_norm.weight", k = d, rows = 1ul, gt = f32),
+        (name = "blk.0.ffn_norm.weight", k = d, rows = 1ul, gt = f32), (name = "blk.0.attn_q_norm.weight", k = 128ul, rows = 1ul, gt = f32),
+        (name = "blk.0.attn_k_norm.weight", k = 128ul, rows = 1ul, gt = f32)]
+    var b : array<uint8>
+    gguf_header(b, uint64(long_length(ts)), 17ul)
+    gguf_kv_str(b, "general.architecture", "dflash")
+    for (kv in [("block_count", 1ul), ("embedding_length", d), ("feed_forward_length", d), ("attention.head_count", 2ul),
+                ("attention.head_count_kv", 1ul), ("attention.key_length", 128ul), ("block_size", 8ul), ("conv_kernel_size", 2ul),
+                ("conv_group_size", 64ul), ("selector_rank", d), ("selector_top_k", 4ul), ("attention.sliding_window", 2048ul)]) {
+        gguf_kv_u32(b, "dflash.{kv._0}", kv._1)
+    }
+    for (kv in [("attention.layer_norm_rms_epsilon", 0x358637BDul), ("rope.freq_base", 0x49742400ul)]) {   //! 1e-6 and 1e6 as f32 bits
+        gguf_kv_f32_bits(b, "dflash.{kv._0}", kv._1)
+    }
+    gguf_put_str(b, "dflash.target_layers")
+    gguf_put_le(b, GGUF_ARRAY, 4)
+    gguf_put_le(b, GGUF_I32, 4)
+    gguf_put_le(b, 1ul, 8)
+    gguf_put_le(b, 1ul, 4)
+    gguf_kv_u32(b, "tokenizer.ggml.mask_token_id", 3ul)
+    var off = 0l
+    for (te in ts) {
+        gguf_tensor_info(b, te.name, te.rows == 1ul ? [te.k] : [te.k, te.rows], te.gt, uint64(off))
+        off += (ggml_type_bytes(te.gt, int64(te.k * te.rows)) + 31l) & ~31l
+    }
+    gguf_pad_data(b)
+    let data0 = long_length(b)
+    b |> resize(data0 + off)
+    for (i in range64(off)) {
+        b[data0 + i] = uint8(((uint(i) + 7u) * 2654435761u) >> 24u)
+    }
+    return <- b
+}
+
+//! a float plane's bit patterns: the hashed fixture's floats hold NaNs, which compare unequal to themselves
+def private f32_bits(a : array<float>) : array<uint> => <- [for (v in a); float_bits_to_uint(v)]
+
+//! the synthesized whole drafter written to `name` in the scratch folder; its path back
+def private synth_dflash_file(name : string) : string {
+    var inscope bytes <- synth_dflash_full()
+    let p = path_join(scratch_path("."), name)
+    fopen(p, "wb") $(f) {
+        fwrite(f, bytes)
+    }
+    return p
+}
+
+//! the drafter at `path` minted on `lane` into the lane's image beside it, the mints the load ran
+def private mint_lane(path, lane : string; var mints : int64&) : DflashDrafter {
+    let m0 = dflash_mints()
+    var dr : DflashDrafter
+    with_image_destination(image_path_for(path, lane)) {
+        delete dr
+        dr <- load_dflash_drafter(path, lane)
+    }
+    mints = dflash_mints() - m0
+    return <- dr
+}
+
+//! the device form the attach-time route built off the CPU lane's planes for `site` (`q8_repack` of the blob, the engine's
+//! gather of the disk-order kq planes): the quants and the scales
+def private old_route_site(cpu : DflashDrafter; sv : DflashSitePlane) : tuple<q : array<uint8>; s : array<uint8>> {
+    var q, s : array<uint8>
+    if (sv.w.fmt == KqFmt.q8) {
+        var qs : array<uint16>
+        var bases <- q8_repack(cpu.blob, [(boff = sv.w.off, n = sv.n * sv.d)], q, qs)
+        s |> resize(length(qs) * 2)
+        unsafe {
+            memcpy(addr(s[0]), addr(qs[0]), length(qs) * 2)
+        }
+        delete bases
+        delete qs
+        return (q <- q, s <- s)
+    }
+    var shell = Model()
+    let fi = int(sv.w.fmt)
+    shell.kq[fi].q := cpu.kq[fi].q
+    shell.kq[fi].s := cpu.kq[fi].s
+    layout_gather_dispatch(shell, sv.w.fmt, sv.w.off, sv.n, sv.d, 0l, q, s)
+    delete shell
+    return (q <- q, s <- s)
+}
+
+//! `dev`'s device planes of `sv` (its first block `sv.w.off`) against the old route's bytes off the CPU lane `cpu`'s same site
+def private dev_site_same(cpu : DflashDrafter; csv : DflashSitePlane; dev : DflashDrafter; dsv : DflashSitePlane) : bool {
+    var inscope want <- old_route_site(cpu, csv)
+    let q8 = dsv.w.fmt == KqFmt.q8
+    let b = dev_block_bytes(dsv.w.fmt)
+    let q0 = dsv.w.off * (q8 ? Q8_BLOCK_ELEMS : b.qsb)
+    let s0 = dsv.w.off * (q8 ? 2l : b.ssb)
+    return span_same(dev.dq, want.q, q0) && span_same(dev.ds, want.s, s0) if (q8)
+    return span_same(dev.kq[int(dsv.w.fmt)].q, want.q, q0) && span_same(dev.kq[int(dsv.w.fmt)].s, want.s, s0)
+}
+
+//! `want` whole at `at` of `got`
+def private span_same(got, want : array<uint8>; at : int64) : bool
+    => at + long_length(want) <= long_length(got) && mismatch_exact(got, want, int(at), 0, length(want)) == 0
+
+[test(description = "The block drafter's image a home, off a synthesized whole DFlash2 file: the CPU lane mints once, its image maps back with no second mint and the same planes, and with the image gone the load mints again (control); the Metal lane is the CPU lane's planes with each superblock scale plane in the Metal form and the codebooks untouched, unlike the CPU lane's own (control); the Vulkan and CUDA lanes hold no blob and lay every GEMV site byte for byte as the attach-time route built it off the CPU lane's planes, one writer for both")]
+def test_dflash_image_lanes(t : T?) {
+    return if (!arm_on(t, "dflash-image"))
+    let p = synth_dflash_file("lanes_dflash.gguf")
+    var mints = 0l
+    var cpu <- mint_lane(p, DFLASH_LANE_CPU, mints)
+    t |> success(cpu.ok, "the whole drafter loads: '{cpu.why}'")
+    return if (!cpu.ok)
+    t |> equal(mints, 1l, "the CPU lane's first load mints")
+    t |> success(cpu.image_map != null, "... and serves from the image it minted")
+    t |> success(!empty(cpu.book_q) && !empty(cpu.book_s) && cpu.sel_prev.fmt == KqFmt.k4, "the codebooks ride the book planes")
+    let img = image_path_for(p, DFLASH_LANE_CPU)
+    let m0 = dflash_mints()
+    var warm <- load_dflash_drafter(img, DFLASH_LANE_CPU)
+    t |> equal(dflash_mints() - m0, 0l, "the image maps back with no mint")
+    t |> success(warm.image_map != null && warm.lane == DFLASH_LANE_CPU, "... served from the mapping")
+    t |> success(mismatch_exact(warm.blob, cpu.blob) == 0 && mismatch_exact(warm.kq[int(KqFmt.k4)].s, cpu.kq[int(KqFmt.k4)].s) == 0
+        && mismatch_exact(warm.book_q, cpu.book_q) == 0 && mismatch_exact(f32_bits(warm.fblob), f32_bits(cpu.fblob)) == 0, "... with the mint's planes")
+    delete warm
+    remove(img)
+    var again <- mint_lane(p, DFLASH_LANE_CPU, mints)
+    t |> equal(mints, 1l, "control: with the image gone the load mints again")
+    delete again
+    var metal <- mint_lane(p, DFLASH_LANE_METAL, mints)
+    t |> equal(mints, 1l, "the Metal lane mints its own image")
+    for (f in fixed_array(KqFmt.k4, KqFmt.k5, KqFmt.k6)) {
+        var form := cpu.kq[int(f)].s
+        metal_kq_scale_form(f, form)
+        t |> success(mismatch_exact(metal.kq[int(f)].q, cpu.kq[int(f)].q) == 0, "{f}: the Metal lane's quants are the CPU lane's")
+        t |> success(mismatch_exact(metal.kq[int(f)].s, form) == 0, "{f}: its scale plane is the Metal form of the CPU lane's")
+        t |> success(mismatch_exact(metal.kq[int(f)].s, cpu.kq[int(f)].s) != 0, "{f}: control - the Metal form is not the CPU lane's plane")
+        delete form
+    }
+    t |> success(mismatch_exact(metal.book_q, cpu.book_q) == 0 && mismatch_exact(metal.book_s, cpu.book_s) == 0, "the Metal lane's codebooks are the walk's form, untouched")
+    var csites : array<DflashSitePlane>
+    dflash_device_sites(cpu, csites)
+    for (lane in fixed_array(DFLASH_LANE_VULKAN, DFLASH_LANE_CUDA)) {
+        var dev <- mint_lane(p, lane, mints)
+        t |> success(dev.ok && empty(dev.blob) && !empty(dev.dq) && !empty(dev.ds), "{lane}: no blob, the Q8_0 sites in the device form")
+        var dsites : array<DflashSitePlane>
+        dflash_device_sites(dev, dsites)
+        var same = 0
+        for (csv, dsv in csites, dsites) {
+            same += !csv.on || dev_site_same(cpu, csv, dev, dsv) ? 1 : 0
+        }
+        t |> equal(same, length(csites), "{lane}: every GEMV site is the attach-time route's bytes")
+        t |> success(mismatch_exact(dev.book_q, cpu.book_q) == 0, "{lane}: the codebooks are the walk's form")
+        delete dsites
+        delete dev
+    }
+    delete csites
+    delete metal
+    delete cpu
+    for (lane in fixed_array(DFLASH_LANE_CPU, DFLASH_LANE_METAL, DFLASH_LANE_VULKAN, DFLASH_LANE_CUDA)) {
+        remove(image_path_for(p, lane))
+    }
+    remove(p)
+}
+
+[test(description = "The block drafter's device seat is keyed by the home asked: the discrete homes' one decode override maps to the tier's discrete home and every other override to itself, and on a discrete build the asked home's own arm is seated under its name")]
+def test_dflash_home_keyed_seat(t : T?) {
+    t |> run("an attach looks its arm up under the home asked") @(t : T?) {
+        t |> equal(dflash_home_of("vulkan", "cuda"), "cuda", "the discrete override with the CUDA home asked: the CUDA arm")
+        t |> equal(dflash_home_of("vulkan", "vulkan"), "vulkan", "the discrete override with the Vulkan home asked: the Vulkan arm")
+        t |> equal(dflash_home_of("metal", "cuda"), "metal", "the Metal override: the Metal arm")
+        t |> equal(dflash_home_of("", "cuda"), "", "no override: the CPU arm")
+        static_if (typeinfo builtin_module_exists(vulkan) || typeinfo builtin_module_exists(cuda)) {
+            static_if (!typeinfo builtin_module_exists(das_metal)) {
+                t |> success(dflash_seated(gpu_home()), "the {gpu_home()} home's arm is seated under its own name")
+            }
+        }
+    }
+}
+
+[test(description = "With the Metal home active an attach whose arm declines - a trunk that is not the metal-blob flavor - fails naming the arm's reason and leaves no drafter attached, where on the CPU home attaches over the CPU lane (control)")]
+def test_dflash_gpu_decline_fails(t : T?) {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        return if (!arm_on(t, "dflash-image"))
+        let p = synth_dflash_file("decline_dflash.gguf")
+        var m = Model()
+        m.config.dim = 256l
+        m.config.vocab_size = 4l
+        m.config.n_layers = 2l
+        on_metal_trunk() {
+            let why = attach_dflash_drafter(m, p)
+            t |> success(find(why, "the metal arm declines the drafter") >= 0 && find(why, "metal-blob") >= 0, "the attach fails naming the arm's reason: '{why}'")
+            t |> success(!dflash_drafter_attached(m), "... and no drafter is attached")
+        }
+        let cpu_why = attach_dflash_drafter(m, p)
+        t |> equal(cpu_why, "", "control: on the CPU home the same drafter attaches")
+        t |> success(!dflash_on_device(), "... its pass on the CPU")
+        detach_dflash_drafter()
+        delete m
+        for (lane in fixed_array(DFLASH_LANE_CPU, DFLASH_LANE_METAL)) {
+            remove(image_path_for(p, lane))
+        }
+        remove(p)
+    } else {
+        t |> skip("the Metal home's decline: no Metal home in this build")
+    }
+}
+
 let private SHALLOW_DEPTH = 3l   //! the asked round's drafts, under the block's seven
 
 //! the device arm's greedy walk round by round at `depth` (0 = no depth set, the drafter's whole block): every drafting round
 //! drafts `depth` (unset: past SHALLOW_DEPTH) and its verify runs one row more (`metal_verify_split`), the ids the plain walk's
 def private depth_walk(t : T?; m : Model; drafter : string; depth : int64; tag : string) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        let device0 = dflash_device_knob()
-        set_dflash_device(true)
         let why = attach_dflash_drafter(m, path_join(_model_tier::models_dir(), drafter))
-        set_dflash_device(device0)
         t |> equal(why, "", "{tag}: the drafter attaches")
         return if (!empty(why))
         let pin = mtp_depth_pin()
@@ -356,7 +571,7 @@ def private set_metal_dflash_knobs(k : MetalDflashKnobs) {
 //! among the trunk's rows8 sites -, every pass's selector on the device and held for the verify, every held verify's accept on
 //! the device, every reject's replay unwaited over the tape in place; the same walk with the host's accept over every landed
 //! row and every replay waited, then with the host's selector over the device pass and the tape copied back,
-//! each drafting the same ids and accepting the same count; then the CPU arm fed by the device's captures accepting the same count
+//! each drafting the same ids and accepting the same count; the first walk taped for the CPU home's arm (`cpu_arm_on_device_tape`)
 def private metal_lossless_legs(t : T?; var m : Model; drafter : string; fmts, trunk_fmts : array<KqFmt>;
                                 tag : string; rows8 : bool) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
@@ -365,7 +580,7 @@ def private metal_lossless_legs(t : T?; var m : Model; drafter : string; fmts, t
         on_metal_trunk() {
             let rp0 = metal_verify_replays()
             let tape0 = metal_verify_replays_in_place()
-            let dev = metal_lossless_walk(t, m, drafter, true, "{tag} device arm")
+            let dev = metal_lossless_walk(t, m, drafter, true, "{tag} device arm", tape = true)
             var inscope dev_drafts <- dflash_recorded_drafts()
             let rp1 = metal_verify_replays()
             let tape1 = metal_verify_replays_in_place()
@@ -406,9 +621,6 @@ def private metal_lossless_legs(t : T?; var m : Model; drafter : string; fmts, t
             set_dflash_record(false)
             t |> equal(host_sel, dev, "{tag}: the host's selector over the device pass accepts the device selector's count")
             same_drafts(t, m, dev_drafts, host_drafts, "{tag}: the device selector's drafts are the host selector's")
-            let cpu = metal_lossless_walk(t, m, drafter, false, "{tag}, the CPU arm on the device's captures")
-            detach_dflash_drafter()
-            t |> equal(dev, cpu, "{tag}: both arms accept the same count")
             depth_walk(t, m, drafter, SHALLOW_DEPTH, "{tag} device arm at depth {SHALLOW_DEPTH}")
             depth_walk(t, m, drafter, 0l, "{tag} device arm, no depth set")
         }
@@ -473,7 +685,7 @@ def private dflash_27b_metal_cells(t : T?; var m : Model) {
                 sampled_modes_walk(t, m, DRAFTER_FILE, device = true, tag = "sampled metal", tokens_hold = true)
             }
         }
-        t |> run("On the Metal device arm over the 27B GGUF trunk the greedy DFlash walk is lossless; device accept and selector match the host's drafts and accept count, replays commit unwaited on the tape, the CPU arm accepts the same count, and depth pins hold") @capture(& m)(t : T ?) {
+        t |> run("On the Metal device arm over the 27B GGUF trunk the greedy DFlash walk is lossless; device accept and selector match the host's drafts and accept count, replays commit unwaited on the tape, the CPU arm on the device's captures accepts the same counts in the CPU home's turn, and depth pins hold") @capture(& m)(t : T ?) {
             let drafter = path_join(_model_tier::models_dir(), DRAFTER_FILE)
             return if (!arm_on(t, "dflash-27b-metal") || !model_available(t, drafter))
             metal_lossless_legs(t, m, DRAFTER_FILE, [KqFmt.q8], array<KqFmt>(), "metal", true)
@@ -496,7 +708,6 @@ def private dflash_27b_metal_cells(t : T?; var m : Model) {
             let drafter = path_join(_model_tier::models_dir(), DRAFTER_FILE)
             return if (!arm_on(t, "dflash-27b-joint") || !model_available(t, drafter))
             on_metal_trunk() {
-                set_dflash_device(true)
                 t |> equal(attach_block_drafter(m, drafter), "", "the drafter attaches")
                 joint_streams_leg(t, m)
                 detach_block_drafter()
@@ -583,7 +794,7 @@ def private dflash_27b_forms(t : T?) : array<ModelForm> {
                 "27B discrete: no discrete GPU home in this build"))
         }
         if (any_arm_on(DFLASH_27B_METAL_ARMS)) {
-            forms |> push(metal_form(required = true, ctx = HOST_CTX))
+            forms |> push(metal_form(ctx = HOST_CTX))
         }
     } else {
         skip_cell(t, ("the arm filter keeps none of the 27B trunk's drafter cells " +
@@ -636,7 +847,7 @@ def private sampled_walks_cell(t : T?; var m : Model; tag : string) {
 def private dflash_27b_mlx_forms(t : T?; drafter : bool) : array<ModelForm> {
     var forms : array<ModelForm>
     if (drafter) {
-        forms |> push(metal_form(required = true, ctx = HOST_CTX))
+        forms |> push(metal_form(ctx = HOST_CTX))
     } else {
         skip_cell(t, ("the arm filter keeps none of the 27B snapshot's drafter cells " +
             "(DASLLAMA_TEST_ARMS={g_env_test.test_arms})"))
@@ -680,7 +891,7 @@ def test_dflash_27b_mlx(t : T?) {
     }
     with_cpu_and_gpu_snapshot(t, "llm", "mlx-community/Qwen3.8-27B-4bit", HOST_CTX, forms,
             false) $(var m, form) {
-        if (form.on_metal && form.metal_required) {
+        if (form.on_metal && form.ctx == HOST_CTX) {
             dflash_27b_mlx_cells(t, m, sampled, lossless)
         } else {
             mlx_qwen38_27b_cells(t, m, form, served)

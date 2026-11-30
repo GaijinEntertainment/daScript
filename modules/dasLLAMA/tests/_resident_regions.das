@@ -267,8 +267,9 @@ def adopted_row(t : T?; tr : Model; prompt : array<int64>; half : int64) : array
     return <- adopted
 }
 
-//! `prompt` prefilled in one call against the same prompt prefilled as [0, cut) then [cut, n), then four fed steps on both
-def continue_at(t : T?; tr : Model; n, cut : int64; rel : float) {
+//! `prompt` prefilled in one call against the same prompt prefilled as [0, cut) then [cut, n), then four fed steps on both;
+//! `rel` bars the continued prefill row, `step_rel` the decoded steps
+def continue_at(t : T?; tr : Model; n, cut : int64; rel, step_rel : float) {
     var prompt <- prose_ids(n, 0l)
     var head <- [for (i in range64(cut)); prompt[i]]
     var tail <- [for (i in range64(n - cut)); prompt[cut + i]]
@@ -291,7 +292,7 @@ def continue_at(t : T?; tr : Model; n, cut : int64; rel : float) {
         var before <- logits_of(whole, tr.config.vocab_size)
         forward(tr, whole, feed[st], n + st)
         forward(tr, split, feed[st], n + st)
-        hold_continued(t, tr, split.logits, whole.logits, before, "{n} tokens cut at {cut}, step {st}: decoding over the continued rows", rel, windows_aligned)
+        hold_continued(t, tr, split.logits, whole.logits, before, "{n} tokens cut at {cut}, step {st}: decoding over the continued rows", step_rel, windows_aligned)
         delete before
     }
     delete whole
@@ -309,10 +310,10 @@ def regions_continues_cell(t : T?; tr : Model; rel : float) {
     unsafe {
         t |> run("a prefill from a position past zero runs the window chain over the region's rows") @capture(& tr)(t : T ?) {
             return if (!assert_pf_window(t))
-            continue_at(t, tr, 57l, 40l, rel)     // a short tail inside the first window
-            continue_at(t, tr, PF_WINDOW_ROWS + 88l, PF_WINDOW_ROWS, rel)   // the cut on the window boundary
-            continue_at(t, tr, PF_WINDOW_ROWS + 388l, 300l, rel)   // the tail runs a whole window from an unaligned start, then a remainder
-            continue_at(t, tr, 42l, 40l, rel)   // a tail shorter than a recurrent layer's conv taps: the ring's leading rows come from the history it continues
+            continue_at(t, tr, 57l, 40l, rel, rel)     // a short tail inside the first window
+            continue_at(t, tr, PF_WINDOW_ROWS + 88l, PF_WINDOW_ROWS, rel, rel)   // the cut on the window boundary
+            continue_at(t, tr, PF_WINDOW_ROWS + 388l, 300l, rel, rel)   // the tail runs a whole window from an unaligned start, then a remainder
+            continue_at(t, tr, 42l, 40l, rel, rel)   // a tail shorter than a recurrent layer's conv taps: the ring's leading rows come from the history it continues
             served_every_call(t)
         }
     }
@@ -1508,13 +1509,14 @@ def regions_context_file_cell(t : T?; tr : Model) {
 }
 
 //! The pool under a speculating scheduler: a device-home stream's draft head holds its own K/V rows in the region, and an
-//! opening that goes down to the pool carries them - a later request that takes the opening up drafts off the head's rows
-//! as the host-cached speculating scheduler does, token for token, every round drafted and verified on the device.
-//! the cell's run on a load the caller made with the
-//! planes on the host
+//! opening that goes down to the pool carries them - the later requests that take the openings up draft off the head's rows,
+//! their drafts verified and accepted on the device; the plain device-home scheduler over the same requests is the control.
+//! A host-cached speculating scheduler is no reference here: a model with no weight plane on the host serves no host-cached
+//! draft. The head rows' ride bit for bit is `regions_pool_head_cell`'s.
+//! the cell's run on a load the caller made
 def regions_pool_mtp_cell(t : T?; tr : Model; file : string) {
     unsafe {
-        t |> run("a speculating device-home scheduler keeps its openings in the host pool: the draft head's rows ride the moves, and a later request drafts off them as the host-cached speculating scheduler does") @capture(& tr)(t : T ?) {
+        t |> run("a speculating device-home scheduler keeps its openings in the host pool: the draft head's rows ride the moves, and the later requests that take them up draft off them, drafts accepted on the device") @capture(& tr)(t : T ?) {
             if (!gpu_device_kv_pool_armed()) {
                 t |> skip("DASLLAMA_DEVICE_POOL=0: the pool is off")
                 return
@@ -1529,25 +1531,29 @@ def regions_pool_mtp_cell(t : T?; tr : Model; file : string) {
             }
             let pins <- pin_spec_lanes()
             set_mtp_spec(false)
-            var plain, host, pooled : array<SchedEvent>
+            var plain, pooled : array<SchedEvent>
             let control = serve_pooled(tr, true, 64l, 256l, plain)
             set_mtp_spec(true)
-            let h = serve_pooled(tr, false, 64l, 256l, host, true)
             let p = serve_pooled(tr, true, 64l, 256l, pooled, true)
             restore_spec_lanes(pins)
             t |> equal(control.drafted, 0l, "control: the plain device-home scheduler drafted nothing")
             t |> equal(control.imports, 2l, "control: two openings came up from the pool with nothing speculating")
             t |> equal(cached_of(plain, 4l), 100l, "control: the fourth request took the first system prompt up")
             t |> equal(cached_of(plain, 5l), POOLED_HISTORY, "control: and the fifth the second conversation's finished turn")
-            t |> success(h.drafted > 0l, "the host-cached speculating scheduler drafted ({h.drafted} drafts, {h.accepted} accepted)")
             t |> success(p.drafted > 0l, "the device-home speculating scheduler drafted ({p.drafted} drafts, {p.accepted} accepted)")
-            hold_pool_openings(t, tr, host, pooled, p, "host-cached paged speculating", "device-home pooled speculating")
+            t |> equal(cached_of(pooled, 4l), 100l, "the fourth request took the first system prompt up from the pool")
+            t |> equal(cached_of(pooled, 5l), POOLED_HISTORY, "the fifth took the second conversation's finished turn up")
+            t |> equal(p.imports, 2l, "two openings came up from the pool")
             t |> success(p.exports > 0l, "openings went down to the pool ({p.exports})")
-            t |> equal(p.drafted, h.drafted, "the device-home scheduler drafted as many rounds as the host-cached one")
-            t |> equal(p.accepted, h.accepted, "and accepted as many")
+            for (id in fixed_array(4l, 5l)) {
+                let f = finished_of(pooled, id)
+                t |> success(f.n_drafted > 0l && f.n_accepted > 0l, "request {id}, its opening taken up from the pool, drafted off the head's rows and kept drafts ({f.n_accepted} of {f.n_drafted})")
+                var toks <- toks_of(pooled, id)
+                t |> equal(length(toks), 8, "request {id} ran its eight tokens")
+                delete toks
+            }
             served_every_call(t)
             delete plain
-            delete host
             delete pooled
         }
     }
@@ -1817,18 +1823,6 @@ def regions_reports_cell(t : T?; tr : Model) {
     }
 }
 
-//! `cell_driver_reports`'s decline read on a load the caller made with the whole-model route switched off: the read is the
-//! driver's, `tr` the load it reads
-[unused_argument(tr)]
-def regions_route_off_cell(t : T?; tr : Model) {
-    unsafe {
-        t |> run("a load under a switched-off whole-model route says it was never attempted") @capture(& tr)(t : T ?) {
-            t |> success(!moe_gpu_resident_active(), "the whole-model driver did not arm")
-            t |> success(gpu_resident_decline_() |> starts_with("not attempted"), "and the reason says so: {gpu_resident_decline_()}")
-        }
-    }
-}
-
 //! the gap pass on a two-region load the caller made with the planes on the host: the call passes as gap by design, so a
 //! caller whose load reads the served witness after resets the passes (`reset_gpu_cpu_passes`)
 def regions_gap_cell(t : T?; tr : Model) {
@@ -1904,10 +1898,10 @@ def regions_host_rig_rows(t : T?; var h : Held; tr : Model) {
 }
 
 //! the rig's forms a carrier loads: two regions (the rig), the same with the planes on the host (the pin and the gap pass),
-//! at the capped context with the host-cached sessions at the rig's (the cap pass), and the per-op form (the route off)
+//! and at the capped context with the host-cached sessions at the rig's (the cap pass)
 def regions_rig_forms() : array<ModelForm> {
     return <- [device_form(regions = 2l, ctx = REGIONS_RIG_CTX), device_form(regions = 2l, host = true, ctx = REGIONS_RIG_CTX),
-        device_form(regions = 2l, host = true, ctx = REGIONS_CAPPED_CTX, host_ctx = REGIONS_RIG_CTX), device_form(perop = true)]
+        device_form(regions = 2l, host = true, ctx = REGIONS_CAPPED_CTX, host_ctx = REGIONS_RIG_CTX)]
 }
 
 //! the rig's forms (`regions_rig_forms`), each asking the codec `kv`

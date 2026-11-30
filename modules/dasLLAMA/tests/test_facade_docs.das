@@ -244,9 +244,8 @@ def test_program_roots(t : T?) {
                     // CODE only: roots' allow_cpu_prefill() tail comments NAME set_metal_mode, so a
                     // raw-line scan would let a comment satisfy the check
                     let code = strip_comment(line)
-                    // MetalMode.off leaves the CPU-prefill guard armed, so only a literal GPU mode counts as intent
-                    let gpu_pin = (find(code, "set_metal_mode(") >= 0
-                        && (find(code, "MetalMode.when_available") >= 0 || find(code, "MetalMode.required") >= 0))
+                    // MetalMode.off leaves the CPU-prefill guard armed, so only the literal GPU mode counts as intent
+                    let gpu_pin = find(code, "set_metal_mode(") >= 0 && find(code, "MetalMode.required") >= 0
                     // the server folder's shared pick (serving_knobs.das) lands the mode for both
                     // programs; a root that calls it has declared its intent through the one seam
                     has_intent ||= find(code, "allow_cpu_prefill(") >= 0 || gpu_pin || find(code, "apply_gpu_backend(") >= 0
@@ -378,6 +377,53 @@ def test_ncol_rr_gate(t : T?) {
     }
 }
 
+let private TWIN_COMMON = "class template GkFxEmbed \{\n    @kargs pa : GkFxArgs\n\}\nclass template GkFxScan \{\n    @kargs pa : GkFxScanArgs\n\}\n"
+let private TWIN_VULKAN = "[vk_dispatch(name = \"fx_embed_cls\", kernel = \"run\")]\nclass FxEmbed : GkFxEmbed \{\n    def run \{\n        fx_embed_body()\n    \}\n\}\n[vk_dispatch(name = \"dn_scan_cls\", kernel = \"run\")]\nclass FxDnScan : GkFxScan \{\n\}\n"
+let private TWIN_METAL_STAMP = "[metal_dispatch(name = \"enc_fx_embed\", tg = 64)]\nclass MetalFxEmbed : GkFxEmbed \{\n\}\n"
+let private TWIN_METAL_OWN = "[metal_dispatch(name = \"enc_fx_embed\", tg = 64)]\nclass MetalFxEmbed \{\n    @kargs pa : GkFxArgs\n    def metal_fx_embed \{\n        x[0] = 1.0\n    \}\n\}\n"
+
+//! the twin-body rail over a discrete and a common fixture and the home fixtures `homes`, each `(file name, text)`
+def private run_twin_gate(discrete : string; homes : array<tuple<string; string>>) : GateRun {
+    var inscope files <- [fixture("dasllama_gpu_kernels_discrete.das", discrete), fixture("dasllama_gpu_kernels_common.das", TWIN_COMMON)]
+    files |> reserve(2 + length(homes))
+    for (h in homes) {
+        files |> push(fixture(h._0, h._1))
+    }
+    return run_gate_files("--twin-bodies", files)
+}
+
+[test(description = "The REVIEW.das twin-body gate passes homes that stamp the common template (a stamp with an empty body, an allow-listed stem's own body) and fails, with each finding named, a home class dispatching a shared stem with its own body, the same with a second argument struct, and a `Gk` template in the discrete file", timeout = 1200)]
+def test_twin_body_gate(t : T?) {
+    t |> run("stamps with empty bodies pass") @(t : T?) {
+        let run = run_twin_gate("", [("dasllama_vulkan_twin.das", TWIN_VULKAN), ("dasllama_metal_twin_stamp.das", TWIN_METAL_STAMP)])
+        t |> equal(run.rc, 0, "the gate's exit code\n{run.output}")
+    }
+    t |> run("an allow-listed stem's own body passes") @(t : T?) {
+        let own = "[metal_dispatch(name = \"enc_dn_scan\", tg = 64)]\nclass MetalFxDnScan \{\n    @kargs pa : GkFxScanArgs\n\}\n"
+        let run = run_twin_gate("", [("dasllama_vulkan_twin.das", TWIN_VULKAN), ("dasllama_metal_twin_ruled.das", own)])
+        t |> equal(run.rc, 0, "the gate's exit code\n{run.output}")
+    }
+    t |> run("a home class with its own body under a shared stem is a finding") @(t : T?) {
+        let run = run_twin_gate("", [("dasllama_vulkan_twin.das", TWIN_VULKAN), ("dasllama_metal_twin_own.das", TWIN_METAL_OWN)])
+        t |> equal(run.rc, 1, "the gate's exit code\n{run.output}")
+        t |> success(find(run.output, "`MetalFxEmbed` (metal) dispatches `fx_embed` with its own body") >= 0, "the finding names the class and stem\n{run.output}")
+        t |> success(find(run.output, "1 finding(s)") >= 0, "the one defect is the one finding\n{run.output}")
+    }
+    t |> run("an own body binding a second argument struct is two findings") @(t : T?) {
+        let own = replace(TWIN_METAL_OWN, "pa : GkFxArgs", "pa : MtFxArgs")
+        let run = run_twin_gate("", [("dasllama_vulkan_twin.das", TWIN_VULKAN), ("dasllama_metal_twin_args.das", own)])
+        t |> equal(run.rc, 1, "the gate's exit code\n{run.output}")
+        t |> success(find(run.output, "bind 2 argument structs, `GkFxArgs` (`FxEmbed`), `MtFxArgs` (`MetalFxEmbed`)") >= 0, "the finding names both structs\n{run.output}")
+        t |> success(find(run.output, "2 finding(s)") >= 0, "the own body and the second struct, one finding each\n{run.output}")
+    }
+    t |> run("a `Gk` template in the discrete file is a finding") @(t : T?) {
+        let run = run_twin_gate("class template GkFxRows \{\n\}\n", [("dasllama_vulkan_twin.das", TWIN_VULKAN)])
+        t |> equal(run.rc, 1, "the gate's exit code\n{run.output}")
+        t |> success(find(run.output, "`GkFxRows` is a `Gk` template in the discrete file") >= 0, "the finding names the template\n{run.output}")
+        t |> success(find(run.output, "1 finding(s)") >= 0, "the one defect is the one finding\n{run.output}")
+    }
+}
+
 let private PSO_CLEAN = "var g_fx_count : int\ndef fx_pick(p : MetalComputePipeline?) : MetalComputePipeline? => p\nvar private g_fx_pso_a : MetalComputePipeline?\nvar g_fx_pso_b, g_fx_pso_e : MetalComputePipeline?\ndef fx_shutdown \{\n    release_handles(fx_pick(g_fx_pso_a),\n        g_fx_pso_b)\n    metal_release(g_fx_pso_e)\n\}\n"
 
 [test(description = "The REVIEW.das pipeline-release gate passes a source whose Metal pipeline globals are each named in a release call - one call across two lines after a nested call, one line declaring two - and fails with one finding naming a global whose only release sits in a comment, or the first of two a line declares", timeout = 1200)]
@@ -393,6 +439,46 @@ def test_pso_release_gate(t : T?) {
     t |> run("the first of two pipeline globals a line declares, unreleased, is a finding") @(t : T?) {
         red_on(t, "pso_pair.das", "{PSO_CLEAN}var g_fx_pso_f, g_fx_pso_a2 : MetalComputePipeline?\ndef fx_drop \{\n    release_handle(g_fx_pso_a2)\n\}\n",
             "Metal pipeline `g_fx_pso_f` is named in no release call", "--pso-release")
+    }
+}
+
+//! a mint writer's licensed call, and the converter's name in a comment and a message of a serving function
+let private SI_CLEAN = "def dflash_dev_w(x : int) \{\n    q8_repack(x)\n\}\n\ndef serve_y(x : int) \{\n    // q8_repack(x) in a comment converts nothing\n    print(\"q8_repack(x) in a message converts nothing\")\n\}\n"
+
+//! the gate's `--serving-image` rail over one fixture: its exit code 0 and no finding
+def private si_green(t : T?; name, text : string) {
+    let run = run_gate("--serving-image", fixture(name, text))
+    t |> equal(run.rc, 0, "{name}: the gate's exit code\n{run.output}")
+}
+
+[test(description = "The REVIEW.das serving-image census passes a converter called from its licensed mint writer and named in a comment and a string, and fails with one named finding each a call from an unlicensed function - in call form, after a pipe on its own line, and with its argument list on the next line, and a tower repack outside its family's staging - a definition under a deleted converter's name, and a deleted enum member's use; each red case's control, the same text in a licensed writer or a longer name, passes", timeout = 1200)]
+def test_serving_image_census_gate(t : T?) {
+    t |> run("a licensed call and a name in a comment and a string pass") @(t : T?) {
+        si_green(t, "si_clean.das", SI_CLEAN)
+    }
+    t |> run("a call from an unlicensed function is a finding; the same call in the licensed writer passes") @(t : T?) {
+        red_on(t, "si_call.das", "{SI_CLEAN}def serve_z(x : int) \{\n    q8_repack(x)\n\}\n", "`serve_z` calls the converter `q8_repack`", "--serving-image")
+        si_green(t, "si_call_ctl.das", "{SI_CLEAN}def gemma_dev_w(x : int) \{\n    q8_repack(x)\n\}\n")
+    }
+    t |> run("a call after a pipe on its own line is a finding; the same pipe in the licensed writer passes") @(t : T?) {
+        red_on(t, "si_pipe.das", "{SI_CLEAN}def serve_p(x : int) \{\n    let y = x\n        |> q8_repack\n\}\n", "`serve_p` calls the converter `q8_repack`", "--serving-image")
+        si_green(t, "si_pipe_ctl.das", "{SI_CLEAN}def gemma_dev_w(x : int) \{\n    let y = x\n        |> q8_repack\n\}\n")
+    }
+    t |> run("a call whose argument list opens on the next line is a finding; a longer name there passes") @(t : T?) {
+        red_on(t, "si_split.das", "{SI_CLEAN}def serve_s(x : int) \{\n    q8_repack\n        (x)\n\}\n", "`serve_s` calls the converter `q8_repack`", "--serving-image")
+        si_green(t, "si_split_ctl.das", "{SI_CLEAN}def serve_s(x : int) \{\n    q8_repack_x\n        (x)\n\}\n")
+    }
+    t |> run("a tower repack called outside its family's staging is a finding; the same call in the staging passes") @(t : T?) {
+        red_on(t, "si_tower.das", "{SI_CLEAN}def load_cn_image(x : int) \{\n    cn_repack_all(x)\n\}\n", "`load_cn_image` calls the converter `cn_repack_all`", "--serving-image")
+        si_green(t, "si_tower_ctl.das", "{SI_CLEAN}def stage_canary_encoder(x : int) \{\n    cn_repack_all(x)\n\}\n")
+    }
+    t |> run("a definition under a deleted converter's name is a finding; a longer name passes") @(t : T?) {
+        red_on(t, "si_back.das", "{SI_CLEAN}def private layout_repack_q8(var x : int) \{\n    x = 1\n\}\n", "`layout_repack_q8` is defined, and the serving-image rule deleted it", "--serving-image")
+        si_green(t, "si_back_ctl.das", "{SI_CLEAN}def private layout_repack_q8_rows(var x : int) \{\n    x = 1\n\}\n")
+    }
+    t |> run("a deleted enum member's use is a finding; the same text in a comment passes") @(t : T?) {
+        red_on(t, "si_member.das", "{SI_CLEAN}let private MINT = PkMint.both\n", "`PkMint.both` is back", "--serving-image")
+        si_green(t, "si_member_ctl.das", "{SI_CLEAN}// PkMint.both is gone\n")
     }
 }
 
@@ -853,9 +939,9 @@ def test_family_tags_gate(t : T?) {
 }
 
 //! a cell-pin fixture's clean cell: it reads the pin and the form's knob, and a commented pin is no call
-let private PIN_CLEAN = "def fx_cell(t : T?; var m : Model; form : ModelForm) \{\n    // pin_kernel_backend{OPEN}\"portable\") on the form, not here\n    t |> equal(kernel_backend_pin{OPEN}), form.backend)\n    t |> success(form.kq_native != KqNative.kept || m.kquant_native)\n\}\n"
+let private PIN_CLEAN = "def fx_cell(t : T?; var m : Model; form : ModelForm) \{\n    // pin_kernel_backend{OPEN}\"portable\") on the form, not here\n    t |> equal(kernel_backend_pin{OPEN}), form.backend)\n    t |> success(!form.wscale_f32 || m.wscale_f16)\n\}\n"
 
-[test(description = "The tests/ REVIEW.das cell-pin gate passes a fixture cell module that reads the backend pin and its form's K-quant knob, a commented pin ignored and a call whose name only ends in a pin's or follows a dot no pin, and fails with one named finding each a cell that pins the backend, one that clears the pin and one that sets the K-quant native knob; its census-reset twin fails a direct engine census reset, Metal's or Vulkan's, and passes the census module's reset and `_kernel_census.das` itself", timeout = 1200)]
+[test(description = "The tests/ REVIEW.das cell-pin gate passes a fixture cell module that reads the backend pin and its form's weight-scale knob, a commented pin ignored and a call whose name only ends in a pin's or follows a dot no pin, and fails with one named finding each a cell that pins the backend and one that clears the pin; its census-reset twin fails a direct engine census reset, Metal's or Vulkan's, and passes the census module's reset and `_kernel_census.das` itself", timeout = 1200)]
 def test_cell_pins_gate(t : T?) {
     t |> run("a cell that reads the pin and its form's knobs passes") @(t : T?) {
         let run = run_tests_gate(["--cell-pins", fixture("_fx_clean_cells.das", PIN_CLEAN)])
@@ -867,8 +953,7 @@ def test_cell_pins_gate(t : T?) {
         t |> equal(run.rc, 0, "the gate's exit code\n{run.output}")
     }
     for (bad in fixed_array((name = "_fx_pin_cells.das", call = "pin_kernel_backend{OPEN}\"portable\")", callee = "pin_kernel_backend"),
-            (name = "_fx_clear_cells.das", call = "clear_kernel_backend_pin{OPEN})", callee = "clear_kernel_backend_pin"),
-            (name = "_fx_kq_cells.das", call = "set_kquant_native{OPEN}true)", callee = "set_kquant_native"))) {
+            (name = "_fx_clear_cells.das", call = "clear_kernel_backend_pin{OPEN})", callee = "clear_kernel_backend_pin"))) {
         t |> run("a cell calling `{bad.callee}` is a finding at its line") @(t : T?) {
             let run = run_tests_gate(["--cell-pins", fixture(bad.name, "{PIN_CLEAN}\ndef fx_bad(t : T?) \{\n    {bad.call}\n\}\n")])
             t |> equal(run.rc, 1, "the gate's exit code\n{run.output}")

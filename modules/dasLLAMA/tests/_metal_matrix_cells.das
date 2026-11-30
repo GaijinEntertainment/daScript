@@ -629,7 +629,7 @@ struct MatrixLlama1bKept {
     cpu : bool
     blob_prefills : int64   //!< the blob short prompt's and continuation chunk's prefills
     start_pos : int64      //!< the retired start_pos clause's records, both sides
-    npos_window : int64    //!< the planar short prompt's npos_window records
+    planar : int64         //!< the planar short prompt's planar records
 }
 
 //! the weights' cells on the form's scale: on the f32 plane every KV
@@ -645,20 +645,18 @@ def private llama_scale_cells(t : T?; m : Model) {
     }
 }
 
-//! The window's blob half: below the 64-row floor a blob short prompt
-//! serves (no CPU fallback, the policy window collapsed) and a
+//! The window's blob half: a blob short prompt serves and a
 //! continuation chunk (start_pos > 0) serves
 def private window_blob(m : Model; var kept : MatrixLlama1bKept) {   // nolint:LINT012,LINT019
     static_if (typeinfo builtin_module_exists(das_metal)) {
         let sp0 = metal_prefill_decline_count("start_pos")
         let pf0 = metal_prefill_count()
         with_dasllama_jobque() {
-            with_metal_rails(MetalRails(min_npos = 64l)) {
+            with_metal_rails(MetalRails()) {
                 var s = make_run_state(m.config, KVDtype.f16, KVDtype.f16)
                 let short_p <- encode(m, counting_prompt(1, 12), true, false)
                 let cont_p <- encode(m, counting_prompt(13, 26), false, false)
                 eval_(m, s, short_p)
-                set_metal_prefill_min_npos(1l)
                 eval_(m, s, cont_p)
                 delete s
             }
@@ -668,28 +666,12 @@ def private window_blob(m : Model; var kept : MatrixLlama1bKept) {   // nolint:L
     }
 }
 
-//! the non-causal media span on the blob twin: it engages with the
-//! knob on, and with the knob off the declined span panics loudly
+//! the non-causal media span on the blob twin engages the Metal prefill
 def private span_cells(t : T?; m : Model) {   // nolint:LINT012,LINT019
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        let ncs1 = metal_prefill_decline_count("non_causal_span")
         let pf1 = metal_prefill_count()
         span_eval(m)
-        let ncs2 = metal_prefill_decline_count("non_causal_span")
-        t |> success(ncs2 == ncs1, "a span no longer declines (the knob is on)")
         t |> success(metal_prefill_count() - pf1 == 1l, "the span call ENGAGES the metal prefill")
-        let span0 = get_metal_prefill_span()
-        set_metal_prefill_span(false)
-        var span_off_tripped = false
-        try {
-            span_eval(m)
-        } recover {
-            span_off_tripped = true
-        }
-        set_metal_prefill_span(span0)
-        t |> success(span_off_tripped, "knob off: the declined blob span panics loudly")
-        t |> success(metal_prefill_decline_count("non_causal_span") > ncs2,
-            "knob off: the non_causal_span decline is recorded")
     }
 }
 
@@ -721,24 +703,20 @@ def private mode_walk(m : Model) {
     }
 }
 
-//! The MetalMode knob's blob legs: when_available selects the
-//! overrides and serves; required serves everything, the short
-//! prompt included; the mode found put back
+//! The MetalMode knob's blob leg: required selects the overrides and
+//! serves everything, the short prompt included; the mode found put
+//! back
 def private mode_blob_cells(t : T?; m : Model) {
     let seat = metal_home_seat()
-    set_metal_mode(MetalMode.when_available)
-    t |> success(active_decode_override() == "metal",
-        "mode when_available: metal overrides selected")
-    let de_avail = metal_decode_count()
-    mode_walk(m)
-    t |> success(metal_decode_count() > de_avail, "mode when_available: decode serves on the GPU")
     set_metal_mode(MetalMode.required)
+    t |> success(active_decode_override() == "metal",
+        "mode required: metal overrides selected")
     let de_req = metal_decode_count()
     let pf_req = metal_prefill_count()
     mode_walk(m)
     t |> success(metal_decode_count() > de_req, "mode required: decode serves on the GPU")
     t |> success(metal_prefill_count() > pf_req,
-        "mode required: the short prefill serves too (the npos window collapsed on blob)")
+        "mode required: the short prefill serves too")
     restore_metal_home(seat)
 }
 
@@ -769,24 +747,24 @@ def matrix_llama_1b_metal(t : T?; var m : Model; form : ModelForm;
 }
 
 //! The CPU form's legs of the Llama-3.2-1B Q8_0 rows: the planar
-//! short prompt under the Metal prefill records npos_window;
+//! short prompt under the Metal prefill records planar;
 //! MetalMode off deselects the overrides and serves nothing on the
 //! GPU
 [cold_path]
 def matrix_llama_1b_cpu(t : T?; var m : Model; form : ModelForm; var kept : MatrixLlama1bKept) {
     matrix_cpu_side(m, form, kept) {
         if (arm_on(t, "window")) {
-            let nw0 = metal_prefill_decline_count("npos_window")
+            let nw0 = metal_prefill_decline_count("planar")
             let sp0 = metal_prefill_decline_count("start_pos")
             with_dasllama_jobque() {
-                with_metal_rails(MetalRails(min_npos = 64l)) {
+                with_metal_rails(MetalRails()) {
                     var sp = make_run_state(m.config, KVDtype.f16, KVDtype.f16)
                     let short_p <- encode(m, counting_prompt(1, 12), true, false)
                     eval_(m, sp, short_p)
                     delete sp
                 }
             }
-            kept.npos_window = metal_prefill_decline_count("npos_window") - nw0
+            kept.planar = metal_prefill_decline_count("planar") - nw0
             kept.start_pos += metal_prefill_decline_count("start_pos") - sp0
         }
         if (arm_on(t, "mode")) {
@@ -804,10 +782,10 @@ def matrix_llama_1b_cpu(t : T?; var m : Model; form : ModelForm; var kept : Matr
 //! the window cell's compares across the two sides
 def matrix_llama_1b_verdict(t : T?; var kept : MatrixLlama1bKept) {
     if (both_sides(t, "Llama-3.2-1B Q8_0", kept.metal, kept.cpu) && arm_on(t, "window")) {
-        t |> success(kept.npos_window > 0l,
-            "planar short prompt below min_npos declines npos_window")
+        t |> success(kept.planar > 0l,
+            "the planar short prompt declines planar: the drivers are blob-only")
         t |> success(kept.blob_prefills == 2l,
-            "blob short prompt + continuation chunk both ENGAGE (the npos window is planar-only)")
+            "blob short prompt + continuation chunk both ENGAGE")
         t |> success(kept.start_pos == 0l, "the retired start_pos clause records nothing")
     }
     delete kept
@@ -833,7 +811,6 @@ def private kq_required_cells(t : T?; m : Model;
             var sa = make_run_state(m.config, KVDtype.f16, KVDtype.f16)
             var sb = make_run_state(m.config, KVDtype.f16, KVDtype.f16)
             set_metal_mode(MetalMode.required)
-            set_metal_prefill_min_npos(1l)
             let pf0 = metal_prefill_count()
             eval_(m, sa, prompt)
             eval_(m, sb, prompt)
@@ -1295,7 +1272,7 @@ def private ring_cells(t : T?; m : Model; tag : string) {
         "window"))
     var inscope legs : RingLegs
     with_dasllama_jobque() {
-        with_metal_rails(MetalRails(min_npos = 0l)) {
+        with_metal_rails(MetalRails()) {
             for (ringed in fixed_array(1, 0)) {
                 ring_leg(t, m, tag, prompt, ringed, legs)
             }
@@ -1492,7 +1469,7 @@ def matrix_moe_cpu(t : T?; var m : Model; form : ModelForm; p : MatrixMoeRow;
         var inscope prompt <- encode(m, counting_prompt(1, 20), true, false)
         let cpu_gemv0 = kernels_sum(gemvs)
         with_dasllama_jobque() {
-            with_metal_rails(MetalRails(min_npos = 0l)) {
+            with_metal_rails(MetalRails()) {
                 var one <- [kept.t0]
                 var s = make_run_state(m.config, KVDtype.f16, KVDtype.f16)
                 eval_(m, s, prompt)

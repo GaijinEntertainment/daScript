@@ -14,9 +14,11 @@ require dasllama/dasllama_tokenizer   // eos_id: the completion's end token
 require dasllama/dasllama_chat   // the chat turn the hybrid-thinking cell renders to count its prompt
 require dasllama/dasllama_gguf   // gguf_put_le: the synthetic files' little-endian words
 require dasllama/dasllama_image   // dlim_inventory_: the LLM's baked image the facade loads back
+require dasllama/dasllama_gpu_tier   // cpu_flavor_value: the exact load on the CPU home
 require strings
 require daslib/strings_boost   // join
 require dasllama/dasllama_math   // with_dasllama_jobque_: the forward runs on the engine's configured pool
+require dasllama/dasllama_gemm_schema   // Q8_BLOCK_ELEMS: the q8 lane's block
 require daslib/fio
 require daslib/math_bits   // float_bits_to_uint: the synthetic files' f32 words
 require _model_tier
@@ -27,6 +29,9 @@ require _compares   // check_rows / check_exact / check_exceeds / ids_equal
 require _nmt_oracle   // the build's device translation seat, nmt_log_side
 require _image_memory   // read_page_aligned: a host's own copy of an image
 require _kernel_coverage_cells   // coverage_tower_bergamot_metal: the census's lines
+require dasllama/dasllama_tower   // TowerDev, TowerSrc, TowerDevBuild: a GPU home's staging and the discrete writer's pieces
+require dasllama/dasllama_plane   // plane_view: the source form over the staging
+require daslib/f16_cvt   // f32_to_f16: the halfword of a block scale
 
 // The Bergamot students against marian's own f32 graph (`../benchmarks/nmt/bergamot_oracle.py`, this repository's oracle rig,
 // writes the model root's `nmt_oracle/<pair>-<tier>/<src>_<variant>/`): the tokenizer id for id against Python sentencepiece
@@ -113,20 +118,29 @@ def private dumps_present(t : T?; c : NmtCase; lines : array<OracleTokens>) : bo
 //! the staged read a translation model's form is minted from: none on the facade's image forms, else the student's lane
 def private translator_stage_key(form : string) : string {
     return "" if (form == "image" || form == "image_f32")
-    return form == "f32" ? "f32" : "q8"
+    return form == "f32" || form == "device" ? form : "q8"
 }
 
-//! a student's staged read on the lane the key `key` names
-def private translator_stage(path, key : string) : NmtStaging => <- stage_nmt_model(path, key == "q8")
+//! a student's staged read on the lane the key `key` names: `device` the q8 lane staged for the seat's home
+def private translator_stage(path, key : string) : NmtStaging {
+    return <- stage_nmt_model(path, true, nmt_seat_dev()) if (key == "device")
+    return <- stage_nmt_model(path, key == "q8")
+}
 
 //! One form of a translation model's file as the facade holds it - the translate area's form loader. `image` is the
 //! facade's own load (`load_translator`): a GGUF through the cached loader, a Bergamot student through the image rail on
-//! the q8 lane, and `image_f32` the student on the exact lane. A student's other forms are minted in memory from `st`,
+//! the q8 lane, and `image_f32` the student on the exact lane, loaded on the CPU home - a GPU home that gates loads refuses
+//! that lane (`nmt_seat_gates_load`). A student's other forms are minted in memory from `st`,
 //! its own copy of the file's staging, no `.dlim` baked and no direction taken: `f32` the exact lane; `q8` the q8 lane;
-//! `device` the q8 lane again, the copy the build's device seat serves; `q8_cls_zeroed` the q8 lane with its classifier's
-//! Q8_0 copy zeroed - quants and scales - so every step's logits are the output bias alone.
+//! `device` the q8 lane's image of the build's device seat's home; `q8_cls_zeroed` the q8 lane with its classifier's
+//! Q8_0 table zeroed - quants and scales, the embedding's rows with it - so every step's logits are the output bias alone.
 def private translator_form(path, form : string; var st : NmtStaging) : Translator {
-    return <- load_translator(path, form == "image_f32") if (form == "image" || form == "image_f32")
+    return <- load_translator(path, false) if (form == "image")
+    if (form == "image_f32") {
+        return <- cpu_flavor_value() {
+            return <- load_translator(path, true)
+        }
+    }
     var tr = Translator(kind = TranslatorKind.marian)
     if (form == "q8_cls_zeroed") {
         let n = st.e.n_vocab * st.e.d
@@ -137,7 +151,7 @@ def private translator_form(path, form : string; var st : NmtStaging) : Translat
             st.qscales[i] = 0.0
         }
     }
-    mint_nmt_model(st, tr.m)
+    mint_nmt_model(st, tr.m, form == "device" ? nmt_seat_dev() : nmt_home_dev(""))
     return <- tr
 }
 
@@ -154,10 +168,16 @@ def private translator_form_is(t : T?; tr : Translator; file, form : string) {
     }
     let exact = form == "f32" || form == "image_f32"
     t |> success(tr.kind == TranslatorKind.marian && tr.m.q8 == !exact && (tr.m.cls_off < 0l) == exact, "{file}: the {form} form is a student on the lane it names (q8 {tr.m.q8}, cls_off {tr.m.cls_off})")
+    if (!exact) {
+        t |> success(tr.m.emb_off < 0l && tr.m.blob.n < tr.m.n_vocab * tr.m.d,
+            "{file}: the {form} form holds the tied table once, the classifier's Q8_0 rows (f32 rows at {tr.m.emb_off}, blob {tr.m.blob.n})")
+    }
     if (form == "q8_cls_zeroed") {
         t |> equal(tr.m.qscales[tr.m.cls_off / 32l], 0.0, "{file}: the {form} form's classifier scales are zeroed")
     } elif (form == "device") {
         t |> success(nmt_device_shape_ok(tr.m), "{file}: the {form} form's geometry is one the device seat serves")
+        t |> equal(tr.m.dev_backend, nmt_seat_dev(), "{file}: the {form} form is the seat's home's image")
+        t |> success(empty(tr.m.qblob) && !empty(tr.m.dev), "{file}: the {form} form holds its GEMMs in its device block alone")
     }
 }
 
@@ -168,11 +188,32 @@ struct private Student {
     srcs : array<array<int64>>        //!< each line's source ids
     q8 : array<array<int64>>          //!< the q8 lane's lines
     q8_zeroed : array<array<int64>>   //!< the q8 lane's, its classifier's Q8_0 copy zeroed
-    cpu : array<array<int64>>         //!< the CPU q8 chain's, the seat pinned off: the device form's reference
+    cpu : array<array<int64>>         //!< the CPU q8 chain's, on the CPU home: the device form's reference
+    long_src : array<int64>           //!< the lines joined past `NMT_DEVICE_SRC_CAP` tokens (`long_source`)
+    long_moved : array<int64>         //!< ... joined from the second line: the long compare's control
+    long_cpu : array<int64>           //!< the CPU q8 chain's ids of `long_src`
     gpu : array<array<int64>>         //!< the device seat's
     gpu_zeroed : array<array<int64>>  //!< the device seat's, its classifier zeroed
     seat : bool                       //!< the block runs a device form
     swapped : bool                    //!< the device form attaches over another student's, no shutdown between
+}
+
+//! the source lines of `srcs` from line `first` on, each's end token dropped, joined until past `NMT_DEVICE_SRC_CAP` tokens,
+//! the end token after them: one sentence longer than one attention chunk
+def private long_source(srcs : array<array<int64>>; first : int) : array<int64> {
+    var out : array<int64>
+    out |> reserve(NMT_DEVICE_SRC_CAP * 2l)
+    let eos = srcs[0][length(srcs[0]) - 1]
+    var i = first
+    while (long_length(out) <= NMT_DEVICE_SRC_CAP) {
+        let li = i % length(srcs)
+        for (k in range(length(srcs[li]) - 1)) {
+            out |> push(srcs[li][k])
+        }
+        i++
+    }
+    out |> push(eos)
+    return <- out
 }
 
 //! `c`'s student with the oracle's lines read: a loud skip on `t`, and no line, where the dumps are not stocked
@@ -182,6 +223,8 @@ def private student_of(t : T?; c : NmtCase) : Student {
     if (dumps_present(t, c, s.lines)) {
         s.srcs <- [for (ln in s.lines); clone_to_move(ln.src_ids)]
         s.seat = empty(nmt_seat_why())
+        s.long_src <- long_source(s.srcs, 0)
+        s.long_moved <- long_source(s.srcs, 1)
     }
     return <- s
 }
@@ -331,69 +374,69 @@ def test_nmt_from_memory(t : T?) {
         let path = path_join(models_dir(), "bergamot/ru-en-tiny/model.ruen.intgemm.alphas.bin")
         return if (!jit_model_available(t, path))
         let lines <- ["Лечи меня, у меня мало здоровья!", "Где ближайшая аптека?", "Сегодня мы идём в горы."]   // nolint:STYLE039 - the source language's own text
-        let seat = nmt_seat_pin(false)
-        with_dasllama_jobque_() {
-            for (q8 in [false, true]) {
-                let dlim = path_join(test_temp_dir(), "nmt_memory_{q8}.dlim")
-                with_image_destination(dlim) {   // the cold mint lands in scratch, not beside the carrier
-                    var inscope cold <- load_nmt_model(path, q8)
-                }
-                var filed <- load_nmt_model(dlim, q8)
-                var inscope want <- nmt_lines(filed, lines)
-                delete filed   // the image's file is mapped for these lines alone
-                var raw : array<uint8>
-                var size = 0ul
-                let base = read_page_aligned(dlim, raw, size)
-                remove(dlim)
-                t |> success(base != null, "q8={q8}: the image reads into memory")
-                if (base != null) {
-                    {
-                        var inscope m <- load_nmt_model(base, size)
-                        t |> equal(m.q8, q8, "q8={q8}: the bytes load on the lane the image was baked on")
-                        var inscope got <- nmt_lines(m, lines)
-                        for (w, g in want, got) {
-                            to_log(LOG_INFO, "nmt from memory q8={q8} file: {w}\n")
-                            to_log(LOG_INFO, "nmt from memory q8={q8} bytes: {g}\n")
-                            t |> success(!empty(w), "q8={q8}: the image's file translates")
-                            t |> equal(g, w, "q8={q8}: the bytes translate as the file does")
-                        }
+        with_nmt_cpu_home() {
+            with_dasllama_jobque_() {
+                for (q8 in [false, true]) {
+                    let dlim = path_join(test_temp_dir(), "nmt_memory_{q8}.dlim")
+                    with_image_destination(dlim) {   // the cold mint lands in scratch, not beside the carrier
+                        var inscope cold <- load_nmt_model(path, q8)
                     }
-                    {
-                        var inscope tr <- load_translator(base, size)   // a second carrier over the same bytes, held past the first
-                        let dir = translator_langs(tr)
-                        t |> equal("{dir.src}-{dir.trg}", "ru-en", "q8={q8}: the facade reads the student's direction off the image")
+                    var filed <- load_nmt_model(dlim, q8)
+                    var inscope want <- nmt_lines(filed, lines)
+                    delete filed   // the image's file is mapped for these lines alone
+                    var raw : array<uint8>
+                    var size = 0ul
+                    let base = read_page_aligned(dlim, raw, size)
+                    remove(dlim)
+                    t |> success(base != null, "q8={q8}: the image reads into memory")
+                    if (base != null) {
                         {
-                            var inscope twin <- load_nmt_model(base, size)
-                            t |> equal(image_backing_borrowers(base), 2, "q8={q8}: two carriers borrow the bytes")
+                            var inscope m <- load_nmt_model(base, size)
+                            t |> equal(m.q8, q8, "q8={q8}: the bytes load on the lane the image was baked on")
+                            var inscope got <- nmt_lines(m, lines)
+                            for (w, g in want, got) {
+                                to_log(LOG_INFO, "nmt from memory q8={q8} file: {w}\n")
+                                to_log(LOG_INFO, "nmt from memory q8={q8} bytes: {g}\n")
+                                t |> success(!empty(w), "q8={q8}: the image's file translates")
+                                t |> equal(g, w, "q8={q8}: the bytes translate as the file does")
+                            }
                         }
-                        t |> equal(image_backing_borrowers(base), 1, "q8={q8}: one release leaves the other carrier's borrow")
-                        // the facade runs `nmt_translate` over the same image on the same lane, the seat pinned off: one chain
-                        t |> equal(tr.m.q8, q8, "q8={q8}: the facade's student serves the image's lane")
-                        let through_facade = translate(tr, lines[0])
-                        to_log(LOG_INFO, "nmt from memory q8={q8} facade: {through_facade}\n")
-                        t |> equal(through_facade, want[0], "q8={q8}: the facade translates with a sibling carrier already released")
+                        {
+                            var inscope tr <- load_translator(base, size)   // a second carrier over the same bytes, held past the first
+                            let dir = translator_langs(tr)
+                            t |> equal("{dir.src}-{dir.trg}", "ru-en", "q8={q8}: the facade reads the student's direction off the image")
+                            {
+                                var inscope twin <- load_nmt_model(base, size)
+                                t |> equal(image_backing_borrowers(base), 2, "q8={q8}: two carriers borrow the bytes")
+                            }
+                            t |> equal(image_backing_borrowers(base), 1, "q8={q8}: one release leaves the other carrier's borrow")
+                            // the facade runs `nmt_translate` over the same image on the same lane, on the CPU home: one chain
+                            t |> equal(tr.m.q8, q8, "q8={q8}: the facade's student serves the image's lane")
+                            let through_facade = translate(tr, lines[0])
+                            to_log(LOG_INFO, "nmt from memory q8={q8} facade: {through_facade}\n")
+                            t |> equal(through_facade, want[0], "q8={q8}: the facade translates with a sibling carrier already released")
+                        }
+                        t |> equal(image_backing_borrowers(base), 0, "q8={q8}: the last release forgets the bytes")
+                        let foreign = panic_text() {
+                            image_memory_lane(base, size, "whisper-", "whisper")
+                        }
+                        t |> success(find(foreign, "not a whisper image") >= 0, "q8={q8}: another family's lane read refuses the image by name: '{foreign}'")
+                        let not_speech = panic_text() {
+                            var inscope asr <- load_asr_model(base, size)
+                        }
+                        t |> success(find(not_speech, "loads from memory") >= 0, "q8={q8}: the ASR loader refuses a translation image by name: '{not_speech}'")
+                        zero_planes(base, size)
+                        {
+                            var inscope poisoned <- load_nmt_model(base, size)
+                            var inscope other <- nmt_lines(poisoned, lines)
+                            to_log(LOG_INFO, "nmt from memory q8={q8} zeroed: {other[0]}\n")
+                            t |> success(other[0] != want[0], "q8={q8}: its planes zeroed, the load translates otherwise (the control)")
+                        }
                     }
-                    t |> equal(image_backing_borrowers(base), 0, "q8={q8}: the last release forgets the bytes")
-                    let foreign = panic_text() {
-                        image_memory_lane(base, size, "whisper-", "whisper")
-                    }
-                    t |> success(find(foreign, "not a whisper image") >= 0, "q8={q8}: another family's lane read refuses the image by name: '{foreign}'")
-                    let not_speech = panic_text() {
-                        var inscope asr <- load_asr_model(base, size)
-                    }
-                    t |> success(find(not_speech, "loads from memory") >= 0, "q8={q8}: the ASR loader refuses a translation image by name: '{not_speech}'")
-                    zero_planes(base, size)
-                    {
-                        var inscope poisoned <- load_nmt_model(base, size)
-                        var inscope other <- nmt_lines(poisoned, lines)
-                        to_log(LOG_INFO, "nmt from memory q8={q8} zeroed: {other[0]}\n")
-                        t |> success(other[0] != want[0], "q8={q8}: its planes zeroed, the load translates otherwise (the control)")
-                    }
+                    delete raw
                 }
-                delete raw
             }
         }
-        nmt_seat_pin(seat)
     }
 }
 
@@ -431,14 +474,15 @@ def private q8_against_zeroed(t : T?; s : Student) {
 //! the tag a student's device lines log and assert under
 def private device_tag(s : Student) : string => "{s.c.dir} {nmt_seat_name()}"
 
-//! the device form's reference, on a student's q8 form: every source through `nmt_translate_ids` with the seat pinned off, kept
+//! the device form's reference, on a student's q8 form: every source through `nmt_translate_ids` on the CPU home, kept
 def private device_cpu_reference(t : T?; var tr : Translator; var s : Student) {
     let c = s.c
-    let was = nmt_seat_pin(false)
-    let off0 = nmt_seat_stats()
-    s.cpu <- [for (src in s.srcs); nmt_translate_ids(tr.m, tr.st, src)]
-    t |> equal(nmt_seat_stats().sentences, off0.sentences, "{c.dir}: the seat pinned off serves no sentence on the device")
-    nmt_seat_pin(was)
+    with_nmt_cpu_home() {
+        let off0 = nmt_seat_stats()
+        s.cpu <- [for (src in s.srcs); nmt_translate_ids(tr.m, tr.st, src)]
+        s.long_cpu <- nmt_translate_ids(tr.m, tr.st, s.long_src)
+        t |> equal(nmt_seat_stats().sentences, off0.sentences, "{c.dir}: the CPU home serves no sentence on the device")
+    }
 }
 
 //! A device leg, on a student's device form: every source through the seat, the counters' rise asserted, the lines kept
@@ -446,11 +490,9 @@ def private device_cpu_reference(t : T?; var tr : Translator; var s : Student) {
 [cold_path]
 def private test_nmt_device(t : T?; var tr : Translator; var s : Student) {
     let tag = s.swapped ? "{device_tag(s)} (swapped in, no shutdown)" : device_tag(s)
-    let was = nmt_seat_pin(true)
     let on0 = nmt_seat_stats()
     s.gpu <- [for (src in s.srcs); nmt_translate_ids(tr.m, tr.st, src)]
     let on1 = nmt_seat_stats()
-    nmt_seat_pin(was)
     t |> equal(on1.sentences - on0.sentences, long_length(s.srcs), "{tag}: every line served on the device")
     t |> equal(on1.declines, on0.declines, "{tag}: no device decline")
     for (li, a, g in count(), s.cpu, s.gpu) {
@@ -464,11 +506,9 @@ def private test_nmt_device(t : T?; var tr : Translator; var s : Student) {
 [cold_path]
 def private device_poisoned_lines(var tr : Translator; var s : Student) {
     let tag = device_tag(s)
-    let was = nmt_seat_pin(true)
     var inscope attach <- nmt_translate_ids(tr.m, tr.st, s.srcs[0])
     nmt_seat_poison(tr.m)
     s.gpu_zeroed <- [for (src in s.srcs); nmt_translate_ids(tr.m, tr.st, src)]
-    nmt_seat_pin(was)
     nmt_log_side(tr.m, "{tag} line 0", "the device before the poison", attach)
     nmt_log_side(tr.m, "{tag} line 0", "cpu q8", s.cpu[0])
     nmt_log_side(tr.m, "{tag} line 0", "device classifier zeroed", s.gpu_zeroed[0])
@@ -490,49 +530,111 @@ def private device_against_cpu(t : T?; s : Student) {
     t |> equal(poisoned, length(s.srcs), "{device_tag(s)}: the control - with the device classifier zeroed every line differs")
 }
 
-//! a synthetic d 32 student through the seat: off the 64-wide GEMM tiles, so declined `shape` and translated on the CPU
+//! a synthetic d 32 student through the seat: off the 64-wide GEMM tiles - on the Metal home its image fails the load
+//! naming `shape`, on the CUDA home its image's sentence does; on both its CPU image is refused naming the home asked, its
+//! loads fail naming `shape` and `quant_mode`, and both lanes load on the CPU home (the control); on Vulkan declined
+//! `shape` and translated on the CPU
 [cold_path]
 def private device_shape_decline(t : T?) {
     own_load("loads a copy of the file the cell itself writes: a synthetic d 32 student")
-    let pinned = nmt_seat_pin(true)
     var inscope v <- unigram_vocab()
     let syn = syn_student("device_shape", "zz", SynSpec(), "vocab.zz.spm", v)
     var inscope stg <- translator_stage(syn, translator_stage_key("q8"))
     var inscope off_lattice <- translator_form(syn, "q8", stg)
     let sh0 = nmt_seat_stats()
     let shape0 = nmt_seat_declines("shape")
-    var inscope sids <- nmt_translate_ids(off_lattice.m, off_lattice.st, [2l, 3l, 2l, 1l])
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        let at_load = nmt_refusal_of() {
+            var inscope dstg <- translator_stage(syn, translator_stage_key("device"))
+            var inscope dev_form <- translator_form(syn, "device", dstg)
+        }
+        t |> success(find(at_load, "(shape)") >= 0, "a d {SYN_D} student's Metal image fails its load naming `shape`: '{at_load}'")
+        let cpu_image = nmt_refusal_of() {
+            var inscope ids <- nmt_translate_ids(off_lattice.m, off_lattice.st, [2l, 3l, 2l, 1l])
+        }
+        t |> success(find(cpu_image, "the CPU home's image") >= 0, "its CPU image on the Metal home asked refuses by name: '{cpu_image}'")
+    } else {
+        if (nmt_seat_refuses()) {
+            var inscope dstg <- translator_stage(syn, translator_stage_key("device"))
+            var inscope dev_form <- translator_form(syn, "device", dstg)
+            let why = nmt_refusal_of() {
+                var inscope ids <- nmt_translate_ids(dev_form.m, dev_form.st, [2l, 3l, 2l, 1l])
+            }
+            t |> success(find(why, "(shape)") >= 0, "a d {SYN_D} student's {nmt_seat_name()} image fails its sentence naming `shape`: '{why}'")
+            let cpu_image = nmt_refusal_of() {
+                var inscope ids <- nmt_translate_ids(off_lattice.m, off_lattice.st, [2l, 3l, 2l, 1l])
+            }
+            t |> success(find(cpu_image, "the CPU home's image") >= 0, "its CPU image on the {nmt_seat_name()} home asked refuses by name: '{cpu_image}'")
+        } else {
+            var inscope sids <- nmt_translate_ids(off_lattice.m, off_lattice.st, [2l, 3l, 2l, 1l])
+            t |> success(nmt_seat_declines("shape") > shape0, "a width off the 64-wide GEMM tiles declines `shape`")
+            t |> success(length(sids) <= 8, "and translates on the CPU within its length cap ({length(sids)} tokens)")
+        }
+    }
     t |> equal(nmt_seat_stats().sentences, sh0.sentences, "a d {SYN_D} student is not served on the device")
-    t |> success(nmt_seat_declines("shape") > shape0, "a width off the 64-wide GEMM tiles declines `shape`")
-    t |> success(length(sids) <= 8, "and translates on the CPU within its length cap ({length(sids)} tokens)")
-    nmt_seat_pin(pinned)
+    if (nmt_seat_gates_load()) {
+        for (q8, reason in [true, false], ["shape", "quant_mode"]) {
+            let why = nmt_refusal_of() {
+                var inscope refused <- load_nmt_model(syn, q8)
+            }
+            t |> success(find(why, "({reason})") >= 0, "q8={q8}: the load fails on the {nmt_seat_name()} home naming `{reason}`: '{why}'")
+            with_nmt_cpu_home() {
+                var inscope cpu_chain <- load_nmt_model(syn, q8)
+                t |> equal(cpu_chain.d, int64(SYN_D), "q8={q8}: the control - the CPU home loads the same file")
+            }
+        }
+    }
 }
 
-//! on a student's device form: a scratch take past the device's largest buffer declining `device` (where the seat reads
-//! that limit) and a source past `NMT_DEVICE_SRC_CAP` declining `length`, each translated on the CPU
+//! on a student's device form: a scratch take past the device's largest buffer refused naming `device` (where the seat
+//! reads that limit, the Metal home); a source past `NMT_DEVICE_SRC_CAP` tokens failing its sentence naming `length` on the Vulkan home and
+//! served on the Metal and CUDA homes, on Metal its ids the CPU q8 chain's
 [cold_path]
 def private device_declines(t : T?; var tr : Translator; s : Student) {
     let tag = device_tag(s)
-    let was = nmt_seat_pin(true)
     let probe = nmt_seat_take_max_probe(512ul)
     if (probe.seam) {
         let sh0 = nmt_seat_stats()
-        let d0 = nmt_seat_declines("device")
-        var inscope short_ids <- nmt_translate_ids(tr.m, tr.st, s.srcs[0])
+        let why = nmt_refusal_of() {
+            var inscope short_ids <- nmt_translate_ids(tr.m, tr.st, s.srcs[0])
+        }
         nmt_seat_take_max_probe(probe.was)
         t |> equal(nmt_seat_stats().sentences, sh0.sentences, "{tag}: a short scratch take is not served on the device")
-        t |> success(nmt_seat_declines("device") > d0, "{tag}: a scratch take past the device's largest buffer declines `device`")
-        t |> success(!empty(short_ids), "{tag}: and translates on the CPU")
+        t |> success(find(why, "(device)") >= 0 && find(why, "largest buffer") >= 0, "{tag}: a scratch take past the device's largest buffer fails naming `device`: '{why}'")
     }
-    var long_src <- [for (i in range64(NMT_DEVICE_SRC_CAP + 1l)); s.srcs[0][i % (long_length(s.srcs[0]) - 1l)]]
-    long_src |> push(tr.m.eos_id)
     let len0 = nmt_seat_stats()
     let l0 = nmt_seat_declines("length")
-    var inscope long_ids <- nmt_translate_ids(tr.m, tr.st, long_src)
-    t |> equal(nmt_seat_stats().sentences, len0.sentences, "{tag}: a {length(long_src)}-token source is not served on the device")
-    t |> success(nmt_seat_declines("length") > l0, "{tag}: a source past {NMT_DEVICE_SRC_CAP} tokens declines `length`")
-    t |> success(!empty(long_ids), "{tag}: and translates on the CPU")
-    nmt_seat_pin(was)
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        nmt_seat_shutdown()   // the classifier `device_poisoned_lines` zeroed stays attached until the seat's shutdown
+        var inscope long_ids <- nmt_translate_ids(tr.m, tr.st, s.long_src)
+        t |> equal(nmt_seat_stats().sentences - len0.sentences, 1l, "{tag}: a {length(s.long_src)}-token source - two attention chunks - is served on the device")
+        nmt_log_side(tr.m, "{tag} long source", "cpu q8", s.long_cpu)
+        nmt_log_side(tr.m, "{tag} long source", nmt_seat_name(), long_ids)
+        t |> success(ids_equal(long_ids, s.long_cpu), "{tag}: its {length(long_ids)} ids are the CPU q8 chain's ({length(s.long_cpu)})")
+        var inscope moved_ids <- nmt_translate_ids(tr.m, tr.st, s.long_moved)
+        t |> success(!ids_equal(moved_ids, s.long_cpu), "{tag}: the control - the lines joined from the second translate otherwise")
+    } else {
+        var long_src <- [for (i in range64(NMT_DEVICE_SRC_CAP + 1l)); s.srcs[0][i % (long_length(s.srcs[0]) - 1l)]]
+        long_src |> push(tr.m.eos_id)
+        if (nmt_seat_refuses() && nmt_seat_name() == "vulkan") {
+            let why = nmt_refusal_of() {
+                var inscope long_ids <- nmt_translate_ids(tr.m, tr.st, long_src)
+            }
+            t |> equal(nmt_seat_stats().sentences, len0.sentences, "{tag}: a {length(long_src)}-token source is not served on the device")
+            t |> success(find(why, "(length)") >= 0, "{tag}: a source past {NMT_DEVICE_SRC_CAP} tokens fails its sentence naming `length`: '{why}'")
+            delete long_src
+            return
+        }
+        var inscope long_ids <- nmt_translate_ids(tr.m, tr.st, long_src)
+        if (nmt_seat_refuses()) {
+            t |> equal(nmt_seat_stats().sentences - len0.sentences, 1l, "{tag}: a {length(long_src)}-token source is served on the device (the scratch grows)")
+            t |> success(!empty(long_ids), "{tag}: and translates")
+        } else {
+            t |> equal(nmt_seat_stats().sentences, len0.sentences, "{tag}: a {length(long_src)}-token source is not served on the device")
+            t |> success(nmt_seat_declines("length") > l0, "{tag}: a source past {NMT_DEVICE_SRC_CAP} tokens declines `length`")
+            t |> success(!empty(long_ids), "{tag}: and translates on the CPU")
+        }
+    }
 }
 
 //! on a student's device form: the seat shut down, and the next sentence served on the device - the attach compiles the pipelines again
@@ -540,10 +642,8 @@ def private device_declines(t : T?; var tr : Translator; s : Student) {
 def private device_reattach(t : T?; var tr : Translator; s : Student) {
     let tag = device_tag(s)
     nmt_seat_shutdown()
-    let was = nmt_seat_pin(true)
     let served = nmt_seat_stats().sentences
     var inscope ids <- nmt_translate_ids(tr.m, tr.st, s.srcs[0])
-    nmt_seat_pin(was)
     t |> success(nmt_seat_stats().sentences > served, "{tag}: the sentence after the seat's shutdown is served on the device")
     t |> success(ids_equal(ids, s.gpu[0]), "{tag}: and its ids are the device's before the shutdown")
 }
@@ -552,14 +652,19 @@ def private device_reattach(t : T?; var tr : Translator; s : Student) {
 [cold_path]
 def private device_exact_decline(t : T?; var ex : Translator; s : Student) {
     let tag = device_tag(s)
-    let was = nmt_seat_pin(true)
     let ex0 = nmt_seat_stats()
     let q0 = nmt_seat_declines("quant_mode")
-    var inscope ids <- nmt_translate_ids(ex.m, ex.st, s.srcs[0])
+    if (nmt_seat_refuses()) {
+        let why = nmt_refusal_of() {
+            var inscope ids <- nmt_translate_ids(ex.m, ex.st, s.srcs[0])
+        }
+        t |> success(find(why, "(quant_mode)") >= 0, "{tag}: the exact lane fails naming `quant_mode`: '{why}'")
+    } else {
+        var inscope ids <- nmt_translate_ids(ex.m, ex.st, s.srcs[0])
+        t |> success(nmt_seat_declines("quant_mode") > q0, "{tag}: the exact lane declines by name")
+        t |> success(!empty(ids), "{tag}: the exact lane translates on the CPU")
+    }
     t |> equal(nmt_seat_stats().sentences, ex0.sentences, "{tag}: the exact lane is not served on the device")
-    t |> success(nmt_seat_declines("quant_mode") > q0, "{tag}: the exact lane declines by name")
-    t |> success(!empty(ids), "{tag}: the exact lane translates on the CPU")
-    nmt_seat_pin(was)
 }
 
 //! the cells of a student's minted lane `form` on `tr`: the exact lane's on `f32`; the q8 lane's on `q8`, and the device
@@ -571,7 +676,7 @@ def private student_lane_cells(t : T?; var tr : Translator; var s : Student; for
     } elif (form == "q8") {
         tower_cell(t, "test_nmt_q8_lane, {s.c.dir}: the q8 lane", tr, s, @@test_nmt_q8_lane)
         if (s.seat) {
-            tower_cell(t, "test_nmt_device, {s.c.dir}: the CPU q8 chain, the seat pinned off", tr, s, @@device_cpu_reference)
+            tower_cell(t, "test_nmt_device, {s.c.dir}: the CPU q8 chain on the CPU home", tr, s, @@device_cpu_reference)
         }
     } elif (form == "q8_cls_zeroed") {
         tower_cell(t, "test_nmt_q8_lane, {s.c.dir}: its Q8_0 classifier zeroed", tr, s, @@q8_cls_zeroed_lane)
@@ -595,12 +700,22 @@ def private student_keeps_direction(t : T?; var mt : Translator) {
     t |> success(!set_translator_langs(mt, "en", "ru"), "a Bergamot student keeps its one direction")
 }
 
-//! the facade's exact load of the ru-en student, on its `image_f32` form: the f32 lane, translating
+//! the facade's exact load of the ru-en student, on its `image_f32` form: the f32 lane, translating on the CPU home and
+//! refused by name on a GPU home that refuses it
 [cold_path]
 def private student_exact_translates(t : T?; var ex : Translator) {
     let text = "Где ближайшая аптека?"   // nolint:STYLE039 - the source language's own text
     t |> success(!ex.m.q8, "exact = true loads the f32 lane")
-    let line = translate(ex, text)
+    if (nmt_seat_refuses()) {
+        let why = nmt_refusal_of() {
+            translate(ex, text)
+        }
+        t |> success(find(why, "(quant_mode)") >= 0, "the f32 lane fails on the {nmt_seat_name()} home asked naming `quant_mode`: '{why}'")
+    }
+    var line = ""
+    with_nmt_cpu_home() {
+        line = translate(ex, text)
+    }
     to_log(LOG_INFO, "bergamot exact ru->en: {line}\n")
     t |> success(find(to_lower(line), "pharmacy") >= 0, "the f32 lane translates: '{line}'")
 }
@@ -623,7 +738,7 @@ def private en_ru_base_memory_block(t : T?; var s : Student) : bool {
 
 // The two ru/en base-memory students, a block each. The en-ru block sits inside ru-en's device form, so the seat swaps
 // from one live student to the other and back; every compare between two forms of a file follows the blocks.
-[test(description = "The ru-en and en-ru base-memory Bergamot students load once a form, the en-ru block inside the ru-en device form. On each f32 form, under marian's forced tokens the exact lane matches the f32 oracle's dump at every stage within 1e-4 of the stage's max magnitude, and its free run agrees on at least 28 lines, with displaced-token and displaced-source controls outside. On each q8 form the lane serves its GEMMs and classifier off the Q8_0 plane and translates at least 25 fixture lines as the f32 oracle does, while the form with the Q8_0 classifier zeroed falls under the floor and, against the q8 form, moves every line. On the device forms the translation seat serves every fixture line, at least 26 matching the CPU q8 chain, across a model swap with no shutdown and a swap back; a zeroed device classifier changes every line, and shape, length, buffer and quant_mode declines translate on the CPU; after the seat's shutdown the next sentence is served on the device again, and its last shutdown leaves no Metal object. Through the facade the ru-en student keeps its one direction on its image form, and exact = true loads the f32 lane, which translates the pharmacy line")]
+[test(description = "The ru-en and en-ru base-memory Bergamot students load once a form, the en-ru block inside the ru-en device form. On each f32 form, under marian's forced tokens the exact lane matches the f32 oracle's dump at every stage within 1e-4 of the stage's max magnitude, and its free run agrees on at least 28 lines, with displaced-token and displaced-source controls outside. On each q8 form the lane serves its GEMMs and classifier off the Q8_0 plane and translates at least 25 fixture lines as the f32 oracle does, while the form with the Q8_0 classifier zeroed falls under the floor and, against the q8 form, moves every line. On the device forms the translation seat serves every fixture line, at least 26 matching the CPU q8 chain, across a model swap with no shutdown and a swap back; a zeroed device classifier changes every line; on every GPU home a shape or quant_mode sentence fails naming the reason; on the Metal home a geometry off the tiles fails its image's load naming shape, its CPU image is refused naming the home asked, its exact load fails naming quant_mode while the CPU home loads both lanes, and a buffer past the device's largest fails naming `device`; a source past 256 tokens is served on the Metal and CUDA homes, on Metal as the CPU q8 chain translates it, the lines joined from the second translating otherwise; after the seat's shutdown the next sentence is served on the device again, and its last shutdown leaves no Metal object. Through the facade the ru-en student keeps its one direction on its image form, and exact = true loads the f32 lane on the CPU home, which translates the pharmacy line there (on the Metal and CUDA homes asked it fails naming quant_mode)")]
 def test_nmt_ru_en_pairs(t : T?) {
     return if (!jit_only(t))
     var inscope ru_en <- student_of(t, RU_EN_BASE_MEMORY)
@@ -995,6 +1110,118 @@ def test_nmt_float32_student(t : T?) {
     }
 }
 
+//! how many of the q8 GEMM region's block scales (before the classifier) are exactly `d`
+def private gemm_scales_at(st : NmtStaging; d : float) : int {
+    var n = 0
+    for (k in range64(st.e.cls_off / Q8_BLOCK_ELEMS)) {
+        n += st.qscales[k] == d ? 1 : 0
+    }
+    return n
+}
+
+[test(description = "The q8 lane stores a synthetic intgemm8 student's GEMMs as the file holds them: every GEMM block's scale is the reciprocal of the tensor's multiplier of 2, while the float32 twin of the same values quantizes to other scales (the control)")]
+def test_nmt_int8_as_stored(t : T?) {
+    own_load("loads a copy of the file the cell itself writes: two synthetic student twins")
+    t |> run("an intgemm8 GEMM serves its own int8 and its one scale") @(t : T?) {
+        var inscope v <- unigram_vocab()
+        let a = syn_student("as_stored_int8", "zz", SynSpec(), "vocab.zz.spm", v)
+        let b = syn_student("as_stored_f32", "zz", SynSpec(f32 = true), "vocab.zz.spm", v)
+        var inscope qa <- stage_nmt_model(a, true)
+        var inscope qb <- stage_nmt_model(b, true)
+        let blocks = int(qa.e.cls_off / Q8_BLOCK_ELEMS)
+        t |> success(blocks > 0, "the q8 lane holds GEMM blocks ({blocks})")
+        t |> equal(gemm_scales_at(qa, 0.5), blocks, "every intgemm8 GEMM block carries the tensor's scale 1/2")
+        let other = blocks - gemm_scales_at(qb, 0.5)
+        to_log(LOG_INFO, "the control - the float32 twin's quantized blocks: {other} of {blocks} scales other than 1/2\n")
+        t |> success(other > 0, "the control - the float32 twin requantizes to other scales ({other} blocks)")
+    }
+}
+
+[test(description = "Staged for a GPU home the q8 lane narrows a synthetic intgemm8 student's every block scale once to the halfword of 1/2 and empties the f32 scale plane, while the CPU home's staging keeps its f32 scales and writes no halfwords (the control); the discrete homes' writer `nmt_dev_bake` lays the source form's quants and halfwords as stored into its `nmt.wq` / `nmt.ws` pieces")]
+def test_nmt_gpu_staging_source_form(t : T?) {
+    own_load("loads a copy of the file the cell itself writes: a synthetic student")
+    t |> run("a GPU home's staging holds the source form its bake reads") @(t : T?) {
+        var inscope v <- unigram_vocab()
+        let a = syn_student("gpu_staging", "zz", SynSpec(), "vocab.zz.spm", v)
+        var inscope cpu <- stage_nmt_model(a, true)
+        t |> success(!empty(cpu.qscales) && empty(cpu.qscales16), "the control - the CPU home's staging keeps the f32 scales and writes no halfwords")
+        var inscope gpu <- stage_nmt_model(a, true, TowerDev.vulkan)
+        t |> success(empty(gpu.qscales), "a GPU home's staging empties the f32 scale plane")
+        t |> equal(long_length(gpu.qscales16), long_length(gpu.qblob) / Q8_BLOCK_ELEMS, "a halfword scale a block")
+        let half = uint16(f32_to_f16(0.5))
+        let blocks = gpu.e.cls_off / Q8_BLOCK_ELEMS
+        var at_half = 0l
+        for (k in range64(blocks)) {
+            at_half += gpu.qscales16[k] == half ? 1l : 0l
+        }
+        t |> equal(at_half, blocks, "every GEMM block's halfword is the tensor's scale 1/2, narrowed once")
+        var src = TowerSrc()
+        plane_view(src.q, gpu.qblob)
+        plane_view(src.s16, gpu.qscales16)
+        var inscope b : TowerDevBuild
+        t |> success(nmt_dev_bake(gpu.e, src, b), "the discrete writer bakes")
+        let wq = tower_dev_find(b, "nmt.wq")
+        let ws = tower_dev_find(b, "nmt.ws")
+        t |> equal(wq.bytes, long_length(gpu.qblob), "the quants piece holds every q8 element")
+        t |> equal(ws.bytes, long_length(gpu.qscales16) * 2l, "the scales piece every halfword")
+        var bad = 0l
+        for (i in range64(min(wq.bytes, long_length(gpu.qblob)))) {
+            bad += int8(b.blob[wq.off + i]) == gpu.qblob[i] ? 0l : 1l
+        }
+        for (k in range64(min(ws.bytes / 2l, long_length(gpu.qscales16)))) {
+            bad += (uint(b.blob[ws.off + 2l * k]) | (uint(b.blob[ws.off + 2l * k + 1l]) << 8u)) == uint(gpu.qscales16[k]) ? 0l : 1l
+        }
+        t |> equal(bad, 0l, "both pieces are the source form's bytes as stored")
+    }
+}
+
+[test(description = "A Bergamot q8 image keeps its tied token table once, the classifier's Q8_0 rows: a GPU home whose driver registers no embed off them refuses the q8 load by name, while a Metal build's driver registers it, the CPU image and the exact lane take their rows (the controls)")]
+def test_nmt_q8_embed_refusal(t : T?) {
+    t |> run("the q8 embed gate") @(t : T?) {
+        t |> equal(nmt_q8_embed_refusal(TowerDev.none), "", "the control - the CPU image reads its rows off qblob")
+        static_if (typeinfo builtin_module_exists(das_metal)) {
+            t |> equal(nmt_q8_embed_refusal(TowerDev.metal), "", "a Metal build's driver embeds off the classifier rows")
+        }
+        for (home in [TowerDev.metal, TowerDev.vulkan, TowerDev.cuda]) {
+            let why = nmt_q8_embed_refusal(home)
+            t |> equal(empty(why), nmt_q8_embeds("{home}"), "the {home} image is refused exactly where its driver registers no q8 embed: '{why}'")
+            continue if (empty(why))
+            t |> success(find(why, "the {home} home's q8 image") >= 0, "the refusal names the {home} home: '{why}'")
+            var m = NmtModel(q8 = true, dev_backend = home)
+            t |> equal(nmt_load_why(m), why, "the load refuses the {home} image naming the embed")
+            m.q8 = false
+            t |> success(find(nmt_load_why(m), "register_nmt_q8_embed") < 0, "the control - the exact lane is not refused for its embed")
+        }
+    }
+}
+
+[test(description = "Every GPU home's translate gate refuses in order naming the reason - the exact lane, another home's image, a geometry off the lattice where the home gates it, a device that cannot run it - and serves the rest; the batch schedule's first batch is the source's estimated steps, every later one the tail, each capped, and a served sentence moves the estimate (the controls: a lattice geometry passes the shape gate, an ungated home ignores it)")]
+def test_nmt_device_gate_and_schedule(t : T?) {
+    t |> run("the gate") @(t : T?) {
+        let up = NmtModel(q8 = true, dev_backend = TowerDev.cuda, d = 512l, ff = 2048l, n_head = 8l)
+        t |> equal(nmt_device_gate(up, TowerDev.cuda, true, "no card") <| $() => true, "", "a lattice q8 image of the home with its device up serves")
+        let f32 = nmt_device_gate(NmtModel(dev_backend = TowerDev.cuda), TowerDev.cuda, true, "no card") <| $() => true
+        t |> success(find(f32, "dasLLAMA cuda nmt") >= 0 && find(f32, "(quant_mode)") >= 0 && find(f32, "never falls to the CPU") >= 0, "the exact lane: '{f32}'")
+        let other = nmt_device_gate(up, TowerDev.vulkan, true, "no card") <| $() => true
+        t |> success(find(other, "the Vulkan home was asked and this is the CUDA home's image") >= 0, "another home's image: '{other}'")
+        let odd = NmtModel(q8 = true, dev_backend = TowerDev.metal, d = 100l, ff = 2048l, n_head = 8l)
+        let shape = nmt_device_gate(odd, TowerDev.metal, true, "no card") <| $() => true
+        t |> success(find(shape, "(shape)") >= 0, "a geometry off the lattice where the home gates it: '{shape}'")
+        t |> equal(nmt_device_gate(odd, TowerDev.metal, false, "no card") <| $() => true, "", "an ungated home serves it")
+        let dev = nmt_device_gate(up, TowerDev.cuda, true, "no card") <| $() => false
+        t |> success(find(dev, "(device)") >= 0 && find(dev, "no card") >= 0, "the device down, in the home's words: '{dev}'")
+    }
+    t |> run("the batch schedule") @(t : T?) {
+        var sch = NmtStepSchedule()
+        t |> equal(nmt_batch_steps(sch, 0l, 10l, 100l), 11l, "the first batch: the source's tokens at the start rate, plus the end token")
+        t |> equal(nmt_batch_steps(sch, 11l, 10l, 100l), NMT_TAIL_STEPS, "a later batch: the tail")
+        t |> equal(nmt_batch_steps(sch, 98l, 10l, 100l), 2l, "a batch never runs past the cap")
+        sch |> nmt_schedule_learn(4l, 10l)
+        t |> success(sch.rate < 1.0lf, "a short translation lowers the estimate: {sch.rate}")
+        t |> equal(nmt_batch_steps(sch, 0l, 10l, 100l), int64(10.0lf * sch.rate) + 1l, "and the next first batch reads it")
+    }
+}
+
 //! the panic `stage_nmt_model` raises on `path` ("" where it stages)
 def private stage_panic(path : string) : string {
     return panic_text() $ {
@@ -1139,14 +1366,16 @@ def test_translate_facade_contracts(t : T?) {
         t |> equal(translator_langs(mt).src, "ru", "its direction unchanged by the refusal")
         var inscope v <- unigram_vocab()
         let path = syn_student("facade", "zz", SynSpec(), "vocab.zz.spm", v)
-        with_dasllama_jobque_() {
-            var inscope q <- load_translator(path)
-            t |> equal(q.kind, TranslatorKind.marian, "a Marian file loads as a student")
-            t |> success(q.m.q8, "on the q8 lane by default")
-            t |> equal(translator_langs(q).src, "zz", "a pair name that is not two codes: the whole name is the source")
-            t |> equal(translator_langs(q).trg, "", "and the target is unnamed")
-            var inscope ex <- load_translator(path, true)
-            t |> success(!ex.m.q8 && ex.m.cls_off == -1l, "exact = true serves the f32 lane")
+        with_nmt_cpu_home() {   //! the synthetic student's geometry is off the device tiles, and the exact lane is the CPU home's
+            with_dasllama_jobque_() {
+                var inscope q <- load_translator(path)
+                t |> equal(q.kind, TranslatorKind.marian, "a Marian file loads as a student")
+                t |> success(q.m.q8, "on the q8 lane by default")
+                t |> equal(translator_langs(q).src, "zz", "a pair name that is not two codes: the whole name is the source")
+                t |> equal(translator_langs(q).trg, "", "and the target is unnamed")
+                var inscope ex <- load_translator(path, true)
+                t |> success(!ex.m.q8 && ex.m.cls_off == -1l, "exact = true serves the f32 lane")
+            }
         }
     }
 }
@@ -1292,5 +1521,19 @@ def test_nmt_step_lanes_and_device_gate(t : T?) {
         t |> success(!nmt_device_shape_ok(NmtModel(d = 512l, ff = 2016l, n_head = 8l)), "an FFN width off the tiles: declined")
         t |> success(!nmt_device_shape_ok(NmtModel(d = 512l, ff = 2048l, n_head = 256l)), "a head of two floats: declined")
         t |> success(!nmt_device_shape_ok(NmtModel(d = 512l, ff = 2048l, n_head = 3l)), "a width no head count divides: declined")
+    }
+}
+
+[test(description = "`nmt_seat_refusal` serves the CPU and a GPU home with a translate driver seated and refuses a GPU home with none, naming the home asked and the homes seated (no home where none is); on this box the asked home has its driver seated")]
+def test_nmt_seat_refusal(t : T?) {
+    t |> run("a translation serves only on the home asked: the CPU, or a GPU home whose driver is seated") @(t : T?) {
+        let none_seated : array<string>
+        t |> equal(nmt_seat_refusal("", none_seated), "", "no GPU home asked: the CPU chain serves")
+        t |> equal(nmt_seat_refusal("cuda", ["cuda", "vulkan"]), "", "the asked home seated: served")
+        let why = nmt_seat_refusal("cuda", ["metal", "vulkan"])
+        t |> success(find(why, "the cuda home") >= 0 && find(why, "(metal, vulkan has one)") >= 0, "another home's driver: refused naming both: '{why}'")
+        let none = nmt_seat_refusal("vulkan", none_seated)
+        t |> success(find(none, "the vulkan home") >= 0 && find(none, "(no home has one)") >= 0, "no driver anywhere: refused: '{none}'")
+        t |> equal(nmt_home_why(), "", "this box's asked home '{nmt_home_asked()}' has its translate driver seated")
     }
 }

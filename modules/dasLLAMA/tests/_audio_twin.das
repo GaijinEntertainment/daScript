@@ -327,8 +327,7 @@ def twin_regrow_dev_leg(var k : TwinRegrowKept; fam : TowerFamily; enc : auto(TW
                         encode : block<(e : TW; var s : ST; clip : array<float>; var out : array<float>) : int64>) {
     var inscope head <- clip_head(samples)
     var inscope dev_head : array<float>
-    with_gpu_knobs() {
-        set_serving_gpu_tower(true, fam)
+    {
         let e0 = gpu_tower_encodes(fam)
         with_dasllama_jobque_() {
             invoke(encode, enc, st, head, dev_head)
@@ -344,8 +343,7 @@ def twin_regrow_dev_leg(var k : TwinRegrowKept; fam : TowerFamily; enc : auto(TW
 //! the regrow legs' input poison, on the poisoned device form's tower `encp`: the clip's rows and the device encodes kept
 def twin_regrow_poison_leg(var k : TwinRegrowKept; fam : TowerFamily; encp : auto(TW); var stp : auto(ST); samples : array<float>;
                            encode : block<(e : TW; var s : ST; clip : array<float>; var out : array<float>) : int64>) {
-    with_gpu_knobs() {
-        set_serving_gpu_tower(true, fam)
+    {
         let p0 = gpu_tower_encodes(fam)
         with_dasllama_jobque_() {
             invoke(encode, encp, stp, samples, k.poisoned)
@@ -386,7 +384,7 @@ def jfk_twin_cell(tt : T?; model_path : string; jit_only : bool; fam : TowerFami
         }
         let samples <- asr_samples(tt, "jfk.wav")
         return if (empty(samples) || !discrete_audio_twin_seat(tt, fam))
-        with_gpu_knobs() {
+        {
             invoke(body, samples)
         }
     }

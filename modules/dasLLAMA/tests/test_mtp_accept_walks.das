@@ -696,24 +696,23 @@ def private plane_byte(i : int64; salt : uint) : uint8 => uint8(((uint(i) + salt
 def test_dflash_walk_codebook_scale(t : T?) {
     let rank = KQ_SB_ELEMS
     let ntok = 3l
-    let nv4 = int(KqFmt.nv4)
     var dr <- DflashDrafter(rank = rank, topk = 2l, vocab = ntok)
-    dr.kq[nv4].q |> resize(2l * ntok * kq_qsb(KqFmt.nv4))
-    dr.kq[nv4].s |> resize(2l * ntok * kq_ssb(KqFmt.nv4))
-    for (i in range64(long_length(dr.kq[nv4].q))) {
-        dr.kq[nv4].q[i] = plane_byte(i, 17u)
+    dr.book_q |> resize(2l * ntok * kq_qsb(KqFmt.nv4))
+    dr.book_s |> resize(2l * ntok * kq_ssb(KqFmt.nv4))
+    for (i in range64(long_length(dr.book_q))) {
+        dr.book_q[i] = plane_byte(i, 17u)
     }
-    for (i in range64(long_length(dr.kq[nv4].s))) {
-        dr.kq[nv4].s[i] = uint8((uint(plane_byte(i, 91u)) & 0x0Fu) | 0x30u)   // a narrow band of UE4M3 exponents: the rows stay comparable
+    for (i in range64(long_length(dr.book_s))) {
+        dr.book_s[i] = uint8((uint(plane_byte(i, 91u)) & 0x0Fu) | 0x30u)   // a narrow band of UE4M3 exponents: the rows stay comparable
     }
     // the unscaled bilinear term of the anchor's predecessor row against each candidate's successor row, the selector row all ones
     var prev, next : array<float>
     prev |> resize(rank)
     next |> resize(rank)
-    dequant_kq_plane_sb(KqFmt.nv4, dr.kq[nv4].q, dr.kq[nv4].s, 0l, false, prev, 0l)
+    dequant_kq_plane_sb(KqFmt.nv4, dr.book_q, dr.book_s, 0l, false, prev, 0l)
     var term : float[2]
     for (j in range(2)) {
-        dequant_kq_plane_sb(KqFmt.nv4, dr.kq[nv4].q, dr.kq[nv4].s, ntok + 1l + int64(j), false, next, 0l)
+        dequant_kq_plane_sb(KqFmt.nv4, dr.book_q, dr.book_s, ntok + 1l + int64(j), false, next, 0l)
         for (i in range64(rank)) {
             term[j] += prev[i] * next[i]
         }
@@ -759,7 +758,7 @@ def test_dflash_ring_layout(t : T?) {
     let kvd = dr.n_kv * dr.hs
     let w = dr.window
     let cap = 5000l
-    t |> equal(dr.n_win, 3l, "three of the five layers are windowed")
+    t |> equal(dr.ring.n_win, 3l, "three of the five layers are windowed")
     t |> equal(dflash_ring_off(dr, 0l, cap), 0l, "the first windowed layer opens the ring")
     t |> equal(dflash_ring_off(dr, 2l, cap), w * kvd, "the second windowed layer follows it, the dense layer between them set aside")
     t |> equal(dflash_ring_off(dr, 3l, cap), 2l * w * kvd, "... and the third")
@@ -784,16 +783,14 @@ def test_dflash_ring_layout(t : T?) {
     t |> equal(dflash_ring_grown(dr, 0l, 10l), 8192l, "... and is what a ring's first growth takes")
     set_dflash_dense(false)
     dflash_ring_layout(dr)
-    t |> equal(dr.n_win, 5l, "the dense reading off, every layer is windowed")
+    t |> equal(dr.ring.n_win, 5l, "the dense reading off, every layer is windowed")
     t |> equal(dflash_ring_off(dr, 4l, cap), 4l * w * kvd, "... each a window after the one before")
     t |> success(!dflash_ring_short(dr, 2048l, 1000000l), "... and no ring is short of any position")
     reset_dflash_dense()
-    dr.dense[1] = true
-    dr.dense[4] = true
     dflash_ring_layout(dr, true)
-    t |> equal(dr.n_win, 3l, "unset, the dense reading is on for a device arm's pass")
+    t |> equal(dr.ring.n_win, 3l, "unset, the dense reading is on for a device arm's pass")
     dflash_ring_layout(dr, false)
-    t |> equal(dr.n_win, 5l, "... and off for the CPU arm's")
+    t |> equal(dr.ring.n_win, 5l, "... and off for the CPU arm's")
     restore_dflash_dense(dense_was)
     set_dflash_dense_reserve(reserve_was)
     delete dr

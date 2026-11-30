@@ -15,12 +15,13 @@ require ../../../utils/common/text_lines.das   // split_trimmed: the comma lists
 //! `test_run_suites.das` holds every CUDA-reaching file to a token;
 //! the line before the last is the media towers' files, whose twins
 //! seat on the CUDA tower under the ask, and the last the voice
-//! files, whose `@dev` forms serve the speech seats on the CUDA home
+//! files, whose `@dev` forms serve the speech seats on the CUDA home,
+//! and the translation file, whose device cells seat on the CUDA NMT driver
 let CUDA_PASS_ONLY = ("cuda,regions,resident_moe,embeddings,gptoss,gemma4_dense,"
     + "gemma4_moe,gemma2_3,gemma4_e2b,mtp_gemma_drafter,resident_hybrid,resident_qwen2,"
     + "resident_qwen3,resident_qwen_moe,resident_format_census,resident_llama,"
     + "audio,whisper,gigaam,rnnt,vad,gemma4uv,gemma4v,gemma3v,qwen3v,qwen25v,vision_chat,"
-    + "dflash_drafter,tts_kitten,tts_kokoro,tts_pocket")
+    + "dflash_drafter,tts_kitten,tts_kokoro,tts_pocket,test_nmt")
 
 //! the `--only` tokens of the model-free suite's files that reach the Vulkan home: on a two-pod fleet the CUDA home runs
 //! the suite without the Vulkan module (`DASLLAMA_DISABLE_MODULES=dasVulkan`), so the Vulkan home runs these files.

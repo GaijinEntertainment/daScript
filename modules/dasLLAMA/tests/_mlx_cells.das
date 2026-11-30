@@ -192,9 +192,9 @@ def mlx_metal_form() : ModelForm => metal_form(ctx = MLX_SNAPSHOT_CTX)
 
 //! whether the pass `form` is the snapshot's own Metal form
 //! (`mlx_metal_form`), not a block's other Metal forms - a served
-//! image, a required twin
+//! image, a twin at another context
 def mlx_metal_pass(form : ModelForm) : bool => (form.on_metal && !form.metal_image
-    && !form.metal_required && form.ctx == MLX_SNAPSHOT_CTX)
+    && form.ctx == MLX_SNAPSHOT_CTX)
 
 //! the CPU form a snapshot's Metal cells read the CPU rails on: the
 //! portable pin
@@ -482,7 +482,7 @@ let private ORACLE_27B <- [(2614l, 9.5000, 220l, 9.2500), (314l, 16.2500, 3177l,
 def metal_teacher_forced(t : T?; var trg : Model; tag : string; oracle : array<tuple<int64; float; int64; float>>) {
     var inscope want <- [for (id in PROMPT_27B); id]
     with_dasllama_jobque_() {
-        with_metal_rails(MetalRails(prefill = false, min_npos = 0l)) {
+        with_metal_rails(MetalRails(prefill = false)) {
             let de0 = metal_decode_count()
             var inscope lg <- teacher_forced(trg, want)
             let served = metal_decode_count() - de0

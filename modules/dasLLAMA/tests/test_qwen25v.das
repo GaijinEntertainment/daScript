@@ -12,13 +12,13 @@ require daslib/fio
 require strings
 require _model_tier   // models_dir() + model_available() gate
 require _model_once   // with_model_once: the mmproj's one block in the area
-require ?das_metal dasllama/dasllama_metal_tower   // the CPU gates pin the tower knob off
+require ?das_metal dasllama/dasllama_metal_tower   // the CPU gates run on the CPU home
 require ?das_metal dasllama/dasllama_metal_prefill   // metal_prefill_shutdown - the twin-W leg re-arms crowned PSOs
 require ?vulkan dasllama/dasllama_vulkan_tower
 require dasllama/dasllama_common   // set_metal_tensor_crowns - the twin-W leg's crown pin
 require _vision_oracle   // the mtmd dump parser, fixture generators, per-token compare
 require math   // nolint:STYLE030,LINT019 — used only inside the GPU static_if arms; the no-GPU lane sees it unused
-require _tower_twin   // set_every_gpu_tower, the Vulkan twin's seat and instrument
+require _tower_twin   // the Vulkan twin's seat and instrument
 require _vision_forms   // the towers' forms, a block's cell
 require _cpu_gpu_model   // with_cpu_and_gpu_model: a chat decoder's one block in the area
 require _vision_chat_cells   // the image chat turn's cells, run under the tower's image form
@@ -53,9 +53,12 @@ let private SHALLOW_ABS_BAR = 0.1   //! one layer of GPU noise measures ~2.6e-2 
 let private WA_WINDOW_ONLY = 99l   //! the one-block tower's full-attention period: (0 + 1) % 99 != 0 puts the block on the window arm
 let private WA_FULL_ONLY = 1l      //! the one-block tower's full-attention period: (0 + 1) % 1 == 0 puts the block on the full-attention arm
 
-//! the file's staged read, the one every minted form's copy comes from
-[unused_argument(key)]
-def private qwen25v_stage(path, key : string) : Qwen25vStaging => <- stage_qwen25v_tower(path)
+//! the file's staged read the key `key` names (`tower_stage_key`), under the key's image flavor
+def private qwen25v_stage(path, key : string) : Qwen25vStaging {
+    return <- tower_dev_staged(tower_form_dev(tower_form(key))) $ {
+        return <- stage_qwen25v_tower(path)
+    }
+}
 
 //! One form of the Qwen2.5-Omni window ViT's file as the vision carrier holds it, its block's form loader (`tower_form`; the
 //! tower has one lane, the file's planes): `image` and `image_f32` are the carrier's own load through the image rail - the
@@ -65,6 +68,13 @@ def private qwen25v_stage(path, key : string) : Qwen25vStaging => <- stage_qwen2
 //! `+wa<n>` with the full-attention period `n` (the shallow routing cells).
 def private qwen25v_form(path, form : string; var stg : Qwen25vStaging) : VisionEmbedder {
     let f = tower_form(form)
+    if (form == "image_f32") {
+        var inscope cpu = VisionEmbedder()
+        with_cpu_home_() {
+            cpu <- load_vision_embedder(path)
+        }
+        return <- cpu
+    }
     return <- load_vision_embedder(path) if (f.image)
     if (f.lane != "f32" || f.dev) {
         panic("the qwen25v tests: '{form}' names a lane or an image flavor the tower does not have")
@@ -76,7 +86,7 @@ def private qwen25v_form(path, form : string; var stg : Qwen25vStaging) : Vision
         panic("the qwen25v tests: '{form}' names no edit of the staged planes")
     }
     truncate_and_poison(stg, f.nl, f.zero_block)
-    mint_qwen25v_tower(stg, e.qwen25v)
+    mint_qwen25v_tower(stg, e.qwen25v, tower_form_dev(f))
     return <- e
 }
 
@@ -103,8 +113,7 @@ def private gate_encode(t : T?; tw : Qwen25vTower; var st : Qwen25vState; kind :
 // The CPU gate, on the `image_f32` form.
 [cold_path]
 def private test_qwen25v_tier1(tt : T?; tw : Qwen25vTower) {
-    with_gpu_knobs() {
-        set_every_gpu_tower(false)
+    with_cpu_home_() {
         var st = Qwen25vState()
         tt |> equal(int(tw.patch), 14, "patch")
         tt |> equal(int(tw.merge), 2, "spatial merge")
@@ -137,14 +146,11 @@ def private test_qwen25v_tier1(tt : T?; tw : Qwen25vTower) {
     }
 }
 
-// The Metal rung, on the `image` form: the dumps through the device-served tower, the f16 twin route, the knob-off leg.
+// The Metal rung, on the `image` form: the dumps through the device-served tower, the f16 twin route, the CPU-home leg.
 [cold_path]
 def private test_qwen25v_tier1_gpu(tt : T?; tw : Qwen25vTower) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        let knobs_found = gpu_knobs()
-        let f16_found = get_metal_tower_f16()
         let crowns_found = get_metal_tensor_crowns()
-        set_metal_tower(true)
         var st = Qwen25vState()
         let fixtures = [(kind = "cb", w = 112, h = 112, log = "encode25.cb112.log"),
                         (kind = "gray", w = 448, h = 448, log = "encode25.gray448.log"),
@@ -159,21 +165,19 @@ def private test_qwen25v_tier1_gpu(tt : T?; tw : Qwen25vTower) {
         }
         set_metal_tensor_crowns("mulmm_q8")
         metal_prefill_shutdown()
-        set_metal_tower_f16(true)   // the twin route's own knob - established, never inherited
         let tw0 = metal_tower_f16_encodes()
         if (gate_encode(tt, tw, st, "cb", 448, 448, "encode25.cb448.log", TIER1_REL_GPU)) {
             tt |> success(metal_tower_f16_encodes() - tw0 >= 1l, "the f16-sourced tower rode the twin route")
         }
-        set_metal_tower_f16(f16_found)
         set_metal_tensor_crowns(crowns_found)
         metal_prefill_shutdown()
-        set_metal_tower(false)
         let sc0 = metal_tower_stats()
-        tt |> gate_encode(tw, st, "cb", 448, 448, "encode25.cb448.log")
+        cpu_home_refused(tt, "qwen25v") $ {
+            gate_encode(tt, tw, st, "cb", 448, 448, "encode25.cb448.log")
+        }
         let sc1 = metal_tower_stats()
-        tt |> equal(sc1.encodes, sc0.encodes, "knob-off leg never dispatched")
-        tt |> equal(sc1.declines - sc0.declines, 1l, "knob-off leg recorded the knob decline")
-        set_gpu_knobs(knobs_found)
+        tt |> equal(sc1.encodes, sc0.encodes, "the CPU-home leg never dispatched")
+        tt |> equal(sc1.declines - sc0.declines, 1l, "the CPU-home leg recorded the flavor decline")
         delete st
     } else {
         tt |> skip("no das_metal on this build - the GPU rung has no device to serve")
@@ -185,22 +189,19 @@ def private test_qwen25v_tier1_gpu(tt : T?; tw : Qwen25vTower) {
 [cold_path]
 def private gpu_poison_leg(tt : T?; twp : Qwen25vTower) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        with_gpu_knobs() {
-            set_metal_tower(true)
-            var stq = Qwen25vState()
-            var o = OracleEncode()
-            if (load_oracle_encode(path_join(path_join(models_dir(), "qwen3vl-vision-oracle"), "encode25.cb448.log"), o)) {
-                let planes <- make_planes("cb", 448, 448)
-                var out : array<float>
-                with_dasllama_jobque_() {
-                    qwen25v_encode(twp, stq, planes, 448l, 448l, out)
-                }
-                let ex = encode_excess(out, int(twp.proj_dim), o, TIER1_ABS, TIER1_REL_GPU)
-                tt |> success(ex > 0.0, "zeroed-block poison EXCEEDS the GPU bar (excess {ex})")
-                delete out
+        var stq = Qwen25vState()
+        var o = OracleEncode()
+        if (load_oracle_encode(path_join(path_join(models_dir(), "qwen3vl-vision-oracle"), "encode25.cb448.log"), o)) {
+            let planes <- make_planes("cb", 448, 448)
+            var out : array<float>
+            with_dasllama_jobque_() {
+                qwen25v_encode(twp, stq, planes, 448l, 448l, out)
             }
-            delete stq
+            let ex = encode_excess(out, int(twp.proj_dim), o, TIER1_ABS, TIER1_REL_GPU)
+            tt |> success(ex > 0.0, "zeroed-block poison EXCEEDS the GPU bar (excess {ex})")
+            delete out
         }
+        delete stq
     }
 }
 
@@ -238,8 +239,7 @@ def private routing_leg(tw : Qwen25vTower; var kept : Qwen25vKept) {
     for (r in kept.routing) {
         continue if (r.wa != tw.n_wa_pattern)
         var st = Qwen25vState()
-        with_gpu_knobs() {
-            set_serving_gpu_tower(f.seat, fam)
+        with_tower_home(!f.seat) {
             let e0 = gpu_tower_counters(fam).encodes
             var inscope rows : array<float>
             var n = 0l
@@ -291,14 +291,16 @@ def private gpu_routing(tt : T?; kept : Qwen25vKept) {
     }
 }
 
-// A form's leg of the discrete twin on the canvases of its depth: the exact CPU chain with the tower knob off, the device
+// A form's leg of the discrete twin on the canvases of its depth: the exact CPU chain on the CPU home, the device
 // chain on the `@seat` copy, the input poison on the zeroed `@seat` copy.
 [cold_path]
 def private twin_legs(tt : T?; tw : Qwen25vTower; var kept : Qwen25vKept) {
     let f = tower_form(kept.form)
     if (f.nl == 0l) {
         kept.wa_pattern = tw.n_wa_pattern
-        tt |> success(tw.wblob.n > 0l && !tw.blk_bf16, "the halfword twin is baked from an f16 file: the driver's lane")
+    }
+    if (f.nl == 0l && f.seat) {
+        tt |> success(tw.wblob.n > 0l && !tw.blk_bf16, "the serving home's image holds the f16 file's halfwords: the driver's lane")
     }
     var st = Qwen25vState()
     twin_keep_legs(tt, kept.canvases, f.nl, tw.n_layer, true, f.seat, f.zero_block, tw, st) $(t; var s; planes; w; h; var out) => qwen25v_encode(t, s, planes, int64(w), int64(h), out)
@@ -393,7 +395,7 @@ def private qwen25o_decoder(t : T?; var emb : VisionEmbedder) {
 }
 
 // The Qwen2.5-Omni mmproj, one block.
-[test(description = "The Qwen2.5-Omni-3B window-ViT tower's mmproj loads once a form. It loads its pinned shape and its CPU encode matches the llama-mtmd dumps on five canvases within 2e-4 abs plus 1e-2 of token rms, and an off-grid canvas panics. On Metal, the device-served tower matches the mtmd dumps within 8e-2 of token rms on four canvases and via the f16 twin route, the knob-off leg never dispatches, a zeroed-block poison exceeds the bar, and one-block window and full routing hold 0.1 abs against the CPU chain. On the serving discrete home, the device block loop holds to the exact CPU chain within a depth-scaled rms bar at 1, 2, 8 and 32 blocks, one-block window and full routing hold 0.1 abs, and zeroed-block poisons exceed the bars. Under the mmproj's image form the Qwen2.5-Omni-3B decoder loads once a form: the turn loads contiguous qwen2vl MROPE sections, sniffs qwen25v at 2048 wide, splices 391 rows on a 23x17 grid, captions the cats, and sets the rope delta to 23 - 391; a plain chat with no embedder renders an image span whose head closes on the vocab's own vision_bos marker id")]
+[test(description = "The Qwen2.5-Omni-3B window-ViT tower's mmproj loads once a form. It loads its pinned shape and its CPU encode matches the llama-mtmd dumps on five canvases within 2e-4 abs plus 1e-2 of token rms, and an off-grid canvas panics. On Metal, the device-served tower matches the mtmd dumps within 8e-2 of token rms on four canvases and via the f16 twin route, the CPU-home leg never dispatches, a zeroed-block poison exceeds the bar, and one-block window and full routing hold 0.1 abs against the CPU chain. On the serving discrete home, the device block loop holds to the exact CPU chain within a depth-scaled rms bar at 1, 2, 8 and 32 blocks, one-block window and full routing hold 0.1 abs, and zeroed-block poisons exceed the bars. Under the mmproj's image form the Qwen2.5-Omni-3B decoder loads once a form: the turn loads contiguous qwen2vl MROPE sections, sniffs qwen25v at 2048 wide, splices 391 rows on a 23x17 grid, captions the cats, and sets the rope delta to 23 - 391; a plain chat with no embedder renders an image span whose head closes on the vocab's own vision_bos marker id")]
 def test_qwen25v_tower(t : T?) {
     return if (!family_on(t, "qwen25v"))
     let twin_on = empty(twin_form_why(""))

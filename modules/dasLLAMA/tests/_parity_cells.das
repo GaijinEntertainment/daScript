@@ -10,7 +10,6 @@ require dastest/testing_boost public
 require dasllama/dasllama   // the public facade - encode, the arch registrations
 require dasllama/dasllama_math   // with_dasllama_jobque_, active_kernel_backend
 require dasllama/dasllama_env   // g_env_engine.pin_backend: a parity row's form's backend pin
-require daslib/f16_cvt   // f16_to_f32 - the embedding rows read the live scale plane
 require daslib/jobque_boost
 require math
 require _model_tier   // cut_within, eyeball_text, with_pinned_kernels, live_maxabs
@@ -28,24 +27,27 @@ require ../performance/model_specs.das   // spec_by_file, counting_prompt: the c
 
 let private EMBEDDING_ROW_TOKENS = fixed_array(0l, 1l, 1000l, -1l)   //! the compared rows' tokens, -1 the vocabulary's last
 
-//! `m`'s embedding rows of EMBEDDING_ROW_TOKENS as its load reads them: with `from_q8` the q8 plane at emb_q8_off times its
-//! live scale (wscale_f16 frees the f32 one; the widen is the exact disk value, so a bit-match claim is unchanged), else the fp32
-//! table in fblob where the load kept it - none where it did not
+//! `m`'s embedding rows of EMBEDDING_ROW_TOKENS as its load reads them: with `from_q8` the q8 table's rows `embed_row` reads
+//! (a widened f16 scale is the exact disk value, so a bit-match claim is unchanged), else the fp32 table in fblob where the
+//! load kept it - none where it did not
 def embedding_rows(m : Model; from_q8 : bool) : array<float> {
     var rows : array<float>
     let dim = m.config.dim
+    rows |> reserve(length(EMBEDDING_ROW_TOKENS) * int(dim))
+    var row : array<float>
+    row |> resize(dim)
     for (tk in EMBEDDING_ROW_TOKENS) {
         let token = tk < 0l ? m.config.vocab_size - 1l : tk
-        for (i in range64(dim)) {
-            if (from_q8) {
-                let el = m.emb_q8_off + token * dim + i
-                let sc = m.wscale_f16 ? f16_to_f32(uint(m.qscales16[el / 32l])) : m.qscales[el / 32l]
-                rows |> push(float(m.qblob[el]) * sc)
-            } elif (m.tok_emb_off >= 0l) {
+        if (from_q8) {
+            embed_row(m, token, unsafe(addr(row[0])))
+            rows |> push_from(row)
+        } elif (m.tok_emb_off >= 0l) {
+            for (i in range64(dim)) {
                 rows |> push(m.fblob[m.tok_emb_off + token * dim + i])
             }
         }
     }
+    delete row
     return <- rows
 }
 
@@ -60,7 +62,7 @@ struct TiedClsRows {
 def tied_cls_rows(m : Model) : TiedClsRows => TiedClsRows(cls_q8 = m.cls_q8, rows <- embedding_rows(m, m.cls_q8))
 
 //! The cls_q8 invariant on SmolLM2-135M's two loads' rows (`tied_cls_rows`): the fp32 load keeps the fblob table, the tied
-//! Q8_0 load drops it for the classifier's disk quants (rows dequant on demand from the linear transcode at emb_q8_off), and
+//! Q8_0 load drops it for the classifier's disk quants (rows dequant on demand from the classifier's plane), and
 //! those rows are bit-identical to the fp32 table
 def tied_cls_q8_rows_cell(t : T?; f32, q8 : TiedClsRows) {
     unsafe {
@@ -181,13 +183,18 @@ def parity_row_arms(t : T?; spec : ModelSpec; tr : Model) {
     set_moe_fused_expert_gemms(prev_fused)
 }
 
-//! the CPU form the parity row of `file` loads on, as `parity_row_load` loads it: the row's load mode and K-quant native knob,
-//! the environment's backend pin (none where DASLLAMA_PIN_BACKEND is unset)
+//! the CPU form the parity row of `file` loads on, as `parity_row_load` loads it: the row's load mode, the environment's backend
+//! pin (none where DASLLAMA_PIN_BACKEND is unset)
 def parity_spec_form(file : string) : ModelForm {
     var inscope spec <- spec_by_file(file)
-    return cpu_cells_form(spec.parity.quant, backend = g_env_engine.pin_backend,
-        kq_native = spec.parity.kq_native ? KqNative.on : KqNative.off)
+    return cpu_cells_form(spec.parity.quant, backend = g_env_engine.pin_backend)
 }
+
+//! the CPU form a cut's forced reference stream runs on: the q8 load under DASLLAMA_PIN_BACKEND's pin (none where unset)
+def cut_parity_form() : ModelForm => cpu_cells_form(backend = g_env_engine.pin_backend)
+
+//! whether the pass `form` is the cut parity form's pass that stands alone (`cut_parity_form`)
+def on_cut_parity_form(form : ModelForm) : bool => alone_pass_of(form, cut_parity_form())
 
 //! whether the pass `form` of a block is the parity row `file`'s load (`parity_spec_form`), on its pass that stands alone
 def private on_parity_form(form : ModelForm; file : string) : bool => alone_pass_of(form, parity_spec_form(file))
@@ -205,14 +212,6 @@ def parity_spec_cell(t : T?; var m : Model; form : ModelForm; file : string) {
             }
         }
     }
-}
-
-//! whether the other cells of a block over `forms` see its pass `form`: every pass but the parity row `file`'s own load, which
-//! they see where another CPU form of `forms` is that load too
-def parity_spec_spares(form : ModelForm; forms : array<ModelForm>; file : string) : bool {
-    let pf = parity_spec_form(file)
-    return true if (form.on_gpu || !same_cpu_load(form, pf))
-    return length([for (g in forms); g; where !g.on_gpu && same_cpu_load(g, pf)]) > 1
 }
 
 //! How far under a row's top logit a reference id may sit, as a

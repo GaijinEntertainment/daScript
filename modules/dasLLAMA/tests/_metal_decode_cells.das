@@ -127,7 +127,7 @@ def decode_cpu_form(wscale_f32 : bool = false) : ModelForm =>
 //! both overrides on the model's home - "metal" on a blob, "" on a
 //! CPU load - the floor left
 def private home_rails(m : Model) : MetalRails =>
-    MetalRails(rail = m.metal_blob ? "metal" : "", min_npos = 0l)
+    MetalRails(rail = m.metal_blob ? "metal" : "")
 
 def private continuation(m : Model; prompt : array<int64>; n : int; kdt : KVDtype) : array<int64> {
     var got : array<int64>
@@ -423,7 +423,7 @@ def private gate_metal(t : T?; var m : Model; var kept : DecodeKept; tag : strin
     g.kv_dims <- [for (l in range64(m.config.n_layers)); layer_kv_dim(m.config, l)]
     with_ctx_cut(m, ctx) {
         g.ctx = m.config.seq_len
-        let asked = MetalRails(prefill = false, decode = !batched, min_npos = 0l)
+        let asked = MetalRails(prefill = false, decode = !batched)
         with_metal_rails(t, tag, asked) {
             with_metal_rails(home_rails(m)) {
                 var ids : array<int64>
@@ -691,7 +691,7 @@ def private batch_arms_l1b(t : T?; var m : Model; var kept : DecodeKept) {
 def private main_arm1(t : T?; var m : Model; var kept : DecodeKept; cont : DecodeRun) : bool {
     var gpu16 : array<array<int64>>
     var served = 0l
-    with_metal_rails(t, "arm 1", MetalRails(prefill = false, min_npos = 0l)) {
+    with_metal_rails(t, "arm 1", MetalRails(prefill = false)) {
         let before = metal_decode_count()
         gpu16 <- run_streams(m, cont) // nolint:PERF030 - fresh; the block runs once
         served = metal_decode_count() - before
@@ -845,9 +845,10 @@ def private main_arm6b(t : T?; var m : Model; var kept : DecodeKept;
     }
 }
 
-//! arm 6c: a step whose mirror demand passes the device's largest
-//! buffer (the probe seam at 1 MiB) declines by name, once, and again
-//! after the mirrors' reset
+//! arm 6c: a batched step whose mirror demand passes the device's
+//! largest buffer (the probe seam at 1 MiB) declines by name, once,
+//! its rows stepping one at a time on the device; again after the
+//! mirrors' reset
 def private main_arm6c(t : T?; var m : Model; var kept : DecodeKept;
                        r : DecodeRun) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
@@ -1798,36 +1799,90 @@ def decode_parity_verdict(t : T?; var kept : DecodeKept) {
     delete kept
 }
 
-//! prefill on `trp` (a planar load), then `n` greedy steps on `trd`
-//! under the decode override `rail`
-def private split_continuation(trp, trd : Model; prompt : array<int64>; n : int;
-                               rail : string) : array<int64> {
-    var got : array<int64>
-    with_metal_rails(MetalRails(decode = false, rail = "", min_npos = 0l)) {
-        select_decode_override(rail)
+//! arm 9's context: its twins' sessions (`decode_reload_warmed`,
+//! `decode_reload_within`)
+let DECODE_RELOAD_CTX = MAIN_CTX
+
+//! what the CPU turn of arms 9 and 14 hands their Metal turn, the planar load deleted before the twin loads: the prompt,
+//! the greedy ids, and the logits after the prompt and after each forced step
+struct DecodeCpuTurn {
+    prompt : array<int64>
+    ids : array<int64>
+    logits : array<array<float>>
+}
+
+//! the CPU home's turn on the planar load `tr`: `prompt` prefilled, then `n` greedy steps, each step's logits kept where
+//! `keep_logits`
+def private decode_cpu_turn(tr : Model; var prompt : array<int64>; n : int; keep_logits : bool) : DecodeCpuTurn {
+    var turn = DecodeCpuTurn()
+    turn.prompt <- prompt
+    with_metal_rails(MetalRails(decode = false, rail = "")) {
+        select_decode_override("")
         with_dasllama_jobque() {
-            var s = make_run_state(trp.config, KVDtype.f16, KVDtype.f16)
-            eval_(trp, s, prompt)
-            got <- greedy_eval_steps(trd, s, n) // nolint:PERF030 - fresh; queue runs once
+            var s = make_run_state(tr.config, KVDtype.f16, KVDtype.f16)
+            eval_(tr, s, turn.prompt)
+            let vocab = tr.config.vocab_size
+            for (_i in range(n)) {
+                if (keep_logits) {
+                    turn.logits |> emplace(clone_to_move(s.logits))
+                }
+                let tok = argmax_of(s.logits, vocab)
+                turn.ids |> push(tok)
+                var inscope one <- [tok]
+                eval_(tr, s, one)
+            }
+            if (keep_logits) {
+                turn.logits |> emplace(clone_to_move(s.logits))
+            }
+            delete s
+        }
+    }
+    return <- turn
+}
+
+//! arm 9's CPU turn on the planar load `tr` (`DECODE_RELOAD_CTX`): the 40-token continuation the Metal turn is held to
+def decode_reload_cpu(tr : Model) : DecodeCpuTurn {
+    var prompt <- encode(tr, counting_prompt(1, 120), true, false)
+    return <- decode_cpu_turn(tr, prompt, 40, false)
+}
+
+//! `prompt` fed one token a step through the Metal decode on the blob twin `trg` - a one-token eval is the decode step, and
+//! no CPU prefill reads the twin's device-layout planes - then `n` greedy steps; `forced` (when not empty) the tokens
+//! stepped instead of the greedy picks, each step's logits compared to `want` (the CPU turn's), the largest difference
+//! answered in `maxd`
+def private metal_fed_steps(trg : Model; prompt : array<int64>; n : int; forced : array<int64>; want : array<array<float>>;
+                            var maxd : float&) : array<int64> {
+    var got : array<int64>
+    with_metal_rails(MetalRails(prefill = false, rail = "metal")) {
+        with_dasllama_jobque() {
+            var s = make_run_state(trg.config, KVDtype.f16, KVDtype.f16)
+            for (tok in prompt) {
+                var inscope one <- [tok]
+                eval_(trg, s, one)
+            }
+            if (empty(forced)) {
+                got <- greedy_eval_steps(trg, s, n) // nolint:PERF030 - fresh; queue runs once
+            } else {
+                for (i in range(n)) {
+                    maxd = max(maxd, logits_maxdiff(want[i], s.logits))
+                    var inscope one <- [forced[i]]
+                    eval_(trg, s, one)
+                }
+                maxd = max(maxd, logits_maxdiff(want[n], s.logits))
+            }
             delete s
         }
     }
     return <- got
 }
 
-//! arm 9's context: its pairs' sessions (`decode_reload_warmed`,
-//! `decode_reload_within`)
-let DECODE_RELOAD_CTX = MAIN_CTX
-
-//! arm 9's first pair, the planar load `tr` and its blob twin `trg`
-//! (`DECODE_RELOAD_CTX`) the caller loaded: a 40-token continuation
-//! through the Metal decode; false where the decode declined it (no
-//! Metal device), the reload pair then moot
-def decode_reload_warmed(tr, trg : Model) : bool {
+//! arm 9's first twin `trg` the caller loaded after the CPU turn: the 40-token continuation through the Metal decode;
+//! false where the decode declined it (no Metal device), the reload twin then moot
+def decode_reload_warmed(trg : Model; cpu : DecodeCpuTurn) : bool {
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        var inscope prompt <- encode(tr, counting_prompt(1, 120), true, false)
         let before = metal_decode_stats().decodes
-        var inscope warm <- split_continuation(tr, trg, prompt, 40, "metal")
+        var unused = 0.0
+        var inscope warm <- metal_fed_steps(trg, cpu.prompt, 40, default<array<int64>>, cpu.logits, unused)
         if (metal_decode_stats().decodes - before == 0l) {
             feint("metal decode declined (no Metal device?); GPU parity skipped\n")
             return false
@@ -1838,60 +1893,28 @@ def decode_reload_warmed(tr, trg : Model) : bool {
     }
 }
 
-//! arm 9's reload pair `trr` / `trrg`, loaded beside the first pair,
-//! live and served - the weight caches key by host address, and the
-//! load epoch's flush keeps a stale hit off the dead model's buffers:
-//! the 40-token continuation through the Metal decode token for token
-//! the CPU control's
-def decode_reload_within(t : T?; trr, trrg : Model) {
+//! arm 9's reload twin `trrg`, loaded beside the first, live and served - the weight caches key by host address, and the
+//! load epoch's flush keeps a stale hit off the dead model's buffers: the 40-token continuation through the Metal decode
+//! token for token the CPU turn's
+def decode_reload_within(t : T?; trrg : Model; cpu : DecodeCpuTurn) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        var inscope prompt <- encode(trr, counting_prompt(1, 120), true, false)
-        var inscope cpu_r <- split_continuation(trr, trr, prompt, 40, "")
         let before_r = metal_decode_stats().decodes
-        var inscope gpu_r <- split_continuation(trr, trrg, prompt, 40, "metal")
+        var unused = 0.0
+        var inscope gpu_r <- metal_fed_steps(trrg, cpu.prompt, 40, default<array<int64>>, cpu.logits, unused)
         t |> success(metal_decode_stats().decodes - before_r > 0l, "reload arm served on the GPU")
-        t |> success(ids_equal(cpu_r, gpu_r), ("40-token post-reload continuation matches the " +
-            "CPU control (weights-epoch guard)"))
+        t |> success(ids_equal(cpu.ids, gpu_r), ("40-token post-reload continuation matches the " +
+            "CPU turn's (weights-epoch guard)"))
     }
-}
-
-//! the poison gate's forced feed: both states prefilled on the planar
-//! model, the CPU side's greedy continuation forced through both
-//! decoders, the full logits compared every step
-def private forced_maxd_pair(tr, trg : Model; prompt : array<int64>; nsteps : int) : float {
-    var maxd = 0.0
-    with_metal_rails(MetalRails(rail = "", min_npos = 0l)) {
-        with_dasllama_jobque() {
-            var sa = make_run_state(tr.config, KVDtype.f16, KVDtype.f16)
-            var sb = make_run_state(trg.config, KVDtype.f16, KVDtype.f16)
-            eval_(tr, sa, prompt)
-            eval_(tr, sb, prompt)
-            select_decode_override("metal")
-            let vocab = tr.config.vocab_size
-            for (_i in range(nsteps)) {
-                let tok = argmax_of(sa.logits, vocab)
-                maxd = max(maxd, logits_maxdiff(sa.logits, sb.logits))
-                var inscope one <- [tok]
-                eval_(tr, sa, one)
-                eval_(trg, sb, one)
-                delete one
-            }
-            maxd = max(maxd, logits_maxdiff(sa.logits, sb.logits))
-            delete sa
-            delete sb
-        }
-    }
-    return maxd
 }
 
 //! one Metal prefill on a throwaway session - the poison: prefill's
 //! PLAIN per-tensor region uploads claim the entries decode looks up
 //! as cat3 CONCATS
-def private foreign_gpu_prefill(tr, trg : Model) {
+def private foreign_gpu_prefill(trg : Model) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         with_dasllama_jobque() {
             var s = make_run_state(trg.config, KVDtype.f16, KVDtype.f16)
-            let p <- encode(tr, counting_prompt(3, 44), true, false)
+            let p <- encode(trg, counting_prompt(3, 44), true, false)
             with_metal_rails(MetalRails(decode = false)) {
                 eval_(trg, s, p)
             }
@@ -1900,20 +1923,25 @@ def private foreign_gpu_prefill(tr, trg : Model) {
     }
 }
 
-//! arm 14's context: its pairs' sessions (`decode_poison_clean`,
+//! arm 14's context: its twins' sessions (`decode_poison_clean`,
 //! `decode_poison_within`)
 let DECODE_POISON_CTX = BATCH_CTX
 
-//! arm 14's clean control on a fresh pair, the planar load `tr` and
-//! its blob twin `trg` (`DECODE_POISON_CTX`) the caller loaded: the
-//! forced-feed Metal decode within 4.0 of the CPU logits; `served`
-//! false where the decode declined (no Metal device), the poisoned
-//! pair then moot
-def decode_poison_clean(t : T?; tr, trg : Model) : tuple<served : bool; maxd : float> {
+//! arm 14's CPU turn on the planar load `tr` (`DECODE_POISON_CTX`): the forced feed's tokens and its logits after the
+//! prompt and after each of 8 steps
+def decode_poison_cpu(tr : Model) : DecodeCpuTurn {
+    var prompt <- encode(tr, counting_prompt(1, 30), true, false)
+    return <- decode_cpu_turn(tr, prompt, 8, true)
+}
+
+//! arm 14's clean control on a fresh twin `trg` the caller loaded after the CPU turn: the CPU turn's tokens forced through
+//! the Metal decode within 4.0 of its logits; `served` false where the decode declined (no Metal device), the poisoned
+//! twin then moot
+def decode_poison_clean(t : T?; trg : Model; cpu : DecodeCpuTurn) : tuple<served : bool; maxd : float> {
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        var inscope prompt <- encode(tr, counting_prompt(1, 30), true, false)
         let de0 = metal_decode_stats().decodes
-        let d_clean = forced_maxd_pair(tr, trg, prompt, 8)
+        var d_clean = 0.0
+        var inscope none <- metal_fed_steps(trg, cpu.prompt, 8, cpu.ids, cpu.logits, d_clean)
         if (metal_decode_stats().decodes - de0 == 0l) {
             feint("metal decode declined (no Metal device?); poison gate skipped\n")
             return (served = false, maxd = d_clean)
@@ -1926,15 +1954,13 @@ def decode_poison_clean(t : T?; tr, trg : Model) : tuple<served : bool; maxd : f
     }
 }
 
-//! arm 14 on a second fresh pair `tr2` / `trg2` (the weights-epoch
-//! flush isolates fresh loads) after one foreign Metal prefill: the
-//! forced-feed Metal decode still within 4.0 of the CPU logits;
-//! `d_clean` the clean control's measure, logged beside it
-def decode_poison_within(t : T?; tr2, trg2 : Model; d_clean : float) {
+//! arm 14 on a second fresh twin `trg2` (the weights-epoch flush isolates fresh loads) after one foreign Metal prefill:
+//! the forced feed still within 4.0 of the CPU turn's logits; `d_clean` the clean control's measure, logged beside it
+def decode_poison_within(t : T?; trg2 : Model; cpu : DecodeCpuTurn; d_clean : float) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        var inscope prompt <- encode(tr2, counting_prompt(1, 30), true, false)
-        foreign_gpu_prefill(tr2, trg2)
-        let d_poison = forced_maxd_pair(tr2, trg2, prompt, 8)
+        foreign_gpu_prefill(trg2)
+        var d_poison = 0.0
+        var inscope none <- metal_fed_steps(trg2, cpu.prompt, 8, cpu.ids, cpu.logits, d_poison)
         to_log(LOG_INFO, "arm14-poison eyeball: clean maxd {d_clean} vs poisoned {d_poison}\n")
         t |> success(d_poison < 4.0, ("after a foreign GPU prefill: forced-feed GPU decode still " +
             "within 4 of CPU (measured {d_poison})"))

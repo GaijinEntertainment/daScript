@@ -28,7 +28,7 @@ require ?vulkan dasllama/dasllama_vulkan_prefill
 require ?vulkan dasllama/dasllama_vulkan_decode   // da_nsplit - the decode attention's key-split pick the tile-pick cell pins
 require ?vulkan dasllama/dasllama_vulkan_seams
 require ?vulkan dasllama/dasllama_kqformat
-require ?vulkan dasllama/dasllama_convert   // quantize_q8_0_into: the hyper-connection low-rank requant's oracle
+require ?vulkan dasllama/dasllama_convert   // quantize_q8_0_into: the hyper-connection low-rank requant's oracle; cvt_f32_to_f16_sat_array: the f16 router rows
 require ?vulkan dasllama/dasllama_math_gen   // q20q8_rm_gemv_gen, q10q8_rm_gemv_gen: the one-copy rail's row-major kernels, read off the device GEMV's own plane bytes
 require ?vulkan spirv/spirv_dis   // foreach_inst / count_op_operand_at: the stamp-shape cells' instruction walks
 require ?vulkan spirv/spirv_grammar   // SpvOp / SpvDecoration / SpvStorageClass
@@ -43,8 +43,8 @@ require daslib/f16_cvt   // nolint:STYLE030,LINT019 — the half conversions of 
 require _discrete_cells   // nolint:STYLE030,LINT019 — I8_SENTINEL_BITS and the f16 s-column case body both homes run, unused in the darwin world
 
 //! The Vulkan tier's kernel classes against their CPU oracles, one cell a class family: the decode GEMVs, the acts,
-//! requants and combines, the rope and K/V stores, the routing and schedules, the router GEMV's stamps (f32, bf16 word
-//! pairs, bf16 halfwords at an odd dim), the per-layer-embedding classes and the device roster; the GEMM tiles are
+//! requants and combines, the rope and K/V stores, the routing and schedules, the router GEMV's stamps (f32, f16 word
+//! pairs, f16 halfwords at an odd dim), the per-layer-embedding classes and the device roster; the GEMM tiles are
 //! `test_vulkan_kernels_gemm.das`, the attention classes `test_vulkan_kernels_attn.das`. Skips: every cell without
 //! dasVulkan or a Vulkan device; the cm2 arms off a coopmat2 device created in cm2 mode; the slot legs of the rotated
 //! residual GEMV's cell and of the load-ahead GEMV's under a `DASLLAMA_VK_ALT_STAMPS` pin; a class rail a device declines.
@@ -2743,7 +2743,7 @@ def test_vkd_q20_gemv(t0 : T?) {
 }
 
 //! the one-copy rail's premise for a low-bit member: the CPU row-major kernel (`<fmt>q8_rm_gemv_gen`) and the device GEMV read the SAME plane bytes
-def private lowbit_rm_same_bytes(t : T?; fmt : KqFmt; wq_seed : uint) {   // nolint:STYLE037 - kq_fmt_stamp's generated arms, one a format
+def private lowbit_rm_same_bytes(t : T?; fmt : KqFmt; wq_seed : uint) {   // nolint:STYLE037,LINT019 - kq_fmt_stamp's generated arms, one a format
     static_if (typeinfo builtin_module_exists(vulkan)) {
         if (!gemv_cls_ensure(int(fmt))) {
             t |> skip("no Vulkan device")
@@ -4654,127 +4654,6 @@ def test_vkd_rope_b_pair(t0 : T?) {
     }
 }
 
-[test(description = "The attention prep class run as the q and k passes matches the CPU oracle within 2e-3: gated q deinterleave, projection bias, per-head qk rms, partial NEOX rope, the k panel at absolute rows")]
-def test_vkd_at_prep(t0 : T?) {
-    t0 |> run("attention prep class (q+k collapse) == the CPU oracle (gated+qknorm+partial rope+projection bias)") <| @(t : T?) {
-        static_if (typeinfo builtin_module_exists(vulkan)) {
-            if (!vk_moe_init()) {
-                t |> skip("no Vulkan device")
-                return
-            }
-            if (!ensure_at_prep_cls()) {
-                t |> skip("at_prep class declined on this device (workgroup cap)")
-                return
-            }
-            let nh = 4
-            let nkvh = 2
-            let hs = 64
-            let half = 16   // PARTIAL rope: dims [32, 64) pass through unroped
-            let qd = nh * hs
-            let kvd = nkvh * hs
-            let rows = 3
-            let w0 = 5      // the k panel lands at absolute positions
-            let eps = 0.00001
-            let flags = AT_FLAG_GATED_Q | AT_FLAG_QK_NORM
-            // smalls layout (offsets ride meta words / push args): eps@0, rmsq@16, rmsk@16+hs,
-            // cos rows, sin rows
-            let rmsq_off = 16
-            let rmsk_off = 16 + hs
-            let cos_off = 16 + 2 * hs
-            let sin_off = cos_off + rows * half
-            let sm_n = sin_off + rows * half
-            var srcqh <- row_fill(rows * 2 * qd, 19, 0, 0.045, 1.7, 79)
-            var srckh <- row_fill(rows * kvd, 27, 0, 0.055, 1.4, 59)
-            var smh <- row_fill(sm_n, 11, 0, 0.05, 0.8, 37)
-            var bh <- row_fill(qd + kvd, 7, 0, 0.03, 0.3, 23)   //! the projection bias: [q (qd) | k (kvd)], the k pass reads at boff = qd
-            smh[0] = eps
-            var o_cls : array<float>
-            with_cell_planes() $(var cp : CellPlanes) {
-                let psq = cp |> in_(srcqh)
-                let psk = cp |> in_(srckh)
-                let psm = cp |> in_(smh)
-                let pb = cp |> in_(bh)
-                let pqp = cp |> out_(rows * qd)
-                let pg = cp |> out_(rows * qd)
-                let pkp = cp |> out_((w0 + rows) * kvd)
-                // the class collapse: ONE kernel, two dispatches with different push values
-                var scq = cp |> cls_set(fixed_array(psq, pqp, pg, psm, pb), @@set_at_prep_cls)
-                var sck = cp |> cls_set(fixed_array(psk, pkp, pg, psm, pb), @@set_at_prep_cls)
-                var pcq = AtPrepArgs(d = uint(qd), nh = uint(nh), hs = uint(hs),
-                    half = uint(half), flags = flags, rms_off = uint(rmsq_off),
-                    cos_off = uint(cos_off), sin_off = uint(sin_off), obase = 0u,
-                    is_q_pass = 1u, boff = 0u, hasb = 1u, eps = eps)
-                var pck = AtPrepArgs(d = uint(kvd), nh = uint(nkvh), hs = uint(hs),
-                    half = uint(half), flags = flags, rms_off = uint(rmsk_off),
-                    cos_off = uint(cos_off), sin_off = uint(sin_off), obase = uint(w0),
-                    is_q_pass = 0u, boff = uint(qd), hasb = 1u, eps = eps)
-                cp |> cell_record() $(raw : VkCommandBuffer; var h : VkHaz) {
-                    enc_at_prep_cls(raw, h, scq, pcq, int64(rows))
-                    enc_at_prep_cls(raw, h, sck, pck, int64(rows))
-                }
-                for (p in fixed_array(pqp, pg, pkp)) {
-                    o_cls |> push_from(cp |> plane_run(p))
-                }
-            }
-            //! oracle: deinterleave (gated q), bias, per-head rms with the pass's weight row, partial NEOX rope over dims [0, 2*half), panel rows at obase + p
-            var o_ref : array<float>
-            o_ref |> resize(2 * rows * qd + (w0 + rows) * kvd)
-            let kb0 = 2 * rows * qd + w0 * kvd
-            for (p in range(rows)) {
-                for (leg in range(2)) {
-                    let isq = leg == 0
-                    let d = isq ? qd : kvd
-                    let nhh = isq ? nh : nkvh
-                    let rms_off = isq ? rmsq_off : rmsk_off
-                    let boff = isq ? 0 : qd
-                    var inscope rrow : array<float>
-                    rrow |> resize(d)
-                    for (i in range(d)) {
-                        let hh = i / hs
-                        let j = i % hs
-                        if (isq) {
-                            rrow[i] = srcqh[p * 2 * qd + hh * 2 * hs + j] + bh[i]
-                            o_ref[rows * qd + p * qd + i] = srcqh[p * 2 * qd + hh * 2 * hs + hs + j]
-                        } else {
-                            rrow[i] = srckh[p * kvd + i] + bh[boff + i]
-                        }
-                    }
-                    for (hh in range(nhh)) {
-                        unsafe {
-                            rmsnorm(addr<float?>(rrow[hh * hs]), addr<float const?>(rrow[hh * hs]), addr<float const?>(smh[rms_off]), int64(hs), eps)
-                        }
-                    }
-                    rope_tab_ref(rrow, 0, hs, 2 * half, d, true, smh, smh, cos_off + p * half, sin_off + p * half)
-                    for (i in range(d)) {
-                        o_ref[(isq ? p * qd : kb0 + p * kvd) + i] = rrow[i]
-                    }
-                    delete rrow
-                }
-            }
-            var bad = 0
-            for (i in range(2 * rows * qd)) {   // q panel + gate stash
-                if (!approx(o_cls[i], o_ref[i])) {
-                    bad++
-                }
-            }
-            for (i in range(rows * kvd)) {   // k panel: only the written absolute rows
-                if (!approx(o_cls[kb0 + i], o_ref[kb0 + i])) {
-                    bad++
-                }
-            }
-            t |> success(bad == 0, "at_prep class collapse matches the CPU oracle ({bad} off)")
-            delete srcqh
-            delete srckh
-            delete smh
-            delete bh
-            delete o_ref
-            delete o_cls
-        } else {
-            t |> skip("dasVulkan not present")
-        }
-    }
-}
-
 let private HCT_DIM = 96        //! off the 256-lane workgroup: the row loops take a tail, the elementwise grids a partial group
 let private HCT_HC = 4
 let private HCT_LR = 32         //! one Q8_0 block of low-rank row
@@ -6470,17 +6349,17 @@ def test_vkd_dn_9b_ba(t0 : T?) {
     }
 }
 
-//! the bf16 router-form GEMV (the per-layer-embedding projection's own rows): ne rows at a row base, the ne outputs at an output base,
+//! the f16 router-form GEMV (the per-layer-embedding projection's rows as the discrete image stores them): ne rows at a row base, the ne outputs at an output base,
 //! and under an output scale (`yscale`, the projection's 1/sqrt(dim)) the same dots scaled
-[test(description = "The bf16 router GEMV matches the CPU dot within 1e-3 at a row and output base, in the two-base form with the gap untouched, with the rms norm folded in, and under an output scale, each unfolded form missing")]
-def test_vkd_router_gemv_bf16(t0 : T?) {
-    t0 |> run("router_gemv_bf16 (the bf16 router-form rows) == the CPU dot at a row base and an output base") <| @(t : T?) {
+[test(description = "The f16 router GEMV matches the CPU dot within 1e-3 at a row and output base, in the two-base form with the gap untouched, with the rms norm folded in, and under an output scale, each unfolded form missing")]
+def test_vkd_router_gemv_f16(t0 : T?) {
+    t0 |> run("router_gemv_f16 (the f16 router-form rows) == the CPU dot at a row base and an output base") <| @(t : T?) {
         static_if (typeinfo builtin_module_exists(vulkan)) {
             if (!vk_moe_init()) {
                 t |> skip("no Vulkan device")
                 return
             }
-            verify(ensure_router_gemv_bf16_cls(), "the router_gemv_bf16 class rail must engage on a live device")
+            verify(ensure_router_gemv_f16_cls(), "the router_gemv_f16 class rail must engage on a live device")
             let dim = 4096
             let ne = 32
             let woff = ne * dim   // the second layer's alpha rows
@@ -6490,11 +6369,11 @@ def test_vkd_router_gemv_bf16(t0 : T?) {
             var xh <- hash_fill(dim, 99u, 1000u, 500.0, 1.0)
             var want : array<float>
             want |> resize(out_n)
-            var wh16 <- pack_bf16(wh)
+            var wh16 <- cvt_f32_to_f16_sat_array(wh)
             for (e in range(ne)) {
                 var acc = 0.0
                 for (k in range(dim)) {
-                    acc += bf16_value(wh16[woff + e * dim + k]) * xh[k]
+                    acc += f16_to_f32(uint(wh16[woff + e * dim + k])) * xh[k]
                 }
                 want[obase + e] = acc
             }
@@ -6520,7 +6399,7 @@ def test_vkd_router_gemv_bf16(t0 : T?) {
             for (e in range(ne)) {
                 var acc = 0.0
                 for (k in range(dim)) {
-                    acc += bf16_value(wh16[woff + e * dim + k]) * (xh[k] * wnh[nwoff + k])
+                    acc += f16_to_f32(uint(wh16[woff + e * dim + k])) * (xh[k] * wnh[nwoff + k])
                 }
                 want3[obase + e] = acc * invn
             }
@@ -6529,22 +6408,22 @@ def test_vkd_router_gemv_bf16(t0 : T?) {
                 let px = cp |> in_(xh)
                 let po = cp |> out_(out_n)
                 let pn = cp |> in_(wnh)
-                var sc = cp |> cls_set(fixed_array(pw, px, po, px), @@set_router_gemv_bf16_cls)
+                var sc = cp |> cls_set(fixed_array(pw, px, po, px), @@set_router_gemv_f16_cls)
                 var pc = GkRouterArgs(ne = uint(ne), dim = uint(dim), woff = uint(woff), obase = uint(obase))
                 cp |> cell_record() $(raw : VkCommandBuffer; var h : VkHaz) {
-                    enc_router_gemv_bf16_cls(raw, h, sc, pc, int64(ne))
+                    enc_router_gemv_f16_cls(raw, h, sc, pc, int64(ne))
                 }
                 var got <- cp |> plane_run(po)
                 let bad = rel_mismatches(got, want, obase, ne)
-                t |> success(bad == 0, "router_gemv_bf16: {bad} of {ne} outputs off the CPU dot")
+                t |> success(bad == 0, "router_gemv_f16: {bad} of {ne} outputs off the CPU dot")
                 var poison := got   // the bar's control: one output pushed past it must red
                 poison[obase] += 1.0 + 2.0 * abs(want[obase])
-                t |> success(rel_mismatches(poison, want, obase, ne) > 0, "router_gemv_bf16: the bar reds a poisoned output")
+                t |> success(rel_mismatches(poison, want, obase, ne) > 0, "router_gemv_f16: the bar reds a poisoned output")
                 delete poison
                 cp |> plane_refill(po)
                 var pc2 = GkRouterArgs(ne = uint(ne), dim = uint(dim), woff = uint(woff), obase = uint(obase), ne_split = uint(ne1), obase_split = uint(obase2))
                 cp |> cell_record() $(raw : VkCommandBuffer; var h : VkHaz) {
-                    enc_router_gemv_bf16_cls(raw, h, sc, pc2, int64(ne))
+                    enc_router_gemv_f16_cls(raw, h, sc, pc2, int64(ne))
                 }
                 var got2 <- cp |> plane_run(po)
                 let bad2 = rel_mismatches(got2, want2, obase, ne1) + rel_mismatches(got2, want2, obase2, ne1)
@@ -6554,21 +6433,21 @@ def test_vkd_router_gemv_bf16(t0 : T?) {
                         gap++
                     }
                 }
-                t |> success(bad2 == 0 && gap == 0, "router_gemv_bf16 two bases: {bad2} of {ne} outputs off the CPU dot, {gap} of 4 gap words written")
+                t |> success(bad2 == 0 && gap == 0, "router_gemv_f16 two bases: {bad2} of {ne} outputs off the CPU dot, {gap} of 4 gap words written")
                 cp |> plane_refill(po)
-                var sc3 = cp |> cls_set(fixed_array(pw, px, po, pn), @@set_router_gemv_bf16_cls)
+                var sc3 = cp |> cls_set(fixed_array(pw, px, po, pn), @@set_router_gemv_f16_cls)
                 var pc3 = GkRouterArgs(ne = uint(ne), dim = uint(dim), woff = uint(woff), obase = uint(obase), norm_on = 1u, nwoff = uint(nwoff), eps = eps)
                 cp |> cell_record() $(raw : VkCommandBuffer; var h : VkHaz) {
-                    enc_router_gemv_bf16_cls(raw, h, sc3, pc3, int64(ne))
+                    enc_router_gemv_f16_cls(raw, h, sc3, pc3, int64(ne))
                 }
                 var got3 <- cp |> plane_run(po)
                 let bad3 = rel_mismatches(got3, want3, obase, ne)
-                t |> success(bad3 == 0, "router_gemv_bf16 norm-folded: {bad3} of {ne} outputs off the CPU chain")
-                t |> success(rel_mismatches(got3, want, obase, ne) > 0, "router_gemv_bf16 norm-folded: the control - the unnormed dot must miss")
+                t |> success(bad3 == 0, "router_gemv_f16 norm-folded: {bad3} of {ne} outputs off the CPU chain")
+                t |> success(rel_mismatches(got3, want, obase, ne) > 0, "router_gemv_f16 norm-folded: the control - the unnormed dot must miss")
                 cp |> plane_refill(po)
                 var pc4 = GkRouterArgs(ne = uint(ne), dim = uint(dim), woff = uint(woff), obase = uint(obase), yscale = 0.125)
                 cp |> cell_record() $(raw : VkCommandBuffer; var h : VkHaz) {
-                    enc_router_gemv_bf16_cls(raw, h, sc, pc4, int64(ne))
+                    enc_router_gemv_f16_cls(raw, h, sc, pc4, int64(ne))
                 }
                 var got4 <- cp |> plane_run(po)
                 var want4 := want
@@ -6577,8 +6456,8 @@ def test_vkd_router_gemv_bf16(t0 : T?) {
                 }
                 var inscope g4 <- [for (i in range(ne)); got4[obase + i]]
                 var inscope w4 <- [for (i in range(ne)); want4[obase + i]]
-                check(t, "router_gemv_bf16 under the output scale: every output the dot scaled", g4, w4, Bar(rel = 1e-3, abs_floor = 1e-3, poison_scaled = true), FLAT_SHAPE)
-                t |> success(rel_mismatches(got4, want, obase, ne) > 0, "router_gemv_bf16 under the output scale: the control - the unscaled dot must miss")
+                check(t, "router_gemv_f16 under the output scale: every output the dot scaled", g4, w4, Bar(rel = 1e-3, abs_floor = 1e-3, poison_scaled = true), FLAT_SHAPE)
+                t |> success(rel_mismatches(got4, want, obase, ne) > 0, "router_gemv_f16 under the output scale: the control - the unscaled dot must miss")
                 delete got4
                 delete want4
                 delete got
@@ -6701,9 +6580,9 @@ def test_vkd_kv16_writers(t0 : T?) {
     }
 }
 
-[test(description = "The q8 token-table gather equals the CPU dequant then embed scale bit for bit, at the approx bar on a device that rounds a shader at a time (the folded-scale order reading apart) and the f32 gather the scaled table rows, an EMB_ID_HOST row copying the staged host row")]
-def test_vkd_emb_gather_q8_f32(t0 : T?) {
-    t0 |> run("the q8 and f32 token-table gathers == the CPU dequant and rows, an EMB_ID_HOST row the host's staged row") <| @(t : T?) {
+[test(description = "The q8 token-table gather equals the CPU dequant then embed scale bit for bit, at the approx bar on a device that rounds a shader at a time (the folded-scale order reading apart), an EMB_ID_HOST row copying the staged host row")]
+def test_vkd_emb_gather_q8(t0 : T?) {
+    t0 |> run("the q8 token-table gather == the CPU dequant, an EMB_ID_HOST row the host's staged row") <| @(t : T?) {
         static_if (typeinfo builtin_module_exists(vulkan)) {
             if (!ensure_emb_gather_cls()) {
                 t |> skip("no Vulkan device")
@@ -6782,45 +6661,6 @@ def test_vkd_emb_gather_q8_f32(t0 : T?) {
             y_poison[(npos - 2) * dim] += 0.5
             t |> success((alike ? mismatch_exact(y_poison, y_ref) : mismatch_approx(y_poison, y_ref)) > 0, "the compare reds a host row moved by a half")
             delete y_poison
-            if (ensure_emb_gather_f32_cls()) {   //! the f32 stamp over an F32/F16/BF16 table's exact rows: a distinct pattern, so a crossed binding cannot pass
-                var wfh : array<float>
-                wfh |> resize(vocab * dim)
-                for (i in range(vocab * dim)) {
-                    wfh[i] = float(i % 97) * 0.125 - 6.0
-                }
-                var yf_cls : array<float>
-                with_cell_planes() $(var cp : CellPlanes) {
-                    let pwf = cp |> in_(wfh)
-                    let pid = cp |> in_plain(idsh)
-                    let pxh = cp |> in_(xhh)
-                    let px = cp |> out_(npos * dim)
-                    var scf = cp |> cls_set(fixed_array(pwf, pid, px, pxh), @@set_emb_gather_f32_cls)
-                    var pc = EmbArgs(npos = uint(npos), dim = uint(dim), wblk0 = 0u, embed_scale = scale)
-                    cp |> cell_record() $(raw : VkCommandBuffer; var h : VkHaz) {
-                        enc_emb_gather_f32_cls(raw, h, scf, pc, int64((npos * dim / 4 + 255) / 256))
-                    }
-                    delete yf_cls
-                    yf_cls <- cp |> plane_run(px)
-                }
-                var yf_ref : array<float>
-                yf_ref |> resize(npos * dim)
-                for (r in range(npos)) {
-                    for (col in range(dim)) {
-                        yf_ref[r * dim + col] = idsh[r] == EMB_ID_HOST ? xhh[r * dim + col] : wfh[int(idsh[r]) * dim + col] * scale
-                    }
-                }
-                let badf = mismatch_exact(yf_cls, yf_ref)
-                t |> success(badf == 0, "f32 token-table gather matches the CPU rows and the host row ({badf} of {npos * dim} off)")
-                var yf_poison := yf_cls
-                yf_poison[0] += 0.5
-                t |> success(mismatch_exact(yf_poison, yf_ref) > 0, "the f32 compare reds a row moved by a half")
-                delete yf_poison
-                delete wfh
-                delete yf_cls
-                delete yf_ref
-            } else {
-                t |> failure("the f32 gather class failed to build on a device that built the q8 one")
-            }
             delete wqh
             delete wsh16
             delete idsh
@@ -7039,111 +6879,6 @@ def test_vkd_combine_row(t0 : T?) {
             }
             delete w_packed
             delete entry_of_bucket_row
-        } else {
-            t |> skip("dasVulkan not present")
-        }
-    }
-}
-
-[test(description = "The decode combine classes (routed sum, routed plus shared row gated and ungated) match the CPU sum within 1e-3 at width 300, the gate moving the shared row off unit weight")]
-def test_vkd_dec_combine_pair(t0 : T?) {
-    t0 |> run("decode combine class kernels (routed, routed + shared gated and ungated) == the CPU sum") <| @(t : T?) {
-        static_if (typeinfo builtin_module_exists(vulkan)) {
-            if (!ensure_dec_combine_cls() || !ensure_dec_combine_sh_cls()) {
-                t |> skip("no Vulkan device")
-                return
-            }
-            let n = 300
-            let k = 5
-            let ngate = 8
-            let gidx = 6
-            var xin <- hash_steps(n, 11u)
-            var w : array<float>
-            var down <- hash_steps(k * n, 37u)
-            var sh <- hash_steps(n, 23u)
-            var gate : array<float>
-            w |> resize(k)
-            gate |> resize(ngate)
-            for (j in range(k)) {
-                w[j] = 0.05 + float(j) * 0.07
-            }
-            for (i in range(ngate)) {
-                gate[i] = float(i) * 0.5 - 2.0   // gate[gidx] = 1.0: a sigmoid off 0.5, so an ungated arm reads apart
-            }
-            let wgs = int64((n + 255) / 256)
-            var y_r, y_s, y_u : array<float>
-            with_cell_planes() $(var cp : CellPlanes) {
-                let px = cp |> in_(xin)
-                let pw = cp |> in_(w)
-                let pd = cp |> in_(down)
-                let psh = cp |> in_(sh)
-                let pg = cp |> in_(gate)
-                let por = cp |> out_(n)
-                let pos = cp |> out_(n)
-                let pou = cp |> out_(n)
-                var sr = cp |> cls_set(fixed_array(px, pw, pd, por), @@set_dec_combine_cls)
-                var ss = cp |> cls_set(fixed_array(px, pw, pd, psh, pg, pos), @@set_dec_combine_sh_cls)
-                var su = cp |> cls_set(fixed_array(px, pw, pd, psh, pg, pou), @@set_dec_combine_sh_cls)
-                var pcr = DecCombineArgs(n = uint(n), k = uint(k))
-                var pcs = DecCombineArgs(n = uint(n), k = uint(k), gidx = uint(gidx), gated = 1u)
-                var pcu = DecCombineArgs(n = uint(n), k = uint(k), gidx = uint(gidx), gated = 0u)
-                cp |> cell_record() $(raw : VkCommandBuffer; var h : VkHaz) {
-                    enc_dec_combine_cls(raw, h, sr, pcr, wgs)
-                    enc_dec_combine_sh_cls(raw, h, ss, pcs, wgs)
-                    enc_dec_combine_sh_cls(raw, h, su, pcu, wgs)
-                }
-                delete y_r
-                y_r <- cp |> plane_run(por)
-                delete y_s
-                y_s <- cp |> plane_run(pos)
-                delete y_u
-                y_u <- cp |> plane_run(pou)
-            }
-            var r_ref, s_ref, u_ref : array<float>
-            r_ref |> resize(n)
-            s_ref |> resize(n)
-            u_ref |> resize(n)
-            let g = sigmoid_f32(gate[gidx])
-            for (i in range(n)) {
-                var acc = 0.0
-                for (j in range(k)) {
-                    acc += w[j] * down[j * n + i]
-                }
-                r_ref[i] = xin[i] + acc
-                s_ref[i] = xin[i] + acc + g * sh[i]
-                u_ref[i] = xin[i] + acc + sh[i]
-            }
-            // the bar: both sides sum k f32 products in the same order over operands under 1, so only the driver's fma contraction and the device exp separate them - a few ulp of 1
-            let bad_r = rel_mismatches(y_r, r_ref, 0, n)
-            t |> success(bad_r == 0, "routed combine matches the CPU sum ({bad_r} of {n} off)")
-            let bad_s = rel_mismatches(y_s, s_ref, 0, n)
-            t |> success(bad_s == 0, "routed + gated shared combine matches the CPU sum ({bad_s} of {n} off)")
-            let bad_u = rel_mismatches(y_u, u_ref, 0, n)
-            t |> success(bad_u == 0, "routed + ungated shared combine matches the CPU sum ({bad_u} of {n} off)")
-            var moved = 0
-            for (i in range(n)) {
-                moved++ if (y_s[i] != y_u[i])
-            }
-            t |> success(moved > 0, "gate control: the gate moves the shared row's weight off 1 ({moved} of {n})")
-            var r_poison := r_ref
-            r_poison[n - 1] += 0.01
-            t |> success(rel_mismatches(y_r, r_poison, 0, n) == 1, "routed combine control: the bar reds one poisoned element")
-            var s_poison := s_ref
-            s_poison[n - 1] += 0.01
-            t |> success(rel_mismatches(y_s, s_poison, 0, n) == 1, "shared combine control: the bar reds one poisoned element")
-            delete xin
-            delete w
-            delete down
-            delete sh
-            delete gate
-            delete y_r
-            delete y_s
-            delete y_u
-            delete r_ref
-            delete s_ref
-            delete u_ref
-            delete r_poison
-            delete s_poison
         } else {
             t |> skip("dasVulkan not present")
         }
@@ -7694,18 +7429,18 @@ def test_vkd_topk_n(t0 : T?) {
     }
 }
 
-//! the router GEMV's descriptor set on the stamp `bf16` names
-def private router_set(bf16 : bool; bufs; sizes; hw : bool = false) {
-    if (bf16 && hw) return set_router_gemv_bf16_hw_cls(bufs, sizes, fixed_array(0u, 1u, 2u, 0u))
-    return bf16 ? set_router_gemv_bf16_cls(bufs, sizes, fixed_array(0u, 1u, 2u, 0u)) : set_router_gemv_cls(bufs, sizes, fixed_array(0u, 1u, 2u, 0u))
+//! the router GEMV's descriptor set on the stamp `f16` names
+def private router_set(f16 : bool; bufs; sizes; hw : bool = false) {
+    if (f16 && hw) return set_router_gemv_f16_hw_cls(bufs, sizes, fixed_array(0u, 1u, 2u, 0u))
+    return f16 ? set_router_gemv_f16_cls(bufs, sizes, fixed_array(0u, 1u, 2u, 0u)) : set_router_gemv_cls(bufs, sizes, fixed_array(0u, 1u, 2u, 0u))
 }
 
-//! the router GEMV recorded on the stamp `bf16` names
-def private router_enc(bf16 : bool; raw; var h; var sc; var pc; groups : int64; hw : bool = false) {
-    if (bf16 && hw) {
-        enc_router_gemv_bf16_hw_cls(raw, h, sc, pc, groups)
-    } elif (bf16) {
-        enc_router_gemv_bf16_cls(raw, h, sc, pc, groups)
+//! the router GEMV recorded on the stamp `f16` names
+def private router_enc(f16 : bool; raw; var h; var sc; var pc; groups : int64; hw : bool = false) {
+    if (f16 && hw) {
+        enc_router_gemv_f16_hw_cls(raw, h, sc, pc, groups)
+    } elif (f16) {
+        enc_router_gemv_f16_cls(raw, h, sc, pc, groups)
     } else {
         enc_router_gemv_cls(raw, h, sc, pc, groups)
     }
@@ -7733,14 +7468,14 @@ def private router_cols_oracle(t : T?; arm : string; got, xh, nh, wdev : array<f
 }
 
 //! the router GEMV over `ncols` x rows against the one-row dispatch a row at a time (word for word through `nform_cols_cell`:
-//! one kernel body, the same order) and against a CPU oracle of the same dot - the bf16 stamp's weights truncated as the device
+//! one kernel body, the same order) and against a CPU oracle of the same dot - the f16 stamp's weights rounded as the device
 //! reads them, and under `norm_on` each row's rms under a norm row, as the gemma-4 MoE router reads its input
-def private router_cols_arm(t : T?; ncols : int; norm_on, bf16 : bool; hw : bool = false) {
+def private router_cols_arm(t : T?; ncols : int; norm_on, f16 : bool; hw : bool = false) {
     static_if (typeinfo builtin_module_exists(vulkan)) {
-        let stamp = bf16 ? (hw ? "bf16 halfword" : "bf16") : "f32"
+        let stamp = f16 ? (hw ? "f16 halfword" : "f16") : "f32"
         let form = "router_gemv {stamp}{norm_on ? " under the fused rms" : ""}"
         let arm = "{form} over {ncols} columns"
-        let rail = (bf16 ? (hw ? ensure_router_gemv_bf16_hw_cls() : ensure_router_gemv_bf16_cls()) : ensure_router_gemv_cls())
+        let rail = (f16 ? (hw ? ensure_router_gemv_f16_hw_cls() : ensure_router_gemv_f16_cls()) : ensure_router_gemv_cls())
         if (!rail) {
             t |> skip("{arm}: the class rail declined on this device")
             return
@@ -7752,13 +7487,13 @@ def private router_cols_arm(t : T?; ncols : int; norm_on, bf16 : bool; hw : bool
         var wh <- hash_fill(ne * dim, 777u, 1000u, 500.0, 1.0)
         var xh <- hash_fill(ncol_max * dim, 31u, 1000u, 500.0, 1.0)
         var nh <- hash_fill(dim, 9u, 1000u, 1000.0, -0.5)
-        var wh16 <- pack_bf16(wh)
-        var wdev : array<float>   //! the weights as the device reads them: the bf16 stamp's truncated, the f32 stamp's as given
+        var wh16 <- cvt_f32_to_f16_sat_array(wh)
+        var wdev : array<float>   //! the weights as the device reads them: the f16 stamp's rounded, the f32 stamp's as given
         wdev |> resize(ne * dim)
         for (i in range(ne * dim)) {
-            wdev[i] = bf16 ? bf16_value(wh16[i]) : wh[i]
+            wdev[i] = f16 ? f16_to_f32(uint(wh16[i])) : wh[i]
         }
-        let w_bytes = bf16 ? long_length(wh16) * 2l : int64(ne * dim) * 4l
+        let w_bytes = f16 ? long_length(wh16) * 2l : int64(ne * dim) * 4l
         let x_bytes = int64(ncols * dim) * 4l
         let x1_bytes = int64(dim) * 4l
         let n_bytes = int64(dim) * 4l
@@ -7769,7 +7504,7 @@ def private router_cols_arm(t : T?; ncols : int; norm_on, bf16 : bool; hw : bool
         let eps = 1e-6
         let non = norm_on ? 1u : 0u
         unsafe {
-            if (bf16) {
+            if (f16) {
                 upload_region_at(wd, 0l, addr<uint8 const?>(wh16[0]), w_bytes)
             } else {
                 upload_region_at(wd, 0l, addr<uint8 const?>(wh[0]), w_bytes)
@@ -7780,14 +7515,14 @@ def private router_cols_arm(t : T?; ncols : int; norm_on, bf16 : bool; hw : bool
         var planes <- nform_cols_cell(t, form, [ncols], ncol_max, [NformPlane(name = "the logits", words = ne, head = obase, approx = !vk_rounds_alike())], 2u,
             $(c : int; raw : VkCommandBuffer; var h : VkHaz; o : NformOuts) {
                 upload_region_at(xd1, 0l, unsafe(addr<uint8 const?>(xh[c * dim])), x1_bytes)
-                var sc1 = router_set(bf16, fixed_array(wd, xd1, o.bufs[0], nd), fixed_array(w_bytes, x1_bytes, o.bytes[0], n_bytes), hw)
+                var sc1 = router_set(f16, fixed_array(wd, xd1, o.bufs[0], nd), fixed_array(w_bytes, x1_bytes, o.bytes[0], n_bytes), hw)
                 var pc1 = GkRouterArgs(ne = uint(ne), dim = uint(dim), woff = 0u, obase = uint(obase), norm_on = non, nwoff = 0u, eps = eps)
-                router_enc(bf16, raw, h, sc1, pc1, int64(ne), hw)
+                router_enc(f16, raw, h, sc1, pc1, int64(ne), hw)
             },
             $(nc : int; raw : VkCommandBuffer; var h : VkHaz; o : NformOuts) {
-                var sc = router_set(bf16, fixed_array(wd, xd, o.bufs[0], nd), fixed_array(w_bytes, x_bytes, o.bytes[0], n_bytes), hw)
+                var sc = router_set(f16, fixed_array(wd, xd, o.bufs[0], nd), fixed_array(w_bytes, x_bytes, o.bytes[0], n_bytes), hw)
                 var pc = GkRouterArgs(ne = uint(ne), dim = uint(dim), woff = 0u, obase = uint(obase), norm_on = non, nwoff = 0u, eps = eps, ncols = uint(nc))
-                router_enc_cols(bf16, raw, h, sc, pc, int64(ne), hw)   //! past eight columns, two tiles (the second's `col0` at eight)
+                router_enc_cols(f16, raw, h, sc, pc, int64(ne), hw)   //! past eight columns, two tiles (the second's `col0` at eight)
             })
         var got <- plane_floats(planes.nf[0])
         router_cols_oracle(t, arm, got, xh, nh, wdev, ncols, ne, dim, obase, norm_on, eps)
@@ -7855,50 +7590,7 @@ def test_vkd_ple_act_f32(t0 : T?) {
     }
 }
 
-//! the per-layer-embedding projection's per-window f16 panel (`PleBf16Cvt`): bf16 halves widened by their bit shift and stored f16
-//! bit for bit the language's half cast of the widened value, a value past the half range saturated, the elements past the count kept
-[test(description = "PleBf16Cvt stores each bf16 element as the half of its widened value bit for bit over 1030 elements, saturating past-range values at 65504 and leaving the words past the count untouched")]
-def test_vkd_ple_bf16_cvt(t0 : T?) {
-    t0 |> run("ple_bf16_cvt: the bf16 rows as f16 == the widened value's half, saturated") <| @(t : T?) {
-        static_if (typeinfo builtin_module_exists(vulkan)) {
-            if (!vk_moe_init()) {
-                t |> skip("no Vulkan device")
-                return
-            }
-            verify(ensure_ple_bf16_cvt_cls(), "the ple_bf16_cvt class rail must engage on a live device")
-            let n = 1030
-            var src <- [for (i in range(n)); 0.37 * float(i % 61) - 11.0]
-            src[7] = 1.0e6   //! past the half range: saturates at 65504
-            src[8] = -1.0e6
-            var w16 <- pack_bf16(src)
-            var want <- [for (h in w16); float(float16(clamp(bf16_value(h), -65504.0, 65504.0)))]
-            with_cell_planes() $(var cp : CellPlanes) {
-                let pw = cp |> in_plain(w16)
-                let po = cp |> out_words(int64(n + 2) * 2l, 0xFFFFFFFFu)
-                var sc = cp |> cls_set(fixed_array(pw, po), @@set_ple_bf16_cvt_cls)
-                var pc = gk_f16_rows_args(uint(n))
-                cp |> cell_record() $(raw : VkCommandBuffer; var h : VkHaz) {
-                    enc_ple_bf16_cvt_cls(raw, h, sc, pc, int64((n / 4 + 255) / 256 + 1))
-                }
-                var got <- cp |> plane_as(po, type<float16>, n + 2)
-                var inscope gotf <- [for (i in range(n)); float(got[i])]
-                check_exact(t, "ple_bf16_cvt: every element the widened value's half", gotf, want)
-                t |> equal(float(got[7]), 65504.0, "ple_bf16_cvt: a value past the half range saturates")
-                var tail <- cp |> plane_as(po, type<uint16>, n + 2)
-                t |> success(tail[n] == uint16(0xFFFF) && tail[n + 1] == uint16(0xFFFF), "ple_bf16_cvt: the elements past the count kept (read {tail[n]}, {tail[n + 1]})")
-                delete got
-                delete tail
-            }
-            delete src
-            delete w16
-            delete want
-        } else {
-            t |> skip("dasVulkan not present")
-        }
-    }
-}
-
-[test(description = "The router GEMV over 3, 8 and 12 x rows as columns equals the one-row dispatch bit for bit - at the approx bar on a device that rounds a shader at a time - on the f32, bf16 and odd-dim bf16 halfword stamps, with and without fused rms, and the CPU dot within its envelope bar")]
+[test(description = "The router GEMV over 3, 8 and 12 x rows as columns equals the one-row dispatch bit for bit - at the approx bar on a device that rounds a shader at a time - on the f32, f16 and odd-dim f16 halfword stamps, with and without fused rms, and the CPU dot within its envelope bar")]
 def test_vkd_router_gemv_cols(t0 : T?) {
     t0 |> run("the router GEMV over x rows as columns == the one-row dispatch a row at a time, bit for bit, and the CPU dot") <| @(t : T?) {
         static_if (typeinfo builtin_module_exists(vulkan)) {
@@ -7912,8 +7604,8 @@ def test_vkd_router_gemv_cols(t0 : T?) {
             router_cols_arm(t, 3, true, false)    // ... under the gemma-4 router's fused rms
             router_cols_arm(t, 8, true, false)    // ... at the extent, every partial slot live
             router_cols_arm(t, 12, true, false)   // ... past it, in two column tiles
-            router_cols_arm(t, 12, false, true)   // ... the bf16 stamp the same
-            router_cols_arm(t, 3, false, true, true)    // the bf16 rows' halfword stamp at an odd dim
+            router_cols_arm(t, 12, false, true)   // ... the f16 stamp the same
+            router_cols_arm(t, 3, false, true, true)    // the f16 rows' halfword stamp at an odd dim
             router_cols_arm(t, 12, false, true, true)   // ... past the extent, in two column tiles
         } else {
             t |> skip("dasVulkan not present")

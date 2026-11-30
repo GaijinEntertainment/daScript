@@ -30,7 +30,6 @@ def private restore_defaults() {
     set_kv_store_par_threshold(256_000l)
     set_act_par_threshold(100_000l)
     set_q8_chunks_per_job(2)
-    set_q4_chunks_per_job(4)
     set_q8_batch_chunks_per_job(4)
     set_jobque_spin_us_(30000l)
     set_jobque_spin_gpu_us_(500l)
@@ -52,7 +51,7 @@ def test_runtime_section_applies(t : T?) {
         + "\"target_chunk_work\":500000,\"gemv_lane_cap\":12,\"batch_lane_cap\":24,"
         + "\"attn_par_threshold\":50000,\"requant_par_threshold\":128000,"
         + "\"norm_par_threshold\":128000,\"rope_par_threshold\":50000,\"kv_store_par_threshold\":128000,"
-        + "\"act_par_threshold\":50000,\"q8_chunks_per_job\":3,\"q4_chunks_per_job\":5,"
+        + "\"act_par_threshold\":50000,\"q8_chunks_per_job\":3,"
         + "\"q8_batch_chunks_per_job\":2,\"jobque_spin_us\":1000,\"jobque_spin_gpu_us\":250,\"jobque_join_poll\":10,"
         + "\"team_rank_gate\":1\}\}")
     t |> success(fwrite(path, js), "profile written")
@@ -69,7 +68,6 @@ def test_runtime_section_applies(t : T?) {
     t |> equal(get_kv_store_par_threshold(), 128000l, "kv_store_par_threshold applied")
     t |> equal(get_act_par_threshold(), 50000l, "act_par_threshold applied")
     t |> equal(get_q8_chunks_per_job(), 3, "q8_chunks_per_job applied")
-    t |> equal(get_q4_chunks_per_job(), 5, "q4_chunks_per_job applied")
     t |> equal(get_q8_batch_chunks_per_job(), 2, "q8_batch_chunks_per_job applied")
     t |> equal(get_jobque_spin_us_(), 1000l, "jobque_spin_us stored")
     t |> equal(get_jobque_spin_gpu_us_(), 250l, "jobque_spin_gpu_us stored")

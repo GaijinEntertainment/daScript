@@ -7,11 +7,12 @@ require dasllama/dasllama_math
 require dasllama/dasllama_math_default  // registers the portable Q8·Q8 backend (the matmul_q8q8 wrappers dispatch to it)
 require dasllama/dasllama_math_aarch64_neon   // arm64 backends (registered under arm64 + JIT only)
 require dasllama/dasllama_math_gen   // bf16w_tileform_gen: the bf16 plane's walk rounds its activations where the half-width family serves
-require ?das_metal dasllama/dasllama_metal_gemm  // registers the "metal" batch donor on Apple builds
+require ?das_metal dasllama/dasllama_metal_gemm  // the Metal Q8 GEMM kernels' fixture entry
 require ?das_metal metal/das_metal_boost  // metal_live_object_count for the leak gate
 require dasllama/dasllama_convert
 require daslib/jobque_boost
 require math
+require strings   // nolint:STYLE030,LINT019 - find, inside the Metal static_if half
 require _compares   // row_fill; mismatch_exact: the grid cell's bit-for-bit compare
 
 // The batched (prefill) GEMM answers the per-token matmul run ntok times: the Q8·Q8 path
@@ -485,74 +486,43 @@ def private run_batch(var y : array<float>; wq : array<int8>; ws : array<float>;
     matmul_q8q8_batch(y, wq, ws, 0l, xq, xs, int64(n), int64(d), int64(ntok))
 }
 
-[test(description = "The Metal prefill Q8 GEMM donor bit-matches the portable CPU kernel under power-of-two scales on the 32x32 and 64x64 tiles, stays in the f16-tile envelope otherwise, delegates small batches, and leaks nothing")]
-def test_metal_gemm_vs_portable(t : T?) {   // nolint:STYLE038 — flat fixture build + one comparison cell per scale flavor
-    t |> run("metal batch donor == portable CPU kernel on synthetic Q8 GEMM") @(t : T?) {
+//! `got` against `want` element for element: the count of elements that differ
+def private count_diff(got, want : array<float>) : int {
+    var bad = 0
+    for (g, w in got, want) {
+        if (g != w) {
+            bad++
+        }
+    }
+    return bad
+}
+
+[test(description = "The Metal Q8 GEMM kernels, reached through their fixture entry, bit-match the portable CPU kernel under power-of-two scales on the 32x32 and 64x64 tiles (a flipped weight byte moving the output), stay in the f16-tile envelope otherwise, name a GEMM off their 32-wide tiles, and leak nothing")]
+def test_metal_gemm_vs_portable(t : T?) {
+    t |> run("the Metal Q8 GEMM kernels == portable CPU kernel on synthetic Q8 GEMM") @(t : T?) {
         static_if (typeinfo builtin_module_exists(das_metal)) {
-            var found = false
-            for (n in kernel_backend_names()) {
-                if (n == "metal") {
-                    found = true
-                }
-            }
-            t |> success(found, "metal backend registered at [init]")
             var wq : array<int8>
             var ws : array<float>
             var xq : array<int8>
             var xs, want, got : array<float>
-            // exact case: pow2 scales, GPU path forced (min_ntok 1)
             fill_case(wq, ws, xq, xs, true, N, D, NTOK)
             run_batch(want, wq, ws, xq, xs, N, D, NTOK)     // portable serves the batch slot
-            select_batch_backend("metal")
-            set_metal_gemm_min_ntok(1l)
-            run_batch(got, wq, ws, xq, xs, N, D, NTOK)
-            let st = metal_gemm_stats()
-            if (st.dispatches == 0l) {
-                // registered but no usable device (or compile failure) — the fallback served it;
-                // results still match, but the GPU claims are not being tested
-                select_batch_backend("")
-                set_metal_gemm_min_ntok(32l)
-                metal_gemm_shutdown()
-                feint("metal backend fell back to CPU (no device?); GPU compare skipped\n")
-                return
-            }
-            var bad_exact = 0
-            for (k in range(NTOK * D)) {
-                if (got[k] != want[k]) {
-                    bad_exact++
-                }
-            }
-            t |> equal(bad_exact, 0)                        // pow2 scales: bit-exact
-            // 64x64-kernel case: a big output dim pushes the grid past the gemm_use64 threshold,
-            // so this exact compare runs through the big-tile kernel (the D=64 case above stays
-            // on the 32x32 kernel — both dispatch paths covered). Fresh fill sizes = fresh weight
-            // arrays, so drop the pointer-keyed cache first.
-            metal_gemm_shutdown()
+            t |> equal(metal_q8_gemm_fixture(got, wq, ws, xq, xs, int64(N), int64(D), int64(NTOK)), "", "the 32x32 kernel ran")
+            t |> equal(count_diff(got, want), 0)            // pow2 scales: bit-exact
+            wq[0] = int8(int(wq[0]) ^ 1)
+            t |> equal(metal_q8_gemm_fixture(got, wq, ws, xq, xs, int64(N), int64(D), int64(NTOK)), "", "the control ran")
+            t |> success(count_diff(got, want) > 0, "the control: a flipped weight byte moves the device's output")
+            // a big output dim pushes the grid past the gemm_use64 threshold: the 64x64 kernel
             let D64 = 8192
             t |> success(gemm_use64(64l, int64(D64)), "test shape reaches the 64x64 kernel path")
             fill_case(wq, ws, xq, xs, true, N, D64, NTOK)
-            select_batch_backend("portable")
             run_batch(want, wq, ws, xq, xs, N, D64, NTOK)
-            select_batch_backend("metal")
-            run_batch(got, wq, ws, xq, xs, N, D64, NTOK)
-            var bad64 = 0
-            for (k in range(NTOK * D64)) {
-                if (got[k] != want[k]) {
-                    bad64++
-                }
-            }
-            t |> equal(bad64, 0)                            // pow2 scales: bit-exact on the 64 path too
-            // tolerance case: arbitrary scales carry the dequant-to-half rounding. The refill
-            // reuses the SAME arrays, so the pointer-keyed lazy weight cache must be dropped —
-            // in production weights are load-once-stable (the documented cache contract). The
-            // oracle run pins "portable" explicitly: select_batch_backend("") only clears the
-            // standing pin — the slot restores at the NEXT whole-backend activation.
-            metal_gemm_shutdown()
+            t |> equal(metal_q8_gemm_fixture(got, wq, ws, xq, xs, int64(N), int64(D64), int64(NTOK)), "", "the 64x64 kernel ran")
+            t |> equal(count_diff(got, want), 0)            // pow2 scales: bit-exact on the 64 path too
+            // arbitrary scales carry the dequant-to-half rounding
             fill_case(wq, ws, xq, xs, false, N, D, NTOK)
-            select_batch_backend("portable")
             run_batch(want, wq, ws, xq, xs, N, D, NTOK)
-            select_batch_backend("metal")
-            run_batch(got, wq, ws, xq, xs, N, D, NTOK)
+            t |> equal(metal_q8_gemm_fixture(got, wq, ws, xq, xs, int64(N), int64(D), int64(NTOK)), "", "the tolerance case ran")
             // each dequantized half rounds at 2^-11 relative, so a product carries ~2^-10 of its
             // own magnitude — the error bound scales with the DOT ENVELOPE sum |w·x| (cancellation
             // makes |y| itself arbitrarily smaller), 2e-3 = 2x margin over the worst case
@@ -571,23 +541,8 @@ def test_metal_gemm_vs_portable(t : T?) {   // nolint:STYLE038 — flat fixture 
                 }
             }
             t |> equal(bad_tol, 0)                          // f16-tile envelope
-            // small-ntok delegation: below the threshold the CPU fallback serves the call
-            set_metal_gemm_min_ntok(1000l)
-            let fb0 = metal_gemm_stats().fallbacks
-            run_batch(got, wq, ws, xq, xs, N, D, NTOK)
-            t |> success(metal_gemm_stats().fallbacks > fb0, "small batches delegate to the CPU kernel")
-            var bad_fb = 0
-            for (k in range(NTOK * D)) {
-                if (got[k] != want[k]) {
-                    bad_fb++
-                }
-            }
-            t |> equal(bad_fb, 0)                           // the delegate IS the portable kernel
-            // restore process-wide state (clear the pin AND re-activate to restore the slot) +
-            // the leak gate
-            select_batch_backend("")
-            select_kernel_backend(active_kernel_backend())
-            set_metal_gemm_min_ntok(32l)
+            let odd = metal_q8_gemm_fixture(got, wq, ws, xq, xs, int64(N), int64(D - 8), int64(NTOK))
+            t |> success(find(odd, "off the 32-wide tiles") >= 0, "a GEMM off the 32-wide tiles is named: '{odd}'")
             metal_gemm_shutdown()
             t |> equal(metal_log_leaks_if_any(), 0l)
             delete wq

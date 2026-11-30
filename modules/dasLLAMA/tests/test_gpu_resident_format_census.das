@@ -14,22 +14,19 @@ require _cpu_gpu_model   // with_cpu_and_gpu_model, the forms, FeedRows
 require _compares   // check, the bars: the per-32 tables' CPU cells
 require _kquant_cells   // read_prefix: the per-32 tables' file truth; native_site_rows, kq_dense_sites_cell
 require _metal_format_census_cells   // the Metal arm of the census on the carriers' blob twins
-require _perop_ffn_cells   // the per-op FFN rail's cells on the iq4nl32 file's per-op forms
 require _fused_decode_cells   // fused_per32_cell: the per-32 carriers' decode chains
 require ?vulkan dasllama/dasllama_vulkan_decode   // vk_rdec_token_gathered: the token command's rows gathered off their ids, where the module exists
 
-// The weight-format census on the dense carriers: the per-op FFN rail's iq4nl32 file with the
-// whole-model route off (its llama files' rows ride their blocks in
-// test_gpu_resident_llama.das), the per-32 tables' mints and the tied tables' gather on the
+// The weight-format census on the dense carriers: the per-32 tables' mints and the tied tables' gather on the
 // Vulkan home, each site's tag against the file's own tensor type
 // (`_format_census.das`), the device's rows against the CPU chain; on the Metal home each
 // carrier's blob twin read in its own format, its window and steps against the portable CPU
 // chain's replay (`_metal_format_census_cells.das`); on the per-32 tables' K-quant native CPU
 // forms, on every box, the table sites served off their own bytes. The 35B IQ4_XS census, its
-// verify-rows, NextN and per-op cells and the F32 beta/alpha cell ride the qwen35moe cuts'
+// verify-rows and NextN cells and the F32 beta/alpha cell ride the qwen35moe cuts'
 // blocks (`test_gpu_resident_qwen_moe.das`). DASLLAMA_GPU=1, -jit; skips without the file or
-// the armed tier. Under DASLLAMA_CUDA=1 the per-op FFN rail's cells and the per-32 and tied
-// tables' gather cells skip: the per-op tier and the gather witness are the Vulkan home's.
+// the armed tier. Under DASLLAMA_CUDA=1 the per-32 and tied tables'
+// gather cells skip: the gather witness is the Vulkan home's.
 // A carrier's Metal form is one skipped cell on a build without das_metal; a low-bit carrier's
 // crowned window skips where the box compiles no Metal-4 tensor twin, and a per-32 carrier's
 // fused decode chains' cell where the kernel backend has no rows core for its format.
@@ -50,7 +47,7 @@ let private Q51_HYBRID_BAR_REL = 0.06   //! the hybrid's q51 table: the deltanet
 //! one per-32 table carrier: its file, the Vulkan gather's arm and bar,
 //! the census row its Metal forms read, its table's per-32 format, and
 //! whether its NextN eh_proj and deltanet planes ride the table's
-//! format (the hybrid), whether its per-op FFN rows ride its block
+//! format (the hybrid)
 struct Per32Spec {
     file : string
     vk_arm : string
@@ -58,38 +55,31 @@ struct Per32Spec {
     census : CensusRow
     fmt : KqFmt
     hybrid : bool
-    perop : bool
     fused : bool       //!< layer 0's attention planes are `fmt`: the fused chains' cell runs
     fused_ffn : bool   //!< ... and every FFN plane of it too, so the FFN chain takes them
 }
 
 //! what a per-32 carrier's forms collect: the gather's rows, the
-//! census's Metal side, the per-op FFN rail's device rows
+//! census's Metal side
 struct Per32Kept {
     g : EmbGather
     census : CensusKept
-    perop : PeropFfnKept
 }
 
-//! a per-32 table carrier's K-quant native CPU form: the native K-quant
-//! and Q4_0 planes on, every table site native
-def private per32_cpu_form() : ModelForm => cpu_cells_form(kq_native = KqNative.on_q40)
+//! a per-32 table carrier's CPU form whose table cells stand alone: the
+//! q8 load, every table site native
+def private per32_cpu_form() : ModelForm => cpu_cells_form()
 
 //! the Vulkan home's forms of a per-32 carrier, where its arm reaches
-//! them: the gather's one-region form, and the per-op FFN rail's
-//! rail-off and rail-on forms where the carrier rides them
+//! them: the gather's one-region form
 def private per32_vulkan_forms(t : T?; var forms : array<ModelForm>; spec : Per32Spec) {
-    let why = vulkan_home_why("the table gather and the per-op rails are the Vulkan home's")
+    let why = vulkan_home_why("the table gather is the Vulkan home's")
     if (!empty(why)) {
         skip_cell(t, "{spec.file}, the Vulkan home's forms: {why}")
         return
     }
     if (empty(arm_why(spec.vk_arm))) {
         forms |> push(device_form(regions = 1l))
-    }
-    if (spec.perop && empty(arm_why("vk-perop-ffn"))) {
-        forms |> push(device_form(perop = true, dense_ffn = 0))
-        forms |> push(device_form(perop = true, dense_ffn = 1))
     }
 }
 
@@ -214,36 +204,31 @@ def private per32_tables_cpu_cell(t : T?; var m : Model; spec : Per32Spec) {
 
 //! one form's share of a per-32 carrier's block: the census on the blob
 //! twin and its portable CPU form, the table cells on the K-quant
-//! native form, the per-op FFN rail on its per-op forms, the gather on
-//! the device form, and on the q8 CPU form answering the device forms
-//! the gather's and the rail's CPU sides
+//! native form alone, the gather on the device form, and on that q8
+//! form answering the device form the gather's CPU side
 def private per32_rows(t : T?; var k : Per32Kept; var m : Model; form : ModelForm;
                        spec : Per32Spec) {
     if (form.on_metal) {
         format_census_metal(t, m, form, spec.census, k.census)
     } elif (alone_pass_of(form, census_cpu_form(spec.census))) {
         format_census_cpu(t, m, form, spec.census, k.census)
-    } elif (alone_pass_of(form, per32_cpu_form())) {
-        per32_tables_cpu_cell(t, m, spec)
-        if (spec.fused) {
-            fused_per32_cell(t, m, spec.file, spec.fmt, spec.fused_ffn)
-        }
-    } elif (form.perop) {
-        perop_ffn_device_cell(t, m, form, perop_ffn_qwen25_05b_iq4nl32(), k.perop)
     } elif (form.on_gpu) {
         per32_device_rows(t, k.g, m, form, spec)
-    } elif (same_cpu_load(form, cpu_quant_form(QuantMode.q8))) {
-        if (k.g.ran && empty(k.g.cpu.rows)) {
-            k.g.cpu <- resident_feed_rows(m, form, GATHER_PROMPT, GATHER_STEPS)
+    } else {
+        if (alone_pass_of(form, per32_cpu_form())) {
+            per32_tables_cpu_cell(t, m, spec)
+            if (spec.fused) {
+                fused_per32_cell(t, m, spec.file, spec.fmt, spec.fused_ffn)
+            }
         }
-        if (spec.perop) {
-            perop_ffn_cpu(t, m, form, perop_ffn_qwen25_05b_iq4nl32(), k.perop)
+        if (k.g.ran && empty(k.g.cpu.rows) && same_cpu_load(form, cpu_quant_form(QuantMode.q8))) {
+            k.g.cpu <- resident_feed_rows(m, form, GATHER_PROMPT, GATHER_STEPS)
         }
     }
 }
 
 //! a per-32 carrier's compares after its block: the gather where its
-//! device form ran, the census's window and steps, the per-op rail's
+//! device form ran, the census's window and steps
 def private per32_within(t : T?; ran : bool; var k : Per32Kept; spec : Per32Spec) {
     if (ran && k.g.ran) {
         with_dasllama_jobque_() {
@@ -251,20 +236,17 @@ def private per32_within(t : T?; ran : bool; var k : Per32Kept; spec : Per32Spec
         }
     }
     format_census_verdict(t, spec.census, k.census)
-    if (spec.perop) {
-        perop_ffn_verdict(t, perop_ffn_qwen25_05b_iq4nl32(), k.perop)
-    }
     delete k
 }
 
-[test(description = "Qwen2.5-0.5B iq4nl32, q4032 and q5032 carriers and a Q5_1 Qwen3.5-MTP: on the Vulkan home every site read in its own per-32 format, the tied table gathered on the device each window and step, and forced-feed steps within 6 to 8 percent of the CPU chain; with the whole-model route off the per-op dense FFN rail on the iq4nl32 carrier runs every layer's q/o and FFN on the device, every step's FFN row counted, within 8 percent of the CPU chain, with rail-off as control; on the Metal home's blob twin, one load on a das_metal build, every site read in its own per-32 format and the Metal window and six steps within the census bar of the portable CPU chain's replay; on the K-quant native CPU form, on every box, every table site loads native, `embed_row` rows match the file dequant bit for bit (job lanes too), and classifier and eh_proj rows match the file rows' dot within f32 reassociation, and on the three qwen2 carriers, where the backend has the format's rows core, the fused decode chains give the per-op dispatches' greedy ids and logits bit for bit - layer 0's attention chain taken, its FFN chain taken on q5032 and declined on the two carriers whose down plane is a superblock format; each form loads once")]
+[test(description = "Qwen2.5-0.5B iq4nl32, q4032 and q5032 carriers and a Q5_1 Qwen3.5-MTP: on the Vulkan home every site read in its own per-32 format, the tied table gathered on the device each window and step, and forced-feed steps within 6 to 8 percent of the CPU chain; on the Metal home's blob twin, one load on a das_metal build, every site read in its own per-32 format and the Metal window and six steps within the census bar of the portable CPU chain's replay; on the K-quant native CPU form, on every box, every table site loads native, `embed_row` rows match the file dequant bit for bit (job lanes too), and classifier and eh_proj rows match the file rows' dot within f32 reassociation, and on the three qwen2 carriers, where the backend has the format's rows core, the fused decode chains give the per-op dispatches' greedy ids and logits bit for bit - layer 0's attention chain taken, its FFN chain taken on q5032 and declined on the two carriers whose down plane is a superblock format; each form loads once")]
 def test_gpu_resident_per32_tables(t : T?) {
     t |> run(("Qwen2.5-0.5B-Instruct-IQ4_NL-pure-local.gguf: the per-32 token table and " +
-            "classifier, census, forced feed and the per-op FFN rail")) @(t : T?) {
+            "classifier, census and forced feed")) @(t : T?) {
         return if (!family_on(t, "qwen2"))
         let spec = Per32Spec(file = "Qwen2.5-0.5B-Instruct-IQ4_NL-pure-local.gguf",
             vk_arm = "vk-per32-iq4nl32", bar = IQ4NL32_TABLE_BAR_REL,
-            census = format_census_iq4nl32_table(), fmt = KqFmt.iq4nl32, perop = true, fused = true)
+            census = format_census_iq4nl32_table(), fmt = KqFmt.iq4nl32, fused = true)
         var k : Per32Kept
         var forms <- per32_forms(t, spec)
         let ran = with_cpu_and_gpu_model(t, "llm", "Qwen2.5-0.5B-Instruct-IQ4_NL-pure-local.gguf",
@@ -386,7 +368,7 @@ def private lowbit_cpu_cell(t : T?; var m : Model; file : string; fmt : KqFmt; t
 }
 
 //! one form's share of a low-bit carrier's block: on the device the `fmt` matrices (and table, where `tied`), census and gather; on
-//! the K-quant native CPU form the sites served off their own bytes (`lowbit_cpu_cell`); on the q8 CPU form the feed's other side
+//! the K-quant native CPU form, alone, the sites served off their own bytes (`lowbit_cpu_cell`), and the feed's other side
 def private lowbit_rows(t : T?; var g : EmbGather; var m : Model; form : ModelForm; file : string; fmt : KqFmt; tied : bool) {
     if (form.on_gpu) {
         t |> equal(fmt_at(m.wq_fmt, 0l), fmt, "{file}: attention q loads as {fmt}")
@@ -396,10 +378,13 @@ def private lowbit_rows(t : T?; var g : EmbGather; var m : Model; form : ModelFo
         }
         census_cell(t, m, path_join(models_dir(), file), "vulkan load", tied ? ["attention q/k/v/o", "token table", "classifier"] : ["attention q/k/v/o"])
         emb_gather_rows(g, m, form, file)
-    } elif (alone_pass_of(form, per32_cpu_form())) {
-        lowbit_cpu_cell(t, m, file, fmt, tied)
-    } elif (g.ran && empty(g.cpu.rows) && same_cpu_load(form, cpu_quant_form(QuantMode.q8))) {
-        g.cpu <- resident_feed_rows(m, form, GATHER_PROMPT, GATHER_STEPS)
+    } else {
+        if (alone_pass_of(form, per32_cpu_form())) {
+            lowbit_cpu_cell(t, m, file, fmt, tied)
+        }
+        if (g.ran && empty(g.cpu.rows) && same_cpu_load(form, cpu_quant_form(QuantMode.q8))) {
+            g.cpu <- resident_feed_rows(m, form, GATHER_PROMPT, GATHER_STEPS)
+        }
     }
 }
 
@@ -538,7 +523,7 @@ def test_metal_census_nv4_hybrid(t : T?) {
     delete forms
 }
 
-[test(description = "On the tied all-F16 canary decoder, on the Metal home's blob twin, one load on a das_metal build, the load keeps a q8 classifier copy, the census lists the table and the classifier as converted copies, and the Metal window and six steps hold the portable CPU chain's replay within 1.0 on fp32 rows; the form loads once")]
+[test(description = "On the tied all-F16 canary decoder, on the Metal home's blob twin, one load on a das_metal build, the load holds the table once as the q8 table the embed and the classifier read, the census lists the table and the classifier as served in q8, and the Metal window and six steps hold the portable CPU chain's replay within 1.0; the form loads once")]
 def test_metal_census_tied_f16(t : T?) {
     return if (!family_on(t, "qwen3"))
     let row = format_census_tied_f16()

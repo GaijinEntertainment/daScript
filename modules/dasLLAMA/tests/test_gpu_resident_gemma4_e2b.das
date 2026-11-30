@@ -7,6 +7,7 @@ require dastest/testing_boost public
 require dasllama/dasllama_kv_dtype   // KVDtype: the block-codec cells' mirror ask
 require _gemma_resident
 require dasllama/dasllama_kqformat   // KqFmt - the PLE table's tag
+require dasllama/dasllama_metal_shapes   // metal_ple_dev_said: the E-series pre-step's verdict under the Metal mode
 require dasllama/dasllama_gpu_resident   // resident_plan - the table's seat
 require _format_census   // census_cell - the per-layer planes in their own formats
 require daslib/fio
@@ -26,11 +27,12 @@ require dasllama/dasllama_gpu_tier   // reset_gpu_cpu_passes: the passes the by-
 require _resident_regions   // the regions cells' collections, REGIONS_RIG_CTX, LogitsBar
 require _segment_cells   // ple_segments_cells, SEG_WINDOW: the segment form's cells
 require _dflash_cells   // the block drafter's walks: lossless, sampled, the planes' tags, the discrete legs
-require dasllama/dasllama_dflash   // attach_dflash_drafter, set_dflash_device: the trimmed trunk's refusal
+require dasllama/dasllama_dflash   // attach_dflash_drafter: the trimmed trunk's refusal
 require dasllama/dasllama_mtp_gemma   // load_gemma_drafter, gemma_drafter_target_why: the assistant head's refusal
 require ?vulkan dasllama/dasllama_vulkan_dflash   // nolint:STYLE030,LINT019 - the Vulkan arm registers at init
 require ?cuda dasllama/dasllama_cuda_dflash   // nolint:STYLE030,LINT019 - the CUDA arm registers at init
 require strings   // find: the refusals' words
+require daslib/rtti   // this_context().last_exception: the gather-off load's refusal
 require _chat_cells   // the gemma-4-E2B Q4_K_M chat cells on its q8 and uncached CPU forms
 require _embedding_cells   // embeddings_ple_no_scratch_cell: the Q8_0 file's default device form
 require _kquant_cells   // kq_ple_table_cell: the Q4_K_M file's K-quant-native portable form
@@ -49,7 +51,7 @@ require ?das_metal metal/das_metal_boost   // nolint:STYLE030,LINT019 - the foot
 // gemma-4-E2B Q8_0 (the E-series carrier: per-layer embeddings, the upper layers sharing the K/V of the ones below, two
 // dense FFN widths, a sliding window the two-window cell engages): arm `g4e`. Skips off the JIT or without the file under
 // models_dir(); each device form skips as a cell of its own without DASLLAMA_GPU=1 on a device the whole-model driver serves
-// (the CPU cells forms - q8, fp32 and q4_0 - and the Q4_K_M file's fp32 form run on every box), or when the residency plan
+// (the CPU cells forms - q8 and fp32 - and the Q4_K_M file's fp32 form run on every box), or when the residency plan
 // does not fit the card (DASLLAMA_GPU_MIN_CTX shortens the mirror); the block-codec forms also skip where the environment arms
 // another mirror codec over the one they ask (DASLLAMA_VK_KV32=1). The regions forms load at REGIONS_RIG_CTX: two regions for
 // the rig's two-session cells, nine for the groups cell; the split-forms form (the Vulkan fuse knob off) loads on the Vulkan home
@@ -86,19 +88,49 @@ struct E2bMetalKept {
     prefill : PrefillKept
 }
 
+//! the E-series pre-step's gate on the Metal twin `m`: the control serves; a token table off the device gather names the pre-step at
+//! the load gate and panics the decode's verdict under the Metal mode, no CPU pre-step standing in; the fields put back
+def private e2b_ple_gate_cell(t : T?; var m : Model) {
+    unsafe {
+        t |> run("the E-series pre-step: a token table off the device gather fails by name at the load gate and the decode") @capture(& m)(t : T ?) {
+            t |> success(get_metal_mode() == MetalMode.required, "the Metal form serves under the Metal mode")
+            t |> equal(metal_model_unserved(m), "", "the control: the load gate serves the twin's shape")
+            t |> success(metal_ple_dev_said("decode", m), "the control: the decode's verdict is the device's")
+            t |> success(!emb_kq(m), "the Q8_0 file's token table is no K-quant plane")
+            let q8 = m.emb_q8
+            let off = m.tok_emb_off
+            m.emb_q8 = false
+            m.tok_emb_off = -1l
+            let gate = metal_model_unserved(m)
+            var panicked = false
+            try {
+                t |> success(!metal_ple_dev_said("decode", m), "a declined verdict")
+            } recover {
+                panicked = true
+            }
+            m.emb_q8 = q8
+            m.tok_emb_off = off
+            t |> success(find(gate, "E-series pre-step") >= 0 && find(gate, "token table") >= 0, "the load gate names the pre-step: '{gate}'")
+            t |> success(panicked, "the decode's verdict panics under the Metal mode")
+            t |> equal(metal_model_unserved(m), "", "the fields put back, the gate serves again")
+        }
+    }
+}
+
 //! the Q8_0 file's cells off the block's own arm (`own` holds the
 //! batched cells), each on its form: the Metal rows, the prefill
 //! cells last; their CPU sides and the fused chains; false where the
 //! form is the block's own
 def private e2b_metal_cells(t : T?; var k : E2bMetalKept; var m : Model; form : ModelForm;
                             own : bool) : bool {
-    if (form.on_metal && form.metal_required) {
+    if (form.on_metal && form.ctx == HOST_CTX) {
         dflash_e2b_facade_cell(t, m)
         return true
     }
     if (form.on_metal) {
         if (own) {
             metal_gemma4_e2b_cells(t, m)
+            e2b_ple_gate_cell(t, m)
         }
         matrix_eseries_metal(t, m, form, matrix_eseries_e2b(), k.eseries)
         matrix_ring_metal(t, m, form, matrix_ring_gemma4_e2b())
@@ -123,9 +155,8 @@ def private e2b_forms(t : T?; own : bool) : array<ModelForm> {
             device_form() |> asking(KVDtype.tq4), device_form(ring = false),
             device_form(ring = false) |> asking(KVDtype.tq4),
             device_form(regions = 2l, ctx = REGIONS_RIG_CTX),
-            device_form(gather = false, regions = 2l, host = true, ctx = REGIONS_RIG_CTX),
             device_form(regions = 9l, ctx = REGIONS_RIG_CTX), cpu_cells_form(),
-            cpu_cells_form(QuantMode.fp32), cpu_cells_form(QuantMode.q4_0)])
+            cpu_cells_form(QuantMode.fp32)])
         forms_or_skips(t, forms, GEMMA4E_FILE.file,
             [device_form(regions = 2l, split_forms = true, ctx = REGIONS_RIG_CTX)],
             vulkan_home_why("the fuse knob is the Vulkan driver's"))
@@ -138,7 +169,7 @@ def private e2b_forms(t : T?; own : bool) : array<ModelForm> {
         forms |> push(metal_form(ctx = MATRIX_RING_CTX))
     }
     if (any_arm_on([E2B_FACADE_ARM])) {
-        forms |> push(metal_form(required = true, ctx = HOST_CTX))
+        forms |> push(metal_form(ctx = HOST_CTX))
     }
     forms |> push(matrix_cpu_form())
     return <- forms
@@ -218,16 +249,25 @@ def private pre_step_rows(m : Model; form : ModelForm) : PreStep {
         p.h |> held_equal(ple_cpu_pre_rows() - cpu0, 0l, "{what}: the step built no CPU pre-step row")
         p.h |> held_served()
         p.h |> held_cuda_served(c0, 41l, "{what}: the prompt and the step")
-    } elif (form.gather) {
+    } else {
         p.h |> held_fact(gathered > 0l, "{what}: the step's embed row gathered off its token id")
         p.h |> held_equal(ple_cpu_pre_rows() - cpu0, 0l, "{what}: the step built no CPU pre-step row")
-    } else {
-        p.h |> held_equal(gathered, 0l, "{what}: the step gathers no embed row off its id - the counter's control")
     }
     step_side_row(p, form.gather)
     delete sg
     delete prompt
     return <- p
+}
+
+//! the device's gathered-row count across the same prompt and step on the CPU home: the pre-step counter's control, which
+//! reads zero where no device pre-step ran
+def private cpu_step_gathered(m : Model) : int64 {
+    var inscope prompt <- resident_prompt(40l)
+    var inscope sg <- create_session(m)
+    forward_prefill(m, sg, prompt, 40l, 0l)
+    let g0 = side_rows_gathered()
+    forward(m, sg, PRE_STEP_TOK, 40l)
+    return side_rows_gathered() - g0
 }
 
 //! one form's pre-step on the device: its counters, and each side row the home read back - the window's last (CUDA) and
@@ -247,7 +287,7 @@ def private pre_step_within(t : T?; tag : string; p : PreStep; r : E2bRows) {
 
 //! what the Q8_0 file's forms collect: the default device form's cells and their CPU side on its codec (`main`), the
 //! block codecs' cells (the q8_0 mirror's forced feed, the tq4 mirror's walk; each a CPU side, a device side), the rings
-//! (the default codec ringed and flat, the tq4 mirror ringed and flat), the pre-step (the gather on, the gather off) and the
+//! (the default codec ringed and flat, the tq4 mirror ringed and flat), the pre-step (the gather on) and the
 //! CPU pre-step's rows of its token and of the control token; each `_ran` says a form collected
 struct E2bRows {
     main : MainPair
@@ -255,21 +295,22 @@ struct E2bRows {
     ple : PleFeed[2]
     peels : array<PeelTail>
     codec : CodecRows
-    pre : PreStep[2]
+    pre : PreStep
+    cpu_gathered : int64   //! `cpu_step_gathered` on the CPU side's form, where `cpu_pre_ran`
+    cpu_pre_ran : bool
     side_cpu, side_other : array<float>
     chain : Held   //! the greedy chain's walks on the default form's one region
     tail_cut : Held   //! the window's cut at the shared-K/V tail on the default form
     far_row : Held   //! the CUDA token step's far row on the default form
     regions : Held   //! the rig's two-session cells on the two-region form
     gather : GatherPair   //! the embed-gather cell's batched rows, both halves
-    host_rows : Held   //! the gather-off form's host half of the embed-gather cell, the pin cell, the CUDA prefill pin's control
     split_rel : float   //! the split bar the peels' device holds (`split_bar_rel`)
     groups : Held   //! the groups cell on the nine-region form
     split_forms : Held   //! the split one-row forms on the Vulkan home
     cuda : bool   //! the default form ran on the CUDA home: its own cells collected
     window_cpu, window_other : array<float>   //! the CPU pre-step's rows of the window's last token and of the control token
-    turns : string[3]   //! the PLE serving modes' greedy turns: q8, fp32, q4_0
-    turn_ran : bool[3]
+    turns : string[2]   //! the PLE serving modes' greedy turns: q8, fp32
+    turn_ran : bool[2]
     rail : PleRail   //! the fp32 load's table seat
 }
 
@@ -289,7 +330,7 @@ def private e2b_rows(var r : E2bRows; var m : Model; form : ModelForm; feeds : a
         r.peels <- e_series_peel_rows(m, [for (n in E2B_TAILS); n])
         r.split_rel = split_bar_rel()
         codec_rows(r.codec, m, form, E2B_CODEC)
-        r.pre[0] <- pre_step_rows(m, form)
+        r.pre <- pre_step_rows(m, form)
         r.cuda = gpu_want_cuda()
         greedy_chain_rows(r.chain, m, GEMMA4E_FILE.file)
         tail_cut_rows(r.tail_cut, m)
@@ -302,18 +343,12 @@ def private e2b_rows(var r : E2bRows; var m : Model; form : ModelForm; feeds : a
         regions_batched_rows(r.split_forms, m, LogitsBar.bit_exact, DownFold.split_forms)
     } elif (form.on_gpu && form.regions == 9l) {
         regions_groups_rows(r.groups, m, 9l, LogitsBar.bit_exact)
-    } elif (form.on_gpu && form.regions == 2l) {
-        r.pre[1] <- pre_step_rows(m, form)
-        e2b_host_rows(r, m)
     } elif (form.on_gpu) {
         codec_rows(r.codec, m, form, E2B_CODEC)
     } elif (form.quant == QuantMode.fp32) {
         r.turns[1] = ple_greedy_turn(m)
         r.turn_ran[1] = true
         r.rail <- ple_rail(m, path_join(models_dir(), GEMMA4E_FILE.file))
-    } elif (form.quant == QuantMode.q4_0) {
-        r.turns[2] = ple_greedy_turn(m)
-        r.turn_ran[2] = true
     } else {
         if (side == MainSide.cpu) {
             r.ple[0] <- ple_feed(m, form, GEMMA4E_FILE.file)
@@ -321,6 +356,8 @@ def private e2b_rows(var r : E2bRows; var m : Model; form : ModelForm; feeds : a
             delete r.side_cpu
             delete r.side_other
             r.side_cpu <- cpu_side_row(m, PRE_STEP_TOK)
+            r.cpu_gathered = cpu_step_gathered(m)
+            r.cpu_pre_ran = true
             r.side_other <- cpu_side_row(m, PRE_STEP_TOK + 1l)
             var inscope prompt <- resident_prompt(40l)
             delete r.window_cpu
@@ -336,10 +373,21 @@ def private e2b_rows(var r : E2bRows; var m : Model; form : ModelForm; feeds : a
     }
 }
 
+//! the discrete home's model holds the E-series projection in the one form both device consumers read - f16 rows, no bf16 or
+//! f32 copy beside them - seated on the device; a mapped lane keeps the rows as its section, a gguf loaded live none on the host
+def private ple_f16_form_cell(t : T?; m : Model) {
+    let c = m.config
+    t |> success(m.ple_model_f16 && !m.ple_model_bf16, "gemma-4-E2B Q8_0 on the discrete home: the projection is the home's f16 form")
+    let want = m.image_map != null ? c.n_layers * c.n_embd_per_layer * c.dim : 0l
+    t |> equal(long_length(m.ple16blob), want, "... its f16 rows on the host: the lane's section where mapped, none after a live load's arm")
+    t |> equal(long_length(m.bf16blob), 0l, "... no bf16 copy beside them")
+    t |> success(rdec_ple_proj_on(), "... seated on the device")
+}
+
 //! the Q8_0 file's CPU cells' asserts after the block, on every box: the PLE serving modes' greedy turns, the fp32 load's
 //! table seat
 def private e2b_cpu_within(t : T?; r : E2bRows) {
-    for (i, mode in range(3), fixed_array("q8", "fp32", "q4")) {
+    for (i, mode in range(2), fixed_array("q8", "fp32")) {
         if (r.turn_ran[i]) {
             t |> success(letters(r.turns[i]) >= 3, "gemma-4-E2B Q8_0, the PLE {mode} serving mode: the greedy continuation is text: '{r.turns[i]}'")
         }
@@ -359,14 +407,14 @@ def private e2b_rows_within(t : T?; r : E2bRows; walks : array<GemmaWalk>) {
     held_within(t, r.tail_cut, "gemma-4-E2B Q8_0, the window's tail cut: ", false)
     held_within(t, r.far_row, "gemma-4-E2B Q8_0, the far row: ", false)
     held_within(t, r.regions, "gemma-4-E2B Q8_0, two regions: ", false)
-    held_within(t, r.host_rows, "gemma-4-E2B Q8_0, two regions, the gather off: ", false)
     held_within(t, r.groups, "gemma-4-E2B Q8_0, nine regions: ", false)
     held_within(t, r.split_forms, "gemma-4-E2B Q8_0, two regions, the split one-row forms: ", false)
     gather_pair_within(t, "gemma-4-E2B Q8_0, the embed gather", r.gather)
-    for (i, what in range(2), fixed_array("the gather on", "the gather off")) {
-        if (r.pre[i].ran) {
-            pre_step_within(t, "gemma-4-E2B Q8_0, the pre-step, {what}: ", r.pre[i], r)
-        }
+    if (r.pre.ran) {
+        pre_step_within(t, "gemma-4-E2B Q8_0, the pre-step, the gather on: ", r.pre, r)
+    }
+    if (r.cpu_pre_ran) {
+        t |> equal(r.cpu_gathered, 0l, "gemma-4-E2B Q8_0, the pre-step on the CPU home: the device counter reads no gathered row - the counter's control")
     }
     codec_rows_within(t, "gemma-4-E2B Q8_0", r.codec, E2B_CODEC)
     with_dasllama_jobque_() {
@@ -379,7 +427,7 @@ def private e2b_rows_within(t : T?; r : E2bRows; walks : array<GemmaWalk>) {
     }
 }
 
-[test(description = "On gemma-4-E2B Q8_0 the resident driver holds the CPU chain's forty-token forced feed, its perplexity over a two-window prefill and 80 teacher-forced positions, and its window chain against token command gap within 6x of the CPU chain's own; tails of 1, 2 and 5 rows peel within the split bar of the row-at-a-time tail; the all-Q8_0 per-layer planes dispatch no format GEMV and no f32 class; a q8_0 K/V mirror holds the CPU chain's forty-token logits and a tq4 mirror its perplexity; the sliding layers' rings match a flat mirror bit for bit over 1300 ids and eight steps on the default and the tq4 mirror; the decode step builds its side row on the device off the gathered id within 1e-4 of the CPU pre-step's, and with the gather off no row gathers; the greedy chain walks bit for bit the plain greedy walk; over two mirror regions interleaved single steps (past the wide position too, where a one-row step's global layers take the decode tile form), batched steps (past the unsplit position too, and on the split one-row forms on Vulkan) and nine sessions batched in command groups read what each session reads alone, every side row and token row gathered on the device bit for bit the host-embedded rows (within the batched-row bar, the row one step off outside it, on a device whose compiler rounds the gather apart), two device-home sessions step bit for bit a host-cached session while a live region is never handed to an outsider, a device-mode scheduler emits the host-cached scheduler's tokens and hands two streams to one segmented window, and the window's fused q/k norm reads within the wide bar of the split pair; on the CUDA driver forty-token forced-feed logits, a 150-position perplexity and the device-built side rows hold the CPU chain's, a prefill-pinned prompt passing to the CPU as pinned_off, and a one-row step on the decode tile form reads within the split bar of the row form; a 300-row window cutting every row but its last ahead of the shared-K/V tail reads within the split bar of every row walking every layer; the PLE table of an fp32 load sits on an exactly-sized q8 plane bit-identical to the file and refuses both in-place requants, and greedy chat turns in the q8, fp32 and q4_0 serving modes are text; with the E2B's DFlash2 drafter on the CPU arm a planes-trimmed trunk refuses the attach and the untrimmed one attaches, the greedy speculative walk emits the plain walk's ids with drafts accepted for the Q8_0, Q4_K_M and NVFP4 drafter files (each file's planes tagged with their disk type), and the exact sampled walk spends one draw a judged row with drafts accepted, opens on the plain sampled walk's first id and honors a stop id while both rejection walks accept some drafts and reject some; on the discrete home's drafter form each drafter file's greedy walk on the device arm is the plain walk's, every pass on the device's top-k and walk, the host's walk and selector drafting the same ids, and with the Q8_0 file a stop id ends the drafted stream on its first occurrence and an embedding call commits no drafter context; on the dense drafter form, over a prompt past two of the drafter's windows, the device arm whose ring grew its dense layer to the context drafts id for id what a ring reserved that wide drafts, and with every layer held to the window the drafts differ; the 26B's assistant head refuses the E-series trunk naming its per-layer embeddings; on the segment form each segment's side rows gather off its ids in one segmented window within 16% of solo windows, and with the token-table gate unseated host-embedded rows decline the segmented form; on the default form, with per-layer embeddings and sliding layers, no scratch window is promised or run and the mean-pooled batch matches its singles at cosine above 0.9999; on the parity row's CPU form, on every box, the file's frozen greedy ids token for token on its encoded text prompt; on the Metal home's blob twin, one load on a das_metal build: on gemma-4-E2B Q8, the batched bench row serves four streams at a rate through the Metal batched driver's PLE rows form, every timed step a device step, none on the CPU stack; on gemma-4-E2B Q8, the Metal batched step gathers every row of three sessions off its token id on the device, its logits bit for bit those with the gather off, where the host embeds every row; on the same twin the E-series row derives its needs, shares the upper layers' K/V, serves both FFN widths, counts the per-layer planes on the device against the planar controls, holds the forced steps, the batched step, the depth steps and a continuation within its bar of the portable CPU truth and walks the greedy chain on and off, the ringed Metal mirror emits the flat mirror's tokens past its wrap, three K/V codecs' prompts and continuations feed the kernel census, the narrowed last-row prefill tail reads within 0.05 of every row's, and the bf16 projection runs on the split tile with split stamps, none with split-K off; on the Metal home's required blob twin, with the DFlash2 drafter attached through the facade, a two-turn greedy chat's replies and a greedy completion's ids are the plain model's token for token, the drafted walks accepting drafts, the stream with a stop id ends on that id's first occurrence, two streams through the scheduler ride joint rounds each the plain scheduler's token for token, the exact sampled walk and both rejection walks hold, and over a prompt past one of the drafter's windows the grown ring drafts what a ring reserved that wide drafts; on the portable-pinned CPU form, on every box, the fused decode chains match the per-op path's greedy ids and final logits bit for bit; each form loads once")]
+[test(description = "On gemma-4-E2B Q8_0 the resident driver holds the CPU chain's forty-token forced feed, its perplexity over a two-window prefill and 80 teacher-forced positions, and its window chain against token command gap within 6x of the CPU chain's own; tails of 1, 2 and 5 rows peel within the split bar of the row-at-a-time tail; the all-Q8_0 per-layer planes dispatch no format GEMV and no f32 class; a q8_0 K/V mirror holds the CPU chain's forty-token logits and a tq4 mirror its perplexity; the sliding layers' rings match a flat mirror bit for bit over 1300 ids and eight steps on the default and the tq4 mirror; the decode step builds its side row on the device off the gathered id within 1e-4 of the CPU pre-step's; the greedy chain walks bit for bit the plain greedy walk; over two mirror regions interleaved single steps (past the wide position too, where a one-row step's global layers take the decode tile form), batched steps (past the unsplit position too, and on the split one-row forms on Vulkan) and nine sessions batched in command groups read what each session reads alone, every side row and token row gathered on the device bit for bit the host-embedded rows (within the batched-row bar, the row one step off outside it, on a device whose compiler rounds the gather apart), two device-home sessions step bit for bit a host-cached session while a live region is never handed to an outsider, a device-mode scheduler emits the host-cached scheduler's tokens and hands two streams to one segmented window, and the window's fused q/k norm reads within the wide bar of the split pair; on the CUDA driver forty-token forced-feed logits, a 150-position perplexity and the device-built side rows hold the CPU chain's, a prefill-pinned prompt passing to the CPU as pinned_off, and a one-row step on the decode tile form reads within the split bar of the row form; a 300-row window cutting every row but its last ahead of the shared-K/V tail reads within the split bar of every row walking every layer; the PLE table of an fp32 load sits on an exactly-sized q8 plane bit-identical to the file, and greedy chat turns in the q8 and fp32 serving modes are text; with the E2B's DFlash2 drafter on the CPU arm a planes-trimmed trunk refuses the attach and the untrimmed one attaches, the greedy speculative walk emits the plain walk's ids with drafts accepted for the Q8_0, Q4_K_M and NVFP4 drafter files (each file's planes tagged with their disk type), and the exact sampled walk spends one draw a judged row with drafts accepted, opens on the plain sampled walk's first id and honors a stop id while both rejection walks accept some drafts and reject some; on the discrete home's drafter form each drafter file's greedy walk on the device arm is the plain walk's, every pass on the device's top-k and walk, the host's walk and selector drafting the same ids, and with the Q8_0 file a stop id ends the drafted stream on its first occurrence and an embedding call commits no drafter context; on the dense drafter form, over a prompt past two of the drafter's windows, the device arm whose ring grew its dense layer to the context drafts id for id what a ring reserved that wide drafts, and with every layer held to the window the drafts differ; the 26B's assistant head refuses the E-series trunk naming its per-layer embeddings; on the segment form each segment's side rows gather off its ids in one segmented window within 16% of solo windows, and with the token-table gate unseated host-embedded rows take their side rows off the device's table by id; on the discrete home's default form the model holds the per-layer projection as f16 rows alone, none on the host past the live load's arm, seated on the device, and with per-layer embeddings and sliding layers no scratch window is promised or run and the mean-pooled batch matches its singles at cosine above 0.9999; on the parity row's CPU form, on every box, the file's frozen greedy ids token for token on its encoded text prompt; on the Metal home's blob twin, one load on a das_metal build: on gemma-4-E2B Q8, the batched bench row serves four streams at a rate through the Metal batched driver's PLE rows form, every timed step a device step, none on the CPU stack; on gemma-4-E2B Q8, the Metal batched step gathers every row of three sessions off its token id on the device, its logits bit for bit those with the gather off, where the host embeds every row; on the same twin the E-series row derives its needs, shares the upper layers' K/V, serves both FFN widths, counts the per-layer planes on the device against the planar controls, holds the forced steps, the batched step, the depth steps and a continuation within its bar of the portable CPU truth and walks the greedy chain on and off, the ringed Metal mirror emits the flat mirror's tokens past its wrap, three K/V codecs' prompts and continuations feed the kernel census, the narrowed last-row prefill tail reads within 0.05 of every row's, and the bf16 projection runs on the split tile with split stamps, none with split-K off; on the Metal home's required blob twin, with the DFlash2 drafter attached through the facade, a two-turn greedy chat's replies and a greedy completion's ids are the plain model's token for token, the drafted walks accepting drafts, the stream with a stop id ends on that id's first occurrence, two streams through the scheduler ride joint rounds each the plain scheduler's token for token, the exact sampled walk and both rejection walks hold, and over a prompt past one of the drafter's windows the grown ring drafts what a ring reserved that wide drafts; on the portable-pinned CPU form, on every box, the fused decode chains match the per-op path's greedy ids and final logits bit for bit; on the Metal twin a token table off the device gather names the E-series pre-step at the load gate and panics the decode's verdict, the control serving; each form loads once")]
 def test_gpu_resident_gemma4_e2b(t : T?) {
     var arms <- [GEMMA4E_FILE.arm, E2B_FACADE_ARM]
     arms |> push_from(E2B_METAL_ARMS)
@@ -418,6 +466,7 @@ def test_gpu_resident_gemma4_e2b(t : T?) {
             e2b_rows(r, m, form, feeds, walks)
             if (device_default(form)) {
                 embeddings_ple_no_scratch_cell(t, m)
+                ple_f16_form_cell(t, m)
             }
             if (!form.on_gpu && form.quant == QuantMode.q8 && form.alone) {
                 e2b_drafter_cpu_cells(t, m)
@@ -468,6 +517,24 @@ def private release_within(t : T?; tag : string;
             ("{tag}/release: every GPU object the drivers hold releases: " +
             "{metal_live_object_report()}"))
     }
+}
+
+[test(description = "On a discrete home a gemma-4-E2B Q8_0 load with the device token gather off fails naming the per-layer embedding table, which the lane carries on the device alone; the gather-on loads of the same file are its control", standalone = "own_load: a load the product refuses")]
+def test_gpu_resident_gemma4_e2b_gather_off_refused(t : T?) {
+    own_load("a load the product refuses: the gather off on a per-layer-embedding model")
+    return if (!family_on(t, "gemma4e") || !discrete_home_asked())
+    let path = path_join(models_dir(), "gemma-4-E2B-it-Q8_0.gguf")
+    return if (!model_available(t, path))
+    var why = ""
+    with_gpu_resident_embed(0) {
+        try {
+            var m <- load_resident(path)
+            delete m
+        } recover {
+            why = clone_string(this_context().last_exception)
+        }
+    }
+    t |> success(find(why, TRIM_PLE_DECLINE) >= 0, "the gather-off load fails naming the per-layer table: '{why}'")
 }
 
 [test(description = "A deleted gemma-4-E2B Q8_0 blob twin's device memory leaves the process: three load-serve-delete cycles, each closed at the Metal drivers' teardown, leave the footprint within 512 MB of the first cycle's close and no live Metal object")]
@@ -632,19 +699,19 @@ def test_gpu_resident_gemma4_e2b_ple_planes(t : T?) {
     if (own) {
         forms |> push_from([device_form(), cpu_cells_form(QuantMode.fp32), cpu_cells_form(),
             cpu_cells_form(uncached = true),
-            cpu_cells_form(backend = "portable", kq_native = KqNative.on)])
+            cpu_cells_form(backend = "portable")])
     }
     metal_row_forms(forms, empty(arm_why(row.arm)), MATRIX_CTX, matrix_cpu_form())
     with_cuda_mmq_winners() {
         let ran = with_cpu_and_gpu_model(t, "llm", "gemma-4-E2B-it-Q4_K_M.gguf", GEMMA_RIG_CTX,
                 forms, own, parity = own) $(var m, form) {
-            return if (eseries_cells(t, m, form, row, es))
+            let portable = own && alone_pass_of(form, cpu_cells_form(backend = "portable"))   //! the matrix's CPU form too
+            if (portable) {
+                kq_ple_table_cell(t, m)
+            }
+            return if (eseries_cells(t, m, form, row, es) || portable)
             if (form.uncached) {
                 chat_gemma4e_cells(t, m)
-                return
-            }
-            if (form.kq_native == KqNative.on) {
-                kq_ple_table_cell(t, m)
                 return
             }
             dev_ran ||= form.on_gpu
@@ -748,19 +815,6 @@ def private e2b_regions_rows(var r : E2bRows; m : Model) {
     regions_scheduler_rows(r.regions, m)
     regions_scheduler_no_cache_rows(r.regions, m)
     regions_scheduler_handoff_rows(r.regions, m)
-}
-
-//! the gather-off form's cells, the planes on the host: the embed-gather cell's host half, then the cells whose calls pass to the
-//! CPU by design - the pin cell's outsider, the CUDA prefill pin's prompt - after the served witness of every call before them;
-//! the passes they leave are cleared, so the form's own witness reads the calls after them
-def private e2b_host_rows(var r : E2bRows; m : Model) {
-    gather_half(r.gather, r.host_rows, m, false, GEMMA4E_FILE.file)
-    r.host_rows |> held_served("the device served every call before the by-design passes")
-    regions_device_home_pin_rows(r.host_rows, m)
-    if (r.cuda) {
-        cuda_prefill_pinned_off(r.host_rows, m)
-    }
-    reset_gpu_cpu_passes()
 }
 
 let private TAIL_CUT_ROWS = 300l   //! the tail cut cell's prompt: one window, past the short window's peel
@@ -874,7 +928,7 @@ def private file_row(path : string; r, all : int64) : array<float> {
 }
 
 //! the fp32 load's PLE table seat: its tag and plane offset, the q8 plane's size against the table's, the fp32 blob's, the first,
-//! second and last rows dequantized off the plane against the file's own, and both in-place requant forms' refusals
+//! second and last rows dequantized off the plane against the file's own
 struct PleRail {
     ran : bool
     q8_seat : bool
@@ -883,8 +937,6 @@ struct PleRail {
     wblob : int64
     eq : bool
     worst : double
-    q8_tripped : bool
-    q4_tripped : bool
 }
 
 def private ple_rail(var m : Model; path : string) : PleRail {
@@ -909,16 +961,6 @@ def private ple_rail(var m : Model; path : string) : PleRail {
         }
     }
     delete have
-    try {   //! in place, a requant replaces wblob and orphans the pinned table's plane: both forms refuse an E-series model first
-        quantize_weights(m)
-    } recover {
-        p.q8_tripped = true
-    }
-    try {
-        quantize_weights_q4(m)
-    } recover {
-        p.q4_tripped = true
-    }
     return p
 }
 
@@ -927,8 +969,6 @@ def private ple_rail_within(t : T?; p : PleRail) {
     t |> success(p.qblob == p.tab, "the q8 plane holds EXACTLY the table ({p.qblob} of {p.tab} elements)")
     t |> success(p.wblob < p.tab, "fp32 wblob ({p.wblob}) is smaller than the table it no longer carries ({p.tab})")
     t |> success(p.eq, "gather rows bit-match the file dequant (worst |diff| {p.worst})")
-    t |> success(p.q8_tripped, "quantize_weights refuses a PLE model in place")
-    t |> success(p.q4_tripped, "quantize_weights_q4 refuses a PLE model in place")
 }
 
 //! the fp32 load of a K-quant file's PLE table seat: tagged k5, no q8 side plane, and row 0 dequantized off the k5 plane against the
@@ -972,7 +1012,7 @@ def private ple_kq_table_within(t : T?; p : PleKqTable) {
 //! token table gathered on the device, the `SEG_WINDOW`-row prompt window - as its own cell
 def private e2b_segments_on(t : T?; var m : Model) {
     unsafe {   //! the cell captures the loaded trunk by reference
-        t |> run("gemma-4-E2B: each segment's side rows gather off its ids in one segmented window within 16% of solo windows, and with the token-table gate unseated host-embedded rows decline the segmented form") @capture(& m)(t : T ?) {
+        t |> run("gemma-4-E2B: each segment's side rows gather off its ids in one segmented window within 16% of solo windows, and with the token-table gate unseated host-embedded rows take their side rows off the device's table by id") @capture(& m)(t : T ?) {
             ple_segments_cells(t, m)
         }
     }
@@ -1012,8 +1052,6 @@ def private e2b_drafter_cpu_cells(t : T?; var m : Model) {
 def private trimmed_trunk_refusal(t : T?; var m : Model) {
     let drafter = path_join(models_dir(), E2B_DRAFTER_FILE)
     return if (!model_available(t, drafter))
-    let device0 = dflash_device_knob()
-    set_dflash_device(false)
     m.planes_trimmed = true   //! the trimmed lane's flag: the CPU pass would read classifier planes such an image does not hold
     let why = attach_dflash_drafter(m, drafter)
     t |> success(find(why, "planes-trimmed") >= 0, "the attach names the trimmed image: '{why}'")
@@ -1022,7 +1060,6 @@ def private trimmed_trunk_refusal(t : T?; var m : Model) {
     t |> equal(attach_dflash_drafter(m, drafter), "", "control: the untrimmed trunk attaches")
     t |> success(!dflash_on_device(), "... its pass on the CPU arm")
     detach_dflash_drafter()
-    set_dflash_device(device0)
 }
 
 //! the 26B's assistant head refuses the E2B trunk `tr` naming its per-layer embeddings, the facade attaching nothing; the same
@@ -1052,4 +1089,6 @@ def private e2b_drafter_discrete_cells(t : T?; m : Model) {
         "", [E2B_DRAFTER_FILE], "E2B discrete", true)
     discrete_drafter_cell(t, m, "gemma-4-E2B's resident trunk on the serving discrete home, the Q4_K_M and NVFP4 DFlash2 drafters: each greedy walk on the device arm is the plain walk's, every pass on the device's top-k and walk, the host's walk and selector drafting the same ids",
         "", [E2B_DRAFTER_K4_FILE, E2B_DRAFTER_NV4_FILE], "E2B discrete")
+    discrete_sampled_cell(t, m, "gemma-4-E2B's resident trunk on the serving discrete home, the Q8_0 DFlash2 drafter: the sampled walks on the device arm - the exact walk opens on the plain sampled walk's first id, the rejection walks accept some drafts and reject some, the drawn drafts are drawn by the device walk with no logits landed, and with the walk switched to the host the streams are equal id for id (the control)",
+        E2B_DRAFTER_FILE, "E2B sampled")
 }

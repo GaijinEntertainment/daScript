@@ -31,11 +31,6 @@ require _metal_prefill_cells   // the 4B Q4_K_M file's prefill parity on its Met
 require _fused_decode_cells   // the fused decode's K-quant rows on the 4B files' CPU forms
 require _kernel_coverage_cells   // the coverage zoo's qwen3 row, the coopmat mode sweep's
 
-[init]
-def private allow_cpu_prefill_intent() {
-    allow_cpu_prefill()   // each block's CPU form, and the by-design passes, prefill on the CPU
-}
-
 // The dense qwen3 family on the whole-model driver under DASLLAMA_GPU=1, on the Vulkan home or under DASLLAMA_CUDA=1 on the
 // CUDA home. Each model file is ONE block (`with_cpu_and_gpu_model`): its forms load once each and the CPU form once a mirror
 // codec, the cells collect what the compares read and the compares follow the block.
@@ -54,11 +49,12 @@ def private allow_cpu_prefill_intent() {
 //   file's own CPU cells: the chat renders (`_chat_cells.das`) and the codec step-down rule's control
 //   (`_kv_codec_cpu_cells.das`); on its parity row's CPU form the row's frozen greedy ids (`parity_spec_cell`).
 // - Qwen3-Embedding-0.6B Q8_0 (`test_gpu_resident_qwen3_embedding`, `_embedding_cells.das`): on the driver's default form
-//   the whole-model driver serving the embeddings from the device and every region held by a live session, on a region
-//   capped at EMB_REGION_ROWS the batch windows the region bounds; on its q8, uncached and q4_0 CPU forms, on every box, the
+//   the whole-model driver serving the embeddings from the device and a passage's device vector, on a region
+//   capped at EMB_REGION_ROWS the batch windows the region bounds; on its q8 and uncached CPU forms, on every box, the
 //   card's matrix, the batch against its singles, the lone forwards, and the device cells' CPU halves; on its Metal form -
 //   the file's blob twin, a skipped cell on a build without das_metal - the Metal cell holds the window's forms, the
-//   split-K leg and the card's matrix, and its one-row vector meets the f32 CPU form's after the block.
+//   split-K leg and the card's matrix, and its one-row vector meets the f32 CPU form's after the block; the f32 CPU form
+//   also gives the device passage's reference.
 // - Qwen3-4B-Instruct-2507: the Q8_0 file's CUDA forced feed at its 2560-wide rows over 36 layers, and on every box its
 //   parity row's frozen greedy ids on the row's CPU form (`test_gpu_resident_qwen3_4b`, `--category qwen3-4b`,
 //   `../TEST_CATEGORIES.md`).
@@ -78,6 +74,11 @@ def private allow_cpu_prefill_intent() {
 // every box and skips where the box cannot take that pin; the 4B Q8_0 file's CUDA feed skips as a cell of its own off the
 // CUDA home.
 
+[init]
+def private allow_cpu_prefill_intent() {
+    allow_cpu_prefill()   // each block's CPU form, and the by-design passes, prefill on the CPU
+}
+
 //! no logit bar holds a 4-bit mirror on a 0.6B, so the codec bars hold ratios of the rows' summed largest differences: the
 //! device's distance from the f16 chain, of the CPU codec chain's own, reads 0.95-1.01 (the tq4 rows 1.17 on the RTX PRO 4500,
 //! driver 595), the f16 rows one step off 1.6-3.7
@@ -89,15 +90,6 @@ let private TQ4_PAIR_REL = 1.0
 //! edge on 0.049 of layer 0's K bytes; the steps' V rows at 0.002-0.01 (one Q8_0 feed on both chains); the prefill's V rows at
 //! 0.12 - its GEMM reads f16 rows where the CPU reads Q8_0 blocks - against 0.97 for a row held to the next one (the control)
 let private TQ4_ROWS_BARS = StoredRowsBars(k = 0.08, v_step = 0.05, v_prefill_of_ctrl = 0.6)
-//! the per-op rails: layer 0's cache bytes, the device arm's against the CPU chain's - one input, so they agree but for a quant
-//! on a rounding edge (0 of the bytes under tq4, 2e-5 under q8_0). The device's summed distance from the f16 chain reads 2.3
-//! against the CPU codec chain's 48.7 where the device prefilled and 38.4 against 42.6 over rows the CPU quantized; the f16
-//! rows one step off sum to 80-95
-let private QWEN3_06B_PEROP_BARS = PeropBars(rows = 0.05, dist_rel = 1.0)
-//! the 4B Q4_K_M's per-op rails: the stored bytes differ from the CPU chain's at 0 to 4e-5 of them; the device's summed distance
-//! from the f16 chain reads 0.28 of the CPU codec chain's own under tq4 (3.3 against 12.0) and 0.80 under q8_0 (3.3 against 4.1),
-//! the f16 rows one step off 5.7 and 16 times it
-let private QWEN3_4B_PEROP_BARS = PeropBars(rows = 0.05, dist_rel = 1.0)
 //! the Qwen3-4B Q4_K_M chain's device-vs-CPU distance: its K-quant sites read 0.38-0.62 of a 7.3-11.3 max logit (0.073 at its
 //! widest step, the argmax the CPU's at every row) - the chain's rounding: the gathered rows are the class lane decode
 //! (`test_vkd_emb_gather_family`); the one-step-off control reads 5.4 and past
@@ -135,20 +127,15 @@ struct Qwen3Rows {
     bisect : Held
     codec : Qwen3CodecRows
     tq4_regions : Held
-    perop : PeropRun
     matrix : MatrixFamilyKept   //! the support matrix's row, its twin's side
     sweep_legs : int   //! the coopmat sweep's forms the body has seen
 }
 
-//! the per-op cells on Qwen3-0.6B, a form each: a tq4 session above the device prefill's floor and under it, a q8_0 session
-def private qwen3_06b_perop_cells() : array<PeropCell> => <- [PeropCell(n = 40l, kv = KVDtype.tq4, bars = QWEN3_06B_PEROP_BARS),
-    PeropCell(n = 20l, kv = KVDtype.tq4, bars = QWEN3_06B_PEROP_BARS), PeropCell(n = 40l, kv = KVDtype.q8_0, bars = QWEN3_06B_PEROP_BARS)]
-
 //! the Qwen3-0.6B file's forms: two regions (the step cells), on the CUDA home the default (the feeds); on the Vulkan home the
-//! fuse bisect's load a bit (no bit first, the base) and the per-op form; under a tq4 mirror (a codec the environment keeps off
+//! fuse bisect's load a bit (no bit first, the base); under a tq4 mirror (a codec the environment keeps off
 //! held as a skip) on the Vulkan home the plain form (the distance form and the stored rows) and the planes on the host (the
 //! prompt on the CPU rails), on both homes two regions (the rig), the same with the planes on the host (the pin and the gap
-//! pass), at the capped context (the cap pass), and the per-op form asking the codec (the decline reason); and the uncached
+//! pass) and at the capped context (the cap pass); and the uncached
 //! CPU form whose cells stand alone
 def private qwen3_forms(var r : Qwen3Rows) : array<ModelForm> {
     let cuda = gpu_want_cuda()
@@ -161,8 +148,6 @@ def private qwen3_forms(var r : Qwen3Rows) : array<ModelForm> {
         for (bit in FUSE_BISECT_BITS) {
             forms |> push(device_form(regions = 2l, ctx = REGIONS_RIG_CTX, fuse_bisect = bit))
         }
-        r.perop.cells <- qwen3_06b_perop_cells()
-        forms |> push_from(perop_forms(r.perop))
     }
     forms |> push(cpu_cells_form(uncached = true))
     if (any_arm_on(["fam-qwen3", "coverage"])) {
@@ -288,12 +273,6 @@ def private qwen3_rows(t : T?; var r : Qwen3Rows; var m : Model; form : ModelFor
     } elif (form.uncached) {
         chat_qwen3_cells(t, m)
         kv_codec_keeps_tq4_cell(t, m)
-    } elif (form.perop) {
-        if (form.kv_asked) {
-            regions_route_off_cell(t, m)
-        } else {
-            perop_next(t, r.perop, m)
-        }
     } elif (form.on_gpu && form.fuse_bisect == 0l) {
         r.bisect_base <- regions_bisect_base(m)
         r.bisect_ran = true
@@ -362,14 +341,15 @@ def test_gpu_resident_qwen3(t : T?) {
 let private EMB_FILE_CTX = 32768l   //! Qwen3-Embedding's own context: its cells read at it
 
 //! what the Qwen3-Embedding file's forms collect: the device's mean read of the long text (empty where its cell skipped) and
-//! the q8 CPU form's reads it is held to (`mean_ran` where collected), and whether the window-rows cell ran past its served
-//! gate
+//! the q8 CPU form's reads it is held to (`mean_ran` where collected), whether the window-rows cell ran past its served
+//! gate, the Metal cell's reads and the device's passage vector with its f32 CPU halves
 struct Qwen3EmbRows {
     dev_mean : array<float>
     cpu_mean : EmbMeanRows
     mean_ran : bool
     window_ran : bool
     metal : EmbMetalRows
+    passage : EmbPassageRows
 }
 
 def private qwen3_emb_rows(t : T?; var r : Qwen3EmbRows; var m : Model; form : ModelForm) {
@@ -377,16 +357,12 @@ def private qwen3_emb_rows(t : T?; var r : Qwen3EmbRows; var m : Model; form : M
         qwen3_emb_metal_cell(t, r.metal, m)
     } elif (form.on_gpu && form.ctx == EMB_REGION_ROWS) {
         r.window_ran = embeddings_window_rows_cell(t, m)
-        reset_gpu_cpu_passes()   //! the cell's route-off leg passes to the CPU by design
     } elif (form.on_gpu) {
         r.dev_mean <- embeddings_on_the_resident_driver_cell(t, m)
-        reset_gpu_cpu_passes()   //! the cell's route-off leg passes to the CPU by design
-        embeddings_every_region_held_cell(t, m)
-        reset_gpu_cpu_passes()   //! the cell's host-cached sessions pass to the CPU by design
-    } elif (form.quant == QuantMode.q4_0) {
-        embeddings_lone_forwards_q4_0_cell(t, m)
+        embeddings_device_passage_cell(t, m, r.passage)
     } elif (form.quant == QuantMode.fp32) {
         embeddings_f32_one_rows(m, r.metal)
+        embeddings_f32_passage_rows(m, r.passage)
     } elif (form.uncached) {
         embeddings_card_cell(t, m)
         embeddings_batch_matches_single_cell(t, m)
@@ -409,10 +385,10 @@ let private EMB_METAL_CTX = 4096l   //! the Metal form's context: the Metal cell
 //! (`embeddings_metal_window_rows`)
 def private qwen3_emb_metal_cell(t : T?; var r : EmbMetalRows; var m : Model) {
     unsafe {
-        t |> run("an embedding's Metal window runs no classifier and feeds no decode mirror, a chat window does both, and the card's matrix holds (0.6B Q8_0)") @capture(& r, & m)(tt : T ?) {
+        t |> run("an embedding's Metal window runs no classifier and feeds no decode mirror, and the card's matrix holds (0.6B Q8_0)") @capture(& r, & m)(tt : T ?) {
             static_if (typeinfo builtin_module_exists(das_metal)) {
                 let prior_mirror = get_metal_prefill_mirror()
-                set_metal_prefill_mirror(true)   // the chat control's mirror leg reads it
+                set_metal_prefill_mirror(true)   // the no-mirror read is asked with the mirror on
                 embeddings_metal_window_rows(tt, m, r)
                 set_metal_prefill_mirror(prior_mirror)
             }
@@ -420,20 +396,19 @@ def private qwen3_emb_metal_cell(t : T?; var r : EmbMetalRows; var m : Model) {
     }
 }
 
-[test(description = "Qwen3-Embedding 0.6B Q8_0 on one load a form: on the q8 load exactly the one-row text of a host batch runs `embed_forward` alone while multi-row texts share the window; loaded uncached it reads last-token pooling and an appended EOS off the file, its last-token read lands the model card's 2 x 2 cosine matrix within 0.02 while the mean read cannot separate the passages (control), and `embed_batch` gives each text its single `embed` vector at cosine above 0.9999 in one window, in 40-row split windows and under the 256-dim Matryoshka cut, in input order; loaded as q4_0 every text runs alone; each lone text lands its single vector at cosine above 0.9999 with a shifted-text control missing; the whole-model driver serves it on the device with no CPU-rail pass: the card matrix within 0.02, a batch packed in one scratch window matching its singles, and a long mean read equal to the CPU's; `embed_window_rows` is the armed driver's capped region context, so a batch past 256 rows takes the predicted count of scratch windows and matches its singles, and is EMBED_WINDOW_ROWS for an unserved model; with every device region held by a live session `embed_batch` takes host-cached sessions and no scratch window yet reads the same vectors as with a region free, and parking the streams frees every region; on Metal its embed rides one prefill window with no classifier and no decode mirror (a chat forward does both), takes split-K on q8 sites, matches the card matrix within 0.02, and its one-row vector is the CPU f32 form's; each form loads once")]
+[test(description = "Qwen3-Embedding 0.6B Q8_0 on one load a form: on the q8 load exactly the one-row text of a host batch runs `embed_forward` alone while multi-row texts share the window; loaded uncached it reads last-token pooling and an appended EOS off the file, its last-token read lands the model card's 2 x 2 cosine matrix within 0.02 while the mean read cannot separate the passages (control), and `embed_batch` gives each text its single `embed` vector at cosine above 0.9999 in one window, in 40-row split windows and under the 256-dim Matryoshka cut, in input order; each lone text lands its single vector at cosine above 0.9999 with a shifted-text control missing; the whole-model driver serves it on the device with no CPU-rail pass: the card matrix within 0.02, a batch packed in one scratch window matching its singles, and a long mean read equal to the CPU's; `embed_window_rows` is the armed driver's capped region context, so a batch past 256 rows takes the predicted count of scratch windows and matches its singles, and is EMBED_WINDOW_ROWS for an unserved model; a passage's device vector is the CPU f32 form's (its own turn) within 0.999 cosine, the other passage's missing it; on Metal its embed rides one prefill window with no classifier and no decode mirror, takes split-K on q8 sites, matches the card matrix within 0.02, and its one-row vector and a passage's are the CPU f32 form's, another text's missing each; each form loads once")]
 def test_gpu_resident_qwen3_embedding(t : T?) {
     return if (!family_on(t, "qwen3"))
     var r : Qwen3EmbRows
     var forms <- [device_form(host = true), device_form(host = true, ctx = EMB_REGION_ROWS, host_ctx = EMB_FILE_CTX), cpu_cells_form(),
-        cpu_cells_form(uncached = true), cpu_cells_form(QuantMode.q4_0)]
+        cpu_cells_form(uncached = true)]
     forms |> push(metal_form(ctx = EMB_METAL_CTX))
-    static_if (typeinfo builtin_module_exists(das_metal)) {
-        forms |> push(cpu_cells_form(QuantMode.fp32))   // the Metal cell's reference
-    }
+    forms |> push(cpu_cells_form(QuantMode.fp32))   //! the device cells' reference, in the CPU home's own turn
     with_cpu_and_gpu_model(t, "llm", "Qwen3-Embedding-0.6B-Q8_0.gguf", EMB_FILE_CTX, forms) $(m, form) {
         qwen3_emb_rows(t, r, m, form)
     }
     embeddings_metal_f32_within(t, r.metal)
+    embeddings_device_f32_within(t, r.passage)
     if (r.mean_ran) {
         embeddings_resident_mean_within(t, r.dev_mean, r.cpu_mean)
     } elif (!empty(r.dev_mean)) {
@@ -470,30 +445,27 @@ def test_gpu_resident_qwen3_4b(t : T?) {
 
 let private GATHER_CTX = 4096l   //! the gather form's context: the cells' prompts are one window
 
-[test(description = "On the whole-model driver Qwen3-4B Q4_K_M's tied K-quant table is gathered on the device by the window and every fed step off its token id, with forced-feed steps within 10 percent of max logit of the CPU chain; on the per-op rails tq4 and q8_0 sessions keep layer 0's cache bytes within 5 percent of the CPU chain's and the device no further from the f16 chain than the CPU codec chain; with its Q8_0 and Q4_K_M DFlash drafters every plane is tagged with its disk type's format and on the CPU arm, over a chat turn, the greedy speculative walk emits the plain greedy walk's ids token for token with drafts accepted; on the serving discrete home each drafter file's greedy walk on the device arm is the plain walk's on the same device, every pass ending on the device's top-k, the host's walk and selector drafting the same ids; each form loads once")]
+[test(description = "On the whole-model driver Qwen3-4B Q4_K_M's tied K-quant table is gathered on the device by the window and every fed step off its token id, with forced-feed steps within 10 percent of max logit of the CPU chain; with its Q8_0 and Q4_K_M DFlash drafters every plane is tagged with its disk type's format and on the CPU arm, over a chat turn, the greedy speculative walk emits the plain greedy walk's ids token for token with drafts accepted; on the serving discrete home each drafter file's greedy walk on the device arm is the plain walk's on the same device, every pass ending on the device's top-k, the host's walk and selector drafting the same ids; each form loads once")]
 def test_gpu_resident_qwen3_4b_kq(t : T?) {
     return if (!family_on(t, "qwen3"))
     let file = "Qwen3-4B-Q4_K_M.gguf"
     var g : EmbGather
-    var run : PeropRun
-    let vk_why = vulkan_home_why("the table gather and the per-op cells are the Vulkan home's")
-    var forms <- empty(vk_why) ? qwen3_4b_kq_forms(run, g, file) : array<ModelForm>()
+    let vk_why = vulkan_home_why("the table gather is the Vulkan home's")
+    var forms <- empty(vk_why) ? qwen3_4b_kq_forms(g, file) : array<ModelForm>()
     if (!empty(vk_why)) {
         skip_cell(t, "{file}: {vk_why}")
     }
     forms |> push(discrete_drafter_form())
     forms |> push(cpu_cells_form())
-    forms |> push(metal_form(required = true, ctx = HOST_CTX))
+    forms |> push(metal_form(ctx = HOST_CTX))
     var ran = false
     with_cuda_mmq_winners() {
         ran = with_cpu_and_gpu_model(t, "llm", "Qwen3-4B-Q4_K_M.gguf", GATHER_CTX, forms) $(var m, form) {
             if (form.on_metal) {
-                metal_drafter_cell(t, m, "On the Metal home over the dense Qwen3-4B Q4_K_M trunk with its Q8_0 DFlash drafter, over a chat turn, the greedy walk with the drafter's pass on the CPU arm over the device's captures emits the plain greedy walk's ids token for token with drafts accepted; the device arm's lossless walk and its count against the CPU arm's are a counted skip",
+                metal_drafter_cell(t, m, "On the Metal home over the dense Qwen3-4B Q4_K_M trunk with its Q8_0 DFlash drafter, over a chat turn, the device arm's lossless walk and its tape for the CPU home's arm are a counted skip",
                     "", QWEN3_4B_DRAFTER_FILE, "Qwen3-4B metal", false, QWEN3_4B_DEVICE_GAP)
             } elif (form.strict_ctx) {
                 qwen3_4b_drafter_discrete_cells(t, m)
-            } elif (form.perop) {
-                perop_next(t, run, m)
             } elif (form.on_gpu) {
                 emb_gather_rows(g, m, form, file)
             } else {
@@ -516,15 +488,11 @@ def test_gpu_resident_qwen3_4b_kq(t : T?) {
     }
     delete g
     delete forms
-    delete run
 }
 
-//! the Vulkan home's K-quant forms of `file`: the per-op forms of `run` (its cells set here), and the table gather's form, or
-//! its filtered arm held as a skip in `g`
-def private qwen3_4b_kq_forms(var run : PeropRun; var g : EmbGather; file : string) : array<ModelForm> {
-    run.cells <- [PeropCell(n = 40l, kv = KVDtype.tq4, bars = QWEN3_4B_PEROP_BARS),
-        PeropCell(n = 40l, kv = KVDtype.q8_0, bars = QWEN3_4B_PEROP_BARS)]
-    var forms <- perop_forms(run)
+//! the Vulkan home's K-quant forms of `file`: the table gather's form, or its filtered arm held as a skip in `g`
+def private qwen3_4b_kq_forms(var g : EmbGather; file : string) : array<ModelForm> {
+    var forms : array<ModelForm>
     let arm = arm_why("vk-gather")
     if (empty(arm)) {
         forms |> push(device_form(regions = 1l))
@@ -637,11 +605,11 @@ let private QWEN3_4B_KQ = "Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
 //! planes on: no kq-capable backend repacks them, so they stay
 //! disk-order
 def private kq_layout_form() : ModelForm
-    => cpu_cells_form(backend = "portable", kq_native = KqNative.on)
+    => cpu_cells_form(backend = "portable")
 
 //! the 4B files' auto-backend CPU form with the native K-quant planes
 //! on, the kq rows cores' repack the fused rows ask
-def private kq_repack_form() : ModelForm => cpu_cells_form(kq_native = KqNative.on)
+def private kq_repack_form() : ModelForm => cpu_cells_form()
 
 //! the 4B Q4_K_M file's forms: on a das_metal build the blob twin and
 //! the portable CPU form its CPU sides read where the arm filter
@@ -667,14 +635,19 @@ def private qwen3_kq_rows(t : T?; var k : Qwen3KqKept; var m : Model; form : Mod
     if (form.on_metal) {
         matrix_family_metal(t, m, form, matrix_row_qwen3_4b_k4(), k.matrix)
         prefill_parity_metal(t, m, form, prefill_qwen3_4b(), k.prefill)
-    } elif (alone_pass_of(form, prefill_cpu_form())) {
+        return
+    }
+    if (alone_pass_of(form, kq_layout_form())) {   //! the layout form is the prefill controls' load: its planes first
+        kq_load_layout_cell(t, m, path_join(models_dir(), QWEN3_4B_KQ))
+    }
+    if (alone_pass_of(form, prefill_cpu_form())) {
         matrix_family_cpu(t, m, form, matrix_row_qwen3_4b_k4(), k.matrix)
         prefill_parity_cpu(t, m, form, k.prefill)
-    } elif (alone_pass_of(form, kq_layout_form())) {
-        kq_load_layout_cell(t, m, path_join(models_dir(), QWEN3_4B_KQ))
-    } elif (alone_pass_of(form, kq_repack_form())) {
+    }
+    if (alone_pass_of(form, kq_repack_form())) {
         fused_decode_row_cell(t, m, form, fused_row_qwen3_4b_q4km())
-    } elif (form.coopmat >= 0) {
+    }
+    if (form.coopmat >= 0) {
         sweep_cell(t, k.sweep_legs, m, form, 2)
     }
 }
