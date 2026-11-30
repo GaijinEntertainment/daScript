@@ -252,6 +252,10 @@ def serving_spellings_refusal(quant, kv_dtype, metal, gpu, tts_lane : string) : 
     return ""
 }
 
+//! Whether a command asking the exact f32 lane takes the CPU home: the lane is the CPU home's, and a GPU home the pick
+//! chose for the user steps aside for it. A home the user named is asked, and refuses the lane by name.
+def exact_takes_cpu_home(exact : bool; k : GpuKnobs) : bool => exact && gpu_pick_is_auto(k)
+
 // --gpu selector: one knob over the metal mode and the discrete homes' tier. Defaults-first: unset
 // (with no legacy --metal flag) and the explicit "auto" spelling both serve on the detected
 // backend — `gpu = off` is the opt-out. A set --metal keeps the legacy env-driven path.

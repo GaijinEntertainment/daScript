@@ -64,6 +64,20 @@ def test_gpu_auto_pick(t : T?) {
     }
 }
 
+[test(description = "the exact lane takes the CPU home over an automatic GPU pick, and a GPU home the user named is still asked")]
+def test_exact_takes_cpu_home(t : T?) {
+    t |> run("--exact under no --gpu and under --gpu auto takes the CPU home; a named home, off, or a legacy --metal does not") @(t : T?) {
+        t |> success(exact_takes_cpu_home(true, GpuKnobs()), "no --gpu: the pick is automatic")
+        t |> success(exact_takes_cpu_home(true, GpuKnobs(gpu = "auto")), "--gpu auto")
+        t |> success(exact_takes_cpu_home(true, GpuKnobs(gpu = "AUTO", metal = "required")), "--gpu auto wins over a legacy --metal")
+        for (named in ["metal", "metal-required", "vulkan", "cuda", "off"]) {
+            t |> success(!exact_takes_cpu_home(true, GpuKnobs(gpu = named)), "--gpu {named} is the user's ask")
+        }
+        t |> success(!exact_takes_cpu_home(true, GpuKnobs(metal = "required")), "a legacy --metal with no --gpu is the user's ask")
+        t |> success(!exact_takes_cpu_home(false, GpuKnobs()), "no --exact: nothing to step aside for")
+    }
+}
+
 [test(description = "a flag the process was given reads present and one it was not given reads absent")]
 def test_cli_has_flag(t : T?) {
     t |> run("a flag this process was given reads present, one it was not given reads absent") @(t : T?) {
