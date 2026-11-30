@@ -66,7 +66,6 @@ var g_pool : MetalBufferPool
 var g_upool : MetalBufferPool                // UNTRACKED pool: uniforms + rope rows (GPU-read-only)
 var g_decodes = 0l
 var g_decode_declines : DeclineCounter
-var g_logits_cpu = false
 var g_skip = ""                              // DASLLAMA_METAL_DECODE_SKIP=gemv|attn|ew|moe_rt|moe_sh|qkv|wo knockout rail
 var g_moe_g4_unfused = false                 //! the gemma-4 MoE tail on its unfused chain (`set_metal_moe_g4_unfused`)
 
@@ -821,22 +820,7 @@ def public set_metal_decode_mirror_cap_mb(v : int) {
 //! The cap as set: negative = the env default stands.
 def public get_metal_decode_mirror_cap_mb() : int => g_mirror_cap_mb
 
-//! Pin the CPU final-norm/classifier step (logits-on-GPU off) — the A/B and fallback rail.
-//! `DASLLAMA_METAL_LOGITS=0` pins it process-wide (shared with the prefill driver).
-def public set_metal_decode_logits_cpu(v : bool) {
-    g_logits_cpu = v
-    discard_batch_pre()   // a step encoded under the other setting would serve the wrong tail
-}
 
-
-// required-mode enforcement: a capability decline under MetalMode.required is a hard failure —
-// the caller would silently fall back to the CPU path otherwise. Policy declines (the GPU
-// could serve but chooses not to — prefill's npos_window) stay fallback-eligible in every mode.
-def require_or_panic(kind : string; why : string) {
-    if (get_metal_mode() == MetalMode.required) {
-        panic("dasLLAMA: metal mode `required`, but {kind} declined: {why} (the GPU cannot serve this call)")
-    }
-}
 
 // the failure leg's message fetch — hot code checks metal_command_buffer_failed (no alloc)
 [cold_path]
@@ -877,14 +861,18 @@ def decline(why : MetalDecodeDecline; missing : MetalNeed) {
     note_decline(g_decode_declines, "decode", "{why}", missing)
 }
 
-[cold_path]
+//! A batched step's decline is counted and never panics: the engine steps a blob model's rows one at a time through the
+//! single-row driver, which serves each row on the device or panics naming its own decline - no row reaches the CPU
+[cold_path, unused_argument(words)]
 def batch_decline(why : MetalDecodeDecline; words : string = "") {
-    note_decline(g_batch_declines, "batch decode", "{why}", words = words)
+    note_decline(g_batch_declines, "batch decode", "{why}", policy = true)
 }
 
 [cold_path]
 def batch_decline(why : MetalDecodeDecline; missing : MetalNeed) {
-    note_decline(g_batch_declines, "batch decode", "{why}", missing)
+    g_batch_declines.total++
+    g_batch_declines.by_reason["{why}"]++
+    record_needs(g_batch_declines.by_reason, missing)
 }
 
 //! (gpu decode steps served, declines to the CPU path) since load — diagnostics / tests.
@@ -1304,6 +1292,19 @@ def private region_upload_new(key : uint64; src : void?; bytes : uint64) : Metal
     residency_note(buf)
     g_regions[key] = RegionEntry(buf = buf, bytes = bytes)
     return buf
+}
+
+//! Every plain region cached at an address inside [`base`, `base` + `bytes`) dropped from the cache and retired (an unretained
+//! cb may still bind it; the next quiesce releases it): what a carrier whose planes the cache keyed calls before they go
+def retire_regions_in(base : void?; bytes : uint64) {
+    let lo = intptr(base)
+    var gone <- [for (k in keys(g_regions)); k; where k >= lo && k - lo < bytes]
+    g_region_retire |> reserve(length(g_region_retire) + length(gone))
+    for (k in gone) {
+        g_region_retire |> push(g_regions[k].buf)
+        g_regions |> erase(k)
+    }
+    delete gone
 }
 
 //! The cached region at `key` when it covers `bytes`, else null - a shorter entry at the same
@@ -1758,7 +1759,7 @@ var private g_mirror_refusal_said = false   //! the device-bound refusal is logg
 [cold_path]   // the refusal leg alone
 def private mirror_refusal_say(total, ceil_bytes : uint64) {
     g_mirror_refusal_said = true
-    to_log(LOG_WARNING, "dasLLAMA metal decode: a step's K/V mirror demand of {total >> 20ul} MiB passes the device's largest buffer ({ceil_bytes >> 20ul} MiB) - the step takes the CPU rails\n")
+    to_log(LOG_WARNING, "dasLLAMA metal decode: a step's K/V mirror demand of {total >> 20ul} MiB passes the device's largest buffer ({ceil_bytes >> 20ul} MiB) - the batched step declines, its rows step one at a time\n")
 }
 
 //! the one-row prepare's refusal with nothing left to evict: a batch step's pinned rows (the batch driver's `mirror_reserve`
@@ -1951,11 +1952,28 @@ def private mirror_install_kv_room {
     set_gpu_kv_room_hook(@@mirror_rows_within_ceiling)
 }
 
+//! A Metal-image model's session whose whole context's K/V slice passes the device's own largest buffer - the one bound the
+//! mirror arena has - refused at its creation, naming the rows the device holds: its decode would refuse mid-conversation
+[cold_path, arch(at="../ARCHITECTURE_GPU_PREFILL_WINDOW.md#kv-mirror-arena")]
+def private mirror_session_admit(model : Model; kdt, vdt : KVDtype) {
+    return if (!model.metal_blob || !metal_common_init())
+    mirror_layout_ensure(model)
+    let m & = unsafe(g_mirror_layout)
+    let flat = uint64(kv_row_bytes(kdt, m.flat_total) + kv_row_bytes(vdt, m.flat_total))
+    let ring = uint64(kv_row_bytes(kdt, m.ring_total) + kv_row_bytes(vdt, m.ring_total))
+    let bound = metal_max_buffer_length(g_dev)
+    let need = uint64(model.config.seq_len) * flat + ring
+    return if (need <= bound)
+    let rows = bound > ring ? (bound - ring) / max(flat, 1ul) : 0ul
+    panic("dasLLAMA metal: a session of {model.config.seq_len} rows of context needs {need >> 20ul} MiB of {kdt}/{vdt} K/V mirror, past the device's largest buffer ({bound >> 20ul} MiB) - the device holds {rows} rows of this model: cut the context (config.seq_len) to at most that")
+}
+
 [init]
 def private mirror_orphan_register {
     register_kv_release_listener(@@mirror_orphan)
     register_gpu_home_shared(@@mirror_install_kv_room)
     mirror_install_kv_room()
+    register_session_admit(@@mirror_session_admit)
     register_reload_prep(@@mirror_sigs_drop_all)
     register_reload_prep(@@mirror_ring_slack_reset)
     g_mirror_adopt = g_env_metal.mirror_adopt
@@ -3416,7 +3434,7 @@ def metal_common_init : bool {
     }
     g_dev = metal_create_system_default_device()
     if (g_dev == null) {
-        to_log(LOG_WARNING, "dasLLAMA metal decode: no Metal device - decode stays on the CPU\n")
+        to_log(LOG_WARNING, "dasLLAMA metal decode: no Metal device - a Metal image's decode fails by name, a CPU image decodes on the CPU\n")
         g_failed = true
         return false
     }
@@ -3429,9 +3447,8 @@ def metal_common_init : bool {
     return true
 }
 
-// ===== the weights-epoch drop =====
-// g_regions keys by host address; a model reload makes those keys lie (see weights_epoch).
-// The bump PUSHES the drop here via the registered listener — drivers never participate.
+// ===== the weights drop =====
+// g_regions keys by host address: a backing let go makes the keys inside it lie, and its release PUSHES the drop here.
 var private g_reload_preps : array<function<void>>
 
 //! A driver's extra reload reaction (decode retires its speculative pre-step); runs BEFORE the
@@ -3466,11 +3483,36 @@ def private metal_install_dn_room {
 [init]
 def private metal_weights_listener_register {
     register_weights_epoch_listener(@@metal_weights_drop)
+    register_weights_release_listener(@@metal_weights_released)
     register_gpu_home_shared(@@metal_install_dn_room)
     metal_install_dn_room()
 }
 
-[cold_path]   // fires only at load/map boundaries (bump_weights_epoch)
+//! whether a cached region - a plain one or a concat's piece - reads a byte of [lo, hi)
+def private regions_touch(lo, hi : uint64) : bool {
+    for (k, e in keys(g_regions), values(g_regions)) {
+        return true if (k < hi && k + e.bytes > lo)
+    }
+    for (e in values(g_regions_cat3)) {
+        for (i in range(4)) {
+            let p = e.pieces[i * 2]
+            let b = e.pieces[i * 2 + 1]
+            return true if (b > 0ul && p < hi && p + b > lo)
+        }
+    }
+    return false
+}
+
+//! a backing let go: the drop runs where a cached region reads it, and a backing no region reads leaves every device cache
+[cold_path]
+def private metal_weights_released(base : void?; bytes : uint64) {
+    let lo = intptr(base)
+    if (regions_touch(lo, lo + bytes)) {
+        metal_weights_drop()
+    }
+}
+
+[cold_path]   // fires at a release a cached region reads, or a global drop (bump_weights_epoch)
 def private metal_weights_drop {
     for (f in g_reload_preps) {
         invoke(f)
@@ -3568,7 +3610,7 @@ var g_prefill_declines : DeclineCounter
 
 [cold_path]
 def decline(why : MetalPrefillDecline; words : string = "") {
-    note_decline(g_prefill_declines, "prefill", "{why}", policy = why == MetalPrefillDecline.npos_window, words = words)
+    note_decline(g_prefill_declines, "prefill", "{why}", words = words)
 }
 
 [cold_path]

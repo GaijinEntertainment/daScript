@@ -14,31 +14,13 @@ require metal/das_metal_boost
 require dasllama/dasllama_env        // the dump knob
 require dasllama/dasllama_gpu_tier   // kernel_dump_save
 
-// The Metal GPU prefill-GEMM backend (Phase-5 dasMetal offload experiment): a BATCH-ONLY donor —
-// decode GEMV is bandwidth-bound on the same unified memory and stays CPU. Registered at [init]
-// with priority -1 so it never wins auto/load-select; it activates only through
-// select_batch_backend("metal") (env rail: DASLLAMA_PIN_BATCH_BACKEND). The donor rules of
-// apply_batch_override make the full recipe:
-//   DASLLAMA_PIN_BACKEND=arm64-sdot   (row-major weights — a repack backend's layout is unreadable here)
-//   DASLLAMA_WSCALE_F16=0             (keep the f32 scale plane — the override swaps only the f32 batch slot)
-//   DASLLAMA_PIN_BATCH_BACKEND=metal
-//
-// Two kernels, both 128 threads (4 simdgroups) per threadgroup, picked per shape by the driver
-// (bench_metal_gemm_kernels.das is the lab that tuned them): a 32x32-C-block kernel for small
-// grids and a 64x64 one (halves both device re-read directions, 16 macs per 8 tile loads) that
-// wins ~1.6x on every big shape but starves below ~128 threadgroups. Per 32-k step each kernel
-// dequantizes Q8 activation/weight blocks into f16 threadgroup tiles with RUN-STAGING (one
-// thread = one 16-element contiguous run = one scale load + four byte4 device loads — the
-// staging knockout showed per-element scale reloads were 55% of kernel time), barriers, and
-// runs 8x8 simdgroup tiles via the MIXED mac (f32 accumulators, f16 operands). Dequant-to-half
-// sets the tolerance envelope: int8 quants are exact in half, the folded scale product
-// rounds — pinned runs compare against CPU within relative tolerance, not bit-exact.
-//
-// The host driver is self-contained: weight regions upload lazily ON FIRST USE, keyed by the
-// region's base address (weights are stable owned arrays after load; the GPU copy doubles their
-// unified-memory footprint — an experiment cost, recorded in the masterplan). Activations and
-// outputs ride pooled shared-memory buffers, padded to 32-row multiples (the kernel has no edge
-// masking — pad activations are zeroed, pad output rows are never read back).
+// The Metal Q8 GEMM kernels: y[ntok x d] = X[ntok x n] . W[d x n]^T over Q8 blocks with f32 scales. Two kernels, both 128
+// threads (4 simdgroups) per threadgroup: a 32x32-C-block kernel for small grids and a 64x64 one that wins ~1.6x on every
+// big shape but starves below ~128 threadgroups (`gemm_use64`). Per 32-k step each kernel dequantizes Q8 activation and
+// weight blocks into f16 threadgroup tiles with run-staging, barriers, and runs 8x8 simdgroup tiles via the mixed mac
+// (f32 accumulators, f16 operands): pinned runs compare against the CPU within relative tolerance, not bit-exact.
+// No model serves through them: the fixture entry uploads a test's or a lab's planes for one call (the kernel labs read
+// the MSL text directly), and the module's [init] registers the Metal home's device witness.
 
 class MetalQ8Gemm {
     @ssbo @binding = 0 wq : array<byte4>    // W [d x n] row-major Q8 quants (byte4 view — 4-wide loads)
@@ -221,44 +203,10 @@ var private g_queue : MetalCommandQueue?
 var private g_pso : MetalComputePipeline?
 var private g_pso64 : MetalComputePipeline?
 var private g_failed = false
-var private g_wbufs : table<uint64; MetalBuffer?>   // intptr(region base) -> lazily uploaded weights
-var private g_sbufs : table<uint64; MetalBuffer?>   // intptr(region base) -> lazily uploaded scales
-var private g_pool : MetalBufferPool
-var private g_min_ntok = 32l
-var private g_dispatches = 0l
-var private g_fallbacks = 0l
 
-//! Batches below this token count delegate to the CPU portable batch kernel (GPU submit
-//! overhead outweighs the work). Set 1 to force every pinned batch onto the GPU (tests).
-def public set_metal_gemm_min_ntok(v : int64) {
-    g_min_ntok = v
-}
-
-//! (gpu dispatches, cpu fallbacks) since load — diagnostics / tests.
-def public metal_gemm_stats() : tuple<dispatches : int64; fallbacks : int64> => (dispatches = g_dispatches, fallbacks = g_fallbacks)
-
-//! Release every GPU object the driver holds (weight caches, pools, pipeline, queue, device) —
-//! the tests' leak-gate rail. The next pinned dispatch re-initializes lazily.
+//! Release every GPU object the driver holds (pipelines, queue, device) - the tests' leak-gate rail. The next fixture call
+//! re-initializes lazily.
 def public metal_gemm_shutdown {
-    for (buf in values(g_wbufs)) {
-        if (buf != null) {
-            metal_release(buf)
-        }
-        buf = null
-    }
-    unsafe {
-        delete g_wbufs
-    }
-    for (buf in values(g_sbufs)) {
-        if (buf != null) {
-            metal_release(buf)
-        }
-        buf = null
-    }
-    unsafe {
-        delete g_sbufs
-    }
-    pool_drain(g_pool)
     if (g_pso != null) {
         metal_release(g_pso)
         g_pso = null
@@ -294,7 +242,6 @@ def private metal_gemm_init : bool {
     }
     g_dev = metal_create_system_default_device()
     if (g_dev == null) {
-        to_log(LOG_WARNING, "dasLLAMA metal: no Metal device - batch pin falls back to the portable CPU kernel\n")
         g_failed = true
         return false
     }
@@ -319,99 +266,67 @@ def private metal_gemm_init : bool {
         g_failed = true
         return false
     }
-    to_log(LOG_INFO, "dasLLAMA metal: GEMM offload live on {metal_device_name(g_dev)}\n")
     return true
 }
 
-// lazily upload one stable weight/scale region, keyed by its base address (post-load weight
-// arrays never move; the reinterpret is address math only — nothing writes through it)
-def private upload_region(var tab : table<uint64; MetalBuffer?>; src : void?; bytes : uint64) : MetalBuffer? {
-    let key = intptr(src)
-    if (key_exists(tab, key)) {
-        return tab[key]
-    }
-    var buf = metal_new_buffer(g_dev, bytes)
-    unsafe(memcpy(metal_buffer_contents(buf), src, bytes))
-    tab[key] = buf
-    return buf
-}
-
-// one pooled 4-byte uniform buffer holding a uint
-def private uniform_u32(v : uint) : MetalBuffer? {
-    var buf = pool_acquire(g_pool, g_dev, 4ul)
-    var p = unsafe(reinterpret<uint?>(metal_buffer_contents(buf)))
-    unsafe(p[0]) = v
-    return buf
-}
-
-//! The batch slot (MatmulQ8Q8BatchFn): y[ntok x d] = X[ntok x n] . W[d x n]^T on the GPU.
-//! Small/odd shapes delegate to the portable CPU batch kernel; any GPU-side init failure
-//! degrades to the same fallback (logged once).
-def metal_q8q8_batch(var yp : float?; wp : int8 const?; sp : float const?; xqp : int8 const?; xsp : float const?; n, d, ntok : int64) {
-    if (ntok < g_min_ntok || (n % 32l) != 0l || (d % 32l) != 0l || !metal_gemm_init()) {
-        g_fallbacks++
-        let cpu = kernel_backend_batch_fn("portable")
-        invoke(cpu, yp, wp, sp, xqp, xsp, n, d, ntok)
-        return
-    }
-    let nb = n / 32l
-    let mp = ((ntok + 63l) / 64l) * 64l     // kernels have no edge masking — pad M to 64 rows
-    var wbuf = upload_region(g_wbufs, unsafe(reinterpret<void?>(wp)), uint64(d * n))
-    var sbuf = upload_region(g_sbufs, unsafe(reinterpret<void?>(sp)), uint64(d * nb * 4l))
-    var xqbuf = pool_acquire(g_pool, g_dev, uint64(mp * n))
-    var xsbuf = pool_acquire(g_pool, g_dev, uint64(mp * nb * 4l))
-    var ybuf = pool_acquire(g_pool, g_dev, uint64(mp * d * 4l))
+//! a buffer of `cap` bytes holding `bytes` from `src`, the rest zero (the kernels have no edge masking)
+def private upload(src : void?; bytes, cap : uint64) : MetalBuffer? {
+    var buf = metal_new_buffer(g_dev, cap)
     unsafe {
-        var pq = reinterpret<uint8?>(metal_buffer_contents(xqbuf))
-        memcpy(reinterpret<void?>(pq), reinterpret<void?>(xqp), ntok * n)
-        memset8(reinterpret<void?>(pq + ntok * n), 0u8, int((mp - ntok) * n))
-        var ps = reinterpret<uint8?>(metal_buffer_contents(xsbuf))
-        memcpy(reinterpret<void?>(ps), reinterpret<void?>(xsp), ntok * nb * 4l)
-        memset8(reinterpret<void?>(ps + ntok * nb * 4l), 0u8, int((mp - ntok) * nb * 4l))
+        memset8(metal_buffer_contents(buf), 0u8, int(cap))
+        memcpy(metal_buffer_contents(buf), src, bytes)
     }
-    var kdimbuf = uniform_u32(uint(n))
-    var ndimbuf = uniform_u32(uint(d))
+    return buf
+}
+
+//! The kernels' fixture entry: `y`[ntok x d] = X[ntok x n] . W[d x n]^T on the device, every operand uploaded for this
+//! call and released after it. Answers "" where it ran, else the reason: a shape off the 32-wide tiles, no device or no
+//! pipelines, a failed dispatch
+def public metal_q8_gemm_fixture(var y : array<float>; var wq : array<int8>; var ws : array<float>; var xq : array<int8>;
+                                 var xs : array<float>; n, d, ntok : int64) : string {
+    return "the GEMM is {d} x {n}, off the 32-wide tiles" if ((n % 32l) != 0l || (d % 32l) != 0l)
+    return "no Metal device, or its pipelines did not build" if (!metal_gemm_init())
+    let nb = n / 32l
+    let mp = ((ntok + 63l) / 64l) * 64l
+    var kd = uint(n)
+    var nd = uint(d)
+    var bufs <- [upload(unsafe(addr<void?>(wq[0])), uint64(d * n), uint64(d * n)),
+        upload(unsafe(addr<void?>(ws[0])), uint64(d * nb * 4l), uint64(d * nb * 4l)),
+        upload(unsafe(addr<void?>(xq[0])), uint64(ntok * n), uint64(mp * n)),
+        upload(unsafe(addr<void?>(xs[0])), uint64(ntok * nb * 4l), uint64(mp * nb * 4l)),
+        upload(null, 0ul, uint64(mp * d * 4l)),
+        upload(unsafe(addr<void?>(kd)), 4ul, 4ul),
+        upload(unsafe(addr<void?>(nd)), 4ul, 4ul)]
     var err : string
     let use64 = gemm_use64(mp, d)
     let groups = uint(use64 ? (mp / 64l) * (d / 64l) : (mp / 32l) * (d / 32l))
     let ran = with_compute_encoder(g_queue, err) $(enc : MetalComputeEncoder?) {
         metal_set_pipeline(enc, use64 ? g_pso64 : g_pso)
         metal_set_threadgroup_memory_length(enc, use64 ? metal_q8_gemm64_msl_tgmem : metal_q8_gemm_msl_tgmem, 0)
-        metal_set_buffer(enc, wbuf, 0ul, 0)
-        metal_set_buffer(enc, sbuf, 0ul, 1)
-        metal_set_buffer(enc, xqbuf, 0ul, 2)
-        metal_set_buffer(enc, xsbuf, 0ul, 3)
-        metal_set_buffer(enc, ybuf, 0ul, 4)
-        metal_set_buffer(enc, kdimbuf, 0ul, 5)
-        metal_set_buffer(enc, ndimbuf, 0ul, 6)
+        for (b, i in bufs, count()) {
+            metal_set_buffer(enc, b, 0ul, i)
+        }
         metal_dispatch_threadgroups(enc, uint3(groups, 1u, 1u), uint3(128u, 1u, 1u))
     }
     if (ran) {
+        y |> resize(ntok * d)
         unsafe {
-            memcpy(reinterpret<void?>(yp), metal_buffer_contents(ybuf), ntok * d * 4l)
+            memcpy(addr<void?>(y[0]), metal_buffer_contents(bufs[4]), uint64(ntok * d * 4l))
         }
-        g_dispatches++
-    } else {
-        to_log(LOG_ERROR, "dasLLAMA metal: dispatch failed ({err}) - falling back to the portable CPU kernel\n")
-        g_fallbacks++
-        let cpu = kernel_backend_batch_fn("portable")
-        invoke(cpu, yp, wp, sp, xqp, xsp, n, d, ntok)
     }
-    pool_release(g_pool, xqbuf, uint64(mp * n))
-    pool_release(g_pool, xsbuf, uint64(mp * nb * 4l))
-    pool_release(g_pool, ybuf, uint64(mp * d * 4l))
-    pool_release(g_pool, kdimbuf, 4ul)
-    pool_release(g_pool, ndimbuf, 4ul)
+    for (b in bufs) {
+        metal_release(b)
+    }
+    unsafe {
+        delete bufs   //! the handled buffers were released above: the delete frees the array alone
+    }
+    return ran ? "" : "the dispatch failed ({err})"
 }
 
-// ===== registration =====
-
-def private metal_backend_available : bool {
+//! the Metal home's device witness: a system default device exists on this box
+def private metal_device_probe : bool {
     if (g_pso != null) {
         return true
-    }
-    if (g_failed) {
-        return false
     }
     let dev = metal_create_system_default_device()
     if (dev == null) {
@@ -421,21 +336,7 @@ def private metal_backend_available : bool {
     return true
 }
 
-[unused_argument(yp, wp, sp, xqp, xsp, n, d)]
-def private metal_no_gemv(var yp : float?; wp : int8 const?; sp : float const?; xqp : int8 const?; xsp : float const?; n, d : int64) {
-    panic("dasLLAMA metal backend is batch-only - pin it via DASLLAMA_PIN_BATCH_BACKEND=metal, never as the whole backend")
-}
-
-[unused_argument(y0p, y1p, y2p, wp, sp, woff0, woff1, woff2, xqp, xsp, n, d0, d1, d2)]
-def private metal_no_group3(var y0p : float?; var y1p : float?; var y2p : float?; wp : int8 const?; sp : float const?; woff0, woff1, woff2 : int64; xqp : int8 const?; xsp : float const?; n, d0, d1, d2 : int64) {
-    panic("dasLLAMA metal backend is batch-only - pin it via DASLLAMA_PIN_BATCH_BACKEND=metal, never as the whole backend")
-}
-
 [init]
-def dasllama_metal_gemm_register() {
-    // priority -1: never wins auto- or load-select (even registering first); reachable only by
-    // name — select_batch_backend("metal") — with the device probe as the availability witness
-    register_kernel_backend(KernelBackend(name = "metal", mm = @@metal_no_gemv, batch = @@metal_q8q8_batch,
-        group3 = @@metal_no_group3, repack = @@repack_q8q8_identity,
-        needs_repack = false, batch_only = true, priority = -1, available = @@metal_backend_available))
+def private dasllama_metal_gemm_register {
+    register_metal_device_witness(@@metal_device_probe)
 }

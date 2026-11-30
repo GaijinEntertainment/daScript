@@ -53,30 +53,24 @@ enum MetalDecodeDecline {
 // cells. Conformer families never decline — no seam; their evidence is frozen counters.
 enum MetalTowerDecline {
     none                // supported — the tower encode runs on the GPU
-    knob                // DASLLAMA_METAL_TOWER=0 — the A/B rail
     quant_mode          // a q8-loaded tower: the f32/bf16 lane only (the q8 tower lane is its own slice)
     flavor              // the model is not the Metal-flavored image: each backend serves its own (`#tower-dev-block`)
     shape               // a dim violating the GEMM grids (m%32 / ndim%64 / kdim%32) or a misaligned plane offset
     device              // metal init failed (no device / PSO build failure)
     gpu_error           // dispatch failed at execution time
-    memory              // a pinned scratch buffer the encode needs came back null: the tower stays on the CPU chain
+    memory              // a pinned scratch buffer the encode needs came back null
 }
 
 // The whisper ASR-decoder driver's decline set — FIRST failing clause, .none = supported,
 // names asserted as strings by the gates. Q8-NATIVE: an f32-forced decoder declines.
-// knob/small/step_knob are POLICY (no panic, outside the declines sum); the rest honor required.
+// every decline honors required.
 enum MetalWdecDecline {
     none                // supported — the decoder-side work runs on the GPU
-    knob                // DASLLAMA_METAL_WDEC=0 — the A/B rail (policy: never panics)
-    small               // the decode STEP only: the image's step baked onto the CPU (a narrow decoder under
-                        // DASLLAMA_METAL_WDEC_SMALL_CPU; policy - cross-KV serves)
-    step_knob           // the decode STEP only: DASLLAMA_METAL_WDEC_STEP=0 (policy; cross-KV
-                        // serves — the note is what separates "off by config" from "broken")
     quant_mode          // an f32-loaded decoder: the q8 lane only (f32 is the CPU oracle rail)
     shape               // a dim violating the GEMM grids or a misaligned plane offset
     device              // metal init failed (no device / PSO build failure)
     gpu_error           // dispatch failed at execution time
-    flavor              // the model is not the Metal-flavored image: each backend serves its own (policy)
+    flavor              // the model is not the Metal-flavored image: each backend serves its own
 }
 
 // why a prefill declined to the CPU path — the FIRST failing gate clause (the decode enum's
@@ -85,7 +79,6 @@ enum MetalPrefillDecline {
     none                // supported — the prefill runs on the GPU
     start_pos           // RETIRED (M2.5): a continuation chunk gathers the session's existing
                         // rows into the K/V panels and shifts the causal diagonal by start_pos
-    npos_window         // npos below g_min_npos or above g_max_npos
     quant_mode          // weights not loaded under QuantMode.q8
     kquant_native       // per-tensor K-quant planes: not readable as qblob offsets (kernels = W4)
     wscale_f16          // f16 scale plane (the load DEFAULT) — GPU prefill needs the s16 path (W2)
@@ -100,8 +93,6 @@ enum MetalPrefillDecline {
     shape               // head/dim alignment outside the kernel grids
     layers              // per-layer non-uniformity (kv_dim/head_size/hidden/sliding/missing wv)
     rope_rows           // the window's rope table not built
-    non_causal_span     // the A/B decline only (DASLLAMA_METAL_SPAN=0): the trio takes the
-                        // uniform bound as AttnArgs.uend, so a span serves by default
     device              // metal_prefill_init failed (no device / PSO build failure)
     gpu_error           // dispatch failed at execution time
     planar              // weights not in the blob-image form (the drivers are blob-only)
@@ -205,36 +196,52 @@ def emb_table_gather_fmt(f : KqFmt) : bool => kq_fmt_gpu_supported(f)
 //! the format's own block grid (the table's base and its row of layers x ple each whole blocks of the format)
 def metal_ple_dev_ok(t : Model) : bool => has_ple(t.config) && empty(metal_ple_pre_unserved(t))
 
+//! the token table's rows reach the device gather: the q8 linear copy, a K-quant plane in a format the gather has a stamp for,
+//! or the fp32 table
+def emb_table_dev_gathered(t : Model) : bool => t.emb_q8 || (emb_kq(t) ? emb_kq_gather_fmt(t.emb_fmt) : t.tok_emb_off >= 0l)
+
 //! why the device does not serve the E-series pre-step for this model, named by site, `KqFmt` member and shape; "" when it does
-//! or the model has no PLE. A planar load or a trimmed image serves no Metal step at all; every other shape the gather reads
-//! on its block grid, the finish walks any ple width and the projection any model dim
+//! or the model has no PLE. A planar load or a trimmed image serves no Metal step at all; past them, `metal_ple_shape_unserved`
 def metal_ple_pre_unserved(t : Model) : string {
     return "" if (!has_ple(t.config))
     let site = kq_site_words("per_layer_token_embd")
     return "the {site} is not blob-streamed" if (!t.metal_blob)
     return "the {site}'s planes are trimmed" if (t.planes_trimmed)
+    return metal_ple_shape_unserved(t)
+}
+
+//! the pre-step's shape refusal, asked at the mint's sizing: a table the gather reads on its block grid and a token row the
+//! decode gathers on the device (the pre-step reads the token's id there); the finish walks any ple width, the projection any dim
+def metal_ple_shape_unserved(t : Model) : string {
+    return "" if (!has_ple(t.config))
+    let site = kq_site_words("per_layer_token_embd")
     return "the {site} plane is {t.ple_emb_fmt}, a format the gather family does not read" if (!emb_table_gather_fmt(t.ple_emb_fmt))
     let all = t.config.n_layers * t.config.n_embd_per_layer
     let unit = t.ple_emb_fmt == KqFmt.q8 ? kq_unit(t.ple_emb_fmt) : kq_group_elems(t.ple_emb_fmt)
     if (t.ple_emb_fmt != KqFmt.q8 && (all % unit != 0l || t.ple_emb_off % unit != 0l)) {
         return "the {site} plane ({t.ple_emb_fmt}) binds off its {unit}-element scale groups: {all} elements a row at offset {t.ple_emb_off}"
     }
+    if (!emb_table_dev_gathered(t)) {
+        return "the token table ({t.emb_fmt}) has no device gather, and the decode's pre-step reads the token's row on the device"
+    }
     return ""
 }
 
-var private g_ple_decline_said : string   //! the last pre-step decline logged: a decline repeats every step, the line once
+//! The Metal mode's enforcement: a capability decline is a hard failure, never a CPU run of the bulk. Policy declines - an
+//! A/B knob asking the CPU arm, a measured CPU-faster arm - never reach it.
+def require_or_panic(kind : string; why : string) {
+    if (get_metal_mode() == MetalMode.required) {
+        panic("dasLLAMA: metal mode `required`, but {kind} declined: {why} (the GPU cannot serve this call)")
+    }
+}
 
-//! the pre-step's device verdict for the Metal `kind` driver about to serve this model: `metal_ple_dev_ok`, with a CPU verdict's
-//! reason logged once while the same one repeats, so the fallback never runs unnamed
+//! the pre-step's device verdict for the Metal `kind` driver about to serve this model: `metal_ple_dev_ok`; under the Metal
+//! mode a model it does not serve panics naming why (`require_or_panic`) - no CPU pre-step stands in
 [cold_path]
 def metal_ple_dev_said(kind : string; t : Model) : bool {
     let why = metal_ple_pre_unserved(t)
     return has_ple(t.config) if (empty(why))
-    let line = "dasLLAMA metal {kind}: the E-series pre-step declined - {why}; the CPU serves the pre-step"
-    if (line != g_ple_decline_said) {
-        g_ple_decline_said = line
-        to_log(LOG_WARNING, "{line}\n")
-    }
+    require_or_panic("the {kind} E-series pre-step", why)
     return false
 }
 
@@ -693,18 +700,42 @@ def decode_shape_decline(t : Model; needs_ok : MetalNeed; allow_moe : bool = fal
     return MetalDecodeDecline.none
 }
 
-// mint-time servability (register_metal_servable): shape/graph/feature gates only — the planar
-// check is a RUNTIME gate. A tied classifier read off the fp32 table alone declines: the blob drivers
-// force GPU logits and have no fp32-table GEMV (a Metal-mode load keeps a q8 copy of a table no KqFmt carries).
-def private metal_model_servable_impl(t : Model) : bool {
-    if (cls_tied_f32(t)) {
-        return false
+//! The words of the mint-time decline `why` on `t`: the plane, block set, feature bit or width that refuses it
+[cold_path]
+def private metal_shape_words(t : Model; why : MetalDecodeDecline) : string {
+    let c = t.config
+    if (why == MetalDecodeDecline.quant_mode) {
+        return "the weights are loaded under QuantMode.{t.quant}; the Metal drivers serve the q8 load"
+    } elif (why == MetalDecodeDecline.kquant_native) {
+        return kq_load_gpu_unserved(t)
+    } elif (why == MetalDecodeDecline.graph) {
+        return ("the block set (standard attention {t.blocks.attn_is_std}, dense FFN {t.blocks.ffn_is_dense}, " +
+            "hyper-connections {c.hyper_conn}, deltanet {c.hybrid_deltanet}, MoE {c.moe}) is past the Metal kernels")
+    } elif (why == MetalDecodeDecline.rope_mode) {
+        return "the rope tables are off"
+    } elif (why == MetalDecodeDecline.feature) {
+        return "the graph needs {metal_missing_needs(t, DECODE_NEEDS_OK)}, which no Metal kernel implements"
+    } elif (why == MetalDecodeDecline.layers) {
+        return ("the layers differ past what the drivers bind (a third FFN width, a second width on a MoE or NextN model, " +
+            "or a KV-shared layer the Q-only arm does not take)")
+    } elif (why == MetalDecodeDecline.shape) {
+        return ("a width off the 32-wide kernel grids (dim {c.dim}, FFN {layer_hidden(t, 0l)}, head {layer_head_size(c, 0l)}, " +
+            "KV dim {layer_kv_dim(c, 0l)}, a head past 512) or a sliding window of {c.sliding_window} under 128")
     }
-    return decode_shape_decline(t, DECODE_NEEDS_OK, true, true, true, mint_time = true, allow_hc = true) == MetalDecodeDecline.none
+    return "{why}"
+}
+
+//! Mint-time servability (register_metal_servable): "" where the shape/graph/feature gates pass, else the refusal named -
+//! the planar check is a RUNTIME gate.
+def private metal_model_unserved_impl(t : Model) : string {
+    let why = decode_shape_decline(t, DECODE_NEEDS_OK, true, true, true, mint_time = true, allow_hc = true)
+    return "{why}: {metal_shape_words(t, why)}" if (why != MetalDecodeDecline.none)
+    let ple = metal_ple_shape_unserved(t)
+    return empty(ple) ? "" : "the E-series pre-step: {ple}"
 }
 
 [init]
 def private register_shape_gates {
-    // pure model shape, registered on EVERY build — a non-Apple converter can bake the metal flavor
-    register_metal_servable(@@metal_model_servable_impl)
+    //! pure model shape, registered on EVERY build - a non-Apple converter can bake the metal flavor
+    register_metal_servable(@@metal_model_unserved_impl)
 }
