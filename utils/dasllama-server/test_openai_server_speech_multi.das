@@ -246,7 +246,7 @@ def test_asr_alone_serves_on_the_engine_backend(t : T?) {
         t |> skip("no Metal driver in this build: the device half needs one")
         return
     }
-    t |> equal(asr_alone_decoder(t, TEST_PORT + 6, MetalMode.when_available), "metal")
+    t |> equal(asr_alone_decoder(t, TEST_PORT + 6, MetalMode.required), "metal")
 }
 
 //! An ASR model that cannot load fails the boot with the loader's reason: the speech thread reports it to the engine,

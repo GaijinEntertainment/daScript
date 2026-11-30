@@ -207,7 +207,7 @@ def test_transcribe(t : T?) {
     }
 }
 
-[test(description = "speak writes a speech-length WAV into a new directory, plays it under --play, and serves an unknown lane spelling with a warning", timeout = 1200)]
+[test(description = "speak writes a speech-length WAV into a new directory and plays it under --play", timeout = 1200)]
 def test_speak(t : T?) {
     t |> run("speak: kitten-nano writes a WAV of speech length, into a directory that did not exist") @(t : T?) {
         return if (model_missing(t, model(KITTEN)))
@@ -231,14 +231,6 @@ def test_speak(t : T?) {
         let plain = run_cli(["speak", "--tts", model(KITTEN), "-o", out, "Not played."])
         return if (!pass_cell(t, plain, "speak"))
         t |> success(find(plain.out, "dasllama-cli: played ") < 0, "without --play nothing plays")
-        remove(out)
-    }
-    t |> run("speak: an unknown lane spelling still speaks (warned, served with no pin)") @(t : T?) {
-        return if (model_missing(t, model(KITTEN)))
-        let out = scratch("lane.wav")
-        let r = run_cli(["speak", "--tts", model(KITTEN), "--tts-lane", "q3", "-o", out, "Lane."])
-        return if (!pass_cell(t, r, "speak lane"))
-        t |> success(fexist(out), "the WAV landed")
         remove(out)
     }
 }
@@ -380,7 +372,7 @@ def test_bench(t : T?) {
 
 // ===== before any model loads: refusals and the exit codes, no model gate =====
 
-[test(description = "a bad command exits 2 with the usage, and a missing prompt, config or format exits 1 with the reason", timeout = 1200)]
+[test(description = "a bad command exits 2 with the usage, and a missing prompt, config, format or an unknown serving spelling exits 1 with the reason", timeout = 1200)]
 def test_preload(t : T?) {
     t |> run("a bad command exits 2 with the usage; a missing prompt, config or format exits 1 with the reason") @(t : T?) {
         let bad = run_cli(["frobnicate"])
@@ -400,7 +392,14 @@ def test_preload(t : T?) {
             (args = ["complete", "-m", "x.gguf", "--file", "/no/such.txt"], wants = "could not read"),
             (args = ["complete", "-m", "no-such-model.gguf", "hi"], wants = "no-such-model.gguf"),
             (args = ["speak", "--tts", "no-such-tts.gguf", "hi"], wants = "TTS model not found"),
-            (args = ["transcribe", "--asr", "no-such-asr.bin", JFK_PATH], wants = "ASR model not found")
+            (args = ["transcribe", "--asr", "no-such-asr.bin", JFK_PATH], wants = "ASR model not found"),
+            (args = ["complete", "-m", "x.gguf", "--quant", "q3_x", "hi"], wants = "unknown --quant 'q3_x' (valid: fp32"),
+            (args = ["complete", "-m", "x.gguf", "--kv-dtype", "q2", "hi"], wants = "unknown --kv-dtype 'q2' (valid: auto"),
+            (args = ["complete", "-m", "x.gguf", "--metal", "fast", "hi"], wants = "unknown --metal 'fast' (valid: off"),
+            (args = ["complete", "-m", "x.gguf", "--gpu", "vulcan", "hi"], wants = "unknown --gpu 'vulcan' (valid: auto"),
+            (args = ["speak", "--tts", "x.gguf", "--tts-lane", "q3", "hi"], wants = "unknown --tts-lane 'q3' (valid: default"),
+            (args = ["complete", "-m", "no-such-model.gguf", "--quant", "q6_k", "--kv-dtype", "tq4", "--metal", "off", "--gpu", "off", "hi"],
+             wants = "no-such-model.gguf")
         ]
         for (c in cases) {
             let r = run_cli(c.args)
@@ -560,7 +559,7 @@ def test_translate_loop(t : T?) {
         t |> success(find(to_lower(r.out), "pharmacy") >= 0, "the sentence translates")
         t |> success(find(to_lower(r.out), "thank") < 0, "nothing after /exit translates")
         t |> success(find(r.out, "translated in") < 0, "--quiet drops the timing")
-        let timed = run_cli(["translate", model(BERGAMOT_RUEN), "--script", script, "--exact"])
+        let timed = run_cli(["translate", model(BERGAMOT_RUEN), "--script", script, "--exact", "--gpu", "off"])
         return if (!pass_cell(t, timed, "translate --exact"))
         t |> success(find(timed.out, "translated in") >= 0, "the timing without --quiet")
         t |> success(find(to_lower(timed.out), "pharmacy") >= 0, "the f32 lane translates too")

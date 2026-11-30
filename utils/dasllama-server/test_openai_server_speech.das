@@ -262,9 +262,9 @@ def test_tts_lane_normalizes_at_config_time(t : T?) {
         configure_tts(BOGUS_TTS_PATH, "Q8")
         t |> equal(server_tts_lane(), "q8", "the spelling is case-insensitive, like every other enum-ish key")
     }
-    t |> run("an unknown lane is refused and the default stands") @(t : T?) {
-        configure_tts(BOGUS_TTS_PATH, "int4")
-        t |> equal(server_tts_lane(), "default", "an unserved lane must not reach the worker")
+    t |> run("an unknown lane is refused naming the lanes, never served as the default") @(t : T?) {
+        let refusal = tts_lane_refusal("int4")
+        t |> success(find(refusal, "'int4'") >= 0 && find(refusal, TTS_LANE_SPELLINGS) >= 0, refusal)
         configure_tts("")
     }
     t |> run("the default lane leaves a Pocket file's own quants serving, where q8 and f32 pin them away") @(t : T?) {

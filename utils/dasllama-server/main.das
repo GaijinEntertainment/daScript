@@ -64,32 +64,20 @@ struct ServerArgs {
     host : string
 
     @clarg_short = "q"
-    @clarg_doc = "Weight serving mode: fp32 | q8 (default); file-format spellings q8_0 | q4_0 | q4_k | q5_k | q6_k | mxfp4 | f16 | bf16 select q8, where those planes serve natively; q4 = legacy requant tier"
+    @clarg_doc = "Weight serving mode: fp32 | q8 (default); file-format spellings q8_0 | q4_0 | q4_k | q5_k | q6_k | mxfp4 | f16 | bf16 select q8, where those planes serve natively; fp32 = the exactness instrument: CPU home, weights widened at each load, no image"
     quant : string
 
     @clarg_doc = "KV cache codec: auto | f32 | f16 | q8_0 | tq4 (rotated 4-bit; needs pow2 head_size) (default auto: f16, or q8_0 on a CPU with no hardware half-float convert); under --gpu vulkan the whole-model driver holds its cache in the same codec for f16, q8_0 and tq4"
     kv_dtype : string
 
-    @clarg_doc = "Metal (GPU) serving mode: off | auto | required (default off). auto = GPU when a path's gates pass, CPU fallback otherwise; required = a call the GPU cannot serve is a hard failure"
+    @clarg_doc = "Metal (GPU) serving mode: off | required (default off). required = the Metal home serves: a model it cannot take fails the load, a call it cannot serve is a hard failure"
     metal : string
 
     @clarg_doc = "GPU backend: auto (default: metal, else the home DASLLAMA_CUDA spells, else vulkan when a Vulkan device answers, else cuda when the CUDA home answers, else CPU) | off | metal | metal-required | vulkan | cuda. vulkan and cuda name the discrete home: the whole-model driver serves a model that fits the card whole from the GPU, every stream's cache with it; the control page's model card says what a slot got (a set --metal flag keeps the legacy env-driven path)"
     gpu : string
 
-    @clarg_doc = "vulkan: resident MoE expert-stack layers K, offloaded from the end (default auto under --gpu vulkan)"
-    gpu_layers : int
-
     @clarg_doc = "vulkan: streamed prefill MoE layers below the resident set (default auto under --gpu vulkan)"
     gpu_stream : int
-
-    @clarg_doc = "vulkan: deltanet (recurrent) layers through the device chain (default on under --gpu vulkan)"
-    gpu_dn : bool
-
-    @clarg_doc = "vulkan: full-attention layers through the device chain (default on under --gpu vulkan)"
-    gpu_attn : bool
-
-    @clarg_doc = "vulkan: dense attention-side planes resident (default off)"
-    gpu_dense : bool
 
     @clarg_doc = "vulkan: resident-weight VRAM cap override in MB (default: query the device)"
     gpu_vram_mb : int
@@ -129,7 +117,7 @@ struct ServerArgs {
     @clarg_doc = "Long-lived asynchronous ASR worker threads (default 1; 2 permits two parallel transcriptions; with several ASR models, the first one's)"
     asr_workers : int
 
-    @clarg_doc = "Context length in tokens, served whole: the whole-model GPU driver holds it for every stream or declines to the per-op rails (the load log names the room). Default: the model's trained context_length, shortened to what the card holds. A Metal model served from its image alone (no host weights) is cut to the rows its device KV mirror holds (DASLLAMA_METAL_KV_MIRROR_MB), with a warning."
+    @clarg_doc = "Context length in tokens, served whole: the whole-model GPU driver holds it for every stream or the load fails (the load log names the room). Default: the model's trained context_length, shortened to what the card holds. A Metal model served from its image alone (no host weights) is cut to the rows its device KV mirror holds (DASLLAMA_METAL_KV_MIRROR_MB), with a warning."
     ctx : int
 
     @clarg_doc = "Default reply token budget when a request omits max_tokens (default 16384; clamped to ctx per request)"
@@ -170,7 +158,7 @@ struct ServerArgs {
     @clarg_doc = "Flat preallocated KV sessions — disables paged serving and the prefix cache"
     flat : bool
 
-    @clarg_doc = "MTP/NextN self-speculative decode. Unset: off, except a slot that runs one stream (--streams 1) on a GPU the model's catalog row lists under serve_mtp (performance/model_specs.das: the platforms, metal or vulkan, where its self-speculation measured a win) - Metal, or the whole model resident on a Vulkan device; off at several streams, on the CPU, on a model the device serves in part, or on a model with no catalog row; a MoE whose routed experts the resident driver sums on the host arms too, and a NextN round on a Vulkan or CUDA home drafts three; a drafting Vulkan slot keeps its streams' caches on the card where the driver runs the draft head, its verify and a rejected round's rollback on the device, and serves host-cached sessions where any of them stays on the host; true/false sets it outright. Needs a model with an in-file NextN head (the -MTP- GGUFs), a split NextN head beside the model file or named by its catalog row's serve_drafter (mtp-<file>, else mtp-<stem>-Q8_0.gguf, <stem> the file name before its quant token, an unsloth -UD tag dropped; loaded as the trunk's last shard), or an assistant drafter GGUF beside it (gemma-4: the same mtp-<stem>-Q8_0.gguf names), which the load attaches on Metal or on the Vulkan resident driver and which drafts at the box's runtime.mtp_depth_assistant depth on Metal and three a round on a Vulkan or CUDA home - any other model serves plain with a log line. A sampled or penalized request draws each verify row with its own sampler, keeping its distribution at a lower acceptance rate. A constrained reply (response_format, a forced tool_choice) decodes plain."
+    @clarg_doc = "MTP/NextN self-speculative decode. Unset: off, except a slot that runs one stream (--streams 1) on a GPU the model's catalog row lists under serve_mtp (performance/model_specs.das: the platforms, metal or vulkan, where its self-speculation measured a win) - Metal, or the whole model resident on a Vulkan device; off at several streams, on the CPU, on a model the device serves in part, or on a model with no catalog row; a MoE whose routed experts the resident driver sums on the host arms too, and a NextN round on a Vulkan or CUDA home drafts three; a drafting Vulkan slot keeps its streams' caches on the card where the driver runs the draft head, its verify and a rejected round's rollback on the device, and is refused at the load naming it where any of them stays on the host; true/false sets it outright. Needs a model with an in-file NextN head (the -MTP- GGUFs), a split NextN head beside the model file or named by its catalog row's serve_drafter (mtp-<file>, else mtp-<stem>-Q8_0.gguf, <stem> the file name before its quant token, an unsloth -UD tag dropped; loaded as the trunk's last shard), or an assistant drafter GGUF beside it (gemma-4: the same mtp-<stem>-Q8_0.gguf names), which the load attaches on Metal or on the Vulkan resident driver and which drafts at the box's runtime.mtp_depth_assistant depth on Metal and three a round on a Vulkan or CUDA home - any other model serves plain with a log line. A sampled or penalized request draws each verify row with its own sampler, keeping its distribution at a lower acceptance rate. A constrained reply (response_format, a forced tool_choice) decodes plain."
     mtp : bool
 
     @clarg_name = "mtp-accept"
@@ -305,8 +293,8 @@ def cli_has_flag(flag : string) : bool {
 var private g_cfg_sources : table<string; string>
 var private g_cfg_authoritative = false
 
-let CONFIG_KEYS = fixed_array("model", "port", "host", "quant", "kv_dtype", "metal", "gpu", "gpu_layers",
-    "gpu_stream", "gpu_dn", "gpu_attn", "gpu_dense", "gpu_vram_mb", "asr", "mmproj", "image_mmproj", "audio_mmproj", "drafter", "asr_workers", "tts", "tts_lane", "tts_voices_dir",
+let CONFIG_KEYS = fixed_array("model", "port", "host", "quant", "kv_dtype", "metal", "gpu",
+    "gpu_stream", "gpu_vram_mb", "asr", "mmproj", "image_mmproj", "audio_mmproj", "drafter", "asr_workers", "tts", "tts_lane", "tts_voices_dir",
     "translate", "ctx", "max_tokens", "streams", "threads", "team_dispatch", "affinity", "chunk", "chunk_idle", "page_rows",
     "prefix", "prefix_states", "prefix_state_mb", "flat", "mtp", "rope_scaling", "rope_scale", "yarn_orig_ctx", "lcpp_bin", "models_dir", "models")
 
@@ -501,22 +489,8 @@ def mark_cli_sources(cfg : ServerArgs) {   // nolint:STYLE037,STYLE038 — one f
     if (!empty(cfg.gpu)) {
         g_cfg_sources["gpu"] = "cli"
     }
-    if (cfg.gpu_layers != 0 || cli_has_flag("--gpu-layers")) {
-        g_cfg_sources["gpu_layers"] = "cli"
-    }
     if (cfg.gpu_stream != 0 || cli_has_flag("--gpu-stream")) {
         g_cfg_sources["gpu_stream"] = "cli"
-    }
-    // bool knobs: flag PRESENCE, not value — clargs accepts --gpu-dn=false, and an explicit
-    // false must beat both the blessed vulkan default (true) and a non-authoritative TOML
-    if (cli_has_flag("--gpu-dn")) {
-        g_cfg_sources["gpu_dn"] = "cli"
-    }
-    if (cli_has_flag("--gpu-attn")) {
-        g_cfg_sources["gpu_attn"] = "cli"
-    }
-    if (cli_has_flag("--gpu-dense")) {
-        g_cfg_sources["gpu_dense"] = "cli"
     }
     if (cfg.gpu_vram_mb > 0) {
         g_cfg_sources["gpu_vram_mb"] = "cli"
@@ -671,11 +645,7 @@ def apply_config(var cfg : ServerArgs) : bool {
     cfg_from_toml(root, "kv_dtype", cfg.kv_dtype, auth)
     cfg_from_toml(root, "metal", cfg.metal, auth)
     cfg_from_toml(root, "gpu", cfg.gpu, auth)
-    cfg_from_toml(root, "gpu_layers", cfg.gpu_layers, auth)
     cfg_from_toml(root, "gpu_stream", cfg.gpu_stream, auth)
-    cfg_from_toml(root, "gpu_dn", cfg.gpu_dn, auth)
-    cfg_from_toml(root, "gpu_attn", cfg.gpu_attn, auth)
-    cfg_from_toml(root, "gpu_dense", cfg.gpu_dense, auth)
     cfg_from_toml(root, "gpu_vram_mb", cfg.gpu_vram_mb, auth)
     let asr_roster = toml_is_array(root, "asr")
     let tts_roster = toml_is_array(root, "tts")
@@ -818,10 +788,6 @@ def private apply_models_roster(root : JsonValue?) {
             audio_mmproj = e?["audio_mmproj"] ?? "",
             drafter = e?["drafter"] ?? "",
             is_default = e?["default"] ?? false)
-        if (ent.backend != "auto" && ent.backend != "cpu" && ent.backend != "gpu") {
-            to_log(LOG_WARNING, "dasllama-server: [[models]] '{base_name(ent.path)}' backend '{ent.backend}' is not auto | cpu | gpu — using auto\n")
-            ent.backend = "auto"
-        }
         if (ent.is_default && have_default) {
             to_log(LOG_WARNING, "dasllama-server: more than one [[models]] entry marked default = true — keeping the first\n")
             ent.is_default = false
@@ -842,15 +808,31 @@ def private apply_models_roster(root : JsonValue?) {
     g_cfg_sources["models"] = "toml"
 }
 
+//! The boot's refusal of a spelling it does not know, before any model opens: the five serving flags (or their config
+//! keys), then each [[models]] entry's quant, kv_dtype and backend, then each TTS entry's lane; "" when all are known.
+def boot_spellings_refusal(cfg : ServerArgs) : string {
+    let flat = serving_spellings_refusal(cfg.quant, cfg.kv_dtype, cfg.metal, cfg.gpu, cfg.tts_lane)
+    return flat if (!empty(flat))
+    for (ent in g_models) {
+        let entry = serving_spellings_refusal(ent.quant, ent.kv_dtype, "", "", "")
+        return "[[models]] '{base_name(ent.path)}': {entry}" if (!empty(entry))
+        if (ent.backend != "auto" && ent.backend != "cpu" && ent.backend != "gpu") {
+            return "[[models]] '{base_name(ent.path)}': unknown backend '{ent.backend}' (valid: auto | cpu | gpu)"
+        }
+    }
+    for (m in g_tts_models) {
+        let lane = tts_lane_refusal(m.lane)
+        return "[[tts]] '{base_name(m.path)}': {lane}" if (!empty(lane))
+    }
+    return ""
+}
+
 //! The backend knobs as this boot read them: the flag spellings plus, per Vulkan detail knob,
 //! whether the CLI or the config set it (the shared pick treats an unset one as the blessed shape)
 def private gpu_knobs(cfg : ServerArgs) : GpuKnobs
     => GpuKnobs(gpu = cfg.gpu, metal = cfg.metal,
-                layers = cfg.gpu_layers, layers_set = cfg_sourced("gpu_layers"),
                 stream = cfg.gpu_stream, stream_set = cfg_sourced("gpu_stream"),
-                dn = cfg.gpu_dn, dn_set = cfg_sourced("gpu_dn"),
-                attn = cfg.gpu_attn, attn_set = cfg_sourced("gpu_attn"),
-                dense = cfg.gpu_dense, vram_mb = cfg.gpu_vram_mb)
+                vram_mb = cfg.gpu_vram_mb)
 
 def private gpu_pick_is_auto(cfg : ServerArgs) : bool
     => gpu_pick_is_auto(gpu_knobs(cfg))
@@ -953,17 +935,8 @@ def private roster_entry_json(ent : ModelEntry) : JsonValue? {
     return JV(etab)
 }
 
-def private gpu_detail_layers(cfg : ServerArgs) : int64
-    => gpu_detail_layers(gpu_knobs(cfg))
-
 def private gpu_detail_stream(cfg : ServerArgs) : int64
     => gpu_detail_stream(gpu_knobs(cfg))
-
-def private gpu_detail_dn(cfg : ServerArgs) : bool
-    => gpu_detail_dn(gpu_knobs(cfg))
-
-def private gpu_detail_attn(cfg : ServerArgs) : bool
-    => gpu_detail_attn(gpu_knobs(cfg))
 
 def vulkan_serving_want(cfg : ServerArgs) : GpuTierWant
     => vulkan_serving_want(gpu_knobs(cfg))
@@ -983,11 +956,7 @@ def build_config_surface(cfg : ServerArgs; save_path : string) : string {
         kv_dtype = empty(cfg.kv_dtype) ? "{default_kv_dtype()}" : cfg.kv_dtype,
         metal = empty(cfg.metal) ? "off" : cfg.metal,
         gpu = cfg.gpu,
-        gpu_layers = gpu_is_discrete(gpu) ? int(gpu_detail_layers(cfg)) : cfg.gpu_layers,
         gpu_stream = gpu_is_discrete(gpu) ? int(gpu_detail_stream(cfg)) : cfg.gpu_stream,
-        gpu_dn = gpu_is_discrete(gpu) ? gpu_detail_dn(cfg) : cfg.gpu_dn,
-        gpu_attn = gpu_is_discrete(gpu) ? gpu_detail_attn(cfg) : cfg.gpu_attn,
-        gpu_dense = cfg.gpu_dense,
         gpu_vram_mb = cfg.gpu_vram_mb,
         asr = cfg.asr,
         mmproj = cfg.mmproj,
@@ -1088,6 +1057,13 @@ def parse_args() {
     // a [[models]] roster needs no flat model key; a --tts, --asr or --translate start with its file set complete
     // is a SERVING server (the speech and translation routes), so it never enters setup mode
     speech_roster_from_flags(g_cfg)
+    let refusal = boot_spellings_refusal(g_cfg)
+    if (!empty(refusal)) {
+        print("error: dasllama-server: {refusal}\n")
+        g_exit_code = 2
+        request_exit()
+        return
+    }
     if (empty(g_cfg.model) && empty(g_models) && !any_speech_present(g_cfg)) {
         g_setup_mode = true
         print("no model configured - starting in setup mode (open the control page to download one from the catalog)\n")
@@ -1288,30 +1264,14 @@ def init() {   // nolint:STYLE037,STYLE038 — boot sequence: the knobs are orde
         //! an entry whose GGUF names its pooling is an embedding model: its own worker serves it, never an engine slot
         let embedder <- [for (ent in g_models); embedding_gguf(ent.path)]
         let def_idx = boot_default_index(g_models, embedder)
-        // At load time exactly ONE slot arms the GPU tier — the default slot unless its backend pins
-        // cpu, else the first gpu/auto entry. The want is toggled per load (the tier arms at each
-        // load tail); every non-cpu slot RECORDS the want so the switch-on-demand path (P2b) can
-        // re-arm it when the tick loop or POST /v1/models/activate moves the tier.
-        var gpu_idx = -1
+        //! every non-cpu slot loads on the discrete home, the card's holder dropping its device state first; the start
+        //! leaves the card to one slot (init_server)
         var slot_want = GpuTierWant()
         // a --tts boot with no LLM has an EMPTY roster: nothing loads, so nothing arms the tier
         if (gpu_is_discrete(gpu) && !empty(g_models)) {
             slot_want = vulkan_serving_want(g_cfg)
-            if (def_idx >= 0 && g_models[def_idx].backend != "cpu") {
-                gpu_idx = def_idx
-            } else {
-                for (i in range(length(g_models))) {
-                    if (g_models[i].backend != "cpu" && !embedder[i]) {
-                        gpu_idx = i
-                        break
-                    }
-                }
-            }
         }
         set_runtime_load_policy(slot_want, ctx)
-        // A serving process prefers degrading (warn + nearest working mode) over dying on an
-        // unsupported model/quant combo; API-facing tools keep the strict fail-loud default.
-        set_resilient_load(true)
         let env_rope = rope_scaling_override()   //! the env-seeded override every slot starts from; the flat keys, then the entry's, replace fields on top
         for (i in range(length(g_models))) {
             var ent & = unsafe(g_models[i])
@@ -1327,7 +1287,10 @@ def init() {   // nolint:STYLE037,STYLE038 — boot sequence: the knobs are orde
             }
             let slot_drafter = boot_slot_drafter(ent, i == def_idx, g_cfg.drafter)
             if (gpu_is_discrete(gpu)) {
-                set_gpu_tier_want(i == gpu_idx ? slot_want : GpuTierWant())   // zero want: loads CPU-only
+                if (ent.backend != "cpu") {
+                    gpu_slot_load_begin()
+                }
+                set_gpu_tier_want(ent.backend != "cpu" ? slot_want : GpuTierWant())   // zero want: loads CPU-only
                 gpu_residency_ask(ent.streams > 0 ? int64(ent.streams) : streams, ectx, pick_kv_dtype(empty(ent.kv_dtype) ? g_cfg.kv_dtype : ent.kv_dtype),
                                   !empty(slot_drafter))
             }
@@ -1342,7 +1305,7 @@ def init() {   // nolint:STYLE037,STYLE038 — boot sequence: the knobs are orde
             apply_rope_scaling(g_cfg.rope_scaling, g_cfg.rope_scale, int64(g_cfg.yarn_orig_ctx))
             apply_rope_scaling(ent.rope_scaling, ent.rope_scale, int64(ent.yarn_orig_ctx))
             let head_pinned = pin_catalog_head(ent.path)
-            var m <- load_model(ent.path, pick_quant(!empty(ent.quant) ? ent.quant : g_cfg.quant))
+            var m <- slot_load_model(ent.path, pick_quant(!empty(ent.quant) ? ent.quant : g_cfg.quant), gpu_is_discrete(gpu) && ent.backend == "cpu")
             if (head_pinned) {
                 unpin_catalog_head()   // the pin named this slot's head; the next slot resolves its own
             }

@@ -337,15 +337,14 @@ def test_config_speech_roster(t : T?) {
 
 [test(description = "a config file fills only what the flags left empty, with flat keys and roster defaults, and reports bad TOML or a missing explicit file as errors")]
 def test_config_file(t : T?) {
-    let body = "model = \"a.gguf\"\ngpu = \"vulkan\"\ngpu_layers = 3\nthreads = 6\nasr = \"asr.bin\"\ntts = \"t.gguf\"\nimage_mmproj = \"v.gguf\"\naudio_mmproj = \"au.gguf\"\nmodels_dir = \"/m\"\n"
+    let body = "model = \"a.gguf\"\ngpu = \"vulkan\"\ngpu_stream = 3\nthreads = 6\nasr = \"asr.bin\"\ntts = \"t.gguf\"\nimage_mmproj = \"v.gguf\"\naudio_mmproj = \"au.gguf\"\nmodels_dir = \"/m\"\n"
     t |> run("the flat keys land") @(t : T?) {
         var cfg = CliConfig()
         t |> success(parse_cli_config(body, cfg), "parses")
         t |> equal(cfg.model, "a.gguf")
         t |> equal(cfg.gpu, "vulkan")
-        t |> equal(cfg.gpu_layers, 3)
-        t |> success(cfg.gpu_layers_set, "layers set")
-        t |> success(!cfg.gpu_stream_set, "stream unset")
+        t |> equal(cfg.gpu_stream, 3)
+        t |> success(cfg.gpu_stream_set, "stream set")
         t |> equal(cfg.threads, 6)
         t |> success(cfg.threads_set, "threads set")
         t |> equal(cfg.asr, "asr.bin")
@@ -625,11 +624,11 @@ def test_config_edges(t : T?) {
     }
     t |> run("fill_common lands all six keys on an empty plan") @(t : T?) {
         var cfg = CliConfig()
-        t |> success(parse_cli_config("model = \"a.gguf\"\nquant = \"q4\"\nkv_dtype = \"f32\"\nmetal = \"auto\"\nctx = 512\nthreads = 3\n", cfg), "parses")
+        t |> success(parse_cli_config("model = \"a.gguf\"\nquant = \"fp32\"\nkv_dtype = \"f32\"\nmetal = \"auto\"\nctx = 512\nthreads = 3\n", cfg), "parses")
         var c := parse_cli(["complete", "hi"]).common
         fill_common(c, cfg)
         t |> equal(c.model, "a.gguf")
-        t |> equal(c.quant, "q4")
+        t |> equal(c.quant, "fp32")
         t |> equal(c.kv_dtype, "f32")
         t |> equal(c.metal, "auto")
         t |> equal(c.ctx, 512)

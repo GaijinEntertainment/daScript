@@ -381,7 +381,7 @@ def test_trimmed_chat_refused_at_start(t : T?) {
         }
     }
     if (!trimmed) {
-        t |> skip("the chat model's lane is not trimmed on this box (DASLLAMA_TRIM)")
+        t |> skip("the chat model's load is not the trimmed lane on this box")
         return
     }
     t |> success(!served, "the refused boot never answered a request")
@@ -398,7 +398,7 @@ def test_trimmed_chat_embedding_waits_for_a_region(t : T?) {
     let ask = "\{\"model\":\"chat\",\"input\":\"{TEXT}\"}"
     with_embed_server(TEST_PORT + 4) $(base_url; chat_trimmed) {
         if (!chat_trimmed) {
-            t |> skip("the chat model's lane is not trimmed on this box (DASLLAMA_TRIM)")
+            t |> skip("the chat model's load is not the trimmed lane on this box")
             return
         }
         let client = openai_client(base_url)

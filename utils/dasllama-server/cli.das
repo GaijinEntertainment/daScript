@@ -58,14 +58,9 @@ def private note(text : string) {
 
 def private gpu_knobs_of(c : CommonArgs; cfg : CliConfig) : GpuKnobs {
     // an explicit flag sets a Vulkan detail knob; else the config's key, when it carries one
-    let layers_cli = c.gpu_layers != 0
     let stream_cli = c.gpu_stream != 0
     return GpuKnobs(gpu = c.gpu, metal = c.metal,
-                    layers = layers_cli ? c.gpu_layers : cfg.gpu_layers, layers_set = layers_cli || cfg.gpu_layers_set,
                     stream = stream_cli ? c.gpu_stream : cfg.gpu_stream, stream_set = stream_cli || cfg.gpu_stream_set,
-                    dn = c.gpu_dn || (cfg.gpu_dn_set && cfg.gpu_dn), dn_set = c.gpu_dn || cfg.gpu_dn_set,
-                    attn = c.gpu_attn || (cfg.gpu_attn_set && cfg.gpu_attn), attn_set = c.gpu_attn || cfg.gpu_attn_set,
-                    dense = c.gpu_dense || cfg.gpu_dense,
                     vram_mb = c.gpu_vram_mb > 0 ? c.gpu_vram_mb : cfg.gpu_vram_mb)
 }
 
@@ -1239,12 +1234,31 @@ def main : int {
     if (!empty(refusal)) {
         return fail(refusal)
     }
+    let lane = !empty(plan.speak.tts_lane) ? plan.speak.tts_lane : cfg.tts_lane
+    let spelled = serving_spellings_refusal(plan.common.quant, plan.common.kv_dtype, plan.common.metal, plan.common.gpu, lane)
+    if (!empty(spelled)) {
+        return fail(spelled)
+    }
     var rc = 1
     try {
-        rc = dispatch(plan, cfg)
+        rc = dispatch_on_home(plan, cfg)
     } recover {
         // the logger hook keeps the engine's report in the log file; the user gets the text too
         rc = fail("{this_context().last_exception} (the engine's report is in logs/{TOOL}.log)")
+    }
+    return rc
+}
+
+//! the command on the home `--gpu` picks: with none picked - `--gpu off`, or a box with no GPU - every model the command
+//! opens, the speech, vision and translate carriers with the LLM, is the CPU home's (`with_cpu_home`)
+def private dispatch_on_home(plan : CliPlan; cfg : CliConfig) : int {
+    let knobs = gpu_knobs_of(plan.common, cfg)
+    let gpu = effective_gpu(knobs, TOOL)
+    let metal = resolved_metal_mode(pick_metal_mode(knobs.metal, TOOL), gpu)
+    return dispatch(plan, cfg) if (gpu_is_discrete(gpu) || metal != MetalMode.off)
+    var rc = 1
+    with_cpu_home() {
+        rc = dispatch(plan, cfg)
     }
     return rc
 }

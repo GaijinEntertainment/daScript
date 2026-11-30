@@ -247,7 +247,7 @@ struct ModelSlot {
     model : Model = Model()
     sched : Scheduler = Scheduler()
     opts : SlotOpts = SlotOpts()
-    backend_effective : string = "cpu"   // arm outcome: cpu | gpu:rails | gpu:resident
+    backend_effective : string = "cpu"   // arm outcome: cpu | gpu:resident
     gpu_regions : int64             //! K/V regions the whole-model driver armed for this slot, one per device-home stream; 0 = not that driver
     experts_host : bool             //! the driver sums some routed layers' experts on the host for this slot (read while its marks are installed: the live predicate reads false once they are parked)
     gpu_ask_streams : int64        //! the K/V regions and the context this slot's load asked the whole-model driver for:
@@ -261,6 +261,7 @@ struct ModelSlot {
     sw_us : int64
     gpu_want : GpuTierWant = GpuTierWant()   // the tier request this slot re-arms with on switch-in
     gpu_capable : bool              // want is non-zero and backend != cpu (set_slot_gpu_want)
+    card_wait_since : int64         //! when this GPU slot's work began waiting for the card another slot holds (0 = not waiting)
     gpu_marks : GpuModelMarks <- gpu_model_marks_init()   // this model's tier routing marks while NOT installed
     vision : VisionEmbedder = VisionEmbedder()   // set_model_vision; kind == none = text only (encode runs on the media worker)
     vision_path : string                             // the worker loads its own embedder from this
@@ -460,7 +461,6 @@ def add_model(var m : Model; name : string; opts : SlotOpts = SlotOpts(); path :
     slot.experts_host = gpu_resident_experts_host()
     slot.backend_effective = gpu_slot_capture(slot.gpu_marks)
     slot.resident_decline = slot.backend_effective == "gpu:resident" ? "" : gpu_resident_decline()
-    refuse_recurrent_in_part(slot)
     let was_gpu = slot.backend_effective != "cpu"
     var probe <- create_chat_renderer(slot.model, "", 1l)
     // reporting the raw template default would show the page a checked box for a family whose
@@ -500,8 +500,7 @@ def set_slot_gpu_want(name : string; want : GpuTierWant) {
         if (s.name == name) {
             s.gpu_want = want
             s.gpu_capable = (s.opts.backend != "cpu"
-                && (want.auto_tier || want.resident || want.moe_layers != 0l || want.moe_stream != 0l || want.dn
-                    || want.attn || want.dense || want.dnd || want.shexp || want.qkv || want.heat > 0l))
+                && (want.auto_tier || want.moe_stream != 0l || want.heat > 0l))
         }
     }
 }
@@ -584,11 +583,18 @@ def private bind_gpu_slot(si : int) {
     slot_residency_ask(g_slots[si])
     // want, arm, resident upload (bake-slice path for a mapped vulkan-flavor image) — the
     // order-sensitive half of the switch lives in the engine
-    g_slots[si].backend_effective = gpu_slot_rearm(g_slots[si].gpu_want, g_slots[si].model)
+    var eff = "cpu"
+    var failure = ""
+    let panicked = catch_worker_panic(failure) {
+        eff = gpu_slot_rearm(g_slots[si].gpu_want, g_slots[si].model)
+    }
+    if (panicked) {
+        moe_gpu_drop_model()   //! a re-arm refused mid-upload leaves nothing of the model on the card
+    }
+    g_slots[si].backend_effective = eff
     slot_default_chunk(g_slots[si])
     slot_clamp_ctx_to_region(g_slots[si])
-    g_slots[si].resident_decline = g_slots[si].backend_effective == "gpu:resident" ? "" : gpu_resident_decline()
-    refuse_recurrent_in_part(g_slots[si])
+    g_slots[si].resident_decline = eff == "gpu:resident" ? "" : (panicked ? failure : gpu_resident_decline())
     g_slots[si].gpu_regions = gpu_device_sessions()
     g_slots[si].experts_host = gpu_resident_experts_host()
     g_gpu_owner = si
@@ -598,19 +604,25 @@ def private bind_gpu_slot(si : int) {
     to_log(LOG_INFO, "dasllama-server: GPU tier -> {g_slots[si].name} ({prev_note}{us / 1000l}ms, {g_slots[si].backend_effective})\n")
 }
 
-//! a recurrent model's prompt leaves its checkpoints inside the window on the whole-model driver and on Metal alone: a slot the
-//! GPU serves in part would run its prompts on the per-op rail, which keeps no state at an interior row, so the load is refused
-def private refuse_recurrent_in_part(s : ModelSlot) {
-    if (s.model.config.recr_mask != 0ul && s.backend_effective == "gpu:rails") {
-        panic("dasllama-server: {s.name}: a recurrent model the GPU serves in part - its prompts would run on the per-op rail, which keeps no checkpoint inside a window; the whole-model driver's decline: {s.resident_decline}")
-    }
-}
-
 //! Read with the slot's marks installed, so the facade answers for THIS model.
 [arch(at = "README.md#gpu-key")]
-def slot_wants_device_kv(s : ModelSlot) : bool {
-    return (s.backend_effective == "gpu:resident" && s.vision.kind == VisionKind.none && !s.audio_armed
-        && (!s.sched.mtp || gpu_resident_mtp_device_home(s.model)) && s.gpu_regions >= s.sched.max_streams)
+def slot_wants_device_kv(s : ModelSlot) : bool => empty(slot_device_kv_why(s))
+
+//! why slot `s`'s streams cannot all live on the card, "" where every stream is device-home; read with the slot's marks installed
+def slot_device_kv_why(s : ModelSlot) : string {
+    if (s.backend_effective != "gpu:resident") {
+        return "the whole-model driver is not armed for it ({empty(s.resident_decline) ? "no reason recorded" : s.resident_decline})"
+    }
+    if (s.vision.kind != VisionKind.none || s.audio_armed) {
+        return "an image or audio projector is armed on it, and a prompt's media rows do not run on the card: serve it without the projector"
+    }
+    if (s.sched.mtp && !gpu_resident_mtp_device_home(s.model)) {
+        return "its self-speculation does not run whole on the card (the draft head, its verify or a rejected round's rollback - the load log names which): serve it with mtp off"
+    }
+    if (s.gpu_regions < s.sched.max_streams) {
+        return "its {s.sched.max_streams} streams cannot each hold a device region ({s.gpu_regions} regions): ask a region a stream (the server's --streams with --ctx), or serve fewer streams"
+    }
+    return ""
 }
 
 def private sync_slot_device_kv(var s : ModelSlot; holds_gpu : bool) {
@@ -626,15 +638,14 @@ def slot_served(s : ModelSlot; device_kv, holds_gpu : bool) : string {
     if (slot_flavor(s) == "metal") {
         return "GPU (Metal): the whole model and every stream's cache, in the memory the CPU and the GPU share"
     }
-    if (s.backend_effective != "cpu" && !holds_gpu) {
+    if ((s.backend_effective != "cpu" || s.gpu_capable) && !holds_gpu) {
         return "GPU, off the card now: another model holds it, and this one takes it back once that one is idle"
     }
     if (s.backend_effective == "gpu:resident") {
         return (device_kv ? "GPU: the whole model and every stream's cache on the card"
-            : "GPU: the whole model on the card, the streams' caches on the host")
+            : "GPU: the whole model on the card, its streams refused - the card cannot hold them")
     }
-    return (s.backend_effective == "gpu:rails" ? "GPU in part: some layers' work on the card, the rest on the CPU, the streams' caches on the host"
-        : "CPU")
+    return "CPU"
 }
 
 def slot_served_note(s : ModelSlot; device_kv, holds_gpu : bool) : string {
@@ -645,19 +656,12 @@ def slot_served_note(s : ModelSlot; device_kv, holds_gpu : bool) : string {
         if (s.opts.backend == "cpu" || empty(s.resident_decline)) {
             return ""
         }
-        let lead = s.backend_effective == "cpu" ? "the GPU serves nothing of this model" : "the whole model does not run on the GPU, so only part of the work does"
-        return "{lead}. The engine's reason, in its own words: {s.resident_decline}"
+        return "the GPU serves nothing of this model. The engine's reason, in its own words: {s.resident_decline}"
     }
     if (device_kv) {
         return ""
     }
-    if (s.vision.kind != VisionKind.none || s.audio_armed) {
-        return "this model also reads images or audio, and those parts of a prompt run on the host: every stream's cache stays there, and each step runs on the CPU"
-    }
-    if (s.sched.mtp && !gpu_resident_mtp_device_home(s.model)) {
-        return "self-speculation (the model drafting its own next tokens) does not run whole on the card for this model - the part that writes the drafts, its check of the drafts or its undo of a rejected draft stays on the host (the load log names which): every stream's cache stays on the host, and each step runs on the CPU"
-    }
-    return "the card has room for {s.gpu_regions} stream caches and this model serves {s.sched.max_streams} streams: every stream's cache stays on the host, and each step runs on the CPU"
+    return "the load refuses this model's streams: {slot_device_kv_why(s)}"
 }
 
 // Auto-switch policy: move the tier to a gpu-wanting slot only when the current owner is idle
@@ -673,7 +677,7 @@ def private maybe_bind_gpu(si : int) {
 }
 
 //! Record a slot's backend arm outcome for the stats/config surfaces (P1: coarse gpu/cpu; the
-//! P2 switch path refines to gpu:resident / gpu:rails). No-op on an unknown name.
+//! P2 switch path refines to gpu:resident). No-op on an unknown name.
 def set_slot_backend_effective(name : string; eff : string) {
     for (s in g_slots) {
         if (s.name == name) {
@@ -885,8 +889,8 @@ def server_tts_lane : string => empty(g_tts) ? TTS_LANE_DEFAULT : g_tts[0].lane
 //! that fails once the worker has the files - a front-end pack from before this build, a
 //! truncated GGUF - degrades the same way at ``init_server``, and the reason then rides the
 //! ``tts`` block of ``GET /v1/stats``.
-//! `lane` is the weight lane the worker pins around its load — ``q8`` (the default) or ``f32``;
-//! an unknown spelling warns and serves q8, the way every other enum-ish config key degrades.
+//! `lane` is the weight lane the worker pins around its load — ``default`` (no pin), ``q8`` or ``f32``;
+//! an unknown spelling panics naming the lanes (the boot refuses one before any model opens).
 //! `voices_dir` names a directory of voice clips a cloning model adds to its voices once loaded,
 //! each under its file's stem; a clip that does not decode is logged and skipped, and the
 //! directory on a model that cannot clone is logged and ignored - neither drops the route.
@@ -1393,7 +1397,7 @@ def private ibench_finish() {
     let kv = g_ibench_kv
     let cpu_calls = cpu_pass_total() - g_ibench_passes0
     if (cpu_calls > 0l) {
-        ibench_log("WARNING: {cpu_calls} of the rows' calls ran on the CPU instead of the GPU - the model card lists the reasons; these numbers are not the GPU's")
+        ibench_log("WARNING: the device handed back {cpu_calls} of the rows' calls instead of serving them - the model card lists the reasons; these numbers are not the GPU's")
     }
     let exec = is_standalone_exe() ? "exe-native" : (jit_enabled() ? "jit" : "interpreted")
     let tune = ibench_tune_state()
@@ -1575,9 +1579,6 @@ def private bake_worker(daslang_bin, gguf_path, flavor, cfg_path : string; var e
             args |> push("--config")
             args |> push(cfg_path)
         }
-        bake_emit(events, 0, "vulkan flavor bakes eagerly — RAM peak is the model's planes; minutes-class on big models")
-    } else {
-        args |> push("--stream")
     }
     bake_emit(events, 0, "$ {cmdline(args)}")
     var out = ""
@@ -3008,6 +3009,22 @@ def private free_gpu_tier_for_load(cpu_only : bool) : int {
     return prev_owner
 }
 
+//! Before a GPU slot's boot load: the card's holder drops its device state, so the load arms the slot's own home on a bare
+//! card and the slot it evicted keeps its home's image, nothing on the card
+def gpu_slot_load_begin() {
+    let evicted = free_gpu_tier_for_load(false)
+    if (evicted >= 0) {
+        to_log(LOG_INFO, "dasllama-server: {g_slots[evicted].name} leaves the card for the next GPU slot's load\n")
+    }
+}
+
+//! a slot's model loaded on the home the slot asks: a `cpu` slot on the CPU home (`load_model_on_cpu_home`) whatever the
+//! environment asks or another slot armed, every other slot under the want the caller set
+def slot_load_model(path : string; quant : QuantMode; cpu : bool) : Model {
+    return <- load_model_on_cpu_home(path, quant) if (cpu)
+    return <- load_model(path, quant)
+}
+
 // Undo a runtime load that panicked after load_model: drop + remove the half-added slot (its
 // scheduler may have refused the KV pool) and re-arm the GPU owner the load evicted.
 def private unwind_failed_runtime_load(id : string; prev_owner : int) {
@@ -3112,7 +3129,7 @@ def private handle_model_load(req : FrontReq; var resp : Reply) : http_status { 
     }
     let quant_spelling = js?["quant"] ?? "q8"
     if (!empty(quant_spelling) && !quant_spelling_known(quant_spelling)) {
-        return resp |> JSON(error_body("'quant' value '{quant_spelling}' is not known — valid: fp32 | q8 | q8_0 | q4_0 | q4_k | q5_k | q6_k | mxfp4 | f16 | bf16 | q4", "invalid_request_error"), http_status.BAD_REQUEST)
+        return resp |> JSON(error_body("'quant' value '{quant_spelling}' is not known — valid: {QUANT_SPELLINGS}", "invalid_request_error"), http_status.BAD_REQUEST)
     }
     let cpu_only = backend == "cpu"
     let prev_owner = free_gpu_tier_for_load(cpu_only)
@@ -3125,7 +3142,7 @@ def private handle_model_load(req : FrontReq; var resp : Reply) : http_status { 
     }
     var failed = catch_worker_panic(failure) {
         delete m   // fresh above; the delete licenses the move on this heap (PERF030)
-        m <- load_model(rpath, quant)
+        m <- slot_load_model(rpath, quant, cpu_only)
     }
     if (failed) {
         if (prev_owner >= 0) {
@@ -3154,15 +3171,21 @@ def private handle_model_load(req : FrontReq; var resp : Reply) : http_status { 
     if (!cpu_only) {
         set_slot_gpu_want(id, g_boot_gpu_want)   // the want the switch-in re-arms with
     }
-    if (prev_owner >= 0 && g_gpu_owner < 0) {
-        // the new load did not take the tier (fp32 arm, no device claim) — re-arm the owner we
-        // dropped instead of leaving an idle box demoted until a later step happens to re-bind
-        bind_gpu_slot(prev_owner)
-    }
     let mi_new = length(g_slots) - 1
     let mmproj = js?["image_mmproj"] ?? ""
     let audio_mmproj = js?["audio_mmproj"] ?? ""
     let tower_note = empty(mmproj) && empty(audio_mmproj) ? "" : arm_runtime_towers(mi_new, mmproj, audio_mmproj)
+    let refusal = g_slots[mi_new].model.planes_trimmed ? slot_card_refusal(mi_new) : ""
+    if (!empty(refusal)) {
+        let had_towers = g_slots[mi_new].vision.kind != VisionKind.none || g_slots[mi_new].audio_armed
+        unwind_failed_runtime_load(id, prev_owner)
+        if (had_towers) {
+            stop_media_worker()   //! the worker snapshotted the unwound slot's towers
+            start_media_worker()
+        }
+        to_log(LOG_ERROR, "dasllama-server: runtime load of {rpath} refused: {refusal}\n")
+        return resp |> JSON(error_body("the load was refused: {refusal}", "invalid_request_error"), http_status.BAD_REQUEST)
+    }
     if (js?["activate"] ?? true) {
         set_default_model(id)   // the default is the slot model-less (page) requests land on
         g_active = mi_new
@@ -3248,6 +3271,17 @@ def private handle_model_unload(req : FrontReq; var resp : Reply) : http_status 
     return resp |> JSON("\{\"ok\":true,\"unloaded\":{json_str(want)}}", http_status.OK)
 }
 
+//! slot `mi` made the default and stepped slot, the card moved to it now where it is a GPU slot: `/v1/models/activate`'s switch
+def activate_slot(mi : int) {
+    g_active = mi
+    g_cur = mi
+    set_default_model(g_slots[mi].name)   // model-less (page) requests follow the activation
+    set_mtp_spec(g_slots[mi].sched.mtp)
+    install_slot_marks(mi)
+    bind_gpu_slot(mi)   // no-op for cpu slots and the current owner
+    g_slots[mi].last_used = ref_time_ticks()
+}
+
 // POST /v1/models/activate {"model": name}: admin warm-switch — make `name` the DEFAULT +
 // stepped slot (model-less page requests follow) and move the GPU tier to it NOW instead of
 // waiting for the owner to drain. 409 while any work is live: the switch drops the owner's
@@ -3286,13 +3320,7 @@ def private handle_activate(req : FrontReq; var resp : Reply) : http_status {
             http_status.CONFLICT)
     }
     let t0 = ref_time_ticks()
-    g_active = mi
-    g_cur = mi
-    set_default_model(g_slots[mi].name)   // model-less (page) requests follow the activation
-    set_mtp_spec(g_slots[mi].sched.mtp)
-    install_slot_marks(mi)
-    bind_gpu_slot(mi)   // no-op for cpu slots and the current owner
-    g_slots[mi].last_used = ref_time_ticks()
+    activate_slot(mi)
     let sw_ms = int64(get_time_usec(t0)) / 1000l
     return resp |> JSON(
         "\{\"ok\":true,\"model\":{json_str(g_slots[mi].name)},\"backend_effective\":{json_str(g_slots[mi].backend_effective)},\"switch_ms\":{sw_ms}}",
@@ -4211,6 +4239,17 @@ def private parse_wire_tools(var w : StreamWire?; full, id_base : string;
     return parse_tool_calls_auto(body, w.call_open, w.call_close, id_base, calls)
 }
 
+//! a reply whose model could not step on its home: an error on the wire, a streamed reply's pieces so far kept before it
+def private unserved_reply(srv : FrontLink; w : StreamWire; why : string) {
+    if (w.streaming) {
+        sse_event(srv, w.writer, error_body(why, "server_error"), "")
+        sse_event(srv, w.writer, "[DONE]", "")
+        close_writer(srv, w.writer)
+    } else {
+        respond(srv, w.writer, int(http_status.SERVICE_UNAVAILABLE), "application/json", error_body(why, "server_error"))
+    }
+}
+
 // Route drained SchedEvents to their writers: streaming wires emit SSE chunks, buffered wires
 // accumulate pieces and respond once at finish. "evicted" releases the writer with no bytes —
 // the client is gone (reap_disconnected produced it). Finished wires unregister.
@@ -4268,6 +4307,8 @@ def private flush_events(srv : FrontLink) {   // nolint:STYLE037,STYLE038 — on
         }
         if (e.finish == "evicted") {
             release_writer(srv, w.writer)
+        } elif (e.finish == "unserved") {
+            unserved_reply(srv, *w, e.text)
         } elif (w.streaming) {
             set_writer_keepalive_timeout(srv, w.writer, DEFAULT_WRITER_KEEPALIVE_MS)
             if (!empty(w.utf8_tail)) {
@@ -4754,8 +4795,7 @@ def private handle_streams(var resp : Reply) : http_status {
 // "models" is the [[models]] array-of-tables; entries validate against MODEL_KEY_KINDS.
 let private CONFIG_KEY_KINDS <- {
     "model" => "s", "port" => "i", "quant" => "s", "kv_dtype" => "s", "metal" => "s",
-    "gpu" => "s", "gpu_layers" => "i", "gpu_stream" => "i", "gpu_dn" => "b", "gpu_attn" => "b",
-    "gpu_dense" => "b", "gpu_vram_mb" => "i", "asr" => "s", "mmproj" => "s", "asr_workers" => "i",
+    "gpu" => "s", "gpu_stream" => "i", "gpu_vram_mb" => "i", "asr" => "s", "mmproj" => "s", "asr_workers" => "i",
     "tts" => "s", "tts_lane" => "s", "tts_voices_dir" => "s", "translate" => "s",
     "ctx" => "i", "max_tokens" => "i", "streams" => "i", "threads" => "i", "team_dispatch" => "s",
     "affinity" => "i", "chunk" => "i", "chunk_idle" => "i", "page_rows" => "i", "prefix" => "i", "prefix_states" => "i", "prefix_state_mb" => "i", "flat" => "b",
@@ -4994,9 +5034,6 @@ def private handle_config_get(var resp : Reply) : http_status {
         "metal" => JV("{get_metal_mode()}"),
         "gpu" => JV((
             backend = tier.backend, supported = tier.supported, reason = tier.reason,
-            resident_layers = tier.resident_layers, streamed_layers = tier.streamed_layers,
-            dn_layers = tier.dn_layers, attn_layers = tier.attn_layers,
-            dense_planes = tier.dense_planes, cls_resident = tier.cls_resident,
             vram_bytes = tier.vram_bytes))
     }
     var extras_doc = JV(extras)
@@ -8345,22 +8382,44 @@ var private g_boot_refusal = ""
 //! Why the last ``init_server`` refused to start, "" where it started or failed for another reason
 def server_boot_refusal : string => g_boot_refusal
 
-//! A slot whose model is a planes-trimmed vulkan lane serves only through the whole-model driver, and the scheduler keeps a
-//! host-cached stream's prompts off it: such a slot needs every stream device-home - a region each - or its first prompt has no
-//! rail to run on. "" where every trimmed slot qualifies, else the refusal naming the slot.
+//! A planes-trimmed slot serves only through the whole-model driver with every stream device-home: the start gives each GPU
+//! slot the card once - the switch-in a paused slot takes later - then leaves it to the boot's holder. "" where every
+//! trimmed slot qualifies, else the refusal naming the slot.
 def private trimmed_slot_refusal : string {
-    for (s, si in g_slots, count()) {
-        continue if (!s.model.planes_trimmed)
-        let holds = si == g_gpu_owner
-        if (holds) {
-            install_slot_marks(si)
+    for (si in range(length(g_slots))) {
+        continue if (!g_slots[si].model.planes_trimmed)
+        if (g_slots[si].gpu_capable) {
+            bind_gpu_slot(si)
         }
-        sync_slot_device_kv(g_slots[si], holds)
-        continue if (holds && s.sched.device_kv)
-        let why = !holds ? "it does not hold the device tier" : "its {s.sched.max_streams} streams cannot each hold a device region ({s.gpu_regions} regions{s.backend_effective != "gpu:resident" ? ", the driver not armed" : ""})"
-        return "slot '{s.name}' serves a planes-trimmed vulkan lane - no CPU planes - and {why}: ask a region a stream (gpu_residency_ask, the server's --streams with --ctx), serve fewer streams, or load the gguf with DASLLAMA_TRIM=0"
+        let why = slot_card_refusal(si)
+        return why if (!empty(why))
+    }
+    let holder = boot_gpu_holder()
+    if (holder >= 0) {
+        bind_gpu_slot(holder)
     }
     return ""
+}
+
+//! the slot the start leaves on the card: the default slot where it is a GPU slot, else the first GPU slot; -1 = none
+def private boot_gpu_holder : int {
+    return g_default_slot if (g_default_slot < length(g_slots) && g_slots[g_default_slot].gpu_capable)
+    for (s, si in g_slots, count()) {
+        return si if (s.gpu_capable)
+    }
+    return -1
+}
+
+//! why planes-trimmed slot `si` cannot serve every stream device-home on the card, "" where it can
+def private slot_card_refusal(si : int) : string {
+    let holds = si == g_gpu_owner
+    if (holds) {
+        install_slot_marks(si)
+    }
+    sync_slot_device_kv(g_slots[si], holds)
+    return "" if (holds && g_slots[si].sched.device_kv)
+    let why = !holds ? "it does not hold the device tier" : slot_device_kv_why(g_slots[si])
+    return "slot '{g_slots[si].name}' serves a planes-trimmed lane - no CPU planes - and {why}"
 }
 
 // Round-robin pick of the next slot to step, starting AFTER the last stepped one so concurrent
@@ -8369,11 +8428,40 @@ def private pick_step_slot : int {
     let n = length(g_slots)
     for (k in range(n)) {
         let i = (g_active + 1 + k) % n
-        if (n_active(g_slots[i].sched) > 0l || n_queued(g_slots[i].sched) > 0l) {
-            return i
-        }
+        continue if ((n_active(g_slots[i].sched) == 0l && n_queued(g_slots[i].sched) == 0l) || slot_waits_for_card(i))
+        return i
     }
     return -1
+}
+
+let private SLOT_CARD_WAIT_US = 300_000_000l   //! the longest a GPU slot's work waits for the card before it finishes unserved
+
+//! a GPU slot steps only while it holds the card: it takes the card once the owner drains, else its streams pause and resume
+//! on the card at the re-arm; a re-arm that lands no driver, or a wait past SLOT_CARD_WAIT_US, finishes them unserved
+def private slot_waits_for_card(i : int) : bool {
+    return false if (!g_slots[i].gpu_capable)
+    let owner_was = g_gpu_owner
+    maybe_bind_gpu(i)
+    if (g_gpu_owner == i) {
+        g_slots[i].card_wait_since = 0l
+        return false if (owner_was == i || g_slots[i].backend_effective == "gpu:resident")
+        refuse_slot(i, "the re-arm of {g_slots[i].name} on the card did not land the whole-model driver: {g_slots[i].resident_decline}")
+        return true
+    }
+    if (g_slots[i].card_wait_since == 0l) {
+        g_slots[i].card_wait_since = ref_time_ticks()
+        to_log(LOG_INFO, "dasllama-server: {g_slots[i].name} waits for the card {g_slots[g_gpu_owner].name} holds; its streams resume on the card at the re-arm\n")
+    } elif (int64(get_time_usec(g_slots[i].card_wait_since)) > SLOT_CARD_WAIT_US) {
+        g_slots[i].card_wait_since = 0l
+        refuse_slot(i, "{g_slots[i].name} waited {SLOT_CARD_WAIT_US / 1_000_000l} s for the card, which {g_slots[g_gpu_owner].name} holds and has not released")
+    }
+    return true
+}
+
+//! every stream and queued request of slot `i` finishes unserved naming `why`; none steps on the host
+def private refuse_slot(i : int; why : string) {
+    to_log(LOG_ERROR, "dasllama-server: {why}\n")
+    refuse_all(g_slots[i].sched, why, g_events)
 }
 
 //! Drive one non-blocking server iteration. False means the graceful drain completed (or the

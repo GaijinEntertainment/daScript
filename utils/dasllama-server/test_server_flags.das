@@ -56,10 +56,10 @@ def test_gpu_auto_pick(t : T?) {
         t |> equal(gpu_auto_pick(false, true, false, "cuda"), "vulkan", "the environment spells cuda but no CUDA device: Vulkan")
         t |> equal(gpu_auto_pick(false, false, true, "vulkan"), "cuda", "the CUDA home alone")
         t |> equal(gpu_auto_pick(false, false, false, "vulkan"), "off", "no backend: off")
-        if (gpu_home() == "cuda" && kernel_backend_available("cuda") && !kernel_backend_available("metal") && !gpu_env_master_off()) {
+        if (gpu_home() == "cuda" && kernel_backend_available("cuda") && !metal_device_available() && !gpu_env_master_off()) {
             t |> equal(detected_gpu(), "cuda", "the environment's CUDA ask on a card: the probe lands cuda")
         } else {
-            to_log(LOG_INFO, "test_gpu_auto_pick: the probe's CUDA arm needs DASLLAMA_CUDA=1 on a card (home {gpu_home()}, metal {kernel_backend_available("metal")}, cuda {kernel_backend_available("cuda")})\n")
+            to_log(LOG_INFO, "test_gpu_auto_pick: the probe's CUDA arm needs DASLLAMA_CUDA=1 on a card (home {gpu_home()}, metal {metal_device_available()}, cuda {kernel_backend_available("cuda")})\n")
         }
     }
 }
@@ -103,7 +103,7 @@ def test_mtp_setting_tri_state(t : T?) {
         t |> success(mtp_default_resolved(1, "metal", "", "metal"), "one stream on Metal, the row lists metal")
         t |> success(mtp_default_resolved(1, "metal-required", "", "metal") && mtp_default_resolved(1, "vulkan", "", "vulkan"), "one stream on required Metal; one on a Vulkan device whose row lists vulkan")
         t |> success(mtp_default_resolved(1, "vulkan", "", "metal, vulkan"), "a row listing both platforms")
-        t |> success(mtp_default_resolved(1, "", "auto", "metal"), "one stream on the legacy --metal auto")
+        t |> success(mtp_default_resolved(1, "", "required", "metal"), "one stream on the legacy --metal required")
         t |> success(!mtp_default_resolved(1, "metal", ""), "one stream on Metal, no catalog row: plain")
         t |> success(!mtp_default_resolved(1, "metal", "", "vulkan"), "one stream on Metal, the row lists vulkan alone: plain")
         t |> success(!mtp_default_resolved(1, "vulkan", "", "metal"), "one stream on a Vulkan device, the row lists metal alone: plain")
@@ -115,14 +115,13 @@ def test_mtp_setting_tri_state(t : T?) {
     t |> run("an unset chunk resolves to one window where a GPU prefills, the short chunk on the CPU") @(t : T?) {
         t |> equal(chunk_default_resolved("metal", ""), 512, "Metal")
         t |> equal(chunk_default_resolved("vulkan", ""), 512, "a Vulkan device")
-        t |> equal(chunk_default_resolved("", "auto"), 512, "the legacy --metal auto")
+        t |> equal(chunk_default_resolved("", "required"), 512, "the legacy --metal required")
         t |> equal(chunk_default_resolved("", ""), 64, "no device")
         t |> equal(chunk_default_resolved("off", "required"), 64, "the CPU, whatever --metal says")
     }
     t |> run("a slot's default chunk reads its own arm outcome, not the box's GPU tier") @(t : T?) {
         t |> success(prefills_on_gpu(true, "cpu"), "the Metal flavor - its tier word reads cpu")
         t |> success(prefills_on_gpu(false, "gpu:resident"), "the whole model resident on a Vulkan device")
-        t |> success(prefills_on_gpu(false, "gpu:rails"), "a model the device serves in part still prefills there")
         t |> success(!prefills_on_gpu(false, "cpu"), "a CPU slot beside another slot's armed model")
     }
 }
@@ -148,14 +147,13 @@ def test_slot_arm_rules(t : T?) {
         t |> success(mtp_auto_arms(1l, true, "cpu", "metal"), "the Metal flavor - its tier word reads cpu")
         t |> success(mtp_auto_arms(1l, false, "gpu:resident", "vulkan"), "the whole-model driver on a Vulkan device - the experts on the card or summed on the host alike, the round wins at the NextN depth on both")
         t |> success(!mtp_auto_arms(1l, true, "cpu") && !mtp_auto_arms(1l, false, "gpu:resident", "metal"), "a row listing no platform, or Metal alone on a Vulkan device: plain")
-        t |> success(!mtp_auto_arms(1l, false, "gpu:rails", "vulkan") && !mtp_auto_arms(1l, false, "cpu", "metal, vulkan"), "a model the device serves in part; the CPU")
+        t |> success(!mtp_auto_arms(1l, false, "cpu", "metal, vulkan"), "the CPU")
         t |> success(!mtp_auto_arms(4l, true, "cpu", "metal") && !mtp_auto_arms(4l, false, "gpu:resident", "vulkan"), "four streams on Metal or on a Vulkan device")
     }
     t |> run("an unset ASR dispatch joins the team when every LLM slot decodes on a GPU") @(t : T?) {
         t |> success(decodes_on_gpu(true, "cpu"), "the Metal flavor - its tier word reads cpu")
         t |> success(decodes_on_gpu(false, "gpu:resident"), "the whole model resident on a Vulkan device")
         t |> success(!decodes_on_gpu(false, "gpu:resident", true), "... but not where its routed experts sum on the host")
-        t |> success(!decodes_on_gpu(false, "gpu:rails"), "a model the device serves in part decodes on the team")
         t |> success(!decodes_on_gpu(false, "cpu"), "the CPU")
         t |> success(asr_auto_team(1, 1), "one slot, on a GPU")
         t |> success(asr_auto_team(2, 2), "two slots, both on a GPU")
@@ -176,15 +174,15 @@ def test_slot_arm_rules(t : T?) {
         t |> success(!inline_mode.asr && !inline_mode.tts, "inline: nobody publishes")
     }
     t |> run("the Metal mode: the --gpu pick when there is one, else the legacy --metal mode") @(t : T?) {
-        t |> success(resolved_metal_mode(MetalMode.when_available, "vulkan") == MetalMode.off, "a --gpu pick wins over --metal")
+        t |> success(resolved_metal_mode(MetalMode.required, "vulkan") == MetalMode.off, "a --gpu pick wins over --metal")
         t |> success(resolved_metal_mode(MetalMode.required, "off") == MetalMode.off, "gpu = off keeps Metal out")
-        t |> success(resolved_metal_mode(MetalMode.off, "metal") == MetalMode.when_available, "gpu = metal")
+        t |> success(resolved_metal_mode(MetalMode.off, "metal") == MetalMode.required, "gpu = metal")
         t |> success(resolved_metal_mode(MetalMode.off, "metal-required") == MetalMode.required, "gpu = metal-required")
         t |> success(resolved_metal_mode(MetalMode.required, "") == MetalMode.required, "no --gpu pick: the legacy mode stands")
     }
     t |> run("a --metal spelling names its mode in any case, and an unknown one names none") @(t : T?) {
         t |> success(metal_mode_of("Required").mode == MetalMode.required && metal_mode_of("Required").known)
-        t |> success(metal_mode_of("auto").mode == MetalMode.when_available && metal_mode_of("when_available").known)
+        t |> success(metal_mode_of("auto").mode == MetalMode.off && !metal_mode_of("when_available").known, "no mode falls back: auto names none")
         t |> success(metal_mode_of("").mode == MetalMode.off && metal_mode_of("").known && metal_mode_of("off").known)
         t |> success(metal_mode_of("fast").mode == MetalMode.off && !metal_mode_of("fast").known)
     }
@@ -222,6 +220,14 @@ def test_bind_host_defaults_to_loopback(t : T?) {
     t |> equal(DEFAULT_BIND_HOST, bind_host(""), "an unset host binds loopback")
     t |> equal("0.0.0.0", bind_host("0.0.0.0"), "a configured host binds as given")
     t |> equal("192.168.1.20", bind_host("192.168.1.20"), "... whatever address it names")
+}
+
+[test(description = "--quant fp32 and f32 serve the fp32 mode, q8 and the file spellings serve q8, and q4 is no spelling the server knows")]
+def test_quant_spellings(t : T?) {
+    t |> success(pick_quant("fp32") == QuantMode.fp32 && pick_quant("F32") == QuantMode.fp32, "fp32 in either spelling")
+    t |> success(pick_quant("q8") == QuantMode.q8 && pick_quant("q4_0") == QuantMode.q8, "q8 and a file spelling serve q8")
+    t |> success(quant_spelling_known("q4_0") && quant_spelling_known("q4_k_m"), "the file spellings are known")
+    t |> success(!quant_spelling_known("q4"), "q4 names no serving mode")
 }
 
 //! The K/V codec a slot runs on, which the live-load clamp reads too: a slot that asked for none inherits the server default
@@ -516,7 +522,10 @@ def private slot_mtp_device_home(t : T?; file : string) {
         set_mtp_spec(prev)
         t |> success(s.sched.mtp_drafted > 0l, "the slot's ticks drafted ({s.sched.mtp_drafted} drafts, {s.sched.mtp_accepted} accepted)")
         t |> equal(moe_gpu_resident_drafts() - drafts0, s.sched.mtp_drafted, "every drafted step's draft ran on the device's NextN head")
-        t |> equal(moe_gpu_resident_verifies() - verifies0, s.sched.mtp_drafted, "every drafted step's verify ran on the device")
+        let verifies = moe_gpu_resident_verifies() - verifies0
+        let depth = mtp_depth_nextn_discrete()
+        t |> success(verifies > 0l && verifies <= s.sched.mtp_drafted && s.sched.mtp_drafted <= verifies * depth,
+            "every round's verify ran on the device: {verifies} verifies over {s.sched.mtp_drafted} drafts, at most {depth} a round")
         var passes <- gpu_cpu_passes_()
         t |> equal(length(passes), 0, "no call passed to the CPU rails: {passes}")
         delete passes
@@ -652,5 +661,138 @@ def test_prefix_state_budget(t : T?) {
         t |> equal(slot_prefix_states(c, 1000000l), 256l, "a budget under 256 checkpoints keeps the floor")
         t |> equal(slot_prefix_states(c, 500l * one + one - 1l), 500l, "between them, the whole checkpoints the budget holds")
         t |> equal(slot_prefix_states(c, 2000l * one), 1024l, "a budget past 1024 checkpoints keeps the cap")
+    }
+}
+
+//! One serving flag's unknown value through both ways in: as the flag and as the config key, each refused at the boot
+//! naming the flag, the value and the known spellings; the known spelling `good`, both ways, is no refusal.
+def private boot_refuses_spelling(t : T?; flag, key, bad, good : string) {
+    for (value in [bad, good]) {
+        var r <- parse_args(type<ServerArgs>, ["--{flag}", value])
+        t |> success(r |> is_ok, "--{flag} {value} parses")
+        let cli = boot_spellings_refusal(r |> move_unwrap)
+        let path = path_join(test_temp_dir(), "{key}.toml")
+        t |> success(fwrite(path, "{key} = \"{value}\"\n"), "wrote the config")
+        var cfg = ServerArgs(config = path)
+        t |> success(apply_config(cfg), "the config reads")
+        let toml = boot_spellings_refusal(cfg)
+        remove(path)
+        for (refusal in [cli, toml]) {
+            if (value == good) {
+                t |> equal(refusal, "", "a known spelling '{good}' is no refusal")
+            } else {
+                t |> success(find(refusal, "--{flag}") >= 0 && find(refusal, "'{bad}'") >= 0 && find(refusal, "valid:") >= 0
+                    && find(refusal, good) >= 0, "the refusal names the flag, the value and the spellings: {refusal}")
+            }
+        }
+    }
+}
+
+//! True when `pick` panics.
+def private panics(pick : block<() : void>) : bool {
+    var hit = false
+    try {
+        invoke(pick)
+    } recover {
+        hit = true
+    }
+    return hit
+}
+
+[test(description = "an unknown --quant fails the boot naming the value and the spellings, flag or config key or a roster entry's, and its pick panics")]
+def test_quant_spelling_refused(t : T?) {
+    t |> run("the boot refuses it, a known spelling parses") @(t : T?) {
+        boot_refuses_spelling(t, "quant", "quant", "q3_x", "q4_k")
+    }
+    t |> run("a roster entry's unknown quant is refused naming the entry") @(t : T?) {
+        let path = path_join(test_temp_dir(), "roster.toml")
+        t |> success(fwrite(path, "[[models]]\npath = \"a.gguf\"\nquant = \"q3_x\"\n"), "wrote the roster")
+        var cfg = ServerArgs(config = path)
+        t |> success(apply_config(cfg), "the config reads")
+        let refusal = boot_spellings_refusal(cfg)
+        t |> success(find(refusal, "a.gguf") >= 0 && find(refusal, "'q3_x'") >= 0, "the entry and the value: {refusal}")
+        t |> success(fwrite(path, "[[models]]\npath = \"a.gguf\"\nquant = \"q6_k\"\n"), "wrote the control roster")
+        var good = ServerArgs(config = path)
+        t |> success(apply_config(good), "the config reads")
+        t |> equal(boot_spellings_refusal(good), "", "a known entry quant is no refusal")
+        remove(path)
+    }
+    t |> run("the pick panics on an unknown spelling and maps a known one") @(t : T?) {
+        t |> success(panics() $ { t |> success(pick_quant("q3_x") == QuantMode.q8) }, "no default stands in")
+        t |> success(panics() $ { t |> success(pick_quant("q4") == QuantMode.q8) }, "the retired q4 mode is an unknown spelling")
+        t |> equal(pick_quant("fp32"), QuantMode.fp32)
+        t |> equal(pick_quant(""), QuantMode.q8, "no flag: q8")
+    }
+}
+
+[test(description = "an unknown --kv-dtype fails the boot naming the value and the codecs, and its pick panics")]
+def test_kv_dtype_spelling_refused(t : T?) {
+    t |> run("the boot refuses it, a known codec parses") @(t : T?) {
+        boot_refuses_spelling(t, "kv-dtype", "kv_dtype", "bogus", "tq4")
+    }
+    t |> run("the pick panics on an unknown codec and maps a known one") @(t : T?) {
+        t |> success(panics() $ { t |> success(pick_kv_dtype("bogus") == KVDtype.f16) }, "no default stands in")
+        t |> equal(pick_kv_dtype("Q8_0"), KVDtype.q8_0)
+    }
+}
+
+[test(description = "an unknown --metal fails the boot naming the value and the modes, and its pick panics")]
+def test_metal_spelling_refused(t : T?) {
+    t |> run("the boot refuses it, a known mode parses") @(t : T?) {
+        boot_refuses_spelling(t, "metal", "metal", "when_available", "required")
+    }
+    t |> run("the pick panics on an unknown mode and maps a known one") @(t : T?) {
+        t |> success(panics() $ { t |> success(pick_metal_mode("fast") == MetalMode.off) }, "no default stands in")
+        t |> equal(pick_metal_mode("Required"), MetalMode.required)
+    }
+}
+
+[test(description = "an unknown --tts-lane fails the boot naming the value and the lanes, a [[tts]] entry's too, and its pick panics")]
+def test_tts_lane_spelling_refused(t : T?) {
+    t |> run("the boot refuses it, a known lane parses") @(t : T?) {
+        boot_refuses_spelling(t, "tts-lane", "tts_lane", "int4", "f32")
+    }
+    t |> run("a [[tts]] entry's unknown lane is refused naming the entry") @(t : T?) {
+        let path = path_join(test_temp_dir(), "tts_roster.toml")
+        t |> success(fwrite(path, "[[tts]]\npath = \"k.gguf\"\n\n[[tts]]\npath = \"p.gguf\"\nlane = \"int4\"\n"), "wrote the roster")
+        var cfg = ServerArgs(config = path)
+        t |> success(apply_config(cfg), "the config reads")
+        let refusal = boot_spellings_refusal(cfg)
+        t |> success(find(refusal, "p.gguf") >= 0 && find(refusal, "'int4'") >= 0, "the entry and the value: {refusal}")
+        t |> success(fwrite(path, "[[tts]]\npath = \"k.gguf\"\n"), "wrote the control roster")
+        var good = ServerArgs(config = path)
+        t |> success(apply_config(good), "the config reads")
+        t |> equal(boot_spellings_refusal(good), "", "a roster with known lanes is no refusal")
+        remove(path)
+    }
+    t |> run("the pick panics on an unknown lane and maps a known one") @(t : T?) {
+        t |> success(panics() $ { t |> equal(pick_tts_lane("int4"), "default") }, "no default stands in")
+        t |> equal(pick_tts_lane("Q8"), "q8")
+        t |> equal(pick_tts_lane(""), "default", "no flag: the default lane")
+    }
+}
+
+[test(description = "an unknown --gpu fails the boot naming the value and the homes, as does a [[models]] backend, and the pick panics")]
+def test_gpu_spelling_refused(t : T?) {
+    t |> run("the boot refuses it, a known home parses") @(t : T?) {
+        boot_refuses_spelling(t, "gpu", "gpu", "vulcan", "metal-required")
+    }
+    t |> run("a [[models]] entry's unknown backend is refused naming the entry") @(t : T?) {
+        let path = path_join(test_temp_dir(), "backend.toml")
+        t |> success(fwrite(path, "[[models]]\npath = \"a.gguf\"\nbackend = \"device\"\n"), "wrote the roster")
+        var cfg = ServerArgs(config = path)
+        t |> success(apply_config(cfg), "the config reads")
+        let refusal = boot_spellings_refusal(cfg)
+        t |> success(find(refusal, "a.gguf") >= 0 && find(refusal, "'device'") >= 0 && find(refusal, "auto | cpu | gpu") >= 0,
+            "the entry, the value and the spellings: {refusal}")
+        t |> success(fwrite(path, "[[models]]\npath = \"a.gguf\"\nbackend = \"cpu\"\n"), "wrote the control roster")
+        var good = ServerArgs(config = path)
+        t |> success(apply_config(good), "the config reads")
+        t |> equal(boot_spellings_refusal(good), "", "a known backend is no refusal")
+        remove(path)
+    }
+    t |> run("the pick panics on an unknown home and keeps a known one") @(t : T?) {
+        t |> success(panics() $ { t |> equal(effective_gpu(GpuKnobs(gpu = "vulcan")), "") }, "no auto pick stands in")
+        t |> equal(effective_gpu(GpuKnobs(gpu = "OFF")), "off")
     }
 }
