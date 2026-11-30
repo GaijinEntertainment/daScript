@@ -402,18 +402,24 @@ static I3DL2ReverbProperties ReverbPresets[] = {
 	{ -1000,-4000, 1.49f,0.10f,  -449,0.007f,  1700,0.011f,100.0f,100.0f }, // Underwater
 };
 
+// modules/dasAudio/ARCHITECTURE.md#reverb-taps-inside-lines
+template<class T, class C>
+inline T Clamp(T val, const C lowerLimit, const C upperLimit) {
+	return val > lowerLimit ? (val < upperLimit ? val : upperLimit) : lowerLimit;
+}
+
 void I3DL2Reverb::SetReverbProperties(const I3DL2ReverbProperties & preset) {
-    m_param[kI3DL2ReverbRoom] = (preset.lRoom + 10000) / 10000.0f;
-    m_param[kI3DL2ReverbRoomHF] = (preset.lRoomHF + 10000) / 10000.0f;
+    m_param[kI3DL2ReverbRoom] = Clamp((preset.lRoom + 10000) / 10000.0f, 0.0f, 1.0f);
+    m_param[kI3DL2ReverbRoomHF] = Clamp((preset.lRoomHF + 10000) / 10000.0f, 0.0f, 1.0f);
     m_param[kI3DL2ReverbRoomRolloffFactor] = 0.0f;
-    m_param[kI3DL2ReverbDecayTime] = (preset.flDecayTime - 0.1f) / 19.9f;
-    m_param[kI3DL2ReverbDecayHFRatio] = (preset.flDecayHFRatio - 0.1f) / 1.9f;
-    m_param[kI3DL2ReverbReflections] = (preset.lReflections + 10000) / 11000.0f;
-    m_param[kI3DL2ReverbReflectionsDelay] = preset.flReflectionsDelay / 0.3f;
-    m_param[kI3DL2ReverbReverb] = (preset.lReverb + 10000) / 12000.0f;
-    m_param[kI3DL2ReverbReverbDelay] = preset.flReverbDelay / 0.1f;
-    m_param[kI3DL2ReverbDiffusion] = preset.flDiffusion / 100.0f;
-    m_param[kI3DL2ReverbDensity] = preset.flDensity / 100.0f;
+    m_param[kI3DL2ReverbDecayTime] = Clamp((preset.flDecayTime - 0.1f) / 19.9f, 0.0f, 1.0f);
+    m_param[kI3DL2ReverbDecayHFRatio] = Clamp((preset.flDecayHFRatio - 0.1f) / 1.9f, 0.0f, 1.0f);
+    m_param[kI3DL2ReverbReflections] = Clamp((preset.lReflections + 10000) / 11000.0f, 0.0f, 1.0f);
+    m_param[kI3DL2ReverbReflectionsDelay] = Clamp(preset.flReflectionsDelay / 0.3f, 0.0f, 1.0f);
+    m_param[kI3DL2ReverbReverb] = Clamp((preset.lReverb + 10000) / 12000.0f, 0.0f, 1.0f);
+    m_param[kI3DL2ReverbReverbDelay] = Clamp(preset.flReverbDelay / 0.1f, 0.0f, 1.0f);
+    m_param[kI3DL2ReverbDiffusion] = Clamp(preset.flDiffusion / 100.0f, 0.0f, 1.0f);
+    m_param[kI3DL2ReverbDensity] = Clamp(preset.flDensity / 100.0f, 0.0f, 1.0f);
     m_param[kI3DL2ReverbHFReference] = (5000.0f - 20.0f) / 19980.0f;
     m_recalcParams = true;
 }
@@ -423,13 +429,6 @@ float I3DL2Reverb::GetParameter(int32_t index) {
 		return m_param[index];
 	}
 	return 0;
-}
-
-template<class T, class C>
-inline T Clamp(T val, const C lowerLimit, const C upperLimit) {
-	if(val < lowerLimit) return lowerLimit;
-	else if(val > upperLimit) return upperLimit;
-	else return val;
 }
 
 void I3DL2Reverb::SetParameter(int32_t index, float value) {

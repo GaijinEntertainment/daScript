@@ -207,6 +207,10 @@ runs `init_in_place` on the heap object, which never moves afterwards.
 `I3DL2Reverb::DelayLine` reads and writes its buffer with no bounds check, so every tap lands
 inside the line it reads.
 
+`SetReverbProperties` and `SetParameter` pass every value they are given through `Clamp`, which
+holds it in `[0, 1]` - the parameter's I3DL2 range - and turns NaN into 0, so no property a
+script passes moves a tap outside its line.
+
 `Get(offset)` wraps with one compare and takes an offset in `[0, length)`. `SetDelayTaps` keeps
 the early taps there: it limits the reflections delay to 0.3 s and the reverb delay to 0.1 s,
 the I3DL2 ranges the 407 ms and 400 ms early lines are sized for.
