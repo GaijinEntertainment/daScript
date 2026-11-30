@@ -25,15 +25,15 @@ options _dasllama_internal = true   // the engine's own bake tool: its bake-side
 
 require dasllama/dasllama_core          // the arch registry, the loaders, the config, the runtime knobs
 require dasllama/dasllama_image         // the .dlim MINT rail itself — bake-side, deliberately not facade
-require dasllama/dasllama_gpu_resident  // the vulkan flavor's bake arm + --trim — bake-side, deliberately not facade
-require dasllama/dasllama_layout        // convert_model_to_metal_blob — bake-side, deliberately not facade
+require dasllama/dasllama_gpu_resident  // the vulkan flavor's bake arm - bake-side, deliberately not facade
+require dasllama/dasllama_layout        // metal_blob_form_why — bake-side, deliberately not facade
 require dasllama/dasllama_gguf          // GGUFMeta — bake-side, deliberately not facade
 require dasllama/dasllama_math          // pin_backend_for_bake — bake-side, deliberately not facade
 require dasllama/dasllama_gpu_tier      // moe_gpu_bake_tag — bake-side, deliberately not facade
 require dasllama/dasllama_styletts2     // bake_styletts2_image — the TTS arm, bake-side, deliberately not facade
 require dasllama/dasllama_pocket        // bake_pocket_image - the Pocket TTS arm, bake-side the same way
 require dasllama/dasllama_nmt           // load_nmt_model — the translation arm, bake-side
-require dasllama/dasllama_tower_image   // with_cpu_flavor — the planar bake's CPU image, bake-side
+require dasllama/dasllama_tower_image   // with_cpu_home_ — the planar bake's CPU image, bake-side
 require dasllama/dasllama_qwen3a        // set_qwen3a_q8 — the lane --quant names, bake-side
 require dasllama/dasllama_gemma4a       // set_gemma4a_q8 — the lane --quant names, bake-side
 require convert_sniff                    // sniff_asr_kind: what a source file carries
@@ -63,7 +63,7 @@ struct ConvertArgs {
     out : string
 
     @clarg_short = "q"
-    @clarg_doc = "Weight quant mode (default: q8)"
+    @clarg_doc = "Weight quant mode (default: q8). A decoder mints q8 alone - the form a load serves; fp32 bakes an ASR, translation or TTS carrier's reference lane"
     quant : QuantMode = QuantMode.q8
 
     @clarg_short = "f"
@@ -76,11 +76,6 @@ struct ConvertArgs {
     @clarg_doc = "Print this box's DlimConfiguration JSON (or write it to -o) and exit"
     dump_config : bool
 
-    @clarg_doc = "Mint the trimmed vulkan lane (with -f vulkan): the planar families dropped"
-    trim : bool
-
-    @clarg_doc = "Streaming conversion: planes go source->transcode->image without RAM"
-    stream : bool
 
     @clarg_doc = "List every .dlim beside -m (a GGUF, or a directory): size, version, verdict, baked identity"
     list : bool
@@ -132,6 +127,13 @@ def private out_is_source(cfg : ConvertArgs; out, flag : string) : bool {
     return true
 }
 
+//! Whether a mint to `dest` has nothing to do: the image is there and `--force` did not ask for it again.
+def private mint_present(cfg : ConvertArgs; dest : string) : bool {
+    return false if (cfg.force || !stat(dest).is_valid)
+    to_log(LOG_INFO, "dasllama-convert: image already present — nothing to do (use --force to rebuild)\n")
+    return true
+}
+
 //! A write's verdict: 1 with the refusal where `out` did not land, else 0 with its size and the time since `ts`.
 def private landed(out : string; ok : bool; ts : int64; hint : string = "") : int {
     var st : FStat
@@ -148,8 +150,6 @@ def private quant_from_string(s : string; var q : QuantMode&) : bool {
         q = QuantMode.fp32
     } elif (s == "q8") {
         q = QuantMode.q8
-    } elif (s == "q4_0") {
-        q = QuantMode.q4_0
     } else {
         return false
     }
@@ -209,10 +209,6 @@ def private convert_asr(cfg : ConvertArgs; kind : AsrCarrierKind; qm : QuantMode
         to_log(LOG_ERROR, "dasllama-convert: ASR and translation sources: one (planar) flavor\n")
         return 2
     }
-    if (cfg.trim || cfg.stream) {
-        to_log(LOG_ERROR, "dasllama-convert: --trim/--stream apply to decoder GGUFs only\n")
-        return 2
-    }
     let q8 = qm == QuantMode.q8
     if (!q8 && qm != QuantMode.fp32) {
         to_log(LOG_ERROR, "dasllama-convert: ASR and translation sources bake q8 or fp32\n")
@@ -262,7 +258,7 @@ def private convert_asr(cfg : ConvertArgs; kind : AsrCarrierKind; qm : QuantMode
         // flavor is the CPU image whatever the box's GPU drivers serve, and the lane the one --quant names
         set_qwen3a_q8(q8)
         set_gemma4a_q8(q8)
-        with_cpu_flavor() $ {
+        with_cpu_home_() $ {
             with_image_destination(cfg.out) $ {
             if (kind == AsrCarrierKind.whisper) {
                 var inscope m <- load_whisper_model(cfg.model, q8)
@@ -361,10 +357,6 @@ def private convert_tts(cfg : ConvertArgs; family : string; qm : QuantMode) : in
     }
     if (cfg.flavor != Flavor.planar) {
         to_log(LOG_ERROR, "dasllama-convert: TTS sources have a single (planar) image flavor\n")
-        return 2
-    }
-    if (cfg.trim || cfg.stream) {
-        to_log(LOG_ERROR, "dasllama-convert: --trim/--stream apply to decoder GGUFs, not TTS sources\n")
         return 2
     }
     let q8 = qm == QuantMode.q8
@@ -523,9 +515,6 @@ def main() : int {
         // mismatch below. A FOREIGN backend name arms repack-by-numbers: the local generic
         // grp<mr> primitives produce the target's exact plane bytes from the config's numbers.
         set_wscale_f16(want.cpu.wscale_f16)
-        set_kquant_native(want.cpu.kquant_native)
-        set_kq_q40_native(want.cpu.kq_q40_native)
-        set_kq_q51_native(want.cpu.kq_q51_native)
         set_rows_f32(want.cpu.rows_f32)
         if (!pin_backend_for_bake(want.cpu)) {
             to_log(LOG_ERROR, "dasllama-convert: --config targets '{want.cpu.backend}' and this host has no repack family to bake it with\n")
@@ -547,8 +536,8 @@ def main() : int {
     if (tts_family != "") {
         return convert_tts(cfg, tts_family, qm)
     }
-    if (cfg.trim && cfg.flavor != Flavor.vulkan) {
-        to_log(LOG_ERROR, "dasllama-convert: --trim is a vulkan-flavor property (add -f vulkan)\n")
+    if (qm != QuantMode.q8) {
+        to_log(LOG_ERROR, "dasllama-convert: a decoder mint at quant {qm} is refused - no loader serves a decoder image of that quant; q8 is the served form\n")
         return 2
     }
     if (cfg.flavor == Flavor.metal) {
@@ -571,8 +560,6 @@ def main() : int {
             }
             vkc = probed.vulkan
         }
-        vkc.trim = cfg.trim
-        set_vulkan_trim(cfg.trim)   //! the lane's tag folds the trim the bake writes
         if (!moe_gpu_dry_bake_arm(vkc)) {
             to_log(LOG_ERROR, "dasllama-convert: offline vulkan bake could not arm — see the log above\n")
             return 2
@@ -582,123 +569,78 @@ def main() : int {
     let qs = "{qm}"
     let out = cfg.out != "" ? cfg.out : image_path_for(cfg.model, tag, qs)
     return 2 if (out_is_source(cfg, cfg.out, "-o"))
+    let want_blob = cfg.flavor == Flavor.metal
+    let vulkan = cfg.flavor == Flavor.vulkan
+    let split_named = vulkan && cfg.out == ""   //! the lane's name carries the plan's host-layer split, known once the model is read
     to_log(LOG_INFO, "dasllama-convert: {cfg.model}\n")
-    to_log(LOG_INFO, "dasllama-convert:   -> {out}\n")
+    if (!split_named) {
+        to_log(LOG_INFO, "dasllama-convert:   -> {out}\n")
+    }
     to_log(LOG_INFO, "dasllama-convert:   identity {image_identity(tag, qs)}\n")
 
     if (!cfg.keep_stale_tmp) {
         sweep_stale_tmp(cfg.model)
     }
-    if (!cfg.force && stat(out).is_valid) {
-        to_log(LOG_INFO, "dasllama-convert: image already present — nothing to do (use --force to rebuild)\n")
-        return 0
-    }
+    return 0 if (!split_named && mint_present(cfg, out))
 
-    let want_blob = cfg.flavor == Flavor.metal
-    var rc = 0
-    var did_stream = false
+    var rc = 1
+    var minted = false
+    var present = false
+    var dest = out
     let ts = ref_time_ticks()
-    // the job que carries the transcode/repack passes; the load spins its own if we do not
+    // the job que carries the transcode passes; the load spins its own if we do not
     with_job_que() {
         setup_dasllama_jobque()
-        if (cfg.stream) {
-            // NO apply_box_profile_runtime() here: it already ran before the --config override,
-            // and re-reading the sidecar would revert the config's pinned knobs AFTER the
-            // fail-closed identity verify (silently un-pinning a cross-box streamed bake)
-            if (cfg.flavor == Flavor.vulkan) {
-                //! the streaming save mints the lane off the gguf by the dry walk
-                vulkan_bake_begin()
+        // NO apply_box_profile_runtime() here: it already ran before the --config override,
+        // and re-reading the sidecar would revert the config's pinned knobs AFTER the
+        // fail-closed identity verify (silently un-pinning a cross-box streamed bake)
+        if (vulkan) {
+            vulkan_bake_begin()   //! the streaming save mints the lane off the gguf by the dry walk
+        }
+        var mt = Model()
+        var jobs : array<FillJob>
+        var why = ""
+        let sok = load_gguf_streaming(cfg.model, qm, mt, jobs, want_blob) $(gm : GGUFMeta; gbytes : array<uint8>) {
+            minted = true
+            if (want_blob && !mt.metal_blob) {
+                let unserved = metal_model_unserved(mt)
+                why = "'{cfg.model}' has no Metal image - {empty(unserved) ? metal_blob_form_why(mt) : unserved}"
+                return false
             }
-            var mt = Model()
-            var jobs : array<FillJob>
-            var blk_ran = false
-            var blob_refused = false
-            let sok = load_gguf_streaming(cfg.model, qm, mt, jobs, want_blob) $(gm : GGUFMeta; gbytes : array<uint8>) {
-                blk_ran = true
-                if (want_blob && !mt.metal_blob) {
-                    // the sizing pass refused the blob layout; a planar image under the metal
-                    // identity would be the wrong artifact, so hand this to the eager rail
-                    blob_refused = true
+            if (vulkan) {
+                why = resident_trim_decline(mt)
+                if (!empty(why)) {
+                    why = "the vulkan home writes no lane for '{cfg.model}' - {why}"
                     return false
                 }
-                if (cfg.flavor == Flavor.vulkan && cfg.trim) {
-                    let trim_why = resident_trim_decline(mt)
-                    mt.planes_trimmed = empty(trim_why)
-                    if (!mt.planes_trimmed) {
-                        to_log(LOG_ERROR, "dasllama-convert: --trim declined - {trim_why}\n")
-                        return false
-                    }
+                mt.planes_trimmed = true
+                if (split_named) {
+                    dest = image_path_for(cfg.model, tag, qs, resident_run_host_layers(mt))
+                    to_log(LOG_INFO, "dasllama-convert:   -> {dest}\n")
+                    present = mint_present(cfg, dest)
+                    return true if (present)
                 }
-                if (empty(jobs)) {
-                    to_log(LOG_INFO, "dasllama-convert: streaming unavailable for this model — writing eagerly from RAM\n")
-                }
-                return save_model_image_streaming(mt, gm, gbytes, jobs, out, tag, qs)
             }
-            if (blob_refused) {
-                to_log(LOG_INFO, "dasllama-convert: the metal blob flavor cannot stream for this model — converting eagerly\n")
-            } elif (sok || blk_ran) {
-                did_stream = true
-                rc = sok ? 0 : 1
-                if (rc != 0) {
-                    to_log(LOG_ERROR, "dasllama-convert: streamed write of '{out}' failed — see the error above\n")
-                }
-            } else {
-                to_log(LOG_INFO, "dasllama-convert: streaming declined (split shards?) — converting eagerly\n")
-            }
-            delete jobs
-            delete mt
+            return save_model_image_streaming(mt, gm, gbytes, jobs, dest, tag, qs)
         }
-        if (!did_stream) {
-            if (cfg.flavor == Flavor.vulkan) {
-                vulkan_bake_begin()   // the load's GPU walk collects into the bake blob (dry — no uploads)
-            }
-            stream_eager_convert(cfg, qm, qs, out, tag, rc)
+        rc = sok ? 0 : 1
+        if (!empty(why)) {
+            to_log(LOG_ERROR, "dasllama-convert: {why}\n")
+        } elif (!minted) {
+            to_log(LOG_ERROR, "dasllama-convert: an image is minted off the source file by the streamed route alone - this run could not stream '{cfg.model}'\n")
+        } elif (!sok) {
+            to_log(LOG_ERROR, "dasllama-convert: streamed write of '{dest}' failed - see the error above\n")
         }
+        delete jobs
+        delete mt
     }
-    if (rc == 0 && did_stream) {
+    if (rc == 0 && !present) {
         var st : FStat
-        let bytes = stat(out, st) ? int64(st.size) : 0l
+        let bytes = stat(dest, st) ? int64(st.size) : 0l
         let total_ms = int64(get_time_usec(ts)) / 1000l
         to_log(LOG_INFO, "dasllama-convert: wrote {bytes >> 20l} MB (streamed) in {total_ms} ms total\n")
-    }
-    if (rc == 0) {
         dlim_gc_stale(cfg.model, tag, qs)   // the fresh bake proves ITS LANE's siblings dead
     }
     return rc
 }
 
-// the pre-streaming eager conversion body, verbatim (load whole -> flavor transform -> save)
-def private stream_eager_convert(cfg : ConvertArgs; qm : QuantMode; qs, out, tag : string; var rc : int&) {
-    let ts = ref_time_ticks()
-    {
-        var m <- load_model_(cfg.model, qm)
-        let ts_load = ref_time_ticks()
-        if (cfg.flavor == Flavor.metal) {
-            if (!metal_model_servable(m) || !convert_model_to_metal_blob(m)) {
-                to_log(LOG_ERROR, "dasllama-convert: this config has no metal-servable blob flavor\n")
-                rc = 1
-            }
-        }
-        if (rc == 0 && cfg.flavor == Flavor.vulkan && !vulkan_bake_take(m)) {
-            to_log(LOG_ERROR, "dasllama-convert: the GPU walk collected nothing — the tier declined this model under the supplied config\n")
-            rc = 1
-        }
-        if (rc == 0 && cfg.trim && !trim_model_planes(m)) {
-            to_log(LOG_ERROR, "dasllama-convert: --trim declined — see the log above (only pure resident-driver dense models qualify)\n")
-            rc = 1
-        }
-        if (rc == 0 && !save_model_image(m, out, tag, qs)) {
-            to_log(LOG_ERROR, "dasllama-convert: writing '{out}' failed — see the error above\n")
-            rc = 1
-        }
-        if (rc == 0) {
-            var st : FStat
-            let bytes = stat(out, st) ? int64(st.size) : 0l
-            let save_ms = int64(get_time_usec(ts_load)) / 1000l
-            let total_ms = int64(get_time_usec(ts)) / 1000l
-            let mb = bytes >> 20l
-            to_log(LOG_INFO, "dasllama-convert: wrote {mb} MB in {save_ms} ms ({save_ms > 0l ? mb * 1000l / save_ms : 0l} MB/s), {total_ms} ms total\n")
-        }
-        delete m
-    }
-}
