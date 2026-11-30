@@ -8,7 +8,7 @@ options persistent_heap
 // voices spoke. On a Pocket model the second pass rebuilds the voice state the model dropped; on a StyleTTS2 model
 // the two passes are the same work.
 //
-//   [DASLLAMA_METAL_TOWER=0] bin/daslang -jit modules/dasLLAMA/harness/tts_load_probe.das -- <model.gguf | image.dlim>
+//   bin/daslang -jit modules/dasLLAMA/harness/tts_load_probe.das -- <model.gguf | image.dlim>
 
 require dasllama/dasllama
 require daslib/fio

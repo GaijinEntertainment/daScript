@@ -53,13 +53,13 @@ def main() -> None:
     copy_metadata(reader, writer)
     tensors = list(reader.tensors) + [(f"blk.{block}.nextn.hc_head_{p}.weight", sources[p]) for p in MIXER_PARTS]
     for entry in tensors:
-        name, t = entry if isinstance(entry, tuple) else (entry.name, entry)
+        name, t = (entry.name, entry) if hasattr(entry, "tensor_type") else entry   # a ReaderTensor is a NamedTuple too
         writer.add_tensor_info(name, t.data.shape, t.data.dtype, t.data.nbytes, t.tensor_type)
     writer.write_header_to_file()
     writer.write_kv_data_to_file()
     writer.write_ti_data_to_file()
     for entry in tensors:
-        t = entry[1] if isinstance(entry, tuple) else entry
+        t = entry if hasattr(entry, "tensor_type") else entry[1]
         writer.write_tensor_data(t.data, tensor_endianess=reader.endianess)
     writer.close()
     print(f"wrote {dst}: {len(reader.tensors)} tensors + the head mixer blk.{block}.nextn.hc_head_* off output_hc_*")

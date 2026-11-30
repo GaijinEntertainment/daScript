@@ -27,7 +27,7 @@ let private DISPATCHES = 64
 let private SUBMITS = 8
 let private ROUNDS = 9
 let private BUF_BYTES = 64l << 20l
-let private PLE_RING = 8   //! the projection race's weight copies: 440 MB of f32 rows, 220 MB of bf16 words, past the pod's 64 MiB L2
+let private PLE_RING = 8   //! the projection race's weight copies: 440 MB of f32 rows, 220 MB of f16 words, past the pod's 64 MiB L2
 
 //! `ClsArCombG4` storing its next norm with the stride loop (`OUT_X4` off): the store race's second arm
 [vk_dispatch(name = "probe_ar_comb_g4_x1", kernel = "run", grid = "nrows", params = "nrows : int64")]
@@ -74,7 +74,7 @@ def main : int {   // nolint:STYLE038 — one-shot probe: the classes, the fixtu
     let classes_ok = (vk_moe_init() && ensure_hc_norm_cls() && ensure_hc_mix_cls() && ensure_hc_comb_cls() && ensure_ple_gate_cls()
         && ensure_ple_conv_cls() && ensure_qk_rms_cls() && ensure_topk_n_cls() && ensure_topk_n2_cls() && ensure_combine_cls()
         && ensure_dn_scan_p3_cls() && ensure_qkn_rope_f16_cls() && ensure_cls_epi() && ensure_cls_ar_comb_g4()
-        && ensure_router_gemv_cls() && ensure_router_gemv_bf16_cls() && ensure_cls_ar() && ensure_cls_ar_rq_b()
+        && ensure_router_gemv_cls() && ensure_router_gemv_f16_cls() && ensure_cls_ar() && ensure_cls_ar_rq_b()
         && ensure_ple_act_f32_cls() && ensure_ple_finish_cls() && ensure_probe_ar_comb_g4_x1())
     if (!classes_ok) {
         print("vk_gk_rows_probe: no Vulkan device, or a class declined\n")
@@ -232,7 +232,7 @@ def main : int {   // nolint:STYLE038 — one-shot probe: the classes, the fixtu
         }
         delete regs
     }
-    //! the E-series side rows' projection at the E2B shape (35 layers x 256 rows of 1536): the f32 rows against the bf16 word form,
+    //! the E-series side rows' projection at the E2B shape (35 layers x 256 rows of 1536): the f32 rows against the f16 word form,
     //! on one weight buffer and on a ring of PLE_RING copies (dispatch i reads copy i % ring)
     let pne = 35 * 256
     let pdim = 1536
@@ -241,7 +241,7 @@ def main : int {   // nolint:STYLE038 — one-shot probe: the classes, the fixtu
         upload_zeros(wring[i], 0l, BUF_BYTES)
     }
     var s_rf <- [for (w in wring); set_router_gemv_cls(fixed_array(w, b[1], b[2], b[3]), fixed_array(bb, bb, bb, bb), fixed_array(0u, 1u, 2u, 0u))]
-    var s_rb <- [for (w in wring); set_router_gemv_bf16_cls(fixed_array(w, b[1], b[2], b[3]), fixed_array(bb, bb, bb, bb), fixed_array(0u, 1u, 2u, 0u))]
+    var s_rb <- [for (w in wring); set_router_gemv_f16_cls(fixed_array(w, b[1], b[2], b[3]), fixed_array(bb, bb, bb, bb), fixed_array(0u, 1u, 2u, 0u))]
     for (ring in fixed_array(1, PLE_RING)) {
         for (np in fixed_array(1u, 4u)) {
             let pr = GkRouterArgs(ne = uint(pne), dim = uint(pdim), ncols = np, yscale = 1.0 / sqrt(float(pdim)))
@@ -251,7 +251,7 @@ def main : int {   // nolint:STYLE038 — one-shot probe: the classes, the fixtu
                 router_enc_cols(false, r, h, s_rf[slot], p1, int64(pne))
                 slot = (slot + 1) % ring
             }
-            time_cls("ple proj bf16 rows ne {pne} dim {pdim} {int(np)} cols, ring {ring}") $(r; var h) {
+            time_cls("ple proj f16 rows ne {pne} dim {pdim} {int(np)} cols, ring {ring}") $(r; var h) {
                 var p1 = pr
                 router_enc_cols(true, r, h, s_rb[slot], p1, int64(pne))
                 slot = (slot + 1) % ring

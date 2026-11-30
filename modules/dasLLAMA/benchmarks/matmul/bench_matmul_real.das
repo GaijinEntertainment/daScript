@@ -31,7 +31,6 @@ def bench_shape(b : B?; name : string; n, d : int64; hw : int64) {
     fillf(x, n)
     y |> resize(d)
     let qt8 <- quantize_q8_0(w, n * d)
-    let qt4 <- quantize_q4_0(w, n * d)
     var xq : array<int8>
     var xs : array<float>
     xq |> resize(n)
@@ -88,15 +87,6 @@ def bench_shape(b : B?; name : string; n, d : int64; hw : int64) {
     }
     b |> run("{name} q8q8 par-8N ") {
         matmul_q8q8_par(y, qt8.q, qt8.scales, xq, xs, n, d, int(8l * hw))
-    }
-    b |> run("{name} q4   single ") {
-        matmul_q4_fv_w4u4(y, qt4.q, qt4.scales, x, n, d)
-    }
-    b |> run("{name} q4   par-2N ") {
-        matmul_q4fvw4u4_par(y, qt4.q, qt4.scales, x, n, d, int(2l * hw))
-    }
-    b |> run("{name} q4   par-4N ") {
-        matmul_q4fvw4u4_par(y, qt4.q, qt4.scales, x, n, d, int(4l * hw))
     }
 }
 

@@ -9,7 +9,7 @@ require daslib/strings_boost
 require daslib/clargs
 require math
 require dasllama/dasllama_math  // with_dasllama_jobque_ + the runtime knob setters (engine-level, not re-exported)
-require dasllama/dasllama_layout  // convert_model_to_metal_blob — the blob-flavor transform
+require dasllama/dasllama_image  // load_model_metal_memory - the Metal image minted into memory
 require dasllama/dasllama_tokenizer   // load_tokenizer_auto — the GEN_TEXT eyeball line
 require dasllama/dasllama_env
 
@@ -42,9 +42,6 @@ struct Args {
 
     @clarg_doc = "KV cache dtype (default: f32)"
     kv : KVDtype = KVDtype.f32
-
-    @clarg_doc = "Native K-quant planes A/B: 1 = keep Q4_K/Q5_K/Q6_K packed at load, 0 = q8-requant fallback, -1 = keep default"
-    kquant_native : int = -1
 
     @clarg_doc = "GPU layers, llama-bench spelling: 0 = CPU, anything else = the whole graph on Metal, required (default: 0)"
     ngl : int = 0
@@ -113,16 +110,17 @@ def main : int {
         return 2
     }
 
-    set_kquant_native(cfg.kquant_native != 0) if (cfg.kquant_native >= 0)   // load-time layout decision, must precede load_gguf
     if (cfg.ngl != 0) {   // before load_model — pins the portable backend, activates the metal overrides
         set_metal_mode(MetalMode.required)
         apply_box_profile_runtime()   // the box's Metal crowns (DAS_TUNE_MANIFEST names the sidecar): the gate then runs the served route, twins included
     }
     return 2 if (!apply_backend_pin(cfg.backend))
-    var t <- load_gguf(cfg.model, cfg.quant)
-    t.tok <- load_tokenizer_auto(cfg.model)   // load_gguf skips the tokenizer; GEN_TEXT needs it
-    if (cfg.ngl != 0 && !convert_model_to_metal_blob(t)) {   // the Metal drivers serve blob-form models only
-        panic("dasLLAMA parity: metal-blob transform declined - cannot serve --ngl on this load")
+    if (cfg.ngl != 0 && cfg.quant != QuantMode.q8) {
+        panic("dasLLAMA parity: --ngl serves the q8 load alone - the Metal drivers read the blob flavor")
+    }
+    var t <- cfg.ngl != 0 ? load_model_metal_memory(cfg.model) : load_gguf(cfg.model, cfg.quant)
+    if (cfg.ngl == 0) {
+        t.tok <- load_tokenizer_auto(cfg.model)   // load_gguf skips the tokenizer; GEN_TEXT needs it
     }
     // Cap the KV context: only ~(prompt + n_gen) positions are used, and native seq_len (Llama-3 /
     // Phi / gemma4: 131072) would waste multi-GB KV allocations. Same cap test_parity.das applies.

@@ -7,7 +7,7 @@ options _dasllama_internal = true
 // process's resident memory by kind (anonymous = heap, file = mapped file pages), its high-water mark and the das heap.
 // The kinds read /proc/self/status and print -1 where the system has none; the das heap prints everywhere.
 //
-//   DASLLAMA_GPU=1 [DASLLAMA_CUDA=1] [DASLLAMA_IMAGE=0] [DASLLAMA_HOST_PLANES=1] [DASLLAMA_SOURCE_RELEASE=0]
+//   DASLLAMA_GPU=1 [DASLLAMA_CUDA=1] [DASLLAMA_IMAGE=0] [DASLLAMA_SOURCE_RELEASE=0]
 //       bin/daslang -jit modules/dasLLAMA/harness/load_probe.das -- <model.gguf> [tokens]
 
 require dasllama/dasllama

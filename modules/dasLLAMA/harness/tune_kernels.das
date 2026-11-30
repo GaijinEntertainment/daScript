@@ -68,8 +68,6 @@ struct GridCopy {}
 struct GridSoftmax {}
 [dasllama_grid(src = "rmsnorm_template")]
 struct GridRms {}
-[dasllama_grid(src = "dot_q4_template")]
-struct GridDotQ4 {}
 [dasllama_grid(src = "dot_q8q8_template")]
 struct GridDotQ8Q8 {}
 [dasllama_grid(src = "dot_mx4q8_template")]
@@ -1199,43 +1197,8 @@ def bench_rmsnorm() : string {
     return report("rmsnorm", race)
 }
 
-// ===== dot_q4 / dot_q8q8: quantized dots, repeatable (no mutation). References run in f64 on the
-// DEQUANTIZED values (q4) / the exact int block sums (q8q8).
-
-def bench_dot_q4() : string {
-    let vs <- dot_q4_template_variants()
-    var inscope wf, x : array<float>
-    wf |> resize(N)
-    x |> resize(N)
-    for (i in range64(N)) {
-        wf[i] = sin(float(i) * 0.1f)
-        x[i] = cos(float(i) * 0.07f)
-    }
-    let qt <- quantize_q4_0(wf, N)
-    var inscope df : array<float>
-    df |> resize(N)
-    dequantize_q4_0(qt, df)
-    var want = 0.0lf
-    for (i in range64(N)) {
-        want += double(df[i]) * double(x[i])
-    }
-    let wqp = unsafe(addr(qt.q[0]))
-    let wsp = unsafe(addr(qt.scales[0]))
-    let xp = unsafe(addr(x[0]))
-    var sink = 0.0f
-    var inscope race <- race_variants(vs, $(i : int) : bool {
-        let f = vs[i]._1
-        let got = double(f(wqp, wsp, xp, N))
-        return rel_err(got, want) <= TOL
-    }, $(i : int) {
-        let f = vs[i]._1
-        for (_rep in range(reps_of(i))) {
-            sink += f(wqp, wsp, xp, N)
-        }
-    })
-    keep_live(sink)
-    return report("dot_q4", race)
-}
+// ===== dot_q8q8: quantized dots, repeatable (no mutation). References run on the exact int
+// block sums.
 
 // the q8 weight image a composite walks: DOT_WALK_ROWS rows quantized from the analytic fill
 def private build_q8_walk(var wqi : array<int8>; var wsi : array<float>; nb : int64) {
@@ -2031,7 +1994,7 @@ def main : int { // nolint:STYLE037,STYLE038 — flat one-bench-per-kernel rail;
         ("cvt_f16_to_f32", @@bench_cvt_f16_to_f32), ("add_inplace", @@bench_add_inplace),
         ("mul_inplace", @@bench_mul_inplace), ("scale_inplace", @@bench_scale),
         ("copy_floats", @@bench_copy_floats), ("softmax", @@bench_softmax), ("rmsnorm", @@bench_rmsnorm),
-        ("dot_q4", @@bench_dot_q4), ("dot_q8q8", @@bench_dot_q8q8), ("dot_q8kv", @@bench_dot_q8kv),
+        ("dot_q8q8", @@bench_dot_q8q8), ("dot_q8kv", @@bench_dot_q8kv),
         ("dot_q8q8kv", @@bench_dot_q8q8kv), ("axpy_q8kv", @@bench_axpy_q8kv),
         ("cvt_q8kv_to_f32", @@bench_cvt_q8kv_to_f32), ("quantize_q8kv_row", @@bench_quantize_q8kv_row),
         ("dot_mx4q8", @@bench_dot_mx4q8), ("quantize_q8_0_into_ptr", @@bench_quantize),

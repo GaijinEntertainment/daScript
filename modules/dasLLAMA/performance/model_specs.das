@@ -110,7 +110,6 @@ struct ParityEvidence {
     prompt_text : string
     gen : array<int64>
     quant : QuantMode = QuantMode.q8   // parity load quant (fp32 for F16/F32 carriers)
-    kq_native : bool       // load with native K-quant planes forced on
     dn_chunked : bool      // + a chunked deltanet-prefill arm
     moe_reference : bool   // + a per-position reference MoE-prefill arm
     moe_per_expert : bool  // + a per-expert-chain (fused expert GEMMs off) prefill arm
@@ -199,11 +198,10 @@ def private ids_qwen_count_gen() : array<int64> {
                220l, 16l, 21l, 11l, 220l, 16l, 22l, 11l, 220l, 16l]
 }
 
-def private ev_qwen_count(kq_native : bool = false; dn_chunked : bool = false;
-                          moe_reference : bool = false; require_dn_kq : bool = false) : ParityEvidence {
+def private ev_qwen_count(dn_chunked : bool = false; moe_reference : bool = false;
+                          require_dn_kq : bool = false) : ParityEvidence {
     return <- ParityEvidence(prompt <- ids_qwen_count_prompt(), gen <- ids_qwen_count_gen(),
-        kq_native = kq_native, dn_chunked = dn_chunked, moe_reference = moe_reference,
-        require_dn_kq = require_dn_kq)
+        dn_chunked = dn_chunked, moe_reference = moe_reference, require_dn_kq = require_dn_kq)
 }
 
 // gemma-2 counting fixture, "1, 2, 3, 4, 5, 6, 7," (BOS=2): the old "Once upon a time"
@@ -235,17 +233,16 @@ def private ids_gemma_count_prompt() : array<int64> {
                236778l, 236778l, 236764l, 236743l, 236778l, 236800l, 236764l]
 }
 
-def private ev_gemma_count(kq_native : bool = false) : ParityEvidence {
+def private ev_gemma_count() : ParityEvidence {
     return <- ParityEvidence(prompt <- ids_gemma_count_prompt(),
         gen <- [236743l, 236778l, 236812l, 236764l, 236743l, 236778l, 236810l, 236764l, 236743l, 236778l,
                 236825l, 236764l, 236743l, 236778l, 236832l, 236764l, 236743l, 236778l, 236828l, 236764l,
                 236743l, 236778l, 236819l, 236764l, 236743l, 236800l, 236771l, 236764l, 236743l, 236800l,
-                236770l, 236764l, 236743l, 236800l, 236778l, 236764l, 236743l, 236800l, 236800l, 236764l],
-        kq_native = kq_native)
+                236770l, 236764l, 236743l, 236800l, 236778l, 236764l, 236743l, 236800l, 236800l, 236764l])
 }
 
 // gemma-2's vocab spells the same fixture with its own ids
-def private ev_gemma2_count(kq_native : bool = false) : ParityEvidence {
+def private ev_gemma2_count() : ParityEvidence {
     return <- ParityEvidence(
         prompt <- [2l, 3074l, 774l, 235248l, 235274l, 577l, 235248l, 235318l, 235276l, 235269l, 19597l, 731l, 150248l,
                    235292l, 235248l, 235274l, 235269l, 235248l, 235284l, 235269l, 235248l, 235304l, 235269l, 235248l,
@@ -259,8 +256,7 @@ def private ev_gemma2_count(kq_native : bool = false) : ParityEvidence {
         gen <- [235248l, 235284l, 235310l, 235269l, 235248l, 235284l, 235308l, 235269l, 235248l, 235284l,
                 235318l, 235269l, 235248l, 235284l, 235324l, 235269l, 235248l, 235284l, 235321l, 235269l,
                 235248l, 235284l, 235315l, 235269l, 235248l, 235304l, 235276l, 235269l, 235248l, 235304l,
-                235274l, 235269l, 235248l, 235304l, 235284l, 235269l, 235248l, 235304l, 235304l, 235269l],
-        kq_native = kq_native)
+                235274l, 235269l, 235248l, 235304l, 235284l, 235269l, 235248l, 235304l, 235304l, 235269l])
 }
 
 // TinyLlama-1.1B-v0.3 F16, "Once upon a time" (BOS=1) — the old gguf_run.das oracle. Loaded
@@ -293,12 +289,11 @@ def private ids_llama_count_prompt() : array<int64> {
                220l, 21l, 11l, 220l, 22l, 11l]
 }
 
-def private ev_llama_count(kq_native : bool = false) : ParityEvidence {
+def private ev_llama_count() : ParityEvidence {
     return <- ParityEvidence(prompt <- ids_llama_count_prompt(),
         gen <- [220l, 23l, 11l, 220l, 24l, 11l, 220l, 605l, 11l, 220l, 806l, 11l, 220l, 717l, 11l,
                 220l, 1032l, 11l, 220l, 975l, 11l, 220l, 868l, 11l, 220l, 845l, 11l, 220l, 1114l,
-                11l, 220l, 972l, 11l, 220l, 777l, 11l, 220l, 508l, 11l, 220l],
-        kq_native = kq_native)
+                11l, 220l, 972l, 11l, 220l, 777l, 11l, 220l, 508l, 11l, 220l])
 }
 
 // the IQ2_XS requant skips 19 on llama.cpp too - its own continuation
@@ -306,8 +301,7 @@ def private ev_llama_count_iq2xs() : ParityEvidence {
     return <- ParityEvidence(prompt <- ids_llama_count_prompt(),
         gen <- [220l, 23l, 11l, 220l, 24l, 11l, 220l, 605l, 11l, 220l, 806l, 11l, 220l, 717l, 11l,
                 220l, 1032l, 11l, 220l, 975l, 11l, 220l, 868l, 11l, 220l, 845l, 11l, 220l, 1114l,
-                11l, 220l, 972l, 11l, 220l, 508l, 11l, 220l, 1691l, 11l, 220l],
-        kq_native = true)
+                11l, 220l, 972l, 11l, 220l, 508l, 11l, 220l, 1691l, 11l, 220l])
 }
 
 // SmolLM2-1.7B-Instruct Q8, "Once upon a time" (BPE, no BOS) — the unmodified llama arch.
@@ -606,12 +600,12 @@ def model_specs() : array<ModelSpec> {   // nolint:STYLE038 — flat model-set t
         ModelSpec(file = "Qwen3.5-0.8B-Q4_K_M.gguf",
             url = "{FORMATS_HF}/Qwen3.5-0.8B/Qwen3.5-0.8B-Q4_K_M.gguf", bytes = 529297664l, sha256 = "de98950ab4327338d3026fa0b9de0a218ddcb3869b8aed1091e8ba730c9ab659",
             recipe = "llama-quantize --allow-requantize Qwen3.5-0.8B-Q8_0.gguf Qwen3.5-0.8B-Q4_K_M.gguf Q4_K_M",
-            parity <- ev_qwen_count([kq_native = true, dn_chunked = true, require_dn_kq = true])),
+            parity <- ev_qwen_count([dn_chunked = true, require_dn_kq = true])),
         // the mixed twin: the deltanet out plane at Q8_0 (the unsloth UD shape) - the one carrier whose x and o feeds part ways
         ModelSpec(file = "Qwen3.5-0.8B-Q4_K_M-q8out.gguf",
             url = "{FORMATS_HF}/Qwen3.5-0.8B/Qwen3.5-0.8B-Q4_K_M-q8out.gguf", bytes = 548172032l, sha256 = "fc384e2da3e605a7e9ad6030421f898e16cab693ac52c87029a4617c85d7e699",
             recipe = "llama-quantize --allow-requantize --tensor-type ssm_out=q8_0 Qwen3.5-0.8B-Q8_0.gguf Qwen3.5-0.8B-Q4_K_M-q8out.gguf Q4_K_M",
-            parity <- ev_qwen_count([kq_native = true, dn_chunked = true])),
+            parity <- ev_qwen_count([dn_chunked = true])),
         // the 4B hybrid with its in-file MTP block - the mid-size dense carrier of the MTP series'
         // Metal rail parity (tests/_metal_mtp_cells.das); the local name carries the MTP tag
         ModelSpec(file = "Qwen3.5-4B-MTP-Q8_0.gguf",
@@ -629,7 +623,7 @@ def model_specs() : array<ModelSpec> {   // nolint:STYLE038 — flat model-set t
         ModelSpec(file = "Llama-3.2-1B-Instruct-Q5_K_M.gguf",
             url = "{HF}/bartowski/Llama-3.2-1B-Instruct-GGUF/resolve/067b946cf014b7c697f3654f621d577a3e3afd1c/Llama-3.2-1B-Instruct-Q5_K_M.gguf",
             bytes = 911503488l, sha256 = "4f22f95fb1679ef8e2fd6f1659d23f06cd1dbedb79ff291db7413a7ae509e2a9",
-            parity <- ev_llama_count([kq_native = true])),
+            parity <- ev_llama_count()),
         ModelSpec(file = "tinyllama-1.1b-v0.3-f16.gguf",   // parity-only carrier (F16 -> fp32 load)
             parity <- ev_tinyllama_v03()),
         ModelSpec(file = "gemma-3-1b-it-Q8_0.gguf", display = "gemma-3-1B",
@@ -679,7 +673,7 @@ def model_specs() : array<ModelSpec> {   // nolint:STYLE038 — flat model-set t
             serve_note = "the recommended default - fast, capable, runs everywhere",
             serve_ctx = 32768, serve_vram_gb = 4.0,
             serve_vision = "mmproj-gemma-4-E2B-it-bf16.gguf",
-            parity <- ev_gemma_count([kq_native = true])),
+            parity <- ev_gemma_count()),
         ModelSpec(file = "gemma-4-E4B-it-Q4_K_M.gguf",
             url = "{HF}/unsloth/gemma-4-E4B-it-GGUF/resolve/bfc15c382204943c3a8fff0c750b94ae2364d7a3/gemma-4-E4B-it-Q4_K_M.gguf",
             bytes = 4977171584l, sha256 = "85a896a047553e842f25297ee5b031d64ff30147d9c4af17b1e4b394cd1fab87",
@@ -717,20 +711,20 @@ def model_specs() : array<ModelSpec> {   // nolint:STYLE038 — flat model-set t
             bytes = 4280405216l, sha256 = "260b5b5b6ad73e44df81a43ea1f5c11c37007b6bac18eb3cd2016e8667c19662",
             parity <- ev_qwen_count()),
         // the native K-quant rail's token-level gate: the same counting fixture over the
-        // Q4_K_M / Q5_K_M / Q6_K files of the SAME model, forced through kquant_native planes
+        // Q4_K_M / Q5_K_M / Q6_K files of the SAME model, served on their native K-quant planes
         // (grp repack + kq kernels + kq embed gather). Oracles produced per-file by simple_ids.
         ModelSpec(file = "Qwen3-4B-Instruct-2507-Q4_K_M.gguf", display = "Qwen3-4B-q4k", quant_label = "q4_k_m",
             url = "{HF}/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/a06e946bb6b655725eafa393f4a9745d460374c9/Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
             bytes = 2497281120l, sha256 = "3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597",
-            parity <- ev_qwen_count([kq_native = true])),
+            parity <- ev_qwen_count()),
         ModelSpec(file = "Qwen3-4B-Instruct-2507-Q5_K_M.gguf",
             url = "{HF}/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/a06e946bb6b655725eafa393f4a9745d460374c9/Qwen3-4B-Instruct-2507-Q5_K_M.gguf",
             bytes = 2889514080l, sha256 = "5bde5e9d883622acb02bf77fe7dcbc56a8b9a9ad4be78a72ca23a532658b4ecb",
-            parity <- ev_qwen_count([kq_native = true])),
+            parity <- ev_qwen_count()),
         ModelSpec(file = "Qwen3-4B-Instruct-2507-Q6_K.gguf",
             url = "{HF}/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/a06e946bb6b655725eafa393f4a9745d460374c9/Qwen3-4B-Instruct-2507-Q6_K.gguf",
             bytes = 3306261600l, sha256 = "cd7b21b38b3e71400587c184b6a9b04d3beb4d13fdae6464d4075dee4f1bc5ad",
-            parity <- ev_qwen_count([kq_native = true])),
+            parity <- ev_qwen_count()),
         // the base model the Instruct-2507 rows fine-tune: the regular DFlash drafter's Q8_0 and Q4_K_M files ride beside it
         // for the drafter cells of the qwen3 resident file and the drafter test's Metal arms
         ModelSpec(file = "Qwen3-4B-Q4_K_M.gguf",
@@ -747,11 +741,11 @@ def model_specs() : array<ModelSpec> {   // nolint:STYLE038 — flat model-set t
         // attn_gate / ssm_out) ride kq-native planes on the CPU rail; the trio spans k4/k5/k6
         // dn planes (qkv mixes Q6_K into the Q4/Q5 files)
         ModelSpec(file = "Qwen3.5-4B-Q4_K_M.gguf",
-            parity <- ev_qwen_count([kq_native = true, dn_chunked = true, require_dn_kq = true])),
+            parity <- ev_qwen_count([dn_chunked = true, require_dn_kq = true])),
         ModelSpec(file = "Qwen3.5-4B-Q5_K_M.gguf",
-            parity <- ev_qwen_count([kq_native = true, dn_chunked = true, require_dn_kq = true])),
+            parity <- ev_qwen_count([dn_chunked = true, require_dn_kq = true])),
         ModelSpec(file = "Qwen3.5-4B-Q6_K.gguf",
-            parity <- ev_qwen_count([kq_native = true, dn_chunked = true, require_dn_kq = true])),
+            parity <- ev_qwen_count([dn_chunked = true, require_dn_kq = true])),
         ModelSpec(file = "Mistral-7B-Instruct-v0.3-Q4_K_M.gguf",
             url = "{HF}/bartowski/Mistral-7B-Instruct-v0.3-GGUF/resolve/61fd4167fff3ab01ee1cfe0da183fa27a944db48/Mistral-7B-Instruct-v0.3-Q4_K_M.gguf",
             bytes = 4372812000l, sha256 = "1270d22c0fbb3d092fb725d4d96c457b7b687a5f5a715abe1e818da303e562b6"),
@@ -793,7 +787,7 @@ def model_specs() : array<ModelSpec> {   // nolint:STYLE038 — flat model-set t
         ModelSpec(file = "gemma-4-26B-A4B-it-UD-IQ3_XXS.gguf",
             url = "{HF}/unsloth/gemma-4-26B-A4B-it-GGUF/resolve/c099eb48e663fd284577b04978a94ffccb261841/gemma-4-26B-A4B-it-UD-IQ3_XXS.gguf",
             bytes = 11416548832l, sha256 = "3b7aec683e176e1d957d007e0fb590611d82aec4db358d99b7f9714b6bc7bfc2",
-            parity <- ev_gemma_count([kq_native = true])),
+            parity <- ev_gemma_count()),
         // the native-MXFP4 gemma-4 expert carriers (the fused gate_up and the down stacks MXFP4, every other plane the source's):
         // the M5's off the Q8_0 file, the pod's off the Q4_K_M file the pod stocks
         ModelSpec(file = "gemma-4-26B-A4B-it-MXFP4_MOE-local.gguf", bytes = 14727181312l,
@@ -816,7 +810,7 @@ def model_specs() : array<ModelSpec> {   // nolint:STYLE038 — flat model-set t
         ModelSpec(file = "Qwen1.5-MoE-A2.7B-Chat-Q4_K_M-local.gguf",
             url = "{FORMATS_HF}/Qwen1.5-MoE-A2.7B-Chat/Qwen1.5-MoE-A2.7B-Chat-Q4_K_M-local.gguf", bytes = 9496236768l, sha256 = "d2f8376b8391888b55548566a1e06afa8250c7c9e25dbf5da2a9a2b033984964",
             recipe = "llama-quantize --allow-requantize Qwen1.5-MoE-A2.7B-Chat.Q8_0.gguf Qwen1.5-MoE-A2.7B-Chat-Q4_K_M-local.gguf Q4_K_M",
-            parity <- ev_qwen_count([kq_native = true, moe_reference = true])),
+            parity <- ev_qwen_count([moe_reference = true])),
         // the per-32 shared-expert and routed carriers (`--pure`: every tensor in the file's format): the Q5_1 file's
         // shared expert serves as q51 planes, both files' 1408-wide routed rows (off the 256 lattice) as q51 / q4032
         ModelSpec(file = "Qwen1.5-MoE-A2.7B-Chat-Q5_1-local.gguf",
@@ -931,7 +925,7 @@ def model_specs() : array<ModelSpec> {   // nolint:STYLE038 — flat model-set t
                 ProvEntry(name = "mmproj-gemma-3-12b-it-F16.gguf", root = "llm",
                     url = "{HF}/ggml-org/gemma-3-12b-it-GGUF/resolve/ec0cbabd8dbff316f659876a50202295c3c4a314/mmproj-model-f16.gguf",
                     bytes = 854200224l, sha256 = "30c02d056410848227001830866e0a269fcc28aaf8ca971bded494003de9f5a5")],
-            parity <- ev_gemma_count([kq_native = true])),
+            parity <- ev_gemma_count()),
         ModelSpec(file = "gemma-4-12B-it-Q4_K_M.gguf", official = false,
             url = "{HF}/lmstudio-community/gemma-4-12B-it-GGUF/resolve/40b870babe39398ce917bbf4b4ff9b5a1f12710e/gemma-4-12B-it-Q4_K_M.gguf",
             bytes = 7381382944l, sha256 = "95d83ba36642b1f385fb906b5962a71763361be3bac930a709945f72d97473f8",
@@ -1089,7 +1083,7 @@ def model_specs() : array<ModelSpec> {   // nolint:STYLE038 — flat model-set t
         // the QAT file rides the q40 KqFmt tier (native Q4_0 planes on the kq rails) — quant is
         // the loader mode (q8), the label the on-disk format, like the Q4_K_M rows
         ModelSpec(file = "gemma-4-26B_q4_0-it.gguf", display = "gemma-4-26B-A4B-q40", quant_label = "q4_0",
-            parity <- ev_gemma_count([kq_native = true])),
+            parity <- ev_gemma_count()),
         ModelSpec(file = "Qwen3.6-27B-MTP-Q4_K_M.gguf", official = false,
             url = "{HF}/unsloth/Qwen3.6-27B-MTP-GGUF/resolve/5cb35eb3dcbf52dbce5f87dbc64df6aaffadcace/Qwen3.6-27B-Q4_K_M.gguf",
             bytes = 17106773120l, sha256 = "a7cbd3ecc0e3f9b333edee61ae66bc87ed713c5d49587a8355814722ed329e0f",
@@ -1101,13 +1095,13 @@ def model_specs() : array<ModelSpec> {   // nolint:STYLE038 — flat model-set t
             bytes = 18556686752l, sha256 = "6c997b8af17debdfb01d890214400ccbab00db6acc0ba8da5de1cc906c4774d0",
             // the MoE arm of the native-kq gate: the grouped prefill gathers per-expert token
             // batches off the K-form batch image (the seam the dense arms never touch)
-            parity <- ev_qwen_count([kq_native = true, moe_reference = true])),
+            parity <- ev_qwen_count([moe_reference = true])),
         // the resident MoE chain's fixtures on a 16 GB card (tests/test_gpu_resident_qwen_moe.das): the 30B with no
         // shared expert, and the 35B deltanet hybrid with a gated one - the whole-model fits the UD-Q4_K_M cannot make
         ModelSpec(file = "Qwen3-30B-A3B-Instruct-2507-UD-IQ2_XXS.gguf",
             url = "{HF}/unsloth/Qwen3-30B-A3B-Instruct-2507-GGUF/resolve/eea7b2be5805a5f151f8847ede8e5f9a9284bf77/Qwen3-30B-A3B-Instruct-2507-UD-IQ2_XXS.gguf",
             bytes = 10341814688l, sha256 = "aa0b04ac05f71aa94b542b074500b3de956608365e74f0e1d97ae0d6a6380269",
-            parity <- ev_qwen_count([kq_native = true, moe_reference = true])),
+            parity <- ev_qwen_count([moe_reference = true])),
         ModelSpec(file = "Qwen3.6-35B-A3B-UD-IQ2_XXS.gguf",
             url = "{HF}/unsloth/Qwen3.6-35B-A3B-GGUF/resolve/a483e9e6cbd595906af30beda3187c2663a1118c/Qwen3.6-35B-A3B-UD-IQ2_XXS.gguf",
             bytes = 10756586464l, sha256 = "2e8f5f705355c56311432d0a8a5d14a696dbb7e4b197d05c75ba805fc1857bef",
@@ -1168,7 +1162,7 @@ def model_specs() : array<ModelSpec> {   // nolint:STYLE038 — flat model-set t
         ModelSpec(file = "Qwen3-Coder-30B-A3B-Instruct-Q8_0.gguf", display = "Qwen3-Coder-30B",
             parity <- ev_qwen_count([moe_reference = true])),
         ModelSpec(file = "Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf", display = "Qwen3-Coder-30B-q4k", quant_label = "q4_k_m",
-            parity <- ev_qwen_count([kq_native = true, moe_reference = true])),
+            parity <- ev_qwen_count([moe_reference = true])),
         ModelSpec(file = "Qwen3-Coder-Next-Q4_K_M.gguf", display = "Qwen3-Coder-Next-q4k", quant_label = "q4_k_m",
             // arch qwen3next: the FILE layout differs from qwen35 (fused Q4_K ssm_ba, HF
             // grouped v-head order) — this fixture proves the loader's grouped->tiled permutes
@@ -1218,7 +1212,7 @@ def model_specs() : array<ModelSpec> {   // nolint:STYLE038 — flat model-set t
         ModelSpec(file = "Qwen2.5-1.5B-Instruct-IQ3_XS.gguf", display = "Qwen2.5-1.5B-iq3xs", quant_label = "iq3_xs",
             url = "{HF}/bartowski/Qwen2.5-1.5B-Instruct-GGUF/resolve/9eadc66189c7641e1ddd226b8267a9119b2ce2d4/Qwen2.5-1.5B-Instruct-IQ3_XS.gguf",
             bytes = 731699296l, sha256 = "9d5bd9c77d11161da7c8c4160913e1592f55c1f75604ede9b856ac7cfee896a6",
-            parity <- ev_qwen_count([kq_native = true])),
+            parity <- ev_qwen_count()),
         ModelSpec(file = "Qwen3-8B-BF16.gguf", display = "Qwen3-8B-bf16", quant_label = "bf16",
             parity <- ev_qwen_count()),
         ModelSpec(file = "Qwen3.5-4B-Q8_0.gguf", display = "Qwen3.5-4B",
@@ -1228,7 +1222,7 @@ def model_specs() : array<ModelSpec> {   // nolint:STYLE038 — flat model-set t
         ModelSpec(file = "Qwen3.5-9B-Q8_0.gguf", display = "Qwen3.5-9B",
             parity <- ev_qwen_count([dn_chunked = true])),
         ModelSpec(file = "Qwen3.5-9B-IQ4_XS.gguf", display = "Qwen3.5-9B-iq4xs", quant_label = "iq4_xs",
-            parity <- ev_qwen_count([kq_native = true, dn_chunked = true])),
+            parity <- ev_qwen_count([dn_chunked = true])),
         // the 27B at the size a 16 GB card holds whole: the official board's i-quant row
         ModelSpec(file = "Qwen3.8-27B-UD-IQ4_XS.gguf", display = "Qwen3.8-27B-iq4xs", quant_label = "iq4_xs", official = false,
             url = "{HF}/unsloth/Qwen3.8-27B-GGUF/resolve/27af057ecb382ddfea5d12837360a8980560e3ed/Qwen3.8-27B-UD-IQ4_XS.gguf",
@@ -1240,18 +1234,18 @@ def model_specs() : array<ModelSpec> {   // nolint:STYLE038 — flat model-set t
             parity <- ev_qwen_count([dn_chunked = true])),
         ModelSpec(file = "Qwen1.5-MoE-A2.7B-Chat.Q6_K.gguf",
             url = "{FORMATS_HF}/Qwen1.5-MoE-A2.7B-Chat/Qwen1.5-MoE-A2.7B-Chat.Q6_K.gguf", bytes = 12765342432l, sha256 = "fb6e1a0807e03a1c368b3b2935541f24510d1078db4cb676aa84cb179302ff50", display = "Qwen1.5-MoE-q6k", quant_label = "q6_k",
-            parity <- ev_qwen_count([kq_native = true, moe_reference = true])),
+            parity <- ev_qwen_count([moe_reference = true])),
         ModelSpec(file = "Qwen3-30B-A3B-Q8_0.gguf", display = "Qwen3-30B-A3B-q8",
             parity <- ev_qwen_count([moe_reference = true])),
         // the nv4 MoE carrier (tests/_metal_format_census_cells.das, `census-moe-nv4`): the 768-wide routed stacks, the table and the classifier NVFP4 - every row on the 256 lattice; no `.scale`
         ModelSpec(file = "Qwen3-30B-A3B-NVFP4-pure-local.gguf",
             recipe = "llama-quantize --allow-requantize --pure --token-embedding-type nvfp4 --output-tensor-type nvfp4 Qwen3-30B-A3B-Q8_0.gguf Qwen3-30B-A3B-NVFP4-pure-local.gguf NVFP4"),
         ModelSpec(file = "Qwen3-30B-A3B-Instruct-2507-UD-Q3_K_XL.gguf", display = "Qwen3-30B-A3B-q3kxl", quant_label = "q3_k_xl",
-            parity <- ev_qwen_count([kq_native = true, moe_reference = true])),
+            parity <- ev_qwen_count([moe_reference = true])),
         ModelSpec(file = "Qwen3-30B-A3B-Thinking-2507-UD-Q3_K_XL.gguf", display = "Qwen3-30B-A3B-thinking-q3kxl", quant_label = "q3_k_xl",
-            parity <- ev_qwen_count([kq_native = true, moe_reference = true])),
+            parity <- ev_qwen_count([moe_reference = true])),
         ModelSpec(file = "Qwen3-Coder-30B-A3B-Instruct-UD-Q3_K_XL.gguf", display = "Qwen3-Coder-30B-q3kxl", quant_label = "q3_k_xl",
-            parity <- ev_qwen_count([kq_native = true, moe_reference = true])),
+            parity <- ev_qwen_count([moe_reference = true])),
         ModelSpec(file = "Qwen3.5-35B-A3B-UD-IQ2_XXS.gguf", display = "Qwen3.5-35B-A3B-iq2xxs", quant_label = "iq2_xxs",
             parity <- ev_qwen_count([dn_chunked = true, moe_reference = true])),
         ModelSpec(file = "Qwen3.5-35B-A3B-UD-IQ3_S.gguf", display = "Qwen3.5-35B-A3B-iq3s", quant_label = "iq3_s",
@@ -1270,19 +1264,19 @@ def model_specs() : array<ModelSpec> {   // nolint:STYLE038 — flat model-set t
         ModelSpec(file = "Llama-3.2-1B-Instruct-IQ2_XXS-local.gguf",
             url = "{FORMATS_HF}/Llama-3.2-1B-Instruct/Llama-3.2-1B-Instruct-IQ2_XXS-local.gguf", bytes = 447029312l, sha256 = "22e807efaeb22998e9396c80b100890f701dde4e3cb6b09488a55aa9bfb6194d", display = "Llama-3.2-1B-iq2xxs", quant_label = "iq2_xxs",
             recipe = "llama-quantize --allow-requantize --imatrix llama32_1b.imatrix Llama-3.2-1B-Instruct-Q8_0.gguf Llama-3.2-1B-Instruct-IQ2_XXS-local.gguf IQ2_XXS",
-            parity <- ev_llama_count([kq_native = true])),
+            parity <- ev_llama_count()),
         ModelSpec(file = "Llama-3.2-1B-Instruct-IQ3_XXS-local.gguf",
             url = "{FORMATS_HF}/Llama-3.2-1B-Instruct/Llama-3.2-1B-Instruct-IQ3_XXS-local.gguf", bytes = 567353408l, sha256 = "9348b95812e315963dce841de1cde5e34b175146b7b5cd3e5300ccfe0204e5cc", display = "Llama-3.2-1B-iq3xxs", quant_label = "iq3_xxs",
             recipe = "llama-quantize --allow-requantize --imatrix llama32_1b.imatrix --tensor-type attn_k=iq3_xxs --tensor-type attn_q=iq3_xxs Llama-3.2-1B-Instruct-Q8_0.gguf Llama-3.2-1B-Instruct-IQ3_XXS-local.gguf IQ3_XXS (llama.cpp's own ftype puts IQ2_S on attn_k/q)",
-            parity <- ev_llama_count([kq_native = true])),
+            parity <- ev_llama_count()),
         ModelSpec(file = "Llama-3.2-1B-Instruct-IQ4_NL-local.gguf",
             url = "{FORMATS_HF}/Llama-3.2-1B-Instruct/Llama-3.2-1B-Instruct-IQ4_NL-local.gguf", bytes = 777220224l, sha256 = "1a26df14c9aa516216527c176c70b75014a7ffa5b4bf0c483384de66a77c6955", display = "Llama-3.2-1B-iq4nl", quant_label = "iq4_nl",
             recipe = "llama-quantize --allow-requantize Llama-3.2-1B-Instruct-Q8_0.gguf Llama-3.2-1B-Instruct-IQ4_NL-local.gguf IQ4_NL",
-            parity <- ev_llama_count([kq_native = true])),
+            parity <- ev_llama_count()),
         ModelSpec(file = "Llama-3.2-1B-Instruct-Q2_K-local.gguf",
             url = "{FORMATS_HF}/Llama-3.2-1B-Instruct/Llama-3.2-1B-Instruct-Q2_K-local.gguf", bytes = 580874336l, sha256 = "78db9169ecb0b424ad7f6ef74d223114162ac60993b1f5ab971d064081c580b8", display = "Llama-3.2-1B-q2k", quant_label = "q2_k",
             recipe = "llama-quantize --allow-requantize Llama-3.2-1B-Instruct-Q8_0.gguf Llama-3.2-1B-Instruct-Q2_K-local.gguf Q2_K",
-            parity <- ev_llama_count([kq_native = true])),
+            parity <- ev_llama_count()),
         // the tq2 carrier, a load and kernel vehicle: TQ2_0 rounds a full-precision model to noise, so its text is garbage on every engine
         ModelSpec(file = "Llama-3.2-1B-Instruct-TQ2_0-local.gguf",
             url = "{FORMATS_HF}/Llama-3.2-1B-Instruct/Llama-3.2-1B-Instruct-TQ2_0-local.gguf", bytes = 474443904l, sha256 = "efe70dc43eed147b0e35559f3bd94daec1a7ac750fc8f783bbf98784a7d616b8",
@@ -1298,12 +1292,12 @@ def model_specs() : array<ModelSpec> {   // nolint:STYLE038 — flat model-set t
         ModelSpec(file = "Llama-3.2-1B-Instruct-Q4_0-local.gguf",
             url = "{FORMATS_HF}/Llama-3.2-1B-Instruct/Llama-3.2-1B-Instruct-Q4_0-local.gguf", bytes = 770928768l, sha256 = "7fc343ff2f052fe10802d39f38cf36c101735e6b38050fb93b71c28a917089ce", display = "Llama-3.2-1B-q40", quant_label = "q4_0",
             recipe = "llama-quantize --allow-requantize Llama-3.2-1B-Instruct-Q8_0.gguf Llama-3.2-1B-Instruct-Q4_0-local.gguf Q4_0",
-            parity <- ev_llama_count([kq_native = true])),
+            parity <- ev_llama_count()),
         // the dense nv4 carrier, the CUDA home's vehicle and the Metal census's (tests/_metal_format_census_cells.das, `census-nv4`): every dense plane NVFP4 under a Q6_K table, no `.scale` (the ModelOpt files' BF16 k/v beside an nv4 q is a mixed feed the whole-model drivers decline); the NVFP4 target is the `nvfp4-quantize` branch of the local llama.cpp clone - upstream has the ftype, not its llama-quantize option row
         ModelSpec(file = "Llama-3.2-1B-Instruct-NVFP4-local.gguf",
             url = "{FORMATS_HF}/Llama-3.2-1B-Instruct/Llama-3.2-1B-Instruct-NVFP4-local.gguf", bytes = 770928768l, sha256 = "7d4ab81a16508beea3f9e9d3c0fadcf2b12631f8f0c87435bdb62942b755b6c6", display = "Llama-3.2-1B-nv4", quant_label = "nv4",
             recipe = "llama-quantize --allow-requantize Llama-3.2-1B-Instruct-Q8_0.gguf Llama-3.2-1B-Instruct-NVFP4-local.gguf NVFP4",
-            parity <- ev_llama_count([kq_native = true])),
+            parity <- ev_llama_count()),
         // the nv4 table carrier (tests/_metal_format_census_cells.das, `census-nv4-table`): the same mint with the token table nv4, the tied classifier reading it
         ModelSpec(file = "Llama-3.2-1B-Instruct-emb-NVFP4-local.gguf",
             url = "{FORMATS_HF}/Llama-3.2-1B-Instruct/Llama-3.2-1B-Instruct-emb-NVFP4-local.gguf", bytes = 703209600l, sha256 = "3e2ae282f2cc61190bc2a6c3ddc8e3c8a40ea25c1677dce41cce8f2e8b4e06c1",
@@ -1345,42 +1339,42 @@ def model_specs() : array<ModelSpec> {   // nolint:STYLE038 — flat model-set t
             recipe = "llama-quantize --allow-requantize --imatrix llama32_1b.imatrix Llama-3.2-1B-Instruct-Q8_0.gguf Llama-3.2-1B-Instruct-IQ1_M-local.gguf IQ1_M"),
         ModelSpec(file = "Llama-3.2-1B-Instruct-IQ3_M.gguf",
             url = "{FORMATS_HF}/Llama-3.2-1B-Instruct/Llama-3.2-1B-Instruct-IQ3_M.gguf", bytes = 657289344l, sha256 = "c80cc062a721c267ec50fee83fe6b55d36fc7abe708392dbe22e16fbd42687e8", display = "Llama-3.2-1B-iq3m", quant_label = "iq3_m",
-            parity <- ev_llama_count([kq_native = true])),
+            parity <- ev_llama_count()),
         ModelSpec(file = "Llama-3.2-1B-Instruct-IQ4_XS.gguf",
             url = "{FORMATS_HF}/Llama-3.2-1B-Instruct/Llama-3.2-1B-Instruct-IQ4_XS.gguf", bytes = 743141504l, sha256 = "69e85c871a13a99e4008c09916a957d170e4e5623a5b2e06be46408029a7afba", display = "Llama-3.2-1B-iq4xs", quant_label = "iq4_xs",
-            parity <- ev_llama_count([kq_native = true])),
+            parity <- ev_llama_count()),
         ModelSpec(file = "Llama-3.2-1B-Instruct-Q3_K_L.gguf",
             url = "{FORMATS_HF}/Llama-3.2-1B-Instruct/Llama-3.2-1B-Instruct-Q3_K_L.gguf", bytes = 732524672l, sha256 = "4cc006968acfee52002f0d117d14cf2ed587e15c93a85c84fe8c053c5c47455d", display = "Llama-3.2-1B-q3kl", quant_label = "q3_k_l",
-            parity <- ev_llama_count([kq_native = true])),
+            parity <- ev_llama_count()),
         ModelSpec(file = "Llama-3.2-1B-Instruct-Q4_K_M.gguf",
             url = "{FORMATS_HF}/Llama-3.2-1B-Instruct/Llama-3.2-1B-Instruct-Q4_K_M.gguf", bytes = 807694464l, sha256 = "a21c493830108cf938e064ef7262a0a78803e3dccb0f0626b437f334ce662279", display = "Llama-3.2-1B-q4km", quant_label = "q4_k_m",
-            parity <- ev_llama_count([kq_native = true])),
+            parity <- ev_llama_count()),
         ModelSpec(file = "Llama-3.2-1B-Instruct.i1-IQ3_XXS.gguf",
             url = "{FORMATS_HF}/Llama-3.2-1B-Instruct/Llama-3.2-1B-Instruct.i1-IQ3_XXS.gguf", bytes = 562111008l, sha256 = "ffd226e2233c9785fdfb7cc4e91976809f7ae8b0b128ac3da9fb36a12e8c6b93", display = "Llama-3.2-1B-i1-iq3xxs", quant_label = "iq3_xxs",
-            parity <- ev_llama_count([kq_native = true])),
+            parity <- ev_llama_count()),
         // the Metal sweep's gemma format rows - the files the board does not show; the counting
         // fixture is the correctness gate, no board row (the two lowercase-b 12B files match no
         // current upload by size, so they carry no url)
         ModelSpec(file = "gemma-2-2b-it-Q4_K_M.gguf", display = "gemma-2-2B-q4k", quant_label = "q4_k_m",
             url = "{HF}/bartowski/gemma-2-2b-it-GGUF/resolve/855f67caed130e1befc571b52bd181be2e858883/gemma-2-2b-it-Q4_K_M.gguf",
             bytes = 1708582752l, sha256 = "e0aee85060f168f0f2d8473d7ea41ce2f3230c1bc1374847505ea599288a7787",
-            parity <- ev_gemma2_count([kq_native = true])),
+            parity <- ev_gemma2_count()),
         ModelSpec(file = "gemma-4-12b-it-Q5_K_M.gguf", display = "gemma-4-12B-q5k", quant_label = "q5_k_m",
-            parity <- ev_gemma_count([kq_native = true])),
+            parity <- ev_gemma_count()),
         ModelSpec(file = "gemma-4-12b-it-Q6_K.gguf", display = "gemma-4-12B-q6k", quant_label = "q6_k",
-            parity <- ev_gemma_count([kq_native = true])),
+            parity <- ev_gemma_count()),
         ModelSpec(file = "gemma-4-E2B-it-Q4_0.gguf", display = "gemma-4-E2B-q40", quant_label = "q4_0",
             url = "{HF}/ggml-org/gemma-4-E2B-it-GGUF/resolve/2a8538c2e2d4687953a86c422c7c623cfd022880/gemma-4-E2B-it-Q4_0.gguf",
             bytes = 2841481184l, sha256 = "8e30dff3ac4c8434c49a7036fa15564bdbb6044e42bf04550bf1a096ad7e6a52",
-            parity <- ev_gemma_count([kq_native = true])),
+            parity <- ev_gemma_count()),
         ModelSpec(file = "gemma-4-26B-A4B-it-Q4_0.gguf", display = "gemma-4-26B-A4B-q40-ggml", quant_label = "q4_0",
             url = "{HF}/ggml-org/gemma-4-26B-A4B-it-GGUF/resolve/1ca99aae748b4b01f609fa51eb23682ee5f00b85/gemma-4-26B-A4B-it-Q4_0.gguf",
             bytes = 14618145824l, sha256 = "d208665ab1cd3a69f7a9a4bc59430e8448c8093d9b06334f566ac59d6d504a03",
-            parity <- ev_gemma_count([kq_native = true])),
+            parity <- ev_gemma_count()),
         ModelSpec(file = "gemma-4-26B-A4B-it-UD-IQ4_XS.gguf", display = "gemma-4-26B-A4B-iq4xs", quant_label = "iq4_xs",
             url = "{HF}/unsloth/gemma-4-26B-A4B-it-GGUF/resolve/c099eb48e663fd284577b04978a94ffccb261841/gemma-4-26B-A4B-it-UD-IQ4_XS.gguf",
             bytes = 13597177568l, sha256 = "babd1e389d386352f71600765d37390f7dc993fbfad6725caccf996ffe34aecf",
-            parity <- ev_gemma_count([kq_native = true])),
+            parity <- ev_gemma_count()),
         // the text-to-speech carriers: local conversions with no board row (followup_general.md
         // row 77); the English front-end packs ride the kitten-nano row, the Russian stress pack
         // the kokoro-ru row, the per-model oracle dumps their own rows

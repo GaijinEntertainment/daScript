@@ -89,10 +89,7 @@ def main() {   // nolint:STYLE038 — flat probe driver: args, load, prefill, sl
     }
     let p = max(int64(cfg.prefill), 8l)
     print("loading {cfg.model}\n")
-    var t <- (ends_with(cfg.model, ".bin") ? load_checkpoint(cfg.model) : load_gguf(cfg.model, cfg.quant))
-    if (ends_with(cfg.model, ".bin") && cfg.quant == QuantMode.q8) {
-        quantize_weights(t)
-    }
+    var t <- (ends_with(cfg.model, ".bin") ? load_checkpoint(cfg.model, cfg.quant) : load_gguf(cfg.model, cfg.quant))
     t.config.seq_len = min(t.config.seq_len, p + 8l)   // cap the KV allocation
     let c = t.config
     print("config: dim={c.dim} layers={c.n_layers} heads={c.n_heads}/{c.n_kv_heads} qk_norm={c.qk_norm}\n")

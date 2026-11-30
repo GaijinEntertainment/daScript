@@ -72,7 +72,7 @@ def private probe(a : Args) : int {
             print("embed_query_probe: --ab takes `split` or `tail`, not `{a.ab}`\n")
             return 2
         }
-        set_metal_mode(MetalMode.when_available)
+        set_metal_mode(MetalMode.required)
         apply_box_profile_runtime()
         return 1 if (!tune_gate())
         var code = 0

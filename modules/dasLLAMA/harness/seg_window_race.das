@@ -45,7 +45,7 @@ def main : int {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         var lens <- id_list(args.lens)
         var streams <- id_list(args.streams)
-        set_metal_mode(MetalMode.when_available)
+        set_metal_mode(MetalMode.required)
         var t = new T(name = "seg_window_race")
         var tr <- blob_twin(t, args.model, 20000l)
         with_dasllama_jobque_() {

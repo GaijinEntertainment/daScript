@@ -532,7 +532,7 @@ def build_rm_fixture(f : KqFmt; n, d : int64) : RmFixture {
     var fx = RmFixture(fmt = f, n = n, d = d)
     var m = Model()
     rm_disk_planes(f, n, d, m, fx)
-    layout_gather_dispatch(m, f, 0l, n, d, d, 1l, 32l, 0l, fx.q, fx.s, true)
+    layout_gather_dispatch(m, f, 0l, n, d, d, fx.q, fx.s)
     delete m
     return <- fx
 }

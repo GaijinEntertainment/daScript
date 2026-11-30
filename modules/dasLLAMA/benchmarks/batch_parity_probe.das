@@ -237,7 +237,7 @@ def main() : int {   // nolint:STYLE038 — flat probe driver: arg handling, the
     // (or mints) the METAL flavor beside the planar truth model — flavors are self-sufficient
     var tg = Model()
     if (!cfg.truth_only) {
-        set_metal_mode(MetalMode.when_available)
+        set_metal_mode(MetalMode.required)
         var tg2 <- load_model(cfg.model, QuantMode.q8)
         set_metal_mode(MetalMode.off)   // overrides select per phase below
         tg <- tg2   // nolint:PERF030 — tg is still the default-constructed Model, nothing to release

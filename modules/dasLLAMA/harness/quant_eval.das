@@ -29,7 +29,7 @@ def story(tk : SpmTokenizer; ids : array<int64>) {
 
 [export]
 def main {
-    var t <- load_checkpoint(MODEL_PATH)
+    var t <- load_checkpoint(MODEL_PATH, QuantMode.fp32)
     let c = t.config
     let n = long_length(t.wblob)   // the big 2D weights — the part Q8 actually quantizes
     let tk <- load_tokenizer(TOKENIZER_PATH, c.vocab_size)
@@ -48,13 +48,15 @@ def main {
     print("  SNR          {st.snr_db} dB\n")
     print("  footprint    {fp32_bytes} -> {q8_bytes} bytes ({double(fp32_bytes) / double(q8_bytes)}x)\n")
 
-    // 2) divergence: fp32 greedy vs the REAL Q8 forward, both from BOS, same model
+    // 2) divergence: fp32 greedy vs the REAL Q8 forward, both from BOS, each form loaded in its own turn
     with_dasllama_jobque_() {
         var sref <- make_run_state(c)
-        let ref_ids <- generate(t, sref, [1l], N_TOKENS)  // t.quant still fp32
-        quantize_weights(t)                               // sets t.quant = q8
-        var sq <- make_run_state(c)
-        let q_ids <- generate(t, sq, [1l], N_TOKENS)
+        let ref_ids <- generate(t, sref, [1l], N_TOKENS)
+        delete t
+        var tq <- load_checkpoint(MODEL_PATH, QuantMode.q8)
+        var sq <- make_run_state(tq.config)
+        let q_ids <- generate(tq, sq, [1l], N_TOKENS)
+        delete tq
 
         let m = min(length(ref_ids), length(q_ids))
         var diverge = -1

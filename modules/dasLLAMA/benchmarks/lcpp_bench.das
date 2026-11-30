@@ -16,6 +16,7 @@ require ?vulkan dasllama/dasllama_vulkan_asr_dec   // nolint:STYLE030,LINT019 �
 require dasllama/dasllama_math   // with_dasllama_jobque_ + apply_box_profile_runtime (engine-level, not re-exported)
 require dasllama/dasllama_image   // load_model_cached — the .dlim rail the rows load on
 require dasllama/dasllama_load   // --parity: load_model_ — the planar rail the parity fixtures were frozen on
+require dasllama/dasllama_gpu_tier   // --parity: with_cpu_home_, the pinned compare's CPU home
 require dasllama/dasllama_tokenizer   // the tg-real row needs REAL tokens (see Lever.real)
 require dasllama/dasllama_asr   // --asr: load_asr_model/create_session/transcribe
 require dasllama/dasllama_audio   // --asr: AUDIO_SAMPLE_RATE, the 16 kHz mono contract
@@ -24,7 +25,8 @@ require dasllama/dasllama_styletts2   // --tts: the StyleTTS2 seats' engage coun
 require dasllama/dasllama_pocket   // --tts: the Pocket seats' engage counters
 require dasllama/dasllama_tower_tts   // --tts: tts_home_stats, the home whose seats served
 require ?das_metal dasllama/dasllama_metal_tower   // --asr --ngl: the tower engage counters (anti-sandbag)
-require ?das_metal dasllama/dasllama_metal_asr_dec   // --asr CPU rows pin the wdec driver off (CPU means CPU)
+require dasllama/dasllama_tower_image   // --asr CPU rows: with_cpu_home_, every family's CPU image
+require ?das_metal dasllama/dasllama_metal_asr_dec   // --asr --ngl: the wdec windows witness
 require ?das_metal dasllama/dasllama_metal_prefill   // --asr --ngl: the chat-decoder prefill engage witness
 require ?das_metal dasllama/dasllama_metal_common   // --prof: the decode drivers' per-step stage report (setup / encode / wait / gpu / readback)
 require dasllama/dasllama_chat   // --image: the chat renderer + the two-span image turn
@@ -147,24 +149,9 @@ struct Args {
     @clarg_doc = "K/V cache codec of the flat rows' sessions, and the codec the whole-model GPU driver's mirror is asked to arm at: f16 | q8_0 | tq4 | f32 (default: f16)"
     kv : KVDtype = KVDtype.f16
 
-    @clarg_doc = "A/B the dense GPU rail in-process: every row runs twice, dense routing OFF then ON. Needs DASLLAMA_GPU_DENSE=1 (uploads + marks); both arms share one process/residency, so cross-run pp drift cancels"
-    dense_ab : bool
-
-    @clarg_doc = "A/B the device-side moe combine in-process: every row runs twice, combine OFF then ON (same drift-cancel rationale as --dense-ab; mutually exclusive with it)"
-    comb_ab : bool
-
-    @clarg_doc = "A/B the deltanet GPU chain in-process: every row runs twice, DN routing OFF then ON. Needs DASLLAMA_GPU_DN=1 (uploads + marks); mutually exclusive with the other A/B levers"
-    dn_ab : bool
-
-    @clarg_doc = "A/B the attention GPU chain in-process: every row runs twice, attention routing OFF then ON. Needs DASLLAMA_GPU_ATTN=1 (uploads + marks); mutually exclusive with the other A/B levers"
-    attn_ab : bool
-
     @clarg_name = "ab-reverse"
     @clarg_doc = "Run the A/B lever's arms ON then OFF instead of OFF then ON: a box whose clock drifts across a run reads a race in both orders and takes the pair"
     ab_reverse : bool
-
-    @clarg_doc = "A/B the GPU MoE prefill arm in-process: every row runs twice, device-side prefill OFF then ON. Needs resident expert layers (DASLLAMA_GPU_MOE_LAYERS); decode has no npos gate so tg reads as a wash. Mutually exclusive with the other A/B levers"
-    prefill_ab : bool
 
     @clarg_name = "chat-prompts"
     @clarg_doc = "Wrap each tg-real corpus segment as one user turn in the model's chat template (thinking off) instead of feeding it as raw text - the shape instruct models are used in (Spec-Bench prompts)"
@@ -528,20 +515,11 @@ def private asr_cell_main(model, json_path : string; reps, threads : int; gpu, a
     return false if (!arm_accel_tier(accel, gpu))
     if (gpu) {
         static_if (typeinfo builtin_module_exists(das_metal)) {
-            set_metal_mode(MetalMode.when_available)   //! before the loads: the audio-chat decoders mint the blob flavor and ride the Metal rail
+            set_metal_mode(MetalMode.required)   //! before the loads: the audio-chat decoders mint the blob flavor and ride the Metal rail
             set_asr_tower_fp32(!q8)   // the f32 TOWER unless --asr-q8 asks the q8 lane; the decoder half stays on its q8 rail
-            set_metal_tower(true)
-            set_metal_wdec(true)        // explicit intent, like the CPU arm's pins: a stray
-            set_metal_wdec_step(true)   // DASLLAMA_METAL_WDEC=0 must not yield a CPU-decoder "metal" row
         } else {
             print("lcpp_bench --asr: --ngl needs a Metal build (no das_metal on this platform)\n")
             return false
-        }
-    }
-    static_if (typeinfo builtin_module_exists(das_metal)) {
-        if (!gpu) {   // a CPU/accel row means CPU: the default-on drivers would silently GPU-serve
-            set_metal_wdec(false)   // the q8 whisper decode
-            set_metal_tower(false)  // the qwen3a-family conv2d (f32 planes serve even under q8 towers)
         }
     }
     apply_box_profile_runtime()
@@ -568,9 +546,11 @@ def private asr_cell_main(model, json_path : string; reps, threads : int; gpu, a
                 row.buckets <- split(clip_override, ",")
                 row.libri_short = ""   //! the override times the clips asked for and nothing beside them
             }
-            if (!asr_measure_spec(row, reps, threads, jsonModels, gpu, accel)) {
-                all_ok = false
+            var ok = false
+            on_row_home(gpu) {
+                ok = asr_measure_spec(row, reps, threads, jsonModels, gpu, accel)
             }
+            all_ok = all_ok && ok
             delete row
         }
     }
@@ -633,6 +613,15 @@ def private measure_image_turn(var m : Model; emb : VisionEmbedder; img : Vision
     return <- r
 }
 
+//! `blk` on the home a row asks: a CPU/accel row inside `with_cpu_home_` - every tower family's CPU image, its CPU chain
+def private on_row_home(gpu : bool; blk : block<() : void>) {
+    if (gpu) {
+        invoke(blk)
+    } else {
+        with_cpu_home_(blk)
+    }
+}
+
 // The --image entry: load the pair, time the turn, emit the same cell JSON the LLM rows emit.
 def private image_cell_main(model, mmproj, image, prompt, json_path : string; reps, threads : int; gpu, accel, think : bool) : bool {
     // the metal arm serves the whole turn on the driver with the tripwire ARMED, so a CPU
@@ -643,12 +632,6 @@ def private image_cell_main(model, mmproj, image, prompt, json_path : string; re
         allow_cpu_prefill()   // the CPU arm is CPU by intent — disarm the Metal-build tripwire
     }
     return false if (!arm_accel_tier(accel, gpu))   // the +AMX tier — the tower's bf16 GEMMs are exactly the float-batch shapes it serves
-    static_if (typeinfo builtin_module_exists(das_metal)) {
-        if (!gpu) {   // a CPU/accel row means CPU: the default-on tower driver would silently GPU-serve the encode
-            set_metal_tower(false)
-            print("lcpp_bench --image: CPU row - DASLLAMA_METAL_TOWER=0 pinned (the encode runs on the CPU)\n")
-        }
-    }
     apply_box_profile_runtime()
     if (!tune_gate()) {   // never measure on fallback winners — the whole board would sandbag
         return false
@@ -661,66 +644,68 @@ def private image_cell_main(model, mmproj, image, prompt, json_path : string; re
     }
     let ask = empty(prompt) ? image_turn_prompt() : prompt
     var jsonModels : array<BenchModel>
-    with_dasllama_jobque_() {
-        //! the regime line printed by main is the INTENT; this is the que that actually spawned
-        print("live: {get_dispatch_lanes()} dispatch lanes ({get_total_hw_jobs()} workers)\n")
-        var m <- load_model_cached(model, QuantMode.q8)
-        var emb <- load_vision_embedder(mmproj)
-        var pic <- load_image_rgb(image)
-        if (vision_proj_dim(emb) != m.config.dim) {
-            // this cell drives the low-level splice, so it owes the named refusal create_chat_ gives
-            print("lcpp_bench --image: mmproj proj_dim {vision_proj_dim(emb)} does not match the decoder dim {m.config.dim} — wrong model/mmproj pair\n")
-        } elif (pic.width == 0) {
-            print("lcpp_bench --image: could not decode '{image}'\n")
-        } else {
-            var inscope warm <- measure_image_turn(m, emb, pic, ask, 1, think)   // warm: JIT + first touch
-            var vt0 = (encodes = 0l, declines = 0l)
-            static_if (typeinfo builtin_module_exists(vulkan)) {
-                let s0 = vulkan_tower_stats()
-                vt0 = (encodes = s0.encodes, declines = s0.declines)
-            }
-            var inscope turn <- measure_image_turn(m, emb, pic, ask, reps, think)
-            var vk_served = false   // the engage witness: every timed rep's encode ran on the tower driver
-            static_if (typeinfo builtin_module_exists(vulkan)) {
-                let s1 = vulkan_tower_stats()
-                vk_served = s1.encodes - vt0.encodes >= int64(reps)
-                print("lcpp_bench --image: vulkan tower encodes +{s1.encodes - vt0.encodes} of {reps}, declines +{s1.declines - vt0.declines} {vulkan_tower_declines()}\n")
-            }
-            if (empty(turn.text)) {
-                // a duration over zero answer tokens prices nothing - refuse the cell by name
-                // (the Omni-30B greedy-flipped to an immediate stop under its own think-suppress
-                // form; --image-think prices that model's template-default turn instead)
-                print("lcpp_bench --image: the timed reply is EMPTY - no cell minted (try --image-think for a model whose suppress form derails it)\n")
+    on_row_home(gpu) {
+        with_dasllama_jobque_() {
+            //! the regime line printed by main is the INTENT; this is the que that actually spawned
+            print("live: {get_dispatch_lanes()} dispatch lanes ({get_total_hw_jobs()} workers)\n")
+            var m <- load_model_cached(model, QuantMode.q8)
+            var emb <- load_vision_embedder(mmproj)
+            var pic <- load_image_rgb(image)
+            if (vision_proj_dim(emb) != m.config.dim) {
+                // this cell drives the low-level splice, so it owes the named refusal create_chat_ gives
+                print("lcpp_bench --image: mmproj proj_dim {vision_proj_dim(emb)} does not match the decoder dim {m.config.dim} — wrong model/mmproj pair\n")
+            } elif (pic.width == 0) {
+                print("lcpp_bench --image: could not decode '{image}'\n")
             } else {
-                var run = BenchRun(engine = "das", backend = gpu ? "metal" : (vk_served ? "vulkan" : "cpu"), flavor = flavor_stamp(accel ? "accel" : "tuned"),
-                exec_fmt = "tower {vision_family(emb)} {vision_exec_fmt(emb)}; {model_exec_fmt(m)}",
-                workload = "image-chat", box = box_name(), threads = threads,
-                date = format_time(get_clock(), "%Y-%m-%d"), cmd = bench_cmd_line(), env = bench_env_line(),
-                sha = run_capture("git rev-parse --short=9 HEAD", true), version = das_version(),
-                dasllama_version = DASLLAMA_RELEASE,
-                tune = tune_summary(), tune_sha = tune_manifest_sha(), noise = tune_manifest_noise(),
-                hardware = gather_hardware(),
-                files <- [file_identity(model, "weights"), file_identity(mmproj, "mmproj"),
-                          file_identity(image, "image")])
-            run.tests |> insert("img:enc", BenchTest(ms = turn.enc_ms))
-            run.tests |> insert("img:pp", BenchTest(tok_s = turn.pp_tok_s))
-            run.tests |> insert("img:tg", BenchTest(tok_s = turn.tg_tok_s, text = turn.text))
-            let enc_reps = build_string() $(var wr) {
-                for (e in turn.enc_reps) {
-                    write(wr, " {e}")
+                var inscope warm <- measure_image_turn(m, emb, pic, ask, 1, think)   // warm: JIT + first touch
+                var vt0 = (encodes = 0l, declines = 0l)
+                static_if (typeinfo builtin_module_exists(vulkan)) {
+                    let s0 = vulkan_tower_stats()
+                    vt0 = (encodes = s0.encodes, declines = s0.declines)
+                }
+                var inscope turn <- measure_image_turn(m, emb, pic, ask, reps, think)
+                var vk_served = false   // the engage witness: every timed rep's encode ran on the tower driver
+                static_if (typeinfo builtin_module_exists(vulkan)) {
+                    let s1 = vulkan_tower_stats()
+                    vk_served = s1.encodes - vt0.encodes >= int64(reps)
+                    print("lcpp_bench --image: vulkan tower encodes +{s1.encodes - vt0.encodes} of {reps}, declines +{s1.declines - vt0.declines} {vulkan_tower_declines()}\n")
+                }
+                if (empty(turn.text)) {
+                    // a duration over zero answer tokens prices nothing - refuse the cell by name
+                    // (the Omni-30B greedy-flipped to an immediate stop under its own think-suppress
+                    // form; --image-think prices that model's template-default turn instead)
+                    print("lcpp_bench --image: the timed reply is EMPTY - no cell minted (try --image-think for a model whose suppress form derails it)\n")
+                } else {
+                    var run = BenchRun(engine = "das", backend = gpu ? "metal" : (vk_served ? "vulkan" : "cpu"), flavor = flavor_stamp(accel ? "accel" : "tuned"),
+                    exec_fmt = "tower {vision_family(emb)} {vision_exec_fmt(emb)}; {model_exec_fmt(m)}",
+                    workload = "image-chat", box = box_name(), threads = threads,
+                    date = format_time(get_clock(), "%Y-%m-%d"), cmd = bench_cmd_line(), env = bench_env_line(),
+                    sha = run_capture("git rev-parse --short=9 HEAD", true), version = das_version(),
+                    dasllama_version = DASLLAMA_RELEASE,
+                    tune = tune_summary(), tune_sha = tune_manifest_sha(), noise = tune_manifest_noise(),
+                    hardware = gather_hardware(),
+                    files <- [file_identity(model, "weights"), file_identity(mmproj, "mmproj"),
+                              file_identity(image, "image")])
+                run.tests |> insert("img:enc", BenchTest(ms = turn.enc_ms))
+                run.tests |> insert("img:pp", BenchTest(tok_s = turn.pp_tok_s))
+                run.tests |> insert("img:tg", BenchTest(tok_s = turn.tg_tok_s, text = turn.text))
+                let enc_reps = build_string() $(var wr) {
+                    for (e in turn.enc_reps) {
+                        write(wr, " {e}")
+                    }
+                }
+                print("lcpp_bench --image: {pic.width}x{pic.height} -> {turn.n_rows} soft tokens ({vision_family(emb)} {vision_exec_fmt(emb)}) | enc {turn.enc_ms} ms (best of {reps}:{enc_reps}) | pp {turn.pp_tok_s} tok/s | tg {turn.tg_tok_s} tok/s\n")
+                print("  text: {turn.text}\n")
+                var cell = BenchModel(gguf = base_name(model), arch = vision_family(emb),
+                                      size_bytes = int64(stat(model).size))
+                cell.runs |> emplace(run)
+                jsonModels |> emplace(cell)
                 }
             }
-            print("lcpp_bench --image: {pic.width}x{pic.height} -> {turn.n_rows} soft tokens ({vision_family(emb)} {vision_exec_fmt(emb)}) | enc {turn.enc_ms} ms (best of {reps}:{enc_reps}) | pp {turn.pp_tok_s} tok/s | tg {turn.tg_tok_s} tok/s\n")
-            print("  text: {turn.text}\n")
-            var cell = BenchModel(gguf = base_name(model), arch = vision_family(emb),
-                                  size_bytes = int64(stat(model).size))
-            cell.runs |> emplace(run)
-            jsonModels |> emplace(cell)
-            }
+            delete pic
+            delete emb
+            delete m
         }
-        delete pic
-        delete emb
-        delete m
     }
     if (empty(jsonModels)) {
         return false
@@ -765,9 +750,7 @@ def private measure_tts(var m : TtsModel; text, voice : string; reps : int) : tu
 [arch(at = "../ARCHITECTURE_MEASUREMENT_AUDIO.md#the-tts-reference-instrument")]
 def private tts_cell_main(model, voice_arg, json_path : string; sentences, reps, threads : int; gpu, accel : bool) : bool {
     return false if (!arm_accel_tier(accel, gpu))
-    static_if (typeinfo builtin_module_exists(das_metal)) {
-        set_metal_tower(gpu)   // a CPU/accel row means CPU: the default-on tower would serve the seats
-    } else {
+    static_if (!typeinfo builtin_module_exists(das_metal)) {
         if (gpu) {
             print("lcpp_bench --tts: --ngl needs a Metal build (no das_metal on this platform)\n")
             return false
@@ -793,45 +776,47 @@ def private tts_cell_main(model, voice_arg, json_path : string; sentences, reps,
     var ok = true
     var total_ms = 0.0lf
     var total_audio = 0.0lf
-    with_dasllama_jobque_() {
-        print("live: {get_dispatch_lanes()} dispatch lanes ({get_total_hw_jobs()} workers)\n")
-        var inscope m <- load_tts_model(model)
-        var inscope seats0 <- tts_seat_counts(m.kind)
-        measure_tts(m, corpus[0].text, voice, 1)   // warm: JIT + first touch + the seats' slabs
-        for (s in corpus) {
-            let r = measure_tts(m, s.text, voice, reps)
-            total_ms += r.ms
-            total_audio += r.audio_s
-            print("lcpp_bench --tts: {s.id} {r.audio_s} s audio in {r.ms} ms (rtf {r.ms / 1000.0lf / max(r.audio_s, 1e-9lf)})\n")
+    on_row_home(gpu) {
+        with_dasllama_jobque_() {
+            print("live: {get_dispatch_lanes()} dispatch lanes ({get_total_hw_jobs()} workers)\n")
+            var inscope m <- load_tts_model(model)
+            var inscope seats0 <- tts_seat_counts(m.kind)
+            measure_tts(m, corpus[0].text, voice, 1)   // warm: JIT + first touch + the seats' slabs
+            for (s in corpus) {
+                let r = measure_tts(m, s.text, voice, reps)
+                total_ms += r.ms
+                total_audio += r.audio_s
+                print("lcpp_bench --tts: {s.id} {r.audio_s} s audio in {r.ms} ms (rtf {r.ms / 1000.0lf / max(r.audio_s, 1e-9lf)})\n")
+            }
+            var inscope seats1 <- tts_seat_counts(m.kind)
+            var inscope dcalls <- [for (a, b in seats0.calls, seats1.calls); b - a]
+            var inscope dserved <- [for (a, b in seats0.served, seats1.served); b - a]
+            let verdict = tts_seat_verdict(dcalls, dserved)
+            print("lcpp_bench --tts: GPU seats {verdict} - calls {dcalls}, served {dserved}\n")
+            let backend = tts_row_backend(gpu, verdict, tts_home_stats(TowerDev.cuda).encodes > 0l)
+            if (gpu && verdict != "all") {
+                print("lcpp_bench --tts: LOUD FAIL - gpu row {base_name(model)} served {verdict} of its seats' calls - a \"metal\" row that measured the CPU\n")
+                ok = false
+            } elif (!gpu && verdict == "partial") {
+                print("lcpp_bench --tts: LOUD FAIL - {base_name(model)}: the GPU seats served some chunks but not all, so the row is neither a CPU row nor a GPU one - no number\n")
+                ok = false
+            }
+            var run = BenchRun(engine = "das", backend = backend, flavor = flavor_stamp(accel ? "accel" : "tuned"),
+                exec_fmt = "{m.kind} {tts_serves_q8() ? "q8" : "f32"} lane",
+                workload = "tts", box = box_name(), threads = threads,
+                date = format_time(get_clock(), "%Y-%m-%d"), cmd = bench_cmd_line(), env = bench_env_line(),
+                sha = run_capture("git rev-parse --short=9 HEAD", true), version = das_version(),
+                dasllama_version = DASLLAMA_RELEASE,
+                tune = tune_summary(), tune_sha = tune_manifest_sha(), noise = tune_manifest_noise(),
+                hardware = gather_hardware(),
+                files <- [file_identity(model, "weights"), file_identity(tts_corpus_path(), "corpus")])
+            run.tests |> insert(tts_test_key(sentences, voice), BenchTest(ms = total_ms, audio_s = total_audio))
+            let spec = tts_spec_of(model)
+            var cell = BenchModel(gguf = base_name(model), arch = empty(spec.display) ? "{m.kind}" : spec.display,
+                                  size_bytes = int64(stat(model).size))
+            cell.runs |> emplace(run)
+            jsonModels |> emplace(cell)
         }
-        var inscope seats1 <- tts_seat_counts(m.kind)
-        var inscope dcalls <- [for (a, b in seats0.calls, seats1.calls); b - a]
-        var inscope dserved <- [for (a, b in seats0.served, seats1.served); b - a]
-        let verdict = tts_seat_verdict(dcalls, dserved)
-        print("lcpp_bench --tts: GPU seats {verdict} - calls {dcalls}, served {dserved}\n")
-        let backend = tts_row_backend(gpu, verdict, tts_home_stats(TowerDev.cuda).encodes > 0l)
-        if (gpu && verdict != "all") {
-            print("lcpp_bench --tts: LOUD FAIL - gpu row {base_name(model)} served {verdict} of its seats' calls - a \"metal\" row that measured the CPU\n")
-            ok = false
-        } elif (!gpu && verdict == "partial") {
-            print("lcpp_bench --tts: LOUD FAIL - {base_name(model)}: the GPU seats served some chunks but not all, so the row is neither a CPU row nor a GPU one - no number\n")
-            ok = false
-        }
-        var run = BenchRun(engine = "das", backend = backend, flavor = flavor_stamp(accel ? "accel" : "tuned"),
-            exec_fmt = "{m.kind} {tts_serves_q8() ? "q8" : "f32"} lane",
-            workload = "tts", box = box_name(), threads = threads,
-            date = format_time(get_clock(), "%Y-%m-%d"), cmd = bench_cmd_line(), env = bench_env_line(),
-            sha = run_capture("git rev-parse --short=9 HEAD", true), version = das_version(),
-            dasllama_version = DASLLAMA_RELEASE,
-            tune = tune_summary(), tune_sha = tune_manifest_sha(), noise = tune_manifest_noise(),
-            hardware = gather_hardware(),
-            files <- [file_identity(model, "weights"), file_identity(tts_corpus_path(), "corpus")])
-        run.tests |> insert(tts_test_key(sentences, voice), BenchTest(ms = total_ms, audio_s = total_audio))
-        let spec = tts_spec_of(model)
-        var cell = BenchModel(gguf = base_name(model), arch = empty(spec.display) ? "{m.kind}" : spec.display,
-                              size_bytes = int64(stat(model).size))
-        cell.runs |> emplace(run)
-        jsonModels |> emplace(cell)
     }
     return false if (!ok)
     print("lcpp_bench --tts: {base_name(model)} {voice} {length(corpus)} sentences, {total_audio} s of audio in {total_ms} ms (rtf {total_ms / 1000.0lf / max(total_audio, 1e-9lf)})\n")
@@ -1246,7 +1231,6 @@ struct private Lever {
     flag : string    // the CLI spelling, for diagnostics: --<flag>-ab
     tag : string     // the row suffix key
     route : function<(on : bool) : void>
-    env : string     // env that must arm the uploads first; "" when the lever needs none
     real : bool      // this lever is only meaningful under REAL greedy continuation, so it runs the
                      // tg-real row instead of the llama-bench pp/tg rows (synthetic ids would
                      // measure something the lever cannot affect and read as a valid result)
@@ -1254,31 +1238,12 @@ struct private Lever {
 
 def private levers_of(cfg : Args) : array<Lever> {
     var out : array<Lever>
-    if (cfg.dense_ab) {
-        out |> emplace(Lever(flag = "dense", tag = "dense", route = @@set_moe_gpu_dense_route,
-                             env = "DASLLAMA_GPU_DENSE"))
-    }
-    if (cfg.comb_ab) {
-        out |> emplace(Lever(flag = "comb", tag = "comb", route = @@set_gpu_combine_route, env = ""))
-    }
-    if (cfg.dn_ab) {
-        out |> emplace(Lever(flag = "dn", tag = "dn", route = @@set_moe_gpu_dn_route,
-                             env = "DASLLAMA_GPU_DN"))
-    }
-    if (cfg.attn_ab) {
-        out |> emplace(Lever(flag = "attn", tag = "attn", route = @@set_moe_gpu_attn_route,
-                             env = "DASLLAMA_GPU_ATTN"))
-    }
-    if (cfg.prefill_ab) {
-        out |> emplace(Lever(flag = "prefill", tag = "gpuprefill", route = @@set_moe_gpu_prefill_route,
-                             env = "DASLLAMA_GPU_MOE_LAYERS"))
-    }
     if (cfg.mtp_ab) {
         // set_mtp_spec must be live BEFORE the prefill — it warms the draft head's KV
-        out |> emplace(Lever(flag = "mtp", tag = "mtp", route = @@set_mtp_spec, env = "", real = true))
+        out |> emplace(Lever(flag = "mtp", tag = "mtp", route = @@set_mtp_spec, real = true))
     }
     if (cfg.rerecord_ab) {
-        out |> emplace(Lever(flag = "rerecord", tag = "rerecord", route = @@set_vk_rdec_rerecord, env = ""))
+        out |> emplace(Lever(flag = "rerecord", tag = "rerecord", route = @@set_vk_rdec_rerecord))
     }
     return <- out
 }
@@ -1370,15 +1335,16 @@ def parity_check(model : string; spec : ModelSpec) : bool {
         print("PARITY PREGATE: no evidence for {base_name(model)} in the model-set table (model_specs.das) - freeze a fixture (harness/parity.sh) before boarding this model\n")
         return false
     }
+    var ok = false
+    with_cpu_home_() {   //! the pinned compare is the CPU home's by protocol, whatever home the run asks for
+        ok = parity_check_cpu(model, spec)
+    }
+    return ok
+}
+
+def private parity_check_cpu(model : string; spec : ModelSpec) : bool {
     allow_cpu_prefill()   // the pinned compare is CPU by protocol — disarm the Metal-build tripwire
-    let prev_kq = get_kquant_native()
-    if (spec.parity.kq_native) {
-        set_kquant_native(true)
-    }
     var t <- load_model_(model, spec.parity.quant)
-    if (spec.parity.kq_native) {
-        set_kquant_native(prev_kq)
-    }
     // the modes the fixtures were frozen under — keep in step with with_pinned_kernels / parity_gen_ok (tests/_model_tier.das)
     let prev_attn = get_prefill_attn_mode()
     set_prefill_attn_mode(AttnPrefillMode.classic)
@@ -1763,12 +1729,6 @@ def main() : int {
     }
     if (cfg.frozen) {
         set_image_artifacts_frozen(true)   // fail on a missing .dlim instead of minting one
-    }
-    // an unarmed lever silently measures the SAME thing twice — the one A/B failure that looks
-    // like a real result, so it warns rather than being left to the reader
-    if (ab && !empty(levers[0].env) && !env_is_set(levers[0].env)
-            && !(cfg.prefill_ab && is_some(g_env_gpu.gpu_moe_stream))) {
-        print("warning: --{levers[0].flag}-ab without {levers[0].env}=1 - nothing armed, both arms identical\n")
     }
     // -m accepts a comma-separated list: one process benches every model in turn, so a sweep
     // pays the compile/startup cost once; a single -m path behaves exactly as before

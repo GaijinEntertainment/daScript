@@ -18,7 +18,6 @@
 		"dot_f16" : "vec8_u2",
 		"dot_iq4nl32e" : "vec16",
 		"dot_mx4q8" : "vec4_u4",
-		"dot_q4" : "vec4_u4",
 		"dot_q51e" : "vec16",
 		"dot_q8kv" : "vec4_u4",
 		"dot_q8q8" : "vec16",

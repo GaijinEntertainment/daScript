@@ -98,7 +98,6 @@ def main() {
         var s <- make_run_state(t.config, KVDtype.f16, KVDtype.f16)
         static_if (typeinfo builtin_module_exists(das_metal)) {
             select_prefill_override("metal")
-            set_metal_prefill_min_npos(1l)
             select_decode_override("metal")
         }
         eval_(t, s, ids)

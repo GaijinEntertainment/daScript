@@ -174,7 +174,6 @@ def private render_prompts(model : string; texts : array<string>; ngen : int; gp
         static_if (typeinfo builtin_module_exists(das_metal)) {
             if (gpu) {   //! the control text comes from the rail under measurement - CPU kernels for a CPU row
                 select_prefill_override("metal")
-                set_metal_prefill_min_npos(1l)
                 select_decode_override("metal")
             }
         }
@@ -535,7 +534,7 @@ def main() : int {
         }
     }
     apply_box_profile_runtime()
-    set_metal_mode(cfg.ngl > 0 ? MetalMode.when_available : MetalMode.off)
+    set_metal_mode(cfg.ngl > 0 ? MetalMode.required : MetalMode.off)
     if (cfg.ngl == 0) {
         allow_cpu_prefill()   //! a CPU row prefills its control text on the CPU by design
     }
