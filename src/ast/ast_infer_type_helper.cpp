@@ -1414,9 +1414,7 @@ namespace das {
         cloneString->arguments.push_back(var->init);
         return cloneString;
     }
-    bool InferTypes::canRelaxAssign(Expression *init) const {
-        if (!relaxedAssign)
-            return false;
+    bool InferTypes::isMovableTemporary(Expression *init) const {
         if (!init->type || !init->type->canMove())
             return false; // only if it can be moved
         if (init->rtti_isMakeLocal())
@@ -1437,6 +1435,24 @@ namespace das {
             }
         }
         return false;
+    }
+    bool InferTypes::canRelaxAssign(Expression *init) const {
+        return relaxedAssign && isMovableTemporary(init);
+    }
+    bool InferTypes::isTemporaryElement(Expression *init) const {
+        if (isMovableTemporary(init))
+            return true;
+        if (init->rtti_isOp3()) {
+            auto op3 = static_cast<ExprOp3 *>(init);
+            return isTemporaryElement(op3->left) && isTemporaryElement(op3->right);
+        }
+        return false;
+    }
+    // src/ast/ARCHITECTURE_LITERAL_MOVE.md#literal-element-move
+    bool InferTypes::needsExplicitMove(const TypeDeclPtr &elemType, Expression *init) {
+        if (relaxedLiteralMove || init->userSaidMove || isConsumeArgumentCall(init))
+            return false;
+        return !elemType->canCopy() && elemType->canMove() && !isTemporaryElement(init);
     }
     void InferTypes::expandTupleName(const string &name, const LineInfo &varAt, bool canShadow, CompilationError shadowError) {
         // split name which consits of multiple names separated by ` into parts

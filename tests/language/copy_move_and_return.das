@@ -1052,3 +1052,160 @@ def test_recursive_ref_out_param(t : T?) {
         t |> success(caller(5), "non-recursive write read in a condition")
     }
 }
+
+struct TwoArrays {
+    xs : array<int>
+    ys : array<int>
+}
+
+struct CloneCounted {
+    n : int
+}
+
+def clone(var dst : CloneCounted; src : CloneCounted) {
+    dst.n = src.n + 100
+}
+
+[test(description = "an array, fixed array, tuple or table literal element written with <- moves the named value in and leaves it empty")]
+def test_literal_element_explicit_move(t : T?) {
+    t |> run("array literal of fields") @(t : T?) {
+        var s = TwoArrays(xs <- cmr_makeSequence(0, 1), ys <- cmr_makeSequence(0, 2))
+        var total = 0
+        for (a in [ <- s.xs, <- s.ys]) {
+            total += length(a)
+        }
+        t |> equal(total, 5)
+        t |> equal(length(s.xs), 0)
+        t |> equal(length(s.ys), 0)
+    }
+    t |> run("fixed array literal") @(t : T?) {
+        var a <- cmr_makeSequence(0, 1)
+        let lit <- fixed_array(<- a)
+        t |> equal(length(lit[0]), 2)
+        t |> equal(length(a), 0)
+    }
+    t |> run("tuple literal") @(t : T?) {
+        var a <- cmr_makeSequence(0, 1)
+        let tup <- (<- a, 1)
+        t |> equal(length(tup._0), 2)
+        t |> equal(length(a), 0)
+    }
+    t |> run("named tuple literal") @(t : T?) {
+        var a <- cmr_makeSequence(0, 1)
+        let tup <- (xs <- a, n = 1)
+        t |> equal(length(tup.xs), 2)
+        t |> equal(length(a), 0)
+    }
+    t |> run("named tuple literal of a destructured variable") @(t : T?) {
+        var (ints, count) <- (cmr_makeSequence(0, 1), 1)
+        let tup <- (xs <- ints, n = count)
+        t |> equal(length(tup.xs), 2)
+        t |> equal(length(ints), 0)
+    }
+    t |> run("table literal value") @(t : T?) {
+        var a <- cmr_makeSequence(0, 1)
+        var tab <- { 1 => <- a }
+        t |> equal(length(unsafe(tab[1])), 2)
+        t |> equal(length(a), 0)
+    }
+}
+
+[test(description = "a comprehension element written with <- moves each source element into the result, in the array and table forms")]
+def test_comprehension_element_explicit_move(t : T?) {
+    t |> run("array comprehension") @(t : T?) {
+        var src <- [cmr_makeSequence(0, 0), cmr_makeSequence(0, 1)]
+        let dst <- [for (x in src); <- x]
+        t |> equal(length(dst[1]), 2)
+        t |> equal(length(src[1]), 0)
+    }
+    t |> run("set comprehension") @(t : T?) {
+        var src <- ["one", "two"]
+        let names <- {for (name in src); <- name}
+        t |> equal(length(names), 2)
+        t |> success(key_exists(names, "two"))
+    }
+    t |> run("table comprehension") @(t : T?) {
+        var src <- [cmr_makeSequence(0, 0), cmr_makeSequence(0, 1)]
+        var dst <- { for (i in range(2)); i => <- src[i] }
+        t |> equal(length(unsafe(dst[1])), 2)
+        t |> equal(length(src[1]), 0)
+    }
+}
+
+[test(description = "a literal or comprehension element that is a temporary needs no <-, and a named tuple field written with := clones its source")]
+def test_literal_element_temporary_and_clone(t : T?) {
+    t |> run("call results and nested literals") @(t : T?) {
+        let lit <- [cmr_makeSequence(0, 0), [1, 2]]
+        t |> equal(length(lit[1]), 2)
+        let tup <- (cmr_makeSequence(0, 2), 1)
+        t |> equal(length(tup._0), 3)
+        var tab <- { 1 => cmr_makeSequence(0, 3) }
+        t |> equal(length(unsafe(tab[1])), 4)
+        let comp <- [for (i in range(2)); cmr_makeSequence(0, i - 1)]
+        t |> equal(length(comp[1]), 1)
+        let either <- [for (i in range(2)); i == 0 ? cmr_makeSequence(0, 4) : [1, 2]]
+        t |> equal(length(either[0]), 5)
+        t |> equal(length(either[1]), 2)
+    }
+    t |> run("clone_to_move keeps the source") @(t : T?) {
+        var a <- cmr_makeSequence(0, 1)
+        let lit <- [clone_to_move(a)]
+        t |> equal(length(lit[0]), 2)
+        t |> equal(length(a), 2)
+    }
+    t |> run("named tuple clone runs a copyable type's own clone") @(t : T?) {
+        let src = CloneCounted(n = 1)
+        let tup <- (c := src, k = 1)
+        t |> equal(tup.c.n, 101)
+        let plain <- (c = src, k = 1)
+        t |> equal(plain.c.n, 1)
+    }
+    t |> run("named tuple clone of a destructured variable") @(t : T?) {
+        var (ints, count) <- (cmr_makeSequence(0, 1), 1)
+        let tup <- (xs := ints, n = count)
+        t |> equal(length(tup.xs), 2)
+        t |> equal(length(ints), 2)
+    }
+    t |> run("named tuple clone") @(t : T?) {
+        var a <- cmr_makeSequence(0, 1)
+        let tup <- (xs := a, n = 1)
+        t |> equal(length(tup.xs), 2)
+        t |> equal(length(a), 2)
+    }
+}
+
+def iterate_named_elements(var src : array<array<int>>) : tuple<type_name : string; total : int> {
+    var total = 0
+    unsafe {
+        var it <- [iterator for(y in src); y]
+        for (x in it) {
+            total += length(x)
+        }
+        return (type_name = typeinfo typename(it), total = total)
+    }
+}
+
+def iterate_temporary_elements() : tuple<type_name : string; total : int> {
+    var total = 0
+    var it <- [iterator for(i in range(3)); cmr_makeSequence(0, i - 1)]
+    let type_name = typeinfo typename(it)
+    for (x in it) {
+        total += length(x)
+    }
+    return (type_name, total)
+}
+
+[test(description = "an iterator comprehension over a named non-copyable element yields references to every element, and over a temporary yields the values by move")]
+def test_iterator_comprehension_element(t : T?) {
+    t |> run("named element") @(t : T?) {
+        var src <- [cmr_makeSequence(0, 0), cmr_makeSequence(0, 1)]
+        let res = iterate_named_elements(src)
+        t |> equal(res.type_name, "iterator<array<int>&>")
+        t |> equal(res.total, 3)
+    }
+    t |> run("temporary element") @(t : T?) {
+        let res = iterate_temporary_elements()
+        t |> equal(res.type_name, "iterator<array<int>>")
+        t |> equal(res.total, 3)
+    }
+}

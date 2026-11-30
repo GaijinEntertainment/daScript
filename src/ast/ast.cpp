@@ -3053,6 +3053,7 @@ namespace das {
         return cexpr;
     }
 
+    // src/ast/ARCHITECTURE_LITERAL_MOVE.md#literal-element-move
     ExpressionPtr ExprMakeTuple::visit(Visitor & vis) {
         vis.preVisit(this);
         if ( makeType ) {
@@ -3064,8 +3065,11 @@ namespace das {
         for ( auto it = values.begin(); it != values.end(); ) {
             auto & value = *it;
             vis.preVisitMakeTupleIndex(this, index, value, index==int(values.size()-1));
+            bool saidMove = value->userSaidMove, saidClone = value->userSaidClone;
             value = value->visit(vis);
             if ( value ) {
+                value->userSaidMove = value->userSaidMove || saidMove;
+                value->userSaidClone = value->userSaidClone || saidClone;
                 value = vis.visitMakeTupleIndex(this, index, value, index==int(values.size()-1));
             }
             if ( value ) ++it; else it = values.erase(it);

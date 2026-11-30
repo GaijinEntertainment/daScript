@@ -621,6 +621,13 @@ class PrintVisitor : AstVisitor {
         write(*writer, ")");
         return <- expr;
     }
+    def override preVisitExprMakeTupleIndex(expr : ExprMakeTuple?; index : int;
+                                            init : ExpressionPtr; last : bool) {
+        //! Prints the move marker of a tuple element written with `<-`.
+        if (init.genFlags.userSaidMove) {
+            write(*writer, "<- ");
+        }
+    }
     def override visitExprMakeTupleIndex(expr : ExprMakeTuple?; index : int; var init : ExpressionPtr; last : bool) : ExpressionPtr {
         //! Prints comma separator between tuple elements.
         if (!last) {

@@ -1404,6 +1404,10 @@ namespace das {
                 ss << " ";
             }
         }
+        virtual void preVisitMakeTupleIndex ( const ExprMakeTuple * expr, int index, const Expression * init, bool lastField ) override {
+            ConstVisitor::preVisitMakeTupleIndex(expr, index, init, lastField);
+            if ( init->userSaidMove ) ss << "<- ";
+        }
         virtual void visitMakeTupleIndex ( const ExprMakeTuple * expr, int index, const Expression * init, bool lastField ) override {
             if ( !lastField ) ss << ",";
             return ConstVisitor::visitMakeTupleIndex(expr, index, init, lastField);

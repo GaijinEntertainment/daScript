@@ -285,6 +285,8 @@ def test_set_policy(t : T?) {
         t |> equal(cop.max_heap_allocated, 5000000000ul)
         t |> equal(set_policy(cop, "jit_output_path=out/lib"), "")
         t |> equal(string(cop.jit_output_path), "out/lib")
+        t |> equal(set_policy(cop, "relaxed_literal_move"), "")
+        t |> success(cop.relaxed_literal_move, "the literal-move policy is set by name")
         t |> equal(set_policy(cop, "no_such_policy"), "unknown policy 'no_such_policy'")
         t |> equal(set_policy(cop, "abi_stamp=1"), "unknown policy 'abi_stamp'")
         t |> equal(set_policy(cop, "stack=-1"),

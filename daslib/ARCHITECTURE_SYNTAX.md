@@ -25,3 +25,12 @@ test - so the record here is what keeps the two together.
   and `isPromotedInitCall` (`src/ast/ast_generate.cpp`, repo root) recognizes these names,
   `clone_to_move` and `clone_string`, so an initializer already promoted is not promoted again
   on the next inference pass.
+
+## A tuple element written with `<-`
+
+- **`ast_print.das`, the `preVisitExprMakeTupleIndex` override** prints `<- ` before a tuple
+  element whose `userSaidMove` bit is set, and the C++ printer's `preVisitMakeTupleIndex`
+  (`src/ast/ast_print.cpp`, repo root) prints the same. The other side is the parser,
+  `src/parser/parser_impl.cpp` (repo root): `ast_namedTupleValue` sets the bit on the value of
+  a named tuple field written `name <- v`. Neither printer prints the field names, so the
+  output parses back as a positional tuple that moves the same value.

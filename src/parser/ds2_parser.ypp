@@ -570,6 +570,7 @@
 %type <pExpression>         make_table_decl
 %type <pExpression>         make_table_call
 %type <pExpression>         array_comprehension_where
+%type <pExpression>         comprehension_element
 %type <pExpression>         array_comprehension
 %type <pExpression>         table_comprehension
 %type <pExpression>         block_or_simple_block
@@ -2475,7 +2476,7 @@ expr_no_bracket
     | '(' make_struct_single[mks] ')' {
         auto mkt = new ExprMakeTuple(tokAt(scanner,@$));
         for ( auto & arg : *(((ExprMakeStruct *)$mks)->structs.back()) ) {
-            mkt->values.push_back(arg->value);
+            mkt->values.push_back(ast_namedTupleValue(scanner, arg));
             mkt->recordNames.push_back(arg->name);
         }
         // gc_node — don't delete Expression
@@ -2627,6 +2628,12 @@ expr_no_bracket
         ExprMakeTuple * mt = new ExprMakeTuple(tokAt(scanner,@$));
         mt->values.push_back($kval);
         mt->values.push_back($vval);
+        $$ = mt;
+    }
+    |   expr_no_bracket[kval] MAPTO[mkt] LARROW expr_no_bracket[vval] %prec MAPTO {
+        ExprMakeTuple * mt = new ExprMakeTuple(tokAt(scanner,@$));
+        mt->values.push_back($kval);
+        mt->values.push_back(ast_makeMoveArgument(scanner, $vval, tokAt(scanner,@vval)));
         $$ = mt;
     }
     |   expr_no_bracket[kval] MAPTO[mkt] make_table_decl[vval] {
@@ -4430,6 +4437,11 @@ make_table_call
     }
     ;
 
+comprehension_element
+    :   expr[subexpr]           { $$ = $subexpr; }
+    |   LARROW expr[subexpr]    { $$ = ast_makeMoveArgument(scanner, $subexpr, tokAt(scanner,@$)); }
+    ;
+
 array_comprehension_where
     :                               { $$ = nullptr; }
     |   ';' DAS_WHERE expr[clause]  { $$ = $clause; }
@@ -4442,7 +4454,7 @@ optional_comma
 
 /* table_comprehension uses [ ] â€” safe in expr_no_bracket (no { conflict) */
 table_comprehension
-    :   '[' DAS_FOR[loc] '(' for_variable_name_with_pos_list[iters] DAS_IN expr_list[srcs] ')'[rp] ';' expr[subexpr] array_comprehension_where[where] ']' [forend] {
+    :   '[' DAS_FOR[loc] '(' for_variable_name_with_pos_list[iters] DAS_IN expr_list[srcs] ')'[rp] ';' comprehension_element[subexpr] array_comprehension_where[where] ']' [forend] {
         $$ = ast_arrayComprehension(scanner,tokAt(scanner,@$),tokRangeAt(scanner,@loc,@rp),$iters,$srcs,$subexpr,$where,tokRangeAt(scanner,@subexpr,@forend),false,false);
     }
     |   '[' DAS_ITERATOR DAS_FOR[loc] '(' for_variable_name_with_pos_list[iters] DAS_IN expr_list[srcs] ')'[rp] ';' expr[subexpr] array_comprehension_where[where] ']' [forend] {
@@ -4455,7 +4467,7 @@ table_comprehension
    (and between body tokens) are not turned into emit-semicolons by the lexer.
    See issue #2459. */
 array_comprehension
-    :   '{' push_table_nesting optional_emit_semis DAS_FOR[loc] '(' for_variable_name_with_pos_list[iters] DAS_IN expr_list[srcs] ')'[rp] ';' expr[subexpr] array_comprehension_where[where] '}' [forend] {
+    :   '{' push_table_nesting optional_emit_semis DAS_FOR[loc] '(' for_variable_name_with_pos_list[iters] DAS_IN expr_list[srcs] ')'[rp] ';' comprehension_element[subexpr] array_comprehension_where[where] '}' [forend] {
         yyextra->das_nested_parentheses --;
         $$ = ast_arrayComprehension(scanner,tokAt(scanner,@$),tokRangeAt(scanner,@loc,@rp),$iters,$srcs,$subexpr,$where,tokRangeAt(scanner,@subexpr,@forend),false,true);
     }

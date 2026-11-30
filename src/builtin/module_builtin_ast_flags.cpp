@@ -26,7 +26,7 @@ namespace das {
     TypeDeclPtr makeExprGenFlagsFlags() {
         auto ft = new TypeDecl(Type::tBitfield, cppBindingLineInfo());
         ft->alias = "ExprGenFlags";
-        ft->argNames = { "alwaysSafe", "generated", "userSaidItsSafe" };
+        ft->argNames = { "alwaysSafe", "generated", "userSaidItsSafe", "userSaidMove", "userSaidClone" };
         return ft;
     }
 

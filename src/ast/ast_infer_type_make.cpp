@@ -1330,8 +1330,18 @@ namespace das {
                                    "can't initialize tuple element " + to_string(index), CompilationError::cant_copy, init->at)) {
             }
         }
+        if (init->userSaidClone && !relaxedLiteralMove) {
+            init->userSaidClone = false;
+            auto cloneExpr = new ExprCall(init->at, "builtin::clone_to_move");
+            cloneExpr->arguments.push_back(init);
+            reportAstChanged();
+            return cloneExpr;
+        }
         if (!init->type->canCopy() && init->type->canMove() && init->type->isConst()) {
             error("can't move from a constant value " + describeType(init->type), "", "",
+                  init->at, CompilationError::cant_tuple);
+        } else if (needsExplicitMove(init->type, init)) {
+            error("tuple element can't be copied; " + describeType(init->type), "", "use <- instead",
                   init->at, CompilationError::cant_tuple);
         }
         if (init->rtti_isMakeLocal()) {
@@ -1605,6 +1615,9 @@ namespace das {
         } else if (!expr->recordType->canCopy() && expr->recordType->canMove() && init->type->isConst()) {
             error("can't move from a constant value\n\t" + describeType(init->type), "", "",
                   init->at, CompilationError::cant_array_element);
+        } else if (needsExplicitMove(expr->recordType, init)) {
+            error("array element can't be copied; " + describeType(init->type), "", "use <- instead",
+                  init->at, CompilationError::cant_array_element);
         } else if (init->type->isTemp(true, false)) {
             error("can't initialize array element with temporary value", "", "",
                   init->at, CompilationError::cant_initialize_array_element);
@@ -1736,6 +1749,9 @@ namespace das {
             } else if (expr->subexpr->type->isAutoOrAlias()) {
                 error("comprehension element type is not resolved", "", "",
                   expr->at, CompilationError::not_resolved_yet_comprehension_type);
+            } else if (!expr->generatorSyntax && needsExplicitMove(expr->subexpr->type, expr->subexpr)) {
+                error("comprehension element can't be copied; " + describeType(expr->subexpr->type), "", "use <- instead",
+                      expr->subexpr->at, CompilationError::invalid_comprehension_element_type);
             } else {
                 auto pAC = expr->generatorSyntax ? generateComprehensionIterator(expr) : generateComprehension(expr, expr->tableSyntax);
                 reportAstChanged();

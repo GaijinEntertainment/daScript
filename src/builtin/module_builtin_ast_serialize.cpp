@@ -3102,7 +3102,7 @@ namespace das {
         X(macro_context_persistent_heap) X(macro_context_collect) X(max_static_variables_size) \
         X(max_heap_allocated) X(max_string_heap_allocated) X(max_unreserved_size) X(track_allocations) \
         X(rtti) X(unsafe_table_lookup) X(relaxed_pointer_const) X(version_2_syntax) X(gen2_make_syntax) \
-        X(relaxed_assign) X(no_unsafe) X(local_ref_is_unsafe) X(with_module_is_unsafe) \
+        X(relaxed_assign) X(relaxed_literal_move) X(no_unsafe) X(local_ref_is_unsafe) X(with_module_is_unsafe) \
         X(no_global_variables) X(no_global_variables_at_all) X(no_global_heap) X(only_fast_aot) \
         X(aot_order_side_effects) X(no_unused_function_arguments) X(no_unused_block_arguments) \
         X(allow_block_variable_shadowing) X(allow_local_variable_shadowing) X(allow_shared_lambda) \
