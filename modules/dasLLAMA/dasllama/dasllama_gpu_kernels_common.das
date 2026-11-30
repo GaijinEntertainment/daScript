@@ -2574,23 +2574,13 @@ struct GkClampArgs {
 class template GkClampRows {
     @template_constant OUT16 : bool = false
     @template_constant COPY : bool = false
-    @template_constant BF16IN : bool = false   //!< the input is bf16 pairs a word, each widened by its bit shift
-    @ssbo @binding = 0 @role = "readwrite" @template_gate = "!BF16IN" x : array<float>
-    @ssbo @binding = 0 @role = "read" @template_gate = BF16IN xw : array<uint>
+    @ssbo @binding = 0 @role = "readwrite" x : array<float>
     @ssbo @binding = 1 @role = "write" @template_gate = OUT16 outh : array<float16>
     @ssbo @binding = 2 @role = "write" @template_gate = COPY dst : array<float>
     @kargs pa : GkClampArgs
 
-    def load_in(e : uint) : float {
-        static_if (BF16IN) {
-            return gk_bf16_at(xw[(pa.xoff + e) / 2u], (pa.xoff + e) % 2u != 0u)
-        } else {
-            return x[pa.xoff + e]
-        }
-    }
-
     def store_clamped(e : uint) : void {
-        let v = load_in(e) * pa.scale
+        let v = x[pa.xoff + e] * pa.scale
         static_if (OUT16) {
             outh[pa.hoff + e] = half_sat(clamp(v, pa.lo, pa.hi))
         } else {
@@ -3030,12 +3020,17 @@ struct GkRouterArgs {
     yscale : float       //! every logit's scale, 0 reading as 1 (`YSCALE` stamps: the per-layer-embedding projection's 1/sqrt(dim))
 }
 
-//! the router GEMV's bf16 rows step word pairs where the row width `dim` and the base `woff` sit on whole words; elsewhere a row
-//! starts mid-word and a home's halfword stamp walks it (Metal's `MetalPleProjBf16HwT`, Vulkan's `RouterGemvBf16Hw`)
-def gk_bf16_pairs(dim, woff : int64) : bool => dim % 2l == 0l && woff % 2l == 0l
+//! the router GEMV's halfword rows (bf16, f16) step word pairs where the row width `dim` and the base `woff` sit on whole words;
+//! elsewhere a row starts mid-word and a home's halfword stamp walks it (Metal's `MetalPleProjBf16HwT`; the discrete homes' f16
+//! `RouterGemvF16Hw`)
+def gk_half_pairs(dim, woff : int64) : bool => dim % 2l == 0l && woff % 2l == 0l
+
+//! the discrete homes' pre-step projection rows of model dim `dim` take the halfword stamp: every row starts at a multiple of
+//! `dim`, so an odd dim puts every other row mid-word
+def ple_proj_hw(dim : int64) : bool => !gk_half_pairs(dim, 0l)
 
 //! The router GEMV: expert row e's logit for every column, the row's weights read once for all of them; `ROW_WG` gives a row a workgroup
-//! of `LANES`, else a subgroup; a lane steps `VW` elements a load: 1 (f32 rows, or bf16 halfwords under `BF16`), 2 (16-bit pairs: f16, or
+//! of `LANES`, else a subgroup; a lane steps `VW` elements a load: 1 (f32 rows, or halfwords: bf16 under `BF16`, f16 under `F16`), 2 (16-bit pairs: f16, or
 //! bf16 under `BF16`), 4 (f32 rows and x as float4); `YSCALE` scales every logit by `pa.yscale`
 [ |> template_struct_instance]
 class template GkRouterGemv {
@@ -3053,6 +3048,7 @@ class template GkRouterGemv {
     @template_constant NORM : bool = false
     @template_constant BIAS : bool = false
     @template_constant BF16 : bool = false   //!< VW 2: the pair is two bf16 halves, VW 1 one halfword, each widened by its bit shift (exact)
+    @template_constant F16 : bool = false    //!< VW 1: the halfword is an f16
     @template_constant YSCALE : bool = false
 
     //! x's element i of the column at element xb (VW 1 and 2), under the norm row when `norm_on`
@@ -3094,6 +3090,8 @@ class template GkRouterGemv {
             } else {
                 static_if (BF16) {
                     d = gk_bf16_lo(uint(wv)) * xn(xb, i)
+                } static_elif (F16) {
+                    d = unpackHalf2x16(uint(wv)).x * xn(xb, i)
                 } else {
                     d = float(wv) * xn(xb, i)   // nolint:PERF020,LINT019 - KT converts; the f32 stamp's cast is free, the rule fires where it lands
                 }
@@ -6119,30 +6117,39 @@ let NMT_NO_TOKEN = 0xFFFFFFFFu
 struct GkNmtEmbedArgs {
     d : uint
     rows : uint
-    emb_off : uint   //! the embedding table's base in `wn`
+    emb_off : uint   //! the embedding table's base in its home's weight: the split quants' element, Metal's block-blob byte
     scale : float    //! sqrt(d)
     from_state : uint   //! 1: one row, its token and position off the greedy state words in `ids`; 0: row r is `ids[r]` at position r
 }
 
-//! The family's embedding rows: the token's row of the tied table times sqrt(d) (a zero row for `0xFFFFFFFFu`) plus the
-//! position's sinusoid row, one element an invocation; the CPU `nmt_embed_row`
+//! The Bergamot family's embedding rows off the q8 image's one token table, the classifier's Q8_0 rows: the token's row
+//! dequantized times sqrt(d) (a zero row for `NMT_NO_TOKEN`) plus the position's sinusoid row, one element an invocation; the
+//! CPU `nmt_embed_row`. `q8_at` reads the discrete homes' split rows, Metal's stamp overrides it for its 34-byte blocks
 [ |> template_struct_instance]
-class template GkNmtEmbed {
+class template GkNmtEmbedQ8 {
     @ssbo @binding = 0 @role = "read" ids : array<uint>
-    @ssbo @binding = 1 @role = "weight" wn : array<float>
-    @ssbo @binding = 2 @role = "read" pos : array<float>   //! [positions][d]
-    @ssbo @binding = 3 @role = "write" x : array<float>
+    @ssbo @binding = 1 @role = "weight" wq : array<int8>      //! the row-major quants (Metal: the block blob's bytes)
+    @ssbo @binding = 2 @role = "weight" wsh : array<float16>  //! a halfword scale a 32-element block (Metal: the same blob's halves)
+    @ssbo @binding = 3 @role = "read" pos : array<float>      //! [positions][d]
+    @ssbo @binding = 4 @role = "write" x : array<float>
     @kargs pa : GkNmtEmbedArgs
 
-    def nmt_embed_body {
+    //! element `e` of the table, dequantized
+    def q8_at(e : uint) : float => float(int(wq[pa.emb_off + e])) * float(wsh[(pa.emb_off + e) / 32u])
+
+    def nmt_embed_q8_body {
         let gid = gl_GlobalInvocationID.x
         if (gid < pa.rows * pa.d) {
             let r = gid / max(1u, pa.d)
             let i = gid % max(1u, pa.d)
             let id = pa.from_state != 0u ? ids[1u] : ids[r]
             let p = pa.from_state != 0u ? ids[0u] : r
-            let e = id == 0xFFFFFFFFu ? 0.0 : wn[pa.emb_off + id * pa.d + i] * pa.scale
-            x[gid] = e + pos[p * pa.d + i]
+            var v = 0.0
+            if (id != NMT_NO_TOKEN) {
+                let e = id * pa.d + i
+                v = q8_at(e) * pa.scale
+            }
+            x[gid] = v + pos[p * pa.d + i]
         }
     }
 }

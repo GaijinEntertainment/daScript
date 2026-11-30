@@ -18,9 +18,9 @@ require dasllama/dasllama_kqformat
 require dasllama/dasllama_math
 require dasllama/dasllama_rope        // build_rope_row_packed — the one source for every resident rope row
 require dasllama/dasllama_gguf        // kq_disk_bytes - the file bytes a device plane is measured against
-require dasllama/dasllama_gemm_schema   // the q8 block geometry the trim's emb pack writes
-require daslib/f16_cvt   // f32_to_f16 — the trim pass re-packs the emb scale plane
+require dasllama/dasllama_gemm_schema   // dev_rows_bytes: the device layout the trimmed lane's token table sits in
 require daslib/enum_trait
+require daslib/array_boost   // nolint:STYLE030 - temp_array, a [template] the rule misses: the token table's slices placed as they sit
 require dasllama/dasllama_par
 require dasllama/dasllama_env
 require dasllama/dasllama_gpu_stream_cache   // stream_read_span: a span of the lane file
@@ -29,6 +29,7 @@ require strings
 require dasllama/dasllama_moe   // moe_select + moe_routed_sum: the host's routed sum between a split token command's segments
 require dasllama/dasllama_blocks   // moe_routed_sum_rows: the host's routed sums of a window's rows between the hyper-connection chain's segments
 require dasllama/dasllama_ple   // ple_plane, moe_down_scale_fold: the per-layer-embedding planes and the gemma-4 down-scale fold
+require dasllama/dasllama_tower   // own_home_refusal: the CPU image's refusal at the arm
 require math
 require daslib/cmp
 
@@ -173,7 +174,7 @@ def vulkan_bake_take(var t : Model) : bool {
 //! the mint's gather: `fmt`, the entry's element window and its gather geometry, answered from a source other than the
 //! model's planes (the gguf mapping, one job at a time); false = the source has no such entry, the model's planes serve; `disk`
 //! marks a region outside every repack (`layout_gather_dispatch`)
-typedef VkMintGatherFn = function<(fmt : int; woff, n, rows, slice_rows, mr, kgroup, wbias : int64; var wq : array<uint8>; var ws : array<uint8>; disk : bool) : bool>
+typedef VkMintGatherFn = function<(fmt : int; woff, n, rows, slice_rows : int64; var wq : array<uint8>; var ws : array<uint8>; disk : bool) : bool>
 //! the bake's sink: where a collected entry's bytes go - the RAM blob, or the image writer under the streaming mint
 typedef VkMintSinkFn = function<(p : void?; nbytes : uint64) : void>
 
@@ -215,8 +216,8 @@ def vulkan_live_end {
 [unused_argument(p, nbytes)]
 def private vk_mint_count_sink(p : void?; nbytes : uint64) {}
 
-[unused_argument(woff, slice_rows, mr, kgroup, wbias, disk)]
-def private vk_mint_measure_gather(fmt : int; woff, n, rows, slice_rows, mr, kgroup, wbias : int64; var wq : array<uint8>;
+[unused_argument(woff, slice_rows, disk)]
+def private vk_mint_measure_gather(fmt : int; woff, n, rows, slice_rows : int64; var wq : array<uint8>;
                                    var ws : array<uint8>; disk : bool) : bool {
     let b = dev_rows_bytes(kq_fmt_of_slot(fmt), n, rows)
     wq |> reserve(b.q)
@@ -341,8 +342,8 @@ def vk_baked_host_layers(plan : array<VkPlanEntry>) : int64 {
     return -1l
 }
 
-def private vk_mint_gather(fmt : int; woff, n, rows, slice_rows, mr, kgroup, wbias : int64; var wq : array<uint8>; var ws : array<uint8>; disk : bool) : bool
-    => g_vk_mint_on && invoke(g_vk_mint_gather, fmt, woff, n, rows, slice_rows, mr, kgroup, wbias, wq, ws, disk)
+def private vk_mint_gather(fmt : int; woff, n, rows, slice_rows : int64; var wq : array<uint8>; var ws : array<uint8>; disk : bool) : bool
+    => g_vk_mint_on && invoke(g_vk_mint_gather, fmt, woff, n, rows, slice_rows, wq, ws, disk)
 
 //! the slice's answer where the walk leaves the baked plan: a gather the tier refuses anyway takes the refusal (empty planes,
 //! true); any other gather turns the slice off and regathers live (false), the warning saying `why`
@@ -465,17 +466,14 @@ def private vk_bake_slice(t : Model; fmt : int; woff, n, rows : int64;
     return true
 }
 
-//! `disk`: the region sits in its plane in disk order whatever interleave the plane's other regions took (the per-layer-embedding
-//! table, outside every repack) - `layout_gather_dispatch`'s unrepacked arm, on the live planes and in the streaming mint alike
-def private moe_gpu_gather(t : Model; f : KqFmt; woff : int64; n, rows, slice_rows : int64; mr, kgroup, wbias : int64;
+//! a walk's region off the lane's baked twin, or off the gguf through the mint's hook; a region neither holds fails the walk -
+//! a discrete home's bytes are never gathered off the CPU's planes
+def private moe_gpu_gather(t : Model; f : KqFmt; woff : int64; n, rows, slice_rows : int64;
                            var wq : array<uint8>; var ws : array<uint8>; disk : bool = false) {
-    if (vk_bake_slice(t, int(f), woff, n, rows, wq, ws) || vk_mint_gather(int(f), woff, n, rows, slice_rows, mr, kgroup, wbias, wq, ws, disk)) {
+    if (vk_bake_slice(t, int(f), woff, n, rows, wq, ws) || vk_mint_gather(int(f), woff, n, rows, slice_rows, wq, ws, disk)) {
         return
     }
-    if (t.planes_trimmed && !g_vk_mint_on) {   // the mint's own fallthrough reads planes the load left whole; a served trimmed image has none
-        panic("dasLLAMA: planes_trimmed {moe_gpu_backend_name()} lane - a live gather is impossible (the whole-model driver declined this run, or the baked plan diverged; the decline line above): the lane's identity folds DASLLAMA_TRIM but not {trim_lane_run_knobs()} - match the mint's knobs, delete the lane to re-mint, or DASLLAMA_TRIM=0")
-    }
-    layout_gather_dispatch(t, f, woff, n, rows, slice_rows, mr, kgroup, wbias, wq, ws, disk)
+    panic("dasLLAMA: the {moe_gpu_backend_name()} walk asks a {f} region at element {woff} ({n}x{rows}) that neither the lane's twin nor the mint's source holds - the plan diverged from the lane's ({trim_lane_run_knobs()} sit outside its identity); delete the lane to re-mint")
 }
 
 //! every baked plan entry is one the trimmed lane serves off the device twin: the driver's arena planes, or an expert stack the device holds or the host reads off its pinned mirror (the split marker gathers nothing)
@@ -488,90 +486,56 @@ def vk_plan_trim_served(t : Model) : bool {
 }
 
 
-//! The emb/cls region packed into `t.embq` / `t.embs` off `src`'s planes, whose offset 0 is `t`'s element `rebase` (0 when
-//! `src` is `t` itself, a job's `woff` for the job view the streaming mint feeds it): q8 as mblob-style 34B interleaved
-//! blocks (dequant_embq_row's layout), a K-quant table - tied or untied - as its plane pair verbatim; fp32 embeddings ride fblob, kept
-[arch(at="../ARCHITECTURE_IMAGE_VULKAN.md#image-vulkan-mint")]
-def trim_pack_emb(src : Model; var t : Model; rebase : int64) : bool {
-    let r = trim_emb_region(t)
-    let off0 = r.off - rebase
-    if (t.emb_q8) {
-        let nb = r.n / Q8_BLOCK_ELEMS
-        let blk = Q8_QPB + Q8_SPB
-        t.embq |> reserve_resize(nb * blk)   // vocab-scaled: ~600 MB at a 248k-vocab 27B, one grow
-        unsafe {
-            for (b in range64(nb)) {
-                let off = off0 + b * Q8_BLOCK_ELEMS
-                var bp = addr(t.embq[b * blk])
-                let sc = src.wscale_f16 ? uint(src.qscales16[off / Q8_BLOCK_ELEMS]) : f32_to_f16(src.qscales[off / Q8_BLOCK_ELEMS])
-                bp[0] = uint8(sc & 0xFFu)
-                bp[1] = uint8((sc >> 8u) & 0xFFu)
-                memcpy(addr<void?>(t.embq[b * blk + Q8_SPB]), addr<void?>(src.qblob[off]), Q8_QPB)
-            }
-        }
-    } elif (emb_kq(t)) {
-        let f = r.f
-        if (!kq_sb(f) && !kq_dense_b32(f)) {
-            to_log(LOG_WARNING, "dasLLAMA trim: emb fmt '{f}' has no plane pair - declining\n")
-            return false
-        }
-        let nsb = r.n / kq_elems(f)
-        let sb0 = off0 / kq_elems(f)
-        let qsb = kq_qsb(f)
-        let sbytes = kq_sbytes(f, nsb)
-        t.embq |> reserve_resize(nsb * qsb)
-        t.embs |> reserve_resize(sbytes)
-        kq_plane_pair(src, f) $(q, s) {
-            unsafe {
-                memcpy(addr<void?>(t.embq[0]), addr<void?>(q[sb0 * qsb]), nsb * qsb)
-                memcpy(addr<void?>(t.embs[0]), addr<void?>(s[kq_soff(f, sb0)]), sbytes)
-            }
-        }
-    }
-    return true
+//! why the trimmed lane cannot carry `t`'s token table in device layout, "" where it can or there is none to carry: an fp32
+//! table rides fblob, kept; a quantized one is q8, a superblock or a per-32 format
+def trim_emb_decline(t : Model) : string {
+    return "" if (t.emb_q8 || !emb_kq(t))
+    return kq_sb(t.emb_fmt) || kq_dense_b32(t.emb_fmt) ? "" : "the token table's format {t.emb_fmt} has no device row form"
 }
 
-//! the element offset and length of the emb/cls region `trim_pack_emb` reads, and its format
+//! a tied table the trimmed lane stores once: the classifier's baked entry is the table in device layout, so `embq` / `embs`
+//! carry nothing in the image and view that entry at its map (`trim_emb_alias_cls`)
+def trim_emb_tied(t : Model) : bool => t.config.shared_weights && (t.emb_q8 || emb_kq(t))
+
+//! the element offset and length of the token table the trimmed lane carries, and its format
 def trim_emb_region(t : Model) : tuple<off : int64; n : int64; f : KqFmt> {
     let n = t.config.vocab_size * t.config.dim
     return t.emb_q8 ? (off = t.emb_q8_off, n = n, f = KqFmt.q8) : (off = emb_kq_plane_off(t), n = n, f = t.emb_fmt)
 }
 
-//! the bytes the packed emb region takes in a trimmed lane; 0 where an fp32 table rides fblob and nothing packs
-def trim_emb_bytes(t : Model) : int64 {
-    let b = trim_emb_plane_bytes(t)
-    return b.q + b.s
+//! the device-layout bytes of the whole token table (`dev_rows_bytes`); 0 where an fp32 table rides fblob
+def trim_emb_dev_bytes(t : Model) : tuple<q : int64; s : int64> {
+    return (q = 0l, s = 0l) if (!(t.emb_q8 || emb_kq(t)) || !empty(trim_emb_decline(t)))
+    return dev_rows_bytes(trim_emb_region(t).f, t.config.dim, t.config.vocab_size)
 }
 
+//! the bytes the image's `embq` / `embs` sections take in a trimmed lane: the table in device layout, 0 for a tied table
+[arch(at="../ARCHITECTURE_IMAGE_VULKAN.md#image-vulkan-mint")]
 def trim_emb_plane_bytes(t : Model) : tuple<q : int64; s : int64> {
-    let r = trim_emb_region(t)
-    if (t.emb_q8) {
-        return (q = (r.n / Q8_BLOCK_ELEMS) * (Q8_QPB + Q8_SPB), s = 0l)
-    }
-    if (emb_kq(t) && (kq_sb(r.f) || kq_dense_b32(r.f))) {
-        let nsb = r.n / kq_elems(r.f)
-        return (q = nsb * kq_qsb(r.f), s = kq_sbytes(r.f, nsb))
-    }
-    return (q = 0l, s = 0l)
+    return (q = 0l, s = 0l) if (trim_emb_tied(t))
+    return trim_emb_dev_bytes(t)
 }
 
-//! The trim (generate-then-free): pack the emb/cls region into embq/embs, mark the model trimmed, and FREE the big CPU weight
-//! families — the save then writes them as empty planes. The streaming mint's admission qualifies (the driver would serve the
-//! lane, the dry walk's plan sits whole in its arena); false = declined, nothing changed.
-def trim_model_planes(var t : Model) : bool {
-    var why = empty(t.vkplan) ? "the GPU walk baked no plan" : resident_trim_decline(t)
-    if (empty(why)) {
-        why = trim_plan_decline(t, true)
+//! A tied table's `embq` / `embs` pointed at the classifier's entry in the mapped `vkblob` - the plane pair the device gathers
+//! the table off, viewed, not copied; "" where it took or the model has no such table, else why the lane cannot serve it
+[arch(at="../ARCHITECTURE_IMAGE_VULKAN.md#image-vulkan-mint")]
+def trim_emb_alias_cls(var t : Model) : string {
+    return "" if (!t.planes_trimmed || !trim_emb_tied(t) || !empty(t.embq))
+    let want = trim_emb_dev_bytes(t)
+    let f = int(cls_fmt_of(t))
+    for (e in t.vkplan) {
+        let role_ok = e.role == int(VkBakeRole.arena) || e.role == int(VkBakeRole.cls)
+        continue if (!role_ok || e.fmt != f || e.woff != t.wcls_off || e.n != t.config.dim || e.rows != t.config.vocab_size)
+        if (e.wq_bytes != want.q || e.ws_bytes != want.s || e.wq_off + e.wq_bytes > long_length(t.vkblob) || e.ws_off + e.ws_bytes > long_length(t.vkblob)) {
+            return "the tied classifier's baked entry ({e.wq_bytes} + {e.ws_bytes} bytes at {e.wq_off} / {e.ws_off}) is not the table in device layout ({want.q} + {want.s} bytes) inside the device twin"
+        }
+        unsafe {
+            _builtin_make_temp_array_i64(t.embq, addr<void?>(t.vkblob[e.wq_off]), e.wq_bytes)
+            _builtin_make_temp_array_i64(t.embs, addr<void?>(t.vkblob[e.ws_off]), e.ws_bytes)
+        }
+        return ""
     }
-    if (!empty(why)) {
-        to_log(LOG_WARNING, "dasLLAMA trim: {why} - declining\n")
-        return false
-    }
-    if (!trim_pack_emb(t, t, 0l)) {
-        return false
-    }
-    trim_drop_planes(t)
-    return true
+    return "the baked plan carries no classifier entry for the tied token table (fmt {cls_fmt_of(t)} at {t.wcls_off}, {t.config.dim}x{t.config.vocab_size})"
 }
 
 //! `t` left with no planar weight family - the planes `trim_plane_dropped` names - and flagged so: what a trimmed lane and
@@ -583,8 +547,6 @@ def trim_drop_planes(var t : Model) {
     delete t.qscales
     delete t.qscales16
     delete t.wblob
-    delete t.q4blob
-    delete t.q4scales
     for (f in type<KqFmt>) {
         kq_plane_pair(t, f) $(var q : array<uint8>; var s : array<uint8>) {
             delete q
@@ -614,41 +576,16 @@ def private dense_plane_ok(t : Model; f : KqFmt) : bool => (f == KqFmt.q8 || kq_
 //! a plane the whole-model driver's GEMVs and tiles serve: the dense rail's, or a per-32 plane (its own GEMV and batch stamps)
 def private resident_plane_ok(t : Model; f : KqFmt) : bool => dense_plane_ok(t, f) || kq_dense_b32(f)
 
-//! the planes the per-op rail reads for layer `l`'s shared expert: the planes the load kept (`shexp_plane`) - the expert chain and the
-//! dense GEMM serve every `KqFmt` member, and a gate and up of two activation forms each take their own image (`shexp_gpu_gemms`)
-def private perop_shexp_planes(t : Model; l : int64) : ShexpGpuPlanes {
-    let g = shexp_plane(t, l, 1)
-    let u = shexp_plane(t, l, 3)
-    let d = shexp_plane(t, l, 2)
-    return ShexpGpuPlanes(f1 = int(g.f), f3 = int(u.f), f2 = int(d.f), o1 = g.off, o3 = u.off, o2 = d.off)
-}
-
-//! the per-op rail's shared-expert planes on layer `l` are the load's own (`perop_shexp_planes`) and in the file's format: a cell's census
-def perop_shexp_native(t : Model; l : int64) : bool {
-    let p = perop_shexp_planes(t, l)
-    return p.f1 == int(shexp_plane(t, l, 1).f) && p.f3 == int(shexp_plane(t, l, 3).f) && p.f2 == int(shexp_plane(t, l, 2).f)
-}
-
-// layer l carries a parallel-dense shared expert whose whole w1/w3/w2 triple the tier can serve
-def private dense_shexp_uploadable(t : Model; l : int64) : bool {
-    if (!t.config.moe_dense_shexp || !gpu_want_dense_shexp() || long_length(t.w1_offs) <= l
-            || t.w1_offs[l] < 0l || t.w2_offs[l] < 0l || t.w3_offs[l] < 0l) {
-        return false
-    }
-    return (resident_plane_ok(t, fmt_at(t.w1_fmt, l)) && resident_plane_ok(t, fmt_at(t.w2_fmt, l))
-        && resident_plane_ok(t, fmt_at(t.w3_fmt, l)))
-}
-
 
 // Gather one stack through its format's reader (q8 planes or native kq planes) and hand it to
 // the tier's upload hook with the format tag.
 var private g_vk_gather_stream = false   //! the gather in flight feeds a streamed stack: the slice replay hands it the lane's file source
 
 def private moe_gpu_gather_upload(t : Model; f : KqFmt; woff : int64; n, rows, slice_rows : int64;
-                                  mr, kgroup, wbias : int64; var wq : array<uint8>; var ws : array<uint8>;
+                                  var wq : array<uint8>; var ws : array<uint8>;
                                   stream : bool = false) : bool {
     g_vk_gather_stream = stream
-    moe_gpu_gather(t, f, woff, n, rows, slice_rows, mr, kgroup, wbias, wq, ws)
+    moe_gpu_gather(t, f, woff, n, rows, slice_rows, wq, ws)
     g_vk_gather_stream = false
     let ok = moe_gpu_upload_stack(wq, ws, woff, n, rows, int(f), stream)
     if (ok) {
@@ -688,45 +625,12 @@ def private resident_expert_ups(t : Model; l : int64) : array<PlaneUp> {
     return <- ups
 }
 
-//! the routed experts' gate and up bias rows of every layer on the tier, for the per-op chain's biased act (its form's row base a
-//! layer is `l x n_expert x n_ff_exp`); false, said once, where the tier refused them - the routed walks then place no stack
-def private perop_upload_expert_bias(t : Model) : bool {
-    let c = t.config
-    let rows = c.n_layers * c.n_expert * c.n_ff_exp
-    var inscope gb <- fblob_rows(t, t.web1_off, rows)
-    var inscope ub <- fblob_rows(t, t.web3_off, rows)
-    let ok = moe_gpu_upload_ffn_bias(gb, ub)
-    if (!ok) {
-        to_log(LOG_WARNING, "dasLLAMA: GPU MoE tier: the routed experts' bias rows were refused - every routed layer stays on the CPU\n")
-    }
-    return ok
-}
-
-//! why the per-op expert chain cannot take layer l's routed stacks; "" when it can: the biased act stores the down's Q8_0 feed alone
-//! (a gate and up of two activation forms each read their own image)
-def tier_expert_decline(t : Model; l : int64) : string {
-    let f1 = expert_fmt(t, t.we1_fmt, l)
-    let f3 = expert_fmt(t, t.we3_fmt, l)
-    let f2 = expert_fmt(t, t.we2_fmt, l)
-    if (!expert_chain_fmt_ok(f1) || !expert_chain_fmt_ok(f3) || !expert_chain_fmt_ok(f2)) return "gate/up/down formats {f1}/{f3}/{f2} outside the expert chain"
-    if (t.config.moe_exps_bias && kq_sb(f2)) return "the biased act has no Q8_K form for the down format {f2}"
-    return ""
-}
-
-//! true, logged as the stop of the per-op `walk`, when layer l's expert stacks are not the chain's (`tier_expert_decline`)
-def private tier_expert_walk_stops(t : Model; l : int64; walk : string) : bool {
-    let why = tier_expert_decline(t, l)
-    return false if (empty(why))
-    to_log(LOG_INFO, "dasLLAMA: GPU MoE tier: the {walk} walk stopped at layer {l} - {why}; layers 0..{l} stay on the CPU\n")
-    return true
-}
-
 //! Gathers and uploads `ups` as one group: a refused plane drops the planes the group placed back out (a dangling plane of a partial group hijacks the tier's residency check) and answers false
-def private gather_upload_group(t : Model; ups : array<PlaneUp>; mr, kgroup, wbias : int64;
+def private gather_upload_group(t : Model; ups : array<PlaneUp>;
                                 var wq : array<uint8>; var ws : array<uint8>; stream : bool = false) : bool {
     var got = 0
     for (u in ups) {
-        if (!moe_gpu_gather_upload(t, u.f, u.woff, u.n, u.rows, u.slice_rows, mr, kgroup, wbias, wq, ws, stream)) {
+        if (!moe_gpu_gather_upload(t, u.f, u.woff, u.n, u.rows, u.slice_rows, wq, ws, stream)) {
             if (got > 0) {
                 moe_gpu_drop_stacks(got, stream)
             }
@@ -780,11 +684,6 @@ def private resident_emb_plane(t : Model) : tuple<on : bool; f : KqFmt; off : in
     return (emb_kq(t) && resident_emb_fmt_ok(t.emb_fmt)) ? (on = true, f = t.emb_fmt, off = t.emb_kq_off) : none
 }
 
-//! the table is fp32 rows holding the file's own values (F32 on disk, or F16/BF16 widened without loss), tied or untied: the f32
-//! gather's table
-[arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#vk-token-gather")]
-def private resident_emb_f32_want(t : Model) : bool => t.tok_emb_off >= 0l && t.emb_f32_exact && !t.planes_trimmed
-
 //! What a whole-model resident load would cost on the device. The resident driver is all-or-nothing
 //! by construction — a half-resident whole-stack driver cannot run at all — so this is the decision,
 //! and it is computed from Model metadata BEFORE a single byte uploads.
@@ -798,7 +697,6 @@ struct ResidentPlan {
     usable_bytes : int64    //!< what the plan may fill: the budget minus the headroom, capped by the room the OS reports when it answers and no pin overrides
     others_bytes : int64    //!< dedicated video memory every other process holds, when the OS answers (0 otherwise) - named in a decline
     emb_bytes : int64       //!< an untied token table's own plane the gather would place (`resident_emb_plane`) - counted only when it rides the headroom left after weights + KV (0 = a tied table's classifier plane serves, or the CPU embed)
-    emb_f32_bytes : int64   //!< an F32/F16/BF16 table's exact f32 rows the f32 gather would upload (`resident_emb_f32_want`) - counted the same way, under `RDEC_EMB_F32_CAP` (0 = the CPU embed serves)
     ple_tbl_bytes : int64   //!< the per-layer-embedding token table (gemma-4 E-series, in its own tag: q8, a superblock or a per-32 format) the window chain would gather on device - counted the same way, after the token table (0 = the host gathers)
     host_layers : int64     //!< the routed layers whose experts serve on the host - the first this many in layer order (every one on a hyper-connection model)
     hot_slots : int64       //!< the hot expert pool's slots a routed layer, where the routed experts serve on the host (0 = no pool)
@@ -1112,8 +1010,8 @@ def private resident_ple_f32_bytes(t : Model) : int64 {
     return has_ple(c) ? kinds * c.n_layers * c.dim * c.n_embd_per_layer * 4l : 0l
 }
 
-//! the whole model's weight planes in the order the upload places them (`resident_upload` walks this list): the
-//! per-layer-embedding token table, an untied token table's own plane, every layer's planes, the classifier, the
+//! the whole model's weight planes in the order the upload places them (`resident_upload` walks this list): the PLE token
+//! table, an untied token table's own plane, every layer's planes, the classifier (none for `no_output_layer`), the
 //! hyper-connection planes, the NextN head (a routed head's expert stacks where they ride the device)
 [arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#resident-plan")]
 def private resident_planes(t : Model; dng : RdecDnGeom; ple_tbl, emb_tbl : bool; host_layers : int64) : array<ResidentPlane> {
@@ -1132,7 +1030,9 @@ def private resident_planes(t : Model; dng : RdecDnGeom; ple_tbl, emb_tbl : bool
         push_layer_planes(t, planes, l, dng, routed_idx >= host_layers)
         routed_idx += layer_is_moe(t, l) ? 1l : 0l
     }
-    planes |> push(ResidentPlane(n = c.dim, rows = c.vocab_size, f = cls_fmt_of(t), off = t.wcls_off, role = ResidentRole.cls))
+    if (!no_output_layer(t)) {
+        planes |> push(ResidentPlane(n = c.dim, rows = c.vocab_size, f = cls_fmt_of(t), off = t.wcls_off, role = ResidentRole.cls))
+    }
     let head = resident_head_on(t)
     if (c.hyper_conn) {
         push_hc_planes(t, planes, head)
@@ -1154,9 +1054,9 @@ def private take_plane(planes : array<ResidentPlane>; var cur : int&; role : Res
 }
 
 //! the walk's next plane placed in its format's arena as `role` of `l`; the block index, -1 where the arena refused it
-def private place_plane(t : Model; planes : array<ResidentPlane>; var cur : int&; role : ResidentRole; l : int64; mr, kg, wb : int64) : int64 {
+def private place_plane(t : Model; planes : array<ResidentPlane>; var cur : int&; role : ResidentRole; l : int64) : int64 {
     let pl = take_plane(planes, cur, role, l)
-    return resident_place(t, pl.f, pl.off, pl.n, pl.rows, mr, kg, wb, pl.slice_rows)
+    return resident_place(t, pl.f, pl.off, pl.n, pl.rows, pl.slice_rows)
 }
 
 //! the recurrent layers' beta / alpha rows on the f32 arm: the model's f32 rows on the device beside the planes
@@ -1461,7 +1361,7 @@ def resident_plan(t : Model; seq_cap : int64; kdt, vdt : KVDtype; hot_cap : int6
         return p
     }
     if (c.n_expert > 0l && !rdec_moe_installed()) {
-        p.reason = "MoE - the tier installed no MoE seats for the whole-model driver; the per-op offload tier serves routed experts"
+        p.reason = "MoE - the tier installed no MoE seats for the whole-model driver"
         return p
     }
     let (krow, vrow) = resident_kv_row_bytes(t, kdt, vdt)
@@ -1495,12 +1395,9 @@ def resident_plan(t : Model; seq_cap : int64; kdt, vdt : KVDtype; hot_cap : int6
     let emb_bytes = resident_emb_gather_want(c) && emb.on ? moe_gpu_plane_bytes(c.dim, c.vocab_size, int(emb.f)) : 0l
     p.emb_bytes = total + emb_bytes <= usable ? emb_bytes : 0l
     p.weight_bytes += p.emb_bytes
-    let emb_f32 = resident_emb_gather_want(c) && resident_emb_f32_want(t) ? rdec_emb_f32_bytes(c.vocab_size, c.dim) : 0l
-    p.emb_f32_bytes = total + p.emb_bytes + emb_f32 <= usable ? emb_f32 : 0l
-    p.weight_bytes += p.emb_f32_bytes
     let ple_tbl_want = has_ple(c) && resident_emb_fmt_ok(t.ple_emb_fmt) && resident_gpu_embed() && rdec_prefill_ids_installed() && rdec_ple_installed()
     let ple_tbl_bytes = ple_tbl_want ? moe_gpu_plane_bytes(c.n_layers * c.n_embd_per_layer, c.vocab_size, int(t.ple_emb_fmt)) : 0l
-    p.ple_tbl_bytes = total + p.emb_bytes + p.emb_f32_bytes + ple_tbl_bytes <= usable ? ple_tbl_bytes : 0l
+    p.ple_tbl_bytes = total + p.emb_bytes + ple_tbl_bytes <= usable ? ple_tbl_bytes : 0l
     p.weight_bytes += p.ple_tbl_bytes
     p.fits = total <= usable
     resident_plan_trace(p, seq_cap)
@@ -1542,7 +1439,7 @@ def private resident_mirror_ask() : tuple<dt : KVDtype; knob : string; fold_why 
     }
     return (dt = default_kv_dtype_(), knob = knob, fold_why = "") if (named.known && named.dt == KVDtype.automatic)
     return (dt = KVDtype.f16, knob = knob, fold_why = "{knob} asked '{g_env_gpu.gpu_kv}', which names no K/V codec (auto | f16 | q8_0 | tq4)") if (!named.known)
-    return (dt = KVDtype.f16, knob = knob, fold_why = "{knob} asked f32, which the mirror arms under DASLLAMA_VK_KV32=1 alone - f32 sessions serve on the CPU rails") if (named.dt == KVDtype.f32)
+    return (dt = KVDtype.f16, knob = knob, fold_why = "{knob} asked f32, which the mirror arms under DASLLAMA_VK_KV32=1 alone - an f32 session's calls pass the driver and fail on a model that holds no host plane") if (named.dt == KVDtype.f32)
     return (dt = named.dt, knob = knob, fold_why = "")
 }
 
@@ -1636,13 +1533,25 @@ def resident_plan_pick(t : Model; rkdt : KVDtype; var seq_cap : int64&; announce
             seq_cap = fit_ctx
             room_bound = true
             plan = resident_plan(t, seq_cap, rkdt, rkdt, plan.hot_slots, plan.host_layers)
-        } elif (rdec_ctx_asked_whole() && resident_host_layers_ok(t.config)) {
+        } elif (resident_host_layers_ok(t.config)) {
+            let floor_cap = resident_hot_floor_ctx(seq_cap, rdec_ctx_asked_whole())   //! unasked, the experts move for the floor's mirror, not the model's whole context
+            room_bound = floor_cap < seq_cap
+            seq_cap = floor_cap
             plan = resident_plan_host_layers(t, rkdt, seq_cap, announce)   //! says its own count, the ask's note inside it
             host_said = true
+            if (!plan.fits && !rdec_ctx_asked_whole() && plan.weight_bytes > 0l && plan.kv_bytes > 0l) {
+                let host_ctx = resident_fit_ctx(plan, seq_cap, resident_shadow_pos_bytes(t, rkdt))
+                if (host_ctx >= rdec_min_ctx()) {
+                    seq_cap = host_ctx
+                    room_bound = true
+                    plan = resident_plan(t, seq_cap, rkdt, rkdt, plan.hot_slots, plan.host_layers)
+                    if (announce && plan.fits) {
+                        resident_host_layers_say(plan.host_layers, resident_moe_layers(t), seq_cap, "")
+                    }
+                }
+            }
         } elif (rdec_ctx_asked_whole()) {
             plan.reason = "{plan.reason} - the context was asked whole ({rdec_ctx_pin()} positions a region: set_gpu_ctx_strict, DASLLAMA_GPU_CTX_STRICT), so the mirror is not shortened to fit"
-        } elif (resident_host_layers_ok(t.config)) {
-            plan.reason = "{plan.reason} - a context asked whole (set_gpu_ctx_strict, the server's --ctx) would serve it with the experts the card cannot hold on the host; unasked, {rdec_fallback_words()}"
         }
     }
     if (announce && host_ask > 0l && host_want < 0l) {   //! the ask said after the plan settled, so a room-bound re-plan does not swallow it
@@ -1713,14 +1622,25 @@ def private resident_plan_host_layers(t : Model; rkdt : KVDtype; seq_cap : int64
     var h = clamp(ask, h0, n_moe)
     while (h <= n_moe) {   // the pool over the host layers takes room the count did not see: one more layer to the host where the candidate misses
         plan = resident_plan(t, seq_cap, rkdt, rkdt, HOT_SLOTS_AUTO, h)
-        break if (plan.fits)
+        break if (plan.fits && resident_plan_table_on(t, plan))
         h++
     }
     if (announce && plan.fits) {
-        let ask_note = ask > h0 ? " - {ask} asked (set_gpu_host_layers, DASLLAMA_GPU_HOST_LAYERS) where {h0} would fit" : ""
-        to_log(LOG_INFO, "dasLLAMA: resident driver - a MoE the card does not hold whole at {seq_cap} positions asked whole (set_gpu_ctx_strict, DASLLAMA_GPU_CTX_STRICT): the first {h} of {n_moe} routed layers' experts serve on the host{ask_note}, the rest on the device\n")
+        resident_host_layers_say(h, n_moe, seq_cap, ask > h0 ? " - {ask} asked (set_gpu_host_layers, DASLLAMA_GPU_HOST_LAYERS) where {h0} would fit" : "")
     }
     return plan
+}
+
+//! the plan holds the token table the device gathers its rows off (`resident_emb_gather_want`): a hybrid split moves one more
+//! routed layer to the host before the table's rows leave the device
+def private resident_plan_table_on(t : Model; p : ResidentPlan) : bool
+    => p.emb_bytes > 0l || !resident_emb_gather_want(t.config) || !resident_emb_plane(t).on
+
+//! the one line that says a MoE the card does not hold whole serves `h` of its `n_moe` routed layers' experts on the host
+[cold_path, arch(at="../ARCHITECTURE_GPU_VULKAN_POOL.md#hc-hot-pool")]
+def private resident_host_layers_say(h, n_moe, seq_cap : int64; ask_note : string) {
+    let ctx = rdec_ctx_asked_whole() ? "at {seq_cap} positions asked whole (set_gpu_ctx_strict, DASLLAMA_GPU_CTX_STRICT)" : "at {seq_cap} positions"
+    to_log(LOG_INFO, "dasLLAMA: resident driver - a MoE the card does not hold whole {ctx}: the first {h} of {n_moe} routed layers' experts serve on the host{ask_note}, the rest on the device\n")
 }
 
 //! the one line that says why the mirror's context is under the model's (or the pin's): the card's room, or one binding's range, over the regions
@@ -1749,7 +1669,7 @@ def resident_decline_reason(t : Model) : string {
     if (!empty(unstamped)) return "{unstamped}, a format the Vulkan and CUDA homes stamp no kernels for"
     let hc = hc_planes_unserved_by(t) $(f : KqFmt; _kdim, _rows : int64) => f == KqFmt.q8
     if (!empty(hc)) return "{hc}: the resident driver serves the hyper-connection mixers and the n-gram projections on q8 planes only"
-    if (c.n_expert > 0l && !rdec_moe_installed()) return "routed experts ({c.n_expert}) - the tier installed no MoE seats; the per-op tier's expert rails serve"
+    if (c.n_expert > 0l && !rdec_moe_installed()) return "routed experts ({c.n_expert}) - the tier installed no MoE seats"
     let run = resident_run_mode_decline()
     if (!empty(run)) return run
     let feats = resident_unserved_features(c)
@@ -1765,15 +1685,16 @@ def resident_decline_reason(t : Model) : string {
     return ""
 }
 
-//! the classifier's decline, "" where a device plane carries it: a tied token table whose disk type no `KqFmt` member carries (F32,
-//! F16, BF16) has no classifier plane past the Metal mode's q8 copy - the plan would seat a q8 plane where no bytes sit
+//! the classifier's decline, "" where a device plane carries it or the model loads no output layer (an embedding model,
+//! `wcls_off` -1): a tied token table with no q8 or K-quant plane (an fp32 or q4 load's) has no classifier plane - the plan
+//! would seat a q8 plane where no bytes sit
 def resident_cls_decline(t : Model) : string {
-    return "" if (!t.config.shared_weights || t.cls_q8 || cls_kq(t) || t.cls_q8_copy)
-    return "the tied classifier: the token table's disk type (F32, F16 or BF16) has no classifier plane on the device (no word-GEMV arm reads the table's own rows) - {rdec_fallback_words()}"
+    return "" if (!t.config.shared_weights || t.wcls_off < 0l || t.cls_q8 || cls_kq(t))
+    return "the tied classifier: the token table has no q8 or K-quant plane on the device (the load is not q8; no word-GEMV arm reads the fp32 rows)"
 }
 
 //! the driver's run-mode declines - a prefill pinned or overridden away from it: the driver is all-or-nothing across prefill AND
-//! decode (the KV lives in the device mirror only), so a pin away from it declines BEFORE any upload, and the per-op rails take over
+//! decode (the KV lives in the device mirror only), so a pin away from it declines BEFORE any upload, and the load fails naming it
 def resident_run_mode_decline : string {
     let pin = g_env_engine.pin_prefill
     if (!empty(pin) && pin != "vulkan") return "prefill is pinned to '{pin}' (DASLLAMA_PIN_PREFILL)"
@@ -1782,18 +1703,17 @@ def resident_run_mode_decline : string {
     return ""
 }
 
-let private TRIM_ROUTE_DECLINE = "the whole-model driver is not asked for (DASLLAMA_GPU_RESIDENT, set_gpu_resident_route)"
+let private TRIM_ROUTE_DECLINE = "the whole-model driver is not asked for (DASLLAMA_GPU, set_gpu_tier_want)"
 let private TRIM_PLAN_DECLINE = "the residency plan does not fit the card"
-let private TRIM_STREAM_DECLINE = "the plan serves routed layers on the host and the prompt stream is off (DASLLAMA_GPU_PF_STREAM, set_gpu_want_pf_stream) - a trimmed MoE lane reads its host layers' experts off their stream mirrors"
 //! Non-private: the decline-kind cell reads it
 let TRIM_PLE_DECLINE = "the per-layer embedding table is not on the device (DASLLAMA_VK_GPU_EMBED off, no seat for it on this home, or no room past the weights and the K/V) - the host would gather its rows off a plane the lane does not carry"
-let private TRIM_RAIL_DECLINE = "the rare rail's arena arm or its one-pass form is off (DASLLAMA_RARE_ARENA / set_rare_arena, DASLLAMA_RARE_ONEPASS) - a trimmed MoE lane reads its streamed experts through them"
 
-//! Why a trimmed GPU lane of `t` cannot serve under this run's knobs, "" where it can; a device refusal is the walk's to report
+//! Why a trimmed GPU lane of `t` cannot serve under this run's knobs, "" where it can; a device refusal is the walk's to report,
+//! and a host layer whose expert format no row-major kernel reads fails the load by name
 [arch(at="../ARCHITECTURE_IMAGE_VULKAN.md#image-vulkan-mint")]
 def resident_trim_decline(t : Model) : string {
     let c = t.config
-    if (!(gpu_resident_requested() && gpu_want_resident())) return TRIM_ROUTE_DECLINE
+    if (!gpu_resident_requested()) return TRIM_ROUTE_DECLINE
     if (has_ple(c) && !resident_emb_fmt_ok(t.ple_emb_fmt)) return "the device gathers no per-layer embedding table of format {t.ple_emb_fmt}, and the host's gather reads a plane the lane does not carry"
     let why = resident_decline_reason(t)
     if (!empty(why)) return why
@@ -1801,14 +1721,12 @@ def resident_trim_decline(t : Model) : string {
         let head_why = resident_head_decline(t)
         if (!empty(head_why)) return "the NextN draft head stays off the device ({head_why})"
     }
-    var seq_cap = 0l
-    let plan = resident_plan_carved(t, resident_mirror_dtype_of(t), seq_cap, true, false).plan   //! the plan the live load makes: behind the slot's carve where the model streams
-    set_moe_gpu_stream_need(0l)
+    let plan = resident_run_plan(t)
     if (!plan.fits) return TRIM_PLAN_DECLINE
     if (has_ple(c) && plan.ple_tbl_bytes == 0l) return TRIM_PLE_DECLINE
-    if (plan.host_layers > 0l) {
-        if (!gpu_want_pf_stream()) return TRIM_STREAM_DECLINE
-        if (!rare_arena_on() || !rare_onepass_on()) return TRIM_RAIL_DECLINE
+    let unread = resident_host_fmt_unread(t, plan.host_layers)
+    if (!empty(unread)) {
+        panic("dasLLAMA: {unread} - the host reads a host layer's experts in device layout alone, through the row-major kernels")
     }
     if (t.planes_trimmed && !empty(t.vkplan)) {
         let baked = vk_baked_host_layers(t.vkplan)
@@ -1821,23 +1739,42 @@ def resident_trim_decline(t : Model) : string {
 
 let TRIM_SPLIT_DECLINE = "the lane's host-layer split is not this run's plan's"
 
-//! whether `why`, a `resident_trim_decline` answer, is this RUN's and not the model's: the route, the tier's seams, a prefill pin or
-//! override, the plan's fit on this card - another run, box or knob set answers differently, so a lane minted under it would be wrong
-//! for the next run; a model-shape decline (experts, the residual, a feature, a layer) holds for every run of the file
-[arch(at="../ARCHITECTURE_IMAGE_VULKAN.md#image-vulkan-mint")]
-def resident_trim_decline_is_run_mode(why : string) : bool {
-    return false if (empty(why))
-    return true if (why == TRIM_ROUTE_DECLINE || why == TRIM_PLAN_DECLINE || why == TRIM_STREAM_DECLINE || why == TRIM_RAIL_DECLINE
-        || why == TRIM_PLE_DECLINE
-        || why == resident_run_mode_decline() || why == "the tier installed no resident-driver seams" || why |> starts_with(TRIM_SPLIT_DECLINE))
-    return (why |> starts_with("routed experts (")) && (why |> ends_with("expert rails serve"))
+//! the plan the upload arms for `t` under this run's knobs: its window, its rows, its carve
+def private resident_run_plan(t : Model) : ResidentPlan {
+    var seq_cap = 0l
+    let plan = resident_window_pick(t, resident_mirror_dtype_of(t), seq_cap, false).plan
+    set_moe_gpu_stream_need(0l)
+    return plan
+}
+
+//! the routed layers whose experts this run's plan holds on the host for `t` - the split a discrete lane's name carries; 0
+//! where the card holds every one or no plan fits
+def resident_run_host_layers(t : Model) : int64 {
+    return 0l if (t.config.n_expert == 0l)   //! a dense model has no routed layer to hold on the host
+    let plan = resident_run_plan(t)
+    return plan.fits ? plan.host_layers : 0l
+}
+
+//! the first of the first `host_layers` routed layers whose expert format the host cannot read in device layout (`rm_dev_serves`),
+//! named; "" where the host reads every one
+def resident_host_fmt_unread(t : Model; host_layers : int64) : string {
+    var left = host_layers
+    for (l in range64(t.config.n_layers)) {
+        continue if (!layer_is_moe(t, l))
+        break if (left <= 0l)
+        left--
+        for (f in [expert_fmt(t, t.we1_fmt, l), expert_fmt(t, t.we3_fmt, l), expert_fmt(t, t.we2_fmt, l)]) {
+            return "routed layer {l}'s experts are {f}, a format no row-major kernel reads in device layout" if (!rm_dev_serves(f))
+        }
+    }
+    return ""
 }
 
 //! the knobs a trimmed lane's identity leaves out: each moves the plan's fit and none the image's bytes, so the map asks the plan
 //! again under the run's knobs, and a decline names them
 [arch(at="../ARCHITECTURE_IMAGE_VULKAN.md#image-vulkan-mint")]
 def trim_lane_run_knobs() : string {
-    return ("DASLLAMA_GPU_CTX_MAX, DASLLAMA_GPU_KV / set_gpu_kv_dtype, DASLLAMA_VK_KV32, DASLLAMA_GPU_RESIDENT / set_gpu_resident_route, "
+    return ("DASLLAMA_GPU_CTX_MAX, DASLLAMA_GPU_KV / set_gpu_kv_dtype, DASLLAMA_VK_KV32, "
         + "DASLLAMA_GPU_KV_RING / set_gpu_kv_ring, DASLLAMA_GPU_HOST_LAYERS / set_gpu_host_layers and the prefill pin or override")
 }
 
@@ -1847,7 +1784,7 @@ def resident_would_serve(t : Model) : bool => empty(resident_trim_decline(t))
 
 //! why the trimmed lane cannot be cut off a GPU walk's plan, "" where it can
 def trim_plan_decline(t : Model; armed : bool) : string {
-    if (!armed) return "the trimmed lane needs the whole-model driver, and the walk armed the per-op rails"
+    if (!armed) return "the trimmed lane needs the whole-model driver, and the walk did not arm it"
     if (!vk_plan_trim_served(t)) return "the baked plan carries a role the trimmed lane cannot serve - the driver's arena and the expert stacks it holds or streams trim, nothing else"
     return trim_stream_decline(t)
 }
@@ -1859,14 +1796,14 @@ def trim_stream_decline(t : Model) : string {
         continue if (!layer_is_moe(t, l))
         break if (left <= 0l)
         left--
-        if (!rdec_stream_on(l)) return "routed layer {l}'s experts serve on the host off the planar planes (no stream mirror: the pinned budget, or the stream arm off) - a trimmed lane needs every host layer streamed"
+        if (!rdec_stream_on(l)) return "routed layer {l}'s experts have no pinned device-layout mirror (the pinned budget refused it, or this tier streams no stack) - a trimmed lane reads every host layer's experts off its mirror"
     }
     return ""
 }
 
 [arch(at="../ARCHITECTURE_IMAGE_VULKAN.md#image-vulkan-mint")]
 def trim_plane_dropped(name : string) : bool {
-    return true if (name == "qblob" || name == "qscales" || name == "qscales16" || name == "wblob" || name == "q4blob" || name == "q4scales")
+    return true if (name == "qblob" || name == "qscales" || name == "qscales16" || name == "wblob")
     for (f in type<KqFmt>) {
         let pn = kq_plane_pair_names(f)
         return true if (!empty(pn.q) && (name == pn.q || name == pn.s))
@@ -2132,24 +2069,28 @@ def private rdec_stash_region(t : Model; r : int64) {
 def private rdec_unstash(t : Model; var s : Session) {
     return if (s.rdec_gen == 0l || !key_exists(g_rdec_stash, s.rdec_gen))
     let c = t.config
-    g_rdec_stash |> get(s.rdec_gen) $(st) {
-        for (sp in st.spans) {
-            rdec_host_runs(s, c, sp.l, sp.lo, sp.hi) $(row0, nrows : int64; var kp, vp : uint8?) {
-                let off = (row0 - sp.lo) * sp.rowb
-                unsafe {
-                    memcpy(kp + row0 * sp.rowb, addr(sp.k[off]), nrows * sp.rowb)
-                    memcpy(vp + row0 * sp.rowb, addr(sp.v[off]), nrows * sp.rowb)
-                }
-            }
-        }
-        if (!empty(st.ring) && long_length(st.ring) == long_length(s.ple_conv_hist)) {
-            unsafe {
-                memcpy(addr<void?>(s.ple_conv_hist[0]), addr<void const?>(st.ring[0]), long_length(st.ring) * 4l)
-            }
-            s.ple_ring_device = false   //! the host holds the ring now: the next window or token uploads it
-        }
+    var st : RdecStash
+    g_rdec_stash |> get(s.rdec_gen) $(var v) {   //! the claim leaves the table before any write: a panic past here locks no table
+        delete st
+        st <- v
     }
     g_rdec_stash |> erase(s.rdec_gen)
+    for (sp in st.spans) {
+        rdec_host_runs(s, c, sp.l, sp.lo, sp.hi) $(row0, nrows : int64; var kp, vp : uint8?) {
+            let off = (row0 - sp.lo) * sp.rowb
+            unsafe {
+                memcpy(kp + row0 * sp.rowb, addr(sp.k[off]), nrows * sp.rowb)
+                memcpy(vp + row0 * sp.rowb, addr(sp.v[off]), nrows * sp.rowb)
+            }
+        }
+    }
+    if (!empty(st.ring) && long_length(st.ring) == long_length(s.ple_conv_hist)) {
+        unsafe {
+            memcpy(addr<void?>(s.ple_conv_hist[0]), addr<void const?>(st.ring[0]), long_length(st.ring) * 4l)
+        }
+        s.ple_ring_device = false   //! the host holds the ring now: the next window or token uploads it
+    }
+    delete st
     s.rdec_host_current = true
 }
 
@@ -2283,12 +2224,12 @@ def resident_arm_floor(env_floor, pin : int64; strict : bool = false) : int64 {
 }
 
 // gather one prepared plane into device-layout bytes and place it in its format's arena; returns
-// the arena block index. The same gather the per-op tier's upload takes (moe_gpu_gather), then place
+// the arena block index. The gather (moe_gpu_gather), then place
 // instead of upload_stack.
 def private resident_place(t : Model; f : KqFmt; woff : int64; n, rows : int64;
-                           mr, kgroup, wbias : int64; slice_rows : int64 = -1l; disk : bool = false) : int64 {
+                           slice_rows : int64 = -1l; disk : bool = false) : int64 {
     var wq, ws : array<uint8>
-    moe_gpu_gather(t, f, woff, n, rows, slice_rows > 0l ? slice_rows : rows, mr, kgroup, wbias, wq, ws, disk)
+    moe_gpu_gather(t, f, woff, n, rows, slice_rows > 0l ? slice_rows : rows, wq, ws, disk)
     let blk = rdec_place(wq, ws, n, rows, int(f))
     if (blk >= 0l) {
         vk_bake_collect(int(f), woff, n, rows, wq, ws)
@@ -2300,13 +2241,13 @@ def private resident_place(t : Model; f : KqFmt; woff : int64; n, rows : int64;
 
 //! routed layer l's expert triple: placed in the arena, or -1 blocks where the host serves them (its router slot under
 //! `host_layers`); `ok` false when the arena refused a stack
-def private resident_place_experts_or_host(t : Model; planes : array<ResidentPlane>; var cur : int&; l, router_slot, host_layers : int64; mr, kg, wb : int64) : tuple<be1 : int64; be3 : int64; be2 : int64; ok : bool> {
+def private resident_place_experts_or_host(t : Model; planes : array<ResidentPlane>; var cur : int&; l, router_slot, host_layers : int64) : tuple<be1 : int64; be3 : int64; be2 : int64; ok : bool> {
     if (router_slot < host_layers) {
         return (be1 = -1l, be3 = -1l, be2 = -1l, ok = true)
     }
     var be = fixed_array(-1l, -1l, -1l)
     for (i, role in range(3), [ResidentRole.exp_gate, ResidentRole.exp_up, ResidentRole.exp_down]) {
-        be[i] = place_plane(t, planes, cur, role, l, mr, kg, wb)
+        be[i] = place_plane(t, planes, cur, role, l)
         break if (be[i] < 0l)
     }
     let ok = be[0] >= 0l && be[1] >= 0l && be[2] >= 0l
@@ -2314,16 +2255,16 @@ def private resident_place_experts_or_host(t : Model; planes : array<ResidentPla
 }
 
 //! the walk's next FFN triple, layer `l`'s gate, up and down, placed; `b1` is -1 when any of the three placements failed
-def private place_ffn(t : Model; planes : array<ResidentPlane>; var cur : int&; l, mr, kg, wb : int64) : tuple<b1 : int64; b3 : int64; b2 : int64> {
-    let b1 = place_plane(t, planes, cur, ResidentRole.ffn_gate, l, mr, kg, wb)
-    let b3 = place_plane(t, planes, cur, ResidentRole.ffn_up, l, mr, kg, wb)
-    let b2 = place_plane(t, planes, cur, ResidentRole.ffn_down, l, mr, kg, wb)
+def private place_ffn(t : Model; planes : array<ResidentPlane>; var cur : int&; l : int64) : tuple<b1 : int64; b3 : int64; b2 : int64> {
+    let b1 = place_plane(t, planes, cur, ResidentRole.ffn_gate, l)
+    let b3 = place_plane(t, planes, cur, ResidentRole.ffn_up, l)
+    let b2 = place_plane(t, planes, cur, ResidentRole.ffn_down, l)
     return (b1 = (b1 < 0l || b3 < 0l || b2 < 0l) ? -1l : b1, b3 = b3, b2 = b2)
 }
 
 //! "" when the seats took every hyper-connection plane, else the decline reason
 [arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-draft-head")]
-def private resident_upload_hc(t : Model; planes : array<ResidentPlane>; var cur : int&; nextn : bool; mr, kg, wb : int64) : string {
+def private resident_upload_hc(t : Model; planes : array<ResidentPlane>; var cur : int&; nextn : bool) : string {
     let c = t.config
     let hc = c.hc_count
     let hcd = hc_dim(c)
@@ -2336,22 +2277,22 @@ def private resident_upload_hc(t : Model; planes : array<ResidentPlane>; var cur
     down_blks |> reserve(n_sites)
     up_blks |> reserve(n_sites)
     for (site in range64(n_sites)) {
-        let bd = place_plane(t, planes, cur, ResidentRole.hc_down, site, mr, kg, wb)
-        let bu = place_plane(t, planes, cur, ResidentRole.hc_up, site, mr, kg, wb)
+        let bd = place_plane(t, planes, cur, ResidentRole.hc_down, site)
+        let bu = place_plane(t, planes, cur, ResidentRole.hc_up, site)
         if (bd < 0l || bu < 0l) return "arena placement failed at mixer site {site} (the hyper-connection planes)"
         down_blks |> push(bd)
         up_blks |> push(bu)
     }
-    let bhd = place_plane(t, planes, cur, ResidentRole.hc_head_down, -1l, mr, kg, wb)
-    let bhu = place_plane(t, planes, cur, ResidentRole.hc_head_up, -1l, mr, kg, wb)
+    let bhd = place_plane(t, planes, cur, ResidentRole.hc_head_down, -1l)
+    let bhu = place_plane(t, planes, cur, ResidentRole.hc_head_up, -1l)
     if (bhd < 0l || bhu < 0l) return "arena placement failed at the head mixer (the hyper-connection planes)"
     let mtp_norm <- fblob_rows(t, t.mtp_hc_head_norm_off, nextn ? hcd : 0l)
     let hnorm_rows <- fblob_rows(t, t.mtp_hnorm_off, nextn ? hcd : 0l)
     var bmd = -1l
     var bmu = -1l
     if (nextn) {
-        bmd = place_plane(t, planes, cur, ResidentRole.hc_head_down, c.n_layers, mr, kg, wb)
-        bmu = place_plane(t, planes, cur, ResidentRole.hc_head_up, c.n_layers, mr, kg, wb)
+        bmd = place_plane(t, planes, cur, ResidentRole.hc_head_down, c.n_layers)
+        bmu = place_plane(t, planes, cur, ResidentRole.hc_head_up, c.n_layers)
         if (bmd < 0l || bmu < 0l) return "arena placement failed at the NextN head's head mixer (the hyper-connection planes)"
     }
     if (!rdec_set_hc(hc, lr, n_sites, norm_rows, inject_rows, down_blks, up_blks, head_norm, bhd, bhu, mtp_norm, bmd, bmu, hnorm_rows)) {
@@ -2360,8 +2301,8 @@ def private resident_upload_hc(t : Model; planes : array<ResidentPlane>; var cur
     if (has_ple_ngram(c)) {
         let ind = ple_in_dim(c)
         let kern = c.ple_conv_kernel
-        let bkey = place_plane(t, planes, cur, ResidentRole.ngram_key, -1l, mr, kg, wb)
-        let bval = place_plane(t, planes, cur, ResidentRole.ngram_val, -1l, mr, kg, wb)
+        let bkey = place_plane(t, planes, cur, ResidentRole.ngram_key, -1l)
+        let bval = place_plane(t, planes, cur, ResidentRole.ngram_val, -1l)
         if (bkey < 0l || bval < 0l) return "arena placement failed at the n-gram side input's planes"
         var side_norms : array<float>
         side_norms |> reserve_resize(3l * hcd)
@@ -2377,69 +2318,29 @@ def private resident_upload_hc(t : Model; planes : array<ResidentPlane>; var cur
 }
 
 
-//! `rows` rows of `n` of the untied token table at element `woff`, gathered into device layout off a trimmed model's packed
-//! emb region: the piece's blocks copied out of `embq` / `embs` into a view whose element 0 is the piece's first - a q8
-//! table's interleaved blocks split back into the quant plane and its f32 scales, a K-quant table's pair as it sits
+//! `resident_place` for a piece of a trimmed lane's untied token table, in no baked plan: `rows` rows of `n` at element `woff`,
+//! the slices of `embq` / `embs` that hold them in device layout placed as they sit
 [arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#vk-token-gather")]
-def private trim_emb_gather(t : Model; f : KqFmt; woff, n, rows, mr, kgroup, wbias : int64; var wq : array<uint8>; var ws : array<uint8>) {
-    let r = trim_emb_region(t)
-    let elems = n * rows
-    var view = Model()
-    view.quant = t.quant
-    view.kq_repacked = t.kq_repacked   // the pack holds a K-quant table in the model's interleave, the one the CPU embed reads it at
-    for (p, i in t.kq, count()) {
-        view.kq[i].mr = p.mr
+def private resident_place_packed(t : Model; f : KqFmt; woff, n, rows : int64) : int64 {
+    let at = dev_rows_bytes(f, n, (woff - trim_emb_region(t).off) / n)
+    let b = dev_rows_bytes(f, n, rows)
+    if (at.q + b.q > long_length(t.embq) || at.s + b.s > long_length(t.embs)) {
+        panic("dasLLAMA: the trimmed lane's token table holds {long_length(t.embq)} + {long_length(t.embs)} bytes, rows at {woff} want {at.q + b.q} + {at.s + b.s} - the lane is corrupt, delete it to re-mint")
     }
-    if (f == KqFmt.q8) {
-        let blk = Q8_QPB + Q8_SPB
-        let b0 = (woff - r.off) / Q8_BLOCK_ELEMS
-        let nb = elems / Q8_BLOCK_ELEMS
-        view.qblob |> reserve_resize(elems)
-        view.qscales |> reserve_resize(nb)
-        unsafe {
-            for (b in range64(nb)) {
-                let bp = addr<uint8 const?>(t.embq[(b0 + b) * blk])
-                view.qscales[b] = f16_to_f32(uint(bp[0]) | (uint(bp[1]) << 8u))
-                memcpy(addr<void?>(view.qblob[b * Q8_BLOCK_ELEMS]), addr<void?>(t.embq[(b0 + b) * blk + Q8_SPB]), Q8_QPB)
-            }
-        }
-    } else {
-        let u0 = (woff - r.off) / kq_elems(f)
-        let units = elems / kq_elems(f)
-        let qsb = kq_qsb(f)
-        let sbytes = kq_sbytes(f, units)
-        kq_plane_pair(view, f) $(var q : array<uint8>; var sc : array<uint8>) {
-            q |> reserve_resize(units * qsb)
-            sc |> reserve_resize(sbytes)
-            unsafe {
-                memcpy(addr<void?>(q[0]), addr<void?>(t.embq[u0 * qsb]), units * qsb)
-                memcpy(addr<void?>(sc[0]), addr<void?>(t.embs[kq_soff(f, u0)]), sbytes)
-            }
-        }
+    unsafe {
+        return rdec_place(temp_array(addr<uint8 const?>(t.embq[at.q]), b.q, type<uint8>), temp_array(addr<uint8 const?>(t.embs[at.s]), b.s, type<uint8>), n, rows, int(f))
     }
-    layout_gather_dispatch(view, f, 0l, n, rows, rows, mr, kgroup, wbias, wq, ws)
-    delete view
 }
 
-//! `resident_place` for a piece of a trimmed lane's untied token table: gathered off the packed emb region, in no baked plan
-def private resident_place_packed(t : Model; f : KqFmt; woff, n, rows, mr, kgroup, wbias : int64) : int64 {
-    var wq, ws : array<uint8>
-    trim_emb_gather(t, f, woff, n, rows, mr, kgroup, wbias, wq, ws)
-    let blk = rdec_place(wq, ws, n, rows, int(f))
-    delete wq
-    delete ws
-    return blk
-}
-
-//! a token table placed whole in its format's arena a piece at a time (the host gather's temporaries stay bounded), each piece
+//! a token table placed whole in its format's arena a piece at a time (the host's temporaries stay bounded), each piece
 //! behind the one before - the gather reads the table as one run of blocks; its first block, -1 where a piece did not land so
-def private resident_place_table(t : Model; tbl : ResidentPlane; mr, kg, wb : int64; disk : bool = false; packed : bool = false) : int64 {
+def private resident_place_table(t : Model; tbl : ResidentPlane; disk : bool = false; packed : bool = false) : int64 {
     var b0 = -1l
     var row = 0l
     while (row < tbl.rows) {
         let prows = min(TABLE_PIECE_ROWS, tbl.rows - row)
-        let b = (packed ? resident_place_packed(t, tbl.f, tbl.off + row * tbl.n, tbl.n, prows, mr, kg, wb)
-            : resident_place(t, tbl.f, tbl.off + row * tbl.n, tbl.n, prows, mr, kg, wb, -1l, disk))
+        let b = (packed ? resident_place_packed(t, tbl.f, tbl.off + row * tbl.n, tbl.n, prows)
+            : resident_place(t, tbl.f, tbl.off + row * tbl.n, tbl.n, prows, -1l, disk))
         if (row == 0l) {
             b0 = b
         }
@@ -2457,7 +2358,7 @@ def resident_emb_gather_say(src : string) {
 let EXPERT_READERS_DEFAULT = 8l      //! the expert cache's reader count the knob defaults to
 
 //! the streamed prompt's overrides announced where they take effect, each by the spelling a user sets and the one that
-//! puts it back - the pool's DMA fill, the decode meet, the rare rail's three arms, the host-first count, the window's rows,
+//! puts it back - the pool's DMA fill, the decode meet, the rare rail's batched arm, the host-first count, the window's rows,
 //! the reader count and the bundle cap; nothing where every lever stands at its default
 def stream_levers_say() {
     if (!gpu_hot_dma()) {
@@ -2466,14 +2367,8 @@ def stream_levers_say() {
     if (gpu_dec_meet()) {
         to_log(LOG_INFO, "dasLLAMA: resident driver - a decode token's picks on a streamed layer go through the prefill's meet (set_gpu_dec_meet, DASLLAMA_GPU_DEC_MEET=1; =0 takes the one-row host step)\n")
     }
-    if (!rare_onepass_on()) {
-        to_log(LOG_INFO, "dasLLAMA: resident driver - the rare rail runs its three region-list passes (set_rare_onepass, DASLLAMA_RARE_ONEPASS=0; =1 runs the one-pass lane)\n")
-    }
     if (!rare_batched_on()) {
         to_log(LOG_INFO, "dasLLAMA: resident driver - the one-pass lane runs the rows core a row (set_rare_batched, DASLLAMA_RARE_BATCHED=0; =1 runs the batched expert cores)\n")
-    }
-    if (!rare_arena_on()) {
-        to_log(LOG_INFO, "dasLLAMA: resident driver - the rare rail reads the planar planes (set_rare_arena, DASLLAMA_RARE_ARENA=0; =1 reads the pinned device-layout planes on a trimmed lane and the planar planes where the load kept them, =2 the pinned planes on every lane)\n")
     }
     let host_first = moe_host_first_pin() >= 0l ? moe_host_first_pin() : g_env_engine.moe_host_first
     if (host_first > 0l) {
@@ -2508,19 +2403,9 @@ def private resident_arm_emb(t : Model; plan : ResidentPlan; ple_tbl_placed : bo
     var why = ""
     if (has_ple(c) && !(ple_tbl_placed && rdec_ple_proj_on())) {
         why = "the per-layer-embedding pre-step's table or projection stays on the host, and it wants both gathers in one place"
-    } elif (!tied && !emb.on && resident_emb_f32_want(t)) {
-        if (plan.emb_f32_bytes == 0l) {
-            why = "the table's f32 rows ({(c.vocab_size * c.dim * 4l) >> 20l} MB) pass RDEC_EMB_F32_CAP or the room left past the weights and the K/V"
-        } elif (!rdec_upload_emb_f32(t.fblob, t.tok_emb_off, c.vocab_size, c.dim, c.embed_scale)) {
-            why = "the f32 table's upload declined (the device range, the weight budget or the gather class)"
-        }
-        if (empty(why)) {
-            resident_emb_gather_say("the table's exact f32 rows")
-            return true
-        }
     } elif (!tied && !emb.on) {
-        why = (t.planes_trimmed && g_vk_bake == VkBakeMode.collect ? "a lane's mint bakes no entry for the table: its map places it off the packed emb region"
-            : "the table's fp32 rows carry no exact mark (`emb_f32_exact`: a prepared image does not carry the mark)")
+        why = (t.planes_trimmed && g_vk_bake == VkBakeMode.collect ? "a lane's mint bakes no entry for the table: its map places it off the lane's device-layout table (`embq` / `embs`)"
+            : "the table has no plane the device gathers off (`resident_emb_plane`)")
     } elif (!tied && plan.emb_bytes == 0l) {
         why = "the table's own plane does not fit the room left past the weights and the K/V at this context"
     } elif (!tied && bemb < 0l) {
@@ -2550,7 +2435,7 @@ def private resident_layer_fmts(t : Model; l : int64) : tuple<fq : KqFmt; fk : K
 var private g_rdec_decline_reason : string   //! the last decline's text, for a test that skips on a memory decline and fails on any other
 var private g_rdec_memory_decline = false
 
-//! The whole-model driver's decline line: the reason, and that the per-op rails serve instead.
+//! The whole-model driver's decline line: the reason, and that the load fails on it.
 [cold_path]
 def rdec_decline_say(reason : string; memory : bool = false) {
     g_rdec_decline_reason = reason
@@ -2558,8 +2443,8 @@ def rdec_decline_say(reason : string; memory : bool = false) {
     to_log(LOG_WARNING, "dasLLAMA: resident driver declined - {reason}; {rdec_fallback_words()}\n")
 }
 
-//! what serves a model the whole-model driver declined: the Vulkan home's per-op tier, the CPU rails on a home with none
-def rdec_fallback_words() : string => gpu_want_cuda() ? "the CPU rails serve (DASLLAMA_CUDA=1: this home has no per-op tier)" : "the per-op rails serve"
+//! what follows a model the whole-model driver declined: the load fails, on every discrete home
+def rdec_fallback_words() : string => "the load fails"
 
 //! why the whole-model driver does not serve the last loaded model ("" when it armed, or no tier was asked for): its decline, or why it was never attempted
 def gpu_resident_decline_() : string => g_rdec_decline_reason
@@ -2570,7 +2455,7 @@ def moe_gpu_resident_memory_decline() : bool => g_rdec_memory_decline
 [cold_path]
 def private rdec_decline(reason : string) : bool {
     rdec_decline_say(reason)
-    moe_gpu_drop_model_state()   //! whatever the upload placed before declining leaves the device: the per-op rails start clean, no later model inherits a half-upload
+    moe_gpu_drop_model_state()   //! whatever the upload placed before declining leaves the device: no later model inherits a half-upload
     return false
 }
 
@@ -2855,13 +2740,30 @@ def set_resident_upload_fault(on : bool) {
     g_resident_upload_fault = on
 }
 
-//! A planes-trimmed lane carries no planar families for the per-op rails or the CPU, so a mapped one the whole-model driver did
+//! A planes-trimmed lane carries no planar families for the CPU, so a mapped one the whole-model driver did
 //! not arm for is refused here, at its load, by name - never at its first CPU forward
 [cold_path, arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#vk-shared-device")]
 def private trimmed_lane_unarmed_panic(lane, why : string) {
     vulkan_bake_disarm()
     let named = empty(lane) ? "a mapped planes-trimmed vulkan lane" : "'{lane}', a planes-trimmed vulkan lane,"
-    panic("dasLLAMA: {named} loaded and the whole-model driver did not arm for it ({empty(why) ? "the tier did not attempt it" : why}) - the lane carries no planar families for the per-op rails or the CPU; give the driver the room or the knobs it declined on, or load the source gguf with DASLLAMA_TRIM=0")
+    panic("dasLLAMA: {named} loaded and the whole-model driver did not arm for it ({empty(why) ? "the tier did not attempt it" : why}) - the lane carries no planar families for the CPU; give the driver the room or the knobs it declined on")
+}
+
+//! the arm's decline of an E-series model whose projection is not the discrete home's form
+let PLE_PROJ_FORM_WHY = "the per-layer-embedding projection is not the discrete home's f16 rows (`ple16blob`): the model was built for another home"
+
+var private g_ple_rows_lent : array<uint16>   //! a live re-arm's projection rows, read off its gguf for the one walk
+
+//! `rows` - the projection's f16 rows a live re-arm read off its gguf - seated by the next arm of a model that holds none
+[arch(at="../ARCHITECTURE_ENGINE_MEMORY.md#gguf-live-load")]
+def resident_ple_rows_lend(var rows : array<uint16>) {
+    delete g_ple_rows_lent
+    g_ple_rows_lent <- rows
+}
+
+//! the lent rows released once the walk seated them
+def resident_ple_rows_drop() {
+    delete g_ple_rows_lent
 }
 
 //! Reserve arenas + place every dense plane + wire the resident decode driver. Returns false (and
@@ -2897,9 +2799,7 @@ def resident_upload(t : Model; seq_cap : int64; rkdt : KVDtype; plan : ResidentP
     let (qd, kvd, hs) = resident_attn_maxima(c)
     let head_why = c.n_layer_nextn > 0l ? resident_head_decline(t) : ""
     let head = c.n_layer_nextn > 0l && empty(head_why)
-    if (!empty(head_why)) {
-        to_log(LOG_WARNING, "dasLLAMA: resident driver - the NextN draft head stays off the device ({head_why}); the CPU draft serves\n")
-    }
+    if (!empty(head_why)) return rdec_decline("the NextN draft head stays off the device ({head_why})")
     var inscope slabs <- resident_mirror_slabs(t, seq_cap, rkdt, resident_slab_cap_units(rkdt, g_rdec_regions_want), head)
     let cos_elems = resident_cos_elems(c)
     let dng = rdec_dn_geom(t)
@@ -2927,10 +2827,6 @@ def resident_upload(t : Model; seq_cap : int64; rkdt : KVDtype; plan : ResidentP
     }
     delete need
     if (!reserve_ok) return rdec_decline("an arena reserve failed (the formats above)")
-    let lay = active_q8_repack_layout(g_active_needs_repack)
-    let mr = lay.mr
-    let kg = lay.kgroup
-    let wb = lay.wbias
     let rot = resident_rot(c)
     if (!rdec_prepare(c.n_layers, c.n_layers - n_recurrent, dim, qd, kvd, hs, c.n_heads, resident_hidden(t), c.vocab_size, seq_cap, neox,
                       c.norm_eps, c.attn_scale > 0.0 ? c.attn_scale : 1.0 / sqrt(float(hs)), c.qk_norm,
@@ -2974,16 +2870,15 @@ def resident_upload(t : Model; seq_cap : int64; rkdt : KVDtype; plan : ResidentP
     var ple_tbl_placed = false
     if (plan.ple_tbl_bytes > 0l) {
         //! the table sits in disk order in its own plane, outside the weights' repack: linear q8 rows, or the disk-order superblock and per-32 blocks
-        let bpt0 = resident_place_table(t, take_plane(planes, cur, ResidentRole.ple_table), 1l, 4l, 0l, true)
+        let bpt0 = resident_place_table(t, take_plane(planes, cur, ResidentRole.ple_table), true)
         ple_tbl_placed = bpt0 >= 0l && rdec_set_ple_table(bpt0, int(t.ple_emb_fmt))
-        to_log(LOG_INFO, "dasLLAMA: resident driver - the per-layer-embedding token table {ple_tbl_placed ? "gathers on device" : "stays on the CPU (the placement or the gather rail declined)"}\n")
+        if (!ple_tbl_placed) return rdec_decline("the per-layer-embedding token table found no place on the device (its arena placement or the gather rail declined)")
     }
     var bemb = -1l
     if (plan.emb_bytes > 0l) {
         let tbl = take_plane(planes, cur, ResidentRole.emb_table)
-        let q8 = tbl.f == KqFmt.q8   //! a q8 table sits linear, outside the weights' repack (the gather's block walk); a superblock table in the leaves' own layout
-        let packed = t.planes_trimmed && g_vk_bake == VkBakeMode.slice   //! a mapped lane bakes no entry for the table: it goes up off the packed emb region
-        bemb = resident_place_table(t, tbl, q8 ? 1l : mr, q8 ? 4l : kg, q8 ? 0l : wb, false, packed)
+        let packed = t.planes_trimmed && g_vk_bake == VkBakeMode.slice   //! a mapped lane bakes no entry for the table: its device-layout copy in embq / embs goes up as it sits
+        bemb = resident_place_table(t, tbl, false, packed)
         if (bemb < 0l) {
             to_log(LOG_WARNING, "dasLLAMA: resident driver - the token table ({tbl.f}) found no contiguous arena run; the host embeds every row\n")
         }
@@ -2996,13 +2891,13 @@ def resident_upload(t : Model; seq_cap : int64; rkdt : KVDtype; plan : ResidentP
         if (moe) {
             //! a layer with no shared expert keeps -1 dense blocks and takes the experts' feed form
             if (c.moe_dense_shexp) {
-                fb = place_ffn(t, planes, cur, l, mr, kg, wb)
+                fb = place_ffn(t, planes, cur, l)
                 if (fb.b1 < 0l) return rdec_decline("arena placement failed at layer {l} (the dense shared expert)")
             } elif (c.n_ff_shexp > 0l) {
                 lf.f1 = shexp_plane(t, l, 1).f
                 lf.f3 = shexp_plane(t, l, 3).f
                 lf.f2 = shexp_plane(t, l, 2).f
-                fb = place_ffn(t, planes, cur, l, mr, kg, wb)
+                fb = place_ffn(t, planes, cur, l)
                 if (fb.b1 < 0l) return rdec_decline("arena placement failed at layer {l} (the shared expert)")
             } else {
                 lf.f1 = expert_fmt(t, t.we1_fmt, l)
@@ -3010,18 +2905,18 @@ def resident_upload(t : Model; seq_cap : int64; rkdt : KVDtype; plan : ResidentP
                 lf.f2 = expert_fmt(t, t.we2_fmt, l)
             }
         } else {
-            fb = place_ffn(t, planes, cur, l, mr, kg, wb)
+            fb = place_ffn(t, planes, cur, l)
             if (fb.b1 < 0l) return rdec_decline("arena placement failed at layer {l}")
         }
         if (layer_is_recurrent(c, l)) {
             let fqkv = fmt_at(t.dnqkv_fmt, l)
             let fz = fmt_at(t.dngate_fmt, l)
             let fout = fmt_at(t.dnout_fmt, l)
-            let bqkv = place_plane(t, planes, cur, ResidentRole.dn_qkv, l, mr, kg, wb)
-            let bz = place_plane(t, planes, cur, ResidentRole.dn_z, l, mr, kg, wb)
-            let bout = place_plane(t, planes, cur, ResidentRole.dn_out, l, mr, kg, wb)
-            let bbeta = dng.ba_f32 ? -1l : place_plane(t, planes, cur, ResidentRole.dn_beta, l, mr, kg, wb)
-            let balpha = dng.ba_f32 ? -1l : place_plane(t, planes, cur, ResidentRole.dn_alpha, l, mr, kg, wb)
+            let bqkv = place_plane(t, planes, cur, ResidentRole.dn_qkv, l)
+            let bz = place_plane(t, planes, cur, ResidentRole.dn_z, l)
+            let bout = place_plane(t, planes, cur, ResidentRole.dn_out, l)
+            let bbeta = dng.ba_f32 ? -1l : place_plane(t, planes, cur, ResidentRole.dn_beta, l)
+            let balpha = dng.ba_f32 ? -1l : place_plane(t, planes, cur, ResidentRole.dn_alpha, l)
             if (bqkv < 0l || bz < 0l || bout < 0l || (!dng.ba_f32 && (bbeta < 0l || balpha < 0l))) {
                 return rdec_decline("arena placement failed at recurrent layer {l}")
             }
@@ -3035,7 +2930,7 @@ def resident_upload(t : Model; seq_cap : int64; rkdt : KVDtype; plan : ResidentP
             }
             rec_idx++
             if (moe) {
-                let eb = resident_place_experts_or_host(t, planes, cur, l, router_slot, host_layers, mr, kg, wb)
+                let eb = resident_place_experts_or_host(t, planes, cur, l, router_slot, host_layers)
                 if (!eb.ok) return rdec_decline("arena placement failed at recurrent layer {l} (the expert stacks)")
                 let ef = resident_expert_fmts(t, l)
                 rdec_set_moe_experts(l, router_slot, eb.be1, eb.be3, eb.be2, ef.f1, ef.f3, ef.f2)
@@ -3047,14 +2942,14 @@ def resident_upload(t : Model; seq_cap : int64; rkdt : KVDtype; plan : ResidentP
         let kvsh = t.kv_src[l] != l
         let g = resident_layer_geom(t, l, slabs.base[l], slabs.slab[l], resident_layer_ring(t, l, seq_cap))
         mir_slots[l] = kvsh ? mir_slots[t.kv_src[l]] : mir_idx
-        let bq = place_plane(t, planes, cur, ResidentRole.q, l, mr, kg, wb)
-        let bk = kvsh ? -1l : place_plane(t, planes, cur, ResidentRole.k, l, mr, kg, wb)
-        let bv = (g.vfk || kvsh) ? -1l : place_plane(t, planes, cur, ResidentRole.v, l, mr, kg, wb)
-        let bo = place_plane(t, planes, cur, ResidentRole.o, l, mr, kg, wb)
+        let bq = place_plane(t, planes, cur, ResidentRole.q, l)
+        let bk = kvsh ? -1l : place_plane(t, planes, cur, ResidentRole.k, l)
+        let bv = (g.vfk || kvsh) ? -1l : place_plane(t, planes, cur, ResidentRole.v, l)
+        let bo = place_plane(t, planes, cur, ResidentRole.o, l)
         // a placement can fail (arena exhausted); fail closed to the CPU loop rather than wire a -1 block
         if (bq < 0l || (!kvsh && bk < 0l) || (!g.vfk && !kvsh && bv < 0l) || bo < 0l) return rdec_decline("arena placement failed at layer {l}")
         if (moe) {
-            let eb = resident_place_experts_or_host(t, planes, cur, l, router_slot, host_layers, mr, kg, wb)
+            let eb = resident_place_experts_or_host(t, planes, cur, l, router_slot, host_layers)
             if (!eb.ok) return rdec_decline("arena placement failed at layer {l} (the expert stacks)")
             let ef = resident_expert_fmts(t, l)
             rdec_set_moe_layer(l, mir_idx, router_slot, bq, bk, bv, bo, fb.b1, fb.b3, fb.b2, eb.be1, eb.be3, eb.be2,
@@ -3067,8 +2962,8 @@ def resident_upload(t : Model; seq_cap : int64; rkdt : KVDtype; plan : ResidentP
         if (ple > 0l) {
             let pg = ple_plane(t, l, false)
             let pp = ple_plane(t, l, true)
-            let bpg = pg.f32 ? -1l : place_plane(t, planes, cur, ResidentRole.ple_gate, l, mr, kg, wb)
-            let bpp = pp.f32 ? -1l : place_plane(t, planes, cur, ResidentRole.ple_proj, l, mr, kg, wb)
+            let bpg = pg.f32 ? -1l : place_plane(t, planes, cur, ResidentRole.ple_gate, l)
+            let bpp = pp.f32 ? -1l : place_plane(t, planes, cur, ResidentRole.ple_proj, l)
             if ((!pg.f32 && bpg < 0l) || (!pp.f32 && bpp < 0l)) return rdec_decline("arena placement failed at layer {l} (the per-layer-embedding planes)")
             rdec_set_ple_layer(l, bpg, bpp, int(pg.f), int(pp.f))
         }
@@ -3076,31 +2971,19 @@ def resident_upload(t : Model; seq_cap : int64; rkdt : KVDtype; plan : ResidentP
             mir_idx++
         }
     }
-    if (ple > 0l) {   //! the pre-step's projection on device off the file's own rows - bf16, or f32
-        let all = c.n_layers * ple
-        var @exact_size w16 : array<uint16>
-        var @exact_size w32 : array<float>
-        if (t.ple_model_bf16) {
-            w16 |> reserve_resize(all * dim)   // E4B: 27.5M halves - the guard wants the final size reserved first
-            unsafe {
-                memcpy(addr(w16[0]), addr<uint16 const?>(t.bf16blob[t.ple_model_off]), all * dim * 2l)
-            }
-        } else {
-            w32 |> reserve_resize(all * dim)
-            copy_floats(t.fblob, t.ple_model_off, w32, 0l, all * dim)
-        }
+    if (ple > 0l) {   //! the pre-step's projection on device: the image's f16 rows uploaded as they sit
+        if (!t.ple_model_f16) return rdec_decline(PLE_PROJ_FORM_WHY)
         var pnorm <- fblob_rows(t, t.ple_pnorm_off, ple)
-        let on = rdec_set_ple_proj(w16, w32, pnorm, all)
-        to_log(LOG_INFO, "dasLLAMA: resident driver: the per-layer-embedding pre-step's projection {on ? "runs on device (its window form: the tier's line above)" : "stays on the CPU"}\n")
-        delete w16
-        delete w32
+        let all = c.n_layers * ple
+        let on = empty(t.ple16blob) ? rdec_set_ple_proj(g_ple_rows_lent, pnorm, all) : rdec_set_ple_proj(t.ple16blob, pnorm, all)
         delete pnorm
+        if (!on) return rdec_decline("the per-layer-embedding pre-step's projection did not seat on the device (the tier's warning above names why)")
     }
-    let bcls = place_plane(t, planes, cur, ResidentRole.cls, -1l, mr, kg, wb)
-    if (bcls < 0l) return rdec_decline("classifier placement failed")
+    let bcls = no_output_layer(t) ? -1l : place_plane(t, planes, cur, ResidentRole.cls, -1l)   //! an embedding model's driver ends at the final norm
+    if (bcls < 0l && !no_output_layer(t)) return rdec_decline("classifier placement failed")
     rdec_set_cls(bcls, int(cls_fmt), c.final_logit_softcap, t.suppress)
     if (c.hyper_conn) {
-        let hc_why = resident_upload_hc(t, planes, cur, head, mr, kg, wb)
+        let hc_why = resident_upload_hc(t, planes, cur, head)
         if (!empty(hc_why)) return rdec_decline(hc_why)
     }
     g_rdec_experts_host = host_experts
@@ -3120,10 +3003,11 @@ def resident_upload(t : Model; seq_cap : int64; rkdt : KVDtype; plan : ResidentP
         }
         g_rdec_trace_header_written = false
         resident_hot_arm(t, plan)
-        resident_stream_arm(t, host_layers, mr, kg, wb)
+        resident_stream_arm(t, host_layers)
     }
     if (head) {
-        resident_place_head(t, planes, cur, slabs.base[c.n_layers], slabs.slab[c.n_layers], g_rdec_regions_want * seq_cap * kv_row_bytes(rkdt, layer_kv_dim(c, c.n_layers)) * 2l, mr, kg, wb)
+        let head_off = resident_place_head(t, planes, cur, slabs.base[c.n_layers], slabs.slab[c.n_layers], g_rdec_regions_want * seq_cap * kv_row_bytes(rkdt, layer_kv_dim(c, c.n_layers)) * 2l)
+        if (!empty(head_off)) return rdec_decline("the NextN draft head stays off the device ({head_off})")
     }
     //! a per-layer-embedding model keeps the CPU embed unless its token table sits on the device too: the pre-step wants both gathers in one
     //! place; a hyper-connection model keeps it too - its window chain reads the pre-step's rows, never token ids
@@ -3199,17 +3083,17 @@ def resident_upload(t : Model; seq_cap : int64; rkdt : KVDtype; plan : ResidentP
 }
 
 [arch(at="../ARCHITECTURE_GPU_VULKAN_MTP.md#resident-draft-head"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-draft-head")]
-def private resident_place_head(t : Model; planes : array<ResidentPlane>; var cur : int&; mir_base, mir_slab, slot_bytes, mr, kg, wb : int64) {
+//! "" with the head armed on the device, else why it is not - the load fails naming it
+def private resident_place_head(t : Model; planes : array<ResidentPlane>; var cur : int&; mir_base, mir_slab, slot_bytes : int64) : string {
     let c = t.config
     let l = c.n_layers
     var blks : int64[8]
     var plane_bytes = 0l
     for (role, i in [ResidentRole.eh_proj, ResidentRole.q, ResidentRole.k, ResidentRole.v, ResidentRole.o, ResidentRole.ffn_gate, ResidentRole.ffn_up, ResidentRole.ffn_down], count()) {
         let pl = take_plane(planes, cur, role, l)
-        blks[i] = resident_place(t, pl.f, pl.off, pl.n, pl.rows, mr, kg, wb)
+        blks[i] = resident_place(t, pl.f, pl.off, pl.n, pl.rows)
         if (blks[i] < 0l) {
-            to_log(LOG_WARNING, "dasLLAMA: resident driver - the NextN draft head stays off the device (an arena placement failed on its {pl.f} plane {pl.n} x {pl.rows}); the CPU draft serves\n")
-            return
+            return "an arena placement failed on its {pl.f} plane {pl.n} x {pl.rows}"
         }
         plane_bytes += moe_gpu_plane_bytes(pl.n, pl.rows, int(pl.f))
     }
@@ -3220,14 +3104,12 @@ def private resident_place_head(t : Model; planes : array<ResidentPlane>; var cu
         for (i in range64(c.n_layers)) {
             slot += layer_is_moe(t, i) ? 1l : 0l
         }
-        eb = resident_place_experts_or_host(t, planes, cur, l, slot, g_rdec_host_layers, mr, kg, wb)
+        eb = resident_place_experts_or_host(t, planes, cur, l, slot, g_rdec_host_layers)
         if (!eb.ok) {
-            to_log(LOG_WARNING, "dasLLAMA: resident driver - the NextN draft head stays off the device (an arena placement failed on its expert stacks); the CPU draft serves\n")
-            return
+            return "an arena placement failed on its expert stacks"
         }
         if (eb.be1 < 0l && !c.hyper_conn) {
-            to_log(LOG_WARNING, "dasLLAMA: resident driver - the NextN draft head stays off the device (its routed experts fell to the host with every trunk layer's, and the draft command sums them on the device alone); the CPU draft serves\n")
-            return
+            return "its routed experts fell to the host with every trunk layer's, and the draft command sums them on the device alone"
         }
         for (k in [1, 3, 2]) {
             let p = resident_expert_plane(t, l, k)
@@ -3237,8 +3119,7 @@ def private resident_place_head(t : Model; planes : array<ResidentPlane>; var cu
     let lf = resident_head_fmts(t)
     if (!rdec_set_head(blks[0], int(t.mtp_ehproj_fmt), blks[1], blks[2], blks[3], blks[4], blks[5], blks[6], blks[7],
             int(lf.fq), int(lf.fk), int(lf.fv), int(lf.fo), int(lf.f1), int(lf.f3), int(lf.f2), resident_layer_geom(t, l, mir_base, mir_slab, 0l))) {
-        to_log(LOG_WARNING, "dasLLAMA: resident driver - the NextN draft head stays off the device (the device declined its classes, the tier's line above); the CPU draft serves\n")
-        return
+        return "the device declined its classes, the tier's line above"
     }
     if (routed) {
         let ef = resident_expert_fmts(t, l)
@@ -3246,6 +3127,7 @@ def private resident_place_head(t : Model; planes : array<ResidentPlane>; var cu
     }
     g_rdec_head_armed = true
     to_log(LOG_INFO, "dasLLAMA: resident driver - the NextN draft head in the arena ({plane_bytes >> 10l} KB of planes, a {slot_bytes >> 10l} KB K/V slot over every region): the draft runs on the device\n")
+    return ""
 }
 
 def private resident_head_norm_rows(t : Model; hb : int64; var norms : array<float>) {
@@ -3350,6 +3232,17 @@ def private resident_prefill_rope_rows(t : Model; delta, npos, ce : int64; var c
     }
 }
 
+//! a span over the host's rows takes its side rows off the device's per-layer table by id: the table and the projection ride the
+//! device and the home installs the side-ids form
+def private rdec_side_ids_on() : bool => g_rdec_emb_gpu && rdec_ple_proj_on() && rdec_prefill_side_ids_installed()
+
+//! the armed lane holds the per-layer table on the device alone: a span the device cannot gather by id stops here by name
+[cold_path]
+def private rdec_side_ids_refusal() {
+    let why = !rdec_prefill_side_ids_installed() ? "this home installs no side-ids prefill (install_rdec_prefill_side_ids): not placed" : "the token table or the projection is not on the device"
+    panic("dasLLAMA: a {moe_gpu_backend_name()} prefill over the host's rows (a media span) wants its per-layer-embedding rows off the device's table by id, and {why}")
+}
+
 //! the gather half of the per-layer-embedding pre-step into the scratch rows, timed (us) for the profile line
 def private resident_prefill_ple_rows(t : Model; tokens : array<int64>; npos : int64) : int {
     let need = npos * t.config.n_layers * t.config.n_embd_per_layer
@@ -3420,6 +3313,20 @@ var private g_rdec_pass_said : table<int>
 var private g_rdec_last_pass : tuple<kind : RdecPass; a : int64; b : int64>   //! the pass just counted, for the device-home panic's text
 var private g_rdec_pass_seq = 0l   //! bumped per counted pass: the device-home guard tells a pass of its own call from one left by an earlier call
 
+//! a call the driver passes off the device: the pass counted and the call failed naming it - the armed model holds no weight
+//! plane on the host, so no CPU rail can take it
+[cold_path, arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#resident-pass-hydrate")]
+def private rdec_pass_fail(kind : RdecPass; a, b : int64) : bool {
+    rdec_pass_once(kind, a, b)
+    panic("dasLLAMA resident driver: {rdec_pass_text(kind, a, b)} - the model holds no weight plane on the host, so no CPU rail can take the call")
+}
+
+[cold_path]
+def private rdec_verify_rows_panic(rows, n : int64) {
+    let why = rows < 2l ? " - {rdec_verify_why()}" : ""
+    panic("dasLLAMA resident verify: the {moe_gpu_backend_name()} home's verify was prepared for {rows} rows and the round asks {n}{why}")
+}
+
 [cold_path]
 def private rdec_pass_once(kind : RdecPass; a, b : int64) {
     note_gpu_cpu_pass(int(kind))
@@ -3429,7 +3336,7 @@ def private rdec_pass_once(kind : RdecPass; a, b : int64) {
         return
     }
     g_rdec_pass_said |> insert(int(kind))
-    to_log(LOG_INFO, "dasLLAMA: resident override passed a call to the CPU rails - {rdec_pass_text(kind, a, b)} (said once per reason)\n")
+    to_log(LOG_INFO, "dasLLAMA: resident override passed a call off the device - {rdec_pass_text(kind, a, b)} (said once per reason; a model that holds no host plane fails the call)\n")
 }
 
 [cold_path, arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#resident-plan")]
@@ -3455,8 +3362,8 @@ def private rdec_pass_words(kind : RdecPass) : string {
     if (kind == RdecPass.busy) return "every GPU cache slot was held by a live stream"
     if (kind == RdecPass.unhomed) return "the stream's cache never reached the GPU"
     if (kind == RdecPass.verify_rows) return "the GPU checks fewer drafted tokens at once than the stream drafted"
-    if (kind == RdecPass.verify_window) return "the speculative round's CPU verify window: the head runs on the CPU, the trunk's rows stay on the device"
-    if (kind == RdecPass.pinned_off) return "a prompt was read on the CPU: the server keeps host-cached streams off the GPU's prompt path"
+    if (kind == RdecPass.verify_window) return "the speculative round's CPU verify window, which no CPU rail serves on this model"
+    if (kind == RdecPass.pinned_off) return "the server keeps host-cached streams off the GPU's prompt path"
     if (kind == RdecPass.hidden) return "the request reads the model's output at every prompt word (an embedding), which this model's GPU path does not produce"
     return "{kind}"
 }
@@ -3485,11 +3392,11 @@ def private rdec_pass_text(kind : RdecPass; a, b : int64) : string {
     } elif (kind == RdecPass.verify_rows) {
         why = "the speculative verify's {a} rows pass the {b} rows the driver's same-slab verify steps at once (0: the NextN head or an N-column leaf is off the device - the lines above name it)"
     } elif (kind == RdecPass.verify_window) {
-        why = "the CPU verify's two-row window: the round reads its rows on the host, so the resident prefill leaves the window to the CPU rails and the trunk's rows on the device"
+        why = "the CPU verify's two-row window: the round reads its rows on the host, and the resident prefill does not serve the window"
     } elif (kind == RdecPass.hidden) {
         why = "the session keeps every row's hidden state (an embedding's read), and the hyper-connection chain - or a tier with no hidden-rows seat - lands none"
     } else {
-        why = "the resident prefill is pinned off (a multi-stream scheduler owns the sessions)"
+        why = "the resident prefill is pinned off for host-cached sessions (set_resident_prefill_allowed(false)) and the session is host-cached, not device-home"
     }
     return why
 }
@@ -3645,7 +3552,8 @@ def assist_bind_rung(active, codec_ok : bool; end, cap : int64; owns : bool; nre
 //! every rung before any state moves, so a refused stream steps plain after the tick's verify and takes no region from it
 [arch(at="../ARCHITECTURE_GPU_VULKAN_MTP.md#resident-assistant-drafter")]
 def gpu_resident_assist_bind(t : Model; var s : Session; pos, nr : int64; taken : array<int64>) : int64 {
-    let rung = assist_bind_rung(g_rdec_active, g_rdec_active && rdec_session_codec_ok(s), pos + nr, g_rdec_cap, rdec_owns(s, s.rdec_region),
+    let held = rdec_takes(t)
+    let rung = assist_bind_rung(held, held && rdec_session_codec_ok(s), pos + nr, g_rdec_cap, rdec_owns(s, s.rdec_region),
         long_length(g_rdec_regions), taken) $(i) => g_rdec_regions[i].pinned
     if (rung == AssistBindRung.cap) {
         rdec_pass_once(RdecPass.cap, pos + nr, g_rdec_cap)
@@ -3700,7 +3608,9 @@ def gpu_resident_assist_verify(t : Model; var sessions : array<Session?>; toks :
             }
             tok0 += nr[g]
         }
-        rdec_token_n(g_rdec_x_n, g_rdec_cos_n, g_rdec_ple_rows, false, g_rdec_row_ids, g_rdec_poss, g_rdec_cnts, g_rdec_regs, rows, g_rdec_lrows, g_rdec_picks)
+        with_host_split_rows(t, *sessions[g0]) {
+            rdec_token_n(g_rdec_x_n, g_rdec_cos_n, g_rdec_ple_rows, false, g_rdec_row_ids, g_rdec_poss, g_rdec_cnts, g_rdec_regs, rows, g_rdec_lrows, g_rdec_picks, @@rdec_host_experts_rows)
+        }
         g_rdec_lrows |> clear()
         g_rdec_av_hid |> grow_resize(dim)
         row = 0l
@@ -3863,7 +3773,7 @@ def moe_gpu_resident_draft_pick() : int64 => g_rdec_draft_pick
 
 [hot_path]   // per speculative round, reached through the engine's registered seat owner
 def private vulkan_mtp_owns(t : Model) : bool {
-    return false if (!g_rdec_active)
+    return false if (!rdec_takes(t))
     //! a trunk with a head, or one a block drafter rides whose rows the home's verify steps with no head row
     return t.config.n_layer_nextn > 0l || (mtp_block_attached(t) && rdec_verify_plain() && rdec_verify_rows() >= 2l)
 }
@@ -3917,6 +3827,11 @@ def moe_gpu_resident_head_rows(s : Session) : int64 => rdec_owns(s, s.rdec_regio
 
 //! ... and the head's rows the host cache holds as the session's: the device's rows past them come down on a pass (-1 where it owns none)
 def moe_gpu_resident_head_host_rows(s : Session) : int64 => rdec_owns(s, s.rdec_region) ? g_rdec_regions[s.rdec_region].head_host : -1l
+
+//! The NextN head's device rows of `s` below `upto` brought down to its host cache: a cell's read of the device's head rows
+def moe_gpu_resident_head_down(t : Model; var s : Session; upto : int64) {
+    rdec_head_hydrate(t, s, upto)
+}
 
 var private g_rdec_head_warm_decline_said = false   //! the latch its callers test: the say runs on the first decline alone
 
@@ -3977,6 +3892,9 @@ def private rdec_prefill_head_rows(t : Model; var s : Session; r, npos, start_po
     }
     let l = c.n_layers
     let held = g_rdec_regions[r].head_cnt
+    if (held < start_pos && g_rdec_regions[r].head_host < start_pos) {
+        panic("dasLLAMA resident prefill: the head's rows [{max(held, g_rdec_regions[r].head_host)}, {start_pos}) are on neither the device nor the host - engine bug")
+    }
     rdec_head_hydrate(t, s, held)   // the device's rows the host never saw come down first: the count below claims no row nobody wrote
     rdec_host_rows(s, c, l, held, start_pos, true)
     rdec_host_rows(s, c, l, start_pos, start_pos + rows, false)
@@ -4006,13 +3924,19 @@ def private vulkan_resident_draft(t : Model; var s : Session; token, row : int64
     let pick = vulkan_resident_draft_go(t, s, token, row, pick_only)
     if (pick < 0l) {
         rdec_device_home_guard(s, false, "draft", seq0)
-        rdec_head_hydrate(t, s, row)
-        rdec_head_host_writes(s, row, row + 1l)
-        return pick
+        rdec_draft_trimmed_panic(seq0)
     }
     g_rdec_draft_pick = pick
     g_rdec_drafts++
     return pick
+}
+
+//! a NextN draft the device did not serve, on a model with no host plane: the pass it counted, or the unset seat, named
+[cold_path]
+def private rdec_draft_trimmed_panic(seq0 : int64) {
+    let why = (g_rdec_pass_seq != seq0 ? rdec_pass_text(g_rdec_last_pass.kind, g_rdec_last_pass.a, g_rdec_last_pass.b)
+        : (rdec_draft_installed() ? "the device's draft declined" : "the tier's draft seat is unset"))
+    panic("dasLLAMA resident driver: the NextN draft step did not serve on the device ({why}) - the model holds no weight plane on the host, so no CPU rail can take it")
 }
 
 //! the pass a session's cache shape takes - another codec than the mirror's, or a pooled cache - counting nothing
@@ -4055,27 +3979,15 @@ def private vulkan_resident_draft_go(t : Model; var s : Session; token, row : in
     g_rdec_regions[r].used = ++g_rdec_tick
     rdec_select_region(r)
     let c = t.config
-    let l = c.n_layers
     g_rdec_x |> grow_resize(c.dim)
     if (!g_rdec_emb_gpu) {   //! with the table on the device the draft command gathers the row off the token's id
         embed_row(t, token, unsafe(addr(g_rdec_x[0])))   // unscaled, as `forward_mtp` embeds
     }
     g_rdec_cossin |> grow_resize(g_rdec_cos_elems)
     rdec_rope_rows(t, row, g_rdec_cossin, 0l)
-    //! a host-cached session's head rows the device lacks go up with the draft; a device-home session's live on the device alone
-    let home = s.device_kv
-    var hyd0 = home ? row : min(g_rdec_regions[r].head_cnt, row)
-    var kp, vp : uint8?
-    if (!home && s.kv_pool != null) {   //! a paged cache's rows go up a run at a time here: the draft's own upload reads one flat span
-        rdec_host_rows(s, c, l, hyd0, row, true)
-        hyd0 = row
-    } elif (!home) {
-        kp = kv_layer_kbase(s, l, c.seq_len)
-        vp = kv_layer_vbase(s, l, c.seq_len)
-    }
     var pick = -1l
     with_host_experts(t, s) {
-        pick = rdec_draft(g_rdec_x, g_rdec_emb_gpu ? token : -1l, s.mtp_h, g_rdec_cossin, row, hyd0, kp, vp, pick_only, s.logits, @@rdec_host_experts_step)
+        pick = rdec_draft(g_rdec_x, g_rdec_emb_gpu ? token : -1l, s.mtp_h, g_rdec_cossin, row, pick_only, s.logits, @@rdec_host_experts_step)
     }
     return -1l if (pick < 0l)
     g_sel_landing = rdec_sel_landing()   //! the landing the round reads after the seat: its finite checks below read the row flag
@@ -4147,19 +4059,18 @@ def private vulkan_resident_verify_gated(t : Model; var s : Session; toks : arra
     let r = rdec_head_seat_region(s, pos + n)
     return false if (r < 0l)
     if (pos > g_rdec_regions[r].cnt) {
-        rdec_pass_once(RdecPass.gap, pos, g_rdec_regions[r].cnt)
+        rdec_pass_fail(RdecPass.gap, pos, g_rdec_regions[r].cnt)
         return false
     }
     let c = t.config
     if (c.recr_mask != 0ul && pos != s.dn_pos) {
-        rdec_pass_once(RdecPass.rewind, pos, s.dn_pos)
+        rdec_pass_fail(RdecPass.rewind, pos, s.dn_pos)
         return false
     }
     rdec_select_region(r)
     let rows = rdec_verify_rows()
     if (n > rows) {
-        rdec_pass_once(RdecPass.verify_rows, n, rows)
-        return false
+        rdec_verify_rows_panic(rows, n)
     }
     g_rdec_regions[r].used = ++g_rdec_tick
     return vulkan_resident_verify_go(t, s, toks, n, pos, r, pick_only)
@@ -4239,11 +4150,9 @@ def private vulkan_resident_verify_go(t : Model; var s : Session; toks : array<i
     //! the count, and the one row the round continues from lands its logits late - megabytes of rows the walk never reads stay up
     let seat_accept = g_rdec_seat_accept_on && plain && !pick_only && mtp_seat_accept_walk_asked() && rdec_logits_rows_installed() && !c.hyper_conn
     var ok = false
-    with_host_experts(t, s) {
-        g_rdec_verify_rows_in_flight = true
+    with_host_split_rows(t, s) {
         ok = rdec_verify(g_rdec_x_n, g_rdec_cos_n, g_rdec_verify_head_embeds, plain ? g_rdec_no_rows : g_rdec_verify_head_rope, s.mtp_xb_save, s.ple_emb_b, g_rdec_row_ids, pos, n, pick_only || seat_accept,
             s.mtp_logits_b, s.mtp_picks, s.mtp_hrows, @@rdec_host_experts_rows)
-        g_rdec_verify_rows_in_flight = false
     }
     verify(ok, "dasLLAMA resident verify: the driver declined rows it answered it steps - engine bug")
     rdec_held_drafts(s.mtp_vbatch, n - 1l)   // a pass the verify's wait covered: its drafts, ahead of the walk over the picks
@@ -4317,6 +4226,7 @@ var private @scratch g_rdec_verify_toks : array<int64>
 // the resident whole-stack decode override (registered as "vulkan") — the mirror builds as positions arrive
 [hot_path]   // per token
 def private vulkan_resident_decode(t : Model; var s : Session; token, pos : int64) : bool {
+    return false if (!rdec_takes(t))
     let seq0 = g_rdec_pass_seq
     let done = vulkan_resident_decode_go(t, s, token, pos)
     rdec_device_home_guard(s, done, "decode", seq0)
@@ -4328,9 +4238,9 @@ def private vulkan_resident_decode(t : Model; var s : Session; token, pos : int6
 }
 
 def private vulkan_resident_decode_go(t : Model; var s : Session; token, pos : int64) : bool {
-    return false if (!g_rdec_active || !rdec_session_codec_ok(s))
+    return false if (!rdec_session_codec_ok(s))
     if (pos + 1l > g_rdec_cap) {
-        return rdec_pass_hydrated(t, s, RdecPass.cap, pos, g_rdec_cap)
+        return rdec_pass_fail(RdecPass.cap, pos, g_rdec_cap)
     }
     let c = t.config
     let r = rdec_bind_region(t, s)
@@ -4339,7 +4249,7 @@ def private vulkan_resident_decode_go(t : Model; var s : Session; token, pos : i
     }
     if (!rdec_owns(s, r) || pos > g_rdec_regions[r].cnt) {
         if (rdec_owns(s, r)) {
-            return rdec_pass_hydrated(t, s, RdecPass.gap, pos, g_rdec_regions[r].cnt)
+            return rdec_pass_fail(RdecPass.gap, pos, g_rdec_regions[r].cnt)
         }
         if (s.rdec_gen != 0l && !s.rdec_host_current) {
             panic("dasLLAMA resident decode: session's mirror rows were superseded before hydration - engine bug (the steal path must hydrate first)")
@@ -4424,6 +4334,16 @@ def private with_host_experts(t : Model; var s : Session; blk : block<() : void>
     invoke(blk)
     g_rdec_hx_t = null
     g_rdec_hx_s = null
+}
+
+//! `with_host_experts` over the split command's rows: the device's combine reads the pool's hit slots, so a pooled layer's
+//! host sums go through the one hit chain over the rows (`rdec_hot_rows_step`)
+def private with_host_split_rows(t : Model; var s : Session; blk : block<() : void>) {
+    with_host_experts(t, s) {
+        g_rdec_split_rows_in_flight = true
+        invoke(blk)
+        g_rdec_split_rows_in_flight = false
+    }
 }
 
 var private g_rdec_no_side : array<float>
@@ -4595,13 +4515,12 @@ def private resident_hot_arm(t : Model; plan : ResidentPlan) {
     to_log(LOG_INFO, "dasLLAMA: resident driver - hot expert pool{ask}: {slots} slots on {armed} routed layers ({(armed > 0l ? slots * slot_bytes : 0l) >> 20l} MB); the host sums the picks outside it\n")
 }
 
-//! expert `e`'s plane of `kind` on layer `l`, gathered in device layout into `wq` / `ws`
+//! expert `e`'s plane of `kind` on layer `l` copied off the layer's pinned device-layout mirror into `wq` / `ws`
 def private rdec_hot_gather(t : Model; l : int64; kind, e : int; @scratch var wq : array<uint8>; @scratch var ws : array<uint8>) {
     let p = resident_expert_plane(t, l, kind)
-    return if (rare_expert_slot_copy(t, p.f, p.n, p.rows, p.off, p.off + int64(e) * p.n * p.rows, wq, ws))
-    trim_planar_guard(t, l, "the hot pool's slot fill") if (t.planes_trimmed)
-    let lay = active_q8_repack_layout(g_active_needs_repack)
-    layout_gather_dispatch(t, p.f, p.off + int64(e) * p.n * p.rows, p.n, p.rows, p.rows, lay.mr, lay.kgroup, lay.wbias, wq, ws)
+    if (!rare_expert_slot_copy(t, p.f, p.n, p.rows, p.off, p.off + int64(e) * p.n * p.rows, wq, ws)) {
+        panic("dasLLAMA: the hot pool's slot fill of routed layer {l}, expert {e}: no pinned mirror holds the layer's stack (the arm turns a mirrorless layer's pool off)")
+    }
 }
 
 //! expert `e` of layer `l` gathered into the scratch planes and uploaded into `slot`, whose expert leaves the pool
@@ -4894,7 +4813,7 @@ def private rdec_hot_window(t : Model; s : Session; l, nrows : int64) {
 
 [hot_path, arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command")]
 def private rdec_host_experts_step(l : int64; xb : float const?; logits : float const?; var acc : float?) {
-    if (gpu_dec_meet() && rdec_stream_on(l)) {
+    if (gpu_dec_meet() && rdec_stream_prompt(l)) {
         g_rdec_dec_meet_steps++
         rdec_host_experts_rows(l, xb, logits, acc, 0l, 1l)
         if (rdec_hot_on(l)) {
@@ -5020,9 +4939,9 @@ def private rdec_prefill_hc_run(t : Model; var s : Session; cb : array<float>; n
     s.ple_ring_device = has_ple_ngram(t.config)
 }
 
-var private g_rdec_verify_rows_in_flight = false   //! while set, a layer's pooled picks go through `rdec_hot_rows_step`: one hit chain over the verify's rows
+var private g_rdec_split_rows_in_flight = false   //! while set, a layer's pooled picks go through `rdec_hot_rows_step`: one hit chain over the split command's rows (a verify's, the N-row token command's)
 
-//! false where no row hit: no chain submitted, the host sums every pick
+//! false where no row hit: the chain's weights all zero, the host sums every pick
 [arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-verify-rows")]
 def private rdec_hot_rows_step(t : Model; var s : Session; l, nrows : int64) : bool {
     let c = t.config
@@ -5068,14 +4987,11 @@ def private rdec_hot_rows_step(t : Model; var s : Session; l, nrows : int64) : b
     g_rdec_hot_picks += nk
     H.picks += nk
     H.hits += hits
-    if (hits == 0l) {
-        rdec_hot_land(l, H)
-        return false
-    }
     g_rdec_hot_hits += hits
+    //! a pick-less chain still stages its zero weights: the split command's combine reads every row's slots
     rdec_hot_submit_rows(l, nrows, unsafe(addr<int64 const?>(hit_slot[0])), unsafe(addr<float const?>(hit_w[0])))
     rdec_hot_land(l, H)
-    return true
+    return hits > 0l
 }
 
 //! whether the layer has a pool at all
@@ -5148,7 +5064,7 @@ def private rdec_hot_rows_join(var s : Session; nelem : int64) {
     }
 }
 
-var private @exact_size g_rdec_stream_layer : array<bool>   //! a routed layer whose expert stack streams to the device for the prompt: its pinned mirror exists
+var private @exact_size g_rdec_stream_layer : array<bool>   //! a host layer whose expert stack has its pinned device-layout mirror
 var private @scratch g_rdec_stream_experts : array<int64>   //! a streamed window's regions' experts, in `s.moe_ord` order, for the chain's biased act
 
 //! the routed-layer ordinal of layer `l`: its row in the resident driver's router, bias and down-scale planes
@@ -5167,7 +5083,7 @@ def private rdec_stream_form_set(t : Model; s : Session; l : int64) {
     let c = t.config
     return if (!c.moe_exps_bias && c.ffn_act != FfnAct.swiglu_oai)
     set_moe_gpu_ffn_form(MoeGpuFfnForm(oai = c.ffn_act == FfnAct.swiglu_oai, bias_off = c.moe_exps_bias ? rdec_routed_slot(t, l) * c.n_expert * c.n_ff_exp : -1l,
-        e_base = t.we1_offs[l], e_stride = c.dim * c.n_ff_exp, bias_resident = true))
+        e_base = t.we1_offs[l], e_stride = c.dim * c.n_ff_exp))
     g_rdec_stream_experts |> clear()
     g_rdec_stream_experts |> reserve(length(s.moe_ord))
     for (oe in s.moe_ord) {
@@ -5182,8 +5098,11 @@ def private rdec_stream_form_clear {
 }
 var private g_rdec_stream_declined : table<string>
 
-//! the layer's expert stack has a stream mirror: the window's picks run on the device over the streamed stack
+//! the layer's expert stack has its pinned device-layout mirror: the host reads it, a pool slot copies off it
 def private rdec_stream_on(l : int64) : bool => l < long_length(g_rdec_stream_layer) && g_rdec_stream_layer[l]
+
+//! the layer's mirror streams to the device for its rows (`DASLLAMA_GPU_PF_STREAM`): the picks run on the device over the streamed stack
+def private rdec_stream_prompt(l : int64) : bool => rdec_stream_on(l) && gpu_want_pf_stream()
 
 let private HEAT_MAGIC = int(0x54414548)   //! the profile file's leading "HEAT"
 var private g_expert_heat_prior : array<int64>   //! the profile read at the arm: every earlier run's picks a (layer, expert), summed
@@ -5318,7 +5237,7 @@ def private resident_cache_quota(t : Model; host : array<int64>) : int64 {
 }
 
 [cold_path, arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-stream-window")]
-def private resident_stream_arm(t : Model; host_layers, mr, kgroup, wbias : int64) {
+def private resident_stream_arm(t : Model; host_layers : int64) {
     g_rdec_stream_layer |> clear()
     g_rdec_stream_declined |> clear()
     return if (host_layers <= 0l)
@@ -5326,22 +5245,14 @@ def private resident_stream_arm(t : Model; host_layers, mr, kgroup, wbias : int6
         to_log(LOG_INFO, "dasLLAMA: resident driver - the prompt keeps the host's sums for the {host_layers} routed layers on the host: this tier streams no expert stack\n")
         return
     }
-    if (!gpu_want_pf_stream()) {
-        to_log(LOG_INFO, "dasLLAMA: resident driver - the prompt keeps the host's sums for the {host_layers} routed layers on the host (set_gpu_want_pf_stream, DASLLAMA_GPU_PF_STREAM=0; =1 streams their expert stacks through the device)\n")
-        return
-    }
     let c = t.config
     let routed = resident_routed_layers(t)
     g_rdec_stream_layer |> reserve_resize(routed)
-    let want = g_env_gpu.gpu_pf_stream_layers > 0l ? min(g_env_gpu.gpu_pf_stream_layers, host_layers) : host_layers
     var host : array<int64>
-    host |> reserve(want)
+    host |> reserve(host_layers)
     for (sl in range64(routed)) {
-        continue if (t.we1_offs[sl] < 0l || !layer_is_moe(t, sl) || long_length(host) >= want)
+        continue if (t.we1_offs[sl] < 0l || !layer_is_moe(t, sl) || long_length(host) >= host_layers)
         host |> push(sl)
-    }
-    if (want < host_layers) {
-        to_log(LOG_WARNING, "dasLLAMA: resident driver - DASLLAMA_GPU_PF_STREAM_LAYERS={g_env_gpu.gpu_pf_stream_layers} streams {want} of the {host_layers} routed layers on the host: the other {host_layers - want} keep the host's sums for the prompt\n")
     }
     stream_levers_say()
     set_moe_gpu_stream_need(resident_stream_need(t, resident_stream_planes(t), moe_gpu_stream_ring()))   // the tier's streamed-slot carve: a whole layer's planes, or the chain's ring
@@ -5359,10 +5270,10 @@ def private resident_stream_arm(t : Model; host_layers, mr, kgroup, wbias : int6
         moe_gpu_stream_cache_order(expert_heat_order(t, l))
         moe_gpu_stream_cache_layer(c.n_expert, quota)
         var inscope ups <- resident_expert_ups(t, l)
-        let ok = gather_upload_group(t, ups, mr, kgroup, wbias, wq, ws, [stream = true])
+        let ok = gather_upload_group(t, ups, wq, ws, [stream = true])
         delete ups
         if (!ok) {
-            to_log(LOG_WARNING, "dasLLAMA: resident driver - the stream mirrors stop at layer {l}: the pinned budget refused its planes; layers 0..{l} keep the host's sums\n")
+            to_log(LOG_WARNING, "dasLLAMA: resident driver - the pinned mirrors stop at layer {l}: the pinned budget refused its planes; layers 0..{l} hold no device-layout copy for the host to read\n")
             break
         }
         g_rdec_stream_layer[l] = true
@@ -5378,12 +5289,21 @@ def private resident_stream_arm(t : Model; host_layers, mr, kgroup, wbias : int6
     delete wq
     delete ws
     if (armed > 0l) {
-        to_log(LOG_INFO, "dasLLAMA: resident driver - the prompt streams the expert stacks of {armed} routed layers through the device ({bytes >> 20l} MB of pinned mirrors; DASLLAMA_GPU_PF_STREAM=0 keeps the host's sums)\n")
-        if (rare_arena_on() && !rare_arena_serves(t)) {
-            to_log(LOG_INFO, "dasLLAMA: resident driver - the host's picks and window rows on the streamed layers read the planar planes the load kept through the tuned kernels; a trimmed lane reads the pinned mirrors through the rare rail (DASLLAMA_RARE_ARENA=1; =2 or set_rare_arena(1) takes the rail on the planar planes too)\n")
-        } elif (rare_arena_serves(t) && !t.planes_trimmed) {
-            to_log(LOG_INFO, "dasLLAMA: resident driver - the host's picks and window rows on the streamed layers read the pinned mirrors through the rare rail's row-major kernels, the planar planes the load kept standing aside ({rare_arena_pin() >= 0 ? "set_rare_arena(1)" : "DASLLAMA_RARE_ARENA=2"}; =1 takes the rail on a trimmed lane alone)\n")
-        }
+        let prompt = (gpu_want_pf_stream() ? "the prompt streams them through the device (DASLLAMA_GPU_PF_STREAM=0 keeps the host's sums)"
+            : "the prompt keeps the host's sums (set_gpu_want_pf_stream, DASLLAMA_GPU_PF_STREAM=0; =1 streams them through the device)")
+        to_log(LOG_INFO, "dasLLAMA: resident driver - the expert stacks of {armed} routed layers on the host are held once in pinned device-layout mirrors ({bytes >> 20l} MB), read by the host through the row-major kernels; {prompt}\n")
+    }
+    rdec_hot_mirrorless_off(host)
+}
+
+//! the hot pool off on every host layer of `host` the arm left with no pinned mirror: a slot fills by a copy off the mirror alone
+[cold_path, arch(at="../ARCHITECTURE_GPU_VULKAN_POOL.md#hc-hot-pool")]
+def private rdec_hot_mirrorless_off(host : array<int64>) {
+    for (l in host) {
+        continue if (rdec_stream_on(l) || !rdec_hot_on(l))
+        var H & = unsafe(g_rdec_hot[l])
+        H.on = false
+        to_log(LOG_WARNING, "dasLLAMA: resident driver - routed layer {l} keeps no hot expert pool: it has no pinned mirror to fill a slot from\n")
     }
 }
 
@@ -5497,28 +5417,39 @@ def resident_snaps_say(asked : int64; recurrent : bool) {
     }
 }
 
+//! the plan the driver arms, the prompt window and the checkpoint rows picked with it: the one plan the trim's admission and the
+//! upload both ask, `announce` false for the admission's quiet ask
 [arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-stream-window")]
-def private resident_window_pick(t : Model; rkdt : KVDtype; var seq_cap : int64&) : tuple<plan : ResidentPlan; stream_need : int64; ring : bool> {
+def private resident_window_pick(t : Model; rkdt : KVDtype; var seq_cap : int64&; announce : bool = true) : tuple<plan : ResidentPlan; stream_need : int64; ring : bool> {
+    let recurrent = t.config.recr_mask != 0ul
     if (!pf_window_rows_unasked()) {
         resident_snaps_pick(t, rkdt, seq_cap)
-        resident_snaps_say(g_env_gpu.gpu_dn_snaps, t.config.recr_mask != 0ul)
-        return resident_plan_carved(t, rkdt, seq_cap, true)
+        if (announce) {
+            resident_snaps_say(g_env_gpu.gpu_dn_snaps, recurrent)
+        }
+        return resident_plan_carved(t, rkdt, seq_cap, true, announce)
     }
     set_pf_window_rows_auto(PF_ROWS_WIDE)
     resident_snaps_pick(t, rkdt, seq_cap)
     var cap_trial = seq_cap   //! the trial's own cap: the plan it tests is the real one (the ring on), said by nobody
     var carved = resident_plan_carved(t, rkdt, cap_trial, true, false)
     if (carved.plan.fits) {
-        resident_snaps_say(g_env_gpu.gpu_dn_snaps, t.config.recr_mask != 0ul)
-        to_log(LOG_INFO, "dasLLAMA: resident driver - the prompt window is {pf_window_rows()} rows, the plan's pick (DASLLAMA_GPU_PF_ROWS names one; {PF_ROWS_DEFAULT} where the plan does not fit with this one's scratch)\n")
-        carved = resident_plan_carved(t, rkdt, seq_cap, true)   //! the announcing pass at the window that fits: the plan's lines name its parts
+        if (announce) {
+            resident_snaps_say(g_env_gpu.gpu_dn_snaps, recurrent)
+            to_log(LOG_INFO, "dasLLAMA: resident driver - the prompt window is {pf_window_rows()} rows, the plan's pick (DASLLAMA_GPU_PF_ROWS names one; {PF_ROWS_DEFAULT} where the plan does not fit with this one's scratch)\n")
+        }
+        carved = resident_plan_carved(t, rkdt, seq_cap, true, announce)   //! the announcing pass at the window that fits: the plan's lines name its parts
         return carved
     }
     set_pf_window_rows_auto(PF_ROWS_DEFAULT)
-    to_log(LOG_INFO, "dasLLAMA: resident driver - the prompt window is {pf_window_rows()} rows: the plan does not fit with the {PF_ROWS_WIDE}-row window's scratch on this card (DASLLAMA_GPU_PF_ROWS names one)\n")
+    if (announce) {
+        to_log(LOG_INFO, "dasLLAMA: resident driver - the prompt window is {pf_window_rows()} rows: the plan does not fit with the {PF_ROWS_WIDE}-row window's scratch on this card (DASLLAMA_GPU_PF_ROWS names one)\n")
+    }
     resident_snaps_pick(t, rkdt, seq_cap)
-    resident_snaps_say(g_env_gpu.gpu_dn_snaps, t.config.recr_mask != 0ul)
-    return resident_plan_carved(t, rkdt, seq_cap, true)
+    if (announce) {
+        resident_snaps_say(g_env_gpu.gpu_dn_snaps, recurrent)
+    }
+    return resident_plan_carved(t, rkdt, seq_cap, true, announce)
 }
 
 [arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-stream-window")]
@@ -5909,11 +5840,11 @@ def private rdec_host_experts_rows(l : int64; xb : float const?; logits : float 
         moe_routed_rows_select(t, s, l, nrows)
         moe_down_scale_fold(t, l, s.moe_idx_b, s.moe_w_b, nrows * c.n_expert_used)
         rdec_trace_picks(l, nrows, c.n_expert_used, addr<int64 const?>(s.moe_idx_b[0]), addr<float const?>(s.moe_w_b[0]))
-        if (g_rdec_verify_rows_in_flight) {
+        if (g_rdec_split_rows_in_flight) {
             let chained = rdec_hot_on(l) && rdec_hot_rows_step(t, s, l, nrows)
             moe_routed_rows_sum(t, s, l, nrows, chained)
-        } elif (!((gpu_dec_meet() && rdec_stream_on(l) && rdec_hot_on(l) && rdec_pool_meet_rows(t, s, l, nrows))
-                  || (rdec_stream_on(l) && rdec_stream_rows(t, s, l, nrows)))) {
+        } elif (!((gpu_dec_meet() && rdec_stream_prompt(l) && rdec_hot_on(l) && rdec_pool_meet_rows(t, s, l, nrows))
+                  || (rdec_stream_prompt(l) && rdec_stream_rows(t, s, l, nrows)))) {
             let nreg = rdec_hot_rows_begin(t, s, l, nrows)
             moe_routed_rows_sum(t, s, l, nrows, nreg > 0l)
             if (nreg > 0l) {
@@ -5929,12 +5860,13 @@ def private rdec_host_experts_rows(l : int64; xb : float const?; logits : float 
 //! the step's own row off its id; the N-row command and the peel finish host-gathered rows)
 [unused_argument(s, npos, start_pos)]
 def private vulkan_ple_gate(t : Model; s : Session; npos, start_pos : int64) : bool
-    => g_rdec_active && has_ple(t.config) && rdec_ple_proj_on()
+    => has_ple(t.config) && rdec_takes(t) && rdec_ple_proj_on()
 
 // the "vulkan" whole-prefill override — host KV hydrates back on demand, so the CPU rails always take over from a valid authority
 [hot_path, arch(at="../ARCHITECTURE_GPU.md#gpu-backends")]   // per prefill call
 def private vulkan_resident_prefill(t : Model; var s : Session; npos, start_pos : int64) : bool {
-    rdec_head_device_rows_stale_from(s, start_pos - 1l)  // the prefill's seam and warm rewrite the head's host rows from start_pos - 1, whoever serves the trunk
+    return false if (!rdec_takes(t))
+    rdec_head_device_rows_stale_from(s, start_pos)   //! the warm rewrites the head's rows from start_pos; the seam row below it is its seat's, written before the body
     let seq0 = g_rdec_pass_seq
     let done = vulkan_resident_prefill_go(t, s, npos, start_pos)
     rdec_device_home_guard(s, done, "prefill", seq0)
@@ -6070,7 +6002,7 @@ def private rdec_segs_regions(t : Model; var segs : array<PrefillSeg>) : bool {
         for (sg, i in segs, count()) {
             var s & = unsafe(*sg.s)
             continue if (owners != rdec_owns(s, s.rdec_region))
-            rdec_head_device_rows_stale_from(s, sg.start_pos - 1l)
+            rdec_head_device_rows_stale_from(s, sg.start_pos)
             let r = rdec_prefill_region(t, s, sg.start_pos)
             if (r < 0l) {
                 rdec_segs_declined("a segment's session has no region to prefill in")
@@ -6203,11 +6135,11 @@ def private rdec_segs_model_fits(t : Model) : bool {
 }
 
 //! A device-home scheduler's tick hands `t`'s prefilling streams to the segmented window: the armed driver has the form and the model's chain holds several sessions a window.
-def gpu_device_prefill_segments_(t : Model) : bool => g_rdec_active && rdec_prefill_segs_installed() && rdec_segs_model_fits(t)
+def gpu_device_prefill_segments_(t : Model) : bool => moe_gpu_resident_serves(t) && rdec_prefill_segs_installed() && rdec_segs_model_fits(t)
 
 [hot_path, arch(at="../ARCHITECTURE_GPU_VULKAN_WINDOW.md#vk-prefill-segments")]
 def private vulkan_resident_prefill_segments(t : Model; var segs : array<PrefillSeg>) : bool {
-    return false if (!g_rdec_active || !rdec_prefill_segs_installed())
+    return false if (!rdec_takes(t) || !rdec_prefill_segs_installed())
     rdec_block_caps_sync(t)
     let c = t.config
     let n = long_length(segs)
@@ -6285,27 +6217,13 @@ def private vulkan_resident_prefill_segments(t : Model; var segs : array<Prefill
 
 [hot_path, unused_argument(token), arch(at="../ARCHITECTURE_GPU_VULKAN_MTP.md#resident-draft-head")]   //! per continuation prefill
 def private vulkan_resident_seam(t : Model; var s : Session; token, pos : int64) : bool {
-    if (s.device_kv) {   //! the head's rows live on the device alone: the draft command writes the seam row there, its pick unread
-        let seq0 = g_rdec_pass_seq
-        let served = vulkan_resident_draft_go(t, s, token, pos - 1l, true) >= 0l
-        rdec_device_home_guard(s, served, "seam", seq0)
-        return served
+    let seq0 = g_rdec_pass_seq
+    let served = vulkan_resident_draft_go(t, s, token, pos - 1l, true) >= 0l
+    if (!served) {
+        rdec_device_home_guard(s, false, "seam", seq0)
+        rdec_draft_trimmed_panic(seq0)
     }
-    rdec_head_hydrate(t, s, pos - 1l)
-    rdec_head_host_writes(s, pos - 1l, pos)
-    return false
-}
-
-//! Always false, the override's answer: the CPU rails take the call, so the session's device-only rows come down first.
-[arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#resident-pass-hydrate")]
-def private rdec_pass_hydrated(t : Model; var s : Session; kind : RdecPass; a, b : int64) : bool {
-    if (!rdec_owns(s, s.rdec_region)) {
-        rdec_unstash(t, s)   //! a claim lost to another session: its saved rows are what the CPU rails read
-    } elif (rdec_has_device_only_rows(s)) {
-        rdec_hydrate_host(t, s)
-    }
-    rdec_pass_once(kind, a, b)
-    return false
+    return served
 }
 
 //! The region a prefill of `s` from `start_pos` lands in, or -1 where the call passes.
@@ -6324,7 +6242,7 @@ def private rdec_prefill_region(t : Model; var s : Session; start_pos : int64) :
         return r
     }
     if (owns && !s.rdec_host_current) {
-        rdec_pass_hydrated(t, s, RdecPass.gap, start_pos, g_rdec_regions[r].cnt)   // our own region short of the start: the CPU takes the call over the rows the region does hold
+        rdec_pass_fail(RdecPass.gap, start_pos, g_rdec_regions[r].cnt)   //! our own region short of the start
         return -1l
     }
     if (!owns && s.rdec_gen != 0l && !s.rdec_host_current) {
@@ -6334,13 +6252,31 @@ def private rdec_prefill_region(t : Model; var s : Session; start_pos : int64) :
     return r
 }
 
+//! one session's window run in the form its rows arrived in - the ids, the host's rows with their side rows by id, or the
+//! pre-step's finished rows
+def private rdec_prefill_window_run(t : Model; var s : Session; cb : array<float>; npos, start_pos : int64) {
+    with_host_experts(t, s) {
+        if (s.embed_gpu_pending) {
+            rdec_prefill_ids(s.embed_gpu_tokens, t.config.embed_scale, cb, npos, start_pos, s.logits, @@rdec_host_experts_rows)
+            s.embed_gpu_pending = false
+            s.ple_gpu_pending = false   //! the ids form gathers the side rows on device too: no late CPU pre-step
+        } elif (s.ple_gpu_pending && rdec_side_ids_on()) {
+            rdec_prefill_side_ids(s.x_b, s.ple_gpu_tokens, cb, npos, start_pos, s.logits, @@rdec_host_experts_rows)
+            s.ple_gpu_pending = false
+        } elif (s.ple_gpu_pending) {
+            rdec_side_ids_refusal()
+        } else {
+            rdec_prefill(s.x_b, cb, s.ple_inp, npos, start_pos, s.logits, @@rdec_host_experts_rows)   //! forward_prefill ran the PLE pre-step into s.ple_inp (position-major) before the override; empty elsewhere
+        }
+    }
+}
+
 [arch(at="../ARCHITECTURE_GPU_VULKAN_MTP.md#resident-verify-window")]
 def private vulkan_resident_prefill_go(t : Model; var s : Session; npos, start_pos : int64) : bool {
-    return false if (!g_rdec_active)
     rdec_block_caps_sync(t)
     let gate = rdec_prefill_gate(t, s, npos, start_pos)
     if (gate.passes) {
-        return rdec_pass_hydrated(t, s, gate.kind, gate.a, gate.b)
+        return rdec_pass_fail(gate.kind, gate.a, gate.b)
     }
     let c = t.config
     let r = rdec_prefill_region(t, s, start_pos)
@@ -6354,6 +6290,10 @@ def private vulkan_resident_prefill_go(t : Model; var s : Session; npos, start_p
     }
     if (peel && s.keep_hidden) {
         rdec_peel_declined("the forward keeps every row's hidden state (the token commands land the last row alone)")
+        peel = false
+    }
+    if (peel && s.ple_gpu_pending && !s.embed_gpu_pending) {
+        rdec_peel_declined("a span over the host's rows whose side rows gather by id (the token commands gather both off one id)")
         peel = false
     }
     g_rdec_caps |> clear()
@@ -6379,33 +6319,20 @@ def private vulkan_resident_prefill_go(t : Model; var s : Session; npos, start_p
     let ts_rope = ref_time_ticks()
     resident_prefill_rope_rows(t, s.rope_pos_delta + start_pos, npos, ce, cb)
     let us_rope = get_time_usec(ts_rope)
-    var us_gather = 0
     let ts_run = ref_time_ticks()
     rdec_head_warm_ask(rdec_head_warm_want(t))
     rdec_hidden_ask(s.keep_hidden)
     if (c.hyper_conn) {
         rdec_prefill_hc_run(t, s, cb, npos, start_pos)
     } else {
-        with_host_experts(t, s) {
-            if (s.embed_gpu_pending) {
-                rdec_prefill_ids(s.embed_gpu_tokens, c.embed_scale, cb, npos, start_pos, s.logits, @@rdec_host_experts_rows)
-                s.embed_gpu_pending = false
-                s.ple_gpu_pending = false   //! the ids form gathers the side rows on device too: no late CPU pre-step
-            } elif (s.ple_gpu_pending) {
-                us_gather = resident_prefill_ple_rows(t, s.ple_gpu_tokens, npos)
-                rdec_prefill(s.x_b, cb, g_rdec_ple_rows, true, npos, start_pos, s.logits, @@rdec_host_experts_rows)
-                s.ple_gpu_pending = false
-            } else {
-                rdec_prefill(s.x_b, cb, s.ple_inp, false, npos, start_pos, s.logits, @@rdec_host_experts_rows)   //! forward_prefill ran the PLE pre-step into s.ple_inp (position-major) before the override; empty elsewhere
-            }
-        }
+        rdec_prefill_window_run(t, s, cb, npos, start_pos)
     }
     if (s.keep_hidden) {
         rdec_hidden_ask(false)
         rdec_hidden_rows(s.x_b, 0l, 0l, npos)
     }
     if (g_env_gpu.gpu_prof) {
-        to_log(LOG_INFO, "dasLLAMA: resident prefill host: {npos} rows, rope rows {us_rope} us, ple gather {us_gather} us, the driver's run {get_time_usec(ts_run) - us_gather} us\n")   // nolint:PERF026,PERF028 — the profile flag's report leg
+        to_log(LOG_INFO, "dasLLAMA: resident prefill host: {npos} rows, rope rows {us_rope} us, the driver's run {get_time_usec(ts_run)} us\n")   // nolint:PERF026,PERF028 — the profile flag's report leg
     }
     rdec_prefill_landed(t, s, r, npos, start_pos, 0l)
     rdec_block_caps_land(s, true, 0l, npos, start_pos)
@@ -6572,7 +6499,9 @@ def private rdec_prefill_peel(t : Model; var s : Session; r, npos, start_pos : i
         for (i in range64(npos)) {   //! a row before the last lands its pick alone, which nobody reads
             rdec_row_plane(i, start_pos + i, r, i == npos - 1l ? unsafe(addr(s.logits[0])) : null)
         }
-        rdec_token_n(g_rdec_x_n, g_rdec_cos_n, g_rdec_ple_rows, ple_raw, g_rdec_row_ids, g_rdec_poss, g_rdec_cnts, g_rdec_regs, npos, g_rdec_lrows, g_rdec_picks)
+        with_host_split_rows(t, s) {
+            rdec_token_n(g_rdec_x_n, g_rdec_cos_n, g_rdec_ple_rows, ple_raw, g_rdec_row_ids, g_rdec_poss, g_rdec_cnts, g_rdec_regs, npos, g_rdec_lrows, g_rdec_picks, @@rdec_host_experts_rows)
+        }
         g_rdec_lrows |> clear()
     }
     g_rdec_peels++
@@ -6581,9 +6510,7 @@ def private rdec_prefill_peel(t : Model; var s : Session; r, npos, start_pos : i
 // the resident batch-decode override — each session SEQUENTIALLY through the single-session chain, in its own mirror region
 [hot_path]   // per batch-decode step (every session's token)
 def private vulkan_resident_batch_decode(t : Model; var ws : BatchWorkspace; var sessions : array<Session?>; nrows : int64) : bool {
-    if (!g_rdec_active) {
-        return false
-    }
+    return false if (!rdec_takes(t))
     rdec_block_caps_sync(t)
     let seq0 = g_rdec_pass_seq
     let done = rdec_batch_rows_served(t, ws, sessions, nrows) && vulkan_resident_batch_decode_go(t, ws, sessions, nrows)
@@ -6742,7 +6669,9 @@ def private rdec_batch_group(t : Model; ws : BatchWorkspace; var sessions : arra
     }
     prof_add("nrow_prep", ts_prep)
     let ts_gpu = prof_ticks()
-    rdec_token_n(g_rdec_x_n, g_rdec_cos_n, g_rdec_ple_rows, ple_raw, g_rdec_row_ids, g_rdec_poss, g_rdec_cnts, g_rdec_regs, nrows, g_rdec_lrows, g_rdec_picks)
+    with_host_split_rows(t, *sessions[row0]) {
+        rdec_token_n(g_rdec_x_n, g_rdec_cos_n, g_rdec_ple_rows, ple_raw, g_rdec_row_ids, g_rdec_poss, g_rdec_cnts, g_rdec_regs, nrows, g_rdec_lrows, g_rdec_picks, @@rdec_host_experts_rows)
+    }
     g_rdec_lrows |> clear()
     prof_add("nrow_gpu", ts_gpu)
     let ts_land = prof_ticks()
@@ -6822,7 +6751,7 @@ def private vulkan_resident_batch_decode_go(t : Model; ws : BatchWorkspace; var 
 
 [hot_path, arch(at="../ARCHITECTURE_GPU.md#gpu-backends")]   // per prefill quantum - reached only through the engine's registered probe
 def private vulkan_embed_gpu_gate(t : Model; s : Session; npos, start_pos : int64) : bool {
-    return (active_prefill_override() == "vulkan" && g_rdec_active && !mtp_verify_window_active(s) && (g_resident_prefill_allowed || s.device_kv) && g_rdec_emb_gpu
+    return (active_prefill_override() == "vulkan" && rdec_takes(t) && !mtp_verify_window_active(s) && (g_resident_prefill_allowed || s.device_kv) && g_rdec_emb_gpu
         && start_pos + npos <= g_rdec_cap && !rdec_hidden_passes(t, s)
         && s.kv_dtype_k == g_rdec_kvdt && s.kv_dtype_v == g_rdec_kvdt
         && s.attn_uniform_end == 0l && empty(s.mrope_pos) && !s.ds_active)
@@ -6830,13 +6759,13 @@ def private vulkan_embed_gpu_gate(t : Model; s : Session; npos, start_pos : int6
 
 //! the decode step leaves the row to the driver: the token command gathers it on the device, or the override embeds it itself (the
 //! split command's host row) - a step the override declines is embedded by the engine after all
-[unused_argument(t, s, npos, pos), arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#vk-token-gather")]
-def private vulkan_embed_decode_gate(t : Model; s : Session; npos, pos : int64) : bool => g_rdec_active && g_rdec_emb_gpu
+[unused_argument(s, npos, pos), arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#vk-token-gather")]
+def private vulkan_embed_decode_gate(t : Model; s : Session; npos, pos : int64) : bool => rdec_takes(t) && g_rdec_emb_gpu
 
 //! a batched step leaves its rows to the driver: the token commands gather every row off its id, where no routed layer's split
 //! command opens on the host's row
-[hot_path, unused_argument(t, s, npos, pos), arch(at="../ARCHITECTURE_GPU_VULKAN_NROW.md#nrow-token-command")]
-def private vulkan_embed_batch_gate(t : Model; s : Session; npos, pos : int64) : bool => g_rdec_active && g_rdec_emb_gpu && !g_rdec_experts_host
+[hot_path, unused_argument(s, npos, pos), arch(at="../ARCHITECTURE_GPU_VULKAN_NROW.md#nrow-token-command")]
+def private vulkan_embed_batch_gate(t : Model; s : Session; npos, pos : int64) : bool => rdec_takes(t) && g_rdec_emb_gpu && !g_rdec_experts_host
 
 [arch(at="../ARCHITECTURE_GPU.md#gpu-backends")]
 def private resident_install_loader_seats() {
@@ -6844,8 +6773,17 @@ def private resident_install_loader_seats() {
     set_moe_gpu_stream_source_fn(@@vk_stream_source_provider)
 }
 
+//! the hold check of a device-home session's step (`register_device_session_check`): the driver holds `t`, else the step fails
+//! naming the model and the session - the session's K/V lives only in the region the dropped model's arm carved
+[cold_path]
+def private rdec_device_session_check(t : Model; s : Session; what : string) {
+    return if (moe_gpu_resident_serves(t))
+    panic("dasLLAMA: {what} of a device-home session (region {s.rdec_region}) on a {t.arch} model of {t.config.n_layers} layers the whole-model driver does not hold (it holds {g_rdec_model == 0ul ? "no model" : "another model"}) - the session's K/V lives only on the card: re-arm the model (gpu_slot_rearm) before stepping it, or step a host session")
+}
+
 [init, arch(at="../ARCHITECTURE_GPU.md#gpu-backends")]
 def resident_driver_register() {
+    register_device_session_check(@@rdec_device_session_check)
     register_dn_host_sync(@@rdec_ring_to_host)
     register_embed_gpu_gate(@@vulkan_embed_gpu_gate)
     register_embed_dev_gates("vulkan", default<EmbedGpuGateFn>, @@vulkan_embed_decode_gate)   //! the prefill keeps the installed seat above
@@ -6869,13 +6807,11 @@ def resident_driver_register() {
     resident_install_loader_seats()
 }
 
-// ===== multi-model GPU slot switch (marks swap + whole-model drop/re-arm) =====
+// ===== multi-model GPU slot switch (driver state swap + whole-model drop/re-arm) =====
 
-//! One model's complete per-model tier state for a multi-model host: the loader-contract marks
-//! plus the resident driver's activation. Save after the model's load (or arm), restore before
-//! stepping that model — two models' offset-keyed marks must never be installed together.
+//! One model's complete per-model tier state for a multi-model host: the resident driver's activation. Save after the model's load (or arm), restore before
+//! stepping that model — two models' driver states must never be installed together.
 struct GpuModelMarks {
-    marks : MoeGpuMarks <- MoeGpuMarks()
     rdec_active : bool
     rdec_regions : array<RdecRegion>   //! every mirror region's rows and owner, so a model stepped out and back finds its sessions where they were
     rdec_stash : table<int64; RdecStash>   //! the claims saved as the model's regions changed hands
@@ -6893,7 +6829,6 @@ def gpu_model_marks_init_() : GpuModelMarks => <- GpuModelMarks()
 
 [arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#gpu-slot-marks")]
 def moe_gpu_model_marks_save_(var st : GpuModelMarks) {
-    moe_gpu_marks_save(st.marks)
     st.rdec_active = g_rdec_active
     delete st.rdec_regions
     st.rdec_regions <- g_rdec_regions
@@ -6916,7 +6851,6 @@ def moe_gpu_model_marks_save_(var st : GpuModelMarks) {
 
 [arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#gpu-slot-marks")]
 def moe_gpu_model_marks_restore_(var st : GpuModelMarks) {
-    moe_gpu_marks_restore(st.marks)
     rdec_set_active(st.rdec_active)
     delete g_rdec_regions
     g_rdec_regions <- st.rdec_regions
@@ -6978,9 +6912,44 @@ def embed_window_rows_(t : Model) : int64 => moe_gpu_resident_serves(t) ? min(EM
 //! `f32` elsewhere
 def embed_session_dtype_(t : Model) : KVDtype => moe_gpu_resident_serves(t) ? gpu_device_session_dtype_() : KVDtype.f32
 
+//! the armed driver's answer to a call on a model: it serves the model it armed, it declines - uncounted, to the CPU chain - a
+//! model that holds its host planes or any call while it holds no model, and it refuses any other model
+enum ResidentClaim {
+    serves
+    declines
+    refuses
+}
+
+//! the claim of a call on the model whose planes are `key` and that holds its host planes or not (`host_planes`), the driver
+//! armed or not (`active`) for the model whose planes are `armed`
+[arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#vk-shared-device")]
+def resident_claim_of(active : bool; armed, key : uint64; host_planes : bool) : ResidentClaim {
+    return ResidentClaim.declines if (!active)
+    return ResidentClaim.serves if (armed != 0ul && armed == key)
+    return host_planes ? ResidentClaim.declines : ResidentClaim.refuses
+}
+
+def private rdec_claim(t : Model) : ResidentClaim => resident_claim_of(g_rdec_active, g_rdec_model, model_planes_key(t), !t.planes_trimmed && !t.metal_blob)
+
 //! Whether the armed whole-model driver serves `t` - the model it armed, not another loaded beside it in this context
 [arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#vk-shared-device")]
-def moe_gpu_resident_serves(t : Model) : bool => g_rdec_active && g_rdec_model != 0ul && g_rdec_model == model_planes_key(t)
+def moe_gpu_resident_serves(t : Model) : bool => rdec_claim(t) == ResidentClaim.serves
+
+//! the gate a resident call on `t` opens with: true where the driver serves `t`, false where the CPU chain does, and the call
+//! failed by name on a model with no host plane the driver does not hold
+[arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#vk-shared-device")]
+def private rdec_takes(t : Model) : bool {
+    let claim = rdec_claim(t)
+    if (claim == ResidentClaim.refuses) {
+        rdec_unheld_panic(t)
+    }
+    return claim == ResidentClaim.serves
+}
+
+[cold_path]
+def private rdec_unheld_panic(t : Model) {
+    panic("dasLLAMA: a call on a {t.arch} model of {t.config.n_layers} layers that holds no weight plane on the host, and the whole-model driver holds another model - re-arm the model (gpu_slot_rearm) before calling it; the CPU does not serve in its place")
+}
 
 //! the armed driver's regions no live device-home session holds
 def gpu_free_regions_() : int64 {
@@ -6997,7 +6966,7 @@ def gpu_device_sessions_() : int64 => g_rdec_active ? long_length(g_rdec_regions
 
 [arch(at="../ARCHITECTURE_GPU_VULKAN_MTP.md#resident-mtp-device-home")]
 def gpu_resident_mtp_device_home_(t : Model) : bool {
-    return false if (!g_rdec_active || (t.config.recr_mask != 0ul && !rdec_rollback_installed()))
+    return false if (!moe_gpu_resident_serves(t) || (t.config.recr_mask != 0ul && !rdec_rollback_installed()))
     return rdec_token_n_rows() >= 2l if (g_rdec_assist)   // the assistant's draft is its own command and its verify rides the N-row token command
     return false if (rdec_verify_rows() < 2l)
     return true if (g_rdec_head_armed)
@@ -7177,7 +7146,7 @@ def private rdec_pool_head_rows(t : Model; reg : RdecRegion; n : int64) : int64 
 
 [arch(at="../ARCHITECTURE_ENGINE_SERVING.md#device-home-pool")]
 def gpu_device_kv_export_(t : Model; claim : int64; var host : Session; lo, hi : int64) : bool {
-    return false if (!g_rdec_active || host.kv_pool == null || host.kv_pool.kdt != g_rdec_kvdt || host.kv_pool.vdt != g_rdec_kvdt)
+    return false if (!moe_gpu_resident_serves(t) || host.kv_pool == null || host.kv_pool.kdt != g_rdec_kvdt || host.kv_pool.vdt != g_rdec_kvdt)
     let r = rdec_region_of(claim)
     return false if (r < 0l || g_rdec_regions[r].cnt < hi || hi < rdec_ring_floor(g_rdec_regions[r].hw))   //! a ring keeps no window under `hi` past its floor
     host.kv_ring_floor = max(host.kv_ring_floor, rdec_ring_floor(g_rdec_regions[r].hw))
@@ -7347,7 +7316,7 @@ def gpu_device_kv_snapshot_(var s : Session; at : int64; var into : DnSnapshot) 
 //! (the next prefill hands them to the region's slots). False where no region is free or the pages are not the mirror's codec.
 [arch(at="../ARCHITECTURE_ENGINE_SERVING.md#device-home-pool")]
 def gpu_device_kv_import_(t : Model; var s : Session; var host : Session; npos : int64) : bool {
-    return false if (!g_rdec_active || !s.device_kv || s.rdec_gen != 0l || npos <= 0l || npos > g_rdec_cap || host.kv_pool == null
+    return false if (!moe_gpu_resident_serves(t) || !s.device_kv || s.rdec_gen != 0l || npos <= 0l || npos > g_rdec_cap || host.kv_pool == null
         || host.kv_pool.kdt != g_rdec_kvdt || host.kv_pool.vdt != g_rdec_kvdt || long_length(host.block_table) * host.kv_pool.page_rows < npos
         || npos < host.kv_ring_floor)
     let t0 = ref_time_ticks()
@@ -7388,13 +7357,13 @@ var private g_rdec_prefills = 0l
 def gpu_resident_prefills_() : int64 => g_rdec_prefills
 
 //! Capture the INSTALLED model's tier state into `st` (see ``moe_gpu_model_marks_save_``) and
-//! classify what it had: "gpu:resident" | "gpu:rails" | "cpu". The load-time half of a
+//! classify what it had: "gpu:resident" | "cpu". The load-time half of a
 //! multi-model host's slot bookkeeping.
 [arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#gpu-slot-marks")]
 def gpu_slot_capture_(var st : GpuModelMarks) : string {
     let was_resident = g_rdec_active
     moe_gpu_model_marks_save_(st)
-    return was_resident ? "gpu:resident" : (moe_gpu_marks_armed(st.marks) ? "gpu:rails" : "cpu")
+    return was_resident ? "gpu:resident" : "cpu"
 }
 
 //! a re-arm's tier arm: the want recorded, then the backend's hooks installed for it
@@ -7405,7 +7374,7 @@ def gpu_tier_arm_at(want : GpuTierWant) {
 
 //! Re-arm the INSTALLED model onto the GPU tier (marks already restored): want, arm, resident
 //! upload — through the bake-slice path when `t` is a mapped vulkan-flavor image (a live
-//! re-gather on a planes-trimmed image panics). Returns "gpu:resident" | "gpu:rails" | "cpu".
+//! re-gather on a planes-trimmed image panics). Returns "gpu:resident" | "cpu".
 [arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#gpu-slot-marks")]
 def gpu_slot_rearm_(want : GpuTierWant; t : Model) : string {
     gpu_tier_arm_at(want)
@@ -7416,7 +7385,7 @@ def gpu_slot_rearm_(want : GpuTierWant; t : Model) : string {
     } else {
         moe_gpu_upload_resident(t)
     }
-    return g_rdec_active ? "gpu:resident" : (gpu_tier_status_().vram_bytes > 0l ? "gpu:rails" : "cpu")
+    return g_rdec_active ? "gpu:resident" : "cpu"
 }
 
 //! Hydrate `s`'s host KV from the device mirror when `s` owns live mirror rows (no-op
@@ -7425,7 +7394,7 @@ def gpu_slot_rearm_(want : GpuTierWant; t : Model) : string {
 def moe_gpu_hydrate_session_(t : Model; var s : Session) {
     // codec gate mirrors the overrides: hydration byte-copies mirror rows, so a codec-mismatched
     // session must never receive them (the gen match alone is ambiguous at generation 0)
-    return if (!g_rdec_active || s.kv_dtype_k != g_rdec_kvdt || s.kv_dtype_v != g_rdec_kvdt)
+    return if (!moe_gpu_resident_serves(t) || s.kv_dtype_k != g_rdec_kvdt || s.kv_dtype_v != g_rdec_kvdt)
     if (rdec_has_device_only_rows(s)) {
         rdec_hydrate_host(t, s)
     } elif (!rdec_owns(s, s.rdec_region)) {
@@ -7434,7 +7403,7 @@ def moe_gpu_hydrate_session_(t : Model; var s : Session) {
 }
 
 //! Drop the INSTALLED model's whole GPU state (every model-owned device object + the routing
-//! marks); the model keeps serving on the CPU rails, and re-arm = the same three calls a load
+//! marks); a trimmed model serves nothing until its re-arm, and re-arm = the same three calls a load
 //! runs. Caller guarantees quiescence: no step in flight, sessions hydrated first.
 [arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#gpu-slot-marks")]
 def moe_gpu_drop_model_() {
@@ -7470,553 +7439,97 @@ def moe_gpu_drop_model_() {
     rdec_ple_proj_set(false)
     g_rdec_hot |> clear()
     g_rdec_hot_slots = 0l
-    // resident_upload selected the "vulkan" overrides; deselect so (a) a later re-arm's
-    // resident_upload passes its no-active-override gate (the warm re-arm decline), and (b) a
-    // dropped model's prefill/decode take the plain CPU path without consulting dead state
+    // resident_upload selected the "vulkan" overrides; deselect so a later re-arm's resident_upload
+    // passes its no-active-override gate (the warm re-arm decline), and no call reads dead state
     if (active_prefill_override() == "vulkan") {
         select_prefill_override("")
     }
     if (active_decode_override() == "vulkan") {
         select_decode_override("")
     }
-    if (active_decode_override() == "vulkan_moe_span") {
-        select_decode_override("")
-    }
     moe_gpu_drop_model_state()
     set_moe_gpu_stream_need(0l)
-    set_moe_gpu_dat_need(0l)
-    // loader-contract reset — the same clean slate moe_gpu_upload_resident starts from
-    reset_moe_gpu_marks(1000000l, 0l)
-    set_moe_gpu_layer_count(0l)
 }
 
-//! The upload rail's first step: a model still installed on the tier (its marks armed, or the
-//! resident driver active) is dropped before this load uploads, with the load's own MoE layer
-//! request - the one mark the drop's reset would zero - carried across.
+//! The upload rail's first step: a model whose resident driver is still armed on the tier is dropped before this load uploads.
 [arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#gpu-slot-marks")]
 def moe_gpu_drop_installed_before_load(n_layers : int64) {
-    if (!moe_gpu_tier_installed() || !(g_rdec_active || moe_gpu_installed_marks_armed())) {
+    if (!moe_gpu_tier_installed() || !g_rdec_active) {
         return
     }
     to_log(LOG_INFO, "dasLLAMA: the GPU tier still holds a model - dropping its device state before loading this one ({n_layers} layers)\n")
-    let want_layers = moe_gpu_layer_count()
     moe_gpu_drop_model_()
-    set_moe_gpu_layer_count(want_layers)
 }
 
-struct private WalkSkips {
-    skipped : int64
-    first_why : string
-}
-
-def private walk_skip(var w : WalkSkips; l : int64; why : string) {
-    if (w.skipped == 0l) {
-        w.first_why = "layer {l}: {why}"
-    }
-    w.skipped++
-}
-
-//! why the per-op deltanet chain cannot take layer `l`'s qkv / z / out planes in their tags' formats; "" when it can
-def perop_dn_decline(t : Model; l : int64) : string {
-    let c = t.config
-    if (t.dnqkv_offs[l] < 0l || t.dngate_offs[l] < 0l || t.dnout_offs[l] < 0l) return "no deltanet planes"
-    let fqkv = fmt_at(t.dnqkv_fmt, l)
-    let fz = fmt_at(t.dngate_fmt, l)
-    let fout = fmt_at(t.dnout_fmt, l)
-    if (!rdec_dn_fmt_ok(fqkv, c.dim) || !rdec_dn_fmt_ok(fz, c.dim) || !rdec_dn_fmt_ok(fout, c.ssm_d_inner)) {
-        return "deltanet qkv/z/out plane formats {fqkv}/{fz}/{fout} outside the chain's tiles and GEMVs"
-    }
-    return ""
-}
-
-//! layer `l`'s deltanet qkv, z and out planes as the per-op chain uploads them: each in its tag's format
-def private perop_dn_planes(t : Model; l : int64) : array<PlaneUp> {
-    let c = t.config
-    return <- [plane_up(fmt_at(t.dnqkv_fmt, l), t.dnqkv_offs[l], c.dim, dn_conv_dim(c)),
-               plane_up(fmt_at(t.dngate_fmt, l), t.dngate_offs[l], c.dim, c.ssm_d_inner),
-               plane_up(fmt_at(t.dnout_fmt, l), t.dnout_offs[l], c.ssm_d_inner, c.dim)]
-}
-
-[cold_path]
-def private walk_say(w : WalkSkips; rail : string) {
-    if (w.skipped > 0l) {
-        to_log(LOG_INFO, "dasLLAMA: GPU MoE tier: the {rail} leaves {w.skipped} layer(s) on the CPU (first - {w.first_why})\n")
-    }
-}
-
-[cold_path]
-def private walk_budget_say(rail : string; l, layers : int64) {
-    to_log(LOG_INFO, "dasLLAMA: GPU MoE tier: the {rail} stopped at layer {l} - VRAM budget; layers {l}..{layers - 1l} stay on the CPU\n")
-}
-
-//! The attention features the per-op attention-quad chain has no arm for, comma-separated; "".
-[arch(at="../ARCHITECTURE_GPU_VULKAN_PEROP.md#perop-attn-gemma")]
-def attn_chain_unserved_features(c : Config) : string {
-    var names = ""
-    name_list_add(names, c.v_norm, "v-norm")
-    name_list_add(names, c.attn_sinks, "attention sinks")
-    name_list_add(names, c.attn_logit_softcap != 0.0, "attention logit softcap")
-    name_list_add(names, c.pre_post_norm, "pre/post norms")
-    name_list_add(names, c.attn_out_bias, "attention output bias")
-    name_list_add(names, !(c.rope_neox || (c.rope_dim > 0l && c.rope_dim != c.head_size)), "interleaved (non-NEOX) rope")   //! a partial rotary is NEOX per the loader, so it passes unroped
-    return names
-}
-
-//! a plane the per-op FFN rail places: the dense rail's formats, and the per-32 planes its decode GEMVs read
-def private perop_ffn_plane_ok(t : Model; f : KqFmt) : bool => resident_plane_ok(t, f)
-
-//! why the per-op FFN rail cannot take layer `l`'s dense w1/w3/w2 triple; "" when it can
-[arch(at="../ARCHITECTURE_GPU_VULKAN_PEROP.md#perop-dense-ffn")]
-def perop_dense_ffn_decline(t : Model; l : int64) : string {
-    let c = t.config
-    if (l >= long_length(t.w1_offs) || t.w1_offs[l] < 0l || t.w3_offs[l] < 0l || t.w2_offs[l] < 0l) return "no dense FFN planes"
-    if (c.ffn_act == FfnAct.swiglu_oai) return "the clamped swiglu"
-    let f1 = fmt_at(t.w1_fmt, l)
-    let f3 = fmt_at(t.w3_fmt, l)
-    let f2 = fmt_at(t.w2_fmt, l)
-    if (!perop_ffn_plane_ok(t, f1) || !perop_ffn_plane_ok(t, f3) || !perop_ffn_plane_ok(t, f2)) {
-        return "FFN gate/up/down formats {f1}/{f3}/{f2} not tier-servable"
-    }
-    if (!kq_rows_ok(layer_hidden(t, l), f2)) return "FFN width {layer_hidden(t, l)} is not a block multiple of the down plane's format {f2}"
-    return ""
-}
-
-[cold_path]
-def private dense_ffn_cpu_say(t : Model) {
-    if (gpu_want_dense() && gpu_want_dense_ffn()) {
-        return
-    }
-    let c = t.config
-    var bytes = 0l
-    for (l in range64(c.n_layers)) {
-        continue if (t.w1_offs[l] < 0l)
-        let hid = layer_hidden(t, l)
-        bytes += moe_gpu_plane_bytes(c.dim, hid, int(fmt_at(t.w1_fmt, l)))
-        bytes += moe_gpu_plane_bytes(c.dim, hid, int(fmt_at(t.w3_fmt, l)))
-        bytes += moe_gpu_plane_bytes(hid, c.dim, int(fmt_at(t.w2_fmt, l)))
-    }
-    let why = (!gpu_want_dense() ? "the dense rail is off (DASLLAMA_GPU_DENSE=0)"
-        : "its FFN rail, on by default, is off (DASLLAMA_GPU_DENSE_FFN=0)")
-    to_log(LOG_WARNING, "dasLLAMA: GPU MoE tier: the dense FFN of {c.n_layers} layers "
-        + "({bytes >> 20l} MB) stays on the CPU - {why}\n")
-}
-
-// Upload the offloaded layers' expert stacks to the GPU tier from the PREPARED planes. Called at
-// the end of every load rail so DASLLAMA_GPU_MOE_LAYERS behaves identically however the model
-// arrived. Layers go resident from the end while the tier's VRAM budget holds.
+// Arm the whole-model driver over the PREPARED planes: called at the end of every load rail, so a
+// discrete home serves the model however it arrived, or the load fails naming why.
 def moe_gpu_upload_resident(t : Model) {
     moe_gpu_upload_lane(t, "")
 }
 
 //! `moe_gpu_upload_resident` of a model mapped off the lane at path `lane`, the name a trimmed lane's refusal carries
-[arch(at="../ARCHITECTURE_GPU_VULKAN_DECODE.md#decode-attention-block"), arch(at="../ARCHITECTURE_GPU_VULKAN_DECODE.md#whole-token-decode-span"), arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#gpu-slot-marks")]
-def moe_gpu_upload_lane(t : Model; lane : string) {   // nolint:STYLE037,STYLE038 — seven sequential rail walks over one gather scratch, each reading the marks the walks before it set
+[arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#gpu-slot-marks")]
+def moe_gpu_upload_lane(t : Model; lane : string) {
     moe_gpu_stream_cache_layer(t.config.n_expert, 0l)   //! every streamed stack of this walk holds the model's experts whole; the driver's arm sets its own quotas
     moe_gpu_drop_installed_before_load(t.config.n_layers)
     vk_image_source_recall(t.image_map)   //! the drop forgot the walk's lane file, and a re-arm never named one: the file this image was loaded from
     reset_gpu_cpu_passes()
-    reset_moe_gpu_marks(t.config.n_layers, t.config.n_layers)   // nothing resident until an upload lands
-    // -1 = auto: ask for every layer and let the walk's own budget stops place the split (the
-    // resident loop drops a partial triple and breaks, the streamed loop does the same on the
-    // pinned-mirror budget) — that is what makes auto degrade on a smaller card instead of failing
-    let nstream_want = gpu_want_moe_stream()
-    let nstream = nstream_want < 0l ? t.config.n_layers : nstream_want
-    let dn_want = gpu_want_dn() || gpu_want_dnd()   // the decode step rides the same dn uploads
-    let at_want = gpu_want_attn()
-    // layer count tests == 0, NOT <= 0: -1 is the auto sentinel and must read as a REQUEST
-    set_moe_gpu_stream_need(0l)   // both needs are THIS model's: a load that carves nothing leaves nothing behind
-    set_moe_gpu_dat_need(0l)
-    if (!moe_gpu_tier_installed()
-            || (moe_gpu_layer_count() == 0l && nstream <= 0l && !dn_want && !at_want
-                && !gpu_want_shexp() && !gpu_want_qkv() && !gpu_want_cls())) {
+    set_moe_gpu_stream_need(0l)   // THIS model's: a load that carves nothing leaves nothing behind
+    if (!gpu_resident_requested()) {
         if (t.planes_trimmed && t.image_map != null) {
-            trimmed_lane_unarmed_panic(lane, "the tier is absent or nothing asked for it")
+            trimmed_lane_unarmed_panic(lane, "nothing asked for the tier")
         }
-        return   // tier absent or nothing requested
+        return   //! no GPU home asked for: the CPU home serves
     }
-    // models that fully fit, MoE included: the whole-stack resident driver is tried FIRST - it
-    // subsumes every rail below; a decline falls through
-    let resident_try = (moe_gpu_resident_installed() && gpu_resident_requested() && gpu_want_resident()
-        && (t.config.n_expert == 0l || rdec_moe_installed()))
-    let rkdt = resident_mirror_dtype_of(t, resident_try)
+    if (!t.planes_trimmed) {
+        cpu_image_arm_refused(lane)
+    }
+    if (!moe_gpu_tier_installed()) {
+        rdec_load_refused(lane, "the tier never installed - no GPU backend registered, or its device probe failed (the load log says which)")
+    }
+    if (!moe_gpu_resident_installed()) {
+        rdec_load_refused(lane, "the tier installed no resident-driver seams")
+    }
+    if (t.config.n_expert > 0l && !rdec_moe_installed()) {
+        rdec_load_refused(lane, "routed experts ({t.config.n_expert}) - the tier installed no MoE seats for the whole-model driver")
+    }
+    let rkdt = resident_mirror_dtype_of(t, true)
     var seq_cap = 0l
-    var plan : ResidentPlan
-    var stream_need = 0l
-    var ring = false
-    set_moe_gpu_stream_ring(false)   //! the form is this load's: the per-op rails never see a ring a declined plan asked for
-    if (resident_try) {
-        let carved = resident_window_pick(t, rkdt, seq_cap)
-        plan = carved.plan
-        stream_need = carved.stream_need
-        ring = carved.ring
-    } else {
-        seq_cap = resident_pinned_seq_cap(t, true)
-        if (t.config.n_expert > 0l) {
-            stream_need = resident_stream_need(t, resident_stream_planes(t), false)
-        }
+    set_moe_gpu_stream_ring(false)
+    let carved = resident_window_pick(t, rkdt, seq_cap)
+    let plan = carved.plan
+    if (!plan.fits) {
+        g_rdec_decline_reason = empty(plan.reason) ? "the residency plan does not fit" : plan.reason
+        g_rdec_memory_decline = plan.memory
+        rdec_load_refused(lane, g_rdec_decline_reason)
     }
-    let resident_fits = resident_try && plan.fits
-    // size the tier's streamed-slot reserve from THIS model's largest expert layer — a fixed
-    // reserve wastes VRAM or asserts on big-expert geometries (GLM Air, Qwen1.5-MoE); must
-    // precede the first upload (the tier carves the reserve at its lazy init)
-    if (t.config.n_expert > 0l && !resident_fits) {
-        stream_need = resident_stream_need(t, resident_stream_planes(t), false)   //! the per-op rails stream whole layers
-        set_moe_gpu_stream_need(stream_need)
-    }
-    if (resident_fits && ring && plan.host_layers > 0l) {
+    if (carved.ring && plan.host_layers > 0l) {
         set_moe_gpu_stream_ring(true, moe_gpu_ring_experts(t.config.n_expert))   //! before the first upload: the tier carves the slot at its lazy init
     }
-    if (at_want && !resident_fits) {   // the decode block's mirrors for any model whose quads ride the tier, the span's router planes for a MoE one
-        set_moe_gpu_dat_need(t.config.n_layers * DAT_MIRROR_ROWS * layer_kv_dim(t.config, 0l) * 4l
-            + (t.config.n_expert > 0l ? t.config.n_layers * t.config.n_expert * t.config.dim * 4l : 0l))
+    if (!resident_upload(t, seq_cap, rkdt, plan)) {
+        rdec_load_refused(lane, g_rdec_decline_reason)
     }
-    if (resident_try) {
-        if (plan.fits) {
-            if (resident_upload(t, seq_cap, rkdt, plan)) {
-                g_rdec_model = model_planes_key(t)
-                return
-            }
-            set_moe_gpu_stream_ring(false)   //! the per-op rails stream whole layers
-            if (t.config.n_expert > 0l) {
-                to_log(LOG_WARNING, "dasLLAMA: the per-op rails serve this MoE without the streamed slot or the decode mirrors the fitting plan forwent - layers the budget stops keep the CPU\n")
-            }
-        } else {
-            rdec_decline_say(empty(plan.reason) ? "the residency plan does not fit" : plan.reason, plan.memory)
-        }
-    } elif (moe_gpu_resident_installed() && !gpu_want_resident()) {
-        g_rdec_decline_reason = "not attempted: the per-op rails were asked for (DASLLAMA_GPU_RESIDENT=0)"
-        to_log(LOG_INFO, "dasLLAMA: resident driver not attempted - the per-op rails were asked for (DASLLAMA_GPU_RESIDENT=0, or set_gpu_resident_route(false) in process)\n")
-    } elif (moe_gpu_resident_installed() && t.config.n_expert > 0l && !rdec_moe_installed()) {
-        g_rdec_decline_reason = "not attempted: the tier installed no seats for routed experts"
-        to_log(LOG_INFO, "dasLLAMA: resident driver not attempted - the tier installed no MoE seats for its {t.config.n_expert} routed experts; the per-op tier's expert rails serve\n")
-    } elif (moe_gpu_resident_installed() && t.config.n_expert == 0l) {
-        g_rdec_decline_reason = "not attempted: nothing asked for the whole-model driver"
-        to_log(LOG_INFO, "dasLLAMA: resident driver not attempted - nothing asked for it: DASLLAMA_GPU is not set and the want carries neither auto_tier nor resident (the individual DASLLAMA_GPU_* rails alone are armed)\n")
+    g_rdec_model = model_planes_key(t)
+}
+
+//! the load of a model holding the CPU home's planar planes with a GPU home asked: it fails by name, the card left bare - a
+//! GPU home is built from its own lane or its gguf, never from another home's planes
+[cold_path]
+def private cpu_image_arm_refused(lane : string) {
+    moe_gpu_drop_model_()
+    vulkan_bake_disarm()
+    let what = empty(lane) ? "the model" : "'{lane}'"
+    panic(own_home_refusal("dasLLAMA: {what}", moe_gpu_home_word(), "CPU"))
+}
+
+//! the load of a model a GPU home was asked for and the whole-model driver does not serve: it fails naming `why`, the card
+//! left holding nothing of it - no part of the model is served on the CPU in the home's place
+[cold_path]
+def private rdec_load_refused(lane, why : string) {
+    moe_gpu_drop_model_()   //! a refused upload's half-placed regions and mirrors go before the panic: a caller's next arm sees a bare card
+    if (!empty(lane)) {
+        trimmed_lane_unarmed_panic(lane, why)
     }
-    if (t.planes_trimmed && t.image_map != null) {
-        trimmed_lane_unarmed_panic(lane, g_rdec_decline_reason)
-    }
-    // capability guard: the tier needs q8 serving mode — record WHY for the status surface when it
-    // is armed but this model cannot ride it. Dense archs pass: every non-expert rail (cls, dense
-    // planes, attn quads, qkv) keys on wq/wk/wv/wo/wcls offsets and never on experts.
-    if (t.quant != QuantMode.q8) {
-        let reason = "GPU tier needs q8 serving mode"
-        set_moe_gpu_model_support(reason)
-        to_log(LOG_WARNING, "dasLLAMA: GPU tier armed but idle - {reason}\n")
-        return
-    }
-    if (gpu_want_cuda()) {   // the CUDA home has no per-op tier: a model its whole-model driver did not take stays on the CPU rails whole
-        to_log(LOG_INFO, "dasLLAMA: the per-op rails stand aside under the CUDA ask (DASLLAMA_CUDA=1) - this home has no per-op tier, so every plane stays on the CPU\n")
-        return
-    }
-    let ts_gpu = ref_time_ticks()
-    let layers = t.config.n_layers
-    let dim = t.config.dim
-    let want_raw = moe_gpu_layer_count()
-    // a dense arch has no expert stacks at all — we*_offs are never populated (they are built only
-    // under n_expert > 0), so the expert + streamed walks below MUST resolve to zero iterations
-    let has_experts = t.config.n_expert > 0l
-    let want = has_experts ? (want_raw < 0l ? layers : min(want_raw, layers)) : 0l   // -1 = auto: fill the budget
-    set_moe_gpu_layer_count(want)   // publish the resolved count — downstream status reads it
-    let lay = active_q8_repack_layout(g_active_needs_repack)
-    let mr = lay.mr
-    let kgroup = lay.kgroup
-    let wbias = lay.wbias
-    var from_l = layers
-    var wq, ws : array<uint8>
-    // classifier plane first — the board's best ms-per-GB region (one whole-vocab GEMV serves
-    // every token). One slice: the repack groups the plane globally, tail rows disk-order.
-    // DASLLAMA_GPU_CLS=0 keeps it on the CPU (A/B lever).
-    let cls_fmt = t.config.shared_weights ? t.emb_fmt : t.wcls_fmt
-    let cls_servable = cls_fmt == KqFmt.q8 ? (t.cls_q8 || !t.config.shared_weights) : (kq_sb(cls_fmt) || kq_dense_b32(cls_fmt))
-    vulkan_bake_role(VkBakeRole.cls)
-    if (cls_servable && gpu_want_cls_upload()
-            && moe_gpu_gather_upload(t, cls_fmt, t.wcls_off, dim, t.config.vocab_size, t.config.vocab_size, mr, kgroup, wbias, wq, ws)) {
-        set_moe_gpu_cls_off(t.wcls_off)
-    }
-    // dense (attention-side) planes second — DASLLAMA_GPU_DENSE=1 / gpu_dense opt-in. Arch-agnostic:
-    // recurrent layers carry the deltanet triple, attention layers the q/o pair (k/v stay CPU — small).
-    // Layer-ascending; each successful upload marks its plane, a budget stop ends the walk.
-    vulkan_bake_role(VkBakeRole.dense)
-    if (gpu_want_dense()) {
-        var dense_marked = 0l
-        var dense_stop = false
-        var dense_skips : WalkSkips
-        for (l in range64(layers)) {
-            var inscope uploads : array<tuple<f : KqFmt; woff : int64; n : int64; rows : int64>>
-            if (layer_is_recurrent(t.config, l)) {
-                let dn_why = perop_dn_decline(t, l)
-                if (!empty(dn_why)) {
-                    walk_skip(dense_skips, l, "recurrent, {dn_why}")
-                } else {
-                    var inscope dn_ups <- perop_dn_planes(t, l)
-                    uploads |> reserve(length(dn_ups))
-                    for (p in dn_ups) {
-                        uploads |> push((f = p.f, woff = p.woff, n = p.n, rows = p.rows))
-                    }
-                }
-            } elif (gpu_want_dense_attn()) {
-                let qd = layer_qd(t.config, l)
-                let fq = fmt_at(t.wq_fmt, l)
-                let fo = fmt_at(t.wo_fmt, l)
-                if (t.wq_offs[l] < 0l || t.wo_offs[l] < 0l) {
-                    walk_skip(dense_skips, l, "no q/o planes")
-                } elif (!resident_plane_ok(t, fq) || !resident_plane_ok(t, fo)) {
-                    walk_skip(dense_skips, l, "q/o formats {fq}/{fo} not tier-servable")
-                } else {
-                    uploads |> push((f = fq, woff = t.wq_offs[l], n = dim, rows = t.config.q_gated ? 2l * qd : qd))
-                    uploads |> push((f = fo, woff = t.wo_offs[l], n = qd, rows = dim))
-                }
-            }
-            if (gpu_want_dense_ffn() && !layer_is_moe(t, l) && !t.config.moe_dense_shexp) {
-                let ffn_why = perop_dense_ffn_decline(t, l)
-                if (!empty(ffn_why)) {
-                    walk_skip(dense_skips, l, ffn_why)
-                } else {
-                    let hid = layer_hidden(t, l)
-                    uploads |> push((f = fmt_at(t.w1_fmt, l), woff = t.w1_offs[l], n = dim, rows = hid))
-                    uploads |> push((f = fmt_at(t.w3_fmt, l), woff = t.w3_offs[l], n = dim, rows = hid))
-                    uploads |> push((f = fmt_at(t.w2_fmt, l), woff = t.w2_offs[l], n = hid, rows = dim))
-                }
-            }
-            // gemma-4's parallel dense shared expert triple — opt-in, measured a wash (see the gate's doc)
-            if (dense_shexp_uploadable(t, l)) {
-                let hid = empty(t.ffn_w) ? t.config.hidden_dim : t.ffn_w[l]
-                uploads |> push((f = fmt_at(t.w1_fmt, l), woff = t.w1_offs[l], n = dim, rows = hid))
-                uploads |> push((f = fmt_at(t.w3_fmt, l), woff = t.w3_offs[l], n = dim, rows = hid))
-                uploads |> push((f = fmt_at(t.w2_fmt, l), woff = t.w2_offs[l], n = hid, rows = dim))
-            }
-            for (u in uploads) {
-                if (!moe_gpu_gather_upload(t, u.f, u.woff, u.n, u.rows, u.rows, mr, kgroup, wbias, wq, ws)) {
-                    dense_stop = true   // VRAM budget hit — later planes keep the CPU dense path
-                    walk_budget_say("dense rail", l, layers)
-                    break
-                }
-                set_moe_gpu_dense_off(int(u.f), u.woff)
-                dense_marked++
-            }
-            delete uploads
-            break if (dense_stop)
-        }
-        if (dense_marked > 0l) {
-            to_log(LOG_INFO, "dasLLAMA: GPU MoE tier: {dense_marked} dense planes resident\n")
-        }
-        walk_say(dense_skips, "dense rail")
-    }
-    // shared-expert triples — on with the tier (DASLLAMA_GPU_SHEXP overrides). Dense (every token,
-    // every layer, one fixed weight set) so residency carries no miss term
-    vulkan_bake_role(VkBakeRole.shexp)
-    if (gpu_want_shexp() && t.config.n_ff_shexp > 0l && !t.config.moe_dense_shexp) {
-        let nsh = t.config.n_ff_shexp
-        var sh_marked = 0l
-        for (l in range64(layers)) {
-            let p = perop_shexp_planes(t, l)
-            var inscope ups <- [plane_up(kq_fmt_of_slot(p.f1), p.o1, dim, nsh), plane_up(kq_fmt_of_slot(p.f3), p.o3, dim, nsh),
-                                plane_up(kq_fmt_of_slot(p.f2), p.o2, nsh, dim)]
-            let ok = gather_upload_group(t, ups, mr, kgroup, wbias, wq, ws)
-            delete ups
-            break if (!ok)
-            //! the shexp mark, not set_moe_gpu_dense_off: the shared triple rides the expert chain, not the dense rail
-            set_moe_gpu_shexp_layer(l, p)
-            sh_marked++
-        }
-        if (sh_marked > 0l) {
-            to_log(LOG_INFO, "dasLLAMA: GPU MoE tier: shared experts of {sh_marked} layers resident\n")
-        }
-    }
-    // deltanet triples third — DASLLAMA_GPU_DN=1 opt-in: each recurrent layer's qkv/z-gate/
-    // out-proj planes + the layer mark that routes its whole prefill attention through the
-    // device chain. Layer-ascending; a budget stop leaves later layers CPU, a partial triple rolls back.
-    vulkan_bake_role(VkBakeRole.dn)
-    if (dn_want) {
-        var dn_marked = 0l
-        var dn_skips : WalkSkips
-        for (l in range64(layers)) {
-            continue if (!layer_is_recurrent(t.config, l))
-            let dn_why = perop_dn_decline(t, l)
-            if (!empty(dn_why)) {
-                walk_skip(dn_skips, l, dn_why)
-                continue
-            }
-            var inscope ups <- perop_dn_planes(t, l)
-            // the alias needs the WHOLE triple: the dense walk marks per-plane and its budget stop
-            // can land mid-triple — a lone dnqkv mark would route the serve into a non-resident panic
-            var all_marked = true
-            for (u in ups) {
-                all_marked = all_marked && moe_gpu_dense_on_gpu(int(u.f), u.woff)
-            }
-            if (all_marked) {
-                set_moe_gpu_dn_layer(l, t.dnqkv_offs[l])
-                dn_marked++
-                continue
-            }
-            let ok = gather_upload_group(t, ups, mr, kgroup, wbias, wq, ws)
-            delete ups
-            if (!ok) {
-                walk_budget_say("deltanet rail", l, layers)
-                break
-            }
-            set_moe_gpu_dn_layer(l, t.dnqkv_offs[l])
-            dn_marked++
-        }
-        if (dn_marked > 0l) {
-            to_log(LOG_INFO, "dasLLAMA: GPU MoE tier: deltanet triples of {dn_marked} layers resident\n")
-        }
-        walk_say(dn_skips, "deltanet rail")
-    }
-    // attention quads fourth — DASLLAMA_GPU_ATTN=1 opt-in: each servable full-attention layer's
-    // q|gate/k/v/wo planes + the layer mark that routes its whole prefill attention through the
-    // device chain. Layer-ascending; a budget stop rolls back the partial quad.
-    vulkan_bake_role(VkBakeRole.attn)
-    if (at_want) {
-        let c = t.config
-        let arch_ok = empty(attn_chain_unserved_features(c))
-        var at_marked = 0l
-        var at_skips : WalkSkips
-        if (!arch_ok) {
-            to_log(LOG_INFO, "dasLLAMA: GPU MoE tier: the attention-quad rail declined - no arm for: {attn_chain_unserved_features(c)}\n")
-        }
-        for (l in range64(layers)) {
-            break if (!arch_ok)
-            continue if (layer_is_recurrent(c, l))
-            if (layer_is_sliding(c, l)) {
-                walk_skip(at_skips, l, "sliding window")
-                continue
-            }
-            if (t.kv_src[l] != l) {
-                walk_skip(at_skips, l, "shares layer {t.kv_src[l]}'s K/V")
-                continue
-            }
-            if (t.wq_offs[l] < 0l || t.wk_offs[l] < 0l || t.wv_offs[l] < 0l || t.wo_offs[l] < 0l) {
-                walk_skip(at_skips, l, "lacks a q/k/v/o plane")
-                continue
-            }
-            let hs = layer_head_size(c, l)
-            let kvd = layer_kv_dim(c, l)
-            let qd = c.n_heads * hs
-            let rot = c.rope_dim > 0l ? c.rope_dim : hs
-            let fq = fmt_at(t.wq_fmt, l)
-            let fk = fmt_at(t.wk_fmt, l)
-            let fv = fmt_at(t.wv_fmt, l)
-            let fo = fmt_at(t.wo_fmt, l)
-            // q/k/v share the chain's one activation image — format class must agree; wo is free
-            let kq_cls = fq != KqFmt.q8
-            var fmts_ok = (fk != KqFmt.q8) == kq_cls && (fv != KqFmt.q8) == kq_cls
-            for (f in [fq, fk, fv, fo]) {
-                fmts_ok = fmts_ok && dense_plane_ok(t, f)
-            }
-            if (!fmts_ok) {
-                walk_skip(at_skips, l, "q/k/v/o formats {fq}/{fk}/{fv}/{fo} not tier-servable as one chain")
-                continue
-            }
-            if (!(hs == 128l || hs == 256l) || qd > 8192l || kvd > 2048l
-                    || c.n_heads > 64l || rot % 2l != 0l || rot > hs || kvd % 32l != 0l
-                    || qd % (fo != KqFmt.q8 ? 256l : 32l) != 0l || dim % 32l != 0l) {
-                walk_skip(at_skips, l, "geometry outside the chain (hs {hs}, qd {qd}, kvd {kvd}, heads {c.n_heads}, rot {rot})")
-                continue
-            }
-            var inscope ups : array<PlaneUp>
-            if (!moe_gpu_dense_on_gpu(int(fq), t.wq_offs[l])) {
-                ups |> push(plane_up(fq, t.wq_offs[l], dim, c.q_gated ? 2l * qd : qd))
-            }
-            ups |> push(plane_up(fk, t.wk_offs[l], dim, kvd))
-            ups |> push(plane_up(fv, t.wv_offs[l], dim, kvd))
-            if (!moe_gpu_dense_on_gpu(int(fo), t.wo_offs[l])) {
-                ups |> push(plane_up(fo, t.wo_offs[l], qd, dim))
-            }
-            let ok = gather_upload_group(t, ups, mr, kgroup, wbias, wq, ws)
-            delete ups
-            if (!ok) {
-                walk_budget_say("attention-quad rail", l, layers)
-                break
-            }
-            set_moe_gpu_attn_layer(l)
-            at_marked++
-        }
-        if (at_marked > 0l) {
-            to_log(LOG_INFO, "dasLLAMA: GPU MoE tier: attention quads of {at_marked} layers resident\n")
-        }
-        walk_say(at_skips, "attention-quad rail")
-    }
-    // attention q/k/v triples — DASLLAMA_GPU_QKV=1 opt-in. LAST of the dense rails ON PURPOSE: it
-    // is the lowest-value one and an earlier section exhausting stacks/VRAM starves those behind it
-    // (a 224-stack cap once cut 6 DN layers = -14% tg). Pays only where GPU reads beat CPU reads.
-    vulkan_bake_role(VkBakeRole.qkv)
-    if (gpu_want_qkv()) {
-        var qkv_marked = 0l
-        var qkv_skips : WalkSkips
-        for (l in range64(layers)) {
-            continue if (!layer_owns_kv(t, l) || moe_gpu_attn_on_gpu(l))
-            let qd = layer_qd(t.config, l)
-            let kv = layer_kv_dim(t.config, l)
-            let fq = fmt_at(t.wq_fmt, l)
-            let fk = fmt_at(t.wk_fmt, l)
-            let fv = fmt_at(t.wv_fmt, l)
-            // one shared activation image ⇒ the three planes must agree on quant CLASS
-            let cls_ok = (fq == KqFmt.q8) == (fk == KqFmt.q8) && (fq == KqFmt.q8) == (fv == KqFmt.q8)
-            if (t.wq_offs[l] < 0l || t.wk_offs[l] < 0l || t.wv_offs[l] < 0l || !cls_ok
-                    || !kq_servable(t, fq) || !kq_servable(t, fk) || !kq_servable(t, fv)) {
-                walk_skip(qkv_skips, l, "q/k/v formats {fq}/{fk}/{fv} not tier-servable as one image")
-                continue
-            }
-            var inscope ups <- [plane_up(fq, t.wq_offs[l], dim, t.config.q_gated ? 2l * qd : qd),
-                        plane_up(fk, t.wk_offs[l], dim, kv),
-                        plane_up(fv, t.wv_offs[l], dim, kv)]
-            let ok = gather_upload_group(t, ups, mr, kgroup, wbias, wq, ws)
-            delete ups
-            if (!ok) {
-                walk_budget_say("q/k/v rail", l, layers)
-                break
-            }
-            set_moe_gpu_qkv_layer(l)
-            qkv_marked++
-        }
-        if (qkv_marked > 0l) {
-            to_log(LOG_INFO, "dasLLAMA: GPU MoE tier: q/k/v of {qkv_marked} attention layers resident\n")
-        }
-        walk_say(qkv_skips, "q/k/v rail")
-    }
-    vulkan_bake_role(VkBakeRole.expert)
-    let ebias_ok = !has_experts || !t.config.moe_exps_bias || perop_upload_expert_bias(t)
-    for (i in range64(ebias_ok ? want : 0l)) {
-        let l = layers - 1l - i
-        // The Q4_K_M MoE recipe bumps ffn_down_exps to Q5_0/Q8_0, so k4/k4/q5032 and k4/k4/q8 are the COMMON shapes (glm4moe,
-        // gemma). The walk stops on refusal so the resident set stays contiguous from the end.
-        break if (l < t.config.n_layer_dense_lead || t.we1_offs[l] < 0l || tier_expert_walk_stops(t, l, "expert"))
-        var inscope ups <- resident_expert_ups(t, l)
-        let ok = gather_upload_group(t, ups, mr, kgroup, wbias, wq, ws)
-        delete ups
-        break if (!ok)   // VRAM budget hit — this and lower layers stay on CPU
-        from_l = l
-    }
-    // streamed tail: DASLLAMA_GPU_MOE_STREAM=N marks the next N layers below the resident set for
-    // prefill streaming — device-layout planes gathered into pinned host mirrors the tier DMAs per
-    // prefill. CPU planes stay (decode runs them); the walk is contiguous descending.
-    vulkan_bake_role(VkBakeRole.expert_stream)
-    var sfrom = from_l
-    moe_gpu_stream_cache_layer(t.config.n_expert, 0l)   //! the per-op rails stream whole layers: every expert of a stack resident, each with its slot
-    for (i in range64(has_experts && ebias_ok ? max(nstream, 0l) : 0l)) {
-        let l = from_l - 1l - i
-        break if (l < t.config.n_layer_dense_lead || t.we1_offs[l] < 0l || tier_expert_walk_stops(t, l, "streamed"))
-        var inscope ups <- resident_expert_ups(t, l)
-        let ok = gather_upload_group(t, ups, mr, kgroup, wbias, wq, ws, [stream = true])
-        delete ups
-        break if (!ok)   // pinned-mirror budget hit — this and lower layers stay CPU-only
-        sfrom = l
-    }
-    delete wq
-    delete ws
-    set_moe_gpu_from_layer(from_l)
-    set_moe_gpu_stream_from(sfrom)
-    if (from_l < layers || moe_gpu_cls_on_gpu(t.wcls_off)) {
-        let cls_note = moe_gpu_cls_on_gpu(t.wcls_off) ? "classifier + " : ""
-        let stream_note = sfrom < from_l ? ", [{sfrom}..{from_l}) streamed" : ""
-        to_log(LOG_INFO, "dasLLAMA: GPU MoE tier: {cls_note}expert stacks of layers [{from_l}..{layers}) resident{stream_note}, {get_time_usec(ts_gpu) / 1000} ms\n")
-        if (moe_gpu_span_ok()) {
-            select_decode_override("vulkan_moe_span")
-        }
-    }
-    if (!has_experts) {
-        dense_ffn_cpu_say(t)
-    }
+    vulkan_bake_disarm()
+    panic("dasLLAMA: the {moe_gpu_backend_name()} home was asked for and its whole-model driver does not serve this model ({empty(why) ? "the driver declined it" : why}) - the load fails; the CPU does not serve a model in a GPU home's place")
 }

@@ -283,7 +283,7 @@ def rail_seat(var rl : auto(R); role : TowerBuf; dev : uint64; bytes : int64; bi
 
 //! why a discrete home's tower seat leaves an encode on the CPU chain; the decline counters key on the value names
 enum TowerDecline {
-    knob         //! the home's tower knob is off
+    knob         //! the CPU home is asked (`with_cpu_home_`): the tower seats stand down
     quant_mode   //! the tower's planes are not the lane the driver serves
     kq_lane      //! a kq lane member whose K-quant tile class did not compile on the device - every superblock format has one
     flavor       //! the model is not the home's flavored image: each backend serves its own (`#tower-dev-block`)
@@ -292,11 +292,14 @@ enum TowerDecline {
     memory       //! a device or pinned allocation failed
 }
 
-//! a tower decline in words: `home` the home's name in its image flavor, `knob`, `device` and `memory` the home's own spelling of those reasons
+let TOWER_DECLINE_WORDS_CPU_HOME = "the CPU home is asked (with_cpu_home)"   //! the `knob` reason's words on every home
+
+//! a tower decline in words: `home` the home's name in its image flavor, `device` and `memory` the home's own spelling of
+//! those reasons
 [cold_path]
-def tower_decline_words(why : TowerDecline; home, knob, device, memory : string) : string {
+def tower_decline_words(why : TowerDecline; home, device, memory : string) : string {
     if (why == TowerDecline.knob) {
-        return knob
+        return TOWER_DECLINE_WORDS_CPU_HOME
     } elif (why == TowerDecline.quant_mode) {
         return "the tower's planes are not the lane the driver serves"
     } elif (why == TowerDecline.kq_lane) {

@@ -15,107 +15,27 @@ require daslib/algorithm
 require math
 require dasllama/dasllama_gpu_math public   // sel_lane_val: the lane floor the landing's readers share with the kernels
 
-// The device-COOPERATION seam (SPI): hook types, install/unset slots, route/mark/want/status
-// state, and the engine-facing forwarders for GPU tiers that COOPERATE with the CPU forward —
-// per-op offload (MoE FFN, attention, deltanet, qkv groups, classifier, the heat cache) and the
-// resident whole-stack driver's plumbing (rdec_*). Vulkan implements this today; Metal does NOT —
-// on Apple Silicon memory is UMA and Metal integrates as a whole-forward driver through the
-// override registries in dasllama_common (which vulkan's resident driver ALSO registers with).
-// Direction of travel between the two styles: followup_vulkan.md — vulkan grows toward Metal's
-// contract shape; this seam stays as the doesn't-fit-in-VRAM cooperative tier.
-
-// ===== MoE GPU tier (per-layer expert offload) =====
-// A GPU tier (dasllama_math_vulkan) installs FFN/attention/dn overrides + a weight-stack upload
-// hook; hooks live HERE (not dasllama_common) so the engine never names a GPU symbol directly.
-typedef MoeGpuFfnFn = function<(var goutp : float?; offs1 : int64 const?; offs3 : int64 const?; offs2 : int64 const?; nregions : int64; xqp : int8 const?; xsp : float const?; wp : float const?; invp : uint const?; n : int64; nfe : int64; nrows : int64; npos : int64; f1 : int; f3 : int; f2 : int; is_gelu : bool) : void>
+// The discrete homes' seam (SPI): hook types, install/unset slots, want/status state, and the
+// engine-facing forwarders of the resident whole-stack driver (rdec_*) and its expert stacks.
+// Hooks live HERE (not dasllama_common) so the engine never names a GPU symbol directly.
 typedef MoeGpuUploadFn = function<(wq : uint8 const?; ws : uint8 const?; woff : int64; n : int64; rows : int64; fmt : int; stream : bool) : bool>
-typedef MoeGpuClsFn = function<(var yp : float?; woff : int64; xqp : int8 const?; xsp : float const?; n : int64; d : int64; fmt : int) : void>
-typedef MoeGpuDenseFn = function<(var yp : float?; woff : int64; xqp : int8 const?; xsp : float const?; n : int64; d : int64; nrows : int64; fmt : int) : void>
 typedef MoeGpuDropFn = function<(n : int; stream : bool) : void>
-// The f16-fed twin of MoeGpuFfnFn: the window's f32 activation rows (npos x n, one per position)
+// The f16-fed expert chain: the window's f32 activation rows (npos x n, one per position)
 // in place of the gathered quant image - the tier gathers, converts and combines device-side
 typedef MoeGpuFfnXfFn = function<(var goutp : float?; offs1 : int64 const?; offs3 : int64 const?; offs2 : int64 const?; nregions : int64; xp : float const?; wp : float const?; invp : uint const?; n : int64; nfe : int64; nrows : int64; npos : int64; f1 : int; f3 : int; f2 : int; is_gelu : bool) : void>
 typedef MoeGpuFfnXfOkFn = function<(npos : int64; n : int64; f1 : int; f3 : int; f2 : int) : bool>
-//! One recurrent layer's deltanet block as ONE device chain: qkv + z GEMMs in `fq` / `fz` over one image in their class (Q8_K
-//! for a superblock format, else Q8_0), conv + silu + q/k L2-norm, the delta-rule scan, gated out-norm, out projection in `fo`.
-//! histp feeds conv history channel-major; zeros = dn_reset's fresh state.
-typedef MoeGpuDnFn = function<(var yp : float?; woq : int64; woz : int64; woo : int64; fq : int; fz : int; fo : int;
-                               xqp : int8 const?; xsp : float const?; bp : float const?; gp : float const?;
-                               convw : float const?; wnormp : float const?; ap : float const?; dtp : float const?;
-                               var stp : float?; var tailp : float?; histp : float const?;
-                               npos : int64; dim : int64; cd : int64; kd : int64; di : int64;
-                               nvh : int64; nkh : int64; ds : int64; dconv : int64; eps : float) : void>
-// The whole softmax attention block of one full-attention layer as ONE device chain per window
-// (qkv GEMMs, qk-RMSNorm, partial NEOX RoPE, flash-style causal GQA attention, out-gate, wo proj).
-// Start-of-sequence ONLY (start_pos == 0) — continuation windows fall back to the CPU path (fail-closed).
-typedef MoeGpuAttnFn = function<(var yp : float?; var kp : float?; var vp : float?;
-                                 woq : int64; wok : int64; wov : int64; woo : int64;
-                                 fq : int; fk : int; fv : int; fo : int;
-                                 xqp : int8 const?; xsp : float const?;
-                                 rmsqp : float const?; rmskp : float const?;
-                                 bqp : float const?; bkp : float const?; bvp : float const?;
-                                 cosp : float const?; sinp : float const?;
-                                 npos : int64; dim : int64; qd : int64; kv_dim : int64;
-                                 hs : int64; rot : int64; n_heads : int64;
-                                 scale : float; eps : float; gated : bool; qknorm : bool) : void>
-
-[unused_argument(goutp, offs1, offs3, offs2, nregions, xqp, xsp, wp, invp, n, nfe, nrows, npos, f1, f3, f2, is_gelu)]
-def private moe_gpu_unset_ffn(var goutp : float?; offs1 : int64 const?; offs3 : int64 const?; offs2 : int64 const?; nregions : int64; xqp : int8 const?; xsp : float const?; wp : float const?; invp : uint const?; n, nfe, nrows, npos : int64; f1, f3, f2 : int; is_gelu : bool) {
-    panic("dasLLAMA: MoE GPU FFN dispatch hit without an installed GPU tier")
-}
-
 [unused_argument(wq, ws, woff, n, rows, fmt, stream)]
 def private moe_gpu_unset_upload(wq : uint8 const?; ws : uint8 const?; woff : int64; n : int64; rows : int64; fmt : int; stream : bool) : bool =>
     false
-
-[unused_argument(yp, woff, xqp, xsp, n, d, fmt)]
-def private moe_gpu_unset_cls(var yp : float?; woff : int64; xqp : int8 const?; xsp : float const?; n, d : int64; fmt : int) {
-    panic("dasLLAMA: GPU classifier dispatch hit without an installed GPU tier")
-}
-
-[unused_argument(yp, woff, xqp, xsp, n, d, nrows, fmt)]
-def private moe_gpu_unset_dense(var yp : float?; woff : int64; xqp : int8 const?; xsp : float const?; n, d, nrows : int64; fmt : int) {
-    panic("dasLLAMA: GPU dense GEMM dispatch hit without an installed GPU tier")
-}
 
 [unused_argument(n, stream)]
 def private moe_gpu_unset_drop(n : int; stream : bool) {
     panic("dasLLAMA: GPU stack drop hit without an installed GPU tier")
 }
 
-[unused_argument(yp, woq, woz, woo, fq, fz, fo, xqp, xsp, bp, gp, convw, wnormp, ap, dtp, stp, tailp, histp, npos, dim, cd, kd, di, nvh, nkh, ds, dconv, eps)]
-def private moe_gpu_unset_dn(var yp : float?; woq, woz, woo : int64; fq, fz, fo : int;
-                             xqp : int8 const?; xsp : float const?; bp : float const?; gp : float const?;
-                             convw : float const?; wnormp : float const?; ap : float const?; dtp : float const?;
-                             var stp : float?; var tailp : float?; histp : float const?;
-                             npos, dim, cd, kd, di, nvh, nkh, ds, dconv : int64; eps : float) {
-    panic("dasLLAMA: GPU deltanet dispatch hit without an installed GPU tier")
-}
-
-[unused_argument(yp, kp, vp, woq, wok, wov, woo, fq, fk, fv, fo, xqp, xsp, rmsqp, rmskp, bqp, bkp, bvp, cosp, sinp, npos, dim, qd, kv_dim, hs, rot, n_heads, scale, eps, gated, qknorm)]
-def private moe_gpu_unset_attn(var yp : float?; var kp : float?; var vp : float?;
-                               woq, wok, wov, woo : int64; fq, fk, fv, fo : int;
-                               xqp : int8 const?; xsp : float const?;
-                               rmsqp : float const?; rmskp : float const?;
-                               bqp : float const?; bkp : float const?; bvp : float const?;
-                               cosp : float const?; sinp : float const?;
-                               npos, dim, qd, kv_dim, hs, rot, n_heads : int64;
-                               scale : float; eps : float; gated : bool; qknorm : bool) {
-    panic("dasLLAMA: GPU attention dispatch hit without an installed GPU tier")
-}
-
-var g_moe_gpu_ffn = @@moe_gpu_unset_ffn
 var g_moe_gpu_upload = @@moe_gpu_unset_upload
-var g_moe_gpu_cls = @@moe_gpu_unset_cls
-var g_moe_gpu_dense = @@moe_gpu_unset_dense
 var g_moe_gpu_drop = @@moe_gpu_unset_drop
-var g_moe_gpu_dn = @@moe_gpu_unset_dn
-var g_moe_gpu_attn = @@moe_gpu_unset_attn
 var g_moe_gpu_installed = false
-var g_moe_gpu_cls_route = true         // runtime routing gate over the resident classifier (--cls-ab lever)
-var g_moe_gpu_dense_route = true       // runtime routing gate over the marks (in-process A/B lever)
-var g_moe_gpu_dn_route = true          // runtime routing gate over the deltanet marks (--dn-ab lever)
-var g_moe_gpu_attn_route = true        // runtime routing gate over the attention marks (--attn-ab lever)
 
 // ===== the resident whole-stack decode driver hooks =====
 // The tier registers these; common reaches the driver through them, so the engine never names a GPU
@@ -223,9 +143,8 @@ typedef RdecSetClsFn = function<(cls_block : int64; cls_fmt : int; cap : float; 
 //! `pick_only`: land the row's argmax id alone (the answer) and leave `logits` unwritten; false lands the logits and answers -1;
 //! `token` >= 0: the row's token id, which a driver that holds the token table gathers on the device (`x` then unread); -1 = `x` is the row
 typedef RdecTokenFn = function<(x : array<float>; cossin : array<float>; ple_row : array<float>; token : int64; pos : int64; cnt : int64; pick_only : bool; var logits : array<float>) : int64>
-//! `ple_raw`: the rows are the gather half alone (sqrt(ple)-scaled table rows) and the driver finishes the pre-step on device; false = the finished side input;
-//! `experts` the host's routed sums of a plain MoE's host layers, asked at each one's cut of the window (unreached on a model without them)
-typedef RdecPrefillFn = function<(x_batch : array<float>; cos_batch : array<float>; ple_rows : array<float>; ple_raw : bool; npos : int64; pos0 : int64; var logits : array<float>; experts : RdecHostExpertsRowsFn) : void>
+//! `ple_rows` the finished side input; `experts` the host's routed sums of a plain MoE's host layers, asked at each one's cut of the window (unreached on a model without them)
+typedef RdecPrefillFn = function<(x_batch : array<float>; cos_batch : array<float>; ple_rows : array<float>; npos : int64; pos0 : int64; var logits : array<float>; experts : RdecHostExpertsRowsFn) : void>
 //! layer `l`'s K/V rows [row0, row0 + nrows) of the selected region, `l == n_layers` the NextN head: `kp` / `vp` the host cache from
 //! row 0 - the sync takes the rows up from it, the read brings them back into it
 typedef RdecKvSyncFn = function<(l : int64; row0 : int64; nrows : int64; kp : uint8 const?; vp : uint8 const?) : void>
@@ -255,8 +174,8 @@ def private rdec_unset_set_cls(cls_block : int64; cls_fmt : int; cap : float; su
 def private rdec_unset_token(x : array<float>; cossin : array<float>; ple_row : array<float>; token, pos, cnt : int64; pick_only : bool; var logits : array<float>) : int64 {
     panic("dasLLAMA: resident decode token hit without an installed GPU driver")
 }
-[unused_argument(x_batch, cos_batch, ple_rows, ple_raw, npos, pos0, logits, experts)]
-def private rdec_unset_prefill(x_batch : array<float>; cos_batch : array<float>; ple_rows : array<float>; ple_raw : bool; npos : int64; pos0 : int64; var logits : array<float>; experts : RdecHostExpertsRowsFn) {
+[unused_argument(x_batch, cos_batch, ple_rows, npos, pos0, logits, experts)]
+def private rdec_unset_prefill(x_batch : array<float>; cos_batch : array<float>; ple_rows : array<float>; npos : int64; pos0 : int64; var logits : array<float>; experts : RdecHostExpertsRowsFn) {
     panic("dasLLAMA: resident prefill hit without an installed GPU driver")
 }
 [unused_argument(l, row0, nrows, kp, vp)]
@@ -594,7 +513,7 @@ def public install_moe_gpu_resident_hot_dma(dma : RdecHotDmaFn; flush : RdecHotD
 
 var private g_moe_gpu_streams = false   //! the tier streams expert stacks through pinned mirrors (`moe_gpu_upload_stack` under `stream`): the Vulkan tier's word
 
-//! Install the tier's word that it streams expert stacks (the per-op tier's pinned mirrors): the resident driver's prompt stream arm reads it
+//! Install the tier's word that it streams expert stacks through pinned mirrors: the resident driver's prompt stream arm reads it
 def public set_moe_gpu_streams(on : bool) {
     g_moe_gpu_streams = on
 }
@@ -605,25 +524,6 @@ def public rdec_hot_dma(l, slot, e, woff1 : int64; f1 : int) : bool => invoke(g_
 
 def public rdec_hot_dma_flush(l : int64) => invoke(g_rdec_hot_dma_flush, l)
 def public rdec_hot_submit_rows(l, nrows : int64; slots : int64 const?; w : float const?) { invoke(g_rdec_hot_submit_rows, l, nrows, slots, w) }
-
-var private g_gpu_resident_route = true
-
-//! The in-process twin of DASLLAMA_GPU_RESIDENT: a test pins the whole-model driver off before a
-//! load to hold the per-op rails' claims on a model the driver would take.
-def public set_gpu_resident_route(on : bool) {
-    g_gpu_resident_route = on
-}
-
-//! whether a discrete-home cold load mints its lane without the planar families - the lane's identity folds the answer, so a flip
-//! re-bakes the lane: the lever (`set_vulkan_trim`), else `DASLLAMA_TRIM`
-[lever]
-def public vulkan_trim() : bool => g_env_vulkan.trim
-
-//! The in-process lever's own value (`set_gpu_resident_route`), apart from the knob: a fixture restores what it found.
-def public gpu_resident_route_lever() : bool => g_gpu_resident_route
-
-//! The whole-model driver is wanted on this load: the knob and the in-process lever both on.
-def public gpu_want_resident : bool => g_env_gpu.gpu_resident && g_gpu_resident_route
 
 var private g_cuda_want_warned = false
 var private g_gpu_home = ""   //! the discrete home whose entry fills the tier's seats ("vulkan" | "cuda"); "" until first read
@@ -814,19 +714,6 @@ typedef RdecPrefillIdsFn = function<(tokens : array<int64>; emb_scale : float; c
 //! the token table placed in the arena at `emb_block` in format `fmt` (q8 or a superblock format), its rows taking `escale`: the
 //! ids prefill and the one-row token command then gather the rows on the device; false = the device has no gather for `fmt`
 typedef RdecSetEmbFn = function<(emb_block : int64; fmt : int; escale : float) : bool>
-//! an F32/F16/BF16 table's exact fp32 rows (`Model.emb_f32_exact`) uploaded whole as the gather's f32 plane, its rows taking `escale`
-typedef RdecUploadEmbF32Fn = function<(fblob : array<float>; off : int64; vocab : int64; dim : int64; escale : float) : bool>
-
-//! The f32 token table rides the residency plan's headroom only up to this size; past it the CPU embed serves.
-let public RDEC_EMB_F32_CAP = 512l * 1024l * 1024l
-
-//! The device bytes the f32 gather would upload for a (vocab x dim) table - 0 past its cap.
-[arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#resident-plan")]
-def public rdec_emb_f32_bytes(vocab, dim : int64) : int64 {
-    let bytes = vocab * dim * 4l
-    return bytes > RDEC_EMB_F32_CAP ? 0l : bytes
-}
-
 //! Rows of read slack past a cm2 region's last row: the m column loads a partial column unclamped, so
 //! every plane a tile reads (the residency plan's scratch, the prefill's gathered rows, a probe's) carries them.
 let public TILE_READ_SLACK = 128l
@@ -837,19 +724,15 @@ def private rdec_unset_prefill_ids(tokens : array<int64>; emb_scale : float; cos
 }
 [unused_argument(emb_block, fmt, escale)]
 def private rdec_unset_set_emb(emb_block : int64; fmt : int; escale : float) : bool => false
-[unused_argument(fblob, off, vocab, dim, escale)]
-def private rdec_unset_upload_emb_f32(fblob : array<float>; off, vocab, dim : int64; escale : float) : bool => false
 
 var g_rdec_prefill_ids = @@rdec_unset_prefill_ids
 var g_rdec_set_emb = @@rdec_unset_set_emb
-var g_rdec_upload_emb_f32 = @@rdec_unset_upload_emb_f32
 var g_rdec_prefill_ids_installed = false
 
 [arch(at="../ARCHITECTURE_GPU.md#gpu-backends")]
-def public install_rdec_prefill_ids(prefill_ids : RdecPrefillIdsFn; set_emb : RdecSetEmbFn; upload_emb_f32 : RdecUploadEmbF32Fn) {
+def public install_rdec_prefill_ids(prefill_ids : RdecPrefillIdsFn; set_emb : RdecSetEmbFn) {
     g_rdec_prefill_ids = prefill_ids
     g_rdec_set_emb = set_emb
-    g_rdec_upload_emb_f32 = upload_emb_f32
     g_rdec_prefill_ids_installed = true
 }
 
@@ -858,6 +741,27 @@ def public rdec_prefill_ids_installed() : bool => g_rdec_prefill_ids_installed
 [arch(at="../ARCHITECTURE_GPU.md#gpu-backends")]
 def public rdec_prefill_ids(tokens : array<int64>; emb_scale : float; cos_batch : array<float>; npos : int64; pos0 : int64; var logits : array<float>; experts : RdecHostExpertsRowsFn) {
     invoke(g_rdec_prefill_ids, tokens, emb_scale, cos_batch, npos, pos0, logits, experts)
+}
+
+//! the prefill over the host's rows `x_batch` whose per-layer-embedding side rows the device gathers off the per-layer table at
+//! `side_ids` and finishes under the projection (a media span: its rows embedded on the host, its side rows the pad id's)
+typedef RdecPrefillSideIdsFn = function<(x_batch : array<float>; side_ids : array<int64>; cos_batch : array<float>; npos : int64; pos0 : int64; var logits : array<float>; experts : RdecHostExpertsRowsFn) : void>
+[unused_argument(x_batch, side_ids, cos_batch, npos, pos0, logits, experts)]
+def private rdec_unset_prefill_side_ids(x_batch : array<float>; side_ids : array<int64>; cos_batch : array<float>; npos : int64; pos0 : int64; var logits : array<float>; experts : RdecHostExpertsRowsFn) {
+    panic("dasLLAMA: the side-ids resident prefill hit on a home that installs none")
+}
+var g_rdec_prefill_side_ids = @@rdec_unset_prefill_side_ids
+var g_rdec_prefill_side_ids_installed = false
+
+[arch(at="../ARCHITECTURE_GPU.md#gpu-backends")]
+def public install_rdec_prefill_side_ids(prefill : RdecPrefillSideIdsFn) {
+    g_rdec_prefill_side_ids = prefill
+    g_rdec_prefill_side_ids_installed = true
+}
+
+def public rdec_prefill_side_ids_installed() : bool => g_rdec_prefill_side_ids_installed
+def public rdec_prefill_side_ids(x_batch : array<float>; side_ids : array<int64>; cos_batch : array<float>; npos : int64; pos0 : int64; var logits : array<float>; experts : RdecHostExpertsRowsFn) {
+    invoke(g_rdec_prefill_side_ids, x_batch, side_ids, cos_batch, npos, pos0, logits, experts)
 }
 //! One segment of a segmented resident prefill: `npos` rows at `row0` of the call's rows are one session's chunk from
 //! absolute position `pos0`, its K/V into mirror `region`
@@ -1028,8 +932,6 @@ def public rdec_prefill_segs(x_batch : array<float>; tokens : array<int64>; use_
 
 [arch(at="../ARCHITECTURE_GPU.md#gpu-backends")]
 def public rdec_set_emb(emb_block : int64; fmt : int; escale : float) : bool => invoke(g_rdec_set_emb, emb_block, fmt, escale)
-[arch(at="../ARCHITECTURE_GPU.md#gpu-backends")]
-def public rdec_upload_emb_f32(fblob : array<float>; off, vocab, dim : int64; escale : float) : bool => invoke(g_rdec_upload_emb_f32, fblob, off, vocab, dim, escale)
 
 //! the speculative carry's landing on a driver prepared with `carry`: row `row` of the post-final-norm rows the last token
 //! step landed (the prefill's last row at row 0), `dim` floats into `dst`
@@ -1117,14 +1019,14 @@ def public rdec_land_carry(row : int64; var dst : array<float>) { invoke(g_rdec_
 //! the NextN draft head's arm, after the classifier: its eh_proj plane `beh` in format `feh`, its attention quad and FFN triple
 //! at layer index n_layers; false = a class rail declined and the head stays off the device
 typedef RdecSetHeadFn = function<(beh : int64; feh : int; bq : int64; bk : int64; bv : int64; bo : int64; b1 : int64; b3 : int64; b2 : int64; fq : int; fk : int; fv : int; fo : int; f1 : int; f3 : int; f2 : int; g : RdecLayerGeom) : bool>
-//! one NextN draft at head row `row` of the selected region: the host head rows [hyd0, row) at `kp` / `vp` (from row 0) come up, then the token -
+//! one NextN draft at head row `row` of the selected region, whose head rows below `row` the device holds: the token -
 //! its id `token`, gathered on the device, or at -1 `x`, its unscaled row - and the carry `h` run the head; `rdec_land_carry`'s row 0 takes its hidden,
 //! `logits` its logits unless `pick_only`, row `row`'s K/V stays on the device (`rdec_kv_read` at layer n_layers on a pass). The argmax id, -1 with no head
-typedef RdecDraftFn = function<(x : array<float>; token : int64; h : array<float>; cossin : array<float>; row : int64; hyd0 : int64; var kp : uint8?; var vp : uint8?; pick_only : bool; var logits : array<float>; experts : RdecHostExpertsFn) : int64>
+typedef RdecDraftFn = function<(x : array<float>; token : int64; h : array<float>; cossin : array<float>; row : int64; pick_only : bool; var logits : array<float>; experts : RdecHostExpertsFn) : int64>
 [unused_argument(beh, feh, bq, bk, bv, bo, b1, b3, b2, fq, fk, fv, fo, f1, f3, f2, g)]
 def private rdec_unset_set_head(beh : int64; feh : int; bq, bk, bv, bo, b1, b3, b2 : int64; fq, fk, fv, fo, f1, f3, f2 : int; g : RdecLayerGeom) : bool => false
-[unused_argument(x, token, h, cossin, row, hyd0, kp, vp, pick_only, logits, experts)]
-def private rdec_unset_draft(x : array<float>; token : int64; h : array<float>; cossin : array<float>; row, hyd0 : int64; var kp : uint8?; var vp : uint8?; pick_only : bool; var logits : array<float>; experts : RdecHostExpertsFn) : int64 => -1l
+[unused_argument(x, token, h, cossin, row, pick_only, logits, experts)]
+def private rdec_unset_draft(x : array<float>; token : int64; h : array<float>; cossin : array<float>; row : int64; pick_only : bool; var logits : array<float>; experts : RdecHostExpertsFn) : int64 => -1l
 var g_rdec_set_head = @@rdec_unset_set_head
 var g_rdec_draft = @@rdec_unset_draft
 var g_rdec_draft_installed = false
@@ -1142,7 +1044,7 @@ def public unset_rdec_draft() : RdecDraftFn {
     let seat = g_rdec_draft
     g_rdec_draft = @@rdec_unset_draft
     g_rdec_draft_installed = false
-    to_log(LOG_INFO, "dasLLAMA: the resident NextN draft seat is unset (unset_rdec_draft) - the CPU draft serves until reinstall_rdec_draft\n")
+    to_log(LOG_INFO, "dasLLAMA: the resident NextN draft seat is unset (unset_rdec_draft) - a load fails naming the head off the device until reinstall_rdec_draft\n")
     return seat
 }
 
@@ -1155,8 +1057,8 @@ def public rdec_draft_installed() : bool => g_rdec_draft_installed
 def public rdec_set_head(beh : int64; feh : int; bq, bk, bv, bo, b1, b3, b2 : int64; fq, fk, fv, fo, f1, f3, f2 : int; g : RdecLayerGeom) : bool
     => invoke(g_rdec_set_head, beh, feh, bq, bk, bv, bo, b1, b3, b2, fq, fk, fv, fo, f1, f3, f2, g)
 //! `experts` sums a routed head's experts on the host between the draft's segments (the hyper-connection chain); a dense head never calls it
-def public rdec_draft(x : array<float>; token : int64; h : array<float>; cossin : array<float>; row, hyd0 : int64; var kp : uint8?; var vp : uint8?; pick_only : bool; var logits : array<float>; experts : RdecHostExpertsFn) : int64
-    => invoke(g_rdec_draft, x, token, h, cossin, row, hyd0, kp, vp, pick_only, logits, experts)
+def public rdec_draft(x : array<float>; token : int64; h : array<float>; cossin : array<float>; row : int64; pick_only : bool; var logits : array<float>; experts : RdecHostExpertsFn) : int64
+    => invoke(g_rdec_draft, x, token, h, cossin, row, pick_only, logits, experts)
 
 //! the same-slab verify of `n` rows at `pos` in the selected region: `x` / `cossin` the rows and rope rows, `hemb` / `hcos` the head's unscaled embeds and rope
 //! rows a position below (`ids`, where the driver gathers the rows: `x` / `hemb` unread), `h0` the pre-draft carry; picks and hidden land in `picks` / `hid`,
@@ -1182,6 +1084,18 @@ def public install_rdec_verify(verify : RdecVerifyFn; rows : function<() : int64
 }
 
 def public rdec_verify_installed() : bool => g_rdec_verify_installed
+
+var g_rdec_verify_why = @@rdec_no_verify_why
+
+def private rdec_no_verify_why() : string => "the {moe_gpu_backend_name()} home installed no same-slab verify"
+
+//! Install the home's answer to why its verify steps fewer than 2 rows of a round ("" where it steps them)
+def public install_rdec_verify_why(why : function<() : string>) {
+    g_rdec_verify_why = why
+}
+
+//! why the armed home's verify steps fewer than 2 rows of a round: what a refused drafter attach or speculative round names
+def public rdec_verify_why() : string => invoke(g_rdec_verify_why)
 
 //! the same-slab verify's plain form: the driver steps the rows with no head row - a block drafter's round, whose drafts are not
 //! the head's - when the verify is handed no head rope rows (`RdecVerifyFn`'s `hcos` empty)
@@ -1549,9 +1463,9 @@ def public rdec_hidden_rows(var dst : array<float>; src_row, dst_off, nrows : in
 typedef RdecSetPleFn = function<(ple : int64; gate_f32 : array<float>; proj_f32 : array<float>) : bool>
 //! a block of -1 names the kind's f32 rows (`RdecSetPleFn`), else the plane in its format slot (`fgate` / `fproj`)
 typedef RdecSetPleLayerFn = function<(l : int64; bgate : int64; bproj : int64; fgate : int; fproj : int) : void>
-//! the pre-step's projection on device: the per-layer model projection [layers*ple x dim] in the file's own rows - `w16` its bf16
-//! halves, or `w32` its f32 rows - and `pnorm` its [ple] norm row; false = the driver keeps the CPU pre-step
-typedef RdecSetPleProjFn = function<(w16 : array<uint16>; w32 : array<float>; pnorm : array<float>; all : int64) : bool>
+//! the pre-step's projection on device: the per-layer model projection [layers*ple x dim] as the image stores it - `w16` the
+//! discrete home's f16 rows (`ple16blob`), uploaded as they sit - and `pnorm` its [ple] norm row; false = it did not seat
+typedef RdecSetPleProjFn = function<(w16 : array<uint16>; pnorm : array<float>; all : int64) : bool>
 //! the per-layer-embedding token table placed in the arena (`blk`, a plane [vocab x layers*ple] in format slot `fmt`, the table's
 //! own tag): the window chain gathers its side rows on device off the token ids
 typedef RdecSetPleTableFn = function<(blk : int64; fmt : int) : bool>
@@ -1561,8 +1475,8 @@ def private rdec_unset_set_ple(ple : int64; gate_f32 : array<float>; proj_f32 : 
 def private rdec_unset_set_ple_layer(l, bgate, bproj : int64; fgate, fproj : int) {
     panic("dasLLAMA: resident per-layer-embedding layer planes hit without an installed GPU driver - require dasllama/dasllama_math_vulkan (the Vulkan tier installs it)")
 }
-[unused_argument(w16, w32, pnorm, all)]
-def private rdec_unset_set_ple_proj(w16 : array<uint16>; w32 : array<float>; pnorm : array<float>; all : int64) : bool => false
+[unused_argument(w16, pnorm, all)]
+def private rdec_unset_set_ple_proj(w16 : array<uint16>; pnorm : array<float>; all : int64) : bool => false
 [unused_argument(blk, fmt)]
 def private rdec_unset_set_ple_table(blk : int64; fmt : int) : bool => false
 
@@ -1588,9 +1502,9 @@ def public rdec_set_ple_table(blk : int64; fmt : int) : bool => invoke(g_rdec_se
 def public rdec_ple_installed() : bool => g_rdec_ple_installed
 def public rdec_set_ple(ple : int64; gate_f32 : array<float>; proj_f32 : array<float>) : bool => invoke(g_rdec_set_ple, ple, gate_f32, proj_f32)
 def public rdec_set_ple_layer(l, bgate, bproj : int64; fgate, fproj : int) { invoke(g_rdec_set_ple_layer, l, bgate, bproj, fgate, fproj) }
-//! true once the driver took the pre-step's projection: the prefill then wants the gather half alone (`ple_raw`)
-def public rdec_set_ple_proj(w16 : array<uint16>; w32 : array<float>; pnorm : array<float>; all : int64) : bool {
-    g_rdec_ple_proj_on = invoke(g_rdec_set_ple_proj, w16, w32, pnorm, all)
+//! true once the driver took the pre-step's projection: the token commands then want the gather half alone (`ple_raw`)
+def public rdec_set_ple_proj(w16 : array<uint16>; pnorm : array<float>; all : int64) : bool {
+    g_rdec_ple_proj_on = invoke(g_rdec_set_ple_proj, w16, pnorm, all)
     return g_rdec_ple_proj_on
 }
 def public rdec_ple_proj_on() : bool => g_rdec_ple_proj_on
@@ -1604,138 +1518,21 @@ def public rdec_upload_norms(norms : array<float>; obias : bool) { invoke(g_rdec
 def public rdec_set_layer(l, mir_idx, bq, bk, bv, bo, b1, b3, b2 : int64; fq, fk, fv, fo, f1, f3, f2 : int; g : RdecLayerGeom) { invoke(g_rdec_set_layer, l, mir_idx, bq, bk, bv, bo, b1, b3, b2, fq, fk, fv, fo, f1, f3, f2, g) }
 def public rdec_set_cls(cls_block : int64; cls_fmt : int; cap : float; supp : array<int64>) { invoke(g_rdec_set_cls, cls_block, cls_fmt, cap, supp) }
 def public rdec_token(x : array<float>; cossin : array<float>; ple_row : array<float>; token, pos, cnt : int64; pick_only : bool; var logits : array<float>) : int64 => invoke(g_rdec_token, x, cossin, ple_row, token, pos, cnt, pick_only, logits)
-def public rdec_prefill(x_batch : array<float>; cos_batch : array<float>; ple_rows : array<float>; ple_raw : bool; npos : int64; pos0 : int64; var logits : array<float>; experts : RdecHostExpertsRowsFn) {
-    invoke(g_rdec_prefill, x_batch, cos_batch, ple_rows, ple_raw, npos, pos0, logits, experts)
+def public rdec_prefill(x_batch : array<float>; cos_batch : array<float>; ple_rows : array<float>; npos : int64; pos0 : int64; var logits : array<float>; experts : RdecHostExpertsRowsFn) {
+    invoke(g_rdec_prefill, x_batch, cos_batch, ple_rows, npos, pos0, logits, experts)
 }
 def public rdec_kv_sync(l, row0, nrows : int64; kp : uint8 const?; vp : uint8 const?) { invoke(g_rdec_kv_sync, l, row0, nrows, kp, vp) }
 def public rdec_kv_read(l, row0, nrows : int64; var kp : uint8?; var vp : uint8?) { invoke(g_rdec_kv_read, l, row0, nrows, kp, vp) }
 
 //! Install the GPU MoE tier (a GPU backend calls this at [init] when its device probe passes).
-def public install_moe_gpu_tier(ffn : MoeGpuFfnFn; upload : MoeGpuUploadFn; cls : MoeGpuClsFn; dense : MoeGpuDenseFn; drop : MoeGpuDropFn; dn : MoeGpuDnFn; attn : MoeGpuAttnFn) {
-    g_moe_gpu_ffn = ffn
+def public install_moe_gpu_tier(upload : MoeGpuUploadFn; drop : MoeGpuDropFn) {
     g_moe_gpu_upload = upload
-    g_moe_gpu_cls = cls
-    g_moe_gpu_dense = dense
     g_moe_gpu_drop = drop
-    g_moe_gpu_dn = dn
-    g_moe_gpu_attn = attn
     g_moe_gpu_installed = true
 }
 
-def public set_moe_gpu_layer_count(k : int64) {
-    g_installed_marks.layer_count = k
-}
-
-def public moe_gpu_layer_count : int64 => g_moe_gpu_installed ? g_installed_marks.layer_count : 0l
-
-//! Loader contract: called once per load after the resident set is known (layers - K .. layers).
-def public set_moe_gpu_from_layer(from_layer : int64) {
-    g_installed_marks.from_layer = from_layer
-}
-
-def public moe_gpu_layer_on_gpu(l : int64) : bool {
-    // upper bound is load-bearing: the MTP draft block sits at index n_layers, above every uploaded
-    // range, so an unbounded `l >= from_layer` dispatches against a region never uploaded.
-    // total 0 = loader never reported it; keep the old unbounded answer
-    return (g_moe_gpu_installed && l >= g_installed_marks.from_layer
-        && (g_installed_marks.total_layers <= 0l || l < g_installed_marks.total_layers))
-}
-
-//! Loader contract: first streamed layer (streamed range = [from, the resident set); reset per
-//! load). Streamed layers keep their CPU planes — only PREFILL batches dispatch on the GPU,
-//! the expert stacks DMA-streamed from pinned host mirrors; decode stays on the CPU.
-def public set_moe_gpu_stream_from(from_layer : int64) {
-    g_installed_marks.stream_from = from_layer
-}
-
-def public moe_gpu_layer_streamed(l : int64) : bool =>
-    g_moe_gpu_installed && l >= g_installed_marks.stream_from && l < g_installed_marks.from_layer
-
-//! Loader contract: the resident classifier plane's element offset (-1 = none; reset per load).
-def public set_moe_gpu_cls_off(woff : int64) {
-    g_installed_marks.cls_off = woff
-}
-
-def public moe_gpu_cls_on_gpu(woff : int64) : bool =>
-    g_moe_gpu_installed && g_moe_gpu_cls_route && woff == g_installed_marks.cls_off
-
-//! Runtime routing gate over the resident classifier plane (the --cls-ab in-process lever).
-//! Route flip only — the upload and its VRAM residency stay, matching the other tier gates.
-def public set_moe_gpu_cls_route(on : bool) {
-    g_moe_gpu_cls_route = on
-}
-
-//! Loader contract: mark one dense (attention-side) plane resident on the tier. Keyed by
-//! (fmt, element offset) — the same identity the tier resolves stacks by, so the batch GEMM
-//! funnels route any marked weight without knowing layers or arches. Reset per load.
-def public set_moe_gpu_dense_off(fmt : int; woff : int64) {
-    g_installed_marks.dense_offs |> insert(woff * 8l + int64(fmt))
-}
-
-def public moe_gpu_dense_on_gpu(fmt : int; woff : int64) : bool =>
-    g_moe_gpu_installed && g_moe_gpu_dense_route && key_exists(g_installed_marks.dense_offs, woff * 8l + int64(fmt))
-
-var private g_dense_ffn_rows = 0l   //! the dense FFN rows the per-op FFN rail ran on the device, process-wide
-
-//! the dense FFN rows the per-op FFN rail ran on the device so far (a layer's row a step)
-def public moe_gpu_dense_ffn_rows() : int64 => g_dense_ffn_rows
-
-//! count `rows` dense FFN rows the per-op FFN rail ran as three dense GEMMs (a gate and up of two activation forms)
-def public moe_gpu_dense_ffn_note(rows : int64) {
-    g_dense_ffn_rows += rows
-}
-
-//! a dense FFN's gate, up and down planes all sit on the dense rail: its decode row runs on the device (`matmul_gpu_dense_ffn`)
-[arch(at="../ARCHITECTURE_GPU_VULKAN_PEROP.md#perop-dense-ffn")]
-def public moe_gpu_dense_ffn_on_gpu(f1, f3, f2 : int; w1, w3, w2 : int64) : bool =>
-    moe_gpu_dense_on_gpu(f1, w1) && moe_gpu_dense_on_gpu(f3, w3) && moe_gpu_dense_on_gpu(f2, w2)
-
-[arch(at="../ARCHITECTURE_GPU_VULKAN_PEROP.md#perop-dense-ffn")]
-def public matmul_gpu_dense_ffn(var y : array<float>; w1, w3, w2 : int64; xq : array<int8>; xs : array<float>; n, nfe : int64; f1, f3, f2 : int; is_gelu : bool) {
-    g_dense_ffn_rows++
-    let o1 = fixed_array(w1, 0l, 1l)
-    let o3 = fixed_array(w3, 0l, 1l)
-    let o2 = fixed_array(w2, 0l, 1l)
-    unsafe {
-        invoke(g_moe_gpu_ffn, addr(y[0]), addr(o1[0]), addr(o3[0]), addr(o2[0]), 1l,
-            addr<int8 const?>(xq[0]), addr<float const?>(xs[0]), null, null, n, nfe, 1l, 0l, f1, f3, f2, is_gelu)
-    }
-}
-
-//! Runtime routing gate over the dense marks: uploads stay resident, only the funnels' routing
-//! flips. The in-process A/B lever — both arms share one process, one residency, one budget
-//! knee, so the measured delta is the dense rail alone (cross-run pp drift measured ±12).
-def public set_moe_gpu_dense_route(on : bool) {
-    g_moe_gpu_dense_route = on
-}
-
-//! Loader contract: mark one recurrent layer's deltanet triple resident on the tier (reset per
-//! load). woq = the qkv plane's element offset — the decode-step state hooks key tier state by it.
-def public set_moe_gpu_dn_layer(l : int64; woq : int64) {
-    g_installed_marks.dn_layers |> insert(l, woq)
-}
-
-//! The marked layer's qkv plane offset (-1 when the layer carries no resident triple).
-def public moe_gpu_dn_layer_key(l : int64) : int64 => g_installed_marks.dn_layers?[l] ?? -1l
-
-def public reset_moe_gpu_dn_layers {
-    g_installed_marks.dn_layers |> clear()
-}
-
-def public moe_gpu_dn_on_gpu(l : int64) : bool =>
-    g_moe_gpu_installed && g_moe_gpu_dn_route && key_exists(g_installed_marks.dn_layers, l)
-
-//! Runtime routing gate over the deltanet marks (the --dn-ab in-process lever; uploads stay).
-def public set_moe_gpu_dn_route(on : bool) {
-    g_moe_gpu_dn_route = on
-}
-
-//! The deltanet chain's routing gate.
-def public moe_gpu_dn_route() : bool => g_moe_gpu_dn_route
-
-// ===== deltanet DECODE step =====
-// Same MoeGpuDnFn hook at npos == 1, same dn marks/uploads; separate routing gate (--dnd-ab).
-// State lives device-side across steps — flush/invalidate seams guard every CPU state consumer.
+// ===== deltanet state residency =====
+// A recurrent layer's state lives device-side across steps; the flush/invalidate seams guard every CPU state consumer.
 
 typedef MoeGpuDnFlushFn = function<(l : int64; var stp : float?; var histp : float?) : void>
 typedef MoeGpuDnInvalidateFn = function<() : void>
@@ -1747,7 +1544,6 @@ def private moe_gpu_noop_dn_invalidate() {}
 [unused_argument(state_lo, state_hi)]
 def private moe_gpu_noop_dn_release(state_lo : uint64; state_hi : uint64) {}
 
-var g_moe_gpu_dnd_route = true
 var g_moe_gpu_dn_flush = @@moe_gpu_noop_dn_flush
 var g_moe_gpu_dn_invalidate = @@moe_gpu_noop_dn_invalidate
 var g_moe_gpu_dn_release = @@moe_gpu_noop_dn_release
@@ -1783,17 +1579,6 @@ def public set_gpu_kv_room_hook(f : GpuKvRoomFn) {
 }
 
 def public gpu_kv_room_hook() : GpuKvRoomFn => g_gpu_kv_room
-
-def public moe_gpu_dnd_on_gpu(l : int64) : bool =>
-    g_moe_gpu_installed && g_moe_gpu_dnd_route && key_exists(g_installed_marks.dn_layers, l)
-
-//! Runtime routing gate over the deltanet DECODE step (the --dnd-ab in-process lever).
-def public set_moe_gpu_dnd_route(on : bool) {
-    g_moe_gpu_dnd_route = on
-}
-
-//! The deltanet decode step's routing gate.
-def public moe_gpu_dnd_route() : bool => g_moe_gpu_dnd_route
 
 //! a recurrent layer's device state slot as a session's: the ring image the row reads (`parity`), `valid` where the slot holds a
 //! session's state, `dirty` where the device advanced past the host copy, and the owner's host state and history addresses the
@@ -1856,81 +1641,11 @@ def public moe_gpu_dn_release(state_lo : uint64; state_hi : uint64) {
     invoke(g_moe_gpu_dn_release, state_lo, state_hi)
 }
 
-//! Loader contract: mark one full-attention layer's q/k/v/o plane quad resident on the tier —
-//! the prefill attention block then runs as one device chain. Reset per load.
-def public set_moe_gpu_attn_layer(l : int64) {
-    g_installed_marks.attn_layers |> insert(l)
-}
-
-def public moe_gpu_attn_on_gpu(l : int64) : bool =>
-    g_moe_gpu_installed && g_moe_gpu_attn_route && key_exists(g_installed_marks.attn_layers, l)
-
-//! Runtime routing gate over the attention marks (the --attn-ab in-process lever; uploads stay).
-def public set_moe_gpu_attn_route(on : bool) {
-    g_moe_gpu_attn_route = on
-}
-
-// ===== heat-pinned expert cache (decode split-FFN) =====
-// The engine partitions each decode token's top-k against the tier's per-layer slot cache: hits
-// dispatch the GPU FFN chain ASYNC (begin/join around the concurrent CPU miss work). Engine owns heat policy (counters, re-pin advise); tier owns slots, uploads, the offset space.
-
-typedef MoeGpuHeatQueryFn = function<(l : int64; idx : int64 const?; k : int64;
-                                      var hit : int8?; var o1 : int64?; var o3 : int64?; var o2 : int64?) : int64>
-typedef MoeGpuHeatAdviseFn = function<(l : int64; b1 : int64; b3 : int64; b2 : int64; f1 : int; f3 : int; f2 : int;
-                                       n : int64; nfe : int64; ids : int64 const?; nids : int64) : void>
-typedef MoeGpuFfnBeginFn = function<(offs1 : int64 const?; offs3 : int64 const?; offs2 : int64 const?; nregions : int64;
-                                     xqp : int8 const?; xsp : float const?; n : int64; nfe : int64; nrows : int64;
-                                     f1 : int; f3 : int; f2 : int; is_gelu : bool) : void>
-typedef MoeGpuFfnJoinFn = function<(var goutp : float?) : void>
-
-[unused_argument(l, idx, k, hit, o1, o3, o2)]
-def private moe_gpu_unset_heat_query(l : int64; idx : int64 const?; k : int64;
-                                     var hit : int8?; var o1 : int64?; var o3 : int64?; var o2 : int64?) : int64 =>
-                                         0l
-
-[unused_argument(l, b1, b3, b2, f1, f3, f2, n, nfe, ids, nids)]
-def private moe_gpu_unset_heat_advise(l : int64; b1, b3, b2 : int64; f1, f3, f2 : int;
-                                      n, nfe : int64; ids : int64 const?; nids : int64) {}
-
-[unused_argument(offs1, offs3, offs2, nregions, xqp, xsp, n, nfe, nrows, f1, f3, f2, is_gelu)]
-def private moe_gpu_unset_ffn_begin(offs1 : int64 const?; offs3 : int64 const?; offs2 : int64 const?; nregions : int64;
-                                    xqp : int8 const?; xsp : float const?; n, nfe, nrows : int64;
-                                    f1, f3, f2 : int; is_gelu : bool) {
-    panic("dasLLAMA: async GPU FFN begin hit without an installed GPU tier")
-}
-
-[unused_argument(goutp)]
-def private moe_gpu_unset_ffn_join(var goutp : float?) {
-    panic("dasLLAMA: async GPU FFN join hit without an installed GPU tier")
-}
-
-var g_moe_gpu_heat_query = @@moe_gpu_unset_heat_query
-var g_moe_gpu_heat_advise = @@moe_gpu_unset_heat_advise
-var g_moe_gpu_ffn_begin = @@moe_gpu_unset_ffn_begin
-var g_moe_gpu_ffn_join = @@moe_gpu_unset_ffn_join
-var g_moe_gpu_heat_installed = false
-var g_moe_gpu_heat_route = true
-
-//! Tier registration of the heat-cache surface (beside install_moe_gpu_tier).
-def public set_moe_gpu_heat_hooks(query : MoeGpuHeatQueryFn; advise : MoeGpuHeatAdviseFn;
-                                  begin : MoeGpuFfnBeginFn; join : MoeGpuFfnJoinFn) {
-    g_moe_gpu_heat_query = query
-    g_moe_gpu_heat_advise = advise
-    g_moe_gpu_ffn_begin = begin
-    g_moe_gpu_ffn_join = join
-    g_moe_gpu_heat_installed = true
-}
-
-def public moe_gpu_heat_on : bool => g_moe_gpu_heat_installed && g_moe_gpu_heat_route
-
-//! The form the next routed expert-chain calls take past the plain SwiGLU / GeGLU: gpt-oss's clamped swiglu, and each expert's
-//! gate and up bias rows joining before the activation; a region's expert is `(offs1[3r] - e_base) / e_stride`
 struct MoeGpuFfnForm {
     oai : bool
-    bias_off : int64 = -1l   //! this layer's row base in the tier's gate / up bias planes (`moe_gpu_upload_ffn_bias`); -1 = unbiased
+    bias_off : int64 = -1l   //! this layer's row base in the resident driver's gate / up bias planes (a routed layer's ordinal); -1 = unbiased
     e_base : int64           //! the layer's gate plane offset
     e_stride : int64         //! the elements of one expert's gate rows
-    bias_resident : bool = false   //! the bias planes are the resident driver's (the row base a routed layer's ordinal in them), not the per-op upload's
 }
 
 var private g_ffn_form = MoeGpuFfnForm()
@@ -1963,40 +1678,6 @@ def public clear_moe_gpu_ffn_experts() {
 
 //! region r's expert off the list `set_moe_gpu_ffn_experts` set; -1 where the list holds none
 def public moe_gpu_ffn_expert(r : int64) : int64 => r < long_length(g_ffn_experts) ? g_ffn_experts[r] : -1l
-
-//! The second activation image of the next expert-chain or deltanet-chain call: the up plane's (the z plane's) own form where its
-//! pair with the gate (the qkv) plane takes two activation classes; `on` false = one image feeds both
-struct MoeGpuImage2 {
-    on : bool
-    xq : int8 const?
-    xs : float const?
-}
-
-var private g_image2 = MoeGpuImage2()
-
-def public set_moe_gpu_image2(xq : array<int8>; xs : array<float>) {
-    g_image2 = MoeGpuImage2(on = true, xq = unsafe(addr<int8 const?>(xq[0])), xs = unsafe(addr<float const?>(xs[0])))
-}
-
-def public clear_moe_gpu_image2() {
-    g_image2 = MoeGpuImage2()
-}
-
-def public moe_gpu_image2() : MoeGpuImage2 => g_image2
-
-//! the routed experts' gate and up bias planes, every routed layer's [n_expert x n_ff_exp] rows in layer order; false = refused
-typedef MoeGpuFfnBiasFn = function<(gb : array<float>; ub : array<float>) : bool>
-
-[unused_argument(gb, ub)]
-def private moe_gpu_unset_ffn_bias(gb : array<float>; ub : array<float>) : bool => false
-var g_moe_gpu_ffn_bias = @@moe_gpu_unset_ffn_bias
-
-//! Install the tier's routed bias seat (beside install_moe_gpu_tier): a tier without it keeps a biased model's experts on the CPU
-def public set_moe_gpu_ffn_bias_hook(up : MoeGpuFfnBiasFn) {
-    g_moe_gpu_ffn_bias = up
-}
-
-def public moe_gpu_upload_ffn_bias(gb : array<float>; ub : array<float>) : bool => invoke(g_moe_gpu_ffn_bias, gb, ub)
 
 // ===== the f16-fed (cm2) expert chain: an optional seat beside the FFN hook =====
 
@@ -2100,11 +1781,6 @@ def public set_moe_gpu_ffn_xf_meet_hooks(open : MoeGpuFfnXfOpenFn; push : MoeGpu
     g_moe_gpu_ffn_xf_close = close
 }
 
-//! Runtime routing gate over the heat cache (the --heat-ab in-process lever; pins/uploads stay).
-def public set_moe_gpu_heat_route(on : bool) {
-    g_moe_gpu_heat_route = on
-}
-
 var g_vk_rdec_rerecord = false
 
 //! Probe lever (--rerecord-ab): re-encode the resident ladder's recorded-once token cmd every
@@ -2114,41 +1790,6 @@ def public set_vk_rdec_rerecord(on : bool) {
 }
 
 def public vk_rdec_rerecord_on : bool => g_vk_rdec_rerecord
-
-// ===== shared-expert residency (decode, async behind the routed experts) =====
-
-var g_moe_gpu_shexp_route = true
-var private g_moe_gpu_shexp_said : table<string>   // the prefill's shared-expert decline reasons said for this model
-
-//! The planes the tier holds for one layer's shared-expert triple: each one's format and its offset in that format's plane
-//! space - the file's own planes
-struct ShexpGpuPlanes {
-    f1 : int
-    f3 : int
-    f2 : int
-    o1 : int64
-    o3 : int64
-    o2 : int64
-}
-
-//! Loader contract: mark one layer's shared-expert triple resident on the tier, its planes `p`. Reset per load.
-def public set_moe_gpu_shexp_layer(l : int64; p : ShexpGpuPlanes) {
-    g_installed_marks.shexp_layers |> insert(l)
-    g_installed_marks.shexp_planes |> insert(l, p)
-}
-
-//! The planes the tier holds for layer `l`'s shared-expert triple (`set_moe_gpu_shexp_layer`); a layer with no mark reads none
-def public moe_gpu_shexp_planes(l : int64) : ShexpGpuPlanes => g_installed_marks.shexp_planes?[l] ?? ShexpGpuPlanes(o1 = -1l, o3 = -1l, o2 = -1l)
-
-def public moe_gpu_shexp_on_gpu(l : int64) : bool =>
-    g_moe_gpu_installed && g_moe_gpu_shexp_route && key_exists(g_installed_marks.shexp_layers, l)
-
-//! The prefill's shared expert stays on the CPU for `why`: said once per reason per model while the tier is armed.
-[cold_path]
-def public moe_gpu_shexp_declined(why : string) {
-    return if (!g_moe_gpu_installed)
-    gpu_said_once(g_moe_gpu_shexp_said, LOG_INFO, "the prefill's shared expert takes the CPU rail - ", why)
-}
 
 //! `why` logged at `level` once under `said` (a reason set the owner clears when it re-arms), true when this call said it;
 //! the check every call pays is the lookup alone
@@ -2162,108 +1803,6 @@ def public gpu_said_once(var said : table<string>; level : int; prefix, why : st
 def private gpu_say_once_now(var said : table<string>; level : int; prefix, why : string) {
     said |> insert(why)
     to_log(level, "dasLLAMA: {prefix}{why} (said once per reason)\n")
-}
-
-//! Runtime routing gate over the shared-expert marks (the --shexp-ab in-process lever).
-def public set_moe_gpu_shexp_route(on : bool) {
-    g_moe_gpu_shexp_route = on
-}
-
-//! The shared-expert routing gate `set_moe_gpu_shexp_route` last set
-//! - what a caller that sets it puts back
-def public get_moe_gpu_shexp_route : bool => g_moe_gpu_shexp_route
-
-// ===== decode q/k/v group (attention layers, one submit) =====
-// Serial-chain work — nothing hides behind it, so it pays only where the GPU reads the planes
-// faster than the CPU. That crossover moves with core count and card, hence the gate.
-
-typedef MoeGpuQkvFn = function<(var yq : float?; var yk : float?; var yv : float?;
-                                woq : int64; wok : int64; wov : int64; fq : int; fk : int; fv : int;
-                                xqp : int8 const?; xsp : float const?;
-                                n : int64; dq : int64; dk : int64; dv : int64) : void>
-
-[unused_argument(yq, yk, yv, woq, wok, wov, fq, fk, fv, xqp, xsp, n, dq, dk, dv)]
-def private moe_gpu_unset_qkv(var yq : float?; var yk : float?; var yv : float?;
-                              woq, wok, wov : int64; fq, fk, fv : int;
-                              xqp : int8 const?; xsp : float const?; n, dq, dk, dv : int64) {
-    panic("dasLLAMA: GPU qkv dispatch hit without an installed GPU tier")
-}
-
-var g_moe_gpu_qkv = @@moe_gpu_unset_qkv
-
-//! Tier registration of the decode q/k/v group (beside install_moe_gpu_tier).
-def public set_moe_gpu_qkv_hook(f : MoeGpuQkvFn) {
-    g_moe_gpu_qkv = f
-}
-
-//! Loader contract: mark one attention layer's q/k/v triple resident. Reset per load.
-def public set_moe_gpu_qkv_layer(l : int64) {
-    g_installed_marks.qkv_layers |> insert(l)
-}
-
-def public moe_gpu_qkv_on_gpu(l : int64) : bool =>
-    g_moe_gpu_installed && key_exists(g_installed_marks.qkv_layers, l)
-
-// ===== per-model mark sets + whole-model drop (multi-model hosts) =====
-// The loader-contract marks are keyed by WEIGHT ELEMENT OFFSETS and two models' offset spaces
-// overlap — a multi-model host must swap the whole set per switch or funnels read wrong planes.
-
-//! One loaded model's tier routing marks — everything the loader contract sets per load.
-//! A multi-model host saves these after each load and restores them before stepping that model.
-struct MoeGpuMarks {
-    layer_count : int64
-    from_layer : int64 = 1000000l
-    stream_from : int64 = 1000000l
-    total_layers : int64
-    cls_off : int64 = -1l
-    dense_offs : table<int64>
-    dn_layers : table<int64; int64>
-    attn_layers : table<int64>
-    shexp_layers : table<int64>
-    shexp_planes : table<int64; ShexpGpuPlanes>
-    qkv_layers : table<int64>
-    unsupported : string
-}
-
-var private g_installed_marks = MoeGpuMarks()
-
-//! Move the installed marks out into `m`; the globals read as no-marks after (routing gates —
-//! the process-wide A/B levers — stay put).
-def public moe_gpu_marks_save(var m : MoeGpuMarks) {
-    delete m
-    m <- g_installed_marks
-    delete g_installed_marks
-    g_installed_marks <- MoeGpuMarks()
-}
-
-//! Does a mark set carry any armed state? A multi-model host uses this to attribute a
-//! load's arm outcome to the slot that captured it — the process-global VRAM counter cannot
-//! tell WHOSE planes are resident.
-def public moe_gpu_marks_armed(m : MoeGpuMarks) : bool {
-    return (!empty(m.dense_offs) || !empty(m.dn_layers) || !empty(m.attn_layers)
-        || !empty(m.shexp_layers) || !empty(m.qkv_layers) || m.cls_off >= 0l
-        || (m.total_layers > 0l && (m.from_layer < m.total_layers || m.stream_from < m.total_layers)))
-}
-
-//! Do the INSTALLED marks carry any armed state? A load asks before installing its model: a
-//! model deleted without the drop leaves its marks and its device state behind.
-def public moe_gpu_installed_marks_armed() : bool => moe_gpu_marks_armed(g_installed_marks)
-
-//! Install `m` as the global marks (moves the tables in; `m` reads as no-marks after). The
-//! installed set is released first: nothing enforces the save/restore pairing.
-def public moe_gpu_marks_restore(var m : MoeGpuMarks) {
-    delete g_installed_marks
-    g_installed_marks <- m
-    delete m
-    m <- MoeGpuMarks()
-}
-
-//! Install a no-marks set for a load of `total` layers whose resident and streamed ranges start at `from`, the asked layer count kept
-def public reset_moe_gpu_marks(from, total : int64) {
-    let layer_count = g_installed_marks.layer_count
-    delete g_installed_marks
-    g_installed_marks <- MoeGpuMarks(layer_count = layer_count, from_layer = from, stream_from = from, total_layers = total)
-    g_moe_gpu_shexp_said |> clear()
 }
 
 typedef MoeGpuDropModelFn = function<() : void>
@@ -2284,51 +1823,6 @@ def public moe_gpu_drop_model_state() {
     invoke(g_moe_gpu_drop_model)
 }
 
-//! One attention layer's q/k/v decode projections on the tier — one submit, one shared
-//! activation image (the three planes must share a quant class), results copied back per plane.
-def public matmul_gpu_qkv(var yq : array<float>; var yk : array<float>; var yv : array<float>;
-                          woq, wok, wov : int64; fq, fk, fv : int;
-                          xq : array<int8>; xs : array<float>; n, dq, dk, dv : int64) {
-    unsafe {
-        invoke(g_moe_gpu_qkv, addr(yq[0]), addr(yk[0]), addr(yv[0]), woq, wok, wov, fq, fk, fv,
-            addr<int8 const?>(xq[0]), addr<float const?>(xs[0]), n, dq, dk, dv)
-    }
-}
-
-//! Partition the routed top-k against layer l's slot cache: hit[j] per original position,
-//! compacted synthetic offset triples for the hits (pool coordinates), returns the hit count.
-def public matmul_moe_gpu_heat_query(l : int64; idx : array<int64>; k : int64;
-                                     var hit : array<int8>; var o1, o3, o2 : array<int64>) : int64 {
-    unsafe {
-        return invoke(g_moe_gpu_heat_query, l, addr<int64 const?>(idx[0]), k,
-            addr(hit[0]), addr(o1[0]), addr(o3[0]), addr(o2[0]))
-    }
-}
-
-//! Re-pin advice for layer l: the desired hot set (ids, heat-descending), the layer's real plane
-//! bases + formats. The tier reconciles against its slots under its own upload budget.
-def public moe_gpu_heat_advise(l : int64; b1, b3, b2 : int64; f1, f3, f2 : int;
-                               n, nfe : int64; ids : array<int64>; nids : int64) {
-    invoke(g_moe_gpu_heat_advise, l, b1, b3, b2, f1, f3, f2, n, nfe, unsafe(addr<int64 const?>(ids[0])), nids)
-}
-
-//! Async decode FFN: submit the hit chain, return before it completes (join collects gout).
-//! Exactly one begin may be in flight; the tier asserts the discipline.
-def public matmul_moe_gpu_ffn_begin(offs1 : array<int64>; offs3 : array<int64>; offs2 : array<int64>; nregions : int64;
-                                    xq : array<int8>; xs : array<float>; n, nfe, nrows : int64;
-                                    f1, f3, f2 : int; is_gelu : bool) {
-    unsafe {
-        invoke(g_moe_gpu_ffn_begin,
-            addr<int64 const?>(offs1[0]), addr<int64 const?>(offs3[0]), addr<int64 const?>(offs2[0]), nregions,
-            addr<int8 const?>(xq[0]), addr<float const?>(xs[0]), n, nfe, nrows, f1, f3, f2, is_gelu)
-    }
-}
-
-//! Collect the pending async FFN's output rows (spin the fence, copy back).
-def public matmul_moe_gpu_ffn_join(var gout : array<float>) {
-    invoke(g_moe_gpu_ffn_join, unsafe(addr(gout[0])))
-}
-
 // ===== GPU tier programmatic config + status =====
 // The setter mirror of the DASLLAMA_GPU_* env vars (env stays the override) plus the status
 // surface dashboards read — what is actually resident after a load, not what was requested.
@@ -2337,18 +1831,10 @@ def public matmul_moe_gpu_ffn_join(var gout : array<float>) {
 //! (an env var present in the environment overrides its field). Set BEFORE ``load_model``,
 //! then call ``moe_gpu_tier_arm_`` so a backend can install its hooks.
 struct GpuTierWant {
-    auto_tier : bool     //!< request the measured-best rail set, the whole-model driver included; individual knobs below still override
-    resident : bool      //!< ask for the whole-model driver on a model that fits the card beside rails spelled out one by one (``auto_tier`` implies it; ``DASLLAMA_GPU_RESIDENT=0`` still keeps the rails)
-    moe_layers : int64   //!< resident expert-stack layers K, offloaded from the end (auto: -1 = fill the budget)
-    moe_stream : int64   //!< streamed prefill layers S below the resident set (auto: -1 = all of them)
+    auto_tier : bool     //!< ask for the discrete home: the whole-model driver, hybrid for a MoE the card does not hold whole
+    moe_stream : int64   //!< streamed prefill layers S below the device-held set (auto: -1 = all of them)
     vram_mb : int64      //!< resident-weight VRAM cap override in MB (0 = query the device)
-    dn : bool            //!< recurrent (deltanet) layers through the device chain
-    attn : bool          //!< full-attention layers through the device chain
-    dense : bool         //!< dense attention-side planes resident
-    dnd : bool           //!< deltanet DECODE step chain (implies the dn uploads)
-    heat : int64         //!< heat-pinned expert cache slots per layer C (0 = off; needs stream mirrors)
-    shexp : bool         //!< shared-expert triples resident; decode runs them async behind the routed experts
-    qkv : bool           //!< attention q/k/v triples resident; decode projects them in one submit
+    heat : int64         //!< hot expert pool slots per layer C (0 = the plan's pick)
 }
 
 var g_gpu_want = GpuTierWant()
@@ -2390,28 +1876,53 @@ def public dasllama_noisy() : bool {
     return g_noisy == 1
 }
 
-//! One switch for the measured-best rail set: expert stacks sized to the VRAM budget, plus the
-//! deltanet/attention/dense/shared-expert/classifier rails. qkv and heat stay off (measured
-//! negative and a wash). Any DASLLAMA_GPU_* knob still overrides individually.
+var private g_cpu_home = false   //! inside `with_cpu_home_`: the CPU home is asked
+
+//! The CPU home inside `blk`, put back however it leaves: no GPU home is asked for by anything inside - an LLM load, a tower
+//! family's flavor pick, a GPU seat - whatever the environment and the box's drivers ask; a panic inside is raised again
+//! once the scope has closed
+def with_cpu_home_(blk : block<() : void>) {
+    let was = g_cpu_home
+    g_cpu_home = true
+    with_put_back($ {
+        g_cpu_home = was
+    }) {
+        invoke(blk)
+    }
+}
+
+//! `blk`'s value, computed on the CPU home (`with_cpu_home_`)
+def public cpu_flavor_value(blk : block<() : auto(T)>) : T -const {
+    var r : T -const = default<T>
+    with_cpu_home_() {
+        static_if (typeinfo can_copy(type<T>)) {
+            r = invoke(blk)
+        } else {
+            delete r
+            r <- invoke(blk)
+        }
+    }
+    return <- r
+}
+
+//! the CPU home stands (`with_cpu_home_`): no GPU home is asked, a flavor pick answers the CPU image, a GPU seat declines
+def public cpu_flavor_pinned() : bool => g_cpu_home
+
+//! The discrete home is asked for: ``DASLLAMA_GPU``, else the programmatic want; never inside `with_cpu_home_`.
 def public gpu_want_auto : bool
-    => g_env_gpu.gpu ?? g_gpu_want.auto_tier
+    => !g_cpu_home && (g_env_gpu.gpu ?? g_gpu_want.auto_tier)
 
 [arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#resident-plan")]
 def public gpu_resident_requested : bool
-    => gpu_want_auto() || g_gpu_want.resident
+    => gpu_want_auto()
 
-//! The whole-model driver will be attempted on this box: a bake's walk lays the driver's arena in place of the
-//! per-op rails' planes, and the vulkan image identity carries the same bit.
+//! The whole-model driver will be attempted on this box: a bake's walk lays the driver's arena, and the vulkan image identity
+//! carries the same bit.
 def public gpu_want_dn_native : bool
     => moe_gpu_resident_installed() && gpu_resident_requested()
 
 //! Effective tier request, env-else-programmatic — the load walk and the GPU backends read
 //! these instead of the raw env vars.
-
-// -1 = auto: the upload walk resolves it against n_layers and lets its budget stops place the split
-def public gpu_want_moe_layers : int64
-    => (g_env_gpu.gpu_moe_layers
-        ?? (g_gpu_want.moe_layers != 0l ? g_gpu_want.moe_layers : (gpu_want_auto() ? -1l : 0l)))
 
 def public gpu_want_moe_stream : int64
     => (g_env_gpu.gpu_moe_stream
@@ -2419,49 +1930,6 @@ def public gpu_want_moe_stream : int64
 
 def public gpu_want_vram_mb : int64
     => g_env_gpu.gpu_vram_mb ?? g_gpu_want.vram_mb
-
-def public gpu_want_dn : bool
-    => g_env_gpu.gpu_dn ?? (g_gpu_want.dn || gpu_want_auto())
-
-def public gpu_want_attn : bool
-    => g_env_gpu.gpu_attn ?? (g_gpu_want.attn || gpu_want_auto())
-
-def public gpu_want_dense : bool
-    => g_env_gpu.gpu_dense ?? (g_gpu_want.dense || gpu_want_auto())
-
-//! Dense-rail sub-arm for gemma-4's parallel dense shared expert (moe_dense_shexp) w1/w3/w2 triple.
-//! Opt-IN: MEASURED a wash-to-loss (3 dispatches each paying acts-up + y-down around a CPU gate)
-//! and the uploads displace 1-2 expert layers. Kept as the upload half of a future FUSED chain.
-def public gpu_want_dense_shexp : bool
-    => g_env_gpu.gpu_dense_shexp
-
-//! The dense rail's attention half (per-layer q/o pairs). Opt-OUT (``DASLLAMA_GPU_DENSE_ATTN=0``)
-//! — measured a LOSS on gemma-4 where the shexp triple is a large win, so the two halves need
-//! independent control rather than one DENSE gate.
-def public gpu_want_dense_attn : bool
-    => g_env_gpu.gpu_dense_attn
-
-//! The dense rail's FFN half (each dense layer's w1/w3/w2 triple, the decode row's FFN on the device). On by
-//! default (``DASLLAMA_GPU_DENSE_FFN=0`` keeps it on the CPU): the triples are most of a dense model's bytes, placed
-//! ahead of the rails the walk reaches after them
-[arch(at="../ARCHITECTURE_GPU_VULKAN_PEROP.md#perop-dense-ffn")]
-def public gpu_want_dense_ffn : bool
-    => g_dense_ffn_pin >= 0 ? g_dense_ffn_pin == 1 : g_env_gpu.gpu_dense_ffn
-
-var private g_dense_ffn_pin = -1   //! `set_gpu_want_dense_ffn`'s pin: -1 reads the environment
-
-//! the in-process twin of ``DASLLAMA_GPU_DENSE_FFN``, read by the next load's walk; -1 lifts the pin
-def public set_gpu_want_dense_ffn(pin : int) {
-    g_dense_ffn_pin = pin
-    if (pin >= 0) {
-        let home = pin == 1 ? "on the device" : "on the CPU"
-        let knob = "set_gpu_want_dense_ffn({pin})"
-        to_log(LOG_INFO, "dasLLAMA GPU tier: {knob} - the next load's dense FFNs run {home}\n")
-    }
-}
-
-//! the pin `set_gpu_want_dense_ffn` holds, -1 where none
-def public gpu_dense_ffn_pin() : int => g_dense_ffn_pin
 
 //! The streamed-layer split want (``DASLLAMA_GPU_MOE_SPLIT``): it decides the stream slot count
 //! the carve reserves, so the image identity carries it.
@@ -2516,37 +1984,12 @@ def public set_gpu_dec_meet(pin : int) {
 
 def public gpu_dec_meet_pin : int => g_dec_meet_pin
 
-def public gpu_want_dnd : bool
-    => g_env_gpu.gpu_dnd ?? (g_gpu_want.dnd || gpu_want_auto())
-
 def public gpu_want_heat : int64
     => g_env_gpu.gpu_heat ?? g_gpu_want.heat
 
-def public gpu_want_shexp : bool
-    => g_env_gpu.gpu_shexp ?? (g_gpu_want.shexp || gpu_want_auto())
-
-def public gpu_want_qkv : bool
-    => g_env_gpu.gpu_qkv ?? g_gpu_want.qkv
-
-//! Arm-intent for the classifier plane. The UPLOAD is opt-OUT (DASLLAMA_GPU_CLS=0 declines it), so
-//! this is only the stronger "=1 arms the tier by itself" signal — letting the classifier offload be
-//! measured without also offloading expert layers. Unset keeps today's behavior exactly.
-def public gpu_want_cls : bool
-    => g_env_gpu.gpu_cls ?? false
-
-//! The classifier UPLOAD gate (opt-OUT, default on when the tier is armed) — distinct from
-//! [[gpu_want_cls]], the opt-IN arm signal. One definition, shared by the upload walk and the
-//! DlimConfiguration identity, so the two can never disagree on the default again.
-def public gpu_want_cls_upload : bool
-    => g_env_gpu.gpu_cls ?? true
-
-//! The ONE truth for "did the caller request rails the vulkan tier arms on" — the arm gate and
-//! the loud-failure checks share it, so they can never drift. -1 moe_layers = auto, a REQUEST.
-//! Excludes what cannot arm alone: dense + its sub-gates (post-arm routing), the vram budget.
+//! The ONE truth for "did the caller ask for a discrete home" - the arm gate and the loud-failure checks share it.
 def public gpu_want_arms_tier : bool
-    => (gpu_want_moe_layers() != 0l || gpu_want_moe_stream() != 0l
-        || gpu_want_dn() || gpu_want_attn() || gpu_want_dnd()
-        || gpu_want_heat() > 0l || gpu_want_shexp() || gpu_want_qkv() || gpu_want_cls())
+    => gpu_want_auto()
 
 //! A GPU backend registers its arm probe here at ``[init]`` so config-driven arming works
 //! after module init (the env path arms at ``[init]`` directly).
@@ -2561,6 +2004,8 @@ def public moe_gpu_backend_registered : bool => !empty(g_moe_gpu_backend)
 
 //! the discrete home that registered the arm ("vulkan" | "cuda"), "" with none: the bench row's backend stamp and the lane's name in the rail's lines
 def public moe_gpu_backend_name : string => g_moe_gpu_backend
+//! the armed backend's name as a refusal spells the home: "GPU" where none is armed
+def public moe_gpu_home_word : string => empty(g_moe_gpu_backend) ? "GPU" : g_moe_gpu_backend
 
 //! the PCIe class, 40 GB/s: a first decode token slower than the resident weights at that rate ran paged
 let RDEC_PAGING_BYTES_PER_US = 40_000l
@@ -2574,10 +2019,17 @@ def rdec_paging_check(weight_bytes, wall_us : int64) {
     }
 }
 
-//! the resident drivers' speculative-verify decline for `why`, under the serving home's name: the CPU verify serves
+var private g_rdec_v_last_why = ""
+
+//! the last speculative-verify decline's text, "" before any: a home's `rdec_verify_why` where it keeps none of its own
+def public rdec_v_last_why() : string => empty(g_rdec_v_last_why) ? "the {moe_gpu_backend_name()} home's verify declined" : g_rdec_v_last_why
+
+//! the resident drivers' speculative-verify decline for `why`, under the serving home's name: a drafter attach and a speculative
+//! round on this model fail naming it (`rdec_verify_why`)
 [cold_path]
 def rdec_v_decline(why : string) : bool {
-    to_log(LOG_WARNING, "dasLLAMA {moe_gpu_backend_name()} resident: the speculative verify has no same-slab form - {why}; the CPU verify serves\n")
+    g_rdec_v_last_why = why
+    to_log(LOG_WARNING, "dasLLAMA {moe_gpu_backend_name()} resident: the speculative verify has no same-slab form - {why}; a drafter attach or a speculative round on this model fails naming it\n")
     return false
 }
 
@@ -2605,17 +2057,31 @@ def rdec_chain_backoff(var backoff_len : int&; var backoff : int&) {
     backoff = backoff_len
 }
 
-//! One loud line when GPU rails are requested but no backend module ever registered — the
-//! ``require ?vulkan`` guard makes a failed shared_module load VANISH otherwise. Log-only;
-//! the model-load rail calls it once per load.
+//! A discrete home asked for while no GPU backend module ever registered fails the load naming why - the ``require ?vulkan``
+//! guard makes a failed shared_module load vanish otherwise; the model-load rail calls it once per load
 def public warn_gpu_backend_absent {
     if (!gpu_want_arms_tier() || moe_gpu_backend_registered()) {
         return
     }
     let pending = describe_pending_dynamic_modules()
-    let detail = (empty(pending) ? "  no GPU backend module is installed (dasVulkan under modules/?)"
-        : "  shared modules that FAILED to load:\n{pending}")
-    to_log(LOG_ERROR, "dasLLAMA: GPU rails requested (DASLLAMA_GPU*) but NO GPU backend module is registered - the run stays on the CPU\n{detail}\n")
+    let detail = (empty(pending) ? "no GPU backend module is installed (dasVulkan under modules/?)"
+        : "shared modules that FAILED to load:\n{pending}")
+    panic("dasLLAMA: a discrete GPU home was asked for (DASLLAMA_GPU) and NO GPU backend module is registered - the load fails; {detail}")
+}
+
+var private g_moe_gpu_arm_why = ""   //! the reason a backend's last arm declined with a home asked; "" where none was named
+
+//! a backend's arm, a discrete home asked, declines naming `why` - the device probe's answer a load's failure names
+def public moe_gpu_arm_declined(why : string) {
+    g_moe_gpu_arm_why = why
+}
+
+//! A discrete home asked for whose device does not arm fails the load naming the home and the probe's reason: no CPU lane
+//! serves in its place. The model-load rail calls it once per load, beside `warn_gpu_backend_absent`
+def public gpu_home_unarmed_fail {
+    return if (!gpu_want_arms_tier() || !moe_gpu_backend_registered() || moe_gpu_tier_installed() || moe_gpu_tier_arm_())
+    let why = empty(g_moe_gpu_arm_why) ? "the device probe declined" : g_moe_gpu_arm_why
+    panic("dasLLAMA: the {moe_gpu_backend_name()} home was asked for (DASLLAMA_GPU) and its device did not arm ({why}) - the load fails; no CPU lane serves in its place")
 }
 
 //! (Re-)arm the GPU tier from the current want. False = no GPU backend in this build,
@@ -2672,11 +2138,12 @@ def public install_rdec_note_weight_bytes(f : function<(bytes : int64) : void>) 
 }
 
 //! the N-row token command: `nrows` rows of x, cos/sin and the per-layer-embedding side input (empty where the model has none; `ple_raw` says the rows are the gathered table rows the device projects, not the finished pre-step; a row with its token id in `ids` brings no side row - the device gathers it off the id), each row's position, cached count and mirror region, each row's
-//! logits landed at its own `lrows` pointer (a session's logits row) - or, where the pointer is null, the row's argmax id alone into `picks` (-1 on a landed row); two rows at least - a one-row step is the one-row command's
-typedef RdecTokenNFn = function<(x : array<float>; cossin : array<float>; ple : array<float>; ple_raw : bool; ids : array<int64>; poss : array<int64>; cnts : array<int64>; regs : array<int64>; nrows : int64; lrows : array<float?>; var picks : array<int64>) : void>
+//! logits landed at its own `lrows` pointer (a session's logits row) - or, where the pointer is null, the row's argmax id alone into `picks` (-1 on a landed row); two rows at least - a one-row step is the one-row command's;
+//! `experts` sums the host-held routed layers' experts over the rows between the command's segments
+typedef RdecTokenNFn = function<(x : array<float>; cossin : array<float>; ple : array<float>; ple_raw : bool; ids : array<int64>; poss : array<int64>; cnts : array<int64>; regs : array<int64>; nrows : int64; lrows : array<float?>; var picks : array<int64>; experts : RdecHostExpertsRowsFn) : void>
 
-[unused_argument(x, cossin, ple, ple_raw, ids, poss, cnts, regs, nrows, lrows, picks)]
-def private rdec_unset_token_n(x : array<float>; cossin : array<float>; ple : array<float>; ple_raw : bool; ids : array<int64>; poss : array<int64>; cnts : array<int64>; regs : array<int64>; nrows : int64; lrows : array<float?>; var picks : array<int64>) {
+[unused_argument(x, cossin, ple, ple_raw, ids, poss, cnts, regs, nrows, lrows, picks, experts)]
+def private rdec_unset_token_n(x : array<float>; cossin : array<float>; ple : array<float>; ple_raw : bool; ids : array<int64>; poss : array<int64>; cnts : array<int64>; regs : array<int64>; nrows : int64; lrows : array<float?>; var picks : array<int64>; experts : RdecHostExpertsRowsFn) {
     panic("dasLLAMA: resident N-row token hit without an installed GPU driver - require dasllama/dasllama_math_vulkan (the Vulkan tier installs it)")
 }
 def private rdec_no_token_n_rows : int64 => 0l
@@ -2691,8 +2158,8 @@ def public install_moe_gpu_resident_batch(token_n : RdecTokenNFn; rows : functio
 }
 
 [arch(at="../ARCHITECTURE_GPU_VULKAN_NROW.md#nrow-token-command")]
-def public rdec_token_n(x : array<float>; cossin : array<float>; ple : array<float>; ple_raw : bool; ids : array<int64>; poss : array<int64>; cnts : array<int64>; regs : array<int64>; nrows : int64; lrows : array<float?>; var picks : array<int64>) {
-    invoke(g_rdec_token_n, x, cossin, ple, ple_raw, ids, poss, cnts, regs, nrows, lrows, picks)
+def public rdec_token_n(x : array<float>; cossin : array<float>; ple : array<float>; ple_raw : bool; ids : array<int64>; poss : array<int64>; cnts : array<int64>; regs : array<int64>; nrows : int64; lrows : array<float?>; var picks : array<int64>; experts : RdecHostExpertsRowsFn) {
+    invoke(g_rdec_token_n, x, cossin, ple, ple_raw, ids, poss, cnts, regs, nrows, lrows, picks, experts)
     g_rdec_nrow_steps++
     g_rdec_nrow_rows += nrows
 }
@@ -2735,30 +2202,16 @@ def public moe_gpu_mirror_slack() : int64 => invoke(g_moe_gpu_mirror_slack)
 //! the env-else-programmatic wants half of the discrete tier's config section (the caps half is the device's, or the dry
 //! config's): both homes' live sources and the dry arm's verify fill it here, so the tag they fold agrees on every knob
 def public gpu_dlim_wants_fill(var v : DlimVulkanConfig) {
-    v.moe_layers = gpu_want_moe_layers()
     v.moe_stream = gpu_want_moe_stream()
-    v.dn = gpu_want_dn()
-    v.attn = gpu_want_attn()
-    v.dnd = gpu_want_dnd()
-    v.shexp = gpu_want_shexp()
-    v.qkv = gpu_want_qkv()
-    v.cls = gpu_want_cls_upload()   // the walk's gate, not the arm intent
-    v.dense = gpu_want_dense()
-    v.dense_attn = gpu_want_dense_attn()
-    v.dense_shexp = gpu_want_dense_shexp()
-    v.dense_ffn = gpu_want_dense_ffn()
-    v.trim = vulkan_trim()
     v.split = false
     v.dn_native = gpu_want_dn_native()
 }
 
 //! the dry bake's config against this process' wants, on `home`'s entry: the walk's gates read the env-else-programmatic wants, so
-//! a config disagreeing with them would write a lane whose identity lies about its plan - fail closed, both tags named; the trim
-//! shapes the save, not the walk, so the config's stands
+//! a config disagreeing with them would write a lane whose identity lies about its plan - fail closed, both tags named
 def dlim_dry_wants_ok(v : DlimVulkanConfig; home : string) : bool {
     var w = v
     gpu_dlim_wants_fill(w)
-    w.trim = v.trim
     if (dlim_vulkan_tag(w) != dlim_vulkan_tag(v)) {
         to_log(LOG_ERROR, "dasLLAMA {home} tier: dry-bake config disagrees with this process' wants (set the DASLLAMA_GPU_* knobs to match)\n  config {dlim_vulkan_tag(v)}\n  wants  {dlim_vulkan_tag(w)}\n")
         return false
@@ -3074,11 +2527,6 @@ def public moe_gpu_plane_bytes(n, rows : int64; fmt : int) : int64 => invoke(g_m
 
 def public moe_gpu_tier_installed : bool => g_moe_gpu_installed
 
-//! Loader contract: total transformer layers of the loaded model (resident/streamed counts).
-def public set_moe_gpu_total_layers(n : int64) {
-    g_installed_marks.total_layers = n
-}
-
 let MOE_GPU_LAND_EXPERTS = 128l   //! the streamed slot as a ring: at most this many experts' planes - the chain's bundles in flight, four of its widest
 
 var private g_moe_gpu_stream_ring = false
@@ -3088,7 +2536,7 @@ var private g_moe_gpu_stream_ring_experts = 0l
 def public moe_gpu_ring_experts(n_expert : int64) : int64 => clamp(n_expert, 1l, MOE_GPU_LAND_EXPERTS)
 
 //! the streamed slot is the per-expert chain's ring of `experts` experts, not a whole layer's planes: the driver sets it where the
-//! chain serves every streamed layer it is about to upload, and clears it where the per-op rails serve instead and at the drop
+//! chain serves every streamed layer it is about to upload, and clears it otherwise and at the drop
 def public set_moe_gpu_stream_ring(on : bool; experts : int64 = 0l) {
     g_moe_gpu_stream_ring = on
     g_moe_gpu_stream_ring_experts = on ? experts : 0l
@@ -3110,145 +2558,16 @@ def public set_moe_gpu_stream_need(bytes : int64) {
 
 def public moe_gpu_stream_need() : int64 => g_moe_gpu_stream_need
 
-let DAT_MIRROR_ROWS = 2_048l
 var private g_moe_gpu_dat_need = 0l
-
-//! Loader contract: the decode attention block's per-layer f16 K/V mirrors for THIS model
-//! (layers x DAT_MIRROR_ROWS x kvd x 4 bytes); the tier carves them from the weight budget
-//! BEFORE placement - allocated after placement they come out of the desktop reserve and page the resident stacks out.
-def public set_moe_gpu_dat_need(bytes : int64) {
-    g_moe_gpu_dat_need = bytes
-}
 
 def public moe_gpu_dat_need() : int64 => g_moe_gpu_dat_need
 
-typedef MoeGpuFfnTailFn = function<(offs1 : int64 const?; offs3 : int64 const?; offs2 : int64 const?; nregions : int64;
-    xqp : int8 const?; xsp : float const?; n, nfe, nrows : int64; f1, f3, f2 : int; is_gelu : bool;
-    wp : float const?; xp : float const?; var xoutp : float?; woq_next : int64; fq_next : int; anp : float const?; eps : float) : void>
-typedef MoeGpuFfnTailPendingFn = function<() : bool>
-var private g_moe_gpu_ffn_tail : MoeGpuFfnTailFn
-var private g_moe_gpu_ffn_tail_pending : MoeGpuFfnTailPendingFn
-
-//! Tier contract: the decode FFN tail - a resident layer's FFN chain plus combine + residual and
-//! the NEXT layer's attention rms/requant on the device, submitted without a fence; that layer's
-//! attention submit collects it (its fence covers both) and lands the residual row in x.
-def public set_moe_gpu_ffn_tail_hooks(tail : MoeGpuFfnTailFn; pending : MoeGpuFfnTailPendingFn) {
-    g_moe_gpu_ffn_tail = tail
-    g_moe_gpu_ffn_tail_pending = pending
-}
-
-def public moe_gpu_ffn_tail_ok : bool => g_moe_gpu_ffn_tail != null
-
-//! true between a tail submit and the attention submit that collects it: the host's x is stale
-//! and the next layer's attention acts already sit on the device
-def public moe_gpu_ffn_tail_pending : bool => g_moe_gpu_ffn_tail_pending != null && invoke(g_moe_gpu_ffn_tail_pending)
-
-def public matmul_moe_gpu_ffn_tail(offs1 : array<int64>; offs3 : array<int64>; offs2 : array<int64>; nregions : int64;
-                                   xq : array<int8>; xs : array<float>; n, nfe, nrows : int64; f1, f3, f2 : int; is_gelu : bool;
-                                   w : array<float>; var x : array<float>; woq_next : int64; fq_next : int; anp : float const?; eps : float) {
-    unsafe {
-        invoke(g_moe_gpu_ffn_tail,
-            addr<int64 const?>(offs1[0]), addr<int64 const?>(offs3[0]), addr<int64 const?>(offs2[0]), nregions,
-            addr<int8 const?>(xq[0]), addr<float const?>(xs[0]), n, nfe, nrows, f1, f3, f2, is_gelu,
-            addr<float const?>(w[0]), addr<float const?>(x[0]), addr(x[0]), woq_next, fq_next, anp, eps)
-    }
-}
-
-//! The whole-token decode span's arguments: the resident layers [l0, l1) as ONE device chain.
-//! Per-layer arrays run over the span; the feed is layer l0's attention row in its plane's acts
-//! form; x rides in and out; kout/vout take every layer's raw k and v rows (nl x kvd each).
-struct MoeSpanDec {
-    pos : int64
-    dim : int64
-    qd : int64
-    kvd : int64
-    hs : int64
-    n_heads : int64
-    kv_mul : int64
-    ne : int64
-    k : int64
-    nfe : int64
-    scale : float
-    eps : float
-    wscale : float
-    neox : bool
-    qk_norm : bool
-    norm_topk : bool
-    is_gelu : bool
-    woq : array<int64>
-    wok : array<int64>
-    wov : array<int64>
-    woo : array<int64>
-    fq : array<int>
-    fk : array<int>
-    fv : array<int>
-    fo : array<int>
-    we1 : array<int64>       // expert 0's plane element offsets per layer
-    we3 : array<int64>
-    we2 : array<int64>
-    f1 : array<int>
-    f3 : array<int>
-    f2 : array<int>
-    nsh : int64                  //! the shared expert's width (0 = the model has none)
-    sh_gated : bool              //! the shared expert's row scales by sigmoid(gate . xb)
-    wsh1 : array<int64>          //! the shared expert's gate plane offset per layer, in its format's plane space (`moe_gpu_shexp_planes`)
-    wsh3 : array<int64>          //! ... its up plane
-    wsh2 : array<int64>          //! ... its down plane
-    fsh1 : array<int>            //! the shared expert's gate plane format slot per layer
-    fsh3 : array<int>            //! ... its up plane's
-    fsh2 : array<int>            //! ... its down plane's
-    shgate : float const?        //! [nl x dim] f32 gate rows, layer-major (null when ungated or absent)
-    rmsq : array<float const?>   // the qk-norm rows (null when off)
-    rmsk : array<float const?>
-    bq : array<float const?>     // the q/k/v projection bias rows (null when the model has none)
-    bk : array<float const?>
-    bv : array<float const?>
-    router : float const?        // [nl x ne x dim] f32 rows, layer-major
-    att_norm : float const?      // [nl x dim]
-    ffn_norm : float const?      // [nl x dim]
-    blob : float const?          // the carrier those rows live in - with woq[0] and the suffix length, the engine's refill key
-    xq : int8 const?             // layer l0's attention feed
-    xs : float const?
-    cossin : float const?        // this position's packed rope row
-    x : float?                   // the residual row in/out
-    kout : float?                // [nl x kvd] raw k rows out
-    vout : float?
-}
-
-typedef MoeGpuSpanDecFn = function<(var a : MoeSpanDec) : void>
-var private g_moe_gpu_span_dec : MoeGpuSpanDecFn
-
-//! Tier contract: the whole-token decode span - every resident layer's attention, router,
-//! top-k, FFN and combine as one recorded chain and ONE submit; the host feeds the first
-//! layer's attention row and takes back the residual row and every layer's raw k/v rows.
-def public set_moe_gpu_span_dec_hook(fn : MoeGpuSpanDecFn) {
-    g_moe_gpu_span_dec = fn
-}
-
-def public moe_gpu_span_ok : bool => g_moe_gpu_span_dec != null
-
-def public matmul_moe_gpu_span_dec(var a : MoeSpanDec) {
-    invoke(g_moe_gpu_span_dec, a)
-}
-
-//! Loader contract: "" = the loaded model rides the armed tier; otherwise the human reason it
-//! cannot (reset per load; meaningless while the tier is unarmed).
-def public set_moe_gpu_model_support(reason : string) {
-    g_installed_marks.unsupported = reason
-}
-
-//! Live GPU-tier status (the control-page badge): actual post-load residency and routing.
+//! Live GPU-tier status (the control-page badge).
 struct GpuTierStatus {
     backend : string          //!< tier backend name ("vulkan" | "cuda"); "" = no GPU tier installed
     device : string           //!< GPU marketing name ("" until the device is created at first upload)
-    supported : bool          //!< tier installed AND the loaded model rides it
-    reason : string           //!< why not, when the tier is installed but ``supported`` is false
-    resident_layers : int64   //!< expert-stack layers resident (from the end)
-    streamed_layers : int64   //!< prefill-streamed layers below the resident set
-    dn_layers : int64         //!< recurrent layers running the device deltanet chain
-    attn_layers : int64       //!< full-attention layers running the device attention chain
-    dense_planes : int64      //!< dense attention-side planes resident
-    cls_resident : bool       //!< classifier plane resident
+    supported : bool          //!< tier installed
+    reason : string           //!< why not, when ``supported`` is false
     vram_bytes : int64        //!< resident weight bytes on the device
 }
 
@@ -3256,20 +2575,7 @@ def gpu_tier_status_() : GpuTierStatus {
     if (!g_moe_gpu_installed) {
         return GpuTierStatus(reason = "no GPU tier installed")
     }
-    let total = g_installed_marks.total_layers
-    let resident = total > 0l ? max(total - g_installed_marks.from_layer, 0l) : 0l
-    let streamed = total > 0l ? max(min(g_installed_marks.from_layer, total) - min(g_installed_marks.stream_from, total), 0l) : 0l
-    return GpuTierStatus(
-        backend = g_moe_gpu_backend,
-        device = invoke(g_moe_gpu_device_report),
-        supported = empty(g_installed_marks.unsupported),
-        reason = g_installed_marks.unsupported,
-        resident_layers = resident,
-        streamed_layers = streamed,
-        dn_layers = long_length(g_installed_marks.dn_layers),
-        attn_layers = long_length(g_installed_marks.attn_layers),
-        dense_planes = long_length(g_installed_marks.dense_offs),
-        cls_resident = g_installed_marks.cls_off >= 0l,
+    return GpuTierStatus(backend = g_moe_gpu_backend, device = invoke(g_moe_gpu_device_report), supported = true,
         vram_bytes = invoke(g_moe_gpu_vram_report))
 }
 
@@ -3327,34 +2633,7 @@ def public moe_gpu_upload_stack(wq : array<uint8> | #; ws : array<uint8> | #; wo
     return invoke(g_moe_gpu_upload, wqp, wsp, woff, n, rows, fmt, stream)
 }
 
-//! Fused MoE FFN on the GPU tier — the whole gate+up -> act -> requant -> down chain of the
-//! routed experts in one device-side dispatch (decode and prefill alike; the tier chunks
-//! internally). gout is nrows x n floats; xq/xs is the gathered activation in the layer's own quant form.
-def public matmul_moe_gpu_ffn(var gout : array<float>; offs1 : array<int64>; offs3 : array<int64>; offs2 : array<int64>;
-                              nregions : int64; xq : array<int8>; xs : array<float>; n, nfe, nrows : int64;
-                              f1, f3, f2 : int; is_gelu : bool) {
-    unsafe {
-        invoke(g_moe_gpu_ffn, addr(gout[0]),
-            addr<int64 const?>(offs1[0]), addr<int64 const?>(offs3[0]), addr<int64 const?>(offs2[0]), nregions,
-            addr<int8 const?>(xq[0]), addr<float const?>(xs[0]), null, null, n, nfe, nrows, 0l, f1, f3, f2, is_gelu)
-    }
-}
-
-//! The combined prefill form: the routed weighted-sum reduce ALSO runs on the device, so gout
-//! returns npos x n combined rows instead of nrows x n bucket rows (down rows never cross PCIe —
-//! readback shrinks k-fold). w is the routing weight plane (npos x k), inv the grid->bucket row map.
-def public matmul_moe_gpu_ffn_combined(var gout : array<float>; offs1 : array<int64>; offs3 : array<int64>; offs2 : array<int64>;
-                                       nregions : int64; xq : array<int8>; xs : array<float>; w : array<float>; inv : array<uint>;
-                                       n, nfe, nrows, npos : int64; f1, f3, f2 : int; is_gelu : bool) {
-    unsafe {
-        invoke(g_moe_gpu_ffn, addr(gout[0]),
-            addr<int64 const?>(offs1[0]), addr<int64 const?>(offs3[0]), addr<int64 const?>(offs2[0]), nregions,
-            addr<int8 const?>(xq[0]), addr<float const?>(xs[0]), addr<float const?>(w[0]), addr<uint const?>(inv[0]),
-            n, nfe, nrows, npos, f1, f3, f2, is_gelu)
-    }
-}
-
-//! The f16-fed twin of matmul_moe_gpu_ffn_combined: `x` is the window's normed activation rows
+//! The routed experts' f16-fed chain with the device combine: `x` is the window's normed activation rows
 //! (npos x n, f32) - no quant image, no CPU gather; the tier gathers by `inv` device-side.
 //! Ask moe_gpu_ffn_xf_ok first: the seat serves only the formats its chain admits.
 def public matmul_moe_gpu_ffn_combined_xf(var gout : array<float>; offs1 : array<int64>; offs3 : array<int64>; offs2 : array<int64>;
@@ -3408,150 +2687,8 @@ def public matmul_moe_gpu_ffn_combined_xf_close {
     invoke(g_moe_gpu_ffn_xf_close)
 }
 
-// ===== the decode attention block: one submit per layer over the resident q/k/v/o quad =====
-// The tier keeps a per-layer f16 K/V mirror the prefill chain fills; a served token returns the
-// wo row plus its RAW k and v rows (f32, before norm and rope) so the host re-derives its cache row.
-typedef MoeGpuAttnDecFn = function<(var xb2p : float?; var kp : float?; var vp : float?; woq : int64; wok : int64; wov : int64; woo : int64; fq : int; fk : int; fv : int; fo : int; xqp : int8 const?; xsp : float const?; cosp : float const?; rmsqp : float const?; rmskp : float const?; bqp : float const?; bkp : float const?; bvp : float const?; pos : int64; dim : int64; qd : int64; kvd : int64; hs : int64; n_heads : int64; kv_mul : int64; scale : float; eps : float; neox : bool; qk_norm : bool) : void>
-typedef MoeGpuAttnDecOkFn = function<(woq : int64; fq : int; pos : int64; gen : int64) : int>
-typedef MoeGpuAttnDecClaimFn = function<(fresh : bool) : int64>
-typedef MoeGpuAttnDecHydrateFn = function<(woq : int64; fq : int; kp : uint8 const?; vp : uint8 const?; npos : int64; kvd : int64; f16 : bool) : void>
-// MoeGpuAttnDecOkFn's answers
-let DAT_SERVE = 0        // the layer's mirror holds exactly [0, pos) of the session's generation
-let DAT_STALE_GEN = 1    // the session's generation is not the mirrors' - claim fresh at layer 0
-let DAT_HYDRATE = 2      // this generation, but the layer's rows are not [0, pos) - refill from the host cache
-let DAT_NEVER = 3        // no block, or pos past the mirror cap
-
-[unused_argument(xb2p, kp, vp, woq, wok, wov, woo, fq, fk, fv, fo, xqp, xsp, cosp, rmsqp, rmskp, bqp, bkp, bvp, pos, dim, qd, kvd, hs, n_heads, kv_mul, scale, eps, neox, qk_norm)]
-def private moe_gpu_unset_attn_dec(var xb2p : float?; var kp : float?; var vp : float?; woq, wok, wov, woo : int64; fq, fk, fv, fo : int;
-                                   xqp : int8 const?; xsp : float const?; cosp : float const?; rmsqp : float const?; rmskp : float const?;
-                                   bqp : float const?; bkp : float const?; bvp : float const?;
-                                   pos, dim, qd, kvd, hs, n_heads, kv_mul : int64; scale, eps : float; neox, qk_norm : bool) {
-    panic("dasLLAMA: GPU decode attention hit without an installed block")
-}
-
-[unused_argument(woq, fq, pos, gen)]
-def private moe_gpu_no_attn_dec(woq : int64; fq : int; pos, gen : int64) : int => DAT_NEVER
-
-[unused_argument(fresh)]
-def private moe_gpu_noop_attn_dec_claim(fresh : bool) : int64 => 0l
-
-[unused_argument(woq, fq, kp, vp, npos, kvd, f16)]
-def private moe_gpu_unset_attn_dec_hydrate(woq : int64; fq : int; kp : uint8 const?; vp : uint8 const?; npos, kvd : int64; f16 : bool) {
-    panic("dasLLAMA: GPU decode attention hydrate hit without an installed block")
-}
-
-var g_moe_gpu_attn_dec = @@moe_gpu_unset_attn_dec
-var g_moe_gpu_attn_dec_ok = @@moe_gpu_no_attn_dec
-var g_moe_gpu_attn_dec_claim = @@moe_gpu_noop_attn_dec_claim
-var g_moe_gpu_attn_dec_hydrate = @@moe_gpu_unset_attn_dec_hydrate
-
-//! Tier registration of the decode attention block (beside install_moe_gpu_tier).
-def public set_moe_gpu_attn_dec_hooks(dec : MoeGpuAttnDecFn; ok : MoeGpuAttnDecOkFn; claim : MoeGpuAttnDecClaimFn; hydrate : MoeGpuAttnDecHydrateFn) {
-    g_moe_gpu_attn_dec = dec
-    g_moe_gpu_attn_dec_ok = ok
-    g_moe_gpu_attn_dec_claim = claim
-    g_moe_gpu_attn_dec_hydrate = hydrate
-}
-
-//! Refill one layer's mirror with the host cache's K/V rows [0, npos) - f32 rows (converted) or
-//! f16 rows (copied) - for a session reaching the block mid-sequence or after a rewind; npos = 0
-//! empties it. The layer then holds exactly those positions.
-def public matmul_moe_gpu_attn_dec_hydrate(woq : int64; fq : int; kp : uint8 const?; vp : uint8 const?; npos, kvd : int64; f16 : bool) {
-    invoke(g_moe_gpu_attn_dec_hydrate, woq, fq, kp, vp, npos, kvd, f16)
-}
-
-//! The mirrors change hands: after a GPU prefill from position 0 they hold the prefilling session's
-//! rows (fresh = false keeps them); a session decoding from position 0 starts them EMPTY (fresh =
-//! true zeroes every layer's count). The tier mints a generation the session keeps (Session.dat_gen).
-def public moe_gpu_attn_dec_claim(fresh : bool) : int64 => invoke(g_moe_gpu_attn_dec_claim, fresh)
-
-//! Does the block serve the token at `pos` of the layer whose q plane sits at `woq` in format `fq` (the pair is the layer's
-//! identity: offsets are per format plane) for the session holding generation `gen`?
-//! One of DAT_SERVE / DAT_STALE_GEN / DAT_HYDRATE / DAT_NEVER.
-def public moe_gpu_attn_dec_ok(woq : int64; fq : int; pos, gen : int64) : int =>
-    invoke(g_moe_gpu_attn_dec_ok, woq, fq, pos, gen)
-
-//! One layer's decode attention on the GPU (q/k/v projections, bias, qk-norm+rope into the layer's
-//! mirror, attention over it, wo). `xb2` gets the wo row; `k`/`v` the RAW projection rows (before the
-//! bias) - the host cache row takes its own bias + norm + rope. Bias rows are this layer's, or null.
-def public matmul_moe_gpu_attn_dec(var xb2 : array<float>; var k : array<float>; var v : array<float>;
-                                   woq, wok, wov, woo : int64; fq, fk, fv, fo : int;
-                                   xq : array<int8>; xs : array<float>; cossin : array<float>;
-                                   rmsq : float const?; rmsk : float const?;
-                                   bqp : float const?; bkp : float const?; bvp : float const?;
-                                   pos, dim, qd, kvd, hs, n_heads, kv_mul : int64; scale, eps : float; neox, qk_norm : bool) {
-    unsafe {
-        invoke(g_moe_gpu_attn_dec, addr(xb2[0]), addr(k[0]), addr(v[0]), woq, wok, wov, woo, fq, fk, fv, fo,
-            addr<int8 const?>(xq[0]), addr<float const?>(xs[0]), addr<float const?>(cossin[0]), rmsq, rmsk, bqp, bkp, bvp,
-            pos, dim, qd, kvd, hs, n_heads, kv_mul, scale, eps, neox, qk_norm)
-    }
-}
-
-var private g_dense_gemm_rows = 0l   //! the activation rows the dense rail's batched GEMMs ran on the device, process-wide
-
-//! the activation rows the dense rail's batched GEMMs (`matmul_gpu_dense`) ran on the device so far, every plane summed
-def public moe_gpu_dense_gemm_rows() : int64 => g_dense_gemm_rows
-
-//! Dense batched GEMM on the GPU tier — y [nrows x d] = X·Wᵀ over the resident plane ([d x n]
-//! at woff). xq/xs is the row-major pre-quantized activation image in the plane's own quant form
-//! (q8_0 per-32 for q8, Q8_K per-256 for kq); per-16 block sums are recomputed in-kernel.
-def public matmul_gpu_dense(var y : array<float>; woff : int64; xq : array<int8>; xs : array<float>; n, d, nrows : int64; fmt : int) {
-    g_dense_gemm_rows += nrows
-    unsafe {
-        invoke(g_moe_gpu_dense, addr(y[0]), woff, addr<int8 const?>(xq[0]), addr<float const?>(xs[0]), n, d, nrows, fmt)
-    }
-}
-
-//! One recurrent layer's whole deltanet attention block on the GPU tier — see MoeGpuDnFn for
-//! the contract. y gets npos x dim out-proj rows, state/tail update in place; beta/alpha arrive
-//! RAW (transforms run in-kernel), conv taps in the fblob disk layout (cd x dconv).
-def public matmul_moe_gpu_dn(var y : array<float>; woq, woz, woo : int64; fq, fz, fo : int;
-                             xq : array<int8>; xs : array<float>; b : array<float>; g : array<float>;
-                             convw : float const?; wnormp : float const?; ap : float const?; dtp : float const?;
-                             var stp : float?; var tail : array<float>; histp : float const?;
-                             npos, dim, cd, kd, di, nvh, nkh, ds, dconv : int64; eps : float) {
-    unsafe {
-        invoke(g_moe_gpu_dn, addr(y[0]), woq, woz, woo, fq, fz, fo,
-            addr<int8 const?>(xq[0]), addr<float const?>(xs[0]), addr<float const?>(b[0]), addr<float const?>(g[0]),
-            convw, wnormp, ap, dtp, stp, addr(tail[0]), histp,
-            npos, dim, cd, kd, di, nvh, nkh, ds, dconv, eps)
-    }
-}
-
-//! One full-attention layer's whole softmax attention block on the GPU tier (MoeGpuAttnFn). y gets
-//! npos x dim wo rows; k/v get npos x kv_dim roped-k / biased-v rows; cos/sin are npos x rot/2 NEOX
-//! rows; rms rows null when qknorm is off, bias rows null without the projection bias (32-arg cap: no kv_mul).
-def public matmul_moe_gpu_attn(var y : array<float>; var k : array<float>; var v : array<float>;
-                               woq, wok, wov, woo : int64; fq, fk, fv, fo : int;
-                               xq : array<int8>; xs : array<float>;
-                               rmsqp : float const?; rmskp : float const?;
-                               bqp : float const?; bkp : float const?; bvp : float const?;
-                               cosp : float const?; sinp : float const?;
-                               npos, dim, qd, kv_dim, hs, rot, n_heads : int64;
-                               scale : float; eps : float; gated : bool; qknorm : bool) {
-    unsafe {
-        invoke(g_moe_gpu_attn, addr(y[0]), addr(k[0]), addr(v[0]),
-            woq, wok, wov, woo, fq, fk, fv, fo,
-            addr<int8 const?>(xq[0]), addr<float const?>(xs[0]),
-            rmsqp, rmskp, bqp, bkp, bvp, cosp, sinp,
-            npos, dim, qd, kv_dim, hs, rot, n_heads, scale, eps, gated, qknorm)
-    }
-}
-
-//! Roll back the last n weight-stack uploads (a partial layer triple the VRAM budget cut
-//! mid-way) — a dangling plane would hijack the residency check when its layer re-enters as
-//! streamed or CPU. stream selects the pinned-mirror registry instead of the resident one.
 def public moe_gpu_drop_stacks(n : int; stream : bool) {
     invoke(g_moe_gpu_drop, n, stream)
-}
-
-//! Classifier GEMV on the GPU tier — y[d] = W·x over the resident plane at woff (one region
-//! covering the whole vocab). xq/xs is the activation vector in the plane's own quant form (q8_0
-//! per-32 for q8, Q8_K per-256 for kq — the tier resolves which from the uploaded stack format).
-def public matmul_moe_gpu_cls(var y : array<float>; woff : int64; xq : array<int8>; xs : array<float>; n, d : int64; fmt : int) {
-    unsafe {
-        invoke(g_moe_gpu_cls, addr(y[0]), woff, addr<int8 const?>(xq[0]), addr<float const?>(xs[0]), n, d, fmt)
-    }
 }
 
 //! A kernel's emitted payload - shader text, or SPIR-V words - written as `file` under `dir`, the directory a dump
@@ -3613,6 +2750,7 @@ def private gpu_home_reset_flags {
     g_moe_gpu_streams = false
     g_rdec_regions_installed = false
     g_rdec_prefill_ids_installed = false
+    g_rdec_prefill_side_ids_installed = false
     g_rdec_prefill_segs_installed = false
     g_rdec_carry_installed = false
     g_rdec_block_caps_installed = false
@@ -3628,7 +2766,6 @@ def private gpu_home_reset_flags {
     g_rdec_head_warm_installed = false
     g_rdec_hidden_installed = false
     g_rdec_ple_installed = false
-    g_moe_gpu_heat_installed = false
     g_moe_gpu_host_rows_on = false
 }
 
