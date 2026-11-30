@@ -1176,6 +1176,8 @@ struct MAHrtfAnnotation : ManagedStructureAnnotation<ma_hrtf> {
 
 void dasAudio_setSampleRate ( I3DL2Reverb * reverb, float rate, Context * context, LineInfoArg * at ) {
     if ( !reverb ) context->throw_error_at(at,"reverb is null");
+    if ( !(rate >= 1000.0f && rate <= 1000000.0f) ) context->throw_error_at(at,
+        "reverb sample rate %f is outside 1000 to 1000000 Hz", rate);
     reverb->SetSampleRate(rate);
 }
 

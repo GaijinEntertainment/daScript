@@ -211,6 +211,9 @@ inside the line it reads.
 holds it in `[0, 1]` - the parameter's I3DL2 range - and turns NaN into 0, so no property a
 script passes moves a tap outside its line.
 
+`set_sample_rate` rejects a rate outside 1000 Hz to 1 MHz. Under 100 Hz the 10 ms lines hold no
+frame, and far above the range a line's frame count no longer fits 32 bits.
+
 `Get(offset)` wraps with one compare and takes an offset in `[0, length)`. `SetDelayTaps` keeps
 the early taps there: it limits the reflections delay to 0.3 s and the reverb delay to 0.1 s,
 the I3DL2 ranges the 407 ms and 400 ms early lines are sized for.
