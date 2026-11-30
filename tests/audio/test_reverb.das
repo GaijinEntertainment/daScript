@@ -116,3 +116,20 @@ def test_reverb_properties_take_their_limits(t : T?) {
         t |> equal(apart, 0, "{row.field} = {row.outside} against {row.limit}: samples apart")
     }
 }
+
+[test(description = "set_sample_rate rejects a rate the reverb's delay lines cannot be sized for")]
+def test_reverb_rejects_bad_sample_rate(t : T?) {
+    var rev = new I3DL2Reverb
+    for (rate in [0.0, -48000.0, 50.0, sqrt(-1.0), 1.0e9]) {
+        var rejected = false
+        try {
+            rev |> set_sample_rate(rate)
+        } recover {
+            rejected = true
+        }
+        t |> success(rejected, "a rate of {rate} Hz was accepted")
+    }
+    unsafe {
+        delete rev
+    }
+}
