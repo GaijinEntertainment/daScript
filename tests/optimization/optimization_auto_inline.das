@@ -544,6 +544,27 @@ def test_nested_ternary_lowers_in_one_round(t : T?) {
         optimizer_log_lines(t, "guarded_12", guarded_callee_source(12), "INLINE: "))
 }
 
+def private big_block_callee_source(stmts : int) : string {
+    return build_string() $(w) {
+        w |> write("options gen2\nvar g = 0\n")
+        w |> write("def big(n : int; blk : block<(v : int) : int>) : int \{\n")
+        for (i in range(stmts)) {
+            w |> write("    g += n * {i + 1}\n")
+        }
+        w |> write("    return invoke(blk, g)\n\}\n")
+        w |> write("[export]\ndef main \{\n    let s = big(3) $(v) => v + 1\n")
+        w |> write("    print(\"\{s\}\\n\")\n\}\n")
+    }
+}
+
+[test(description = "a block-literal call site splices a small callee, and leaves a callee far over the auto-inline budget a call")]
+def test_block_literal_callee_size_cap(t : T?) {
+    let small = compiled_body_of(t, "big_block_4", big_block_callee_source(4), "main")
+    t |> success(!has(small, "big("), "small callee splices: {small}")
+    let large = compiled_body_of(t, "big_block_400", big_block_callee_source(400), "main")
+    t |> success(has(large, "big("), "large callee stays a call: {large}")
+}
+
 def private call_chain_source(depth : int) : string {
     return build_string() $(w) {
         w |> write("options gen2\ndef f0(x : int) : int \{\n    return x + 1\n\}\n")
