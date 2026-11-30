@@ -60,8 +60,6 @@ struct Args {
     times : bool
     @clarg_doc = "cap the sessions' context at this many positions (default: the model's; a host-cached session sizes its K/V to it)"
     ctx : int = 0
-    @clarg_doc = "run the drafter's pass on the CPU reference arm even where the device serves it"
-    cpu_draft : bool
     @clarg_doc = "every drafter layer rings at the window (default: the layers the file leaves dense attend their whole context)"
     windowed : bool
     @clarg_doc = "drafts a round (1 .. 7; default: the engine's depth)"
@@ -459,7 +457,6 @@ def private run(a : Args) : int {
         if (a.ctx > 0) {
             m.config.seq_len = min(m.config.seq_len, int64(a.ctx))
         }
-        set_dflash_device(!a.cpu_draft)
         if (a.windowed) {
             set_dflash_dense(false)
         }

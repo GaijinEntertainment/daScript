@@ -10,8 +10,8 @@ require dasllama/dasllama_tower
 require dasllama/dasllama_math
 require dasllama/dasllama_vad
 require dasllama/dasllama_common   // forward_profile_reset/report — the decoder-engine buckets
-require ?das_metal dasllama/dasllama_metal_asr_dec   // set_metal_wdec_step — the all-Metal probe arm
-require ?das_metal dasllama/dasllama_metal_tower     // set_metal_tower: the CPU lanes pin the CPU tower
+require dasllama/dasllama_tower_image   // with_cpu_home_: the CPU lanes load the CPU image
+require ?das_metal dasllama/dasllama_metal_tower     // set_metal_fc_prof_replay: the replay pin
 require ?das_metal dasllama/dasllama_metal_common    // metal_dispatch_calls: a Metal encode's dispatch count
 require ../performance/profile_common.das   // tune_gate + apply_box_profile_runtime, the standing pre-measure stack
 require _row_stats   // spread_of: the row statistic over reps
@@ -84,10 +84,6 @@ struct ProbeArgs {
     @clarg_doc = "Pin fp32 on the tower half only (set_asr_tower_fp32) — the GPU serving mode"
     fp32_tower : bool
 
-    @clarg_name = "wdec-step"
-    @clarg_doc = "Arm the GPU whisper decode step (set_metal_wdec_step) — the all-Metal probe arm"
-    wdec_step : bool
-
     @clarg_doc = "Decoder-session KV dtype, LLM-decoder families only: f16 (default) | f32 | q8"
     kv : string
 
@@ -120,17 +116,32 @@ def private row(what : string; var ms : array<float>; audio_s : float) {
     print("ROW {what}: {sp.mean:.2f} ms mean ({sp.best:.2f}-{sp.worst:.2f}), cv {sp.cv:.2f}% over {length(ms)} reps, {audio_s * 1000.0 / sp.mean:.1f}x real time{void_tag}\n")
 }
 
+//! a lane the CPU home serves
+def private cpu_lane(lane : string) : bool => lane == "cpu-q8" || lane == "cpu-f16"
+
+//! the model `cfg` names, with its projector where named
+def private load_named(cfg : ProbeArgs) : AsrModel => <- empty(cfg.mmproj) ? load_asr_model(cfg.model) : load_asr_model(cfg.model, cfg.mmproj)
+
+//! the model `cfg` names, a CPU lane's loaded inside `with_cpu_home_` (the CPU image, the CPU chain)
+def private load_lane_model(cfg : ProbeArgs) : AsrModel {
+    return <- load_named(cfg) if (!cpu_lane(cfg.lane))
+    var m = AsrModel()
+    with_cpu_home_() {
+        delete m
+        m <- load_named(cfg)
+    }
+    return <- m
+}
+
 //! the lane's pins: false on a lane this build cannot serve; "" pins nothing
 def private pin_lane(lane : string; replay : bool) : bool {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         set_metal_fc_prof_replay(replay)
     }
     return true if (empty(lane))
-    let cpu = lane == "cpu-q8" || lane == "cpu-f16"
+    let cpu = cpu_lane(lane)
     return false if (!cpu && lane != "metal")
-    static_if (typeinfo builtin_module_exists(das_metal)) {
-        set_metal_tower(!cpu)
-    } else {
+    static_if (!typeinfo builtin_module_exists(das_metal)) {
         return false if (!cpu)
     }
     set_asr_tower_fp32(lane != "cpu-q8")
@@ -277,11 +288,6 @@ def private vad_stream_row(v : VadModel; samples : array<float>; route : string)
 def private apply_pins(cfg : ProbeArgs) : string {
     set_asr_fp32(cfg.fp32)
     set_asr_tower_fp32(cfg.fp32_tower)
-    static_if (typeinfo builtin_module_exists(das_metal)) {
-        if (cfg.wdec_step) {
-            set_metal_wdec_step(true)
-        }
-    }
     return "unknown --kv '{cfg.kv}' (f16 | f32 | q8)" if (!pin_kv(cfg.kv))
     return "lane '{cfg.lane}' is not one this build serves (cpu-q8 | cpu-f16 | metal)" if (!pin_lane(cfg.lane, cfg.replay))
     return "--trace needs the marker rail compiled in - rerun with JOBQUE_PROFILING=1 (or --jobque-profiling)" if (!empty(cfg.trace) && !JOBQUE_PROFILING_ENABLED)
@@ -326,7 +332,7 @@ def main() : int {
         return 0
     }
     let t_load = ref_time_ticks()
-    var m <- empty(cfg.mmproj) ? load_asr_model(cfg.model) : load_asr_model(cfg.model, cfg.mmproj)
+    var m <- load_lane_model(cfg)
     let load_ms = float(get_time_usec(t_load)) / 1000.0
     print("BENCH model {base_name(cfg.model)}, clip {base_name(cfg.wav)} ({audio_s:.2f} s), lane {cfg.lane}, exec {asr_exec_fmt(m)}, load {load_ms:.1f} ms\n")
     with_dasllama_jobque_() {

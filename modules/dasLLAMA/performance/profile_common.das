@@ -160,15 +160,7 @@ def stored_row_leg(backend, flavor : string; var leg : string&) : bool {
 def model_path(m : ModelSpec) : string => "{models_dir()}{m.file}"
 
 //! The scoreboard spelling of a quant mode (the JSON `quant` cell).
-def quant_str(q : QuantMode) : string {
-    if (q == QuantMode.q8) {
-        return "q8"
-    }
-    if (q == QuantMode.q4_0) {
-        return "q4_0"
-    }
-    return "fp32"
-}
+def quant_str(q : QuantMode) : string => q == QuantMode.q8 ? "q8" : "fp32"
 
 //! The scoreboard quant cell for a catalog entry: its explicit label when set (the kq-native
 //! Q4_K_M carriers load under QuantMode.q8), else the plain quant-mode spelling.
@@ -2221,13 +2213,13 @@ let private BENCH_ENV_VARS = fixed_array(
     "DASLLAMA_METAL_BATCH_SK", "DASLLAMA_METAL_DECODE_CONCURRENT", "DASLLAMA_METAL_DECODE_SKIP",
     "DASLLAMA_METAL_FUSE", "DASLLAMA_METAL_GEMV_TG", "DASLLAMA_METAL_HAZARD_PARANOID",
     "DASLLAMA_METAL_HAZARD_STRICT", "DASLLAMA_METAL_KQ_B8", "DASLLAMA_METAL_KV_MIRROR_MB",
-    "DASLLAMA_METAL_LOGITS", "DASLLAMA_METAL_MULMM", "DASLLAMA_METAL_NCB",
+    "DASLLAMA_METAL_MULMM", "DASLLAMA_METAL_NCB",
     "DASLLAMA_METAL_PF_CAPTURE", "DASLLAMA_METAL_PIPE_DEBUG", "DASLLAMA_METAL_PREFILL_SKIP",
-    "DASLLAMA_METAL_SCHED", "DASLLAMA_METAL_SPEC", "DASLLAMA_METAL_TOWER",
-    "DASLLAMA_METAL_UNRETAINED", "DASLLAMA_METAL_WDEC", "DASLLAMA_METAL_WDEC_STEP",
+    "DASLLAMA_METAL_SCHED", "DASLLAMA_METAL_SPEC",
+    "DASLLAMA_METAL_UNRETAINED",
     "DASLLAMA_MM_SMALL", "DASLLAMA_MODELS_DIR", "DASLLAMA_MTP_DEBUG", "DASLLAMA_NOISY",
     "DASLLAMA_OS", "DASLLAMA_PIN_BACKEND", "DASLLAMA_PIN_PREFILL", "DASLLAMA_PREFETCH",
-    "DASLLAMA_RAM_GB", "DASLLAMA_THREADS", "DASLLAMA_TRIM", "DASLLAMA_TRUTH_REFRESH",
+    "DASLLAMA_RAM_GB", "DASLLAMA_THREADS", "DASLLAMA_TRUTH_REFRESH",
     "DASLLAMA_VK_FA", "DASLLAMA_VK_HAZARD_PARANOID", "DASLLAMA_VK_HAZARD_TRACE",
     "DASLLAMA_VK_IMPORT", "DASLLAMA_VK_KV32", "DASLLAMA_VK_MEMPRIO", "DASLLAMA_VK_NROW_BISECT", "DASLLAMA_VK_REBAR",
     "DASLLAMA_VK_XFERQ")

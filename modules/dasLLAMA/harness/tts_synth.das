@@ -13,6 +13,7 @@ require daslib/defer          // defer() { reset_tts_q8() } — the weight-lane 
 require daslib/fio
 require math
 require tts_corpus   // tts_corpus_path / tts_corpus_head - the rig's sentences
+require dasllama/dasllama_gpu_tier   // with_cpu_home_: the --cpu run
 
 // The rig's synthesis half: every sentence of the 200-sentence fixture through one TTS model
 // and voice, one WAV per sentence, one JSON of timings beside them. harness/tts_rig.py drives
@@ -48,6 +49,8 @@ struct SynthArgs {
     prof : bool = false
     @clarg_doc = "clone the voice from this audio clip and speak with it under --voice's name (a Pocket file that carries its codec encoder)"
     clip : string = ""
+    @clarg_doc = "run on the CPU home (with_cpu_home): the CPU image, every GPU seat declined - the CPU chain's reference run on any box"
+    cpu : bool = false
 }
 
 struct private SentenceTiming {
@@ -58,23 +61,27 @@ struct private SentenceTiming {
 }
 
 [export, cold_path]
+//! why `args` ask for a run the tool does not make, "" where they ask for one it makes
+def private args_refused(args : SynthArgs) : string {
+    return "--q8 and --f32 pin the rows GEMMs to opposite lanes - pass one, not both" if (args.q8 && args.f32)
+    let recipe_lane = args.small || !empty(args.recipe)
+    return "--small / --recipe ask the recipe lane and --q8 / --f32 pin another - pass one lane" if (recipe_lane && (args.q8 || args.f32))
+    if (recipe_lane && (args.model |> ends_with(".dlim") || !tts_needs_packs(args.model))) {
+        return "--small / --recipe mint a phoneme family's GGUF on the recipe lane - a prepared image serves the lane it was baked on, and a Pocket file the formats it stores"
+    }
+    return ""
+}
+
 def main() : int {
     var args = SynthArgs()
     let rc = parse_args_with_help(args, "modules/dasLLAMA/harness/tts_synth.das")
     return rc if (rc >= 0)
-    if (args.q8 && args.f32) {
-        to_log(LOG_ERROR, "tts synth: --q8 and --f32 pin the rows GEMMs to opposite lanes - pass one, not both\n")
+    let why = args_refused(args)
+    if (!empty(why)) {
+        to_log(LOG_ERROR, "tts synth: {why}\n")
         return 2
     }
     let recipe_lane = args.small || !empty(args.recipe)
-    if (recipe_lane && (args.q8 || args.f32)) {
-        to_log(LOG_ERROR, "tts synth: --small / --recipe ask the recipe lane and --q8 / --f32 pin another - pass one lane\n")
-        return 2
-    }
-    if (recipe_lane && (args.model |> ends_with(".dlim") || !tts_needs_packs(args.model))) {
-        to_log(LOG_ERROR, "tts synth: --small / --recipe mint a phoneme family's GGUF on the recipe lane - a prepared image serves the lane it was baked on, and a Pocket file the formats it stores\n")
-        return 2
-    }
     let fixture = empty(args.fixture) ? tts_corpus_path() : args.fixture
     var inscope rows <- tts_corpus_head(fread(fixture), args.limit > 0 ? args.limit : INT_MAX)
     if (empty(rows)) {
@@ -97,38 +104,45 @@ def main() : int {
         set_tts_q8(args.q8)
     }
     with_dasllama_jobque_() {
-        set_asr_prof(args.prof)
-        var inscope m <- load_tts_model(args.model)
-        if (!empty(args.clip)) {
-            var inscope c <- caps(m)
-            let clip_pcm <- load_audio_mono(args.clip, c.sample_rate)
-            if (!c.cloning) {
-                failed = "--clip: {args.model} cannot clone a voice"
-            } elif (empty(clip_pcm)) {
-                failed = "--clip: {args.clip} did not decode"
-            } else {
-                tts_register_voice(m, args.voice, clip_pcm, c.sample_rate)
+        let run = $ {
+            set_asr_prof(args.prof)
+            var inscope m <- load_tts_model(args.model)
+            if (!empty(args.clip)) {
+                var inscope c <- caps(m)
+                let clip_pcm <- load_audio_mono(args.clip, c.sample_rate)
+                if (!c.cloning) {
+                    failed = "--clip: {args.model} cannot clone a voice"
+                } elif (empty(clip_pcm)) {
+                    failed = "--clip: {args.clip} did not decode"
+                } else {
+                    tts_register_voice(m, args.voice, clip_pcm, c.sample_rate)
+                }
+            }
+            var n = 0
+            for (r in rows) {
+                break if (!empty(failed))
+                var inscope a <- synthesize(m, r.text, args.voice, args.speed)
+                let wav = path_join(args.out, "{r.id}.wav")
+                if (!write_wav_pcm16(wav, a.pcm, a.sample_rate)) {
+                    failed = "cannot write {wav}"
+                    continue
+                }
+                let audio_s = float(length(a.pcm)) / float(a.sample_rate)
+                let gen_ms = float(a.timings.total_us) / 1000.0
+                timings |> push(SentenceTiming(id = r.id, audio_s = audio_s, gen_ms = gen_ms, rtf = gen_ms / 1000.0 / audio_s))
+                audio_total += double(audio_s)
+                gen_total += double(gen_ms) / 1000.0lf
+                n++
+            }
+            to_log(LOG_INFO, "tts synth: {n} sentences, {audio_total} s of audio in {gen_total} s (rtf {gen_total / max(audio_total, 1e-9lf)}) -> {args.out}\n")
+            if (args.prof) {
+                asr_prof_report()
             }
         }
-        var n = 0
-        for (r in rows) {
-            break if (!empty(failed))
-            var inscope a <- synthesize(m, r.text, args.voice, args.speed)
-            let wav = path_join(args.out, "{r.id}.wav")
-            if (!write_wav_pcm16(wav, a.pcm, a.sample_rate)) {
-                failed = "cannot write {wav}"
-                continue
-            }
-            let audio_s = float(length(a.pcm)) / float(a.sample_rate)
-            let gen_ms = float(a.timings.total_us) / 1000.0
-            timings |> push(SentenceTiming(id = r.id, audio_s = audio_s, gen_ms = gen_ms, rtf = gen_ms / 1000.0 / audio_s))
-            audio_total += double(audio_s)
-            gen_total += double(gen_ms) / 1000.0lf
-            n++
-        }
-        to_log(LOG_INFO, "tts synth: {n} sentences, {audio_total} s of audio in {gen_total} s (rtf {gen_total / max(audio_total, 1e-9lf)}) -> {args.out}\n")
-        if (args.prof) {
-            asr_prof_report()
+        if (args.cpu) {
+            with_cpu_home_(run)
+        } else {
+            invoke(run)
         }
     }
     if (!empty(failed)) {

@@ -157,7 +157,7 @@ def score_wer_ru(rows, hyps):
 
 def lane_suffix(a):
     """the run folder's lane part: a lane or recipe flag changes what is synthesized, so it changes the folder"""
-    clip = "_clip" if a.clip else ""
+    clip = ("_clip" if a.clip else "") + ("_cpu" if a.cpu else "")
     if a.q8:
         return "_q8" + clip
     if a.f32:
@@ -182,6 +182,7 @@ def main():
     ap.add_argument("--skip-synth", action="store_true", help="score existing folders")
     ap.add_argument("--q8", action="store_true", help="pin the rows GEMMs to Q8_0 quants, the serving default (folders get a _q8 suffix)")
     ap.add_argument("--f32", action="store_true", help="pin the rows GEMMs to the file's f32 planes, the reference lane (folders get a _f32 suffix)")
+    ap.add_argument("--cpu", action="store_true", help="the CPU chain's run on any box (tts_synth.das --cpu; folders get a _cpu suffix)")
     ap.add_argument("--clip", default="", help="clone each pair's voice from this audio clip (tts_synth.das --clip; a cloning Pocket file; folders get a _clip suffix)")
     a = ap.parse_args()
     if (a.small or a.recipe) and (a.q8 or a.f32):
@@ -213,6 +214,8 @@ def main():
                 cmd += ["--recipe", a.recipe]
             if a.small:
                 cmd += ["--small"]
+            if a.cpu:
+                cmd += ["--cpu"]
             if a.q8:
                 cmd += ["--q8"]
             if a.f32:

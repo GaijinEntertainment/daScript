@@ -99,12 +99,10 @@ def private greedy_continuation(t : Model; prompt : array<int64>; n : int64) : a
     var s <- make_run_state(t.config, KVDtype.f16, KVDtype.f16)
     static_if (typeinfo builtin_module_exists(das_metal)) {
         select_prefill_override("metal")
-        set_metal_prefill_min_npos(1l)
     }
     eval_(t, s, prompt)
     static_if (typeinfo builtin_module_exists(das_metal)) {
         select_prefill_override("")
-        set_metal_prefill_min_npos(64l)
         select_decode_override("metal")
     }
     for (_i in range64(n)) {
@@ -133,14 +131,12 @@ def private time_rows(t : Model; prompt : array<int64>; nb, steps : int64; sames
     }
     static_if (typeinfo builtin_module_exists(das_metal)) {
         select_prefill_override("metal")
-        set_metal_prefill_min_npos(1l)
     }
     for (i in range64(nb)) {
         eval_(t, sess[i], prompt)
     }
     static_if (typeinfo builtin_module_exists(das_metal)) {
         select_prefill_override("")
-        set_metal_prefill_min_npos(64l)
         select_decode_override("metal")
     }
     var ws <- create_batch_workspace_(t)

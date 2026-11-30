@@ -6,18 +6,19 @@ options _dasllama_internal = true
 require dasllama/dasllama_pocket
 require dasllama/dasllama_tts_types
 require dasllama/dasllama_math
-require dasllama/dasllama_metal_tower
+require dasllama/dasllama_metal_tower   // metal_tower_declines: a declined pass's reasons
+require dasllama/dasllama_gpu_tier   // with_cpu_home_: the CPU turn loads the CPU image
 require ../performance/profile_common.das   // tune_gate + apply_box_profile_runtime, the standing pre-measure stack
 require daslib/clargs
 require daslib/jobque_boost
 require ../tests/_model_tier.das   // rel_l2: the codec compare's distance
 
 // The Pocket TTS stage probe: one chunk's frame loop alone and the codec alone over that
-// chunk's latents, each `--reps` passes on the CPU chain and on the Metal tower in one process
-// (the first tower pass pays the pipeline library), one row an arm a pass and a best-of row an
-// arm at the end. The codec arm compares the tower's samples against the CPU chain's within
-// `--bar`; the frame loop's arms are timing-only - the parity cells of tests/test_tts_pocket.das
-// hold that loop's latents.
+// chunk's latents, each `--reps` passes on the CPU home (its image loaded in a turn of its own)
+// and then on the Metal tower (the first tower pass pays the pipeline library), one row an arm a
+// pass and a best-of row an arm at the end. Both codec arms decode the CPU frame loop's latents,
+// the tower's samples compared against the CPU chain's within `--bar`; the frame loop's arms are
+// timing-only - the parity cells of tests/test_tts_pocket.das hold that loop's latents.
 // ATTRIBUTION SWEEP: the frames arms attribute a chunk's wall between the loop and the codec.
 //
 //   bin/daslang -jit modules/dasLLAMA/harness/pocket_stage_probe.das -- \
@@ -57,78 +58,69 @@ struct ProbeArgs {
     help : bool
 }
 
-//! The codec over the chunk's latents: one row an arm a pass, the tower's compared within the bar;
-//! false when a tower pass did not serve or missed the bar.
-def private codec_arm(m : PocketModel; frames : int64; reps : int; bar : float; var sc : PocketScratch) : bool {
-    var inscope lat : array<float>
-    lat |> resize(frames * m.latent_dim)
-    for (i in range64(frames * m.latent_dim)) {
-        lat[i] = sc.latents[i]
-    }
-    var ok = true
-    var best_cpu = 0
-    var best_gpu = 0
-    for (rep in range(reps)) {
-        set_metal_tower(false)
-        var inscope a : array<float>
-        var t0 = ref_time_ticks()
-        pocket_decode_latents(m, lat, frames, sc, a)
-        let cpu_us = get_time_usec(t0)
-        print("codec pass {rep} cpu: {frames} frames, {length(a)} samples, {cpu_us} us\n")
-        set_metal_tower(true)
-        let s0 = pocket_gpu_stats("codec")
-        var inscope b : array<float>
-        t0 = ref_time_ticks()
-        pocket_decode_latents(m, lat, frames, sc, b)
-        let gpu_us = get_time_usec(t0)
-        let s1 = pocket_gpu_stats("codec")
-        let served = s1.served - s0.served == 1
-        let d = length(a) == length(b) ? rel_l2(b, a) : 1.0e30
-        let hit = served && d <= bar
-        ok = ok && hit
-        let verdict = hit ? "PASS" : "FAIL"
-        let declined = served ? "" : " (declines {metal_tower_declines()})"
-        print("codec pass {rep} tower: {frames} frames, {length(b)} samples, {gpu_us} us, served {s1.served - s0.served}/{s1.calls - s0.calls}, rel-l2 {d} against the CPU chain, bar {bar}: {verdict}{declined}\n")
-        best_cpu = rep == 0 ? cpu_us : min(best_cpu, cpu_us)
-        best_gpu = rep == 0 ? gpu_us : min(best_gpu, gpu_us)
-    }
-    print("codec best-of cpu: {best_cpu} us over {reps} passes\n")
-    print("codec best-of tower: {best_gpu} us over {reps} passes\n")
-    return ok
+//! One home's turn over the chunk: `cfg.reps` frame-loop passes (timing-only) and as many codec passes over `lat` (the CPU
+//! turn's latents, its own where `lat` is empty); `tower` asserts every pass served on the Metal seats
+struct HomeTurn {
+    frame_ms : double   //! best frame-loop ms a frame
+    codec_us : int      //! best codec pass, us
+    frames : int64      //! the frames the last pass made
+    lat : array<float>  //! the last frame-loop pass's latents
+    wave : array<float> //! the last codec pass's samples
+    served : bool       //! every tower pass served (true on the CPU turn)
 }
 
-//! The frame loop over the chunk: one row an arm a pass, timing-only - the tower's frame count
-//! and whether it served are read, its latents are held by the parity cells; the frames made
-//! on the tower's last pass, or -1 when a tower pass did not serve.
-def private frames_arm(var m : PocketModel; cfg : ProbeArgs; var sc : PocketScratch) : int64 {
+//! a home's turn (`HomeTurn`) on the loaded `m`, `name` its rows' tag
+def private home_turn(var m : PocketModel; cfg : ProbeArgs; lat : array<float>; tower : bool; name : string) : HomeTurn {
+    var h = HomeTurn(frame_ms = 1.0e30lf, served = true)
+    var inscope sc = PocketScratch()
     let voice = empty(cfg.voice) ? "alba" : cfg.voice
-    var frames = 0l
-    var ok = true
-    var best_cpu = 1.0e30lf
-    var best_gpu = 1.0e30lf
     for (rep in range(cfg.reps)) {
-        set_metal_tower(false)
-        var tc = TtsTimings()
-        let fc = pocket_speak(m, cfg.text, voice, 0.7, 0x5eedul, tc, sc)
-        let cpu_frame = double(tc.backbone_us + tc.head_us) / 1000.0lf / double(max(fc, 1l))
-        print("frames pass {rep} cpu timing-only: {fc} frames, {cpu_frame} ms a frame ({timings_line(tc, m.sample_rate)})\n")
-        set_metal_tower(true)
         let s0 = pocket_gpu_stats("frames")
-        var tg = TtsTimings()
-        let fg = pocket_speak(m, cfg.text, voice, 0.7, 0x5eedul, tg, sc)
+        var tm = TtsTimings()
+        let fc = pocket_speak(m, cfg.text, voice, 0.7, 0x5eedul, tm, sc)
         let s1 = pocket_gpu_stats("frames")
-        let served = s1.served - s0.served == 1
-        ok = ok && served
-        let gpu_frame = double(tg.backbone_us + tg.head_us) / 1000.0lf / double(max(fg, 1l))
+        let served = !tower || s1.served - s0.served == 1
+        h.served = h.served && served
+        let frame = double(tm.backbone_us + tm.head_us) / 1000.0lf / double(max(fc, 1l))
         let declined = served ? "" : " (declines {metal_tower_declines()})"
-        print("frames pass {rep} tower timing-only: {fg} frames, {gpu_frame} ms a frame, served {s1.served - s0.served}/{s1.calls - s0.calls} ({timings_line(tg, m.sample_rate)}){declined}\n")
-        best_cpu = min(best_cpu, cpu_frame)
-        best_gpu = min(best_gpu, gpu_frame)
-        frames = fg
+        print("frames pass {rep} {name} timing-only: {fc} frames, {frame} ms a frame, served {s1.served - s0.served}/{s1.calls - s0.calls} ({timings_line(tm, m.sample_rate)}){declined}\n")
+        h.frame_ms = min(h.frame_ms, frame)
+        h.frames = fc
     }
-    print("frames best-of cpu timing-only: {best_cpu} ms a frame over {cfg.reps} passes\n")
-    print("frames best-of tower timing-only: {best_gpu} ms a frame over {cfg.reps} passes\n")
-    return ok ? frames : -1l
+    h.lat |> resize(h.frames * m.latent_dim)
+    for (i in range64(h.frames * m.latent_dim)) {
+        h.lat[i] = sc.latents[i]
+    }
+    let frames = empty(lat) ? h.frames : long_length(lat) / m.latent_dim
+    for (rep in range(cfg.reps)) {
+        let s0 = pocket_gpu_stats("codec")
+        var inscope a : array<float>
+        let t0 = ref_time_ticks()
+        pocket_decode_latents(m, empty(lat) ? h.lat : lat, frames, sc, a)
+        let us = get_time_usec(t0)
+        let s1 = pocket_gpu_stats("codec")
+        let served = !tower || s1.served - s0.served == 1
+        h.served = h.served && served
+        let declined = served ? "" : " (declines {metal_tower_declines()})"
+        print("codec pass {rep} {name}: {frames} frames, {length(a)} samples, {us} us, served {s1.served - s0.served}/{s1.calls - s0.calls}{declined}\n")
+        h.codec_us = rep == 0 ? us : min(h.codec_us, us)
+        h.wave <- a
+    }
+    print("frames best-of {name} timing-only: {h.frame_ms} ms a frame over {cfg.reps} passes\n")
+    print("codec best-of {name}: {h.codec_us} us over {cfg.reps} passes\n")
+    return <- h
+}
+
+//! the CPU home's turn: the CPU image loaded inside `with_cpu_home_`, released before the tower's load
+def private cpu_turn(cfg : ProbeArgs) : HomeTurn {
+    var h = HomeTurn()
+    with_cpu_home_() {
+        var inscope m <- load_pocket(cfg.model)
+        var inscope none : array<float>
+        delete h
+        h <- home_turn(m, cfg, none, false, "cpu")
+    }
+    return <- h
 }
 
 [export, cold_path]
@@ -159,15 +151,17 @@ def main() : int {
     }
     var rc = 0
     with_dasllama_jobque_() {
+        var inscope cpu <- cpu_turn(cfg)
         var inscope m <- load_pocket(cfg.model)
-        var inscope sc = PocketScratch()
-        let frames = frames_arm(m, cfg, sc)
-        if (frames < 0l) {
-            print("the tower declined a frames pass: set_metal_tower is inert on this box\n")
+        var inscope gpu <- home_turn(m, cfg, cpu.lat, true, "tower")
+        if (!gpu.served) {
+            print("a tower pass declined\n")
             rc = 2
         }
-        if (!codec_arm(m, max(frames, 1l), cfg.reps, cfg.bar, sc)) {
-            print("a codec tower pass did not serve, or missed the bar\n")
+        let d = length(cpu.wave) == length(gpu.wave) ? rel_l2(gpu.wave, cpu.wave) : 1.0e30
+        let hit = d <= cfg.bar
+        print("codec tower against the CPU chain over the CPU latents: rel-l2 {d}, bar {cfg.bar}: {hit ? "PASS" : "FAIL"}\n")
+        if (!hit) {
             rc = 2
         }
     }

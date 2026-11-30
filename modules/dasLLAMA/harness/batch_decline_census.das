@@ -67,7 +67,7 @@ def main() : int {
     }
     let npl = int64(cfg.npl)
     let kv = cfg.kv
-    set_metal_mode(MetalMode.when_available)
+    set_metal_mode(MetalMode.required)
     with_dasllama_jobque_() {
         for (path in cfg.models) {
             var t <- load_model_cached(path, QuantMode.q8)

@@ -9,6 +9,7 @@ require ../performance/profile_common.das   // tune_gate, the standing pre-measu
 require _race_fixture   // time_rounds, stats, tally, race_exit: the round loop, the row statistic and the exit code
 require ../tests/_compares.das   // ids_equal
 require ../tests/_nmt_oracle.das   // nmt_seat_*: the build's device translation seat
+require dasllama/dasllama_gpu_tier   // cpu_flavor_value: the CPU arms' loads on the CPU home
 require daslib/clargs
 require daslib/jobque_boost
 require daslib/fio
@@ -73,15 +74,26 @@ def agree(a, b : array<array<int64>>) : int {
     return n
 }
 
-//! One round of `arm`: every source line through its model on its home; the ids kept from the arm's first round, a device round
-//! the seat did not serve whole refusing the arm.
-def round(var arm : Arm; m : NmtModel; var st : NmtState; srcs : array<array<int64>>) {
-    let served0 = nmt_seat_stats().sentences
-    let keep = empty(arm.ids)
+//! every line of `srcs` through `m` on the home asked, the ids kept where `keep`
+def private lines_into(var arm : Arm; m : NmtModel; var st : NmtState; srcs : array<array<int64>>; keep : bool) {
     for (src in srcs) {
         var inscope ids <- nmt_translate_ids(m, st, src)
         if (keep) {
             arm.ids |> emplace(ids)
+        }
+    }
+}
+
+//! One round of `arm`: every source line through its model on its home - the device arm's on the seat's, a CPU arm's on the CPU
+//! home; the ids kept from the arm's first round, a device round the seat did not serve whole refusing the arm.
+def round(var arm : Arm; m : NmtModel; var st : NmtState; srcs : array<array<int64>>) {
+    let served0 = nmt_seat_stats().sentences
+    let keep = empty(arm.ids)
+    if (arm.device) {
+        lines_into(arm, m, st, srcs, keep)
+    } else {
+        with_nmt_cpu_home() {
+            lines_into(arm, m, st, srcs, keep)
         }
     }
     if (arm.device && nmt_seat_stats().sentences - served0 != long_length(srcs)) {
@@ -108,22 +120,24 @@ def main : int {
     }
     var tally_ = RaceTally()
     with_dasllama_jobque_() {
-        var inscope mq <- load_nmt_model(cfg.model, true)
-        var inscope mf <- load_nmt_model(cfg.model, false)
+        var inscope mq <- cpu_flavor_value() {   // the CPU arms' models: the CPU home's images
+            return <- load_nmt_model(cfg.model, true)
+        }
+        var inscope mf <- cpu_flavor_value() {
+            return <- load_nmt_model(cfg.model, false)
+        }
+        let device = nmt_seat_name() != "" && nmt_seat_ready() && mq.q8
+        var inscope md <- device ? load_nmt_model(cfg.model, true) : NmtModel()   // the device arm's: the seat's home's own image
         var inscope st = NmtState()
         var lines <- [for (l in split(fread(cfg.corpus), "\n")); l; where !empty(l)]
         var inscope srcs <- [for (l in lines); nmt_encode_text(mq, l)]
         var arms <- [Arm(name = "cpu-q8", q8 = true), Arm(name = "cpu-f32", q8 = false)]
-        if (nmt_seat_name() != "" && nmt_seat_ready() && mq.q8) {
+        if (device) {
             arms |> emplace(Arm(name = "device", q8 = true, device = true))
         }
-        let was = nmt_seat_pin(false)
-        var inscope times <- time_rounds(length(arms), cfg.reps, cfg.warm, $(i : int) {
-            nmt_seat_pin(arms[i].device)
-        }, $(i : int) {
-            round(arms[i], arms[i].q8 ? mq : mf, st, srcs)
+        var inscope times <- time_rounds(length(arms), cfg.reps, cfg.warm, $ [unused_argument(i)] (i : int) {}, $(i : int) {
+            round(arms[i], arms[i].device ? md : (arms[i].q8 ? mq : mf), st, srcs)
         })
-        nmt_seat_pin(was)
         let n = length(lines)
         for (i, a in count(), arms) {
             var compare = ""

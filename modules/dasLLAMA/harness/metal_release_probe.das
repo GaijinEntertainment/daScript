@@ -10,7 +10,7 @@ require dasllama/dasllama_transformer   // nolint:STYLE029,LINT019 — umbrella 
 require dasllama/dasllama   // load_model_, encode, generate, with_dasllama_jobque
 require dasllama/dasllama_common
 require dasllama/dasllama_math
-require dasllama/dasllama_layout
+require dasllama/dasllama_image   // load_model_metal_memory - the Metal image minted into memory
 require metal/das_metal_boost
 require dasllama/dasllama_metal_common
 require dasllama/dasllama_metal_decode
@@ -34,24 +34,22 @@ def main {
     let args <- get_command_line_arguments()
     let path = args[length(args) - 2]
     let cycles = to_int(args[length(args) - 1])
-    pin_kernel_backend("portable")   // row-major weights: the blob transform's donor contract
+    pin_kernel_backend("portable")   // row-major weights: the blob layout's gate
     set_wscale_f16(false)
     report("baseline")
     for (c in range(cycles)) {
         with_dasllama_jobque() {
-            var trg <- load_model_(path, QuantMode.q8)
-            let blob = convert_model_to_metal_blob(trg)
+            var trg <- load_model_metal_memory(path)
+            let blob = trg.metal_blob
             trg.config.seq_len = min(trg.config.seq_len, 512l)
             var inscope prompt <- encode(trg, "One, two, three, four, five, six,", true, false)
             select_decode_override("metal")
             select_prefill_override("metal")
-            set_metal_prefill_min_npos(1l)
             var s = make_run_state(trg.config, KVDtype.f16, KVDtype.f16)
             var inscope ids <- generate(trg, s, prompt, length(prompt) + 8)
             print("cycle {c}: {length(ids) - length(prompt)} steps, blob {blob}\n")
             report("cycle {c} served, before delete")
             delete s
-            set_metal_prefill_min_npos(64l)
             select_decode_override("")
             select_prefill_override("")
             delete trg

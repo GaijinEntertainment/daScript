@@ -13,7 +13,7 @@ require ?das_metal dasllama/dasllama_metal_tower
 require ?vulkan dasllama/dasllama_vulkan_tower
 require ?cuda dasllama/dasllama_cuda_tower
 require dasllama/dasllama_tower   // tower_dev_staged: the staging under the serving flavor
-require ../tests/_gpu_knobs.das   // serving_tower_dev, set_every_gpu_tower: the serving home's flavor and knobs
+require ../tests/_gpu_knobs.das   // serving_tower_dev: the serving home's flavor
 require daslib/jobque_boost
 require daslib/strings_convert
 require daslib/strings_boost
@@ -72,7 +72,6 @@ def main() : int {
     let a = parse_args()
     return 1 if (!a.ok)
     let lane = a.q8 ? "q8" : "exact"
-    set_every_gpu_tower(true)
     let dev = a.q8 ? serving_tower_dev(TowerFamily.vision) : TowerDev.none
     let planes <- planes_of(a.w, a.h)
     var out : array<float>

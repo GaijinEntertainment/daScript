@@ -11,7 +11,7 @@ options _dasllama_internal = true
 
 require dasllama/dasllama_transformer
 require dasllama/dasllama_load
-require dasllama/dasllama_layout
+require dasllama/dasllama_image   // load_model_metal_memory - the Metal image minted into memory
 require dasllama/dasllama_math
 require dasllama/dasllama_common
 require dasllama/dasllama_tokenizer
@@ -69,11 +69,11 @@ def main() : int {
     let path = cfg.model
     let kdt = cfg.kv
     let nsteps = int64(cfg.steps)
-    set_metal_mode(MetalMode.when_available)
-    var tr <- load_model_(path, QuantMode.q8)
+    pin_kernel_backend("portable")   //! the CPU chain steps beside the Metal one on the backend the Metal mode pins
+    var tr <- load_model_(path, QuantMode.q8)   //! the CPU home's streamed mint, loaded before the Metal mode is asked
+    set_metal_mode(MetalMode.required)
     tr.config.seq_len = min(tr.config.seq_len, 512l)
-    var trg <- load_model_(path, QuantMode.q8)
-    verify(convert_model_to_metal_blob(trg), "blob twin")
+    var trg <- load_model_metal_memory(path)
     trg.config.seq_len = min(trg.config.seq_len, 512l)
     let vocab = tr.config.vocab_size
     let text : string = build_string() $(var w) {
