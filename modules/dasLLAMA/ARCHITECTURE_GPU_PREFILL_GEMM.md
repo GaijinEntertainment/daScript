@@ -136,8 +136,7 @@ dequant work, which only a large row count repays. The raced evidence (32 MiB wi
 
 **Every dense site takes a scratch panel from its row floor.** The scratch pair is the window's working memory - a site's
 panel dequantized from its own bytes inside the window, the pair reused by the next one - so it is no converted copy
-(`ARCHITECTURE_ENGINE_FORMATS_TERMS.md#kq-format-terms`); a STORED panel, baked into an image or resident across windows, is one, and only the lever builds
-it (`set_metal_devw_panels`, `DASLLAMA_METAL_DEVW=1`; `ARCHITECTURE_IMAGE_GPU_PLANES.md#image-devw-plane`). The floor
+(`ARCHITECTURE_ENGINE_FORMATS_TERMS.md#kq-format-terms`); no panel is stored, in an image or across windows. The floor
 (`devw_scratch_floor`) is `DEVW_SCRATCH_ROWS` (64 padded rows) where the site has no crowned tensor form - the base tiles
 re-dequantize W every 32-row tile - and where its twin is crowned, the band the twin holds: `DEVW_KQ_TWIN_ROWS` (384) on a
 K-quant site, `DEVW_Q8_TWIN_ROWS` (2048) on a Q8_0 one. Scratch / own-bytes window ratios (`benchmarks/prefill_window_probe.das
@@ -157,15 +156,6 @@ route the window encodes - the tiles in turn, the two sites one after the other 
 `knee_cut_pick` prices every rung's grid as the cutoff; a box where no rung's dev-W route wins sets the floor past every grid
 (the route off). The floors and the windows they move are `PERF_LEDGER.md`'s split-K entry.
 
-**Under the lever, resident panels remove the re-dequant** the scratch pair pays every window (8B, 512 rows: ~4.5 GB of
-panel writes and quant reads, ~7.7 ms, `harness/p0_ko_probe.das`'s `devw_cvt` knockout). A resident site is one full-panel
-GEMM at a `(buffer, offset)` seat - N-column tiling exists only for the scratch pair's capacity - keyed by its quant-plane
-buffer plus its offset in the plane's own unit (q8: mblob bytes; kq: elem woff) with the format folded in, so the unit spaces
-cannot alias, and a hit serves only at the seeded byte size; the cache is released on driver shutdown, weight refill and a
-weights-epoch bump. An image-served model seeds it ZERO-COPY off its baked `devwf16` plane; an owned load dequantizes once
-under the `DASLLAMA_METAL_DEVW_RESIDENT` MB budget (past it, scratch, warned once). 8B, 512 rows: 162.1 -> 153.8 ms, both
-ways (`benchmarks/lcpp_bench.das -p 512 -n 0`, m5).
-
 Clauses the isolated grid cannot see, because it races one site while production overlaps
 sites:
 
@@ -180,6 +170,13 @@ sites:
 `CVT_MIN_ROWS`, `TALL_OCC_FLOOR`, `DEVW_SMALL_PANEL` and `SPLIT_K_TGS` are box-raced and cached at init from the sidecar
 (`metal_cvt_min_rows`, `metal_tall_floor`, `metal_devw_small_panel_mb`, `metal_split_k_tgs`); the routed block's gathered-route knee
 (`metal_moe_gemv_max`, `ARCHITECTURE_GPU_PREFILL_MOE.md#prefill-moe-gemv-route`) is read per window; the other knees are fixed.
+
+### The k6 dequant's one spelling {#k6-dequant-sign}
+
+The k6 dequant writes its value as `dsc * (q - 32)` at every site - the runtime kernel and its double-buffered twin. The
+factored spelling costs nothing, since the compiler factors the distributed form anyway, and it pins the SIGN of a zero
+result: at q == 32 with a negative scale the distributed form yields +0 and the factored one -0. One spelling everywhere
+makes the equality hold by source rather than by toolchain mood.
 
 ### The GEMV tail peel {#gemv-tail-peel}
 

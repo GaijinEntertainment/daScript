@@ -451,24 +451,17 @@ module) is independent and can land any time - it is pure structure.
     that ruling).** The resident DENSE decode ladder already records once per
     set_layer/set_cls epoch (`rd_record_token`; `--rerecord-ab` prices the re-encode
     delta - it is why decode wins tg). What still re-records: PREFILL (the full window
-    chain, one submit per window) and the chunked/MoE `g_gpu` tier
-    (`ffn_gemv_prep`/qkv per token). Upstream re-records everything every graph evaluation
+    chain, one submit per window). Upstream re-records everything every graph evaluation
     but overlaps CPU recording with GPU execution via incremental submits every
     ~200 GFLOP. The plan: (a) prefill overlap - split the window chain into a few
-    submits, fence at the end, pipeline across windows (also hides `embed_row`);
-    (b) MoE-tier record-once - routing already rides the `fill_stack_sched_rows`
-    meta-buffer CONTENT; the two leaks are the stack binding (`find_stack` per token ->
-    bind the slab union / sched carries the stack id) and the streamed-miss arm (stays a
-    dynamic prelude, the slow path); CPU top-k is the natural chain split; MoE prefill
-    grids vary per window -> overlap only there.
+    submits, fence at the end, pipeline across windows (also hides `embed_row`).
     ACCEPTANCE (Boris, 2026-08-10): the O0-vs-O3 pp512 delta IS the CPU-on-critical-path
     share (measured then on tinyllama: 18200.64 O3 vs 14785.32 O0 = -18.8%, ~6.5 ms
     CPU/window; tg free at O0 - record-once decode has no per-token CPU); overlap
     succeeds when the two rows CONVERGE. Two bench rows, no profiler, drift-cancelling.
     SIZING DATUM (2026-08-27, llama-3.2-3B Q8 GPU_PROF): the 3B prefill window is ~99%
     GPU-busy - on small dense models the lever is per-GEMM kernel rate (item 11), not
-    overlap; overlap pays where per-token CPU still rides the chain (the MoE/chunked
-    tier, long multi-window prefill, and the O0-class boxes the acceptance test prices).
+    overlap; overlap pays where per-token CPU still rides the chain (long multi-window prefill, and the O0-class boxes the acceptance test prices).
     SHIPPED 2026-08-27 (both halves measured, REBAR=0 protocol, debug-jit):
     (a) chunked submits (`DASLLAMA_VK_OVERLAP`, 1,2,4,8-layer ramp, cmd ring, one fence on
     the last chunk) - tinyllama pp 18074 -> 18463 (+2.2%), 3B +0.7%: exactly the record
@@ -529,30 +522,16 @@ module) is independent and can land any time - it is pure structure.
     against the sdot4 GEMV on the 5060 Ti. Driver 610.74 exposes the extension or it does not -
     the probe says which. Keep or kill on the pair, never on the oracle.
 
-26. **DONE 2026-08-29 - the whole-token decode span** (`ARCHITECTURE_GPU_VULKAN_DECODE.md#whole-token-decode-span`): the resident suffix as one submit per token; router + top-k on the device write the
-    FFN chain's metas. The board row lives in the PR that landed it; parity 40/40 on the 30B.
-
-27. **VRAM accounting for the decode-era scratch.** `carved_budget` carves the stream slots and
-    the decode mirrors (`set_moe_gpu_dat_need`); the prefill scratch (batch state ~250 MB, the
-    combine planes ~135 MB, the xf plane 64 MB, at ~90 MB, hq/hs 42 MB) still comes out of the
-    desktop reserve after placement, so the tier sits one allocation from the eviction cliff
-    (the 741 us FFN submit). Carve them too, and size the mirror cap from the session's context
-    (`DAT_MIRROR_ROWS` 2048 is 402 MB on the 30B; 1024 frees a half layer). Every layer moved
-    from the CPU streamed set to the device is ~0.43 ms/token on the 30B (the streamed layers'
-    CPU FFN is 6.9 ms of the 18 ms token at the DDR4 wall).
-
 28. **Model-free coverage the decode arc still owes (the TDD audit's untested set).** The device
-    half is pinned (`test_vulkan_dec_tail`, `test_vulkan_moe_cm2`, `test_vulkan_kernels`); these
+    half is pinned (`test_vulkan_moe_cm2`, `test_vulkan_kernels`); these
     arms are not: (a) the cm2 expert chain's multi-chunk loop and `MoeGatherF16`'s window guard -
-    `ffn_cm2_chunk_rows(2048, 512)` is 8064 rows and the largest cell is 600, so nothing chunks;
+    the chunk cap (`xf_chunk_rows`) sits past the largest cell's 600 rows, so nothing chunks;
     a cell past the cap (or a chunk-cap knob for tests) makes the guard load-bearing; (b) the
-    top-k kernel's `norm == 0` and `wscale` arms and its lowest-index tie rule - the span cell
-    records once per process, so a variant needs its own quad pair; (c) a `qk_norm` quad
+    top-k kernel's `norm == 0` and `wscale` arms and its lowest-index tie rule; (c) a `qk_norm` quad
     (`set_qkn_rope_f16_cls`) in the block cell; (d) the pure host tables: `kq_bytes_per_weight`,
     the split's LPT claim loop (extract it to a function first), `add_batch`; (e) the composed
-    model path - GPU prefill fills the mirrors, one claim per prefill, SERVE with no hydrate,
-    tail, span - belongs in `test_parity.das` as an A/B arm over `DASLLAMA_GPU_DEC_SPAN` /
-    `_DEC_TAIL` / `_MOE_SPLIT` (today the session's 40/40 parity is the only evidence).
+    model path - GPU prefill fills the mirrors, one claim per prefill, SERVE with no hydrate -
+    belongs in `test_parity.das` as an A/B arm over `DASLLAMA_GPU_MOE_SPLIT` (today the session's 40/40 parity is the only evidence).
     Lint candidate from (a): a kernel window pair (`r0`/`r1`) whose only test caller passes the
     full range is a guard that ships undistinguished.
 
@@ -647,29 +626,6 @@ module) is independent and can land any time - it is pure structure.
     `ARCHITECTURE_GPU_SHARED_GEMM.md#cm2-decode-16bit-lanes`. The selects left: k5's qh byte in its twin,
     the k3 and K-quant scalar decodes (the edge path and the scalar-callback arm) - the same
     lever, unmeasured.
-
-37. **Device embed gather over a kq tied plane.** `vulkan_embed_gpu_gate` admits a model only
-    when `rdec_set_emb` placed a q8 tied plane or the f32 table fit under `RDEC_EMB_F32_CAP`;
-    a kq tied plane (Llama-3.2-1B Q4_K_M ties a q6_K classifier) keeps the CPU embed, which the
-    host profile put at 2.2 ms of a 25.7 ms window before the embed went parallel (2026-09-02,
-    `JOBQUE_PROFILING=1 lcpp_bench --prof`). llama.cpp gathers on the device (GET_ROWS, 6 us in
-    its `GGML_VK_PERF_LOGGER=1` op rows) and skips the 4 MB x upload. Lever: an
-    `emb_gather_kq_cls` per format reading the arena's
-    superblock planes with the cm2 decode's `(blk, bc, cib)` math (the tile classes own those
-    methods; a gather class needs the same members or a shared free decode), then
-    `rdec_set_emb` for `cls_kq`. Done = the embed bucket gone and the x upload out of prep on
-    the Q4_K_M window, parity pregate token-for-token on Q8_0 and a kq vehicle.
-
-38. **Per-session device slots for the deltanet decode step.** The step keeps one resident
-    copy of each recurrent layer's state, owned by one session at a time
-    (`ARCHITECTURE_GPU_VULKAN_DECODE.md#dn-step-owner`): two streams decoding turn about on the
-    per-op tier pay a flush and a cold upload per recurrent layer per switch - correct since
-    2026-09-03 (a user's two concurrent requests on Qwen3.5-9B-MTP had read each other's
-    state), slow by construction. Lever: N state slots per layer keyed by owner, the
-    scheduler's rows mapped to slots, the fused step kernel taking a slot index - the same
-    shape the batched deltanet step needs anyway. Done = two streams' tg on the 0.8B within
-    the single-stream rate's band, `scheduler_batching_deltanet_gpu_cell`
-    (`test_gpu_resident_hybrid_q8`) green.
 
 39. **CLOSED - `tests/test_scheduler.das` under the armed tier.** Two causes, both landed with
     the session-ownership fix. The order dependence (a model loaded before the deltanet cell
@@ -883,8 +839,9 @@ module) is independent and can land any time - it is pure structure.
     chain landed 2026-09-09: the whole-model driver admits a MoE whose expert stacks fit the arena
     (`ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#resident-plan`), the window chain's routed block
     (`ARCHITECTURE_GPU_VULKAN_MOE.md#vk-prefill-moe-block`) and the token command's (same document,
-    `ARCHITECTURE_GPU_VULKAN_MOE.md#resident-moe-token`); the per-op tier keeps the files that stream. The 30B and 35B rows ride the driver
-    whole (the plan forgoes the per-op reserves for a fitting file), the hybrid MoE registers its
+    `ARCHITECTURE_GPU_VULKAN_MOE.md#resident-moe-token`); a MoE the card does not hold whole serves hybrid
+    (`ARCHITECTURE_GPU_VULKAN_STREAM.md#streamed-layer-split`). The 30B and 35B rows ride the driver
+    whole, the hybrid MoE registers its
     routed block after the deltanet head, and the expert tiles took two levers: the grid decodes'
     lane shifts (item 36's 2026-09-09 status) and the schedule's tile ladder (a bucket past the s
     column takes m columns, the last partial: `ARCHITECTURE_GPU_VULKAN_MOE.md#vk-prefill-moe-block`; the real
@@ -993,7 +950,7 @@ module) is independent and can land any time - it is pure structure.
     is step-bound), the 35B 3236 / 2391 on its two arms with the five formats at 32 against 3101 /
     2277 with only iq2xxs and iq3s there (the uniform `moe:` probe put iq3xxs at 64; the real schedule
     disagrees, so a whole-model row settles a step); the dense l and m stamps keep 64, which the
-    deltanet projections want (0.86-0.93x at 32), and so does the per-op tier's expert chain
+    deltanet projections want (0.86-0.93x at 32), and so does the streamed layers' expert chain
     (`record_ffn_cm2_cmd` keys the l/m/s columns by its batch tile): pp512 2049 -> 2391 on the scalar
     arm (1.00x of the reference's scalar arm) and 2996 -> 3236 with the twin (1.14x of its four-wide
     arm); on a Linux RTX 5080 (driver 580.173, the real scalar arm, `-t 8`, 16 vCPU) the merged code
@@ -1268,31 +1225,11 @@ module) is independent and can land any time - it is pure structure.
     `VK_EXT_device_fault` read on a device-lost result and logged with the last recorded stamp
     names; and `VK_EXT_memory_priority` / pageable device-local memory pinning the weight planes so
     eviction takes other allocations first.
-46. **The per-op rail's Q8_0 batch GEMM drifts from the CPU chain with the model's width and the
-    prompt's length.** Measured 2026-09-12 on the RTX 5060 Ti with the whole-model driver declined
-    (`DASLLAMA_GPU_RESIDENT=0`, or a plan past the card's room), the gemma forced-feed cells' junk
-    prompt, logits maxdiff against the all-CPU chain: gemma-3-1b Q8_0 reads 0.68 at 40 tokens and
-    0.35 / 0.23 at 520 / 600; gemma-3-4b Q8_0 2.17 at 40 and 1.78 / 3.50 at 520 / 600; gemma-4-12B
-    Q8_0 1.89 at 40 and 11.7 / 13.9 / 8.8 at 300 / 520 / 600 with the argmax off by then - while the
-    eight-token prompt reads 5e-6 on every file (the GEMV rail, the CPU's own Q8 math) and the 12B
-    Q4_K_M file on the same rail at 300 tokens reads 3.7. The whole-model driver on the 12B Q4_K_M
-    file reads 4.5 at 300 tokens under a 4.77 bar, and its window chain and token command sit
-    closer together (0.66 of the max logit) than the CPU chain's own prefill and decode (0.84), so
-    the drift is the per-op rail's alone. The rail's dense planes at a count of 192 and up take the
-    mm L tile (`q8_batch_tile_for`), below it the sdot4 tile; the 40-token drift on the 4B and 12B
-    says the sdot4 tile is not exact either against the CPU's Q8 blocks on those widths (K 2560 and
-    3840 / 15360). Suspects, in order: the L tile's f16 accumulation over the widest K, the arena's
-    slab-local block base past 2 GiB (the 12B's Q8_0 arena is 12 GB; the 1B's never crosses it), and
-    the sdot4 tile's scale fold on a K that is not a 256-multiple. The rail is the fallback for a
-    file past the card's room (the 12B Q8_0 on 16 GB at the default context), so a user on that
-    path sees the drift; the fix is a kernel cell in `tests/test_vulkan_kernels.das` at the 12B's
-    widths against the CPU oracle, then the tile that misses. No test reads red today: the gemma
-    file's cells skip on a memory decline (`moe_gpu_resident_memory_decline`).
 47. **The E-series' per-layer-embedding pre-step keeps one CPU half.** The whole-model driver
     takes gemma-4 E2B / E4B with the per-layer-embedding branch, the shared-KV layers and the two
     dense widths on device, and the pre-step's projection runs on device for the prefill window,
     the token and the batched step's rows alike (the f16 mirror of `per_layer_model_proj`, the
-    `ple_raw` rows of `RdecPrefillFn`, the token commands' `pleproj` + `plefin` stamps); what stays
+    `ple_raw` rows of `RdecTokenNFn`, the token commands' `pleproj` + `plefin` stamps); what stays
     on the CPU is the table gather (`ple_gather_rows`, across the job threads: 2.3 ms a 512-row
     window on E2B - the q8 table is 2.35 GB, a device copy is the alternative). Also here: the driver's prefill GEMMs for the branch run the
     q8 batch tile on the cm2 route (the gate at 256 outputs, the proj at K 256) - a small f16
@@ -1414,18 +1351,6 @@ module) is independent and can land any time - it is pure structure.
     answer, not a decline. Item 42's real-hardware pass on such a card is where it shows; the fix
     is the pipeline's `VkPipelineShaderStageRequiredSubgroupSizeCreateInfo` at 32 on every KHR
     stamp, or a decline where the device cannot pin it.
-65. **The per-op streamed prefill of a mixed-format MoE dies on a bounds check.** With the resident
-    route off and a 5000 MiB cap (`DASLLAMA_GPU_RESIDENT=0 DASLLAMA_GPU_VRAM_MB=5000`) the
-    Qwen3-30B-A3B UD-IQ2_XXS loads on the per-op rails with its expert stacks streamed for the
-    layers past the budget, the decode block serves the fixture gate's eight tokens, and the first
-    prefill window dies with `array index out of range` right after "cm2 expert chain engaged" - in
-    cm2 mode and under `DASLLAMA_COOPMAT=mm`, with the streamed split on and with
-    `DASLLAMA_GPU_MOE_SPLIT=0`. The plan serves the file resident wherever it fits, so the
-    streamed form is reached only past the budget; the fix starts from the das call stack (the
-    repro under the interpreter, or a stack-walking build), and a per-layer table keyed by a plane
-    offset alone - the decode block's old key, which this file's two layers at offset 0 of
-    different format planes collided on - is the first suspect in the streamed chain's own tables
-    (`heat_pools`, `ffn_cmds`).
 66. **The 26B-A4B row under `mm` is owed a measurement on a card that holds it.** The resident MoE
     block serves a KHR-mode card now (`ARCHITECTURE_GPU_VULKAN_MOE.md#vk-prefill-moe-block`), and
     `PERF_LEDGER.md`'s 26B row still carries the per-op reading (328 / 39.1). The run:
@@ -1543,13 +1468,11 @@ module) is independent and can land any time - it is pure structure.
     reader cannot act on the line. The work: the message in one unit - the context a region gets
     at the region count that would fit, or the region count that fits at the asked context.
 
-81. **A dense model whose weights alone pass the card falls to the per-op rails, which read as
-    the CPU chain.** The first rung is in: a caller that pins its context (`set_gpu_ctx_max`,
+81. **A dense model whose weights alone pass the card fails its load on a discrete home.** The first rung is in: a caller that pins its context (`set_gpu_ctx_max`,
     the bench for its batched row) gets the mirror sized to that context and the arming floor
     lowered to it (`resident_arm_floor`), so on the RTX 5060 Ti the 12B Q4_K_M and Q8_0 home four
     regions at 660 positions each and read 151 and 104 summed against the reference's paged 106
-    and 46 (`PERF_LEDGER.md`, the gemma section's 5060 Ti rows), where the per-op rails read 15
-    and 14. What stands: a model whose weights alone do not fit (the Q8_0 on a 12 GB card, the
+    and 46 (`PERF_LEDGER.md`, the gemma section's 5060 Ti rows). What stands: a model whose weights alone do not fit (the Q8_0 on a 12 GB card, the
     31B on this one) - a streamed-weights arm, the layers' planes through a device ring the
     step refills ahead of the decode, in layer order, the way the MoE block streams its expert
     groups (`ARCHITECTURE_GPU_VULKAN_GEMM.md#cm2-expert-chain`), which beats the driver's blind paging
@@ -1560,13 +1483,6 @@ module) is independent and can land any time - it is pure structure.
     -c 4096 -b 2048 -ub 512 -npp 512 -ntg 128 -fa on -ngl 99`, the same hour); and a server that
     pins no context still plans at the binding cap's share a region, so a session-count-aware
     pin from the scheduler is the other half of the first rung.
-82. **The device gather's grouped-row branch is a per-format ladder.** `kq_gather_rows_dev`
-    (`dasllama/dasllama_layout.das`, the core `moe_gpu_gather_stack_kq` and the Vulkan tower's kq bake
-    reach) reads its planes through the descriptor row, but its grouped-row (interleaved) branch still
-    spells each format's stride by hand where every other lookup walks `kq_desc`. Done looks like: a
-    grouped-row stride column on the descriptor row and the branch reading it, the resident MoE files
-    bit for bit before and after.
-
 84. **The workgroup argmax fold has two kernel-side spellings.** `ClsArgmaxBase.fold`
     (`dasllama_vulkan_classes.das`) and the k-loop's inner fold of `GkTopKRow.select_row` are the
     same six lines - `subgroupMax`, the lowest id at the max through `subgroupMin`, a per-subgroup
@@ -1605,8 +1521,7 @@ module) is independent and can land any time - it is pure structure.
     2048 -ub 512 -npp 512 -ntg 128 -npl 1,4 -ngl 99 -fa on` on the same file the same hour.
 93. **The kernel twins kept as forks, each on its reason.** `gemv_shell` vs `gemv_shell_n` (region
     order, the 4x unroll and the column guard differ - ARCHITECTURE_GPU_VULKAN_GEMM.md 2.2ah, a
-    measured row); the one-thread-broadcast out-norm reduces of `RouterGemvT`, `DnScanP3` and
-    `AtPrep` (the every-thread `wg_rms_inv` fold moves each stamp and only `DnStepFused` has a cell
+    measured row); the one-thread-broadcast out-norm reduces of `RouterGemvT` and `DnScanP3` (the every-thread `wg_rms_inv` fold moves each stamp and only `DnStepFused` has a cell
     pinning the row bit for bit - a dump diff, not a measurement, so a probe row on each would settle
     it); `Q8Batch`'s per-32 f16 scale pass over 8-block steps (a fork of the per-256 `KqBatchBase`
     shell - `store_y` is the shared text); the cm2 `K5Cm2T` / `Q51Cm2T` fifth-bit deposits (each
@@ -1728,8 +1643,7 @@ module) is independent and can land any time - it is pure structure.
     pick of the 64-wide attention stamps (no stocked carrier has 64-wide heads - a truncated tower
     minted at that width, or a kernel-cell pair); the GPU ledger (`vt_pt`, `vt_prof_report`, the
     `vk_prof()` reports) under `DASLLAMA_GPU_PROF=1` - one cell reading the report text; the
-    bench's `--asr-clips` override and the served-clip stamping, and the `DASLLAMA_VK_WDEC` knob
-    read; the lower-side guards of `TowerDwConv5` and `TowerCnDw` (`st >= 0` in
+    bench's `--asr-clips` override and the served-clip stamping; the lower-side guards of `TowerDwConv5` and `TowerCnDw` (`st >= 0` in
     `conv_src_fwd_row`, which their `GkDwConvRows.src_row` calls) and `TowerDwConv` (`iy >= 0`,
     `ix >= 0`) - a wrapped index lands gigabytes past any buffer and
     robust buffer access reads zero, so the fixtures cannot reach them without a source base offset
@@ -1767,13 +1681,13 @@ module) is independent and can land any time - it is pure structure.
     under the recipe's flags, whisper.cpp d09f61a, against the ledger's 0.87 ms host wall a
     token, `debug-jit`), so this is a margin row, not a parity one.
 101. **The Vulkan whisper decoder's host phases.** The driver serves the cross-KV and the decode
-    step (`ARCHITECTURE_GPU_TOWER_VULKAN.md` 2.2at); the cross-KV's CPU layouts stay on the device
+    step (`ARCHITECTURE_GPU_TOWER_VULKAN.md#vk-asr-decoder`); the cross-KV's CPU layouts stay on the device
     until a CPU reader needs them, and the encoder rows arrive device to device. What stays on the
     host per token is the embedding rows' sum and upload, the logits readback (n_vocab floats) and
     one submit-and-wait. The levers: the embedding gather as a kernel off the token id; a recorded
     command buffer per batch width, resubmitted with the row count in its push constants; the
-    prompt batch on the tile past the row cap (today a first batch past `WDEC_ROW_CAP` declines
-    `rows` and lands the window's memory for the CPU chain). The canary and Qwen3-ASR decoders
+    prompt batch on the tile past the row cap (today a first batch rides the device
+    `WHISPER_DEV_CHUNK` rows at a time). The canary and Qwen3-ASR decoders
     are Model sessions on the box decode policy already (2.16) and need nothing here.
 100. **The FastConformer past the device's range.** The canary chain carries no row cap of its own
     (`vt_cn_rows_ok`): the scratch, the rel quartet and the plane R [cap x 2 cap - 1] f32 each
@@ -1782,9 +1696,9 @@ module) is independent and can land any time - it is pure structure.
     takes a chunked encode: the CPU chain's `canary_encode` over windows of the clip with the
     FastConformer's context carried across, the transcription's segment seam the family's to rule.
 99. **The whisper-class mel and the windowing on the Vulkan tier.** The driver serves the
-    qwen3a, gemma4a and canary fronts and the whisper-class conv stem (`ARCHITECTURE_GPU_TOWER_VULKAN.md`
-    2.2ar); the whisper-class mel (`log_mel_whisper`) stays on the CPU, and so does every family's
-    windowing half - and on the mul_mm arm (no cm2 tile family) the whisper-class stem too. Two
+    qwen3a, gemma4a and canary fronts and the whisper-class conv stem (`ARCHITECTURE_GPU_TOWER_VULKAN.md#vk-tower-encode-chains`);
+    the whisper-class mel (`log_mel_whisper`) stays on the CPU, and so does every family's
+    windowing half - and without the cm2 feed a whisper-class load fails by name (`vt_whisper_class_serves`). Two
     costs remain on the host between the audio and the blocks: the CPU mel of the whisper-class
     chain plus the GPU wake after it, and the windowing of the three served fronts, which hands the
     device its frames from the host each chunk - a window class over the padded signal (one
@@ -1793,27 +1707,18 @@ module) is independent and can land any time - it is pure structure.
     the pod's and the desktop's alike: after a CPU phase the first submit pays 100-600 ms of host
     wall for a few ms of device time (the RTX PRO 4500 idles to 232 MHz), so the served number is
     the bench's back-to-back rows, not the twin's single encodes.
-98. **The tower planes baked in the tile's layout (decided: every conversion at `.dlim` bake time, no
-    duplicated plane).** The Vulkan flavor of a tower image carries the CPU layout today - the grp
-    interleave with f32 scales - and the driver gathers each block's rows row-major with f16
-    scales on upload (`q8_gather_rows`, the resident MoE driver's precedent). The Vulkan flavor
-    bakes the row-major Q8_0 words and the f16 scales the tiles read instead, so the upload is a
-    copy; the flavor is that box's alone (a `.dlim` is per box identity), and on that box the
-    tower chain's fallback - a decline - reads the baked layout through the row-major q8 kernels
-    with the s16 scale twins, the same rows the driver reads. The evidence is the twin cells on
-    the baked flavor and the E2B image row's first rep (the upload's share of it).
 96. **The batch rails mark a session host-current after reading back its one row.** The N-row
     token command and the row-at-a-time step (`dasllama_gpu_resident.das`, the two
     `s.rdec_host_current = !s.device_kv` landings after `g_rdec_regions[r].cnt = pos + 1l`) read
     back only the row at `pos` and then mark the session's host cache current. A one-row decode
     marks the session NOT current (the mirror advanced past the last hydration), so a stream that
     decoded one row at a time and then joins a batched step comes out marked current while the
-    rows between its last hydration and `pos` are still device-only; a later pass to the CPU
-    rails (`rdec_pass_hydrated` is a no-op on a current session) would then compute over a host
-    cache with those rows missing. The sequence: a one-row step (or a device prefill) on a
-    host-cached session, no hydration, then that session inside a batched step, then a pass to
-    the CPU rails. Not reproduced; `tests/_resident_regions.das`'s batched cells hydrate nothing
-    between steps, and no cell passes a batched stream to the CPU afterwards. The fix reads the
+    rows between its last hydration and `pos` are still device-only; a later hydrate (a drop's or
+    a scheduler's - `rdec_has_device_only_rows` reads the flag) would then leave a host cache
+    with those rows missing. The sequence: a one-row step (or a device prefill) on a host-cached
+    session, no hydration, then that session inside a batched step, then a hydrate. Not
+    reproduced; `tests/_resident_regions.das`'s batched cells hydrate nothing between steps, and
+    no cell hydrates a batched stream afterwards. The fix reads the
     landing's flag from the session's state before the step (`rdec_has_device_only_rows`) rather
     than setting it true unconditionally, with a cell that runs the sequence.
 97. **The vision tower arc's dedup leftovers.** What the tower dedup pass (row 103 carries its
@@ -1832,19 +1737,10 @@ module) is independent and can land any time - it is pure structure.
 92. **The low-format N-row arc's review leftovers.** The kq kernel
     bodies write the per-format scale-row strides as literals (`wsb * 5u`, `* 8u`, `* 6u`, `* 10u`,
     `* 12u`, `* 40u + 32u`), which `REVIEW_KQ_FORMATS.md` wants read off `dasllama_kqformat.das`'s
-    named constants - a sweep over every leaf and tile, not one arc's. The decode FFN entries the
-    heat hooks register (`vk_moe_ffn_begin`, `vk_moe_ffn_join`, `vk_moe_ffn_gemv`) carry no
-    `[hot_path]`, so the allocation lint never walks them. The ncol cell dispatches the one-column class before the N class, so a grid N leaf that skipped
+    named constants - a sweep over every leaf and tile, not one arc's. The ncol cell dispatches the one-column class before the N class, so a grid N leaf that skipped
     `stage_grid` would read the grid the previous dispatch left in workgroup memory (a poisoning
     dispatch between them, or the N class first, pins the call).
 
-119. **The converter's trim and the runtime's trim admit different models under one identity bit.**
-    `dasllama-convert -f vulkan --trim` (`trim_model_planes`) refuses a NextN head, while the cold
-    load's trimmed mint (`resident_would_serve`) admits one the driver's draft seat serves - the
-    0.8B-MTP trims at runtime and is refused offline - and both write the lane under the same
-    trim-folded tag. Done = one admission predicate on both rails
-    (`resident_would_serve` with `planes_trimmed` set before the converter's save), and
-    `dasllama-convert --trim` proven on a q8, a K-quant and a third-format model.
 120. **The served one-stream round on a Vulkan device is unmeasured.** `dasllama-server` arms the
     speculative round by default on a one-stream slot whose whole model is resident
     (`mtp_auto_arms`, `utils/dasllama-server/openai_server.das`), and an armed slot serves
@@ -1962,16 +1858,16 @@ module) is independent and can land any time - it is pure structure.
    that destroys a buffer mid-life; the tables go if the pools do not grow, and keep a one-line reason
    beside `vkd_cached_set` if they do.
 
-140. **The trim's seven base plane names are spelled twice.** `trim_plane_dropped` names `qblob`,
-   `qscales`, `qscales16`, `wblob`, `bf16blob`, `q4blob` and `q4scales` as a string list and
-   `trim_model_planes` deletes the same seven by field, by hand (`dasllama_gpu_resident.das`); only the
+140. **The trim's four base plane names are spelled twice.** `trim_plane_dropped` names `qblob`,
+   `qscales`, `qscales16` and `wblob` as a string list and
+   `trim_drop_planes` deletes the same four by field, by hand (`dasllama_gpu_resident.das`); only the
    kq pairs walk one table (`kq_plane_pair_names`). The fold is one table of base-plane names both read,
    once a field deletes by name.
 
-141. **The Metal prefill's tq4 un-rotate site stands beside `tq4_unrotate_from_store`.** The rotate
+141. **The Metal prefill's tq4 un-rotate site stands beside `tq4_unrotate_batch`.** The rotate
    before the store folded onto `tq4_rotate_for_store` (`dasllama_metal_prefill.das`), while the un-rotate
    of the uploaded rows ("tq4 rows dequant ROTATED and un-rotate per head") is still the prefill's own
-   code and the helper's one caller is the CPU blocks file. The fold needs an Apple run (the Metal decode
+   code and the helper's callers are the CPU's (`dasllama_blocks.das`, `dasllama_batch.das`). The fold needs an Apple run (the Metal decode
    parity arm `arm7b-tq4kv`): it joins the M5 Metal cells this arc owes.
 
 142. **The GEMM probe's own plane fills stay beside the kernel cells' tile table.** `harness/vk_gemm_probe.das`
@@ -2008,16 +1904,6 @@ module) is independent and can land any time - it is pure structure.
     (`DASLLAMA_GPU_PROF=1`) over two consecutive encodes, read role by role, to name the stage that
     doubles - the deepstack mergers, the split-k down planes or the Q8_0 feed are the stages the other
     chains do not run.
-
-147. **The per-op tier serves no attention sink.** On gpt-oss the per-op attention block declines a
-    layer that carries sinks (`attn_dec_shape_ok`'s `attn_sinks` clause; gpt-oss's sliding layers decline
-    there too), so every attention layer runs on the CPU under the per-op tier, and the decode span, the
-    tail fusion and the f16-fed expert chain stand aside on the model
-    (`ARCHITECTURE_GPU_VULKAN_PEROP.md#perop-routed-form`). The device has the sink kernels - the
-    resident driver's token command and flash tiles carry them (`vk_rdec_upload_sinks`). Done = the
-    per-op block binds the sink rows and the sliding window and serves gpt-oss's attention layers, and the span, the tail
-    fusion and the f16 chain take the routed form, each held by a cell against the CPU chain; this is
-    the gpt-oss leg's.
 
 149. **The cm2 pick never splits k under 2048, so a narrow K-quant GEMM pays one dispatch's latency a window.** On the
     RTX PRO 4500 (driver 580.159.04, no decode-vector) the per-layer-embedding gate over q8 and q4_0 planes reads 1090 and

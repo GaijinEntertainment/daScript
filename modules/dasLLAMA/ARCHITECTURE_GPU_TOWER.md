@@ -67,22 +67,21 @@ Each family the tower driver serves gets one chain that encodes the whole encode
 command buffer and reads back once: the block loop, and - for gemma4a and qwen3a - the mel and
 conv front ahead of it, for parakeet the conv front. A chain is dispatch for dispatch the same graph as its family's CPU
 encoder loop, in the same order and at the same operand shapes, so the CPU loop is the chain's
-specification and the CPU-vs-GPU transcript cells are its parity instrument. Every chain is
-best-effort: it answers false (or -1) on any shape, knob, quant-mode or device decline, and the
-CPU chain serves that encode. Engage is read from counter deltas (`metal_tower_stats`,
+specification and the CPU-vs-GPU transcript cells are its parity instrument. A chain answers
+false (or -1) on any shape, knob, quant-mode or device decline; the CPU chain then serves a CPU
+image alone, and a Metal image's encode refuses by name (`tower_cpu_refuse`). Engage is read from counter deltas (`metal_tower_stats`,
 `metal_tower_f16_encodes`), never from "the model ran".
 
 The whisper-class chain serves both weight lanes. An f32 tower's block GEMMs read the f32 blob or
-its halfword twin. A q8 tower's read the q8 planes themselves: `tw_q8_attach` uploads the stem's
-second conv and each block's six GEMM regions once a tower, out of the CPU backend's repack layout
-into the 34-byte q8 blocks the prefill driver's q8 GEMM reads (`q8_region_to_metal_blob`, the
-transform the ASR-decoder driver uploads its planes through), and every site runs on the prefill
+its halfword twin. A q8 tower's read the slab its Metal image carries: the mint's bake
+(`tw_q8_attach_slab`) writes the stem's second conv and each block's six GEMM regions from the
+source form (`q8_src_region_append`) as the 34-byte q8 blocks the prefill driver's q8 GEMM reads,
+the encode binds that piece as stored (`tw_aud_dev_bind`), and every site runs on the prefill
 ladder (`pf_enc_q8_mm`) with the activations converted to one half panel where that ladder reads
-one. The device blob is 34/32 of the q8 planes and no image carries it; it drops with the weights
-epoch and the tower shutdown. The stem's first conv reads the f32 blob on both lanes - its
-3 x n_mel columns are not quantized - and where those columns are off the GEMM's 32 lattice (80
-mels: 240) it reads a device copy of its rows zero-padded to the lattice (`tw_conv1_pad_attach`),
-the im2col pass padding its own rows with zeros to the same width. A position plane adds through
+one. A CPU image's q8 planes never reach the device: the chains decline `flavor` on one. The stem's first conv is f32 on both
+lanes - its 3 x n_mel columns are not quantized: on the 32 lattice (128 mels) it reads the f32 blob; off it (80 mels:
+240) the image's piece holds its rows zero-padded to the lattice and the blob holds none (`AUDIO_CONV1_PIECE`,
+`tw_conv1_pad_attach`), the im2col pass padding its own rows with zeros to the same width. A position plane adds through
 the shared bias rows stamp (`tw_bias` at `BIAS_ACT_NONE`) as one bias row as wide as the rows it
 covers, because the stamp repeats its bias row every `d` elements: the whisper stem's row is its
 whole plane, so each position row lands once; qwen3a's is one chunk's position rows, so every chunk
@@ -96,10 +95,10 @@ linear; voxtral pools, norms, and runs the stacked rows through a GELU MLP; ultr
 position, rms-norms the stacked rows at the projector's own eps, and runs the gated MLP
 (`MetalTwSwigluRows`: silu of a row's second half times its first). A stack is no kernel: the
 stacked row is the same memory read at the wider row. The tail's GEMMs read the f32 blob on the
-f32 tile, so the tail seat serves it on an f32 tower whose widths sit on that tile's lattice
-(`tw_tail_shape_ok`) and serves the blocks alone otherwise - a q8 tower's projector planes are not
-on the device - answering which it served (`TowerTailServed`), so the CPU tail runs exactly when
-the device one did not. Its engage counter is `metal_tower_tail_encodes`.
+f32 tile, or a q8 tower's slab where its projector GEMMs sit there (`tw_q8_proj_dense`), so the
+tail seat serves it where the widths sit on the tiles' lattice (`tw_tail_shape_ok`) and serves the
+blocks alone otherwise, answering which it served (`TowerTailServed`); the CPU tail then runs on a
+CPU image and refuses by name on a Metal one (`tw_cpu_refuse`). Its engage counter is `metal_tower_tail_encodes`.
 
 The vision chains run their ends on the device too. Every vision chain takes the image planes, not
 the stem's columns: the chain uploads them (`tw_planes_up`) and runs the patch im2col on the device
@@ -174,8 +173,8 @@ are the image's own halfwords (`wblob`: canary's and parakeet's file f32 saturat
 bytes the discrete homes read; GigaAM's carrier's own), bound as the GEMM plane and served by the half x
 half tensor GEMM where the toolchain compiled it (`pf_hmm_ready`), X converted into one shared half
 panel; the f32 blob holds no GEMM. The flavor pick (`metal_tower_lane_ok` under each family's, `metal_gigaam_serves_model`)
-maps the CPU image for an exact lane the box cannot serve - `DASLLAMA_METAL_TOWER_F16=0`, or no half
-GEMM - so no Metal image carries an f32 GEMM plane, and `metal_tower_f16_encodes()` counts the encodes on
+fails the load for an exact lane the box cannot serve - no half GEMM, or a carrier widened to f32 - naming it
+(`tower_flavor_fails`), so no Metal image carries an f32 GEMM plane, and `metal_tower_f16_encodes()` counts the encodes on
 the halfword plane. GigaAM's q8 lane reads the same slab form (`ARCHITECTURE_MEDIA_ASR.md#gigaam-planes`).
 The per-head attention GEMMs multiply packed f32 panels and stay on the tile stamp.
 
@@ -208,7 +207,7 @@ and its lane's weights off the device (`device`: the q8 slab unbound, or the hal
 not compiled), each counted, and answers -1 with nothing counted on a clip whose first conv output passes
 1 GB (about five minutes of audio), a shape off the lattice, a scratch buffer it cannot take or a failed
 command buffer: a CPU image's encode then runs whole on the CPU, and a Metal-flavored image's refuses
-(`tower_cpu_refuse`).
+(`tower_cpu_refuse`). Under the Metal mode a counted decline other than the knob's panics naming its reason.
 `metal_tower_stats().convs` counts the encodes whose front ran on the device.
 
 ### The Metal home's speech seats {#tower-tts-chain}

@@ -1,0 +1,57 @@
+# dasLLAMA serving images
+
+What a serving image is, which code builds one, and what a load, an attach and a switch-in do with
+it. The image file format and its identity are `ARCHITECTURE_IMAGE.md`; carriers served without an
+image are `ARCHITECTURE_IMAGE_LEDGER.md`.
+
+### The mint converts; nothing else does {#serving-image-mint-only}
+
+A serving image is one home's memory image of one source file: the CPU, Vulkan, CUDA and Metal
+homes each have their own, laid in the layout that home's kernels read. The mint reads the source
+file (GGUF, safetensors snapshot, llama2.c checkpoint) once and writes each weight straight into
+that layout; the result is a `.dlim` on disk, or the same bytes in memory where the image is not
+saved. The mint is the only code that converts weight bytes - from the source's block order into a
+home's interleave, blob, scale form or device rows.
+
+The mint entry points, per home and carrier kind:
+
+| Carrier | Home | Entry | The writers it reaches |
+|---|---|---|---|
+| LLM | CPU | `load_gguf_streaming` -> `save_model_image_streaming` (saved), `mint_memory` / `load_cpu_unsaved` (in memory) | `fill_stream_plane` -> `stream_job_transcode`, the region repack `stream_repack_one` -> `active_repack_*` |
+| LLM | Metal | the same streamed plan with the blob flavor | `fill_stream_plane` -> `blob_pack_job` |
+| LLM | Vulkan, CUDA | `load_discrete_lane` -> `vk_mint_walk` (saved lane), `discrete_live` -> `gguf_live_walk` (not saved) | `vk_mint_gather_hook` -> `vk_mint_split_q8` / `layout_gather_dispatch` -> the `moe_gpu_gather_stack*` hooks |
+| Drafter | Vulkan, CUDA | the drafter's attach walk: `plan_w` (DFlash), `copy_planned` (Gemma assistant) | `dflash_dev_w`, `gemma_dev_w` |
+| Drafter | Metal | the DFlash plan's kq planes | `append_kq` -> `metal_kq_scale_land` |
+| Tower, TTS, translate | CPU | each family's staging (`stage_<family>`, run by `load_staged_image_src` / `load_through_image` only where no image maps), `stream_whisper_model`, GigaAM's `gg_mint` | the family repacks `cn_repack_all`, `pk_repack_all`, `g4a_repack_all`, `tw_repack` (`tower_compact_`, `q3a_cblob_compact`), `wm_repack`, `nmt_repack_q8`; the seat writers `tower_kq_seat_fill`, `kq_planes_seat`; `tower_read_gemm_q8_laid` (the vision block GEMMs, GigaAM's q8 GEMMs), `tower_quantize_q8_laid` (the padded FFN pairs) and `q8_matrix_seat` read into decode temps and lay the region once (`repack_q8q8_weight_from`) |
+| Tower, TTS, translate | discrete | each family's `*_bake` | `tower_bake_q8` -> `tower_dev_write_q8`, `tower_fc_bake`, `tts_part_bake` -> `ts_gather_member` -> `kq_gather_rows_dev` / `q8_gather_rows` |
+| Tower, TTS | Metal | each family's Metal stager | `ts_gather_member_metal`, `capture_q8`, `tw_kq_stage_member` |
+
+A q8 `load_gguf` / `load_model_` is the streamed mint of the home asked: the discrete home's when its
+tier is armed and the Metal mode is off, else the Metal home's under the Metal mode, else the CPU
+home's. The fp32 load mode reads the source into planar planes at load and is not an image.
+
+The CPU interleave is laid by the region list the layout module registers
+(`register_stream_layout`: `collect_q8_regions`, `collect_kq_regions`, `collect_b32_regions`) and
+applied per streamed job. The device gathers read the source's own block order - the mint's job
+view - at one row a group with no bias; no writer reads the CPU interleave or the Metal blob.
+
+`modules/dasLLAMA/REVIEW.das` holds the converter census: `SI_CONVERTERS` names each converter with
+the functions that call it, all of them inside a mint; `SI_DELETED` names the converters and knobs
+that loaded a second layout and are gone. Its check reads every function of `dasllama/` and
+`utils/dasllama-*` with comments and string literals blanked, and finds a call by the name followed
+by `(`, a `$` block, `<|`, or after `|>`, or taken as `@@name`, on any line.
+
+### A load, an attach and a switch-in copy {#serving-image-copy-only}
+
+Going live is `parse_image` pointing a carrier's planes into the mapped `.dlim`. A discrete home's
+arm copies the lane's entries into the device arena, the expert pool, or the pinned host buffer the
+host half reads through the row-major CPU kernels; a slot switch-in re-arms from the same lane or
+from `gguf_live_rearm`'s live walk. A drafter attach and a tower load copy their minted planes onto
+the device the same way. None of these reads one layout and writes another: the bytes they move
+are the bytes the mint wrote.
+
+### Carriers served without an image {#serving-image-carriers}
+
+A carrier that lays its weights at load with no image - the live discrete load, the small CPU
+carriers, the suite cells that mint by design - is ledgered in `ARCHITECTURE_IMAGE_LEDGER.md`,
+each with the reason it has no image. A carrier absent from the ledger is served from its image.

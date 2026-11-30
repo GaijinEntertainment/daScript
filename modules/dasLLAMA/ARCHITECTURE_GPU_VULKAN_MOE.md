@@ -13,10 +13,9 @@ are in `ARCHITECTURE_GPU_SHARED_ROWS.md` and `ARCHITECTURE_GPU_SHARED_GEMM.md`. 
 chain the prefill block runs inside (`ARCHITECTURE_GPU_VULKAN.md#vk-prefill-window-chain`), the recurrent block beside it (`ARCHITECTURE_GPU_VULKAN_WINDOW.md#vk-prefill-dn-block`), the decode GEMV family's grid codebook buffer (`ARCHITECTURE_GPU_VULKAN.md#kq-gemv-grid-buffer`) and the
 tile probe's shared descriptor set layout (`ARCHITECTURE_GPU_VULKAN.md#khrx-shared-set-layout`) are `ARCHITECTURE_GPU_VULKAN.md`'s; the Q8
 requant byte store is `ARCHITECTURE_GPU_SHARED_ROWS.md#q8-requant-byte-store`. The
-token command's attention and recurrent heads this block's tail follows, and the per-op tier's
-decode era - the decode span whose kernels the routed block runs - are in
-`ARCHITECTURE_GPU_VULKAN_DECODE.md`. The cooperative-matrix tiles the expert GEMMs run on and
-the per-op tier's MoE expert chain are in `ARCHITECTURE_GPU_VULKAN_GEMM.md`, and the lane split
+token command's attention and recurrent heads this block's tail follows are
+`ARCHITECTURE_GPU_VULKAN_DECODE.md#hybrid-token-command`. The cooperative-matrix tiles the expert GEMMs run on and
+the streamed layers' expert chain are in `ARCHITECTURE_GPU_VULKAN_GEMM.md`, and the lane split
 of the decode GEMV family the token command's expert GEMVs take is
 `ARCHITECTURE_GPU_SHARED_GEMM.md#kq-gemv-lanes`. What a model has to fit on the card before any
 of this runs is in `ARCHITECTURE_GPU_VULKAN_RESIDENCY.md`. The GPU backend
@@ -26,8 +25,8 @@ role table these sections build on stays in `ARCHITECTURE_GPU.md#gpu-backends`.
 
 **An MoE layer's window block replaces the dense FFN tail with a routed block on the device;
 the attention head and the residual steps are shared.** The whole-model driver admits a MoE
-whose expert stacks fit the arena beside its attention quads (`ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#resident-plan`), and the window then never leaves the device between layers: the CPU's routing,
-bucketing and combine of the per-op tier (`ARCHITECTURE_GPU_VULKAN_GEMM.md#cm2-expert-chain`) become
+whose expert stacks fit the arena beside its attention quads (`ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#resident-plan`), and the window then never leaves the device between layers: the routing,
+bucketing and combine - the host's on a streamed layer (`ARCHITECTURE_GPU_VULKAN_GEMM.md#cm2-expert-chain`) - become
 five device stages over the window's FFN-normed rows. The CUDA home runs the same five stages on
 the same templates (`ARCHITECTURE_GPU_SHARED_KERNELS.md#gpu-kernel-pairs`, the routing kernels'
 paragraph) in `crd_window_moe`, its expert pieces on the cm2 tiles (the m pieces on the e column, the
@@ -74,7 +73,8 @@ except where a probe arm is named.
   column alone ran 175 (`DASLLAMA_GPU_PROF=1` prints the last MoE layer's buckets and both
   counts): the expert planes at 563 / 652 us against 815 / 896 on the s column alone
   (`harness/vk_gemm_probe.das -- moesk:iq2xxs`, that window's profile).
-- **The gather, the expert tiles and the act** are the per-op chain's: the f16 gather scatters
+- **The gather, the expert tiles and the act** are the streamed layers' chain's
+  (`ARCHITECTURE_GPU_VULKAN_GEMM.md#cm2-expert-chain`): the f16 gather scatters
   each position's row into its bucket rows, gate and up run the cm2 tiles over the gathered
   image - each plane's m dispatch then its s dispatch, the two writing disjoint rows of one
   plane under separate hazard bits (`VHZ_GATE_M`, `VHZ_UP_M`, `VHZ_MDN_M`) so they co-run and the
@@ -166,12 +166,12 @@ registers on the built layer through its own seat (`vk_rdec_set_moe_experts`, th
 attention form calls after its quad); the window chain's recurrent block precedes the same
 routed block (`ARCHITECTURE_GPU_VULKAN_MOE.md#vk-prefill-moe-block`, the tail every head shares).
 
-**The routed block is the decode span's FFN half transplanted, not a second copy of the span.**
-The kernels are the span's (`ARCHITECTURE_GPU_VULKAN_DECODE.md#whole-token-decode-span`); what differs is the
-home: the arena's expert planes and the resident driver's activation row instead of the per-op
-tier's stacks and the span's own row. A model the plan admits therefore takes neither the span
-nor the per-op rails - the resident prefill (`ARCHITECTURE_GPU_VULKAN_MOE.md#vk-prefill-moe-block`) fills the one mirror the token command
-reads.
+**The routed block runs the router GEMV over an f32 plane** (`router_gemv_cls`: one workgroup per
+expert row, f32 in and f32 out - the host router's own arithmetic rather than a quant chain, so the
+device's picks track the CPU's up to summation order), the softmax + top-k, the FFN chain over the
+arena's expert planes and the routed combine onto the resident driver's activation row. The resident
+prefill (`ARCHITECTURE_GPU_VULKAN_MOE.md#vk-prefill-moe-block`) fills the one mirror the token
+command reads.
 
 The experts' feed is the layer's quantized row when their form is the dense triple's, else a
 second requant of the normed row in their own form (a K-quant expert stack beside a shared

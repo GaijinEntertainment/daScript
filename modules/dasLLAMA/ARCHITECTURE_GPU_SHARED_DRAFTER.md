@@ -39,8 +39,8 @@ at two, at a head size that leaves lanes idle and at a dense layer's shape, and 
 **On Metal a drafter whose head is 128 wide and whose window is a multiple of 64 runs the block attention on the
 matrix kernel `MetalDflashFlash`, not on the tile pair** (`df_flash_on`, picked in `df_layer_attn`). Every other shape,
 and a device where the kernel's pipeline did not build, takes `GkDflashAttnTile` and the merge. A drafter with a dense
-layer needs the matrix form: where it does not serve, the Metal arm declines the drafter to the CPU pass
-(`df_shape_ok`).
+layer needs the matrix form: where it does not serve, the Metal arm refuses the drafter's attach by name
+(`df_refusal`).
 
 A threadgroup is four simdgroups over a (key piece, K/V head, chunk of eight queries) - the tile's chunk, on 8 x 8
 matrix products. A step scores 64 keys: Q K^T into the scores, an online softmax over them, then P V into the chunk's

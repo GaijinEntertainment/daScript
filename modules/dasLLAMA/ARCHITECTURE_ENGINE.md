@@ -126,15 +126,17 @@ the module declares every such buffer `@exact_size` and sizes it through a reser
   bidirectional and a shorter block would draft other ids. The drafts are lossless by construction, which is the gate every
   implementation of the pass is held to (the ids of a greedy walk equal the plain walk's). A GPU
   home registers a device arm (`DflashDeviceSeams`, `register_dflash_device`, under the decode
-  override's name): the attach takes it where the home accepts the trunk, and then the ring lives
+  override's name): the attach to that home takes it over the home's drafter image
+  (`ARCHITECTURE_IMAGE_GPU_PLANES.md#dflash-drafter-image`) or fails naming why - under the Metal mode a trunk or drafter
+  the Metal arm refuses panics naming the refusal (`df_refusal`) - and then the ring lives
   on the device, a commit is staged there and encoded at the head of the next pass, and where the
   home `selects` the pass ends in the top-k and the selector's walk too, its picks the verify's rows
   (`ARCHITECTURE_GPU_MTP.md#mtp-round-one-join`); the ring's position bookkeeping (`DflashSeq`) stays on the host.
-  `set_dflash_device(false)` pins the CPU arm, which is the reference the device arm is held to.
+  The CPU arm serves the CPU home alone; a device arm's reference is a CPU-home walk of the trunk's CPU form in its own turn.
 - **`dasllama_mtp_gemma.das`** - the gemma-4 assistant drafter (`gemma4-assistant`), which is a
   SIDECAR head, not a trunk block: it owns no K/V projection and borrows the target trunk's cache
   at two capture layers, so it never rides the arch registry or `forward_mtp`. The file holds the
-  sidecar resolver, the refusing loader (`GemmaDrafter`, its `blob` raw GGUF Q8_0), the trunk check
+  sidecar resolver, the refusing loader (`GemmaDrafter`, served from its home's lane image - `ARCHITECTURE_IMAGE_GPU_PLANES.md#assistant-drafter-image`), the trunk check
   every attach asks (`gemma_drafter_target_why`), and the CPU reference forward the GPU encoders
   are scored against (`ARCHITECTURE_GPU_MTP_ASSISTANT.md`). That oracle carries its own Q8_0 dot and
   GEMV and its own attention dot over decoded rows - reference arithmetic, not a tier kernel or a
@@ -230,8 +232,8 @@ module gains five functions, each as visible as the getter:
 - `with_X(v : T) { ... }` pins `v` for its block and puts back the pin it found however the block leaves: a panic
   is re-raised once the pin is back (`with_put_back`, the restore the test cells' own pins return through too).
 
-The engine's levers: `source_release` (`dasllama_gguf.das`), `image_save` and `host_planes`
-(`dasllama_image.das`), `vulkan_trim` (`dasllama_gpu_tier.das`), `lane_read` and `gpu_kv_want`
+The engine's levers: `source_release` (`dasllama_gguf.das`), `image_save`
+(`dasllama_image.das`), `lane_read` and `gpu_kv_want`
 (`dasllama_gpu_resident.das`), `kv_init` and `cpu_prefill` (`dasllama_common.das`; `allow_cpu_prefill` sets
 it). `gpu_kv_want`'s body is a constant: the codec's knob has spellings that name none, so `resident_mirror_ask`
 reads the pin and, unpinned, the knob itself; the facade's `set_gpu_kv_dtype`, `reset_gpu_kv_dtype` and

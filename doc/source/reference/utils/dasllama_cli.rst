@@ -108,7 +108,7 @@ server's names; the config file fills whatever they leave empty (below).
    * - ``--model`` / ``-m``
      - The LLM GGUF: a path, or a file name under ``--models-dir``
    * - ``--quant`` / ``-q``
-     - Weight serving mode: ``fp32`` | ``q8`` (default; the file-format spellings serve natively under ``q8``) | ``q4`` = the legacy requant tier
+     - Weight serving mode: ``fp32`` | ``q8`` (default; the file-format spellings serve natively under ``q8``). ``fp32`` is the exactness instrument: the CPU home, every weight widened to f32 at each load, no prepared image
    * - ``--drafter``
      - DFlash / DFlash2 block drafter GGUF, a path or a file name under ``--models-dir``: the model speculates through it on the Metal home. A drafter the model refuses fails the command (the server drops it and serves plain)
    * - ``--kv-dtype``
@@ -116,21 +116,13 @@ server's names; the config file fills whatever they leave empty (below).
    * - ``--gpu``
      - GPU backend: ``auto`` (default: metal, else the home ``DASLLAMA_CUDA`` spells, else vulkan when a Vulkan device answers, else cuda when the CUDA home answers, else CPU) | ``off`` | ``metal`` | ``metal-required`` | ``vulkan`` | ``cuda``; ``vulkan`` and ``cuda`` name the discrete home: the whole-model driver serves a model that fits the card whole from the device, the conversation's cache with it
    * - ``--metal``
-     - Metal serving mode when ``--gpu`` is unset: ``off`` | ``auto`` | ``required``
-   * - ``--gpu-layers``
-     - vulkan: resident MoE expert-stack layers, offloaded from the end (default auto under ``--gpu vulkan``)
+     - Metal serving mode when ``--gpu`` is unset: ``off`` | ``required``
    * - ``--gpu-stream``
      - vulkan: streamed prefill MoE layers below the resident set (default auto under ``--gpu vulkan``)
-   * - ``--gpu-dn``
-     - vulkan: deltanet (recurrent) layers through the device chain (default on under ``--gpu vulkan``)
-   * - ``--gpu-attn``
-     - vulkan: full-attention layers through the device chain (default on under ``--gpu vulkan``)
-   * - ``--gpu-dense``
-     - vulkan: dense attention-side planes resident (default off)
    * - ``--gpu-vram-mb``
      - vulkan: resident-weight VRAM cap override in MB (default: query the device)
    * - ``--ctx``
-     - Context length in tokens, served whole: the whole-model GPU driver holds it or declines to the per-op rails, and the load log names the room. Default: the model's trained ``context_length``, shortened to what the card holds
+     - Context length in tokens, served whole: the whole-model GPU driver holds it or the load fails, and the load log names the room. Default: the model's trained ``context_length``, shortened to what the card holds
    * - ``--rope-scaling``
      - RoPE scaling override: ``yarn`` | ``linear`` | ``none`` (default: the model file's own ``rope.scaling`` keys; ``none`` drops them, a file's per-pair factor tensors stay). The Qwen families publish the YaRN recipe and enable it as a setting, for long conversations only: ``--rope-scaling yarn --rope-scale 4``; no other vendor validates it, and a non-Qwen file logs a warning. The override is baked into the prepared image under its own lane
    * - ``--rope-scale``
@@ -329,7 +321,7 @@ server's names; the config file fills whatever they leave empty (below).
    * - ``--script``
      - Read the sentences from this file instead of the terminal, one a line (slash commands work); the translation follows each
    * - ``--exact``
-     - Serve the weights widened to f32 (default: the Q8_0 lane, the faster one)
+     - Serve the weights widened to f32 - the CPU home's lane, a GPU home refuses it by name: pass ``--gpu off`` with it (default: the Q8_0 lane, the faster one)
    * - ``--tts``
      - A TTS model GGUF: speaks every translation from the start, ``translation_<n>.wav`` under ``--out-dir`` (``/speak off`` stops, ``/speak on`` resumes); pick one that speaks the target language
    * - ``--voice`` / ``-v``

@@ -8,8 +8,8 @@ for bit are `ARCHITECTURE_GPU_SHARED_ROWS.md#residual-step-fma`, and how its row
 address the rows are `ARCHITECTURE_GPU_SHARED_ROWS.md#nrow-kernel-rows` and `ARCHITECTURE_GPU_SHARED_GEMM.md#gemv-region-walk`.
 The model's residency the command runs under is in `ARCHITECTURE_GPU_VULKAN_RESIDENCY.md`,
 the logits landing in `ARCHITECTURE_GPU_VULKAN_LANDING.md`; the decode
-attention's forms are `ARCHITECTURE_GPU_SHARED_ATTN.md#vk-decode-attn-split`; the per-op tier's
-decode era, whose routed block the command's rows form mirrors, is `ARCHITECTURE_GPU_VULKAN_DECODE.md`.
+attention's forms are `ARCHITECTURE_GPU_SHARED_ATTN.md#vk-decode-attn-split`; the one-row token command is
+`ARCHITECTURE_GPU_VULKAN_DECODE.md#hybrid-token-command`.
 
 ### The N-row token command: a batched step's rows through one weight pass {#nrow-token-command}
 
@@ -259,8 +259,8 @@ and under the pick ask publishes the committed row's pick (`land_pick`: row 1's 
 0's on a reject) for the caller's `sample_`, as the plain step's landing does; a caller that never
 asks reads `s.logits` as before, and the sampled walk keeps the logits (a pick ask beside a sampled
 walk is an engine bug the round panics on by name). Every check that can decline runs before the
-session's state comes up, so a decline leaves the session to the CPU verify untouched, the head's
-device rows brought down first. A reject takes the rollback seat, not a snapshot: the command
+session's state comes up, so a decline leaves the session untouched, and the CPU verify's window
+then fails by name (`ARCHITECTURE_GPU_VULKAN_MTP.md#resident-verify-window`). A reject takes the rollback seat, not a snapshot: the command
 copied each recurrent layer's slot after every row but its last, and the seat puts row `a`'s copy
 back and cuts the region's rows to `pos + a + 1`, the rows past them dead
 (`ARCHITECTURE_GPU_VULKAN_MTP.md#resident-verify-rollback`). The trunk's K/V rows stay on the

@@ -15,8 +15,8 @@ per-superblock d tail. A kernel binds that one buffer twice - the strips at `sof
 the tail at `doff = nsb * 16 + sb0 * 2` - so the two reads stride independently and the strip
 read stays 16-byte aligned. k2 is the one shape variation: its tail is 4 bytes per superblock
 (`nsb * 16 + sb0 * 4`), because it carries d and dmin. `kq_scales_of` builds the pair;
-`metal_blob_scale_plane` mints it at bake time, folding each format's 20-byte decoded row into
-`[16B strips][2B d]` (k3's row is 18 bytes and is already in that shape). iq3s4's strip is its
+the streamed mint lands each job's rows in it as they are written (`metal_kq_scale_land`), folding each format's 20-byte
+decoded row into `[16B strips][2B d]` (k3's row is 18 bytes and is already in that shape). iq3s4's strip is its
 eight `1 + 2s` bytes where iq4xs's holds eight signed sub-scales, so the iq4 family's stamps read
 both off one walk, `IQODD` swapping the codebook (`iq3s4_val`, `2q - 15`) for `iq4_lut`. The 2-byte tail is why
 a region's bind offset must be a multiple of 512 elements - the `(off/256)*2` d-plane bind is

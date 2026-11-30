@@ -77,7 +77,7 @@ subgroup width the tier admits (32 or more), so the kernels hold on a 64-lane de
 binding no kernel of a class writes is (`ARCHITECTURE_GPU_VULKAN.md#vk-readonly-lens`). The decoration is load-bearing: without it the driver orders each token's k and q
 loads behind the previous token's o store (the two buffers may alias), and the same kernel ran
 2.35x slower (19004 against 8084 us over the 0.8B's 18 layers on the Linux RTX 5080; the staged
-two-column form it replaced 8854). The raw o rows land in the per-op tier's workspace, for the
+two-column form it replaced 8854). The raw o rows land in the tier's workspace, for the
 gated out-norm's one workgroup per position.
 
 A checkpoint stop inside a window is a capture. The tier plans one checkpoint row a stop in the segment's region

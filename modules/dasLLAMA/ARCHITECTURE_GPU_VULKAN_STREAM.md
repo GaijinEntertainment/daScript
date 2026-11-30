@@ -1,4 +1,4 @@
-# dasLLAMA Architecture - the Vulkan per-op tier's streamed expert layers
+# dasLLAMA Architecture - the discrete homes' streamed expert layers
 
 Companion to `ARCHITECTURE_GPU_VULKAN.md`; a section is cited by its anchor. This document
 carries the prefill of an expert layer whose stacks live on the host - the streamed layers of a
@@ -6,7 +6,7 @@ model past the card's weight budget: the GPU/CPU split of its routed experts
 (`#streamed-layer-split`), the per-expert chain the GPU head runs, the pinned stacks in the device
 layout the host reads through row-major kernels (`#streamed-layer-arena`), the streamed slot as a
 ring of experts (`#stream-slot-ring`) and the expert cache whose misses read off the lane
-(`#expert-cache`). The tier's decode era is in `ARCHITECTURE_GPU_VULKAN_DECODE.md`, the cm2
+(`#expert-cache`). The cm2
 tiles and the expert chain they carry in `ARCHITECTURE_GPU_VULKAN_GEMM.md`, the model's residency
 on the card in `ARCHITECTURE_GPU_VULKAN_RESIDENCY.md`. The form is both discrete homes': the Vulkan tier runs
 it over its command buffers and timelines (`dasllama_vulkan_prefill.das`, `dasllama_vulkan_decode.das`), the CUDA
@@ -21,22 +21,19 @@ pointer). Where a paragraph below names a Vulkan function alone, the CUDA twin c
 ### A streamed expert layer's prefill is split between the GPU and the CPU {#streamed-layer-split}
 
 **The GPU takes the head of the routed-expert list, the CPU the tail, concurrently, and the two
-meet in the middle.** A layer whose expert stacks live on the host (the streamed layers of a model
-past the weight budget) used to stream every expert's planes in whole and idle the CPU; the plain
-streamed rail still does that when `DASLLAMA_GPU_MOE_SPLIT` is off. On, the router's per-expert
+meet in the middle.** A layer whose expert stacks live on the host is a streamed layer of a MoE
+past the card's weight budget, served hybrid. Under `DASLLAMA_GPU_MOE_SPLIT=0` the whole-layer rail
+streams every expert's planes whole and the CPU idles. On, the router's per-expert
 bucket counts are walked in LPT order (largest bucket first) and the two sides claim from the two
 ends of that order with no cost model (`moe_prefill_meet`, `dasllama_blocks.das`, the one form
 both the hyper-connection driver's streamed rows and the plain MoE's window chain take): the device
 claims bundles from the busy end as its ring frees (`XF_AHEAD` bundles in flight, the chain's open
 / push / close hooks), the host claims a batch of the rarest experts from the other end
 (`RARE_EXPERTS` experts or `RARE_ROWS` rows, whichever fills first) and runs it through the rare
-rail, and the window ends where the cursors meet - the faster side claims more. Where the chain
-declines to open (a device with no per-expert chain), the window chain keeps the cost-model split:
-the GPU claims experts while its predicted time - the claimed experts' plane bytes over the bus
-rate plus its bucket rows times the cm2 chain's row cost - stays under the CPU's predicted time
-for the rows left, the three constants `SPLIT_BUS_BPS`, `SPLIT_GPU_ROW_S`, `SPLIT_CPU_ROW_S` the
-reference box's measurements (13.5 GB/s, 1.2 us and 10 us), and a head that would cover every
-expert falls back to the plain rail.
+rail, and the window ends where the cursors meet - the faster side claims more. Where the meet
+declines (the knob off, a layer no pinned mirror holds, or the chain declining to open), the device
+takes every region: the same per-expert chain under the ring, the whole-layer rail otherwise
+(`rdec_stream_rows`).
 
 **The host's share is the rare rail: one fork a batch, a lane runs an expert's rows whole.** The
 batch's (expert, row) pairs are chunked across the lanes in expert order; a lane gathers a run of
@@ -51,12 +48,10 @@ DRAM-bound on the first row of each expert (a one-row run on the reference box c
 expert read under sixteen lanes beside the link's DMA, rows after it a fraction of that), so what
 moves it is bytes an expert and which experts the host takes; `rare_hist` under
 `DASLLAMA_GPU_PROF=1` logs the lanes' time per run by row count, the instrument the whole-window
-rate is too noisy to replace. `DASLLAMA_RARE_ONEPASS=0` keeps the three region-list GEMV passes
-with the act and requant between them, `DASLLAMA_RARE_BATCHED=0` the rows core a row inside the
-one-pass structure - the two A/B arms. A biased stack's rows (gpt-oss) take their expert's bias rows off `fblob`
-where the three-pass form's GEMVs add them - the gate and the up bias before the act, the down bias before the row is
-parked or reduced - since the rail's kernels carry none (`rail_add_bias` on the one-row rail, the lane's own adds in
-the window's pass).
+rate is too noisy to replace. `DASLLAMA_RARE_BATCHED=0` runs the rows core a row inside the
+one-pass structure - the A/B arm. A biased stack's rows (gpt-oss) take their expert's bias rows off `fblob` - the gate
+and the up bias before the act, the down bias before the row is parked or reduced - since the rail's kernels carry none
+(`rail_add_bias` on the one-row rail, the lane's own adds in the window's pass).
 
 **The GPU head runs an expert at a time, each expert a transfer submit and a compute submit
 that waits its own copy** (`vk_moe_ffn_xf_begin_experts`). In the regions' order - the LPT
@@ -93,7 +88,7 @@ builds one, and the chain's test routes one slot a region for that reason.
 
 **The chain's act takes the window's routed form.** The driver sets the layer's form around a streamed window
 (`rdec_stream_form_set`: `moe_gpu_ffn_form` with the clamped swiglu's act code and, on a biased model, the row base of the
-layer's gate and up bias rows in the resident driver's planes - `bias_resident`, the ordinal of the routed layer - beside
+layer's gate and up bias rows in the resident driver's planes - the ordinal of the routed layer - beside
 the window's regions' experts through `moe_gpu_ffn_experts`, since a pool region's offsets name a slot and not an
 expert), and each bundle's command runs the act under it (`xf_act_enc`, the CUDA home's `cxf_act`): plain into the f16
 hidden plane, or the biased twin (`actf16_b_cls`) over the bundle's rows' experts - the row-expert ring beside the grid
@@ -131,16 +126,14 @@ planes land in mirrors of the stack's own, so the mapping's window has nothing t
 NVIDIA Windows driver a refused file-backed import leaves the next host-cached allocation refused as
 well.
 
-**The host's share reads those same planes through row-major kernels where the load kept no planar
-planes.** `rare_arena_serves` is the gate: a trimmed lane holds a streamed expert once, so its host picks
-and window rows read the pinned mirror; where the planar planes are loaded - a lane minted untrimmed,
-`DASLLAMA_IMAGE=0` - the tuned planar kernels serve them and the mirror
-is the device's alone, because the row-major bodies trail the planar kernels: on the reference box (RTX 5060 Ti,
-`debug-jit`) the 35B UD-Q4_K_M's host step reads 354 us a layer-token through the rail against 305 on the planar
-k4/k5 kernels - tg128 60.06 against 64.52 tok/s on the CUDA home and 51.92 against 56.84 on the Vulkan home at the
-strict 32k, 7% and 9% of the decode (the dasCUDA host-experts rows of `PERF_LEDGER.md`; the file's committed Vulkan
-board row is `performance/records/rtx5060ti.json`'s, minted before the gate); `set_rare_arena(1)` pins the rail on the planar planes too, the formats witness's arm, and
-`DASLLAMA_RARE_ARENA=2` is its environment twin, the row-major kernels' A/B arm.
+**The host's share reads those same planes through row-major kernels, whatever else the load holds.** A host
+layer's experts exist once, in device layout, in the pinned mirror: its host picks and window rows read it, and the
+mirror exists whether or not the prompt streams (`DASLLAMA_GPU_PF_STREAM=0` keeps the host's sums over the same
+mirror). A planar expert plane the load holds beside it serves no host-layer call. Every format a host-held stack
+carries has a row-major kernel (`rm_dev_serves`), and the trim's admission names a host layer whose format has none
+(`resident_host_fmt_unread`) and fails the load. The row-major bodies trail the planar kernels: on the reference box
+(RTX 5060 Ti, `debug-jit`) the 35B UD-Q4_K_M's host step reads 354 us a layer-token through the rail against 305 on
+the planar k4/k5 kernels (the dasCUDA host-experts rows of `PERF_LEDGER.md`) - the cost of the one copy.
 Every generated CPU kernel
 walks the grp<mr> interleave the CPU repack lays rows out in, and the device planes are row-major -
 a row's blocks one after another - so the rare rail reads them through a second kernel shape
@@ -150,13 +143,12 @@ device block strides off `kq_qsb` / `kq_dev_ssb` (a superblock) or the plane's o
 (per-32, mx4; q8 is 32 + 2) under the activation form the format reads (Q8_K a superblock plane, Q8_0
 the rest); a streamed layer's planar expert planes are never touched.
 A decode token's host picks on a streamed layer read the same planes: the token window's host sum
-(`moe_routed_rows_sum`) takes the rail where every plane of the layer's triple is device-served
-(`rare_dev_layer`) - one region an expert, the hot pool's hits left out as before - and the
-planar group GEMM only where a plane is not; `g_rare_dec_rows` counts the pairs it served, the
-matrix's fed steps witnessing it. The hot pool fills a streamed layer's slot the same way: the expert's device-layout
-bytes copied off the mirror (`rare_expert_slot_copy`, `g_rare_slot_copies` the matrix's pool cell's witness), the gather
-the mirror took, where a resident layer's slot gathers off the planar planes. So a streamed layer's planar expert planes
-serve no call of the driver at all.
+(`moe_routed_rows_sum`) takes the rail where every plane of the layer's triple is held pinned (`rare_dev_layer`) - one
+region an expert, the hot pool's hits left out as before; `g_rare_dec_rows` counts the pairs it served, the matrix's fed
+steps witnessing it. The meet hands the host a share only of a layer the rail reads (`moe_prefill_meet`). The hot pool
+fills a slot by a copy alone: the expert's device-layout bytes off the mirror (`rare_expert_slot_copy`,
+`g_rare_slot_copies` the matrix's pool cell's witness); a host layer the pinned budget left with no mirror keeps no pool
+(`rdec_hot_mirrorless_off`). So a streamed layer's planar expert planes serve no call of the driver at all.
 The stream mirrors are host-CACHED memory: a write-combined mapping reads at tens of MB/s a core
 whatever reads it, and the DMA source rate is the same either way. The host twin - the tier's own
 block decode run on the CPU (`host_twin` / `host_rows`, `dasllama_gpu_host_twin.das`: the discrete templates stamped
@@ -175,9 +167,8 @@ the lanes sit idle while the GPU owns the layer.
 **Where the per-expert chain serves every routed layer, the streamed slot holds `MOE_GPU_LAND_EXPERTS`
 (128) experts of the widest planes, and each streamed region lands at the next ring position; where
 it does not, the slot holds a whole layer and each expert lands at its own index.** The whole-layer
-arm copies entire stacks into the slot, and the split chain used to land each expert at its index in
-that same slot - one layer's planes in device memory, 476 MB on Qwen3.6-35B and 1.7 GB on Flash-Next,
-of which a window ever held a few bundles. The driver decides the form once a load
+arm copies entire stacks into the slot - one layer's planes in device memory, 476 MB on Qwen3.6-35B and
+1.7 GB on Flash-Next, of which a window holds a few bundles at a time. The driver decides the form once a load
 (`resident_stream_need`: the split on, and the f16 feed admitting every routed layer's formats at the
 prompt window), tells the tier (`set_moe_gpu_stream_ring`), and carves the slot's bytes accordingly
 before the plan - the budget's probe brings the device up first, since the chain's admission asks it
@@ -185,16 +176,16 @@ before the plan - the budget's probe brings the device up first, since the chain
 is taken only where the model does not fit whole: the plan runs once without it, and a plan with host
 layers runs again behind it (`resident_plan_carved`); where the carve leaves the uncarved plan's
 mirror no room and the context is not asked whole, more routed layers go to the host at that mirror
-(`resident_plan_host_layers`) rather than the driver declining to the per-op rails. Under the
+(`resident_plan_host_layers`) rather than the load failing. Under the
 ring the window's copy list names every stream region's expert (the pool window hook, with no pool
 prefix), a bundle's regions take the next positions (`xf_assign_land`), its copies land there
 (`xf_push_copy`, the region's position as the slot), its lists name the positions (`xf_bundle_lists`), and the copy of a bundle
 waits the compute value of the last chain that read any position it lands in (`land_val`, the
 transfer submit's wait) - the ring's reuse gate, where the whole-layer form had none to need. A
 whole-layer copy asserts under the ring, and a meet that declines takes the same chain's begin form,
-routed by the pool window's group. On Flash-Next the slot falls from 1.7 GB to 445 MB and the plan
-counts it honestly for the first time: 41 slots a layer against 44 that sat 1.7 GB past the plan's
-room; on Qwen3.6-35B the pool grows from 64 to 76 slots a layer, `lcpp_bench`'s frozen-fixture gate
+routed by the pool window's group. On Flash-Next the ring's slot is 445 MB against the whole layer's 1.7 GB
+and the plan counts it, the pool holding 41 slots a layer; on Qwen3.6-35B the pool holds 76 slots a layer against
+the whole-layer slot's 64, `lcpp_bench`'s frozen-fixture gate
 holding 8/8 on both (the prefill rotation rows of `PERF_LEDGER.md` carry the runs).
 
 ### The streamed stacks are an expert cache, its misses read off the lane on demand {#expert-cache}

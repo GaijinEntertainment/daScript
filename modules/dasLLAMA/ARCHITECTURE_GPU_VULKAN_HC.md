@@ -68,7 +68,8 @@ model with host layers (`rd_record_segments` records the hyper-connection chain 
 `vk_rdec_token` serves none), the host callback is the hyper-connection chain's (`rdec_host_experts_step`,
 the hot pool's split inside it), the segments' commands are built at the first token
 (`rd_host_segments_setup`). The split form of the attention is the one recorded (no unsplit or wide twin),
-the N-row command declines a host layer (the one-row split command serves), the speculative verify runs its
+the N-row command off the chain cuts the same way (`RDec.n_seg`: a row count's segments, the host summing every
+row between them, a pooled layer's picks through the rows' hit chain as the verify's), the speculative verify runs its
 rows through the split command's segments (`#hc-verify-rows`), and the
 prefill window cuts the same way (`#hc-window-chain`). Regions are per segment, so a server's streams each
 keep their mirror region through the split. The plain form takes a routed model that is not a
@@ -227,7 +228,7 @@ flag with the segment base, the host cut at the rows' count, the resumed segment
 at one slot a row under the identity map, the deltanet steps a row at a time with the roll copies between),
 once per (region, row count) in the verify segments both chains share (`RDec.v_seg`, `rd_v_seg_first`), so a
 round of any depth the driver prepared for records its own; its rail (`rd_ensure_v_rail`) builds the N-row
-rail's leaves alone and never asks the N-row command, which declines a host layer. The verify entry runs the
+rail's leaves alone and never asks the N-row command. The verify entry runs the
 segments with the host rows step between them and lands the last as the N-row verify does
 (`vk_rdec_verify`). The parity cell is `tests/test_gpu_resident_format_census.das`'s verify-rows cell on the
 35B: one round's two rows and carry rows against the split command's one-row steps, and four rounds'

@@ -49,12 +49,17 @@ they can never alias; the Metal `RegionEntry` rail is the model. Buffers grown o
 retire to a list released only at a quiesce boundary - a point where no submitted command buffer is
 still in flight - because unretained command buffers may still bind them.
 
-### Making weights live bumps the weights epoch {#weights-epoch-on-load}
+### Letting weights go drops what a device keyed inside them {#weights-drop-on-release}
 
-Every path that makes weights live bumps the weights epoch, the image rail included. A fresh
-mapping or chunk can land on a deleted model's recycled addresses, and an address-keyed region
-cache would otherwise serve the previous model's bytes out of an entry that still looks like a
-hit.
+A device cache keyed by host address goes stale only when the bytes at that address stop being the
+weights it copied: when their backing is let go. Every release of a weight backing reports its
+byte range before the memory goes (`weights_released`: `image_backing_release` for a mapping, a
+chunk or the last borrower of a host's image, `release_plane` for an owned plane), and the Metal
+home drops its region caches and runs its reload preps when a cached region reads a byte of it.
+Making weights live moves nothing: a fresh mapping, chunk or plane lands only on addresses whose
+previous backing was released, so a map or a load beside a live carrier leaves that carrier's
+device state - an attached drafter's included - as it is. `bump_weights_epoch` stays the global
+drop for the carriers whose loads replace their own device slabs whole (Pocket, StyleTTS2).
 
 ### Complexity and length lint
 
@@ -174,8 +179,8 @@ tools' existing config and status lines instead.
 
 `[hot_path]` sits at the REGION ENTRY - the `*_encode` / `*_decode` / step drivers - and its `[no_alloc]` / `[no_env]` /
 `[no_io]` contracts arm transitively down the call graph, so interior kernels stay bare. A new function needs the annotation
-itself only when no annotated entry reaches it: a new entry point carries it, and a new backend entry (kernel-backend override,
-batch donor) carries it too, because backends are also reached from un-annotated harness paths. Reused buffers take
+itself only when no annotated entry reaches it: a new entry point carries it, and a new backend entry (a kernel-backend
+override, a batch-only backend) carries it too, because backends are also reached from un-annotated harness paths. Reused buffers take
 `@scratch`; debug and profiling legs take `[cold_path]`. The tokenizer encode/decode path is sanctioned UNCOVERED by the
 region contracts - its perf gate is the `--tok` scaling rows, whose instrument (the size-ladder ratio) catches what the
 contracts cannot. So is the scheduler's tick (`scheduler_step` and its per-token `advance_with`): it builds its events array

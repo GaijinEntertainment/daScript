@@ -1,7 +1,7 @@
 # dasLLAMA Architecture - the prepared-image rail
 
 Companion to `ARCHITECTURE.md`; a section is cited by its anchor. The vulkan lane's mint off the gguf is
-`ARCHITECTURE_IMAGE_VULKAN.md`; the rail's ledgered cases - the drafter's non-image lane and the suite cells that mint an
+`ARCHITECTURE_IMAGE_VULKAN.md`; the rail's ledgered cases - the live discrete load and the suite cells that mint an
 image by design - are `ARCHITECTURE_IMAGE_LEDGER.md`; the planes a mint bakes for a GPU halfword route - the dev-W f16
 panel plane and the tower twin-W plane - are `ARCHITECTURE_IMAGE_GPU_PLANES.md`.
 
@@ -42,13 +42,12 @@ what licenses deletion without judgment.
 
 A `.dlim` sits beside its source as `<file>.<lane>.dlim`, and the lane is what a person switches
 between on one box: `metal` (the blob flavor), `vulkan` and `cuda` (the discrete homes' lanes, each
-minted by its own home's walk - the tag's first word names the home, `#image-vulkan-mint`), `cpu-<class>` (the planar flavor under the
-box's tune class - `cpu-arm-i8mm`, `cpu-x86-vnni512`; a build without the tune framework spells the
+minted by its own home's walk - the tag's first word names the home, `#image-vulkan-mint`; `-h<N>`
+where the run's plan holds N routed layers' experts on the host, so each split mints its own lane),
+`cpu-<class>` (the planar flavor under the box's tune class - `cpu-arm-i8mm`, `cpu-x86-vnni512`; a build without the tune framework spells the
 architecture alone, never the active backend, which is a pin the identity supersedes), a family's
 own tag (`whisper-f32`), with `-lut` / `-grid` on the CPU and metal lanes where the IQ3_S serve mode
-(`iq3s_serve_mode`: the pin, else `DASLLAMA_IQ3S_SERVE`) names the served form, `-devw` on the metal
-lane under the dev-W panel lever (`ARCHITECTURE_IMAGE_GPU_PLANES.md#image-devw-plane`; a coexisting knob, `devw` in the blob
-identity alone), `-yarn<s>` / `-linear<s>` / `-norope` where the rope scaling override rides (on the
+(`iq3s_serve_mode`: the pin, else `DASLLAMA_IQ3S_SERVE`) names the served form, `-yarn<s>` / `-linear<s>` / `-norope` where the rope scaling override rides (on the
 flavors whose identity carries it - a config-free family's does not), `-<quant>` off q8, and
 `-mtp-<head>` when a split head rides the load (the head file's stem with its `mtp-` prefix dropped,
 sanitized, so two heads on one trunk take two lanes; a superseding segment - it replaced the bare `-mtp`
@@ -80,16 +79,15 @@ head's file is outside this stamp; the header records its own (`#image-identity-
 
 ### A planar image never stands in for the blob flavor {#image-flavor-rebake}
 
-A metal-mode load resolves its flavor in order: the blob image under the metal tag maps first; a
-planar image under the plain identity maps next, and serves only when the model cannot take the
-blob form - a shape the drivers decline, or a layout the bind-alignment gate refuses. Otherwise the
-rail drops the mapping and rebakes the blob flavor from the gguf, so a CPU run that minted the planar
-image first never leaves a GPU box serving from the CPU planes; the planar file stays for CPU loads.
-The question the mapped planar image answers is `metal_blob_form_ok` - quant, packing flags, layout
-- and not `metal_blob_eligible`: that one also refuses a mapped model, because the in-place
-transform would write borrowed planes, and the rebake never transforms the mapping. Metal mode pins
-the portable backend, so the packing flags are false there and the form question reduces to shape
-and layout.
+A metal-mode load serves the blob flavor or fails. The blob image under the metal tag maps first;
+missing, the rail mints it from the gguf - saved beside it, or into memory where the image rail or
+its save is off - and a planar image under the plain identity is never mapped in its place: it stays
+for CPU loads. A model the Metal home cannot take fails the load naming the gate: the load mode (the
+q8 load alone), the drivers' shape gate (`metal_model_unserved`: the decline and the plane, block set,
+feature bit or width behind it), or the blob layout (`metal_blob_form_why`: a packing flag, a
+repacking kernel backend, or the first weight plane off the bind alignment); a named planar `.dlim`
+fails the same way. Metal mode pins the portable backend, so the packing flags are false there and the
+form question reduces to shape and layout.
 
 ### Page alignment is the no-copy contract {#image-page-alignment}
 
@@ -179,9 +177,8 @@ starts, so the carrier is still whole and its caller keeps serving it. A section
 streams sizes as empty in the carrier, so its mint hands the sizing pass the section's bytes up to
 a whole page (`section_bytes`), counted by the same per-tensor decision its writer takes
 (`wjob_emits` for whisper, `gg_plane_total` for GigaAM, `vulkan_mint_measure` for a GPU lane's
-twin). A plane the walk rewrites on its way out sizes at the form it is written in: a blob build's
-K-quant scale planes take their device form as each one's turn comes, so the streaming mint takes
-what each pending plane sheds off the reserve (`blob_scale_shed_bytes`, `metal_kq_scale_form_bytes`).
+twin). A plane sizes at the form it is written in: a blob build's K-quant scale planes are sized at
+their device form (`metal_kq_scale_form_bytes`) and each job lands its rows in that form.
 The walk ends on an assert that the reserve exceeds what it wrote by no more than the
 section table's slack: a bound in place of a count is a bug the same as an undercount, because
 the memory chunk is allocated at the reserve.
@@ -199,7 +196,7 @@ the box profile first because that pin can change the backend, and the parse
 runs the same load select the gguf loader runs, before any kernel touches planes packed for that
 backend. A family whose plane bytes no box property shapes (the TTS f32 carrier: layouts minted
 from the model's own geometry; every vision and audio tower's exact lane: the file's planes widened
-to f32 and the twin of its own halfwords, `ARCHITECTURE_IMAGE_GPU_PLANES.md#image-tower-twin-plane`) registers its tag config-free, and `image_config_for` keys its
+to f32 or, on a GPU home, its own halfwords, `ARCHITECTURE_IMAGE_GPU_PLANES.md#image-tower-twin-plane`) registers its tag config-free, and `image_config_for` keys its
 identity by the default configuration instead: one identity on every box, not one per tune
 state - two processes
 on one box with different tune manifests would otherwise bake different identities in the same
@@ -235,9 +232,11 @@ layout helpers `pad_to_page`, `w_page`, `plane_end`, `image_total_bytes`, `w_app
 `conv1d_quant_k`, `conv1d_quant_row`, `q8_matrix_mint`), the streaming Vulkan mint's `vk_mint_plane`, `vk_mint_walk` and
 `vk_mint_sink_append`, GigaAM's streamed weight-plane writer `gg_stream_plane` and its plan's spans `gg_job_span` and
 `gg_plane_total`, every `*_bake` / `*_bake_into` a GPU flavor's device block (`ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block`)
-comes from - a CPU repack bake among them - with the block's piece writers `tower_dev_put` and `tower_bake_q8` and the device
+comes from - a CPU repack bake among them - with the block's piece writers `tower_dev_put` and `tower_bake_q8`, the source-form
+writers `tower_dev_write_q8`, `q8_src_region_append`, `tower_quantize_q8_s16`, `tower_stage_scales_src`, `tower_mint_src`, `tower_ga_dev_bake`,
+`tower_pk_dev_bake`, `tower_cn_dev_bake` over GigaAM's source read `gg_hold_source`, and the device
 gathers the bakes call (`kq_gather_rows_dev` with its scale-row packer `pack_iq_dev_row`, `wd_gather`,
-`tower_fc_gather_kq_member`, `tower_gather_q8_regions` over `q8_gather_rows` and `q8_gather_slice`, `rnnt_dev_slab` and its
+`tower_fc_gather_kq_member`, `q8_gather_rows` and `q8_gather_slice`, `rnnt_dev_slab` and its
 slab layout `rnnt_dev_layout`), the region and record lists they gather (`fc_q8_regions` over `fc_gemm_records` and
 `fc_front_records`, the kq lane's `tower_fc_kq_plan`, `tower_aud_regions` over `ln_block_regions` and `tower_ct_regions`,
 `tower_q3a_regions`, `gemma4a_all_regions` over `gemma4a_block_regions`) and the fronts' halfword stagers
@@ -245,7 +244,7 @@ slab layout `rnnt_dev_layout`), the region and record lists they gather (`fc_q8_
 `tower_q3a_stages` / `tower_conv_stage`, the conv panel `tower_stage_conv0_panel`, the padded row copy
 `tower_stage_f32_pad_row_stride`), and the declaration lines
 of the layout constants `IMAGE_PAGE`, `IMAGE_HEADER_BYTES`, the header's `IMAGE_*_AT` offsets, `SECTION_TABLE_SLACK`, `DWRITE_STAGING_BAND`,
-`METAL_BAND_BLOCKS`, `BLOB_ALIGN_FLOATS` and `TOWER_DEV_ALIGN`. Comments are stripped first, so re-wording one moves nothing, and CRLF
+`BLOB_ALIGN_FLOATS` and `TOWER_DEV_ALIGN`. Comments are stripped first, so re-wording one moves nothing, and CRLF
 line ends fold to LF before anything is hashed, so a checkout under `autocrlf` stamps as the
 LF tree does. A body runs from its `def` line to the column-0 `}` that closes it, or, for a
 `def ... => expr` one-liner, to the end of that one line. Each piece folds into one FNV-1a hash

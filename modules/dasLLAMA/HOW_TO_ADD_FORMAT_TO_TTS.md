@@ -166,14 +166,14 @@ voices, and `--recipe group=format,...` pins groups for one run, which mints in 
 no image. Run the recipe as it is (`--small`), then each candidate format for the group; a run's
 folder carries its lane, so the two never share one:
 
-    DASLLAMA_METAL_TOWER=0 python harness/tts_rig.py --root <rig root> --out <dir> \
+    python harness/tts_rig.py --cpu --root <rig root> --out <dir> \
         --models kitten-nano:Bella kokoro-82m:af_heart --small
-    DASLLAMA_METAL_TOWER=0 python harness/tts_rig.py --root <rig root> --out <dir> \
+    python harness/tts_rig.py --cpu --root <rig root> --out <dir> \
         --models kitten-nano:Bella kokoro-82m:af_heart --recipe "<group>=<format>"
-    DASLLAMA_METAL_TOWER=0 python harness/tts_rig.py --root <rig root> --out <dir> \
+    python harness/tts_rig.py --cpu --root <rig root> --out <dir> \
         --lang ru --recipe "<group>=<format>"
 
-- Run the CPU chain (`DASLLAMA_METAL_TOWER=0` on a Metal box) for the pick: it is the run that
+- Run the CPU chain (`--cpu`, the CPU home on any box) for the pick: it is the run that
   exercises the kernel, and its real-time factor beside the q8 lane's is the lane's cost in speed.
 - Pin every group under test to the q8 lane's format once first: that run reproduces the q8
   lane's score to the digit, and a run that does not names a broken pin.

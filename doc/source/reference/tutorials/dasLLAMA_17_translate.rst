@@ -23,6 +23,11 @@ Run it with the model file; its vocabulary sits beside it::
 
 Use ``-jit``: the model runs the same tuned kernels the language models run.
 
+``--exact`` serves the f32 lane, and that lane is the CPU home's. A GPU home -
+Metal on a Mac, picked without asking - serves the Q8_0 lane alone and refuses
+the other by name. The tutorial runs its exact pass inside ``with_cpu_home``,
+which stands every GPU home down for whatever runs inside it.
+
 Load a model
 ============
 

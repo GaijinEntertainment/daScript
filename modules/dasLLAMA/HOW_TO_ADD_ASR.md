@@ -159,7 +159,8 @@ home, never another family file. In landing order:
   `[tower_flavor(family = "<family>", model = "<Model>")] struct <Family>Flavor {}`, which declares the
   record and `register_<family>_flavor(backend, serves, bake)`; `<FAMILY>_DEV_CONSUMED`, the planes the
   bake converts into the device block and the GPU image drops; the load asking the flavor
-  (`tower_dev_flavor`) and, on a flavor, minting through `load_staged_image_dev`; and
+  (`tower_dev_flavor`) and, on a flavor, minting through `load_staged_image_src` (the flavor declared `form = "source"`, the
+  staging's Q8_0 scales narrowed once into a halfword plane no image carries, `tower_stage_scales_src`); and
   `tower_cpu_refuse` at every CPU stage a GPU image could reach, since the CPU never runs one.
 - **The lane pin.** `set_<family>_q8` / `reset_<family>_q8` / `<family>_serves_q8` over one
   `GemmLane` through `lane_serves_q8`, and a LOG_INFO line naming the lane and its reason at load

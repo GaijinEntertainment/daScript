@@ -58,7 +58,6 @@ Which gather a table takes is its disk type's:
 |---|---|---|
 | Q8_0 | `EmbGather` (four elements a thread off the per-32 plane) | the tied classifier's at its block, or an untied table's linear q8 copy |
 | a superblock format (the 14 `kq_sb` tags) | its `KqEmb<Fmt>` leaf | the tied classifier's K-quant plane, or an untied table's own (`resident_emb_plane`) |
-| F32, F16, BF16 | `EmbGatherF32` | the table's exact f32 rows (F16/BF16 widen without loss, `Model.emb_f32_exact`) uploaded whole under `RDEC_EMB_F32_CAP` |
 
 A `KqEmb<Fmt>` leaf is the format's own decode GEMV leaf stamped under `KqGemvLeafT`'s `EMB`: a
 thread a 32-block, element k the int8 lane `blk_decode` leaves and the term pair `blk_fold` reads (the
@@ -68,7 +67,7 @@ the GEMV does. A per-32 table (q51, iq4nl32, q4032, q5032, q20, q10) is the `Blk
 
 **`EmbGather`'s row is the host embed's on a device that rounds as the CPU does, and an ulp off it on an AMD one.** The
 host dequantizes, then scales by the embed scale; the stamp spells the dequant as `mad(q, d, 0)` to keep that order, and an
-AMD compiler folds the embed scale into the block scale all the same (`test_vkd_emb_gather_q8_f32` reads the device equal to
+AMD compiler folds the embed scale into the block scale all the same (`test_vkd_emb_gather_q8` reads the device equal to
 the folded order at every element there). A model carries the ulp to its logits: on the Radeon 8060S the gemma-4-E2B's
 batched rows sit off a load whose host embeds every row, inside the batched-row bar (`PERF_LEDGER.md`, the entry on the
 token-table gather). Stamped `precise` (NoContraction on every float

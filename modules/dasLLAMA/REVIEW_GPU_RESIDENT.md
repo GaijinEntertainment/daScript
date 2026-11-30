@@ -80,21 +80,15 @@ stream as device-home onto none.
 **A diff that adds a model family, a weight format, or a model feature - a layer kind, a table, a
 bias - that a discrete home serves ships it served from that home's trimmed lane, with a test that
 loads the lane and serves from it - never a new `resident_trim_decline` answer, or a wider one,
-for which `resident_trim_decline_is_run_mode` is false (a refusal of the model for every run of the
-file).** A discrete home is a backend serving on a device whose memory is not the host's, its
+that refuses the model for every run of the file.** A discrete home is a backend serving on a device whose memory is not the host's, its
 trimmed lane the `.dlim` holding the device's planes and no host copy of them; a model with no
-trimmed lane loads every plane twice.
+trimmed lane does not load on that home.
 
 **A device allocation a diff adds that runs after the residency plan (`resident_plan_carved`) has
 sized device memory - during the driver's load-time uploads or later - checks its result where it
 is made, and a failed one refuses by name before any kernel launches over it: a decline during the
 uploads, or a panic naming the call that needs it.** The plan sizes memory but does not reserve
 it, so an allocation the plan counted can still come back null.
-
-**A change to the bake-trim path in `dasllama/dasllama_gpu_resident.das` (`trim_model_planes`)
-names in the PR body a `dasllama-convert --trim` bake plus a serve of the trimmed image, on one q8
-model, one K-quant model, and one model of a format outside both, for each of the three the trim
-path bakes.** Parity runs never reach it.
 
 **An f16 store into any device buffer holding K or V rows that does not clamp to the f16 finite
 range (+/-65504) is a defect.**

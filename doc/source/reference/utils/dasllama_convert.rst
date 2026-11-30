@@ -25,6 +25,9 @@ Quick start
    daslang -jit utils/dasllama-convert/main.das -- -m <model.gguf> [-o <out.dlim>] [-q q8]
    daslang -jit utils/dasllama-convert/main.das -- -m <tts.gguf> --gguf <out.gguf> [--recipe]
 
+- ``-q`` (``--quant``) is ``q8`` for a decoder model, the form every load
+  serves; a decoder at another quant is refused before the mint.  ``fp32``
+  bakes the reference lane of an ASR, translation or TTS carrier.
 - ``--flavor`` picks which image a multi-flavor config emits (planar
   CPU, metal blob, vulkan-baked).  ``-f vulkan`` bakes offline — no VRAM
   touched.

@@ -80,9 +80,6 @@ with no reader there is a defect - make it only on the backends that read it.**
 serves, is a defect - drop it once the upload ends.** A read made only by a test, or by a re-arm uploading again, does
 not keep a copy.
 
-**A diff that turns on, in code outside `tests/`, `harness/` and `benchmarks/`, a lever that keeps a host copy for a
-test's compare (`set_host_planes`, `set_vulkan_trim(false)`) is a defect.**
-
 **A diff that maps a source file for a load, a mint or a convert releases the pages each tensor read touched before the
 next tensor read begins (a read nested inside another is part of it) - open a gguf through `gguf_source_begin`, which
 does this; a mapping that holds its pages until it closes is a defect.** Every page a read touches stays resident until something releases it.

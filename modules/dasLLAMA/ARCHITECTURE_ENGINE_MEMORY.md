@@ -9,15 +9,16 @@ CUDA - the device holds a model's weights, and the host keeps a weight plane onl
 call. Metal wraps the mapped image's pages, and Vulkan on a device that shares the host's memory is the same RAM either
 way: neither is a discrete home. What a load leaves on the host is then: the config, the tokenizer and the meta fields;
 `fblob`, every f32 row - the router, the norms, the biases, the sinks - which the upload reads and the host chains add;
-`embq` / `embs`, the packed token rows the CPU embed reads and a lane's untied table is placed on the device from; `bf16blob`, the per-layer embedding's model projection; the
+`embq` / `embs`, the token table in the home's device layout, which the CPU embed decodes a row of and a lane's untied
+table is placed on the device from (a tied table's pair views the classifier's entry in a mapped lane); `ple16blob`, the per-layer embedding's model projection in the home's f16 form, which the upload reads as stored (a mapped lane's section; a gguf with no lane drops it once the card holds it); the
 offset and format tables; and the pinned mirrors of the routed layers the plan serves on the host, which the rare rail
 reads (`ARCHITECTURE_GPU_VULKAN_STREAM.md#streamed-layer-arena`). The planar quant families - `qblob`, the scale planes,
 every K-quant and per-32 pair - are not among them (`trim_drop_planes`). Three loads end there: a trimmed lane mapped
 (`ARCHITECTURE_IMAGE_VULKAN.md#image-vulkan-mint`), whose device twin is read off the file and never faulted in
 (`ARCHITECTURE_IMAGE_VULKAN.md#lane-file-read`); a lane minted cold, which is then mapped; and a gguf with no lane
 (`#gguf-live-load`). A call the driver passes to the CPU rails on such a model is a panic by name (`blob_only_panic`).
-The planes stay on the host by a named ask alone - `DASLLAMA_TRIM=0` for a lane, `DASLLAMA_HOST_PLANES=1` /
-`set_host_planes` for a gguf with no lane - which is what a test's device-against-CPU compare loads under.
+No weight plane stays on the host of a discrete home: a lane carries none, and a gguf with no lane keeps none. A test's device-against-CPU compare loads each form in turn: the CPU form parses the gguf
+(`load_model_`), collects its reference and is freed before the device form loads.
 
 ### A gguf with no lane streams onto the device {#gguf-live-load}
 
@@ -26,12 +27,14 @@ cached load's arm with the image rail off; the image save off; a save that lost 
 (`load_gguf_live`): the plan-load records every plane's jobs and builds none
 (`load_gguf_streaming`), the GPU walk gathers each region off the gguf mapping through the mint's hook
 (`vk_mint_gather_hook`) with the device not dry and no sink (`vulkan_live_begin`), and each region goes to the card as
-the walk places it. The emb region packs off the jobs' view, the scale halves the plan-load read go once the card holds
+the walk places it. The token table is written into `embq` / `embs` in device layout off the gguf, tied or not (no image
+holds a classifier entry to view), the scale halves the plan-load read go once the card holds
 them, and the model is the trimmed lane's host half with no image behind it. The load takes this arm where the trim's
 admission holds (`resident_trim_decline`) and the model streams whole; a model whose n-gram table rides the mapping, or
 one the plan-load does not stream, loads with its planes, the reason logged. The plan-load builds one plane itself: the
-per-layer embedding's bf16 projection (`bf16blob`) is read whole off the gguf and stays on the host, the CPU pre-step's
-projection where the device takes none and the re-arm's upload source. The load's log line names what put it on this
+per-layer embedding's projection is read off the gguf into the home's f16 rows (`ple16blob`), uploaded by the arm and
+then dropped (`load_gguf_live`); a re-arm's plan-load reads the rows again and lends them to its walk
+(`resident_ple_rows_lend`). The load's log line names what put it on this
 arm and the ask that turns it off. A re-arm streams the gguf again over the same model (`gguf_live_rearm`,
 `gguf_live_loaded`): the model keeps its source's path (`rearm_source`), and the walk needs no host plane; a re-arm
 whose walk declines drops what it placed and answers `cpu`, the model then serving nothing - every call a panic by name.
@@ -54,13 +57,13 @@ the mapping closes; `gguf_tensors_released` counts the tensors whose pages went.
 
 ### A streamed token table is a job a piece of rows {#table-piece-jobs}
 
-The plan-load records a token table - the embedding, the classifier, the per-layer embedding table - past a dev-W panel's
-size (`DEVW_BAKE_PANEL_MAX`) as a job every 65536 rows (`TABLE_PIECE_ROWS`), the piece the device walk places a table in
-(`resident_place_table`); a table a panel holds stays one job, the panel's bake site, and a piece is never a site. A job's
+The plan-load records a token table - the embedding, the classifier, the per-layer embedding table - whose f16 form is past
+`TABLE_WHOLE_JOB_BYTES` (48 MiB) as a job every 65536 rows (`TABLE_PIECE_ROWS`), the piece the device walk places a table in
+(`resident_place_table`); a smaller table stays one job. A job's
 staging and a placed table's view then hold a piece and never the table - the classifier's gather alone reads its rows as
 one run of pieces (`moe_gpu_gather_upload`) - and every count along the way is 64-bit: the E-series' per-layer table is
 2.35 billion elements. Every other tensor is one job, an expert stack loaded whole among them: a job holds whole repack
-regions (`stream_job_transcode` repacks a region in its job's staging and refuses one that crosses either edge), and a
+regions (`stream_apply_regions` writes a region once from the job's decode temps and refuses one crossing an edge), and a
 piece of a stack would cut an expert's rows; a stack requantized to q8 is read whole as f32 on the way, five bytes an
 element of host staging for the largest stack.
 
@@ -68,8 +71,8 @@ element of host staging for the largest stack.
 
 The streaming save consumes the plan-loaded model as it writes, so a save that loses a write part way - the disk full -
 leaves a model nothing can be built from. The cached load then writes no lane and starts again off the gguf: streamed
-onto the device on a discrete home (`#gguf-live-load`), through the eager rail elsewhere. A mint the walk declined
-before it consumed a plane still serves its build from memory.
+onto the device on a discrete home (`#gguf-live-load`), the same streamed mint into memory on the Metal and CPU homes.
+A mint the walk declined fails the load on a discrete home, naming the decline.
 
 ### The CUDA window chain's planes are taken when the driver arms {#cuda-window-planes-at-arm}
 

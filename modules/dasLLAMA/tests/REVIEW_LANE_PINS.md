@@ -106,5 +106,5 @@ such a cell takes, loads through `load_resident`, `load_resident_lane`, `load_re
 true, or `load_resident_as` / `load_resident_at` with `host` false (`_resident_feed.das`), which
 keep no host copy of the weight planes; only a cell that runs CPU inference on that model, or reads
 its weight planes, itself or through a helper, loads through `load_resident_host` with `image`
-false, those two with `host` true, or calls `set_host_planes(true)` / `set_vulkan_trim(false)`.** A
+false, or those two with `host` true.** A
 host copy beside the device's is a load the product never makes.

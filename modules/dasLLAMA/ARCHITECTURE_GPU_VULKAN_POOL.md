@@ -18,18 +18,18 @@ card, the host's chain 61 us an expert), so the slots the card has room for pay.
 slots a routed layer (`RdHotLayer`: a gate, an up and a down plane pair, each `slots` experts in the
 plane's device layout, a slot's stride the expert's weight blocks), and the same count on every layer
 with host experts - every routed layer of a hyper-connection model, the first `host_layers` of a plain
-MoE the card does not hold whole at a context asked whole or that an ask names; a layer whose experts the
-card holds needs none. A host-layers ask (`set_gpu_host_layers`, `DASLLAMA_GPU_HOST_LAYERS`) moves the first
-that many routed layers' expert stacks to the host whatever the card holds, capped at the routed layer count
-(`resident_plan_pick`): the form, its split token command and its cut window chain run on any card, not only
-on one whose room forces them. Under a strict pin (`set_gpu_ctx_strict`, the server's `--ctx`), where the
-mirror at the asked context leaves no room for every expert stack, the plan (`resident_plan_host_layers`)
-moves the fewest routed layers' expert stacks - the first in layer order - for the rest to fit
-(`resident_host_layers_fit`), and never fewer than the ask; the pool over those layers takes what is left.
-With neither, a plain MoE the card does not hold whole stays with the per-op rails, which decode faster at every context (Qwen3-30B-A3B
-Q4_K_M on the reference card, `debug-jit`: tg128 64.0 against this form's 48.4, tg64 at 8192 positions 64.5
-against 46.8) and lose only the long prompt (pp8192 93.4 against this form's flat 431-534; `PERF_LEDGER.md`'s
-host-layers entry carries the rows).
+MoE the card does not hold whole or that an ask names; a layer whose experts the card holds needs none. A
+host-layers ask (`set_gpu_host_layers`, `DASLLAMA_GPU_HOST_LAYERS`) moves the first that many routed layers'
+expert stacks to the host whatever the card holds, capped at the routed layer count (`resident_plan_pick`):
+the form, its split token command and its cut window chain run on any card, not only on one whose room forces
+them. Where the card holds no plan of every expert stack - the mirror shortened as far as the arming floor, or
+not at all under a strict pin (`set_gpu_ctx_strict`, the server's `--ctx`) - the plan
+(`resident_plan_host_layers`) moves the fewest routed layers' expert stacks - the first in layer order - for the
+rest to fit beside a mirror of the context asked whole, or unasked of the pool's floor (`resident_hot_floor_ctx`: the
+model's context past 32768 positions shortened to it) (`resident_host_layers_fit`), and never fewer than the ask; the pool over those layers takes what is
+left. With no strict pin, a plan that fits with every routed layer on the host at no context then shortens the
+mirror. So a plain MoE the card does not hold whole is served in this form, on one copy of its host layers'
+experts (`ARCHITECTURE_GPU_VULKAN_STREAM.md#streamed-layer-arena`).
 The count is the resident plan's (`ResidentPlan.hot_slots`, `resident_hot_slots`), sized with the
 mirror because the two share the card's room. Unasked, the pool takes every slot that fits beside
 the mirror at the context asked, up to the layer's experts (the plan's room keeps the card's headroom,
@@ -44,7 +44,8 @@ mirror's own bytes at the floor's context, `resident_mirror_bytes`: a sliding la
 every position), down to none, and
 the driver declines only where the dense planes and the asked mirror alone pass the card. The pick shortens the mirror's context to
 what the pool leaves and holds the pool at the count the first plan settled on, so the slack of the
-shortened context stays slack. Under four slots no pool arms. A gemma-4 layer pools like any routed layer: a
+shortened context stays slack. Under four slots no pool arms; on the CUDA home a pool the plan charged that finds no room
+when it is taken fails the load naming the layer (`cud_rdec_hot_layer`). A gemma-4 layer pools like any routed layer: a
 slot's hits carry the layer's down scale folded into their weights, as the host's misses do, so a host-layer split on
 any routed model whose picks fit the hit chain (`RDEC_HOT_PICKS`) sizes a pool. The chain a window's hits ride
 (`RDEC_HOT_CHAIN_BYTES`, 320 MB of scratch) is taken off the room before the slots are counted and

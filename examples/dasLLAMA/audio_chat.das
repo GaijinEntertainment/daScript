@@ -47,7 +47,7 @@ def main {
     m.config.seq_len = min(m.config.seq_len, CTX)
     print("loading {mmproj_path}\n")
     var tower <- load_audio_tower(mmproj_path)
-    allow_cpu_prefill()   // CPU inference, said explicitly — on a Mac, set_metal_mode(MetalMode.when_available) picks the GPU rails instead
+    allow_cpu_prefill()   // CPU inference, said explicitly — on a Mac, set_metal_mode(MetalMode.required) picks the GPU rails instead
     let samples <- load_audio_16k_mono(audio_path)
     if (empty(samples)) {
         print("could not decode audio: {audio_path}\n")

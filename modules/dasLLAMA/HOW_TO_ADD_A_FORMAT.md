@@ -254,9 +254,8 @@ the format by hand:
 
 - `dasllama_load.das`: `kq_fmt_of` (GGML type -> tag, with the native-knob gates); the bulk
   transcode call (`transcode_kq_tensor`) is generic over the descriptor row.
-- `dasllama_layout.das`: the grouped-row branch of `kq_gather_rows_dev` (reached by the MoE stack
-  gather and the Vulkan tower's kq bake) - a format whose repack is not the uniform four-byte-column
-  form needs its verbatim arm there; and `metal_kq_scale_moves`, where a format whose scale row
+- `dasllama_layout.das`: `kq_gather_rows_dev`'s disk-row arms (a format whose disk quants or scale
+  row are not already the device form needs its arm there); and `metal_kq_scale_moves`, where a format whose scale row
   already IS the Metal device form (q40, iq4nl, nv4, the ternary pair, and every member whose planes are its
   device planes) is excluded by name - the blob flavor's planes
   and the Metal tower's kq slab both read it. Bump `PACK_VERSION` with any pack edit: it folds into every image
@@ -763,13 +762,13 @@ an `else` that means "k5" or "k6" - without its own arm a new format runs a wron
 silently, which is why the tier's gate (`kq_fmt_gpu_supported`) is closed by default. The IQ4_XS
 arms:
 
-1. **The device scale form: the k6 split form.** `metal_blob_scale_plane("iq4xss")`
-   (`dasllama_layout.das`) turns the 20 B CPU row into `[nsb x 16 B strips][nsb x f16 d]` -
+1. **The device scale form: the k6 split form.** `metal_kq_scale_land(KqFmt.iq4xs, ...)`
+   (`dasllama_layout.das`) lands each streamed job's 20 B CPU rows into `[nsb x 16 B strips][nsb x f16 d]` -
    the strip is the row's bytes 4..19 (`[8 signed sc][8 pad]`), d is bytes 0..1; 18 B/sb, the
    k6 numbers exactly. That choice makes `kq_scales_of` the k6 arm over `t.iq4xss`
    (`soff = sb0*16`, `doff = plane_sb*16 + sb0*2`), `metal_blob_off_ok` the k6 rule
    (`off % 512`), and every kernel bind the k6 pair (d plane at `s0off = doff`, strips at
-   `soff`). `metal_blob_commit` lists the plane by name. Quants: `kq_quants_of` binds
+   `soff`). Quants: `kq_quants_of` binds
    `t.iq4xsq` verbatim (128 B/sb). The split decides whether `metal_blob_off_ok` needs an arm at
    all: a `[16 B strips][4 B d+dmin tail]` split (Q2_K's) keeps every bind aligned by
    construction and takes none, where a verbatim 20 B row bind would need `off % 1024`.
@@ -911,7 +910,7 @@ Tests:
 A Metal kernel lever is judged by a kernel-level probe, never by a tg128 row: an end-to-end row
 carries noise above the lever's size, while the dispatch-loop probe (50 dispatches per encoder,
 best of three encoders, GB/s off plane bytes) resolves 3% in seconds. On the Metal tier the app
-sets `set_metal_mode(MetalMode.required)` BEFORE `load_model_`, then `convert_model_to_metal_blob`;
+sets `set_metal_mode(MetalMode.required)` BEFORE the load and loads the blob flavor (`load_model_metal_memory`);
 `run.das` itself declares CPU intent, and `DASLLAMA_GPU=1 DASLLAMA_VK_MAC=1` on a Mac build with
 dasVulkan arms Vulkan on MoltenVK, not Metal (without `DASLLAMA_VK_MAC` the Vulkan home declines on
 macOS).

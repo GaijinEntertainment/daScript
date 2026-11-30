@@ -189,7 +189,7 @@ text encoder's convolutions as Q4_K and the upsamplers as Q6_K beside the Q8_0 g
 96 MB and 71 MB against the f32 file's 353; kokoro-ru 89 and 64 against 326; kokoro-ru-dima 88 and
 64 against 325; Kitten mini 80 and 60 against 296; Kitten nano 17 and 15 against 59. On the
 200-sentence rigs (measured 2026-11-16 on an Apple M5 Max with `harness/tts_rig.py`, the JIT tier,
-the engine's CPU chain - `DASLLAMA_METAL_TOWER=0` - with the kernels untuned
+the engine's CPU chain - `tts_rig.py --cpu` - with the kernels untuned
 (`DASLLAMA_ALLOW_UNTUNED=1`), the Russian set under `--lang ru`) the files read, fast then small,
 WER % / UTMOS:
 kokoro-ru `sveta` 0.70 / 3.835 and 0.70 / 3.838, `masha` 0.65 / 3.715 and 0.65 / 3.714,

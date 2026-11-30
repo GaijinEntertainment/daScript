@@ -19,7 +19,7 @@ it may fill on a shared card, `ARCHITECTURE_GPU_VULKAN_ROOM.md`), the NextN
 draft head the driver homes is `ARCHITECTURE_GPU_VULKAN_MTP.md#resident-draft-head`, and the
 N-row token command a batched step's rows go through is in `ARCHITECTURE_GPU_VULKAN_NROW.md`, and
 the hyper-connection chain with its host-served routed experts is `ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command`.
-The decode-era mechanisms of the per-op tier are in `ARCHITECTURE_GPU_VULKAN_DECODE.md`. The GPU
+The deltanet decode step and the hybrid token command are in `ARCHITECTURE_GPU_VULKAN_DECODE.md`. The GPU
 backend role table these sections build on stays in `ARCHITECTURE_GPU.md#gpu-backends`.
 
 The module gate's nine Vulkan checks (`REVIEW.das`) read these files. `check_khr_stage16_abstract`

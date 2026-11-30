@@ -2309,7 +2309,7 @@ what it costs today and what the fix would change.
   |---|---|---|---|---|
   | `EMB_MEAN_BAR` (test_embeddings) | 0.999 cosine | the device's mean read (f16 mirror, GPU sums) of a 2x-passage text against the CPU's f32-cache read | 0.99989 | `test_embeddings_on_the_resident_driver` |
   | the batch bar (test_embeddings) | 0.9999 cosine, least over the texts | the device batch's vectors against the device singles' (one scratch window against a window a text) | 0.99997 over the six batch texts | `test_embeddings_on_the_resident_driver`, `test_embeddings_window_rows_follow_the_region` |
-  | `EMB_MEAN_BAR` on a held run (test_embeddings) | 0.999 cosine | the free run's device vectors against the held run's f16 host-cached reads | 0.99931 (device batch against the CPU's f16 sessions, the same texts) | `test_embeddings_every_region_held` |
+  | `EMB_DEV_F32_BAR` (test_gpu_resident_qwen3_embedding) | 0.999 cosine | a passage's device vector (q8 activations, f16 mirror) against the CPU f32 model's | 0.9999954 (the other passage 0.319, RTX PRO 4500) | `embeddings_device_passage_cell` |
 
   Lasting allocations, bytes: the context's embed session pool (`g_embed_pool`) holds one session a text of the largest
   window the context ran; a host-cached session's flat K/V is 2 x n_layers x seq_len x n_kv_heads x head_dim x codec bytes
@@ -4894,7 +4894,7 @@ half-width dot); the whole bf16 tower set shares that gap.
   with master's `dasllama/` and `benchmarks/` checked out in place reads 281-285 off and 327-350 on, this
   tree 291-292 and 339-340 back to back, its q8_0 row 255 and 332, its tq4 row 272 and 337.
 
-  The per-op rails under the session's codec (`ARCHITECTURE_GPU_VULKAN_DECODE.md#decode-attention-block`):
+  The per-op rails under the session's codec (the deleted per-op tier's decode attention block):
   Qwen3-30B-A3B-Instruct-2507 Q4_K_M with no context pin - the whole-model driver declines the 17.3 GB
   file and the per-op rails serve - `-p 512 -n 128 -r 1`, one process a row. The tq4 row before this entry's
   change is the same command on the tree where the decode block and the prefill chain both refused a tq4
@@ -6027,7 +6027,7 @@ half-width dot); the whole bf16 tower set shares that gap.
   <dir> --limit 20` (every sentence timed from the first, so the first one pays the slab build
   and the pipeline warm-up), the mean generation wall a sentence with its min and max over the 20
   and the real-time factor of the run; the CPU arm a second process under
-  `DASLLAMA_METAL_TOWER=0` (`direction-grade`). The frame loop - the backbone and the flow head -
+  the CPU home (`direction-grade`). The frame loop - the backbone and the flow head -
   stays on the CPU in both arms, so the tower arm moves the codec's share only.
 
   | file | voice | audio | das tower, mean (min-max) | das CPU, mean (min-max) |
@@ -6050,7 +6050,7 @@ half-width dot); the whole bf16 tower set shares that gap.
   GEMM twins read the same 33 ms at 9e-4, so the seat keeps the exact stamps. The served-lane
   cell's stage clocks (`test_pocket_synthesis_metal` in `tests/test_tts_pocket.das`, a 4.08 s
   sentence, a first synthesis): the codec 61 -> 40 ms with the slab build inside it. Quality, `harness/tts_rig.py` on the 200-sentence corpus (WER
-  through parakeet, UTMOS), the tower arm against `DASLLAMA_METAL_TOWER=0`: q8 4.23 / 4.364 both
+  through parakeet, UTMOS), the tower arm against the CPU home: q8 4.23 / 4.364 both
   arms; kq 4.09 / 4.333 -> 4.04 / 4.333; stuart-kq 3.32 / 4.117 -> 3.23 / 4.117 (a word or two of
   the 2201 on the served lanes' 1e-2 gap, the UTMOS equal to the third digit, the audio lengths
   equal). The frames seat is the entry above.
@@ -6067,7 +6067,7 @@ half-width dot); the whole bf16 tower set shares that gap.
   <dir> --limit 20` (the served q8 lane, every sentence timed from the first, so the first one
   pays the slab build and the pipeline warm-up), the mean generation wall a sentence with its min
   and max over the 20, and the real-time factor of the run; the CPU arm is a second process under
-  `DASLLAMA_METAL_TOWER=0` (`direction-grade`). The reference column is `harness/tts_ref_bench.py`
+  the CPU home (`direction-grade`). The reference column is `harness/tts_ref_bench.py`
   (`ARCHITECTURE_MEASUREMENT_AUDIO.md#tts-ref-g2p-venv`;
   `~/Work/tts-ab/g2p/.venv-g2p/bin/python harness/tts_ref_bench.py --device mps --threads 8
   --limit 20`, and `--device cpu --models kokoro-82m:af_heart` for the torch CPU row; torch
@@ -6112,7 +6112,7 @@ half-width dot); the whole bf16 tower set shares that gap.
   gb1 (199 s of audio, 2485 frames), `harness/asr_stage_probe.das -m
   ggml-parakeet-tdt-0.6b-v3-f32.bin -w gb1.wav --reps 2`, its `pk.encode_total` bucket per
   pass, `direction-grade` (three processes): the GEMM-built chain 652 ms; the CPU q8 lane
-  (`DASLLAMA_METAL_TOWER=0`) 2306 ms; the CPU f32 lane (`DASLLAMA_METAL_TOWER=0 --fp32`)
+  (the CPU home) 2306 ms; the CPU f32 lane (the CPU home, `--fp32`)
   9687 ms. The per-row kernel's chain read 3.39 / 3.40 s on the same clip, and that chain with
   its attention dispatch skipped by a local edit 0.46 s - the share the rework closed - both
   from a scratch timer around `parakeet_encode`, `direction-grade`. Served cells, `debug-jit`,
@@ -9759,14 +9759,14 @@ another and the 100M across commits). The instruments: the corpus real-time fact
 (`python3 modules/dasLLAMA/harness/tts_rig.py --model <file>`: the 200 sentences at `alba` through the facade, the voice
 state built once; a mean over the 200 inputs - the rig prints no spread); the stage split is the facade's
 `DAS_LOG_LEVEL=info` timings line over one synthesis of `harness/pocket_pace.das`'s four-line stanza (7 s of speech; three
-runs within 3 %; the CPU kernels the `arm64-gen` backend the load logs, the Metal seats on unless `DASLLAMA_METAL_TOWER=0`
+runs within 3 %; the CPU kernels the `arm64-gen` backend the load logs, the Metal seats on but on the CPU home
 names the CPU arm).
 
 - **The 2026-10 small models on the CPU chain against the 100M model on the CPU tower and on its Metal seats.**
   Real-time factor over the corpus: `pocket-tts-en-18m-q8.gguf` 0.021, `pocket-tts-en-18m-kq.gguf` 0.021,
   `pocket-tts-en-18m-refl-q8.gguf` 0.023, `pocket-tts-en-7m-q8.gguf` 0.019, `pocket-tts-en-2m.gguf` 0.009, every
   GPU seat then declining their shapes (the seats took them later in this leg - the fifth item); the 100M `pocket-tts-en-kq.gguf` 0.027 on the CPU
-  tower alone (`DASLLAMA_METAL_TOWER=0`) and 0.009 with its three Metal seats serving. The stanza's stages, ms: the
+  tower alone (the CPU home) and 0.009 with its three Metal seats serving. The stanza's stages, ms: the
   18m backbone 37, head 8, codec 91; the 7m 33, 8, 100; the 2m 17, 6, 38; the 100M on the CPU tower 61, 15, 98 and
   on Metal 50, 0, 34. So CPU for CPU the 18m is a third faster than the 100M, not the tenth its parameter count
   says: its backbone step costs 60% of the 100M's for a fifth of the weights, and its codec decoder - a 128-wide
@@ -9777,7 +9777,7 @@ names the CPU arm).
   narrow widths.
 - **The Metal codec seat over the small decoder** (the attention row's head size an argument, `GkPkAttnArgs.hs`;
   `ARCHITECTURE_GPU_TOWER_TTS.md#tts-pocket-seats`): the stanza's codec 91 -> 21.7 ms on the 18m, 100 -> 20.8
-  on the 7m (`harness/pocket_pace.das` at one build, the seat off under `DASLLAMA_METAL_TOWER=0` against on); over the corpus `pocket-tts-en-18m-q8.gguf` 0.021 -> 0.011, `pocket-tts-en-18m-kq.gguf` 0.021 -> 0.011,
+  on the 7m (`harness/pocket_pace.das` at one build, the seat off on the CPU home against on); over the corpus `pocket-tts-en-18m-q8.gguf` 0.021 -> 0.011, `pocket-tts-en-18m-kq.gguf` 0.021 -> 0.011,
   `pocket-tts-en-18m-refl-q8.gguf` 0.023 -> 0.010, `pocket-tts-en-7m-q8.gguf` 0.019 -> 0.008 - level with the 100M
   model's 0.009 on its three seats, the backbone still on the CPU chain (the frames and prompt seats decline the
   grouped-query shapes - then; the fifth item). The seat reads 1.3e-6 of the CPU chain on the f32
@@ -10975,7 +10975,7 @@ this entry's diff. No run read an untuned kernel. The instruments:
   --models <model>:<voice> ...`, `--lang ru` for the Russian set; `--small` asks the recipe lane, `--f32` and `--q8`
   pin a lane, no flag is the load's own lane): WER %, UTMOS, the seconds of speech and the seconds of synthesis, a
   sum over the 200 inputs - the rig prints no spread. The voices are `Bella` (Kitten), `af_heart` (Kokoro), `alba`
-  (Pocket). The CPU rows ran under `DASLLAMA_METAL_TOWER=0`, the Metal rows with no override.
+  (Pocket). The CPU rows ran on the CPU home, the Metal rows with no override.
 - **The served rows** (`out-of-process`) are `harness/served_bench.das -- --no-chat --tts-url http://127.0.0.1:18473
   --reps 24` against `bin/daslang -jit utils/dasllama-server/main.das -- --tts <file> --port 18473`, the server
   alone on the box: three server lives a row, the arms taking turns, the first life discarded, each of the other
@@ -11055,7 +11055,7 @@ the Metal rows below read 3.27 / 3.983, 2.86 / 4.332, 2.73 / 4.500 and 3.86 / 4.
 Quality and memory rows alone: every run of this entry read untuned kernels (`DASLLAMA_ALLOW_UNTUNED=1`, the box
 profile stale on a rebuilt binary; `DAS_TUNE_POLICY` unset), so no rate is recorded. The instrument is
 `harness/tts_rig.py` on its 200 sentences (`python3 modules/dasLLAMA/harness/tts_rig.py --models <file stem>:<voice>
-...`, `--lang ru` for the Russian set), WER % / UTMOS; the CPU rows ran under `DASLLAMA_METAL_TOWER=0`, the Metal
+...`, `--lang ru` for the Russian set), WER % / UTMOS; the CPU rows ran on the CPU home, the Metal
 rows with no override. The rows a file is held against are the in-memory lanes of the "TTS weight formats" entry
 above, measured at commit 74a7060033 with tuned kernels.
 

@@ -13,25 +13,19 @@ prefill, the FP4 expert rung, the nv4 nibble decode, the MMQ pin and the N-row f
 - **The chunked deltanet scan is the discrete homes' alone** (`dn_scan_chunk_cls`, `DASLLAMA_DN_CHUNK`: the window's recurrent state advanced once a sixteen-token chunk on the cooperative tiles). Metal's window walks a token at a time over half rows (`#prefill-dn-scan` in `ARCHITECTURE_GPU_PREFILL_WINDOW.md`): a chunked body on the 8 x 8 simdgroup matrices - correct to 1e-7 of the sequential rule - raced 1.64 ms a layer against the walk's 0.97 at the 35B's 2048-row window and read pp512 4% and pp2048 5% under it on Qwen3.5-35B-A3B; a chunk's fixed cost (seven barriers, the gates, the o rows) alone is 0.4 ms.
 - **The block-rounds ask is the discrete homes' alone** (`set_gpu_resident_block_rounds`, `ARCHITECTURE_GPU_VULKAN_NROW.md#nrow-verify-command`): the shared resident driver sizes a head trunk's verify by it, where Metal's verify prepares `MTP_MAX_ROWS` on every trunk (`metal_mtp_verify_rows_cap`) and has nothing to ask.
 - **`metal_tower_mel_encodes` is Metal's mel counter, a function of its own**: it rises once a mel the device mel seat served (`register_whisper_mel_gpu`), the qwen3a mel and the chat towers' chunked mel alike. Vulkan counts the same seat as the `mels` field of `vulkan_tower_stats()`, where Metal's `metal_tower_stats()` carries no mel field. The caller outside the backend is `test_log_mel_chunks_gpu` (`tests/test_audio.das`).
-- **The streaming lane mint and the trimmed lane are Vulkan-only** (`vulkan_mint_begin` / `vulkan_mint_end`, the lever
-  `set_vulkan_trim` / `vulkan_trim` with its `restore_vulkan_trim` form): the Vulkan lane carries a device twin the GPU
-  walk collects, so its mint streams the walk's entries into the save and a trim can drop the planar families the arena
-  holds whole; the Metal flavor bakes device-form blobs the CPU planes convert into, with no walk to collect from and no
+- **The streaming lane mint and the trimmed lane are Vulkan-only** (`vulkan_mint_begin` / `vulkan_mint_end`): the Vulkan lane carries a device twin the GPU
+  walk collects, so its mint streams the walk's entries into the save and drops the planar families the arena holds
+  whole; the Metal flavor bakes device-form blobs the CPU planes convert into, with no walk to collect from and no
   family to drop. The lane's other host-side verbs are the discrete homes' with it: the live walk with no sink (`vulkan_live_begin` / `vulkan_live_end`), the trim's plane drop and its stream check (`trim_drop_planes`, `trim_stream_decline`), the lane-file read's lever (`set_lane_read` / `lane_read` with its `restore_lane_read` form) and the re-arm source's forget at a parse (`vk_image_source_forget`).
-- **The per-op tier's hook seats are the Vulkan family's; the whole-model driver's seats both discrete families fill.** The
-  per-op hooks of `install_moe_gpu_tier` and the `set_moe_gpu_*_hooks` setters (ffn, cls, dense, dn, attn, attn_dec, ffn_tail,
-  span_dec, ffn_bias, heat, qkv) are the Vulkan family's - the CUDA home installs the tier with stubs that decline or panic by
-  name, having no per-op tier (`dasllama_math_cuda.das`) - while every `install_rdec_*` / `install_moe_gpu_resident_*` seat of
-  the resident driver both homes register (the prepared-image seats among them: each home mints its own lane,
+- **The whole-model driver's seats both discrete families fill, two Vulkan seats ruled apart.** Every
+  `install_moe_gpu_tier`, `set_moe_gpu_*`, `install_rdec_*` and `install_moe_gpu_resident_*` seat of the resident driver
+  both homes register (the prepared-image seats among them: each home mints its own lane,
   `ARCHITECTURE_IMAGE_VULKAN.md#image-vulkan-mint`; the assistant drafter among them, each discrete home's own
-  `register_mtp_assistant`), and registering the hyper-connection seats as stubs
-  that decline the chain by name. Nine seats the Vulkan registration fills stay off the CUDA registration by this entry - `REVIEW.das`'s
-  `check_discrete_seat_parity`'s licensed set, `CUDA_SEATS_RULED`: the per-op tier hooks `set_moe_gpu_attn_dec_hooks`,
-  `set_moe_gpu_ffn_bias_hook`, `set_moe_gpu_ffn_tail_hooks`, `set_moe_gpu_heat_hooks`, `set_moe_gpu_qkv_hook` and
-  `set_moe_gpu_span_dec_hook`, the n-gram conv ring's checkpoint `install_rdec_dn_snap_ring` (a hyper-connection seat), the
+  `register_mtp_assistant`; the hyper-connection chain's among them). Two seats the Vulkan registration fills stay off the CUDA registration by this entry - `REVIEW.das`'s
+  `check_discrete_seat_parity`'s licensed set, `CUDA_SEATS_RULED`: the
   mint census's host-bytes line `set_moe_gpu_host_bytes_fn` (the CUDA home keeps no host-visible count) and the mapping's
-  unmap notice `set_moe_gpu_unmap_notify` (the CUDA home imports no mapping). The property the nine share: each serves a
-  mechanism the CUDA home does not have - a per-op tier, the hyper-connection chain, a host-visible plane count, a mapped
+  unmap notice `set_moe_gpu_unmap_notify` (the CUDA home imports no mapping). The property the two share: each serves a
+  mechanism the CUDA home does not have - a host-visible plane count, a mapped
   import - so no CUDA code could fill it; a seat the CUDA home could fill and does not is a finding, never a ruling. The
   check finds a seat the Vulkan registration installs that the CUDA registration neither installs nor rules, and a ruled
   seat either registration contradicts. The tier's
@@ -62,7 +56,7 @@ prefill, the FP4 expert rung, the nv4 nibble decode, the MMQ pin and the N-row f
   layers' experts the resident plan moves to the host whatever the card holds; Metal moves no expert off the
   device, so the ask has nothing to move.
 - **The streamed prompt and its levers are the discrete homes'** (`set_gpu_want_pf_stream`,
-  `DASLLAMA_GPU_PF_STREAM`, `DASLLAMA_GPU_PF_STREAM_LAYERS`, `set_pf_window_rows_pin`, `DASLLAMA_GPU_PF_ROWS`,
+  `DASLLAMA_GPU_PF_STREAM`, `set_pf_window_rows_pin`, `DASLLAMA_GPU_PF_ROWS`,
   `set_expert_cache_mb`, `DASLLAMA_EXPERT_CACHE_MB`, `DASLLAMA_EXPERT_RING`, `DASLLAMA_EXPERT_READERS`,
   `DASLLAMA_VK_XF_BUNDLE`, `DASLLAMA_GPU_HOT_DMA`, `DASLLAMA_GPU_DEC_MEET`,
   `ARCHITECTURE_GPU_VULKAN_STREAM.md#streamed-layer-split`, `#expert-cache`,
@@ -81,10 +75,12 @@ prefill, the FP4 expert rung, the nv4 nibble decode, the MMQ pin and the N-row f
   `ARCHITECTURE_GPU_SHARED_ATTN.md#vk-kv-block-codecs`): the Vulkan driver arms one mirror for every
   session at load, so its codec is asked before the load; Metal mirrors each session in that session's
   own codec, and the pin has nothing to pick.
-- **The NextN head on the hyper-connection chain is Vulkan-only** (`ARCHITECTURE_GPU_VULKAN_HC.md#hc-draft-head`,
-  `#hc-verify-rows`): the Vulkan driver runs a routed head as one more chain layer, its experts summed
-  on the host, and verifies two rows through the split command; Metal's batch rail runs the same head
-  whole from unified memory (`ARCHITECTURE_GPU_MTP_DECODE.md`) and splits nothing.
+- **The NextN head on the hyper-connection chain splits on the discrete homes alone** (`ARCHITECTURE_GPU_VULKAN_HC.md#hc-draft-head`,
+  `#hc-verify-rows`): the Vulkan and CUDA drivers run a routed head as one more chain layer, its experts
+  summed on the host, and verify the rows through the split command; Metal's batch rail runs the same head
+  whole from unified memory (`ARCHITECTURE_GPU_MTP_DECODE.md`) and splits nothing. The CUDA verify writes no
+  n-gram ring slot - the round's commit lands the kept rows in the ring (`crd_ring_commit`) - where Vulkan's
+  commits every row and copies the ring aside for a reject.
 - **The deltanet mirror room seat is Metal-only.** `set_moe_gpu_dn_room_hook` (the engine half
   `gpu_dn_room_`, the facade's `gpu_dn_room`) carries a scheduler's stream count to whatever
   keeps sessions' recurrent state device-resident; `_common`'s `dn_mirror_room` is its one
@@ -144,14 +140,10 @@ prefill, the FP4 expert rung, the nv4 nibble decode, the MMQ pin and the N-row f
   command buffer, which leaves no per-kernel split, so under the asr_prof rail the lever replays the rotary form's head
   restrides and slab trio after the readback (`ARCHITECTURE_GPU_TOWER_FC.md#tower-fc-rotary`); the Vulkan chain
   carries no replay.
-- **The narrow whisper decoder's CPU step is Metal's alone** (`DASLLAMA_METAL_WDEC_SMALL_CPU`,
-  `set_metal_wdec_small_cpu`): a Metal image of a decoder under the width rule bakes its step onto the CPU beside the
-  device cross-KV, its lane folding `-cstep` (`ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-step-cpu`); the Vulkan
-  decoder's step serves on the device at every width it serves, so Vulkan registers no width rule.
 - **The audio towers' exact lane needs the tensor toolchain on Metal alone**: every home's exact lane is the f16 lane (the file's
   GEMMs as halfwords, f32 accumulation; whisper's `whisper-f16-q8`, `ARCHITECTURE_MEDIA.md#tower-weight-lane`), and Metal's
   rides the half tensor GEMM, so a Mac whose Metal toolchain carries no tensor ops (`pf_hmm_ready` false) serves the q8 lane on
-  the device and the exact lane on the CPU image - the load says so, naming the family (`tw_half_pick`) - where the
+  the device and fails an exact-lane load naming the family (`tw_half_pick`), never mapping the CPU image - where the
   discrete homes serve the exact lane on their f16 tiles.
 - **The tower's decline stand-ins are Metal-only setters** (`set_metal_take_max_probe_`: the device's largest
   buffer under the pooled scratch takes, the seam of the tower's `memory` decline and the translation driver's
@@ -167,7 +159,7 @@ prefill, the FP4 expert rung, the nv4 nibble decode, the MMQ pin and the N-row f
   rows, the `g_vk_fuse` pin of `DASLLAMA_VK_FUSE` for the split MoE tail - and no per-step setter.
 - **The round's cold seat is Metal-only.** `register_mtp_cold_override("metal", ...)` has one registrant, `metal_mtp_cold_why`
   (`ARCHITECTURE_GPU_MTP.md#mtp-round-one-join`): a blob model has no CPU rails, so a round the Metal seats cannot take steps
-  plain before any seat is reached; the Vulkan seats decline per call into the CPU verify window instead
+  plain before any seat is reached; the Vulkan seats decline per call into the CPU verify window, which fails by name
   (`ARCHITECTURE_GPU_VULKAN_MTP.md#resident-verify-window`). The draft, verify, verify-rows and rollback seats have a registrant
   on both homes, and the round is the common one (`mtp_spec_round_k`) everywhere.
 - **The assistant drafter's drafts reach its verify on the device on Metal alone.** Metal's verify gathers the draft rows' embeds off
@@ -209,11 +201,7 @@ prefill, the FP4 expert rung, the nv4 nibble decode, the MMQ pin and the N-row f
   footprint gate: Metal's own pipeline compile fails loudly with the footprint in the error.
 - **Vulkan has no shapes module yet** - `resident_upload` declines ad hoc by feature name, and
   every decline says its reason: the whole-model driver's gates speak through one
-  `resident driver declined - <reason>; the per-op rails serve` line, each per-op rail walk
-  reports the layers it left on the CPU with the first layer's reason and its VRAM-budget stop,
-  a dense model's FFN gets its own line (the per-op tier's dense-FFN rail is on by default;
-  `DASLLAMA_GPU_DENSE_FFN=0` keeps a dense FFN on the CPU,
-  `ARCHITECTURE_GPU_VULKAN_PEROP.md`), and the
+  `resident driver declined - <reason>; the load fails` line, and the
   per-call resident overrides say each pass-to-CPU reason once per armed model
   (`rdec_pass_once`) and count every pass by reason in the tier (`gpu_cpu_passes`, zeroed as a
   model arms), which the server's `/v1/stats` carries as `gpu_cpu_passes`; the tier hands out each reason with a
@@ -228,11 +216,10 @@ prefill, the FP4 expert rung, the nv4 nibble decode, the MMQ pin and the N-row f
   finished turns copied down to host RAM, taken back up into a region - is Vulkan-only with
   them; `DASLLAMA_DEVICE_POOL=0` keeps the regions' own claims alone
   (`ARCHITECTURE_ENGINE_SERVING.md#device-home-pool`).
-- **The dev-W f16 panels are a Metal-only knob.** `DASLLAMA_METAL_DEVW` /
-  `set_metal_devw_panels` makes Metal's dense Q8_0, K-quant, iquant and per-32 prefill sites read a stored f16
-  copy of their planes in place of the per-window scratch panels
+- **The dev-W f16 scratch panels are Metal-only.** Metal's dense Q8_0, K-quant, iquant and per-32 prefill sites
+  dequantize a site's plane into a per-window scratch panel past their row floor
   (`ARCHITECTURE_GPU_PREFILL_GEMM.md#devw-panel-knees`); Vulkan's prefill tiles read each plane's
-  own blocks in the tile load, so that tier has no f16 weight panel for such a knob to keep.
+  own blocks in the tile load, so that tier has no f16 weight panel.
 - **The device-side token-embedding gather covers different tables and calls per backend.** The
   engine asks a probe before it embeds; on true it stashes the token ids, skips the CPU embed
   loop, and a late decline backfills the stash on the CPU (`embed_backfill_rows`). Vulkan answers a
@@ -247,14 +234,14 @@ prefill, the FP4 expert rung, the nv4 nibble decode, the MMQ pin and the N-row f
   classifier's plane or an untied table's own plane in the arena (`EmbGather`, the `KqEmb<Fmt>`
   leaves, `ARCHITECTURE_GPU_SHARED_ROWS.md#token-table-gather`), Metal off the blob planes
   (`MetalEmbedKqT`, one stamp a format; `emb_dev_gather_ok`) - and the step reads a 4-byte token id
-  in place of the row (Vulkan's recorded command off a host-visible word, Metal's poke). An
-  F32/F16/BF16 table both gather off its exact f32 rows - Metal reading the blob in place in unified
-  memory, Vulkan off a device upload under `RDEC_EMB_F32_CAP` the plan counts first.
+  in place of the row (Vulkan's recorded command off a host-visible word, Metal's poke). Metal
+  also gathers an F32/F16/BF16 table off its exact f32 rows in the blob; a discrete home gathers a
+  quantized plane alone.
 - **The deltanet-resident seats are Vulkan-only.** The whole-model driver's recurrent arm
   installs SEPARATELY from the resident bundle (`install_moe_gpu_resident_dn`: a recurrent
   layer's plane set, its beta/alpha rows, the per-token owner bind and the prefill's slot
   handoff), so a tier without the seats declines a recurrent layer by name
-  (`resident_layer_decline`) and the per-op rails serve it. Metal has no seat to install: its
+  (`resident_layer_decline`) and the load fails naming it. Metal has no seat to install: its
   whole-forward driver carries the recurrent branch inside its layer encoder.
 - **The short window's gathered expert route and its knee are Metal-only** (`set_metal_moe_gemv_max`, the
   sidecar's `metal_moe_gemv_max`, `ARCHITECTURE_GPU_PREFILL_MOE.md#prefill-moe-gemv-route`): the Metal prefill
@@ -266,8 +253,8 @@ prefill, the FP4 expert rung, the nv4 nibble decode, the MMQ pin and the N-row f
 - **An nv4 expert stack under a per-expert `.scale` serves on the discrete homes alone**
   (`ARCHITECTURE_ENGINE_FORMATS_NV4.md#nv4-site-scale`): Vulkan and CUDA fold the factor off the word the gather writes
   into each slice's device scale rows; the Metal routed block binds the compact scale row, which carries no word for it,
-  so `moe_fmts_unserved` and `shexp_fmts_unserved` decline such a stack by layer, site and member and the CPU serves the
-  call (`followup_general.md` row 246 (3) is the Metal gap).
+  so `moe_fmts_unserved` and `shexp_fmts_unserved` decline such a stack by layer, site and member and, under the Metal
+  mode, the load or the call fails naming it (`followup_general.md` row 246 (3) is the Metal gap).
 - **The single row's form levers are Metal-only** (`DASLLAMA_METAL_B32_WIDE` / `set_metal_b32_wide`,
   `DASLLAMA_METAL_B32_MOE_WIDE` / `set_metal_b32_moe_wide`, `DASLLAMA_METAL_B32_GLU` / `set_metal_b32_glu`,
   `ARCHITECTURE_GPU_QUANT_PLANES.md#metal-b32-wide-gemv`, `#metal-b32-glu`; `DASLLAMA_METAL_KQ_FAT` / `set_metal_kq_fat`,
@@ -286,7 +273,7 @@ prefill, the FP4 expert rung, the nv4 nibble decode, the MMQ pin and the N-row f
   to 32, a batched step's and a joint verify's sites take the matrix-unit form over row tiles of eight. The discrete homes'
   N-row commands carry one form a site at a row count: no twin to pick (the CUDA rows leaf's knee is
   `ARCHITECTURE_GPU_ASYMMETRIES_CUDA.md#cuda-asymmetries`'s).
-- **The block drafter's joint rounds and its levers are Metal-only; its selector and verify A/B seats and its scaled planes are the discrete homes'.** Every home registers the device arm (`register_dflash_device`); Metal alone registers `register_dflash_joint` and `register_mtp_block_rounds` and carries the levers (`DASLLAMA_METAL_DFLASH_SELECT` / `set_metal_dflash_select`, `DASLLAMA_METAL_DFLASH_SOFT_PICK` / `set_metal_dflash_soft_pick`, `DASLLAMA_METAL_DFLASH_ACCEPT` / `set_metal_dflash_accept`, `DASLLAMA_METAL_VERIFY_AHEAD` / `set_metal_verify_ahead`; `ARCHITECTURE_GPU_MTP_ACCEPT.md#dflash-sampled-drafts`, `ARCHITECTURE_GPU_MTP_ROUND.md#verify-ahead`): a sampled round's draw off the stream's rng and the greedy accept run on the device, the verify is encoded behind the pass, and a tick's streams draft and verify jointly (`ARCHITECTURE_GPU_MTP_ACCEPT.md#dflash-tick-rounds`); a discrete home's round is a stream's - its pass unwaited where the round lets it hold, the drafts reaching the verify's rows on the device (`vk_rdec_verify_dev_ids`, `cud_rdec_verify_dev_ids`) and landing at the verify seat (`rdec_held_drafts`) - and its accept is walked on the host (`ARCHITECTURE_GPU_ASYMMETRIES_CUDA.md#cuda-dflash-pass`). The discrete homes' A/B seats - `set_dflash_device_selector` (the selector's top-k and walk on the device, or its logits or lists landed for the host's) and `set_gpu_resident_seat_accept` (the verify seat's greedy accept, or every row's logits for the round's walk) - have nothing to flip on Metal, whose arm registers no `selector` and whose verify is no resident seat. A drafter whose planes carry a per-tensor scale (`DflashW.scale`, an NVFP4 tensor's `.scale`) drafts on the device on the discrete homes, whose repack hands the factor to the gather (`site_scale`), and Metal's arm declines it to the CPU arm (`df_ready`'s `dflash_scaled`; `followup_metal.md` row 75 is the Metal gap).
+- **The block drafter's joint rounds and its levers are Metal-only; its selector and verify A/B seats and its scaled planes are the discrete homes'.** Every home registers the device arm (`register_dflash_device`); Metal alone registers `register_dflash_joint` and `register_mtp_block_rounds` and carries the levers (`DASLLAMA_METAL_DFLASH_SELECT` / `set_metal_dflash_select`, `DASLLAMA_METAL_DFLASH_SOFT_PICK` / `set_metal_dflash_soft_pick`, `DASLLAMA_METAL_DFLASH_ACCEPT` / `set_metal_dflash_accept`, `DASLLAMA_METAL_VERIFY_AHEAD` / `set_metal_verify_ahead`; `ARCHITECTURE_GPU_MTP_ACCEPT.md#dflash-sampled-drafts`, `ARCHITECTURE_GPU_MTP_ROUND.md#verify-ahead`): a sampled round's draw off the stream's rng and the greedy accept run on the device, the verify is encoded behind the pass, and a tick's streams draft and verify jointly (`ARCHITECTURE_GPU_MTP_ACCEPT.md#dflash-tick-rounds`); a discrete home's round is a stream's - its pass unwaited where the round lets it hold, the drafts reaching the verify's rows on the device (`vk_rdec_verify_dev_ids`, `cud_rdec_verify_dev_ids`) and landing at the verify seat (`rdec_held_drafts`) - and its accept is walked on the host (`ARCHITECTURE_GPU_ASYMMETRIES_CUDA.md#cuda-dflash-pass`). The discrete homes' A/B seats - `set_dflash_device_selector` (the selector's top-k and walk on the device, or its logits or lists landed for the host's) and `set_gpu_resident_seat_accept` (the verify seat's greedy accept, or every row's logits for the round's walk) - have nothing to flip on Metal, whose arm registers no `selector` and whose verify is no resident seat. A drafter whose planes carry a per-tensor scale (`DflashW.scale`, an NVFP4 tensor's `.scale`) drafts on the device on the discrete homes, whose repack hands the factor to the gather (`site_scale`), and on Metal the attach fails naming the scale no stamp of the Metal arm applies, and panics under the Metal mode (`df_refusal`'s `dflash_scaled`, through `df_ready`; `followup_metal.md` row 75 is the Metal gap).
 - **The pricing rail's in-process setters are the discrete homes'** (`set_cuda_kernel_skip`, `set_vulkan_kernel_skip`): a
   launch of a kernel whose name holds a listed fragment is dropped, the output garbage by design, and each setter drops its
   decode driver's recorded commands, so the next step re-records under the list (on CUDA a drafter's or a tower's captured

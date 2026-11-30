@@ -98,9 +98,8 @@ measured on. This file's part of the pinned set, one entry a bullet, each with w
   attaching and the hit stopping at it, the media stream donating its pages, the same span asked again attaching past
   it, a rowless request for it served off the cache, other rows at the same place sharing only the text ahead of them -
   and a rowless request on a cold cache finishing `media_lost` with nothing donated.
-- `test_gpu_tier.das`'s `test_home_words` cell must hold `rdec_fallback_words` (the text naming what serves a model
-  the whole-model driver declined) in two cases. It must read as the per-op rails with no CUDA ask, and also under the
-  CUDA ask on a build without dasCUDA. It must read as the CPU rails under `DASLLAMA_CUDA=1` on a dasCUDA build. The
+- `test_gpu_tier.das`'s `test_home_words` cell must hold `rdec_fallback_words` (the text naming what follows a model
+  the whole-model driver declined) reading that the load fails, with no CUDA ask and under `DASLLAMA_CUDA=1`. The
   cell must also hold that each discrete home's dry bake (the lane's plan built without calling the device) refuses a
   config whose home is the other one, with a message naming the config's home.
 - `test_gpu_tier.das`'s `test_override_announces` cell must hold every override line the GPU homes announce - its

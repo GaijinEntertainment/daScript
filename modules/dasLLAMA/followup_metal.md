@@ -262,10 +262,7 @@ with IQ3_XXS, IQ3_S, Q4_K and Q5_K planes, so its row exercises four passes at o
 
 The three iquant rows are re-times: the sweep first read them 0.91, 0.93 and 0.85 (the
 IQ3_XXS stop), every split-scale site on the staged mul_mm stamp that re-dequantizes W per
-32-row tile, while the K-quant twin rode the image's baked dev-W panels. The nine split-scale
-formats now carry a dev-W dequant pass on their tensor class and bake into the image's
-`devwf16` plane (IMAGE_VERSION 37, `ARCHITECTURE_GPU_PREFILL_GEMM.md#prefill-kq-tensor-scaffold`): 1.05 on the
-scratch route, the rows above resident. The IQ2_XS file skips "19" on llama.cpp too; its
+32-row tile. The IQ2_XS file skips "19" on llama.cpp too; its
 fixture is frozen off that file. The 40-token tg128 reads on a 1B move +-10% between cool
 slots (the IQ2_XXS 1.09 / 1.26 / 1.30 across three re-times); the pp512 reads hold to 1%.
 
@@ -597,8 +594,8 @@ non-zero test: a stamp that gates its `@workgroup` state off makes the global re
 call throw, which the gate in `test_metal_gemv_kernels.das`'s `w13sw_gate` now guards by hand.
 (c) A `REVIEW.das` check that `BLOB_SCALE_PLANES` (`dasllama/dasllama_load.das`) and the
 `name == "..."` arms of `metal_blob_scale_plane` (`dasllama/dasllama_layout.das`) name one
-roster: a format added to the ladder and not the roster loses the split-transform memo and is
-never committed by `metal_blob_commit`.
+roster: a format added to the ladder and not the roster loses the split-transform memo and
+never takes its device form in the streamed build.
 (d) A `REVIEW.das` check that two fields sharing one `@binding` in a class template are
 `@template_gate`d on one axis with opposite polarity (`GATHERED ka` beside `"!GATHERED" ndim`):
 a pair gated on two axes stamps a class with two fields, or none, on one buffer index, and
@@ -805,22 +802,18 @@ A Metal chain serves every stage of its family on the device (`REVIEW_TOWER.md`)
 Each is a stage and the models it holds for, read off the drivers' own gates:
 
 - **The whisper mel** runs on the CPU on every whisper size.
-- **The whisper decode step** runs on the CPU under a text width of 512 (tiny), baked so into the
-  Metal image (`ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-step-cpu`): the device step is the slower
-  one there - 21.8 ms a request's decode against 17.8.
-- **The parakeet decode** (the TDT predictor and joint, the pick) and **its mel** run on the CPU: of a
-  64 s clip's 78 ms, the decode is 27.0 (260 steps at 78 us) and the mel 7.1, beside 44.9 of encode
-  on the device.
+- **The parakeet mel** runs on the CPU; its TDT predictor, joint and pick ride the Metal decode seat
+  (`metal_rnnt_greedy`).
 - **The canary front's preemphasis and windowing** run on the CPU ahead of the device front. A clip
-  whose first conv output passes 1 GB (about five minutes) keeps the CPU front.
-- **The Qwen3-ASR projector** (`q3a.proj`, 1.6 ms a chunk) runs on the CPU, and its mel's windowing
-  and clamp around the device spectrum.
+  whose first conv output passes 1 GB (about five minutes, `PK_FRONT_MAX_BYTES`) refuses its encode by name.
+- **The Qwen3-ASR mel's windowing and clamp** run on the CPU around the device spectrum; its projector
+  rides the device (`metal_q3a_proj`).
 - **The whisper-class chat towers' mel** (`log_mel_chunks`; Qwen2-Audio, Qwen2.5-Omni, Ultravox,
   Voxtral) takes its spectrum from the device mel seat; the reflect pad, the windowing, the global
   clamp and the chunk split run on the CPU around it. A mel count off the seat's 64 lattice keeps
   the CPU spectrum.
-- **The whisper-class projector tail** runs on the CPU on a q8 tower - its projector planes are not
-  on the device - and on a tower whose tail widths are off the f32 GEMM lattice.
+- **The whisper-class projector tail** has no device form off the tiles' lattice (`tw_tail_shape_ok`): a Metal
+  image's encode there refuses by name (`tw_cpu_refuse`).
 - **Qwen3-Omni** has had no stage-by-stage check.
 
 The work: each stage on the device, and a counter per stage a gate can read, so a served model's
@@ -914,8 +907,8 @@ sites under `CVT_MIN_ROWS`, whose twin only a dual-store writes; and a cheaper n
 The chain guards decide the whole encode (`metal_gemma3v_blocks`, `metal_gemma4v_blocks`, `metal_qwen3v_blocks`,
 `metal_qwen25v_blocks`): a width or FFN off the 64 lattice, a head off the stamp (64 for gemma4v, 80 for qwen25v,
 past 128 elsewhere), a patch dimension off the 32 or 64 lattice, a token count off the 4 lattice (qwen3v, qwen25v)
-or a window past 64 rows (qwen25v) is a `shape` decline, and the CPU chain serves the stem, the blocks and the tail.
-No stocked tower trips a guard; a family added at another geometry would run on the CPU with no outage. The work:
+or a window past 64 rows (qwen25v) is a `shape` decline, and a Metal image's encode then refuses by name (`tower_cpu_refuse`).
+No stocked tower trips a guard; a family added at another geometry would fail its encode on the Metal home. The work:
 the ragged stamps - a row tail on the tile GEMMs and the attention restride, a head-width parameter on the window
 attention - so the guards narrow to what the kernels cannot read.
 
@@ -1209,15 +1202,15 @@ have no timing against their f16 lanes. Done = the Metal q8 GEMM path of the tow
 the half tensor GEMM on GigaAM's shapes and GigaAM's un-pinned lane moved to q8, with the q8 and f16 lanes of every other
 audio family timed on a Metal box and the rows in `PERF_LEDGER.md`.
 
-## 75. A block drafter whose planes carry a per-tensor scale drafts on the CPU on Metal
+## 75. A block drafter whose planes carry a per-tensor scale does not attach on Metal
 
 A DFlash2 drafter plane may carry a per-tensor factor past its rows (`DflashW.scale`, an NVFP4 tensor's `.scale`). The
 discrete homes' drafter arms serve such a drafter on the device: the repack hands each scaled site's factor to the gather
 (`site_scale`, `dasllama/dasllama_cuda_dflash.das`, `dasllama/dasllama_vulkan_dflash.das`), which writes it into the
-plane's device scale rows. Metal's arm declines it whole (`df_ready`'s `dflash_scaled`,
-`dasllama/dasllama_metal_dflash.das`), so the pass runs on the CPU arm (`ARCHITECTURE_GPU_ASYMMETRIES.md`, the block
-drafter's entry). Done = Metal's drafter sites applying each plane's factor, as the discrete homes' `site_scale` does, a
-cell holding a scaled drafter's device pass to the CPU arm, `dflash_scaled` dropped from `df_ready`, and the asymmetry
+plane's device scale rows. Metal's arm refuses it whole (`df_refusal`'s `dflash_scaled`,
+`dasllama/dasllama_metal_dflash.das`), so the attach fails naming the scale (`ARCHITECTURE_GPU_ASYMMETRIES.md`, the
+block drafter's entry). Done = Metal's drafter sites applying each plane's factor, as the discrete homes' `site_scale` does, a
+cell holding a scaled drafter's device pass to the CPU arm, `dflash_scaled` dropped from `df_refusal`, and the asymmetry
 entry's scale clause removed.
 
 ## 76. The speech seats' remaining cost and precision

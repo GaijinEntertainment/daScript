@@ -16,7 +16,7 @@ require math
 //   - Threading the kernels: with_job_que + the jobque dispatch knobs
 //   - set_dispatch_worker_limit / get_dispatch_worker_limit — capping the kernel workers
 //   - set_single_thread / get_single_thread — no dispatch at all, the pool's baseline
-//   - Quantization: fp32 vs q8 vs q4_0 — memory and speed
+//   - Quantization: fp32 vs q8 — memory and speed
 //   - Reading stats(): prefill vs generation, time to first token
 //   - The load's two caches: select_matmul_backend_for_load and the .dlim
 //     prepared images (dlim_inventory / dlim_clean)
@@ -150,10 +150,9 @@ def section_threads(m : Model) {
 //
 // QuantMode picks the in-memory weight representation, whatever the GGUF stores:
 //   fp32 — the token-exact reference (4 bytes/weight); what the test suite validates
+//          (widened at every load, no prepared image)
 //   q8   — the fast everyday choice: int8 blocks (~1 byte/weight); a K-quant / mxfp4 /
 //          Q4_0 file keeps its native 4-6 bit planes on the same fast rails
-//   q4_0 — the legacy requant tier: squeeze THIS f32/q8 load down to 4-bit blocks —
-//          per-row kernels, no batched prefill, so smallest footprint, not fastest
 // Generation is bandwidth-bound, so between fp32 and q8, smaller is also faster.
 // The q8 heap number prints small: a q8 load rides the mmap'd prepared image minted
 // beside the GGUF (see load_model), so the weight planes are file-mapped, not heap.
@@ -199,7 +198,6 @@ def main() {
     print("\n")
     section_quant(path, QuantMode.fp32, "fp32")
     section_quant(path, QuantMode.q8, "q8  ")
-    section_quant(path, QuantMode.q4_0, "q4_0")
 
     // ──────────────────────────────────────────────────────────────────────
     // Section 3 — The load's two caches

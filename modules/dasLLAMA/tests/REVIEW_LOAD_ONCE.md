@@ -72,10 +72,10 @@ nor a pin to the file's own lane from no pin - only the image's origin and the m
 
 **A cell asserting on a TTS or tower (a media encoder) model's CPU run - its weight layout, a
 synthesis, an encode or a decode - and asserting nothing about which image a load picked, loads a
-model holding its host weights: any load under `with_cpu_flavor`, a family's `stage_*` staging
-minted in memory, or `pocket_minted(path, PkMint.cpu)` / `pocket_minted(path, PkMint.both)` - never
-a load outside `with_cpu_flavor` that can map an image, and never a `stage_*_served` staging after
-`set_serving_gpu_tower(false, family)` (`_gpu_knobs.das`).** The runner runs a batch's files in one
+model holding its host weights: any load under `with_cpu_home_`, a family's `stage_*` staging
+minted in memory, or `pocket_minted(path, PkMint.cpu)` - never
+a load outside `with_cpu_home_` that can map an image, and never a `stage_*_served` staging outside
+`with_cpu_home_`.** The runner runs a batch's files in one
 process, so an unpinned load maps the device image whenever another file of the batch registered a
 GPU driver, and that image holds no host weights for the CPU run.
 

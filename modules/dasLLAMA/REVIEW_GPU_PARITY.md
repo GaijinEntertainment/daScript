@@ -31,11 +31,8 @@ A bar is the largest difference a continuous compare accepts - a constant, or a 
 a statistic of the reference; for a tally of rows whose ids match, the most mismatched rows it
 accepts.
 
-A serving-tier line is `resident driver armed` for the whole-model driver (every layer of a step
-on the device); for the per-op tier (single operations on the device, the rest on the CPU) a
-`GPU MoE tier:` line reporting a rail (one operation family the tier serves) `resident` - the rail
-and its layers, with any text after them - never one saying the rail, or any layer of it, stays
-on the CPU: a line reading `declined`, `stopped at layer`, `leaves` or `on the CPU`.
+A serving-tier line is `resident driver armed` - the whole-model driver's, every layer of a step
+on the device.
 
 **A diff that cites a kernel-unit cell's compare as parity evidence applies the `tests/` subfolder's
 `REVIEW_KERNEL_CELLS.md` too.**
@@ -93,7 +90,7 @@ device-served step dispatches, is a defect.** Without one of these the run may h
 CPU.
 
 **A diff that cites as parity or driver-against-itself evidence a compare either of whose Vulkan or
-CUDA decode or prefill runs of the whole-model driver or the per-op tier logs no serving-tier line
+CUDA decode or prefill runs of the whole-model driver logs no serving-tier line
 for the changed path is a defect.**
 
 **A diff that changes a K/V mirror codec's code - its store, its reader, or tq4's pass that undoes
@@ -109,8 +106,8 @@ whose log carries a `resident override passed a call` line for a call the change
 the device is a defect.** That line is the whole-model driver naming a call it handed back to the
 CPU path.
 
-**A diff that changes the text of `resident driver armed`, of a `GPU MoE tier:` line, or of
-`resident override passed a call` updates, in the same change, the serving-tier line definition
+**A diff that changes the text of `resident driver armed` or of `resident override passed a call`
+updates, in the same change, the serving-tier line definition
 and every rule of this checklist that reads that text.**
 
 **A diff that cites a driver-against-itself compare or an external-reference compare, as whatever
