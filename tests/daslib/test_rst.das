@@ -243,12 +243,40 @@ def test_rst_comment_reads_distinct_typedef(t : T?) {
     rmdir_rec(root, err)
 }
 
+def private file_name_chars(s : string) : bool {
+    var legal = true
+    peek_data(s) $(bytes) {
+        for (b in bytes) {
+            let c = int(b)
+            legal &&= is_alnum(c) || c == '_' || c == '-'
+        }
+    }
+    return legal
+}
+
 [test(description = "the label helpers escape every special character of a function name and spell an option type as its alternatives joined by a bar")]
 def test_rst_label_helpers(t : T?) {
     t |> run("safe_function_name escapes") @(t : T?) {
         let escaped = ("a_b_builtin_c_hh_d_c_e_at_f_ls_g_gr_h_rq_i_ex_j_eq_k"
             + "_st_l_dot_m_q_n_ref_opq_lb_r_rb_st")
         t |> equal(safe_function_name("a b$c#d:e@f<g>h`i!j=k*l.m?n&o(p)q[r]s|t"), escaped)
+        t |> equal(safe_function_name("a+b/c%d^e~f"), "a_pl_b_sl_c_pc_d_ct_e_tl_f")
+        t |> equal(safe_function_name("+="), "_pl__eq_")
+    }
+    t |> run("every registered operator maps to file-name characters") @(t : T?) {
+        var operators : table<string>
+        program_for_each_registered_module() $(mod) {
+            mod |> for_each_function("") $(fn) {
+                let first = first_character(string(fn.name))
+                operators |> insert(string(fn.name)) if (!is_alpha(first) && first != '_')
+            }
+        }
+        t |> success(operators |> key_exists("+") && operators |> key_exists("/"),
+                     "the walk reaches the builtin operators")
+        for (name in keys(operators)) {
+            let safe = safe_function_name(name)
+            t |> success(file_name_chars(safe), "'{name}' maps to '{safe}'")
+        }
     }
     t |> run("describe_type_short joins an option type") @(t : T?) {
         ast_gc_guard() {
