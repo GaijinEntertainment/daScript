@@ -236,6 +236,16 @@ diagnostic in any tier.
   dropping the `delete` leaks or whether keeping it corrupts.
 - **A lambda copy aliases one capture frame** - deleting a container that holds two copies of
   the same lambda is a double free.
+- **Inside `unsafe`, a lambda that names a non-copyable local without capturing it MOVES it
+  in**: the local is empty once the lambda is made, and whatever the lambda collects never
+  comes back. Outside `unsafe` the same code is error 31003. Capture it by reference:
+  `@capture(& rows)() { ... }`.
+- **`defer` does not run when its scope leaves by `panic`.** State a scope sets and restores in
+  a `defer` stays set once anything inside panics, and the next test or request runs under it.
+  Restore in `try` / `recover`, never in `defer` alone.
+- **A `panic` inside a table's `get` block or a `for` over it leaves the table locked for
+  good**: every later insert or erase on it panics on the lock, far from the cause. Decide
+  inside the block, leave it, then panic.
 - **`:=` on a string copies the pointer** unless the source is a temp (`#`) string or the
   program declares `options multiple_contexts`. Across a context boundary that is a dangling
   read; the reliable copy is `clone_string(s)`.
