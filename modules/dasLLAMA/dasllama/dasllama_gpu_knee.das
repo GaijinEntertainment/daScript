@@ -252,17 +252,19 @@ let VK_ALT_MMQ_DN_S = 7   //! ... its s pieces
 let VK_ALT_FA_TFIRST = 8  //! every KHR flash stamp with its workgroups tile-first (`fa_khr_<stamp>_tf_cls`)
 let VK_ALT_EGU_SPLIT = 9  //! the one-row step's routed gate and up on their own dispatches, in place of the fused gate-up leaf
 let VK_ALT_N_ROT = 10     //! the N-column GEMV leaves' rotated twins over a plane whose quant rows sit a power of two apart
+let VK_ALT_B32_RMAJOR = 11   //! the N-row step's routed down GEMV on a per-32 plane with a region's rows together, in place of the regions interleaved a row at a time
 
 let PF_IGPU_KEY_ELEMS = 32_000_000_000l   //! an integrated GPU's cap on a prefill window's rows x keys x key-row width: under it a layer's attention is a short job on the 8060S
 let PF_IGPU_ROWS_STEP = 256l              //! the step a window comes down in, and its floor: a whole l column of the window tiles
 
 //! the rows of a prefill window on an integrated GPU, `np` the driver's window, `keys0` the positions before it, `kvd` the
 //! model's widest key row: `np` down in `PF_IGPU_ROWS_STEP` rows until the window's rows x the keys they attend x `kvd` is
-//! under `PF_IGPU_KEY_ELEMS`. A layer's attention over a window is one dispatch, so one job, and a driver's watchdog resets
-//! the device under a job that runs past it
-def pf_igpu_window_rows(np, keys0, kvd : int64) : int64 {
+//! under `cap` (`PF_IGPU_KEY_ELEMS` unless the knob names another; none at 0 or under). A layer's attention over a window is one
+//! dispatch, so one job, and a driver's watchdog resets the device under a job that runs past it
+def pf_igpu_window_rows(np, keys0, kvd : int64; cap : int64 = PF_IGPU_KEY_ELEMS) : int64 {
+    return np if (cap <= 0l)
     var rows = np
-    while (rows > PF_IGPU_ROWS_STEP && rows * (keys0 + rows) * kvd > PF_IGPU_KEY_ELEMS) {
+    while (rows > PF_IGPU_ROWS_STEP && rows * (keys0 + rows) * kvd > cap) {
         rows -= PF_IGPU_ROWS_STEP
     }
     return rows
@@ -282,6 +284,9 @@ def vk_alt_egu_by_vendor(vendor : uint) : bool => vendor == VK_VENDOR_AMD
 //! workgroup collide where they read one column a power of two apart at once
 def vk_alt_nrot_by_vendor(vendor : uint) : bool => vendor == VK_VENDOR_AMD
 
+//! whether a device of `vendor` walks the N-row step's routed down GEMV region-major with no race
+def vk_alt_b32_by_vendor(vendor : uint) : bool => vendor == VK_VENDOR_AMD
+
 //! whether a device of `vendor` serves the q8 GEMV's load-ahead stamp with no race
 def vk_alt_gemv_by_vendor(vendor : uint) : bool => vendor == VK_VENDOR_AMD
 
@@ -289,13 +294,24 @@ def vk_alt_gemv_by_vendor(vendor : uint) : bool => vendor == VK_VENDOR_AMD
 let VK_ALT_MMQ_AMD = (1l << int64(VK_ALT_MMQ_GU_M)) | (1l << int64(VK_ALT_MMQ_GU_S)) | (1l << int64(VK_ALT_MMQ_DN_S))
 
 //! the alternates a device of `vendor` serves by its own rule, with no race and no device check: the load-ahead and the
-//! rotated residual GEMV, the tile-first flash stamps, the split routed gate-up and the rotated N-column leaves on an AMD
-//! device, none elsewhere
+//! rotated residual GEMV, the tile-first flash stamps, the split routed gate-up, the rotated N-column leaves and the
+//! region-major routed down GEMV on an AMD device, none elsewhere
 def vk_alt_rule_bits(vendor : uint) : int64 {
     let gemv = vk_alt_gemv_by_vendor(vendor) ? (1l << int64(VK_ALT_Q8_GEMV)) | (1l << int64(VK_ALT_Q8_AR_ROT)) : 0l
     let egu = vk_alt_egu_by_vendor(vendor) ? 1l << int64(VK_ALT_EGU_SPLIT) : 0l
-    let nrot = vk_alt_nrot_by_vendor(vendor) ? 1l << int64(VK_ALT_N_ROT) : 0l
+    let nrot = (vk_alt_nrot_by_vendor(vendor) ? 1l << int64(VK_ALT_N_ROT) : 0l) | (vk_alt_b32_by_vendor(vendor) ? 1l << int64(VK_ALT_B32_RMAJOR) : 0l)
     return gemv | egu | nrot | (vk_alt_fa_by_vendor(vendor) ? 1l << int64(VK_ALT_FA_TFIRST) : 0l)
+}
+
+let VK_DRAFT_ROWS_AMD = 98_304l   //! the classifier rows an AMD device's drafts score: the token ids under 32,768 + 65,536
+
+//! the classifier rows a device of `vendor` scores a speculative draft over with no ask (0 = the whole vocabulary)
+def vk_draft_rows_by_vendor(vendor : uint) : int64 => vendor == VK_VENDOR_AMD ? VK_DRAFT_ROWS_AMD : 0l
+
+//! the classifier rows a draft scores of `vocab`: the ask's where 0 or more, else the device's; 0 or `vocab` and past scores every row
+def vk_draft_rows_of(ask, device, vocab : int64) : int64 {
+    let rows = ask >= 0l ? ask : device
+    return rows > 0l && rows < vocab ? rows : vocab
 }
 
 //! the int8 columns a device of `vendor` serves with no race: `VK_ALT_MMQ_AMD` on AMD, none elsewhere

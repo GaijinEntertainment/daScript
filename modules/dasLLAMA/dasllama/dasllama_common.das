@@ -212,6 +212,7 @@ struct Config {
     indexer_n_head : int64 = 0         // indexer query heads (4)
     indexer_head_size : int64 = 0      // indexer key width (128)
     indexer_top_k : int64 = 0          // the attended-token budget (2048); dense attention below it
+    indexer_ratio : int64 = 0          // the keys one indexer block stands for (4): {arch}.attention.compress_ratios' one value; 0 = attention stays dense
 }
 
 // Swappable block kernels — one per (attention|ffn) x (decode|prefill). Decode is the fused
@@ -746,6 +747,35 @@ def register_mtp_block_rounds(name : string; seams : MtpBlockRoundSeams) {
 
 //! the active home registered a block drafter's joint round
 def private mtp_block_rounds_home() : bool => !empty(g_decode_override_name) && key_exists(g_mtp_block_rounds, g_decode_override_name)
+
+typedef MtpTickStreamsFn = function<() : int64>
+
+//! a home's joint verify of a tick's streams: stream g's `nr[g]` rows (`mtp_vbatch[0 .. nr[g])`) from `pos[g]`, every row's pick
+//! and hidden row landed in its session as the home's own verify seat lands them; false = the home does not take the tick
+//! together, before any session moved
+typedef MtpVerifyGroupsFn = function<(t : Model; var sessions : array<Session?>; pos : array<int64>; nr : array<int64>; pick_only : bool) : bool>
+
+var private g_mtp_verify_groups_overrides : table<string; MtpVerifyGroupsFn>
+
+def register_mtp_verify_groups_override(name : string; fn : MtpVerifyGroupsFn) {
+    g_mtp_verify_groups_overrides[name] = fn
+}
+
+var private g_mtp_tick_streams : table<string; MtpTickStreamsFn>   //! a home's answer: the streams a tick's rounds carry there, 0 = no word
+
+def register_mtp_tick_streams(name : string; streams : MtpTickStreamsFn) {
+    g_mtp_tick_streams[name] = streams
+}
+
+[arch(at="../ARCHITECTURE_GPU_MTP_ACCEPT.md#mtp-tick-streams")]
+def mtp_tick_rounds(t : Model; n : int64; picks : bool) : bool {
+    return true if (n <= 1l || mtp_assistant_attached(t) || (mtp_block_attached(t) && mtp_block_rounds_home()))
+    var carried = 0l
+    if (key_exists(g_mtp_tick_streams, g_decode_override_name)) {
+        carried = invoke(g_mtp_tick_streams[g_decode_override_name])   // nolint:PERF026 — key_exists guards the index, so it cannot insert
+    }
+    return carried <= 0l || (n <= carried && picks)
+}
 
 //! the active home's single-stream verify seat takes a block drafter's round on `t` for `s` (a home with no word says yes)
 def private mtp_block_seat_serves(t : Model; s : Session) : bool
@@ -1844,6 +1874,11 @@ struct Model {
     // device's token GEMV and window tile both read; ple_model_off indexes it under ple_model_f16, and the host reads none of it
     ple16blob : array<uint16>
     ple_model_f16 : bool = false
+    // the Vulkan home's router rows as halves, read off the file's rows beside the f32 ones the decode's GEMV reads: a layer's
+    // [n_expert x dim] at the layer's index, then every layer's shared-gate row; the prompt window's f16 router GEMM reads them
+    router16blob : array<uint16>
+    // the Vulkan home's indexer projection rows as halves, a slot an indexer layer: its key rows, then its query heads' rows
+    qsa16blob : array<uint16>
     // Native K-quant planes, by int(KqFmt), valid when kquant_native; the matching *_fmt tag says which pair a weight indexes.
     @safe_when_uninitialized kq : KqPlanes[KQ_FMT_COUNT]
     // the q51 tier's plane pair, per 32-BLOCK: 20B nibbles+qh / 4B f16 d+m (never repacked)
@@ -2212,6 +2247,7 @@ def model_weights_bytes(t : Model) : int64 {
         + long_length(t.qblob) + long_length(t.qscales) * 4l + long_length(t.qscales16) * 2l
         + long_length(t.mxq) + long_length(t.mxs)
         + long_length(t.bf16blob) * 2l + long_length(t.ple16blob) * 2l
+        + long_length(t.router16blob) * 2l + long_length(t.qsa16blob) * 2l
         + kqb.q + kqb.s
         + long_length(t.q51q) + long_length(t.q51s)
         + long_length(t.iq4nl32q) + long_length(t.iq4nl32s)
@@ -3114,7 +3150,12 @@ struct KVPool {
     free_groups : array<int>     // LIFO free list
     refcnt : array<int>          // per group; 0/1 today (the prefix cache bumps it later)
     gen : array<uint64>          //!< per group: the process-wide stamp of its allocation - a group freed and taken again reads a new one
+    qsa_plane : bool             //!< an indexer model's pool: its last blob is the plane of raw indexer keys, K-only and no layer's (`qsa_row_bytes` a position)
+    qsa_keyless : bool           //!< a writer that keeps no indexer keys wrote rows into the pages: the plane is not the sessions' own, and nothing takes keys off it
 }
+
+//! the pool's plane of raw indexer keys, -1 where it holds none
+def kv_pool_qsa_blob(p : KVPool) : int64 => p.qsa_plane ? p.nblobs - 1l : -1l
 
 var private g_kv_group_gen = 0ul
 
@@ -3477,6 +3518,23 @@ struct Session {
     // gated attention (config.q_gated): fused [q | gate] projection + the deinterleaved gate half
     dn_qg : array<float>           // decode: 2 x qd
     dn_qgate : array<float>        // decode: qd
+    qsa_slot : array<int64>              // per layer: its slot, -1 on a layer with no indexer
+    qsa_seq : int64                      // positions a slot holds
+    qsa_blocks : int64                   // blocks a slot holds
+    @exact_size qsa_rows : array<int64>  // per slot: positions [0, n) hold raw keys this session wrote
+    @exact_size qsa_raw : array<float>   // [slot][position][indexer_head_size]: the raw key, through a half float
+    @exact_size qsa_pool : array<float>  // [slot][block][indexer_head_size]: the block's pooled key, through a half float
+    @exact_size qsa_half_row : array<uint16>
+    @exact_size qsa_k : array<float>
+    @exact_size qsa_q : array<float>     // one query: indexer_n_head heads
+    @exact_size qsa_score : array<float> // a score a block
+    @exact_size qsa_select_scores : array<float>
+    @exact_size qsa_cells : array<int64> // the picked cells of one query, in position order
+    qsa_kf : array<float>                // the picked cells' K rows of one kv head
+    qsa_vf : array<float>                // ... and their V rows
+    qsa_att : array<float>               // [head][picked cell]
+    @scratch qsa_k_b : array<float>
+    @scratch qsa_q_b : array<float>
     // prefill twins (sized per prefill by forward_prefill_alloc)
     @scratch dn_qkv_b : array<float>
     @scratch dn_z_b : array<float>
@@ -3557,13 +3615,14 @@ def kv_codec_geometry_why(c : Config; dt : KVDtype) : string {
     return ""
 }
 
-//! Why codec `dt` cannot serve `c`'s rows though their geometry may admit it: a tq4 K row of an attention with a Q/K/V bias
-//! (Qwen2) carries the bias's outliers - hundreds against a median under one - and the 4-bit block scale they set quantizes
-//! the rest of the block to zero, so the served tokens are wrong; "" where the codec serves (f16, f32 and q8_0 always do)
+//! Why codec `dt` cannot serve `c`'s rows though their geometry may admit it ("" where it serves; f16 and f32 always do): a tq4
+//! K row under a Q/K/V bias (Qwen2) quantizes its block to zero around the bias's outliers, and a model with a QSA indexer
+//! serves no block codec - the indexer's device seats read an f16 mirror, and a session's codec is its mirror's
 def kv_codec_serving_why(c : Config; dt : KVDtype) : string {
     let geo = kv_codec_geometry_why(c, dt)
     return geo if (!empty(geo))
     return "tq4 KV cache cannot serve an attention with a Q/K/V bias - its K bias outliers set every 4-bit block's scale" if (dt == KVDtype.tq4 && c.attn_qkv_bias)
+    return "a block-codec KV cache cannot serve a model with a QSA indexer - the indexer's device seats read an f16 mirror" if (kv_block_codec(dt) && c.indexer_ratio > 0l)
     return ""
 }
 
@@ -3581,7 +3640,7 @@ def kv_codec_served(c : Config; dt : KVDtype; var why : string&) : KVDtype {
     }
     why = kv_codec_serving_why(c, dt)
     return dt if (empty(why))
-    return KVDtype.q8_0 if (empty(kv_codec_geometry_why(c, KVDtype.q8_0)))
+    return KVDtype.q8_0 if (empty(kv_codec_serving_why(c, KVDtype.q8_0)))
     return KVDtype.f16
 }
 
@@ -3843,6 +3902,7 @@ def make_run_state(c : Config; kdt : KVDtype = KVDtype.f32; vdt : KVDtype = KVDt
     if (alloc_cache) {
         kv_slab_start(s.key_cache, c.seq_len * krow)
         kv_slab_start(s.value_cache, c.seq_len * vrow)
+        qsa_session_alloc(c, s)
     }
     s.sample_scratch |> resize(c.vocab_size)
     s.cand |> reserve(64)
@@ -3926,6 +3986,10 @@ def make_run_state_paged(c : Config; var pool : KVPool) : Session {
         if (pool.krow_bytes[pool.blob_of[l]] != kv_row_bytes(pool.kdt, layer_kv_dim(c, l))) {
             panic("make_run_state_paged: pool row bytes mismatch at layer {l} - pool built for a different geometry")
         }
+    }
+    let qb = kv_pool_qsa_blob(pool)
+    if (pool.qsa_plane != (c.indexer_ratio > 0l) || (qb >= 0l && pool.krow_bytes[qb] != qsa_row_bytes(c))) {
+        panic("make_run_state_paged: the pool's indexer plane holds {qb >= 0l ? pool.krow_bytes[qb] : 0l} bytes a position, this model's raw indexer keys {c.indexer_ratio > 0l ? qsa_row_bytes(c) : 0l} - pool built for a different model")
     }
     var s <- make_run_state(c, pool.kdt, pool.vdt, false)
     s.kv_pool = unsafe(addr(pool))
@@ -4632,6 +4696,12 @@ def create_kv_pool_(c : Config; page_rows : int64; kdt_asked, vdt_asked : KVDtyp
             p.vrow_bytes |> push(kv_row_bytes(vdt, layer_kv_dim(c, l)))
             p.nblobs ++
         }
+    }
+    if (c.indexer_ratio > 0l) {   // the raw indexer keys ride the pages as a plane of their own: every move of a page's rows moves them
+        p.qsa_plane = true
+        p.krow_bytes |> push(qsa_row_bytes(c))
+        p.vrow_bytes |> push(0l)
+        p.nblobs ++
     }
     p.kblobs |> resize(p.nblobs)
     p.vblobs |> resize(p.nblobs)
@@ -5800,6 +5870,55 @@ def has_ple(c : Config) : bool => c.n_embd_per_layer > 0l
 // a 64-trunk-layer model (27B) means a shift by 64 — x86 wraps that to bit 0 (a recurrent layer)
 def layer_is_recurrent(c : Config; l : int64) : bool => l < c.n_layers && ((c.recr_mask >> uint64(l)) & 1ul) != 0ul
 
+[arch(at = "../ARCHITECTURE_ENGINE.md#qsa")]
+def layer_is_qsa(c : Config; l : int64) : bool => c.indexer_ratio > 0l && l < c.n_layers && !layer_is_recurrent(c, l)
+
+//! the trunk's indexer slots: its indexer layers
+def qsa_slot_count(c : Config) : int64 {
+    var n = 0l
+    for (l in range64(c.n_layers)) {
+        n += layer_is_qsa(c, l) ? 1l : 0l
+    }
+    return n
+}
+
+//! one position's raw indexer keys as the halves a device plane or a pool page holds: a key a slot
+def qsa_row_bytes(c : Config) : int64 => qsa_slot_count(c) * c.indexer_head_size * 2l
+
+[arch(at = "../ARCHITECTURE_ENGINE.md#qsa")]
+def qsa_dense_rows(c : Config) : int64 => c.indexer_top_k + c.indexer_ratio - 1l
+
+[arch(at = "../ARCHITECTURE_ENGINE.md#qsa")]
+def qsa_session_alloc(c : Config; var s : Session) {
+    return if (c.indexer_ratio == 0l)
+    let hs = c.indexer_head_size
+    let rot = c.rope_dim > 0l ? c.rope_dim : c.head_size
+    if (rot > hs) {
+        panic("dasLLAMA: the indexer's keys are {hs} wide, the model rotates {rot} - the rotation does not fit an indexer key")
+    }
+    var slots = 0l
+    s.qsa_slot |> reserve(c.n_layers)
+    for (l in range64(c.n_layers)) {
+        s.qsa_slot |> push(layer_is_qsa(c, l) ? slots : -1l)
+        slots += layer_is_qsa(c, l) ? 1l : 0l
+    }
+    let picked = c.indexer_top_k + c.indexer_ratio
+    s.qsa_seq = c.seq_len
+    s.qsa_blocks = c.seq_len / c.indexer_ratio + 1l
+    s.qsa_rows |> reserve_resize(slots)
+    s.qsa_raw |> reserve_resize(slots * s.qsa_seq * hs)
+    s.qsa_pool |> reserve_resize(slots * s.qsa_blocks * hs)
+    s.qsa_half_row |> reserve_resize(hs)
+    s.qsa_k |> reserve_resize(hs)
+    s.qsa_q |> reserve_resize(c.indexer_n_head * hs)
+    s.qsa_score |> reserve_resize(s.qsa_blocks)
+    s.qsa_select_scores |> reserve_resize(s.qsa_blocks)
+    s.qsa_cells |> reserve_resize(picked)
+    s.qsa_kf |> reserve_resize(picked * max_head_size(c))
+    s.qsa_vf |> reserve_resize(picked * max_head_size(c))
+    s.qsa_att |> reserve_resize(c.n_heads * picked)
+}
+
 //! the trunk's recurrent (deltanet) layers
 def recurrent_layer_count(c : Config) : int64 {
     var n = 0l
@@ -6901,6 +7020,7 @@ def private mtp_prefill_warm(t : Model; var s : Session; tokens : array<int64>; 
             }
             mm_b_f(s, s.x_b, t, t.mtp_ehproj_fmt, t.mtp_ehproj_off, s.mtp_cat_b, 2l * dim, dim, npos - 1l)
         }
+        hybrid_rows_alloc(c, s, npos)   // the block below is a CPU layer whatever ran the stack
         t.blocks.attn_prefill(t, s, c.n_layers, npos - 1l, start_pos)   // the warm's product is the head's K/V rows alone: no FFN, its rows would die under the restore
         copy_floats(s.mtp_xb_save, 0l, s.x_b, 0l, npos * dim)
         if (c.hyper_conn) {
@@ -6941,6 +7061,121 @@ def private mtp_rollback_declined_panic {
     panic("dasLLAMA: the `{g_decode_override_name}` rollback seat declined a reject after its verify seat served the round - no snapshot holds the recurrent state; engine bug")
 }
 
+var private g_mtp_joint : MtpRoundGather   //! the streams of a tick's joint NextN round
+
+let MTP_JOINT_ROWS = 16l   //! the rows a tick's joint verify carries over its streams: a stream's share of them bounds its drafts
+
+//! a stream's drafts for the tick's joint round, within `row_cap` rows, in `mtp_vbatch[1..]`; 0 = the stream takes its own round
+def private mtp_joint_open(t : Model; var s : Session; tok, k_req, row_cap : int64) : int64 {
+    let c = t.config
+    let blockd = mtp_block_attached(t)
+    return 0l if ((!blockd && (c.n_layer_nextn <= 0l || mtp_drafts_sampled(s))) || !s.pick_asked || mtp_walk_samples(s) || mtp_reject_forced(s))
+    var k = mtp_depth_for(s, blockd ? mtp_block_depth(k_req) : clamp(k_req, 1l, MTP_MAX_ROWS - 1l))
+    let cap = mtp_verify_rows_cap(t)
+    if (cap > 1l) {
+        k = min(k, cap - 1l)
+    }
+    let pos = s.n_past
+    k = min(min(k, row_cap - 1l), c.seq_len - pos - 1l)
+    if (blockd) {
+        return 0l if (k < 1l || !mtp_block_seat_serves(t, s))
+        mtp_round_begin(s)
+        mtp_block_prepare(s, c)
+        mtp_verify_seated_save_carry(t, s)
+        if (long_length(s.mtp_vbatch) < MTP_MAX_ROWS) {
+            s.mtp_vbatch |> reserve_resize(MTP_MAX_ROWS)   // nolint:PERF026,LINT019 — once per session
+        }
+        s.mtp_vbatch[0] = tok
+        let landed = max(mtp_block_draft_landed(t, s, tok, pos, k), 0l)
+        s.mtp_drafted += landed
+        return landed
+    }
+    return 0l if (k < 1l || mtp_round_cold_host(t, s, pos, k, mtp_h_dim(c)) || !empty(mtp_round_cold_seat(t, s, pos, k)))
+    mtp_round_begin(s)
+    mtp_verify_seated_save_carry(t, s)
+    if (long_length(s.mtp_vbatch) < MTP_MAX_ROWS) {
+        s.mtp_vbatch |> reserve_resize(MTP_MAX_ROWS)   // nolint:PERF026,LINT019 — once per session
+    }
+    s.mtp_vbatch[0] = tok
+    let chain_min_p = mtp_round_chain_min_p(t, false)
+    var drafted = 0l
+    var prev = tok
+    while (drafted < k) {
+        let d = mtp_draft(t, s, prev, pos - 1l + drafted, chain_min_p <= 0.0)
+        drafted++
+        s.mtp_vbatch[drafted] = d
+        prev = d
+        break if (drafted < k && chain_min_p > 0.0 && mtp_draft_prob(s, d, drafted - 1l, false) < chain_min_p)
+    }
+    s.mtp_drafted += drafted
+    return drafted
+}
+
+//! a joint-round stream's walk, rollback and commit after the verify; returns its accepted drafts
+def private mtp_joint_close(t : Model; var s : Session; tok, pos, drafted : int64; served : bool) : int64 {
+    let vocab = t.config.vocab_size
+    let ts_walk = prof_ticks()
+    let a = mtp_accept_walk(s, drafted, vocab, $(row : int64) : int64 => mtp_row_truth(s, served, row, vocab), served)
+    prof_add("mtp.walk", ts_walk)
+    if (served) {
+        land_pick(s, s.mtp_picks[a])
+    }
+    if (a < drafted) {
+        mtp_round_reject(t, s, tok, pos, a, served)
+    }
+    mtp_round_commit_host(s, pos, drafted, a)
+    mtp_block_commit(t, s, pos, a + 1l)
+    return a
+}
+
+//! returns the streams the joint verify carried, 0 where the seat passed the tick
+[hot_path, arch(at="../ARCHITECTURE_GPU_MTP_ACCEPT.md#mtp-tick-streams")]   // per tick of several streams
+def private mtp_joint_rounds(t : Model; var sessions : array<Session?>; toks : array<int64>; k : int64; var acc : array<int64>) : int64 {
+    let n = long_length(sessions)
+    var g & = unsafe(g_mtp_joint)
+    g.sessions |> clear()
+    g.idx |> clear()
+    g.pos |> clear()
+    g.nr |> clear()
+    let ts_draft = prof_ticks()
+    for (i in range64(n)) {
+        var s & = unsafe(*sessions[i])
+        acc[i] = -1l
+        let pos = s.n_past
+        let drafted = mtp_joint_open(t, s, toks[i], k, max(MTP_JOINT_ROWS / n, 2l))
+        if (drafted > 0l) {
+            g.sessions |> push(sessions[i])   // nolint:PERF026,LINT019 — grows to the tick's streams once
+            g.idx |> push(i)   // nolint:PERF026,LINT019 — as the handles
+            g.pos |> push(pos)   // nolint:PERF026,LINT019 — as the handles
+            g.nr |> push(drafted + 1l)   // nolint:PERF026,LINT019 — as the handles
+        }
+    }
+    prof_add("mtp.draft", ts_draft)
+    let ng = long_length(g.sessions)
+    var joint = false
+    if (ng > 1l) {
+        for (gi in range64(ng)) {
+            sel_reset(*g.sessions[gi])
+        }
+        let ts_seat = prof_ticks()
+        joint = invoke(g_mtp_verify_groups_overrides[g_decode_override_name], t, g.sessions, g.pos, g.nr, true)   // nolint:PERF026 — mtp_seated holds key_exists, so the index cannot insert
+        prof_add("mtp.verify", ts_seat)
+    }
+    for (gi in range64(ng)) {
+        var s & = unsafe(*g.sessions[gi])
+        let i = g.idx[gi]
+        let served = joint || mtp_verify_rows(t, s, true, g.nr[gi], g.pos[gi], true)
+        acc[i] = mtp_joint_close(t, s, toks[i], g.pos[gi], g.nr[gi] - 1l, served)
+    }
+    for (i in range64(n)) {
+        if (acc[i] < 0l) {
+            acc[i] = mtp_spec_round_k(t, *sessions[i], toks[i], k)
+        }
+    }
+    g.sessions |> clear()   // borrowed handles: cleared, never deleted
+    return joint ? ng : 0l
+}
+
 var private @scratch g_round1_s : array<Session?>   //! one stream's round through the assistant seams' rounds
 var private @scratch g_round1_tok : array<int64>
 var private @scratch g_round1_acc : array<int64>
@@ -6961,6 +7196,9 @@ def mtp_spec_eval_batch(t : Model; var sessions : array<Session?>; toks : array<
     }
     accepted |> resize(n)   // nolint:PERF026 — the caller's reused per-stream row: it grows to the stream count once and keeps its capacity
     let k = get_mtp_depth()
+    if (n > 1l && mtp_seated(t, g_mtp_verify_groups_overrides)) {
+        return mtp_joint_rounds(t, sessions, toks, k, accepted)
+    }
     for (i in range64(n)) {
         accepted[i] = mtp_spec_round_k(t, *sessions[i], toks[i], k)
     }
@@ -7052,12 +7290,16 @@ def mtp_spec_eval(t : Model; var s : Session; tok : int64; var accepted : int64&
     return false
 }
 
-var private g_mtp_chain_min_p = 0.0
+let MTP_HC_CHAIN_MIN_P = 0.5   //! the chain cut a greedy round over a hyper-connection trunk of routed experts runs where none is set (`mtp_round_chain_min_p`)
+
+var private g_mtp_chain_min_p = clamp(g_env_engine.mtp_chain_min_p, 0.0, 1.0)
+var private g_mtp_chain_min_p_set = g_env_engine.mtp_chain_min_p != 0.0   //! a cut the environment or a caller set stands; unset, a trunk runs its own default
 
 //! 0 = off: the depth alone decides
 [arch(at="../ARCHITECTURE_GPU_MTP_ACCEPT.md#mtp-accept-modes")]
 def set_mtp_chain_min_p(p : float) {
     g_mtp_chain_min_p = clamp(p, 0.0, 1.0)
+    g_mtp_chain_min_p_set = true
     if (p != g_mtp_chain_min_p) {
         to_log(LOG_WARNING, "dasLLAMA: set_mtp_chain_min_p({p}) clamped to {g_mtp_chain_min_p} - a probability floor sits in [0, 1]\n")
     }
@@ -7065,6 +7307,29 @@ def set_mtp_chain_min_p(p : float) {
 }
 
 def get_mtp_chain_min_p() : float => g_mtp_chain_min_p
+
+//! What `set_mtp_chain_min_p` left: whether a cut stands, and the cut
+struct MtpChainCutPin {
+    pinned : bool
+    cut : float
+}
+
+//! The pin a caller that sets the cut puts back through `restore_mtp_chain_min_p`
+def mtp_chain_min_p_pin : MtpChainCutPin => MtpChainCutPin(pinned = g_mtp_chain_min_p_set, cut = g_mtp_chain_min_p)
+
+def restore_mtp_chain_min_p(pin : MtpChainCutPin) {
+    g_mtp_chain_min_p = pin.cut
+    g_mtp_chain_min_p_set = pin.pinned
+}
+
+//! a hyper-connection trunk of routed experts: each verify row of a round pays its own experts
+def hc_routed_trunk(t : Model) : bool => t.config.hc_count > 0l && t.config.n_expert > 0l
+
+[arch(at="../ARCHITECTURE_GPU_MTP_ACCEPT.md#mtp-accept-modes")]
+def mtp_round_chain_min_p(t : Model; drafts_sampled : bool) : float {
+    return g_mtp_chain_min_p if (g_mtp_chain_min_p_set)
+    return !drafts_sampled && hc_routed_trunk(t) ? MTP_HC_CHAIN_MIN_P : 0.0
+}
 
 //! `id`'s probability under the selection landed for row `row` of `s`'s step, at the stream's temperature; 0 where `id` is not a survivor
 def sel_token_prob(s : Session; row, id : int64) : float {
@@ -7238,7 +7503,7 @@ def mtp_spec_round_k(t : Model; var s : Session; tok : int64; k_req : int64) : i
         s.mtp_vbatch |> reserve_resize(MTP_MAX_ROWS)   // nolint:PERF026,LINT019 — fires from the [hot_path] round's compile; once per session
     }
     s.mtp_vbatch[0] = tok
-    let chain_min_p = g_mtp_chain_min_p
+    let chain_min_p = mtp_round_chain_min_p(t, drafts_sampled)
     var drafted = 0l
     if (blockd) {
         drafted = k <= 0l ? 0l : invoke(g_mtp_block.draft, t, s, tok, pos, k, false)
@@ -8068,6 +8333,10 @@ def hybrid_rows_alloc(c : Config; var s : Session; npos : int64) {
         s.dn_qg_b |> grow_resize(npos * 2l * qd)
         s.dn_qgate_b |> grow_resize(npos * qd)
     }
+    if (c.indexer_ratio > 0l && !empty(s.qsa_slot)) {
+        s.qsa_k_b |> grow_resize(npos * c.indexer_head_size)
+        s.qsa_q_b |> grow_resize(npos * c.indexer_n_head * c.indexer_head_size)
+    }
 }
 
 [no_alloc, no_env, no_io]
@@ -8101,19 +8370,18 @@ def forward_prefill_alloc(t : Model; var s : Session; npos, start_pos : int64) {
         s.ple_proj |> grow_resize(npos * all)
         s.ple_gate |> grow_resize(npos * c.n_embd_per_layer)
     }
-    hybrid_rows_alloc(c, s, npos)
     if (c.hyper_conn) {   // the wide residual rows + the mixer's row scratch
         let hcd = hc_dim(c)
-        s.hc_res_b |> grow_resize(npos * hcd)
-        s.hc_xn_b |> grow_resize(npos * hcd)
-        s.hc_gate_b |> grow_resize(npos * hcd)
-        s.hc_lo_b |> grow_resize(npos * c.hc_low_rank)
+        s.hc_res_b |> overwrite_resize(npos * hcd)   // the pre-stack step writes every row
+        s.hc_xn_b |> overwrite_resize(npos * hcd)   // ... and the mixer every row of these three before it reads them
+        s.hc_gate_b |> overwrite_resize(npos * hcd)
+        s.hc_lo_b |> overwrite_resize(npos * c.hc_low_rank)
         s.hc_inject_b |> grow_resize(npos * c.hc_count)
     }
     if (has_ple_ngram(c)) {   // the n-gram rows and the two projections, per position
         s.ple_emb_b |> grow_resize(npos * ple_in_dim(c))
-        s.ple_key_b |> grow_resize(npos * hc_dim(c))
-        s.ple_val_b |> grow_resize(npos * dim)
+        s.ple_key_b |> overwrite_resize(npos * hc_dim(c))   // the projections' outputs, whole rows
+        s.ple_val_b |> overwrite_resize(npos * dim)
     }
     if (c.recr_mask != 0ul && g_dn_prefill_mode == DnPrefillMode.chunked) {   // batched conv rows + per-head chunk slabs
         s.dn_conv_b |> grow_resize(npos * dn_conv_dim(c))
@@ -8244,6 +8512,7 @@ def forward_prefill_body(t : Model; var s : Session; npos, start_pos : int64; sk
         }
     }
     if (!stack_done) {
+        hybrid_rows_alloc(c, s, npos)   // the CPU layers' row scratch: a window an override claims whole never reads it
         if (s.embed_gpu_pending) {
             embed_backfill_rows(t, s, npos)
         }
