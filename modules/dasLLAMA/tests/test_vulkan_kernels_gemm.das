@@ -160,8 +160,9 @@ def private tile_cell_arms(t : T?; tag : string; fmt : int; var f : TileFixture;
 }
 
 //! one per-format tile cell: the table row's planes through `tile_cell_arms` - the cm2 l/m/s/e tiles and the KHR tile, or s, e and
-//! KHR on a per-32 format - against its oracle; a row with a `control` then reads the same planes apart under its control decode
-def private fmt_tile_cell(t : T?; fmt : KqFmt) {
+//! KHR on a per-32 format, or the KHR tile alone under `khr_only` - against its oracle; a row with a `control` then reads the same
+//! planes apart under its control decode
+def private fmt_tile_cell(t : T?; fmt : KqFmt; khr_only : bool = false) {
     static_if (typeinfo builtin_module_exists(vulkan)) {
         if (!ensure_q8_batch_cls()) {   // engage the device without touching coopmat rails
             t |> skip("no Vulkan device")
@@ -173,7 +174,7 @@ def private fmt_tile_cell(t : T?; fmt : KqFmt) {
         var wqh, wsuh : array<uint>
         fmt_tile_planes(rows[at], wqh, wsuh)
         var f <- tile_fixture(rows[at].n, rows[at].blk_k, wqh, wsuh, 3u, rows[at].xf_add)
-        let arms <- fmt == KqFmt.mx4 ? [ARM_CM2_S, ARM_CM2_E, ARM_KHR] : tile_arms_all()   // the expert-only form has no dense l or m column
+        let arms <- khr_only ? [ARM_KHR] : (fmt == KqFmt.mx4 ? [ARM_CM2_S, ARM_CM2_E, ARM_KHR] : tile_arms_all())   // the expert-only form has no dense l or m column
         let name = "{fmt}"
         var y_ref <- tile_cell_arms(t, name, int(fmt), f, arms, rows[at].oracle)
         if (!empty(y_ref) && rows[at].control != null) {
@@ -801,7 +802,7 @@ def test_vkd_khr_rot_tiles(t0 : T?) {
             q8_khr_cell(t)
             f32_khr_cell(t, "the staged f32 tile's rotated alternate")
             for (r in rows) {
-                fmt_tile_cell(t, r.fmt)
+                fmt_tile_cell(t, r.fmt, true)   // the bit moves the KHR slot alone: each format's cm2 tiles are its own cell's
             }
             delete rows
             for (stem in fixed_array("q8_batch_khr", "f32_batch_khr")) {
