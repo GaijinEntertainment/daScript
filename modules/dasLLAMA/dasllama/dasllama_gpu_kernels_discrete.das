@@ -268,6 +268,7 @@ struct GemvArgs {
     ystride : uint   //! ... and the distance between their y rows
     wblk0 : uint     //! the token-table gather (`KqGemvLeafT`'s `EMB` stamps): the table plane's slab-local superblock base; the GEMVs ignore it
     escale : float   //! ... and the embed scale its rows take
+    rmajor : uint    //! the per-32 one-column form: 1 walks a region's rows together, 0 interleaves the regions a row at a time (`b32_body`)
     col0 : uint      //! the N-column forms: the dispatch's first column - a tile of the rows past `GEMV_COL_TILE`; column c reads activation row col0 + c and lands y row col0 + c
 }
 
@@ -1195,8 +1196,9 @@ class template Blk32GemvRunT : Blk32GemvT {
         } else {
             let rg = gl_WorkGroupID.x * gl_NumSubgroups + gl_SubgroupID
             if (rg < pa.nreg * pa.d) {
-                let r = rg % pa.nreg
-                let row = rg / pa.nreg
+                let rmajor = pa.rmajor != 0u
+                let r = rmajor ? rg / pa.d : rg % pa.nreg
+                let row = rmajor ? rg % pa.d : rg / pa.nreg
                 let nb = pa.n / 32u
                 let total = row_dot(regions[r * 2u] + row * nb, regions[r * 2u + 1u], nb)
                 if (subgroupElect()) {
@@ -2786,6 +2788,26 @@ class template HcLoRqT : RqT {
     def override load1(e : uint) : float => silu_f32(src[e] * pa.inv_hc)
 }
 
+struct HcLoF16Args {
+    nelem : uint     //! the low-rank rows' elements
+    inv_hc : float   //! 1 / hc
+}
+
+//! the mixer's low-rank rows activated as half floats, the up GEMM's f16 feed: silu(lo / hc) saturated to a half, an element an invocation
+[ |> template_struct_instance]
+class template HcLoF16T {
+    @ssbo @binding = 0 src : array<float>
+    @ssbo @binding = 1 dst : array<float16>
+    @push_constant pa : HcLoF16Args
+
+    def hc_lo_f16_body {
+        let e = gl_GlobalInvocationID.x
+        if (e < pa.nelem) {
+            dst[e] = half_sat(silu_f32(src[e] * pa.inv_hc))
+        }
+    }
+}
+
 //! a window's `pos0` that reads the first position off the token record (`tok[0].pos`): a command recorded once and resubmitted at every position
 let PLE_POS_TOK = 0xFFFFFFFFu
 
@@ -2823,10 +2845,21 @@ class template PleConvRingT : GkPleConv {
 
     def win_pos0 : uint => pa.pos0 == PLE_POS_TOK ? tok[0].pos : pa.pos0
 
-    def override row_pos(r : uint) : int => int(pa.rows == 0u ? tok[0].pos : win_pos0() + r)
+    def override row_pos(r : uint) : int => int(pa.each != 0u ? tok[r].pos : (pa.rows == 0u ? tok[0].pos : win_pos0() + r))
 
     def override tap(e : uint; src_pos : int; nrows : uint) : float {
         let hcd = pa.hc * pa.dim
+        if (pa.each != 0u) {
+            let r = gl_GlobalInvocationID.x / hcd
+            let back = uint(int(tok[r].pos) - src_pos)   // the rows back the step holds that position at, where it is the row's own stream's: a stream's rows sit in order
+            let rb = back <= r ? r - back : r
+            if (tok[rb].dnslot == tok[r].dnslot) {
+                if (src_pos == int(tok[rb].pos)) {
+                    return panel[rb * hcd + e]
+                }
+            }
+            return hist[tok[r].dnslot * nrows * hcd + uint(src_pos) % nrows * hcd + e]
+        }
         let pos0 = win_pos0()
         if (pa.rows != 0u && src_pos >= int(pos0)) {
             return panel[uint(src_pos - int(pos0)) * hcd + e]
@@ -2839,7 +2872,9 @@ struct PleCommitArgs {
     dim : uint
     hc : uint
     nrows : uint   //! the conv ring's rows
-    rows : uint    //! the panel rows committed: row r lands in the ring's slot of position tok[0].pos + r
+    rows : uint    //! the panel rows committed: row r lands in the ring's slot of position tok[row0].pos + r
+    each : uint    //! 1 = the rows are tokens of their own regions: row r lands in its region's ring at its own position
+    row0 : uint    //! the first panel row and its token block: a stream's rows of a joint verify, put back after its reject
 }
 
 //! the window's normed gated rows into the conv ring, one element an invocation: the verify's rows land after the conv read them,
@@ -2857,8 +2892,10 @@ class template PleCommitT {
         if (g < pa.rows * hcd) {
             let r = g / hcd
             let e = g - r * hcd
-            let slot = tok[0].dnslot * pa.nrows + (tok[0].pos + r) % max(1u, pa.nrows)
-            hist[slot * hcd + e] = panel[g]
+            let pr = pa.row0 + r
+            let slot = (pa.each != 0u ? tok[pr].dnslot * pa.nrows + tok[pr].pos % max(1u, pa.nrows)
+                : tok[pa.row0].dnslot * pa.nrows + (tok[pa.row0].pos + r) % max(1u, pa.nrows))
+            hist[slot * hcd + e] = panel[pr * hcd + e]
         }
     }
 }
@@ -3173,6 +3210,8 @@ struct DaAttnArgs {
     qrow : uint     //! a row's stride in q (the projection row's width)
     cntoff : uint   //! the split form's arrival counters, a word a (row, kv head, slab) group, at this word offset of the partials binding: zero between dispatches
     ring : uint     //! a sliding layer's ring rows: key `c` reads its `kv_ring_row` slot; 0 = the flat slab
+    qsa_ratio : uint   //! the QSA stamps: the cells an indexer block
+    qsa_lw : uint      //! ... and a row's words in the list plane
     comb : uint     //! 1 = the combine-only dispatch: a workgroup a (row, head) - `da_attn_comb_wgs` - combines the head's `nsplit` pieces another kernel left (`FaT`'s DEC stamps) and attends nothing
 }
 
@@ -3228,6 +3267,7 @@ class template DaAttnT {
     @template_constant KVBLK : bool = false  //!< a block-codec stamp (q8_0 or tq4): the slab's query rows quantize to q8_0 blocks in the workgroup and every K score is the packed integer dot
     @template_constant SINK : bool = false   //! the sink stamps (gpt-oss): the head's sink logit joins the softmax's max and denominator at the unsplit store; a split piece leaves it to the combine
     @template_constant G : int = 4           //!< the slab's q heads, DA_G or two (`da_slab_heads`): every score and V loop unrolls over them; the workgroup arrays hold four, so no stamp goes wider
+    @template_constant QSA : bool = false    //!< an indexer layer's stamp: the row walks its listed cells - the blocks its picks keep and the one it has not finished - where another stamp walks every cell
     @ssbo @binding = 0 q : array<float>      //! roped query rows, one per head
     @ssbo @binding = 1 kmir : array<KT>      //! the K mirror plane
     @ssbo @binding = 1 @role = "alias" @template_gate = KV16 kw4 : array<uint4>   //! the K mirror as 16-byte words
@@ -3240,6 +3280,7 @@ class template DaAttnT {
     @ssbo @binding = 6 aq : array<int8>      //! the row's quants when `rqk` folds the requant (the wo plane's feed); else any buffer (unwritten)
     @ssbo @binding = 7 aqs : array<float>    //! ... and its block scales
     @ssbo @binding = 8 @role = "weight" @template_gate = SINK sinks : array<float>   //! the SINK stamps: the per-head sink logits, `pa.sinkoff` the layer's row
+    @ssbo @binding = 9 @role = "read" @template_gate = QSA qlst : array<uint>   //! the QSA stamps: the rows' pick lists (`QsaListT`), `pa.qsa_lw` words a row
     @push_constant pa : DaAttnArgs
     @workgroup qrow : float[2048]  //! the slab's query rows, DA_G x 512 (hs <= 512); a dead head's row is zero
 
@@ -3260,6 +3301,15 @@ class template DaAttnT {
     @workgroup sgp : float[128]    //! per-subgroup partials, DA_G x 32: a chunk's maxes in a head's lower half, its sums in the upper
     @workgroup ml : float[16]      //! a head's [running max, running softmax denom, -, -], DA_G quads
     @workgroup arrived : uint[1]   //! the split form: the pieces of this group that finished before this one
+
+    //! the key row `row`'s cell `c` reads: the cell's own, or on an indexer layer the `c`-th cell of the row's listed blocks
+    def cell_key(row, c : uint) : uint {
+        static_if (QSA) {
+            return qlst[row * pa.qsa_lw + 1u + c / pa.qsa_ratio] * pa.qsa_ratio + c % pa.qsa_ratio
+        } else {
+            return c
+        }
+    }
 
     //! one V mirror element as f32
     def vld(i : uint) : float => float(vmir[i])   // nolint:PERF020,LINT019 -- KT convert-on-load; a no-op only in the f32 stamp, which fires in the stamping module's compile alone
@@ -3556,25 +3606,32 @@ class template DaAttnT {
         for [unroll] (j in range(G * 8)) {
             acc[j] = 0.0
         }
-        let cstart = pa.window != 0u && cnt > pa.window ? cnt - pa.window : 0u
-        let per = ((cnt - cstart + nsplit - 1u) / nsplit + 31u) & ~31u
-        var c0 = min(cnt, cstart + sp * per)
-        let cend = min(cnt, cstart + (sp + 1u) * per)
+        var cells = cnt   // nolint:LINT010 — the stamp with no pick list walks every cell
+        static_if (QSA) {
+            let past = (pa.qsa_ratio - cnt % pa.qsa_ratio) % pa.qsa_ratio   // the unfinished block is the list's last: its cells past the row's own position are never walked
+            cells = qlst[row * pa.qsa_lw] * pa.qsa_ratio - past
+        }
+        let cstart = pa.window != 0u && cells > pa.window ? cells - pa.window : 0u
+        let per = ((cells - cstart + nsplit - 1u) / nsplit + 31u) & ~31u
+        var c0 = min(cells, cstart + sp * per)
+        let cend = min(cells, cstart + (sp + 1u) * per)
         let vec = KV16 && (kbase & 7u) == 0u && (vbase & 7u) == 0u && (pa.kvd & 7u) == 0u   // the f16 stamp with every mirror row on a 16-byte word: rows load as words
         let vb = vbase + kvh * hs + w * 8u
         while (c0 < cend) {
             let clen = min(256u, cend - c0)
-            let krow = kbase + kv_ring_row(c0 + min(tid, clen - 1u), pa.ring) * pa.kvd + kvh * hs
+            let mykey = cell_key(row, c0 + min(tid, clen - 1u))
+            let krow = kbase + kv_ring_row(mykey, pa.ring) * pa.kvd + kvh * hs
             var kw : uint4[8]   // nolint:LINT002,LINT019 -- the f32 stamp's static_if leaves the word batches unused; the rule fires in that stamp's compile alone
             var vw : uint4[8]   // nolint:LINT002,LINT019 -- the f32 stamp's static_if leaves the word batches unused; the rule fires in that stamp's compile alone
             static_if (KV16) {
                 if (vec) {
                     for [unroll] (b in range(8)) {
                         kw[b] = kw4[krow / 8u + min(uint(b), vrow_words - 1u)]   // a head of 64 fills eight words, a wider one takes more batches
-                        vw[b] = vw4[(vb + kv_ring_row(c0 + min(my_kgroup + uint(b) * kgroups, clen - 1u), pa.ring) * pa.kvd) / 8u]
+                        vw[b] = vw4[(vb + kv_ring_row(cell_key(row, c0 + min(my_kgroup + uint(b) * kgroups, clen - 1u)), pa.ring) * pa.kvd) / 8u]
                     }
                 }
             }
+            let on = tid < clen
             if (tid < clen) {
                 var pv : float[4]
                 for [unroll] (j in range(G)) {
@@ -3602,7 +3659,7 @@ class template DaAttnT {
                     }
                 }
                 static_if (KVQ8 || KVTQ4) {
-                    let kblk = kbase + kv_ring_row(c0 + min(tid, clen - 1u), pa.ring) * (pa.kvd / KQ_B32_ELEMS_U) + kvh * (hs / KQ_B32_ELEMS_U)
+                    let kblk = kbase + kv_ring_row(mykey, pa.ring) * (pa.kvd / KQ_B32_ELEMS_U) + kvh * (hs / KQ_B32_ELEMS_U)
                     var bi = 0u
                     while (bi < hs / KQ_B32_ELEMS_U) {
                         let bb = (kblk + bi) * (KVQ8 ? KV_Q8_BLOCK_BYTES : KV_TQ4_BLOCK_BYTES)
@@ -3659,7 +3716,7 @@ class template DaAttnT {
             var s : float[4]
             for [unroll] (j in range(G)) {
                 let hj = uint(j)
-                s[j] = tid < clen && hj < live ? sc[hj * 256u + tid] : -3.0e38
+                s[j] = on && hj < live ? sc[hj * 256u + tid] : -3.0e38
                 let tmax = subgroupMax(s[j])
                 if (lane == 0u) {
                     sgp[hj * 32u + gl_SubgroupID] = tmax
@@ -3676,7 +3733,7 @@ class template DaAttnT {
                     sgi++
                 }
                 alpha[j] = exp(ml[hj * 4u] - mnew)
-                let e = tid < clen && hj < live ? exp(s[j] - mnew) : 0.0
+                let e = on && hj < live ? exp(s[j] - mnew) : 0.0
                 sc[hj * 256u + tid] = e
                 let tsum = subgroupAdd(e)
                 if (lane == 0u) {
@@ -3707,7 +3764,7 @@ class template DaAttnT {
                     if (vec) {
                         if (jj != my_kgroup) {
                             for [unroll] (b in range(8)) {
-                                vw[b] = vw4[(vb + kv_ring_row(c0 + min(jj + uint(b) * kgroups, clen - 1u), pa.ring) * pa.kvd) / 8u]
+                                vw[b] = vw4[(vb + kv_ring_row(cell_key(row, c0 + min(jj + uint(b) * kgroups, clen - 1u)), pa.ring) * pa.kvd) / 8u]
                             }
                         }
                         for [unroll] (b in range(8)) {
@@ -3733,7 +3790,7 @@ class template DaAttnT {
                     }
                 }
                 static_if (KVQ8 || KVTQ4) {
-                    let vbb = (vbase + kv_ring_row(c0 + jj, pa.ring) * (pa.kvd / KQ_B32_ELEMS_U) + kvh * (hs / KQ_B32_ELEMS_U) + w / 4u) * (KVQ8 ? KV_Q8_BLOCK_BYTES : KV_TQ4_BLOCK_BYTES)
+                    let vbb = (vbase + kv_ring_row(cell_key(row, c0 + jj), pa.ring) * (pa.kvd / KQ_B32_ELEMS_U) + kvh * (hs / KQ_B32_ELEMS_U) + w / 4u) * (KVQ8 ? KV_Q8_BLOCK_BYTES : KV_TQ4_BLOCK_BYTES)
                     let vd = kv_blk_scale(vmir[vbb >> 2u], vbb)
                     let vq0 = vbb + 2u + (w & 3u) * (KVQ8 ? 8u : 4u)
                     let v0 = vmir[vq0 >> 2u]
@@ -3762,7 +3819,7 @@ class template DaAttnT {
                     }
                 } else {
                     if (!vec) {
-                        let vrow = vb + kv_ring_row(c0 + jj, pa.ring) * pa.kvd
+                        let vrow = vb + kv_ring_row(cell_key(row, c0 + jj), pa.ring) * pa.kvd
                         for [unroll] (e in range(8)) {
                             let v = vld(vrow + uint(e))
                             for [unroll] (j in range(G)) {
@@ -4156,9 +4213,15 @@ def facm2_exp(r, c : uint; v : float) : float => exp(v)
 
 //! the flash tiles' row-max bias, 3 ln 2: every P = e^(S - M) sits at an eighth or under, so a step's f16 P x V accumulator cannot overflow; L carries the same bias and the final divide cancels it
 let FA_MAX_BIAS = 2.0794415
+let FAQ_PAD = 4u   //! the gather tile's pad words a q tile row
+let FAG_PAD = 4u   //! the gather tile's pad words a gathered row: a stride that is a whole number of the workgroup memory's banks puts a wave's lanes on the same few
+let FA_LAZY_M = 9.0   //! the gather tile's running max stands until a score passes it by this: the weights between, up to e^9, are half floats still, and a moved max costs a flush of the output accumulators
 
 [spirv_per_element, unused_argument(r, c)]
 def facm2_pick(r, c : uint; v, o : float) : float => max(v + FA_MAX_BIAS, o)
+
+//! the cm2 QSA stamps' running max seed, above the drop bias: at the floor, a step of dropped scores alone would take their value as its max and weigh each at full mass
+let FA_QSA_M_SEED = 0.5 * QSA_BIAS_DROP
 
 //! -FLT_MAX/2 keeps Mold - M NaN-free; pad rows keep a causal window
 [spirv_per_element]
@@ -4191,6 +4254,8 @@ struct FaArgs {
     ring : uint     //! a sliding layer's ring rows: key `j` reads its `kv_ring_row` slot, a multiple of the tile's step; 0 = the flat rows
     vbase : uint    //! the DEC stamps: the layer's element base in the V mirror (`kvbase` is the K mirror's)
     nsplit : uint   //! the DEC stamps: the key pieces a (kv head, q tile), a workgroup a piece; 0 or 1 = one
+    qsa_ratio : uint   //! the QSA stamps: the cells an indexer block
+    qsa_mw : uint      //! ... and a row's words in the mask plane (the KHR arm), or the keys a row of the bias plane (the cm2 arm)
     fixcnt : uint   //! the DEC stamps: every row attends this many keys from `kvbase` and the token block is not read (the block drafter's rows, which see each other); 0 = a row's own count and the rows' region off the token block
 }
 
@@ -4220,6 +4285,243 @@ def fa_dec_window_pieces(pieces, window : int64) : int64 {
 def fa_dec_pieces(budget, groups, cap : int64; window : int64 = 0l) : int64
     => fa_dec_window_pieces(clamp(budget / max(groups, 1l), 1l, cap), window)
 
+//! an indexer layer's window attention that gathers: a workgroup a (row, K/V head), its tile's rows the K/V head's query
+//! heads (they share the row's picks), its keys the cells of the row's listed blocks (`QsaListT`) - eight blocks a step,
+//! staged from the K mirror, then the V mirror, into the workgroup's memory for the fragments to load. A row's cost is its
+//! picks', whatever the context holds. The KHR arm at a head of 256, gated, a block of four cells; the planes take 29 KB
+[ |> template_struct_instance]
+class template FaGatherT {
+    @ssbo @binding = 0 qpanel : array<float>     //! the prepped/roped window q rows, the gated [q | gate] plane
+    @ssbo @binding = 1 khw4 : array<uint4>       //! the f16 K mirror, as 16-byte words of eight halves
+    @ssbo @binding = 2 vhw4 : array<uint4>       //! the f16 V mirror, the same
+    @ssbo @binding = 3 outp : array<OT>          //! attention out plane (rows x qd)
+    @ssbo @binding = 4 lst : array<uint>         //! the rows' pick lists, `pa.qsa_mw` words a row
+    @push_constant pa : FaArgs
+    @template_constant HS : uint = 256u          //! the head width
+    @template_constant OUT16 : bool = false      //! the o store as f16
+    @workgroup fq : uint[int(16u * (HS / 2u + FAQ_PAD))]    //! the q tile, scaled f16 pairs: a row a query head of the K/V head, `FAQ_PAD` words past its width
+    @workgroup ffl : uint[4]      //! a subgroup's word: a row of its lanes moved its running max this step
+    @workgroup fk : uint[int(32u * (HS / 2u + FAG_PAD))]    //! the step's 32 gathered key rows, then its value rows, f16 pairs, a row `FAG_PAD` words past its width
+    @workgroup fs : float[1024]   //! the scores' two halves over the head's dims, each 16 x 32 at a row stride of 32
+    @workgroup fp : uint[256]     //! P as f16 pairs, 16 x 32
+
+    def fa_gather_body {   // nolint:STYLE037,STYLE038 - one barrier-coupled pass: the stages share the workgroup's planes
+        let nkv = max(1u, pa.kvd / HS)
+        let row = gl_WorkGroupID.x / nkv
+        let kvh = gl_WorkGroupID.x - row * nkv
+        let kv_mul = max(1u, pa.kv_mul)
+        let tid = gl_LocalInvocationID.x
+        let sg = tid / 32u
+        let hw = HS / 2u
+        let qstride = pa.qstride == 0u ? pa.qd : pa.qstride
+        let qhs = pa.qhs == 0u ? HS : pa.qhs
+        let prow = pa.row0 + row
+        let fq_stride = hw + FAQ_PAD
+        var i = tid
+        while (i < 16u * hw) {
+            let r = i / hw
+            let at = r * fq_stride + i % hw
+            if (r < kv_mul) {
+                let src = prow * qstride + (kvh * kv_mul + r) * qhs + (i % hw) * 2u
+                fq[at] = packHalf2x16(float2(qpanel[src] * pa.scale, qpanel[src + 1u] * pa.scale))
+            } else {
+                fq[at] = 0u
+            }
+            i += 128u
+        }
+        let softmax_row = tid / 8u
+        let step_blk = tid % 8u
+        let gq = pa.w0 + row
+        let o_dim0 = (tid % 8u) * (HS / 8u)
+        let lb = prow * pa.qsa_mw
+        let n = lst[lb]
+        let kvh_word0 = (pa.kvbase + kvh * HS) / 8u
+        let kvq = pa.kvd / 8u
+        let fk_stride = hw + FAG_PAD
+        let stage_cell = tid / 4u
+        let stage_quarter = tid % 4u
+        let score_kfrag = sg % 2u
+        let score_dhalf = sg / 2u
+        let pv_dim0 = sg * (HS / 4u)
+        let out_sg = o_dim0 / (HS / 4u)
+        let out_frag0 = (o_dim0 % (HS / 4u)) / 16u
+        var m = -3.0e38
+        var l = 0.0
+        var o : float[32]
+        for [unroll] (z in range(int(HS / 8u))) {
+            o[z] = 0.0
+        }
+        // the steps' output since the last flush, in the running max's scale: a subgroup's 16 heads by 64 dims
+        var oacc : coopmatAcc_f32_16x16[4]
+        for [unroll_full] (fz in range(4)) {
+            coopmatFill(oacc[fz], 0.0)
+        }
+        barrier()
+        // the next step's mirror row of the lane's cell (past the row's position where dead) and its key words, read a step ahead so they fly under this step's values
+        var srow_n = stage_cell / 4u < n ? lst[lb + 1u + stage_cell / 4u] * 4u + stage_cell % 4u : 0xFFFFFFFFu
+        var kn : uint4[8]
+        for [unroll_full] (qi in range(int(HS / 32u))) {
+            kn[qi] = uint4(0u)
+            if (srow_n <= gq) {
+                kn[qi] = khw4[kvh_word0 + srow_n * kvq + stage_quarter + uint(qi) * 4u]
+            }
+        }
+        var st = 0u
+        while [dont_unroll] (st * 8u < n) {
+            let srow = srow_n
+            let sdead = srow > gq
+            for [unroll] (qi in range(int(HS / 32u))) {
+                let j = stage_quarter + uint(qi) * 4u
+                let v4 = kn[qi]
+                let at = stage_cell * fk_stride + j * 4u
+                fk[at] = v4.x
+                fk[at + 1u] = v4.y
+                fk[at + 2u] = v4.z
+                fk[at + 3u] = v4.w
+            }
+            barrier()
+            // queries x keys: heads row-major on the left, a cell's dims column-major on the right - the layouts the compiler loads as 16-byte words
+            var s : coopmatAcc_f32_16x16
+            coopmatFill(s, 0.0)
+            var d = score_dhalf * (HS / 2u)
+            let dend = d + HS / 2u
+            while (d < dend) {
+                var qa : coopmatA_f16_16x16
+                coopmatLoad(qa, fq, int(d / 2u), int(fq_stride), 0)
+                var kb : coopmatB_f16_16x16
+                coopmatLoad(kb, fk, int(score_kfrag * 16u * fk_stride + d / 2u), int(fk_stride), 1)
+                s = coopmatMulAdd(qa, kb, s)
+                d += 16u
+            }
+            coopmatStore(s, fs, int(score_dhalf * 512u + score_kfrag * 16u), 32, 0)
+            barrier()
+            var vv : uint4[8]   // the step's value words, asked for ahead of the softmax: the reads are in flight under it
+            for [unroll_full] (qv in range(int(HS / 32u))) {
+                vv[qv] = uint4(0u)
+                if (!sdead) {
+                    vv[qv] = vhw4[kvh_word0 + srow * kvq + stage_quarter + uint(qv) * 4u]
+                }
+            }
+            let m_old = m
+            let e = st * 8u + step_blk
+            let live = e < n && softmax_row < kv_mul
+            let cell0 = live ? lst[lb + 1u + e] * 4u : 0u
+            var sv : float[4]
+            var mloc = -3.0e38
+            for [unroll] (c in range(4)) {
+                let idx = softmax_row * 32u + step_blk * 4u + uint(c)
+                let drop = !live || cell0 + uint(c) > gq
+                sv[c] = drop ? -3.0e38 : fs[idx] + fs[512u + idx]
+                mloc = max(mloc, sv[c])
+            }
+            mloc = max(mloc, subgroupShuffleXor(mloc, 1u))
+            mloc = max(mloc, subgroupShuffleXor(mloc, 2u))
+            mloc = max(mloc, subgroupShuffleXor(mloc, 4u))
+            let moved = m_old < -1.0e37 || mloc > m_old + FA_LAZY_M
+            let mt = moved ? max(m_old, mloc + FA_MAX_BIAS) : m_old
+            var lloc = 0.0
+            for [unroll] (c2 in range(2)) {
+                let e0 = sv[c2 * 2] <= -1.0e38 ? 0.0 : exp(sv[c2 * 2] - mt)   // a dropped key weighs nothing, also in a step that holds no kept one
+                let e1 = sv[c2 * 2 + 1] <= -1.0e38 ? 0.0 : exp(sv[c2 * 2 + 1] - mt)
+                fp[softmax_row * 16u + step_blk * 2u + uint(c2)] = packHalf2x16(float2(e0, e1))
+                lloc += e0 + e1
+            }
+            lloc += subgroupShuffleXor(lloc, 1u)
+            lloc += subgroupShuffleXor(lloc, 2u)
+            lloc += subgroupShuffleXor(lloc, 4u)
+            let alpha = exp(m_old - mt)
+            l = l * alpha + lloc
+            m = mt
+            // a row whose max moved off a real one rescales what stands: the workgroup flushes its accumulators then
+            let resc = gk_subgroup_add((mt != m_old && m_old > -1.0e37) ? 1.0 : 0.0)
+            if (gl_SubgroupInvocationID == 0u) {
+                ffl[sg] = resc > 0.0 ? 1u : 0u
+            }
+            for [unroll] (qv in range(int(HS / 32u))) {   // the keys are read: their rows give way to the values'
+                let j = stage_quarter + uint(qv) * 4u
+                let v4 = vv[qv]
+                let at = stage_cell * fk_stride + j * 4u
+                fk[at] = v4.x
+                fk[at + 1u] = v4.y
+                fk[at + 2u] = v4.z
+                fk[at + 3u] = v4.w
+            }
+            barrier()
+            if ((st + 1u) * 8u < n) {
+                let se_n = (st + 1u) * 8u + stage_cell / 4u
+                srow_n = se_n < n ? lst[lb + 1u + se_n] * 4u + stage_cell % 4u : 0xFFFFFFFFu
+                for [unroll_full] (qi in range(int(HS / 32u))) {
+                    kn[qi] = uint4(0u)
+                    if (srow_n <= gq) {
+                        kn[qi] = khw4[kvh_word0 + srow_n * kvq + stage_quarter + uint(qi) * 4u]
+                    }
+                }
+            }
+            if ((ffl[0] | ffl[1] | ffl[2] | ffl[3]) != 0u) {
+                // the flush: a fragment a round through the scores' plane (read by now), each lane taking its 32 dims
+                for [unroll_full] (f in range(4)) {
+                    coopmatStore(oacc[f], fs, int(sg * 256u), 16, 0)
+                    barrier()
+                    if (uint(f) == out_frag0) {
+                        for [unroll] (z in range(16)) {
+                            o[z] += fs[out_sg * 256u + softmax_row * 16u + uint(z)]
+                        }
+                    }
+                    if (uint(f) == out_frag0 + 1u) {
+                        for [unroll] (z in range(16)) {
+                            o[16 + z] += fs[out_sg * 256u + softmax_row * 16u + uint(z)]
+                        }
+                    }
+                    barrier()
+                    coopmatFill(oacc[f], 0.0)
+                }
+                for [unroll] (z in range(int(HS / 8u))) {
+                    o[z] *= alpha
+                }
+            }
+            for [unroll_full] (kf in range(2)) {
+                var pf : coopmatA_f16_16x16
+                coopmatLoad(pf, fp, kf * 8, 16, 0)
+                for [unroll_full] (f in range(4)) {
+                    var vb : coopmatB_f16_16x16
+                    coopmatLoad(vb, fk, int(uint(kf) * 16u * fk_stride + (pv_dim0 + uint(f) * 16u) / 2u), int(fk_stride), 0)
+                    oacc[f] = coopmatMulAdd(pf, vb, oacc[f])
+                }
+            }
+            barrier()   // every subgroup has read the values and the weights: the next step's keys take their rows
+            st++
+        }
+        for [unroll_full] (f in range(4)) {
+            coopmatStore(oacc[f], fs, int(sg * 256u), 16, 0)
+            barrier()
+            if (uint(f) == out_frag0) {
+                for [unroll] (z in range(16)) {
+                    o[z] += fs[out_sg * 256u + softmax_row * 16u + uint(z)]
+                }
+            }
+            if (uint(f) == out_frag0 + 1u) {
+                for [unroll] (z in range(16)) {
+                    o[16 + z] += fs[out_sg * 256u + softmax_row * 16u + uint(z)]
+                }
+            }
+            barrier()
+        }
+        if (softmax_row < kv_mul) {
+            let hh = kvh * kv_mul + softmax_row
+            let inv = 1.0 / l
+            let ob = prow * pa.qd + hh * HS + o_dim0
+            for [unroll] (z3 in range(int(HS / 8u))) {
+                let ov = o[z3] * inv * sigmoid_f32(qpanel[prow * (2u * pa.qd) + hh * (2u * HS) + HS + o_dim0 + uint(z3)])
+                static_if (OUT16) {
+                    outp[ob + uint(z3)] = float16(ov)
+                } else {
+                    outp[ob + uint(z3)] = ov
+                }
+            }
+        }
+    }
+}
+
 //! the flash pass over the f16 K/V shadows: one template, HS x KHR
 [ |> template_struct_instance]
 class template FaT {
@@ -4229,6 +4531,8 @@ class template FaT {
     @ssbo @binding = 3 outp : array<OT>          //! attention out plane (rows x qd)
     @ssbo @binding = 4 @role = "weight" @template_gate = SINK sinks : array<float>   //! the SINK stamps: the per-head sink logits, `pa.sinkoff` the layer's row
     @ssbo @binding = 4 @template_gate = DEC tok : array<TokMeta>   //! the DEC stamps: the command's token block - a row's attended count, the rows' mirror region
+    @ssbo @binding = 4 @role = "read" @template_gate = "QSA&KHR" qmask : array<uint>   //! the KHR QSA stamps: the window rows' indexer masks, a bit a block, `pa.qsa_mw` words a row
+    @ssbo @binding = 4 @role = "read" @template_gate = "QSA&!KHR" qbias : array<float>   //! the cm2 QSA stamps: the dispatch's rows' bias plane (`QsaBiasT`), `pa.qsa_mw` keys a row
     @push_constant pa : FaArgs
     @template_constant HS : uint = 64u           //! the head width
     @template_constant BC : uint = 64u           //! the cm2 arm's K/V step: 64 at hs 64, 32 above
@@ -4242,11 +4546,15 @@ class template FaT {
     @template_constant CAUSAL : bool = true      //! the bidirectional stamps (the vision towers' encoder attention) clear it: every query row attends every key row, and the mask keeps only the tail past kvlen
     @template_constant PVHALF : bool = false     //! the small-slab twin of a KHR stamp at a head of 512: the q tile whole, the P x V stash the head's half (`fpvh`), a step's P x V in two passes
     @template_constant TFIRST : bool = false     //! the tile-first twin of a KHR stamp: a workgroup's index counts the heads of one query tile before the next tile, so every head of a tile walks the keys together
+    @template_constant QSA : bool = false        //! an indexer layer's window stamp (KHR, causal): a key of a block the row sees whole attends only where the row's mask keeps the block
     @template_constant DEC : bool = false        //! the decode form of a KHR stamp: the tile's rows are the (row, query head) pairs of one K/V head over the rows of one session, a workgroup a key piece, the (max, sum, acc) pieces left in `outp` for the decode attention's combine
+    @template_constant FPAD : uint = 0u   //!< the KHR arm's pad words a row of its workgroup planes: a row stride that is a whole number of the memory's banks puts a wave's lanes on the same few (a multiple of four, for the 16-byte loads). A stamp that sets it sizes QPV_WORDS, FS_WORDS and FP_WORDS for sixteen padded rows
+    @template_constant FS_WORDS : uint = 1024u   //!< the score tile's floats: sixteen rows of 64 + FPAD
+    @template_constant FP_WORDS : uint = 512u    //!< P's words: sixteen rows of 32 + FPAD
     @workgroup @template_gate = KHR fq : uint[int(QPV_WORDS)]   //! the 16-row q tile, scaled f16 pairs
-    @workgroup @template_gate = KHR fs : float[1024]    //! the 16 x 64 score tile, row stride 64
-    @workgroup @template_gate = KHR fp : uint[512]      //! P as f16 pairs, 16 x 64: 32 words a row
-    @workgroup @template_gate = "KHR&!PVHALF" fpv : uint[int(QPV_WORDS)]   //! the step's P x V as f16 pairs, 16 x HS: HS / 2 words a row
+    @workgroup @template_gate = KHR fs : float[int(FS_WORDS)]    //! the 16 x 64 score tile, row stride 64 + FPAD
+    @workgroup @template_gate = KHR fp : uint[int(FP_WORDS)]      //! P as f16 pairs, 16 x 64: 32 + FPAD words a row
+    @workgroup @template_gate = "KHR&!PVHALF" fpv : uint[int(QPV_WORDS)]   //! the step's P x V as f16 pairs, 16 x HS: HS / 2 + FPAD words a row
     @workgroup @template_gate = "KHR&PVHALF" fpvh : uint[2048]  //! ... the 512 head's twin's: one half of the head a pass, HS / 4 words a row
 
     //! the KHR arm's running max seed: the head's sink logit on the sink stamps (the phantom key), the floor elsewhere
@@ -4311,9 +4619,9 @@ class template FaT {
                 let qsrc = (DEC ? qr / kv_mul : pa.row0 + qr) * qstride + (DEC ? h * pa.kv_mul + qr % kv_mul : h) * qhs + jp
                 if (qlive) {
                     let src = qsrc
-                    fq[i] = packHalf2x16(float2(qpanel[src] * pa.scale, qpanel[src + 1u] * pa.scale))
+                    fq[(i / hw) * (hw + FPAD) + i % hw] = packHalf2x16(float2(qpanel[src] * pa.scale, qpanel[src + 1u] * pa.scale))
                 } else {
-                    fq[i] = 0u
+                    fq[(i / hw) * (hw + FPAD) + i % hw] = 0u
                 }
                 i += 128u
             }
@@ -4332,6 +4640,14 @@ class template FaT {
             var j = DEC ? dj0 : ((pa.window != 0u && qbase > pa.window) ? ((qbase - pa.window) / 64u) * 64u : 0u)
             let kb0 = DEC ? pa.kvbase + dbase : pa.kvbase   // the K mirror's element base
             let vb0 = DEC ? pa.vbase + dbase : pa.kvbase    // ... and the V mirror's
+            var qsa_seen_blocks = 0u   // nolint:LINT010 — the stamps with no indexer mask keep the zero
+            var qsa_mask_word0 = 0u   // nolint:LINT010 — as above
+            static_if (QSA) {
+                static_if (CAUSAL) {
+                    qsa_seen_blocks = (gq + 1u) / pa.qsa_ratio
+                    qsa_mask_word0 = (pa.row0 + min(q0 + softmax_row, pa.rows - 1u)) * pa.qsa_mw
+                }
+            }
             barrier()
             while [dont_unroll] (j < kend) {
                 let krow = j + sg * 16u
@@ -4340,23 +4656,51 @@ class template FaT {
                     var d = 0u
                     while (d < HS) {
                         var qa : coopmatA_f16_16x16
-                        coopmatLoad(qa, fq, int(d / 2u), int(hw), 0)
+                        coopmatLoad(qa, fq, int(d / 2u), int(hw + FPAD), 0)
                         var kb : coopmatB_f16_16x16
                         coopmatLoad(kb, kh, kb0 + kv_ring_row(krow, pa.ring) * pa.kvd + kvh * HS + d, int(pa.kvd), 1)
                         s = coopmatMulAdd(qa, kb, s)
                         d += 16u
                     }
-                    coopmatStore(s, fs, int(sg * 16u), 64, 0)
+                    coopmatStore(s, fs, int(sg * 16u), int(64u + FPAD), 0)
                 }
                 barrier()
                 let m_old = m
                 var mloc = -3.0e38
+                // the lane's eight keys' indexer blocks: one division, then a walk of the remainder; they sit in at most two mask words
+                var qblk = 0u
+                var qrem = 0u
+                var qw0 = 0u
+                var qw1 = 0u
+                var qwi = 0u
+                static_if (QSA) {
+                    static_if (CAUSAL) {
+                        let g0 = j + key_col0
+                        qblk = g0 / pa.qsa_ratio
+                        qrem = g0 - qblk * pa.qsa_ratio
+                        qwi = qblk >> 5u
+                        qw0 = qmask[qsa_mask_word0 + min(qwi, pa.qsa_mw - 1u)]
+                        qw1 = qmask[qsa_mask_word0 + min(qwi + 1u, pa.qsa_mw - 1u)]
+                    }
+                }
                 for [unroll] (c in range(8)) {
-                    let idx = softmax_row * 64u + key_col0 + uint(c)
+                    let idx = softmax_row * (64u + FPAD) + key_col0 + uint(c)
                     let gk = j + key_col0 + uint(c)
                     let v = CAP ? softcap_exp(fs[idx], pa.cap) : fs[idx]
                     static_if (CAUSAL) {
-                        let sv = (gk > gq || gk >= kvlen || (pa.window != 0u && gk + pa.window <= gq)) ? -3.0e38 : v
+                        var drop = gk > gq || gk >= kvlen || (pa.window != 0u && gk + pa.window <= gq)
+                        static_if (QSA) {
+                            let word = (qblk >> 5u) == qwi ? qw0 : qw1
+                            if (!drop && qblk < qsa_seen_blocks) {
+                                drop = ((word >> (qblk & 31u)) & 1u) == 0u
+                            }
+                            qrem++
+                            if (qrem == pa.qsa_ratio) {
+                                qrem = 0u
+                                qblk++
+                            }
+                        }
+                        let sv = drop ? -3.0e38 : v
                         fs[idx] = sv
                         mloc = max(mloc, sv)
                     } else {
@@ -4371,10 +4715,14 @@ class template FaT {
                 let mt = max(m_old, mloc + FA_MAX_BIAS)
                 var lloc = 0.0
                 for [unroll] (c2 in range(4)) {
-                    let idx = softmax_row * 64u + key_col0 + uint(c2) * 2u
-                    let e0 = exp(fs[idx] - mt)
-                    let e1 = exp(fs[idx + 1u] - mt)
-                    fp[idx / 2u] = packHalf2x16(float2(e0, e1))
+                    let idx = softmax_row * (64u + FPAD) + key_col0 + uint(c2) * 2u
+                    var e0 = exp(fs[idx] - mt)
+                    var e1 = exp(fs[idx + 1u] - mt)
+                    static_if (QSA) {   // a step whose every key the mask drops leaves the running max at its floor, where a dropped score would read as the max
+                        e0 = fs[idx] <= -1.0e38 ? 0.0 : e0
+                        e1 = fs[idx + 1u] <= -1.0e38 ? 0.0 : e1
+                    }
+                    fp[softmax_row * (32u + FPAD) + (key_col0 + uint(c2) * 2u) / 2u] = packHalf2x16(float2(e0, e1))
                     lloc += e0 + e1
                 }
                 lloc += subgroupShuffleXor(lloc, 1u)
@@ -4394,7 +4742,7 @@ class template FaT {
                         while (hk < 64u) {
                             if (j + hk < kvlen) {
                                 var pf : coopmatA_f16_16x16
-                                coopmatLoad(pf, fp, int(hk / 2u), 32, 0)
+                                coopmatLoad(pf, fp, int(hk / 2u), int(32u + FPAD), 0)
                                 for [unroll_full] (f in range(int(HS / 128u))) {
                                     var vb : coopmatB_f16_16x16
                                     coopmatLoad(vb, vh, vb0 + kv_ring_row(j + hk, pa.ring) * pa.kvd + kvh * HS + half0 + hcol0 + uint(f) * 16u, int(pa.kvd), 0)
@@ -4425,7 +4773,7 @@ class template FaT {
                     while (kc < 64u) {
                         if (j + kc < kvlen) {
                             var pf : coopmatA_f16_16x16
-                            coopmatLoad(pf, fp, int(kc / 2u), 32, 0)
+                            coopmatLoad(pf, fp, int(kc / 2u), int(32u + FPAD), 0)
                             for [unroll_full] (f in range(int(HS / 64u))) {
                                 var vb : coopmatB_f16_16x16
                                 coopmatLoad(vb, vh, vb0 + kv_ring_row(j + kc, pa.ring) * pa.kvd + kvh * HS + sg_col0 + uint(f) * 16u, int(pa.kvd), 0)
@@ -4437,11 +4785,11 @@ class template FaT {
                     for [unroll_full] (f2 in range(int(HS / 64u))) {
                         var a16 : coopmatAcc_f16_16x16   //! the step's sum rounded once for the f16 stash
                         coopmatConvert(a16, acc[f2])
-                        coopmatStore(a16, fpv, int((sg_col0 + uint(f2) * 16u) / 2u), int(hw), 0)
+                        coopmatStore(a16, fpv, int((sg_col0 + uint(f2) * 16u) / 2u), int(hw + FPAD), 0)
                     }
                     barrier()
                     for [unroll] (z2 in range(int(HS / 16u))) {
-                        let pair = unpackHalf2x16(fpv[softmax_row * hw + (o_dim0 + uint(z2) * 2u) / 2u])
+                        let pair = unpackHalf2x16(fpv[softmax_row * (hw + FPAD) + (o_dim0 + uint(z2) * 2u) / 2u])
                         o[z2 * 2] = o[z2 * 2] * alpha + pair.x
                         o[z2 * 2 + 1] = o[z2 * 2 + 1] * alpha + pair.y
                     }
@@ -4517,7 +4865,11 @@ class template FaT {
                 coopmatFill(mrow, sinks[pa.sinkoff + h])
                 coopmatFill(lrow, 1.0)
             } else {
-                coopmatFill(mrow, -1.7e38)
+                static_if (QSA) {
+                    coopmatFill(mrow, FA_QSA_M_SEED)
+                } else {
+                    coopmatFill(mrow, -1.7e38)
+                }
             }
             var o : OF
             var one : ONE
@@ -4533,6 +4885,15 @@ class template FaT {
                 s = coopmatMulAdd(qf, kt, s)
                 static_if (CAP) {
                     coopmatPerElement(s, s, @@facm2_softcap, pa.cap)
+                }
+                static_if (QSA) {
+                    var tlb : tensorLayout2DPad
+                    tensorLayoutCreate(tlb)
+                    tensorLayoutSetDimension(tlb, pa.rows, pa.qsa_mw)
+                    tensorLayoutSetStride(tlb, pa.qsa_mw, 1u)
+                    var bias : SACC
+                    coopmatLoadTensor(bias, qbias, 0u, tlb, q0, QROWS, j, BC)
+                    coopmatAdd(s, s, bias)
                 }
                 static_if (CAUSAL) {
                     if (j + BC > qbase + 1u || (pa.window != 0u && j + pa.window < qbase + QROWS)) {
@@ -4845,6 +5206,15 @@ struct BatchArgs {
     d : uint         //! output cols
     map_off : uint   //! the per-wg map's word offset in sched (region records sit at 0)
     ksplit : uint    //! cm2 split-k: 256-aligned k chunk per partial plane; 0 = no split
+    xs : uint        //! the KHR arm's f16 activation row stride (elements, a 16-multiple); 0 = n
+    tm : uint        //! the KHR arm's walk: 1 = token-tile major - every weight tile of one token tile, then the next token tile - so the token tile's activation rows stay in cache and the weight rows stream; 0 = weight-tile major, the weight tile in cache and the activation plane streaming. Which is faster is the shape's: a short K or a feed whose rows collide favours 1
+    yoff : uint      //! the KHR arm's rows start this many f32 elements into `y` (a 4-multiple): the f32 rows, or the `y16` half rows; under `gact` where the gate's half rows stand
+    gact : uint      //! the KHR arm's store: 0, or 1 + an `ACT_*` code - the rows land as the half floats of act(gate) x row, the gate's half row read at `yoff` (the routed up piece; d an 8-multiple, no split)
+    y16 : uint       //! the KHR arm's store: 1 = the rows land as half floats, 8 a 16-byte word of `y16w` (d an 8-multiple, no split)
+    hs : uint        //! the `UPMIX` stamp's: the row stride of the half-float copy of its rows in `xh` (elements, an 8-multiple); 0 = no copy
+    hs2 : uint       //! ... and of a second copy in `xh2`
+    us : uint        //! the `UPMIX` stamp's: the normed streams' row stride in `xn4` (elements, an 8-multiple)
+    xmap : uint      //! the KHR arm's row map: the 4-byte word of the activation plane where it starts - tile row r reads the plane's row map[r] (a routed block's bucket rows over the window's token rows); 0 = row r itself
 }
 
 struct SkRedArgs {
@@ -5532,6 +5902,12 @@ class template KqCm2BatchT : MoeCmBase {
     @ssbo @binding = 3 @role = "alias" xf16w4 : array<uint4>    //! the same plane as 16-byte words: the KHR arm's activation stage
     @ssbo @binding = 0 @role = "alias" @template_gate = KHR @readonly wq4 : array<uint4>
     @ssbo @binding = 0 @role = "alias" @template_gate = KHR @readonly wqw : array<uint>
+    @template_constant UPMIX : bool = false               //!< the KHR arm as the streams mixer's up GEMM with the mixer's sum for its store: d = 4 x dim, a workgroup 32 columns of all four streams, `y` the block input rows [rows x dim]
+    @ssbo @binding = 6 @role = "read" @template_gate = UPMIX xn4 : array<uint4>     //! ... the normed streams' half floats as 16-byte words, a row at stride `pa.us`
+    @ssbo @binding = 7 @role = "write" @template_gate = UPMIX xh : array<uint4>     //! ... the block input rows again as half floats, clamped to the half range, a row at stride `pa.hs`: the plane the site's GEMMs feed on
+    @ssbo @binding = 8 @role = "write" @template_gate = UPMIX xh2 : array<uint4>    //! ... and a second such plane at `pa.hs2`
+    @ssbo @binding = 5 @role = "alias" @template_gate = KHR y4 : array<float4>
+    @ssbo @binding = 5 @role = "alias" @template_gate = KHR y16w : array<uint4>     //! the output rows as half floats (`pa.y16`)
     @workgroup wg_blk0 : uint                             //! the region's block base, staged for the decode
     @workgroup wg_m0 : uint                               //! the tile's first weight row: the scale caches index a row by its offset from it (a partial last tile starts off the 128 grid)
     @template_constant BN : uint = 256u                   //! the token column
@@ -5544,6 +5920,7 @@ class template KqCm2BatchT : MoeCmBase {
     @template_constant IQLUT : bool = false               //! stage the iq4nl codebook into workgroup memory
     @workgroup @template_gate = IQLUT iq4lut : float16[16]   //! kvalues_iq4nl as f16
     @template_constant IQODD : bool = false               //!< under IQLUT the staged codebook is iq3s4's odd values 2q - 15
+    @template_constant BLKREG : bool = false              //!< the KHR tile keeps the block's words in the lane's registers (`khr_blk_a`, `khr_blk_b`, `khr_stage16_r`)
     @template_constant MX4LUT : bool = false              //!< under IQLUT the staged codebook is the doubled e2m1 magnitudes (nv4)
     @template_constant UE4LUT : bool = false              //! stage the 128 UE4M3 codes at half under the plane's per-tensor scale (nv4)
     @workgroup @template_gate = UE4LUT ue4lut : float16[128]
@@ -5583,7 +5960,7 @@ class template KqCm2BatchT : MoeCmBase {
     }
 
     [spirv_inline, arch(at="../ARCHITECTURE_GPU_SHARED_GEMM.md#cm2-tile-body")]
-    def cm2_region(reg : uint4) {
+    def cm2_region(reg : uint4) {   // nolint:STYLE038 — one region's tiles: the fragment loads, the format hooks and the stores share the accumulators
         let wblk0 = reg.x
         let row0 = reg.y
         let cnt = reg.z
@@ -5600,8 +5977,16 @@ class template KqCm2BatchT : MoeCmBase {
             ybase = ks * (row0 + cnt) * pa.d
         }
         let k0 = (ks * pa.ksplit) & ~(BK * UNR - 1u)
-        let tok_tile = tix % ttiles
-        let w_tile = tix / ttiles
+        var tok_tile = tix % ttiles
+        var w_tile = tix / ttiles
+        static_if (KHR) {
+            if (pa.tm != 0u) {
+                let wtn = (pa.d + 127u) / 128u
+                tok_tile = tix / wtn
+                w_tile = tix % wtn
+            }
+            ybase += pa.yoff
+        }
         if (gl_LocalInvocationID.x == 0u) {
             wg_blk0 = wblk0
         }
@@ -5931,6 +6316,38 @@ class template KqCm2BatchT : MoeCmBase {
         }
     }
 
+    //! the weight row staged row `srow` of weight tile `w_tile` reads: the tile's own, or under `UPMIX` column
+    //! `w_tile * 32 + (srow >> 6) * 16 + (srow & 15)` of stream `(srow >> 4) & 3`, so a subgroup's four 16-row fragments are
+    //! the four streams' rows of the same 16 columns
+    [spirv_inline]
+    def khr_wrow(srow, w_tile : uint) : uint {
+        static_if (UPMIX) {
+            return ((srow >> 4u) & 3u) * (pa.d >> 2u) + w_tile * 32u + (srow >> 6u) * 16u + (srow & 15u)
+        } else {
+            return w_tile * 128u + srow
+        }
+    }
+
+    //! `BLKREG`: the words of block `blk` a lane keeps across the k walk - eight at most - and the 16-weight stage over them
+    [unused_argument(blk)]
+    def khr_blk_a(blk : uint) : uint4 => uint4(0u)
+
+    [unused_argument(blk)]
+    def khr_blk_b(blk : uint) : uint4 => uint4(0u)
+
+    //! the plane words the stage of block `blk` at element `e0` reads, asked for a step ahead
+    [unused_argument(blk, e0)]
+    def khr_raw(blk, e0 : uint) : uint4 => uint4(0u)
+
+    [unused_argument(blk, e0)]
+    def khr_raw2(blk, e0 : uint) : uint4 => uint4(0u)
+
+    //! which read `khr_raw2(blk, e0)` is: the tile keeps the words while the key stands, so a word that serves several steps is read once
+    def khr_raw2_key(blk, e0 : uint) : uint => blk * 256u + (e0 >> 4u)
+
+    [unused_argument(blk, e0, sbase, ra, rb, raw, raw2)]
+    def khr_stage16_r(blk, e0, sbase : uint; ra, rb, raw, raw2 : uint4) : void {}
+
     [arch(at="../ARCHITECTURE_GPU_SHARED_GEMM.md#khr-mm-kq-tile")]
     def khr_tile(wblk0, row0, cnt, k0, k1, ybase, tok_tile, w_tile : uint) {   // nolint:STYLE037,STYLE038 — the staged k loop and its fast/edge store are one register set, and a shader helper cannot take the accumulator array
         static_if (KHR) {   // the gated staging arrays exist on the KHR instantiations alone
@@ -5942,7 +6359,7 @@ class template KqCm2BatchT : MoeCmBase {
         let khalf = tid & 1u   // the low or the high 16 k of the step
         let skh = khalf * 16u
         let nbk = pa.n / BLKW
-        let wrow = m0 + srow
+        let wrow = khr_wrow(srow, w_tile)
         let trow = tok_tile * BN + srow
         let sbase = srow * KHR_STRIDE + khalf * KHR_KHALF_WORDS
         let wrow_in_d = wrow < pa.d
@@ -5950,32 +6367,134 @@ class template KqCm2BatchT : MoeCmBase {
         let wrow0 = (sg & 1u) * 64u
         let trow0 = (sg >> 1u) * 32u
         var acc : coopmatAcc_f32_16x16[8]   // [r * 2 + c]: weight fragment r against token fragment c; f32, since an f16 accumulator rounds toward zero on RDNA3's matrix cores
+        var xrow_id = t0 + srow
+        if (pa.xmap != 0u && trow_in_cnt) {
+            let mi = pa.xmap + xrow_id
+            xrow_id = xf16w4[mi >> 2u][int(mi & 3u)]
+        }
         let rot = khr_rot(k0, k1, w_tile, wblk0, nbk)
-        var k = k0
-        while (k < k1) {
-            let kk = khr_walk(k, k0, k1, rot) + skh
-            if (wrow_in_d && kk < k1) {
-                let bcol = kk / BLKW
-                khr_stage16(wblk0 + wrow * nbk + bcol, kk - bcol * BLKW, sbase)
-            } else {
-                for (j in range(int(KHR_KHALF_WORDS))) {
-                    khr_ao[sbase + uint(j)] = 0u
+        // the lane's store order in a four-word group: at KHR_STRIDE rows s, s + 8 and the other half's s + 6, s + 14 share a bank group, so each takes its own order
+        let brot = 2u * khalf + ((srow >> 3u) & 1u)
+        let bo0 = brot
+        let bo1 = (brot + 1u) & 3u
+        let bo2 = (brot + 2u) & 3u
+        let bo3 = (brot + 3u) & 3u
+        var bk_held = 0xFFFFFFFFu
+        var bk_a = uint4(0u)
+        var bk_b = uint4(0u)
+        let xstride = pa.xs != 0u ? pa.xs : pa.n
+        // `BLKREG`: the next step's k, plane words and 16 activation halves, read a step ahead so they fly under the products
+        var pf_kk = khr_walk(k0, k0, k1, rot) + skh
+        var pf_w = uint4(0u)
+        var pf_w2 = uint4(0u)
+        var pf_w2_key = 0xFFFFFFFFu
+        var pf_x0 = uint4(0u)
+        var pf_x1 = uint4(0u)
+        static_if (BLKREG) {
+            if (wrow_in_d && pf_kk < k1) {
+                let fb = pf_kk / BLKW
+                let fblk = wblk0 + wrow * nbk + fb
+                pf_w = khr_raw(fblk, pf_kk - fb * BLKW)
+                let fk2 = khr_raw2_key(fblk, pf_kk - fb * BLKW)
+                if (fk2 != pf_w2_key) {
+                    pf_w2_key = fk2
+                    pf_w2 = khr_raw2(fblk, pf_kk - fb * BLKW)
+                }
+                if (fblk != bk_held) {
+                    bk_held = fblk
+                    bk_a = khr_blk_a(fblk)
+                    bk_b = khr_blk_b(fblk)
                 }
             }
-            if (trow_in_cnt && kk < k1) {
-                let q = ((t0 + srow) * pa.n + kk) >> 3u   // the 16 halves as two 16-byte words
-                for (h in range(2)) {
-                    let w4 = xf16w4[q + uint(h)]
-                    for (c in range(4)) {
-                        khr_b[sbase + uint(h) * 4u + uint(c)] = w4[c]
+            if (trow_in_cnt && pf_kk < k1) {
+                let fq = (xrow_id * xstride + pf_kk) >> 3u
+                pf_x0 = xf16w4[fq]
+                pf_x1 = xf16w4[fq + 1u]
+            }
+        }
+        var k = k0
+        while (k < k1) {
+            static_if (BLKREG) {
+                let kk = pf_kk
+                if (wrow_in_d && kk < k1) {
+                    let bcol = kk / BLKW
+                    let sblk = wblk0 + wrow * nbk + bcol
+                    khr_stage16_r(sblk, kk - bcol * BLKW, sbase, bk_a, bk_b, pf_w, pf_w2)
+                } else {
+                    for (j in range(int(KHR_KHALF_WORDS))) {
+                        khr_ao[sbase + uint(j)] = 0u
+                    }
+                }
+                if (trow_in_cnt && kk < k1) {
+                    for [unroll_full] (h in range(2)) {
+                        let w4 = h == 0 ? pf_x0 : pf_x1
+                        let r1 = (brot & 1u) != 0u ? w4.yzwx : w4
+                        let r2 = (brot & 2u) != 0u ? r1.zwxy : r1
+                        let hb = sbase + uint(h) * 4u
+                        khr_b[hb + bo0] = r2.x
+                        khr_b[hb + bo1] = r2.y
+                        khr_b[hb + bo2] = r2.z
+                        khr_b[hb + bo3] = r2.w
+                    }
+                } else {
+                    for (j in range(int(KHR_KHALF_WORDS))) {
+                        khr_b[sbase + uint(j)] = 0u
                     }
                 }
             } else {
-                for (j in range(int(KHR_KHALF_WORDS))) {
-                    khr_b[sbase + uint(j)] = 0u
+                let kk = khr_walk(k, k0, k1, rot) + skh
+                if (wrow_in_d && kk < k1) {
+                    let bcol = kk / BLKW
+                    khr_stage16(wblk0 + wrow * nbk + bcol, kk - bcol * BLKW, sbase)
+                } else {
+                    for (j in range(int(KHR_KHALF_WORDS))) {
+                        khr_ao[sbase + uint(j)] = 0u
+                    }
+                }
+                if (trow_in_cnt && kk < k1) {
+                    let q = (xrow_id * xstride + kk) >> 3u   // the 16 halves as two 16-byte words
+                    for (h in range(2)) {
+                        let w4 = xf16w4[q + uint(h)]
+                        let r1 = (brot & 1u) != 0u ? w4.yzwx : w4
+                        let r2 = (brot & 2u) != 0u ? r1.zwxy : r1
+                        let hb = sbase + uint(h) * 4u
+                        khr_b[hb + bo0] = r2.x
+                        khr_b[hb + bo1] = r2.y
+                        khr_b[hb + bo2] = r2.z
+                        khr_b[hb + bo3] = r2.w
+                    }
+                } else {
+                    for (j in range(int(KHR_KHALF_WORDS))) {
+                        khr_b[sbase + uint(j)] = 0u
+                    }
                 }
             }
             barrier()
+            static_if (BLKREG) {   // the coming step's reads go out here: the compiler drains every read at a barrier
+                if (k + 32u < k1) {
+                    pf_kk = khr_walk(k + 32u, k0, k1, rot) + skh
+                    if (wrow_in_d && pf_kk < k1) {
+                        let fb = pf_kk / BLKW
+                        let fblk = wblk0 + wrow * nbk + fb
+                        pf_w = khr_raw(fblk, pf_kk - fb * BLKW)
+                        let fk2 = khr_raw2_key(fblk, pf_kk - fb * BLKW)
+                        if (fk2 != pf_w2_key) {
+                            pf_w2_key = fk2
+                            pf_w2 = khr_raw2(fblk, pf_kk - fb * BLKW)
+                        }
+                        if (fblk != bk_held) {
+                            bk_held = fblk
+                            bk_a = khr_blk_a(fblk)
+                            bk_b = khr_blk_b(fblk)
+                        }
+                    }
+                    if (trow_in_cnt && pf_kk < k1) {
+                        let fq = (xrow_id * xstride + pf_kk) >> 3u
+                        pf_x0 = xf16w4[fq]
+                        pf_x1 = xf16w4[fq + 1u]
+                    }
+                }
+            }
             static_if (KROT == 0u) {
                 for [unroll_full] (ks in range(2)) {
                     let ko = uint(ks) * 8u
@@ -6012,6 +6531,100 @@ class template KqCm2BatchT : MoeCmBase {
             barrier()
             k += 32u
         }
+        static_if (UPMIX) {
+            // a fragment lands token-major in the subgroup's 256 words; lane `l` holds token `l >> 1`'s columns `(l & 1) * 8 ..`, the same cells in every stream's
+            let lane = gl_SubgroupInvocationID
+            let ob = sg * 256u
+            let dim = pa.d >> 2u
+            let col0 = w_tile * 32u + (wrow0 >> 2u) + (lane & 1u) * 8u
+            let gb = ob + lane * 8u
+            for [unroll_full] (c in range(2)) {
+                let tc = tok_tile * BN + trow0 + uint(c) * 16u + (lane >> 1u)
+                let live = tc < cnt
+                var m0v = float4(0.0)
+                var m1v = float4(0.0)
+                for [unroll_full] (r in range(4)) {
+                    coopmatStore(acc[r * 2 + c], khr_ao, int(ob), 16, 1)
+                    let g0 = float4(uint_bits_to_float(khr_ao[gb]), uint_bits_to_float(khr_ao[gb + 1u]),
+                        uint_bits_to_float(khr_ao[gb + 2u]), uint_bits_to_float(khr_ao[gb + 3u]))
+                    let g1 = float4(uint_bits_to_float(khr_ao[gb + 4u]), uint_bits_to_float(khr_ao[gb + 5u]),
+                        uint_bits_to_float(khr_ao[gb + 6u]), uint_bits_to_float(khr_ao[gb + 7u]))
+                    let xw = xn4[live ? ((row0 + tc) * pa.us + uint(r) * dim + col0) >> 3u : 0u]
+                    let xa = unpackHalf2x16(xw.x)
+                    let xb = unpackHalf2x16(xw.y)
+                    let xc = unpackHalf2x16(xw.z)
+                    let xd = unpackHalf2x16(xw.w)
+                    m0v += float4(xa.x, xa.y, xb.x, xb.y) * (float4(1.0) / (float4(1.0) + exp(-g0)))
+                    m1v += float4(xc.x, xc.y, xd.x, xd.y) * (float4(1.0) / (float4(1.0) + exp(-g1)))
+                }
+                if (live) {
+                    let s0 = m0v * 0.25
+                    let s1 = m1v * 0.25
+                    let yb4 = (ybase + (row0 + tc) * dim + col0) >> 2u
+                    y4[yb4] = s0
+                    y4[yb4 + 1u] = s1
+                    let c0 = clamp(s0, float4(-65504.0), float4(65504.0))
+                    let c1 = clamp(s1, float4(-65504.0), float4(65504.0))
+                    let hw = uint4(half2_rtn(c0.xy), half2_rtn(c0.zw), half2_rtn(c1.xy), half2_rtn(c1.zw))
+                    if (pa.hs != 0u) {
+                        xh[((row0 + tc) * pa.hs + col0) >> 3u] = hw
+                    }
+                    if (pa.hs2 != 0u) {
+                        xh2[((row0 + tc) * pa.hs2 + col0) >> 3u] = hw
+                    }
+                }
+            }
+        } else {
+        if (pa.gact != 0u) {
+            let lane = gl_SubgroupInvocationID
+            let ob = sg * 256u
+            let gb = ob + lane * 8u
+            let act = pa.gact - 1u
+            for [unroll_full] (r in range(4)) {
+                for [unroll_full] (c in range(2)) {
+                    coopmatStore(acc[r * 2 + c], khr_ao, int(ob), 16, 1)
+                    let tc = tok_tile * BN + trow0 + uint(c) * 16u + (lane >> 1u)
+                    let mr = m0 + wrow0 + uint(r) * 16u + (lane & 1u) * 8u
+                    if (tc < cnt && mr < pa.d) {
+                        let e = (row0 + tc) * pa.d + mr
+                        let gw = y16w[(ybase * 2u + e) >> 3u]
+                        let gh0 = unpackHalf2x16(gw.x)
+                        let gh1 = unpackHalf2x16(gw.y)
+                        let gh2 = unpackHalf2x16(gw.z)
+                        let gh3 = unpackHalf2x16(gw.w)
+                        let ga = float4(gh0.x, gh0.y, gh1.x, gh1.y)
+                        let gz = float4(gh2.x, gh2.y, gh3.x, gh3.y)
+                        let a0 = clamp(gk_act_mul(ga.x, uint_bits_to_float(khr_ao[gb]), act), -65504.0, 65504.0)
+                        let a1 = clamp(gk_act_mul(ga.y, uint_bits_to_float(khr_ao[gb + 1u]), act), -65504.0, 65504.0)
+                        let a2 = clamp(gk_act_mul(ga.z, uint_bits_to_float(khr_ao[gb + 2u]), act), -65504.0, 65504.0)
+                        let a3 = clamp(gk_act_mul(ga.w, uint_bits_to_float(khr_ao[gb + 3u]), act), -65504.0, 65504.0)
+                        let a4 = clamp(gk_act_mul(gz.x, uint_bits_to_float(khr_ao[gb + 4u]), act), -65504.0, 65504.0)
+                        let a5 = clamp(gk_act_mul(gz.y, uint_bits_to_float(khr_ao[gb + 5u]), act), -65504.0, 65504.0)
+                        let a6 = clamp(gk_act_mul(gz.z, uint_bits_to_float(khr_ao[gb + 6u]), act), -65504.0, 65504.0)
+                        let a7 = clamp(gk_act_mul(gz.w, uint_bits_to_float(khr_ao[gb + 7u]), act), -65504.0, 65504.0)
+                        y16w[e >> 3u] = uint4(half2_rtn(float2(a0, a1)), half2_rtn(float2(a2, a3)), half2_rtn(float2(a4, a5)), half2_rtn(float2(a6, a7)))
+                    }
+                }
+            }
+        } elif (pa.y16 != 0u) {
+            let lane = gl_SubgroupInvocationID
+            let ob = sg * 256u
+            let gb = ob + lane * 8u
+            for [unroll_full] (r in range(4)) {
+                for [unroll_full] (c in range(2)) {
+                    coopmatStore(acc[r * 2 + c], khr_ao, int(ob), 16, 1)
+                    let tc = tok_tile * BN + trow0 + uint(c) * 16u + (lane >> 1u)
+                    let mr = m0 + wrow0 + uint(r) * 16u + (lane & 1u) * 8u
+                    if (tc < cnt && mr < pa.d) {
+                        let g0 = float4(uint_bits_to_float(khr_ao[gb]), uint_bits_to_float(khr_ao[gb + 1u]),
+                            uint_bits_to_float(khr_ao[gb + 2u]), uint_bits_to_float(khr_ao[gb + 3u]))
+                        let g1 = float4(uint_bits_to_float(khr_ao[gb + 4u]), uint_bits_to_float(khr_ao[gb + 5u]),
+                            uint_bits_to_float(khr_ao[gb + 6u]), uint_bits_to_float(khr_ao[gb + 7u]))
+                        y16w[(ybase * 2u + (row0 + tc) * pa.d + mr) >> 3u] = uint4(half2_rtn(g0.xy), half2_rtn(g0.zw), half2_rtn(g1.xy), half2_rtn(g1.zw))
+                    }
+                }
+            }
+        } else {
         let tile_whole = m0 + 128u <= pa.d && tok_tile * BN + BN <= cnt
         if (tile_whole) {
             let yb = ybase + (t0 + trow0) * pa.d + m0 + wrow0
@@ -6046,6 +6659,8 @@ class template KqCm2BatchT : MoeCmBase {
             }
         }
         }
+        }
+        }
     }
 }
 
@@ -6061,10 +6676,28 @@ class template Q8Cm2T : KqCm2BatchT {
         return ws[wg_blk0 + bc.x * (pa.n >> 5u) + bc.y] * float16(float(int(q)))
     }
 
-    def override khr_stage16(blk, e0, sbase : uint) : void {
+    override BLKREG = true
+
+    def override khr_blk_a(blk : uint) : uint4 => uint4(packHalf2x16(float2(float(ws[blk]), 0.0)), 0u, 0u, 0u)
+
+    [unused_argument(blk, e0)]
+    def override khr_raw(blk, e0 : uint) : uint4 {
         static_if (KHR) {
-            let w4 = wq4[blk * 2u + (e0 >> 4u)]   // the block's low or high 16 weights, four words of int8
-            let d = float(ws[blk])
+            return wq4[blk * 2u + (e0 >> 4u)]
+        } else {
+            return uint4(0u)
+        }
+    }
+
+    def override khr_stage16(blk, e0, sbase : uint) : void {
+        khr_stage16_r(blk, e0, sbase, khr_blk_a(blk), khr_blk_b(blk), khr_raw(blk, e0), khr_raw2(blk, e0))
+    }
+
+    [unused_argument(blk, e0, rb, raw2)]
+    def override khr_stage16_r(blk, e0, sbase : uint; ra, rb, raw, raw2 : uint4) : void {
+        static_if (KHR) {
+            let w4 = raw   // the block's low or high 16 weights, four words of int8
+            let d = unpackHalf2x16(ra.x).x
             for [unroll_full] (c in range(4)) {
                 let q = float4(int4(unpack8(int(w4[c])))) * d
                 khr_put4(sbase + uint(c) * 2u, q)
@@ -6080,24 +6713,52 @@ class template K4Cm2T : KqCm2BatchT {
     override DECV4 = true
     override SCACHE = true
     override SCPAIR = true
+    override BLKREG = true
+
+    def override khr_blk_a(blk : uint) : uint4 {
+        static_if (IQLUT) {
+            return uint4(ws[blk * 2u], ws[blk * 2u + 1u], 0u, 0u)
+        } else {
+            return uint4(ws[blk * 5u], ws[blk * 5u + 1u], ws[blk * 5u + 2u], ws[blk * 5u + 3u])
+        }
+    }
+
+    def override khr_blk_b(blk : uint) : uint4 {
+        static_if (IQLUT) {
+            return uint4(0u)
+        } else {
+            return uint4(ws[blk * 5u + 4u], 0u, 0u, 0u)
+        }
+    }
 
     def override khr_stage16(blk, e0, sbase : uint) : void {
+        khr_stage16_r(blk, e0, sbase, khr_blk_a(blk), khr_blk_b(blk), khr_raw(blk, e0), khr_raw2(blk, e0))
+    }
+
+    [unused_argument(blk, e0)]
+    def override khr_raw(blk, e0 : uint) : uint4 {
+        static_if (KHR) {
+            return wq4[blk * 8u + (e0 >> 5u)]
+        } else {
+            return uint4(0u)
+        }
+    }
+
+    [unused_argument(blk, raw2)]
+    def override khr_stage16_r(blk, e0, sbase : uint; ra, rb, raw, raw2 : uint4) : void {
         static_if (KHR) {
             let g = e0 >> 5u
             let sh = ((e0 >> 4u) & 1u) * 4u   // the low or the high nibbles of sub-block g's 16 bytes
-            let w4 = wq4[blk * 8u + g]
+            let w4 = raw
             static_if (IQLUT) {
-                let srow = blk * 2u
-                let w0 = ws[srow]
-                let ds = unpackHalf2x16(w0).x * float(iq_sub_sc(w0, ws[srow + 1u], g))
+                let ds = unpackHalf2x16(ra.x).x * float(iq_sub_sc(ra.x, ra.y, g))
                 for [unroll_full] (c in range(4)) {
                     let w = w4[c] >> sh
                     khr_put4(sbase + uint(c) * 2u, float4(ds * float(iq4lut[int(w & 0xFu)]), ds * float(iq4lut[int((w >> 8u) & 0xFu)]),
                         ds * float(iq4lut[int((w >> 16u) & 0xFu)]), ds * float(iq4lut[int((w >> 24u) & 0xFu)])))
                 }
             } else {
-                let srow = blk * 5u
-                let sm = k4_scale_min(unpackHalf2x16(ws[srow]), ws[srow + 1u + (g >> 2u)], ws[srow + 3u + (g >> 2u)], g)
+                let sm = k4_scale_min(unpackHalf2x16(ra.x), g < 4u ? ra.y : ra.z, g < 4u ? ra.w : rb.x, g)
                 for [unroll_full] (c in range(4)) {
                     let w = w4[c] >> sh
                     khr_put4(sbase + uint(c) * 2u, float4(sm.x * float(w & 0xFu) - sm.y, sm.x * float((w >> 8u) & 0xFu) - sm.y,
@@ -6148,18 +6809,48 @@ class template K6Cm2T : KqCm2BatchT {
     override DECV4 = true
     override SCACHE = true
     override SCK6 = true
+    override BLKREG = true
+
+    def override khr_blk_a(blk : uint) : uint4 => uint4(ws[blk * 5u], ws[blk * 5u + 1u], ws[blk * 5u + 2u], ws[blk * 5u + 3u])
+
+    def override khr_blk_b(blk : uint) : uint4 => uint4(ws[blk * 5u + 4u], 0u, 0u, 0u)
+
+    [unused_argument(blk, e0)]
+    def override khr_raw(blk, e0 : uint) : uint4 {
+        static_if (KHR) {
+            return wq4[blk * 12u + (e0 >> 5u)]
+        } else {
+            return uint4(0u)
+        }
+    }
+
+    [unused_argument(blk, e0)]
+    def override khr_raw2(blk, e0 : uint) : uint4 {
+        static_if (KHR) {
+            return wq4[blk * 12u + 8u + (e0 >> 7u) * 2u + ((e0 >> 4u) & 1u)]
+        } else {
+            return uint4(0u)
+        }
+    }
+
+    def override khr_raw2_key(blk, e0 : uint) : uint => blk * 2u + (e0 >> 7u)
 
     def override khr_stage16(blk, e0, sbase : uint) : void {
+        khr_stage16_r(blk, e0, sbase, khr_blk_a(blk), khr_blk_b(blk), khr_raw(blk, e0), khr_raw2(blk, e0))
+    }
+
+    [unused_argument(blk)]
+    def override khr_stage16_r(blk, e0, sbase : uint; ra, rb, raw, raw2 : uint4) : void {
         static_if (KHR) {
             let bu = e0 >> 5u
             let hh = (e0 >> 4u) & 1u
-            let lw4 = wq4[blk * 12u + bu]                            // the low-nibble bytes bu * 16 + j
-            let hw4 = wq4[blk * 12u + 8u + (bu >> 2u) * 2u + hh]   // the high-2-bit bytes (bu >> 2) * 32 + hh * 16 + j
+            let lw4 = raw    // the low-nibble bytes bu * 16 + j
+            let hw4 = raw2   // the high-2-bit bytes (bu >> 2) * 32 + hh * 16 + j
             let ls = hh * 4u
             let hs = (bu & 3u) * 2u
-            let srow = blk * 5u
             let sidx = e0 >> 4u
-            let ds = unpackHalf2x16(ws[srow + 4u]).x * float(k6_sc(ws[srow + (sidx >> 2u)], sidx))
+            let sw = sidx < 8u ? (sidx < 4u ? ra.x : ra.y) : (sidx < 12u ? ra.z : ra.w)
+            let ds = unpackHalf2x16(rb.x).x * float(k6_sc(sw, sidx))
             for [unroll_full] (c in range(4)) {
                 let lw = lw4[c] >> ls
                 let hw = hw4[c] >> hs
@@ -6235,15 +6926,45 @@ class template K5Cm2T : KqCm2BatchT {
     override SCACHE = true
     override SCPAIR = true
 
+    override BLKREG = true
+
+    def override khr_blk_a(blk : uint) : uint4 => uint4(ws[blk * 5u], ws[blk * 5u + 1u], ws[blk * 5u + 2u], ws[blk * 5u + 3u])
+
+    def override khr_blk_b(blk : uint) : uint4 => uint4(ws[blk * 5u + 4u], 0u, 0u, 0u)
+
+    [unused_argument(blk, e0)]
+    def override khr_raw(blk, e0 : uint) : uint4 {
+        static_if (KHR) {
+            return wq4[blk * 10u + (e0 >> 5u)]
+        } else {
+            return uint4(0u)
+        }
+    }
+
+    [unused_argument(blk, e0)]
+    def override khr_raw2(blk, e0 : uint) : uint4 {
+        static_if (KHR) {
+            return wq4[blk * 10u + 8u + (e0 >> 7u)]
+        } else {
+            return uint4(0u)
+        }
+    }
+
+    def override khr_raw2_key(blk, e0 : uint) : uint => blk * 2u + (e0 >> 7u)
+
     def override khr_stage16(blk, e0, sbase : uint) : void {
+        khr_stage16_r(blk, e0, sbase, khr_blk_a(blk), khr_blk_b(blk), khr_raw(blk, e0), khr_raw2(blk, e0))
+    }
+
+    [unused_argument(blk)]
+    def override khr_stage16_r(blk, e0, sbase : uint; ra, rb, raw, raw2 : uint4) : void {
         static_if (KHR) {
             let g = e0 >> 5u
             let h = (e0 >> 4u) & 1u
             let sh = h * 4u
-            let w4 = wq4[blk * 10u + g]
-            let hw = wq4[blk * 10u + 8u + (g >> 2u)][int(g & 3u)] >> sh   // sub-block g's four 5th-bit bytes; byte c holds j = 4c .. 4c + 3 at bit (j & 3) + h * 4
-            let srow = blk * 5u
-            let sm = k4_scale_min(unpackHalf2x16(ws[srow]), ws[srow + 1u + (g >> 2u)], ws[srow + 3u + (g >> 2u)], g)
+            let w4 = raw
+            let hw = raw2[int(g & 3u)] >> sh   // sub-block g's four 5th-bit bytes; byte c holds j = 4c .. 4c + 3 at bit (j & 3) + h * 4
+            let sm = k4_scale_min(unpackHalf2x16(ra.x), g < 4u ? ra.y : ra.z, g < 4u ? ra.w : rb.x, g)
             for [unroll_full] (c in range(4)) {
                 let w = w4[c] >> sh
                 let hb = hw >> (uint(c) * 8u)
@@ -6440,12 +7161,29 @@ class template Q4032Cm2T : KqCm2BatchT {
     typedef ST = uint
     override BLKW = 32u
     override DECV4 = true
+    override BLKREG = true
+
+    def override khr_blk_a(blk : uint) : uint4 => uint4(ws[blk >> 1u], 0u, 0u, 0u)
+
+    [unused_argument(blk, e0)]
+    def override khr_raw(blk, e0 : uint) : uint4 {
+        static_if (KHR) {
+            return wq4[blk]
+        } else {
+            return uint4(0u)
+        }
+    }
 
     def override khr_stage16(blk, e0, sbase : uint) : void {
+        khr_stage16_r(blk, e0, sbase, khr_blk_a(blk), khr_blk_b(blk), khr_raw(blk, e0), khr_raw2(blk, e0))
+    }
+
+    [unused_argument(rb, raw2)]
+    def override khr_stage16_r(blk, e0, sbase : uint; ra, rb, raw, raw2 : uint4) : void {
         static_if (KHR) {   // the block's 16 nibble bytes as one word4: the low nibbles are elements 0..15, the high 16..31
             let sh = (e0 >> 4u) * 4u
-            let w4 = wq4[blk]
-            let d = q40_d_of(ws[blk >> 1u], blk)
+            let w4 = raw
+            let d = q40_d_of(ra.x, blk)
             for [unroll_full] (c in range(4)) {
                 let w = w4[c] >> sh
                 static_if (IQLUT) {
@@ -6531,10 +7269,28 @@ class template Q20Cm2T : LowbitCm2BaseT {
     typedef BLK = VkQ20Blk
     typedef FMT = KqTag_q20
 
-    def override khr_stage16(blk, e0, sbase : uint) : void {
+    override BLKREG = true
+
+    def override khr_blk_a(blk : uint) : uint4 => uint4(ws[blk32_sword(type<FMT>, blk)], 0u, 0u, 0u)
+
+    [unused_argument(blk, e0)]
+    def override khr_raw(blk, e0 : uint) : uint4 {
         static_if (KHR) {
-            let w = wqw[blk * KQ_Q20_QWORDS + (e0 >> 4u)]
-            let d = grp_d(blk)
+            return uint4(wqw[blk * KQ_Q20_QWORDS + (e0 >> 4u)], 0u, 0u, 0u)
+        } else {
+            return uint4(0u)
+        }
+    }
+
+    def override khr_stage16(blk, e0, sbase : uint) : void {
+        khr_stage16_r(blk, e0, sbase, khr_blk_a(blk), khr_blk_b(blk), khr_raw(blk, e0), khr_raw2(blk, e0))
+    }
+
+    [unused_argument(e0, rb, raw2)]
+    def override khr_stage16_r(blk, e0, sbase : uint; ra, rb, raw, raw2 : uint4) : void {
+        static_if (KHR) {
+            let w = raw.x
+            let d = blk32_scale(type<FMT>, ra.x, blk).x
             for [unroll_full] (c in range(4)) {
                 let q = float4(int4(unpack8(int(q20_signed_word(q20_byte_lanes(w >> (uint(c) * 8u))))))) * d
                 khr_put4(sbase + uint(c) * 2u, q)
@@ -6860,17 +7616,38 @@ class template Iq3sCm2T : KqCm2BatchT {
     typedef ST = uint
     override IQ3GRID = true
     override DECV4 = true
+    override BLKREG = true
+
+    def override khr_blk_a(blk : uint) : uint4 {
+        static_if (KHR) {
+            return uint4(ws[blk * 2u], ws[blk * 2u + 1u], wqw[blk * 26u + 16u], wqw[blk * 26u + 17u])
+        } else {
+            return uint4(ws[blk * 2u], ws[blk * 2u + 1u], 0u, 0u)
+        }
+    }
 
     def override khr_stage16(blk, e0, sbase : uint) : void {
+        khr_stage16_r(blk, e0, sbase, khr_blk_a(blk), khr_blk_b(blk), khr_raw(blk, e0), khr_raw2(blk, e0))
+    }
+
+    [unused_argument(blk, e0)]
+    def override khr_raw(blk, e0 : uint) : uint4 {
+        static_if (KHR) {
+            return uint4(wqw[blk * 26u + (e0 >> 5u) * 2u + ((e0 & 31u) >> 4u)], wqw[blk * 26u + 18u + (e0 >> 5u)], 0u, 0u)
+        } else {
+            return uint4(0u)
+        }
+    }
+
+    [unused_argument(blk, rb, raw2)]
+    def override khr_stage16_r(blk, e0, sbase : uint; ra, rb, raw, raw2 : uint4) : void {
         static_if (KHR) {
             let g = e0 >> 5u
             let r0 = e0 & 31u
-            let bw = blk * 26u
-            let qsw = wqw[bw + g * 2u + (r0 >> 4u)]                             // the four grid-index bytes g * 8 + (r >> 2)
-            let qh = (wqw[bw + 16u + (g >> 2u)] >> ((g & 3u) * 8u)) & 0xFFu   // the ninth-bit byte g
-            let sgw = wqw[bw + 18u + g] >> ((r0 >> 3u) * 8u)                   // the two sign bytes g * 4 + (r >> 3) in the low half
-            let srow = blk * 2u
-            let ds = unpackHalf2x16(ws[srow]).x * float(grid_sc(ws[srow + 1u], g))
+            let qsw = raw.x                                                    // the four grid-index bytes g * 8 + (r >> 2)
+            let qh = ((g < 4u ? ra.z : ra.w) >> ((g & 3u) * 8u)) & 0xFFu      // the ninth-bit byte g
+            let sgw = raw.y >> ((r0 >> 3u) * 8u)                               // the two sign bytes g * 4 + (r >> 3) in the low half
+            let ds = unpackHalf2x16(ra.x).x * float(grid_sc(ra.y, g))
             for [unroll_full] (i in range(4)) {
                 let wj = (r0 >> 2u) + uint(i)
                 let qb = (qsw >> (uint(i) * 8u)) & 0xFFu
@@ -6928,16 +7705,31 @@ class template Iq3xxsCm2T : KqCm2BatchT {
     typedef ST = uint
     override IQ3XGRID = true
     override DECV4 = true
+    override BLKREG = true
+
+    def override khr_blk_a(blk : uint) : uint4 => uint4(ws[blk * 2u], ws[blk * 2u + 1u], 0u, 0u)
 
     def override khr_stage16(blk, e0, sbase : uint) : void {
+        khr_stage16_r(blk, e0, sbase, khr_blk_a(blk), khr_blk_b(blk), khr_raw(blk, e0), khr_raw2(blk, e0))
+    }
+
+    [unused_argument(blk, e0)]
+    def override khr_raw(blk, e0 : uint) : uint4 {
+        static_if (KHR) {
+            return uint4(wqw[blk * 24u + (e0 >> 5u) * 2u + ((e0 & 31u) >> 4u)], wqw[blk * 24u + 16u + (e0 >> 5u)], 0u, 0u)
+        } else {
+            return uint4(0u)
+        }
+    }
+
+    [unused_argument(blk, rb, raw2)]
+    def override khr_stage16_r(blk, e0, sbase : uint; ra, rb, raw, raw2 : uint4) : void {
         static_if (KHR) {
             let g = e0 >> 5u
             let r0 = e0 & 31u
-            let bw = blk * 24u
-            let qsw = wqw[bw + g * 2u + (r0 >> 4u)]   // the four grid-index bytes g * 8 + (r >> 2)
-            let aux = wqw[bw + 16u + g]               // sub-block g's aux32: four 7-bit ksigns indices and the ls nibble
-            let srow = blk * 2u
-            let ds = unpackHalf2x16(ws[srow]).x * float(grid_sc(ws[srow + 1u], g))
+            let qsw = raw.x   // the four grid-index bytes g * 8 + (r >> 2)
+            let aux = raw.y   // sub-block g's aux32: four 7-bit ksigns indices and the ls nibble
+            let ds = unpackHalf2x16(ra.x).x * float(grid_sc(ra.y, g))
             for [unroll_full] (i in range(4)) {
                 let l = (r0 >> 3u) + (uint(i) >> 1u)
                 let sidx = (aux >> (7u * l)) & 127u
@@ -7056,19 +7848,43 @@ class template Iq2sCm2T : KqCm2BatchT {
     typedef ST = uint
     override IQ2SGRID = true
     override DECV4 = true
+    override BLKREG = true
+
+    def override khr_blk_a(blk : uint) : uint4 => uint4(ws[blk * 5u], ws[blk * 5u + 1u], ws[blk * 5u + 2u], ws[blk * 5u + 3u])
+
+    def override khr_blk_b(blk : uint) : uint4 {
+        static_if (KHR) {
+            return uint4(ws[blk * 5u + 4u], wqw[blk * 18u + 16u], wqw[blk * 18u + 17u], 0u)
+        } else {
+            return uint4(ws[blk * 5u + 4u], 0u, 0u, 0u)
+        }
+    }
 
     def override khr_stage16(blk, e0, sbase : uint) : void {
+        khr_stage16_r(blk, e0, sbase, khr_blk_a(blk), khr_blk_b(blk), khr_raw(blk, e0), khr_raw2(blk, e0))
+    }
+
+    [unused_argument(blk, e0)]
+    def override khr_raw(blk, e0 : uint) : uint4 {
+        static_if (KHR) {
+            return uint4(wqw[blk * 18u + (e0 >> 5u)], wqw[blk * 18u + 8u + (e0 >> 5u)], 0u, 0u)
+        } else {
+            return uint4(0u)
+        }
+    }
+
+    [unused_argument(blk, raw2)]
+    def override khr_stage16_r(blk, e0, sbase : uint; ra, rb, raw, raw2 : uint4) : void {
         static_if (KHR) {
             let g = e0 >> 5u
             let r0 = e0 & 31u
             let l0 = r0 >> 3u
-            let bw = blk * 18u
-            let qsw = wqw[bw + g] >> (l0 * 8u)                                // the grid-index bytes g * 4 + l, this run's two in the low half
-            let sgw = wqw[bw + 8u + g] >> (l0 * 8u)                           // the sign bytes 32 + g * 4 + l
-            let qh = (wqw[bw + 16u + (g >> 2u)] >> ((g & 3u) * 8u)) & 0xFFu   // the qh byte g
-            let srow = blk * 5u
+            let qsw = raw.x >> (l0 * 8u)                                      // the grid-index bytes g * 4 + l, this run's two in the low half
+            let sgw = raw.y >> (l0 * 8u)                                      // the sign bytes 32 + g * 4 + l
+            let qh = ((g < 4u ? rb.y : rb.z) >> ((g & 3u) * 8u)) & 0xFFu      // the qh byte g
             let si = g * 2u + (r0 >> 4u)
-            let ds = unpackHalf2x16(ws[srow]).x * float((ws[srow + 1u + (si >> 2u)] >> ((si & 3u) * 8u)) & 0xFFu)
+            let sw = si < 8u ? (si < 4u ? ra.y : ra.z) : (si < 12u ? ra.w : rb.x)
+            let ds = unpackHalf2x16(ra.x).x * float((sw >> ((si & 3u) * 8u)) & 0xFFu)
             for [unroll_full] (i in range(4)) {
                 let li = uint(i) >> 1u
                 let l = l0 + li
@@ -7934,14 +8750,18 @@ struct DnScanArgs {
 [ |> template_struct_instance]
 class template DnScanT {
     @ssbo @binding = 0 @readonly conv : array<float>     //! the conv output rows (position-major: q | k | v)
+    @template_constant ROWS32 : bool = false             //!< the stamp of `dn_scan32_body`: the conv rows also read as 16-byte words
+    @ssbo @binding = 0 @role = "alias" @template_gate = ROWS32 @readonly conv4 : array<float4>
     @ssbo @binding = 1 state : array<float>              // the persistent per-head f32 state [nvh][ds][ds]
     @ssbo @binding = 2 @readonly smalls : array<float>   // raw beta/g rows, a/dt per head (push offsets)
     @ssbo @binding = 3 orows : array<float>              // the raw o rows at o_off
     @ssbo @binding = 4 @readonly caps : array<uint>      //! the window's capture records
     @ssbo @binding = 5 capst : array<float>              //! the checkpoint rows (`snap_dev`): a capture's state lands at its row's base plus the layer's
     @push_constant pa : DnScanArgs
-    @workgroup egs : float[int(DN_WINDOW)]   //! the head's decay per token, exp(a * softplus(g + dt)), staged once per workgroup
-    @workgroup bts : float[int(DN_WINDOW)]   //! the head's sigmoid(beta) per token, the same way
+    @workgroup @template_gate = "!ROWS32" egs : float[int(DN_WINDOW)]   //! the head's decay per token, exp(a * softplus(g + dt)), staged once per workgroup
+    @workgroup @template_gate = "!ROWS32" bts : float[int(DN_WINDOW)]   //! the head's sigmoid(beta) per token, the same way
+    @workgroup @template_gate = ROWS32 egp : float[int(DN_SCAN_PART)]   //! `dn_scan32_body`'s decays: the part of the window its walk stands in
+    @workgroup @template_gate = ROWS32 btp : float[int(DN_SCAN_PART)]   //! ... and its sigmoids
 
     def cluster_add(v : float; lanes_per_col : uint) : float {
         var r = v
@@ -7959,104 +8779,263 @@ class template DnScanT {
 
     [spirv_inline, arch(at="../ARCHITECTURE_GPU_SHARED_KERNELS.md#dn-discrete-kernels")]
     def dn_scan_body {   // nolint:STYLE037,STYLE038 — the per-token recurrence over 16 register rows of one column
-        let ds = pa.ds
-        let lanes_per_col = ds / 16u           // 16 state rows each; ds % 16 == 0 host-side
-        let cols_per_block = 32u / lanes_per_col   //! the 128-thread workgroup's four 32-lane blocks, by the invocation id: a cluster's shuffles (masks under 8) stay inside a block on any subgroup width
-        let cols_per_group = 4u * cols_per_block
-        let cgroups = (ds + cols_per_group - 1u) / cols_per_group
-        let h = gl_WorkGroupID.x / cgroups
-        let sl = gl_LocalInvocationID.x & 31u
-        let lane = sl % lanes_per_col
-        let col = (gl_WorkGroupID.x % cgroups) * cols_per_group + (gl_LocalInvocationID.x >> 5u) * cols_per_block + sl / lanes_per_col
-        let live = col < ds                    // a whole cluster shares col, so its shuffles stay uniform
-        let kh = h % pa.nkh
-        let cbase = pa.row0 * pa.cd
-        let q_elem0 = cbase + kh * ds + lane
-        let k_elem0 = cbase + pa.kd + kh * ds + lane
-        let voff = cbase + 2u * pa.kd + h * ds + (live ? col : 0u)   // an idle lane reads column 0: past the last head its own column is past the plane
-        let aa = smalls[pa.a_off + h]
-        let dtb = smalls[pa.dt_off + h]
-        var ti = gl_LocalInvocationID.x
-        while (ti < pa.npos) {
-            let graw = smalls[pa.g_off + (pa.row0 + ti) * pa.nvh + h] + dtb
-            egs[ti] = dn_decay(aa, graw)
-            bts[ti] = sigmoid_f32(smalls[pa.beta_off + (pa.row0 + ti) * pa.nvh + h])
-            ti += 128u
+        static_if (!ROWS32) {
+            let ds = pa.ds
+            let lanes_per_col = ds / 16u           // 16 state rows each; ds % 16 == 0 host-side
+            let cols_per_block = 32u / lanes_per_col   // the 128-thread workgroup's four 32-lane blocks, by the invocation id: a cluster's shuffles (masks under 8) stay inside a block on any subgroup width
+            let cols_per_group = 4u * cols_per_block
+            let cgroups = (ds + cols_per_group - 1u) / cols_per_group
+            let h = gl_WorkGroupID.x / cgroups
+            let sl = gl_LocalInvocationID.x & 31u
+            let lane = sl % lanes_per_col
+            let col = (gl_WorkGroupID.x % cgroups) * cols_per_group + (gl_LocalInvocationID.x >> 5u) * cols_per_block + sl / lanes_per_col
+            let live = col < ds                    // a whole cluster shares col, so its shuffles stay uniform
+            let kh = h % pa.nkh
+            let cbase = pa.row0 * pa.cd
+            let q_elem0 = cbase + kh * ds + lane
+            let k_elem0 = cbase + pa.kd + kh * ds + lane
+            let voff = cbase + 2u * pa.kd + h * ds + (live ? col : 0u)   // an idle lane reads column 0: past the last head its own column is past the plane
+            let aa = smalls[pa.a_off + h]
+            let dtb = smalls[pa.dt_off + h]
+            var ti = gl_LocalInvocationID.x
+            while (ti < pa.npos) {
+                let graw = smalls[pa.g_off + (pa.row0 + ti) * pa.nvh + h] + dtb
+                egs[ti] = dn_decay(aa, graw)
+                bts[ti] = sigmoid_f32(smalls[pa.beta_off + (pa.row0 + ti) * pa.nvh + h])
+                ti += 128u
+            }
+            barrier()
+            let sb = pa.region_state_base + h * ds * ds + (live ? col : 0u) + lane * ds
+            let row_stride = lanes_per_col * ds
+            var s : float[16]
+            for [unroll_full] (i in range(16)) {
+                s[i] = state[sb + uint(i) * row_stride]
+            }
+            var k_next, q_next : float[16]
+            var v_next = conv[voff]
+            for [unroll_full] (i in range(16)) {
+                k_next[i] = conv[k_elem0 + uint(i) * lanes_per_col]
+            }
+            for [unroll_full] (i in range(16)) {
+                q_next[i] = conv[q_elem0 + uint(i) * lanes_per_col]
+            }
+            var t = 0u
+            while (t < pa.npos) {
+                let eg = egs[t]
+                let bt = bts[t]
+                let v = v_next
+                var k, q : float[16]
+                for [unroll_full] (i in range(16)) {
+                    k[i] = k_next[i]
+                }
+                for [unroll_full] (i in range(16)) {
+                    q[i] = q_next[i]
+                }
+                let crow_next = min(t + 1u, pa.npos - 1u) * pa.cd
+                v_next = conv[crow_next + voff]
+                let kbn = crow_next + k_elem0
+                for [unroll_full] (i in range(16)) {
+                    k_next[i] = conv[kbn + uint(i) * lanes_per_col]
+                }
+                let qbn = crow_next + q_elem0
+                for [unroll_full] (i in range(16)) {
+                    q_next[i] = conv[qbn + uint(i) * lanes_per_col]
+                }
+                var kv = k[0] * s[0]
+                for [unroll_full] (i in range(1, 16)) {
+                    kv += k[i] * s[i]
+                }
+                kv = cluster_add(kv, lanes_per_col)
+                let delta = bt * (v - eg * kv)
+                for [unroll_full] (i in range(16)) {
+                    s[i] = s[i] * eg + k[i] * delta
+                }
+                var o = q[0] * s[0]
+                for [unroll_full] (i in range(1, 16)) {
+                    o += q[i] * s[i]
+                }
+                o = cluster_add(o, lanes_per_col)
+                if (live && lane == 0u) {
+                    orows[pa.o_off + (pa.row0 + t) * pa.di + h * ds + col] = o
+                }
+                var ci = 0u
+                while (ci < pa.cap_n) {
+                    let rec = pa.cap_rec + ci * 2u
+                    if (caps[rec] == t + 1u && live) {
+                        let cb = caps[rec + 1u] + pa.cap_state_off + h * ds * ds + col + lane * ds
+                        for [unroll_full] (i in range(16)) {
+                            capst[cb + uint(i) * row_stride] = s[i]
+                        }
+                    }
+                    ci++
+                }
+                t++
+            }
+            if (live && pa.no_state == 0u) {
+                for [unroll_full] (i in range(16)) {
+                    state[sb + uint(i) * row_stride] = s[i]
+                }
+            }
         }
-        barrier()
-        let sb = pa.region_state_base + h * ds * ds + (live ? col : 0u) + lane * ds
-        let row_stride = lanes_per_col * ds
-        var s : float[16]
-        for [unroll_full] (i in range(16)) {
-            s[i] = state[sb + uint(i) * row_stride]
-        }
-        var k_next, q_next : float[16]
-        var v_next = conv[voff]
-        for [unroll_full] (i in range(16)) {
-            k_next[i] = conv[k_elem0 + uint(i) * lanes_per_col]
-        }
-        for [unroll_full] (i in range(16)) {
-            q_next[i] = conv[q_elem0 + uint(i) * lanes_per_col]
-        }
-        var t = 0u
-        while (t < pa.npos) {
-            let eg = egs[t]
-            let bt = bts[t]
-            let v = v_next
-            var k, q : float[16]
-            for [unroll_full] (i in range(16)) {
-                k[i] = k_next[i]
+    }
+
+    //! a column's dot summed over its four row-group lanes (`ROWS32`: a 128-wide state)
+    def cluster4(v : float) : float {
+        var r = v
+        r += subgroupShuffleXor(r, 2u)
+        r += subgroupShuffleXor(r, 1u)
+        return r
+    }
+
+    //! `dn_scan_body` with a lane holding 32 state rows of two neighbour columns (`ROWS32`, a 128-wide state): a token's k
+    //! and q rows are the lane's 32 contiguous floats, read as eight 16-byte words each. A dot runs as four partial sums a
+    //! column, the two columns' interleaved, so no multiply-add reads the one before it - explicit `mad`s in a `precise`
+    //! stamp, since a device compiler folds an unmarked tree of sums back into one chain. The decay is deferred: the
+    //! registers hold the state over the running factor `gacc`, so a token's update is one multiply-add an element, and the
+    //! factor folds back into the registers every `DN_FOLD` tokens. A token's decay is staged no smaller than `DN_EG_MIN`,
+    //! under a float's own rounding beside the token's term, so the factor of a fold's tokens stays a float
+    [spirv_inline, arch(at="../ARCHITECTURE_GPU_SHARED_KERNELS.md#dn-discrete-kernels")]
+    def dn_scan32_body {   // nolint:STYLE037,STYLE038 - the per-token recurrence over 32 register rows of two columns
+        static_if (ROWS32) {
+            let ds = pa.ds
+            let lanes_per_pair = 4u
+            let pairs_per_block = 32u / lanes_per_pair
+            let cols_wg = 8u * pairs_per_block
+            let cgroups = (ds + cols_wg - 1u) / cols_wg
+            let h = gl_WorkGroupID.x / cgroups
+            let sl = gl_LocalInvocationID.x & 31u
+            let grp = sl % lanes_per_pair
+            let col = (gl_WorkGroupID.x % cgroups) * cols_wg + (gl_LocalInvocationID.x >> 5u) * 2u * pairs_per_block + (sl / lanes_per_pair) * 2u
+            let live = col < ds                    // a pair's lanes share col, so their shuffles stay uniform
+            let kh = h % pa.nkh
+            let cbase = pa.row0 * pa.cd
+            let q4 = (cbase + kh * ds + grp * 32u) / 4u
+            let k4 = (cbase + pa.kd + kh * ds + grp * 32u) / 4u
+            let cd4 = pa.cd / 4u
+            let voff = cbase + 2u * pa.kd + h * ds + (live ? col : 0u)
+            let aa = smalls[pa.a_off + h]
+            let dtb = smalls[pa.dt_off + h]
+            let sb = pa.region_state_base + h * ds * ds + grp * 32u * ds + (live ? col : 0u)
+            var s0, s1 : float[32]
+            for [unroll_full] (i in range(32)) {
+                s0[i] = state[sb + uint(i) * ds]
+                s1[i] = state[sb + uint(i) * ds + 1u]
             }
-            for [unroll_full] (i in range(16)) {
-                q[i] = q_next[i]
-            }
-            let crow_next = min(t + 1u, pa.npos - 1u) * pa.cd
-            v_next = conv[crow_next + voff]
-            let kbn = crow_next + k_elem0
-            for [unroll_full] (i in range(16)) {
-                k_next[i] = conv[kbn + uint(i) * lanes_per_col]
-            }
-            let qbn = crow_next + q_elem0
-            for [unroll_full] (i in range(16)) {
-                q_next[i] = conv[qbn + uint(i) * lanes_per_col]
-            }
-            var kv = k[0] * s[0]
-            for [unroll_full] (i in range(1, 16)) {
-                kv += k[i] * s[i]
-            }
-            kv = cluster_add(kv, lanes_per_col)
-            let delta = bt * (v - eg * kv)
-            for [unroll_full] (i in range(16)) {
-                s[i] = s[i] * eg + k[i] * delta
-            }
-            var o = q[0] * s[0]
-            for [unroll_full] (i in range(1, 16)) {
-                o += q[i] * s[i]
-            }
-            o = cluster_add(o, lanes_per_col)
-            if (live && lane == 0u) {
-                orows[pa.o_off + (pa.row0 + t) * pa.di + h * ds + col] = o
-            }
-            var ci = 0u
-            while (ci < pa.cap_n) {
-                let rec = pa.cap_rec + ci * 2u
-                if (caps[rec] == t + 1u && live) {
-                    let cb = caps[rec + 1u] + pa.cap_state_off + h * ds * ds + col + lane * ds
-                    for [unroll_full] (i in range(16)) {
-                        capst[cb + uint(i) * row_stride] = s[i]
+            var gacc = 1.0
+            var t = 0u
+            while (t < pa.npos) {
+              if ((t & (DN_SCAN_PART - 1u)) == 0u) {   // the walk enters a part: every lane is past the one before, and this one's decays are staged
+                  barrier()
+                  let pend = min(t + DN_SCAN_PART, pa.npos)
+                  var ti = t + gl_LocalInvocationID.x
+                  while (ti < pend) {
+                      let graw = smalls[pa.g_off + (pa.row0 + ti) * pa.nvh + h] + dtb
+                      egp[ti - t] = dn_decay(aa, graw)
+                      btp[ti - t] = sigmoid_f32(smalls[pa.beta_off + (pa.row0 + ti) * pa.nvh + h])
+                      ti += 128u
+                  }
+                  barrier()
+                  ti = t + gl_LocalInvocationID.x
+                  while (ti < pend) {
+                      egp[ti - t] = max(egp[ti - t], DN_EG_MIN)
+                      ti += 128u
+                  }
+                  barrier()
+              }
+              let tend = min(t + DN_FOLD, pa.npos)
+              while (t < tend) {
+                let eg = egp[t & (DN_SCAN_PART - 1u)]
+                let bt = btp[t & (DN_SCAN_PART - 1u)]
+                let crow = t * pa.cd
+                let v0 = conv[crow + voff]
+                let v1 = conv[crow + voff + 1u]
+                var k, q : float[32]
+                for [unroll_full] (j in range(8)) {
+                    let kw = conv4[k4 + t * cd4 + uint(j)]
+                    k[j * 4] = kw.x
+                    k[j * 4 + 1] = kw.y
+                    k[j * 4 + 2] = kw.z
+                    k[j * 4 + 3] = kw.w
+                    let qw = conv4[q4 + t * cd4 + uint(j)]
+                    q[j * 4] = qw.x
+                    q[j * 4 + 1] = qw.y
+                    q[j * 4 + 2] = qw.z
+                    q[j * 4 + 3] = qw.w
+                }
+                var ka, kb : float[4]
+                for [unroll_full] (c in range(4)) {
+                    ka[c] = k[c] * s0[c]
+                    kb[c] = k[c] * s1[c]
+                }
+                for [unroll_full] (j in range(1, 8)) {
+                    for [unroll_full] (c in range(4)) {
+                        ka[c] = mad(k[j * 4 + c], s0[j * 4 + c], ka[c])
+                        kb[c] = mad(k[j * 4 + c], s1[j * 4 + c], kb[c])
                     }
                 }
-                ci++
+                let kv0 = gacc * cluster4((ka[0] + ka[1]) + (ka[2] + ka[3]))
+                let kv1 = gacc * cluster4((kb[0] + kb[1]) + (kb[2] + kb[3]))
+                let d0 = bt * (v0 - eg * kv0)
+                let d1 = bt * (v1 - eg * kv1)
+                gacc *= eg
+                let rg = 1.0 / gacc
+                let r0 = d0 * rg
+                let r1 = d1 * rg
+                for [unroll_full] (i in range(32)) {
+                    s0[i] = mad(k[i], r0, s0[i])
+                    s1[i] = mad(k[i], r1, s1[i])
+                }
+                var oa, ob : float[4]
+                for [unroll_full] (c in range(4)) {
+                    oa[c] = q[c] * s0[c]
+                    ob[c] = q[c] * s1[c]
+                }
+                for [unroll_full] (j in range(1, 8)) {
+                    for [unroll_full] (c in range(4)) {
+                        oa[c] = mad(q[j * 4 + c], s0[j * 4 + c], oa[c])
+                        ob[c] = mad(q[j * 4 + c], s1[j * 4 + c], ob[c])
+                    }
+                }
+                let o0 = gacc * cluster4((oa[0] + oa[1]) + (oa[2] + oa[3]))
+                let o1 = gacc * cluster4((ob[0] + ob[1]) + (ob[2] + ob[3]))
+                if (live && grp == 0u) {
+                    let obase = pa.o_off + (pa.row0 + t) * pa.di + h * ds + col
+                    orows[obase] = o0
+                    orows[obase + 1u] = o1
+                }
+                var ci = 0u
+                while (ci < pa.cap_n) {
+                    let rec = pa.cap_rec + ci * 2u
+                    if (caps[rec] == t + 1u && live) {
+                        let cb = caps[rec + 1u] + pa.cap_state_off + h * ds * ds + grp * 32u * ds + col
+                        for [unroll_full] (i in range(32)) {
+                            capst[cb + uint(i) * ds] = s0[i] * gacc
+                            capst[cb + uint(i) * ds + 1u] = s1[i] * gacc
+                        }
+                    }
+                    ci++
+                }
+                t++
+              }
+              for [unroll_full] (i in range(32)) {
+                  s0[i] *= gacc
+                  s1[i] *= gacc
+              }
+              gacc = 1.0
             }
-            t++
-        }
-        if (live && pa.no_state == 0u) {
-            for [unroll_full] (i in range(16)) {
-                state[sb + uint(i) * row_stride] = s[i]
+            if (live && pa.no_state == 0u) {
+                for [unroll_full] (i in range(32)) {
+                    state[sb + uint(i) * ds] = s0[i]
+                    state[sb + uint(i) * ds + 1u] = s1[i]
+                }
             }
         }
     }
 }
+
+let DN_SCAN_PART = 1_024u   //! the tokens `dn_scan32_body` stages decays for at once: a power of two and a multiple of DN_FOLD; workgroup memory is what bounds the workgroups in flight
+let DN_FOLD = 4u           //! the 32-row scan's deferred decay folds back into the state registers every this many tokens
+let DN_EG_MIN = 3.0e-8     //! ... and a token's decay is no smaller than this there: four of them are 8e-31, inside a float
 
 let DN_CHUNK_C = 16u    //! the chunked scan's tokens a chunk: one 16 x 16 fragment's rows
 
@@ -8116,6 +9095,812 @@ class template TowerSpecDftT {
             }
             let p = re * re + im * im
             pw[gid] = pa.mag != TOWER_SPEC_POWER ? sqrt(p) : p
+        }
+    }
+}
+
+//! `GkHcNorm` for a window's whole mixer read, one workgroup a stream row: the normed stream lands as half floats at the row
+//! stride `xs`, and with it the stream's share of each scatter logit - its dot with the site's scatter rows - so no later
+//! pass reads the normed rows for them. A logit past `hc` reads logit 0's rows and lands a share nobody sums
+[ |> template_struct_instance]
+class template HcNormFuseT : GkWgReduce {
+    @ssbo @binding = 0 @role = "read" res : array<float>       //! the wide rows [rows x hc x dim]
+    @ssbo @binding = 1 @role = "weight" wn : array<float>
+    @ssbo @binding = 2 @role = "weight" winj : array<float>    //! the scatter rows of every site
+    @ssbo @binding = 3 @role = "write" xf : array<float16>     //! the normed streams, a row of hc x dim at stride `xs`
+    @ssbo @binding = 4 @role = "write" injp : array<float>     //! the streams' shares [rows x hc x 4]
+    @kargs pa : GkHcFuseArgs
+    @template_constant TG : uint = 256u   //!< the workgroup's lanes, the row loops' stride
+    @template_constant REG : bool = false   //!< the stamp of `hc_norm_fuse_reg_body`: the planes also read and written as words
+    @ssbo @binding = 0 @role = "alias" @template_gate = REG res4 : array<float4>
+    @ssbo @binding = 1 @role = "alias" @template_gate = REG wn4 : array<float4>
+    @ssbo @binding = 2 @role = "alias" @template_gate = REG winj4 : array<float4>
+    @ssbo @binding = 3 @role = "alias" @template_gate = REG xfw : array<uint>
+
+    //! the fused read: `hc_norm_fuse_loop_body`, or with the lane's share of the row in registers (`REG`; dim = 4 x TG x `HCN_W`, every offset a
+    //! whole 16-byte word): the wide row is read once, an element costs a quarter of a load, the sums run as four
+    //! independent chains (explicit `mad`s over a word's components, in a `precise` stamp), and the four scatter shares
+    //! reduce under one barrier (`part`'s slot 0, sixteen subgroups a share)
+    def hc_norm_fuse_body {
+        static_if (REG) {
+            let g = gl_WorkGroupID.x
+            let row = g / pa.hc
+            let c = g - row * pa.hc
+            let hcd4 = (pa.hc * pa.dim) / 4u
+            let o1 = pa.hc > 1u ? hcd4 : 0u
+            let o2 = pa.hc > 2u ? 2u * hcd4 : 0u
+            let o3 = pa.hc > 3u ? 3u * hcd4 : 0u
+            let tid = gl_LocalInvocationID.x
+            let src4 = (g * pa.dim) / 4u + tid
+            var x : float4[HCN_W]
+            var acc = float4(0.0)
+            for [unroll_full] (j in range(HCN_W)) {
+                x[j] = res4[src4 + uint(j) * TG]
+                acc = mad(x[j], x[j], acc)
+            }
+            var inv = 0.0
+            wg_rms_inv_into((acc.x + acc.y) + (acc.z + acc.w), pa.dim, pa.eps, 1u, inv)
+            let wb4 = (pa.woff + c * pa.dim) / 4u + tid
+            let ib4 = (pa.ioff + c * pa.dim) / 4u + tid
+            let xfw0 = (row * pa.xs + c * pa.dim) / 2u + tid * 2u
+            var a0 = float4(0.0)
+            var a1 = float4(0.0)
+            var a2 = float4(0.0)
+            var a3 = float4(0.0)
+            for [unroll_full] (j in range(HCN_W)) {
+                let jo = uint(j) * TG
+                let v = (x[j] * inv) * wn4[wb4 + jo]
+                xfw[xfw0 + jo * 2u] = half2_rtn(v.xy)
+                xfw[xfw0 + jo * 2u + 1u] = half2_rtn(v.zw)
+                a0 = mad(v, winj4[ib4 + jo], a0)
+                a1 = mad(v, winj4[ib4 + jo + o1], a1)
+                a2 = mad(v, winj4[ib4 + jo + o2], a2)
+                a3 = mad(v, winj4[ib4 + jo + o3], a3)
+            }
+            let s0 = gk_subgroup_add((a0.x + a0.y) + (a0.z + a0.w))
+            let s1 = gk_subgroup_add((a1.x + a1.y) + (a1.z + a1.w))
+            let s2 = gk_subgroup_add((a2.x + a2.y) + (a2.z + a2.w))
+            let s3 = gk_subgroup_add((a3.x + a3.y) + (a3.z + a3.w))
+            if (gl_SubgroupInvocationID == 0u && gl_SubgroupID < 16u) {
+                part[gl_SubgroupID] = s0
+                part[16u + gl_SubgroupID] = s1
+                part[32u + gl_SubgroupID] = s2
+                part[48u + gl_SubgroupID] = s3
+            }
+            barrier()
+            if (tid == 0u) {
+                var t0 = 0.0
+                var t1 = 0.0
+                var t2 = 0.0
+                var t3 = 0.0
+                var sgi = 0u
+                while (sgi < gl_NumSubgroups) {
+                    t0 += part[sgi]
+                    t1 += part[16u + sgi]
+                    t2 += part[32u + sgi]
+                    t3 += part[48u + sgi]
+                    sgi++
+                }
+                injp[g * 4u] = t0
+                injp[g * 4u + 1u] = t1
+                injp[g * 4u + 2u] = t2
+                injp[g * 4u + 3u] = t3
+            }
+        } else {
+            hc_norm_fuse_loop_body()
+        }
+    }
+
+    def hc_norm_fuse_loop_body {
+        let g = gl_WorkGroupID.x
+        let row = g / pa.hc
+        let c = g - row * pa.hc
+        let src = g * pa.dim
+        let wb = pa.woff + c * pa.dim
+        let hcd = pa.hc * pa.dim
+        let o1 = pa.hc > 1u ? hcd : 0u
+        let o2 = pa.hc > 2u ? 2u * hcd : 0u
+        let o3 = pa.hc > 3u ? 3u * hcd : 0u
+        let tid = gl_LocalInvocationID.x
+        var ss = 0.0
+        var i = tid
+        while (i < pa.dim) {
+            let v = res[src + i]
+            ss += v * v
+            i += TG
+        }
+        var inv = 0.0
+        wg_rms_inv_into(ss, pa.dim, pa.eps, 0u, inv)
+        var a0 = 0.0
+        var a1 = 0.0
+        var a2 = 0.0
+        var a3 = 0.0
+        i = tid
+        while (i < pa.dim) {
+            let v = (res[src + i] * inv) * wn[wb + i]
+            xf[row * pa.xs + c * pa.dim + i] = float16(v)
+            let ib = pa.ioff + c * pa.dim + i
+            a0 = mad(v, winj[ib], a0)
+            a1 = mad(v, winj[ib + o1], a1)
+            a2 = mad(v, winj[ib + o2], a2)
+            a3 = mad(v, winj[ib + o3], a3)
+            i += TG
+        }
+        var t0 = 0.0
+        var t1 = 0.0
+        var t2 = 0.0
+        var t3 = 0.0
+        wg_sum_into(a0, 1u, t0)
+        wg_sum_into(a1, 0u, t1)
+        wg_sum_into(a2, 1u, t2)
+        wg_sum_into(a3, 0u, t3)
+        if (tid == 0u) {
+            injp[g * 4u] = t0
+            injp[g * 4u + 1u] = t1
+            injp[g * 4u + 2u] = t2
+            injp[g * 4u + 3u] = t3
+        }
+    }
+}
+
+//! `GkMoeCombine` over down rows stored as half floats (the KHR tile's `y16` store), one workgroup a position: a lane holds
+//! `MFOLD_W` words of the row - 8 elements each - and adds the position's k slot rows under their weights in slot order,
+//! each row read once as 16-byte words
+[ |> template_struct_instance]
+class template MoeFold16T {
+    @ssbo @binding = 0 @role = "write" acc_rows : array<float4>   //! [rows x n] the routed sums
+    @ssbo @binding = 1 @role = "read" slot_idx : array<uint>      //! row -> its k slot rows
+    @ssbo @binding = 2 @role = "read" slot_w : array<float>       //! ... and their routing weights
+    @ssbo @binding = 3 @role = "read" down16 : array<uint4>       //! the slots' down rows, half floats 8 a word
+    @kargs pa : GkMoeFold16Args
+    @template_constant TG : uint = 64u   //!< the workgroup's lanes
+
+    def moe_fold16_body {
+        let p = gl_WorkGroupID.x
+        let tid = gl_LocalInvocationID.x
+        var a : float4[10]
+        for [unroll_full] (u in range(10)) {
+            a[u] = float4(0.0)
+        }
+        var j = 0u
+        while (j < pa.k) {
+            let wj = float4(slot_w[p * pa.k + j])
+            let b8 = (slot_idx[p * pa.k + j] * pa.n) / 8u + tid
+            for [unroll_full] (u in range(MFOLD_W)) {
+                let w4 = down16[b8 + uint(u) * TG]
+                let h0 = unpackHalf2x16(w4.x)
+                let h1 = unpackHalf2x16(w4.y)
+                let h2 = unpackHalf2x16(w4.z)
+                let h3 = unpackHalf2x16(w4.w)
+                a[u * 2] = mad(float4(h0.x, h0.y, h1.x, h1.y), wj, a[u * 2])
+                a[u * 2 + 1] = mad(float4(h2.x, h2.y, h3.x, h3.y), wj, a[u * 2 + 1])
+            }
+            j++
+        }
+        let ob = (p * pa.n) / 4u + tid * 2u
+        for [unroll_full] (u in range(MFOLD_W)) {
+            acc_rows[ob + uint(u) * TG * 2u] = a[u * 2]
+            acc_rows[ob + uint(u) * TG * 2u + 1u] = a[u * 2 + 1]
+        }
+    }
+}
+
+//! a block's scatter into the streams (`GkHcCombine`) and the next mixer's fused read (`HcNormFuseT`'s register form) in
+//! one pass over the wide rows, one workgroup a stream row of dim = 4 x TG x `HCN_W`: a lane adds the block's output into its
+//! `HCN_W` words of the row, stores them, and norms the row from the registers - the residual read once for both
+[ |> template_struct_instance]
+class template HcScatNormT : GkWgReduce {
+    @ssbo @binding = 0 @role = "readwrite" res : array<float4>   //! the wide rows [rows x hc x dim]
+    @ssbo @binding = 1 @role = "weight" wn : array<float4>
+    @ssbo @binding = 2 @role = "weight" winj : array<float4>
+    @ssbo @binding = 3 @role = "write" xf : array<uint>          //! the normed streams' half pairs, a row of hc x dim at stride `xs`
+    @ssbo @binding = 4 @role = "write" injp : array<float>       //! the streams' shares of the next site's scatter logits
+    @ssbo @binding = 5 @role = "read" outr : array<float4>       //! the block output rows [rows x dim]
+    @ssbo @binding = 6 @role = "read" inj : array<float>         //! the scatter logits of the block's own site [rows x hc]
+    @ssbo @binding = 7 @role = "read" acc : array<float4>        //! the routed sums [rows x dim], read under `moe_on`
+    @ssbo @binding = 8 @role = "read" logits : array<float>      //! the router logits rows, read under `gated`
+    @kargs pa : GkHcScatNormArgs
+    @template_constant TG : uint = 128u   //!< the workgroup's lanes
+
+    def hc_scat_norm_body {   // nolint:STYLE038 — the scatter and the norm of one stream row share the workgroup's sums across a barrier
+        let g = gl_WorkGroupID.x
+        let row = g / pa.hc
+        let c = g - row * pa.hc
+        let hcd4 = (pa.hc * pa.dim) / 4u
+        let o1 = pa.hc > 1u ? hcd4 : 0u
+        let o2 = pa.hc > 2u ? 2u * hcd4 : 0u
+        let o3 = pa.hc > 3u ? 3u * hcd4 : 0u
+        let tid = gl_LocalInvocationID.x
+        let src4 = (g * pa.dim) / 4u + tid
+        let out4 = (row * pa.dim) / 4u + tid
+        let w = 2.0 / (1.0 + exp(-inj[row * pa.hc + c] / float(pa.hc)))
+        var out_row_w = w
+        var routed_w = 0.0
+        if (pa.moe_on != 0u) {
+            let gt = pa.gated != 0u ? sigmoid_f32(logits[row * pa.lstride + pa.lstride - 1u]) : 1.0
+            out_row_w = pa.sh_on != 0u ? gt * w : 0.0
+            routed_w = w
+        }
+        var x : float4[HCN_W]
+        var ss4 = float4(0.0)
+        for [unroll_full] (j in range(HCN_W)) {
+            let jo = uint(j) * TG
+            var a4 = float4(0.0)
+            var o4 = float4(0.0)
+            if (pa.moe_on != 0u) {
+                a4 = acc[out4 + jo]
+            }
+            if (pa.moe_on == 0u || pa.sh_on != 0u) {   // a routed block with no shared expert leaves `outr` unread, as the scatter does: stale rows there may hold anything
+                o4 = outr[out4 + jo]
+            }
+            x[j] = res[src4 + jo] + (o4 * out_row_w + a4 * routed_w)
+            res[src4 + jo] = x[j]
+            ss4 = mad(x[j], x[j], ss4)
+        }
+        var inv = 0.0
+        wg_rms_inv_into((ss4.x + ss4.y) + (ss4.z + ss4.w), pa.dim, pa.eps, 1u, inv)
+        let wb4 = (pa.woff + c * pa.dim) / 4u + tid
+        let ib4 = (pa.ioff + c * pa.dim) / 4u + tid
+        let xb = (row * pa.xs + c * pa.dim) / 2u + tid * 2u
+        var a0 = float4(0.0)
+        var a1 = float4(0.0)
+        var a2 = float4(0.0)
+        var a3 = float4(0.0)
+        for [unroll_full] (j in range(HCN_W)) {
+            let jo = uint(j) * TG
+            let v = (x[j] * inv) * wn[wb4 + jo]
+            xf[xb + jo * 2u] = half2_rtn(v.xy)
+            xf[xb + jo * 2u + 1u] = half2_rtn(v.zw)
+            a0 = mad(v, winj[ib4 + jo], a0)
+            a1 = mad(v, winj[ib4 + jo + o1], a1)
+            a2 = mad(v, winj[ib4 + jo + o2], a2)
+            a3 = mad(v, winj[ib4 + jo + o3], a3)
+        }
+        let s0 = gk_subgroup_add((a0.x + a0.y) + (a0.z + a0.w))
+        let s1 = gk_subgroup_add((a1.x + a1.y) + (a1.z + a1.w))
+        let s2 = gk_subgroup_add((a2.x + a2.y) + (a2.z + a2.w))
+        let s3 = gk_subgroup_add((a3.x + a3.y) + (a3.z + a3.w))
+        if (gl_SubgroupInvocationID == 0u && gl_SubgroupID < 16u) {
+            part[gl_SubgroupID] = s0
+            part[16u + gl_SubgroupID] = s1
+            part[32u + gl_SubgroupID] = s2
+            part[48u + gl_SubgroupID] = s3
+        }
+        barrier()
+        if (tid == 0u) {
+            var t0 = 0.0
+            var t1 = 0.0
+            var t2 = 0.0
+            var t3 = 0.0
+            var sgi = 0u
+            while (sgi < gl_NumSubgroups) {
+                t0 += part[sgi]
+                t1 += part[16u + sgi]
+                t2 += part[32u + sgi]
+                t3 += part[48u + sgi]
+                sgi++
+            }
+            injp[g * 4u] = t0
+            injp[g * 4u + 1u] = t1
+            injp[g * 4u + 2u] = t2
+            injp[g * 4u + 3u] = t3
+        }
+    }
+}
+
+//! a row's scatter logits out of its streams' shares (`HcNormFuseT`): logit j the sum over the streams, an element an invocation
+[ |> template_struct_instance]
+class template HcInjSumT {
+    @ssbo @binding = 0 @role = "read" injp : array<float>   //! the streams' shares [rows x hc x 4]
+    @ssbo @binding = 1 @role = "write" inj : array<float>   //! the scatter logits [rows x hc]
+    @kargs pa : GkHcMixArgs
+
+    def hc_inj_sum_body {
+        let e = gl_GlobalInvocationID.x
+        if (e < pa.rows * pa.hc) {
+            let r = e / pa.hc
+            let j = e - r * pa.hc
+            var acc = 0.0
+            var c = 0u
+            while (c < pa.hc) {
+                acc += injp[(r * pa.hc + c) * 4u + j]
+                c++
+            }
+            inj[e] = acc
+        }
+    }
+}
+
+//! `GkHcMix` off the half-float streams of `HcNormFuseT`, a row at the stride `xs`
+[ |> template_struct_instance]
+class template HcMixF16T {
+    @ssbo @binding = 0 @role = "read" xf : array<float16>   //! the normed streams, a row of hc x dim at stride `xs`
+    @ssbo @binding = 1 @role = "read" gate : array<float>   //! the up projection [rows x hc x dim]
+    @ssbo @binding = 2 @role = "write" xb : array<float>    //! the block input rows [rows x dim]
+    @kargs pa : GkHcMixFArgs
+
+    def hc_mix_f16_body {
+        let e = gl_GlobalInvocationID.x
+        if (e < pa.rows * pa.dim) {
+            let r = e / pa.dim
+            let i = e - r * pa.dim
+            var acc = 0.0
+            var c = 0u
+            while (c < pa.hc) {
+                acc += float(xf[r * pa.xs + c * pa.dim + i]) * sigmoid_f32(gate[r * pa.hc * pa.dim + c * pa.dim + i])
+                c++
+            }
+            xb[e] = acc * (1.0 / float(pa.hc))
+        }
+    }
+}
+
+//! the indexer's projections of the rows' block inputs: one output of one row a workgroup of 256 threads, each summing a stride
+//! of the input - the key's `hs` outputs, then the query heads'
+[ |> template_struct_instance]
+class template QsaProjT : GkWgReduce {
+    @ssbo @binding = 0 @role = "read" x : array<float>     //! the block input rows [rows x dim]
+    @ssbo @binding = 1 @role = "weight" w : array<float16>   //! the projection rows of every indexer layer, the lane's minted halves
+    @ssbo @binding = 2 @role = "write" y : array<float>    //! the projected rows [rows x prow]
+    @kargs pa : GkQsaArgs
+
+    def qsa_proj_body {
+        let row = gl_WorkGroupID.x / pa.prow
+        let o = gl_WorkGroupID.x - row * pa.prow
+        let tid = gl_LocalInvocationID.x
+        let lane_strides = (pa.dim + 255u) / 256u
+        var acc = 0.0
+        var it = 0u
+        while (it < lane_strides) {
+            let i = tid + it * 256u
+            if (i < pa.dim) {
+                acc = mad(float(w[pa.wbase + o * pa.dim + i]), x[row * pa.dim + i], acc)
+            }
+            it++
+        }
+        var tot = 0.0
+        wg_sum_into(acc, 0u, tot)
+        if (tid == 0u) {
+            y[row * pa.prow + o] = tot
+        }
+    }
+}
+
+//! the rows' raw keys into the region's rows at the rows' positions, through a half float: an element an invocation
+[ |> template_struct_instance]
+class template QsaStoreT {
+    @ssbo @binding = 0 @role = "read" y : array<float>         //! the projected rows: a row's key leads it
+    @ssbo @binding = 1 @role = "read" tok : array<uint>        //! the token block as words
+    @ssbo @binding = 2 @role = "write" raw : array<float16>    //! the raw-key rows
+    @kargs pa : GkQsaArgs
+
+    def qsa_store_body {
+        let e = gl_GlobalInvocationID.x
+        let row = e / pa.hs
+        if (row < pa.rows) {
+            let d = e - row * pa.hs
+            let pos = pa.wtok != 0u ? tok[row * QSA_TOK_WORDS] : pa.pos0 + row
+            raw[pa.rbase + (pa.treg != 0u ? tok[row * QSA_TOK_WORDS + 3u] / pa.mir_units : 0u) * pa.rstride + pos * pa.hs + d] = float16(y[row * pa.prow + d])
+        }
+    }
+}
+
+//! the block a row's position completes, pooled: the mean of its members' raw keys, RMS-normed under the key gain, rotated to
+//! the block's first position - a workgroup a row, a thread a key dim (`hs` threads). A row that completes no block writes nothing
+[ |> template_struct_instance]
+class template QsaPoolT : GkWgReduce {
+    @ssbo @binding = 0 @role = "read" raw : array<float16>      //! the raw-key rows
+    @ssbo @binding = 1 @role = "read" tok : array<uint>         //! the token block as words
+    @ssbo @binding = 2 @role = "weight" gain : array<float>     //! the gains of every indexer layer
+    @ssbo @binding = 3 @role = "weight" freq : array<float>     //! the rope's frequency a pair, the position scale folded in
+    @ssbo @binding = 4 @role = "write" pool : array<float16>    //! the pooled-key rows
+    @kargs pa : GkQsaArgs
+    @workgroup kv : float[128]   //! the normed key, for the rotation to pair its dims
+
+    def qsa_pool_body {
+        let row = gl_WorkGroupID.x
+        let tid = gl_LocalInvocationID.x
+        let pos = pa.wtok != 0u ? tok[row * QSA_TOK_WORDS] : pa.pos0 + row
+        let done = (pos + 1u) % pa.ratio == 0u
+        let b = pos / pa.ratio
+        let p0 = b * pa.ratio
+        let members = done ? pa.ratio : 0u   //! a row that completes no block reads none: its block's later members are not stored, and the last block's lie past the plane
+        var m = 0.0
+        var c = 0u
+        while (c < members) {
+            m += float(raw[pa.rbase + (pa.treg != 0u ? tok[row * QSA_TOK_WORDS + 3u] / pa.mir_units : 0u) * pa.rstride + (p0 + c) * pa.hs + tid])
+            c++
+        }
+        m = m * (1.0 / float(pa.ratio))
+        var inv = 0.0
+        wg_rms_inv_into(m * m, pa.hs, pa.eps, 0u, inv)
+        let v = m * inv * gain[pa.nbase + tid]
+        kv[tid] = v
+        barrier()
+        if (done) {
+            var o = v
+            if (tid < 2u * pa.half) {
+                let lo = tid < pa.half
+                let j = lo ? tid : tid - pa.half
+                let ang = float(p0) * freq[j]
+                let cs = cos(ang) * pa.mscale
+                let sn = sin(ang) * pa.mscale
+                let v0 = kv[j]
+                let v1 = kv[j + pa.half]
+                o = lo ? v0 * cs - v1 * sn : v0 * sn + v1 * cs
+            }
+            pool[pa.pbase + (pa.treg != 0u ? tok[row * QSA_TOK_WORDS + 3u] / pa.mir_units : 0u) * pa.pstride + b * pa.hs + tid] = float16(o)
+        }
+    }
+}
+
+//! the rows' indexer queries in place in the projected rows: a head RMS-normed under the query gain and rotated at the row's
+//! position - a workgroup a (row, head), a thread a key dim
+[ |> template_struct_instance]
+class template QsaQueryT : GkWgReduce {
+    @template_constant Q16 : bool = false    //!< the stamp also lands the heads as half floats, a row's heads together: the feed of a tile that scores them
+    @ssbo @binding = 0 @role = "readwrite" y : array<float>     //! the projected rows: the query heads follow a row's key
+    @ssbo @binding = 1 @role = "read" tok : array<uint>         //! the token block as words
+    @ssbo @binding = 2 @role = "weight" gain : array<float>     //! the gains of every indexer layer
+    @ssbo @binding = 3 @role = "weight" freq : array<float>     //! the rope's frequency a pair
+    @ssbo @binding = 4 @role = "write" @template_gate = Q16 q16 : array<float16>   //! the roped heads [rows x nh x hs]
+    @kargs pa : GkQsaArgs
+    @workgroup kv : float[128]
+
+    def qsa_query_body {
+        let row = gl_WorkGroupID.x / pa.nh
+        let hh = gl_WorkGroupID.x - row * pa.nh
+        let tid = gl_LocalInvocationID.x
+        let pos = pa.wtok != 0u ? tok[row * QSA_TOK_WORDS] : pa.pos0 + row
+        let qb = row * pa.prow + pa.hs + hh * pa.hs
+        let q0 = y[qb + tid]
+        var inv = 0.0
+        wg_rms_inv_into(q0 * q0, pa.hs, pa.eps, 0u, inv)
+        let v = q0 * inv * gain[pa.nbase + pa.hs + tid]
+        kv[tid] = v
+        barrier()
+        var o = v
+        if (tid < 2u * pa.half) {
+            let lo = tid < pa.half
+            let j = lo ? tid : tid - pa.half
+            let ang = float(pos) * freq[j]
+            let cs = cos(ang) * pa.mscale
+            let sn = sin(ang) * pa.mscale
+            let v0 = kv[j]
+            let v1 = kv[j + pa.half]
+            o = lo ? v0 * cs - v1 * sn : v0 * sn + v1 * cs
+        }
+        y[qb + tid] = o
+        static_if (Q16) {
+            q16[(row * pa.nh + hh) * pa.hs + tid] = float16(o)
+        }
+    }
+}
+
+//! a row's score of every block it sees whole: the heads' rectified dot products with the block's pooled key, summed and
+//! scaled; a block the row does not see scores under every seen one - a (row, block) an invocation
+[ |> template_struct_instance]
+class template QsaScoreT {
+    @ssbo @binding = 0 @role = "read" y : array<float>          //! the projected rows: the roped query heads
+    @ssbo @binding = 1 @role = "read" tok : array<uint>         //! the token block as words
+    @ssbo @binding = 2 @role = "read" pool : array<float16>     //! the pooled-key rows
+    @ssbo @binding = 3 @role = "write" score : array<float>     //! the scores [rows x cap]
+    @kargs pa : GkQsaArgs
+
+    def qsa_score_body {
+        let e = gl_GlobalInvocationID.x
+        let row = e / pa.cap
+        if (row < pa.rows) {
+            let b = e - row * pa.cap
+            let pos = pa.wtok != 0u ? tok[row * QSA_TOK_WORDS] : pa.pos0 + row
+            var s = -1.0
+            if (b < (pos + 1u) / pa.ratio) {
+                s = 0.0
+                let qb = (pa.row0 + row) * pa.prow + pa.hs
+                let kb = pa.pbase + (pa.treg != 0u ? tok[row * QSA_TOK_WORDS + 3u] / pa.mir_units : 0u) * pa.pstride + b * pa.hs
+                var hh = 0u
+                while (hh < pa.nh) {
+                    var acc = 0.0
+                    var d = 0u
+                    while (d < pa.hs) {
+                        acc = mad(y[qb + hh * pa.hs + d], float(pool[kb + d]), acc)
+                        d++
+                    }
+                    s += max(acc, 0.0)
+                    hh++
+                }
+                s = s * pa.wscale
+            }
+            score[e] = s
+        }
+    }
+}
+
+//! a chunk of window rows' picks as a bias a (row, key): 0 where the key attends, `QSA_BIAS_DROP` where its block is one the
+//! row sees whole and its mask drops - the form a flash tile adds to its scores. An element an invocation; row `r` of the
+//! plane is window row `row0 + r` at position `pos0 + r`
+[ |> template_struct_instance]
+class template QsaBiasT {
+    @ssbo @binding = 0 @role = "read" mask : array<uint>     //! the rows' masks: `cap / 32` words a row
+    @ssbo @binding = 1 @role = "write" bias : array<float>   //! the bias plane [rows x kvlen]
+    @kargs pa : GkQsaArgs
+
+    def qsa_bias_body {
+        let e = gl_GlobalInvocationID.x
+        let row = e / pa.kvlen
+        if (row < pa.rows) {
+            let blk = (e - row * pa.kvlen) / pa.ratio
+            let seen = (pa.pos0 + row + 1u) / pa.ratio
+            let kept = ((mask[(pa.row0 + row) * (pa.cap / 32u) + (blk >> 5u)] >> (blk & 31u)) & 1u) != 0u
+            bias[e] = blk < seen && !kept ? QSA_BIAS_DROP : 0.0
+        }
+    }
+}
+
+//! a row's picks as a bit a block: the `keep` best of the blocks it sees - a higher score first, the lower block among equals -
+//! or every seen block while there are no more than `keep`. A workgroup a row; the row's seen blocks spread over the threads
+//! in whole mask words, so a row early in a long context works every thread. The bar is the `keep`-th largest score, found a
+//! bit at a time over the scores' words: a score is never negative, so its bits order as it does
+[ |> template_struct_instance]
+class template QsaSelectT : GkWgScan {
+    @ssbo @binding = 0 @role = "read" score : array<float>     //! the scores [rows x cap]
+    @ssbo @binding = 1 @role = "read" tok : array<uint>        //! the token block as words
+    @ssbo @binding = 2 @role = "write" mask : array<uint>      //! the rows' masks: `cap / 32` words a row
+    @kargs pa : GkQsaArgs
+
+    //! a thread's first `QSA_SEL_REG` scores sit in registers through the bar search; a row past `QSA_SEL_REG * WG` seen
+    //! blocks reads the rest of its share off the plane a pass
+    def qsa_select_body {   // nolint:STYLE037,STYLE038 — the bar search, a bit a pass over scores held in registers, then the ties' walk: one register set
+        let row = gl_WorkGroupID.x
+        let tid = gl_LocalInvocationID.x
+        let pos = pa.wtok != 0u ? tok[row * QSA_TOK_WORDS] : pa.pos0 + row
+        let seen = (pos + 1u) / pa.ratio
+        let whole = seen <= pa.keep
+        let thread_mask_words = max((seen + 32u * QSA_SEL_WG - 1u) / (32u * QSA_SEL_WG), 1u)
+        let b0 = tid * thread_mask_words * 32u
+        let sb = row * pa.cap + b0
+        let mine = b0 < seen ? min(thread_mask_words * 32u, seen - b0) : 0u
+        var sc : uint[128]
+        for [unroll] (ch in range(4)) {
+            for [unroll] (z in range(32)) {
+                sc[ch * 32 + z] = 0u
+            }
+            if (!whole && mine > uint(ch * 32)) {
+                for [unroll] (z in range(32)) {
+                    if (uint(ch * 32 + z) < mine) {
+                        sc[ch * 32 + z] = float_bits_to_uint(score[sb + uint(ch * 32 + z)])
+                    }
+                }
+            }
+        }
+        var bar = 0u
+        var need = 0u
+        var before = 0u
+        if (!whole) {   // a row that keeps every seen block searches no bar: every thread of the workgroup takes this branch alike
+            var bit = 32u
+            while (bit > 0u) {
+                bit--
+                let cand = bar | (1u << bit)
+                var c = 0.0
+                for [unroll] (ch in range(4)) {
+                    if (mine > uint(ch * 32)) {
+                        for [unroll] (z in range(32)) {
+                            c += sc[ch * 32 + z] >= cand ? 1.0 : 0.0   // an empty slot holds 0, under every candidate
+                        }
+                    }
+                }
+                var i = QSA_SEL_REG
+                while (i < mine) {
+                    if (float_bits_to_uint(score[sb + i]) >= cand) {
+                        c++
+                    }
+                    i++
+                }
+                var tot = 0.0
+                wg_sum_into(c, bit & 1u, tot)
+                if (tot >= float(pa.keep)) {
+                    bar = cand
+                }
+            }
+            var above = 0.0
+            var ties = 0u
+            for [unroll] (ch in range(4)) {
+                if (mine > uint(ch * 32)) {
+                    for [unroll] (z in range(32)) {
+                        if (uint(ch * 32 + z) < mine) {
+                            above += sc[ch * 32 + z] > bar ? 1.0 : 0.0
+                            ties += sc[ch * 32 + z] == bar ? 1u : 0u
+                        }
+                    }
+                }
+            }
+            var i2 = QSA_SEL_REG
+            while (i2 < mine) {
+                let k = float_bits_to_uint(score[sb + i2])
+                above += k > bar ? 1.0 : 0.0
+                ties += k == bar ? 1u : 0u
+                i2++
+            }
+            var atot = 0.0
+            wg_sum_into(above, 1u, atot)
+            excl_scan_into(ties, before)
+            need = pa.keep - min(uint(atot), pa.keep)
+        }
+        let mb = (pa.row0 + row) * (pa.cap / 32u)
+        for [unroll] (ch in range(4)) {
+            if (uint(ch) < thread_mask_words) {
+                var word = 0u
+                for [unroll] (z in range(32)) {
+                    if (uint(ch * 32 + z) < mine) {
+                        var on = whole || sc[ch * 32 + z] > bar
+                        if (!whole && sc[ch * 32 + z] == bar) {
+                            on = before < need
+                            before++
+                        }
+                        if (on) {
+                            word = word | (1u << uint(z))
+                        }
+                    }
+                }
+                mask[mb + tid * thread_mask_words + uint(ch)] = word
+            }
+        }
+        var wi = QSA_SEL_REG / 32u
+        while (wi < thread_mask_words) {
+            var word = 0u
+            var k2 = 0u
+            while (k2 < 32u) {
+                let bi = wi * 32u + k2
+                if (bi < mine) {
+                    let k = float_bits_to_uint(score[sb + bi])
+                    var on = whole || k > bar
+                    if (!whole && k == bar) {
+                        on = before < need
+                        before++
+                    }
+                    if (on) {
+                        word = word | (1u << k2)
+                    }
+                }
+                k2++
+            }
+            mask[mb + tid * thread_mask_words + wi] = word
+            wi++
+        }
+        var rest_word = thread_mask_words * QSA_SEL_WG + tid
+        while (rest_word < pa.cap / 32u) {
+            mask[mb + rest_word] = 0u
+            rest_word += QSA_SEL_WG
+        }
+    }
+
+    //! `qsa_select_body` for a plane of `32 WG` blocks: a thread owns 32 blocks and one mask word, so it reads its scores
+    //! once into registers and every pass of the bar search runs over them - the search re-reads no plane, whose rows a
+    //! whole number of pages apart collide once many rows' workgroups read deep into them at once
+    def qsa_select_reg_body {
+        let row = gl_WorkGroupID.x
+        let tid = gl_LocalInvocationID.x
+        let pos = pa.wtok != 0u ? tok[row * QSA_TOK_WORDS] : pa.pos0 + row
+        let seen = (pos + 1u) / pa.ratio
+        let whole = seen <= pa.keep
+        let b0 = tid * 32u
+        let sb = row * pa.cap + b0
+        let mine = b0 < seen ? min(32u, seen - b0) : 0u
+        var sc : uint[32]
+        for [unroll] (z in range(32)) {
+            sc[z] = 0u
+            if (!whole && uint(z) < mine) {
+                sc[z] = float_bits_to_uint(score[sb + uint(z)])
+            }
+        }
+        var bar = 0u
+        var need = 0u
+        var before = 0u
+        if (!whole) {
+            var bit = 32u
+            while (bit > 0u) {
+                bit--
+                let cand = bar | (1u << bit)
+                var c = 0.0
+                for [unroll] (z in range(32)) {
+                    c += (uint(z) < mine && sc[z] >= cand) ? 1.0 : 0.0
+                }
+                var tot = 0.0
+                wg_sum_into(c, bit & 1u, tot)
+                if (tot >= float(pa.keep)) {
+                    bar = cand
+                }
+            }
+            var above = 0.0
+            var ties = 0u
+            for [unroll] (z in range(32)) {
+                if (uint(z) < mine) {
+                    above += sc[z] > bar ? 1.0 : 0.0
+                    ties += sc[z] == bar ? 1u : 0u
+                }
+            }
+            var atot = 0.0
+            wg_sum_into(above, 1u, atot)
+            excl_scan_into(ties, before)
+            need = pa.keep - min(uint(atot), pa.keep)
+        }
+        var word = 0u
+        for [unroll] (z in range(32)) {
+            if (b0 + uint(z) < seen) {
+                var on = whole || sc[z] > bar
+                if (!whole && sc[z] == bar) {
+                    on = before < need
+                    before++
+                }
+                if (on) {
+                    word = word | (1u << uint(z))
+                }
+            }
+        }
+        mask[(pa.row0 + row) * (pa.cap / 32u) + tid] = word
+    }
+}
+
+//! a window row's picks as a list, off its mask: word 0 the entries, then the kept blocks in ascending order, then the block
+//! the row has not finished where it holds tail cells (they always attend) - the form a tile that gathers a row's cells
+//! reads. A workgroup a row; a round takes `WG` mask words, a thread a word, its bits placed by the round's exclusive scan
+[ |> template_struct_instance]
+class template QsaListT : GkWgScan {
+    @template_constant WTOK : bool = false   //!< the decode stamp: a row's position is its token block's, where a window's rows count from `pa.pos0`
+    @ssbo @binding = 0 @role = "read" mask : array<uint>    //! the rows' masks: `cap / 32` words a row
+    @ssbo @binding = 1 @role = "write" lst : array<uint>    //! the rows' lists: `lw` words a row
+    @ssbo @binding = 2 @role = "read" @template_gate = WTOK tok : array<uint>   //! the token block as words
+    @kargs pa : GkQsaArgs
+
+    def qsa_list_body {
+        let row = gl_WorkGroupID.x
+        let tid = gl_LocalInvocationID.x
+        var pos = pa.pos0 + row   // nolint:LINT010 — the stamp with no token block keeps the push's position
+        static_if (WTOK) {
+            pos = tok[row * QSA_TOK_WORDS]
+        }
+        let seen = (pos + 1u) / pa.ratio
+        let words = pa.cap / 32u
+        let mb = (pa.row0 + row) * words
+        let lb = (pa.row0 + row) * pa.lw
+        var kept_before = 0u
+        var w0 = 0u
+        while (w0 < words) {
+            let wi = w0 + tid
+            var bits = 0u
+            if (wi < words && wi * 32u < seen) {
+                bits = mask[mb + wi]
+                if (seen - wi * 32u < 32u) {
+                    bits = bits & ((1u << (seen - wi * 32u)) - 1u)
+                }
+            }
+            var x = bits - ((bits >> 1u) & 0x55555555u)
+            x = (x & 0x33333333u) + ((x >> 2u) & 0x33333333u)
+            x = (x + (x >> 4u)) & 0x0F0F0F0Fu
+            let cnt = (x * 0x01010101u) >> 24u
+            var before = 0u
+            excl_scan_into(cnt, before)
+            var o = kept_before + before
+            var k = 0u
+            while (k < 32u) {
+                if (((bits >> k) & 1u) != 0u) {
+                    if (o < pa.keep) {
+                        lst[lb + 1u + o] = wi * 32u + k
+                    }
+                    o++
+                }
+                k++
+            }
+            kept_before += scan[WG - 1u]
+            w0 += WG
+        }
+        if (tid == 0u) {
+            let kept = min(kept_before, pa.keep)
+            let tail = (pos + 1u) % pa.ratio != 0u
+            if (tail) {
+                lst[lb + 1u + kept] = seen
+            }
+            lst[lb] = kept + (tail ? 1u : 0u)
         }
     }
 }
