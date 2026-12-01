@@ -3002,3 +3002,12 @@ def test_audio_lane_pin_before_probe(t : T?) {
     t |> success(!audio_tower_serves_q8(), "the standalone tower under an exact pin takes the exact lane")
     reset_audio_tower_q8()
 }
+
+[test(description = "GigaAM's lane pick reads its pin before the exact-lane probe: under a q8 pin `gigaam_serves_q8` answers q8 and under an exact pin the exact lane, whatever the home's exact seat would answer")]
+def test_gigaam_lane_pin_before_probe(t : T?) {
+    set_gigaam_q8(true)
+    t |> success(gigaam_serves_q8(), "a q8 pin takes the q8 lane")
+    set_gigaam_q8(false)
+    t |> success(!gigaam_serves_q8(), "an exact pin takes the exact lane")
+    reset_gigaam_q8()
+}

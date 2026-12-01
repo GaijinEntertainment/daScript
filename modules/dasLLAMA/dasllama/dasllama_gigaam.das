@@ -1482,7 +1482,7 @@ def reset_gigaam_q8() {
 }
 
 [arch(at="../ARCHITECTURE_MEDIA.md#tower-weight-lane")]
-def gigaam_serves_q8() : bool => audio_lane_serves_q8(g_ga_pin, !gigaam_gpu_exact_serves())
+def gigaam_serves_q8() : bool => audio_lane_serves_q8(g_ga_pin) $ => !gigaam_gpu_exact_serves()
 
 //! The encode over ``st.mel``: the GPU encode hook first, else the CPU front, the rope tables, then the block hook or
 //! the CPU blocks. Leaves the encoder rows in ``st.x``; returns their count, 0 off an empty mel.

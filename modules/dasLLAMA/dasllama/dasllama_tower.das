@@ -172,12 +172,12 @@ def audio_lane_serves_q8(pin : GemmLane; policy : bool) : bool {
     return q8
 }
 
-//! `audio_lane_serves_q8` whose policy is a probe of the home's q8 lane, read only where no pin and no DASLLAMA_AUDIO_LANE exact ask
-//! names the lane: an exact ask never probes - nor fails on - the q8 lane nobody asked
+//! `audio_lane_serves_q8` whose policy probes a home's lane, read only where neither a pin nor DASLLAMA_AUDIO_LANE names the
+//! lane: an asked lane never probes - nor fails on - the other lane nobody asked
 def audio_lane_serves_q8(pin : GemmLane; policy : block<() : bool>) : bool {
     return pin == GemmLane.q8 if (pin != GemmLane.unset)
-    return audio_lane_serves_q8(pin, false) if (AUDIO_LANE_ASK == GemmLane.exact)
-    return audio_lane_serves_q8(pin, invoke(policy))
+    return AUDIO_LANE_ASK == GemmLane.q8 if (AUDIO_LANE_ASK != GemmLane.unset)
+    return invoke(policy)
 }
 
 //! DASLLAMA_AUDIO_LANE asked the lane a load took - the q8 one under `q8`, else the exact one
