@@ -60,13 +60,20 @@ def private companion_of(p : ProvEntry) : CatalogCompanion => CatalogCompanion(f
 //! entry `e`'s companion of kind `kind`
 def public catalog_companion(e : CatalogEntry; kind : CatalogCompanionKind) : CatalogCompanion => kind == CatalogCompanionKind.vision ? e.vision : e.drafter
 
+//! the head a catalog row serves the model at `path` with, whatever separators `path` carries; "" where no row names one
+[arch(at="README.md#catalog-head-pin")]
+def public catalog_head_path(path : string) : string {
+    let generic = to_generic_path(path)
+    var inscope spec <- spec_by_file(base_name(generic))
+    return "" if (empty(spec.serve_drafter) || !(generic |> ends_with(spec.file)))
+    return path_join(trim_suffix(generic, spec.file), spec.serve_drafter)
+}
+
 [arch(at="README.md#catalog-head-pin")]
 def public pin_catalog_head(path : string) : bool {
     return false if (mtp_head_path_pin().set || !empty(g_env_engine.mtp_head))
-    var inscope spec <- spec_by_file(base_name(path))
-    return false if (empty(spec.serve_drafter) || !(path |> ends_with(spec.file)))
-    let head = path_join(trim_suffix(path, spec.file), spec.serve_drafter)
-    return false if (!fexist(head) || gguf_is_assistant(head))
+    let head = catalog_head_path(path)
+    return false if (empty(head) || !fexist(head) || gguf_is_assistant(head))
     set_mtp_head_path(head)
     return true
 }
