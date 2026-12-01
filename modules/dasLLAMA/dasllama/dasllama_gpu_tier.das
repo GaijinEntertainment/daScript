@@ -1731,12 +1731,22 @@ var g_moe_gpu_ffn_xf_begin = @@moe_gpu_unset_ffn_xf_begin
 var g_moe_gpu_ffn_xf_join = @@moe_gpu_unset_ffn_xf_join
 var g_moe_gpu_ffn_xf_rows = @@moe_gpu_no_ffn_xf_rows
 
-//! Tier registration of the async f16-fed chain (beside set_moe_gpu_ffn_xf_hooks).
-def public set_moe_gpu_ffn_xf_async_hooks(begin : MoeGpuFfnXfBeginFn; join : MoeGpuFfnXfJoinFn; rows : MoeGpuFfnXfRowsFn) {
+//! Tier registration of the async f16-fed chain (beside set_moe_gpu_ffn_xf_hooks). `pool_window` says whether the chain
+//! serves a routed prompt window over the hot pool's own device planes, off any streamed group (`moe_gpu_pool_prompt_window`)
+def public set_moe_gpu_ffn_xf_async_hooks(begin : MoeGpuFfnXfBeginFn; join : MoeGpuFfnXfJoinFn; rows : MoeGpuFfnXfRowsFn;
+                                          pool_window : bool = true) {
     g_moe_gpu_ffn_xf_begin = begin
     g_moe_gpu_ffn_xf_join = join
     g_moe_gpu_ffn_xf_rows = rows
+    g_moe_gpu_pool_prompt_window = pool_window
 }
+
+var private g_moe_gpu_pool_prompt_window = true
+
+//! whether the armed home's expert chain serves a routed prompt window over the hot pool's own planes, off any streamed
+//! group - a home with no batch chain serves one only off a streamed group, so its load of host layers with the prompt
+//! stream off fails by name (`pool_prompt_refusal`)
+def public moe_gpu_pool_prompt_window() : bool => g_moe_gpu_pool_prompt_window
 
 //! The bucket-row cap of the async arm (one chunk); 0 when no async chain is installed.
 def public moe_gpu_ffn_xf_async_rows(n, nfe : int64) : int64 =>

@@ -1504,6 +1504,20 @@ def private resident_pinned_seq_cap(t : Model; announce : bool) : int64 {
     return seq_cap
 }
 
+//! The load's refusal of `host_layers` host layers under a pool of `hot_slots` slots with the prompt stream off (`pin` -1:
+//! the environment's) on a home whose chain serves no pool-only prompt window (`serves`), naming the model at `path`; ""
+//! where the home serves the shape. Non-private: the serving declines' tests hold it
+[arch(at="../ARCHITECTURE_GPU_VULKAN_STREAM.md#streamed-layer-split")]
+def pool_prompt_refusal(serves : bool; host_layers, hot_slots : int64; pf_stream : bool; pin : int; path : string) : string {
+    return "" if (serves || host_layers <= 0l || hot_slots <= 0l || pf_stream)
+    let model = empty(path) ? "this model" : "'{path}'"
+    let knob = pin >= 0 ? "set_gpu_want_pf_stream(0) pinned it in process" : "DASLLAMA_GPU_PF_STREAM=0 asked it"
+    return ("{model}: {host_layers} routed layers' experts are on the host under a hot pool of {hot_slots} slots and the prompt"
+        + " stream is off ({knob}) - this home serves a routed prompt window only off a streamed group, so those layers'"
+        + " prompt windows on the pool have no route; leave the prompt stream on, ask no host layers (set_gpu_host_layers,"
+        + " DASLLAMA_GPU_HOST_LAYERS), or ask no pool (DASLLAMA_GPU_HEAT=0)")
+}
+
 //! a refused plan's note where the context was asked whole: the mirror is not shortened to fit
 def private resident_whole_ctx_note() : string
     => " - the context was asked whole ({rdec_ctx_pin()} positions a region: set_gpu_ctx_strict, DASLLAMA_GPU_CTX_STRICT), so the mirror is not shortened to fit"
@@ -7509,6 +7523,11 @@ def moe_gpu_upload_lane(t : Model; lane : string) {
         g_rdec_decline_reason = empty(plan.reason) ? "the residency plan does not fit" : plan.reason
         g_rdec_memory_decline = plan.memory
         rdec_load_refused(lane, g_rdec_decline_reason)
+    }
+    let pool_why = pool_prompt_refusal(moe_gpu_pool_prompt_window(), plan.host_layers, plan.hot_slots, gpu_want_pf_stream(),
+        gpu_want_pf_stream_pin(), g_vk_image_path)
+    if (!empty(pool_why)) {
+        rdec_load_refused(lane, pool_why)
     }
     if (carved.ring && plan.host_layers > 0l) {
         set_moe_gpu_stream_ring(true, moe_gpu_ring_experts(t.config.n_expert))   //! before the first upload: the tier carves the slot at its lazy init

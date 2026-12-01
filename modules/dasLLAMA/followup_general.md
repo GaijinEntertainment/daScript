@@ -2974,3 +2974,9 @@
     stages `tower_gemma4uv_chain` walks for the discrete homes. Done = one rail-generic translate chain both discrete
     homes stamp, the Metal gemma4uv encode on the shared chain, and `check_kernel_twin_bodies`' reach widened to a
     driver chain so a second copy reds.
+330. **The CUDA home's expert chain has no route for a prompt window over the hot pool's own planes.**
+    `cud_moe_ffn_xf_begin` (`dasllama_cuda_stream.das`) opens over a streamed group only, so a load with host layers
+    under a hot pool and the prompt stream off refuses by name there (`pool_prompt_refusal`, `moe_gpu_pool_prompt_window` false at the
+    CUDA install), where the Vulkan home's batch chain reads the pool's planes as resident regions. Done = the CUDA
+    begin serves a pool-only window off the pool's device planes, its install passes `pool_window = true`, and
+    `test_gpu_resident_moe` / `_moe_q8` run the host-layers form with the prompt stream off on the CUDA home again.
