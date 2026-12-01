@@ -1683,7 +1683,8 @@ def set_metal_mode(mode : MetalMode) {
     g_metal_mode = mode
 }
 
-def get_metal_mode : MetalMode => g_metal_mode
+//! the Metal mode a load and a step read: `set_metal_mode`'s, and `off` inside `with_cpu_home_`, where no GPU home is asked
+def get_metal_mode : MetalMode => cpu_flavor_pinned() ? MetalMode.off : g_metal_mode
 
 // set by an override that ALSO produced this position's logits; reset before every invocation
 var private g_decode_logits_done = false
@@ -8253,7 +8254,7 @@ def forward_prefill_body(t : Model; var s : Session; npos, start_pos : int64; sk
         }
         blob_only_panic(t, "prefill stack")
         // Metal-capable build about to chew a real prompt on the CPU stack — the silent profiling-time sink, not a serving path; fail loud unless CPU intent was declared.
-        if (npos > CPU_PREFILL_PANIC_NPOS && has_prefill_override("metal") && !cpu_prefill_allowed()) {
+        if (npos > CPU_PREFILL_PANIC_NPOS && has_prefill_override("metal") && !cpu_prefill_allowed() && !cpu_flavor_pinned()) {
             panic("dasLLAMA: CPU batched prefill of {npos} tokens on a Metal-capable build (override `{g_prefill_override_name}` {empty(g_prefill_override_name) ? "not selected" : "declined"}) - select the metal prefill (set_metal_mode / DASLLAMA_PIN_PREFILL=metal), or declare CPU intent: allow_cpu_prefill() / DASLLAMA_CPU_PREFILL=1")
         }
         for (l in range64(c.n_layers)) {

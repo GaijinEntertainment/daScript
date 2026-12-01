@@ -547,7 +547,7 @@ def private asr_cell_main(model, json_path : string; reps, threads : int; gpu, a
                 row.libri_short = ""   //! the override times the clips asked for and nothing beside them
             }
             var ok = false
-            on_row_home(gpu) {
+            with_cpu_home(!gpu) {
                 ok = asr_measure_spec(row, reps, threads, jsonModels, gpu, accel)
             }
             all_ok = all_ok && ok
@@ -613,15 +613,6 @@ def private measure_image_turn(var m : Model; emb : VisionEmbedder; img : Vision
     return <- r
 }
 
-//! `blk` on the home a row asks: a CPU/accel row inside `with_cpu_home_` - every tower family's CPU image, its CPU chain
-def private on_row_home(gpu : bool; blk : block<() : void>) {
-    if (gpu) {
-        invoke(blk)
-    } else {
-        with_cpu_home_(blk)
-    }
-}
-
 // The --image entry: load the pair, time the turn, emit the same cell JSON the LLM rows emit.
 def private image_cell_main(model, mmproj, image, prompt, json_path : string; reps, threads : int; gpu, accel, think : bool) : bool {
     // the metal arm serves the whole turn on the driver with the tripwire ARMED, so a CPU
@@ -644,7 +635,7 @@ def private image_cell_main(model, mmproj, image, prompt, json_path : string; re
     }
     let ask = empty(prompt) ? image_turn_prompt() : prompt
     var jsonModels : array<BenchModel>
-    on_row_home(gpu) {
+    with_cpu_home(!gpu) {
         with_dasllama_jobque_() {
             //! the regime line printed by main is the INTENT; this is the que that actually spawned
             print("live: {get_dispatch_lanes()} dispatch lanes ({get_total_hw_jobs()} workers)\n")
@@ -776,7 +767,7 @@ def private tts_cell_main(model, voice_arg, json_path : string; sentences, reps,
     var ok = true
     var total_ms = 0.0lf
     var total_audio = 0.0lf
-    on_row_home(gpu) {
+    with_cpu_home(!gpu) {
         with_dasllama_jobque_() {
             print("live: {get_dispatch_lanes()} dispatch lanes ({get_total_hw_jobs()} workers)\n")
             var inscope m <- load_tts_model(model)

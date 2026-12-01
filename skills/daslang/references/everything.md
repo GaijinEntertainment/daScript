@@ -3202,7 +3202,7 @@ CPU large-language-model inference in pure daslang: load a GGUF model, tokenize,
 - `mtp_drafter_stats` - The attached drafter's device rounds since its attach: drafts made, drafts accepted, rounds, and the verifies whose rows carried two streams or more.
 - `release_kv_pages` - Return `session`'s KV pages to its pool (no-op on flat sessions).
 - `setup_dasllama_jobque` - Configure the job queue for dasLLAMA's fork/join matmul dispatch: pooled fork contexts, batched dispatch, the worker spin-before-park window (`jobque_spin_us`; 0 disables).
-- `with_cpu_home` - The CPU home inside `blk`, put back however it leaves: no load, carrier pick or seat inside asks a GPU home, so a lane a GPU home refuses by name (the `exact` translator's f32 planes) loads and runs there; the Metal LLM mode is `set_metal_mode`'s own.
+- `with_cpu_home` - The CPU home inside `blk`, put back however it leaves: no load, carrier pick or seat inside asks a GPU home and the Metal LLM mode reads `off` whatever `set_metal_mode` set, so an LLM, and a lane a GPU home refuses by name (the `exact` translator's f32 planes), loads and runs on the CPU.
 - `with_dasllama_jobque` - Run `blk` inside a fresh `with_job_que()` that `setup_dasllama_jobque()` has configured — the one-call form of the pair.
 
 ### Prefix cache

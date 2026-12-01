@@ -28,7 +28,8 @@ The mint entry points, per home and carrier kind:
 
 A q8 `load_gguf` / `load_model_` is the streamed mint of the home asked: the discrete home's when its
 tier is armed and the Metal mode is off, else the Metal home's under the Metal mode, else the CPU
-home's. The fp32 load mode reads the source into planar planes at load and is not an image.
+home's. Inside `with_cpu_home_` the Metal mode reads off (`get_metal_mode`), so the one CPU-home ask
+covers the LLM too. The fp32 load mode reads the source into planar planes at load and is not an image.
 
 The CPU interleave is laid by the region list the layout module registers
 (`register_stream_layout`: `collect_q8_regions`, `collect_kq_regions`, `collect_b32_regions`) and
