@@ -953,6 +953,9 @@ def model_specs() : array<ModelSpec> {   // nolint:STYLE038 — flat model-set t
             parity <- ev_gemma4_dense()),
         ModelSpec(file = "Meta-Llama-3.1-8B-Instruct-Q8_0.gguf", display = "Llama-3.1-8B"),
         ModelSpec(file = "Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf", display = "Llama-3.1-8B-q4km", quant_label = "q4_k_m"),
+        ModelSpec(file = "Llama-3.3-70B-Instruct-Q4_K_M.gguf",
+            url = "{HF}/bartowski/Llama-3.3-70B-Instruct-GGUF/resolve/b6c5c9f176f3279204034e1d16d393105e95cb88/Llama-3.3-70B-Instruct-Q4_K_M.gguf",
+            bytes = 42520398816l, sha256 = "32df3baccb556f9840059b2528b2dee4d3d516b24afdfb9d0c56ff5f63e3a664"),
         // gpt-oss is revision-pinned (upstream re-uploads bit-different files under the same
         // name); its parity fixtures run through test_parity's own shared-load arm — the
         // ~13GB native-mx4 resident is the suite's biggest, loaded once for both fixtures

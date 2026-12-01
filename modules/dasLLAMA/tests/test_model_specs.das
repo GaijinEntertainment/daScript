@@ -7,6 +7,8 @@ require ../performance/fetch_models.das   // FetchArgs - the settling command's 
 require daslib/clargs
 require dasllama/dasllama_gguf   // MODEL_TIER_CEILING_BYTES: a file past it is a category's
 require _model_categories   // model_category: the category that holds a file
+require ../../../utils/common/verified_download.das   // verified_download: the rail fetch_models downloads through
+require daslib/fio
 
 // The shape invariants of the model-set table (../performance/model_specs.das, re-exported by
 // profile_common — the one source of truth behind llm_catalog / official_catalog /
@@ -383,6 +385,154 @@ def test_fetch_models_flags(t : T?) {
         let b = board |> unwrap
         t |> success(b.board && empty(b.only), "--board is the board set, no row scope")
     }
+}
+
+[test(description = "fetch_models --run classifies a listed file by its provenance entry - a url fetches, a quantize recipe mints, any other recipe converts, no row or a row pinning nothing is unfetchable -, adds a fetched row's companions the directory lacks once, sums the fetched bytes, reads the runner's list, says each kind's line, refuses a plan short of room by how much, and names a gated file's 401 or 403 a file that needs access")]
+def test_fetch_plan(t : T?) {
+    let fetched = ProvEntry(name = "a.gguf", root = "llm", url = "https://huggingface.co/o/r/resolve/0123/a.gguf", bytes = 100l, sha256 = "aa")
+    let minted = ProvEntry(name = "m.gguf", root = "llm", quantize = QuantizeRecipe(source = "src.gguf", imatrix = "m.imatrix", fmt = "IQ1_S", token_type = "q8_0"))
+    let converted = ProvEntry(name = "v.gguf", root = "llm", recipe = "convert: a script")
+    let bare = ProvEntry(name = "r.gguf", root = "llm")
+    t |> run("each kind is its entry's: a url first, then a quantize recipe, then any recipe, else none") @(t : T?) {
+        t |> equal(fetch_kind(fetched), FetchKind.fetch, "a url fetches")
+        var both = minted
+        both.url = "https://huggingface.co/x"
+        t |> equal(fetch_kind(both), FetchKind.fetch, "a published mint fetches")
+        t |> equal(fetch_kind(minted), FetchKind.mint, "a quantize recipe with no url mints")
+        t |> equal(fetch_kind(converted), FetchKind.convert, "another recipe converts")
+        t |> equal(fetch_kind(bare), FetchKind.unfetchable, "a row pinning nothing is unfetchable")
+    }
+    t |> run("the runner's list reads back as (name, asked), a line a file, the lines with no tab left out") @(t : T?) {
+        let listed <- missing_list_parse("a.gguf\ttest_x.das, test_y.das\nsub/b.gguf\ttest_z.das\nnoise\n\n")
+        t |> equal(length(listed), 2, "two files: {listed}")
+        t |> equal(listed[0].name, "a.gguf", "the first file")
+        t |> equal(listed[0].asked, "test_x.das, test_y.das", "with the files that name it")
+        t |> equal(listed[1].name, "sub/b.gguf", "a subfolder's file by its path")
+    }
+    t |> run("the plan: a kind a file, a fetched row's absent companions once, the fetched bytes summed") @(t : T?) {
+        let dir = path_join(test_temp_dir(), "dasllama_fetch_plan")
+        mkdir_rec(dir)
+        fopen(path_join(dir, "c_have.gguf"), "wb") $(f) {
+            f |> fwrite("x")
+        }
+        let c_have = ProvEntry(name = "c_have.gguf", root = "llm", url = "https://huggingface.co/c_have", bytes = 7l, sha256 = "cc")
+        let c_new = ProvEntry(name = "c_new.gguf", root = "llm", url = "https://huggingface.co/c_new", bytes = 20l, sha256 = "dd")
+        var inscope entries <- [fetched, minted, converted, bare, c_have, c_new]
+        var inscope companions : table<string; array<string>>
+        companions["a.gguf"] <- ["c_have.gguf", "c_new.gguf", "m.gguf"]
+        let listed <- [(name = "a.gguf", asked = "t1.das"), (name = "m.gguf", asked = "t2.das"), (name = "v.gguf", asked = "t3.das"),
+                       (name = "r.gguf", asked = "t4.das"), (name = "u.gguf", asked = "t5.das")]
+        var inscope plan <- fetch_plan(listed, entries, companions, dir)
+        let names <- [for (item in plan.items); item.name]
+        t |> equal(join(names, ","), "a.gguf,c_new.gguf,m.gguf,v.gguf,r.gguf,u.gguf", "each listed file once, a fetched row's absent companion beside it, the one on disk and the one listed already not again")
+        let kinds <- [for (item in plan.items); int(item.kind)]
+        t |> equal(join([for (k in kinds); "{k}"], ","), "{int(FetchKind.fetch)},{int(FetchKind.fetch)},{int(FetchKind.mint)},{int(FetchKind.convert)},{int(FetchKind.unfetchable)},{int(FetchKind.unfetchable)}", "the kinds in order")
+        t |> equal(plan.fetch_bytes, 120l, "the fetched bytes: the file and its absent companion")
+        t |> success(find(plan_line(plan.items[0], dir), "FETCH a.gguf: 100 bytes") == 0 && find(plan_line(plan.items[0], dir), fetched.url) > 0
+            && find(plan_line(plan.items[0], dir), "named by t1.das") > 0, "a fetch line: the bytes, the url, the files naming it: {plan_line(plan.items[0], dir)}")
+        t |> success(find(plan_line(plan.items[1], dir), "a companion on the row of a.gguf") > 0, "a companion's line names the row it rides: {plan_line(plan.items[1], dir)}")
+        let mint = plan_line(plan.items[2], dir)
+        t |> success(find(mint, "MINT m.gguf") == 0 && find(mint, "IQ1_S from src.gguf, not on the box") > 0 && find(mint, "--convert -o m.gguf") > 0, "a mint line: the format, its source's state, the command that mints it: {mint}")
+        t |> success(find(plan_line(plan.items[3], dir), "CONVERT v.gguf: no url - converted on-box: convert: a script") == 0, "a convert line carries the recipe")
+        t |> success(find(plan_line(plan.items[4], dir), "UNFETCHABLE r.gguf: its row has no url and no recipe") == 0, "a row pinning nothing is said so")
+        t |> success(find(plan_line(plan.items[5], dir), "UNFETCHABLE u.gguf: no model_specs or asr_catalog row names it (named by t5.das)") == 0, "a file no row names, with the files that name it")
+        var why : string
+        rmdir_rec(dir, why)
+    }
+    t |> run("a plan short of room is refused by how much; one that fits with the headroom, an empty one and an unknown room are not") @(t : T?) {
+        let total = 5000000000l
+        t |> equal(fetch_space_refusal("/m", total, total + FETCH_HEADROOM), "", "the files and the headroom fit exactly")
+        let short = fetch_space_refusal("/m", total, total)
+        t |> success(find(short, "REFUSED the plan needs 6.1 GB under /m") == 0 && find(short, "5.0 GB is free: 1.1 GB short") > 0, "short by the headroom: {short}")
+        t |> equal(fetch_space_refusal("/m", 0l, 0l), "", "nothing to fetch fits anywhere")
+        t |> equal(fetch_space_refusal("/m", total, -1l), "", "an unknown room refuses nothing")
+    }
+    t |> run("a gated file's 401 or 403 needs access, another HTTP error and each other end say what failed, a landed file says nothing") @(t : T?) {
+        t |> equal(fetch_failure(fetched, DownloadOutcome(end = DownloadEnd.done, http = 200)), "", "a landed file")
+        for (code in [401, 403]) {
+            let gated = fetch_failure(fetched, DownloadOutcome(end = DownloadEnd.incomplete, have_bytes = 29l, http = code))
+            t |> success(find(gated, "NEEDS-ACCESS a.gguf: ") == 0 && find(gated, "HTTP {code}") > 0 && find(gated, "without a token") > 0, "HTTP {code}: {gated}")
+        }
+        t |> success(find(fetch_failure(fetched, DownloadOutcome(end = DownloadEnd.incomplete, http = 404)), "FAILED a.gguf: {fetched.url} answered HTTP 404") == 0, "another HTTP error names its status")
+        t |> success(find(fetch_failure(fetched, DownloadOutcome(end = DownloadEnd.incomplete, have_bytes = 60l, http = 206)), "60 of 100 bytes arrived") > 0, "a short transfer names what arrived")
+        t |> success(find(fetch_failure(fetched, DownloadOutcome(end = DownloadEnd.sha_mismatch, have_sha = "ff", http = 200)), "sha256 ff, its row pins aa") > 0, "a wrong hash names both")
+        t |> success(find(fetch_failure(fetched, DownloadOutcome(end = DownloadEnd.no_curl)), "curl is not on the box") > 0, "no curl")
+        t |> success(find(fetch_failure(fetched, DownloadOutcome(end = DownloadEnd.no_rename, http = 200)), "could not be renamed") > 0, "no rename")
+    }
+}
+
+[test(description = "The download rail fetches a file:// source into place at its pinned size and sha256 with the file_identity sidecar beside it and no partial left, refuses bytes off the pin and removes them, keeps a short partial for the resume, and reads curl's HTTP status off its output", timeout = 1200)]
+def test_fetch_download_offline(t : T?) {
+    let dir = path_join(test_temp_dir(), "dasllama_fetch_offline")
+    var why : string
+    rmdir_rec(dir, why)
+    mkdir_rec(dir)
+    let src = path_join(dir, "src.bin")
+    fopen(src, "wb") $(f) {
+        f |> fwrite("the pinned bytes of a small model file")
+    }
+    let bytes = int64(stat(src).size)
+    let sha = file_sha256(src)
+    t |> equal(length(sha), 64, "the OS tool hashes the source")
+    let dest = path_join(dir, "got.gguf")
+    var verified = 0
+    let got = verified_download("file://{src}", "{dest}.partial", dest, "{dest}.sha", sha, bytes) $ {
+        verified++
+    }
+    t |> equal(got.end, DownloadEnd.done, "the pinned source lands")
+    t |> equal(verified, 1, "the verify hook ran once")
+    t |> equal(int64(stat(dest).size), bytes, "at its size")
+    t |> success(!stat("{dest}.partial").is_valid, "no partial file is left")
+    let side = fread("{dest}.sha")
+    t |> success(side |> starts_with("{sha}\t") && length(split(side, "\t")) == 3, "the sidecar is `<sha>\\t<size>\\t<mtime>`: {side}")
+    let off = path_join(dir, "off.gguf")
+    let wrong = verified_download("file://{src}", "{off}.partial", off, "{off}.sha", "00{slice(sha, 2)}", bytes) $ {
+        pass
+    }
+    t |> equal(wrong.end, DownloadEnd.sha_mismatch, "bytes off the pin are refused")
+    t |> equal(wrong.have_sha, sha, "naming the hash they carry")
+    t |> success(!stat(off).is_valid && !stat("{off}.partial").is_valid, "and removed")
+    let short = path_join(dir, "short.gguf")
+    let cut = verified_download("file://{src}", "{short}.partial", short, "{short}.sha", sha, bytes + 10l) $ {
+        pass
+    }
+    t |> equal(cut.end, DownloadEnd.incomplete, "a size off the pin is incomplete")
+    t |> equal(cut.have_bytes, bytes, "naming what arrived")
+    t |> success(stat("{short}.partial").is_valid, "the partial stays for the resume")
+    t |> equal(download_http_status("body\nDOWNLOAD-HTTP 403\n"), 403, "the status curl writes after the body")
+    t |> equal(download_http_status("curl: (6) Could not resolve host"), 0, "no status where curl wrote none")
+    rmdir_rec(dir, why)
+}
+
+[test(description = "The smallest pinned model file on huggingface.co fetches into the test's scratch directory through the download rail at its row's bytes and sha256; an offline box skips loudly", timeout = 1200)]
+def test_fetch_download_online(t : T?) {
+    var probe = ""
+    let online = run_and_capture(["curl", "-sSI", "--max-time", "15", "-o", "/dev/null", "-w", "%\{http_code\}", "https://huggingface.co"], probe, 30.0)
+    if (online != 0 || !(probe |> starts_with("2") || probe |> starts_with("3"))) {
+        t |> skip("OFFLINE: huggingface.co did not answer (curl exit {online}, '{probe}') - the real fetch is unproven on this box")
+        return
+    }
+    var inscope entries <- models_provenance()
+    var at = -1
+    for (e, i in entries, count()) {
+        if (e.url |> starts_with("https://huggingface.co/") && (at < 0 || e.bytes < entries[at].bytes)) {
+            at = i
+        }
+    }
+    t |> success(at >= 0, "a pinned file lives on huggingface.co")
+    return if (at < 0)
+    let e = entries[at]
+    let dir = path_join(test_temp_dir(), "dasllama_fetch_online")
+    var why : string
+    rmdir_rec(dir, why)
+    mkdir_rec(dir)
+    let dest = path_join(dir, base_name(e.name))
+    let got = verified_download(e.url, "{dest}.partial", dest, "{dest}.sha", e.sha256, e.bytes) $ {
+        pass
+    }
+    t |> equal(fetch_failure(e, got), "", "{e.name} ({e.bytes} bytes) lands")
+    t |> equal(file_sha256(dest), e.sha256, "at its row's sha256")
+    rmdir_rec(dir, why)
 }
 
 [test(description = "`tts_catalog` holds exactly the spec rows carrying a TTS voice, at least five, each found by file through `tts_spec_of`, and an off-board TTS model has no cell")]

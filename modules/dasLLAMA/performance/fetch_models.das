@@ -12,8 +12,11 @@ options _dasllama_internal = true
 // come from the usual env: DASLLAMA_MODELS_DIR ("llm") and WHISPER_CPP_MODELS ("whisper" —
 // point it at the llm dir to keep ONE dir per box). A file lands at its entry's name under its
 // root, the path the tests open: the TTS files and their oracle folders at the top of the models
-// dir, a folder only where the name carries one.
+// dir, a folder only where the name carries one. Under --run the list is a test run's: the model
+// files the runner's census (run.das --list-missing) names that the models directory lacks, each
+// put under that directory, a fetched row's absent companions beside it, a plan printed first.
 //   bin/daslang modules/dasLLAMA/performance/fetch_models.das -- [--fetch] [--dry-run] [-o <substr>]
+//   bin/daslang modules/dasLLAMA/performance/fetch_models.das -- --run "--area llm" [--fetch]
 
 require daslib/clargs
 require daslib/fio
@@ -22,6 +25,7 @@ require profile_common
 require daslib/tune             // [tune_policy]: provisioning only — never auto-tune
 require llvm/daslib/llvm_tune   // the framework the annotation forwards to, and the visibility the auto-policy pass needs
 require dasllama/dasllama_env
+require ../../../utils/common/verified_download.das   // verified_download: the one curl-resume, size and sha256 rail
 
 [CommandLineArgs]
 struct FetchArgs {
@@ -43,6 +47,13 @@ struct FetchArgs {
     @clarg_doc = "Only entries whose local name contains this substring"
     only : string
 
+    @clarg_doc = "The run.das arguments of a test run (its --suite, --area, --category, --changed, --only, --exclude): the list is the model files that run names and the models directory lacks (run.das --list-missing), each with its fetched row's absent companions, all under the models directory. Prints the plan first and refuses a plan that does not fit; --fetch downloads it, without --fetch (or with --dry-run) the plan is all"
+    run : string
+
+    @clarg_name = "free-gb"
+    @clarg_doc = "--run: the GB (10^9 bytes) free under the models directory where its filesystem cannot say - a network volume under a quota, whose df reads the whole cluster's; default what the filesystem reports"
+    free_gb : int = -1
+
     @clarg_short = "?"
     @clarg_name = "show-help"
     @clarg_doc = "Show this help and exit"
@@ -54,7 +65,6 @@ def private entry_path(e : ProvEntry) : string {
     return "{root}{e.name}"
 }
 
-// fetch straight to the destination: -C - resumes a partial file, and the size+sha gates below
 // ===== the on-box conversion drivers (--convert) =====
 // The recipes as executable steps, needing setup_asr_rig's rig: NEMO_PY (the venv python),
 // WHISPER_CPP (the pinned checkout, parakeet converter + models dir), MTMD_BIN (whose own
@@ -161,11 +171,218 @@ def private try_convert(e : ProvEntry; path : string; var canary_done : bool&) {
     }
 }
 
-//! the bytes and sha256 checked after the fetch accept it, not curl's exit; -f writes no file for an HTTP error
-def private fetch_one(e : ProvEntry; path : string) {
+//! why a download of `e` that ended `got` failed: a refusal to read (HTTP 401 or 403) is a gated file, which a fetch
+//! without a token never gets; "" where it landed. Non-private: the fetch tests (tests/test_model_specs.das) read it
+def fetch_failure(e : ProvEntry; got : DownloadOutcome) : string {
+    return "" if (got.end == DownloadEnd.done)
+    if (got.http == 401 || got.http == 403) {
+        return ("NEEDS-ACCESS {e.name}: {e.url} answered HTTP {got.http} - a gated file, and this tool fetches without"
+            + " a token: the file comes onto the box by hand, or its row moves to a source anyone can read")
+    }
+    return "FAILED {e.name}: {e.url} answered HTTP {got.http}" if (got.http >= 400)
+    return "FAILED {e.name}: curl is not on the box" if (got.end == DownloadEnd.no_curl)
+    return "FAILED {e.name}: {got.have_bytes} of {e.bytes} bytes arrived - a rerun resumes the partial file" if (got.end == DownloadEnd.incomplete)
+    if (got.end == DownloadEnd.sha_mismatch) {
+        return "FAILED {e.name}: sha256 {got.have_sha}, its row pins {e.sha256} - the partial file is removed; find the recorded repo and revision, never waive"
+    }
+    return "FAILED {e.name}: verified, and the partial file could not be renamed into place"
+}
+
+//! `e` downloaded to `path` through `<path>.partial`, accepted at its row's bytes and sha256 alone, a `.sha` sidecar
+//! beside it; a partial file holding an HTTP error's body is removed. The failure line, "" where it landed
+def private fetch_one(e : ProvEntry; path : string) : string {
     to_log(LOG_INFO, "fetch_models: START {e.name} ({e.bytes / 1000000l} MB)\n")
     mkdir_rec(dir_name(path))
-    run_capture("curl -fsSL -C - --retry 5 --retry-delay 10 -o \"{path}\" \"{e.url}\"", false)
+    let partial = "{path}.partial"
+    let got = verified_download(e.url, partial, path, "{path}.sha", e.sha256, e.bytes) $ {
+        to_log(LOG_INFO, "fetch_models: VERIFY {e.name}\n")
+    }
+    if (got.http >= 400) {
+        remove(partial)
+    }
+    return fetch_failure(e, got)
+}
+
+// ===== a test run's missing models (--run) =====
+
+//! what the census can do for a model file a run names and the box lacks: fetch it by its row's url, mint it on-box by
+//! llama-quantize from a fetched row, convert it on-box by its row's recipe, or nothing - no row, or a row with neither
+enum FetchKind {
+    fetch
+    mint
+    convert
+    unfetchable
+}
+
+//! the kind of provenance entry `e`: a url fetches, else a quantize recipe mints, else a recipe converts
+def fetch_kind(e : ProvEntry) : FetchKind {
+    return FetchKind.fetch if (!empty(e.url))
+    return FetchKind.mint if (!empty(e.quantize.fmt))
+    return FetchKind.convert if (!empty(e.recipe))
+    return FetchKind.unfetchable
+}
+
+//! one file of a run's plan: its name under the models directory, the test files that name it - or, for a companion, the
+//! file whose row carries it -, its kind, its provenance entry (`name` "" where no row names it)
+struct FetchItem {
+    name : string
+    asked : string
+    beside : string
+    kind : FetchKind
+    entry : ProvEntry
+}
+
+//! a run's plan: every listed file and the absent companions of the fetched ones, and the bytes the fetched take
+struct FetchPlan {
+    items : array<FetchItem>
+    fetch_bytes : int64
+}
+
+//! the `run.das --list-missing` text as `(name, asked)` pairs, a line each (`<path>\t<the files that name it>`)
+def missing_list_parse(text : string) : array<tuple<name : string; asked : string>> {
+    var out : array<tuple<name : string; asked : string>>
+    for (ln in split(text, "\n")) {
+        let tab = find(ln, "\t")
+        continue if (tab <= 0)
+        out |> push((name = slice(ln, 0, tab), asked = strip(slice(ln, tab + 1))))
+    }
+    return <- out
+}
+
+//! The plan for the `listed` files a run names and `dir` lacks, over the provenance `entries` (``models_provenance``):
+//! each by the kind of the entry naming it (``fetch_kind``), unfetchable where none does, and for each fetched one the
+//! `companions` of its row (row file -> companion names) that `dir` lacks, once. Non-private: the fetch tests read it
+def fetch_plan(listed : array<tuple<name : string; asked : string>>; entries : array<ProvEntry>;
+               companions : table<string; array<string>>; dir : string) : FetchPlan {
+    var plan : FetchPlan
+    let by_name <- {for (e, i in entries, count()); e.name => i}
+    var planned <- {for (m in listed); m.name}
+    for (m in listed) {
+        let at = by_name?[m.name] ?? -1
+        if (at < 0) {
+            plan.items |> push(FetchItem(name = m.name, asked = m.asked, kind = FetchKind.unfetchable))
+            continue
+        }
+        let kind = fetch_kind(entries[at])
+        plan.items |> push(FetchItem(name = m.name, asked = m.asked, kind = kind, entry = entries[at]))
+        continue if (kind != FetchKind.fetch)
+        plan.fetch_bytes += entries[at].bytes
+        companions |> get(m.name) $(names) {
+            for (c in names) {
+                let ci = by_name?[c] ?? -1
+                continue if (ci < 0 || key_exists(planned, c) || stat(path_join(dir, c)).is_valid)
+                planned |> insert(c)
+                let ckind = fetch_kind(entries[ci])
+                plan.items |> push(FetchItem(name = c, beside = m.name, kind = ckind, entry = entries[ci]))
+                if (ckind == FetchKind.fetch) {
+                    plan.fetch_bytes += entries[ci].bytes
+                }
+            }
+        }
+    }
+    return <- plan
+}
+
+//! the room a fetch leaves on top of its bytes, as the server's catalog download does
+let FETCH_HEADROOM = 1l << 30l
+
+//! `bytes` in GB, one decimal
+def private gb(bytes : int64) : string => fmt(":.1f", double(bytes) / 1000000000.0lf)
+
+//! the refusal of a plan fetching `total` bytes into `dir` with `free` bytes free (-1: unknown), or "" where it fits
+//! with FETCH_HEADROOM to spare. Non-private: the fetch tests read it
+def fetch_space_refusal(dir : string; total, free : int64) : string {
+    return "" if (total == 0l || free < 0l)
+    let need = total + FETCH_HEADROOM
+    return "" if (need <= free)
+    return ("REFUSED the plan needs {gb(need)} GB under {dir} ({gb(total)} GB of files and {gb(FETCH_HEADROOM)} GB to"
+        + " spare) and {gb(free)} GB is free: {gb(need - free)} GB short - free that much, or narrow the run")
+}
+
+//! the plan's line for `item`, its kind first. Non-private: the fetch tests read it
+def plan_line(item : FetchItem; dir : string) : string {
+    let by = empty(item.beside) ? " (named by {item.asked})" : " (a companion on the row of {item.beside})"
+    if (item.kind == FetchKind.fetch) {
+        return "FETCH {item.name}: {item.entry.bytes} bytes ({gb(item.entry.bytes)} GB) from {item.entry.url}{by}"
+    } elif (item.kind == FetchKind.mint) {
+        let q = item.entry.quantize
+        let source = stat(path_join(dir, q.source)).is_valid ? "on the box" : "not on the box (`-o {q.source} --fetch` brings it)"
+        return ("MINT {item.name}: no url - minted on-box by llama-quantize {q.fmt} from {q.source}, {source}; this tool"
+            + " mints it under `--convert -o {item.name}`, which builds the reference checkout's llama-quantize and"
+            + " llama-imatrix beside MTMD_BIN{by}")
+    } elif (item.kind == FetchKind.convert) {
+        return "CONVERT {item.name}: no url - converted on-box: {item.entry.recipe}{by}"
+    }
+    let why = empty(item.entry.name) ? "no model_specs or asr_catalog row names it" : "its row has no url and no recipe"
+    return "UNFETCHABLE {item.name}: {why}{by}"
+}
+
+//! the bytes free under `dir`: `given_gb` GB where it is set (>= 0), else what the filesystem reports
+def private free_under(dir : string; given_gb : int) : int64 => given_gb >= 0 ? int64(given_gb) * 1000000000l : int64(disk_space(dir).available)
+
+//! `--run`: the runner's census of `cfg.run`, its plan printed, refused where it does not fit, then fetched under --fetch.
+//! 0 when every fetched file landed (or nothing was asked), 1 when one did not, 2 when the census failed or the plan
+//! does not fit
+def private fetch_for_run(cfg : FetchArgs) : int {
+    if (empty(g_env_core.log_level)) {   //! the plan is the output: the to_log floor is info unless the environment set one
+        set_env_variable("DAS_LOG_LEVEL", "info")
+    }
+    var census = ""
+    let exe = get_command_line_arguments()[0]
+    let rc = unsafe(popen("\"{exe}\" -jit modules/dasLLAMA/tests/run.das -- {cfg.run} --list-missing") $(f) {
+        if (f != null) {
+            census = fread(f)
+        }
+    })
+    if (rc != 0) {
+        to_log(LOG_ERROR, "fetch_models: the runner's census of `{cfg.run}` failed (exit {rc}):\n{census}\n")
+        return 2
+    }
+    let dir = models_dir()
+    mkdir_rec(dir)
+    var inscope entries <- models_provenance()
+    let pinned <- {for (e in entries); e.name}
+    var inscope companions : table<string; array<string>>
+    for (s in model_specs()) {
+        if (!empty(s.companions)) {
+            companions[s.file] <- [for (c in s.companions); c.name]
+        }
+        if (!key_exists(pinned, s.file)) {   //! a row pinning nothing: the plan names it a row with no url and no recipe
+            entries |> push(ProvEntry(name = s.file, root = "llm"))
+        }
+    }
+    var inscope plan <- fetch_plan(missing_list_parse(census), entries, companions, dir)
+    var kinds : array<int>
+    kinds |> resize(4)
+    for (item in plan.items) {
+        to_log(item.kind == FetchKind.fetch ? LOG_INFO : LOG_WARNING, "{plan_line(item, dir)}\n")
+        kinds[int(item.kind)]++
+    }
+    let free = free_under(dir, cfg.free_gb)
+    to_log(LOG_INFO, ("PLAN {kinds[int(FetchKind.fetch)]} file(s) to fetch, {plan.fetch_bytes} bytes ({gb(plan.fetch_bytes)} GB),"
+        + " into {dir} with {gb(free)} GB free; {kinds[int(FetchKind.mint)]} to mint, {kinds[int(FetchKind.convert)]}"
+        + " to convert, {kinds[int(FetchKind.unfetchable)]} unfetchable\n"))
+    let refused = fetch_space_refusal(dir, plan.fetch_bytes, free)
+    if (!empty(refused)) {
+        to_log(LOG_ERROR, "{refused}\n")
+        return 2
+    }
+    return 0 if (!cfg.fetch || cfg.dry_run)
+    var landed = 0
+    var failed = 0
+    for (item in plan.items) {
+        continue if (item.kind != FetchKind.fetch)
+        let why = fetch_one(item.entry, path_join(dir, item.name))
+        if (empty(why)) {
+            to_log(LOG_INFO, "FETCHED {item.name}\n")
+            landed++
+        } else {
+            to_log(LOG_ERROR, "{why}\n")
+            failed++
+        }
+    }
+    to_log(failed > 0 ? LOG_ERROR : LOG_INFO, "FETCH-DONE {landed} fetched, {failed} failed\n")
+    return failed > 0 ? 1 : 0
 }
 
 [export, tune_policy(missing = "fallback")]
@@ -181,6 +398,7 @@ def main() : int {
         print_help(get_command_info(type<FetchArgs>), "fetch_models")
         return 0
     }
+    return fetch_for_run(cfg) if (!empty(cfg.run))
     var ok = 0
     var fetched = 0
     var pending = 0
@@ -204,10 +422,12 @@ def main() : int {
                 pending++
                 continue
             }
-            fetch_one(e, path)
+            let why = fetch_one(e, path)
             st = stat(path)
-            if (st.is_valid) {   // run_capture swallows curl's exit code — the file IS the receipt
+            if (st.is_valid) {
                 fetched++
+            } else {
+                to_log(LOG_ERROR, "fetch_models: {why}\n")
             }
         }
         if (!st.is_valid) {
