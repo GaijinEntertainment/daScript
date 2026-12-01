@@ -639,6 +639,28 @@ def test_short_flag_metadata(t : T?) {
     t |> equal(info.args[6].short_flag_name, "-h")
 }
 
+[test(description = "unclaimed_flag names the first flag-shaped token no declared flag claims, skips declared flags and their values, and stops at a bare --")]
+def test_unclaimed_flag(t : T?) {
+    let info <- get_command_info(type<ShortFlagsConfig>)
+    t |> equal(unclaimed_flag(["-n", "Al", "--count=3", "-v", "bare", "-"], info), "",
+        "declared flags in both spellings, a bare word and a lone dash")
+    t |> equal(unclaimed_flag(["--name", "--frob", "-c", "-2"], info), "",
+        "a declared flag's value is its own, dash or not")
+    t |> equal(unclaimed_flag(["-n", "Al", "--name Al", "--frob"], info), "--name Al",
+        "one argument with a space is no declared flag")
+    t |> equal(unclaimed_flag(["--frob=1"], info), "--frob=1", "an undeclared flag with a value")
+    t |> equal(unclaimed_flag(["-x"], info), "-x", "an undeclared short flag")
+    t |> equal(unclaimed_flag(["--", "--frob"], info), "", "nothing after a bare --")
+    t |> equal(unclaimed_flag_refusal(["-v"], info, "demo --help"), "",
+        "every token claimed: no refusal")
+    t |> equal(unclaimed_flag_refusal(["--gpu metal"], info, "demo --help"),
+        ("unknown argument '--gpu metal' - a flag and its value are two " +
+         "arguments (demo --help lists the flags)"))
+    t |> equal(unclaimed_flag_refusal(["--frob"], info, "demo --help"),
+        "unknown argument '--frob' - no flag by that name (demo --help lists the flags)",
+        "an undeclared flag is not told it is two arguments")
+}
+
 // --- get_cli_arguments / get_program_args overloads -----------------------
 
 [test(description = "get_cli_arguments returns the tokens after the first double dash")]
