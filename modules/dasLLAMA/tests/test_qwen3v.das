@@ -175,7 +175,7 @@ def private test_qwen3v_tier1(tt : T?; tw : Qwen3vTower) {
 // fixture on the same bar (the loosened-bar rule), on the tower the box serves.
 [cold_path]
 def private exact_poison_leg(tt : T?; ptw : Qwen3vTower) {
-    {
+    with_cpu_home_() {   // the exact CPU lane's bar, on the CPU home's own image
         let p = poison_excess(ptw, "gray", 448, 448, "encode.gray448.log", TIER1_REL)
         if (p.found) {
             to_log(LOG_INFO, "qwen3v exact poison leg: zero layer 13 -> excess {p.excess} over the bar\n")
