@@ -6687,7 +6687,7 @@ def private rdec_batch_group(t : Model; ws : BatchWorkspace; var sessions : arra
             rdec_read_row_kv(t, s, pos)
         }
         rdec_rows_hold(s, r, pos + 1l)
-        rdec_host_mark(s, !s.device_kv)
+        rdec_host_mark(s, !s.device_kv && s.rdec_host_current)   //! the row read back keeps a current host current; a host that was behind stays behind
     }
     prof_add("nrow_land", ts_land)
 }
@@ -6716,7 +6716,7 @@ def private rdec_batch_one_row(t : Model; ws : BatchWorkspace; var s : Session; 
         rdec_read_row_kv(t, s, pos)
     }
     rdec_rows_hold(s, r, pos + 1l)
-    rdec_host_mark(s, !s.device_kv)
+    rdec_host_mark(s, !s.device_kv && s.rdec_host_current)   //! the row read back keeps a current host current; a host that was behind stays behind
     if (picked >= 0l) {
         rdec_land_pick(s, picked)
     } else {
