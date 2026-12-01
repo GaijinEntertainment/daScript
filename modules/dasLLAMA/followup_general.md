@@ -3003,7 +3003,7 @@
     kernel cells hold in-test copies of them) and its panics; `qsa_one_ratio`'s panics; the indexer seat's declines
     and the window's fallbacks (no masked stamp, no gather tile); the whole form's declines; the joint verify's
     fallback; a forced split-K with no stream count; a recurrent window past 4096 rows; the bench's `--run-id` and
-    its refusal of an unknown flag; the alternate-device term of the draft rows' default; `touch_ngram_table`. Of the
+    its refusal of an unknown flag; the alternate-device term of the draft rows' default. Of the
     indexer rows' carry: the row a host-cached batched step reads back (`rdec_read_row_kv`), the region term of
     `vk_rdec_qsa_rows` (its cell runs on one region), a paged host's run that starts off its first page row, the host's
     own pooling of landed rows, the flat hydrate ahead of a drop, the paged arms of the refusal and of the stash, the
