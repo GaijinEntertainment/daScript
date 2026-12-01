@@ -130,10 +130,14 @@ def image_lane_name(tag : string = ""; quant : string = "q8"; with_head : bool =
     } else {
         lane = tag
     }
-    // a config-free family's identity carries no rope override, so its lane takes none either
-    let rope = (tag != "" && has_value(g_config_free_tags, tag)) ? "" : rope_override_lane()
+    // a config-free family's identity carries no rope override and no head ask, so its lane takes neither
+    let config_free = tag != "" && has_value(g_config_free_tags, tag)
+    let rope = config_free ? "" : rope_override_lane()
     if (!empty(rope)) {
         lane = "{lane}-{rope}"
+    }
+    if (!config_free && !nextn_head_()) {
+        lane = "{lane}-nohead"
     }
     if (quant != "q8") {
         lane = "{lane}-{quant}"

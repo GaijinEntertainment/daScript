@@ -26,6 +26,12 @@ The mint entry points, per home and carrier kind:
 | Tower, TTS, translate | discrete | each family's `*_bake` | `tower_bake_q8` -> `tower_dev_write_q8`, `tower_fc_bake`, `tts_part_bake` -> `ts_gather_member` -> `kq_gather_rows_dev` / `q8_gather_rows` |
 | Tower, TTS | Metal | each family's Metal stager | `ts_gather_member_metal`, `capture_q8`, `tw_kq_stage_member` |
 
+A load that takes no NextN head (`nextn_head_`: `DASLLAMA_NEXTN=0`, `set_nextn_head(false)`, the
+server's `mtp = 0`) reads the source's config with the head count at 0 and attaches no split head, so no
+home's mint reads, maps, uploads or keeps a head plane; the model serves plain decode, a speculative ask
+of it fails by name, and a head a home cannot serve never fails such a load. With the head taken, a head
+the asked home cannot serve fails the load by name, the refusal naming that head-off load.
+
 A q8 `load_gguf` / `load_model_` is the streamed mint of the home asked: the discrete home's when its
 tier is armed and the Metal mode is off, else the Metal home's under the Metal mode, else the CPU
 home's. Inside `with_cpu_home_` the Metal mode reads off (`get_metal_mode`), so the one CPU-home ask

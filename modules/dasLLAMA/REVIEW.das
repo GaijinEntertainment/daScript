@@ -85,6 +85,7 @@ def private read_rst(folder : string; prefix : string; var out : array<string>) 
 
 var private FACADE_DEFS_WITHOUT_TUTORIAL <- {
     "load_model_on_cpu_home",   //! a server's `cpu` slot beside its GPU slots; a user's program asks its one home
+    "nextn_head", "set_nextn_head", "with_nextn_head",   //! a server slot's `mtp = 0` load asks it; a user's program sets DASLLAMA_NEXTN=0
     "finalize", "tts_finish_styletts2", "tts_ru_stress_model_path",   //! the runtime or a loader chain calls them, never a user - `ARCHITECTURE_TTS.md#text-to-speech` lists them
     "gpu_resident_mtp_device_home", "gpu_device_prefill_segments",   //! the scheduler's device-mode and segmented-window decisions; a user's program asks the scheduler
     "gpu_device_kv_claim", "gpu_device_kv_victim_claims", "gpu_device_kv_parked_pos",   //! the scheduler's region bookkeeping behind park and adopt

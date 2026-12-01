@@ -1399,6 +1399,14 @@ def private mtp_assistant_rounds(t : Model; var sessions : array<Session?>; toks
 def mtp_capable_(t : Model) : bool
     => t.config.n_layer_nextn > 0l || mtp_assistant_attached(t) || mtp_block_attached(t)
 
+//! The refusal of a speculative ask - a scheduler's `mtp`, a round - of `t` while loads take no NextN head and `t` drafts
+//! through nothing: the ask fails naming the knob that left the head out, never a round that drafts nothing
+def mtp_head_left_refusal(t : Model) {
+    if (!nextn_head_() && !mtp_capable_(t)) {
+        panic("dasLLAMA: speculation is asked of a model loaded without its NextN draft head ({NEXTN_OFF_ASK}): nothing drafts - load it with the head to speculate")
+    }
+}
+
 //! One speculative round at the configured depth (get_mtp_depth): commits `tok`, returns the
 //! accepted draft count a with the accepted drafts in s.mtp_vbatch[1..a]: the k-deep round (`mtp_spec_round_k`) on the active decode
 //! override's seats where it owns `t` (`mtp_seats_own`), else on the CPU's.
@@ -1420,6 +1428,9 @@ def mtp_spec_round(t : Model; var s : Session; tok : int64) : int64 {
         }
         g_round1_s[0] = null   // borrowed
         return g_round1_acc[0] if (ran)
+    }
+    if (t.config.n_layer_nextn <= 0l) {
+        mtp_head_left_refusal(t)
     }
     return mtp_spec_round_k(t, s, tok, get_mtp_depth())
 }
@@ -2900,6 +2911,7 @@ def private dlim_cpu_source_impl(var c : DlimCpuConfig) {
     c.iq3s_lut = iq3s_serve_lut()
     c.rope_override = rope_override_spelling()
     c.rows_f32 = active_rows_f32()
+    c.no_head = !nextn_head_()
 }
 
 def private dlim_metal_source_impl(var c : DlimMetalConfig) : bool {
@@ -7230,6 +7242,9 @@ def private mtp_pick_ask_sampled_panic {
 [hot_path]   // the per-round entry: the draft, the verify, the walk and the reject all run under it
 def mtp_spec_eval(t : Model; var s : Session; tok : int64; var accepted : int64&) : bool {
     let c = t.config
+    if (c.n_layer_nextn <= 0l) {
+        mtp_head_left_refusal(t)
+    }
     let pos = s.n_past
     mtp_round_begin(s)
     // pos < 1: nothing evaled yet — the zero-init mtp_h_pos1 sentinel COLLIDES with pos == 0

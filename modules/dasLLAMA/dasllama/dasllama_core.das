@@ -40,6 +40,7 @@ require dasllama/dasllama_wav public           // mono f32 PCM to WAV / PCM16 by
 require dasllama/dasllama_tts public           // uniform TTS surface (KittenTTS, Kokoro, Pocket TTS): load_tts_model / synthesize / synthesize_stream / tts_register_voice
 require dasllama/dasllama_translate public     // the translation surface (Bergamot): load_translator / translate / translator_langs
 require dasllama/dasllama_config public        // the explicit .dlim bake configuration — the --config / identity contract
+require dasllama/dasllama_gguf                 // the NextN head ask's lever (wrapped below, not re-exported)
 require dasllama/dasllama_dflash               // the DFlash block drafter's attach (wrapped below, not re-exported)
 require dasllama/dasllama_math                 // engine-level knobs (wrapped below, not re-exported)
 require dasllama/dasllama_tune                 // the kernel report (wrapped below, not re-exported)
@@ -872,6 +873,24 @@ def mtp_drafter_stats(model : Model) : MtpAssistantStats {
     //! The attached drafter's device rounds since its attach: drafts made, drafts accepted, rounds,
     //! and the verifies whose rows carried two streams or more. Zeros with no drafter attached.
     return mtp_drafter_stats_(model)
+}
+
+def nextn_head() : bool {
+    //! Whether a load takes a NextN/MTP draft head (``set_nextn_head``, else ``DASLLAMA_NEXTN``, on by default).
+    return nextn_head_()
+}
+
+def set_nextn_head(on : bool) {
+    //! Pin, for the loads that follow in this process, whether they take a NextN/MTP draft head. Off, a load takes the trunk
+    //! alone on every home - no head plane read, mapped, uploaded or kept, so a head a home cannot serve never fails the
+    //! load - serves plain decode under its own image lane (``-nohead``), and a speculative ask of it fails by name.
+    set_nextn_head_(on)
+}
+
+def with_nextn_head(on : bool; blk : block<() : void>) {
+    //! ``blk`` with the loads inside it taking a NextN/MTP draft head or not (``set_nextn_head``), the ask put back after it
+    //! however ``blk`` leaves.
+    with_nextn_head_(on, blk)
 }
 
 def mtp_capable(model : Model) : bool {

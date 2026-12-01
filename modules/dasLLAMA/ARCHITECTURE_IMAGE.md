@@ -48,7 +48,9 @@ where the run's plan holds N routed layers' experts on the host, so each split m
 architecture alone, never the active backend, which is a pin the identity supersedes), a family's
 own tag (`whisper-f32`), with `-lut` / `-grid` on the CPU and metal lanes where the IQ3_S serve mode
 (`iq3s_serve_mode`: the pin, else `DASLLAMA_IQ3S_SERVE`) names the served form, `-yarn<s>` / `-linear<s>` / `-norope` where the rope scaling override rides (on the
-flavors whose identity carries it - a config-free family's does not), `-<quant>` off q8, and
+flavors whose identity carries it - a config-free family's does not), `-nohead` where the load takes no
+NextN head (`DASLLAMA_NEXTN=0`, `set_nextn_head(false)`, the server's `mtp = 0`: the image holds the trunk
+alone and its identity spells ` nohead`, so a headed and a trunk-alone image never share a path), `-<quant>` off q8, and
 `-mtp-<head>` when a split head rides the load (the head file's stem with its `mtp-` prefix dropped,
 sanitized, so two heads on one trunk take two lanes; a superseding segment - it replaced the bare `-mtp`
 lane, whose images are version-stale under the `IMAGE_VERSION` that introduced it, and it lands on the

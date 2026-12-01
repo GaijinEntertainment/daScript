@@ -890,6 +890,9 @@ def private resident_head_decline(t : Model) : string {
     return ""
 }
 
+//! a NextN head the device does not serve, for `why`: the refusal names the load that takes the trunk alone
+def head_off_refusal(why : string) : string => "the NextN draft head stays off the device ({why}): load it with speculation off ({NEXTN_OFF_ASK})"
+
 def private resident_head_on(t : Model) : bool => t.config.n_layer_nextn > 0l && empty(resident_head_decline(t))
 
 [arch(at="../ARCHITECTURE_GPU_VULKAN_MTP.md#resident-draft-head"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-draft-head")]
@@ -1785,7 +1788,7 @@ def resident_trim_decline(t : Model) : string {
     if (!empty(why)) return why
     if (c.n_layer_nextn > 0l) {
         let head_why = resident_head_decline(t)
-        if (!empty(head_why)) return "the NextN draft head stays off the device ({head_why})"
+        if (!empty(head_why)) return head_off_refusal(head_why)
     }
     let plan = resident_run_plan(t)
     if (!plan.fits) return empty(plan.reason) ? TRIM_PLAN_DECLINE : "{TRIM_PLAN_DECLINE}: {plan.reason}"
@@ -2926,7 +2929,7 @@ def resident_upload(t : Model; seq_cap : int64; rkdt : KVDtype; plan : ResidentP
     let (qd, kvd, hs) = resident_attn_maxima(c)
     let head_why = c.n_layer_nextn > 0l ? resident_head_decline(t) : ""
     let head = c.n_layer_nextn > 0l && empty(head_why)
-    if (!empty(head_why)) return rdec_decline("the NextN draft head stays off the device ({head_why})")
+    if (!empty(head_why)) return rdec_decline(head_off_refusal(head_why))
     var inscope slabs <- resident_mirror_slabs(t, seq_cap, rkdt, resident_slab_cap_units(rkdt, g_rdec_regions_want), head)
     let cos_elems = resident_cos_elems(c)
     let dng = rdec_dn_geom(t)
@@ -3136,7 +3139,7 @@ def resident_upload(t : Model; seq_cap : int64; rkdt : KVDtype; plan : ResidentP
     }
     if (head) {
         let head_off = resident_place_head(t, planes, cur, slabs.base[c.n_layers], slabs.slab[c.n_layers], g_rdec_regions_want * seq_cap * kv_row_bytes(rkdt, layer_kv_dim(c, c.n_layers)) * 2l)
-        if (!empty(head_off)) return rdec_decline("the NextN draft head stays off the device ({head_off})")
+        if (!empty(head_off)) return rdec_decline(head_off_refusal(head_off))
     }
     //! a per-layer-embedding model keeps the CPU embed unless its token table sits on the device too: the pre-step wants both gathers in one
     //! place; a hyper-connection model keeps it too - its window chain reads the pre-step's rows, never token ids

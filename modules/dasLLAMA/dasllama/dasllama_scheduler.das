@@ -289,6 +289,9 @@ def create_scheduler(model : Model; max_streams : int64 = 4l; max_queue : int64 
             panic("dasllama_scheduler: a {model.arch} model that holds no weight plane on the host - {why}")
         }
     }
+    if (mtp) {
+        mtp_head_left_refusal(model)
+    }
     let dflt = chunk_defaults(model)
     var sch <- Scheduler(ws <- create_batch_workspace(model), max_streams = max(1l, max_streams),
                          max_queue = max(1l, max_queue), chunk_tokens = chunk_tokens > 0l ? chunk_tokens : dflt.chunk,

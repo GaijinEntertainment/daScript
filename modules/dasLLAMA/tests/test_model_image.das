@@ -981,7 +981,7 @@ def test_image_answers_for_its_head(t : T?) {
     }
 }
 
-[test(description = "On a synthetic carrier the .dlim image round-trips planes and nested fields element-exact, declines wrong tag, version, meta, section-count, size and absent files, tees the cold in-memory build to disk, and spells lanes and rope suffixes")]
+[test(description = "On a synthetic carrier the .dlim image round-trips planes and nested fields element-exact, declines wrong tag, version, meta, section-count, size and absent files, tees the cold in-memory build to disk, and spells lanes, rope suffixes and the no-head lane - its identity element, and no split head riding it")]
 def test_image_mechanics(t : T?) {
     t |> run("synthetic carrier: round trip, nested planes, declines, unmap-remap") @(t : T?) {
         if (!arm_on(t, "mechanics")) {
@@ -1265,6 +1265,41 @@ def test_image_mechanics(t : T?) {
         set_rope_scaling_override(RopeScalingOverride())
         t |> equal(image_identity(), plain_id, "the override off leaves the identity as it was")
         set_rope_scaling_override(prev)
+    }
+    t |> run("lanes: a load that takes no NextN head is its own lane and identity, and attaches no split head") @(t : T?) {
+        if (!arm_on(t, "mechanics")) {
+            return
+        }
+        let pin = nextn_head__pin()
+        let prev = rope_scaling_override()
+        set_rope_scaling_override(RopeScalingOverride())
+        set_nextn_head_(true)
+        let plain_lane = image_lane_name()
+        let plain_id = image_identity()
+        let trunk = path_join(test_temp_dir(), "dasllama_nohead.gguf")
+        let head = path_join(test_temp_dir(), "mtp-dasllama_nohead.gguf")
+        for (f in [trunk, head]) {
+            let fk = fopen(f, "wb")
+            t |> success(fk != null, "the fake file {base_name(f)} exists")
+            fclose(fk)
+        }
+        t |> equal(mtp_head_sidecar(trunk), head, "control: with the head taken the sibling head rides the load")
+        set_nextn_head_(false)
+        t |> equal(image_lane_name(), "{plain_lane}-nohead", "the planar lane takes the no-head suffix")
+        t |> equal(image_lane_name(METAL_IMAGE_TAG), "metal-nohead", "so does the blob lane")
+        t |> equal(image_lane_name("vulkan"), "vulkan-nohead", "and a discrete home's lane")
+        register_image_family_tag("img-lane-free", true)
+        t |> equal(image_lane_name("img-lane-free"), "img-lane-free", "a config-free family's lane takes none")
+        t |> success(find(image_identity(), " nohead") >= 0, "the identity spells the ask ({image_identity()})")
+        t |> equal(dlim_identity_tag(image_identity("img-lane")), "img-lane", "the element rides inside the last fixed field - the tag still parses")
+        t |> equal(mtp_head_sidecar(trunk), "", "no split head rides a load that takes none")
+        t |> success(!(image_path_for(trunk) |> ends_with("-mtp.dlim")) && image_path_for(trunk) |> ends_with("-nohead.dlim"), "the image path folds no head ({base_name(image_path_for(trunk))})")
+        set_nextn_head_(true)
+        t |> equal(image_identity(), plain_id, "the ask off leaves the identity as it was")
+        remove(trunk)
+        remove(head)
+        set_rope_scaling_override(prev)
+        restore_nextn_head_(pin)
     }
 }
 

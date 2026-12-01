@@ -10,6 +10,7 @@ options persistent_heap   // a dastest root frees what it deletes only on this h
 
 require dastest/testing_boost public
 require dasllama/dasllama_common
+require dasllama/dasllama_gguf   // set_nextn_head_, NEXTN_OFF_ASK: the NextN head ask the refusals name
 require _override_probes   // decode_declines: the fake override's step
 require _kernel_census   // nolint:STYLE030,LINT019 - kernel_census_reset_vulkan, in the vulkan arms
 require _model_form   // own_load: the CPU-image cell loads a shell image of its own
@@ -2510,4 +2511,26 @@ def test_pool_window_host_sums(t : T?) {
     t |> success(pool_window_host_sums(false, true, false, false), "the CUDA home, no ring and stream off: the host's - its whole-layer begin opens over a streamed group only")
     t |> success(!pool_window_host_sums(true, true, true, false), "the CUDA home with the prompt stream on: the chain's")
     t |> success(!pool_window_host_sums(false, true, true, false), "... the whole-layer form too")
+}
+
+[test(description = "A NextN head the device does not serve is refused naming the load that takes the trunk alone; a speculative ask of a model with no draft path fails naming that ask while loads take no head, and passes while they take one")]
+def test_nextn_off_refusals(t : T?) {
+    t |> run("the head's refusal names the way out, and speculation of a headless load refuses by name") @(t : T?) {
+        let why = head_off_refusal("layer 8 mixes activation-quant forms (qkv k6/q8/q8)")
+        t |> success(find(why, "the NextN draft head stays off the device (layer 8 mixes activation-quant forms (qkv k6/q8/q8))") >= 0, "the refusal keeps the head's reason: '{why}'")
+        t |> success(find(why, "load it with speculation off ({NEXTN_OFF_ASK})") >= 0, "... and names the head-off load: '{why}'")
+        let m = Model()
+        let pin = nextn_head__pin()
+        set_nextn_head_(false)
+        let refused = panic_text() $ {
+            mtp_head_left_refusal(m)
+        }
+        set_nextn_head_(true)
+        let served = panic_text() $ {
+            mtp_head_left_refusal(m)
+        }
+        restore_nextn_head_(pin)
+        t |> success(find(refused, "speculation is asked of a model loaded without its NextN draft head ({NEXTN_OFF_ASK})") >= 0, "with loads taking no head a speculative ask of a headless model fails by name: '{refused}'")
+        t |> equal(served, "", "control: with loads taking the head the ask passes to the model's own rule")
+    }
 }

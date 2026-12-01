@@ -26,6 +26,7 @@ require daslib/jobque_boost
 require daslib/defer   // defer: each test puts back the window pin it found
 require dasllama/dasllama_math   // with_dasllama_jobque_ (the engine-standard jobque config)
 require dasllama/dasllama_sampling
+require dasllama/dasllama_scheduler   // create_scheduler: the head-off load refuses a speculating scheduler by name
 require dasllama/dasllama_gpu_tier   // reset_gpu_cpu_passes: the passes the by-design cells leave
 require dasllama/dasllama_env   // set_pf_window_rows_pin: the file's 512-row window; PF_ROWS_WIDE
 require dasllama/dasllama_gpu_resident   // moe_gpu_resident_active: did the whole-model driver take the hybrid
@@ -1045,6 +1046,36 @@ def test_gpu_resident_hybrid_mtp_head_off_refused(t : T?) {
     }
     reinstall_rdec_draft(seat)
     t |> success(find(why, "NextN draft head stays off the device") >= 0, "the load fails naming the head kept off the device: '{why}'")
+}
+
+[test(description = "A Qwen3.5-0.8B-MTP load that takes no NextN head, on whatever home the run asks, holds the trunk alone - no head layer and no eh_proj plane - and decodes plain; asking speculation of it, a scheduler's mtp or a round, fails naming the head-off load; the hybrid_mtp forms' loads, the head taken, are its control")]
+def test_gpu_resident_hybrid_mtp_nextn_off(t : T?) {
+    own_load("a load with the NextN head left out: the product's load with no image, under the head-off ask")
+    return if (!family_on(t, "qwen35"))
+    let path = path_join(models_dir(), MTP_CARRY_FILE)
+    return if (!model_available(t, path))
+    with_dasllama_jobque_() {
+        var inscope m <- Model()
+        with_nextn_head(false) {
+            delete m
+            m <- load_resident(path)
+            t |> equal(m.config.n_layer_nextn, 0l, "the load took no head layer")
+            t |> equal(m.mtp_ehproj_off, -1l, "... and no eh_proj plane")
+            var inscope s <- create_session(m)
+            var inscope prompt <- resident_prompt(DRAFT_PROMPT)
+            eval(m, s, prompt)
+            t |> success(logits_maxabs(s.logits) > 0.0 && !is_nan(logits_maxabs(s.logits)), "the trunk decodes plain")
+            let sched = panic_text() $ {
+                var inscope sch <- create_scheduler(m, 1l, mtp = true)
+            }
+            t |> success(find(sched, "speculation is asked of a model loaded without its NextN draft head") >= 0, "a speculating scheduler fails by name: '{sched}'")
+            var acc = 0l
+            let round = panic_text() $ {
+                mtp_spec_eval(m, s, DRAFT_TOKEN, acc)
+            }
+            t |> success(find(round, "speculation is asked of a model loaded without its NextN draft head") >= 0, "a round fails by name: '{round}'")
+        }
+    }
 }
 
 [test(description = "On Qwen3.5-0.8B-MTP the resident prefill and every step land the post-norm hidden as the speculative carry at its row's watermark within the deltanet bar of the CPU chain's, one row at a time and through the N-row command, and with speculation off no carry lands; a NextN draft through the resident head matches a CPU-home load's forward_mtp, a draft or round with the seat unset fails naming the missing host plane, pins a suppressed pick, and is bit-identical despite NaN-poisoned host residual rows; the round's verify rows sit within twice the deltanet bar of one-row steps, a forced reject rolls back on the device, the head's warmed K rows sit within an eighth of the row's max of the CPU warm's over one and two windows, and six rounds match the CPU rounds up to near-ties; the depth-8 knob prepares nine verify rows (depth 1 two) and its walk emits the plain decode, a seeded sampled stream at depth 2 decodes the rows-landed stream; a NaN carry panics the draft by row, every call the driver passes to the CPU rails fails naming the missing host plane, a rewind is refused, the head holds its bars over q8_0 and tq4 mirrors; the peel with speculation off; pooled openings carry the draft head's rows; on the CUDA home the trunk's forced feed holds 4 percent of the CPU chain with every position served; at two regions segmented windows hold the split bar of solo windows, and checkpoint stops captured inside one call adopt and continue at their rows; on the q8 CPU form, on every box, the NextN extras load and the spec-off trunk continues the plain file's fixture, self-speculative greedy decode emits plain decode's tokens on the counting and prose prompts, the k-deep round at depths 2, 3 and 4 decodes the plain stream with depth 4 accepting more than depth 1, a poisoned verify and a forced-reject round roll back to plain decode, the continuation prefill's seam row is written exactly where no seat serves it, and a prefill driver serving the verify window panics the round naming it; on the Metal home's blob twin, one load on a das_metal build: on Qwen3.5-0.8B-MTP Q8 with speculation off, the batched row serves through the device driver, and after plain batched steps each stream's NextN carry trails its position by at most one; on Qwen3.5-0.8B-MTP Q8 with self-speculation on, the batched row refuses by name (each stream's round runs alone), reads no rate, and counts no device or CPU batched step; on Qwen3.5-0.8B-MTP Q8, a depth-2 greedy MTP walk emits the depth-1 walk's tokens over 24 reply tokens while drafting more than it and accepting some drafts; on Qwen3.5-0.8B-MTP Q8, a greedy scheduler stream lands its device pick at most once a token and emits what `generate` emits off the host argmax, while a non-argmax sampler lands no pick; on Qwen3.5-0.8B-MTP Q8, three self-speculative streams admitted together emit each solo stream's tokens, every tick stepping each through its own round, with draft and accept counts equal to the solo sums; on Qwen3.5-0.8B-MTP Q8, three speculating streams, the last on a prompt past 200 tokens across 64-row chunk boundaries, emit each solo stream's tokens with every tick stepping their own rounds; on Qwen3.5-0.8B-MTP Q8, a self-speculative stream of 150 reply tokens on 64-row pages, spanning three pages, emits the flat stream's tokens with drafts accepted on both sides; on Qwen3.5-0.8B-MTP Q8, a third prompt on a shared opening attaches the checkpoint the second left and replies as an uncached run at the same cut, and a marked stop inside a later window is captured; on Qwen3.5-0.8B-MTP Q8, a request marked with its stable opening leaves that checkpoint at once, which the next prompt attaches and replies with as uncached, while an unmarked request leaves none there; on Qwen3.5-0.8B-MTP Q8, a session attached at an off-boundary checkpoint lands the donor's logits bit for bit after the same tail, while the checkpoint with its recurrent state zeroed lands 5% of the largest logit away or more; on Qwen3.5-0.8B-MTP Q8, a checkpoint captured at a marked stop inside one prefill window, attached and fed the tail, lands within 0.2% of an uncached prefill's largest logit, and zeroing its recurrent state misses by 5% or more; on Qwen3.5-0.8B-MTP Q8, a conversation's next turn attaches the finished turn's checkpoint, prompt plus 40 tokens, and continues the count token for token against an uncached 80-token stream; on the Metal home's served image, one load on a das_metal build, the Metal MTP rail's verify rows within 0.5 of the plain GPU step on forced feed with a one-step-off control, and speculative free-run emitting the plain run's tokens exactly; on the driver's own regions the device arm's parity dump reads back bit-exact, the CPU arm replayed on its prompt, feed and tape off the q8 CPU form matches every row within the 0.20 relative bar, a one-row poison reds only that row, and a changed feed is refused; each form loads once")]
