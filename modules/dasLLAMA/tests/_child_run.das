@@ -4,9 +4,9 @@ options _dasllama_internal = true
 module _child_run shared public
 
 require daslib/fio
+require dastest/testing_support   // with_env_variables: the log floor a child is spawned under, put back
 require daslib/strings_boost
 require strings
-require daslib/env_registry   // env_value_of: the log levels a child's run is put back to
 require ../performance/box_ident.das   // probe_cpu_brand: the exe is built for this box's CPU
 require _daslang_argv public   // child_disable_flags: the modules a child leaves out
 
@@ -21,18 +21,8 @@ def das_exe() : string {
 
 //! `blk` with DAS_LOG_LEVEL and DAS_LOGGER_LEVEL (which wins where both are set) both info for the children it spawns,
 //! each put back after: the lines a child logs at LOG_INFO reach its captured output whatever level the test runs under
-def with_child_log_info(blk : block<() : void>) => with_log_floor("info", blk)
-
-//! `blk` with DAS_LOG_LEVEL and DAS_LOGGER_LEVEL both `level`, each put back after: to_log reads the floor at every call,
-//! in this process and in the children it spawns
-def with_log_floor(level : string; blk : block<() : void>) {
-    let was = env_value_of("DAS_LOG_LEVEL")
-    let logger_was = env_value_of("DAS_LOGGER_LEVEL")
-    set_env_variable("DAS_LOG_LEVEL", level)
-    set_env_variable("DAS_LOGGER_LEVEL", level)
-    invoke(blk)
-    set_env_variable("DAS_LOG_LEVEL", was)
-    set_env_variable("DAS_LOGGER_LEVEL", logger_was)
+def with_child_log_info(blk : block<() : void>) {
+    with_env_variables([(name = "DAS_LOG_LEVEL", value = "info"), (name = "DAS_LOGGER_LEVEL", value = "info")], blk)
 }
 
 //! run `cmd` to its end (five minutes at most); `output` is everything it printed, the result its exit code
@@ -274,8 +264,10 @@ let CHILD_RUN_AREAS = "audio,vision,tts,translate,llm,infra"
 
 //! the base names of the test files this dastest process was handed (`--test`, `--together`), comma-joined; "" where a
 //! value is a folder, which no `--only` token names
-def child_test_files() : string {
-    let args <- get_command_line_arguments()
+def child_test_files() : string => child_test_files(get_command_line_arguments())
+
+//! `child_test_files` over the command line `args`
+def child_test_files(args : array<string>) : string {
     var names : array<string>
     for (i in range(1, length(args))) {
         continue if (args[i - 1] != "--test" && args[i - 1] != "--together")

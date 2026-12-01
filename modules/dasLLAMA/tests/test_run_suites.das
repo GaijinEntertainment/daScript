@@ -1413,6 +1413,62 @@ def test_skip_kinds_and_report(t : T?) {
     t |> equal(report_level(0, 0, 0), LOG_INFO, "neither: info")
 }
 
+//! `s` as the body of a das string literal: its quotes, backslashes and braces escaped
+def private das_literal(s : string) : string {
+    return build_string() $(w) {
+        for (c in s) {
+            if (c == '"' || c == '\\' || c == '{' || c == '}') {
+                w |> write_char('\\')
+            }
+            w |> write_char(c)
+        }
+    }
+}
+
+[test(description = "A dastest child whose cells skip with the real helpers' reasons - an absent model, a split missing a sibling shard, a family filter, the test child not built, an absent device - writes a log the runner's classifier counts by reason, every skip line read and their sum the summary's skipped count, and a run's tally adds the kinds")]
+def test_skip_kinds_from_a_child_log(t : T?) {
+    let shard = path_join(test_temp_dir(), "Split-Probe-00001-of-00002.gguf")   //! its sibling never written
+    fopen(shard, "wb") $(f) {
+        f |> fwrite("xx")
+    }
+    let reasons <- [model_tier_skip_reason("/nonexistent/Absent-Model.gguf", false), model_tier_skip_reason(shard, false),
+        family_skip_reason("Llama-3.2-1B-Instruct-Q8_0.gguf", "qwen3"), child_exe_skip_text("k", "test_a.das"), "no CUDA device with NVRTC"]
+    t |> success(find(reasons[1], "missing sibling shard") >= 0, "the split's reason names the missing sibling: {reasons[1]}")
+    let src = path_join(test_temp_dir(), "skip_kinds_child.das")
+    fopen(src, "wb") $(f) {
+        f |> fwrite("options gen2\nrequire dastest/testing_boost public\n")
+        for (r, i in reasons, count()) {
+            f |> fwrite("[test(description = \"skip {i}\")]\ndef test_skip_{i}(t : T?) \{\n    t |> skip(\"{das_literal(r)}\")\n\}\n")
+        }
+    }
+    var out : string
+    let rc = run_child(child_cmd_at("dastest/dastest.das", [(name = "DAS_LOG_LEVEL", value = "info")], "--test \"{src}\""), out)
+    let kinds = skip_kinds_of(out)
+    let skipped = skipped_cells(child_summary(rc, out))
+    t |> equal(skipped, length(reasons), "the child skipped every cell:\n{out}")
+    t |> equal(kinds.missing, 2, "an absent model and a split missing a sibling shard are missing files")
+    t |> equal(kinds.filter, 1, "a family the run did not name is a filter")
+    t |> equal(kinds.child, 1, "the test child's missing exe is its own reason")
+    t |> equal(kinds.other, 1, "an absent device is another reason")
+    t |> equal(kinds.missing + kinds.filter + kinds.full + kinds.child + kinds.other, skipped, "every skip line of the log was read")
+    var tally = RunTally()
+    var one = RunTally(skipped = skipped, kinds = kinds)
+    tally += one
+    tally += one
+    t |> equal(tally.kinds.missing, 4, "a run's tally adds each child's kinds")
+    t |> equal(tally.skipped, 2 * skipped, "... beside its skipped count")
+    delete one
+    delete tally
+}
+
+[test(description = "`child_test_files` names the base names of the files dastest was handed by `--test` and `--together`, none where no file was handed, and nothing where a value is a folder")]
+def test_child_test_files_argv(t : T?) {
+    t |> equal(child_test_files(["daslang", "dastest/dastest.das", "--", "--test", "modules/dasLLAMA/tests/test_a.das", "--together", "x/test_b.das"]),
+        "test_a.das,test_b.das", "both flags' files, base names, in order")
+    t |> equal(child_test_files(["daslang", "dastest/dastest.das", "--", "--test-names", "test_x"]), "", "no file handed: none")
+    t |> equal(child_test_files(["daslang", "dastest/dastest.das", "--", "--test", "modules/dasLLAMA/tests"]), "", "a folder: nothing an --only token names")
+}
+
 [test(description = "A dry runner run whose models directory lacks its file's models says each on a MISSING line at info alone, and its REPORT line at warning counts the missing files; under a warning floor no MISSING line prints and the REPORT does")]
 def test_runner_missing_lines_are_info(t : T?) {
     if (get_platform_name() == "windows") {
@@ -1436,21 +1492,18 @@ def test_runner_missing_lines_are_info(t : T?) {
 [test(description = "A test child's verb with no exe built for this tree's key skips its cell - the panic dastest records as a skip, never a command - and the skip text names the reason and the runner command over every standing area and the files given; the skip text reads as the child kind")]
 def test_verb_cell_skips_without_the_child_exe(t : T?) {
     let was = get_env_variable("DAS_JIT_BASELINE")
-    set_env_variable("DAS_JIT_BASELINE", "{was}-no-child-exe-{ref_time_ticks()}")   //! a build variable re-keys the exe: none stands for the key
     var reached = false
     var panicked = ""
-    with_log_floor("error") {   //! the cell's skip line stays out of this file's log: the runner would count it
+    //! a build variable re-keys the exe, so none stands for the key; the cell's skip line stays out of this file's log under
+    //! the error floor, where the runner would count it
+    with_env_variables([(name = "DAS_JIT_BASELINE", value = "{was}-no-child-exe-{ref_time_ticks()}"), (name = "DAS_LOG_LEVEL", value = "error"),
+            (name = "DAS_LOGGER_LEVEL", value = "error")]) {
         try {
             let cmd = child_verb_cmd("ping", [(name = "DAS_LOG_LEVEL", value = "info")])
             reached = !empty(cmd)
         } recover {
             panicked = this_context().last_exception
         }
-    }
-    if (empty(was)) {
-        unset_env_variable("DAS_JIT_BASELINE")
-    } else {
-        set_env_variable("DAS_JIT_BASELINE", was)
     }
     t |> success(!reached, "no command comes back for an exe that does not stand")
     t |> success(panicked |> starts_with("test skipped"), "the panic opens with dastest's skip mark: '{panicked}'")
