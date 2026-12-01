@@ -111,8 +111,8 @@ def test_fleet_commands(t : T?) {
     t |> success(find(report, "  11 s  cell_x") >= 0 && find(report, "cell_y") < 0, "a cell keeps its longest reading, the top list cuts at `top`")
     let status = status_command("20261027-000000")
     t |> success(find(status, "REPORT") >= 0 && find(status, "RUN-EXIT") >= 0
-        && find(status, "MISSING") >= 0,
-        "the status reads each home's REPORT, RUN-EXIT and MISSING lines")
+        && find(status, "|MISSING) ") >= 0,
+        "the status reads each home's REPORT, RUN-EXIT and MISSING lines, the MISSING ones at the info level they print at")
     t |> success(find(status, "|WALL |LOST |STOPPED'") >= 0, "and the lines of a run that stopped short: the wall, the lost batch, the stop")
     //! a partial `down` leaves the indices sparse: `up` numbers past
     //! the largest

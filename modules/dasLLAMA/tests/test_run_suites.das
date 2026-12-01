@@ -12,6 +12,7 @@ require dasllama/dasllama_env   // models_dir_resolved: the models directory the
 require _child_run   // disable_module_flags, child_cmd_root_leaving: what a spawned child leaves out
 require _kernel_census   // census_read_of, with_kernel_census
 require daslib/fio
+require daslib/rtti   // this_context: the panic a verb cell's skip raises
 require daslib/strings_boost
 require strings
 require math
@@ -1380,6 +1381,85 @@ def test_missing_models_leave_scratch_files(t : T?) {
     t |> equal(length(free), 0, "a model-free suite's file names no stocked model: {free}")
     var why : string
     rmdir_rec(dir, why)
+}
+
+[test(description = "`skip_kinds_of` counts a child log's skip lines by the reason the skip helpers give - a missing model, a family or category filter, the size tier, the test child not built, another - and `skip_report` says each count, a skip with no line read and the missing model files, while `report_level` puts the REPORT at warning on a skip or a missing file, error on a failure, info on neither")]
+def test_skip_kinds_and_report(t : T?) {
+    let big = path_join(test_temp_dir(), "Tier-Probe.gguf")
+    fopen(big, "wb") $(f) {
+        f |> fwrite("xx")
+    }
+    let reasons <- [model_tier_skip_reason("/nonexistent/Absent-Model.gguf", false),
+        family_skip_reason("Llama-3.2-1B-Instruct-Q8_0.gguf", "qwen3"),
+        category_skip_reason("Llama-3.2-1B-Instruct-Q8_0.gguf", "gemma4-e4b"),
+        model_tier_skip_reason(big, false, 1ul),
+        child_exe_skip_text("k", "test_a.das"),
+        "no CUDA device with NVRTC"]
+    let log_text = join([for (r in reasons); "[I] \tskipped: {r}"], "\n") + "\n--- SKIPPED 'cell'\n6 tests, 0 passed, 0 failed, 0 errors, 6 skipped\n"
+    let kinds = skip_kinds_of(log_text)
+    t |> equal(kinds.missing, 1, "an absent model file is a missing model: {reasons[0]}")
+    t |> equal(kinds.filter, 2, "a family and a category the run did not name are filters: {reasons[1]} / {reasons[2]}")
+    t |> equal(kinds.full, 1, "a model past the size tier is the full suite's: {reasons[3]}")
+    t |> equal(kinds.child, 1, "the test child's missing exe is its own reason")
+    t |> equal(kinds.other, 1, "an absent device is another reason")
+    let said = skip_report(7, kinds, 3)
+    t |> success(find(said, "7 cell(s) skipped - 1 a missing model or fixture, 2 an arm, family or category filter, ") == 0, "the clause leads with the count and the reasons in order: {said}")
+    t |> success(find(said, "1 the test child not built") >= 0 && find(said, "1 no reason line read") >= 0, "a skip past the lines read is said as unread: {said}")
+    t |> success(find(said, ", 3 model file(s) missing (each on a MISSING info line)") >= 0, "the missing model files ride the same clause: {said}")
+    t |> equal(skip_report(0, SkipKinds(), 0), "0 cell(s) skipped", "nothing skipped, nothing missing: the bare count")
+    t |> equal(report_level(1, 4, 2), LOG_ERROR, "a failure: error")
+    t |> equal(report_level(0, 4, 0), LOG_WARNING, "a skip: warning - the run's one summary of them")
+    t |> equal(report_level(0, 0, 2), LOG_WARNING, "a missing model file: warning")
+    t |> equal(report_level(0, 0, 0), LOG_INFO, "neither: info")
+}
+
+[test(description = "A dry runner run whose models directory lacks its file's models says each on a MISSING line at info alone, and its REPORT line at warning counts the missing files; under a warning floor no MISSING line prints and the REPORT does")]
+def test_runner_missing_lines_are_info(t : T?) {
+    if (get_platform_name() == "windows") {
+        t |> skip("the dry run stands in a POSIX no-op binary for the child")
+        return
+    }
+    let dir = path_join(test_temp_dir(), "dasllama_missing_info")
+    mkdir_rec(dir)
+    let args = "--suite stocked --only test_gpu_model_swap --das /usr/bin/true"
+    var info : string
+    t |> equal(run_runner(args, info, "DASLLAMA_MODELS_DIR={dir} DAS_LOG_LEVEL=info "), 0, "the dry run exits clean:\n{info}")
+    t |> success(find(info, "[I] MISSING SmolLM2-135M-Instruct-Q8_0.gguf") >= 0, "a missing model is an info line:\n{info}")
+    t |> success(find(info, "[W] REPORT suite stocked only test_gpu_model_swap: ") >= 0 && find(info, " model file(s) missing (each on a MISSING info line)") >= 0,
+        "the REPORT is the warning, counting the missing files:\n{info}")
+    var warned : string
+    t |> equal(run_runner(args, warned, "DASLLAMA_MODELS_DIR={dir} DAS_LOG_LEVEL=warning "), 0, "the dry run under a warning floor exits clean:\n{warned}")
+    t |> success(find(warned, "] MISSING ") < 0, "no MISSING line under a warning floor:\n{warned}")
+    t |> success(find(warned, "[W] REPORT ") >= 0, "the REPORT still prints:\n{warned}")
+}
+
+[test(description = "A test child's verb with no exe built for this tree's key skips its cell - the panic dastest records as a skip, never a command - and the skip text names the reason and the runner command over every standing area and the files given; the skip text reads as the child kind")]
+def test_verb_cell_skips_without_the_child_exe(t : T?) {
+    let was = get_env_variable("DAS_JIT_BASELINE")
+    set_env_variable("DAS_JIT_BASELINE", "{was}-no-child-exe-{ref_time_ticks()}")   //! a build variable re-keys the exe: none stands for the key
+    var reached = false
+    var panicked = ""
+    with_log_floor("error") {   //! the cell's skip line stays out of this file's log: the runner would count it
+        try {
+            let cmd = child_verb_cmd("ping", [(name = "DAS_LOG_LEVEL", value = "info")])
+            reached = !empty(cmd)
+        } recover {
+            panicked = this_context().last_exception
+        }
+    }
+    if (empty(was)) {
+        unset_env_variable("DAS_JIT_BASELINE")
+    } else {
+        set_env_variable("DAS_JIT_BASELINE", was)
+    }
+    t |> success(!reached, "no command comes back for an exe that does not stand")
+    t |> success(panicked |> starts_with("test skipped"), "the panic opens with dastest's skip mark: '{panicked}'")
+    let text = child_exe_skip_text("k1", "test_a.das,test_b.das")
+    t |> success(text |> starts_with(CHILD_EXE_SKIP), "the skip opens with its reason: {text}")
+    t |> equal(CHILD_RUN_AREAS, join(standing_areas(), ","), "the command names every standing area the runner has")
+    t |> success(find(text, "modules/dasLLAMA/tests/run.das -- --area {CHILD_RUN_AREAS} --only test_a.das,test_b.das") >= 0, "and the runner command over the files given: {text}")
+    t |> success(find(child_exe_skip_text("k1", ""), "--only") < 0, "a folder run names no --only")
+    t |> equal(skip_kinds_of("[W] \tskipped: {text}\n").child, 1, "the runner counts it as the child kind")
 }
 
 [test(description = "`reap_images` removes the .dlim and .tmp files a directory gained since the kept set was taken, counts them and their bytes, and leaves the kept images and every other file; a second reap removes nothing")]

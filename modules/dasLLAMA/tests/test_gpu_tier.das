@@ -897,7 +897,7 @@ def private unarmed_home_child(gpu : string; cuda : bool) : string {
     let envs <- (cuda ? [(name = "DASLLAMA_GPU", value = gpu), (name = "DASLLAMA_CUDA", value = "1"), (name = "CUDA_VISIBLE_DEVICES", value = "-1")]
         : [(name = "DASLLAMA_GPU", value = gpu), (name = "DASLLAMA_CUDA", value = ""), (name = "VK_ICD_FILENAMES", value = nowhere),
             (name = "VK_DRIVER_FILES", value = nowhere)])
-    run_verb_child(child_verb_cmd("resident-load", envs, "\"/nonexistent/dasllama_unarmed.gguf\" 0"), 240.0, out)   //! the root compiles where no child exe stands
+    run_verb_child(child_verb_cmd("resident-load", envs, "\"/nonexistent/dasllama_unarmed.gguf\" 0"), 240.0, out)
     return out
 }
 

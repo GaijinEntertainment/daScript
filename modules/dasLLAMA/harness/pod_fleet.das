@@ -582,7 +582,7 @@ def status_command(run : string) : string {
     let at = "{FLEET_LOGS}/{run}"
     return ("for h in {homes}; do f={at}/$h.log; [ -f $f ] || continue;"
         + " echo \"== $h: $(grep -cE 'DONE' $f) done\";"
-        + " grep -E '^(\\[[IWE]\\] )?(REPORT|NEXT|WAIT) |^\\[W\\] MISSING|^PREWARM|^CACHE-(IN|OUT) |MODEL-FREE-EXIT|COPY-FAILED|RUN-EXIT|WALL |LOST |STOPPED' $f;"
+        + " grep -E '^(\\[[IWE]\\] )?(REPORT|NEXT|WAIT|MISSING) |^PREWARM|^CACHE-(IN|OUT) |MODEL-FREE-EXIT|COPY-FAILED|RUN-EXIT|WALL |LOST |STOPPED' $f;"
         + " grep -E 'DONE' $f | grep -vE ' 0 failed, 0 errors';"
         + " c={at}/$h/copy; if [ -f $c/failed ]; then echo \"COPY $h: failed on $(cat $c/failed)\";"
         + " elif [ -f $c/done ]; then echo \"COPY $h: done, $(grep -c '^COPIED ' $c/copy.log) file(s) copied\";"

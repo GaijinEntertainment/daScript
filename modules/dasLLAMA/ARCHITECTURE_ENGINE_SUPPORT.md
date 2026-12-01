@@ -112,7 +112,8 @@ program's compile - a record serves the root file it was written from, by path -
 the runtime libraries, the build environment and the sources the build reads. A test computes that
 key from the environment it inherits, so the runner first sets on itself each tune variable it hands
 its children (`tune_vars_of`). A spawn then costs a process start, where a root of its own costs an
-engine compile inside its test. A standalone exe keeps its sidecar beside it, so the per-box file's
+engine compile inside its test; a verb cell run where no exe stands for its key (plain dastest, outside the runner) skips,
+naming the runner command that builds it. A standalone exe keeps its sidecar beside it, so the per-box file's
 hook stands down in the test child (`ARCHITECTURE_MEASUREMENT_FAT_START.md#box-runtime-file`).
 
 `tests/REVIEW.das`'s `check_one_test_child` reds a `_*_root.das` file, a `child_cmd` or

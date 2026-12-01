@@ -1306,9 +1306,71 @@ def private temp_dir() : string {
     return empty(tmp) ? "/tmp" : tmp
 }
 
+//! a run's skipped cells by the reason each skip line gives (`skip_kind_of`)
+struct SkipKinds {
+    missing : int   //! a model file or fixture the box does not hold
+    filter : int   //! an arm, family or category the run did not name
+    full : int   //! the full suite's alone: a large model, a cell no test wall admits
+    child : int   //! the test child's exe not built: a dastest run outside the runner
+    other : int   //! anything else: an absent device, an unarmed home, the interpreter
+}
+
+def operator +=(var a : SkipKinds; b : SkipKinds) {
+    a.missing += b.missing
+    a.filter += b.filter
+    a.full += b.full
+    a.child += b.child
+    a.other += b.other
+}
+
+//! the skip lines (`skipped: <reason>`) of a child's log `log_text`, counted by reason. Non-private: test_run_suites.das
+//! pins it
+def skip_kinds_of(log_text : string) : SkipKinds {
+    var kinds = SkipKinds()
+    let mark = "skipped: "
+    for (line in split(log_text, "\n")) {
+        let at = find(line, mark)
+        continue if (at < 0)
+        let reason = slice(line, at + length(mark))
+        if (find(reason, CHILD_EXE_SKIP) >= 0) {
+            kinds.child++
+        } elif (find(reason, "DASLLAMA_TEST_") >= 0) {
+            kinds.filter++
+        } elif (find(reason, "DASLLAMA_PARITY_FULL") >= 0) {
+            kinds.full++
+        } elif (find(reason, " not present") >= 0 || find(reason, "missing sibling shard") >= 0) {
+            kinds.missing++
+        } else {
+            kinds.other++
+        }
+    }
+    return kinds
+}
+
+//! the REPORT's skip clause: `skipped` cells by `kinds` (a count past the lines read is said as unread) and the `missing`
+//! model files of the run's MISSING lines. Non-private: test_run_suites.das pins it
+def skip_report(skipped : int; kinds : SkipKinds; missing : int) : string {
+    let read = kinds.missing + kinds.filter + kinds.full + kinds.child + kinds.other
+    let parts <- [for (part in [(n = kinds.missing, say = "a missing model or fixture"), (n = kinds.filter, say = "an arm, family or category filter"),
+                                (n = kinds.full, say = "the full suite's alone"), (n = kinds.child, say = "the test child not built"),
+                                (n = kinds.other, say = "another reason (an absent device, an unarmed home)"),
+                                (n = skipped - read, say = "no reason line read")]); "{part.n} {part.say}"; where part.n > 0]
+    let by = empty(parts) ? "" : " - {join(parts, ", ")}; each cell's reason is an info line of its child's log"
+    let files = missing == 0 ? "" : ", {missing} model file(s) missing (each on a MISSING info line)"
+    return "{skipped} cell(s) skipped{by}{files}"
+}
+
+//! the REPORT line's level: an error on a failure, a warning on a skipped cell or a missing model file - the run's one
+//! summary of them - else info. Non-private: test_run_suites.das pins it
+def report_level(failures, skipped, missing : int) : int {
+    return LOG_ERROR if (failures > 0)
+    return (skipped > 0 || missing > 0) ? LOG_WARNING : LOG_INFO
+}
+
 struct RunTally {
     failures : int
     skipped : int
+    kinds : SkipKinds   //! the skipped cells by reason
     cached : int   //! the files reported from their passes on record, not run (`skips_cached`)
     failed_tags : array<string>
     walled : string   //! why the run stopped short - a test past the wall, a batch without its verdicts ("" = it ran to its end)
@@ -1663,12 +1725,15 @@ def reap_after(cfg : RunArgs; models : string; kept : table<string>; tag : strin
     return reaped.count
 }
 
-//! a MISSING line a model file the run's `files` name that the models directory does not hold
-def private log_missing_models(files : array<string>) {
+//! a MISSING info line a model file the run's `files` name that the models directory does not hold; returns how many -
+//! the REPORT line counts them
+def private log_missing_models(files : array<string>) : int {
     let dir = models_dir_resolved()
-    for (m in missing_models(files, dir)) {
-        to_log(LOG_WARNING, "MISSING {m.name}: {dir} does not hold it, and its cells skip (named by {m.asked})\n")
+    var inscope missing <- missing_models(files, dir)
+    for (m in missing) {
+        to_log(LOG_INFO, "MISSING {m.name}: {dir} does not hold it, and its cells skip (named by {m.asked})\n")
     }
+    return length(missing)
 }
 
 //! one dastest child per file, `--nreps` times. On an area run the image suite's child gets the
@@ -1888,6 +1953,7 @@ def private run_files(cfg : RunArgs; files : array<string>; image_arms : string;
             let verdict = child_verdict(rc, summary, log_text)
             to_log(rc == 0 ? LOG_INFO : LOG_ERROR, "DONE {tag}: {seat} exit={rc} {verdict} elapsed={secs}s log={log_path}\n")
             tally.skipped += skipped_cells(summary)
+            tally.kinds += skip_kinds_of(log_text)
             tally.cached += cached_files(log_text)
             reap_after(cfg, models, kept_images, tag)
             continue if (rc == 0)
@@ -2134,6 +2200,7 @@ def private census_folder() : string {
 def operator +=(var a : RunTally; b : RunTally) {
     a.failures += b.failures
     a.skipped += b.skipped
+    a.kinds += b.kinds
     a.cached += b.cached
     a.failed_tags |> push_from(b.failed_tags)
     a.waited += b.waited
@@ -2257,8 +2324,8 @@ def scope_relaxed_in(cfg : RunArgs; full : bool) : string {
         + (cfg.skip > 0 ? " resumed at child {cfg.skip}" : ""))
 }
 
-//! the run tells the next step itself: what ran, what a missing model skipped, what is still owed
-def private print_report(cfg : RunArgs; areas : array<string>; n_files, n_excluded : int; tally : RunTally; core : bool) {
+//! the run tells the next step itself: what ran, what it skipped and why, the `missing` model files, what is still owed
+def private print_report(cfg : RunArgs; areas : array<string>; n_files, n_excluded, missing : int; tally : RunTally; core : bool) {
     let picked = !empty(cfg.category) ? "category {cfg.category}" : "suite {cfg.suite}"
     let scope = ((cfg.changed ? "changed vs {cfg.base}" : (!empty(areas) ? "areas {join(areas, ",")}" : picked))
         + (empty(cfg.only) ? "" : " only {cfg.only}") + scope_relaxed(cfg))
@@ -2268,7 +2335,8 @@ def private print_report(cfg : RunArgs; areas : array<string>; n_files, n_exclud
     if (!empty(tally.walled)) {
         to_log(LOG_ERROR, "STOPPED, the files after it not run: {tally.walled}\n")
     }
-    to_log(tally.failures == 0 ? LOG_INFO : LOG_ERROR, "REPORT {scope}: {n_files} file(s),{cached_report(tally.cached)} {tally.failures} failed{failed_list}, {tally.skipped} cell(s) skipped (a filtered arm, an absent device, or a missing model or fixture - each skips loudly){excluded}{waited}\n")
+    let skips = skip_report(tally.skipped, tally.kinds, missing)
+    to_log(report_level(tally.failures, tally.skipped, missing), "REPORT {scope}: {n_files} file(s),{cached_report(tally.cached)} {tally.failures} failed{failed_list}, {skips}{excluded}{waited}\n")
     if (cfg.changed) {
         if (core) {
             to_log(LOG_INFO, "NEXT the engine core changed: the whole stocked set before the PR - run.das -- --suite stocked over the fleet, a pod a GPU home (harness/pod_fleet.das)\n")
@@ -2385,10 +2453,10 @@ def main() : int {
         fwrite(fstdout(), model_list_text(cfg, chunks, models_dir_resolved(), parity_full_mode()))
         return 0
     }
-    log_missing_models(only)
+    let missing = log_missing_models(only)
     let area_run = !empty(areas) || cfg.changed
     let whole = census_whole(cfg, areas, inherited_filters())
     let tally <- run_plan(cfg, only, plan.image_arms, area_run, whole)
-    print_report(cfg, areas, length(only), length(split.excluded), tally, core)
+    print_report(cfg, areas, length(only), length(split.excluded), missing, tally, core)
     return tally.failures
 }

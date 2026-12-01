@@ -21,14 +21,18 @@ def das_exe() : string {
 
 //! `blk` with DAS_LOG_LEVEL and DAS_LOGGER_LEVEL (which wins where both are set) both info for the children it spawns,
 //! each put back after: the lines a child logs at LOG_INFO reach its captured output whatever level the test runs under
-def with_child_log_info(blk : block<() : void>) {
-    let level = env_value_of("DAS_LOG_LEVEL")
-    let logger_level = env_value_of("DAS_LOGGER_LEVEL")
-    set_env_variable("DAS_LOG_LEVEL", "info")
-    set_env_variable("DAS_LOGGER_LEVEL", "info")
-    invoke(blk)
+def with_child_log_info(blk : block<() : void>) => with_log_floor("info", blk)
+
+//! `blk` with DAS_LOG_LEVEL and DAS_LOGGER_LEVEL both `level`, each put back after: to_log reads the floor at every call,
+//! in this process and in the children it spawns
+def with_log_floor(level : string; blk : block<() : void>) {
+    let was = env_value_of("DAS_LOG_LEVEL")
+    let logger_was = env_value_of("DAS_LOGGER_LEVEL")
     set_env_variable("DAS_LOG_LEVEL", level)
-    set_env_variable("DAS_LOGGER_LEVEL", logger_level)
+    set_env_variable("DAS_LOGGER_LEVEL", level)
+    invoke(blk)
+    set_env_variable("DAS_LOG_LEVEL", was)
+    set_env_variable("DAS_LOGGER_LEVEL", logger_was)
 }
 
 //! run `cmd` to its end (five minutes at most); `output` is everything it printed, the result its exit code
@@ -262,11 +266,45 @@ def child_exe_ensure() : string {
     return warm == 0 ? "" : "the test child built and its first start failed (exit {warm}):\n{out}"
 }
 
-//! The command that runs the test child's `verb` under `envs`, stderr folded into stdout: the standalone exe where the
-//! one for this tree is built, else the root under daslang - the same program, an engine compile slower
+//! the opening of the skip a verb's cell records where no test child's exe stands; run.das counts its skips by it
+let CHILD_EXE_SKIP = "the test child's exe is not built for this tree, binary and environment"
+
+//! the standing areas a runner command names to reach any test file; test_run_suites.das holds it to run.das's
+let CHILD_RUN_AREAS = "audio,vision,tts,translate,llm,infra"
+
+//! the base names of the test files this dastest process was handed (`--test`, `--together`), comma-joined; "" where a
+//! value is a folder, which no `--only` token names
+def child_test_files() : string {
+    let args <- get_command_line_arguments()
+    var names : array<string>
+    for (i in range(1, length(args))) {
+        continue if (args[i - 1] != "--test" && args[i - 1] != "--together")
+        return "" if (!(args[i] |> ends_with(".das")))
+        names |> push(base_name(args[i]))
+    }
+    return join(names, ",")
+}
+
+//! the skip text of a verb cell with no exe for `key`: the reason, and the runner command that builds the exe and runs
+//! `files` (`child_test_files`)
+def child_exe_skip_text(key, files : string) : string {
+    let only = empty(files) ? "" : " --only {files}"
+    return ("{CHILD_EXE_SKIP} (key {key}): plain dastest builds none, and the root compiled inside the cell would answer "
+        + "otherwise - run it through the suite runner, which builds the exe first: cd {get_das_root()} && {das_exe()}{child_disable_flags()} -jit "
+        + "modules/dasLLAMA/tests/run.das -- --area {CHILD_RUN_AREAS}{only}")
+}
+
+//! The command that runs the test child's `verb` under `envs`, stderr folded into stdout, on the standalone exe the runner
+//! built for this tree. With none built the cell skips here, its reason and the runner command on a warning line - only
+//! a dastest run outside the runner reaches it, and has no summary to carry it: dastest records a panic whose text opens
+//! with `test skipped` as the cell's skip
 def child_verb_cmd(verb : string; envs : array<tuple<name : string; value : string>>; args : string = "") : string {
-    let path = child_exe_path(child_exe_key())
+    let key = child_exe_key()
+    let path = child_exe_path(key)
+    if (!stat(path).is_valid) {
+        to_log(LOG_WARNING, "\tskipped: {child_exe_skip_text(key, child_test_files())}\n")
+        panic("test skipped")
+    }
     let tail = empty(args) ? verb : "{verb} {args}"
-    return child_cmd(slice(CHILD_ROOT, length("modules/dasLLAMA/tests/")), envs, tail) if (!stat(path).is_valid)
     return shell_line(envs, "\"{path}\" {tail}")
 }
