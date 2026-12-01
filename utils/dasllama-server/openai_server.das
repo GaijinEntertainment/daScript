@@ -3035,8 +3035,19 @@ def gpu_slot_load_begin() {
 
 //! a slot's model loaded on the home the slot asks: a `cpu` slot, and every slot of a server on the CPU home
 //! (`set_server_cpu_home`), on the CPU home (`load_model_on_cpu_home`) whatever the environment asks or another slot
-//! armed, every other slot under the want the caller set
-def slot_load_model(path : string; quant : QuantMode; backend : string) : Model {
+//! armed, every other slot under the want the caller set; `head` false - the slot's mtp = 0 - loads it with no NextN
+//! draft head (`with_nextn_head`), so a head the home cannot serve never fails a slot that does not speculate
+def slot_load_model(path : string; quant : QuantMode; backend : string; head : bool = true) : Model {
+    return <- slot_load_on_home(path, quant, backend) if (head)
+    var m = Model()
+    with_nextn_head(false) {
+        delete m   // fresh above; the delete licenses the move on this heap (PERF030)
+        m <- slot_load_on_home(path, quant, backend)
+    }
+    return <- m
+}
+
+def private slot_load_on_home(path : string; quant : QuantMode; backend : string) : Model {
     return <- load_model_on_cpu_home(path, quant) if (server_cpu_home_for(backend))
     return <- load_model(path, quant)
 }
@@ -3160,7 +3171,7 @@ def private handle_model_load(req : FrontReq; var resp : Reply) : http_status { 
     }
     var failed = catch_worker_panic(failure) {
         delete m   // fresh above; the delete licenses the move on this heap (PERF030)
-        m <- slot_load_model(rpath, quant, backend)
+        m <- slot_load_model(rpath, quant, backend, g_sched_defaults.mtp != 0)
     }
     if (failed) {
         if (prev_owner >= 0) {
@@ -8161,7 +8172,7 @@ struct private SchedDefaults {
     prefix_states : int64        //! a recurrent model's checkpoint count budget
     prefix_state_bytes : int64   //! ... and byte budget (0 = the count alone)
     kv_dtype : KVDtype
-    mtp : int   //! -1 auto (`mtp_auto_arms`) | 0 off | 1 on
+    mtp : int = -1   //! -1 auto (`mtp_auto_arms`) | 0 off | 1 on
 }
 
 var private g_sched_defaults = SchedDefaults()
