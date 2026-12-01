@@ -3188,7 +3188,7 @@ CPU large-language-model inference in pure daslang: load a GGUF model, tokenize,
 - `attach_mtp_drafter` - Attach the assistant drafter at `path` to `model` for speculative decode on the GPU driver that serves it (Metal or the Vulkan resident driver); false where every driver refused it (a drafter made for another target, a model the driver does not serve whole), each refusal logged.
 - `attach_mtp_sidecar` - Attach the assistant drafter that sits beside the model at `model_path` (`mtp_drafter_sidecar`): the drafter's path where it attached, "" where none sits there or every driver refused it (each refusal logged).
 - `block_drafter_attached` - Whether a block drafter is attached to `model`.
-- `block_drafter_confidence` - The block drafter's confidence cut as set (`set_block_drafter_confidence`); 0 = none is set, and a trunk runs its own default.
+- `block_drafter_confidence` - The block drafter's confidence cut as it stands (`set_block_drafter_confidence`, else `DASLLAMA_DFLASH_CONFIDENCE`); 0 both where none is set and where a set cut keeps every draft.
 - `caps` - What `model` honestly supports at the chat layer (see LlmCaps) — e.g.
 - `create_batch_workspace` - Create the caller-owned scratch that `eval_batch` steps through — one per concurrent batch, reused across calls (buffers grow to the largest batch seen).
 - `create_kv_pool` - Create a caller-owned PAGED KV pool over `model`'s cache geometry: sessions over it allocate pages of `page_rows` positions on demand instead of the full `seq_len` slab, so many sessions share one elastic pool; keep it alive as long as sessions live.

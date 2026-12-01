@@ -327,7 +327,7 @@ def set_block_drafter_confidence(cut : float) {
 }
 
 def block_drafter_confidence() : float {
-    //! The block drafter's confidence cut as set (``set_block_drafter_confidence``); 0 = none is set, and a trunk runs its own default.
+    //! The block drafter's confidence cut as it stands (``set_block_drafter_confidence``, else ``DASLLAMA_DFLASH_CONFIDENCE``); 0 both where none is set and where a set cut keeps every draft.
     return block_drafter_confidence_()
 }
 
