@@ -3278,7 +3278,7 @@ def private rdec_land_pick(var s : Session; pick : int64) {
     }
 }
 
-//! the picks the first `n` rows landed, taken back: the step is declined after them, and the CPU rails' redo lands every row's logits
+//! the picks the first `n` rows landed, taken back: the step is declined after them, and the per-row path's redo lands every row's logits or fails by name
 def private rdec_unland_picks(var sessions : array<Session?>; n : int64) {
     for (i in range64(n)) {
         var s & = unsafe(*sessions[i])
@@ -3298,7 +3298,7 @@ var private @scratch @exact_size g_rdec_cossin : array<float>
 var private @scratch @exact_size g_rdec_cossin_next : array<float>   //! the next position's rope row a chained step stages
 var private @scratch @exact_size g_rdec_tmp : array<float>
 
-// why a resident override handed a call back to the CPU rails; each kind is said once per armed model
+// why a resident override passed a call off the device; each kind is said once per armed model
 enum private RdecPass {
     codec
     gap
@@ -3379,7 +3379,7 @@ def private rdec_pass_words(kind : RdecPass) : string {
 def private rdec_pass_text(kind : RdecPass; a, b : int64) : string {
     var why = ""
     if (kind == RdecPass.codec) {
-        why = "the session's K/V codec {kv_dtype_of(int(a))}/{kv_dtype_of(int(b))} is not the armed mirror codec {g_rdec_kvdt} (a session made for the CPU rails)"
+        why = "the session's K/V codec {kv_dtype_of(int(a))}/{kv_dtype_of(int(b))} is not the armed mirror codec {g_rdec_kvdt} (create the session in the armed mirror codec)"
     } elif (kind == RdecPass.gap) {
         why = "position {a} is past the mirror's {b} live rows"
     } elif (kind == RdecPass.cap) {
@@ -3554,13 +3554,13 @@ def assist_bind_rung(active, codec_ok : bool; end, cap : int64; owns : bool; nre
     return AssistBindRung.no_region
 }
 
-//! the region `s`'s round of `nr` rows from `pos` serves in, bound and holding its rows to `pos`, or -1 (another codec, the pass
-//! counted; past the region's context, a skipped round, no pass: its plain step counts its own; no free region but `taken`) - every
-//! rung before any state moves, so a refused stream steps plain after the tick's verify and takes no region from it
+//! the region `s`'s round of `nr` rows from `pos` serves in, bound and holding its rows to `pos`, or -1 (another codec or past the
+//! region's context: a skipped round, no pass - the plain step counts its own; no free region but `taken`) - every rung before
+//! any state moves, so a refused stream steps plain after the tick's verify and takes no region from it
 [arch(at="../ARCHITECTURE_GPU_VULKAN_MTP.md#resident-assistant-drafter")]
 def gpu_resident_assist_bind(t : Model; var s : Session; pos, nr : int64; taken : array<int64>) : int64 {
     let held = rdec_takes(t)
-    let rung = assist_bind_rung(held, held && rdec_session_codec_ok(s), pos + nr, g_rdec_cap, rdec_owns(s, s.rdec_region),
+    let rung = assist_bind_rung(held, held && !rdec_session_codec_gate(s).passes, pos + nr, g_rdec_cap, rdec_owns(s, s.rdec_region),
         long_length(g_rdec_regions), taken) $(i) => g_rdec_regions[i].pinned
     return -1l if (rung != AssistBindRung.bind)
     let r = rdec_bind_region(t, s)
@@ -5866,7 +5866,7 @@ def private rdec_host_experts_rows(l : int64; xb : float const?; logits : float 
 def private vulkan_ple_gate(t : Model; s : Session; npos, start_pos : int64) : bool
     => has_ple(t.config) && rdec_takes(t) && rdec_ple_proj_on()
 
-// the "vulkan" whole-prefill override — host KV hydrates back on demand, so the CPU rails always take over from a valid authority
+// the "vulkan" whole-prefill override — a call it passes fails by name (`rdec_pass_fail`); host KV hydrates back on demand
 [hot_path, arch(at="../ARCHITECTURE_GPU.md#gpu-backends")]   // per prefill call
 def private vulkan_resident_prefill(t : Model; var s : Session; npos, start_pos : int64) : bool {
     return false if (!rdec_takes(t))
@@ -6744,7 +6744,7 @@ def private vulkan_resident_batch_decode_go(t : Model; ws : BatchWorkspace; var 
         let r = rdec_bind_region(t, s)
         if (r < 0l) {
             rdec_unland_picks(sessions, i)
-            return false   //! the CPU rails redo the whole step: rows already stepped here rewrite the same position, and their regions resync from the host
+            return false   //! the per-row path redoes the whole step or fails by name: rows already stepped here rewrite the same position, and their regions resync from the host
         }
         rdec_row_bind(t, s, r, ws.positions[i], i, "row-at-a-time")
         rdec_batch_one_row(t, ws, s, r, i)

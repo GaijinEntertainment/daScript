@@ -1022,9 +1022,9 @@ def private cpu_pass_total() : int64 {
     return n
 }
 
-//! a discrete home's draft step anchored at the region's context: the bind skips the round, and no CPU pass is counted - nothing
-//! leaves the device
-def private past_context_skip_uncounted(t : T?; trg : Model; var s : Session; row : GStepRow; tag : string) {
+//! a discrete home's draft step anchored at the region's context, and one on a session of another codec: the bind skips each
+//! round and counts no CPU pass - nothing leaves the device, and the plain step after a skipped round counts its own
+def private skipped_rounds_uncounted(t : T?; trg : Model; var s : Session; row : GStepRow; tag : string) {
     let cap = gpu_device_session_ctx()
     let p0 = cpu_pass_total()
     var dg = -1l
@@ -1032,6 +1032,10 @@ def private past_context_skip_uncounted(t : T?; trg : Model; var s : Session; ro
     hg |> resize(long_length(row.hg))
     t |> success(!dev_draft_step(trg, s, row.seed, cap, row.h, dg, hg), "{tag}: a draft step anchored at the region's context {cap} is skipped")
     t |> equal(cpu_pass_total(), p0, "{tag}: the skipped round counts no CPU pass (gpu_cpu_passes)")
+    var other <- make_run_state(trg.config, KVDtype.f32, KVDtype.f32)
+    t |> success(!dev_draft_step(trg, other, row.seed, row.anchor, row.h, dg, hg), "{tag}: a draft step on an f32 session, not the mirror's codec, is skipped")
+    t |> equal(cpu_pass_total(), p0, "{tag}: the codec's skipped round counts no CPU pass either (gpu_cpu_passes)")
+    delete other
     delete hg
 }
 
@@ -1057,7 +1061,7 @@ def private gstep_collect(t : T?; trg : Model; dr : GemmaDrafter; prompt : array
     } else {
         t |> success(dev_draft_step(trg, s, row.seed, row.anchor, row.h, row.dg, row.hg), "{tag}: the device draft step served")
         dev_drafter_last_logits(row.lg)
-        past_context_skip_uncounted(t, trg, s, row, tag)
+        skipped_rounds_uncounted(t, trg, s, row, tag)
     }
     moe_gpu_hydrate_session(trg, s)   //! the rows come off the host cache: the resident driver's device-only rows come down first
     if (window_control && oracle_q8()) {
