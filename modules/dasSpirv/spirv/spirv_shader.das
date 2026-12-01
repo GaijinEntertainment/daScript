@@ -36,12 +36,20 @@ def private build_uint_array_literal(words : array<uint>; at : LineInfo) : Expre
             memcpy(addr(bytes[0]), addr(words[0]), n * 4)
         }
     }
-    var blob = new ExprConstString(at = at)
+    var blob = new ExprConstString(at = at, _type = new TypeDecl(at = at, baseType = Type.tString))
+    blob._type.flags.constant = true
     blob.value |> clone(bytes)
     delete bytes
+    let reflectMod = find_compiling_module("spirv_reflect")
+    var unpackFn = find_unique_function(reflectMod, "unpack_spirv_words")
     var unpack = new ExprCall(at = at, name := "spirv_reflect::unpack_spirv_words")
+    unpack.func = unpackFn
+    unpack._type = clone_type(unpackFn.result)
     unpack.arguments |> emplace(blob)
-    unpack.arguments |> emplace_new() <| new ExprConstInt(at = at, value = n)
+    var count = new ExprConstInt(at = at, value = n,
+        _type = new TypeDecl(at = at, baseType = Type.tInt))
+    count._type.flags.constant = true
+    unpack.arguments |> emplace(count)
     return unpack
 }
 
@@ -183,12 +191,14 @@ class SpirvShader : AstFunctionAnnotation {
             var words <- generate_spirv(func, err, shader_stage(), local_size, local_size_ids, mesh_cfg, early_frag, precise, refl, kernel_self_of(func))
             if (err |> empty()) {
                 glob.init = build_uint_array_literal(words, func.at)
+                glob.flags.init_via_move = true
                 // Fill the companion reflection global in the same fixup (gated on the blob's
                 // null init, so both fill exactly once).
                 var rwords <- encode_reflection(refl)
                 var rglob <- find_variable(compiling_module(), "{argName}_reflect")
                 if (rglob != null && rglob.init == null) {
                     rglob.init = build_uint_array_literal(rwords, func.at)
+                    rglob.flags.init_via_move = true
                 }
                 rglob := null
                 delete rwords
