@@ -34,6 +34,7 @@ require _metal_batched_cells   // metal_qwen_moe_cells: the Qwen1.5 Q8_0 cut's M
 require _metal_prefill_cells   // prefill_parity_*: the Metal prefill rows
 require _metal_matrix_cells   // matrix_*: the support-matrix rows
 require _metal_mtp_cells   // mtp_parity_metal, mtp_verify_metal: the served image's rows
+require _child_run   // child_verb_cmd, run_verb_child: the whole-context refusal's load runs in a child
 require _metal_format_census_cells   // format_census_*: the Metal census rows
 require _kernel_coverage_cells   // coverage_zoo_metal, coverage_vk_routed: the census rows
 
@@ -704,6 +705,31 @@ def test_gpu_resident_moe(t : T?) {
     }
     delete r
     delete forms
+}
+
+let private WHOLE_CTX_ROOM_MB = "400"   //! a plan room under the cut's dense planes: no host-layer split fits it
+let private WHOLE_CTX_ASKED = 4096l
+let private WHOLE_CTX_NOTE = "the context was asked whole"   //! `resident_whole_ctx_note`'s words
+
+//! the resident-load verb's output on the cut under the small plan room, the context asked whole at `ctx` (0: none asked)
+def private whole_ctx_load_out(path : string; ctx : int64) : string {
+    var out : string
+    run_verb_child(child_verb_cmd("resident-load", [(name = "DASLLAMA_GPU", value = "1"), (name = "DASLLAMA_GPU_VRAM_MB", value = WHOLE_CTX_ROOM_MB)],
+        "\"{path}\" {ctx}"), 240.0, out)
+    return out
+}
+
+[test(description = "On the Qwen1.5-MoE-A2.7B-4L Q4_K_M cut under a plan room smaller than its dense planes, the whole-model load fails by name in a child run, and with the context asked whole the reason says so and that the mirror is not shortened - the MoE's host-layers form included; asked unpinned the same refusal carries no such note (the control)")]
+def test_gpu_resident_moe_whole_ctx_refusal(t : T?) {
+    return if (!family_on(t, "qwen2moe"))
+    let path = path_join(models_dir(), TWIN.file)
+    return if (!resident_ready(t, path))
+    let whole = whole_ctx_load_out(path, WHOLE_CTX_ASKED)
+    t |> success(find(whole, "does not serve this model") >= 0 && find(whole, "ROOT_DONE") < 0, "the load fails by name:\n{whole}")
+    t |> success(find(whole, WHOLE_CTX_NOTE) >= 0, "the refusal says the context was asked whole:\n{whole}")
+    let unpinned = whole_ctx_load_out(path, 0l)
+    t |> success(find(unpinned, "does not serve this model") >= 0, "the unpinned load fails by name too:\n{unpinned}")
+    t |> success(find(unpinned, WHOLE_CTX_NOTE) < 0, "the control: no context asked whole, no such note:\n{unpinned}")
 }
 
 let private PARITY_CUT_CTX = 2048l   //! the parity row's load context (`parity_row_load`)

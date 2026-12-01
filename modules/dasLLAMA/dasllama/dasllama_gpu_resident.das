@@ -1504,6 +1504,10 @@ def private resident_pinned_seq_cap(t : Model; announce : bool) : int64 {
     return seq_cap
 }
 
+//! a refused plan's note where the context was asked whole: the mirror is not shortened to fit
+def private resident_whole_ctx_note() : string
+    => " - the context was asked whole ({rdec_ctx_pin()} positions a region: set_gpu_ctx_strict, DASLLAMA_GPU_CTX_STRICT), so the mirror is not shortened to fit"
+
 //! the plan the walk uploads against; `seq_cap` comes back as the context the plan settled on; `announce` prints the
 //! pinned cap and the host-layers ask once per walk - a prediction of the plan asks quietly
 [arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#resident-plan"), arch(at="../ARCHITECTURE_GPU_VULKAN_POOL.md#hc-hot-pool")]
@@ -1550,8 +1554,11 @@ def resident_plan_pick(t : Model; rkdt : KVDtype; var seq_cap : int64&; announce
                     }
                 }
             }
+            if (!plan.fits && rdec_ctx_asked_whole()) {
+                plan.reason = "{plan.reason}{resident_whole_ctx_note()}"
+            }
         } elif (rdec_ctx_asked_whole()) {
-            plan.reason = "{plan.reason} - the context was asked whole ({rdec_ctx_pin()} positions a region: set_gpu_ctx_strict, DASLLAMA_GPU_CTX_STRICT), so the mirror is not shortened to fit"
+            plan.reason = "{plan.reason}{resident_whole_ctx_note()}"
         }
     }
     if (announce && host_ask > 0l && host_want < 0l) {   //! the ask said after the plan settled, so a room-bound re-plan does not swallow it
@@ -3547,17 +3554,14 @@ def assist_bind_rung(active, codec_ok : bool; end, cap : int64; owns : bool; nre
     return AssistBindRung.no_region
 }
 
-//! the region `s`'s assistant round of `nr` rows from `pos` serves in, bound and holding the session's rows to `pos`, or -1 (another
-//! codec or past the region's context, the pass counted; no region but the ones the tick's earlier streams bound, `taken`, free) -
-//! every rung before any state moves, so a refused stream steps plain after the tick's verify and takes no region from it
+//! the region `s`'s round of `nr` rows from `pos` serves in, bound and holding its rows to `pos`, or -1 (another codec, the pass
+//! counted; past the region's context, a skipped round, no pass: its plain step counts its own; no free region but `taken`) - every
+//! rung before any state moves, so a refused stream steps plain after the tick's verify and takes no region from it
 [arch(at="../ARCHITECTURE_GPU_VULKAN_MTP.md#resident-assistant-drafter")]
 def gpu_resident_assist_bind(t : Model; var s : Session; pos, nr : int64; taken : array<int64>) : int64 {
     let held = rdec_takes(t)
     let rung = assist_bind_rung(held, held && rdec_session_codec_ok(s), pos + nr, g_rdec_cap, rdec_owns(s, s.rdec_region),
         long_length(g_rdec_regions), taken) $(i) => g_rdec_regions[i].pinned
-    if (rung == AssistBindRung.cap) {
-        rdec_pass_once(RdecPass.cap, pos + nr, g_rdec_cap)
-    }
     return -1l if (rung != AssistBindRung.bind)
     let r = rdec_bind_region(t, s)
     return -1l if (r < 0l)

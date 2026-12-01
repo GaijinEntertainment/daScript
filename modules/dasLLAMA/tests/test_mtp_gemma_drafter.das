@@ -1013,6 +1013,28 @@ def private drafter_kv_layers(dr : GemmaDrafter) : array<int64> {
 //! the GPU drafter step on the served `trg` over `prompt`: one decode step lands the carry, the device drafts off its argmax,
 //! a discrete home's window witness runs on the live rows, and the step's inputs, outputs and the drafter's K/V rows come back
 [cold_path]
+def private cpu_pass_total() : int64 {
+    var n = 0l
+    var inscope rows <- gpu_cpu_passes()
+    for (r in rows) {
+        n += r.count
+    }
+    return n
+}
+
+//! a discrete home's draft step anchored at the region's context: the bind skips the round, and no CPU pass is counted - nothing
+//! leaves the device
+def private past_context_skip_uncounted(t : T?; trg : Model; var s : Session; row : GStepRow; tag : string) {
+    let cap = gpu_device_session_ctx()
+    let p0 = cpu_pass_total()
+    var dg = -1l
+    var hg : array<float>
+    hg |> resize(long_length(row.hg))
+    t |> success(!dev_draft_step(trg, s, row.seed, cap, row.h, dg, hg), "{tag}: a draft step anchored at the region's context {cap} is skipped")
+    t |> equal(cpu_pass_total(), p0, "{tag}: the skipped round counts no CPU pass (gpu_cpu_passes)")
+    delete hg
+}
+
 def private gstep_collect(t : T?; trg : Model; dr : GemmaDrafter; prompt : array<int64>; tag : string; window_control : bool) : GStepRow {
     let npos = long_length(prompt)
     var s <- make_run_state(trg.config, KVDtype.f16, KVDtype.f16)
@@ -1035,6 +1057,7 @@ def private gstep_collect(t : T?; trg : Model; dr : GemmaDrafter; prompt : array
     } else {
         t |> success(dev_draft_step(trg, s, row.seed, row.anchor, row.h, row.dg, row.hg), "{tag}: the device draft step served")
         dev_drafter_last_logits(row.lg)
+        past_context_skip_uncounted(t, trg, s, row, tag)
     }
     moe_gpu_hydrate_session(trg, s)   //! the rows come off the host cache: the resident driver's device-only rows come down first
     if (window_control && oracle_q8()) {
