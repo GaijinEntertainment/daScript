@@ -950,31 +950,33 @@ def test_mtp_invariance_glm(t : T?) {
     t |> run("MTP self-spec output-invariance (GLM-4.5-Air Q4_K_M, non-recurrent reject path)") @(t : T?) {
         let path = path_join(models_dir(), "glm45air/Q4_K_M/GLM-4.5-Air-Q4_K_M-00001-of-00002.gguf")
         return if (!jit_model_available(t, path))
-        var tr <- load_model_(path, QuantMode.q8)   // load_model: this arm encodes its prompt in-test
-        t |> equal(tr.config.n_layer_nextn, 1l)    // head ENABLED, not disabled over the table copies
-        t |> equal(tr.config.n_layers, 46l)        // block_count 47 - nextn 1
-        // the two properties that make this arm load-bearing — asserted so a future file losing
-        // either tells us the coverage moved instead of silently passing
-        t |> equal(tr.config.recr_mask, 0ul)
-        t |> success(tr.config.attn_qkv_bias, "glm4moe carries qkv bias (the layers_ld sizing case)")
-        tr.config.seq_len = 2048l
-        with_pinned_kernels() {
-            // A CODE prompt on purpose. Strict token-identity is only meaningful on a NEAR-TIE-FREE
-            // fixture: on K-quant planes the accept path reads BATCH-kernel logits (mm_gemm/mm_b_f)
-            // while plain decode reads GEMV (mm_kq), and those differ in reduction order — a
-            // legitimate FP difference that `with_pinned_kernels` does NOT cover (it pins attention
-            // mode, activations and deltanet, not the matmul family). At Q4_K that delta is far
-            // below the model's own quantization error, so on tie-dense PROSE the two paths pick
-            // differently at ties and identity fails for no defect (measured: prose diverges every
-            // run, this fixture is bit-identical at 95% accept). Code is strongly determined ⇒ no
-            // ties to break ⇒ identity is a real assertion. Same reasoning as the 27B arm's
-            // deliberately near-tie-free counting fixture.
-            // FOLLOW-UP: a margin-gated arm can cover prose — assert that any divergence sits below
-            // the quantization noise floor; mtp_verify_logits already computes the margin.
-            let code <- encode(tr, "def fibonacci(n):", true, false)
-            let ref_ids <- invariance_ok(t, tr, code, 40, "code-glm")
-            forced_invariance_ok(t, tr, code, 40, ref_ids, "code-glm")
+        with_cpu_home_() {   //! the self-speculative stream and the plain one are the CPU chain's: the load asks the CPU home by name
+            var tr <- load_model_(path, QuantMode.q8)   // load_model: this arm encodes its prompt in-test
+            t |> equal(tr.config.n_layer_nextn, 1l)    // head ENABLED, not disabled over the table copies
+            t |> equal(tr.config.n_layers, 46l)        // block_count 47 - nextn 1
+            // the two properties that make this arm load-bearing — asserted so a future file losing
+            // either tells us the coverage moved instead of silently passing
+            t |> equal(tr.config.recr_mask, 0ul)
+            t |> success(tr.config.attn_qkv_bias, "glm4moe carries qkv bias (the layers_ld sizing case)")
+            tr.config.seq_len = 2048l
+            with_pinned_kernels() {
+                // A CODE prompt on purpose. Strict token-identity is only meaningful on a NEAR-TIE-FREE
+                // fixture: on K-quant planes the accept path reads BATCH-kernel logits (mm_gemm/mm_b_f)
+                // while plain decode reads GEMV (mm_kq), and those differ in reduction order — a
+                // legitimate FP difference that `with_pinned_kernels` does NOT cover (it pins attention
+                // mode, activations and deltanet, not the matmul family). At Q4_K that delta is far
+                // below the model's own quantization error, so on tie-dense PROSE the two paths pick
+                // differently at ties and identity fails for no defect (measured: prose diverges every
+                // run, this fixture is bit-identical at 95% accept). Code is strongly determined ⇒ no
+                // ties to break ⇒ identity is a real assertion. Same reasoning as the 27B arm's
+                // deliberately near-tie-free counting fixture.
+                // FOLLOW-UP: a margin-gated arm can cover prose — assert that any divergence sits below
+                // the quantization noise floor; mtp_verify_logits already computes the margin.
+                let code <- encode(tr, "def fibonacci(n):", true, false)
+                let ref_ids <- invariance_ok(t, tr, code, 40, "code-glm")
+                forced_invariance_ok(t, tr, code, 40, ref_ids, "code-glm")
+            }
+            delete tr
         }
-        delete tr
     }
 }

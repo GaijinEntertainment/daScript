@@ -31,7 +31,15 @@ require _parity_cells   // parity_prompt, embedding_rows
 // run on the cuts' blocks, and so do the model_specs rows
 // `PARITY_BLOCK_ROWS` names, each on its file's block.
 
+//! `blk` on the CPU home (the frozen ids are the CPU chain's: each load asks the CPU home by name) under DASLLAMA_PIN_BACKEND's
+//! kernel backend where one is named
 def private with_parity_backend(t : T?; blk : block<() : void>) {
+    with_cpu_home_() {
+        with_parity_pin(t, blk)
+    }
+}
+
+def private with_parity_pin(t : T?; blk : block<() : void>) {
     let name = g_env_engine.pin_backend
     if (empty(name)) {
         invoke(blk)

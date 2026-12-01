@@ -86,71 +86,73 @@ def test_deltanet_yarn_override(t : T?) {
         let path = path_join(models_dir(), "Qwen3.5-0.8B-Q8_0.gguf")
         return if (!jit_model_available(t, path))
         with_dasllama_jobque_() {
-            let prev = rope_scaling_override()
-            set_rope_scaling_override(RopeScalingOverride())
-            var plain <- load_model_(path, QuantMode.q8)   // the engine entry with the tokenizer; load_gguf leaves it out
-            plain.config.seq_len = min(plain.config.seq_len, 2048l)
-            t |> success(empty(plain.rope_freqs) && plain.config.rope_freq_scale == 1.0, "the file carries no rope scaling of its own")
-            to_log(LOG_INFO, "plain: ours{greedy_text(plain, 20)} | llama.cpp ...{YARN_PLAIN_HEAD}\n")
-            var plain_step <- step_logits(plain, true)
-            delete plain
-            // the rejections and the other kinds, at the config stage of a load
-            let bogus = load_outcome(path, RopeScalingOverride(kind = "bogus"))
-            t |> success(find(bogus, "is not none | linear | yarn") >= 0, "an unknown kind is refused by name: {bogus}")
-            let unscaled = load_outcome(path, RopeScalingOverride(kind = "yarn"))
-            t |> success(find(unscaled, "YaRN needs a scaling factor") >= 0, "yarn on a file with no factor and no --rope-scale is refused: {unscaled}")
-            let linear = load_outcome(path, RopeScalingOverride(kind = "linear", scale = 2.0))
-            t |> equal(linear, "loaded: freq_scale 0.5 factors 0 mscale 1", "linear x2 halves the position and folds nothing else")
-            let none = load_outcome(path, RopeScalingOverride(kind = "none"))
-            t |> equal(none, "loaded: freq_scale 1 factors 0 mscale 1", "none leaves a key-less file as it is")
-            set_rope_scaling_override(RopeScalingOverride(kind = "yarn", scale = 4.0, orig_ctx = 32768l))
-            var yarn <- load_model_(path, QuantMode.q8)
-            yarn.config.seq_len = min(yarn.config.seq_len, 2048l)
-            let c = yarn.config
-            let rot = c.rope_dim
-            let mscale = 1.0 + 0.1 * log(4.0)
-            t |> equal(long_length(yarn.rope_freqs), rot / 2l, "the YaRN divisors run over the rotated span")
-            t |> success(abs(c.rope_mscale - mscale) < 1.0e-6, "the magnitude correction lands in rope_mscale ({c.rope_mscale})")
-            var want_ff <- yarn_rope_freqs(rot, c.rope_freq_base, 4.0, 32.0, 1.0, 32768l)
-            t |> equal(logits_maxdiff(yarn.rope_freqs, want_ff), 0.0, "the divisors are the band over the OVERRIDE's original context, not the file's")
-            // the row the decode drivers read, against the fold spelled out: cos(pos * theta^(-2j/rot) / ff_j) * mscale
-            var ct, st : array<float>
-            let pos = 777l
-            build_decode_rope_row(yarn, pos, ct, st)
-            var want_c <- [for (j in range64(rot / 2l)); float(cos(fold_angle(pos, rot, j, c.rope_freq_base, yarn.rope_freqs[j])) * double(mscale))]
-            var want_s <- [for (j in range64(rot / 2l)); float(sin(fold_angle(pos, rot, j, c.rope_freq_base, yarn.rope_freqs[j])) * double(mscale))]
-            let row_bar = 2.0e-3
-            let worst = max(logits_maxdiff(ct, want_c), logits_maxdiff(st, want_s))
-            t |> success(worst < row_bar, "the decode rope row folds the divisors and the magnitude (maxdiff {worst})")
-            var ct_poison <- poisoned_copy(want_c, 0, 0.01)
-            t |> success(logits_maxdiff(ct, ct_poison) >= row_bar, "the row bar reds a +0.01 poison on one expected element ({logits_maxdiff(ct, ct_poison)})")
-            var yarn_tab <- step_logits(yarn, true)
-            var yarn_direct <- step_logits(yarn, false)
-            let bar = DN_LOGIT_BAR_REL * logits_maxabs(yarn_tab)
-            let paths_diff = logits_maxdiff(yarn_tab, yarn_direct)
-            let a_tab = argmax_of(yarn_tab)
-            let a_dir = argmax_of(yarn_direct)
-            let a_plain = argmax_of(plain_step)
-            to_log(LOG_INFO, "yarn step: table argmax {a_tab} '{piece_(yarn, a_tab)}' ({yarn_tab[a_tab]}), direct argmax {a_dir} '{piece_(yarn, a_dir)}' ({yarn_direct[a_dir]}), plain argmax {a_plain} '{piece_(yarn, a_plain)}' ({plain_step[a_plain]}); paths maxdiff {paths_diff}, fold maxdiff {logits_maxdiff(yarn_tab, plain_step)}, bar {bar}\n")
-            t |> success(paths_diff <= bar, "the table and the direct rope paths of the attention agree under the fold (maxdiff {paths_diff}, bar {bar})")
-            var step_poison <- poisoned_copy(yarn_direct, 0, 2.0 * bar)
-            t |> success(logits_maxdiff(yarn_tab, step_poison) > bar, "the bar reds a step one element off by twice the bar ({logits_maxdiff(yarn_tab, step_poison)})")
-            let fold_diff = logits_maxdiff(yarn_tab, plain_step)
-            let noise = 10.0 * max(paths_diff, 1.0e-3)   //! a fold that did nothing leaves the two loads apart by the paths' own rounding alone
-            t |> success(fold_diff > noise, "the fold moves the step's logits past the paths' own noise (maxdiff {fold_diff} vs {noise})")
-            to_log(LOG_INFO, "yarn x4 over 32768: ours{greedy_text(yarn, 20)} | llama.cpp ...{YARN_LCPP_HEAD}\n")
-            delete yarn_tab
-            delete yarn_direct
-            delete step_poison
-            delete plain_step
-            delete want_ff
-            delete want_c
-            delete want_s
-            delete ct_poison
-            delete ct
-            delete st
-            delete yarn
-            set_rope_scaling_override(prev)
+            with_cpu_home_() {   //! the cell reads the CPU rails' rope rows and steps: each load is the CPU home's, asked by name
+                let prev = rope_scaling_override()
+                set_rope_scaling_override(RopeScalingOverride())
+                var plain <- load_model_(path, QuantMode.q8)   // the engine entry with the tokenizer; load_gguf leaves it out
+                plain.config.seq_len = min(plain.config.seq_len, 2048l)
+                t |> success(empty(plain.rope_freqs) && plain.config.rope_freq_scale == 1.0, "the file carries no rope scaling of its own")
+                to_log(LOG_INFO, "plain: ours{greedy_text(plain, 20)} | llama.cpp ...{YARN_PLAIN_HEAD}\n")
+                var plain_step <- step_logits(plain, true)
+                delete plain
+                // the rejections and the other kinds, at the config stage of a load
+                let bogus = load_outcome(path, RopeScalingOverride(kind = "bogus"))
+                t |> success(find(bogus, "is not none | linear | yarn") >= 0, "an unknown kind is refused by name: {bogus}")
+                let unscaled = load_outcome(path, RopeScalingOverride(kind = "yarn"))
+                t |> success(find(unscaled, "YaRN needs a scaling factor") >= 0, "yarn on a file with no factor and no --rope-scale is refused: {unscaled}")
+                let linear = load_outcome(path, RopeScalingOverride(kind = "linear", scale = 2.0))
+                t |> equal(linear, "loaded: freq_scale 0.5 factors 0 mscale 1", "linear x2 halves the position and folds nothing else")
+                let none = load_outcome(path, RopeScalingOverride(kind = "none"))
+                t |> equal(none, "loaded: freq_scale 1 factors 0 mscale 1", "none leaves a key-less file as it is")
+                set_rope_scaling_override(RopeScalingOverride(kind = "yarn", scale = 4.0, orig_ctx = 32768l))
+                var yarn <- load_model_(path, QuantMode.q8)
+                yarn.config.seq_len = min(yarn.config.seq_len, 2048l)
+                let c = yarn.config
+                let rot = c.rope_dim
+                let mscale = 1.0 + 0.1 * log(4.0)
+                t |> equal(long_length(yarn.rope_freqs), rot / 2l, "the YaRN divisors run over the rotated span")
+                t |> success(abs(c.rope_mscale - mscale) < 1.0e-6, "the magnitude correction lands in rope_mscale ({c.rope_mscale})")
+                var want_ff <- yarn_rope_freqs(rot, c.rope_freq_base, 4.0, 32.0, 1.0, 32768l)
+                t |> equal(logits_maxdiff(yarn.rope_freqs, want_ff), 0.0, "the divisors are the band over the OVERRIDE's original context, not the file's")
+                // the row the decode drivers read, against the fold spelled out: cos(pos * theta^(-2j/rot) / ff_j) * mscale
+                var ct, st : array<float>
+                let pos = 777l
+                build_decode_rope_row(yarn, pos, ct, st)
+                var want_c <- [for (j in range64(rot / 2l)); float(cos(fold_angle(pos, rot, j, c.rope_freq_base, yarn.rope_freqs[j])) * double(mscale))]
+                var want_s <- [for (j in range64(rot / 2l)); float(sin(fold_angle(pos, rot, j, c.rope_freq_base, yarn.rope_freqs[j])) * double(mscale))]
+                let row_bar = 2.0e-3
+                let worst = max(logits_maxdiff(ct, want_c), logits_maxdiff(st, want_s))
+                t |> success(worst < row_bar, "the decode rope row folds the divisors and the magnitude (maxdiff {worst})")
+                var ct_poison <- poisoned_copy(want_c, 0, 0.01)
+                t |> success(logits_maxdiff(ct, ct_poison) >= row_bar, "the row bar reds a +0.01 poison on one expected element ({logits_maxdiff(ct, ct_poison)})")
+                var yarn_tab <- step_logits(yarn, true)
+                var yarn_direct <- step_logits(yarn, false)
+                let bar = DN_LOGIT_BAR_REL * logits_maxabs(yarn_tab)
+                let paths_diff = logits_maxdiff(yarn_tab, yarn_direct)
+                let a_tab = argmax_of(yarn_tab)
+                let a_dir = argmax_of(yarn_direct)
+                let a_plain = argmax_of(plain_step)
+                to_log(LOG_INFO, "yarn step: table argmax {a_tab} '{piece_(yarn, a_tab)}' ({yarn_tab[a_tab]}), direct argmax {a_dir} '{piece_(yarn, a_dir)}' ({yarn_direct[a_dir]}), plain argmax {a_plain} '{piece_(yarn, a_plain)}' ({plain_step[a_plain]}); paths maxdiff {paths_diff}, fold maxdiff {logits_maxdiff(yarn_tab, plain_step)}, bar {bar}\n")
+                t |> success(paths_diff <= bar, "the table and the direct rope paths of the attention agree under the fold (maxdiff {paths_diff}, bar {bar})")
+                var step_poison <- poisoned_copy(yarn_direct, 0, 2.0 * bar)
+                t |> success(logits_maxdiff(yarn_tab, step_poison) > bar, "the bar reds a step one element off by twice the bar ({logits_maxdiff(yarn_tab, step_poison)})")
+                let fold_diff = logits_maxdiff(yarn_tab, plain_step)
+                let noise = 10.0 * max(paths_diff, 1.0e-3)   //! a fold that did nothing leaves the two loads apart by the paths' own rounding alone
+                t |> success(fold_diff > noise, "the fold moves the step's logits past the paths' own noise (maxdiff {fold_diff} vs {noise})")
+                to_log(LOG_INFO, "yarn x4 over 32768: ours{greedy_text(yarn, 20)} | llama.cpp ...{YARN_LCPP_HEAD}\n")
+                delete yarn_tab
+                delete yarn_direct
+                delete step_poison
+                delete plain_step
+                delete want_ff
+                delete want_c
+                delete want_s
+                delete ct_poison
+                delete ct
+                delete st
+                delete yarn
+                set_rope_scaling_override(prev)
+            }
         }
     }
 }

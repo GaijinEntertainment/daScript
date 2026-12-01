@@ -2222,9 +2222,12 @@ def private mx4_streamed_mint(t : T?; path : string) {
         t |> skip("the peak-footprint leg reads `/usr/bin/time -l`, a macOS form - the byte compare below still runs")
         remove(img)
     }
-    var te <- load_model_(path, QuantMode.q8)
-    let eager = (q = blob_hash(te.mxq), s = blob_hash(te.mxs), repacked = te.mx4_repacked)
-    delete te   // the eager turn: its expert planes' hashes collected, the load gone before the image maps
+    var eager = (q = 0ul, s = 0ul, repacked = false)
+    with_cpu_home_() {   //! the eager load's planes are the CPU home's: asked by name, whatever home the run asks for
+        var te <- load_model_(path, QuantMode.q8)
+        eager = (q = blob_hash(te.mxq), s = blob_hash(te.mxs), repacked = te.mx4_repacked)
+        delete te   // the eager turn: its expert planes' hashes collected, the load gone before the image maps
+    }
     var tm <- load_model_cached(path, QuantMode.q8, [planar_only = true])
     t |> success(tm.image_map != null && stat(img).is_valid, "the planar image maps")
     t |> equal(blob_hash(tm.mxq), eager.q, "the minted nibble plane is the eager load's (its hash, the eager turn's)")
