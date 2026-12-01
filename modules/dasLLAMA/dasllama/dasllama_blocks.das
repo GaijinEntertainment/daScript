@@ -8,6 +8,7 @@ require dasllama/dasllama_lint public
 require dasllama/dasllama_common
 require dasllama/dasllama_moe   // moe_select_core/moe_ffn_core/moe_shexp_gate — the router the MoE blocks drive
 require dasllama/dasllama_attn_prefill   // prefill_attention — the head-threaded prefill the std/dense blocks call
+require dasllama/dasllama_qsa            // qsa_window_keys / qsa_window_attend - an indexer layer's picks
 require dasllama/dasllama_math
 require dasllama/dasllama_gpu_math
 require dasllama/dasllama_par
@@ -754,8 +755,15 @@ def attention_std_prefill(t : Model; var s : Session; l : int64; npos : int64; s
     let sinksp = (c.attn_sinks
         ? unsafe(addr < float const? >(t.fblob[t.sinks_off + l * n_heads]))
         : null)
-    prefill_attention(s, kcl, vcl, npos, start_pos, head_size, qd, kv_dim, n_heads, kv_mul, scale,
-                      is_sliding, c.sliding_window, c.attn_logit_softcap, sinksp)
+    let qsa = layer_is_qsa(c, l)
+    let dense = qsa ? qsa_window_keys(t, s, l, npos, start_pos) : npos
+    if (dense > 0l) {
+        prefill_attention(s, kcl, vcl, dense, start_pos, head_size, qd, kv_dim, n_heads, kv_mul, scale,
+                          is_sliding, c.sliding_window, c.attn_logit_softcap, sinksp)
+    }
+    if (dense < npos) {
+        qsa_window_attend(t, s, l, dense, npos, start_pos, kcl, vcl, head_size, kv_dim, n_heads, kv_mul, scale)
+    }
     prof_add("attn", ts_attn)
     if (vtq4) {   // tq4 V: xb_b rows accumulated in the rotated basis — un-rotate per (pos, head)
         tq4_unrotate_batch(s.xb_b, npos, qd, head_size, unsafe(addr < float const? >(s.kv_signs[0])))
@@ -1546,7 +1554,7 @@ def moe_routed_rail_k(t : Model; var s : Session; l, k : int64) : bool {
     return true
 }
 
-let private RDEC_RAIL_PICKS = 128   //! the one-row rail's region list: the routed slots a decode step stages (RDEC_ROUTED_SLOTS), a row's picks at most
+let private RDEC_RAIL_PICKS = 128   //! the one-row rail's region list: a row's picks at most
 
 let private RARE_EXPERTS = 32l   //! the meet's host claim: this many of the rarest experts at a time, or
 let private RARE_ROWS = 256l     //! ... this many rows - one batch of the rare rail, the ring checked between claims

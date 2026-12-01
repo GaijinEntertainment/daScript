@@ -620,6 +620,16 @@ let DND_OQ_BYTES = DN_MAX_HEADS * DN_MAX_DS
 let DND_OS_BYTES = (DN_MAX_HEADS * DN_MAX_DS / 32l) * 4l
 let DND_SMALLS_BYTES = DN_SMALLS_BYTES + DN_MAX_CD * (DN_MAX_DCONV - 1l) * 4l
 
+//! the smalls plane's offsets, its sizes and the scan workspace at a window of `w` rows: the constants above are these at DN_WINDOW
+def dn_sm_g(w : int64) : int64 => DN_SM_BETA + w * DN_MAX_HEADS
+def dn_sm_taps(w : int64) : int64 => dn_sm_g(w) + w * DN_MAX_HEADS
+def dn_sm_wnorm(w : int64) : int64 => dn_sm_taps(w) + DN_MAX_CD * DN_MAX_DCONV
+def dn_sm_a(w : int64) : int64 => dn_sm_wnorm(w) + DN_MAX_DS
+def dn_sm_dt(w : int64) : int64 => dn_sm_a(w) + DN_MAX_HEADS
+def dn_sm_hist(w : int64) : int64 => dn_sm_dt(w) + DN_MAX_HEADS
+def dn_smalls_bytes(w : int64) : int64 => (dn_sm_hist(w) + DN_MAX_CD * (DN_MAX_DCONV - 1l) + DN_SM_SLACK) * 4l
+def dn_ws_bytes(w : int64) : int64 => w * DN_MAX_HEADS * DN_MAX_DS * 4l
+
 //! a deltanet geometry inside the kernels' capacities: the state width a power of two of whole 32-lane groups, the heads, conv channels, q/k region and taps under their caps, the widths consistent, the o row inside `DND_OQ_BYTES`
 def dn_geom_fits(ds, nvh, nkh, kd, di, cd, dconv : int64) : bool {
     return (ds <= DN_MAX_DS && ds % 32l == 0l && (ds & (ds - 1l)) == 0l && nvh <= DN_MAX_HEADS && cd <= DN_MAX_CD
@@ -631,6 +641,13 @@ def dn_geom_fits(ds, nvh, nkh, kd, di, cd, dconv : int64) : bool {
 def dn_scan_wgs(nvh, ds : int64) : int64 {
     let cpg = 4l * (32l / (ds / 16l))
     return nvh * ((ds + cpg - 1l) / cpg)
+}
+
+//! the 32-row scan's workgroups (`dn_scan32_body`): a head's columns in groups of 8 x (32 / (ds / 32))
+[arch(at="../ARCHITECTURE_GPU_SHARED_KERNELS.md#dn-discrete-kernels")]
+def dn_scan32_wgs(nvh, ds : int64) : int64 {
+    let cols = 8l * (32l / (ds / 32l))
+    return nvh * ((ds + cols - 1l) / cols)
 }
 
 let DN_CHUNK_VS = 16u   //! the Vulkan chunked scan's state columns a workgroup: one fragment's width

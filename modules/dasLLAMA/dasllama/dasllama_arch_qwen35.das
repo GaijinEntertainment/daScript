@@ -14,6 +14,7 @@ require dasllama/dasllama_par    // maybe_parallel_for: the prefill kernels thre
 require math
 require dasllama/dasllama_convert   // quantize_q8_0_into: the Q8_0 activation image the deltanet GEMVs consume
 require dasllama/dasllama_kv_codec  // fwht_signs_row/fwht_unsign_row: the gated-attention Hadamard rotation
+require dasllama/dasllama_qsa       // qsa_decode: an indexer layer's picks
 
 // Qwen 3.5/3.6 — hybrid: 3 of every 4 layers are Gated-DeltaNet (recurrent linear attention, no
 // KV), the rest gated full attention (2x-wide Q with per-head sigmoid out-gate, partial NEOX rope
@@ -454,22 +455,25 @@ def private attention_qwen35_gated_decode(t : Model; var s : Session; l : int64;
     let kdt = s.kv_dtype_k
     let vdt = s.kv_dtype_v
     let nrun = kv_runs(s, kstart, pos + 1l, s.kv_runs)
-    unsafe {
-        let kplanes = kdt == KVDtype.q8_0 || kdt == KVDtype.tq4
-        let qp = addr < float const? >(s.q[0])
-        let qqp = kplanes ? addr < int8 const? >(s.attq[0]) : null
-        let qsp = kplanes ? addr < float const? >(s.atts[0]) : null
-        let runsp = addr < KVRun const? >(s.kv_runs[0])
-        var xbp = addr(s.xb[0])
-        var attp = addr(s.att[0])
-        maybe_parallel_for(0, int(n_heads), attn_lanes) $(rb, re) {
-            unsafe {
-                for (h in range(rb, re)) {
-                    let hh = int64(h)
-                    let qoff = hh * head_size
-                    let kvhoff = (hh / kv_mul) * head_size
-                    attn_head_decode_d(attp + hh * seq_len, xbp, qp, qqp, qsp, kcl, vcl, kdt, vdt, runsp,
-                        nrun, qoff, kvhoff, kstart, cnt, kv_dim, head_size, hh, scale, attn_softcap, null)
+    let picked = layer_is_qsa(c, l) && qsa_decode(t, s, l, pos, kcl, vcl, head_size, kv_dim, n_heads, kv_mul, scale)
+    if (!picked) {
+        unsafe {
+            let kplanes = kdt == KVDtype.q8_0 || kdt == KVDtype.tq4
+            let qp = addr < float const? >(s.q[0])
+            let qqp = kplanes ? addr < int8 const? >(s.attq[0]) : null
+            let qsp = kplanes ? addr < float const? >(s.atts[0]) : null
+            let runsp = addr < KVRun const? >(s.kv_runs[0])
+            var xbp = addr(s.xb[0])
+            var attp = addr(s.att[0])
+            maybe_parallel_for(0, int(n_heads), attn_lanes) $(rb, re) {
+                unsafe {
+                    for (h in range(rb, re)) {
+                        let hh = int64(h)
+                        let qoff = hh * head_size
+                        let kvhoff = (hh / kv_mul) * head_size
+                        attn_head_decode_d(attp + hh * seq_len, xbp, qp, qqp, qsp, kcl, vcl, kdt, vdt, runsp,
+                            nrun, qoff, kvhoff, kstart, cnt, kv_dim, head_size, hh, scale, attn_softcap, null)
+                    }
                 }
             }
         }

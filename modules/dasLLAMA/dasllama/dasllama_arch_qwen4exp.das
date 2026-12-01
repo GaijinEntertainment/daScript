@@ -12,6 +12,7 @@ require dasllama/dasllama_kqformat     // GGML_TYPE_* + iq4nl_lut: the hash tabl
 require dasllama/dasllama_math
 require dasllama/dasllama_gpu_math
 require dasllama/dasllama_convert   // dequant_q8_blocks: the hash table's Q8_0 rows
+require dasllama/dasllama_par            // maybe_parallel_for: the n-gram rows gather a position a lane
 require dasllama/dasllama_math_default   // mlx_half / mlx_code: the n-gram table's BF16 halves and 4-bit codes, the mlx4b member's decode
 require daslib/f16_cvt      // f16_to_f32: the hash table's block scales
 require daslib/array_boost  // nolint:STYLE030 — temp_array: the decode token as a one-row token array (a generic instance the lint does not see)
@@ -260,8 +261,17 @@ def private pre_stack_prefill_qwen4exp(t : Model; var s : Session; tokens : arra
         hc_init_row(t, s.x_b, p * c.dim, s.hc_res_b, p * hcd)
     }
     let ts_gather = prof_ticks()
-    for (p in range64(npos)) {
-        ngram_gather(t, s, tokens, p, unsafe(addr(s.ple_emb_b[p * ind])))
+    let tp = unsafe(addr(t))
+    let sp = unsafe(addr(s))
+    let tkp = unsafe(addr(tokens[0]))
+    var ep = unsafe(addr(s.ple_emb_b[0]))
+    // a position's rows read the tokens and the session's window alone, so the positions gather apart
+    maybe_parallel_for(ind * npos >= get_embed_par_threshold(), 0, int(npos), get_dispatch_lanes()) $(rb, re) {
+        unsafe {
+            for (p in range(rb, re)) {
+                ngram_gather(*tp, *sp, temp_array(tkp, npos, type<int64>), int64(p), ep + int64(p) * ind)
+            }
+        }
     }
     ngram_advance(s, tokens, npos)
     prof_add("ple_gather", ts_gather)
