@@ -209,7 +209,7 @@ def test_mtp_assistant_registry_after_a_refusal(t : T?) {
             stats = @@() : MtpAssistantStats => MtpAssistantStats()))
         var shell = Model()
         let why = panic_text() {
-            attach_mtp_drafter_(shell, "zz-drafter.gguf")
+            attach_mtp_drafter_(shell, "no-such-drafter.gguf")
         }
         t |> success(find(why, "zz_panics refuses") >= 0, "the backend's refusal raised out of the attach: '{why}'")
         let after = panic_text() {
@@ -221,7 +221,7 @@ def test_mtp_assistant_registry_after_a_refusal(t : T?) {
         }
         t |> equal(after, "", "a registration after the refusal inserts: the registry is not locked")
         drop_mtp_assistant("zz_panics")
-        let declined = attach_mtp_drafter_(shell, "zz-drafter.gguf")
+        let declined = attach_mtp_drafter_(shell, "no-such-drafter.gguf")
         t |> success(find(declined, "zz_after: zz_after declines") >= 0, "and the next attach walks the registry again: '{declined}'")
         t |> success(!mtp_assistant_attached(shell), "with nothing attached")
         drop_mtp_assistant("zz_after")

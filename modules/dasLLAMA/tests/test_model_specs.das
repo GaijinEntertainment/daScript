@@ -433,7 +433,7 @@ def test_fetch_plan(t : T?) {
         t |> success(find(plan_line(plan.items[1], dir), "a companion on the row of a.gguf") > 0, "a companion's line names the row it rides: {plan_line(plan.items[1], dir)}")
         let mint = plan_line(plan.items[2], dir)
         t |> success(find(mint, "MINT m.gguf") == 0 && find(mint, "IQ1_S from src.gguf, not on the box") > 0 && find(mint, "--convert -o m.gguf") > 0, "a mint line: the format, its source's state, the command that mints it: {mint}")
-        t |> success(find(plan_line(plan.items[3], dir), "CONVERT v.gguf: no url - converted on-box: convert: a script") == 0, "a convert line carries the recipe")
+        t |> success(find(plan_line(plan.items[3], dir), "CONVERT v.gguf: no url - converted on-box, by hand: convert: a script") == 0, "a convert line with no route carries the recipe to run by hand")
         t |> success(find(plan_line(plan.items[4], dir), "UNFETCHABLE r.gguf: its row has no url and no recipe") == 0, "a row pinning nothing is said so")
         t |> success(find(plan_line(plan.items[5], dir), "UNFETCHABLE u.gguf: no model_specs or asr_catalog row names it (named by t5.das)") == 0, "a file no row names, with the files that name it")
         var why : string
@@ -459,6 +459,24 @@ def test_fetch_plan(t : T?) {
         t |> success(find(fetch_failure(fetched, DownloadOutcome(end = DownloadEnd.no_curl)), "curl is not on the box") > 0, "no curl")
         t |> success(find(fetch_failure(fetched, DownloadOutcome(end = DownloadEnd.no_rename, http = 200)), "could not be renamed") > 0, "no rename")
     }
+}
+
+[test(description = "A file no row names that a row's recipe makes with its type swapped - the same stem, the recipe spelling the type - plans as unfetchable, said so and hosted nowhere; another stem or a name with no type has no such row")]
+def test_fetch_plan_type_sibling(t : T?) {
+    let q2 = ProvEntry(name = "moe/m-exps-Q2_0.gguf", root = "llm", url = "https://huggingface.co/q2", bytes = 9l, sha256 = "ee",
+        recipe = "llama-quantize --tensor-type ffn_up_exps=Q2_0 m.Q8_0.gguf m-exps-Q2_0.gguf Q8_0")
+    let other = ProvEntry(name = "moe/m-exps3-Q1_0.gguf", root = "llm", recipe = "llama-quantize --tensor-type x=Q1_0 a b Q8_0")
+    let fetched_only = ProvEntry(name = "moe/n-exps-Q2_0.gguf", root = "llm", url = "https://huggingface.co/n", bytes = 9l, sha256 = "ff")
+    var inscope entries <- [q2, other, fetched_only]
+    t |> equal(type_sibling("moe/m-exps-Q4_K.gguf", entries), q2.name, "the row of the same stem whose recipe spells its type")
+    t |> equal(type_sibling("moe/n-exps-Q4_K.gguf", entries), "", "a row of the same stem with no recipe spelling its type makes nothing")
+    t |> equal(type_sibling("moe/m-exps9-Q4_K.gguf", entries), "", "another stem has no sibling")
+    t |> equal(type_sibling("plain.gguf", entries), "", "a name with no type has none")
+    var inscope companions : table<string; array<string>>
+    var inscope plan <- fetch_plan([(name = "moe/m-exps-Q4_K.gguf", asked = "t.das")], entries, companions, test_temp_dir())
+    t |> equal(plan.items[0].kind, FetchKind.unfetchable, "still nothing to fetch")
+    let line = plan_line(plan.items[0], test_temp_dir())
+    t |> success(find(line, "UNFETCHABLE moe/m-exps-Q4_K.gguf: no row; made by the recipe of moe/m-exps-Q2_0.gguf with its type swapped; hosted nowhere") == 0, line)
 }
 
 [test(description = "The download rail fetches a file:// source into place at its pinned size and sha256 with the file_identity sidecar beside it and no partial left, refuses bytes off the pin and removes them, keeps a short partial for the resume, and reads curl's HTTP status off its output", timeout = 1200)]

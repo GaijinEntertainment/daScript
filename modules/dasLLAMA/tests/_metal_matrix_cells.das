@@ -2925,8 +2925,7 @@ def matrix_tensor_k5() : MatrixTensorRow => MatrixTensorRow(
 def matrix_tensor_iq2xxs() : MatrixTensorRow => MatrixTensorRow(
     file = "Llama-3.2-1B-Instruct-IQ2_XXS-local.gguf", tag = "tensor-twins/iq2xxs")
 
-let MATRIX_QWEN4EXP_FILE = ("Qwen3.8-Flash-Next-GGUF/UD-IQ4_XS/" +
-    "Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf")
+let MATRIX_QWEN4EXP_FILE = "Qwen3.8-Flash-Next-GGUF/UD-IQ4_XS/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf"
 let MATRIX_QWEN4EXP_HEAD = "Qwen3.8-Flash-Next-GGUF/MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf"
 
 //! The one-row walk with its next step encoded ahead against the same

@@ -1446,14 +1446,19 @@ def child_cache_dir(das_exe : string; own_binary : bool) : string {
     return dir
 }
 
+//! the prefix of a file name a test hands on as no model at all - absent on purpose, or a string a function reads as a
+//! name: the census leaves every such name out
+let NOT_A_MODEL_PREFIX = "no-such-"
+
 //! the model files `text` names under the models directory: every quoted name ending `.gguf` that is one file name or a
-//! relative path to one (`drafters/<dir>/<file>`); a name built by interpolation, an absolute path (a drive path too), a climb out (`..`)
-//! and a pattern are not. Non-private: test_run_suites.das pins it
+//! relative path to one (`drafters/<dir>/<file>`); a name built by interpolation, an absolute path (a drive path too), a climb out (`..`),
+//! a pattern and a name of NOT_A_MODEL_PREFIX are not. Non-private: test_run_suites.das pins it
 def model_paths(text : string) : array<string> {
     var names : table<string>
     for (part in split(text, "\"")) {
         if (part |> ends_with(".gguf") && part != ".gguf" && find(part, "\{") < 0 && !(part |> starts_with("/")) && find(part, "..") < 0
-                && find(part, "\\") < 0 && find(part, " ") < 0 && find(part, "*") < 0 && find(part, ":") < 0) {
+                && find(part, "\\") < 0 && find(part, " ") < 0 && find(part, "*") < 0 && find(part, ":") < 0
+                && !(base_name(part) |> starts_with(NOT_A_MODEL_PREFIX))) {
             names |> insert(part)
         }
     }
@@ -1754,24 +1759,148 @@ def missing_list_text(missing : array<tuple<name : string; asked : string>>) : s
 def missing_opened(cfg : RunArgs; missing : array<tuple<name : string; asked : string>>) : array<tuple<name : string; asked : string>> =>
     <- [for (m in missing); m; where empty(category_gate(m.name, cfg.category).why) && empty(family_skip_reason(m.name, cfg.family))]
 
-//! a MISSING info line a model file the run's `files` name that the models directory does not hold; returns their names -
-//! the REPORT line counts them and names the first few
-def private log_missing_models(files : array<string>) : array<string> {
+//! a MISSING info line a model file the run's `files` name, the run opens (`missing_opened`: the gate `--list-missing`
+//! reads) and the models directory does not hold; returns them - the REPORT line counts them and names the first few
+def private log_missing_models(cfg : RunArgs; files : array<string>) : array<tuple<name : string; asked : string>> {
     let dir = models_dir_resolved()
-    var inscope missing <- missing_models(files, dir)
+    var inscope missing <- missing_opened(cfg, missing_models(files, dir))
     for (m in missing) {
         to_log(LOG_INFO, "MISSING {m.name}: {dir} does not hold it, and its cells skip (named by {m.asked})\n")
     }
-    return <- [for (m in missing); m.name]
+    return <- missing
+}
+
+//! the missing files of a run by what gets them onto the box, as `fetch_models.das --run`'s plan says: `fetch` by a pinned
+//! url, `make` on the box (minted or converted by a recipe), `unfetchable` with no row or no url in model_specs; `unread`
+//! says why the plan was not read ("" where it was)
+struct MissingKinds {
+    fetch : array<string>
+    make : array<string>
+    unfetchable : array<string>
+    unread : string
+}
+
+//! the kinds of the files `fetch_models.das --run` plans in its output `text`: a FETCH, MINT, CONVERT or UNFETCHABLE line
+//! a file, its level tag first where the log prints one. Non-private: test_run_suites.das pins it
+def plan_kinds(text : string) : MissingKinds {
+    var kinds : MissingKinds
+    for (raw in split(text, "\n")) {
+        let ln = (raw |> starts_with("[") && find(raw, "] ") == 2) ? slice(raw, 4) : raw
+        let sp = find(ln, " ")
+        let colon = find(ln, ": ")
+        continue if (sp <= 0 || colon <= sp)
+        let kind = slice(ln, 0, sp)
+        let name = slice(ln, sp + 1, colon)
+        if (kind == "FETCH") {
+            kinds.fetch |> push(name)
+        } elif (kind == "MINT" || kind == "CONVERT") {
+            kinds.make |> push(name)
+        } elif (kind == "UNFETCHABLE") {
+            kinds.unfetchable |> push(name)
+        }
+    }
+    return <- kinds
+}
+
+//! the tool that fetches the model files a run names, ahead of its own arguments; the NEXT line of an INCOMPLETE run names
+//! it with the run's selection (`model_fetch_command`)
+let MODEL_FETCH_COMMAND = "bin/daslang -jit modules/dasLLAMA/performance/fetch_models.das --"
+
+//! the command that fetches what the run of the run.das arguments `selection` names onto the box
+def model_fetch_command(selection : string) : string => "{MODEL_FETCH_COMMAND} --run \"{selection}\" --fetch"
+
+//! the runner's flags that pick nothing - how the children run, where their logs and models wait, how the run exits -,
+//! with the count of values each takes: `selection_args` leaves them out
+let RUN_ONLY_FLAGS <- {"--batch" => 1, "-b" => 1, "--await-models" => 1, "--stop-file" => 1, "--das" => 1, "--test-wall" => 1,
+    "--skip" => 1, "--nreps" => 1, "-n" => 1, "--reap-images" => 0, "--rerun" => 0, "--poison-kv" => 0, "--no-tune" => 0,
+    "--allow-missing" => 0, "--list-models" => 0, "--list-missing" => 0}
+
+//! the run.das arguments of the run `argv` (the process's command line, the runner's after its `--`) that pick its files
+//! and cells, every flag of RUN_ONLY_FLAGS left out with its value. Non-private: test_run_suites.das pins it
+def selection_args(argv : array<string>) : string {
+    let at = find_index(argv, "--")
+    var out : array<string>
+    var i = at + 1
+    while (at >= 0 && i < length(argv)) {
+        let word = argv[i]
+        let eq = find(word, "=")
+        let flag = eq > 0 ? slice(word, 0, eq) : word
+        let takes = RUN_ONLY_FLAGS?[flag] ?? -1
+        if (takes < 0) {
+            out |> push(find(word, " ") >= 0 ? "'{word}'" : word)
+        } elif (eq < 0) {
+            i += takes
+        }
+        i++
+    }
+    return join(out, " ")
+}
+
+//! the kinds of the `missing` files: `fetch_models.das --run`'s plan over their list (`--list`, interpreted: its module
+//! record makes a warm start a second or two). Its plan unread, every file is unread and `unread` says why
+def private missing_kinds(missing : array<tuple<name : string; asked : string>>) : MissingKinds {
+    let list = path_join(temp_dir(), "dasllama_missing_{ref_time_ticks()}.txt")
+    fwrite(list, missing_list_text(missing))
+    var out = ""
+    var rc = 0
+    with_child_log_info() {   //! the plan's FETCH lines are info lines
+        rc = unsafe(popen("\"{das_exe()}\"{child_disable_flags()} modules/dasLLAMA/performance/fetch_models.das -- --list \"{list}\" --dry-run 2>&1") $(f) {
+            if (f != null) {
+                out = fread(f)
+            }
+        })
+    }
+    remove(list)
+    var kinds <- plan_kinds(out)
+    let read = length(kinds.fetch) + length(kinds.make) + length(kinds.unfetchable)
+    if (read == 0 || (rc != 0 && rc != 2)) {
+        kinds.unread = "fetch_models.das ended {rc} with {read} plan line(s)"
+    }
+    return <- kinds
+}
+
+//! the first INCOMPLETE_NAMED of `names`, the rest elided
+def private first_named(names : array<string>) : string {
+    let n = length(names)
+    let first <- [for (m, i in names, count()); m; where i < INCOMPLETE_NAMED]
+    return "{join(first, ", ")}{n > INCOMPLETE_NAMED ? ", ..." : ""}"
+}
+
+//! the REPORT's clause splitting the missing files by `kinds`; "" where none is missing. Non-private: test_run_suites.das
+//! pins it
+def missing_kinds_clause(kinds : MissingKinds) : string {
+    return " (their kinds unread: {kinds.unread})" if (!empty(kinds.unread))
+    let none = empty(kinds.unfetchable) ? "" : " ({first_named(kinds.unfetchable)})"
+    return "" if (length(kinds.fetch) + length(kinds.make) + length(kinds.unfetchable) == 0)
+    return (" - of them {length(kinds.fetch)} fetched by url, {length(kinds.make)} made on this box,"
+        + " {length(kinds.unfetchable)} with no row or no url in model_specs{none}")
+}
+
+//! the NEXT lines of an INCOMPLETE run over `kinds`, the run's selection `selection`: the fetch command for the pinned
+//! files, the plan that names how each made file is made, and - where nothing can be fetched or made - that nothing on
+//! this box fixes the rest. Non-private: test_run_suites.das pins it
+def incomplete_next(kinds : MissingKinds; selection : string) : array<string> {
+    var lines : array<string>
+    if (!empty(kinds.unread)) {
+        lines |> push("NEXT the plan `{MODEL_FETCH_COMMAND} --run \"{selection}\"` says how each missing file comes onto the box")
+        return <- lines
+    }
+    if (!empty(kinds.fetch)) {
+        lines |> push("NEXT fetch the {length(kinds.fetch)} pinned file(s): {model_fetch_command(selection)}")
+    }
+    if (!empty(kinds.make)) {
+        lines |> push("NEXT make the {length(kinds.make)} file(s) on this box ({first_named(kinds.make)}): the MINT and CONVERT lines of `{MODEL_FETCH_COMMAND} --run \"{selection}\"` name what makes each")
+    }
+    if (!empty(kinds.unfetchable)) {
+        let only = empty(kinds.fetch) && empty(kinds.make) ? "nothing on this box can fix it: " : ""
+        lines |> push("NEXT {only}{length(kinds.unfetchable)} file(s) have no row or no url in model_specs.das ({first_named(kinds.unfetchable)}) - a gap in the table, not the box; the run stays INCOMPLETE until a row pins them")
+    }
+    return <- lines
 }
 
 //! the exit of a run that is INCOMPLETE - a model file it names is missing, or a cell skipped for a missing model or fixture -
 //! and has no failure; no other outcome exits with it. A failed run exits with its failure count, capped below it
 let RUN_INCOMPLETE_EXIT = 254
-
-//! the command that fetches the model files a run names onto the box, "" until one exists; the NEXT line of an INCOMPLETE
-//! run names it
-let MODEL_FETCH_COMMAND = ""
 
 //! how many missing model files an INCOMPLETE REPORT names; the MISSING info lines name every one
 let INCOMPLETE_NAMED = 3
@@ -2384,7 +2513,8 @@ def scope_relaxed_in(cfg : RunArgs; full : bool) : string {
 
 //! the run tells the next step itself: what ran, what it skipped and why, the `missing` model files - an INCOMPLETE run
 //! naming them and how to get them -, what is still owed
-def private print_report(cfg : RunArgs; areas : array<string>; n_files, n_excluded : int; missing : array<string>; tally : RunTally; core : bool) {
+def private print_report(cfg : RunArgs; areas : array<string>; n_files, n_excluded : int; missing : array<string>; kinds : MissingKinds;
+                         tally : RunTally; core : bool) {
     let picked = !empty(cfg.category) ? "category {cfg.category}" : "suite {cfg.suite}"
     let scope = ((cfg.changed ? "changed vs {cfg.base}" : (!empty(areas) ? "areas {join(areas, ",")}" : picked))
         + (empty(cfg.only) ? "" : " only {cfg.only}") + scope_relaxed(cfg))
@@ -2397,11 +2527,16 @@ def private print_report(cfg : RunArgs; areas : array<string>; n_files, n_exclud
     let skips = skip_report(tally.skipped, tally.kinds, length(missing))
     let incomplete = incomplete_clause(missing, tally.kinds)
     let level = empty(incomplete) ? report_level(tally.failures, tally.skipped, length(missing)) : LOG_ERROR
-    to_log(level, "REPORT {scope}: {n_files} file(s),{cached_report(tally.cached)} {tally.failures} failed{failed_list}, {skips}{excluded}{waited}{incomplete}\n")
+    let by_kind = empty(missing) ? "" : missing_kinds_clause(kinds)
+    to_log(level, "REPORT {scope}: {n_files} file(s),{cached_report(tally.cached)} {tally.failures} failed{failed_list}, {skips}{excluded}{waited}{incomplete}{by_kind}\n")
     if (!empty(incomplete)) {
-        let fetch = empty(MODEL_FETCH_COMMAND) ? "copy them under {models_dir_resolved()}" : "fetch them: {MODEL_FETCH_COMMAND}"
         let allowed = cfg.allow_missing ? " (--allow-missing: this run exits by its failures alone)" : ""
-        to_log(LOG_ERROR, "NEXT the run is INCOMPLETE{allowed}: the MISSING lines name every model file it lacks - {fetch}, then run it again; a box that truly lacks them says so with --allow-missing\n")
+        to_log(LOG_ERROR, "NEXT the run is INCOMPLETE{allowed}: the MISSING lines name every model file it lacks - the lines below say how each comes onto the box, then run it again; a box that truly lacks them says so with --allow-missing\n")
+        if (!empty(missing) && !cfg.allow_missing) {
+            for (line in incomplete_next(kinds, selection_args(get_command_line_arguments()))) {
+                to_log(LOG_ERROR, "{line}\n")
+            }
+        }
     }
     if (cfg.changed) {
         if (core) {
@@ -2523,10 +2658,13 @@ def main() : int {
         fwrite(fstdout(), missing_list_text(missing_opened(cfg, missing_models(only, models_dir_resolved()))))
         return 0
     }
-    var inscope missing <- log_missing_models(only)
+    var inscope missing_files <- log_missing_models(cfg, only)
+    let missing <- [for (m in missing_files); m.name]
     let area_run = !empty(areas) || cfg.changed
     let whole = census_whole(cfg, areas, inherited_filters())
     let tally <- run_plan(cfg, only, plan.image_arms, area_run, whole)
-    print_report(cfg, areas, length(only), length(split.excluded), missing, tally, core)
+    //! --allow-missing says the box truly lacks them: no plan to read
+    var inscope kinds <- (empty(missing) || cfg.allow_missing) ? MissingKinds() : missing_kinds(missing_files)
+    print_report(cfg, areas, length(only), length(split.excluded), missing, kinds, tally, core)
     return run_exit(tally.failures, !empty(incomplete_clause(missing, tally.kinds)), cfg.allow_missing)
 }

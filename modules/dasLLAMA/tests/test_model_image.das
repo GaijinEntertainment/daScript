@@ -919,7 +919,7 @@ def test_image_answers_for_its_head(t : T?) {
         let source = path_join(test_temp_dir(), "dasllama_head_trunk.gguf")
         let near = path_join(test_temp_dir(), "mtp-dasllama_head_trunk.gguf")
         let folder = path_join(test_temp_dir(), "dasllama_head_far")
-        let far = path_join(folder, "mtp-dasllama_head_trunk.gguf")
+        let far = path_join(path_join(test_temp_dir(), "dasllama_head_far"), "mtp-dasllama_head_trunk.gguf")
         mkdir(folder)
         write_source(t, source, 5000)
         write_source(t, near, 7000)
@@ -951,9 +951,9 @@ def test_image_answers_for_its_head(t : T?) {
             return
         }
         let folder = path_join(test_temp_dir(), "dasllama_head_moved")
-        let names = fixed_array("dasllama_head_trunk.gguf", "mtp-dasllama_head_trunk.gguf")
-        let source = path_join(test_temp_dir(), names[0])
-        let head = path_join(test_temp_dir(), names[1])
+        let source = path_join(test_temp_dir(), "dasllama_head_trunk.gguf")
+        let head = path_join(test_temp_dir(), "mtp-dasllama_head_trunk.gguf")
+        let names = fixed_array(base_name(source), base_name(head))
         mkdir(folder)
         write_source(t, source, 5000)
         write_source(t, head, 7000)
@@ -1161,7 +1161,7 @@ def test_image_mechanics(t : T?) {
         t |> equal(dlim_file_lane("m.gguf.metal.dlim"), "metal", "the last dot-segment is the lane")
         t |> equal(dlim_file_lane("m.Q4_K_M.gguf.cpu-arm-i8mm-fp32.dlim"), "cpu-arm-i8mm-fp32", "the source's own dots stay out of the lane")
         t |> equal(dlim_file_lane("m.gguf.0xc09d7ce0fafeac5c.dlim"), "", "a hash-named legacy image has no lane")
-        t |> equal(dlim_file_lane("m.gguf"), "", "a file that is no image has no lane")
+        t |> equal(dlim_file_lane("no-such-model.gguf"), "", "a file that is no image has no lane")
         t |> equal(dlim_file_lane("m.dlim"), "", "an image with no lane segment has none")
         let prev_rope = rope_scaling_override()
         set_rope_scaling_override(RopeScalingOverride())   // the cells below spell lanes with the override off; the env may have seeded one

@@ -1509,7 +1509,7 @@ def test_child_test_files_argv(t : T?) {
     t |> equal(child_test_files(["daslang", "dastest/dastest.das", "--", "--test", "modules/dasLLAMA/tests"]), "", "a folder: nothing an --only token names")
 }
 
-[test(description = "A dry runner run whose models directory lacks its file's models says each on a MISSING line at info alone and ends INCOMPLETE - its REPORT naming the missing files, its NEXT line how to get them, its exit RUN_INCOMPLETE_EXIT; with --allow-missing it still says INCOMPLETE and exits clean; under a warning floor no MISSING line prints and the REPORT does")]
+[test(description = "A dry runner run whose models directory lacks its file's models says each on a MISSING line at info alone and ends INCOMPLETE - its REPORT naming the missing files and their kinds off the fetch plan, its NEXT lines how to get them, the fetch command over this run's selection among them, its exit RUN_INCOMPLETE_EXIT; with --allow-missing it still says INCOMPLETE and exits clean; under a warning floor no MISSING line prints and the REPORT does", timeout = 1200)]
 def test_runner_missing_lines_are_info(t : T?) {
     if (get_platform_name() == "windows") {
         t |> skip("the dry run stands in a POSIX no-op binary for the child")
@@ -1525,6 +1525,9 @@ def test_runner_missing_lines_are_info(t : T?) {
         "the REPORT counts the missing files:\n{info}")
     t |> success(find(info, " - INCOMPLETE: ") >= 0 && find(info, "SmolLM2-135M-Instruct-Q8_0.gguf, ") >= 0, "the REPORT says INCOMPLETE and names the first files:\n{info}")
     t |> success(find(info, "NEXT the run is INCOMPLETE: ") >= 0 && find(info, "--allow-missing") >= 0, "the NEXT line says how to get them and names the flag:\n{info}")
+    t |> success(find(info, " - of them ") >= 0 && find(info, " fetched by url, ") >= 0, "the REPORT splits the missing files by kind:\n{info}")
+    t |> success(find(info, "NEXT fetch the ") >= 0 && find(info, "fetch_models.das -- --run \"--suite stocked --only test_gpu_model_swap\" --fetch") >= 0,
+        "the fetch command over this run's selection, the child binary left out:\n{info}")
     var allowed : string
     t |> equal(run_runner(args, allowed, "DASLLAMA_MODELS_DIR={dir} DAS_LOG_LEVEL=info "), 0, "--allow-missing exits by the failures alone:\n{allowed}")
     t |> success(find(allowed, " - INCOMPLETE: ") >= 0 && find(allowed, "NEXT the run is INCOMPLETE (--allow-missing") >= 0, "... and still says INCOMPLETE:\n{allowed}")
@@ -1532,6 +1535,28 @@ def test_runner_missing_lines_are_info(t : T?) {
     t |> equal(run_runner(args, warned, "DASLLAMA_MODELS_DIR={dir} DAS_LOG_LEVEL=warning ", false), RUN_INCOMPLETE_EXIT, "the dry run under a warning floor exits INCOMPLETE too:\n{warned}")
     t |> success(find(warned, "] MISSING ") < 0, "no MISSING line under a warning floor:\n{warned}")
     t |> success(find(warned, "REPORT suite stocked only test_gpu_model_swap: ") >= 0, "the REPORT still prints, at error level:\n{warned}")
+}
+
+[test(description = "The census leaves out a `no-such-` name; the fetch plan's lines read back by kind; the selection a fetch takes drops the runner-only flags and their values; the REPORT clause splits the missing files by kind or says why it could not; the NEXT lines fetch, make, and say nothing on the box fixes a file no row pins")]
+def test_incomplete_kinds(t : T?) {
+    t |> equal(join(model_paths("\"no-such-mmproj.gguf\" \"drafters/no-such-x.gguf\" \"real.gguf\""), ","), "real.gguf", "a no-such- name is no model")
+    let kinds <- plan_kinds("[I] FETCH a.gguf: 9 bytes\n[W] MINT b.gguf: no url\n[W] CONVERT c.gguf: no url\n[W] UNFETCHABLE d.gguf: no row\n[I] PLAN 1 file(s) to fetch\nnoise\n")
+    t |> equal(join(kinds.fetch, ","), "a.gguf", "a FETCH line")
+    t |> equal(join(kinds.make, ","), "b.gguf,c.gguf", "MINT and CONVERT are made on the box")
+    t |> equal(join(kinds.unfetchable, ","), "d.gguf", "an UNFETCHABLE line; the PLAN line and noise are none")
+    let sel = selection_args(["daslang", "-jit", "run.das", "--", "--suite", "stocked", "--batch", "30", "--reap-images", "--await-models", "/s",
+        "--das=/x", "--only", "a,b", "--allow-missing"])
+    t |> equal(sel, "--suite stocked --only a,b", "the flags that pick files and cells, the runner's own left out with their values")
+    t |> equal(missing_kinds_clause(MissingKinds(unread = "fetch_models.das ended 1 with 0 plan line(s)")), " (their kinds unread: fetch_models.das ended 1 with 0 plan line(s))", "an unread plan says why")
+    let clause = missing_kinds_clause(kinds)
+    t |> equal(clause, " - of them 1 fetched by url, 2 made on this box, 1 with no row or no url in model_specs (d.gguf)", "the split")
+    let next <- incomplete_next(kinds, "--area llm")
+    t |> equal(length(next), 3, "a line a kind: {next}")
+    t |> success(find(next[0], "NEXT fetch the 1 pinned file(s): {MODEL_FETCH_COMMAND} --run \"--area llm\" --fetch") == 0, next[0])
+    t |> success(find(next[1], "NEXT make the 2 file(s) on this box (b.gguf, c.gguf)") == 0, next[1])
+    t |> success(find(next[2], "NEXT 1 file(s) have no row or no url in model_specs.das (d.gguf)") == 0, "with fetchable files beside, no 'nothing can fix it': {next[2]}")
+    let only_gap <- incomplete_next(MissingKinds(unfetchable <- ["d.gguf"]), "--area llm")
+    t |> success(length(only_gap) == 1 && find(only_gap[0], "NEXT nothing on this box can fix it: 1 file(s)") == 0, "only gaps left: nothing on the box fixes them: {only_gap}")
 }
 
 [test(description = "A run is INCOMPLETE where a model file it names is missing or a cell skipped for a missing model or fixture, its exit RUN_INCOMPLETE_EXIT unless --allow-missing; a run whose skips are arm filters, another home's cells or an absent device stays complete; a failure count exits as itself, capped under RUN_INCOMPLETE_EXIT")]

@@ -50,6 +50,9 @@ struct FetchArgs {
     @clarg_doc = "The run.das arguments of a test run (its --suite, --area, --category, --changed, --only, --exclude): the list is the model files that run names and the models directory lacks (run.das --list-missing), each with its fetched row's absent companions, all under the models directory. Prints the plan first and refuses a plan that does not fit; --fetch downloads it, without --fetch (or with --dry-run) the plan is all"
     run : string
 
+    @clarg_doc = "--run's census read from this file (`run.das --list-missing`'s text, a `<path>\\t<the files that name it>` line a file) in place of a runner it spawns - the runner's own INCOMPLETE report reads the plan this way"
+    list : string
+
     @clarg_name = "free-gb"
     @clarg_doc = "--run: the GB (10^9 bytes) free under the models directory where its filesystem cannot say - a network volume under a quota, whose df reads the whole cluster's; default what the filesystem reports"
     free_gb : int = -1
@@ -229,6 +232,7 @@ struct FetchItem {
     asked : string
     beside : string
     kind : FetchKind
+    sibling : string   //! for a file no row names: the row whose recipe makes it with its type swapped ("" where none)
     entry : ProvEntry
 }
 
@@ -260,7 +264,7 @@ def fetch_plan(listed : array<tuple<name : string; asked : string>>; entries : a
     for (m in listed) {
         let at = by_name?[m.name] ?? -1
         if (at < 0) {
-            plan.items |> push(FetchItem(name = m.name, asked = m.asked, kind = FetchKind.unfetchable))
+            plan.items |> push(FetchItem(name = m.name, asked = m.asked, kind = FetchKind.unfetchable, sibling = type_sibling(m.name, entries)))
             continue
         }
         let kind = fetch_kind(entries[at])
@@ -281,6 +285,28 @@ def fetch_plan(listed : array<tuple<name : string; asked : string>>; entries : a
         }
     }
     return <- plan
+}
+
+//! the type a file name ends in - its last `-` word before the extension (`...-exps-Q4_K.gguf`: `Q4_K`) - and the name before it
+def private type_split(name : string) : tuple<stem : string; kind : string> {
+    let dash = rfind(name, "-")
+    let dot = rfind(name, ".")
+    return (stem = "", kind = "") if (dash < 0 || dot < dash)
+    return (stem = slice(name, 0, dash + 1), kind = slice(name, dash + 1, dot))
+}
+
+//! the entry among `entries` whose file differs from `name` only by its type and whose recipe spells that type: a row
+//! that makes `name` with the type swapped; "" where none does. Non-private: the fetch tests read it
+def type_sibling(name : string; entries : array<ProvEntry>) : string {
+    let mine = type_split(name)
+    return "" if (empty(mine.stem))
+    for (e in entries) {
+        let other = type_split(e.name)
+        if (other.stem == mine.stem && !empty(other.kind) && find(e.recipe, "={other.kind} ") >= 0) {
+            return e.name
+        }
+    }
+    return ""
 }
 
 //! the room a fetch leaves on top of its bytes, as the server's catalog download does
@@ -311,9 +337,13 @@ def plan_line(item : FetchItem; dir : string) : string {
             + " mints it under `--convert -o {item.name}`, which builds the reference checkout's llama-quantize and"
             + " llama-imatrix beside MTMD_BIN{by}")
     } elif (item.kind == FetchKind.convert) {
-        return "CONVERT {item.name}: no url - converted on-box: {item.entry.recipe}{by}"
+        let how = (convert_route(item.entry, "linux") == ConvertRoute.canary ? "this tool converts it under `--convert -o {item.name}`"
+            : "by hand")
+        return "CONVERT {item.name}: no url - converted on-box, {how}: {item.entry.recipe}{by}"
     }
-    let why = empty(item.entry.name) ? "no model_specs or asr_catalog row names it" : "its row has no url and no recipe"
+    let why = (!empty(item.entry.name) ? "its row has no url and no recipe"
+        : !empty(item.sibling) ? "no row; made by the recipe of {item.sibling} with its type swapped; hosted nowhere"
+        : "no model_specs or asr_catalog row names it")
     return "UNFETCHABLE {item.name}: {why}{by}"
 }
 
@@ -328,15 +358,19 @@ def private fetch_for_run(cfg : FetchArgs) : int {
         set_env_variable("DAS_LOG_LEVEL", "info")
     }
     var census = ""
-    let exe = get_command_line_arguments()[0]
-    let rc = unsafe(popen("\"{exe}\" -jit modules/dasLLAMA/tests/run.das -- {cfg.run} --list-missing") $(f) {
-        if (f != null) {
-            census = fread(f)
+    if (!empty(cfg.list)) {
+        census = fread(cfg.list)
+    } else {
+        let exe = get_command_line_arguments()[0]
+        let rc = unsafe(popen("\"{exe}\" -jit modules/dasLLAMA/tests/run.das -- {cfg.run} --list-missing") $(f) {
+            if (f != null) {
+                census = fread(f)
+            }
+        })
+        if (rc != 0) {
+            to_log(LOG_ERROR, "fetch_models: the runner's census of `{cfg.run}` failed (exit {rc}):\n{census}\n")
+            return 2
         }
-    })
-    if (rc != 0) {
-        to_log(LOG_ERROR, "fetch_models: the runner's census of `{cfg.run}` failed (exit {rc}):\n{census}\n")
-        return 2
     }
     let dir = models_dir()
     mkdir_rec(dir)
@@ -398,7 +432,7 @@ def main() : int {
         print_help(get_command_info(type<FetchArgs>), "fetch_models")
         return 0
     }
-    return fetch_for_run(cfg) if (!empty(cfg.run))
+    return fetch_for_run(cfg) if (!empty(cfg.run) || !empty(cfg.list))
     var ok = 0
     var fetched = 0
     var pending = 0

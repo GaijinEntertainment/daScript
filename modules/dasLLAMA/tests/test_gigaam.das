@@ -1153,11 +1153,11 @@ def test_gigaam_hparam_clauses(t : T?) {
     }
     t |> run("a GGUF of another architecture is refused") @(t : T?) {
         let why = panic_text() ${
-            gigaam_check_arch("llama", "x.gguf")
+            gigaam_check_arch("llama", "no-such-x.gguf")
         }
-        t |> success(find(why, "'x.gguf' is a 'llama' GGUF, not gigaam") >= 0, "llama refused: {why}")
+        t |> success(find(why, "'no-such-x.gguf' is a 'llama' GGUF, not gigaam") >= 0, "llama refused: {why}")
         let taken = panic_text() ${
-            gigaam_check_arch("gigaam", "x.gguf")
+            gigaam_check_arch("gigaam", "no-such-x.gguf")
         }
         t |> equal(taken, "", "gigaam taken")
     }
