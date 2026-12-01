@@ -8070,7 +8070,14 @@ class public LlvmJitVisitor : AstVisitor {
         elif (a.name == "unroll_count"     && a.basicType == Type.tInt) operands |> push <| make_loop_md_pair_i32("llvm.loop.unroll.count",     a.iValue)
         elif (a.name == "vectorize_width"  && a.basicType == Type.tInt) operands |> push <| make_loop_md_pair_i32("llvm.loop.vectorize.width", a.iValue)
         elif (a.name == "interleave_count" && a.basicType == Type.tInt) operands |> push <| make_loop_md_pair_i32("llvm.loop.interleave.count", a.iValue)
-        else                                          failed("unknown loop hint '{a.name}'")
+        elif (a.name == "align" && a.basicType == Type.tInt) {
+            if (a.iValue < 1 || a.iValue > 4096 || (a.iValue & (a.iValue - 1)) != 0) {
+                failed("loop hint align = {a.iValue}: " +
+                    "the alignment is a power of two from 1 to 4096 bytes")
+            } else {
+                operands |> push <| make_loop_md_pair_i32("llvm.loop.align", a.iValue)
+            }
+        } else failed("unknown loop hint '{a.name}'")
     }
 
     // nolint:STYLE014

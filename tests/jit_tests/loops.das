@@ -445,6 +445,37 @@ def sum_range_long_count(n : int) {
     return sum
 }
 
+def sum_range_aligned(n : int) {
+    var sum = 0
+    for [align = 64] (i in range(1, n + 1)) {
+        sum += i
+    }
+    return sum
+}
+
+def sum_range_pass_hints(n : int) {
+    var sum = 0
+    for [vectorize_predicate, distribute] (i in range(1, n + 1)) {
+        sum += i
+    }
+    for [disable_nonforced, licm_versioning_disable] (i in range(1, n + 1)) {
+        sum += i
+    }
+    return sum
+}
+
+let NAMED_LOOP_ALIGN = 32
+
+def countdown_while_aligned(n0 : int) {
+    var n = n0
+    var steps = 0
+    while [align = NAMED_LOOP_ALIGN] (n > 0) {
+        n--
+        steps++
+    }
+    return steps
+}
+
 def sum_range_bare(n : int) {
     var sum = 0
     for (i in range(1, n + 1)) {
@@ -483,7 +514,7 @@ def countdown_while_bare(start : int) {
     return iters
 }
 
-[test(description = "a for or while loop carrying a bracketed, metadata or unroll hint computes the same result as the bare loop")]
+[test(description = "a for or while loop carrying a bracketed, metadata, unroll or align hint computes the same result as the bare loop")]
 def test_per_loop_hints(t : T?) {
     t |> run("for [bracketed] matches bare") @(t : T?) {
         t |> equal(sum_range_bracketed(100), sum_range_bare(100))
@@ -504,6 +535,23 @@ def test_per_loop_hints(t : T?) {
             t |> success(is_jit_function(@@countdown_while_named_count), "and the while hint")
             t |> success(is_jit_function(@@sum_range_named_width), "and the width hint")
             t |> success(is_jit_function(@@sum_range_long_count), "and a 64-bit literal")
+        }
+    }
+    t |> run("for [align = N] and while [align = named constant] match bare") @(t : T?) {
+        t |> equal(sum_range_aligned(100), sum_range_bare(100))
+        t |> equal(countdown_while_aligned(50), countdown_while_bare(50))
+        if (jit_enabled()) {
+            t |> success(is_jit_function(@@sum_range_aligned),
+                "sum_range_aligned is JIT-compiled with its align hint")
+            t |> success(is_jit_function(@@countdown_while_aligned),
+                "countdown_while_aligned is JIT-compiled with a named align")
+        }
+    }
+    t |> run("for with the vectorizer and loop-pass hints matches bare") @(t : T?) {
+        t |> equal(sum_range_pass_hints(100), 2 * sum_range_bare(100))
+        if (jit_enabled()) {
+            t |> success(is_jit_function(@@sum_range_pass_hints),
+                "sum_range_pass_hints is JIT-compiled with its four hints")
         }
     }
     t |> run("while [unroll_disable] matches bare") @(t : T?) {
