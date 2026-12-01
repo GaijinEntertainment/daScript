@@ -1006,7 +1006,7 @@ def private test_any(name : string; func; args_num : int;  // nolint:STYLE038 - 
                     testLocation = "{loc}"
                 }
             }
-            if (!empty(context.context.last_exception)) {
+            if (empty(context.context.exception) && !empty(context.context.last_exception)) {   //! a recovered panic's text may be freed
                 let loc = file_info_hr(context.context.exceptionAt, context.uriPaths)
                 errorOrBlue(context.expectFailure,
                             "{loc}: {context.indenting}{context.context.last_exception}")
@@ -1229,7 +1229,7 @@ def private run_benchmark(var suite_ctx : SuiteCtx;  // nolint:STYLE038 - one pa
                 if (!empty(context.exception)) {
                     log::error("{file_info_hr(context.exceptionAt, file_ctx.uriPaths)}: {file_ctx.indenting}{context.exception}")
                 }
-                if (!empty(context.last_exception)) {
+                if (empty(context.exception) && !empty(context.last_exception)) {
                     log::error("{file_info_hr(context.exceptionAt, file_ctx.uriPaths)}: {file_ctx.indenting}{context.last_exception}")
                 }
             }
