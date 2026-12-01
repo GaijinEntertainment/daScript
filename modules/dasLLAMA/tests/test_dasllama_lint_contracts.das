@@ -30,73 +30,146 @@ def private spawn_entry_compile() : tuple<rc : int; out : string> {
     return spawn_compile_file(child_entry_program(), ENGINE_COMPILE_CAP_SEC, cache)
 }
 
-//! a module with a function global above its `[init, boot_restore]` function, and one below it where `below` is set: the annotation
-//! runs as the parser reaches the function, so a global below it would get no guard - the macro refuses the module
-def private spawn_boot_restore_fixture(below : bool; tag : string) : tuple<rc : int; out : string> {
-    var lines <- [
-        "options gen2",
-        "options _dasllama_internal = true",
-        "",
-        "require dasllama/dasllama_lint public",
-        "require dasllama/dasllama_boot_restore",
-        "",
-        "def private f_a : int => 1",
-        "var private g_above = @@f_a",
-        "",
-        "[init, boot_restore]",
-        "def private restore_probe \{\}",
-        ""]
-    if (below) {
-        lines |> push("var private g_below = @@f_a")
-    }
-    lines |> push("[export]")
-    lines |> push("def main() \{")
-    lines |> push("    print(\"ok\\n\")")
-    lines |> push("\}")
-    return spawn_compile_only(join(lines, "\n"), "boot_restore_{tag}", 120.0)
-}
-
-[test(description = "A spawned compile proves `[boot_restore]` refuses a module with a function-pointer global declared below the restore function, naming the order, and compiles the same module with every global above")]
-def test_boot_restore_order_gate(t : T?) {
-    t |> run("[boot_restore] refuses a function global declared below its restore function and compiles the module with every global above") @(t : T?) {
-        let bad = spawn_boot_restore_fixture(true, "below")
-        t |> success(bad.rc != 0, "a `= @@fn` global below the restore function must not compile")
-        t |> success(find(bad.out, "is declared below the restore function") >= 0, "the refusal names the global and the order: {bad.out}")
-        let good = spawn_boot_restore_fixture(false, "above")
-        t |> equal(0, good.rc, "every global above the restore function compiles: {good.out}")
-    }
-}
-
-//! a module holding one `[lever]` getter spelled `decl`, compiled alone
-def private spawn_lever_fixture(decl : string; tag : string) : tuple<rc : int; out : string> {
+//! a module requiring the macro module `macro_mod` beside the facade lint, holding `body`, compiled alone as `<macro_mod>_<tag>` (or
+//! `file`) - in the run's temp folder, outside every test area, or in the folder `dir` below it where `dir` is set
+def private spawn_macro_fixture(macro_mod, body, tag : string; dir : string = ""; file : string = "") : tuple<rc : int; out : string> {
     let lines = [
         "options gen2",
         "options _dasllama_internal = true",
         "",
         "require dasllama/dasllama_lint public",
-        "require dasllama/dasllama_lever",
+        "require dasllama/{macro_mod}",
         "",
-        "[lever]",
-        decl,
+        body,
         "",
         "[export]",
         "def main() \{",
         "    print(\"ok\\n\")",
         "\}"]
-    return spawn_compile_only(join(lines, "\n"), "lever_{tag}", 120.0)
+    return spawn_compile_only(join(lines, "\n"), "{macro_mod}_{tag}", 120.0, dir, file)
+}
+
+//! the fixture `macro_mod` / `body`, compiled from `dir` / `file` as `spawn_macro_fixture` places it, must not compile, and its
+//! refusal carries `want`
+def private macro_refused(t : T?; macro_mod, body, tag, want : string; dir : string = ""; file : string = "") {
+    let run = spawn_macro_fixture(macro_mod, body, tag, dir, file)
+    t |> success(run.rc != 0, "{tag}: must not compile")
+    t |> success(find(run.out, want) >= 0, "{tag}: the refusal says `{want}`: {run.out}")
+}
+
+//! a function global above the `[init, boot_restore]` function, and one below it where `below` is set: the annotation runs as the
+//! parser reaches the function, so a global below it would get no guard - the macro refuses the module
+def private boot_restore_body(below : bool) : string {
+    let tail = below ? "\nvar private g_below = @@f_a" : ""
+    return "def private f_a : int => 1\nvar private g_above = @@f_a\n\n[init, boot_restore]\ndef private restore_probe \{\}{tail}"
+}
+
+[test(description = "A spawned compile proves `[boot_restore]` refuses a module with a function-pointer global declared below the restore function, naming the order, and compiles the same module with every global above")]
+def test_boot_restore_order_gate(t : T?) {
+    t |> run("[boot_restore] refuses a function global declared below its restore function and compiles the module with every global above") @(t : T?) {
+        macro_refused(t, "dasllama_boot_restore", boot_restore_body(true), "below", "is declared below the restore function")
+        let good = spawn_macro_fixture("dasllama_boot_restore", boot_restore_body(false), "above")
+        t |> equal(0, good.rc, "every global above the restore function compiles: {good.out}")
+    }
 }
 
 [test(description = "A spawned compile proves `[lever]` refuses a getter that takes an argument and a getter with no declared result type, each naming the getter, and compiles a getter of no arguments and a declared result")]
 def test_lever_getter_gate(t : T?) {
     t |> run("[lever] refuses a getter with an argument or an undeclared result, and compiles the declared form") @(t : T?) {
-        let arg = spawn_lever_fixture("def probe(n : int) : bool => n > 0", "arg")
-        t |> success(arg.rc != 0, "a getter with an argument must not compile")
-        t |> success(find(arg.out, "the getter `probe` takes no arguments") >= 0, "the refusal names the getter and the argument: {arg.out}")
-        let untyped = spawn_lever_fixture("def probe => true", "untyped")
-        t |> success(untyped.rc != 0, "a getter with no declared result must not compile")
-        t |> success(find(untyped.out, "the getter `probe` declares its result type") >= 0, "the refusal names the getter and the result: {untyped.out}")
-        let good = spawn_lever_fixture("def probe() : bool => true", "good")
+        macro_refused(t, "dasllama_lever", "[lever]\ndef probe(n : int) : bool => n > 0", "arg", "the getter `probe` takes no arguments")
+        macro_refused(t, "dasllama_lever", "[lever]\ndef probe => true", "untyped", "the getter `probe` declares its result type")
+        let good = spawn_macro_fixture("dasllama_lever", "[lever]\ndef probe() : bool => true", "good")
         t |> equal(0, good.rc, "a getter of no arguments and a declared result compiles: {good.out}")
+    }
+}
+
+//! the converter `conv`, ahead of a mint-only fixture's declarations
+let private MINT_CONV = "[mint_only(description = \"this converts a probe's x into its y\")]\ndef conv(x : int) : int => x + 1\n\n"
+
+//! the mint-only fixture `{MINT_CONV}decls` must not compile, and its refusal carries `want`
+def private mint_only_refused(t : T?; decls, tag, want : string; dir : string = ""; file : string = "") {
+    macro_refused(t, "dasllama_mint_only", "{MINT_CONV}{decls}", tag, want, dir, file)
+}
+
+//! the mint-only fixture `{MINT_CONV}decls`, compiled from the folder `dir` (`file` named there where set), must compile
+def private mint_only_compiles(t : T?; decls, tag : string; dir : string = ""; file : string = "") {
+    let run = spawn_macro_fixture("dasllama_mint_only", "{MINT_CONV}{decls}", tag, dir, file)
+    t |> equal(0, run.rc, "{tag}: compiles: {run.out}")
+}
+
+[test(description = "Spawned compiles prove `[mint_only]` refuses a bare annotation, a blank description, an argument it does not take and a known argument of the wrong type, and a call of a converter from a function without the annotation and its address taken there, each naming the function and the converter's description; and compiles a `[mint_only]` caller, a root's call and address-take of a converter, a lambda inside a root, a plain function calling the root and taking its address")]
+def test_mint_only_gate(t : T?) {
+    t |> run("[mint_only] refuses an annotation without a description, an argument it does not take, and a known argument of the wrong type") @(t : T?) {
+        mint_only_refused(t, "[mint_only]\ndef bare(x : int) : int => x", "bare", "`bare` carries no description")
+        mint_only_refused(t, "[mint_only(description = \"\")]\ndef blank(x : int) : int => x", "blank", "`blank` carries no description")
+        mint_only_refused(t, "[mint_only(description = \"   \")]\ndef spaces(x : int) : int => x", "spaces", "`spaces` carries no description")
+        mint_only_refused(t, "[mint_only(description = \"this converts x\", rot = true)]\ndef typo(x : int) : int => x", "typo", "`typo` carries the argument `rot`")
+        mint_only_refused(t, "[mint_only(description = \"this converts x\", root = \"yes\")]\ndef rooty(x : int) : int => x", "root_type", "`rooty` carries the argument `root`")
+        mint_only_refused(t, "[mint_only(description = 1)]\ndef numbered(x : int) : int => x", "desc_type", "`numbered` carries the argument `description`")
+    }
+    t |> run("a call or an address-take outside the mint is refused with the converter's description") @(t : T?) {
+        mint_only_refused(t, "def serve(x : int) : int => conv(x)", "call", "`serve` calls `conv`, a [mint_only] function: this converts a probe's x into its y")
+        mint_only_refused(t, "def grab : function<(x : int) : int> => @@conv", "addr", "`grab` takes the address of `conv`, a [mint_only] function")
+    }
+    t |> run("a [mint_only] caller, a root and a root's caller and address-taker compile") @(t : T?) {
+        let decls = join([
+            "[mint_only(description = \"this converts a probe's y into its z\")]",
+            "def inner(x : int) : int => conv(x)",
+            "[mint_only(root = true, description = \"this mints a probe\")]",
+            "def mint(x : int) : int \{",
+            "    let f = @@conv",
+            "    let l = @(y : int) : int \{ return conv(y); \}",
+            "    return inner(x) + invoke(f, x) + invoke(l, x)",
+            "\}",
+            "def serve(x : int) : int => mint(x)",
+            "def take : function<(x : int) : int> => @@mint"], "\n")
+        mint_only_compiles(t, decls, "good")
+    }
+}
+
+//! a module declaring its own `mint_only` annotation, which the rule does not take for the mint
+let private FAKE_MINT = "options gen2\nmodule fake_mint shared public\nrequire daslib/ast_boost\n[function_macro(name = \"mint_only\")]\nclass FakeMintOnly : AstFunctionAnnotation \{\}\n"
+
+[test(description = "Spawned compiles prove the `[mint_only]` caller rule: a lambda in an unannotated one-line function is refused naming that function, a global initializer as top-level code, an unannotated generic by its own name, and a function carrying another module's `mint_only` annotation; an annotated generic called from a root and an unannotated overload of a converter's name compile")]
+def test_mint_only_callers(t : T?) {
+    t |> run("a lambda, a global initializer and an unannotated generic are refused, each named") @(t : T?) {
+        mint_only_refused(t, "def wrap(x : int) : int => invoke(@(y : int) : int => conv(y), x)", "lambda", "`wrap` calls `conv`")
+        mint_only_refused(t, "let private G = conv(1)", "global", "top-level code calls `conv`")
+        mint_only_refused(t, "def gw(x) => conv(x)\ndef use_gw(x : int) : int => gw(x)", "generic", "`gw` calls `conv`")
+    }
+    t |> run("an annotated generic called from a root, and an unannotated overload, compile") @(t : T?) {
+        mint_only_compiles(t, "[mint_only(description = \"this converts a probe's g\")]\ndef gm(x) => conv(x)\n[mint_only(root = true, description = \"this mints a probe\")]\ndef mint(x : int) : int => gm(x)", "annotated_generic")
+        mint_only_compiles(t, "def conv(x : float) : float => x\ndef serve(x : float) : float => conv(x)", "overload")
+    }
+    t |> run("another module's `mint_only` annotation does not make its function part of the mint") @(t : T?) {
+        let dir = path_join(test_temp_dir(), "fake_mint")
+        mkdir_rec(dir)
+        t |> success(fwrite(path_join(dir, "fake_mint.das"), FAKE_MINT), "the fake annotation's module is written")
+        let body = join([
+            "require fake_mint",
+            "[dasllama_mint_only::mint_only(description = \"this converts a probe's x into its y\")]",
+            "def conv(x : int) : int => x + 1",
+            "[fake_mint::mint_only]",
+            "def faker(x : int) : int => conv(x)"], "\n")
+        macro_refused(t, "dasllama_mint_only", body, "fake", "`faker` calls `conv`", "fake_mint")
+    }
+}
+
+[test(description = "Spawned compiles prove a caller in each test area - the tests, harness and benchmarks folders at any depth, a tool's tests folder and a tool's test_*.das file - is not checked, while near misses - a test_*.das below a tool's subfolder, a folder named like tests - and the same caller from the temp root are refused")]
+def test_mint_only_test_areas(t : T?) {
+    let decls = "def fixture(x : int) : int => conv(x)\ndef fixture_addr : function<(x : int) : int> => @@conv"
+    t |> run("a caller in a test area compiles") @(t : T?) {
+        mint_only_compiles(t, decls, "tests", "modules/dasLLAMA/tests")
+        mint_only_compiles(t, decls, "harness", "modules/dasLLAMA/harness")
+        mint_only_compiles(t, decls, "bench", "modules/dasLLAMA/benchmarks/sub")
+        mint_only_compiles(t, decls, "tool_tests", "utils/dasllama-server/tests")
+        mint_only_compiles(t, decls, "tool_file", "utils/dasllama-convert", "test_x.das")
+    }
+    t |> run("a near miss and the temp root are refused") @(t : T?) {
+        let want = "`fixture` calls `conv`, a [mint_only] function"
+        mint_only_refused(t, decls, "outside", want)
+        mint_only_refused(t, decls, "tool_sub", want, "utils/dasllama-server/sub", "test_x.das")
+        mint_only_refused(t, decls, "mytests", want, "modules/dasLLAMA/mytests")
     }
 }
 

@@ -188,6 +188,8 @@ the module declares every such buffer `@exact_size` and sizes it through a reser
   `= @@fn`, so the restore list cannot miss a seat; `dasllama_gpu_tier.das` restores its seats
   through it.
 - **`dasllama_lever.das`** - the `[lever]` function annotation (`ARCHITECTURE_ENGINE.md#levers`).
+- **`dasllama_mint_only.das`** - the `[mint_only]` function annotation: a converter is reached only from the
+  mint (`ARCHITECTURE_IMAGE_SERVING.md#serving-image-mint-only`).
 
 RoPE scaling folded at the load: `ARCHITECTURE_ENGINE_MECHANISMS.md#rope-scaling-bake`.
 

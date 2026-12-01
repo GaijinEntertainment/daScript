@@ -1962,7 +1962,14 @@ synthetic `sampleRate=1` WAV bomb is refused before decode, an uncapped call sti
 `test_lint_escape`: `options _dasllama_internal = true` admits a
 direct engine require (the lint's escape hatch). `test_lever_getter_gate`: a spawned compile each -
 `[lever]` refuses a getter that takes an argument and one with no declared result, naming the getter,
-and compiles the declared form.
+and compiles the declared form. `test_mint_only_gate`: a spawned compile each - `[mint_only]` refuses a
+bare annotation, an empty description, and a call of a converter or its `@@` from a function without the
+annotation, a known argument of the wrong type and a blank description, and compiles the mint's own calls, a
+root's, and a plain function calling a root and taking its address. `test_mint_only_callers`: a lambda in an
+unannotated function, a global initializer and an unannotated generic are refused by name, and so is a function
+carrying another module's `mint_only`; an annotated generic and an unannotated overload compile.
+`test_mint_only_test_areas`: a probe file under each test area below the run's temp folder compiles; the temp root
+and the near misses - a test file one folder below a tool's root, a folder named mytests - are refused.
 `_mtp_cpu_cells.das` - the Qwen3.5-0.8B-MTP file's CPU cells, run on the CPU forms of its block in
 `test_gpu_resident_hybrid.das` (`mtp_cpu_cells` on the q8 form), on every box, each under
 the context cut to 2048 positions (`with_ctx_cut`), the model's device state dropped by the form: the NextN loader
