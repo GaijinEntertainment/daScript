@@ -5,6 +5,7 @@ options _dasllama_internal = true
 module dasllama_tower_image shared public
 
 require dasllama/dasllama_lint public
+require dasllama/dasllama_mint_only public
 require daslib/apply
 require dasllama/dasllama_gpu_tier public   // with_cpu_home_: the CPU home, re-exported to every tower load
 require dasllama/dasllama_plane
@@ -196,7 +197,7 @@ def private tower_place_block(var gst; var b : TowerDevBuild) {
 
 //! The discrete homes' device writer (`#tower-dev-block`): every region's row-major Q8_0 rows of the source form `src` into `wq`
 //! (the quants) and `ws` (the halfword scales) at the region's own offsets - the layout the Vulkan and CUDA q8 GEMMs read
-[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
+[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block"), mint_only(description = "this converts a tower's row-major Q8_0 source regions into the discrete homes' quant and halfword scale planes")]
 def tower_dev_write_q8(q : PlaneI8; s16 : PlaneU16; regions : array<Q8Region>; var wq, ws : array<uint8>) {
     let q8e = kq_elems(KqFmt.q8)
     for (reg in regions) {
@@ -212,13 +213,14 @@ def tower_dev_write_q8(q : PlaneI8; s16 : PlaneU16; regions : array<Q8Region>; v
 }
 
 //! ... of the source form's first GEMM set (`src.q` / `src.s16`)
+[mint_only(description = "this converts a tower's row-major Q8_0 source regions into the discrete homes' quant and halfword scale planes")]
 def tower_dev_write_q8(src : TowerSrc; regions : array<Q8Region>; var wq, ws : array<uint8>) {
     tower_dev_write_q8(src.q, src.s16, regions, wq, ws)
 }
 
 //! The regions of one GEMM set of the source form (`q` the quants, `s16` the halfword scales) written by the discrete homes' device
 //! writer (`tower_dev_write_q8`) into the pieces `<prefix>.wq` / `<prefix>.ws`
-[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
+[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block"), mint_only(description = "this converts a tower GEMM set's source form into the discrete homes' device pieces")]
 def tower_bake_q8(var b : TowerDevBuild; prefix : string; q : PlaneI8; s16 : PlaneU16; regions : array<Q8Region>) {
     var @exact_size wq : array<uint8>
     var @exact_size ws : array<uint8>
@@ -451,6 +453,7 @@ def tower_kq_seat_take(var cur : TowerKqCursor; f : KqFmt; n : int64) : TowerGem
 
 //! A kq-lane seat's tensor into its planes: K-quant blocks transcoded into `kq` / `ks` (repacked where `rep_kq`), Q8_0 blocks
 //! moved into `qblob` / `qscales`, a float tensor quantized there (both repacked where `rep_q8`)
+[mint_only(description = "this converts a kq-lane seat's tensor into its K-quant or Q8_0 planes, repacked for the backend")]
 def tower_kq_seat_fill(m : GGUFMeta; b : array<uint8> | #; name : string; s : TowerGemmSeat; width, n : int64; rep_q8, rep_kq : bool;
                        var qblob : array<int8>; var qscales : array<float>; var kq, ks : array<uint8>; @scratch var wscratch : array<float>; who : string) {
     if (s.fmt != KqFmt.q8) {

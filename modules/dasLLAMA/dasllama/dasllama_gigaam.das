@@ -6,6 +6,7 @@ module dasllama_gigaam shared public
 options _function_length = 0   // the loader and serialize walks mirror the model schema
 
 require dasllama/dasllama_lint public
+require dasllama/dasllama_mint_only public
 require math
 require daslib/fio
 require strings
@@ -676,6 +677,7 @@ def private gg_kq_gemm_jobs(var p : GigaamPlan; m : GGUFMeta; lp : string; shape
 }
 
 //! one job's tensor into its plane's array at `at` (a K-quant job's scales at `scale_at`), every quantized region repacked where `rep`
+[mint_only(root = true, description = "this mints one GigaAM fill job's tensor into its plane")]
 def private gg_fill(m : GGUFMeta; b : array<uint8> | #; j : GigaamFillJob; at, scale_at : int64; rep : GgRepack; var blob : array<float>;
                     var wblob : array<uint16>; var qblob : array<int8>; var qscales : array<float>; var kq, ks : array<uint8>;
                     var rows : array<float>; @scratch var wscratch : array<float>) {
@@ -824,7 +826,7 @@ def private gg_stream_plane(m : GGUFMeta; b : array<uint8> | #; plan : GigaamPla
 //! The GGUF reader proper: the scalars into the served model, the mel planes and the fill plan into the staging; a quantized
 //! carrier takes the kq lane unless a lane is `pinned`, where `q8` names it. With `hold` every weight plane is read into the
 //! staging's arrays too (a control that edits a plane before the mint; the carrier widened in RAM), else the mint streams them one tensor at a time.
-[arch(at="../ARCHITECTURE_MEDIA_ASR.md#gigaam-planes")]
+[arch(at="../ARCHITECTURE_MEDIA_ASR.md#gigaam-planes"), mint_only(root = true, description = "this mints the GigaAM model staging off its gguf")]
 def stage_gigaam_model(path : string; q8 : bool = false; hold : bool = false; pinned : bool = false) : GigaamStaging {
     var st = GigaamStaging(src = path)
     let f = fopen(path, "rb")
@@ -865,7 +867,7 @@ def stage_gigaam_model(path : string; q8 : bool = false; hold : bool = false; pi
 
 //! The transducer decoder in the image's form (`rnnt_bake`): the carrier's f32 tensors read into scratch under a net of their own
 //! offsets - torch gate order, two bias rows - then the halves into the staging and the slab into the plan
-[cold_path, arch(at = "../ARCHITECTURE_MEDIA_ASR.md#rnnt-decode-step")]
+[cold_path, arch(at = "../ARCHITECTURE_MEDIA_ASR.md#rnnt-decode-step"), mint_only(description = "this converts GigaAM's transducer decoder into the image's form")]
 def private gg_bake_decoder(m : GGUFMeta; b : array<uint8> | #; var st : GigaamStaging) {
     let pd = st.e.pred_dim
     let jd = st.e.joint_dim

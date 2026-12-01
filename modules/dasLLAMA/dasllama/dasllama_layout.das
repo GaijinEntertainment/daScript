@@ -7,6 +7,7 @@ options _cyclomatic_complexity = 0   // format/schema dispatch ladders are the d
 options _function_length = 0   // same
 
 require dasllama/dasllama_lint public
+require dasllama/dasllama_mint_only public
 require dasllama/dasllama_common
 require dasllama/dasllama_math          // g_repack_* backend pointers + active_* layout knobs
 require dasllama/dasllama_math_default  // k4_sc_mn — the k4 6-bit sc/mn decoder
@@ -190,7 +191,7 @@ def metal_blob_form_why(t : Model) : string {
 
 //! `nsb` scale rows of `f` at the engine stride, `rows`, landed at superblock `sb0` of `plane`, a scale plane sized at its Metal
 //! device form (`metal_kq_scale_form_bytes`): the strip a superblock, or the split rows. False = the form is the engine plane
-[arch(at = "../ARCHITECTURE_GPU_QUANT_PLANES.md#metal-kq-split-scale-plane")]
+[arch(at = "../ARCHITECTURE_GPU_QUANT_PLANES.md#metal-kq-split-scale-plane"), mint_only(description = "this converts engine-stride K-quant scale rows into the Metal scale plane's form")]
 def metal_kq_scale_land(f : KqFmt; rows : uint8 const?; nsb, sb0 : int64; var plane : array<uint8>) : bool {
     let form = metal_kq_scale_form_of(f)
     return false if (form == KqScaleForm.kept)
@@ -238,7 +239,7 @@ def metal_kq_scale_form_bytes(f : KqFmt; n : int64) : int64 {
 
 //! A K-quant scale plane `ks` of `f` put into its Metal device form (`metal_kq_scale_form_of`) in place; an empty plane
 //! stays empty.
-[arch(at = "../ARCHITECTURE_GPU_QUANT_PLANES.md#metal-kq-split-scale-plane")]
+[arch(at = "../ARCHITECTURE_GPU_QUANT_PLANES.md#metal-kq-split-scale-plane"), mint_only(description = "this converts a K-quant scale plane into its Metal device form")]
 def metal_kq_scale_form(f : KqFmt; var ks : array<uint8>) {
     let form = metal_kq_scale_form_of(f)
     return if (form == KqScaleForm.kept || empty(ks))
@@ -273,6 +274,7 @@ def kq_scale_doff(fmt : KqFmt; nsb_total, sb0 : int64) : int64 {
     return tail == 0l ? 0l : nsb_total * METAL_KQ_SCALE_ROW + sb0 * tail
 }
 
+[mint_only(description = "this converts a K-quant region's disk-order planes into the Metal home's quant and scale planes")]
 def kq_region_to_metal_planes(f : KqFmt; qp, sp : uint8 const?; live, sb : int64; var wq, ws : array<uint8>) {
     //! `live` superblocks of a K-quant plane in disk order - `qp` its quants, `sp` its scale rows - laid at superblock `sb` of a
     //! Metal plane pair: the quants as they lie, the scale rows ahead of the pair's Metal form (`metal_kq_scale_form`, once every
@@ -657,6 +659,7 @@ def private collect_b32_table_regions(t : Model; var regs : array<StreamReg>; fm
 
 //! StreamRepackFn: one region through the active backend's repack into `qp` / `sp`, read from `sqp` / `ssp` where given
 //! (the streamed fill's decode temps), else in place
+[mint_only(description = "this converts one streamed region's row-major planes into the active backend's interleave")]
 def private stream_repack_one(fmt : int; qp, sp : void?; sqp, ssp : void const?; swidth, n, d : int64) {
     // inline on the loader/converter thread — the override-aware selectors are safe here
     unsafe {
@@ -686,6 +689,7 @@ def private stream_repack_one(fmt : int; qp, sp : void?; sqp, ssp : void const?;
 
 //! Gather one Q8 weight stack in the file's row-major order into the GPU tier's two row-major planes - int8 quants + f16
 //! halfword scales, cut into `slice_rows` parallel slices
+[mint_only(description = "this converts a Q8 weight stack in file order into the GPU tier's row-major quant and halfword scale planes")]
 def moe_gpu_gather_stack(t : Model; woff : int64; n, rows, slice_rows : int64; var wq : array<uint8>; var ws : array<uint8>) {
     let nb = n / Q8_BLOCK_ELEMS
     assert(rows * n <= 2147483647l, "GPU MoE stack exceeds the int32 gather-buffer rail")
@@ -710,6 +714,7 @@ def q8_gather_slice(rows : int64) : int64 => rows % Q8_GATHER_SLICE_ROWS == 0l ?
 //! The gather's core over raw planes: `rows` x `n` row-major Q8 rows at `wp` with their scales (f16 halfwords at `s16p`, else
 //! f32 at `s32p`) into row-major int8 quants at `wq[dst_q..]` and f16 halfword scales at halfword `dst_s` of `ws`, cut into
 //! `slice_rows` parallel slices
+[mint_only(description = "this converts row-major Q8 rows and their scales into device quant and halfword scale planes")]
 def q8_gather_rows(wp : int8 const?; s16p : uint16 const?; s32p : float const?; n, rows, slice_rows : int64;
                    var wq : array<uint8>; var ws : array<uint8>; dst_q : int64 = 0l; dst_s : int64 = 0l) {
     let nb = n / Q8_BLOCK_ELEMS
@@ -744,6 +749,7 @@ def q8_gather_rows(wp : int8 const?; s16p : uint16 const?; s32p : float const?; 
 //! the GGUF's 34-byte Q8_0 blocks of `tensors` (byte offset in `blob`, elements) split into the device plane pair the q8 GEMV
 //! reads: 32 quant bytes a block, an f16 scale a block; each tensor's first block index back, in the list's order (the Vulkan
 //! assistant drafter's upload form)
+[mint_only(description = "this converts a GGUF's Q8_0 blocks into the device's quant and f16 scale planes")]
 def q8_repack(blob : array<uint8>; tensors : array<tuple<boff : int64; n : int64>>; @exact_size var quants : array<uint8>;
               @exact_size var scales : array<uint16>) : array<int64> {
     var nblk = 0l
@@ -775,6 +781,7 @@ def q8_repack(blob : array<uint8>; tensors : array<tuple<boff : int64; n : int64
 //! One GEMM region of a GPU flavor's source form (`TowerSrc`: `rows` x `n` row-major quants at element `off` of `q`, halfword
 //! scales at `off / 32` of `s16`) appended to `staging` as the Metal 34-byte block stream - the file's own Q8_0 block - at the
 //! 16-byte-aligned cursor `cur`; answers the region's byte offset and advances the cursor
+[mint_only(description = "this converts a source form's row-major q8 region and its halfword scales into the Metal 34-byte block stream")]
 def q8_src_region_append(q : PlaneI8; s16 : PlaneU16; off, n, rows : int64; var staging : array<uint8>; var cur : uint64&) : uint64 {
     cur = (cur + 15ul) & ~15ul
     let at = cur
@@ -803,6 +810,7 @@ def q8_src_region_append(q : PlaneI8; s16 : PlaneU16; off, n, rows : int64; var 
 
 //! One row-major Q8_0 region (int8 quants, halfword scales - a GPU staging's form) into the Metal 34-byte block stream: an
 //! f16 scale and 32 quants a block, row-major, each scale copied as stored
+[mint_only(description = "this converts a row-major Q8_0 region into the Metal 34-byte block stream")]
 def q8_region_to_metal_blob(qp : int8 const?; hp : uint16 const?; n, rows : int64; var dst : uint8?) {
     let nb = n / Q8_BLOCK_ELEMS
     let njobs = is_job_que_available() ? min(int(rows), 4 * (get_total_hw_jobs() + 1)) : 1
@@ -885,6 +893,7 @@ def private moe_gpu_gather_stack_b32(qplane, splane : array<uint8>; fmt : KqFmt;
 }
 
 //! one stack of per-32 format `fmt` gathered off its own plane pair
+[mint_only(description = "this converts a per-32 weight stack into the GPU tier's device layout")]
 def moe_gpu_gather_b32_stack(t : Model; fmt : KqFmt; woff : int64; n, rows, slice_rows : int64; var wq : array<uint8>;
                              var ws : array<uint8>) {
     kq_plane_pair(t, fmt) $(q, s) {
@@ -894,6 +903,7 @@ def moe_gpu_gather_b32_stack(t : Model; fmt : KqFmt; woff : int64; n, rows, slic
 
 //! Gather one native-MXFP4 expert stack in the file's order into the GPU tier's device planes: the disk layout (16 nibble
 //! bytes and one E8M0 byte a 32-block, row-major)
+[mint_only(description = "this converts an MXFP4 expert stack in file order into the GPU tier's device planes")]
 def moe_gpu_gather_stack_mx4(t : Model; woff : int64; n, rows, slice_rows : int64; var wq : array<uint8>; var ws : array<uint8>) {
     let nb = n / Q8_BLOCK_ELEMS
     assert(n % Q8_BLOCK_ELEMS == 0l, "GPU MoE mx4 gather: row length must be a 32-block multiple")
@@ -935,7 +945,7 @@ def moe_gpu_gather_stack_mx4(t : Model; woff : int64; n, rows, slice_rows : int6
 // Gather one K-quant weight stack in the file's order into the GPU tier's device planes — quant payloads
 // row-major per superblock in the k/k+16 nibble pairing, plus the device scale rows (decoded 20 B, or
 // the codebook formats' two words).
-[arch(at = "../ARCHITECTURE_CPU_KERNELS.md#kq-subblock-planes"), arch(at = "../ARCHITECTURE_ENGINE_FORMATS_NV4.md#nv4-site-scale")]
+[arch(at = "../ARCHITECTURE_CPU_KERNELS.md#kq-subblock-planes"), arch(at = "../ARCHITECTURE_ENGINE_FORMATS_NV4.md#nv4-site-scale"), mint_only(description = "this converts a K-quant weight stack into the GPU tier's device layout")]
 //! The MoE stack's kq gather: `rows` rows of format `fmt` from the Model's planes at `woff` into the device layout, `wq` and
 //! `ws` grown to hold them; the nv4 rows' site-scale word read a slice off the model's table.
 def moe_gpu_gather_stack_kq(t : Model; fmt : KqFmt; woff : int64; n, rows, slice_rows : int64;
@@ -981,6 +991,7 @@ def nv4_dev_unit(var unit_out, site_out : uint8?; k4_quants, scale_row : uint8 c
 //! The kq gather's core over raw planes: `rows` x `n` K-quant rows at `qp` in disk order with their scale rows at `sp` into the
 //! device layout at byte `dst_q` of `wq` and
 //! `dst_s` of `ws`; `slice_site_words` a slice's site-scale word (nv4's), empty elsewhere. The MoE stack gather and the towers gather through it.
+[mint_only(description = "this converts disk-order K-quant rows into the discrete homes' device layout")]
 def kq_gather_rows_dev(fmt : KqFmt; qp, sp : uint8 const?; n, rows, slice_rows : int64;
                        var wq : array<uint8>; var ws : array<uint8>; dst_q, dst_s : int64; slice_site_words : array<uint>) {
     let nsb = n / KQ_SUPERBLOCK_ELEMS
@@ -1144,7 +1155,7 @@ def vad_build_slab(var m : auto(VadT); stft_ch, nfft, hidden : int64) {
 
 // ===== hook registration (the loader in dasllama_common reaches back through these) =====
 
-[init]
+[init, mint_only(description = "this converts nothing itself: it registers the mint's layout hooks - the streamed region repack and the GPU tier gathers")]
 def private register_layout_hooks {
     register_model_layout(@@moe_gpu_gather_stack, @@moe_gpu_gather_stack_kq, @@moe_gpu_gather_b32_stack, @@moe_gpu_gather_stack_mx4)
     register_stream_layout(@@collect_q8_regions, @@collect_kq_regions, @@collect_b32_regions,

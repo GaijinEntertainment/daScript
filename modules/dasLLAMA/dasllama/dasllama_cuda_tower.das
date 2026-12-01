@@ -12,6 +12,7 @@ options _dasllama_internal = true
 module dasllama_cuda_tower shared public
 
 require dasllama/dasllama_lint public
+require dasllama/dasllama_mint_only public
 require math
 require dasllama/dasllama_kqformat
 require dasllama/dasllama_math
@@ -70,7 +71,7 @@ def private cut_vis_tail_ensure(vis : TowerVisTail) : bool
 
 let private CUT_G3V_PIECE = "cu.g3v"
 
-[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
+[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block"), mint_only(root = true, description = "this mints gemma3v's CUDA device block")]
 def private cuda_gemma3v_bake(t : Gemma3vTower; src : TowerSrc; var b : TowerDevBuild) : bool {
     return true if (!t.q8)   //! the exact lane's chain reads the image's planes as stored: no q8 block
     var inscope regions <- gemma3v_all_regions(t)
@@ -142,7 +143,7 @@ def private cuda_gemma3v_chain(t : Gemma3vTower; var s : Gemma3vState; planes : 
 
 let private CUT_G4V_PIECE = "cu.g4v"
 
-[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
+[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block"), mint_only(root = true, description = "this mints gemma4v's CUDA device block")]
 def private cuda_gemma4v_bake(t : Gemma4vTower; src : TowerSrc; var b : TowerDevBuild) : bool {
     return true if (!t.q8)   //! the exact lane's chain reads the image's planes as stored: no q8 block
     var inscope regions <- gemma4v_all_regions(t)
@@ -269,7 +270,7 @@ def private cuda_gemma4uv_encode(t : Gemma4uvEmbedder; var s : Gemma4uvState; pl
 
 let private CUT_Q3V_PIECE = "cu.q3v"
 
-[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
+[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block"), mint_only(root = true, description = "this mints qwen3v's CUDA device block")]
 def private cuda_qwen3v_bake(t : Qwen3vTower; src : TowerSrc; var b : TowerDevBuild) : bool {
     return true if (!t.q8)   //! the exact lane's chain reads the image's planes as stored: no q8 block
     var inscope regions <- qwen3v_all_regions(t)

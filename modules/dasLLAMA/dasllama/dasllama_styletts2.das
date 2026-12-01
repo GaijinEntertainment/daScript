@@ -5,6 +5,7 @@ options _dasllama_internal = true
 module dasllama_styletts2 shared public
 
 require dasllama/dasllama_lint public
+require dasllama/dasllama_mint_only public
 require daslib/array_boost   // temp_array: the writer's view over the source's bytes
 require math
 require strings
@@ -491,6 +492,7 @@ def private captured_slot(name : string; gtype : int; dims : array<int64>) : int
 }
 
 // answers the capture's slot, -1 outside the writer's stage
+[mint_only(root = true, description = "this mints a StyleTTS2 q8 weight into the Metal stager's blob")]
 def private capture_q8(name : string; wq : array<int8>; wqh : array<uint8>; n : int64; dims : array<int64>) : int {
     return -1 if (!g_stage_capture)
     let at = captured_slot(name, GGML_TYPE_Q8_0, dims)

@@ -6,6 +6,7 @@ module dasllama_qwen3a shared public
 options _function_length = 0   // model forward/serialize walks mirror the model schema
 
 require dasllama/dasllama_lint public
+require dasllama/dasllama_mint_only public
 require math
 require daslib/fio
 require strings
@@ -420,6 +421,7 @@ def tower_q3a_regions(t : Qwen3aTower; proj : bool) : array<Q8Region> {
 }
 
 //! the dense trio planes (cout/mm1/mm2) and the compact cblob: fp32 convs, positions, biases; every offset rewritten to its plane (Q8_0, or halfwords in `wblob` under `f16`)
+[mint_only(root = true, description = "this mints qwen3a's dense planes and compact blob")]
 def private q3a_cblob_compact(var t : Qwen3aTower; var cblob : array<float>; var qblob : array<int8>; var qscales : array<float>;
                               var wblob : array<uint16>; f16 : bool) {
     let d = t.core.d_model

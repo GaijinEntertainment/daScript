@@ -6,6 +6,7 @@ options _dasllama_internal = true
 module dasllama_vulkan_tower shared public
 
 require dasllama/dasllama_lint public
+require dasllama/dasllama_mint_only public
 require vulkan
 require math
 require daslib/enum_trait   // each: the audio families the installer walks
@@ -2239,7 +2240,7 @@ def private vt_upload_q3v(var r : VtResident; key : uint64; t : Qwen3vTower) : b
 let private VT_Q3V_PIECE = "vk.q3v"   //! qwen3v's q8 pieces' prefix
 
 //! qwen3v's Vulkan device block (`#tower-dev-block`): the q8 lane's block GEMMs off their source form `src`
-[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
+[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block"), mint_only(root = true, description = "this mints qwen3v's Vulkan device block")]
 def private vulkan_qwen3v_bake(t : Qwen3vTower; src : TowerSrc; var b : TowerDevBuild) : bool {
     return true if (!t.q8)
     var inscope regions <- qwen3v_all_regions(t)
@@ -2419,7 +2420,7 @@ def private vt_upload_g4v(var r : VtResident; key : uint64; t : Gemma4vTower; on
 let private VT_G4V_PIECE = "vk.g4v"   //! gemma4v's q8 pieces' prefix
 
 //! gemma4v's Vulkan device block (`#tower-dev-block`): the q8 lane's block GEMMs off their source form `src`
-[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
+[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block"), mint_only(root = true, description = "this mints gemma4v's Vulkan device block")]
 def private vulkan_gemma4v_bake(t : Gemma4vTower; src : TowerSrc; var b : TowerDevBuild) : bool {
     return true if (!t.q8)   //! the exact lane's planes are the file's as stored: no block
     var inscope regions <- gemma4v_all_regions(t)
@@ -2491,7 +2492,7 @@ def private vt_upload_g3v(var r : VtResident; key : uint64; t : Gemma3vTower; sr
     => vt_upload(r, key, t.blob, 0l, t.blob.n, 0l, src, VT_G3V_PIECE)
 
 //! gemma3v's Vulkan device block (`#tower-dev-block`): the q8 lane's block GEMMs off their source form `src`
-[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
+[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block"), mint_only(root = true, description = "this mints gemma3v's Vulkan device block")]
 def private vulkan_gemma3v_bake(t : Gemma3vTower; src : TowerSrc; var b : TowerDevBuild) : bool {
     return true if (!t.q8)
     var inscope regions <- gemma3v_all_regions(t)

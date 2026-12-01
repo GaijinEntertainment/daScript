@@ -7,6 +7,7 @@ options _cyclomatic_complexity = 0   // model forward/serialize walks mirror the
 options _function_length = 0   // same
 
 require dasllama/dasllama_lint public
+require dasllama/dasllama_mint_only public
 require math
 require daslib/fio
 require strings
@@ -354,6 +355,7 @@ def private cn_is_gemm_name(name : string) : bool {
 }
 
 // repack one GEMM region for the active backend (scales index at woff/32)
+[mint_only(description = "this converts a canary GEMM region's row-major Q8_0 planes into the active backend's interleave")]
 def private cn_repack(var st : CanaryStaging; woff, n, d : int64) {
     if (woff % 32l != 0l) {
         panic("dasLLAMA canary q8: GEMM weight at {woff} is not 32-aligned")
@@ -367,6 +369,7 @@ def private cn_repack(var st : CanaryStaging; woff, n, d : int64) {
 
 // repack every GEMM region for the active backend's q8q8 kernels; without a selected
 // backend matmul_q8q8_batch reads the flat Q8_0 image as-is
+[mint_only(description = "this converts every canary GEMM region into the active backend's interleave")]
 def private cn_repack_all(var st : CanaryStaging) {
     if (!tower_repack_backend()) {
         return
@@ -451,11 +454,13 @@ def mint_canary_encoder(var st : CanaryStaging; var out : CanaryEncoder; dev : T
 }
 
 //! The CNRY-bin reader proper under the running staging's flavor: its halfword lane is the staging's (`tower_load_f16`).
+[mint_only(root = true, description = "this mints the canary encoder's staging off the CNRY bin")]
 def stage_canary_encoder(path : string; q8 : bool = false) : CanaryStaging
     => <- stage_canary_encoder(path, q8, tower_load_f16(path, q8, tower_staging_dev()))
 
 // The CNRY-bin reader proper: scalars land in the served encoder, plane bytes in the staging
 // arrays beside it. Nothing here is servable — the image build is what produces a live encoder.
+[mint_only(root = true, description = "this mints the canary encoder's staging off the CNRY bin")]
 def stage_canary_encoder(path : string; q8, f16 : bool) : CanaryStaging {
     var st = CanaryStaging()
     st.e.q8 = q8

@@ -7,6 +7,7 @@ options _cyclomatic_complexity = 0   // model forward/serialize walks mirror the
 options _function_length = 0   // same
 
 require dasllama/dasllama_lint public
+require dasllama/dasllama_mint_only public
 require math
 require dasllama/dasllama_env  // the g_env_* knob globals ([EnvConfig] declarations; ENVIRONMENT.md is generated from them)
 require daslib/fio
@@ -264,6 +265,7 @@ def dec_layer_stride(d : int64) : int64 => 16l * d * d + 17l * d
 // repack one decoder GEMM region for the active backend — tw_repack's twin (scales index at
 // woff/32 ⇒ woff must be 32-aligned); an n%32!=0 region stays fp32, wm_mm falls back per
 // call on the same condition
+[mint_only(description = "this converts a whisper decoder GEMM region's row-major Q8_0 planes into the active backend's interleave")]
 def private wm_repack(var dqblob : array<int8>; var dqscales : array<float>; woff, n, d : int64) {
     if (n % 32l != 0l) {
         return
@@ -285,6 +287,7 @@ def whisper_encode_bucket : string => "wh.encode_total"
 //! Quantizes the decoder's GEMM set to Q8_0 COMPACT planes: per-layer self/cross mats + fc1/fc2
 //! dense in dqblob, the tied token embedding there once (the logits GEMV reads it, a lookup
 //! dequantizes its row - `whisper_te_rows`); dblob is replaced by the non-GEMM remainder.
+[mint_only(root = true, description = "this mints whisper's decoder GEMM set into Q8_0 planes")]
 def whisper_dec_quantize(var st : WhisperStaging) {
     let d = st.e.n_text_state
     let ff = 4l * d
@@ -528,6 +531,7 @@ def private wjobs_stored_q8(recs : table<string; WTensorRec>; jobs : array<WFill
 }
 
 //! a q8 plane's job the bin stores Q8_0 split as stored into `q8s` / `qss` at 0; false = another type, which the mint quantizes
+[mint_only(root = true, description = "this mints a whisper q8 job's planes off the bin's Q8_0 blocks")]
 def private wjob_split_q8(recs : table<string; WTensorRec>; b : array<uint8> | #; j : WFillJob; var q8s : array<int8>;
                           var qss : array<float>) : bool {
     let r = recs?[j.name] ?? default<WTensorRec>

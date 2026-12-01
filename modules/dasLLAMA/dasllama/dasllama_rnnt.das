@@ -5,6 +5,7 @@ options _dasllama_internal = true
 module dasllama_rnnt shared public
 
 require dasllama/dasllama_lint public
+require dasllama/dasllama_mint_only public
 require math
 require dasllama/dasllama_math
 require dasllama/dasllama_gpu_math
@@ -730,7 +731,7 @@ struct RnntBaked {
 //! The image's form of `net`, a net over a staging's f32 tensors (the offsets its file's order names): the halves the decode
 //! step runs on and the slab - the token table, the joint biases, the encoder projection's bias from `enc_b` of the net's
 //! plane (zeros where it is negative), the summed gate biases - every home's decode and device seat reading these bytes as stored.
-[cold_path, arch(at = "../ARCHITECTURE_MEDIA_ASR.md#rnnt-decode-step")]
+[cold_path, arch(at = "../ARCHITECTURE_MEDIA_ASR.md#rnnt-decode-step"), mint_only(description = "this converts a transducer decoder's f32 tensors into the image's halves and slab")]
 def rnnt_bake(net : RnntNet; enc_b : int64) : RnntBaked {
     var s = RnntState()
     rnnt_reset(net, s)
@@ -762,6 +763,7 @@ def rnnt_net_baked(var net : RnntNet; slab : int64; wh, jw : PlaneU16) {
 
 //! The slab at `lay`'s offsets off the net's plane and the state's summed biases; the encoder projection's bias stays zero where
 //! the family hands its projection over biased.
+[mint_only(description = "this converts a transducer decoder's tables and biases into its device slab")]
 def private rnnt_dev_slab(net : RnntNet; s : RnntState; enc : RnntEnc; lay : RnntDevLayout) : array<float> {
     let pd = net.pred_dim
     let jd = net.joint_dim

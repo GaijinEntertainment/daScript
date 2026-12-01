@@ -11,6 +11,7 @@ module dasllama_load shared public
 // breaks the cycle, exactly like the GPU residency rail and the Metal drivers.
 
 require dasllama/dasllama_lint public
+require dasllama/dasllama_mint_only public
 require dasllama/dasllama_ple   // ple_check_table — the E-series table go-live tripwire
 require dasllama/dasllama_common
 require dasllama/dasllama_kqformat
@@ -1144,6 +1145,7 @@ def private stream_q8_job_transcode(m : GGUFMeta; bytes : array<uint8> | #; j : 
 //! `j` transcoded: the q half into `tmp` at offset 0, the scale half into `dst`'s plane at `j.woff - rebase` (`rebase`: the element
 //! `dst`'s planes start at), the job's repack regions applied to both; `account` books the job in the conversion profile - the
 //! fill does, a view of a booked job does not
+[mint_only(description = "this converts one fill job's source blocks into the CPU image's q8 planes, its repack regions applied")]
 def private stream_job_transcode(m : GGUFMeta; bytes : array<uint8> | #; var dst : Model; j : FillJob; regs : array<StreamReg>;
                                  rebase : int64; var tmp : StreamTemps; account : bool) {
     let sh = stream_job_shape(dst, j)
@@ -1191,6 +1193,7 @@ def private tile_unit_last(mine : array<FillJob>; at : int) : int {
 //! The tile unit `mine[first .. last]` filled: each job transcoded into the unit's staging at its own offset, then the unit's
 //! repack regions applied over the whole of it - a region spans the permuted slices - and the staging appended. Returns the
 //! plane bytes appended
+[mint_only(root = true, description = "this mints a tile unit's streamed jobs into the image")]
 def private fill_tile_unit(m : GGUFMeta; bytes : array<uint8> | #; var t : Model; mine : array<FillJob>; first, last : int;
                            regs : array<StreamReg>; var tmp : StreamTemps; var unit : StreamTemps;
                            append : block<(p : void?; nbytes : uint64) : void>) : int64 {
@@ -1234,6 +1237,7 @@ def private fill_tile_unit(m : GGUFMeta; bytes : array<uint8> | #; var t : Model
 //! Execute every recorded job targeting `field`: transcode into a job-sized temp (load_big's
 //! own arms at temp offset 0), land scales in the RAM plane in their served width, apply the job's
 //! repack regions (temp-biased q, in-place s), hand the temp to `append`.
+[mint_only(root = true, description = "this mints a model plane's streamed jobs into the image")]
 def fill_stream_plane(m : GGUFMeta; bytes : array<uint8> | #; var t : Model; field : string;
                       jobs : array<FillJob>; regs : array<StreamReg>;
                       append : block<(p : void?; nbytes : uint64) : void>) : bool {
@@ -1332,6 +1336,7 @@ def stream_run_q8_on_disk(m : GGUFMeta; jobs : array<FillJob>; run : array<int>)
 
 //! elements [woff, woff + n) of the Q8_0 run `run` split straight off the file into the q8 pair a discrete home serves: `wq`
 //! the quant bytes row-major, `ws` a halfword scale a block
+[mint_only(description = "this converts a Q8_0 run's file blocks into a discrete home's quant and halfword scale planes")]
 def stream_run_split_q8(m : GGUFMeta; bytes : array<uint8> | #; jobs : array<FillJob>; run : array<int>; woff, n : int64;
                         var wq : array<uint8>; var ws : array<uint8>) {
     wq |> grow_resize(n)
@@ -1347,7 +1352,7 @@ def stream_run_split_q8(m : GGUFMeta; bytes : array<uint8> | #; jobs : array<Fil
 
 //! The adjacent jobs of `run` transcoded into `sv`, a view of `t`'s planes in the file's own order whose offset 0 is the first
 //! job's `woff` (returned): a gather over `sv` at `woff - rebase` reads `t` at `woff` - a discrete home's mint
-[arch(at = "../ARCHITECTURE_IMAGE_VULKAN.md#image-vulkan-mint")]
+[arch(at = "../ARCHITECTURE_IMAGE_VULKAN.md#image-vulkan-mint"), mint_only(root = true, description = "this mints a run of fill jobs into a view a discrete home's mint gathers from")]
 def stream_job_view(m : GGUFMeta; bytes : array<uint8> | #; t : Model; jobs : array<FillJob>; run : array<int>; var sv : Model) : int64 {
     sv.quant = t.quant
     sv.metal_blob = false
@@ -1427,6 +1432,7 @@ def kq_split_scale_plane(f : KqFmt; sp : uint8 const?; nsb : int64; var dst : ar
 let TABLE_WHOLE_JOB_BYTES = 48ul * 1024ul * 1024ul
 
 //! one job's q8 quants and halfword scales -> the gguf-native 34B blocks the blob plane carries
+[mint_only(description = "this converts one job's q8 quants and halfword scales into the Metal blob's 34-byte blocks")]
 def private blob_pack_job(q : array<int8>; s16 : array<uint16>; nblk : int64; var dst : array<uint8>) {
     if (nblk <= 0l) {
         return
@@ -1487,6 +1493,7 @@ let private GROUPED_OUT_REQUANT = "q8 REQUANT (grouped column permute)"   //! th
 
 //! the q8 family's exact arms - verbatim Q8_0, exact Q5_0->Q8 - into an f32 or a halfword scale plane; "" = the tensor is
 //! neither, a requant's
+[mint_only(root = true, description = "this mints a q8 family tensor's exact arms into its planes")]
 def private transcode_q8_exact(m : GGUFMeta; bytes : array<uint8> | #; name : string; var q : array<int8>; var s : array<auto(ST)>;
                                qoff, soff, n, src_off : int64) : string {
     let gt = gguf_tensor_type(m, name)
@@ -2390,6 +2397,7 @@ def hc_planes_unserved(m : GGUFMeta; native : bool) : string {
 
 // The load once metadata is parsed and the byte view carrying the KVs (shard 0 for splits) is
 // mapped — config, vocab, plane sizing, tensor reads/transcodes, repack, wscale.
+[mint_only(root = true, description = "this mints the CPU image off a parsed gguf")]
 def private load_gguf_parsed(var t : Model; m : GGUFMeta; bytes : array<uint8> | #; var mode : QuantMode; ts_load : int64) {   // nolint:STYLE037,STYLE038 — the load pipeline: ordered phases over one shared cursor; splitting it needs its own pass
     var ts_stage = ref_time_ticks()
     gguf_decline_unread_types(m)

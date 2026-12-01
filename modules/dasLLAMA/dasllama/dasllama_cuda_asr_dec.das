@@ -9,6 +9,7 @@ options _dasllama_internal = true
 module dasllama_cuda_asr_dec shared public
 
 require dasllama/dasllama_lint public
+require dasllama/dasllama_mint_only public
 require math
 require dasllama/dasllama_kqformat
 require dasllama/dasllama_math   // grow_resize
@@ -257,7 +258,7 @@ def private cuda_whisper_decode(w : WhisperModel; var ds : DecoderState; toks : 
 
 //! whisper's CUDA device block (`#tower-dev-block`) off the GEMMs' source form `src`: the encoder tower's pieces, then the
 //! decoder's q8 regions (`src.xq` / `src.xs16`)
-[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
+[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block"), mint_only(root = true, description = "this mints whisper's CUDA device block")]
 def private cuda_whisper_bake(w : WhisperModel; src : TowerSrc; var b : TowerDevBuild) : bool {
     cuda_audio_tower_bake_into(w.enc, src, b)
     var inscope regions <- wdec_regions(w)

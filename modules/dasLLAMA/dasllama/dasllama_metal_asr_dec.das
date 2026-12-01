@@ -6,6 +6,7 @@ options _dasllama_internal = true
 module dasllama_metal_asr_dec shared public
 
 require dasllama/dasllama_lint public
+require dasllama/dasllama_mint_only public
 require math
 require dasllama/dasllama_common
 require dasllama/dasllama_math   // the shared kernels' helpers the decoder step and the transducer use
@@ -124,7 +125,7 @@ let private WD_Q8_OFFS_PIECE = "mt.wdec.q8.offs"  //! ... the token table's byte
 
 //! The decoder's dq regions off their source form (`src.xq` / `src.xs16`) as the 34B block stream into one blob - the token table
 //! zero-padded to the logits' 64 rows, then every layer's ten matrices - with `g_wd_te_boff` and `g_wd_boffs` set to their byte offsets
-[cold_path]
+[cold_path, mint_only(description = "this converts whisper's decoder q8 regions into the Metal 34-byte block stream")]
 def private wd_gather(w : WhisperModel; src : TowerSrc) : array<uint8> {
     let d = w.n_text_state
     let nl = w.n_text_layer
@@ -171,7 +172,7 @@ def private wd_dev_bind(w : WhisperModel) : bool {
 
 //! whisper's Metal device block (`#tower-dev-block`) off the GEMMs' source form `src`: the encoder tower's pieces, then the decoder's
 //! 34B blob and its offsets - every decoder width's step on the device
-[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
+[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block"), mint_only(root = true, description = "this mints whisper's Metal device block")]
 def private metal_whisper_bake(w : WhisperModel; src : TowerSrc; var b : TowerDevBuild) : bool {
     return false if (!metal_audio_tower_bake_into(w.enc, src, true, b))
     g_wd_nvpad = (w.n_vocab + 63l) & ~63l

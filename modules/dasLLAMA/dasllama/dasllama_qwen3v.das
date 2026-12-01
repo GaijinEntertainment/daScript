@@ -5,6 +5,7 @@ options _dasllama_internal = true
 module dasllama_qwen3v shared public
 
 require dasllama/dasllama_lint public
+require dasllama/dasllama_mint_only public
 require daslib/fio
 require strings
 require daslib/apply
@@ -390,6 +391,7 @@ def private q3v_layout(var t : Qwen3vTower; half : bool; var off : int64&; var w
 
 // gemm_sizes here are the SERVED sizes (the q8 lane's FFN pair at ff_pad); the file expectations
 // were checked with the file's own sizes in q3v_verify_tensors
+[mint_only(root = true, description = "this mints qwen3v's block planes off the file")]
 def private q3v_read_planes(m : GGUFMeta; bytes : array<uint8> | #; var st : Qwen3vStaging; gemm_sizes : array<int64>; half : bool) {
     let d = st.t.n_embd
     let ff = st.t.n_ff
@@ -465,6 +467,7 @@ def private q3v_stage_gemm_f32(m : GGUFMeta; bytes : array<uint8> | #; name : st
 
 //! exact-lane block GEMM `g` (`name`, `n` served elements) as the file's halfwords into `wblob` at `wo`, the FFN pair at its
 //! padded width (`tower_put_halves`)
+[mint_only(root = true, description = "this mints a qwen3v exact-lane GEMM as the file's halfwords")]
 def private q3v_put_halves(m : GGUFMeta; bytes : array<uint8> | #; name : string; var st : Qwen3vStaging; g, wo, n : int64) {
     let d = st.t.n_embd
     if (g == QWEN3V_GEMM_UP) {
@@ -477,6 +480,7 @@ def private q3v_put_halves(m : GGUFMeta; bytes : array<uint8> | #; name : string
 }
 
 //! an exact-lane merger or tap GEMM `name` (`n` elements) onto its plane at `wo`: the file's halfwords into `wblob` on the halfword lane, else f32 in `blob`
+[mint_only(root = true, description = "this mints a qwen3v merger or tap GEMM onto its plane")]
 def private q3v_read_gemm(m : GGUFMeta; bytes : array<uint8> | #; name : string; var st : Qwen3vStaging; half : bool; wo, n : int64) {
     if (half) {
         tower_put_halves(m, bytes, name, st.wblob, wo, 1l, n, 1l, n, st.t.blk_bf16)
