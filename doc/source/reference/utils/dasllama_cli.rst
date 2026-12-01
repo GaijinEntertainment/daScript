@@ -95,7 +95,9 @@ Flags
 ``<command> --help`` prints the command's own flags, then the groups it takes
 (from the source tree ``-?`` or ``--show-help``, since the daslang host takes
 ``--help`` for itself). The shared flags are the server's knobs under the
-server's names; the config file fills whatever they leave empty (below).
+server's names; the config file fills whatever they leave empty (below). An argument
+no flag of the command claims - a flag and its value passed as one argument
+(``"--gpu metal"``), or another command's flag - is refused, naming it.
 
 .. list-table:: Shared flags (every command)
    :header-rows: 1

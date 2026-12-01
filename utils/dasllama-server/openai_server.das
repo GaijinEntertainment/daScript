@@ -384,6 +384,7 @@ struct EmbedderSlot {
     quant : QuantMode = QuantMode.q8
     ctx : int64                 //! the context the worker clamps the model to; 0 keeps the file's, capped at `EMB_SCRATCH_TOKENS`
     gpu_want : GpuTierWant      //! the tier the worker's own context arms for the model (zero: the env decides)
+    backend_asked : string      //! the entry's `backend`: `cpu` asks the CPU home, where the worker loads and serves
     ready : int
     error : string              //! why the worker could not load: the model serves nothing and the embed stats block carries this
     dim : int64                 //! the hidden width: `dimensions` runs 1 .. this
@@ -555,9 +556,6 @@ def slot_residency_ask(s : ModelSlot) {
     gpu_residency_ask(s.gpu_ask_streams, s.gpu_ask_ctx, s.gpu_ask_kv, s.gpu_ask_block_rounds)
 }
 
-//! a stream's context is its region's where the driver armed any: a request never runs past the rows the card holds for it
-def region_clamped_ctx(seq_len, regions, region_ctx : int64) : int64 => regions > 0l ? min(seq_len, region_ctx) : seq_len
-
 def private slot_clamp_ctx_to_region(var slot : ModelSlot) {
     slot.model.config.seq_len = region_clamped_ctx(slot.model.config.seq_len, gpu_device_sessions(), gpu_device_session_ctx())
 }
@@ -710,6 +708,21 @@ def set_default_max_tokens(n : int64) {
     g_default_max_new = n
 }
 
+var private g_cpu_home = false   //! no GPU home picked for this server: every model it loads, on every thread, is the CPU home's
+
+//! Serve on the CPU home - the boot picked no GPU home (`gpu = off`, or a box with no GPU): every model the server loads
+//! from here on and every request it serves, on the engine and on every worker thread it starts, run under
+//! `with_cpu_home`. Call before the first load.
+def set_server_cpu_home(on : bool) {
+    g_cpu_home = on
+}
+
+//! whether a model whose entry asks `backend` takes the CPU home: the server's pick, or the entry's own `cpu`
+def server_cpu_home_for(backend : string) : bool => g_cpu_home || backend == "cpu"
+
+//! whether slot `s` and what is attached to it - its vision and audio arms, its block drafter - take the CPU home
+def slot_on_cpu_home(s : ModelSlot) : bool => server_cpu_home_for(s.opts.backend)
+
 var private g_boot_gpu_want = GpuTierWant()
 var private g_boot_ctx = 0l
 
@@ -759,7 +772,10 @@ def set_model_vision(name : string; path : string) {
     if (mi < 0) {
         panic("dasllama-server: --image-mmproj names slot '{name}', which is not served")
     }
-    let err = arm_slot_vision(mi, path)
+    var err = ""
+    with_cpu_home(slot_on_cpu_home(g_slots[mi])) {
+        err = arm_slot_vision(mi, path)
+    }
     if (!empty(err)) {
         panic("dasllama-server: {err}")
     }
@@ -953,9 +969,11 @@ def configure_translators(paths : array<string>) {
 //! owns it in its own context, and /v1/embeddings naming `id` queues to it - the engine loop never runs its forward. A
 //! model whose worker cannot load degrades at ``init_server`` the way a translation model does. On a Vulkan box the
 //! worker's context arms its own device tier under `gpu_want` (zero: the env decides), so the embedding model is
-//! resident beside the chat slot's. Call before ``run_server``.
-def add_embedding_model(path, id : string; quant : QuantMode = QuantMode.q8; ctx : int64 = 0l; gpu_want : GpuTierWant = GpuTierWant()) {
-    g_embedders |> emplace(EmbedderSlot(id = id, path = path, quant = quant, ctx = ctx, gpu_want = gpu_want))
+//! resident beside the chat slot's; `backend = "cpu"` puts it on the CPU home, as a server on the CPU home does. Call before
+//! ``run_server``.
+def add_embedding_model(path, id : string; quant : QuantMode = QuantMode.q8; ctx : int64 = 0l; gpu_want : GpuTierWant = GpuTierWant();
+                        backend : string = "") {
+    g_embedders |> emplace(EmbedderSlot(id = id, path = path, quant = quant, ctx = ctx, gpu_want = gpu_want, backend_asked = backend))
 }
 
 //! The test fixture's worker seam, set before ``run_server`` on the server's thread: `hold` non-zero parks every embedding
@@ -3018,10 +3036,11 @@ def gpu_slot_load_begin() {
     }
 }
 
-//! a slot's model loaded on the home the slot asks: a `cpu` slot on the CPU home (`load_model_on_cpu_home`) whatever the
-//! environment asks or another slot armed, every other slot under the want the caller set
-def slot_load_model(path : string; quant : QuantMode; cpu : bool) : Model {
-    return <- load_model_on_cpu_home(path, quant) if (cpu)
+//! a slot's model loaded on the home the slot asks: a `cpu` slot, and every slot of a server on the CPU home
+//! (`set_server_cpu_home`), on the CPU home (`load_model_on_cpu_home`) whatever the environment asks or another slot
+//! armed, every other slot under the want the caller set
+def slot_load_model(path : string; quant : QuantMode; backend : string) : Model {
+    return <- load_model_on_cpu_home(path, quant) if (server_cpu_home_for(backend))
     return <- load_model(path, quant)
 }
 
@@ -3053,7 +3072,9 @@ def private arm_runtime_towers(mi : int; mmproj, audio_mmproj : string) : string
     var failure = ""
     let failed = catch_worker_panic(failure) {
         if (!empty(mmproj)) {
-            note = arm_slot_vision(mi, mmproj)
+            with_cpu_home(slot_on_cpu_home(g_slots[mi])) {
+                note = arm_slot_vision(mi, mmproj)
+            }
         }
         if (empty(note) && !empty(audio_mmproj)) {
             note = arm_slot_audio(mi, audio_mmproj)
@@ -3142,7 +3163,7 @@ def private handle_model_load(req : FrontReq; var resp : Reply) : http_status { 
     }
     var failed = catch_worker_panic(failure) {
         delete m   // fresh above; the delete licenses the move on this heap (PERF030)
-        m <- slot_load_model(rpath, quant, cpu_only)
+        m <- slot_load_model(rpath, quant, backend)
     }
     if (failed) {
         if (prev_owner >= 0) {
@@ -5549,12 +5570,15 @@ def private start_asr_worker_threads() {
             let mmproj_path = a.mmproj
             let team_dispatch = g_asr_team_dispatch
             let metal = g_speech_metal
+            let cpu_home = g_cpu_home
             var jobs_capture = ch
             var events_capture = g_asr_events
-            new_thread() <| @capture(= worker_index, = model_path, = mmproj_path, = team_dispatch, = metal,
+            new_thread() <| @capture(= worker_index, = model_path, = mmproj_path, = team_dispatch, = metal, = cpu_home,
                                     = jobs_capture, = events_capture) {
-                asr_worker_main(
-                    worker_index, model_path, mmproj_path, team_dispatch, metal, jobs_capture, events_capture)
+                with_cpu_home(cpu_home) {
+                    asr_worker_main(
+                        worker_index, model_path, mmproj_path, team_dispatch, metal, jobs_capture, events_capture)
+                }
             }
             index++
         }, $(event : AsrEvent#) {
@@ -6066,10 +6090,13 @@ def private start_tts_worker() {
             let lane = m.lane
             let voices_dir = m.voices_dir
             let team_dispatch = g_tts_team_dispatch
+            let cpu_home = g_cpu_home
             var jobs_capture = ch
             var events_capture = g_tts_events
-            new_thread() <| @capture(= slot, = model_path, = lane, = voices_dir, = team_dispatch, = jobs_capture, = events_capture) {
-                tts_worker_main(slot, model_path, lane, voices_dir, team_dispatch, jobs_capture, events_capture)
+            new_thread() <| @capture(= slot, = model_path, = lane, = voices_dir, = team_dispatch, = cpu_home, = jobs_capture, = events_capture) {
+                with_cpu_home(cpu_home) {
+                    tts_worker_main(slot, model_path, lane, voices_dir, team_dispatch, jobs_capture, events_capture)
+                }
             }
         }, $(event : TtsEvent#) {
             adopt_tts_ready(m, event)
@@ -6566,10 +6593,13 @@ def private start_translator_workers() {
             let model_path = m.path
             let team_dispatch = g_tts_team_dispatch
             let metal = g_speech_metal
+            let cpu_home = g_cpu_home
             var jobs_capture = ch
             var events_capture = g_tr_events
-            new_thread() <| @capture(= slot, = model_path, = team_dispatch, = metal, = jobs_capture, = events_capture) {
-                translator_worker_main(slot, model_path, team_dispatch, metal, jobs_capture, events_capture)
+            new_thread() <| @capture(= slot, = model_path, = team_dispatch, = metal, = cpu_home, = jobs_capture, = events_capture) {
+                with_cpu_home(cpu_home) {
+                    translator_worker_main(slot, model_path, team_dispatch, metal, jobs_capture, events_capture)
+                }
             }
         }, $(event : TrEvent#) {
             adopt_translator_ready(m, event)
@@ -6860,13 +6890,19 @@ def private start_embedder_workers() {
             let ctx = m.ctx
             let want = m.gpu_want
             let team_dispatch = g_tts_team_dispatch
-            let metal = get_metal_mode()
+            let cpu_home = server_cpu_home_for(m.backend_asked)
+            var metal = MetalMode.off
+            with_cpu_home(cpu_home) {
+                metal = get_metal_mode()   //! off inside the CPU home: the worker runs no Metal override
+            }
             var jobs_capture = ch
             var events_capture = g_emb_events
             var seam = g_worker_seam
             var wake_capture = g_front_in
-            new_thread() <| @capture(= slot, = model_path, = model_id, = quant, = ctx, = want, = team_dispatch, = metal, = seam, = jobs_capture, = events_capture, = wake_capture) {
-                embedder_worker_main(slot, model_path, model_id, quant, ctx, want, team_dispatch, metal, seam, jobs_capture, events_capture, wake_capture)
+            new_thread() <| @capture(= slot, = model_path, = model_id, = quant, = ctx, = want, = team_dispatch, = metal, = cpu_home, = seam, = jobs_capture, = events_capture, = wake_capture) {
+                with_cpu_home(cpu_home) {
+                    embedder_worker_main(slot, model_path, model_id, quant, ctx, want, team_dispatch, metal, seam, jobs_capture, events_capture, wake_capture)
+                }
             }
         }, $(event : EmbEvent#) {
             m.ready = 1
@@ -7044,21 +7080,28 @@ def private media_worker_main(slot_path_lines : string; fault : bool; var jobs :
     var states : table<string; VisionState>
     var audio_embs : table<string; AudioEmbedder>
     var audio_states : table<string; AudioState>
+    var cpu_slots : table<string>   //! the slots whose arms load and encode on the CPU home
     serve_worker(jobs, events, $ {
-        for (line in split(slot_path_lines, "\n")) {   // "<slot name>\t<V|A>\t<path>" per line
+        for (line in split(slot_path_lines, "\n")) {   // "<slot name>\t<V|A><C|G>\t<path>" per line
             continue if (empty(line))
             let sep = find(line, "\t")
             let name = slice(line, 0, sep)
             let kind = slice(line, sep + 1, sep + 2)
-            let path = slice(line, sep + 3)
+            let cpu = slice(line, sep + 2, sep + 3) == "C"
+            let path = slice(line, sep + 4)
+            if (cpu) {
+                cpu_slots |> insert(name)
+            }
             var load_failure = ""
             let load_failed = catch_worker_panic(load_failure) {
-                if (kind == "A") {
-                    audio_embs[name] <- load_audio_embedder(path)   // own mapping; pages shared with a vision arm on the same file
-                    audio_states[name] <- AudioState()
-                } else {
-                    embs[name] <- load_vision_embedder(path)   // own mapping; pages shared with the slot's
-                    states[name] <- VisionState()
+                with_cpu_home(cpu) {
+                    if (kind == "A") {
+                        audio_embs[name] <- load_audio_embedder(path)   // own mapping; pages shared with a vision arm on the same file
+                        audio_states[name] <- AudioState()
+                    } else {
+                        embs[name] <- load_vision_embedder(path)   // own mapping; pages shared with the slot's
+                        states[name] <- VisionState()
+                    }
                 }
             }
             if (load_failed) {   // the slot's requests take the no-encoder 400; one slot's failure loads the others on
@@ -7082,14 +7125,17 @@ def private media_worker_main(slot_path_lines : string; fault : bool; var jobs :
             states |> erase(job.name)
             audio_embs |> erase(job.name)
             audio_states |> erase(job.name)
+            cpu_slots |> erase(job.name)
             return
         }
         if (fault) {
             panic("the fixture's media fault (set_worker_seam)")
         }
-        var out <- media_encode_one(job, embs, states, audio_embs, audio_states)
-        events |> push_clone(out)
-        delete out
+        with_cpu_home(key_exists(cpu_slots, job.name)) {
+            var out <- media_encode_one(job, embs, states, audio_embs, audio_states)
+            events |> push_clone(out)
+            delete out
+        }
     }, $(job : MediaJob; failure : string) {
         to_log(LOG_ERROR, "[req {job.id}] media job failed: {failure}\n")
         events |> push_clone(MediaEvent(id = job.id, is_audio = job.is_audio, why = "the {job.is_audio ? "audio" : "vision"} encode failed - see the server log"))
@@ -7102,6 +7148,7 @@ def private media_worker_main(slot_path_lines : string; fault : bool; var jobs :
         delete audio_embs
         delete audio_states
     }
+    delete cpu_slots
 }
 
 def private start_media_worker() {
@@ -7110,18 +7157,19 @@ def private start_media_worker() {
     var arms : array<string>
     defer() { delete arms }
     for (s in g_slots) {
+        let home = slot_on_cpu_home(s) ? "C" : "G"
         if (s.vision.kind != VisionKind.none) {
-            arms |> push("{s.name}\tV\t{s.vision_path}")
+            arms |> push("{s.name}\tV{home}\t{s.vision_path}")
         }
         if (s.audio_armed) {
-            arms |> push("{s.name}\tA\t{s.audio_path}")
+            arms |> push("{s.name}\tA{home}\t{s.audio_path}")
         }
     }
     if (empty(arms)) {
         return
     }
     g_media_armed = true
-    let arms_spec = join(arms, "\n")   // "<slot name>\t<V|A>\t<mmproj path>" per line
+    let arms_spec = join(arms, "\n")   // "<slot name>\t<V|A><C|G>\t<mmproj path>" per line: C = the slot's arms take the CPU home
     var jobs_capture = g_media_jobs
     var events_capture = g_media_events
     to_log(LOG_INFO, "dasllama-server: starting the asynchronous media encode worker\n")
@@ -7774,6 +7822,7 @@ struct private SpeechBoot {
     tts_team : bool
     asr_alias : string
     metal : MetalMode
+    cpu_home : bool      //! the server's `set_server_cpu_home`: the speech workers load and serve on the CPU home
 }
 
 //! the speech state the engine's status routes and its drain read
@@ -7873,6 +7922,7 @@ def private speech_main(var boot : Channel?&; var inbox : Channel?&; var to_engi
         g_asr_team_dispatch = b.asr_team
         g_tts_team_dispatch = b.tts_team
         g_speech_metal = b.metal
+        g_cpu_home = b.cpu_home
         g_asr_alias = clone_string(b.asr_alias)
     }
     boot |> release
@@ -7986,7 +8036,10 @@ def private start_speech_thread {
     g_speech_out = worker_channel()
     var boot = worker_channel()
     g_asr_alias = empty(g_slots) ? "" : "{g_slots[g_default_slot].name}-asr"
-    var first = SpeechBoot(asr_team = g_asr_team_dispatch, tts_team = g_tts_team_dispatch, asr_alias = g_asr_alias, metal = get_metal_mode())
+    var first = SpeechBoot(asr_team = g_asr_team_dispatch, tts_team = g_tts_team_dispatch, asr_alias = g_asr_alias, cpu_home = g_cpu_home)
+    with_cpu_home(g_cpu_home) {
+        first.metal = get_metal_mode()   //! off inside the CPU home: the speech workers run no Metal override
+    }
     first.asr := g_asr
     first.tts := g_tts
     first.translators := g_translators
@@ -8266,7 +8319,10 @@ def private slot_block_drafter(s : ModelSlot) : bool {
         to_log(LOG_WARNING, "dasllama-server: {s.name} names a block drafter, but {g_block_drafter_slot} holds the process's one - {s.name} decodes plain\n")
         return false
     }
-    let why = attach_block_drafter(s.model, s.opts.drafter)
+    var why = ""
+    with_cpu_home(slot_on_cpu_home(s)) {
+        why = attach_block_drafter(s.model, s.opts.drafter)
+    }
     if (!empty(why)) {
         to_log(LOG_WARNING, "dasllama-server: {s.name}: the block drafter {base_name(s.opts.drafter)} is not attached - {why}\n")
         return false
@@ -8546,7 +8602,9 @@ def update_server() : bool {
         maybe_bind_gpu(si)
         sync_slot_device_kv(g_slots[si], si == g_gpu_owner)
         let t_step = ref_time_ticks()
-        busy = scheduler_step(g_slots[si].model, g_slots[si].sched, g_events)
+        with_cpu_home(slot_on_cpu_home(g_slots[si])) {
+            busy = scheduler_step(g_slots[si].model, g_slots[si].sched, g_events)
+        }
         let step_us = int64(get_time_usec(t_step))
         let step_ms = step_us / 1000l
         if (g_tickprof) {

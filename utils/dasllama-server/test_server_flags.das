@@ -78,6 +78,74 @@ def test_exact_takes_cpu_home(t : T?) {
     }
 }
 
+[test(description = "a GPU home serves where the pick names a discrete home or the Metal mode is on; with neither every model is the CPU home's")]
+def test_gpu_home_picked(t : T?) {
+    t |> run("a discrete home or the Metal mode is a GPU home; gpu = off and a box with no GPU are the CPU home") @(t : T?) {
+        for (gpu in ["vulkan", "cuda"]) {
+            t |> success(gpu_home_picked(gpu, MetalMode.off), "gpu = {gpu}")
+        }
+        t |> success(gpu_home_picked("metal", MetalMode.required), "gpu = metal, its mode on")
+        t |> success(gpu_home_picked("", MetalMode.required), "a legacy --metal required with no gpu key")
+        t |> success(!gpu_home_picked("", MetalMode.off), "gpu = off, or a box with no GPU: the CPU home")
+        t |> success(!gpu_home_picked("metal", MetalMode.off), "a Metal pick whose mode resolved off serves no GPU home")
+    }
+}
+
+[test(description = "the CPU home is taken for gpu = off, named or the automatic pick's on a box with no GPU; a named home, an automatic pick that found one, and a legacy --metal with no gpu key are not")]
+def test_takes_cpu_home(t : T?) {
+    t |> run("off takes the CPU home; a GPU home, or the legacy path's empty pick, does not") @(t : T?) {
+        t |> success(takes_cpu_home(effective_gpu(GpuKnobs(gpu = "off"))), "gpu = off")
+        t |> success(takes_cpu_home("off"), "the automatic pick on a box with no GPU answers off")
+        for (home in ["metal", "metal-required", "vulkan", "cuda"]) {
+            t |> success(!takes_cpu_home(home), "{home}: named, or the automatic pick's on a box that has it")
+        }
+        t |> equal(effective_gpu(GpuKnobs(metal = "off")), "", "a legacy --metal with no gpu key resolves to no pick")
+        t |> success(!takes_cpu_home(effective_gpu(GpuKnobs(metal = "off"))), "and leaves the environment to decide")
+        let picked = effective_gpu(GpuKnobs())
+        t |> equal(takes_cpu_home(picked), picked == "off", "the automatic pick on this box ({picked})")
+    }
+}
+
+[test(description = "a roster entry that asks backend = gpu is refused, naming it and why, on a start that serves on the CPU home, and passes on one with a GPU home")]
+def test_roster_gpu_refusal(t : T?) {
+    t |> run("backend = gpu with no GPU home is refused by name; cpu and auto entries, or a GPU home, are not") @(t : T?) {
+        var inscope entries <- [ModelEntry(name = "chat", path = "a.gguf"), ModelEntry(path = "/m/b.gguf", backend = "gpu")]
+        let refusal = roster_gpu_refusal(entries, "gpu = off")
+        t |> success(find(refusal, "'b.gguf' asks backend = \"gpu\"") >= 0 && find(refusal, "gpu = off") >= 0, refusal)
+        t |> equal(roster_gpu_refusal(entries, ""), "", "a start with a GPU home serves the gpu entry")
+        entries[1].backend = "cpu"
+        t |> equal(roster_gpu_refusal(entries, "gpu = off"), "", "cpu and auto entries serve on the CPU home")
+    }
+}
+
+[test(description = "a started server refuses a stray argument with exit 1, the refusal and its help, and a backend = gpu entry under gpu = off with exit 2, before any model opens", timeout = 1200)]
+def test_server_start_refusals(t : T?) {
+    if (!jit_enabled()) {
+        t |> skip("interpreted (the spawned server runs under the JIT)")
+        return
+    }
+    var out = ""
+    let stray = spawned_boot_exit(["--port", "18238", "--gpu metal"], "streams = 1\n", out)
+    t |> equal(stray, 1, "a stray argument exits 1: {tail_of(out)}")
+    t |> success(find(out, "unknown argument '--gpu metal'") >= 0 && find(out, "--show-help") >= 0, "naming it, with the help: {tail_of(out)}")
+    out = ""
+    let gpu = spawned_boot_exit(["--port", "18239", "--gpu", "off"], "[[models]]\nname = \"g\"\npath = \"/no/such/model.gguf\"\nbackend = \"gpu\"\n", out)
+    t |> equal(gpu, 2, "a gpu entry under gpu = off exits 2: {tail_of(out)}")
+    t |> success(find(out, "'g' asks backend = \"gpu\"") >= 0 && find(out, "(gpu = off)") >= 0, "naming the entry and why: {tail_of(out)}")
+}
+
+[test(description = "the server refuses an argument no flag of it claims, naming it, and passes declared flags and their values")]
+def test_server_unknown_argument(t : T?) {
+    t |> run("a flag and its value in one argument, or a flag the server does not have, is refused by name") @(t : T?) {
+        for (stray in ["--gpu metal", "--frobnicate", "--asr-lane=q8"]) {
+            let refusal = server_unknown_argument(["--port", "8080", stray])
+            t |> success(find(refusal, "unknown argument '{stray}'") >= 0, "{stray}: {refusal}")
+        }
+        t |> equal(server_unknown_argument(["--gpu", "metal", "-m", "x.gguf", "--ctx=4096", "--flat", "--tts", "a.gguf", "--tts", "b.gguf"]), "",
+            "declared flags in both spellings, a repeated one, and their values")
+    }
+}
+
 [test(description = "a flag the process was given reads present and one it was not given reads absent")]
 def test_cli_has_flag(t : T?) {
     t |> run("a flag this process was given reads present, one it was not given reads absent") @(t : T?) {

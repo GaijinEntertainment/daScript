@@ -73,7 +73,7 @@ struct ServerArgs {
     @clarg_doc = "Metal (GPU) serving mode: off | required (default off). required = the Metal home serves: a model it cannot take fails the load, a call it cannot serve is a hard failure"
     metal : string
 
-    @clarg_doc = "GPU backend: auto (default: metal, else the home DASLLAMA_CUDA spells, else vulkan when a Vulkan device answers, else cuda when the CUDA home answers, else CPU) | off | metal | metal-required | vulkan | cuda. vulkan and cuda name the discrete home: the whole-model driver serves a model that fits the card whole from the GPU, every stream's cache with it; the control page's model card says what a slot got (a set --metal flag keeps the legacy env-driven path)"
+    @clarg_doc = "GPU backend: auto (default: metal, else the home DASLLAMA_CUDA spells, else vulkan when a Vulkan device answers, else cuda when the CUDA home answers, else CPU) | off | metal | metal-required | vulkan | cuda. off is the CPU home for every model the server loads, the speech, translation and embedding models with the slots. vulkan and cuda name the discrete home: the whole-model driver serves a model that fits the card whole from the GPU, every stream's cache with it; the control page's model card says what a slot got (a set --metal flag keeps the legacy env-driven path)"
     gpu : string
 
     @clarg_doc = "vulkan: streamed prefill MoE layers below the resident set (default auto under --gpu vulkan)"
@@ -279,6 +279,25 @@ var private g_exit_code = 0
 var private g_last_memory_log_at = 0l
 var private g_last_gc_at = 0l
 let GC_MIN_INTERVAL_SECONDS = 60l
+
+//! The refusal of a roster entry that asks `backend = "gpu"` on a start that serves on the CPU home - `cpu_home_why` says
+//! why it does, "" for a start with a GPU home - naming the first such entry; "" when none asks. A home that is asked
+//! serves or the start fails. Non-private: test_server_flags.das gates it.
+def roster_gpu_refusal(entries : array<ModelEntry>; cpu_home_why : string) : string {
+    return "" if (empty(cpu_home_why))
+    for (ent in entries) {
+        if (ent.backend == "gpu") {
+            let name = empty(ent.name) ? base_name(ent.path) : ent.name
+            return "[[models]] entry '{name}' asks backend = \"gpu\", but no GPU home serves this start ({cpu_home_why}) - drop the entry's backend, or start with a GPU home"
+        }
+    }
+    return ""
+}
+
+//! The refusal of an argument no server flag claims - a flag and its value in one argument, a flag the server does not
+//! have - naming it; "" when every argument is claimed. Non-private: test_server_flags.das gates it.
+def server_unknown_argument(args : array<string>) : string
+    => unclaimed_flag_refusal(args, get_command_info(type<ServerArgs>), "`dasllama-server --show-help`")
 
 //! Whether this process was given `flag`, bare or as `flag=value`. Non-private: test_server_flags.das gates it.
 def cli_has_flag(flag : string) : bool {
@@ -904,7 +923,7 @@ def boot_slot_opts(ent : ModelEntry) : SlotOpts {
 //! What an unset `chunk` resolves to on the GET /config surface, before any model loads: the scheduler's own
 //! default (`chunk_default`) over the configured backend. Non-private: test_server_flags.das gates it.
 def chunk_default_resolved(gpu, metal : string) : int
-    => int(chunk_default(gpu_is_discrete(gpu) || resolved_metal_mode(metal_mode_of(metal).mode, gpu) != MetalMode.off))
+    => int(chunk_default(gpu_home_picked(gpu, resolved_metal_mode(metal_mode_of(metal).mode, gpu))))
 
 //! One roster entry as the control page's editor reads and writes it; `mtp` rides as the bool the
 //! editor validates, an inherited (-1) knob as absence.
@@ -1037,6 +1056,15 @@ def parse_args() {
     g_cfg <- r |> move_unwrap
     if (g_cfg.help) {
         print_help(get_command_info(type<ServerArgs>), "dasllama-server")
+        request_exit()
+        return
+    }
+    var inscope given <- get_user_args()
+    let stray = server_unknown_argument(given)
+    if (!empty(stray)) {
+        print("error: {stray}\n\n")
+        print_help(get_command_info(type<ServerArgs>), "dasllama-server")
+        g_exit_code = 1
         request_exit()
         return
     }
@@ -1226,6 +1254,15 @@ def init() {   // nolint:STYLE037,STYLE038 — boot sequence: the knobs are orde
         to_log(LOG_WARNING, "dasllama-server: config key gpu = '{gpu}' overrides the explicit --metal flag (drop one of them)\n")
     }
     apply_gpu_backend(gpu_knobs(g_cfg), gpu)
+    //! `gpu = off`, named or the automatic pick's: every load from here on, the workers' and each slot's step, is the CPU home's
+    set_server_cpu_home(takes_cpu_home(gpu))
+    let gpu_asked = roster_gpu_refusal(g_models, takes_cpu_home(gpu) ? (gpu_pick_is_auto(g_cfg) ? "the automatic pick found no GPU on this box" : "gpu = off") : "")
+    if (!empty(gpu_asked)) {
+        print("error: {gpu_asked}\n")
+        g_exit_code = 2
+        request_exit()
+        return
+    }
     // resolve the model roster: [[models]] entries, else the single legacy model key
     if (empty(g_models) && !empty(g_cfg.model)) {
         g_models |> push(ModelEntry(path = g_cfg.model, is_default = true))
@@ -1282,7 +1319,7 @@ def init() {   // nolint:STYLE037,STYLE038 — boot sequence: the knobs are orde
             if (embedder[i]) {
                 //! the embedder's worker arms a device tier of its own beside the GPU slot's: the card holds both models
                 add_embedding_model(ent.path, ent.name, pick_quant(!empty(ent.quant) ? ent.quant : g_cfg.quant), ectx,
-                    gpu_is_discrete(gpu) && ent.backend != "cpu" ? slot_want : GpuTierWant())
+                    gpu_is_discrete(gpu) && ent.backend != "cpu" ? slot_want : GpuTierWant(), ent.backend)
                 continue
             }
             let slot_drafter = boot_slot_drafter(ent, i == def_idx, g_cfg.drafter)
@@ -1305,7 +1342,7 @@ def init() {   // nolint:STYLE037,STYLE038 — boot sequence: the knobs are orde
             apply_rope_scaling(g_cfg.rope_scaling, g_cfg.rope_scale, int64(g_cfg.yarn_orig_ctx))
             apply_rope_scaling(ent.rope_scaling, ent.rope_scale, int64(ent.yarn_orig_ctx))
             let head_pinned = pin_catalog_head(ent.path)
-            var m <- slot_load_model(ent.path, pick_quant(!empty(ent.quant) ? ent.quant : g_cfg.quant), gpu_is_discrete(gpu) && ent.backend == "cpu")
+            var m <- slot_load_model(ent.path, pick_quant(!empty(ent.quant) ? ent.quant : g_cfg.quant), ent.backend)
             if (head_pinned) {
                 unpin_catalog_head()   // the pin named this slot's head; the next slot resolves its own
             }

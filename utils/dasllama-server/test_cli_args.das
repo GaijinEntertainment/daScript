@@ -561,6 +561,15 @@ def test_plan_parse_errors(t : T?) {
             t |> success(!empty(plan.error), "{join(a, " ")} refused: {plan.error}")
         }
     }
+    t |> run("an argument no flag of the command claims is refused by name: a flag and its value in one argument, a flag of another command") @(t : T?) {
+        for (a, stray in [["complete", "-m", "x.gguf", "--gpu metal", "hi"], ["translate", "m.bin", "--frob"], ["transcribe", "--asr", "a.bin", "--temp", "0.5", "q.wav"]],
+                         ["--gpu metal", "--frob", "--temp"]) {
+            let plan <- parse_cli(a)
+            t |> success(find(plan.error, "unknown argument '{stray}'") >= 0, "{join(a, " ")} refused by name: {plan.error}")
+        }
+        let value <- parse_cli(["complete", "-m", "x.gguf", "--temp", "-1", "--", "--not-a-flag"])
+        t |> equal(value.error, "", "a flag's value that starts with a dash, and anything after a bare --, is no unknown argument")
+    }
     t |> run("talk samples: --temp lands on its plan") @(t : T?) {
         let plan <- parse_cli(["talk", "-p", "x", "--temp", "0.3"])
         t |> success(abs(plan.sampler.temp - 0.3) < 1.0e-6, "temp")

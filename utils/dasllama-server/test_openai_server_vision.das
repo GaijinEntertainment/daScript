@@ -14,6 +14,7 @@ require daslib/base64                                   // the BMP header probes
 require daslib/fio
 require strings
 require dasllama/dasllama_env
+require daslib/env_registry                             // env_value_of: the cell's saved DASLLAMA_IMAGE
 
 // The image route end to end: data URI -> vision worker -> soft tokens spliced between the two
 // rendered spans -> a caption.
@@ -395,4 +396,61 @@ def test_two_vision_models_serve_at_once(t : T?) {
             t |> equal(both_at_once(base_url, uri), 2, "gemma and qwen each named the cats")
         }
     }
+}
+
+let CPU_ARMS_PORT = 18240   //! the cpu slots' arms boot; 18230-18237 belong to test_openai_server.das
+let E2B_BOOT = "gemma-4-E2B-it-Q4_K_M.gguf"   //! the boot slot's file
+let E2B_RUNTIME = "gemma-4-E2B-it-Q4_0.gguf"   //! the runtime load's: one slot a file
+let E2B_DRAFTER = "drafters/gemma-4-E2B-it-dflash2-GGUF/gemma-4-E2B-it-dflash2-Q8_0.gguf"
+
+//! A `backend = "cpu"` slot takes the CPU home with everything attached to it, beside an engine under the Metal mode: the
+//! boot slot's vision arm (`set_model_vision`) and block drafter, a runtime load's vision arm (`/v1/models/load`), and the
+//! media worker's load and encode of both arms. Each slot captions the photo, and the boot leaves no Metal object.
+[test(description = "a cpu slot's vision arm - at boot and at a runtime load - its block drafter and the media worker's encodes load and run on the CPU home under a Metal-mode engine, leaving no Metal object", timeout = 2400)]
+def test_cpu_slot_arms_on_the_cpu_home(t : T?) {
+    var inscope files <- [for (f in [E2B_BOOT, E2B_RUNTIME, GEMMA_MM, E2B_DRAFTER, CATS]); path_join(models_dir(), f)]
+    return if (model_missing(t, files))
+    if (metal_objects_live() < 0l) {
+        t |> skip("no Metal driver in this build: the CPU home is the only home")
+        return
+    }
+    let image_was = env_value_of("DASLLAMA_IMAGE")
+    set_env_variable("DASLLAMA_IMAGE", "0")   // the contexts read it at their start: no image beside the stocked models
+    let before = metal_objects_live()
+    let mm = path_join(models_dir(), GEMMA_MM)
+    let boot_path = path_join(models_dir(), E2B_BOOT)
+    let drafter = path_join(models_dir(), E2B_DRAFTER)
+    with_job_status(1) $(finished) {
+        new_thread() <| @capture(= finished, = mm, = boot_path, = drafter) {
+            set_metal_mode(MetalMode.required)   // the engine's mode: every GPU slot would serve on Metal
+            var m <- slot_load_model(boot_path, QuantMode.q8, "cpu")
+            add_model(m, "boot", SlotOpts(backend = "cpu", drafter = drafter), boot_path)
+            set_model_vision("boot", mm)
+            set_default_max_tokens(32l)
+            run_server(CPU_ARMS_PORT, max_streams = 1l)   // blocks until POST /shutdown
+            finished |> notify_and_release
+        }
+        let ready = serve_clients(CPU_ARMS_PORT, 2400, "/v1/models") $(base_url) {
+            let body = "\{\"path\":\"{path_join(models_dir(), E2B_RUNTIME)}\",\"id\":\"runtime\",\"backend\":\"cpu\",\"image_mmproj\":\"{mm}\",\"activate\":false}"
+            var loaded = false
+            POST("{base_url}/v1/models/load", body) $(resp) {
+                if (resp != null && resp.status_code == http_status.OK) {
+                    peek(resp.body) $(answer) {
+                        loaded = find(answer, "\"tower_note\":\"\"") >= 0
+                    }
+                }
+            }
+            t |> success(loaded, "the runtime load of a cpu slot armed its vision")
+            let uri = image_data_uri(path_join(models_dir(), CATS))
+            for (model in ["boot", "runtime"]) {
+                var why = ""
+                let reply = caption(base_url, model, uri, why)
+                t |> success(empty(why) && find(reply, "cat") >= 0, "{model} captions the photo: '{reply}' {why}")
+            }
+            t |> equal(metal_objects_live() - before, 0l, "the cpu slots and their arms put no object on Metal")
+        }
+        finished |> join
+        t |> success(ready, "the cpu slots' boot served")
+    }
+    set_env_variable("DASLLAMA_IMAGE", image_was)
 }

@@ -16,6 +16,7 @@ require daslib/json_boost   // stream_tally: the SSE chunks' deltas
 require daslib/strings_boost   // sse_datas: split / trim_prefix
 require daslib/module_path   // get_this_module_dir: with_spawned_server finds main.das beside the rig
 require dasllama/dasllama_gguf   // model_tier_skip_reason: the model gate the dasLLAMA tests share
+require ?das_metal metal/das_metal_boost   // metal_live_object_count: what a boot left on the Metal device
 
 //! The server suites' model roots: ONE resolution - `DASLLAMA_MODELS_DIR`, else the rig default -
 //! so a test file never spells a second one.
@@ -257,6 +258,12 @@ struct private BootOutcome {
 //! under with its -dasroot, so a worktree run never compiles main.das against another tree, and with DASLLAMA_IMAGE=0,
 //! so it never leaves a `.dlim` beside the stocked model. `blk` runs once /v1/stats answers; the child is shut down after.
 def with_spawned_server(t : T?; what : string; port : int; flags : array<string>; config_text : string; blk : block<(base_url : string) : void>) {
+    with_spawned_server(t, what, port, flags, config_text, NO_IMAGE_ENV, blk)
+}
+
+//! `with_spawned_server` with the child's environment overrides `env` (`KEY=VALUE`) in place of `NO_IMAGE_ENV`
+def with_spawned_server(t : T?; what : string; port : int; flags : array<string>; config_text : string; env : array<string>;
+                        blk : block<(base_url : string) : void>) {
     let server_das = path_join(get_this_module_dir(), "main.das")
     if (!stat(server_das).is_valid) {
         t |> skip("main.das is not beside this test")
@@ -274,7 +281,7 @@ def with_spawned_server(t : T?; what : string; port : int; flags : array<string>
         with_job_status(1) $(done) {
             var inscope tail_args <- ["--"]
             tail_args |> push_from(flags, ["--port", "{port}", "--config", config])
-            var inscope run <- child_in_temp_dir(child_daslang_argv(server_das, tail_args), NO_IMAGE_ENV)
+            var inscope run <- child_in_temp_dir(child_daslang_argv(server_das, tail_args), env)
             new_thread <| @capture(<- run) {
                 var out = ""
                 let rc = run_child(run, out, CHILD_TIMEOUT_SEC)
@@ -319,6 +326,7 @@ struct ChatUsage {
 def chat_usage(base_url : string; body : string) : ChatUsage {
     var u = ChatUsage()
     POST("{base_url}/v1/chat/completions", body) $(resp) {
+        return if (resp == null)   //! the server went away mid-request: the counts stay -1
         var err : string
         var js = read_json(string(resp.body), err)
         if (js != null) {
@@ -332,4 +340,42 @@ def chat_usage(base_url : string; body : string) : ChatUsage {
         }
     }
     return u
+}
+
+//! the exit code and output of `main.das` spawned with `flags` after `--` and a config file holding `config_text`, run to
+//! its end - a start that refuses before it listens; -1 with `out` saying why when the config could not be written
+def spawned_boot_exit(flags : array<string>; config_text : string; var out : string&) : int {
+    let config = path_join(test_temp_dir(), "dasllama_refusal_{ref_time_ticks()}.toml")
+    if (!fwrite(config, config_text)) {
+        out = "could not write the child's config at {config}"
+        return -1
+    }
+    var inscope tail_args <- ["--"]
+    tail_args |> push_from(flags, ["--config", config])
+    var inscope run <- child_in_temp_dir(child_daslang_argv(path_join(get_this_module_dir(), "main.das"), tail_args), NO_IMAGE_ENV)
+    let rc = run_child(run, out, CHILD_TIMEOUT_SEC)
+    remove(config)
+    return rc
+}
+
+//! `blk` over the server's `GET /v1/stats` answer, parsed (null when it did not answer JSON)
+def with_stats(base_url : string; blk : block<(js : JsonValue?) : void>) {
+    GET("{base_url}/v1/stats") $(resp) {
+        var err = ""
+        var js = read_json(resp != null ? string(resp.body) : "", err)
+        invoke(blk, js)
+        unsafe {
+            delete js
+        }
+    }
+}
+
+//! the Metal objects live in this process (`metal_live_object_count`): a boot on the CPU home adds none; -1 on a build
+//! with no Metal driver
+def metal_objects_live() : int64 {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        return metal_live_object_count()
+    } else {
+        return -1l
+    }
 }
