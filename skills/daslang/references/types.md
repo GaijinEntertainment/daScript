@@ -228,8 +228,12 @@ unsafe { delete pt }                    // frees and nulls
 Safe without `unsafe`: `new`, `*p` / `deref(p)`, `p.field`, `p?.field`, `p ?? default`,
 `safe_addr(x)` (from `daslib/safe_addr`; `x` must be a local or global), `intptr(p)` (address as
 `uint64`; also takes a function or lambda value, and is the portable spelling of that handle -
-`reinterpret<uint64>(f)` reads past a 4-byte slot on a 32-bit host). Needs `unsafe`: `addr(x)`,
-`delete p`, `p[i]`, `++p` / `p += n`, `reinterpret<T>(x)`.
+`reinterpret<uint64>(f)` reads past a 4-byte slot on a 32-bit host), `p - q`. Needs `unsafe`:
+`addr(x)`, `delete p`, `p[i]`, `++p` / `p += n`, `reinterpret<T>(x)`.
+
+**`p - q` counts the elements between two pointers into one array.** The result is `int64`,
+negative when `p` is the lower address. For two pointers that are not a whole number of elements
+apart - two separate `new` objects, or a pointer moved by a byte offset - the result is undefined.
 
 **A typed pointer becomes `void?` without a cast; the reverse needs `reinterpret`.** A `void?`
 value does not assign to a typed pointer variable or pass to a typed pointer parameter

@@ -2053,7 +2053,7 @@ def intrinsic_das_ptr_diff(var ctx : JitCtx; _expr : ExprCallFunc?; // nolint:LI
     let b = LLVMBuildPtrToInt(ctx.builder, arguments[1], ctx.types.t_int64, "")
     let bytes = LLVMBuildSub(ctx.builder, a, b, "")
     let stride = LLVMBuildSExt(ctx.builder, arguments[2], ctx.types.t_int64, "")
-    return LLVMBuildSDiv(ctx.builder, bytes, stride, "ptr_diff")
+    return LLVMBuildExactSDiv(ctx.builder, bytes, stride, "ptr_diff")
 }
 
 def intrinsic_memcpy(var ctx : JitCtx; _expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? { // nolint:LINT014 - mutable context matches the intrinsic table signature.
