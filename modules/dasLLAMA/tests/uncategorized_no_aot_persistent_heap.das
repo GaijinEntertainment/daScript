@@ -16,14 +16,15 @@ require strings   // nolint:STYLE030,LINT019 — used only inside the das_metal 
 // clean against its declared roles, the write fixture must be REFUSED because the declared
 // @role contradicts what the `var` parameter derives. Fixtures live in a non-globbed subdir.
 
-def private compile_issues(file_path : string; lint : bool = false) : tuple<ok : bool; issues : string> {
+//! `compile_issues` (dastest's) with the lint pass on: the un-lensed census is a [lint_macro], off on a plain compile
+def private compile_issues_linted(file_path : string) : tuple<ok : bool; issues : string> {
     var okFlag = false
     var issuesText = ""
     var inscope access <- make_file_access("")
     using() $(var mg : ModuleGroup) {
         using() $(var cop : CodeOfPolicies) {
             cop.threadlock_context = true
-            cop.lint_check = lint   // the un-lensed census is a [lint_macro] — off on a plain compile
+            cop.lint_check = true
             compile_file(file_path, access, unsafe(addr(mg)), cop) $(ok, _program, issues) {
                 okFlag = ok
                 issuesText := issues
@@ -147,7 +148,7 @@ def test_role_whole_buffer_rule(t : T?) {   // nolint:STYLE038 — parallel per-
             t |> success(find(bad.issues, "declares @role='read' but the body derives 'write'") >= 0,
                 "the refusal names the contradiction, not an unresolvable callee")
             // un-lensed: the lint-time census runs POST-infer, where the call is mangled
-            let ubad = compile_issues(fixture("dasllama_metal_rf_unlensed"), true)
+            let ubad = compile_issues_linted(fixture("dasllama_metal_rf_unlensed"))
             t |> success(!ubad.ok, "the un-lensed census resolves the mangled instance name too")
             t |> success(find(ubad.issues, "derives 'write' - fix the stale declaration") >= 0,
                 "the census names the stale declaration")
