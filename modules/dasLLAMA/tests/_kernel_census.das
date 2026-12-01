@@ -842,11 +842,6 @@ let private CENSUS_CROWN_CONDITIONAL : table<string; string> <- {
 // An entry some rows dispatch on one kind of device and no row
 // reaches on another has a line in `VK_CENSUS_PICK_CONDITIONAL` too.
 let private VK_CENSUS_NEVER_DISPATCHED <- [
-    // the iq4nl32 rail's cm2 l stamp (the 32-block IQ4_NL down planes
-    // off the 256 lattice: the run's carriers dispatch its m and s
-    // stamps and its decode GEMV, none its l stamp); its coverage is
-    // test_vkd_iq4nl32_cm2_batch
-    "iq4nl32_batch_cm2l_cls_spv",
     // the nv4 rail's batch tile and its KHR tile (NVFP4
     // planes: the run's carriers dispatch the decode GEMV, the
     // token-table gather and the cm2 stamps); their coverage is
@@ -970,9 +965,6 @@ let private VK_CENSUS_NEVER_DISPATCHED <- [
     // their kernel coverage is test_vkt_fa_bidir in
     // test_vulkan_tower_kernels.das
     "fa_khr_h64_bidir_cls_spv", "fa_khr_h128_bidir_cls_spv",
-    // the whisper-class projector tails' swapped SwiGLU; its coverage
-    // is test_vkt_tower_tail_rows
-    "tower_swiglu_swapped_cls_spv",
     // gigaam's biased tap-major depthwise conv: no census row reaches
     // it because the Vulkan census loads no gigaam carrier
     // (gigaam-v3-e2e-rnnt-f16.gguf, run by
