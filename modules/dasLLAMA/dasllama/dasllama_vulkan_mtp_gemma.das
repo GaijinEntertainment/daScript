@@ -547,8 +547,9 @@ def private vk_drop_forget {
     g_vk_attached = false
 }
 
-[unused_argument(t), hot_path]   //! one drafter a process: the attach checked it against its target
-def private vk_attached_to(t : Model) : bool => g_vk_attached
+[hot_path]   //! one drafter a process: the attach checked it against its target
+//! the drafter attached serves `t`: one drafter a process, and a trunk of its target's geometry is its target
+def private vk_attached_to(t : Model) : bool => g_vk_attached && gemma_drafter_targets(t, g_vk_dr)
 
 //! The gemma speculative ROUNDS of a tick's streams at depth `k_req` on the Vulkan resident driver (`discrete_gemma_rounds` over
 //! this home's recorded draft commands). Returns the warm streams the verify carried

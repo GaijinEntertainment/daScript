@@ -843,6 +843,10 @@ def private gdraft_attached(t : T?; var trg : Model; file : string; body : block
     t |> success(!mtp_capable(trg), "a gemma-4 target with no drafter attached cannot speculate")
     t |> success(attach_mtp_drafter(trg, side), "the facade attaches the drafter on the GPU home")
     t |> success(mtp_capable(trg), "and the target speculates from here on")
+    var other = Model()
+    other.config = trg.config
+    other.config.dim = trg.config.dim + 64l
+    t |> success(mtp_assistant_attached(trg) && !mtp_assistant_attached(other), "the drafter is attached to its target, not to a model of another width beside it")
     invoke(body, trg)
     detach_mtp_drafter(trg)
     t |> success(!mtp_capable(trg), "detached, the target cannot speculate")
