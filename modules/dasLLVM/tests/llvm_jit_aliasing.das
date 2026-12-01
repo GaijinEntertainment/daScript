@@ -1,8 +1,6 @@
 options gen2
 require dastest/testing_boost public
-require daslib/fio
 require strings
-require _spawn_common
 require _exe_test_common
 
 //! under the typed model every load and store carries the class of
@@ -205,13 +203,7 @@ def test_the_typed_default_and_the_noalias_hint_both_hoist(t : T?) {
 //! function and its parameters, not a hint that silently does nothing
 [test(description = "a noalias, nocapture or align16 hint naming no parameter fails the compile with an error naming the hint, the function and its parameters", timeout = 1200)]
 def test_a_hint_naming_no_parameter_is_a_compile_error(t : T?) {
-    var out = ""
-    var rc = 0
-    with_child_log_info() {
-        rc = run_and_capture([das_exe(), "-no-module-cache", "-jit", "-jit-no-cache",
-            "modules/dasLLVM/tests/_pointer_aliasing_bad_hint_root.das"], out, 300.0)
-    }
-    t |> success(rc != 0, "the compile fails: {tail(out)}")
+    let out = jit_compile_fails(t, "modules/dasLLVM/tests/_pointer_aliasing_bad_hint_root.das")
     let scale_error = "[hint(noalias = fb)] on scale names no parameter; the parameters are: fa, n"
     t |> success(find(out, scale_error) >= 0,
         "the error names the hint, the function and its parameters: {tail(out)}")

@@ -139,6 +139,25 @@ def test_vec3_ldu_reads_four_lanes(t : T?) {
         "the read without the hint stays inside the vector:\n{exact}")
 }
 
+[test(description = "for [align = 64] puts llvm.loop.align of 64 bytes on the loop", timeout = 1200)]
+def test_loop_align_reaches_the_loop(t : T?) {
+    let out = jit_dump(t, "modules/dasLLVM/tests/_loop_align_root.das", [])
+    t |> success(find(out, "SUM 160") >= 0, "the fixture printed its sum: {tail(out)}")
+    t |> success(find(out, "!\"llvm.loop.align\", i32 64") >= 0,
+        "the loop carries its alignment in bytes: {tail(out)}")
+}
+
+[test(description = "an align hint of 48, 0 or 8192 fails the compile with an error naming the value: not a power of two, below 1, above 4096", timeout = 1200)]
+def test_loop_align_out_of_rule_fails_the_compile(t : T?) {
+    let out = jit_compile_fails(t, "modules/dasLLVM/tests/_loop_align_bad_root.das")
+    let rule = "the alignment is a power of two from 1 to 4096 bytes"
+    for (bytes in fixed_array(48, 0, 8192)) {
+        t |> success(find(out, "loop hint align = {bytes}: {rule}") >= 0,
+            "the error names {bytes} and the rule: {tail(out)}")
+    }
+    t |> equal(-1, find(out, "SUM"), "the program does not run: {tail(out)}")
+}
+
 //! a for loop over `n` in each of two functions; `hint` sits on the
 //! loop of the first function, else on the loop of the second
 def private two_loop_functions(hint : string; on_first : bool) : string {

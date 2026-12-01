@@ -361,7 +361,7 @@ namespace das {
         AstSerializer & serializeModule ( Module & module, bool already_exists );
 
         static constexpr uint32_t getVersion () {
-            return 295;   // 295: six mark-only annotations no longer keep splice, unroll and forward out of a function
+            return 296;   // 296: the loop hint align resolves to an int
         }
 
         void serializeProgram ( ProgramPtr program, ModuleGroup & libGroup ) noexcept;
