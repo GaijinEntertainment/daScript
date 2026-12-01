@@ -50,3 +50,14 @@ moves the whole row past any logits bar: on Qwen3.8-Flash-Next the CPU chain on 
 kernel bodies parts from the tuned chain by 3-7 logits with argmax flips on three rows of seven,
 so a compare of two arms reads the seams only with the routing pinned
 (`tests/test_gpu_resident_hc.das`; the arms' own picks off the tape are logged, never asserted).
+
+**Where the device selects its own experts the tape is built off a pick log.** The Vulkan chain in its whole form
+(`ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command`) runs no host select, so nothing records. Under the probe seam
+`set_vk_pick_log_`, every routed block the driver records copies the picks its select wrote - `moe_eidx_dev` in a
+token, N-row, verify or draft command, `pf_midx` in a prompt window, each one plane every routed layer overwrites - into
+the slot of its routed layer in a log plane (`RDec.pick_log_dev`, `RDec.pf_pick_log`). `vk_rdec_pick_log_` reads a slot's
+rows back, row-major, and a cell appends the slots in the host tape's order: a layer after a layer, and for a draft the
+head's slot, the last. A CPU chain replaying that list (`moe_pick_tape_replay_from`) is pinned on the device's routing
+as it is on a host's tape. The command log is made with the routed planes at the load and the window's with the window's
+planes at the first prompt, so the seam stays up from before the load through the feed; a slot holds its last command's
+picks, so a cell reads the log after each command it compares.

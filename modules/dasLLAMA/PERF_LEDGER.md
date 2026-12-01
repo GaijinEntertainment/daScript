@@ -10,6 +10,112 @@ and coverage; this ledger is the backlog for the perf pass that follows them. Ev
 what it costs today and what the fix would change.
 
 ## Entries
+- **OPEN, MEASURED (2026-11-30) - the Flash-Next round's verify row 1 on the host form (Qwen3.8-Flash-Next UD-IQ4_XS,
+  the reference box: Threadripper 3990X, RTX 5060 Ti 16 GB, Windows, Vulkan, the routed experts summed on the host).**
+  In `test_gpu_resident_hc_forms` (`bin/Release/daslang.exe -jit modules/dasLLAMA/tests/run.das -- --category
+  flash-next`, `DAS_TUNE_POLICY` and `DASLLAMA_COOPMAT` unset) the round's verify row 1 sits 14% of the row's max off
+  the split command's one-row step on the same picks, where the cell's bar is 12% (`HC_SPLIT_BAR_REL`); the whole form
+  on rizen's Radeon 8060S passes the same cell. Cost today: the cell is red on that card (`followup_vulkan.md`, the
+  NVIDIA host-form row). Fix would start from the row's first layer that leaves the one-row step's values.
+- **OPEN, MEASURED (2026-11-30, `direction-grade`, `out-of-process`) - plain decode behind a very long context reads 1-2% lower since planes go up as the image
+  stores them (the Flash-Next Coder IQ1_M, rizen's Radeon 8060S, `model_bench --only ultralong`, a 131,072-position
+  server, five runs a side on two checkouts side by side: this arc's tree before and after its rebase onto master 80cb710731).** Behind 65,839 tokens 30.6-31.2 tok/s against 30.9-31.3, behind
+  130,616 tokens 29.8-30.0 against 30.3-30.6; from 100 tokens to 16,384 on the 32,768-position server the two read alike
+  stage for stage. The per-role profile puts the difference thin over the weight-reading stages (qkv, the mixers, the
+  shared expert), 0.2-0.5 ms a token in all, the attention and the indexer level. Not the kernels (the decode path's
+  classes are the same source), not the memory held (working set, device memory and free memory equal), not the host's
+  load (one busy core either way). What stands unchecked: where each q8 plane lands in its arena - the planes used to be
+  repacked at upload under the box's tuned layout, and now sit as the image stores them. Fix would start from both
+  layouts' plane offsets side by side. Run: `bin/Release/daslang.exe modules/dasLLAMA/harness/model_bench_run.das -- --gpu vulkan` (the runner starts the `-jit` server and `harness/model_bench.das`, whose clock times a request), `DAS_TUNE_POLICY` and `DASLLAMA_COOPMAT` unset (the device's own arm, KHR), no override but the ones named.
+- **MEASURED (2026-11-30, `direction-grade`, `out-of-process`) - the block drafter's joint round and the draft row cut on the Vulkan tier (the Flash-Next
+  Coder IQ1_M with its DFlash2 Q8_0 drafter, rizen's Radeon 8060S, `model_bench --only width --wide --lengths 0` with
+  every server under `--drafter`, tg128, one rep a cell).** Two streams' blocks verified in one command read 54.4-55.1
+  tok/s summed against the plain batched step's 50.1, and 56.6-57.5 under the draft cut (`DASLLAMA_VK_DRAFT_ROWS`,
+  98,304 rows). A two-stream tick is 115 ms for 6.6 tokens: the joint verify 81 ms over 7.9 rows, the two drafter passes
+  4.8 ms each, the streams' rollbacks and commits 10 ms, the scheduler and the rest 14; a layout's recording is 2.2 ms.
+  A draft lands 88% / 76% / 69% / 75% / 78% of the time at positions one to five. Past two streams the joint round reads
+  under the batched step: 63.5 at four against 69.9, 62.1 at eight against 86.4, 67.1 at sixteen against 94.3 - a verify
+  row costs what a row of the batched step costs (10.6 ms a row at nine rows; the step reads 11.6 a row at eight and 10.6
+  at sixteen), so a round only buys the step's economy of rows, and that is spent by eight rows on this card. A joint
+  drafter pass and one close for the tick's streams would win back about 20 ms of a four-stream tick's 200: level with
+  the step, not past it.
+  The cut itself: every drafter pass ran the trunk's classifier over the whole vocabulary for its seven draft rows
+  (636 MB of Q8 rows a pass), and the NextN draft its one row. Over the lowest 98,304 ids one stream's 512-token row
+  reads 48.9 tok/s against 47.0 under the head's rounds (44.7 against 42.5 behind 4,096 tokens; 50.5 / 44.6 at 32,768
+  rows, 48.4 / 44.3 at 65,536) and 57.5 against 53.2 under the block drafter's (its 128-token row 49.4 against 44.8). Run: `bin/Release/daslang.exe modules/dasLLAMA/harness/model_bench_run.das -- --gpu vulkan` (the runner starts the `-jit` server and `harness/model_bench.das`, whose clock times a request), `DAS_TUNE_POLICY` and `DASLLAMA_COOPMAT` unset (the device's own arm, KHR), no override but the ones named.
+- **MEASURED (2026-11-30, `direction-grade`, `out-of-process`) - the NextN joint round on the Vulkan tier (the Flash-Next Coder IQ1_M, rizen's Radeon 8060S,
+  `model_bench --only width --wide --lengths 0` with every server under `--mtp true`, tg128, one rep a cell).** Two
+  streams' rounds verified in one command read 52.6 tok/s summed against the plain batched step's 50.1 and the rounds in
+  turn's 43.0; a joint verify is 74.6 ms over 7.1 rows, the layouts' recordings inside it (14 in the first 64 verifies),
+  and the tick's rest the two streams' drafts in turn at 3.4 ms a draft. With the head's draft over the 98,304 lowest
+  ids (`DASLLAMA_VK_DRAFT_ROWS`): 57.8 at two streams, and the lone stream 46.1 against 42.6. Four streams joined at the
+  whole depth read 61.6 against the batched step's 69.9 - 13.6 rows of drafts that land two times in three cost more
+  than the rows of four certain tokens - so the tier joins two. Run: `bin/Release/daslang.exe modules/dasLLAMA/harness/model_bench_run.das -- --gpu vulkan` (the runner starts the `-jit` server and `harness/model_bench.das`, whose clock times a request), `DAS_TUNE_POLICY` and `DASLLAMA_COOPMAT` unset (the device's own arm, KHR), no override but the ones named.
+- **MEASURED (2026-11-30, `direction-grade`, `out-of-process`) - several streams under the NextN round on the Vulkan home (the Flash-Next Coder IQ1_M, rizen's
+  Radeon 8060S, `model_bench --only width --wide --lengths 0` with every server under `--mtp true`, tg128, one rep a
+  cell).** The rounds ran a stream at a time, so a tick's total sat at one stream's rate: 43.0 tok/s summed over two
+  streams, 45.9 over four, 44.8 over eight, 52.6 over sixteen, where the plain batched step reads 49.6 / 69.3 / 86.4 /
+  94.3. With the tick's rounds held to the streams the home's rounds carry (`register_mtp_tick_streams`, the Vulkan home
+  one): 49.9 / 69.2 / 85.8 / 93.5, the lone stream's rounds as before (42.5 on this row's short reply). Run: `bin/Release/daslang.exe modules/dasLLAMA/harness/model_bench_run.das -- --gpu vulkan` (the runner starts the `-jit` server and `harness/model_bench.das`, whose clock times a request), `DAS_TUNE_POLICY` and `DASLLAMA_COOPMAT` unset (the device's own arm, KHR), no override but the ones named.
+- **MEASURED, the read-once form REFUTED (2026-11-30, `direction-grade`) - how far a step's rows share routed experts, and what a shared
+  read is worth on the Radeon 8060S (the Flash-Next Coder IQ1_M: 256 experts, ten picks a row, 48 routed layers and the
+  head).** The picks, traced with the experts on the host (`DASLLAMA_MOE_TRACE`, the share of a step's expert reads a
+  read-once form drops, 1 - distinct / picks): one stream's NextN verify 17.5% at two rows, 29.6% at three, 37.3% at
+  four; a prompt window 67.3% at 24 rows and 73.5% at 31; one-row steps of eight streams taken together 10% at two rows,
+  22% at four, 36% at eight, 55% at sixteen - uniform picks would share 5.7% at four rows and 24.5% at sixteen. The
+  cache does not serve the repeats here as it does on the M-series: a wave whose streams all send one prompt (every row
+  the same ten experts) against the bench's own wave reads, us a step, e_gate 6,944 -> 5,106, e_up 5,002 -> 3,893 and
+  e_down 9,304 -> 8,837 at four rows, and 18,132 -> 15,358, 17,050 -> 14,519 and 37,718 -> 36,934 at sixteen. The form
+  built for the down GEMV - a share record a slot off the picks, a leader slot's subgroup decoding a weight row once and
+  dotting it against every member slot's hidden row, bit for bit the one-row form's rows (the NextN round accepts the
+  same 321 of 457 and 311 of 500 drafts) - reads e_down 4,687 -> 5,600 at two rows and 9,304 -> 10,457 at four, 18,871
+  -> 17,244 at eight and 37,718 -> 30,402 at sixteen on the bench's wave (`out-of-process`: 86.4 -> 87.5 tok/s at eight
+  streams and 94.3 -> 98.4 at sixteen); on the one-prompt wave, ten distinct experts for 160 slots, 36,934 -> 25,368 at sixteen rows. A
+  slot's cost in the routed block is its dots and its activation loads, not the expert's bytes: reading every shared
+  expert once takes a third of the down stage at the limit, and a row stays a row's compute. Not kept: the form was
+  built in the working tree and is in no commit. The stage figures are the decode profile's sums (us a step) inside the
+  server the same runner starts. Run: `bin/Release/daslang.exe modules/dasLLAMA/harness/model_bench_run.das -- --gpu vulkan` (the runner starts the `-jit` server and `harness/model_bench.das`, whose clock times a request), `DAS_TUNE_POLICY` and `DASLLAMA_COOPMAT` unset (the device's own arm, KHR), no override but the ones named.
+- **MEASURED (2026-11-30, `direction-grade`, `out-of-process`) - the NextN chain cut on the Flash-Next Coder IQ1_M, rizen's Radeon 8060S (Ryzen AI Max+ 395,
+  Windows, Vulkan), the split shared head at depth 3, `model_bench --only nextn_split`, tg512 after a 100-token prompt and
+  after a 4,081-token one, one rep a cell.** No cut: 47.0 tok/s (336 of 525 drafts accepted) and 40.0 (313 of 597). The
+  floor at 0.5 (`DASLLAMA_MTP_CHAIN_MIN_P`): 47.1 (321 of 457) and 42.5 (311 of 500); at 0.7: 46.9 (307 of 423) and 42.7
+  (287 of 435); at 0.3: 44.5 and 39.6; at 0.01, which cuts nothing and pays for the head's probability alone: 46.4 and
+  39.5. A round after the long prompt at 0.5 is 61 ms: the verify 47.7 (a plain batched step of its rows), 2.49 drafts at
+  3.43 ms each - 2.26 ms of a draft is the head's classifier over the whole vocabulary - and the rest the host's.
+  The CPU round on the same prompts (`--gpu off --flat --mtp-depth 3`) accepts 320 of 576 and 319 of 579, so the lower
+  acceptance behind the long prompt is the text's; with the head's prompt warm off the device accepts 310 of 606 there.
+  Refuted, same cells: the running product of the drafts' probabilities with no row for the draft that takes it under the
+  floor, the round's first draft kept - 45.2 and 42.2 at 0.3, 48.2 and 40.7 at 0.5; the same at depth 6 - 40.1 and 37.2 at
+  0.3, 44.7 and 41.5 at 0.5 (338 of 609 drafts at 0.3: the head's probabilities overstate a deep draft's chance); the
+  refuted forms were built in the working tree and are in no commit. Run: `bin/Release/daslang.exe modules/dasLLAMA/harness/model_bench_run.das -- --gpu vulkan` (the runner starts the `-jit` server and `harness/model_bench.das`, whose clock times a request), `DAS_TUNE_POLICY` and `DASLLAMA_COOPMAT` unset (the device's own arm, KHR), no override but the ones named.
+- **MEASURED (2026-11-29, `direction-grade`) - the region-major routed down GEMV and the sixteen-row command, Qwen3.8-Flash-Next Coder IQ1_M on
+  rizen's Radeon 8060S (Ryzen AI Max+ 395, Windows, Vulkan), `model_bench --only width` at a 100-token prompt, one wave a
+  width, and the decode profile's stage sums over the layers.** The down stacks are IQ4_NL, the biggest of a token's reads
+  (about 430 MB a row). Interleaved a row of each region at a time, the down GEMV reads 2.46 ms a step at one row, 4.62 at
+  two, 9.32 at four, 20.9 at eight and 48.8 at sixteen; a region's rows together (`GemvArgs.rmajor`) 2.54, 4.83, 9.32, 18.7
+  and 37.1 - slower under 40 regions, level at 40, faster past them, so the rule starts at 48 regions (`RD_RMAJOR_REGIONS`).
+  With 160 routed slots (`RDEC_ROUTED_SLOTS`, 128 before: sixteen rows of ten picks ran as a twelve-row command and a four-row
+  one) the streams' summed rates move (`out-of-process`: sixteen streams 89.3 tok/s against 85.8, and with the
+  region-major walk 93.9; eight 85.4 against 84.5, four 69.1 against 69.6, two 49.5 against 50.0 - one wave each, a
+  percent is noise).
+  Refuted on the same GEMV at one row (2.46 ms): a lane's activation block held in registers over a run of 32 rows (3.25),
+  the same with four rows' weight words asked for together (3.99), sixteen lanes a row and two rows a subgroup (2.77) -
+  each built in the working tree and in no commit. The stage figures are the decode profile's sums inside the server. Run: `bin/Release/daslang.exe modules/dasLLAMA/harness/model_bench_run.das -- --gpu vulkan` (the runner starts the `-jit` server and `harness/model_bench.das`, whose clock times a request), `DAS_TUNE_POLICY` and `DASLLAMA_COOPMAT` unset (the device's own arm, KHR), no override but the ones named.
+- **MEASURED (2026-11-29, `direction-grade`) - the prompt window past 4096 rows, Qwen3.8-Flash-Next Coder IQ1_M on rizen's Radeon 8060S (Ryzen AI
+  Max+ 395, Windows, Vulkan), `lcpp_bench -p 32760`, one prompt a setting.** `DASLLAMA_GPU_PF_ROWS` unset (4096 rows):
+  1,393 tok/s, the plan's scratch 4,569 MB; 8192: 1,418 tok/s, 7,656 MB; 16384: 1,423 tok/s, 13,829 MB. The scratch is
+  about 1.5 GB and 0.75 MB a row. A window of 16,376 rows 16k into the context reads 2,750 ms a 4,096 rows against about
+  2,930 at 4096: the routed experts' GEMMs are 10 percent cheaper a row (a window reads every expert once), the deltanet
+  out GEMM 30 ms a 4,096 rows dearer. What a wide window needs, each measured without it:
+  - the dense GEMMs' token-first walk (`pf_gemm_enc`): on the weight-first walk an 8192-row window reads the deltanet
+    projections 614 ms a 4,096 rows against 439 and the whole window 3,101 against 2,930;
+  - the window before the indexer's picks kept to 4096 rows (`pf_window_cap`): a 16,384-row first window runs the dense
+    attention path, whose job grows with the square of its rows, and the prompt reads 1,322 tok/s.
+  Refuted: lifting the integrated GPU's window cap alone (`DASLLAMA_GPU_PF_KEY_GELEMS=0`) - the cap trims that first
+  window to 7,680 rows, where a layer's attention is a 52 ms job, and without it the first window is the slow one above.
+  The driver's pick stays 4096 rows (Boris, 2026-11-29): a wider window is the knob's. Run: `bin/Release/daslang.exe -jit
+  modules/dasLLAMA/benchmarks/lcpp_bench.das -- -p 32760` under `DASLLAMA_GPU=1`, its own clock, a setting a process;
+  `DAS_TUNE_POLICY` and `DASLLAMA_COOPMAT` unset (the device's own arm, KHR), no override but the ones named.
 - **MEASURED (2026-11-26) - the low-bit 1B mints' distance bar, `LOWBIT_F32_DIST_REL` 1.0
   (`tests/test_gpu_resident_llama.das`, `lowbit_within` through `f32_chain_witness`), on the reference box (Threadripper
   3990X, RTX 5060 Ti 16 GB, Windows).** On the Llama-3.2-1B TQ2_0, TQ1_0, IQ1_S and IQ1_M mints the CPU q8 chain itself
@@ -3560,7 +3666,7 @@ half-width dot); the whole bf16 tower set shares that gap.
   - Qwen3.6-35B-A3B-MTP-IQ4_XS-pure (19 GB; the context unasked, so the plan puts the first 34 of 41 routed layers'
     experts on the host with a 32-34 slot pool, the rest and the routed NextN head on the device; the verify's rows run
     the split command's segments with the host summing each row's picks between them,
-    `ARCHITECTURE_GPU_VULKAN_HC.md#hc-verify-rows`), tg-real64 off 61.2-62.8 tok/s:
+    `ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-verify-rows`), tg-real64 off 61.2-62.8 tok/s:
 
     | depth | on tok/s | on / off | drafts accepted | per position |
     | ---: | ---: | ---: | ---: | :--- |
@@ -5539,7 +5645,7 @@ half-width dot); the whole bf16 tower set shares that gap.
   stamps read level (+2% at 512) and is not carried.
 
 - **MEASURED (2026-10-01) - the NextN head on the hyper-connection chain
-  (`ARCHITECTURE_GPU_VULKAN_HC.md#hc-draft-head`, `#hc-verify-rows`): the round loses on this form while
+  (`ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-draft-head`, `#hc-verify-rows`): the round loses on this form while
   the pool's hits sit near 40% on real text, and the real-text token is 45 ms against the synthetic
   row's 34 - the hits, not the head, are the lever, and the routed pick trace with its offline pool
   sim (`DASLLAMA_MOE_TRACE`, `harness/hot_pool_sim.das`) says where it goes.** zen2 (Ryzen 16 threads,
@@ -5657,7 +5763,7 @@ half-width dot); the whole bf16 tower set shares that gap.
   (Qwen3.8-Flash-Next UD-IQ4_XS, 94 GB, 512 experts top-10): every plane but the routed expert stacks
   resident, the token command and the prompt's windows recorded as 49 segments cut after each layer's
   router, the host summing the routed experts between them
-  (`ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command`, `#hc-window-chain`).** zen2 (Ryzen 16 threads, RTX
+  (`ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command`, `ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#hc-window-chain`).** zen2 (Ryzen 16 threads, RTX
   5060 Ti 16 GB on a PCIe 4.0 x8 link, 4 GB held by the desktop), `bin/Release/daslang.exe -jit
   benchmarks/lcpp_bench.das -- --ngl 0 -p 512 -n 128 -t 16 -r 3 --for-debug-purposes` under
   `DASLLAMA_GPU=1 DASLLAMA_IQ3S_SERVE=lut DASLLAMA_IMAGE=0 DASLLAMA_ALLOW_UNTUNED=1`: tg128 19.66
@@ -11096,6 +11202,19 @@ above, measured at commit 74a7060033 with tuned kernels.
   a slot - 8,576 at n 4096, 2,144 at n 1024.
 - **Pocket's rope tables** (`rope_cos`, `rope_sin` of a `PocketScratch`, and the `g_rope_cos` / `g_rope_sin` pair):
   `t x (dh / 2) x 4` bytes each - 2,048 bytes at one row of a 1024-wide head, 524,288 at 256 rows.
+
+### What the QSA indexer holds (the sizes are arithmetic, no run)
+
+- **A session's indexer keys on the host** (`Session.qsa_raw`, `qsa_pool`; `qsa_session_alloc`): `slots x seq_len x hs x 4`
+  bytes of raw keys and `slots x (seq_len / ratio + 1) x hs x 4` of pooled ones, a slot an indexer layer - 201,326,592
+  bytes of raw keys for Flash-Next's 12 indexer layers of 128-wide keys at 32,768 positions, the pooled keys a
+  ratio-th of that.
+- **The same keys on the Vulkan home** (`qsa_raw_dev`, `qsa_pool_dev`; `vk_rdec_set_qsa`): half floats, a plane pair a
+  region - `regions x slots x seq x hs x 2` bytes raw and `regions x slots x (seq / ratio + 1) x hs x 2` pooled with
+  `QSA_POOL_SLACK` rows after them: 100,663,296 bytes of raw keys a region at the same shape.
+- **The indexer's projection rows** (`Model.qsa16blob`, uploaded as stored): `slots x (1 + n_head) x hs x dim x 2` bytes.
+- **The raw keys in a page pool** (`KVPool.qsa_plane`, the pool's last blob): `slots x hs x 2` bytes a pooled position -
+  3,072 bytes for Flash-Next's 12 slots of 128-wide keys.
 
 ### What the block drafter's tiled attention holds (the sizes are arithmetic, no run)
 

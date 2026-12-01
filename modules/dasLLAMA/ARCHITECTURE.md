@@ -197,9 +197,9 @@ Each companion's sections are anchored by topic; a citation spells `<doc>.md#<an
   its same-slab form the speculative verify steps one stream's rows through, and the residual
   step's two forms it holds bit for bit.
 - `ARCHITECTURE_GPU_VULKAN_HC.md` - the whole-model driver's hyper-connection chain (qwen4exp):
-  the wide residual's mixer seams on the device, the n-gram side input, the split token
-  command whose routed experts run on the host between its segments, the streamed prompt window
-  the host and the device meet in, and the NextN head and its verify rows on the chain.
+  the wide residual's mixer seams on the device, the n-gram side input, and the split token
+  command whose routed experts run on the host between its segments; `ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md` - the prompt window's chain and the streamed prompt window
+  the host and the device meet in; `ARCHITECTURE_GPU_VULKAN_HC_MTP.md` - the NextN head and its verify rows on the chain; `ARCHITECTURE_GPU_VULKAN_HC_QSA.md` - the QSA indexer on the chain.
 - `ARCHITECTURE_GPU_VULKAN_POOL.md` - the whole-model driver's hot expert pool: the slots a routed
   layer's hottest experts hold beside the mirror, the decode step's DMA fill of its misses, a
   prompt window's pool prefix, and the decode meet's window over the pool.

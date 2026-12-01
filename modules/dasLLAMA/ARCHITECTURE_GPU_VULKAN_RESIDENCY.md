@@ -21,7 +21,7 @@ arm leaves unfilled (zero when the user pins VRAM). The scratch scales with the 
 `pf_window_rows()`: the window's panels a row, a hyper-connection model's four-stream panels the widest), and the window
 is the plan's to pick where no knob or pin names one: the wide window first (`PF_ROWS_WIDE`, 4096 rows, one expert sweep
 for a 3k prompt), the narrow one (`PF_ROWS_DEFAULT`, 2048) where the plan does not fit with the wide
-(`resident_window_pick`; `ARCHITECTURE_GPU_VULKAN_HC.md#hc-stream-window` carries the rates). The weight planes are ONE list in placement order
+(`resident_window_pick`; `ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#hc-stream-window` carries the rates). The weight planes are ONE list in placement order
 (`resident_planes`: per plane a row length, row count, format, offset and the role the upload registers it as):
 the plan sums its bytes and the upload reserves it and places it in order (`place_plane` panics on a role out of turn), so the two cannot drift; the router rows,
 the F32-on-disk beta / alpha rows (f32 on the device; a quantized file's beta and alpha are planes of the list in their tags'

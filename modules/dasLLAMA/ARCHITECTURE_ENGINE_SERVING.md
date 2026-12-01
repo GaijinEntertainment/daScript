@@ -193,7 +193,8 @@ crosses the bus per token; the pool holds the parked and the evicted state. A hy
 like any other's: its n-gram conv ring rides the region's checkpoint rows and the snapshots peeked off them
 (`ARCHITECTURE_GPU_VULKAN_RESIDENCY.md`, the device-home checkpoints), and the pre-step's id window, which no device row holds,
 is seeded from the tokens the scheduler keeps (`ple_window_seed`) at adoption (`parked_adopt`) and when a snapshot is filed
-(`pool_keep`).
+(`pool_keep`). An indexer model's pool holds the raw indexer keys as one more plane a page (`KVPool.qsa_plane`): an opening's
+export writes them beside its K/V rows and its import brings them up (`ARCHITECTURE_GPU_VULKAN_HC_QSA.md#hc-qsa`).
 
 - **Down.** A copy is made when the card is about to lose the state, not before: nothing crosses the bus before a stream's
   first token, and a conversation that goes on in its own region copies nothing. Each checkpoint stop the region keeps

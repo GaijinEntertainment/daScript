@@ -6,7 +6,7 @@ command that steps it, the prompt warm the window chain gives its slab, the roll
 rejected device verify takes from the copies the verify command made, the verify window a
 declined verify seat's CPU verify fails in, and the speculative knob's per-step gate on the
 carry - the gemma-4 assistant drafter the driver runs beside a head-less trunk, and the seams a block drafter rides the driver through (`#resident-block-caps`). A head that rides the hyper-connection chain - its routed experts on the host beside the
-trunk's - is `ARCHITECTURE_GPU_VULKAN_HC.md#hc-draft-head`, its verify `#hc-verify-rows`. The model's residency
+trunk's - is `ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-draft-head`, its verify `#hc-verify-rows`. The model's residency
 the head rides is in `ARCHITECTURE_GPU_VULKAN_RESIDENCY.md`, the logits landing in
 `ARCHITECTURE_GPU_VULKAN_LANDING.md`; the same-slab verify that re-warms the head's rows a
 round at a time is in `ARCHITECTURE_GPU_VULKAN_NROW.md#nrow-verify-command`; the Metal seats of
@@ -23,7 +23,7 @@ eight planes - eh_proj [2dim -> dim] in its own format, the q/k/v/o quad, the FF
 head's dense triple is its shared expert's, `shexp_plane`) - a routed head's expert stacks where its
 experts ride the device (index `n_layers` of the loader's tags, the router slot past the trunk's
 routed layers, `resident_head_routed`; on the hyper-connection chain they sum on the host,
-`ARCHITECTURE_GPU_VULKAN_HC.md#hc-draft-head`, and a plain chain whose plan moved every routed layer
+`ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-draft-head`, and a plain chain whose plan moved every routed layer
 to the host fails its load naming the head, `resident_place_head`), the chain's planes for a head on it,
 and one more K/V slot a region past the trunk's; a headless model plans what it always did. The
 norms plane takes the head's q/k rows at index `n_layers` of the q/k block and five rows past it -

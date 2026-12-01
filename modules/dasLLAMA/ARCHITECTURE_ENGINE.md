@@ -96,6 +96,8 @@ the module declares every such buffer `@exact_size` and sizes it through a reser
 - **`dasllama_attn_prefill.das`** - prefill attention, threaded over heads. `prefill_attention`
   is the only entry; the classic/flash head kernels and their KV-codec ladders are its
   implementation.
+- **`dasllama_qsa.das`** - the QSA indexer on the host (`#qsa`): `qsa_decode` a decode token's key
+  and picks, `qsa_window_keys` / `qsa_window_attend` a window's.
 - **`dasllama_batch.das`** - the batched decode step: one pass of the weights over B sessions,
   GEMVs widened to B-row GEMMs, attention still per-(row, head) against each session's own cache.
   A step is served one of three ways, and `batch_step_census` counts each since load: the armed
@@ -217,9 +219,31 @@ plane; the hash spreads a token's rows over the whole 26 GB table, so a mapped i
 table ahead at its map whatever `prefetch_image` says - unread, every token's rows hard-fault off
 the disk, 1.5 ms a token on the M5 Max against 5 us resident) and adds a gated value plus a dilated causal conv into the wide residual before layer
 `ple_layer`'s attention mixer; its window and conv ring are session state that resets at position 0
-with the deltanet's. The deltanet out-gate is `sigmoid(z)` (`Config.dn_z_sigmoid`). The QSA
-indexer's projections load (`Model.idx_*_offs`) and attention runs dense - bit-identical to the
-reference below the indexer's `indexer_top_k` budget.
+with the deltanet's. The deltanet out-gate is `sigmoid(z)` (`Config.dn_z_sigmoid`). Its attention
+layers pick their keys through the QSA indexer (`#qsa`).
+
+### The QSA indexer picks an attention layer's keys {#qsa}
+
+A trunk attention layer of a model with an indexer (`layer_is_qsa`: `Config.indexer_ratio` > 0,
+the one value of `attention.compress_ratios`) attends to a selection of its keys. Positions group
+into blocks of `indexer_ratio` from position 0. Every position writes a raw indexer key
+(`indexer.k_proj` over the block input the q/k/v projections read); the position that completes a
+block pools it: the mean of the members' raw keys, RMS-normed under `indexer.k_norm`, rotated by
+the model's rope at the block's first position. The query at position p (`indexer.q_proj`, split
+into `indexer_n_head` heads, each RMS-normed under `indexer.q_norm` and rotated at p) scores each
+of the `(p + 1) / indexer_ratio` blocks it sees whole by the sum over heads of the rectified dot
+product, keeps the top `indexer_top_k / indexer_ratio` - the higher score, then the lower block -
+and attends to the kept blocks' cells and to the cells of the unfinished block at its own
+position. Under `qsa_dense_rows` positions every seen block is kept and the layer's attention is
+the dense one; from there on the picks replace the causal span, the same in a window and a decode
+step. Raw and pooled keys pass through a half float, the reference cache's width.
+
+The rows are positional, like K/V: a rollback rewrites them in order. A session holds its own
+(`Session.qsa_raw`, `qsa_pool`), sized with its host cache, and `qsa_rows` marks how far it wrote
+them; a query past that mark panics by name, since a flat context taken over on the host carries no indexer rows. A page
+pool holds the raw keys as a plane of its own (`KVPool.qsa_plane`), so its pages and a context file carry them; the CPU
+chain reads a flat session's rows alone. The draft head's layer stays dense. A GPU home serves the indexer through its
+own seat or attends to every key (`ARCHITECTURE_GPU_ASYMMETRIES.md#gpu-asymmetries`).
 
 ### An in-process lever over a knob is one declaration {#levers}
 

@@ -53,6 +53,9 @@ Cross-GPU parity of one source is secondary. Current entries:
   `coopmatB_s8_32x16`), and its accumulator's lane elements are the intrinsics tier's `mma_acc_get`. Metal has no
   KHR tile. A body that uses them is a Vulkan-only kernel (dasLLAMA's int8 window tile
   `KqMmqKhrT`); the CUDA home's int8 tile is its own `MmqT`.
+- **The KHR f16 16 x 16 tile pair is the discrete emitters'.** The marker structs `coopmatA_f16_16x16` and
+  `coopmatB_f16_16x16` lower SPV_KHR_cooperative_matrix on Vulkan and an `mma.sync` fragment set on CUDA; Metal has no
+  lowering. A body that uses them is a discrete-home kernel (dasLLAMA's f16 GEMM tile and its indexer score and gather tiles).
 - **The simdgroup-matrix family is Metal-only by hardware.** The marker structs
   `simdgroup_float8x8` and `simdgroup_half8x8`, their `simdgroup_load` / `simdgroup_store` /
   `simdgroup_multiply` / `simdgroup_multiply_accumulate` overloads with `sgmat_to_half`, and the
