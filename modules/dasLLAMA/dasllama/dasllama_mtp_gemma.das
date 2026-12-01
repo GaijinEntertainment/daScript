@@ -494,23 +494,42 @@ def gemma_drafter_bind_target(var dr : GemmaDrafter; target_n_layers : int64) {
 [arch(at="../ARCHITECTURE_GPU_MTP_ASSISTANT.md#assistant-drafter-attach")]
 def gemma_drafter_target_why(t : Model; dr : GemmaDrafter) : string {
     let c = t.config
-    if (has_ple(c)) {
-        return "the trunk carries per-layer embeddings (an E-series model), and no drafter sidecar for one exists"
-    }
-    if (dr.tdim != c.dim) {
-        return "the trunk's hidden is {c.dim} wide, the drafter reads {dr.tdim}"
-    }
-    if (c.n_layers <= 2l) {
-        return "the trunk has {c.n_layers} layers, short of the two capture layers"
-    }
+    let miss = gemma_drafter_target_miss(t, dr)
+    return "" if (miss == TARGET_OK)
+    return "the trunk carries per-layer embeddings (an E-series model), and no drafter sidecar for one exists" if (miss == TARGET_MISS_PLE)
+    return "the trunk's hidden is {c.dim} wide, the drafter reads {dr.tdim}" if (miss == TARGET_MISS_DIM)
+    return "the trunk has {c.n_layers} layers, short of the two capture layers" if (miss == TARGET_MISS_LAYERS)
+    let l = miss - TARGET_MISS_CAPTURE
+    let kvl = gemma_drafter_capture_layer(c, dr, l)
+    return "drafter layer {l} reads trunk layer {kvl}, which is {layer_n_kv_heads(c, kvl)}x{layer_head_size(c, kvl)} sliding {layer_is_sliding(c, kvl)} - the drafter wants {dr.kvh[l]}x{dr.hs[l]} sliding {dr.sliding[l]}"
+}
+
+let private TARGET_OK = 0l
+let private TARGET_MISS_PLE = 1l
+let private TARGET_MISS_DIM = 2l
+let private TARGET_MISS_LAYERS = 3l
+let private TARGET_MISS_CAPTURE = 4l   //! plus the drafter layer whose capture layer misses
+
+//! the trunk layer drafter layer `l` captures
+def private gemma_drafter_capture_layer(c : Config; dr : GemmaDrafter; l : int64) : int64 => dr.kv.bound ? dr.kv.layer[l] : c.n_layers + dr.kv.layer[l]
+
+//! the clause of the target check `t` misses for `dr`, `TARGET_OK` where it misses none
+def private gemma_drafter_target_miss(t : Model; dr : GemmaDrafter) : int64 {
+    let c = t.config
+    return TARGET_MISS_PLE if (has_ple(c))
+    return TARGET_MISS_DIM if (dr.tdim != c.dim)
+    return TARGET_MISS_LAYERS if (c.n_layers <= 2l)
     for (l in range64(dr.n_layers)) {
-        let kvl = dr.kv.bound ? dr.kv.layer[l] : c.n_layers + dr.kv.layer[l]
+        let kvl = gemma_drafter_capture_layer(c, dr, l)
         if (layer_is_sliding(c, kvl) != dr.sliding[l] || layer_head_size(c, kvl) != dr.hs[l] || layer_n_kv_heads(c, kvl) != dr.kvh[l]) {
-            return "drafter layer {l} reads trunk layer {kvl}, which is {layer_n_kv_heads(c, kvl)}x{layer_head_size(c, kvl)} sliding {layer_is_sliding(c, kvl)} - the drafter wants {dr.kvh[l]}x{dr.hs[l]} sliding {dr.sliding[l]}"
+            return TARGET_MISS_CAPTURE + l
         }
     }
-    return ""
+    return TARGET_OK
 }
+
+//! `t` is a trunk of `dr`'s target geometry: the attach's check as a word, for a caller that wants no text
+def gemma_drafter_targets(t : Model; dr : GemmaDrafter) : bool => gemma_drafter_target_miss(t, dr) == TARGET_OK
 
 var private g_gemma_mints = 0l
 

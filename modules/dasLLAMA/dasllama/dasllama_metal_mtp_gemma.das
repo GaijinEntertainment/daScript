@@ -621,8 +621,9 @@ def private gemma_mtp_spec_rounds(t : Model; var sessions : array<Session?>; tok
     return ng
 }
 
-[unused_argument(t), hot_path]   //! one drafter a process: the attach checked it against its target; the batch tick asks every step
-def private gemma_drafter_attached_to(t : Model) : bool => g_gemma_attached
+[hot_path]   //! one drafter a process: the attach checked it against its target; the batch tick asks every step
+//! the drafter attached serves `t`: one drafter a process, and a trunk of its target's geometry is its target
+def private gemma_drafter_attached_to(t : Model) : bool => g_gemma_attached && gemma_drafter_targets(t, g_gemma_drafter)
 
 def private gemma_drafter_seam_stats() : MtpAssistantStats => g_gemma_stats
 
