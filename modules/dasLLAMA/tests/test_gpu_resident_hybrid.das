@@ -454,7 +454,7 @@ def private hybrid_q8_forms(var r : HybridQ8Rows) : array<ModelForm> {
         device_form(regions = 2l, ctx = REGIONS_RIG_CTX, pf_window_rows = PF_WINDOW_ROWS),
         device_form(regions = 2l, host = true, ctx = REGIONS_RIG_CTX, pf_window_rows = PF_WINDOW_ROWS),
         device_form(regions = 2l, ctx = REGIONS_RIG_CTX, pf_window_rows = SEG_WINDOW),
-        device_form(host = true, drops_device = true)]
+        device_form(regions = 2l, host = true, drops_device = true)]
     codec_forms(forms, r.feed.carrier, [KVDtype.q8_0, KVDtype.tq4], device_form()) $(kv) => "the {kv} mirror under the gated attention"
     if (vk_census_asked()) {
         forms |> push(vk_census_form())

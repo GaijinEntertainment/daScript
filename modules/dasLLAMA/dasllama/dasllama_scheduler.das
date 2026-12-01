@@ -252,6 +252,19 @@ struct Scheduler {
     mtp_stop_rows : int64                   //! streams a round finished on an accepted draft among their stop ids (the stop's row stands in the session)
 }
 
+//! why `streams` streams cannot each hold one of the `regions` device regions the armed driver keeps, "" where they can;
+//! `remedy` ends the sentence - the one text dasllama-server's slot refusal and `create_scheduler` give
+def streams_regions_why(streams, regions : int64; remedy : string) : string
+    => regions >= streams ? "" : "its {streams} streams cannot each hold a device region ({regions} regions): {remedy}"
+
+//! why a scheduler of `streams` streams over `model` is not served, "" where it is: a model with no weight plane on the host
+//! serves a stream from a device region alone, so past one stream each needs a region of its own
+def scheduler_regions_why(model : Model; streams : int64) : string {
+    return "" if (streams <= 1l || !model.planes_trimmed)
+    return streams_regions_why(streams, gpu_device_sessions(),
+        "load it with a region a stream (set_gpu_resident_regions before the load) and admit device-home sessions (set_device_kv), or ask fewer streams")
+}
+
 //! Create a scheduler over `model`: `max_streams` concurrent sessions, `max_queue` waiting
 //! requests, `chunk_tokens` the prefill quantum while a stream decodes and `idle_chunk_tokens` its
 //! floor while none does (0 = `chunk_tokens` always); a `chunk_tokens` under 1 or a negative
@@ -260,12 +273,22 @@ struct Scheduler {
 //! cache reuses completed streams' pages across requests (`prefix_groups` caps its retention;
 //! 0 = unbounded; a recurrent model keeps `prefix_states` checkpoints instead, 0 = none, within
 //! `prefix_state_bytes`, 0 = the count alone); 0 keeps today's flat preallocated sessions. Free with
-//! `unsafe(delete sch)` — live sessions, the pool, and the workspace go with it.
+//! `unsafe(delete sch)` — live sessions, the pool, and the workspace go with it. On a model that holds no weight plane on
+//! the host, more streams than the armed driver's device regions is refused here by name (`scheduler_regions_why`): such a
+//! stream has no region and no CPU rail to fall to. `regions_checked` false leaves that to a caller that refuses the shape
+//! itself (dasllama-server's slot refusal)
 def create_scheduler(model : Model; max_streams : int64 = 4l; max_queue : int64 = 32l;
                      chunk_tokens : int64 = 0l; page_rows : int64 = 0l;
                      prefix_groups : int64 = 0l; kv_dtype : KVDtype = KVDtype.automatic;
                      mtp : bool = false; idle_chunk_tokens : int64 = -1l;
-                     prefix_states : int64 = DEFAULT_PREFIX_STATES; prefix_state_bytes : int64 = 0l) : Scheduler {
+                     prefix_states : int64 = DEFAULT_PREFIX_STATES; prefix_state_bytes : int64 = 0l;
+                     regions_checked : bool = true) : Scheduler {
+    if (regions_checked) {
+        let why = scheduler_regions_why(model, max(1l, max_streams))
+        if (!empty(why)) {
+            panic("dasllama_scheduler: a {model.arch} model that holds no weight plane on the host - {why}")
+        }
+    }
     let dflt = chunk_defaults(model)
     var sch <- Scheduler(ws <- create_batch_workspace(model), max_streams = max(1l, max_streams),
                          max_queue = max(1l, max_queue), chunk_tokens = chunk_tokens > 0l ? chunk_tokens : dflt.chunk,
