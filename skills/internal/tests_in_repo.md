@@ -86,8 +86,8 @@ Two hard-won rules for tests that drive a deep JIT engine chain (`forward`/`forw
 test lambda gets auto-inlined and reaped - and a structural test that inspects its
 post-patch body (`compiling_module() |> for_each_function`) finds nothing. Mark such probe
 anchors `[never_inline]` (or keep them over the `auto_inline_cost` budget). Calls placed
-directly in the `[test]` function body are safe - an annotated caller disables the
-heuristic tier - but lambda arms (`t |> run(...) @(...)`) are not.
+directly in the `[test]` function body are safe - `[test]` disables the heuristic tier in
+the function that carries it - but lambda arms (`t |> run(...) @(...)`) are not.
 
 Two more ways a structural anchor vanishes or hides, neither stopped by `[never_inline]`:
 
@@ -102,10 +102,10 @@ Two more ways a structural anchor vanishes or hides, neither stopped by `[never_
   call site spells the mangled name too.
 
 **A probe of the loop unroll or the local forward sits on an anchor whose only annotation is
-`[export]`.** `[export]` keeps the anchor in the module in place of `[never_inline]`; any other
-annotation but `[unused_argument]`, `[jit]` and `[hint]` - `[never_inline]` and `[test]` among
-them - turns both rewrites off in that function
-(`src/ast/ARCHITECTURE_EFFECTS.md#macro-owned-shape`). The unroll copies the body once per pass of
+`[export]`.** `[export]` keeps the anchor in the module in place of `[never_inline]`. An
+annotation that can change a call or have a macro read the body - `[never_inline]`, `[test]`
+and `[sideeffects]` among them - turns both rewrites off in that function; the ones that do
+neither are listed in `src/ast/ARCHITECTURE_EFFECTS.md#macro-owned-shape`. The unroll copies the body once per pass of
 a `for` over a constant range, an array literal of constants or a fixed array, when passes times
 body statements is at most `loop_unroll_cost` (8 by default). The forward takes a `let` whose
 initializer has no side effect and whose one read sits in the next statement, puts the initializer

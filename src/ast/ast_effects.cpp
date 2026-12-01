@@ -29,11 +29,17 @@ namespace das {
         return expr && expr->noSideEffects && !expr->mayRaise;
     }
 
+    // src/ast/ARCHITECTURE_EFFECTS.md#macro-owned-shape
+    static bool leavesShapeAlone ( const string & name ) {
+        return name=="export" || name=="unused_argument" || name=="tag_function" || name=="nodiscard"
+            || name=="deprecated" || name=="no_lint" || name=="arch" || name=="marker";
+    }
+
     static const Annotation * annotationOutside ( const Function * fn, bool alsoHotMarks ) {
         for ( auto & ann : fn->annotations ) {
             if ( !ann->annotation ) continue;
             auto & name = ann->annotation->name;
-            if ( name=="export" || name=="unused_argument" ) continue;
+            if ( leavesShapeAlone(name) ) continue;
             if ( alsoHotMarks && (name=="jit" || name=="hint") ) continue;
             return &*ann->annotation;
         }

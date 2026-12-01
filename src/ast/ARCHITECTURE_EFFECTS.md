@@ -133,12 +133,20 @@ the forward off and leaves the sink on; `options disable_sink` turns the whole p
 
 ## A function whose shape a macro owns {#macro-owned-shape}
 
-`hasMacroOwnedShape` is true of a function that carries an annotation other than `export`,
-`unused_argument`, `jit` and `hint`, and of a generated function that is neither a lambda nor a
-local function. `jit` and `hint` are left out because they mark the hot functions for a back
+`hasMacroOwnedShape` is true of a function that carries an annotation outside two lists, and of
+a generated function that is neither a lambda nor a local function. The first list
+(`leavesShapeAlone`) is the annotations that neither act at a call nor have a macro read the
+body: `export`, `unused_argument`, `tag_function`, `nodiscard`, `deprecated`, `no_lint`, `arch`
+and `marker`. `tag_function` only checks its own arguments, and the macro a tag binds lands on
+the function as an annotation of its own; `nodiscard` and `deprecated` are reported by inference
+and lint, which run before any rewrite (`ARCHITECTURE.md#lint-before-rewrites`); `no_lint`,
+`arch` and `marker` are read by lint, by tools and by the coverage macro, which instruments
+during inference. `sideeffects` is not on the list: it says a call must stay, and a spliced
+body is ordinary code the optimizer may remove. The second list is `jit` and `hint`. They are
+left out because they mark the hot functions for a back
 end and no macro reads the body they sit on: a gate that took them would keep the rewrites out
 of exactly the code they are for. The heuristic splice tier of the inliner has its own list
-(`macroAnnotation`), without those two: a splice brings reference locals into the caller, and
+(`macroAnnotation`), the first list alone, for the callee and for the caller: a splice brings reference locals into the caller, and
 a shader backend that lowers a `[hint]` helper it reaches through a call does not accept them.
 A macro may read any other annotated body after the optimizer ran: a shader backend lowers an entry point,
 `[flatten]` matches the `let`s of the twin it generated. Forwarding a local and unrolling a loop

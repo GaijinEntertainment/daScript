@@ -267,7 +267,9 @@ Lint Control
 
 ``[sideeffects]``
     Declares that the function has side effects, even if the compiler cannot detect any.
-    Prevents the optimizer from removing calls to this function.
+    Prevents the optimizer from removing calls to this function. Best-effort inlining
+    leaves such a function a call: a spliced body is ordinary code, and the optimizer
+    removes ordinary code that has no visible effect.
 
 ^^^^^^^^^^^^^^^^^^^^^^
 Generics and Contracts
@@ -384,6 +386,14 @@ Optimization and AOT
     ``options auto_inline_functions = false`` (or the host-side
     ``CodeOfPolicies::auto_inline_functions``) turns just that tier off, and
     ``options disable_auto_inline`` turns all best-effort splicing off.
+
+    A function that carries an annotation stays a call, and nothing splices into it,
+    because an annotation may change what a call means or read the body. Eight
+    annotations do neither and are ignored here: ``[export]``, ``[unused_argument]``,
+    ``[nodiscard]``, ``[deprecated]``, ``[no_lint]``, ``[arch]``, ``[marker]`` and
+    ``[tag_function]``. ``options log_optimization`` prints a line for each call the
+    heuristic passed on, and one line for each function it found over the budget:
+    ``AUTO-INLINE OVER BUDGET name at file:line:column: 47 nodes, budget 32 (auto_inline_cost)``.
 
 ``[never_inline]``
     Keeps the function out of best-effort (automatic) inlining - block-literal call-site

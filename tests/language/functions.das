@@ -577,11 +577,16 @@ def test_nodiscard_in_interpolation(t : T?) {
     t |> equal(s, "value is 42")
 }
 
-[test(description = "a [nodiscard] result bound to a let or used as an operand compiles and carries its value")]
+[test(description = "a [nodiscard] result bound to a let, used as an operand or as the right side of a compound assignment compiles and carries its value")]
 def test_nodiscard_consumed_forms(t : T?) {
     let x = answer()
     t |> equal(x, 42)
     t |> equal(answer() + 0, 42)
+    var total = 1
+    total += answer()
+    total -= answer()
+    total *= answer()
+    t |> equal(total, 42)
 }
 
 [test(description = "a piped block that reaches its parameter only across a default waits for an overload whose block type names a later typedef, and does not land on the overload that takes any block")]
