@@ -117,9 +117,8 @@ def private run_rope_sidebyside(b) {   // nolint:STYLE038 — flat lab driver: b
     var biasbuf = metal_new_buffer(dev, uint64(qkvd * 4l))
     var kabuf = upload_kargs(dev, gk_rope_kv_args(qd, kv_dim, hs, npairs_q, npairs, false, false, hs, 0l, 0l, nb, qkvd, qkvd, half_hs, 0l))
     //! the shared template's slots: the fused rows as the q, k and v views, the mirror K and V arenas, the bias, the cos and sin rows, the row table, the kargs
-    var bufs_ours <- [qkbuf, qkbuf, qkbuf, karena, varena, biasbuf, tcosbuf, tsinbuf, rtbuf, kabuf]
     var psos_ours <- [pso_ours]
-    var bufss_ours <- [bufs_ours]
+    var bufss_ours <- [[qkbuf, qkbuf, qkbuf, karena, varena, biasbuf, tcosbuf, tsinbuf, rtbuf, kabuf]]
     var groups_ours <- [uint3(uint((npairs + 63l) / 64l), uint(nb), 1u)]
     var threads_ours <- [64u]
     // correctness: ours vs the adjacent-pair CPU twin (q in place + mirror rows)
@@ -169,11 +168,9 @@ def private run_rope_sidebyside(b) {   // nolint:STYLE038 — flat lab driver: b
         }
     }
     to_log(LOG_INFO, "rope_store B2: ours(1 dispatch) {best_ours * 1000.0lf} us\n")
-    bufs_ours |> clear()
     psos_ours |> clear()
     bufss_ours |> clear()
     unsafe {
-        delete bufs_ours
         delete psos_ours
         delete bufss_ours
     }
