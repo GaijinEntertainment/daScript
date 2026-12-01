@@ -92,8 +92,8 @@ let private G4MOE_REPEAT_IDS = 400l
 
 // gemma-4-26B-A4B MXFP4_MOE (the Q4_K_M file requantized, `../performance/model_specs.das`: the fused gate_up and the down
 // expert stacks MXFP4 on disk, every other plane the source's): arm `mx26`. The expert stacks load as the native-MXFP4
-// planes under gemma-4's GeGLU and per-expert down scale. The format census runs on the cut of the M5's mint, off the Q8_0
-// file (`gemma-4-26B-A4B-6L-MXFP4_MOE-local.gguf`), the perplexity cell on the pod's whole mint. Skips off the JIT, without DASLLAMA_GPU=1 on a device
+// planes under gemma-4's GeGLU and per-expert down scale. The format census runs on the cut of the Q8_0 file's
+// mint (`gemma-4-26B-A4B-6L-MXFP4_MOE-local.gguf`), the perplexity cell on the Q4_K_M file's whole mint. Skips off the JIT, without DASLLAMA_GPU=1 on a device
 // the whole-model driver serves, without the file under models_dir(), or when the residency plan does not fit the card.
 let private GEMMA4_26B_MX4_FILE = GemmaFile(file = "gemma-4-26B-A4B-it-MXFP4_MOE-q4km-local.gguf", arm = "mx26")
 let private GEMMA4_26B_MX4_CUT = GemmaFile(file = "gemma-4-26B-A4B-6L-MXFP4_MOE-local.gguf", arm = "mx26")

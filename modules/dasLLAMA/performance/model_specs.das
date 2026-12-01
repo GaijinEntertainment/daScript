@@ -526,7 +526,7 @@ let TTS_HF = "{HF}/borisbat/dasllama-tts/resolve/a62130a44d6f8fef8a5113825c5f15b
 let ASR_HF = "{HF}/borisbat/dasllama-asr/resolve/ad7f8fedbeb982abb82dfe7f0a0a29c080a962a6"   //! the ASR carriers minted here, commit-pinned
 //! the F32 vision projectors converted on a box here and published to the format repository; it carries no converter script
 let F32_PROJECTOR_RECIPE = "convert: a locally converted F32 vision projector of the model it rides beside, published as converted; the format repository carries no converter script for it"
-let FORMATS_HF = "{HF}/borisbat/dasllama-formats/resolve/a960c6fe4f9ef664943d85e4afaf5d533d6eb221"   //! the format matrix, commit-pinned
+let FORMATS_HF = "{HF}/borisbat/dasllama-formats/resolve/d77742da19d1ba1dbd9d3c6964c9c19be7ea01fa"   //! the format matrix, commit-pinned
 
 //! the provenance of a parity carrier an upstream publisher quantized under this name and later replaced with other bytes:
 //! the format repository hosts the bytes the parity fixture was minted against
@@ -891,11 +891,14 @@ def model_specs() : array<ModelSpec> {   // nolint:STYLE038 — flat model-set t
             bytes = 11416548832l, sha256 = "3b7aec683e176e1d957d007e0fb590611d82aec4db358d99b7f9714b6bc7bfc2",
             parity <- ev_gemma_count()),
         // the native-MXFP4 gemma-4 expert carriers (the fused gate_up and the down stacks MXFP4, every other plane the source's):
-        // the M5's off the Q8_0 file, the pod's off the Q4_K_M file the pod stocks
-        ModelSpec(file = "gemma-4-26B-A4B-it-MXFP4_MOE-local.gguf", bytes = 14727181312l,
+        // one off the Q8_0 file, one off the Q4_K_M file
+        ModelSpec(file = "gemma-4-26B-A4B-it-MXFP4_MOE-local.gguf",
+            url = "{FORMATS_HF}/gemma-4-26B-A4B-it/gemma-4-26B-A4B-it-MXFP4_MOE-local.gguf", bytes = 14727181312l,
             sha256 = "37b45b5b2865a290c83377542b19c9058321b188264990866372d2e10fda69a8",
             recipe = "llama-quantize --allow-requantize gemma-4-26B-A4B-it-Q8_0.gguf gemma-4-26B-A4B-it-MXFP4_MOE-local.gguf MXFP4_MOE"),
         ModelSpec(file = "gemma-4-26B-A4B-it-MXFP4_MOE-q4km-local.gguf",
+            url = "{FORMATS_HF}/gemma-4-26B-A4B-it/gemma-4-26B-A4B-it-MXFP4_MOE-q4km-local.gguf", bytes = 14727182048l,
+            sha256 = "27cbda0de5ab0c8016ccec156bd7ef0bd8b4809b28acbe228fdb6662f66886c4",
             recipe = "llama-quantize --allow-requantize gemma-4-26B-A4B-it-Q4_K_M.gguf gemma-4-26B-A4B-it-MXFP4_MOE-q4km-local.gguf MXFP4_MOE"),
         ModelSpec(file = "gemma-4-31B-it-Q4_K_M.gguf",
             url = "{HF}/lmstudio-community/gemma-4-31B-it-GGUF/resolve/67a72ce462184ca84e9531dfe657ee73b4ecc89d/gemma-4-31B-it-Q4_K_M.gguf",
