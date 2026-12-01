@@ -449,10 +449,12 @@ let private MEM_TRACK = "modules/dasLLAMA/harness/pod_mem_track.sh"
 //! and time stays: rsync keeps the time, so a file replaced on the volume at the same size is copied again. A copy
 //! is synced and its pages, and the volume file's, dropped from the page cache: the pod's memory limit
 //! counts the cache, and a cache at the limit stalls the loads on reclaim. The state folder `state` takes `done` when
-//! the list is walked and `failed` naming the file a copy failed on. Non-private: the pod-fleet tests read it
-def copy_command(state : string) : string =>
+//! the list is walked and `failed` naming the file a copy failed on - or the line, where one is no file under the volume's
+//! models folder (`pod`, `volume` the two models folders). Non-private: the pod-fleet tests read it
+def copy_command(state : string; pod : string = POD_MODELS; volume : string = VOLUME_MODELS) : string =>
     ("while IFS= read -r p; do case \"$p\" in \"#\"*|\"\") continue;; esac;"
-        + " d={POD_MODELS}/$p; s={VOLUME_MODELS}/$p;"
+        + " d={pod}/$p; s={volume}/$p;"
+        + " if [ ! -f \"$s\" ]; then echo \"the model list carries a line that is not a file: $p\" > {state}/failed; exit 1; fi;"
         + " if [ -f \"$d\" ] && [ ! -L \"$d\" ] && [ \"$(stat -c %s.%Y \"$d\")\" = \"$(stat -c %s.%Y \"$s\")\" ]; then continue; fi;"
         + " mkdir -p \"$(dirname \"$d\")\" && rm -f \"$d\" && rsync -a --whole-file \"$s\" \"$d\""
         + " && sync \"$d\" && sh {MEM_TRACK} drop \"$d\" \"$s\" && echo \"COPIED $p\""

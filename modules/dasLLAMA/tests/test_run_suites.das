@@ -1384,9 +1384,8 @@ def test_list_missing(t : T?) {
     let rc = run_runner("--suite stocked --only gemma4_e2b --batch 1 --list-missing --das /usr/bin/false", out, "DASLLAMA_MODELS_DIR={dir} ")
     t |> equal(rc, 0, "the list exits clean:\n{out}")
     t |> success(find(out, "START ") < 0 && find(out, "REPORT") < 0 && find(out, "ONLY ") < 0 && find(out, "MISSING") < 0, "the runner prints the list alone and starts no child:\n{out}")
-    //! the test's own `-module-cache` flag and a forced tune file print their notes ahead of the runner's
-    var inscope lines <- [for (ln in split(out, "\n")); ln; where !empty(ln) && !(ln |> starts_with("ser: ")) && !(ln |> starts_with("deser: "))
-        && !(ln |> starts_with("llvm_tune: "))]
+    //! the test's own `-module-cache` flag prints its record's line ahead of the runner's
+    var inscope lines <- [for (ln in split(out, "\n")); ln; where !empty(ln) && !(ln |> starts_with("ser: ")) && !(ln |> starts_with("deser: "))]
     t |> success(!empty(lines) && !has_value([for (ln in lines); find(ln, "\t") > 0], false), "every line is a path and its askers:\n{out}")
     t |> success(has_value([for (ln in lines); ln |> starts_with("gemma-4-E2B-it-Q8_0.gguf\t")], true), "the file's own model:\n{out}")
     t |> success(has_value([for (ln in lines); ln |> starts_with("drafters/")], true), "a subfolder's model by its path:\n{out}")
@@ -1755,6 +1754,12 @@ def private stocked_models_dir(name : string; files : array<string>) : string {
     return dir
 }
 
+//! `ln` names a model file: a relative path, no space, ending in an extension a model file has
+def private is_model_line(ln : string) : bool {
+    return false if (find(ln, " ") >= 0 || ln |> starts_with("/") || ln |> starts_with("["))
+    return ln |> ends_with(".gguf") || ln |> ends_with(".bin") || ln |> ends_with(".inp") || ln |> ends_with(".out")
+}
+
 //! the path lines of a `--list-models` text, its child lines left out
 def private listed_paths(text : string) : array<string> =>
     <- [for (ln in split(text, "\n")); ln; where !empty(ln) && !(ln |> starts_with("#"))]
@@ -1805,6 +1810,12 @@ def test_list_models(t : T?) {
         out = (out |> starts_with(cache_line)) ? slice(out, length(cache_line)) : out
         t |> success(find(out, "# child 0: ") == 0 && find(out, "START ") < 0 && find(out, "REPORT") < 0 && find(out, "ONLY ") < 0, "the runner prints the list alone and starts no child:\n{out}")
         t |> success(has_value(listed_paths(out), "gemma-4-E2B-it-Q8_0.gguf"), "the runner's list is the run's:\n{out}")
+        var whole : string   //! the whole stocked list, as the fleet's copier reads it: the table read and the engine's knobs in play
+        let whole_rc = run_runner("--suite stocked --batch 30 --list-models --das /usr/bin/false", whole, "DASLLAMA_MODELS_DIR={dir} DASLLAMA_ALLOW_UNTUNED=1 ")
+        t |> equal(whole_rc, 0, "the stocked list exits clean")
+        var inscope stray <- [for (ln in split(whole, "\n")); ln; where !empty(ln) && !(ln |> starts_with("# child ")) && !(ln |> starts_with("deser: "))
+            && !(ln |> starts_with("ser: ")) && !is_model_line(ln)]
+        t |> success(find(whole, ".gguf\n") > 0 && empty(stray), "every line of the stocked list is a child line or a model file: {stray}")
     } else {
         t |> skip("the end-to-end list runs the runner under a POSIX environment prefix")
     }
@@ -2119,8 +2130,9 @@ def test_run_census_reads_once(t : T?) {
 
 [test(description = "A test that walks the model table opens rows it never quotes: the census lists every row carrying a parity fixture for it - a category's row on the run that names the category - and a file quoting no name and walking no table lists none")]
 def test_spec_walk_census(t : T?) {
-    var inscope walked <- spec_walked_files()
-    t |> success(has_value(walked, "Qwen3-8B-BF16.gguf"), "a parity row's file is walked: {length(walked)} rows")
+    var inscope spec <- spec_files()
+    t |> equal(spec.why, "", "the runner reads the spec table through fetch_models.das")
+    t |> success(has_value(spec.walked, "Qwen3-8B-BF16.gguf"), "a parity row's file is walked: {length(spec.walked)} rows")
     let dir = path_join(test_temp_dir(), "dasllama_spec_walk")
     mkdir_rec(dir)
     var inscope missing <- missing_models(["{TESTS_DIR}/test_parity.das"], dir)
@@ -2151,14 +2163,14 @@ def test_rule_skips(t : T?) {
     t |> equal(join([for (m in missing_opened(RunArgs(), m5)); m.name], ","), "SmolLM2-135M-Instruct-Q8_0.gguf", "an M5-only file is never MISSING")
 }
 
-[test(description = "The census sees a hosted `.bin` file a test quotes - the speech carriers, the llama2.c checkpoint and tokenizer - and no `.bin` name a test writes or no catalog holds")]
+[test(description = "The census sees a hosted `.bin` file a test quotes - the speech carriers, the llama2.c checkpoint and tokenizer - and no `.bin` name a test writes or no catalog holds; a helper's name counts only for a run that calls the function quoting it")]
 def test_hosted_bin_census(t : T?) {
-    var inscope hosted <- hosted_bin_names()
+    var inscope spec <- spec_files()
     for (name in fixed_array("stories15M.bin", "tokenizer.bin", "ggml-tiny-q8_0.bin", "canary-qwen-2.5b-encoder-f32.bin",
             "ggml-parakeet-tdt-0.6b-v2-f32.bin", "ggml-parakeet-tdt-0.6b-v3-q8_0.bin")) {
-        t |> success(key_exists(hosted, name), "{name} is a hosted .bin")
+        t |> success(key_exists(spec.hosted_bin, name), "{name} is a hosted .bin")
     }
-    t |> success(!key_exists(hosted, "synth_ru_stem.bin") && !key_exists(hosted, "no_such_vad.bin"), "a name a test writes is none")
+    t |> success(!key_exists(spec.hosted_bin, "synth_ru_stem.bin") && !key_exists(spec.hosted_bin, "no_such_vad.bin"), "a name a test writes is none")
     let dir = path_join(test_temp_dir(), "dasllama_hosted_bin")
     mkdir_rec(dir)
     var inscope missing <- missing_models(suite_files("stocked"), dir)
@@ -2166,6 +2178,11 @@ def test_hosted_bin_census(t : T?) {
     for (name in fixed_array("stories15M.bin", "ggml-tiny-q8_0.bin", "canary-qwen-2.5b-encoder-f32.bin")) {
         t |> success(key_exists(names, name), "the stocked census misses {name} in an empty directory")
     }
+    var inscope moe <- missing_models(["{TESTS_DIR}/test_gpu_resident_qwen_moe.das"], dir)
+    t |> success(!has_value([for (m in moe); m.name], "stories15M.bin"), "a file calling no llama2.c helper misses no checkpoint the helper file quotes: {moe}")
+    var inscope batch <- missing_models(["{TESTS_DIR}/test_batch_decode.das"], dir)
+    let row = find_index_if(batch) $(m) => m.name == "stories15M.bin"
+    t |> success(row >= 0 && find(batch[row].asked, "_model_tier.das") >= 0, "a file calling `with_stories15m` misses it, named by the helper: {batch}")
 }
 
 //! the names of `missing`

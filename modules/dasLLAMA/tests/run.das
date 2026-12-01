@@ -24,7 +24,6 @@ require _child_run   // child_exe_ensure: the test child's exe, built before the
 require _model_categories   // the model categories a run names with --category
 require dastest/kill_switch   // KILL_SWITCH_EXIT_CODE: the exit of a child its test wall ended
 require ../performance/box_ident.das   // derive_box_name — hardware-keyed, engine-free
-require ../performance/model_specs.das   // model_specs: the rows a test walking the model table opens
 require ../../../utils/common/text_lines.das   // split_trimmed: the comma lists
 
 let MODULE_CACHE = ".cache/daslang/module_cache/dastest.dascache"
@@ -657,10 +656,9 @@ struct RunCensus {
     present : table<string; bool>                 //! a model path: on disk
     stamps : table<string; string>                //! a model path's `file_stamp`, off the same stat
     opens : table<string; array<string>>          //! the gates and a model path: the files a load of it opens, none where closed
-    walked : array<string>                        //! the files a test walking the model table opens (`spec_walked_files`)
-    walked_read : bool
-    hosted_bin : table<string>                    //! the `.bin` files a run can fetch (`hosted_bin_names`)
-    hosted_read : bool
+    spec : SpecFiles                              //! the spec table's files the census reads (`spec_files`)
+    spec_read : bool
+    reached : table<string>                       //! the files the run's last `reached_names` reached
     reads : int                                   //! the sources read
     stats : int                                   //! the model paths whose state was read off the disk
 }
@@ -687,61 +685,90 @@ def private census_stat(var c : RunCensus; path : string) {
     c.stamps[path] = "{int64(st.size)}:{int64(st.mtime)}"
 }
 
-//! the files a test that walks the model table opens - `model_specs()` in its text, a name it never quotes: every row
-//! carrying a parity fixture. Non-private: test_run_suites.das pins it
-def spec_walked_files() : array<string> {
-    var inscope specs <- model_specs()
-    return <- [for (s in specs); s.file; where !empty(s.parity.gen)]
+//! the spec table's files the census reads, as `fetch_models.das --spec-files` prints them: the runner reads the table
+//! through that child, so it carries no engine
+struct SpecFiles {
+    walked : array<string>   //! the files a test walking the model table opens: every row carrying a parity fixture
+    hosted_bin : table<string>   //! the `.bin` files a run can fetch
+    why : string   //! the child's failure, "" where it printed the table
 }
 
-//! the ASR catalog's table, whose quoted `.bin` names are the speech carriers' files
-let ASR_TABLE = "modules/dasLLAMA/performance/profile_common.das"
+//! the spec table's files (`SpecFiles`), read off `fetch_models.das --spec-files` (interpreted: its module record makes a
+//! warm start a second or two). Non-private: test_run_suites.das pins it
+def spec_files() : SpecFiles {
+    var out = ""
+    let rc = unsafe(popen("\"{das_exe()}\"{child_disable_flags()} modules/dasLLAMA/performance/fetch_models.das -- --spec-files 2>&1") $(f) {
+        if (f != null) {
+            out = fread(f)
+        }
+    })
+    var files : SpecFiles
+    for (line in split(out, "\n")) {
+        if (line |> starts_with("WALKED ")) {
+            files.walked |> push(slice(line, 7))
+        } elif (line |> starts_with("HOSTED_BIN ")) {
+            files.hosted_bin |> insert(slice(line, 11))
+        }
+    }
+    if (rc != 0 || empty(files.walked)) {
+        files.why = "fetch_models.das --spec-files ended {rc} with {length(files.walked)} walked row(s)"
+    }
+    return <- files
+}
 
-//! the `.bin` files a run can fetch: the spec table's rows and companions, the test fixtures, and the speech carriers the
-//! ASR catalog quotes (`ASR_TABLE`'s text) - none whose url is a `.gz` the fetch does not unpack. Non-private:
-//! test_run_suites.das pins it
-def hosted_bin_names() : table<string> {
-    var names : table<string>
-    var inscope specs <- model_specs()
-    for (s in specs) {
-        if (s.file |> ends_with(".bin")) {
-            names |> insert(s.file)
-        }
-        for (cp in s.companions) {
-            if (cp.name |> ends_with(".bin") && !(cp.url |> ends_with(".gz"))) {
-                names |> insert(cp.name)
-            }
+//! the spec table's files, read once a run
+def private census_spec(var c : RunCensus) {
+    if (!c.spec_read) {
+        c.spec_read = true
+        c.spec <- spec_files()
+        if (!empty(c.spec.why)) {
+            to_log(LOG_WARNING, "the census reads no spec table: {c.spec.why}\n")
         }
     }
-    for (f in test_fixtures()) {
-        if (f.name |> ends_with(".bin")) {
-            names |> insert(f.name)
+}
+
+//! whether the run calls what quotes `model` in the source `name` (its text `text`): a test file's names are its own, a
+//! helper's (a `_` file) count where a function quoting it is called from another file the run reaches, or the quote
+//! sits outside every function - a helper every test requires names no file for a run that never calls it
+def private helper_name_called(var c : RunCensus; name, text, model : string) : bool {
+    return true if (!(name |> starts_with("_")) || empty(c.reached))
+    let quoted = "\"{model}\""
+    var inside = 0
+    for (f in defined_fns(text)) {
+        continue if (find(f.body, quoted) < 0)
+        inside += count_of(f.body, quoted)
+        for (other in keys(c.reached)) {
+            return true if (other != name && find(census_text(c, other), f.call) >= 0)
         }
     }
-    for (n in quoted_paths(fread(ASR_TABLE), ".bin")) {
-        names |> insert(n)
+    return inside < count_of(text, quoted)
+}
+
+//! how many times `part` occurs in `text`
+def private count_of(text, part : string) : int {
+    var n = 0
+    var at = find(text, part)
+    while (at >= 0) {
+        n++
+        at = find(text, part, at + length(part))
     }
-    return <- names
+    return n
 }
 
 //! the model files the source `name` opens: the names it quotes (`model_paths`), the `.bin` files it quotes that a run can
-//! fetch (`hosted_bin_names`, read once a run), and where it walks the model table the rows it walks (`spec_walked_files`,
-//! read once a run)
+//! fetch, and where it walks the model table the rows it walks - the spec table's files (`spec_files`, read once a run)
 def census_models(var c : RunCensus; name : string) : array<string> {
     let text = census_text(c, name)
     var out <- model_paths(text)
-    if (!c.hosted_read) {
-        c.hosted_read = true
-        c.hosted_bin <- hosted_bin_names()
+    var inscope bins <- quoted_paths(text, ".bin")
+    if (!empty(bins)) {
+        census_spec(c)
+        out |> push_from([for (b in bins); b; where key_exists(c.spec.hosted_bin, b) && helper_name_called(c, name, text, b)])
     }
-    out |> push_from([for (b in quoted_paths(text, ".bin")); b; where key_exists(c.hosted_bin, b)])
     if (find(text, "model_specs()") >= 0) {
-        if (!c.walked_read) {
-            c.walked_read = true
-            c.walked <- spec_walked_files()
-        }
+        census_spec(c)
         let quoted <- {for (m in out); m}
-        out |> push_from([for (m in c.walked); m; where !key_exists(quoted, m)])
+        out |> push_from([for (m in c.spec.walked); m; where !key_exists(quoted, m)])
     }
     return <- out
 }
@@ -1654,6 +1681,7 @@ def reached_names(var c : RunCensus; files : array<string>) : table<string> {
             }
         }
     }
+    c.reached := reached
     return <- reached
 }
 

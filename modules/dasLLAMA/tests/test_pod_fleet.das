@@ -514,6 +514,7 @@ def test_fleet_copier(t : T?) {
     let copy = copy_command("/x/copy")
     t |> success(find(copy, "while IFS= read -r p; do case \"$p\" in \"#\"*|\"\") continue;; esac;") == 0 && find(copy, "done < /x/copy/models.txt;") >= 0, "the list's paths in order, its child lines skipped: {copy}")
     t |> success(find(copy, "d=/root/models/$p; s=/workspace/models/$p;") >= 0, "a copy from the volume into the pod's models directory")
+    t |> success(find(copy, "if [ ! -f \"$s\" ]; then echo \"the model list carries a line that is not a file: $p\" > /x/copy/failed; exit 1; fi;") > 0, "a line naming no volume file fails the walk by name")
     t |> success(find(copy, "if [ -f \"$d\" ] && [ ! -L \"$d\" ] && [ \"$(stat -c %s.%Y \"$d\")\" = \"$(stat -c %s.%Y \"$s\")\" ]; then continue; fi;") >= 0, "a copy of the volume file's size and time stays: a second run copies nothing, a replaced file is copied again")
     t |> success(find(copy, "rm -f \"$d\" && rsync -a --whole-file \"$s\" \"$d\"") >= 0, "the link goes before rsync writes its own file in its place")
     let dropped = "&& sync \"$d\" && sh modules/dasLLAMA/harness/pod_mem_track.sh drop \"$d\" \"$s\" && echo \"COPIED $p\""
@@ -530,6 +531,39 @@ def test_fleet_copier(t : T?) {
     t |> success(find(status, "MODEL-FREE-EXIT|COPY-FAILED|RUN-EXIT") >= 0, "the two runs' verdicts and the copy's failure")
     t |> success(find(status, "c=/workspace/logs/fleet/20261027-000000/$h/copy; if [ -f $c/failed ]; then echo \"COPY $h: failed on $(cat $c/failed)\";") >= 0
         && find(status, "elif [ -f $c/done ]; then") >= 0 && find(status, "else echo \"COPY $h: running\"; fi;") >= 0, "the copy's state a home")
+}
+
+[test(description = "The copier fails its walk on a list line that names no file under the volume's models folder - an engine line a list must never carry - naming the line, before it touches the pod's models folder")]
+def test_fleet_copier_refuses_a_stray_line(t : T?) {
+    if (get_platform_name() == "windows") {
+        t |> skip("the copier is a POSIX shell walk")
+        return
+    }
+    let root = path_join(test_temp_dir(), "dasllama_fleet_stray")
+    var why : string
+    rmdir_rec(root, why)
+    for (sub in fixed_array("state", "pod", "volume")) {
+        mkdir_rec(path_join(root, sub))
+    }
+    let stray = "[W] dasLLAMA: DASLLAMA_ALLOW_UNTUNED=1 - tune mint suppressed"
+    fwrite(path_join(root, "state/models.txt"), "# child 0: test_x.das\n{stray}\nmodel.gguf\n")
+    let cmd = copy_command(path_join(root, "state"), path_join(root, "pod"), path_join(root, "volume"))
+    let rc = unsafe(popen("sh -c '{cmd}' 2>&1") $(f) {
+        if (f != null) {
+            fread(f)
+        }
+    })
+    t |> success(rc != 0, "the walk ends red")
+    t |> equal(fread(path_join(root, "state/failed")), "the model list carries a line that is not a file: {stray}\n", "the failure names the line")
+    t |> success(!stat(path_join(root, "state/done")).is_valid, "the walk is not done")
+    var inscope landed : array<string>
+    fio::dir(path_join(root, "pod")) $(name) {
+        if (name != "." && name != "..") {
+            landed |> push(name)
+        }
+    }
+    t |> success(empty(landed), "nothing lands in the pod's models folder: {landed}")
+    rmdir_rec(root, why)
 }
 
 [test(description = "A home's run copies its own volume cache onto the pod ahead of the model list and the prewarm and back once both runs end, ahead of RUN-EXIT and outside its code, by rsync -a with no --delete, the volume's files past fourteen days pruned; the status reads the CACHE-IN and CACHE-OUT lines")]
