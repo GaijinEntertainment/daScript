@@ -294,7 +294,7 @@ def private moe_forced_feed_pinned(t : T?; n : int64; fx : MoeFixture) {
     }
     with_dasllama_jobque_() {
         let at = moe_census_at(tr, host_layers)
-        forced_feed_over(t, tr, "", n, FED_STEPS, fx.bar_rel) $ {
+        forced_feed_over(t, tr, path, "", n, FED_STEPS, fx.bar_rel) $ {
             held_on(t) $(var h) {
                 moe_census_rows(h, at, fx, n, FED_STEPS)
             }

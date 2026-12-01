@@ -31,7 +31,7 @@ def private greedy_turn(tag : string; path : string; n_tokens : int64) : array<i
     var m <- load_model_(path, QuantMode.q8)
     m.config.seq_len = min(m.config.seq_len, 256l)
     with_dasllama_jobque() {
-        var s <- make_run_state(m.config)
+        var s <- make_run_state(m.config, mirror_kv_dtype(), mirror_kv_dtype())   //! the armed mirror's codec: an armed model's session the driver serves
         var prompt <- encode(m, "Once upon a time, in a small village", true, false)
         generate(m, s, prompt, SamplingParams(), n_tokens) $(id, piece) {
             ids |> push(id)

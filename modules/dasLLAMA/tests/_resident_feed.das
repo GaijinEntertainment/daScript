@@ -1171,8 +1171,9 @@ struct FeedPair {
 
 //! `prompt` then `toks` through the resident driver armed on `tr` (`after_prefill` between the resident prefill and its
 //! first step, then the stayed-armed and served-prefill witnesses under `t`, then `after_gpu`, the caller's own witnesses
-//! while the driver still holds the model), then the model dropped off the device and the same tokens through the CPU chain
-def resident_then_cpu_feed(t : T?; tr : Model; prompt, toks : array<int64>; after_prefill : block<void>; after_gpu : block<void>) : FeedPair {
+//! while the driver still holds the model), then the model dropped off the device and the same tokens through the CPU chain of
+//! `path` loaded on the CPU home - the device model holds no weight plane on the host
+def resident_then_cpu_feed(t : T?; tr : Model; path : string; prompt, toks : array<int64>; after_prefill : block<void>; after_gpu : block<void>) : FeedPair {
     var pair : FeedPair
     var sg <- create_session(tr, mirror_kv_dtype())
     let served0 = gpu_resident_prefills_()
@@ -1182,14 +1183,20 @@ def resident_then_cpu_feed(t : T?; tr : Model; prompt, toks : array<int64>; afte
     t |> equal(gpu_resident_prefills_(), served0 + 1l, "the resident window chain served the {long_length(prompt)}-token prompt")
     cuda_served_since(t, c0, long_length(prompt) + long_length(toks), "the resident feed")
     invoke(after_gpu)
+    let kv = mirror_kv_dtype()
     delete sg
     moe_gpu_drop_model()
-    pair.cpu <- feed_alone(tr, mirror_kv_dtype(), prompt, toks)
+    with_cpu_home_() {
+        var cpu <- load_model_(path, QuantMode.q8)
+        pair.cpu <- feed_alone(cpu, kv, prompt, toks)
+        delete cpu
+    }
     return <- pair
 }
 
 //! the same with no seat between the resident prefill and its first step
-def resident_then_cpu_feed(t : T?; tr : Model; prompt, toks : array<int64>; after_gpu : block<void>) : FeedPair => <- resident_then_cpu_feed(t, tr, prompt, toks, $ {}, after_gpu)
+def resident_then_cpu_feed(t : T?; tr : Model; path : string; prompt, toks : array<int64>; after_gpu : block<void>) : FeedPair =>
+    <- resident_then_cpu_feed(t, tr, path, prompt, toks, $ {}, after_gpu)
 
 //! the stream twin's bar, of the row's largest live logit: the device's chain over its share of the routed experts against the host's
 //! f32 sums over the same share reads 0.4 to 1.0 of the rows' 7-12 max logits on both homes (Qwen1.5-MoE Q8_0 and gpt-oss on the
@@ -1261,17 +1268,17 @@ def f32_chain_witness(t : T?; what : string; gpu, cpu, f32_rows : array<array<fl
     t |> success(dist.dev_ref_ctrl > ratio * dist.cpu_ref, "{what} control: the f32 rows one step off sit past that bound ({dist.dev_ref_ctrl})")
 }
 
-//! the forced-feed form: an `n`-token `resident_prompt` and `steps` fed tokens through `resident_then_cpu_feed` (`after_gpu`
-//! the caller's witnesses), every row held by `feed_steps_within` at `bar_rel` under `tag`
-def forced_feed_over(t : T?; tr : Model; tag : string; n, steps : int64; bar_rel : float; after_gpu : block<void>) {
-    forced_feed_over(t, tr, tag, n, steps, bar_rel, 0l, after_gpu)
+//! the forced-feed form: an `n`-token `resident_prompt` and `steps` fed tokens through `resident_then_cpu_feed` over `tr`, the
+//! device load of `path` (`after_gpu` the caller's witnesses), every row held by `feed_steps_within` at `bar_rel` under `tag`
+def forced_feed_over(t : T?; tr : Model; path, tag : string; n, steps : int64; bar_rel : float; after_gpu : block<void>) {
+    forced_feed_over(t, tr, path, tag, n, steps, bar_rel, 0l, after_gpu)
 }
 
 //! the same over the prompt `resident_prompt(n, salt)`
-def forced_feed_over(t : T?; tr : Model; tag : string; n, steps : int64; bar_rel : float; salt : int64; after_gpu : block<void>) {
+def forced_feed_over(t : T?; tr : Model; path, tag : string; n, steps : int64; bar_rel : float; salt : int64; after_gpu : block<void>) {
     var prompt <- resident_prompt(n, salt)
     var toks <- resident_feed(steps)
-    var fed <- resident_then_cpu_feed(t, tr, prompt, toks, after_gpu)
+    var fed <- resident_then_cpu_feed(t, tr, path, prompt, toks, after_gpu)
     feed_steps_within(t, tr, tag, n, fed.gpu, fed.cpu, toks, bar_rel)
     delete fed
     delete prompt
