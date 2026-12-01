@@ -6,6 +6,7 @@ module dasllama_image shared public
 options _cyclomatic_complexity = 0   // image walk/GC bodies mirror the archive schema
 options _function_length = 0   // same
 
+require daslib/cmp
 require dasllama/dasllama_lint public
 require dasllama/dasllama_mint_only public
 require dasllama/dasllama_lever
@@ -863,6 +864,65 @@ def private image_write_faulted(bytes : uint64) : bool {
     return true
 }
 
+//! one stage of a lane's mint or load: its nanoseconds, bytes and calls under the stage's path name (a child's time sits inside its parent's)
+struct private LaneStage {
+    name : string
+    nsec : int64
+    bytes : int64
+    calls : int64
+}
+
+var private g_lane_stages : array<LaneStage>
+
+def private lane_stage_add(name : string; nsec, bytes : int64) {
+    var at = g_lane_stages |> find_index_if($(st) => st.name == name)
+    if (at < 0) {
+        at = length(g_lane_stages)
+        g_lane_stages |> emplace(LaneStage(name = name))
+    }
+    g_lane_stages[at].nsec += nsec
+    g_lane_stages[at].bytes += bytes
+    g_lane_stages[at].calls++
+}
+
+def private lane_stage_since(name : string; t0, bytes : int64) {
+    lane_stage_add(name, get_time_nsec(t0), bytes)
+}
+
+//! what the source's read-aheads and page releases took since `clock0`, booked as `parent`'s children; returns their nanoseconds
+def private lane_stage_book_source(parent : string; clock0 : tuple<read_ns : int64; read_bytes : int64; release_ns : int64>) : int64 {
+    let c = gguf_source_clock()
+    let read_ns = c.read_ns - clock0.read_ns
+    let release_ns = c.release_ns - clock0.release_ns
+    if (c.read_bytes != clock0.read_bytes) {
+        lane_stage_add("{parent}/a source read-ahead", read_ns, c.read_bytes - clock0.read_bytes)
+    }
+    if (release_ns > 0l) {
+        lane_stage_add("{parent}/a source page release", release_ns, 0l)
+    }
+    return read_ns + release_ns
+}
+
+def private lane_stage_since_net_of_source(parent, name : string; t0, bytes : int64; clock0 : tuple<read_ns : int64; read_bytes : int64; release_ns : int64>) {
+    let took = get_time_nsec(t0)
+    lane_stage_add("{parent}/{name}", max(took - lane_stage_book_source(parent, clock0), 0l), bytes)
+}
+
+//! the stages of the lane load in flight logged in path order against the load's `wall_ns` under `what`, then dropped
+def private lane_stage_report(what : string; wall_ns : int64) {
+    sort(g_lane_stages) <| cmp_by(_.name)
+    to_log(LOG_INFO, "dasLLAMA lane: {what} {wall_ns / 1000000l} ms by stage (a child's time is inside its parent's)\n")
+    for (st in g_lane_stages) {
+        let ms = st.nsec / 1000000l
+        let mb = st.bytes >> 20l
+        let pct = wall_ns > 0l ? 100.0lf * double(st.nsec) / double(wall_ns) : 0.0lf
+        let rate = ms > 0l ? " = {mb * 1000l / ms} MB/s" : ""
+        let size = st.bytes > 0l ? ", {mb} MB{rate}" : ""
+        to_log(LOG_INFO, "dasLLAMA lane:   {st.name}: {ms} ms ({pct:.1f}%){size}, {st.calls} call(s)\n")
+    }
+    delete g_lane_stages
+}
+
 def private w_open(path : string; total : uint64) : ImgWriter {
     let h = unsafe(dwrite_open(path, total, uint64(DWRITE_STAGING_BAND)))
     return ImgWriter(dwrite_h = h, ok = h != null)
@@ -1326,6 +1386,7 @@ def private write_section(var w : ImgWriter; var sections : array<ImgSection>; n
         to_log(LOG_ERROR, "dasLLAMA image: plane '{name}' failed writing {int64(nbytes)} bytes at offset {int64(at)} - disk full? image save aborted\n")
         return
     }
+    lane_stage_since("{PLANES_STAGE}/3 planes held in memory", ts, int64(nbytes))
     if (nbytes >= rate_from) {
         let ms = int64(get_time_usec(ts)) / 1000l
         let mb = int64(nbytes) >> 20l
@@ -1356,13 +1417,16 @@ def private build_image(var t; dst, beside : string; in_mem : bool; extra : uint
     var sections : array<ImgSection>
     let ts_meta = ref_time_ticks()
     _::serialize_image_meta(warch, t)
+    lane_stage_since("{SAVE_STAGE}/3 meta serialize", ts_meta, 0l)
     to_log(LOG_INFO, "dasLLAMA image: meta serialize {get_time_usec(ts_meta) / 1000}ms\n")
     var scalar_blob <- meta->extractData()
     unsafe {
         delete meta
     }
     let total = image_total_bytes(t, uint64(long_length(scalar_blob)) + SECTION_TABLE_SLACK) + extra
+    let ts_open = ref_time_ticks()
     var w = in_mem ? w_open_mem(total) : w_open(dst, total)
+    lane_stage_since("{SAVE_STAGE}/4 open + reserve", ts_open, int64(total))
     if (w.ok) {
         w_zeros(w, uint64(IMAGE_PAGE))   // page 0: header placeholder — stored once the walk knows it
         let ts_planes = ref_time_ticks()
@@ -1426,6 +1490,7 @@ def private build_image(var t; dst, beside : string; in_mem : bool; extra : uint
                 }
             }
         }
+        lane_stage_since(PLANES_STAGE, ts_planes, int64(w.cur))
         let planes_ms = int64(get_time_usec(ts_planes)) / 1000l
         let planes_mb = int64(w.cur) >> 20l
         to_log(LOG_INFO, "dasLLAMA image: planes write {planes_ms}ms ({planes_mb} MB at {planes_ms > 0l ? planes_mb * 1000l / planes_ms : 0l} MB/s)\n")
@@ -1436,6 +1501,8 @@ def private build_image(var t; dst, beside : string; in_mem : bool; extra : uint
             let direct_mb = int64(unsafe(dwrite_stat(w.dwrite_h, 2))) >> 20l
             let bounce_mb = int64(unsafe(dwrite_stat(w.dwrite_h, 3))) >> 20l
             to_log(LOG_INFO, "dasLLAMA image:   writer split: stage {copy_ms}ms ({bounce_mb} MB bounced), syscall {write_ms}ms ({direct_mb} MB direct), unaccounted {planes_ms - copy_ms - write_ms}ms\n")
+            lane_stage_add("{PLANES_STAGE}/x the writer's staging copies, all planes", int64(unsafe(dwrite_stat(w.dwrite_h, 0))), bounce_mb << 20l)
+            lane_stage_add("{PLANES_STAGE}/y the writer's device writes, all planes (its own thread)", int64(unsafe(dwrite_stat(w.dwrite_h, 1))), (bounce_mb + direct_mb) << 20l)
         }
         var smeta <- new MemSerializer()
         var sarch = Archive(reading = false, stream = smeta)
@@ -1462,7 +1529,10 @@ def private build_image(var t; dst, beside : string; in_mem : bool; extra : uint
         delete sections
     }
     delete scalar_blob
+    let ts_close = ref_time_ticks()
     w.ok = w_close(w)
+    lane_stage_since("{SAVE_STAGE}/6 close (the tail, the cut to size)", ts_close, 0l)
+    let ts_hdr = ref_time_ticks()
     if (w.ok) {
         var hdr : array<uint8>
         hdr |> resize(int(IMAGE_HEADER_BYTES))
@@ -1484,6 +1554,7 @@ def private build_image(var t; dst, beside : string; in_mem : bool; extra : uint
         }
         delete hdr
     }
+    lane_stage_since("{SAVE_STAGE}/7 header (the source stamp, the patch of page 0)", ts_hdr, 0l)
     w.cur = fend   // the image's true extent, for whoever maps or adopts it
     assert(!w.ok || total - fend <= IMAGE_RESERVE_SLACK, "dasLLAMA image: the reserve exceeds what the image wrote")
     return w
@@ -1564,10 +1635,15 @@ def sweep_image_tmps(stem : string; min_age_s : int64) : tuple<removed : int; fr
 
 def private save_image_to_file(var t; path : string; extra : uint64; tag : string; quant : string; layout : uint64;
                                plane : block<(name : string; var w : ImgWriter; var sections : array<ImgSection>) : bool>) : bool {
+    let ts_sweep = ref_time_ticks()
     sweep_image_tmps(path, TMP_STALE_S)
+    lane_stage_since("{SAVE_STAGE}/1 sweep of stale temp files", ts_sweep, 0l)
     let tmp_path = tmp_name_for(path)
     let w = build_image(t, tmp_path, path, false, extra, tag, quant, false, layout, plane)
-    return promote_tmp(tmp_path, path, w.ok && !image_write_faulted(w.cur), w.cur)
+    let ts_publish = ref_time_ticks()
+    let published = promote_tmp(tmp_path, path, w.ok && !image_write_faulted(w.cur), w.cur)
+    lane_stage_since("{SAVE_STAGE}/8 publish (the rename)", ts_publish, 0l)
+    return published
 }
 
 // a finished chunk to disk, header and all — one append, no patch pass (page 0 is already stored)
@@ -1670,7 +1746,9 @@ def private vk_mint_sink(p : void?; nbytes : uint64) {
     if (g_vk_mint_walk_writer.ok && g_vk_mint_walk_writer.chunk_base == null && image_write_faulted(g_vk_mint_walk_writer.cur + nbytes)) {
         g_vk_mint_walk_writer.ok = false
     }
+    let ts_sink = ref_time_ticks()
     w_append(*g_vk_mint_walk_writer, p, nbytes)
+    lane_stage_since("{VK_WALK_STAGE}/e writer (staging copy + wait on the device)", ts_sink, int64(nbytes))
     if (g_vk_mint_walk_writer.cur >> 32ul != g_vk_mint_census_gb4) {   //! a census every 4 GB of the twin written: what the mint holds while it streams
         g_vk_mint_census_gb4 = g_vk_mint_walk_writer.cur >> 32ul
         to_log(LOG_INFO, "dasLLAMA image:   mint census at {g_vk_mint_walk_writer.cur >> 20ul} MB written: das heap {int64(heap_bytes_allocated()) >> 20l} MB, host-visible buffers {moe_gpu_host_bytes() >> 20l} MB\n")
@@ -1678,6 +1756,12 @@ def private vk_mint_sink(p : void?; nbytes : uint64) {
 }
 
 var private g_vk_mint_census_gb4 = 0ul
+
+let private SAVE_STAGE = "4 save"
+let private PLANES_STAGE = "4 save/5 planes"
+let private VK_WALK_STAGE = "4 save/5 planes/1 vkblob walk"
+let private NGRAM_STREAM_STAGE = "4 save/5 planes/2 ngram_tab stream"
+let private LANE_ARM_STAGE = "6 lane arm"
 
 def private same_run(a, b : array<int>) : bool
     => length(a) == length(b) && !empty(a) && a[0] == b[0] && a[length(a) - 1] == b[length(b) - 1]
@@ -1692,8 +1776,11 @@ def private vk_mint_view_at(f : KqFmt; woff, n : int64) : bool {
     if (!same_run(run, g_vk_mint_view_run)) {
         delete g_vk_mint_job_view
         g_vk_mint_job_view = Model()
+        let ts_view = ref_time_ticks()
+        let clock0 = gguf_source_clock()
         g_vk_mint_view_rebase = stream_job_view(*g_vk_mint_meta, unsafe(temp_array(g_vk_mint_bytes, g_vk_mint_nbytes, type<uint8>)),
             *g_vk_mint_streamed_model, g_vk_mint_jobs, run, g_vk_mint_job_view)
+        lane_stage_since_net_of_source(VK_WALK_STAGE, "b transcode {f}", ts_view, 0l, clock0)
         delete g_vk_mint_view_run
         g_vk_mint_view_run <- run
     }
@@ -1707,8 +1794,11 @@ def private vk_mint_split_q8(woff, n : int64; var wq : array<uint8>; var ws : ar
     var run <- stream_job_span(*g_vk_mint_streamed_model, g_vk_mint_jobs, KqFmt.q8, woff, n)
     let direct = stream_run_q8_on_disk(*g_vk_mint_meta, g_vk_mint_jobs, run)
     if (direct) {
+        let ts_split = ref_time_ticks()
+        let clock0 = gguf_source_clock()
         stream_run_split_q8(*g_vk_mint_meta, unsafe(temp_array(g_vk_mint_bytes, g_vk_mint_nbytes, type<uint8>)), g_vk_mint_jobs, run,
             woff, n, wq, ws)
+        lane_stage_since_net_of_source(VK_WALK_STAGE, "c q8 split off the file's blocks", ts_split, n, clock0)
     }
     delete run
     return direct
@@ -1737,7 +1827,9 @@ def private vk_mint_gather_hook(fmt : int; woff, n, rows, slice_rows : int64;
     }
     //! the view is in the file's order: a q8 entry gathers at one row a group and no bias, cut into the parallel slice
     let srows = f == KqFmt.q8 ? q8_gather_slice(rows) : slice_rows
+    let ts_gather = ref_time_ticks()
     layout_gather_dispatch(g_vk_mint_job_view, f, woff - g_vk_mint_view_rebase, n, rows, srows, wq, ws)
+    lane_stage_since("{VK_WALK_STAGE}/d gather {f}", ts_gather, long_length(wq) + long_length(ws))
     return true
 }
 
@@ -1826,6 +1918,29 @@ def private vk_mint_source_set(m : GGUFMeta; bytes : array<uint8> | #; t : Model
     g_vk_mint_decline_reason = ""
 }
 
+[arch(at="../ARCHITECTURE_ENGINE_MEMORY.md#gguf-source-release")]
+def private vk_mint_tensor_order(m : GGUFMeta; t : Model; jobs : array<FillJob>) : array<int> {
+    var order : array<int>
+    var seen : array<bool>
+    seen |> reserve(length(m.tensors))
+    seen |> resize(length(m.tensors))
+    vulkan_mint_measured_asks() $(asks) {
+        for (a in asks) {
+            var run <- stream_job_span(t, jobs, kq_fmt_of_slot(a.fmt), a.woff, a.n)
+            for (i in run) {
+                let ti = gguf_find_tensor(m, jobs[i].name)
+                if (ti >= 0 && !seen[ti]) {
+                    seen[ti] = true
+                    order |> push(ti)
+                }
+            }
+            delete run
+        }
+    }
+    delete seen
+    return <- order
+}
+
 [arch(at="../ARCHITECTURE_IMAGE_VULKAN.md#image-vulkan-mint"), mint_only(root = true, description = "this mints a discrete home's lane off the gguf")]
 def private vk_mint_walk(m : GGUFMeta; bytes : array<uint8> | #; var t : Model; var w : ImgWriter;
                          var sections : array<ImgSection>; jobs : array<FillJob>) {
@@ -1833,10 +1948,18 @@ def private vk_mint_walk(m : GGUFMeta; bytes : array<uint8> | #; var t : Model; 
     let ts = ref_time_ticks()
     g_vk_mint_walk_writer = unsafe(addr(w))
     vk_mint_source_set(m, bytes, t, jobs)
+    var order <- vk_mint_tensor_order(m, t, jobs)
     vulkan_mint_begin(@@vk_mint_gather_hook, @@vk_mint_sink)
-    moe_gpu_upload_resident(t)
+    gguf_with_read_ahead(order) $ {
+        moe_gpu_upload_resident(t)
+    }
     vulkan_mint_end()
+    delete order
+    lane_stage_since(VK_WALK_STAGE, ts, int64(w.cur - at))
+    let ts_take = ref_time_ticks()
     let took = vulkan_bake_take(t)
+    lane_stage_since("{VK_WALK_STAGE} then: the plan taken", ts_take, 0l)
+    let ts_emb = ref_time_ticks()
     var declined = g_vk_mint_decline_reason
     if (!empty(declined)) {
         // the gather hook's answer stands: the walk ran to its end over a zero stand-in
@@ -1845,6 +1968,7 @@ def private vk_mint_walk(m : GGUFMeta; bytes : array<uint8> | #; var t : Model; 
     } else {
         declined = vk_mint_trim_decline(t, jobs)
     }
+    lane_stage_since("{VK_WALK_STAGE} then: the token table", ts_emb, 0l)
     vk_mint_release()
     if (!empty(declined)) {
         to_log(LOG_ERROR, "dasLLAMA image: the {moe_gpu_backend_name()} mint declined - {declined}; this save is abandoned\n")
@@ -1891,7 +2015,9 @@ struct private StreamSave {
 //! The two streaming sinks' prologue
 def private stream_save_prologue(var t : Model; jobs : array<FillJob>; tag : string) : StreamSave {
     let vk_mint = vk_mint_arm_walk(tag)
+    let ts_plan = ref_time_ticks()
     let vk_extra = vk_mint ? vk_mint_planned_bytes(t) : 0ul
+    lane_stage_since("{SAVE_STAGE}/2 plan (a measuring walk)", ts_plan, int64(vk_extra))
     let planar_extra = vk_mint && t.planes_trimmed ? 0ul : stream_extra_bytes(t, jobs)   // a trimmed lane writes no streamed family
     let trimmed = vk_mint && t.planes_trimmed
     let ngram = ngram_stream_source().bytes   //! the n-gram table left on the mapping is sized here, the field being empty
@@ -1948,10 +2074,24 @@ def private stream_plane_turn(m : GGUFMeta; bytes : array<uint8> | #; var t : Mo
     }
     if (name == "ngram_tab" && ngram_stream_source().bytes > 0l) {
         let src = ngram_stream_source()
+        let ts_ngram = ref_time_ticks()
+        let clock0 = gguf_source_clock()
         w_stream_section(w, sections, name, "n-gram table", "ngram_tab plane", "the gguf says", what, src.bytes) $ {
-            gguf_stream_tensor_raw(m, bytes, src.ti) $(p : void?; nb : uint64) { w_append(w, p, nb) }
+            gguf_stream_tensor_raw_no_read_ahead(m, bytes, src.ti) $(p : void?; nb : uint64) {
+                let ts_stream = ref_time_ticks()
+                var write_ns = 0l
+                stream_ngram_table(p, int64(nb), g_env_engine.prefetch) $(gp : void?; gnb : int64) {
+                    let ts_sink = ref_time_ticks()
+                    w_append(w, gp, uint64(gnb))
+                    write_ns += get_time_nsec(ts_sink)
+                    lane_stage_since("{NGRAM_STREAM_STAGE}/e writer (staging copy off the mapping + wait on the device)", ts_sink, gnb)
+                }
+                lane_stage_add("{NGRAM_STREAM_STAGE}/a groups read ahead and touched (the next group's read rides a job)", get_time_nsec(ts_stream) - write_ns, int64(nb))
+            }
             return true
         }
+        lane_stage_since(NGRAM_STREAM_STAGE, ts_ngram, src.bytes)
+        lane_stage_book_source(NGRAM_STREAM_STAGE, clock0)
         return true
     }
     let want = stream_plane_bytes(t, jobs, name)
@@ -2209,17 +2349,9 @@ def load_image(path : string; var t; tag : string = ""; quant : string = "q8") :
     if (parse_image(base, msize, path, t, tag, quant)) {
         vk_image_source_set(path, int64(g_parsed_vkblob.off), int64(g_parsed_vkblob.bytes), base)
         static_if (typeinfo safe_has_field < ngram_tab > (t)) {
-            if (!g_env_engine.prefetch_image && long_length(t.ngram_tab) > 0l) {   //! the n-gram rows are random pages of the table: unread, each hard-faults
-                let ts_ng = ref_time_ticks()
-                var read = false
-                unsafe {
-                    read = prefetch_map(addr<void?>(t.ngram_tab[0]), uint64(long_length(t.ngram_tab)))
-                }
-                if (read) {
-                    to_log(LOG_INFO, "dasLLAMA image: n-gram table read ahead, {long_length(t.ngram_tab) >> 20l} MB in {get_time_usec(ts_ng) / 1000} ms\n")
-                }
+            if (long_length(t.ngram_tab) > 0l) {
+                touch_ngram_table(unsafe(addr<void?>(t.ngram_tab[0])), long_length(t.ngram_tab), !g_env_engine.prefetch_image)
             }
-            touch_ngram_table(t.ngram_tab)
         }
         return true
     }
@@ -2791,17 +2923,32 @@ let private NO_LANE = "no lane maps"
 //! the lane at `img_v` mapped into `t` and armed on the discrete home: `why` "" where it serves this run, `NO_LANE` where none
 //! maps, else why the driver does not serve it (`t` emptied); `split` is this run's host-layer split for the mapped model
 def private discrete_lane_arm(img_v, vk_tag : string; var t : Model) : tuple<why : string; split : int64> {
+    let ts_arm = ref_time_ticks()
     vulkan_bake_slice_begin()
     if (!load_image(img_v, t, vk_tag)) {
         vulkan_bake_disarm()
         return (why = NO_LANE, split = 0l)
     }
+    lane_stage_since("{LANE_ARM_STAGE}/1 map + parse (the n-gram table's read-ahead inside)", ts_arm, 0l)
+    let ts_trim = ref_time_ticks()
     let why = t.planes_trimmed ? resident_trim_decline(t) : "the lane carries planar families beside its device twin"
     let split = resident_run_host_layers(t)
+    lane_stage_since("{LANE_ARM_STAGE}/2 trim check", ts_trim, 0l)
     if (empty(why)) {
+        let ts_ple = ref_time_ticks()
         ple_check_table(t, "prepared image '{img_v}'")
+        lane_stage_since("{LANE_ARM_STAGE}/3 n-gram table check (its pages touched)", ts_ple, long_length(t.ngram_tab))
+        let ts_up = ref_time_ticks()
+        let file0 = vk_slice_file_clock()
         moe_gpu_upload_lane(t, img_v)
+        lane_stage_since("{LANE_ARM_STAGE}/4 lane upload (the device twin read off the file, the driver armed)", ts_up, long_length(t.vkblob))
+        let file1 = vk_slice_file_clock()
+        if (file1.read_bytes != file0.read_bytes) {
+            lane_stage_add("{LANE_ARM_STAGE}/4 lane upload/a lane file read", file1.read_ns - file0.read_ns, file1.read_bytes - file0.read_bytes)
+        }
+        let ts_end = ref_time_ticks()
         vulkan_bake_slice_end(t)
+        lane_stage_since("{LANE_ARM_STAGE}/5 slice end", ts_end, 0l)
         return (why = "", split = split)
     }
     vulkan_bake_disarm()
@@ -2827,6 +2974,8 @@ def private load_discrete_lane(path : string; mode : QuantMode; vk_tag : string;
     let home = moe_gpu_backend_name()
     var t = Model()
     var img_v = image_path_for(path, vk_tag)
+    let ts_lane = ref_time_ticks()
+    delete g_lane_stages
     var r = discrete_lane_arm(img_v, vk_tag, t)
     if (r.why |> starts_with(TRIM_SPLIT_DECLINE)) {
         img_v = image_path_for(path, vk_tag, "q8", r.split)
@@ -2834,8 +2983,11 @@ def private load_discrete_lane(path : string; mode : QuantMode; vk_tag : string;
     }
     if (empty(r.why)) {
         to_log(LOG_INFO, "dasLLAMA: prepared {home} image mapped in {get_time_usec(ts_img) / 1000} ms - {img_v}\n")
+        lane_stage_report("load of a lane on disk", get_time_nsec(ts_lane))
         return <- t
     }
+    delete g_lane_stages
+    lane_stage_since("1 lane probe (no lane on disk)", ts_lane, 0l)
     if (r.why != NO_LANE) {
         panic("dasLLAMA: the {home} lane '{img_v}' maps, and the whole-model driver does not serve it this run ({r.why}; {trim_lane_run_knobs()} sit outside the lane's identity) - the {home} home serves its own lane or fails the load")
     }
@@ -2853,9 +3005,13 @@ def private load_discrete_lane(path : string; mode : QuantMode; vk_tag : string;
     var split_lane = ""
     var saved = false
     let ts_s = ref_time_ticks()
+    var ts_save_end = 0l   // when the save ended inside the load's block: the mapping closes after it
     vk_mint_reset()
     load_gguf_streaming(path, mode, mt, jobs) $(gm : GGUFMeta; gbytes : array<uint8>) {
+        lane_stage_since("2 gguf parse (the plan load)", ts_s, 0l)
+        let ts_trim = ref_time_ticks()
         declined = resident_trim_decline(mt)
+        lane_stage_since("3 trim check", ts_trim, 0l)
         return false if (!empty(declined))
         mt.planes_trimmed = true
         let s_img = image_path_for(path, vk_tag, "q8", resident_run_host_layers(mt))
@@ -2866,15 +3022,23 @@ def private load_discrete_lane(path : string; mode : QuantMode; vk_tag : string;
                 return false
             }
         }
+        let ts_save = ref_time_ticks()
         saved = save_model_image_streaming(mt, gm, gbytes, jobs, img_v, vk_tag)
+        lane_stage_since(SAVE_STAGE, ts_save, 0l)
+        ts_save_end = ref_time_ticks()
         if (!saved && g_vk_mint_declined) {
             declined = g_vk_mint_why
         }
         return saved
     }
+    if (ts_save_end != 0l) {
+        lane_stage_since("4 then: the source mapping closed", ts_save_end, 0l)
+    }
+    let ts_drop = ref_time_ticks()
     delete jobs
     moe_gpu_drop_model_()   // the walk armed the device off `mt`, which goes next
     delete mt   // the streamed planes never became model planes; the rest goes now
+    lane_stage_since("5 the mint's model dropped (its device state)", ts_drop, 0l)
     if (!empty(declined)) {
         vulkan_bake_disarm()
         panic("dasLLAMA: the {home} home cannot serve '{path}' - {declined}; no lane is written")
@@ -2883,12 +3047,17 @@ def private load_discrete_lane(path : string; mode : QuantMode; vk_tag : string;
         if (saved) {
             to_log(LOG_INFO, "dasLLAMA: prepared {home} image streamed in {get_time_usec(ts_s) / 1000} ms - {img_v}\n")
         }
+        let ts_arm = ref_time_ticks()
         r = discrete_lane_arm(img_v, vk_tag, t)
+        lane_stage_since(LANE_ARM_STAGE, ts_arm, 0l)
         if (!empty(r.why)) {
             panic("dasLLAMA: the {home} lane '{img_v}' does not serve the run that names it ({r.why})")
         }
         if (saved) {
+            let ts_gc = ref_time_ticks()
             dlim_gc_stale(path, vk_tag, "q8", r.split)
+            lane_stage_since("7 stale lanes collected", ts_gc, 0l)
+            lane_stage_report("cold mint and load", get_time_nsec(ts_lane))
         }
         return <- t
     }

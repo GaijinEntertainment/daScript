@@ -502,6 +502,9 @@ struct private GgufRelease {
 var private g_gguf_release : array<GgufRelease>
 
 var private g_gguf_tensors_released = 0l   //! the tensors whose pages left the process, since it began
+var private g_gguf_read_ahead_ns = 0l      //! the nanoseconds the source's read-aheads took, since the process began
+var private g_gguf_read_ahead_bytes = 0l   //! the bytes those read-aheads asked for
+var private g_gguf_release_ns = 0l
 
 //! whether a tensor read off an armed mapping lets the last tensor's pages go: the lever (`set_source_release`), else `DASLLAMA_SOURCE_RELEASE`
 [lever]
@@ -509,6 +512,10 @@ def source_release() : bool => g_env_engine.source_release
 
 //! the tensors whose pages a later tensor's read let go, since the process began
 def gguf_tensors_released() : int64 => g_gguf_tensors_released
+
+//! the source mapping's clock since the process began: the read-aheads' nanoseconds and bytes, the page releases' nanoseconds
+def gguf_source_clock() : tuple<read_ns : int64; read_bytes : int64; release_ns : int64>
+    => (read_ns = g_gguf_read_ahead_ns, read_bytes = g_gguf_read_ahead_bytes, release_ns = g_gguf_release_ns)
 
 //! The mapping at `base` is a file's, held by the caller for a load: a tensor read off it lets the pages of the tensor read
 //! before it go (`DASLLAMA_SOURCE_RELEASE`). A gguf held in heap memory never arms - the OS call discards such pages.
@@ -545,32 +552,132 @@ def gguf_release_disarm(base : void?) {
 def private gguf_release_slot(base : void?) : int => g_gguf_release |> find_index_if($(r) => r.base == intptr(base))
 
 //! a read of tensor `ti` begins in the armed mapping at `base`: a tensor outside those the last read held lets theirs go
-//! where no view is open, is read ahead and joins the held. Returns the mapping's row for `gguf_tensor_leave`, -1 unarmed
+//! where no view is open, is read ahead unless `read_ahead` is false, and joins the held. Returns the mapping's row for
+//! `gguf_tensor_leave`, -1 unarmed
 [arch(at="../ARCHITECTURE_ENGINE_MEMORY.md#gguf-source-release")]
-def private gguf_tensor_enter(m : GGUFMeta; base : void?; tbase : int64; ti : int) : int {
+def private gguf_tensor_enter(m : GGUFMeta; base : void?; tbase : int64; ti : int; read_ahead : bool = true) : int {
     let slot = source_release() ? gguf_release_slot(base) : -1
     return -1 if (slot < 0)
     let outermost = g_gguf_release[slot].depth == 0
     g_gguf_release[slot].depth++
     return slot if (g_gguf_release[slot].held |> find_index_if($(h) => h.at == tbase) >= 0)
     if (outermost) {
-        for (h in g_gguf_release[slot].held) {
-            unsafe {
-                if (h.bytes > 0l && release_map(reinterpret<void?>(reinterpret<uint8?>(base) + h.at), uint64(h.bytes))) {
-                    g_gguf_tensors_released++
+        let t_release = ref_time_ticks()
+        if (g_gguf_ahead_wg != null) {
+            gguf_release_by_jobs(base, slot)
+        } else {
+            for (h in g_gguf_release[slot].held) {
+                unsafe {
+                    if (h.bytes > 0l && release_map(reinterpret<void?>(reinterpret<uint8?>(base) + h.at), uint64(h.bytes))) {
+                        g_gguf_tensors_released++
+                    }
                 }
             }
         }
+        g_gguf_release_ns += get_time_nsec(t_release)
         g_gguf_release[slot].held |> clear()
     }
     let nbytes = ggml_type_bytes(m.tensors[ti].ggml_type, m.tensors[ti].n_elem)
     g_gguf_release[slot].held |> push(GgufSpan(at = tbase, bytes = nbytes))
-    if (g_env_engine.prefetch && nbytes > 0l) {
+    if (read_ahead && g_env_engine.prefetch && nbytes > 0l) {
+        let t_read = ref_time_ticks()
         unsafe {
             prefetch_map(reinterpret<void?>(reinterpret<uint8?>(base) + tbase), uint64(nbytes))
         }
+        g_gguf_read_ahead_ns += get_time_nsec(t_read)
+        g_gguf_read_ahead_bytes += nbytes
+        gguf_read_ahead_next(m, base, ti)
     }
     return slot
+}
+
+var private g_gguf_ahead_order : array<int>      //! the tensors a walk enters, in its order (`gguf_with_read_ahead`)
+var private g_gguf_ahead_cursor = 0            //! the first of them the walk has not entered
+var private g_gguf_ahead_wg : JobStatus?   //! the walk's wait group, its read-ahead jobs' join; null outside such a walk
+var private g_gguf_ahead_jobs = 0l
+var private g_gguf_release_jobs = 0l
+
+//! the tensors a read-ahead walk's jobs were asked to read ahead, since the process began
+def gguf_read_ahead_jobs() : int64 => g_gguf_ahead_jobs
+
+//! the held tensors a read-ahead walk's jobs were asked to let go, since the process began
+def gguf_release_jobs() : int64 => g_gguf_release_jobs
+
+//! whether a `map_range_job` may be asked: a job queue is up and single-thread mode is off
+def map_jobs_on() : bool => is_job_que_available() && !get_single_thread_()
+
+//! a job reads the mapped range at `p` ahead - or, with `release`, lets its pages go - and reports to `wg`
+[arch(at="../ARCHITECTURE_ENGINE_MEMORY.md#gguf-source-release")]
+def map_range_job(var wg : JobStatus?; p : void?; nbytes : int64; release : bool = false) {
+    wg |> append(1)
+    unsafe {
+        new_job(@ {
+            if (release) {
+                unsafe(release_map(p, uint64(nbytes)))
+            } else {
+                unsafe(prefetch_map(p, uint64(nbytes)))
+            }
+            wg |> notify_and_release
+        })
+    }
+    flush_jobque_batch()
+}
+
+[arch(at="../ARCHITECTURE_ENGINE_MEMORY.md#gguf-source-release")]
+def gguf_with_read_ahead(order : array<int>; walk : block<() : void>) {
+    if (empty(order) || !map_jobs_on()) {
+        invoke(walk)
+        return
+    }
+    g_gguf_ahead_order := order
+    g_gguf_ahead_cursor = 0
+    with_wait_group() $(wg) {
+        g_gguf_ahead_wg = wg
+        with_put_back($ {
+            g_gguf_ahead_wg |> join
+            g_gguf_ahead_wg = null
+            delete g_gguf_ahead_order
+        }) {
+            invoke(walk)
+        }
+    }
+}
+
+[arch(at="../ARCHITECTURE_ENGINE_MEMORY.md#gguf-source-release")]
+def private gguf_release_by_jobs(base : void?; slot : int) {
+    for (h in g_gguf_release[slot].held) {
+        continue if (h.bytes <= 0l)
+        unsafe {
+            map_range_job(g_gguf_ahead_wg, reinterpret<void?>(reinterpret<uint8?>(base) + h.at), h.bytes, true)
+        }
+        g_gguf_tensors_released++
+        g_gguf_release_jobs++
+    }
+}
+
+[arch(at="../ARCHITECTURE_ENGINE_MEMORY.md#gguf-source-release")]
+def private gguf_read_ahead_next(m : GGUFMeta; base : void?; ti : int) {
+    return if (g_gguf_ahead_wg == null)
+    var at = -1
+    for (k in range(g_gguf_ahead_cursor, length(g_gguf_ahead_order))) {
+        if (g_gguf_ahead_order[k] == ti) {
+            at = k
+            break
+        }
+    }
+    return if (at < 0)
+    g_gguf_ahead_cursor = at + 1
+    return if (at + 1 >= length(g_gguf_ahead_order))
+    let nti = g_gguf_ahead_order[at + 1]
+    let sharded = !empty(m.shard_base)
+    let nbase = sharded ? m.shard_base[m.tensors[nti].shard] : base
+    let noff = (sharded ? m.shard_data_off[m.tensors[nti].shard] : m.data_offset) + m.tensors[nti].offset
+    let nbytes = ggml_type_bytes(m.tensors[nti].ggml_type, m.tensors[nti].n_elem)
+    return if (nbytes <= 0l)
+    unsafe {
+        map_range_job(g_gguf_ahead_wg, reinterpret<void?>(reinterpret<uint8?>(nbase) + noff), nbytes)
+    }
+    g_gguf_ahead_jobs++
 }
 
 //! the view `gguf_tensor_enter` opened on the mapping at `base` closes: the row is looked up again, a read inside the view
@@ -587,11 +694,17 @@ def private gguf_tensor_leave(base : void?; entered : int) {
 // view. Single-file metas resolve within the caller's bytes; sharded metas resolve the tensor's
 // own mapped shard. The one choke point every tensor-data reader goes through.
 def private with_tensor_view(m : GGUFMeta; srcbytes : array<uint8> | #; ti : int; blk : block<(bytes : array<uint8>; tbase : int64) : void>) {
+    with_tensor_view_as(m, srcbytes, ti, true, blk)
+}
+
+//! `read_ahead` false: the caller reads the tensor ahead itself
+def private with_tensor_view_as(m : GGUFMeta; srcbytes : array<uint8> | #; ti : int; read_ahead : bool;
+                                blk : block<(bytes : array<uint8>; tbase : int64) : void>) {
     if (empty(m.shard_base)) {
         let tbase = m.data_offset + m.tensors[ti].offset
         unsafe {
             let base = addr<void?>(srcbytes[0])
-            let entered = gguf_tensor_enter(m, base, tbase, ti)
+            let entered = gguf_tensor_enter(m, base, tbase, ti, read_ahead)
             invoke(blk, temp_array(addr<uint8?>(srcbytes[0]), long_length(srcbytes), type<uint8>), tbase)
             gguf_tensor_leave(base, entered)
         }
@@ -599,7 +712,7 @@ def private with_tensor_view(m : GGUFMeta; srcbytes : array<uint8> | #; ti : int
     }
     let sh = m.tensors[ti].shard
     let tbase = m.shard_data_off[sh] + m.tensors[ti].offset
-    let entered = gguf_tensor_enter(m, m.shard_base[sh], tbase, ti)
+    let entered = gguf_tensor_enter(m, m.shard_base[sh], tbase, ti, read_ahead)
     unsafe {
         invoke(blk, temp_array(reinterpret<uint8?>(m.shard_base[sh]), m.shard_size[sh], type<uint8>), tbase)
     }
@@ -1668,8 +1781,19 @@ def gguf_read_tensor_f16_rows(m : GGUFMeta; srcbytes : array<uint8> | #; name : 
 
 //! tensor `ti`'s bytes handed to `sink` straight off the mapping (the right shard's), never copied: a streamed save's raw plane
 def gguf_stream_tensor_raw(m : GGUFMeta; srcbytes : array<uint8> | #; ti : int; sink : block<(p : void?; nbytes : uint64) : void>) {
+    gguf_stream_tensor(m, srcbytes, ti, true, sink)
+}
+
+//! `gguf_stream_tensor_raw` of a tensor its sink reads ahead as it takes it
+[arch(at="../ARCHITECTURE_ENGINE_MEMORY.md#gguf-source-release")]
+def gguf_stream_tensor_raw_no_read_ahead(m : GGUFMeta; srcbytes : array<uint8> | #; ti : int; sink : block<(p : void?; nbytes : uint64) : void>) {
+    gguf_stream_tensor(m, srcbytes, ti, false, sink)
+}
+
+def private gguf_stream_tensor(m : GGUFMeta; srcbytes : array<uint8> | #; ti : int; read_ahead : bool;
+                               sink : block<(p : void?; nbytes : uint64) : void>) {
     let nbytes = ggml_type_bytes(m.tensors[ti].ggml_type, m.tensors[ti].n_elem)
-    with_tensor_view(m, srcbytes, ti) $(bytes, base) {
+    with_tensor_view_as(m, srcbytes, ti, read_ahead) $(bytes, base) {
         unsafe {
             invoke(sink, reinterpret<void?>(addr<uint8 const?>(bytes[base])), uint64(nbytes))
         }

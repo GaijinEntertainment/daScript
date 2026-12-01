@@ -217,9 +217,24 @@ def vulkan_live_end {
 [unused_argument(p, nbytes)]
 def private vk_mint_count_sink(p : void?; nbytes : uint64) {}
 
-[unused_argument(woff, slice_rows, disk)]
+//! one region a walk asked its gather for: the format slot, the plane's element offset, the elements
+struct VkMintAsk {
+    fmt : int
+    woff : int64
+    n : int64
+}
+
+var private g_vk_measure_asks : array<VkMintAsk>
+
+//! the regions the last measuring walk asked for, in the order the mint's walk asks them again
+def vulkan_mint_measured_asks(blk : block<(asks : array<VkMintAsk>) : void>) {
+    invoke(blk, g_vk_measure_asks)
+}
+
+[unused_argument(slice_rows, disk)]
 def private vk_mint_measure_gather(fmt : int; woff, n, rows, slice_rows : int64; var wq : array<uint8>;
                                    var ws : array<uint8>; disk : bool) : bool {
+    g_vk_measure_asks |> push(VkMintAsk(fmt = fmt, woff = woff, n = n * rows))
     let b = dev_rows_bytes(kq_fmt_of_slot(fmt), n, rows)
     wq |> reserve(b.q)
     ws |> reserve(b.s)
@@ -235,6 +250,7 @@ struct VkMintSize {
 
 [arch(at="../ARCHITECTURE_IMAGE_VULKAN.md#image-vulkan-mint")]
 def vulkan_mint_measure(walk : block<() : void>) : VkMintSize {
+    g_vk_measure_asks |> clear()
     vulkan_mint_begin(@@vk_mint_measure_gather, @@vk_mint_count_sink)
     invoke(walk)
     let got = VkMintSize(bytes = g_vk_mint_sink_off, entries = long_length(g_vk_bake_plan))
@@ -359,26 +375,74 @@ def private vk_bake_slice_off(n, rows : int64; fmt : int; var wq : array<uint8>;
     return false
 }
 
-var private g_vk_slice_file : file          //! the lane file a slice walk reads its planes off: open from the walk's first read to its end
+let SLICE_READER_BYTES = 4_194_304l   //! the least span a reader takes
+
+var private g_vk_slice_whole : array<bool>   //! a reader's slot: whether its part of the plane being read came whole
+var private g_vk_slice_files : array<file>   //! the lane file a slice walk reads its planes off, a handle a reader: open from the walk's first read to its end
 var private g_vk_slice_file_reads = 0l      //! the baked planes read off the lane file since the process began
 
 //! the baked planes the slice walks read off the lane file, the mapping untouched
 def vk_slice_file_reads() : int64 => g_vk_slice_file_reads
+
+var private g_vk_slice_file_ns = 0l
+var private g_vk_slice_file_bytes = 0l
+
+//! the lane file's clock since the process began: the slice walks' reads' nanoseconds and bytes
+def vk_slice_file_clock() : tuple<read_ns : int64; read_bytes : int64>
+    => (read_ns = g_vk_slice_file_ns, read_bytes = g_vk_slice_file_bytes)
 
 //! whether a slice walk reads its planes off the lane file, or copies them out of the mapping: the lever (`set_lane_read`), else `DASLLAMA_LANE_READ`
 [lever]
 def lane_read() : bool => g_env_vulkan.lane_read
 
 def private vk_slice_file_close {
-    if (g_vk_slice_file != null) {
-        fclose(g_vk_slice_file)
-        g_vk_slice_file = null
+    for (f in g_vk_slice_files) {
+        fclose(f)
     }
+    g_vk_slice_files |> clear()
+    delete g_vk_slice_whole
 }
 
+def private vk_slice_file_open() : bool {
+    return true if (!empty(g_vk_slice_files))
+    let readers = is_job_que_available() ? max(g_env_vulkan.lane_readers, 1) : 1
+    to_log(LOG_INFO, "dasLLAMA vulkan image: the lane's planes are read over up to {readers} reader(s), a file handle each (DASLLAMA_LANE_READERS={g_env_vulkan.lane_readers}, at least 1, and one with no job queue; unset reads over the default)\n")
+    g_vk_slice_whole |> reserve(readers)
+    g_vk_slice_whole |> resize(readers)
+    g_vk_slice_files |> reserve(readers)
+    for (_ in range(readers)) {
+        let f = fopen(g_vk_image_path, "rb")
+        if (f == null) {
+            vk_slice_file_close()
+            return false
+        }
+        g_vk_slice_files |> push(f)
+    }
+    return true
+}
+
+[arch(at="../ARCHITECTURE_IMAGE_VULKAN.md#lane-file-read")]
 def private vk_slice_read_span(off : int64; var dst : array<uint8>; bytes : int64) {
-    if (!stream_read_span(g_vk_slice_file, off, bytes > 0l ? unsafe(addr<void?>(dst[0])) : null, bytes)) {
-        panic("dasLLAMA image: '{g_vk_image_path}' came up short reading {bytes} bytes at {off} - the lane is corrupt, delete it to re-mint")
+    return if (bytes <= 0l)
+    let parts = int(clamp(bytes / SLICE_READER_BYTES, 1l, long_length(g_vk_slice_files)))
+    unsafe {
+        var dp = addr(dst[0])
+        var pf = addr(g_vk_slice_files[0])
+        var pwhole = addr(g_vk_slice_whole[0])
+        maybe_parallel_for(0, parts, parts) $(pb, pe) {
+            unsafe {
+                for (p in range(pb, pe)) {
+                    let b0 = bytes * int64(p) / int64(parts)
+                    let b1 = bytes * int64(p + 1) / int64(parts)
+                    pwhole[p] = stream_read_span(pf[p], off + b0, reinterpret<void?>(dp + b0), b1 - b0)
+                }
+            }
+        }
+    }
+    for (p in range(parts)) {
+        if (!g_vk_slice_whole[p]) {
+            panic("dasLLAMA image: '{g_vk_image_path}' came up short reading {bytes} bytes at {off} - the lane is corrupt, delete it to re-mint")
+        }
     }
 }
 
@@ -402,14 +466,39 @@ def private vk_slice_from_file(e : VkPlanEntry; var wq : array<uint8>; var ws : 
     if (!lane_read()) return vk_slice_copy_note("the lane read is off - DASLLAMA_LANE_READ=0, or set_lane_read(false) in process; unset reads the file")
     if (empty(g_vk_image_path)) return vk_slice_copy_note("the walk has no lane file")
     if (!in_lane) return vk_slice_copy_note("a plane lies outside the lane's device twin")
-    if (g_vk_slice_file == null) {
-        g_vk_slice_file = fopen(g_vk_image_path, "rb")
-        if (g_vk_slice_file == null) return vk_slice_copy_note("'{g_vk_image_path}' did not open")
-    }
+    if (!vk_slice_file_open()) return vk_slice_copy_note("'{g_vk_image_path}' did not open")
+    let t_read = ref_time_ticks()
     vk_slice_read_span(g_vk_image_vkblob_off + e.wq_off, wq, e.wq_bytes)
     vk_slice_read_span(g_vk_image_vkblob_off + e.ws_off, ws, e.ws_bytes)
+    g_vk_slice_file_ns += get_time_nsec(t_read)
+    g_vk_slice_file_bytes += e.wq_bytes + e.ws_bytes
     g_vk_slice_file_reads++
     return true
+}
+
+let SLICE_AHEAD_BYTES = 536_870_912l   //! how far past the plane being read the twin is read ahead
+let SLICE_AHEAD_CHUNK = 134_217_728l   //! the span one read-ahead job takes
+
+var private g_slice_ahead_wg : JobStatus?   //! the slice walk's wait group, its read-ahead jobs' join; null outside such a walk
+var private g_slice_ahead_asked_end = 0l           //! the twin offset the jobs have been asked to read up to
+var private g_slice_ahead_jobs = 0l
+
+//! the read-ahead jobs the slice walks asked for their twins, since the process began
+def vk_slice_ahead_jobs() : int64 => g_slice_ahead_jobs
+
+[arch(at="../ARCHITECTURE_IMAGE_VULKAN.md#lane-file-read")]
+def private slice_read_ahead(t : Model; e : VkPlanEntry) {
+    return if (g_slice_ahead_wg == null)
+    let twin = long_length(t.vkblob)
+    g_slice_ahead_asked_end = max(g_slice_ahead_asked_end, e.wq_bytes > 0l ? e.wq_off : e.ws_off)
+    let want = min(max(e.wq_off + e.wq_bytes, e.ws_off + e.ws_bytes) + SLICE_AHEAD_BYTES, twin)
+    while (g_slice_ahead_asked_end < want) {
+        let at = g_slice_ahead_asked_end
+        let len = min(SLICE_AHEAD_CHUNK, twin - at)
+        map_range_job(g_slice_ahead_wg, unsafe(addr<void?>(t.vkblob[at])), len)
+        g_slice_ahead_asked_end = at + len
+        g_slice_ahead_jobs++
+    }
 }
 
 def private vk_bake_slice(t : Model; fmt : int; woff, n, rows : int64;
@@ -452,8 +541,9 @@ def private vk_bake_slice(t : Model; fmt : int; woff, n, rows : int64;
     // int-indexed destinations: a >2GB plane would resize truncated and then memcpy past it
     assert(e.wq_bytes <= 2_147_483_647l && e.ws_bytes <= 2_147_483_647l,
         "vulkan image: a baked plane exceeds the int-indexed array cap")
-    wq |> grow_resize(e.wq_bytes)
-    ws |> grow_resize(e.ws_bytes)
+    overwrite_resize(wq, e.wq_bytes)
+    overwrite_resize(ws, e.ws_bytes)
+    slice_read_ahead(t, e)
     return true if (vk_slice_from_file(e, wq, ws))
     unsafe {
         // int64 blob indexing — wq_off crosses INT32_MAX on multi-GB bakes
@@ -2291,8 +2381,13 @@ def resident_arm_floor(env_floor, pin : int64; strict : bool = false) : int64 {
 // instead of upload_stack.
 def private resident_place(t : Model; f : KqFmt; woff : int64; n, rows : int64;
                            slice_rows : int64 = -1l; disk : bool = false) : int64 {
+    let srows = slice_rows > 0l ? slice_rows : rows
+    if (g_vk_bake == VkBakeMode.slice) {   // the plan a slice walk replays is baked: nothing to collect
+        moe_gpu_gather(t, f, woff, n, rows, srows, g_slice_kept_wq, g_slice_kept_ws, disk)
+        return rdec_place(g_slice_kept_wq, g_slice_kept_ws, n, rows, int(f))
+    }
     var wq, ws : array<uint8>
-    moe_gpu_gather(t, f, woff, n, rows, slice_rows > 0l ? slice_rows : rows, wq, ws, disk)
+    moe_gpu_gather(t, f, woff, n, rows, srows, wq, ws, disk)
     let blk = rdec_place(wq, ws, n, rows, int(f))
     if (blk >= 0l) {
         vk_bake_collect(int(f), woff, n, rows, wq, ws)
@@ -2300,6 +2395,16 @@ def private resident_place(t : Model; f : KqFmt; woff : int64; n, rows : int64;
     delete wq
     delete ws
     return blk
+}
+
+//! a slice walk's plane pair, kept from one placed plane to the next: the lane's read writes every byte of a plane, so the
+//! walk faults the pair's pages in once, where a fresh pair a plane faults the whole twin's
+var private g_slice_kept_wq : array<uint8>
+var private g_slice_kept_ws : array<uint8>
+
+def private slice_kept_pair_drop {
+    delete g_slice_kept_wq
+    delete g_slice_kept_ws
 }
 
 //! routed layer l's expert triple: placed in the arena, or -1 blocks where the host serves them (its router slot under
@@ -7831,6 +7936,7 @@ def moe_gpu_drop_model_() {
     rdec_trace_write()
     expert_heat_write()
     vk_image_source_clear()   //! the lane, its stream sources and its heat profile are the dropped model's: the next load names its own
+    delete g_vk_measure_asks
     g_vk_stream_sources |> clear()
     set_moe_gpu_stream_ring(false)
     g_rdec_trace_header_written = false
@@ -7924,7 +8030,26 @@ def moe_gpu_upload_lane(t : Model; lane : string) {
     if (carved.ring && plan.host_layers > 0l) {
         set_moe_gpu_stream_ring(true, moe_gpu_ring_experts(t.config.n_expert))   //! before the first upload: the tier carves the slot at its lazy init
     }
-    if (!resident_upload(t, seq_cap, rkdt, plan)) {
+    var armed = false
+    with_put_back($ {
+        slice_kept_pair_drop()
+    }) {
+        if (g_vk_bake == VkBakeMode.slice && map_jobs_on()) {
+            with_wait_group() $(wg) {
+                g_slice_ahead_wg = wg
+                with_put_back($ {
+                    g_slice_ahead_wg |> join
+                    g_slice_ahead_wg = null
+                    g_slice_ahead_asked_end = 0l
+                }) {
+                    armed = resident_upload(t, seq_cap, rkdt, plan)
+                }
+            }
+        } else {
+            armed = resident_upload(t, seq_cap, rkdt, plan)
+        }
+    }
+    if (!armed) {
         rdec_load_refused(lane, g_rdec_decline_reason)
     }
     g_rdec_model = model_planes_key(t)
