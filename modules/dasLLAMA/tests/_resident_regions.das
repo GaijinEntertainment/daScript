@@ -993,7 +993,7 @@ def regions_device_home_pin_rows(var h : Held; tr : Model) {
         let why = panic_text() $ {
             eval(tr, outsider, pa)
         }
-        h |> held_fact(fails_by_name(why, "CPU prefill stack"), "the outsider's call fails naming the CPU prefill stack and the missing host plane: '{why}'")
+        h |> held_fact(fails_by_name(why, "mirror regions hold a live device-home session"), "the outsider's call fails naming the held regions and the missing host plane: '{why}'")
         h |> held_only_pass("busy", "the outsider's call passed as busy, and only it")
         var ta <- [al.fa[0]]
         var tb <- [al.fb[0]]

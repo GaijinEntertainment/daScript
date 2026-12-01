@@ -457,7 +457,7 @@ def decline_arms_cell(t : T?; tr : Model) {
         sess |> clear()
         t |> equal(segment_windows() - sw0, 0l, "both regions held by device-home sessions: no segmented window{seg_counter()}")
         t |> equal(pass_count("busy") - busy0, 1l, "... the fallback passed the first host-cached session as busy - its failure stops the call")
-        t |> success(fails_by_name(why, "CPU prefill stack"), "... and the CPU prefill stack refuses it by name: '{why}'")
+        t |> success(fails_by_name(why, "mirror regions hold a live device-home session"), "... naming the held regions: '{why}'")
         unsafe {
             delete sess
         }

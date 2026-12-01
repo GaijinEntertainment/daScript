@@ -1959,6 +1959,9 @@ def private rdec_bind_region(t : Model; var s : Session) : int64 {
             }
         }
         if (r < 0l) {
+            if (t.planes_trimmed) {
+                rdec_pass_fail(RdecPass.busy, n, 0l)
+            }
             rdec_pass_once(RdecPass.busy, n, 0l)
             return -1l
         }
