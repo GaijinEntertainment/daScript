@@ -80,6 +80,7 @@ class CudaKernel : AstFunctionAnnotation {
                 _type = new TypeDecl(at = func.at, baseType = Type.tUInt3))
             blockGlob._type.flags.constant = true
         }
+        retire_kernel_class(func, "cuda_kernel") $(method) => kernel_global_name(method, "cuda_kernel", "_cuda")
         return true
     }
 }

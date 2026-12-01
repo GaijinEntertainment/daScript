@@ -7,6 +7,7 @@ module shader_emit_common shared public
 
 require daslib/ast
 require daslib/ast_boost
+require daslib/class_boost
 require daslib/rtti
 require daslib/shader_block_layout
 require daslib/strings_boost
@@ -453,5 +454,81 @@ def public pin_reachable_never_inline(func : FunctionPtr) {
                 dfn.moreFlags.neverInline = true
             }
         }
+    }
+}
+
+let private KERNEL_ANNOTATIONS = fixed_array("spirv_kernel", "cuda_kernel", "metal_kernel")
+
+//! true when a class of the compiling module that is not a template
+//! derives from `ancestor`: compiled code still builds on it
+def private has_live_heir(ancestor : Structure?) : bool {
+    var live = false
+    for_each_structure(compiling_module()) $(var st) {
+        return if (live || st.flags.isTemplate)
+        var up = st.parent
+        while (up != null && up != ancestor) {
+            up = up.parent
+        }
+        live = up == ancestor
+    }
+    return live
+}
+
+//! true when the class owns a kernel of an emitter other than
+//! `other_than`; with none named, a kernel of any emitter
+def private owns_kernel(var cls : Structure?; other_than : string = "") : bool {
+    var found = false
+    for_each_own_method(cls) $(var method) {
+        for (name in KERNEL_ANNOTATIONS) {
+            found = found || (name != other_than && find_annotation(method, name) != null)
+        }
+    }
+    return found
+}
+
+//! true while a kernel of the class other than `emitted` waits for
+//! its emission: the global that takes its shader is still empty,
+//! or is missing, which reads as waiting so the class stays
+def private has_pending_kernel(var cls : Structure?; emitted : Function?;
+                               kernel_annotation : string;
+                               shader_global_name : block<(method : FunctionPtr) : string>) : bool {
+    var pending = false
+    for_each_own_method(cls) $(var method) {
+        return if (pending || method == emitted
+            || find_annotation(method, kernel_annotation) == null)
+        let glob = find_variable(compiling_module(), invoke(shader_global_name, method))
+        pending = glob == null || glob.init == null
+    }
+    return pending
+}
+
+def private kernel_classes_kept() : bool =>
+    compiling_program()._options |> find_arg("_keep_kernel_classes") ?as tBool ?? false
+
+[macro_function, arch(at="ARCHITECTURE_SHADER.md#kernel-class-retirement")]
+def public retire_kernel_class(var func : FunctionPtr; kernel_annotation : string;
+                               shader_global_name : block<(method : FunctionPtr) : string>) {
+    var cls = func.classParent
+    return if (cls == null || find_annotation(func, kernel_annotation) == null
+        || kernel_classes_kept() || owns_kernel(cls, kernel_annotation)
+        || has_pending_kernel(cls, func, kernel_annotation, shader_global_name))
+    for_each_own_method(cls) $(var method) {
+        collect_dependencies(method) $(dep_funcs, _dep_vars) {
+            for (dep in dep_funcs) {
+                let stamped = dep._module == compiling_module() && dep.fromGeneric != null
+                if (stamped && function_names_class(dep, cls)) {
+                    dep.moreFlags.isTemplate = true
+                }
+            }
+        }
+    }
+    retire_class(cls)
+    var ancestor = cls.parent
+    while (ancestor != null && ancestor._module == compiling_module()) {
+        if (!ancestor.flags.isTemplate) {
+            break if (owns_kernel(ancestor) || has_live_heir(ancestor))
+            retire_class(ancestor)
+        }
+        ancestor = ancestor.parent
     }
 }

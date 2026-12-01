@@ -1,5 +1,6 @@
 options gen2
 options _dasllama_internal = true
+options _keep_kernel_classes = true    // the kernel suite runs these toy classes on the CPU as the reference
 
 module _vkd_toy shared public
 

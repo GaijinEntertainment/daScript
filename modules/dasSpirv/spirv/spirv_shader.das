@@ -23,6 +23,7 @@ require daslib/ast
 require daslib/rtti
 require daslib/ast_boost
 require daslib/templates_boost
+require daslib/shader_emit_common
 require daslib/strings_boost
 require strings
 
@@ -51,6 +52,22 @@ def private build_uint_array_literal(words : array<uint>; at : LineInfo) : Expre
     count._type.flags.constant = true
     unpack.arguments |> emplace(count)
     return unpack
+}
+
+//! the global a shader's words land in: the annotation's `name =`,
+//! else the function's name with a `spirv` tail
+[macro_function]
+def private spirv_global_name(func : FunctionPtr; args : AnnotationArgumentList) : string =>
+    args |> find_arg("name") ?as tString ?? "{func.name}`spirv"
+
+[macro_function]
+def private spirv_global_name(method : FunctionPtr) : string {
+    for (ann in method.annotations) {
+        if (ann.annotation.name == "spirv_kernel") {
+            return spirv_global_name(method, ann.arguments)
+        }
+    }
+    return "{method.name}`spirv"
 }
 
 // Per-shader auxiliary function names. The dasGlsl/dasOpenGL split puts the body fill in a backend
@@ -87,7 +104,7 @@ class SpirvShader : AstFunctionAnnotation {
     }
     def override apply(var func : FunctionPtr; var group : ModuleGroup; var args : AnnotationArgumentList; var errors : das_string) : bool {
         func.flags.exports = true   // temporary: keeps the function alive through dependency collection
-        let argName = args |> find_arg("name") ?as tString ?? "{func.name}`spirv"
+        let argName = spirv_global_name(func, args)
         var atype = new TypeDecl(at = func.at, baseType = Type.tArray)
         atype.firstType = new TypeDecl(at = func.at, baseType = Type.tUInt)
         if (!add_global_var(compiling_module(), argName, atype, func.at, false)) {
@@ -140,7 +157,7 @@ class SpirvShader : AstFunctionAnnotation {
         return true
     }
     def override fixup(var func : FunctionPtr; var group : ModuleGroup; var args : AnnotationArgumentList; progArgs : AnnotationArgumentList; var errors : das_string) : bool {
-        let argName = args |> find_arg("name") ?as tString ?? "{func.name}`spirv"
+        let argName = spirv_global_name(func, args)
         var err : array<string>
         // local_size_{x,y,z} take an int literal OR the name of a module-scope int constant -- the same
         // rule the layout indices follow. A compute shader whose workgroup size is a platform config
@@ -202,6 +219,7 @@ class SpirvShader : AstFunctionAnnotation {
                 }
                 rglob := null
                 delete rwords
+                retire_kernel_class(func, "spirv_kernel") $(method) => spirv_global_name(method)
             }
             finalize(refl)
             delete words

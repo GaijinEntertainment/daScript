@@ -5500,6 +5500,13 @@ The CLASS_BOOST module provides macros for extending class functionality, includ
 - `class_method` - Turns a static method into a class method by adding a `self` argument of the class type as the first argument, and wrapping the function body in `with (self) { ...
 - `explicit_const_class_method` - Same as `[class_method]` but marks the `self` parameter with `explicitConst`, allowing overloading of const and non-const class methods.
 
+### Class structure
+
+- `for_each_own_method` - Calls `blk` with every method whose address a field of the class holds and that the class itself declares.
+- `function_names_class` - True when the function's result or one of its arguments names the class.
+- `retire_class` - Turns a class, its own methods, its constructors and its finalizers into templates, which every later compile pass skips.
+- `type_names_class` - True when the type is the class or holds it anywhere inside.
+
 ## command_line
 
 Command-line utilities for daslang scripts and standalone executables. Provides functions for locating the daslang interpreter, which is essential when a script or standalone executable needs to spawn daslang subprocesses.
