@@ -865,11 +865,10 @@ let private VK_CENSUS_NEVER_DISPATCHED <- [
     // under the KHR mode the KHR tile, and the decode GEMV, which
     // count; the Qwen1.5-MoE carrier of
     // test_gpu_resident_qwen_moe.das is the qwen15-moe category's,
-    // which no whole run opens) - its l and m stamps (the m stamp its
-    // e column too), its routed down's summing twin, and its int8
-    // tiles; their coverage is test_vkd_q20_cm2_batch,
-    // test_vkd_q20_gemv and test_vkd_mmq_tiles
-    "q20_batch_cm2l_cls_spv", "q20_batch_cm2m_cls_spv", "q20_gemv_sum_cls_spv",
+    // which no whole run opens) - its l stamp, its routed down's
+    // summing twin, and its int8 tiles; their coverage is
+    // test_vkd_q20_cm2_batch, test_vkd_q20_gemv and test_vkd_mmq_tiles
+    "q20_batch_cm2l_cls_spv", "q20_gemv_sum_cls_spv",
     "q20_batch_mmq_cls_spv", "q20_batch_mmqs_cls_spv",
     // the q10 rail's stamps no cell of a whole run dispatches (native
     // Q1_0 planes: the Bonsai and Llama-3.2-1B carriers of
@@ -877,11 +876,10 @@ let private VK_CENSUS_NEVER_DISPATCHED <- [
     // gather window - under the cm2 mode the s stamp, under the KHR
     // mode the KHR tile, and the decode GEMV; the Qwen1.5-MoE carrier
     // of test_gpu_resident_qwen_moe.das is the qwen15-moe
-    // category's) - its l and m stamps (the m stamp its e column
-    // too), its routed down's summing twin, and its int8 tiles;
-    // their coverage is test_vkd_q10_cm2_batch, test_vkd_q10_gemv
-    // and test_vkd_mmq_tiles
-    "q10_batch_cm2l_cls_spv", "q10_batch_cm2m_cls_spv", "q10_gemv_sum_cls_spv",
+    // category's) - its l stamp, its routed down's summing twin, and
+    // its int8 tiles; their coverage is test_vkd_q10_cm2_batch,
+    // test_vkd_q10_gemv and test_vkd_mmq_tiles
+    "q10_batch_cm2l_cls_spv", "q10_gemv_sum_cls_spv",
     "q10_batch_mmq_cls_spv", "q10_batch_mmqs_cls_spv",
     // the tq2 token-table gather (no catalogued file carries a TQ2_0
     // token table: the Llama-3.2-1B TQ2_0 mint keeps Q6_K, TriLM 1.1B
@@ -893,14 +891,9 @@ let private VK_CENSUS_NEVER_DISPATCHED <- [
     // test_vkd_emb_gather_family
     "kq_emb_tq1_cls_spv",
     // the 1-bit grid members' token-table gathers (the Llama-3.2-1B
-    // IQ1_S and IQ1_M mints keep Q6_K tables) and their expert
-    // schedule's e columns (no cell of a whole run routes an IQ1
-    // expert stack: the carriers, the Qwen1.5-MoE exps3 IQ1 files of
-    // test_gpu_resident_moe_formats.das, are the qwen15-moe
-    // category's); their coverage is test_vkd_emb_gather_family,
-    // test_vkd_iq1s_cm2_batch and test_vkd_iq1m_cm2_batch
-    "kq_emb_iq1s_cls_spv", "kq_emb_iq1m_cls_spv", "kq_batch_iq1s_cm2e_cls_spv",
-    "kq_batch_iq1m_cm2e_cls_spv",
+    // IQ1_S and IQ1_M mints keep Q6_K tables); their coverage is
+    // test_vkd_emb_gather_family
+    "kq_emb_iq1s_cls_spv", "kq_emb_iq1m_cls_spv",
     // the hyper-connection chain (Qwen3.8-Flash-Next, the one
     // qwen4exp carrier, above the zoo's tier): the mixer seams and
     // the n-gram side input; their coverage is test_vkd_hc_seams,
@@ -977,11 +970,6 @@ let private VK_CENSUS_NEVER_DISPATCHED <- [
     "q51_batch_mmq_cls_spv", "q51_batch_mmqs_cls_spv", "q5032_batch_mmq_cls_spv",
     "q5032_batch_mmqs_cls_spv", "q8_batch_mmq_cls_spv", "q8_batch_mmqs_cls_spv", "mmq_feed_cls_spv",
     "mmq_feed16_cls_spv", "mmq_inv_cls_spv", "mmq_probe_cls_spv",
-    // the IQ4_XS and iq3s4 experts' fused gate+up+act+requant GEMVs
-    // (the gemma-4 26B's Unsloth dynamic files' gate_up stacks, above
-    // the run's tier); their coverage is test_vkd_kq_gemv_k4_gu in
-    // test_vulkan_kernels.das
-    "kq_gemv_iq4xs_gu_cls_spv", "kq_gemv_iq3s4_gu_cls_spv",
     // the attention-sink twins a whole run leaves idle (gpt-oss's
     // per-head sink logits: its carrier dispatches the f16-out cm2
     // tile and the f16 token pass): the f32-out h64 cm2 tile, the
