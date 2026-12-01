@@ -13,6 +13,8 @@ require dasllama/dasllama_image   // the home mint a q8 load runs through (its [
 require dasllama/dasllama_tower   // tower_read_gemm_q8: the q8 lane's read of a Q8_0 GEMM as stored
 require dasllama/dasllama_arch_llama   // the llama arch the demotion cells' synthetic files declare
 require dasllama/dasllama_arch_phi3   // the phi3 arch: its fused slices
+require dasllama/dasllama_env   // g_env_engine.prefetch: the read-ahead's knob
+require dasllama/dasllama_par   // set_single_thread_: the walk's single-thread leg
 require dasllama/dasllama_math   // select_matmul_backend_for_load_, kernel_backend_has_kq - the backend a load picks and whether it repacks a K-quant region
 require daslib/fio
 require math
@@ -988,6 +990,131 @@ def test_gguf_source_release(t : T?) {
         restore_source_release(lever)
         delete data
     }
+}
+
+//! a walk of `order` over a job queue, then a read outside it and a walk of no order; `x` is held as it starts
+def private read_ahead_walk_counts(t : T?; m : GGUFMeta; bytes : array<uint8>#; order : array<int>; data : array<uint8>) {
+    var got : array<uint8>
+    var none : array<int>
+    let j0 = gguf_read_ahead_jobs()
+    let single = get_single_thread_()
+    set_single_thread_(true)
+    gguf_with_read_ahead(order) $ {
+        gguf_read_tensor_raw(m, bytes, "t", got)
+    }
+    set_single_thread_(single)
+    t |> equal(gguf_read_ahead_jobs(), j0, "in single-thread mode a walk asks no job")
+    gguf_read_tensor_raw(m, bytes, "x", got)   // the walk below enters `t` afresh: `x` is held
+    let r0 = gguf_tensors_released()
+    let rj0 = gguf_release_jobs()
+    gguf_with_read_ahead(order) $ {
+        gguf_read_tensor_raw(m, bytes, "t", got)
+        t |> equal(gguf_read_ahead_jobs(), j0 + 1l, "entering the order's first tensor asks a job to read the second")
+        t |> equal(gguf_tensors_released(), r0 + 1l, "... and the tensor held before it is let go, counted as it is asked")
+        t |> equal(gguf_release_jobs(), rj0 + 1l, "... by a job")
+        t |> equal(mismatch_exact(got, data), 0, "... and the tensor reads its bytes")
+        gguf_read_tensor_raw(m, bytes, "t", got)
+        t |> equal(gguf_read_ahead_jobs(), j0 + 1l, "a second read of the tensor in flight asks nothing")
+        gguf_read_tensor_raw(m, bytes, "u", got)
+        t |> equal(gguf_read_ahead_jobs(), j0 + 2l, "the second tensor asks a job to read the third")
+        t |> equal(mismatch_exact(got, data), 0, "a tensor a job read ahead reads its bytes")
+        gguf_read_tensor_raw(m, bytes, "x", got)
+        t |> equal(gguf_read_ahead_jobs(), j0 + 2l, "a tensor outside the order asks no job")
+        gguf_read_tensor_raw(m, bytes, "v", got)
+        t |> equal(gguf_read_ahead_jobs(), j0 + 2l, "the order's last tensor has none after it to read")
+        gguf_read_tensor_raw(m, bytes, "t", got)
+        t |> equal(gguf_read_ahead_jobs(), j0 + 2l, "a tensor the walk is past asks no job")
+        t |> equal(mismatch_exact(got, data), 0, "a tensor whose pages a job let go reads back from the file, byte for byte")
+        t |> equal(gguf_tensors_released(), r0 + 5l, "every entry of a new tensor let the held one go")
+        t |> equal(gguf_release_jobs(), rj0 + 5l, "... each by a job")
+    }
+    gguf_read_tensor_raw(m, bytes, "u", got)
+    t |> equal(gguf_read_ahead_jobs(), j0 + 2l, "a read outside a walk asks no job")
+    t |> equal(gguf_tensors_released(), r0 + 6l, "... and lets the held tensor go")
+    t |> equal(gguf_release_jobs(), rj0 + 5l, "... on its own thread: no job")
+    gguf_with_read_ahead(none) $ {
+        gguf_read_tensor_raw(m, bytes, "t", got)
+    }
+    t |> equal(gguf_read_ahead_jobs(), j0 + 2l, "a walk with an empty order asks no job")
+    delete got
+    delete none
+}
+
+//! the two raw streams against the source clock, each over a tensor of `nbytes` no read holds
+def private read_ahead_streams(t : T?; m : GGUFMeta; bytes : array<uint8>#; quiet, ahead : int; nbytes : int64) {
+    let read0 = gguf_source_clock().read_bytes
+    gguf_stream_tensor_raw_no_read_ahead(m, bytes, quiet) $(p : void?; nb : uint64) {
+        t |> success(p != null && int64(nb) == nbytes, "the stream with no read-ahead hands its sink the tensor")
+    }
+    t |> equal(gguf_source_clock().read_bytes, read0, "... and reads none of it ahead")
+    gguf_stream_tensor_raw(m, bytes, ahead) $(p : void?; nb : uint64) {
+        t |> success(p != null && int64(nb) == nbytes, "the raw stream hands its sink the tensor")
+    }
+    t |> equal(gguf_source_clock().read_bytes, read0 + nbytes, "... read ahead whole (the control)")
+}
+
+//! a walk of `order` that panics, then a read outside any walk
+def private read_ahead_dead_walk(t : T?; m : GGUFMeta; bytes : array<uint8>#; order : array<int>) {
+    var got : array<uint8>
+    var panicked = false
+    try {
+        gguf_with_read_ahead(order) $ {
+            panic("a walk that fails")
+        }
+    } recover {
+        panicked = true
+    }
+    t |> success(panicked, "a walk's panic reaches its caller")
+    let j0 = gguf_read_ahead_jobs()
+    gguf_read_tensor_raw(m, bytes, "t", got)
+    t |> equal(gguf_read_ahead_jobs(), j0, "the dead walk's wait group and order are gone: the next read asks no job")
+    delete got
+}
+
+[test(description = "Under `gguf_with_read_ahead` on an armed file mapping, entering a tensor of the walk's order asks a job to read the next one and a job to let the held tensor's pages go, counted as asked; a stream with no read-ahead reads none of its tensor ahead; a walk that panics leaves the next read no job; a second read of the tensor in flight, the order's last tensor, a tensor outside the order, one the walk is past, an empty order, a read outside any walk, a walk with no job queue and one in single-thread mode ask no job, and every tensor reads back its bytes")]
+def test_gguf_read_ahead_walk(t : T?) {
+    if (!g_env_engine.prefetch) {
+        t |> skip("DASLLAMA_PREFETCH=0: a walk asks no read-ahead job")
+        return
+    }
+    let n = RELEASE_COLS * RELEASE_ROWS
+    let gg <- synth_gguf_patterned(["t", "u", "v", "x"],
+        [GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0],
+        [RELEASE_COLS, RELEASE_COLS, RELEASE_COLS, RELEASE_COLS], [RELEASE_ROWS, RELEASE_ROWS, RELEASE_ROWS, RELEASE_ROWS])
+    var data <- [for (i in range64(ggml_type_bytes(GGML_TYPE_Q8_0, n))); pattern_byte(i)]
+    let path = path_join(test_temp_dir(), "read_ahead_walk.gguf")
+    fopen(path, "wb") $(f) {
+        fwrite(f, gg)
+    }
+    let lever = source_release_pin()
+    set_source_release(true)
+    let f = fopen(path, "rb")
+    t |> success(f != null, "the synthetic gguf opens")
+    fmap(f) $(var bytes : array<uint8>#) {
+        var inscope m <- parse_gguf_meta(bytes)
+        let base = unsafe(addr<void?>(bytes[0]))
+        gguf_release_arm(base)
+        var order <- [gguf_find_tensor(m, "t"), gguf_find_tensor(m, "u"), gguf_find_tensor(m, "v")]
+        var got : array<uint8>
+        let j0 = gguf_read_ahead_jobs()
+        t |> success(!is_job_que_available(), "the inline leg needs a que-less process")
+        gguf_with_read_ahead(order) $ {
+            gguf_read_tensor_raw(m, bytes, "t", got)
+        }
+        t |> equal(gguf_read_ahead_jobs(), j0, "with no job queue a walk asks no job")
+        gguf_read_tensor_raw(m, bytes, "x", got)   // the walk below enters `t` afresh: `x` is held
+        with_dasllama_jobque_() {
+            read_ahead_walk_counts(t, m, bytes, order, data)
+            read_ahead_streams(t, m, bytes, order[1], order[2], long_length(data))
+            read_ahead_dead_walk(t, m, bytes, order)
+        }
+        gguf_release_disarm(base)
+        delete got
+        delete order
+    }
+    fclose(f)
+    restore_source_release(lever)
+    delete data
 }
 
 [test(description = "A streamed token table whose f16 form is past TABLE_WHOLE_JOB_BYTES is cut into jobs of TABLE_PIECE_ROWS rows and one under it, one of a piece's rows or fewer, or one with no row width stays whole; a repack region reads inside its job, outside it, or crossing an edge on either side")]
