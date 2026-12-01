@@ -15,6 +15,7 @@ module dasllama_lint shared private
 
 require daslib/ast_boost
 require strings
+require daslib/fio
 
 let private ALLOWED_DASLLAMA : table<string> <- {
     "dasllama", "dasllama_core", "dasllama_host", "dasllama_scheduler", "dasllama_exchange", "dasllama_exchange_schema", "dasllama_bench", "dasllama_lint", "box_ident"
@@ -44,7 +45,7 @@ class DasllamaLintMacro : AstPassMacro {
             // modules/dasLLAMA is the same breach through the side door (case-folded: Windows
             // and macOS resolve a lowercased path, and a user's own dasllama_* module outside
             // the tree is theirs)
-            let inside_tree = find(to_lower(replace(string(rmod.fileName), "\\", "/")), "modules/dasllama/") >= 0
+            let inside_tree = find(to_lower(to_generic_path(string(rmod.fileName))), "modules/dasllama/") >= 0
             if (!inside_tree) return
             prog |> macro_error(at,
                 "DASLLAMA001: require of dasLLAMA internal '{mname}' - the public surface is require dasllama/dasllama or dasllama/dasllama_core (+ dasllama/dasllama_scheduler for serving, dasllama/dasllama_exchange for the sidecar exchange, dasllama/dasllama_bench for the benchmark rows, performance/box_ident.das by path for the box probes). A symbol the facade lacks means the facade is missing it: add it to dasllama_core.das. Engine/test escape: options _dasllama_internal = true.")

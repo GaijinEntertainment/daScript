@@ -799,8 +799,14 @@ def full_suite_only(t : T?; why : string) : bool {
     return true
 }
 
-def spawn_compile_only(src, tag : string; timeout : float) : tuple<rc : int; out : string> {
-    let path = path_join(test_temp_dir(), "prog_{tag}.das")
+//! compiles `src` in a child from `prog_<tag>.das` - or `file` where it is named - in the run's temp folder, or in the folder `dir`
+//! below it where `dir` is set
+def spawn_compile_only(src, tag : string; timeout : float; dir : string = ""; file : string = "") : tuple<rc : int; out : string> {
+    let folder = empty(dir) ? test_temp_dir() : path_join(test_temp_dir(), dir)
+    if (!empty(dir)) {
+        mkdir_rec(folder)
+    }
+    let path = path_join(folder, empty(file) ? "prog_{tag}.das" : file)
     return (rc = -1, out = "fwrite failed") if (!fwrite(path, src))
     return spawn_compile_file(path, timeout, "")
 }
