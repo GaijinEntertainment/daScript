@@ -3028,9 +3028,9 @@
     pairs `rd_hc_cap` / `pf_hc_cap`, `dn_scan32_wgs` / `dn_scan_wgs`. Done = one body a set, the stamps and callers
     on it, the kernel files and the micro file green on both discrete homes.
 336. **The CUDA home's expert chain has no route for a prompt window over the hot pool's own planes.**
-    `cud_moe_ffn_xf_begin` (`dasllama_cuda_stream.das`) opens over a streamed group only, so with host layers under a
-    hot pool and the prompt stream off a window's picks stay the host's there (`pool_window_host_sums`,
+    `cud_moe_ffn_xf_begin` (`dasllama_cuda_stream.das`) opens over a streamed group only, so the CUDA home refuses a
+    load of host layers under a hot pool with the prompt stream off, by name (`pool_prompt_refusal`,
     `moe_gpu_pool_prompt_window` false at the CUDA install), where the Vulkan home's batch chain reads the pool's planes
     as resident regions. Done = the CUDA begin serves a pool-only window off the pool's device planes, its install
-    passes `pool_window = true`, and the stream-off pool control of `test_gpu_resident_moe` holds the pool's hit
-    chains on the CUDA home as it does on Vulkan.
+    passes `pool_window = true`, and the stream-off forms of `test_gpu_resident_moe`, `_moe_q8`, `test_gpu_resident_gptoss`
+    and `test_gpu_resident_moe_stream_twin_iq` run on the CUDA home in place of `pool_prompt_refused_cell`.

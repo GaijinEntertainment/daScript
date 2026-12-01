@@ -35,10 +35,9 @@ declines (the knob off, a layer no pinned mirror holds, or the chain declining t
 takes every region: the same per-expert chain under the ring, the whole-layer rail otherwise
 (`rdec_stream_rows`). With the prompt stream off (`DASLLAMA_GPU_PF_STREAM=0`) a host layer's prompt
 window runs on the hot pool's own planes, which only a home whose chain reads resident regions
-serves (`moe_gpu_pool_prompt_window`: the Vulkan home's batch chain does); the CUDA home's chain
-opens a window over a streamed group only, so there such a window's picks stay the host's, said
-once a pool (`pool_window_host_sums`) - the host sums every routed layer's window it would not
-serve, as it does a window under the pool's 32-row floor.
+serves (`moe_gpu_pool_prompt_window`: the Vulkan home's batch chain does); the CUDA home opens a
+routed prompt window only over a streamed group, so host layers under a hot pool with the prompt
+stream off are not supported there and the load fails by name (`pool_prompt_refusal`).
 
 **The host's share is the rare rail: one fork a batch, a lane runs an expert's rows whole.** The
 batch's (expert, row) pairs are chunked across the lanes in expert order; a lane gathers a run of

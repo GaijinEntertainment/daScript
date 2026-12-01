@@ -360,37 +360,6 @@ def private pool_streamed_rows(var r : QwenMoeRows; m : Model; form : ModelForm)
     }
 }
 
-//! the pool form with the prompt stream off: the host layers' pinned
-//! mirrors still stand, so the DMA fill copies the pool's experts off
-//! them and the decode steps' hit chains serve off the slots; the CUDA
-//! chain opens a window over a streamed group only, so every prompt
-//! window's picks stay the host's (`pool_window_host_sums`)
-def private pool_unstreamed_rows(var r : QwenMoeRows; m : Model; form : ModelForm) {
-    static_if (typeinfo builtin_module_exists(cuda)) {
-        set_gpu_hot_dma(1)
-        set_gpu_dec_meet(0)
-        let d0 = pool_meter()
-        let s0 = gpu_resident_hot_stats()
-        r.pool_feeds |> emplace <| cuda_feed_rows(r.pool, m, form, 40l, 1l)
-        let d = pool_since(d0)
-        let s1 = gpu_resident_hot_stats()
-        let hot = cud_rdec_hot_stats()
-        to_log(LOG_INFO, "{TWIN.file}: {gpu_resident_hot_slots()} pool slots a layer with the " +
-            "prompt stream off; the DMA fill copied {d.fills} experts " +
-            "({s1.dma} placed), the pool launched {hot.submits} hit chains serving {hot.hits} " +
-            "picks\n")
-        if (pool_plan_held(r.pool)) {
-            r.pool |> held_fact(d.fills > 0l && s1.dma == d.fills, "the DMA fill filled the pool off the " +
-                "pinned mirrors, the prompt stream off: {d.fills} experts copied, {s1.dma} placed over " +
-                "this load (the load resets the count)")
-            r.pool |> held_equal(s1.window_rows - s0.window_rows, 0l, "no prompt window's picks rode the " +
-                "pool's chain: this home's chain opens over a streamed group only, so the host summed them")
-            r.pool |> held_fact(hot.submits > 0l && hot.hits > 0l, "the decode steps' hit chains served " +
-                "picks off the filled slots ({hot.submits} chains, {hot.hits} picks)")
-        }
-    }
-}
-
 //! the pool counters' control: the pool's ask with every routed
 //! layer's experts on the device - no host layer, so no pool, no hit
 //! chain, no DMA fill and no met step
@@ -423,11 +392,7 @@ def private qwen2moe_pool_rows(var r : QwenMoeRows; m : Model; form : ModelForm)
         r.pool |> held_equal(gpu_resident_host_layers(), QWEN2MOE_HOST_LAYERS,
             "exactly the first {QWEN2MOE_HOST_LAYERS} routed layers' experts serve on the host " +
             "as asked (set_gpu_host_layers; the card holds the rest)")
-        if (form.pf_stream) {
-            pool_streamed_rows(r, m, form)
-        } else {
-            pool_unstreamed_rows(r, m, form)
-        }
+        pool_streamed_rows(r, m, form)   //! the stream-off pool control is not supported on this home (`pool_prompt_refused_cell`)
     }
     restore_stream_pins(pins)
 }
@@ -501,20 +466,22 @@ def private qwen_moe_rows_within(t : T?; tag : string; r : QwenMoeRows) {
     }
 }
 
-//! a Qwen1.5-MoE cut's host-layers pair: the prompt stream on, then off
-def private host_pair(var forms : array<ModelForm>; layers : int64) {
+//! a Qwen1.5-MoE cut's host-layers pair: the prompt stream on, then off - the off form on a home whose chain serves the
+//! pool's prompt window - on the CUDA home (`cuda`) with no pool, the configuration it serves (`stream_off_pool`)
+def private host_pair(var forms : array<ModelForm>; layers : int64; cuda : bool) {
     forms |> push(device_form(regions = 1l, host_layers = layers) |> asking(KVDtype.f16))
-    forms |> push(device_form(regions = 1l, host_layers = layers, pf_stream = false) |> asking(KVDtype.f16))
+    forms |> push(device_form(regions = 1l, host_layers = layers, pf_stream = false, pool_slots = stream_off_pool(cuda)) |> asking(KVDtype.f16))
 }
 
 //! the Q4_K_M cut's forms: the default, the q8_0 mirror and the tq4
 //! ask (a codec the environment keeps off held as a skip), the
-//! host-layers pair, and on the CUDA home the pool's three forms (held
-//! as a skip where the environment shadows their ask)
+//! host-layers pair, and on the CUDA home the pool's two forms (held
+//! as a skip where the environment shadows their ask) - its stream-off
+//! pool control is the load's refusal (`pool_prompt_refused_cell`)
 def private twin_forms(var r : QwenMoeRows) : array<ModelForm> {
     var forms <- [device_form()]
     codec_forms(forms, r.codec, [KVDtype.q8_0, KVDtype.tq4], device_form()) $(kv) => "the {kv} ask"
-    host_pair(forms, QWEN2MOE_HOST_LAYERS)
+    host_pair(forms, QWEN2MOE_HOST_LAYERS, gpu_want_cuda())
     return <- forms if (!r.cuda)
     let why = pool_shadow_why()
     if (!empty(why)) {
@@ -524,12 +491,10 @@ def private twin_forms(var r : QwenMoeRows) : array<ModelForm> {
     forms |> push(device_form(regions = 1l, ctx = POOL_CTX, host_layers = QWEN2MOE_HOST_LAYERS,
         pool_slots = POOL_SLOTS))
     forms |> push(device_form(regions = 1l, ctx = POOL_CTX, pool_slots = POOL_SLOTS))
-    forms |> push(device_form(regions = 1l, ctx = POOL_CTX, host_layers = QWEN2MOE_HOST_LAYERS,
-        pf_stream = false, pool_slots = POOL_SLOTS))
     return <- forms
 }
 
-[test(description = "On Qwen1.5-MoE-A2.7B-4L Q4_K_M, the four-block cut, the resident routed window and token command hold the CPU chain's logits within the routed bar over one and two windows, the routed census growing by the routed layer count; a q8_0 mirror holds the CPU chain on q8_0 sessions, and a tq4 ask serves at q8_0 by the serving rule; with two of the four routed layers' experts asked onto the host the split token command and the cut window chain hold the routed bar over one and two windows and the streamed windows the stream twin's bar of the host's sums; on the CUDA driver the feeds over one and two windows, the host cells with the meet splitting the experts and the prompt stream off as control, and the hot pool's DMA fill and decode meet, both off, an all-device load and an unstreamed pool - its prompt windows summed by the host - as controls, every feed within 20 percent of max logit of the CPU chain; off the CUDA home the default form feeds the Vulkan kernel census's routed row; each form loads once")]
+[test(description = "On Qwen1.5-MoE-A2.7B-4L Q4_K_M, the four-block cut, the resident routed window and token command hold the CPU chain's logits within the routed bar over one and two windows, the routed census growing by the routed layer count; a q8_0 mirror holds the CPU chain on q8_0 sessions, and a tq4 ask serves at q8_0 by the serving rule; with two of the four routed layers' experts asked onto the host the split token command and the cut window chain hold the routed bar over one and two windows and the streamed windows the stream twin's bar of the host's sums; on the CUDA driver the feeds over one and two windows, the host cells with the meet splitting the experts and the prompt stream off as the reference (no pool asked: that home opens a routed prompt window only over a streamed group), and the hot pool's DMA fill and decode meet, both off and an all-device load as controls, every feed within 20 percent of max logit of the CPU chain, while the stream-off pool control's load (the host layers under the pool, the prompt stream off) fails by name in a child; off the CUDA home the default form feeds the Vulkan kernel census's routed row; each form loads once")]
 def test_gpu_resident_moe(t : T?) {
     return if (!family_on(t, "qwen2moe"))
     var r = QwenMoeRows()
@@ -547,6 +512,9 @@ def test_gpu_resident_moe(t : T?) {
     restore_stream_pins(pins)
     if (ran) {
         qwen_moe_rows_within(t, "Qwen1.5-MoE-A2.7B-4L Q4_K_M: ", r)
+    }
+    if (gpu_want_cuda()) {
+        pool_prompt_refused_cell(t, "Qwen1.5-MoE-A2.7B-4L-Q4_K_M-local.gguf", QWEN2MOE_HOST_LAYERS)
     }
     delete r
     delete forms
@@ -581,7 +549,7 @@ def test_gpu_resident_moe_whole_ctx_refusal(t : T?) {
 let private PARITY_CUT_CTX = 2048l   //! the parity row's load context (`parity_row_load`)
 
 
-[test(description = "On Qwen1.5-MoE-A2.7B-4L Q8_0, the four-block cut over Q8_0 expert stacks, two of the four routed layers' experts asked onto the host hold the CPU chain within the routed bar over one and two windows and the streamed windows the stream twin's bar of the host's sums; the N-row command's plain act and shared-expert requant batch two sessions bit for bit what each reads alone, at one window and past the unsplit position; on the CUDA driver under the pinned MMQ winners the one-window feed and the host cells hold 20 percent of max logit of the CPU chain, the meet splitting the experts and the prompt stream off as control; on the q8 CPU form, on every box, the cut fed the parity reference's greedy stream after the counting fixture keeps every reference id within 2% of its row's top logit, the stream one step late outside; on the Metal home's blob twin, one load on a das_metal build: on the shared-expert Qwen1.5-MoE-A2.7B-4L Q8_0, the batched bench row serves four streams at a rate through the Metal batched driver's rows site, every timed step a device step, none on the CPU stack; on Qwen1.5-MoE-A2.7B-4L Q8_0, one row through the batched driver's same-slab verify lands logits within 2.0 of the single-row step's over 12 rounds, while the one-step-off control lands outside that bar; on the same twin the Metal kernel census's zoo row and the short prefill window on the gathered expert route within 0.08 of the CPU peak on the portable CPU form, a changed last token outside; off the CUDA home the default form feeds the Vulkan census's routed row; each form loads once")]
+[test(description = "On Qwen1.5-MoE-A2.7B-4L Q8_0, the four-block cut over Q8_0 expert stacks, two of the four routed layers' experts asked onto the host hold the CPU chain within the routed bar over one and two windows and the streamed windows the stream twin's bar of the host's sums; the N-row command's plain act and shared-expert requant batch two sessions bit for bit what each reads alone, at one window and past the unsplit position; on the CUDA driver under the pinned MMQ winners the one-window feed and the host cells hold 20 percent of max logit of the CPU chain, the meet splitting the experts and the prompt stream off, with no pool asked, as the reference; on the q8 CPU form, on every box, the cut fed the parity reference's greedy stream after the counting fixture keeps every reference id within 2% of its row's top logit, the stream one step late outside; on the Metal home's blob twin, one load on a das_metal build: on the shared-expert Qwen1.5-MoE-A2.7B-4L Q8_0, the batched bench row serves four streams at a rate through the Metal batched driver's rows site, every timed step a device step, none on the CPU stack; on Qwen1.5-MoE-A2.7B-4L Q8_0, one row through the batched driver's same-slab verify lands logits within 2.0 of the single-row step's over 12 rounds, while the one-step-off control lands outside that bar; on the same twin the Metal kernel census's zoo row and the short prefill window on the gathered expert route within 0.08 of the CPU peak on the portable CPU form, a changed last token outside; off the CUDA home the default form feeds the Vulkan census's routed row; each form loads once")]
 def test_gpu_resident_moe_q8(t : T?) {
     return if (!family_on(t, "qwen2moe"))
     var r = QwenMoeRows()
@@ -596,7 +564,7 @@ def test_gpu_resident_moe_q8(t : T?) {
     if (r.cuda) {
         forms |> push(device_form())
     }
-    host_pair(forms, QWEN2MOE_HOST_LAYERS)
+    host_pair(forms, QWEN2MOE_HOST_LAYERS, gpu_want_cuda())
     forms |> push(device_form(regions = 2l, ctx = REGIONS_RIG_CTX))
     //! the parity row's environment pin; the row's K-quant native knob reads nothing on a file whose tagged sites are all Q8_0
     forms |> push(cpu_cells_form(backend = g_env_engine.pin_backend))
@@ -1607,13 +1575,13 @@ def private stream_twin_rows_within(t : T?; tag : string; r : StreamTwinRows) {
     }
 }
 
-[test(description = "Qwen3-30B UD-IQ2_XXS with four routed layers pinned to the host: the streamed windows' rows sit within the stream twin's bar of the host sums, the device claiming first; on the parity row's CPU form, on every box, the file's frozen greedy ids token for token; each form loads once")]
+[test(description = "Qwen3-30B UD-IQ2_XXS with four routed layers pinned to the host: the streamed windows' rows sit within the stream twin's bar of the host sums (on the CUDA home the host-sums half asks no pool), the device claiming first; on the parity row's CPU form, on every box, the file's frozen greedy ids token for token; each form loads once")]
 def test_gpu_resident_moe_stream_twin_iq(t : T?) {
     return if (!family_on(t, "qwen3moe"))
     var r : StreamTwinRows
     var forms <- [for (stream in fixed_array(true, false));
         device_form(regions = 1l, ctx = MOE_CUT_CTX, host_layers = TWIN_IQ_HOST_LAYERS,
-            pf_stream = stream) |> asking(KVDtype.f16)]
+            pf_stream = stream, pool_slots = stream ? 0l : stream_off_pool(gpu_want_cuda())) |> asking(KVDtype.f16)]
     let pins = pin_stream(0l, plain_steps = false)   //! the device claims first
     with_cpu_and_gpu_model(t, "llm", "Qwen3-30B-A3B-Instruct-2507-UD-IQ2_XXS.gguf", PARITY_ROW_CTX, forms, false, true) $(var m, form) {
         if (form.on_gpu) {

@@ -42,7 +42,7 @@ struct ModelForm {
     //! -1 the environment's; no knob off Vulkan
     fuse_bisect : int64 = -1l
     //! the hot expert pool's slots a layer asked through the tier's want
-    //! (`want_heat`) for the load: 0 the want as the call found it
+    //! (`want_heat`) for the load: 0 the want as the call found it, < 0 no pool
     pool_slots : int64
     //! the mirror context `ctx` asked whole (`set_gpu_ctx_strict`): the
     //! load declines where the card cannot hold it, else it shrinks
@@ -373,7 +373,7 @@ def form_name(f : ModelForm) : string {
 //! the load-time asks of `f`'s tier and drivers - the pool's slots, the coopmat
 //! mode - as a form's name words them
 def private tier_want_note(f : ModelForm) : string {
-    let heat = f.pool_slots > 0l ? ", {f.pool_slots} pool slots" : ""
+    let heat = f.pool_slots > 0l ? ", {f.pool_slots} pool slots" : (f.pool_slots < 0l ? ", no pool" : "")
     return f.coopmat >= 0 ? "{heat}, coopmat mode {f.coopmat}" : heat
 }
 

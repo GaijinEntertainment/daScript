@@ -1817,8 +1817,8 @@ def public set_moe_gpu_ffn_xf_async_hooks(begin : MoeGpuFfnXfBeginFn; join : Moe
 var private g_moe_gpu_pool_prompt_window = true
 
 //! whether the armed home's expert chain serves a routed prompt window over the hot pool's own planes, off any streamed
-//! group - a home with no batch chain serves one only off a streamed group, so such a window's picks stay the host's
-//! (`pool_window_host_sums`)
+//! group - a home with no batch chain opens one only over a streamed group, so its load of host layers under a pool with the
+//! prompt stream off fails by name (`pool_prompt_refusal`)
 def public moe_gpu_pool_prompt_window() : bool => g_moe_gpu_pool_prompt_window
 
 //! The bucket-row cap of the async arm (one chunk); 0 when no async chain is installed.
@@ -1917,7 +1917,7 @@ struct GpuTierWant {
     auto_tier : bool     //!< ask for the discrete home: the whole-model driver, hybrid for a MoE the card does not hold whole
     moe_stream : int64   //!< streamed prefill layers S below the device-held set (auto: -1 = all of them)
     vram_mb : int64      //!< resident-weight VRAM cap override in MB (0 = query the device)
-    heat : int64         //!< hot expert pool slots per layer C (0 = the plan's pick)
+    heat : int64         //!< hot expert pool slots per layer C (0 = the plan's pick, < 0 no pool, as DASLLAMA_GPU_HEAT=0)
 }
 
 var g_gpu_want = GpuTierWant()

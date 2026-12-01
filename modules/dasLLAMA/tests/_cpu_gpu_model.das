@@ -118,8 +118,8 @@ def private device_form_run(t : T?; path : string; ctx : int64; form : ModelForm
     if (form.host_layers > 0l) {
         set_gpu_want_pf_stream(form.pf_stream ? 1 : 0)
     }
-    if (form.pool_slots > 0l) {
-        want_heat(form.pool_slots)   //! the plan seats the pool at load; the stream pins put the want back
+    if (form.pool_slots != 0l) {
+        want_heat(form.pool_slots)   //! the plan seats the pool at load (none at a negative ask); the stream pins put the want back
     }
     let depth = mtp_depth_pin()
     if (form.mtp_depth > 0l) {

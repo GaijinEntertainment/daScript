@@ -32,6 +32,7 @@ require _model_tier public   // models_dir() + model_available() presence/size-t
 require _resident_feed public   // resident_ready, load_resident, resident_prompt, resident_then_cpu_feed, feed_steps_within, tile_arm_tag
 require _format_census   // census_cell: a census fixture's every site in its own format
 require _cpu_gpu_model   // ModelForm, FeedRows, feed_rows: the forced feed's collector form
+require _child_run   // child_verb_cmd, run_verb_child: the unsupported configuration's load, read in a child
 
 [init]
 def private allow_cpu_prefill_intent() {
@@ -594,4 +595,23 @@ def private moe_host_twin_within(t : T?; tag : string; r : MoeHostRows) {
             return feed_piece(r.twin_on, r.twin_off, id)
         }
     }
+}
+
+//! the pool a stream-off reference form asks (`ModelForm.pool_slots`): none on the CUDA home (`cuda`), which opens no prompt
+//! window over the pool's own planes - the host sums the host layers' prompt picks there - and the plan's pick elsewhere
+def stream_off_pool(cuda : bool) : int64 => cuda ? -1l : 0l
+
+//! on the CUDA home, `file`'s load with `host_layers` routed layers' experts on the host under the hot pool and the prompt stream
+//! off, in a child: the load fails by name - the home opens no prompt window over the pool's own planes, so the configuration
+//! is not supported there (`pool_prompt_refusal`)
+def pool_prompt_refused_cell(t : T?; file : string; host_layers : int64) {
+    let path = path_join(models_dir(), file)
+    var out : string
+    run_verb_child(child_verb_cmd("resident-load", [(name = "DASLLAMA_GPU", value = "1"), (name = "DASLLAMA_CUDA", value = "1"),
+        (name = "DASLLAMA_GPU_HOST_LAYERS", value = "{host_layers}"), (name = "DASLLAMA_GPU_PF_STREAM", value = "0")],
+        "\"{path}\" 0"), 240.0, out)
+    t |> success(find(out, "on the cuda home: {host_layers} routed layers' experts are on the host under a hot pool of") >= 0
+        && find(out, "the prompt stream is off (DASLLAMA_GPU_PF_STREAM=0 asked it)") >= 0
+        && find(out, "this configuration is not supported") >= 0 && find(out, "ROOT_DONE") < 0,
+        "{file}: the CUDA home's load of {host_layers} host layers under the pool with the prompt stream off fails by name:\n{out}")
 }
