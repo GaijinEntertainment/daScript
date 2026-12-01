@@ -241,6 +241,11 @@ def moe_fixture_admitted(var h : Held; tr : Model; fx : MoeFixture) : int64 {
             "at least the first {fx.host_layers_ask} routed layers' experts serve on the host " +
             "as the fixture asked (set_gpu_host_layers), and fewer than all " +
             "{tr.config.n_layers}: {host_layers} do")
+    } elif (fx.expect_host_layers && host_layers >= tr.config.n_layers) {   //! a box fact: no routed layer left on this card's device
+        h |> held_skip("this card holds no device-routed layer beside the {fx.strict_ctx}-position mirror: all " +
+            "{tr.config.n_layers} routed layers' experts serve on the host, so the device-routed cells need a card with room " +
+            "for one routed layer's experts beside the mirror and the token table")
+        return -1l
     } elif (fx.expect_host_layers) {
         h |> held_fact(host_layers < tr.config.n_layers,
             "the card does not hold the experts whole: the first {host_layers} of " +

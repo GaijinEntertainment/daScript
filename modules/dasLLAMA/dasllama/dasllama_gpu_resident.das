@@ -1382,8 +1382,12 @@ def resident_plan(t : Model; seq_cap : int64; kdt, vdt : KVDtype; hot_cap : int6
     p.weight_bytes += resident_dn_ba_f32_bytes(t)
     p.weight_bytes += resident_ple_f32_bytes(t)
     p.weight_bytes += resident_router_bytes(c, n_moe)
+    let emb = resident_emb_plane(t)
+    let emb_bytes = resident_emb_gather_want(c) && emb.on ? moe_gpu_plane_bytes(c.dim, c.vocab_size, int(emb.f)) : 0l
     if (p.host_layers > 0l && rdec_hot_installed() && c.n_expert_used <= int64(RDEC_HOT_PICKS)) {
-        let room = p.usable_bytes - p.weight_bytes - p.scratch_bytes
+        //! the token table's room is set aside first: a pool sized over it would push the table off the card, and the host-layer
+        //! walk would hand the host every routed layer chasing it
+        let room = p.usable_bytes - p.weight_bytes - p.scratch_bytes - emb_bytes
         let floor_kv = resident_mirror_bytes(t, resident_hot_floor_ctx(seq_cap, rdec_ctx_asked_whole()), kdt, g_rdec_regions_want) * 8l / 7l
         let fit = resident_hot_fit(resident_hot_ask(), hot_cap, room - p.kv_bytes, room - floor_kv, resident_hot_slot_bytes_host_layers(t, p.host_layers), c.n_expert)
         p.hot_slots = fit.slots
@@ -1395,8 +1399,6 @@ def resident_plan(t : Model; seq_cap : int64; kdt, vdt : KVDtype; hot_cap : int6
     }
     let total = p.weight_bytes + p.kv_bytes + p.scratch_bytes + p.hot_bytes
     let usable = p.usable_bytes
-    let emb = resident_emb_plane(t)
-    let emb_bytes = resident_emb_gather_want(c) && emb.on ? moe_gpu_plane_bytes(c.dim, c.vocab_size, int(emb.f)) : 0l
     p.emb_bytes = total + emb_bytes <= usable ? emb_bytes : 0l
     p.weight_bytes += p.emb_bytes
     let ple_tbl_want = has_ple(c) && resident_emb_fmt_ok(t.ple_emb_fmt) && resident_gpu_embed() && rdec_prefill_ids_installed() && rdec_ple_installed()
@@ -1696,16 +1698,26 @@ def private resident_plan_host_layers(t : Model; rkdt : KVDtype; seq_cap : int64
     return all_host if (h0 < 0l)
     var plan = all_host
     let ask = resident_host_layers_ask()
-    var h = clamp(ask, h0, n_moe)
-    while (h <= n_moe) {   // the pool over the host layers takes room the count did not see: one more layer to the host where the candidate misses
-        plan = resident_plan(t, seq_cap, rkdt, rkdt, HOT_SLOTS_AUTO, h)
-        break if (plan.fits && resident_plan_table_on(t, plan))
-        h++
+    //! the pool over the host layers takes room the count did not see: one more layer to the host where the candidate misses
+    let h = host_layers_walk(clamp(ask, h0, n_moe), n_moe) $(cand) {
+        plan = resident_plan(t, seq_cap, rkdt, rkdt, HOT_SLOTS_AUTO, cand)
+        return plan.fits && resident_plan_table_on(t, plan)
     }
     if (announce && plan.fits) {
         resident_host_layers_say(h, n_moe, seq_cap, ask > h0 ? " - {ask} asked (set_gpu_host_layers, DASLLAMA_GPU_HOST_LAYERS) where {h0} would fit" : "")
     }
     return plan
+}
+
+//! the host-layer count the plan walk settles on: `from` up, one layer at a time, to the first count whose plan `holds`, never past
+//! `n_moe` - every routed layer on the host is the last count tried, held or not (the plan it built stands). Non-private: the
+//! serving declines' tests hold it
+def host_layers_walk(from, n_moe : int64; holds : block<(h : int64) : bool>) : int64 {
+    var h = from
+    while (!invoke(holds, h) && h < n_moe) {
+        h++
+    }
+    return h
 }
 
 //! the plan holds the token table the device gathers its rows off (`resident_emb_gather_want`): a hybrid split moves one more

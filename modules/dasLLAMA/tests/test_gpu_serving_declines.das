@@ -2539,3 +2539,16 @@ def test_nextn_off_refusals(t : T?) {
         t |> equal(served, "", "control: with loads taking the head the ask passes to the model's own rule")
     }
 }
+
+[test(description = "The host-layer walk settles on the first count whose plan holds, never past the routed layer count: a walk no count holds ends at every routed layer on the host, and an ask past the floor starts there")]
+def test_host_layers_walk(t : T?) {
+    t |> equal(host_layers_walk(22l, 48l) $(h) => h >= 23l, 23l, "the first count that holds")
+    t |> equal(host_layers_walk(22l, 48l) $(_h) => false, 48l, "no count holds: every routed layer on the host, never 49 of 48")
+    t |> equal(host_layers_walk(48l, 48l) $(_h) => false, 48l, "a walk from the last count stays there")
+    var tried = 0l
+    let at = host_layers_walk(30l, 48l) $(_h) {
+        tried++
+        return true
+    }
+    t |> success(at == 30l && tried == 1l, "the first count tried that holds ends the walk at once ({at}, {tried} tried)")
+}
