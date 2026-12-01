@@ -577,3 +577,24 @@ def test_gemma4v_e4b(t : T?) {
         }
     }
 }
+
+[test(description = "A GPU-flavored gemma4v image asked on the CPU home refuses by name having sized the residual rows a device chain lands and none of the CPU block scratch")]
+def test_gemma4v_gpu_image_no_cpu_scratch(t : T?) {
+    let tw = Gemma4vTower(patch = 16l, patch_dim = 768l, merge = 3l, pos_entries = 3l, n_embd = 8l, n_head = 2l, n_ff = 8l,
+        proj_dim = 8l, dev_backend = TowerDev.metal)
+    var inscope st = Gemma4vState()
+    var inscope planes : array<float>
+    planes |> resize(48l * 48l * 3l)
+    var inscope out : array<float>
+    var refused = false
+    with_cpu_home_() {
+        try {
+            gemma4v_encode(tw, st, planes, 48l, 48l, out)
+        } recover {
+            refused = true
+        }
+    }
+    t |> success(refused, "the GPU-flavored image's encode on the CPU home refuses by name")
+    t |> equal(long_length(st.x), 9l * tw.n_embd, "the residual rows sized for a device chain's landing")
+    t |> success(empty(st.xb) && empty(st.xb2) && empty(st.qq) && empty(st.hg) && empty(st.hu), "no CPU block scratch on the GPU image")
+}

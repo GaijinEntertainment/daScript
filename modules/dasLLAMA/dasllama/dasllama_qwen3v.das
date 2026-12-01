@@ -807,20 +807,23 @@ def private q3v_block(t : Qwen3vTower; var s : Qwen3vState; l, npos : int64) {
     asr_prof_add("q3v.ffn", tp)
 }
 
-//! the stem's column half, both routes: the CPU route's im2col + scratch sizing + the pos table resized off-grid
+//! the stem's column half, both routes: the CPU route's im2col, the pos table resized off-grid, and the block scratch on a CPU
+//! image alone - a GPU image's chain reads the planes and the pos table, and the CPU chain refuses that image
 def private q3v_stem_cols(t : Qwen3vTower; var s : Qwen3vState; planes : array<float>; w, h, pw, ph : int64; im2col : bool) : int64 {
     let d = t.n_embd
     let npos = im2col ? im2col_rgb_patches(planes, w, h, t.patch, s.x0) : pw * ph
-    ensure_length(s.xn, npos * d)
-    ensure_length(s.x, npos * d)
-    ensure_length(s.xb, npos * d)
-    ensure_length(s.xb2, npos * d)
-    ensure_length(s.qkv, npos * 3l * d)
-    ensure_length(s.qq, npos * d)
-    ensure_length(s.kk, npos * d)
-    ensure_length(s.vv, npos * d)
-    ensure_length(s.hu, npos * t.ff_pad)
-    ensure_length(s.m0, (npos / 4l) * 4l * d)
+    if (t.dev_backend == TowerDev.none) {
+        ensure_length(s.xn, npos * d)
+        ensure_length(s.x, npos * d)
+        ensure_length(s.xb, npos * d)
+        ensure_length(s.xb2, npos * d)
+        ensure_length(s.qkv, npos * 3l * d)
+        ensure_length(s.qq, npos * d)
+        ensure_length(s.kk, npos * d)
+        ensure_length(s.vv, npos * d)
+        ensure_length(s.hu, npos * t.ff_pad)
+        ensure_length(s.m0, (npos / 4l) * 4l * d)
+    }
     if (pw != t.pos_side || ph != t.pos_side) {
         interpolate_grid_bilinear_aa(s.pos_rs, t.blob, t.pos_w, t.pos_side, t.pos_side, pw, ph, d)
     }
@@ -928,7 +931,9 @@ def qwen3v_encode(t : Qwen3vTower; var s : Qwen3vState; planes : array<float>; w
     let nds = t.n_deepstack
     if (nds > 0l) {
         ensure_length(out, (npos / 4l) * qwen3v_row_width(t))
-        ensure_length(s.ds_mid, (npos / 4l) * 4l * t.n_embd)
+        if (t.dev_backend == TowerDev.none) {   //! the CPU taps' LayerNorm rows
+            ensure_length(s.ds_mid, (npos / 4l) * 4l * t.n_embd)
+        }
         ensure_length(s.ds_slice, (npos / 4l) * t.proj_dim)
     }
     var gpu_served = false

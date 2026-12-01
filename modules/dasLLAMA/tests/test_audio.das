@@ -2404,6 +2404,45 @@ def test_encoder_state_sizing(t : T?) {
     }
 }
 
+[test(description = "make_encoder_state on a GPU-flavored audio tower sizes the rows its seats land - x, xb and out - and none of the CPU chain's scratch; the same tower's CPU image sizes that scratch too")]
+def test_encoder_state_gpu_image(t : T?) {
+    var tw = AudioTower(n_mel = 80l, d_model = 64l, n_head = 2l, n_layer = 1l, n_ff = 256l, n_ctx = 1500l,
+        proj_dim = 32l, q8 = true, dev_backend = TowerDev.metal)
+    let rows = audio_tokens_per_chunk(tw)
+    var inscope g <- make_encoder_state(tw)
+    t |> equal(long_length(g.x), tw.n_ctx * tw.d_model, "the GPU image's state holds the residual rows")
+    t |> equal(long_length(g.xb), tw.n_ctx * tw.d_model, "the GPU image's state holds the normed rows")
+    t |> equal(long_length(g.out), rows * tw.proj_dim, "the GPU image's state holds the soft tokens")
+    for (n in [long_length(g.x1), long_length(g.x2), long_length(g.qq), long_length(g.hp), long_length(g.att), long_length(g.h),
+               long_length(g.pooled), long_length(g.xqi), long_length(g.xsi)]) {
+        t |> equal(n, 0l, "the GPU image's state holds none of the CPU chain's scratch")
+    }
+    tw.dev_backend = TowerDev.none
+    var inscope c <- make_encoder_state(tw)
+    t |> equal(long_length(c.h), tw.n_ctx * tw.n_ff, "the CPU image's state holds the FFN hidden")
+    t |> success(!empty(c.xqi) && !empty(c.att) && !empty(c.x1), "the CPU image's state holds the requant image, the scores and the conv stem")
+}
+
+[test(description = "qwen3a_encode on a GPU-flavored tower asked on the CPU home refuses by name before it sizes the CPU chain's cblob requant image")]
+def test_qwen3a_gpu_image_no_cpu_requant(t : T?) {
+    let tw = Qwen3aTower(core = AudioTower(n_mel = 128l, d_model = 32l, n_head = 2l, n_ctx = QWEN3A_TOK_PER_CHUNK,
+        dev_backend = TowerDev.metal), n_ch = 4l, proj_dim = 32l, cq8 = true)
+    var inscope s <- make_encoder_state(tw.core)
+    var inscope cs = Qwen3aConvState()
+    var inscope win = MelChunk(n_mel = 128l, n_len = QWEN3A_CHUNK)
+    win.data |> resize(128l * QWEN3A_CHUNK)
+    var refused = false
+    with_cpu_home_() {
+        try {
+            qwen3a_encode(tw, s, cs, win)
+        } recover {
+            refused = true
+        }
+    }
+    t |> success(refused, "the GPU-flavored image's encode on the CPU home refuses by name")
+    t |> equal(long_length(cs.xq), 0l, "the refused encode sized no cblob requant image")
+}
+
 let private PK_DEVICE_PLOG_BAR = 1e-4   //!< the device decode's plog off the CPU's: float log-sums over a recurrence of several hundred tokens, 2.3e-5 measured on gb1
 
 // The device legs of a Parakeet bin's device-decode twin, on a lane's `@dev` form - `m`, the lane's GPU-flavored model

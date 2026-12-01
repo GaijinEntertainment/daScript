@@ -669,17 +669,21 @@ def private g3v_block(t : Gemma3vTower; var s : Gemma3vState; l, npos : int64) {
 def private g3v_im2col(t : Gemma3vTower; var s : Gemma3vState; planes : array<float>; w, h : int64) : int64
     => im2col_rgb_patches(planes, w, h, t.patch, s.x0, gemma3v_patch_pad(t))
 
-//! scratch sized on both routes, the CPU im2col only under `im2col`; the planes arrive normalized (encode_image_ owns the mean/std step)
+//! the residual rows sized on both routes (a device chain whose tail stays off lands its block rows there), the block scratch
+//! on a CPU image alone (the CPU chain refuses a GPU image), the CPU im2col only under `im2col`; the planes arrive normalized
+//! (encode_image_ owns the mean/std step)
 def private g3v_stem_cols(t : Gemma3vTower; var s : Gemma3vState; planes : array<float>; w, h : int64; im2col : bool) : int64 {
     let d = t.n_embd
     let npos = im2col ? g3v_im2col(t, s, planes, w, h) : (w / t.patch) * (h / t.patch)
     ensure_length(s.x, npos * d)
-    ensure_length(s.xb, npos * d)
-    ensure_length(s.xb2, npos * d)
-    ensure_length(s.qq, npos * d)
-    ensure_length(s.kk, npos * d)
-    ensure_length(s.vv, npos * d)
-    ensure_length(s.h, npos * t.ff_pad)
+    if (t.dev_backend == TowerDev.none) {
+        ensure_length(s.xb, npos * d)
+        ensure_length(s.xb2, npos * d)
+        ensure_length(s.qq, npos * d)
+        ensure_length(s.kk, npos * d)
+        ensure_length(s.vv, npos * d)
+        ensure_length(s.h, npos * t.ff_pad)
+    }
     return npos
 }
 

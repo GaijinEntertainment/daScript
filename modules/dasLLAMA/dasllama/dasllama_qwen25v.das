@@ -626,20 +626,23 @@ def private q25v_block(t : Qwen25vTower; var s : Qwen25vState; l, npos : int64) 
     asr_prof_add("q25v.ffn", tp)
 }
 
-//! the stem's column half, both routes: the CPU route's im2col at the padded stride, and s.x0/s.mout sized for the driver
+//! the stem's column half, both routes: the CPU route's im2col at the padded stride, s.mout sized for the driver, and the block
+//! scratch on a CPU image alone - the CPU chain refuses a GPU image
 def private q25v_stem_cols(t : Qwen25vTower; var s : Qwen25vState; planes : array<float>; w, h : int64; im2col : bool) : int64 {
     let d = t.n_embd
     let npos = im2col ? im2col_rgb_patches(planes, w, h, t.patch, s.x0, q25v_patch_pad(t)) : (w / t.patch) * (h / t.patch)
-    ensure_length(s.xn, npos * d)
-    ensure_length(s.x, npos * d)
-    ensure_length(s.xb, npos * d)
-    ensure_length(s.xb2, npos * d)
-    ensure_length(s.qq, npos * d)
-    ensure_length(s.kk, npos * d)
-    ensure_length(s.vv, npos * d)
-    ensure_length(s.hg, npos * t.ff_pad)
-    ensure_length(s.hu, npos * t.ff_pad)
-    ensure_length(s.m0, (npos / 4l) * 4l * d)
+    if (t.dev_backend == TowerDev.none) {
+        ensure_length(s.xn, npos * d)
+        ensure_length(s.x, npos * d)
+        ensure_length(s.xb, npos * d)
+        ensure_length(s.xb2, npos * d)
+        ensure_length(s.qq, npos * d)
+        ensure_length(s.kk, npos * d)
+        ensure_length(s.vv, npos * d)
+        ensure_length(s.hg, npos * t.ff_pad)
+        ensure_length(s.hu, npos * t.ff_pad)
+        ensure_length(s.m0, (npos / 4l) * 4l * d)
+    }
     ensure_length(s.mout, (npos / 4l) * t.proj_dim)
     return npos
 }

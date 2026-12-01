@@ -1514,8 +1514,8 @@
     whole-position misses where the other two agree - so the 26B cells hold a 1.25 perplexity
     ratio. Unquirked: the CPU chain's chunk perplexity within 2% of llama.cpp's on both files.
 144. **A 16-bit weight file never serves in its own format.** A bf16 or f16 GGUF (Qwen3-8B-BF16
-    on the M5) is requantized to q8 at load under the default mode, and the fp32 mode widens it
-    to f32, which the Metal blob form declines, so it serves on the CPU alone; the only native
+    on the M5) is requantized to q8 when its image is minted, and the fp32 mode widens it to f32
+    on the CPU home alone; the Metal and discrete homes refuse a non-q8 load by name. The only native
     16-bit region is the gemma-4 E-series per-layer-embedding projection, which the bf16 word form
     of `GkRouterGemv` serves at decode on both homes and the `metal_bf16_mulmm` stamps serve in the
     Metal window. The Metal sweep's bf16 row therefore has no like-for-like
@@ -2826,18 +2826,19 @@
     CPU on a model with no planar plane declined by name to its caller, the server failing the request and not the
     process; a declined re-arm restoring the model to a served state or failing the slot's bind; the host copies a
     re-arm alone reads read again from the file at the re-arm; and the live walk taking the models it declines today.
-307. **A tower's device seat leaves its host planes, and CPU scratch a GPU call never reads, in place.** On the Vulkan and
-    CUDA homes a vision or audio tower's image stays mapped whole after the upload touched every byte of it, read again
-    only for a re-upload after a model drop and for the upload key's sample of host words; nothing releases the pages.
-    Scratch is sized for the CPU chain whatever serves: a vision tower's block scratch grows on the GPU path
-    (`ChatSession.embedder_scratch`: qwen3v to its token cap, gemma3v fixed at 4096 patches), an audio encoder state
-    allocates the whole CPU set where a GPU seat touches `x`, `xb` and `out` (`make_encoder_state`), and an ASR
-    decoder's sessions are flat at 8192 positions. Some weights sit in two forms at once: gemma3v's and qwen3v's exact
-    lanes as f32 and a full f16 twin, qwen25v uploading both, whisper's tied embedding as f32 and q8 on its CPU q8
-    image. With the image rail off a tower's image is built in anonymous memory. Done = for each tower family on each
-    home, the host bytes after the load, after the first device-served call and a session's, each held to a stated
-    need; the scratch sized where a call stays on the CPU; the uploaded pages released or the image read as the live
-    load reads its gguf (`ARCHITECTURE_ENGINE_MEMORY.md#gguf-live-load`); and the two-form cases either one form or the reason for both in the family's architecture section.
+307. **A tower's device seat leaves its host planes, and host memory a GPU call never reads, in place.** On the Vulkan
+    and CUDA homes a vision or audio tower's image stays mapped whole after the upload touched every byte of it, read
+    again only for a re-upload after a model drop and for the upload key's sample of host words; nothing releases the
+    pages. An ASR decoder's sessions are flat host-KV sessions at up to 8192 positions (`create_session_`, Qwen3-ASR's
+    `create_qwen3a_asr_session` among them) whatever home serves the decoder, never `create_device_session_`.
+    Parakeet's, canary's and gemma4a's stage scratch, sized lazily inside the CPU stages, is not traced against their
+    device hooks. Some weights sit in two forms at once: gemma3v's and qwen3v's exact lanes as f32 and a full f16 twin,
+    qwen25v uploading both, whisper's tied embedding as f32 and q8 on its CPU q8 image. With the image rail off a
+    tower's image is built in anonymous memory. Done = for each tower family on each home, the host bytes after the
+    load, after the first device-served call and a session's, each held to a stated need; the ASR decoder sessions and
+    the three families' stage scratch sized where a call stays on the CPU; the uploaded pages released or the image read
+    as the live load reads its gguf (`ARCHITECTURE_ENGINE_MEMORY.md#gguf-live-load`); and the two-form cases either one
+    form or the reason for both in the family's architecture section.
 308. **A plane the residency plan charges is taken past the arm on three paths.** The CUDA home takes its window
     chain's planes when the driver arms (`ARCHITECTURE_ENGINE_MEMORY.md#cuda-window-planes-at-arm`); the Vulkan home
     takes its own inside the first prefill (`pf_setup`), and the CUDA home's NextN head warm planes

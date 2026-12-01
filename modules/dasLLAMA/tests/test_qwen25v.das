@@ -435,3 +435,24 @@ def test_qwen25v_tower(t : T?) {
         gpu_tower_shutdown(TowerFamily.vision)
     }
 }
+
+[test(description = "A GPU-flavored qwen25v image asked on the CPU home refuses by name having sized the merger rows a device chain lands and none of the CPU block scratch")]
+def test_qwen25v_gpu_image_no_cpu_scratch(t : T?) {
+    let tw = Qwen25vTower(patch = 14l, patch_dim = 588l, merge = 2l, win_px = 28l, n_embd = 8l, n_head = 2l, n_ff = 8l,
+        ff_pad = 8l, proj_dim = 8l, dev_backend = TowerDev.metal)
+    var inscope st = Qwen25vState()
+    var inscope planes : array<float>
+    planes |> resize(28l * 28l * 3l)
+    var inscope out : array<float>
+    var refused = false
+    with_cpu_home_() {
+        try {
+            qwen25v_encode(tw, st, planes, 28l, 28l, out)
+        } recover {
+            refused = true
+        }
+    }
+    t |> success(refused, "the GPU-flavored image's encode on the CPU home refuses by name")
+    t |> equal(long_length(st.mout), tw.proj_dim, "the merger rows sized for a device chain's landing")
+    t |> success(empty(st.x) && empty(st.xn) && empty(st.qq) && empty(st.hg) && empty(st.m0), "no CPU block scratch on the GPU image")
+}

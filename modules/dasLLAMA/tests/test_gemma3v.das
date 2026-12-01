@@ -458,3 +458,24 @@ def test_gemma3v_tower(t : T?) {
         gpu_tower_shutdown(TowerFamily.vision)
     }
 }
+
+[test(description = "A GPU-flavored gemma3v image asked on the CPU home refuses by name having sized the residual rows a device chain lands and none of the CPU block scratch")]
+def test_gemma3v_gpu_image_no_cpu_scratch(t : T?) {
+    let tw = Gemma3vTower(image_px = 28l, patch = 14l, patch_dim = 588l, merge = 2l, n_embd = 8l, n_head = 2l, n_ff = 8l,
+        ff_pad = 8l, proj_dim = 8l, dev_backend = TowerDev.metal)
+    var inscope st = Gemma3vState()
+    var inscope planes : array<float>
+    planes |> resize(28l * 28l * 3l)
+    var inscope out : array<float>
+    var refused = false
+    with_cpu_home_() {
+        try {
+            gemma3v_encode(tw, st, planes, 28l, 28l, out)
+        } recover {
+            refused = true
+        }
+    }
+    t |> success(refused, "the GPU-flavored image's encode on the CPU home refuses by name")
+    t |> equal(long_length(st.x), 4l * tw.n_embd, "the residual rows sized for a device chain's landing")
+    t |> success(empty(st.xb) && empty(st.xb2) && empty(st.qq) && empty(st.h), "no CPU block scratch on the GPU image")
+}
