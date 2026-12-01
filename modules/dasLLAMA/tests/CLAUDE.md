@@ -4174,7 +4174,9 @@ rail's witnesses, each within the routed bar of the CPU chain; on the CUDA home,
 it holds the window chain again, the seat's control),
 the meet's host share forced through `set_moe_host_first` and witnessed by its counter, since a small carrier's device
 ring would otherwise take every expert, and the fed steps' host picks witnessed off the device planes too (`g_rare_dec_rows`:
-the one-row rail). Each file is one block (`with_cpu_and_gpu_model`): its four-layer form feeds the format cells (and, on
+the one-row rail). Each file is one block (`with_cpu_and_gpu_model`): its format form - the fixture's host layers under a pool pinned at
+16 slots (`RAIL_CELL_SLOTS`), since a pool the plan sizes holds every expert of a cut's host layer and leaves the fed steps no
+pick for the rail - feeds the format cells (and, on
 the Q4_K file, the rail's batched arm off), the share's pinned pool is a form of its own, each pool cell whose witness is a cold pool's
 fills opens a two-layer form of its own, and the CPU form's feeds answer every cell. The Q4_K file's hot-pool form puts
 two of its three layers on the host, so the plan's room arms the unasked pool, and holds the pool's slots filled off the layers' pinned mirrors (`g_rare_slot_copies`) with its uploads counted;

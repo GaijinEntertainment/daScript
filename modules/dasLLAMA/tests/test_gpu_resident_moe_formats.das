@@ -50,6 +50,9 @@ require _model_tier   // family_on: the Metal rows' family filter
 
 let private QWEN15_MOE_EXPERTS = 60l   //! the carrier's routed experts a layer (Qwen1.5-MoE-A2.7B): a pool at or past it never fills
 let private SHARE_CELL_SLOTS = 16l     //! the share cell's pool: a quarter of the experts, so a step's misses outrun the free slots
+//! the format form's pool: a quarter of a layer's experts, so the fed steps' picks outside it reach the one-copy rail - a pool
+//! the plan sizes by its room holds every expert of a cut's host layers once the window has filled it
+let private RAIL_CELL_SLOTS = 16l
 let private CARRIER_CTX = 32768l        //! the carrier's own context: the matrix's mirror arms uncapped
 let private POOL_HOST_LAYERS = 2l      //! the pool cells' host layers: two of the cut's three, a form apart from the format form's one
 
@@ -89,6 +92,7 @@ def private witness_since(var h : Held; at : HostRailAt; one_row_rail, dev_rows 
         h |> held_fact(g_rare_dev_rows > at.dev_rows, "the rare rail read {g_rare_dev_rows - at.dev_rows} rows off the device planes over {what} - the kernels' rows are in the bar")
     }
     if (one_row_rail) {
+        to_log(LOG_INFO, "{what}: the fed steps' host picks read {g_rare_dec_rows - at.dec_rows} pairs through the rail, the pool {gpu_resident_hot_slots()} slots\n")
         h |> held_fact(g_rare_dec_rows > at.dec_rows, "the fed steps' host picks read {g_rare_dec_rows - at.dec_rows} pairs off the device planes through the rail - the steps' logits are in the bar")
     }
 }
@@ -157,8 +161,8 @@ def private add_cell(var r : MatrixRows; title : string; at : CellForm; n : int6
     r.cells |> emplace(c)
 }
 
-//! the format cells' form: the fixture's host-layer ask
-def private format_form(fx : MoeFixture) : CellForm => CellForm(layers = fx.host_layers_ask)
+//! the format cells' form: the fixture's host-layer ask under the rail cells' pool
+def private format_form(fx : MoeFixture) : CellForm => CellForm(layers = fx.host_layers_ask, slots = RAIL_CELL_SLOTS)
 
 //! why the pool cells skip: the environment asks no hot pool (the plan then sizes none, whatever the card's room); "" else
 def private pool_unasked_why() : string {
