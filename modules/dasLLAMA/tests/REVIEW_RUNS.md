@@ -17,6 +17,10 @@ test file or a cell as `REVIEW.md` (beside this file) defines it.
 included, and a cited run passes no `--rerun`.** A file the run reports from an earlier pass counts
 as run; `--rerun` runs every file and records no pass.
 
+**A run a PR cites is never an INCOMPLETE one, and a cell skipped for a missing model or fixture is
+never cited as coverage.** An INCOMPLETE run did not run the cells its missing files gate;
+`--allow-missing` changes its exit, not what it ran.
+
 **A final PR runs `run.das -- --changed --base <the commit its body names>` on a box holding the
 stocked artifacts of every file its `PLAN` line counts, never a whole-directory run instead.**
 

@@ -573,10 +573,12 @@ def run_command(cfg : FleetArgs; run, home : string; model_free : bool) : string
 //! prewarm's PREWARM and PREWARM-EXIT lines, the caches' CACHE-IN
 //! and CACHE-OUT lines, MODEL-FREE-EXIT,
 //! COPY-FAILED and RUN-EXIT lines and every red DONE
-//! line; the copy's state - failed on a file, done with its count of
-//! copies, or running; then each home's peak - the largest child's
-//! resident kB and the file it ran. A home no pod ran has no log and
-//! prints nothing
+//! line; the home's VERDICT - INCOMPLETE where a REPORT line says a
+//! run's model files or fixtures were missing (never green), else
+//! green or red by RUN-EXIT, else running; the copy's state - failed
+//! on a file, done with its count of copies, or running; then each
+//! home's peak - the largest child's resident kB and the file it ran.
+//! A home no pod ran has no log and prints nothing
 def status_command(run : string) : string {
     let homes = join(fleet_homes(), " ")
     let at = "{FLEET_LOGS}/{run}"
@@ -584,6 +586,9 @@ def status_command(run : string) : string {
         + " echo \"== $h: $(grep -cE 'DONE' $f) done\";"
         + " grep -E '^(\\[[IWE]\\] )?(REPORT|NEXT|WAIT|MISSING) |^PREWARM|^CACHE-(IN|OUT) |MODEL-FREE-EXIT|COPY-FAILED|RUN-EXIT|WALL |LOST |STOPPED' $f;"
         + " grep -E 'DONE' $f | grep -vE ' 0 failed, 0 errors';"
+        + " if grep -qE '^(\\[[IWE]\\] )?REPORT .* - INCOMPLETE: ' $f; then echo \"VERDICT $h: INCOMPLETE - cells did not run, a model file or fixture missing\";"
+        + " elif grep -q '^RUN-EXIT=0$' $f; then echo \"VERDICT $h: green\"; elif grep -q '^RUN-EXIT=' $f; then echo \"VERDICT $h: red\";"
+        + " else echo \"VERDICT $h: running\"; fi;"
         + " c={at}/$h/copy; if [ -f $c/failed ]; then echo \"COPY $h: failed on $(cat $c/failed)\";"
         + " elif [ -f $c/done ]; then echo \"COPY $h: done, $(grep -c '^COPIED ' $c/copy.log) file(s) copied\";"
         + " else echo \"COPY $h: running\"; fi; done;"

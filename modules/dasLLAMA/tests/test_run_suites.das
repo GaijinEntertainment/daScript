@@ -311,12 +311,13 @@ def test_argument_contracts(t : T?) {
     t |> equal(child_timeout(RunArgs(area = "tts")), 1200, "... and so does an area run")
 }
 
-//! the runner on `args`; `env` is a POSIX prefix of `NAME=value ` tokens its children inherit
-def private run_runner(args : string; var output : string&; env : string = "") : int {
+//! the runner on `args`; `env` is a POSIX prefix of `NAME=value ` tokens its children inherit; a dry run tests the runner,
+//! not coverage, so it says `--allow-missing` unless `allow_missing` is false
+def private run_runner(args : string; var output : string&; env : string = ""; allow_missing : bool = true) : int {
     //! the runner's child logs land in the test's own folder; cmd.exe has no `NAME=value` prefix, and `temp_dir` reads TEMP there
     let scratch = get_platform_name() == "windows" ? "" : "TMPDIR='{test_temp_dir()}' "
     let cache = "-module-cache {path_join(test_temp_dir(), "run_suites.dascache")}"   //! and its compile record
-    return unsafe(popen_timeout("{scratch}{env}{das_exe()} -dasroot {get_das_root()} {cache} {TESTS_DIR}/run.das -- {args}", 120.0, $(f) {
+    return unsafe(popen_timeout("{scratch}{env}{das_exe()} -dasroot {get_das_root()} {cache} {TESTS_DIR}/run.das -- {args}{allow_missing ? " --allow-missing" : ""}", 120.0, $(f) {
         if (f != null) {
             output = fread(f)
         }
@@ -1469,7 +1470,7 @@ def test_child_test_files_argv(t : T?) {
     t |> equal(child_test_files(["daslang", "dastest/dastest.das", "--", "--test", "modules/dasLLAMA/tests"]), "", "a folder: nothing an --only token names")
 }
 
-[test(description = "A dry runner run whose models directory lacks its file's models says each on a MISSING line at info alone, and its REPORT line at warning counts the missing files; under a warning floor no MISSING line prints and the REPORT does")]
+[test(description = "A dry runner run whose models directory lacks its file's models says each on a MISSING line at info alone and ends INCOMPLETE - its REPORT naming the missing files, its NEXT line how to get them, its exit RUN_INCOMPLETE_EXIT; with --allow-missing it still says INCOMPLETE and exits clean; under a warning floor no MISSING line prints and the REPORT does")]
 def test_runner_missing_lines_are_info(t : T?) {
     if (get_platform_name() == "windows") {
         t |> skip("the dry run stands in a POSIX no-op binary for the child")
@@ -1479,14 +1480,38 @@ def test_runner_missing_lines_are_info(t : T?) {
     mkdir_rec(dir)
     let args = "--suite stocked --only test_gpu_model_swap --das /usr/bin/true"
     var info : string
-    t |> equal(run_runner(args, info, "DASLLAMA_MODELS_DIR={dir} DAS_LOG_LEVEL=info "), 0, "the dry run exits clean:\n{info}")
+    t |> equal(run_runner(args, info, "DASLLAMA_MODELS_DIR={dir} DAS_LOG_LEVEL=info ", false), RUN_INCOMPLETE_EXIT, "the dry run missing its models exits INCOMPLETE:\n{info}")
     t |> success(find(info, "[I] MISSING SmolLM2-135M-Instruct-Q8_0.gguf") >= 0, "a missing model is an info line:\n{info}")
-    t |> success(find(info, "[W] REPORT suite stocked only test_gpu_model_swap: ") >= 0 && find(info, " model file(s) missing (each on a MISSING info line)") >= 0,
-        "the REPORT is the warning, counting the missing files:\n{info}")
+    t |> success(find(info, "REPORT suite stocked only test_gpu_model_swap: ") >= 0 && find(info, "[W] REPORT ") < 0 && find(info, " model file(s) missing (each on a MISSING info line)") >= 0,
+        "the REPORT counts the missing files:\n{info}")
+    t |> success(find(info, " - INCOMPLETE: ") >= 0 && find(info, "SmolLM2-135M-Instruct-Q8_0.gguf, ") >= 0, "the REPORT says INCOMPLETE and names the first files:\n{info}")
+    t |> success(find(info, "NEXT the run is INCOMPLETE: ") >= 0 && find(info, "--allow-missing") >= 0, "the NEXT line says how to get them and names the flag:\n{info}")
+    var allowed : string
+    t |> equal(run_runner(args, allowed, "DASLLAMA_MODELS_DIR={dir} DAS_LOG_LEVEL=info "), 0, "--allow-missing exits by the failures alone:\n{allowed}")
+    t |> success(find(allowed, " - INCOMPLETE: ") >= 0 && find(allowed, "NEXT the run is INCOMPLETE (--allow-missing") >= 0, "... and still says INCOMPLETE:\n{allowed}")
     var warned : string
-    t |> equal(run_runner(args, warned, "DASLLAMA_MODELS_DIR={dir} DAS_LOG_LEVEL=warning "), 0, "the dry run under a warning floor exits clean:\n{warned}")
+    t |> equal(run_runner(args, warned, "DASLLAMA_MODELS_DIR={dir} DAS_LOG_LEVEL=warning ", false), RUN_INCOMPLETE_EXIT, "the dry run under a warning floor exits INCOMPLETE too:\n{warned}")
     t |> success(find(warned, "] MISSING ") < 0, "no MISSING line under a warning floor:\n{warned}")
-    t |> success(find(warned, "[W] REPORT ") >= 0, "the REPORT still prints:\n{warned}")
+    t |> success(find(warned, "REPORT suite stocked only test_gpu_model_swap: ") >= 0, "the REPORT still prints, at error level:\n{warned}")
+}
+
+[test(description = "A run is INCOMPLETE where a model file it names is missing or a cell skipped for a missing model or fixture, its exit RUN_INCOMPLETE_EXIT unless --allow-missing; a run whose skips are arm filters, another home's cells or an absent device stays complete; a failure count exits as itself, capped under RUN_INCOMPLETE_EXIT")]
+def test_run_incomplete_rule(t : T?) {
+    let none : array<string>
+    t |> equal(incomplete_clause(none, SkipKinds(filter = 3, other = 2)), "", "filter and device skips alone: complete")
+    t |> equal(run_exit(0, false, false), 0, "a complete run with no failure exits clean")
+    let one_cell = incomplete_clause(none, SkipKinds(missing = 1))
+    t |> success(find(one_cell, " - INCOMPLETE: 0 model file(s) missing, 1 cell(s) skipped for a missing model or fixture") == 0, "a missing-fixture skip alone is INCOMPLETE: {one_cell}")
+    let names <- ["a.gguf", "b.gguf", "c.gguf", "d.gguf"]
+    let four = incomplete_clause(names, SkipKinds())
+    t |> success(find(four, "4 model file(s) missing (a.gguf, b.gguf, c.gguf, ...)") >= 0, "the first {INCOMPLETE_NAMED} names, the rest elided: {four}")
+    t |> equal(run_exit(0, true, false), RUN_INCOMPLETE_EXIT, "INCOMPLETE exits with its own code")
+    t |> equal(run_exit(0, true, true), 0, "--allow-missing exits by the failures alone")
+    t |> equal(run_exit(2, true, false), 2, "a failure count wins over INCOMPLETE")
+    t |> equal(run_exit(1000, false, false), RUN_INCOMPLETE_EXIT - 1, "a failure count never reads as INCOMPLETE or wraps to 0")
+    let kinds = skip_kinds_of("[I] \tskipped: das_metal not present\n[I] \tskipped: jfk.wav not present\n[I] \tskipped: dasVulkan not present\n")
+    t |> equal(kinds.missing, 1, "a file not present is missing")
+    t |> equal(kinds.other, 2, "a module not present is another reason")
 }
 
 [test(description = "A test child's verb with no exe built for this tree's key skips its cell - the panic dastest records as a skip, never a command - and the skip text names the reason and the runner command over every standing area and the files given; the skip text reads as the child kind")]

@@ -124,6 +124,21 @@ def test_fleet_commands(t : T?) {
     t |> success(!(home_path("~/.ssh/runpod") |> starts_with("~")) && home_path("~/.ssh/runpod") |> ends_with("/.ssh/runpod"), "a ~ path lands under the home")
 }
 
+[test(description = "The fleet status names each home's verdict: INCOMPLETE where a REPORT line says a run's model files or fixtures were missing - ahead of RUN-EXIT, so an incomplete run never reads green -, else green or red by RUN-EXIT; and no fleet run command passes --allow-missing")]
+def test_fleet_status_incomplete_verdict(t : T?) {
+    let status = status_command("20261027-000000")
+    let incomplete = find(status, "VERDICT $h: INCOMPLETE")
+    let green = find(status, "VERDICT $h: green")
+    t |> success(incomplete >= 0 && find(status, " - INCOMPLETE: ") >= 0, "the status reads the REPORT's INCOMPLETE clause: {status}")
+    t |> success(green > incomplete, "INCOMPLETE is decided before RUN-EXIT's green")
+    let cfg = FleetArgs(args = "--suite stocked")
+    for (home in ["vulkan", "cuda"]) {
+        for (mf in [true, false]) {
+            t |> success(find(run_command(cfg, "20261027-000000", home, mf), "--allow-missing") < 0, "the {home} run passes no --allow-missing")
+        }
+    }
+}
+
 [test(description = "The fleet seats a pod a GPU home: two pods run the Vulkan then the CUDA home in the fleet's order, one pod the Vulkan home with the CUDA home unseated, and a third pod is refused")]
 def test_fleet_home_plan(t : T?) {
     let two <- Fleet(pods <- [FleetPod(id = "b", index = 2), FleetPod(id = "e", index = 5)])
@@ -465,7 +480,7 @@ def test_fleet_copier(t : T?) {
     t |> success(find(copy, "|| \{ echo \"$p\" > /x/copy/failed; exit 1; \};") >= 0 && find(copy, "; echo ok > /x/copy/done") >= 0, "a failed copy marks its file and ends the walk, a whole walk marks done")
     t |> success(find(copy, "'") < 0, "the copier holds no single quote: it rides inside the detached command's")
     let status = status_command("20261027-000000")
-    t |> success(find(status, "grep -E '^(\\[[IWE]\\] )?(REPORT|NEXT|WAIT) |") >= 0, "every REPORT line, a red one too (its line carries no [I] mark), and the WAIT lines: {status}")
+    t |> success(find(status, "grep -E '^(\\[[IWE]\\] )?(REPORT|NEXT|WAIT|MISSING) |") >= 0, "every REPORT line, a red one too (its line carries no [I] mark), and the WAIT lines: {status}")
     t |> success(find(status, "MODEL-FREE-EXIT|COPY-FAILED|RUN-EXIT") >= 0, "the two runs' verdicts and the copy's failure")
     t |> success(find(status, "c=/workspace/logs/fleet/20261027-000000/$h/copy; if [ -f $c/failed ]; then echo \"COPY $h: failed on $(cat $c/failed)\";") >= 0
         && find(status, "elif [ -f $c/done ]; then") >= 0 && find(status, "else echo \"COPY $h: running\"; fi;") >= 0, "the copy's state a home")

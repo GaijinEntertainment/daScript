@@ -53,7 +53,8 @@ a large model's cells run in a category run or not at all
 (`modules/dasLLAMA/tests/REVIEW_RUNS.md`).
 
 The body's Validation carries the scope report: each RUN entry's command with that run's
-`REPORT` line, and each NOT RUN entry with its reason.
+`REPORT` line, and each NOT RUN entry with its reason. A run whose `REPORT` says INCOMPLETE - a model
+file or fixture it names is missing - is no RUN entry: its gated cells did not run.
 
 ### The scope report
 

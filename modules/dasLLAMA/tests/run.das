@@ -96,6 +96,9 @@ struct RunArgs {
     @clarg_name = "list-models"
     @clarg_doc = "Start no child: print the model files this run opens, a `# child <n>: <files>` line ahead of each child's in start order, then one path a line under the models directory (subfolders and split shards and NextN heads included), a file an earlier child named not repeated - the files a fleet pod copies onto its own disk ahead of the run. The list is the GGUF names the runner can read in the files' text: a name built at run time is not on it, and is read where the models directory has it"
     list_models : bool
+    @clarg_name = "allow-missing"
+    @clarg_doc = "A box that lacks model files the run names says so here: the run whose files miss a model, or whose cells skip for a missing model or fixture, still says INCOMPLETE on its REPORT line, and exits by its failures alone instead of RUN_INCOMPLETE_EXIT. Nothing sets it but the command line"
+    allow_missing : bool
     @clarg_name = "await-models"
     @clarg_doc = "The copier's state folder (`done` when it ended well, `failed` naming the file it failed on): before each child starts, wait until every model file the child opens is a regular file under the models directory, not a link - or the copier is done (a file still a link is one the list could not name and resolves where it links) - and stop the run red when the copier failed or no file of the child landed in 30 minutes. WAIT lines name each wait, and the REPORT line its total"
     await_models : string
@@ -1323,6 +1326,14 @@ def operator +=(var a : SkipKinds; b : SkipKinds) {
     a.other += b.other
 }
 
+//! a skip `reason` that names a file the box does not hold - `<name>.<ext> not present` -, not a module or device absent
+def private names_absent_file(reason : string) : bool {
+    let at = find(reason, " not present")
+    return false if (at < 0)
+    let word = slice(reason, rfind(slice(reason, 0, at), " ") + 1, at)
+    return find(word, ".") > 0
+}
+
 //! the skip lines (`skipped: <reason>`) of a child's log `log_text`, counted by reason. Non-private: test_run_suites.das
 //! pins it
 def skip_kinds_of(log_text : string) : SkipKinds {
@@ -1338,7 +1349,7 @@ def skip_kinds_of(log_text : string) : SkipKinds {
             kinds.filter++
         } elif (find(reason, "DASLLAMA_PARITY_FULL") >= 0) {
             kinds.full++
-        } elif (find(reason, " not present") >= 0 || find(reason, "missing sibling shard") >= 0) {
+        } elif (names_absent_file(reason) || find(reason, "missing sibling shard") >= 0) {
             kinds.missing++
         } else {
             kinds.other++
@@ -1725,15 +1736,44 @@ def reap_after(cfg : RunArgs; models : string; kept : table<string>; tag : strin
     return reaped.count
 }
 
-//! a MISSING info line a model file the run's `files` name that the models directory does not hold; returns how many -
-//! the REPORT line counts them
-def private log_missing_models(files : array<string>) : int {
+//! a MISSING info line a model file the run's `files` name that the models directory does not hold; returns their names -
+//! the REPORT line counts them and names the first few
+def private log_missing_models(files : array<string>) : array<string> {
     let dir = models_dir_resolved()
     var inscope missing <- missing_models(files, dir)
     for (m in missing) {
         to_log(LOG_INFO, "MISSING {m.name}: {dir} does not hold it, and its cells skip (named by {m.asked})\n")
     }
-    return length(missing)
+    return <- [for (m in missing); m.name]
+}
+
+//! the exit of a run that is INCOMPLETE - a model file it names is missing, or a cell skipped for a missing model or fixture -
+//! and has no failure; no other outcome exits with it. A failed run exits with its failure count, capped below it
+let RUN_INCOMPLETE_EXIT = 254
+
+//! the command that fetches the model files a run names onto the box, "" until one exists; the NEXT line of an INCOMPLETE
+//! run names it
+let MODEL_FETCH_COMMAND = ""
+
+//! how many missing model files an INCOMPLETE REPORT names; the MISSING info lines name every one
+let INCOMPLETE_NAMED = 3
+
+//! the INCOMPLETE clause of a REPORT line: the `missing` model files (the first INCOMPLETE_NAMED named) and the cells that
+//! skipped for a missing model or fixture (`kinds.missing`); "" for a complete run. Non-private: test_run_suites.das pins it
+def incomplete_clause(missing : array<string>; kinds : SkipKinds) : string {
+    return "" if (empty(missing) && kinds.missing == 0)
+    let n = length(missing)
+    let first <- [for (m, i in missing, count()); m; where i < INCOMPLETE_NAMED]
+    let names = n == 0 ? "" : " ({join(first, ", ")}{n > INCOMPLETE_NAMED ? ", ..." : ""})"
+    return " - INCOMPLETE: {n} model file(s) missing{names}, {kinds.missing} cell(s) skipped for a missing model or fixture, so those cells did not run"
+}
+
+//! the run's exit: its failure count where any failed (capped under RUN_INCOMPLETE_EXIT, so no count reads as another
+//! outcome), else RUN_INCOMPLETE_EXIT for an INCOMPLETE run unless `allow_missing`, else 0. Non-private: test_run_suites.das
+//! pins it
+def run_exit(failures : int; incomplete, allow_missing : bool) : int {
+    return min(failures, RUN_INCOMPLETE_EXIT - 1) if (failures > 0)
+    return (incomplete && !allow_missing) ? RUN_INCOMPLETE_EXIT : 0
 }
 
 //! one dastest child per file, `--nreps` times. On an area run the image suite's child gets the
@@ -2324,8 +2364,9 @@ def scope_relaxed_in(cfg : RunArgs; full : bool) : string {
         + (cfg.skip > 0 ? " resumed at child {cfg.skip}" : ""))
 }
 
-//! the run tells the next step itself: what ran, what it skipped and why, the `missing` model files, what is still owed
-def private print_report(cfg : RunArgs; areas : array<string>; n_files, n_excluded, missing : int; tally : RunTally; core : bool) {
+//! the run tells the next step itself: what ran, what it skipped and why, the `missing` model files - an INCOMPLETE run
+//! naming them and how to get them -, what is still owed
+def private print_report(cfg : RunArgs; areas : array<string>; n_files, n_excluded : int; missing : array<string>; tally : RunTally; core : bool) {
     let picked = !empty(cfg.category) ? "category {cfg.category}" : "suite {cfg.suite}"
     let scope = ((cfg.changed ? "changed vs {cfg.base}" : (!empty(areas) ? "areas {join(areas, ",")}" : picked))
         + (empty(cfg.only) ? "" : " only {cfg.only}") + scope_relaxed(cfg))
@@ -2335,8 +2376,15 @@ def private print_report(cfg : RunArgs; areas : array<string>; n_files, n_exclud
     if (!empty(tally.walled)) {
         to_log(LOG_ERROR, "STOPPED, the files after it not run: {tally.walled}\n")
     }
-    let skips = skip_report(tally.skipped, tally.kinds, missing)
-    to_log(report_level(tally.failures, tally.skipped, missing), "REPORT {scope}: {n_files} file(s),{cached_report(tally.cached)} {tally.failures} failed{failed_list}, {skips}{excluded}{waited}\n")
+    let skips = skip_report(tally.skipped, tally.kinds, length(missing))
+    let incomplete = incomplete_clause(missing, tally.kinds)
+    let level = empty(incomplete) ? report_level(tally.failures, tally.skipped, length(missing)) : LOG_ERROR
+    to_log(level, "REPORT {scope}: {n_files} file(s),{cached_report(tally.cached)} {tally.failures} failed{failed_list}, {skips}{excluded}{waited}{incomplete}\n")
+    if (!empty(incomplete)) {
+        let fetch = empty(MODEL_FETCH_COMMAND) ? "copy them under {models_dir_resolved()}" : "fetch them: {MODEL_FETCH_COMMAND}"
+        let allowed = cfg.allow_missing ? " (--allow-missing: this run exits by its failures alone)" : ""
+        to_log(LOG_ERROR, "NEXT the run is INCOMPLETE{allowed}: the MISSING lines name every model file it lacks - {fetch}, then run it again; a box that truly lacks them says so with --allow-missing\n")
+    }
     if (cfg.changed) {
         if (core) {
             to_log(LOG_INFO, "NEXT the engine core changed: the whole stocked set before the PR - run.das -- --suite stocked over the fleet, a pod a GPU home (harness/pod_fleet.das)\n")
@@ -2453,10 +2501,10 @@ def main() : int {
         fwrite(fstdout(), model_list_text(cfg, chunks, models_dir_resolved(), parity_full_mode()))
         return 0
     }
-    let missing = log_missing_models(only)
+    var inscope missing <- log_missing_models(only)
     let area_run = !empty(areas) || cfg.changed
     let whole = census_whole(cfg, areas, inherited_filters())
     let tally <- run_plan(cfg, only, plan.image_arms, area_run, whole)
     print_report(cfg, areas, length(only), length(split.excluded), missing, tally, core)
-    return tally.failures
+    return run_exit(tally.failures, !empty(incomplete_clause(missing, tally.kinds)), cfg.allow_missing)
 }

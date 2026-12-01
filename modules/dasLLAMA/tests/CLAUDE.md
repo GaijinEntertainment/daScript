@@ -98,7 +98,12 @@ them, and the PR cites that run beside the fleet's two home runs. The run starts
 the fixtures they require - name that the models directory does not hold (never a name of a model-free suite's file, nor one a file hands only to its scratch calls - the dastest temp-directory call, a `_scratch_dir.das` function, a function of the file that calls one: a file the test writes), and ends with `REPORT` (files, failures,
 cells skipped counted by reason - missing model, filter, full suite only, child exe not built, other - the model files
 missing, and files excluded; at warning level where anything was skipped or missing, the run's one such line) and `NEXT` (what is still
-owed). `pod_fleet.das -- status` reads each home's log (`vulkan.log`, `cuda.log`) under its home's name, its `PREWARM` and `CACHE-IN` / `CACHE-OUT` lines among them, and each home's memory peak (the largest child's resident
+owed). A run whose files miss a model file (a `MISSING` line) or whose cells skip for a missing model or fixture is
+INCOMPLETE: its `REPORT` says so at error level, naming the count and the first files, its `NEXT` line says how to get
+them (`MODEL_FETCH_COMMAND` where one is set), and it exits `RUN_INCOMPLETE_EXIT` (254) where no file failed; a failed run
+exits its failure count, capped at 253. `--allow-missing` - only on the command line of a box that truly lacks them -
+exits by the failures alone and still says INCOMPLETE. Skips for an arm filter, another home's cell or an absent device
+leave a run complete. `pod_fleet.das -- status` reads each home's log (`vulkan.log`, `cuda.log`) under its home's name, its `PREWARM` and `CACHE-IN` / `CACHE-OUT` lines among them, each home's `VERDICT` (INCOMPLETE where a `REPORT` line says so - never green -, else green or red by `RUN-EXIT`), and each home's memory peak (the largest child's resident
 kB and its file, `harness/pod_mem_track.sh`, which also drops the model copies' unmapped pages from the page cache while
 the pod stands past half its memory limit - the limit counts the cache, and a cache at it stalls loads and CPU cells on
 reclaim; the copier drops each copy's pages as it lands); `pod_fleet.das -- times`
