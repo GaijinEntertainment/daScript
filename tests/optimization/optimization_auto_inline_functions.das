@@ -328,10 +328,40 @@ def target_generated_finalizer(n : int) : int {
 
 [sideeffects]
 def target_annotated_caller(a : int) : int {
-    // any call-site-semantic annotation on the CALLER ([template] & co; [export] and
-    // [unused_argument] excepted) turns heuristic sites off inside it
+    // a call-site-semantic annotation on the CALLER ([template] & co,
+    // mark-only ones excepted) turns heuristic sites off inside it
     return small_mul(a, 3)
 }
+
+[nodiscard]
+def shape_alone_nodiscard(a, b : int) : int => a * b + 1
+
+[no_lint]
+def shape_alone_no_lint(a, b : int) : int => a * b + 2
+
+[marker(note)]
+def shape_alone_marker(a, b : int) : int => a * b + 3
+
+[tag_function(shape_alone_tag)]
+def shape_alone_tagged(a, b : int) : int => a * b + 4
+
+[arch(at="_arch_inline_doc.md#cited-callee")]
+def shape_alone_arch(a, b : int) : int => a * b + 5
+
+[sideeffects]
+def kept_call_sideeffects(a, b : int) : int => a * b + 7
+
+[export]
+def target_shape_alone_callees(a, b : int) : int {
+    let first = shape_alone_nodiscard(a, b) + shape_alone_no_lint(a, b) + shape_alone_marker(a, b)
+    return first + shape_alone_tagged(a, b) + shape_alone_arch(a, b)
+}
+
+[export]
+def target_sideeffects_callee(a, b : int) : int => kept_call_sideeffects(a, b)
+
+[export, nodiscard]
+def target_shape_alone_caller(a : int) : int => small_mul(a, 3)
 
 [export, hint(hot)]
 def target_hint_caller(a : int) : int => small_mul(a, 3)
@@ -863,4 +893,84 @@ def test_hint_and_jit_callers_keep_heuristic_sites(t : T?) {
     }
     t |> equal(target_hint_caller(5), 15)
     t |> equal(target_jit_caller(5), 15)
+}
+
+[test(description = "a callee or a caller whose only annotations are [nodiscard], [no_lint], [marker], [tag_function] or [arch] splices like a plain one, and a [sideeffects] callee stays a call")]
+def test_auto_inline_shape_alone_annotations(t : T?) {
+    ast_gc_guard() {
+        t |> run("annotated callees splice") @(t : T?) {
+            let b = body_of(t, "target_shape_alone_callees")
+            let calls = ["shape_alone_nodiscard(", "shape_alone_no_lint(", "shape_alone_marker(",
+                "shape_alone_tagged(", "shape_alone_arch("]
+            for (name in calls) {
+                t |> success(!has(b, name), "{name} spliced: {b}")
+            }
+        }
+        t |> run("[sideeffects] callee stays a call") @(t : T?) {
+            let b = body_of(t, "target_sideeffects_callee")
+            t |> success(has(b, "kept_call_sideeffects("), "call stays regular: {b}")
+        }
+        t |> run("annotated caller takes its sites") @(t : T?) {
+            let b = body_of(t, "target_shape_alone_caller")
+            t |> success(!has(b, "small_mul("), "spliced: {b}")
+        }
+    }
+    t |> equal(target_shape_alone_callees(2, 3), 7 + 8 + 9 + 10 + 11)
+    t |> equal(target_sideeffects_callee(2, 3), 13)
+    t |> equal(target_shape_alone_caller(5), 15)
+}
+
+def private lines_with(text, mark : string) : array<string> =>
+    <- [for (ln in split(text, "\n")); ln; where find(ln, mark) >= 0]
+
+def private over_budget_lines(log, name : string) : array<string> =>
+    <- lines_with(log, "AUTO-INLINE OVER BUDGET {name} at ")
+
+def private auto_inline_log(t : T?) : string {
+    //! the fixture's compile log; it sets log_optimization itself
+    var log = ""
+    let fixture = "{get_das_root()}/tests/optimization/_over_budget_log_fixture.das"
+    var inscope access <- make_file_access("")
+    using() $(var mg : ModuleGroup) {
+        using() $(var cop : CodeOfPolicies) {
+            compile_file(fixture, access, unsafe(addr(mg)), cop) $(ok; _program; issues) {
+                t |> success(ok, "the fixture did not compile: {issues}")
+                log = "{issues}"
+            }
+        }
+    }
+    return log
+}
+
+[test(timeout = 1200, description = "under log_optimization the heuristic inliner writes a line for each function it finds over its budget at a call or an operator site, naming the limit it breaks - nodes, a loop or bytes of locals - once however many calls it has, and none for a callee that fits, is called from a fenced caller or is private and referenced once; a line for each splice, [deprecated] and [unused_argument] callees included; and a line for a [sideeffects] callee it declines")]
+def test_auto_inline_log(t : T?) {
+    let log = auto_inline_log(t)
+    let node_lines <- over_budget_lines(log, "over_nodes")
+    let loop_lines <- over_budget_lines(log, "over_loop")
+    let unrolled_lines <- over_budget_lines(log, "over_loop_of_known_passes")
+    let locals_lines <- over_budget_lines(log, "over_locals")
+    let all_present = (!empty(node_lines) && !empty(loop_lines)
+        && !empty(unrolled_lines) && !empty(locals_lines))
+    t |> success(all_present, "a line for each over-budget callee: {log}")
+    return if (!all_present)
+    t |> success(find(node_lines[0], "_over_budget_log_fixture.das:11:4: ") >= 0, node_lines[0])
+    t |> success(ends_with(node_lines[0], " nodes, budget 32 (auto_inline_cost)"), node_lines[0])
+    t |> success(ends_with(loop_lines[0], ": has a loop"), loop_lines[0])
+    for (line in unrolled_lines) {
+        t |> success(ends_with(line, ": has a loop"), line)
+    }
+    t |> success(ends_with(locals_lines[0], ": 800 bytes of locals, limit 512"), locals_lines[0])
+    t |> equal(length(node_lines), length(loop_lines), "two calls, one line a round")
+    t |> success(!empty(over_budget_lines(log, "+")), "an operator site has a line: {log}")
+    for (name in ["fits", "over_in_fenced_caller", "over_once"]) {
+        t |> success(empty(over_budget_lines(log, name)), "{name} has no line: {log}")
+    }
+    for (name in ["fits", "old_fits", "spare_fits"]) {
+        t |> success(find(log, "AUTO-INLINE {name} into main at ") >= 0, "{name} spliced: {log}")
+    }
+    let declined <- lines_with(log, ": kept_call: annotated function [sideeffects]")
+    t |> success(!empty(declined), "a decline line: {log}")
+    for (line in declined) {
+        t |> success(starts_with(line, "AUTO-INLINE DECLINED at "), line)
+    }
 }

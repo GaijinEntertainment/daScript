@@ -114,7 +114,7 @@ struct Unroll5dRow {
     flag  : int
 }
 
-[export, marker(no_coverage)]
+[export, never_inline, marker(no_coverage)]
 def target_unroll5d_reverse_take_fold() : array<tuple<id : int; price : int; flag : int>> =>
     <- _fold(from_decs_template(type<Unroll5dRow>).reverse().take(3).to_array())
 

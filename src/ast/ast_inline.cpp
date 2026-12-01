@@ -764,30 +764,44 @@ namespace das {
             int  budget = 32;               // heuristic node budget (auto_inline_cost)
             int  unrollBudget = 0;
             Module * thisModule = nullptr;  // heuristic tier is same-module-only
-            das_hash_map<Function *, bool> * budgetCache = nullptr;
+            das_hash_map<Function *, string> * budgetCache = nullptr;   // why a body is over the budget; empty when it fits
             das_hash_set<Function *> * budgetExempt = nullptr;  // private, referenced exactly once: moves, not duplicates
+            das_hash_set<Function *> * overBudgetLogged = nullptr;
         };
+
+        // src/ast/ARCHITECTURE_INLINE.md#over-budget-log
+        string overBudgetReason ( Function * fn, const AutoInlineCfg & cfg ) {
+            BodyCost bc = bodyCost(fn->body);
+            if ( bc.hasLoop ) return "has a loop";      // a loop's runtime dwarfs the call overhead
+            if ( bc.nodes > cfg.budget ) {
+                return to_string(bc.nodes) + " nodes, budget " + to_string(cfg.budget) + " (auto_inline_cost)";
+            }
+            if ( bc.stackBytes > AUTO_INLINE_CALLEE_STACK_BYTES ) {
+                return to_string(bc.stackBytes) + " bytes of locals, limit " + to_string(AUTO_INLINE_CALLEE_STACK_BYTES);
+            }
+            return "";
+        }
 
         bool fitsAutoInlineBudget ( Function * fn, const AutoInlineCfg & cfg ) {
             if ( cfg.budgetExempt && cfg.budgetExempt->find(fn)!=cfg.budgetExempt->end() ) return true;
             if ( !cfg.budgetCache ) return false;
             auto it = cfg.budgetCache->find(fn);
-            if ( it != cfg.budgetCache->end() ) return it->second;
-            BodyCost bc = bodyCost(fn->body);
-            bool ok = !bc.hasLoop && bc.nodes <= cfg.budget     // a loop's runtime dwarfs the call overhead
-                && bc.stackBytes <= AUTO_INLINE_CALLEE_STACK_BYTES;
-            (*cfg.budgetCache)[fn] = ok;
-            return ok;
+            if ( it == cfg.budgetCache->end() ) it = cfg.budgetCache->emplace(fn, overBudgetReason(fn, cfg)).first;
+            return it->second.empty();
         }
 
-        bool autoEligibleFn ( Function * fn, const AutoInlineCfg & cfg ) {
+        bool autoCandidateFn ( Function * fn, const AutoInlineCfg & cfg ) {
             if ( !fn || fn->mustInline || fn->builtIn ) return false;
             if ( !fn->body || fn->isTemplate ) return false;
             if ( fn->neverInline ) return false;
             if ( fn->generated ) return false;
             if ( !cfg.functions || fn->fromGeneric ) return false;
             if ( fn->module != cfg.thisModule ) return false;   // cross-module is [inline]'s contract, not a heuristic's call
-            return fitsAutoInlineBudget(fn, cfg);
+            return true;
+        }
+
+        bool autoEligibleFn ( Function * fn, const AutoInlineCfg & cfg ) {
+            return autoCandidateFn(fn, cfg) && fitsAutoInlineBudget(fn, cfg);
         }
 
         bool autoEligibleCall ( const ExprCall * call, const AutoInlineCfg & cfg ) {
@@ -938,12 +952,23 @@ namespace das {
                 }
                 sites.push_back(site);
             }
+            // src/ast/ARCHITECTURE_INLINE.md#over-budget-log
+            void logOverBudget ( Function * fn ) {
+                if ( !logs || !cfg.overBudgetLogged || !cfg.budgetCache || !autoCandidateFn(fn, cfg) ) return;
+                auto verdict = cfg.budgetCache->find(fn);
+                if ( verdict == cfg.budgetCache->end() || verdict->second.empty() ) return;
+                if ( !cfg.overBudgetLogged->insert(fn).second ) return;
+                *logs << "AUTO-INLINE OVER BUDGET " << fn->name << " at " << fn->at.describe()
+                      << ": " << verdict->second << "\n";
+            }
             virtual void preVisit ( ExprCall * expr ) override {
                 Visitor::preVisit(expr);
                 if ( expr->func && expr->func->mustInline ) {
                     plan(expr, SiteKind::MustCall);
                 } else if ( autoEligibleCall(expr, cfg) ) {
                     plan(expr, SiteKind::AutoCall);
+                } else {
+                    logOverBudget(expr->func);
                 }
             }
             // operator-overload sites. dispatch is exact-typed, so these never fire
@@ -953,6 +978,8 @@ namespace das {
                     plan(expr, SiteKind::MustCall);
                 } else if ( autoEligibleFn(expr->func, cfg) ) {
                     plan(expr, SiteKind::AutoCall);
+                } else {
+                    logOverBudget(expr->func);
                 }
             }
             virtual void preVisit ( ExprOp1 * expr ) override { Visitor::preVisit(expr); planOp(expr); }
@@ -3469,7 +3496,7 @@ namespace das {
             && !options.getBoolOption("disable_auto_inline", policies.disable_auto_inline);
         bool autoFns = autoEnabled
             && options.getBoolOption("auto_inline_functions", policies.auto_inline_functions);
-        das_hash_map<Function *, bool> budgetCache;
+        das_hash_map<Function *, string> budgetCache;
         das_hash_set<Function *> budgetExempt;
         AutoInlineCfg autoCfg;
         autoCfg.blockLiterals = autoEnabled;
@@ -3479,6 +3506,8 @@ namespace das {
         autoCfg.thisModule = thisModule.get();
         autoCfg.budgetCache = &budgetCache;
         autoCfg.budgetExempt = &budgetExempt;
+        das_hash_set<Function *> overBudgetLogged;
+        autoCfg.overBudgetLogged = &overBudgetLogged;
         // private functions referenced exactly once - by a plain call in a body - are
         // budget-exempt: the splice MOVES the body (removeUnusedSymbols reaps the husk).
         // private is what makes the count sound: every possible reference is in front

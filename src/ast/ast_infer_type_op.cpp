@@ -342,6 +342,9 @@ namespace das {
         if (!strictProperties && isAssignmentOperator(expr->op)) {
             markUnderClone(expr->left);
         }
+        if (isAssignmentOperator(expr->op)) {
+            markNoDiscard(expr->right);
+        }
     }
     void InferTypes::removeR2v(ExpressionPtr &expr) {
         if (expr->rtti_isCallLikeExpr()) {

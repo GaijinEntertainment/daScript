@@ -171,6 +171,12 @@ def target_forward_in_hint_function(a : int) : int {
     return tripled + 1
 }
 
+[export, nodiscard]
+def target_forward_in_nodiscard_function(a : int) : int {
+    let tripled = a * 3
+    return tripled + 1
+}
+
 [export, never_inline]
 def target_forward_keep_annotated(a : int) : int {
     let tripled = a * 3
@@ -267,9 +273,13 @@ def test_forward_replaces(t : T?) {
             let b = body_of(t, "target_forward_condition")
             t |> success(find(b, "bigger") < 0, "forwarded: {b}")
         }
-        t |> run("a function that carries [hint] forwards like a plain one") @(t : T?) {
-            let b = body_of(t, "target_forward_in_hint_function")
-            t |> success(find(b, "tripled") < 0, "forwarded: {b}")
+        t |> run("a [hint] or [nodiscard] function forwards like a plain one") @(t : T?) {
+            let targets = ["target_forward_in_hint_function",
+                "target_forward_in_nodiscard_function"]
+            for (name in targets) {
+                let b = body_of(t, name)
+                t |> success(find(b, "tripled") < 0, "{name} forwarded: {b}")
+            }
         }
         t |> run("a local that feeds the next local goes with it") @(t : T?) {
             let b = body_of(t, "target_forward_chain")
@@ -326,4 +336,5 @@ def test_forward_behavior(t : T?) {
     t |> equal(target_forward_keep_struct_copy(Panel(size = Extent(w = 4, h = 5))), 5)
     t |> equal(target_forward_keep_annotated(2), 7)
     t |> equal(target_forward_in_hint_function(2), 7)
+    t |> equal(target_forward_in_nodiscard_function(2), 7)
 }

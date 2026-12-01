@@ -51,7 +51,7 @@ def fold_void_trailing_return() : void {
 }
 
 // BlockFolding: nested block flattened into parent
-[export, marker(no_coverage)]
+[export, never_inline, marker(no_coverage)]
 def fold_nested_block(a : int) : int {
     {
         let x = a + 1

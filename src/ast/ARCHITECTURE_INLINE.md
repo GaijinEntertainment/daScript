@@ -97,6 +97,25 @@ has no observable effects and no later argument has an effect, and binds a local
 argument have an effect - and its `stableGlobals` argument says whether a global read counts
 as stable.
 
+## A function over the heuristic budget {#over-budget-log}
+
+The heuristic tier takes a plain call or an operator site when the callee is a candidate
+(`autoCandidateFn`: same module, not generic, not generated, not `[never_inline]`) and its body
+fits the budget (`overBudgetReason` is empty): no loop, at most `auto_inline_cost`
+nodes, at most 512 bytes of locals. Two calls skip the budget: one to a private function
+referenced once, whose body moves, and one that passes a block literal, which the block tier
+plans. Any other candidate over the budget never becomes a site, so the
+decline lines of `log_optimization`, which are written per site, say nothing about it.
+`InlineCollect::logOverBudget` writes the missing line where the collector passes such a call:
+`AUTO-INLINE OVER BUDGET name at file:line:column: reason`, with the first of the three limits the body
+breaks, and the count for the two limits that have one. The reason is the one `budgetCache` keeps beside the verdict, not a new
+count: a splice or an unroll earlier in the round changes the body, and a fresh count could
+call a body that was refused small. The line is per function, not per call: the budget is a
+fact of the body, and a small helper has many callers. `AutoInlineCfg::overBudgetLogged` holds the functions
+already written for one round of the pass; a later round writes them again, as it does the
+decline lines. The `INLINE:` summary does not count these functions: its `declined` number is
+sites that were planned and then failed a safety check.
+
 ## Unrolling a loop of known passes {#loop-unroll}
 
 The patch pass replaces a `for` loop with one copy of its body for each pass, when the passes are

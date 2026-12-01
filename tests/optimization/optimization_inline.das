@@ -1536,6 +1536,15 @@ def target_unroll_in_hint_function() : int {
     return s
 }
 
+[export, nodiscard]
+def target_unroll_in_nodiscard_function() : int {
+    var s = g_unroll
+    for (i in range(4)) {
+        s += i
+    }
+    return s
+}
+
 [export, jit]
 def target_unroll_in_jit_function() : int {
     var s = g_unroll
@@ -1719,8 +1728,9 @@ def test_loop_unroll_fired(t : T?) {
                 t |> equal(count_of(b, "s +="), 4, "{name}, one copy a pass: {b}")
             }
         }
-        t |> run("a function that carries [hint] or [jit] unrolls like a plain one") @(t : T?) {
-            for (name in ["target_unroll_in_hint_function", "target_unroll_in_jit_function"]) {
+        t |> run("a [hint], [jit] or [nodiscard] function unrolls like a plain one") @(t : T?) {
+            for (name in ["target_unroll_in_hint_function", "target_unroll_in_jit_function",
+                    "target_unroll_in_nodiscard_function"]) {
                 let b = body_of(t, name)
                 t |> success(!has_loop(b), "{name} unrolled: {b}")
             }
@@ -1817,6 +1827,7 @@ def test_loop_unroll_behavior(t : T?) {
     t |> equal(target_unroll_keep_annotated(), 7)
     t |> equal(target_unroll_in_hint_function(), 7)
     t |> equal(target_unroll_in_jit_function(), 7)
+    t |> equal(target_unroll_in_nodiscard_function(), 7)
     t |> equal(unroll_off_sum(), 7)
     t |> equal(unoptimized_loop_sum(), 7)
 }
