@@ -772,7 +772,7 @@ def mtp_tick_rounds(t : Model; n : int64; picks : bool) : bool {
     return true if (n <= 1l || mtp_assistant_attached(t) || (mtp_block_attached(t) && mtp_block_rounds_home()))
     var carried = 0l
     if (key_exists(g_mtp_tick_streams, g_decode_override_name)) {
-        carried = invoke(g_mtp_tick_streams[g_decode_override_name])   // nolint:PERF026 — key_exists guards the index, so it cannot insert
+        carried = invoke(g_mtp_tick_streams[g_decode_override_name])   // nolint:PERF026,LINT019 — key_exists guards the index, so it cannot insert
     }
     return carried <= 0l || (n <= carried && picks)
 }
