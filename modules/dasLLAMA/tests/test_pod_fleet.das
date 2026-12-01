@@ -374,6 +374,26 @@ def test_fleet_model_copy(t : T?) {
     t |> success(!runs_model_free("--changed --base origin/master") && !runs_model_free("--suite stocked --exclude model-free"), "another run is not it")
 }
 
+[test(description = "The fleet's fetch runs fetch_models --run over the run's own arguments with the volume's models directory as the target and the volume's quota less du as the room, its exit the last line; FETCH-EXIT reads back, a missing one as -1; the link step links each volume file no link or copy stands for, and `prep` links through it")]
+def test_fleet_fetch(t : T?) {
+    t |> equal(FleetArgs().volume_gb, 500, "the volume's quota in GB")
+    let fetch = fetch_command("--changed --base origin/master", 500)
+    t |> success(find(fetch, "cd /root/daScript && export LD_LIBRARY_PATH=/root/daScript/lib") == 0, "on the pod's own tree and runtime libraries: {fetch}")
+    t |> success(find(fetch, "used=$(du -sb /workspace | cut -f1) && free=$(( 500 - used / 1000000000 ))") > 0, "the room is the quota less what du counts on the volume: {fetch}")
+    t |> success(find(fetch, "\{ [ $free -ge 0 ] || free=0; \}") > 0, "a volume past its quota has no room, never an unknown one")
+    let tool = "DASLLAMA_MODELS_DIR=/workspace/models/ ./bin/daslang -jit modules/dasLLAMA/performance/fetch_models.das -- --run \"--changed --base origin/master\" --fetch --free-gb $free"
+    t |> success(find(fetch, tool) > 0, "the run's own arguments, fetched into the volume's models directory: {fetch}")
+    t |> success(fetch |> ends_with("2>&1; echo FETCH-EXIT=$?"), "the tool's exit is the last line: {fetch}")
+    t |> equal(fetch_exit("PLAN 1 file(s)\nFETCH-DONE 1 fetched, 0 failed\nFETCH-EXIT=0\n"), 0, "a clean fetch")
+    t |> equal(fetch_exit("REFUSED the plan needs\nFETCH-EXIT=2"), 2, "a refused plan")
+    t |> equal(fetch_exit("FETCH-EXIT=1 echoed by a log\nFETCH-EXIT=0\n"), 0, "the last line counts")
+    t |> equal(fetch_exit("ssh: connect to host 10.0.0.2 port 2222: Connection refused\n"), -1, "no exit line: the call itself failed")
+    let link = link_command()
+    t |> success(find(link, "cd /workspace/models && find . -type d -exec mkdir -p /root/models/\{\} \\;") == 0, "the volume's folders made on the pod, never linked: {link}")
+    t |> success(find(link, "-exec sh -c '[ -e \"$1/$0\" ] || ln -s \"$2/$0\" \"$1/$0\"' \{\} /root/models /workspace/models \\;") > 0, "a link where no link or copy stands: {link}")
+    t |> success(find(prep_command(), link) > 0, "`up` and `sync` link through the same step: {prep_command()}")
+}
+
 [test(description = "The fleet runs the model-free suite once: on a two-pod fleet the CUDA home's command carries it whole and the Vulkan home's only its Vulkan files (`VULKAN_FREE_ONLY`), which the CUDA home runs without their module, each home's exit in its MODEL-FREE-EXIT and RUN-EXIT; on a one-pod fleet the lone pod's Vulkan command carries it whole")]
 def test_fleet_model_free_once(t : T?) {
     let cfg = FleetArgs()

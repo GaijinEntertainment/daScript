@@ -14,6 +14,15 @@ options _dasllama_internal = true
 // (/workspace/cache/<home>/): its run copies them onto the pod first
 // and back once its runs end, the files not modified for 14 days
 // pruned; a home's first run starts cold.
+// Ahead of every run the fleet fetches what the run names and the
+// volume lacks: on the first pod, the volume's models directory the
+// target, fetch_models.das --run over the run's own arguments - the
+// pinned files of model_specs.das from their urls, sha-verified,
+// the plan refused where the volume's quota cannot hold it -, then
+// every pod links the new files into its own folder. A run whose
+// fetch fails or is refused starts no home; a file the plan can only
+// mint, convert or not produce at all is named there and stays a
+// MISSING line of the run. `fetch` is the same step alone.
 // The first pod runs the whole run.das command on the Vulkan home,
 // on a two-pod fleet less the CUDA-only files (`--exclude`
 // CUDA_ONLY_EXCLUDE), the second the same on the CUDA home, the command kept to the CUDA
@@ -31,6 +40,7 @@ options _dasllama_internal = true
 //
 //   daslang modules/dasLLAMA/harness/pod_fleet.das -- up
 //   daslang modules/dasLLAMA/harness/pod_fleet.das -- up --pods 1   # the home with no pod's
+//   daslang modules/dasLLAMA/harness/pod_fleet.das -- fetch  # the models the per-PR run names, onto the volume
 //   daslang modules/dasLLAMA/harness/pod_fleet.das -- run  # per PR
 //   daslang modules/dasLLAMA/harness/pod_fleet.das -- run --full               # an arc's final run: no size tier for files no category holds
 //   daslang modules/dasLLAMA/harness/pod_fleet.das -- run --args "--suite model-free" --env "DASLLAMA_GPU=1"
@@ -54,7 +64,7 @@ require math   // min: the times report's top cut
 [CommandLineArgs]
 struct FleetArgs {
     @clarg_positional
-    @clarg_doc = "up | sync | run | status | times | down"
+    @clarg_doc = "up | sync | fetch | run | status | times | down"
     verb : string
     @clarg_doc = "up: pods to make, 1 or 2 - the first runs the Vulkan home, the second CUDA"
     pods : int = 2
@@ -66,6 +76,9 @@ struct FleetArgs {
     datacenter : string = "EU-RO-1"
     @clarg_doc = "up: the container image"
     image : string = "nvidia/cuda:12.8.1-devel-ubuntu24.04"
+    @clarg_name = "volume-gb"
+    @clarg_doc = "fetch, run: the network volume's quota in GB - df on the volume reads the whole cluster, so the room a fetch plans against is this less what du counts under /workspace"
+    volume_gb : int = 500
     @clarg_doc = "up: the pods' container disk in GB - the tree's copy, the children's AST records and the copies of the models a run opens live there"
     disk : int = 200
     @clarg_doc = "up: the fewest cores a pod's cgroup quota may give it, else remade; 0 = off"
@@ -366,11 +379,39 @@ def ssh_argv(cfg : FleetArgs; pod : FleetPod; command : string) : array<string> 
 def prep_command() : string =>
     ("mkdir -p {FLEET_LOGS} && rsync -a --delete --exclude .cache --exclude build {VOLUME_TREE}/ {POD_TREE}/"
         + " && mkdir -p {POD_MODELS} && find {POD_MODELS} -type l -delete"
-        + " && find {POD_MODELS} -type f \\( -name \"*.dlim\" -o -name \"*.tmp\" \\) -delete && cd {VOLUME_MODELS}"
-        + " && find . -type d -exec mkdir -p {POD_MODELS}/\{\} \\;"
-        + " && find . ! -type d ! -name \"*.dlim\" ! -name \"*.tmp\""
-        + " -exec sh -c '[ -e \"$1/$0\" ] || ln -s \"$2/$0\" \"$1/$0\"' \{\} {POD_MODELS} {VOLUME_MODELS} \\;"
+        + " && find {POD_MODELS} -type f \\( -name \"*.dlim\" -o -name \"*.tmp\" \\) -delete && {link_command()}"
         + " && echo PREP-OK")
+
+//! the remote command that links every file of the volume's models directory but its prepared images and save temp
+//! files into the pod's own, where no link or copy stands - the volume's folders made again, never linked, so a write
+//! under one stays on the pod. Non-private: the pod-fleet tests read it
+def link_command() : string =>
+    ("cd {VOLUME_MODELS} && find . -type d -exec mkdir -p {POD_MODELS}/\{\} \\;"
+        + " && find . ! -type d ! -name \"*.dlim\" ! -name \"*.tmp\""
+        + " -exec sh -c '[ -e \"$1/$0\" ] || ln -s \"$2/$0\" \"$1/$0\"' \{\} {POD_MODELS} {VOLUME_MODELS} \\;")
+
+//! the seconds a fetch may run over its ssh call: a run's whole model set from the pinned sources
+let FETCH_SECONDS = 6.0 * 3600.0
+
+//! the remote command that fetches onto the volume what the run of the run.das arguments `args` names and the
+//! volume's models directory lacks (fetch_models.das --run, under that directory, --fetch): the plan's room is the
+//! volume's quota `volume_gb` less what du counts under /workspace, since df there reads the whole cluster; its
+//! output, then FETCH-EXIT=<the tool's exit> as the last line. Non-private: the pod-fleet tests read it
+def fetch_command(args : string; volume_gb : int) : string =>
+    ("cd {POD_TREE} && export LD_LIBRARY_PATH={POD_TREE}/lib && mkdir -p {VOLUME_MODELS}"
+        + " && used=$(du -sb /workspace | cut -f1) && free=$(( {volume_gb} - used / 1000000000 ))"
+        + " && \{ [ $free -ge 0 ] || free=0; \}"
+        + " && DASLLAMA_MODELS_DIR={VOLUME_MODELS}/ ./bin/daslang -jit modules/dasLLAMA/performance/fetch_models.das --"
+        + " --run \"{args}\" --fetch --free-gb $free 2>&1; echo FETCH-EXIT=$?")
+
+//! the exit the fetch's FETCH-EXIT line in `out` names, -1 where the output carries none (the call itself failed).
+//! Non-private: the pod-fleet tests read it
+def fetch_exit(out : string) : int {
+    let at = rfind(out, "FETCH-EXIT=")
+    return -1 if (at < 0)
+    let code = try_to_int(strip(slice(out, at + 11)))
+    return code is ok ? unwrap(code) : -1
+}
 
 //! the memory tracker, whose `drop <file>...` mode is the one spelling of a page-cache drop
 let private MEM_TRACK = "modules/dasLLAMA/harness/pod_mem_track.sh"
@@ -820,6 +861,31 @@ def private verb_sync(cfg : FleetArgs; fleet : Fleet) : int {
     return 0
 }
 
+//! `fetch`: on the first pod, the models the run of `--args` names and the volume lacks fetched onto the volume
+//! (`fetch_command`), then every pod links the new files into its own models directory. 0 when the fetch ended clean
+//! and every pod linked
+def private verb_fetch(cfg : FleetArgs; fleet : Fleet) : int {
+    if (empty(fleet.pods)) {
+        to_log(LOG_ERROR, "pod_fleet: no fleet - `up` first\n")
+        return 2
+    }
+    let pod = fleet.pods[0]
+    to_log(LOG_INFO, "FETCH on pod {pod.index}: what run.das -- {cfg.args} names, onto {VOLUME_MODELS}\n")
+    let fetched = run_capture(ssh_argv(cfg, pod, fetch_command(cfg.args, cfg.volume_gb)), FETCH_SECONDS)
+    let rc = fetch_exit(fetched.out)
+    to_log(rc == 0 ? LOG_INFO : LOG_ERROR, "FETCH {rc == 0 ? "done" : "failed"} (ssh exit {fetched.rc}, FETCH-EXIT={rc}):\n{fetched.out}\n")
+    return rc == -1 ? 1 : rc if (rc != 0)
+    for (each in fleet.pods) {
+        let linked = run_capture(ssh_argv(cfg, each, "{link_command()} && echo LINK-OK"), 600.0)
+        if (linked.rc != 0 || find(linked.out, "LINK-OK") < 0) {
+            to_log(LOG_ERROR, "LINK {each.index}: failed (exit {linked.rc}):\n{linked.out}\n")
+            return 1
+        }
+        to_log(LOG_INFO, "LINK {each.index}: the volume's models linked\n")
+    }
+    return 0
+}
+
 def private verb_run(cfg : FleetArgs; var fleet : Fleet) : int {
     if (empty(fleet.pods)) {
         to_log(LOG_ERROR, "pod_fleet: no fleet - `up` first\n")
@@ -834,6 +900,11 @@ def private verb_run(cfg : FleetArgs; var fleet : Fleet) : int {
     if (!empty(narrowed)) {
         to_log(LOG_ERROR, "{narrowed}\n")
         return 2
+    }
+    let fetched = verb_fetch(cfg, fleet)
+    if (fetched != 0) {
+        to_log(LOG_ERROR, "RUN: no home started - the models the run names did not all come onto the volume (the FETCH lines above)\n")
+        return fetched
     }
     let stamp = run_capture(ssh_argv(cfg, fleet.pods[0], "date -u +%Y%m%d-%H%M%S"), 60.0)
     let run = strip(stamp.out)
@@ -915,6 +986,8 @@ def main() : int {
         return verb_up(cfg, fleet)
     } elif (cfg.verb == "sync") {
         return verb_sync(cfg, fleet)
+    } elif (cfg.verb == "fetch") {
+        return verb_fetch(cfg, fleet)
     } elif (cfg.verb == "run") {
         return verb_run(cfg, fleet)
     } elif (cfg.verb == "status") {
@@ -924,6 +997,6 @@ def main() : int {
     } elif (cfg.verb == "down") {
         return verb_down(cfg, fleet)
     }
-    to_log(LOG_ERROR, "pod_fleet: unknown verb '{cfg.verb}' (up | sync | run | status | times | down)\n")
+    to_log(LOG_ERROR, "pod_fleet: unknown verb '{cfg.verb}' (up | sync | fetch | run | status | times | down)\n")
     return 2
 }
