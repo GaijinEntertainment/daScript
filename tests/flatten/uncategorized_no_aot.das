@@ -10,60 +10,47 @@ require dastest/testing_boost public
 //! supported-subset boundary; we compile it and assert the specific loud
 //! `flatten:` error fires (rather than silently emitting wrong output).
 
-def compile_issues(file_path : string) : string {
-    var issuesText = ""
-    var inscope access <- make_file_access("")
-    using() $(var mg : ModuleGroup) {
-        using() $(var cop : CodeOfPolicies) {
-            cop.threadlock_context = true
-            compile_file(file_path, access, unsafe(addr(mg)), cop) $(_ok, _program, issues) {
-                issuesText := issues
-            }
-        }
-    }
-    return issuesText
-}
-
 [test(description = "each fixture that crosses a supported-subset boundary fails to compile with its specific flatten error")]
 def test_flatten_boundaries(t : T?) {
     t |> run("recursion is rejected") @(t : T?) {
-        let issues = compile_issues("{get_das_root()}/tests/flatten/_err_recursion.das")
+        let issues = compile_issues("{get_das_root()}/tests/flatten/_err_recursion.das").issues
         t |> success(find(issues, "recursion through") >= 0, "expected recursion error, got: {issues}")
     }
     t |> run("non-constant range loop is rejected") @(t : T?) {
-        let issues = compile_issues("{get_das_root()}/tests/flatten/_err_loop.das")
+        let issues = compile_issues("{get_das_root()}/tests/flatten/_err_loop.das").issues
         t |> success(find(issues, "constant range(N)") >= 0, "expected non-constant-loop error, got: {issues}")
     }
     t |> run("while loop is rejected") @(t : T?) {
-        let issues = compile_issues("{get_das_root()}/tests/flatten/_err_while.das")
+        let issues = compile_issues("{get_das_root()}/tests/flatten/_err_while.das").issues
         t |> success(find(issues, "while loops are not supported") >= 0, "expected while error, got: {issues}")
     }
     t |> run("non-whitelisted builtin is rejected") @(t : T?) {
-        let issues = compile_issues("{get_das_root()}/tests/flatten/_err_builtin.das")
+        let issues = compile_issues("{get_das_root()}/tests/flatten/_err_builtin.das").issues
         t |> success(find(issues, "not on the whitelist") >= 0, "expected whitelist error, got: {issues}")
     }
     t |> run("non-whitelisted builtin in an argument is rejected") @(t : T?) {
-        let issues = compile_issues("{get_das_root()}/tests/flatten/_err_arg_builtin.das")
+        let issues = compile_issues("{get_das_root()}/tests/flatten/_err_arg_builtin.das").issues
         t |> success(find(issues, "not on the whitelist") >= 0, "expected whitelist error, got: {issues}")
     }
     t |> run("move (<-) is rejected") @(t : T?) {
-        let issues = compile_issues("{get_das_root()}/tests/flatten/_err_move.das")
+        let issues = compile_issues("{get_das_root()}/tests/flatten/_err_move.das").issues
         t |> success(find(issues, "cannot be predicated") >= 0, "expected move/clone error, got: {issues}")
     }
     t |> run("a whitelisted builtin writing through a by-ref argument is rejected") @(t : T?) {
-        let issues = compile_issues("{get_das_root()}/tests/flatten/_err_ref_arg.das")
+        let issues = compile_issues("{get_das_root()}/tests/flatten/_err_ref_arg.das").issues
         t |> success(find(issues, "writes through by-reference argument") >= 0, "expected ref-argument error, got: {issues}")
     }
     t |> run("over-cap loop unrolling is rejected") @(t : T?) {
-        let issues = compile_issues("{get_das_root()}/tests/flatten/_err_unroll.das")
+        let issues = compile_issues("{get_das_root()}/tests/flatten/_err_unroll.das").issues
         t |> success(find(issues, "exceeds max_unroll") >= 0, "expected unroll-cap error, got: {issues}")
     }
     t |> run("[flatten(max_unroll=N)] override is honored") @(t : T?) {
-        let issues = compile_issues("{get_das_root()}/tests/flatten/_err_unroll_override.das")
+        let issues = compile_issues(
+            "{get_das_root()}/tests/flatten/_err_unroll_override.das").issues
         t |> success(find(issues, "exceeds max_unroll=8") >= 0, "expected lowered-cap error, got: {issues}")
     }
     t |> run("parallel for sources of unequal length are rejected") @(t : T?) {
-        let issues = compile_issues("{get_das_root()}/tests/flatten/_err_parallel_len.das")
+        let issues = compile_issues("{get_das_root()}/tests/flatten/_err_parallel_len.das").issues
         t |> success(find(issues, "same length") >= 0, "expected parallel-length error, got: {issues}")
     }
 }

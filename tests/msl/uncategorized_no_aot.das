@@ -24,22 +24,6 @@ require strings
 // argument); and the Metal-4 tensor-op surface: an unlicensed FLOAT A operand, a staged K-chunk
 // depth that names no generated helper, and a deva step streaming the element type the begin's
 // witness did not type.
-def private compile_issues(file_path : string) : tuple<ok : bool; issues : string> {
-    var okFlag = false
-    var issuesText = ""
-    var inscope access <- make_file_access("")
-    using() $(var mg : ModuleGroup) {
-        using() $(var cop : CodeOfPolicies) {
-            cop.threadlock_context = true
-            compile_file(file_path, access, unsafe(addr(mg)), cop) $(ok, _program, issues) {
-                okFlag = ok
-                issuesText := issues
-            }
-        }
-    }
-    return (ok = okFlag, issues = issuesText)
-}
-
 def private check_rejects(t : T?; fixture, needle : string) {
     // fixtures live in a non-globbed subdir so the tests/msl/*.das AOT glob never tries to compile
     // these intentionally-failing kernels

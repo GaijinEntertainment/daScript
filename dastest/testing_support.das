@@ -5,6 +5,7 @@ options no_aot
 module testing_support shared
 
 require daslib/rtti
+require daslib/ast
 require strings
 require math
 require daslib/fio
@@ -45,6 +46,25 @@ def public panic_text(blk : block<() : void>) : string {
 //! The relative-tolerance float compare of a fastmath (GPU,
 //! flattened) result against its oracle.
 def public fapprox(x, y : float) : bool => abs(x - y) <= 1e-4 * max(1.0, max(abs(x), abs(y)))
+
+//! Whether `file_path` compiles, and the text the compile leaves:
+//! its errors and its log lines. It runs under a thread-locked
+//! context, and none of the file's code runs.
+def public compile_issues(file_path : string) : tuple<ok : bool; issues : string> {
+    var compiled = false
+    var text = ""
+    var inscope access <- make_file_access("")
+    using() $(var mg : ModuleGroup) {
+        using() $(var cop : CodeOfPolicies) {
+            cop.threadlock_context = true
+            compile_file(file_path, access, unsafe(addr(mg)), cop) $(ok, _program, issues) {
+                compiled = ok
+                text := issues
+            }
+        }
+    }
+    return (ok = compiled, issues = text)
+}
 
 //! a Debug host runs a child several times slower, so its deadline
 //! triples there, never past five minutes

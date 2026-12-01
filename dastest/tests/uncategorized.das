@@ -564,3 +564,12 @@ def test_policy(t : T?) {
     t |> success(find(output, "--policy: unknown policy 'no_such_policy'") >= 0,
         "... and the line names it: {output}")
 }
+
+[test(timeout = 1200, description = "compile_issues reports a file that compiles as ok, and one that does not as not ok with the compiler's error in the text")]
+def test_compile_issues(t : T?) {
+    let good = compile_issues("{dastest_root()}/tests/_fixture_passing.das")
+    t |> success(good.ok, "a passing fixture compiles: {good.issues}")
+    let bad = compile_issues("{dastest_root()}/tests/_fixture_bad_annotation_kind.das")
+    t |> success(!bad.ok, "a description that is not a string does not compile")
+    t |> success(find(bad.issues, "error[") >= 0, "the text carries the error: {bad.issues}")
+}

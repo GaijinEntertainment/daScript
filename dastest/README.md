@@ -148,6 +148,18 @@ it, so a `new_thread` body or a job - each runs in its own context - gets a diff
 let out = path_join(test_temp_dir(), "out.png")
 ```
 
+## A file a test compiles
+
+`compile_issues(file_path)` (`testing_boost`) compiles a file and runs none of it. It returns
+`(ok, issues)`: whether the compile succeeded, and the text it left - the errors, and the log
+lines when the file sets a logging option. A test of an error message, or of what the compiler
+logs, compiles its fixture through it:
+
+```das
+let compiled = compile_issues("{get_das_root()}/tests/typer_errors/_alias_arg_mismatch.das")
+t |> success(!compiled.ok && find(compiled.issues, "error[30341]") >= 0, compiled.issues)
+```
+
 ## External checks a test asks for
 
 A test that hands generated output to an external validator (`glslangValidator`, `spirv-val`)

@@ -9,22 +9,6 @@ require strings
 // regen: daslang utils/internal/dasgen/gen_shader_conformance.das
 // Fail-closed conformance rows: each fixture uses one shader-illegal type; the emitter
 // must reject with a clean diagnostic (same contract as tests/spirv/test_fail_closed.das).
-def private compile_issues(file_path : string) : tuple<ok : bool; issues : string> {
-    var okFlag = false
-    var issuesText = ""
-    var inscope access <- make_file_access("")
-    using() $(var mg : ModuleGroup) {
-        using() $(var cop : CodeOfPolicies) {
-            cop.threadlock_context = true
-            compile_file(file_path, access, unsafe(addr(mg)), cop) $(ok, _program, issues) {
-                okFlag = ok
-                issuesText := issues
-            }
-        }
-    }
-    return (ok = okFlag, issues = issuesText)
-}
-
 def private check_rejects(t : T?; fixture, needle : string) {
     let r = compile_issues("{get_das_root()}/tests/glsl/_fail_closed/{fixture}.das")
     t |> success(!r.ok, "{fixture}: compilation fails (fail-closed)")
