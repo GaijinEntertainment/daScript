@@ -183,11 +183,11 @@ def ensure_length(@scratch var a : array<auto(numT)>; n : int64) {
     }
 }
 
-//! Grow-only no-init sizing for scratch every consumer fully overwrites: `delete` on grow skips
-//! the realloc's old-block copy and zero-fill, and the exact reserve keeps the grow off the
-//! max_unreserved_size guard.
+//! No-init sizing for scratch every consumer fully overwrites, the buffer's capacity kept: a size
+//! inside it allocates nothing, and past it `delete` skips the realloc's old-block copy and
+//! zero-fill while the exact reserve keeps the grow off the max_unreserved_size guard.
 def overwrite_resize(@scratch var a : array<auto(numT)>; need : int64) {
-    if (long_length(a) < need) {
+    if (long_capacity(a) < need) {
         delete a
         a |> reserve(need)
     }

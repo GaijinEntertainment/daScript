@@ -123,6 +123,9 @@ struct public EngineEnv {
     @clarg_doc = "Readahead of the prepared image at its map (madvise WILLNEED, synchronous on macOS): a purged page cache then reads the whole image at the SSD's rate before the first token - 103 GB in 15 s on the M5 - instead of paying 2.5x on the routed expert stacks over the first 128 tokens, and a WARM map pays ~2.5 s for the page walk in place of 65 ms. A serving process that runs for hours wants it; a bench, a test or a short session does not. An n-gram model's hash table is read ahead either way: its rows are random pages of the whole table, so an unread table hard-faults every token."
     prefetch_image : bool = false
 
+    @clarg_doc = "The most jobs the page touch of a mapped PLE n-gram table rides, each reading its chunk of the table ahead and then touching it; 1 touches on the load's thread."
+    ngram_touch_jobs : int = 8
+
     @clarg_doc = "The streaming silero VAD (`vad_iter_feed`, the live-mic callers) runs each feed's whole chunks through the GPU driver's VAD seat (Metal, or Vulkan where it serves) instead of the CPU chunk step; off, the measured-faster form for one 32 ms chunk. The batch VAD (`vad_probs`, `find_speech_timestamps`) takes the seat whatever this says; `set_vad_stream_gpu` is the in-process twin."
     vad_stream_gpu : bool = false
 
@@ -478,6 +481,9 @@ struct public VulkanEnv {
 
     @clarg_doc = "A resident plane's bytes are read off the .dlim lane file into the upload's staging, the mapping's device-twin pages never faulted; =0 copies them out of the mapping (the A/B arm)."
     lane_read : bool = true
+
+    @clarg_doc = "The most readers a resident plane's read off the .dlim lane file is cut over, a file handle each; 1 reads every plane on the load's thread."
+    lane_readers : int = 8
 
     @clarg_doc = "The expert cache's pinned budget in MiB for the streamed layers' expert stacks: the resident slots of every streamed layer and the transient ring together; 0 holds every streamed expert resident (the whole stacks in pinned memory, as a box with the RAM does). Under it each streamed layer keeps a quota of its experts resident and the rest are read off the lane file on demand into the ring, through the format's row-major kernels on the host and the DMA on the device alike; needs a mapped lane (a chunk-built image has no file to read from)."
     expert_cache_mb : int64 = 0l
