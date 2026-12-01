@@ -386,10 +386,15 @@ def private moe_census_rows(var h : Held; at : MoeCensusAt; fx : MoeFixture; n, 
     let topk = census(at.topk_key) - at.topk
     //! a load's first feed records it; a later feed on the load
     //! records at most a form the first never reached
-    let recorded = !first || topk >= at.device_routed_layers
-    h |> held_fact(recorded && topk % at.device_routed_layers == 0l,
-        "the token command recorded a top-k per device-routed layer ({topk} over " +
-        "{at.device_routed_layers} layers{first ? "" : ", a later feed of the load"})")
+    if (at.device_routed_layers == 0l) {   //! every routed layer's experts on the host: each runs its router alone, past the command
+        h |> held_equal(topk, 0l, "every routed layer's experts are on the host, each layer's router running alone: the token " +
+            "command recorded no device top-k")
+    } else {
+        let recorded = !first || topk >= at.device_routed_layers
+        h |> held_fact(recorded && topk % at.device_routed_layers == 0l,
+            "the token command recorded a top-k per device-routed layer ({topk} over " +
+            "{at.device_routed_layers} layers{first ? "" : ", a later feed of the load"})")
+    }
     let edelta = column_census(at.col) - at.pieces
     let ewant = 3l * at.per_plane * at.device_routed_layers * windows
     if (fx.fp4_chain && fp4_chain_served()) {   //! the FP4 chain's own stamps, apart from the cm2 e tiles the column counts beside them
