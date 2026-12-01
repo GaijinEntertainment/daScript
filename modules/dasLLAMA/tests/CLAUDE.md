@@ -160,7 +160,7 @@ under it would GC-purge the box's tuned images, so the runner refuses `--no-tune
 (`test_audio_embedder`'s direct-route cell) skips on the knob and keeps its coverage on the tuned
 arm. The runner redirects
 the COMPLETE output to a log file, and prints that path on the DONE line. It owns the dastest
-timeout - 3600 s per child on the stocked gate and under `--changed`, where the large tier's parity
+timeout - 3600 s per child on the stocked gate, under `--changed` and under `--category`, where the large tier's parity
 file alone runs past 20 minutes and the llama resident file's CPU chains run past 1200 s on a cold
 JIT cache; 1200 s in arm mode - and repeats a file only when `--nreps` is
 passed explicitly (default 1, never best-of-N). Every child runs `-jit -module-cache .cache/daslang/module_cache/dastest.dascache`
@@ -965,7 +965,9 @@ cuts, each load asserting its blocks: the resident MoE block's s stamps (the 32-
 128-row column) on the expert planes those files carry; an e stamp no cell of a whole run dispatches is a
 `VK_CENSUS_NEVER_DISPATCHED` entry in `_kernel_census.das` naming its kernel-unit cell; an entry some rows dispatch
 on one kind of device and no row reaches on another has a `VK_CENSUS_PICK_CONDITIONAL` line too, naming the driver pick
-that tells the two apart - the int8 columns (`vk_mmq_any`), whose carriers are the four routed rows: where the pick does not hold the entry counts no dispatch, where it holds and every
+that tells the two apart - the int8 columns (`vk_mmq_any`), whose carriers are the four routed rows, and the KHR row stride
+(`khr_row_stride`: a KHR-mode device pads the DeltaNet rows' f16 feeds, which `tower_clamp_cvt_s_cls` lands), whose carriers
+are the two DeltaNet rows (C60, C61) - a cm2-mode device's mode sweep runs no DeltaNet vehicle in the KHR mode: where the pick does not hold the entry counts no dispatch, where it holds and every
 carrier row ran it counts one, and where it holds and a carrier row did not run (a family filter, a category run, an
 absent file) it skips by name; the
 TTS classes are dispatched by `cov_tower_styletts2` and `cov_tower_pocket` on their carriers, their
@@ -1079,7 +1081,9 @@ The Metal ring's growth has its cell on a model: `_dflash_cells.das` runs `dense
 discrete homes' dense leg at a prompt past one window, the growths read off `metal_dflash_ring_grows`.
 Its `df_topk_gate` and `df_walk_gate` hold the
 DFlash2 device selector to `_dflash_oracle.das`'s oracle (the fixture the CUDA home's walk cell, `test_cud_dflash_walk` in
-`test_cuda_tower_asr.das`, runs the same legs over through `_discrete_cells.das`'s `df_walk_case`; the Vulkan home's, `test_vkt_dflash_walk` in `test_vulkan_tower_kernels.das`, the same case; the discrete homes' top-k cells, `test_cud_dflash_topk` and `test_vkt_dflash_topk`, run this gate's five shapes through `df_topk_case`, and their pass-kernel cells, `test_cud_dflash_pass_kernels` and `test_vkt_dflash_pass_kernels`, the conv, norm-and-rope and block-attention cases - `df_attn_case`'s nine shapes at the panel's two blocks: a dense layer's, one key tile, two, two at heads of 96, a key-value head of four, of one and of six query heads, and the chunks that end short at ten queries and at five, every tile dispatch a count worked out by hand, NaN rows after the block's V rows and sentinel slots after its partials) and to the engine's host twins (`dflash_top_k_row`, `dflash_walk`) id for id:
+`test_cuda_tower_asr.das`, runs the same legs over through `_discrete_cells.das`'s `df_walk_case`; the Vulkan home's, `test_vkt_dflash_walk` in `test_vulkan_tower_kernels.das`, the same case under `conf` - its stamp lands
+each pick's confidence after the picks (`cbase`), held within 1e-4 relative of the host's `dflash_walk_conf` and the
+confidence cut (`dflash_conf_keep`) over them keeping the host's count at cuts between the host's running products; the discrete homes' top-k cells, `test_cud_dflash_topk` and `test_vkt_dflash_topk`, run this gate's five shapes through `df_topk_case`, and their pass-kernel cells, `test_cud_dflash_pass_kernels` and `test_vkt_dflash_pass_kernels`, the conv, norm-and-rope and block-attention cases - `df_attn_case`'s nine shapes at the panel's two blocks: a dense layer's, one key tile, two, two at heads of 96, a key-value head of four, of one and of six query heads, and the chunks that end short at ten queries and at five, every tile dispatch a count worked out by hand, NaN rows after the block's V rows and sentinel slots after its partials) and to the engine's host twins (`dflash_top_k_row`, `dflash_walk`) id for id:
 the two-stage top-k (`MetalDflashTopkSlices`'s lists a slice against the oracle's list of each slice, `MetalDflashTopkMerge`'s rows
 against the oracle's and the host's) at the 27B drafter's seven rows of 248320, at top-7 over whole slices, top-32, a row and a
 tail slice narrower than the list, logits on a 0.25 grid so ties fill the k-th, every compare's poison on a filled slot and the
@@ -1646,8 +1650,9 @@ bytes, the packed f16-pair scale word and the device-timestamp scaffold around a
 (`test_vkd_<fmt>_cm2_batch`, one per `kq_sb` format; q8's cm2 tiles ride their own fmt-0 cells
 `test_vkd_cm2l_batch` / `test_vkd_cm2m_batch` / `test_vkd_cm2s_batch` / `test_vkd_cm2e_batch`,
 and its KHR arm is `test_vkd_q8_khr_batch`, the per-32 plane through the hand-staged KHR tile over the
-same two regions, whole and under a k split with the reduce, wherever the device has KHR cooperative
-matrices at subgroup 32; `test_vkd_f32_khr_batch` is the same tile over a file's f32 rows (`F32KhrBatch`, each
+same two regions, whole and under a k split with the reduce, and whole again off the same f16 activation rows laid
+`n + KHR_ROW_PAD` halves apart (`BatchArgs.xs`, the padded feeds' stride) bit for bit the packed rows' GEMM, wherever the
+device has KHR cooperative matrices at subgroup 32; `test_vkd_f32_khr_batch` is the same tile over a file's f32 rows (`F32KhrBatch`, each
 weight rounded to f16 on the stage) against the f16-rounding oracle over one region, whole and in two k chunks
 through the reduce, on the same device condition; `test_vkd_khr_rot_tiles` holds the KHR tiles' rotated-walk alternates
 under `VK_ALT_KHR_ROT` - the q8 one whole and split, the staged f32 one whole and in two k chunks, every per-format tile -
@@ -1658,7 +1663,10 @@ flash family - the plain arms, the gated and the softcap h256 cells - with every
 tile's footprint with the bit out, each slot naming its stand-in and each stand-in taking dispatches from a count of
 zero; a slot that declines under a cap of `ROW_SLAB_SMALL_WG_BYTES` or more fails the cell, and one under a smaller cap
 skips it; `test_vkd_actf16_strided` holds the f16 act over the
-strided side rows (`ubase` / `ustride` / `ulen`) against the CPU form, the contiguous read its control; q51's rail rides `test_vkd_q51_cm2_batch` - its l, m and s stamps (the m stamp its e column too)
+strided side rows (`ubase` / `ustride` / `ulen`) against the CPU form, the contiguous read its control;
+`test_vkd_clamp_cvt_strided` holds the strided clamp conversion (`TowerClampCvtS`, the padded feeds' half rows) over five
+196-wide rows at a stride of 260 and half bases of 0 and 6, each row bit for bit `TowerClampCvt`'s packed row and that the
+CPU's saturated half, the padding between rows and the halves past the last at their sentinel; q51's rail rides `test_vkd_q51_cm2_batch` - its l, m and s stamps (the m stamp its e column too)
 on a cm2 device and its KHR tile wherever the device has KHR cooperative matrices at subgroup 32,
 over the per-32 plane with hand-packed d | m words - and `test_vkd_q51_gemv`,
 its Q8_0-activation decode GEMV against the scalar dot's float order at 704 and 1408 (every per-32 GEMV cell also runs the
@@ -1780,7 +1788,74 @@ paths - the plain row, the routed sum with the shared row gated, ungated, and wi
 same seams - `HcInit` opening the wide rows as hc copies of every embedded row, `HcNorm` over two wide rows
 at once and the last row alone into row 0 (the head mixer's read), `HcMix` over two rows' gated means,
 `HcCombine` over rows 1..2 of three, each under its own logits, row 0 untouched - each against the
-one-row CPU form a row at a time, the rows outside the dispatch's slice untouched; `test_vkd_ple_side`
+one-row CPU form a row at a time, the rows outside the dispatch's slice untouched; `test_vkd_hc_fuse` holds the window
+mixer's fused read - `HcNormFuse` at hc 4 and 2, its half rows packed and 64 elements apart, on the second site's gamma and
+scatter rows (the scatter plane sized to the two sites exactly): the half streams bit for bit `HcNorm`'s rows rounded to
+half with each row's padding at its sentinel and within 2e-3 of the CPU grouped rms, the shares within 1e-4 of the
+products' envelope of the CPU dots, and `HcInjSum`'s sums of them against `RouterGemm`'s logits over `HcNorm`'s rows in
+the same command and the CPU logits, the slots past them untouched; `HcInjSum` exact over hand-set shares with the share
+past hc poisoned; `HcMixF16` bit for bit `HcMix` over the same half streams at both strides (the padding poisoned); `HcLoF16`
+within one half step of the CPU's half of silu(lo / hc) over three rows' blocks, the halves past the count at their
+sentinel; `test_vkd_hc_norm_fuse_reg` holds the fused read's register form (`HcNormFuseReg`, dim 2560 only) - `half2_rtn` on the
+CPU, whose own conversion rounds to nearest even, at each lane the nearest half with a tie away from zero (exact halves of odd and even
+mantissa, either side of a midpoint, on it, an f32 step off a half; round to nearest even itself the control at the ties); then on the
+device against `HcNormFuse` on the same planes in one command at hc 4 and 2, the half rows packed and 64 elements apart on the third
+site's rows over three rows: its halves within one half step, the padding at its sentinel, the four shares a stream within 3e-4 of
+the products' envelope, and both within those bars of the CPU grouped rms and dots; over rows of +-1 at eps 0 (the inverse norm 1,
+a normed element its gamma exactly) under gamma rows of probe values its halves bit for bit the nearest - the plain stamp's halves
+held within one step and logged as round to nearest even or truncation, the device's own conversion; `test_vkd_hc_scat_norm` holds
+the scatter folded into the register norm (`HcScatNorm`) to `HcCombine` followed by `HcNormFuseReg` over copies of the same rows in
+one command and to the CPU scatter in double and norm - the residual rows within 1e-6 of each element's envelope, the halves within
+one step with the padding at its sentinel, the shares within 3e-4 of the envelope - on the plain row at hc 4 and 2, the routed sum
+alone, and with the shared row ungated and gated (a gate off one half on every row), the norm of the rows before the scatter the
+control that misses; `test_vkd_qsa_seams` holds the
+QSA indexer's kernels to the CPU forms of `../dasllama/dasllama_qsa.das`, written out in the test file - `QsaProj` at
+dims 200, 600 and 768 on the second weight slot, `QsaStore` exact at the rows' positions with every other half at its
+sentinel, `QsaPool` on the rows completing a block (nothing written for a row completing none, the unrotated pool the
+control), `QsaQuery` in place at positions to 3001 (the heads at position 0 the control), `QsaScore` with -1 past the seen
+blocks and both sides of the rectifier, and `QsaSelect` exact over five rows a dispatch at keep 16 and 5 (no more seen blocks
+than keep, distinct scores with the blocks past the seen ones above them all, ties straddling the bar, the bar at 0), each
+off the token block and off a window's `pos0`, and over a plane of 40960 blocks on rows of 4801 to 40001 seen blocks - one,
+two and five mask words a thread, the five-word rows' scores past a thread's `QSA_SEL_REG` registers read off the plane -
+with pairs tied at the bar cut by keep 65, one cut pair split over a thread's last register and its first block off the
+plane, every row's words past its threads' share 0 over a plane of ones and the row past the rows at its fill, each shape
+asserted present; `test_vkd_qsa_chain` runs the six in one command at the decode driver's
+grids on layer slot 1 of region 1 over a four-row window that completes block 750, each stage against its CPU form over
+the planes it read, the history rows and blocks untouched; `test_vkd_qsa_rows` holds the indexer's window and stream forms -
+`QsaScore` and `QsaSelect` over a seven-row window a chunk at a time (four rows at `row0` 0, then three at `row0` 4, as
+`pf_qsa_keys` scores a window) bit for bit one dispatch over the window, itself against the CPU scores and picks, the
+scratch's score rows past a chunk and the mask rows past it at their sentinel, the token block a decoy; and `QsaStore`,
+`QsaPool` and `QsaScore` under `treg` (three rows of regions 2, 0 and 2 off their token blocks' mirror offsets over 3 units,
+two at one position) each against its CPU form over the row's own region's rows - the raw keys exact over the whole plane,
+the pooled halves outside the rows' blocks untouched, the forms over another region the controls that miss;
+`test_vkd_qsa_select_reg` holds the selection's register form (`QsaSelectReg`, a plane of `QSA_SEL_REG_CAP` blocks) bit for
+bit to `QsaSelect` on the same scores in one command and both to the CPU picks - rows keeping every seen block, a bar over
+distinct scores, ties at the bar under keep 16 and 5 (the lower block wins), the bar at 0, a row whose seen blocks end inside
+the last thread's 32 - off the token block and over a window chunk at `row0` 3 whose lead mask rows and the row past it keep
+their sentinel; `test_vkd_qsa_list` holds the pick list (`QsaList`) exact to its CPU form (`qsa_list_ref` in
+`_kernel_oracles.das`) over the whole plane - word 0 the entries, the kept seen blocks ascending and at most keep, the
+unfinished block where the row has tail cells, every other word at its sentinel - on a plane of 256 blocks (one round, keep
+16: rows keeping every seen block, exactly keep, more set bits than keep, an empty list) and one of 16384 (two rounds, keep 48,
+picks in both, rows from `row0` 2), bits at and past the seen blocks set, seen counts off the 32 grid, each row kind asserted
+present, and the decode stamp `QsaListTok` the same over seven rows from `row0` 1 whose positions come off their token
+blocks, out of order and none at `pos0` plus the row, the CPU lists at the window's positions the control that misses;
+`test_vkd_qsa_bias` holds the cm2 window's bias plane (`QsaBias`) exact to its CPU expansion over a chunk of 140 rows from
+mask row 3 at positions from 1, 150 keys a row and two mask words a row - the drop bias at a key of a block the row sees
+whole under a clear bit, 0 at every other key, the rows that see no block whole, drops in both mask words and clear bits
+past the seen blocks asserted present - and the plane past the chunk's rows at its sentinel;
+`test_vkd_qsa_khr` holds the window's scoring off half-float queries - `QsaQueryF16`'s f32 heads bit for bit `QsaQuery`'s in
+one command, within 2e-3 of the CPU norm and rope, its half plane the heads rounded to half a row's heads together and the
+head past them at its sentinel; and `QsaScoreKhr` over two chunks of a 132-row window (77 rows from query row 5, then 50
+from row 82, 150 and 162 blocks: neither the rows nor the blocks on the 16 grid) on layer slot 1's pooled rows, its query
+plane's 16 slack rows poisoned, within 1e-3 (the f32 reorder bound of four 128-term head dots) of `QsaScore` and of the
+CPU scores at every block a row sees, the head dots asserted on both sides of the rectifier and the unrectified sums the
+control that misses, every block past a row's seen ones and the two score rows past the chunk at their sentinel, a decoy
+token block bound and unread; and its decode form (`wtok`) over a step's 1, 2 and 9 ascending rows at positions off the token
+block, `cap / 64` tiles a 64-row band, under the same compares at each row's own seen blocks, the window positions' seen
+sets the control that misses, a decoy push `kvlen` under the last row's seen blocks bit for bit the real one, and each row
+scored alone in a one-row dispatch bit for bit the row scored in the step - the property a token and a verify row riding
+one arithmetic rests on; it skips without KHR cooperative matrices at subgroup 32;
+`test_vkd_ple_side`
 holds the n-gram side input's gate and conv (`PleGate`, `PleConv`) to a CPU form at a position every
 tap reaches and at one under the taps' reach (the taps before the sequence reading zero), the gate's
 ring slot written and the other slots kept, the fixture's stream dots asserted to take both signs, and
@@ -1788,10 +1863,22 @@ the window's panel form - three rows whose taps read the ring before the window 
 then a second position block primed from window rows, and the verify's form - the window's first position
 read off the token record (`PLE_POS_TOK`) and three rows committed to the ring's slots of their positions
 after the conv (`PleCommit`; 1152 elements, the last workgroup partial), the pos-off-push form asserted to leave the
-ring untouched; `test_vkd_dn_scan_narrow`
+ring untouched; `test_vkd_ple_each` runs the several-streams form (`GkPleConvArgs.each`, `PleCommitArgs.each`) - three
+rows at positions 7, 1 and 12, tokens of ring regions 2, 0 and 3, through the gate's window form, the conv and the commit -
+against the CPU form (a row's own position's tap off its panel row, its other taps off its region's ring, the commit in its
+region's slot of its position; the taps off region 0's ring and the own tap off the ring the controls that miss), the ring
+outside the rows' slots bit for bit its input, and against the one-token form run a row at a time on one ring at
+`twin_bar`; `test_vkd_dn_scan_narrow`
 runs the scan at ds 32 over 64 rows, and `test_vkd_dn_9b_scan` at the 9B geometry - 512 rows,
 one row, and the whole `DN_WINDOW` (the prefetch's first-token clamp, the gate arrays' exact
-bound); `test_vkd_dn_step_rows` runs the fused step over two rows in two region slots against the
+bound); `test_vkd_dn_scan32` holds the window's 32-row scan (`DnScan32`, a 128-wide state only; where the device has the KHR tiles
+at subgroup 32, its caller's gate) to the sequential CPU delta rule (`dn_delta_ref`) and to `DnScan` on the same planes in one command,
+each head within 1e-4 of its own peak - the o rows, the state and every capture - over 21 rows (the last fold one token) from row 3 on
+region 1 of a two-region state plane, four value heads over two key heads with decays above 0.99, about 0.7, about 1e-3 (the running
+factor near 1e-12 at a fold's end) and 0.5 a token and two tokens under `DN_EG_MIN`, captures at row 1, a fold's end, inside a fold and
+the last row behind a decoy record; region 0, the o rows ahead of the base and the checkpoint words ahead of the layer's offset
+untouched; under `no_state` the state as it was and the o rows and captures bit for bit the stateful run's; then over one row on
+region 0; the rule with the decay left out the control that misses; `test_vkd_dn_step_rows` runs the fused step over two rows in two region slots against the
 one-row dispatch a row at a time - the row's o row on both forms, its slot's state and both of its
 slot's conv-history ring images, bit for bit; `test_vkd_dn_step_rows_sameslot` runs it over three
 rows of one slot a dispatch a row (the row in the push, the same-slab verify's form) against the
@@ -1855,8 +1942,41 @@ the sink refusals -
 unsplit and split - the pass stores the row either way, its last piece combining - on the two-head
 slab stamp over the groups it serves, two heads and one, at 64, 256 and 512, every two-head arm but
 the 512 Q8_0 one held bit for bit to the four-head stamp (`g4_twin`), and on the four-head slab's own
-store at 64; the four scalar-mirror and codec cells - `test_vkd_da_attn`, `test_vkd_da_attn_shapes`,
-`test_vkd_da_attn_rqk`, `test_vkd_kv16_readers` - ride `_vk_codec_attn.das`' `codec_attn_arm` at
+store at 64; `test_vkd_da_attn_qsa` (the indexer layer's stamp `da_attn_f16_qsa_cls`, which walks each row's pick list -
+the count, then the listed blocks' cells in order, none past the row's own position: over every block the plain f16
+stamp bit for bit, unsplit and split; over sparse lists - one spanning three 256-cell chunks unsplit and two chunks in each
+of two key pieces, lists of two or three whole blocks that leave three of four and seven of eight pieces no cell, rows of
+their own lists, an unfinished block of one key and of three, none - the CPU attention over the listed blocks, the mirror
+ending at the last row's last key; the oracle over every key, the one without the unfinished block, the one over each
+row's first keys in order as many as it walks cells, and a run with a row's token-block count one higher (where the next
+row's region holds the cell it adds) or one lower (where the unfinished block keeps a key to drop) the controls that miss; the chunks and idle pieces each arm names asserted); `test_vkd_fa_khr_qsa` (the prompt window's masked flash stamps `fa_khr_h256_g_qsa_cls` and
+`fa_khr_h256_g_f16_qsa_cls` over 77 rows from position 130 behind 3 lead rows, a mask row of 3 words: under an all-ones
+mask the plain gated KHR pair at `twin_bar`, the plain stamp against the CPU oracle; under a sparse mask - rows dropping
+the first 64-key step whole or the first two, rows whose dropped blocks run across key 64, rows keeping every block, the
+unfinished block's keys under a clear bit and a set one, each kind asserted present - the masked causal CPU attention on
+the f16 grid (`faq_oracle`) within 2e-3, the f16-out rows within 2e-3 of the f32 ones, the unmasked oracle and the one
+dropping a clear unfinished block the controls; the floor rule over every row dropping the first 64-key step whose V rows
+hold 4000 - a dropped key at full mass while the running max sits at its floor overflows the step's f16 P x V stash, which
+the next step's zero rescale turns to NaN, the one place that rule shows; the lead rows and the last tile's slack rows at their sentinel; and with
+the slots moved by `with_fa_khr_slots` - skipped under a `DASLLAMA_VK_ALT_STAMPS` pin - the base stamps against the
+masked oracle, the tile-first alternates and the small-tile twins each naming its slot, taking its dispatches and landing
+the base rows at `twin_bar`); `test_vkd_fa_cm2_qsa` (the cm2 tile's masked stamps `fa_cm2_h256_g_qsa_cls` and
+`fa_cm2_h256_g_f16_qsa_cls` over the same fixture, the masks expanded to the bias plane by `qsa_bias_cls` a chunk at a time
+as `pf_qsa_cm2_attn` records it (`faq_cm2_enc`): under the all-ones mask the plain gated cm2 pair at `twin_bar`, the plain
+stamp against the CPU oracle; under the sparse mask the masked oracle within 2e-3, the f16-out rows within 2e-3 of the f32
+ones, the same two controls; the window in two chunks - 64 rows, then 13 from row 64 with their own bias rows - bit for bit
+the one dispatch; the floor rule over every row dropping the first 64 keys (two 32-key steps) whose V rows hold 4000; the
+lead rows and the 51 rows past the last 64-row tile at their sentinel); `test_vkd_fa_gather` (the indexer layer's gather
+tile `fa_gather_h256_g_cls` and its f16-out twin, a workgroup a row and K/V head, over the rows' pick lists: against the CPU
+softmax over exactly the listed cells at or under a row's position on the f16 grid within 2e-3, the f16-out rows within 2e-3
+of the f32 ones; `qsa_list_cls`'s lists off the same mask exact to the CPU lists, the gather over them bit for bit the gather
+over the CPU lists, and within 2e-3 of the masked KHR stamp `fa_khr_h256_g_qsa_cls` fed that mask (measured 6e-4: both round P
+and a step's P x V to f16, eight blocks a step against 64 keys); 4 heads over 2 K/V heads at 77 rows from 130 behind 3 lead
+rows with the layer 5 rows into the poisoned mirrors, and 24 heads over 2 K/V heads at 21 rows from 300 - list lengths off the
+8-entry step, lists ending in the unfinished block with one, two and three live cells, a list whose first step sits past block
+8, each asserted present; the lead and slack rows of every out plane at their sentinel, which a tile row past `kv_mul`
+reaches; the dense attention and lists with one block a row changed the controls that miss); the five scalar-mirror and codec cells - `test_vkd_da_attn`, `test_vkd_da_attn_shapes`,
+`test_vkd_da_attn_rqk`, `test_vkd_kv16_readers`, `test_vkd_da_attn_qsa` - ride `_vk_codec_attn.das`' `codec_attn_arm` at
 `QA_BAR`: the scalar mirrors run the same table with no codec control, since the f32 mirror stores
 the rows as they are and the fixture's rounding to half stays inside the bar, so the poisoned
 expectation and the per-mechanism controls are their controls), `test_vkd_da_attn_bw` (the wide-head
@@ -2724,7 +2844,7 @@ chain's k-deep speculative round on a carrier the box holds whole: Lynxpda's mic
 weights, hc 4, the PLE 3-gram side input, 8 experts top-2, a NextN head; the trunk and the published head are the
 `performance/model_specs.das` row's file and companion, and the `-hcmixer` head twin - the head mixer the loader asks of a
 hyper-connection head, copied off the shard's own `output_hc_*` - is minted by `harness/micro_qwen4exp_hcmixer.py`).
-Random weights say nothing about text, so the cells read counters and the n-gram conv
+Random weights say nothing about text, so the round cells read counters and the n-gram conv
 ring: at depth 3 (`set_mtp_depth`, the head path and the depth put back through their pins) the hc verify rail serves four
 rows on the device with no verify passed to the CPU, the plan picks the wide prompt window with no pin (`PF_ROWS_WIDE`) and
 `chunk_defaults` reads its idle chunk as the wider of the GPU floor and that window,
@@ -2733,48 +2853,79 @@ pre-round bytes bit for bit (2.27 off without the restore), the committed row's 
 neither the verify nor the rollback counter: the no-route control); and a
 sampled stream through the selection on the hc chain decodes the rows-landed stream token for token, both streams' ids logged
 (a random row's flat nucleus reaches past the survivors, so every landing takes the rows late - asserted, late landings
-equal to selections: the plumbing's witness, not the selection's); the chain cut (`set_mtp_chain_min_p`, put back through
-`get_mtp_chain_min_p`): at depth 3 four greedy rounds draft three rows each with the cut at 0 and one each at 0.99, since
+equal to selections: the plumbing's witness, not the selection's); the chain cut (`set_mtp_chain_min_p`, pinned and put
+back through `mtp_chain_min_p_pin` / `restore_mtp_chain_min_p`): at depth 3 four greedy rounds draft three rows each with the cut at 0 and one each at 0.99, since
 random weights hold every draft's probability under the floor; and a child under `DASLLAMA_VK_XFERQ=0` (the test child's `resident-load ... step` verb)
 loads, prefills and steps the host-experts form on the compute timeline alone - the timelines stand without a
 transfer family (`ARCHITECTURE_GPU_VULKAN_LANDING.md#logits-transfer-queue`). Two cells load the trunk alone on the asked
 home (`DASLLAMA_CUDA=1` for CUDA): the feed cell holds the window chain and the split token command against the CPU chain on
 the taped picks at a 30% routed bar (both homes compound the same rounding over twelve layers into flat random rows); the
 capture cell holds the n-gram ring a stop inside the window checkpoints against the ring a window ending there leaves. The
-carrier's `ssm_a` holds positive values (a decay past 1), so the window runs the per-token deltanet scan.
+carrier's `ssm_a` holds positive values (a decay past 1), so the window runs the per-token deltanet scan. Six cells are
+the Vulkan tier's, each skipping off the Vulkan home (`vulkan_home_asked`) and in a build without dasVulkan, and each
+compares the device's logits, not counters: the draft cut (`test_gpu_resident_hc_micro_draft_rows`: pinned at 4096 rows
+through `set_vk_draft_rows_` no drafted id and no scored logit sits past the cut and every row under it is scored;
+pinned off, the same rounds draft past it), the whole form against the host form over a 40-token prompt and eight fed
+steps (`_whole_form`, which also holds the lane's minted router and indexer halves on the loaded model), the whole
+form's landed picks replayed by the host form (`_pick_log`, the picks one select off the control), two sessions on two
+mirror regions in both forms (`_two_regions`), the batched step's rows against each session alone (`_batched_step`) and
+two streams' NextN rounds verified in one command (`_joint_round`, a lone stream's rounds joining nothing the control).
+`test_gpu_resident_hc_micro_indexer_rows` holds the carry of a session's raw indexer keys behind a 3400-token prompt, past
+the indexer's dense rows, on a one-region load asked whole at 8192 positions: a session whose region another session takes
+reads, once it takes the region back, the rows of the session that never moved within 1e-4 of a row's max, and a prefix
+exported to a 64-row page pool and imported into a fresh session finds the raw keys of its first and last 512 positions bit
+for bit (read through `rdec_qsa_rows`); with the carry off (`set_rdec_qsa_carry_probe`, put back) the first reads other rows and
+the second other keys - the controls - and a session whose rows went down with the carry off is refused by name as it
+takes a region with the carry back on.
 `test_gpu_resident_hc.das` - stocked suite, `-jit` only; the whole-model resident driver on the hyper-connection
-carrier Qwen3.8-Flash-Next UD-IQ4_XS (three shards, the large tier, `DASLLAMA_GPU=1`): the wide residual's mixer
-seams, the n-gram side input and the deltanet sigmoid out-gate on the device, the routed experts summed on the host
-between the segments of the window chain and of the split token command - the hybrid file's forced-feed
-logits-tolerance form at the routed block's 20% bar (test_gpu_resident_qwen_moe's reading) with the one-step-off
-control, a 48-token prompt and six fed steps, the CPU arm routing as the device arm did through the decode pick
-tape (`ARCHITECTURE_ENGINE_MECHANISMS.md#moe-pick-tape`: a near-tie of 512 experts flips on kernel-order noise and one
-flipped expert of ten moves the row past any bar; the cell asserts the tape aligned select for select, the
-prompt's rows first, and logs the CPU's own decode picks off it); the cell asserts the window chain served the
-prompt (`gpu_resident_prefills_` up by one) and the driver stayed armed; where the plan armed the hot
-expert pool (`gpu_resident_hot_slots`) it asserts every decode pick of every routed layer went through the
-pool, experts were uploaded, and the device served some of the picks and the host the rest, so the bar holds
-the sum of both shares, and - the prompt past the pool's 32-row window floor - that the tier's expert chain took
-every routed layer's window and served some of its slot rows through the expert tiles over the pool's planes, the
-host the rest. Skips without the shards
-(`DASLLAMA_PARITY_FULL=1` admits them), without the armed tier, when interpreted, and under `DASLLAMA_VK_KV32=1`.
-With the split head shard beside the model (`DASLLAMA_MTP_HEAD`, `ARCHITECTURE_GPU_VULKAN_HC.md#hc-draft-head`,
-`#hc-verify-rows`) two more cells: the draft cell runs one NextN draft through the resident head on the chain
-against the CPU `forward_mtp` on the same token, wide carry and row - the head's one select pinned by the pick
-tape, the logits and the wide carry each within their bar with the one-row-back control, and every call served
-(`served_every_call`); the verify cell, with the same served assert, runs
-one speculative round on the device (the draft, the two-row verify, the accept or the rollback) and holds its
-two rows to the split command's own one-row steps on the same picks (`moe_pick_tape_lane`, a lane replay of the
-rows-form tape) at the split bars, and to the CPU's one-row steps at the wide bars, the other row as each
-row's control. Both also skip where the head shard is not beside the model. With the head beside it the block's
-head-pinned CPU form runs `mtp_flashnext_invariance_cell` (`_mtp_cpu_cells.das`) on every box under `DASLLAMA_PARITY_FULL=1`. On `test_gpu_resident_hc_forms`' block its model_specs parity row's CPU form (`parity_spec_form`: the row's load mode under `DASLLAMA_PIN_BACKEND`'s pin) runs the row's frozen greedy ids on every box (`parity_spec_cell`, `_parity_cells.das`), a skipped form where the box cannot take the pin. `test_gpu_resident_hc_forms`'s one-region form holds a two-token prompt on the trunk to the window chain (the peel declines the hyper-connection chain); the round cell also holds the N-row command at twelve rows on the trunk - the routed slot planes hold 128 picks, the trunk picks ten a row.
-`test_gpu_resident_continuation_hc` (the large tier, `DASLLAMA_PARITY_FULL=1`; family `qwen35`; loaded with the host's
-planes, `load_resident_host`, for the CPU ring chain): a prompt continued on the whole-model driver - its second half as a continuation window from the first half's position, and the same half from a checkpoint a
-fresh session adopts after the first session stepped past it (`adopted_row`, `_resident_regions.das`) - each against the
-whole prompt through one window at the wide 50% bar, since the pool's fill and the meet's split flip a near-tie expert run
-to run, the window chain's prefill count the witness that the device served every call; its n-gram conv ring after the
-continuation window row for row against the CPU chain's (`rdec_peek_snapshot` reads the device's), a zeroed ring the control.
-Skips without the file, without the armed tier, and under `DASLLAMA_VK_KV32=1`.
+carrier Qwen3.8-Flash-Next UD-IQ4_XS (three shards, the large tier, `DASLLAMA_GPU=1`) with its split head shard beside
+it (`DASLLAMA_MTP_HEAD`, `ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-draft-head`, `#hc-verify-rows`): the wide residual's
+mixer seams, the n-gram side input and the deltanet sigmoid out-gate on the device, the routed experts on the device
+where the card holds them and summed on the host between the segments of the window chain and of the split token
+command where it does not. `test_gpu_resident_hc_forms` is the trunk's one block: it loads the trunk on a device form
+with the head and on a CPU form with the head (its model_specs parity row loads its own CPU form), and every cell is a
+device half that keeps its rows (`HcDeviceHalf`) and a CPU half that compares against them. The CPU half routes as the
+device half did through the pick tape (`ARCHITECTURE_ENGINE_MECHANISMS.md#moe-pick-tape`: a near-tie of 512 experts
+flips on kernel-order noise and one flipped expert of ten moves the row past any bar) - the host's own record where the
+host selects, the picks the device's log landed where the card holds the experts (`with_pick_log`, asked of the block's
+loads). The chain cell (`hc_chain_device`, `hc_chain_cpu`) is the hybrid file's forced-feed logits-tolerance form at
+the routed block's 20% bar (test_gpu_resident_qwen_moe's reading) with the one-step-off control, a 48-token prompt and
+six fed steps: the device half asserts the window chain served the prompt (`gpu_resident_prefills_` up by one), the
+driver stayed armed and the feed left a pick set a select; the CPU half asserts the replay aligned select for select,
+the prompt's rows first, and logs the CPU's own picks off the tape; where the plan armed the hot expert pool
+(`gpu_resident_hot_slots`) the device half asserts every decode pick of every routed layer went through the pool,
+experts were uploaded, and the device served some of the picks and the host the rest, so the bar holds the sum of both
+shares, and - the prompt past the pool's 32-row window floor - that the tier's expert chain took every routed layer's
+window and served some of its slot rows through the expert tiles over the pool's planes, the host the rest. The round
+cell (`hc_round_device`, `hc_round_cpu`) runs one speculative round on the device (the draft, the two-row verify, the
+accept or the rollback) and holds its two rows and wide carry rows to the CPU's one-row steps on the round's pick lanes
+(`moe_pick_tape_lane`, a lane replay of the rows-form tape) at the wide bars, the other row as each row's control;
+where the host selects it also holds them to the split command's own one-row steps on the same picks at the split bars
+(a device that selects its own experts replays no lane); it holds the N-row command at sixteen rows on the trunk - the
+routed slot planes hold 160 picks, the trunk picks ten a row. The draft cell (`hc_draft_device`, `hc_draft_cpu`) runs
+one NextN draft through the resident head on the chain against the CPU `forward_mtp` on the same token, wide carry and
+row - the head's one select pinned by the tape, the logits over the rows the draft scored (`home_draft_rows`: past a
+home's draft cut the landed row holds the undrafted mark, which the device half asserts) and the wide carry each within
+their bar with the one-row-back control, every call served (`served_every_call`). A two-token prompt on the trunk takes
+the window chain (the peel declines the hyper-connection chain). The continuation cell (`hc_continuation_device`,
+`hc_continuation_cpu`) continues a prompt on the whole-model driver - its second half as a continuation window from the
+first half's position, and the same half from a checkpoint a fresh session adopts after the first session stepped past
+it (`adopted_row`, `_resident_regions.das`) - each against the whole prompt through one window at the wide 50% bar,
+since the pool's fill and the meet's split flip a near-tie expert run to run, the window chain's prefill count the
+witness that the device served every call; its n-gram conv ring after the continuation window is held row for row to
+the CPU chain's under the two windows' picks (`windows_as_one`), a zeroed ring the control. The block's head-pinned CPU
+form runs `mtp_flashnext_invariance_cell` (`_mtp_cpu_cells.das`) on every box under `DASLLAMA_PARITY_FULL=1`, and its
+model_specs parity row's CPU form (`parity_spec_form`: the row's load mode under `DASLLAMA_PIN_BACKEND`'s pin) runs the
+row's frozen greedy ids on every box (`parity_spec_cell`, `_parity_cells.das`), a skipped form where the box cannot take
+the pin. Skips without the shards (`DASLLAMA_PARITY_FULL=1` admits them) or the head shard, without the armed tier, when
+interpreted, and under `DASLLAMA_VK_KV32=1`. `test_gpu_resident_hc_block_rounds` is the Flash-Next Coder's one block
+(two mirror regions, the head pinned, the drafter's round asked, on the Vulkan home): with its DFlash2 drafter attached
+a count's greedy reply under the block drafter's rounds is the plain reply token for token with the draft cut off, at
+the device rule's rows and at a cut the count's tokens sit past (the control: fewer drafts land), and two streams'
+blocks verify in one command, each stream emitting what it emits under its own rounds (a lone stream's rounds join
+nothing, and the plain reply runs no verify: the counters' controls). It skips without the Coder's shards, the head or
+the drafter file (`drafters/Qwen3.8-Flash-Next-DFlash2-GGUF`, a companion of the Coder's `model_specs.das` row), off
+the Vulkan home (`vulkan_home_asked`) and in a build without dasVulkan.
 `test_gpu_resident_llama.das` - stocked suite, `-jit` only, `DASLLAMA_GPU=1` on the Vulkan home or beside
 `DASLLAMA_CUDA=1` on the CUDA home (the CUDA pass keeps it by its `resident_llama` token); the whole-model resident driver on
 the llama family - the NORM rope, no q/k/v bias, no q/k norm, the tied classifier of the 3.2 files - each model file ONE

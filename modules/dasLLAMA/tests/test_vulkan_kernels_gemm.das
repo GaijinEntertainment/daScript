@@ -687,7 +687,56 @@ def private khr_split_arm(t : T?; tag : string; f : TileFixture; y_ref : array<f
     delete y_ref0
 }
 
-[test(description = "The KHR q8 tile at K 576 matches the f16 q8 oracle at the coopmat bar over two regions past sentinel schedule words, and whole and split into 512 and 64 deep k chunks through the reduce")]
+//! `xfh`'s f16 rows, `n` halves a row and two halves a word, laid `xs` halves apart, the halves past a row's `n` at the NaN half
+def private f16_rows_strided(xfh : array<uint>; n, xs : int) : array<uint> {
+    let rows = length(xfh) * 2 / n
+    var w <- [for (_i in range(rows * xs / 2)); 0x7E007E00u]
+    for (r in range(rows)) {
+        for (k in range(n)) {
+            let s = r * n + k
+            let d = r * xs + k
+            let hw = (xfh[s / 2] >> uint((s % 2) * 16)) & 0xFFFFu
+            w[d / 2] = (w[d / 2] & ~(0xFFFFu << uint((d % 2) * 16))) | (hw << uint((d % 2) * 16))
+        }
+    }
+    return <- w
+}
+
+//! the KHR tile's activation row stride (`BatchArgs.xs`): the fixture's two regions off the packed f16 plane and off the same
+//! rows laid `n + KHR_ROW_PAD` halves apart in one command, the strided GEMM bit for bit the packed one, the packed one the oracle's
+def private khr_row_stride_arm(t : T?; fmt : int; f : TileFixture; y_ref : array<float>) {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        let d = TILE_CELL_D
+        let xs = f.n + int(KHR_ROW_PAD)
+        var sr <- two_region_sched(TILE_CELL_ROWS0, TILE_CELL_ROWS1, d * (f.n / f.blk_k), cell_arm_rows_per_wg(ARM_KHR), (d + 127) / 128, 0)
+        var inscope sched <- sr.words
+        var inscope xstr <- f16_rows_strided(f.xfh, f.n, xs)
+        with_cell_planes() $(var cp : CellPlanes) {
+            let pwq = cp |> in_plain(f.wqh)
+            let pws = cp |> in_plain(f.wsh)
+            let psc = cp |> in_plain(sched)
+            let pxf = cp |> in_plain(f.xfh)
+            let pxs = cp |> in_plain(xstr)
+            let py = cp |> out_(f.rows * d)
+            let pys = cp |> out_(f.rows * d)
+            let packed = fixed_array(pwq, pws, psc, pxf, py)
+            let strided = fixed_array(pwq, pws, psc, pxs, pys)
+            var sp = cell_arm_set(ARM_KHR, fmt, gather_planes(cp.dev, packed), gather_planes(cp.bytes, packed), gather_planes(cp.hazard_bit, packed))
+            var ss = cell_arm_set(ARM_KHR, fmt, gather_planes(cp.dev, strided), gather_planes(cp.bytes, strided), gather_planes(cp.hazard_bit, strided))
+            var pc = BatchArgs(n = uint(f.n), d = uint(d), map_off = uint(2 * 4))
+            var pcs = BatchArgs(n = uint(f.n), d = uint(d), map_off = uint(2 * 4), xs = uint(xs))
+            cp |> cell_record() $(raw : VkCommandBuffer; var h : VkHaz) {
+                cell_arm_enc(ARM_KHR, fmt, raw, h, sp, pc, int64(sr.wgs))
+                cell_arm_enc(ARM_KHR, fmt, raw, h, ss, pcs, int64(sr.wgs))
+            }
+            var inscope y <- cp |> plane_run(py)
+            check_rows(t, "KHR tile over the packed f16 rows vs the CPU oracle", y, y_ref, cm_bar(y_ref), d)
+            check_exact(t, "KHR tile over the f16 rows {xs} halves apart (xs) vs the packed rows' GEMM", cp |> plane_run(pys), y)
+        }
+    }
+}
+
+[test(description = "The KHR q8 tile at K 576 matches the f16 q8 oracle at the coopmat bar over two regions past sentinel schedule words, whole and split into 512 and 64 deep k chunks through the reduce, and over the same activation rows laid 640 halves apart (BatchArgs.xs) bit for bit the packed rows' GEMM")]
 def test_vkd_q8_khr_batch(t0 : T?) {
     t0 |> run("the KHR kq tile over Q8_0 blocks (q8_batch_khr) == the CPU oracle") <| @(t : T?) {
         static_if (typeinfo builtin_module_exists(vulkan)) {
@@ -699,15 +748,16 @@ def test_vkd_q8_khr_batch(t0 : T?) {
                 t |> skip("the KHR kq tile needs KHR cooperative matrices at subgroup 32")
                 return
             }
-            q8_khr_cell(t)
+            q8_khr_cell(t, true)
         } else {
             t |> skip("dasVulkan not present")
         }
     }
 }
 
-//! the q8 KHR tile's cell body over whichever stamp its slot serves: the two regions whole, then the first region in two k chunks through the reduce
-def private q8_khr_cell(t : T?) {
+//! the q8 KHR tile's cell body over whichever stamp its slot serves: the two regions whole, then the first region in two k chunks
+//! through the reduce, and under `stride` the two regions off rows laid past their width (`khr_row_stride_arm`)
+def private q8_khr_cell(t : T?; stride : bool = false) {
     static_if (typeinfo builtin_module_exists(vulkan)) {
         var wqh, wsh : array<uint>
         q8_planes(576, 17u, 991u, wqh, wsh)   // K off the 256 lattice: the 32-deep k step runs a tail past the last superblock
@@ -717,6 +767,9 @@ def private q8_khr_cell(t : T?) {
         // planes, then the reduce into the y plane - the k0 / k1 / ybase prologue the KHR stamp shares with the cm2 tiles
         khr_split_arm(t, "q8 KHR tile", f, y_ref, 512l, @@set_q8_batch_khr_cls,
             @@ < (raw : VkCommandBuffer; var h : VkHaz; var set_ : VkDescriptorSet; var pc : BatchArgs; wgs : int64) : void > enc_q8_batch_khr_cls)
+        if (stride) {
+            khr_row_stride_arm(t, int(KqFmt.q8), f, y_ref)
+        }
         delete y_ref
         delete f
     }

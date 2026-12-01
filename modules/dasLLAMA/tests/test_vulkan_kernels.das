@@ -24,6 +24,7 @@ require ?vulkan dasllama/dasllama_vulkan_common
 require ?vulkan dasllama/dasllama_vulkan_classes
 require ?vulkan dasllama/dasllama_gpu_knee   // vk_alt_stamps: the load-ahead cell toggles the served set
 require dasllama/dasllama_gpu_math   // softcap_exp - the softcap cells' oracle
+require dasllama/dasllama_gpu_kernels_common   // half2_rtn: the register norm's half rounding, held on the CPU
 require ?vulkan dasllama/dasllama_vulkan_prefill
 require ?vulkan dasllama/dasllama_vulkan_decode   // da_nsplit - the decode attention's key-split pick the tile-pick cell pins
 require ?vulkan dasllama/dasllama_vulkan_seams
@@ -44,12 +45,14 @@ require _discrete_cells   // nolint:STYLE030,LINT019 — I8_SENTINEL_BITS and th
 
 //! The Vulkan tier's kernel classes against their CPU oracles, one cell a class family: the decode GEMVs, the acts,
 //! requants and combines, the rope and K/V stores, the routing and schedules, the router GEMV's stamps (f32, f16 word
-//! pairs, f16 halfwords at an odd dim), the per-layer-embedding classes and the device roster; the GEMM tiles are
+//! pairs, f16 halfwords at an odd dim), the per-layer-embedding classes, the QSA indexer's kernels and the device roster; the GEMM tiles are
 //! `test_vulkan_kernels_gemm.das`, the attention classes `test_vulkan_kernels_attn.das`. Skips: every cell without
-//! dasVulkan or a Vulkan device; the cm2 arms off a coopmat2 device created in cm2 mode; the slot legs of the rotated
+//! dasVulkan or a Vulkan device; the cm2 arms off a coopmat2 device created in cm2 mode; the QSA score tile's arm without
+//! KHR cooperative matrices at subgroup 32; the slot legs of the rotated
 //! residual GEMV's cell and of the load-ahead GEMV's under a `DASLLAMA_VK_ALT_STAMPS` pin; a class rail a device declines.
 
 let private NAN_HALF = 0x7E00   //! the sentinel half no kernel writes: a NaN
+let private NEG_ZERO_HALF = uint16(0x8000)   //! the half -0: a device's half conversion may land it as +0
 let private NAN_HALF_PAIR = 0x7E007E00u   //! ... in both lanes of a word
 
 // The model-less Vulkan kernel-unit suite ([vk_dispatch] bring-up): a class kernel dispatched
@@ -1639,8 +1642,7 @@ def private gu_blocks_hold(t : T?; tag : string; oq : array<int8>; os, act : arr
 
 //! a per-32 format's decode GEMV - one lane a block over Q8_0 activations, `d` rows in each of two regions - at each width
 //! in `ns`, against the scalar dot's float order (`row_oracle` a row) with its poisoned element; the weight quants `wq_words`
-//! a block hashed at `i + wq_seed`, `scales` the format's scale plane over a block count; each also folds the two regions
-//! under their weights inside its summed twin
+//! a block hashed at `i + wq_seed`, `scales` the format's scale plane; each width also lands bit for bit on the region-major walk and folds the two regions under their weights in its summed twin
 def private per32_gemv_cell(t : T?; fmt : KqFmt; ns : array<int>; wq_words : int; wq_seed, xq_mul, xq_add : uint; row_oracle;
                             scales : block<(totblk : int) : array<uint>>) {
     static_if (typeinfo builtin_module_exists(vulkan)) {
@@ -1667,6 +1669,15 @@ def private per32_gemv_cell(t : T?; fmt : KqFmt; ns : array<int>; wq_words : int
                 }
                 var inscope y_cls <- plane_run(cp, 5)
                 check_rows(t, "{fmt} GEMV at n {n} against the scalar dot", y_cls, y_ref, BAR_APPROX_CTRL, FLAT_ROWS)
+                let pym = cp |> out_(rows, 0, 0, 64u)
+                let major = fixed_array(0, 1, 2, 3, 4, pym)
+                var s_major = gemv_cls_set(int(fmt), gather_planes(cp.dev, major), gather_planes(cp.bytes, major), gather_planes(cp.hazard_bit, major))
+                pc.rmajor = 1u
+                cp |> cell_record() $(raw2 : VkCommandBuffer; var h2 : VkHaz) {
+                    gemv_enc(int(fmt), raw2, h2, s_major, pc, int64(rows))
+                }
+                var inscope y_major <- plane_run(cp, pym)
+                check_exact(t, "{fmt} GEMV at n {n} region-major: every row bit for bit the interleaved walk's", y_major, y_cls)
                 var inscope y_poison := y_cls   // the bar's control
                 y_poison[0] += 1.0 + 2.0 * logits_maxabs(y_ref)
                 t |> success(mismatch_approx(y_poison, y_ref) > 0, "the {fmt} GEMV bar reds a poisoned element")
@@ -5023,6 +5034,2077 @@ def test_vkd_hc_rows(t0 : T?) {
     }
 }
 
+let private HCF_ROWS = 3   //! the fused mixer cells' window rows
+//! the fused read's share and logit bar against a dot of the same f32 streams: each f32 side sums its up to 384 products in
+//! its own order, within 383 x 2^-24 of the products' magnitudes on each side (4.6e-5 of them for two); 1e-4 of that envelope
+let private HCF_BAR = Bar(kind = BarKind.envelope, rel = 1e-4, abs_floor = 1e-6)
+
+//! the order of half `h` on the number line: its magnitude bits, negated under the sign bit
+def private half_order(h : uint16) : int {
+    let v = int(h) & 0x7FFF
+    return (int(h) & 0x8000) != 0 ? -v : v
+}
+
+//! the halves of `got` more than one half step from `want`'s
+def private halves_past_one_step(got, want : array<uint16>) : int {
+    var bad = abs(length(got) - length(want))
+    for (g, w in got, want) {
+        bad += abs(half_order(g) - half_order(w)) > 1 ? 1 : 0
+    }
+    return bad
+}
+
+//! one arm of the window mixer's fused read: `HCF_ROWS` wide rows of `hc` streams through `hc_norm_fuse_cls` at the half-row
+//! stride `hc * HCT_DIM + pad` on the second site's gamma and scatter rows, the shares summed by `hc_inj_sum_cls` - against
+//! `hc_norm_cls` and `router_gemm_cls` over the same rows in the same command, and the CPU forms over `hc_norm_cls`'s rows
+def private hc_fuse_arm(t : T?; hc, pad : int) {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        let rows = HCF_ROWS
+        let dim = HCT_DIM
+        let hcd = hc * dim
+        let xs = hcd + pad
+        let ioff = hc * hcd
+        let res <- row_fill(rows * hcd, 31, 7, 0.05, 1.7)
+        let wn <- row_fill(2 * hcd, 13, 5, 0.03, 1.1)   // two sites' gamma rows: the dispatch reads the second site's
+        let winj <- [for (i in range(2 * hc * hcd)); hash_weight(i, 61, 0.5)]   // two sites' scatter rows, the plane exactly their size
+        with_cell_planes() $(var cp : CellPlanes) {
+            let rp = cp |> in_(res)
+            let wp = cp |> in_(wn)
+            let ip = cp |> in_(winj)
+            let fp = cp |> out_words(int64(rows * xs) * 2l, NAN_HALF_PAIR)
+            let sp = cp |> out_(rows * hc * 4)
+            let jp = cp |> out_(rows * hc, 0, 3)   // three slots past the logits, which no lane writes
+            let xp = cp |> out_(rows * hcd)
+            let lp = cp |> out_(rows * hc)
+            var sf = cp |> cls_set(fixed_array(rp, wp, ip, fp, sp), @@set_hc_norm_fuse_cls)
+            var sj = cp |> cls_set(fixed_array(sp, jp), @@set_hc_inj_sum_cls)
+            var sn = cp |> cls_set(fixed_array(rp, xp, wp), @@set_hc_norm_cls)
+            var sl = cp |> cls_set(fixed_array(ip, xp, lp), @@set_router_gemm_cls)
+            var pf = GkHcFuseArgs(dim = uint(dim), hc = uint(hc), woff = uint(hcd), ioff = uint(ioff), xs = uint(xs), eps = HCT_EPS)
+            var pj = GkHcMixArgs(dim = uint(dim), hc = uint(hc), rows = uint(rows))
+            var pn = GkHcNormArgs(dim = uint(dim), hc = uint(hc), woff = uint(hcd), row0 = 0u, eps = HCT_EPS)
+            cp |> cell_record() $(raw : VkCommandBuffer; var h : VkHaz) {
+                enc_hc_norm_fuse_cls(raw, h, sf, pf, int64(rows * hc))
+                enc_hc_inj_sum_cls(raw, h, sj, pj, int64((rows * hc + 255) / 256))
+                enc_hc_norm_cls(raw, h, sn, pn, int64(rows * hc))
+                router_gemm_enc(raw, h, sl, int64(rows), int64(hc), int64(hcd), int64(ioff))
+            }
+            let tag = "hc_norm_fuse hc {hc} xs {xs}"
+            let xn <- cp |> plane_run(xp)
+            var inscope want16 <- [for (_i in range(rows * xs)); uint16(NAN_HALF)]
+            for (r in range(rows)) {
+                for (j in range(hcd)) {
+                    want16[r * xs + j] = uint16(f32_to_f16(xn[r * hcd + j]))
+                }
+            }
+            var inscope got16 <- cp |> plane_as(fp, type<uint16>, rows * xs)
+            for (i in range(rows * xs)) {   // a zero's sign is the device's: AMD's half conversion lands -0 as +0
+                if (got16[i] == NEG_ZERO_HALF) {
+                    got16[i] = uint16(0)
+                }
+                if (want16[i] == NEG_ZERO_HALF) {
+                    want16[i] = uint16(0)
+                }
+            }
+            check_exact(t, "{tag}: the half streams vs hc_norm_cls's rounded to half (a zero's sign aside), each row's padding at its sentinel", got16, want16)
+            var inscope cpu : array<float>
+            cpu |> resize(rows * hcd)
+            for (g in range(rows * hc)) {
+                hct_rms(res, g * dim, wn, hcd + (g % hc) * dim, dim, cpu, g * dim)
+            }
+            var inscope gotf <- [for (i in range(rows * hcd)); f16_to_f32(uint(got16[(i / hcd) * xs + i % hcd]))]
+            check_rows(t, "{tag}: the half streams vs the CPU grouped rms", gotf, cpu, BAR_APPROX, hcd)
+            var inscope share_want, share_env, logit_want, logit_env : array<double>
+            share_want |> resize(rows * hc * hc)
+            share_env |> resize(rows * hc * hc)
+            logit_want |> resize(rows * hc)
+            logit_env |> resize(rows * hc)
+            for (r in range(rows)) {
+                for (c in range(hc)) {
+                    for (j in range(hc)) {
+                        var acc = 0.0lf
+                        var env = 0.0lf
+                        for (i in range(dim)) {
+                            let p = double(xn[r * hcd + c * dim + i]) * double(winj[ioff + j * hcd + c * dim + i])
+                            acc += p
+                            env += abs(p)
+                        }
+                        share_want[(r * hc + c) * hc + j] = acc
+                        share_env[(r * hc + c) * hc + j] = env
+                        logit_want[r * hc + j] += acc
+                        logit_env[r * hc + j] += env
+                    }
+                }
+            }
+            let shares <- cp |> plane_run(sp)
+            var inscope got_shares <- [for (k in range(rows * hc * hc)); shares[(k / hc) * 4 + k % hc]]
+            check(t, "{tag}: the streams' shares of the scatter logits past hc unsummed vs the CPU dots over hc_norm_cls's streams", got_shares,
+                share_want, HCF_BAR, Shape(row_width = hc), share_env)
+            let inj <- cp |> plane_run(jp)
+            check(t, "hc_inj_sum hc {hc}: the summed shares vs router_gemm_cls's logits over hc_norm_cls's streams", inj,
+                [for (v in cp |> plane_run(lp)); double(v)], HCF_BAR, Shape(row_width = hc), logit_env)
+            check(t, "hc_inj_sum hc {hc}: the summed shares vs the CPU logits", inj, logit_want, HCF_BAR, Shape(row_width = hc), logit_env)
+            let past = sentinel_off(copy_span(cp |> plane_whole(jp), rows * hc, 3))
+            t |> equal(past, 0, "hc_inj_sum hc {hc}: the slots past the logits keep their sentinel ({past} moved)")
+        }
+    }
+}
+
+[test(description = "The window mixer's fused read: hc_norm_fuse_cls's half streams bit for bit hc_norm_cls's rows rounded to half (a zero's sign aside) at a row stride of hc x dim and of hc x dim + 64, the padding at its sentinel, on a second site's gamma and scatter rows at hc 4 and 2; its shares summed by hc_inj_sum_cls within 1e-4 of the products' envelope of router_gemm_cls's logits and of the CPU dots, and the sum exact to the CPU's over hand-set shares; hc_mix_f16_cls bit for bit hc_mix_cls over the same half streams at both strides; hc_lo_f16_cls within one half step of the CPU's half of silu(lo / hc), the elements past its count untouched")]
+def test_vkd_hc_fuse(t0 : T?) {
+    t0 |> run("hc_norm_fuse + hc_inj_sum == hc_norm_cls + router_gemm_cls at hc 4 and 2, the half rows packed and 64 elements apart") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            if (!(vk_moe_init() && ensure_hc_norm_fuse_cls() && ensure_hc_inj_sum_cls() && ensure_hc_norm_cls() && ensure_router_gemm_cls())) {
+                t |> skip("no Vulkan device")
+                return
+            }
+            for (hc in fixed_array(4, 2)) {
+                for (pad in fixed_array(0, 64)) {
+                    hc_fuse_arm(t, hc, pad)
+                }
+            }
+        } else {
+            t |> skip("dasVulkan not present")
+        }
+    }
+    t0 |> run("hc_inj_sum: a row's logit j the sum of its streams' share j, exact to the CPU sum in the streams' order, the share past hc unread") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            if (!vk_moe_init() || !ensure_hc_inj_sum_cls()) {
+                t |> skip("no Vulkan device")
+                return
+            }
+            let rows = 5
+            let hc = 3
+            var shares <- [for (i in range(rows * hc * 4)); hash_weight(i, 83, 2.0)]
+            for (g in range(rows * hc)) {
+                shares[g * 4 + 3] = 1.0e6   // the share past hc: a read of it lands far off
+            }
+            var inscope want : array<float>
+            want |> resize(rows * hc)
+            for (r in range(rows)) {
+                for (j in range(hc)) {
+                    var acc = 0.0
+                    for (c in range(hc)) {
+                        acc += shares[(r * hc + c) * 4 + j]
+                    }
+                    want[r * hc + j] = acc
+                }
+            }
+            with_cell_planes() $(var cp : CellPlanes) {
+                let sp = cp |> in_(shares)
+                let jp = cp |> out_(rows * hc, 0, 3)
+                var s = cp |> cls_set(fixed_array(sp, jp), @@set_hc_inj_sum_cls)
+                var pa = GkHcMixArgs(dim = uint(HCT_DIM), hc = uint(hc), rows = uint(rows))
+                cp |> cell_record() $(raw : VkCommandBuffer; var h : VkHaz) {
+                    enc_hc_inj_sum_cls(raw, h, s, pa, int64((rows * hc + 255) / 256))
+                }
+                check_exact(t, "hc_inj_sum over hand-set shares vs the CPU sum", cp |> plane_run(jp), want)
+                let past = sentinel_off(copy_span(cp |> plane_whole(jp), rows * hc, 3))
+                t |> equal(past, 0, "hc_inj_sum: the slots past the logits keep their sentinel ({past} moved)")
+            }
+            delete shares
+        } else {
+            t |> skip("dasVulkan not present")
+        }
+    }
+    t0 |> run("hc_mix_f16 == hc_mix_cls bit for bit over the same normed streams rounded to half, the half rows packed and 64 elements apart") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            if (!vk_moe_init() || !ensure_hc_mix_cls() || !ensure_hc_mix_f16_cls()) {
+                t |> skip("no Vulkan device")
+                return
+            }
+            let rows = HCF_ROWS
+            let xn <- [for (v in row_fill(rows * HCT_HCD, 23, 11, 0.05, 1.3)); f16_to_f32(f32_to_f16(v))]
+            let gate <- row_fill(rows * HCT_HCD, 29, 5, 0.2, 3.0)
+            let want <- hc_mix_ref(xn, gate, rows)
+            let poison = uint16(f32_to_f16(1000.0))   // the padding: a read of it lands far off
+            for (pad in fixed_array(0, 64)) {
+                let xs = HCT_HCD + pad
+                var inscope xh <- [for (_i in range(rows * xs)); poison]
+                for (r in range(rows)) {
+                    for (j in range(HCT_HCD)) {
+                        xh[r * xs + j] = uint16(f32_to_f16(xn[r * HCT_HCD + j]))
+                    }
+                }
+                with_cell_planes() $(var cp : CellPlanes) {
+                    let xp = cp |> in_(xn)
+                    let hp = cp |> in_plain(xh)
+                    let gp = cp |> in_(gate)
+                    let bp = cp |> out_(rows * HCT_DIM)
+                    let bfp = cp |> out_(rows * HCT_DIM)
+                    var s = cp |> cls_set(fixed_array(xp, gp, bp), @@set_hc_mix_cls)
+                    var sf = cp |> cls_set(fixed_array(hp, gp, bfp), @@set_hc_mix_f16_cls)
+                    var pa = GkHcMixArgs(dim = uint(HCT_DIM), hc = uint(HCT_HC), rows = uint(rows))
+                    var paf = GkHcMixFArgs(dim = uint(HCT_DIM), hc = uint(HCT_HC), rows = uint(rows), xs = uint(xs))
+                    let wgs = int64((rows * HCT_DIM + 255) / 256)
+                    cp |> cell_record() $(raw : VkCommandBuffer; var h : VkHaz) {
+                        enc_hc_mix_cls(raw, h, s, pa, wgs)
+                        enc_hc_mix_f16_cls(raw, h, sf, paf, wgs)
+                    }
+                    var inscope got <- cp |> plane_run(bfp)
+                    check_exact(t, "hc_mix_f16 xs {xs} vs hc_mix_cls over the same halves", got, cp |> plane_run(bp))
+                    check_rows(t, "hc_mix_f16 xs {xs} vs the CPU gated mean", got, want, BAR_APPROX, HCT_DIM)
+                }
+            }
+        } else {
+            t |> skip("dasVulkan not present")
+        }
+    }
+    t0 |> run("hc_lo_f16: silu(lo / hc) as halves over the rows' 32-blocks, the elements past the count untouched") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            if (!vk_moe_init() || !ensure_hc_lo_f16_cls()) {
+                t |> skip("no Vulkan device")
+                return
+            }
+            let n = HCF_ROWS * HCT_LR   // off the 256-lane workgroup: lanes past the count run the guard
+            let plane = 256 + 4
+            let inv_hc = 1.0 / float(HCT_HC)
+            let lo <- row_fill(n, 19, 3, 0.4, 6.0)
+            var inscope want <- [for (v in lo); uint16(f32_to_f16(silu_f32(v * inv_hc)))]
+            with_cell_planes() $(var cp : CellPlanes) {
+                let lp = cp |> in_(lo)
+                let hp = cp |> out_words(int64(plane) * 2l, 0xFFFFFFFFu)
+                var s = cp |> cls_set(fixed_array(lp, hp), @@set_hc_lo_f16_cls)
+                var pa = HcLoF16Args(nelem = uint(n), inv_hc = inv_hc)
+                cp |> cell_record() $(raw : VkCommandBuffer; var h : VkHaz) {
+                    enc_hc_lo_f16_cls(raw, h, s, pa, int64((n + 255) / 256))
+                }
+                var inscope got <- cp |> plane_as(hp, type<uint16>, plane)
+                // a device exp a few ulps off the CPU's moves a half across a rounding boundary at most: the bar is one half step
+                let off = halves_past_one_step(copy_span(got, 0, n), want)
+                t |> equal(off, 0, "hc_lo_f16: {off} of {n} halves more than one step from the CPU's half of silu(lo / hc)")
+                var inscope moved <- poisoned_copy(want, n - 1, uint16(4))
+                t |> success(halves_past_one_step(copy_span(got, 0, n), moved) > 0, "hc_lo_f16: the compare sees an expected half four steps off")
+                let past = length([for (v in copy_span(got, n, plane - n)); v; where v != uint16(0xFFFF)])
+                t |> equal(past, 0, "hc_lo_f16: the {plane - n} halves past the count keep their sentinel ({past} moved)")
+            }
+        } else {
+            t |> skip("dasVulkan not present")
+        }
+    }
+}
+
+let private HCR_DIM = 2560   //! the register forms' one width: 128 lanes of `HCN_W` 16-byte words
+let private HCR_ROWS = 3
+let private HCR_SITES = 3    //! the dispatches read the last site's gamma and scatter rows
+//! the register forms' shares against a dot of the same streams in another order, or in double: an f32 side sums its 2560 products
+//! within 2559 x 2^-24 = 1.5e-4 of their magnitudes, and 3e-4 of that envelope holds two f32 sides
+let private HCR_BAR = Bar(kind = BarKind.envelope, rel = 3e-4, abs_floor = 1e-6)
+//! the scatter's residual rows against each other and the CPU's in double: each f32 form rounds an element at most five times (the
+//! gate's product, the weights' products, their sum, the residual add), each within 2^-24 of the element's envelope, and the device's
+//! exp and sigmoid sit within a few ulps; 1e-6 of the envelope holds both sides
+let private HCS_RES_BAR = Bar(kind = BarKind.envelope, rel = 1e-6, abs_floor = 1e-7)
+let private HALF_PROBE_OFFS = fixed_array(0u, 0xFFFu, 0x1000u, 0x1001u, 1u, 0x1FFFu)   //! `half_probe`'s six kinds, as f32 steps off the half
+
+//! probe value `i` of the half rounding: an exact half `a` from 2^-4 to 2^4, its mantissa odd or even, then by `i % 6` `a` itself, one
+//! f32 step under the midpoint to the next half, on it, one step over it, one step over `a`, one step under the next half
+def private half_probe(i : int) : float {
+    let m = uint(((i / 6) * 37 + (i % 6) * 5) % 1024)
+    let e = uint(123 + (i / 6) % 8)
+    return uint_bits_to_float(((e << 23u) | (m << 13u)) + HALF_PROBE_OFFS[i % 6])
+}
+
+//! the half nearest `v`, a tie away from zero, in the normal half range: the CPU's round to nearest even off a value that is not a
+//! midpoint, the half above in magnitude off one that is
+def private half_nearest_away(v : float) : uint {
+    let bits = float_bits_to_uint(v)
+    return f32_to_f16(v) if ((bits & 0x1FFFu) != 0x1000u)
+    return f32_to_f16(uint_bits_to_float(bits & 0xFFFFE000u)) + 1u
+}
+
+//! the CPU form of the window mixer's fused read on the last site: each stream's grouped rms in f32, then in double its dot with
+//! each of the four scatter rows the kernel reads (a logit past `hc` reads logit 0's rows) and that dot's envelope, laid as the
+//! kernel lands the shares [rows x hc x 4]
+struct private HcrRef {
+    xn : array<float>
+    share : array<double>
+    env : array<double>
+}
+
+def private hcr_ref(res, wn, winj : array<float>; rows, hc : int; eps : float) : HcrRef {
+    let dim = HCR_DIM
+    let hcd = hc * dim
+    let site = HCR_SITES - 1
+    var r : HcrRef
+    r.xn |> resize(rows * hcd)
+    for (g in range(rows * hc)) {
+        unsafe {
+            rmsnorm(addr<float?>(r.xn[g * dim]), addr<float const?>(res[g * dim]), addr<float const?>(wn[site * hcd + (g % hc) * dim]), int64(dim), eps)
+        }
+    }
+    r.share |> resize(rows * hc * 4)
+    r.env |> resize(rows * hc * 4)
+    for (g in range(rows * hc)) {
+        let c = g % hc
+        for (j in range(4)) {
+            let jj = j < hc ? j : 0
+            var acc = 0.0lf
+            var env = 0.0lf
+            for (i in range(dim)) {
+                let p = double(r.xn[g * dim + i]) * double(winj[site * hc * hcd + jj * hcd + c * dim + i])
+                acc += p
+                env += abs(p)
+            }
+            r.share[g * 4 + j] = acc
+            r.env[g * 4 + j] = env
+        }
+    }
+    return <- r
+}
+
+def private hcr_res(rows, hc : int) : array<float> => <- row_fill(rows * hc * HCR_DIM, 31, 7, 0.05, 1.7)
+
+//! every site's gamma rows
+def private hcr_wn(hc : int) : array<float> => <- row_fill(HCR_SITES * hc * HCR_DIM, 13, 5, 0.03, 1.1)
+
+//! every site's scatter rows, the plane exactly their size
+def private hcr_winj(hc : int) : array<float> => <- [for (i in range(HCR_SITES * hc * hc * HCR_DIM)); hash_weight(i, 61, 0.5)]
+
+//! the stream halves of `rows` rows at the half-row stride `xs`, `hcd` a row, packed together
+def private hcr_streams(h : array<uint16>; rows, hcd, xs : int) : array<uint16> => <- [for (i in range(rows * hcd)); h[(i / hcd) * xs + i % hcd]]
+
+//! the halves of the padding past `hcd` of each of `rows` rows at the stride `xs` that left the sentinel
+def private hcr_pad_moved(h : array<uint16>; rows, hcd, xs : int) : int {
+    var moved = 0
+    for (r in range(rows)) {
+        for (j in range(hcd, xs)) {
+            moved += h[r * xs + j] != uint16(NAN_HALF) ? 1 : 0
+        }
+    }
+    return moved
+}
+
+//! a register form's half rows and shares against the CPU form: the halves within one step of the CPU's rows rounded to half and,
+//! decoded, within 2e-3 of the rows; every share within `HCR_BAR` of the CPU dot
+def private hcr_cpu_checks(t : T?; tag : string; got16 : array<uint16>; shares : array<float>; want : HcrRef; hcd : int) {
+    var inscope want16 <- [for (v in want.xn); uint16(f32_to_f16(v))]
+    let off = halves_past_one_step(got16, want16)
+    t |> equal(off, 0, "{tag}: {off} of {length(want16)} stream halves more than one step from the CPU rows rounded to half")
+    var inscope moved <- poisoned_copy(want16, length(want16) - 1, uint16(4))
+    t |> success(halves_past_one_step(got16, moved) > 0, "{tag}: the half compare sees an expected half four steps off")
+    var inscope gotf <- [for (h in got16); f16_to_f32(uint(h))]
+    check_rows(t, "{tag}: the stream halves decoded vs the CPU grouped rms", gotf, want.xn, BAR_APPROX, hcd)
+    check(t, "{tag}: the four scatter shares a stream vs the CPU dots", shares, want.share, HCR_BAR, Shape(row_width = 4), want.env)
+}
+
+//! one arm of the register norm: `HCR_ROWS` wide rows of `hc` streams through `hc_norm_fuse_reg_cls` and `hc_norm_fuse_cls` over the
+//! same planes in one command, on the last site's rows at the half-row stride `hc * HCR_DIM + pad`
+def private hcr_arm(t : T?; hc, pad : int) {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        let rows = HCR_ROWS
+        let hcd = hc * HCR_DIM
+        let xs = hcd + pad
+        let site = HCR_SITES - 1
+        var inscope res <- hcr_res(rows, hc)
+        var inscope wn <- hcr_wn(hc)
+        var inscope winj <- hcr_winj(hc)
+        var inscope want <- hcr_ref(res, wn, winj, rows, hc, HCT_EPS)
+        with_cell_planes() $(var cp : CellPlanes) {
+            let rp = cp |> in_(res)
+            let wp = cp |> in_(wn)
+            let ip = cp |> in_(winj)
+            let fr = cp |> out_words(int64(rows * xs) * 2l, NAN_HALF_PAIR)
+            let sr = cp |> out_(rows * hc * 4)
+            let fl = cp |> out_words(int64(rows * xs) * 2l, NAN_HALF_PAIR)
+            let sl = cp |> out_(rows * hc * 4)
+            var s_reg = cp |> cls_set(fixed_array(rp, wp, ip, fr, sr), @@set_hc_norm_fuse_reg_cls)
+            var s_loop = cp |> cls_set(fixed_array(rp, wp, ip, fl, sl), @@set_hc_norm_fuse_cls)
+            var pf = GkHcFuseArgs(dim = uint(HCR_DIM), hc = uint(hc), woff = uint(site * hcd), ioff = uint(site * hc * hcd), xs = uint(xs), eps = HCT_EPS)
+            cp |> cell_record() $(raw : VkCommandBuffer; var h : VkHaz) {
+                enc_hc_norm_fuse_reg_cls(raw, h, s_reg, pf, int64(rows * hc))
+                enc_hc_norm_fuse_cls(raw, h, s_loop, pf, int64(rows * hc))
+            }
+            let tag = "hc_norm_fuse_reg hc {hc} xs {xs}"
+            var inscope h_reg <- cp |> plane_as(fr, type<uint16>, rows * xs)
+            var inscope h_loop <- cp |> plane_as(fl, type<uint16>, rows * xs)
+            var inscope reg16 <- hcr_streams(h_reg, rows, hcd, xs)
+            var inscope loop16 <- hcr_streams(h_loop, rows, hcd, xs)
+            let off = halves_past_one_step(reg16, loop16)
+            let same = length(reg16) - mismatch_exact(reg16, loop16)
+            to_log(LOG_INFO, "{tag}: {same} of {length(reg16)} stream halves bit for bit hc_norm_fuse_cls's\n")
+            t |> equal(off, 0, "{tag}: {off} of {length(reg16)} stream halves more than one step from hc_norm_fuse_cls's ({same} bit for bit)")
+            let pad_moved = hcr_pad_moved(h_reg, rows, hcd, xs)
+            t |> equal(pad_moved, 0, "{tag}: the padding halves past each row's streams keep their sentinel ({pad_moved} moved)")
+            var inscope sh_reg <- cp |> plane_run(sr)
+            var inscope sh_loop <- [for (v in cp |> plane_run(sl)); double(v)]
+            check(t, "{tag}: the four scatter shares a stream vs hc_norm_fuse_cls's", sh_reg, sh_loop, HCR_BAR, Shape(row_width = 4), want.env)
+            hcr_cpu_checks(t, tag, reg16, sh_reg, want, hcd)
+        }
+    }
+}
+
+//! the register norm's rounding on the device: rows of +-1 under eps 0, so the inverse norm is 1 and a normed element is its gamma
+//! exactly, with gamma rows of `half_probe` values - the register form's halves the nearest, a tie away from zero, bit for bit; the
+//! plain stamp's halves, the device's own conversion, held within one step and logged as round to nearest even or truncation
+def private hcr_round_arm(t : T?) {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        let rows = 2
+        let hc = 4
+        let hcd = hc * HCR_DIM
+        let site = HCR_SITES - 1
+        var inscope res <- [for (i in range(rows * hcd)); ((i % hcd) / 7 + i / hcd) % 2 == 0 ? 1.0 : -1.0]
+        var inscope wn <- hcr_wn(hc)
+        for (e in range(hcd)) {
+            wn[site * hcd + e] = half_probe(e)
+        }
+        var inscope winj <- hcr_winj(hc)
+        var inscope want16 <- [for (i in range(rows * hcd)); uint16(half_nearest_away(res[i] * half_probe(i % hcd)))]
+        with_cell_planes() $(var cp : CellPlanes) {
+            let rp = cp |> in_(res)
+            let wp = cp |> in_(wn)
+            let ip = cp |> in_(winj)
+            let fr = cp |> out_words(int64(rows * hcd) * 2l, NAN_HALF_PAIR)
+            let sr = cp |> out_(rows * hc * 4)
+            let fl = cp |> out_words(int64(rows * hcd) * 2l, NAN_HALF_PAIR)
+            let sl = cp |> out_(rows * hc * 4)
+            var s_reg = cp |> cls_set(fixed_array(rp, wp, ip, fr, sr), @@set_hc_norm_fuse_reg_cls)
+            var s_loop = cp |> cls_set(fixed_array(rp, wp, ip, fl, sl), @@set_hc_norm_fuse_cls)
+            var pf = GkHcFuseArgs(dim = uint(HCR_DIM), hc = uint(hc), woff = uint(site * hcd), ioff = uint(site * hc * hcd), xs = uint(hcd), eps = 0.0)
+            cp |> cell_record() $(raw : VkCommandBuffer; var h : VkHaz) {
+                enc_hc_norm_fuse_reg_cls(raw, h, s_reg, pf, int64(rows * hc))
+                enc_hc_norm_fuse_cls(raw, h, s_loop, pf, int64(rows * hc))
+            }
+            var inscope h_reg <- cp |> plane_as(fr, type<uint16>, rows * hcd)
+            var inscope h_loop <- cp |> plane_as(fl, type<uint16>, rows * hcd)
+            for (k in range(6)) {
+                var inscope kg <- [for (i in range(rows * hcd)); h_reg[i]; where i % hcd % 6 == k]
+                var inscope kw <- [for (i in range(rows * hcd)); want16[i]; where i % hcd % 6 == k]
+                to_log(LOG_INFO, "hc_norm_fuse_reg rounding: probe kind {k} (f32 steps {HALF_PROBE_OFFS[k]} past a half): {mismatch_exact(kg, kw)} of {length(kw)} halves off the nearest\n")
+            }
+            check_exact(t, "hc_norm_fuse_reg rounding: the halves of exact gamma values, the nearest half with a tie away from zero", h_reg, want16)
+            var rne = 0
+            var trunc = 0
+            for (i in range(rows * hcd)) {
+                let v = res[i] * half_probe(i % hcd)
+                rne += uint(h_loop[i]) == f32_to_f16(v) ? 1 : 0
+                trunc += uint(h_loop[i]) == f32_to_f16(uint_bits_to_float(float_bits_to_uint(v) & 0xFFFFE000u)) ? 1 : 0
+            }
+            to_log(LOG_INFO, "hc_norm_fuse_cls on this device: {rne} of {rows * hcd} halves round to nearest even, {trunc} truncate\n")
+            let off = halves_past_one_step(h_loop, want16)
+            t |> equal(off, 0, "hc_norm_fuse_cls rounding: {off} of {rows * hcd} halves more than one step from the nearest ({rne} round to nearest even, {trunc} truncate)")
+        }
+    }
+}
+
+[test(description = "The window mixer's fused read in registers: half2_rtn on the CPU puts each lane at the nearest half, a tie away from zero, at exact halves, either side of a midpoint, on it and an f32 step off a half (the CPU's round to nearest even the control at the ties); hc_norm_fuse_reg_cls at dim 2560 against hc_norm_fuse_cls on the same planes at hc 4 and 2, the half rows packed and 64 elements apart on the third site's gamma and scatter rows over three rows - its halves within one half step, the padding at its sentinel, the four shares a stream within 3e-4 of the products' envelope - and against the CPU grouped rms and dots; over rows of +-1 at eps 0 under gamma rows of probe values its halves bit for bit the nearest, the plain stamp's within one step")]
+def test_vkd_hc_norm_fuse_reg(t0 : T?) {
+    t0 |> run("half2_rtn on the CPU: each lane the nearest half, a tie away from zero") <| @(t : T?) {
+        let n = 6 * 64
+        var off = 0
+        var even_off = 0
+        for (i in range(n)) {
+            let v = half_probe(i)
+            let w = half2_rtn(float2(v, -v))
+            let lo_ok = (w & 0xFFFFu) == half_nearest_away(v)
+            let hi_ok = (w >> 16u) == half_nearest_away(-v)
+            if (!(lo_ok && hi_ok) && off < 6) {
+                to_log(LOG_ERROR, "  half2_rtn off at probe {i} (kind {i % 6}): {v} -> {w & 0xFFFFu}, the nearest {half_nearest_away(v)}\n")
+            }
+            off += lo_ok && hi_ok ? 0 : 1
+            even_off += f32_to_f16(v) != half_nearest_away(v) ? 1 : 0
+        }
+        t |> equal(off, 0, "half2_rtn: {off} of {n} probe values off the nearest half in a lane")
+        t |> equal(even_off, n / 12, "the control: round to nearest even misses the nearest away from zero at exactly the {n / 12} ties whose lower half is even ({even_off})")
+    }
+    t0 |> run("hc_norm_fuse_reg == hc_norm_fuse_cls and the CPU form at hc 4 and 2, the half rows packed and 64 elements apart") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            if (!vk_up(t) || !stamps_built(t, ensure_hc_norm_fuse_reg_cls() && ensure_hc_norm_fuse_cls(), "hc_norm_fuse_reg_cls and hc_norm_fuse_cls")) return
+            for (hc in fixed_array(4, 2)) {
+                for (pad in fixed_array(0, 64)) {
+                    hcr_arm(t, hc, pad)
+                }
+            }
+        } else {
+            t |> skip("dasVulkan not present")
+        }
+    }
+    t0 |> run("hc_norm_fuse_reg's halves of exact values: the nearest half, a tie away from zero") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            if (!vk_up(t) || !stamps_built(t, ensure_hc_norm_fuse_reg_cls() && ensure_hc_norm_fuse_cls(), "hc_norm_fuse_reg_cls and hc_norm_fuse_cls")) return
+            hcr_round_arm(t)
+        } else {
+            t |> skip("dasVulkan not present")
+        }
+    }
+}
+
+//! the CPU scatter in double over `rows` rows of `hc` streams: res_c += v x 2 sigmoid(inj_c / hc), `v` the block row or under `moe`
+//! the routed sum plus, under `sh`, the shared row at its gate (the sigmoid of the row's last logit under `gated`, else 1) - and each
+//! element's envelope, the magnitudes the f32 forms round
+struct private HcsRef {
+    res : array<double>
+    env : array<double>
+}
+
+def private hcs_scatter_ref(res, outr, inj, acc, logits : array<float>; rows, hc, lstride : int; moe, sh, gated : bool) : HcsRef {
+    let dim = HCR_DIM
+    var r : HcsRef
+    r.res |> resize(rows * hc * dim)
+    r.env |> resize(rows * hc * dim)
+    for (g in range(rows * hc)) {
+        let row = g / hc
+        let w = 2.0lf / (1.0lf + exp(-double(inj[row * hc + g % hc]) / double(hc)))
+        let gt = gated ? sigmoid_d(double(logits[row * lstride + lstride - 1])) : 1.0lf
+        for (i in range(dim)) {
+            let o = double(outr[row * dim + i])
+            let a = double(acc[row * dim + i])
+            let x = double(res[g * dim + i])
+            let sh_term = sh ? o * gt * w : 0.0lf
+            let v = moe ? a * w + sh_term : o * w
+            r.res[g * dim + i] = x + v
+            r.env[g * dim + i] = abs(x) + abs(v) + (moe ? abs(a * w) + abs(sh_term) : 0.0lf)
+        }
+    }
+    return <- r
+}
+
+//! one arm of the block's scatter folded into the register norm: `hc_scat_norm_cls` against `hc_comb_cls` followed by
+//! `hc_norm_fuse_reg_cls` over copies of the same wide rows in one command, and both against the CPU scatter and norm; `moe`, `sh`
+//! and `gated` the scatter's flags; the register norm of the rows before the scatter the control that misses
+def private hcs_arm(t : T?; hc : int; moe, sh, gated : bool) {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        let rows = HCR_ROWS
+        let dim = HCR_DIM
+        let hcd = hc * dim
+        let xs = hcd + 64
+        let site = HCR_SITES - 1
+        let lstride = 9
+        var inscope res <- hcr_res(rows, hc)
+        var inscope wn <- hcr_wn(hc)
+        var inscope winj <- hcr_winj(hc)
+        var inscope outr <- row_fill(rows * dim, 41, 7, 0.06, 1.5)
+        var inscope own_site_inj <- row_fill(rows * hc, 43, 5, 0.9, 1.8)
+        var inscope acc <- row_fill(rows * dim, 47, 9, 0.04, 1.1)
+        var inscope logits <- row_fill(rows * lstride, 53, 1, 0.5, 2.0)
+        for (r in range(rows)) {
+            logits[r * lstride + lstride - 1] = 0.7 - 0.6 * float(r)   // a gate off one half on every row, so a gate left out reds
+        }
+        var inscope scat <- hcs_scatter_ref(res, outr, own_site_inj, acc, logits, rows, hc, lstride, moe, sh, gated)
+        var inscope res_after <- [for (v in scat.res); float(v)]
+        var inscope want <- hcr_ref(res_after, wn, winj, rows, hc, HCT_EPS)
+        var inscope before <- hcr_ref(res, wn, winj, rows, hc, HCT_EPS)
+        with_cell_planes() $(var cp : CellPlanes) {
+            let ra = cp |> io_(res)
+            let rb = cp |> io_(res)
+            let rc = cp |> in_(res)
+            let wp = cp |> in_(wn)
+            let ip = cp |> in_(winj)
+            let op = cp |> in_(outr)
+            let jp = cp |> in_(own_site_inj)
+            let ap = cp |> in_(acc)
+            let lp = cp |> in_(logits)
+            let fa = cp |> out_words(int64(rows * xs) * 2l, NAN_HALF_PAIR)
+            let sa = cp |> out_(rows * hc * 4)
+            let fb = cp |> out_words(int64(rows * xs) * 2l, NAN_HALF_PAIR)
+            let sb = cp |> out_(rows * hc * 4)
+            let fc = cp |> out_words(int64(rows * xs) * 2l, NAN_HALF_PAIR)
+            let sctl = cp |> out_(rows * hc * 4)
+            var s_comb = cp |> cls_set(fixed_array(ra, op, jp, ap, lp), @@set_hc_comb_cls)
+            var s_rega = cp |> cls_set(fixed_array(ra, wp, ip, fa, sa), @@set_hc_norm_fuse_reg_cls)
+            var s_scat = cp |> cls_set(fixed_array(rb, wp, ip, fb, sb, op, jp, ap, lp), @@set_hc_scat_norm_cls)
+            var s_regc = cp |> cls_set(fixed_array(rc, wp, ip, fc, sctl), @@set_hc_norm_fuse_reg_cls)
+            let moe_on = moe ? 1u : 0u
+            let sh_on = sh ? 1u : 0u
+            let gated_on = gated ? 1u : 0u
+            var pc = GkHcCombArgs(dim = uint(dim), hc = uint(hc), moe_on = moe_on, sh_on = sh_on, gated = gated_on, rows = uint(rows), row0 = 0u, lstride = uint(lstride))
+            var pf = GkHcFuseArgs(dim = uint(dim), hc = uint(hc), woff = uint(site * hcd), ioff = uint(site * hc * hcd), xs = uint(xs), eps = HCT_EPS)
+            var ps = GkHcScatNormArgs(dim = uint(dim), hc = uint(hc), woff = pf.woff, ioff = pf.ioff, xs = uint(xs), eps = HCT_EPS,
+                moe_on = moe_on, sh_on = sh_on, gated = gated_on, lstride = uint(lstride))
+            cp |> cell_record() $(raw : VkCommandBuffer; var h : VkHaz) {
+                enc_hc_comb_cls(raw, h, s_comb, pc, int64((rows * hcd + 255) / 256))
+                enc_hc_norm_fuse_reg_cls(raw, h, s_rega, pf, int64(rows * hc))
+                enc_hc_scat_norm_cls(raw, h, s_scat, ps, int64(rows * hc))
+                enc_hc_norm_fuse_reg_cls(raw, h, s_regc, pf, int64(rows * hc))
+            }
+            let tag = "hc_scat_norm hc {hc} moe_on {moe_on} sh_on {sh_on} gated {gated_on}"
+            var inscope res_b <- cp |> plane_run(rb)
+            var inscope res_a <- cp |> plane_run(ra)
+            let same_res = length(res_b) - mismatch_exact(res_b, res_a)
+            to_log(LOG_INFO, "{tag}: {same_res} of {length(res_b)} residual elements bit for bit hc_comb_cls's\n")
+            check(t, "{tag}: the residual rows vs hc_comb_cls's", res_b, [for (v in res_a); double(v)], HCS_RES_BAR, Shape(row_width = dim), scat.env)
+            check(t, "{tag}: the residual rows vs the CPU scatter", res_b, scat.res, HCS_RES_BAR, Shape(row_width = dim), scat.env)
+            check(t, "{tag}: hc_comb_cls's residual rows vs the CPU scatter", res_a, scat.res, HCS_RES_BAR, Shape(row_width = dim), scat.env)
+            var inscope h_b <- cp |> plane_as(fb, type<uint16>, rows * xs)
+            var inscope b16 <- hcr_streams(h_b, rows, hcd, xs)
+            var inscope a16 <- hcr_streams(cp |> plane_as(fa, type<uint16>, rows * xs), rows, hcd, xs)
+            let same = length(b16) - mismatch_exact(b16, a16)
+            let off = halves_past_one_step(b16, a16)
+            to_log(LOG_INFO, "{tag}: {same} of {length(b16)} stream halves bit for bit hc_comb_cls + hc_norm_fuse_reg_cls's\n")
+            t |> equal(off, 0, "{tag}: {off} of {length(b16)} stream halves more than one step from hc_comb_cls + hc_norm_fuse_reg_cls's ({same} bit for bit)")
+            let pad_moved = hcr_pad_moved(h_b, rows, hcd, xs)
+            t |> equal(pad_moved, 0, "{tag}: the padding halves past each row's streams keep their sentinel ({pad_moved} moved)")
+            var inscope sh_b <- cp |> plane_run(sb)
+            check(t, "{tag}: the four scatter shares a stream vs hc_comb_cls + hc_norm_fuse_reg_cls's", sh_b, [for (v in cp |> plane_run(sa)); double(v)],
+                HCR_BAR, Shape(row_width = 4), want.env)
+            hcr_cpu_checks(t, tag, b16, sh_b, want, hcd)
+            var inscope c16 <- hcr_streams(cp |> plane_as(fc, type<uint16>, rows * xs), rows, hcd, xs)
+            let ctrl = halves_past_one_step(b16, c16)
+            t |> success(ctrl > 0, "{tag} control: {ctrl} of {length(b16)} stream halves more than one step from the norm of the rows before the scatter")
+            check_exceeds(t, "{tag} control: the shares vs the norm of the rows before the scatter", sh_b, [for (v in cp |> plane_run(sctl)); double(v)], HCR_BAR, before.env)
+        }
+    }
+}
+
+[test(description = "hc_scat_norm_cls (a block's scatter into the streams and the next mixer's register norm in one pass) at dim 2560 leaves on the same planes what hc_comb_cls followed by hc_norm_fuse_reg_cls leaves - the residual rows within 1e-6 of the element's envelope, the half rows within one half step with the padding at its sentinel, the four shares a stream within 3e-4 of the products' envelope - and each within the same bars of the CPU scatter and norm, over three rows on the third site at a half-row stride 64 past the streams: the plain row at hc 4 and 2, the routed sum alone, with the shared row ungated and gated by the sigmoid of the row's last logit; the norm of the rows before the scatter misses")]
+def test_vkd_hc_scat_norm(t0 : T?) {
+    t0 |> run("hc_scat_norm == hc_comb_cls + hc_norm_fuse_reg_cls and the CPU forms on each scatter arm") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            if (!vk_up(t) || !stamps_built(t, ensure_hc_scat_norm_cls() && ensure_hc_comb_cls() && ensure_hc_norm_fuse_reg_cls(), "hc_scat_norm_cls, hc_comb_cls and hc_norm_fuse_reg_cls")) return
+            hcs_arm(t, 4, false, false, false)
+            hcs_arm(t, 2, false, false, false)
+            hcs_arm(t, 4, true, false, false)
+            hcs_arm(t, 4, true, true, false)
+            hcs_arm(t, 4, true, true, true)
+        } else {
+            t |> skip("dasVulkan not present")
+        }
+    }
+}
+
+let private QST_HS = 128      //! the indexer key's width the Vulkan seats serve (`vk_rdec_set_qsa`): the pool and query kernels' threads
+let private QST_NH = 4
+let private QST_PROW = QST_HS + QST_NH * QST_HS
+let private QST_RATIO = 4
+let private QST_HALF = 32     //! a 64-wide rope: the key's dims past it pass through
+let private QST_CAP = 8192    //! one step of a row's score blocks: the selection's 256 threads one 32-block mask word each
+let private QST_WORDS = QST_CAP / 32
+let private QST_SEQ = 4100    //! a region's positions, past every cell's largest
+let private QST_BLOCKS = QST_SEQ / QST_RATIO + 1   //! ... and its pooled blocks, the driver's `seq / ratio + 1`
+let private QST_EPS = 1e-6
+let private QST_THETA = 10000.0
+let private QST_MSCALE = 1.1  //! off 1, so a dropped magnitude scale reds
+//! the indexer cells' bar: a stored half sits within 2^-11 of its value on either side, and the device's reordered f32 sums
+//! and its sin / cos at angles to 4000 rad sit far under that; 2e-3 of the larger magnitude floored at 1 holds both
+let private QST_BAR = BAR_APPROX
+
+//! the indexer kernels' push over `rows` rows on the projection and gain slot `slot` and the raw / pooled rows of `lay` (a
+//! region's slot), as `rd_qsa_args` builds it: the rows' positions their token blocks' under `wtok`, else `pos0 + row`
+def private qst_args(dim, rows, slot, lay, keep : int; wtok : bool; pos0 : int) : GkQsaArgs {
+    return GkQsaArgs(dim = uint(dim), hs = uint(QST_HS), nh = uint(QST_NH), ratio = uint(QST_RATIO), keep = uint(keep), rows = uint(rows),
+        wbase = uint(slot * QST_PROW * dim), nbase = uint(slot * 2 * QST_HS), rbase = uint(lay * QST_SEQ * QST_HS),
+        pbase = uint(lay * QST_BLOCKS * QST_HS), prow = uint(QST_PROW), cap = uint(QST_CAP), wtok = wtok ? 1u : 0u, pos0 = uint(pos0),
+        half = uint(QST_HALF), eps = QST_EPS, wscale = 1.0 / sqrt(float(QST_HS)), mscale = QST_MSCALE)
+}
+
+//! the rows' positions: `tokpos` off the token block under `wtok`, else a window's from `pos0`
+def private qst_rows_pos(wtok : bool; tokpos : array<int>; pos0 : int) : array<int> {
+    return <- clone_to_move(tokpos) if (wtok)
+    return <- [for (r in range(length(tokpos))); pos0 + r]
+}
+
+def private qst_toks(pos : array<auto(PT)>) => <- [for (p in pos); TokMeta(pos = uint(p), cnt = uint(p + 1))]   //! generic: `TokMeta` is the Vulkan build's alone
+
+//! the rope's frequency a pair as `resident_upload_qsa` uploads it at a unit position scale and no frequency factors
+def private qst_freq() : array<float> => <- [for (j in range(QST_HALF)); 1.0 / pow(QST_THETA, float(2 * j) / float(2 * QST_HALF))]
+
+def private qst_half(v : float) : float => f16_to_f32(f32_to_f16(v))
+
+//! `n` hashed halves in [-scale, scale): a raw-key or pooled-key plane's history
+def private qst_hashed_halves(n, salt : int; scale : float) : array<uint16> => <- [for (i in range(n)); uint16(f32_to_f16(hash_weight(i, salt, scale)))]
+
+//! the `QST_HS`-wide rows `rows` of a half plane from `base`, as floats
+def private qst_rows_of(h : array<uint16>; base : int; rows : array<int>) : array<float>
+    => <- [for (i in range(length(rows) * QST_HS)); f16_to_f32(uint(h[base + rows[i / QST_HS] * QST_HS + i % QST_HS]))]
+
+//! the halves of `got` that differ from `kept` outside the `QST_HS`-wide rows `rows` from `base`: their count and the first one's index
+def private qst_halves_off(got, kept : array<uint16>; base : int; rows : array<int>) : int2 {
+    var written : array<bool>
+    written |> resize(length(got))
+    for (b in rows) {
+        for (d in range(QST_HS)) {
+            written[base + b * QST_HS + d] = true
+        }
+    }
+    var bad = 0
+    var first = -1
+    for (i in range(length(got))) {
+        if (!written[i] && got[i] != kept[i]) {
+            first = bad == 0 ? i : first
+            bad++
+        }
+    }
+    delete written
+    return int2(bad, first)
+}
+
+//! The indexer's rms norm and rope over `QST_HS` elements of `v` from `at`, in place: the CPU oracle's `rms_batch` then
+//! `rope_scaled_neox_part` (`dasllama_qsa.das`) at a unit position scale, the gain row at `go`, the rotation at `pos`
+def private qst_norm_rope(var v : array<float>; at : int; gain : array<float>; go, pos : int; freq : array<float>) {
+    var ss = 0.0
+    for (d in range(QST_HS)) {
+        ss += v[at + d] * v[at + d]
+    }
+    ss /= float(QST_HS)
+    ss += QST_EPS
+    ss = 1.0 / sqrt(ss)
+    for (d in range(QST_HS)) {
+        v[at + d] = gain[go + d] * (v[at + d] * ss)
+    }
+    let posf = float(pos)
+    for (j in range(QST_HALF)) {
+        let angle = posf * freq[j]
+        let fcr = cos(angle) * QST_MSCALE
+        let fci = sin(angle) * QST_MSCALE
+        let v0 = v[at + j]
+        let v1 = v[at + j + QST_HALF]
+        v[at + j] = v0 * fcr - v1 * fci
+        v[at + j + QST_HALF] = v0 * fci + v1 * fcr
+    }
+}
+
+//! the projections' CPU form: row `r`'s output `o` the dot of the slot's weight row `o` (from `wbase`) with the row's input
+def private qst_proj_ref(x, w : array<float>; rows, dim, wbase : int) : array<float> {
+    var y : array<float>
+    y |> resize(rows * QST_PROW)
+    for (r in range(rows)) {
+        for (o in range(QST_PROW)) {
+            var acc = 0.0
+            for (i in range(dim)) {
+                acc += w[wbase + o * dim + i] * x[r * dim + i]
+            }
+            y[r * QST_PROW + o] = acc
+        }
+    }
+    return <- y
+}
+
+//! block `b`'s pooled key off the raw-key halves from `rbase` - the CPU oracle's `qsa_pool_block`, rounded to half - rotated at
+//! `rot_pos`: the block's first position, or another for the control
+def private qst_pool_ref(raw : array<uint16>; rbase, b : int; gain : array<float>; nbase : int; freq : array<float>; rot_pos : int) : array<float> {
+    var kp : array<float>
+    kp |> resize(QST_HS)
+    for (m in range(QST_RATIO)) {
+        for (d in range(QST_HS)) {
+            kp[d] += f16_to_f32(uint(raw[rbase + (b * QST_RATIO + m) * QST_HS + d]))
+        }
+    }
+    let inv = 1.0 / float(QST_RATIO)
+    for (d in range(QST_HS)) {
+        kp[d] *= inv
+    }
+    qst_norm_rope(kp, 0, gain, nbase, rot_pos, freq)
+    return <- [for (v in kp); qst_half(v)]
+}
+
+//! the pooled keys of the blocks `done` (`qst_pool_ref`), back to back, rotated at their first positions or at `rot0` when set
+def private qst_pools_ref(raw : array<uint16>; rbase : int; done : array<int>; gain : array<float>; nbase : int; freq : array<float>; rot0 : bool) : array<float> {
+    var out : array<float>
+    for (b in done) {
+        out |> push_from(qst_pool_ref(raw, rbase, b, gain, nbase, freq, rot0 ? 0 : b * QST_RATIO))
+    }
+    return <- out
+}
+
+//! the queries' CPU form over the projected rows `y`: each head of row `r` normed under the query gain and rotated at `pos[r]`
+def private qst_query_ref(y : array<float>; pos : array<int>; gain : array<float>; nbase : int; freq : array<float>) : array<float> {
+    var q := y
+    for (r, p in range(length(pos)), pos) {
+        for (h in range(QST_NH)) {
+            qst_norm_rope(q, r * QST_PROW + QST_HS + h * QST_HS, gain, nbase + QST_HS, p, freq)
+        }
+    }
+    return <- q
+}
+
+//! the scores' CPU form, `qsa_pick`'s: a seen block the heads' rectified dots with its pooled key from `pbase`, summed and
+//! scaled; -1 for a block the row does not see whole
+def private qst_score_ref(y : array<float>; pos : array<int>; pool : array<uint16>; pbase : int) : array<float> {
+    let wscale = 1.0 / sqrt(float(QST_HS))
+    var sc : array<float>
+    sc |> resize(length(pos) * QST_CAP)
+    for (r, p in range(length(pos)), pos) {
+        let seen = (p + 1) / QST_RATIO
+        for (b in range(QST_CAP)) {
+            if (b >= seen) {
+                sc[r * QST_CAP + b] = -1.0
+                continue
+            }
+            var acc = 0.0
+            for (h in range(QST_NH)) {
+                var dt = 0.0
+                for (d in range(QST_HS)) {
+                    dt += y[r * QST_PROW + QST_HS + h * QST_HS + d] * f16_to_f32(uint(pool[pbase + b * QST_HS + d]))
+                }
+                acc += max(dt, 0.0)
+            }
+            sc[r * QST_CAP + b] = acc * wscale
+        }
+    }
+    return <- sc
+}
+
+//! the picks' CPU form, `qsa_pick`'s: every seen block while there are no more than `keep`, else the `keep` best - a higher
+//! score first, the lower block among equals - a bit a block, `cap / 32` words a row
+def private qst_select_ref(sc : array<float>; pos : array<int>; keep : int; cap : int = QST_CAP) : array<uint> {
+    let words = cap / 32
+    var mask : array<uint>
+    mask |> resize(length(pos) * words)
+    for (r, p in range(length(pos)), pos) {
+        let seen = (p + 1) / QST_RATIO
+        let whole = seen <= keep
+        var bar = 0.0
+        var at_bar = 0
+        if (!whole) {
+            var vals <- [for (b in range(seen)); sc[r * cap + b]]
+            sort(vals)
+            bar = vals[seen - keep]
+            at_bar = keep - length([for (b in range(seen)); b; where sc[r * cap + b] > bar])
+            delete vals
+        }
+        for (b in range(seen)) {
+            let s = sc[r * cap + b]
+            var take = whole || s > bar
+            if (!whole && s == bar && at_bar > 0) {
+                take = true
+                at_bar--
+            }
+            if (take) {
+                mask[r * words + b / 32] |= 1u << uint(b % 32)
+            }
+        }
+    }
+    return <- mask
+}
+
+//! whether row `r` of `mask`, `cap / 32` words a row, keeps block `b`
+def private qst_bit(mask : array<uint>; r, b : int; cap : int = QST_CAP) : bool => ((mask[r * (cap / 32) + b / 32] >> uint(b % 32)) & 1u) != 0u
+
+//! the blocks row `r` of `mask` keeps
+def private qst_kept(mask : array<uint>; r : int; cap : int = QST_CAP) : int => length([for (b in range(cap)); b; where qst_bit(mask, r, b, cap)])
+
+let private QSS_RAMP = 0       //! a selection row's scores: a short ramp
+let private QSS_DISTINCT = 1   //! ... every seen block its own score, and the blocks past the seen ones above them all
+let private QSS_TIES = 2       //! ... thirty blocks tied at the bar between ten above it and the rest under it
+let private QSS_ZEROS = 3      //! ... three positive blocks, the rest at zero: the bar at 0
+//! ... `QSS_SPREAD_ABOVE` blocks above the bar and `QSS_SPREAD_PAIRS` pairs of neighbours at it, each set at even spans of the
+//! seen blocks, the rest under it and the blocks past the seen ones above them all: keep `QSS_SPREAD_KEEP` cuts a pair
+let private QSS_SPREAD = 4
+let private QSS_SPREAD_ABOVE = 40
+let private QSS_SPREAD_PAIRS = 60
+let private QSS_SPREAD_KEEP = QSS_SPREAD_ABOVE + 25
+
+//! whether block `b` starts one of `n` even spans of `seen` blocks, `off` blocks in
+def private qss_span_start(b, seen, n, off : int) : bool => b >= off && ((b - off) * n) % seen < n
+
+//! a selection fixture's scores, row `r` of kind `kinds[r]` over its `(pos[r] + 1) / QST_RATIO` seen blocks, `cap` a row; -1
+//! past them, or 100 where the kind says so
+def private qst_select_scores(pos, kinds : array<int>; cap : int = QST_CAP) : array<float> {
+    var sc : array<float>
+    sc |> resize(length(pos) * cap)
+    for (r, p, kind in range(length(pos)), pos, kinds) {
+        let seen = (p + 1) / QST_RATIO
+        for (b in range(cap)) {
+            var s = -1.0
+            if (b >= seen) {
+                s = kind == QSS_DISTINCT || kind == QSS_SPREAD ? 100.0 : -1.0
+            } elif (kind == QSS_SPREAD) {
+                s = float((b * 37) % 400) * 0.01
+                s = qss_span_start(b, seen, QSS_SPREAD_PAIRS, 7) || qss_span_start(b, seen, QSS_SPREAD_PAIRS, 8) ? 5.0 : s
+                s = qss_span_start(b, seen, QSS_SPREAD_ABOVE, 3) ? 9.0 : s
+            } elif (kind == QSS_RAMP) {
+                s = float((b * 13) % 10) * 0.1 + 0.05
+            } elif (kind == QSS_DISTINCT) {
+                s = float((b * 7919) % 3001) * 0.001
+            } elif (kind == QSS_TIES) {
+                s = float((b * 37) % 400) * 0.01
+                s = (b >= 13 && (b - 13) % 61 == 0 && b < 13 + 61 * 30) ? 5.0 : s
+                s = (b >= 50 && (b - 50) % 190 == 0 && b < 50 + 190 * 10) ? 9.0 : s
+            } else {
+                s = b == 7 ? 1.0 : (b == 50 ? 2.0 : (b == 99 ? 3.0 : 0.0))
+            }
+            sc[r * cap + b] = s
+        }
+    }
+    return <- sc
+}
+
+let private QSS_WIDE_CAP = 40960   //! the wide selection cell's plane: five mask words a thread at the most
+
+//! a selection thread's mask words over `seen` blocks (`qsa_select_body`): the seen blocks spread over the threads in whole
+//! words, at least one
+def private qss_thread_words(seen : int) : int => max((seen + 32 * int(QSA_SEL_WG) - 1) / (32 * int(QSA_SEL_WG)), 1)
+
+//! the wide cell's rows hold the shapes it claims, off its scores `sc` and CPU picks `want`: one, two and five mask words a
+//! thread (`lws`); picks past a thread's registers on the five-word rows; the tied blocks picked over two threads or more,
+//! some left; and a row whose cut pair splits over a thread's last register and its first block off the plane
+def private qss_wide_claims(t : T?; sc : array<float>; want : array<uint>; pos : array<int>; lws : int const[4]) {
+    var straddle = 0
+    for (r, p in range(length(pos)), pos) {
+        let seen = (p + 1) / QST_RATIO
+        let lw = qss_thread_words(seen)
+        t |> equal(lw, lws[r], "qsa_select wide: row {r} of {seen} seen blocks spreads {lws[r]} mask words a thread")
+        let share = lw * 32
+        var tie_threads : table<int; bool>
+        var left = 0
+        var last_tie = -1
+        var first_left = -1
+        var off_regs = 0
+        for (b in range(seen)) {
+            let on = qst_bit(want, r, b, QSS_WIDE_CAP)
+            off_regs += on && b % share >= int(QSA_SEL_REG) ? 1 : 0
+            continue if (sc[r * QSS_WIDE_CAP + b] != 5.0)
+            if (on) {
+                tie_threads |> insert(b / share, true)
+                last_tie = b
+            } else {
+                left++
+                first_left = first_left < 0 ? b : first_left
+            }
+        }
+        to_log(LOG_INFO, "qsa_select wide row {r}: {seen} seen, {lw} words a thread, ties picked over {length(tie_threads)} threads, {left} left, the cut at {last_tie} / {first_left}, {off_regs} picks past the registers\n")
+        t |> success(length(tie_threads) >= 2 && left > 0 && last_tie >= 0 && last_tie / share == first_left / share,
+            "qsa_select wide: row {r}'s picked ties span {length(tie_threads)} threads, {left} left, the cut at blocks {last_tie} / {first_left} inside one thread's share")
+        if (lw >= 5) {
+            t |> success(off_regs > 0, "qsa_select wide: row {r} picks {off_regs} blocks past a thread's {QSA_SEL_REG} registers")
+        }
+        let split = first_left == last_tie + 1 && last_tie % share == int(QSA_SEL_REG) - 1
+        straddle += split ? 1 : 0
+        delete tie_threads
+    }
+    t |> success(straddle > 0, "qsa_select wide: a row's cut pair splits over a thread's last register and its first block off the plane ({straddle} rows)")
+}
+
+[test(description = "The QSA indexer's kernels match their CPU forms (dasllama_qsa.das) on a layer slot past the first: the projections at dims 200, 600 and 768 within 2e-3, the raw-key store exact at the rows' positions, the pool of a completed block within 2e-3 and nothing for a row that completes none, the queries within 2e-3 at positions to 3001, the scores within 2e-3 with -1 past the seen blocks, and the picks exact - every seen block up to keep, the top keep, the lower block among ties, five rows a dispatch; and on a plane of 40960 blocks, rows of 4801 to 40001 seen blocks spread one, two and five mask words a thread - the five-word rows' scores past a thread's 128 registers read off the plane - with pairs tied at the bar cut by keep 65 inside a thread, one pair split over a thread's last register and its first block off the plane, the picks exact and the words past the seen share 0 over a plane of ones")]
+def test_vkd_qsa_seams(t0 : T?) {
+    t0 |> run("qsa_proj: the key and the query heads' projections == the CPU dots on slot 1, the input under one stride of 256, past whole strides and on them") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            if (!vk_moe_init() || !ensure_qsa_proj_cls()) {
+                t |> skip("no Vulkan device")
+                return
+            }
+            let rows = 3
+            for (dim in fixed_array(200, 600, 768)) {
+                var inscope x <- row_fill(rows * dim, 31, 7, 0.05, 2.3)
+                var inscope wh <- [for (i in range(2 * QST_PROW * dim)); uint16(f32_to_f16(hash_weight(i, dim, 0.05)))]   // the projection rows are halves on the device
+                var inscope w <- [for (h in wh); f16_to_f32(uint(h))]
+                var inscope want <- qst_proj_ref(x, w, rows, dim, QST_PROW * dim)
+                with_cell_planes() $(var cp : CellPlanes) {
+                    let xp = cp |> in_(x)
+                    let wp = cp |> in_plain(wh)
+                    let yp = cp |> out_(rows * QST_PROW)
+                    var s = cp |> cls_set(fixed_array(xp, wp, yp), @@set_qsa_proj_cls)
+                    var pa = qst_args(dim, rows, 1, 1, 16, true, 0)
+                    cp |> cell_record() $(rw : VkCommandBuffer; var h : VkHaz) {
+                        enc_qsa_proj_cls(rw, h, s, pa, int64(rows * QST_PROW))
+                    }
+                    check_rows(t, "qsa_proj at dim {dim} vs the CPU dots", cp |> plane_run(yp), want, QST_BAR, QST_PROW)
+                }
+            }
+        } else {
+            t |> skip("dasVulkan not present")
+        }
+    }
+    t0 |> run("qsa_store: each row's key into the raw-key rows of layer 1 at the row's position, off the token block and off a window's pos0, every other half kept") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            if (!vk_moe_init() || !ensure_qsa_store_cls()) {
+                t |> skip("no Vulkan device")
+                return
+            }
+            let rows = 3
+            let n = 2 * QST_SEQ * QST_HS
+            let rbase = QST_SEQ * QST_HS
+            // halves exactly: the store's conversion is then exact whatever its rounding
+            let y <- [for (v in row_fill(rows * QST_PROW, 37, 11, 0.07, 3.1)); qst_half(v)]
+            for (wtok in fixed_array(true, false)) {
+                var inscope pos <- qst_rows_pos(wtok, [3001, 2999, 17], 2990)
+                var inscope toks <- qst_toks(pos)
+                var want <- [for (_i in range(n)); uint16(NAN_HALF)]
+                for (r, p in range(rows), pos) {
+                    for (d in range(QST_HS)) {
+                        want[rbase + p * QST_HS + d] = uint16(f32_to_f16(y[r * QST_PROW + d]))
+                    }
+                }
+                with_cell_planes() $(var cp : CellPlanes) {
+                    let yp = cp |> in_(y)
+                    let tp = cp |> in_plain(toks)
+                    let rp = cp |> out_words(int64(n) * 2l, NAN_HALF_PAIR)
+                    var s = cp |> cls_set(fixed_array(yp, tp, rp), @@set_qsa_store_cls)
+                    // under wtok the window's pos0 is a decoy the kernel must not read
+                    var pa = qst_args(QST_HS, rows, 0, 1, 16, wtok, wtok ? 5 : 2990)
+                    cp |> cell_record() $(rw : VkCommandBuffer; var h : VkHaz) {
+                        enc_qsa_store_cls(rw, h, s, pa, int64((rows * QST_HS + 255) / 256))
+                    }
+                    var inscope got <- cp |> plane_as(rp, type<uint16>, n)
+                    check_exact(t, "qsa_store (wtok {wtok}, positions {pos}) vs the keys' halves there, the sentinel elsewhere", got, want)
+                }
+                delete want
+            }
+        } else {
+            t |> skip("dasVulkan not present")
+        }
+    }
+    t0 |> run("qsa_pool: a row completing a block pools it - the members' mean, rms-normed under the key gain, rotated at the block's first position - and a row completing none writes nothing") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            if (!vk_moe_init() || !ensure_qsa_pool_cls()) {
+                t |> skip("no Vulkan device")
+                return
+            }
+            let rbase = QST_SEQ * QST_HS
+            let pbase = QST_BLOCKS * QST_HS
+            let n = 2 * QST_BLOCKS * QST_HS
+            let rawk <- qst_hashed_halves(2 * QST_SEQ * QST_HS, 17, 1.5)
+            let gain <- row_fill(4 * QST_HS, 7, 3, 0.01, -0.5)
+            let freq <- qst_freq()
+            let kept <- [for (_i in range(n)); uint16(NAN_HALF)]
+            for (wtok in fixed_array(true, false)) {
+                var inscope pos <- qst_rows_pos(wtok, [3003, 3001, 2999, 11], 3005)
+                var inscope done <- [for (p in pos); p / QST_RATIO; where p % QST_RATIO == QST_RATIO - 1]
+                t |> equal(length(done), wtok ? 3 : 1, "qsa_pool (wtok {wtok}): positions {pos} complete the blocks {done}")
+                var inscope toks <- qst_toks(pos)
+                var inscope want <- qst_pools_ref(rawk, rbase, done, gain, 2 * QST_HS, freq, false)
+                var inscope unrot <- qst_pools_ref(rawk, rbase, done, gain, 2 * QST_HS, freq, true)
+                with_cell_planes() $(var cp : CellPlanes) {
+                    let rp = cp |> in_plain(rawk)
+                    let tp = cp |> in_plain(toks)
+                    let gp = cp |> in_(gain)
+                    let fp = cp |> in_(freq)
+                    let pp = cp |> out_words(int64(n) * 2l, NAN_HALF_PAIR)
+                    var s = cp |> cls_set(fixed_array(rp, tp, gp, fp, pp), @@set_qsa_pool_cls)
+                    var pa = qst_args(QST_HS, length(pos), 1, 1, 16, wtok, wtok ? 5 : 3005)
+                    cp |> cell_record() $(rw : VkCommandBuffer; var h : VkHaz) {
+                        enc_qsa_pool_cls(rw, h, s, pa, int64(length(pos)))
+                    }
+                    var inscope got <- cp |> plane_as(pp, type<uint16>, n)
+                    let off = qst_halves_off(got, kept, pbase, done)
+                    t |> success(off.x == 0, "qsa_pool (wtok {wtok}): {off.x} halves outside the pooled blocks moved off the sentinel, the first at {off.y}")
+                    var inscope gotf <- qst_rows_of(got, pbase, done)
+                    check_rows(t, "qsa_pool (wtok {wtok}) blocks {done} vs the CPU pool", gotf, want, QST_BAR, QST_HS)
+                    check_exceeds(t, "qsa_pool (wtok {wtok}) control: the blocks unrotated", gotf, unrot, QST_BAR)
+                }
+            }
+        } else {
+            t |> skip("dasVulkan not present")
+        }
+    }
+    t0 |> run("qsa_query: each head of each row rms-normed under the query gain and rotated at the row's position, in place, the key untouched") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            if (!vk_moe_init() || !ensure_qsa_query_cls()) {
+                t |> skip("no Vulkan device")
+                return
+            }
+            let rows = 3
+            let gain <- row_fill(4 * QST_HS, 11, 5, 0.01, -0.5)
+            let freq <- qst_freq()
+            let y <- row_fill(rows * QST_PROW, 41, 13, 0.03, 1.4)
+            for (wtok in fixed_array(true, false)) {
+                var inscope pos <- qst_rows_pos(wtok, [3001, 7, 2500], 2990)
+                var inscope toks <- qst_toks(pos)
+                var inscope want <- qst_query_ref(y, pos, gain, 2 * QST_HS, freq)
+                var inscope unrot <- qst_query_ref(y, [0, 0, 0], gain, 2 * QST_HS, freq)
+                let k = QST_HS + 1
+                t |> success(moved_off(want, y, k, QST_BAR), "qsa_query (wtok {wtok}): the reference's element {k} sits off the input past the bar")
+                with_cell_planes() $(var cp : CellPlanes) {
+                    let yp = cp |> io_(y)
+                    let tp = cp |> in_plain(toks)
+                    let gp = cp |> in_(gain)
+                    let fp = cp |> in_(freq)
+                    var s = cp |> cls_set(fixed_array(yp, tp, gp, fp), @@set_qsa_query_cls)
+                    var pa = qst_args(QST_HS, rows, 1, 1, 16, wtok, wtok ? 5 : 2990)
+                    cp |> cell_record() $(rw : VkCommandBuffer; var h : VkHaz) {
+                        enc_qsa_query_cls(rw, h, s, pa, int64(rows * QST_NH))
+                    }
+                    var inscope got <- cp |> plane_run(yp)
+                    check_rows(t, "qsa_query (wtok {wtok}, positions {pos}) vs the CPU norm and rope", got, want, QST_BAR, QST_PROW, QST_HS)
+                    check_exceeds(t, "qsa_query (wtok {wtok}) control: the heads rotated at position 0", got, unrot, QST_BAR)
+                }
+            }
+        } else {
+            t |> skip("dasVulkan not present")
+        }
+    }
+    t0 |> run("qsa_score: a row's seen blocks scored by the heads' rectified dots with the pooled keys of layer 1, -1 past them") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            if (!vk_moe_init() || !ensure_qsa_score_cls()) {
+                t |> skip("no Vulkan device")
+                return
+            }
+            let pbase = QST_BLOCKS * QST_HS
+            let pool <- qst_hashed_halves(2 * QST_BLOCKS * QST_HS, 29, 1.0)
+            for (wtok in fixed_array(true, false)) {
+                var inscope pos <- qst_rows_pos(wtok, [3003, 2, 1500, 3999], 2000)
+                let rows = length(pos)
+                var inscope toks <- qst_toks(pos)
+                var inscope y <- [for (i in range(rows * QST_PROW)); hash_weight(i, 23, 1.0)]
+                var inscope want <- qst_score_ref(y, pos, pool, pbase)
+                let zeros = length([for (s in want); s; where s == 0.0])
+                let positive = length([for (s in want); s; where s > 0.0])
+                t |> success(zeros > 0 && positive > 0, "qsa_score (wtok {wtok}): the seen blocks take both sides of the rectifier ({zeros} at zero, {positive} above)")
+                with_cell_planes() $(var cp : CellPlanes) {
+                    let yp = cp |> in_(y)
+                    let tp = cp |> in_plain(toks)
+                    let pp = cp |> in_plain(pool)
+                    let sp = cp |> out_(rows * QST_CAP)
+                    var s = cp |> cls_set(fixed_array(yp, tp, pp, sp), @@set_qsa_score_cls)
+                    var pa = qst_args(QST_HS, rows, 1, 1, 16, wtok, wtok ? 5 : 2000)
+                    cp |> cell_record() $(rw : VkCommandBuffer; var h : VkHaz) {
+                        enc_qsa_score_cls(rw, h, s, pa, int64((rows * QST_CAP + 255) / 256))
+                    }
+                    check_rows(t, "qsa_score (wtok {wtok}, positions {pos}) vs the CPU scores", cp |> plane_run(sp), want, QST_BAR, QST_CAP)
+                }
+            }
+        } else {
+            t |> skip("dasVulkan not present")
+        }
+    }
+    t0 |> run("qsa_select: the masks - every seen block up to keep, else the top keep with the lower block among ties, nothing past the seen blocks - over five rows a dispatch, keep 16 and 5, off the token block and a window") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            if (!vk_moe_init() || !ensure_qsa_select_cls()) {
+                t |> skip("no Vulkan device")
+                return
+            }
+            for (arm in range(3)) {
+                let keep = arm == 1 ? 5 : 16
+                let wtok = arm != 2
+                // token rows: 10 and 16 seen blocks (no more than keep 16), 3001 distinct, 2000 with ties at the bar, 100 with the bar at 0
+                var inscope pos <- qst_rows_pos(wtok, [39, 63, 12003, 8003, 399], 11999)
+                let tok_kinds = fixed_array(QSS_RAMP, QSS_RAMP, QSS_DISTINCT, QSS_TIES, QSS_ZEROS)
+                let win_kinds = fixed_array(QSS_DISTINCT, QSS_DISTINCT, QSS_TIES, QSS_ZEROS, QSS_RAMP)
+                var inscope kinds <- [for (r in range(5)); wtok ? tok_kinds[r] : win_kinds[r]]
+                let rows = length(pos)
+                var inscope toks <- qst_toks(pos)
+                var inscope sc <- qst_select_scores(pos, kinds)
+                var inscope want <- qst_select_ref(sc, pos, keep)
+                with_cell_planes() $(var cp : CellPlanes) {
+                    let sp = cp |> in_(sc)
+                    let tp = cp |> in_plain(toks)
+                    let mp = cp |> out_words(int64(rows * QST_WORDS) * 4l, NAN_SENTINEL_BITS)
+                    var s = cp |> cls_set(fixed_array(sp, tp, mp), @@set_qsa_select_cls)
+                    var pa = qst_args(QST_HS, rows, 1, 1, keep, wtok, wtok ? 5 : 11999)
+                    cp |> cell_record() $(rw : VkCommandBuffer; var h : VkHaz) {
+                        enc_qsa_select_cls(rw, h, s, pa, int64(rows))
+                    }
+                    var inscope got <- cp |> plane_as(mp, type<uint>, rows * QST_WORDS)
+                    check_exact(t, "qsa_select keep {keep} (wtok {wtok}, positions {pos}) vs the CPU picks", got, want)
+                    for (r, p in range(rows), pos) {
+                        let seen = (p + 1) / QST_RATIO
+                        t |> equal(qst_kept(got, r), min(seen, keep), "qsa_select keep {keep}: row {r} of {seen} seen blocks keeps {min(seen, keep)}")
+                    }
+                }
+            }
+        } else {
+            t |> skip("dasVulkan not present")
+        }
+    }
+    t0 |> run("qsa_select over a plane of 40960 blocks: rows of 4801, 9001, 33400 and 40001 seen blocks - one, two and five mask words a thread, the scores past a thread's registers off the plane - pairs tied at the bar cut by keep 65, the words past the seen share 0 over a plane of ones") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            if (!vk_moe_init() || !ensure_qsa_select_cls()) {
+                t |> skip("no Vulkan device")
+                return
+            }
+            let cap = QSS_WIDE_CAP
+            let words = cap / 32
+            var inscope pos <- [19204, 36005, 133600, 160004]
+            var inscope kinds <- [for (_p in pos); QSS_SPREAD]
+            let rows = length(pos)
+            var inscope toks <- qst_toks(pos)
+            var inscope sc <- qst_select_scores(pos, kinds, cap)
+            var inscope want <- qst_select_ref(sc, pos, QSS_SPREAD_KEEP, cap)
+            qss_wide_claims(t, sc, want, pos, fixed_array(1, 2, 5, 5))
+            with_cell_planes() $(var cp : CellPlanes) {
+                let sp = cp |> in_(sc)
+                let tp = cp |> in_plain(toks)
+                let mp = cp |> out_words(int64((rows + 1) * words) * 4l, 0xFFFFFFFFu)   // every bit set: a word the share skips reads as picks
+                var s = cp |> cls_set(fixed_array(sp, tp, mp), @@set_qsa_select_cls)
+                var pa = qst_args(QST_HS, rows, 1, 1, QSS_SPREAD_KEEP, true, 5)
+                pa.cap = uint(cap)
+                cp |> cell_record() $(rw : VkCommandBuffer; var h : VkHaz) {
+                    enc_qsa_select_cls(rw, h, s, pa, int64(rows))
+                }
+                var inscope got <- cp |> plane_as(mp, type<uint>, (rows + 1) * words)
+                check_exact(t, "qsa_select wide (positions {pos}) vs the CPU picks", copy_span(got, 0, rows * words), want)
+                for (r, p in range(rows), pos) {
+                    let seen = (p + 1) / QST_RATIO
+                    let share = qss_thread_words(seen) * int(QSA_SEL_WG)
+                    let past = length([for (w in range(share, words)); w; where got[r * words + w] != 0u])
+                    t |> equal(past, 0, "qsa_select wide: row {r}'s {words - share} words past its threads' {share} hold 0 ({past} set)")
+                    t |> equal(qst_kept(got, r, cap), QSS_SPREAD_KEEP, "qsa_select wide: row {r} of {seen} seen blocks keeps {QSS_SPREAD_KEEP}")
+                }
+                let after = length([for (w in range(words)); w; where got[rows * words + w] != 0xFFFFFFFFu])
+                t |> equal(after, 0, "qsa_select wide: the mask row past the rows keeps its fill ({after} words moved)")
+            }
+        } else {
+            t |> skip("dasVulkan not present")
+        }
+    }
+}
+
+[test(description = "The QSA indexer's six kernels chained in one command as the decode driver encodes them - projections, raw-key store, pool, queries, scores, picks - over a window of four rows from 3000 that completes block 750, on layer slot 1 of region 1, match each stage's CPU form over the planes it read: the projected and roped rows and the pooled block within 2e-3, the raw keys and the picks exact, the history rows and blocks untouched")]
+def test_vkd_qsa_chain(t0 : T?) {
+    t0 |> run("qsa chain: proj -> store -> pool -> query -> score -> select on slot 1 of region 1") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            if (!(vk_moe_init() && ensure_qsa_proj_cls() && ensure_qsa_store_cls() && ensure_qsa_pool_cls() && ensure_qsa_query_cls()
+                    && ensure_qsa_score_cls() && ensure_qsa_select_cls())) {
+                t |> skip("no Vulkan device")
+                return
+            }
+            let dim = 768
+            let slots = 2
+            let slot = 1
+            let lay = 1 * slots + slot   // region 1's slot 1, as `rd_qsa_args` lays a region's slots
+            let keep = 16
+            let pos <- [3000, 3001, 3002, 3003]
+            let rows = length(pos)
+            let nraw = 2 * slots * QST_SEQ * QST_HS
+            let npool = 2 * slots * QST_BLOCKS * QST_HS
+            let rbase = lay * QST_SEQ * QST_HS
+            let pbase = lay * QST_BLOCKS * QST_HS
+            let x <- row_fill(rows * dim, 31, 7, 0.05, 2.3)
+            let wh <- [for (i in range(slots * QST_PROW * dim)); uint16(f32_to_f16(hash_weight(i, 5, 0.05)))]   // the projection rows are halves on the device
+            let w <- [for (h in wh); f16_to_f32(uint(h))]
+            let gain <- row_fill(slots * 2 * QST_HS, 7, 3, 0.01, -0.5)
+            let freq <- qst_freq()
+            let toks <- qst_toks(pos)
+            // the history: every region's and slot's raw keys and pooled blocks hashed, the window's positions on and block 750 on at the sentinel
+            var raw0 <- qst_hashed_halves(nraw, 43, 1.5)
+            for (i in range(rbase + pos[0] * QST_HS, rbase + QST_SEQ * QST_HS)) {
+                raw0[i] = uint16(NAN_HALF)
+            }
+            var pool0 <- qst_hashed_halves(npool, 47, 1.0)
+            for (i in range(pbase + 750 * QST_HS, pbase + QST_BLOCKS * QST_HS)) {
+                pool0[i] = uint16(NAN_HALF)
+            }
+            let proj <- qst_proj_ref(x, w, rows, dim, slot * QST_PROW * dim)
+            let want_y <- qst_query_ref(proj, pos, gain, slot * 2 * QST_HS, freq)
+            with_cell_planes() $(var cp : CellPlanes) {
+                let xp = cp |> in_(x)
+                let wp = cp |> in_plain(wh)
+                let yp = cp |> out_(rows * QST_PROW)
+                let tp = cp |> in_plain(toks)
+                let rp = cp |> out_words(int64(nraw) * 2l, NAN_HALF_PAIR)
+                cp |> plane_upload(rp, raw0)
+                let gp = cp |> in_(gain)
+                let fp = cp |> in_(freq)
+                let pp = cp |> out_words(int64(npool) * 2l, NAN_HALF_PAIR)
+                cp |> plane_upload(pp, pool0)
+                let sp = cp |> out_(rows * QST_CAP)
+                let mp = cp |> out_words(int64(rows * QST_WORDS) * 4l, NAN_SENTINEL_BITS)
+                var s_proj = cp |> cls_set(fixed_array(xp, wp, yp), @@set_qsa_proj_cls)
+                var s_store = cp |> cls_set(fixed_array(yp, tp, rp), @@set_qsa_store_cls)
+                var s_pool = cp |> cls_set(fixed_array(rp, tp, gp, fp, pp), @@set_qsa_pool_cls)
+                var s_query = cp |> cls_set(fixed_array(yp, tp, gp, fp), @@set_qsa_query_cls)
+                var s_score = cp |> cls_set(fixed_array(yp, tp, pp, sp), @@set_qsa_score_cls)
+                var s_select = cp |> cls_set(fixed_array(sp, tp, mp), @@set_qsa_select_cls)
+                var pa = qst_args(dim, rows, slot, lay, keep, true, 0)
+                cp |> cell_record() $(rw : VkCommandBuffer; var h : VkHaz) {
+                    enc_qsa_proj_cls(rw, h, s_proj, pa, int64(rows * QST_PROW))
+                    enc_qsa_store_cls(rw, h, s_store, pa, int64((rows * QST_HS + 255) / 256))
+                    enc_qsa_pool_cls(rw, h, s_pool, pa, int64(rows))
+                    enc_qsa_query_cls(rw, h, s_query, pa, int64(rows * QST_NH))
+                    enc_qsa_score_cls(rw, h, s_score, pa, int64((rows * QST_CAP + 255) / 256))
+                    enc_qsa_select_cls(rw, h, s_select, pa, int64(rows))
+                }
+                let y <- cp |> plane_run(yp)
+                check_rows(t, "qsa chain: the projected rows, the query heads normed and roped, vs the CPU forms", y, want_y, QST_BAR, QST_PROW, QST_HS)
+                let rawg <- cp |> plane_as(rp, type<uint16>, nraw)
+                var want_raw := raw0
+                for (r, p in range(rows), pos) {
+                    for (d in range(QST_HS)) {
+                        want_raw[rbase + p * QST_HS + d] = uint16(f32_to_f16(y[r * QST_PROW + d]))
+                    }
+                }
+                check_exact(t, "qsa chain: the raw keys, the window's rows the device keys' halves, the history untouched", rawg, want_raw)
+                let poolg <- cp |> plane_as(pp, type<uint16>, npool)
+                let done <- [750]
+                let off = qst_halves_off(poolg, pool0, pbase, done)
+                t |> success(off.x == 0, "qsa chain: {off.x} pooled halves outside block 750 moved, the first at {off.y}")
+                check_rows(t, "qsa chain: block 750 vs the CPU pool over the device's raw keys", qst_rows_of(poolg, pbase, done),
+                    qst_pools_ref(rawg, rbase, done, gain, slot * 2 * QST_HS, freq, false), QST_BAR, QST_HS)
+                let sc <- cp |> plane_run(sp)
+                check_rows(t, "qsa chain: the scores vs the CPU scores over the device's queries and pooled keys", sc, qst_score_ref(y, pos, poolg, pbase), QST_BAR, QST_CAP)
+                let mask <- cp |> plane_as(mp, type<uint>, rows * QST_WORDS)
+                check_exact(t, "qsa chain: the picks vs the CPU picks over the device's scores", mask, qst_select_ref(sc, pos, keep))
+                for (r in range(rows)) {
+                    t |> equal(qst_kept(mask, r), keep, "qsa chain: row {r} keeps {keep} of {(pos[r] + 1) / QST_RATIO} seen blocks")
+                }
+                delete want_raw
+            }
+            delete raw0
+            delete pool0
+        } else {
+            t |> skip("dasVulkan not present")
+        }
+    }
+}
+
+//! the words of mask rows `lo` until `hi` off the sentinel, `QST_WORDS` a row: their count and the first one's index
+def private qst_words_off(mask : array<uint>; lo, hi : int) : int2 {
+    var bad = 0
+    var first = -1
+    for (i in range(lo * QST_WORDS, hi * QST_WORDS)) {
+        if (mask[i] != NAN_SENTINEL_BITS) {
+            first = bad == 0 ? i : first
+            bad++
+        }
+    }
+    return int2(bad, first)
+}
+
+//! row `r`'s projected row of `y`
+def private qst_row(y : array<float>; r : int) : array<float> => <- copy_span(y, r * QST_PROW, QST_PROW)
+
+[test(description = "The QSA indexer's kernels at their window and stream forms: a prompt window's scores and picks a chunk of rows at a time (four rows, then three from the dispatch's row 4) land the masks at the window's rows, bit for bit one dispatch over the window and its CPU form, the mask rows past a chunk and the score rows past it at their sentinel; the raw-key store, the pool and the scores with each row's region off its token block (three rows of regions 2, 0 and 2, two of them at position 3003, a region the mirror offset over 3 units) write and read their own region's rows alone - the raw keys exact, the pooled blocks and the scores within 2e-3 of the CPU forms over each row's region, the forms over another region missing")]
+def test_vkd_qsa_rows(t0 : T?) {
+    t0 |> run("qsa_score + qsa_select over a window of 7 rows from 2998 a chunk at a time - 4 rows at row0 0, then 3 at row0 4 - == one dispatch over the window, the rows past each chunk untouched") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            if (!vk_moe_init() || !ensure_qsa_score_cls() || !ensure_qsa_select_cls()) {
+                t |> skip("no Vulkan device")
+                return
+            }
+            let rows = 7
+            let chunk = 4
+            let pos0 = 2998
+            let keep = 16
+            let pbase = QST_BLOCKS * QST_HS
+            let nmask = (rows + 1) * QST_WORDS   // a mask row past the window, which no dispatch writes
+            let pool <- qst_hashed_halves(2 * QST_BLOCKS * QST_HS, 29, 1.0)
+            let pos <- [for (r in range(rows)); pos0 + r]
+            let toks <- qst_toks([for (_r in range(rows)); 17])   // a decoy: a window's rows take their positions off the push
+            let y <- [for (i in range(rows * QST_PROW)); hash_weight(i, 23, 1.0)]
+            with_cell_planes() $(var cp : CellPlanes) {
+                let yp = cp |> in_(y)
+                let tp = cp |> in_plain(toks)
+                let pp = cp |> in_plain(pool)
+                let swp = cp |> out_(rows * QST_CAP)
+                let mwp = cp |> out_words(int64(nmask) * 4l, NAN_SENTINEL_BITS)
+                let chunk_score_scratch = cp |> out_(chunk * QST_CAP)
+                let mp = cp |> out_words(int64(nmask) * 4l, NAN_SENTINEL_BITS)
+                var s_wscore = cp |> cls_set(fixed_array(yp, tp, pp, swp), @@set_qsa_score_cls)
+                var s_wselect = cp |> cls_set(fixed_array(swp, tp, mwp), @@set_qsa_select_cls)
+                var s_score = cp |> cls_set(fixed_array(yp, tp, pp, chunk_score_scratch), @@set_qsa_score_cls)
+                var s_select = cp |> cls_set(fixed_array(chunk_score_scratch, tp, mp), @@set_qsa_select_cls)
+                var pw = qst_args(QST_HS, rows, 1, 1, keep, false, pos0)
+                cp |> cell_record() $(rw : VkCommandBuffer; var h : VkHaz) {
+                    enc_qsa_score_cls(rw, h, s_wscore, pw, int64((rows * QST_CAP + 255) / 256))
+                    enc_qsa_select_cls(rw, h, s_wselect, pw, int64(rows))
+                }
+                let wsc <- cp |> plane_run(swp)
+                let wmask <- cp |> plane_as(mwp, type<uint>, nmask)
+                check_rows(t, "qsa window: the one dispatch's scores vs the CPU scores", wsc, qst_score_ref(y, pos, pool, pbase), QST_BAR, QST_CAP)
+                check_exact(t, "qsa window: the one dispatch's picks vs the CPU picks over its scores", copy_span(wmask, 0, rows * QST_WORDS),
+                    qst_select_ref(wsc, pos, keep))
+                let woff = qst_words_off(wmask, rows, rows + 1)
+                t |> success(woff.x == 0, "qsa window: {woff.x} words of the mask row past the window moved, the first at {woff.y}")
+                for (r in range(rows)) {
+                    t |> equal(qst_kept(wmask, r), keep, "qsa window: row {r} keeps {keep} of {(pos[r] + 1) / QST_RATIO} seen blocks")
+                }
+                var scs : array<float>
+                for (r0 in fixed_array(0, chunk)) {
+                    let n = min(chunk, rows - r0)
+                    var pc = qst_args(QST_HS, n, 1, 1, keep, false, pos0 + r0)
+                    pc.row0 = uint(r0)
+                    cp |> plane_refill(chunk_score_scratch)
+                    cp |> cell_record() $(rw : VkCommandBuffer; var h : VkHaz) {
+                        enc_qsa_score_cls(rw, h, s_score, pc, int64((n * QST_CAP + 255) / 256))
+                        enc_qsa_select_cls(rw, h, s_select, pc, int64(n))
+                    }
+                    var inscope sc <- cp |> plane_run(chunk_score_scratch)
+                    let past = sentinel_off(copy_span(sc, n * QST_CAP, (chunk - n) * QST_CAP))
+                    t |> equal(past, 0, "qsa chunk at row0 {r0}: the scratch's score rows past its {n} rows keep their sentinel ({past} moved)")
+                    scs |> push_from(copy_span(sc, 0, n * QST_CAP))
+                    var inscope mask <- cp |> plane_as(mp, type<uint>, nmask)
+                    let off = qst_words_off(mask, r0 + n, rows + 1)
+                    t |> success(off.x == 0, "qsa chunk at row0 {r0}: {off.x} mask words past its rows moved, the first at {off.y}")
+                    check_exact(t, "qsa chunk at row0 {r0} ({n} rows from position {pos0 + r0}): the mask rows to {r0 + n} vs the one dispatch's",
+                        copy_span(mask, 0, (r0 + n) * QST_WORDS), copy_span(wmask, 0, (r0 + n) * QST_WORDS))
+                }
+                check_exact(t, "qsa chunks: their scores back to back vs the one dispatch's", scs, wsc)
+                delete scs
+            }
+        } else {
+            t |> skip("dasVulkan not present")
+        }
+    }
+    t0 |> run("qsa_store + qsa_pool + qsa_score under treg: three rows of regions 2, 0 and 2 (two at position 3003), slot 1 of each, each row's region its token block's mirror offset over 3 units") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            if (!(vk_moe_init() && ensure_qsa_store_cls() && ensure_qsa_pool_cls() && ensure_qsa_score_cls())) {
+                t |> skip("no Vulkan device")
+                return
+            }
+            let regions = 3
+            let slots = 2
+            let slot = 1
+            let mir_units = 3
+            let pos <- [3003, 3003, 1499]
+            let regs <- [2, 0, 2]
+            let rows = length(pos)
+            let lays <- [for (g in regs); g * slots + slot]
+            let nraw = regions * slots * QST_SEQ * QST_HS
+            let npool = regions * slots * QST_BLOCKS * QST_HS
+            let toks <- [for (p, g in pos, regs); TokMeta(pos = uint(p), cnt = uint(p + 1), mirbase = uint(g * mir_units))]
+            let y <- [for (i in range(rows * QST_PROW)); qst_half(hash_weight(i, 23, 1.0))]   // halves exactly: the store's conversion is exact
+            let gain <- row_fill(slots * 2 * QST_HS, 7, 3, 0.01, -0.5)
+            let freq <- qst_freq()
+            // the history: every region's raw keys and pooled blocks hashed, the rows' positions and the blocks they complete at the sentinel
+            var raw0 <- qst_hashed_halves(nraw, 43, 1.5)
+            var pool0 <- qst_hashed_halves(npool, 47, 1.0)
+            let done_pool_rows <- [for (p, l in pos, lays); l * QST_BLOCKS + p / QST_RATIO]
+            for (p, l, b in pos, lays, done_pool_rows) {
+                for (d in range(QST_HS)) {
+                    raw0[(l * QST_SEQ + p) * QST_HS + d] = uint16(NAN_HALF)
+                    pool0[b * QST_HS + d] = uint16(NAN_HALF)
+                }
+            }
+            with_cell_planes() $(var cp : CellPlanes) {
+                let yp = cp |> in_(y)
+                let tp = cp |> in_plain(toks)
+                let rp = cp |> out_words(int64(nraw) * 2l, NAN_HALF_PAIR)
+                cp |> plane_upload(rp, raw0)
+                let gp = cp |> in_(gain)
+                let fp = cp |> in_(freq)
+                let pp = cp |> out_words(int64(npool) * 2l, NAN_HALF_PAIR)
+                cp |> plane_upload(pp, pool0)
+                let sp = cp |> out_(rows * QST_CAP)
+                var s_store = cp |> cls_set(fixed_array(yp, tp, rp), @@set_qsa_store_cls)
+                var s_pool = cp |> cls_set(fixed_array(rp, tp, gp, fp, pp), @@set_qsa_pool_cls)
+                var s_score = cp |> cls_set(fixed_array(yp, tp, pp, sp), @@set_qsa_score_cls)
+                var pa = qst_args(QST_HS, rows, slot, slot, 16, true, 0)
+                pa.treg = 1u
+                pa.mir_units = uint(mir_units)
+                pa.rstride = uint(slots * QST_SEQ * QST_HS)
+                pa.pstride = uint(slots * QST_BLOCKS * QST_HS)
+                cp |> cell_record() $(rw : VkCommandBuffer; var h : VkHaz) {
+                    enc_qsa_store_cls(rw, h, s_store, pa, int64((rows * QST_HS + 255) / 256))
+                    enc_qsa_pool_cls(rw, h, s_pool, pa, int64(rows))
+                    enc_qsa_score_cls(rw, h, s_score, pa, int64((rows * QST_CAP + 255) / 256))
+                }
+                let rawg <- cp |> plane_as(rp, type<uint16>, nraw)
+                var want_raw := raw0
+                for (r, p, l in range(rows), pos, lays) {
+                    for (d in range(QST_HS)) {
+                        want_raw[(l * QST_SEQ + p) * QST_HS + d] = uint16(f32_to_f16(y[r * QST_PROW + d]))
+                    }
+                }
+                check_exact(t, "qsa treg: the raw keys at each row's region and position, every other region's and position's untouched", rawg, want_raw)
+                let poolg <- cp |> plane_as(pp, type<uint16>, npool)
+                let off = qst_halves_off(poolg, pool0, 0, done_pool_rows)
+                t |> success(off.x == 0, "qsa treg: {off.x} pooled halves outside the rows' blocks of their regions moved, the first at {off.y}")
+                var inscope want_pool, other_pool : array<float>
+                for (p, l, g in pos, lays, regs) {
+                    let b = p / QST_RATIO
+                    want_pool |> push_from(qst_pool_ref(rawg, l * QST_SEQ * QST_HS, b, gain, slot * 2 * QST_HS, freq, b * QST_RATIO))
+                    let lo = ((g + 1) % regions) * slots + slot
+                    other_pool |> push_from(qst_pool_ref(rawg, lo * QST_SEQ * QST_HS, b, gain, slot * 2 * QST_HS, freq, b * QST_RATIO))
+                }
+                var inscope gotp <- qst_rows_of(poolg, 0, done_pool_rows)
+                check_rows(t, "qsa treg: the pooled blocks vs the CPU pool over each row's region's raw keys", gotp, want_pool, QST_BAR, QST_HS)
+                check_exceeds(t, "qsa treg control: the pool over the next region's raw keys", gotp, other_pool, QST_BAR)
+                var inscope want_sc, region0_sc : array<float>
+                for (r, p, l in range(rows), pos, lays) {
+                    var inscope yr <- qst_row(y, r)
+                    want_sc |> push_from(qst_score_ref(yr, [p], poolg, l * QST_BLOCKS * QST_HS))
+                    region0_sc |> push_from(qst_score_ref(yr, [p], poolg, slot * QST_BLOCKS * QST_HS))
+                }
+                let sc <- cp |> plane_run(sp)
+                check_rows(t, "qsa treg: the scores vs the CPU scores over each row's region's pooled keys", sc, want_sc, QST_BAR, QST_CAP)
+                check_exceeds(t, "qsa treg control: the scores over region 0's pooled keys", sc, region0_sc, QST_BAR)
+                delete want_raw
+            }
+            delete raw0
+            delete pool0
+        } else {
+            t |> skip("dasVulkan not present")
+        }
+    }
+}
+
+[test(description = "The selection's register form (qsa_select_reg_cls: a plane of 8192 blocks, a thread's 32 scores read once into registers) lands qsa_select_cls's masks bit for bit on the same scores, and both the CPU picks: rows that keep every seen block, rows that search a bar over distinct scores, rows tied at the bar under keep 16 and keep 5 where the lower block wins, a row whose bar is 0, a row whose seen blocks end inside the last thread's 32; off the token block, and a window's chunk at row0 3 whose lead mask rows and the row past it keep their sentinel")]
+def test_vkd_qsa_select_reg(t0 : T?) {
+    t0 |> run("qsa_select_reg == qsa_select bit for bit == the CPU picks: keep 16 and 5 off the token block, keep 16 over a window chunk at row0 3") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            if (!vk_moe_init() || !ensure_qsa_select_cls() || !ensure_qsa_select_reg_cls()) {
+                t |> skip("no Vulkan device")
+                return
+            }
+            t |> equal(int64(QST_CAP), QSA_SEL_REG_CAP, "the cells' plane holds the register form's blocks")
+            for (arm in range(3)) {
+                let keep = arm == 1 ? 5 : 16
+                let wtok = arm != 2
+                let row0 = wtok ? 0 : 3
+                // token rows: 10 and 16 seen blocks (keep 16), 3001 distinct, 2000 tied at the bar, 100 with the bar at 0, 8175 distinct (the last thread sees 15 of its 32); a window's rows from 11999 see 3000 blocks
+                var inscope pos <- qst_rows_pos(wtok, [39, 63, 12003, 8003, 399, 32702], 11999)
+                let tok_kinds = fixed_array(QSS_RAMP, QSS_RAMP, QSS_DISTINCT, QSS_TIES, QSS_ZEROS, QSS_DISTINCT)
+                let win_kinds = fixed_array(QSS_DISTINCT, QSS_TIES, QSS_ZEROS, QSS_RAMP, QSS_TIES, QSS_DISTINCT)
+                var inscope kinds <- [for (r in range(6)); wtok ? tok_kinds[r] : win_kinds[r]]
+                let rows = length(pos)
+                let mrows = row0 + rows + 1
+                var inscope toks <- qst_toks(pos)
+                var inscope sc <- qst_select_scores(pos, kinds)
+                var inscope want <- qst_select_ref(sc, pos, keep)
+                with_cell_planes() $(var cp : CellPlanes) {
+                    let sp = cp |> in_(sc)
+                    let tp = cp |> in_plain(toks)
+                    let mp = cp |> out_words(int64(mrows * QST_WORDS) * 4l, NAN_SENTINEL_BITS)
+                    let rp = cp |> out_words(int64(mrows * QST_WORDS) * 4l, NAN_SENTINEL_BITS)
+                    var s = cp |> cls_set(fixed_array(sp, tp, mp), @@set_qsa_select_cls)
+                    var sr = cp |> cls_set(fixed_array(sp, tp, rp), @@set_qsa_select_reg_cls)
+                    var pa = qst_args(QST_HS, rows, 1, 1, keep, wtok, wtok ? 5 : 11999)
+                    pa.row0 = uint(row0)
+                    cp |> cell_record() $(rw : VkCommandBuffer; var h : VkHaz) {
+                        enc_qsa_select_cls(rw, h, s, pa, int64(rows))
+                        enc_qsa_select_reg_cls(rw, h, sr, pa, int64(rows))
+                    }
+                    var inscope plain <- cp |> plane_as(mp, type<uint>, mrows * QST_WORDS)
+                    var inscope reg <- cp |> plane_as(rp, type<uint>, mrows * QST_WORDS)
+                    let tag = "qsa_select_reg keep {keep} (wtok {wtok}, row0 {row0}, positions {pos})"
+                    check_exact(t, "{tag} vs qsa_select_cls's whole mask plane", reg, plain)
+                    var inscope got <- copy_span(reg, row0 * QST_WORDS, rows * QST_WORDS)
+                    check_exact(t, "{tag} vs the CPU picks", got, want)
+                    let lead = qst_words_off(reg, 0, row0)
+                    let past = qst_words_off(reg, row0 + rows, mrows)
+                    t |> success(lead.x == 0 && past.x == 0, "{tag}: the mask rows before row0 and the row past the rows keep their sentinel ({lead.x} and {past.x} words moved)")
+                    for (r, p in range(rows), pos) {
+                        let seen = (p + 1) / QST_RATIO
+                        t |> equal(qst_kept(got, r), min(seen, keep), "{tag}: row {r} of {seen} seen blocks keeps {min(seen, keep)}")
+                    }
+                }
+            }
+        } else {
+            t |> skip("dasVulkan not present")
+        }
+    }
+}
+
+let private QSB_ROWS = 140    //! the chunk's rows: positions 1 to 140, from rows that see no block whole to rows that see 35
+let private QSB_ROW0 = 3      //! the chunk's first row in the mask plane, behind lead rows of their own masks
+let private QSB_POS0 = 1
+let private QSB_CAP = 64      //! two mask words a row: blocks 32 and up sit in the second
+let private QSB_KVLEN = 150   //! past the last row's key: the plane of a chunk short of the window's last row
+
+//! bit `b` of mask row `r`, `QSB_CAP / 32` words a row
+def private qsb_bit(mask : array<uint>; r, b : int) : bool => ((mask[r * (QSB_CAP / 32) + b / 32] >> uint(b % 32)) & 1u) != 0u
+
+//! the bias plane's CPU form, `QsaBiasT`'s: row `r` at position `QSB_POS0 + r` off mask row `QSB_ROW0 + r` - the drop bias at a
+//! key whose block the row sees whole and whose bit is clear, 0 at every other key
+def private qsb_bias_ref(mask : array<uint>) : array<float> {
+    var b : array<float>
+    b |> resize(QSB_ROWS * QSB_KVLEN)
+    for (r in range(QSB_ROWS)) {
+        let seen = (QSB_POS0 + r + 1) / QST_RATIO
+        for (k in range(QSB_KVLEN)) {
+            let blk = k / QST_RATIO
+            b[r * QSB_KVLEN + k] = (blk < seen && !qsb_bit(mask, QSB_ROW0 + r, blk)) ? QSA_BIAS_DROP : 0.0
+        }
+    }
+    return <- b
+}
+
+//! the fixture's mask holds the elements the cell claims: rows that see no block whole, dropped keys in both mask words, and
+//! keys of the unfinished block and past it under a clear bit, whose bias is 0
+def private qsb_mask_claims(t : T?; mask : array<uint>) {
+    var unseen = 0
+    var drop_lo = 0
+    var drop_hi = 0
+    var clear_tail = 0
+    for (r in range(QSB_ROWS)) {
+        let seen = (QSB_POS0 + r + 1) / QST_RATIO
+        unseen += seen == 0 ? 1 : 0
+        for (blk in range(QSB_KVLEN / QST_RATIO + 1)) {
+            continue if (qsb_bit(mask, QSB_ROW0 + r, blk))
+            drop_lo += blk < seen && blk < 32 ? 1 : 0
+            drop_hi += blk < seen && blk >= 32 ? 1 : 0
+            clear_tail += blk >= seen ? 1 : 0
+        }
+    }
+    to_log(LOG_INFO, "qsa_bias mask: {unseen} rows see no block whole; {drop_lo} dropped blocks in the first word, {drop_hi} in the second; {clear_tail} clear bits on blocks a row does not see whole\n")
+    t |> success(unseen > 0 && drop_lo > 0 && drop_hi > 0 && clear_tail > 0,
+        "the mask holds every claimed kind: {unseen} rows seeing no block, {drop_lo} / {drop_hi} drops in the first / second word, {clear_tail} clear bits past the seen blocks")
+}
+
+[test(description = "The QSA bias plane (qsa_bias_cls) over a chunk of 140 rows from mask row 3 at positions from 1, 150 keys a row, two mask words a row: exact against the CPU expansion - the drop bias at a key of a block the row sees whole under a clear bit, 0 at every other key, the rows that see no block whole and the unfinished block's keys under a clear bit among them - and the plane past the chunk's rows at its sentinel")]
+def test_vkd_qsa_bias(t0 : T?) {
+    t0 |> run("qsa_bias: 140 rows from mask row 3 at positions from 1, 150 keys a row, cap 64 == the CPU expansion; the plane past the rows untouched") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            if (!vk_moe_init() || !ensure_qsa_bias_cls()) {
+                t |> skip("no Vulkan device")
+                return
+            }
+            let mrows = QSB_ROW0 + QSB_ROWS + 1
+            var inscope mask : array<uint>
+            mask |> resize(mrows * (QSB_CAP / 32))
+            for (r in range(mrows)) {
+                for (b in range(QSB_CAP)) {
+                    if (hash_weight(r * 131 + b, 67, 1.0) > 0.0) {
+                        mask[r * (QSB_CAP / 32) + b / 32] |= 1u << uint(b % 32)
+                    }
+                }
+            }
+            qsb_mask_claims(t, mask)
+            var inscope want <- qsb_bias_ref(mask)
+            let n = QSB_ROWS * QSB_KVLEN
+            let wgs = (n + 255) / 256
+            let plane = (QSB_ROWS + 2) * QSB_KVLEN   // past the grid's last lane, so a lane that misses the row guard lands in it
+            t |> success(plane >= wgs * 256, "the plane ({plane} elements) holds every lane of the {wgs} workgroups")
+            with_cell_planes() $(var cp : CellPlanes) {
+                let mp = cp |> in_plain(mask)
+                let bp = cp |> out_(plane)
+                var s = cp |> cls_set(fixed_array(mp, bp), @@set_qsa_bias_cls)
+                var pa = GkQsaArgs(rows = uint(QSB_ROWS), row0 = uint(QSB_ROW0), pos0 = uint(QSB_POS0), ratio = uint(QST_RATIO), cap = uint(QSB_CAP),
+                    kvlen = uint(QSB_KVLEN))
+                cp |> cell_record() $(rw : VkCommandBuffer; var h : VkHaz) {
+                    enc_qsa_bias_cls(rw, h, s, pa, int64(wgs))
+                }
+                var inscope got <- cp |> plane_run(bp)
+                check_exact(t, "qsa_bias: the {QSB_ROWS} rows' {QSB_KVLEN} keys vs the CPU expansion", copy_span(got, 0, n), want)
+                let past = sentinel_off(copy_span(got, n, plane - n))
+                t |> equal(past, 0, "qsa_bias: the {plane - n} elements past the chunk's rows keep their sentinel ({past} moved)")
+            }
+        } else {
+            t |> skip("dasVulkan not present")
+        }
+    }
+}
+
+let private QSL_ROUND = 256 * 32   //! the blocks of one round of the list kernel: its 256 threads a mask word each
+
+let private QSL_ALL = 0     //! a list cell's mask row: every bit set, past the seen blocks too
+let private QSL_EXACT = 1   //! ... `keep` hashed blocks of the seen ones (every one where no more are seen)
+let private QSL_FEW = 2     //! ... five hashed seen blocks
+let private QSL_SPLIT = 3   //! ... half of `keep` hashed under the second round's first block, half over it
+let private QSL_NONE = 4    //! ... no seen block
+
+//! one dispatch of the list cell: its plane's blocks a row, the blocks a row keeps, its rows from `row0` at positions from
+//! `pos0` - or, where `tokpos` is set, the decode stamp's (`qsa_list_tok_cls`) rows at the positions their token blocks
+//! hold - each row's mask kind
+struct private QslArm {
+    cap : int
+    keep : int
+    row0 : int
+    pos0 : int
+    kinds : array<int>
+    tokpos : array<int>
+}
+
+def private qsl_lw(keep : int) : int => (keep + 2 + 15) / 16 * 16   //! a row's list words as `pf_qsa_planes` sizes them
+
+//! the arm's row positions: its token blocks', else the window's from `pos0`
+def private qsl_positions(a : QslArm) : array<int> {
+    return <- clone_to_move(a.tokpos) if (!empty(a.tokpos))
+    return <- [for (r in range(length(a.kinds))); a.pos0 + r]
+}
+
+//! mask row `mr`'s set seen blocks by its kind (-1: a lead row or the row past the rows, a third of the plane's blocks)
+def private qsl_picks(kind, seen : int; a : QslArm; mr : int) : array<int> {
+    return <- hashed_blocks(0, a.cap, a.cap / 3, mr + 5) if (kind == -1)
+    return <- hashed_blocks(0, seen, a.keep, mr + 11) if (kind == QSL_EXACT)
+    return <- hashed_blocks(0, seen, 5, mr + 13) if (kind == QSL_FEW)
+    if (kind == QSL_SPLIT) {
+        var lo <- hashed_blocks(0, QSL_ROUND, a.keep / 2, mr + 17)
+        lo |> push_from(hashed_blocks(QSL_ROUND, seen, a.keep - a.keep / 2, mr + 19))
+        return <- lo
+    }
+    return <- array<int>()
+}
+
+//! the arm's mask plane, `cap / 32` words a row: the lead rows and the row past the rows hashed noise the kernel must not
+//! read; a row's seen blocks by its kind, every bit past them hashed but on a `QSL_ALL` row, where every bit is set
+def private qsl_masks(a : QslArm) : array<uint> {
+    let mw = a.cap / 32
+    let rows = length(a.kinds)
+    var inscope pos <- qsl_positions(a)
+    var m : array<uint>
+    m |> resize((a.row0 + rows + 1) * mw)
+    for (mr in range(a.row0 + rows + 1)) {
+        let r = mr - a.row0
+        let kind = r >= 0 && r < rows ? a.kinds[r] : -1
+        let seen = kind != -1 ? (pos[r] + 1) / QST_RATIO : 0
+        for (w in range(mw)) {
+            m[mr * mw + w] = kind == QSL_ALL ? 0xFFFFFFFFu : 0u
+        }
+        continue if (kind == QSL_ALL)
+        var inscope picks <- qsl_picks(kind, seen, a, mr)
+        for (b in picks) {
+            m[mr * mw + b / 32] |= 1u << uint(b % 32)
+        }
+        if (kind != -1) {
+            for (b in range(seen, a.cap)) {
+                if (hash_weight(b, mr + 23, 1.0) > 0.0) {
+                    m[mr * mw + b / 32] |= 1u << uint(b % 32)
+                }
+            }
+        }
+    }
+    return <- m
+}
+
+//! the arm's rows hold the shapes the cell claims, counted into `c`: a row that keeps every seen block, one with exactly
+//! `keep` picks of more seen, one whose mask sets bits at and past its seen blocks, a seen count off the 32 grid, rows with
+//! and without the unfinished block, an empty list, and lists with blocks in both rounds
+struct private QslClaims {
+    every : int
+    exact : int
+    past_bits : int
+    off_grid : int
+    tail : int
+    no_tail : int
+    empty : int
+    both_rounds : int
+}
+
+def private qsl_claims(var c : QslClaims; a : QslArm; mask, lst : array<uint>) {
+    let mw = a.cap / 32
+    let lw = qsl_lw(a.keep)
+    var inscope positions <- qsl_positions(a)
+    for (r, pos in range(length(a.kinds)), positions) {
+        let seen = (pos + 1) / QST_RATIO
+        let mr = a.row0 + r
+        var nset = 0
+        var past = 0
+        for (b in range(a.cap)) {
+            let on = ((mask[mr * mw + b / 32] >> uint(b % 32)) & 1u) != 0u
+            nset += on && b < seen ? 1 : 0
+            past += on && b >= seen ? 1 : 0
+        }
+        let tail = (pos + 1) % QST_RATIO != 0
+        let kept = int(lst[mr * lw]) - (tail ? 1 : 0)
+        c.every += seen <= a.keep && kept == seen ? 1 : 0
+        c.exact += seen > a.keep && nset == a.keep ? 1 : 0
+        c.past_bits += past > 0 ? 1 : 0
+        c.off_grid += seen % 32 != 0 ? 1 : 0
+        c.tail += tail ? 1 : 0
+        c.no_tail += tail ? 0 : 1
+        c.empty += lst[mr * lw] == 0u ? 1 : 0
+        let lo = kept > 0 && int(lst[mr * lw + 1]) < QSL_ROUND
+        let hi = kept > 0 && int(lst[mr * lw + kept]) >= QSL_ROUND
+        c.both_rounds += lo && hi ? 1 : 0
+    }
+}
+
+[test(description = "The indexer's pick list (qsa_list_cls) off a window's masks lands every row's list exactly as the CPU loop builds it - word 0 the entries, the seen blocks the mask keeps ascending and at most keep, the unfinished block where the row has tail cells - and every other word of the plane at its sentinel: a plane of 256 blocks (one round, keep 16, rows that keep every seen block, exactly keep, a row with more set bits than keep, an empty list) and one of 16384 (two rounds of 8192 blocks, keep 48, picks in both rounds, rows from row0 2 at positions from 41001), bits set at and past the seen blocks ignored, seen counts off the 32 grid, rows with and without tail cells; the decode stamp (qsa_list_tok_cls) the same over seven rows from row0 1 whose positions come off their token blocks, out of order and none at pos0 + row, the CPU lists at the window's positions missing")]
+def test_vkd_qsa_list(t0 : T?) {
+    t0 |> run("qsa_list: a window's masks as lists, cap 256 and 16384 (two rounds), and the decode stamp's off the token block; the plane past the lists at its sentinel") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            if (!vk_moe_init() || !ensure_qsa_list_cls() || !ensure_qsa_list_tok_cls()) {
+                t |> skip("no Vulkan device")
+                return
+            }
+            // the decode stamp's rows: positions out of order, none at `pos0 + r` - picks in both rounds, every seen block, a row completing its block, a row seeing two
+            var inscope arms <- [
+                QslArm(cap = 256, keep = 16, row0 = 0, pos0 = 56, kinds <- [QSL_ALL, QSL_FEW, QSL_EXACT, QSL_NONE, QSL_ALL, QSL_EXACT, QSL_FEW,
+                    QSL_ALL, QSL_NONE, QSL_EXACT, QSL_FEW, QSL_EXACT, QSL_ALL]),
+                QslArm(cap = 16384, keep = 48, row0 = 2, pos0 = 41001, kinds <- [QSL_SPLIT, QSL_EXACT, QSL_ALL, QSL_FEW, QSL_SPLIT, QSL_NONE,
+                    QSL_EXACT, QSL_SPLIT, QSL_ALL]),
+                QslArm(cap = 16384, keep = 48, row0 = 1, pos0 = 41001, kinds <- [QSL_SPLIT, QSL_ALL, QSL_EXACT, QSL_SPLIT, QSL_FEW, QSL_NONE, QSL_EXACT],
+                    tokpos <- [40003, 57, 1003, 65000, 8195, 7, 33002])]
+            var claims : QslClaims
+            for (a in arms) {
+                let rows = length(a.kinds)
+                let lw = qsl_lw(a.keep)
+                let nrows = a.row0 + rows + 1
+                let wtok = !empty(a.tokpos)
+                var inscope pos <- qsl_positions(a)
+                let tag = wtok ? "qsa_list_tok cap {a.cap} keep {a.keep} ({rows} rows from row0 {a.row0} at positions {pos})" : "qsa_list cap {a.cap} keep {a.keep} ({rows} rows from row0 {a.row0} at positions from {a.pos0})"
+                let outside = length([for (p in pos); p; where p / QST_RATIO >= a.cap])
+                t |> success(outside == 0, "{tag}: every row's blocks sit in the plane ({outside} rows past it)")
+                var inscope mask <- qsl_masks(a)
+                var inscope want <- qsa_list_ref(mask, a.cap / 32, pos, a.row0, QST_RATIO, a.keep, lw, nrows, NAN_SENTINEL_BITS)
+                qsl_claims(claims, a, mask, want)
+                var inscope toks <- qst_toks(pos)
+                with_cell_planes() $(var cp : CellPlanes) {
+                    let mp = cp |> in_plain(mask)
+                    let lp = cp |> out_words(int64(nrows * lw) * 4l, NAN_SENTINEL_BITS)
+                    let tp = cp |> in_plain(toks)
+                    var s = wtok ? cls_set(cp, fixed_array(mp, lp, tp), @@set_qsa_list_tok_cls) : cls_set(cp, fixed_array(mp, lp), @@set_qsa_list_cls)
+                    var pa = GkQsaArgs(ratio = uint(QST_RATIO), keep = uint(a.keep), rows = uint(rows), cap = uint(a.cap), pos0 = uint(a.pos0),
+                        row0 = uint(a.row0), lw = uint(lw))
+                    cp |> cell_record() $(rw : VkCommandBuffer; var h : VkHaz) {
+                        if (wtok) {
+                            enc_qsa_list_tok_cls(rw, h, s, pa, int64(rows))
+                        } else {
+                            enc_qsa_list_cls(rw, h, s, pa, int64(rows))
+                        }
+                    }
+                    var inscope got <- cp |> plane_as(lp, type<uint>, nrows * lw)
+                    check_exact(t, "{tag} vs the CPU lists, the plane's other words at the sentinel", got, want)
+                    if (wtok) {
+                        var inscope window <- qsa_list_ref(mask, a.cap / 32, rows, a.row0, a.pos0, QST_RATIO, a.keep, lw, nrows, NAN_SENTINEL_BITS)
+                        let off = mismatch_exact(got, window)
+                        t |> success(off > 0, "{tag} control: the CPU lists at the window's positions from {a.pos0} miss the token block's ({off} words differ)")
+                    }
+                }
+            }
+            to_log(LOG_INFO, "qsa_list rows: {claims}\n")
+            t |> success(claims.every > 0 && claims.exact > 0 && claims.past_bits > 0 && claims.off_grid > 0 && claims.tail > 0 && claims.no_tail > 0
+                && claims.empty > 0 && claims.both_rounds > 0, "the arms hold every claimed row: {claims}")
+        } else {
+            t |> skip("dasVulkan not present")
+        }
+    }
+}
+
+let private QSK_WROWS = 132   //! the KHR score cell's window: rows at positions from `QSK_POS0`, scored in two chunks
+let private QSK_POS0 = 518
+let private QSK_SLACK = 16    //! the query plane's rows past the window: the tile loads whole 16-row fragments (`pf_qsa_planes`)
+let private QSK_POISON = 4.0  //! the slack rows' query value, past every window value: a stored product of one reds the compare
+//! the KHR score tile's bar: a product of two halves is exact in f32, so the two sides differ by their f32 sums' orders alone -
+//! at most 127 x 2^-24 x 128 (|q|, |k| under 1) a head on each side, four heads, under the 1 / sqrt(128) scale: 6.9e-4
+let private QSK_BAR = Bar(rel = 1e-3)
+
+//! the KHR score cell's query heads, a row's `QST_NH` heads together, as floats of halves: the window's rows hashed in (-1, 1),
+//! the slack rows at `QSK_POISON`
+def private qsk_queries() : array<float> {
+    let n = QST_NH * QST_HS
+    return <- [for (i in range((QSK_WROWS + QSK_SLACK) * n)); i < QSK_WROWS * n ? qst_half(hash_weight(i, 71, 1.0)) : QSK_POISON]
+}
+
+//! the scalar stamp's projected rows over the heads `q`: a row's key (hashed, which the score never reads), then its heads
+def private qsk_rows(q : array<float>) : array<float> {
+    let n = QST_NH * QST_HS
+    let rows = length(q) / n
+    var y : array<float>
+    y |> resize(rows * QST_PROW)
+    for (r in range(rows)) {
+        for (d in range(QST_HS)) {
+            y[r * QST_PROW + d] = hash_weight(r * QST_HS + d, 73, 1.0)
+        }
+        for (k in range(n)) {
+            y[r * QST_PROW + QST_HS + k] = q[r * n + k]
+        }
+    }
+    return <- y
+}
+
+//! a chunk's CPU scores, a row's seen blocks back to back
+struct private QskScores {
+    sc : array<float>    //! the heads' rectified dots with the pooled keys, summed and scaled
+    lin : array<float>   //! ... the same sums unrectified: the control
+    neg : int            //! the head dots under zero
+    pos : int            //! ... and over it
+}
+
+//! a chunk's scores in CPU form, `qsa_pick`'s: row `r` (query row `row0 + r`, position `positions[r]`) against each block it
+//! sees, the pooled keys from `pbase`
+def private qsk_score_ref(q : array<float>; pool : array<uint16>; pbase, row0 : int; positions : array<int>) : QskScores {
+    let n = QST_NH * QST_HS
+    let wscale = 1.0 / sqrt(float(QST_HS))
+    var sc, lin : array<float>
+    sc |> reserve(length(positions) * QST_BLOCKS)
+    lin |> reserve(length(positions) * QST_BLOCKS)
+    var neg = 0
+    var pos = 0
+    for (r, p in range(length(positions)), positions) {
+        for (b in range((p + 1) / QST_RATIO)) {
+            var acc = 0.0
+            var acc_lin = 0.0
+            for (h in range(QST_NH)) {
+                var dt = 0.0
+                for (d in range(QST_HS)) {
+                    dt += q[(row0 + r) * n + h * QST_HS + d] * f16_to_f32(uint(pool[pbase + b * QST_HS + d]))
+                }
+                neg += dt < 0.0 ? 1 : 0
+                pos += dt > 0.0 ? 1 : 0
+                acc += max(dt, 0.0)
+                acc_lin += dt
+            }
+            sc |> push(acc * wscale)
+            lin |> push(acc_lin * wscale)
+        }
+    }
+    return <- QskScores(sc <- sc, lin <- lin, neg = neg, pos = pos)
+}
+
+//! the entries of a `[rows x QST_CAP]` score plane at the blocks each row sees (row `r` at position `positions[r]`), back to back
+def private qsk_seen(sc : array<float>; positions : array<int>) : array<float> {
+    var out : array<float>
+    for (r, p in range(length(positions)), positions) {
+        out |> push_from(copy_span(sc, r * QST_CAP, (p + 1) / QST_RATIO))
+    }
+    return <- out
+}
+
+//! the entries of a `[rows x QST_CAP]` score plane at the blocks past each row's seen ones that moved off the sentinel
+def private qsk_unseen_off(sc : array<float>; positions : array<int>) : int {
+    var off = 0
+    for (r, p in range(length(positions)), positions) {
+        let seen = (p + 1) / QST_RATIO
+        off += sentinel_off(copy_span(sc, r * QST_CAP + seen, QST_CAP - seen))
+    }
+    return off
+}
+
+//! the decode form's rows a step: a token's row, two verify rows, and nine across two block boundaries - ascending, as a
+//! session's rows are, so the last row sees the most blocks
+let private QSK_STEPS <- [[4001], [2522, 2523], [1031, 1032, 1033, 1034, 1035, 1036, 1037, 1038, 1039]]
+let private QSK_DECOY_POS0 = 100   //! the decode form's `pos0`: its window positions see 25 to 27 blocks, short of every step's rows
+let private QSK_DECOY_KVLEN = 7    //! ... and its `kvlen`, under every step's last row's seen blocks
+
+[test(description = "The QSA indexer's window scoring off half-float queries: the query stamp's f32 heads bit for bit the plain stamp's, within 2e-3 of the CPU norm and rope, and its half plane the heads rounded to half, a row's heads together, nothing past them; the KHR score tile over a window's two chunks - 77 rows from query row 5, then 50 from row 82, 150 and 162 blocks - within 1e-3 of the scalar stamp and of the CPU scores at every block a row sees (the unrectified sums missing), every other block of a row and every row past the chunk left at the sentinel, a decoy token block unread; and the tile's decode form (wtok) over a step's 1, 2 and 9 rows at positions off the token block, cap / 64 tiles a 64-row band - the same compares at each row's own seen blocks, the window positions' seen sets missing, a decoy push kvlen under the last row's seen blocks bit for bit the real one, and each row scored alone in a one-row dispatch bit for bit the row scored in the step")]
+def test_vkd_qsa_khr(t0 : T?) {
+    t0 |> run("qsa_query_f16: the f32 heads bit for bit qsa_query_cls's, and the half plane the heads rounded to half, a row's heads together") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            if (!vk_moe_init() || !ensure_qsa_query_cls() || !ensure_qsa_query_f16_cls()) {
+                t |> skip("no Vulkan device")
+                return
+            }
+            let rows = 3
+            let nq = rows * QST_NH * QST_HS
+            let gain <- row_fill(4 * QST_HS, 11, 5, 0.01, -0.5)
+            let freq <- qst_freq()
+            let y <- row_fill(rows * QST_PROW, 41, 13, 0.03, 1.4)
+            for (wtok in fixed_array(true, false)) {
+                var inscope pos <- qst_rows_pos(wtok, [3001, 7, 2500], 2990)
+                var inscope toks <- qst_toks(pos)
+                var inscope want <- qst_query_ref(y, pos, gain, 2 * QST_HS, freq)
+                with_cell_planes() $(var cp : CellPlanes) {
+                    let yp = cp |> io_(y)
+                    let y16p = cp |> io_(y)
+                    let tp = cp |> in_plain(toks)
+                    let gp = cp |> in_(gain)
+                    let fp = cp |> in_(freq)
+                    let qp = cp |> out_words(int64(nq + QST_HS) * 2l, NAN_HALF_PAIR)   // a head of slack past the rows' heads
+                    var s = cp |> cls_set(fixed_array(yp, tp, gp, fp), @@set_qsa_query_cls)
+                    var s16 = cp |> cls_set(fixed_array(y16p, tp, gp, fp, qp), @@set_qsa_query_f16_cls)
+                    var pa = qst_args(QST_HS, rows, 1, 1, 16, wtok, wtok ? 5 : 2990)
+                    cp |> cell_record() $(rw : VkCommandBuffer; var h : VkHaz) {
+                        enc_qsa_query_cls(rw, h, s, pa, int64(rows * QST_NH))
+                        enc_qsa_query_f16_cls(rw, h, s16, pa, int64(rows * QST_NH))
+                    }
+                    var inscope got <- cp |> plane_run(yp)
+                    var inscope got16 <- cp |> plane_run(y16p)
+                    check_exact(t, "qsa_query_f16 (wtok {wtok}): the f32 rows vs qsa_query_cls's", got16, got)
+                    check_rows(t, "qsa_query_f16 (wtok {wtok}, positions {pos}) vs the CPU norm and rope", got16, want, QST_BAR, QST_PROW, QST_HS)
+                    let hrow = QST_NH * QST_HS
+                    var inscope heads <- [for (i in range(nq)); got16[(i / hrow) * QST_PROW + QST_HS + i % hrow]]
+                    var inscope halves <- cp |> plane_as(qp, type<uint16>, nq + QST_HS)
+                    check_halves(t, "qsa_query_f16 (wtok {wtok}): the half plane vs the f32 heads rounded to half", copy_span(halves, 0, nq), heads)
+                    let past = length([for (v in copy_span(halves, nq, QST_HS)); v; where v != uint16(NAN_HALF)])
+                    t |> equal(past, 0, "qsa_query_f16 (wtok {wtok}): the halves past the rows' heads keep their sentinel ({past} moved)")
+                }
+            }
+        } else {
+            t |> skip("dasVulkan not present")
+        }
+    }
+    t0 |> run("qsa_score_khr: a window's two chunks on the 64 x 64 tile == qsa_score_cls and the CPU scores at the blocks a row sees, nothing written past them or past the chunk's rows") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            if (!vk_moe_init() || !khr_kq_tile_on() || !ensure_qsa_score_cls() || !ensure_qsa_score_khr_cls()) {
+                t |> skip("the KHR score tile needs KHR cooperative matrices at subgroup 32")
+                return
+            }
+            let pbase = QST_BLOCKS * QST_HS   // layer slot 1's pooled rows, behind slot 0's
+            let pool <- qst_hashed_halves((2 * QST_BLOCKS + int(QSA_POOL_SLACK)) * QST_HS, 29, 1.0)
+            let q <- qsk_queries()
+            let q16 <- [for (v in q); uint16(f32_to_f16(v))]
+            let y <- qsk_rows(q)
+            let toks <- qst_toks([for (_r in range(QSK_WROWS)); 17])   // a decoy: a window's rows take their positions off the push
+            for (chunk in fixed_array(int2(5, 77), int2(82, 50))) {
+                let row0 = chunk.x
+                let rows = chunk.y
+                let pos0 = QSK_POS0 + row0
+                let kvlen = (pos0 + rows) / QST_RATIO
+                t |> success(rows % 16 != 0 && kvlen % 16 != 0, "qsa_score_khr chunk at row {row0}: {rows} rows and {kvlen} blocks, neither on the 16 grid")
+                var inscope wpos <- [for (r in range(rows)); pos0 + r]
+                var inscope want <- qsk_score_ref(q, pool, pbase, row0, wpos)
+                t |> success(want.neg > 0 && want.pos > 0,
+                    "qsa_score_khr chunk at row {row0}: the head dots take both sides of the rectifier ({want.neg} under zero, {want.pos} over)")
+                with_cell_planes() $(var cp : CellPlanes) {
+                    let qp = cp |> in_plain(q16)
+                    let yp = cp |> in_(y)
+                    let tp = cp |> in_plain(toks)
+                    let pp = cp |> in_plain(pool)
+                    let kp = cp |> out_(rows * QST_CAP, 0, 2 * QST_CAP)   // two rows past the chunk's, which no lane writes
+                    let sp = cp |> out_(rows * QST_CAP)
+                    var sk = cp |> cls_set(fixed_array(qp, pp, kp, tp), @@set_qsa_score_khr_cls)
+                    var ss = cp |> cls_set(fixed_array(yp, tp, pp, sp), @@set_qsa_score_cls)
+                    var pa = qst_args(QST_HS, rows, 1, 1, 16, false, pos0)
+                    pa.row0 = uint(row0)
+                    pa.kvlen = uint(kvlen)
+                    cp |> cell_record() $(rw : VkCommandBuffer; var h : VkHaz) {
+                        enc_qsa_score_khr_cls(rw, h, sk, pa, int64(((rows + 63) / 64) * ((kvlen + 63) / 64)))
+                        enc_qsa_score_cls(rw, h, ss, pa, int64((rows * QST_CAP + 255) / 256))
+                    }
+                    var inscope whole <- cp |> plane_whole(kp)
+                    var inscope got <- qsk_seen(whole, wpos)
+                    var inscope scalar <- qsk_seen(cp |> plane_run(sp), wpos)
+                    let tag = "qsa_score_khr chunk at row {row0} ({rows} rows from position {pos0}, {kvlen} blocks)"
+                    check_rows(t, "{tag} vs qsa_score_cls at the blocks a row sees", got, scalar, QSK_BAR, FLAT_ROWS)
+                    check_rows(t, "{tag} vs the CPU scores", got, want.sc, QSK_BAR, FLAT_ROWS)
+                    check_exceeds(t, "{tag} control: the unrectified sums", got, want.lin, QSK_BAR)
+                    let unseen = qsk_unseen_off(whole, wpos)
+                    t |> equal(unseen, 0, "{tag}: the blocks past a row's seen ones keep their sentinel ({unseen} moved)")
+                    let past = sentinel_off(copy_span(whole, rows * QST_CAP, 2 * QST_CAP))
+                    t |> equal(past, 0, "{tag}: the score rows past the chunk's keep their sentinel ({past} moved)")
+                }
+            }
+        } else {
+            t |> skip("dasVulkan not present")
+        }
+    }
+    t0 |> run("qsa_score_khr under wtok: a decode step's 1, 2 and 9 rows off the token block, cap / 64 tiles a row band == qsa_score_cls and the CPU scores at the blocks a row sees; each row alone bit for bit the step's; the push's kvlen unread") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            if (!vk_moe_init() || !khr_kq_tile_on() || !ensure_qsa_score_cls() || !ensure_qsa_score_khr_cls()) {
+                t |> skip("the KHR score tile needs KHR cooperative matrices at subgroup 32")
+                return
+            }
+            let pbase = QST_BLOCKS * QST_HS
+            let pool <- qst_hashed_halves((2 * QST_BLOCKS + int(QSA_POOL_SLACK)) * QST_HS, 29, 1.0)
+            let q <- qsk_queries()
+            let q16 <- [for (v in q); uint16(f32_to_f16(v))]
+            let y <- qsk_rows(q)
+            for (pos in QSK_STEPS) {
+                let rows = length(pos)
+                let seen_last = (pos[rows - 1] + 1) / QST_RATIO
+                let wgs = ((rows + 63) / 64) * (QST_CAP / 64)
+                let tag = "qsa_score_khr wtok ({rows} rows at positions {pos}, {wgs} workgroups)"
+                t |> success(seen_last > QSK_DECOY_KVLEN && seen_last < QST_CAP - 64, "{tag}: the last row's {seen_last} seen blocks past the decoy kvlen and short of the plane's last tile")
+                var inscope wpos <- [for (r in range(rows)); QSK_DECOY_POS0 + r]
+                var inscope toks <- qst_toks(pos)
+                var inscope want <- qsk_score_ref(q, pool, pbase, 0, pos)
+                with_cell_planes() $(var cp : CellPlanes) {
+                    let qp = cp |> in_plain(q16)
+                    let yp = cp |> in_(y)
+                    let tp = cp |> in_plain(toks)
+                    let pp = cp |> in_plain(pool)
+                    let kp = cp |> out_(rows * QST_CAP, 0, 2 * QST_CAP)   // two rows past the step's, which no lane writes
+                    let kp2 = cp |> out_(rows * QST_CAP, 0, 2 * QST_CAP)
+                    let sp = cp |> out_(rows * QST_CAP)
+                    var inscope alone_tp <- [for (p in pos); cp |> in_plain(qst_toks([p]))]
+                    var inscope alone_kp <- [for (_p in pos); cp |> out_(QST_CAP)]
+                    var sk = cp |> cls_set(fixed_array(qp, pp, kp, tp), @@set_qsa_score_khr_cls)
+                    var sk2 = cp |> cls_set(fixed_array(qp, pp, kp2, tp), @@set_qsa_score_khr_cls)
+                    var ss = cp |> cls_set(fixed_array(yp, tp, pp, sp), @@set_qsa_score_cls)
+                    var alone_s <- [for (j in range(rows)); cp |> cls_set(fixed_array(qp, pp, alone_kp[j], alone_tp[j]), @@set_qsa_score_khr_cls)]
+                    var pa = qst_args(QST_HS, rows, 1, 1, 16, true, QSK_DECOY_POS0)
+                    pa.kvlen = uint(QSK_DECOY_KVLEN)
+                    var pk = pa
+                    pk.kvlen = uint(seen_last)
+                    cp |> cell_record() $(rw : VkCommandBuffer; var h : VkHaz) {
+                        enc_qsa_score_khr_cls(rw, h, sk, pa, int64(wgs))
+                        enc_qsa_score_khr_cls(rw, h, sk2, pk, int64(wgs))
+                        enc_qsa_score_cls(rw, h, ss, pa, int64((rows * QST_CAP + 255) / 256))
+                        for (j in range(rows)) {
+                            var pj = pa
+                            pj.rows = 1u
+                            pj.row0 = uint(j)
+                            enc_qsa_score_khr_cls(rw, h, alone_s[j], pj, int64(QST_CAP / 64))
+                        }
+                    }
+                    var inscope whole <- cp |> plane_whole(kp)
+                    var inscope got <- qsk_seen(whole, pos)
+                    var inscope scalar <- qsk_seen(cp |> plane_run(sp), pos)
+                    check_rows(t, "{tag} vs qsa_score_cls under wtok at the blocks a row sees", got, scalar, QSK_BAR, FLAT_ROWS)
+                    check_rows(t, "{tag} vs the CPU scores", got, want.sc, QSK_BAR, FLAT_ROWS)
+                    check_exceeds(t, "{tag} control: the unrectified sums", got, want.lin, QSK_BAR)
+                    let unseen = qsk_unseen_off(whole, pos)
+                    t |> equal(unseen, 0, "{tag}: the blocks past a row's seen ones keep their sentinel ({unseen} moved)")
+                    let past = sentinel_off(copy_span(whole, rows * QST_CAP, 2 * QST_CAP))
+                    t |> equal(past, 0, "{tag}: the score rows past the step's keep their sentinel ({past} moved)")
+                    let window_off = qsk_unseen_off(whole, wpos)
+                    t |> success(window_off > 0, "{tag} control: the window positions from {QSK_DECOY_POS0} see fewer blocks - {window_off} scores lie past their seen sets")
+                    var inscope bits <- cp |> plane_as(kp, type<uint>, (rows + 2) * QST_CAP)
+                    var inscope bits_kvlen <- cp |> plane_as(kp2, type<uint>, (rows + 2) * QST_CAP)
+                    check_exact(t, "{tag}: the push's kvlen at {QSK_DECOY_KVLEN} vs at the last row's {seen_last}, bit for bit", bits, bits_kvlen)
+                    for (j in range(rows)) {
+                        var inscope alone <- cp |> plane_as(alone_kp[j], type<uint>, QST_CAP)
+                        check_exact(t, "{tag}: row {j} scored alone (a one-row dispatch from query row {j}) vs in the step, bit for bit", alone, copy_span(bits, j * QST_CAP, QST_CAP))
+                    }
+                }
+            }
+        } else {
+            t |> skip("dasVulkan not present")
+        }
+    }
+}
+
 let private PLT_NROWS = 5   //! the conv ring: (kern - 1) x dil + 1 rows at kern 3, dil 2
 let private PLT_KERN = 3
 let private PLT_DIL = 2
@@ -5067,7 +7149,7 @@ def private ple_side_case(t : T?; pos : int) {
         let hc = HCT_HC
         let hcd = HCT_HCD
         var key <- row_fill(hcd, 31, 7, 0.05, 1.7)
-        for (i in range(dim, 2 * dim)) {   //! streams 1 and 3 read a negated key: their dots take the other sign
+        for (i in range(dim, 2 * dim)) {   // streams 1 and 3 read a negated key: their dots take the other sign
             key[i] = -key[i]
             key[2 * dim + i] = -key[2 * dim + i]
         }
@@ -5142,7 +7224,7 @@ def private ple_panel_case(t : T?; rows, pos0 : int; tok_pos : bool = false) {
         let hcd = HCT_HCD
         var key <- row_fill(rows * hcd, 31, 7, 0.05, 1.7)
         for (r in range(rows)) {
-            for (i in range(dim, 2 * dim)) {   //! streams 1 and 3 read a negated key, as the one-row case
+            for (i in range(dim, 2 * dim)) {   // streams 1 and 3 read a negated key, as the one-row case
                 key[r * hcd + i] = -key[r * hcd + i]
                 key[r * hcd + 2 * dim + i] = -key[r * hcd + 2 * dim + i]
             }
@@ -5240,10 +7322,194 @@ def test_vkd_ple_side(t0 : T?) {
                 t |> skip("no Vulkan device")
                 return
             }
-            ple_side_case(t, 7)   //! every tap reads a written slot
-            ple_side_case(t, 1)   //! the two earlier taps sit before the sequence and read zero
-            ple_panel_case(t, 3, 6)   //! the window form: three rows whose taps read the ring before the window and the panel inside it
-            ple_panel_case(t, 3, 6, true)   //! the verify's form: the position off the token record, three rows committed to the ring after the conv (1152 elements: the last workgroup partial, so the guard's false arm runs)
+            ple_side_case(t, 7)   // every tap reads a written slot
+            ple_side_case(t, 1)   // the two earlier taps sit before the sequence and read zero
+            ple_panel_case(t, 3, 6)   // the window form: three rows whose taps read the ring before the window and the panel inside it
+            ple_panel_case(t, 3, 6, true)   // the verify's form: the position off the token record, three rows committed to the ring after the conv (1152 elements: the last workgroup partial, so the guard's false arm runs)
+        } else {
+            t |> skip("dasVulkan not present")
+        }
+    }
+}
+
+//! the side input's rows through the one-token form: the gated and residual rows back to back, and the ring after the last row
+struct private PleRows {
+    gated : array<float>
+    res : array<float>
+    hist : array<float>
+}
+
+//! the side input's one-token form (`rows` 0) over each row of `key`, `res` and `val` alone, a command a row on the one ring
+//! `hist`, row r's token `toks[r]`
+def private ple_one_token_rows(key, res, val, hist, wn : array<float>; toks : array<auto(TT)>) : PleRows {   //! generic: `TokMeta` is the Vulkan build's alone
+    var gated, resd, ring : array<float>
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        let dim = HCT_DIM
+        let hc = HCT_HC
+        let hcd = HCT_HCD
+        with_cell_planes() $(var cp : CellPlanes) {
+            let hp = cp |> io_(hist)
+            let wp = cp |> in_(wn)
+            var gps, rps : array<int>
+            for (r, tk in range(length(toks)), toks) {
+                let kp = cp |> in_(copy_span(key, r * hcd, hcd))
+                let rp = cp |> io_(copy_span(res, r * hcd, hcd))
+                let vp = cp |> in_(copy_span(val, r * dim, dim))
+                let gp = cp |> out_(hcd)
+                let tp = cp |> in_plain([tk])
+                gps |> push(gp)
+                rps |> push(rp)
+                var sg = cp |> cls_set(fixed_array(kp, rp, vp, gp, hp, wp, tp, hp), @@set_ple_gate_cls)
+                var sc = cp |> cls_set(fixed_array(rp, gp, hp, wp, tp, hp), @@set_ple_conv_cls)
+                var pg = GkPleGateArgs(dim = uint(dim), hc = uint(hc), nrows = uint(PLT_NROWS), rows = 0u, pos0 = 0u, eps = HCT_EPS, inv_sq = 1.0 / sqrt(float(dim)))
+                var pc = GkPleConvArgs(dim = uint(dim), hc = uint(hc), kern = uint(PLT_KERN), dil = uint(PLT_DIL), rows = 0u, pos0 = 0u)
+                cp |> cell_record() $(raw : VkCommandBuffer; var h : VkHaz) {
+                    enc_ple_gate_cls(raw, h, sg, pg, int64(hc))
+                    enc_ple_conv_cls(raw, h, sc, pc, int64((hcd + 255) / 256))
+                }
+            }
+            for (gp, rp in gps, rps) {
+                gated |> push_from(cp |> plane_run(gp))
+                resd |> push_from(cp |> plane_run(rp))
+            }
+            delete ring
+            ring <- cp |> plane_run(hp)
+            delete gps
+            delete rps
+        }
+    }
+    return <- PleRows(gated <- gated, res <- resd, hist <- ring)
+}
+
+//! the elements of `got` bit-unequal to `kept` outside the ring slots `slots` (`hcd` wide): their count and the first one's index
+def private ple_ring_off(got, kept : array<float>; slots : array<int>; hcd : int) : int2 {
+    var bad = 0
+    var first = -1
+    for (i in range(length(got))) {
+        continue if (find_index(slots, i / hcd) >= 0)
+        if (float_bits_to_uint(got[i]) != float_bits_to_uint(kept[i])) {
+            first = bad == 0 ? i : first
+            bad++
+        }
+    }
+    return int2(bad, first)
+}
+
+[test(description = "The n-gram side input's several-streams form (`each`): three rows at positions 7, 1 and 12, tokens of the conv ring's regions 2, 0 and 3, through the gate's window form, the conv and the commit match the CPU form within 2e-3 - a row's own position's tap off the panel row, its other taps off its region's ring, the commit landing the row in its region's slot of its position - and the one-token form run a row at a time on its own region, bit for bit where the device rounds alike; the other regions' and slots' ring rows untouched; the taps off region 0's ring and the own tap off the ring miss")]
+def test_vkd_ple_each(t0 : T?) {
+    t0 |> run("ple_gate (window) + ple_conv (each) + ple_commit (each) over rows at positions 7, 1, 12 of ring regions 2, 0, 3 == the one-token form a row at a time and the CPU form") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            if (!vk_moe_init() || !ensure_ple_gate_cls() || !ensure_ple_conv_cls() || !ensure_ple_commit_cls()) {
+                t |> skip("no Vulkan device")
+                return
+            }
+            let dim = HCT_DIM
+            let hc = HCT_HC
+            let hcd = HCT_HCD
+            let regions = 4
+            let pos <- [7, 1, 12]
+            let dns <- [2, 0, 3]
+            let rows = length(pos)
+            var key <- row_fill(rows * hcd, 31, 7, 0.05, 1.7)
+            for (r in range(rows)) {
+                for (i in range(dim, 2 * dim)) {   // streams 1 and 3 read a negated key, as the one-row case
+                    key[r * hcd + i] = -key[r * hcd + i]
+                    key[r * hcd + 2 * dim + i] = -key[r * hcd + 2 * dim + i]
+                }
+            }
+            let res <- row_fill(rows * hcd, 13, 5, 0.06, 1.9)
+            let val <- row_fill(rows * dim, 17, 3, 0.05, 1.4)
+            let hist <- [for (i in range(regions * PLT_NROWS * hcd)); hash_weight(i, 19, 1.2)]
+            let wn <- row_fill(3 * hcd + hcd * PLT_KERN, 23, 9, 0.03, 1.1)
+            let toks <- [for (p, s in pos, dns); TokMeta(pos = uint(p), cnt = uint(p + 1), dnslot = uint(s))]
+            var inscope gated_ref, panel_ref : array<float>
+            gated_ref |> resize(rows * hcd)
+            panel_ref |> resize(rows * hcd)
+            for (r in range(rows)) {
+                var inscope svs <- ple_gate_row_ref(key, res, val, wn, r * hcd, r * dim, gated_ref, panel_ref, r * hcd)
+                delete svs
+            }
+            // the controls: every tap off region 0's ring, and the own position's tap off the ring's slot instead of the panel
+            var inscope res_ref := res
+            var inscope res_region0 := res
+            var inscope res_stale := res
+            var ring_taps = 0
+            for (r, p, s in range(rows), pos, dns) {
+                for (e in range(hcd)) {
+                    var co = 0.0
+                    var co_region0 = 0.0
+                    var co_stale = 0.0
+                    for (k in range(PLT_KERN)) {
+                        let src = p - (PLT_KERN - 1 - k) * PLT_DIL
+                        continue if (src < 0)
+                        let w = wn[3 * hcd + e * PLT_KERN + k]
+                        let ring = hist[(s * PLT_NROWS + src % PLT_NROWS) * hcd + e]
+                        let own = src == p
+                        ring_taps += (!own && e == 0) ? 1 : 0
+                        co += w * (own ? panel_ref[r * hcd + e] : ring)
+                        co_region0 += w * (own ? panel_ref[r * hcd + e] : hist[(src % PLT_NROWS) * hcd + e])
+                        co_stale += w * ring
+                    }
+                    let base = res[r * hcd + e] + gated_ref[r * hcd + e]
+                    res_ref[r * hcd + e] = base + silu_f32(co)
+                    res_region0[r * hcd + e] = base + silu_f32(co_region0)
+                    res_stale[r * hcd + e] = base + silu_f32(co_stale)
+                }
+            }
+            t |> equal(ring_taps, 4, "the rows at 7 and 12 read two ring taps each, the row at 1 none")
+            var inscope hist_ref := hist
+            var inscope written : array<int>
+            written |> reserve(rows)
+            for (r, p, s in range(rows), pos, dns) {
+                let slot = s * PLT_NROWS + p % PLT_NROWS
+                written |> push(slot)
+                for (e in range(hcd)) {
+                    hist_ref[slot * hcd + e] = panel_ref[r * hcd + e]
+                }
+            }
+            var inscope each_gated, each_res, each_hist : array<float>
+            with_cell_planes() $(var cp : CellPlanes) {
+                let kp = cp |> in_(key)
+                let rp = cp |> io_(res)
+                let vp = cp |> in_(val)
+                let gp = cp |> out_(rows * hcd)
+                let hp = cp |> io_(hist)
+                let wp = cp |> in_(wn)
+                let tp = cp |> in_plain(toks)
+                let pp = cp |> out_(rows * hcd)
+                var sg = cp |> cls_set(fixed_array(kp, rp, vp, gp, hp, wp, tp, pp), @@set_ple_gate_cls)
+                var sc = cp |> cls_set(fixed_array(rp, gp, hp, wp, tp, pp), @@set_ple_conv_cls)
+                var sm = cp |> cls_set(fixed_array(pp, hp, tp), @@set_ple_commit_cls)
+                var pg = GkPleGateArgs(dim = uint(dim), hc = uint(hc), nrows = uint(PLT_NROWS), rows = uint(rows), pos0 = PLE_POS_TOK,
+                    eps = HCT_EPS, inv_sq = 1.0 / sqrt(float(dim)))
+                var pc = GkPleConvArgs(dim = uint(dim), hc = uint(hc), kern = uint(PLT_KERN), dil = uint(PLT_DIL), rows = uint(rows),
+                    pos0 = PLE_POS_TOK, each = 1u)
+                var pm = PleCommitArgs(dim = uint(dim), hc = uint(hc), nrows = uint(PLT_NROWS), rows = uint(rows), each = 1u)
+                cp |> cell_record() $(raw : VkCommandBuffer; var h : VkHaz) {
+                    enc_ple_gate_cls(raw, h, sg, pg, int64(rows * hc))
+                    enc_ple_conv_cls(raw, h, sc, pc, int64((rows * hcd + 255) / 256))
+                    enc_ple_commit_cls(raw, h, sm, pm, int64((rows * hcd + 255) / 256))
+                }
+                delete each_gated
+                delete each_res
+                delete each_hist
+                each_gated <- cp |> plane_run(gp)
+                each_res <- cp |> plane_run(rp)
+                each_hist <- cp |> plane_run(hp)
+            }
+            check_rows(t, "ple each: the gated rows vs the CPU form", each_gated, gated_ref, BAR_APPROX, dim)
+            check_rows(t, "ple each: the residual rows vs the CPU form (the own tap off the panel, the others off the row's region)", each_res, res_ref, BAR_APPROX, dim)
+            check_exceeds(t, "ple each control: every tap off region 0's ring", each_res, res_region0, BAR_APPROX)
+            check_exceeds(t, "ple each control: the own position's tap off the ring's slot", each_res, res_stale, BAR_APPROX)
+            check_rows(t, "ple each: the ring after the commit vs the rows in their regions' slots of their positions", each_hist, hist_ref, BAR_APPROX, hcd)
+            let off = ple_ring_off(each_hist, hist, written, hcd)
+            t |> success(off.x == 0, "ple each: {off.x} ring elements outside the rows' slots moved, the first at {off.y}")
+            var inscope one <- ple_one_token_rows(key, res, val, hist, wn, toks)
+            let twin = vk_rounds_alike() ? "bit for bit" : "within 2e-3 (the device rounds a shader at a time)"
+            check_rows(t, "ple each vs the one-token form a row at a time: the gated rows {twin}", each_gated, one.gated, twin_bar(), dim)
+            check_rows(t, "ple each vs the one-token form a row at a time: the residual rows {twin}", each_res, one.res, twin_bar(), dim)
+            check_rows(t, "ple each vs the one-token form a row at a time: the ring {twin}", each_hist, one.hist, twin_bar(), hcd)
+            delete key
         } else {
             t |> skip("dasVulkan not present")
         }
@@ -6327,6 +8593,258 @@ def test_vkd_dn_scan_narrow(t0 : T?) {
             if (!dn_cells_gate(t)) return
             verify(ensure_dn_scan_cls(), "the dn_scan class rail must engage on a live device")
             dn_scan_cell(t, "narrow", 32, 2, 4, 64)
+        } else {
+            t |> skip("dasVulkan not present")
+        }
+    }
+}
+
+let private DS32_DS = 128   //! the 32-row scan's one state width
+let private DS32_NKH = 2
+let private DS32_NVH = 4    //! value head h reads key head h % 2
+let private DS32_KD = DS32_NKH * DS32_DS
+let private DS32_DI = DS32_NVH * DS32_DS
+let private DS32_CD = 2 * DS32_KD + DS32_DI
+let private DS32_SS = DS32_NVH * DS32_DS * DS32_DS   //! a region's state floats
+let private DS32_SM_ROWS = 32   //! the beta and gate rows a smalls plane holds: past every run's row base plus its rows
+let private DS32_BETA = 16
+let private DS32_G = DS32_BETA + DS32_SM_ROWS * DS32_NVH
+let private DS32_AOFF = DS32_G + DS32_SM_ROWS * DS32_NVH
+let private DS32_DT = DS32_AOFF + DS32_NVH
+let private DS32_CAP_OFF = 64   //! the layer's state floats into a checkpoint row: the words ahead of it keep their sentinel
+//! the heads' decay rates: a decay above 0.99 a token, about 0.7, about 1e-3 (the running factor near 1e-12 at a fold's end), about 0.5
+let private DS32_A = fixed_array(-0.002, -0.5, -10.0, -0.9)
+//! the tokens (x) of the heads (y) whose decay sits under `DN_EG_MIN`: one inside a fold of the small-decay head, one a fold's second token
+let private DS32_FLOORED = fixed_array(int2(5, 2), int2(9, 3))
+//! the 32-row scan against the plain scan and the CPU delta rule, each head within 1e-4 of its own largest magnitude: each sums a
+//! step's 128-term dots in its own order (7.6e-6 of the terms at worst), the deferred decay adds four roundings an element a step,
+//! the delta rule at |k| near 1 carries an error into later steps; a floored decay moves a step's state by under 3e-8 of it
+let private DS32_BAR = Bar(kind = BarKind.rel_of_max, rel = 1e-4, poison_of_max = true)
+
+//! token `tt`'s raw gate of value head `h`: under 0.3 in size, or 25 at a floored token, which puts the decay far under `DN_EG_MIN`
+def private ds32_graw(tt, h : int) : float {
+    for (f in DS32_FLOORED) {
+        return 25.0 if (f.x == tt && f.y == h)
+    }
+    return float((tt * 5 + h * 13) % 9) * 0.075 - 0.3
+}
+
+//! a scan's smalls with its token rows from row `lead`: beta and the raw gate a row and head, the rows ahead of `lead` far off them
+//! (a read of one lands in the result), then the decay rate and dt a head - the rates zeroed without `decay`, the decay left out
+def private ds32_smalls(lead, npos : int; decay : bool) : array<float> {
+    var sm <- row_fill(DS32_DT + DS32_NVH, 23, 5, 0.4, 9.0, 41)
+    for (tt in range(npos)) {
+        for (h in range(DS32_NVH)) {
+            let r = (lead + tt) * DS32_NVH + h
+            sm[DS32_BETA + r] = float((tt * 7 + h * 3) % 11) * 0.2 - 1.0
+            sm[DS32_G + r] = ds32_graw(tt, h)
+        }
+    }
+    for (h in range(DS32_NVH)) {
+        sm[DS32_AOFF + h] = decay ? DS32_A[h] : 0.0
+        sm[DS32_DT + h] = 0.05 * float(h)
+    }
+    return <- sm
+}
+
+//! the conv rows of `npos` tokens: unit-scale q / k rows, the conv stage's L2-normed shape
+def private ds32_conv(npos : int) : array<float> => <- [for (i in range(npos * DS32_CD)); (float((i * 19) % 79) * 0.025 - 0.9) * 0.15]
+
+//! a two-region state plane, each region its own pattern
+def private ds32_states() : array<float> {
+    var st <- row_fill(DS32_SS, 13, 0, 0.02, 0.5, 53)
+    st |> push_from(row_fill(DS32_SS, 11, 3, 0.02, 0.45, 61))
+    return <- st
+}
+
+//! the sequential CPU delta rule (`dn_delta_ref`) over the first `rows` of `npos` tokens from region `region`'s state: the o rows,
+//! then the state after them
+def private ds32_ref(npos, rows, region : int; decay : bool) : array<float> {
+    var inscope conv <- ds32_conv(npos)
+    var inscope st <- copy_span(ds32_states(), region * DS32_SS, DS32_SS)
+    var inscope sm <- ds32_smalls(0, npos, decay)
+    return <- dn_delta_ref(conv, st, sm, rows, DS32_NKH, DS32_NVH, DS32_DS, DS32_BETA, DS32_G, DS32_AOFF, DS32_DT)
+}
+
+//! a stamp's result in `dn_delta_ref`'s layout: its o rows from row `lead`, then the state of region `region`
+def private ds32_result(o, st : array<float>; lead, npos, region : int) : array<float> {
+    var res <- copy_span(o, lead * DS32_DI, npos * DS32_DI)
+    res |> push_from(copy_span(st, region * DS32_SS, DS32_SS))
+    return <- res
+}
+
+//! value head `h`'s part of a result in `dn_delta_ref`'s layout: its o rows over `npos` rows, then its state
+def private ds32_head(res : array<float>; npos, h : int) : array<float> {
+    var out <- [for (i in range(npos * DS32_DS)); res[(i / DS32_DS) * DS32_DI + h * DS32_DS + i % DS32_DS]]
+    out |> push_from(copy_span(res, npos * DS32_DI + h * DS32_DS * DS32_DS, DS32_DS * DS32_DS))
+    return <- out
+}
+
+//! `got` against `want` in `dn_delta_ref`'s layout, a head at a time at its own magnitude (`DS32_BAR`)
+def private ds32_check(t : T?; tag : string; got, want : array<float>; npos : int) {
+    for (h in range(DS32_NVH)) {
+        var inscope g <- ds32_head(got, npos, h)
+        var inscope w <- ds32_head(want, npos, h)
+        check_rows(t, "{tag}, head {h} (the o rows, then the state)", g, w, DS32_BAR, DS32_DS)
+    }
+}
+
+//! the fixture's decays as the kernels stage them (`dn_decay`): head 0's above 0.99 a token, head 2's between 1e-4 and 3e-3 off its
+//! floored token, and each floored token's under `DN_EG_MIN`
+def private ds32_decays_hold(t : T?; npos : int) {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        var inscope sm <- ds32_smalls(0, npos, true)
+        var near = 1.0
+        var small_lo = 1.0
+        var small_hi = 0.0
+        for (tt in range(npos)) {
+            for (h in range(DS32_NVH)) {
+                let eg = dn_decay(sm[DS32_AOFF + h], sm[DS32_G + tt * DS32_NVH + h] + sm[DS32_DT + h])
+                let floored = ds32_graw(tt, h) == 25.0
+                if (floored) {
+                    t |> success(eg < DN_EG_MIN, "dn_scan32 fixture: token {tt} of head {h} decays by {eg}, under DN_EG_MIN {DN_EG_MIN}")
+                } elif (h == 0) {
+                    near = min(near, eg)
+                } elif (h == 2) {
+                    small_lo = min(small_lo, eg)
+                    small_hi = max(small_hi, eg)
+                }
+            }
+        }
+        t |> success(near > 0.99, "dn_scan32 fixture: head 0's decays all above 0.99 (the least {near})")
+        t |> success(small_lo > 1e-4 && small_hi < 3e-3, "dn_scan32 fixture: head 2's decays in [{small_lo}, {small_hi}], about 1e-3")
+    }
+}
+
+//! what one command of the 32-row scan and the plain scan over the same read planes leaves: each stamp's o plane, state plane and
+//! checkpoint plane, whole
+struct private Ds32Run {
+    o32 : array<float>
+    st32 : array<float>
+    cap32 : array<float>
+    o_plain : array<float>
+    st_plain : array<float>
+    cap_plain : array<float>
+}
+
+//! `dn_scan32_cls` and `dn_scan_cls` over one set of read planes in one command: `npos` rows from row `lead` on region `region` of
+//! `ds32_states`, the capture records `caps` read from word 2 (words 0 and 1 a decoy record no dispatch reads), `no_state` passed on
+def private ds32_run(lead, npos, region : int; caps : array<uint>; no_state : bool) : Ds32Run {
+    var r : Ds32Run
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        var inscope conv <- dn_rows_at(ds32_conv(npos), lead, DS32_CD)
+        var inscope sm <- ds32_smalls(lead, npos, true)
+        var inscope st <- ds32_states()
+        let ncap = length(caps) / 2 - 1
+        with_cell_planes() $(var cp : CellPlanes) {
+            let pconv = cp |> in_(conv)
+            let psm = cp |> in_(sm)
+            let pcaps = cp |> in_plain(caps)
+            let pst = cp |> io_(st)
+            let po = cp |> out_((lead + npos) * DS32_DI)
+            let pcap = cp |> out_(DS32_CAP_OFF + ncap * DS32_SS)
+            let pst2 = cp |> io_(st)
+            let po2 = cp |> out_((lead + npos) * DS32_DI)
+            let pcap2 = cp |> out_(DS32_CAP_OFF + ncap * DS32_SS)
+            var s32 = cp |> cls_set(fixed_array(pconv, pst, psm, po, pcaps, pcap), @@set_dn_scan32_cls)
+            var splain = cp |> cls_set(fixed_array(pconv, pst2, psm, po2, pcaps, pcap2), @@set_dn_scan_cls)
+            var pcs = DnScanArgs(npos = uint(npos), cd = uint(DS32_CD), kd = uint(DS32_KD), nvh = uint(DS32_NVH), nkh = uint(DS32_NKH),
+                ds = uint(DS32_DS), beta_off = uint(DS32_BETA), g_off = uint(DS32_G), a_off = uint(DS32_AOFF), dt_off = uint(DS32_DT),
+                o_off = 0u, di = uint(DS32_DI), region_state_base = uint(region * DS32_SS), row0 = uint(lead), cap_n = uint(ncap),
+                cap_rec = 2u, cap_state_off = uint(DS32_CAP_OFF), no_state = no_state ? 1u : 0u)
+            cp |> cell_record() $(raw : VkCommandBuffer; var h : VkHaz) {
+                enc_dn_scan32_cls(raw, h, s32, pcs, dn_scan32_wgs(int64(DS32_NVH), int64(DS32_DS)))
+                enc_dn_scan_cls(raw, h, splain, pcs, dn_scan_wgs(int64(DS32_NVH), int64(DS32_DS)))
+            }
+            r.o32 <- cp |> plane_run(po)
+            r.st32 <- cp |> plane_run(pst)
+            r.cap32 <- cp |> plane_run(pcap)
+            r.o_plain <- cp |> plane_run(po2)
+            r.st_plain <- cp |> plane_run(pst2)
+            r.cap_plain <- cp |> plane_run(pcap2)
+        }
+    }
+    return <- r
+}
+
+//! the capture records of `rows`, the state after each landing at its own region of the checkpoint plane, behind the decoy record
+//! [3, 0]: a read of it lands row 3's state over the first capture's
+def private ds32_caps(rows : array<int>) : array<uint> {
+    var caps <- [3u, 0u]
+    for (c, k in rows, count()) {
+        caps |> push(uint(c))
+        caps |> push(uint(k * DS32_SS))
+    }
+    return <- caps
+}
+
+//! one run's checks: the 32-row scan against the CPU delta rule and against the plain scan - the o rows and the state of region
+//! `region`, each capture of `cap_rows` - the o rows ahead of the base and the words ahead of the captures at their sentinel, the
+//! other region as it was; the CPU delta rule with the decay left out the control that misses
+def private ds32_run_checks(t : T?; tag : string; scan : Ds32Run; lead, npos, region : int; cap_rows : array<int>) {
+    var inscope want <- ds32_ref(npos, npos, region, true)
+    var inscope got32 <- ds32_result(scan.o32, scan.st32, lead, npos, region)
+    var inscope got_plain <- ds32_result(scan.o_plain, scan.st_plain, lead, npos, region)
+    ds32_check(t, "dn_scan32 {tag} against the CPU delta rule", got32, want, npos)
+    ds32_check(t, "dn_scan32 {tag} against dn_scan_cls on the same planes", got32, got_plain, npos)
+    for (c, k in cap_rows, count()) {
+        var inscope cwant <- copy_span(ds32_ref(npos, c, region, true), c * DS32_DI, DS32_SS)
+        var inscope c32 <- copy_span(scan.cap32, DS32_CAP_OFF + k * DS32_SS, DS32_SS)
+        var inscope cplain <- copy_span(scan.cap_plain, DS32_CAP_OFF + k * DS32_SS, DS32_SS)
+        ds32_check(t, "dn_scan32 {tag}: the capture after {c} rows against the CPU state after them", c32, cwant, 0)
+        ds32_check(t, "dn_scan32 {tag}: the capture after {c} rows against dn_scan_cls's", c32, cplain, 0)
+    }
+    t |> equal(sentinel_off(copy_span(scan.o32, 0, lead * DS32_DI)), 0, "dn_scan32 {tag}: the o rows ahead of row {lead} keep their sentinel")
+    t |> equal(sentinel_off(copy_span(scan.cap32, 0, DS32_CAP_OFF)), 0, "dn_scan32 {tag}: the checkpoint words ahead of the layer's offset keep their sentinel")
+    var inscope st_in <- ds32_states()
+    let other = 1 - region
+    check_exact(t, "dn_scan32 {tag}: the state of region {other} as it was", copy_span(scan.st32, other * DS32_SS, DS32_SS), copy_span(st_in, other * DS32_SS, DS32_SS))
+    var inscope bare <- ds32_ref(npos, npos, region, false)
+    check_exceeds(t, "dn_scan32 {tag} control: the CPU delta rule with the decay left out", got32, bare, DS32_BAR)
+}
+
+[test(description = "dn_scan32_cls (a lane holds 32 state rows of two columns, the decay deferred into a factor folded back every DN_FOLD tokens and staged no smaller than DN_EG_MIN) matches the CPU delta rule and dn_scan_cls on the same planes within 1e-4 of each head's peak - the o rows, the state and every capture - over 21 rows from row 3 on region 1 of the state plane (four value heads over two key heads, decays near 1, about 0.7, about 1e-3 and 0.5, two tokens under the floor) with captures at row 1, a fold's end, inside a fold and the last row, and over one row on region 0; under no_state the state as it was and the o rows and captures bit for bit the stateful run's; the rule with the decay left out misses")]
+def test_vkd_dn_scan32(t0 : T?) {
+    t0 |> run("dn_scan32 == the CPU delta rule and dn_scan_cls: 21 rows from row 3 on region 1, four captures, then under no_state") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            if (!dn_cells_gate(t)) return
+            if (!khr_kq_tile_on()) {
+                t |> skip("dn_scan32 serves at subgroup 32 on a KHR-tile device (`pf_dn_layer_sets`), and this device is neither")
+                return
+            }
+            if (!stamps_built(t, ensure_dn_scan32_cls() && ensure_dn_scan_cls(), "dn_scan32_cls and dn_scan_cls")) return
+            let lead = 3
+            let npos = 21   // five whole folds and a last fold of one token
+            ds32_decays_hold(t, npos)
+            var inscope cap_rows <- [1, int(DN_FOLD), int(DN_FOLD) + 2, npos]   // the first token, a fold's end ahead of its fold-back, inside a fold, the last row
+            var inscope caps <- ds32_caps(cap_rows)
+            var inscope scan <- ds32_run(lead, npos, 1, caps, false)
+            ds32_run_checks(t, "over {npos} rows from row {lead} on region 1", scan, lead, npos, 1, cap_rows)
+            var inscope st_in <- ds32_states()
+            t |> success(mismatch_exact(scan.st32, st_in) > 0, "dn_scan32: the stateful run moved the state off its input")
+            var inscope kept <- ds32_run(lead, npos, 1, caps, true)
+            check_exact(t, "dn_scan32 under no_state: the state plane as it was", kept.st32, st_in)
+            check_exact(t, "dn_scan32 under no_state: the o rows bit for bit the stateful run's", copy_span(kept.o32, lead * DS32_DI, npos * DS32_DI),
+                copy_span(scan.o32, lead * DS32_DI, npos * DS32_DI))
+            let caps_n = length(cap_rows) * DS32_SS
+            check_exact(t, "dn_scan32 under no_state: the captures bit for bit the stateful run's", copy_span(kept.cap32, DS32_CAP_OFF, caps_n),
+                copy_span(scan.cap32, DS32_CAP_OFF, caps_n))
+        } else {
+            t |> skip("dasVulkan not present")
+        }
+    }
+    t0 |> run("dn_scan32 over one row on region 0 == the CPU delta rule and dn_scan_cls, its capture after the row") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            if (!dn_cells_gate(t)) return
+            if (!khr_kq_tile_on()) {
+                t |> skip("dn_scan32 serves at subgroup 32 on a KHR-tile device (`pf_dn_layer_sets`), and this device is neither")
+                return
+            }
+            if (!stamps_built(t, ensure_dn_scan32_cls() && ensure_dn_scan_cls(), "dn_scan32_cls and dn_scan_cls")) return
+            var inscope cap_rows <- [1]
+            var inscope caps <- ds32_caps(cap_rows)
+            var inscope scan <- ds32_run(0, 1, 0, caps, false)
+            ds32_run_checks(t, "over one row on region 0", scan, 0, 1, 0, cap_rows)
         } else {
             t |> skip("dasVulkan not present")
         }
@@ -7584,6 +10102,58 @@ def test_vkd_ple_act_f32(t0 : T?) {
             delete side
             delete want
             delete flat
+        } else {
+            t |> skip("dasVulkan not present")
+        }
+    }
+}
+
+[test(description = "tower_clamp_cvt_s_cls lands row r of five 196-wide rows at hoff + r x 260, bit for bit tower_clamp_cvt_cls's packed row and the CPU's saturated half, at a half base of 0 and of 6, the padding between rows and the halves past the last row at their sentinel")]
+def test_vkd_clamp_cvt_strided(t0 : T?) {
+    t0 |> run("tower_clamp_cvt_s: the f32 rows as halves at a row stride past their width == tower_clamp_cvt_cls's packed rows") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            if (!vk_moe_init() || !ensure_tower_clamp_cvt_cls() || !ensure_tower_clamp_cvt_s_cls()) {
+                t |> skip("no Vulkan device")
+                return
+            }
+            let rows = 5
+            let rown = 196   // off the 64 grid, on the conversion's four-element lattice
+            let hxs = rown + int(KHR_ROW_PAD)
+            let n = rows * rown
+            var x <- [for (i in range(n)); 0.37 * float(i % 61) - 11.0]
+            x[7] = 1.0e6   // past the half range: saturates at 65504
+            x[rown + 3] = -1.0e6
+            var inscope want_packed <- cvt_f32_to_f16_sat_array(x)
+            for (hoff in fixed_array(0, 6)) {
+                let plane = hoff + rows * hxs + 4   // four halves past the last row, which no lane writes
+                with_cell_planes() $(var cp : CellPlanes) {
+                    let xp = cp |> in_(x)
+                    let pp = cp |> out_words(int64(n) * 2l, 0xFFFFFFFFu)
+                    let sp = cp |> out_words(int64(plane) * 2l, 0xFFFFFFFFu)
+                    var sc = cp |> cls_set(fixed_array(xp, pp), @@set_tower_clamp_cvt_cls)
+                    var ss = cp |> cls_set(fixed_array(xp, sp), @@set_tower_clamp_cvt_s_cls)
+                    var pc = gk_f16_rows_args(uint(n))
+                    var pcs = gk_f16_rows_args(uint(n), 1.0, uint(hoff))
+                    pcs.rown = uint(rown)
+                    pcs.hxs = uint(hxs)
+                    let wgs = int64((n / 4 + 255) / 256)
+                    cp |> cell_record() $(raw : VkCommandBuffer; var h : VkHaz) {
+                        enc_tower_clamp_cvt_cls(raw, h, sc, pc, wgs)
+                        enc_tower_clamp_cvt_s_cls(raw, h, ss, pcs, wgs)
+                    }
+                    var inscope packed <- cp |> plane_as(pp, type<uint16>, n)
+                    check_exact(t, "tower_clamp_cvt (packed) vs the CPU's saturated halves", packed, want_packed)
+                    var inscope want <- [for (_i in range(plane)); uint16(0xFFFF)]
+                    for (r in range(rows)) {
+                        for (i in range(rown)) {
+                            want[hoff + r * hxs + i] = packed[r * rown + i]
+                        }
+                    }
+                    var inscope got <- cp |> plane_as(sp, type<uint16>, plane)
+                    check_exact(t, "tower_clamp_cvt_s hoff {hoff}: row r at hoff + r x {hxs} vs the packed row, the rest of the plane at its sentinel", got, want)
+                }
+            }
+            delete x
         } else {
             t |> skip("dasVulkan not present")
         }
