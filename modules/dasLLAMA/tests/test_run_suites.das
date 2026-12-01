@@ -1394,23 +1394,26 @@ def test_list_missing(t : T?) {
     rmdir_rec(dir, why)
 }
 
-[test(description = "`missing_models` reports a stocked model a file names and no file the test writes: a name every line hands to a scratch call - `test_temp_dir()`, a function of the scratch fixture, or a function of the file that calls one - is synthesized, one plain line makes it a model, and a model-free suite's file names no model at all")]
+[test(description = "`missing_models` reports a stocked model a file names and no file the test writes: a name every line hands to a scratch call - `test_temp_dir()`, a function of the scratch fixture, a function of the file that calls one, or a `path_join` onto a local bound to one - is synthesized, one plain line makes it a model, and a model-free suite's file names no model at all")]
 def test_missing_models_leave_scratch_files(t : T?) {
     let fixture = "def scratch_path(name : string) : string => name\ndef arch_gguf(name, arch : string) : string => name\n"
     let text = ("def private synth_file(name : string) : string \{\n    return scratch_path(name)\n\}\n"
         + "def plain(name : string) : string => name\n"
         + "let a = arch_gguf(\"made.gguf\", \"x\")\nlet b = synth_file(\"wrapped.gguf\")\n"
         + "let c = path_join(test_temp_dir(), \"temp.gguf\")\nlet d = plain(\"stocked.gguf\")\n"
-        + "let e = scratch_path(\"both.gguf\")\nlet f = path_join(models_dir(), \"both.gguf\")\n")
+        + "let e = scratch_path(\"both.gguf\")\nlet f = path_join(models_dir(), \"both.gguf\")\n"
+        + "let dir = scratch_path(\"ud\")\nlet g = mapped(path_join(dir, \"mapped.gguf\"))\nlet h = mapped(path_join(home, \"homed.gguf\"))\n")
     var inscope calls <- scratch_calls(text, fixture)
     t |> success(has_value(calls, "arch_gguf(") && has_value(calls, "synth_file(") && !has_value(calls, "plain("),
         "the fixture's functions and the file's own wrapper are scratch calls, a plain function is none: {calls}")
-    for (made in fixed_array("made.gguf", "wrapped.gguf", "temp.gguf")) {
+    t |> success(has_value(calls, "path_join(dir, ") && !has_value(calls, "path_join(home, "), "a join onto a local bound to a scratch call is one: {calls}")
+    for (made in fixed_array("made.gguf", "wrapped.gguf", "temp.gguf", "mapped.gguf")) {
         t |> success(names_only_written(text, made, calls), "{made} is a file the test writes")
     }
     t |> success(!names_only_written(text, "stocked.gguf", calls), "a name no scratch call takes is a model (the control)")
     t |> success(!names_only_written(text, "both.gguf", calls), "a name one line reads from the models directory is a model")
     t |> success(!names_only_written(text, "unnamed.gguf", calls), "a name the text does not hold is not synthesized")
+    t |> success(!names_only_written(text, "homed.gguf", calls), "a join onto a local no scratch call binds is a model")
     let dir = path_join(test_temp_dir(), "dasllama_missing_scratch")
     mkdir_rec(dir)
     let missing <- missing_models(["{TESTS_DIR}/test_tts_g2p_ru.das"], dir)

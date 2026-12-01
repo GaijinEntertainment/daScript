@@ -104,9 +104,10 @@ def test_gemma_drafter_refusals(t : T?) {
         let dir = scratch_path("ud")
         mkdir_rec(dir)
         let head = arch_gguf(path_join("ud", "mtp-gemma-4-26B-A4B-it-Q8_0.gguf"), "gemma4-assistant")
-        for (trunk in ["gemma-4-26B-A4B-it-UD-Q4_K_M.gguf", "gemma-4-26B-A4B-it-UD-IQ3_XXS.gguf", "gemma-4-26B-A4B-it-Q4_K_M.gguf", "gemma-4-26B-A4B-it-IQ4_XS.gguf"]) {
-            t |> equal(gemma_drafter_sidecar(path_join(dir, trunk)), head, "{trunk} finds mtp-gemma-4-26B-A4B-it-Q8_0.gguf")
-            t |> equal(mtp_drafter_sidecar(path_join(dir, trunk)), head, "{trunk} finds it through the facade")
+        for (trunk in [path_join(dir, "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf"), path_join(dir, "gemma-4-26B-A4B-it-UD-IQ3_XXS.gguf"),
+                path_join(dir, "gemma-4-26B-A4B-it-Q4_K_M.gguf"), path_join(dir, "gemma-4-26B-A4B-it-IQ4_XS.gguf")]) {
+            t |> equal(gemma_drafter_sidecar(trunk), head, "{base_name(trunk)} finds mtp-gemma-4-26B-A4B-it-Q8_0.gguf")
+            t |> equal(mtp_drafter_sidecar(trunk), head, "{base_name(trunk)} finds it through the facade")
         }
         let own = arch_gguf(path_join("ud", "mtp-gemma-4-26B-A4B-it-UD-Q8_0.gguf"), "gemma4-assistant")
         t |> equal(gemma_drafter_sidecar(path_join(dir, "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf")), own, "a head named with the trunk's -UD tag wins over the untagged one")
