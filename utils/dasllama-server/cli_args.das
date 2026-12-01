@@ -469,14 +469,15 @@ def private parse_into(var target : auto(TT); args : array<string>; var err : st
     return true
 }
 
-//! The tokens of `args` that are neither flags nor a value-flag's value, in order: the prompt,
-//! the file, the text a subcommand accepts bare. clargs' own walk, over the structs' flags merged.
-def bare_tokens(args : array<string>; infos : array<CommandInfo>) : array<string> {
+//! Every flag `cmd` takes - the shared ones, the sampler, speaker and microphone flags where it has them, its own - as one
+//! info: what clargs' walks read a command's arguments against
+def private command_flags(cmd : CliCommand) : CommandInfo {
     var merged = CommandInfo()
+    var inscope infos <- command_infos(cmd)
     for (info in infos) {
         merged.args |> push_clone_from(info.args)   // the info holds arrays: a clone per entry
     }
-    return <- collect_positional_args(args, merged)
+    return <- merged
 }
 
 def private command_infos(cmd : CliCommand) : array<CommandInfo> {
@@ -607,9 +608,19 @@ def parse_cli(argv : array<string>) : CliPlan {
         plan.error = err
         return <- plan
     }
-    let infos <- command_infos(plan.cmd)
-    plan.bare <- bare_tokens(plan.rest, infos)
+    plan.error = take_bare(plan, first)
     return <- plan
+}
+
+//! The tokens of `plan.rest` that are neither flags nor a value-flag's value, in order, into `plan.bare`: the prompt, the
+//! file, the text a command accepts bare. "" when every flag-shaped argument is the command's, else the refusal naming
+//! the first that is not
+def private take_bare(var plan : CliPlan; word : string) : string {
+    var inscope flags <- command_flags(plan.cmd)
+    let refusal = unclaimed_flag_refusal(plan.rest, flags, "`dasllama-cli {word} --help`")
+    return refusal if (!empty(refusal))
+    plan.bare <- collect_positional_args(plan.rest, flags)
+    return ""
 }
 
 //! The subcommand's own struct off `plan.rest`; false with the parser's reason.

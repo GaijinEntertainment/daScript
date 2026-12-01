@@ -114,6 +114,7 @@ def private load_llm(rig : Rig; spec : string; var why : string&) : Model {
     if (rig.ctx > 0l) {
         m.config.seq_len = min(m.config.seq_len, rig.ctx)
     }
+    m.config.seq_len = region_clamped_ctx(m.config.seq_len, gpu_device_sessions(), gpu_device_session_ctx())   // the server's clamp: a conversation stops at the K/V region's end
     if (rig.vulkan_armed) {
         let decline = gpu_resident_decline()
         note(empty(decline) ? "served whole from the GPU, the cache with it" : "served from the CPU with GPU rails: {decline}")
@@ -1249,21 +1250,20 @@ def main : int {
     return rc
 }
 
-//! the command on the home `--gpu` picks: with none picked - `--gpu off`, or a box with no GPU - every model the command
-//! opens, the speech, vision and translate carriers with the LLM, is the CPU home's (`with_cpu_home`); `translate --exact`
-//! takes the CPU home over a home the pick chose by itself, and says so
+//! the command on the home `--gpu` picks: under `--gpu off`, or a box with no GPU, every model the command opens, the
+//! speech, vision and translate carriers with the LLM, is the CPU home's (`with_cpu_home`); a legacy `--metal` with no
+//! `--gpu` leaves the environment to decide; `translate --exact` takes the CPU home over a home the pick chose by itself,
+//! and says so
 def private dispatch_on_home(plan : CliPlan; cfg : CliConfig) : int {
     let knobs = gpu_knobs_of(plan.common, cfg)
     let gpu = effective_gpu(knobs, TOOL)
-    let metal = resolved_metal_mode(pick_metal_mode(knobs.metal, TOOL), gpu)
-    let on_gpu = gpu_is_discrete(gpu) || metal != MetalMode.off
-    let exact_on_cpu = on_gpu && exact_takes_cpu_home(plan.cmd == CliCommand.translate && plan.translate.exact, knobs)
+    let cpu_home = takes_cpu_home(gpu)
+    let exact_on_cpu = !cpu_home && exact_takes_cpu_home(plan.cmd == CliCommand.translate && plan.translate.exact, knobs)
     if (exact_on_cpu) {
         note("--exact is the CPU home's f32 lane: this run serves on the CPU, the automatic --gpu pick ({gpu}) is not asked")
     }
-    return dispatch(plan, cfg) if (on_gpu && !exact_on_cpu)
     var rc = 1
-    with_cpu_home() {
+    with_cpu_home(cpu_home || exact_on_cpu) {
         rc = dispatch(plan, cfg)
     }
     return rc

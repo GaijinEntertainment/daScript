@@ -22,7 +22,8 @@ require daslib/strings_boost   // count
 // Model-gated (Qwen3-ASR 0.6B and 1.7B with their mmprojs, kitten-nano with the front-end packs,
 // pocket-tts-en-q8) and JIT-only; skips cleanly otherwise.
 
-let TEST_PORT = 18170   // 18170, 18171, 18173 .. 18176: this file's six boots; 18097-18163 belong to the sibling suites
+let TEST_PORT = 18170   // 18170 .. 18176: this file's seven boots; 18097-18163 belong to the sibling suites
+let TEST_PORT_AUTO_PICK = 18180   //! the automatic pick's control boot; 18177-18179 and 18183 are test_openai_server_audio.das's
 
 let ASR_A = "Qwen3-ASR-0.6B-Q8_0"
 let ASR_B = "Qwen3-ASR-1.7B-Q8_0"
@@ -321,4 +322,32 @@ def test_gigaam_alone_serves_and_refuses_translation(t : T?) {
     } else {
         t |> success(decoder == "cpu" || decoder == "vulkan", "the worker reports the lane the tower serves ({decoder})")
     }
+}
+
+//! where /v1/stats says the GigaAM model of a spawned speech-only boot (main.das, `flags`) decodes, once it answered a
+//! clip (the in-tree one: the home is the point, not the words); "" when the boot never served
+def private spawned_asr_decoder(t : T?; port : int; flags : array<string>) : string {
+    var decoder = ""
+    with_spawned_server(t, "the GigaAM boot {join(flags, " ")}", port, flags, "streams = 1\n") $(base_url) {
+        let res = transcribe(openai_client("{base_url}/v1"), GIGAAM, JFK_PATH)
+        t |> success(res.ok, "{join(flags, " ")}: the worker answers the clip: {res.error.message}")
+        with_stats(base_url) $(js) {
+            decoder = js?["asr"]?["models"]?[0]?["decoder"] ?? ""
+        }
+    }
+    return decoder
+}
+
+//! `gpu = off` is the CPU home for everything the server loads, its speech workers on their own threads included: the
+//! ASR worker loads and serves GigaAM there, where the same boot under the automatic pick serves it on Metal (the control).
+[test(description = "under gpu = off the server's ASR worker loads and serves on the CPU home, where the automatic pick serves the same model on Metal", timeout = 1200)]
+def test_gpu_off_asr_on_the_cpu_home(t : T?) {
+    let gguf = path_join(models_dir(), "{GIGAAM}.gguf")
+    return if (model_missing(t, gguf))
+    t |> equal(spawned_asr_decoder(t, TEST_PORT + 2, ["--gpu", "off", "--asr", gguf]), "cpu", "gpu = off: the worker serves on the CPU home")
+    if (!has_prefill_override("metal")) {
+        t |> skip("no Metal driver in this build: the control needs one")
+        return
+    }
+    t |> equal(spawned_asr_decoder(t, TEST_PORT_AUTO_PICK, ["--asr", gguf]), "metal", "the control: the automatic pick serves it on Metal")
 }

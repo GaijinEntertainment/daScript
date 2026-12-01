@@ -174,7 +174,8 @@ Run under ``-jit`` --- the interpreter is refused, it is far too slow for infere
 An unknown value of ``--quant``, ``--kv-dtype``, ``--metal``, ``--gpu`` or ``--tts-lane`` - as the flag, as
 its config key, as a ``[[models]]`` entry's ``quant`` / ``kv_dtype`` / ``backend`` or as a ``[[tts]]`` entry's
 ``lane`` - fails the boot (exit 2) before any model opens, naming the flag, the value and the known spellings;
-no default stands in for it.
+no default stands in for it. An argument no flag claims - a flag and its value passed as one argument
+(``"--gpu metal"``), or a flag the server does not have - fails the start (exit 1) naming it.
 
 .. list-table::
    :header-rows: 1
@@ -212,7 +213,7 @@ no default stands in for it.
    * - ``--gpu``
      -
      - ``auto``
-     - GPU backend: ``auto`` (metal, else the home ``DASLLAMA_CUDA`` spells, else vulkan when a Vulkan device answers, else cuda when the CUDA home answers, else CPU) | ``off`` | ``metal`` | ``metal-required`` | ``vulkan`` | ``cuda``. ``vulkan`` and ``cuda`` name the discrete home: the whole-model driver serves a model that fits the card whole from the GPU, every stream's cache with it; the control page's model card says what a slot got. Details under *The gpu key*
+     - GPU backend: ``auto`` (metal, else the home ``DASLLAMA_CUDA`` spells, else vulkan when a Vulkan device answers, else cuda when the CUDA home answers, else CPU) | ``off`` | ``metal`` | ``metal-required`` | ``vulkan`` | ``cuda``. ``off`` is the CPU home for every model the server loads, the speech, translation and embedding models with the slots. ``vulkan`` and ``cuda`` name the discrete home: the whole-model driver serves a model that fits the card whole from the GPU, every stream's cache with it; the control page's model card says what a slot got. Details under *The gpu key*
    * - ``--metal``
      -
      - ``off``
@@ -432,7 +433,10 @@ at a time - switches are fast, and every cache level survives a switch: host
 weights stay mmap'd, each slot keeps its own KV pool and prefix cache, and one
 model's GPU state lives in VRAM at a time (the tier drops and re-arms on
 switch; ``backend = "cpu"`` slots never evict the GPU owner). Blank keys
-inherit the flat defaults; ``backend`` is ``auto`` | ``cpu`` | ``gpu``, and
+inherit the flat defaults; ``backend`` is ``auto`` | ``cpu`` | ``gpu`` (``cpu`` is the
+CPU home on every box, a Metal box's included, for the slot and its vision and audio
+arms and block drafter, and for an embedding entry; ``gpu`` on a start that serves on the
+CPU home - ``gpu = off``, or a box with no GPU - fails the start (exit 2) naming the entry), and
 per-entry ``ctx``, ``quant``, ``kv_dtype``, ``streams``, ``chunk``, ``chunk_idle``,
 ``page_rows``, ``prefix``, ``mtp``, ``rope_scaling``, ``rope_scale``, ``yarn_orig_ctx``, ``image_mmproj``, ``audio_mmproj`` and ``drafter`` override per model:
 
@@ -557,8 +561,11 @@ switch that picks it: the boot moves the engine's tier onto that home before any
 load, and ``DASLLAMA_CUDA=1`` is only the environment's spelling of the same
 choice. A home the build does not carry, or one the environment's
 ``DASLLAMA_GPU`` already armed the tier away from, fails the boot by name, as does
-a home whose tier does not arm - a GPU ask never serves another home or the CPU. ``gpu = off`` is the explicit opt-out, and
-``DASLLAMA_GPU=0`` in the environment keeps its meaning. A model the armed home
+a home whose tier does not arm - a GPU ask never serves another home or the CPU. ``gpu = off`` is the explicit opt-out:
+with it, or on a box with no GPU, everything the server loads - every slot with its vision and audio arms and its
+block drafter, and the ASR, TTS, translation and embedding models on their worker threads - loads and serves on the
+CPU home, and no carrier runs on a GPU the box has. A legacy ``metal`` key with no ``gpu`` key leaves the
+environment to decide, as it always did. ``DASLLAMA_GPU=0`` in the environment keeps its meaning. A model the armed home
 cannot serve fails its load, naming the reason. Every
 rule below applies to both homes alike.
 

@@ -2047,7 +2047,7 @@ def test_openai_server_cpu_slot_on_cpu_home(t : T?) {
         return if (!discrete_home_takes(t, want))
         set_gpu_tier_want(want)
         gpu_residency_ask(1l, 256l)
-        var gpu_load <- slot_load_model(MODEL_PATH, QuantMode.q8, false)
+        var gpu_load <- slot_load_model(MODEL_PATH, QuantMode.q8, "auto")
         if (!gpu_load.planes_trimmed) {
             t |> skip("the discrete home did not take the load (needs DASLLAMA_GPU=1 on a Vulkan or CUDA card)")
             delete gpu_load
@@ -2059,7 +2059,7 @@ def test_openai_server_cpu_slot_on_cpu_home(t : T?) {
         boot_gpu_slot(MODEL2_PATH, "a", want)
         t |> equal(g_gpu_owner, 0, "the GPU slot holds the card")
         set_gpu_tier_want(GpuTierWant())
-        var c <- slot_load_model(MODEL_PATH, QuantMode.q8, true)
+        var c <- slot_load_model(MODEL_PATH, QuantMode.q8, "cpu")
         t |> success(!c.planes_trimmed && host_plane_bytes(c) > 0l, "the cpu slot loaded the CPU home's planar image")
         add_model(c, "c", SlotOpts(backend = "cpu"), MODEL_PATH)
         set_default_model("a")
@@ -2072,6 +2072,112 @@ def test_openai_server_cpu_slot_on_cpu_home(t : T?) {
         delete ids
         shutdown_server()
     }
+}
+
+let TEST_PORT_CPU_SLOT = 18232           //! beside 18230-18231, the collection boots
+let TEST_PORT_CPU_SLOT_CONTROL = 18233
+
+//! how /v1/stats says the one slot of a spawned boot whose roster entry asks `backend` is served, once a prompt longer than
+//! the CPU-prefill guard's length answered; "" when the boot never served
+def private spawned_slot_served(t : T?; port : int; backend : string) : string {
+    var served = ""
+    let config = "[[models]]\nname = \"smol\"\npath = \"{MODEL2_PATH}\"\nbackend = \"{backend}\"\n"
+    let none : array<string>
+    //! no CPU intent declared by the environment: the Metal build's CPU-prefill tripwire stands down for the CPU home alone
+    let env <- ["DASLLAMA_IMAGE=0", "DASLLAMA_CPU_PREFILL=0"]
+    with_spawned_server(t, "the backend = {backend} boot", port, none, config, env) $(base_url) {
+        let u = chat_usage(base_url, "\{\"messages\":[\{\"role\":\"user\",\"content\":\"The lighthouse keeper climbed the spiral stairs every evening at dusk, lit the great lamp, wound the clockwork that turned the lens, and wrote the weather in his log. Say what he wrote tonight.\"}],\"max_tokens\":8}")
+        t |> success(u.prompt > 32 && u.completion > 0, "backend = {backend}: a {u.prompt}-token prompt answered {u.completion} tokens")
+        with_stats(base_url) $(js) {
+            served = js?["models"]?[0]?["served"] ?? ""
+        }
+    }
+    return served
+}
+
+[test(description = "on a box whose GPU home is Metal a `backend = \"cpu\"` slot loads and serves on the CPU home, a long prompt prefilling on the host, where the same entry with backend = auto takes the Metal home (the control)", timeout = 1200)]
+def test_openai_server_cpu_slot_on_a_metal_box(t : T?) {
+    return if (model_missing(t, MODEL2_PATH))
+    if (!has_prefill_override("metal")) {
+        t |> skip("no Metal driver in this build: the box's GPU home is not Metal")
+        return
+    }
+    t |> equal(spawned_slot_served(t, TEST_PORT_CPU_SLOT, "cpu"), "CPU", "backend = cpu: the slot is the CPU home's")
+    let control = spawned_slot_served(t, TEST_PORT_CPU_SLOT_CONTROL, "auto")
+    t |> success(starts_with(control, "GPU (Metal)"), "the control: backend = auto takes the Metal home ({control})")
+}
+
+let TEST_PORT_WORKERS = 18234   //! 18234 .. 18237: the worker-home boots, beside 18232-18233
+let KITTEN_PATH = path_join(models_dir(), "kitten-nano.gguf")
+let RU_EN_PATH = path_join(models_dir(), "bergamot/ru-en-base-memory/model.ruen.intgemm.alphas.bin")
+let EMB_PATH = path_join(models_dir(), "Qwen3-Embedding-0.6B-Q8_0.gguf")
+
+//! `body` POSTed to `route`: whether it answered 200
+def private post_ok(base_url, route, body : string) : bool {
+    var ok = false
+    POST("{base_url}{route}", body) $(resp) {
+        ok = resp != null && resp.status_code == http_status.OK
+    }
+    return ok
+}
+
+//! the Metal objects a boot under the Metal mode leaves live once its workers answered a request each - the TTS and
+//! translation workers where `speech`, and the embedder whose entry asks `embed_backend` - over the count before it;
+//! `server_cpu` is the server's CPU home (`gpu = off`). -1 when the boot never served.
+def private worker_boot_metal_growth(t : T?; port : int; server_cpu, speech : bool; embed_backend : string) : int64 {
+    var grown = -1l
+    let image_was = env_value_of("DASLLAMA_IMAGE")
+    set_env_variable("DASLLAMA_IMAGE", "0")   // the workers' contexts read it at their start: no image beside the stocked models
+    let before = metal_objects_live()
+    with_job_status(1) $(finished) {
+        new_thread() <| @capture(= finished, = port, = server_cpu, = speech, = embed_backend) {
+            set_metal_mode(MetalMode.required)   // the engine's mode the workers would take
+            set_server_cpu_home(server_cpu)
+            if (speech) {
+                add_tts_model(KITTEN_PATH)
+                configure_translators([RU_EN_PATH])
+            }
+            add_embedding_model(EMB_PATH, "embedder", QuantMode.q8, 64l, GpuTierWant(), embed_backend)
+            run_server(port, max_streams = 1l)   // blocks until POST /shutdown
+            finished |> notify_and_release
+        }
+        let ready = serve_clients(port, 1200, "/v1/models") $(base_url) {
+            if (speech) {
+                t |> success(post_ok(base_url, "/v1/audio/speech", "\{\"model\":\"kitten-nano\",\"input\":\"Hello there.\"}"), "the TTS worker speaks")
+                t |> success(post_ok(base_url, "/translate", "\{\"q\":\"Привет, мир.\",\"source\":\"ru\",\"target\":\"en\"}"), "the translator answers")
+            }
+            t |> success(post_ok(base_url, "/v1/embeddings", "\{\"model\":\"embedder\",\"input\":\"hello\"}"), "the embedder answers")
+            grown = metal_objects_live() - before
+        }
+        finished |> join
+        t |> success(ready, "the worker boot on {port} served")
+    }
+    set_env_variable("DASLLAMA_IMAGE", image_was)
+    return grown
+}
+
+[test(description = "a server on the CPU home (gpu = off) loads and serves its TTS, translation and embedding workers there and leaves no Metal object, where the same boot under the Metal mode puts them on Metal (the control)", timeout = 1200)]
+def test_openai_server_cpu_home_workers(t : T?) {
+    return if (model_missing(t, [KITTEN_PATH, path_join(models_dir(), "tts_g2p.bin"), RU_EN_PATH, EMB_PATH]))
+    if (metal_objects_live() < 0l) {
+        t |> skip("no Metal driver in this build: the CPU home is the only home")
+        return
+    }
+    t |> equal(worker_boot_metal_growth(t, TEST_PORT_WORKERS, true, true, ""), 0l, "gpu = off: no worker put an object on Metal")
+    let control = worker_boot_metal_growth(t, TEST_PORT_WORKERS + 1, false, true, "")
+    t |> success(control > 0l, "the control: under the Metal mode the workers serve on Metal ({control} objects)")
+}
+
+[test(description = "an embedding entry with backend = cpu loads and serves on the CPU home beside a Metal-mode engine and leaves no Metal object, where backend = auto puts it on Metal (the control)", timeout = 1200)]
+def test_openai_server_cpu_embedder(t : T?) {
+    return if (model_missing(t, EMB_PATH))
+    if (metal_objects_live() < 0l) {
+        t |> skip("no Metal driver in this build: the CPU home is the only home")
+        return
+    }
+    t |> equal(worker_boot_metal_growth(t, TEST_PORT_WORKERS + 2, false, false, "cpu"), 0l, "backend = cpu: the embedder put no object on Metal")
+    let control = worker_boot_metal_growth(t, TEST_PORT_WORKERS + 3, false, false, "")
+    t |> success(control > 0l, "the control: backend = auto serves it on Metal ({control} objects)")
 }
 
 let E2B_PATH = path_join(models_dir(), "gemma-4-E2B-it-Q8_0.gguf")

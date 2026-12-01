@@ -5,13 +5,13 @@ options persistent_heap
 require dastest/testing_boost public
 require main                                            // the program root: vulkan_serving_want (sibling by bare name)
 require openai_server                                   // ModelSlot + the served strings (sibling by bare name)
-require serving_knobs                                   // gpu_ctx_asked_whole
+require serving_knobs                                   // gpu_ctx_asked_whole, region_clamped_ctx: the clamp the server and the CLI share
 require dasllama/dasllama                               // the pins the residency ask sets
 require strings
 
 // Model-free unit coverage for how a slot says it is served: every arm of `served` and `served_note`,
-// the device-mode predicate's five terms, the context clamp to a K/V region, and the want the
-// vulkan backend asks for. Hand-built slots - no GGUF, no GPU, no JIT.
+// the device-mode predicate's five terms, the context clamp to a K/V region, the want the
+// vulkan backend asks for, and the home a slot takes. Hand-built slots - no GGUF, no GPU, no JIT.
 
 def private gpu_slot(effective : string) : ModelSlot {
     var s <- ModelSlot(name = "m")
@@ -110,7 +110,7 @@ def test_slot_wants_device_kv(t : T?) {
         t |> success(slot_wants_device_kv(s), "and again once every term holds")
         drop(s)
     }
-    t |> run("a stream's context is its cache slot's") @(t : T?) {
+    t |> run("a stream's context is its cache slot's - the server's slots' and the CLI's model's") @(t : T?) {
         t |> equal(region_clamped_ctx(131072l, 4l, 49926l), 49926l, "a model context past the slot is clamped to it")
         t |> equal(region_clamped_ctx(2048l, 4l, 49926l), 2048l, "a shorter one is kept")
         t |> equal(region_clamped_ctx(131072l, 0l, 0l), 131072l, "no slots armed: the model's own context stands")
@@ -154,5 +154,23 @@ def test_vulkan_serving_want(t : T?) {
         let want = vulkan_serving_want(cfg)
         t |> success(want.auto_tier, "the want asks for the discrete home: the whole-model driver, hybrid for a MoE the card does not hold whole")
         t |> equal(want.moe_stream, -1l, "an unset stream count is the auto pick")
+    }
+}
+
+[test(description = "a cpu slot, and every slot of a server on the CPU home, takes the CPU home with its arms; any other slot of a server with a GPU home does not")]
+def test_slot_on_cpu_home(t : T?) {
+    t |> run("the slot's own backend = cpu, or the server's CPU home, puts the slot and its arms on the CPU home") @(t : T?) {
+        var s <- gpu_slot("gpu:resident")
+        for (backend in ["gpu", "auto", ""]) {
+            s.opts.backend = backend
+            t |> success(!slot_on_cpu_home(s), "backend = '{backend}' on a server with a GPU home asks it")
+        }
+        s.opts.backend = "cpu"
+        t |> success(slot_on_cpu_home(s), "backend = cpu: the CPU home on every box")
+        s.opts.backend = "gpu"
+        set_server_cpu_home(true)
+        t |> success(slot_on_cpu_home(s), "a server on the CPU home: every slot is the CPU home's")
+        set_server_cpu_home(false)
+        drop(s)
     }
 }

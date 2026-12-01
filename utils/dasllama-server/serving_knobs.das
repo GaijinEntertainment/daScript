@@ -11,6 +11,7 @@ require dasllama/dasllama       // QuantMode / KVDtype / MetalMode / GpuTierWant
 require model_catalog           // gpu_env_master_off — the env rail's GPU master switch
 require daslib/fio
 require strings
+require math   // min: the K/V region clamp
 
 //! The rope-scaling override both programs spell alike: an empty kind and zero numbers leave the env-seeded
 //! override alone, else each set flag replaces its field (the betas stay the env's); the loader checks the kind
@@ -251,6 +252,19 @@ def serving_spellings_refusal(quant, kv_dtype, metal, gpu, tts_lane : string) : 
     }
     return ""
 }
+
+//! Whether a GPU home serves: the pick `gpu` names a discrete home, or the Metal mode it resolved to is on (the chunk
+//! defaults read it)
+def gpu_home_picked(gpu : string; metal : MetalMode) : bool => gpu_is_discrete(gpu) || metal != MetalMode.off
+
+//! Whether the program takes the CPU home for every model it opens (`with_cpu_home`): `gpu` - `effective_gpu`'s answer -
+//! is `off`, named so or the automatic pick's on a box with no GPU. A named home is asked, and an empty answer (a legacy
+//! `--metal` with no `--gpu`) leaves the environment to decide, as it always did.
+def takes_cpu_home(gpu : string) : bool => gpu == "off"
+
+//! a stream's context where a discrete home armed K/V regions: the region's rows when the model's own is longer, so a
+//! request never runs past the rows the card holds for it; the model's own where no region is armed
+def region_clamped_ctx(seq_len, regions, region_ctx : int64) : int64 => regions > 0l ? min(seq_len, region_ctx) : seq_len
 
 //! Whether a command asking the exact f32 lane takes the CPU home: the lane is the CPU home's, and a GPU home the pick
 //! chose for the user steps aside for it. A home the user named is asked, and refuses the lane by name.
