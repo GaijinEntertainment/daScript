@@ -258,7 +258,7 @@ def private df_walk_book(dr : DflashDrafter; w : DflashW; vocab : int64; var oom
 [cold_path]
 def private df_walk_books(dr : DflashDrafter; var g : DflashVk; vocab : int64; var oom : bool&) : bool {
     return false if (!df_walk_book(dr, dr.sel_prev, vocab, oom, g, 0) || !df_walk_book(dr, dr.sel_next, vocab, oom, g, 2))
-    g.wids_bytes = (dr.nblock + 1l) * 4l
+    g.wids_bytes = (2l * dr.nblock + 1l) * 4l   // the anchor and the picks, then the picks' confidences
     g.wids = soft_device_buf(oom, g.wids_bytes)
     g.qo = soft_device_buf(oom, dr.nblock * dr.topk * 4l)
     g.rng = soft_call_buf(oom, 16l)   //! the host writes the stream's state into it before each sampled walk
@@ -739,7 +739,7 @@ def private df_drop(uid : uint64) {
 
 //! the pass's dispatches over `rows` token rows from the anchor `tok` at `pos`: the rows embedded, the layers over the session's
 //! ring, the `nd` draft rows through the trunk's classifier into `logits` and, on a selector file, their selector rows into `hsel`
-def private df_pass_enc(t : Model; dr : DflashDrafter; var g : DflashVk; var ring : DfRing; raw : VkCommandBuffer; var h : VkHaz; tok, pos, rows, nd, lo, nctx, dlo : int64) {
+def private df_pass_enc(t : Model; dr : DflashDrafter; var g : DflashVk; var ring : DfRing; raw : VkCommandBuffer; var h : VkHaz; tok, pos, rows, nd, lo, nctx, dlo, cls_rows : int64) {
     let d = dr.dim
     unsafe {
         var w = reinterpret<uint?>(g.idin.mapped)
@@ -772,8 +772,8 @@ def private df_pass_enc(t : Model; dr : DflashDrafter; var g : DflashVk; var rin
     // row 0 is the anchor's: the drafts are the rows after it
     let cls_fmt = g_rd.cls_fmt_marker
     df_rq(g, raw, h, g.s_rq_hn, d, nd * d, cls_fmt)
-    var pc = GemvArgs(n = uint(d), d = uint(g_rd.vocab), nreg = 1u, ybase = 0u, ncols = uint(nd), ystride = uint(g_rd.vocab))
-    gemv_enc(cls_fmt, raw, h, g.s_cls, pc, g_rd.vocab)
+    var pc = GemvArgs(n = uint(d), d = uint(cls_rows), nreg = 1u, ybase = 0u, ncols = uint(nd), ystride = uint(cls_rows))
+    gemv_enc(cls_fmt, raw, h, g.s_cls, pc, cls_rows)
     if (dr.v2) {
         df_gemv(g, raw, h, DFLASH_SITE_SELH, nd)
     }
@@ -790,7 +790,7 @@ def private df_pass(t : Model; dr : DflashDrafter; uid : uint64; tok, pos, rows,
     return false if (ring.rk == 0ul)
     let vocab = t.config.vocab_size
     var h = cmd_open(g.cmd, true)
-    df_pass_enc(t, dr, g, ring, g.cmd, h, tok, pos, rows, nd, lo, nctx, dlo)
+    df_pass_enc(t, dr, g, ring, g.cmd, h, tok, pos, rows, nd, lo, nctx, dlo, vocab)
     vhz_dep(g.cmd, h, B_LOG | B_HSEL, 0u, true)
     cmd_copy_range(g.cmd, g.logits, 0l, g.land.buf, 0l, nd * vocab * 4l)
     if (dr.v2) {
@@ -873,6 +873,17 @@ def private df_land(var drafts : array<int64>; nd : int64; var rng : int4&; var 
     }
 }
 
+//! the walk's confidences out of the landing, a pick's after the picks (`select_conf`)
+def private dflash_land_conf(land : void?; nd : int64; var qs : array<float>) {
+    qs |> resize(nd)
+    unsafe {
+        let cw = reinterpret<float?>(land)
+        for (r in range64(nd)) {
+            qs[r] = cw[nd + 1l + r]
+        }
+    }
+}
+
 //! the pass with the selector's top-k on the device: each draft row's `topk` best logits (a list a slice, the slices' lists
 //! merged) and its selector row - kilobytes where the rows' logits are megabytes - then the walk over them on the device
 //! where the codebooks let it, the picks alone landed, else the host's own (`dflash_walk`). Where the round lets it hold and
@@ -888,8 +899,8 @@ def private df_select_pass(t : Model; dr : DflashDrafter; uid : uint64; tok, pos
     var ring = g.dense_tile ? df_ring_reach(dr, g, uid, lo + nctx + rows) : df_ring(dr, g, uid)
     return DflashSelect.failed if (ring.rk == 0ul)
     let k = dr.topk
-    let vocab = t.config.vocab_size
-    let nsl = gk_dflash_topk_slices(vocab)
+    let scored_rows = vk_draft_rows(t.config.vocab_size)   // a row's logits sit that far apart
+    let nsl = gk_dflash_topk_slices(scored_rows)
     let rank = dr.v2 ? dr.rank : 0l
     let lists = nd * k * 4l
     let soft = temp > 0.0
@@ -899,13 +910,14 @@ def private df_select_pass(t : Model; dr : DflashDrafter; uid : uint64; tok, pos
     let hold = (may_hold && !soft && (on_device || top1) && !has_ple_ngram(t.config) && !t.config.hyper_conn && vk_rdec_verify_takes_dev_ids()
         && nd < g_rd.nb)
     var h = cmd_open(g.cmd, true)
-    df_pass_enc(t, dr, g, ring, g.cmd, h, tok, pos, rows, nd, lo, nctx, dlo)
-    var ka = gk_dflash_topk_args(vocab, k)
+    df_pass_enc(t, dr, g, ring, g.cmd, h, tok, pos, rows, nd, lo, nctx, dlo, scored_rows)
+    var ka = gk_dflash_topk_args(scored_rows, k)
     enc_dflash_topk_slices_cls(g.cmd, h, g.s_topk_s, ka.slices, nsl * nd)
     enc_dflash_topk_merge_cls(g.cmd, h, g.s_topk_m, ka.merge, nd)
     if (on_device) {
         var wka = g.walk
         wka.nd = uint(nd)
+        wka.cbase = uint(nd + 1l)
         if (soft) {
             wka.temp = temp
             upload_region_at(g.rng, 0l, unsafe(addr<uint8 const?>(rng)), 16l)
@@ -914,7 +926,7 @@ def private df_select_pass(t : Model; dr : DflashDrafter; uid : uint64; tok, pos
             enc_dflash_walk_cls(g.cmd, h, g.s_walk, wka, 1l)
         }
         vhz_dep(g.cmd, h, B_WIDS, 0u, true)
-        cmd_copy_range(g.cmd, g.wids, 0l, g.land.buf, 0l, (nd + 1l) * 4l)
+        cmd_copy_range(g.cmd, g.wids, 0l, g.land.buf, 0l, (soft ? nd + 1l : 2l * nd + 1l) * 4l)   // a greedy walk's confidences ride after its picks
         if (soft) {
             let at = (nd + 1l) * 4l
             cmd_copy_range(g.cmd, g.cid, 0l, g.land.buf, at, lists)
@@ -951,6 +963,8 @@ def private df_select_pass(t : Model; dr : DflashDrafter; uid : uint64; tok, pos
     if (soft) {
         dflash_land_soft(g.land.mapped, nd, k, rng, cids, qs)
         g.soft++
+    } elif (on_device) {
+        dflash_land_conf(g.land.mapped, nd, qs)
     }
     g.pass_us += int64(get_time_usec(t0))
     return DflashSelect.landed
@@ -974,5 +988,5 @@ def private vk_dflash_install {
         register_vk_drop_hook(@@df_drop_forget)
     }
     register_dflash_device("vulkan", DflashDeviceSeams(lane = DFLASH_LANE_VULKAN, ready = @@df_ready, commit = @@df_commit, draft_pass = @@df_pass, selects = @@df_selects,
-        select_pass = @@df_select_pass, land = @@df_land, drop = @@df_drop, detach = @@df_detach, stats = @@df_stats))
+        select_pass = @@df_select_pass, land = @@df_land, drop = @@df_drop, detach = @@df_detach, stats = @@df_stats, select_conf = true))
 }

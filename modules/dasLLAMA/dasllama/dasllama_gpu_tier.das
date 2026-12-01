@@ -53,7 +53,7 @@ struct RdecDnGeom {
 let public RDEC_NROW_MAX = 16l   //! the rows the N-row token command steps at once, the per-row planes' height: two of the N-column GEMV leaves' eight-column tiles, the depth-8 verify's nine rows and the short window's peel
 let public RDEC_CODEC_BYTE_SPAN = 4_294_967_296l   //! one side of a block-codec K/V mirror, at most: its kernels address a block by a 32-bit byte offset
 let public RDEC_EXPERTS_MAX = 512l   //! the experts a routed layer's select and bucket schedule reach on the device: a workgroup of 256 threads two logits deep, or of 512
-let public RDEC_ROUTED_SLOTS = 128l   //! the routed slots a decode step stages: every row's k picks fit in them (the depth-8 verify's nine rows at eight picks), and the hot expert pool takes no more picks a step
+let public RDEC_ROUTED_SLOTS = 160l   //! the routed slots a decode step stages: every row's k picks fit in them (the N-row command's sixteen rows at ten picks), and the hot expert pool takes no more picks a step
 let public RDEC_NORM_ROWS = 10l   //! rms_att, rms_ffn, post-attention, post-FFN, the per-layer-embedding post norm, then the gemma-4 MoE layer's router scale, routed pre norm, dense post norm and routed post norm, then the attention output bias row (gpt-oss) - zero rows where a model lacks them
 //! the per-layer row indices in the norms plane; a zero row where a model lacks the row
 let public RDEC_NORM_ATT = 0l
@@ -271,7 +271,7 @@ typedef RdecMoeOkFn = function<(f1 : int; f3 : int; f2 : int) : bool>
 //! The MoE geometry and the router plane (every MoE layer's [ne x dim] rows, then its gate row when the shared expert is gated) after the prepare; false = the class rails declined.
 //! `dscale`: every MoE layer's per-expert down scales [n_moe x ne] the top-k folds into its weights (gemma-4); `act_oai`: the experts' activation is the clamped swiglu (gpt-oss).
 //! `rbias`: every MoE layer's router bias [n_moe x ne]; `gbias` / `ubias` / `dbias`: the expert stacks' bias rows ([n_moe x ne x nfe] twice, [n_moe x ne x dim]) - each plane empty on a model without it.
-typedef RdecPrepareMoeFn = function<(ne : int64; k : int64; nfe : int64; nsh : int64; n_moe : int64; sh_gated : bool; norm_topk : bool; is_gelu : bool; act_oai : bool; wscale : float; router : array<float>; dscale : array<float>; rbias : array<float>; gbias : array<float>; ubias : array<float>; dbias : array<float>) : bool>
+typedef RdecPrepareMoeFn = function<(ne : int64; k : int64; nfe : int64; nsh : int64; n_moe : int64; sh_gated : bool; norm_topk : bool; is_gelu : bool; act_oai : bool; wscale : float; router : array<float>; router16 : array<uint16>; dscale : array<float>; rbias : array<float>; gbias : array<float>; ubias : array<float>; dbias : array<float>) : bool>
 //! Register an MoE attention layer: the attention quad, the dense triple (the shared expert's, or -1 blocks for none) and the expert triple.
 typedef RdecSetMoeLayerFn = function<(l : int64; mir_idx : int64; router_slot : int64; bq : int64; bk : int64; bv : int64; bo : int64; b1 : int64; b3 : int64; b2 : int64; be1 : int64; be3 : int64; be2 : int64; fq : int; fk : int; fv : int; fo : int; f1 : int; f3 : int; f2 : int; fe1 : int; fe3 : int; fe2 : int; g : RdecLayerGeom) : void>
 //! Register the routed block on a layer already registered by its own seat (a recurrent MoE layer after its deltanet registration): the expert triple and the layer's router-plane slot.
@@ -279,8 +279,8 @@ typedef RdecSetMoeExpertsFn = function<(l : int64; router_slot : int64; be1 : in
 
 [unused_argument(f1, f3, f2)]
 def private rdec_unset_moe_ok(f1, f3, f2 : int) : bool => false
-[unused_argument(ne, k, nfe, nsh, n_moe, sh_gated, norm_topk, is_gelu, act_oai, wscale, router, dscale, rbias, gbias, ubias, dbias)]
-def private rdec_unset_prepare_moe(ne, k, nfe, nsh, n_moe : int64; sh_gated, norm_topk, is_gelu, act_oai : bool; wscale : float; router : array<float>; dscale : array<float>;
+[unused_argument(ne, k, nfe, nsh, n_moe, sh_gated, norm_topk, is_gelu, act_oai, wscale, router, router16, dscale, rbias, gbias, ubias, dbias)]
+def private rdec_unset_prepare_moe(ne, k, nfe, nsh, n_moe : int64; sh_gated, norm_topk, is_gelu, act_oai : bool; wscale : float; router : array<float>; router16 : array<uint16>; dscale : array<float>;
                                    rbias : array<float>; gbias : array<float>; ubias : array<float>; dbias : array<float>) : bool => false
 [unused_argument(l, mir_idx, router_slot, bq, bk, bv, bo, b1, b3, b2, be1, be3, be2, fq, fk, fv, fo, f1, f3, f2, fe1, fe3, fe2, g)]
 def private rdec_unset_set_moe_layer(l, mir_idx, router_slot, bq, bk, bv, bo, b1, b3, b2, be1, be3, be2 : int64; fq, fk, fv, fo, f1, f3, f2, fe1, fe3, fe2 : int; g : RdecLayerGeom) {}
@@ -304,9 +304,9 @@ def public install_moe_gpu_resident_moe(moe_ok : RdecMoeOkFn; prepare_moe : Rdec
 
 def public rdec_moe_installed() : bool => g_rdec_moe_installed
 def public rdec_moe_ok(f1, f3, f2 : int) : bool => invoke(g_rdec_moe_ok, f1, f3, f2)
-def public rdec_prepare_moe(ne, k, nfe, nsh, n_moe : int64; sh_gated, norm_topk, is_gelu, act_oai : bool; wscale : float; router : array<float>; dscale : array<float>;
+def public rdec_prepare_moe(ne, k, nfe, nsh, n_moe : int64; sh_gated, norm_topk, is_gelu, act_oai : bool; wscale : float; router : array<float>; router16 : array<uint16>; dscale : array<float>;
                             rbias : array<float>; gbias : array<float>; ubias : array<float>; dbias : array<float>) : bool
-    => invoke(g_rdec_prepare_moe, ne, k, nfe, nsh, n_moe, sh_gated, norm_topk, is_gelu, act_oai, wscale, router, dscale, rbias, gbias, ubias, dbias)
+    => invoke(g_rdec_prepare_moe, ne, k, nfe, nsh, n_moe, sh_gated, norm_topk, is_gelu, act_oai, wscale, router, router16, dscale, rbias, gbias, ubias, dbias)
 def public rdec_set_moe_layer(l, mir_idx, router_slot, bq, bk, bv, bo, b1, b3, b2, be1, be3, be2 : int64; fq, fk, fv, fo, f1, f3, f2, fe1, fe3, fe2 : int; g : RdecLayerGeom) { invoke(g_rdec_set_moe_layer, l, mir_idx, router_slot, bq, bk, bv, bo, b1, b3, b2, be1, be3, be2, fq, fk, fv, fo, f1, f3, f2, fe1, fe3, fe2, g) }
 def public rdec_set_moe_experts(l, router_slot, be1, be3, be2 : int64; fe1, fe3, fe2 : int) { invoke(g_rdec_set_moe_experts, l, router_slot, be1, be3, be2, fe1, fe3, fe2) }
 
@@ -357,6 +357,41 @@ def private rdec_unset_set_host_experts(on : bool) {}
 def private rdec_unset_token_split(x : array<float>; cossin : array<float>; side : array<float>; pos, cnt : int64; pick_only : bool; var logits : array<float>; experts : RdecHostExpertsFn) : int64 {
     panic("dasLLAMA: resident split token hit without an installed GPU driver")
 }
+
+//! The QSA indexer's seats: `layers` the indexer layers in order (a slot each); `proj` a slot's `hs` key rows then its
+//! `nh * hs` query rows, `dim` each; `gains` a slot's key gains then its query gains; `freq` the rope's frequency a rotated
+//! pair, the position scale folded in; `seq` the positions a region holds. False = the home declined (it says why)
+typedef RdecSetQsaFn = function<(layers : array<int64>; nh : int64; hs : int64; ratio : int64; top_k : int64; half : int64; seq : int64;
+                                 proj16 : array<uint16>; gains : array<float>; freq : array<float>; eps : float; mscale : float) : bool>
+
+[unused_argument(layers, nh, hs, ratio, top_k, half, seq, proj16, gains, freq, eps, mscale)]
+def public rdec_no_qsa(layers : array<int64>; nh, hs, ratio, top_k, half, seq : int64; proj16 : array<uint16>; gains, freq : array<float>; eps, mscale : float) : bool => false
+
+//! The selected region's raw indexer keys of positions [row0, row0 + nrows) moved to `keys` (`up` false) or from it, a slot after a
+//! slot (`[slot][nrows][key width]` halves); an up-move pools the blocks its rows complete. False where the home holds no indexer planes.
+typedef RdecQsaRowsFn = function<(row0 : int64; nrows : int64; var keys : uint16?; up : bool) : bool>
+
+[unused_argument(row0, nrows, keys, up)]
+def public rdec_no_qsa_rows(row0, nrows : int64; var keys : uint16?; up : bool) : bool => false
+
+var g_rdec_set_qsa = @@rdec_no_qsa
+var g_rdec_qsa_rows = @@rdec_no_qsa_rows
+var g_rdec_qsa_installed = false
+
+//! Install the resident driver's QSA indexer seat and its rows move (`rdec_no_qsa` and `rdec_no_qsa_rows` hand them back: that
+//! home attends to every key on an indexer layer)
+def public install_moe_gpu_resident_qsa(set_qsa : RdecSetQsaFn; rows : RdecQsaRowsFn) {
+    g_rdec_set_qsa = set_qsa
+    g_rdec_qsa_rows = rows
+    g_rdec_qsa_installed = set_qsa != @@rdec_no_qsa
+}
+
+[cold_path]   //! a session's rows between its host and its region: the K/V rows' moves
+def public rdec_qsa_rows(row0, nrows : int64; var keys : uint16?; up : bool) : bool => invoke(g_rdec_qsa_rows, row0, nrows, keys, up)
+
+def public rdec_qsa_installed() : bool => g_rdec_qsa_installed
+def public rdec_set_qsa(layers : array<int64>; nh, hs, ratio, top_k, half, seq : int64; proj16 : array<uint16>; gains, freq : array<float>; eps, mscale : float) : bool
+    => invoke(g_rdec_set_qsa, layers, nh, hs, ratio, top_k, half, seq, proj16, gains, freq, eps, mscale)
 
 var g_rdec_set_hc = @@rdec_unset_set_hc
 var g_rdec_set_ngram = @@rdec_unset_set_ngram
@@ -1096,6 +1131,44 @@ def public install_rdec_verify_why(why : function<() : string>) {
 
 //! why the armed home's verify steps fewer than 2 rows of a round: what a refused drafter attach or speculative round names
 def public rdec_verify_why() : string => invoke(g_rdec_verify_why)
+
+typedef RdecVerifyGroupsFn = function<(x : array<float>; cossin : array<float>; hemb : array<float>; hcos : array<float>; h0 : array<float>; side : array<float>; regions : array<int64>; poss : array<int64>; rows : array<int64>; pick_only : bool; var logits : array<float>; var picks : array<int64>; var hid : array<float>) : bool>
+
+[unused_argument(x, cossin, hemb, hcos, h0, side, regions, poss, rows, pick_only, logits, picks, hid)]
+def public rdec_no_verify_groups(x, cossin, hemb, hcos, h0, side : array<float>; regions, poss, rows : array<int64>; pick_only : bool; var logits : array<float>; var picks : array<int64>; var hid : array<float>) : bool => false
+
+var g_rdec_verify_groups = @@rdec_no_verify_groups
+
+//! Install the streams' joint verify beside the same-slab one (`rdec_no_verify_groups` takes the seat back)
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-verify-groups")]
+def public install_rdec_verify_groups(verify : RdecVerifyGroupsFn) {
+    g_rdec_verify_groups = verify
+}
+
+def public rdec_verify_groups(x, cossin, hemb, hcos, h0, side : array<float>; regions, poss, rows : array<int64>; pick_only : bool; var logits : array<float>; var picks : array<int64>; var hid : array<float>) : bool
+    => invoke(g_rdec_verify_groups, x, cossin, hemb, hcos, h0, side, regions, poss, rows, pick_only, logits, picks, hid)
+
+def public rdec_no_tick_streams : int64 => 0l
+
+var g_rdec_tick_streams = @@rdec_no_tick_streams
+
+//! Install the tier's count of the streams a tick's rounds carry, asked at the tick (`rdec_no_tick_streams`, 0 = no word, takes it back)
+[arch(at="../ARCHITECTURE_GPU_MTP_ACCEPT.md#mtp-tick-streams")]
+def public install_rdec_tick_streams(streams : function<() : int64>) {
+    g_rdec_tick_streams = streams
+}
+
+[hot_path]   //! per tick of several streams
+def public rdec_tick_streams() : int64 => invoke(g_rdec_tick_streams)
+
+var private g_rdec_hc_whole = false
+
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command")]
+def public install_rdec_hc_whole(on : bool) {
+    g_rdec_hc_whole = on
+}
+
+def public rdec_hc_whole() : bool => g_rdec_hc_whole
 
 //! the same-slab verify's plain form: the driver steps the rows with no head row - a block drafter's round, whose drafts are not
 //! the head's - when the verify is handed no head rope rows (`RdecVerifyFn`'s `hcos` empty)
@@ -2746,6 +2819,8 @@ def private gpu_home_reset_flags {
     g_rdec_sinks_installed = false
     g_rdec_moe_installed = false
     g_rdec_hc_installed = false
+    g_rdec_hc_whole = false
+    g_rdec_qsa_installed = false
     g_rdec_hot_installed = false
     g_moe_gpu_streams = false
     g_rdec_regions_installed = false

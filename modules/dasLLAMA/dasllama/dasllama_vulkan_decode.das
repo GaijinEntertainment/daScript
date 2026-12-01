@@ -30,6 +30,7 @@ require daslib/cmp
 // mirror sync/read seams, the deltanet decode step, the FFN GEMV / qkv-group / classifier
 // decode arms, and the heat-pinned expert cache.
 
+let private RD_RMAJOR_REGIONS = 48l   //! the routed regions of a step from which the down GEMV walks region-major where the device's rule says (`vk_b32_rmajor`): under them the interleaved walk is the faster
 let RD_NB_MAX = RDEC_NROW_MAX   //! the N-row token command's rows, and the same-slab verify's at most
 let RD_PICK_CHUNKS = int64(CLS_ARGMAX_CHUNKS)   //! the pick's first pass: a workgroup a (row, chunk)
 let NROW_BX_ATTN = 1        //! `DASLLAMA_VK_NROW_BISECT`, the N-row command's probe bits: no attention
@@ -84,7 +85,7 @@ def vk_rdec_prepare(n_layers, n_attn, dim, qd, kv_dim, head_size, n_heads, hidde
         return true   // guards above ARE the plan decision; everything below is device state
     }
     if (hybrid && (!vk_range_ok(dn.nvh * dn.ds * dn.ds * 4l * regions)
-            || !vk_range_ok((DN_SM_HIST + regions * 2l * dn.cd * (dn.dconv - 1l) + DN_SM_SLACK) * 4l))) {   //! a layer's state slots and its ring pairs each bind as one range
+            || !vk_range_ok((vk_dn_sm_hist() + regions * 2l * dn.cd * (dn.dconv - 1l) + DN_SM_SLACK) * 4l))) {   // a layer's state slots and its ring pairs each bind as one range
         to_log(LOG_WARNING, "dasLLAMA vulkan resident: the deltanet state slots ({regions} regions x {dn.nvh} heads x {dn.ds}^2) pass the device's storage range {vk_max_storage_range()}\n")
         return false
     }
@@ -122,6 +123,15 @@ def vk_rdec_prepare(n_layers, n_attn, dim, qd, kv_dim, head_size, n_heads, hidde
                  hidden = hidden, vocab = vocab, seq_cap = seq_cap, neox = neox, eps = eps, scale = scale,
                  qk_norm = qk_norm, kv_dt = dt)
     var r & = unsafe(*g_rd)
+    r.draft_rows = vk_draft_rows(vocab)
+    if (g_env_vulkan.vk_draft_rows >= 0l) {
+        to_log(LOG_INFO, "dasLLAMA vulkan resident: DASLLAMA_VK_DRAFT_ROWS={g_env_vulkan.vk_draft_rows} - a draft scores the classifier's lowest {r.draft_rows} of {vocab} rows\n")
+    } elif (r.draft_rows < vocab) {
+        to_log(LOG_INFO, "dasLLAMA vulkan resident: a draft scores the classifier's lowest {r.draft_rows} of {vocab} rows, this device's own cut (DASLLAMA_VK_DRAFT_ROWS names another, 0 the whole table)\n")
+    }
+    if (g_gpu.integrated && g_env_gpu.gpu_pf_key_gelems != 32l) {
+        to_log(LOG_INFO, "dasLLAMA vulkan resident: DASLLAMA_GPU_PF_KEY_GELEMS={g_env_gpu.gpu_pf_key_gelems} - a prompt window comes down in 256-row steps until its rows x keys x key-row width is under that many billions\n")
+    }
     r.q_gated = q_gated
     r.rot = rot
     rdq_reset()
@@ -448,6 +458,7 @@ def vk_rdec_set_layer(l, mir_idx : int64; bq, bk, bv, bo, b1, b3, b2 : int64; fq
     rd_layer_slot(l)
     var L & = unsafe(g_rd.layers[l])
     rd_layer_geom(L, g)
+    L.qsa_slot = g_rd.qsa ? mir_idx : -1l
     rd_attn_sets(L, mir_idx, bq, bk, bv, bo, fq, fk, fv, fo, f1, f3, f2, g_rd.tok_meta.buf, g_rd.cos_dev)
     rd_ffn_sets(L, b1, b3, b2, f1, f3, f2)
     L.made = true
@@ -551,10 +562,18 @@ def private rd_attn_sets(var L : RLayer; mir_idx : int64; bq, bk, bv, bo : int64
         }
         // the partials ride the attention-out bit (written and read within the pass); the folded requant lands in the wo feed's aq/as
         let partbytes = (g_rd.attn_cnt_off + g_rd.n_heads * nb) * 4l
-        L.s_attn = da_attn_stamp_set(dt, da_slab_of(g_rd.has_sinks, L.kv_mul),
-            fixed_array(g_rd.q_dev, kmir, vmir, g_rd.attn_dev, tok, g_rd.attn_part_dev, g_rd.aq_dev, g_rd.as_dev, g_rd.sinks_dev),
-            fixed_array(qplane, mirbytes, mirbytes, qd * 4l * nb, TOK_META_BYTES * nb, partbytes, qd * nb, (qd / 32l) * 4l * nb, g_rd.sinks_bytes),
-            fixed_array(VHZ_Q, VHZ_MIR, VHZ_MIR, VHZ_ATT, 0u, VHZ_ATT, VHZ_AQ, VHZ_AQ, 0u))
+        if (L.qsa_slot >= 0l) {
+            verify(L.qsa_slot < g_rd.qsa_slots && !da_slab_is_g2(L.kv_mul), "vk decode: an indexer layer is one of the indexer's slots, its group over two query heads")
+            L.s_attn = set_da_attn_f16_qsa_cls(
+                fixed_array(g_rd.q_dev, kmir, vmir, g_rd.attn_dev, tok, g_rd.attn_part_dev, g_rd.aq_dev, g_rd.as_dev, g_rd.qsa_list_dev),
+                fixed_array(qplane, mirbytes, mirbytes, qd * 4l * nb, TOK_META_BYTES * nb, partbytes, qd * nb, (qd / 32l) * 4l * nb, g_rd.qsa_lw * 4l * nb),
+                fixed_array(VHZ_Q, VHZ_MIR, VHZ_MIR, VHZ_ATT, 0u, VHZ_ATT, VHZ_AQ, VHZ_AQ, VHZ_QSA))
+        } else {
+            L.s_attn = da_attn_stamp_set(dt, da_slab_of(g_rd.has_sinks, L.kv_mul),
+                fixed_array(g_rd.q_dev, kmir, vmir, g_rd.attn_dev, tok, g_rd.attn_part_dev, g_rd.aq_dev, g_rd.as_dev, g_rd.sinks_dev),
+                fixed_array(qplane, mirbytes, mirbytes, qd * 4l * nb, TOK_META_BYTES * nb, partbytes, qd * nb, (qd / 32l) * 4l * nb, g_rd.sinks_bytes),
+                fixed_array(VHZ_Q, VHZ_MIR, VHZ_MIR, VHZ_ATT, 0u, VHZ_ATT, VHZ_AQ, VHZ_AQ, 0u))
+        }
         L.attn_tile = rd_attn_tile_ok(L)
         L.attn_tile_far = rd_attn_tile_far_ok(L)
         if (L.attn_tile || L.attn_tile_far) {
@@ -583,7 +602,7 @@ def vk_rdec_set_host_experts(on : bool) {
 }
 
 [arch(at="../ARCHITECTURE_GPU_VULKAN_MOE.md#resident-moe-token"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command")]
-def vk_rdec_prepare_moe(ne, k, nfe, nsh, n_moe : int64; sh_gated, norm_topk, is_gelu, act_oai : bool; wscale : float; router : array<float>; dscale : array<float>;
+def vk_rdec_prepare_moe(ne, k, nfe, nsh, n_moe : int64; sh_gated, norm_topk, is_gelu, act_oai : bool; wscale : float; router : array<float>; router16 : array<uint16>; dscale : array<float>;
                         rbias : array<float>; gbias : array<float>; ubias : array<float>; dbias : array<float>) : bool {
     let ner = ne + (nsh > 0l && sh_gated ? 1l : 0l)
     let reach = (g_rd_has_host_layers || ne <= MOE_MAX_EXPERTS) && k <= MAX_ROUTED_SLOTS && nfe % 32l == 0l
@@ -653,12 +672,21 @@ def vk_rdec_prepare_moe(ne, k, nfe, nsh, n_moe : int64; sh_gated, norm_topk, is_
         r.moe_db_dev = rd_upload_rows(dbias)
     }
     r.moe_eidx_dev = make_device_buf(MAX_ROUTED_SLOTS * 4l)
+    if (vk_pick_log_()) {
+        r.pick_log_dev = make_device_buf(n_moe * MAX_ROUTED_SLOTS * 4l)
+    }
     r.router_bytes = long_length(router) * 4l
     assert(r.router_bytes == n_moe * r.ner * dim * 4l, "vk_rdec_prepare_moe: the router plane is not [n_moe x ner x dim]")
     r.router_dev = rd_upload_rows(router)
-    if (f16g_shape_ok(dim)) {   //! the f16 mirror serves the cm2 route's window GEMM alone
-        r.router16_bytes = long_length(router) * 2l
-        r.router16_dev = rd_upload_rows_f16(router)
+    if (!empty(router16)) {   // the lane's minted halves: the window's f16 router GEMM reads them, the decode's GEMV the f32 rows
+        assert(long_length(router16) == long_length(router), "vk_rdec_prepare_moe: the router's halves are not the router plane's rows")
+        if (f16g_shape_ok(dim)) {
+            r.router16_bytes = long_length(router16) * 2l
+            r.router16_dev = rd_upload_halves(router16)
+        } elif (g_gpu.coopmat_mode == COOPMAT_MM && dim % 16l == 0l) {
+            r.router16_bytes = (long_length(router16) + ROUTER16_SLACK_ROWS * dim) * 2l
+            r.router16_dev = rd_upload_halves(router16, ROUTER16_SLACK_ROWS * dim)
+        }
     }
     if (empty(dscale)) {
         r.moe_ds_dev = r.dummy
@@ -866,6 +894,7 @@ def vk_rdec_set_moe_layer(l, mir_idx, router_slot, bq, bk, bv, bo, b1, b3, b2, b
     rd_layer_slot(l)
     var L & = unsafe(g_rd.layers[l])
     rd_layer_geom(L, g)
+    L.qsa_slot = g_rd.qsa ? mir_idx : -1l
     rd_attn_sets(L, mir_idx, bq, bk, bv, bo, fq, fk, fv, fo, f1, f3, f2, g_rd.tok_meta.buf, g_rd.cos_dev)
     if (b1 >= 0l) {
         rd_ffn_sets(L, b1, b3, b2, f1, f3, f2)
@@ -883,10 +912,10 @@ def dn_stage_colds(convw : float const?; wnormp : float const?; ap : float const
         var sp = reinterpret<float?>(g_gpu.dn_smalls.mapped)
         sp[0] = eps
         sp[1] = 1.0 / sqrt(float(ds))
-        memcpy(reinterpret<void?>(sp + DN_SM_TAPS), reinterpret<void?>(convw), cd * dconv * 4l)
-        memcpy(reinterpret<void?>(sp + DN_SM_WNORM), reinterpret<void?>(wnormp), ds * 4l)
-        memcpy(reinterpret<void?>(sp + DN_SM_A), reinterpret<void?>(ap), nvh * 4l)
-        memcpy(reinterpret<void?>(sp + DN_SM_DT), reinterpret<void?>(dtp), nvh * 4l)
+        memcpy(reinterpret<void?>(sp + vk_dn_sm_taps()), reinterpret<void?>(convw), cd * dconv * 4l)
+        memcpy(reinterpret<void?>(sp + vk_dn_sm_wnorm()), reinterpret<void?>(wnormp), ds * 4l)
+        memcpy(reinterpret<void?>(sp + vk_dn_sm_a()), reinterpret<void?>(ap), nvh * 4l)
+        memcpy(reinterpret<void?>(sp + vk_dn_sm_dt()), reinterpret<void?>(dtp), nvh * 4l)
     }
 }
 
@@ -897,7 +926,7 @@ def private rdn_upload_constants(L : RLayer; convw : float const?; wnormp : floa
         g_rd.dn_decay_grows ||= unsafe(ap[h]) > 0.0
     }
     batch_cmd_one_shot() $(raw : VkCommandBuffer) {
-        cmd_copy_range(raw, g_gpu.dn_smalls.buf, 0l, L.dn[0].smalls_dev, 0l, DN_SM_HIST * 4l)
+        cmd_copy_range(raw, g_gpu.dn_smalls.buf, 0l, L.dn[0].smalls_dev, 0l, vk_dn_sm_hist() * 4l)
     }
 }
 
@@ -905,11 +934,11 @@ def private rdn_upload_constants(L : RLayer; convw : float const?; wnormp : floa
 def private rdn_state_upload(var st : DnStep; stp : float const?; histp : float const?; cur_par : int) {
     unsafe {
         memcpy(g_gpu.dn_state_stage.mapped, reinterpret<void?>(stp), st.slot_state_bytes)
-        memcpy(reinterpret<void?>(reinterpret<float?>(g_gpu.dn_smalls.mapped) + DN_SM_HIST), reinterpret<void?>(histp), st.ring_image_bytes)
+        memcpy(reinterpret<void?>(reinterpret<float?>(g_gpu.dn_smalls.mapped) + vk_dn_sm_hist()), reinterpret<void?>(histp), st.ring_image_bytes)
     }
     batch_cmd_one_shot() $(raw : VkCommandBuffer) {
         cmd_copy_range(raw, g_gpu.dn_state_stage.buf, 0l, st.state_dev, st.state_byte_off, st.slot_state_bytes)
-        cmd_copy_range(raw, g_gpu.dn_smalls.buf, DN_SM_HIST * 4l, st.smalls_dev,
+        cmd_copy_range(raw, g_gpu.dn_smalls.buf, vk_dn_sm_hist() * 4l, st.smalls_dev,
             st.hist_off * 4l + int64(cur_par) * st.ring_image_bytes, st.ring_image_bytes)
     }
     dn_slot_bind(st.own, stp, histp, cur_par, false)
@@ -954,13 +983,13 @@ def vk_rdec_set_dn_layer(l, bqkv, bz, bout, bbeta, balpha, b1, b3, b2, ba_off : 
     let nslot = g_rd.regions
     let state_bytes = nvh * ds * ds * 4l
     let ring_elems = cd * (g_rd.dn_dconv - 1l)
-    let smalls_bytes = (DN_SM_HIST + nslot * 2l * ring_elems + DN_SM_SLACK) * 4l
+    let smalls_bytes = (vk_dn_sm_hist() + nslot * 2l * ring_elems + DN_SM_SLACK) * 4l
     let state_dev = make_device_buf(state_bytes * nslot)
     let smalls_dev = make_device_buf(smalls_bytes)
     L.dn |> resize(nslot)
     for (s in range64(nslot)) {
         L.dn[s] = DnStep(state_dev = state_dev, smalls_dev = smalls_dev, slot_state_bytes = state_bytes, ring_image_bytes = ring_elems * 4l,
-                         smalls_bytes = smalls_bytes, state_byte_off = s * state_bytes, hist_off = DN_SM_HIST + s * 2l * ring_elems)
+                         smalls_bytes = smalls_bytes, state_byte_off = s * state_bytes, hist_off = vk_dn_sm_hist() + s * 2l * ring_elems)
     }
     rdn_upload_constants(L, convw, wnormp, ap, dtp)
     let pqkv = arena_planes(fqkv, bqkv)
@@ -1052,13 +1081,18 @@ def vk_rdec_upload_dn_ba(rows : array<float>) {
 
 def private rd_upload_rows(rows : array<float>) : uint64 => dev_upload(rows)
 
-def private rd_upload_rows_f16(rows : array<float>) : uint64 {
-    var half : array<float16>
-    half |> reserve(long_length(rows))
-    half |> resize(long_length(rows))
-    cvt_f32_to_f16(unsafe(addr<uint16?>(half[0])), unsafe(addr(rows[0])), long_length(rows))
-    let dev = dev_upload(half)
-    delete half
+let private ROUTER16_SLACK_ROWS = 16l   //! zero rows past the half-float router plane: the KHR GEMM's last fragment reads them
+
+//! the minted halves `rows` on the device as they sit, `slack` zero elements after them
+def private rd_upload_halves(rows : array<uint16>; slack : int64 = 0l) : uint64 {
+    return dev_upload(rows) if (slack == 0l)
+    var padded : array<uint16>
+    padded |> reserve_resize(long_length(rows) + slack)
+    unsafe {
+        memcpy(addr<void?>(padded[0]), addr<void?>(rows[0]), long_length(rows) * 2l)
+    }
+    let dev = dev_upload(padded)
+    delete padded
     return dev
 }
 
@@ -1264,8 +1298,131 @@ def private rd_hc_gemv_set(blk : int64; var meta : HostBuf; xq, xs : uint64; n :
     return gemv_planes_set(int(KqFmt.q8), arena_planes(int(KqFmt.q8), blk), meta.buf, META_BYTES, 0u, xq, xs, n * nb, (n / Q8_BLOCK_ELEMS) * 4l * nb, xbit, y, d * 4l * nb, ybit)
 }
 
+let QSA_POOL_SLACK = 64l   //! pooled-key rows past the last region's: the window's score tile loads whole 16-block fragments
+let QSA_CAP_STEP = 8192l   //! a row's score blocks come in this step: the selection's 256 threads own whole 32-block mask words each
+
+//! a row's score blocks over a region of `seq` positions (`QSA_CAP_STEP`)
+def rd_qsa_cap(seq, ratio : int64) : int64 => (seq / ratio + QSA_CAP_STEP) / QSA_CAP_STEP * QSA_CAP_STEP
+
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_QSA.md#hc-qsa")]
+def vk_rdec_set_qsa(layers : array<int64>; nh, hs, ratio, top_k, half, seq : int64; proj16 : array<uint16>; gains, freq : array<float>; eps, mscale : float) : bool {
+    if (g_gpu != null && g_gpu.dry) {
+        return true
+    }
+    assert(g_rd != null, "vk_rdec_set_qsa: after prepare")
+    var r & = unsafe(*g_rd)
+    let slots = long_length(layers)
+    let prow = hs + nh * hs
+    let nb = r.nb
+    let cap = rd_qsa_cap(seq, ratio)
+    let raw_bytes = r.regions * slots * seq * hs * 2l
+    let pool_bytes = r.regions * slots * (seq / ratio + 1l) * hs * 2l + QSA_POOL_SLACK * hs * 2l
+    if (hs != 128l || !rd_kv16() || raw_bytes / 2l >= 4294967296l || !vk_range_ok(raw_bytes) || !vk_range_ok(long_length(proj16) * 2l)) {
+        to_log(LOG_WARNING, "dasLLAMA vulkan resident: the QSA indexer serves a 128-wide key over an f16 mirror with its rows in one storage range (key {hs}, mirror {g_rd.kv_dt}, raw-key rows {raw_bytes >> 20l} MB, projection {long_length(proj16) * 2l >> 20l} MB, range {vk_max_storage_range() >> 20l} MB)\n")
+        return false
+    }
+    if (!(ensure_qsa_proj_cls() && ensure_qsa_store_cls() && ensure_qsa_pool_cls() && ensure_qsa_query_cls() && ensure_qsa_score_cls()
+            && ensure_qsa_select_cls() && ensure_qsa_list_tok_cls() && ensure_da_attn_f16_qsa_cls())) {
+        to_log(LOG_WARNING, "dasLLAMA vulkan resident: the QSA indexer's class rails declined on this device\n")
+        return false
+    }
+    r.qsa = true
+    r.qsa_slots = slots
+    r.qsa_nh = nh
+    r.qsa_hs = hs
+    r.qsa_ratio = ratio
+    r.qsa_keep = top_k / ratio
+    r.qsa_half = half
+    r.qsa_seq = seq
+    r.qsa_cap = cap
+    r.qsa_eps = eps
+    r.qsa_mscale = mscale
+    r.qsa_w_dev = rd_upload_halves(proj16)   // the lane's minted halves: the token's and the window's projections read this one plane
+    r.qsa_gain_dev = rd_upload_rows(gains)
+    r.qsa_freq_dev = rd_upload_rows(freq)
+    r.qsa_proj_dev = make_device_buf(prow * 4l * nb)
+    r.qsa_raw_dev = make_device_buf(raw_bytes)
+    r.qsa_pool_dev = make_device_buf(pool_bytes)
+    r.qsa_score_dev = make_device_buf(cap * 4l * nb)
+    r.qsa_mask_dev = make_device_buf(cap / 8l * nb)
+    r.qsa_lw = (r.qsa_keep + 2l + 15l) / 16l * 16l
+    r.qsa_list_dev = make_device_buf(r.qsa_lw * 4l * nb)
+    let wbytes = long_length(proj16) * 2l
+    let gbytes = long_length(gains) * 4l
+    let fbytes = long_length(freq) * 4l
+    r.qsa_w_bytes = wbytes
+    r.qsa_gain_bytes = gbytes
+    r.qsa_freq_bytes = fbytes
+    r.qsa_raw_bytes = raw_bytes
+    r.qsa_pool_bytes = pool_bytes
+    let tokb = TOK_META_BYTES * nb
+    let tok = r.tok_meta.buf
+    r.s_qsa_proj = set_qsa_proj_cls(fixed_array(r.xb_dev, r.qsa_w_dev, r.qsa_proj_dev), fixed_array(r.dim * 4l * nb, wbytes, prow * 4l * nb), fixed_array(VHZ_XB, 0u, VHZ_QSA))
+    r.s_qsa_store = set_qsa_store_cls(fixed_array(r.qsa_proj_dev, tok, r.qsa_raw_dev), fixed_array(prow * 4l * nb, tokb, raw_bytes), fixed_array(VHZ_QSA, 0u, VHZ_QSA))
+    r.s_qsa_pool = set_qsa_pool_cls(fixed_array(r.qsa_raw_dev, tok, r.qsa_gain_dev, r.qsa_freq_dev, r.qsa_pool_dev),
+        fixed_array(raw_bytes, tokb, gbytes, fbytes, pool_bytes), fixed_array(VHZ_QSA, 0u, 0u, 0u, VHZ_QSA))
+    r.s_qsa_query = set_qsa_query_cls(fixed_array(r.qsa_proj_dev, tok, r.qsa_gain_dev, r.qsa_freq_dev), fixed_array(prow * 4l * nb, tokb, gbytes, fbytes), fixed_array(VHZ_QSA, 0u, 0u, 0u))
+    r.s_qsa_score = set_qsa_score_cls(fixed_array(r.qsa_proj_dev, tok, r.qsa_pool_dev, r.qsa_score_dev), fixed_array(prow * 4l * nb, tokb, pool_bytes, cap * 4l * nb), fixed_array(VHZ_QSA, 0u, VHZ_QSA, VHZ_QSA))
+    r.s_qsa_select = set_qsa_select_cls(fixed_array(r.qsa_score_dev, tok, r.qsa_mask_dev), fixed_array(cap * 4l * nb, tokb, cap / 8l * nb), fixed_array(VHZ_QSA, 0u, VHZ_QSA))
+    r.qsa_tile = f16_gemm_on() && f16_gemm_khr() && hs % 16l == 0l && cap % 64l == 0l && ensure_qsa_query_f16_cls() && ensure_qsa_score_khr_cls()
+    if (r.qsa_tile) {
+        let qbytes = (nb + 16l) * nh * hs * 2l   // 16 rows of slack: the tile loads whole 16-row fragments
+        r.qsa_q16_dev = make_device_buf(qbytes)
+        r.s_qsa_query16 = set_qsa_query_f16_cls(fixed_array(r.qsa_proj_dev, tok, r.qsa_gain_dev, r.qsa_freq_dev, r.qsa_q16_dev),
+            fixed_array(prow * 4l * nb, tokb, gbytes, fbytes, qbytes), fixed_array(VHZ_QSA, 0u, 0u, 0u, VHZ_QSA))
+        r.s_qsa_score_khr = set_qsa_score_khr_cls(fixed_array(r.qsa_q16_dev, r.qsa_pool_dev, r.qsa_score_dev, tok),
+            fixed_array(qbytes, pool_bytes, cap * 4l * nb, tokb), fixed_array(VHZ_QSA, VHZ_QSA, VHZ_QSA, 0u))
+    }
+    r.s_qsa_list = set_qsa_list_tok_cls(fixed_array(r.qsa_mask_dev, r.qsa_list_dev, tok), fixed_array(cap / 8l * nb, r.qsa_lw * 4l * nb, tokb), fixed_array(VHZ_QSA, VHZ_QSA, 0u))
+    to_log(LOG_INFO, "dasLLAMA vulkan resident: the QSA indexer rides the device - {slots} layers, a region's keys {(raw_bytes + pool_bytes) / r.regions >> 20l} MB, {cap} score blocks a row\n")
+    return true
+}
+
+//! the indexer kernels' push for `nrows` rows of indexer layer `L` in the selected region: positions off the token blocks under `wtok`, else from `pos0`
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_QSA.md#hc-qsa")]
+def rd_qsa_args(L : RLayer; nrows : int64; wtok : bool; pos0 : int64; treg : bool = false) : GkQsaArgs {
+    let hs = g_rd.qsa_hs
+    let prow = hs + g_rd.qsa_nh * hs   // nolint:LINT021 — the bases below multiply 64-bit before the push fields narrow; the arm bounds them
+    let lay = (treg ? 0l : g_rd.region * g_rd.qsa_slots) + L.qsa_slot   // nolint:LINT021 — as `prow`; under `treg` a row's region comes off its token block
+    return GkQsaArgs(treg = treg ? 1u : 0u, mir_units = uint(max(g_rd.mir_units, 1l)), rstride = uint(g_rd.qsa_slots * g_rd.qsa_seq * hs),
+        pstride = uint(g_rd.qsa_slots * (g_rd.qsa_seq / g_rd.qsa_ratio + 1l) * hs),
+        dim = uint(g_rd.dim), hs = uint(hs), nh = uint(g_rd.qsa_nh), ratio = uint(g_rd.qsa_ratio), keep = uint(g_rd.qsa_keep), rows = uint(nrows),
+        wbase = uint(L.qsa_slot * prow * g_rd.dim), nbase = uint(L.qsa_slot * 2l * hs), rbase = uint(lay * g_rd.qsa_seq * hs),
+        pbase = uint(lay * (g_rd.qsa_seq / g_rd.qsa_ratio + 1l) * hs), prow = uint(prow), cap = uint(g_rd.qsa_cap), wtok = wtok ? 1u : 0u, pos0 = uint(pos0),
+        half = uint(g_rd.qsa_half), eps = g_rd.qsa_eps, wscale = 1.0 / sqrt(float(hs)), mscale = g_rd.qsa_mscale)
+}
+
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_QSA.md#hc-qsa")]
+def private rd_encode_qsa(raw : VkCommandBuffer; var h : VkHaz; L : RLayer; nrows : int64) {
+    let hs = g_rd.qsa_hs
+    let nh = g_rd.qsa_nh
+    let prow = hs + nh * hs
+    var pa = rd_qsa_args(L, nrows, true, 0l, g_rd_rows_each)
+    pa.lw = uint(g_rd.qsa_lw)
+    enc_qsa_proj_cls(raw, h, g_rd.s_qsa_proj, pa, nrows * prow)
+    enc_qsa_store_cls(raw, h, g_rd.s_qsa_store, pa, (nrows * hs + 255l) / 256l)
+    enc_qsa_pool_cls(raw, h, g_rd.s_qsa_pool, pa, nrows)
+    let tile = g_rd.qsa_tile   // a token, a verify row and a batched step's row ride one arithmetic, so a round's picks are the plain walk's
+    if (tile) {
+        enc_qsa_query_f16_cls(raw, h, g_rd.s_qsa_query16, pa, nrows * nh)
+    } else {
+        enc_qsa_query_cls(raw, h, g_rd.s_qsa_query, pa, nrows * nh)
+    }
+    rd_ts(raw, "a:qsa_keys")
+    if (tile) {
+        // one session's rows in order share their tiles (the last row sees the most blocks); rows of their own regions take a tile row each
+        enc_qsa_score_khr_cls(raw, h, g_rd.s_qsa_score_khr, pa, (g_rd_rows_each ? nrows : (nrows + 63l) / 64l) * (g_rd.qsa_cap / 64l))
+    } else {
+        enc_qsa_score_cls(raw, h, g_rd.s_qsa_score, pa, (nrows * g_rd.qsa_cap + 255l) / 256l)
+    }
+    rd_ts(raw, "a:qsa_score")
+    enc_qsa_select_cls(raw, h, g_rd.s_qsa_select, pa, nrows)
+    enc_qsa_list_tok_cls(raw, h, g_rd.s_qsa_list, pa, nrows)
+    rd_ts(raw, "a:qsa_select")
+}
+
 //! The hyper-connection mixers' planes (`RdecSetHcFn`): the wide residual and every site's device state.
-[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-draft-head")]
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-draft-head")]
 def vk_rdec_set_hc(hc, lr, n_sites : int64; norm_rows : array<float>; inject_rows : array<float>; down_blks, up_blks : array<int64>; head_norm : array<float>; head_down, head_up : int64;
                    mtp_head_norm : array<float>; mtp_head_down, mtp_head_up : int64; hnorm_rows : array<float>) : bool {
     if (g_gpu != null && g_gpu.dry) {
@@ -1337,12 +1494,17 @@ def vk_rdec_set_hc(hc, lr, n_sites : int64; norm_rows : array<float>; inject_row
     r.s_hc_mix = set_hc_mix_cls(fixed_array(r.hcxn_dev, r.hcgate_dev, r.xb_dev), fixed_array(hcd * 4l * nb, hcd * 4l * nb, dim * 4l * nb), fixed_array(VHZ_XB2, VHZ_UP, VHZ_XB))
     r.s_hc_comb_a = set_hc_comb_cls(fixed_array(r.hcres_dev, r.xb2_dev, r.hcinj_dev, r.dummy, r.dummy),
         fixed_array(hcd * 4l * nb, dim * 4l * nb, hc * 4l * nb, 256l, 256l), fixed_array(VHZ_X, VHZ_XB2, VHZ_MRT, 0u, 0u))
+    verify(ensure_hc_stream_mean_cls(), "vk decode: the stream-mean class rail must engage on a live device")
+    r.s_hc_cap = set_hc_stream_mean_cls(fixed_array(r.hcres_dev, r.xb2_dev), fixed_array(hcd * 4l * nb, dim * 4l * nb), fixed_array(VHZ_X, VHZ_XB2))
     if (r.moe) {   //! the FFN seam's scatter on a routed model reads the routed sum and the gate logit off the router row
         if (r.hacc_dev == 0ul) {
             r.hacc_dev = make_device_buf(dim * 4l * nb)
         }
         r.s_hc_comb_f = set_hc_comb_cls(fixed_array(r.hcres_dev, r.ffnout_dev, r.hcinj_dev, r.hacc_dev, r.moe_dlog_dev),
             fixed_array(hcd * 4l * nb, dim * 4l * nb, hc * 4l * nb, dim * 4l * nb, r.ner * 4l * nb), fixed_array(VHZ_X, VHZ_FFO, VHZ_MRT, VHZ_MDN, VHZ_MRT))
+        verify(ensure_combine_cls(), "vk decode: the routed fold's class rail must engage on a live device")
+        r.s_hc_fold = set_combine_cls(fixed_array(r.hacc_dev, r.moe_ident_dev, r.moe_dw_dev, r.edown_dev),
+            fixed_array(dim * 4l * nb, MAX_ROUTED_SLOTS * 4l, MAX_ROUTED_SLOTS * 4l, nb * r.k * dim * 4l), fixed_array(VHZ_MDN, 0u, VHZ_MRT, VHZ_MDN))
     } else {
         r.s_hc_comb_f = set_hc_comb_cls(fixed_array(r.hcres_dev, r.ffnout_dev, r.hcinj_dev, r.dummy, r.dummy),
             fixed_array(hcd * 4l * nb, dim * 4l * nb, hc * 4l * nb, 256l, 256l), fixed_array(VHZ_X, VHZ_FFO, VHZ_MRT, 0u, 0u))
@@ -1366,9 +1528,7 @@ def vk_rdec_set_hc(hc, lr, n_sites : int64; norm_rows : array<float>; inject_row
         S.s_down = rd_hc_gemv_set(S.bdown, S.m_down, r.hcxnq_dev, r.hcxns_dev, hcd, VHZ_XQ, r.hclo_dev, lr, VHZ_GATE)
         S.s_up = rd_hc_gemv_set(S.bup, S.m_up, r.hcloq_dev, r.hclos_dev, lr, VHZ_HQ, r.hcgate_dev, hcd, VHZ_UP)
     }
-    if (r.experts_host) {
-        rd_host_segments_setup(r)
-    }
+    rd_host_segments_setup(r)   // the chain's commands are its segments in either form: one where no layer is the host's
     rd_invalidate_token()
     return true
 }
@@ -1515,8 +1675,8 @@ def private rd_encode_hc_scatter(raw : VkCommandBuffer; var h : VkHaz; L : RLaye
     enc_hc_comb_cls(raw, h, ffn ? g_rd.s_hc_comb_f : g_rd.s_hc_comb_a, pcc, (hcd * nrows + 255l) / 256l)
 }
 
-[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-verify-rows")]
-def private rd_encode_hc_side(raw : VkCommandBuffer; var h : VkHaz; nrows : int64 = 1l) {
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-verify-rows")]
+def private rd_encode_hc_side(raw : VkCommandBuffer; var h : VkHaz; nrows : int64 = 1l; each : bool = false) {
     let dim = g_rd.dim
     let hc = g_rd.hc_n
     let hcd = hc * dim
@@ -1527,16 +1687,22 @@ def private rd_encode_hc_side(raw : VkCommandBuffer; var h : VkHaz; nrows : int6
     let win = nrows > 1l
     var pcg = GkPleGateArgs(dim = uint(dim), hc = uint(hc), nrows = uint(g_rd.ngram_nrows), rows = win ? uint(nrows) : 0u, pos0 = win ? PLE_POS_TOK : 0u, eps = g_rd.eps, inv_sq = 1.0 / sqrt(float(dim)))
     enc_ple_gate_cls(raw, h, g_rd.s_ple_gate, pcg, hc * nrows)
-    var pcc = GkPleConvArgs(dim = uint(dim), hc = uint(hc), kern = uint(g_rd.ngram_kern), dil = uint(g_rd.ngram_dil), rows = win ? uint(nrows) : 0u, pos0 = win ? PLE_POS_TOK : 0u)
+    var pcc = GkPleConvArgs(dim = uint(dim), hc = uint(hc), kern = uint(g_rd.ngram_kern), dil = uint(g_rd.ngram_dil), rows = win ? uint(nrows) : 0u, pos0 = win ? PLE_POS_TOK : 0u,
+        each = each ? 1u : 0u)
     enc_ple_conv_cls(raw, h, g_rd.s_ple_conv, pcc, (hcd * nrows + 255l) / 256l)
     if (win) {
-        if (g_rd.ring_roll_dev != 0ul) {
+        if (g_rd.ring_roll_dev != 0ul && (!each || g_rd_grp_n > 0l)) {
             let rb = rd_ngram_ring_bytes()
             vhz_dep(raw, h, VHZ_DNSM, 0u, true)
-            cmd_copy_range(raw, g_rd.plehist_dev, g_rd.region * rb, g_rd.ring_roll_dev, 0l, rb)
+            if (g_rd_grp_n == 0l) {
+                cmd_copy_range(raw, g_rd.plehist_dev, g_rd.region * rb, g_rd.ring_roll_dev, g_rd.region * rb, rb)
+            }
+            for (g in range64(g_rd_grp_n)) {
+                cmd_copy_range(raw, g_rd.plehist_dev, g_rd_grp_region[g] * rb, g_rd.ring_roll_dev, g_rd_grp_region[g] * rb, rb)
+            }
             cmd_full_barrier(raw)   //! the commit below writes the ring the copy just read
         }
-        var pcm = PleCommitArgs(dim = uint(dim), hc = uint(hc), nrows = uint(g_rd.ngram_nrows), rows = uint(nrows))
+        var pcm = PleCommitArgs(dim = uint(dim), hc = uint(hc), nrows = uint(g_rd.ngram_nrows), rows = uint(nrows), each = each ? 1u : 0u)
         enc_ple_commit_cls(raw, h, g_rd.s_ple_commit, pcm, (hcd * nrows + 255l) / 256l)
     }
 }
@@ -1796,7 +1962,7 @@ def vk_rdec_hot_dma_flush(l : int64) {
     g_rd.hot_dma_open = false
 }
 
-[hot_path, arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-verify-rows")]
+[hot_path, arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-verify-rows")]
 def vk_rdec_hot_submit_rows(l, nrows : int64; slots : int64 const?; w : float const?) {
     let H & = unsafe(g_rd.hot_layers[l])
     let k = g_rd.k
@@ -1861,6 +2027,7 @@ def private rd_encode_hc_layer(raw : VkCommandBuffer; var h : VkHaz; var L : RLa
     let ncols = uint(nrows)
     rd_encode_hc_mix(raw, h, 2l * l, false, nrows)
     rq_enc(raw, h, L.s_quant_xb, L.recurrent ? L.fqkv : L.fq, dim * nrows)
+    rd_ts(raw, "p:hcmix")
     if (L.recurrent) {
         rd_encode_dn_head(raw, h, L, nrows, ncols, seq, seq)
     } else {
@@ -1869,6 +2036,7 @@ def private rd_encode_hc_layer(raw : VkCommandBuffer; var h : VkHaz; var L : RLa
     rd_encode_hc_scatter(raw, h, L, false, nrows)
     rd_encode_hc_mix(raw, h, 2l * l + 1l, false, nrows)
     rq_enc(raw, h, L.s_quant_xb2, L.f1, dim * nrows)
+    rd_ts(raw, "p:hcmix")
     if (has_dense_triple(L)) {
         rd_encode_ffn(raw, h, L, l, nlfin, nrows, ncols, 0)
     }
@@ -1886,8 +2054,50 @@ def private rd_encode_hc_cat_eh(raw : VkCommandBuffer; var h : VkHaz; nrows : in
     rd_ts(raw, "{pfx}eh")
 }
 
-[cold_path, arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-verify-rows")]
-def private rd_record_hc_segments_n(nrows : int64; seq : bool; var segs : array<VkCommandBuffer>; seg0 : int64) {
+//! a device routed layer's block on the chain: the routed block over the FFN-mixed rows, then every row's k slot rows under their
+//! weights into the routed sum's rows - the rows a host layer's sum lands in, which the FFN seam's scatter reads
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command")]
+def private rd_encode_hc_routed(raw : VkCommandBuffer; var h : VkHaz; var L : RLayer; l, nrows : int64) {
+    rd_encode_moe(raw, h, L, l, nrows)
+    var pcc = GkMoeCombArgs(n = uint(g_rd.dim), k = uint(g_rd.k), r0 = 0u, r1 = uint(nrows * g_rd.k))
+    enc_combine_cls(raw, h, g_rd.s_hc_fold, pcc, nrows)
+    rd_ts(raw, "m:fold")
+}
+
+//! the joint verify being recorded or staged: its streams' rows group after group. 0 groups = one stream's rows in the selected region
+var private g_rd_grp_n = 0l
+var private g_rd_grp_region : int64[16]
+var private g_rd_grp_pos : int64[16]
+var private g_rd_grp_rows : int64[16]
+var private g_rd_grp_off : int64[16]
+var private g_rdq_vj : RdqStamps
+
+//! the group row `i` of the rows being recorded sits in
+def private rd_row_group(i : int64) : int64 {
+    for (g in range64(g_rd_grp_n)) {
+        return g if (i < g_rd_grp_off[g] + g_rd_grp_rows[g])
+    }
+    return max(g_rd_grp_n - 1l, 0l)
+}
+
+//! ... its region
+def private rd_row_region(i : int64) : int64 => g_rd_grp_n == 0l ? g_rd.region : g_rd_grp_region[rd_row_group(i)]
+
+def private rd_row_ends_stream(i, nrows : int64) : bool {
+    return i + 1l == nrows if (g_rd_grp_n == 0l)
+    let g = rd_row_group(i)
+    return i + 1l == g_rd_grp_off[g] + g_rd_grp_rows[g]
+}
+
+//! ... and its rollback row: a stream's rows but its last take one each, the streams' rows packed
+def private rd_row_roll(i : int64) : int64 => g_rd_grp_n == 0l ? i : i - rd_row_group(i)
+
+var private g_rd_rows_each = false   //! the chain's rows being recorded are tokens of their own regions (`rd_record_hc_segments_n` under `each`)
+
+[cold_path, arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-verify-rows"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-rows-each"), arch(at="../ARCHITECTURE_GPU_VULKAN_NROW.md#nrow-verify-command"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-verify-groups")]
+def private rd_record_hc_segments_n(nrows : int64; seq : bool; var segs : array<VkCommandBuffer>; seg0 : int64; each : bool = false) {
+    let rows_each = each || g_rd_grp_n > 0l
+    g_rd_rows_each = rows_each
     rd_fill_gemv_regions_all()
     let dim = g_rd.dim
     let hc = g_rd.hc_n
@@ -1899,6 +2109,9 @@ def private rd_record_hc_segments_n(nrows : int64; seq : bool; var segs : array<
     var raw = segs[seg0]
     unsafe {
         var h = cmd_open(raw, true)
+        if (g_rd.nseg == 1l) {   // the pool holds one command's stamps: a chain cut at a host layer reports its host wall alone
+            rd_stamps_begin(raw)
+        }
         vhz_dep(raw, h, 0u, VHZ_X, true)
         cmd_copy_whole(raw, g_rd.x_host.buf, g_rd.x_dev, dim * 4l * nrows)
         vhz_dep(raw, h, 0u, VHZ_COS, true)
@@ -1911,26 +2124,31 @@ def private rd_record_hc_segments_n(nrows : int64; seq : bool; var segs : array<
         for (l in range64(g_rd.n_layers)) {
             var L & = g_rd.layers[l]
             if (g_rd.ngram && l == g_rd.ngram_layer) {
-                rd_encode_hc_side(raw, h, nrows)
+                rd_encode_hc_side(raw, h, nrows, rows_each)
             }
             rd_encode_hc_layer(raw, h, L, l, nrows, seq, fuse_qkr, nlfin)
-            if (L.moe) {
-                verify(L.experts_host, "vk decode: the hyper-connection chain serves routed experts on the host alone")
+            if (L.moe && L.experts_host) {
                 rd_encode_host_cut(raw, h, L, l, nrows, "")
                 seg++
                 rd_host_resume(raw, segs[seg0 + seg], h, l, nrows)
+            } elif (L.moe) {
+                rd_encode_hc_routed(raw, h, L, l, nrows)
             }
             rd_encode_hc_scatter(raw, h, L, true, nrows)
+            rd_hc_cap(raw, h, l, nrows)
+            rd_ts(raw, "p:hcscat")
         }
         vhz_dep(raw, h, VHZ_X, rd_carry_bit(), true)
         cmd_copy_whole(raw, g_rd.hcres_dev, g_rd.hccarry_out_dev, hcd * 4l * nrows)
         rd_encode_hc_mix(raw, h, g_rd.hc_final_site, true, nrows)
         rd_encode_tail(raw, h, nrows, ncols, false, false)
-        if (nrows > 1l) {
+        if (nrows > 1l && !g_rd.v_plain && !each) {
             rd_encode_hc_verify_warm(raw, h, nrows)
         }
+        pfq_end(raw)
         cmd_close(raw)
     }
+    g_rd_rows_each = false
     verify(seg + 1l == g_rd.nseg, "vk decode: the split command's segments must be the host-expert layers plus one")
 }
 
@@ -1941,7 +2159,10 @@ def private rd_record_segments {
     }
     let seg0 = g_rd.region * g_rd.nseg
     if (g_rd.hc) {
-        rd_record_hc_segments_n(1l, false, g_rd.cmd_seg, seg0)
+        rd_with_form_stamps() {
+            rd_record_hc_segments_n(1l, false, g_rd.cmd_seg, seg0)
+            rd_take_stamps(g_rdq_hc_token, g_pfq_n)
+        }
     } else {
         rd_fill_gemv_regions_all()
         rd_encode_token(g_rd.cmd_seg[seg0], 1l, rd_split_pieces(), false, seg0)
@@ -1950,7 +2171,7 @@ def private rd_record_segments {
     g_rd.seg_recorded[g_rd.region] = true
 }
 
-[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-verify-rows")]
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-verify-rows"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-verify-groups")]
 def private rd_encode_hc_verify_warm(raw : VkCommandBuffer; var h : VkHaz; nrows : int64) {
     let dim = g_rd.dim
     let hc = g_rd.hc_n
@@ -1965,8 +2186,17 @@ def private rd_encode_hc_verify_warm(raw : VkCommandBuffer; var h : VkHaz; nrows
     vhz_dep(raw, h, 0u, VHZ_COS, true)
     cmd_copy_whole(raw, g_rd.head_cos_host.buf, g_rd.head_cos_dev, g_rd.cos_elems * 4l * nrows)
     vhz_dep(raw, h, VHZ_X | rd_carry_bit(), VHZ_GATE, true)
-    cmd_copy_whole(raw, g_rd.hccarry_dev, g_rd.hcsrc_dev, wrowb)
-    cmd_copy_range(raw, g_rd.hccarry_out_dev, 0l, g_rd.hcsrc_dev, wrowb, (nrows - 1l) * wrowb)
+    if (g_rd_grp_n == 0l) {
+        cmd_copy_whole(raw, g_rd.hccarry_dev, g_rd.hcsrc_dev, wrowb)
+        cmd_copy_range(raw, g_rd.hccarry_out_dev, 0l, g_rd.hcsrc_dev, wrowb, (nrows - 1l) * wrowb)
+    }
+    for (g in range64(g_rd_grp_n)) {
+        let off = g_rd_grp_off[g]
+        cmd_copy_range(raw, g_rd.h0_host.buf, g * wrowb, g_rd.hcsrc_dev, off * wrowb, wrowb)
+        if (g_rd_grp_rows[g] > 1l) {
+            cmd_copy_range(raw, g_rd.hccarry_out_dev, off * wrowb, g_rd.hcsrc_dev, (off + 1l) * wrowb, (g_rd_grp_rows[g] - 1l) * wrowb)
+        }
+    }
     var pce = GkAddRmsArgs(dim = uint(dim), add_on = 0u, woff = hb + uint(RDEC_HEAD_ENORM * dim), eps = g_rd.eps, ascale = 1.0, row0 = 0u)
     enc_cls_ar(raw, h, g_rd.head_s_emb_ar, pce, nrows)
     var pcn = GkHcNormArgs(dim = uint(dim), hc = uint(hc), woff = uint(g_rd.hc_hnorm_row * hcd), row0 = 0u, eps = g_rd.eps)
@@ -2018,7 +2248,7 @@ def private rd_stage_head_id(x : array<float>; token : int64) {
 //! The split token (`RdecTokenSplitFn`); `side` is the n-gram side input's gathered row, empty on a model without one.
 [hot_path, arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command")]
 def vk_rdec_token_split(x : array<float>; cossin : array<float>; side : array<float>; pos, cnt : int64; pick_only : bool; var logits : array<float>; experts : RdecHostExpertsFn) : int64 {
-    assert(g_rd != null && g_rd.ready && g_rd.experts_host, "vk_rdec_token_split on a model with no host layers")
+    assert(g_rd != null && g_rd.ready && (g_rd.experts_host || g_rd.hc), "vk_rdec_token_split on a model with no host layers and no hyper-connection chain")
     rd_carry_sync()
     if (g_rd.nseg == 0l || !g_rd.seg_recorded[g_rd.region]) {
         rd_record_segments()
@@ -2054,9 +2284,16 @@ def vk_rdec_token_split(x : array<float>; cossin : array<float>; side : array<fl
     rd_token_close(ts0, guard)
     if (prof) {
         g_rdq_token_ledger.wall_us += double(get_time_usec(ts0))
-        g_rdq_token_ledger.count++
-        if (g_rdq_token_ledger.count % 32l == 0l) {
-            rdq_host_report(g_rdq_token_ledger, "token", 1l)
+        if (g_rdq_hc_token.n > 2u) {
+            if (g_rdq_token_ledger.count % 32l == 31l) {
+                rdq_host_report(g_rdq_token_ledger, "token", 1l)
+            }
+            rdq_sample(g_rdq_token_ledger, "token", rd_layer_census_words(), g_rdq_hc_token)
+        } else {
+            g_rdq_token_ledger.count++
+            if (g_rdq_token_ledger.count % 32l == 0l) {
+                rdq_host_report(g_rdq_token_ledger, "token", 1l)
+            }
         }
     }
     return picked
@@ -2071,7 +2308,7 @@ def rd_enc_cls_epi(raw : VkCommandBuffer; var h : VkHaz; nrows : int64 = 1l) {
     enc_cls_epi(raw, h, g_rd.cls_epi_set, pce, cls_epi_wgs(g_rd.vocab, nrows))
 }
 
-[arch(at="../ARCHITECTURE_GPU_VULKAN_MTP.md#resident-draft-head"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-draft-head")]
+[arch(at="../ARCHITECTURE_GPU_VULKAN_MTP.md#resident-draft-head"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-draft-head")]
 def vk_rdec_set_head(beh : int64; feh : int; bq, bk, bv, bo, b1, b3, b2 : int64; fq, fk, fv, fo, f1, f3, f2 : int; g : RdecLayerGeom) : bool {
     return true if (g_gpu != null && g_gpu.dry)
     assert(g_rd != null && g_rd.ready && g_rd.head_norm_base > 0l, "vk_rdec_set_head on a driver prepared without the head, or before set_cls")
@@ -2131,7 +2368,7 @@ def vk_rdec_set_head(beh : int64; feh : int; bq, bk, bv, bo, b1, b3, b2 : int64;
     return true
 }
 
-[arch(at="../ARCHITECTURE_GPU_VULKAN_MTP.md#resident-verify-rollback")]
+[arch(at="../ARCHITECTURE_GPU_VULKAN_MTP.md#resident-verify-rollback"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-verify-groups")]
 def private rd_roll_alloc {
     var off = 0l
     for (l in range64(long_length(g_rd.layers))) {
@@ -2148,7 +2385,7 @@ def private rd_roll_alloc {
             g_rd.roll_dev = make_device_buf(off * g_rd.roll_rows)
         }
         if (g_rd.ngram) {   //! the n-gram ring rolls back whether or not a recurrent layer's state does
-            g_rd.ring_roll_dev = make_device_buf(rd_ngram_ring_bytes())
+            g_rd.ring_roll_dev = make_device_buf(rd_ngram_ring_bytes() * g_rd.regions)
         }
     }
 }
@@ -2622,6 +2859,10 @@ def private rd_encode_attn_head(raw : VkCommandBuffer; var h : VkHaz; var L : RL
         rd_enc_kv_store(raw, h, L.s_kv_store, false, kvd, hs, nrows, nqh, nkh, mirbase, 0u, q_plane_row, qstride, L.ring)
     }
     return if (kv_only)
+    let qsa = L.qsa_slot >= 0l
+    if (qsa && (nrow_bx & NROW_BX_ATTN) == 0) {
+        rd_encode_qsa(raw, h, L, nrows)
+    }
     let rqk = rd_attn_rqk(L)
     let rowwgs = da_attn_row_wgs(g_rd.n_heads, L.kv_mul, nsplit)   //! a row's workgroups: the kernel's row index and the grid share it
     var pca = DaAttnArgs(kvd = uint(kvd), hs = uint(hs), kv_mul = uint(L.kv_mul),
@@ -2643,6 +2884,10 @@ def private rd_encode_attn_head(raw : VkCommandBuffer; var h : VkHaz; var L : RL
         pca.rowwg = uint(rowgroups)
         pca.comb = 1u
         da_attn_stamp_enc(g_rd.kv_dt, da_slab_of(g_rd.has_sinks, L.kv_mul), raw, h, L.s_attn, pca, rowgroups * nrows)
+    } elif ((nrow_bx & NROW_BX_ATTN) == 0 && qsa) {
+        pca.qsa_ratio = uint(g_rd.qsa_ratio)
+        pca.qsa_lw = uint(g_rd.qsa_lw)
+        enc_da_attn_f16_qsa_cls(raw, h, L.s_attn, pca, rowwgs * nrows)
     } elif ((nrow_bx & NROW_BX_ATTN) == 0) {
         da_attn_stamp_enc(g_rd.kv_dt, da_slab_of(g_rd.has_sinks, L.kv_mul), raw, h, L.s_attn, pca, rowwgs * nrows)
         if (rd_kvtq4()) {
@@ -2688,7 +2933,7 @@ def private rd_encode_dn_head(raw : VkCommandBuffer; var h : VkHaz; var L : RLay
     rd_ts(raw, "d:z")
     if (g_rd.dn_ba_f32) {
         var pcb = GkRouterArgs(ne = uint(2l * nvh), dim = uint(dim), woff = uint(L.ba_off), obase = uint(DN_SM_BETA),
-            ne_split = uint(nvh), obase_split = uint(DN_SM_G), ncols = nr)
+            ne_split = uint(nvh), obase_split = uint(vk_dn_sm_g()), ncols = nr)
         router_enc_cols(false, raw, h, L.s_dnba, pcb, 2l * nvh)
     } else {
         //! the row above sits in the qkv plane's feed form; a beta or alpha plane of the other activation class takes its own requant (no stamp: it bills to the ba role)
@@ -2700,7 +2945,7 @@ def private rd_encode_dn_head(raw : VkCommandBuffer; var h : VkHaz; var L : RLay
         if (kq_sb(L.falpha) != kq_sb(L.fbeta)) {
             rq_enc(raw, h, L.s_quant_xb, L.falpha, dim * nrows)
         }
-        var pcg = GemvArgs(n = uint(dim), d = uint(nvh), nreg = 1u, ybase = uint(DN_SM_G), ncols = ncols, ystride = uint(nvh))
+        var pcg = GemvArgs(n = uint(dim), d = uint(nvh), nreg = 1u, ybase = uint(vk_dn_sm_g()), ncols = ncols, ystride = uint(nvh))
         gemv_enc(L.falpha, raw, h, L.s_dnalpha, pcg, nvh)
     }
     rd_ts(raw, "d:ba")
@@ -2712,7 +2957,7 @@ def private rd_encode_dn_head(raw : VkCommandBuffer; var h : VkHaz; var L : RLay
             pcd.row0 = uint(i)
             rd_enc_dn_step(raw, h, L, pcd, nvh)
             rd_ts(raw, "d:dn_seq")
-            if (roll && i + 1l < nrows && g_rd.roll_dev != 0ul) {
+            if (roll && !rd_row_ends_stream(i, nrows) && g_rd.roll_dev != 0ul) {
                 rd_encode_roll_copy(raw, h, L, i)
                 rd_ts(raw, "d:roll")
             }
@@ -2739,8 +2984,8 @@ def private rd_enc_dn_step(raw : VkCommandBuffer; var h : VkHaz; var L : RLayer;
 
 [arch(at="../ARCHITECTURE_GPU_VULKAN_MTP.md#resident-verify-rollback")]
 def private rd_encode_roll_copy(raw : VkCommandBuffer; var h : VkHaz; L : RLayer; i : int64) {
-    let st & = unsafe(L.dn[g_rd.region])
-    let dst = i * g_rd.roll_row_bytes + L.roll_off
+    let st & = unsafe(L.dn[rd_row_region(i)])
+    let dst = rd_row_roll(i) * g_rd.roll_row_bytes + L.roll_off
     vhz_dep(raw, h, VHZ_DNST | VHZ_DNSM, 0u, true)
     cmd_copy_range(raw, st.state_dev, st.state_byte_off, g_rd.roll_dev, dst, st.slot_state_bytes)
     cmd_copy_range(raw, st.smalls_dev, st.hist_off * 4l, g_rd.roll_dev, dst + st.slot_state_bytes, 2l * st.ring_image_bytes)
@@ -2933,6 +3178,10 @@ def private rd_encode_moe(raw : VkCommandBuffer; var h : VkHaz; var L : RLayer; 
         topk_n_enc(g_rd.ne, raw, h, L.s_topk_n, pct, nrows)
     }
     rd_ts(raw, "m:topk")
+    if (g_rd.pick_log_dev != 0ul) {
+        vhz_dep(raw, h, VHZ_MRT, 0u, true)
+        cmd_copy_range(raw, g_rd.moe_eidx_dev, 0l, g_rd.pick_log_dev, L.router_slot * MAX_ROUTED_SLOTS * 4l, nrows * k * 4l)
+    }
     var pcg = GemvArgs(n = uint(dim), d = uint(nfe), nreg = uint(k) * nr, ybase = 0u)
     if (one && L.egu) {   //! a workgroup an activated Q8_0 block of the hidden rows
         pcg.lanes_per_row = gemv_lanes_per_row(L.fe1, dim)
@@ -2964,9 +3213,34 @@ def private rd_encode_moe(raw : VkCommandBuffer; var h : VkHaz; var L : RLayer; 
         gemv_shell_enc(L.fe2, GEMV_SHELL_SUM, raw, h, L.s_edown_sum, pcd, gemv_wgs(dim * nrows, 0u))
         rd_ts(raw, "m:e_down_sum")
     } else {
+        pcd.rmajor = k * nrows >= RD_RMAJOR_REGIONS && vk_b32_rmajor() ? 1u : 0u
         gemv_enc(L.fe2, raw, h, L.s_edown, pcd, k * dim * nrows)
         rd_ts(raw, "m:e_down")
     }
+}
+
+//! PROBE SEAM: the picks routed slot `slot`'s block wrote in the last command that ran it - its last prompt window under `window` -
+//! `k` a row over its first `rows` rows, appended to `picks`; false where the load was not asked for the log (`set_vk_pick_log_`)
+//! or the slot or the rows are past it
+[arch(at="../ARCHITECTURE_ENGINE_MECHANISMS.md#moe-pick-tape")]
+def vk_rdec_pick_log_(slot, rows : int64; window : bool; var picks : array<int64>) : bool {
+    rd_chain_settle()
+    return false if (g_rd == null || !g_rd.ready || slot < 0l || slot >= g_rd.n_moe || rows <= 0l)
+    let log = window ? g_rd.pf_pick_log : g_rd.pick_log_dev
+    let slot_words = window ? g_rd.pf_np * g_rd.k : MAX_ROUTED_SLOTS
+    let words = rows * g_rd.k
+    return false if (log == 0ul || words > slot_words)
+    var stage = make_host_buf(words * 4l, false, [cached = true])
+    var landed : array<uint>
+    landed |> resize(words)
+    readback_range(log, VHZ_MRT, slot * slot_words * 4l, stage, unsafe(addr<float?>(landed[0])), words * 4l)
+    destroy_host_buf(stage)
+    picks |> reserve(long_length(picks) + words)
+    for (w in landed) {
+        picks |> push(int64(w))
+    }
+    delete landed
+    return true
 }
 
 //! the gemma-4 step's args (`GkMoeCombG4`): the k slots off the slot map, both branches normed, their sum normed, the step scaled,
@@ -2996,6 +3270,18 @@ def private rd_cap(raw : VkCommandBuffer; var h : VkHaz; l, nrows : int64) {
     cmd_copy_range(raw, g_rd.x_dev, 0l, g_rd.cap_host.buf, g_rd.cap_slots[l] * g_rd.nb * g_rd.dim * 4l, nrows * g_rd.dim * 4l)
 }
 
+//! `rd_cap` on the hyper-connection chain: the layer's output rows are the streams' mean of the wide residual, taken into the
+//! attention block's output plane (dead past its scatter) and copied from there
+[arch(at="../ARCHITECTURE_GPU_MTP_ACCEPT.md#dflash-hc-capture")]
+def private rd_hc_cap(raw : VkCommandBuffer; var h : VkHaz; l, nrows : int64) {
+    return if (!rdec_caps_layer(g_rd.cap_slots, l))
+    let dim = g_rd.dim
+    var pcm = GkHcMixArgs(dim = uint(dim), hc = uint(g_rd.hc_n), rows = uint(nrows))
+    enc_hc_stream_mean_cls(raw, h, g_rd.s_hc_cap, pcm, (nrows * dim + 255l) / 256l)
+    vhz_dep(raw, h, VHZ_XB2, 0u, true)
+    cmd_copy_range(raw, g_rd.xb2_dev, 0l, g_rd.cap_host.buf, g_rd.cap_slots[l] * g_rd.nb * dim * 4l, nrows * dim * 4l)
+}
+
 //! a prefill call's `npos` rows fit the window chain's capture block, grown to them where the block drafter captures layers
 def rd_cap_win_room(npos : int64) {
     return if (g_rd.cap_n <= 0l || npos <= g_rd.cap_win_rows)
@@ -3016,6 +3302,7 @@ def rd_cap_window(raw : VkCommandBuffer; var h : VkHaz; l, w0, wlen : int64) {
 //! every recorded token, row, verify, head and chain command forgotten: the next use re-records it
 def private rd_recorded_forget {
     rd_invalidate_token()
+    g_rd.vj_sig |> clear()
     fill(g_rd.sel_recorded, false)
     fill(g_rd.ch_pro_recorded, false)
     fill(g_rd.ch_xlog_recorded, false)
@@ -3040,8 +3327,7 @@ def private rd_caps_free {
 }
 
 //! `layers`: the trunk layers whose output rows every token, verify and prefill command captures from here on (empty = none);
-//! false where the driver cannot capture a layer - a host cut or a hyper-connection chain closes its residual elsewhere
-//! (`RdecBlockCapsArmFn`)
+//! false where the driver cannot capture a layer - a host cut closes its residual off the device (`RdecBlockCapsArmFn`)
 [cold_path]
 def vk_rdec_block_caps_arm(layers : array<int64>) : bool {
     rd_chain_settle()
@@ -3050,8 +3336,7 @@ def vk_rdec_block_caps_arm(layers : array<int64>) : bool {
     rd_recorded_forget()
     return true if (empty(layers))
     let why = (g_rd.experts_host ? "the routed experts run on the host, which cuts a layer's residual off the device"
-        : (g_rd.hc ? "a hyper-connection chain closes the residual off the layer's rows"
-        : (rdec_caps_slots(layers, g_rd.n_layers, g_rd.cap_slots) ? "" : "a capture layer is off the trunk")))
+        : (rdec_caps_slots(layers, g_rd.n_layers, g_rd.cap_slots) ? "" : "a capture layer is off the trunk"))
     if (!empty(why)) {
         rdec_caps_decline_say("vulkan", long_length(layers), why)
         return false
@@ -3453,20 +3738,22 @@ def private rd_sel_guard(guard : bool) {
 
 //! the selection command for `nrows` rows: every earlier submit's writes fenced (the token command's logits), the dispatch, and
 //! the copy of its planes into the host landing where no transfer family carries it; recorded on first use
-def private rd_sel_cmd(nrows : int64) : VkCommandBuffer {
-    var cmd = g_rd.sel_cmd[nrows]
-    if (!g_rd.sel_recorded[nrows]) {
+def private rd_sel_cmd(slot : int64) : VkCommandBuffer {
+    var cmd = g_rd.sel_cmd[slot]
+    if (!g_rd.sel_recorded[slot]) {
         let nb = g_rd.nb
+        let nrows = max(slot, 1l)   // slot 0 is the draft's one row over the rows it scored
+        let vocab = slot == 0l ? g_rd.draft_rows : g_rd.vocab
         record_cmd(cmd, false) $(raw : VkCommandBuffer; var h : VkHaz) {
             cmd_full_barrier(raw)
-            var pc = GkClsSelArgs(vocab = uint(g_rd.vocab))
+            var pc = GkClsSelArgs(vocab = uint(vocab))
             enc_cls_select(raw, h, g_rd.s_select, pc, nrows)
             if (!g_rd.log_xfer) {
                 vhz_dep(raw, h, VHZ_LOG, 0u, true)
                 rd_sel_copies(raw, nrows, nb)
             }
         }
-        g_rd.sel_recorded[nrows] = true
+        g_rd.sel_recorded[slot] = true
     }
     return cmd
 }
@@ -3557,7 +3844,7 @@ def private rd_submit_land(var cmd : VkCommandBuffer; nrows : int64; picks_only 
     if (g_rd_sel_ask) {
         g_rd_sel_ask = false
         g_rd_sel_landed = nrows
-        var sel = rd_sel_cmd(nrows)
+        var sel = rd_sel_cmd(g_rd_sel_draft ? 0l : nrows)
         if (g_rd.log_xfer) {
             submit_signal(cmd)
             let cv = submit_signal(sel)
@@ -4104,7 +4391,7 @@ def private rd_land_one(pick_only : bool; var logits : array<float>) : int64 {
     return -1l
 }
 
-[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-draft-head")]
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-draft-head")]
 def private rd_carry_width : int64 => g_rd.hc ? g_rd.hc_n * g_rd.dim : g_rd.dim
 
 def private rd_carry_src : uint64 => g_rd.hc ? g_rd.hccarry_out_dev : g_rd.xb_dev
@@ -4187,16 +4474,19 @@ def private rd_record_draft {
     g_rd.head_draft_recorded[g_rd.region] = true
 }
 
+var private g_rd_sel_draft = false   //! the next landing's selection reads the draft's rows: the rows under the draft cut
+
+[arch(at="../ARCHITECTURE_GPU_MTP_ACCEPT.md#vk-draft-rows")]
 def private rd_encode_draft_pick(raw : VkCommandBuffer; var h : VkHaz) {
     rq_enc(raw, h, g_rd.s_quant_final, g_rd.cls_fmt_marker, g_rd.dim)
     rd_ts(raw, "t:draft_norm")
-    rd_gemv(g_rd.cls_fmt_marker, raw, h, g_rd.cls_set, g_rd.dim, g_rd.vocab, 1u, uint(g_rd.vocab))
+    rd_gemv(g_rd.cls_fmt_marker, raw, h, g_rd.cls_set, g_rd.dim, g_rd.draft_rows, 1u, uint(g_rd.vocab))
     rd_ts(raw, "t:draft_cls")
     if (rd_cls_epi_on()) {
         rd_enc_cls_epi(raw, h)
         rd_ts(raw, "t:draft_epi")
     }
-    var pcp = ArgmaxArgs(vocab = uint(g_rd.vocab))
+    var pcp = ArgmaxArgs(vocab = uint(g_rd.draft_rows))
     enc_cls_argmax_part(raw, h, g_rd.s_pick_part, pcp, RD_PICK_CHUNKS)
     enc_cls_argmax_fin(raw, h, g_rd.s_pick_fin, pcp, 1l)
     rd_ts(raw, "t:draft_pick")
@@ -4213,7 +4503,7 @@ def private rd_close_draft(raw : VkCommandBuffer; var h : VkHaz) {
     cmd_close(raw)
 }
 
-[cold_path, arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-draft-head")]   //! once per region and set epoch
+[cold_path, arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-draft-head")]   //! once per region and set epoch
 def private rd_record_hc_draft {
     let dim = g_rd.dim
     let hc = g_rd.hc_n
@@ -4222,7 +4512,7 @@ def private rd_record_hc_draft {
     let nlfin = rd_norm_final()
     let (_fuse, fuse_qkr) = rd_fuse_gates()
     var L & = unsafe(g_rd.head)
-    verify(L.moe && L.experts_host, "vk decode: the hyper-connection chain's NextN head serves its routed experts on the host")
+    verify(L.moe, "vk decode: the hyper-connection chain's NextN head is a routed layer")
     rd_fill_head_regions()
     var raw = g_rd.head_draft_cmd[g_rd.region]
     var h = cmd_open(raw, true)
@@ -4242,14 +4532,18 @@ def private rd_record_hc_draft {
     vhz_dep(raw, h, VHZ_XB | VHZ_XB2, VHZ_XB, true)
     rd_encode_hc_cat_eh(raw, h, 1l, true, "p:draft_")
     rd_encode_hc_layer(raw, h, L, l, 1l, false, fuse_qkr, nlfin)
-    rd_encode_host_cut(raw, h, L, l, 1l, "")
-    pfq_end(raw)
-    cmd_close(raw)
-    rd_take_stamps(g_rdq_draft, g_pfq_n)
-    raw = g_rd.hc_draft_cmd[g_rd.region]
-    h = cmd_open(raw, true)
-    rd_stamps_begin(raw)
-    rd_encode_routed_sum(raw, h, l)
+    if (L.experts_host) {
+        rd_encode_host_cut(raw, h, L, l, 1l, "")
+        pfq_end(raw)
+        cmd_close(raw)
+        rd_take_stamps(g_rdq_draft, g_pfq_n)
+        raw = g_rd.hc_draft_cmd[g_rd.region]
+        h = cmd_open(raw, true)
+        rd_stamps_begin(raw)
+        rd_encode_routed_sum(raw, h, l)
+    } else {
+        rd_encode_hc_routed(raw, h, L, l, 1l)
+    }
     rd_encode_hc_scatter(raw, h, L, true)
     vhz_dep(raw, h, VHZ_X, rd_carry_bit(), true)
     cmd_copy_whole(raw, g_rd.hcres_dev, g_rd.hccarry_out_dev, hcd * 4l)
@@ -4265,7 +4559,7 @@ def private rd_record_hc_draft {
     g_rd.head_draft_recorded[g_rd.region] = true
 }
 
-[hot_path, arch(at="../ARCHITECTURE_GPU_VULKAN_MTP.md#resident-draft-head"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-draft-head")]   //! per speculative round, reached through the tier's registered seat
+[hot_path, arch(at="../ARCHITECTURE_GPU_VULKAN_MTP.md#resident-draft-head"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-draft-head")]   //! per speculative round, reached through the tier's registered seat
 def vk_rdec_draft(x : array<float>; token : int64; h : array<float>; cossin : array<float>; row : int64; pick_only : bool; var logits : array<float>; experts : RdecHostExpertsFn) : int64 {
     rd_chain_settle()
     return -1l if (g_rd == null || !g_rd.ready || !g_rd.head_on || !g_rd.carry)
@@ -4294,12 +4588,14 @@ def vk_rdec_draft(x : array<float>; token : int64; h : array<float>; cossin : ar
         tm[0] = TokMeta(pos = uint(row), cnt = uint(row + 1l), parity = 0u, mirbase = 0u, dnslot = uint(g_rd.region))   // the head's region rides the draft command's push
         var cmd = g_rd.head_draft_cmd[g_rd.region]
         let t1 = ref_time_ticks()
-        if (g_rd.hc_nextn) {
+        if (g_rd.hc_nextn && g_rd.head.experts_host) {
             submit_wait(cmd)
             invoke(experts, g_rd.n_layers, reinterpret<float const?>(g_rd.hx_host.mapped), reinterpret<float const?>(g_rd.hlog_host.mapped), reinterpret<float?>(g_rd.hacc_host.mapped))
             cmd = g_rd.hc_draft_cmd[g_rd.region]
         }
+        g_rd_sel_draft = g_rd.draft_rows < g_rd.vocab
         rd_submit_land(cmd, 1l, pick_only)
+        g_rd_sel_draft = false
         let t2 = ref_time_ticks()
         rd_wait_land()
         let t3 = ref_time_ticks()
@@ -4322,8 +4618,17 @@ def vk_rdec_draft(x : array<float>; token : int64; h : array<float>; cossin : ar
     return pick
 }
 
+let private RD_UNDRAFTED = -1.0e30   //! a landed draft row's logit past the draft cut: the device scored no such row
+
+[arch(at="../ARCHITECTURE_GPU_MTP_ACCEPT.md#vk-draft-rows")]
 def private rd_land_draft(pick_only : bool; var logits : array<float>) : int64 {
     let picked = rd_land_one(pick_only, logits)
+    let cut = g_rd.draft_rows
+    if (!pick_only && g_rd_sel_landed == 0l && cut < g_rd.vocab) {   // the row landed whole: its rows past the cut hold an earlier step's logits
+        for (i in range64(cut, g_rd.vocab)) {
+            logits[i] = RD_UNDRAFTED
+        }
+    }
     return picked >= 0l ? picked : rd_landed_pick(0l)
 }
 
@@ -4431,7 +4736,7 @@ def private rd_encode_verify_warm(raw : VkCommandBuffer; var h : VkHaz; nrows : 
 
 //! the verify command at `n` rows: whole into `v_cmd` (its unsplit twin beside it), or, from `seg0` on, the split command's segments
 //! (`hc-verify-rows`) - once per row count, region and set epoch
-[cold_path, arch(at="../ARCHITECTURE_GPU_VULKAN_NROW.md#nrow-verify-command"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-verify-rows")]
+[cold_path, arch(at="../ARCHITECTURE_GPU_VULKAN_NROW.md#nrow-verify-command"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-verify-rows")]
 def private rd_record_verify(n : int64; seg0 : int64 = -1l) {
     rd_fill_gemv_regions_all()
     if (!g_rd.v_plain) {
@@ -4439,8 +4744,7 @@ def private rd_record_verify(n : int64; seg0 : int64 = -1l) {
     }
     rd_ensure_n_sets()
     if (long_length(g_rdq_verify) <= n) {
-        g_rdq_verify |> resize(n + 1l)
-        g_rdq_verify_unsplit |> resize(n + 1l)
+        rd_verify_stamps_room(n)
     }
     if (seg0 >= 0l) {
         rd_with_form_stamps() {
@@ -4496,17 +4800,22 @@ def private rd_v_seg_first(n : int64; record : block<(seg0 : int64) : void>) : i
     return seg0
 }
 
-[cold_path, arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-verify-rows")]
+[cold_path, arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-verify-rows"), arch(at="../ARCHITECTURE_GPU_VULKAN_NROW.md#nrow-verify-command")]
 def private rd_ensure_hc_v_rail : bool {
-    if (!g_rd.head_on || !g_rd.carry || !g_rd.hc_nextn) return rd_v_decline("the NextN head is off the chain (the load log names why)")
+    let plain = !g_rd.head_planned
+    if (!plain && (!g_rd.head_on || !g_rd.carry || !g_rd.hc_nextn)) return rd_v_decline("the NextN head is off the chain (the load log names why)")
     if (g_rd.verify_rows < 2l) return rd_v_decline("the driver was prepared for {g_rd.verify_rows} verify rows (the tier's verify seat was not installed at the load)")
+    if (plain && g_rd.roll_dev == 0ul && g_rd.ring_roll_dev == 0ul) {   // a trunk with no head made no rollback copies at the load: the states' and the ring's, here
+        rd_roll_alloc()
+    }
     if (g_rd.ngram && g_rd.ring_roll_dev == 0ul) return rd_v_decline("the n-gram ring has no rollback copy (the driver was prepared with no verify rows to roll back)")
     if (vk_rdec_token_n_rows() < 2l) return rd_v_decline("the N-row rail declined on this model (its line above); the hyper-connection verify is built on it")
     rd_ensure_n_sets()
     let nb = g_rd.nb
-    let L & = unsafe(g_rd.head)
     let q8 = int(KqFmt.q8)
     if (!gemv_cls_ensure_n(q8, nb)) return rd_v_decline("the q8 mixer planes have no {nb}-column GEMV leaf on this device")
+    return true if (plain)
+    let L & = unsafe(g_rd.head)
     if (!gemv_cls_ensure_n(g_rd.head_eh_fmt, g_rd.hc_n * nb)) return rd_v_decline("the head's eh_proj format {g_rd.head_eh_fmt} has no {g_rd.hc_n * nb}-column GEMV leaf on this device")
     if (!gemv_cls_ensure_n(L.fq, nb)) return rd_v_decline("the head's q format {L.fq} has no {nb}-column GEMV leaf on this device")
     if (!gemv_cls_ensure_n(L.fk, nb)) return rd_v_decline("the head's k format {L.fk} has no {nb}-column GEMV leaf on this device")
@@ -4592,6 +4901,9 @@ def private rd_verify_close(n : int64; guard : bool) {
         }
         g_rd.roll_region = g_rd.roll_dev != 0ul ? r : -1l
         g_rd.roll_vrows = n
+        if (r < long_length(g_rd.roll_grp_rows)) {
+            g_rd.roll_grp_rows[r] = 0l   // the region's own verify is the one a reject rolls back
+        }
     }
 }
 
@@ -4629,22 +4941,29 @@ def private rd_run_host_segments(var cmds : array<VkCommandBuffer>; seg0 : int64
     return host_us
 }
 
-[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-verify-rows")]   //! per speculative round, reached through the tier's registered seat
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-verify-rows"), arch(at="../ARCHITECTURE_GPU_VULKAN_NROW.md#nrow-verify-command")]   //! per speculative round, reached through the tier's registered seat
 def private rd_hc_verify(x, cossin, hemb, hcos, h0, side : array<float>; pos, n : int64; pick_only : bool; var logits : array<float>; var picks : array<int64>; var hid : array<float>; experts : RdecHostExpertsRowsFn) : bool {
     if (g_rd.v_rail == NRail.unasked) {
         g_rd.v_rail = rd_ensure_hc_v_rail() ? NRail.built : NRail.declined
     }
     return false if (g_rd.v_rail != NRail.built)
     return rd_v_rows_mismatch(n) if (n < 2l || n > g_rd.verify_rows)
-    verify(!empty(hcos), "vk_rdec_verify: the hyper-connection chain steps no verify without its head rows (a block drafter's round) - engine bug")
+    let plain = empty(hcos)
+    return false if (!plain && !g_rd.head_on)
+    if (plain != g_rd.v_plain) {
+        rd_v_plain_turn(plain)
+    }
     rd_carry_sync()
     let dim = g_rd.dim
     let hcd = g_rd.hc_n * dim
-    verify(pos >= 1l && long_length(logits) >= n * g_rd.vocab && long_length(picks) >= n && long_length(hid) >= n * hcd && long_length(h0) >= hcd,
+    verify((plain || pos >= 1l) && long_length(logits) >= n * g_rd.vocab && long_length(picks) >= n && (plain || (long_length(hid) >= n * hcd && long_length(h0) >= hcd)),
         "vk_rdec_verify: a verify below row 1 (the head's first row is pos - 1), or a landing short of its rows")
     verify(!g_rd.ngram || long_length(side) >= n * g_rd.ngram_ind, "vk_rdec_verify: the side rows are short of the verify's rows")
+    if (long_length(g_rdq_verify) <= n) {
+        rd_verify_stamps_room(n)
+    }
     let seg0 = rd_v_seg_first(n) $(s0 : int64) {
-        rd_record_hc_segments_n(n, true, g_rd.v_seg, s0)
+        rd_record_hc_verify(n, s0)
     }
     let guard = rd_guard_rows(g_rd.tokens_served, n)
     let picks_only = pick_only && !guard
@@ -4653,10 +4972,12 @@ def private rd_hc_verify(x, cossin, hemb, hcos, h0, side : array<float>; pos, n 
     let prof = vk_prof()
     let ts0 = ref_time_ticks()
     let noids : array<int64>   //! the hyper-connection chain gathers no row on the device
-    rd_verify_stage(x, cossin, hcos, noids, pos, n)
+    rd_verify_stage(x, cossin, hcos, noids, pos, n, plain)
     unsafe {
-        memcpy(g_rd.hemb_host.mapped, addr<void?>(hemb[0]), dim * 4l * n)
-        memcpy(reinterpret<void?>(reinterpret<uint8?>(g_rd.head_cat_host.mapped) + dim * 4l), addr<void?>(h0[0]), hcd * 4l)
+        if (!plain) {
+            memcpy(g_rd.hemb_host.mapped, addr<void?>(hemb[0]), dim * 4l * n)
+            memcpy(reinterpret<void?>(reinterpret<uint8?>(g_rd.head_cat_host.mapped) + dim * 4l), addr<void?>(h0[0]), hcd * 4l)
+        }
         if (g_rd.ngram) {
             memcpy(g_rd.ple_emb_host.mapped, addr<void?>(side[0]), g_rd.ngram_ind * 4l * n)
         }
@@ -4667,7 +4988,7 @@ def private rd_hc_verify(x, cossin, hemb, hcos, h0, side : array<float>; pos, n 
         let t_seg = ref_time_ticks()
         var last = g_rd.v_seg[seg0 + g_rd.nseg - 1l]
         let t = rd_submit_wait(last, n, picks_only, prof)
-        rd_verify_land(n, hcd, picks_only, logits, picks, hid)
+        rd_verify_land(n, hcd, picks_only, logits, picks, hid, plain)
         if (prof) {
             rdq_host_add(g_rdq_verify_ledger, ts0, t1, t.t1, t.t3, ref_time_ticks())
             g_rdq_verify_ledger.submit_us -= rdq_segments_add(g_rdq_verify_ledger, t1, t_seg, host_us)
@@ -4676,9 +4997,16 @@ def private rd_hc_verify(x, cossin, hemb, hcos, h0, side : array<float>; pos, n 
     rd_verify_close(n, guard)
     if (prof) {
         g_rdq_verify_ledger.wall_us += double(get_time_usec(ts0))
-        g_rdq_verify_ledger.count++
-        if (g_rdq_verify_ledger.count % 32l == 0l) {
-            rdq_host_report(g_rdq_verify_ledger, "verify", n)
+        if (g_rdq_verify[n].n > 2u) {
+            if (g_rdq_verify_ledger.count % 32l == 31l) {
+                rdq_host_report(g_rdq_verify_ledger, "verify", n)
+            }
+            rdq_sample(g_rdq_verify_ledger, "verify", rd_layer_census_words(), g_rdq_verify[n])
+        } else {
+            g_rdq_verify_ledger.count++
+            if (g_rdq_verify_ledger.count % 32l == 0l) {
+                rdq_host_report(g_rdq_verify_ledger, "verify", n)
+            }
         }
     }
     return true
@@ -4693,10 +5021,8 @@ def vk_rdec_verify(x, cossin, hemb, hcos, h0, side : array<float>; ids : array<i
     return rd_v_rows_mismatch(n) if (n < 2l || n > vk_rdec_verify_rows())
     let plain = empty(hcos)   //! no head rope rows: a block drafter's round steps the trunk rows alone
     return false if (!plain && !g_rd.head_on)
-    if (plain != g_rd.v_plain) {   //! the recorded commands are the other form's
-        g_rd.v_plain = plain
-        fill(g_rd.v_recorded, false)
-        fill(g_rd.v_seg_recorded, false)
+    if (plain != g_rd.v_plain) {
+        rd_v_plain_turn(plain)
     }
     rd_carry_sync()
     let dim = g_rd.dim
@@ -4774,6 +5100,258 @@ def vk_rdec_verify(x, cossin, hemb, hcos, h0, side : array<float>; ids : array<i
     return true
 }
 
+//! the rollback rows a joint verify of `rows` rows past its streams' last needs: the plane grows to them once, and the
+//! commands that copy into it record again
+[cold_path]
+def private rd_roll_room(rows : int64) {
+    return if (rows <= g_rd.roll_rows || g_rd.roll_row_bytes == 0l)
+    to_log(LOG_INFO, "dasLLAMA vulkan resident: the verify's rollback plane grows to {rows} rows ({g_rd.roll_row_bytes * rows / 1048576l} MB) for the streams' joint verify\n")
+    g_rd.roll_dev = make_device_buf(g_rd.roll_row_bytes * rows)
+    g_rd.roll_rows = rows
+    fill(g_rd.v_seg_recorded, false)
+    g_rd.vj_sig |> clear()
+}
+
+//! the joint verify's rows staged: every row's token block names its stream's region and its own position, the head's a
+//! position below; a stream's first head row takes the stream's own carry
+def private rd_verify_stage_groups(x, cossin, hemb, hcos, h0, side : array<float>; total : int64; plain : bool) {
+    let dim = g_rd.dim
+    let hcd = g_rd.hc_n * dim
+    unsafe {
+        memcpy(g_rd.x_host.mapped, addr<void?>(x[0]), dim * 4l * total)
+        memcpy(g_rd.cos_host.mapped, addr<void?>(cossin[0]), g_rd.cos_elems * 4l * total)
+        if (!plain) {
+            memcpy(g_rd.head_cos_host.mapped, addr<void?>(hcos[0]), g_rd.cos_elems * 4l * total)
+            memcpy(g_rd.hemb_host.mapped, addr<void?>(hemb[0]), dim * 4l * total)
+            memcpy(g_rd.h0_host.mapped, addr<void?>(h0[0]), hcd * 4l * g_rd_grp_n)
+        }
+        if (g_rd.ngram) {
+            memcpy(g_rd.ple_emb_host.mapped, addr<void?>(side[0]), g_rd.ngram_ind * 4l * total)
+        }
+        var tm = reinterpret<TokMeta?>(g_rd.tok_meta.mapped)
+        var hm = reinterpret<TokMeta?>(g_rd.head_tok.mapped)
+        for (g in range64(g_rd_grp_n)) {
+            let r = g_rd_grp_region[g]
+            let pos0 = uint(g_rd_grp_pos[g])
+            let par = g_rd.hybrid ? g_rd.dn_parity[r] : 0
+            for (i in range64(g_rd_grp_rows[g])) {
+                let row = g_rd_grp_off[g] + i
+                let pos = pos0 + uint(i)
+                tm[row] = TokMeta(pos = pos, cnt = pos + 1u, parity = g_rd.hybrid ? uint(par ^ int(i & 1l)) : 0u,
+                    mirbase = uint(r * g_rd.mir_units), dnslot = uint(r))
+                if (!plain) {
+                    hm[row] = TokMeta(pos = pos - 1u, cnt = pos, parity = 0u, mirbase = uint(r * g_rd.mir_units), dnslot = uint(r))
+                }
+            }
+        }
+    }
+}
+
+//! several streams' speculative rows in one command of the chain, each stream's rows a group in every plane and `h0` a pre-draft carry a stream; false = each stream verifies its own
+[hot_path, arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-verify-groups")]   //! per joint round, reached through the tier's registered seat
+def vk_rdec_verify_groups(x, cossin, hemb, hcos, h0, side : array<float>; regions, poss, rows : array<int64>; pick_only : bool; var logits : array<float>; var picks : array<int64>; var hid : array<float>) : bool {
+    rd_chain_settle()
+    return false if (g_rd == null || !g_rd.ready || !g_rd.hc)
+    if (g_rd.v_rail == NRail.unasked) {
+        g_rd.v_rail = rd_ensure_hc_v_rail() ? NRail.built : NRail.declined
+    }
+    let plain = empty(hcos)
+    return false if (g_rd.v_rail != NRail.built || !g_rd.hybrid || (!plain && !g_rd.head_on))
+    if (long_length(g_rd.v_seg) == 0l) {
+        rd_v_seg_alloc()
+    }
+    return false if (g_rd.nseg != 1l)
+    let ng = long_length(regions)
+    var total = 0l
+    for (g in range64(ng)) {
+        return false if (rows[g] < 1l || rows[g] > g_rd.verify_rows || poss[g] < 1l)
+        total += rows[g]
+    }
+    return false if (ng < 2l || ng > 16l || total > g_rd.nb)
+    if (plain != g_rd.v_plain) {
+        rd_v_plain_turn(plain)
+    }
+    rd_carry_sync()
+    let dim = g_rd.dim
+    let hcd = g_rd.hc_n * dim
+    verify(long_length(logits) >= total * g_rd.vocab && long_length(picks) >= total && (plain || (long_length(hid) >= total * hcd && long_length(h0) >= ng * hcd)),
+        "vk_rdec_verify_groups: a landing or the carries short of the streams' rows")
+    verify(!g_rd.ngram || long_length(side) >= total * g_rd.ngram_ind, "vk_rdec_verify_groups: the side rows are short of the streams' rows")
+    rd_roll_room(total - ng)
+    if (g_rd.h0_host.buf == 0ul) {
+        rd_vj_arm(hcd)
+    }
+    let tv0 = ref_time_ticks()
+    g_rd_grp_n = ng
+    var off = 0l
+    for (g in range64(ng)) {
+        g_rd_grp_region[g] = regions[g]
+        g_rd_grp_pos[g] = poss[g]
+        g_rd_grp_rows[g] = rows[g]
+        g_rd_grp_off[g] = off
+        off += rows[g]
+    }
+    var cmd = rd_vj_cmd(ng, total)
+    let guard = rd_guard_rows(g_rd.tokens_served, total)
+    let picks_only = pick_only && !guard
+    rd_sel_guard(guard)
+    g_rd_verify_landed_logits = !picks_only && !g_rd_sel_ask
+    rd_verify_stage_groups(x, cossin, hemb, hcos, h0, side, total, plain)
+    rd_submit_land(cmd, total, picks_only)
+    rd_wait_land()
+    rd_verify_land(total, hcd, picks_only, logits, picks, hid, plain)
+    g_rd.tokens_served += total
+    if (guard) {
+        rd_logits_guard(unsafe(reinterpret<float const?>(g_rd.logits_host.mapped)), g_rd.vocab)
+    }
+    for (g in range64(ng)) {
+        let r = regions[g]
+        for (_i in range64(rows[g])) {
+            rd_dn_advance_parity(r)
+        }
+        g_rd.roll_grp_rows[r] = g_rd.roll_dev != 0ul ? rows[g] : 0l
+        g_rd.roll_grp_base[r] = g_rd_grp_off[g] - g
+        g_rd.roll_grp_off[r] = g_rd_grp_off[g]
+    }
+    g_rd.roll_region = -1l
+    g_rd_grp_n = 0l
+    g_rd_vj_us += int64(get_time_usec(tv0))
+    g_rd_vj_rows += total
+    g_rd_vj_n++
+    if (g_rd_vj_n % 64l == 0l) {
+        rd_vj_say()
+    }
+    return true
+}
+
+//! the verify turns to its plain form (no head warm) or back: every command recorded under the other form is forgotten - the
+//! single stream's, the segments' and the joint verify's layouts
+[cold_path]
+def private rd_v_plain_turn(plain : bool) {
+    g_rd.v_plain = plain
+    fill(g_rd.v_recorded, false)
+    fill(g_rd.v_seg_recorded, false)
+    g_rd.vj_sig |> clear()
+}
+
+//! the chain's verify of `n` rows recorded into its segments from `seg0`: a row count's first use
+[cold_path]
+def private rd_record_hc_verify(n, seg0 : int64) {
+    rd_with_form_stamps() {
+        rd_record_hc_segments_n(n, true, g_rd.v_seg, seg0)
+        rd_take_stamps(g_rdq_verify[n], g_pfq_n)
+    }
+}
+
+//! the verify's stamp lists reach `n` rows
+[cold_path]
+def private rd_verify_stamps_room(n : int64) {
+    g_rdq_verify |> resize(n + 1l)
+    g_rdq_verify_unsplit |> resize(n + 1l)
+}
+
+//! the joint verify's first use: the streams' carry staging, a region's rollback words and the layouts' commands
+[cold_path]
+def private rd_vj_arm(hcd : int64) {
+    g_rd.h0_host = make_host_buf(16l * hcd * 4l, false, [cached = true])
+    g_rd.roll_grp_rows |> resize(g_rd.regions)
+    g_rd.roll_grp_base |> resize(g_rd.regions)
+    g_rd.roll_grp_off |> resize(g_rd.regions)
+    alloc_cmds(g_rd.vj_seg, RD_VJ_SLOTS, true)
+}
+
+//! the layouts' words and their last-used ticks, made where none stand
+[cold_path]
+def private rd_vj_slots_room {
+    g_rd.vj_sig |> resize(RD_VJ_SLOTS * RD_VJ_SIG)
+    g_rd.vj_used |> resize(RD_VJ_SLOTS)
+}
+
+//! the layout of `ng` groups over `total` rows recorded into `slot`, its words kept
+[cold_path]
+def private rd_vj_record(slot, ng, total : int64) {
+    rd_with_form_stamps() {
+        rd_record_hc_segments_n(total, true, g_rd.vj_seg, slot)
+        rd_take_stamps(g_rdq_vj, g_pfq_n)
+    }
+    let b = slot * RD_VJ_SIG
+    g_rd.vj_sig[b] = ng
+    for (g in range64(ng)) {
+        g_rd.vj_sig[b + 1l + 2l * g] = g_rd_grp_region[g]
+        g_rd.vj_sig[b + 2l + 2l * g] = g_rd_grp_rows[g]
+    }
+    g_rd_vj_records++
+}
+
+[cold_path]   //! once every 64 joint verifies
+def private rd_vj_say {
+    to_log(LOG_INFO, "vk_rdec joint verify over {g_rd_vj_n}: {g_rd_vj_us / g_rd_vj_n} us a verify of {float(g_rd_vj_rows) / float(g_rd_vj_n)} rows, {g_rd_vj_records} layouts recorded\n")
+}
+
+//! the N-row command of the hyper-connection chain recorded at `nrows` rows: its first use
+[cold_path]
+def private rd_record_hc_token_n(nrows : int64) {
+    if (g_rd.nseg == 0l) {
+        rd_host_segments_setup(*g_rd)
+    }
+    verify(g_rd.nseg == 1l, "vk_rdec_token_n: the hyper-connection chain steps several streams' rows where no layer's experts are the host's")
+    rd_ensure_n_sets()
+    verify(gemv_cls_ensure_n(int(KqFmt.q8), g_rd.nb), "vk_rdec_token_n: the q8 mixer planes need the device's N-column GEMV leaf")
+    rd_with_form_stamps() {
+        rd_record_hc_segments_n(nrows, false, g_rd.cmd_n, nrows, true)
+        rd_take_stamps(g_rdq_nrow, g_pfq_n)
+    }
+    g_rd.tok_n_recorded[nrows] = true
+}
+
+let private RD_VJ_SLOTS = 16l   //! the joint verify's recorded layouts kept
+let private RD_VJ_SIG = 33l     //! a layout's words: the groups, then a region and its rows a group
+
+var private g_rd_vj_n = 0l
+var private g_rd_vj_us = 0l
+var private g_rd_vj_rows = 0l
+var private g_rd_vj_records = 0l
+
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-verify-groups")]
+def private rd_vj_cmd(ng, total : int64) : VkCommandBuffer {
+    if (long_length(g_rd.vj_sig) == 0l) {
+        rd_vj_slots_room()
+    }
+    var slot = -1l
+    var lru = 0l
+    for (i in range64(RD_VJ_SLOTS)) {
+        let b = i * RD_VJ_SIG
+        var same = g_rd.vj_sig[b] == ng
+        for (g in range64(ng)) {
+            break if (!same)
+            same = g_rd.vj_sig[b + 1l + 2l * g] == g_rd_grp_region[g] && g_rd.vj_sig[b + 2l + 2l * g] == g_rd_grp_rows[g]
+        }
+        if (same) {
+            slot = i
+            break
+        }
+        if (g_rd.vj_used[i] < g_rd.vj_used[lru]) {
+            lru = i
+        }
+    }
+    g_rd.vj_tick++
+    if (slot < 0l) {
+        slot = lru
+        rd_vj_record(slot, ng, total)
+    }
+    g_rd.vj_used[slot] = g_rd.vj_tick
+    return g_rd.vj_seg[slot]
+}
+
+let RD_JOINT_STREAMS = 2l   //! the streams whose rounds one joint verify carries: four streams' whole-depth rows read under the plain batched step
+
+[hot_path, arch(at="../ARCHITECTURE_GPU_MTP_ACCEPT.md#mtp-tick-streams")]   //! per tick of several streams, reached through the tier's registered seat
+def vk_rdec_tick_streams : int64 {
+    return 0l if (g_rd == null || !g_rd.ready || !g_rd.hc)   // no word off a hyper-connection chain: the reading is that chain's
+    let joint = g_rd.hybrid && (g_rd.head_on || !g_rd.head_planned) && !g_rd.experts_host && g_rd.regions > 1l
+    return joint ? RD_JOINT_STREAMS : 1l
+}
+
 var private g_rd_verify_landed_logits = false   //! the last served verify landed its rows' logits: every round without the pick ask, and a guard round under it
 
 //! Whether the last served verify landed the rows' logits (the tier's `landed_logits` seat): a guard round under the pick ask lands them for the over-commit check
@@ -4785,8 +5363,12 @@ def vk_rdec_rollback(a : int64) : bool {
     rd_chain_settle()
     return false if (g_rd == null || !g_rd.ready || !g_rd.hybrid || g_rd.roll_dev == 0ul)
     let r = g_rd.region
-    return false if (r != g_rd.roll_region || a < 0l || a >= g_rd.roll_rows || a + 1l >= g_rd.roll_vrows)
-    let src = a * g_rd.roll_row_bytes
+    let grouped = r < long_length(g_rd.roll_grp_rows) && g_rd.roll_grp_rows[r] > 0l
+    let vrows = grouped ? g_rd.roll_grp_rows[r] : g_rd.roll_vrows
+    let base = grouped ? g_rd.roll_grp_base[r] : 0l
+    let row0 = grouped ? g_rd.roll_grp_off[r] : 0l
+    return false if ((!grouped && r != g_rd.roll_region) || a < 0l || base + a >= g_rd.roll_rows || a + 1l >= vrows)
+    let src = (base + a) * g_rd.roll_row_bytes
     batch_cmd_one_shot() $(raw : VkCommandBuffer) {
         for (L in g_rd.layers) {
             continue if (!L.recurrent)
@@ -4796,18 +5378,22 @@ def vk_rdec_rollback(a : int64) : bool {
         }
         if (g_rd.ring_roll_dev != 0ul) {
             let rb = rd_ngram_ring_bytes()
-            cmd_copy_range(raw, g_rd.ring_roll_dev, 0l, g_rd.plehist_dev, r * rb, rb)
+            cmd_copy_range(raw, g_rd.ring_roll_dev, r * rb, g_rd.plehist_dev, r * rb, rb)
             cmd_full_barrier(raw)
             var h = VkHaz()
             let hcd = g_rd.hc_n * g_rd.dim
-            var pcm = PleCommitArgs(dim = uint(g_rd.dim), hc = uint(g_rd.hc_n), nrows = uint(g_rd.ngram_nrows), rows = uint(a + 1l))
+            var pcm = PleCommitArgs(dim = uint(g_rd.dim), hc = uint(g_rd.hc_n), nrows = uint(g_rd.ngram_nrows), rows = uint(a + 1l), row0 = uint(row0))
             enc_ple_commit_cls(raw, h, g_rd.s_ple_commit, pcm, (hcd * (a + 1l) + 255l) / 256l)
         }
     }
-    for (_i in range64(g_rd.roll_vrows - a - 1l)) {
+    for (_i in range64(vrows - a - 1l)) {
         rd_dn_advance_parity(r)
     }
-    g_rd.roll_region = -1l
+    if (grouped) {
+        g_rd.roll_grp_rows[r] = 0l
+    } else {
+        g_rd.roll_region = -1l
+    }
     return true
 }
 
@@ -4956,7 +5542,7 @@ def private rd_stage_rows_ids(x, ple : array<float>; ids : array<int64>; nrows :
 
 //! the N-row submit: `nrows` rows through one command, each row's logits landed at its own pointer, or - where the
 //! pointer is null - the row's argmax id alone into `picks` (`RdecTokenNFn`)
-[hot_path, arch(at="../ARCHITECTURE_GPU_VULKAN_NROW.md#nrow-token-command")]
+[hot_path, arch(at="../ARCHITECTURE_GPU_VULKAN_NROW.md#nrow-token-command"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-rows-each")]
 def vk_rdec_token_n(x : array<float>; cossin : array<float>; ple : array<float>; ple_raw : bool; ids : array<int64>; poss : array<int64>; cnts : array<int64>; regs : array<int64>; nrows : int64; lrows : array<float?>; var picks : array<int64>; experts : RdecHostExpertsRowsFn) {
     rd_chain_settle()
     assert(g_rd != null && g_rd.ready, "vk_rdec_token_n before prepare/set_cls")
@@ -4977,7 +5563,9 @@ def vk_rdec_token_n(x : array<float>; cossin : array<float>; ple : array<float>;
         rd_n_seg_alloc()
     }
     let seg0 = nrows * g_rd.nseg
-    if (!g_rd.tok_n_recorded[nrows] && segmented) {
+    if (!g_rd.tok_n_recorded[nrows] && g_rd.hc) {
+        rd_record_hc_token_n(nrows)
+    } elif (!g_rd.tok_n_recorded[nrows] && segmented) {
         rd_fill_gemv_regions_all()
         rd_ensure_n_sets()
         rd_record_n_form(g_rd.n_seg[seg0], nrows, nsplit, RdForm.split, false, seg0)
@@ -4997,12 +5585,16 @@ def vk_rdec_token_n(x : array<float>; cossin : array<float>; ple : array<float>;
     }
     //! the rows' form is the batch's furthest row's: the unsplit twin while every row sits under RD_UNSPLIT_POS, the split
     //! form past it at every span (the ruler reads the wide form slower at four rows, ARCHITECTURE_GPU_SHARED_ATTN.md#vk-decode-attn-split)
-    let unsplit = !segmented && g_rd.unsplit_on && maxpos < RD_UNSPLIT_POS
+    let unsplit = !segmented && !g_rd.hc && g_rd.unsplit_on && maxpos < RD_UNSPLIT_POS
     let form = unsplit ? RdForm.unsplit : RdForm.split
     let prof = vk_prof()
     let ts0 = ref_time_ticks()
     unsafe {
-        if (rd_emb_on()) {
+        if (g_rd.hc && g_rd.ngram) {
+            verify(long_length(ple) >= g_rd.ngram_ind * nrows, "vk_rdec_token_n: the n-gram side rows are short")
+            memcpy(g_rd.ple_emb_host.mapped, addr<void?>(ple[0]), g_rd.ngram_ind * 4l * nrows)
+        }
+        if (rd_emb_on() && !g_rd.hc) {
             rd_stage_rows_ids(x, ple, ids, nrows)
         } else {
             verify(long_length(x) >= g_rd.dim * nrows, "vk_rdec_token_n: the rows are short, and no table on the device gathers them")
@@ -5163,6 +5755,79 @@ def vk_rdec_kv_read(l, row0, nrows : int64; var kp : uint8?; var vp : uint8?) {
 }
 
 let private POOL_XFER_CAP = 256l * 1024l * 1024l   //! the pool staging's ceiling: a move past it runs in batches of this size
+
+let private QSA_POOL_ROWS = 16384l   //! the rows a pool dispatch takes: a workgroup a row, under the device's workgroup count
+
+//! the blocks positions [row0, row0 + nrows) of the selected region complete, pooled off the raw keys the region holds: the token
+//! command's own pool kernel over the rows, so a moved session's pooled keys are the ones its own steps wrote
+def private rd_qsa_pool_rows(row0, nrows : int64) {
+    cmd_one_shot() $(raw : VkCommandBuffer; var h : VkHaz) {
+        for (L in g_rd.layers) {
+            continue if (L.qsa_slot < 0l)
+            var p0 = 0l
+            while (p0 < nrows) {
+                let n = min(QSA_POOL_ROWS, nrows - p0)
+                var pa = rd_qsa_args(L, n, false, row0 + p0)
+                enc_qsa_pool_cls(raw, h, g_rd.s_qsa_pool, pa, n)
+                p0 += n
+            }
+        }
+    }
+}
+
+//! The selected region's raw indexer keys of positions [row0, row0 + nrows) moved to `keys` (`up` false) or from it - a slot after a
+//! slot, the plane's own order - a copy a slot through the pool's staging; an up-move then pools the blocks its rows complete
+[cold_path, arch(at="../ARCHITECTURE_GPU_VULKAN_HC_QSA.md#hc-qsa")]   //! once per K/V move, reached through the tier's registered seat
+def vk_rdec_qsa_rows(row0, nrows : int64; var keys : uint16?; up : bool) : bool {
+    rd_chain_settle()
+    return false if (g_rd == null || !g_rd.ready || !g_rd.qsa)
+    return true if (nrows <= 0l)
+    assert(row0 >= 0l && row0 + nrows <= g_rd.qsa_seq, "vk_rdec_qsa_rows: rows past the indexer planes")
+    let hs = g_rd.qsa_hs
+    let slots = g_rd.qsa_slots
+    let cap = max(POOL_XFER_CAP / (slots * hs * 2l), 1l)   // rows a batch
+    var p0 = 0l
+    while (p0 < nrows) {
+        let n = min(cap, nrows - p0)
+        let run = n * hs * 2l   // a slot's bytes of the batch
+        if (g_rd.pool_xfer.bytes < slots * run) {
+            if (g_rd.pool_xfer.bytes > 0l) {
+                destroy_host_buf(g_rd.pool_xfer)
+            }
+            g_rd.pool_xfer = make_host_buf(slots * run, false, [cached = true])
+        }
+        var stage = unsafe(reinterpret<uint8?>(g_rd.pool_xfer.mapped))
+        if (up) {
+            for (slot in range64(slots)) {
+                unsafe {
+                    memcpy(reinterpret<void?>(stage + slot * run), reinterpret<void?>(keys + (slot * nrows + p0) * hs), run)
+                }
+            }
+        }
+        batch_cmd_one_shot() $(raw : VkCommandBuffer) {
+            for (slot in range64(slots)) {
+                let at = ((g_rd.region * slots + slot) * g_rd.qsa_seq + row0 + p0) * hs * 2l
+                if (up) {
+                    cmd_copy_range(raw, g_rd.pool_xfer.buf, slot * run, g_rd.qsa_raw_dev, at, run)
+                } else {
+                    cmd_copy_range(raw, g_rd.qsa_raw_dev, at, g_rd.pool_xfer.buf, slot * run, run)
+                }
+            }
+        }
+        if (!up) {
+            for (slot in range64(slots)) {
+                unsafe {
+                    memcpy(reinterpret<void?>(keys + (slot * nrows + p0) * hs), reinterpret<void?>(stage + slot * run), run)
+                }
+            }
+        }
+        p0 += n
+    }
+    if (up) {
+        rd_qsa_pool_rows(row0, nrows)
+    }
+    return true
+}
 var private @scratch g_pool_xfer_runs : array<RdecKvSpan>
 
 //! The selected region's mirror rows of every span moved to (`up` = false) or from the host in one submit a batch of up to
@@ -5309,9 +5974,9 @@ def private ensure_dnd_state {
 // warm cmd — per token only acts/β/γ refresh and the cmd resubmits as-is.
 def private dn_step_args(cd, kd, nkh, ds, dconv : int64; eps : float) : DnStepArgs {
     return DnStepArgs(cd = uint(cd), kd = uint(kd), nkh = uint(nkh), ds = uint(ds),
-        dconv = uint(dconv), beta_off = uint(DN_SM_BETA), g_off = uint(DN_SM_G),
-        taps_off = uint(DN_SM_TAPS), wnorm_off = uint(DN_SM_WNORM), a_off = uint(DN_SM_A),
-        dt_off = uint(DN_SM_DT), hist_off = uint(DN_SM_HIST),
+        dconv = uint(dconv), beta_off = uint(DN_SM_BETA), g_off = uint(vk_dn_sm_g()),
+        taps_off = uint(vk_dn_sm_taps()), wnorm_off = uint(vk_dn_sm_wnorm()), a_off = uint(vk_dn_sm_a()),
+        dt_off = uint(vk_dn_sm_dt()), hist_off = uint(vk_dn_sm_hist()),
         eps = eps, qscale = 1.0 / sqrt(float(ds)))
 }
 
