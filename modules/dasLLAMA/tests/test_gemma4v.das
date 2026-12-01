@@ -598,3 +598,30 @@ def test_gemma4v_gpu_image_no_cpu_scratch(t : T?) {
     t |> equal(long_length(st.x), 9l * tw.n_embd, "the residual rows sized for a device chain's landing")
     t |> success(empty(st.xb) && empty(st.xb2) && empty(st.qq) && empty(st.hg) && empty(st.hu), "no CPU block scratch on the GPU image")
 }
+
+//! the Metal chain's flavor declines counted so far (0 before any)
+def private gemma4v_metal_flavor_declines() : int64 {
+    var inscope d <- metal_tower_declines()
+    return d?["flavor"] ?? 0l
+}
+
+[test(description = "On a das_metal build a CPU-home gemma4v image of bf16 blocks, not q8, encoded outside the CPU-home scope, is declined by the Metal block chain on its home - one flavor decline counted - whatever its quant")]
+def test_gemma4v_metal_chain_declines_cpu_image(t : T?) {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        let tw = Gemma4vTower(patch = 16l, patch_dim = 768l, merge = 3l, pos_entries = 3l, n_embd = 64l, n_head = 1l, n_ff = 64l,
+            proj_dim = 64l, blk_bf16 = true, layer_w = 8l, layer_w_stride = 8l)
+        var inscope st = Gemma4vState()
+        var inscope planes : array<float>
+        planes |> resize(48l * 48l * 3l)
+        var inscope out : array<float>
+        let f0 = gemma4v_metal_flavor_declines()
+        try {
+            gemma4v_encode(tw, st, planes, 48l, 48l, out)
+        } recover {
+            to_log(LOG_INFO, "gemma4v: the empty CPU image's encode stopped past the Metal chain's decline\n")
+        }
+        t |> equal(gemma4v_metal_flavor_declines() - f0, 1l, "the Metal chain declined the CPU image on its home, not its quant")
+    } else {
+        t |> skip("the Metal block chain's home check - no das_metal in this build")
+    }
+}

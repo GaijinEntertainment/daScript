@@ -3183,7 +3183,7 @@ def private metal_gemma4v_blocks(t : Gemma4vTower; var s : Gemma4vState; planes 
             || t.patch_dim % 32l != 0l || s.grid_w * s.grid_h != npos) {
         return tw_decline(MetalTowerDecline.shape)
     }
-    return tw_decline(MetalTowerDecline.flavor) if (t.q8 && t.dev_backend != TowerDev.metal)
+    return tw_decline(MetalTowerDecline.flavor) if (t.dev_backend != TowerDev.metal)
     if (!metal_tower_init() || !tw_q8_vis_ready(t)) {   // per-encode: re-arms after any shutdown seat
         return tw_decline(MetalTowerDecline.device)
     }
@@ -3395,7 +3395,7 @@ def private metal_gemma3v_blocks(t : Gemma3vTower; var s : Gemma3vState; planes 
     if (d % 64l != 0l || ff % 64l != 0l || hs > 128l) {
         return tw_decline(MetalTowerDecline.shape)
     }
-    return tw_decline(MetalTowerDecline.flavor) if (t.q8 && t.dev_backend != TowerDev.metal)
+    return tw_decline(MetalTowerDecline.flavor) if (t.dev_backend != TowerDev.metal)
     if (!metal_tower_init() || !tw_q8_vis_ready(t) || (g3v_half(t) && !tw_half_ready())) {   // per-encode: re-arms after any shutdown seat
         return tw_decline(MetalTowerDecline.device)
     }
@@ -3576,7 +3576,7 @@ def private metal_qwen3v_blocks(t : Qwen3vTower; var s : Qwen3vState; planes : a
     if (d % 64l != 0l || ff % 64l != 0l || hs > 128l || hs % 2l != 0l || proj % 64l != 0l || npos % 4l != 0l || t.patch_dim % 64l != 0l) {
         return tw_decline(MetalTowerDecline.shape)
     }
-    return tw_decline(MetalTowerDecline.flavor) if (t.q8 && t.dev_backend != TowerDev.metal)
+    return tw_decline(MetalTowerDecline.flavor) if (t.dev_backend != TowerDev.metal)
     if (!metal_tower_init() || !tw_q8_vis_ready(t) || (q3v_half(t) && !t.blk_bf16 && !tw_half_ready())) {   // per-encode: re-arms after any shutdown seat
         return tw_decline(MetalTowerDecline.device)
     }
