@@ -10,6 +10,7 @@ options _dasllama_internal = true
 module dasllama_tower_chains_g4a shared public
 
 require dasllama/dasllama_lint public
+require dasllama/dasllama_mint_only public
 require math
 require daslib/math_boost   // round_up: the conv columns' 64 lattice
 require dasllama/dasllama_math   // reserve_resize
@@ -426,7 +427,7 @@ def tower_q3a_front16(t : Qwen3aTower) : array<uint16> => <- tower_q3a_front16(t
 
 //! gemma4a's device block under the home's prefix (`#tower-dev-block`): the q8 regions off the GEMMs' source form `src` on the q8
 //! lane, the conv slab on both
-[arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
+[arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block"), mint_only(root = true, description = "this mints gemma4a's discrete-home device block")]
 def tower_g4a_bake(t : Gemma4aEncoder; src : TowerSrc; var b : TowerDevBuild; home : string) {
     if (t.q8) {
         var inscope regions <- gemma4a_all_regions(t)
@@ -438,7 +439,7 @@ def tower_g4a_bake(t : Gemma4aEncoder; src : TowerSrc; var b : TowerDevBuild; ho
 
 //! qwen3a's pieces under the home's prefix, behind the core's: the front's f16 slab, and on the q8 lane the conv-out and projector
 //! GEMMs off their source form (`src.xq` / `src.xs16`)
-[arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
+[arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block"), mint_only(root = true, description = "this mints qwen3a's discrete-home device pieces")]
 def tower_q3a_bake(t : Qwen3aTower; src : TowerSrc; var b : TowerDevBuild; home : string) {
     var inscope slab16 <- tower_q3a_front16(t, src.rows)
     tower_dev_put(b, tower_front16_piece(home, "q3a"), unsafe(addr<uint8 const?>(slab16[0])), long_length(slab16) * 2l)

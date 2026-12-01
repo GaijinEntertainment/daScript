@@ -6,6 +6,7 @@ options _dasllama_internal = true
 module dasllama_tts_slab shared public
 
 require dasllama/dasllama_lint public
+require dasllama/dasllama_mint_only public
 require math
 require dasllama/dasllama_kqformat
 require dasllama/dasllama_math
@@ -567,6 +568,7 @@ def tts_dec_write(var w : TtsSlabWriter; d : St2Decoder; var s : TtsDecSlab) {
 }
 
 //! `tts_slab_build` without the leaves of `stored_mask`'s members: the slab, the left-out planes in slot order, the arrays read
+[mint_only(description = "this converts a TTS part's weights into its slab rows, its stored planes left out")]
 def tts_slab_build_stored(var slots : auto(SS); write : block<(var w : TtsSlabWriter; var s : SS) : void>;
                           stored_mask : uint) : tuple<host : array<float>; stored : array<TtsStoredPlane>; spent : array<uint64>> {
     var w = TtsSlabWriter(measure = true, stored_mask = stored_mask)   // both its arrays move out below
@@ -584,6 +586,7 @@ def tts_slab_build_stored(var slots : auto(SS); write : block<(var w : TtsSlabWr
 }
 
 //! the part's writer run twice (a measuring pass, then the fill); the host floats come back to upload, empty when the part carries nothing
+[mint_only(description = "this converts a TTS part's weights into its slab rows")]
 def tts_slab_build(var slots : auto(SS); write : block<(var w : TtsSlabWriter; var s : SS) : void>) : array<float> {
     var built <- tts_slab_build_stored(slots, write, 0u)
     unsafe {

@@ -5,6 +5,7 @@ options _dasllama_internal = true
 module dasllama_common shared public
 
 require dasllama/dasllama_lint public
+require dasllama/dasllama_mint_only public
 require dasllama/dasllama_lever
 require daslib/fio
 require dasllama/dasllama_version public  // DASLLAMA_RELEASE — re-exported so the facade chain carries the module's release counter
@@ -1447,6 +1448,7 @@ def register_model_layout(gs : GatherStackFn; gskq, gsb32 : GatherStackKqFn; gsm
 //! the per-format gather over `src`'s planes in the file's own order - a job view of the mint, whose offset 0 is the job's
 //! `woff`, or a fixture's planes - into the device layout: a q8 region at one row a group and no bias, a superblock or
 //! per-32 region unrepacked; no CPU interleave is ever read
+[mint_only(description = "this converts a region in the file's own block order into a discrete home's device layout")]
 def layout_gather_dispatch(src : Model; f : KqFmt; woff, n, rows, slice_rows : int64; var wq : array<uint8>; var ws : array<uint8>) {
     layout_hooks_check()
     let srows = slice_rows > 0l ? slice_rows : rows

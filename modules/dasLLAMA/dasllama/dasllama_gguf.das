@@ -5,6 +5,7 @@ options _dasllama_internal = true
 module dasllama_gguf shared public
 
 require dasllama/dasllama_lint public
+require dasllama/dasllama_mint_only public
 require dasllama/dasllama_lever
 require daslib/array_boost
 require strings
@@ -1628,6 +1629,7 @@ def gguf_transcode_bf16(m : GGUFMeta; srcbytes : array<uint8> | #; name : string
 
 //! tensor `name` ([rows x n], any type `gguf_read_tensor_f32` decodes) as f16 halves, saturated at the half range, read a row band
 //! at a time so no f32 copy of the whole tensor is held
+[mint_only(description = "this converts a tensor of any decodable type into f16 halves")]
 def gguf_read_tensor_f16_rows(m : GGUFMeta; srcbytes : array<uint8> | #; name : string; rows, n : int64) : array<uint16> {
     let ti = gguf_find_tensor(m, name)
     let have = ti < 0 ? -1l : m.tensors[ti].n_elem
@@ -1718,6 +1720,7 @@ def q8_scale_store(var p : uint16?; h : uint) {
 //! Transcode a Q8_0 tensor straight from disk into our Q8 layout — no fp32 round-trip. int8 quants
 //! copy verbatim to qdst[qoff..]; per-block fp16 scale lands in sdst[soff..] (soff = qoff/32), widened to
 //! f32 or as the file's halfword (`q8_scale_store`). Requires the tensor to be Q8_0 on disk.
+[mint_only(description = "this converts a Q8_0 tensor's file blocks into the engine's quant and scale planes")]
 def gguf_transcode_q8_0(m : GGUFMeta; srcbytes : array<uint8> | #; name : string; var qdst : array<int8>; var sdst : array<auto(ST)>; qoff, soff, expect_n : int64; src_off : int64 = 0l) {
     // src_off (32-aligned element offset) transcodes a sub-range — preserves the original Q8 blocks
     // when splitting a fused tensor (Phi3 attn_qkv / gate_up), so there's no lossy fp32 requantize
@@ -1738,6 +1741,7 @@ def gguf_transcode_q8_0(m : GGUFMeta; srcbytes : array<uint8> | #; name : string
 
 //! `nb` Q8_0 blocks as a file holds them at `srcp` (34 bytes: a halfword scale, 32 quants) split into the quants at `qdp` and
 //! the scales at `sdp`, widened or as the file's halfword (`q8_scale_store`); blocks are disjoint, bit-exact at any lane count
+[mint_only(description = "this converts Q8_0 file blocks into separate quant and scale planes")]
 def q8_0_blocks_split(srcp : uint8 const?; nb : int64; var qdp : int8?; var sdp : auto(ST)?) {
     let njobs = is_job_que_available() ? int(clamp(nb / 32768l, 1l, 64l)) : 1
     maybe_parallel_for(0, int(nb), njobs) $(rb, re) {
@@ -1758,6 +1762,7 @@ def q8_0_blocks_split(srcp : uint8 const?; nb : int64; var qdp : int8?; var sdp 
 
 //! `n` elements of a ggml bin's Q8_0 tensor at byte `off` split as stored (`q8_0_blocks_split`) into `qdst[qoff..]` and
 //! `sdst[soff..]`: the bin's own blocks, no value decoded
+[mint_only(description = "this converts a ggml bin's Q8_0 blocks into separate quant and scale planes")]
 def ggml_bin_split_q8_0(b : array<uint8> | #; off, n : int64; var qdst : array<int8>; var sdst : array<auto(ST)>; qoff, soff : int64) {
     let nb = n / 32l
     return if (nb == 0l)
@@ -1785,6 +1790,7 @@ def gguf_q8_0_blocks(m : GGUFMeta; srcbytes : array<uint8> | #; name : string; e
 //! `expect_n` elements of the Q8_0 tensor `name` from element `src_off`, split into the plane pair a discrete home's q8
 //! kernels read: a block's 32 quant bytes at `q[qoff + 32 * blk]`, its halfword scale's two bytes as the file holds them at
 //! `s[2 * (sblk + blk)]`. No value is decoded: the image holds the file's own bits
+[mint_only(description = "this converts a Q8_0 tensor's file blocks into a discrete home's quant and halfword scale planes")]
 def gguf_split_q8_0(m : GGUFMeta; srcbytes : array<uint8> | #; name : string; var q : array<uint8>; var s : array<uint8>;
                     qoff, sblk, expect_n : int64; src_off : int64 = 0l) {
     let ti = kq_transcode_check(m, name, GGML_TYPE_Q8_0, "Q8_0", src_off, expect_n, 32l)

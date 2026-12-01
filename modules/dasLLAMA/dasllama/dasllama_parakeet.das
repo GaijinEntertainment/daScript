@@ -6,6 +6,7 @@ module dasllama_parakeet shared public
 options _function_length = 0   // model forward/serialize walks mirror the model schema
 
 require dasllama/dasllama_lint public
+require dasllama/dasllama_mint_only public
 require math
 require daslib/fio
 require strings
@@ -318,6 +319,7 @@ def private pk_layer_stride(d, ff, nk : int64) : int64 => 8l * d * d + 4l * ff *
 def private pk_aux_layer_stride(d, nk : int64) : int64 => 16l * d + nk * d
 
 // repack one GEMM region for the active backend (scales index at woff/32, so woff must be 32-aligned)
+[mint_only(description = "this converts a parakeet GEMM region's row-major Q8_0 planes into the active backend's interleave")]
 def private pk_repack(var st : ParakeetStaging; woff, n, d : int64) {
     if (woff % 32l != 0l) {
         panic("parakeet q8: GEMM weight at {woff} is not 32-aligned")
@@ -327,6 +329,7 @@ def private pk_repack(var st : ParakeetStaging; woff, n, d : int64) {
 
 // repack every GEMM region for the active backend's q8q8 kernels; without a selected
 // backend matmul_q8q8_batch reads the flat Q8_0 image as-is
+[mint_only(description = "this converts every parakeet GEMM region into the active backend's interleave")]
 def private pk_repack_all(var st : ParakeetStaging) {
     if (!tower_repack_backend()) {
         return
@@ -523,6 +526,7 @@ def private pk_read_gemm(src : PkSource; b : array<uint8> | #; name : string;
 
 //! a q8 GEMM the file stores Q8_0: its blocks split as stored into `qblob` and the scales (`qscales16` as the file's halfwords on a
 //! GPU flavor's staging, `qscales` widened on the CPU's); false = the tensor is another type, which the lane quantizes
+[mint_only(root = true, description = "this mints a parakeet Q8_0 GEMM's planes off the file's blocks")]
 def private pk_split_stored_q8(src : PkSource; b : array<uint8> | #; name : string; var st : ParakeetStaging; woff, n : int64) : bool {
     if (src.gguf) {
         let gname = pk_gguf_name(name)
@@ -701,7 +705,7 @@ def private pk_read_lstm(src : PkSource; b : array<uint8>#; var dst : array<floa
 //! The transducer decoder into the staging in the image's form (`rnnt_bake`): the carrier's f32 tensors read into scratch under a
 //! net of their own offsets - a GGUF's predictor in torch gate order - then the halves into ``rnnt_wh`` / ``rnnt_jw`` and the slab
 //! into ``blob`` at ``dec_slab``
-[arch(at = "../ARCHITECTURE_MEDIA_ASR.md#rnnt-decode-step")]
+[arch(at = "../ARCHITECTURE_MEDIA_ASR.md#rnnt-decode-step"), mint_only(description = "this converts parakeet's transducer decoder into the image's form")]
 def private pk_bake_decoder(var st : ParakeetStaging; src : PkSource; b : array<uint8>#) {
     let pd = st.e.n_pred_dim
     let n_tokens = st.e.n_vocab + 1l
@@ -797,7 +801,7 @@ def private pk_kq_check_classes(e : ParakeetModel; seats : array<int64>) {
     }
 }
 
-[arch(at = "../ARCHITECTURE_MEDIA_ASR.md#parakeet-kq-seats")]
+[arch(at = "../ARCHITECTURE_MEDIA_ASR.md#parakeet-kq-seats"), mint_only(root = true, description = "this mints parakeet's kq-lane seats off the file")]
 def private pk_kq_fill(var st : ParakeetStaging; src : PkSource; b : array<uint8>#) {
     var inscope jobs <- pk_kq_jobs(st.e)
     var cur = TowerKqCursor()
@@ -961,17 +965,20 @@ def mint_parakeet_model(var st : ParakeetStaging; var out : ParakeetModel; q8 : 
 }
 
 //! The carrier reader proper (a ggml bin or a GGUF) under the running staging's flavor: its halfword lane is the staging's (`tower_load_f16`).
+[mint_only(root = true, description = "this mints the parakeet model's staging off its file")]
 def stage_parakeet_model(path : string; q8 : bool = false) : ParakeetStaging
     => <- stage_parakeet_model(path, q8, tower_load_f16(path, q8, tower_staging_dev()))
 
 //! The carrier reader proper: scalars land in the served model, plane bytes in the staging
 //! arrays beside it. Nothing here is servable — the image build is what produces a live model.
+[mint_only(root = true, description = "this mints the parakeet model's staging off its file")]
 def stage_parakeet_model(path : string; q8, f16 : bool) : ParakeetStaging => <- stage_parakeet_model(path, q8, f16, false)
 
 //! the reader on the kq lane: a quantized GGUF's own planes (`#parakeet-kq-seats`)
 def stage_parakeet_kq_model(path : string) : ParakeetStaging => <- stage_parakeet_model(path, false, false, true)
 
 //! ... with `kq` the kq lane (a quantized GGUF's own planes; `q8` and `f16` then both off)
+[mint_only(root = true, description = "this mints the parakeet model's staging off its file")]
 def stage_parakeet_model(path : string; q8, f16, kq : bool) : ParakeetStaging {
     var st = ParakeetStaging()
     st.e.q8 = q8

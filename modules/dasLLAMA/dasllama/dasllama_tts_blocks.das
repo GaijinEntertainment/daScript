@@ -5,6 +5,7 @@ options _dasllama_internal = true
 module dasllama_tts_blocks shared public
 
 require dasllama/dasllama_lint public
+require dasllama/dasllama_mint_only public
 require math
 require strings
 require daslib/strings_boost
@@ -472,6 +473,7 @@ def weights_walk(var io : TtsBlobIo; var l : TtsLstm) {
 
 //! A matrix [nout][nin] of floats as Q8_0 quants and scales, repacked for the backend where `repack` says so; `w` is
 //! dropped. The one Q8_0 mint of the TTS leaves: a conv's quant matrix, a linear's, an LSTM's two, a voice pack.
+[mint_only(root = true, description = "this mints a TTS matrix of floats into Q8_0 planes")]
 def q8_matrix_mint(var w : array<float>; nin, nout : int64; @exact_size var wq : array<int8>; @exact_size var wqs : array<float>; repack : bool) {
     q8_matrix_seat(nin, nout, wq, wqs, repack) $(var q : array<int8>; var qs : array<float>) {
         quantize_q8_0_into(w, nout * nin, q, qs, 0l, 0l)
@@ -484,6 +486,7 @@ def q8_matrix_mint(var w : array<float>; nin, nout : int64; @exact_size var wq :
 
 // The planes of a Q8_0 matrix [nout][nin] sized and filled by `fill` in disk order - where `repack` says so into decode
 // temps the backend's repack lays them from, the planes written once: what a mint from floats and a read of a stored tensor share.
+[mint_only(description = "this converts a matrix's Q8_0 planes into the active backend's interleave where asked")]
 def private q8_matrix_seat(nin, nout : int64; @exact_size var wq : array<int8>; @exact_size var wqs : array<float>; repack : bool;
                            fill : block<(var q : array<int8>; var qs : array<float>) : void>) {
     wq |> reserve_resize(nout * nin)
@@ -502,6 +505,7 @@ def private q8_matrix_seat(nin, nout : int64; @exact_size var wq : array<int8>; 
 
 //! A matrix [nout][nin] a file stores as Q8_0 - tensor `name`'s blocks from element `src_off` on - taken as quants and
 //! scales, repacked for the backend where `repack` says so: the stored twin of `q8_matrix_mint`, no f32 in between.
+[mint_only(root = true, description = "this mints a TTS matrix a file stores as Q8_0 into its planes")]
 def q8_matrix_read(m : GGUFMeta; bytes : array<uint8> | #; name : string; nin, nout : int64; @exact_size var wq : array<int8>;
                    @exact_size var wqs : array<float>; repack : bool; src_off : int64 = 0l) {
     if (nin % Q8_BLOCK_ELEMS != 0l) {
@@ -514,6 +518,7 @@ def q8_matrix_read(m : GGUFMeta; bytes : array<uint8> | #; name : string; nin, n
 
 //! `q8_matrix_mint` into the staging's form: under a GPU staging (`tts_stage_halves`) the quants in disk order and the scales
 //! narrowed once into halves at `wqh`, `wqs` left empty; else the CPU form
+[mint_only(root = true, description = "this mints a TTS matrix of floats into Q8_0 planes")]
 def q8_matrix_mint(var w : array<float>; nin, nout : int64; @exact_size var wq : array<int8>; @exact_size var wqs : array<float>;
                    @exact_size var wqh : array<uint8>; repack : bool) {
     if (!tts_stage_halves()) {
@@ -537,6 +542,7 @@ def q8_matrix_mint(var w : array<float>; nin, nout : int64; @exact_size var wq :
 
 //! `q8_matrix_read` into the staging's form: under a GPU staging the file's quants and its halfword scales as stored, `wqs`
 //! left empty; else the CPU form
+[mint_only(root = true, description = "this mints a TTS matrix a file stores as Q8_0 into its planes")]
 def q8_matrix_read(m : GGUFMeta; bytes : array<uint8> | #; name : string; nin, nout : int64; @exact_size var wq : array<int8>;
                    @exact_size var wqs : array<float>; @exact_size var wqh : array<uint8>; repack : bool; src_off : int64 = 0l) {
     if (!tts_stage_halves()) {
@@ -917,7 +923,7 @@ def conv1d_kq_eligible(c : TtsConv1d) : bool => c.groups == 1l
 
 //! Mint a dense conv's K-quant rows form in `fmt` (Q4_K, Q5_K or Q6_K) and drop `w`: its quant matrix with K zero-padded
 //! to a whole number of 256-superblocks (`kq_k`), repacked where the backend carries kq kernels.
-[arch(at = "../ARCHITECTURE_TTS.md#tts-tap-stacking")]
+[arch(at = "../ARCHITECTURE_TTS.md#tts-tap-stacking"), mint_only(root = true, description = "this mints a dense conv's K-quant rows form")]
 def conv1d_prepare_kq(var c : TtsConv1d; fmt : KqFmt; repack : bool) {
     if (!conv1d_kq_eligible(c)) {
         panic("dasLLAMA tts: the K-quant form takes a dense conv; got groups={c.groups}")
@@ -935,6 +941,7 @@ def conv1d_prepare_kq(var c : TtsConv1d; fmt : KqFmt; repack : bool) {
 
 // A leaf's K-quant planes [rows][k], filled in disk order, named for the format id `fmt_id` and repacked where the
 // backend carries kq kernels: a conv's and a dense layer's one seat.
+[mint_only(description = "this converts a leaf's disk-order K-quant planes into the active backend's interleave where asked")]
 def private kq_planes_seat(var leaf; fmt_id : int; k, rows : int64; repack : bool) {
     leaf.kq_fmt = fmt_id
     leaf.kq_repacked = false
@@ -962,7 +969,7 @@ def private conv1d_size_kq(var c : TtsConv1d; fmt : KqFmt) : int64 {
 //! Give dense conv `c` - its geometry, `cin` and `cout` set - the quant matrix tensor `name` stores: Q8_0 blocks as the
 //! q8 rows form's planes (`fmt` = `KqFmt.q8`), or the superblocks of a K-quant `fmt` as its planes, repacked for the
 //! backend where `repack` says so. The stored twin of `conv1d_prepare`'s q8 arm and of `conv1d_prepare_kq`.
-[arch(at = "../ARCHITECTURE_TTS.md#tts-tap-stacking")]
+[arch(at = "../ARCHITECTURE_TTS.md#tts-tap-stacking"), mint_only(root = true, description = "this mints a dense conv's quant matrix off the stored tensor")]
 def conv1d_read_quant(var c : TtsConv1d; m : GGUFMeta; bytes : array<uint8> | #; name : string; fmt : KqFmt; repack : bool) {
     if (!conv1d_kq_eligible(c)) {
         panic("dasLLAMA tts: '{name}' is stored quantized; the quant matrix is a dense conv's, got groups={c.groups}")
@@ -1805,6 +1812,7 @@ def tts_blocks_release_scratch() {
 //! Give a layer the K-quant planes of its [nout][nin] weight (`fmt` the kernel-layer id, 4 =
 //! Q4_K; the planes as the GGUF transcoder wrote them) and repack them for the active backend
 //! where it carries kq kernels; nin is a whole number of 256-superblocks by the format's rule.
+[mint_only(root = true, description = "this mints a TTS linear layer's K-quant planes")]
 def linear_take_kq(var l : TtsLinear; fmt : int; var kq, ks : array<uint8>; repack : bool) {
     if (l.nin % 256l != 0l) {
         panic("dasLLAMA tts: a K-quant layer [{l.nout}][{l.nin}] needs nin on 256")

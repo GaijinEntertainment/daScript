@@ -6,6 +6,7 @@ module dasllama_nmt shared public
 options _function_length = 0   // the loader and serialize walks mirror the model schema
 
 require dasllama/dasllama_lint public
+require dasllama/dasllama_mint_only public
 require math
 require daslib/fio
 require daslib/rtti
@@ -490,6 +491,7 @@ def private nmt_int8_as_q8(items : array<MarianItem>; b : array<uint8> | #; name
 }
 
 //! Every weight of the file into the staging's planes per the layout.
+[mint_only(root = true, description = "this mints every translator weight into the staging's planes")]
 def private nmt_fill(items : array<MarianItem>; b : array<uint8> | #; var st : NmtStaging) {
     let d = st.e.d
     let ff = st.e.ff
@@ -563,6 +565,7 @@ def private nmt_fill(items : array<MarianItem>; b : array<uint8> | #; var st : N
 }
 
 //! Every q8 GEMM region repacked for the active backend's q8q8 kernels, each at its own input width.
+[mint_only(description = "this converts the translator's q8 GEMM regions into the active backend's interleave")]
 def private nmt_repack_q8(var st : NmtStaging) {
     let d = st.e.d
     let ff = st.e.ff
@@ -1042,7 +1045,7 @@ def nmt_q8_regions(m : NmtModel) : array<Q8Region> {
 //! The discrete homes' translation device writer (`#tower-dev-block`): every q8 GEMM and the classifier of the source form `src`
 //! row-major at its own element offset into the pieces `nmt.wq` (the quants) and `nmt.ws` (the halfword scales) - the layout the
 //! Vulkan and CUDA q8 GEMVs read; a driver binds them as stored (`nmt_dev_q8`)
-[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
+[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block"), mint_only(root = true, description = "this mints the translator's discrete-home device block")]
 def nmt_dev_bake(m : NmtModel; src : TowerSrc; var b : TowerDevBuild) : bool {
     var inscope regions <- nmt_q8_regions(m)
     tower_bake_q8(b, "nmt", src.q, src.s16, regions)

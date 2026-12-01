@@ -5,6 +5,7 @@ options _dasllama_internal = true
 module dasllama_tower shared public
 
 require dasllama/dasllama_lint public
+require dasllama/dasllama_mint_only public
 require math
 require dasllama/dasllama_math
 require dasllama/dasllama_math_gen   // matmul_f16_batch: the f16-plane GEMM under mm_f16_b
@@ -837,6 +838,7 @@ def tower_read_gemm(m : GGUFMeta; b : array<uint8> | #; name : string; var wblob
 //! Read one GEMM weight onto the q8 serving lane: a Q8_0 tensor's blocks as the file holds them (scales widened), any other
 //! f32-widenable type widened into ``wscratch`` and quantized into qblob/qscales at the 32-aligned region (``wo/32`` indexes
 //! the scales). ``family`` names the panic.
+[mint_only(root = true, description = "this mints a tower GEMM onto the q8 serving lane")]
 def tower_read_gemm_q8(m : GGUFMeta; b : array<uint8> | #; name : string; var qblob : array<int8>;
                        var qscales : array<float>; @scratch var wscratch : array<float>;
                        wo, n_elem : int64; family : string) {
@@ -857,6 +859,7 @@ def tower_read_gemm_q8(m : GGUFMeta; b : array<uint8> | #; name : string; var qb
 
 //! `tower_read_gemm_q8` of a GEMM `width` elements wide laid at `wo` in the backend's interleave where `rep`: read into decode
 //! temps and repacked from them, so the region is written once; row-major in place without `rep`
+[mint_only(description = "this converts a tower GEMM tensor into a q8 region in the backend's interleave")]
 def tower_read_gemm_q8_laid(m : GGUFMeta; b : array<uint8> | #; name : string; var qblob : array<int8>; var qscales : array<float>;
                             @scratch var wscratch : array<float>; wo, width, n_elem : int64; rep : bool; family : string) {
     if (!rep) {
@@ -876,6 +879,7 @@ def tower_read_gemm_q8_laid(m : GGUFMeta; b : array<uint8> | #; name : string; v
 
 //! `n` f32 elements of `src` quantized to Q8_0 at `wo` of qblob / qscales, a GEMM `width` wide: laid once in the backend's
 //! interleave where `rep` (quantized into decode temps, repacked from them), row-major in place without it
+[mint_only(description = "this converts f32 elements into a Q8_0 region in the backend's interleave")]
 def tower_quantize_q8_laid(src : array<float>; n : int64; var qblob : array<int8>; var qscales : array<float>; wo, width : int64; rep : bool) {
     if (!rep) {
         quantize_q8_0_into(src, n, qblob, qscales, wo, wo / 32l)
@@ -891,6 +895,7 @@ def tower_quantize_q8_laid(src : array<float>; n : int64; var qblob : array<int8
 
 //! `tower_read_gemm_q8` into a halfword scale plane, a GPU flavor's source form (`TowerSrc`): a Q8_0 tensor's blocks as the
 //! file holds them, any other type quantized with its scale narrowed once (`cvt_f32_to_f16_sat`), the f32 scales in ``sscratch``
+[mint_only(root = true, description = "this mints a tower GEMM onto the q8 serving lane")]
 def tower_read_gemm_q8(m : GGUFMeta; b : array<uint8> | #; name : string; var qblob : array<int8>;
                        var qscales16 : array<uint16>; @scratch var wscratch : array<float>; @scratch var sscratch : array<float>;
                        wo, n_elem : int64; family : string) {
@@ -941,6 +946,7 @@ def tower_stage_scales_src(var qscales : array<float>; var qscales16 : array<uin
 //! Stage a [file_rows × width] GEMM into a q8 region padded to [pad_rows × width] with zero
 //! rows appended — their quantized outputs are exactly zero, so a non-32-aligned FFN's up/gate
 //! half can emit the padded width its down partner consumes; laid once in the backend's interleave where `rep`.
+[mint_only(root = true, description = "this mints a row-padded q8 GEMM region")]
 def tower_stage_q8_zero_rows(m : GGUFMeta; b : array<uint8> | #; name : string; var qblob : array<int8>;
                              var qscales : array<float>; @scratch var wscratch : array<float>;
                              wo, file_rows, pad_rows, width : int64; rep : bool; family : string) {
@@ -962,6 +968,7 @@ def tower_stage_q8_zero_rows(m : GGUFMeta; b : array<uint8> | #; name : string; 
 //! Stage a [rows × ff] GEMM into a q8 region with each row zero-padded to [rows × fp] — the
 //! down half: the pad columns multiply the up pad's zero outputs, so the padded dot is exact;
 //! laid once in the backend's interleave where `rep`.
+[mint_only(root = true, description = "this mints a column-padded q8 GEMM region")]
 def tower_stage_q8_pad_cols(m : GGUFMeta; b : array<uint8> | #; name : string; var qblob : array<int8>;
                             var qscales : array<float>; @scratch var wscratch : array<float>;
                             @scratch var rowscratch : array<float>; wo, rows, ff, fp : int64; rep : bool; family : string) {
@@ -1294,7 +1301,7 @@ def geglu_quick_lut_rows(var h : array<float>; gate, up : array<float>; ff, npos
 
 //! Tensor `name` stored as the lane's halfwords (BF16 where `bf16`, else F16) copied as stored into `wblob` at `wo`, its
 //! [rows][cols] laid at [pad_rows][pad_cols] with zero halfwords in the pad - the exact lane's GEMM as the file's own bits
-[arch(at="../ARCHITECTURE_IMAGE_GPU_PLANES.md#image-tower-twin-plane")]
+[arch(at="../ARCHITECTURE_IMAGE_GPU_PLANES.md#image-tower-twin-plane"), mint_only(description = "this converts a stored halfword tensor into the exact lane's padded GEMM layout")]
 def tower_put_halves(m : GGUFMeta; b : array<uint8> | #; name : string; var wblob : array<uint16>; wo, rows, cols, pad_rows, pad_cols : int64;
                      bf16 : bool) {
     let ti = gguf_find_tensor(m, name)

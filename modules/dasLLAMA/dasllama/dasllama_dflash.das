@@ -8,6 +8,7 @@ module dasllama_dflash shared public
 // The round is the common one (`mtp_spec_round_k`): this file fills its block-drafter seams.
 
 require dasllama/dasllama_lint public
+require dasllama/dasllama_mint_only public
 require dasllama/dasllama_common   // Model / Session, the round's block seams, embed_row, mm_b_f
 require dasllama/dasllama_gpu_tier   // gpu_home_: the discrete home an attach serves
 require dasllama/dasllama_gguf     // the container reader (+ f16_to_f32 through its public re-export)
@@ -793,6 +794,7 @@ def private size_metal_kq_planes(var dr : DflashDrafter; sz : DflashSizing) {
 //! tensor `name`'s `n` elements transcoded into the format's planes at an even superblock; its element offset back. On
 //! the Metal lane (`metal`) a moving scale plane, sized whole by `size_metal_kq_planes`, takes the tensor's rows in its
 //! Metal form at their superblock, written once
+[mint_only(root = true, description = "this mints a drafter tensor into its K-quant planes, the Metal lane's scale rows in their Metal form")]
 def private append_kq(var p : KqPlanes; m : GGUFMeta; bytes : array<uint8> | #; name : string; fmt : KqFmt; n : int64;
                       metal : bool) : int64 {
     let sb0 = even_sb(long_length(p.q) / kq_qsb(fmt))
@@ -897,6 +899,7 @@ def private dflash_book_w(var dr : DflashDrafter; m : GGUFMeta; bytes : array<ui
 //! The discrete homes' device form of GEMV tensor `name` ([rows][k], format `fmt`, per-tensor `scale`), the one writer of the
 //! Vulkan and CUDA lanes, appended to its format's planes: a Q8_0 tensor split off the file's blocks (`q8_repack`) into `dq` /
 //! `ds`, a superblock tensor transcoded alone and gathered row-major in disk order into `kq`; its first device block back
+[mint_only(root = true, description = "this mints a DFlash drafter tensor's discrete-home device form")]
 def private dflash_dev_w(var dr : DflashDrafter; m : GGUFMeta; bytes : array<uint8> | #; name : string; fmt : KqFmt; k, rows : int64;
                          scale : float) : int64 {
     if (fmt == KqFmt.q8) {

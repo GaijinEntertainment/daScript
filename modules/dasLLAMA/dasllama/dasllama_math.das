@@ -5,6 +5,7 @@ options _dasllama_internal = true
 module dasllama_math shared public
 
 require dasllama/dasllama_lint public
+require dasllama/dasllama_mint_only public
 require math
 require daslib/math_boost public  // round_up: re-exported for the engine's requirers
 require dasllama/dasllama_env  // the g_env_* knob globals ([EnvConfig] declarations; ENVIRONMENT.md is generated from them)
@@ -1795,6 +1796,7 @@ def set_bake_b32_repack(fmt : KqFmt; f : RepackQ51Fn) {
 
 //! The per-32 repack the LOAD path invokes — the gen generic under a
 //! cross-box override with a grp<mr> target, else the active slot.
+[mint_only(description = "this converts nothing itself: it hands out the per-32 repack that converts disk-order blocks into the backend's interleave")]
 def active_repack_b32(fmt : KqFmt) : RepackQ51Fn {
     let bake = g_bake_cpu_override && dlim_b32_mr(g_bake_cpu, fmt) > 1l
     return bake ? g_bake_b32_repack[int(fmt)] : g_b32[int(fmt)].repack
@@ -1958,10 +1960,13 @@ def set_bake_kq_repack(f : RepackKqFn) {
 
 //! The repack to HOIST as a value into a job lane or call inline (stream_repack_one): the
 //! registered slot normally, the bake twin while a cross-box override is armed.
+[mint_only(description = "this converts nothing itself: it hands out the q8 repack that converts row-major Q8_0 planes into the backend's interleave")]
 def active_repack_q8q8() : RepackQ8Q8Fn => g_bake_cpu_override ? g_bake_q8q8_repack : g_repack_q8q8
 
+[mint_only(description = "this converts nothing itself: it hands out the MXFP4 repack that converts disk-order blocks into the backend's interleave")]
 def active_repack_mx4() : RepackMx4Fn => g_bake_cpu_override ? g_bake_mx4_repack : g_repack_mx4
 
+[mint_only(description = "this converts nothing itself: it hands out the K-quant repack that converts disk-order superblocks into the backend's interleave")]
 def active_repack_kq() : RepackKqFn => g_bake_cpu_override ? g_bake_kq_repack : g_repack_kq
 
 //! True while a cross-box bake override is armed (converter main thread only — the streaming
@@ -2426,6 +2431,7 @@ def matmul_kq_batch_at(fmt : int; var y : float?; kq, ks : uint8 const?; xq : in
 }
 
 //! `repack_kq_weight` over the region's own base pointers (the quant plane's and the scale plane's), IN PLACE.
+[mint_only(description = "this converts a K-quant region's disk-order planes into the active backend's interleave in place")]
 def repack_kq_weight_at(fmt : int; var kq, ks : uint8?; n, d : int64) {
     invoke(g_repack_kq, fmt, kq, ks, null, null, n, d)
 }
@@ -2448,6 +2454,7 @@ def matmul_kq_active(fmt : int; var y : array<float> | #; kq : array<uint8> | #;
 //! Repack one K-quant weight tensor (region at element offset woff in the fmt's planes, shape
 //! [d rows x n cols]) into the active backend's kq layout, IN PLACE. No-op unless a kq-capable
 //! backend is active. n % 256 == 0 (the K-quant row invariant).
+[mint_only(description = "this converts a K-quant tensor's disk-order planes into the active backend's interleave in place")]
 def repack_kq_weight(fmt : int; var kq : array<uint8>; var ks : array<uint8>; woff, n, d : int64) {
     let sb = woff / 256l
     let qsb = kq_qsb(fmt)
@@ -2488,6 +2495,7 @@ def repack_q8q8_weight(var qblob : array<int8>; var qscales : array<float>; woff
 
 //! `repack_q8q8_weight` read from the region's planar quants `sq` and f32 scales `ss` (both from element 0) into qblob /
 //! qscales at `woff`: the destination written once, in the active backend's layout (row-major without one)
+[mint_only(description = "this converts planar Q8_0 quants and scales into the active backend's interleave")]
 def repack_q8q8_weight_from(var qblob : array<int8>; var qscales : array<float>; woff, n, d : int64; sq : array<int8>; ss : array<float>) {
     if (long_length(sq) < n * d || long_length(ss) < n * d / 32l) {
         panic("repack_q8q8_weight_from: source planes of {long_length(sq)} quants / {long_length(ss)} scales, want {n * d} / {n * d / 32l}")

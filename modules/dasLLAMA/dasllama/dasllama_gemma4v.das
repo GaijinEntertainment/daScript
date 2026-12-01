@@ -5,6 +5,7 @@ options _dasllama_internal = true
 module dasllama_gemma4v shared public
 
 require dasllama/dasllama_lint public
+require dasllama/dasllama_mint_only public
 require daslib/fio
 require strings
 require daslib/apply
@@ -348,6 +349,7 @@ def private g4v_layout(var t : Gemma4vTower; var off : int64&; var woff : int64&
 
 // the reads, in layout order — the per-block f32 region is ln1 ln2 attn_post ffn_post q_norm k_norm
 // then the seven clamps; the GEMM region follows G4V_BLK_GEMM_NAMES
+[mint_only(root = true, description = "this mints gemma4v's block planes off the file")]
 def private g4v_read_planes(m : GGUFMeta; bytes : array<uint8> | #; var st : Gemma4vStaging; gemm_sizes : array<int64>) {
     let d = st.t.n_embd
     let hd = d / st.t.n_head

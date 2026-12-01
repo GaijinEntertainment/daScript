@@ -5,6 +5,7 @@ options _dasllama_internal = true
 module dasllama_qwen25v shared public
 
 require dasllama/dasllama_lint public
+require dasllama/dasllama_mint_only public
 require daslib/fio
 require strings
 require daslib/apply
@@ -340,6 +341,7 @@ def private q25v_stage_gemm_f32(m : GGUFMeta; bytes : array<uint8> | #; name : s
 }
 
 //! GEMM `name` onto its plane at `wo`: the file's halfwords into `wblob` on the halfword lane (`tower_put_halves`), else f32 in `blob`
+[mint_only(root = true, description = "this mints a qwen25v GEMM onto its plane")]
 def private q25v_read_gemm(m : GGUFMeta; bytes : array<uint8> | #; name : string; var st : Qwen25vStaging; half : bool;
                            @scratch var rowscratch : array<float>; g, wo, n : int64) {
     let d = st.t.n_embd

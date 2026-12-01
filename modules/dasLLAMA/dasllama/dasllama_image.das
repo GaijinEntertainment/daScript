@@ -7,6 +7,7 @@ options _cyclomatic_complexity = 0   // image walk/GC bodies mirror the archive 
 options _function_length = 0   // same
 
 require dasllama/dasllama_lint public
+require dasllama/dasllama_mint_only public
 require dasllama/dasllama_lever
 require dasllama/dasllama_ple
 require daslib/fio
@@ -1701,6 +1702,7 @@ def private vk_mint_view_at(f : KqFmt; woff, n : int64) : bool {
 }
 
 //! a Q8_0 entry split straight off the file's blocks; false where the run holding it is not Q8_0 on disk
+[mint_only(description = "this converts a Q8_0 entry's file blocks into a discrete home's quant and halfword scale planes")]
 def private vk_mint_split_q8(woff, n : int64; var wq : array<uint8>; var ws : array<uint8>) : bool {
     var run <- stream_job_span(*g_vk_mint_streamed_model, g_vk_mint_jobs, KqFmt.q8, woff, n)
     let direct = stream_run_q8_on_disk(*g_vk_mint_meta, g_vk_mint_jobs, run)
@@ -1712,7 +1714,7 @@ def private vk_mint_split_q8(woff, n : int64; var wq : array<uint8>; var ws : ar
     return direct
 }
 
-[arch(at = "../ARCHITECTURE_IMAGE_VULKAN.md#image-vulkan-mint"), unused_argument(disk)]
+[arch(at = "../ARCHITECTURE_IMAGE_VULKAN.md#image-vulkan-mint"), unused_argument(disk), mint_only(description = "this converts one region of the source into a discrete home's device layout")]
 def private vk_mint_gather_hook(fmt : int; woff, n, rows, slice_rows : int64;
                                 var wq : array<uint8>; var ws : array<uint8>; disk : bool) : bool {
     let f = kq_fmt_of_slot(fmt)
@@ -1791,7 +1793,7 @@ def private vk_mint_trim_decline(var t : Model; jobs : array<FillJob>) : string 
 
 //! the token table written into `t.embq` / `t.embs` in device layout straight off the gguf, as the walk's gathers write an entry -
 //! nothing for a tied table where `tied_once` (the image's classifier entry holds it); "" where it wrote or nothing writes
-[arch(at = "../ARCHITECTURE_IMAGE_VULKAN.md#image-vulkan-mint")]
+[arch(at = "../ARCHITECTURE_IMAGE_VULKAN.md#image-vulkan-mint"), mint_only(root = true, description = "this mints the token table into the device layout straight off the gguf")]
 def private vk_mint_emb_decline(var t : Model; jobs : array<FillJob>; tied_once : bool) : string {
     let why = trim_emb_decline(t)
     return why if (!empty(why))
@@ -1824,7 +1826,7 @@ def private vk_mint_source_set(m : GGUFMeta; bytes : array<uint8> | #; t : Model
     g_vk_mint_decline_reason = ""
 }
 
-[arch(at="../ARCHITECTURE_IMAGE_VULKAN.md#image-vulkan-mint")]
+[arch(at="../ARCHITECTURE_IMAGE_VULKAN.md#image-vulkan-mint"), mint_only(root = true, description = "this mints a discrete home's lane off the gguf")]
 def private vk_mint_walk(m : GGUFMeta; bytes : array<uint8> | #; var t : Model; var w : ImgWriter;
                          var sections : array<ImgSection>; jobs : array<FillJob>) {
     let at = w_page(w)
@@ -2557,6 +2559,7 @@ def gguf_live_loaded(t : Model) : bool
 
 //! the GPU walk over `t` with every region gathered off the gguf mapping (`gm`, `gbytes`) through the mint's hook and placed on
 //! the device as the walk goes: no plan collected, no sink. "" where the whole-model driver armed and every host layer streams
+[mint_only(root = true, description = "this mints a discrete home's regions off the gguf mapping as the live load places them")]
 def private gguf_live_walk(t : Model; gm : GGUFMeta; gbytes : array<uint8>; jobs : array<FillJob>) : string {
     vk_mint_source_set(gm, gbytes, t, jobs)
     vulkan_live_begin(@@vk_mint_gather_hook)

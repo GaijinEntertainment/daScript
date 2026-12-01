@@ -6,6 +6,7 @@ options _dasllama_internal = true
 module dasllama_tower_tts shared public
 
 require dasllama/dasllama_lint public
+require dasllama/dasllama_mint_only public
 require math
 require daslib/enum_trait   // enum_length: a home's slot by its `TowerDev`
 require dasllama/dasllama_math
@@ -279,7 +280,7 @@ def private ts_member_fmt(m : int) : KqFmt {
 def private ts_member_slot(m : int) : int => m == TS_ST_F16 ? TTS_PK_ST_HALVES : int(ts_member_fmt(m))
 
 //! own member `m`'s leaves in the Metal layout, each plane 16-byte placed (a K-quant one at an even superblock), pad rows zero; device-free
-[cold_path]
+[cold_path, mint_only(root = true, description = "this mints a TTS member's leaves in the Metal layout")]
 def private ts_gather_member_metal(stored : array<TtsStoredPlane>; members : array<int>; var leaves : array<TsLeaf>; m : int; @exact_size var wq, ws : array<uint8>) {
     if (ts_shared_member(m) == TS_ST_Q8) {
         var bytes = 0l
@@ -327,7 +328,7 @@ def private ts_gather_member_metal(stored : array<TtsStoredPlane>; members : arr
 }
 
 //! member `m`'s leaves into its plane pair in its layout, each at its `woff` (into `leaves`), pad rows zero, planes to 16 bytes; no device
-[cold_path]
+[cold_path, mint_only(root = true, description = "this mints a TTS member's leaves into its device plane pair")]
 def private ts_gather_member(stored : array<TtsStoredPlane>; members : array<int>; var leaves : array<TsLeaf>; m : int; @exact_size var wq, ws : array<uint8>;
                              dev : TowerDev) {
     if (m >= TS_ST_OWN) {
@@ -371,7 +372,7 @@ def private ts_gather_member(stored : array<TtsStoredPlane>; members : array<int
 }
 
 //! a part's pieces under `name` into `b` (`.rows`, `.wq<m>`/`.ws<m>` in `dev`'s layout, `.leaves`, `.slots`), read arrays into `b.spent`
-[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
+[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block"), mint_only(description = "this converts a TTS part's weights into its slab rows and member planes in a home's layout")]
 def tts_part_bake(var b : TowerDevBuild; dev : TowerDev; name : string; var slots : auto(SS); write : block<(var w : TtsSlabWriter; var s : SS) : void>;
                   spend : bool = true; dense : bool = false; dense_fmts : uint = TS_OWN_ANY) {
     var built <- tts_slab_build_stored(slots, write, TS_STORED_MASK)
@@ -492,7 +493,7 @@ def tts_pk_block_layout(dev : TowerDev) : uint64 {
     return layout
 }
 
-[cold_path, arch(at="../ARCHITECTURE_GPU_TOWER_TTS.md#tts-st2-seats")]
+[cold_path, arch(at="../ARCHITECTURE_GPU_TOWER_TTS.md#tts-st2-seats"), mint_only(root = true, description = "this mints StyleTTS2's GPU device block")]
 def tts_st2_bake(m : StyleTts2Model; var b : TowerDevBuild; dev : TowerDev) : bool {
     //! false (the model takes no flavor) where a part's shapes sit off the seats' stamps; device-free
     return false if (!tts_albert_ok(m.albert) || !tts_text_ok(m.text_encoder, TS_LSTM_MAX_HIDDEN) || !tts_pred_ok(m.predictor, TS_LSTM_MAX_HIDDEN) || !tts_dec_ok(m.decoder))
@@ -2211,7 +2212,7 @@ var private g_ts_pkf_scratch : TsScratch
 var private @scratch g_ts_pk_rows : array<int64>   //! the codec chain's row counts: the frames, the 200 Hz rows, each stage's rows
 var private @scratch g_ts_pk_kv_host : array<float>
 
-[cold_path, arch(at="../ARCHITECTURE_GPU_TOWER_TTS.md#tts-st2-seats")]
+[cold_path, arch(at="../ARCHITECTURE_GPU_TOWER_TTS.md#tts-st2-seats"), mint_only(root = true, description = "this mints Pocket's GPU device block")]
 def tts_pk_bake(m : PocketModel; var b : TowerDevBuild; dev : TowerDev) : bool {
     //! false (the model takes no flavor) where a part's shapes sit off the seats' stamps; device-free
     let frames_ok = tts_pk_frames_ok(m, TS_PK_ATTN_HS, TS_PK_GEMV_MAX_NIN) $(l : TtsLinear) : bool {

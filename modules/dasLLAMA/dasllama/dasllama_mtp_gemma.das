@@ -5,6 +5,7 @@ options _dasllama_internal = true
 module dasllama_mtp_gemma shared public
 
 require dasllama/dasllama_lint public
+require dasllama/dasllama_mint_only public
 require dasllama/dasllama_common   // Model/Session, embed_row, the KV-cache row accessors
 require dasllama/dasllama_gguf     // the container reader (+ f16_to_f32 through its public re-export)
 require dasllama/dasllama_math     // rmsnorm / geglu / softmax / rope_scaled_neox_tab
@@ -393,6 +394,7 @@ def private plan_drafter(var dr : GemmaDrafter; m : GGUFMeta; var plans : array<
 
 //! The discrete homes' device form of the sidecar's Q8_0 tensor `ti`, the one writer of the Vulkan and CUDA lanes: the file's
 //! blocks split (`q8_repack`) into `dq` (32 quant bytes a block) and `ds` (an f16 scale a block); its first block back
+[mint_only(root = true, description = "this mints a Gemma assistant drafter tensor's discrete-home device form")]
 def private gemma_dev_w(var dr : GemmaDrafter; m : GGUFMeta; bytes : array<uint8> | #; ti : int; n : int64) : int64 {
     var raw : array<uint8>
     gguf_read_tensor_raw(m, bytes, m.tensors[ti].name, raw)

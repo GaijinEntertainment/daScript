@@ -9,6 +9,7 @@ options _dasllama_internal = true
 module dasllama_tower_chains_whisper shared public
 
 require dasllama/dasllama_lint public
+require dasllama/dasllama_mint_only public
 require math
 require dasllama/dasllama_kqformat
 require dasllama/dasllama_math
@@ -155,7 +156,7 @@ def tower_aud_stem16(t : AudioTower; rows : PlaneF) : array<uint16> {
 
 //! a whisper-class tower's device block under the home's prefix (`#tower-dev-block`): the q8 regions off the GEMMs' source form `src`
 //! (`q` / `s16`), and the stem's f16 slab where it has a stem
-[arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
+[arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block"), mint_only(root = true, description = "this mints a whisper-class tower's discrete-home device block")]
 def tower_aud_bake(t : AudioTower; src : TowerSrc; var b : TowerDevBuild; home : string) {
     if (t.q8) {
         var inscope offs : array<LayerOffs>

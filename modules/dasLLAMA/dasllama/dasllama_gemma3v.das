@@ -5,6 +5,7 @@ options _dasllama_internal = true
 module dasllama_gemma3v shared public
 
 require dasllama/dasllama_lint public
+require dasllama/dasllama_mint_only public
 require daslib/fio
 require strings
 require daslib/apply
@@ -355,6 +356,7 @@ def private g3v_stage_gemm_f32(m : GGUFMeta; b : array<uint8> | #; name : string
 
 //! exact-lane block GEMM `g` (`name`, `n` served elements) as the file's F16 halfwords into `wblob` at `wo`, the FFN pair at its
 //! padded width (`tower_put_halves`)
+[mint_only(root = true, description = "this mints a gemma3v exact-lane GEMM as the file's halfwords")]
 def private g3v_put_halves(m : GGUFMeta; b : array<uint8> | #; name : string; var st : Gemma3vStaging; g, wo, n : int64) {
     let d = st.t.n_embd
     if (g == GEMMA3V_GEMM_UP) {
@@ -368,6 +370,7 @@ def private g3v_put_halves(m : GGUFMeta; b : array<uint8> | #; name : string; va
 
 // the reads, in layout order — the per-block f32 region is ln1 w/b ln2 w/b, then the six GEMM
 // biases in GEMMA3V_GEMM_* order; the GEMM region follows the same order
+[mint_only(root = true, description = "this mints gemma3v's block planes off the file")]
 def private g3v_read_planes(m : GGUFMeta; bytes : array<uint8> | #; var st : Gemma3vStaging;
                             names : array<string>; gemm_sizes : array<int64>; half : bool) {
     let d = st.t.n_embd

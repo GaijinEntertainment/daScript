@@ -10,6 +10,7 @@ options _dasllama_internal = true
 module dasllama_tower_chains_fc shared public
 
 require dasllama/dasllama_lint public
+require dasllama/dasllama_mint_only public
 require math
 require daslib/math_boost   // round_up: the GigaAM front's 64 and 128 lattices
 require dasllama/dasllama_kqformat
@@ -242,7 +243,7 @@ def private tower_fc_kq_plan(recs : array<Q8Region>; gseats : array<TowerGemmSea
 
 //! one K-quant member's seats - disk-order superblocks in `kq` / `ks` - gathered in the tier's device layout at their block bases
 //! (`seats`) into `wq` / `ws`
-[cold_path]
+[cold_path, mint_only(root = true, description = "this mints a FastConformer K-quant member's device planes")]
 def private tower_fc_gather_kq_member(kq, ks : PlaneU8; recs : array<Q8Region>; gseats : array<TowerGemmSeat>; fmt : int; seats : array<TowerFcSeat>;
                                       q_bytes, s_bytes : int64; var wq, ws : array<uint8>) {
     var inscope no_site_words : array<uint>
@@ -258,7 +259,7 @@ def private tower_fc_gather_kq_member(kq, ks : PlaneU8; recs : array<Q8Region>; 
 
 //! A FastConformer chain's planes for home `home`'s device block off the GEMMs' source form `src` (`tower_dev_write_q8`): the q8
 //! planes or the kq lane's member planes and seats, none on the exact lane
-[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
+[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block"), mint_only(root = true, description = "this mints a FastConformer chain's discrete-home device planes")]
 def tower_fc_bake(fc : TowerFc; offs : array<CanaryLayerOffs>; gseats : array<TowerGemmSeat>; src : TowerSrc; var b : TowerDevBuild; home : string) {
     assert(!fc.kq_repacked, "a GPU flavor stages its K-quant planes in disk order")
     var wq, ws : array<uint8>
@@ -328,7 +329,7 @@ def tower_fc_dev_seats(fc : TowerFc; home : string; @scratch @exact_size var sea
 
 //! the FastConformer front's f16 conv panel for home `home`'s device block, staged as the upload stages it - off the f32 plane, or
 //! off the staging's rows (`rows`, ``devrows``) where the plane skips the conv (`c0_w` -1); rows of another length panic
-[cold_path]
+[cold_path, mint_only(description = "this converts the FastConformer front's first conv into its padded f16 panel")]
 def tower_cn_front_bake(fc : TowerFc; rows : PlaneF; var b : TowerDevBuild; home : string) {
     let off_rows = fc.c0_w < 0l
     if (off_rows && rows.n != fc.nch * 9l) {
@@ -346,6 +347,7 @@ def tower_ga_twin_piece(home : string) : string => "{home}.ga.twin"
 
 //! GigaAM's two front convs as one f16 slab on the 64 lattice, conv0 [nch][kd0] then conv2 [d][kd2] - off the f32 plane, or off
 //! the staging's rows (`rows`, ``devrows``: c0 then c2) where the plane skips them (`c0_w` -1)
+[mint_only(description = "this converts GigaAM's two front convs into one f16 slab on the 64 lattice")]
 def tower_ga_front16(m : GigaamModel; rows : PlaneF) : array<uint16> {
     let k = m.subs_kernel
     let nch = m.n_sub_ch
@@ -368,7 +370,7 @@ def tower_ga_front16(m : GigaamModel; rows : PlaneF) : array<uint16> {
 
 //! GigaAM's front for `home`'s device block: the two convs' f16 slab (`tower_ga_front16`, off `rows` where the plane skips
 //! them), then the mel's twiddles and window
-[cold_path]
+[cold_path, mint_only(description = "this converts GigaAM's front convs and mel tables into a discrete home's device block")]
 def tower_ga_front_bake(m : GigaamModel; rows : PlaneF; var b : TowerDevBuild; home : string) : bool {
     let n_bins = m.n_fft / 2l + 1l
     let ntw = m.n_fft * 2l * n_bins
@@ -389,7 +391,7 @@ def tower_ga_front_bake(m : GigaamModel; rows : PlaneF; var b : TowerDevBuild; h
 
 //! GigaAM's device block for discrete home `home` (`#tower-dev-block`): the chain's planes off the GEMMs' source form `src`, then
 //! the front's f16 conv slab with its mel tables; `offs` / `gseats` the home's scratch
-[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
+[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block"), mint_only(root = true, description = "this mints GigaAM's discrete-home device block")]
 def tower_ga_dev_bake(m : GigaamModel; src : TowerSrc; var b : TowerDevBuild; home, kq_fmts_piece : string;
                       @scratch @exact_size var offs : array<CanaryLayerOffs>; @scratch @exact_size var gseats : array<TowerGemmSeat>) : bool {
     tower_fc_bake(tower_fc_of_ga(m, kq_fmts_piece, offs, gseats), offs, gseats, src, b, home)
@@ -398,7 +400,7 @@ def tower_ga_dev_bake(m : GigaamModel; src : TowerSrc; var b : TowerDevBuild; ho
 
 //! Canary's device block for discrete home `home` (`#tower-dev-block`): the chain's planes with the projector's off the GEMMs'
 //! source form `src`, then the front's f16 conv panel; `offs` / `gseats` the home's scratch
-[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
+[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block"), mint_only(root = true, description = "this mints canary's discrete-home device block")]
 def tower_cn_dev_bake(m : CanaryEncoder; src : TowerSrc; var b : TowerDevBuild; home : string;
                       @scratch @exact_size var offs : array<CanaryLayerOffs>; gseats : array<TowerGemmSeat>) : bool {
     let fc = tower_fc_of_cn(m, offs)
@@ -409,7 +411,7 @@ def tower_cn_dev_bake(m : CanaryEncoder; src : TowerSrc; var b : TowerDevBuild; 
 
 //! Parakeet's device block for discrete home `home` (`#tower-dev-block`): the chain's planes off the GEMMs' source form `src`,
 //! then the front's f16 conv panel; `offs` / `gseats` the home's scratch
-[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
+[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block"), mint_only(root = true, description = "this mints parakeet's discrete-home device block")]
 def tower_pk_dev_bake(m : ParakeetModel; src : TowerSrc; var b : TowerDevBuild; home, kq_fmts_piece : string;
                       @scratch @exact_size var offs : array<CanaryLayerOffs>; @scratch @exact_size var gseats : array<TowerGemmSeat>) : bool {
     let fc = tower_fc_of_pk(m, kq_fmts_piece, offs, gseats)

@@ -8,6 +8,7 @@ options disable_forward
 module dasllama_metal_nmt shared public
 
 require dasllama/dasllama_lint public
+require dasllama/dasllama_mint_only public
 require math
 require dasllama/dasllama_common
 require dasllama/dasllama_layout   // q8_src_region_append - the source form's 34-byte Q8_0 blocks
@@ -173,6 +174,7 @@ def private nm_init : bool {
 }
 
 // regions laid back to back, read by one GEMM as `rows` x n: the stacked [q | k | v] and [k | v]
+[mint_only(description = "this converts the translator's stacked q8 regions into back-to-back Metal 34-byte blocks")]
 def private nm_stack(src : TowerSrc; offs : array<int64>; n, rows : int64; var staging : array<uint8>; var cur : uint64&) : uint64 {
     let first = q8_src_region_append(src.q, src.s16, offs[0], n, rows, staging, cur)
     for (i in range(1, length(offs))) {
@@ -191,7 +193,7 @@ def private nm_boff_words(m : NmtModel) : int64 => m.n_enc * NM_ENC_MATS + m.n_d
 //! The q8 model's Metal image block (`#tower-dev-block`): the source form's GEMMs as the file's 34-byte Q8_0 blocks, a layer's
 //! [q | k | v] and [k | v] back to back, the classifier and its zero pad rows (`nmt.mblob`), their byte offsets (`nmt.boffs`);
 //! a geometry off the 64-wide GEMM tiles fails the load naming `shape`
-[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
+[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block"), mint_only(root = true, description = "this mints the translator's Metal device block")]
 def private metal_nmt_bake(m : NmtModel; src : TowerSrc; var b : TowerDevBuild) : bool {
     if (!nmt_device_shape_ok(m)) {
         return tower_flavor_fails(TowerDev.metal, NMT_ARCH, "d {m.d} ff {m.ff} with {m.n_head} heads is a geometry off the 64-wide GEMM tiles (shape)")

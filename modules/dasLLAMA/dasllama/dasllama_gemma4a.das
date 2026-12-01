@@ -6,6 +6,7 @@ module dasllama_gemma4a shared public
 options _function_length = 0   // model forward/serialize walks mirror the model schema
 
 require dasllama/dasllama_lint public
+require dasllama/dasllama_mint_only public
 require math
 require daslib/fio
 require strings
@@ -386,6 +387,7 @@ def gemma4a_probe_proj_dim(path : string) : int64 {
 
 //! a GEMM read: q8 into qblob/qscales (a Q8_0 tensor's blocks as stored, else quantized), f16 into wblob's halfwords (the fp32
 //! blob holds neither), fp32 reads it as a plain tensor
+[mint_only(root = true, description = "this mints a gemma4a GEMM onto its lane's plane")]
 def private g4a_read_gemm(m : GGUFMeta; b : array<uint8> | #; name : string; var st : Gemma4aStaging;
                           @scratch var wscratch : array<float>; woff, n_elem : int64) {
     if (!st.e.q8 && !st.e.gemm_f16) {
@@ -414,6 +416,7 @@ def private g4a_read_gemm(m : GGUFMeta; b : array<uint8> | #; name : string; var
 }
 
 // repack one GEMM region for the active backend (scales index at woff/32)
+[mint_only(description = "this converts a gemma4a GEMM region's row-major Q8_0 planes into the active backend's interleave")]
 def private g4a_repack(var st : Gemma4aStaging; woff, n, d : int64) {
     if (woff % 32l != 0l) {
         panic("dasLLAMA gemma4a q8: GEMM weight at {woff} is not 32-aligned")
@@ -427,6 +430,7 @@ def private g4a_repack(var st : Gemma4aStaging; woff, n, d : int64) {
 
 // repack every GEMM region for the active backend's q8q8 kernels; without a selected
 // backend matmul_q8q8_batch reads the flat Q8_0 image as-is
+[mint_only(description = "this converts every gemma4a GEMM region into the active backend's interleave")]
 def private g4a_repack_all(var st : Gemma4aStaging; mid : int64) {
     if (!st.e.q8 || !tower_repack_backend()) {
         return
@@ -454,6 +458,7 @@ def private g4a_repack_all(var st : Gemma4aStaging; mid : int64) {
 }
 
 //! The mmproj-gguf reader proper on the policy's lane under the running staging's flavor (`tower_load_f16`).
+[mint_only(root = true, description = "this mints the gemma4a encoder's staging off the mmproj gguf")]
 def stage_gemma4a_encoder(path : string) : Gemma4aStaging {
     let q8 = g4a_serve_q8()
     return <- stage_gemma4a_encoder(path, q8, tower_load_f16(path, q8, tower_staging_dev()))
@@ -461,6 +466,7 @@ def stage_gemma4a_encoder(path : string) : Gemma4aStaging {
 
 //! The mmproj-gguf reader proper: scalars land in the served encoder, plane bytes in the staging
 //! arrays beside it. Nothing here is servable — the image build is what produces a live encoder.
+[mint_only(root = true, description = "this mints the gemma4a encoder's staging off the mmproj gguf")]
 def stage_gemma4a_encoder(path : string; q8, f16 : bool) : Gemma4aStaging {
     var st = Gemma4aStaging()
     st.e.q8 = q8

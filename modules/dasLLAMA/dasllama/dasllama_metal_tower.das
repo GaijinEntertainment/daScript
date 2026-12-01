@@ -6,6 +6,7 @@ options _dasllama_internal = true
 module dasllama_metal_tower shared public
 
 require dasllama/dasllama_lint public
+require dasllama/dasllama_mint_only public
 require math
 require dasllama/dasllama_env
 require dasllama/dasllama_common
@@ -274,7 +275,7 @@ def private tw_vis_dev_bind(t : auto(TT)) : bool {
 
 //! A vision tower's Metal device block (`#tower-dev-block`): the q8 lane's block GEMM slab off the GEMMs' source form `src`, and
 //! its offsets; an exact lane's image carries its planes alone, its f16 halfwords (`f16_gemms`) riding the half tensor GEMM
-[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
+[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block"), mint_only(description = "this converts a vision tower's q8 GEMMs into its Metal device block")]
 def private metal_vision_bake(t : auto(TT); src : TowerSrc; var b : TowerDevBuild; f16_gemms : bool) : bool {
     return false if (!metal_tower_init())
     static_if (typeinfo has_field<q8>(t)) {
@@ -284,7 +285,7 @@ def private metal_vision_bake(t : auto(TT); src : TowerSrc; var b : TowerDevBuil
 }
 
 //! a q8 vision lane's Metal slab off the GEMMs' source form `src`, and its offsets, into the device block
-[cold_path]
+[cold_path, mint_only(description = "this converts a q8 vision lane's GEMMs into its Metal slab and offsets")]
 def private tw_vis_q8_bake(t : auto(TT); src : TowerSrc; var b : TowerDevBuild) : bool {
     g_tw_bake_src = src
     let ok = tw_q8_attach_slab(g_tw_q8_vis, g_tw_q8_vis_boffs, tw_q8_regions(t))
@@ -297,10 +298,15 @@ def private tw_vis_q8_bake(t : auto(TT); src : TowerSrc; var b : TowerDevBuild) 
     return true
 }
 
+[mint_only(root = true, description = "this mints gemma3v's Metal device block")]
 def private metal_gemma3v_bake(t : Gemma3vTower; src : TowerSrc; var b : TowerDevBuild) : bool => metal_vision_bake(t, src, b, g3v_half(t))
+[mint_only(root = true, description = "this mints qwen3v's Metal device block")]
 def private metal_qwen3v_bake(t : Qwen3vTower; src : TowerSrc; var b : TowerDevBuild) : bool => metal_vision_bake(t, src, b, q3v_half(t) && !t.blk_bf16)
+[mint_only(root = true, description = "this mints gemma4v's Metal device block")]
 def private metal_gemma4v_bake(t : Gemma4vTower; src : TowerSrc; var b : TowerDevBuild) : bool => metal_vision_bake(t, src, b, false)
+[mint_only(root = true, description = "this mints gemma4uv's Metal device block")]
 def private metal_gemma4uv_bake(t : Gemma4uvEmbedder; src : TowerSrc; var b : TowerDevBuild) : bool => metal_vision_bake(t, src, b, false)
+[mint_only(root = true, description = "this mints qwen25v's Metal device block")]
 def private metal_qwen25v_bake(t : Qwen25vTower; src : TowerSrc; var b : TowerDevBuild) : bool => metal_vision_bake(t, src, b, q25v_half(t) && !t.blk_bf16)
 
 //! a GPU home's exact image of a halfword file: its GEMMs are the halfwords in `wblob` and `blob` holds none
@@ -364,7 +370,7 @@ def private metal_gemma4a_serves_model(q8 : bool) : bool
 
 //! a tower's q8 block GEMM slab off the running bake's source form (`g_tw_bake_src`): `regions` as the file's 34-byte blocks at a
 //! byte offset each in `boffs`; true where the slab already holds them, false where the bake runs none or the buffer cannot be made
-[cold_path, arch(at="../ARCHITECTURE_GPU_TOWER.md#tower-encode-chains")]
+[cold_path, arch(at="../ARCHITECTURE_GPU_TOWER.md#tower-encode-chains"), mint_only(description = "this converts a tower's q8 GEMM regions off the bake's source form into the Metal 34-byte block slab")]
 def private tw_q8_attach_slab(var slab : St2SlabBase; var boffs : array<uint64>; regions : array<Q8Region>) : bool {
     return false if (g_tw_bake_src.q.n == 0l)
     let key = tw_src_key()
@@ -420,7 +426,7 @@ def private tw_aud_dev_bind(t : AudioTower) : bool {
 
 //! A whisper-class tower's pieces into a Metal device block (`#tower-dev-block`): the q8 slab off the GEMMs' source form `src`
 //! (`q` / `s16`) and its offsets on the q8 lane, the stem's first conv padded off `src.rows` where `stem` and its columns pad
-[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
+[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block"), mint_only(description = "this converts a whisper-class tower's source form into a Metal device block")]
 def metal_audio_tower_bake_into(t : AudioTower; src : TowerSrc; stem : bool; var b : TowerDevBuild) : bool {
     return false if (!metal_tower_init())
     if (t.d_model % 64l != 0l || t.n_ff % 64l != 0l || (t.d_model / t.n_head) % 64l != 0l) {
@@ -453,7 +459,7 @@ def metal_audio_tower_bake_into(t : AudioTower; src : TowerSrc; stem : bool; var
 }
 
 //! the standalone tower's Metal device block: its pieces, the stem's among them
-[cold_path]
+[cold_path, mint_only(root = true, description = "this mints a standalone audio tower's Metal device block")]
 def private metal_audio_tower_bake(t : AudioTower; src : TowerSrc; var b : TowerDevBuild) : bool => metal_audio_tower_bake_into(t, src, true, b)
 
 //! a whisper encoder's Metal chain serves the encoder lane `q8` (`metal_tower_lane_ok`)
@@ -1177,7 +1183,7 @@ let private TW_FC_CONV0_PIECE = "mt.fc.conv0"   //! the subsample front's first 
 
 //! The subsample front's first conv panel into its piece (`#tower-dev-block`): the host stager's [ch][CONV0_KDP] taps off the
 //! staging's source rows (`TowerSrc.rows`, the conv's [nch][9] alone); false where the staging holds none
-[cold_path]
+[cold_path, mint_only(description = "this converts the subsample front's first conv into its im2col GEMM panel")]
 def private tw_fc_conv0_bake(rows : PlaneF; nch : int64; tap_major : bool; var b : TowerDevBuild) : bool {
     return false if (rows.n != nch * 9l)
     var inscope host : array<float>
@@ -1248,7 +1254,7 @@ def private tw_q8_rg_boff(q : TwQ8Rg; woff : int64) : uint64 {
 
 //! the regions `rg` of the running bake's source form written into `q`, ascending by offset; true where the slab holds them, false
 //! where the buffer fails
-[cold_path, arch(at="../ARCHITECTURE_GPU_TOWER.md#tower-encode-chains")]
+[cold_path, arch(at="../ARCHITECTURE_GPU_TOWER.md#tower-encode-chains"), mint_only(description = "this converts a family's q8 GEMM regions off the bake's source form into its Metal slab")]
 def private tw_q8_rg_attach(var q : TwQ8Rg; var rg : array<Q8Region>) : bool {
     return true if (st2_slab_current(q.slab, tw_src_key()))
     rg |> sort() <| cmp_by(_.woff)
@@ -1261,7 +1267,7 @@ def private tw_q8_rg_attach(var q : TwQ8Rg; var rg : array<Q8Region>) : bool {
 }
 
 //! a q8 lane's slab and its regions' piece offsets (`#tower-dev-block`) off the running bake's source form; false where the slab cannot be made
-[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
+[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block"), mint_only(description = "this converts a q8 lane's GEMM regions into its Metal slab and offset pieces")]
 def private tw_q8_rg_bake(var q : TwQ8Rg; var rg : array<Q8Region>; var b : TowerDevBuild) : bool {
     let built = tw_q8_rg_attach(q, rg)
     return false if (!built)
@@ -1321,7 +1327,7 @@ def private tw_kq_key(fc : TwFc) : uint64 {
 }
 
 //! one K-quant member's seats staged at `cur` of `staging` - its superblocks, then its Metal-form scale rows - each record's bind set; returns the cursor past the member
-[cold_path]
+[cold_path, mint_only(root = true, description = "this mints a FastConformer K-quant member's Metal staging")]
 def private tw_kq_stage_member(fc : TwFc; recs : array<Q8Region>; kf : KqFmt; var staging : array<uint8>; cur : int64) : int64 {
     let nrec = long_length(recs)
     let qsb = kq_qsb(kf)
@@ -1367,7 +1373,7 @@ def private tw_kq_stage_member(fc : TwFc; recs : array<Q8Region>; kf : KqFmt; va
 }
 
 //! false where a device buffer cannot be made
-[cold_path, arch(at="../ARCHITECTURE_GPU_TOWER_FC.md#tower-fc-kq")]
+[cold_path, arch(at="../ARCHITECTURE_GPU_TOWER_FC.md#tower-fc-kq"), mint_only(description = "this converts a FastConformer kq lane's seats into the Metal kq slab, its Q8_0 seats into the q8 slab")]
 def private tw_fc_kq_attach(fc : TwFc) : bool {
     assert(!fc.kq_repacked, "the Metal kq slab stages disk-order superblocks alone; the seat declines an interleaved carrier ahead of this")
     let key = tw_kq_key(fc)
@@ -1497,7 +1503,7 @@ def private tw_fc_kq_tiles(family : string) : bool {
 }
 
 //! a FastConformer kq lane's slabs and binds into their pieces (`#tower-dev-block`): the kq slab, every GEMM record's bind, the Q8_0 seats' slab; false where a slab cannot be made
-[cold_path]
+[cold_path, mint_only(description = "this converts a FastConformer kq lane's seats into its Metal slab, bind and q8 pieces")]
 def private tw_fc_kq_bake(fc : TwFc; var b : TowerDevBuild) : bool {
     let built = tw_fc_kq_attach(fc)
     return false if (!built)
@@ -1523,7 +1529,7 @@ def private metal_gigaam_bake(m : GigaamModel; src : TowerSrc; var b : TowerDevB
     return ok
 }
 
-[cold_path]
+[cold_path, mint_only(root = true, description = "this mints GigaAM's Metal device block")]
 def private tw_ga_bake(m : GigaamModel; src : TowerSrc; var b : TowerDevBuild) : bool {
     return false if (!metal_tower_init())
     var fc = tw_fc_of_ga(m)
@@ -1548,7 +1554,7 @@ def private tw_ga_bake(m : GigaamModel; src : TowerSrc; var b : TowerDevBuild) :
 }
 
 //! a FastConformer q8 lane's slab and region offsets into their pieces (`#tower-dev-block`); true with nothing put on another lane, false where it fails
-[cold_path]
+[cold_path, mint_only(description = "this converts a FastConformer q8 lane's GEMMs into its Metal slab and offset pieces")]
 def private tw_fc_q8_bake(fc : TwFc; var b : TowerDevBuild) : bool {
     return true if (!fc.q8)
     var inscope rg <- fc_q8_regions(g_tw_fc_offs, fc.n_layer, fc.d, fc.ff, fc.front, fc.proj)
@@ -2686,7 +2692,7 @@ def private tw_ga_ctc_panel(m : GigaamModel) : MetalBuffer? => tw_dev_buffer(m.d
 
 //! The f32 CTC head's piece off the staging's source rows (`TowerSrc.rows`: the weights [nc][d], the bias [nc]): the weights'
 //! rows padded to the GEMM's 64-row column tile with zero rows, the bias behind them at `ncp * d`; false where the staging holds none
-[cold_path]
+[cold_path, mint_only(description = "this converts GigaAM's f32 CTC head into its 64-row padded Metal piece")]
 def metal_gigaam_ctc_bake(m : GigaamModel; rows : PlaneF; var b : TowerDevBuild) : bool {
     let d = m.d_model
     let nc = m.n_classes
@@ -2800,7 +2806,7 @@ def private g4a_front_lay(t : Gemma4aEncoder) : TwFrontLay
 def private cn_front_lay(t : CanaryEncoder) : TwFrontLay => tw_front_lay(t.n_fb, t.n_fft, t.n_mel, 0l, 0l)
 
 //! A front's DFT and filterbank panels laid by their stagers into `scratch` and copied to their offsets in `host`, sized `lay.total`
-[cold_path]
+[cold_path, mint_only(description = "this converts a front's twiddle and filterbank planes into the Metal panels' padded rows")]
 def private tw_front_bake_mel(var host : array<uint8>; var scratch : MetalBuffer?; lay : TwFrontLay; twiddles, filters : PlaneF; n_bins, n_fft, n_mel : int64) {
     host |> reserve_resize(lay.total)
     unsafe {
@@ -2821,7 +2827,7 @@ def private metal_canary_bake(t : CanaryEncoder; src : TowerSrc; var b : TowerDe
     return ok
 }
 
-[cold_path]
+[cold_path, mint_only(root = true, description = "this mints the canary encoder's Metal device block")]
 def private tw_cn_bake(t : CanaryEncoder; src : TowerSrc; var b : TowerDevBuild) : bool {
     return false if (!metal_tower_init())
     let lay = cn_front_lay(t)
@@ -2846,7 +2852,7 @@ def private metal_parakeet_bake(t : ParakeetModel; src : TowerSrc; var b : Tower
     return ok
 }
 
-[cold_path]
+[cold_path, mint_only(root = true, description = "this mints parakeet's Metal device block")]
 def private tw_pk_bake(t : ParakeetModel; src : TowerSrc; var b : TowerDevBuild) : bool {
     return false if (!metal_tower_init() || !tw_fc_conv0_bake(src.rows, t.n_sub_ch, true, b))
     var fc = tw_fc_of_pk(t)
@@ -2862,7 +2868,7 @@ def private tw_pk_bake(t : ParakeetModel; src : TowerSrc; var b : TowerDevBuild)
 
 //! gemma4a's Metal device block (`#tower-dev-block`): the chunk's front panels, each staged into scratch and copied to its offset, then the q8 slab
 //! off the GEMMs' source form `src`
-[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
+[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block"), mint_only(root = true, description = "this mints gemma4a's Metal device block")]
 def private metal_gemma4a_bake(t : Gemma4aEncoder; src : TowerSrc; var b : TowerDevBuild) : bool {
     let n_c0 = t.sub_ch0 * 9l
     return false if (!metal_tower_init() || src.rows.n != n_c0 + t.sub_ch1 * n_c0)
@@ -4083,7 +4089,7 @@ def private q3a_wpad_attach(t : Qwen3aTower) : bool {
 //! The padded conv piece off the staging's source rows (`TowerSrc.rows`, `q3a_convs_len`: each conv's weights then bias): c1
 //! [ncp][32] with 9 real K columns, c2 / c3 [ncp][9 nch], then the three biases at ncp each, zeros elsewhere; false where the
 //! staging holds no such rows
-[cold_path]
+[cold_path, mint_only(description = "this converts qwen3a's conv source rows into the padded Metal conv piece")]
 def private q3a_wpad_bake(t : Qwen3aTower; rows : PlaneF; var b : TowerDevBuild) : bool {
     let nch = t.n_ch
     return false if (t.c1_w_off >= 0l || rows.n != q3a_convs_len(nch))
@@ -4123,7 +4129,7 @@ let private TW_Q3A_WPAD_PIECE = "mt.q3a.wpad"   //! qwen3a's padded conv weights
 
 //! qwen3a's Metal device block (`#tower-dev-block`) off the GEMMs' source form `src`: the core's pieces, the front's padded conv
 //! weights the attach builds, and on the q8 lane the conv-out and projector GEMMs' slab (`src.xq` / `src.xs16`)
-[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
+[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block"), mint_only(root = true, description = "this mints qwen3a's Metal device block")]
 def private metal_qwen3a_bake(t : Qwen3aTower; src : TowerSrc; var b : TowerDevBuild) : bool {
     return false if (!metal_audio_tower_bake_into(t.core, src, false, b) || !q3a_wpad_bake(t, src.rows, b))
     return true if (!t.cq8)

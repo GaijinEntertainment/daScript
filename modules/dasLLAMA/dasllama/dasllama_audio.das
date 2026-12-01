@@ -6,6 +6,7 @@ module dasllama_audio shared public
 options _function_length = 0   // per-family transcribe pipelines mirror the model schema
 
 require dasllama/dasllama_lint public
+require dasllama/dasllama_mint_only public
 require math
 require dasllama/dasllama_env  // the g_env_* knob globals ([EnvConfig] declarations; ENVIRONMENT.md is generated from them)
 require strings
@@ -875,6 +876,7 @@ def asr_requant_rows_q8(x : array<float>; n, npos : int64; var xqb : array<int8>
 //! Repack one GEMM region for the active backend (scales index at woff/32 ⇒ woff must be
 //! 32-aligned); n%32 != 0 regions stay fp32 — the callers fall back per call on the same
 //! condition, so plane and route can never disagree.
+[mint_only(description = "this converts a tower GEMM region's row-major Q8_0 planes into the active backend's interleave")]
 def tw_repack(var qblob : array<int8>; var qscales : array<float>; woff, n, d : int64) {
     if (n % 32l != 0l) {
         return
@@ -1017,6 +1019,7 @@ def with_tq_stored_q8_at(src : uint8 const?; n : int64; stored : array<TqStoredQ
 
 //! the region [off, off + n) split from the seated source's Q8_0 blocks into `qblob[og..]` / `qscales[og / 32..]`; false where no
 //! seated range holds it on a block boundary
+[mint_only(root = true, description = "this mints a tower q8 region off the seated source's Q8_0 blocks")]
 def private tq_split_stored(var qblob : array<int8>; var qscales : array<float>; og, off, n : int64) : bool {
     for (r in g_tq_stored) {
         continue if (off < r.off || off + n > r.off + r.n || (off - r.off) % 32l != 0l)
@@ -1113,6 +1116,7 @@ def tower_compact_offsets(var t : AudioTower) {
 }
 
 //! the compact walk both dense lanes share: GEMM regions onto the lane's dense plane (Q8_0, or halfwords in `wblob` under `f16`), the rest into fblob
+[mint_only(root = true, description = "this mints an audio tower's dense lane planes")]
 def private tower_compact_(var t : AudioTower; var fblob : array<float>; var qblob : array<int8>; var qscales : array<float>; var wblob : array<uint16>; var devrows : array<float>; f16 : bool) { // nolint:STYLE037 — the walk mirrors enc_layer_offsets field-for-field; splitting would decouple the two orders
     let d = t.d_model
     let ff = t.n_ff
