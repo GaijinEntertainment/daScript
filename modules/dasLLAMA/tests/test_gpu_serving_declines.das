@@ -1624,12 +1624,12 @@ def test_resident_ring_mirror(t : T?) {
     }
 }
 
-//! the decline mapping the image at `path` raises (empty where it maps), and whether it mapped
-def private lane_map(path : string) : tuple<why : string; mapped : bool> {
+//! the decline mapping the image at `path` as the home of `tag` raises (empty where it maps), and whether it mapped
+def private lane_map(path, tag : string) : tuple<why : string; mapped : bool> {
     var mapped = false
     let why = panic_text() $ {
         var back = Model()
-        mapped = load_model_image(path, back)
+        mapped = load_model_image(path, back, tag)
         delete back
     }
     return (why = why, mapped = mapped)
@@ -1667,10 +1667,10 @@ def test_trim_lane_ring_pin(t : T?) {
             t |> success(save_model_image(lane, path), "a {trimmed ? "trimmed" : "planar"} shell's image saves")
             var r = (why = "", mapped = false)
             if (trimmed) {
-                r = lane_map(path)
+                r = lane_map(path, "")
             } else {
                 with_cpu_home_() {   //! the planar shell is a CPU image: the CPU home maps it, in its own turn
-                    r = lane_map(path)
+                    r = lane_map(path, "")
                 }
             }
             let why = r.why
@@ -1711,7 +1711,7 @@ def test_cpu_image_arm_refused(t : T?) {
         if (!gpu_want_auto()) {
             t |> skip("DASLLAMA_GPU turns every GPU home off in this environment: no home is asked, so nothing reaches the arm")
         } else {
-            let r = lane_map(path)
+            let r = lane_map(path, "")   //! the CPU tag by name: past the open, the arm refuses it
             t |> success(!r.mapped && find(r.why, "this is the CPU home's image") >= 0,
                 "the map with a GPU home asked fails by name: '{r.why}'")
             var mapped = false
@@ -1725,9 +1725,85 @@ def test_cpu_image_arm_refused(t : T?) {
         set_gpu_tier_want_(want0)
         var c = (why = "", mapped = false)
         with_cpu_home_() {
-            c = lane_map(path)
+            c = lane_map(path, "")
         }
         t |> success(empty(c.why) && c.mapped, "control: the CPU home maps it ({c.why})")
+        remove(path)
+    }
+}
+
+//! the image at `path` with its meta layout fingerprint flipped: a map that reads the meta declines it, one that refuses the image's
+//! home first never gets there
+def private flip_layout_fingerprint(path : string) {
+    var inscope bytes : array<uint8>
+    bytes |> resize(int64(stat(path).size))
+    fopen(path, "rb") $(f) {
+        long_fread(f, bytes)
+    }
+    bytes[IMAGE_LAYOUT_FP_AT] = uint8(0xFF - int(bytes[IMAGE_LAYOUT_FP_AT]))
+    fopen(path, "wb") $(f) {
+        long_fwrite(f, bytes)
+    }
+}
+
+let private IMAGE_LAYOUT_FP_AT = 48l   //! the header's meta layout fingerprint (`load_image`'s second gate, after the home's)
+
+//! the home this build asks in the cell, pinned: Metal on a das_metal build, else the discrete home's want; false where no GPU
+//! home answers a lane tag, the box's skip said
+def private ask_gpu_image_home(t : T?) : bool {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        set_metal_mode(MetalMode.required)
+    } else {
+        var want = g_gpu_want
+        want.auto_tier = true
+        set_gpu_tier_want_(want)
+    }
+    if (empty(asked_image_tag())) {
+        t |> skip("no GPU home answers an image tag on this box: nothing asks another home's image")
+        return false
+    }
+    return true
+}
+
+//! a CPU-home image mapped with the default tag under a GPU home's ask refuses by the image's home before its meta is read: the
+//! same image with its meta fingerprint flipped still refuses by home, where the CPU home's map reads the meta and declines it
+[test(description = "Under a GPU home's ask, mapping a CPU-home image with load_model_image's default tag refuses naming both homes before the image's meta is read - an image whose meta layout fingerprint is flipped refuses the same way - while the CPU home's map of that image reads the meta and declines it with no refusal (the control)")]
+def test_default_tag_refuses_before_meta(t : T?) {
+    own_load("maps a planar shell image the cell writes itself - no model file, so no form of a model's block")
+    t |> run("the default tag is the asked home's: another home's image refuses at the open") @(t : T?) {
+        let path = path_join(test_temp_dir(), "dasllama_default_tag_{ref_time_ticks()}.dlim")
+        var shell = Model()
+        shell.arch = "llama"
+        shell.quant = QuantMode.q8
+        shell.config.n_layers = 2l
+        t |> success(save_model_image(shell, path), "the planar shell's image saves")
+        delete shell
+        flip_layout_fingerprint(path)
+        let want0 = g_gpu_want
+        let mode0 = get_metal_mode()
+        let seat = kernel_backend_seat()
+        let pf0 = active_prefill_override()
+        let dc0 = active_decode_override()
+        if (ask_gpu_image_home(t)) {
+            var mapped = false
+            let why = panic_text() $ {
+                var back = Model()
+                mapped = load_model_image(path, back)
+                delete back
+            }
+            t |> success(!mapped && find(why, "this is the CPU home's image") >= 0,
+                "the open refuses the CPU image by its home, the meta unread: '{why}'")
+        }
+        set_metal_mode(mode0)
+        select_prefill_override(pf0)
+        select_decode_override(dc0)
+        restore_kernel_backend(seat)
+        set_gpu_tier_want_(want0)
+        var c = (why = "", mapped = false)
+        with_cpu_home_() {
+            c = lane_map(path, "")
+        }
+        t |> success(empty(c.why) && !c.mapped, "control: the CPU home's map reads the meta and declines the flipped fingerprint ({c.why})")
         remove(path)
     }
 }

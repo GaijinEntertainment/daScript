@@ -2530,8 +2530,18 @@ def private trim_lane_home(path : string) : string {
     return moe_gpu_home_word()
 }
 
-//! Model entry point — see load_image (`tag` = the flavor, like save_model_image).
-def load_model_image(path : string; var t : Model; tag : string = ""; quant : string = "q8") : bool {
+//! the image tag of the home a load asks - "" (the CPU's) for a `planar_only` load, Metal's under a Metal mode, else the asked
+//! discrete home's lane tag (`moe_gpu_bake_tag`: "" inside the CPU-home scope or with no GPU home asked)
+[arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#image-own-home")]
+def asked_image_tag(planar_only : bool = false) : string {
+    return "" if (planar_only)
+    return METAL_IMAGE_TAG if (get_metal_mode() != MetalMode.off)
+    return moe_gpu_bake_tag()
+}
+
+//! Model entry point — see load_image (`tag` = the flavor, like save_model_image); the tag defaults to the asked home's, so another
+//! home's image refuses before its meta is read
+def load_model_image(path : string; var t : Model; tag : string = asked_image_tag(); quant : string = "q8") : bool {
     if (!load_image(path, t, tag, quant)) {
         return false
     }
@@ -2912,8 +2922,9 @@ def load_model_cached(path : string; mode : QuantMode = QuantMode.q8;
         apply_box_profile_runtime()
         let ts_img = ref_time_ticks()
         var t = Model()
-        let metal_first = !planar_only && get_metal_mode() != MetalMode.off
-        let vk_tag = (planar_only || metal_first) ? "" : moe_gpu_bake_tag()
+        let asked = asked_image_tag(planar_only)
+        let metal_first = asked == METAL_IMAGE_TAG
+        let vk_tag = metal_first ? "" : asked
         var loaded = false
         if (vk_tag != "") {
             vulkan_bake_slice_begin()
@@ -2930,7 +2941,7 @@ def load_model_cached(path : string; mode : QuantMode = QuantMode.q8;
                 panic("dasLLAMA: metal mode `required`, and '{path}' is not this box's metal-blob image (identity {image_identity(METAL_IMAGE_TAG)}) - the Metal home serves its metal-blob image alone; load the source gguf, which mints it")
             }
         } else {
-            loaded = load_model_image(path, t)
+            loaded = load_model_image(path, t, "")
         }
         if (!loaded) {
             let pk = image_peek(path)
@@ -2957,7 +2968,7 @@ def load_model_cached(path : string; mode : QuantMode = QuantMode.q8;
         }
         var t = Model()
         let img = image_path_for(path)
-        if (load_model_image(img, t)) {
+        if (load_model_image(img, t, "")) {
             to_log(LOG_INFO, "dasLLAMA: prepared image mapped in {get_time_usec(ts_img) / 1000} ms - {img}\n")
             return <- t
         }
