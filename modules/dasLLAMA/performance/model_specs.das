@@ -501,7 +501,7 @@ let TTS_HF = "{HF}/borisbat/dasllama-tts/resolve/a62130a44d6f8fef8a5113825c5f15b
 let ASR_HF = "{HF}/borisbat/dasllama-asr/resolve/ad7f8fedbeb982abb82dfe7f0a0a29c080a962a6"   //! the ASR carriers minted here, commit-pinned
 //! the F32 vision projectors converted on a box here and published to the format repository; it carries no converter script
 let F32_PROJECTOR_RECIPE = "convert: a locally converted F32 vision projector of the model it rides beside, published as converted; the format repository carries no converter script for it"
-let FORMATS_HF = "{HF}/borisbat/dasllama-formats/resolve/d9ec702831f6c6fd1573410354328f32ffb7d2d5"   //! the format matrix, commit-pinned
+let FORMATS_HF = "{HF}/borisbat/dasllama-formats/resolve/05c5419fd9275772f1c5330a416db406b806801f"   //! the format matrix, commit-pinned
 //! the borisbat/dasllama-tts commit that publishes the Pocket parity rail's reference files
 let TTS_HF_REFS_REVISION = "f0cc0de73e5ce856e1604a83114d2fe01315f3b3"
 
@@ -896,6 +896,21 @@ def model_specs() : array<ModelSpec> {   // nolint:STYLE038 — flat model-set t
         ModelSpec(file = "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-Q4_K.gguf",
             url = "{FORMATS_HF}/Qwen1.5-MoE-A2.7B-Chat/Qwen1.5-MoE-A2.7B-Chat-exps-Q4_K.gguf", bytes = 9516514016l, sha256 = "0ebbd765e5eefa01e70e5dfb8aafeeac2ce566a3f6ec0a5ed2319fe532d497ec",
             recipe = "llama-quantize --allow-requantize --tensor-type ffn_gate_exps=Q4_K --tensor-type ffn_up_exps=Q4_K --tensor-type ffn_down_exps=Q4_K Qwen1.5-MoE-A2.7B-Chat.Q8_0.gguf Qwen1.5-MoE-A2.7B-Chat-exps-Q4_K.gguf Q8_0"),
+        ModelSpec(file = "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-Q5_K.gguf",
+            url = "{FORMATS_HF}/Qwen1.5-MoE-A2.7B-Chat/Qwen1.5-MoE-A2.7B-Chat-exps-Q5_K.gguf", bytes = 10814126816l, sha256 = "f9a2495ce53e9c446a1ca2334349fabb71357b5b6543fafb7cfd4b3a4f8dc024",
+            recipe = "llama-quantize --allow-requantize --tensor-type ffn_gate_exps=Q5_K --tensor-type ffn_up_exps=Q5_K --tensor-type ffn_down_exps=Q5_K Qwen1.5-MoE-A2.7B-Chat.Q8_0.gguf Qwen1.5-MoE-A2.7B-Chat-exps-Q5_K.gguf Q8_0"),
+        ModelSpec(file = "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-Q6_K.gguf",
+            url = "{FORMATS_HF}/Qwen1.5-MoE-A2.7B-Chat/Qwen1.5-MoE-A2.7B-Chat-exps-Q6_K.gguf", bytes = 13214710496l, sha256 = "21f8d6d218b3dd6b94c1d75663c1d756a8e83ae507ce3b1972d41ccb7c39c52f",
+            recipe = "llama-quantize --allow-requantize --tensor-type ffn_gate_exps=Q6_K --tensor-type ffn_up_exps=Q6_K --tensor-type ffn_down_exps=Q6_K Qwen1.5-MoE-A2.7B-Chat.Q8_0.gguf Qwen1.5-MoE-A2.7B-Chat-exps-Q6_K.gguf Q8_0"),
+        ModelSpec(file = "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-Q4_0.gguf",
+            url = "{FORMATS_HF}/Qwen1.5-MoE-A2.7B-Chat/Qwen1.5-MoE-A2.7B-Chat-exps-Q4_0.gguf", bytes = 8997468896l, sha256 = "69e8264d5ffde07ced81a8386ded66ff44fcc1213777b1954f2a14cc05c5b2d5",
+            recipe = "llama-quantize --allow-requantize --tensor-type ffn_gate_exps=Q4_0 --tensor-type ffn_up_exps=Q4_0 --tensor-type ffn_down_exps=Q4_0 Qwen1.5-MoE-A2.7B-Chat.Q8_0.gguf Qwen1.5-MoE-A2.7B-Chat-exps-Q4_0.gguf Q8_0"),
+        ModelSpec(file = "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-Q5_0.gguf",
+            url = "{FORMATS_HF}/Qwen1.5-MoE-A2.7B-Chat/Qwen1.5-MoE-A2.7B-Chat-exps-Q5_0.gguf", bytes = 10554604256l, sha256 = "ef4f31b11b1acc057612ebbc94d412d527ef83fea8ce231f7b2a2c11c2e1d224",
+            recipe = "llama-quantize --allow-requantize --tensor-type ffn_gate_exps=Q5_0 --tensor-type ffn_up_exps=Q5_0 --tensor-type ffn_down_exps=Q5_0 Qwen1.5-MoE-A2.7B-Chat.Q8_0.gguf Qwen1.5-MoE-A2.7B-Chat-exps-Q5_0.gguf Q8_0"),
+        ModelSpec(file = "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-Q5_1.gguf",
+            url = "{FORMATS_HF}/Qwen1.5-MoE-A2.7B-Chat/Qwen1.5-MoE-A2.7B-Chat-exps-Q5_1.gguf", bytes = 11333171936l, sha256 = "f0bdc6487cda567a0acdb3675f799c5bd4ac181c7c262cbdab83df8a8c8a6ede",
+            recipe = "llama-quantize --allow-requantize --tensor-type ffn_gate_exps=Q5_1 --tensor-type ffn_up_exps=Q5_1 --tensor-type ffn_down_exps=Q5_1 Qwen1.5-MoE-A2.7B-Chat.Q8_0.gguf Qwen1.5-MoE-A2.7B-Chat-exps-Q5_1.gguf Q8_0"),
         // the q20 expert carrier: the three routed stacks of layers 3, 11 and 19 Q2_0, every other plane Q8_0
         ModelSpec(file = "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps3-Q2_0.gguf",
             url = "{FORMATS_HF}/Qwen1.5-MoE-A2.7B-Chat/Qwen1.5-MoE-A2.7B-Chat-exps3-Q2_0.gguf", bytes = 14009498336l, sha256 = "d5277791efb8e149aa9e9e321ff937335f09c544687b29a7c01aba334f595677",
