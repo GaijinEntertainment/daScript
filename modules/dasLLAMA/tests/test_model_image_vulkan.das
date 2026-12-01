@@ -8,6 +8,7 @@ require dasllama/dasllama   // nolint:STYLE030,LINT019 — umbrella fires each a
 require dasllama/dasllama_image   // nolint:STYLE030,LINT019 — used only inside the vulkan static_if half
 require dasllama/dasllama_config   // nolint:STYLE030,LINT019 — used only inside the vulkan static_if half
 require dasllama/dasllama_math
+require dasllama/dasllama_env   // nolint:STYLE030,LINT019 - g_env_engine.prefetch, used only inside the vulkan static_if half
 require dasllama/dasllama_gguf   // nolint:STYLE030,LINT019 - GGUFMeta, the dry mint's streamed source, used only inside the vulkan static_if half
 require dasllama/dasllama_gpu_resident   // vulkan_bake_* — the offline flavor bake under test
 require daslib/jobque_boost
@@ -100,8 +101,15 @@ def test_vulkan_inline_bake(tst : T?) {
             let img_p = image_path_for(path, "", "q8")
             remove(img_v)
             remove(img_p)
+            let release_pin = source_release_pin()
+            set_source_release(true)
+            let ahead0 = gguf_read_ahead_jobs()
             var a <- load_cached_q8(path)
+            restore_source_release(release_pin)
             t |> success(a.image_map != null, "the cold cached load serves an image")
+            if (g_env_engine.prefetch) {
+                t |> success(gguf_read_ahead_jobs() > ahead0, "the mint's walk read its tensors a tensor ahead, in its measuring walk's order ({gguf_read_ahead_jobs() - ahead0} jobs)")
+            }
             t |> success(stat(img_v).is_valid, "the vulkan lane was minted")
             t |> success(!stat(img_p).is_valid, "no planar lane was written: a vulkan-armed load mints its own lane and no other")
             t |> success(long_length(a.vkplan) > 0l, "the served image IS the vulkan lane: it carries the plan ({long_length(a.vkplan)} entries)")
