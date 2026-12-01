@@ -13,7 +13,7 @@ require _cpu_gpu_model   // with_cpu_and_gpu_model, the forms, FeedRows, the CUD
 require _parity_cells   // the parity cells the block's parity knob reaches (`_::`): the files' model_specs parity rows on their blocks
 require _resident_regions   // the regions cells' collections, REGIONS_RIG_CTX, the fuse bisect's bits
 require _resident_feed   // Held, held_within, held_pf_window
-require _kv_codec_cells   // the tq4 distance and stored-rows halves, the per-op cells
+require _kv_codec_cells   // the tq4 distance and stored-rows halves
 require _dflash_cells   // the block drafter's walks: lossless, the planes' tags, the discrete legs
 require _chat_cells   // chat_qwen3_cells: the uncached CPU form's chat cells
 require _kv_codec_cpu_cells   // kv_codec_keeps_tq4_cell: the uncached CPU form's step-down control
@@ -43,9 +43,8 @@ require _kernel_coverage_cells   // the coverage zoo's qwen3 row, the coopmat mo
 //   one window and two and with the prompt on the CPU rails, layer 0's stored rows against the CPU cache's, and every cell of
 //   the rig on the rotated 4-bit codec (the staged stores and the rotate-and-quantize pass at one row and at N rows, the
 //   decode attention's tq4 stamps, the prefill's attention over the f16 shadow, the rows a pass brings down as the CPU
-//   cache's own bytes; the tolerance cells hold the rig's tq4 bars); with the whole-model route off the per-op rails under
-//   tq4 and q8_0 sessions, and the load's decline reason; on the CUDA home the forced feed over one window and two, the
-//   fused CuQknRopeKv pass, with the driver's counters and their control. On its uncached CPU form, on every box, the
+//   cache's own bytes; the tolerance cells hold the rig's tq4 bars); on the CUDA home the forced feed over one window and
+//   two, the fused CuQknRopeKv pass, with the driver's counters and their control. On its uncached CPU form, on every box, the
 //   file's own CPU cells: the chat renders (`_chat_cells.das`) and the codec step-down rule's control
 //   (`_kv_codec_cpu_cells.das`); on its parity row's CPU form the row's frozen greedy ids (`parity_spec_cell`).
 // - Qwen3-Embedding-0.6B Q8_0 (`test_gpu_resident_qwen3_embedding`, `_embedding_cells.das`): on the driver's default form
@@ -59,17 +58,16 @@ require _kernel_coverage_cells   // the coverage zoo's qwen3 row, the coopmat mo
 //   parity row's frozen greedy ids on the row's CPU form (`test_gpu_resident_qwen3_4b`, `--category qwen3-4b`,
 //   `../TEST_CATEGORIES.md`).
 // - Qwen3-4B Q4_K_M (the base model the Instruct-2507 files fine-tune; a format carrier, in every run,
-//   `test_gpu_resident_qwen3_4b_kq`): on the Vulkan home its tied K-quant table gathered on the device beside its per-op rails
-//   under tq4 and q8_0 sessions, the K-quant format of a codec's parity; with its regular DFlash drafter's Q8_0 and Q4_K_M
-//   files (`drafters/Qwen3-4B-DFlash-b16-GGUF/`) the CPU form's lossless walks over a chat turn and each file's planes tagged by
-//   disk type, and on either discrete home the drafter form (an f16 mirror of DISCRETE_MIRROR_CTX positions asked whole, the
-//   sessions cut to DISCRETE_CTX) each file's walk on the device arm against the plain walk. A drafter cell skips without its
-//   file, the discrete legs on a build with no discrete DFlash arm.
+//   `test_gpu_resident_qwen3_4b_kq`): on the Vulkan home its tied K-quant table gathered on the device; with its regular
+//   DFlash drafter's Q8_0 and Q4_K_M files (`drafters/Qwen3-4B-DFlash-b16-GGUF/`) the CPU form's lossless walks over a chat
+//   turn and each file's planes tagged by disk type, and on either discrete home the drafter form (an f16 mirror of
+//   DISCRETE_MIRROR_CTX positions asked whole, the sessions cut to DISCRETE_CTX) each file's walk on the device arm against
+//   the plain walk. A drafter cell skips without its file, the discrete legs on a build with no discrete DFlash arm.
 // Every test skips off the JIT or without the file under models_dir(); each device form skips as a cell of its own without
 // DASLLAMA_GPU=1 on a device the driver serves (the 4B Q4_K_M file's CPU form, the drafter's CPU cells, runs on every box), or
 // where the plan does not fit the card. The tq4 forms skip where DASLLAMA_VK_KV32=1 arms an f32 mirror over the codec;
 // the two-window feeds where the prompt window is not PF_WINDOW_ROWS rows. Under DASLLAMA_CUDA=1 the fuse bisect, the fused
-// q/k norm, the tq4 distance and stored-rows cells, the per-op cells and the 4B Q4_K_M file - the Vulkan home's - give way
+// q/k norm, the tq4 distance and stored-rows cells and the 4B Q4_K_M file - the Vulkan home's - give way
 // to the CUDA feeds. A parity row's form (the row's load mode and K-quant knob under DASLLAMA_PIN_BACKEND's pin) loads on
 // every box and skips where the box cannot take that pin; the 4B Q8_0 file's CUDA feed skips as a cell of its own off the
 // CUDA home.
@@ -260,7 +258,7 @@ def private qwen3_codec_within(t : T?; c : Qwen3CodecRows) {
     }
 }
 
-//! one form's collection of the Qwen3-0.6B file's cells into `r`; the per-op forms', the regions forms' and the fuse bisect's
+//! one form's collection of the Qwen3-0.6B file's cells into `r`; the regions forms' and the fuse bisect's
 //! own cells run on their load
 def private qwen3_rows(t : T?; var r : Qwen3Rows; var m : Model; form : ModelForm) {
     if (form.on_metal) {
@@ -306,7 +304,7 @@ def private qwen3_rows(t : T?; var r : Qwen3Rows; var m : Model; form : ModelFor
     }
 }
 
-[test(description = "On Qwen3-0.6B Q8_0 over two mirror regions two sessions stepped interleaved, past the wide position on the wide twin, batched first, batched at one window and past the unsplit position each read what that session reads alone, and the window's fused q/k norm, rope and store pass reads within the split bar of the split pair; every DASLLAMA_VK_FUSE_BISECT bit serves one-row logits within the split bar of the unsplit load and the split-pair rows batch bit for bit; a tq4 K/V mirror sits within 1.25 times the CPU tq4 chain's distance from the f16 rows over one and two windows and over rows the CPU prefill wrote, its layer 0 stored rows match the CPU cache's within the byte bars, and the rig's cells - interleaved, continued, batched, device-home, parked, guarded, reported, scheduled, the pin and the gap and cap passes - hold the tq4 bars; on the per-op rails tq4 and q8_0 sessions keep layer 0's cache bytes within 5 percent of the CPU chain's and the device no further from f16 than the CPU codec chain, and the route-off load reports never attempted; on the CUDA driver the fused CuQknRopeKv pass keeps forced-feed logits within 6 percent of the CPU chain over one and two windows; on the uncached CPU form, on every box, the thinking-off generation prompt and the preserve_thinking replays render, and bias-free Qwen3-0.6B keeps a tq4 session at tq4; on the parity row's CPU form, on every box, the file's frozen greedy ids token for token; on the Metal home's blob twin, one load on a das_metal build, the support matrix's qwen3 row - the path cells on f16 and tq4 K/V, the metal-overrides generate token for token the portable CPU form's, the continuation within 4.0 - and the coverage zoo's qwen3 row; on the Vulkan home the coverage census's coopmat sweep, a load a mode; each form loads once")]
+[test(description = "On Qwen3-0.6B Q8_0 over two mirror regions two sessions stepped interleaved, past the wide position on the wide twin, batched first, batched at one window and past the unsplit position each read what that session reads alone, and the window's fused q/k norm, rope and store pass reads within the split bar of the split pair; every DASLLAMA_VK_FUSE_BISECT bit serves one-row logits within the split bar of the unsplit load and the split-pair rows batch bit for bit; a tq4 K/V mirror sits within 1.25 times the CPU tq4 chain's distance from the f16 rows over one and two windows and over rows the CPU prefill wrote, its layer 0 stored rows match the CPU cache's within the byte bars, and the rig's cells - interleaved, continued, batched, device-home, parked, guarded, reported, scheduled, the pin and the gap and cap passes - hold the tq4 bars; on the CUDA driver the fused CuQknRopeKv pass keeps forced-feed logits within 6 percent of the CPU chain over one and two windows; on the uncached CPU form, on every box, the thinking-off generation prompt and the preserve_thinking replays render, and bias-free Qwen3-0.6B keeps a tq4 session at tq4; on the parity row's CPU form, on every box, the file's frozen greedy ids token for token; on the Metal home's blob twin, one load on a das_metal build, the support matrix's qwen3 row - the path cells on f16 and tq4 K/V, the metal-overrides generate token for token the portable CPU form's, the continuation within 4.0 - and the coverage zoo's qwen3 row; on the Vulkan home the coverage census's coopmat sweep, a load a mode; each form loads once")]
 def test_gpu_resident_qwen3(t : T?) {
     return if (!family_on(t, "qwen3"))
     var r : Qwen3Rows

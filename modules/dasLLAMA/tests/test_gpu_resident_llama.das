@@ -66,7 +66,7 @@ require ?vulkan dasllama/dasllama_vulkan_common   // nolint:STYLE030,LINT019 - C
 //   (`greedy_chain_rows`) on the Q8_0 file, on both homes; the Q5_1 mint's q51 tag on every dense plane on the Vulkan home.
 // - Llama-3.2-1B Q8_0: on the Vulkan home the batched bench row at two regions; on the CUDA home the N-row command's
 //   batched rows at two regions and at twelve (on the rows tensor leaf and with its knee off), the q8_0 K/V mirror's forced
-//   feeds at one window and two, the route-off load running the window and eight steps on the CPU rails, and the window
+//   feeds at one window and two, and the window
 //   chain's planes taken at the arm (a load under the window-fault seat refusing a prompt window by name, then the
 //   one-region form, the seat lifted, holding the planes before any prompt). The kernel
 //   skip (`kernel_skip_rows`) runs on both homes on the default form, after its feeds. On the CUDA home two lifecycle cells
@@ -747,7 +747,7 @@ def test_gpu_resident_llama_1b(t : T?) {
     if (r.feeds.cuda) {
         skip_cell(t, "{FILE_1B}: bench_tg_batched_rep's refusal and served rep: {vulkan_home_why("the batched bench row is the Vulkan home's cell")}")
     } else {
-        skip_cell(t, "{FILE_1B}: the N-row command's batched rows, the q8_0 mirror's feeds and the route-off load: {cuda_home_why()}")
+        skip_cell(t, "{FILE_1B}: the N-row command's batched rows and the q8_0 mirror's feeds: {cuda_home_why()}")
     }
     tensor_carrier_held(t, FILE_1B)
     let ran = with_cpu_and_gpu_model(t, "llm", "Llama-3.2-1B-Instruct-Q8_0.gguf", REGIONS_RIG_CTX, forms, parity = true) $(var m, form) {

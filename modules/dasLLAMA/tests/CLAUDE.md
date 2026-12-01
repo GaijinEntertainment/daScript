@@ -94,9 +94,10 @@ directory reaps nothing, the images there being every pod's). The tool's default
 adds `DASLLAMA_PARITY_FULL=1` for an arc's final run, lifting it for the files no category holds - a model past it
 is a category's and runs only under `run.das --category`. The image suite's
 arms the plan owns run on one box with the rail on, through dastest's `--test` with `DASLLAMA_TEST_ARMS` set to
-them, and the PR cites that run beside the fleet's two home runs. The run starts with a `MISSING` line a model file its files - and
+them, and the PR cites that run beside the fleet's two home runs. The run starts with an info-level `MISSING` line a model file its files - and
 the fixtures they require - name that the models directory does not hold (never a name of a model-free suite's file, nor one a file hands only to its scratch calls - the dastest temp-directory call, a `_scratch_dir.das` function, a function of the file that calls one: a file the test writes), and ends with `REPORT` (files, failures,
-cells skipped - a filtered arm, an absent device, or a missing model - and files excluded) and `NEXT` (what is still
+cells skipped counted by reason - missing model, filter, full suite only, child exe not built, other - the model files
+missing, and files excluded; at warning level where anything was skipped or missing, the run's one such line) and `NEXT` (what is still
 owed). `pod_fleet.das -- status` reads each home's log (`vulkan.log`, `cuda.log`) under its home's name, its `PREWARM` and `CACHE-IN` / `CACHE-OUT` lines among them, and each home's memory peak (the largest child's resident
 kB and its file, `harness/pod_mem_track.sh`, which also drops the model copies' unmapped pages from the page cache while
 the pod stands past half its memory limit - the limit counts the cache, and a cache at it stalls loads and CPU cells on
@@ -3429,7 +3430,7 @@ cell a model block runs takes the block's load: its collection `regions_*_rows` 
 continuation, recurrent park, paged, checkpoint, pool, speculating pool, head-rows and prefill-chunks cells its body
 `regions_*_cell(t, tr)`, run on the block's load (`regions_continues_cell` carries both
 continuation subtests on one load; the parked claim's `regions_park_adopt_cell`, the guards' `regions_guards_cell`, the
-reports' `regions_reports_cell` and on a route-off load `regions_route_off_cell`, the passes' `regions_gap_cell` and
+reports' `regions_reports_cell`, the passes' `regions_gap_cell` and
 `regions_cap_cell` - the cap's load at `REGIONS_CAPPED_CTX`, its host-cached sessions at the rig's context - the same way;
 a by-design pass a body leaves - the guards' busy, the gap, the cap, the pin's outsider - is the caller's to reset before
 the form's served witness); `regions_rig_rows` runs a two-region form's whole rig on one load (the reports first - their status
@@ -3555,9 +3556,8 @@ cells, by the names the file entries use:
   on a carrier with no draft head, or where the driver does not run the whole speculative round on the device;
 - the guards (`regions_guards_cell`): a third device-home session over two regions panics with its `busy` counted and
   the owners step on untouched;
-- the driver's reports (`regions_reports_cell`, the route-off load's `regions_route_off_cell`): every pass reason reads in words of its own, the plan's K/V scales with the
-  region count and a count under one plans one, the tier status counts both mirror sides, a load under a switched-off route
-  says `not attempted`;
+- the driver's reports (`regions_reports_cell`): every pass reason reads in words of its own, the plan's K/V scales with the
+  region count and a count under one plans one, the tier status counts both mirror sides;
 - the two passes (`regions_gap_cell`, `regions_cap_cell`), each bringing its rows down first: a prefill that skips positions
   (`gap`) and one past the region's context (`cap`, on a load capped at 4096 positions).
 

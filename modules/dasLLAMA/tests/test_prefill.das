@@ -148,7 +148,7 @@ def test_prefill_q8(t : T?) {
         // a different order. Tuned-tier cross-kernel numerics live in test_batch_decode_tuned.
         pin_kernel_backend("portable")
         var tr <- load_checkpoint(MODEL_PATH, QuantMode.q8)
-        moe_gpu_drop_model()   // the claim is the CPU layer loop against forward(): an armed per-op tier would serve the Q8 planes' batched GEMMs on the device
+        moe_gpu_drop_model()   // the claim is the CPU layer loop against forward(): an armed device tier would claim the stack
         var tk <- load_tokenizer(TOKENIZER_PATH, tr.config.vocab_size)
         let prompt <- encode(tk, "Once upon a time, there was a little girl", true, false)
         let long_prompt <- [for (i in range64(200l)); i % 200l + 1l]

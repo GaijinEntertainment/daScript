@@ -204,8 +204,8 @@ def sequential_round(m : Model) : int64 {
 //
 // After the load, the arm outcome belongs to THAT model. gpu_slot_capture
 // moves it into a GpuModelMarks holder (gpu_model_marks_init makes an empty
-// one) and classifies what the model got: "cpu", "gpu:rails" (some weights
-// ride device rails), or "gpu:resident" (the whole stack lives on device).
+// one) and classifies what the model got: "cpu" or "gpu:resident"
+// (the whole-model driver serves it on the device).
 //
 // A switch has two halves, and the ORDER is the contract. Switch-out first:
 // moe_gpu_hydrate_session pulls each live session's KV back to host memory

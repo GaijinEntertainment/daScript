@@ -1479,7 +1479,7 @@ def private tw_fc_dev_bind(fc : TwFc) : bool {
 
 //! GigaAM's Metal chain serves a carrier on its lane (`e`, the lane's meta): the tower knob on and its pipelines compiled; on the kq
 //! lane a base mul_mm tile for every superblock member a carrier can hold, on the exact lane the half tensor GEMM its halfword
-//! planes read through - a lane the chain would decline maps the CPU image instead (`#tower-dev-block`)
+//! planes read through - a lane the chain cannot serve fails the load by name (`tower_flavor_fails`, `#tower-dev-block`)
 def private metal_gigaam_serves_model(e : GigaamModel) : bool {
     return false if (!tw_device_up("gigaam"))
     if (e.ctc_f16 && !tw_half_ready()) {

@@ -96,7 +96,7 @@ expert pieces run on the f16-fed tiles (`rdec_moe_ok` admits every expert format
 admits); on any other device - an sdot4, f16 or int8 card, or `DASLLAMA_COOPMAT=sdot4` - they run on
 the Q8-fed chain (`#vk-moe-q8-chain`). Q5_1 rides the schedule's s and e stamps (`Q51Cm2T`, the
 per-32 plane verbatim, `BLKW` 32) and the token command's `Q51Gemv` over Q8_0 activations
-(`vk_fmt_b32`, one lane a block), so a 704-wide down stack rides its own format where the K-quant
+(`Blk32GemvT`, one lane a block), so a 704-wide down stack rides its own format where the K-quant
 rails' 256-multiple rule would demote it to q8; a dense q51 plane takes the same GEMV and the s tile
 (`ARCHITECTURE_GPU_VULKAN.md#vk-b32-window-gemm`). The per-32 IQ4_NL plane (`iq4nl32`) rides the
 same admission on its own stamps (`Iq4nl32Cm2T`, the codebook staged as the kq iq4 tiles stage it;

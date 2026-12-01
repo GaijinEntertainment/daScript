@@ -592,14 +592,10 @@ only catch, at serve time; the gate retires `REVIEW_GPU.md`'s two dispatch-ladde
 (38 today) that pass a `*_tgmem` global to `metal_set_threadgroup_memory_length` with no
 non-zero test: a stamp that gates its `@workgroup` state off makes the global read 0 and the
 call throw, which the gate in `test_metal_gemv_kernels.das`'s `w13sw_gate` now guards by hand.
-(c) A `REVIEW.das` check that `BLOB_SCALE_PLANES` (`dasllama/dasllama_load.das`) and the
-`name == "..."` arms of `metal_blob_scale_plane` (`dasllama/dasllama_layout.das`) name one
-roster: a format added to the ladder and not the roster loses the split-transform memo and
-never takes its device form in the streamed build.
-(d) A `REVIEW.das` check that two fields sharing one `@binding` in a class template are
+(c) A `REVIEW.das` check that two fields sharing one `@binding` in a class template are
 `@template_gate`d on one axis with opposite polarity (`GATHERED ka` beside `"!GATHERED" ndim`):
 a pair gated on two axes stamps a class with two fields, or none, on one buffer index, and
-today only the AIR compare finds it. (e) A `REVIEW.das` check that `compile_pso` is called
+today only the AIR compare finds it. (d) A `REVIEW.das` check that `compile_pso` is called
 only from the lens's `compile_stamp` / `race_pso_pair_stamp` expansions: the two raw callers
 left are the race shells whose sources arrive as parameters, and a hand-spelled triple can pair
 one kernel's source with another's entry and compile clean.

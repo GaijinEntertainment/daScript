@@ -32,8 +32,9 @@ def tower_cpu_refuse(m; who, stage : string) {
 }
 
 //! The device flavor a load takes under a family's flavor record `f` (its `backend` and `serves`), `lane` what its `serves`
-//! reads (the q8 flag, or the family's lane meta): the registered driver's where its chain serves the lane, else `none` -
-//! the CPU image
+//! reads (the q8 flag, or the family's lane meta): the registered driver's where the asked home serves the lane; `none` - the
+//! CPU image - only where no GPU home is asked (the CPU home pinned, no driver registered, a discrete home not asked): an asked
+//! home's `serves` fails the load by name
 def tower_dev_flavor(f; lane) : TowerDev {
     return TowerDev.none if (cpu_flavor_pinned() || f.backend == TowerDev.none || !invoke(f.serves, lane))
     return f.backend
