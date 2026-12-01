@@ -137,7 +137,12 @@ lands under the models directory at its row's bytes and sha256 through the serve
 (`utils/common/verified_download.das`), its `.sha` sidecar beside it; an HTTP 401 or 403 is `NEEDS-ACCESS` - a gated
 file, and the fetch reads no token. The fleet runs the same step on its first pod against the volume's models
 directory before every `run` (`pod_fleet.das -- fetch` alone), its room the volume's quota (`--volume-gb`) less what
-`du` counts, then links the new files into every pod's folder; a fetch that fails or is refused starts no home. A pod runs no
+`du` counts, then links the new files into every pod's folder; a fetch that fails or is refused starts no home. Then it sizes each
+home against its pod's disk (`room_command`: the bytes of the files the home's `--list-models` names that are not yet
+copies on the pod, the volume cache past what the pod holds, `df` of the root disk) and starts no home when one would not
+fit with `ROOM_HEADROOM_GB` to spare, naming the GB needed and free (`room_refusal`). In a run, a child starts only with
+`DISK_FLOOR_GB` free under the models and scratch folders: under it the run stops by name (`DISK`), so a full disk never
+reads as the tests' reds. A pod runs no
 category of `FLEET_SKIPPED_CATEGORIES` (`flash-next`, `glm45-air`: too big for a pod) unless the fleet's `--args` name it
 by `--category`: its files are never planned, fetched or missing there, and the fetch's line names what it left out.
 
@@ -3997,6 +4002,9 @@ also load a K-quant native CPU form whose cell holds layer 3's routed gate and u
 under the streamed prompt (`set_gpu_want_pf_stream`), the rare rail reading them off the tier's pinned device-layout planes through
 the format's row-major kernels: the host-pinned file's two cells a format - the split token command and the cut window chain
 against the CPU chain, one window and two, one `[test]` a format (dastest's `--test-names test_moe_formats_<TYPE>` runs one;
+the Q8_0 carrier is the source file `Qwen1.5-MoE-A2.7B-Chat.Q8_0.gguf` itself, so `test_moe_formats_Q8_0` loads it once for the
+matrix's cells and the file's Metal home rows - the blob twin's support-matrix and prefill rows, their CPU form, the parity row
+(`_metal_rows.das`, shared with `test_gpu_resident_qwen_moe.das`);
 `test_moe_formats_NVFP4_35B` runs the two cells on Qwen3.6-35B-A3B's own NVFP4 file, the `qwen35moe-35b` category's (no cut of it), the nv4 row-major kernels;
 `test_moe_formats_NVFP4_30B_cut` is the MoE NVFP4 carrier on every run - the Qwen3-30B-A3B `--pure` NVFP4 mint's seven-block
 cut, every weight site nv4, router and norms F32, one load-once block of a host-pinned form (four of seven routed layers on
@@ -4575,7 +4583,7 @@ other binaries' folders removed on the runner's own binary alone, no folder for 
 cannot be stat'd, the child command carrying it), the model files a run names that a directory lacks
 (`test_missing_models`: whole quoted names, a fixture's among them, none once the directory holds them; `model_paths`
 dropping a climb, an absolute, a drive and a backslash path and the bare `.gguf` suffix), the census a fetch reads
-(`test_run_census_reads_once`: over every standing area, a census, each child's opened files and pass stamp and the
+(`test_disk_floor`: a child starts only with `DISK_FLOOR_GB` free; `test_run_census_reads_once`: over every standing area, a census, each child's opened files and pass stamp and the
 model list read no source and stat no model path twice, a second census reads nothing, the `DISK` line says the counts;
 `test_census_inherited_dry_run`: a whole-area dry run under an inherited family, arm or category filter hands the census
 verdict no whole knob; `test_list_missing`: `--list-missing` prints a `<path>\t<files>` line a file alone, a subfolder's path among them,
@@ -4595,7 +4603,7 @@ Requires `run` by bare same-dir name.
 `uncategorized_persistent_heap_stack_524288.das` - model-free: the tune interrupt gate in a
 spawned child (`test_interrupt_aborts_without_minting`), the Metal lens's FLOAT A refusal (`test_float_a_gate`) and
 the class mint's returned text (`test_class_mint_text`: `../harness/class_mint_text.das`'s two forms, each parsed back).
-`test_pod_fleet.das` - model-free, the same options as the file above: the pod fleet's planners, seventeen tests.
+`test_pod_fleet.das` - model-free, the same options as the file above: the pod fleet's planners, nineteen tests.
 Requires `run` by bare same-dir name (`run_exclusion`).
 `test_fleet_recorded_homes` (pod-free): a fleet file that records each pod's home seats it there whatever its order or
 index, a pod with no recorded home takes the first home left, `unseated_homes` names the homes `up` fills - the CUDA
@@ -4631,7 +4639,8 @@ get none), `--full` adding `DASLLAMA_PARITY_FULL=1` to both, each log named by i
 `<home>.log` and `<home>/mem_peak.txt` under each home's name.
 `test_fleet_fetch` (pod-free): the fetch command - `fetch_models.das --run` over the run's own arguments, the volume's
 models directory its target, the room the volume's quota less `du`, never below zero, `FETCH-EXIT` its last line -
-`fetch_exit` reading the last such line and -1 where none came, the link step `prep` shares, the categories a pod leaves
+`fetch_exit` reading the last such line and -1 where none came, the link step `prep` shares; `test_fleet_room`: the room
+check's command and refusals, the categories a pod leaves
 out unless named (`FLEET_SKIPPED_CATEGORIES`, `fleet_left_out`), and the ssh keepalive.
 `test_fleet_prewarm` (pod-free): each home's run warms the CUDA kernels (`../harness/cuda_prewarm.das`) in the
 pod's tree after the copier starts and ahead of the model-free suite, a red prewarm reds `RUN-EXIT` without stopping
