@@ -19275,29 +19275,13 @@ class MetalHcCombine : GkHcCombine {
     }
 }
 
-//! the layer output rows the block drafter reads off a hyper-connection trunk: the plain mean over the streams of each
-//! wide row (`ARCHITECTURE_GPU_MTP_ACCEPT.md#dflash-hc-capture`), one element an invocation over the rows, into the
-//! capture image's slot at `doff`
+//! a captured layer's rows off the wide residual, into the capture image's slot at `doff`: the streams' plain mean on the
+//! template both homes stamp (`GkHcStreamMean`)
 [metal_dispatch(name = "enc_hc_stream_mean", pso = "g_pso_hc_stream_mean", tg = 64, grid = "total/64", params = "total : int64")]
-class MetalHcStreamMean {
-    @ssbo @binding = 0 res : array<float>                   //! the wide residual [rows x hc x dim]
-    @ssbo @binding = 1 @off = "doff" dst : array<float>     //! the capture slot [rows x dim]
-    @kargs pa : GkHcMixArgs
-
+class MetalHcStreamMean : GkHcStreamMean {
     [metal_kernel(name="metal_hc_stream_mean_msl")]
     def metal_hc_stream_mean {
-        let g = gl_GlobalInvocationID.x
-        if (g < pa.rows * pa.dim) {
-            let r = g / pa.dim
-            let i = g - r * pa.dim
-            var acc = 0.0
-            var c = 0u
-            while (c < pa.hc) {
-                acc += res[(r * pa.hc + c) * pa.dim + i]
-                c++
-            }
-            dst[g] = acc * (1.0 / float(pa.hc))
-        }
+        hc_stream_mean_body()
     }
 }
 

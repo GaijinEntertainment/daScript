@@ -20,6 +20,7 @@ require vulkan/vulkan_boost
 require dasllama/dasllama_math
 require dasllama/dasllama_gpu_math   // ACT_*, act_code: the act word the act classes read
 require math
+require strings   // build_string: the stage report's text
 
 // The Vulkan PREFILL + batch driver (dasllama_metal_prefill's twin): the resident batched
 // prefill (pf_setup / vk_rdec_prefill), the arena FFN/GEMM/GEMV seams, the per-format batched
@@ -267,18 +268,32 @@ def private pf_fa128s : bool => !(cm2_fa_on() && vk_fa_on() && rd_pf_reads_f16()
 [arch(at="../ARCHITECTURE_GPU_VULKAN.md#vk-prefill-window-chain")]
 def pf_window_cap(keys0 : int64) : int64 {
     var kvd = 1l
+    var ga = g_rd.qsa
     for (L in g_rd.layers) {
         kvd = max(kvd, L.kvd)
+        ga &&= L.recurrent || L.pf_qsa_ga
     }
-    return vk_pf_window_rows(g_rd.pf_np, keys0, kvd)
+    let picks = keys0 >= (g_rd.qsa_keep + 1l) * g_rd.qsa_ratio - 1l   // every row of the window picks (`pf_qsa_keys`'s test)
+    return g_rd.pf_np if (ga && picks)
+    return vk_pf_window_rows(ga ? min(g_rd.pf_np, PF_ROWS_WIDE) : g_rd.pf_np, keys0, kvd)
+}
+
+[arch(at="../ARCHITECTURE_GPU_VULKAN_WINDOW.md#vk-prefill-dn-block")]
+def private pf_dn_window_cut : int64 {
+    return DN_WINDOW if (vk_dn_chunk_on())
+    for (L in g_rd.layers) {
+        return DN_WINDOW if (L.recurrent && !L.pf_dn_scan32)
+    }
+    return vk_dn_window()
 }
 
 //! a window's rows from `w0`, `keys0` positions into its context: the last window keeps at least the conv taps, so only window 0 can be shorter, and its history is zero
+[arch(at="../ARCHITECTURE_GPU_VULKAN_WINDOW.md#vk-prefill-dn-block")]
 def private pf_window_len(npos, w0, keys0 : int64) : int64 {
     let taps = max(g_rd.dn_dconv - 1l, 0l)
     var wlen = min(pf_window_cap(keys0), npos - w0)
-    if (g_rd.hybrid) {   //! a recurrent window is one deltanet chunk: the smalls planes (beta, g) and the scan workspace hold DN_WINDOW rows
-        wlen = min(wlen, DN_WINDOW)
+    if (g_rd.hybrid) {
+        wlen = min(wlen, pf_dn_window_cut())
     }
     let rem = npos - w0 - wlen
     if (rem > 0l && rem < taps) {
@@ -317,10 +332,11 @@ def pf_split_pick(fmt : int; d, rows, n, row0, sib_tiles : int64) : tuple<tc : i
 // one prefill GEMM role on the class rail: schedule fill + a per-(role, variant) cached set +
 // BatchArgs push. kq formats take the kq tile family, else the q8 router (whose variant moves
 // with the dispatched row count — the last window is shorter, the last layer's FFN is sliced).
-[arch(at="../ARCHITECTURE_RUNTIME.md#activation-scale-lattice"), arch(at="../ARCHITECTURE_GPU_VULKAN.md#vk-prefill-window-chain")]
+[arch(at="../ARCHITECTURE_RUNTIME.md#activation-scale-lattice"), arch(at="../ARCHITECTURE_GPU_VULKAN.md#vk-prefill-window-chain"), arch(at="../ARCHITECTURE_GPU_VULKAN_WINDOW.md#vk-prefill-dn-block")]
 def private pf_gemm_enc(raw : VkCommandBuffer; var h : VkHaz; idx : int; fmt : int;
                         wq, ws, ab, sb, yb : uint64; wqn, wsn, an, sn, yn : int64;
-                        abit, ybit : uint; n, d, blk, rows : int64; f16feed : bool; sib_tiles : int64 = 0l; row0 : int64 = 0l; ts : bool = true) {
+                        abit, ybit : uint; n, d, blk, rows : int64; f16feed : bool; sib_tiles : int64 = 0l; row0 : int64 = 0l; ts : bool = true; xs : int64 = 0l;
+                        tm : bool = false; y16 : bool = false; chunks : int64 = 0l) {
     // the tile pick and the split pick — computed once, fed to fill AND enc
     var nsplit = 1l
     var ksplit = 0l
@@ -328,11 +344,17 @@ def private pf_gemm_enc(raw : VkCommandBuffer; var h : VkHaz; idx : int; fmt : i
     if (f16feed) {
         let sp = pf_split_pick(fmt, d, rows, n, row0, sib_tiles)
         cm2_tc = sp.tc
-        nsplit = sp.nsplit
-        ksplit = sp.ksplit
+        nsplit = y16 ? 1l : sp.nsplit   // the half-float store is the KHR tile's own: no partial planes to reduce
+        ksplit = y16 ? 0l : sp.ksplit
+        if (chunks > 1l && nsplit == 1l && !y16 && row0 == 0l) {   // the caller's own k chunks, where the pick took none
+            nsplit = cm2_split_fit(n, chunks, rows * d * 4l, g_rd.pf_splitk_bytes)
+            ksplit = nsplit > 1l ? cm2_chunk(n, nsplit) : 0l
+        }
     }
+    assert(!y16 || (f16feed && g_gpu.coopmat_mode == COOPMAT_MM && d % 8l == 0l), "vk prefill: a half-float store off a tile that has none")
     let groups = int64(fill_arena_batch_sched(g_rd.pf_meta[idx], d, blk, rows, fmt, f16feed, nsplit, row0, cm2_tc))
-    var pc = BatchArgs(n = uint(n), d = uint(d), map_off = 4u, ksplit = nsplit > 1l ? uint(ksplit) : 0u)
+    let tok_first = tm || (f16feed && rows > PF_ROWS_WIDE)
+    var pc = BatchArgs(n = uint(n), d = uint(d), map_off = 4u, ksplit = nsplit > 1l ? uint(ksplit) : 0u, xs = uint(xs), tm = tok_first ? 1u : 0u, y16 = y16 ? 1u : 0u)
     if (f16feed) {
         // native fmt-0 decode-in-load; a split pick reroutes the GEMM into the scratch planes
         let split = nsplit > 1l
@@ -437,12 +459,21 @@ def private pf_dn_layer_sets(l, dim, cd, di : int64) {
     }
     L.pf_dn_scan_set = set_dn_scan_cls(
         fixed_array(g_rd.pf_dnconv, dn0.state_dev, smalls_dev, g_gpu.dn_ws_dev, g_rd.pf_cap_dev, snap_dev),
-        fixed_array(np * cd * 4l, dn0.slot_state_bytes * long_length(L.dn), smalls_bytes, DN_WS_BYTES, PF_CAP_WORDS * 4l, snap_bytes),
+        fixed_array(np * cd * 4l, dn0.slot_state_bytes * long_length(L.dn), smalls_bytes, vk_dn_ws_bytes(), PF_CAP_WORDS * 4l, snap_bytes),
         fixed_array(VHZ_DNC, VHZ_DNST, VHZ_DNSM, VHZ_DNWS, 0u, VHZ_DNSM))
+    let ds32 = g_rd.dn_ds
+    L.pf_dn_scan32 = (khr_kq_tile_on() && ds32 == 128l && cd % 4l == 0l && g_rd.dn_kd % 32l == 0l
+        && ensure_dn_scan32_cls())   // 32-lane subgroups; the form's row groups are a 128-wide state's four
+    if (L.pf_dn_scan32) {
+        L.pf_dn_scan32_set = set_dn_scan32_cls(
+            fixed_array(g_rd.pf_dnconv, dn0.state_dev, smalls_dev, g_gpu.dn_ws_dev, g_rd.pf_cap_dev, snap_dev),
+            fixed_array(np * cd * 4l, dn0.slot_state_bytes * long_length(L.dn), smalls_bytes, vk_dn_ws_bytes(), PF_CAP_WORDS * 4l, snap_bytes),
+            fixed_array(VHZ_DNC, VHZ_DNST, VHZ_DNSM, VHZ_DNWS, 0u, VHZ_DNSM))
+    }
     if (vk_dn_chunk_on()) {
         L.pf_dn_scan_chunk_set = set_dn_scan_chunk_cls(
             fixed_array(g_rd.pf_dnconv, dn0.state_dev, smalls_dev, g_gpu.dn_ws_dev, g_rd.pf_cap_dev, snap_dev),
-            fixed_array(np * cd * 4l, dn0.slot_state_bytes * long_length(L.dn), smalls_bytes, DN_WS_BYTES, PF_CAP_WORDS * 4l, snap_bytes),
+            fixed_array(np * cd * 4l, dn0.slot_state_bytes * long_length(L.dn), smalls_bytes, vk_dn_ws_bytes(), PF_CAP_WORDS * 4l, snap_bytes),
             fixed_array(VHZ_DNC, VHZ_DNST, VHZ_DNSM, VHZ_DNWS, 0u, VHZ_DNSM))
     }
     L.pf_dn_captail_set = set_dn_cap_tail_cls(
@@ -450,7 +481,7 @@ def private pf_dn_layer_sets(l, dim, cd, di : int64) {
         fixed_array(np * cd * 4l, smalls_bytes, PF_CAP_WORDS * 4l, snap_bytes),
         fixed_array(VHZ_DNP, VHZ_DNSM, 0u, VHZ_DNSM))
     let p3_bufs = fixed_array(g_rd.pf_dnz, g_gpu.dn_ws_dev, smalls_dev)
-    let p3_bytes = fixed_array(np * di * 4l, DN_WS_BYTES, smalls_bytes)
+    let p3_bytes = fixed_array(np * di * 4l, vk_dn_ws_bytes(), smalls_bytes)
     let p3_bits = fixed_array(VHZ_DNZ, VHZ_DNWS, VHZ_DNSM)
     L.pf_dn_scan_p3_set = g_rd.dn_zsig ? set_dn_scan_p3_sig_cls(p3_bufs, p3_bytes, p3_bits) : set_dn_scan_p3_cls(p3_bufs, p3_bytes, p3_bits)
     L.pf_dn_tail_set = set_dn_tail_cls(
@@ -464,8 +495,14 @@ def private pf_dn_layer_sets(l, dim, cd, di : int64) {
             fixed_array(0u, VHZ_XB, VHZ_DNSM))
     }
     if (pf_dnx6(l)) {
-        L.pf_dn_cvt_set = set_tower_clamp_cvt_cls(fixed_array(g_rd.pf_xb, g_rd.pf_xf),
-            fixed_array(np * dim * 4l, np * dim * 2l), fixed_array(VHZ_XB, VHZ_XQ))
+        let xs = khr_row_stride(dim)
+        g_rd.pf_dnx_xs = xs
+        if (xs != dim && g_rd.pf_dnxf == 0ul) {
+            g_rd.pf_dnxf = make_device_buf(np * xs * 2l)
+        }
+        L.pf_dn_cvt_set = (xs != dim
+            ? set_tower_clamp_cvt_s_cls(fixed_array(g_rd.pf_xb, g_rd.pf_dnxf), fixed_array(np * dim * 4l, np * xs * 2l), fixed_array(VHZ_XB, VHZ_XQ))
+            : set_tower_clamp_cvt_cls(fixed_array(g_rd.pf_xb, g_rd.pf_xf), fixed_array(np * dim * 4l, np * dim * 2l), fixed_array(VHZ_XB, VHZ_XQ)))
     }
 }
 
@@ -517,18 +554,24 @@ def private pf_dn_end {
     }
 }
 
+//! whether layer `l`'s window out-gate writes the out feed's half rows itself and reads its z rows as the z GEMM's half
+//! floats (the sigmoid gate over a half-float out feed), so the layer's z rides the KHR tile on the half-float feed
+def private pf_dn_gate_hx(l : int64) : bool => (g_rd.dn_zsig && pf_dno6(l) && g_rd.pf_dnof != 0ul && g_gpu.coopmat_mode == COOPMAT_MM && pf_dnx6(l)
+    && g_rd.dn_di % 8l == 0l && ensure_dn_scan_p3_sig_hx_cls())
+
 //! every window part's recurrent conv, scan and ring tail over its own region's slot - the part's rows `row0` on, its history the
 //! ring image its region entered the window on, its tail the other image - then the gated out-norm over the whole window
 [arch(at="../ARCHITECTURE_GPU_VULKAN_WINDOW.md#vk-prefill-dn-block")]
-def private dn_window_parts_enc(raw : VkCommandBuffer; var h : VkHaz; var L : RLayer; wlen, cd, kd, nvh, nkh, ds, di, dconv : int64; sig : bool; eps : float) {
+
+def private dn_window_parts_enc(raw : VkCommandBuffer; var h : VkHaz; var L : RLayer; wlen, cd, kd, nvh, nkh, ds, di, dconv : int64; sig : bool; eps : float; hx : bool) {
     let taps = dconv - 1l
     for (ws in g_pf_wsegs) {
-        assert(ws.row0 + ws.npos <= DN_WINDOW, "dasLLAMA vulkan prefill: a recurrent window part past DN_WINDOW rows - the smalls planes and the scan workspace hold that many")
+        assert(ws.row0 + ws.npos <= g_gpu.dn_window, "dasLLAMA vulkan prefill: a recurrent window part past the device's deltanet window - the smalls planes and the scan workspace hold that many")
         let st & = unsafe(L.dn[ws.region])
         let img = int(st.ring_image_bytes / 4l)
         let cur = g_rd.pf_dn_cur[ws.region]
         var pcc = GkDnConvArgs(npos = uint(ws.npos), cd = uint(cd), kd = uint(kd), ds = uint(ds), dconv = uint(dconv),
-            hist_mode = 1u, taps_off = uint(DN_SM_TAPS), hist_off = uint(int(st.hist_off) + cur * img),
+            hist_mode = 1u, taps_off = uint(vk_dn_sm_taps()), hist_off = uint(int(st.hist_off) + cur * img),
             eps = eps, qscale = 1.0 / sqrt(float(ds)), row0 = uint(ws.row0))
         enc_dn_conv_cls(raw, h, L.pf_dn_conv_set, pcc, dn_conv_wgs(cd, ws.npos))
     }
@@ -537,11 +580,13 @@ def private dn_window_parts_enc(raw : VkCommandBuffer; var h : VkHaz; var L : RL
         let st & = unsafe(L.dn[ws.region])
         let wc = g_pf_wcaps[wi]
         var pcs = DnScanArgs(npos = uint(ws.npos), cd = uint(cd), kd = uint(kd), nvh = uint(nvh), nkh = uint(nkh), ds = uint(ds),
-            beta_off = uint(DN_SM_BETA), g_off = uint(DN_SM_G), a_off = uint(DN_SM_A), dt_off = uint(DN_SM_DT),
+            beta_off = uint(DN_SM_BETA), g_off = uint(vk_dn_sm_g()), a_off = uint(vk_dn_sm_a()), dt_off = uint(vk_dn_sm_dt()),
             o_off = uint(DN_O_OFF), di = uint(di), region_state_base = uint(st.state_byte_off / 4l), row0 = uint(ws.row0),
             cap_n = uint(wc.n), cap_rec = uint(wc.rec), cap_state_off = uint(L.snap_off / 4l))
         if (vk_dn_chunk_on()) {
             enc_dn_scan_chunk_cls(raw, h, L.pf_dn_scan_chunk_set, pcs, dn_scan_chunk_wgs(nvh, ds, DN_CHUNK_VS))
+        } elif (L.pf_dn_scan32) {
+            enc_dn_scan32_cls(raw, h, L.pf_dn_scan32_set, pcs, dn_scan32_wgs(nvh, ds))
         } else {
             enc_dn_scan_cls(raw, h, L.pf_dn_scan_set, pcs, dn_scan_wgs(nvh, ds))
         }
@@ -555,8 +600,18 @@ def private dn_window_parts_enc(raw : VkCommandBuffer; var h : VkHaz; var L : RL
     }
     pfq_ts(raw)
     var pc3 = GkDnGateArgs(nvh = uint(nvh), di = uint(di), ds = uint(ds), o_off = uint(DN_O_OFF),
-        wnorm_off = uint(DN_SM_WNORM), eps = eps)
-    if (sig) {
+        wnorm_off = uint(vk_dn_sm_wnorm()), eps = eps)
+    if (hx) {
+        let np = g_rd.pf_np
+        let oxs = g_rd.pf_dnof_xs
+        if (!L.pf_dn_p3hx) {
+            L.pf_dn_p3hx = true
+            L.pf_dn_p3hx_set = set_dn_scan_p3_sig_hx_cls(fixed_array(g_rd.pf_dnz, g_gpu.dn_ws_dev, L.dn[0].smalls_dev, g_rd.pf_dnof),
+                fixed_array(np * di * 4l, vk_dn_ws_bytes(), L.dn[0].smalls_bytes, np * oxs * 2l), fixed_array(VHZ_DNZ, VHZ_DNWS, VHZ_DNSM, VHZ_HQ))
+        }
+        pc3.hxs = uint(oxs)
+        enc_dn_scan_p3_sig_hx_cls(raw, h, L.pf_dn_p3hx_set, pc3, wlen)
+    } elif (sig) {
         enc_dn_scan_p3_sig_cls(raw, h, L.pf_dn_scan_p3_set, pc3, wlen)
     } else {
         enc_dn_scan_p3_cls(raw, h, L.pf_dn_scan_p3_set, pc3, wlen)
@@ -587,9 +642,16 @@ def private rd_pf_recurrent(raw : VkCommandBuffer; var h : VkHaz; l : int64; b :
     let eps = g_rd.eps
     let x6 = pf_dnx6(l)
     let xq8k = !x6 && kq_sb(L.fqkv)
-    if (x6) {
+    let f16_feed_stride = x6 ? g_rd.pf_dnx_xs : dim
+    if (x6 && !g_rd.pf_hc_upmix) {   // the streams mixer's up-mix tile lands these rows itself
         var pcc0 = gk_f16_rows_args(uint(wlen * dim))
-        enc_tower_clamp_cvt_cls(raw, h, L.pf_dn_cvt_set, pcc0, (wlen * dim / 4l + 255l) / 256l)
+        if (f16_feed_stride != dim) {
+            pcc0.rown = uint(dim)
+            pcc0.hxs = uint(f16_feed_stride)
+            enc_tower_clamp_cvt_s_cls(raw, h, L.pf_dn_cvt_set, pcc0, (wlen * dim / 4l + 255l) / 256l)
+        } else {
+            enc_tower_clamp_cvt_cls(raw, h, L.pf_dn_cvt_set, pcc0, (wlen * dim / 4l + 255l) / 256l)
+        }
     }
     let ba_q = !g_rd.dn_ba_f32
     var feed_kq = xq8k   //! the quant feed's activation class in pf_xq / pf_xs: the qkv plane's off the f16 feed, else the beta plane's
@@ -598,16 +660,18 @@ def private rd_pf_recurrent(raw : VkCommandBuffer; var h : VkHaz; l : int64; b :
         rq_enc(raw, h, g_rd.pf_sets[b + 0], feed_kq, 0l, wlen * dim)
     }
     pfq_ts(raw)
-    let xf = pf_feed_planes(x6, g_rd.pf_xf, g_rd.pf_xq, g_rd.pf_xs, dim)
+    let padded = f16_feed_stride != dim
+    let xf = pf_feed_planes(x6, padded ? g_rd.pf_dnxf : g_rd.pf_xf, g_rd.pf_xq, g_rd.pf_xs, padded ? f16_feed_stride : dim)
     let pqkv = arena_planes(L.fqkv, L.bqkv)
     pf_gemm_enc(raw, h, b + 1, L.fqkv, pqkv.wq, pqkv.ws, xf.q, xf.s, g_rd.pf_dnqkv,
-        pqkv.wqb, pqkv.wsb, xf.qn, xf.sn, np * cd * 4l, VHZ_XQ, VHZ_DNP, dim, cd, L.bqkv, wlen, x6, cm2_tiles(di, wlen))
+        pqkv.wqb, pqkv.wsb, xf.qn, xf.sn, np * cd * 4l, VHZ_XQ, VHZ_DNP, dim, cd, L.bqkv, wlen, x6, cm2_tiles(di, wlen), 0l, true, padded ? f16_feed_stride : 0l)
     let pz = arena_planes(L.fz, L.bz)
     pf_gemm_enc(raw, h, b + 2, L.fz, pz.wq, pz.ws, xf.q, xf.s, g_rd.pf_dnz,
-        pz.wqb, pz.wsb, xf.qn, xf.sn, np * di * 4l, VHZ_XQ, VHZ_DNZ, dim, di, L.bz, wlen, x6, cm2_tiles(cd, wlen))
+        pz.wqb, pz.wsb, xf.qn, xf.sn, np * di * 4l, VHZ_XQ, VHZ_DNZ, dim, di, L.bz, wlen, x6, cm2_tiles(cd, wlen), 0l, true, padded ? f16_feed_stride : 0l,
+        false, pf_dn_gate_hx(l))
     if (g_rd.dn_ba_f32) {
         var pcb = DnBaArgs(npos = uint(wlen), dim = uint(dim), nvh = uint(nvh), woff = uint(L.ba_off), xstride = uint(dim),
-            obase_b = uint(DN_SM_BETA), obase_g = uint(DN_SM_G), ostride = uint(nvh))
+            obase_b = uint(DN_SM_BETA), obase_g = uint(vk_dn_sm_g()), ostride = uint(nvh))
         enc_dn_ba_cls(raw, h, L.pf_dn_ba_set, pcb, dn_ba_wgs(wlen, nvh))
         pfq_ts(raw)
     } else {
@@ -626,16 +690,28 @@ def private rd_pf_recurrent(raw : VkCommandBuffer; var h : VkHaz; l : int64; b :
         pf_gemm_enc(raw, h, b + 9, L.falpha, pa.wq, pa.ws, g_rd.pf_xq, g_rd.pf_xs, g_rd.pf_dnbg,
             pa.wqb, pa.wsb, np * dim, np * (dim / 32l) * 4l, np * nvh * 4l, VHZ_XQ, VHZ_DNBG, dim, nvh, L.balpha, wlen, false)
         vhz_dep(raw, h, VHZ_DNBG, VHZ_DNSM, true)
-        cmd_copy_range(raw, g_rd.pf_dnbg, 0l, L.dn[0].smalls_dev, DN_SM_G * 4l, wlen * nvh * 4l)
+        cmd_copy_range(raw, g_rd.pf_dnbg, 0l, L.dn[0].smalls_dev, vk_dn_sm_g() * 4l, wlen * nvh * 4l)
     }
-    dn_window_parts_enc(raw, h, L, wlen, cd, g_rd.dn_kd, nvh, g_rd.dn_nkh, ds, di, dconv, g_rd.dn_zsig, eps)
+    let gate_hx = pf_dn_gate_hx(l)
+    dn_window_parts_enc(raw, h, L, wlen, cd, g_rd.dn_kd, nvh, g_rd.dn_nkh, ds, di, dconv, g_rd.dn_zsig, eps, gate_hx)
     pfq_ts(raw)
     let o6 = pf_dno6(l)
-    pf_feed_enc(raw, h, o6 ? g_rd.pf_dnof_set : g_rd.pf_dnrq_set, o6, kq_sb(L.fout), DN_O_OFF, wlen * di)
+    let oxs = o6 ? g_rd.pf_dnof_xs : di
+    if (gate_hx) {
+        pfq_ts(raw)
+    } elif (oxs != di) {
+        var pcs = gk_f16_rows_args(uint(wlen * di))
+        pcs.rown = uint(di)
+        pcs.hxs = uint(oxs)
+        enc_tower_clamp_cvt_s_cls(raw, h, g_rd.pf_dnof_set, pcs, rq_wgs(false, wlen * di))
+    } else {
+        pf_feed_enc(raw, h, o6 ? g_rd.pf_dnof_set : g_rd.pf_dnrq_set, o6, kq_sb(L.fout), DN_O_OFF, wlen * di)
+    }
     pfq_ts(raw)
     let pout = arena_planes(L.fout, L.bout)
     pf_gemm_enc(raw, h, b + 7, L.fout, pout.wq, pout.ws, o6 ? g_rd.pf_dnof : g_gpu.hq_dev, o6 ? g_rd.dummy : g_gpu.hs_dev, g_rd.pf_xb2,
-        pout.wqb, pout.wsb, o6 ? np * di * 2l : BATCH_HQ_BYTES, o6 ? 256l : BATCH_HS_BYTES, np * dim * 4l, VHZ_HQ, VHZ_XB2, di, dim, L.bout, wlen, o6)
+        pout.wqb, pout.wsb, o6 ? np * oxs * 2l : BATCH_HQ_BYTES, o6 ? 256l : BATCH_HS_BYTES, np * dim * 4l, VHZ_HQ, VHZ_XB2, di, dim, L.bout, wlen, o6,
+        0l, 0l, true, oxs != di ? oxs : 0l)
 }
 
 // the prefill profile's stamps per layer: the attention head's roles (+ qkn), or the recurrent head's
@@ -701,7 +777,7 @@ def private pf_q8_tile_enc(fmt : int; raw : VkCommandBuffer; var h : VkHaz; var 
 def private pf_moe_bounds(nk : int64) : tuple<gu : int64; dn : int64; mgu : int64; mdn : int64> => moe_sched_bounds(g_rd.ne, g_rd.nfe, g_rd.dim, nk, g_rd.pf_moe_q8)
 
 //! the window chain's MoE block buffers and class rails, once per residency
-[arch(at="../ARCHITECTURE_GPU_VULKAN_MOE.md#vk-prefill-moe-block"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-window-chain")]
+[arch(at="../ARCHITECTURE_GPU_VULKAN_MOE.md#vk-prefill-moe-block"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#hc-window-chain")]
 def private pf_moe_setup {
     let np = g_rd.pf_np
     let dim = g_rd.dim
@@ -735,6 +811,9 @@ def private pf_moe_setup {
         g_rd.pf_mlog = make_device_buf(np * g_rd.ner * 4l)
     }
     g_rd.pf_midx = make_device_buf(nk * 4l)
+    if (vk_pick_log_()) {
+        g_rd.pf_pick_log = make_device_buf(g_rd.n_moe * nk * 4l)
+    }
     g_rd.pf_mw = make_device_buf(nk * 4l)
     g_rd.pf_minv = make_device_buf(nk * 4l)
     g_rd.pf_bex = make_device_buf(nk * 4l)
@@ -743,7 +822,7 @@ def private pf_moe_setup {
     g_rd.pf_msch2 = make_device_buf(BATCH_META_BYTES)
     if (!q8c) {
         g_rd.pf_mxg = make_device_buf((nk + TILE_READ_SLACK) * dim * 2l)
-        g_rd.pf_mhf = make_device_buf((nk + TILE_READ_SLACK) * nfe * 2l)
+        g_rd.pf_mhf = make_device_buf((nk + TILE_READ_SLACK) * nfe * 2l + nk * nfe * 4l)   // the hidden rows' halves, then room for the gate rows a gated up store reads (`pf_moe_gate_off`)
         if (vk_mmq_any()) {
             verify(ensure_mmq_feed_cls() && ensure_mmq_feed16_cls() && ensure_mmq_inv_cls(), "vk prefill: the int8 feed's class rails must engage")
             g_rd.pf_mmq_xq = make_device_buf(np * dim)
@@ -811,7 +890,7 @@ def private pf_mmq_layer_sets(var L : RLayer; pe1, pe3 : tuple<wq : uint64; ws :
         sizes3, fixed_array(0u, 0u, VHZ_MRT, VHZ_MXG, VHZ_MXG, VHZ_UP_M, VHZ_MXG))
 }
 
-[arch(at="../ARCHITECTURE_GPU_VULKAN_MOE.md#vk-prefill-moe-block"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-window-chain")]
+[arch(at="../ARCHITECTURE_GPU_VULKAN_MOE.md#vk-prefill-moe-block"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#hc-window-chain")]
 def private pf_moe_layer_sets(l : int64) {
     var L & = unsafe(g_rd.layers[l])
     let np = g_rd.pf_np
@@ -827,6 +906,14 @@ def private pf_moe_layer_sets(l : int64) {
     let dn_bytes = nk * dim * 4l
     L.pf_router_set = set_router_gemm_cls(fixed_array(g_rd.router_dev, g_rd.pf_xb, g_rd.pf_mlog),
         fixed_array(g_rd.router_bytes, np * dim * 4l, np * ner * 4l), fixed_array(0u, VHZ_XB, VHZ_MRT))
+    L.pf_router_khr = (g_gpu.coopmat_mode == COOPMAT_MM && !L.moe_g4 && g_rd.router16_dev != 0ul && g_rd.pf_xf != 0ul && dim % 16l == 0l && np % 32l == 0l
+        && f16_gemm_ensure(true) && ensure_tower_clamp_cvt_cls())
+    if (L.pf_router_khr) {
+        L.pf_router_cvt_set = set_tower_clamp_cvt_cls(fixed_array(g_rd.pf_xb, g_rd.pf_xf),
+            fixed_array(np * dim * 4l, np * dim * 2l), fixed_array(VHZ_XB, VHZ_XQ))
+        L.pf_router_khr_set = f16_gemm_set(true, fixed_array(g_rd.router16_dev, g_rd.pf_xf, g_rd.pf_mlog),
+            fixed_array(g_rd.router16_bytes, np * dim * 2l, np * ner * 4l), fixed_array(0u, VHZ_XQ, VHZ_MRT))
+    }
     if (L.experts_host) {
         if (!g_rd.hc && L.moe_g4) {   //! the host's sums land as each row's one routed row of weight one
             verify(ensure_cls_ar_comb_g4() && ensure_cls_ar_comb_g4_f16_b(), "vk prefill: a host layer's gemma-4 combine class rails must engage on a live device")
@@ -872,14 +959,28 @@ def private pf_moe_layer_sets(l : int64) {
     if (!g_rd.pf_moe_q8) {
         L.pf_gather_set = set_moe_gather_f16_cls(fixed_array(g_rd.pf_xb, g_rd.pf_minv, g_rd.pf_mxg),
             fixed_array(np * dim * 4l, nk * 4l, xg_bytes), fixed_array(VHZ_XB, VHZ_MRT, VHZ_MXG))
-        L.pf_e1_set = cm2_cls_set(L.fe1, tcs, fixed_array(pe1.wq, pe1.ws, g_rd.pf_msch1, g_rd.pf_mxg, g_rd.pf_my1),
-            fixed_array(pe1.wqb, pe1.wsb, BATCH_META_BYTES, xg_bytes, y_bytes), fixed_array(0u, 0u, VHZ_MRT, VHZ_MXG, VHZ_GATE))
-        L.pf_e1m_set = cm2_cls_set(L.fe1, tce, fixed_array(pe1.wq, pe1.ws, g_rd.pf_msch1, g_rd.pf_mxg, g_rd.pf_my1),
-            fixed_array(pe1.wqb, pe1.wsb, BATCH_META_BYTES, xg_bytes, y_bytes), fixed_array(0u, 0u, VHZ_MRT, VHZ_MXG, VHZ_GATE_M))
-        L.pf_e3_set = cm2_cls_set(L.fe3, tcs, fixed_array(pe3.wq, pe3.ws, g_rd.pf_msch3, g_rd.pf_mxg, g_rd.pf_my2),
-            fixed_array(pe3.wqb, pe3.wsb, BATCH_META_BYTES, xg_bytes, y_bytes), fixed_array(0u, 0u, VHZ_MRT, VHZ_MXG, VHZ_UP))
-        L.pf_e3m_set = cm2_cls_set(L.fe3, tce, fixed_array(pe3.wq, pe3.ws, g_rd.pf_msch3, g_rd.pf_mxg, g_rd.pf_my2),
-            fixed_array(pe3.wqb, pe3.wsb, BATCH_META_BYTES, xg_bytes, y_bytes), fixed_array(0u, 0u, VHZ_MRT, VHZ_MXG, VHZ_UP_M))
+        // the KHR tile reads a token row through the map: the plane then holds the window's rows once and the map behind them
+        L.pf_moe_xmap = (g_gpu.coopmat_mode == COOPMAT_MM && !L.moe_g4 && !pf_rides_int8(L) && np * dim * 2l + nk * 4l <= xg_bytes
+            && ensure_tower_clamp_cvt_cls() && ensure_mmq_inv_cls())
+        if (L.pf_moe_xmap) {
+            L.pf_xt_cvt_set = set_tower_clamp_cvt_cls(fixed_array(g_rd.pf_xb, g_rd.pf_mxg), fixed_array(np * dim * 4l, xg_bytes), fixed_array(VHZ_XB, VHZ_MXG))
+            L.pf_xt_inv_set = set_mmq_inv_cls(fixed_array(g_rd.pf_minv, g_rd.pf_mxg), fixed_array(nk * 4l, xg_bytes), fixed_array(VHZ_MRT, VHZ_MXG))
+        }
+        // the activation rides the up tile's store: KHR tiles on every piece, the plain gated form, a width of whole 8-column words
+        let i8_any = vk_mmq_any() && (mmq_cls_fits(L.fe1, dim) || mmq_cls_fits(L.fe3, dim) || mmq_cls_fits(L.fe2, nfe))
+        let gact = g_gpu.coopmat_mode == COOPMAT_MM && !L.moe_g4 && !i8_any && !g_rd.exps_bias && nfe % 8l == 0l
+        L.pf_gact = gact
+        let gbuf = gact ? g_rd.pf_mhf : g_rd.pf_my1
+        let ubuf = gact ? g_rd.pf_mhf : g_rd.pf_my2
+        let gu_bytes = gact ? hf_bytes + y_bytes : y_bytes
+        L.pf_e1_set = cm2_cls_set(L.fe1, tcs, fixed_array(pe1.wq, pe1.ws, g_rd.pf_msch1, g_rd.pf_mxg, gbuf),
+            fixed_array(pe1.wqb, pe1.wsb, BATCH_META_BYTES, xg_bytes, gu_bytes), fixed_array(0u, 0u, VHZ_MRT, VHZ_MXG, VHZ_GATE))
+        L.pf_e1m_set = cm2_cls_set(L.fe1, tce, fixed_array(pe1.wq, pe1.ws, g_rd.pf_msch1, g_rd.pf_mxg, gbuf),
+            fixed_array(pe1.wqb, pe1.wsb, BATCH_META_BYTES, xg_bytes, gu_bytes), fixed_array(0u, 0u, VHZ_MRT, VHZ_MXG, VHZ_GATE_M))
+        L.pf_e3_set = cm2_cls_set(L.fe3, tcs, fixed_array(pe3.wq, pe3.ws, g_rd.pf_msch3, g_rd.pf_mxg, ubuf),
+            fixed_array(pe3.wqb, pe3.wsb, BATCH_META_BYTES, xg_bytes, gu_bytes), fixed_array(0u, 0u, VHZ_MRT, VHZ_MXG, gact ? (VHZ_GATE | VHZ_UP) : VHZ_UP))
+        L.pf_e3m_set = cm2_cls_set(L.fe3, tce, fixed_array(pe3.wq, pe3.ws, g_rd.pf_msch3, g_rd.pf_mxg, ubuf),
+            fixed_array(pe3.wqb, pe3.wsb, BATCH_META_BYTES, xg_bytes, gu_bytes), fixed_array(0u, 0u, VHZ_MRT, VHZ_MXG, gact ? (VHZ_GATE_M | VHZ_UP_M) : VHZ_UP_M))
         if (g_rd.exps_bias) {   //! the biased act: each bucket row's expert (the schedule's map) names its gate and up bias rows
             L.pf_eact_set = set_actf16_b_cls(fixed_array(g_rd.pf_my1, g_rd.pf_my2, g_rd.pf_mhf, g_rd.moe_gb_dev, g_rd.moe_ub_dev, g_rd.pf_bex),
                 fixed_array(y_bytes, y_bytes, hf_bytes, g_rd.moe_gub_bytes, g_rd.moe_gub_bytes, nk * 4l), fixed_array(VHZ_GATE | VHZ_GATE_M, VHZ_UP | VHZ_UP_M, VHZ_HQ, 0u, 0u, VHZ_MRT))
@@ -887,10 +988,11 @@ def private pf_moe_layer_sets(l : int64) {
             L.pf_eact_set = set_actf16_cls(fixed_array(g_rd.pf_my1, g_rd.pf_my2, g_rd.pf_mhf),
                 fixed_array(y_bytes, y_bytes, hf_bytes), fixed_array(VHZ_GATE | VHZ_GATE_M, VHZ_UP | VHZ_UP_M, VHZ_HQ))
         }
+        let hidden_writer_bits = gact ? (VHZ_UP | VHZ_UP_M) : VHZ_HQ
         L.pf_e2_set = cm2_cls_set(L.fe2, tcs, fixed_array(pe2.wq, pe2.ws, g_rd.pf_msch2, g_rd.pf_mhf, g_rd.pf_mdn),
-            fixed_array(pe2.wqb, pe2.wsb, BATCH_META_BYTES, hf_bytes, dn_bytes), fixed_array(0u, 0u, VHZ_MRT, VHZ_HQ, VHZ_MDN))
+            fixed_array(pe2.wqb, pe2.wsb, BATCH_META_BYTES, hf_bytes, dn_bytes), fixed_array(0u, 0u, VHZ_MRT, hidden_writer_bits, VHZ_MDN))
         L.pf_e2m_set = cm2_cls_set(L.fe2, tce, fixed_array(pe2.wq, pe2.ws, g_rd.pf_msch2, g_rd.pf_mhf, g_rd.pf_mdn),
-            fixed_array(pe2.wqb, pe2.wsb, BATCH_META_BYTES, hf_bytes, dn_bytes), fixed_array(0u, 0u, VHZ_MRT, VHZ_HQ, VHZ_MDN_M))
+            fixed_array(pe2.wqb, pe2.wsb, BATCH_META_BYTES, hf_bytes, dn_bytes), fixed_array(0u, 0u, VHZ_MRT, hidden_writer_bits, VHZ_MDN_M))
         //! a column rides the int8 tile where the box's set names it, the planes' formats have the tile, and the widths are whole steps of it
         let i8 = g_gpu.coopmat_mode == COOPMAT_MM && vk_mmq_any() && vk_mmq_device_ok()
         let gu_fits = i8 && mmq_cls_fits(L.fe1, dim) && mmq_cls_fits(L.fe3, dim) && !g_rd.exps_bias
@@ -970,7 +1072,7 @@ def private pf_moe_q8_layer_sets(l : int64; pe1, pe3, pe2 : tuple<wq : uint64; w
         fixed_array(pe2.wqb, pe2.wsb, BATCH_META_BYTES, BATCH_HQ_BYTES, BATCH_HS_BYTES, nk * dim * 4l), fixed_array(0u, 0u, VHZ_MRT, VHZ_HQ, VHZ_HQ, VHZ_MDN))
 }
 
-[arch(at="../ARCHITECTURE_GPU_VULKAN_MOE.md#vk-prefill-moe-block"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-window-chain")]
+[arch(at="../ARCHITECTURE_GPU_VULKAN_MOE.md#vk-prefill-moe-block"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#hc-window-chain")]
 def private pf_moe_router(raw : VkCommandBuffer; var h : VkHaz; l, wlen : int64) {
     var L & = unsafe(g_rd.layers[l])
     let dim = g_rd.dim
@@ -982,9 +1084,18 @@ def private pf_moe_router(raw : VkCommandBuffer; var h : VkHaz; l, wlen : int64)
         pfq_ts(raw)
     }
     if (pf_f16g_on() && !L.experts_host) {
-        var pcc = gk_f16_rows_args(uint(wlen * dim))
-        enc_tower_clamp_cvt_cls(raw, h, L.pf_router_cvt_set, pcc, (wlen * dim / 4l + 255l) / 256l)
+        if (!g_rd.pf_hc_upmix) {
+            var pcc = gk_f16_rows_args(uint(wlen * dim))
+            enc_tower_clamp_cvt_cls(raw, h, L.pf_router_cvt_set, pcc, (wlen * dim / 4l + 255l) / 256l)
+        }
         pf_f16g_enc(raw, h, L.pf_f16g_router_set, L.pf_f16g_router_red_set, dim, ner, wlen, L.router_slot * ner * dim, 0l)
+    } elif (L.pf_router_khr && !L.experts_host) {
+        if (!g_rd.pf_hc_upmix) {
+            var pcc = gk_f16_rows_args(uint(wlen * dim))
+            enc_tower_clamp_cvt_cls(raw, h, L.pf_router_cvt_set, pcc, (wlen * dim / 4l + 255l) / 256l)
+        }
+        var pg = F16GemmArgs(n = uint(dim), d = uint(ner), rows = uint(wlen), woff = uint(L.router_slot * ner * dim), ybase = 0u, ystride = uint(ner), ksplit = 0u)
+        f16_gemm_enc(true, raw, h, L.pf_router_khr_set, pg, wlen, ner)
     } else {
         router_gemm_enc(raw, h, L.pf_router_set, wlen, ner, dim, L.router_slot * ner * dim)
     }
@@ -1000,7 +1111,7 @@ def private pf_host_sum_ensure {
     g_rd.pf_hacc_host = make_host_buf(xbytes, false, [cached = true])
 }
 
-[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-window-chain")]
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#hc-window-chain")]
 def private pf_host_cut(var raw : VkCommandBuffer&; var next : VkCommandBuffer; var h : VkHaz; l, wlen, row0 : int64; experts : RdecHostExpertsRowsFn) {
     let dim = g_rd.dim
     host_land(raw, h, g_rd.pf_xb, g_rd.pf_hx_host, g_rd.pf_mlog, g_rd.pf_hlog_host, wlen)
@@ -1051,6 +1162,13 @@ def private pf_moe_g4_feed(raw : VkCommandBuffer; var h : VkHaz; l, wlen : int64
     pfq_ts(raw)
 }
 
+//! where a gated up store's gate rows start in the hidden plane, in f32 elements: past the half rows and their read slack
+def private pf_moe_gate_off : uint => uint((g_rd.pf_nk + TILE_READ_SLACK) * g_rd.nfe / 2l)
+
+//! whether layer `L`'s routed down rows land as half floats: the streams window's fold reads them so (`g_rd.pf_moe_dn16`),
+//! and both down pieces ride the KHR tile, whose store packs them
+def private pf_moe_dn16_on(L : RLayer) : bool => g_rd.pf_moe_dn16 && !L.mmq_dn_m && !L.mmq_dn_s
+
 [arch(at="../ARCHITECTURE_GPU_VULKAN_MOE.md#vk-prefill-moe-block")]
 def private pf_moe_block(raw : VkCommandBuffer; var h : VkHaz; l, wlen : int64) {
     var L & = unsafe(g_rd.layers[l])
@@ -1064,6 +1182,10 @@ def private pf_moe_block(raw : VkCommandBuffer; var h : VkHaz; l, wlen : int64) 
         L.moe_g4 ? uint(L.router_slot * ne) : GK_NO_DSCALE)
     topk_rows_enc(ne, raw, h, L.pf_topk_set, pct, wlen)
     pfq_ts(raw)
+    if (g_rd.pf_pick_log != 0ul) {
+        vhz_dep(raw, h, VHZ_MRT, 0u, true)
+        cmd_copy_range(raw, g_rd.pf_midx, 0l, g_rd.pf_pick_log, L.router_slot * g_rd.pf_np * k * 4l, wlen * k * 4l)
+    }
     if (L.moe_g4) {
         pf_moe_g4_feed(raw, h, l, wlen)
     }
@@ -1081,32 +1203,53 @@ def private pf_moe_block(raw : VkCommandBuffer; var h : VkHaz; l, wlen : int64) 
         pf_moe_q8_experts(raw, h, l, nk, bounds)
         return
     }
-    var pc1 = BatchArgs(n = uint(dim), d = uint(nfe), map_off = uint(MOE_SCHED_MAP_OFF), ksplit = 0u)
-    var pc1m = BatchArgs(n = uint(dim), d = uint(nfe), map_off = map_m_gu, ksplit = 0u)
+    let goff = L.pf_gact ? pf_moe_gate_off() : 0u
+    let g16 = L.pf_gact ? 1u : 0u   // the gate rows a gated up store reads are half rows
+    var pc1 = BatchArgs(n = uint(dim), d = uint(nfe), map_off = uint(MOE_SCHED_MAP_OFF), ksplit = 0u, yoff = goff, y16 = g16)
+    var pc1m = BatchArgs(n = uint(dim), d = uint(nfe), map_off = map_m_gu, ksplit = 0u, yoff = goff, y16 = g16)
     if (L.mmq_gu_m || L.mmq_gu_s) {
         var pcf = MmqFeedArgs(n = uint(dim), rows = uint(wlen))
         enc_mmq_feed_cls(raw, h, L.pf_mmq_feed_set, pcf, (wlen * (dim / Q8_BLOCK_ELEMS) + 255l) / 256l)
         var pci = MmqInvArgs(nk = uint(nk), k = uint(k))
         enc_mmq_inv_cls(raw, h, L.pf_mmq_inv_set, pci, (nk + 255l) / 256l)
     }
-    if (!(L.mmq_gu_m && L.mmq_gu_s)) {
+    if (L.pf_moe_xmap) {
+        let map0 = uint(g_rd.pf_np * dim / 2l)   // the map's first 4-byte word: past the plane's token rows
+        if (!g_rd.pf_hc_upmix) {
+            var pcx = gk_f16_rows_args(uint(wlen * dim))
+            enc_tower_clamp_cvt_cls(raw, h, L.pf_xt_cvt_set, pcx, (wlen * dim / 4l + 255l) / 256l)
+        }
+        var pci = MmqInvArgs(nk = uint(nk), k = uint(k), off = map0)
+        enc_mmq_inv_cls(raw, h, L.pf_xt_inv_set, pci, (nk + 255l) / 256l)
+        pc1.xmap = map0
+        pc1m.xmap = map0
+    } elif (!(L.mmq_gu_m && L.mmq_gu_s)) {
         enc_moe_gather_f16_cls(raw, h, L.pf_gather_set, pcg, nk)
     }
     pfq_ts(raw)
     pf_expert_cols(raw, h, L.fe1, L.mmq_gu_m, L.mmq_gu_s, L.pf_e1m_set, L.pf_e1_set, L.pf_e1qm_set, L.pf_e1q_set, pc1m, pc1, bounds.mgu, bounds.gu)
     pfq_ts(raw)
-    pf_expert_cols(raw, h, L.fe3, L.mmq_gu_m, L.mmq_gu_s, L.pf_e3m_set, L.pf_e3_set, L.pf_e3qm_set, L.pf_e3q_set, pc1m, pc1, bounds.mgu, bounds.gu)
+    var pc3 = pc1
+    var pc3m = pc1m
+    if (L.pf_gact) {
+        pc3.gact = act_code(g_rd.act_oai, g_rd.is_gelu) + 1u
+        pc3m.gact = pc3.gact
+    }
+    pf_expert_cols(raw, h, L.fe3, L.mmq_gu_m, L.mmq_gu_s, L.pf_e3m_set, L.pf_e3_set, L.pf_e3qm_set, L.pf_e3q_set, pc3m, pc3, bounds.mgu, bounds.gu)
     pfq_ts(raw)
-    var pca = ActArgs(nelem = uint(nk * nfe), act = act_code(g_rd.act_oai, g_rd.is_gelu), nblk = uint(nk * nfe / 32l), elem0 = 0u,
-        bias_on = g_rd.exps_bias ? 1u : 0u, gboff = uint(L.router_slot * ne * nfe), brow = uint(nfe))
-    if (g_rd.exps_bias) {
-        enc_actf16_b_cls(raw, h, L.pf_eact_set, pca, (nk * nfe / 4l + 255l) / 256l)
-    } else {
-        enc_actf16_cls(raw, h, L.pf_eact_set, pca, (nk * nfe / 4l + 255l) / 256l)
+    if (!L.pf_gact) {
+        var pca = ActArgs(nelem = uint(nk * nfe), act = act_code(g_rd.act_oai, g_rd.is_gelu), nblk = uint(nk * nfe / 32l), elem0 = 0u,
+            bias_on = g_rd.exps_bias ? 1u : 0u, gboff = uint(L.router_slot * ne * nfe), brow = uint(nfe))
+        if (g_rd.exps_bias) {
+            enc_actf16_b_cls(raw, h, L.pf_eact_set, pca, (nk * nfe / 4l + 255l) / 256l)
+        } else {
+            enc_actf16_cls(raw, h, L.pf_eact_set, pca, (nk * nfe / 4l + 255l) / 256l)
+        }
     }
     pfq_ts(raw)
-    var pc2 = BatchArgs(n = uint(nfe), d = uint(dim), map_off = uint(MOE_SCHED_MAP_OFF), ksplit = 0u)
-    var pc2m = BatchArgs(n = uint(nfe), d = uint(dim), map_off = map_m_dn, ksplit = 0u)
+    let dn16 = pf_moe_dn16_on(L) ? 1u : 0u
+    var pc2 = BatchArgs(n = uint(nfe), d = uint(dim), map_off = uint(MOE_SCHED_MAP_OFF), ksplit = 0u, y16 = dn16)
+    var pc2m = BatchArgs(n = uint(nfe), d = uint(dim), map_off = map_m_dn, ksplit = 0u, y16 = dn16)
     if (L.mmq_dn_m || L.mmq_dn_s) {
         var pcf = MmqFeedArgs(n = uint(nfe), rows = uint(nk))
         enc_mmq_feed16_cls(raw, h, L.pf_mmq_feed16_set, pcf, (nk * (nfe / Q8_BLOCK_ELEMS) + 255l) / 256l)
@@ -1230,7 +1373,7 @@ def private pf_ple_f32_args(wlen, n, d, woff : int64) : DnBaArgs
     => DnBaArgs(npos = uint(wlen), dim = uint(n), nvh = uint(d / 2l), woff = uint(woff), xstride = uint(n), obase_b = 0u,
         obase_g = uint(d / 2l), ostride = uint(d))
 
-[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-window-chain")]
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#hc-window-chain")]
 def private pf_moe_addr_next(raw : VkCommandBuffer; var h : VkHaz; l, wlen, nxt : int64) {
     var L & = unsafe(g_rd.layers[l])
     let dim = g_rd.dim
@@ -1253,6 +1396,64 @@ def private pf_moe_addr_next(raw : VkCommandBuffer; var h : VkHaz; l, wlen, nxt 
     if (next_fused) {   //! the Q8 feed's requant, the next layer's own quant_xb set
         let nb = int((l + 1l) * PF_ROLES)
         rq_enc(raw, h, g_rd.pf_sets[nb], kq_sb(g_rd.layers[l + 1l].fq), 0l, wlen * dim)
+    }
+}
+
+let private PF_QSA_SCORE_BYTES = 67_108_864l   //! the window's score scratch: its rows score a chunk at a time, as many rows as fit
+
+let private PF_QSA_BIAS_ROWS = 64l   //! the cm2 window's bias chunk holds whole query tiles of this many rows
+
+//! the window's indexer planes and sets, ahead of the layers' sets (an indexer layer's flash set binds the masks): the projected
+//! rows, the scores of a chunk of rows, a mask a row
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_QSA.md#hc-qsa")]
+def private pf_qsa_planes(np : int64) {
+    let dim = g_rd.dim
+    let prow = g_rd.qsa_hs + g_rd.qsa_nh * g_rd.qsa_hs
+    let tok = g_rd.tok_meta.buf   // bound and unread: a window's rows take their positions off the push
+    let tokb = TOK_META_BYTES * g_rd.nb
+    let cap = g_rd.qsa_cap
+    g_rd.pf_qsa_proj = make_device_buf(np * prow * 4l)
+    g_rd.pf_qsa_score_bytes = max(max(PF_QSA_SCORE_BYTES, cap * 4l), PF_QSA_BIAS_ROWS * g_rd.qsa_seq * 4l)   // a chunk of scores, then a tile of bias rows over every key
+    g_rd.pf_qsa_score = make_device_buf(g_rd.pf_qsa_score_bytes)
+    g_rd.pf_qsa_mask = make_device_buf(np * cap / 8l)
+    g_rd.pf_s_qsa_proj = set_qsa_proj_cls(fixed_array(g_rd.pf_xb, g_rd.qsa_w_dev, g_rd.pf_qsa_proj), fixed_array(np * dim * 4l, g_rd.qsa_w_bytes, np * prow * 4l), fixed_array(VHZ_XB, 0u, VHZ_QSA))
+    g_rd.pf_qsa_gemm = (f16_gemm_on() && f16_gemm_khr() && g_rd.pf_xf != 0ul && dim % 16l == 0l && prow % 16l == 0l && np % 32l == 0l
+        && f16_gemm_ensure(true) && ensure_tower_clamp_cvt_cls())
+    if (g_rd.pf_qsa_gemm) {
+        g_rd.pf_s_qsa_cvt = set_tower_clamp_cvt_cls(fixed_array(g_rd.pf_xb, g_rd.pf_xf), fixed_array(np * dim * 4l, np * dim * 2l), fixed_array(VHZ_XB, VHZ_XQ))
+        g_rd.pf_s_qsa_gemm = f16_gemm_set(true, fixed_array(g_rd.qsa_w_dev, g_rd.pf_xf, g_rd.pf_qsa_proj),
+            fixed_array(g_rd.qsa_w_bytes, np * dim * 2l, np * prow * 4l), fixed_array(0u, VHZ_XQ, VHZ_QSA))
+    }
+    g_rd.pf_s_qsa_store = set_qsa_store_cls(fixed_array(g_rd.pf_qsa_proj, tok, g_rd.qsa_raw_dev), fixed_array(np * prow * 4l, tokb, g_rd.qsa_raw_bytes), fixed_array(VHZ_QSA, 0u, VHZ_QSA))
+    g_rd.pf_s_qsa_pool = set_qsa_pool_cls(fixed_array(g_rd.qsa_raw_dev, tok, g_rd.qsa_gain_dev, g_rd.qsa_freq_dev, g_rd.qsa_pool_dev),
+        fixed_array(g_rd.qsa_raw_bytes, tokb, g_rd.qsa_gain_bytes, g_rd.qsa_freq_bytes, g_rd.qsa_pool_bytes), fixed_array(VHZ_QSA, 0u, 0u, 0u, VHZ_QSA))
+    g_rd.pf_s_qsa_query = set_qsa_query_cls(fixed_array(g_rd.pf_qsa_proj, tok, g_rd.qsa_gain_dev, g_rd.qsa_freq_dev),
+        fixed_array(np * prow * 4l, tokb, g_rd.qsa_gain_bytes, g_rd.qsa_freq_bytes), fixed_array(VHZ_QSA, 0u, 0u, 0u))
+    g_rd.pf_qsa_tile = g_rd.pf_qsa_gemm && g_rd.qsa_hs % 16l == 0l && ensure_qsa_query_f16_cls() && ensure_qsa_score_khr_cls()
+    if (g_rd.pf_qsa_tile) {
+        let qbytes = (np + 16l) * g_rd.qsa_nh * g_rd.qsa_hs * 2l   // 16 rows of slack: the tile loads whole 16-row fragments
+        g_rd.pf_qsa_q16 = make_device_buf(qbytes)
+        g_rd.pf_s_qsa_query16 = set_qsa_query_f16_cls(fixed_array(g_rd.pf_qsa_proj, tok, g_rd.qsa_gain_dev, g_rd.qsa_freq_dev, g_rd.pf_qsa_q16),
+            fixed_array(np * prow * 4l, tokb, g_rd.qsa_gain_bytes, g_rd.qsa_freq_bytes, qbytes), fixed_array(VHZ_QSA, 0u, 0u, 0u, VHZ_QSA))
+        g_rd.pf_s_qsa_score_khr = set_qsa_score_khr_cls(fixed_array(g_rd.pf_qsa_q16, g_rd.qsa_pool_dev, g_rd.pf_qsa_score, tok),
+            fixed_array(qbytes, g_rd.qsa_pool_bytes, g_rd.pf_qsa_score_bytes, tokb), fixed_array(VHZ_QSA, VHZ_QSA, VHZ_QSA, 0u))
+    }
+    g_rd.pf_s_qsa_score = set_qsa_score_cls(fixed_array(g_rd.pf_qsa_proj, tok, g_rd.qsa_pool_dev, g_rd.pf_qsa_score),
+        fixed_array(np * prow * 4l, tokb, g_rd.qsa_pool_bytes, g_rd.pf_qsa_score_bytes), fixed_array(VHZ_QSA, 0u, VHZ_QSA, VHZ_QSA))
+    g_rd.pf_s_qsa_select = set_qsa_select_cls(fixed_array(g_rd.pf_qsa_score, tok, g_rd.pf_qsa_mask),
+        fixed_array(g_rd.pf_qsa_score_bytes, tokb, np * cap / 8l), fixed_array(VHZ_QSA, 0u, VHZ_QSA))
+    g_rd.pf_qsa_sel_reg = ensure_qsa_select_reg_cls()
+    if (g_rd.pf_qsa_sel_reg) {
+        g_rd.pf_s_qsa_select_reg = set_qsa_select_reg_cls(fixed_array(g_rd.pf_qsa_score, tok, g_rd.pf_qsa_mask),
+            fixed_array(g_rd.pf_qsa_score_bytes, tokb, np * cap / 8l), fixed_array(VHZ_QSA, 0u, VHZ_QSA))
+    }
+    g_rd.pf_qsa_lw = (g_rd.qsa_keep + 2l + 15l) / 16l * 16l
+    if (g_rd.qsa_ratio == 4l && ensure_qsa_list_cls()) {   // the gather tile's step is sixteen blocks of four cells
+        g_rd.pf_qsa_list = make_device_buf(np * g_rd.pf_qsa_lw * 4l)
+        g_rd.pf_s_qsa_list = set_qsa_list_cls(fixed_array(g_rd.pf_qsa_mask, g_rd.pf_qsa_list), fixed_array(np * cap / 8l, np * g_rd.pf_qsa_lw * 4l), fixed_array(VHZ_QSA, VHZ_QSA))
+    }
+    if (ensure_qsa_bias_cls()) {
+        g_rd.pf_s_qsa_bias = set_qsa_bias_cls(fixed_array(g_rd.pf_qsa_mask, g_rd.pf_qsa_score), fixed_array(np * cap / 8l, g_rd.pf_qsa_score_bytes), fixed_array(VHZ_QSA, VHZ_QSA))
     }
 }
 
@@ -1366,6 +1567,9 @@ def private pf_setup {
         if (fsk > 1l) {
             to_log(LOG_INFO, "dasLLAMA vulkan tier: DASLLAMA_CM2_SPLITK={fsk} forces the k chunks of every coopmat GEMM the split admits (the cm2 tiles and the KHR arm alike)\n")
             skb = max(skb, np * wide * fsk * 4l)
+        }
+        if (g_rd.hc && g_gpu.coopmat_mode == COOPMAT_MM) {   // the streams mixer's down GEMM splits by its own count (`PF_HC_DOWN_SPLIT`), on a device that reports no cores too
+            skb = max(skb, np * g_rd.hc_lr * PF_HC_DOWN_SPLIT * 4l)
         }
         skb = min(skb, vk_max_storage_range())   //! the split planes bind as one SSBO range: capped at the device range here, where the size is negotiated
         if (skb > 0l) {
@@ -1491,12 +1695,15 @@ def private pf_setup {
         g_rd.pf_dnz = make_device_buf(np * di * 4l)
         g_rd.pf_dnbg = make_device_buf(np * g_rd.dn_nvh * 4l)
         g_rd.pf_dnrq_set = set_rq_cls(fixed_array(g_gpu.dn_ws_dev, g_gpu.hq_dev, g_gpu.hs_dev),
-            fixed_array(DN_WS_BYTES, BATCH_HQ_BYTES, BATCH_HS_BYTES),
+            fixed_array(vk_dn_ws_bytes(), BATCH_HQ_BYTES, BATCH_HS_BYTES),
             fixed_array(VHZ_DNWS, VHZ_HQ, VHZ_HQ))
         if (any_f16_feed) {
-            g_rd.pf_dnof = make_device_buf(np * di * 2l)
-            g_rd.pf_dnof_set = set_tower_clamp_cvt_cls(fixed_array(g_gpu.dn_ws_dev, g_rd.pf_dnof),
-                fixed_array(DN_WS_BYTES, np * di * 2l), fixed_array(VHZ_DNWS, VHZ_HQ))
+            let oxs = khr_row_stride(di)
+            g_rd.pf_dnof_xs = oxs
+            g_rd.pf_dnof = make_device_buf(np * oxs * 2l)
+            g_rd.pf_dnof_set = (oxs != di
+                ? set_tower_clamp_cvt_s_cls(fixed_array(g_gpu.dn_ws_dev, g_rd.pf_dnof), fixed_array(vk_dn_ws_bytes(), np * oxs * 2l), fixed_array(VHZ_DNWS, VHZ_HQ))
+                : set_tower_clamp_cvt_cls(fixed_array(g_gpu.dn_ws_dev, g_rd.pf_dnof), fixed_array(vk_dn_ws_bytes(), np * di * 2l), fixed_array(VHZ_DNWS, VHZ_HQ)))
         }
     }
     let stagebytes = np * kvd * 4l
@@ -1526,6 +1733,9 @@ def private pf_setup {
     }
     let readbytes = kvq ? shbytes : mirbytes
     let readbit = kvq ? VHZ_SK : VHZ_MIR
+    if (g_rd.qsa) {
+        pf_qsa_planes(np)
+    }
     for (l in range64(g_rd.n_layers)) {
         var L & = unsafe(g_rd.layers[l])
         let b = int(l * PF_ROLES)
@@ -1561,6 +1771,34 @@ def private pf_setup {
             let fsizes = fixed_array(np * qrow * 4l, readbytes, readbytes, fa_lands_f16 ? np * qd * 2l : np * qd * 4l)
             let fgbits = fixed_array(VHZ_Q, readbit, readbit, fa_lands_f16 ? VHZ_AQ : VHZ_ATT)
             g_rd.pf_sets[b + 5] = fa_stamp_set(L.pf_fakhr, fbufs, fsizes, fgbits)
+            if (L.qsa_slot >= 0l && L.pf_fa && L.hs == 256l && rd_attn_gated() && !kvq && ensure_qsa_bias_cls()
+                    && (fa_lands_f16 ? ensure_fa_cm2_h256_g_f16_qsa_cls() : ensure_fa_cm2_h256_g_qsa_cls())) {
+                L.pf_qsa_fa = true
+                L.pf_s_fa_qsa = set_fa_cm2_qsa_cls(fixed_array(g_rd.pf_q, kread, vread, fa_lands_f16 ? g_rd.pf_af : g_rd.pf_attn, g_rd.pf_qsa_score),
+                    fixed_array(np * qrow * 4l, readbytes, readbytes, fa_lands_f16 ? np * qd * 2l : np * qd * 4l, g_rd.pf_qsa_score_bytes),
+                    fixed_array(VHZ_Q, readbit, readbit, fa_lands_f16 ? VHZ_AQ : VHZ_ATT, VHZ_QSA))
+            }
+            if (L.qsa_slot >= 0l && L.pf_fakhr && L.hs == 256l && rd_attn_gated() && !kvq
+                    && (fa_lands_f16 ? ensure_fa_khr_h256_g_f16_qsa_cls() : ensure_fa_khr_h256_g_qsa_cls())) {
+                L.pf_qsa_fa = true
+                L.pf_s_fa_qsa = set_fa_khr_qsa_cls(fixed_array(g_rd.pf_q, kread, vread, fa_lands_f16 ? g_rd.pf_af : g_rd.pf_attn, g_rd.pf_qsa_mask),
+                    fixed_array(np * qrow * 4l, readbytes, readbytes, fa_lands_f16 ? np * qd * 2l : np * qd * 4l, np * g_rd.qsa_cap / 8l),
+                    fixed_array(VHZ_Q, readbit, readbit, fa_lands_f16 ? VHZ_AQ : VHZ_ATT, VHZ_QSA))
+                let ga_flat = L.window == 0l && L.ring == 0l
+                let ga_cls = g_rd.pf_qsa_list != 0ul && ga_flat && (fa_lands_f16 ? ensure_fa_gather_h256_g_f16_cls() : ensure_fa_gather_h256_g_cls())
+                if (!ga_cls && !g_rd.pf_qsa_ga_said) {
+                    g_rd.pf_qsa_ga_said = true
+                    let why = (g_rd.pf_qsa_list == 0ul ? "no pick list: a block is not four cells, or the list class declined"
+                        : !ga_flat ? "a sliding or ring layer" : "the gather class declined: its workgroup planes take 29 KB of shared memory")
+                    to_log(LOG_INFO, "dasLLAMA vulkan resident: the indexer layers' window keeps the masked tile at every length - no gather tile ({why}; the device allows a workgroup {int(g_gpu.max_wg_bytes)} B)\n")
+                }
+                if (ga_cls) {
+                    L.pf_qsa_ga = true
+                    L.pf_s_fa_ga = set_fa_gather_cls(fixed_array(g_rd.pf_q, kread, vread, fa_lands_f16 ? g_rd.pf_af : g_rd.pf_attn, g_rd.pf_qsa_list),
+                        fixed_array(np * qrow * 4l, readbytes, readbytes, fa_lands_f16 ? np * qd * 2l : np * qd * 4l, np * g_rd.pf_qsa_lw * 4l),
+                        fixed_array(VHZ_Q, readbit, readbit, fa_lands_f16 ? VHZ_AQ : VHZ_ATT, VHZ_QSA))
+                }
+            }
         } else {
             let abufs5 = fixed_array(g_rd.pf_q, kread, vread, g_rd.pf_attn)
             let asizes5 = fixed_array(np * qrow * 4l, readbytes, readbytes, np * qd * 4l)
@@ -1695,7 +1933,7 @@ def private pf_head_setup : bool {
     return true
 }
 
-[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-draft-head")]
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-draft-head")]
 def private pf_hc_head_setup : bool {
     let np = g_rd.pf_np
     let dim = g_rd.dim
@@ -1717,7 +1955,7 @@ def private pf_hc_head_setup : bool {
     return true
 }
 
-[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-draft-head")]
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-draft-head")]
 def private pf_hc_head_warm(raw : VkCommandBuffer; var h : VkHaz; w0, wlen, pos0 : int64) {
     let dim = g_rd.dim
     let np = g_rd.pf_np
@@ -2188,9 +2426,9 @@ def vk_rdec_set_ple_table(blk : int64; fmt : int) : bool {
 def private pf_ple_tbl_on : bool => g_rd.ple_tbl_blk >= 0l && g_rd.ple_gpu
 
 //! once per residency, after `pf_setup`
-[cold_path, arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-window-chain")]
+[cold_path, arch(at="../ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#hc-window-chain")]
 def private pf_hc_setup {
-    assert(g_rd.hc && g_rd.experts_host, "vk prefill: the hyper-connection window before its seats")
+    assert(g_rd.hc, "vk prefill: the hyper-connection window before its seats")
     let np = g_rd.pf_np
     let dim = g_rd.dim
     let hc = g_rd.hc_n
@@ -2223,12 +2461,46 @@ def private pf_hc_setup {
         fixed_array(np * hcd * 4l, np * hcd, np * (hcd / Q8_BLOCK_ELEMS) * 4l), fixed_array(VHZ_XB2, VHZ_XQ, VHZ_XQ))
     g_rd.pf_s_hc_lorq = set_hc_lo_rq_cls(fixed_array(g_rd.pf_hclo, g_gpu.hq_dev, g_gpu.hs_dev),
         fixed_array(np * lr * 4l, BATCH_HQ_BYTES, BATCH_HS_BYTES), fixed_array(VHZ_GATE, VHZ_HQ, VHZ_HQ))
+    g_rd.pf_hc_f16 = (pf_f16_feed(int(KqFmt.q8)) && lr % 32l == 0l && hc <= 4l && hcd % 16l == 0l
+        && ensure_hc_norm_fuse_cls() && ensure_hc_inj_sum_cls() && ensure_hc_mix_f16_cls() && ensure_hc_lo_f16_cls())
+    if (g_rd.pf_hc_f16) {
+        let xs = hcd + (g_gpu.coopmat_mode == COOPMAT_MM ? KHR_ROW_PAD : 0l)   // `khr_row_stride`'s padding, with no strided conversion to ask for: the norm lands the rows
+        g_rd.pf_hc_xs = xs
+        g_rd.pf_hcxf = make_device_buf(np * xs * 2l)
+        g_rd.pf_hclof = make_device_buf(np * lr * 2l)
+        g_rd.pf_hcinjp = make_device_buf(np * hc * 16l)
+        g_rd.pf_s_hc_normf = set_hc_norm_fuse_cls(fixed_array(g_rd.pf_hcres, g_rd.hcn_dev, g_rd.hcinjw_dev, g_rd.pf_hcxf, g_rd.pf_hcinjp),
+            fixed_array(np * hcd * 4l, g_rd.hcn_bytes, g_rd.hcinjw_bytes, np * xs * 2l, np * hc * 16l), fixed_array(VHZ_X, 0u, 0u, VHZ_XQ, VHZ_GATE))
+        g_rd.pf_hc_normreg = dim == 4l * 128l * int64(HCN_W) && xs % 4l == 0l && ensure_hc_norm_fuse_reg_cls()
+        if (g_rd.pf_hc_normreg) {
+            g_rd.pf_s_hc_normreg = set_hc_norm_fuse_reg_cls(fixed_array(g_rd.pf_hcres, g_rd.hcn_dev, g_rd.hcinjw_dev, g_rd.pf_hcxf, g_rd.pf_hcinjp),
+                fixed_array(np * hcd * 4l, g_rd.hcn_bytes, g_rd.hcinjw_bytes, np * xs * 2l, np * hc * 16l), fixed_array(VHZ_X, 0u, 0u, VHZ_XQ, VHZ_GATE))
+        }
+        g_rd.pf_hc_upmix = (g_gpu.coopmat_mode == COOPMAT_MM && hc == 4l && dim % 32l == 0l && xs % 8l == 0l && lr % 32l == 0l
+            && ensure_q8_batch_khr_upmix_cls())
+        g_rd.pf_s_hc_injsum = set_hc_inj_sum_cls(fixed_array(g_rd.pf_hcinjp, g_rd.pf_hcinj), fixed_array(np * hc * 16l, np * hc * 4l), fixed_array(VHZ_GATE, VHZ_MRT))
+        g_rd.pf_s_hc_mixf = set_hc_mix_f16_cls(fixed_array(g_rd.pf_hcxf, g_rd.pf_hcup, g_rd.pf_xb),
+            fixed_array(np * xs * 2l, np * hcd * 4l, np * dim * 4l), fixed_array(VHZ_XQ, VHZ_UP, VHZ_XB))
+        g_rd.pf_s_hc_lof16 = set_hc_lo_f16_cls(fixed_array(g_rd.pf_hclo, g_rd.pf_hclof), fixed_array(np * lr * 4l, np * lr * 2l), fixed_array(VHZ_GATE, VHZ_HQ))
+    }
     g_rd.pf_s_hc_mix = set_hc_mix_cls(fixed_array(g_rd.pf_hcxn, g_rd.pf_hcup, g_rd.pf_xb),
         fixed_array(np * hcd * 4l, np * hcd * 4l, np * dim * 4l), fixed_array(VHZ_XB2, VHZ_UP, VHZ_XB))
     g_rd.pf_s_hc_comb_a = set_hc_comb_cls(fixed_array(g_rd.pf_hcres, g_rd.pf_xb2, g_rd.pf_hcinj, g_rd.pf_hacc_dev, g_rd.pf_mlog),
         fixed_array(np * hcd * 4l, np * dim * 4l, np * hc * 4l, np * dim * 4l, np * ner * 4l), fixed_array(VHZ_X, VHZ_XB2, VHZ_MRT, VHZ_MDN, VHZ_MRT))
     g_rd.pf_s_hc_comb_f = set_hc_comb_cls(fixed_array(g_rd.pf_hcres, g_rd.pf_ffnout, g_rd.pf_hcinj, g_rd.pf_hacc_dev, g_rd.pf_mlog),
         fixed_array(np * hcd * 4l, np * dim * 4l, np * hc * 4l, np * dim * 4l, np * ner * 4l), fixed_array(VHZ_X, VHZ_FFO, VHZ_MRT, VHZ_MDN, VHZ_MRT))
+    g_rd.pf_hc_scatnorm = g_rd.pf_hc_f16 && g_rd.pf_hc_normreg && !g_rd.experts_host && ensure_hc_scat_norm_cls()
+    if (g_rd.pf_hc_scatnorm) {
+        let xs = g_rd.pf_hc_xs
+        g_rd.pf_s_hc_scatnorm_a = set_hc_scat_norm_cls(
+            fixed_array(g_rd.pf_hcres, g_rd.hcn_dev, g_rd.hcinjw_dev, g_rd.pf_hcxf, g_rd.pf_hcinjp, g_rd.pf_xb2, g_rd.pf_hcinj, g_rd.pf_hacc_dev, g_rd.pf_mlog),
+            fixed_array(np * hcd * 4l, g_rd.hcn_bytes, g_rd.hcinjw_bytes, np * xs * 2l, np * hc * 16l, np * dim * 4l, np * hc * 4l, np * dim * 4l, np * ner * 4l),
+            fixed_array(VHZ_X, 0u, 0u, VHZ_XQ, VHZ_GATE, VHZ_XB2, VHZ_MRT, VHZ_MDN, VHZ_MRT))
+        g_rd.pf_s_hc_scatnorm_f = set_hc_scat_norm_cls(
+            fixed_array(g_rd.pf_hcres, g_rd.hcn_dev, g_rd.hcinjw_dev, g_rd.pf_hcxf, g_rd.pf_hcinjp, g_rd.pf_ffnout, g_rd.pf_hcinj, g_rd.pf_hacc_dev, g_rd.pf_mlog),
+            fixed_array(np * hcd * 4l, g_rd.hcn_bytes, g_rd.hcinjw_bytes, np * xs * 2l, np * hc * 16l, np * dim * 4l, np * hc * 4l, np * dim * 4l, np * ner * 4l),
+            fixed_array(VHZ_X, 0u, 0u, VHZ_XQ, VHZ_GATE, VHZ_FFO, VHZ_MRT, VHZ_MDN, VHZ_MRT))
+    }
     if (g_rd.ngram) {
         let ind = g_rd.ngram_ind
         let hist_bytes = g_rd.regions * g_rd.ngram_nrows * hcd * 4l
@@ -2241,6 +2513,11 @@ def private pf_hc_setup {
         g_rd.pf_hpanel = make_device_buf(np * hcd * 4l)
         g_rd.pf_s_ple_rq = set_rq_cls(fixed_array(g_rd.pf_hcemb, g_rd.pf_hcembq, g_rd.pf_hcembs),
             fixed_array(np * ind * 4l, np * ind, np * (ind / Q8_BLOCK_ELEMS) * 4l), fixed_array(VHZ_COS, VHZ_XQ, VHZ_XQ))
+        if (g_rd.pf_hc_f16 && ind % 16l == 0l && ensure_tower_clamp_cvt_cls()) {
+            g_rd.pf_hcembf = make_device_buf(np * ind * 2l)
+            g_rd.pf_s_ple_cvt = set_tower_clamp_cvt_cls(fixed_array(g_rd.pf_hcemb, g_rd.pf_hcembf),
+                fixed_array(np * ind * 4l, np * ind * 2l), fixed_array(VHZ_COS, VHZ_XQ))
+        }
         g_rd.pf_s_ple_gate = set_ple_gate_cls(
             fixed_array(g_rd.pf_plekey, g_rd.pf_hcres, g_rd.pf_pleval, g_rd.pf_plegated, g_rd.plehist_dev, g_rd.plew_dev, g_rd.tok_meta.buf, g_rd.pf_hpanel),
             fixed_array(np * hcd * 4l, np * hcd * 4l, np * dim * 4l, np * hcd * 4l, hist_bytes, g_rd.plew_bytes, TOK_META_BYTES, np * hcd * 4l),
@@ -2252,7 +2529,21 @@ def private pf_hc_setup {
     }
     var nseg = 1l
     for (L in g_rd.layers) {
-        nseg += L.moe ? 1l : 0l
+        nseg += L.moe && L.experts_host ? 1l : 0l
+    }
+    verify(ensure_hc_stream_mean_cls(), "vk prefill: the stream-mean class rail must engage on a live device")
+    g_rd.pf_s_hc_cap = set_hc_stream_mean_cls(fixed_array(g_rd.pf_hcres, g_rd.pf_xb2), fixed_array(np * hcd * 4l, np * dim * 4l), fixed_array(VHZ_X, VHZ_XB2))
+    if (g_rd.pf_mdn != 0ul) {
+        let nk = g_rd.pf_nk
+        verify(ensure_combine_cls(), "vk prefill: the routed fold's class rail must engage on a live device")
+        g_rd.pf_s_hc_fold = set_combine_cls(fixed_array(g_rd.pf_hacc_dev, g_rd.pf_minv, g_rd.pf_mw, g_rd.pf_mdn),
+            fixed_array(np * dim * 4l, nk * 4l, nk * 4l, nk * dim * 4l), fixed_array(VHZ_MDN, VHZ_MRT, VHZ_MRT, VHZ_MDN | VHZ_MDN_M))
+        g_rd.pf_moe_dn16 = (g_gpu.coopmat_mode == COOPMAT_MM && !g_rd.pf_moe_q8 && !g_rd.experts_host && dim == 8l * 64l * int64(MFOLD_W)
+            && ensure_moe_fold16_cls())
+        if (g_rd.pf_moe_dn16) {
+            g_rd.pf_s_hc_fold16 = set_moe_fold16_cls(fixed_array(g_rd.pf_hacc_dev, g_rd.pf_minv, g_rd.pf_mw, g_rd.pf_mdn),
+                fixed_array(np * dim * 4l, nk * 4l, nk * 4l, nk * dim * 4l), fixed_array(VHZ_MDN, VHZ_MRT, VHZ_MRT, VHZ_MDN | VHZ_MDN_M))
+        }
     }
     g_rd.pf_seg |> reserve(nseg)
     for (_i in range64(nseg)) {
@@ -2261,8 +2552,96 @@ def private pf_hc_setup {
     g_rd.pf_hc_ready = true
 }
 
-[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-window-chain")]
-def private pf_hc_mix(raw : VkCommandBuffer; var h : VkHaz; site, wlen : int64; head : bool) {
+//! a window's mixer read on the fused kernels: the norm with the half-float streams and the scatter shares, the down and up
+//! GEMMs on the half-float feed, the tail off the half floats
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#hc-window-chain")]
+def private pf_hc_mix_fused(raw : VkCommandBuffer; var h : VkHaz; site, rows : int64; sc : int; scl : int64) {
+    let np = g_rd.pf_np
+    let dim = g_rd.dim
+    let hc = g_rd.hc_n
+    let hcd = hc * dim
+    let lr = g_rd.hc_lr
+    let xs = g_rd.pf_hc_xs
+    let S & = unsafe(g_rd.hc_sites[site])
+    var pf = GkHcFuseArgs(dim = uint(dim), hc = uint(hc), woff = uint(site * hcd), ioff = uint(site * hc * hcd), xs = uint(xs), eps = g_rd.eps)
+    if (sc != HC_SC_NONE) {
+        let SL & = unsafe(g_rd.layers[scl])
+        let moe = sc == HC_SC_FFN && SL.moe
+        var ps = GkHcScatNormArgs(dim = uint(dim), hc = uint(hc), woff = pf.woff, ioff = pf.ioff, xs = uint(xs), eps = g_rd.eps,
+            moe_on = moe ? 1u : 0u, sh_on = (moe && has_dense_triple(SL)) ? 1u : 0u, gated = (moe && g_rd.sh_gated) ? 1u : 0u, lstride = uint(g_rd.ner))
+        enc_hc_scat_norm_cls(raw, h, sc == HC_SC_FFN ? g_rd.pf_s_hc_scatnorm_f : g_rd.pf_s_hc_scatnorm_a, ps, rows * hc)
+    } elif (g_rd.pf_hc_normreg) {
+        enc_hc_norm_fuse_reg_cls(raw, h, g_rd.pf_s_hc_normreg, pf, rows * hc)
+    } else {
+        enc_hc_norm_fuse_cls(raw, h, g_rd.pf_s_hc_normf, pf, rows * hc)
+    }
+    pf_hc_ts(raw, "mix_norm")
+    var pcm = GkHcMixArgs(dim = uint(dim), hc = uint(hc), rows = uint(rows))
+    enc_hc_inj_sum_cls(raw, h, g_rd.pf_s_hc_injsum, pcm, (rows * hc + 255l) / 256l)
+    pf_hc_ts(raw, "mix_inject")
+    let q8 = int(KqFmt.q8)
+    let pd = arena_planes(q8, S.bdown)
+    pf_gemm_enc(raw, h, g_rd.pf_hc_meta0 + int(site * 2l), q8, pd.wq, pd.ws, g_rd.pf_hcxf, g_rd.dummy, g_rd.pf_hclo,
+        pd.wqb, pd.wsb, np * xs * 2l, 256l, np * lr * 4l, VHZ_XQ, VHZ_GATE, hcd, lr, S.bdown, rows, true, 0l, 0l, false, xs == hcd ? 0l : xs,
+        false, false, g_gpu.coopmat_mode == COOPMAT_MM ? PF_HC_DOWN_SPLIT : 0l)
+    pf_hc_ts(raw, "mix_down")
+    var pcl = HcLoF16Args(nelem = uint(rows * lr), inv_hc = 1.0 / float(hc))
+    enc_hc_lo_f16_cls(raw, h, g_rd.pf_s_hc_lof16, pcl, (rows * lr + 255l) / 256l)
+    pf_hc_ts(raw, "mix_lorq")
+    let pu = arena_planes(q8, S.bup)
+    if (g_rd.pf_hc_upmix) {
+        let ui = g_rd.pf_hc_meta0 + int(site * 2l + 1l)
+        let ugroups = int64(fill_arena_batch_sched(g_rd.pf_meta[ui], hcd, S.bup, rows, q8, true, 1l, 0l, 128l))
+        // the half-float copy lands where the site's GEMMs feed: the plain rows, a recurrent layer's padded rows, a routed layer's mapped plane beside them
+        let hl = site / 2l
+        var hbuf = g_rd.pf_xf
+        var hstride = dim
+        var h2buf = g_rd.dummy
+        var h2bytes = 256l
+        var h2stride = 0l
+        if (hl < g_rd.n_layers) {
+            let HL & = unsafe(g_rd.layers[hl])
+            if ((site & 1l) == 0l && HL.recurrent && pf_dnx6(hl) && g_rd.pf_dnx_xs != dim) {
+                hbuf = g_rd.pf_dnxf
+                hstride = g_rd.pf_dnx_xs
+            } elif ((site & 1l) == 1l && HL.moe && HL.pf_moe_xmap) {
+                h2buf = g_rd.pf_mxg
+                h2bytes = (g_rd.pf_nk + TILE_READ_SLACK) * dim * 2l
+                h2stride = dim
+            }
+        }
+        var pcu = BatchArgs(n = uint(lr), d = uint(hcd), map_off = 4u, tm = 1u, us = uint(xs), hs = uint(hstride), hs2 = uint(h2stride))
+        var uset = cached(g_rd.pf_cls_gemm, ui * 16 + 15) $ {
+            return set_q8_batch_khr_upmix_cls(fixed_array(pu.wq, pu.ws, g_rd.pf_meta[ui].buf, g_rd.pf_hclof, g_rd.pf_xb, g_rd.pf_hcxf, hbuf, h2buf),
+                fixed_array(pu.wqb, pu.wsb, BATCH_META_BYTES, np * lr * 2l, np * dim * 4l, np * xs * 2l, np * hstride * 2l, h2bytes),
+                fixed_array(0u, 0u, 0u, VHZ_HQ, VHZ_XB, VHZ_XQ, VHZ_XQ, h2stride != 0l ? VHZ_MXG : 0u))
+        }
+        enc_q8_batch_khr_upmix_cls(raw, h, uset, pcu, ugroups)
+        pf_hc_ts(raw, "mix_up")
+        return
+    }
+    pf_gemm_enc(raw, h, g_rd.pf_hc_meta0 + int(site * 2l + 1l), q8, pu.wq, pu.ws, g_rd.pf_hclof, g_rd.dummy, g_rd.pf_hcup,
+        pu.wqb, pu.wsb, np * lr * 2l, 256l, np * hcd * 4l, VHZ_HQ, VHZ_UP, lr, hcd, S.bup, rows, true, 0l, 0l, false, 0l, true)
+    pf_hc_ts(raw, "mix_up")
+    var pcx = GkHcMixFArgs(dim = uint(dim), hc = uint(hc), rows = uint(rows), xs = uint(xs))
+    enc_hc_mix_f16_cls(raw, h, g_rd.pf_s_hc_mixf, pcx, (rows * dim + 255l) / 256l)
+    pf_hc_ts(raw, "mix_sum")
+}
+
+let private PF_HC_DOWN_SPLIT = 4l
+
+let private HC_SC_NONE = 0   //! `pf_hc_mix`'s `sc`: the streams stand scattered
+let private HC_SC_ATTN = 1   //! ... layer `scl`'s attention-side block output is still to land (`pf_hc_scatter` with no `ffn`)
+let private HC_SC_FFN = 2    //! ... its FFN-side output is
+
+//! a mixer site's read; under `sc` it first lands the scatter its caller left to it (`g_rd.pf_hc_scatnorm` alone)
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#hc-window-chain")]
+def private pf_hc_mix(raw : VkCommandBuffer; var h : VkHaz; site, wlen : int64; head : bool; sc : int = 0; scl : int64 = 0l) {
+    if (g_rd.pf_hc_f16 && !head) {
+        pf_hc_mix_fused(raw, h, site, wlen, sc, scl)
+        return
+    }
+    assert(sc == HC_SC_NONE, "vk prefill: a scatter left to a mixer read that has no fused form")
     let np = g_rd.pf_np
     let dim = g_rd.dim
     let hc = g_rd.hc_n
@@ -2272,24 +2651,31 @@ def private pf_hc_mix(raw : VkCommandBuffer; var h : VkHaz; site, wlen : int64; 
     let S & = unsafe(g_rd.hc_sites[site])
     var pcn = GkHcNormArgs(dim = uint(dim), hc = uint(hc), woff = uint(site * hcd), row0 = uint(head ? wlen - 1l : 0l), eps = g_rd.eps)
     enc_hc_norm_cls(raw, h, g_rd.pf_s_hc_norm, pcn, rows * hc)
+    pf_hc_ts(raw, "mix_norm")
     if (!head) {
         router_gemm_enc(raw, h, g_rd.pf_s_hc_inj, rows, hc, hcd, site * hc * hcd)
+        pf_hc_ts(raw, "mix_inject")
     }
     rq_enc(raw, h, g_rd.pf_s_hc_xnrq, false, 0l, rows * hcd)
+    pf_hc_ts(raw, "mix_rq")
     let q8 = int(KqFmt.q8)
     let pd = arena_planes(q8, S.bdown)
     pf_gemm_enc(raw, h, g_rd.pf_hc_meta0 + int(site * 2l), q8, pd.wq, pd.ws, g_rd.pf_hcxq, g_rd.pf_hcxs, g_rd.pf_hclo,
         pd.wqb, pd.wsb, np * hcd, np * (hcd / Q8_BLOCK_ELEMS) * 4l, np * lr * 4l, VHZ_XQ, VHZ_GATE, hcd, lr, S.bdown, rows, false, 0l, 0l, false)
+    pf_hc_ts(raw, "mix_down")
     var pcl = HcLoArgs(nblk = uint(rows * lr / Q8_BLOCK_ELEMS), inv_hc = 1.0 / float(hc))
     enc_hc_lo_rq_cls(raw, h, g_rd.pf_s_hc_lorq, pcl, rq_wgs(false, rows * lr))
+    pf_hc_ts(raw, "mix_lorq")
     let pu = arena_planes(q8, S.bup)
     pf_gemm_enc(raw, h, g_rd.pf_hc_meta0 + int(site * 2l + 1l), q8, pu.wq, pu.ws, g_gpu.hq_dev, g_gpu.hs_dev, g_rd.pf_hcup,
         pu.wqb, pu.wsb, BATCH_HQ_BYTES, BATCH_HS_BYTES, np * hcd * 4l, VHZ_HQ, VHZ_UP, lr, hcd, S.bup, rows, false, 0l, 0l, false)
+    pf_hc_ts(raw, "mix_up")
     var pcm = GkHcMixArgs(dim = uint(dim), hc = uint(hc), rows = uint(rows))
     enc_hc_mix_cls(raw, h, g_rd.pf_s_hc_mix, pcm, (rows * dim + 255l) / 256l)
+    pf_hc_ts(raw, "mix_sum")
 }
 
-[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-window-chain")]
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#hc-window-chain")]
 def private pf_hc_scatter(raw : VkCommandBuffer; var h : VkHaz; L : RLayer; wlen, row0 : int64; ffn : bool) {
     let hcd = g_rd.hc_n * g_rd.dim
     let moe = ffn && L.moe
@@ -2299,7 +2685,19 @@ def private pf_hc_scatter(raw : VkCommandBuffer; var h : VkHaz; L : RLayer; wlen
     enc_hc_comb_cls(raw, h, ffn ? g_rd.pf_s_hc_comb_f : g_rd.pf_s_hc_comb_a, pcc, (rows * hcd + 255l) / 256l)
 }
 
-[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-window-chain")]
+//! `rd_cap_window` on the hyper-connection chain: the window's rows of a captured layer are the streams' mean of the wide panel,
+//! taken into the attention block's output panel (dead past its scatter) and copied from there
+[arch(at="../ARCHITECTURE_GPU_MTP_ACCEPT.md#dflash-hc-capture")]
+def private pf_hc_cap(raw : VkCommandBuffer; var h : VkHaz; l, w0, wlen : int64) {
+    return if (!rdec_caps_layer(g_rd.cap_slots, l))
+    let dim = g_rd.dim
+    var pcm = GkHcMixArgs(dim = uint(dim), hc = uint(g_rd.hc_n), rows = uint(wlen))
+    enc_hc_stream_mean_cls(raw, h, g_rd.pf_s_hc_cap, pcm, (wlen * dim + 255l) / 256l)
+    vhz_dep(raw, h, VHZ_XB2, 0u, true)
+    cmd_copy_range(raw, g_rd.pf_xb2, 0l, g_rd.cap_win_host.buf, (g_rd.cap_slots[l] * g_rd.cap_win_rows + w0) * dim * 4l, wlen * dim * 4l)
+}
+
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#hc-window-chain")]
 def private pf_hc_side(raw : VkCommandBuffer; var h : VkHaz; wlen, pos0w : int64) {
     let np = g_rd.pf_np
     let dim = g_rd.dim
@@ -2308,14 +2706,24 @@ def private pf_hc_side(raw : VkCommandBuffer; var h : VkHaz; wlen, pos0w : int64
     let ind = g_rd.ngram_ind
     let nrows = g_rd.ngram_nrows
     let q8 = int(KqFmt.q8)
-    rq_enc(raw, h, g_rd.pf_s_ple_rq, false, 0l, wlen * ind)
+    let f16 = g_rd.pf_hcembf != 0ul
+    if (f16) {
+        var pcv = gk_f16_rows_args(uint(wlen * ind))
+        enc_tower_clamp_cvt_cls(raw, h, g_rd.pf_s_ple_cvt, pcv, (wlen * ind / 4l + 255l) / 256l)
+    } else {
+        rq_enc(raw, h, g_rd.pf_s_ple_rq, false, 0l, wlen * ind)
+    }
+    let xq = f16 ? g_rd.pf_hcembf : g_rd.pf_hcembq
+    let xsc = f16 ? g_rd.dummy : g_rd.pf_hcembs
+    let xqn = f16 ? np * ind * 2l : np * ind
+    let xsn = f16 ? 256l : np * (ind / Q8_BLOCK_ELEMS) * 4l
     let mk = g_rd.pf_hc_meta0 + int(long_length(g_rd.hc_sites) * 2l)
     let pk = arena_planes(q8, g_rd.ple_bkey)
-    pf_gemm_enc(raw, h, mk, q8, pk.wq, pk.ws, g_rd.pf_hcembq, g_rd.pf_hcembs, g_rd.pf_plekey,
-        pk.wqb, pk.wsb, np * ind, np * (ind / Q8_BLOCK_ELEMS) * 4l, np * hcd * 4l, VHZ_XQ, VHZ_Q, ind, hcd, g_rd.ple_bkey, wlen, false, 0l, 0l, false)
+    pf_gemm_enc(raw, h, mk, q8, pk.wq, pk.ws, xq, xsc, g_rd.pf_plekey,
+        pk.wqb, pk.wsb, xqn, xsn, np * hcd * 4l, VHZ_XQ, VHZ_Q, ind, hcd, g_rd.ple_bkey, wlen, f16, 0l, 0l, false)
     let pv = arena_planes(q8, g_rd.ple_bval)
-    pf_gemm_enc(raw, h, mk + 1, q8, pv.wq, pv.ws, g_rd.pf_hcembq, g_rd.pf_hcembs, g_rd.pf_pleval,
-        pv.wqb, pv.wsb, np * ind, np * (ind / Q8_BLOCK_ELEMS) * 4l, np * dim * 4l, VHZ_XQ, VHZ_ATT, ind, dim, g_rd.ple_bval, wlen, false, 0l, 0l, false)
+    pf_gemm_enc(raw, h, mk + 1, q8, pv.wq, pv.ws, xq, xsc, g_rd.pf_pleval,
+        pv.wqb, pv.wsb, xqn, xsn, np * dim * 4l, VHZ_XQ, VHZ_ATT, ind, dim, g_rd.ple_bval, wlen, f16, 0l, 0l, false)
     var pcg = GkPleGateArgs(dim = uint(dim), hc = uint(hc), nrows = uint(nrows), rows = uint(wlen), pos0 = uint(pos0w), eps = g_rd.eps, inv_sq = 1.0 / sqrt(float(dim)))
     enc_ple_gate_cls(raw, h, g_rd.pf_s_ple_gate, pcg, wlen * hc)
     var pcc = GkPleConvArgs(dim = uint(dim), hc = uint(hc), kern = uint(g_rd.ngram_kern), dil = uint(g_rd.ngram_dil), rows = uint(wlen), pos0 = uint(pos0w))
@@ -2343,14 +2751,172 @@ def private pf_hc_side(raw : VkCommandBuffer; var h : VkHaz; wlen, pos0w : int64
     }
 }
 
-[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-window-chain"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-draft-head")]
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#hc-window-chain")]
+def private pf_hc_layer_cut(l : int64) : bool {
+    let cap = pf_chunk_cap()
+    return cap < PF_CHUNK_MAX && (l + 1l) % cap == 0l && l + 1l < g_rd.n_layers
+}
+
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_QSA.md#hc-qsa")]
+def private pf_qsa_picked(L : RLayer; wlen, pos0w : int64) : bool {
+    return false if (L.qsa_slot < 0l || pos0w + wlen <= g_rd.qsa_keep * g_rd.qsa_ratio + g_rd.qsa_ratio - 1l)
+    if (!L.pf_qsa_fa && !g_rd.pf_qsa_dense_said) {
+        pf_qsa_dense_say()
+    }
+    return L.pf_qsa_fa
+}
+
+[cold_path]   //! once a load
+def private pf_qsa_dense_say {
+    g_rd.pf_qsa_dense_said = true
+    to_log(LOG_WARNING, "dasLLAMA vulkan resident: this device's prompt window has no indexer stamp - its rows past {g_rd.qsa_keep * g_rd.qsa_ratio + g_rd.qsa_ratio - 1l} positions attend to every key, which is not the model's attention\n")
+}
+
+var private @scratch g_pf_hc_stage : array<string>   //! the stage of every timestamp of the chain's window being recorded
+
+//! every timestamp since the last call is stage `name`'s of the chain's window; nothing with the ledger off
+def private pf_hc_ts(raw : VkCommandBuffer; name : string) {
+    return if (!g_pfq_on)
+    pfq_ts(raw)
+    var inner = 0
+    while (long_length(g_pf_hc_stage) < int64(g_pfq_n)) {   // the stage's own stamps (its GEMMs') report by their order, the closing one by the name
+        let closing = long_length(g_pf_hc_stage) + 1l == int64(g_pfq_n)
+        g_pf_hc_stage |> push(closing ? name : "{name}.{inner}")   // nolint:PERF026 - the ledger's own rows, with DASLLAMA_GPU_PROF on alone
+        inner++
+    }
+}
+
+[cold_path]   //! DASLLAMA_GPU_PROF=1 report leg
+def private pf_hc_prof_report(wlen : int64) {
+    var sums : table<string; double>
+    var order : array<string>
+    var total = 0.0lf
+    for (i in range(1, int(g_pfq_n))) {
+        let name = g_pf_hc_stage[i]
+        if (!key_exists(sums, name)) {
+            order |> push(name)
+        }
+        let us = pfq_us(uint(i))
+        sums[name] += us
+        total += us
+    }
+    let text = build_string() $(var w) {
+        for (name in order) {
+            w |> write(" {name} {int((sums?[name] ?? 0.0lf) / 1000.0lf)}")
+        }
+    }
+    to_log(LOG_INFO, "vk_rdpf hc gpu ({wlen} rows, last window), ms a stage over the layers:{text}, total {int(total / 1000.0lf)} ms (a stage's first stamp after a layer's submit carries the submit's gap)\n")
+}
+
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_QSA.md#hc-qsa")]
+def private pf_qsa_cm2_attn(raw : VkCommandBuffer; var h : VkHaz; var L : RLayer; pcf : FaArgs; npos, pos0, row0 : int64; lands_f16 : bool) {
+    let kvl = pos0 + npos
+    let chunk = max(g_rd.pf_qsa_score_bytes / (kvl * 4l) / PF_QSA_BIAS_ROWS, 1l) * PF_QSA_BIAS_ROWS
+    var r0 = 0l
+    while (r0 < npos) {
+        let n = min(chunk, npos - r0)
+        var pb = rd_qsa_args(L, n, false, pos0 + r0)
+        pb.cap = uint(g_rd.pf_qsa_wcap)
+        pb.row0 = uint(row0 + r0)
+        pb.kvlen = uint(kvl)
+        enc_qsa_bias_cls(raw, h, g_rd.pf_s_qsa_bias, pb, (n * kvl + 255l) / 256l)
+        var pc = pcf
+        pc.rows = uint(n)
+        pc.w0 = uint(pos0 + r0)
+        pc.row0 = uint(row0 + r0)
+        pc.qsa_ratio = uint(g_rd.qsa_ratio)
+        pc.qsa_mw = uint(kvl)
+        if (lands_f16) {
+            enc_fa_cm2_h256_g_f16_qsa_cls(raw, h, L.pf_s_fa_qsa, pc, fa_stamp_wgs(false, g_rd.n_heads, n))
+        } else {
+            enc_fa_cm2_h256_g_qsa_cls(raw, h, L.pf_s_fa_qsa, pc, fa_stamp_wgs(false, g_rd.n_heads, n))
+        }
+        r0 += n
+    }
+}
+
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_QSA.md#hc-qsa"), arch(at="../ARCHITECTURE_GPU_VULKAN.md#vk-prefill-window-chain")]
+def private pf_qsa_keys(raw : VkCommandBuffer; var h : VkHaz; L : RLayer; wlen, pos0w : int64) {
+    var pa = rd_qsa_args(L, wlen, false, pos0w)
+    let cap = min(g_rd.qsa_cap, rd_qsa_cap(pos0w + wlen, g_rd.qsa_ratio))   // the blocks the window's last row sees bound a row's scores and mask, not the context's
+    g_rd.pf_qsa_wcap = cap
+    if (g_rd.pf_qsa_gemm) {
+        if (!g_rd.pf_hc_upmix) {
+            var pcc = gk_f16_rows_args(uint(wlen * g_rd.dim))
+            enc_tower_clamp_cvt_cls(raw, h, g_rd.pf_s_qsa_cvt, pcc, (wlen * g_rd.dim / 4l + 255l) / 256l)
+        }
+        var pg = F16GemmArgs(n = pa.dim, d = pa.prow, rows = uint(wlen), woff = pa.wbase, ybase = 0u, ystride = pa.prow, ksplit = 0u)
+        f16_gemm_enc(true, raw, h, g_rd.pf_s_qsa_gemm, pg, wlen, int64(pa.prow))
+    } else {
+        enc_qsa_proj_cls(raw, h, g_rd.pf_s_qsa_proj, pa, wlen * int64(pa.prow))
+    }
+    pf_hc_ts(raw, "qsa_proj")
+    enc_qsa_store_cls(raw, h, g_rd.pf_s_qsa_store, pa, (wlen * g_rd.qsa_hs + 255l) / 256l)
+    enc_qsa_pool_cls(raw, h, g_rd.pf_s_qsa_pool, pa, wlen)
+    pf_hc_ts(raw, "qsa_keys")
+    let first_pick = (g_rd.qsa_keep + 1l) * g_rd.qsa_ratio - 1l
+    g_rd.pf_qsa_gathers = L.pf_qsa_ga && pos0w >= max(first_pick, PF_QSA_GATHER_POS)
+    return if (!pf_qsa_picked(L, wlen, pos0w))
+    if (g_rd.pf_qsa_tile) {
+        enc_qsa_query_f16_cls(raw, h, g_rd.pf_s_qsa_query16, pa, wlen * g_rd.qsa_nh)
+    } else {
+        enc_qsa_query_cls(raw, h, g_rd.pf_s_qsa_query, pa, wlen * g_rd.qsa_nh)
+    }
+    pf_hc_ts(raw, "qsa_query")
+    let chunk = max(g_rd.pf_qsa_score_bytes / (cap * 4l), 1l)
+    var r0 = clamp((g_rd.qsa_keep + 1l) * g_rd.qsa_ratio - 1l - pos0w, 0l, wlen)   // the rows that keep every block they see: masks alone, no scores
+    if (r0 > 0l) {
+        var pd = rd_qsa_args(L, r0, false, pos0w)
+        pd.cap = uint(cap)
+        pf_qsa_select_enc(raw, h, pd, cap, r0)
+        pf_hc_ts(raw, "qsa_select")
+    }
+    while (r0 < wlen) {
+        let rows = min(chunk, wlen - r0)
+        var pc = rd_qsa_args(L, rows, false, pos0w + r0)
+        pc.row0 = uint(r0)
+        pc.cap = uint(cap)
+        if (g_rd.pf_qsa_tile) {
+            let last_row_blocks = (pos0w + r0 + rows) / g_rd.qsa_ratio
+            pc.kvlen = uint(last_row_blocks)
+            enc_qsa_score_khr_cls(raw, h, g_rd.pf_s_qsa_score_khr, pc, ((rows + 63l) / 64l) * ((last_row_blocks + 63l) / 64l))
+        } else {
+            enc_qsa_score_cls(raw, h, g_rd.pf_s_qsa_score, pc, (rows * cap + 255l) / 256l)
+        }
+        pf_hc_ts(raw, "qsa_score")
+        pf_qsa_select_enc(raw, h, pc, cap, rows)
+        pf_hc_ts(raw, "qsa_select")
+        r0 += rows
+    }
+    if (g_rd.pf_qsa_gathers) {
+        var pl = rd_qsa_args(L, wlen, false, pos0w)
+        pl.cap = uint(cap)
+        pl.lw = uint(g_rd.pf_qsa_lw)
+        enc_qsa_list_cls(raw, h, g_rd.pf_s_qsa_list, pl, wlen)
+        pf_hc_ts(raw, "qsa_list")
+    }
+}
+
+//! a window chunk's selection: the register form over a plane of its size, else the plain one
+def private pf_qsa_select_enc(raw : VkCommandBuffer; var h : VkHaz; var pc : GkQsaArgs; cap, rows : int64) {
+    if (g_rd.pf_qsa_sel_reg && cap == QSA_SEL_REG_CAP) {
+        enc_qsa_select_reg_cls(raw, h, g_rd.pf_s_qsa_select_reg, pc, rows)
+    } else {
+        enc_qsa_select_cls(raw, h, g_rd.pf_s_qsa_select, pc, rows)
+    }
+}
+
+let private PF_QSA_GATHER_POS = 0l   //! the first window position the gather tile serves from, where that is past the first picking row
+
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#hc-window-chain"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-draft-head")]
 def private pf_run_hc(x_batch : array<float>; cos_batch : array<float>; side : array<float>; npos, pos0 : int64; var logits : array<float>; experts : RdecHostExpertsRowsFn) {
-    assert(g_rd != null && g_rd.ready && g_rd.hc && g_rd.experts_host, "vk prefill: the hyper-connection window before the driver's seats")
+    assert(g_rd != null && g_rd.ready && g_rd.hc, "vk prefill: the hyper-connection window before the driver's seats")
     pf_setup()
     if (!g_rd.pf_hc_ready) {
         pf_hc_setup()
     }
     rd_carry_sync()
+    rd_cap_win_room(npos)
     g_pf_segs |> clear()
     g_pf_segs |> push(RdecPfSeg(row0 = 0l, npos = npos, pos0 = pos0, region = g_rd.region))
     if (g_rd.hybrid) {
@@ -2386,11 +2952,18 @@ def private pf_run_hc(x_batch : array<float>; cos_batch : array<float>; side : a
             var seg = 0l
             var raw = g_rd.pf_seg[seg]
             var h = cmd_open(raw, true)
+            let overlap = pf_window_overlaps(g_env_vulkan.vk_overlap, vk_prof(), g_gpu.integrated, g_rd.experts_host)
+            var nchunk = 0
+            g_pf_hc_stage |> clear()
+            pfq_begin(raw)
+            pf_hc_ts(raw, "open")
             if (g_rd.hybrid) {
                 pf_dn_zero_fresh(raw, h)
             }
             var pcinit = GkHcInitArgs(dim = uint(dim), hc = uint(hc), rows = uint(wlen))
             enc_hc_init_cls(raw, h, g_rd.pf_s_hc_init, pcinit, (wlen * hcd + 255l) / 256l)
+            pf_hc_ts(raw, "init")
+            var ffn_scatter_pending = false
             for (l in range64(g_rd.n_layers)) {
                 var L & = g_rd.layers[l]
                 let b = int(l * PF_ROLES)
@@ -2399,27 +2972,68 @@ def private pf_run_hc(x_batch : array<float>; cos_batch : array<float>; side : a
                 let dnk = kq_sb(L.f2) && !dn6
                 if (g_rd.ngram && l == g_rd.ngram_layer) {
                     pf_hc_side(raw, h, wlen, pos0w)
+                    pf_hc_ts(raw, "side")
                 }
-                pf_hc_mix(raw, h, 2l * l, wlen, false)
+                pf_hc_mix(raw, h, 2l * l, wlen, false, ffn_scatter_pending ? HC_SC_FFN : HC_SC_NONE, l - 1l)
+                pf_hc_ts(raw, "mix")
                 if (L.recurrent) {
                     rd_pf_recurrent(raw, h, l, b, wlen)
+                    pf_hc_ts(raw, "deltanet")
                 } else {
+                    if (L.qsa_slot >= 0l) {
+                        pf_qsa_keys(raw, h, L, wlen, pos0w)
+                        pf_hc_ts(raw, "indexer")
+                    }
                     pf_attn_block(raw, h, l, b, wlen, pos0w, false)
+                    pf_hc_ts(raw, "attention")
                 }
-                pf_hc_scatter(raw, h, L, wlen, 0l, false)
-                pf_hc_mix(raw, h, 2l * l + 1l, wlen, false)
-                let ffn_row0 = pf_ffn_slice_row0(l, g_rd.n_layers, wlen, gu6 && !L.moe, dn6)
+                if (!g_rd.pf_hc_scatnorm) {
+                    pf_hc_scatter(raw, h, L, wlen, 0l, false)
+                }
+                pf_hc_mix(raw, h, 2l * l + 1l, wlen, false, g_rd.pf_hc_scatnorm ? HC_SC_ATTN : HC_SC_NONE, l)
+                pf_hc_ts(raw, "mix")
+                let ffn_row0 = rdec_caps_layer(g_rd.cap_slots, l) ? 0l : pf_ffn_slice_row0(l, g_rd.n_layers, wlen, gu6 && !L.moe, dn6)   // a captured layer's every row carries its FFN
                 if (has_dense_triple(L)) {
-                    pf_feed_enc(raw, h, g_rd.pf_sets[b + 9], gu6, kq_sb(L.f1) && !gu6, 0l, wlen * dim)
+                    if (!(gu6 && g_rd.pf_hc_upmix)) {
+                        pf_feed_enc(raw, h, g_rd.pf_sets[b + 9], gu6, kq_sb(L.f1) && !gu6, 0l, wlen * dim)
+                    }
                     pf_ffn_block(raw, h, l, b, wlen, ffn_row0, gu6, dn6, dnk)
+                    pf_hc_ts(raw, "shared_ffn")
                 }
-                if (L.moe) {
-                    verify(L.experts_host, "vk prefill: the hyper-connection chain serves routed experts on the host alone")
+                if (L.moe && L.experts_host) {
                     router_gemm_enc(raw, h, L.pf_router_set, wlen, g_rd.ner, dim, L.router_slot * g_rd.ner * dim)
                     seg++
                     pf_host_cut(raw, g_rd.pf_seg[seg], h, l, wlen, ffn_row0, experts)
+                } elif (L.moe) {
+                    pf_moe_block(raw, h, l, wlen)
+                    if (pf_moe_dn16_on(L)) {
+                        var pcf16 = GkMoeFold16Args(n = uint(dim), k = uint(g_rd.k))
+                        enc_moe_fold16_cls(raw, h, g_rd.pf_s_hc_fold16, pcf16, wlen)
+                    } else {
+                        var pcf = GkMoeCombArgs(n = uint(dim), k = uint(g_rd.k), r0 = 0u, r1 = uint(wlen * g_rd.k))
+                        enc_combine_cls(raw, h, g_rd.pf_s_hc_fold, pcf, wlen)
+                    }
+                    pf_hc_ts(raw, "experts")
                 }
-                pf_hc_scatter(raw, h, L, wlen, ffn_row0, true)
+                ffn_scatter_pending = (g_rd.pf_hc_scatnorm && ffn_row0 == 0l && l + 1l < g_rd.n_layers && !rdec_caps_layer(g_rd.cap_slots, l)
+                    && !(g_rd.ngram && l + 1l == g_rd.ngram_layer))   // nothing reads the streams before the next layer's first mixer
+                if (!ffn_scatter_pending) {
+                    pf_hc_scatter(raw, h, L, wlen, ffn_row0, true)
+                }
+                pf_hc_cap(raw, h, l, w0, wlen)
+                pf_hc_ts(raw, "scatter")
+                if (pf_hc_layer_cut(l)) {
+                    cmd_close(raw)
+                    if (overlap) {
+                        submit_nofence(raw)
+                        assert(nchunk < length(g_rd.pf_cmd_ring), "vk prefill: overlap ring exhausted")
+                        raw = g_rd.pf_cmd_ring[nchunk]
+                        nchunk++
+                    } else {
+                        submit_wait(raw)
+                    }
+                    h = cmd_open(raw, true)
+                }
             }
             pf_hc_mix(raw, h, g_rd.hc_final_site, wlen, true)
             if (last) {
@@ -2438,9 +3052,15 @@ def private pf_run_hc(x_batch : array<float>; cos_batch : array<float>; side : a
             if (g_rd.hybrid) {
                 pf_dn_window_done()
             }
+            pf_hc_ts(raw, "tail")
+            let stamped = g_pfq_on
+            pfq_end(raw)
             cmd_close(raw)
-            verify(seg + 1l == long_length(g_rd.pf_seg), "vk prefill: the window's segments must be the routed layers plus one")
+            verify(seg + 1l == long_length(g_rd.pf_seg), "vk prefill: the window's segments must be the host layers plus one")
             submit_wait(raw)
+            if (stamped && last) {
+                pf_hc_prof_report(wlen)
+            }
             w0 += wlen
         }
         if (g_rd.hybrid) {
@@ -2453,7 +3073,7 @@ def private pf_run_hc(x_batch : array<float>; cos_batch : array<float>; side : a
 
 //! The hyper-connection prefill seam (`RdecPrefillHcFn`): the embedded rows, the rope rows and the n-gram side rows of a prompt
 //! through the window chain, `experts` the host's routed sum of a layer's rows between the segments
-[hot_path, arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-window-chain")]
+[hot_path, arch(at="../ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#hc-window-chain")]
 def vk_rdec_prefill_hc(x_batch : array<float>; cos_batch : array<float>; side : array<float>; npos, pos0 : int64; var logits : array<float>; experts : RdecHostExpertsRowsFn) {
     pf_run_hc(x_batch, cos_batch, side, npos, pos0, logits, experts)
 }
@@ -2494,7 +3114,7 @@ def private pf_attn_block(raw : VkCommandBuffer; var h : VkHaz; l : int64; b : i
     let fok = kq_sb(g_rd.layers[l].fo) && !fo6
     let kvtq4 = rd_kvtq4()
     let kvq = rd_kv_block_codec()
-    if (!feed_fused) {
+    if (!feed_fused && !(fq6 && g_rd.pf_hc_upmix)) {
         pf_feed_enc(raw, h, g_rd.pf_sets[b + 0], fq6, fqk, 0l, wlen * dim)
     }
     pfq_ts(raw)
@@ -2581,8 +3201,29 @@ def private pf_attn_block(raw : VkCommandBuffer; var h : VkHaz; l : int64; b : i
                 scale = g_rd.scale, qstride = uint(qrow), qhs = uint(qhs), window = window, cap = g_rd.layers[l].attn_cap,
                 sinkoff = uint(l * g_rd.n_heads), row0 = uint(sg.row0), ring = kv_ring)
             let fa_wide = g_env_vulkan.vk_fa_wide != 0l && fa_stamp_wide(khr, hs, g_rd.has_sinks, pcf)
-            fa_stamp_enc(khr, hs, hs == 256l && rd_attn_gated(), pcf.cap != 0.0, g_rd.has_sinks, fa_lands_f16, raw, h, g_rd.pf_sets[b + 5], pcf,
-                fa_stamp_wgs(khr, g_rd.n_heads, sg.npos, fa_wide), false, fa_wide)
+            if (!khr && pf_qsa_picked(g_rd.layers[l], sg.npos, sg.pos0)) {
+                pf_qsa_cm2_attn(raw, h, g_rd.layers[l], pcf, sg.npos, sg.pos0, sg.row0, fa_lands_f16)
+            } elif (pf_qsa_picked(g_rd.layers[l], sg.npos, sg.pos0) && g_rd.pf_qsa_gathers && g_rd.layers[l].pf_qsa_ga) {
+                pcf.qsa_ratio = uint(g_rd.qsa_ratio)
+                pcf.qsa_mw = uint(g_rd.pf_qsa_lw)
+                let gwgs = sg.npos * (kvd / hs)   // a workgroup a (row, K/V head)
+                if (fa_lands_f16) {
+                    enc_fa_gather_h256_g_f16_cls(raw, h, g_rd.layers[l].pf_s_fa_ga, pcf, gwgs)
+                } else {
+                    enc_fa_gather_h256_g_cls(raw, h, g_rd.layers[l].pf_s_fa_ga, pcf, gwgs)
+                }
+            } elif (pf_qsa_picked(g_rd.layers[l], sg.npos, sg.pos0)) {
+                pcf.qsa_ratio = uint(g_rd.qsa_ratio)
+                pcf.qsa_mw = uint(g_rd.pf_qsa_wcap / 32l)
+                if (fa_lands_f16) {
+                    enc_fa_khr_h256_g_f16_qsa_cls(raw, h, g_rd.layers[l].pf_s_fa_qsa, pcf, fa_stamp_wgs(true, g_rd.n_heads, sg.npos))
+                } else {
+                    enc_fa_khr_h256_g_qsa_cls(raw, h, g_rd.layers[l].pf_s_fa_qsa, pcf, fa_stamp_wgs(true, g_rd.n_heads, sg.npos))
+                }
+            } else {
+                fa_stamp_enc(khr, hs, hs == 256l && rd_attn_gated(), pcf.cap != 0.0, g_rd.has_sinks, fa_lands_f16, raw, h, g_rd.pf_sets[b + 5], pcf,
+                    fa_stamp_wgs(khr, g_rd.n_heads, sg.npos, fa_wide), false, fa_wide)
+            }
         } else {
             let attnwg = fa128 ? g_rd.n_heads * ((sg.npos + 31l) / 32l) : at_attn_tile_wgs(g_rd.n_heads, sg.npos, wide ? 4l : 8l)
             var pca = DaAttnBArgs(npos = uint(sg.npos), nh = uint(g_rd.n_heads), kvd = uint(kvd),
@@ -2604,7 +3245,7 @@ def private pf_attn_block(raw : VkCommandBuffer; var h : VkHaz; l : int64; b : i
     let po = arena_planes(g_rd.layers[l].fo, g_rd.layers[l].bo)
     let af = pf_feed_planes(fo6, g_rd.pf_af, g_rd.pf_aq, g_rd.pf_as, qd)
     pf_gemm_enc(raw, h, b + 7, g_rd.layers[l].fo, po.wq, po.ws, af.q, af.s, g_rd.pf_xb2,
-        po.wqb, po.wsb, af.qn, af.sn, np * dim * 4l, VHZ_AQ, VHZ_XB2, qd, dim, g_rd.layers[l].bo, wlen, fo6)
+        po.wqb, po.wsb, af.qn, af.sn, np * dim * 4l, VHZ_AQ, VHZ_XB2, qd, dim, g_rd.layers[l].bo, wlen, fo6, 0l, 0l, true, 0l, true)
 }
 
 //! a dense FFN, or a MoE layer's shared expert, over the rows from `ffn_row0`
@@ -2636,7 +3277,7 @@ def private pf_ffn_block(raw : VkCommandBuffer; var h : VkHaz; l : int64; b : in
         p2.wqb, p2.wsb, hf.qn, hf.sn, np * dim * 4l, VHZ_HQ, VHZ_FFO, hid, dim, g_rd.layers[l].b2, ffn_rows, dn6, 0l, ffn_row0)
 }
 
-[hot_path, arch(at="../ARCHITECTURE_GPU_VULKAN.md#vk-prefill-window-chain"), arch(at="../ARCHITECTURE_GPU_VULKAN_MTP.md#resident-head-prompt-warm"), arch(at="../ARCHITECTURE_GPU_VULKAN_LANDING.md#logits-transfer-queue"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-window-chain")]
+[hot_path, arch(at="../ARCHITECTURE_GPU_VULKAN.md#vk-prefill-window-chain"), arch(at="../ARCHITECTURE_GPU_VULKAN_MTP.md#resident-head-prompt-warm"), arch(at="../ARCHITECTURE_GPU_VULKAN_LANDING.md#logits-transfer-queue"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#hc-window-chain")]
 def private pf_run(x_batch : array<float>; x_host : bool; ids : array<int64>; use_ids : bool; emb_scale : float;
                    cos_batch : array<float>; ple_rows : array<float>; ple_raw : bool; npos, pos0 : int64; var logits : array<float>;
                    experts : RdecHostExpertsRowsFn; segs : array<RdecPfSeg>) {

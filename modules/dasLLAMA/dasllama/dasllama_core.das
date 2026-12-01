@@ -319,6 +319,18 @@ def block_drafter_attached(model : Model) : bool {
     return block_drafter_attached_(model)
 }
 
+def set_block_drafter_confidence(cut : float) {
+    //! The block drafter's confidence cut, process-wide: a greedy round keeps its drafts while the running product of their
+    //! selector probabilities stays at or above ``cut``, a verify row a kept draft; 0 or under keeps every draft. Unset (here
+    //! and in ``DASLLAMA_DFLASH_CONFIDENCE``), a hyper-connection trunk of routed experts runs 0.5; drawn drafts are not cut.
+    set_block_drafter_confidence_(cut)
+}
+
+def block_drafter_confidence() : float {
+    //! The block drafter's confidence cut as it stands (``set_block_drafter_confidence``, else ``DASLLAMA_DFLASH_CONFIDENCE``); 0 both where none is set and where a set cut keeps every draft.
+    return block_drafter_confidence_()
+}
+
 def generate_embd(model : Model; var session : Session; embd : array<float>; npos : int64;
                   params : SamplingParams; max_tokens : int64;
                   blk : block<(id : int64; piece : string) : bool>) : int64 {

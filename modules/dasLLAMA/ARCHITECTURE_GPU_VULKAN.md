@@ -112,8 +112,11 @@ job watchdog in disguise - a Linux amdgpu resets the device under a job past abo
 iGPU's 8-layer chunk of a 512-row window reaches that at a long context, where a discrete card's
 chunk stays at milliseconds. A layer's attention is one dispatch, so one job however the chain is cut, and it grows with the
 context: on an integrated GPU the window itself comes down as it moves into the context (`pf_window_cap`: rows x keys x the
-widest key row held under `PF_IGPU_KEY_ELEMS`, in steps of 256 rows). On the Radeon 8060S under Windows an uncapped 4096-row
-window of the Llama-3.2-3B loses the device deep in a long prompt, and under the cap the prompt prefills. The per-role GPU
+widest key row held under `PF_IGPU_KEY_ELEMS`, in steps of 256 rows; `DASLLAMA_GPU_PF_KEY_GELEMS` names another cap, 0 none).
+On the Radeon 8060S under Windows an uncapped 4096-row window of the Llama-3.2-3B loses the device deep in a long prompt, and
+under the cap the prompt prefills. The windows of an indexer model whose every attention layer gathers (`pf_qsa_ga`) gather their picks once every row picks, a job that does not
+grow with the context, so they take the whole window; the window before the picks attends every key under it, a job that
+grows with the square of its rows, and keeps to `PF_ROWS_WIDE` rows however wide the window is asked. The per-role GPU
 profile (`DASLLAMA_GPU_PROF`) pins one fenced submit
 on a discrete GPU, so a chunk gap never bills to a role, and keeps the chunks on an integrated one (`pf_window_overlaps`):
 Qwen3.6-35B's 4096-row window as one submit outlasts the Windows driver's limit on the 8060S, and the device is lost;

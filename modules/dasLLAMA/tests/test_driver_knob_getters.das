@@ -10,6 +10,7 @@ require dasllama/dasllama_lever   // [lever]: the probe levers below
 require dasllama/dasllama_gguf   // the source_release lever
 require dasllama/dasllama_image   // the image_save lever
 require dasllama/dasllama_gpu_resident   // the lane_read and gpu_kv_want levers
+require dasllama/dasllama_gpu_tier   // install_rdec_hc_whole / rdec_hc_whole: the tier's word on the chain's whole form
 require _override_probes   // decode_declines: the fake override's step
 require dasllama/dasllama_kv_codec   // cvt_q8kv_to_f32: a poisoned q8_0 row read back
 require dasllama/dasllama_env   // g_env_engine: the cpu_prefill lever's unpinned knob
@@ -83,6 +84,46 @@ def test_unregister_decode_override(t : T?) {
         t |> equal(active_decode_override(), found, "the selection found is put back")
         t |> success(!has_decode_override(PROBE), "the probe is unregistered after the cell")
     }
+}
+
+def private tick_none : int64 => 0l
+
+def private tick_one : int64 => 1l
+
+def private tick_four : int64 => 4l
+
+[test(description = "`mtp_tick_rounds` runs a tick's speculative rounds within the streams the active home answers (`register_mtp_tick_streams`): a lone stream always, a home with no word at any width, and an answer of zero is no word")]
+def test_mtp_tick_streams(t : T?) {
+    t |> run("a tick's rounds carry the streams the active home registered") @(t : T?) {
+        let found = active_decode_override()
+        var m <- Model()
+        register_decode_override(PROBE, @@decode_declines)
+        select_decode_override(PROBE)
+        t |> success(mtp_tick_rounds(m, 1l, true) && mtp_tick_rounds(m, 16l, false), "a home with no word rounds every stream")
+        register_mtp_tick_streams(PROBE, @@tick_one)
+        t |> success(mtp_tick_rounds(m, 1l, false), "a lone stream takes its round on a home of one")
+        t |> success(!mtp_tick_rounds(m, 2l, true), "two streams on a home of one step plain")
+        register_mtp_tick_streams(PROBE, @@tick_four)
+        t |> success(mtp_tick_rounds(m, 4l, true), "four streams that ask for picks round on a home of four")
+        t |> success(!mtp_tick_rounds(m, 4l, false), "... four with a sampled stream among them step plain: the home's joint round takes picks alone")
+        t |> success(!mtp_tick_rounds(m, 5l, true), "... and five step plain")
+        register_mtp_tick_streams(PROBE, @@tick_none)
+        t |> success(mtp_tick_rounds(m, 16l, false), "a home that answers zero has no word")
+        select_decode_override(found)
+        unregister_decode_override(PROBE)
+        delete m
+    }
+}
+
+[test(description = "`install_rdec_hc_whole` sets the installed tier's word on running a hyper-connection chain with its routed experts on the device and `rdec_hc_whole` reads it back, the word found put back")]
+def test_rdec_hc_whole_word(t : T?) {
+    let found = rdec_hc_whole()
+    install_rdec_hc_whole(true)
+    t |> success(rdec_hc_whole(), "a tier that runs the chain whole says so")
+    install_rdec_hc_whole(false)
+    t |> success(!rdec_hc_whole(), "a tier whose chain sums a routed layer's experts on the host says no")
+    install_rdec_hc_whole(found)
+    t |> equal(rdec_hc_whole(), found, "the word found is put back")
 }
 
 [unused_argument(t, segs)]

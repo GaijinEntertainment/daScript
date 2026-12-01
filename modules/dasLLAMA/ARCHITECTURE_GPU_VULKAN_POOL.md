@@ -1,8 +1,8 @@
 # dasLLAMA Architecture - the whole-model driver's hot expert pool
 
 Companion to `ARCHITECTURE_GPU_VULKAN.md`; a section is cited by its anchor. This document carries the
-hot expert pool a routed layer keeps on the device beside the split token command and the window
-chain of `ARCHITECTURE_GPU_VULKAN_HC.md`: how the plan sizes it, how the host places and swaps its
+hot expert pool a routed layer keeps on the device beside the split token command of `ARCHITECTURE_GPU_VULKAN_HC.md` and the window
+chain of `ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md`: how the plan sizes it, how the host places and swaps its
 experts, how a decode step's and a window's picks split between its slots and the host, the fill that
 lands a step's misses by DMA, and the prompt window that serves the pool's hits and leaves it warm.
 The streamed expert stacks the pool draws on, and the slot the window chain streams through, are

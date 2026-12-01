@@ -1807,14 +1807,45 @@ def df_conv_case(t : T?; var cp : auto(C)) {
     }
 }
 
+//! the walk's landed confidences against the host's (`dflash_walk_conf`), relative to each: the picks are the host's id for id,
+//! so the scores are the host's arithmetic but for f32 contraction, and a confidence sums at most `k` of the device's `exp`
+let private DF_CONF_REL = 1e-4
+
+//! the confidences a `CONF` walk landed in words `nd + 1 ..` of `ids` against the host walk's within `DF_CONF_REL`, and the
+//! cut's kept count (`dflash_conf_keep`) over them the host's at a cut of 0, at one over the first confidence, and halfway
+//! (geometric) between each two of the host's running products that sit 1% apart
+def private df_walk_conf_check(t : T?; tag : string; fx : DfWalkFixture; nd : int; ids : array<uint>) : int {
+    var inscope host : array<float>
+    dflash_walk_conf(fx.dr, int64(DF_WALK_TOK), int64(nd), fx.cids, fx.top.vals, fx.hsel, host)
+    var inscope dev <- [for (r in range(nd)); uint_bits_to_float(ids[nd + 1 + r])]
+    check(t, "{tag}: the picks' confidences vs the host walk's", dev, host, Bar(kind = BarKind.envelope, rel = DF_CONF_REL), FLAT_SHAPE, host)
+    var inscope cuts <- [0.0, host[0] * 1.01]
+    var p = 1.0
+    for (r in range(nd)) {
+        let q = p * host[r]
+        if (q < p * 0.99) {
+            cuts |> push(sqrt(p * q))
+        }
+        p = q
+    }
+    var inscope keeps <- [for (cut in cuts); dflash_conf_keep(host, int64(nd), cut)]
+    for (cut, want in cuts, keeps) {
+        t |> equal(dflash_conf_keep(dev, int64(nd), cut), want, "{tag}: the cut at {cut} keeps the host's {want} of {nd} drafts over the device's confidences")
+    }
+    keeps |> sort()
+    let distinct = length(keeps) - length([for (i in range(1, length(keeps))); i; where keeps[i] == keeps[i - 1]])
+    t |> success(distinct >= 2, "{tag}: the cuts {cuts} keep {distinct} distinct counts: every draft at 0, none over the first confidence")
+    return distinct
+}
+
 //! the block drafter's selector walk (`GkDflashWalk`) over `_dflash_oracle.das`'s fixture, the Metal gate's legs: every codebook
-//! format the walk dequantizes on either side, the picks the oracle's and the engine's host walk's id for id, the slots past
-//! them at their sentinel; the last-best rule and the logit-alone walk the controls that must miss
-def df_walk_case(t : T?; var cp : auto(C)) {
+//! format on either side, the picks the oracle's and the host walk's id for id (under `conf` their confidences too), the words past them at their sentinel; the last-best rule and the logit-alone walk the controls
+def df_walk_case(t : T?; var cp : auto(C); conf : bool = false) {
     let legs = fixed_array((pf = KqFmt.q8, nf = KqFmt.q8, rank = 64, vocab = 300, k = 16),
         (pf = KqFmt.k4, nf = KqFmt.k6, rank = 256, vocab = 300, k = 16), (pf = KqFmt.k5, nf = KqFmt.k4, rank = 512, vocab = 200, k = 7),
         (pf = KqFmt.k6, nf = KqFmt.k5, rank = 256, vocab = 200, k = 16), (pf = KqFmt.q8, nf = KqFmt.k4, rank = 256, vocab = 10, k = 16),
         (pf = KqFmt.nv4, nf = KqFmt.nv4, rank = 256, vocab = 300, k = 16), (pf = KqFmt.k4, nf = KqFmt.nv4, rank = 512, vocab = 200, k = 7))
+    var most_counts = 0   // the most distinct kept counts a case's cuts showed
     for (lg in legs) {
         cp |> cell_clear()
         let tag = "dflash walk {lg.pf}/{lg.nf} rank={lg.rank} vocab={lg.vocab} k={lg.k}"
@@ -1838,17 +1869,22 @@ def df_walk_case(t : T?; var cp : auto(C)) {
         let psp = empty(pb.s) ? pqp : cp |> in_plain(pb.s)
         let nqp = cp |> in_plain(nb.q)
         let nsp = empty(nb.s) ? nqp : cp |> in_plain(nb.s)
-        let idp = cp |> out_words(int64((nd + 1 + 4) * 4), DF_OUT_SENTINEL)
+        let words = 2 * nd + 1 + 4   // the anchor and the picks, their confidences (`cbase`), four slots past
+        let idp = cp |> out_words(int64(words * 4), DF_OUT_SENTINEL)
         var ka = GkDflashWalkArgs(rank = uint(lg.rank), k = uint(lg.k), nd = uint(nd), pfmt = uint(dflash_walk_fmt_code(lg.pf)),
-            nfmt = uint(dflash_walk_fmt_code(lg.nf)), pq0 = pb.q0, nq0 = nb.q0)
+            nfmt = uint(dflash_walk_fmt_code(lg.nf)), pq0 = pb.q0, nq0 = nb.q0, cbase = uint(nd + 1))
         cp |> cell_launch(t, tag) $(var rl) {
             enc_dflash_walk_cls(rl, seats(fixed_array(tokp, hp, cidp, cvp, pqp, pqp, psp, psp, nqp, nqp, nsp, nsp, idp)), ka, 1l)
         }
-        var inscope ids <- cp |> plane_as(idp, type<uint>, nd + 1 + 4)
+        var inscope ids <- cp |> plane_as(idp, type<uint>, words)
         var inscope got <- [for (i in range(nd + 1)); ids[i]]
         check_exact(t, "{tag}: picks", got, want)
-        var inscope past <- [for (i in range(nd + 1, nd + 5)); i; where ids[i] != DF_OUT_SENTINEL]
-        t |> equal(length(past), 0, "{tag}: the slots past the {nd} picks keep their sentinel ({length(past)} moved, the first at {empty(past) ? -1 : past[0]})")
+        let past0 = conf ? 2 * nd + 1 : nd + 1
+        var inscope past <- [for (i in range(past0, words)); i; where ids[i] != DF_OUT_SENTINEL]
+        t |> equal(length(past), 0, "{tag}: the slots past the {nd} picks{conf ? " and their confidences" : ""} keep their sentinel ({length(past)} moved, the first at {empty(past) ? -1 : past[0]})")
+        if (conf) {
+            most_counts = max(most_counts, df_walk_conf_check(t, tag, fx, nd, ids))
+        }
         if (lg.vocab > 5) {
             var inscope last <- df_walk_oracle(fx.dr, DF_WALK_TOK, nd, lg.k, lg.rank, fx.top.ids, fx.top.vals, fx.hsel, true, false)
             t |> success(mismatch_exact(got, last) > 0, "{tag}: the control - the last-best rule picks another id at the tied position")
@@ -1856,6 +1892,7 @@ def df_walk_case(t : T?; var cp : auto(C)) {
             t |> success(mismatch_exact(got, unary) > 0, "{tag}: the control - the logit alone picks other ids, so the codebook term moves the walk")
         }
     }
+    t |> success(!conf || most_counts >= 3, "dflash walk: a case's cuts keep three distinct counts - one cut sits between every draft and none ({most_counts})")
 }
 
 //! the slots `n .. n + 8` of `whole` that left `sentinel`

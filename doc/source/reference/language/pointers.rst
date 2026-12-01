@@ -226,7 +226,8 @@ an ``unsafe`` block:
 Pointer arithmetic
 -------------------
 
-All pointer arithmetic **requires unsafe**.  No bounds checking is performed.
+Indexing or moving a pointer **requires unsafe**; the difference of two pointers does not.
+No bounds checking is performed.
 
 Indexing
 ^^^^^^^^
@@ -254,6 +255,24 @@ Increment and addition
         p += 3            // advance by three elements
         print("{*p}\n")   // 50
     }
+
+Difference
+^^^^^^^^^^
+
+``p - q`` is the number of elements between two pointers of the same type, as an
+``int64``. It is negative when ``p`` is the lower address:
+
+.. das-doc: alt
+.. code-block:: das
+
+    var data <- [10, 20, 30, 40, 50]
+    let first = unsafe(addr(data[0]))
+    let last = unsafe(addr(data[4]))
+    print("{last - first} {first - last}\n")   // 4 -4
+
+The two pointers must be a whole number of elements apart, as two pointers into one array
+always are. When they are not - two separate ``new`` objects, or a pointer moved by a byte
+offset - the result is undefined.
 
 .. warning::
 

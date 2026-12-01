@@ -437,6 +437,7 @@ def prefill_warm(tr : Model; var s : Session; prompt : array<int64>; start_pos :
 struct MtpDraftRows {
     ran : bool
     gpu : Draft
+    scored : int64   //! the classifier rows the device's draft scored: every row, or the home's draft cut
     pick : int64
     cpu : Draft
     back : Draft
@@ -457,7 +458,9 @@ def mtp_draft_cell(t : T?; var tr : Model; var r : MtpDraftRows) {
                 let row = DRAFT_PROMPT - 1l   // the head's row pos - 1: the round's draft at position pos
                 let drafts0 = moe_gpu_resident_drafts()
                 r.gpu <- draft_from(tr, s, DRAFT_TOKEN, row, h0)
+                r.scored = home_draft_rows(long_length(r.gpu.logits))
                 t |> equal(moe_gpu_resident_drafts(), drafts0 + 1l, "the resident head drafted")
+                t |> equal(rdec_tick_streams(), 0l, "off a hyper-connection chain the tier has no word on a tick's streams: its rounds run every stream")
                 t |> equal(s.mtp_h_pos1, 0l, "the draft's hidden is the head's own: its watermark stays 0")
                 r.pick = moe_gpu_resident_draft_pick()
                 t |> equal(r.pick, argmax_of(r.gpu.logits), "the device pick is the argmax of the logits it landed")
@@ -510,13 +513,17 @@ def mtp_draft_cpu_rows(var r : MtpDraftRows; tr : Model; kv : KVDtype; prompt_le
     r.cpu_ran = true
 }
 
-//! the device's draft in `r` within `bar` of the CPU draft `ref`, the CPU draft `off` past it as the control `tail` names
+//! the device's draft in `r` within `bar` of the CPU draft `ref` over the rows the device scored, the CPU draft `off` past it as
+//! the control `tail` names; the hidden too where `hidden`
 def private draft_within_ref(t : T?; r : MtpDraftRows; ref, off : Draft; bar : float; hidden : bool; tail : string) {
-    row_within_ctrl(t, "draft logits", r.gpu.logits, ref.logits, off.logits, bar, tail)
+    var inscope dev <- lead_rows(r.gpu.logits, r.scored)
+    var inscope cpu <- lead_rows(ref.logits, r.scored)
+    var inscope back <- lead_rows(off.logits, r.scored)
+    row_within_ctrl(t, "draft logits", dev, cpu, back, bar, tail)
     if (hidden) {
         row_within_ctrl(t, "draft hidden", r.gpu.h, ref.h, off.h, bar, tail)
     }
-    pick_agrees(t, "draft", r.pick, ref.logits, bar) $(id) => "{id}"
+    pick_agrees(t, "draft (row {DRAFT_PROMPT - 1l}, token {DRAFT_TOKEN})", r.pick, ref.logits, bar) $(id) => "{id}"
 }
 
 //! the device's draft in `r` against the CPU form's on `file` within `bar` of the CPU row, its hidden too where `hidden`; where
@@ -531,14 +538,16 @@ def mtp_draft_within(t : T?; tag : string; r : MtpDraftRows; file : string = "Qw
     }
     unsafe {
         t |> run("{tag}{file}: the device's NextN draft against a CPU-home load's forward_mtp on the same token and row, one row back the control") @capture(& r)(t : T ?) {
+            t |> success(r.scored > 0l, "the device cell recorded the classifier rows its draft scored")
+            t |> equal(scored_past(r.gpu.logits, r.scored), 0l, "the device scored no row past its {r.scored} ({home_draft_rows_label()}): each holds the undrafted mark")
             let head_only = !empty(r.dev_h0)
             if (head_only) {
+                var inscope dev <- lead_rows(r.gpu.logits, r.scored)
+                var inscope e2e <- lead_rows(r.cpu.logits, r.scored)
+                var inscope head <- lead_rows(r.head.logits, r.scored)
+                var inscope back <- lead_rows(r.head_back.logits, r.scored)
                 let carry = span_maxdiff(r.dev_h0, r.cpu_h0, 0, 0, length(r.dev_h0)).diff
-                let e2e = span_maxdiff(r.gpu.logits, r.cpu.logits, 0, 0, length(r.gpu.logits)).diff
-                let head = span_maxdiff(r.gpu.logits, r.head.logits, 0, 0, length(r.gpu.logits)).diff
-                to_log(LOG_INFO, "{file} draft split: the carry's miss {carry} (CPU carry max {logits_maxabs(r.cpu_h0)}); head alone, both off the device's carry, {head}; end to end, each off its own trunk's carry, {e2e}; the control one row back {span_maxdiff(r.gpu.logits, r.head_back.logits, 0, 0, length(r.gpu.logits)).diff}\n")
-            }
-            if (head_only) {
+                to_log(LOG_INFO, "{file} draft split over the {r.scored} scored rows: the carry's miss {carry} (CPU carry max {logits_maxabs(r.cpu_h0)}); head alone, both off the device's carry, {span_maxdiff(dev, head, 0, 0, length(dev)).diff}; end to end, each off its own trunk's carry, {span_maxdiff(dev, e2e, 0, 0, length(dev)).diff}; the control one row back {span_maxdiff(dev, back, 0, 0, length(dev)).diff}\n")
                 draft_within_ref(t, r, r.head, r.head_back, bar, hidden, "(the CPU head off the device's carry one row back as the control)")
             } else {
                 draft_within_ref(t, r, r.cpu, r.back, bar, hidden, "(the CPU row one away as the control)")

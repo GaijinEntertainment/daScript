@@ -60,7 +60,11 @@ the distribution the draft came from. A draft under the floor still enters the v
 round's draw), but no draft is chained behind it, so a round spends its verify rows where the head
 is confident. The floor is read on every acceptance; on the exact walk at depth 3 on the 35B it
 buys a few percent where the uncut depth-3 round loses to depth 2 (`PERF_LEDGER.md`, the MTP
-section).
+section). Where neither a caller nor `DASLLAMA_MTP_CHAIN_MIN_P` set a floor, a greedy round over a
+hyper-connection trunk of routed experts runs `MTP_HC_CHAIN_MIN_P` (`mtp_round_chain_min_p`), as
+the block drafter's cut does there: each of its verify rows reads its own experts, so a row behind a
+doubted draft costs a quarter of a plain token's step and is rarely kept (`PERF_LEDGER.md`, the entry on the
+NextN chain cut on the Flash-Next Coder). A round whose drafts are sampled (`mtp_drafts_sampled`: rejection with a draft draw) and every other trunk draft the whole depth.
 
 ### The block drafter's drafts under the three acceptances {#dflash-sampled-drafts}
 
@@ -103,6 +107,20 @@ state; q parts from the host's by the transcendental's ulp alone. The knob off t
 (`DflashDeviceSeams.draft_pass`, its rows' logits landed), the top-k and the walk on the host - the reference the device draw
 is held to. A round at 0 keeps the greedy selector, whose picks land before the walk and are recorded as point masses then.
 
+### The block drafter's confidence cut {#dflash-confidence-cut}
+
+**A greedy block round keeps its drafts while the running product of their confidences stays at or above
+the cut, and its verify runs one row a kept draft** (`set_dflash_confidence`, `DASLLAMA_DFLASH_CONFIDENCE`,
+`dflash_conf_keep`). A draft's confidence is its pick's share of the softmax over its position's scored
+candidates (`dflash_pick_conf`), so a draft the drafter itself doubts costs no verify row. A cut at 0 or
+under keeps every draft, and a round that draws its drafts (a draft temperature above 0) is not cut.
+
+Where neither a caller nor the environment set a cut, a greedy round over a hyper-connection trunk of
+routed experts runs `DFLASH_HC_CUT` (`dflash_round_cut`), as the NextN chain cut does there
+(`#mtp-accept-modes`): each of its verify rows pays its own experts. It does so only where the selector's
+confidences reach the host - the host's own selector, or a device selector that lands them
+(`DflashDeviceSeams.select_conf`); every other trunk keeps every draft.
+
 ### The NextN head's drafts under the three acceptances {#nextn-draft-temp}
 
 **The NextN head drafts as the block drafter does under greedy and exact; under rejection its temperature is its own
@@ -123,11 +141,55 @@ trunk with one residual stream captures the row as it stands after the layer's F
 device step's `bx`). Under hyper-connections a layer's output is its wide residual - `hc_count` streams of `dim` after the
 FFN's scatter (`hc_res`, `hc_res_b`, the device's `bhc`), before the next layer's side input and mixer - and the row the
 drafter reads is the arithmetic mean over the streams, the sum scaled once by 1 / hc_count: on the CPU `stream_mean_row`,
-on the device `MetalHcStreamMean` into the capture image's slot at the decode step's and the window's layer-end seams.
+on the device the shared `GkHcStreamMean` at the decode step's and the window's layer-end seams - Metal's stamp into the capture image's slot, Vulkan's into the attention output plane, copied to the capture block (`rd_hc_cap`, `pf_hc_cap`).
 The gated means the mixers form (`GkHcMix`, the head mixer) are not it: they weight each stream by its sigmoid gate, and
 the Flash-Next draft (`Qwen3.8-Flash-Next-DFlash2`) was distilled against the unweighted mean. The drafter's width stays
 the trunk's `dim`, so the same `fc`, ring and selector serve; the carry the NextN head reads stays the wide row
 (`mtp_h_dim`).
+
+### The streams a tick's rounds carry {#mtp-tick-streams}
+
+**A tick runs its speculative rounds only while they carry its streams together; past that it is one plain batched
+step.** Rounds that run a stream at a time - the NextN head's, and a block drafter's on a home with no joint round - hold
+a tick's total at one stream's rate, where the batched step's weights stream once for every stream: on the Vulkan home
+two streams of rounds summed under two rows of the batched step, and sixteen at little more than half of it
+(`PERF_LEDGER.md`). A home answers how many streams its rounds carry (`register_mtp_tick_streams`): the resident rail
+passes on its installed tier's word, asked at the tick (`install_rdec_tick_streams`) - on a hyper-connection chain the
+Vulkan tier's two where it serves the chain whole on several regions and one where it does not; no word off that chain
+and on the CUDA home, whose rows are not measured - the scheduler counts the tick's free streams - decoding, with no constraint and no forced
+close pending - and asks `mtp_tick_rounds`: the assistant drafter's rounds and a block drafter's joint round take any
+width, a home with no word rounds every stream. A stream that stepped plain comes back to its rounds cold - its carried hidden row is another
+position's - so its next round is one plain step that carries the row again.
+
+**Where a home verifies a tick's streams together, the rounds of the tick are one joint round** (`mtp_joint_rounds`, the
+home's `register_mtp_verify_groups_override` seat). Every stream that asks for a pick and is warm drafts in turn - the
+NextN head's chain under the chain cut, or the block drafter's block where its context reaches the stream's position;
+one verify carries those streams' rows (`ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-verify-groups`); each stream then walks its
+own rows, rolls its own reject back and commits, a block drafter's context taking the rows that stand. A stream's share of
+the verify's rows bounds its drafts (`MTP_JOINT_ROWS` over the tick's streams). A stream the joint round does not take -
+cold, sampled, penalized - runs its own round after them, and where the seat passes the tick each stream verifies its own
+rows. The scheduler asks for a joint tick only where every free stream asks for a pick, since rounds in turn read under
+the plain batched step. On the Coder on a Radeon 8060S (rizen) two streams of NextN rounds read 52.6 tok/s summed against the batched step's 50.1,
+and 57.8 under the draft cut (`#vk-draft-rows`); two streams of the block drafter's read 56.6 under the cut. Four streams
+read under the batched step's 69.9 with either drafter - 61.6 the head's at its whole depth, 63.5 the block drafter's -
+so the tier joins two: a verify row costs what a row of the batched step costs, a draft lands about four times in five,
+and the step's rows get no cheaper past eight (`PERF_LEDGER.md`, the NextN and the block drafter's joint round entries).
+
+### A draft scores the classifier's lowest rows {#vk-draft-rows}
+
+**On the Vulkan home a speculative draft scores a prefix of the classifier, because the draft's classifier read is a
+whole pass over the largest plane of the model and the verify scores every row anyway.** The NextN head's draft and the
+block drafter's selected pass run the classifier GEMV, the pick and the device's selection over the lowest token ids
+alone (`vk_draft_rows`); the verify's rows read the whole vocabulary, so a token past the cut is never drafted and the
+verify's own pick stands at its position - a round's output is the uncut round's wherever both accept, and a draft the
+cut withheld costs the round the rows after it. A tokenizer sorts its merges by rank, so the ids past the cut are the
+rare tail and the special tokens. A draft that lands its logits row on the host reads the rows past the cut as never
+proposed (`RD_UNDRAFTED`), and the block drafter's pass that lands whole rows for the host's walk keeps the vocabulary.
+
+The cut is the device's own where the knob does not name one (`DASLLAMA_VK_DRAFT_ROWS`, `vk_draft_rows_by_vendor`):
+98,304 rows on an AMD device, the whole vocabulary elsewhere - an integrated AMD device reads the classifier at its
+memory's pace, and on the Coder (248,320 rows) on a Radeon 8060S (rizen) the cut takes one stream's 512-token row from 47.0 to 48.9 tok/s under
+the head's rounds (42.5 to 44.7 behind 4,096 tokens) and from 53.2 to 57.5 under the block drafter's (`PERF_LEDGER.md`, the block drafter's joint round and draft row cut entry).
 
 ### The block drafter's rounds of a tick {#dflash-tick-rounds}
 

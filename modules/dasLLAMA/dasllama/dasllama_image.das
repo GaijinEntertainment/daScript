@@ -43,7 +43,7 @@ require dasllama/dasllama_tower   // own_home_refusal: an image another home hol
 // WhisperModel.enc) contribute their planes under dotted names ("enc.fblob"); string-array
 // fields ride the meta blob via serialize_strings — raw string pointers can't be planes.
 
-let IMAGE_VERSION = 197   // the discrete images hold the E-series projection as f16 rows (`ple16blob`), the form both device consumers read
+let IMAGE_VERSION = 198   // a Vulkan lane holds its router rows and its indexer projection rows as halves beside the f32 (`router16blob`, `qsa16blob`), the form the prompt window's f16 GEMMs read
 
 //! The metal (blob-only) flavor's identity tag: q8 planes ride the 34B block_q8_0 blob and the
 //! kq scale planes their GPU forms — flavors are per-config and
@@ -2219,6 +2219,7 @@ def load_image(path : string; var t; tag : string = ""; quant : string = "q8") :
                     to_log(LOG_INFO, "dasLLAMA image: n-gram table read ahead, {long_length(t.ngram_tab) >> 20l} MB in {get_time_usec(ts_ng) / 1000} ms\n")
                 }
             }
+            touch_ngram_table(t.ngram_tab)
         }
         return true
     }

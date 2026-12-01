@@ -183,8 +183,8 @@ past the eighth; a
 tile's columns are summed exactly as the same columns of a narrower dispatch, so a row lands bit
 for bit whichever tile holds it. The per-row kernels (the norms, the rope and store, the attention,
 the top-k, the deltanet step, the classifier epilogue and pick) take a workgroup a row and need no
-tile. A routed model's rows stay bound by the slot planes (`RDEC_ROUTED_SLOTS`, 128 picks: the
-depth-8 verify's nine rows at eight picks a row).
+tile. A routed model's rows stay bound by the slot planes (`RDEC_ROUTED_SLOTS`, 160 picks: the
+command's sixteen rows at ten picks a row).
 
 ### The same-slab verify: one stream's rows in one region {#nrow-verify-command}
 

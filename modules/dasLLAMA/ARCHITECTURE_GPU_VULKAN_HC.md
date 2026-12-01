@@ -3,12 +3,15 @@
 Companion to `ARCHITECTURE_GPU_VULKAN.md`; a section is cited by its anchor. This document carries the
 whole-model driver's form for a hyper-connection model (qwen4exp, Qwen3.8-Flash-Next): the wide residual
 and its mixer seams on the device, the n-gram side input, the split token command whose routed
-experts run on the host, the streamed prompt window the host and the device meet in
-(`#hc-stream-window`), and the NextN head riding the chain with its verify's rows; the hot expert
+experts run on the host, and several streams' rows in one command; the hot expert
 pool beside the split command is `ARCHITECTURE_GPU_VULKAN_POOL.md#hc-hot-pool`. The heads the chain
 runs between its seams are
 `ARCHITECTURE_GPU_VULKAN_DECODE.md#hybrid-token-command`'s; the residency plan that admits the model is
 `ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#resident-plan`.
+
+- `ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md` - the prompt window's chain, and the streamed prompt window the host and the device meet in.
+- `ARCHITECTURE_GPU_VULKAN_HC_MTP.md` - the NextN head riding the chain, and its verify's rows.
+- `ARCHITECTURE_GPU_VULKAN_HC_QSA.md` - the QSA indexer on the chain.
 
 ### The hyper-connection chain and the split token command {#hc-token-command}
 
@@ -36,10 +39,17 @@ causal conv's silu plus the gated value in the streams (`PleConv`). The ring is 
 `pos % rows` off the row's `TokMeta`. The deltanet heads take the sigmoid out-gate through the step and
 scan kernels' `ZSIG` stamps (`dn_step_sig_cls`, `dn_scan_p3_sig_cls`), picked by `RdecDnGeom.zsig`.
 
-**The routed experts serve on the host, and the token command splits at every routed block.** The plan
-leaves a hyper-connection MoE's expert stacks out by construction, not by a fit decision:
-`resident_host_experts` is the model's shape alone (hyper-connections, routed experts, the hc chain
-installed), so the stacks sum on the host on any card, whatever room it has. The plain MoE's fit decision is the host-layer form below. The layers register with no expert planes (`RLayer.experts_host`) and the routed block on the device is the
+**The routed experts ride the device where the tier runs the chain whole and the card holds them; else they
+serve on the host, and the token command splits at every routed block.** The whole form is a tier's word and a fit
+decision (`resident_hc_whole_plan`): the installed tier says whether its chain selects and sums on the device
+(`install_rdec_hc_whole` - the Vulkan tier's yes; the CUDA home's no, its chain summing on the host), a layer's stacks
+must sit in formats the routed block reads (`resident_hc_whole_decline`), and the card must hold them beside the mirror -
+at a context cut down to the pool's floor where it was not asked whole. A host-layers ask keeps the host form
+(`set_gpu_host_layers`), and the load says which form it took and why (`resident_hc_form_say`). In the whole form the
+token command and the prompt window are one segment, a routed block the plain MoE's (router, select, the routed tiles),
+and a batched step's rows go through one command (`#hc-rows-each`).
+
+In the host form the plan leaves the expert stacks out. The plain MoE's fit decision is the host-layer form below. The layers register with no expert planes (`RLayer.experts_host`) and the routed block on the device is the
 router GEMV alone. The command is recorded once per region as `nseg` = routed layers + 1 segments
 (`RDec.cmd_seg`, `rd_record_segments`): a segment ends after a routed layer's router by landing the
 FFN-mixed row and the router logits in host memory (`hx_host`, `hlog_host`); the host selects the top-k
@@ -52,8 +62,8 @@ full queue wait, so the segments share no hazard tracker; inside a segment the s
 ride other roles' hazard bits (the wide residual x's, the normed streams the wo row's, the low-rank row
 the gate plane's, its quants the hidden's, the up projection the up plane's, the scatter logits the
 routing smalls'), which only adds barriers. The host's select reaches any expert count, so the
-256-expert reach of the device select kernels does not gate this form; one mirror region serves it, its
-N-row command is not written, and its NextN verify is the split command's rows form (`#hc-verify-rows`).
+256-expert reach of the device select kernels does not gate this form; its
+N-row command is not written, and its NextN verify is the split command's rows form (`ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-verify-rows`).
 
 **A plain MoE the card does not hold whole at a context asked whole takes the same split, layer by
 layer.** Where the plan puts some routed layers' experts on the host (`ResidentPlan.host_layers`: the first
@@ -70,8 +80,8 @@ the hot pool's split inside it), the segments' commands are built at the first t
 (`rd_host_segments_setup`). The split form of the attention is the one recorded (no unsplit or wide twin),
 the N-row command off the chain cuts the same way (`RDec.n_seg`: a row count's segments, the host summing every
 row between them, a pooled layer's picks through the rows' hit chain as the verify's), the speculative verify runs its
-rows through the split command's segments (`#hc-verify-rows`), and the
-prefill window cuts the same way (`#hc-window-chain`). Regions are per segment, so a server's streams each
+rows through the split command's segments (`ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-verify-rows`), and the
+prefill window cuts the same way (`ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#hc-window-chain`). Regions are per segment, so a server's streams each
 keep their mirror region through the split. The plain form takes a routed model that is not a
 hyper-connection model (that model's own chain serves it) - the gemma-4 block among them, with its combine over the host's
 sum (`ARCHITECTURE_GPU_VULKAN_MOE.md#vk-gemma4-moe-block`) - on a tier with the split seats installed and at most
@@ -85,162 +95,14 @@ the routed sum (`moe_trace_row`) - from the split command's host segment (`moe_r
 CPU forward (`moe_experts_apply`) alike. Over a forced feed, a split-command feed row whose L1 holds
 constant across fed tokens while the CPU chain's moves says the device fed every step the same row.
 
-### The hyper-connection window chain {#hc-window-chain}
+### Several streams' rows in one command {#hc-rows-each}
 
-**A prompt runs through the window chain in the same seams, over the window's rows at once, with the
-host's routed sums between the segments.** The mixer kernels take a `rows` count (the decode form is
-rows 1), so one kernel serves both chains: `HcInit` opens the wide rows (`pf_hcres`, [np x hc x dim])
-from the embedded rows; a site's mixer (`pf_hc_mix`) norms every stream row (`HcNorm`, `row0` picks the
-window's last row alone for the head mixer), runs the inject logits as the router GEMM (`RouterGemm`, the
-router GEMV's column reach is eight) into `pf_hcinj` [np x hc], requantizes the normed panel into its own
-Q8_0 image (`pf_hcxq`, wider than the shared xq plane), runs the down and up q8 GEMMs through
-`pf_gemm_enc` under the site's own meta slots (`pf_hc_meta0`, two a site, then the head's, then the side
-input's key and value) and lands the block rows in `pf_xb`; the attention block (`pf_attn_block`) and the
-deltanet block (`rd_pf_recurrent`, the `dn_scan_p3_sig_cls` stamp under `dn_zsig`) read them from there
-as the plain chain does and land in `pf_xb2`; `HcCombine` over the rows scatters them, each row under its
-own inject logits (`lstride`, `row0`: the last layer's slice scatters the rows the classifier reads). The
-FFN site's mixer feeds the shared expert (`pf_ffn_block`) and the router (`RouterGemm` into `pf_mlog`);
-the segment then ends by landing the FFN-mixed rows and the logits (`pf_hx_host`, `pf_hlog_host`), the
-host runs `moe_routed_sum_rows` over every row (the grouped CPU expert chain, the same row set on both
-arms of a parity tape - the last layer's slice too), and the next segment (`pf_seg`, routed layers plus
-one a window) copies the sums into `pf_hacc_dev` and scatters them with the shared rows at their gates.
-The head mixer's single row feeds the classifier through row 0 of `pf_xb`.
-
-**A plain MoE with host layers cuts its window the same way, inside `pf_run`.** At a host layer the window
-runs the router alone (`pf_moe_router`), lands the window's FFN-normed rows and logits (`pf_hx_host`,
-`pf_hlog_host`), ends and waits the command, asks the host's rows through the `experts` callback the prefill seat
-takes per call (`rdec_prefill` / `rdec_prefill_ids`, the resident override passing `rdec_host_experts_rows` - the
-hyper-connection window chain takes its host callback the same way), then re-opens
-the same command on a copy of the sums into `pf_hacc_dev` and the plain combine over them (one slot a row
-at the identity map, `pf_ident_dev` / `pf_ones_dev`). The overlap ring is off for such a model - a cut is
-a fence mid-window - and the device layers keep the MoE block.
-
-**The n-gram side input takes the panel form.** The window's side rows (`pf_hcemb`, [np x ind], the
-host's `ngram_gather` per position) requantize once, the key and value GEMMs run over the rows, `PleGate`
-(a workgroup a stream row, `rows > 0`) gates every row and writes its normed gated row into the panel
-(`pf_hpanel`) instead of the ring, `PleConv` reads a tap inside the window off the panel and a tap before
-it off the ring (`pos0` names the window's first position), and the window's last `min(rows, nrows)` panel
-rows copy into the ring's slots (`pos % nrows`, the region the tok meta's `dnslot` names) for the rows after
-the window - the decode steps then advance the ring on the device (`Session.ple_ring_device`). A prompt
-served this way passes nothing to the CPU (the served-prefill counter `gpu_resident_prefills_` rises by one), and
-the deltanet state and the ring stay on the device as any other hybrid's do.
-
-### The window's experts streamed a layer at a time {#hc-stream-window}
-
-**Under `DASLLAMA_GPU_PF_STREAM` a routed layer's host step runs the window's picks on the device over
-the layer's whole expert stack, streamed into a device slot, and the host sums nothing.** The host's
-sum reads every expert of every layer once per window, so its cost is the window's rows times the
-stacks' bytes and a prompt's rate stays flat in its length; the stream carries each layer's stack over
-the link once per window instead, so a wider window (`DASLLAMA_GPU_PF_ROWS`) amortizes the same bytes
-over more rows: the sweep count is the prompt's rate (Qwen3.8-Flash-Next on the reference card, every
-expert resident: pp3000 368 at a 2048 window against 793 at 4096, one sweep instead of two; pp9000 663
-against 753, three sweeps instead of five), and the knob unset the driver takes the wide window where
-the plan fits with it and the narrow one otherwise (`resident_window_pick`, `PF_ROWS_WIDE` / `PF_ROWS_DEFAULT`),
-since the scratch the window sizes is the plan's third term. At load (`resident_stream_arm`) every routed layer's gate, up and down planes gather
-into pinned mirrors in device layout - the stream stacks of the expert cache both discrete homes keep
-(`gather_upload_group` with `stream` on, `vk_moe_stream_stack` / `cud_moe_upload_stack`), registered from the last routed layer down so the tier's prefetch
-of the group below a bound one is the next layer's copy; a mirror the pinned budget refuses stops the
-walk, and that layer and the ones below keep the host's sums. At the cut (`rdec_stream_rows`) the rows'
-picks bucket by expert as the pool's do, every touched expert is a region at the model's own plane
-offset in LPT order, and the tier's combined chain (`matmul_moe_gpu_ffn_combined_xf`) resolves the
-stream group from the offsets, binds a slot - the previous layer's prefetch filled it on the transfer
-queue, else the copy runs now - runs the gather, gate, up, act, down and combine in chunks of the
-chain's bucket-row cap, lands the combined rows, and prefetches the next layer's stack into the other
-slot; the rows copy into the host's routed sum whole. A window under the pool's row floor, or a format
-the chain's f16 feed does not admit, falls back to the host's sums with a line said once. The pool's
-decode arm is untouched; the two slots take the room a pool would (`DASLLAMA_GPU_HEAT=0` frees it on a
-card that holds no more).
-
-### The NextN head on the chain {#hc-draft-head}
-
-**The draft head rides the chain as one more routed layer: its block's two mixer seams sit past the
-trunk's in the site list, its routed experts sum on the host like the trunk's, and it owns a slot set of
-the hot expert pool.** The loader lays the head's seams at sites `2 x n_layers` and `2 x n_layers + 1`;
-the trunk's head mixer follows them (`RDec.hc_final_site`), then the head's own head mixer
-(`mtp_hc_head_*`, `hc_mtp_site`) and the carry's per-stream norm gammas (`mtp_hnorm`, `hc_hnorm_row`).
-The resident side admits a routed head on either chain (`resident_head_routed`; on the plain chain its experts ride the device,
-`ARCHITECTURE_GPU_VULKAN_MTP.md#resident-draft-head`), here with its experts on the host, counts
-it in every routed walk (`resident_routed_layers`: the plan, the router plane's last slot, the biases, the
-pool's `HotLayer`s), and reads its dense triple off the shared expert's planes (`resident_head_fmts`,
-`resident_head_ffn_plane`). The carry is the trunk's WIDE residual before the head mixer (`hc x dim`
-floats a row, `Session.mtp_h` at `mtp_h_dim`): every hc command copies it aside (`hccarry_out_dev`)
-before the head mixer runs, and the landing reads that plane (`rd_carry_src`, `rd_carry_width`) as the
-plain driver reads the post-norm row. The draft (`rd_record_hc_draft`) is two segments: the first opens on
-the embed row and the wide carry (`head_cat_host`), norms the embed row under `mtp_enorm`, grouped-norms
-the carry's streams under the hnorm gammas (`s_hc_norm_carry`), lays the pairs `[enorm ; hnorm_c]` out as
-hc cat rows, runs eh_proj with the rows as columns into the head's own wide residual (`head_s_eh_hc`; the
-N-column leaf ensured for hc columns), then the head's block as a trunk layer's - mixer, attention, scatter,
-mixer, the shared expert, the router - and lands the FFN-mixed row and the router logits; the host sums
-the head's picks (`rdec_host_experts_step` at layer `n_layers`, the pool's slots where they hit); the
-second segment takes the sum, scatters it, copies the head's wide residual aside as the carry, runs the
-head's head mixer, the classifier, its epilogue and the pick (the plain draft's tail,
-`ARCHITECTURE_GPU_VULKAN_MTP.md#resident-draft-head`). The seat passes the host step as `RdecDraftFn`'s
-`experts`. The window chain warms the head's slab over the prompt in the hc form (`pf_hc_head_warm`
-after the window's head mixer and tail): head row j pairs the window's embed row j + 1 - carry with the
-trunk's wide residual at the row before it (the previous window's last row for row 0, kept in
-`head_pf_hsrc_w`), norms the pair per stream, lays the hc pairs out stream-major as cat rows, runs eh_proj
-with the rows as columns (`head_pf_wsm`), lays the head's wide rows row-major over the window's wide panel
-(dead past the head mixer), runs the head's attention mixer over the head rows and its k and v projections,
-q/k norm and rope store (`pf_head_kv_store`, the store the plain warm shares). The parity cell is
-`tests/test_gpu_resident_hc.das`'s draft cell: the device draft against the CPU `forward_mtp` on the
-same token, wide carry and row, the head's select pinned by the pick tape.
-
-### The verify's rows on the chain {#hc-verify-rows}
-
-**The speculative verify is the split command over `n` rows: the seams' rows forms, every row's routed
-sum on the host between the segments, the deltanet steps a row at a time with the roll copies between,
-the n-gram side input in its panel form committed to the ring after the rows, and the head warmed over the
-rows in the last segment.** `rd_record_hc_segments_n` records the segments at the driver's verify row
-count (`RDec.hc_v_seg`, a region's `nseg` command buffers): the wide rows open as hc copies of every
-embedded row, the mixers take `nrows` (`HcNorm` over `hc x nrows` workgroups, the inject `RouterGemv` and
-the q8 down and up GEMVs with the rows as columns, `HcMix` and `HcCombine` over the rows), the attention
-and deltanet blocks take the N-row command's rows forms (`seq`: the fused step a row with
-`rd_encode_roll_copy` between, so a reject rolls back on the device as the plain hybrid's does), the
-router lands every row's logits, and the host's rows step (`rdec_host_experts_rows`) selects and sums
-each row. The pool serves the rows through the decode form's hit chain (`rdec_hot_rows_step`,
-`vk_rdec_hot_submit_rows`): one chain over `nrows x k` regions, each row's hits first and its misses
-padded with slot 0 at weight 0 (the combine skips a zero weight), each region reading its row's
-quantized feed (`RdHotLayer.xnb1`), and the next segment's combine runs a row a workgroup over row r's
-window of k slot rows (`r0 = 1`, `r1 = nrows x k + 1`) onto its accumulator row; `s.moe_exp_gpu` marks the
-pooled experts and `s.moe_w_cpu` zeroes their weights, so `moe_routed_rows_sum` sums the misses alone.
-The side input's rows form takes the panel (`PleGate` and `PleConv` at `rows > 0` with `pos0 =
-PLE_POS_TOK`, the window's first position read off the token record so the recorded command serves every
-position) and `PleCommit` lands the rows' normed gated rows in the ring's slots after the conv read them,
-the ring copied whole into `RDec.ring_roll_dev` just before, so a reject can put it back
-(`ARCHITECTURE_GPU_VULKAN_MTP.md#resident-verify-rollback`). After the rows'
-classifier the head warms over them (`rd_encode_hc_verify_warm`): row i pairs its embed row (`hemb_dev`)
-with the carry of the row before it - the parked carry for row 0, the rows' wide residual for the rest
-(`hcsrc_dev`) - normed per stream, the pairs as hc cat rows a head row, eh_proj with `hc x nrows` columns
-into the head's wide residual over the rows' wide panel (`hcres_dev`, dead past the head mixer once the
-rows' carry is copied aside), the head's attention mixer and its attention at the head's slot storing the
-rows' K/V. The seat (`vulkan_resident_verify_go`)
-widens its rows to the carry's width, gathers the rows' side rows through the arch's pre-step (which
-advances the n-gram window; `mtp_ple_window_snapshot` - the CPU round's own - and the rollback's re-advance
-over the accepted rows put it back on a reject) and hands the rows step as `RdecVerifyFn`'s `experts`. The
-rail (`rd_ensure_hc_v_rail`) serves every row count from two up to the rows the driver was prepared for -
-each count recorded once per region on its first use, as the plain chain's - declines where the model has
-an n-gram ring and no rollback copy of it, and builds the N-row command's stamps first (its GEMV leaves, the
-rows requant, the per-row top-k) and the hc leaves past them.
-
-**The plain chain's verify takes the same segments.** A plain MoE with host layers records its verify as the
-one-row recorder's rows form over the segments (`rd_record_verify` from a segment base: `rd_encode_token` under the verify
-flag with the segment base, the host cut at the rows' count, the resumed segment's combine over the host's rows
-at one slot a row under the identity map, the deltanet steps a row at a time with the roll copies between),
-once per (region, row count) in the verify segments both chains share (`RDec.v_seg`, `rd_v_seg_first`), so a
-round of any depth the driver prepared for records its own; its rail (`rd_ensure_v_rail`) builds the N-row
-rail's leaves alone and never asks the N-row command. The verify entry runs the
-segments with the host rows step between them and lands the last as the N-row verify does
-(`vk_rdec_verify`). The parity cell is `tests/test_gpu_resident_format_census.das`'s verify-rows cell on the
-35B: one round's two rows and carry rows against the split command's one-row steps, and four rounds'
-committed stream against the same tokens stepped, within the routed bar - and that cell compares two
-sessions' rounds only while their drafts agree, since a routed near-tie flips on the device's bucket order
-and the host sums' rounding run to run. On a box that holds one arm at a time the token step's parity runs
-through files (`harness/parity_dump.das`: the device arm's rows and routing tape dumped, the CPU arm run on
-them in its own process, the two files compared; `PERF_LEDGER.md`, the 2026-10-19 record).
-The parity cell is `tests/test_gpu_resident_hc.das`'s verify
-cell: one round on the device against the split command's own one-row steps on the same picks
-(`moe_pick_tape_lane`, a lane replay of a rows-form tape) at the split bar, and against the CPU's one-row
-steps at the wide bar - the CPU compare is the parity evidence, the device-vs-device compare a rounding
-control. Measured on the zen2 (`debug-jit`, the Flash-Next round entries in `PERF_LEDGER.md`), the round pays at depth 1 alone on this form - 1.07-1.11x
-(21.6 off to 22.0-24.0 on, tok/s) with the Q8_0 head under the expert cache, every deeper row's host sums costing more than its acceptance
-returns - so a server slot arms it at the NextN depth, 1, like any other whole-model slot (`mtp_auto_arms`).
+Where no layer's experts are the host's, a batched step of several streams is one N-row command
+(`vk_rdec_token_n` on the chain): the chain's one segment recorded with its rows as tokens of their
+own regions (`rd_record_hc_segments_n` under `each`), every row's region off its token block. The
+n-gram side input runs its panel form with a row a token: a row's taps read its own region's ring
+but the tap at its own position, which the panel holds, and the commit lands each row in its
+region's ring at its own position. The indexer's key rows are each row's region's (`GkQsaArgs.treg`).
+The driver runs each session's pre-step for its side row and stages the rows' side rows together
+(`rdec_batch_group`). A chain with host experts steps its rows one at a time through the split
+command.

@@ -6140,25 +6140,12 @@ class CuPleCommit : PleCommitT {
     }
 }
 
-struct HcLoF16Args {
-    nelem : uint
-    inv_hc : float
-}
-
-//! the window mixer's low-rank rows activated as the up GEMM's f16 feed, CUDA-only (the Vulkan window feeds its q8 GEMM): silu(lo / hc),
-//! an element an invocation
-[cuda_dispatch(name = "hc_lo_f16_cls", grid = "wgs", params = "wgs : int64")]
-class CuHcLoF16 {
-    @ssbo @binding = 0 @readonly src : array<float>
-    @ssbo @binding = 1 outh : array<float16>
-    @kargs pa : HcLoF16Args
-
+//! the window mixer's low-rank rows as the up GEMM's f16 feed (`HcLoF16T`, the template both discrete homes stamp)
+[cuda_dispatch(name = "hc_lo_f16_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class CuHcLoF16 : HcLoF16T {
     [cuda_kernel(local_size_x = 256, name = "hc_lo_f16_cls_cuda")]
     def run {
-        let e = gl_GlobalInvocationID.x
-        if (e < pa.nelem) {
-            outh[e] = half_sat(silu_f32(src[e] * pa.inv_hc))
-        }
+        hc_lo_f16_body()
     }
 }
 

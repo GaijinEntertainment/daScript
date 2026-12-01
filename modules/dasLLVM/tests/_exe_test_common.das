@@ -62,6 +62,19 @@ def scale_loop_of(t : T?; out : string; name : string) : tuple<ir : string; body
     return (ir = ir, body = body)
 }
 
+//! the output of `root` run under -jit, checked to exit non-zero:
+//! a fixture the JIT must refuse to compile
+def jit_compile_fails(t : T?; root : string) : string {
+    var out = ""
+    var rc = 0
+    with_child_log_info() {
+        rc = run_and_capture([das_exe(), "-no-module-cache", "-jit", "-jit-no-cache", root],
+            out, 300.0)
+    }
+    t |> success(rc != 0, "the compile fails: {tail(out)}")
+    return out
+}
+
 //! the output of `root` run under -jit with --jit-dump and `extra`
 //! after the separator, checked to exit 0; -jit-no-cache, since a
 //! cache hit runs no codegen and prints no dump

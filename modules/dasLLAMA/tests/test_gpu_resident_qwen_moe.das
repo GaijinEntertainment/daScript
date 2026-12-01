@@ -1278,6 +1278,7 @@ def private nextn_cell(t : T?; tr : Model; var r : MtpDraftRows) {
             let drafts0 = moe_gpu_resident_drafts()
             delete r.gpu
             r.gpu <- draft_from(tr, s, toks[0], row, h0)
+            r.scored = home_draft_rows(long_length(r.gpu.logits))
             t |> equal(moe_gpu_resident_drafts(), drafts0 + 1l, "the routed head drafted on the device")
             r.pick = argmax_of(r.gpu.logits)
             r.dev_h0 := h0

@@ -493,8 +493,9 @@ def private cud_drop_forget {
     g_cud_attached = false
 }
 
-[unused_argument(t), hot_path]   //! one drafter a process: the attach checked it against its target
-def private cud_attached_to(t : Model) : bool => g_cud_attached
+[hot_path]   //! one drafter a process: the attach checked it against its target
+//! the drafter attached serves `t`: one drafter a process, and a trunk of its target's geometry is its target
+def private cud_attached_to(t : Model) : bool => g_cud_attached && gemma_drafter_targets(t, g_cud_dr)
 
 //! The gemma speculative ROUNDS of a tick's streams at depth `k_req` on the CUDA resident driver (`discrete_gemma_rounds` over
 //! this home's draft graphs). Returns the warm streams the verify carried

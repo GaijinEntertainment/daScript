@@ -16,6 +16,20 @@ require dasllama/dasllama_tts   // tts_pack_names: the engine's answer for the /
 require serving_knobs   // tts_missing_file: the boot's speech file check
 require _server_rig   // models_dir / model_missing: the server suites' model roots and gate
 
+[test(description = "a catalog row's served companion resolves under the models root for a model path with forward slashes, with backslashes, and with a backslash before the file alone; a file of no row resolves to none")]
+def test_catalog_head_path(t : T?) {
+    t |> run("the Flash-Next coder's split head resolves whatever separators the model path carries") @(t : T?) {
+        let folder = "Qwen3.8-Flash-Next-GSQ-RCO-Coder-Uncen-IQ1_M-GGUF"
+        let file = "Qwen3.8-Flash-Next-GSQ-RCO-Coder-Uncen-IQ1_M-00001-of-00002.gguf"
+        let want = "D:/models/Qwen3.8-Flash-Next-GGUF/MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf"
+        t |> equal(to_generic_path(catalog_head_path("D:/models/{folder}/{file}")), want, "forward slashes")
+        t |> equal(to_generic_path(catalog_head_path("D:\\models\\{folder}\\{file}")), want, "backslashes")
+        t |> equal(to_generic_path(catalog_head_path("D:/models/{folder}\\{file}")), want, "a backslash before the file alone: the path a Windows join makes")
+        t |> equal(catalog_head_path("D:/models/no-such-model.gguf"), "", "a file of no row")
+        t |> equal(catalog_head_path("D:/models/elsewhere/{file}"), "", "the row's file outside the row's folder")
+    }
+}
+
 [test(description = "every assistant drafter resolves pinned and the gemma-4 26B card carries the upstream head")]
 def test_catalog_drafters(t : T?) {
     t |> run("every assistant drafter resolves pinned, and the gemma-4 26B card carries the upstream head") @(t : T?) {

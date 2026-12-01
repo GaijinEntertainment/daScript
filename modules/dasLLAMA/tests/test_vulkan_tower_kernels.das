@@ -1320,7 +1320,7 @@ def test_vkt_dflash_walk_refusals(t0 : T?) {
     }
 }
 
-[test(description = "The block drafter's selector walk on the Vulkan home picks the oracle's and the host walk's ids over Q8_0, Q4_K, Q5_K, Q6_K and NVFP4 codebooks, the last-best rule and the logit-alone walk the controls (the CUDA and Metal cells' legs).")]
+[test(description = "The block drafter's selector walk on the Vulkan home picks the oracle's and the host walk's ids over Q8_0, Q4_K, Q5_K, Q6_K and NVFP4 codebooks, lands each pick's confidence past the picks within 1e-4 relative of the host walk's (dflash_walk_conf), the confidence cut over them keeping the host's count at cuts between the host's running products, the last-best rule and the logit-alone walk the controls (the CUDA and Metal cells' legs).")]
 def test_vkt_dflash_walk(t0 : T?) {
     t0 |> run("the block drafter's selector walk on the Vulkan home == the oracle's and the host's walk") <| @(t : T?) {
         static_if (typeinfo builtin_module_exists(vulkan)) {
@@ -1332,7 +1332,7 @@ def test_vkt_dflash_walk(t0 : T?) {
             t |> success(built, "the block drafter's walk stamp build on a device with Vulkan")
             return if (!built)
             with_cell_planes() $(var cp : CellPlanes) {
-                df_walk_case(t, cp)
+                df_walk_case(t, cp, true)
             }
         } else {
             t |> skip("dasVulkan not present")

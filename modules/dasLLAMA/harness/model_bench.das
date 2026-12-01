@@ -128,6 +128,10 @@ struct BenchArgs {
     @clarg_name = "label"
     row_label : string
 
+    @clarg_name = "run-id"
+    @clarg_doc = "The id every prompt of the run opens on (default: a fresh one a run, so no cache holds a prompt). A run under an id sent before sends the same prompts again: two builds read on one reply"
+    run_id : string
+
     @clarg_short = "?"
     @clarg_name = "show-help"
     @clarg_doc = "Show this help and exit"
@@ -1097,7 +1101,7 @@ def run_bench(args : BenchArgs; var res : RunOut) : int {
         return 1
     }
     let row_label = !empty(args.row_label) ? args.row_label : (!empty(args.entry) ? args.entry : args.url)
-    let run = "{ref_time_ticks()}"
+    let run = empty(args.run_id) ? "{ref_time_ticks()}" : args.run_id
     let short = bench_turn(args.url, args.model_id, prompt_of(base, "{run}-calibration-short", 0), 8, FIRST_TIMEOUT_S)
     let probe = bench_turn(args.url, args.model_id, prompt_of(base, "{run}-calibration", CALIBRATION_CHARS), 8, FIRST_TIMEOUT_S)
     if (short.prompt_tokens <= 0l || probe.prompt_tokens <= short.prompt_tokens || probe.ttft_us <= 0l) {
@@ -1163,6 +1167,11 @@ def main : int {
     if (args.help || empty(args.url)) {
         print_help(get_command_info(type<BenchArgs>), "model_bench")
         return args.help ? 0 : 1
+    }
+    let stray = unclaimed_flag_refusal(get_user_args(), get_command_info(type<BenchArgs>), "`model_bench --help`")
+    if (!empty(stray)) {   // a mistyped flag would time another configuration under the asked one's name
+        print("error: {stray}\n")
+        return 1
     }
     var res : RunOut
     let rc = run_bench(args, res)

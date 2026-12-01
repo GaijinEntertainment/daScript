@@ -1627,8 +1627,32 @@ def gguf_transcode_bf16(m : GGUFMeta; srcbytes : array<uint8> | #; name : string
     }
 }
 
-//! tensor `name` ([rows x n], any type `gguf_read_tensor_f32` decodes) as f16 halves, saturated at the half range, read a row band
-//! at a time so no f32 copy of the whole tensor is held
+//! the first `rows` rows of tensor `name` (rows of `n`, any type `gguf_read_tensor_f32` decodes) as f16 halves into `dst` from
+//! element `at`, saturated at the half range, read a row band at a time so no f32 copy of the whole tensor is held; a tensor
+//! short of the rows panics by name
+[mint_only(description = "this converts the first rows of a tensor of any decodable type into f16 halves")]
+def gguf_read_tensor_f16_rows_into(m : GGUFMeta; srcbytes : array<uint8> | #; name : string; rows, n : int64; var dst : array<uint16>; at : int64) {
+    let ti = gguf_find_tensor(m, name)
+    let have = ti < 0 ? -1l : m.tensors[ti].n_elem
+    if (have < rows * n) {
+        panic("gguf: tensor '{name}' holds {have} elements (-1: absent), short of [{rows} x {n}] - its f16 rows cannot be read")
+    }
+    let band = clamp((1l << 20l) / max(n, 1l), 1l, max(rows, 1l))
+    var scratch : array<float>
+    scratch |> reserve_resize(band * n)
+    var r0 = 0l
+    while (r0 < rows) {
+        let nr = min(band, rows - r0)
+        gguf_read_tensor_f32(m, srcbytes, name, scratch, 0l, nr * n, r0 * n)
+        unsafe {
+            cvt_f32_to_f16_sat(addr(dst[at + r0 * n]), addr<float const?>(scratch[0]), nr * n)
+        }
+        r0 += nr
+    }
+    delete scratch
+}
+
+//! tensor `name` ([rows x n] exactly) as f16 halves (`gguf_read_tensor_f16_rows_into`)
 [mint_only(description = "this converts a tensor of any decodable type into f16 halves")]
 def gguf_read_tensor_f16_rows(m : GGUFMeta; srcbytes : array<uint8> | #; name : string; rows, n : int64) : array<uint16> {
     let ti = gguf_find_tensor(m, name)
@@ -1638,19 +1662,7 @@ def gguf_read_tensor_f16_rows(m : GGUFMeta; srcbytes : array<uint8> | #; name : 
     }
     var out : array<uint16>
     out |> reserve_resize(rows * n)
-    let band = clamp((1l << 20l) / max(n, 1l), 1l, max(rows, 1l))
-    var scratch : array<float>
-    scratch |> reserve_resize(band * n)
-    var r0 = 0l
-    while (r0 < rows) {
-        let nr = min(band, rows - r0)
-        gguf_read_tensor_f32(m, srcbytes, name, scratch, 0l, nr * n, r0 * n)
-        unsafe {
-            cvt_f32_to_f16_sat(addr(out[r0 * n]), addr<float const?>(scratch[0]), nr * n)
-        }
-        r0 += nr
-    }
-    delete scratch
+    gguf_read_tensor_f16_rows_into(m, srcbytes, name, rows, n, out, 0l)
     return <- out
 }
 

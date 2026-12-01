@@ -718,10 +718,14 @@ struct private ContextHeader {
     vocab : int64
     layers : int64
     mark : int64   //! the recording model's weights, hashed (`context_model_mark`); 0 where the caller named none
+    keyed : int64  //! 1 where the pages' indexer plane holds the sessions' own raw indexer keys; 0 with no such plane, or one a keyless writer wrote
 }
 
+//! the header's word for `pool`'s indexer plane
+def private context_keyed(pool : KVPool) : int64 => pool.qsa_plane && !pool.qsa_keyless ? 1l : 0l
+
 def private context_header_words(h : ContextHeader) : array<int64>
-    => <- [CONTEXT_FILE_MAGIC, CONTEXT_FILE_VERSION, h.tokens, h.nblobs, h.kdt, h.vdt, h.conv, h.state, h.ple_hist, h.checkpoints, h.ring_floor, h.vocab, h.layers, h.mark, 0l, 0l]
+    => <- [CONTEXT_FILE_MAGIC, CONTEXT_FILE_VERSION, h.tokens, h.nblobs, h.kdt, h.vdt, h.conv, h.state, h.ple_hist, h.checkpoints, h.ring_floor, h.vocab, h.layers, h.mark, h.keyed, 0l]
 
 //! a mark of `model`'s weights: its final norm's weights hashed (FNV-1a over their bits), never 0 - two models of one
 //! geometry carry two marks, so a context file restores only into the model that recorded it
@@ -747,6 +751,9 @@ def private context_header_why(c : Config; pool : KVPool; h : ContextHeader; row
         if (row_bytes[2l * b] != pool.krow_bytes[b] || row_bytes[2l * b + 1l] != pool.vrow_bytes[b]) {
             return "the file's K/V rows of plane {b} are {row_bytes[2l * b]} and {row_bytes[2l * b + 1l]} bytes, this model's {pool.krow_bytes[b]} and {pool.vrow_bytes[b]}"
         }
+    }
+    if (h.keyed == 0l && context_keyed(pool) != 0l) {
+        return "the file's pages hold no indexer keys of their own (a home with no indexer recorded it), and this server's sessions pick their attention's keys off them"
     }
     let state = long_length(s.dn_state)
     let conv = long_length(s.dn_conv_state)
@@ -829,7 +836,7 @@ def prefix_file_save_(c : Config; var cache : PrefixCache; var pool : KVPool; va
         out.why = "the cache holds no context that opens with the slot's {length(tokens)} tokens"
     } else {
         var h = ContextHeader(tokens = n, nblobs = pool.nblobs, kdt = int64(pool.kdt), vdt = int64(pool.vdt), ring_floor = s.kv_ring_floor,
-            vocab = c.vocab_size, layers = c.n_layers, mark = mark)
+            vocab = c.vocab_size, layers = c.n_layers, mark = mark, keyed = context_keyed(pool))
         if (recurrent) {
             let first & = unsafe(cache.states[picks[0]])
             h.conv = long_length(first.snap.conv)
@@ -896,7 +903,7 @@ def prefix_file_restore_(c : Config; var cache : PrefixCache; var pool : KVPool;
             return
         }
         let h = ContextHeader(tokens = w[2], nblobs = w[3], kdt = w[4], vdt = w[5], conv = w[6], state = w[7], ple_hist = w[8], checkpoints = w[9],
-            ring_floor = w[10], vocab = w[11], layers = w[12], mark = w[13])
+            ring_floor = w[10], vocab = w[11], layers = w[12], mark = w[13], keyed = w[14])
         if (h.nblobs != pool.nblobs) {
             out.why = "the file holds {h.nblobs} K/V planes, this model {pool.nblobs}"
             return

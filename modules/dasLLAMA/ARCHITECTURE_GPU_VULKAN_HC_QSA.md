@@ -1,0 +1,81 @@
+# dasLLAMA Architecture - the QSA indexer on the hyper-connection chain
+
+Companion to `ARCHITECTURE_GPU_VULKAN_HC.md`; a section is cited by its anchor. This document carries the
+QSA indexer an indexer layer of the chain runs: its planes, the token command's dispatches and its
+attention over a row's pick list, and the prompt window's keys, scores, picks, and its gather and masked
+attention on the KHR and cm2 tiles.
+
+### The QSA indexer on the chain {#hc-qsa}
+
+An indexer layer (`RLayer.qsa_slot`, the trunk attention layers of a model whose indexer the driver
+handed over through `RdecSetQsaFn`; `ARCHITECTURE_ENGINE.md#qsa` states the indexer itself) keeps
+two planes a region: the raw indexer key of every position and the pooled key of every block, a
+slot a layer, both half floats. The projection rows of every slot (the key's, then the query
+heads') are the lane's minted halves (`Model.qsa16blob`), one plane the token's projection kernel and the window's f16
+tile both read; the gains and the rope's per-pair frequencies are f32 planes uploaded at the arm.
+`vk_rdec_set_qsa` runs before the layers' sets are made, since an indexer layer's attention set
+binds the pick list plane.
+
+Between a layer's K/V store and its attention the token command runs seven dispatches over its rows
+(`rd_encode_qsa`): the projections off the block input (`qsa_proj_cls`), the raw keys into the
+region's rows at the rows' positions (`qsa_store_cls`), the block a row's position completes
+pooled (`qsa_pool_cls`, a no-op on the other rows), the query heads normed and rotated in place
+(`qsa_query_cls`), a score for every block a row sees (`qsa_score_cls`), the picks as a bit a
+block (`qsa_select_cls`: the bar is the kept count's largest score, found a bit at a time over the
+scores' words, the ties at the bar taken in block order), and each row's picks as a list (`qsa_list_tok_cls`: the entry
+count, the kept blocks in ascending order, then the block the row has not finished; `qsa_lw` words a row). The rows' positions come off the token
+block, so one recorded command serves every position. A row that sees no more blocks than the
+indexer keeps gets every seen block's bit, so the same command serves the dense rows.
+
+**Where the f16 GEMM serves on the KHR arm the scores are a cooperative-matrix tile's** (`qsa_tile`: a head
+size a multiple of 16, a plane capacity a multiple of 64). The queries land as half floats
+(`qsa_query_f16_cls`) and `qsa_score_khr_cls` multiplies 64 rows' query heads by 64 blocks' pooled keys a
+workgroup, its lanes rectifying and summing the heads' products. One session's rows in order share their
+tiles - the last row sees the most blocks; rows of their own regions (a batched step's) take a tile row
+each. A token, a verify row and a batched step's row score the same way, so a round's picks are the plain
+walk's. The tile loads whole 16-row and 16-block fragments, so its planes carry slack: the half-float query plane 16
+rows past the step's, the pooled-key plane `QSA_POOL_SLACK` rows past the last region's last slot - a fragment over a
+slot's last blocks reads into the next slot's rows, and a block a row does not see scores under every seen one.
+
+The attention is the decode row form's f16 stamp over the row's pick list (`da_attn_f16_qsa_cls`,
+its set the f16 stamp's and the list plane): the row walks its listed cells - the cells of the blocks
+its picks keep, then the cells of the block it has not finished up to its own position (`cell_key`) -
+where another stamp walks every cell, so a row's attention costs its picks, whatever the context
+holds. The
+indexer's planes share one hazard bit, `VHZ_QSA`, the deltanet smalls' - an attention layer
+touches none of those.
+
+**A session's raw indexer keys ride its K/V rows' moves** (`rdec_qsa_rows_move`, called wherever `rdec_cache_rows` moves
+rows; the seat's `RdecQsaRowsFn`, `vk_rdec_qsa_rows`). A region's planes hold the keys of whichever session last wrote a
+position, so a session that brings its rows up from the host - a region taken back, a pooled prefix imported - brings its
+raw keys too, a copy a slot through the pool's staging, and the driver then pools the blocks those rows complete with the
+token command's own pool kernel (`rd_qsa_pool_rows`): the pooled keys are the ones the session's own steps wrote, and
+only the raw keys are ever stored off the card. Down, the raw keys land in a flat session's own rows, which pools them
+on the host, or in a paged host's plane of its pool. A session that would take rows up with no indexer rows of its own
+is refused by name before a row moves (`rdec_qsa_up_check`): a flat session whose own rows end short of the position, or
+pages a writer that keeps no indexer keys wrote into (`KVPool.qsa_keyless` - a home with no indexer planes, a seat that
+moved none), a word a context file records and a restore reads.
+
+A prompt window writes its rows' keys the same way before the layer's attention (`pf_qsa_keys`:
+the projections, the store and the pool, the rows' positions off the push). A window that holds a
+row past the dense rows then runs the queries over its rows and the scores and picks a chunk of
+rows at a time - the scores of every row at once do not fit a plane - into a mask a row (the scores on the KHR tile where it serves, `pf_qsa_tile`; the selection in its
+register form over a plane of `QSA_SEL_REG_CAP` blocks, `qsa_select_reg_cls`), and its
+attention is the gated KHR flash tile's masked stamp (`fa_khr_h256_g_qsa_cls`, f32 and f16 out):
+the mask joins the causal test, and a step whose every key is dropped adds nothing. The cm2
+tile masks by index alone, so its masked stamp (`fa_cm2_h256_g_qsa_cls`) takes the picks as a
+bias plane added to the scores (`qsa_bias_cls`: 0, or a drop under every score), a chunk of whole
+query tiles at a time as window segments (`pf_qsa_cm2_attn`), its running max seeded above the
+drop so a dropped key weighs exactly 0. A device whose window has neither stamp attends dense
+past the dense rows and says so once (`pf_qsa_picked`). The seat serves a 128-wide key over an f16 mirror and declines another key width or mirror at the arm by
+name (`vk_rdec_set_qsa`); an indexer layer's query group is over two heads, which the layer's set asserts.
+
+**Where a block is four cells a KHR window gathers.** The masks become a pick list a row (`qsa_list_cls`,
+`pf_qsa_lw` words), and a layer with no sliding window and no ring attends through the gather tile
+(`fa_gather_h256_g_cls`, f32 and f16 out, the body `FaGatherT`): a workgroup a (row, K/V head), its
+tile's rows the K/V head's query heads - they share the row's picks - and its keys the cells of the row's
+listed blocks, staged a step at a time from the K mirror, then the V mirror, into the workgroup's memory.
+A row's cost is its picks', where the masked stamp walks every key of the context.
+`ARCHITECTURE_GPU_VULKAN.md#vk-prefill-window-chain` says which windows gather; a window that cannot
+says why once - no pick list, a sliding or ring layer, or a device whose shared memory does not hold the
+tile's planes - and takes the masked stamp.

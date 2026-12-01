@@ -203,6 +203,7 @@ modules/dasLLAMA/
     dasllama_moe.das          #   MoE routing — select, expert dispatch
     dasllama_ple.das          #   gemma-4 E-series per-layer embeddings + the gemma4 MoE FFN (hook-registered into the forward)
     dasllama_attn_prefill.das #   the CPU batch-attention prefill driver
+    dasllama_qsa.das          #   the QSA indexer: an attention layer's picked keys
     dasllama_batch.das        #   batch decode — BatchWorkspace stepping over multiple sequences
     dasllama_sampling.das     #   SamplingParams / Stats + the samplers (greedy, top-k, penalties)
     dasllama_prefix.das       #   vLLM-style page-granular prefix cache over the paged KV pool

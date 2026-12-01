@@ -128,6 +128,8 @@ def cm2_splitk_env : int64 => g_cm2_splitk >= 0l ? g_cm2_splitk : g_env_vulkan.c
 [arch(at="../ARCHITECTURE_GPU_SHARED_GEMM.md#khr-mm-kq-tile")]
 def khr_kq_tile_on : bool => g_gpu.has_coopmat && g_gpu.subgroup_size == 32l
 
+let KHR_ROW_PAD = 64l   //! the elements a half-float feed row carries past its width on the KHR arm
+
 //! the h128 coopmat attention twin: its 128 threads own four 16x16 fragments as four 32-lane subgroups, so a wave64 device
 //! the tier cannot pin at 32 (two owners in one subgroup, the fragment ops divergent) takes the generic chunked tile
 def h128_twin_on : bool => khr_kq_tile_on() && vk_fa_on()
@@ -203,14 +205,14 @@ def cm2_tiles(d, cnt : int64) : int64 => cm2_tiles_at(d, cnt, cm2_tile_cols(d, c
 def cm2_gemm_pick(d, cnt, n : int64; sib_tiles : int64 = 0l; scratch_bytes : int64 = 9_223_372_036_854_775_807l) : tuple<tc : int64; nsplit : int64; ksplit : int64> {
     let tc0 = cm2_tile_cols(d, cnt)
     let cores = int64(g_gpu.sm_count)
-    if (cores == 0l) {
-        return (tc = tc0, nsplit = 1l, ksplit = 0l)
-    }
     let khr = g_gpu.coopmat_mode == COOPMAT_MM
     let forced = cm2_splitk_env()
     if (forced > 0l) {
-        let sk = cm2_split_fit(n, forced)
+        let sk = cm2_split_fit(n, forced, cnt * d * 4l, scratch_bytes)
         return (tc = tc0, nsplit = sk, ksplit = sk > 1l ? cm2_chunk(n, sk) : 0l)
+    }
+    if (cores == 0l) {
+        return (tc = tc0, nsplit = 1l, ksplit = 0l)
     }
     if (cnt < tc0 && tc0 == 32l && vk_split_k_tgs() > 0l && !khr) {
         return short_split_pick(d, cnt, n, sib_tiles, scratch_bytes, vk_split_k_tgs())
@@ -364,7 +366,7 @@ struct DnStep {
     ring_image_bytes : int64
     smalls_bytes : int64
     state_byte_off : int64
-    hist_off : int64 = DN_SM_HIST   //! floats: this slot's ring pair, the parity image ring_image_bytes past it
+    hist_off : int64 = vk_dn_sm_hist()   //! floats: this slot's ring pair, the parity image ring_image_bytes past it
     tok : HostBuf            // the step's TokMeta block (parity, host-poked per step)
     own : DnSlotOwner        //! the session the slot holds and the ring image it reads
 }
@@ -563,6 +565,7 @@ struct GpuState {
     dn_tail_host : HostBuf        // host-cached conv-tail readback (the caller's history store)
     dn_state_dev : uint64
     dn_ws_dev : uint64            // the scan's raw o rows, normed in place
+    dn_window : int64 = DN_WINDOW //! the rows a recurrent window holds at most: the smalls planes' beta and g rows and the scan workspace are sized by it (`vk_dn_window`)
     dn_conv_set : VkDescriptorSet
     dn_scan_set : VkDescriptorSet      // the sequential scan (conv rows, state, smalls, the o rows)
     dn_scan_p3_set : VkDescriptorSet   // the gated out-norm over the raw o rows
@@ -2568,6 +2571,14 @@ struct RLayer {
     // the recurrent (deltanet) form - the attention fields above stay unused on such a layer
     recurrent : bool
     mir_idx : int64 = -1l           // this attention layer's K/V mirror slot; -1 = recurrent (no KV)
+    qsa_slot : int64 = -1l          //! the layer's QSA indexer slot (`vk_rdec_set_qsa`); -1 = its attention reads every key
+    pf_qsa_fa : bool                //! the window's flash tile on this indexer layer has its masked stamp (`pf_s_fa_qsa`)
+    pf_moe_xmap : bool              //! the routed block's gate and up tiles read the token rows through the bucket-row map (`pf_moe_block`)
+    pf_gact : bool                  //! the routed block's activation rides its up tile's store: the gate rows land behind the hidden plane's half rows (`pf_moe_gate_off`)
+    pf_xt_cvt_set, pf_xt_inv_set : VkDescriptorSet   //! ... the token rows as half floats into the gathered plane's head, the map behind them
+    pf_qsa_ga : bool                //! ... and the layer has the gather tile's set (`pf_s_fa_ga`)
+    pf_s_fa_ga : VkDescriptorSet
+    pf_s_fa_qsa : VkDescriptorSet
     bqkv, bz, bout, bbeta, balpha : int64   //! arena blocks: fused qkv, z gate, out projection, the beta/alpha rows (-1 on the f32 arm)
     fqkv, fz, fout : int
     fbeta, falpha : int             //! the beta/alpha planes' formats (their tags); unread on the f32 arm
@@ -2583,12 +2594,18 @@ struct RLayer {
     // the prefill window chain's per-recurrent-layer sets (built by pf_setup; the smalls/state differ per layer)
     pf_dn_conv_set : VkDescriptorSet       // pf_dnqkv -> pf_dnconv, this layer's smalls (taps + hist)
     pf_dn_scan_set : VkDescriptorSet       // pf_dnconv + this layer's state + smalls -> the o rows (the sequential scan)
+    pf_dn_scan32 : bool                    //! the layer's scan runs the 32-row form (`pf_dn_scan32_set`)
+    pf_dn_scan32_set : VkDescriptorSet
     pf_dn_scan_chunk_set : VkDescriptorSet //! pf_dnconv + this layer's state + smalls -> the o rows under the chunked scan's class, built where the device has the KHR tiles
     pf_dn_scan_p3_set : VkDescriptorSet    // pf_dnz + dn_ws + this layer's smalls (the gated out-norm)
+    pf_dn_p3hx : bool                      //! `pf_dn_p3hx_set` is made: the gated out-norm that lands the out feed's half rows itself
+    pf_dn_p3hx_set : VkDescriptorSet
     pf_dn_tail_set : VkDescriptorSet       // pf_dnqkv last taps rows -> this layer's smalls ring image
     pf_dn_captail_set : VkDescriptorSet    //! pf_dnqkv rows before a capture's row (the entry image under the taps) -> the checkpoint row's ring image 0
     pf_dn_ba_set : VkDescriptorSet         //! f32 arm: dn_ba_dev + pf_xb -> this layer's smalls (the f32 tile GEMM)
     pf_dn_cvt_set : VkDescriptorSet        // the cm2 route: pf_xb -> pf_xf, the qkv / z GEMMs' f16 feed
+    pf_router_khr : bool            //! the window's router rides the half-float KHR GEMM (`pf_router_khr_set`)
+    pf_router_khr_set : VkDescriptorSet
     pf_f16g_router_set, pf_f16g_router_red_set, pf_router_cvt_set : VkDescriptorSet   //! the MoE block's router on the cm2 route: pf_xb -> pf_xf, router16 x pf_xf into the split-k planes, the reduce into the logits
     m_pf_dnqkv, m_pf_dnz, m_pf_dnout, m_pf_dnbeta, m_pf_dnalpha : HostBuf   // the prefill GEMMs' region metas
     //! the MoE form: the routed expert triple beside the dense triple (the shared expert's, or none: b1 < 0)
@@ -2675,6 +2692,7 @@ struct RDec {
     tokens_served : int64
     weight_bytes : int64          // the plan's weight bytes on the device (the warm-up self-check's bandwidth floor)
     n_layers, dim, qd, kv_dim, head_size, n_heads, kv_mul, hidden, vocab, seq_cap : int64
+    draft_rows : int64            //! the classifier rows a draft scores (`vk_draft_rows`), fixed when the driver is prepared: the recorded draft command and its landing read one value
     neox : bool
     kv_dt : KVDtype               //! the mirror codec
     qk_norm : bool                // per-head q/k rmsnorm role armed (norms buffer carries the rows)
@@ -2810,6 +2828,14 @@ struct RDec {
     snap_par : array<int>         //! a checkpoint row's ring parity, the region's when it was saved
     roll_region : int64 = -1l     //! ... the region whose slots the last verify copied (-1 = none to roll back), and that verify's rows
     roll_vrows : int64
+    roll_grp_rows : array<int64>    //! by region: its rows of the last joint verify (0 = its last verify was its own) - the rollback's record
+    roll_grp_base : array<int64>    //! ... its first rollback row
+    roll_grp_off : array<int64>     //! ... and its first row of that step
+    vj_seg : array<VkCommandBuffer>   //! the joint verify's commands, one a layout kept: `vj_sig` holds each one's words (the groups, then a region and its rows a group)
+    vj_sig : array<int64>
+    vj_used : array<int64>            //! ... and `vj_tick` when it last served: the least recently used one records the next new layout
+    vj_tick : int64
+    h0_host : HostBuf               //! a joint verify's pre-draft carries, a stream each
     pick_part_max_dev, pick_part_id_dev : uint64   //! the first pass's partials: a (max, id) a (row, chunk)
     s_pick_part, s_pick_fin : VkDescriptorSet
     kv_readback : HostBuf         // per-layer K/V row -> CPU cache writeback
@@ -2920,6 +2946,9 @@ struct RDec {
     pf_dnrq_set : VkDescriptorSet // the o requant (dn_ws_dev DN_O_OFF rows -> hq/hs), shared by every recurrent layer
     pf_dnof : uint64              // the o rows' f16 feed for the cm2 out tile [np x di] (the cm2 route; 0 when the device has no cm2)
     pf_dnof_set : VkDescriptorSet // dn_ws_dev o rows -> pf_dnof, shared by every recurrent layer
+    pf_dnof_xs : int64            //! the o feed's row stride (elements): di, or di plus padding on the KHR arm (`khr_row_stride`)
+    pf_dnxf : uint64              //! the qkv / z GEMMs' f16 feed at a padded row stride, where `khr_row_stride` pads (else they read pf_xf)
+    pf_dnx_xs : int64             //! ... its row stride (elements)
     //! the MoE form: the router plane and the routed block's device state (rdec_prepare_moe)
     moe : bool
     ne, k, nfe, nsh, ner : int64  //! experts, routed slots, the expert width, the shared expert's width (0 = none), the router rows per layer (ne, + the gate row)
@@ -2940,6 +2969,8 @@ struct RDec {
     moe_gb_dev, moe_ub_dev, moe_db_dev : uint64
     moe_gub_bytes, moe_db_bytes : int64
     moe_eidx_dev : uint64         //! the decode's k picks' experts (the biased act and combine's row map)
+    pick_log_dev : uint64         //! PROBE SEAM (`set_vk_pick_log_`): every routed block's picks of its last command, a slot of `RDEC_ROUTED_SLOTS` words a routed layer; 0 = not asked
+    pf_pick_log : uint64          //! ... and of its last prompt window, a slot of the window's `np x k` words a routed layer
     moe_ident_dev : uint64        //! 0..MAX_ROUTED_SLOTS-1: the decode combine's identity slot map
     ones_dev : uint64             //! MAX_ROUTED_SLOTS ones: the host-summed row's weight in a host layer's combine (one slot, the identity map)
     moe_dlog_dev : uint64         //! the decode's logits row (ner floats)
@@ -2961,6 +2992,40 @@ struct RDec {
     pf_moe_q8 : bool              //! the routed block's Q8-fed chain: no coopmat tile serves the expert planes, so the gathered rows quantize and the sdot4 batch tiles run the expert GEMMs
     pf_mxg32, pf_mgq, pf_mgs : uint64   //! ... its gathered f32 rows and their quants and scales
     //! the hyper-connection form (qwen4exp): the wide residual and the mixer seams every block reads through (`vk_rdec_set_hc`)
+    //! the QSA indexer (`vk_rdec_set_qsa`): the projection weights, gains and rope frequencies of every slot, a region's
+    //! raw-key and pooled-key rows a slot, and the rows' projections, scores and masks
+    qsa : bool
+    qsa_slots, qsa_nh, qsa_hs, qsa_ratio, qsa_keep, qsa_half, qsa_seq, qsa_cap : int64
+    qsa_lw : int64                   //! a decode row's words in the pick lists: the count, the kept blocks, the unfinished block
+    qsa_list_dev : uint64            //! the decode rows' pick lists (`QsaListT`), the indexer layers' attention reads
+    s_qsa_list : VkDescriptorSet
+    qsa_tile : bool                  //! a verify's rows score on the KHR tile (`QsaScoreKhr` under `wtok`) off the half-float queries
+    qsa_q16_dev : uint64             //! ... the rows' roped query heads as half floats
+    s_qsa_query16, s_qsa_score_khr : VkDescriptorSet
+    qsa_eps, qsa_mscale : float
+    qsa_w_dev, qsa_gain_dev, qsa_freq_dev, qsa_proj_dev, qsa_raw_dev, qsa_pool_dev, qsa_score_dev, qsa_mask_dev : uint64
+    s_qsa_proj, s_qsa_store, s_qsa_pool, s_qsa_query, s_qsa_score, s_qsa_select : VkDescriptorSet
+    qsa_w_bytes, qsa_gain_bytes, qsa_freq_bytes, qsa_raw_bytes, qsa_pool_bytes : int64
+    pf_qsa_proj : uint64             //! a window's projected rows
+    pf_qsa_gemm : bool               //! the window projects through the f16 GEMM tile (`pf_qsa_planes`)
+    pf_s_qsa_cvt, pf_s_qsa_gemm : VkDescriptorSet   //! ... its block input as half floats, and the tile's set
+    pf_qsa_wcap : int64              //! the blocks a row's scores and mask hold in the window being recorded (`pf_qsa_keys`)
+    pf_qsa_list : uint64             //! the window rows' pick lists (`QsaListT`), `pf_qsa_lw` words a row
+    pf_qsa_lw : int64
+    pf_s_qsa_list : VkDescriptorSet
+    pf_qsa_gathers : bool            //! the window being recorded attends through the gather tile (`pf_qsa_keys`)
+    pf_s_qsa_select_reg : VkDescriptorSet   //! the register selection's set, where the class serves (`pf_qsa_sel_reg`)
+    pf_qsa_sel_reg : bool
+    pf_qsa_ga_said : bool            //! the load said why its indexer layers have no gather tile
+    pf_qsa_tile : bool               //! the window scores on the KHR tile (`QsaScoreKhr`) off the half-float queries
+    pf_qsa_q16 : uint64              //! ... the window rows' roped query heads as half floats
+    pf_s_qsa_query16, pf_s_qsa_score_khr : VkDescriptorSet
+    pf_s_qsa_proj, pf_s_qsa_store, pf_s_qsa_pool : VkDescriptorSet   //! the window's keys: its rows' raw keys and the blocks they complete
+    pf_qsa_score, pf_qsa_mask : uint64   //! the window's scores (a chunk of rows at a time) and its rows' masks
+    pf_qsa_score_bytes : int64
+    pf_s_qsa_query, pf_s_qsa_score, pf_s_qsa_select : VkDescriptorSet
+    pf_s_qsa_bias : VkDescriptorSet      //! the cm2 window's bias chunk: the masks into the score scratch, which the picks no longer read
+    pf_qsa_dense_said : bool             //! the load's one line that an indexer layer's window attends dense on this device
     hc : bool
     hc_n, hc_lr : int64           //! the streams, the mixer's low-rank width
     hcres_dev : uint64            //! the wide residual [hc x dim], the token's one copy
@@ -2998,7 +3063,9 @@ struct RDec {
     @exact_size v_seg_recorded : array<bool>
     @exact_size n_seg : array<VkCommandBuffer>   //! the split command's N-row token segments per row count, `nseg` each, recorded with `tok_n_recorded`
     s_hc_init, s_hc_norm, s_hc_inj, s_hc_xnrq, s_hc_lorq, s_hc_mix : VkDescriptorSet
-    s_hc_comb_a, s_hc_comb_f : VkDescriptorSet   //! the scatter after the attention head (the wo row) and after the FFN (the shared row plus the host's routed sum)
+    s_hc_comb_a, s_hc_comb_f : VkDescriptorSet   //! the scatter after the attention head (the wo row) and after the FFN (the shared row plus the routed sum)
+    s_hc_fold : VkDescriptorSet                   //! a device routed layer's k slot rows under their weights into the routed sum's rows, where a host layer's sum lands
+    s_hc_cap : VkDescriptorSet                    //! a captured layer's rows: the streams' mean of the wide residual into the attention block's output plane, dead past its scatter
     //! the n-gram side input before layer `ngram_layer`'s attention mixer (`vk_rdec_set_ngram`)
     ngram : bool
     ngram_layer, ngram_ind, ngram_nrows, ngram_kern, ngram_dil : int64
@@ -3041,10 +3108,21 @@ struct RDec {
     pf_hc_ready : bool
     pf_hcres, pf_hcxn : uint64        //! [np x hc x dim] the wide rows, the normed streams
     pf_hcxq, pf_hcxs : uint64         //! ... the normed streams' Q8_0 image (the mixer's down GEMM feed; wider than the shared xq plane)
+    pf_hc_f16 : bool                  //! the mixer reads through the fused norm and its GEMMs take the half-float feed (`pf_hc_setup`)
+    pf_hc_xs : int64                  //! ... the half-float streams' row stride (elements)
+    pf_hcxf, pf_hclof, pf_hcinjp : uint64   //! ... the normed streams, the activated low-rank rows, the streams' scatter shares
+    pf_s_hc_normf, pf_s_hc_injsum, pf_s_hc_mixf, pf_s_hc_lof16 : VkDescriptorSet
+    pf_hc_normreg : bool                   //! the fused norm runs its register form (`pf_s_hc_normreg`)
+    pf_s_hc_normreg : VkDescriptorSet
+    pf_hc_upmix : bool                     //! the mixer's sum is its up GEMM's store (`q8_batch_khr_upmix_cls`)
+    pf_hc_scatnorm : bool                  //! a block's scatter runs inside the next mixer's norm (`hc_scat_norm_cls`)
+    pf_s_hc_scatnorm_a, pf_s_hc_scatnorm_f : VkDescriptorSet   //! ... off the attention block's output panel, off the FFN's
     pf_hclo : uint64                  //! [np x lr] the low-rank rows (activated and quantized into the shared hq/hs)
     pf_hcup : uint64                  //! [np x hc x dim] the up projection
     pf_hcinj : uint64                 //! [np x hc] the site's scatter logits
     pf_hcemb, pf_hcembq, pf_hcembs : uint64   //! [np x ind] the side rows and their Q8_0 image
+    pf_hcembf : uint64               //! ... and their half-float image, where the side GEMMs ride the half-float feed (`pf_s_ple_cvt`); 0 = they ride the Q8_0 one
+    pf_s_ple_cvt : VkDescriptorSet
     pf_plekey, pf_pleval : uint64     //! [np x hc x dim], [np x dim] the side projections
     pf_plegated, pf_hpanel : uint64   //! [np x hc x dim] the gated value rows, the normed gated rows the conv reads inside the window
     pf_hacc_dev : uint64              //! [np x dim] the host's routed sums, copied in-cmd
@@ -3054,6 +3132,10 @@ struct RDec {
     pf_hc_meta0 : int                 //! the first of the mixer GEMMs' meta slots in pf_meta: two a site (down, up), then the head's two, then the side key and value
     pf_s_hc_init, pf_s_hc_norm, pf_s_hc_inj, pf_s_hc_xnrq, pf_s_hc_lorq, pf_s_hc_mix : VkDescriptorSet
     pf_s_hc_comb_a, pf_s_hc_comb_f : VkDescriptorSet
+    pf_moe_dn16 : bool               //! the streams window's routed down rows land as half floats and fold off them (`pf_s_hc_fold16`)
+    pf_s_hc_fold16 : VkDescriptorSet
+    pf_s_hc_fold : VkDescriptorSet   //! the window's device routed layers: every row's k bucket rows under their weights into the routed sum's rows
+    pf_s_hc_cap : VkDescriptorSet    //! the window's captured layers: the streams' mean of the wide panel into the attention block's output panel
     pf_s_ple_rq, pf_s_ple_gate, pf_s_ple_conv : VkDescriptorSet
 }
 
@@ -3261,6 +3343,7 @@ var g_rdq_verify : array<RdqStamps>   //! the same-slab verify commands' by row 
 var g_rdq_verify_unsplit : array<RdqStamps>
 var g_rdq_draft : RdqStamps           //! the draft command's
 var g_rdq_hc_draft_tail : RdqStamps   //! the hyper-connection draft's second segment (the query pool holds the last segment's stamps)
+var g_rdq_hc_token : RdqStamps        //! the hyper-connection chain's one-segment token command's
 var g_rdq_token_ledger : RdqLedger    //! the token command's ledger: the one-row forms and the N-row command, a switch between them restarting it
 var g_rdq_verify_ledger : RdqLedger   //! the verify command's - its own, so the round's alternating commands never restart the token ledger
 var g_rdq_draft_ledger : RdqLedger    //! the draft command's
@@ -3417,6 +3500,7 @@ let VHZ_SK = 0x40000u     // cm2 split-k partial planes (the reduce's input scra
 let VHZ_DNP = 0x80000u    // deltanet projection row: the qkv half (the z half rides VHZ_DNZ, so the two GEMVs co-run)
 let VHZ_DNST = 0x100000u  // deltanet per-layer state (in place)
 let VHZ_DNSM = 0x200000u  // deltanet per-layer smalls (beta/g rows + the conv ring)
+let VHZ_QSA = VHZ_DNSM    //! the QSA indexer's planes: an attention layer touches no deltanet smalls, so the bit is free there
 let VHZ_DNO = 0x400000u   // deltanet requantized o row (oq + os)
 let VHZ_DNWS = 0x800000u  // the deltanet window chain's scan workspace (dn_ws_dev)
 let VHZ_DNBG = 0x1000000u // the prefill's beta/alpha rows scratch (pf_dnbg)
@@ -3701,6 +3785,32 @@ def vk_alt_device_set : int64 {
     return g_vk_alt_rule | (g_vk_mmq_checked && g_gpu.coopmat_mode == COOPMAT_MM ? vk_alt_mmq_by_vendor(g_gpu.vendor) : 0l)
 }
 
+[arch(at="../ARCHITECTURE_GPU_MTP_ACCEPT.md#vk-draft-rows")]
+def vk_draft_rows(vocab : int64) : int64 {
+    let ask = g_vk_draft_rows_probe >= 0l ? g_vk_draft_rows_probe : g_env_vulkan.vk_draft_rows
+    return vk_draft_rows_of(ask, g_gpu != null && g_vk_alt_device_on ? vk_draft_rows_by_vendor(g_gpu.vendor) : 0l, vocab)
+}
+
+var private g_vk_pick_log_probe = false   //! PROBE SEAM (`set_vk_pick_log_`)
+
+//! PROBE SEAM: the chain's routed blocks copy their expert picks aside for `vk_rdec_pick_log_`; pin it before the load records its commands
+[arch(at="../ARCHITECTURE_ENGINE_MECHANISMS.md#moe-pick-tape")]
+def set_vk_pick_log_(on : bool) {
+    g_vk_pick_log_probe = on
+}
+
+def vk_pick_log_() : bool => g_vk_pick_log_probe
+
+var private g_vk_draft_rows_probe = -1l   //! PROBE SEAM (`set_vk_draft_rows_`): a cell's ask in the knob's place; under 0 = none
+
+//! PROBE SEAM: a cell's draft cut in `DASLLAMA_VK_DRAFT_ROWS`' place (0 = the whole vocabulary, under 0 = the knob's); pin it before the load records the draft command
+def set_vk_draft_rows_(rows : int64) {
+    g_vk_draft_rows_probe = rows
+}
+
+//! PROBE SEAM: what `set_vk_draft_rows_` last wrote
+def vk_draft_rows_() : int64 => g_vk_draft_rows_probe
+
 //! PROBE SEAM: the device's own rules off, so a cell's "bit off" leg serves the class's own stamp on any device
 def set_vk_alt_device_rules_(on : bool) {
     g_vk_alt_device_on = on
@@ -3725,7 +3835,19 @@ def vk_dn_chunk_wanted : bool => (g_env_vulkan.dn_chunk != 0l && ((vk_alt_served
     && khr_kq_tile_on())
 
 //! the rows of a prefill window on this device, `np` the driver's window: under `pf_igpu_window_rows` on an integrated GPU
-def vk_pf_window_rows(np, keys0, kvd : int64) : int64 => g_gpu.integrated ? pf_igpu_window_rows(np, keys0, kvd) : np
+def vk_pf_window_rows(np, keys0, kvd : int64) : int64
+    => g_gpu.integrated ? pf_igpu_window_rows(np, keys0, kvd, g_env_gpu.gpu_pf_key_gelems * 1_000_000_000l) : np
+
+//! the device's deltanet window and the smalls plane's layout at it (`dn_sm_g` and its kin)
+def vk_dn_window : int64 => g_gpu.dn_window
+def vk_dn_sm_g : int64 => dn_sm_g(g_gpu.dn_window)
+def vk_dn_sm_taps : int64 => dn_sm_taps(g_gpu.dn_window)
+def vk_dn_sm_wnorm : int64 => dn_sm_wnorm(g_gpu.dn_window)
+def vk_dn_sm_a : int64 => dn_sm_a(g_gpu.dn_window)
+def vk_dn_sm_dt : int64 => dn_sm_dt(g_gpu.dn_window)
+def vk_dn_sm_hist : int64 => dn_sm_hist(g_gpu.dn_window)
+def vk_dn_smalls_bytes : int64 => dn_smalls_bytes(g_gpu.dn_window)
+def vk_dn_ws_bytes : int64 => dn_ws_bytes(g_gpu.dn_window)
 
 def vk_alt_bit(bit : int) : bool => ((vk_alt_served() >> int64(bit)) & 1l) != 0l
 
@@ -3738,6 +3860,9 @@ def vk_egu_split : bool => vk_alt_bit(VK_ALT_EGU_SPLIT)
 
 //! whether the N-column GEMV leaves take their rotated twins where a plane's rows collide (`VK_ALT_N_ROT`)
 def vk_gemv_n_rot : bool => vk_alt_bit(VK_ALT_N_ROT)
+
+//! whether the N-row step's routed down GEMV walks a region's rows together (`VK_ALT_B32_RMAJOR`)
+def vk_b32_rmajor : bool => vk_alt_bit(VK_ALT_B32_RMAJOR)
 
 //! whether any of the routed block's columns rides the int8 tiles
 def vk_mmq_any : bool => vk_mmq_col(false, false) || vk_mmq_col(false, true) || vk_mmq_col(true, false) || vk_mmq_col(true, true)
@@ -4598,6 +4723,7 @@ def ensure_ffn_state {
     g_gpu.ffn_ready = true
 }
 
+[arch(at="../ARCHITECTURE_GPU_VULKAN_WINDOW.md#vk-prefill-dn-block")]
 def ensure_dn_state {
     if (!g_gpu.dn_shared_ok) {
         panic("dasLLAMA vulkan tier: deltanet dispatch reached a device whose shared-memory cap declined the chain - route gating failed")
@@ -4606,15 +4732,16 @@ def ensure_dn_state {
         return
     }
     ensure_batch_state()
+    g_gpu.dn_window = pf_window_rows_unasked() ? DN_WINDOW : max(DN_WINDOW, pf_window_rows())
     g_gpu.dn_meta = make_host_buf(DN_META_BYTES, false)
     g_gpu.dn_meta_dev = make_device_buf(DN_META_BYTES)
-    g_gpu.dn_smalls = make_host_buf(DN_SMALLS_BYTES, false)
-    g_gpu.dn_smalls_dev = make_device_buf(DN_SMALLS_BYTES)
+    g_gpu.dn_smalls = make_host_buf(vk_dn_smalls_bytes(), false)
+    g_gpu.dn_smalls_dev = make_device_buf(vk_dn_smalls_bytes())
     g_gpu.dn_state_stage = make_host_buf(DN_STATE_BYTES, false)
     g_gpu.dn_state_host = make_host_buf(DN_STATE_BYTES, true, [cached = true])
     g_gpu.dn_tail_host = make_host_buf(DN_TAIL_BYTES, true, [cached = true])
     g_gpu.dn_state_dev = make_device_buf(DN_STATE_BYTES)
-    g_gpu.dn_ws_dev = make_device_buf(DN_WS_BYTES)
+    g_gpu.dn_ws_dev = make_device_buf(vk_dn_ws_bytes())
     // the window chain's class sets build in dasllama_vulkan_prefill (this module cannot require
     // the classes module)
     g_gpu.dn_ready = true

@@ -702,15 +702,17 @@ def private vad_census(t : T?; var v : VadModel; home : CovHome) {
 let NO_TWIN = -1   //! a row no forced coopmat mode routes to a twin stamp
 
 //! One Vulkan census row: its file, family token, batch shapes, the
-//! trunk blocks its cut claims (0: no claim), and on a twin leg of
-//! the mode sweep the plane format whose coopmat twin the form's
-//! forced mode reaches
+//! trunk blocks its cut claims (0: no claim), on a twin leg of the
+//! mode sweep the plane format whose coopmat twin the form's forced
+//! mode reaches, and whether it is a DeltaNet row - a carrier of the
+//! KHR row stride's conditional entry
 struct CovVkRow {
     file : string
     family : string
     nbs : array<int>
     blocks : int64
     twin_fmt : int = NO_TWIN
+    deltanet : bool
 }
 
 //! One codec carrier row: its file, family token and the block codec
@@ -816,8 +818,17 @@ def coverage_vk_model(t : T?; var m : Model; form : ModelForm; row : CovVkRow) {
     coverage_cell(t, what, cov_vk_home(), m, row, @@vk_model_census)
 }
 
+//! a row's sweep, and where a DeltaNet row ran the carrier notes the
+//! KHR row stride's conditional entry reads: one DeltaNet row, and
+//! whether the device pads the feeds to the KHR row stride
 def private vk_model_census(t : T?; var m : Model; row : CovVkRow) {
-    vk_cov_sweep(t, m, row)
+    return if (!vk_cov_sweep(t, m, row) || !row.deltanet)
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        kernel_census_note_add(NOTE_VK_DELTANET, 1l)
+        if (khr_row_stride(1l) != 1l) {
+            kernel_census_note_flag(NOTE_VK_KHR_ROW_STRIDE)
+        }
+    }
 }
 
 //! a routed row (C62-C65): `coverage_vk_model`, and where it ran the
@@ -896,14 +907,18 @@ def cov_vk_c38_phi3 : CovVkRow {
 //! C60: qwen3.5 q8 - the DeltaNet chains and the decode step
 def cov_vk_c60_qwen35 : CovVkRow {
     let none : array<int>
-    return <- vk_row("Qwen3.5-0.8B-Q8_0.gguf", "qwen35", none)
+    var r <- vk_row("Qwen3.5-0.8B-Q8_0.gguf", "qwen35", none)
+    r.deltanet = true
+    return <- r
 }
 
 //! C61: qwen3.5 9B (large tier) - head-256 gated attention on the cm2
 //! flash stamps, the K-quant deltanet planes on the resident driver
 def cov_vk_c61_qwen35_9b : CovVkRow {
     let none : array<int>
-    return <- vk_row("Qwen3.5-9B-MTP-UD-Q5_K_XL.gguf", "qwen35", none)
+    var r <- vk_row("Qwen3.5-9B-MTP-UD-Q5_K_XL.gguf", "qwen35", none)
+    r.deltanet = true
+    return <- r
 }
 
 //! C62: the Qwen1.5-MoE Q8_0 cut's routed block

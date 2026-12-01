@@ -2974,7 +2974,60 @@
     stages `tower_gemma4uv_chain` walks for the discrete homes. Done = one rail-generic translate chain both discrete
     homes stamp, the Metal gemma4uv encode on the shared chain, and `check_kernel_twin_bodies`' reach widened to a
     driver chain so a second copy reds.
-330. **The CUDA home's expert chain has no route for a prompt window over the hot pool's own planes.**
+330. **The discrete templates the Vulkan home alone stamps wait on the CUDA home's hyper-connection family.**
+    `FaGatherT` (the indexer layer's gather attention), `QsaProjT`, `QsaStoreT`, `QsaPoolT`, `QsaQueryT`, `QsaScoreT`,
+    `QsaSelectT`, `QsaListT` and `QsaBiasT` (the QSA indexer), `HcNormFuseT`, `HcInjSumT`, `HcMixF16T` and
+    `HcScatNormT` (the window mixer's fused read), `MoeFold16T` (the window's routed fold off half-float rows) sit in
+    `dasllama_gpu_kernels_discrete.das` under `DISCRETE_ONE_HOME_STAMPS` (`REVIEW.das`). The CUDA home's chain sums a
+    routed layer's experts on the host and hands the indexer seat back (`rdec_no_qsa`), so an indexer layer there
+    attends to every key. Done = the CUDA home stamps each template its chain runs - the indexer's planes and
+    dispatches behind `install_moe_gpu_resident_qsa`, the fused mixer and the fold in its window - and each name
+    leaves the license as its stamp lands.
+331. **The hyper-connection test files' loads and compares sit outside the load-once form.**
+    `tests/test_gpu_resident_hc_micro.das` loads its 416 MB trunk once a cell through `own_load` (`load_micro`,
+    `load_micro_form`: about ten loads a run) where one block with a form a host-layers and a regions ask would
+    serve them (`tests/REVIEW_LOAD_ONCE.md`). `tests/test_gpu_resident_hc.das`'s CPU half compares its rows against
+    the device half inside the block's body (`hc_cpu_cells`), and its cells pick the split-command compares and the
+    pick-log asserts by the form the plan chose (`gpu_resident_host_layers`): the Flash-Next trunk fits one form a
+    box - whole on a card that holds the experts, the host form on a 16 GB card. Done = the micro file on one block
+    whose forms pin the host layers and the regions, the cross-form compares after the call; the Flash-Next block's
+    CPU rows kept and compared after the call; and the form a cell asserts under pinned by the block's form where a
+    box can hold it, a box fact otherwise.
+332. **A set confidence cut moves the block drafter's selection to the host on the CUDA and Metal homes.** Their
+    selectors land no confidence (`DflashDevSeams.select_conf`, the Vulkan walk's alone), so a round under a cut a
+    caller or the environment set runs the host's walk over the landed lists there (`dflash_draft_pass`); a trunk's
+    own default stays off on those homes. Done = each home's walk lands its picks' confidences as the Vulkan stamp
+    does, the cut read on the device, and a round under a set cut held to the host's kept count on each.
+333. **Branches of the Flash-Next work no test fails without.** The confidence cut inside a round (the host walk's
+    keep, the device's keep, the fall to the host's walk, `dflash_round_cut`'s landing word); the chain cut's 0.5
+    default reaching a round (every micro cell pins it); the CPU indexer's own functions (`dasllama_qsa.das`: the
+    kernel cells hold in-test copies of them) and its panics; `qsa_one_ratio`'s panics; the indexer seat's declines
+    and the window's fallbacks (no masked stamp, no gather tile); the whole form's declines; the joint verify's
+    fallback; a forced split-K with no stream count; a recurrent window past 4096 rows; the bench's `--run-id` and
+    its refusal of an unknown flag; the alternate-device term of the draft rows' default; `touch_ngram_table`. Of the
+    indexer rows' carry: the row a host-cached batched step reads back (`rdec_read_row_kv`), the region term of
+    `vk_rdec_qsa_rows` (its cell runs on one region), a paged host's run that starts off its first page row, the host's
+    own pooling of landed rows, the flat hydrate ahead of a drop, the paged arms of the refusal and of the stash, the
+    move's chunks past 4096 rows, the pool's keyless word and a context file's. Done = a cell a branch, each with its
+    control.
+335. **The CPU's batched step attends to every key on an indexer layer and writes no indexer key.**
+    `attention_qwen35_batch` runs `attention_batch_decode` (`dasllama_batch.das`), which no indexer code reaches: a
+    scheduler's CPU streams of an indexer model attend to every key past the dense rows, where the one-row step and the
+    window pick (`ARCHITECTURE_ENGINE.md#qsa`), and a later window past the dense rows is refused by name for want of the
+    rows those steps did not write. A paged host cache serves no indexer model on the CPU at all (`qsa_rows_absent_panic`).
+    Done = the batched step's indexer layers write their keys and pick as the one-row step does, a paged session's raw
+    keys read off its pool's plane, and a CPU scheduler's streams of the micro carrier held to the one-row chain past
+    the dense rows.
+334. **Sibling bodies of the Flash-Next work that fold.** The QSA selection's two bodies (`QsaSelectT`'s plain and
+    register forms); the register norm with its scatter shares, written in `HcNormFuseT` and `HcScatNormT`; the joint
+    round's head and tail (`mtp_joint_open` / `mtp_joint_close` / `mtp_joint_rounds`) against the single-stream round's
+    (`mtp_spec_round_k`, `mtp_round_gather`); the BLKREG format hooks of the nine cm2 templates; `HcMixF16T` against
+    `GkHcMix` (a type and a row stride); the two cut knobs' set / unset / pin trio (`set_dflash_confidence`,
+    `set_mtp_chain_min_p`); `KqCm2BatchT.khr_tile`'s prefetch and B-store, twice each; the QSA pool's and query's
+    rotation and row position; `rd_verify_stage_groups` against `rd_verify_stage`; the AMD rule bits' tables; and the
+    pairs `rd_hc_cap` / `pf_hc_cap`, `dn_scan32_wgs` / `dn_scan_wgs`. Done = one body a set, the stamps and callers
+    on it, the kernel files and the micro file green on both discrete homes.
+336. **The CUDA home's expert chain has no route for a prompt window over the hot pool's own planes.**
     `cud_moe_ffn_xf_begin` (`dasllama_cuda_stream.das`) opens over a streamed group only, so with host layers under a
     hot pool and the prompt stream off a window's picks stay the host's there (`pool_window_host_sums`,
     `moe_gpu_pool_prompt_window` false at the CUDA install), where the Vulkan home's batch chain reads the pool's planes

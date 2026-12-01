@@ -1,6 +1,6 @@
 // The CPU references the Metal and the Vulkan kernel cells share - the engine's table rope by its pairing, the gated
 // activation, dense GEMM rows with their envelope, an expert's FFN rows, the Q8_0 requant block check, the attention cells'
-// query rows, the MoE route's padded-CSR prefix, the gemma-4 MoE step, the f16-tap depthwise conv, the audio fronts' im2cols, shuffles, spectrum, mel and frame forms, the audio blocks' GLU, depthwise convs, pair pool and rel table, and the rail role the discrete homes' cell rigs seat a plane at - with no device type and no backend require, so a
+// query rows, the MoE route's padded-CSR prefix, the gemma-4 MoE step, the f16-tap depthwise conv, the audio fronts' im2cols, shuffles, spectrum, mel and frame forms, the audio blocks' GLU, depthwise convs, pair pool and rel table, the indexer's pick lists off its masks, and the rail role the discrete homes' cell rigs seat a plane at - with no device type and no backend require, so a
 // build without either GPU module reads it.
 
 options gen2
@@ -1103,4 +1103,42 @@ def attention_bidir_ref(q, k, v : array<double>; t, hidden, heads : int64) : arr
 def gelu_form_ref(x : double; erf : bool) : double {
     return 0.5lf * x * (1.0lf + erf_series(x / sqrt(2.0lf))) if (erf)
     return 0.5lf * x * (1.0lf + tanh(sqrt(2.0lf / 3.141592653589793lf) * (x + 0.044715lf * x * x * x)))
+}
+
+//! `n` distinct blocks of `[lo, hi)` (all where it holds fewer), picked in an order hashed under `salt`, returned ascending
+def hashed_blocks(lo, hi, n, salt : int) : array<int> {
+    var keys <- [for (b in range(lo, hi)); int64((hash_weight(b, salt, 1.0) + 1.0) * 1000000.0) * 65536l + int64(b)]
+    sort(keys)
+    var out <- [for (i in range(min(n, length(keys)))); int(keys[i] % 65536l)]
+    sort(out)
+    delete keys
+    return <- out
+}
+
+//! `QsaListT`'s CPU form: list row `row0 + r` (`lw` words, past it `sentinel`) holds the count, then mask row `row0 + r`'s set seen blocks ascending (at most `keep`), then the unfinished block
+def qsa_list_ref(mask : array<uint>; mw : int; positions : array<int>; row0, ratio, keep, lw, nrows : int; sentinel : uint) : array<uint> {
+    var lst <- [for (_i in range(nrows * lw)); sentinel]
+    for (r, pos in range(length(positions)), positions) {
+        let seen = (pos + 1) / ratio
+        let mr = row0 + r
+        var n = 0
+        for (b in range(min(seen, mw * 32))) {
+            if (n < keep && ((mask[mr * mw + b / 32] >> uint(b % 32)) & 1u) != 0u) {
+                lst[mr * lw + 1 + n] = uint(b)
+                n++
+            }
+        }
+        if ((pos + 1) % ratio != 0) {
+            lst[mr * lw + 1 + n] = uint(seen)
+            n++
+        }
+        lst[mr * lw] = uint(n)
+    }
+    return <- lst
+}
+
+//! `qsa_list_ref` over a window's `rows` rows: row `r` at position `pos0 + r`
+def qsa_list_ref(mask : array<uint>; mw, rows, row0, pos0, ratio, keep, lw, nrows : int; sentinel : uint) : array<uint> {
+    var inscope positions <- [for (r in range(rows)); pos0 + r]
+    return <- qsa_list_ref(mask, mw, positions, row0, ratio, keep, lw, nrows, sentinel)
 }

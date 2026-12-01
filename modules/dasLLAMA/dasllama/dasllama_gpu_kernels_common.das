@@ -2565,6 +2565,8 @@ struct GkClampArgs {
     scale : float         //! a multiplier ahead of the clamp (the softmax scale a K twin carries; 1 elsewhere)
     xoff : uint           //! the rows' base in x
     hoff : uint           //! the rows' base in the half plane or the copy
+    rown : uint           //! the `STRIDED` stamp's row width (elements)
+    hxs : uint            //! ... and its half rows' stride: a row of `rown` lands every `hxs` elements
 }
 
 //! rows clamped to [lo, hi] - in place, into `dst` (COPY: the clamp ahead of an f32 GEMM on Metal), or as halves into `outh` with
@@ -2574,6 +2576,7 @@ struct GkClampArgs {
 class template GkClampRows {
     @template_constant OUT16 : bool = false
     @template_constant COPY : bool = false
+    @template_constant STRIDED : bool = false  //!< the half rows land `pa.hxs` apart (`OUT16`): a consumer that reads a row a thread wants them off a page multiple
     @ssbo @binding = 0 @role = "readwrite" x : array<float>
     @ssbo @binding = 1 @role = "write" @template_gate = OUT16 outh : array<float16>
     @ssbo @binding = 2 @role = "write" @template_gate = COPY dst : array<float>
@@ -2582,7 +2585,12 @@ class template GkClampRows {
     def store_clamped(e : uint) : void {
         let v = x[pa.xoff + e] * pa.scale
         static_if (OUT16) {
-            outh[pa.hoff + e] = half_sat(clamp(v, pa.lo, pa.hi))
+            static_if (STRIDED) {
+                let row = e / pa.rown
+                outh[pa.hoff + row * pa.hxs + (e - row * pa.rown)] = half_sat(clamp(v, pa.lo, pa.hi))
+            } else {
+                outh[pa.hoff + e] = half_sat(clamp(v, pa.lo, pa.hi))
+            }
         } else {
             static_if (COPY) {
                 dst[pa.hoff + e] = min(max(v, pa.lo), pa.hi)   // nolint:STYLE019,LINT019 - the same
@@ -4120,10 +4128,51 @@ class template GkHcNorm : GkWgReduce {
     }
 }
 
+//! a float pair as two half floats rounded to nearest (ties away from zero): `packHalf2x16` alone leaves rounding to the device's compiler, and AMD's truncates
+def half2_rtn(v : float2) : uint => packHalf2x16(uint_bits_to_float((float_bits_to_uint(v) + uint2(0x1000u)) & uint2(0xFFFFE000u)))
+
+let HCN_W = 5   //! the register form of the fused norm: the 16-byte words of a stream row a lane holds (`hc_norm_fuse_reg_body`)
+
+struct GkHcFuseArgs {
+    dim : uint
+    hc : uint     //! the residual streams, four at most: workgroup g norms stream g % hc of row g / hc
+    woff : uint   //! the site's gamma rows in wn: stream c's at woff + c * dim
+    ioff : uint   //! the site's scatter rows in winj: logit j's at ioff + j * hc * dim
+    xs : uint     //! the half-float rows' stride (elements): hc * dim, or more where the tile that reads them wants its rows apart
+    eps : float
+}
+
+let MFOLD_W = 5   //! the half-float fold: the 16-byte words of a down row a lane holds (`MoeFold16T`, 64 lanes)
+
+struct GkMoeFold16Args {
+    n : uint   //! the row width: 8 x 64 x `MFOLD_W`
+    k : uint   //! the slots a position
+}
+
+struct GkHcScatNormArgs {
+    dim : uint
+    hc : uint
+    woff : uint      //! the norm's: `GkHcFuseArgs`' fields of the mixer site that reads the streams next
+    ioff : uint
+    xs : uint
+    eps : float
+    moe_on : uint    //! the scatter's: `GkHcCombArgs`' fields of the block whose output lands
+    sh_on : uint
+    gated : uint
+    lstride : uint
+}
+
 struct GkHcMixArgs {
     dim : uint
     hc : uint
     rows : uint
+}
+
+struct GkHcMixFArgs {
+    dim : uint
+    hc : uint
+    rows : uint
+    xs : uint   //! the half-float rows' stride (elements)
 }
 
 //! the mixer's tail: the block input row xb = the mean over the streams of the normed stream gated by the sigmoid of its
@@ -4149,6 +4198,31 @@ class template GkHcMix {
                 c++
             }
             xb[e] = acc * (1.0 / float(pa.hc))
+        }
+    }
+}
+
+//! a hyper-connection trunk's layer output rows as the block drafter reads them: the plain mean over the streams of each wide
+//! row, one element an invocation over the rows (`ARCHITECTURE_GPU_MTP_ACCEPT.md#dflash-hc-capture`)
+[ |> template_struct_instance]
+class template GkHcStreamMean {
+    @ssbo @binding = 0 @role = "read" res : array<float>    //! the wide rows [rows x hc x dim]
+    @ssbo @binding = 1 @role = "write" @off = "doff" dst : array<float>   //! the mean rows [rows x dim], a capture slot of its plane
+    @kargs pa : GkHcMixArgs
+
+    def hc_stream_mean_body {
+        let e = gl_GlobalInvocationID.x
+        if (e < pa.rows * pa.dim) {
+            let r = e / pa.dim
+            let i = e - r * pa.dim
+            let rb = r * pa.hc * pa.dim
+            var acc = 0.0
+            var c = 0u
+            while (c < pa.hc) {
+                acc += res[rb + c * pa.dim + i]
+                c++
+            }
+            dst[e] = acc * (1.0 / float(pa.hc))
         }
     }
 }
@@ -4298,6 +4372,7 @@ struct GkPleConvArgs {
     goff : uint
     coff : uint
     ringoff : uint
+    each : uint     //! the Vulkan stamp's: 1 = the rows are tokens of their own regions - row r at its token block's position, its taps off its region's ring but its own position's, which the panel holds
 }
 
 //! The side input's landing, one element an invocation over the rows: the dilated depthwise causal conv (a tap before the sequence
@@ -4407,6 +4482,43 @@ class template GkWgScan : GkWgReduce {
         cum = scan[tid] - v
     }
 }
+
+let QSA_TOK_WORDS = 8u   //! a row's words in the token block the indexer kernels read as words: the position first (`TokMeta`)
+
+let QSA_SEL_WG = 256u    //! the selection's threads a row: a row's score blocks and its mask words divide over them
+
+let QSA_SEL_REG = 128u   //! the scores a selection thread holds in registers: four mask words' blocks
+
+//! the QSA indexer's kernels' push (`ARCHITECTURE_GPU_VULKAN_HC_QSA.md#hc-qsa`)
+struct GkQsaArgs {
+    dim : uint      //! the block input's width
+    hs : uint       //! an indexer key's width
+    nh : uint       //! the indexer's query heads
+    ratio : uint    //! the cells a block
+    keep : uint     //! the blocks a query keeps
+    rows : uint     //! the rows of the dispatch
+    wbase : uint    //! the layer's first element in the projection weights: `hs` key rows then `nh * hs` query rows, `dim` each
+    nbase : uint    //! the layer's first element in the gains: the key's `hs`, then the query's
+    rbase : uint    //! the layer's first element in the region's raw-key rows, `hs` a position
+    pbase : uint    //! ... and in its pooled-key rows, `hs` a block
+    prow : uint     //! a row's stride in the projected rows: `hs + nh * hs`
+    cap : uint      //! the blocks a row's scores hold, `QSA_SEL_WG` times a multiple of 32
+    wtok : uint     //! 1 = a row's position is its token block's; 0 = the rows are a window's, row `r` at `pos0 + r`
+    pos0 : uint
+    row0 : uint     //! the scores and the picks: the dispatch's first row in the projected rows and in the masks (a window scores its rows a chunk at a time)
+    treg : uint     //! 1 = a row's region is its token block's (the rows of several streams in one step): its key rows sit `rstride` and `pstride` a region past `rbase` and `pbase`, the region its mirror offset over `mir_units`
+    mir_units : uint
+    rstride : uint
+    pstride : uint
+    kvlen : uint    //! the bias plane's keys a row (`QsaBiasT`)
+    half : uint     //! the rotated pairs of a key: the model's rope width over two
+    eps : float
+    wscale : float  //! a score's scale, 1 / sqrt(hs)
+    mscale : float  //! the rope's magnitude scale
+    lw : uint       //! the picks' list (`QsaListT`): a row's words - its count, then its blocks
+}
+
+let QSA_BIAS_DROP = -1.0e30   //! a dropped key's bias: under every score and the cm2 QSA stamps' running max seed, above the cm2 tile's floor
 
 //! The classifier tail's selection on the template both homes stamp, a workgroup of `WG` threads a row: the row's largest `K`
 //! logits with the ties at the K-th, its max and softmax denominator at the row's temperature, and the recent-window logits the
@@ -4949,6 +5061,7 @@ struct GkDnGateArgs {
     z_off : uint       //! the z rows' base in zrows
     wnorm_off : uint   //! the out-norm weight row's base in wn
     eps : float
+    hxs : uint         //! the `HXP` stamp's: the half-float rows' stride in `ohp` (elements)
 }
 
 //! The deltanet gated out-norm in place, one subgroup a (value head, row): the head's rms over ds, the out-norm weight row,
@@ -4960,6 +5073,18 @@ class template GkDnGate {
     @ssbo @binding = 1 @role = "readwrite" orows : array<float>   //! the raw o rows [rows x di], gated in place
     @ssbo @binding = 2 @role = "weight" wn : array<float>         //! the shared out-norm weight row [ds]
     @ssbo @binding = 3 @template_gate = HX oh : array<float16>    //! the gated rows as halves (the Metal window's out projection reads them)
+    @ssbo @binding = 3 @role = "write" @template_gate = HXP ohp : array<float16>   //! the gated rows as halves alone, a row at stride `pa.hxs`: the raw rows stay as the scan left them
+    @template_constant HXP : bool = false
+    @ssbo @binding = 0 @role = "alias" @template_gate = ZH zh : array<float16>      //! the z gate rows as halves (`ZH`: the z GEMM's half-float store)
+    @template_constant ZH : bool = false
+
+    def z_at(i : uint) : float {
+        static_if (ZH) {
+            return float(zh[i])
+        } else {
+            return zrows[i]
+        }
+    }
     @kargs pa : GkDnGateArgs
     @template_constant ZSIG : bool = false
     @template_constant RSQRT : bool = false
@@ -4981,10 +5106,14 @@ class template GkDnGate {
         for [unroll_full] (c in range(4)) {
             let e = lane + uint(c) * gl_SubgroupSize
             if (e < pa.ds) {
-                let g = ((v[c] * inv) * wn[pa.wnorm_off + e]) * dn_zgate(zrows[zb + e], ZSIG)
-                orows[ob + e] = g
-                static_if (HX) {
-                    oh[ob + e] = half_sat(g)
+                let g = ((v[c] * inv) * wn[pa.wnorm_off + e]) * dn_zgate(z_at(zb + e), ZSIG)
+                static_if (HXP) {
+                    ohp[p * pa.hxs + h * pa.ds + e] = half_sat(g)
+                } else {
+                    orows[ob + e] = g
+                    static_if (HX) {
+                        oh[ob + e] = half_sat(g)
+                    }
                 }
             }
         }
@@ -6636,6 +6765,7 @@ struct GkDflashWalkArgs {
     temp : float   //! the sampled stamp's drafter temperature (above 0)
     tbase : uint   //! the anchor's index in `tok` (a stream's block in a joint pass)
     rbase : uint   //! the walk's first row of `hsel` / `cid` / `cval`: stream b's b nd, its anchor at b (nd + 1) of `ids`, the picks past it
+    cbase : uint   //! the `CONF` stamp: the word of `ids` position 0's confidence lands at, the positions' after it
 }
 
 //! The selector's walk in one workgroup of 256, the kernel every home stamps: A[pred] staged, every (A[pred][i] * h_r[i]) * B[cand][i] staged, a lane a candidate
@@ -6644,6 +6774,7 @@ struct GkDflashWalkArgs {
 [ |> template_struct_instance]
 class template GkDflashWalk {
     @template_constant SOFT : bool = false
+    @template_constant CONF : bool = false   //!< each pick's confidence lands too, a float's bits at ids[cbase + r]: the pick's share of its position's scored slots' softmax (`dflash_pick_conf`)
     @ssbo @binding = 0 @role = "read" tok : array<uint>       //! the anchor at 0
     @ssbo @binding = 1 @role = "read" hsel : array<float>     //! [nd][rank]
     @ssbo @binding = 2 @role = "read" cid : array<uint>       //! [nd][k]
@@ -6713,6 +6844,22 @@ class template GkDflashWalk {
                     j++
                 }
             }
+        }
+    }
+
+    //! under `CONF`, position `r`'s pick `pk`'s confidence into ids[cbase + r]: its share of the softmax over the position's
+    //! scored slots
+    def land_conf(r, pk : uint) {
+        static_if (CONF) {
+            var z = 0.0
+            var jc = 0u
+            while (jc < ka.k) {
+                if (cid[(ka.rbase + r) * ka.k + jc] != 0xFFFFFFFFu) {
+                    z += exp(max(scs[jc] - scs[pk], -80.0))
+                }
+                jc++
+            }
+            ids[ka.cbase + r] = float_bits_to_uint(z > 0.0 ? 1.0 / z : 0.0)
         }
     }
 
@@ -6798,6 +6945,7 @@ class template GkDflashWalk {
                 static_if (SOFT) {
                     soft_pick(r, best, pk)
                 }
+                land_conf(r, pk)
                 let w = cid[(ka.rbase + r) * ka.k + pk]
                 pick[0] = w
                 ids[ka.rbase + ka.rbase / max(1u, ka.nd) + r + 1u] = w

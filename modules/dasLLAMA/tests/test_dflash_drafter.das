@@ -61,7 +61,9 @@ require _mlx_cells   // the 27B snapshot's own cells against mlx-lm, on its snap
 // without its files (the trunk, the drafters, the 27B snapshot), on a model file whose category the run does not name
 // (`../TEST_CATEGORIES.md`), on the 27B snapshot without DASLLAMA_PARITY_FULL=1, and
 // on the Metal device arms on a build without das_metal; the discrete-home cells skip on a build with no discrete GPU home,
-// with no armed GPU tier (`gpu_tier_armed`), where the residency plan does not fit the card, and when interpreted.
+// with no armed GPU tier (`gpu_tier_armed`), where the residency plan does not fit the card, and when interpreted. The two
+// model-free cut cells' trunk-default legs skip where the environment asks a cut of its own (`DASLLAMA_DFLASH_CONFIDENCE`,
+// `DASLLAMA_MTP_CHAIN_MIN_P`): there is no default left to read.
 // The NextN head's lossless gate on the large -MTP- carriers sits beside them:
 // self-speculative greedy decode token for token against plain decode on the
 // 64-trunk-layer Qwen3.6-27B-MTP, on its block's CPU form beside its served image's MTP
@@ -141,6 +143,99 @@ def test_dflash_metal_seat_rows(t : T?) {
         t |> equal(metal_verify_rows_for(false, false, false), MTP_MAX_ROWS, "control: a round with no block drafter keeps its rows")
     } else {
         t |> skip("the Metal verify seat's rows: no Metal home in this build")
+    }
+}
+
+[test(description = "The block drafter's confidence cut: a pick's confidence is its share of its position's scored slots' softmax (an empty slot adds nothing), a round keeps the leading drafts whose confidences' running product stays at or above the cut, the setter clamps a negative cut to off, and unset a routed hyper-connection trunk runs its own default cut where every other trunk runs none")]
+def test_dflash_confidence_cut(t : T?) {
+    t |> run("a pick's confidence is its softmax share of the scored slots") @(t : T?) {
+        let scores <- [2.0, 1.0, 0.0, -3.4e38]
+        let want = 1.0 / (1.0 + exp(-1.0) + exp(-2.0))
+        t |> success(abs(dflash_pick_conf(scores, 4l, 0l) - want) < 1.0e-6, "the best of three scored slots and an empty one")
+        t |> success(abs(dflash_pick_conf(scores, 4l, 1l) - want * exp(-1.0)) < 1.0e-6, "control: the second slot's share is the best's times e^-1")
+        t |> success(abs(dflash_pick_conf(scores, 1l, 0l) - 1.0) < 1.0e-7, "one slot holds the whole share")
+        let ties <- [0.5, 0.5]
+        t |> success(abs(dflash_pick_conf(ties, 2l, 0l) - 0.5) < 1.0e-7, "two equal slots halve it")
+    }
+    t |> run("a round keeps its drafts while the running product stays at or above the cut") @(t : T?) {
+        let conf <- [0.9, 0.9, 0.5, 0.9]
+        t |> equal(dflash_conf_keep(conf, 4l, 0.5), 2l, "0.9, 0.81, then 0.405 under 0.5: two drafts")
+        t |> equal(dflash_conf_keep(conf, 4l, 0.4), 3l, "0.405 holds at 0.4, 0.3645 does not: three drafts")
+        t |> equal(dflash_conf_keep(conf, 4l, 0.3), 4l, "every product at or above 0.3: all four")
+        t |> equal(dflash_conf_keep(conf, 4l, 0.95), 0l, "the first draft under the cut: none, the round steps plain")
+        t |> equal(dflash_conf_keep(conf, 2l, 0.3), 2l, "the count never passes the drafts asked")
+        let edge <- [0.5]
+        t |> equal(dflash_conf_keep(edge, 1l, 0.5), 1l, "a product equal to the cut is kept")
+    }
+    t |> run("the setter clamps a negative cut to off and the getter reads it back") @(t : T?) {
+        let prior = get_dflash_confidence()
+        set_dflash_confidence(0.5)
+        t |> equal(get_dflash_confidence(), 0.5, "the cut set")
+        t |> equal(block_drafter_confidence(), 0.5, "... and read through the public surface")
+        set_block_drafter_confidence(-1.0)
+        t |> equal(get_dflash_confidence(), 0.0, "a negative cut is off")
+        set_dflash_confidence(prior)
+        unset_dflash_confidence()
+    }
+    t |> run("unset, a round over a hyper-connection trunk of routed experts runs the default cut and any other trunk none; a set cut stands on both, a negative one is off") @(t : T?) {
+        unset_dflash_confidence()
+        if (dflash_confidence_set()) {
+            t |> skip("DASLLAMA_DFLASH_CONFIDENCE asks a cut in this process: no trunk default to read")
+            return
+        }
+        var hc <- Model()
+        hc.config.hc_count = 4l
+        hc.config.n_expert = 8l
+        var plain <- Model()
+        plain.config.n_expert = 8l
+        var dense <- Model()
+        dense.config.hc_count = 4l
+        t |> equal(dflash_round_cut(hc), DFLASH_HC_CUT, "the routed hyper-connection trunk's own default")
+        t |> equal(dflash_round_cut(plain), 0.0, "a routed trunk without hyper-connections keeps every draft")
+        t |> equal(dflash_round_cut(dense), 0.0, "as does a hyper-connection trunk without routed experts")
+        set_dflash_confidence(0.3)
+        t |> equal(dflash_round_cut(hc), 0.3, "a set cut stands over the default")
+        t |> equal(dflash_round_cut(plain), 0.3, "... and on a trunk with none")
+        set_dflash_confidence(-1.0)
+        t |> equal(dflash_round_cut(hc), 0.0, "a negative cut keeps every draft where the default would cut")
+        unset_dflash_confidence()
+        t |> equal(dflash_round_cut(hc), DFLASH_HC_CUT, "unset again, the default is back")
+        delete hc
+        delete plain
+        delete dense
+    }
+}
+
+[test(description = "Unset, `mtp_round_chain_min_p` answers `MTP_HC_CHAIN_MIN_P` for a greedy round over a hyper-connection trunk of routed experts and none for its sampled round or for any other trunk; a set cut stands on every trunk and round, a cut set to zero keeps the whole depth, and the pin puts the unset state back")]
+def test_mtp_chain_cut_default(t0 : T?) {
+    t0 |> run("the NextN chain cut's trunk default, a set cut over it, and the pin") @(t : T?) {
+        let pin = mtp_chain_min_p_pin()
+        if (pin.pinned) {
+            t |> skip("DASLLAMA_MTP_CHAIN_MIN_P asks a cut in this process: no trunk default to read")
+            return
+        }
+        var hc <- Model()
+        hc.config.hc_count = 4l
+        hc.config.n_expert = 8l
+        var plain <- Model()
+        plain.config.n_expert = 8l
+        var dense <- Model()
+        dense.config.hc_count = 4l
+        t |> equal(mtp_round_chain_min_p(hc, false), MTP_HC_CHAIN_MIN_P, "the routed hyper-connection trunk's greedy round runs the default")
+        t |> equal(mtp_round_chain_min_p(hc, true), 0.0, "its sampled round drafts the whole depth")
+        t |> equal(mtp_round_chain_min_p(plain, false), 0.0, "a routed trunk without hyper-connections drafts the whole depth")
+        t |> equal(mtp_round_chain_min_p(dense, false), 0.0, "as does a hyper-connection trunk without routed experts")
+        set_mtp_chain_min_p(0.3)
+        t |> equal(mtp_round_chain_min_p(hc, false), 0.3, "a set cut stands over the default")
+        t |> equal(mtp_round_chain_min_p(hc, true), 0.3, "... on a sampled round")
+        t |> equal(mtp_round_chain_min_p(plain, false), 0.3, "... and on a trunk with no default")
+        set_mtp_chain_min_p(0.0)
+        t |> equal(mtp_round_chain_min_p(hc, false), 0.0, "a cut set to zero keeps the whole depth where the default would cut")
+        restore_mtp_chain_min_p(pin)
+        t |> equal(mtp_round_chain_min_p(hc, false), MTP_HC_CHAIN_MIN_P, "the pin puts the default back")
+        delete hc
+        delete plain
+        delete dense
     }
 }
 

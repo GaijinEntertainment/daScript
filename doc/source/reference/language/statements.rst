@@ -288,6 +288,81 @@ When iterating over containers of tuples, elements can be unpacked directly:
         print("{a} {b} {c}\n")
     }
 
+.. _loop_hints:
+
+^^^^^^^^^^
+Loop hints
+^^^^^^^^^^
+
+.. index::
+    pair: loop; hints
+
+A ``for`` or a ``while`` loop takes a list of hints in brackets right after the keyword.
+A hint never changes what the loop computes; it tells the compiler how to build the loop:
+
+.. das-doc: alt
+.. code-block:: das
+
+    var total = 0
+    for [unroll_count = 4] ( i in range(0, 100) ) {
+        total += i
+    }
+    var left = 100
+    while [unroll_disable] ( left > 0 ) {
+        left--
+    }
+
+Only the JIT acts on a hint, and a hint name the JIT does not know is a compile error.
+There is one exception: ``unroll`` and ``unroll_disable`` also control the compile-time
+loop unroll in the interpreter, AOT and JIT alike (``dont_unroll`` does not; see
+``loop_unroll_cost`` in :ref:`Options <options>`).
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
+
+   * - Hint
+     - Meaning
+   * - ``unroll``
+     - Unroll the loop.
+   * - ``unroll_full``
+     - Unroll the loop completely. It takes effect only when the number of iterations is
+       known at compile time.
+   * - ``unroll_count = N``
+     - Unroll ``N`` iterations at a time.
+   * - ``unroll_disable``, ``dont_unroll``
+     - Do not unroll the loop.
+   * - ``unroll_and_jam``, ``unroll_and_jam_disable``
+     - Unroll this outer loop and merge the copies of its inner loop, or forbid that.
+   * - ``vectorize``, ``vectorize_disable``
+     - Vectorize the loop, or forbid that.
+   * - ``vectorize_width = N``
+     - Vectorize with ``N`` elements in a vector.
+   * - ``vectorize_predicate``
+     - Vectorize the last few iterations too, with masked vector operations, instead of
+       running them one at a time.
+   * - ``interleave_count = N``
+     - Run ``N`` copies of the vector body at once.
+   * - ``distribute``
+     - Split the loop into several loops when that lets a part of it vectorize.
+   * - ``disable_nonforced``
+     - Apply only the transformations the other hints ask for.
+   * - ``licm_versioning_disable``
+     - Do not make a second copy of the loop to move invariant code out of it.
+   * - ``align = N``
+     - Start the loop at an address that is a multiple of ``N`` bytes; ``N`` is a power of
+       two from 1 to 4096.
+
+A hint with a value takes an integer or the name of a constant integer global. Any other
+value is a compile error in every mode.
+
+``align`` is for a small loop that runs often. On x86-64 the compiler starts a loop on a
+16-byte boundary, so a loop of a few instructions can cross the end of a 64-byte block of
+code. On some processors every iteration of such a loop then takes one cycle more.
+``for [align = 64]`` puts the loop at the start of a block. The padding in front of it is
+up to ``N - 1`` bytes, so put the hint only on a loop where a measurement shows that it
+helps.
+
 -------
 break
 -------

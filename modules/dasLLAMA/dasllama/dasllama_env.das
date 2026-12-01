@@ -46,6 +46,12 @@ struct public EngineEnv {
     @clarg_doc = "Pin prefill to one registered override by name (e.g. metal, vulkan); anything else declines before upload."
     pin_prefill : string = ""
 
+    @clarg_doc = "The block drafter's confidence cut (DFlash2): a greedy round keeps its drafts while the running product of their selector probabilities - a pick's share of its position's top-k scores' softmax - stays at or above this; the verify runs one row a kept draft, so a draft the drafter itself doubts costs no row. 0 (default) leaves a trunk its own default - 0.5 over a hyper-connection trunk of routed experts, none elsewhere - and a negative value keeps every draft. The server's --draft-confidence and set_dflash_confidence set the same."
+    dflash_confidence : float = 0.0
+
+    @clarg_doc = "The draft head's chain cut (MTP / NextN): a round of several drafts stops drafting at the first draft the head holds under this probability - that draft still takes its verify row, the ones after it are never drafted. 0 (default) leaves a trunk its own default - 0.5 on a greedy round over a hyper-connection trunk of routed experts, none elsewhere - and a negative value drafts the round's whole depth on every trunk; set_mtp_chain_min_p overrides it."
+    mtp_chain_min_p : float = 0.0
+
     @clarg_path
     @clarg_doc = "Split NextN/MTP head GGUF to attach to the trunk being loaded (the split mtp-<model>.gguf form: its blk.<n_layers>.* tensors become the draft block; its copies of the trunk's tables are ignored). Default: the mtp-<trunk basename> sibling beside the trunk when present. The head rides the split-shard walk, so one prepared image carries trunk and head."
     mtp_head : string = ""
@@ -156,8 +162,12 @@ struct public GpuTierEnv {
     gpu_ctx_strict : bool = false
 
     @clarg_default_doc = "0"
-    @clarg_doc = "The whole-model driver's prompt window in rows: the prefill panels' size, and the rows a hyper-connection model's host expert step and the hot pool's window chain take at once; a longer prompt runs as sequential windows, each paying every routed layer's expert pass again. 0 (the default) lets the driver pick: 4096 where its plan fits with the wider window's scratch, else 2048. Rounded down to a multiple of 128, never under 128; the plan charges the panels at this count, so a wider window shortens the K/V mirror or the pool."
+    @clarg_doc = "The whole-model driver's prompt window in rows: the prefill panels' size, and the rows a hyper-connection model's host expert step and the hot pool's window chain take at once; a longer prompt runs as sequential windows, each paying every routed layer's expert pass again. 0 (the default) lets the driver pick: 4096 where its plan fits with the wider window's scratch, else 2048. Rounded down to a multiple of 128, never under 128; the plan charges the panels at this count, so a wider window shortens the K/V mirror or the pool. A window past 4096 rows is the knob's alone, never the driver's pick: it reads each routed expert fewer times a prompt and costs scratch by the row (Qwen3.8-Flash-Next on the Radeon 8060S: about 0.75 MB a row, and about 2 percent of a 32k prompt's prefill at 16384 rows). A recurrent model takes one on the Vulkan home where its scans run the 32-row form and keeps to 4096 elsewhere; an indexer model's first window keeps to 4096 rows."
     gpu_pf_rows : int64 = 0l
+
+    @clarg_default_doc = "32"
+    @clarg_doc = "An integrated GPU's cap on a prompt window, in billions of rows x keys x key-row width: a window that attends a deep context comes down in 256-row steps until it is under the cap, since a layer's attention over a window is one job and the driver resets the device under a job that runs too long. 32 (the default) holds that job short on the Radeon 8060S with the slowest attention kernel; a larger value keeps a wide window whole where the model's attention is fast, 0 lifts the cap."
+    gpu_pf_key_gelems : int64 = 32l
 
     @clarg_default_doc = "0"
     @clarg_doc = "The recurrent-state checkpoint rows a mirror region keeps on the device, 1 to 4: the positions of a parked context a later request can take up without a prefill (a shared opening, a retried or edited last message). Each row is a whole recurrent state a stream. 0 = the plan's pick: 4, or the most it holds whole down to 1."
@@ -526,10 +536,14 @@ struct public VulkanEnv {
     @clarg_doc = "The Vulkan one-row command's wide twin (the form past the wide position) attends on the decode tile form on a flat layer of head 512 or 256 wherever the device has the tile's stamps: each K and V row read once for every query head of its K/V head, where the row form reads them once a group of query heads. 0 = the row form's wide pieces."
     vk_attn_tile_far : int64 = 1l
 
+    @clarg_default_doc = "the device's own"
+    @clarg_doc = "The classifier rows a speculative draft scores on the Vulkan home: the NextN head's draft and the block drafter's selected pass score the lowest token ids alone, so a token past the cut is never drafted and the verify's own pick stands at its position - the verify scores the whole vocabulary. 0 = the whole vocabulary; -1 = the device's own: 98304 rows on an AMD device, the whole vocabulary elsewhere."
+    vk_draft_rows : int64 = -1l
+
     @clarg_doc = "The Vulkan home's prefill flash pass at a head of 256 on its wide cm2 stamps - 128 query rows of a head a workgroup, the keys walked once for all of them (the deltanet hybrids' attention, gemma-3's global layers): a whole pass with no softcap. 0 = the 64-row stamps."
     vk_fa_wide : int64 = 1l
 
-    @clarg_doc = "The alternate stamps the class slots serve, a bit a slot, in place of the box's raced set (the sidecar's vk_alt_stamps): bit 0 the q8 decode GEMV's load-ahead stamp at the device's own subgroup width, bit 1 every format's KHR window tile with its K walk rotated a weight tile, bit 2 the window's deltanet scan on the per-token stamp in place of the chunked one, bit 3 the q8 decode GEMV that carries the residual step with every row's K walk rotated, bits 4 to 7 the routed block's columns on the int8 tiles (the gate and up m pieces, their s pieces, the down's m pieces, its s pieces), bit 8 every KHR flash-attention stamp with its workgroups tile-first, bit 9 the one-row step's routed gate and up on their own dispatches in place of the fused gate-up leaf, bit 10 the N-column GEMV leaves' rotated twins over a plane whose quant rows sit a power of two apart. 0 serves every class its own stamp; -1 leaves the box's set."
+    @clarg_doc = "The alternate stamps the class slots serve, a bit a slot, in place of the box's raced set (the sidecar's vk_alt_stamps): bit 0 the q8 decode GEMV's load-ahead stamp at the device's own subgroup width, bit 1 every format's KHR window tile with its K walk rotated a weight tile, bit 2 the window's deltanet scan on the per-token stamp in place of the chunked one, bit 3 the q8 decode GEMV that carries the residual step with every row's K walk rotated, bits 4 to 7 the routed block's columns on the int8 tiles (the gate and up m pieces, their s pieces, the down's m pieces, its s pieces), bit 8 every KHR flash-attention stamp with its workgroups tile-first, bit 9 the one-row step's routed gate and up on their own dispatches in place of the fused gate-up leaf, bit 10 the N-column GEMV leaves' rotated twins over a plane whose quant rows sit a power of two apart, bit 11 a wide step's routed down GEMV on a per-32 plane with a region's rows together. 0 serves every class its own stamp; -1 leaves the box's set."
     vk_alt_stamps : int64 = -1l
 
     @clarg_doc = "Place the planes in the ReBAR device-local host-visible memory type (one larger than 1 GB present) and write uploads straight into them. Off by default: on the NVIDIA WDDM driver a mapped plane is a host-side shadow the manager parks in system memory under pressure, and a host-experts plan then decodes at PCIe speed (gemma-4 26B Q8_0 8.1 tok/s mapped against 32.7 staged, the 35B-A3B 38 against 71: debug-jit readings, the ReBAR entry in modules/dasLLAMA/PERF_LEDGER.md) - the default stages every upload into unmapped device-local planes."

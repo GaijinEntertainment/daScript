@@ -25,22 +25,28 @@ require _metal_mtp_cells   // the Metal MTP rail's arms on the served image
 require _metal_blob_twin   // metal_overrides_seat: the capture cell's overrides put back
 require _scheduler_cells   // capture_stops_leg, counting_prompt: the n-gram capture cell
 require _compares   // mismatch_exact, logits_maxdiff: the capture cell's compares
+require _scheduler_rig   // sched_replies: the block-drafter cell's streams
+require dasllama/dasllama_dflash   // dflash_on_device: the block-drafter cell's pass runs on the device
+require dasllama/dasllama_gpu_knee   // nolint:STYLE030,LINT019 — VK_DRAFT_ROWS_AMD: the draft cut the Vulkan cell pins, unused in the darwin world
+require dasllama/dasllama_lever   // with_put_back: the cell's pins handed back however it leaves
+require ?vulkan dasllama/dasllama_vulkan_common   // set_vk_draft_rows_: the cell's draft cut
 
-// The whole-model resident driver on the hyper-connection carrier (Qwen3.8-Flash-Next UD-IQ4_XS, three shards, the large tier,
-// DASLLAMA_GPU=1): the wide residual's mixer seams, the n-gram side input and the deltanet sigmoid out-gate on the device, the
-// routed experts summed on the host between the segments of the window chain and of the split token command. The forced-feed
-// logits-tolerance form of test_gpu_resident_hybrid: the same fixed tokens through the armed driver - the prompt through the
-// window chain, every step through the token command - and through the all-CPU chain, the CPU chain routing as the device
-// arm did (the decode pick tape): 512 experts top-10 over 4 mixed streams flip a near-tie on kernel-order noise alone, and
-// one flipped expert moves the whole row past any bar. Every row's logits within the bar, the one-step-off control past it.
-// The NextN cells (the draft, the speculative round) also need the split head shard beside the trunk
-// (Qwen3.8-Flash-Next-GGUF/MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf) and skip without it. The NextN draft and the two-token
-// prompt ride one block (`test_gpu_resident_hc_forms`), with the self-speculative decode's invariance pair on its head-pinned
-// CPU form (`_mtp_cpu_cells.das`, on every box under DASLLAMA_PARITY_FULL=1), and on the Metal
-// home's head-pinned served image the support matrix's qwen4exp row, the scheduler's n-gram
-// capture and the Metal MTP rail's arms; the cells that
-// drop the device mid-cell to read the CPU chain on the same load - the verify round, the forced feed, the continuation - hold
-// their own loads.
+// The whole-model resident driver on the hyper-connection carrier (Qwen3.8-Flash-Next UD-IQ4_XS, three shards, the large
+// tier, DASLLAMA_GPU=1): the wide residual's mixer seams, the n-gram side input and the deltanet sigmoid out-gate on the
+// device, the routed experts on the device where the card holds them (the whole form) and summed on the host between the
+// segments of the window chain and of the split token command where it does not (the host form).
+// `test_gpu_resident_hc_forms` loads the trunk once on the device and once on the CPU, both with the split head shard
+// (Qwen3.8-Flash-Next-GGUF/MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf), and skips without the trunk or the head: the
+// device half runs the forced feed, the NextN draft, the speculative round and the continuation, and hands the CPU half
+// its rows and its expert picks (the decode pick tape; the device's own picks through the pick log in the whole form) -
+// the routed experts' top-10 over 4 mixed streams flip a near-tie on kernel-order noise alone, and one flipped expert moves the
+// whole row past any bar. Every row's logits within the bar, the one-step-off control past it. The CPU form also runs
+// the self-speculative decode's invariance pair (`_mtp_cpu_cells.das`), and the Metal home's head-pinned served image
+// the support matrix's qwen4exp row, the scheduler's n-gram capture and the Metal MTP rail's arms.
+// `test_gpu_resident_hc_block_rounds` loads the Flash-Next Coder (IQ1_M, two shards) with the same head at two mirror
+// regions and attaches the DFlash2 drafter (drafters/Qwen3.8-Flash-Next-DFlash2-GGUF): it skips without the Coder, the
+// head or the drafter, off the Vulkan home (`vulkan_home_asked`: the joint round is that tier's) and in a build
+// without dasVulkan.
 
 [init]
 def private allow_cpu_prefill_intent() {
@@ -61,19 +67,8 @@ let private SPLIT_CARRY_BAR_REL = 0.10
 //! (both PERF_LEDGER.md, the NextN entry: the verify cell's readings)
 let private WIDE_BAR_REL = 0.35
 let private WIDE_CARRY_BAR_REL = 0.25
-let private FN_TRUNK = "Qwen3.8-Flash-Next-GGUF/UD-IQ4_XS/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf"
 let private FN_HEAD = "Qwen3.8-Flash-Next-GGUF/MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf"
 let private DRAFT_TOKEN = 3000l
-
-//! the trunk ready on the armed tier, and its head file beside it where `head`; false after the loud skip on the f32 mirror
-def private hc_ready(t : T?; head : bool = true) : bool {
-    if (!resident_ready(t, path_join(models_dir(), FN_TRUNK)) || (head && !model_available(t, path_join(models_dir(), FN_HEAD)))) return false
-    if (g_env_vulkan.vk_kv32 != 0l) {
-        t |> skip("DASLLAMA_VK_KV32=1: the f32 mirror passes every f16 session as codec")
-        return false
-    }
-    return true
-}
 
 struct private Round {
     draft : int64
@@ -82,10 +77,48 @@ struct private Round {
     h0 : array<float>   //! the carry the round drafted from (the prompt's last wide residual)
 }
 
+//! what the trunk's device form leaves its CPU form: each cell's device rows, and the expert picks the CPU chain replays - the
+//! host's own tape where the host selected (the host form), the picks the device's log landed where the card holds the experts
+struct private HcDeviceHalf {
+    ran : bool
+    whole : bool                  //! the device selected the experts: the tapes are the pick log's
+    chain : array<array<float>>   //! the window chain's row, then a row a fed token
+    chain_tape : array<int64>
+    chain_ran : bool
+    round : Round
+    round_tape : array<int64>     //! the head's select, then the two rows' selects a layer
+    round_ran : bool
+    draft : Draft
+    draft_h0 : array<float>       //! the carry the draft read: the prompt's last wide residual
+    draft_pick : int64
+    draft_scored : int64          //! the classifier rows the draft scored
+    draft_tape : array<int64>     //! the head's one select
+    draft_ran : bool
+    ring : array<float>           //! the n-gram conv ring after the continuation
+    ring_tape : array<int64>      //! the continuation's two windows' picks as the one window's over the whole prompt
+    ring_ran : bool
+}
+
+//! a device half's tape opens: the host records where it selects; the whole form's selects land in the pick log
+def private tape_open(whole : bool) {
+    if (!whole) {
+        moe_pick_tape(MoePickTape.record)
+    }
+}
+
+//! ... and closes: the host's tape copied into `tape`
+def private tape_close(whole : bool; var tape : array<int64>) {
+    if (!whole) {
+        delete tape
+        tape <- moe_pick_tape_picks()
+        moe_pick_tape(MoePickTape.off)
+    }
+}
+
 //! one speculative round on the device over `prompt`: the draft, the two-row verify, the accept or the rollback - the counters say
 //! every seat served, the accept follows row 0's argmax, and the pick tape records the head's select then the rows' selects a layer
 [cold_path]
-def private hc_round(t : T?; tr : Model; prompt : array<int64>) : Round {
+def private hc_round(t : T?; tr : Model; prompt : array<int64>; whole : bool; var tape : array<int64>) : Round {
     var s <- create_session(tr, mirror_kv_dtype())
     let spec0 = get_mtp_spec()
     set_mtp_spec(true)
@@ -95,9 +128,12 @@ def private hc_round(t : T?; tr : Model; prompt : array<int64>) : Round {
     let drafts0 = moe_gpu_resident_drafts()
     let verifies0 = moe_gpu_resident_verifies()
     let rollbacks0 = moe_gpu_resident_rollbacks()
-    moe_pick_tape(MoePickTape.record)
+    tape_open(whole)
     let acc = mtp_spec_round(tr, s, DRAFT_TOKEN)
-    moe_pick_tape(MoePickTape.off)
+    tape_close(whole, tape)
+    if (whole) {   // the head's slot holds the draft's select, a trunk slot the verify's two rows
+        t |> success(landed_slot_picks(tr.config.n_layers, 1l, false, tape) && landed_trunk_picks(tr, 2l, false, tape), "the pick log landed the round's selects: the head's, then two rows a routed layer")
+    }
     set_mtp_spec(spec0)
     t |> equal(moe_gpu_resident_drafts(), drafts0 + 1l, "the round's draft ran on the device")
     t |> equal(moe_gpu_resident_verifies(), verifies0 + 1l, "the round's verify ran on the device")
@@ -151,70 +187,81 @@ def private lane_steps(tr : Model; var s : Session; tok0, tok1, k : int64; carry
 
 //! one speculative round on the device (the draft, the two-row verify, the accept or the rollback): its two rows and wide carry rows
 //! against the split command's one-row steps and the CPU's on the round's pick lanes, the other row as each row's control
-[test(description = "On Qwen3.8-Flash-Next with its NextN head, one device speculative round accepts exactly where row 0's argmax is the draft, and its two verify rows and wide carry rows sit within bar of the split command's and the CPU's one-row steps on the same pick lanes")]
-def test_gpu_resident_hc_mtp_verify(t : T?) {
-    own_load("drops the model before its last step: the device model dropped mid-cell, the device arm's taped expert picks replayed on the CPU chain over the same load - the tape holds one load's picks")
-    t |> run("Qwen3.8-Flash-Next + its split head: one speculative round with the draft and the two-row verify on the device against the CPU chain over the same tokens") @(t : T?) {
-        if (!hc_ready(t)) return
-        set_mtp_head_path(path_join(models_dir(), FN_HEAD))
-        var tr <- load_model_(path_join(models_dir(), FN_TRUNK), QuantMode.q8)
-        clear_mtp_head_path()
-        t |> success(!mtp_head_path_pin().set, "the head pin is cleared for the process after the load")
-        t |> success(moe_gpu_resident_active(), "the whole-model driver armed on the trunk and its head (the load log names any decline)")
-        t |> equal(rdec_token_n_rows(), RDEC_ROUTED_SLOTS / 10l, "the N-row command steps the rows the routed slot planes hold a row's ten picks for: {RDEC_ROUTED_SLOTS} over 10")
-        with_dasllama_jobque_() {
-            let tape_before = moe_pick_tape_mode()
-            var prompt <- resident_prompt(HC_PROMPT)
-            var r <- hc_round(t, tr, prompt)
-            let heat = g_env_gpu.gpu_heat ?? HOT_SLOTS_AUTO
-            let k = tr.config.n_expert_used
-            let nl = tr.config.n_layers
-            var sd <- create_session(tr, mirror_kv_dtype())
-            let spec1 = get_mtp_spec()
-            set_mtp_spec(true)   // the split steps land the carry
-            forward_prefill(tr, sd, prompt, long_length(prompt), 0l)
-            sd.n_past = long_length(prompt)
-            var ds <- lane_steps(tr, sd, DRAFT_TOKEN, r.draft, k, true)
-            set_mtp_spec(spec1)
-            delete sd
-            t |> equal(ds.seen, 2l * nl, "the two split steps replayed the rows' lanes, a select a routed layer each")
-            row_within_ctrl(t, "hc verify row 0 against the split command's one-row step, picks alike (DASLLAMA_GPU_HEAT {heat})", r.dev0, ds.l0, ds.l1, HC_SPLIT_BAR_REL, "(the split command's row 1 as the control)")
-            row_within_ctrl(t, "hc verify row 1 against the split command's one-row step, picks alike (DASLLAMA_GPU_HEAT {heat})", r.dev1, ds.l1, ds.l0, HC_SPLIT_BAR_REL, "(the split command's row 0 as the control)")
-            row_within_ctrl(t, "hc verify carry row 0 against the split command's one-row step, picks alike (DASLLAMA_GPU_HEAT {heat})", r.devh0, ds.h0, ds.h1, SPLIT_CARRY_BAR_REL, "(the split command's carry row 1 as the control)")
-            row_within_ctrl(t, "hc verify carry row 1 against the split command's one-row step, picks alike (DASLLAMA_GPU_HEAT {heat})", r.devh1, ds.h1, ds.h0, SPLIT_CARRY_BAR_REL, "(the split command's carry row 0 as the control)")
-            delete ds
-            moe_gpu_drop_model()
-            var sc <- create_session(tr, mirror_kv_dtype())
-            forward_prefill(tr, sc, prompt, long_length(prompt), 0l)
-            sc.n_past = long_length(prompt)
-            moe_pick_tape_lane(0l, 1l, k)
-            var cpu_draft <- draft_from(tr, sc, DRAFT_TOKEN, HC_PROMPT - 1l, r.h0)
-            let tape_d = moe_pick_tape_stats()
-            var cs <- lane_steps(tr, sc, DRAFT_TOKEN, r.draft, k, false)
-            t |> equal(tape_d.seen + cs.seen, 1l + 2l * nl, "the CPU draft and the two token steps replayed the round's selects, a lane each")
-            let cpu_a = argmax_of(cpu_draft.logits)
-            to_log(LOG_INFO, "hc round: the CPU draft's argmax {cpu_a} '{decode_(tr, [cpu_a])}' against the device's draft {r.draft} '{decode_(tr, [r.draft])}'; tape: {tape_d.seen + cs.seen} selects replayed, {tape_d.miss} of the CPU draft's own picks off the device head's\n")
-            row_within_ctrl(t, "hc verify row 1 logits against the CPU's one-row step", r.dev1, cs.l1, cs.l0, WIDE_BAR_REL, "(the CPU's row 0 as the control)")
-            row_within_ctrl(t, "hc verify row 0 logits against the CPU's one-row step", r.dev0, cs.l0, cs.l1, WIDE_BAR_REL, "(the CPU's row 1 as the control)")
-            row_within_ctrl(t, "hc verify wide carry row 0 against the CPU's one-row step", r.devh0, cs.h0, cs.h1, WIDE_CARRY_BAR_REL, "(the CPU's carry row 1 as the control)")
-            row_within_ctrl(t, "hc verify wide carry row 1 against the CPU's one-row step", r.devh1, cs.h1, cs.h0, WIDE_CARRY_BAR_REL, "(the CPU's carry row 0 as the control)")
-            delete cs
-            delete cpu_draft
-            delete sc
-            delete r
-            delete prompt
-            t |> equal(int(moe_pick_tape_mode().mode), int(tape_before.mode), "the pick tape is back at the mode the cell found")
-        }
-        delete tr
+//! the speculative round's device half: the round on the device, its rows and its picks kept; where the host selects, the two
+//! verify rows against the split command's one-row steps on the round's pick lanes too
+def private hc_round_device(t : T?; tr : Model; var d : HcDeviceHalf) {
+    t |> equal(rdec_token_n_rows(), RDEC_ROUTED_SLOTS / 10l, "the N-row command steps the rows the routed slot planes hold a row's ten picks for: {RDEC_ROUTED_SLOTS} over 10")
+    let tape_before = moe_pick_tape_mode()
+    var prompt <- resident_prompt(HC_PROMPT)
+    d.round <- hc_round(t, tr, prompt, d.whole, d.round_tape)
+    let k = tr.config.n_expert_used
+    let nl = tr.config.n_layers
+    t |> equal(long_length(d.round_tape), (1l + 2l * nl) * k, "the round left its picks: the head's select, then the two rows' selects a layer")
+    if (d.whole) {
+        to_log(LOG_INFO, "hc round: the device selects its experts - the round's rows are held to the CPU's one-row steps on its landed picks\n")
+    } else {
+        let heat = g_env_gpu.gpu_heat ?? HOT_SLOTS_AUTO
+        var sd <- create_session(tr, mirror_kv_dtype())
+        let spec1 = get_mtp_spec()
+        set_mtp_spec(true)   // the split steps land the carry
+        forward_prefill(tr, sd, prompt, long_length(prompt), 0l)
+        sd.n_past = long_length(prompt)
+        var ds <- lane_steps(tr, sd, DRAFT_TOKEN, d.round.draft, k, true)
+        set_mtp_spec(spec1)
+        delete sd
+        t |> equal(ds.seen, 2l * nl, "the two split steps replayed the rows' lanes, a select a routed layer each")
+        row_within_ctrl(t, "hc verify row 0 against the split command's one-row step, picks alike (DASLLAMA_GPU_HEAT {heat})", d.round.dev0, ds.l0, ds.l1, HC_SPLIT_BAR_REL, "(the split step of row 1 as the control)")
+        row_within_ctrl(t, "hc verify row 1 against the split command's one-row step, picks alike (DASLLAMA_GPU_HEAT {heat})", d.round.dev1, ds.l1, ds.l0, HC_SPLIT_BAR_REL, "(the split step of row 0 as the control)")
+        row_within_ctrl(t, "hc verify carry row 0 against the split command's one-row step, picks alike (DASLLAMA_GPU_HEAT {heat})", d.round.devh0, ds.h0, ds.h1, SPLIT_CARRY_BAR_REL, "(the split step's carry of row 1 as the control)")
+        row_within_ctrl(t, "hc verify carry row 1 against the split command's one-row step, picks alike (DASLLAMA_GPU_HEAT {heat})", d.round.devh1, ds.h1, ds.h0, SPLIT_CARRY_BAR_REL, "(the split step's carry of row 0 as the control)")
+        delete ds
     }
+    delete prompt
+    t |> equal(int(moe_pick_tape_mode().mode), int(tape_before.mode), "the pick tape is back at the mode the cell found")
+    d.round_ran = true
 }
 
-//! the NextN head on the hyper-connection chain, on the head form `tr`: one device draft against the CPU forward_mtp over the
-//! same carry and the head rows the chain warmed (hydrated to the host), the CPU draft one row back as the control
-def private hc_mtp_draft_cell(t : T?; tr : Model) {
+//! ... and its CPU half on sessions of `kv`: the CPU draft and the two tokens' one-row steps on the round's pick lanes, against
+//! the round's two verify rows and wide carry rows
+def private hc_round_cpu(t : T?; tr : Model; d : HcDeviceHalf; kv : KVDtype) {
+    let k = tr.config.n_expert_used
+    let nl = tr.config.n_layers
+    var prompt <- resident_prompt(HC_PROMPT)
+    var sc <- create_session(tr, kv)
+    forward_prefill(tr, sc, prompt, long_length(prompt), 0l)
+    sc.n_past = long_length(prompt)
+    var cpu_draft : Draft
+    var cs : LaneSteps
+    var tape_d = (seen = 0l, miss = 0l)
+    with_put_back($ {
+        moe_pick_tape(MoePickTape.off)
+    }) {
+        moe_pick_tape_replay_from(d.round_tape)
+        moe_pick_tape_lane(0l, 1l, k)
+        delete cpu_draft
+        cpu_draft <- draft_from(tr, sc, DRAFT_TOKEN, HC_PROMPT - 1l, d.round.h0)
+        tape_d = moe_pick_tape_stats()
+        delete cs
+        cs <- lane_steps(tr, sc, DRAFT_TOKEN, d.round.draft, k, false)
+    }
+    t |> equal(tape_d.seen + cs.seen, 1l + 2l * nl, "the CPU draft and the two token steps replayed the round's selects, a lane each")
+    let cpu_a = argmax_of(cpu_draft.logits)
+    to_log(LOG_INFO, "hc round: the CPU draft's argmax {cpu_a} '{decode_(tr, [cpu_a])}' against the device's draft {d.round.draft} '{decode_(tr, [d.round.draft])}'; tape: {tape_d.seen + cs.seen} selects replayed\n")
+    row_within_ctrl(t, "hc verify row 1 logits against the CPU's one-row step", d.round.dev1, cs.l1, cs.l0, WIDE_BAR_REL, "(the CPU's row 0 as the control)")
+    row_within_ctrl(t, "hc verify row 0 logits against the CPU's one-row step", d.round.dev0, cs.l0, cs.l1, WIDE_BAR_REL, "(the CPU's row 1 as the control)")
+    row_within_ctrl(t, "hc verify wide carry row 0 against the CPU's one-row step", d.round.devh0, cs.h0, cs.h1, WIDE_CARRY_BAR_REL, "(the CPU's carry row 1 as the control)")
+    row_within_ctrl(t, "hc verify wide carry row 1 against the CPU's one-row step", d.round.devh1, cs.h1, cs.h0, WIDE_CARRY_BAR_REL, "(the CPU's carry row 0 as the control)")
+    delete cs
+    delete cpu_draft
+    delete sc
+    delete prompt
+}
+
+//! the NextN head on the hyper-connection chain, its device half: one draft through the resident head, its logits, carry and
+//! pick kept with the carry it read and the head's one select
+def private hc_draft_device(t : T?; tr : Model; var d : HcDeviceHalf) {
     t |> success(!mtp_head_path_pin().set, "the head pin is cleared for the process after the load")
     t |> equal(tr.config.n_layer_nextn, 1l, "the split head attached")
-    t |> success(moe_gpu_resident_active(), "the whole-model driver armed on the trunk and its head (the load log names any decline)")
     let tape_before = moe_pick_tape_mode()
     var prompt <- resident_prompt(HC_PROMPT)
     var s <- create_session(tr, mirror_kv_dtype())
@@ -224,93 +271,141 @@ def private hc_mtp_draft_cell(t : T?; tr : Model) {
     s.n_past = long_length(prompt)
     set_mtp_spec(spec0)
     t |> equal(s.mtp_h_pos1, HC_PROMPT, "the window chain landed the wide carry at the prompt's end")
-    var h0 <- [for (x in s.mtp_h); x]
-    t |> equal(long_length(h0), hc_dim(tr.config), "the carry is the wide residual")
+    d.draft_h0 <- [for (x in s.mtp_h); x]
+    t |> equal(long_length(d.draft_h0), hc_dim(tr.config), "the carry is the wide residual")
     let row = HC_PROMPT - 1l
     let drafts0 = moe_gpu_resident_drafts()
-    moe_pick_tape(MoePickTape.record)   // the head's one select: the CPU head routes as the device head did
-    var gpu <- draft_from(tr, s, DRAFT_TOKEN, row, h0)
-    moe_pick_tape(MoePickTape.off)
+    tape_open(d.whole)
+    d.draft <- draft_from(tr, s, DRAFT_TOKEN, row, d.draft_h0)
+    tape_close(d.whole, d.draft_tape)
+    if (d.whole) {
+        t |> success(landed_slot_picks(tr.config.n_layers, 1l, false, d.draft_tape), "the head's slot of the pick log landed the draft's select")
+    }
+    t |> equal(long_length(d.draft_tape), tr.config.n_expert_used, "the draft left the head's one select")
     t |> equal(moe_gpu_resident_drafts(), drafts0 + 1l, "the resident head drafted on the chain")
     t |> equal(s.mtp_h_pos1, 0l, "the draft's carry is the head's own: its watermark stays 0")
-    let pick = moe_gpu_resident_draft_pick()
+    served_every_call(t)
+    d.draft_pick = moe_gpu_resident_draft_pick()
+    d.draft_scored = home_draft_rows(long_length(d.draft.logits))
+    t |> equal(d.draft_pick, argmax_of(d.draft.logits), "the device pick is the argmax of the logits it landed")
+    t |> equal(scored_past(d.draft.logits, d.draft_scored), 0l, "the device scored no row past its {d.draft_scored} ({home_draft_rows_label()}): each holds the undrafted mark")
+    t |> equal(int(moe_pick_tape_mode().mode), int(tape_before.mode), "the pick tape is back at the mode the cell found")
+    delete s
+    delete prompt
+    d.draft_ran = true
+}
+
+//! ... and its CPU half on sessions of `kv`: forward_mtp over the device's carry and the head's own select, the draft one row
+//! back the control
+def private hc_draft_cpu(t : T?; tr : Model; d : HcDeviceHalf; kv : KVDtype) {
+    var prompt <- resident_prompt(HC_PROMPT)
+    var s <- create_session(tr, kv)
+    let spec0 = get_mtp_spec()
+    set_mtp_spec(true)   // the prompt warms the head's rows
+    forward_prefill(tr, s, prompt, long_length(prompt), 0l)
+    s.n_past = long_length(prompt)
+    set_mtp_spec(spec0)
+    let row = HC_PROMPT - 1l
     var cpu, one_row_back : Draft
-    var tape = moe_pick_tape_stats()
-    with_rdec_draft_unset() {
-        moe_pick_tape(MoePickTape.replay)
+    var tape = (seen = 0l, miss = 0l)
+    with_put_back($ {
+        moe_pick_tape(MoePickTape.off)
+    }) {
+        moe_pick_tape_replay_from(d.draft_tape)
         delete cpu
-        cpu <- draft_from(tr, s, DRAFT_TOKEN, row, h0)
+        cpu <- draft_from(tr, s, DRAFT_TOKEN, row, d.draft_h0)
         tape = moe_pick_tape_stats()
         moe_pick_tape(MoePickTape.off)
         delete one_row_back
-        one_row_back <- draft_from(tr, s, prompt[row], row - 1l, h0)
+        one_row_back <- draft_from(tr, s, prompt[row], row - 1l, d.draft_h0)
     }
-    t |> equal(moe_gpu_resident_drafts(), drafts0 + 1l, "the unset seat left both CPU drafts to forward_mtp")
-    served_every_call(t)
-    let ag = argmax_of(gpu.logits)
+    let ag = argmax_of(d.draft.logits)
     let ac = argmax_of(cpu.logits)
-    to_log(LOG_INFO, "hc draft (row {row}, token {DRAFT_TOKEN}): argmax cpu {ac} ({cpu.logits[ac]}), resident {ag} ({gpu.logits[ag]}), device pick {pick}; tape: {tape.seen} selects replayed, {tape.miss} of the CPU head's own picks off the device's\n")
+    to_log(LOG_INFO, "hc draft (row {row}, token {DRAFT_TOKEN}): argmax cpu {ac} ({cpu.logits[ac]}), resident {ag} ({d.draft.logits[ag]}), device pick {d.draft_pick}; tape: {tape.seen} selects replayed, {tape.miss} picks off the CPU's own\n")
     t |> equal(tape.seen, 1l, "the CPU head replayed the device head's one select")
-    row_within_ctrl(t, "hc draft logits", gpu.logits, cpu.logits, one_row_back.logits, LOGIT_BAR_REL, "(the CPU draft one row back as the control)")
-    row_within_ctrl(t, "hc draft wide carry", gpu.h, cpu.h, one_row_back.h, CARRY_BAR_REL, "(the CPU draft one row back as the control)")
-    t |> equal(pick, ag, "the device pick is the argmax of the logits it landed")
-    pick_agrees(t, tr, "hc draft (row {row}, token {DRAFT_TOKEN})", pick, cpu.logits, LOGIT_BAR_REL)
-    t |> equal(int(moe_pick_tape_mode().mode), int(tape_before.mode), "the pick tape is back at the mode the cell found")
-    delete gpu
+    var dev <- lead_rows(d.draft.logits, d.draft_scored)
+    var want <- lead_rows(cpu.logits, d.draft_scored)
+    var back <- lead_rows(one_row_back.logits, d.draft_scored)
+    row_within_ctrl(t, "hc draft logits over the {d.draft_scored} rows the draft scored", dev, want, back, LOGIT_BAR_REL, "(the CPU draft one row back as the control)")
+    row_within_ctrl(t, "hc draft wide carry", d.draft.h, cpu.h, one_row_back.h, CARRY_BAR_REL, "(the CPU draft one row back as the control)")
+    pick_agrees(t, tr, "hc draft (row {row}, token {DRAFT_TOKEN})", d.draft_pick, cpu.logits, LOGIT_BAR_REL)
+    delete dev
+    delete want
+    delete back
     delete cpu
     delete one_row_back
-    delete h0
     delete s
     delete prompt
 }
 
-[test(description = "On the Qwen3.8-Flash-Next hyper-connection MoE the window chain and split token command, with the CPU replaying the device's taped expert picks, hold every row within the routed bar of the CPU chain, the hot pool splitting picks between device and host")]
-def test_gpu_resident_hc(t : T?) {
-    own_load("drops the model before its last step: the device model dropped mid-cell, the device arm's taped expert picks replayed on the CPU chain over the same load - the tape holds one load's picks")
-    t |> run("Qwen3.8-Flash-Next: the window chain and the split token command (the mixers, the side input and the sigmoid out-gate on device, the routed experts on the host) vs the CPU chain") @(t : T?) {
-        let path = path_join(models_dir(), FN_TRUNK)
-        if (!hc_ready(t, false)) return
-        var tr <- load_model_(path, QuantMode.q8)
-        t |> success(tr.config.hyper_conn && tr.config.n_expert > 0l && tr.config.dn_z_sigmoid, "the carrier is the hyper-connection MoE with the sigmoid out-gate the chain exists for")
-        t |> success(moe_gpu_resident_active(), "the whole-model driver armed on it (the load log names any decline)")
-        with_dasllama_jobque_() {
-            var prompt <- resident_prompt(HC_PROMPT)
-            var toks <- resident_feed(6l)
-            let served0 = gpu_resident_prefills_()
-            var sg <- create_session(tr, mirror_kv_dtype())
-            moe_pick_tape(MoePickTape.record)
-            var gpu <- feed_logits(tr, sg, prompt, toks)
-            moe_pick_tape(MoePickTape.off)
-            t |> success(moe_gpu_resident_active(), "the whole-model driver stayed armed through the run")
-            t |> equal(gpu_resident_prefills_(), served0 + 1l, "the window chain served the prompt (its hyper-connection form)")
-            let hot = gpu_resident_hot_stats()
-            let slots = gpu_resident_hot_slots()
-            to_log(LOG_INFO, "hot expert pool: {gpu_resident_hot_slots()} slots a layer, {hot.uploads} experts uploaded, {hot.hits} of {hot.picks} decode picks and {hot.window_hits} of {hot.window_rows} window slot rows served on the device\n")
-            if (slots > 0l) {
-                let knob = "gpu_resident_hot_slots() = {slots}, DASLLAMA_GPU_HEAT = {g_env_gpu.gpu_heat ?? HOT_SLOTS_AUTO} (-1 = unset, the plan's own count)"
-                t |> equal(hot.picks, long_length(toks) * tr.config.n_layers * tr.config.n_expert_used, "every routed layer took the pool, and every decode pick went through it ({knob})")
-                t |> success(hot.uploads > 0l && hot.hits > 0l && hot.hits < hot.picks, "the prompt's picks filled the pool, the device served some of the steps' picks and the host the rest - both shares of the sum under the bar below ({knob}: {hot.hits} hits of {hot.picks} picks, {hot.uploads} uploads)")
-                t |> equal(hot.window_rows, long_length(prompt) * tr.config.n_layers * tr.config.n_expert_used, "the tier's expert chain took every routed layer's window ({knob})")
-                t |> success(hot.window_hits > 0l && hot.window_hits < hot.window_rows, "the device served some of the window's slot rows through the expert tiles and the host the rest ({knob}: {hot.window_hits} hits of {hot.window_rows} rows)")
-            }
-            delete sg
-            moe_gpu_drop_model()
-            var sc <- create_session(tr, mirror_kv_dtype())
-            moe_pick_tape(MoePickTape.replay)   // the compare reads the seams, not the near-ties
-            var cpu <- feed_logits(tr, sc, prompt, toks)
-            let tape = moe_pick_tape_stats()
-            moe_pick_tape(MoePickTape.off)
-            delete sc
-            t |> equal(tape.seen, (long_length(prompt) + long_length(toks)) * tr.config.n_layers, "every CPU select replayed one taped select (the arms route in the same order, the prompt's rows first)")
-            to_log(LOG_INFO, "pick tape: the CPU chain's own decode top-k left {tape.miss} picks off the device arm's tape ({tape.seen} selects replayed)\n")
-            feed_steps_within(t, tr, "", long_length(prompt), gpu, cpu, toks, LOGIT_BAR_REL, "the split command")
-            delete gpu
-            delete cpu
-            delete prompt
-            delete toks
-        }
-        delete tr
+//! the window chain and the token command, their device half: the prompt's row and a row a fed token, with every select's picks
+def private hc_chain_device(t : T?; tr : Model; var d : HcDeviceHalf) {
+    t |> success(tr.config.hyper_conn && tr.config.n_expert > 0l && tr.config.dn_z_sigmoid, "the carrier is the hyper-connection MoE with the sigmoid out-gate the chain exists for")
+    var prompt <- resident_prompt(HC_PROMPT)
+    var toks <- resident_feed(6l)
+    let n = long_length(prompt)
+    let vocab = tr.config.vocab_size
+    let served0 = gpu_resident_prefills_()
+    var sg <- create_session(tr, mirror_kv_dtype())
+    var landed = true
+    tape_open(d.whole)
+    forward_prefill(tr, sg, prompt, n, 0l)
+    d.chain |> emplace <| logits_of(sg, vocab)
+    if (d.whole) {
+        landed &&= landed_trunk_picks(tr, n, true, d.chain_tape)
     }
+    d.chain |> reserve(long_length(toks) + 1l)
+    for (st in range64(long_length(toks))) {
+        forward(tr, sg, toks[st], n + st)
+        d.chain |> emplace <| logits_of(sg, vocab)
+        if (d.whole) {
+            landed &&= landed_trunk_picks(tr, 1l, false, d.chain_tape)
+        }
+    }
+    tape_close(d.whole, d.chain_tape)
+    t |> success(landed, "every routed layer's slot of the pick log landed its rows' picks")
+    t |> equal(long_length(d.chain_tape), (n + long_length(toks)) * tr.config.n_layers * tr.config.n_expert_used, "the feed left a pick set a select: the prompt's rows and the tokens' over every routed layer")
+    t |> success(moe_gpu_resident_active(), "the whole-model driver stayed armed through the run")
+    t |> equal(gpu_resident_prefills_(), served0 + 1l, "the window chain served the prompt (its hyper-connection form)")
+    served_every_call(t)
+    let hot = gpu_resident_hot_stats()
+    let slots = gpu_resident_hot_slots()
+    to_log(LOG_INFO, "hot expert pool: {slots} slots a layer, {hot.uploads} experts uploaded, {hot.hits} of {hot.picks} decode picks and {hot.window_hits} of {hot.window_rows} window slot rows served on the device\n")
+    if (slots > 0l) {
+        let knob = "gpu_resident_hot_slots() = {slots}, DASLLAMA_GPU_HEAT = {g_env_gpu.gpu_heat ?? HOT_SLOTS_AUTO} (-1 = unset, the plan's own count)"
+        t |> equal(hot.picks, long_length(toks) * tr.config.n_layers * tr.config.n_expert_used, "every routed layer took the pool, and every decode pick went through it ({knob})")
+        t |> success(hot.uploads > 0l && hot.hits > 0l && hot.hits < hot.picks, "the prompt's picks filled the pool, the device served some of the steps' picks and the host the rest ({knob})")
+        t |> equal(hot.window_rows, n * tr.config.n_layers * tr.config.n_expert_used, "the tier's expert chain took every routed layer's window ({knob})")
+        t |> success(hot.window_hits > 0l && hot.window_hits < hot.window_rows, "the device served some of the window's slot rows through the expert tiles and the host the rest ({knob})")
+    }
+    delete sg
+    delete toks
+    delete prompt
+    d.chain_ran = true
+}
+
+//! ... and their CPU half on sessions of `kv`: the CPU chain over the same feed replaying those picks, every row within the routed bar
+def private hc_chain_cpu(t : T?; tr : Model; d : HcDeviceHalf; kv : KVDtype) {
+    var prompt <- resident_prompt(HC_PROMPT)
+    var toks <- resident_feed(6l)
+    var sc <- create_session(tr, kv)
+    var cpu : array<array<float>>
+    var tape = (seen = 0l, miss = 0l)
+    with_put_back($ {
+        moe_pick_tape(MoePickTape.off)
+    }) {
+        moe_pick_tape_replay_from(d.chain_tape)   // the compare reads the seams, not the near-ties
+        delete cpu
+        cpu <- feed_logits(tr, sc, prompt, toks)
+        tape = moe_pick_tape_stats()
+    }
+    delete sc
+    t |> equal(tape.seen, (long_length(prompt) + long_length(toks)) * tr.config.n_layers, "every CPU select replayed one of the device half's selects (the arms route in the same order, the prompt's rows then a token a step)")
+    to_log(LOG_INFO, "pick tape: the CPU chain's own top-k left {tape.miss} picks off the device half's ({tape.seen} selects replayed)\n")
+    feed_steps_within(t, tr, "", long_length(prompt), d.chain, cpu, toks, LOGIT_BAR_REL, d.whole ? "the token command" : "the split command")
+    delete cpu
+    delete toks
+    delete prompt
 }
 
 //! a two-token prompt on the hyper-connection chain takes the window chain, on the one-region form `tr`: the token command's
@@ -413,38 +508,6 @@ def private hc_metal_cells(t : T?; var m : Model; form : ModelForm) {
     mtp_parity_metal(t, m, form, mtp_parity_qwen38_flash_next())
 }
 
-[test(description = "On Qwen3.8-Flash-Next with its split head, one NextN draft through the resident head on the hyper-connection chain matches the CPU forward_mtp on the same token, carry and replayed pick within the logits and carry bars, its device pick the argmax, the draft one row back the control; on the hyper-connection chain a two-token prompt runs through the resident window chain, because the token command's short-tail peel declines the wide residual; on the head-pinned CPU form, on every box, the draft head's own head mixer loads and self-speculative decode of the counting prompt emits plain decode's tokens exactly, forced rejects included; on the Metal home's head-pinned served image, one load on a das_metal build, with speculation off the Metal prefill and decode continue the counting prompt token for token the frozen fixture, every step encoded ahead, no decline, the walk encoded ahead the walk with nothing ahead; four stops in one window attach and continue as a fresh prefill and the captured side input holds exact last tokens and history within 1 percent of max; the MTP verify rows and the batch rail's distinct-session steps hold the GPU single step within 2.0, and speculative free-run matches plain; on the parity row's CPU form, on every box, the file's frozen greedy ids token for token with its chunked and reference prefill arms; each form loads once")]
-def test_gpu_resident_hc_forms(t : T?) {
-    return if (!family_on(t, "qwen35"))
-    let head = model_available(t, path_join(models_dir(), FN_HEAD))
-    var forms <- [device_form(regions = 1l)]
-    if (head) {
-        forms |> push(device_form(host = true, mtp_head = FN_HEAD))
-        forms |> push(cpu_cells_form(mtp_head = FN_HEAD))
-        forms |> push(metal_form(image = true, ctx = HC_METAL_CTX, mtp_head = FN_HEAD))
-    }
-    with_cpu_and_gpu_model(t, "llm", "Qwen3.8-Flash-Next-GGUF/UD-IQ4_XS/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf", HC_CTX, forms, false, parity = true) $(var m, form) {
-        unsafe {   //! the cells capture the loaded model by reference
-            if (form.on_metal) {
-                hc_metal_cells(t, m, form)
-            } elif (!form.on_gpu) {
-                mtp_flashnext_invariance_cell(t, m)
-            } elif (g_env_vulkan.vk_kv32 != 0l) {
-                skip_cell(t, "Qwen3.8-Flash-Next, {form_name(form)}: DASLLAMA_VK_KV32=1: the f32 mirror passes every f16 session as codec")
-            } elif (empty(form.mtp_head)) {
-                t |> run("Qwen3.8-Flash-Next: a two-token prompt takes the window chain, not the token command's peel") @capture(& m)(t : T ?) {
-                    hc_short_window_cell(t, m)
-                }
-            } else {
-                t |> run("Qwen3.8-Flash-Next + its split head: one NextN draft through the resident head on the chain against the CPU forward_mtp on the same token, wide carry and row") @capture(& m)(t : T ?) {
-                    hc_mtp_draft_cell(t, m)
-                }
-            }
-        }
-    }
-    delete forms
-}
-
 // A prompt continued on the whole-model driver: its second half as a continuation window from the first half's position, and
 // the same second half from a checkpoint a fresh session adopts after the first session stepped past it (`adopted_row`: the
 // recurrent state and the n-gram conv ring ride the checkpoint row; the pre-step's id window comes from the tokens) - each
@@ -452,64 +515,316 @@ def test_gpu_resident_hc_forms(t : T?) {
 // to run), its n-gram conv ring after the continuation row for row against the CPU chain's, a zeroed ring the control. Skips: no
 // file, no armed tier, DASLLAMA_VK_KV32=1 (the f32 mirror passes every f16 session as codec).
 
+
+let private FN_DRAFTER = "drafters/Qwen3.8-Flash-Next-DFlash2-GGUF/Qwen3.8-Flash-Next-DFlash2-Q8_0.gguf"
+let private BLOCK_TOKENS = 32l       //! a stream's reply under the block drafter's rounds
+let private BLOCK_HARSH_CUT = 64l    //! a draft cut under the space's id: the count's digits and commas sit under it, the space between them past it, so its blocks land fewer drafts
+
+//! one stream's leg of the block-drafter cell under the draft cut `cut` (0 = off): the count's reply under the rounds is the
+//! plain reply `plain` token for token; the drafts its verifies accepted back
+def private block_rounds_leg(t : T?; tr : Model; prompt, plain : array<int64>; cut : int64; tag : string) : int64 {
+    var accepted : int64
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        set_vk_draft_rows_(cut)
+        var one : array<array<int64>>
+        one |> push_clone(prompt)
+        let v0 = moe_gpu_resident_verifies()
+        var got <- sched_replies(tr, one, BLOCK_TOKENS, mirror_kv_dtype(), true)
+        served_every_call(t)
+        to_log(LOG_INFO, "hc block rounds, {tag}: {got.accepted} of {got.drafted} drafts accepted, {moe_gpu_resident_verifies() - v0} verifies\n")
+        t |> success(moe_gpu_resident_verifies() > v0, "{tag}: the rounds' verifies ran on the resident driver")
+        to_log(LOG_INFO, "hc block rounds, {tag}, plain: {eyeball_text(tr, plain)}\nhc block rounds, {tag}, drafted: {eyeball_text(tr, got.ids[0])}\n")
+        t |> success(ids_equal(got.ids[0], plain), "{tag}: the reply under the block drafter's rounds is the plain reply token for token: {got.ids[0]} against {plain}")
+        t |> success(got.drafted > 0l, "{tag}: the rounds drafted ({got.drafted})")
+        accepted = got.accepted
+        delete got
+        delete one
+    }
+    return accepted
+}
+
+//! the block drafter's rounds on the Coder's form `tr`: one stream under three draft cuts, then two streams' blocks in one verify
+def private block_rounds_cell(t : T?; var tr : Model) {
+    unsafe {   // the cell captures the block's model by reference
+        t |> run("the Flash-Next Coder + its DFlash2 drafter on the chain: one stream's rounds against the plain reply under three draft cuts, then two streams' blocks in one verify") @capture(& tr)(t : T ?) {
+            static_if (typeinfo builtin_module_exists(vulkan)) {
+                let rows_pin = vk_draft_rows_()
+                let spec0 = get_mtp_spec()
+                set_mtp_spec(true)   // the rounds' verify lands its rows on the device only under the speculative knob
+                with_put_back($ {
+                    set_mtp_spec(spec0)
+                    set_vk_draft_rows_(rows_pin)
+                    detach_block_drafter()
+                }) {
+                    t |> success(moe_gpu_resident_active(), "the whole-model driver armed on the Coder at two mirror regions (the load log names any decline)")
+                    t |> equal(gpu_resident_host_layers(), 0l, "the card holds the Coder's routed experts whole: the chain serves several streams' rows in one command")
+                    with_dasllama_jobque_() {
+                        var pa <- counting_prompt(tr, 20)
+                        var pb <- counting_prompt(tr, 33)
+                        var only_a, only_b, both : array<array<int64>>
+                        only_a |> push_clone(pa)
+                        only_b |> push_clone(pb)
+                        both |> push_clone(pa)
+                        both |> push_clone(pb)
+                        let verifies0 = moe_gpu_resident_verifies()
+                        var plain <- sched_replies(tr, only_a, BLOCK_TOKENS, mirror_kv_dtype(), false)
+                        t |> equal(long_length(plain.ids[0]), BLOCK_TOKENS, "the plain stream emitted its tokens")
+                        t |> equal(moe_gpu_resident_verifies(), verifies0, "control: the plain reply runs no verify")
+                        let why = attach_block_drafter(tr, path_join(models_dir(), FN_DRAFTER))
+                        t |> equal(why, "", "the drafter attaches")
+                        if (empty(why)) {
+                            t |> success(dflash_on_device(), "the drafter's pass runs on the device")
+                            t |> success(VK_DRAFT_ROWS_AMD == 98_304l && BLOCK_HARSH_CUT == 64l, "the rule's cut is 98,304 rows and the harsh one 64 ({VK_DRAFT_ROWS_AMD}, {BLOCK_HARSH_CUT})")
+                            let off = block_rounds_leg(t, tr, pa, plain.ids[0], 0l, "the cut off")
+                            let rule = block_rounds_leg(t, tr, pa, plain.ids[0], VK_DRAFT_ROWS_AMD, "the cut at {VK_DRAFT_ROWS_AMD} rows")
+                            let harsh = block_rounds_leg(t, tr, pa, plain.ids[0], BLOCK_HARSH_CUT, "the cut at {BLOCK_HARSH_CUT} rows")
+                            t |> success(off > 0l && rule > 0l, "the count's drafts land with the cut off ({off}) and at the rule's rows ({rule})")
+                            t |> success(harsh < off, "control: a cut the count's tokens sit past lands fewer drafts ({harsh} against {off}) - the pass scores the cut's rows alone")
+                            set_vk_draft_rows_(rows_pin)   // the streams' leg runs at the device's own cut
+                            t |> equal(rdec_tick_streams(), 2l, "the tier's rounds carry two streams on the armed chain")
+                            let joint0 = moe_gpu_resident_joint_verifies()
+                            var ref_a <- sched_replies(tr, only_a, BLOCK_TOKENS, mirror_kv_dtype(), true)
+                            var ref_b <- sched_replies(tr, only_b, BLOCK_TOKENS, mirror_kv_dtype(), true)
+                            t |> equal(moe_gpu_resident_joint_verifies(), joint0, "control: a lone stream's rounds join nothing")
+                            var got <- sched_replies(tr, both, BLOCK_TOKENS, mirror_kv_dtype(), true)
+                            served_every_call(t)
+                            to_log(LOG_INFO, "hc block rounds, two streams: {moe_gpu_resident_joint_verifies() - joint0} joint verifies, {got.accepted} of {got.drafted} drafts accepted\n")
+                            t |> success(moe_gpu_resident_joint_verifies() > joint0, "the two streams' blocks verified in one command ({moe_gpu_resident_joint_verifies() - joint0} joint verifies)")
+                            t |> success(got.accepted > 0l, "the joint rounds' drafts land ({got.accepted} of {got.drafted})")
+                            to_log(LOG_INFO, "hc block rounds, stream A alone: {eyeball_text(tr, ref_a.ids[0])}\nhc block rounds, stream A beside B: {eyeball_text(tr, got.ids[0])}\n")
+                            to_log(LOG_INFO, "hc block rounds, stream B alone: {eyeball_text(tr, ref_b.ids[0])}\nhc block rounds, stream B beside A: {eyeball_text(tr, got.ids[1])}\n")
+                            t |> success(ids_equal(got.ids[0], ref_a.ids[0]), "stream A beside B emits what it emits under its own rounds: {got.ids[0]} against {ref_a.ids[0]}")
+                            t |> success(ids_equal(got.ids[1], ref_b.ids[0]), "stream B beside A emits what it emits under its own rounds: {got.ids[1]} against {ref_b.ids[0]}")
+                            delete got
+                            delete ref_a
+                            delete ref_b
+                        }
+                        delete plain
+                        delete only_a
+                        delete only_b
+                        delete both
+                        delete pa
+                        delete pb
+                    }
+                }
+            } else {
+                t |> skip("dasVulkan not present")
+            }
+        }
+    }
+}
+
+[test(description = "On the Flash-Next Coder with its routed experts on the device and its DFlash2 drafter attached, at two mirror regions on the Vulkan home: a count's greedy reply under the block drafter's rounds is the plain reply token for token with the draft cut off, at the AMD rule's 98,304 rows and at a harsh 64 rows, drafts accepted with the cut off and fewer at the harsh cut; and two greedy streams whose blocks verify in one command emit what each emits under its own rounds, the joint verify served")]
+def test_gpu_resident_hc_block_rounds(t : T?) {
+    return if (!family_on(t, "qwen35") || !model_available(t, path_join(models_dir(), FN_HEAD)) || !model_available(t, path_join(models_dir(), FN_DRAFTER)) || !vulkan_home_asked(t, "the joint round of a block drafter's streams is the Vulkan tier's"))
+    // the head rides the load and the drafter's whole round is asked for before it, as a server's --drafter asks
+    with_cpu_and_gpu_model(t, "llm", "Qwen3.8-Flash-Next-GSQ-RCO-Coder-Uncen-IQ1_M-GGUF/Qwen3.8-Flash-Next-GSQ-RCO-Coder-Uncen-IQ1_M-00001-of-00002.gguf", HC_CTX, [device_form(regions = 2l, mtp_head = FN_HEAD, block_rounds = true)], false) $(var m, _form) {
+        block_rounds_cell(t, m)
+    }
+}
+
 let private ROUTED_WIDE_BAR_REL = 0.5   //! a routed carrier's device run against itself reads up to 20%: the bar holds the routing flips, the ring compare carries the teeth
 let private RING_BAR_REL = 0.02         //! the device's n-gram ring against the CPU chain's: the window's rows and the side rows rounded once each
 let private HALF = 48l                  //! past the hot pool's 32-row window floor on a routed carrier
 
-[test(description = "On Qwen3.8-Flash-Next under the whole-model driver, continuations in place and from an adopted checkpoint stay within the wide routed bar of the whole prompt, every prefill on the device, and the n-gram conv ring matches the CPU chain's within 2 percent while a zeroed ring misses")]
-def test_gpu_resident_continuation_hc(t : T?) {
-    own_load("drops the model before its last step: the device model dropped mid-cell to run the CPU ring chain on the same load's host planes, the device's ring snapshot its other half")
-    t |> run("Qwen3.8-Flash-Next: a prompt continued from its position on the device, and from an adopted checkpoint, against one window; the n-gram ring against the CPU chain's") @(t : T?) {
-        return if (!family_on(t, "qwen35"))
-        let path = path_join(models_dir(), FN_TRUNK)
-        if (!hc_ready(t, false)) return
-        var tr <- load_resident_host(path)   //! the CPU ring chain below reads the host's planes
-        t |> success(tr.config.hyper_conn && has_ple_ngram(tr.config), "the carrier is the hyper-connection model with the n-gram side input the continuation hands off")
-        t |> success(moe_gpu_resident_active(), "the whole-model driver armed on it (the load log names any decline)")
-        with_dasllama_jobque_() {
-            var prompt <- resident_prompt(2l * HALF)
-            var first <- [for (i in range64(HALF)); prompt[i]]
-            var rest <- [for (i in range64(HALF, 2l * HALF)); prompt[i]]
-            let served0 = gpu_resident_prefills_()
-            var whole <- prefill_row(tr, prompt, 2l * HALF, mirror_kv_dtype())
-            var sc <- create_session(tr, mirror_kv_dtype())
-            forward_prefill(tr, sc, first, HALF, 0l)
-            sc.n_past = HALF
-            forward_prefill(tr, sc, rest, HALF, HALF)
-            t |> equal(gpu_resident_prefills_(), served0 + 3l, "the window chain served every prefill: the whole prompt, the first half and its continuation (none passed to the CPU rails)")
-            served_every_call(t)
-            var cont <- [for (x in sc.logits); x]
-            var into : DnSnapshot
-            var snap <- gpu_device_kv_snapshot(sc, 2l * HALF, into)
-            t |> equal(snap.pos, 2l * HALF, "the device's snapshot stands at the continuation's end")
-            var ring := snap.ple_hist
-            delete snap
-            delete sc
-            var adopted <- adopted_row(t, tr, prompt, HALF)
-            let wide = row_bar(whole, ROUTED_WIDE_BAR_REL)
-            row_within_say(t, tr, "the continuation from the first half's position against the whole prompt", cont, whole, wide)
-            row_within_say(t, tr, "the continuation from the adopted checkpoint against the whole prompt", adopted, whole, wide)
-            row_within_say(t, tr, "the continuation from the adopted checkpoint against the one continued in place", adopted, cont, wide)
-            //! the ring's teeth: the CPU chain's ring over the same prompt, the device dropped so the chain runs on the host
-            moe_gpu_drop_model()
-            var sh <- create_session(tr, mirror_kv_dtype())
-            forward_prefill(tr, sh, prompt, 2l * HALF, 0l)
-            t |> equal(long_length(ring), long_length(sh.ple_conv_hist), "the device's ring and the host's hold the same rows")
-            let ring_bar = row_bar(sh.ple_conv_hist, RING_BAR_REL)
-            row_within(t, "the n-gram conv ring after the continuation against the CPU chain's", ring, sh.ple_conv_hist, ring_bar)
-            var zeroed : array<float>
-            zeroed |> resize(long_length(ring))
-            control_past(t, "the n-gram conv ring", ring, zeroed, ring_bar)
-            delete zeroed
-            delete sh
-            delete adopted
-            delete ring
-            delete cont
-            delete whole
-            delete rest
-            delete first
-            delete prompt
+//! two windows' picks, a layer after a layer each, as the one window's over both: a layer's rows of the first, then of the second
+def private windows_as_one(a, b : array<int64>; layers : int64) : array<int64> {
+    let na = long_length(a) / layers
+    let nb = long_length(b) / layers
+    var out : array<int64>
+    out |> reserve(long_length(a) + long_length(b))
+    for (l in range64(layers)) {
+        for (i in range64(na)) {
+            out |> push(a[l * na + i])
         }
-        delete tr
+        for (i in range64(nb)) {
+            out |> push(b[l * nb + i])
+        }
     }
+    return <- out
+}
+
+//! the continuations' device half: in place and from an adopted checkpoint against the whole prompt through one window, and the
+//! n-gram conv ring after the continuation kept for the CPU half
+def private hc_continuation_device(t : T?; tr : Model; var d : HcDeviceHalf) {
+    t |> success(tr.config.hyper_conn && has_ple_ngram(tr.config), "the carrier is the hyper-connection model with the n-gram side input the continuation hands off")
+    var prompt <- resident_prompt(2l * HALF)
+    var first <- [for (i in range64(HALF)); prompt[i]]
+    var rest <- [for (i in range64(HALF, 2l * HALF)); prompt[i]]
+    let served0 = gpu_resident_prefills_()
+    var whole <- prefill_row(tr, prompt, 2l * HALF, mirror_kv_dtype())
+    var sc <- create_session(tr, mirror_kv_dtype())
+    var first_tape, rest_tape : array<int64>
+    var landed = true
+    tape_open(d.whole)
+    forward_prefill(tr, sc, first, HALF, 0l)
+    if (d.whole) {
+        landed &&= landed_trunk_picks(tr, HALF, true, first_tape)
+    }
+    sc.n_past = HALF
+    forward_prefill(tr, sc, rest, HALF, HALF)
+    if (d.whole) {
+        landed &&= landed_trunk_picks(tr, HALF, true, rest_tape)
+    } else {   // the host's tape holds the first window's selects, then the second's
+        var both : array<int64>
+        tape_close(false, both)
+        let half_len = long_length(both) / 2l
+        delete first_tape
+        first_tape <- [for (i in range64(half_len)); both[i]]
+        delete rest_tape
+        rest_tape <- [for (i in range64(half_len, long_length(both))); both[i]]
+        delete both
+    }
+    t |> success(landed, "every routed layer's slot of the pick log landed each window's picks")
+    d.ring_tape <- windows_as_one(first_tape, rest_tape, tr.config.n_layers)
+    t |> equal(long_length(d.ring_tape), 2l * HALF * tr.config.n_layers * tr.config.n_expert_used, "the two windows left a pick set a row of every routed layer")
+    delete first_tape
+    delete rest_tape
+    t |> equal(gpu_resident_prefills_(), served0 + 3l, "the window chain served every prefill: the whole prompt, the first half and its continuation (none passed to the CPU rails)")
+    served_every_call(t)
+    var cont <- [for (x in sc.logits); x]
+    var into : DnSnapshot
+    var snap <- gpu_device_kv_snapshot(sc, 2l * HALF, into)
+    t |> equal(snap.pos, 2l * HALF, "the device's snapshot stands at the continuation's end")
+    d.ring := snap.ple_hist
+    delete snap
+    delete sc
+    var adopted <- adopted_row(t, tr, prompt, HALF)
+    let wide = row_bar(whole, ROUTED_WIDE_BAR_REL)
+    row_within_say(t, tr, "the continuation from the first half's position against the whole prompt", cont, whole, wide)
+    row_within_say(t, tr, "the continuation from the adopted checkpoint against the whole prompt", adopted, whole, wide)
+    row_within_say(t, tr, "the continuation from the adopted checkpoint against the one continued in place", adopted, cont, wide)
+    delete adopted
+    delete cont
+    delete whole
+    delete rest
+    delete first
+    delete prompt
+    d.ring_ran = true
+}
+
+//! ... and the ring's teeth on sessions of `kv`: the CPU chain's ring over the same prompt under the continuation's picks, a zeroed
+//! ring the control
+def private hc_continuation_cpu(t : T?; tr : Model; d : HcDeviceHalf; kv : KVDtype) {
+    var prompt <- resident_prompt(2l * HALF)
+    var sh <- create_session(tr, kv)
+    var tape = (seen = 0l, miss = 0l)
+    with_put_back($ {
+        moe_pick_tape(MoePickTape.off)
+    }) {
+        moe_pick_tape_replay_from(d.ring_tape)
+        forward_prefill(tr, sh, prompt, 2l * HALF, 0l)
+        tape = moe_pick_tape_stats()
+    }
+    t |> equal(tape.seen, 2l * HALF * tr.config.n_layers, "the CPU chain's window replayed the continuation's selects, a row of every routed layer")
+    to_log(LOG_INFO, "hc continuation: the CPU chain's own top-k left {tape.miss} picks off the device's ({tape.seen} selects replayed)\n")
+    t |> equal(long_length(d.ring), long_length(sh.ple_conv_hist), "the device's ring and the host's hold the same rows")
+    let ring_bar = row_bar(sh.ple_conv_hist, RING_BAR_REL)
+    row_within(t, "the n-gram conv ring after the continuation against the CPU chain's", d.ring, sh.ple_conv_hist, ring_bar)
+    var zeroed : array<float>
+    zeroed |> resize(long_length(d.ring))
+    control_past(t, "the n-gram conv ring", d.ring, zeroed, ring_bar)
+    delete zeroed
+    delete sh
+    delete prompt
+}
+
+//! the trunk's device form: every cell's device half, a subtest each
+def private hc_device_cells(t : T?; var m : Model; var d : HcDeviceHalf) {
+    d.whole = gpu_resident_host_layers() == 0l
+    to_log(LOG_INFO, "hc forms: the device form {d.whole ? "holds the routed experts (the whole form): the CPU half replays the picks its log landed" : "leaves the routed experts on the host (the host form): the CPU half replays the host's tape"}\n")
+    unsafe {   //! the cells capture the loaded model and the device half by reference
+        t |> run("Qwen3.8-Flash-Next: a two-token prompt takes the window chain, not the token command's peel") @capture(& m)(t : T ?) {
+            hc_short_window_cell(t, m)
+        }
+        t |> run("Qwen3.8-Flash-Next: the window chain and the token command on the device, their rows and expert picks kept for the CPU chain") @capture(& m, & d)(t : T ?) {
+            with_dasllama_jobque_() {
+                hc_chain_device(t, m, d)
+            }
+        }
+        t |> run("Qwen3.8-Flash-Next + its split head: one speculative round with the draft and the two-row verify on the device") @capture(& m, & d)(t : T ?) {
+            with_dasllama_jobque_() {
+                hc_round_device(t, m, d)
+            }
+        }
+        t |> run("Qwen3.8-Flash-Next + its split head: one NextN draft through the resident head on the chain") @capture(& m, & d)(t : T ?) {
+            hc_draft_device(t, m, d)
+        }
+        t |> run("Qwen3.8-Flash-Next: a prompt continued from its position on the device, and from an adopted checkpoint, against one window") @capture(& m, & d)(t : T ?) {
+            with_dasllama_jobque_() {
+                hc_continuation_device(t, m, d)
+            }
+        }
+    }
+    d.ran = true
+}
+
+//! the trunk's CPU form with the head: every cell's CPU half against what the device form kept, a subtest each; a device half that
+//! did not finish fails its CPU half by name
+def private hc_cpu_cells(t : T?; var m : Model; form : ModelForm; d : HcDeviceHalf) {
+    unsafe {   //! the cells capture the loaded model and the device half by reference
+        if (form.alone) {
+            mtp_flashnext_invariance_cell(t, m)
+        }
+        if (!d.ran) {
+            skip_cell(t, "Qwen3.8-Flash-Next, {form_name(form)}: no device form ran, so no device half is here to compare")
+            return
+        }
+        let kv = form.kv
+        t |> run("Qwen3.8-Flash-Next: the CPU chain replaying the device's expert picks against the window chain and the token command") @capture(& m, & d)(t : T ?) {
+            t |> success(d.chain_ran, "the device half of the cell finished")
+            if (d.chain_ran) {
+                with_dasllama_jobque_() {
+                    hc_chain_cpu(t, m, d, kv)
+                }
+            }
+        }
+        t |> run("Qwen3.8-Flash-Next + its split head: the round's two verify rows and wide carry rows against the CPU's one-row steps on the round's pick lanes") @capture(& m, & d)(t : T ?) {
+            t |> success(d.round_ran, "the device half of the cell finished")
+            if (d.round_ran) {
+                with_dasllama_jobque_() {
+                    hc_round_cpu(t, m, d, kv)
+                }
+            }
+        }
+        t |> run("Qwen3.8-Flash-Next + its split head: the resident head's draft against the CPU forward_mtp on the same token, wide carry and select") @capture(& m, & d)(t : T ?) {
+            t |> success(d.draft_ran, "the device half of the cell finished")
+            if (d.draft_ran) {
+                hc_draft_cpu(t, m, d, kv)
+            }
+        }
+        t |> run("Qwen3.8-Flash-Next: the n-gram conv ring after the continuation against the CPU chain's") @capture(& m, & d)(t : T ?) {
+            t |> success(d.ring_ran, "the device half of the cell finished")
+            if (d.ring_ran) {
+                with_dasllama_jobque_() {
+                    hc_continuation_cpu(t, m, d, kv)
+                }
+            }
+        }
+    }
+}
+
+[test(description = "On Qwen3.8-Flash-Next with its split head the trunk loads once on the device and once on the CPU, and every cell's device half hands its CPU half its rows and the expert picks to replay - the host's own tape where the host selects, the picks the device's log landed where the card holds the experts. The window chain and the token command hold every row within the routed bar of the CPU chain under those picks; one speculative round accepts exactly where row 0's argmax is the draft, its two verify rows and wide carry rows within the wide bars of the CPU's one-row steps on the round's pick lanes and, where the host selects, within the split bars of the split command's; one NextN draft through the resident head matches the CPU forward_mtp on the same token, carry and select over the rows the draft scored, its device pick the argmax, the draft one row back the control; a two-token prompt takes the window chain; continuations in place and from an adopted checkpoint stay within the wide routed bar of the whole prompt, and the n-gram conv ring after them matches the CPU chain's with a zeroed ring the control; the file's model_specs parity row, the head's self-speculation invariance on the CPU, and the Metal form's cells")]
+def test_gpu_resident_hc_forms(t : T?) {
+    return if (!family_on(t, "qwen35") || !model_available(t, path_join(models_dir(), FN_HEAD)))
+    var d : HcDeviceHalf
+    // where the host sums the experts the prompt's window is the host's too: a streamed window runs no host select for the tape
+    var forms <- [device_form(regions = 1l, pf_stream = false, mtp_head = FN_HEAD), cpu_cells_form(mtp_head = FN_HEAD), metal_form(image = true, ctx = HC_METAL_CTX, mtp_head = FN_HEAD)]
+    with_pick_log() {
+        with_cpu_and_gpu_model(t, "llm", "Qwen3.8-Flash-Next-GGUF/UD-IQ4_XS/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf", HC_CTX, forms, false, parity = true) $(var m, form) {
+            if (form.on_metal) {
+                hc_metal_cells(t, m, form)
+            } elif (!form.on_gpu) {
+                if (m.config.n_layer_nextn > 0l) {   // the parity row's own CPU form carries no head: the CPU halves run on the head's form
+                    hc_cpu_cells(t, m, form, d)
+                }
+            } elif (g_env_vulkan.vk_kv32 != 0l) {
+                skip_cell(t, "Qwen3.8-Flash-Next, {form_name(form)}: DASLLAMA_VK_KV32=1: the f32 mirror passes every f16 session as codec")
+            } else {
+                hc_device_cells(t, m, d)
+            }
+        }
+    }
+    delete forms
+    delete d
 }

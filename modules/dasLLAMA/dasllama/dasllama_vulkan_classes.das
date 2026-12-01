@@ -502,6 +502,15 @@ class ClsSelect : GkClsSelect {
 
 // ===== the MoE combine =====
 
+//! the routed fold off half-float down rows (`MoeFold16T`), one workgroup a position
+[vk_dispatch(name = "moe_fold16_cls", grid = "npos", params = "npos : int64")]
+class MoeFold16 : MoeFold16T {
+    [spirv_kernel(local_size_x = 64, name = "moe_fold16_cls_spv", precise = true)]
+    def run {
+        moe_fold16_body()
+    }
+}
+
 //! the routed combine on the template both homes stamp (`GkMoeCombine`), one workgroup a position over its row; chunk-spanning
 //! positions accumulate
 [vk_dispatch(name = "combine_cls", grid = "npos", params = "npos : int64")]
@@ -877,6 +886,52 @@ class HcLoRq : HcLoRqT {
     }
 }
 
+//! the window mixer's fused read (`HcNormFuseT`), its scatter logits' sum and its tail off the half floats
+[vk_dispatch(name = "hc_norm_fuse_cls", grid = "wgs", params = "wgs : int64")]
+class HcNormFuse : HcNormFuseT {
+    [spirv_kernel(local_size_x = 256, name = "hc_norm_fuse_cls_spv")]
+    def run {
+        hc_norm_fuse_body()
+    }
+}
+
+//! ... and its register form (`hc_norm_fuse_reg_body`): 128 lanes, `HCN_W` words each
+[vk_dispatch(name = "hc_norm_fuse_reg_cls", grid = "wgs", params = "wgs : int64")]
+class HcNormFuseReg : HcNormFuseT {
+    override TG = 128u
+    override REG = true
+
+    [spirv_kernel(local_size_x = 128, name = "hc_norm_fuse_reg_cls_spv", precise = true)]
+    def run {
+        hc_norm_fuse_body()
+    }
+}
+
+[vk_dispatch(name = "hc_inj_sum_cls", grid = "wgs", params = "wgs : int64")]
+class HcInjSum : HcInjSumT {
+    [spirv_kernel(local_size_x = 256, name = "hc_inj_sum_cls_spv")]
+    def run {
+        hc_inj_sum_body()
+    }
+}
+
+[vk_dispatch(name = "hc_mix_f16_cls", grid = "wgs", params = "wgs : int64")]
+class HcMixF16 : HcMixF16T {
+    [spirv_kernel(local_size_x = 256, name = "hc_mix_f16_cls_spv")]
+    def run {
+        hc_mix_f16_body()
+    }
+}
+
+//! the mixer's low-rank row as half floats on the template both discrete homes stamp (`HcLoF16T`)
+[vk_dispatch(name = "hc_lo_f16_cls", grid = "wgs", params = "wgs : int64")]
+class HcLoF16 : HcLoF16T {
+    [spirv_kernel(local_size_x = 256, name = "hc_lo_f16_cls_spv")]
+    def run {
+        hc_lo_f16_body()
+    }
+}
+
 //! the mixer's tail on the template both homes stamp (`GkHcMix`); the scatter logits read xn before this: they ride
 //! `RouterGemv` over the inject rows
 [vk_dispatch(name = "hc_mix_cls", grid = "wgs", params = "wgs : int64")]
@@ -884,6 +939,244 @@ class HcMix : GkHcMix {
     [spirv_kernel(local_size_x = 256, name = "hc_mix_cls_spv")]
     def run {
         hc_mix_body()
+    }
+}
+
+//! the QSA indexer's kernels (`ARCHITECTURE_GPU_VULKAN_HC_QSA.md#hc-qsa`): the projections, the raw keys' store, a finished
+//! block's pooled key, the queries, the scores and the picks
+[vk_dispatch(name = "qsa_proj_cls", grid = "wgs", params = "wgs : int64")]
+class QsaProj : QsaProjT {
+    [spirv_kernel(local_size_x = 256, name = "qsa_proj_cls_spv")]
+    def run {
+        qsa_proj_body()
+    }
+}
+
+[vk_dispatch(name = "qsa_store_cls", grid = "wgs", params = "wgs : int64")]
+class QsaStore : QsaStoreT {
+    [spirv_kernel(local_size_x = 256, name = "qsa_store_cls_spv")]
+    def run {
+        qsa_store_body()
+    }
+}
+
+[vk_dispatch(name = "qsa_pool_cls", grid = "wgs", params = "wgs : int64")]
+class QsaPool : QsaPoolT {
+    [spirv_kernel(local_size_x = 128, name = "qsa_pool_cls_spv")]
+    def run {
+        qsa_pool_body()
+    }
+}
+
+[vk_dispatch(name = "qsa_query_cls", grid = "wgs", params = "wgs : int64")]
+class QsaQuery : QsaQueryT {
+    [spirv_kernel(local_size_x = 128, name = "qsa_query_cls_spv")]
+    def run {
+        qsa_query_body()
+    }
+}
+
+//! the query stamp that also lands the heads as half floats (`Q16`), the feed of `QsaScoreKhr`
+[vk_dispatch(name = "qsa_query_f16_cls", grid = "wgs", params = "wgs : int64")]
+class QsaQueryF16 : QsaQueryT {
+    override Q16 = true
+
+    [spirv_kernel(local_size_x = 128, name = "qsa_query_f16_cls_spv")]
+    def run {
+        qsa_query_body()
+    }
+}
+
+//! a window chunk's indexer scores on the KHR tile: 64 rows by 64 blocks a workgroup, four subgroups of four 16 x 16 fragments
+//! each. A head at a time, the fragments' products are staged, rectified and summed into the lanes' own sums; a row's score
+//! of a block it sees lands scaled, a block it does not see lands nothing (the selection reads a row's seen blocks alone).
+//! `pa.kvlen` is the blocks the chunk's last row sees, `pa.row0` the chunk's first row in the query plane. Under `pa.wtok`
+//! the rows are a decode step's in order, their positions their token blocks': the dispatch covers the plane's `cap`, and
+//! a tile past the last row's seen blocks multiplies nothing. Under `pa.treg` the rows are tokens of their own regions: a
+//! row is a tile row alone (`rows x cap / 64` workgroups), its keys its region's and its seen blocks its own position's
+[vk_dispatch(name = "qsa_score_khr_cls", grid = "wgs", params = "wgs : int64")]
+class QsaScoreKhr {
+    @ssbo @binding = 0 q16 : array<float16>     //! the roped query heads [rows x nh x hs]
+    @ssbo @binding = 1 pool : array<float16>    //! the pooled-key rows
+    @ssbo @binding = 2 score : array<float>     //! the scores [rows x cap]
+    @ssbo @binding = 3 tok : array<uint>        //! the token block as words
+    @push_constant pa : GkQsaArgs
+    @workgroup ys : float[4096]   //! a head's fragments, staged for the lanes to rectify
+    @workgroup ss : float[4096]   //! the heads' rectified sums, an element its lane's alone
+
+    [spirv_kernel(local_size_x = 128, name = "qsa_score_khr_cls_spv"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC_QSA.md#hc-qsa")]
+    def run {   // nolint:STYLE037 — a tile of query heads by pooled keys: the loads, the products and the lanes' sums stay in one subgroup
+        let wtok = pa.wtok != 0u
+        let treg = pa.treg != 0u
+        let ctiles = wtok ? pa.cap / 64u : (pa.kvlen + 63u) / 64u
+        let trow = gl_WorkGroupID.x / ctiles
+        let tile_row0 = treg ? trow : trow * 64u
+        let rows_end = treg ? trow + 1u : pa.rows
+        let kvlen = wtok ? (tok[(rows_end - 1u) * QSA_TOK_WORDS] + 1u) / pa.ratio : pa.kvlen
+        let tile_col0 = (gl_WorkGroupID.x % ctiles) * 64u
+        let sg = gl_LocalInvocationID.x / 32u
+        let lane = gl_LocalInvocationID.x % 32u
+        let sg_row0 = tile_row0 + (sg / 2u) * 32u
+        let sg_col0 = tile_col0 + (sg % 2u) * 32u
+        let a1_on = sg_row0 + 16u < rows_end
+        let b1_on = sg_col0 + 16u < kvlen
+        let qstride = pa.nh * pa.hs
+        let kb = pa.pbase + (treg ? tok[trow * QSA_TOK_WORDS + 3u] / pa.mir_units : 0u) * pa.pstride + sg_col0 * pa.hs
+        let heads = tile_col0 < kvlen ? pa.nh : 0u
+        var acc : coopmatAcc_f32_16x16[4]
+        var hh = 0u
+        while (hh < heads) {
+            for [unroll] (f in range(4)) {
+                coopmatFill(acc[f], 0.0)
+            }
+            let qb = (pa.row0 + sg_row0) * qstride + hh * pa.hs
+            var k = 0u
+            while (k < pa.hs) {
+                var a0, a1 : coopmatA_f16_16x16
+                var b0, b1 : coopmatB_f16_16x16
+                if (sg_row0 < rows_end) {
+                    coopmatLoad(a0, q16, qb + k, int(qstride), 0)
+                }
+                if (a1_on) {
+                    coopmatLoad(a1, q16, qb + 16u * qstride + k, int(qstride), 0)
+                }
+                if (sg_col0 < kvlen) {
+                    coopmatLoad(b0, pool, kb + k, int(pa.hs), 1)
+                }
+                if (b1_on) {
+                    coopmatLoad(b1, pool, kb + 16u * pa.hs + k, int(pa.hs), 1)
+                }
+                acc[0] = coopmatMulAdd(a0, b0, acc[0])
+                acc[1] = coopmatMulAdd(a0, b1, acc[1])
+                acc[2] = coopmatMulAdd(a1, b0, acc[2])
+                acc[3] = coopmatMulAdd(a1, b1, acc[3])
+                k += 16u
+            }
+            for [unroll] (f in range(4)) {
+                coopmatStore(acc[f], ys, int(sg * 1024u + uint(f) * 256u), 16, 0)
+            }
+            barrier()
+            var e = lane
+            while (e < 1024u) {
+                let i = sg * 1024u + e
+                let was = hh == 0u ? 0.0 : ss[i]
+                ss[i] = was + max(ys[i], 0.0)
+                e += 32u
+            }
+            barrier()
+            hh++
+        }
+        for [unroll] (f in range(4)) {
+            let r = sg_row0 + uint(f / 2) * 16u
+            let c = sg_col0 + uint(f % 2) * 16u
+            let sbase = sg * 1024u + uint(f) * 256u
+            var e = lane
+            while (e < 256u) {
+                let rr = r + e / 16u
+                let cc = c + e % 16u
+                if (rr < rows_end && cc < kvlen) {
+                    let pos = wtok ? tok[rr * QSA_TOK_WORDS] : pa.pos0 + rr
+                    if (cc < (pos + 1u) / pa.ratio) {
+                        score[rr * pa.cap + cc] = ss[sbase + e] * pa.wscale
+                    }
+                }
+                e += 32u
+            }
+        }
+    }
+}
+
+[vk_dispatch(name = "qsa_score_cls", grid = "wgs", params = "wgs : int64")]
+class QsaScore : QsaScoreT {
+    [spirv_kernel(local_size_x = 256, name = "qsa_score_cls_spv")]
+    def run {
+        qsa_score_body()
+    }
+}
+
+//! the selection's register form (`qsa_select_reg_body`): a plane of `QSA_SEL_REG_CAP` blocks
+[vk_dispatch(name = "qsa_select_reg_cls", grid = "wgs", params = "wgs : int64")]
+class QsaSelectReg : QsaSelectT {
+    [spirv_kernel(local_size_x = 256, name = "qsa_select_reg_cls_spv")]
+    def run {
+        qsa_select_reg_body()
+    }
+}
+
+let QSA_SEL_REG_CAP = 8192l   //! the blocks of a plane the register selection serves: 32 a thread
+
+[vk_dispatch(name = "qsa_list_cls", grid = "wgs", params = "wgs : int64")]
+class QsaList : QsaListT {
+    [spirv_kernel(local_size_x = 256, name = "qsa_list_cls_spv")]
+    def run {
+        qsa_list_body()
+    }
+}
+
+//! the decode rows' pick lists: a row's position off its token block
+[vk_dispatch(name = "qsa_list_tok_cls", grid = "wgs", params = "wgs : int64")]
+class QsaListTok : QsaListT {
+    override WTOK = true
+
+    [spirv_kernel(local_size_x = 256, name = "qsa_list_tok_cls_spv")]
+    def run {
+        qsa_list_body()
+    }
+}
+
+//! an indexer layer's gather attention (`FaGatherT`): f32 and f16 out, one set
+[vk_dispatch(name = "fa_gather_h256_g_cls", kernel = "run", family = "fa_gather_cls", grid = "wgs", params = "wgs : int64")]
+class FaGatherH256G : FaGatherT {
+    typedef OT = float
+
+    [spirv_kernel(local_size_x = 128)]
+    def run {
+        fa_gather_body()
+    }
+}
+
+[vk_dispatch(name = "fa_gather_h256_g_f16_cls", kernel = "run", family = "fa_gather_cls", grid = "wgs", params = "wgs : int64")]
+class FaGatherH256GF16 : FaGatherT {
+    typedef OT = float16
+    override OUT16 = true
+
+    [spirv_kernel(local_size_x = 128)]
+    def run {
+        fa_gather_body()
+    }
+}
+
+[vk_dispatch(name = "qsa_bias_cls", grid = "wgs", params = "wgs : int64")]
+class QsaBias : QsaBiasT {
+    [spirv_kernel(local_size_x = 256, name = "qsa_bias_cls_spv")]
+    def run {
+        qsa_bias_body()
+    }
+}
+
+[vk_dispatch(name = "qsa_select_cls", grid = "wgs", params = "wgs : int64")]
+class QsaSelect : QsaSelectT {
+    [spirv_kernel(local_size_x = 256, name = "qsa_select_cls_spv")]
+    def run {
+        qsa_select_body()
+    }
+}
+
+//! a captured layer's rows off the wide residual: the streams' plain mean (`GkHcStreamMean`)
+[vk_dispatch(name = "hc_stream_mean_cls", grid = "wgs", params = "wgs : int64")]
+class HcStreamMean : GkHcStreamMean {
+    [spirv_kernel(local_size_x = 256, name = "hc_stream_mean_cls_spv")]
+    def run {
+        hc_stream_mean_body()
+    }
+}
+
+//! a block's scatter and the next mixer's fused read in one pass (`HcScatNormT`)
+[vk_dispatch(name = "hc_scat_norm_cls", grid = "wgs", params = "wgs : int64")]
+class HcScatNorm : HcScatNormT {
+    [spirv_kernel(local_size_x = 128, name = "hc_scat_norm_cls_spv", precise = true)]
+    def run {
+        hc_scat_norm_body()
     }
 }
 
@@ -979,6 +1272,17 @@ class DnScan : DnScanT {
     [spirv_kernel(local_size_x = 128, name = "dn_scan_cls_spv"), arch(at="../ARCHITECTURE_GPU_VULKAN_WINDOW.md#vk-prefill-dn-block")]
     def run {
         dn_scan_body()
+    }
+}
+
+//! the window's scan with 32 state rows of two columns a lane (`dn_scan32_body`)
+[vk_dispatch(name = "dn_scan32_cls", grid = "wgs", params = "wgs : int64")]
+class DnScan32 : DnScanT {
+    override ROWS32 = true
+
+    [spirv_kernel(local_size_x = 128, name = "dn_scan32_cls_spv", precise = true), arch(at="../ARCHITECTURE_GPU_VULKAN_WINDOW.md#vk-prefill-dn-block")]
+    def run {
+        dn_scan32_body()
     }
 }
 
@@ -1382,6 +1686,19 @@ class DnScanP3Sig : DnScanP3T {
     }
 }
 
+//! ... and the sigmoid stamp that lands the gated rows as half floats at the out feed's stride (`HXP`)
+[vk_dispatch(name = "dn_scan_p3_sig_hx_cls", kernel = "run", grid = "npos", params = "npos : int64")]
+class DnScanP3SigHx : DnScanP3T {
+    override ZSIG = true
+    override HXP = true
+    override ZH = true   //! its z rows are the z GEMM's half-float store
+
+    [spirv_kernel(local_size_x = 256)]
+    def run {
+        dn_gate_body()
+    }
+}
+
 // ===== prefill attention: the prep pass =====
 
 
@@ -1542,6 +1859,32 @@ class FaCm2H256GF16 : FaH256T {
     typedef OT = float16
     override OUT16 = true
     override GATED = true
+
+    [spirv_kernel(local_size_x = 128)]
+    def run {
+        fa_body()
+    }
+}
+
+//! the gated cm2 tile of an indexer layer's window (`QSA`): the dispatch's rows' bias plane at binding 4, f32 and f16 out
+[vk_dispatch(name = "fa_cm2_h256_g_qsa_cls", kernel = "run", family = "fa_cm2_qsa_cls", grid = "wgs", params = "wgs : int64")]
+class FaCm2H256GQsa : FaH256T {
+    typedef OT = float
+    override GATED = true
+    override QSA = true
+
+    [spirv_kernel(local_size_x = 128)]
+    def run {
+        fa_body()
+    }
+}
+
+[vk_dispatch(name = "fa_cm2_h256_g_f16_qsa_cls", kernel = "run", family = "fa_cm2_qsa_cls", grid = "wgs", params = "wgs : int64")]
+class FaCm2H256GF16Qsa : FaH256T {
+    typedef OT = float16
+    override OUT16 = true
+    override GATED = true
+    override QSA = true
 
     [spirv_kernel(local_size_x = 128)]
     def run {
@@ -2097,6 +2440,101 @@ class FaKhrH256GTf : FaH256T {
     override KHR = true
     typedef OT = float
     override GATED = true
+
+    [spirv_kernel(local_size_x = 128)]
+    def run {
+        fa_body()
+    }
+}
+
+//! the gated KHR tile of an indexer layer's window (`QSA`): the rows' masks at binding 4, f32 and f16 out, each with its
+//! small-slab twin and its tile-first alternate
+[vk_dispatch(name = "fa_khr_h256_g_qsa_cls", kernel = "run", family = "fa_khr_qsa_cls", grid = "wgs", params = "wgs : int64")]
+class FaKhrH256GQsa : FaH256T {
+    override KHR = true
+    typedef OT = float
+    override GATED = true
+    override QSA = true
+
+    [spirv_kernel(local_size_x = 128)]
+    def run {
+        fa_body()
+    }
+}
+
+[vk_dispatch(name = "fa_khr_h256_g_qsa_cls_s", wg_twin_of = "fa_khr_h256_g_qsa_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class FaKhrH256GQsaS : FaH256T {
+    override QPV_WORDS = 2048u
+    override KHR = true
+    typedef OT = float
+    override GATED = true
+    override QSA = true
+
+    [spirv_kernel(local_size_x = 128)]
+    def run {
+        fa_body()
+    }
+}
+
+[vk_dispatch(name = "fa_khr_h256_g_qsa_tf_cls", kernel = "run", grid = "wgs", params = "wgs : int64", alt_of = "fa_khr_h256_g_qsa_cls", alt_bit = 8)]
+class FaKhrH256GQsaTf : FaH256T {
+    override TFIRST = true
+    override QPV_WORDS = 2048u
+    override KHR = true
+    typedef OT = float
+    override GATED = true
+    override QSA = true
+
+    [spirv_kernel(local_size_x = 128)]
+    def run {
+        fa_body()
+    }
+}
+
+[vk_dispatch(name = "fa_khr_h256_g_f16_qsa_cls", kernel = "run", family = "fa_khr_qsa_cls", grid = "wgs", params = "wgs : int64")]
+class FaKhrH256GF16Qsa : FaH256T {
+    override KHR = true
+    override FPAD = 4u   //! the padded rows sit inside the big slab's QPV_WORDS: the stamp stays over a small device's cap, which takes its `_s` twin
+    override FS_WORDS = 1088u
+    override FP_WORDS = 576u
+    typedef OT = float16
+    override OUT16 = true
+    override GATED = true
+    override QSA = true
+
+    [spirv_kernel(local_size_x = 128)]
+    def run {
+        fa_body()
+    }
+}
+
+[vk_dispatch(name = "fa_khr_h256_g_f16_qsa_cls_s", wg_twin_of = "fa_khr_h256_g_f16_qsa_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class FaKhrH256GF16QsaS : FaH256T {
+    override QPV_WORDS = 2048u
+    override KHR = true
+    typedef OT = float16
+    override OUT16 = true
+    override GATED = true
+    override QSA = true
+
+    [spirv_kernel(local_size_x = 128)]
+    def run {
+        fa_body()
+    }
+}
+
+[vk_dispatch(name = "fa_khr_h256_g_f16_qsa_tf_cls", kernel = "run", grid = "wgs", params = "wgs : int64", alt_of = "fa_khr_h256_g_f16_qsa_cls", alt_bit = 8)]
+class FaKhrH256GF16QsaTf : FaH256T {
+    override TFIRST = true
+    override FPAD = 4u
+    override FS_WORDS = 1088u
+    override FP_WORDS = 576u
+    override QPV_WORDS = 2112u
+    override KHR = true
+    typedef OT = float16
+    override OUT16 = true
+    override GATED = true
+    override QSA = true
 
     [spirv_kernel(local_size_x = 128)]
     def run {
@@ -2765,6 +3203,19 @@ class DaAttn : DaAttnT {
 class DaAttnF16 : DaAttnT {
     typedef KT = float16
     override KV16 = true
+
+    [spirv_kernel(local_size_x = 256)]
+    def run {
+        da_attn_body()
+    }
+}
+
+//! the f16 stamp of an indexer layer (`QSA`): its set is the f16 stamp's and the rows' pick lists (`QsaListT`)
+[vk_dispatch(name = "da_attn_f16_qsa_cls", grid = "wgs", params = "wgs : int64")]
+class DaAttnF16Qsa : DaAttnT {
+    typedef KT = float16
+    override KV16 = true
+    override QSA = true
 
     [spirv_kernel(local_size_x = 256)]
     def run {
@@ -4393,6 +4844,7 @@ class MmqFeed16 : MmqFeedT {
 struct MmqInvArgs {
     nk : uint   //! the window's bucket rows
     k : uint    //! slots a position
+    off : uint  //! the map's first word in `tok`
 }
 
 //! every bucket row's token row: the schedule's slot map inverted
@@ -4408,7 +4860,7 @@ class MmqInv {
         if (r < pa.nk) {
             let b = slot_idx[r]
             if (b < pa.nk) {
-                tok[b] = r / pa.k
+                tok[pa.off + b] = r / pa.k
             }
         }
     }
@@ -6426,6 +6878,25 @@ class Q8KhrBatch : Q8Cm2T {
     }
 }
 
+//! the streams mixer's up GEMM with the mixer's sum for its store (`UPMIX`), on the rotated walk
+[vk_dispatch(name = "q8_batch_khr_upmix_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class Q8KhrBatchUpmix : Q8Cm2T {
+    override KHR = true
+    override KROT = 2u
+    override UPMIX = true
+    override BN = 128u
+    override STILE = true
+    typedef AT = coopmatWgA_f16_128x64
+    typedef BT = coopmatWgB_f16_64x128
+    typedef ACC = coopmatWgAcc_f16_128x128
+    typedef ACCW = coopmatWgAcc_f32_128x128
+
+    [spirv_kernel(local_size_x = 256)]
+    def run {
+        cm2_body()
+    }
+}
+
 //! `q8_batch_khr_cls`'s alternate off `Q8Cm2T`: its K walk rotated two steps a weight tile
 [vk_dispatch(name = "q8_batch_khr_rot_cls", kernel = "run", grid = "wgs", params = "wgs : int64", alt_of = "q8_batch_khr_cls", alt_bit = 1)]
 class Q8KhrBatchRot : Q8Cm2T {
@@ -7605,6 +8076,9 @@ class F16GemmKhr {
 [arch(at="../ARCHITECTURE_GPU_VULKAN_MOE.md#vk-prefill-moe-block")]
 def f16_gemm_wgs(khr : bool; rows, d : int64) : int64 => khr ? ((rows + 63l) / 64l) * ((d + 63l) / 64l) : f16_gemm_cm2_wgs(rows, d)
 
+[arch(at="../ARCHITECTURE_GPU_SHARED_GEMM.md#khr-mm-kq-tile")]
+def khr_row_stride(n : int64) : int64 => n + (g_gpu.coopmat_mode == COOPMAT_MM && ensure_tower_clamp_cvt_s_cls() ? KHR_ROW_PAD : 0l)
+
 //! an f16 GEMM off a cm2-mode device takes the KHR tile (`f16_gemm_set`'s `khr`)
 def f16_gemm_khr : bool => g_gpu.coopmat_mode != COOPMAT_CM2
 
@@ -7795,6 +8269,18 @@ class QkRms : GkQkRms {
         let vgroups = (pa.vnorm != 0u && pa.vfk == 0u) ? pa.nkvh : 0u
         let per = max(pa.nh + pa.nkvh + vgroups, 1u)
         qk_rms_group(gl_WorkGroupID.x / per, gl_WorkGroupID.x % per)
+    }
+}
+
+//! `tower_clamp_cvt_cls` with its half rows `pa.hxs` apart (`STRIDED`): the feed of a KHR tile whose K is a page multiple
+[vk_dispatch(name = "tower_clamp_cvt_s_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class TowerClampCvtS : GkClampRows {
+    override OUT16 = true
+    override STRIDED = true
+
+    [spirv_kernel(local_size_x = 256, name = "tower_clamp_cvt_s_cls_spv")]
+    def run {
+        clamp_rows_body()
     }
 }
 
@@ -12528,13 +13014,14 @@ def vk_alt_stamp_race : int64 {
     set_vk_alt_stamps(0l)
     let by_vendor = vk_alt_gemv_by_vendor(g_gpu.vendor)
     if (by_vendor) {
-        to_log(LOG_INFO, "dasLLAMA vulkan: an AMD device - the load-ahead q8 GEMV, the rotated residual GEMV, the tile-first flash stamps and the split routed gate-up serve, no race\n")
+        to_log(LOG_INFO, "dasLLAMA vulkan: an AMD device - the load-ahead q8 GEMV, the rotated residual GEMV, the tile-first flash stamps, the split routed gate-up and the region-major routed down GEMV serve, no race\n")
     }
     let gemv = ((by_vendor || alt_q8_gemv_wins()) ? 1l << int64(VK_ALT_Q8_GEMV) : 0l) | (by_vendor ? 1l << int64(VK_ALT_Q8_AR_ROT) : 0l)
     let khr = alt_khr_rot_wins() ? 1l << int64(VK_ALT_KHR_ROT) : 0l
     let dn = alt_dn_token_wins() ? 1l << int64(VK_ALT_DN_TOKEN) : 0l
     let fa = ((vk_alt_fa_by_vendor(g_gpu.vendor) ? 1l << int64(VK_ALT_FA_TFIRST) : 0l) | (vk_alt_egu_by_vendor(g_gpu.vendor) ? 1l << int64(VK_ALT_EGU_SPLIT) : 0l)
-        | (vk_alt_nrot_by_vendor(g_gpu.vendor) ? 1l << int64(VK_ALT_N_ROT) : 0l))
+        | (vk_alt_nrot_by_vendor(g_gpu.vendor) ? 1l << int64(VK_ALT_N_ROT) : 0l)
+        | (vk_alt_b32_by_vendor(g_gpu.vendor) ? 1l << int64(VK_ALT_B32_RMAJOR) : 0l))
     var mmq = 0l
     if (g_gpu.coopmat_mode == COOPMAT_MM && vk_alt_mmq_by_vendor(g_gpu.vendor) != 0l && vk_mmq_device_ok()) {
         mmq = vk_alt_mmq_by_vendor(g_gpu.vendor)

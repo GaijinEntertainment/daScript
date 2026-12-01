@@ -2341,6 +2341,23 @@ def private mx4_transcode_at(m : GGUFMeta; bytes : array<uint8> | #; name : stri
     gguf_transcode_mx4(m, bytes, name, t.mxq, t.mxs, blk * MX4_QB, blk * MX4_SB, n, src)
 }
 
+let NGRAM_TOUCH_STRIDE = 4096l   //! the page touch's step: no supported system's page is smaller
+
+//! Reads one byte of every page of a MAPPED n-gram table, so the table's pages stand in the process's working set.
+[arch(at="../ARCHITECTURE_ENGINE_MEMORY.md#ngram-page-touch")]
+def touch_ngram_table(tab : array<uint8>) {
+    let nb = long_length(tab)
+    return if (nb <= 0l)
+    let ts = ref_time_ticks()
+    var sum = 0u   // read into the log line, so the loop's reads are live
+    var i = 0l
+    while (i < nb) {
+        sum += uint(tab[i])
+        i += NGRAM_TOUCH_STRIDE
+    }
+    to_log(LOG_INFO, "dasLLAMA: PLE n-gram table's pages touched into the working set, {(nb + NGRAM_TOUCH_STRIDE - 1l) / NGRAM_TOUCH_STRIDE} steps in {get_time_usec(ts) / 1000} ms (byte sum {sum})\n")
+}
+
 //! the snapshot's sharded n-gram table `m.tensors[ti]` as `t.ngram_tab`: a view over its bytes in a mapping of its file the
 //! model holds for its life (`ngram_map`, closed by the finalizer) - no copy - read ahead at map, since the gather's rows are
 //! random pages of it
@@ -2373,6 +2390,7 @@ def map_ngram_table(var t : Model; m : GGUFMeta; ti : int) {
     }
     let read = unsafe(prefetch_map(tab, uint64(nbytes)))
     to_log(LOG_INFO, "dasLLAMA: PLE n-gram table {t.ngram_rows} rows x {t.config.ple_head_dim} in {t.ngram_rows / rows} row shards, {nbytes >> 20l} MB mapped in place{read ? ", read ahead" : ""}: {get_time_usec(ts_tab) / 1000} ms\n")
+    touch_ngram_table(t.ngram_tab)
 }
 
 //! the first hyper-connection-carrier plane this load cannot serve, named; "" when it serves every one: off the `native` q8
@@ -2393,6 +2411,21 @@ def hc_planes_unserved(m : GGUFMeta; native : bool) : string {
         return "'{name}' is {ggml_type_name(gt)}: off the native q8 rail the hyper-connection mixers and the n-gram projections serve on q8 planes only" if (!native && mlx_affine_bits(gt) > 0l)
     }
     return ple && gguf_find_tensor(m, "per_layer_token_embd.weight") < 0 ? "the n-gram table per_layer_token_embd.weight is missing" : ""
+}
+
+[arch(at = "../ARCHITECTURE_ENGINE.md#qsa")]
+def private qsa_one_ratio(ratios : array<int64>; top_k : int64; arch : string) : int64 {
+    var ratio = 0l
+    for (r in ratios) {
+        if (r > 0l && ratio > 0l && r != ratio) {
+            panic("dasLLAMA: {arch}.attention.compress_ratios holds {ratio} and {r} - the indexer reads one block size")
+        }
+        ratio = max(ratio, r)
+    }
+    if (ratio > 0l && top_k % ratio != 0l) {
+        panic("dasLLAMA: {arch}.attention.compress_ratios' {ratio} does not divide the indexer's budget {top_k}")
+    }
+    return ratio
 }
 
 // The load once metadata is parsed and the byte view carrying the KVs (shard 0 for splits) is
@@ -2418,6 +2451,9 @@ def private load_gguf_parsed(var t : Model; m : GGUFMeta; bytes : array<uint8> |
         }
         if (m.nextn_sidecar > 0l) {
             to_log(LOG_INFO, "dasLLAMA: NextN draft head attached from a split head shard\n")
+        }
+        if (nextn > 0l && g_env_engine.mtp_chain_min_p != 0.0) {
+            to_log(LOG_INFO, "dasLLAMA: DASLLAMA_MTP_CHAIN_MIN_P={g_env_engine.mtp_chain_min_p} - a round of several drafts stops drafting at the first draft the head holds under it\n")
         }
         let layers = gguf_int(m, bytes, "{arch}.block_count") - nextn_in
         if (layers < 1l) {   // fail closed on a malformed file before "blk.-1..." confusion downstream
@@ -2557,6 +2593,7 @@ def private load_gguf_parsed(var t : Model; m : GGUFMeta; bytes : array<uint8> |
                     if (long_length(t.qsa_ratio) < layers) {
                         panic("dasLLAMA: {arch}.attention.compress_ratios has {long_length(t.qsa_ratio)} entries, expected {layers}")
                     }
+                    t.config.indexer_ratio = qsa_one_ratio(t.qsa_ratio, t.config.indexer_top_k, arch)
                 }
             }
         }
@@ -3220,6 +3257,13 @@ def private load_gguf_parsed(var t : Model; m : GGUFMeta; bytes : array<uint8> |
                 let ne = t.config.n_expert
                 let ege = dim * t.config.n_ff_exp
                 gguf_read_tensor_f32(m, bytes, "blk.{l}.ffn_gate_inp.weight", t.fblob, t.router_off + l * ne * dim, ne * dim)
+                if (vulkan_lane_mints()) {
+                    if (empty(t.router16blob)) {
+                        let gate_rows = t.config.n_ff_shexp > 0l && t.config.moe_shexp_gated ? layers_ld * dim : 0l
+                        t.router16blob |> reserve_resize(layers_ld * ne * dim + gate_rows)
+                    }
+                    gguf_read_tensor_f16_rows_into(m, bytes, "blk.{l}.ffn_gate_inp.weight", ne, dim, t.router16blob, l * ne * dim)
+                }
                 if (t.config.moe_router_bias) {
                     gguf_read_tensor_f32(m, bytes, "blk.{l}.ffn_gate_inp.bias", t.fblob, t.router_b_off + l * ne, ne)
                 }
@@ -3270,6 +3314,9 @@ def private load_gguf_parsed(var t : Model; m : GGUFMeta; bytes : array<uint8> |
                     let she = dim * t.config.n_ff_shexp
                     if (t.config.moe_shexp_gated) {   // glm4moe's shared expert is ungated — no gate vector on disk
                         gguf_read_tensor_f32(m, bytes, "blk.{l}.ffn_gate_inp_shexp.weight", t.fblob, t.shexp_gate_off + l * dim, dim)
+                        if (!empty(t.router16blob)) {
+                            gguf_read_tensor_f16_rows_into(m, bytes, "blk.{l}.ffn_gate_inp_shexp.weight", 1l, dim, t.router16blob, layers_ld * t.config.n_expert * dim + l * dim)
+                        }
                     }
                     if (shexp_plane_q8(t, l, 1)) {   //! the q8 transcode of the planes whose tags left them on q8 alone
                         load_big(m, bytes, "blk.{l}.ffn_gate_shexp.weight", t, t.wsh1_off + l * she, she, scratch, 0l, KqFmt.q8)
@@ -3411,6 +3458,15 @@ def private load_gguf_parsed(var t : Model; m : GGUFMeta; bytes : array<uint8> |
                 }
                 gguf_read_tensor_f32(m, bytes, "blk.{l}.indexer.q_proj.weight", t.fblob, t.idx_q_offs[l], dim * qw)
                 gguf_read_tensor_f32(m, bytes, "blk.{l}.indexer.k_proj.weight", t.fblob, t.idx_k_offs[l], dim * hs)
+                if (vulkan_lane_mints() && l < t.config.n_layers) {   // the trunk's indexer layers: the head's rows serve no window
+                    let prow = hs + qw
+                    if (empty(t.qsa16blob)) {
+                        t.qsa16blob |> reserve_resize(qsa_slot_below(t, t.config.n_layers) * prow * dim)
+                    }
+                    let slot = qsa_slot_below(t, l)
+                    gguf_read_tensor_f16_rows_into(m, bytes, "blk.{l}.indexer.k_proj.weight", hs, dim, t.qsa16blob, slot * prow * dim)
+                    gguf_read_tensor_f16_rows_into(m, bytes, "blk.{l}.indexer.q_proj.weight", qw, dim, t.qsa16blob, (slot * prow + hs) * dim)
+                }
                 gguf_read_tensor_f32(m, bytes, "blk.{l}.indexer.q_norm.weight", t.fblob, t.idx_qn_offs[l], hs)
                 gguf_read_tensor_f32(m, bytes, "blk.{l}.indexer.k_norm.weight", t.fblob, t.idx_kn_offs[l], hs)
             }
@@ -3565,6 +3621,19 @@ def discrete_home_asked() : bool => moe_gpu_tier_installed() && gpu_want_auto()
 //! the load builds a discrete home's model: a q8 load that home serves (`discrete_home_mints`) with its lane tag armed - the
 //! E-series projection is then minted in that home's f16 form (`ple16blob`)
 def discrete_lane_mints() : bool => discrete_home_mints(QuantMode.q8) && moe_gpu_bake_tag() != ""
+
+//! the load builds the Vulkan home's model: its router rows and its indexer projection rows are read as halves too
+//! (`router16blob`, `qsa16blob`), the form the prompt window's f16 GEMMs read
+def vulkan_lane_mints() : bool => discrete_lane_mints() && !gpu_want_cuda()
+
+//! the indexer layers below layer `l`: an indexer layer's slot, and at the layer count the slots a model holds
+def private qsa_slot_below(t : Model; l : int64) : int64 {
+    var n = 0l
+    for (i in range64(l)) {
+        n += t.idx_q_offs[i] >= 0l ? 1l : 0l
+    }
+    return n
+}
 
 //! a q8 load the armed discrete home serves: the gguf streamed onto the card, no CPU plane built
 def discrete_home_mints(mode : QuantMode) : bool

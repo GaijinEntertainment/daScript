@@ -17,11 +17,15 @@ require dasllama/dasllama_env   // pf_window_rows, PF_ROWS_WIDE: the window the 
 require dasllama/dasllama_scheduler   // chunk_defaults, GPU_IDLE_CHUNK_TOKENS: the idle chunk follows the driver's window
 require dasllama/dasllama_moe   // moe_pick_tape: the CPU arm routes as the device arm did
 require dasllama/dasllama_common   // allow_cpu_prefill: the feed cell's CPU arm prefills on the CPU
+require dasllama/dasllama_gpu_knee   // vk_alt_stamps: the batched cell pins the alternate stamps off
+require dasllama/dasllama_lever   // with_put_back: the pin handed back however the cell leaves
+require ?vulkan dasllama/dasllama_vulkan_common   // set_vk_alt_device_rules_: the device's own alternates off for the batched cell
 require _model_form   // own_load
 require _compares
 require _model_tier
 require _resident_feed
 require _child_run
+require _scheduler_rig   // sched_replies: the joint cell's streams
 require ?cuda dasllama/dasllama_cuda_decode   // set_cuda_hot_fault_: the pool cell's no-room seat
 require daslib/rtti   // this_context().last_exception: the pool cell's refusal
 
@@ -29,19 +33,23 @@ require daslib/rtti   // this_context().last_exception: the pool cell's refusal
 // weights in the real 4-layer cycle, hc 4, the PLE 3-gram side input, 8 experts top-2, a NextN head; 416 MB trunk + 149 MB
 // head, `micro-qwen4exp/` under the models dir). The head shard as published carries no head mixer (nextn.hc_head_*); the
 // `-hcmixer` twin the cells load adds one as a copy of the shard's own output_hc_* mixer (the same geometry, random either way).
-// Random weights say nothing about text, so the cells read the driver's counters and the n-gram conv ring: a round of four
+// Random weights say nothing about text, so the round cells read the driver's counters and the n-gram conv ring: a round of four
 // rows forced to reject at row 0 rolls the ring back on the device - the rejected rows' slots hold their pre-round bytes again
 // and the committed row's slot its row - with no verify passed to the CPU. The trunk and the published head are the
 // `performance/model_specs.das` row's file and companion; the `-hcmixer` twin is minted by
 // `harness/micro_qwen4exp_hcmixer.py`. The feed cell loads the trunk alone and holds the window chain and the split token
-// command against the CPU chain, the draft cell the device draft against the CPU forward_mtp; every cell runs on the asked home
-// (DASLLAMA_CUDA=1 runs it on the CUDA home). Skips: no trunk or head file
-// under the models dir, the GPU tier not armed (DASLLAMA_GPU=1 on a device that serves the whole-model driver), not `-jit`.
+// command against the CPU chain, the draft cell the device draft against the CPU forward_mtp, each on the asked home
+// (DASLLAMA_CUDA=1 runs it on the CUDA home). The whole-form, pick-log, two-region, batched-step and joint-round cells
+// compare the device's logits form against form and session against session, and with the draft-cut cell they are the
+// Vulkan tier's: each skips off the Vulkan home (`vulkan_home_asked`) and in a build without dasVulkan. Skips: no trunk
+// or head file under the models dir, the GPU tier not armed (DASLLAMA_GPU=1 on a device that serves the whole-model
+// driver), not `-jit`.
 
 let private MICRO_TRUNK = "micro-qwen4exp/micro-qwen4exp-realqsa.gguf"
 let private MICRO_HEAD = "micro-qwen4exp/micro-qwen4exp-realqsa-mtp-hcmixer.gguf"
 let private MICRO_PROMPT = 40l
 let private DEPTH = 3l
+let private FORMS_BAR_REL = 0.45   //! the whole form against the host form, of the row's max |logit|: the device's select and the host's flip a near-tie of the fixture's 8 random experts apart - one flipped pick of two moves a fed row up to 0.23, two up to 0.38, while the prompt's row, which no pick flips, sits under 0.01; the row one step off reads past 0.8
 
 //! the feed cell's CPU arm, the model off the device, prefills on the CPU by design
 [init]
@@ -59,9 +67,20 @@ def private micro_ready(t : T?) : bool => resident_ready(t, path_join(models_dir
 
 //! the trunk loaded at q8 with the `-hcmixer` head pinned as its head, the head pin put back as it was found
 def private load_micro() : Model {
+    own_load("loads the trunk with the fixture's head pinned for the load: the pin is the cell's own")
     return <- with_mtp_head_path(path_join(models_dir(), MICRO_HEAD)) {
         return <- load_model_(path_join(models_dir(), MICRO_TRUNK), QuantMode.q8)
     }
+}
+
+//! `load` with the routed experts asked onto the host, the ask put back after: the form whose selects the pick tape records
+//! (the plan's own form holds the micro model's expert stacks on the device, where the device selects)
+def private on_host_form(load : block<() : Model>) : Model {
+    let pin = gpu_host_layers_pin()
+    set_gpu_host_layers(1l)
+    var tr <- invoke(load)
+    set_gpu_host_layers(pin)
+    return <- tr
 }
 
 //! the live region's n-gram conv ring off the device: [hist_rows x hc x dim] floats
@@ -85,6 +104,8 @@ def test_gpu_resident_hc_micro_round_depth(t : T?) {
     t |> run("micro-qwen4exp at depth 3: the hyper-connection verify rail serves four rows on the device, and a reject at row 0 puts the n-gram ring's rejected slots back and recommits the committed row") @(t : T?) {
         if (!micro_ready(t)) return
         let depth_pin = mtp_depth_pin()
+        let cut_pin = mtp_chain_min_p_pin()
+        set_mtp_chain_min_p(0.0)   // the cell reads the depth's own rounds: the trunk's default cut would end a chain at its first doubted draft
         set_mtp_depth(DEPTH)
         var tr <- load_micro()
         let c = tr.config
@@ -139,6 +160,7 @@ def test_gpu_resident_hc_micro_round_depth(t : T?) {
             delete s
             delete prompt
         }
+        restore_mtp_chain_min_p(cut_pin)
         restore_mtp_depth(depth_pin)
         delete tr
     }
@@ -174,7 +196,7 @@ def test_gpu_resident_hc_micro_chain_cut(t : T?) {
     t |> run("micro-qwen4exp at depth 3 under a chain cut of 0.99: random weights hold every draft under the floor, so each round drafts one row; with the cut at 0 each round drafts three") @(t : T?) {
         if (!micro_ready(t)) return
         let depth_pin = mtp_depth_pin()
-        let cut0 = get_mtp_chain_min_p()
+        let cut_pin = mtp_chain_min_p_pin()
         set_mtp_depth(DEPTH)
         var tr <- load_micro()
         t |> success(moe_gpu_resident_active(), "the whole-model driver armed on the trunk and its head")
@@ -191,8 +213,119 @@ def test_gpu_resident_hc_micro_chain_cut(t : T?) {
             delete cut
             delete prompt
         }
-        set_mtp_chain_min_p(cut0)
+        restore_mtp_chain_min_p(cut_pin)
         restore_mtp_depth(depth_pin)
+        delete tr
+    }
+}
+
+let private MICRO_DRAFT_CUT = 4096l      //! the draft cut the cell pins: far under the fixture's vocabulary, so a random head drafts past it with the cut off
+let private MICRO_DRAFT_ROUNDS = 4l
+let private MICRO_UNDRAFTED = -1.0e29    //! a landed draft row's logit past the cut reads under this: the device scored no such row
+
+//! what one leg of the draft-cut cell reads off a fresh session of `tr` over `prompt`: every id `MICRO_DRAFT_ROUNDS` greedy
+//! rounds drafted (the chain cut off, so each round drafts the depth), then one draft's landed logits row
+struct private DraftLeg {
+    ids : array<int64>
+    row : array<float>
+}
+
+def private draft_leg(tr : Model; prompt : array<int64>) : DraftLeg {
+    var leg : DraftLeg
+    let n = long_length(prompt)
+    let spec0 = get_mtp_spec()
+    set_mtp_spec(true)
+    var sr <- create_session(tr, mirror_kv_dtype())   // a session of its own: a draft outside a round leaves the carry another position's
+    forward_prefill(tr, sr, prompt, n, 0l)
+    sr.n_past = n
+    forward_mtp(tr, sr, MICRO_PROMPT_TOKEN, n - 1l)   // lands its logits row: the draft a sampled or doubted chain reads
+    leg.row <- [for (x in sr.logits); x]
+    delete sr
+    var s <- create_session(tr, mirror_kv_dtype())
+    forward_prefill(tr, s, prompt, n, 0l)
+    s.n_past = n
+    var sp = SamplingParams()
+    s.spec_params = unsafe(addr(sp))
+    var tok = sample_(s, sp)
+    leg.ids |> reserve(MICRO_DRAFT_ROUNDS * DEPTH)
+    for (_r in range64(MICRO_DRAFT_ROUNDS)) {
+        let drafted0 = s.mtp_drafted
+        mtp_spec_round(tr, s, tok)
+        for (d in range64(s.mtp_drafted - drafted0)) {
+            leg.ids |> push(s.mtp_vbatch[1l + d])
+        }
+        tok = sample_(s, sp)
+    }
+    s.spec_params = null
+    set_mtp_spec(spec0)
+    delete s
+    return <- leg
+}
+
+let private MICRO_PROMPT_TOKEN = 3000l   //! the token the cell's one landed draft takes
+
+[test(description = "On micro-qwen4exp on the Vulkan home with the draft cut pinned at 4096 rows, every id the NextN head drafts over four rounds of depth 3 sits under the cut and a draft's landed logits row reads every row past the cut as never proposed, its best row under the cut; with the cut pinned off the same rounds draft an id past it and the landed row's logits past it are scored")]
+def test_gpu_resident_hc_micro_draft_rows(t : T?) {
+    t |> run("micro-qwen4exp: the head's drafts under a draft cut of 4096 rows, and with the cut off") @(t : T?) {
+        if (!micro_ready(t) || !vulkan_home_asked(t, "the draft cut is the Vulkan home's")) return
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            let depth_pin = mtp_depth_pin()
+            let cut_pin = mtp_chain_min_p_pin()
+            let rows_pin = vk_draft_rows_()
+            with_put_back($ {
+                set_vk_draft_rows_(rows_pin)
+                restore_mtp_chain_min_p(cut_pin)
+                restore_mtp_depth(depth_pin)
+            }) {
+                set_mtp_depth(DEPTH)
+                set_mtp_chain_min_p(0.0)   // every round drafts the depth: the trunk's default cut would end a chain at its first doubted draft
+                micro_draft_rows_leg(t, MICRO_DRAFT_CUT)
+                micro_draft_rows_leg(t, 0l)
+            }
+        } else {
+            t |> skip("dasVulkan not present")
+        }
+    }
+}
+
+//! one leg of the draft-cut cell under the pin `cut` (0 = the cut off), on a load of its own: a model records its draft command once
+def private micro_draft_rows_leg(t : T?; cut : int64) {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        set_vk_draft_rows_(cut)
+        var tr <- load_micro_form(0l)
+        t |> success(moe_gpu_resident_active(), "the whole-model driver armed on the trunk and its head (the load log names any decline)")
+        let vocab = tr.config.vocab_size
+        t |> success(vocab > 2l * MICRO_DRAFT_CUT, "the fixture's vocabulary ({vocab}) reaches well past the cell's cut")
+        with_dasllama_jobque_() {
+            var prompt <- resident_prompt(MICRO_PROMPT)
+            var leg <- draft_leg(tr, prompt)
+            served_every_call(t)
+            var past = 0l
+            for (id in leg.ids) {
+                past += id >= MICRO_DRAFT_CUT ? 1l : 0l
+            }
+            var row_best = 0l
+            var tail_scored = 0l
+            var head_scored = 0l
+            for (i in range64(vocab)) {
+                row_best = leg.row[i] > leg.row[row_best] ? i : row_best
+                head_scored += (i < MICRO_DRAFT_CUT && !(leg.row[i] <= MICRO_UNDRAFTED)) ? 1l : 0l
+                tail_scored += (i >= MICRO_DRAFT_CUT && !(leg.row[i] <= MICRO_UNDRAFTED)) ? 1l : 0l
+            }
+            to_log(LOG_INFO, "micro hc draft rows, cut {cut}: drafted {leg.ids}, {past} past row {MICRO_DRAFT_CUT}; the landed row's best {row_best}, {tail_scored} rows scored past the cut\n")
+            t |> equal(long_length(leg.ids), MICRO_DRAFT_ROUNDS * DEPTH, "every round drafted the depth's three rows")
+            if (cut > 0l) {
+                t |> equal(past, 0l, "under the cut no drafted id sits at or past row {cut}")
+                t |> equal(tail_scored, 0l, "the landed draft row reads every row past the cut as never proposed")
+                t |> equal(head_scored, 4096l, "the landed draft row scored the cut's 4096 rows, every one of them")
+                t |> success(row_best < cut, "the landed row's best logit sits under the cut (row {row_best})")
+            } else {
+                t |> success(past > 0l, "control: with the cut off the random head drafts past row {MICRO_DRAFT_CUT} ({past} of {long_length(leg.ids)} drafts)")
+                t |> success(tail_scored > (vocab - MICRO_DRAFT_CUT) / 2l, "control: with the cut off the landed row's logits past row {MICRO_DRAFT_CUT} are scored ({tail_scored} of {vocab - MICRO_DRAFT_CUT})")
+            }
+            delete leg
+            delete prompt
+        }
         delete tr
     }
 }
@@ -202,6 +335,8 @@ def test_gpu_resident_hc_micro_sampled_selection(t : T?) {
     t |> run("micro-qwen4exp at depth 2: a sampled stream through the device's selection on the hyper-connection chain decodes the rows-landed stream token for token, the same drafts accepted") @(t : T?) {
         if (!micro_ready(t)) return
         let depth_pin = mtp_depth_pin()
+        let cut_pin = mtp_chain_min_p_pin()
+        set_mtp_chain_min_p(0.0)   // the cell reads the depth's own rounds: the trunk's default cut would end a chain at its first doubted draft
         set_mtp_depth(2l)
         var tr <- load_micro()
         t |> success(moe_gpu_resident_active(), "the whole-model driver armed on the trunk and its head")
@@ -229,6 +364,7 @@ def test_gpu_resident_hc_micro_sampled_selection(t : T?) {
             delete sel
             delete prompt
         }
+        restore_mtp_chain_min_p(cut_pin)
         restore_mtp_depth(depth_pin)
         delete tr
     }
@@ -245,8 +381,11 @@ def test_gpu_resident_hc_micro_draft(t : T?) {
     own_load("drops the model mid-cell: the device draft's carry, head rows and taped picks replayed on the CPU prefill and forward_mtp of a CPU-home load of the same files in its own turn")
     t |> run("micro-qwen4exp: the device draft on the chain - the head's two segments around the host's sum - against the CPU forward_mtp on the same carry and pick") @(t : T?) {
         if (!micro_ready(t)) return
-        var tr <- load_micro()
+        var tr <- on_host_form() {
+            return <- load_micro()
+        }
         t |> success(moe_gpu_resident_active(), "the whole-model driver armed on the trunk and its head (the load log names any decline)")
+        t |> success(gpu_resident_host_layers() > 0l, "the host-layers ask keeps the routed experts on the host: the tape records the device arm's selects")
         with_dasllama_jobque_() {
             var prompt <- resident_prompt(MICRO_PROMPT)
             let spec0 = get_mtp_spec()
@@ -331,15 +470,553 @@ def test_with_rdec_draft_unset(t : T?) {
     }
 }
 
+//! the trunk through the resident load with the head pinned, `host_layers` routed layers' experts asked onto the host (0: the
+//! plan's own form), on `regions` mirror regions (0: the driver's own count), the context asked whole at `ctx` positions (0: the
+//! caller's own pins)
+def private load_micro_form(host_layers : int64; regions : int64 = 0l; ctx : int64 = 0l) : Model {
+    own_load("arms the driver in the cell's own form: the host layers and the mirror regions are the load's arguments")
+    return <- with_mtp_head_path(path_join(models_dir(), MICRO_HEAD)) {
+        return <- load_resident(path_join(models_dir(), MICRO_TRUNK), regions, ctx, host_layers)
+    }
+}
+
+//! `prompt`'s row and the row of each of `toks` fed after it, on a fresh device session of `tr`
+def private micro_rows(tr : Model; prompt, toks : array<int64>) : array<array<float>> {
+    var s <- create_session(tr, mirror_kv_dtype())
+    var rows <- feed_logits(tr, s, prompt, toks)
+    delete s
+    return <- rows
+}
+
+[test(description = "On micro-qwen4exp the plan holds every routed layer's expert stacks on the device with no ask, and that whole form holds the host form's logits over a 40-token prompt's row and eight fed steps within the routed forms' bar, each row one step off past it")]
+def test_gpu_resident_hc_micro_whole_form(t : T?) {
+    t |> run("micro-qwen4exp: the expert stacks on the device, in the prompt window and the token command, against the same stacks summed on the host") @(t : T?) {
+        if (!micro_ready(t) || !vulkan_home_asked(t, "the chain's whole form - its routed experts on the device - is the Vulkan tier's")) return
+        with_dasllama_jobque_() {
+            var prompt <- resident_prompt(MICRO_PROMPT)
+            var toks <- resident_feed(8l)
+            t |> success(long_length(prompt) == 40l && long_length(toks) == 8l, "the feed is a 40-token prompt and eight fed steps ({long_length(prompt)}, {long_length(toks)})")
+            var whole <- load_micro_form(0l)
+            t |> success(moe_gpu_resident_active(), "the whole-model driver armed on the trunk (the load log names any decline)")
+            t |> equal(gpu_resident_host_layers(), 0l, "with no ask the plan holds every routed layer's expert stacks on the device: the micro model fits any card whole")
+            t |> equal(gpu_resident_hot_slots(), 0l, "the whole form arms no hot expert pool")
+            let c = whole.config
+            t |> equal(long_length(whole.router16blob), (c.n_layers + c.n_layer_nextn) * c.n_expert * c.dim + (c.n_ff_shexp > 0l && c.moe_shexp_gated ? (c.n_layers + c.n_layer_nextn) * c.dim : 0l),
+                "the Vulkan lane read its router rows off the file as halves: a layer's experts, then every layer's shared-gate row")
+            t |> success(!empty(whole.qsa16blob), "... and its indexer projection rows ({long_length(whole.qsa16blob)} halves)")
+            let prefills0 = gpu_resident_prefills_()
+            var got <- micro_rows(whole, prompt, toks)
+            t |> equal(gpu_resident_prefills_() - prefills0, 1l, "the window chain served the whole form's prompt once, and the fed steps after it counted no window")
+            served_every_call(t)
+            delete whole
+            var hosted <- load_micro_form(1l)
+            t |> success(moe_gpu_resident_active(), "the whole-model driver armed under the host-layers ask (the load log names any decline)")
+            t |> success(gpu_resident_host_layers() > 0l, "a host-layers ask keeps the host form: {gpu_resident_host_layers()} routed layers' experts on the host")
+            var want <- micro_rows(hosted, prompt, toks)
+            served_every_call(t)
+            feed_steps_within(t, hosted, "micro whole form: ", MICRO_PROMPT, got, want, toks, FORMS_BAR_REL, "the whole form", "the host form")
+            delete hosted
+            delete got
+            delete want
+            delete toks
+            delete prompt
+        }
+    }
+}
+
+let private PICKS_BAR_REL = 0.08   //! the host form under the whole form's picks against the whole form, of the row's max |logit|: the same experts summed on either side, so the forms' routing flips are gone - the rows read 4.0-5.5%, the host form on its own picks 25%, the tape one select off 144%
+
+//! `tape` with every select's picks handed to the select after it: the control a replay must miss on
+def private tape_one_select_off(tape : array<int64>; k : int64) : array<int64> {
+    let n = long_length(tape)
+    return <- [for (i in range64(n)); tape[(i + k) % n]]
+}
+
+//! the whole form's rows over `prompt` and `toks` into `got`, its landed picks into `tape`: false where a routed layer's slot of
+//! the log landed none
+def private whole_form_feed(t : T?; whole : Model; prompt, toks : array<int64>; var tape : array<int64>; var got : array<array<float>>) : bool {
+    let vocab = whole.config.vocab_size
+    var s <- create_session(whole, mirror_kv_dtype())
+    forward_prefill(whole, s, prompt, long_length(prompt), 0l)
+    got |> reserve(long_length(toks) + 1l)
+    got |> emplace <| logits_of(s, vocab)
+    var landed = landed_trunk_picks(whole, long_length(prompt), true, tape)
+    for (st in range64(long_length(toks))) {
+        forward(whole, s, toks[st], long_length(prompt) + st)
+        got |> emplace <| logits_of(s, vocab)
+        landed &&= landed_trunk_picks(whole, 1l, false, tape)
+    }
+    served_every_call(t)
+    delete s
+    return landed
+}
+
+//! the pick replay's control: the host form's rows on the picks one select off (`off_by_one`) miss the whole form's rows `got`
+//! past the bar; its rows on its own picks (`free`) are logged beside them
+def private picks_control(t : T?; off_by_one, free, got : array<array<float>>) {
+    var worst, free_worst = 0.0
+    var finite = true
+    for (a, f, b in off_by_one, free, got) {
+        finite &&= all_finite(a) && all_finite(f) && all_finite(b)
+        worst = max(worst, logits_maxdiff(a, b) / max(live_maxabs(b), 1.0e-6))
+        free_worst = max(free_worst, logits_maxdiff(f, b) / max(live_maxabs(b), 1.0e-6))
+    }
+    to_log(LOG_INFO, "micro pick log: the host form on its own picks sits {free_worst} of a row's max off the whole form, on the picks one select off {worst}\n")
+    t |> success(finite, "control: every row the control reads is finite")
+    t |> success(worst > PICKS_BAR_REL, "control: the same picks handed one select off miss the bar ({worst} of a row's max against {PICKS_BAR_REL})")
+}
+
+[test(description = "On micro-qwen4exp loaded under the pick log's seam, the whole form's routed blocks land their expert picks for the prompt window's rows and for each token command, a slot a routed layer, as many picks as the host form's own tape holds over the same feed; the host form replaying them holds the whole form's logits over a 40-token prompt's row and eight fed steps within 8% of the row's max, where the same tape handed one select off misses it")]
+def test_gpu_resident_hc_micro_pick_log(t : T?) {
+    t |> run("micro-qwen4exp: the whole form's landed picks replayed on the host form against the whole form's rows") @(t : T?) {
+        if (!micro_ready(t) || !vulkan_home_asked(t, "the pick log reads the whole form's selects, and the whole form is the Vulkan tier's")) return
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            with_dasllama_jobque_() {
+                var prompt <- resident_prompt(MICRO_PROMPT)
+                var toks <- resident_feed(8l)
+                t |> success(long_length(prompt) == 40l && long_length(toks) == 8l, "the feed is a 40-token prompt and eight fed steps ({long_length(prompt)}, {long_length(toks)})")
+                let log_pin = vk_pick_log_()
+                set_vk_pick_log_(true)   // the window's log plane is made at the first prompt: the seam stays up through the whole form's feed
+                var whole <- load_micro_form(0l)
+                t |> success(moe_gpu_resident_active(), "the whole-model driver armed on the trunk (the load log names any decline)")
+                t |> equal(gpu_resident_host_layers(), 0l, "the plan holds every routed layer's expert stacks on the device: the device selects")
+                let k = whole.config.n_expert_used
+                let layers = whole.config.n_layers
+                let ne = whole.config.n_expert
+                var tape : array<int64>
+                var got : array<array<float>>
+                let landed = whole_form_feed(t, whole, prompt, toks, tape, got)
+                delete whole
+                set_vk_pick_log_(log_pin)
+                let selects = (long_length(prompt) + long_length(toks)) * layers
+                t |> success(landed, "every routed layer's slot of the log landed its rows' picks")
+                t |> equal(long_length(tape), selects * k, "the log landed {k} picks a row of every routed layer: {long_length(prompt)} window rows and {long_length(toks)} token rows over {layers} layers")
+                var past = 0l
+                for (e in tape) {
+                    past += e < 0l || e >= ne ? 1l : 0l
+                }
+                t |> equal(past, 0l, "every landed pick is an expert's id")
+                var hosted <- load_micro_form(1l)
+                t |> success(gpu_resident_host_layers() > 0l, "a host-layers ask keeps the host form: the host selects, and the tape pins its selects")
+                var free, pinned, off_by_one : array<array<float>>
+                var own : array<int64>
+                var shifted <- tape_one_select_off(tape, k)
+                var stats = (seen = 0l, miss = 0l)
+                with_put_back($ {
+                    moe_pick_tape(MoePickTape.off)
+                }) {
+                    moe_pick_tape(MoePickTape.record)
+                    delete free
+                    free <- micro_rows(hosted, prompt, toks)
+                    delete own
+                    own <- moe_pick_tape_picks()
+                    moe_pick_tape(MoePickTape.off)
+                    to_log(LOG_INFO, "micro pick log: the log landed {long_length(tape)} picks, the host form's own tape holds {long_length(own)}\n")
+                    if (long_length(own) == long_length(tape)) {
+                        moe_pick_tape_replay_from(tape)
+                        delete pinned
+                        pinned <- micro_rows(hosted, prompt, toks)
+                        stats = moe_pick_tape_stats()
+                        moe_pick_tape_replay_from(shifted)
+                        delete off_by_one
+                        off_by_one <- micro_rows(hosted, prompt, toks)
+                    }
+                }
+                t |> equal(long_length(own), long_length(tape), "the host form's own tape over the same feed holds as many picks as the log landed")
+                t |> equal(stats.seen, selects, "the replay pinned every select of the feed")
+                to_log(LOG_INFO, "micro pick log: {stats.miss} of the host form's own {selects * k} picks sat off the device's\n")
+                served_every_call(t)
+                if (!empty(pinned)) {
+                    feed_steps_within(t, hosted, "micro pick log, the host form under the whole form's picks: ", MICRO_PROMPT, pinned, got, toks, PICKS_BAR_REL, "the host form under the device's picks", "the whole form")
+                    picks_control(t, off_by_one, free, got)
+                }
+                delete hosted
+                delete shifted
+                delete off_by_one
+                delete pinned
+                delete own
+                delete free
+                delete got
+                delete tape
+                delete toks
+                delete prompt
+            }
+        } else {
+            t |> skip("dasVulkan not present")
+        }
+    }
+}
+
+//! two sessions on two mirror regions of `tr`, each prefilled and then stepped a row at a time in turn: every row of each what
+//! the session reads alone on the same load, within the split bar, the row one step off past it
+def private micro_two_regions(t : T?; tr : Model; form : string) {
+    let vocab = tr.config.vocab_size
+    var pa <- resident_prompt(MICRO_PROMPT)
+    var pb <- ramp_ids(57l, 0l, 3000l, 91l, 6000l)
+    var fa <- resident_feed(4l)
+    var fb <- ramp_ids(4l, 0l, 2500l, 71l, 4500l)
+    var alone_a <- feed_alone(tr, mirror_kv_dtype(), pa, fa)
+    var alone_b <- feed_alone(tr, mirror_kv_dtype(), pb, fb)
+    var sa <- create_session(tr, mirror_kv_dtype())
+    var sb <- create_session(tr, mirror_kv_dtype())
+    var got_a, got_b : array<array<float>>
+    got_a |> reserve(long_length(fa) + 1l)
+    got_b |> reserve(long_length(fb) + 1l)
+    forward_prefill(tr, sa, pa, long_length(pa), 0l)
+    got_a |> emplace <| logits_of(sa, vocab)
+    forward_prefill(tr, sb, pb, long_length(pb), 0l)
+    got_b |> emplace <| logits_of(sb, vocab)
+    t |> success(sa.rdec_region != sb.rdec_region, "{form}: the two sessions sit in different mirror regions ({sa.rdec_region}, {sb.rdec_region})")
+    for (st in range64(long_length(fa))) {
+        forward(tr, sa, fa[st], long_length(pa) + st)
+        got_a |> emplace <| logits_of(sa, vocab)
+        forward(tr, sb, fb[st], long_length(pb) + st)
+        got_b |> emplace <| logits_of(sb, vocab)
+    }
+    served_every_call(t)
+    feed_steps_within(t, tr, "{form}, session A beside B: ", long_length(pa), got_a, alone_a, fa, split_bar_rel(), "the session beside another", "the session alone")
+    feed_steps_within(t, tr, "{form}, session B beside A: ", long_length(pb), got_b, alone_b, fb, split_bar_rel(), "the session beside another", "the session alone")
+    delete sa
+    delete sb
+    delete got_a
+    delete got_b
+    delete alone_a
+    delete alone_b
+    delete fa
+    delete fb
+    delete pa
+    delete pb
+}
+
+let private QSA_PAST = 3400l             //! a prompt well past the indexer's dense rows (2052 on the fixture): a query there drops four blocks in ten
+let private QSA_CTX = 8192l              //! the context the carry cell's load asks whole: room for its prompts, the indexer planes bounded
+let private QSA_STEPS = 6l
+let private QSA_CARRY_BAR_REL = 1.0e-4   //! of a row's max: a moved session's rows against the rows of the session that never moved
+let private QSA_KEY_ROWS = 512l          //! the positions whose raw keys the pool leg reads back, from position 0 and up to the prompt's end
+
+//! `sa` prefilled with `pa`, the one region then taken by another session's prefill of `pb`, and `sa` stepped over `toks`: the
+//! prompt's row and each step's, the first step taking the region back
+def private indexer_rows_taken(t : T?; tr : Model; pa, pb, toks : array<int64>; what : string) : array<array<float>> {
+    let vocab = tr.config.vocab_size
+    let na = long_length(pa)
+    var rows : array<array<float>>
+    rows |> reserve(long_length(toks) + 1l)
+    var sa <- create_session(tr, mirror_kv_dtype())
+    var sb <- create_session(tr, mirror_kv_dtype())
+    let stashes0 = moe_gpu_resident_stashes()
+    forward_prefill(tr, sa, pa, na, 0l)
+    rows |> emplace <| logits_of(sa, vocab)
+    forward_prefill(tr, sb, pb, long_length(pb), 0l)
+    t |> success(moe_gpu_resident_stashes() > stashes0, "{what}: the session's rows went down to its host as the other session took the region ({moe_gpu_resident_stashes() - stashes0} saves)")
+    for (st in range64(long_length(toks))) {
+        forward(tr, sa, toks[st], na + st)
+        rows |> emplace <| logits_of(sa, vocab)
+    }
+    served_every_call(t)
+    delete sa
+    delete sb
+    return <- rows
+}
+
+//! the largest gap of `got`'s rows off `want`'s, each of its own row's max
+def private rows_gap_rel(got, want : array<array<float>>) : float {
+    var worst = 0.0
+    for (g, w in got, want) {
+        worst = max(worst, logits_maxdiff(g, w) / max(logits_maxabs(w), 1.0e-6))
+    }
+    return worst
+}
+
+//! the selected region's raw indexer keys of positions [row0, row0 + n), a slot after a slot
+def private region_keys(tr : Model; row0, n : int64) : array<uint16> {
+    var keys : array<uint16>
+    keys |> reserve_resize(qsa_slot_count(tr.config) * n * tr.config.indexer_head_size)
+    rdec_qsa_rows(row0, n, unsafe(addr(keys[0])), false)
+    return <- keys
+}
+
+//! a device-home session prefilled with `pa` goes down to a paged carrier, another session's prefill of `pb` overwrites the one
+//! region, and the carrier comes up into a fresh session: the region's raw indexer keys at the prompt's start and at its end,
+//! before the park (`first`) and after the import (`second`); empty where a move declined
+def private indexer_keys_pooled(t : T?; tr : Model; pa, pb : array<int64>; what : string) : tuple<first : array<uint16>; second : array<uint16>> {
+    let na = long_length(pa)
+    var first, second : array<uint16>
+    var down <- create_device_session(tr, gpu_device_session_dtype())
+    forward_prefill(tr, down, pa, na, 0l)
+    rdec_select_region(down.rdec_region)
+    delete first
+    first <- region_keys(tr, 0l, QSA_KEY_ROWS)
+    first |> push_from(region_keys(tr, na - QSA_KEY_ROWS, QSA_KEY_ROWS))
+    let claim = gpu_device_kv_park(down)
+    delete down
+    var pool <- create_kv_pool(tr, 64l, gpu_device_session_dtype())
+    var carrier <- create_session(tr, pool)
+    let went = gpu_device_kv_export(tr, claim, carrier, 0l, na)
+    t |> success(went, "{what}: the prefix went down to the pool's pages")
+    var other <- create_device_session(tr, gpu_device_session_dtype())
+    forward_prefill(tr, other, pb, long_length(pb), 0l)
+    gpu_device_kv_park(other)
+    delete other
+    var up <- create_device_session(tr, gpu_device_session_dtype())
+    let came = went && gpu_device_kv_import(tr, up, carrier, na)
+    t |> success(came, "{what}: and came up into a fresh session")
+    if (came) {
+        rdec_select_region(up.rdec_region)
+        delete second
+        second <- region_keys(tr, 0l, QSA_KEY_ROWS)
+        second |> push_from(region_keys(tr, na - QSA_KEY_ROWS, QSA_KEY_ROWS))
+    }
+    gpu_device_kv_park(up)
+    served_every_call(t)
+    delete up
+    delete carrier
+    delete pool
+    return (first <- first, second <- second)
+}
+
+//! a session whose rows went down with the carry off - its host holds no indexer keys - steps with the carry back on: the text of
+//! the refusal its take of the region ends in, "" where the step went through
+def private indexer_take_refusal(tr : Model; pa, pb : array<int64>; tok : int64) : string {
+    var why = ""
+    var sa <- create_session(tr, mirror_kv_dtype())
+    var sb <- create_session(tr, mirror_kv_dtype())
+    set_rdec_qsa_carry_probe(false)
+    forward_prefill(tr, sa, pa, long_length(pa), 0l)
+    forward_prefill(tr, sb, pb, long_length(pb), 0l)
+    set_rdec_qsa_carry_probe(true)
+    try {
+        forward(tr, sa, tok, long_length(pa))
+    } recover {
+        why = this_context().last_exception
+    }
+    delete sa
+    delete sb
+    return why
+}
+
+[test(description = "On micro-qwen4exp on the Vulkan home at one mirror region, behind a 3400-token prompt past the indexer's dense rows: a session whose region another session takes reads, once it takes the region back, the rows the session that never moved reads over six steps within 1e-4 of a row's max, and a prefix that goes down to the pool's pages and comes up into a fresh session finds the raw indexer keys it left, bit for bit; with the carry switched off the first reads other rows and the second other keys, and a session whose rows went down with no keys is refused by name as it takes a region")]
+def test_gpu_resident_hc_micro_indexer_rows(t0 : T?) {
+    t0 |> run("micro-qwen4exp: a session's raw indexer keys ride its K/V rows' moves") @(t : T?) {
+        if (!micro_ready(t) || !vulkan_home_asked(t, "the indexer's device seat is the Vulkan tier's")) return
+        with_dasllama_jobque_() {
+            var tr <- load_micro_form(0l, 1l, QSA_CTX)
+            t |> success(moe_gpu_resident_active(), "the whole-model driver armed on one mirror region (the load log names any decline)")
+            if (moe_gpu_resident_active()) {
+                tr.config.seq_len = min(tr.config.seq_len, QSA_CTX)   // the sessions size their host rows to the context the load asked
+                t |> success(QSA_PAST == 3400l && QSA_STEPS == 6l && QSA_PAST > qsa_dense_rows(tr.config) + 1024l,
+                    "the 3400-token prompt runs well past the indexer's dense rows ({qsa_dense_rows(tr.config)}), six steps after it")
+                var pa <- resident_prompt(QSA_PAST)
+                var pb <- ramp_ids(QSA_PAST, 0l, 3000l, 91l, 6000l)
+                var toks <- resident_feed(QSA_STEPS)
+                var want <- feed_alone(tr, mirror_kv_dtype(), pa, toks)
+                let carry0 = rdec_qsa_carry_probe()
+                with_put_back($ {
+                    set_rdec_qsa_carry_probe(carry0)
+                }) {
+                    set_rdec_qsa_carry_probe(true)
+                    var moved <- indexer_rows_taken(t, tr, pa, pb, toks, "the carry on")
+                    let gap = rows_gap_rel(moved, want)
+                    t |> success(all_finite(moved[0]) && gap <= QSA_CARRY_BAR_REL, "a session that took its region back reads the rows of the session that never moved ({gap} of a row's max against {QSA_CARRY_BAR_REL})")
+                    feed_steps_within(t, tr, "micro indexer rows, the region taken back: ", QSA_PAST, moved, want, toks, QSA_CARRY_BAR_REL, "the moved session", "the session that never moved")
+                    var keys <- indexer_keys_pooled(t, tr, pa, pb, "the carry on")
+                    if (!empty(keys.second)) {
+                        t |> equal(mismatch_exact(keys.second, keys.first), 0, "the prefix found the raw indexer keys it left, at its start and at its end, bit for bit ({length(keys.first)} halves)")
+                    }
+                    set_rdec_qsa_carry_probe(false)
+                    var left <- indexer_rows_taken(t, tr, pa, pb, toks, "the carry off")
+                    let left_gap = rows_gap_rel(left, want)
+                    to_log(LOG_INFO, "micro indexer rows: the moved session sits {gap} of a row's max off the session that never moved with the carry on, {left_gap} with it off\n")
+                    t |> success(all_finite(left[0]) && left_gap > 10.0 * QSA_CARRY_BAR_REL, "control: with the keys left behind the moved session reads other rows ({left_gap} of a row's max)")
+                    var stale <- indexer_keys_pooled(t, tr, pa, pb, "the carry off")
+                    if (!empty(stale.second)) {
+                        to_log(LOG_INFO, "micro indexer rows: of {length(stale.first)} raw key halves the fresh session finds {mismatch_exact(stale.second, stale.first)} changed with the carry off\n")
+                        t |> success(mismatch_exact(stale.second, stale.first) > 0, "control: with the keys left behind the fresh session finds another session's keys ({mismatch_exact(stale.second, stale.first)} halves differ)")
+                    }
+                    let why = indexer_take_refusal(tr, pa, pb, toks[0])
+                    t |> success(find(why, "brings no indexer rows of its own") >= 0, "a session whose rows went down with no indexer keys is refused by name as it takes a region: '{why}'")
+                    delete moved
+                    delete left
+                    delete keys
+                    delete stale
+                }
+                delete want
+                delete pa
+                delete pb
+                delete toks
+            }
+            delete tr
+            moe_gpu_drop_model()
+        }
+    }
+}
+
+[test(description = "On micro-qwen4exp loaded at two mirror regions the driver arms in the whole form and under a host-layers ask, and two sessions stepped in turn each read what they read alone, the n-gram ring and the recurrent state a region's own")]
+def test_gpu_resident_hc_micro_two_regions(t : T?) {
+    t |> run("micro-qwen4exp on two mirror regions: two sessions in turn, each against itself alone, in both forms") @(t : T?) {
+        if (!micro_ready(t) || !vulkan_home_asked(t, "the chain's whole form - its routed experts on the device - is the Vulkan tier's")) return
+        with_dasllama_jobque_() {
+            for (host_layers in [0l, 1l]) {
+                let form = host_layers == 0l ? "the whole form" : "the host form"
+                var tr <- load_micro_form(host_layers, 2l)
+                t |> success(moe_gpu_resident_active(), "{form}: the whole-model driver armed at two mirror regions (the load log names any decline)")
+                t |> equal(gpu_resident_host_layers() > 0l, host_layers > 0l, "{form}: the plan's host layers are the form's ({gpu_resident_host_layers()})")
+                if (moe_gpu_resident_active()) {
+                    micro_two_regions(t, tr, form)
+                }
+                delete tr
+            }
+        }
+    }
+}
+
+//! `blk` with the device's alternate stamps pinned off, the pin put back after: the row command and the rows command then
+//! ride like tiles, where under the alternates the two round apart and the fixture's random experts flip a near-tie
+def private with_like_tiles(blk : block<() : void>) {
+    let stamps = vk_alt_stamps()
+    set_vk_alt_stamps(0l)
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        let rules = vk_alt_device_rules_()
+        set_vk_alt_device_rules_(false)   // an AMD device's own rule would hold its alternates on
+        with_put_back($ {
+            set_vk_alt_device_rules_(rules)
+            set_vk_alt_stamps(stamps)
+        }) {
+            invoke(blk)
+        }
+    } else {
+        with_put_back($ {
+            set_vk_alt_stamps(stamps)
+        }) {
+            invoke(blk)
+        }
+    }
+}
+
+[test(description = "On micro-qwen4exp, the device's alternate stamps pinned off, a batched step over two sessions on two mirror regions reads each row as its session reads it alone within the split bar of like tiles: every row served on the device, each with its own session's n-gram side row")]
+def test_gpu_resident_hc_micro_batched_step(t : T?) {
+    t |> run("micro-qwen4exp, a batched step over two sessions: each row against its session alone") @(t : T?) {
+        if (!micro_ready(t) || !vulkan_home_asked(t, "several streams' rows in one command need the chain's whole form, the Vulkan tier's")) return
+        with_like_tiles() {
+            micro_batched_step(t)
+        }
+    }
+}
+
+def private micro_batched_step(t : T?) {
+    {
+        with_dasllama_jobque_() {
+            var tr <- load_micro_form(0l, 2l)
+            t |> success(moe_gpu_resident_active(), "the whole-model driver armed at two mirror regions (the load log names any decline)")
+            t |> equal(vk_alt_stamps(), 0l, "the load left the alternate stamps pinned off: the row command and the rows command ride like tiles")
+            let vocab = tr.config.vocab_size
+            var pa <- resident_prompt(MICRO_PROMPT)
+            var pb <- ramp_ids(57l, 0l, 3000l, 91l, 6000l)
+            var fa <- resident_feed(4l)
+            var fb <- ramp_ids(4l, 0l, 2500l, 71l, 4500l)
+            var alone_a <- feed_alone(tr, mirror_kv_dtype(), pa, fa)
+            var alone_b <- feed_alone(tr, mirror_kv_dtype(), pb, fb)
+            var sa <- create_session(tr, mirror_kv_dtype())
+            var sb <- create_session(tr, mirror_kv_dtype())
+            var got_a, got_b : array<array<float>>
+            eval(tr, sa, pa)   // `eval` advances `n_past`, the position a batched step reads
+            got_a |> emplace <| logits_of(sa, vocab)
+            eval(tr, sb, pb)
+            got_b |> emplace <| logits_of(sb, vocab)
+            with_batch_rows(tr, sa, sb) $(var ws; var sess) {
+                for (st in range64(long_length(fa))) {
+                    var toks <- [fa[st], fb[st]]
+                    eval_batch(tr, ws, sess, toks)
+                    delete toks
+                    got_a |> emplace <| logits_of(sa, vocab)
+                    got_b |> emplace <| logits_of(sb, vocab)
+                }
+            }
+            served_every_call(t)
+            feed_steps_within(t, tr, "batched step, row A: ", long_length(pa), got_a, alone_a, fa, SPLIT_BAR_REL, "the batched row", "the session alone")
+            feed_steps_within(t, tr, "batched step, row B: ", long_length(pb), got_b, alone_b, fb, SPLIT_BAR_REL, "the batched row", "the session alone")
+            delete sa
+            delete sb
+            delete got_a
+            delete got_b
+            delete alone_a
+            delete alone_b
+            delete fa
+            delete fb
+            delete pa
+            delete pb
+            delete tr
+        }
+    }
+}
+
+let private JOINT_TOKENS = 12l
+
+//! `prompts`' greedy replies of `max_new` tokens under the NextN rounds, every prompt a stream of one scheduler
+def private micro_spec_replies(tr : Model; prompts : array<array<int64>>; max_new : int64) : array<array<int64>> {
+    var got <- sched_replies(tr, prompts, max_new, mirror_kv_dtype(), true)
+    return <- got.ids
+}
+
+[test(description = "On micro-qwen4exp at two mirror regions two greedy streams whose NextN rounds verify together - both streams' rows in one command - emit the tokens each emits under its own rounds, the joint verify served and a stream's rejected rows rolled back on the device")]
+def test_gpu_resident_hc_micro_joint_round(t : T?) {
+    t |> run("micro-qwen4exp, two streams' rounds as one verify: each stream against its own rounds") @(t : T?) {
+        if (!micro_ready(t) || !vulkan_home_asked(t, "the streams' joint verify is the Vulkan tier's")) return
+        let depth_pin = mtp_depth_pin()
+        let cut_pin = mtp_chain_min_p_pin()
+        set_mtp_chain_min_p(0.0)   // whole-depth chains: the random head would end each at its first doubted draft
+        set_mtp_depth(DEPTH)
+        with_dasllama_jobque_() {
+            var tr <- load_micro_form(0l, 2l)
+            t |> success(moe_gpu_resident_active(), "the whole-model driver armed at two mirror regions (the load log names any decline)")
+            if (moe_gpu_resident_active()) {
+                let spec0 = get_mtp_spec()
+                set_mtp_spec(true)
+                t |> equal(rdec_tick_streams(), 2l, "the tier's rounds carry two streams on the armed chain")
+                var pa <- resident_prompt(MICRO_PROMPT)
+                var pb <- ramp_ids(57l, 0l, 3000l, 91l, 6000l)
+                var only_a, only_b, both : array<array<int64>>
+                only_a |> push_clone(pa)
+                only_b |> push_clone(pb)
+                both |> push_clone(pa)
+                both |> push_clone(pb)
+                let joint0 = moe_gpu_resident_joint_verifies()
+                var ref_a <- micro_spec_replies(tr, only_a, JOINT_TOKENS)
+                var ref_b <- micro_spec_replies(tr, only_b, JOINT_TOKENS)
+                t |> equal(moe_gpu_resident_joint_verifies(), joint0, "control: a lone stream's rounds join nothing")
+                let roll0 = moe_gpu_resident_rollbacks()
+                var got <- micro_spec_replies(tr, both, JOINT_TOKENS)
+                set_mtp_spec(spec0)
+                t |> success(moe_gpu_resident_joint_verifies() > joint0, "the two streams' rows verified in one command ({moe_gpu_resident_joint_verifies() - joint0} joint verifies)")
+                t |> success(moe_gpu_resident_rollbacks() > roll0, "a stream's rejected rows rolled back on the device ({moe_gpu_resident_rollbacks() - roll0} rollbacks)")
+                t |> equal(long_length(got[0]), JOINT_TOKENS, "stream A emitted its tokens")
+                t |> success(ids_equal(got[0], ref_a[0]), "stream A beside B emits what it emits under its own rounds: {got[0]} against {ref_a[0]}")
+                t |> success(ids_equal(got[1], ref_b[0]), "stream B beside A emits what it emits under its own rounds: {got[1]} against {ref_b[0]}")
+                delete got
+                delete ref_a
+                delete ref_b
+                delete only_a
+                delete only_b
+                delete both
+                delete pa
+                delete pb
+            }
+            delete tr
+        }
+        restore_mtp_chain_min_p(cut_pin)
+        restore_mtp_depth(depth_pin)
+    }
+}
+
 [test(description = "With the transfer queue off a child arms the whole-model driver on micro-qwen4exp, announces no transfer queue, and prefills and steps on the compute timeline alone")]
 def test_gpu_resident_hc_micro_single_queue(t : T?) {
     t |> run("micro-qwen4exp with the transfer queue off (DASLLAMA_VK_XFERQ=0): the host-experts form's streamed bundles and token command run on the compute timeline alone - a child loads, prefills and steps") @(t : T?) {
         if (!micro_ready(t)) return
         var out : string
-        let rc = run_child(child_verb_cmd("resident-load", [(name = "DASLLAMA_VK_XFERQ", value = "0"), (name = "DAS_LOG_LEVEL", value = "info")],
+        let rc = run_child(child_verb_cmd("resident-load", [(name = "DASLLAMA_VK_XFERQ", value = "0"), (name = "DASLLAMA_GPU_HOST_LAYERS", value = "1"), (name = "DAS_LOG_LEVEL", value = "info")],
             "\"{path_join(models_dir(), MICRO_TRUNK)}\" 0 step"), out)
         t |> equal(rc, 0, "the single-queue child ran to its end:\n{out}")
         t |> success(find(out, "RESIDENT_LOAD active=true") >= 0, "the whole-model driver armed without a transfer family:\n{out}")
+        t |> success(find(out, "RESIDENT_LOAD active=true host_layers=0") < 0, "the child's host-layers ask kept the host form, whose bundles and split command the queue serves:\n{out}")
         t |> success(find(out, "transfer queue armed") < 0, "no transfer queue served the child:\n{out}")
         t |> success(find(out, "RESIDENT_STEP prefill=") >= 0, "the child's prefill and token step ran on the compute timeline alone:\n{out}")
     }
@@ -351,12 +1028,15 @@ def test_gpu_resident_hc_micro_feed(t : T?) {
     t |> run("micro-qwen4exp's trunk: the hyper-connection window chain and split token command (the mixers, the n-gram side input, the sigmoid out-gate on the device, the routed experts on the host) against the CPU chain") @(t : T?) {
         let path = path_join(models_dir(), MICRO_TRUNK)
         if (!resident_ready(t, path)) return
-        var tr <- with_mtp_head_path("") {
-            return <- load_model_(path, QuantMode.q8)
+        var tr <- on_host_form() {
+            return <- with_mtp_head_path("") {
+                return <- load_model_(path, QuantMode.q8)
+            }
         }
         let c = tr.config
         t |> success(c.hyper_conn && has_ple_ngram(c) && c.n_expert > 0l && c.n_layer_nextn == 0l, "the trunk alone is the hyper-connection MoE with the n-gram side input, no NextN head")
         t |> success(moe_gpu_resident_active(), "the whole-model driver armed on the trunk (the load log names any decline)")
+        t |> success(gpu_resident_host_layers() > 0l, "the host-layers ask keeps the routed experts on the host: the tape records the device arm's selects")
         with_dasllama_jobque_() {
             var prompt <- resident_prompt(MICRO_PROMPT)
             var toks <- resident_feed(MICRO_FEED_STEPS)

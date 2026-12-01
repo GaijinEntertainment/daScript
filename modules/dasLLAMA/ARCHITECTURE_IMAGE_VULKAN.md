@@ -84,7 +84,7 @@ the device holds (`VkBakeRole.expert`) or streams (`VkBakeRole.expert_stream`) h
 reads a streamed stack off its pinned mirror (`ARCHITECTURE_GPU_VULKAN_STREAM.md#streamed-layer-arena`); a host layer
 whose expert format no row-major kernel reads fails the load by name (`resident_host_fmt_unread`). A lane with
 per-layer embeddings keeps the model projection as the discrete homes' f16 rows (`ple16blob`, uploaded as stored) and holds its table on
-the device alone: a call that brings no token id is refused by name at the host's gather (`ple_gather_row`). A walk
+the device alone: a call that brings no token id is refused by name at the host's gather (`ple_gather_row`). A lane of routed experts holds its router rows as halves beside the f32 rows (`router16blob`: the window's f16 router GEMM reads the halves, the token's GEMV the f32), and a lane with an indexer holds the indexer's projection rows as halves (`qsa16blob`, the one projection plane on the device); the load reads both off the file's rows and the arm uploads them as stored. A walk
 region neither the lane's twin nor the mint's source holds - the plan diverged from the lane's - panics by name
 (`moe_gpu_gather`): no region is ever gathered off the CPU's planes.
 

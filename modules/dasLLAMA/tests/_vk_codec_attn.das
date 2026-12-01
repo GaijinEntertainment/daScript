@@ -3,7 +3,7 @@ options _dasllama_internal = true
 
 // The decode attention's kernel-cell harness over every K/V mirror codec - f32, f16, q8_0 and tq4: one `CodecAttn` row names
 // an arm's shape and the paths it walks (the slab its `kv_mul` picks, the key split, the rows a dispatch, the folded requant,
-// the gate, the window, the softcap, the sink), `codec_attn_arm` dispatches it as the driver does against the CPU attention
+// the gate, the window, the softcap, the sink, an indexer layer's pick lists), `codec_attn_arm` dispatches it as the driver does against the CPU attention
 // over the rows the CPU cache's own codec reads back. test_vulkan_kv_codec_kernels runs the block codecs' rows,
 // test_vulkan_kernels the scalar mirrors'. Requires the dasVulkan module whole: its users require it behind `?vulkan`.
 
@@ -33,6 +33,17 @@ enum Fold {
     none
     q8_0
     q8_k
+}
+
+let private QA_QSA_RATIO = 4     //! an indexer arm's cells a block
+
+//! the blocks an indexer arm's rows list of the blocks they see whole (`DaAttnF16Qsa`'s pick lists): every one; about two in
+//! five; or the blocks of one residue class of 29, two or three a row - fewer cells than one key piece takes
+enum QsaKeep {
+    none
+    all
+    sparse
+    few
 }
 
 //! the rows as codec `kv` stores them: tq4's rotated first
@@ -72,6 +83,48 @@ struct CodecAttn {
     resubmit : bool
     fixcnt : bool   //! a tile arm: every row attends the arm's `keys` under the kernel's fixed count, the token block unread
     ring : int      //! a sliding layer's ring rows: the device mirror holds each region's last `ring` positions at their `kv_ring_row` slots, zero rows past them
+    qsa : QsaKeep   //! an indexer layer's arm: the f16 four-head slab's QSA stamp over the rows' pick lists, the unfinished block listed last
+    qsa_chunks : int   //! an indexer arm's 256-cell chunks every row's longest key piece walks, asserted where set
+    qsa_idle : int     //! ... and its key pieces that walk no cell, asserted where set
+}
+
+//! whether indexer arm `a`'s row `r` keeps block `b`, one of the blocks the row sees whole
+def private qsa_keeps(a : CodecAttn; r, b : int) : bool {
+    if (a.qsa == QsaKeep.all) return true
+    if (a.qsa == QsaKeep.few) return (b * 7 + r * 3) % 29 == 0
+    return (b * 7 + r * 3) % 5 < 2
+}
+
+//! a row's words in an indexer arm's list plane as the decode driver sizes them (`qsa_lw`): the count, every whole block
+//! and the unfinished one, to a whole 16
+def private qsa_list_words(a : CodecAttn) : int => (a.keys / QA_QSA_RATIO + 2 + 15) / 16 * 16
+
+//! the cells a row of `count` listed blocks walks: every listed block's but the unfinished block's past the row's position
+def private qsa_walked_cells(a : CodecAttn; count : int) : int => count * QA_QSA_RATIO - (QA_QSA_RATIO - a.keys % QA_QSA_RATIO) % QA_QSA_RATIO
+
+//! row `r`'s listed blocks: the whole blocks it keeps ascending, then the unfinished block where `keys` is off the ratio
+def private qsa_row_list(a : CodecAttn; r : int) : array<int> {
+    var lst <- [for (b in range(a.keys / QA_QSA_RATIO)); b; where qsa_keeps(a, r, b)]
+    if (a.keys % QA_QSA_RATIO != 0) {
+        lst |> push(a.keys / QA_QSA_RATIO)
+    }
+    return <- lst
+}
+
+//! an indexer arm's list plane (`QsaListT`'s layout), `qsa_list_words` a row: word 0 the count, then the row's blocks
+def private qsa_list_plane(a : CodecAttn) : array<uint> {
+    let lw = qsa_list_words(a)
+    var words : array<uint>
+    words |> resize(a.nrows * lw)
+    return <- words if (a.qsa == QsaKeep.none)
+    for (r in range(a.nrows)) {
+        var inscope lst <- qsa_row_list(a, r)
+        words[r * lw] = uint(length(lst))
+        for (i, b in range(length(lst)), lst) {
+            words[r * lw + 1 + i] = uint(b)
+        }
+    }
+    return <- words
 }
 
 //! the arm's inputs and what the CPU attention reads of them
@@ -88,6 +141,7 @@ struct private CodecAttnFixture {
     vring : array<uint8>
     sinks : array<float>
     signs : array<float>
+    qlst : array<uint>         //! an indexer arm's list plane (`qsa_list_plane`)
 }
 
 def private codec_attn_fixture(a : CodecAttn) : CodecAttnFixture {
@@ -127,12 +181,36 @@ def private codec_attn_fixture(a : CodecAttn) : CodecAttnFixture {
         delete vr
     }
     f.sinks <- sink_logits(f.q, f.k.deq, a.nheads, a.hs, a.kv_mul, a.keys, kvd, 1.0 / sqrt(float(a.hs)))
+    f.qlst <- qsa_list_plane(a)
     return <- f
 }
 
-//! The CPU attention's rows over the fixture, [rows x heads x hs], through the arm's window, softcap, sink and gate: the
-//! queries `q` against the K and V rows `k` and `v`. Each flag off gives the control that drops its mechanism.
-def private codec_attn_oracle(a : CodecAttn; f : CodecAttnFixture; q, k, v : array<float>; window, softcap, sink, gate : bool = true) : array<float> {
+//! An indexer arm's attention row of head `hh` of row `r` into `out` from `obase`: the plain row's two-pass softmax over the
+//! keys the row's list keeps of the blocks it sees whole and, under `tail`, the unfinished block's keys; a dropped key scores
+//! under every kept one, so its weight is 0
+def private qsa_attn_row(a : CodecAttn; q, k, v : array<float>; r, hh : int; tail : bool; var out : array<float>; obase : int) {
+    let kvd = a.nheads / a.kv_mul * a.hs
+    let khoff = (hh / a.kv_mul) * a.hs
+    let kb = r * a.keys * kvd
+    let qb = r * a.nheads * a.hs + hh * a.hs
+    let whole = a.keys / QA_QSA_RATIO
+    let scale = 1.0 / sqrt(float(a.hs))
+    attn_row_scored(v, kb + khoff, kvd, a.hs, 0, a.keys, out, obase, false, 0.0) $(j : int) : float {
+        let blk = j / QA_QSA_RATIO
+        return -3.0e38 if (blk < whole ? !qsa_keeps(a, r, blk) : !tail)
+        var s = 0.0
+        for (e in range(a.hs)) {
+            s += q[qb + e] * k[kb + j * kvd + khoff + e]
+        }
+        return s * scale
+    }
+}
+
+//! The CPU attention's rows over the fixture, [rows x heads x hs], through the arm's window, softcap, sink, gate and indexer
+//! list: `q` against the K and V rows `k` and `v`, each flag off the control that drops its mechanism - `qsa_tail` off drops the
+//! unfinished block; `qsa_cells` with `qsa_mask` off reads row r's first keys in order, as many as it walks cells (`qsa_walked_cells`)
+def private codec_attn_oracle(a : CodecAttn; f : CodecAttnFixture; q, k, v : array<float>; window, softcap, sink, gate : bool = true;
+                              qsa_mask : bool = true; qsa_tail : bool = true; qsa_cells : bool = false) : array<float> {
     let kvd = a.nheads / a.kv_mul * a.hs
     let qdim = a.nheads * a.hs
     let scale = 1.0 / sqrt(float(a.hs))
@@ -140,9 +218,14 @@ def private codec_attn_oracle(a : CodecAttn; f : CodecAttnFixture; q, k, v : arr
     var out : array<float>
     out |> resize(a.nrows * qdim)
     for (r in range(a.nrows)) {
+        let cnt = qsa_cells ? qsa_walked_cells(a, int(f.qlst[r * qsa_list_words(a)])) : a.keys
         for (hh in range(a.nheads)) {
-            attn_row_oracle(q, r * qdim + hh * a.hs, k, r * a.keys * kvd, v, r * a.keys * kvd, kvd, hh, a.hs, a.kv_mul, a.keys, scale,
-                out, r * qdim + hh * a.hs, kstart, softcap ? a.cap : 0.0, sink && a.sink, f.sinks[hh])
+            if (a.qsa != QsaKeep.none && qsa_mask) {
+                qsa_attn_row(a, q, k, v, r, hh, qsa_tail, out, r * qdim + hh * a.hs)
+            } else {
+                attn_row_oracle(q, r * qdim + hh * a.hs, k, r * a.keys * kvd, v, r * a.keys * kvd, kvd, hh, a.hs, a.kv_mul, cnt, scale,
+                    out, r * qdim + hh * a.hs, kstart, softcap ? a.cap : 0.0, sink && a.sink, f.sinks[hh])
+            }
         }
     }
     if (gate && a.gated) {
@@ -183,7 +266,11 @@ def private fold_checks(t : T?; tag : string; quants : array<int8>; scales, want
 }
 
 def private codec_attn_tag(a : CodecAttn; slab : DaSlab) : string {
-    var tag = "{da_attn_stamp_name(a.kv, slab)} hs {a.hs}, {a.nheads} heads over {a.nheads / a.kv_mul}, {a.keys} keys in {a.nsplit} piece(s), {a.nrows} row(s)"
+    let stamp = a.qsa != QsaKeep.none ? "da_attn_f16_qsa" : da_attn_stamp_name(a.kv, slab)
+    var tag = "{stamp} hs {a.hs}, {a.nheads} heads over {a.nheads / a.kv_mul}, {a.keys} keys in {a.nsplit} piece(s), {a.nrows} row(s)"
+    if (a.qsa != QsaKeep.none) {
+        tag += ", the {a.qsa} lists over blocks of {QA_QSA_RATIO}"
+    }
     if (a.fold != Fold.none) {
         tag += a.fold == Fold.q8_k ? ", the Q8_K fold" : ", the Q8_0 fold"
     }
@@ -229,8 +316,125 @@ def private g4_twin_check(t : T?; tag : string; g4, got : array<float>; qdim, hs
     }
 }
 
+//! the walk of a row of `cells` cells over `nsplit` key pieces as the stamp splits it: the 256-cell chunks its longest piece
+//! walks and the pieces that walk no cell
+def private qsa_piece_walk(cells, nsplit : int) : tuple<chunks : int; idle : int> {
+    let per = ((cells + nsplit - 1) / nsplit + 31) & ~31
+    var walk = (chunks = 0, idle = 0)
+    for (sp in range(nsplit)) {
+        let n = min(cells, (sp + 1) * per) - min(cells, sp * per)
+        walk.chunks = max(walk.chunks, (n + 255) / 256)
+        walk.idle += n == 0 ? 1 : 0
+    }
+    return walk
+}
+
+//! an indexer arm's stamp and lists as its claims read: the f16 mirror's four-head slab, and every row's list - under all
+//! every whole block, under sparse and few a gap between two listed blocks; the unfinished block last where `keys` is off
+//! the ratio and no such block where it is on it; the chunks of the longest piece and the idle pieces the arm sets
+def private qsa_list_claims(t : T?; tag : string; a : CodecAttn; slab : DaSlab; lst : array<uint>) {
+    return if (a.qsa == QsaKeep.none)
+    t |> success(a.kv == KVDtype.f16 && slab == DaSlab.four, "{tag}: the QSA stamp is the f16 mirror's four-head slab")
+    let lw = qsa_list_words(a)
+    let whole = a.keys / QA_QSA_RATIO
+    let tail = a.keys % QA_QSA_RATIO != 0
+    for (r in range(a.nrows)) {
+        let count = int(lst[r * lw])
+        let kept = count - (tail ? 1 : 0)
+        let last = count > 0 ? int(lst[r * lw + count]) : -1
+        t |> success(tail ? last == whole : last < whole, "{tag}: row {r}'s list ends at block {last} ({whole} whole blocks, an unfinished block {tail})")
+        if (a.qsa == QsaKeep.all) {
+            t |> equal(kept, whole, "{tag}: row {r} lists every one of its {whole} whole blocks")
+        } else {
+            let gaps = length([for (i in range(1, kept)); i; where lst[r * lw + 1 + i] > lst[r * lw + i] + 1u])
+            t |> success(gaps > 0, "{tag}: row {r}'s {kept} listed whole blocks hold {gaps} gaps")
+        }
+        let cells = qsa_walked_cells(a, count)
+        let walk = qsa_piece_walk(cells, a.nsplit)
+        to_log(LOG_INFO, "{tag}: row {r} lists {count} blocks, walks {cells} cells - the longest piece walks {walk.chunks} chunk(s), {walk.idle} piece(s) idle\n")
+        if (a.qsa_chunks != 0) {
+            t |> equal(walk.chunks, a.qsa_chunks, "{tag}: row {r}'s longest piece walks {a.qsa_chunks} chunks of 256 cells")
+        }
+        if (a.qsa_idle != 0) {
+            t |> equal(walk.idle, a.qsa_idle, "{tag}: row {r} leaves {a.qsa_idle} of its {a.nsplit} pieces no cell")
+        }
+    }
+}
+
+//! the arm's descriptor set over the pass's eight planes and the sink plane `planes[8]`: the codec's stamp at `slab`, or an
+//! indexer arm's QSA stamp with the list plane `mp` in the sink plane's seat
+def private codec_attn_set(a : CodecAttn; slab : DaSlab; cp : CellPlanes; planes : int const[9]; mp : int) : VkDescriptorSet {
+    if (a.qsa != QsaKeep.none) {
+        var qplanes := planes
+        qplanes[8] = mp
+        return set_da_attn_f16_qsa_cls(gather_planes(cp.dev, qplanes), gather_planes(cp.bytes, qplanes), gather_planes(cp.hazard_bit, qplanes))
+    }
+    return da_attn_stamp_set(a.kv, slab, gather_planes(cp.dev, planes), gather_planes(cp.bytes, planes), gather_planes(cp.hazard_bit, planes))
+}
+
+//! ... and its dispatch
+def private codec_attn_enc(a : CodecAttn; slab : DaSlab; rw : VkCommandBuffer; var h : VkHaz; var s : VkDescriptorSet; var pa : DaAttnArgs; wgs : int64) {
+    if (a.qsa != QsaKeep.none) {
+        enc_da_attn_f16_qsa_cls(rw, h, s, pa, wgs)
+    } else {
+        da_attn_stamp_enc(a.kv, slab, rw, h, s, pa, wgs)
+    }
+}
+
+//! the rows `rec`'s dispatches store over the arm's planes as the first run found them: the out rows and the partials at their
+//! sentinel, the arrival counters at rest
+def private codec_attn_rerun(var cp : CellPlanes; a : CodecAttn; yp, pp, cnt_off, rowgroups : int;
+                             rec : block<(rw : VkCommandBuffer; var h : VkHaz) : void>) : array<float> {
+    cp |> plane_refill(yp)
+    cp |> plane_refill(pp)
+    upload_zeros(cp.dev[pp], int64(cnt_off) * 4l, int64(a.nrows * rowgroups) * 4l)
+    cp |> cell_record(rec)
+    return <- cp |> plane_run(yp)
+}
+
+//! an every-block indexer arm's twin: the plain f16 four-head stamp over the same planes is its row bit for bit - the list
+//! walks the row's `cnt` cells in order, the unfinished block's cells past the row's position left unwalked
+def private qsa_plain_twin(t : T?; tag : string; a : CodecAttn; var cp : CellPlanes; planes : int const[9]; pa : DaAttnArgs; rowwgs : int64;
+                           yp, pp, cnt_off, rowgroups : int; got : array<float>) {
+    return if (a.qsa != QsaKeep.all)
+    var sf = da_attn_stamp_set(KVDtype.f16, DaSlab.four, gather_planes(cp.dev, planes), gather_planes(cp.bytes, planes), gather_planes(cp.hazard_bit, planes))
+    var pf = pa
+    var plain <- codec_attn_rerun(cp, a, yp, pp, cnt_off, rowgroups) $(rw : VkCommandBuffer; var h : VkHaz) {
+        da_attn_stamp_enc(KVDtype.f16, DaSlab.four, rw, h, sf, pf, rowwgs * int64(a.nrows))
+    }
+    check_exact(t, "{tag}: the plain f16 stamp over the same rows is the every-block lists' bit for bit", got, plain)
+    delete plain
+}
+
+//! the token-block count an unfinished-block control gives row `r`: one more than the row's keys where the next row's region
+//! holds the cell it adds, one fewer where the unfinished block keeps a key to drop, else the row's own
+def private qsa_shifted_cnt(a : CodecAttn; r : int) : int {
+    return a.keys + 1 if (r < a.nrows - 1)
+    return a.keys - 1 if (a.keys % QA_QSA_RATIO >= 2)
+    return a.keys
+}
+
+//! an indexer arm with an unfinished block, its control: the same lists with each row's token-block count moved by one
+//! (`qsa_shifted_cnt`) walk one cell more or one fewer of the unfinished block and land outside the bar - the walk ends at
+//! the row's own position; the token block restored after
+def private qsa_tail_control(t : T?; tag : string; a : CodecAttn; var cp : CellPlanes; var s : VkDescriptorSet; pa : DaAttnArgs; slab : DaSlab;
+                             rowwgs : int64; yp, pp, tp, cnt_off, rowgroups : int; toks : array<TokMeta>; want : array<float>) {
+    return if (a.qsa == QsaKeep.none || a.keys % QA_QSA_RATIO == 0)
+    var inscope cnts <- [for (r in range(a.nrows)); qsa_shifted_cnt(a, r)]
+    return if (empty([for (c in cnts); c; where c != a.keys]))
+    var inscope moved <- [for (tk, c in toks, cnts); TokMeta(cnt = uint(c), mirbase = tk.mirbase)]
+    cp |> plane_upload(tp, moved)
+    var po = pa
+    var walk <- codec_attn_rerun(cp, a, yp, pp, cnt_off, rowgroups) $(rw : VkCommandBuffer; var h : VkHaz) {
+        codec_attn_enc(a, slab, rw, h, s, po, rowwgs * int64(a.nrows))
+    }
+    t |> success(check_count(walk, want, QA_BAR) > 0, "{tag} control: the lists with the rows' token-block counts at {cnts} (the rows' own {a.keys}) land outside the bar")
+    cp |> plane_upload(tp, toks)
+    delete walk
+}
+
 //! the controls: the codec's own (`codec_control`), each mechanism dropped, and under a fold the control's row quantized
-def codec_attn_arm(t : T?; a : CodecAttn) {
+def codec_attn_arm(t : T?; a : CodecAttn) {   // nolint:STYLE038 — one arm's dispatch as the driver makes it, then its compares: a line a stage
     let kvd = a.nheads / a.kv_mul * a.hs
     let qdim = a.nheads * a.hs
     let qstride = a.gated ? 2 * a.hs : a.hs
@@ -239,7 +443,7 @@ def codec_attn_arm(t : T?; a : CodecAttn) {
     let blk = a.fold == Fold.q8_k ? 256 : 32
     let rqk = a.fold == Fold.none ? DA_RQ_NONE : (a.fold == Fold.q8_k ? DA_RQ_Q8K : DA_RQ_Q8)
     var f <- codec_attn_fixture(a)
-    var toks <- [for (r in range(a.nrows)); TokMeta(cnt = uint(a.keys), mirbase = uint(qa_units(a.kv, QA_REGION_BLOCKS) + r * a.keys * int(kv_row_units(a.kv, int64(kvd)))))]
+    var inscope toks <- [for (r in range(a.nrows)); TokMeta(cnt = uint(a.keys), mirbase = uint(qa_units(a.kv, QA_REGION_BLOCKS) + r * a.keys * int(kv_row_units(a.kv, int64(kvd)))))]
     let rowwgs = da_attn_row_wgs(int64(a.nheads), int64(a.kv_mul), int64(a.nsplit))
     let rowgroups = int(da_attn_row_wgs(int64(a.nheads), int64(a.kv_mul), 1l))
     let cnt_off = a.nrows * a.nheads * a.nsplit * (a.hs + 2)
@@ -256,15 +460,18 @@ def codec_attn_arm(t : T?; a : CodecAttn) {
         let aqp = cp |> out_words(int64((a.nrows * qdim + 3) / 4 * 4), I8_SENTINEL_BITS)
         let asp = cp |> out_(a.nrows * qdim / blk)
         let sp = cp |> in_(f.sinks)
+        let mp = cp |> in_plain(f.qlst)
         let planes = fixed_array(qp, kp, vp, yp, tp, pp, aqp, asp, sp)
-        var s = da_attn_stamp_set(a.kv, slab, gather_planes(cp.dev, planes), gather_planes(cp.bytes, planes), gather_planes(cp.hazard_bit, planes))
+        qsa_list_claims(t, tag, a, slab, f.qlst)
+        var s = codec_attn_set(a, slab, cp, planes, mp)
         let base = uint(qa_units(a.kv, QA_BASE_BLOCKS))
         var pa = DaAttnArgs(kvd = uint(kvd), hs = uint(a.hs), kv_mul = uint(a.kv_mul), kbase = base, vbase = base,
             scale = 1.0 / sqrt(float(a.hs)), qstride = uint(qstride), gated = a.gated ? 1u : 0u, window = uint(a.window), cap = a.cap,
             nsplit = uint(a.nsplit), rqk = rqk, sinkoff = 0u, rowwg = uint(rowwgs), qrow = uint(a.nheads * qstride), cntoff = uint(cnt_off),
-            ring = uint(a.ring))
+            ring = uint(a.ring), qsa_ratio = a.qsa != QsaKeep.none ? uint(QA_QSA_RATIO) : 0u,
+            qsa_lw = a.qsa != QsaKeep.none ? uint(qsa_list_words(a)) : 0u)
         cp |> cell_record() $(rw : VkCommandBuffer; var h : VkHaz) {
-            da_attn_stamp_enc(a.kv, slab, rw, h, s, pa, rowwgs * int64(a.nrows))
+            codec_attn_enc(a, slab, rw, h, s, pa, rowwgs * int64(a.nrows))
         }
         var got <- cp |> plane_run(yp)
         check_rows(t, "{tag} vs the CPU attention over the rows the codec reads back", got, want, QA_BAR, qdim, a.hs)
@@ -289,6 +496,8 @@ def codec_attn_arm(t : T?; a : CodecAttn) {
             check_rows(t, "{tag}: the dispatch again over the counters the first left (they rearmed)", again, want, QA_BAR, qdim, a.hs)
             delete again
         }
+        qsa_plain_twin(t, tag, a, cp, planes, pa, rowwgs, yp, pp, cnt_off, rowgroups, got)
+        qsa_tail_control(t, tag, a, cp, s, pa, slab, rowwgs, yp, pp, tp, cnt_off, rowgroups, toks, want)
         if (a.g4_twin) {
             t |> equal(slab, DaSlab.two, "{tag}: the four-head twin rides a two-head slab's arm")
             cp |> plane_refill(yp)
@@ -304,7 +513,6 @@ def codec_attn_arm(t : T?; a : CodecAttn) {
     }
     delete want
     delete control
-    delete toks
     delete f
 }
 
@@ -312,15 +520,11 @@ def codec_attn_arm(t : T?; a : CodecAttn) {
 def private codec_attn_ring_control(t : T?; tag : string; a : CodecAttn; var cp : CellPlanes; var s : VkDescriptorSet; pa : DaAttnArgs;
                                     slab : DaSlab; rowwgs : int64; yp, pp, cnt_off, rowgroups : int; want : array<float>) {
     return if (a.ring == 0)
-    cp |> plane_refill(yp)
-    cp |> plane_refill(pp)
-    upload_zeros(cp.dev[pp], int64(cnt_off) * 4l, int64(a.nrows * rowgroups) * 4l)   //! the partials and the arrival counters start as the first run found them
     var flat = pa
     flat.ring = 0u
-    cp |> cell_record() $(rw : VkCommandBuffer; var h : VkHaz) {
+    var flat_got <- codec_attn_rerun(cp, a, yp, pp, cnt_off, rowgroups) $(rw : VkCommandBuffer; var h : VkHaz) {
         da_attn_stamp_enc(a.kv, slab, rw, h, s, flat, rowwgs * int64(a.nrows))
     }
-    var flat_got <- cp |> plane_run(yp)
     t |> success(check_count(flat_got, want, QA_BAR) > 0, "{tag} control: the ring's rows read a position a row land outside the bar")
     delete flat_got
 }
@@ -328,6 +532,19 @@ def private codec_attn_ring_control(t : T?; tag : string; a : CodecAttn; var cp 
 //! the oracle with each mechanism the arm turns on dropped lands outside the bar, and row 1 misses row 0's oracle
 def private codec_attn_mechanism_controls(t : T?; tag : string; a : CodecAttn; f : CodecAttnFixture; got : array<float>) {
     let qdim = a.nheads * a.hs
+    if (a.qsa != QsaKeep.none && a.qsa != QsaKeep.all) {
+        var every <- codec_attn_oracle(a, f, f.q, f.k.deq, f.v.deq, true, true, true, true, false)
+        t |> success(check_count(got, every, QA_BAR) > 0, "{tag} control: the oracle over every key lands outside the bar")
+        var cells <- codec_attn_oracle(a, f, f.q, f.k.deq, f.v.deq, true, true, true, true, false, true, true)
+        t |> success(check_count(got, cells, QA_BAR) > 0, "{tag} control: the oracle over each row's first keys in order, as many as it walks cells, the list unread, lands outside the bar")
+        delete every
+        delete cells
+    }
+    if (a.qsa != QsaKeep.none && a.keys % QA_QSA_RATIO != 0) {
+        var tailless <- codec_attn_oracle(a, f, f.q, f.k.deq, f.v.deq, true, true, true, true, true, false)
+        t |> success(check_count(got, tailless, QA_BAR) > 0, "{tag} control: the oracle without the unfinished block's keys lands outside the bar")
+        delete tailless
+    }
     if (a.sink) {
         var ctl <- codec_attn_oracle(a, f, f.q, f.k.deq, f.v.deq, true, true, false)
         t |> success(check_count(got, ctl, QA_BAR) > 0, "{tag} control: the sink-free oracle lands outside the bar")

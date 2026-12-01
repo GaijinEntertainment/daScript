@@ -33,7 +33,7 @@ require jit
 // llvm_macro.das, llvm_jit_common.das, runtime helper ABI, default
 // target triple). Cache filenames fold this in, so a bump makes every
 // previously written DLL miss the cache on the next run and get GC'd.
-let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0xDCul   // CodeOfPolicies holds relaxed_literal_move
+let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0xDEul   // loop hint align
 
 let public JIT_FNV_PRIME : uint64 = 1099511628211ul
 
@@ -573,16 +573,21 @@ def public fold_annotation_args(args : AnnotationArgumentList; seed : uint64) : 
 
 class private LoopHintHashVisitor : AstVisitor {
     h : uint64
+    def fold_loop(args : AnnotationArgumentList) : void {
+        h = (h ^ hash("loop")) * JIT_FNV_PRIME
+        h = fold_annotation_args(args, h)
+    }
     def override preVisitExprFor(expr : ExprFor?) : void {
-        h = fold_annotation_args(expr.annotations, h)
+        fold_loop(expr.annotations)
     }
     def override preVisitExprWhile(expr : ExprWhile?) : void {
-        h = fold_annotation_args(expr.annotations, h)
+        fold_loop(expr.annotations)
     }
 }
 
 // Complete under jit_all_functions (the default): every used function is a top-level entry
 // in `funcs`, so folding each function's own body covers the whole compiled program.
+[arch(at = "../ARCHITECTURE_JIT_ENTRY.md#hint-folds")]
 def public fold_loop_hints(funcs : array<FunctionPtr>; seed : uint64) : uint64 {
     var vis = new LoopHintHashVisitor()
     vis.h = seed
