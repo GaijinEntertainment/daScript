@@ -10,7 +10,7 @@ call. Metal wraps the mapped image's pages, and Vulkan on a device that shares t
 way: neither is a discrete home. What a load leaves on the host is then: the config, the tokenizer and the meta fields;
 `fblob`, every f32 row - the router, the norms, the biases, the sinks - which the upload reads and the host chains add;
 `embq` / `embs`, the token table in the home's device layout, which the CPU embed decodes a row of and a lane's untied
-table is placed on the device from (a tied table's pair views the classifier's entry in a mapped lane); `ple16blob`, the per-layer embedding's model projection in the home's f16 form, which the upload reads as stored (a mapped lane's section; a gguf with no lane drops it once the card holds it); the
+table is placed on the device from (a tied table's pair views the classifier's entry in a mapped lane); `ple16blob`, the per-layer embedding's model projection in the home's f16 form, which the upload reads as stored (a mapped lane's section; a gguf with no lane drops it once the card holds it); `router16blob` and `qsa16blob`, a Vulkan lane's router rows and its indexer's projection rows as halves read off the file, which the upload reads as stored; the
 offset and format tables; and the pinned mirrors of the routed layers the plan serves on the host, which the rare rail
 reads (`ARCHITECTURE_GPU_VULKAN_STREAM.md#streamed-layer-arena`). The planar quant families - `qblob`, the scale planes,
 every K-quant and per-32 pair - are not among them (`trim_drop_planes`). Three loads end there: a trimmed lane mapped
@@ -83,3 +83,17 @@ own check and keeps its pass on the CPU. `cud_dev_zeroed` counts the allocations
 (`cud_dev_failures`); a setup that allocates several planes reads the count before and after - the host-cut pair a
 routed model with experts on the host uploads (`pf_ones`, `pf_ident`) checked by its handles, no count seeing an
 upload - and a window whose planes are missing refuses by name (`crd_pf_ready`): no kernel launches over a null plane.
+
+### A mapped n-gram table's pages are touched at load {#ngram-page-touch}
+
+**The load reads one byte of every page of a mapped n-gram table, so the table's pages stand in the
+process's working set** (`touch_ngram_table`, a step of `NGRAM_TOUCH_STRIDE`; the snapshot's map,
+`map_ngram_table`, and the image's load alike). The read-ahead at the map (`prefetch_map`) brings the table
+into the file cache and no further. A page the process has not touched still takes a soft fault at its
+first read, and a prompt's gather (`ngram_gather`) reads each position's rows off random pages of the
+table - a fresh page a row, a row a head. The faults are taken one at a time under the process's
+working-set lock, so the gather's lanes do not share them, and over an untouched table a new prompt's
+gather is all fault time. Touched once at load, the pages stay mapped for the model's life and the gather
+is its decode alone. The table counts in the working set as the same physical pages the file cache already
+holds, with no second copy. Reading the rows off the file instead of the mapping (buffered or direct), and
+copying the table into the process's own memory, are both slower than the faults.

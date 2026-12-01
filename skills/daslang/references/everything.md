@@ -3188,6 +3188,7 @@ CPU large-language-model inference in pure daslang: load a GGUF model, tokenize,
 - `attach_mtp_drafter` - Attach the assistant drafter at `path` to `model` for speculative decode on the GPU driver that serves it (Metal or the Vulkan resident driver); false where every driver refused it (a drafter made for another target, a model the driver does not serve whole), each refusal logged.
 - `attach_mtp_sidecar` - Attach the assistant drafter that sits beside the model at `model_path` (`mtp_drafter_sidecar`): the drafter's path where it attached, "" where none sits there or every driver refused it (each refusal logged).
 - `block_drafter_attached` - Whether a block drafter is attached to `model`.
+- `block_drafter_confidence` - The block drafter's confidence cut as set (`set_block_drafter_confidence`); 0 = none is set, and a trunk runs its own default.
 - `caps` - What `model` honestly supports at the chat layer (see LlmCaps) — e.g.
 - `create_batch_workspace` - Create the caller-owned scratch that `eval_batch` steps through — one per concurrent batch, reused across calls (buffers grow to the largest batch seen).
 - `create_kv_pool` - Create a caller-owned PAGED KV pool over `model`'s cache geometry: sessions over it allocate pages of `page_rows` positions on demand instead of the full `seq_len` slab, so many sessions share one elastic pool; keep it alive as long as sessions live.
@@ -3201,6 +3202,7 @@ CPU large-language-model inference in pure daslang: load a GGUF model, tokenize,
 - `mtp_drafter_sidecar` - The assistant drafter file a model ships beside it (gemma-4: `mtp-<stem>-Q8_0.gguf`, `<stem>` the file name before its quant token, an unsloth `-UD` tag dropped where the head has none), "" where there is none.
 - `mtp_drafter_stats` - The attached drafter's device rounds since its attach: drafts made, drafts accepted, rounds, and the verifies whose rows carried two streams or more.
 - `release_kv_pages` - Return `session`'s KV pages to its pool (no-op on flat sessions).
+- `set_block_drafter_confidence` - The block drafter's confidence cut, process-wide: a greedy round keeps its drafts while the running product of their selector probabilities stays at or above `cut`, a verify row a kept draft; 0 or under keeps every draft.
 - `setup_dasllama_jobque` - Configure the job queue for dasLLAMA's fork/join matmul dispatch: pooled fork contexts, batched dispatch, the worker spin-before-park window (`jobque_spin_us`; 0 disables).
 - `with_cpu_home` - The CPU home inside `blk`, put back however it leaves: no load, carrier pick or seat inside asks a GPU home and the Metal LLM mode reads `off` whatever `set_metal_mode` set, so an LLM, and a lane a GPU home refuses by name (the `exact` translator's f32 planes), loads and runs on the CPU.
 - `with_dasllama_jobque` - Run `blk` inside a fresh `with_job_que()` that `setup_dasllama_jobque()` has configured — the one-call form of the pair.

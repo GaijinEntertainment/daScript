@@ -28,7 +28,7 @@ in 1.6 times its step (RTX PRO 4500: an m step 1.4 us, an l step 2.24). The whol
 column of fewer units, a tie to l (E4B's 16384-wide gate l 424 us against m 474, E2B's 6144-wide
 gate l 126 against m 112). Four rules sit ahead of the comparison: a region of 64 rows or fewer takes the s tile (32-row columns - a routed
 window's expert-bucket shape, ~32 rows to each of 128 experts a 512-token window), a window of 128 rows or fewer takes m (the l column would run half empty), a GEMM whose m columns fill a quarter of the SMs or fewer takes s (gemma-3-1b's k and v, 8 m tiles on 82 SMs: 805 -> 574 us a window), and a device
-that reports no SM count takes l and never splits k. Beyond `(d, cnt, sm_count)` the pick reads only
+that reports no SM count takes l and never splits k unless `DASLLAMA_CM2_SPLITK` forces a count, which holds there too. Beyond `(d, cnt, sm_count)` the pick reads only
 two values fixed at init - the served mode and `DASLLAMA_CM2_TILE` - so the class the pipeline binds and the tile rule the meta fill
 writes can never disagree; `cnt` is the AVERAGE rows per active region of the dispatch, so one tile serves every region of a MoE schedule. The resident MoE
 block makes no pick: its device schedule cuts every bucket into s and m pieces by size and

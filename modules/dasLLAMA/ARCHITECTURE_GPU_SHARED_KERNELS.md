@@ -253,7 +253,7 @@ state column's row part - read sixteen rows a wave for the dots and again, off t
 registers across both is 128 registers a thread against 48, and a third of the groups in flight) - the out-norm's sum by the shared fold, the o row as
 Q8_0 blocks or as floats under `out_f32`; the row's region slot and ring parity off its token block, `TokMeta.dnslot` / `parity`), the window's scan
 `DnScanT` (the plain per-token delta rule, a column of a head's state a lane cluster, 16 state rows a lane in registers, the next token's k and q read
-ahead of the recurrence, a capture record writing the state after its row into the checkpoint rows) and its chunked form `DnScanChunkT` (the CPU
+ahead of the recurrence, a capture record writing the state after its row into the checkpoint rows; its 32-row form `dn_scan32_body` for a 128-wide state on the grid `dn_scan32_wgs` - a lane 32 state rows of two neighbour columns, a dot four partial sums a column as explicit multiply-adds in a `precise` stamp, the decay deferred into a running factor folded back every `DN_FOLD` tokens) and its chunked form `DnScanChunkT` (the CPU
 chain's chunked WY rule on the 16 x 16 f16 tiles, hi/lo pairs throughout: a workgroup one head's sixteen state columns, sixteen tokens a chunk - Q S,
 K S, the decayed Grams, T = (I + beta A)^-1, solved = T delta, o = decay Q S + P solved, S <- decay S + K^T (solved decay-to-end), a capture row
 ending its chunk; picked under `DASLLAMA_DN_CHUNK` where the home has the tiles and no head's `a` is positive - a decay past 1 grows the state past the f16 pairs' range - the
@@ -274,10 +274,10 @@ weights at `DN_SM_WNORM`, a and dt at `DN_SM_A` / `DN_SM_DT`, then from `DN_SM_H
 `cd x (dconv - 1)` floats) a region slot, `DN_SM_SLACK` floats past the last. The dispatch grids are the layout's too:
 `dn_conv_wgs` (256 channels by `DN_CONV_PB` positions a workgroup), `dn_scan_wgs` (a workgroup `4 x 32 / (ds / 16)`
 columns of one head), `dn_scan_chunk_wgs` (a head's state in column slices: `DN_CHUNK_VS` 16 on the shared body, `DNC_V` 32 on the CUDA class), `dn_ba_wgs` (16-position by 16-row tiles). A kernel reads the offsets off its arguments, so a
-driver that moves a row moves it for both homes in the one place.
+driver that moves a row moves it for both homes in the one place. The offsets past the beta rows are functions of the window (`dn_sm_g(w)` through `dn_sm_hist(w)`, `dn_smalls_bytes(w)`, `dn_ws_bytes(w)`): the constants are those at `DN_WINDOW`, and the Vulkan home reads them at its device's window (`vk_dn_sm_*`).
 
 **The chain's capacities are fixed constants, sized for the qwen35 family with headroom.** A window runs `DN_WINDOW`
-(4096) positions at a time with the state carried on the device, and the `DN_MAX_*` maxima (state size 128, 64 value
+(4096) positions at a time with the state carried on the device (the Vulkan home: its device's window, `g_gpu.dn_window`, never under it), and the `DN_MAX_*` maxima (state size 128, 64 value
 heads, conv width 16384, q + k region 8192, 4 taps) cover the family through Qwen3.8-27B (state size 128, 48 value
 heads, conv width 10240, 4 taps). Each home's resident plan (`vk_rdec_prepare`,
 `cud_rdec_prepare`) declines a larger deltanet geometry by name.

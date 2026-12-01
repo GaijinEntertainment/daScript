@@ -1759,7 +1759,7 @@ module) is independent and can land any time - it is pure structure.
     that switches the owner between two NextN slots and reads `mtp_drafted` on each.
 122. **The hyper-connection chain takes one form of the token command and one window form.**
     `ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command` serves a hyper-connection MoE's decode as the split
-    token command and `#hc-window-chain` its prompt, but the split command records the split attention
+    token command and `ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#hc-window-chain` its prompt, but the split command records the split attention
     form alone (no unsplit twin under `RD_UNSPLIT_POS`, no wide twin past `RD_WIDE_POS`), one mirror
     region, no N-row rows and no same-slab verify; the window chain runs no chunked overlap and stamps
     no profile roles. Done = the attention twins recorded per segment, the regions and rows forms as the
@@ -2125,3 +2125,32 @@ module) is independent and can land any time - it is pure structure.
     included) and one for the rotated N-column leaves (`vk_gemv_n_rot`), each with a count of the carriers that ran so an
     absent carrier file skips its entry, the seven entries on them, and the verdict green on a KHR-mode card and on a
     cm2 card.
+173. **Qwen3.8-Flash-Next on an NVIDIA Vulkan card that does not hold the routed experts.** There the chain takes the
+    host form, and `test_gpu_resident_hc.das` (`run.das --category flash-next`) is red on the reference box's RTX 5060 Ti
+    16 GB (`PERF_LEDGER.md`, the host form's verify row entry) in two cells of
+    `test_gpu_resident_hc_forms`. The chain cell's hot-pool asserts: the block's device form keeps the prompt's window
+    on the host's sums (`pf_stream = false`) so the host's tape holds the window's selects, and then every select goes
+    through the pool - 25,920 picks counted where the cell expects the six steps' 2,880 - and no window slot row is
+    served through the expert tiles. The round cell: verify row 1 sits 14% of the row's max off the split command's
+    one-row step on the same picks (`HC_SPLIT_BAR_REL` 12%). The same file passes in the whole form on an AMD device
+    that holds the experts, and the micro file passes in both forms on NVIDIA. Done = the pool asserts restated for a
+    host-summed window or the tape taken under a streamed one, the round's row 1 explained on the NVIDIA card, and
+    `test_gpu_resident_hc_forms` green there in the host form.
+174. **A tick of several streams under NextN rounds off a hyper-connection chain is not measured.** The Vulkan tier
+    answers the streams a tick's rounds carry on a hyper-connection chain alone (`vk_rdec_tick_streams`,
+    `ARCHITECTURE_GPU_MTP_ACCEPT.md#mtp-tick-streams`): there the rounds in turn read under the plain batched step
+    (`PERF_LEDGER.md`, the several-streams entry), and every other trunk runs its rounds a stream at a time. Done = a
+    plain NextN trunk (Qwen3.5 MTP) and a routed one read at two to sixteen streams on an AMD and an NVIDIA device,
+    rounds in turn against the batched step, and the tier's word set from the reading.
+175. **The router sits on the Vulkan device in two layouts.** A lane mints the router rows as halves beside the f32 rows
+    (`Model.router16blob`, `ARCHITECTURE_IMAGE_VULKAN.md`): the prompt window's f16 router GEMM reads the halves, the
+    token command's router GEMV the f32 plane (`router_dev`, `router16_dev`). One layout means the token's GEMV reads
+    the halves too, which moves the expert picks of every routed model on this home - a near-tie flips - so it is a
+    change of its own, with the routed carriers' forced-feed bars and pick tapes re-read. Done = the token's router
+    GEMV on the minted halves, the f32 router plane gone from the device, and every routed carrier's cells green.
+176. **Four Flash-Next defaults stand on readings a process a setting, not on a race.** The draft's classifier row cut
+    on an AMD device (`VK_DRAFT_ROWS_AMD`), the region-major routed down walk from 48 regions (`RD_RMAJOR_REGIONS`),
+    the two streams a joint round carries (`RD_JOINT_STREAMS`) and the chain cut of a hyper-connection trunk of routed
+    experts (`MTP_HC_CHAIN_MIN_P`) each cite `PERF_LEDGER.md` entries tagged `direction-grade`. They are raced when
+    the Flash-Next work ends, not before. Done = each pick from one script timing every candidate
+    in one process on the AMD device and on an NVIDIA one, the constants set from it.

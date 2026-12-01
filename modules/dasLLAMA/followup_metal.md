@@ -1227,3 +1227,13 @@ amplifies the staging more than kokoro's), the exact twins the A/B. The served-l
 (`tests/_tts_parity.das`, `tts_gpu_synthesis_lane`) gates counters and sample counts and logs its sample-wise
 waveform figure without a bar; a phase-insensitive instrument - a per-window spectral compare tolerant of one
 frame of shift - would gate the served lane end to end.
+
+## 77. An indexer model's attention layers attend to every key on Metal
+
+The Metal home carries no indexer code: on a hyper-connection model with a QSA indexer (Qwen3.8-Flash-Next) its attention
+layers attend to every key, where the CPU chain and the Vulkan tier pick the indexer's keys
+(`ARCHITECTURE_ENGINE.md#qsa`, `ARCHITECTURE_GPU_VULKAN_HC_QSA.md#hc-qsa`). The two agree while a context is under the
+indexer's dense rows (`qsa_dense_rows`) and part past them, and no line at the load says so. Done = the indexer's
+planes and dispatches on the Metal home's decode step and window, or its load declining an indexer model past the
+dense rows by name; until then one line at the load, as the discrete homes' rail says for a home with no seat
+(`resident_upload_qsa`).

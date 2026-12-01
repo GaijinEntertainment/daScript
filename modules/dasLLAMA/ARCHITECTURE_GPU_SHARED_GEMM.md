@@ -185,6 +185,11 @@ many 32-wide steps further into [k0, k1) (`khr_rot`, read once ahead of the loop
 stores of a token group with no row. The Vulkan home stamps one such alternate
 a format and serves it where the box's race picks it (`ARCHITECTURE_GPU_VULKAN_GEMM.md#vk-alt-stamps`).
 
+**The KHR arm's half-float feed rows sit `KHR_ROW_PAD` elements apart past their width.** The tile loads an
+activation row a thread, and rows a whole number of pages apart halve the speed of those loads. So on an
+mm-mode device whose strided clamp stamp (`tower_clamp_cvt_s_cls`) builds, a feed plane's row stride is its
+width plus the pad (`khr_row_stride`); elsewhere the stride is the width.
+
 **The two staging arrays are the whole footprint by design.** A third array for the bounce
 costs the tile a seventh of its rate, because 8 KB more shared memory per workgroup is one
 workgroup fewer per SM. The k step is 32 (the reference exe's BK): a 64-deep step doubles the

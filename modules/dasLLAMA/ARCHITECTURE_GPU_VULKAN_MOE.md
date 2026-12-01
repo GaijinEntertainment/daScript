@@ -159,6 +159,12 @@ GEMVs and an act, on gemma-4 26B's Q4_K stacks and on gpt-oss-20b's MXFP4 stacks
 for it (`PERF_LEDGER.md`, the entry on the one-row routed gate and up as two GEMVs). The N-row command
 never takes the fused arm, so the rule moves the one-row step alone.
 
+**An AMD device walks a wide step's routed down GEMV a region at a time** (`VK_ALT_B32_RMAJOR`, `vk_alt_b32_by_vendor`,
+`vk_b32_rmajor`; no race). The per-32 one-column GEMV interleaves its regions a row at a time (`Blk32GemvRunT.b32_body`);
+`GemvArgs.rmajor` has a subgroup's (region, row) pairs run a region's rows together, and every row's sum is the same either
+way. From `RD_RMAJOR_REGIONS` routed regions a step the Radeon 8060S reads the IQ4_NL down stacks faster that way, and under
+them slower, so a narrow step keeps the interleaved walk (`PERF_LEDGER.md`, the entry on the region-major routed down GEMV).
+
 **A recurrent MoE layer takes the routed block after its deltanet head** (the hybrid MoE,
 `ARCHITECTURE_GPU_VULKAN_DECODE.md#hybrid-token-command`'s head with this section's tail): the deltanet
 registration builds the layer, its shared expert rides as the dense triple, and the routed block
@@ -180,7 +186,7 @@ shares the experts' feed). The fused add+rms+requant twins are off on a MoE: the
 normed row those twins never store. The MoE seats install separately
 (`install_moe_gpu_resident_moe`), so a tier without them declines a MoE by name, and the plan
 declines a router the top-k kernels do not serve - a gate off the two softmax forms, an expert
-selection bias, more than 512 experts or more picks a row than the 128 routed slots - by name too; the router bias, the
+selection bias, more than 512 experts or more picks a row than the 160 routed slots - by name too; the router bias, the
 biased stacks and the mx4 stacks are gpt-oss's served form (`ARCHITECTURE_GPU_VULKAN_MOE.md#resident-moe-token`).
 
 ### The gemma-4 form of the routed block {#vk-gemma4-moe-block}
