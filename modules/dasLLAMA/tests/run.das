@@ -716,10 +716,16 @@ def spec_files() : SpecFiles {
     return <- files
 }
 
+var private g_spec_unread = ""   //! why the run reads no spec table: a dry run on another binary (--das) runs nothing of this tree
+
 //! the spec table's files, read once a run
 def private census_spec(var c : RunCensus) {
     if (!c.spec_read) {
         c.spec_read = true
+        if (!empty(g_spec_unread)) {
+            c.spec.why = g_spec_unread
+            return
+        }
         c.spec <- spec_files()
         if (!empty(c.spec.why)) {
             to_log(LOG_WARNING, "the census reads no spec table: {c.spec.why}\n")
@@ -2871,6 +2877,17 @@ def private run_scope(cfg : RunArgs) : RunScope {
     return <- scope
 }
 
+//! the process state the run's arguments `cfg` set: a list's log floor (the list is the output: the run's own lines stay out
+//! of it), a dry run's unread spec table
+def private run_mode_set(cfg : RunArgs) {
+    if (!empty(cfg.das)) {
+        g_spec_unread = "a dry run (--das) reads no spec table"
+    }
+    if (cfg.list_models || cfg.list_missing) {
+        set_env_variable("DAS_LOG_LEVEL", "error")
+    }
+}
+
 [export]
 def main() : int {
     //! the runner's lines (AREAS, START, CHANGED, REPORT, NEXT) are its output: the to_log floor is info
@@ -2885,9 +2902,7 @@ def main() : int {
         return 2
     }
     let cfg <- r |> move_unwrap
-    if (cfg.list_models || cfg.list_missing) {   //! the list is the output: the run's own lines stay out of it
-        set_env_variable("DAS_LOG_LEVEL", "error")
-    }
+    run_mode_set(cfg)
     if (cfg.help) {
         print_help(get_command_info(type<RunArgs>), "modules/dasLLAMA/tests/run.das")
         return 0

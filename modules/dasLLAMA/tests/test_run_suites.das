@@ -1754,6 +1754,17 @@ def private stocked_models_dir(name : string; files : array<string>) : string {
     return dir
 }
 
+//! `out` past the leading lines the test's own `-module-cache` flag prints ahead of the runner's: its record read or written
+def private cache_lines_dropped(out : string) : string {
+    var at = 0
+    while (slice(out, at) |> starts_with("ser: ") || slice(out, at) |> starts_with("deser: ")) {
+        let nl = find(out, "\n", at)
+        break if (nl < 0)
+        at = nl + 1
+    }
+    return slice(out, at)
+}
+
 //! `ln` names a model file: a relative path, no space, ending in an extension a model file has
 def private is_model_line(ln : string) : bool {
     return false if (find(ln, " ") >= 0 || ln |> starts_with("/") || ln |> starts_with("["))
@@ -1806,8 +1817,7 @@ def test_list_models(t : T?) {
         var out : string
         let rc = run_runner("--suite stocked --only resident_llama,gemma4_e2b --batch 1 --list-models --das /usr/bin/false", out, "DASLLAMA_MODELS_DIR={dir} ")
         t |> equal(rc, 0, "the list exits clean:\n{out}")
-        let cache_line = "deser: clean - all modules from cache\n"   //! the test's own `-module-cache` flag prints it, ahead of the runner
-        out = (out |> starts_with(cache_line)) ? slice(out, length(cache_line)) : out
+        out = cache_lines_dropped(out)
         t |> success(find(out, "# child 0: ") == 0 && find(out, "START ") < 0 && find(out, "REPORT") < 0 && find(out, "ONLY ") < 0, "the runner prints the list alone and starts no child:\n{out}")
         t |> success(has_value(listed_paths(out), "gemma-4-E2B-it-Q8_0.gguf"), "the runner's list is the run's:\n{out}")
         var whole : string   //! the whole stocked list, as the fleet's copier reads it: the table read and the engine's knobs in play
