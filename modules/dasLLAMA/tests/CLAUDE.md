@@ -95,7 +95,7 @@ adds `DASLLAMA_PARITY_FULL=1` for an arc's final run, lifting it for the files n
 is a category's and runs only under `run.das --category`. The image suite's
 arms the plan owns run on one box with the rail on, through dastest's `--test` with `DASLLAMA_TEST_ARMS` set to
 them, and the PR cites that run beside the fleet's two home runs. The run starts with an info-level `MISSING` line a model file its files - and
-the fixtures they require - name that the models directory does not hold (never a name of a model-free suite's file, nor one a file hands only to its scratch calls - the dastest temp-directory call, a `_scratch_dir.das` function, a function of the file that calls one: a file the test writes), and ends with `REPORT` (files, failures,
+the fixtures they require - name, a subfolder's path too, that the models directory does not hold (never a name of a model-free suite's file, nor one a file hands only to its scratch calls - the dastest temp-directory call, a `_scratch_dir.das` function, a function of the file that calls one: a file the test writes), and ends with `REPORT` (files, failures,
 cells skipped counted by reason - missing model, filter, full suite only, child exe not built, other - the model files
 missing, and files excluded; at warning level where anything was skipped or missing, the run's one such line) and `NEXT` (what is still
 owed). A run whose files miss a model file (a `MISSING` line) or whose cells skip for a missing model or fixture is
@@ -111,6 +111,19 @@ reads a run's child logs into where its test time went: every file's seconds and
 carry 62 GB of container memory with their card: a child that crosses it is killed (`exit=137`, no verdict) and the run
 stops there (`LOST`), as it does for a file whose one cell needs more - the 30B carriers with their routed layers'
 experts pinned to the host.
+
+A box gets its models by the run it is for: `bin/daslang -jit modules/dasLLAMA/performance/fetch_models.das -- --run
+"<run.das arguments>" --fetch` takes the runner's census of that run (`run.das -- <arguments> --list-missing`: the
+`MISSING` files the run opens, a category's file only under its `--category`, a family's only inside `--family`) and
+prints the plan first - a `FETCH` line a file its row pins by url (with the absent companions of that row), `MINT` for a
+`quantize` row with no url (minted by `fetch_models --convert -o <file>`), `CONVERT` for another recipe, `UNFETCHABLE` for a
+file no row names or a row pinning nothing, each with the test files that name it, and `PLAN` with the bytes and the room.
+A plan short of room is `REFUSED`, by how much; without `--fetch` (or with `--dry-run`) the plan is all. A fetched file
+lands under the models directory at its row's bytes and sha256 through the server's download rail
+(`utils/common/verified_download.das`), its `.sha` sidecar beside it; an HTTP 401 or 403 is `NEEDS-ACCESS` - a gated
+file, and the fetch reads no token. The fleet runs the same step on its first pod against the volume's models
+directory before every `run` (`pod_fleet.das -- fetch` alone), its room the volume's quota (`--volume-gb`) less what
+`du` counts, then links the new files into every pod's folder; a fetch that fails or is refused starts no home.
 
 `all` (the default) runs the Metal kernel files (the `kernels` suite) and `test_model_image` - it omits
 `mtp`, `gpu-kernels`, `image-vulkan`, `model-free`, `stocked`, `wasm` and `examples`. The Mac model cells sit on
@@ -4430,7 +4443,13 @@ before the quantize, a present one skipped), the mmproj pairing lookup (`mmproj_
 by position; >= 2 official vision rows), the pinned image fixture's provenance
 (`bench_image_fixture` rides some spec's companion list), and the board fetch (`board_provenance`:
 every official row, the image fixture, every ASR carrier and mmproj and every TTS model, no
-off-board row and no on-box parity oracle).
+off-board row and no on-box parity oracle), and the fetch of a run's missing models (`../performance/fetch_models.das`
+`--run`): `test_fetch_plan` (a file's kind by its entry - url, quantize recipe, other recipe, none -, a fetched row's
+absent companions once, the bytes, the list read back, each kind's line, the room refusal, `NEEDS-ACCESS` on a 401 or
+403), `test_fetch_download_offline` (a `file://` source through the download rail: landed with its sidecar, a hash off
+the pin refused and removed, a short transfer kept for the resume, the HTTP status read) and
+`test_fetch_download_online` (the smallest pinned huggingface.co file into the test's scratch directory at its pin; an
+offline box skips loudly).
 `test_parity.das` - stocked suite; model-gated: the frozen parity gates - token for token, or on a
 `prefix_bar` carrier (the gemma-4-26B MoE, `../ARCHITECTURE_MEASUREMENT.md#fixture-prefix-bar`) the
 half-span prefix on every arm, the main arm carrying the loosened bar's control on the same live
@@ -4538,7 +4557,10 @@ causes, and a dry run under the knob printing the line and the count where one w
 other binaries' folders removed on the runner's own binary alone, no folder for a binary that
 cannot be stat'd, the child command carrying it), the model files a run names that a directory lacks
 (`test_missing_models`: whole quoted names, a fixture's among them, none once the directory holds them; `model_paths`
-dropping a climb, an absolute, a drive and a backslash path and the bare `.gguf` suffix), the reap
+dropping a climb, an absolute, a drive and a backslash path and the bare `.gguf` suffix), the census a fetch reads
+(`test_list_missing`: `--list-missing` prints a `<path>\t<files>` line a file alone, a subfolder's path among them,
+starting no child; `missing_opened` leaves a category's file out of a run naming no category and another family's out
+of a family run), the reap
 (`test_reap_images`: the images and temp files a directory gained go, the kept ones and every other file stay; through
 `reap_after` a run without `--reap-images` removes nothing and one with it removes a subfolder's image too), the K/V
 start a `--poison-kv` run hands its children (`test_poison_kv_envs`: `DASLLAMA_KV_INIT=poison` on both shells' forms,
@@ -4551,7 +4573,7 @@ Requires `run` by bare same-dir name.
 `uncategorized_persistent_heap_stack_524288.das` - model-free: the tune interrupt gate in a
 spawned child (`test_interrupt_aborts_without_minting`), the Metal lens's FLOAT A refusal (`test_float_a_gate`) and
 the class mint's returned text (`test_class_mint_text`: `../harness/class_mint_text.das`'s two forms, each parsed back).
-`test_pod_fleet.das` - model-free, the same options as the file above: the pod fleet's planners, sixteen tests.
+`test_pod_fleet.das` - model-free, the same options as the file above: the pod fleet's planners, seventeen tests.
 Requires `run` by bare same-dir name (`run_exclusion`).
 `test_fleet_recorded_homes` (pod-free): a fleet file that records each pod's home seats it there whatever its order or
 index, a pod with no recorded home takes the first home left, `unseated_homes` names the homes `up` fills - the CUDA
@@ -4585,6 +4607,9 @@ an `--only` in the caller's `--args` refused, no `--shard` on either,
 `--batch 30` on both unless the caller's `--args` name a `--batch` (`batched_args`; the model-free suite's `--args`
 get none), `--full` adding `DASLLAMA_PARITY_FULL=1` to both, each log named by its home - and the status reading
 `<home>.log` and `<home>/mem_peak.txt` under each home's name.
+`test_fleet_fetch` (pod-free): the fetch command - `fetch_models.das --run` over the run's own arguments, the volume's
+models directory its target, the room the volume's quota less `du`, never below zero, `FETCH-EXIT` its last line -
+`fetch_exit` reading the last such line and -1 where none came, and the link step `prep` shares.
 `test_fleet_prewarm` (pod-free): each home's run warms the CUDA kernels (`../harness/cuda_prewarm.das`) in the
 pod's tree after the copier starts and ahead of the model-free suite, a red prewarm reds `RUN-EXIT` without stopping
 the suites, the status reads its lines, and the tool's line and exit code (`cuda_warm_line`, `cuda_warm_exit` of
