@@ -2431,15 +2431,9 @@ def test_qwen3a_gpu_image_no_cpu_requant(t : T?) {
     var inscope cs = Qwen3aConvState()
     var inscope win = MelChunk(n_mel = 128l, n_len = QWEN3A_CHUNK)
     win.data |> resize(128l * QWEN3A_CHUNK)
-    var refused = false
-    with_cpu_home_() {
-        try {
-            qwen3a_encode(tw, s, cs, win)
-        } recover {
-            refused = true
-        }
+    cpu_home_refused(t, "qwen3a") $ {
+        qwen3a_encode(tw, s, cs, win)
     }
-    t |> success(refused, "the GPU-flavored image's encode on the CPU home refuses by name")
     t |> equal(long_length(cs.xq), 0l, "the refused encode sized no cblob requant image")
 }
 

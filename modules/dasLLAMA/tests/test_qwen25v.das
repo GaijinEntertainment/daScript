@@ -444,15 +444,9 @@ def test_qwen25v_gpu_image_no_cpu_scratch(t : T?) {
     var inscope planes : array<float>
     planes |> resize(28l * 28l * 3l)
     var inscope out : array<float>
-    var refused = false
-    with_cpu_home_() {
-        try {
-            qwen25v_encode(tw, st, planes, 28l, 28l, out)
-        } recover {
-            refused = true
-        }
+    cpu_home_refused(t, "qwen25v") $ {
+        qwen25v_encode(tw, st, planes, 28l, 28l, out)
     }
-    t |> success(refused, "the GPU-flavored image's encode on the CPU home refuses by name")
     t |> equal(long_length(st.mout), tw.proj_dim, "the merger rows sized for a device chain's landing")
     t |> success(empty(st.x) && empty(st.xn) && empty(st.qq) && empty(st.hg) && empty(st.m0), "no CPU block scratch on the GPU image")
 }

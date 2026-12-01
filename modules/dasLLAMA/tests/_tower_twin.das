@@ -253,6 +253,19 @@ def device_leg_served(tt : T?; tag : string; s0, s1 : auto; n_layer, npos : int6
     }
 }
 
+//! `encode` of a GPU home's image on the CPU home (`with_cpu_home_`) is refused by name: an image is served by its own home alone
+def cpu_home_refused(tt : T?; what : string; encode : block<() : void>) {
+    var refused = false
+    with_cpu_home_() {
+        try {
+            invoke(encode)
+        } recover {
+            refused = true
+        }
+    }
+    tt |> success(refused, "{what}: the CPU home refuses the GPU home's image")
+}
+
 //! a route counter's control: `encode` on the CPU home (`with_cpu_home_`) moves no device encode (a flavored image's refusal of
 //! the CPU recovered and logged)
 def cpu_home_unrouted(tt : T?; tag : string; fam : TowerFamily; encode : block<() : void>) {

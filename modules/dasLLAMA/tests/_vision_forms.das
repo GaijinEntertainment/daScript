@@ -56,17 +56,22 @@ def image_tower_form(path : string; f : TowerForm; pin : function<(on : bool) : 
     return <- e
 }
 
-//! `encode` of a GPU home's image on the CPU home (`with_cpu_home_`) is refused by name: an image is served by its own home alone
-def cpu_home_refused(tt : T?; what : string; encode : block<() : void>) {
-    var refused = false
-    with_cpu_home_() {
+//! a CPU-home image that is not q8, encoded outside the CPU-home scope on a das_metal build: the Metal block chain declines it
+//! on its home - one `flavor` decline counted - whatever its quant; `encode` stops past the decline on the image's empty planes
+def metal_chain_declines_cpu_image(t : T?; what : string; encode : block<() : void>) {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        var inscope d0 <- gpu_tower_declines(TowerFamily.vision)
+        let f0 = d0?["flavor"] ?? 0l
         try {
             invoke(encode)
         } recover {
-            refused = true
+            to_log(LOG_INFO, "{what}: the empty CPU image's encode stopped past the Metal chain's decline\n")
         }
+        var inscope d1 <- gpu_tower_declines(TowerFamily.vision)
+        t |> equal((d1?["flavor"] ?? 0l) - f0, 1l, "{what}: the Metal chain declined the CPU image on its home, not its quant")
+    } else {
+        t |> skip("the Metal block chain's home check - no das_metal in this build")
     }
-    tt |> success(refused, "{what}: the CPU home refuses the GPU home's image")
 }
 
 //! the staged read a lane family's tower form is minted from (`tower_stage_key_of`)

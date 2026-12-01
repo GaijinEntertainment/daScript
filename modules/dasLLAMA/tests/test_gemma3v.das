@@ -467,41 +467,21 @@ def test_gemma3v_gpu_image_no_cpu_scratch(t : T?) {
     var inscope planes : array<float>
     planes |> resize(28l * 28l * 3l)
     var inscope out : array<float>
-    var refused = false
-    with_cpu_home_() {
-        try {
-            gemma3v_encode(tw, st, planes, 28l, 28l, out)
-        } recover {
-            refused = true
-        }
+    cpu_home_refused(t, "gemma3v") $ {
+        gemma3v_encode(tw, st, planes, 28l, 28l, out)
     }
-    t |> success(refused, "the GPU-flavored image's encode on the CPU home refuses by name")
     t |> equal(long_length(st.x), 4l * tw.n_embd, "the residual rows sized for a device chain's landing")
     t |> success(empty(st.xb) && empty(st.xb2) && empty(st.qq) && empty(st.h), "no CPU block scratch on the GPU image")
 }
 
-//! the Metal chain's flavor declines counted so far (0 before any)
-def private gemma3v_metal_flavor_declines() : int64 {
-    var inscope d <- metal_tower_declines()
-    return d?["flavor"] ?? 0l
-}
-
 [test(description = "On a das_metal build a CPU-home gemma3v image that is not q8, encoded outside the CPU-home scope, is declined by the Metal block chain on its home - one flavor decline counted - whatever its quant")]
 def test_gemma3v_metal_chain_declines_cpu_image(t : T?) {
-    static_if (typeinfo builtin_module_exists(das_metal)) {
-        let tw = Gemma3vTower(image_px = 28l, patch = 14l, patch_dim = 588l, merge = 2l, n_embd = 64l, n_head = 1l, n_ff = 64l, ff_pad = 64l, proj_dim = 64l)
-        var inscope st = Gemma3vState()
-        var inscope planes : array<float>
-        planes |> resize(28l * 28l * 3l)
-        var inscope out : array<float>
-        let f0 = gemma3v_metal_flavor_declines()
-        try {
-            gemma3v_encode(tw, st, planes, 28l, 28l, out)
-        } recover {
-            to_log(LOG_INFO, "gemma3v: the empty CPU image's encode stopped past the Metal chain's decline\n")
-        }
-        t |> equal(gemma3v_metal_flavor_declines() - f0, 1l, "the Metal chain declined the CPU image on its home, not its quant")
-    } else {
-        t |> skip("the Metal block chain's home check - no das_metal in this build")
+    let tw = Gemma3vTower(image_px = 28l, patch = 14l, patch_dim = 588l, merge = 2l, n_embd = 64l, n_head = 1l, n_ff = 64l, ff_pad = 64l, proj_dim = 64l)
+    var inscope st = Gemma3vState()
+    var inscope planes : array<float>
+    planes |> resize(28l * 28l * 3l)
+    var inscope out : array<float>
+    metal_chain_declines_cpu_image(t, "gemma3v") $ {
+        gemma3v_encode(tw, st, planes, 28l, 28l, out)
     }
 }

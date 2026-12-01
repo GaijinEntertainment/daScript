@@ -660,41 +660,21 @@ def test_qwen3v_gpu_image_no_cpu_scratch(t : T?) {
     var inscope planes : array<float>
     planes |> resize(32l * 32l * 3l)
     var inscope out : array<float>
-    var refused = false
-    with_cpu_home_() {
-        try {
-            qwen3v_encode(tw, st, planes, 32l, 32l, out)
-        } recover {
-            refused = true
-        }
+    cpu_home_refused(t, "qwen3v") $ {
+        qwen3v_encode(tw, st, planes, 32l, 32l, out)
     }
-    t |> success(refused, "the GPU-flavored image's encode on the CPU home refuses by name")
     t |> equal(long_length(st.ds_slice), tw.proj_dim, "the merger staging sized for a device chain's landing")
     t |> success(empty(st.x) && empty(st.xn) && empty(st.qkv) && empty(st.hu) && empty(st.m0) && empty(st.ds_mid), "no CPU block or deepstack-tap scratch on the GPU image")
 }
 
-//! the Metal chain's flavor declines counted so far (0 before any)
-def private qwen3v_metal_flavor_declines() : int64 {
-    var inscope d <- metal_tower_declines()
-    return d?["flavor"] ?? 0l
-}
-
 [test(description = "On a das_metal build a CPU-home qwen3v image that is not q8, encoded outside the CPU-home scope, is declined by the Metal block chain on its home - one flavor decline counted - whatever its quant")]
 def test_qwen3v_metal_chain_declines_cpu_image(t : T?) {
-    static_if (typeinfo builtin_module_exists(das_metal)) {
-        let tw = Qwen3vTower(patch = 16l, patch_dim = 768l, merge = 2l, pos_side = 2l, n_embd = 64l, n_head = 1l, n_ff = 64l, ff_pad = 64l, proj_dim = 64l)
-        var inscope st = Qwen3vState()
-        var inscope planes : array<float>
-        planes |> resize(32l * 32l * 3l)
-        var inscope out : array<float>
-        let f0 = qwen3v_metal_flavor_declines()
-        try {
-            qwen3v_encode(tw, st, planes, 32l, 32l, out)
-        } recover {
-            to_log(LOG_INFO, "qwen3v: the empty CPU image's encode stopped past the Metal chain's decline\n")
-        }
-        t |> equal(qwen3v_metal_flavor_declines() - f0, 1l, "the Metal chain declined the CPU image on its home, not its quant")
-    } else {
-        t |> skip("the Metal block chain's home check - no das_metal in this build")
+    let tw = Qwen3vTower(patch = 16l, patch_dim = 768l, merge = 2l, pos_side = 2l, n_embd = 64l, n_head = 1l, n_ff = 64l, ff_pad = 64l, proj_dim = 64l)
+    var inscope st = Qwen3vState()
+    var inscope planes : array<float>
+    planes |> resize(32l * 32l * 3l)
+    var inscope out : array<float>
+    metal_chain_declines_cpu_image(t, "qwen3v") $ {
+        qwen3v_encode(tw, st, planes, 32l, 32l, out)
     }
 }
