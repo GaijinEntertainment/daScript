@@ -165,6 +165,10 @@ struct ServerArgs {
     @clarg_doc = "The sampled speculative round's acceptance, process-wide: rejection (the engine's default: the head samples its draft and records q, the round accepts with min(1, p/q)), typical (the sampler's cuts judge the draft on its own row), exact (a draft accepted where the row's draw equals it); a greedy stream is unchanged. Unset keeps the engine's default."
     mtp_accept : string = ""
 
+    @clarg_name = "draft-confidence"
+    @clarg_doc = "The block drafter's confidence cut, process-wide (--drafter, DFlash2): a greedy round keeps its drafts while the running product of their selector probabilities stays at or above this, and its verify runs one row a kept draft; 0 (default) takes DASLLAMA_DFLASH_CONFIDENCE, else the trunk's own default (0.5 over a hyper-connection trunk of routed experts, none elsewhere); a negative value keeps every draft."
+    draft_confidence : float = 0.0
+
     @clarg_name = "mtp-depth"
     @clarg_doc = "Drafts per speculative round, process-wide (the verify runs depth+1 rows); 0 = the round kind's depth: the box profile's runtime.mtp_depth_nextn / mtp_depth_assistant (1 when unminted), or 3 on a Vulkan or CUDA home"
     mtp_depth : int = 0
@@ -1337,6 +1341,9 @@ def init() {   // nolint:STYLE037,STYLE038 — boot sequence: the knobs are orde
             }
             if (g_cfg.mtp_depth > 0) {
                 set_mtp_depth(int64(g_cfg.mtp_depth))
+            }
+            if (g_cfg.draft_confidence != 0.0) {
+                set_block_drafter_confidence(g_cfg.draft_confidence)
             }
             set_rope_scaling_override(env_rope)
             apply_rope_scaling(g_cfg.rope_scaling, g_cfg.rope_scale, int64(g_cfg.yarn_orig_ctx))

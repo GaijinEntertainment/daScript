@@ -396,7 +396,7 @@ def private string_key_precedence(t : T?; key : string; flag : block<(var a : Se
 
 //! The block drafter's two spellings: `--drafter` on the command line and `drafter` in the config, and a roster entry's own
 //! path reaching its slot's options.
-[test(description = "--drafter parses onto the server arguments, the config key lands with no flag and under a flag only when the config is authoritative, a roster entry's drafter reaches its slot options, and both keys read back on the config surface")]
+[test(description = "--drafter and --draft-confidence parse onto the server arguments (the cut 0 with no flag), the drafter's config key lands with no flag and under a flag only when the config is authoritative, a roster entry's drafter reaches its slot options, and both keys read back on the config surface")]
 def test_drafter_flag_and_key(t : T?) {
     t |> run("--drafter parses onto the server's arguments") @(t : T?) {
         let r <- parse_args(type<ServerArgs>, ["--drafter", "df.gguf", "--audio-mmproj", "au.gguf"])
@@ -405,6 +405,15 @@ def test_drafter_flag_and_key(t : T?) {
             let cfg = r |> unwrap
             t |> equal(cfg.drafter, "df.gguf")
             t |> equal(cfg.audio_mmproj, "au.gguf", "and stays apart from the tower flag")
+            t |> equal(cfg.draft_confidence, 0.0, "with no --draft-confidence the server sets no cut: a trunk runs its own default")
+        }
+    }
+    t |> run("--draft-confidence parses onto the server's arguments") @(t : T?) {
+        let r <- parse_args(type<ServerArgs>, ["--drafter", "df.gguf", "--draft-confidence", "0.5"])
+        t |> success(r |> is_ok, "the flags parse")
+        if (r |> is_ok) {
+            let cfg = r |> unwrap
+            t |> equal(cfg.draft_confidence, 0.5)
         }
     }
     t |> run("the config's drafter lands, under a flag only when the config is authoritative") @(t : T?) {

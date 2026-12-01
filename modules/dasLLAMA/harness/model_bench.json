@@ -89,6 +89,13 @@
         },
         "gpt-oss-20b-mxfp4": {
             "eyeball_reply_tokens": 256
+        },
+        "Qwen3.8-Flash-Next-GSQ-RCO-Coder-Uncen-IQ1_M-00001-of-00002": {
+            "arms": ["off", "nextn_split", "dflash2"],
+            "drafters": {
+                "nextn_split": "MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf",
+                "dflash2": "drafters/Qwen3.8-Flash-Next-DFlash2-GGUF/Qwen3.8-Flash-Next-DFlash2-Q8_0.gguf"
+            }
         }
     }
 }

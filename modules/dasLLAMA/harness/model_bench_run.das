@@ -103,6 +103,10 @@ struct RunnerArgs {
     @clarg_doc = "Pass --reps to the bench"
     reps : int
 
+    @clarg_name = "run-id"
+    @clarg_doc = "Pass --run-id to the bench: the same prompts as an earlier run under that id"
+    run_id : string
+
     @clarg_doc = "What to run of a model, comma-separated: the bench's kinds of the plain start (pp, tg, width), long (the plain start's long-reply rows the arms are read against), arms by name, and eyeball (every start's eyeball; alone, no timed cell anywhere). A start nothing names is not made. Default: everything the entry lists"
     only : string
 
@@ -347,6 +351,9 @@ def bench_argv(args : RunnerArgs; entry, stem, arm : string; port, streams : int
     }
     if (args.reps > 0) {
         a |> push_from(["--reps", "{args.reps}"])
+    }
+    if (!empty(args.run_id)) {
+        a |> push_from(["--run-id", args.run_id])
     }
     if (!empty(args.config)) {
         a |> push_from(["--config", args.config])
@@ -700,6 +707,11 @@ def main : int {
     if (args.help) {
         print_help(get_command_info(type<RunnerArgs>), "model_bench_run")
         return 0
+    }
+    let stray = unclaimed_flag_refusal(get_user_args(), get_command_info(type<RunnerArgs>), "`model_bench_run --help`")
+    if (!empty(stray)) {   // a mistyped flag would time another configuration under the asked one's name
+        print("error: {stray}\n")
+        return 1
     }
     let config_path = empty(args.config) ? default_config_path() : args.config
     var config : BenchConfig

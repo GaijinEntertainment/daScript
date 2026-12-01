@@ -331,13 +331,19 @@ on a scheduler created with ``mtp`` on speculates through it, ``respond``
 drafts its text turns, and ``generate_drafted`` is ``generate`` with the
 rounds inside — its extra argument lists the ids our block ends the stream
 on, so a round never drafts past one. One block drafter is attached a
-process; ``detach_block_drafter`` puts plain decode back:
+process; ``detach_block_drafter`` puts plain decode back. A DFlash2 drafter
+scores each draft with a confidence: under ``set_block_drafter_confidence`` a
+greedy round keeps its drafts while their confidences multiply to the cut or
+more and verifies only those, so a draft the drafter doubts costs no verify
+row. ``block_drafter_confidence`` reads the cut; 0 means none is set:
 
 .. das-doc: given let prompt <- [1l, 2l, 3l]
 .. code-block:: das
 
    let why = attach_block_drafter(m, drafter)   // "" where it attached
    print("attached: {block_drafter_attached(m)}\n")
+   set_block_drafter_confidence(0.5)   // keep a round's drafts while their confidences multiply to 0.5 or more
+   print("confidence cut: {block_drafter_confidence()}\n")
    var no_stops : array<int64>
    let n = generate_drafted(m, s, prompt, SamplingParams(temp = 0.0), 32l, no_stops) $(_id, piece) {
        print(piece)

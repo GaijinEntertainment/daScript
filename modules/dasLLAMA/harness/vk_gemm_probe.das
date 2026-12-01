@@ -22,6 +22,9 @@ options disable_forward
 // 2048) at 32, 77 and 128 window tokens top-4 and Flash-Next's 512 experts (2560 x 640, 640 x 2560) at 128 tokens top-10, two
 // rounds; moeq10 runs each shape under the shipped int8 tile (+-1 lanes) and its 0/1-lane alternate (`ProbeQ10Mmq01`), and
 // the dense 4096 x 14336 plane at 512 tokens for q10 and q20, one plane replayed and 13 planes a dispatch.
+// RACE moeiq | moeiq:<fmt> - the codebook and grid members (iq4xs, iq3s4, iq3s, iq3xxs, iq2s, with k4, k5, k6 and q8 beside them; iq4nl32 and q20 on the down plane) on the KHR arm
+// (DASLLAMA_COOPMAT=mm): the KHR window tile against its rotated K walk at Flash-Next's expert shapes, a 4096-token window
+// top-10 over 256 experts, two rounds; one format and one round under `moeiq:<fmt>`.
 // RACE moekhr - the 2-bit members with no int8 tile (k2, tq2, tq1) on the KHR arm (DASLLAMA_COOPMAT=mm): the KHR window tile
 // against its rotated K walk over moeq10's expert shapes and the dense 4096 x 14336 plane at 32, 77, 128 and 512 tokens, one
 // plane replayed and 13 planes a dispatch, two rounds.
@@ -1284,18 +1287,41 @@ class ProbeQ10Mmqs01 : Q10MmqT {
 }
 
 var private g_moeq_alt01 = false   //! `run_moeq_shape`'s int8 arms dispatch the q10 0/1-lane alternate in place of the shipped tile
+var private g_moeq_quick = false   //! `run_moeq_shape` times its second arm alone, once, and prints its outputs' sum and hash in place of the compare
 var private g_moeq_rot = false     //! `run_moeq_shape`'s second arms dispatch the format's KHR tile with its K walk rotated (`moeq_rot_enc`) in place of the int8 tile
 
-//! the rotated KHR window tile of `fmt`, a 2-bit member with no int8 tile (k2, tq2, tq1): `kq_batch_<fmt>_khr_rot_cls`
+//! the rotated KHR window tile of `fmt` built; false where the format has none
 def private moeq_rot_ensure(fmt : int) : bool {
     return ensure_kq_batch_k2_khr_rot_cls() if (fmt == int(KqFmt.k2))
     return ensure_kq_batch_tq2_khr_rot_cls() if (fmt == int(KqFmt.tq2))
+    return ensure_kq_batch_iq2s_khr_rot_cls() if (fmt == int(KqFmt.iq2s))
+    return ensure_kq_batch_iq3s_khr_rot_cls() if (fmt == int(KqFmt.iq3s))
+    return ensure_kq_batch_iq3xxs_khr_rot_cls() if (fmt == int(KqFmt.iq3xxs))
+    return ensure_kq_batch_iq3s4_khr_rot_cls() if (fmt == int(KqFmt.iq3s4))
+    return ensure_kq_batch_iq4xs_khr_rot_cls() if (fmt == int(KqFmt.iq4xs))
+    return ensure_iq4nl32_batch_khr_rot_cls() if (fmt == int(KqFmt.iq4nl32))
+    return ensure_q20_batch_khr_rot_cls() if (fmt == int(KqFmt.q20))
+    return ensure_kq_batch_k4_khr_rot_cls() if (fmt == int(KqFmt.k4))
+    return ensure_kq_batch_k5_khr_rot_cls() if (fmt == int(KqFmt.k5))
+    return ensure_kq_batch_k6_khr_rot_cls() if (fmt == int(KqFmt.k6))
+    return ensure_q8_batch_khr_rot_cls() if (fmt == int(KqFmt.q8))
     return fmt == int(KqFmt.tq1) && ensure_kq_batch_tq1_khr_rot_cls()
 }
 
 def private moeq_rot_set(fmt : int; bufs : uint64 const[5]; sizes : int64 const[5]; bits : uint const[5]) : VkDescriptorSet {
     return set_kq_batch_k2_khr_rot_cls(bufs, sizes, bits) if (fmt == int(KqFmt.k2))
     return set_kq_batch_tq2_khr_rot_cls(bufs, sizes, bits) if (fmt == int(KqFmt.tq2))
+    return set_kq_batch_iq2s_khr_rot_cls(bufs, sizes, bits) if (fmt == int(KqFmt.iq2s))
+    return set_kq_batch_iq3s_khr_rot_cls(bufs, sizes, bits) if (fmt == int(KqFmt.iq3s))
+    return set_kq_batch_iq3xxs_khr_rot_cls(bufs, sizes, bits) if (fmt == int(KqFmt.iq3xxs))
+    return set_kq_batch_iq3s4_khr_rot_cls(bufs, sizes, bits) if (fmt == int(KqFmt.iq3s4))
+    return set_kq_batch_iq4xs_khr_rot_cls(bufs, sizes, bits) if (fmt == int(KqFmt.iq4xs))
+    return set_iq4nl32_batch_khr_rot_cls(bufs, sizes, bits) if (fmt == int(KqFmt.iq4nl32))
+    return set_q20_batch_khr_rot_cls(bufs, sizes, bits) if (fmt == int(KqFmt.q20))
+    return set_kq_batch_k4_khr_rot_cls(bufs, sizes, bits) if (fmt == int(KqFmt.k4))
+    return set_kq_batch_k5_khr_rot_cls(bufs, sizes, bits) if (fmt == int(KqFmt.k5))
+    return set_kq_batch_k6_khr_rot_cls(bufs, sizes, bits) if (fmt == int(KqFmt.k6))
+    return set_q8_batch_khr_rot_cls(bufs, sizes, bits) if (fmt == int(KqFmt.q8))
     return set_kq_batch_tq1_khr_rot_cls(bufs, sizes, bits)
 }
 
@@ -1304,6 +1330,28 @@ def private moeq_rot_enc(fmt : int; raw : VkCommandBuffer; var h : VkHaz; var s 
         enc_kq_batch_k2_khr_rot_cls(raw, h, s, pc, groups)
     } elif (fmt == int(KqFmt.tq2)) {
         enc_kq_batch_tq2_khr_rot_cls(raw, h, s, pc, groups)
+    } elif (fmt == int(KqFmt.iq2s)) {
+        enc_kq_batch_iq2s_khr_rot_cls(raw, h, s, pc, groups)
+    } elif (fmt == int(KqFmt.iq3s)) {
+        enc_kq_batch_iq3s_khr_rot_cls(raw, h, s, pc, groups)
+    } elif (fmt == int(KqFmt.iq3xxs)) {
+        enc_kq_batch_iq3xxs_khr_rot_cls(raw, h, s, pc, groups)
+    } elif (fmt == int(KqFmt.iq3s4)) {
+        enc_kq_batch_iq3s4_khr_rot_cls(raw, h, s, pc, groups)
+    } elif (fmt == int(KqFmt.iq4xs)) {
+        enc_kq_batch_iq4xs_khr_rot_cls(raw, h, s, pc, groups)
+    } elif (fmt == int(KqFmt.iq4nl32)) {
+        enc_iq4nl32_batch_khr_rot_cls(raw, h, s, pc, groups)
+    } elif (fmt == int(KqFmt.q20)) {
+        enc_q20_batch_khr_rot_cls(raw, h, s, pc, groups)
+    } elif (fmt == int(KqFmt.k4)) {
+        enc_kq_batch_k4_khr_rot_cls(raw, h, s, pc, groups)
+    } elif (fmt == int(KqFmt.k5)) {
+        enc_kq_batch_k5_khr_rot_cls(raw, h, s, pc, groups)
+    } elif (fmt == int(KqFmt.k6)) {
+        enc_kq_batch_k6_khr_rot_cls(raw, h, s, pc, groups)
+    } elif (fmt == int(KqFmt.q8)) {
+        enc_q8_batch_khr_rot_cls(raw, h, s, pc, groups)
     } else {
         enc_kq_batch_tq1_khr_rot_cls(raw, h, s, pc, groups)
     }
@@ -1356,7 +1404,7 @@ def private moeq_feed_row(name : string; n, np, frows : int; bufs : uint64 const
 //! copy and the int8 arm the window's rows through the row map (an expert's gate and up); `np` 0: the rows are the
 //! regions' own, quantized off the f16 rows (an expert's down, a dense site). The feed is timed apart.
 [arch(at="../ARCHITECTURE_MEASUREMENT_VK_GEMM_PROBE.md#vk-gemm-probe")]
-def private run_moeq_shape(fmt : int; name : string; d, n, np : int; cnt : array<int>) {   // nolint:STYLE038 — one linear measurement sweep
+def private run_moeq_shape(fmt : int; name : string; d, n, np : int; cnt : array<int>) {   // nolint:STYLE037,STYLE038 — one linear measurement sweep
     let ne = length(cnt)
     let unit = kq_sb(fmt) ? 256 : 32
     let plane_blk = d * (n / unit)
@@ -1477,6 +1525,26 @@ def private run_moeq_shape(fmt : int; name : string; d, n, np : int; cnt : array
         moeq_feed_row(name, n, np, frows, fixed_array(xwd, xfd, xqd, xsd), fixed_array(xw_bytes, xf_bytes, xq_bytes, xs_bytes))
     }
     let arm2 = moeq_arm2_name()
+    if (g_moeq_quick) {
+        let us_q = timed_chain() $(raw2; var _h) {
+            for (k in range(DISPATCHES)) {
+                var hz_m, hz_s : VkHaz
+                moeq_mmq_enc(fmt, false, raw2, hz_m, k % 2 == 0 ? im_a : im_b, pc, int64(bound_m))
+                if (live_s > 0) {
+                    moeq_mmq_enc(fmt, true, raw2, hz_s, k % 2 == 0 ? is_a : is_b, pc, int64(bound_s))
+                }
+            }
+        }
+        var y_q <- readback_floats(yi_b, y_bytes)
+        var sum = 0.0lf
+        var hash = 0u
+        for (v in y_q) {
+            sum += double(abs(v))
+            hash = hash * 16777619u ^ float_bits_to_uint(v)
+        }
+        print("{name} quick: {arm2} {us_q / 1000.0lf} ms ({flop / (us_q * 1000000.0lf)} TFLOP/s)   sum {sum} hash {hash}\n")
+        return
+    }
     for (rep in range(2)) {
         let us_f = timed_chain() $(raw; var _h) {
             for (k in range(DISPATCHES)) {
@@ -4085,7 +4153,7 @@ def private twin_rounds(body : block<(round, arm, arms : int; tag : string) : vo
 
 //! the per-format arm `a` names - its `<arm>:` prefix, the format name past it - or "" where it names none
 def private fmt_arm_of(a : string) : string {
-    for (pre in fixed_array("cm2:", "cm2d:", "cm2w:", "cm2v:", "moe:", "cm2g:", "moesk:", "moefn:", "ts:", "cold:", "kqst:", "narrow:")) {
+    for (pre in fixed_array("cm2:", "cm2d:", "cm2w:", "cm2v:", "moe:", "cm2g:", "moesk:", "moefn:", "ts:", "cold:", "kqst:", "narrow:", "moeiq:")) {
         return pre if (a |> starts_with(pre))
     }
     return ""
@@ -4115,7 +4183,7 @@ def private run_probe {   // nolint:STYLE037,STYLE038 — the flat per-arg shape
     var only = ""
     var cm2_fmt = -1
     for (a in get_command_line_arguments()) {
-        if (a == "plef32" || a == "gate" || a == "down" || a == "q" || a == "kv" || a == "kvm" || a == "qkv" || a == "cm2x" || a == "ref" || a == "tl" || a == "g3" || a == "gemma" || a == "wh" || a == "splitk" || a == "khrsk" || a == "moeq" || a == "moeq20" || a == "moeq10" || a == "moekhr" || a == "mmqd" || a == "mmqlay" || a == "mmqsg" || a == "q8i8" || a == "small" || a == "lastwg" || a == "barform" || a == "k4" || a == "k6" || a == "k6x" || a == "khrx" || a == "khrprof" || a == "mmqx" || a == "dec") {
+        if (a == "plef32" || a == "gate" || a == "down" || a == "q" || a == "kv" || a == "kvm" || a == "qkv" || a == "cm2x" || a == "ref" || a == "tl" || a == "g3" || a == "gemma" || a == "wh" || a == "splitk" || a == "khrsk" || a == "moeq" || a == "moeq20" || a == "moeq10" || a == "moekhr" || a == "moeiq" || a == "mmqd" || a == "mmqlay" || a == "mmqsg" || a == "q8i8" || a == "small" || a == "lastwg" || a == "barform" || a == "k4" || a == "k6" || a == "k6x" || a == "khrx" || a == "khrprof" || a == "mmqx" || a == "dec") {
             only = a
         } elif (fmt_arm_of(a) != "") {
             only = fmt_arm_of(a)
@@ -4626,6 +4694,47 @@ def private run_probe {   // nolint:STYLE037,STYLE038 — the flat per-arg shape
             }
         }
         g_moeq_rot = false
+        return
+    }
+    if (only == "moeiq" || only == "moeiq:") {
+        if (g_gpu.coopmat_mode != COOPMAT_MM) {
+            print("moeiq reads the KHR arm - run with DASLLAMA_COOPMAT=mm\n")
+            g_probe_exit = 1
+            return
+        }
+        let gu = fixed_array(int(KqFmt.iq4xs), int(KqFmt.iq3s4), int(KqFmt.iq3s), int(KqFmt.iq3xxs), int(KqFmt.iq2s), int(KqFmt.k4), int(KqFmt.k5), int(KqFmt.k6), int(KqFmt.q8))
+        let dn = fixed_array(int(KqFmt.iq4nl32), int(KqFmt.q20))
+        let one = only == "moeiq:"
+        if (one && find_index(gu, cm2_fmt) < 0 && find_index(dn, cm2_fmt) < 0) {
+            print("moeiq:<fmt> takes iq4xs, iq3s4, iq3s, iq3xxs, iq2s, k4, k5, k6 or q8 (gate and up), iq4nl32 or q20 (down)\n")
+            g_probe_exit = 1
+            return
+        }
+        for (f in gu) {
+            verify((one && f != cm2_fmt) || (cm2_cls_ensure(f, 32l) && cm2_cls_ensure(f, CM2_TC_E) && moeq_rot_ensure(f)), "the IQ window race's pipelines must engage")
+        }
+        for (f in dn) {
+            verify((one && f != cm2_fmt) || (cm2_cls_ensure(f, 32l) && cm2_cls_ensure(f, CM2_TC_E) && moeq_rot_ensure(f)), "the IQ window race's pipelines must engage")
+        }
+        print("RACE moeiq: the codebook and grid members' KHR window tile against its rotated K walk at Flash-Next's expert shapes, a 4096-token window top-10 over 256 experts, {one ? "one round" : "two rounds"}\n")
+        g_moeq_rot = true
+        g_moeq_quick = one
+        for (round in range(one ? 1 : 2)) {
+            var cnt <- moefn_bucket_counts(256, 40960)
+            for (f in gu) {
+                if (!one || f == cm2_fmt) {
+                    run_moeq_shape(f, "r{round} {kq_fmt_of_slot(f)} fnext t4096 gate/up", 640, 2560, 4096, cnt)
+                }
+            }
+            for (f in dn) {
+                if (!one || f == cm2_fmt) {
+                    run_moeq_shape(f, "r{round} {kq_fmt_of_slot(f)} fnext t4096 down   ", 2560, 640, 0, cnt)
+                }
+            }
+            delete cnt
+        }
+        g_moeq_rot = false
+        g_moeq_quick = false
         return
     }
     if (only == "khrsk") {

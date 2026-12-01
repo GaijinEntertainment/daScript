@@ -366,6 +366,12 @@ def section_device_streams(m : Model; var sch : Scheduler) {
 // generate_drafted is generate with the rounds inside. One block
 // drafter is attached a process.
 //
+// A DFlash2 drafter scores each draft with a confidence. Under
+// set_block_drafter_confidence(cut) a greedy round keeps its drafts
+// while their confidences multiply to the cut or more, and verifies
+// only those - a draft the drafter doubts costs no verify row.
+// block_drafter_confidence reads the cut; 0 means none is set.
+//
 // A trunk with a draft head of its own (a Qwen -MTP- file) prepares
 // its device verify for that head's short round. Asked before the
 // load, set_gpu_resident_block_rounds(true) has the device prepare
@@ -384,6 +390,8 @@ def section_block_drafter(m : Model; drafter : string) {
         return
     }
     print("attached: {block_drafter_attached(m)}\n")
+    set_block_drafter_confidence(0.5)
+    print("confidence cut: {block_drafter_confidence()}\n")
     var s = make_run_state(m.config, KVDtype.f16, KVDtype.f16)
     let prompt <- encode(m, QUESTIONS[0], true)
     var no_stops : array<int64>   // the ids the block below would end on: none

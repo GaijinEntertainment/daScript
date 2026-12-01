@@ -1170,8 +1170,8 @@ def model_specs() : array<ModelSpec> {   // nolint:STYLE038 — flat model-set t
         // arch qwen4exp (Qwen3.8-Flash-Next, 125B-A6B): the qwen35moe hybrid inside hyper-connections
         // + the n-gram PLE side input; a 3-shard file named by its first shard (the split-shard walk
         // maps the rest). No board row: Metal serves the file whole (the support matrix's
-        // qwen4exp row), while the Vulkan driver sums its routed experts on the host by construction
-        // (ARCHITECTURE_GPU_VULKAN_HC.md), so the two homes measure different forms
+        // qwen4exp row), while the Vulkan driver holds its routed experts only where the card fits them
+        // (ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command), so the two homes can measure different forms
         ModelSpec(file = "Qwen3.8-Flash-Next-GGUF/UD-IQ4_XS/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf",
             display = "Qwen3.8-Flash-Next-iq4xs", quant_label = "iq4_xs", serve_mtp = "vulkan",
             serve_drafter = "Qwen3.8-Flash-Next-GGUF/MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf",
@@ -1181,6 +1181,18 @@ def model_specs() : array<ModelSpec> {   // nolint:STYLE038 — flat model-set t
                     url = "{HF}/unsloth/Qwen3.8-Flash-Next-GGUF/resolve/f5d175de2cf7f720d45d6064019a81fcf056e986/MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf",
                     bytes = 2786568256l, sha256 = "5ff54097406a905cf3a724c709124ceb0e3e10235ee862298969e91c96fa96e6")],
             parity <- ev_qwen_count([dn_chunked = true, moe_reference = true])),
+        // the 256-expert coder merge of the family (DatKurai/Qwen3.8-Flash-Next-GSQ-RCO-Coder-Uncen-IQ1_M-GGUF at b14781299f9e, 2 shards): the
+        // one member a 64 GB device holds whole; the family's split NextN head serves it
+        ModelSpec(file = "Qwen3.8-Flash-Next-GSQ-RCO-Coder-Uncen-IQ1_M-GGUF/Qwen3.8-Flash-Next-GSQ-RCO-Coder-Uncen-IQ1_M-00001-of-00002.gguf",
+            display = "Qwen3.8-Flash-Next-Coder-iq1m", quant_label = "iq1_m",
+            serve_drafter = "Qwen3.8-Flash-Next-GGUF/MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf",
+            companions <- [
+                ProvEntry(name = "Qwen3.8-Flash-Next-GGUF/MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf", root = "llm", url = "",
+                    bytes = 2786568256l, sha256 = "5ff54097406a905cf3a724c709124ceb0e3e10235ee862298969e91c96fa96e6"),
+                // the DFlash2 block drafter the hyper-connection file's Coder block attaches
+                ProvEntry(name = "drafters/Qwen3.8-Flash-Next-DFlash2-GGUF/Qwen3.8-Flash-Next-DFlash2-Q8_0.gguf", root = "llm",
+                    url = "{HF}/incoai/Qwen3.8-Flash-Next-DFlash2-GGUF/resolve/4f5a39be8f0a9e9a573ac9824251830a8f4096d9/Qwen3.8-Flash-Next-DFlash2-Q8_0.gguf",
+                    bytes = 652101024l, sha256 = "541f4d6ee230747a34d4a2c6890e6e08cc8b19c461226dc1829701a544e46e8a")]),
         // the UD file's single-format twin, 4.1 GB a token against 5.7 - the bandwidth-bound decode floor; the pack cell opens it beside the split NextN head
         ModelSpec(file = "Qwen3.8-Flash-Next-GGUF/IQ4_XS-pure/Qwen3.8-Flash-Next-IQ4_XS-pure.gguf",
             display = "Qwen3.8-Flash-Next-iq4xs-pure", quant_label = "iq4_xs", serve_mtp = "vulkan",
