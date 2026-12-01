@@ -801,10 +801,20 @@ def gpu_homes() : array<string> {
 }
 
 def with_cpu_home(blk : block<() : void>) {
-    //! The CPU home inside ``blk``, put back however it leaves: no load, carrier pick or seat inside asks a GPU home, so a
-    //! lane a GPU home refuses by name (the ``exact`` translator's f32 planes) loads and runs there; the Metal LLM mode
-    //! is ``set_metal_mode``'s own.
+    //! The CPU home inside ``blk``, put back however it leaves: no load, carrier pick or seat inside asks a GPU home and
+    //! the Metal LLM mode reads ``off`` whatever ``set_metal_mode`` set, so an LLM, and a lane a GPU home refuses by name
+    //! (the ``exact`` translator's f32 planes), loads and runs on the CPU.
     with_cpu_home_(blk)
+}
+
+def with_cpu_home(cpu : bool; blk : block<() : void>) {
+    //! ``blk`` on the CPU home where ``cpu`` (``with_cpu_home``), else on the home the program asked: the one call for a
+    //! program that picks the home at run time, a server's slot or a bench row.
+    if (cpu) {
+        with_cpu_home_(blk)
+    } else {
+        invoke(blk)
+    }
 }
 
 def set_gpu_home(name : string) : bool {
