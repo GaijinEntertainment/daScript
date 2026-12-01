@@ -1491,7 +1491,7 @@ def test_cpu_q8_load_is_the_image(t : T?) {
     if (!family_on(t, "llama") || !arm_on(t, "smol")) return
     let path = path_join(models_dir(), "SmolLM2-135M-Instruct-Q8_0.gguf")
     return if (!jit_model_available(t, path))
-    if (moe_gpu_bake_tag() != "" || get_metal_mode() != MetalMode.off) {
+    if (!empty(asked_image_tag())) {
         t |> skip("the CPU home's mint only: a GPU home is armed")
         return
     }
@@ -1524,7 +1524,7 @@ def test_cpu_memory_mint_is_the_image(t : T?) {
     if (!family_on(t, "llama") || !arm_on(t, "smol")) return
     let path = path_join(models_dir(), "SmolLM2-135M-Instruct-Q8_0.gguf")
     return if (!jit_model_available(t, path))
-    if (moe_gpu_bake_tag() != "" || get_metal_mode() != MetalMode.off) {
+    if (!empty(asked_image_tag())) {
         t |> skip("the CPU home's mint only: a GPU home is armed")
         return
     }
@@ -1584,7 +1584,7 @@ def test_tied_float_table_is_one_q8_table(t : T?) {
     if (!family_on(t, "llama") || !arm_on(t, "smol")) return
     let path = path_join(models_dir(), "SmolLM2-135M-Instruct-Q8_0.gguf")
     return if (!jit_model_available(t, path))
-    if (moe_gpu_bake_tag() != "" || get_metal_mode() != MetalMode.off) {
+    if (!empty(asked_image_tag())) {
         t |> skip("the CPU and Metal homes' loads: a discrete home is armed")
         return
     }

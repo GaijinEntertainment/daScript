@@ -11,6 +11,7 @@ require dasllama/dasllama_gpu_tier   // the K/V room seam a cell doubles
 require ?das_metal dasllama/dasllama_metal_common   // the mirror ceiling behind that seam on a Metal box
 require dasllama/dasllama_common
 require dasllama/dasllama_load
+require dasllama/dasllama_image   // asked_image_tag: the home a load asks
 require dasllama/dasllama_bench
 require dasllama/dasllama_math   // with_dasllama_jobque_
 require daslib/jobque_boost
@@ -243,7 +244,7 @@ def test_load_model_default_is_q8(t : T?) {
     own_load("the default-mode facade load is the assertion")
     let path = path_join(models_dir(), "SmolLM2-135M-Instruct-Q8_0.gguf")
     return if (!model_available(t, path))
-    if (moe_gpu_bake_tag() != "" || get_metal_mode() != MetalMode.off) {
+    if (!empty(asked_image_tag())) {
         t |> skip("the CPU and Metal homes' loads: a GPU home is armed")
         return
     }

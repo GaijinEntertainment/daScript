@@ -129,7 +129,7 @@ def private no_output_layer_cells(t : T?; m : Model; file, home : string; q8, lo
 [test(description = "Qwen3-Embedding-0.6B f16 and Q8_0, files that declare an embedding model over a tied table, load with no output layer and the table held once - the f16 file's as its exact fp32 rows, the Q8_0 file's as its q8 rows - on the CPU home and on the Metal home, read the card's cosine matrix within EMB_BAR on both, and a decode step or a prefill asking either for logits fails naming the missing output layer")]
 def test_embedding_model_has_no_output_layer(t : T?) {
     own_load("asserts on the load itself - the staged planes it lands on: no classifier plane on either home")
-    if (moe_gpu_bake_tag() != "" || get_metal_mode() != MetalMode.off) {
+    if (!empty(asked_image_tag())) {
         t |> skip("the CPU and Metal homes' loads: a discrete home is armed")
         return
     }

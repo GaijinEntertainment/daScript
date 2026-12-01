@@ -698,17 +698,11 @@ def test_metal_decline_panic_names_site(t : T?) {
             m.w3_fmt <- [KqFmt.k4, KqFmt.mx4]
             let words = metal_fmt_decline_words("decode", "{MetalDecodeDecline.kquant_native}", m)
             t |> equal(words, "kquant_native - layer 1's FFN up plane is mx4, a format the Metal kernels do not read there")
-            let mode0 = get_metal_mode()
-            let seat = kernel_backend_seat()
-            let pf0 = active_prefill_override()
-            let dc0 = active_decode_override()
-            set_metal_mode(MetalMode.required)
-            let why = panic_text() $ { decline(MetalDecodeDecline.kquant_native, words) }
-            let bare = panic_text() $ { decline(MetalDecodeDecline.shape) }
-            set_metal_mode(mode0)
-            select_prefill_override(pf0)
-            select_decode_override(dc0)
-            restore_kernel_backend(seat)
+            var why, bare : string
+            with_metal_mode(MetalMode.required) {
+                why = panic_text() $ { decline(MetalDecodeDecline.kquant_native, words) }
+                bare = panic_text() $ { decline(MetalDecodeDecline.shape) }
+            }
             t |> success(find(why, "decode declined: {words} (the GPU cannot serve this call)") >= 0, "the panic names the site and member: {why}")
             t |> success(find(bare, "decode declined: shape (") >= 0, "a decline no plane format decided panics with its reason alone (the control): {bare}")
             delete m
@@ -1690,6 +1684,30 @@ def test_trim_lane_ring_pin(t : T?) {
     }
 }
 
+//! a two-layer planar shell's image - the CPU home's - saved at `path`
+def private planar_shell_image(t : T?; path : string) {
+    var shell = Model()
+    shell.arch = "llama"
+    shell.quant = QuantMode.q8
+    shell.config.n_layers = 2l
+    t |> success(save_model_image(shell, path), "the planar shell's image saves")
+    delete shell
+}
+
+//! `blk` under Metal mode `mode`, the mode, the kernel backend pin and both overrides put back after
+def private with_metal_mode(mode : MetalMode; blk : block<() : void>) {
+    let mode0 = get_metal_mode()
+    let seat = kernel_backend_seat()
+    let pf0 = active_prefill_override()
+    let dc0 = active_decode_override()
+    set_metal_mode(mode)
+    invoke(blk)
+    set_metal_mode(mode0)
+    select_prefill_override(pf0)
+    select_decode_override(dc0)
+    restore_kernel_backend(seat)
+}
+
 //! a planar shell's image - the CPU home's - asked onto a GPU home: the map fails naming that a CPU-home image arms no GPU
 //! home (`cpu_image_arm_refused`), the same file's `planar_only` load is the CPU home's and maps it, as `with_cpu_home_` does
 [test(description = "With a GPU home asked, mapping a planar shell's CPU-home image fails naming that a CPU-home image cannot arm a GPU home, while its planar_only load and its map under with_cpu_home_ both map it cleanly")]
@@ -1698,12 +1716,7 @@ def test_cpu_image_arm_refused(t : T?) {
     t |> run("a CPU-home image never arms a GPU home: the map refuses by name, planar_only loads it on the CPU home") @(t : T?) {
         var terr = ""
         let path = path_join(temp_directory(terr), "dasllama_cpu_image_arm_{ref_time_ticks()}.dlim")
-        var shell = Model()
-        shell.arch = "llama"
-        shell.quant = QuantMode.q8
-        shell.config.n_layers = 2l
-        t |> success(save_model_image(shell, path), "the planar shell's image saves")
-        delete shell
+        planar_shell_image(t, path)
         let want0 = g_gpu_want
         var want = want0
         want.auto_tier = true
@@ -1748,21 +1761,25 @@ def private flip_layout_fingerprint(path : string) {
 
 let private IMAGE_LAYOUT_FP_AT = 48l   //! the header's meta layout fingerprint (`load_image`'s second gate, after the home's)
 
-//! the home this build asks in the cell, pinned: Metal on a das_metal build, else the discrete home's want; false where no GPU
-//! home answers a lane tag, the box's skip said
-def private ask_gpu_image_home(t : T?) : bool {
+//! `blk` with this build's GPU home asked: Metal on a das_metal build, else the discrete home's want - each put back after; the
+//! box's skip said where no GPU home answers an image tag
+def private with_gpu_image_home(t : T?; blk : block<() : void>) {
+    let want0 = g_gpu_want
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        set_metal_mode(MetalMode.required)
+        with_metal_mode(MetalMode.required) {
+            invoke(blk)
+        }
     } else {
-        var want = g_gpu_want
+        var want = want0
         want.auto_tier = true
         set_gpu_tier_want_(want)
+        if (empty(asked_image_tag())) {
+            t |> skip("no GPU home answers an image tag on this box: nothing asks another home's image")
+        } else {
+            invoke(blk)
+        }
+        set_gpu_tier_want_(want0)
     }
-    if (empty(asked_image_tag())) {
-        t |> skip("no GPU home answers an image tag on this box: nothing asks another home's image")
-        return false
-    }
-    return true
 }
 
 //! a CPU-home image mapped with the default tag under a GPU home's ask refuses by the image's home before its meta is read: the
@@ -1772,19 +1789,9 @@ def test_default_tag_refuses_before_meta(t : T?) {
     own_load("maps a planar shell image the cell writes itself - no model file, so no form of a model's block")
     t |> run("the default tag is the asked home's: another home's image refuses at the open") @(t : T?) {
         let path = path_join(test_temp_dir(), "dasllama_default_tag_{ref_time_ticks()}.dlim")
-        var shell = Model()
-        shell.arch = "llama"
-        shell.quant = QuantMode.q8
-        shell.config.n_layers = 2l
-        t |> success(save_model_image(shell, path), "the planar shell's image saves")
-        delete shell
+        planar_shell_image(t, path)
         flip_layout_fingerprint(path)
-        let want0 = g_gpu_want
-        let mode0 = get_metal_mode()
-        let seat = kernel_backend_seat()
-        let pf0 = active_prefill_override()
-        let dc0 = active_decode_override()
-        if (ask_gpu_image_home(t)) {
+        with_gpu_image_home(t) {
             var mapped = false
             let why = panic_text() $ {
                 var back = Model()
@@ -1794,17 +1801,35 @@ def test_default_tag_refuses_before_meta(t : T?) {
             t |> success(!mapped && find(why, "this is the CPU home's image") >= 0,
                 "the open refuses the CPU image by its home, the meta unread: '{why}'")
         }
-        set_metal_mode(mode0)
-        select_prefill_override(pf0)
-        select_decode_override(dc0)
-        restore_kernel_backend(seat)
-        set_gpu_tier_want_(want0)
         var c = (why = "", mapped = false)
         with_cpu_home_() {
             c = lane_map(path, "")
         }
         t |> success(empty(c.why) && !c.mapped, "control: the CPU home's map reads the meta and declines the flipped fingerprint ({c.why})")
         remove(path)
+    }
+}
+
+[test(description = "`asked_image_tag` answers the home a load asks: Metal's tag under a Metal mode, the CPU's \"\" inside the CPU-home scope and for a planar_only load under that same mode, and \"\" with no GPU home asked")]
+def test_asked_image_tag_arms(t : T?) {
+    t |> run("each arm of the asked home's tag") @(t : T?) {
+        if (get_metal_mode() == MetalMode.off && moe_gpu_bake_tag() == "") {
+            t |> equal(asked_image_tag(), "", "no GPU home asked: the CPU's tag")
+        }
+        static_if (typeinfo builtin_module_exists(das_metal)) {
+            with_metal_mode(MetalMode.required) {
+                t |> equal(asked_image_tag(), METAL_IMAGE_TAG, "a Metal mode asks the Metal image")
+                t |> equal(asked_image_tag(true), "", "a planar_only load asks the CPU image under it")
+                with_cpu_home_() {
+                    t |> equal(asked_image_tag(), "", "inside the CPU-home scope nothing asks a GPU home")
+                }
+            }
+        } else {
+            with_cpu_home_() {
+                t |> equal(asked_image_tag(), "", "inside the CPU-home scope nothing asks a GPU home")
+            }
+            t |> equal(asked_image_tag(true), "", "a planar_only load asks the CPU image")
+        }
     }
 }
 

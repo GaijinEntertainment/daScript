@@ -2530,11 +2530,11 @@ def private trim_lane_home(path : string) : string {
     return moe_gpu_home_word()
 }
 
-//! the image tag of the home a load asks - "" (the CPU's) for a `planar_only` load, Metal's under a Metal mode, else the asked
-//! discrete home's lane tag (`moe_gpu_bake_tag`: "" inside the CPU-home scope or with no GPU home asked)
+//! the image tag of the home a load asks - "" (the CPU's) for a `planar_only` load or inside the CPU-home scope, Metal's under a
+//! Metal mode, else the asked discrete home's lane tag (`moe_gpu_bake_tag`: "" with no GPU home asked)
 [arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#image-own-home")]
 def asked_image_tag(planar_only : bool = false) : string {
-    return "" if (planar_only)
+    return "" if (planar_only || cpu_flavor_pinned())
     return METAL_IMAGE_TAG if (get_metal_mode() != MetalMode.off)
     return moe_gpu_bake_tag()
 }
@@ -2922,9 +2922,8 @@ def load_model_cached(path : string; mode : QuantMode = QuantMode.q8;
         apply_box_profile_runtime()
         let ts_img = ref_time_ticks()
         var t = Model()
-        let asked = asked_image_tag(planar_only)
-        let metal_first = asked == METAL_IMAGE_TAG
-        let vk_tag = metal_first ? "" : asked
+        let metal_first = !planar_only && get_metal_mode() != MetalMode.off   //! the Metal LLM mode is `set_metal_mode`'s own, in the CPU-home scope too
+        let vk_tag = metal_first ? "" : asked_image_tag(planar_only)
         var loaded = false
         if (vk_tag != "") {
             vulkan_bake_slice_begin()
