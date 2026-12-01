@@ -9,6 +9,7 @@ require dasllama/dasllama_gguf
 require dasllama/dasllama_layout   // q8_gather_rows - the row-major gather the device split equals
 require dasllama/dasllama_common    // dequant_kq_plane_sb - the plane dequant the f32 fallback must match
 require dasllama/dasllama_load   // load_model_ - the load's decline of an unread tensor type
+require dasllama/dasllama_gpu_tier   // with_cpu_home_: the decline cells' loads are the CPU home's
 require dasllama/dasllama_image   // the home mint a q8 load runs through (its [init] registers it)
 require dasllama/dasllama_tower   // tower_read_gemm_q8: the q8 lane's read of a Q8_0 GEMM as stored
 require dasllama/dasllama_arch_llama   // the llama arch the demotion cells' synthetic files declare
@@ -103,8 +104,10 @@ def private load_panic(bytes : array<uint8>; name : string) : string {
         fwrite(f, bytes)
     }
     return panic_text() ${
-        var m <- load_model_(path, QuantMode.q8)
-        delete m
+        with_cpu_home_() {   //! the subject is the gguf reader's decline: the load is the CPU home's, asked by name
+            var m <- load_model_(path, QuantMode.q8)
+            delete m
+        }
     }
 }
 

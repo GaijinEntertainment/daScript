@@ -121,7 +121,8 @@ stat of a model is a round trip to the network volume -, and says so on its `DIS
 holds the counts to the unique sources and paths. The census reads the run's opened files only: a MISSING file is one the run opens (a category's file only under its
 `--category`, a family's only inside `--family`), so a category the run did not ask never makes it INCOMPLETE. A test
 that names a `.gguf` that is no model file - absent on purpose, or a string a function reads as a name - spells it with
-the `no-such-` prefix (`NOT_A_MODEL_PREFIX`), and a file a test writes goes through its scratch calls; the census
+the `no-such-` prefix (`NOT_A_MODEL_PREFIX`) - so does any file a cell asks absent on purpose, whose skip then counts as
+no missing model -, and a file a test writes goes through its scratch calls; the census
 lists neither.
 
 A box gets its models by the run it is for: `bin/daslang -jit modules/dasLLAMA/performance/fetch_models.das -- --run

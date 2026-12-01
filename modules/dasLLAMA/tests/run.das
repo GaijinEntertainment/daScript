@@ -1376,12 +1376,13 @@ def operator +=(var a : SkipKinds; b : SkipKinds) {
     a.other += b.other
 }
 
-//! a skip `reason` that names a file the box does not hold - `<name>.<ext> not present` -, not a module or device absent
+//! a skip `reason` that names a file the box does not hold - `<name>.<ext> not present` -, not a module or device absent,
+//! and not a name of NOT_A_MODEL_PREFIX, which a test hands on absent on purpose
 def private names_absent_file(reason : string) : bool {
     let at = find(reason, " not present")
     return false if (at < 0)
     let word = slice(reason, rfind(slice(reason, 0, at), " ") + 1, at)
-    return find(word, ".") > 0
+    return find(word, ".") > 0 && !(base_name(word) |> starts_with(NOT_A_MODEL_PREFIX))
 }
 
 //! the skip lines (`skipped: <reason>`) of a child's log `log_text`, counted by reason. Non-private: test_run_suites.das

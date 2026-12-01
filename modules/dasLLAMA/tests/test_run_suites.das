@@ -1582,19 +1582,18 @@ def test_run_incomplete_rule(t : T?) {
     t |> equal(run_exit(0, true, true), 0, "--allow-missing exits by the failures alone")
     t |> equal(run_exit(2, true, false), 2, "a failure count wins over INCOMPLETE")
     t |> equal(run_exit(1000, false, false), RUN_INCOMPLETE_EXIT - 1, "a failure count never reads as INCOMPLETE or wraps to 0")
-    let kinds = skip_kinds_of("[I] \tskipped: das_metal not present\n[I] \tskipped: jfk.wav not present\n[I] \tskipped: dasVulkan not present\n")
+    let kinds = skip_kinds_of("[I] \tskipped: das_metal not present\n[I] \tskipped: jfk.wav not present\n[I] \tskipped: dasVulkan not present\n[I] \tskipped: /t/no-such-once.model not present\n")
     t |> equal(kinds.missing, 1, "a file not present is missing")
-    t |> equal(kinds.other, 2, "a module not present is another reason")
+    t |> equal(kinds.other, 3, "a module not present, and a file absent on purpose (no-such-), is another reason")
 }
 
 [test(description = "A test child's verb with no exe built for this tree's key skips its cell - the panic dastest records as a skip, never a command - and the skip text names the reason and the runner command over every standing area and the files given; the skip text reads as the child kind")]
 def test_verb_cell_skips_without_the_child_exe(t : T?) {
-    let was = get_env_variable("DAS_JIT_BASELINE")
     var reached = false
     var panicked = ""
     //! a build variable re-keys the exe, so none stands for the key; the cell's skip line stays out of this file's log under
     //! the error floor, where the runner would count it
-    with_env_variables([(name = "DAS_JIT_BASELINE", value = "{was}-no-child-exe-{ref_time_ticks()}"), (name = "DAS_LOG_LEVEL", value = "error"),
+    with_env_variables([(name = "DAS_JIT_BASELINE", value = "no-child-exe-{ref_time_ticks()}"), (name = "DAS_LOG_LEVEL", value = "error"),
             (name = "DAS_LOGGER_LEVEL", value = "error")]) {
         try {
             let cmd = child_verb_cmd("ping", [(name = "DAS_LOG_LEVEL", value = "info")])
