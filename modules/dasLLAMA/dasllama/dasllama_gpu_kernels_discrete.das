@@ -3606,7 +3606,7 @@ class template DaAttnT {
         for [unroll] (j in range(G * 8)) {
             acc[j] = 0.0
         }
-        var cells = cnt   // nolint:LINT010 — the stamp with no pick list walks every cell
+        var cells = cnt   // nolint:LINT010,LINT019 — the stamp with no pick list walks every cell
         static_if (QSA) {
             let past = (pa.qsa_ratio - cnt % pa.qsa_ratio) % pa.qsa_ratio   // the unfinished block is the list's last: its cells past the row's own position are never walked
             cells = qlst[row * pa.qsa_lw] * pa.qsa_ratio - past
@@ -4640,8 +4640,8 @@ class template FaT {
             var j = DEC ? dj0 : ((pa.window != 0u && qbase > pa.window) ? ((qbase - pa.window) / 64u) * 64u : 0u)
             let kb0 = DEC ? pa.kvbase + dbase : pa.kvbase   // the K mirror's element base
             let vb0 = DEC ? pa.vbase + dbase : pa.kvbase    // ... and the V mirror's
-            var qsa_seen_blocks = 0u   // nolint:LINT010 — the stamps with no indexer mask keep the zero
-            var qsa_mask_word0 = 0u   // nolint:LINT010 — as above
+            var qsa_seen_blocks = 0u   // nolint:LINT010,LINT019 — the stamps with no indexer mask keep the zero
+            var qsa_mask_word0 = 0u   // nolint:LINT010,LINT019 — as above
             static_if (QSA) {
                 static_if (CAUSAL) {
                     qsa_seen_blocks = (gq + 1u) / pa.qsa_ratio
@@ -9855,7 +9855,7 @@ class template QsaListT : GkWgScan {
     def qsa_list_body {
         let row = gl_WorkGroupID.x
         let tid = gl_LocalInvocationID.x
-        var pos = pa.pos0 + row   // nolint:LINT010 — the stamp with no token block keeps the push's position
+        var pos = pa.pos0 + row   // nolint:LINT010,LINT019 — the stamp with no token block keeps the push's position
         static_if (WTOK) {
             pos = tok[row * QSA_TOK_WORDS]
         }
