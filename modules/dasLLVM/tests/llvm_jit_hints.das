@@ -138,3 +138,54 @@ def test_vec3_ldu_reads_four_lanes(t : T?) {
     t |> equal(-1, find(exact, "load <4 x float>"),
         "the read without the hint stays inside the vector:\n{exact}")
 }
+
+//! a for loop over `n` in each of two functions; `hint` sits on the
+//! loop of the first function, else on the loop of the second
+def private two_loop_functions(hint : string; on_first : bool) : string {
+    let first = on_first ? hint : ""
+    let second = on_first ? "" : hint
+    let head = "options gen2\ndef first_sum(n : int) : int \{\n    var s = 0\n"
+    let mid = "    for {first} (i in range(n)) \{\n        s += i\n    \}\n    return s\n\}\n"
+    let next = "def second_sum(n : int) : int \{\n    var s = 0\n"
+    let rest = "    for {second} (i in range(n)) \{\n        s += i\n    \}\n    return s\n\}\n"
+    return "{head}{mid}{next}{rest}"
+}
+
+//! two for loops in one function; `hint` sits on the first loop,
+//! else on the second
+def private two_loops(hint : string; on_first : bool) : string {
+    let first = on_first ? hint : ""
+    let second = on_first ? "" : hint
+    let head = "options gen2\ndef both_sums(n : int) : int \{\n    var s = 0\n"
+    let one = "    for {first} (i in range(n)) \{\n        s += i\n    \}\n"
+    let two = "    for {second} (i in range(n)) \{\n        s += i\n    \}\n    return s\n\}\n"
+    return "{head}{one}{two}"
+}
+
+def private fold_source_loop_hints(t : T?; src : string) : uint64 {
+    var h = 0ul
+    compile("fold_source_loop_hints", src, CodeOfPolicies()) $(ok; prog; errors) {
+        t |> success(ok, "the probe source compiles: {errors}")
+        if (ok) {
+            var funcs : array<FunctionPtr>
+            get_this_module(prog) |> for_each_function("") $(fn) {
+                funcs |> push(fn)
+            }
+            h = fold_loop_hints(funcs, 0ul)
+        }
+    }
+    return h
+}
+
+[test(description = "the loop hint fold is a function of the source, and a hint moved to another function or to another loop of one function changes the key")]
+def test_loop_hint_fold_binds_to_its_function_and_loop(t : T?) {
+    let hint = "[unroll_count = 4]"
+    let on_first = fold_source_loop_hints(t, two_loop_functions(hint, true))
+    t |> equal(on_first, fold_source_loop_hints(t, two_loop_functions(hint, true)),
+        "the fold is a function of the source")
+    t |> success(on_first != fold_source_loop_hints(t, two_loop_functions(hint, false)),
+        "a loop hint moved to another function changes the key")
+    t |> success(fold_source_loop_hints(t, two_loops(hint, true))
+        != fold_source_loop_hints(t, two_loops(hint, false)),
+        "a loop hint moved to another loop of one function changes the key")
+}
