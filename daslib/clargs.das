@@ -464,15 +464,44 @@ def public collect_flag_args(args : array<string>;
     return <- result
 }
 
-//! The first `--help` / `-h` among `args` that no declared flag claims - not a declared flag, not a flag's value, and before a bare `--`; "" when there is none.
-def public unclaimed_help_flag(args : array<string>; info : CommandInfo) : string {
+//! A token two characters or more long whose first is `-`.
+def private is_flag_shaped(arg : string) : bool
+    => length(arg) >= 2 && first_character(arg) == int(0x2D)
+
+//! The first token of `args` before a bare `--` that is no declared
+//! flag nor a declared flag's value and that `pick` takes; "" when
+//! there is none.
+def private first_unclaimed(args : array<string>; info : CommandInfo;
+                            pick : block<(arg : string) : bool>) : string {
     var i = 0
     while (i < length(args) && args[i] != "--") {
         let span = declared_flag_span(args, i, info)
-        return args[i] if (span == 0 && (args[i] == "--help" || args[i] == "-h"))
+        return args[i] if (span == 0 && invoke(pick, args[i]))
         i += span == 0 ? 1 : span
     }
     return ""
+}
+
+//! The first `--help` / `-h` among `args` that no declared flag claims - not a declared flag, not a flag's value, and before a bare `--`; "" when there is none.
+def public unclaimed_help_flag(args : array<string>; info : CommandInfo) : string
+    => first_unclaimed(args, info) $(arg) => arg == "--help" || arg == "-h"
+
+//! The first flag-shaped token of `args` (a `-` and one more char)
+//! that no declared flag claims, before a bare `--`; "" when none
+//! is: the argument a tool that refuses what it does not know names.
+def public unclaimed_flag(args : array<string>; info : CommandInfo) : string
+    => first_unclaimed(args, info) $(arg) => is_flag_shaped(arg)
+
+//! The refusal of `unclaimed_flag`'s token, or "" when every flag is
+//! claimed; `help` is the command line that lists the flags. A token
+//! holding a space is refused as a flag glued to its value.
+def public unclaimed_flag_refusal(args : array<string>; info : CommandInfo;
+                                  help : string) : string {
+    let stray = unclaimed_flag(args, info)
+    return "" if (empty(stray))
+    let glued = find(stray, " ") >= 0
+    let why = glued ? "a flag and its value are two arguments" : "no flag by that name"
+    return "unknown argument '{stray}' - {why} ({help} lists the flags)"
 }
 
 def public collect_positional_args(args : array<string>; info : CommandInfo) : array<string> {
@@ -485,7 +514,7 @@ def public collect_positional_args(args : array<string>; info : CommandInfo) : a
             i += span
             continue
         }
-        if (length(arg) >= 2 && first_character(arg) == int(0x2D)) {
+        if (is_flag_shaped(arg)) {
             i++
             continue
         }

@@ -79,7 +79,12 @@ A token consumed as a flag's value cannot also set another field.
 Unknown flag-shaped tokens are ignored, not errors - with one exception: a
 `--help` or `-h` in the parsed arguments, before any `--` among them, that is neither a declared
 flag nor a declared flag's value sets a bool field named `help` whose flag the struct renamed
-(`--show-help` below), so the tool sees the help request instead of losing it. `format_help`
+(`--show-help` below), so the tool sees the help request instead of losing it. A tool that refuses
+what it does not know calls `unclaimed_flag(args, get_command_info(type<Config>))` after the parse:
+it returns the first flag-shaped token (two characters or more, starting with `-`) that is no
+declared flag and no declared flag's value, before any `--` - a single argument `"--gpu metal"`
+is one such token - or `""`; `unclaimed_flag_refusal(args, info, "tool --help")` returns the refusal
+naming that token, or `""`. `format_help`
 returns the help as a string instead of printing it. Field defaults are **not** rendered in help
 text.
 
