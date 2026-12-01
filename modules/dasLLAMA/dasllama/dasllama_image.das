@@ -2922,8 +2922,9 @@ def load_model_cached(path : string; mode : QuantMode = QuantMode.q8;
         apply_box_profile_runtime()
         let ts_img = ref_time_ticks()
         var t = Model()
-        let metal_first = !planar_only && get_metal_mode() != MetalMode.off   //! the Metal LLM mode is `set_metal_mode`'s own, in the CPU-home scope too
-        let vk_tag = metal_first ? "" : asked_image_tag(planar_only)
+        let asked = asked_image_tag(planar_only)
+        let metal_first = asked == METAL_IMAGE_TAG
+        let vk_tag = metal_first ? "" : asked
         var loaded = false
         if (vk_tag != "") {
             vulkan_bake_slice_begin()
