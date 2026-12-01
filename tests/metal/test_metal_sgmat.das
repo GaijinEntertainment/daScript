@@ -1,4 +1,5 @@
 options gen2
+options _keep_kernel_classes = true    // the cells run these classes on the CPU as the reference
 
 require dastest/testing_boost public
 require metal/msl_shader

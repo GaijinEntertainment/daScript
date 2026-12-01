@@ -1,6 +1,7 @@
 options gen2
 options indenting = 4
 options loop_unroll_cost = 0    // this fixture pins emitted loop text; unrolling would rewrite it
+options _keep_kernel_classes = true    // the oracle cells run these classes on the CPU
 
 // Shared fixture for the dasCUDA emitter suite (the tests/msl/_msl_common shape): the
 // [cuda_kernel] classes whose emitted text the shape, compile-gate, census and oracle tests

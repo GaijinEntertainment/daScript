@@ -1582,6 +1582,74 @@ namespace das {
         }
     }
 
+    static Structure * templateStructureIn ( TypeDecl * type ) {
+        if ( !type ) return nullptr;
+        if ( type->structType && type->structType->isTemplate ) return type->structType;
+        if ( auto st = templateStructureIn(type->firstType) ) return st;
+        if ( auto st = templateStructureIn(type->secondType) ) return st;
+        for ( auto arg : type->argTypes ) {
+            if ( auto st = templateStructureIn(arg) ) return st;
+        }
+        return nullptr;
+    }
+
+    static Structure * templateStructureInSignature ( Function * fn ) {
+        auto named = templateStructureIn(fn->result);
+        for ( auto & arg : fn->arguments ) {
+            if ( !named ) named = templateStructureIn(arg->type);
+        }
+        return named;
+    }
+
+    static bool usesTemplateFunction ( Function * fn ) {
+        for ( auto used : fn->useFunctions ) {
+            if ( used->isTemplate ) return true;
+        }
+        return false;
+    }
+
+    static void retireGenericInstances ( Program * program ) {
+        for ( bool changed = true; changed; ) {
+            changed = false;
+            for ( auto & fn : program->thisModule->functions.each() ) {
+                if ( fn->isTemplate || !fn->fromGeneric ) continue;
+                if ( templateStructureInSignature(fn) || usesTemplateFunction(fn) ) {
+                    fn->isTemplate = true;
+                    changed = true;
+                }
+            }
+        }
+    }
+
+    static void reportTemplateFunctionUse ( Program * program ) {
+        retireGenericInstances(program);
+        for ( auto & fn : program->thisModule->functions.each() ) {
+            if ( fn->isTemplate || fn->builtIn || !program->isUsed(fn) ) continue;
+            for ( auto used : fn->useFunctions ) {
+                if ( !used->isTemplate ) continue;
+                program->error("function " + fn->describe() + " uses template function " + used->describe(),
+                    "a template function is never compiled", "", fn->at, CompilationError::cant_address_template_function);
+            }
+            auto named = templateStructureInSignature(fn);
+            if ( named ) {
+                program->error("function " + fn->describe() + " names template structure " + named->name,
+                    "a template structure is never compiled", "", fn->at, CompilationError::invalid_structure_template);
+            }
+        }
+        for ( auto & var : program->thisModule->globals.each() ) {
+            if ( !program->isUsed(var) ) continue;
+            for ( auto used : var->useFunctions ) {
+                if ( !used->isTemplate ) continue;
+                program->error("global variable " + var->name + " uses template function " + used->describe(),
+                    "a template function is never compiled", "", var->at, CompilationError::cant_address_template_function);
+            }
+            if ( auto named = templateStructureIn(var->type) ) {
+                program->error("global variable " + var->name + " names template structure " + named->name,
+                    "a template structure is never compiled", "", var->at, CompilationError::invalid_structure_template);
+            }
+        }
+    }
+
     static void optimizeModule ( const ProgramPtr & program, const string & fileName, const string & moduleName,
             TextWriter & logs, ModuleGroup & libGroup, bool exportAll, const CodeOfPolicies & policies, ModuleCompileTimes & times ) {
         if ( !program->failed() ) {
@@ -1608,8 +1676,10 @@ namespace das {
             if (!program->failed()) {
                 if ( program->thisModule->isModule || exportAll ) {
                     program->markModuleSymbolUse();
+                    reportTemplateFunctionUse(program.get());
                 } else {
                     program->markExecutableSymbolUse();
+                    reportTemplateFunctionUse(program.get());
                     program->removeUnusedSymbols();
                 }
             }

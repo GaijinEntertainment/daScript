@@ -116,3 +116,40 @@ return display-linear Rec.709 RGB. Their tutorial consumers own presentation:
 
 The operator/consumer boundaries have no default-suite end-to-end display check.
 The shared source does not make the OpenGL and Vulkan presentation targets equivalent.
+
+## Kernel class retirement {#kernel-class-retirement}
+
+- **A kernel class is a template once the shader of its last kernel exists.** A `[spirv_kernel]`,
+  `[cuda_kernel]` or `[metal_kernel]` class is the emitter's input: after emission no compiled
+  code reads its methods. `retire_kernel_class` (`shader_emit_common.das`), which each
+  annotation's `fixup` calls after it fills the kernel's shader global, marks the class, its own
+  methods, its constructors, its finalizers and the same-module generic instances those methods
+  stamped over it as templates. Every later stage of the compile skips a template - the optimizer,
+  the stack allocation, the module cache's code, the JIT - so a module of kernel classes compiles
+  in the time its emission takes.
+- **A class retires with its last kernel.** `fixup` runs once a kernel and never on a template
+  function, so a class retired at its first kernel would leave its other kernels' shaders empty.
+  A kernel is pending while the global its shader lands in holds nothing or is missing; each
+  annotation names that global for the rail, and a name the rail cannot find keeps the class.
+  A class whose kernels belong to two emitters is kept: one emitter's rail cannot tell when the
+  other's shaders exist.
+- **A same-module ancestor that owns no kernel retires with the last class derived from it.** While
+  a class of the module that is not a template derives from the ancestor - a kernel class still
+  to retire, or a class compiled code builds on - the ancestor stays. An ancestor that owns
+  kernels retires at its own last one, the walk passes over it once it has, and a base class in
+  another module is that module's. The
+  bodies stay: a derived class's kernel emits after its ancestor retired and reads the ancestor's
+  methods.
+- **Compiled code that uses a retired class does not compile.** Its constructor is a template,
+  and a compiled function or global that uses a template function is error 30903 at the module's
+  last use marking (`reportTemplateFunctionUse`, `src/ast/ast_parse.cpp`) - the call has no
+  target. A compiled function or global whose type names the class is error 30241 there, as the
+  retired class itself is in another module. A generic instance whose signature names a template
+  structure, or that uses a template function, is a template itself by then: it was stamped for
+  a retired class or one of its retired ancestors, and only a function written in the module
+  can be the error.
+- **Code that runs a kernel's body on the CPU stamps the body's template without a kernel.** A
+  class with no kernel annotation never retires, so a CPU reference of a kernel is a second
+  stamp of the same class template, the kernel left off. A module whose own kernel classes run
+  on the CPU, a test fixture that declares the classes it checks, says
+  `options _keep_kernel_classes = true`, which keeps every class the module declares.

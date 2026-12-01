@@ -224,6 +224,16 @@ def test_fail_closed_kernel_class(t : T?) {
     }
 }
 
+[test(description = "A function or a global initializer that constructs a kernel class, or a function whose argument names one, fails to compile: the class is a template once its shader exists.", timeout = 1200)]
+def test_fail_closed_kernel_class_used(t : T?) {
+    t |> run("a kernel class constructed on the CPU is refused") <| @(t : T?) {
+        check_rejects(t, "_fc_kernel_class_used", "uses template function FcUsedKern")
+        check_rejects(t, "_fc_kernel_class_global",
+                      "global variable g_fc_kern uses template function FcGlobKern")
+        check_rejects(t, "_fc_kernel_class_typed", "names template structure FcTypedKern")
+    }
+}
+
 // GENERATED conf-rejects BEGIN
 // (utils/internal/dasgen/gen_shader_conformance.das) — DO NOT EDIT
 [test(description = "The over-wide conformance types and lattice layouts the SPIR-V emitter cannot spell fail to compile with a CPU-only or unsupported-type diagnostic.")]
