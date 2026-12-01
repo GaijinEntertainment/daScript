@@ -607,6 +607,9 @@ def cuda_served_at_most(t : T?; c0, n : int64; what, why : string) {
 
 let NO_HOST_PLANE = "no weight plane"   //! the words every call the driver passes off a model with no host plane fails with
 
+//! `why` is the failure of a call passed off a model with no host plane, carrying the pass's own `words` where given
+def fails_by_name(why : string; words : string = "") : bool => find(why, NO_HOST_PLANE) >= 0 && (empty(words) || find(why, words) >= 0)
+
 //! how many calls the driver passed off the device for `reason` (the `RdecPass` name; "" = any reason) since the model armed
 def pass_count(reason : string) : int64 {
     var passes <- gpu_cpu_passes_()

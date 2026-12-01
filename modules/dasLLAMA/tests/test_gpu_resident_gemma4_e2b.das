@@ -858,32 +858,6 @@ def private tail_cut_rows(var h : Held; m : Model) {
     delete other
 }
 
-//! the CUDA pre-step on one form: the counters a 40-row prompt and one step on `PRE_STEP_TOK` moved (held), the window's last side
-//! row and the step's side row as the device built them
-//! the prefill counter's control on the CUDA home: a prompt under the server's prefill pin (`set_resident_prefill_allowed(false)`,
-//! put back) passes as `pinned_off` and fails by name, the window chain's count stays and the CUDA driver serves no position
-def private cuda_prefill_pinned_off(var h : Held; m : Model) {
-    var prompt <- resident_prompt(40l)
-    var sc <- create_session(m, mirror_kv_dtype())
-    let served0 = gpu_resident_prefills_()
-    let c0 = cuda_positions_served()
-    let pinned0 = pass_count("pinned_off")
-    let allowed0 = resident_prefill_allowed()
-    set_resident_prefill_allowed(false)
-    let why = panic_text() $ {
-        forward_prefill(m, sc, prompt, 40l, 0l)
-    }
-    set_resident_prefill_allowed(allowed0)
-    h |> held_equal(gpu_resident_prefills_(), served0, "control: under the server's prefill pin the window chain served no prompt - its counter stays")
-    h |> held_fact(pass_count("pinned_off") - pinned0 >= 1l, "control: the prompt passed as pinned_off ({pass_count("pinned_off") - pinned0} counted)")
-    h |> held_fact(find(why, NO_HOST_PLANE) >= 0, "control: the pinned-off prompt fails by name: '{why}'")
-    if (c0 >= 0l) {
-        h |> held_equal(cuda_positions_served(), c0, "control: the pinned-off prompt: the CUDA driver served no position")
-    }
-    delete sc
-    delete prompt
-}
-
 //! one short greedy chat turn on `m` (its context cut to 512 for the turn, put back): the continuation alone, decoded
 def private ple_greedy_turn(var m : Model) : string {
     let seq = m.config.seq_len

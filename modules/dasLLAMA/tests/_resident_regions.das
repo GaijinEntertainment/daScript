@@ -993,7 +993,7 @@ def regions_device_home_pin_rows(var h : Held; tr : Model) {
         let why = panic_text() $ {
             eval(tr, outsider, pa)
         }
-        h |> held_fact(find(why, NO_HOST_PLANE) >= 0, "the outsider's call fails naming the missing host plane: '{why}'")
+        h |> held_fact(fails_by_name(why, "CPU prefill stack"), "the outsider's call fails naming the CPU prefill stack and the missing host plane: '{why}'")
         h |> held_only_pass("busy", "the outsider's call passed as busy, and only it")
         var ta <- [al.fa[0]]
         var tb <- [al.fb[0]]
@@ -1841,7 +1841,7 @@ def regions_gap_cell(t : T?; tr : Model) {
                 forward_prefill(tr, s, tail, 10l, 50l)
             }
             only_pass(t, "gap", "positions 40 to 49 were never written: the call passed as a gap", 1l)
-            t |> success(find(why, "is past the mirror's") >= 0 && find(why, NO_HOST_PLANE) >= 0, "the gap fails by name: '{why}'")
+            t |> success(fails_by_name(why, "is past the mirror's"), "the gap fails by name: '{why}'")
             delete s
             delete head
             delete tail
@@ -1868,7 +1868,7 @@ def regions_cap_cell(t : T?; tr : Model) {
                 forward_prefill(tr, s, tail, 200l, CAPPED_RIG_CTX - 96l)
             }
             only_pass(t, "cap", "200 tokens from 96 short of the region's end: the call passed as cap", 1l)
-            t |> success(find(why, "reaches the mirror's context capacity") >= 0 && find(why, NO_HOST_PLANE) >= 0, "the cap fails by name: '{why}'")
+            t |> success(fails_by_name(why, "reaches the mirror's context capacity"), "the cap fails by name: '{why}'")
             delete s
             delete head
             delete tail

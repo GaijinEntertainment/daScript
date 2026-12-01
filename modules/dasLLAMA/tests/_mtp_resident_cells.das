@@ -477,7 +477,7 @@ def mtp_draft_cell(t : T?; var tr : Model; var r : MtpDraftRows) {
                     mtp_spec_eval(tr, s, DRAFT_TOKEN, acc)
                 }
                 reinstall_rdec_draft(seat)
-                t |> success(find(why, "NextN draft step") >= 0 && find(why, "no weight plane") >= 0, "the unseated round fails naming the draft and the missing host plane: '{why}'")
+                t |> success(fails_by_name(why, "NextN draft step"), "the unseated round fails naming the draft and the missing host plane: '{why}'")
                 t |> equal(moe_gpu_resident_drafts(), drafts0, "the refused round drafted nothing on the device")
                 var inscope fresh <- create_session(tr, mirror_kv_dtype())
                 prefill_warm(tr, fresh, prompt)
@@ -528,7 +528,7 @@ def mtp_draft_upload_cell(t : T?; var tr : Model) {
                 let dev0 = moe_gpu_resident_head_rows(s)
                 let host0 = moe_gpu_resident_head_host_rows(s)
                 let why = refused_draft(tr, s, DRAFT_TOKEN, pos - 1l)
-                t |> success(find(why, "NextN draft step") >= 0 && find(why, "no weight plane") >= 0, "the unseated draft fails naming the missing host plane: '{why}'")
+                t |> success(fails_by_name(why, "NextN draft step"), "the unseated draft fails naming the missing host plane: '{why}'")
                 t |> equal(moe_gpu_resident_head_rows(s), dev0, "the refused draft moved no device head row")
                 t |> equal(moe_gpu_resident_head_host_rows(s), host0, "... and no host head row")
                 moe_gpu_resident_head_down(tr, s, dev0)
@@ -1437,7 +1437,7 @@ def private pass_arm_round(tr : Model; var s : Session; tok : int64) : string {
 
 //! a call the driver passes to the CPU rails, refused: the text names the missing host plane, and the device ran no draft or verify
 def private pass_refused(t : T?; what, why : string; drafts0, verifies0 : int64) {
-    t |> success(find(why, "no weight plane") >= 0, "{what} fails naming the missing host plane: '{why}'")
+    t |> success(fails_by_name(why), "{what} fails naming the missing host plane: '{why}'")
     t |> equal(moe_gpu_resident_drafts(), drafts0, "{what}: no device draft ran")
     t |> equal(moe_gpu_resident_verifies(), verifies0, "{what}: no device verify ran")
 }
@@ -1505,7 +1505,7 @@ def mtp_rewind_refused_cell(t : T?; var tr : Model) {
                 let drafts0 = moe_gpu_resident_drafts()
                 let verifies0 = moe_gpu_resident_verifies()
                 let why = pass_arm_round(tr, s, DRAFT_TOKEN)
-                t |> success(contains(why, "forward-only") && contains(why, "no weight plane"), "the verify's rewind pass fails naming the forward-only state and the missing host plane: '{why}'")
+                t |> success(fails_by_name(why, "forward-only"), "the verify's rewind pass fails naming the forward-only state and the missing host plane: '{why}'")
                 t |> success(pass_count("rewind") - passes0 >= 1l, "the verify passed as rewind ({pass_count("rewind") - passes0} counted)")
                 t |> equal(moe_gpu_resident_drafts() - drafts0, 1l, "the draft, which has no rewind arm, served on the device")
                 t |> equal(moe_gpu_resident_verifies() - verifies0, 0l, "no device verify ran")

@@ -401,8 +401,8 @@ def decline_cell(t : T?; tr : Model) {
     sess |> clear()
     t |> equal(segment_windows() - sw0, 0l, "under the prefill pin the sessions rode no segmented window{seg_counter()}")
     t |> equal(gpu_resident_prefills_() - pf0, 0l, "... and the driver counted no prefill (the served cells' counter's control)")
-    t |> success(pass_count("pinned_off") - pinned >= 1l, "the engine ran a session alone, passed as pinned off")
-    t |> success(find(why, "pinned off for host-cached sessions") >= 0 && find(why, NO_HOST_PLANE) >= 0, "... and it fails by name: '{why}'")
+    t |> equal(pass_count("pinned_off") - pinned, 1l, "the engine ran the first session alone, passed as pinned off - its failure stops the call")
+    t |> success(fails_by_name(why, "pinned off for host-cached sessions"), "... and it fails by name: '{why}'")
     delete sessions
     delete opens
 }
@@ -431,7 +431,7 @@ def decline_arms_cell(t : T?; tr : Model) {
         sess |> clear()
         t |> equal(segment_windows() - sw0, 0l, "a segment on another K/V codec: no segmented window{seg_counter()}")
         t |> equal(pass_count("codec") - codec0, 1l, "... the fallback passed that session as codec")
-        t |> success(find(why, "is not the armed mirror codec") >= 0 && find(why, NO_HOST_PLANE) >= 0, "... and it fails by name: '{why}'")
+        t |> success(fails_by_name(why, "is not the armed mirror codec"), "... and it fails by name: '{why}'")
         unsafe {
             delete sess
         }
@@ -453,8 +453,8 @@ def decline_arms_cell(t : T?; tr : Model) {
         }
         sess |> clear()
         t |> equal(segment_windows() - sw0, 0l, "both regions held by device-home sessions: no segmented window{seg_counter()}")
-        t |> success(pass_count("busy") - busy0 >= 1l, "... the fallback passed a host-cached session as busy")
-        t |> success(find(why, NO_HOST_PLANE) >= 0, "... and it fails by name: '{why}'")
+        t |> equal(pass_count("busy") - busy0, 1l, "... the fallback passed the first host-cached session as busy - its failure stops the call")
+        t |> success(fails_by_name(why, "CPU prefill stack"), "... and the CPU prefill stack refuses it by name: '{why}'")
         unsafe {
             delete sess
         }
@@ -471,14 +471,16 @@ def decline_arms_cell(t : T?; tr : Model) {
         sb.ds_active = true
         var sess <- [unsafe(addr(sa)), unsafe(addr(sb))]
         let sw0 = segment_windows()
+        let pf0 = gpu_resident_prefills_()
         let passes0 = pass_total()
         let why = panic_text() $ {
             eval_segments_(tr, sess, opens)
         }
         sess |> clear()
         t |> equal(segment_windows() - sw0, 0l, "a session adding deepstack slices: no segmented window on an override with no slice-add arm{seg_counter()}")
+        t |> equal(gpu_resident_prefills_() - pf0, 1l, "... the other session's segment ran alone on the driver")
         t |> equal(pass_total() - passes0, 0l, "... no pass counted")
-        t |> success(find(why, NO_HOST_PLANE) >= 0, "... and the CPU prefill loop refuses the deepstack session by name: '{why}'")
+        t |> success(fails_by_name(why, "CPU prefill stack"), "... and the CPU prefill stack refuses the deepstack session by name: '{why}'")
         sb.ds_active = false
         unsafe {
             delete sess

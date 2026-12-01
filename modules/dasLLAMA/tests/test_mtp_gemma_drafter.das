@@ -1010,35 +1010,31 @@ def private drafter_kv_layers(dr : GemmaDrafter) : array<int64> {
     return <- out
 }
 
-//! the GPU drafter step on the served `trg` over `prompt`: one decode step lands the carry, the device drafts off its argmax,
-//! a discrete home's window witness runs on the live rows, and the step's inputs, outputs and the drafter's K/V rows come back
-[cold_path]
-def private cpu_pass_total() : int64 {
-    var n = 0l
-    var inscope rows <- gpu_cpu_passes()
-    for (r in rows) {
-        n += r.count
-    }
-    return n
-}
-
 //! a discrete home's draft step anchored at the region's context, and one on a session of another codec: the bind skips each
-//! round and counts no CPU pass - nothing leaves the device, and the plain step after a skipped round counts its own
+//! round and counts no CPU pass - nothing leaves the device; the codec round's plain step counts its one pass and fails by name
 def private skipped_rounds_uncounted(t : T?; trg : Model; var s : Session; row : GStepRow; tag : string) {
     let cap = gpu_device_session_ctx()
-    let p0 = cpu_pass_total()
+    let p0 = pass_total()
     var dg = -1l
     var hg : array<float>
     hg |> resize(long_length(row.hg))
     t |> success(!dev_draft_step(trg, s, row.seed, cap, row.h, dg, hg), "{tag}: a draft step anchored at the region's context {cap} is skipped")
-    t |> equal(cpu_pass_total(), p0, "{tag}: the skipped round counts no CPU pass (gpu_cpu_passes)")
+    t |> equal(pass_total(), p0, "{tag}: the skipped round counts no CPU pass (gpu_cpu_passes)")
     var other <- make_run_state(trg.config, KVDtype.f32, KVDtype.f32)
     t |> success(!dev_draft_step(trg, other, row.seed, row.anchor, row.h, dg, hg), "{tag}: a draft step on an f32 session, not the mirror's codec, is skipped")
-    t |> equal(cpu_pass_total(), p0, "{tag}: the codec's skipped round counts no CPU pass either (gpu_cpu_passes)")
+    t |> equal(pass_total(), p0, "{tag}: the codec's skipped round counts no CPU pass either (gpu_cpu_passes)")
+    let why = panic_text() $ {
+        forward(trg, other, row.seed, 0l)
+    }
+    t |> equal(pass_total() - p0, 1l, "{tag}: the plain step after the codec's skipped round counts its pass once (gpu_cpu_passes)")
+    t |> success(fails_by_name(why, "CPU decode stack"), "{tag}: ... and the CPU decode stack refuses it by name: '{why}'")
     delete other
     delete hg
 }
 
+//! the GPU drafter step on the served `trg` over `prompt`: one decode step lands the carry, the device drafts off its argmax,
+//! a discrete home's window witness runs on the live rows, and the step's inputs, outputs and the drafter's K/V rows come back
+[cold_path]
 def private gstep_collect(t : T?; trg : Model; dr : GemmaDrafter; prompt : array<int64>; tag : string; window_control : bool) : GStepRow {
     let npos = long_length(prompt)
     var s <- make_run_state(trg.config, KVDtype.f16, KVDtype.f16)

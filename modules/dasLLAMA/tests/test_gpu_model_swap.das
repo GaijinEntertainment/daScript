@@ -16,6 +16,7 @@ require strings
 require daslib/rtti   // this_context().last_exception: the dropped model's refusal
 require _model_tier
 require _model_form   // own_load: the swap's loads are the claim
+require _resident_feed   // nolint:STYLE030,LINT019 - fails_by_name, used only inside the vulkan static_if arm
 
 // Two models through one process on the armed GPU tier: each model, loaded behind the other,
 // decodes its own weights. The witness is the second model's greedy tokens after a swap
@@ -265,7 +266,7 @@ def test_gpu_slot_swap(t : T?) {
             t |> success(r.a_on_device && r.a_par, "re-armed, the stream resumes on the device from its saved K/V on the control trajectory")
             t |> success(r.rearm_on, "re-arm re-activates the resident driver ({r.rearm_us / 1000l}ms)")
             t |> success(r.b_par, "post-re-arm trajectory matches token-for-token")
-            t |> success(find(r.gap_why, "past the mirror's") >= 0 && find(r.gap_why, "no weight plane on the host") >= 0,
+            t |> success(fails_by_name(r.gap_why, "past the mirror's"),
                 "a step past the rows the driver holds fails at the call naming the pass, the model holding no host plane: '{r.gap_why}'")
             t |> success(r.d_par, "second drop/re-arm cycle matches token-for-token")
         } else {
