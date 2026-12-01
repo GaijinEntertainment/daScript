@@ -42,10 +42,15 @@ require dasllama/dasllama_cuda_decode   // cuda_window_planes_held: the FP4-chai
 require daslib/rtti   // this_context().last_exception: the refused window's text
 require strings   // find: the refusal's words
 require _metal_format_census_cells   // format_census_*: the NVFP4 cut's Metal census row
+require _metal_matrix_cells   // CARRIER_CTX: the Metal rows' blob twin context
+require _metal_rows   // MetalRows, metal_rows_*: the Q8_0 source file's Metal home rows
+require _metal_prefill_cells   // prefill_cpu_form, prefill_qwen15_moe: those rows' prefill row and CPU form
+require _parity_cells   // PARITY_ROW_CTX: the source file's parity row
+require _model_tier   // family_on: the Metal rows' family filter
 
 let private QWEN15_MOE_EXPERTS = 60l   //! the carrier's routed experts a layer (Qwen1.5-MoE-A2.7B): a pool at or past it never fills
 let private SHARE_CELL_SLOTS = 16l     //! the share cell's pool: a quarter of the experts, so a step's misses outrun the free slots
-let private MATRIX_CTX = 32768l        //! the carrier's own context: the matrix's mirror arms uncapped
+let private CARRIER_CTX = 32768l        //! the carrier's own context: the matrix's mirror arms uncapped
 let private POOL_HOST_LAYERS = 20l     //! the pool cells' host layers: past them the plan's room arms the unasked pool
 
 
@@ -226,7 +231,7 @@ def private matrix_forms(var r : MatrixRows) : array<ModelForm> {
         let at = find_index_if(seen) $(s) => same_form(s, c.at)
         continue if (at >= 0)
         seen |> push(c.at)
-        forms |> push(device_form(regions = 1l, host = true, host_layers = c.at.layers, pool_slots = c.at.slots) |> asking(KVDtype.f16))
+        forms |> push(device_form(regions = 1l, host = true, ctx = CARRIER_CTX, host_layers = c.at.layers, pool_slots = c.at.slots) |> asking(KVDtype.f16))
     }
     return <- forms
 }
@@ -416,13 +421,16 @@ def private with_matrix(t : T?; tag : string; fx : MoeFixture; set : MatrixCells
 }
 
 //! a matrix carrier's fixture: the format `tag`'s file of form `stem` (`exps` every routed stack, `exps3` three layers'), four host layers asked
+//! the matrix's source file, every plane Q8_0: the Q8_0 cell's carrier
+let MOE_Q8_SOURCE = "Qwen1.5-MoE-A2.7B-Chat.Q8_0.gguf"
+
 def private carrier(tag : string; stem : string = "exps") : MoeFixture => MoeFixture(file = "moe-formats/Qwen1.5-MoE-A2.7B-Chat-{stem}-{tag}.gguf", shexp = true, bar_rel = MOE_LOGIT_BAR_REL, host_layers_ask = 4l)
 
 //! one [test] a format, so a run names one carrier a process (`--test-names test_moe_formats_<TYPE>`): under DASLLAMA_IMAGE=0 a loaded model's planes stay in the heap past its delete, and four carriers in one process exhaust the box
 [test(description = "Q2_K routed experts on four host layers, read off the device planes through the one-copy rare rail, hold the CPU chain's logits within the routed bar over one and two windows; the form loads once")]
 def test_moe_formats_Q2_K(t : T?) {
     with_matrix(t, "Q2_K", carrier("Q2_K"), MatrixCells.formats) $(var r, forms) {
-        return with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-Q2_K.gguf", MATRIX_CTX, forms) $(m, form) {
+        return with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-Q2_K.gguf", CARRIER_CTX, forms) $(m, form) {
             matrix_form_rows(t, r, m, form)
         }
     }
@@ -431,7 +439,7 @@ def test_moe_formats_Q2_K(t : T?) {
 [test(description = "Q3_K routed experts on four host layers, read off the device planes through the one-copy rare rail, hold the CPU chain's logits within the routed bar over one and two windows; the form loads once")]
 def test_moe_formats_Q3_K(t : T?) {
     with_matrix(t, "Q3_K", carrier("Q3_K"), MatrixCells.formats) $(var r, forms) {
-        return with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-Q3_K.gguf", MATRIX_CTX, forms) $(m, form) {
+        return with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-Q3_K.gguf", CARRIER_CTX, forms) $(m, form) {
             matrix_form_rows(t, r, m, form)
         }
     }
@@ -440,7 +448,7 @@ def test_moe_formats_Q3_K(t : T?) {
 [test(description = "Q4_K routed experts on four host layers, read off the device planes through the one-copy rare rail, hold the CPU chain's logits within the routed bar over one and two windows, and the rare rail's row-at-a-time core pinned in place of the batched cores still holds them; with Q4_K experts on twenty host layers the hot pool's DMA fill, heat-gate share and decode meet each run as their counters show, DMA-off the control, the unasked hot pool fills each slot off the pinned mirrors - three plane copies an upload, no planar read - and the fed steps hold the CPU chain within the routed bar; each form loads once, a pool cell on a form of its own")]
 def test_moe_formats_Q4_K(t : T?) {
     with_matrix(t, "Q4_K", carrier("Q4_K"), MatrixCells.every) $(var r, forms) {
-        return with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-Q4_K.gguf", MATRIX_CTX, forms) $(m, form) {
+        return with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-Q4_K.gguf", CARRIER_CTX, forms) $(m, form) {
             matrix_form_rows(t, r, m, form)
         }
     }
@@ -449,7 +457,7 @@ def test_moe_formats_Q4_K(t : T?) {
 [test(description = "Q5_K routed experts on four host layers, read off the device planes through the one-copy rare rail, hold the CPU chain's logits within the routed bar over one and two windows; the form loads once")]
 def test_moe_formats_Q5_K(t : T?) {
     with_matrix(t, "Q5_K", carrier("Q5_K"), MatrixCells.formats) $(var r, forms) {
-        return with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-Q5_K.gguf", MATRIX_CTX, forms) $(m, form) {
+        return with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-Q5_K.gguf", CARRIER_CTX, forms) $(m, form) {
             matrix_form_rows(t, r, m, form)
         }
     }
@@ -458,7 +466,7 @@ def test_moe_formats_Q5_K(t : T?) {
 [test(description = "Q6_K routed experts on four host layers, read off the device planes through the one-copy rare rail, hold the CPU chain's logits within the routed bar over one and two windows; the form loads once")]
 def test_moe_formats_Q6_K(t : T?) {
     with_matrix(t, "Q6_K", carrier("Q6_K"), MatrixCells.formats) $(var r, forms) {
-        return with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-Q6_K.gguf", MATRIX_CTX, forms) $(m, form) {
+        return with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-Q6_K.gguf", CARRIER_CTX, forms) $(m, form) {
             matrix_form_rows(t, r, m, form)
         }
     }
@@ -467,25 +475,40 @@ def test_moe_formats_Q6_K(t : T?) {
 [test(description = "Q4_0 routed experts on four host layers, read off the device planes through the one-copy rare rail, hold the CPU chain's logits within the routed bar over one and two windows; the form loads once")]
 def test_moe_formats_Q4_0(t : T?) {
     with_matrix(t, "Q4_0", carrier("Q4_0"), MatrixCells.formats) $(var r, forms) {
-        return with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-Q4_0.gguf", MATRIX_CTX, forms) $(m, form) {
+        return with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-Q4_0.gguf", CARRIER_CTX, forms) $(m, form) {
             matrix_form_rows(t, r, m, form)
         }
     }
 }
 
-[test(description = "Q8_0 routed experts on four host layers, read off the device planes through the one-copy rare rail, hold the CPU chain's logits within the routed bar over one and two windows; with Q8_0 experts on twenty host layers, the hot pool's DMA fill, heat-gate share and decode meet each run as their counters show, DMA-off the control, and the fed steps hold the CPU chain within the routed bar; each form loads once, a pool cell on a form of its own")]
-def test_moe_formats_Q8_0(t : T?) {   //! the source file itself, linked into the matrix folder under the matrix's naming
-    with_matrix(t, "Q8_0", carrier("Q8_0"), MatrixCells.knobs) $(var r, forms) {
-        return with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-Q8_0.gguf", MATRIX_CTX, forms) $(m, form) {
+[test(description = "Q8_0 routed experts on four host layers, read off the device planes through the one-copy rare rail, hold the CPU chain's logits within the routed bar over one and two windows; with Q8_0 experts on twenty host layers, the hot pool's DMA fill, heat-gate share and decode meet each run as their counters show, DMA-off the control, and the fed steps hold the CPU chain within the routed bar; each form loads once, a pool cell on a form of its own; and on that file's Metal home: on the whole Qwen1.5-MoE-A2.7B-Chat Q8_0 file, the qwen15-moe category's, on the Metal home's blob twin: softmax-no-renorm select and the sigmoid-gated shared expert, prefill, decode and the batched step engaging, the batched step within 8.0 of the portable CPU chain's batched stack, the metal-overrides generate token for token the CPU chain's and the continuation within 4.0; the short prefill window on the gathered expert route holding the CPU chain's argmax; on the parity row's CPU form, on every box, the file's frozen greedy ids token for token with its reference-prefill arm; each form loads once")]
+def test_moe_formats_Q8_0(t : T?) {   //! experts at Q8_0 over the Q8_0 rest is the source file itself, whose Metal rows load it too
+    var fx = carrier("Q8_0")
+    fx.file = MOE_Q8_SOURCE
+    let metal = family_on(t, "qwen2moe")
+    let mr = MetalRows(cpu = prefill_cpu_form(), qwen2moe = true, prefill = true, pf = prefill_qwen15_moe())
+    var mk = MetalKept()
+    with_matrix(t, "Q8_0", fx, MatrixCells.knobs) $(var r, forms) {
+        var all : array<ModelForm>
+        all := forms
+        if (metal) {
+            var inscope arms <- ["fam-qwen2moe", "moe-gemv"]
+            metal_rows_forms(all, mr, _metal_matrix_cells::MATRIX_CTX, arms, arms)
+        }
+        let ran = with_cpu_and_gpu_model(t, "llm", "Qwen1.5-MoE-A2.7B-Chat.Q8_0.gguf", PARITY_ROW_CTX, all, parity = metal) $(var m, form) {
+            return if (metal_rows_pass(t, m, form, mr, mk) || (!form.on_gpu && form.alone))   //! a form standing alone is the Metal rows' or the parity row's
             matrix_form_rows(t, r, m, form)
         }
+        delete all
+        return ran
     }
+    metal_rows_verdict(t, mr, mk)
 }
 
 [test(description = "IQ4_XS routed experts on four host layers, read off the device planes through the one-copy rare rail, hold the CPU chain's logits within the routed bar over one and two windows; with IQ4_XS experts on twenty host layers, the hot pool's DMA fill, heat-gate share and decode meet each run as their counters show, DMA-off the control, and the fed steps hold the CPU chain within the routed bar; each form loads once, a pool cell on a form of its own")]
 def test_moe_formats_IQ4_XS(t : T?) {
     with_matrix(t, "IQ4_XS", carrier("IQ4_XS"), MatrixCells.knobs) $(var r, forms) {
-        return with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-IQ4_XS.gguf", MATRIX_CTX, forms) $(m, form) {
+        return with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-IQ4_XS.gguf", CARRIER_CTX, forms) $(m, form) {
             matrix_form_rows(t, r, m, form)
         }
     }
@@ -634,7 +657,7 @@ def test_moe_formats_NVFP4_35B(t : T?) {
     with_matrix(t, "NVFP4 (Qwen3.6-35B-A3B)", fx, MatrixCells.formats) $(var r, forms) {
         var ran = false
         with_cuda_mmq_winners() {   //! the FP4 chain's census reads the MMQ route: pinned to the winners, so `DASLLAMA_CUDA_MMQ` cannot stand it down
-            ran = with_cpu_and_gpu_model(t, "llm", "Qwen3.6-35B-A3B-NVFP4.gguf", MATRIX_CTX, forms) $(m, form) {
+            ran = with_cpu_and_gpu_model(t, "llm", "Qwen3.6-35B-A3B-NVFP4.gguf", CARRIER_CTX, forms) $(m, form) {
                 matrix_form_rows(t, r, m, form)
             }
         }
@@ -645,7 +668,7 @@ def test_moe_formats_NVFP4_35B(t : T?) {
 [test(description = "IQ4_NL routed experts on four host layers, read off the device planes through the one-copy rare rail, hold the CPU chain's logits within the routed bar over one and two windows; the form loads once")]
 def test_moe_formats_IQ4_NL(t : T?) {
     with_matrix(t, "IQ4_NL", carrier("IQ4_NL"), MatrixCells.formats) $(var r, forms) {
-        return with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-IQ4_NL.gguf", MATRIX_CTX, forms) $(m, form) {
+        return with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-IQ4_NL.gguf", CARRIER_CTX, forms) $(m, form) {
             matrix_form_rows(t, r, m, form)
         }
     }
@@ -654,7 +677,7 @@ def test_moe_formats_IQ4_NL(t : T?) {
 [test(description = "IQ3_XXS routed experts on four host layers, read off the device planes through the one-copy rare rail, hold the CPU chain's logits within the routed bar over one and two windows; the form loads once")]
 def test_moe_formats_IQ3_XXS(t : T?) {
     with_matrix(t, "IQ3_XXS", carrier("IQ3_XXS"), MatrixCells.formats) $(var r, forms) {
-        return with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-IQ3_XXS.gguf", MATRIX_CTX, forms) $(m, form) {
+        return with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-IQ3_XXS.gguf", CARRIER_CTX, forms) $(m, form) {
             matrix_form_rows(t, r, m, form)
         }
     }
@@ -663,7 +686,7 @@ def test_moe_formats_IQ3_XXS(t : T?) {
 [test(description = "IQ3_S routed experts on four host layers, read off the device planes through the one-copy rare rail, hold the CPU chain's logits within the routed bar over one and two windows; the form loads once")]
 def test_moe_formats_IQ3_S(t : T?) {
     with_matrix(t, "IQ3_S", carrier("IQ3_S"), MatrixCells.formats) $(var r, forms) {
-        return with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-IQ3_S.gguf", MATRIX_CTX, forms) $(m, form) {
+        return with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-IQ3_S.gguf", CARRIER_CTX, forms) $(m, form) {
             matrix_form_rows(t, r, m, form)
         }
     }
@@ -672,7 +695,7 @@ def test_moe_formats_IQ3_S(t : T?) {
 [test(description = "IQ2_S routed experts on four host layers, read off the device planes through the one-copy rare rail, hold the CPU chain's logits within the routed bar over one and two windows; the form loads once")]
 def test_moe_formats_IQ2_S(t : T?) {
     with_matrix(t, "IQ2_S", carrier("IQ2_S"), MatrixCells.formats) $(var r, forms) {
-        return with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-IQ2_S.gguf", MATRIX_CTX, forms) $(m, form) {
+        return with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-IQ2_S.gguf", CARRIER_CTX, forms) $(m, form) {
             matrix_form_rows(t, r, m, form)
         }
     }
@@ -681,7 +704,7 @@ def test_moe_formats_IQ2_S(t : T?) {
 [test(description = "IQ2_XS routed experts on four host layers, read off the device planes through the one-copy rare rail, hold the CPU chain's logits within the routed bar over one and two windows; the form loads once")]
 def test_moe_formats_IQ2_XS(t : T?) {
     with_matrix(t, "IQ2_XS", carrier("IQ2_XS"), MatrixCells.formats) $(var r, forms) {
-        return with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-IQ2_XS.gguf", MATRIX_CTX, forms) $(m, form) {
+        return with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-IQ2_XS.gguf", CARRIER_CTX, forms) $(m, form) {
             matrix_form_rows(t, r, m, form)
         }
     }
@@ -690,7 +713,7 @@ def test_moe_formats_IQ2_XS(t : T?) {
 [test(description = "IQ2_XXS routed experts on four host layers, read off the device planes through the one-copy rare rail, hold the CPU chain's logits within the routed bar over one and two windows; the form loads once")]
 def test_moe_formats_IQ2_XXS(t : T?) {
     with_matrix(t, "IQ2_XXS", carrier("IQ2_XXS"), MatrixCells.formats) $(var r, forms) {
-        return with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-IQ2_XXS.gguf", MATRIX_CTX, forms) $(m, form) {
+        return with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-IQ2_XXS.gguf", CARRIER_CTX, forms) $(m, form) {
             matrix_form_rows(t, r, m, form)
         }
     }
@@ -699,7 +722,7 @@ def test_moe_formats_IQ2_XXS(t : T?) {
 [test(description = "Q5_0 routed experts on four host layers, read off the device planes through the one-copy rare rail, hold the CPU chain's logits within the routed bar over one and two windows; the form loads once")]
 def test_moe_formats_Q5_0(t : T?) {
     with_matrix(t, "Q5_0", carrier("Q5_0"), MatrixCells.formats) $(var r, forms) {
-        return with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-Q5_0.gguf", MATRIX_CTX, forms) $(m, form) {
+        return with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-Q5_0.gguf", CARRIER_CTX, forms) $(m, form) {
             matrix_form_rows(t, r, m, form)
         }
     }
@@ -708,7 +731,7 @@ def test_moe_formats_Q5_0(t : T?) {
 [test(description = "Q5_1 routed experts on four host layers, read off the device planes through the one-copy rare rail, hold the CPU chain's logits within the routed bar over one and two windows; the form loads once")]
 def test_moe_formats_Q5_1(t : T?) {
     with_matrix(t, "Q5_1", carrier("Q5_1"), MatrixCells.formats) $(var r, forms) {
-        return with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-Q5_1.gguf", MATRIX_CTX, forms) $(m, form) {
+        return with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-Q5_1.gguf", CARRIER_CTX, forms) $(m, form) {
             matrix_form_rows(t, r, m, form)
         }
     }
@@ -763,7 +786,7 @@ def test_moe_formats_TQ2_0(t : T?) {
     var kept : CensusKept
     with_matrix(t, "TQ2_0", carrier("TQ2_0", "exps3"), MatrixCells.formats) $(var r, forms) {
         var inscope all <- lowbit_carrier_forms(forms, cs, false)
-        return with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps3-TQ2_0.gguf", MATRIX_CTX, all) $(var m, form) {
+        return with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps3-TQ2_0.gguf", CARRIER_CTX, all) $(var m, form) {
             lowbit_matrix_rows(t, r, m, form, cs, kept)
         }
     }
@@ -776,7 +799,7 @@ def test_moe_formats_TQ1_0(t : T?) {
     var kept : CensusKept
     with_matrix(t, "TQ1_0", carrier("TQ1_0", "exps3"), MatrixCells.formats) $(var r, forms) {
         var inscope all <- lowbit_carrier_forms(forms, cs, false)
-        return with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps3-TQ1_0.gguf", MATRIX_CTX, all) $(var m, form) {
+        return with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps3-TQ1_0.gguf", CARRIER_CTX, all) $(var m, form) {
             lowbit_matrix_rows(t, r, m, form, cs, kept)
         }
     }
@@ -789,7 +812,7 @@ def test_moe_formats_IQ1_S(t : T?) {
     var kept : CensusKept
     with_matrix(t, "IQ1_S", carrier("IQ1_S", "exps3"), MatrixCells.formats) $(var r, forms) {
         var inscope all <- lowbit_carrier_forms(forms, cs, true)
-        return with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps3-IQ1_S.gguf", MATRIX_CTX, all) $(var m, form) {
+        return with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps3-IQ1_S.gguf", CARRIER_CTX, all) $(var m, form) {
             lowbit_matrix_rows(t, r, m, form, cs, kept)
         }
     }
@@ -802,7 +825,7 @@ def test_moe_formats_IQ1_M(t : T?) {
     var kept : CensusKept
     with_matrix(t, "IQ1_M", carrier("IQ1_M", "exps3"), MatrixCells.formats) $(var r, forms) {
         var inscope all <- lowbit_carrier_forms(forms, cs, true)
-        return with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps3-IQ1_M.gguf", MATRIX_CTX, all) $(var m, form) {
+        return with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps3-IQ1_M.gguf", CARRIER_CTX, all) $(var m, form) {
             lowbit_matrix_rows(t, r, m, form, cs, kept)
         }
     }
@@ -812,7 +835,7 @@ def test_moe_formats_IQ1_M(t : T?) {
 [test(description = "MXFP4 routed experts on four host layers, read off the device planes through the one-copy rare rail, hold the CPU chain's logits within the routed bar over one and two windows; the form loads once")]
 def test_moe_formats_MXFP4(t : T?) {
     with_matrix(t, "MXFP4", carrier("MXFP4"), MatrixCells.formats) $(var r, forms) {
-        return with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-MXFP4.gguf", MATRIX_CTX, forms) $(m, form) {
+        return with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-MXFP4.gguf", CARRIER_CTX, forms) $(m, form) {
             matrix_form_rows(t, r, m, form)
         }
     }

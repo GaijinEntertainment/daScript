@@ -30,6 +30,7 @@ require _cuda_feed   // cuda_forced_feed, stream_witness: the CUDA home's own ce
 require _segment_cells   // recurrent_segments_cell, SEG_WINDOW: the 35B cut's segmented windows
 require _parity_cells   // parity_qwen2moe_cut_cell, parity_qwen35moe_cut_cell: the cuts' parity streams on their pinned CPU forms; the 30B's parity row
 require _batch_decode_cells   // batch_decode_hybrid_moe_cell: the 35B UD-Q4_K_M cut's portable-pinned CPU form
+require _metal_rows   // MetalRows, metal_rows_*: the Metal home's rows a file's block carries
 require _metal_batched_cells   // metal_qwen_moe_cells: the Qwen1.5 Q8_0 cut's Metal form's cells
 require _metal_prefill_cells   // prefill_parity_*: the Metal prefill rows
 require _metal_matrix_cells   // matrix_*: the support-matrix rows
@@ -73,167 +74,6 @@ require _kernel_coverage_cells   // coverage_zoo_metal, coverage_vk_routed: the 
 // plan seats no pool; the driver's admission of every fixture is asserted, never skipped - on a device with neither the cm2 tile
 // family nor KHR cooperative matrices at subgroup 32 (or under DASLLAMA_COOPMAT=sdot4) the expert pieces ride the Q8-fed
 // chain's batch tiles.
-
-// The Metal home's rows ride each file's block: the blob twin's
-// census, coverage zoo, support-matrix and prefill cells, their
-// controls on the portable CPU form after it, the served image's
-// NextN and verify cells, the compares after the block (`MetalRows`).
-
-//! the Metal coverage zoo row a file's blob twin runs
-enum private MetalZoo {
-    none
-    qwen2moe   //! C14, the Qwen1.5-MoE Q8_0 cut
-    qwen3moe   //! C12, the Qwen3-30B Q4_K_M cut
-}
-
-//! the Metal home's rows of one model file and the CPU form their
-//! controls run on (`cpu`)
-struct private MetalRows {
-    cpu : ModelForm = ModelForm()
-    zoo : MetalZoo
-    prefill : bool
-    pf : PrefillRow
-    census : bool
-    cs : CensusRow
-    family : bool
-    fam : MatrixFamilyRow = MatrixFamilyRow()
-    hybrid : bool
-    hy : MatrixHybridRow
-    qwen2moe : bool
-    verify : bool
-    vr : MtpVerifyRow = MtpVerifyRow()
-    mtp : bool
-    mp : MtpParityRow = MtpParityRow()
-}
-
-//! what a file's Metal cells keep for their controls and compares
-struct private MetalKept {
-    prefill : PrefillKept
-    census : CensusKept
-    family : MatrixFamilyKept
-    hybrid : MatrixHybridKept
-    qwen2moe : MatrixQwen2moeKept
-}
-
-//! the rows' controls on a CPU form, else none
-def private metal_rows_cpu(r : MetalRows) : bool => (r.prefill || r.census || r.family
-    || r.hybrid || r.qwen2moe)
-
-//! the rows' blob twin cells, else none
-def private metal_rows_twin(r : MetalRows) : bool => metal_rows_cpu(r) || r.zoo != MetalZoo.none
-
-//! the forms `r` asks onto `forms`: the blob twin at `ctx` where the
-//! arm filter reaches one of `arms`, and on a das_metal build the CPU
-//! form of its controls where it reaches one of `cpu_arms`; the
-//! served image where a NextN or verify row runs, the verify's only
-//! where the filter reaches its arms
-def private metal_rows_forms(var forms : array<ModelForm>; r : MetalRows; ctx : int64;
-                             arms, cpu_arms : array<string>) {
-    if (metal_rows_twin(r) && any_arm_on(arms)) {
-        forms |> push(metal_form(ctx = ctx, iq3s_serve = r.cpu.iq3s_serve))
-    }
-    if (metal_rows_cpu(r) && any_arm_on(cpu_arms) && empty(metal_build_why())) {
-        forms |> push(r.cpu)
-    }
-    var inscope verify_arms <- mtp_verify_arms(r.vr.tag)
-    if (r.mtp || (r.verify && any_arm_on(verify_arms))) {
-        forms |> push(metal_form(image = true, ctx = METAL_MTP_CELLS_CTX))
-    }
-}
-
-//! the rows' Metal cells on a Metal form `form`: the served image's,
-//! or the twin's - the prefill row last, as it shuts the drivers down
-def private metal_rows_cells(t : T?; var m : Model; form : ModelForm; r : MetalRows;
-                             var kept : MetalKept) {
-    if (form.metal_image) {
-        if (r.verify) {
-            mtp_verify_metal(t, m, form, r.vr)
-        }
-        if (r.mtp) {
-            mtp_parity_metal(t, m, form, r.mp)
-        }
-        return
-    }
-    if (r.zoo == MetalZoo.qwen2moe) {
-        coverage_zoo_metal(t, m, form, cov_zoo_c14_qwen2moe())
-    } elif (r.zoo == MetalZoo.qwen3moe) {
-        coverage_zoo_metal(t, m, form, cov_zoo_c12_qwen3moe())
-    }
-    if (r.census) {
-        format_census_metal(t, m, form, r.cs, kept.census)
-    }
-    metal_rows_matrix(t, m, form, r, kept)
-    if (r.prefill) {
-        prefill_parity_metal(t, m, form, r.pf, kept.prefill)
-    }
-}
-
-//! the rows' support-matrix cells on the blob twin
-def private metal_rows_matrix(t : T?; var m : Model; form : ModelForm; r : MetalRows;
-                              var kept : MetalKept) {
-    if (r.family) {
-        matrix_family_metal(t, m, form, r.fam, kept.family)
-    }
-    if (r.hybrid) {
-        matrix_hybrid_metal(t, m, form, r.hy, kept.hybrid)
-    }
-    if (r.qwen2moe) {
-        matrix_qwen2moe_metal(t, m, form, kept.qwen2moe)
-    }
-}
-
-//! the rows' controls on the pass of their CPU form that stands alone
-def private metal_rows_controls(t : T?; var m : Model; form : ModelForm; r : MetalRows;
-                                var kept : MetalKept) {
-    return if (!metal_rows_cpu(r) || !alone_pass_of(form, r.cpu))
-    if (r.census) {
-        format_census_cpu(t, m, form, r.cs, kept.census)
-    }
-    if (r.family) {
-        matrix_family_cpu(t, m, form, r.fam, kept.family)
-    }
-    if (r.hybrid) {
-        matrix_hybrid_cpu(t, m, form, r.hy, kept.hybrid)
-    }
-    if (r.qwen2moe) {
-        matrix_qwen2moe_cpu(t, m, form, kept.qwen2moe)
-    }
-    if (r.prefill) {
-        prefill_parity_cpu(t, m, form, kept.prefill)
-    }
-}
-
-//! the rows' compares after the block, `kept` freed
-def private metal_rows_verdict(t : T?; r : MetalRows; var kept : MetalKept) {
-    if (r.census) {
-        format_census_verdict(t, r.cs, kept.census)
-    }
-    if (r.family) {
-        matrix_family_verdict(t, r.fam, kept.family)
-    }
-    if (r.hybrid) {
-        matrix_hybrid_verdict(t, r.hy, kept.hybrid)
-    }
-    if (r.qwen2moe) {
-        matrix_qwen2moe_verdict(t, kept.qwen2moe)
-    }
-    if (r.prefill) {
-        prefill_parity_verdict(t, kept.prefill)
-    }
-    delete kept
-}
-
-//! a block's pass on the rows `r`: a Metal form's cells, the controls
-//! on their CPU form; true where the pass was the rows' alone
-def private metal_rows_pass(t : T?; var m : Model; form : ModelForm; r : MetalRows;
-                            var kept : MetalKept) : bool {
-    if (form.on_metal) {
-        metal_rows_cells(t, m, form, r, kept)
-        return true
-    }
-    metal_rows_controls(t, m, form, r, kept)
-    return !form.on_gpu && metal_rows_cpu(r) && same_cpu_load(form, r.cpu)
-}
 
 //! the census form (`vk_census_form`) for `file`'s Vulkan row where
 //! the `coverage-vk` arm runs: off the CUDA home where the tier arms,
@@ -1008,22 +848,6 @@ def test_gpu_resident_moe_per32(t : T?) {
     delete q51_forms
     delete q4032_forms
     delete q5032_forms
-}
-
-[test(description = "On the whole Qwen1.5-MoE-A2.7B-Chat Q8_0 file, the qwen15-moe category's, on the Metal home's blob twin: softmax-no-renorm select and the sigmoid-gated shared expert, prefill, decode and the batched step engaging, the batched step within 8.0 of the portable CPU chain's batched stack, the metal-overrides generate token for token the CPU chain's and the continuation within 4.0; the short prefill window on the gathered expert route holding the CPU chain's argmax; on the parity row's CPU form, on every box, the file's frozen greedy ids token for token with its reference-prefill arm; each form loads once")]
-def test_metal_moe_qwen15_whole(t : T?) {
-    return if (!family_on(t, "qwen2moe"))
-    let mr = MetalRows(cpu = prefill_cpu_form(), qwen2moe = true, prefill = true,
-        pf = prefill_qwen15_moe())
-    var mk = MetalKept()
-    var forms : array<ModelForm>
-    var inscope arms <- ["fam-qwen2moe", "moe-gemv"]
-    metal_rows_forms(forms, mr, MATRIX_CTX, arms, arms)
-    with_cpu_and_gpu_model(t, "llm", "Qwen1.5-MoE-A2.7B-Chat.Q8_0.gguf", PARITY_ROW_CTX, forms, parity = true) $(var m, form) {
-        metal_rows_pass(t, m, form, mr, mk)
-    }
-    metal_rows_verdict(t, mr, mk)
-    delete forms
 }
 
 // Qwen3.6-35B-A3B's four-block cuts (`Qwen3.6-35B-A3B-4L-*-local.gguf`, family `qwen35moe`): three recurrent deltanet
