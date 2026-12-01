@@ -99,8 +99,11 @@ the fixtures they require - name, a subfolder's path too, that the models direct
 cells skipped counted by reason - missing model, filter, full suite only, child exe not built, other - the model files
 missing, and files excluded; at warning level where anything was skipped or missing, the run's one such line) and `NEXT` (what is still
 owed). A run whose files miss a model file (a `MISSING` line) or whose cells skip for a missing model or fixture is
-INCOMPLETE: its `REPORT` says so at error level, naming the count and the first files, its `NEXT` line says how to get
-them (`MODEL_FETCH_COMMAND` where one is set), and it exits `RUN_INCOMPLETE_EXIT` (254) where no file failed; a failed run
+INCOMPLETE: its `REPORT` says so at error level, naming the count and the first files and splitting them by what gets
+them onto the box - fetched by url, made on the box, no row or no url in `model_specs.das` (read off `fetch_models.das
+--list`'s plan) -, its `NEXT` lines say how - the fetch command for this run's selection (`model_fetch_command`), the plan
+whose MINT and CONVERT lines name what makes each made file, and for the rest that nothing on the box can fix it: a gap
+in the table keeps the run INCOMPLETE until a row pins the file -, and it exits `RUN_INCOMPLETE_EXIT` (254) where no file failed; a failed run
 exits its failure count, capped at 253. `--allow-missing` - only on the command line of a box that truly lacks them -
 exits by the failures alone and still says INCOMPLETE. Skips for an arm filter, another home's cell or an absent device
 leave a run complete. `pod_fleet.das -- status` reads each home's log (`vulkan.log`, `cuda.log`) under its home's name, its `PREWARM` and `CACHE-IN` / `CACHE-OUT` lines among them, each home's `VERDICT` (INCOMPLETE where a `REPORT` line says so - never green -, else green or red by `RUN-EXIT`), and each home's memory peak (the largest child's resident
@@ -112,18 +115,27 @@ carry 62 GB of container memory with their card: a child that crosses it is kill
 stops there (`LOST`), as it does for a file whose one cell needs more - the 30B carriers with their routed layers'
 experts pinned to the host.
 
+The census reads the run's opened files only: a MISSING file is one the run opens (a category's file only under its
+`--category`, a family's only inside `--family`), so a category the run did not ask never makes it INCOMPLETE. A test
+that names a `.gguf` that is no model file - absent on purpose, or a string a function reads as a name - spells it with
+the `no-such-` prefix (`NOT_A_MODEL_PREFIX`), and a file a test writes goes through its scratch calls; the census
+lists neither.
+
 A box gets its models by the run it is for: `bin/daslang -jit modules/dasLLAMA/performance/fetch_models.das -- --run
 "<run.das arguments>" --fetch` takes the runner's census of that run (`run.das -- <arguments> --list-missing`: the
 `MISSING` files the run opens, a category's file only under its `--category`, a family's only inside `--family`) and
 prints the plan first - a `FETCH` line a file its row pins by url (with the absent companions of that row), `MINT` for a
-`quantize` row with no url (minted by `fetch_models --convert -o <file>`), `CONVERT` for another recipe, `UNFETCHABLE` for a
-file no row names or a row pinning nothing, each with the test files that name it, and `PLAN` with the bytes and the room.
+`quantize` row with no url (minted by `fetch_models --convert -o <file>`), `CONVERT` for another recipe (by `--convert`
+where its route has one, else by hand), `UNFETCHABLE` for a file no row names - or that a row's recipe makes with its type
+swapped, hosted nowhere - or a row pinning nothing, each with the test files that name it, and `PLAN` with the bytes and the room.
 A plan short of room is `REFUSED`, by how much; without `--fetch` (or with `--dry-run`) the plan is all. A fetched file
 lands under the models directory at its row's bytes and sha256 through the server's download rail
 (`utils/common/verified_download.das`), its `.sha` sidecar beside it; an HTTP 401 or 403 is `NEEDS-ACCESS` - a gated
 file, and the fetch reads no token. The fleet runs the same step on its first pod against the volume's models
 directory before every `run` (`pod_fleet.das -- fetch` alone), its room the volume's quota (`--volume-gb`) less what
-`du` counts, then links the new files into every pod's folder; a fetch that fails or is refused starts no home.
+`du` counts, then links the new files into every pod's folder; a fetch that fails or is refused starts no home. A pod runs no
+category of `FLEET_SKIPPED_CATEGORIES` (`flash-next`, `glm45-air`: too big for a pod) unless the fleet's `--args` name it
+by `--category`: its files are never planned, fetched or missing there, and the fetch's line names what it left out.
 
 `all` (the default) runs the Metal kernel files (the `kernels` suite) and `test_model_image` - it omits
 `mtp`, `gpu-kernels`, `image-vulkan`, `model-free`, `stocked`, `wasm` and `examples`. The Mac model cells sit on
@@ -4446,7 +4458,8 @@ every official row, the image fixture, every ASR carrier and mmproj and every TT
 off-board row and no on-box parity oracle), and the fetch of a run's missing models (`../performance/fetch_models.das`
 `--run`): `test_fetch_plan` (a file's kind by its entry - url, quantize recipe, other recipe, none -, a fetched row's
 absent companions once, the bytes, the list read back, each kind's line, the room refusal, `NEEDS-ACCESS` on a 401 or
-403), `test_fetch_download_offline` (a `file://` source through the download rail: landed with its sidecar, a hash off
+403), `test_fetch_plan_type_sibling` (a file no row names that a row's recipe makes with its type swapped: unfetchable,
+said so, hosted nowhere), `test_fetch_download_offline` (a `file://` source through the download rail: landed with its sidecar, a hash off
 the pin refused and removed, a short transfer kept for the resume, the HTTP status read) and
 `test_fetch_download_online` (the smallest pinned huggingface.co file into the test's scratch directory at its pin; an
 offline box skips loudly).
@@ -4560,7 +4573,9 @@ cannot be stat'd, the child command carrying it), the model files a run names th
 dropping a climb, an absolute, a drive and a backslash path and the bare `.gguf` suffix), the census a fetch reads
 (`test_list_missing`: `--list-missing` prints a `<path>\t<files>` line a file alone, a subfolder's path among them,
 starting no child; `missing_opened` leaves a category's file out of a run naming no category and another family's out
-of a family run), the reap
+of a family run; `test_incomplete_kinds`: a `no-such-` name is no model, the plan's lines read back by kind, the
+selection a fetch takes without the runner-only flags, the REPORT's split by kind, the NEXT lines - fetch, make, and
+nothing on the box for a file no row pins), the reap
 (`test_reap_images`: the images and temp files a directory gained go, the kept ones and every other file stay; through
 `reap_after` a run without `--reap-images` removes nothing and one with it removes a subfolder's image too), the K/V
 start a `--poison-kv` run hands its children (`test_poison_kv_envs`: `DASLLAMA_KV_INIT=poison` on both shells' forms,
@@ -4609,7 +4624,8 @@ get none), `--full` adding `DASLLAMA_PARITY_FULL=1` to both, each log named by i
 `<home>.log` and `<home>/mem_peak.txt` under each home's name.
 `test_fleet_fetch` (pod-free): the fetch command - `fetch_models.das --run` over the run's own arguments, the volume's
 models directory its target, the room the volume's quota less `du`, never below zero, `FETCH-EXIT` its last line -
-`fetch_exit` reading the last such line and -1 where none came, and the link step `prep` shares.
+`fetch_exit` reading the last such line and -1 where none came, the link step `prep` shares, the categories a pod leaves
+out unless named (`FLEET_SKIPPED_CATEGORIES`, `fleet_left_out`), and the ssh keepalive.
 `test_fleet_prewarm` (pod-free): each home's run warms the CUDA kernels (`../harness/cuda_prewarm.das`) in the
 pod's tree after the copier starts and ahead of the model-free suite, a red prewarm reds `RUN-EXIT` without stopping
 the suites, the status reads its lines, and the tool's line and exit code (`cuda_warm_line`, `cuda_warm_exit` of
