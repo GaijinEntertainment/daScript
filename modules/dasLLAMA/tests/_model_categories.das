@@ -39,6 +39,11 @@ let CUDA_ONLY_EXCLUDE = "test_cuda_kernels,test_cuda_tower,test_cuda_tts"
 //! runs open none, unless the fleet's `--args` name one by `--category`
 let FLEET_SKIPPED_CATEGORIES = "flash-next,glm45-air"
 
+//! the files no host publishes, by the owner's rule: their cells run on the M5 alone, whose models directory holds them -
+//! the ru-stress carriers, converted from a checkpoint that is not distributed. A run elsewhere names each on an "M5-only by
+//! rule" line, never as a missing model
+let M5_ONLY_FILES = "ru-stress-rubert-base.gguf,ru-stress-rubert-base-f32.gguf"
+
 //! A model category: model files no run opens unless the run names the category. `stems` is a comma
 //! list - a file is the category's when its name starts with one of them; `opens` a comma list of
 //! stems of files no category holds - the towers its decoders pair with, the model whose test its

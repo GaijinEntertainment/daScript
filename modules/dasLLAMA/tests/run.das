@@ -659,6 +659,8 @@ struct RunCensus {
     opens : table<string; array<string>>          //! the gates and a model path: the files a load of it opens, none where closed
     walked : array<string>                        //! the files a test walking the model table opens (`spec_walked_files`)
     walked_read : bool
+    hosted_bin : table<string>                    //! the `.bin` files a run can fetch (`hosted_bin_names`)
+    hosted_read : bool
     reads : int                                   //! the sources read
     stats : int                                   //! the model paths whose state was read off the disk
 }
@@ -692,11 +694,47 @@ def spec_walked_files() : array<string> {
     return <- [for (s in specs); s.file; where !empty(s.parity.gen)]
 }
 
-//! the model files the source `name` opens: the names it quotes (`model_paths`), and where it walks the model table the
-//! rows it walks (`spec_walked_files`, read once a run)
+//! the ASR catalog's table, whose quoted `.bin` names are the speech carriers' files
+let ASR_TABLE = "modules/dasLLAMA/performance/profile_common.das"
+
+//! the `.bin` files a run can fetch: the spec table's rows and companions, the test fixtures, and the speech carriers the
+//! ASR catalog quotes (`ASR_TABLE`'s text) - none whose url is a `.gz` the fetch does not unpack. Non-private:
+//! test_run_suites.das pins it
+def hosted_bin_names() : table<string> {
+    var names : table<string>
+    var inscope specs <- model_specs()
+    for (s in specs) {
+        if (s.file |> ends_with(".bin")) {
+            names |> insert(s.file)
+        }
+        for (cp in s.companions) {
+            if (cp.name |> ends_with(".bin") && !(cp.url |> ends_with(".gz"))) {
+                names |> insert(cp.name)
+            }
+        }
+    }
+    for (f in test_fixtures()) {
+        if (f.name |> ends_with(".bin")) {
+            names |> insert(f.name)
+        }
+    }
+    for (n in quoted_paths(fread(ASR_TABLE), ".bin")) {
+        names |> insert(n)
+    }
+    return <- names
+}
+
+//! the model files the source `name` opens: the names it quotes (`model_paths`), the `.bin` files it quotes that a run can
+//! fetch (`hosted_bin_names`, read once a run), and where it walks the model table the rows it walks (`spec_walked_files`,
+//! read once a run)
 def census_models(var c : RunCensus; name : string) : array<string> {
     let text = census_text(c, name)
     var out <- model_paths(text)
+    if (!c.hosted_read) {
+        c.hosted_read = true
+        c.hosted_bin <- hosted_bin_names()
+    }
+    out |> push_from([for (b in quoted_paths(text, ".bin")); b; where key_exists(c.hosted_bin, b)])
     if (find(text, "model_specs()") >= 0) {
         if (!c.walked_read) {
             c.walked_read = true
@@ -1392,6 +1430,8 @@ struct SkipKinds {
     full : int   //! the full suite's alone: a large model, a cell no test wall admits
     child : int   //! the test child's exe not built: a dastest run outside the runner
     other : int   //! anything else: an absent device, an unarmed home, the interpreter
+    rule : int   //! a file a rule keeps off the box: an M5-only file, a file of a category the run did not ask
+    ruled : string   //! each such skip's line (`ruled_line`), one a line
 }
 
 def operator +=(var a : SkipKinds; b : SkipKinds) {
@@ -1400,20 +1440,48 @@ def operator +=(var a : SkipKinds; b : SkipKinds) {
     a.full += b.full
     a.child += b.child
     a.other += b.other
+    a.rule += b.rule
+    a.ruled = "{a.ruled}{b.ruled}"
 }
 
-//! a skip `reason` that names a file the box does not hold - `<name>.<ext> not present` -, not a module or device absent,
-//! and not a name of NOT_A_MODEL_PREFIX, which a test hands on absent on purpose
-def private names_absent_file(reason : string) : bool {
+//! the file a skip `reason` names the box does not hold - `<name>.<ext> not present` -, "" where it names none: a module
+//! or device absent, or a name of NOT_A_MODEL_PREFIX, which a test hands on absent on purpose
+def private absent_file(reason : string) : string {
     let at = find(reason, " not present")
-    return false if (at < 0)
+    return "" if (at < 0)
     let word = slice(reason, rfind(slice(reason, 0, at), " ") + 1, at)
-    return find(word, ".") > 0 && !(base_name(word) |> starts_with(NOT_A_MODEL_PREFIX))
+    return (find(word, ".") > 0 && !(base_name(word) |> starts_with(NOT_A_MODEL_PREFIX))) ? word : ""
+}
+
+//! the category whose stem starts the base name of `file`, case aside ("" where none does): a snapshot folder spells its
+//! model in lower case
+def private category_any_case(file : string) : string {
+    let name = to_lower(base_name(file))
+    for (cat in model_categories()) {
+        for (stem in split(cat.stems, ",")) {
+            let st = to_lower(strip(stem))
+            return cat.name if (!empty(st) && name |> starts_with(st))
+        }
+    }
+    return ""
+}
+
+//! the line of a skip a rule makes for the absent `file` under the run's `categories`, "" where no rule keeps it off the
+//! box: an M5-only file (`M5_ONLY_FILES`), a file of a category the run did not ask. Non-private: test_run_suites.das pins it
+def ruled_line(file, categories : string) : string {
+    let name = base_name(file)
+    return "M5-only by rule: {name}" if (list_names(M5_ONLY_FILES, name))
+    let cat = category_any_case(file)
+    return "" if (empty(cat) || list_names(categories, cat))
+    return "excluded by rule ({cat} runs only under --category {cat}): {name}"
 }
 
 //! the skip lines (`skipped: <reason>`) of a child's log `log_text`, counted by reason. Non-private: test_run_suites.das
 //! pins it
-def skip_kinds_of(log_text : string) : SkipKinds {
+def skip_kinds_of(log_text : string) : SkipKinds => skip_kinds_of(log_text, "")
+
+//! `skip_kinds_of` under the run's `categories`: an absent file a rule keeps off the box is that rule's skip
+def skip_kinds_of(log_text, categories : string) : SkipKinds {
     var kinds = SkipKinds()
     let mark = "skipped: "
     for (line in split(log_text, "\n")) {
@@ -1426,7 +1494,10 @@ def skip_kinds_of(log_text : string) : SkipKinds {
             kinds.filter++
         } elif (find(reason, "DASLLAMA_PARITY_FULL") >= 0) {
             kinds.full++
-        } elif (names_absent_file(reason) || find(reason, "missing sibling shard") >= 0) {
+        } elif (!empty(ruled_line(absent_file(reason), categories))) {
+            kinds.rule++
+            kinds.ruled = "{kinds.ruled}{ruled_line(absent_file(reason), categories)}\n"
+        } elif (!empty(absent_file(reason)) || find(reason, "missing sibling shard") >= 0) {
             kinds.missing++
         } else {
             kinds.other++
@@ -1438,8 +1509,9 @@ def skip_kinds_of(log_text : string) : SkipKinds {
 //! the REPORT's skip clause: `skipped` cells by `kinds` (a count past the lines read is said as unread) and the `missing`
 //! model files of the run's MISSING lines. Non-private: test_run_suites.das pins it
 def skip_report(skipped : int; kinds : SkipKinds; missing : int) : string {
-    let read = kinds.missing + kinds.filter + kinds.full + kinds.child + kinds.other
+    let read = kinds.missing + kinds.filter + kinds.full + kinds.child + kinds.other + kinds.rule
     let parts <- [for (part in [(n = kinds.missing, say = "a missing model or fixture"), (n = kinds.filter, say = "an arm, family or category filter"),
+                                (n = kinds.rule, say = "a file a rule keeps off the box (each on a ruled line)"),
                                 (n = kinds.full, say = "the full suite's alone"), (n = kinds.child, say = "the test child not built"),
                                 (n = kinds.other, say = "another reason (an absent device, an unarmed home)"),
                                 (n = skipped - read, say = "no reason line read")]); "{part.n} {part.say}"; where part.n > 0]
@@ -1539,12 +1611,15 @@ let NOT_A_MODEL_PREFIX = "no-such-"
 
 //! the model files `text` names under the models directory: every quoted name ending `.gguf` that is one file name or a
 //! relative path to one (`drafters/<dir>/<file>`); a name built by interpolation, an absolute path (a drive path too), a climb out (`..`),
-//! a pattern and a name of NOT_A_MODEL_PREFIX are not. Non-private: test_run_suites.das pins it
-def model_paths(text : string) : array<string> {
+//! a pattern, a comma list and a name of NOT_A_MODEL_PREFIX are not. Non-private: test_run_suites.das pins it
+def model_paths(text : string) : array<string> => <- quoted_paths(text, ".gguf")
+
+//! `model_paths` over the quoted names ending `ext`
+def private quoted_paths(text, ext : string) : array<string> {
     var names : table<string>
     for (part in split(text, "\"")) {
-        if (part |> ends_with(".gguf") && part != ".gguf" && find(part, "\{") < 0 && !(part |> starts_with("/")) && find(part, "..") < 0
-                && find(part, "\\") < 0 && find(part, " ") < 0 && find(part, "*") < 0 && find(part, ":") < 0
+        if (part |> ends_with(ext) && part != ext && find(part, "\{") < 0 && !(part |> starts_with("/")) && find(part, "..") < 0
+                && find(part, "\\") < 0 && find(part, " ") < 0 && find(part, "*") < 0 && find(part, ":") < 0 && find(part, ",") < 0
                 && !(base_name(part) |> starts_with(NOT_A_MODEL_PREFIX))) {
             names |> insert(part)
         }
@@ -1877,15 +1952,23 @@ def missing_list_text(missing : array<tuple<name : string; asked : string>>) : s
 }
 
 //! the `missing` files a run under `cfg` opens: a category's file only where the run names its category (--category), a
-//! family's only inside --family - the gates `opened_models` reads. Non-private: test_run_suites.das pins it
+//! family's only inside --family - the gates `opened_models` reads -, never an M5-only file (`M5_ONLY_FILES`). Non-private:
+//! test_run_suites.das pins it
 def missing_opened(cfg : RunArgs; missing : array<tuple<name : string; asked : string>>) : array<tuple<name : string; asked : string>> =>
-    <- [for (m in missing); m; where empty(category_gate(m.name, cfg.category).why) && empty(family_skip_reason(m.name, cfg.family))]
+    <- [for (m in missing); m; where !list_names(M5_ONLY_FILES, base_name(m.name))
+        && empty(category_gate(m.name, cfg.category).why) && empty(family_skip_reason(m.name, cfg.family))]
 
 //! a MISSING info line a model file the run's `files` name, the run opens (`missing_opened`: the gate `--list-missing`
 //! reads) and the models directory does not hold; returns them - the REPORT line counts them and names the first few
 def private log_missing_models(var disk : RunCensus; cfg : RunArgs; files : array<string>) : array<tuple<name : string; asked : string>> {
     let dir = models_dir_resolved()
-    var inscope missing <- missing_opened(cfg, missing_models(disk, files, dir))
+    var inscope named <- missing_models(disk, files, dir)
+    for (m in named) {
+        if (list_names(M5_ONLY_FILES, base_name(m.name))) {
+            to_log(LOG_INFO, "M5-only by rule: {m.name} - never hosted, its cells run on the M5 (named by {m.asked})\n")
+        }
+    }
+    var inscope missing <- missing_opened(cfg, named)
     for (m in missing) {
         to_log(LOG_INFO, "MISSING {m.name}: {dir} does not hold it, and its cells skip (named by {m.asked})\n")
     }
@@ -2295,7 +2378,7 @@ def private run_files(var disk : RunCensus; cfg : RunArgs; files : array<string>
             let verdict = child_verdict(rc, summary, log_text)
             to_log(rc == 0 ? LOG_INFO : LOG_ERROR, "DONE {tag}: {seat} exit={rc} {verdict} elapsed={secs}s log={log_path}\n")
             tally.skipped += skipped_cells(summary)
-            tally.kinds += skip_kinds_of(log_text)
+            tally.kinds += skip_kinds_of(log_text, cfg.category)
             tally.cached += cached_files(log_text)
             reap_after(cfg, models, kept_images, tag)
             continue if (rc == 0)
@@ -2666,6 +2749,17 @@ def scope_relaxed_in(cfg : RunArgs; full : bool) : string {
         + (cfg.skip > 0 ? " resumed at child {cfg.skip}" : ""))
 }
 
+//! each skip line a rule made (`SkipKinds.ruled`) once, as an info line: an M5-only file, a category the run did not ask
+def private log_ruled(lines : string) {
+    var seen : table<string>
+    for (line in split(lines, "\n")) {
+        if (!empty(line) && !key_exists(seen, line)) {
+            seen |> insert(line)
+            to_log(LOG_INFO, "{line}\n")
+        }
+    }
+}
+
 //! the run tells the next step itself: what ran, what it skipped and why, the `missing` model files - an INCOMPLETE run
 //! naming them and how to get them -, what is still owed
 def private print_report(cfg : RunArgs; areas : array<string>; n_files, n_excluded : int; missing : array<string>; kinds : MissingKinds;
@@ -2680,6 +2774,7 @@ def private print_report(cfg : RunArgs; areas : array<string>; n_files, n_exclud
         to_log(LOG_ERROR, "STOPPED, the files after it not run: {tally.walled}\n")
     }
     let skips = skip_report(tally.skipped, tally.kinds, length(missing))
+    log_ruled(tally.kinds.ruled)
     let incomplete = incomplete_clause(missing, tally.kinds)
     let level = empty(incomplete) ? report_level(tally.failures, tally.skipped, length(missing)) : LOG_ERROR
     let by_kind = empty(missing) ? "" : missing_kinds_clause(kinds)

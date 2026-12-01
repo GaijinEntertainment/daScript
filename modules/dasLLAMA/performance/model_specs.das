@@ -80,9 +80,12 @@ def mint_steps(source_present, imatrix_present : bool) : MintSteps {
 //! llama.cpp's repository at a commit of its own history, where its tokenizer vocabularies and their corpora sit
 let LLAMA_CPP_RAW = "https://raw.githubusercontent.com/ggml-org/llama.cpp/ebd048fc5e4b43ec4e0b4abe0b9bf66e1724dad0"
 
-//! The files a test reads that are no model: llama.cpp's tokenizer vocabularies, each with the `.inp` / `.out` corpora
-//! beside it, pinned at a commit. No catalog view reads this list, so no bench or board sweep loads a vocabulary;
-//! `fetch_models.das --run` plans a fixture where a run names it, its corpora beside it
+//! llama2.c's repository at a commit, where its tokenizer sits
+let LLAMA2C_RAW = "https://raw.githubusercontent.com/karpathy/llama2.c/350e04fe35433e6d2941dce5a1f53308f87058eb"
+
+//! The files a test reads that are no catalog model: llama.cpp's tokenizer vocabularies, each with the `.inp` / `.out`
+//! corpora beside it, and llama2.c's stories15M checkpoint and tokenizer, pinned at a commit. No catalog view reads this
+//! list, so no sweep loads one; `fetch_models.das --run` plans a fixture where a run names it, its corpora beside it
 def test_fixtures() : array<ProvEntry> {
     return <- [
         ProvEntry(name = "ggml-vocab-gemma-4.gguf", root = "llm", url = "{LLAMA_CPP_RAW}/models/ggml-vocab-gemma-4.gguf", bytes = 15776467l,
@@ -126,7 +129,12 @@ def test_fixtures() : array<ProvEntry> {
         ProvEntry(name = "ggml-vocab-qwen35.gguf.inp", root = "llm", url = "{LLAMA_CPP_RAW}/models/ggml-vocab-qwen35.gguf.inp", bytes = 2651l,
             sha256 = "0fc6547e7876cd5b2ef64a9d319c6e39040eb53986660bd4227ed7ddef017a94"),
         ProvEntry(name = "ggml-vocab-qwen35.gguf.out", root = "llm", url = "{LLAMA_CPP_RAW}/models/ggml-vocab-qwen35.gguf.out", bytes = 3570l,
-            sha256 = "5efe225820325303857d0a087a8d59216f0d1e9a9e31133e7a5b44c3c4e1e9ca")
+            sha256 = "5efe225820325303857d0a087a8d59216f0d1e9a9e31133e7a5b44c3c4e1e9ca"),
+        ProvEntry(name = "stories15M.bin", root = "llm",
+            url = "{HF}/karpathy/tinyllamas/resolve/0bd21da7698eaf29a0d7de3992de8a46ef624add/stories15M.bin", bytes = 60816028l,
+            sha256 = "cd590644d963867a2b6e5a1107f51fad663c41d79c149fbecbbb1f95fa81f49a"),
+        ProvEntry(name = "tokenizer.bin", root = "llm", url = "{LLAMA2C_RAW}/tokenizer.bin", bytes = 433869l,
+            sha256 = "50a52ef822ee9e83de5ce9d0be0a025a773d019437f58b5ff9dcafb063ece361")
     ]
 }
 

@@ -975,7 +975,7 @@ struct public TestEnv {
     gc_stress : bool = false
 
     @clarg_path
-    @clarg_doc = "Directory of llama2.c reference checkpoints for the forward/decode parity tests."
+    @clarg_doc = "Directory of llama2.c reference checkpoints for the forward/decode parity tests; unset, the models directory."
     llama2c_dir : string = ""
 
     @clarg_path

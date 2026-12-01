@@ -13,7 +13,7 @@ require dasllama/dasllama_math  // with_dasllama_jobque_ + the runtime knob sett
 
 // End-to-end oracle: needs llama2.c's stories15M.bin + tokenizer.bin (gitignored, 60MB).
 // Skips cleanly when absent (e.g. in CI), so it's a real regression locally and a no-op elsewhere.
-// override the machine-local llama2.c checkout with DASLLAMA_LLAMA2C_DIR (e.g. on the x64 handoff box)
+// Both sit in the models directory (`test_fixtures` pins them); DASLLAMA_LLAMA2C_DIR names another folder
 let MODEL_PATH = path_join(llama2c_dir(), "stories15M.bin")
 let TOKENIZER_PATH = path_join(llama2c_dir(), "tokenizer.bin")
 // llama2.c greedy (-t 0.0): empty-prompt IDs, and encode("Once upon a time", bos).

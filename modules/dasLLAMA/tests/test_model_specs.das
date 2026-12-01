@@ -553,7 +553,15 @@ def test_fetch_download_online(t : T?) {
     rmdir_rec(dir, why)
 }
 
-[test(description = "Every test fixture pins its source at a commit (no branch name) with bytes and sha256, each tokenizer vocabulary carries its .inp and .out corpora beside it, and no fixture is a spec row, a provenance entry or a catalog row - no sweep loads one")]
+//! `s` is digits and lower-case hex letters alone: a commit's spelling
+def private is_lower_hex(s : string) : bool {
+    for (c in s) {
+        return false if (!is_number(c) && (c < 'a' || c > 'f'))
+    }
+    return true
+}
+
+[test(description = "Every test fixture pins its source at a commit (no branch name) with bytes and sha256, each tokenizer vocabulary carries its .inp and .out corpora beside it, llama2.c's checkpoint and tokenizer are fixtures, and no fixture is a spec row, a provenance entry or a catalog row - no sweep loads one")]
 def test_fixtures_pinned(t : T?) {
     var inscope fixtures <- test_fixtures()
     let names <- {for (f in fixtures); f.name}
@@ -563,9 +571,8 @@ def test_fixtures_pinned(t : T?) {
     let rows <- {for (s in full); s.file}
     var vocabs = 0
     for (f in fixtures) {
-        let at = find(f.url, "/llama.cpp/")
-        let rev = at < 0 ? "" : slice(f.url, at + length("/llama.cpp/"), at + length("/llama.cpp/") + 40)
-        t |> success(f.url |> starts_with("https://") && length(rev) == 40 && find(rev, "/") < 0, "{f.name} names its source at a commit: {f.url}")
+        var inscope revs <- [for (part in split(f.url, "/")); part; where length(part) == 40 && is_lower_hex(part)]
+        t |> success(f.url |> starts_with("https://") && length(revs) == 1, "{f.name} names its source at a commit: {f.url}")
         t |> success(f.bytes > 0l && length(f.sha256) == 64, "{f.name} pins bytes and sha256")
         t |> success(!key_exists(pinned, f.name) && !key_exists(rows, f.name), "{f.name} is no spec row and no provenance entry")
         if (f.name |> ends_with(".gguf")) {
@@ -574,6 +581,7 @@ def test_fixtures_pinned(t : T?) {
         }
     }
     t |> equal(vocabs, 7, "the seven vocabularies test_tokenizer.das reads")
+    t |> success(key_exists(names, "stories15M.bin") && key_exists(names, "tokenizer.bin"), "llama2.c's checkpoint and tokenizer")
 }
 
 [test(description = "`tts_catalog` holds exactly the spec rows carrying a TTS voice, at least five, each found by file through `tts_spec_of`, and an off-board TTS model has no cell")]

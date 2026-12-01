@@ -114,8 +114,9 @@ def asr_samples(t : T?; name : string) : array<float> {
 //! an ASR family's oracle dumps under the model root, beside the TTS families' `tts_oracle/`
 def asr_oracle_dir(family : string) : string => path_join(models_dir(), "asr_oracle/{family}")
 
-//! the machine-local llama2.c checkout (stories15M.bin, tokenizer.bin); override with DASLLAMA_LLAMA2C_DIR (e.g. the x64 handoff box)
-def llama2c_dir() : string => root_or(g_env_test.llama2c_dir, "/Users/borisbatkin/Work/llama2.c")
+//! where llama2.c's stories15M.bin and tokenizer.bin sit: the models directory, as `test_fixtures` pins them; DASLLAMA_LLAMA2C_DIR
+//! names another folder
+def llama2c_dir() : string => root_or(g_env_test.llama2c_dir, models_dir())
 
 //! `body` with the half rows' form pinned and no bake target armed, both put back after it
 def with_rows_f32(floats : bool; body : block<() : void>) {

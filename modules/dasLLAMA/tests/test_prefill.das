@@ -28,7 +28,7 @@ require _compares   // mismatch_rel, logits_maxdiff: the tile arm's bar
 // same dot on both paths, as the Q8 cell's portable pin is - and one tile cell holds the shipped walk's
 // last-position logits within PREFILL_TILE_REL of Nx forward.
 // Needs llama2.c's stories15M.bin (gitignored, 60MB); skips cleanly when absent.
-// override the machine-local llama2.c checkout with DASLLAMA_LLAMA2C_DIR (e.g. on the x64 handoff box)
+// It sits in the models directory (`test_fixtures` pins it); DASLLAMA_LLAMA2C_DIR names another folder
 let MODEL_PATH = path_join(llama2c_dir(), "stories15M.bin")
 let TOKENIZER_PATH = path_join(llama2c_dir(), "tokenizer.bin")
 let PREFILL_TILE_REL = 1.0e-4   // ten times the 1e-5 six layers of the tile's lane rounding put on the 15M model's logits

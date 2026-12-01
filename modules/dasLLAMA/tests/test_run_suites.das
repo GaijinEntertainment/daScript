@@ -1384,8 +1384,9 @@ def test_list_missing(t : T?) {
     let rc = run_runner("--suite stocked --only gemma4_e2b --batch 1 --list-missing --das /usr/bin/false", out, "DASLLAMA_MODELS_DIR={dir} ")
     t |> equal(rc, 0, "the list exits clean:\n{out}")
     t |> success(find(out, "START ") < 0 && find(out, "REPORT") < 0 && find(out, "ONLY ") < 0 && find(out, "MISSING") < 0, "the runner prints the list alone and starts no child:\n{out}")
-    //! the test's own `-module-cache` flag prints its record's line ahead of the runner's
-    var inscope lines <- [for (ln in split(out, "\n")); ln; where !empty(ln) && !(ln |> starts_with("ser: ")) && !(ln |> starts_with("deser: "))]
+    //! the test's own `-module-cache` flag and a forced tune file print their notes ahead of the runner's
+    var inscope lines <- [for (ln in split(out, "\n")); ln; where !empty(ln) && !(ln |> starts_with("ser: ")) && !(ln |> starts_with("deser: "))
+        && !(ln |> starts_with("llvm_tune: "))]
     t |> success(!empty(lines) && !has_value([for (ln in lines); find(ln, "\t") > 0], false), "every line is a path and its askers:\n{out}")
     t |> success(has_value([for (ln in lines); ln |> starts_with("gemma-4-E2B-it-Q8_0.gguf\t")], true), "the file's own model:\n{out}")
     t |> success(has_value([for (ln in lines); ln |> starts_with("drafters/")], true), "a subfolder's model by its path:\n{out}")
@@ -2129,6 +2130,42 @@ def test_spec_walk_census(t : T?) {
     by_cat.category = "qwen3-8b"
     t |> success(has_value([for (m in missing_opened(by_cat, missing)); m.name], "Qwen3-8B-BF16.gguf"), "the category run that names it opens it")
     t |> success(!has_value([for (m in missing_opened(RunArgs(), missing)); m.name], "Qwen3-8B-BF16.gguf"), "a run naming no category does not")
+}
+
+[test(description = "A skip a rule makes is no missing model: an M5-only file is said M5-only by rule wherever the run stands, a file of a category the run did not ask - the snapshot folder's lower-case spelling too - is excluded by rule and missing on the run that names its category; the census leaves an M5-only file off the missing list")]
+def test_rule_skips(t : T?) {
+    t |> equal(ruled_line("ru-stress-rubert-base.gguf", ""), "M5-only by rule: ru-stress-rubert-base.gguf", "an M5-only file")
+    t |> equal(ruled_line("/root/models/ru-stress-rubert-base-f32.gguf", "qwen15-moe"), "M5-only by rule: ru-stress-rubert-base-f32.gguf", "by its base name, whatever the run names")
+    let kap = ruled_line("/root/.cache/kapitsa/models/qwen3.8-flash-next-4bit", "")
+    t |> success(find(kap, "excluded by rule (flash-next runs only under --category flash-next)") == 0, "the lower-case snapshot folder is the category's: {kap}")
+    t |> equal(ruled_line("/root/.cache/kapitsa/models/qwen3.8-flash-next-4bit", "flash-next"), "", "the run that names the category misses it")
+    t |> equal(ruled_line("SmolLM2-135M-Instruct-Q8_0.gguf", ""), "", "a file no rule keeps off is missing")
+    let log = ("[I] \tskipped: ru-stress-rubert-base.gguf not present\n[I] \tskipped: snapshot /root/.cache/kapitsa/models/qwen3.8-flash-next-4bit not present\n"
+        + "[I] \tskipped: SmolLM2-135M-Instruct-Q8_0.gguf not present\n")
+    let kinds = skip_kinds_of(log, "")
+    t |> equal(kinds.rule, 2, "two skips a rule makes")
+    t |> equal(kinds.missing, 1, "one missing model")
+    t |> success(find(kinds.ruled, "M5-only by rule: ru-stress-rubert-base.gguf\n") == 0, "the M5-only line: {kinds.ruled}")
+    t |> success(find(skip_report(3, kinds, 0), "2 a file a rule keeps off the box") >= 0, skip_report(3, kinds, 0))
+    let m5 <- [(name = "ru-stress-rubert-base.gguf", asked = "test_tts_g2p_ru.das"), (name = "SmolLM2-135M-Instruct-Q8_0.gguf", asked = "x.das")]
+    t |> equal(join([for (m in missing_opened(RunArgs(), m5)); m.name], ","), "SmolLM2-135M-Instruct-Q8_0.gguf", "an M5-only file is never MISSING")
+}
+
+[test(description = "The census sees a hosted `.bin` file a test quotes - the speech carriers, the llama2.c checkpoint and tokenizer - and no `.bin` name a test writes or no catalog holds")]
+def test_hosted_bin_census(t : T?) {
+    var inscope hosted <- hosted_bin_names()
+    for (name in fixed_array("stories15M.bin", "tokenizer.bin", "ggml-tiny-q8_0.bin", "canary-qwen-2.5b-encoder-f32.bin",
+            "ggml-parakeet-tdt-0.6b-v2-f32.bin", "ggml-parakeet-tdt-0.6b-v3-q8_0.bin")) {
+        t |> success(key_exists(hosted, name), "{name} is a hosted .bin")
+    }
+    t |> success(!key_exists(hosted, "synth_ru_stem.bin") && !key_exists(hosted, "no_such_vad.bin"), "a name a test writes is none")
+    let dir = path_join(test_temp_dir(), "dasllama_hosted_bin")
+    mkdir_rec(dir)
+    var inscope missing <- missing_models(suite_files("stocked"), dir)
+    let names <- {for (m in missing); m.name}
+    for (name in fixed_array("stories15M.bin", "ggml-tiny-q8_0.bin", "canary-qwen-2.5b-encoder-f32.bin")) {
+        t |> success(key_exists(names, name), "the stocked census misses {name} in an empty directory")
+    }
 }
 
 //! the names of `missing`
