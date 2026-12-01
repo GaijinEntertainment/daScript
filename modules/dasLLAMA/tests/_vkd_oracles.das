@@ -18,6 +18,7 @@ require dasllama/dasllama_math
 require dasllama/dasllama_gpu_math
 require dasllama/dasllama_math_default
 require dasllama/dasllama_vulkan_classes
+require dasllama/dasllama_gpu_host_twin   // host_kq_cls: the kq class a format decodes through on the CPU
 require dasllama/dasllama_gpu_tier
 require dasllama/dasllama_vulkan_common   // upload_region_at: the sentinel fills
 require dasllama/dasllama_gpu_rail   // rail_seat, TOWER_BUFS: `cell_launch`'s seats
@@ -502,75 +503,8 @@ def k6f16_gemm_oracle(wq : array<uint>; wsu : array<uint>; xf : array<uint>;
 
 // a kq class instance with plane members bound — its blk_contrib IS the per-block dequant
 // bit-math under test, callable on the CPU (no subgroup machinery inside)
-def kq_cls_ref(fmt : int; wq, ws, xq : array<uint>; xs : array<float>) : KqGemvBase? {   // nolint:STYLE037 - one arm a superblock format
-    var k : KqGemvBase?
-    if (fmt == int(KqFmt.k4)) {
-        k = new KqGemvK4()
-    } elif (fmt == int(KqFmt.q40)) {
-        k = new KqGemvQ40()
-    } elif (fmt == int(KqFmt.k5)) {
-        k = new KqGemvK5()
-    } elif (fmt == int(KqFmt.iq4xs)) {
-        k = new KqGemvIq4xs()
-    } elif (fmt == int(KqFmt.iq3s4)) {
-        k = new KqGemvIq3s4()   // an arithmetic codebook - no workgroup state to fill
-    } elif (fmt == int(KqFmt.k3)) {
-        k = new KqGemvK3()
-    } elif (fmt == int(KqFmt.iq3s)) {
-        var ki = new KqGemvIq3s()
-        for (i in range(512)) {   // the CPU replay never runs the staging kernel head - fill the workgroup grid here
-            ki.gridw[i] = IQ3S_GRID[i]
-        }
-        k = ki
-    } elif (fmt == int(KqFmt.iq3xxs)) {
-        var kx = new KqGemvIq3xxs()
-        for (i in range(256)) {   // same replay rule: the halved grid fills here
-            kx.gridw[i] = IQ3XXS_GRID[i]
-        }
-        k = kx
-    } elif (fmt == int(KqFmt.iq4nl)) {
-        k = new KqGemvIq4nl()   // pure-ALU codebook - no workgroup state to fill
-    } elif (fmt == int(KqFmt.nv4)) {
-        k = new KqGemvNv4()   // the doubled e2m1 lanes by arithmetic - no workgroup state to fill
-    } elif (fmt == int(KqFmt.k2)) {
-        k = new KqGemvK2()   // pure ALU - no workgroup state to fill
-    } elif (fmt == int(KqFmt.tq2)) {
-        k = new KqGemvTq2()
-    } elif (fmt == int(KqFmt.tq1)) {
-        k = new KqGemvTq1()
-    } elif (fmt == int(KqFmt.iq2s)) {
-        var k2s = new KqGemvIq2s()
-        for (i in range(2048)) {   // same replay rule: the u64 grid's word pairs fill here
-            k2s.gridw[i] = IQ2S_GRID[i]
-        }
-        k = k2s
-    } elif (fmt == int(KqFmt.iq2xs)) {
-        var k2x = new KqGemvIq2xs()
-        for (i in range(1024)) {   // same replay rule, the 512-entry grid's word pairs
-            k2x.gridw[i] = IQ2XS_GRID[i]
-        }
-        k = k2x
-    } elif (fmt == int(KqFmt.iq2xxs)) {
-        var k2xx = new KqGemvIq2xxs()
-        for (i in range(512)) {   // same replay rule, the 256-entry grid's word pairs
-            k2xx.gridw[i] = IQ2XXS_GRID[i]
-        }
-        k = k2xx
-    } elif (fmt == int(KqFmt.iq1s)) {
-        var k1s = new KqGemvIq1s()
-        for (i in range(1024)) {   // same replay rule, the 1-bit grid two entries a word
-            k1s.gridw[i] = IQ1S_GRID[i]
-        }
-        k = k1s
-    } elif (fmt == int(KqFmt.iq1m)) {
-        var k1m = new KqGemvIq1m()
-        for (i in range(1024)) {
-            k1m.gridw[i] = IQ1S_GRID[i]
-        }
-        k = k1m
-    } else {
-        k = new KqGemvK6()
-    }
+def kq_cls_ref(fmt : int; wq, ws, xq : array<uint>; xs : array<float>) : KqGemvBase? {
+    var k = host_kq_cls(kq_fmt_of_slot(fmt))
     k.wq := wq
     k.wq4 <- to_u4(wq)
     k.wsu := ws
