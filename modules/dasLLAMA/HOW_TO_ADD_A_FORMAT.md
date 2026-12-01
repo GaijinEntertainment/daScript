@@ -579,9 +579,10 @@ The IQ4_XS arms:
    `harness/vk_gemv_probe.das <n> <d>` sweep, its three lane splits per format (0 = the whole
    subgroup, 16, 8) over the row lengths the families serve; the rule itself is
    `ARCHITECTURE_GPU_SHARED_GEMM.md#kq-gemv-lanes` (`kq-gemv-lanes`).
-6. Tests: `tests/_vkd_oracles.das` `kq_cls_ref` arm (the class-on-CPU oracle - the replay never
-   runs the kernel head, so any workgroup state the kernel stages, a grid table among them, is
-   filled there or the device compares against zeros), the family cells in
+6. Tests: `tests/_vkd_oracles.das` `kq_cls_ref` (the class-on-CPU oracle, which takes the format's
+   class from the host twin's `host_kq_cls` - the replay never runs the kernel head, so any
+   workgroup state the kernel stages, a grid table among them, is filled in the twin's
+   `host_kq_new` arm or the device compares against zeros), the family cells in
    `tests/test_vulkan_kernels.das`, and - because the codebook pack is new bit-math that a
    class-vs-device compare cannot see (both sides run the same `iq4_word`) - a float dequant
    straight off the plane bytes that the class oracle must match - iq4xs's is
@@ -615,8 +616,8 @@ The IQ4_XS arms:
    device arm, `rm_dev_tile4` in `dasllama_blocks.das`). The host twin (`dasllama_gpu_host_twin.das`, both discrete
    homes': the format's GEMV template stamped with no dispatch home and run on the CPU - the kq family's `blk_contrib`
    through `KqGemvBase`, a per-32 or mx4 format's `blk_words` + `blk_xdot` on its own leaf) is the device layout's test
-   oracle: a superblock format adds its `Host*` leaf and joins `host_kq_cls` with the grid fill the oracle's `kq_cls_ref`
-   arm makes, a per-32 format a leaf, a pointer on `HostTwin` and an arm of `host_rows`, and `host_twin_serves` admits it. The cells are
+   oracle: a superblock format adds its `Host*` leaf and joins `host_kq_cls` with its grid fill, the class the kernel
+   suite's `kq_cls_ref` runs too, a per-32 format a leaf, a pointer on `HostTwin` and an arm of `host_rows`, and `host_twin_serves` admits it. The cells are
    `tests/test_vulkan_host_twin.das`: the format joins its family's list in the twin cell, the row-major cell and
    the tile cell, and the planar stack the shell takes - `synth_kq_region` for a superblock format, the fixture's
    block builder through `kq_transcode_superblock` for a per-32 one - must land the same gather the engine
