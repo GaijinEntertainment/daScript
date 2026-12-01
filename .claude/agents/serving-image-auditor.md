@@ -93,15 +93,17 @@ new CALLER of it outside a mint:
 7. **A format a home cannot read as stored.** A format added to a device kernel family without
    its row-major CPU form, or the reverse, so the hybrid's host half would need a second layout.
 
-**What the census check already covers.** `modules/dasLLAMA/REVIEW.das`'s serving-image census
-(`modules/dasLLAMA/ARCHITECTURE_IMAGE_SERVING.md#serving-image-mint-only`) fails a call of a converter its
-`SI_CONVERTERS` table names from any function outside that converter's row, and a definition
-under a name its `SI_DELETED` table holds. Do not spend the reading on those: spend it on what a
-name list cannot see - a new converter under a new name, a kept second copy of a weight, a silent
-fallback to another home, a writer reached from a load through a licensed function. A diff that
-adds a mint writer adds its row (the converter and the mint functions that call it) in the same
-change; a diff that deletes a converter under this rule adds its name and one-line reason to
-`SI_DELETED`. A row added for a function that also runs at load, attach or serve is a finding.
+**What the compiler already covers.** The `[mint_only]` annotation
+(`modules/dasLLAMA/ARCHITECTURE_IMAGE_SERVING.md#serving-image-mint-only`) refuses a call of a
+converter, or its address taken, from any function that does not carry `[mint_only]` itself; a
+`[mint_only(root = true, ...)]` function - a mint entry - is callable from anywhere, and test, harness
+and benchmark code is outside the rule: it runs on no load path. Do not spend
+the reading on those calls: spend it on what the annotation cannot see - a new converter that
+carries no `[mint_only]`, a kept second copy of a weight, a silent fallback to another home, a
+writer reached from a load through a root. A diff that adds a function writing weight bytes from
+one layout into another annotates it in the same change. A root on a function that runs when an
+existing image is loaded, attached, re-armed or served is a finding; a root that runs only where the
+source file is read and no image is mapped is a mint.
 
 ## Verdicts
 

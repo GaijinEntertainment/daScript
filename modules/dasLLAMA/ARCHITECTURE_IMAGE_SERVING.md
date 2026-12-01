@@ -35,11 +35,30 @@ The CPU interleave is laid by the region list the layout module registers
 applied per streamed job. The device gathers read the source's own block order - the mint's job
 view - at one row a group with no bias; no writer reads the CPU interleave or the Metal blob.
 
-`modules/dasLLAMA/REVIEW.das` holds the converter census: `SI_CONVERTERS` names each converter with
-the functions that call it, all of them inside a mint; `SI_DELETED` names the converters and knobs
-that loaded a second layout and are gone. Its check reads every function of `dasllama/` and
-`utils/dasllama-*` with comments and string literals blanked, and finds a call by the name followed
-by `(`, a `$` block, `<|`, or after `|>`, or taken as `@@name`, on any line.
+Every converter carries `[mint_only(description = "this converts <what> into <what>")]`
+(`dasllama/dasllama_mint_only.das`), and every mint entry and writer that calls one carries it too;
+a function that is a mint - it writes one home's image or lane off the source file - carries
+`[mint_only(root = true, description = ...)]`. The compiler enforces the reach in every program that
+compiles the engine, the interpreter's and the JIT's alike, at no run-time cost: the annotation's
+call check refuses a call of a non-root `[mint_only]` function from a function without the
+annotation, and its lint pass refuses `@@` of one - a hook registration - the same way. A root is
+callable from anywhere: the roots are where a load, a bake or a stage enters the mint. The caller
+is the function whose declaration holds the call, so a lambda or a block inside a `[mint_only]`
+function is inside the mint. A caller whose own file sits in a test area - `modules/dasLLAMA/tests/`,
+`harness/`, `benchmarks/`, a dasllama tool's `test_*.das` files and `tests/` folders (`TEST_AREAS`) - is
+not checked: that code runs on no load path, and its fixtures call converters to check their bytes. A
+bare `[mint_only]`, or an empty description, does not compile. The call check runs on every compile;
+the address-take check runs in the lint pass, so a file that sets `options lint = false` is not
+checked for `@@` of a converter, and no dasLLAMA engine file sets it.
+
+The conversion bottoms out in the kernel backends' repack slots (`g_repack_q8q8`, `g_repack_kq`,
+`g_repack_mx4`, the per-32 table) - function pointers a backend registers at start-up and a
+converter invokes - and in helpers serving calls as well: `quantize_q8_0_into`, and
+`repack_q8q8_weight`, through which the MoE prefill's MXFP4 expansion interleaves its scratch.
+Neither is annotated: an invoke through a slot is not a call the check sees, and a helper serving
+calls is not a converter. Annotating a converter is its author's duty and a review matter: the
+compiler holds every annotated converter to the mint, and does not find a converter nobody
+annotated.
 
 ### A load, an attach and a switch-in copy {#serving-image-copy-only}
 
