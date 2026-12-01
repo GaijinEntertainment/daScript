@@ -180,7 +180,8 @@ def private discrete_kernels_text(red : bool) : string {
 
 //! the CUDA home's stamps of every green discrete template, so the
 //! shared-template homes check sees both discrete homes stamp each
-let CUDA_CLASSES_TEXT = ("options gen2\n\nrequire spirv/spirv_markers\n\n" +
+let CUDA_CLASSES_TEXT = ("options gen2\noptions disable_auto_inline\n\n" +
+    "require spirv/spirv_markers\n\n" +
     "class CuArRows : ArBase \{\n\}\n\nclass CuArComb : ArCombG4T \{\n\}\n\n" +
     "class CuK4Khr : K4Cm2T \{\n\}\n\n" +
     "class CuQ8Khr : Q8Cm2T \{\n\}\n\nclass CuK4Gemv : K4GemvT \{\n    override RR = 2\n\}\n")
@@ -188,17 +189,17 @@ let CUDA_CLASSES_TEXT = ("options gen2\n\nrequire spirv/spirv_markers\n\n" +
 //! the Vulkan home's class surface over `discrete_kernels_text`'s
 //! templates (the schedule widths, the e-column alias roster is the
 //! kqformat fixture). Green: the row-slab stamps, one of them a
-//! small-slab twin, the GEMV stamp, the k4 and
+//! small-slab twin, the GEMV stamp, the inline option, the k4 and
 //! q8 khr / m / s stamps (both formats alias the m stamp, so no e
 //! stamp), each khr stamp with its rotated-walk alternate, both
-//! ladder trios stamped. Red: no stamp of K5; a K4 e
-//! stamp the aliasing ladder never picks, its A tile and unroll
+//! ladder trios stamped. Red: no inline option; no stamp of K5; a
+//! K4 e stamp the aliasing ladder never picks, its A tile and unroll
 //! contradicting its BK 32; a K6 whose s stamp steps 32 while the
 //! roster aliases it; no m stamp of K3, which sits on the roster; a
 //! K2 stepping 64 on both columns off the roster; the khr ladders
 //! hand-written, the engine's ladder skipping k5's e tile
 def private vk_classes_text(red : bool) : string {
-    var parts <- [("options gen2\n\n" +
+    var parts <- [((red ? "options gen2\n\n" : "options gen2\noptions disable_auto_inline\n\n") +
         "class VkArRows : ArBase \{\n\}\n\n" +
         "class VkArRowsSmall : ArBase \{\n    override ROW_CAP = 2048u\n\}\n\n" +
         "class VkArComb : ArCombG4T \{\n\}\n\n" +
@@ -404,6 +405,7 @@ let DASLLAMA_RED_NEEDLE_CENSUS <- [
     "format k9 stamps kq_mm twins and races none",
     "format k9 stamps dense twins and has no dev-W dequant pass",
     "dasllama_image.das: the image layout closure changed",
+    "dasllama_vulkan_classes.das: a kernel class file declares `options disable_auto_inline`",
     "dasllama_gpu_kernels_discrete.das: khr_stage16 on KqCm2BatchT has a body",
     ("the add+rms row slab pair disagrees: RDEC_AR_MAX_DIM 4096 (dasllama_gpu_tier.das), " +
         "ArBase's ROW_CAP 8192"),

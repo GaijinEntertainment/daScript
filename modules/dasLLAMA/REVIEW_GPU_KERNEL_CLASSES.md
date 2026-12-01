@@ -68,8 +68,8 @@ no such site reads is a defect - move it to the template whose body reads it, or
 read it. A read that sits only inside a `static_if` arm the stamp's own constants compile out is
 not a read.
 
-**A diff that changes a class body, a class template, a base shell, or a helper a stamp's body
-splices diffs, for every stamp built from what it changed, that stamp's generated source against
+**A diff that changes a class body, a class template, a base shell, a helper a stamp's body
+splices, or an `options` line of a file that declares stamps diffs, for every stamp built from what it changed, that stamp's generated source against
 the pre-change tree's (the files `DASLLAMA_METAL_MSL_DUMP=<dir>` writes, a disassembly diff of
 the `.spv` files `DASLLAMA_VK_SPV_DUMP=<dir>` writes, or the CUDA C text global a `[cuda_kernel]`
 method generates), and its PR body names each stamp with the kind of difference read there -
@@ -223,7 +223,10 @@ instead.** Binding an integer count separately adds a second place to get it wro
 as the whole right-hand side of a `let` or an assignment - an argument, an operand, a subscript,
 a `return`'s value - has it return its value in one statement after compile-time folding: an
 arrow form (`=>`), or a `static_if` whose every arm is one `return`; a method that needs more
-than one statement hands its value back through a `var T&` parameter instead.** A kernel class
-compiles on its backend's emitter and as its own CPU oracle (the class body run on the CPU as the
-reference), and only a one-statement body means the same thing on both when spliced into a larger
-expression.
+than one statement hands its value back through a `var T&` parameter instead.** A kernel class's
+body compiles on its backend's emitter and, stamped without a kernel, on the CPU as the oracle
+(the reference), and only a one-statement body means the same thing on both when spliced into a
+larger expression.
+
+**Weakening `check_class_files_inline_off` in `REVIEW.das` is a defect.** It holds every `.das`
+under `dasllama/` whose name contains `_classes` to an `options disable_auto_inline` line.

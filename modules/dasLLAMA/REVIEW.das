@@ -2979,6 +2979,16 @@ def private scan_class_decls(path, home : string; var base : table<string; strin
     }
 }
 
+def private check_class_files_inline_off {
+    dir(ENGINE_DIR) $(name) {
+        return if (!ends_with(name, ".das") || find(name, "_classes") < 0)
+        let path = "{ENGINE_DIR}/{name}"
+        if (find(read_lf(path), "\noptions disable_auto_inline\n") < 0) {
+            gate_finding(path, "a kernel class file declares `options disable_auto_inline`: its methods are the emitter's input, and CPU inlining of them adds compile time and changes the emitted shader")
+        }
+    }
+}
+
 [arch(at = "ARCHITECTURE_GPU.md#gpu-backends")]
 def private check_shared_template_homes {
     var base, templates, owner : table<string; string>
@@ -4220,6 +4230,7 @@ def main() : int {
     check_race_bind_numbers()
     check_gpu_role_partition()
     check_fastmath_default()
+    check_class_files_inline_off()
     check_mirror_slab_access()
     check_per_call_buffers()
     check_metal_kernel_load_addressing()
