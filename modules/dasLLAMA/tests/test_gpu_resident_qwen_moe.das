@@ -1265,6 +1265,7 @@ def private nextn_cell(t : T?; tr : Model; var r : MtpDraftRows) {
             r.gpu <- draft_from(tr, s, toks[0], row, h0)
             t |> equal(moe_gpu_resident_drafts(), drafts0 + 1l, "the routed head drafted on the device")
             r.pick = argmax_of(r.gpu.logits)
+            r.dev_h0 := h0
             r.ran = true
             copy_floats(h0, 0l, s.mtp_h, 0l, long_length(h0))
             s.mtp_h_pos1 = Q35_PROMPT

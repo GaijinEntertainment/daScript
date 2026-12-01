@@ -431,7 +431,9 @@ def prefill_warm(tr : Model; var s : Session; prompt : array<int64>; start_pos :
 }
 
 //! a NextN draft's device half and its CPU half on a CPU-home load: the device draft's logits, hidden and pick; the CPU
-//! draft from the CPU prompt's own carry, and one row back (the control past the bar)
+//! draft from the CPU prompt's own carry, and one row back (the control past the bar); where the device cell kept the carry
+//! it drafted from (`dev_h0`), the CPU head's draft and control off that same carry too (`head`, `head_back`), and the CPU
+//! prompt's own carry (`cpu_h0`)
 struct MtpDraftRows {
     ran : bool
     gpu : Draft
@@ -439,6 +441,10 @@ struct MtpDraftRows {
     cpu : Draft
     back : Draft
     cpu_ran : bool
+    dev_h0 : array<float>
+    cpu_h0 : array<float>
+    head : Draft
+    head_back : Draft
 }
 
 [cold_path]
@@ -496,10 +502,26 @@ def mtp_draft_cpu_rows(var r : MtpDraftRows; tr : Model; kv : KVDtype; prompt_le
     let row = prompt_len - 1l
     r.cpu <- draft_from(tr, s, token, row, h0)
     r.back <- draft_from(tr, s, prompt[row], row - 1l, h0)
+    if (!empty(r.dev_h0)) {
+        r.cpu_h0 := h0
+        r.head <- draft_from(tr, s, token, row, r.dev_h0)
+        r.head_back <- draft_from(tr, s, prompt[row], row - 1l, r.dev_h0)
+    }
     r.cpu_ran = true
 }
 
-//! the device's draft in `r` against the CPU form's on `file` within `bar` of the CPU row, its hidden too where `hidden`
+//! the device's draft in `r` within `bar` of the CPU draft `ref`, the CPU draft `off` past it as the control `tail` names
+def private draft_within_ref(t : T?; r : MtpDraftRows; ref, off : Draft; bar : float; hidden : bool; tail : string) {
+    row_within_ctrl(t, "draft logits", r.gpu.logits, ref.logits, off.logits, bar, tail)
+    if (hidden) {
+        row_within_ctrl(t, "draft hidden", r.gpu.h, ref.h, off.h, bar, tail)
+    }
+    pick_agrees(t, "draft", r.pick, ref.logits, bar) $(id) => "{id}"
+}
+
+//! the device's draft in `r` against the CPU form's on `file` within `bar` of the CPU row, its hidden too where `hidden`; where
+//! the device cell kept its carry the bar holds the head alone - both heads drafted off the device's carry - and the carry's
+//! miss and the end-to-end draft's (each head off its own trunk's carry) are logged beside it
 def mtp_draft_within(t : T?; tag : string; r : MtpDraftRows; file : string = "Qwen3.5-0.8B-MTP"; bar : float = DN_LOGIT_BAR_REL;
                      hidden : bool = true) {
     return if (!r.ran)
@@ -509,11 +531,18 @@ def mtp_draft_within(t : T?; tag : string; r : MtpDraftRows; file : string = "Qw
     }
     unsafe {
         t |> run("{tag}{file}: the device's NextN draft against a CPU-home load's forward_mtp on the same token and row, one row back the control") @capture(& r)(t : T ?) {
-            row_within_ctrl(t, "draft logits", r.gpu.logits, r.cpu.logits, r.back.logits, bar, "(the CPU row one away as the control)")
-            if (hidden) {
-                row_within_ctrl(t, "draft hidden", r.gpu.h, r.cpu.h, r.back.h, bar, "(the CPU row one away as the control)")
+            let head_only = !empty(r.dev_h0)
+            if (head_only) {
+                let carry = span_maxdiff(r.dev_h0, r.cpu_h0, 0, 0, length(r.dev_h0)).diff
+                let e2e = span_maxdiff(r.gpu.logits, r.cpu.logits, 0, 0, length(r.gpu.logits)).diff
+                let head = span_maxdiff(r.gpu.logits, r.head.logits, 0, 0, length(r.gpu.logits)).diff
+                to_log(LOG_INFO, "{file} draft split: the carry's miss {carry} (CPU carry max {logits_maxabs(r.cpu_h0)}); head alone, both off the device's carry, {head}; end to end, each off its own trunk's carry, {e2e}; the control one row back {span_maxdiff(r.gpu.logits, r.head_back.logits, 0, 0, length(r.gpu.logits)).diff}\n")
             }
-            pick_agrees(t, "draft", r.pick, r.cpu.logits, bar) $(id) => "{id}"
+            if (head_only) {
+                draft_within_ref(t, r, r.head, r.head_back, bar, hidden, "(the CPU head off the device's carry one row back as the control)")
+            } else {
+                draft_within_ref(t, r, r.cpu, r.back, bar, hidden, "(the CPU row one away as the control)")
+            }
         }
     }
 }
