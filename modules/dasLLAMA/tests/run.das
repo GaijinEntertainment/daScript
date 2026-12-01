@@ -99,6 +99,9 @@ struct RunArgs {
     @clarg_name = "allow-missing"
     @clarg_doc = "A box that lacks model files the run names says so here: the run whose files miss a model, or whose cells skip for a missing model or fixture, still says INCOMPLETE on its REPORT line, and exits by its failures alone instead of RUN_INCOMPLETE_EXIT. Nothing sets it but the command line"
     allow_missing : bool
+    @clarg_name = "list-missing"
+    @clarg_doc = "Start no child: print the model files the run's test files (and the fixtures they reach) name that the models directory does not hold and the run opens - a category's file only under its --category, a family's only inside --family - one `<path>\t<the files that name it>` line each - the MISSING census as a list, which `performance/fetch_models.das -- --run` fetches from"
+    list_missing : bool
     @clarg_name = "await-models"
     @clarg_doc = "The copier's state folder (`done` when it ended well, `failed` naming the file it failed on): before each child starts, wait until every model file the child opens is a regular file under the models directory, not a link - or the copier is done (a file still a link is one the list could not name and resolves where it links) - and stop the run red when the copier failed or no file of the child landed in 30 minutes. WAIT lines name each wait, and the REPORT line its total"
     await_models : string
@@ -1553,8 +1556,8 @@ def names_only_written(text, model : string; calls : array<string>) : bool {
 }
 
 def missing_models(files : array<string>; dir : string) : array<tuple<name : string; asked : string>> {
-    //! The model files the run's `files`, and the fixtures they reach, name that `dir` does not
-    //! hold, each with the files that name it: the cells that would skip, said before the run. A
+    //! The model files the run's `files`, and the fixtures they reach, name (`model_paths`, a
+    //! subfolder's too) that `dir` does not hold, each with the files that name it: the cells that would skip, said before the run. A
     //! file of the model-free suite names no stocked model, and a name a file hands only to its
     //! scratch calls (`names_only_written`) is a file the test writes: neither is missing.
     //! Non-private: test_run_suites.das pins it
@@ -1566,7 +1569,7 @@ def missing_models(files : array<string>; dir : string) : array<tuple<name : str
         continue if (key_exists(free, name))
         let text = fread("{TESTS_DIR}/{name}")
         var inscope calls <- scratch_calls(text, fixture)
-        for (model in model_names(text)) {
+        for (model in model_paths(text)) {
             if (!stat(path_join(dir, model)).is_valid && !names_only_written(text, model, calls)) {
                 asked[model] |> push(name)
             }
@@ -1735,6 +1738,21 @@ def reap_after(cfg : RunArgs; models : string; kept : table<string>; tag : strin
     }
     return reaped.count
 }
+
+//! the `--list-missing` text of `missing`: one `<path>\t<the files that name it>` line a file. Non-private:
+//! test_run_suites.das pins it
+def missing_list_text(missing : array<tuple<name : string; asked : string>>) : string {
+    return build_string() $(w) {
+        for (m in missing) {
+            w |> write("{m.name}\t{m.asked}\n")
+        }
+    }
+}
+
+//! the `missing` files a run under `cfg` opens: a category's file only where the run names its category (--category), a
+//! family's only inside --family - the gates `opened_models` reads. Non-private: test_run_suites.das pins it
+def missing_opened(cfg : RunArgs; missing : array<tuple<name : string; asked : string>>) : array<tuple<name : string; asked : string>> =>
+    <- [for (m in missing); m; where empty(category_gate(m.name, cfg.category).why) && empty(family_skip_reason(m.name, cfg.family))]
 
 //! a MISSING info line a model file the run's `files` name that the models directory does not hold; returns their names -
 //! the REPORT line counts them and names the first few
@@ -2454,7 +2472,7 @@ def main() : int {
         return 2
     }
     let cfg <- r |> move_unwrap
-    if (cfg.list_models) {   //! the list is the output: the run's own lines stay out of it
+    if (cfg.list_models || cfg.list_missing) {   //! the list is the output: the run's own lines stay out of it
         set_env_variable("DAS_LOG_LEVEL", "error")
     }
     if (cfg.help) {
@@ -2499,6 +2517,10 @@ def main() : int {
     if (cfg.list_models) {
         var inscope chunks <- run_chunks(cfg, only, !empty(areas) || cfg.changed)
         fwrite(fstdout(), model_list_text(cfg, chunks, models_dir_resolved(), parity_full_mode()))
+        return 0
+    }
+    if (cfg.list_missing) {
+        fwrite(fstdout(), missing_list_text(missing_opened(cfg, missing_models(only, models_dir_resolved()))))
         return 0
     }
     var inscope missing <- log_missing_models(only)

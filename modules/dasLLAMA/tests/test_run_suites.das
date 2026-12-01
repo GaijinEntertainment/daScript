@@ -1345,12 +1345,51 @@ def test_missing_models(t : T?) {
     let fixture = find_index_if(via) $(m) => find(m.asked, "_mtp_resident_cells.das") >= 0
     t |> success(fixture >= 0, "a fixture the file requires is read too: {via}")
     for (m in missing) {
+        mkdir_rec(dir_name(path_join(dir, m.name)))
         fopen(path_join(dir, m.name), "wb") $(f) {
             f |> fwrite("x")
         }
     }
     t |> equal(length(missing_models(run, dir)), 0, "a directory that holds every named file misses none")
     var why : string
+    rmdir_rec(dir, why)
+}
+
+[test(description = "`--list-missing` prints the missing census alone, a `<path>\\t<files>` line a file the run opens - a subfolder's path included, a category's file only on a run naming its category, a family's only inside --family - and starts no child")]
+def test_list_missing(t : T?) {
+    let listed = missing_list_text([(name = "a.gguf", asked = "test_x.das, test_y.das"), (name = "drafters/d/b.gguf", asked = "test_z.das")])
+    t |> equal(listed, "a.gguf\ttest_x.das, test_y.das\ndrafters/d/b.gguf\ttest_z.das\n", "a line a file: its path, a tab, the files that name it")
+    let big = "Llama-3.3-70B-Instruct-Q4_K_M.gguf"
+    t |> equal(model_category(big), "llama33-70b", "the control: the 70B file is a category's")
+    let both <- [(name = big, asked = "x.das"), (name = "Llama-3.2-1B-Instruct-Q8_0.gguf", asked = "y.das")]
+    let plain = RunArgs()
+    let kept <- missing_opened(plain, both)
+    t |> equal(length(kept), 1, "a run naming no category leaves the category's file out: {kept}")
+    t |> equal(kept[0].name, "Llama-3.2-1B-Instruct-Q8_0.gguf", "and keeps the file no category holds")
+    var by_cat = RunArgs()
+    by_cat.category = "llama33-70b"
+    t |> success(has_value([for (m in missing_opened(by_cat, both)); m.name], big), "a run naming its category keeps it")
+    var by_family = RunArgs()
+    by_family.family = "qwen3"
+    t |> equal(length(missing_opened(by_family, both)), 0, "a family run leaves another family's file out")
+    if (get_platform_name() == "windows") {
+        t |> skip("the end-to-end list runs the runner under a POSIX environment prefix")
+        return
+    }
+    let dir = path_join(test_temp_dir(), "dasllama_list_missing")
+    var why : string
+    rmdir_rec(dir, why)
+    mkdir_rec(dir)
+    var out : string
+    let rc = run_runner("--suite stocked --only gemma4_e2b --batch 1 --list-missing --das /usr/bin/false", out, "DASLLAMA_MODELS_DIR={dir} ")
+    t |> equal(rc, 0, "the list exits clean:\n{out}")
+    t |> success(find(out, "START ") < 0 && find(out, "REPORT") < 0 && find(out, "ONLY ") < 0 && find(out, "MISSING") < 0, "the runner prints the list alone and starts no child:\n{out}")
+    //! the test's own `-module-cache` flag prints its record's line ahead of the runner's
+    var inscope lines <- [for (ln in split(out, "\n")); ln; where !empty(ln) && !(ln |> starts_with("ser: ")) && !(ln |> starts_with("deser: "))]
+    t |> success(!empty(lines) && !has_value([for (ln in lines); find(ln, "\t") > 0], false), "every line is a path and its askers:\n{out}")
+    t |> success(has_value([for (ln in lines); ln |> starts_with("gemma-4-E2B-it-Q8_0.gguf\t")], true), "the file's own model:\n{out}")
+    t |> success(has_value([for (ln in lines); ln |> starts_with("drafters/")], true), "a subfolder's model by its path:\n{out}")
+    t |> success(!has_value([for (ln in lines); !empty(model_category(slice(ln, 0, find(ln, "\t"))))], true), "no category's file on a run naming none:\n{out}")
     rmdir_rec(dir, why)
 }
 
