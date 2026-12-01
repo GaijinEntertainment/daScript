@@ -4365,7 +4365,7 @@ pins, and reset from the EXACT pin), the environment's lane ask (`test_audio_lan
 the test child's `audio-lane` verb (`_child_run.das`), `DASLLAMA_AUDIO_LANE` unset, `8`, `16` and `4` - unset every family's
 un-pinned lane and reset its own policy, read in the child, and nothing naming the knob; `8` and `16` every family's
 un-pinned lane and reset the knob's, both pins and the facade's `set_asr_tower_q8` beating it, the whisper facade's lane the
-knob's and its fp32 rail the exact one, one say line where a family moved off its policy and none where none moved, and the
+knob's and its fp32 rail the exact one, one say line where the knob decides a lane, and the
 lane line naming the knob for the lane it asked and saying it does not reach the other (`audio_lane_unheard`); `4` a warning naming the value, every lane the unset child's, the two knob
 values' lanes apart the control), the ASR decoder's K/V dtype knob (`get_asr_kv`: f16 by default, each `set_asr_kv`
 value read back, put back as found), and parakeet's SPM detokenizer over a toy vocab.

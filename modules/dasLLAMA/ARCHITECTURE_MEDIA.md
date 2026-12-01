@@ -226,7 +226,7 @@ vision tower, TTS family or LLM load. Precedence, highest first: a pin (`set_<fa
 Unset, or at any other value (a warning names it), every family keeps its policy. Whisper has no trio: the facade asks the
 seam for its encoder (`whisper_tower_serves_q8`), an fp32 rail standing as its pin. The knob asks a lane and nothing more:
 the lane's serving conditions are a pin's - an exact ask on a Metal box whose toolchain compiled no half tensor GEMM fails the load naming it - and a quantized GigaAM carrier keeps its own planes, which a pin alone dequantizes. It says
-itself once a process where it moves a family off its policy.
+itself once a process where it decides a family's lane - the policy, which may probe a home's lane, is not read then.
 
 Every family load logs its GEMM lane and the reason at LOG_INFO - the pin, `DASLLAMA_AUDIO_LANE` where it asked the lane
 the load took, the serving GPU tower's lane, the accelerate tier, or the q8 default - because the lane changes what the load mints and serves. Where the

@@ -159,26 +159,23 @@ def private audio_lane_knob_check {
 }
 
 //! An audio family's lane for its next load (true = q8): its API `pin`, else the lane DASLLAMA_AUDIO_LANE asks, else its
-//! `policy` - the one read of the knob every audio family's lane takes; a lane the knob moves off the policy says so once
+//! `policy` - the one read of the knob every audio family's lane takes; the policy, which may probe a home's lane, is read
+//! only where neither names the lane, so the knob says once a process that it decides the lane, never whether it moved one
 [arch(at="../ARCHITECTURE_MEDIA.md#tower-weight-lane")]
-def audio_lane_serves_q8(pin : GemmLane; policy : bool) : bool {
-    return lane_serves_q8(pin, policy) if (pin != GemmLane.unset || AUDIO_LANE_ASK == GemmLane.unset)
+def audio_lane_serves_q8(pin : GemmLane; policy : block<() : bool>) : bool {
+    return pin == GemmLane.q8 if (pin != GemmLane.unset)
+    return invoke(policy) if (AUDIO_LANE_ASK == GemmLane.unset)
     let q8 = AUDIO_LANE_ASK == GemmLane.q8
-    if (q8 != policy && !g_audio_lane_said) {
+    if (!g_audio_lane_said) {
         g_audio_lane_said = true
         let lane = q8 ? "the q8 lane" : "the exact lane (the f16 image on a GPU home, the exact f32 planes on a CPU-only run)"
-        to_log(LOG_WARNING, "dasLLAMA: DASLLAMA_AUDIO_LANE={AUDIO_LANE_KNOB} - every audio tower load no API pin names asks {lane} over its family's own lane; unset it for that lane\n")
+        to_log(LOG_WARNING, "dasLLAMA: DASLLAMA_AUDIO_LANE={AUDIO_LANE_KNOB} - every audio tower load no API pin names asks {lane}, whatever its family's own lane; unset it for that lane\n")
     }
     return q8
 }
 
-//! `audio_lane_serves_q8` whose policy probes a home's lane, read only where neither a pin nor DASLLAMA_AUDIO_LANE names the
-//! lane: an asked lane never probes - nor fails on - the other lane nobody asked
-def audio_lane_serves_q8(pin : GemmLane; policy : block<() : bool>) : bool {
-    return pin == GemmLane.q8 if (pin != GemmLane.unset)
-    return AUDIO_LANE_ASK == GemmLane.q8 if (AUDIO_LANE_ASK != GemmLane.unset)
-    return invoke(policy)
-}
+//! `audio_lane_serves_q8` over a policy already known
+def audio_lane_serves_q8(pin : GemmLane; policy : bool) : bool => audio_lane_serves_q8(pin) $ => policy
 
 //! DASLLAMA_AUDIO_LANE asked the lane a load took - the q8 one under `q8`, else the exact one
 def audio_lane_asked(q8 : bool) : bool => AUDIO_LANE_ASK == (q8 ? GemmLane.q8 : GemmLane.exact)
