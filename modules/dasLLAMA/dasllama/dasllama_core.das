@@ -40,7 +40,6 @@ require dasllama/dasllama_wav public           // mono f32 PCM to WAV / PCM16 by
 require dasllama/dasllama_tts public           // uniform TTS surface (KittenTTS, Kokoro, Pocket TTS): load_tts_model / synthesize / synthesize_stream / tts_register_voice
 require dasllama/dasllama_translate public     // the translation surface (Bergamot): load_translator / translate / translator_langs
 require dasllama/dasllama_config public        // the explicit .dlim bake configuration — the --config / identity contract
-require dasllama/dasllama_gguf                 // the NextN head ask's lever (wrapped below, not re-exported)
 require dasllama/dasllama_dflash               // the DFlash block drafter's attach (wrapped below, not re-exported)
 require dasllama/dasllama_math                 // engine-level knobs (wrapped below, not re-exported)
 require dasllama/dasllama_tune                 // the kernel report (wrapped below, not re-exported)

@@ -2660,7 +2660,7 @@ def private load_gguf_parsed(var t : Model; m : GGUFMeta; bytes : array<uint8> |
             // draft block — its nextn tensors sit one below the first probe's index
             panic("dasLLAMA: file ships NextN tensors but no nextn_predict_layers key - refusing to guess")
         }
-        if (t.config.n_layer_nextn > 0l && !nextn_head_()) {
+        if (t.config.n_layer_nextn > 0l && !nextn_head_ask()) {
             to_log(LOG_INFO, "dasLLAMA: the NextN draft head is left out of the load ({NEXTN_OFF_ASK}): the trunk serves plain decode\n")
             t.config.n_layer_nextn = 0l
         }

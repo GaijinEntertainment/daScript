@@ -1399,6 +1399,19 @@ def private mtp_assistant_rounds(t : Model; var sessions : array<Session?>; toks
 def mtp_capable_(t : Model) : bool
     => t.config.n_layer_nextn > 0l || mtp_assistant_attached(t) || mtp_block_attached(t)
 
+//! whether a load takes a NextN/MTP draft head: the pin (`set_nextn_head_`), else `DASLLAMA_NEXTN`
+def nextn_head_() : bool => nextn_head_ask()
+
+//! pins for the loads that follow whether they take a NextN/MTP draft head
+def set_nextn_head_(on : bool) {
+    set_nextn_head_ask(on)
+}
+
+//! `blk` with its loads taking a NextN/MTP draft head or not, the pin put back however `blk` leaves
+def with_nextn_head_(on : bool; blk : block<() : void>) {
+    with_nextn_head_ask(on, blk)
+}
+
 //! The refusal of a speculative ask - a scheduler's `mtp`, a round - of `t` while loads take no NextN head and `t` drafts
 //! through nothing: the ask fails naming the knob that left the head out, never a round that drafts nothing
 def mtp_head_left_refusal(t : Model) {

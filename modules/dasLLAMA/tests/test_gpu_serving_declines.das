@@ -10,7 +10,7 @@ options persistent_heap   // a dastest root frees what it deletes only on this h
 
 require dastest/testing_boost public
 require dasllama/dasllama_common
-require dasllama/dasllama_gguf   // set_nextn_head_, NEXTN_OFF_ASK: the NextN head ask the refusals name
+require dasllama/dasllama_gguf   // set_nextn_head_ask, NEXTN_OFF_ASK: the NextN head ask the refusals name
 require _override_probes   // decode_declines: the fake override's step
 require _kernel_census   // nolint:STYLE030,LINT019 - kernel_census_reset_vulkan, in the vulkan arms
 require _model_form   // own_load: the CPU-image cell loads a shell image of its own
@@ -2525,16 +2525,16 @@ def test_nextn_off_refusals(t : T?) {
         t |> success(find(why, "the NextN draft head stays off the device (layer 8 mixes activation-quant forms (qkv k6/q8/q8))") >= 0, "the refusal keeps the head's reason: '{why}'")
         t |> success(find(why, "load it with speculation off ({NEXTN_OFF_ASK})") >= 0, "... and names the head-off load: '{why}'")
         let m = Model()
-        let pin = nextn_head__pin()
-        set_nextn_head_(false)
+        let pin = nextn_head_ask_pin()
+        set_nextn_head_ask(false)
         let refused = panic_text() $ {
             mtp_head_left_refusal(m)
         }
-        set_nextn_head_(true)
+        set_nextn_head_ask(true)
         let served = panic_text() $ {
             mtp_head_left_refusal(m)
         }
-        restore_nextn_head_(pin)
+        restore_nextn_head_ask(pin)
         t |> success(find(refused, "speculation is asked of a model loaded without its NextN draft head ({NEXTN_OFF_ASK})") >= 0, "with loads taking no head a speculative ask of a headless model fails by name: '{refused}'")
         t |> equal(served, "", "control: with loads taking the head the ask passes to the model's own rule")
     }

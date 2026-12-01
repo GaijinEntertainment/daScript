@@ -136,7 +136,7 @@ def image_lane_name(tag : string = ""; quant : string = "q8"; with_head : bool =
     if (!empty(rope)) {
         lane = "{lane}-{rope}"
     }
-    if (!config_free && !nextn_head_()) {
+    if (!config_free && !nextn_head_ask()) {
         lane = "{lane}-nohead"
     }
     if (quant != "q8") {

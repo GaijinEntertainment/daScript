@@ -674,18 +674,18 @@ def quant_stem(stem : string) : string {
     return cut < 0 ? stem : slice(stem, 0, cut)
 }
 
-//! whether a load takes a NextN/MTP draft head: the lever (`set_nextn_head_`), else `DASLLAMA_NEXTN`
+//! whether a load takes a NextN/MTP draft head: the lever (`set_nextn_head_ask`), else `DASLLAMA_NEXTN`
 [lever]
-def nextn_head_() : bool => g_env_engine.nextn
+def nextn_head_ask() : bool => g_env_engine.nextn
 
 //! the ways to ask a load with no NextN head, as a refusal names them
 let NEXTN_OFF_ASK = "DASLLAMA_NEXTN=0, set_nextn_head(false), the server's mtp = 0"
 
-//! The split NextN/MTP head that rides `path`'s shard walk: "" under a load that takes no head (`nextn_head_`), else the
+//! The split NextN/MTP head that rides `path`'s shard walk: "" under a load that takes no head (`nextn_head_ask`), else the
 //! override / `DASLLAMA_MTP_HEAD`, else beside the trunk `mtp-<trunk basename>`, then `mtp-<stem>-Q8_0.gguf` for the quant
 //! stem with and without `-UD`, else "". An assistant drafter is never a head - its weights ride their own lane.
 def mtp_head_sidecar(path : string) : string {
-    return "" if (!nextn_head_())
+    return "" if (!nextn_head_ask())
     let name = base_name(path)
     if (name |> starts_with("mtp-")) {   // a head loaded on its own never recurses onto itself
         return ""
