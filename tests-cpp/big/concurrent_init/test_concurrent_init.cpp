@@ -88,7 +88,7 @@ static void workerThread(int id, std::atomic<int>& ok, std::atomic<int>& fail,
 
 // ── main ───────────────────────────────────────────────────────────────
 int main(int argc, char**) {
-    int numThreads = 128;     // default: high thread count
+    int numThreads = sizeof(void *) == 4 ? 64 : 128;
     int numRounds  = 10;      // default: many rounds
 
     // ── Test 1: sequential (baseline) ──────────────────────────────────
