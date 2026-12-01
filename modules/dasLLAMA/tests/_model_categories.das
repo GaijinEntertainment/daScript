@@ -35,6 +35,10 @@ let VULKAN_FREE_ONLY = ("vulkan,fat_start,gen_records_args,gpu_serving_declines,
 //! out, runs none of them; `test_run_suites.das` holds the tokens to that set
 let CUDA_ONLY_EXCLUDE = "test_cuda_kernels,test_cuda_tower,test_cuda_tts"
 
+//! the model categories a pod fleet leaves out - their files too big for a pod: its fetch plans none of their files and its
+//! runs open none, unless the fleet's `--args` name one by `--category`
+let FLEET_SKIPPED_CATEGORIES = "flash-next,glm45-air"
+
 //! A model category: model files no run opens unless the run names the category. `stems` is a comma
 //! list - a file is the category's when its name starts with one of them; `opens` a comma list of
 //! stems of files no category holds - the towers its decoders pair with, the model whose test its

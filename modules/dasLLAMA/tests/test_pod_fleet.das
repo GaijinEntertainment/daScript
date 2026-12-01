@@ -377,6 +377,12 @@ def test_fleet_model_copy(t : T?) {
 [test(description = "The fleet's fetch runs fetch_models --run over the run's own arguments with the volume's models directory as the target and the volume's quota less du as the room, its exit the last line; FETCH-EXIT reads back, a missing one as -1; the link step links each volume file no link or copy stands for, and `prep` links through it")]
 def test_fleet_fetch(t : T?) {
     t |> equal(FleetArgs().volume_gb, 500, "the volume's quota in GB")
+    t |> equal(FLEET_SKIPPED_CATEGORIES, "flash-next,glm45-air", "the categories too big for a pod")
+    t |> equal(join(fleet_left_out("--changed --base origin/master"), ","), "flash-next,glm45-air", "a run naming no category leaves both out")
+    t |> equal(join(fleet_left_out("--category gemma4-moe,flash-next"), ","), "glm45-air", "a run naming one by --category gets it")
+    t |> equal(join(fleet_left_out("--category=glm45-air"), ","), "flash-next", "the = spelling too")
+    let ssh <- ssh_argv(FleetArgs(), FleetPod(ip = "10.0.0.2", port = 22), "true")
+    t |> success(has_value(ssh, "ServerAliveInterval=60") && has_value(ssh, "ServerAliveCountMax=10"), "a long silent ssh call keeps its connection: {ssh}")
     let fetch = fetch_command("--changed --base origin/master", 500)
     t |> success(find(fetch, "cd /root/daScript && export LD_LIBRARY_PATH=/root/daScript/lib") == 0, "on the pod's own tree and runtime libraries: {fetch}")
     t |> success(find(fetch, "used=$(du -sb /workspace | cut -f1) && free=$(( 500 - used / 1000000000 ))") > 0, "the room is the quota less what du counts on the volume: {fetch}")

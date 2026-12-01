@@ -56,7 +56,7 @@ require daslib/strings_boost
 require daslib/strings_convert
 require strings
 require dasllama/dasllama_env
-require ../tests/_model_categories.das   // CUDA_PASS_ONLY, VULKAN_FREE_ONLY, CUDA_ONLY_EXCLUDE
+require ../tests/_model_categories.das   // CUDA_PASS_ONLY, VULKAN_FREE_ONLY, CUDA_ONLY_EXCLUDE, FLEET_SKIPPED_CATEGORIES
 require ../tests/_daslang_argv.das   // disable_module_flags: the prewarm's flags for the modules a home leaves out
 require ../../../utils/common/text_lines.das   // non_empty_lines: a remote read's own line
 require math   // min: the times report's top cut
@@ -368,7 +368,7 @@ def create_argv(cfg : FleetArgs; index : int; pub : string) : array<string> {
 //! the ssh argument list running `command` on `pod`
 def ssh_argv(cfg : FleetArgs; pod : FleetPod; command : string) : array<string> {
     return <- ["ssh", "-i", home_path(cfg.key), "-p", "{pod.port}", "-o", "StrictHostKeyChecking=accept-new",
-                "-o", "BatchMode=yes", "root@{pod.ip}", command]
+                "-o", "BatchMode=yes", "-o", "ServerAliveInterval=60", "-o", "ServerAliveCountMax=10", "root@{pod.ip}", command]
 }
 
 //! the remote command that copies the volume's tree onto the pod's own disk - the JIT and AST caches under
@@ -403,6 +403,29 @@ def fetch_command(args : string; volume_gb : int) : string =>
         + " && \{ [ $free -ge 0 ] || free=0; \}"
         + " && DASLLAMA_MODELS_DIR={VOLUME_MODELS}/ ./bin/daslang -jit modules/dasLLAMA/performance/fetch_models.das --"
         + " --run \"{args}\" --fetch --free-gb $free 2>&1; echo FETCH-EXIT=$?")
+
+//! the categories the run.das arguments `args` name by `--category` (either spelling, the names comma-joined)
+def private args_categories(args : string) : array<string> {
+    var named : array<string>
+    var inscope words <- split(args, " ")
+    for (word, at in words, count()) {
+        let value = (word == "--category" && at + 1 < length(words) ? words[at + 1]
+            : word |> starts_with("--category=") ? slice(word, 11) : "")
+        for (c in split(value, ",")) {
+            if (!empty(c)) {
+                named |> push(c)
+            }
+        }
+    }
+    return <- named
+}
+
+//! the FLEET_SKIPPED_CATEGORIES the run of `args` leaves out: every one its `--category` does not name. Non-private: the
+//! pod-fleet tests read it
+def fleet_left_out(args : string) : array<string> {
+    let named <- args_categories(args)
+    return <- [for (c in split(FLEET_SKIPPED_CATEGORIES, ",")); c; where !has_value(named, c)]
+}
 
 //! the exit the fetch's FETCH-EXIT line in `out` names, -1 where the output carries none (the call itself failed).
 //! Non-private: the pod-fleet tests read it
@@ -870,6 +893,10 @@ def private verb_fetch(cfg : FleetArgs; fleet : Fleet) : int {
         return 2
     }
     let pod = fleet.pods[0]
+    let left <- fleet_left_out(cfg.args)
+    if (!empty(left)) {
+        to_log(LOG_INFO, "FETCH leaves out the {join(left, ", ")} categories: too big for a pod - `--args \"--category <name>\"` asks one by name\n")
+    }
     to_log(LOG_INFO, "FETCH on pod {pod.index}: what run.das -- {cfg.args} names, onto {VOLUME_MODELS}\n")
     let fetched = run_capture(ssh_argv(cfg, pod, fetch_command(cfg.args, cfg.volume_gb)), FETCH_SECONDS)
     let rc = fetch_exit(fetched.out)
