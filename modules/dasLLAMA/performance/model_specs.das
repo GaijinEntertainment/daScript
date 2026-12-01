@@ -77,6 +77,59 @@ def mint_steps(source_present, imatrix_present : bool) : MintSteps {
     return imatrix_present ? MintSteps.quantize : MintSteps.imatrix_then_quantize
 }
 
+//! llama.cpp's repository at a commit of its own history, where its tokenizer vocabularies and their corpora sit
+let LLAMA_CPP_RAW = "https://raw.githubusercontent.com/ggml-org/llama.cpp/ebd048fc5e4b43ec4e0b4abe0b9bf66e1724dad0"
+
+//! The files a test reads that are no model: llama.cpp's tokenizer vocabularies, each with the `.inp` / `.out` corpora
+//! beside it, pinned at a commit. No catalog view reads this list, so no bench or board sweep loads a vocabulary;
+//! `fetch_models.das --run` plans a fixture where a run names it, its corpora beside it
+def test_fixtures() : array<ProvEntry> {
+    return <- [
+        ProvEntry(name = "ggml-vocab-gemma-4.gguf", root = "llm", url = "{LLAMA_CPP_RAW}/models/ggml-vocab-gemma-4.gguf", bytes = 15776467l,
+            sha256 = "58b1ba0b57f3b4d7c468ba4ffd91ad85190346a3d7ad7e71d1cabaae8a14bb65"),
+        ProvEntry(name = "ggml-vocab-gemma-4.gguf.inp", root = "llm", url = "{LLAMA_CPP_RAW}/models/ggml-vocab-gemma-4.gguf.inp", bytes = 1922l,
+            sha256 = "0528aa007b06965f980181d252b5dff7bb170a77af6157bd48bba56885374448"),
+        ProvEntry(name = "ggml-vocab-gemma-4.gguf.out", root = "llm", url = "{LLAMA_CPP_RAW}/models/ggml-vocab-gemma-4.gguf.out", bytes = 2185l,
+            sha256 = "ba8c596bcd05e97e62566fa994b42eeaeffd6a4e4b4a4abe7b5b689aa6b43bf3"),
+        ProvEntry(name = "ggml-vocab-gpt-2.gguf", root = "llm", url = "{LLAMA_CPP_RAW}/models/ggml-vocab-gpt-2.gguf", bytes = 1766807l,
+            sha256 = "cedc56ca6e2e89f63e781696d1fd76b4b1d49e6720dee86463e915f6e90016ac"),
+        ProvEntry(name = "ggml-vocab-gpt-2.gguf.inp", root = "llm", url = "{LLAMA_CPP_RAW}/models/ggml-vocab-gpt-2.gguf.inp", bytes = 1943l,
+            sha256 = "be0a11f7071f0c67d3053a2d377d8f35f0dbcb77ff11a60300fb57d36b477cf0"),
+        ProvEntry(name = "ggml-vocab-gpt-2.gguf.out", root = "llm", url = "{LLAMA_CPP_RAW}/models/ggml-vocab-gpt-2.gguf.out", bytes = 2147l,
+            sha256 = "48e8c4cb3ad5c37915b225f872222567c1c4dd4d66951aa53460c8d152ff6d60"),
+        ProvEntry(name = "ggml-vocab-llama-bpe.gguf", root = "llm", url = "{LLAMA_CPP_RAW}/models/ggml-vocab-llama-bpe.gguf", bytes = 7818140l,
+            sha256 = "97272e430d53bc7688f52d5e0ad8ea8f163ede9f1bbd1694feaa504797d5d96e"),
+        ProvEntry(name = "ggml-vocab-llama-bpe.gguf.inp", root = "llm", url = "{LLAMA_CPP_RAW}/models/ggml-vocab-llama-bpe.gguf.inp", bytes = 1943l,
+            sha256 = "be0a11f7071f0c67d3053a2d377d8f35f0dbcb77ff11a60300fb57d36b477cf0"),
+        ProvEntry(name = "ggml-vocab-llama-bpe.gguf.out", root = "llm", url = "{LLAMA_CPP_RAW}/models/ggml-vocab-llama-bpe.gguf.out", bytes = 1739l,
+            sha256 = "118abf2034a197fc5c9dec5204dfdeee7004c7c70952ae577f66b99e212fab9b"),
+        ProvEntry(name = "ggml-vocab-llama-spm.gguf", root = "llm", url = "{LLAMA_CPP_RAW}/models/ggml-vocab-llama-spm.gguf", bytes = 723869l,
+            sha256 = "16c3724582d59aa8bf84711894e833f916ee46a31d80e21312759c48bf8d0e69"),
+        ProvEntry(name = "ggml-vocab-llama-spm.gguf.inp", root = "llm", url = "{LLAMA_CPP_RAW}/models/ggml-vocab-llama-spm.gguf.inp", bytes = 1943l,
+            sha256 = "be0a11f7071f0c67d3053a2d377d8f35f0dbcb77ff11a60300fb57d36b477cf0"),
+        ProvEntry(name = "ggml-vocab-llama-spm.gguf.out", root = "llm", url = "{LLAMA_CPP_RAW}/models/ggml-vocab-llama-spm.gguf.out", bytes = 2685l,
+            sha256 = "ad6905c925c49c022974fe67e030382e8a4f56eb4489a0b9481dcedb1ec73b29"),
+        ProvEntry(name = "ggml-vocab-phi-3.gguf", root = "llm", url = "{LLAMA_CPP_RAW}/models/ggml-vocab-phi-3.gguf", bytes = 726019l,
+            sha256 = "967d7190d11c4842eab697079d98d56c2116e10eb617be355a2733bfc132e326"),
+        ProvEntry(name = "ggml-vocab-phi-3.gguf.inp", root = "llm", url = "{LLAMA_CPP_RAW}/models/ggml-vocab-phi-3.gguf.inp", bytes = 1943l,
+            sha256 = "be0a11f7071f0c67d3053a2d377d8f35f0dbcb77ff11a60300fb57d36b477cf0"),
+        ProvEntry(name = "ggml-vocab-phi-3.gguf.out", root = "llm", url = "{LLAMA_CPP_RAW}/models/ggml-vocab-phi-3.gguf.out", bytes = 2685l,
+            sha256 = "ad6905c925c49c022974fe67e030382e8a4f56eb4489a0b9481dcedb1ec73b29"),
+        ProvEntry(name = "ggml-vocab-qwen2.gguf", root = "llm", url = "{LLAMA_CPP_RAW}/models/ggml-vocab-qwen2.gguf", bytes = 5928681l,
+            sha256 = "44c2f46b715f585c6ab513970e8a006bfa5badd6108560054921cf598d154d8c"),
+        ProvEntry(name = "ggml-vocab-qwen2.gguf.inp", root = "llm", url = "{LLAMA_CPP_RAW}/models/ggml-vocab-qwen2.gguf.inp", bytes = 1943l,
+            sha256 = "be0a11f7071f0c67d3053a2d377d8f35f0dbcb77ff11a60300fb57d36b477cf0"),
+        ProvEntry(name = "ggml-vocab-qwen2.gguf.out", root = "llm", url = "{LLAMA_CPP_RAW}/models/ggml-vocab-qwen2.gguf.out", bytes = 1765l,
+            sha256 = "de785bb305cc6fa9d43908ed5da337f853c0b79e971348fcfb9f0915a39c5363"),
+        ProvEntry(name = "ggml-vocab-qwen35.gguf", root = "llm", url = "{LLAMA_CPP_RAW}/models/ggml-vocab-qwen35.gguf", bytes = 5928682l,
+            sha256 = "63ed952ff338996cf0bdf24a7b10015124273f75c6dc9bb427356aa3f67ec62c"),
+        ProvEntry(name = "ggml-vocab-qwen35.gguf.inp", root = "llm", url = "{LLAMA_CPP_RAW}/models/ggml-vocab-qwen35.gguf.inp", bytes = 2651l,
+            sha256 = "0fc6547e7876cd5b2ef64a9d319c6e39040eb53986660bd4227ed7ddef017a94"),
+        ProvEntry(name = "ggml-vocab-qwen35.gguf.out", root = "llm", url = "{LLAMA_CPP_RAW}/models/ggml-vocab-qwen35.gguf.out", bytes = 3570l,
+            sha256 = "5efe225820325303857d0a087a8d59216f0d1e9a9e31133e7a5b44c3c4e1e9ca")
+    ]
+}
+
 //! A format-ladder row (the models dir's fmt-ladder/): `stem`'s f16 row with every plane in `fmt`, its token table and
 //! output in `token_type` (`fmt`'s own where ""), published in the format repo's `stem` folder at `bytes` and `sha256`
 def private ladder_row(stem, fmt, token_type : string; bytes : int64; sha256 : string) : ModelSpec {
@@ -445,7 +498,10 @@ let CANARY_ENC_RECIPE = "convert: modules/dasLLAMA/harness/convert_canary_to_ggm
 let CANARY_DEC_RECIPE = "convert: modules/dasLLAMA/harness/convert_canary_to_ggml.py over nvidia/canary-qwen-2.5b (nemo venv), then llama-quantize Q8_0 (a Q8_0 disk embedding lets the tied classifier serve cls_q8 on the Metal rail); bytes are per-arch (fp16 LoRA merge) - gate via asr_bench --text over jfk/jfk3/gb1 vs benchmarks/asr/canary_transcripts.expected"
 let CANARY_DEC_F16_RECIPE = "convert: modules/dasLLAMA/harness/convert_canary_to_ggml.py over nvidia/canary-qwen-2.5b (nemo venv) --decoder-outtype f16 - the decoder the Q8_0 quantize reads (fetch_models --convert writes it on the way)"
 let TTS_HF = "{HF}/borisbat/dasllama-tts/resolve/a62130a44d6f8fef8a5113825c5f15b01e1c8f80"   //! the published set, commit-pinned
-let FORMATS_HF = "{HF}/borisbat/dasllama-formats/resolve/a05544621abe7e9be8ac0503f82cc95050cb3d8b"   //! the format matrix, commit-pinned
+let ASR_HF = "{HF}/borisbat/dasllama-asr/resolve/ad7f8fedbeb982abb82dfe7f0a0a29c080a962a6"   //! the ASR carriers minted here, commit-pinned
+//! the F32 vision projectors converted on a box here and published to the format repository; it carries no converter script
+let F32_PROJECTOR_RECIPE = "convert: a locally converted F32 vision projector of the model it rides beside, published as converted; the format repository carries no converter script for it"
+let FORMATS_HF = "{HF}/borisbat/dasllama-formats/resolve/d9ec702831f6c6fd1573410354328f32ffb7d2d5"   //! the format matrix, commit-pinned
 //! the borisbat/dasllama-tts commit that publishes the Pocket parity rail's reference files
 let TTS_HF_REFS_REVISION = "f0cc0de73e5ce856e1604a83114d2fe01315f3b3"
 
@@ -704,7 +760,10 @@ def model_specs() : array<ModelSpec> {   // nolint:STYLE038 — flat model-set t
             companions <- [
                 ProvEntry(name = "mmproj-gemma-3-4b-it-F16.gguf", root = "llm",
                     url = "{HF}/ggml-org/gemma-3-4b-it-GGUF/resolve/d0976223747697cb51e056d85c532013931fe52e/mmproj-model-f16.gguf",
-                    bytes = 851251104l, sha256 = "8c0fb064b019a6972856aaae2c7e4792858af3ca4561be2dbf649123ba6c40cb")],
+                    bytes = 851251104l, sha256 = "8c0fb064b019a6972856aaae2c7e4792858af3ca4561be2dbf649123ba6c40cb"),
+                ProvEntry(name = "mmproj-gemma-3-4b-it-F32.gguf", root = "llm",
+                    url = "{FORMATS_HF}/gemma-3-4b-it/mmproj-gemma-3-4b-it-F32.gguf", bytes = 1679290272l,
+                    sha256 = "41c6237012442856c05294f6c9b9d5b62de074f3a6cdc19998a70e9d599b0486", recipe = F32_PROJECTOR_RECIPE)],
             parity <- ev_gemma3_4b()),
         ModelSpec(file = "Qwen3-4B-Instruct-2507-Q8_0.gguf", display = "Qwen3-4B",
             url = "{HF}/bartowski/Qwen_Qwen3-4B-Instruct-2507-GGUF/resolve/ae44f08e1392f39c0e474af10c3ff8355c8b6688/Qwen_Qwen3-4B-Instruct-2507-Q8_0.gguf",
@@ -828,6 +887,15 @@ def model_specs() : array<ModelSpec> {   // nolint:STYLE038 — flat model-set t
         ModelSpec(file = "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-Q2_0.gguf",
             url = "{FORMATS_HF}/Qwen1.5-MoE-A2.7B-Chat/Qwen1.5-MoE-A2.7B-Chat-exps-Q2_0.gguf", bytes = 5493914336l, sha256 = "8b4edc2aaebc25e01305bdc495ff6656db0ae32f75a9c7c4b5942945243f6e1b",
             recipe = "llama-quantize --allow-requantize --tensor-type ffn_gate_exps=Q2_0 --tensor-type ffn_up_exps=Q2_0 --tensor-type ffn_down_exps=Q2_0 Qwen1.5-MoE-A2.7B-Chat.Q8_0.gguf Qwen1.5-MoE-A2.7B-Chat-exps-Q2_0.gguf Q8_0"),
+        ModelSpec(file = "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-Q2_K.gguf",
+            url = "{FORMATS_HF}/Qwen1.5-MoE-A2.7B-Chat/Qwen1.5-MoE-A2.7B-Chat-exps-Q2_K.gguf", bytes = 7051049696l, sha256 = "c3442538a162a774582b0728de48c9c64b0ae3438567edf2034e2d720db509f2",
+            recipe = "llama-quantize --allow-requantize --tensor-type ffn_gate_exps=Q2_K --tensor-type ffn_up_exps=Q2_K --tensor-type ffn_down_exps=Q2_K Qwen1.5-MoE-A2.7B-Chat.Q8_0.gguf Qwen1.5-MoE-A2.7B-Chat-exps-Q2_K.gguf Q8_0"),
+        ModelSpec(file = "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-Q3_K.gguf",
+            url = "{FORMATS_HF}/Qwen1.5-MoE-A2.7B-Chat/Qwen1.5-MoE-A2.7B-Chat-exps-Q3_K.gguf", bytes = 7894498016l, sha256 = "83d8268e7fa14ea459295a86a81dc426fa8b5891149f9175e6336d248eadebbb",
+            recipe = "llama-quantize --allow-requantize --tensor-type ffn_gate_exps=Q3_K --tensor-type ffn_up_exps=Q3_K --tensor-type ffn_down_exps=Q3_K Qwen1.5-MoE-A2.7B-Chat.Q8_0.gguf Qwen1.5-MoE-A2.7B-Chat-exps-Q3_K.gguf Q8_0"),
+        ModelSpec(file = "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-Q4_K.gguf",
+            url = "{FORMATS_HF}/Qwen1.5-MoE-A2.7B-Chat/Qwen1.5-MoE-A2.7B-Chat-exps-Q4_K.gguf", bytes = 9516514016l, sha256 = "0ebbd765e5eefa01e70e5dfb8aafeeac2ce566a3f6ec0a5ed2319fe532d497ec",
+            recipe = "llama-quantize --allow-requantize --tensor-type ffn_gate_exps=Q4_K --tensor-type ffn_up_exps=Q4_K --tensor-type ffn_down_exps=Q4_K Qwen1.5-MoE-A2.7B-Chat.Q8_0.gguf Qwen1.5-MoE-A2.7B-Chat-exps-Q4_K.gguf Q8_0"),
         // the q20 expert carrier: the three routed stacks of layers 3, 11 and 19 Q2_0, every other plane Q8_0
         ModelSpec(file = "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps3-Q2_0.gguf",
             url = "{FORMATS_HF}/Qwen1.5-MoE-A2.7B-Chat/Qwen1.5-MoE-A2.7B-Chat-exps3-Q2_0.gguf", bytes = 14009498336l, sha256 = "d5277791efb8e149aa9e9e321ff937335f09c544687b29a7c01aba334f595677",
@@ -934,7 +1002,10 @@ def model_specs() : array<ModelSpec> {   // nolint:STYLE038 — flat model-set t
             companions <- [
                 ProvEntry(name = "mmproj-gemma-4-12B-it-BF16.gguf", root = "llm",
                     url = "{HF}/ggml-org/gemma-4-12B-it-GGUF/resolve/a29b2a6b584a5bdcb672ccdcda99ea9faeacc51a/mmproj-gemma-4-12B-it-BF16.gguf",
-                    bytes = 175115616l, sha256 = "9b1edfa05b634728ca4bfd60b4e6b278e95166c078fa54ae4fa83e680112fd1d")]),
+                    bytes = 175115616l, sha256 = "9b1edfa05b634728ca4bfd60b4e6b278e95166c078fa54ae4fa83e680112fd1d"),
+                ProvEntry(name = "mmproj-gemma-4-12B-it-F32.gguf", root = "llm",
+                    url = "{FORMATS_HF}/gemma-4-12B-it/mmproj-gemma-4-12B-it-F32.gguf", bytes = 209522016l,
+                    sha256 = "a734a7a1c5d408c6171705642be9b05005191822c247db90ff79ee75b5372f89", recipe = F32_PROJECTOR_RECIPE)]),
         ModelSpec(file = "gemma-4-E4B-it-Q8_0.gguf", display = "gemma-4-E4B", official = true,
             mlx_repo = "mlx-community/gemma-4-e4b-it-8bit", mlx_fmt = "8bit",
             url = "{HF}/ggml-org/gemma-4-E4B-it-GGUF/resolve/a69f018d7678a2b9f5e705f8903d6fb29b9b25dc/gemma-4-E4B-it-Q8_0.gguf",
@@ -952,7 +1023,9 @@ def model_specs() : array<ModelSpec> {   // nolint:STYLE038 — flat model-set t
             // 1..320 counting prompt)
             parity <- ev_gemma4_dense()),
         ModelSpec(file = "Meta-Llama-3.1-8B-Instruct-Q8_0.gguf", display = "Llama-3.1-8B"),
-        ModelSpec(file = "Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf", display = "Llama-3.1-8B-q4km", quant_label = "q4_k_m"),
+        ModelSpec(file = "Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf", display = "Llama-3.1-8B-q4km", quant_label = "q4_k_m",
+            url = "{HF}/bartowski/Meta-Llama-3.1-8B-Instruct-GGUF/resolve/bf5b95e96dac0462e2a09145ec66cae9a3f12067/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf",
+            bytes = 4920739232l, sha256 = "7b064f5842bf9532c91456deda288a1b672397a54fa729aa665952863033557c"),
         ModelSpec(file = "Llama-3.3-70B-Instruct-Q4_K_M.gguf",
             url = "{HF}/bartowski/Llama-3.3-70B-Instruct-GGUF/resolve/b6c5c9f176f3279204034e1d16d393105e95cb88/Llama-3.3-70B-Instruct-Q4_K_M.gguf",
             bytes = 42520398816l, sha256 = "32df3baccb556f9840059b2528b2dee4d3d516b24afdfb9d0c56ff5f63e3a664"),
@@ -1207,6 +1280,7 @@ def model_specs() : array<ModelSpec> {   // nolint:STYLE038 — flat model-set t
                     url = "{HF}/Lynxpda/micro-qwen4exp/resolve/c24f66cdfe20713c3a0fa6c98ba89e8fb13a1be4/micro-qwen4exp-realqsa-mtp.gguf",
                     bytes = 148810048l, sha256 = "4b4373fb211fce86a6c4bd0ea02a6e46762512cd4470177f497b4e32baaed924"),
                 ProvEntry(name = "micro-qwen4exp/micro-qwen4exp-realqsa-mtp-hcmixer.gguf", root = "llm",
+                    url = "{FORMATS_HF}/micro-qwen4exp/micro-qwen4exp-realqsa-mtp-hcmixer.gguf",
                     recipe = "python modules/dasLLAMA/harness/micro_qwen4exp_hcmixer.py micro-qwen4exp-realqsa-mtp.gguf micro-qwen4exp-realqsa-mtp-hcmixer.gguf",
                     bytes = 150002176l, sha256 = "4fd26c949319887f45e4a7a11ae92831ff2515f5b73909f30150d2986b678ade")]),
         // the Metal sweep's Qwen quant matrix - Qwen text files the M5 box stocks beyond the rows

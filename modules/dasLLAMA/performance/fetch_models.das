@@ -350,6 +350,44 @@ def plan_line(item : FetchItem; dir : string) : string {
 //! the bytes free under `dir`: `given_gb` GB where it is set (>= 0), else what the filesystem reports
 def private free_under(dir : string; given_gb : int) : int64 => given_gb >= 0 ? int64(given_gb) * 1000000000l : int64(disk_space(dir).available)
 
+//! the census a `--run` plans over: the `--list` file's text, or the runner's `--list-missing` over `cfg.run` and its exit
+def private run_census(cfg : FetchArgs) : tuple<text : string; rc : int> {
+    return (text = fread(cfg.list), rc = 0) if (!empty(cfg.list))
+    var text = ""
+    let exe = get_command_line_arguments()[0]
+    let rc = unsafe(popen("\"{exe}\" -jit modules/dasLLAMA/tests/run.das -- {cfg.run} --list-missing") $(f) {
+        if (f != null) {
+            text = fread(f)
+        }
+    })
+    return (text = text, rc = rc)
+}
+
+//! the entries a plan classifies by: every provenance entry, each spec row pinning nothing as an entry with neither url
+//! nor recipe, and the test fixtures
+def private plan_entries() : array<ProvEntry> {
+    var entries <- models_provenance()
+    let pinned <- {for (e in entries); e.name}
+    for (s in model_specs()) {
+        if (!key_exists(pinned, s.file)) {
+            entries |> push(ProvEntry(name = s.file, root = "llm"))
+        }
+    }
+    entries |> push_from(test_fixtures())
+    return <- entries
+}
+
+//! the files a plan fetches beside a fetched one: each spec row's companions by its file, and a test fixture's corpora -
+//! the fixtures named after it
+def private plan_companions() : table<string; array<string>> {
+    var companions <- {for (s in model_specs()); s.file => [for (c in s.companions); c.name]}
+    var inscope fixtures <- test_fixtures()
+    for (f in fixtures) {
+        companions[f.name] <- [for (g in fixtures); g.name; where g.name |> starts_with("{f.name}.")]
+    }
+    return <- companions
+}
+
 //! `--run`: the runner's census of `cfg.run`, its plan printed, refused where it does not fit, then fetched under --fetch.
 //! 0 when every fetched file landed (or nothing was asked), 1 when one did not, 2 when the census failed or the plan
 //! does not fit
@@ -357,35 +395,16 @@ def private fetch_for_run(cfg : FetchArgs) : int {
     if (empty(g_env_core.log_level)) {   //! the plan is the output: the to_log floor is info unless the environment set one
         set_env_variable("DAS_LOG_LEVEL", "info")
     }
-    var census = ""
-    if (!empty(cfg.list)) {
-        census = fread(cfg.list)
-    } else {
-        let exe = get_command_line_arguments()[0]
-        let rc = unsafe(popen("\"{exe}\" -jit modules/dasLLAMA/tests/run.das -- {cfg.run} --list-missing") $(f) {
-            if (f != null) {
-                census = fread(f)
-            }
-        })
-        if (rc != 0) {
-            to_log(LOG_ERROR, "fetch_models: the runner's census of `{cfg.run}` failed (exit {rc}):\n{census}\n")
-            return 2
-        }
+    let census = run_census(cfg)
+    if (census.rc != 0) {
+        to_log(LOG_ERROR, "fetch_models: the runner's census of `{cfg.run}` failed (exit {census.rc}):\n{census.text}\n")
+        return 2
     }
     let dir = models_dir()
     mkdir_rec(dir)
-    var inscope entries <- models_provenance()
-    let pinned <- {for (e in entries); e.name}
-    var inscope companions : table<string; array<string>>
-    for (s in model_specs()) {
-        if (!empty(s.companions)) {
-            companions[s.file] <- [for (c in s.companions); c.name]
-        }
-        if (!key_exists(pinned, s.file)) {   //! a row pinning nothing: the plan names it a row with no url and no recipe
-            entries |> push(ProvEntry(name = s.file, root = "llm"))
-        }
-    }
-    var inscope plan <- fetch_plan(missing_list_parse(census), entries, companions, dir)
+    var inscope entries <- plan_entries()
+    var inscope companions <- plan_companions()
+    var inscope plan <- fetch_plan(missing_list_parse(census.text), entries, companions, dir)
     var kinds : array<int>
     kinds |> resize(4)
     for (item in plan.items) {
