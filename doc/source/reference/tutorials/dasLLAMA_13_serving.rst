@@ -307,16 +307,15 @@ The scheduler does all of this per stream once we switch it with
 it on only when every stream gets a region — ``gpu_device_sessions()`` is at
 least the scheduler's stream count.
 
-``gpu_cpu_passes`` is the honesty counter: every call the GPU path handed
-back to the CPU, by reason, with the reason in plain words. Streams served
-from the device keep it empty. Run this tutorial with the vulkan tier armed
-and the counter lists the earlier sections' paged sessions — those keep their
-cache on the host, so their calls ran on the CPU:
+``gpu_cpu_passes`` is the honesty counter: every call the GPU path did not
+serve, by reason, with the reason in plain words. The model on the GPU keeps
+no weights in host memory, so such a call stops with an error that names the
+reason. A run that gets this far lists none:
 
 .. code-block:: das
 
    for (p in gpu_cpu_passes()) {
-       print("{p.count} calls ran on the CPU: {p.words}\n")
+       print("{p.count} calls the device did not serve: {p.words}\n")
    }
 
 A block drafter
