@@ -516,12 +516,14 @@ def private test_deepstack_rail(tt : T?; var tr : Model) {
 // llama2.c's stories15M checkpoint, one block.
 [test(description = "stories15M.bin loads once a form. A causal prefill keeps row 0 bit-blind to a last-row perturbation while the non-causal span lets it see it on f32, flash agrees with classic within 1e-2, and a later causal prefill is bit-exact. The mrope span quantum gives bit-exact fused and spliced decode logits, sets rope_pos_delta to max grid minus span rows, and its grid positions and grid shape both change the logits. The fused mid-turn span eval leaves the same cache as the three-eval splice (bit-exact decode logits on classic, within 1e-2 on flash) and in one eval keeps head rows causal while span rows see each other. Inverted or foreign span bounds and a recurrent graph panic the prefill, a split-span override sees three calls and a fused one one, and an override without the mrope or deepstack seat is never asked. Deepstack wide rows with zero tails match the narrow eval bit-exact, nonzero tail slices move the logits at slice-dependent depths, and a following text eval sees no stale plane")]
 def test_attn_span_stories15m(t : T?) {
-    with_model_once_at(t, "vision", "stories15M.bin", ["f32"], llama2c_dir(), @@stories15m_form) $(var tr; form) {
-        t |> equal(tr.quant, QuantMode.fp32, "stories15M.bin: the {form} form holds the weights it names")
-        tower_cell(t, "the non-causal span: direction, propagation, mode agreement, flag reset", tr, @@test_attn_span)
-        tower_cell(t, "the mrope quantum: fused == splice, the delta advances, the map reaches the math", tr, @@test_mrope_span)
-        tower_cell(t, "the fused mid-turn span: splice equivalence + per-query mask direction", tr, @@test_attn_span_fused)
-        tower_cell(t, "the guards and the split-span capability seat", tr, @@test_attn_span_guards)
-        tower_cell(t, "the deepstack wide-row seam: split, per-layer adds, clean reset", tr, @@test_deepstack_rail)
+    with_cpu_home_() {   //! the llama2.c oracle's cells read the CPU rails: the checkpoint loads on the CPU home, asked by name
+        with_model_once_at(t, "vision", "stories15M.bin", ["f32"], llama2c_dir(), @@stories15m_form) $(var tr; form) {
+            t |> equal(tr.quant, QuantMode.fp32, "stories15M.bin: the {form} form holds the weights it names")
+            tower_cell(t, "the non-causal span: direction, propagation, mode agreement, flag reset", tr, @@test_attn_span)
+            tower_cell(t, "the mrope quantum: fused == splice, the delta advances, the map reaches the math", tr, @@test_mrope_span)
+            tower_cell(t, "the fused mid-turn span: splice equivalence + per-query mask direction", tr, @@test_attn_span_fused)
+            tower_cell(t, "the guards and the split-span capability seat", tr, @@test_attn_span_guards)
+            tower_cell(t, "the deepstack wide-row seam: split, per-layer adds, clean reset", tr, @@test_deepstack_rail)
+        }
     }
 }

@@ -212,16 +212,18 @@ def private pp_row_panics(var tr : Model; seq_len, plen : int64; warm : bool) : 
 
 [test(description = "On stories15M the pp bench warmup and a timed pp rep panic on a session whose seq_len is under the prompt length before writing, and the warmup runs on a session that fits")]
 def test_pp_rows_capacity(t : T?) {
-    t |> run("the pp rows refuse a session sized under their prompt (needs stories15M)") @(t : T?) {
-        if (!stat(STORIES_MODEL_PATH).is_valid) {
-            t |> skip("stories15M.bin not present at {STORIES_MODEL_PATH} (set DASLLAMA_LLAMA2C_DIR)")
-            return
-        }
-        var tr <- load_checkpoint(STORIES_MODEL_PATH)
-        with_dasllama_jobque_() {
-            t |> success(!pp_row_panics(tr, 16l, 8l, true), "a session that fits runs the warmup")
-            t |> success(pp_row_panics(tr, 4l, 8l, true), "the warmup prefill checks the cap before it writes")
-            t |> success(pp_row_panics(tr, 4l, 8l, false), "a timed rep checks the cap before it writes")
+    with_cpu_home_() {   //! the llama2.c oracle's cells read the CPU rails: the checkpoint loads on the CPU home, asked by name
+        t |> run("the pp rows refuse a session sized under their prompt (needs stories15M)") @(t : T?) {
+            if (!stat(STORIES_MODEL_PATH).is_valid) {
+                t |> skip("stories15M.bin not present at {STORIES_MODEL_PATH} (set DASLLAMA_LLAMA2C_DIR)")
+                return
+            }
+            var tr <- load_checkpoint(STORIES_MODEL_PATH)
+            with_dasllama_jobque_() {
+                t |> success(!pp_row_panics(tr, 16l, 8l, true), "a session that fits runs the warmup")
+                t |> success(pp_row_panics(tr, 4l, 8l, true), "the warmup prefill checks the cap before it writes")
+                t |> success(pp_row_panics(tr, 4l, 8l, false), "a timed rep checks the cap before it writes")
+            }
         }
     }
 }

@@ -631,8 +631,8 @@ def with_threaded_jobque(blk : block<void>) {
     set_target_chunk_work(prev_thresh)
 }
 
-//! llama2.c's stories15M.bin, loaded once as Q8_0 for `blk`'s cells, then deleted; a `backend` pinned for the load and the
-//! cells and cleared after. Skips off the JIT or without the file
+//! llama2.c's stories15M.bin, loaded once as Q8_0 on the CPU home for `blk`'s cells, then deleted; a `backend` pinned for the
+//! load and the cells and cleared after. Skips off the JIT or without the file
 def with_stories15m(t : T?; backend : string; blk : block<(var tr : Model) : void>) {
     return if (!jit_only(t))
     let path = path_join(llama2c_dir(), "stories15M.bin")
@@ -643,12 +643,14 @@ def with_stories15m(t : T?; backend : string; blk : block<(var tr : Model) : voi
     if (!empty(backend)) {
         pin_kernel_backend(backend)
     }
-    var tr <- load_checkpoint(path, QuantMode.q8)
-    invoke(blk, tr)
+    with_cpu_home_() {   //! the llama2.c oracle's cells read the CPU rails: the checkpoint loads on the CPU home, asked by name
+        var tr <- load_checkpoint(path, QuantMode.q8)
+        invoke(blk, tr)
+        delete tr
+    }
     if (!empty(backend)) {
         clear_kernel_backend_pin()
     }
-    delete tr
 }
 
 //! the same on the box's own backend

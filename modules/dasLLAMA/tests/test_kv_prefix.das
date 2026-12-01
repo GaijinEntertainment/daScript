@@ -1036,108 +1036,110 @@ def private logits_match(s : Session; all : array<float>; snap, vocab : int64) :
 
 [test(description = "On stories15M under classic prefill, shared prefix pages plus a tail eval reproduce the cold prefill's logits and eight greedy decode steps bit for bit, and a divergent suffix matches its own cold run")]
 def test_prefix_warm_equals_cold(t : T?) {   // nolint:STYLE038 — cold/warm/divergent phases share one pool + cache and one flat teardown
-    t |> run("attached pages + tail eval == cold prefill, bit-exact (needs stories15M.bin)") @(t : T?) {
-        return if (!jit_only(t))
-        if (!stat(MODEL_PATH).is_valid) {
-            t |> skip("stories15M.bin not present")
-            return
+    with_cpu_home_() {   //! the llama2.c oracle's cells read the CPU rails: the checkpoint loads on the CPU home, asked by name
+        t |> run("attached pages + tail eval == cold prefill, bit-exact (needs stories15M.bin)") @(t : T?) {
+            return if (!jit_only(t))
+            if (!stat(MODEL_PATH).is_valid) {
+                t |> skip("stories15M.bin not present")
+                return
+            }
+            var tr <- load_checkpoint(MODEL_PATH, QuantMode.q8)
+            let c = tr.config
+            let saved_mode = get_prefill_attn_mode()
+            with_threaded_jobque() {
+                // classic prefill is bit-exact under ANY chunking (test_prefill's contract), so the
+                // warm tail eval must reproduce the cold single-shot prefill byte for byte
+                set_prefill_attn_mode(AttnPrefillMode.classic)
+                var prompt <- [for (i in range64(21l)); 2l + i % 40l]
+                let np = long_length(prompt)
+                let nsteps = 8l
+                var pool <- create_kv_pool_(c, 8l, KVDtype.f32, KVDtype.f32)
+                var cache <- create_prefix_cache_()
+                // COLD: single-shot prefill + greedy decode, snapshotting every logits vector
+                var cold <- make_run_state_paged(c, pool)
+                eval_(tr, cold, prompt)
+                var cold_all := cold.logits
+                var cold_toks, one : array<int64>
+                one |> resize(1)
+                var tok = argmax(cold, c.vocab_size)
+                for (_i in range64(nsteps)) {
+                    cold_toks |> push(tok)
+                    one[0] = tok
+                    eval_(tr, cold, one)
+                    cold_all |> push_from(cold.logits)
+                    tok = argmax(cold, c.vocab_size)
+                }
+                // donate: full evaled history = prompt + sampled tokens, floor(29/8) = 3 pages and a 5-row tail
+                var full <- concat(prompt, cold_toks)
+                prefix_insert_(cache, pool, cold, full)
+                t |> equal(4l, prefix_held_groups_(cache))
+                let g0 = cold.block_table[0]
+                let g1 = cold.block_table[1]
+                release_kv_pages_(cold)
+                // WARM: attach 2 pages ((21-1)/8) shared and four rows of the third copied, classic-eval only the last token
+                var warm <- make_run_state_paged(c, pool)
+                t |> equal(20l, prefix_match_len_(cache, pool, prompt), "the probe reads what the attach will attach")
+                t |> equal(20l, prefix_attach_(cache, pool, warm, prompt))
+                t |> equal(g0, warm.block_table[0])   // the whole pages are SHARED, not copied
+                t |> equal(g1, warm.block_table[1])
+                t |> equal(2, pool.refcnt[g0])        // cache + warm
+                var tail <- [for (j in range64(20l, np)); prompt[j]]
+                eval_(tr, warm, tail)
+                t |> success(logits_match(warm, cold_all, 0l, c.vocab_size), "post-prefill logits bit-exact")
+                var wtok = argmax(warm, c.vocab_size)
+                var bad = 0
+                for (i in range64(nsteps)) {
+                    if (wtok != cold_toks[i]) {
+                        bad ++
+                    }
+                    one[0] = wtok
+                    eval_(tr, warm, one)
+                    if (!logits_match(warm, cold_all, 1l + i, c.vocab_size)) {
+                        bad ++
+                    }
+                    wtok = argmax(warm, c.vocab_size)
+                }
+                t |> equal(0, bad)
+                // DIVERGENT suffix: same 16-token prefix, different tail — warm attach == its own cold
+                var prompt2 <- [for (i in range64(24l)); i < 16l ? prompt[i] : 3l + i % 30l]
+                var cold2 <- make_run_state_paged(c, pool)
+                eval_(tr, cold2, prompt2)
+                var warm2 <- make_run_state_paged(c, pool)
+                t |> equal(16l, prefix_match_len_(cache, pool, prompt2), "the probe reads what the attach will attach")
+                t |> equal(16l, prefix_attach_(cache, pool, warm2, prompt2))
+                var tail2 <- [for (j in range64(16l, 24l)); prompt2[j]]
+                eval_(tr, warm2, tail2)
+                var bad2 = 0
+                for (i in range64(c.vocab_size)) {
+                    if (warm2.logits[i] != cold2.logits[i]) {
+                        bad2 ++
+                    }
+                }
+                t |> equal(0, bad2)
+                // teardown: everything returns to the pool
+                release_kv_pages_(warm)
+                release_kv_pages_(warm2)
+                release_kv_pages_(cold2)
+                prefix_release_(cache, pool)
+                t |> equal(long_length(pool.free_groups), pool.capacity_groups)
+                delete tail2
+                delete warm2
+                delete cold2
+                delete prompt2
+                delete tail
+                delete warm
+                delete full
+                delete one
+                delete cold_toks
+                delete cold_all
+                delete cold
+                delete cache
+                delete pool
+                delete prompt
+            }
+            set_prefill_attn_mode(saved_mode)
+            delete tr
         }
-        var tr <- load_checkpoint(MODEL_PATH, QuantMode.q8)
-        let c = tr.config
-        let saved_mode = get_prefill_attn_mode()
-        with_threaded_jobque() {
-            // classic prefill is bit-exact under ANY chunking (test_prefill's contract), so the
-            // warm tail eval must reproduce the cold single-shot prefill byte for byte
-            set_prefill_attn_mode(AttnPrefillMode.classic)
-            var prompt <- [for (i in range64(21l)); 2l + i % 40l]
-            let np = long_length(prompt)
-            let nsteps = 8l
-            var pool <- create_kv_pool_(c, 8l, KVDtype.f32, KVDtype.f32)
-            var cache <- create_prefix_cache_()
-            // COLD: single-shot prefill + greedy decode, snapshotting every logits vector
-            var cold <- make_run_state_paged(c, pool)
-            eval_(tr, cold, prompt)
-            var cold_all := cold.logits
-            var cold_toks, one : array<int64>
-            one |> resize(1)
-            var tok = argmax(cold, c.vocab_size)
-            for (_i in range64(nsteps)) {
-                cold_toks |> push(tok)
-                one[0] = tok
-                eval_(tr, cold, one)
-                cold_all |> push_from(cold.logits)
-                tok = argmax(cold, c.vocab_size)
-            }
-            // donate: full evaled history = prompt + sampled tokens, floor(29/8) = 3 pages and a 5-row tail
-            var full <- concat(prompt, cold_toks)
-            prefix_insert_(cache, pool, cold, full)
-            t |> equal(4l, prefix_held_groups_(cache))
-            let g0 = cold.block_table[0]
-            let g1 = cold.block_table[1]
-            release_kv_pages_(cold)
-            // WARM: attach 2 pages ((21-1)/8) shared and four rows of the third copied, classic-eval only the last token
-            var warm <- make_run_state_paged(c, pool)
-            t |> equal(20l, prefix_match_len_(cache, pool, prompt), "the probe reads what the attach will attach")
-            t |> equal(20l, prefix_attach_(cache, pool, warm, prompt))
-            t |> equal(g0, warm.block_table[0])   // the whole pages are SHARED, not copied
-            t |> equal(g1, warm.block_table[1])
-            t |> equal(2, pool.refcnt[g0])        // cache + warm
-            var tail <- [for (j in range64(20l, np)); prompt[j]]
-            eval_(tr, warm, tail)
-            t |> success(logits_match(warm, cold_all, 0l, c.vocab_size), "post-prefill logits bit-exact")
-            var wtok = argmax(warm, c.vocab_size)
-            var bad = 0
-            for (i in range64(nsteps)) {
-                if (wtok != cold_toks[i]) {
-                    bad ++
-                }
-                one[0] = wtok
-                eval_(tr, warm, one)
-                if (!logits_match(warm, cold_all, 1l + i, c.vocab_size)) {
-                    bad ++
-                }
-                wtok = argmax(warm, c.vocab_size)
-            }
-            t |> equal(0, bad)
-            // DIVERGENT suffix: same 16-token prefix, different tail — warm attach == its own cold
-            var prompt2 <- [for (i in range64(24l)); i < 16l ? prompt[i] : 3l + i % 30l]
-            var cold2 <- make_run_state_paged(c, pool)
-            eval_(tr, cold2, prompt2)
-            var warm2 <- make_run_state_paged(c, pool)
-            t |> equal(16l, prefix_match_len_(cache, pool, prompt2), "the probe reads what the attach will attach")
-            t |> equal(16l, prefix_attach_(cache, pool, warm2, prompt2))
-            var tail2 <- [for (j in range64(16l, 24l)); prompt2[j]]
-            eval_(tr, warm2, tail2)
-            var bad2 = 0
-            for (i in range64(c.vocab_size)) {
-                if (warm2.logits[i] != cold2.logits[i]) {
-                    bad2 ++
-                }
-            }
-            t |> equal(0, bad2)
-            // teardown: everything returns to the pool
-            release_kv_pages_(warm)
-            release_kv_pages_(warm2)
-            release_kv_pages_(cold2)
-            prefix_release_(cache, pool)
-            t |> equal(long_length(pool.free_groups), pool.capacity_groups)
-            delete tail2
-            delete warm2
-            delete cold2
-            delete prompt2
-            delete tail
-            delete warm
-            delete full
-            delete one
-            delete cold_toks
-            delete cold_all
-            delete cold
-            delete cache
-            delete pool
-            delete prompt
-        }
-        set_prefill_attn_mode(saved_mode)
-        delete tr
     }
 }
 
@@ -1166,53 +1168,55 @@ def private attach_as_cold(t : T?; tr : Model; var cache : PrefixCache; var pool
 //! prefill's logits bit for bit - the donation's partial tail whole, a whole page's leading rows, a tail's leading rows.
 [test(description = "On stories15M, a prompt sharing rows of the page past the whole hits takes a copy, the donor's page staying the cache's alone, and lands the cold prefill's logits bit for bit for four row splits")]
 def test_prefix_tail_copy(t : T?) {
-    t |> run("the page past the whole hits is copied for the rows the prompt shares with it, bit-exact against the cold prefill (needs stories15M.bin)") @(t : T?) {
-        return if (!jit_only(t))
-        if (!stat(MODEL_PATH).is_valid) {
-            t |> skip("stories15M.bin not present")
-            return
+    with_cpu_home_() {   //! the llama2.c oracle's cells read the CPU rails: the checkpoint loads on the CPU home, asked by name
+        t |> run("the page past the whole hits is copied for the rows the prompt shares with it, bit-exact against the cold prefill (needs stories15M.bin)") @(t : T?) {
+            return if (!jit_only(t))
+            if (!stat(MODEL_PATH).is_valid) {
+                t |> skip("stories15M.bin not present")
+                return
+            }
+            var tr <- load_checkpoint(MODEL_PATH, QuantMode.q8)
+            let c = tr.config
+            let saved_mode = get_prefill_attn_mode()
+            with_threaded_jobque() {
+                set_prefill_attn_mode(AttnPrefillMode.classic)
+                var history <- [for (i in range64(29l)); 2l + i % 40l]
+                var pool <- create_kv_pool_(c, 8l, KVDtype.f32, KVDtype.f32)
+                var cache <- create_prefix_cache_()
+                var donor <- make_run_state_paged(c, pool)
+                eval_(tr, donor, history)
+                prefix_insert_(cache, pool, donor, history)
+                let tail_group = donor.block_table[3]
+                let page2_group = donor.block_table[2]
+                let page0_group = donor.block_table[0]
+                t |> equal(4l, cache.n_insert_pages, "the donation's partial page is an entry beside its three whole ones")
+                release_kv_pages_(donor)
+                t |> equal(1, pool.refcnt[tail_group], "the cache alone holds the tail page")
+                var prompt <- [for (i in range64(33l)); i < 29l ? history[i] : 7l + i]
+                attach_as_cold(t, tr, cache, pool, prompt, 29l, tail_group, "the whole history and four new tokens")
+                t |> equal(1l, cache.n_hit_partial, "the tail was taken as the page past the whole hits")
+                t |> equal(1, pool.refcnt[tail_group], "the donor's page stays the cache's alone")
+                var shorter <- [for (i in range64(31l)); i < 27l ? history[i] : 5l + i]
+                attach_as_cold(t, tr, cache, pool, shorter, 27l, tail_group, "three of the tail's five rows")
+                var inner <- [for (i in range64(24l)); i < 20l ? history[i] : 9l + i]
+                attach_as_cold(t, tr, cache, pool, inner, 20l, page2_group, "two whole pages and four rows of the third")
+                t |> equal(3l, cache.n_hit_partial, "three partial takes")
+                var opening <- [for (i in range64(12l)); i < 5l ? history[i] : 11l + i]
+                attach_as_cold(t, tr, cache, pool, opening, 5l, page0_group, "five rows of the first page, no whole page shared")
+                t |> equal(4l, cache.n_hit_partial, "the first page was copied for its leading rows")
+                delete opening
+                prefix_release_(cache, pool)
+                t |> equal(long_length(pool.free_groups), pool.capacity_groups, "every page is back in the pool")
+                delete inner
+                delete shorter
+                delete prompt
+                delete donor
+                delete cache
+                delete pool
+                delete history
+            }
+            set_prefill_attn_mode(saved_mode)
+            delete tr
         }
-        var tr <- load_checkpoint(MODEL_PATH, QuantMode.q8)
-        let c = tr.config
-        let saved_mode = get_prefill_attn_mode()
-        with_threaded_jobque() {
-            set_prefill_attn_mode(AttnPrefillMode.classic)
-            var history <- [for (i in range64(29l)); 2l + i % 40l]
-            var pool <- create_kv_pool_(c, 8l, KVDtype.f32, KVDtype.f32)
-            var cache <- create_prefix_cache_()
-            var donor <- make_run_state_paged(c, pool)
-            eval_(tr, donor, history)
-            prefix_insert_(cache, pool, donor, history)
-            let tail_group = donor.block_table[3]
-            let page2_group = donor.block_table[2]
-            let page0_group = donor.block_table[0]
-            t |> equal(4l, cache.n_insert_pages, "the donation's partial page is an entry beside its three whole ones")
-            release_kv_pages_(donor)
-            t |> equal(1, pool.refcnt[tail_group], "the cache alone holds the tail page")
-            var prompt <- [for (i in range64(33l)); i < 29l ? history[i] : 7l + i]
-            attach_as_cold(t, tr, cache, pool, prompt, 29l, tail_group, "the whole history and four new tokens")
-            t |> equal(1l, cache.n_hit_partial, "the tail was taken as the page past the whole hits")
-            t |> equal(1, pool.refcnt[tail_group], "the donor's page stays the cache's alone")
-            var shorter <- [for (i in range64(31l)); i < 27l ? history[i] : 5l + i]
-            attach_as_cold(t, tr, cache, pool, shorter, 27l, tail_group, "three of the tail's five rows")
-            var inner <- [for (i in range64(24l)); i < 20l ? history[i] : 9l + i]
-            attach_as_cold(t, tr, cache, pool, inner, 20l, page2_group, "two whole pages and four rows of the third")
-            t |> equal(3l, cache.n_hit_partial, "three partial takes")
-            var opening <- [for (i in range64(12l)); i < 5l ? history[i] : 11l + i]
-            attach_as_cold(t, tr, cache, pool, opening, 5l, page0_group, "five rows of the first page, no whole page shared")
-            t |> equal(4l, cache.n_hit_partial, "the first page was copied for its leading rows")
-            delete opening
-            prefix_release_(cache, pool)
-            t |> equal(long_length(pool.free_groups), pool.capacity_groups, "every page is back in the pool")
-            delete inner
-            delete shorter
-            delete prompt
-            delete donor
-            delete cache
-            delete pool
-            delete history
-        }
-        set_prefill_attn_mode(saved_mode)
-        delete tr
     }
 }

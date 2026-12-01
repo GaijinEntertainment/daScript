@@ -112,52 +112,56 @@ def check_continuation(t : T?; tr : Model; prompt : array<int64>; split : int64;
 
 [test(description = "On fp32 stories15M with the row nest pinned, `forward_batch` and a continuation prefill match per-token `forward` bit for bit in logits and KV cache, and the shipped tile walk stays within 1e-4 per-element relative")]
 def test_prefill_fp32(t : T?) {
-    t |> run("prefill == Nx forward, fp32 (needs stories15M.bin)") @(t : T?) {
-        return if (!jit_only(t))
-        if (!stat(MODEL_PATH).is_valid || !stat(TOKENIZER_PATH).is_valid) {
-            t |> skip("stories15M.bin not present")
-            return
+    with_cpu_home_() {   //! the llama2.c oracle's cells read the CPU rails: the checkpoint loads on the CPU home, asked by name
+        t |> run("prefill == Nx forward, fp32 (needs stories15M.bin)") @(t : T?) {
+            return if (!jit_only(t))
+            if (!stat(MODEL_PATH).is_valid || !stat(TOKENIZER_PATH).is_valid) {
+                t |> skip("stories15M.bin not present")
+                return
+            }
+            var tr <- load_checkpoint(MODEL_PATH, QuantMode.fp32)
+            var tk <- load_tokenizer(TOKENIZER_PATH, tr.config.vocab_size)
+            let prompt <- encode(tk, "Once upon a time, there was a little girl", true, false)
+            let long_prompt <- [for (i in range64(200l)); i % 200l + 1l]
+            let min_n_was = get_f32_batch_tile_min_n()
+            set_f32_batch_tile_min_n(1l << 30)   // the row nest: the per-token dot on both paths
+            check_prefill(t, tr, prompt, AttnPrefillMode.classic)
+            check_continuation(t, tr, prompt, 4l, AttnPrefillMode.classic)
+            check_prefill(t, tr, long_prompt, AttnPrefillMode.classic)   // 200 tok trips g_attn_par_threshold (threaded arm)
+            set_f32_batch_tile_min_n(min_n_was)
+            check_prefill_tile(t, tr, prompt)
+            delete tk
+            delete tr
         }
-        var tr <- load_checkpoint(MODEL_PATH, QuantMode.fp32)
-        var tk <- load_tokenizer(TOKENIZER_PATH, tr.config.vocab_size)
-        let prompt <- encode(tk, "Once upon a time, there was a little girl", true, false)
-        let long_prompt <- [for (i in range64(200l)); i % 200l + 1l]
-        let min_n_was = get_f32_batch_tile_min_n()
-        set_f32_batch_tile_min_n(1l << 30)   // the row nest: the per-token dot on both paths
-        check_prefill(t, tr, prompt, AttnPrefillMode.classic)
-        check_continuation(t, tr, prompt, 4l, AttnPrefillMode.classic)
-        check_prefill(t, tr, long_prompt, AttnPrefillMode.classic)   // 200 tok trips g_attn_par_threshold (threaded arm)
-        set_f32_batch_tile_min_n(min_n_was)
-        check_prefill_tile(t, tr, prompt)
-        delete tk
-        delete tr
     }
 }
 
 [test(description = "On Q8 stories15M under the portable backend, batched prefill of a short and a 200-token prompt and a start_pos 4 continuation match per-token `forward` bit for bit in last logits and KV cache")]
 def test_prefill_q8(t : T?) {
-    t |> run("prefill == Nx forward, Q8 (needs stories15M.bin)") @(t : T?) {
-        return if (!jit_only(t))
-        if (!stat(MODEL_PATH).is_valid || !stat(TOKENIZER_PATH).is_valid) {
-            t |> skip("stories15M.bin not present")
-            return
+    with_cpu_home_() {   //! the llama2.c oracle's cells read the CPU rails: the checkpoint loads on the CPU home, asked by name
+        t |> run("prefill == Nx forward, Q8 (needs stories15M.bin)") @(t : T?) {
+            return if (!jit_only(t))
+            if (!stat(MODEL_PATH).is_valid || !stat(TOKENIZER_PATH).is_valid) {
+                t |> skip("stories15M.bin not present")
+                return
+            }
+            // bit-exactness across forward_batch (batch tile) and forward (GEMV) needs same-dot
+            // kernels on both paths: portable's batch and GEMV share dot_q8q8, so the contract holds
+            // under any tune stamp; a tuned tile (e.g. kstep4 vs the gemv's gkstep2) legally folds in
+            // a different order. Tuned-tier cross-kernel numerics live in test_batch_decode_tuned.
+            pin_kernel_backend("portable")
+            var tr <- load_checkpoint(MODEL_PATH, QuantMode.q8)
+            moe_gpu_drop_model()   // the claim is the CPU layer loop against forward(): an armed device tier would claim the stack
+            var tk <- load_tokenizer(TOKENIZER_PATH, tr.config.vocab_size)
+            let prompt <- encode(tk, "Once upon a time, there was a little girl", true, false)
+            let long_prompt <- [for (i in range64(200l)); i % 200l + 1l]
+            check_prefill(t, tr, prompt, AttnPrefillMode.classic)
+            check_continuation(t, tr, prompt, 4l, AttnPrefillMode.classic)
+            check_prefill(t, tr, long_prompt, AttnPrefillMode.classic)   // 200 tok trips g_attn_par_threshold (threaded arm)
+            clear_kernel_backend_pin()
+            delete tk
+            delete tr
         }
-        // bit-exactness across forward_batch (batch tile) and forward (GEMV) needs same-dot
-        // kernels on both paths: portable's batch and GEMV share dot_q8q8, so the contract holds
-        // under any tune stamp; a tuned tile (e.g. kstep4 vs the gemv's gkstep2) legally folds in
-        // a different order. Tuned-tier cross-kernel numerics live in test_batch_decode_tuned.
-        pin_kernel_backend("portable")
-        var tr <- load_checkpoint(MODEL_PATH, QuantMode.q8)
-        moe_gpu_drop_model()   // the claim is the CPU layer loop against forward(): an armed device tier would claim the stack
-        var tk <- load_tokenizer(TOKENIZER_PATH, tr.config.vocab_size)
-        let prompt <- encode(tk, "Once upon a time, there was a little girl", true, false)
-        let long_prompt <- [for (i in range64(200l)); i % 200l + 1l]
-        check_prefill(t, tr, prompt, AttnPrefillMode.classic)
-        check_continuation(t, tr, prompt, 4l, AttnPrefillMode.classic)
-        check_prefill(t, tr, long_prompt, AttnPrefillMode.classic)   // 200 tok trips g_attn_par_threshold (threaded arm)
-        clear_kernel_backend_pin()
-        delete tk
-        delete tr
     }
 }
 
@@ -222,38 +226,42 @@ def run_all(t : T?; tr : Model; tk : SpmTokenizer) {
 
 [test(description = "On fp32 stories15M, flash prefill attention lands within 5 percent relative max-logit of classic on short and 200-token prompts from position 0 and mid-sequence continuations, predicting the same next token on the confident prompt")]
 def test_flash_fp32(t : T?) {
-    t |> run("flash ~= classic, fp32 (needs stories15M.bin)") @(t : T?) {
-        return if (!jit_only(t))
-        if (!stat(MODEL_PATH).is_valid || !stat(TOKENIZER_PATH).is_valid) {
-            t |> skip("stories15M.bin not present")
-            return
+    with_cpu_home_() {   //! the llama2.c oracle's cells read the CPU rails: the checkpoint loads on the CPU home, asked by name
+        t |> run("flash ~= classic, fp32 (needs stories15M.bin)") @(t : T?) {
+            return if (!jit_only(t))
+            if (!stat(MODEL_PATH).is_valid || !stat(TOKENIZER_PATH).is_valid) {
+                t |> skip("stories15M.bin not present")
+                return
+            }
+            var tr <- load_checkpoint(MODEL_PATH, QuantMode.fp32)
+            var tk <- load_tokenizer(TOKENIZER_PATH, tr.config.vocab_size)
+            run_all(t, tr, tk)
+            delete tk
+            delete tr
         }
-        var tr <- load_checkpoint(MODEL_PATH, QuantMode.fp32)
-        var tk <- load_tokenizer(TOKENIZER_PATH, tr.config.vocab_size)
-        run_all(t, tr, tk)
-        delete tk
-        delete tr
     }
 }
 
 [test(description = "On Q8-quantized stories15M, flash prefill stays within 5 percent relative max-logit of classic on the same prompts and continuations, and also under a forced 8-token sliding window")]
 def test_flash_q8(t : T?) {
-    t |> run("flash ~= classic, Q8 + forced sliding window (needs stories15M.bin)") @(t : T?) {
-        return if (!jit_only(t))
-        if (!stat(MODEL_PATH).is_valid || !stat(TOKENIZER_PATH).is_valid) {
-            t |> skip("stories15M.bin not present")
-            return
+    with_cpu_home_() {   //! the llama2.c oracle's cells read the CPU rails: the checkpoint loads on the CPU home, asked by name
+        t |> run("flash ~= classic, Q8 + forced sliding window (needs stories15M.bin)") @(t : T?) {
+            return if (!jit_only(t))
+            if (!stat(MODEL_PATH).is_valid || !stat(TOKENIZER_PATH).is_valid) {
+                t |> skip("stories15M.bin not present")
+                return
+            }
+            var tr <- load_checkpoint(MODEL_PATH, QuantMode.q8)
+            var tk <- load_tokenizer(TOKENIZER_PATH, tr.config.vocab_size)
+            run_all(t, tr, tk)
+            // exercise the flash sliding-window key-range bounds (Gemma2-style SWA)
+            var trs <- load_checkpoint(MODEL_PATH, QuantMode.q8)
+            trs.config.sliding_window = 8l
+            let lng <- [for (i in range64(200l)); i % 200l + 1l]
+            check_flash(t, trs, lng, 0l, false)
+            delete tk
+            delete tr
+            delete trs
         }
-        var tr <- load_checkpoint(MODEL_PATH, QuantMode.q8)
-        var tk <- load_tokenizer(TOKENIZER_PATH, tr.config.vocab_size)
-        run_all(t, tr, tk)
-        // exercise the flash sliding-window key-range bounds (Gemma2-style SWA)
-        var trs <- load_checkpoint(MODEL_PATH, QuantMode.q8)
-        trs.config.sliding_window = 8l
-        let lng <- [for (i in range64(200l)); i % 200l + 1l]
-        check_flash(t, trs, lng, 0l, false)
-        delete tk
-        delete tr
-        delete trs
     }
 }
