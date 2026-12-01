@@ -30,12 +30,18 @@ it: a diff never adds such a function, an arm of one, or a caller of one, and a 
 the last caller removes the function.** The mint's writers read the source file's own block
 order.
 
-**A diff that adds a function writing weight bytes from one layout into another adds its row to
-`SI_CONVERTERS` in `REVIEW.das` - the converter and the mint functions that call it - in the same
-change, and a diff that deletes a converter or knob under these rules adds its name and reason to
-`SI_DELETED`; a row never licenses a function that runs at load, attach or serve.** The census
-check fails any other caller and any definition under a deleted name
-(`ARCHITECTURE_IMAGE_SERVING.md#serving-image-mint-only`).
+**A function that writes weight bytes from one layout into another carries
+`[mint_only(description = "this converts <what> into <what>")]`, and a function that is a mint -
+it writes one home's image or lane off the source file - carries
+`[mint_only(root = true, description = ...)]`; a diff never puts either on a function that runs
+when an existing image is loaded, attached, re-armed or served.** A root that runs only where the
+source file is read and no image is mapped is a mint. A root is callable and addressable from
+anywhere; the compiler refuses a call of a non-root `[mint_only]` function, or its address taken,
+from any function without the annotation, except from code that runs on no load path: this
+module's `tests/`, `harness/` and `benchmarks/`, and the test files and `tests/` folders of
+`utils/dasllama-server` and `utils/dasllama-convert`
+(`ARCHITECTURE_IMAGE_SERVING.md#serving-image-mint-only`). **A dasLLAMA engine file
+never sets `options lint = false`:** the address-take half of that check runs in the lint pass.
 
 **A weight is converted once, in the mint: source tensor to the home's layout.** A mint pass that
 writes a form a later pass of the same mint undoes - a scale widened and then narrowed, an

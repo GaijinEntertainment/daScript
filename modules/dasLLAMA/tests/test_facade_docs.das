@@ -442,46 +442,6 @@ def test_pso_release_gate(t : T?) {
     }
 }
 
-//! a mint writer's licensed call, and the converter's name in a comment and a message of a serving function
-let private SI_CLEAN = "def dflash_dev_w(x : int) \{\n    q8_repack(x)\n\}\n\ndef serve_y(x : int) \{\n    // q8_repack(x) in a comment converts nothing\n    print(\"q8_repack(x) in a message converts nothing\")\n\}\n"
-
-//! the gate's `--serving-image` rail over one fixture: its exit code 0 and no finding
-def private si_green(t : T?; name, text : string) {
-    let run = run_gate("--serving-image", fixture(name, text))
-    t |> equal(run.rc, 0, "{name}: the gate's exit code\n{run.output}")
-}
-
-[test(description = "The REVIEW.das serving-image census passes a converter called from its licensed mint writer and named in a comment and a string, and fails with one named finding each a call from an unlicensed function - in call form, after a pipe on its own line, and with its argument list on the next line, and a tower repack outside its family's staging - a definition under a deleted converter's name, and a deleted enum member's use; each red case's control, the same text in a licensed writer or a longer name, passes", timeout = 1200)]
-def test_serving_image_census_gate(t : T?) {
-    t |> run("a licensed call and a name in a comment and a string pass") @(t : T?) {
-        si_green(t, "si_clean.das", SI_CLEAN)
-    }
-    t |> run("a call from an unlicensed function is a finding; the same call in the licensed writer passes") @(t : T?) {
-        red_on(t, "si_call.das", "{SI_CLEAN}def serve_z(x : int) \{\n    q8_repack(x)\n\}\n", "`serve_z` calls the converter `q8_repack`", "--serving-image")
-        si_green(t, "si_call_ctl.das", "{SI_CLEAN}def gemma_dev_w(x : int) \{\n    q8_repack(x)\n\}\n")
-    }
-    t |> run("a call after a pipe on its own line is a finding; the same pipe in the licensed writer passes") @(t : T?) {
-        red_on(t, "si_pipe.das", "{SI_CLEAN}def serve_p(x : int) \{\n    let y = x\n        |> q8_repack\n\}\n", "`serve_p` calls the converter `q8_repack`", "--serving-image")
-        si_green(t, "si_pipe_ctl.das", "{SI_CLEAN}def gemma_dev_w(x : int) \{\n    let y = x\n        |> q8_repack\n\}\n")
-    }
-    t |> run("a call whose argument list opens on the next line is a finding; a longer name there passes") @(t : T?) {
-        red_on(t, "si_split.das", "{SI_CLEAN}def serve_s(x : int) \{\n    q8_repack\n        (x)\n\}\n", "`serve_s` calls the converter `q8_repack`", "--serving-image")
-        si_green(t, "si_split_ctl.das", "{SI_CLEAN}def serve_s(x : int) \{\n    q8_repack_x\n        (x)\n\}\n")
-    }
-    t |> run("a tower repack called outside its family's staging is a finding; the same call in the staging passes") @(t : T?) {
-        red_on(t, "si_tower.das", "{SI_CLEAN}def load_cn_image(x : int) \{\n    cn_repack_all(x)\n\}\n", "`load_cn_image` calls the converter `cn_repack_all`", "--serving-image")
-        si_green(t, "si_tower_ctl.das", "{SI_CLEAN}def stage_canary_encoder(x : int) \{\n    cn_repack_all(x)\n\}\n")
-    }
-    t |> run("a definition under a deleted converter's name is a finding; a longer name passes") @(t : T?) {
-        red_on(t, "si_back.das", "{SI_CLEAN}def private layout_repack_q8(var x : int) \{\n    x = 1\n\}\n", "`layout_repack_q8` is defined, and the serving-image rule deleted it", "--serving-image")
-        si_green(t, "si_back_ctl.das", "{SI_CLEAN}def private layout_repack_q8_rows(var x : int) \{\n    x = 1\n\}\n")
-    }
-    t |> run("a deleted enum member's use is a finding; the same text in a comment passes") @(t : T?) {
-        red_on(t, "si_member.das", "{SI_CLEAN}let private MINT = PkMint.both\n", "`PkMint.both` is back", "--serving-image")
-        si_green(t, "si_member_ctl.das", "{SI_CLEAN}// PkMint.both is gone\n")
-    }
-}
-
 //! the tests/ gate's load-once rail over the named fixture files alone (`-- --load-once <file>...`)
 def private run_load_once_gate(files : array<string>) : GateRun {
     var tail <- ["--load-once"]
