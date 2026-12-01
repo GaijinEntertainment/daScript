@@ -931,6 +931,17 @@ def scheduler_step(m : Model; var sch : Scheduler; var events : array<SchedEvent
     sch.batch_rows |> clear()
     sch.batch_toks |> clear()
     sch.batch_idx |> clear()
+    var free = 0l
+    var picks = true
+    if (sch.mtp) {
+        for (st in sch.streams) {
+            if (st.state == StreamState.decoding && st.constraint.constraint == null && empty(st.forced)) {
+                free++
+                picks = picks && sampler_is_argmax(st.params)
+            }
+        }
+    }
+    let rounds = sch.mtp && mtp_tick_rounds(m, free, picks)
     for (i in range64(long_length(sch.streams))) {
         if (sch.streams[i].state != StreamState.decoding) {
             continue
@@ -939,13 +950,13 @@ def scheduler_step(m : Model; var sch : Scheduler; var events : array<SchedEvent
             finish_stream(sch.streams[i], "length", events)
             continue
         }
-        if (sch.mtp && (sch.streams[i].constraint.constraint != null || !empty(sch.streams[i].forced))) {
+        if (rounds && (sch.streams[i].constraint.constraint != null || !empty(sch.streams[i].forced))) {
             continue   // a constrained stream, or one with a forced close pending, decodes plain, after the speculative round (below)
         }
         //! the stream's sampler at the step: the selection ask and the sampled chain read it on the plain tick, the round on its own;
         //! the pointer aims into `streams`, which admission and reaping move, so every tick clears it after the step
         sch.streams[i].session.spec_params = unsafe(addr(sch.streams[i].params))
-        if (sch.mtp) {
+        if (rounds) {
             // self-spec tick: the stream trades its cross-stream batch row for the round's positions per
             // tick, every stream's round verified together below.
             sch.streams[i].session.spec_stops = unsafe(addr(sch.streams[i].stop_ids))
@@ -956,7 +967,7 @@ def scheduler_step(m : Model; var sch : Scheduler; var events : array<SchedEvent
         sch.batch_toks |> push(sch.streams[i].cur_tok)
         sch.batch_idx |> push(i)
     }
-    if (sch.mtp && !empty(sch.batch_rows)) {
+    if (rounds && !empty(sch.batch_rows)) {
         let ts_step = prof_ticks()
         let before = mtp_totals(sch)
         let joined = mtp_spec_eval_batch(m, sch.batch_rows, sch.batch_toks, sch.mtp_acc)
@@ -995,7 +1006,7 @@ def scheduler_step(m : Model; var sch : Scheduler; var events : array<SchedEvent
         sch.batch_toks |> clear()
         sch.batch_idx |> clear()
     }
-    if (sch.mtp) {
+    if (rounds) {
         for (i in range64(long_length(sch.streams))) {   // the constrained and forced-close streams the round skipped: one plain step, round or no round
             if (sch.streams[i].state == StreamState.decoding && (sch.streams[i].constraint.constraint != null || !empty(sch.streams[i].forced))) {
                 sch.batch_rows |> push(unsafe(addr(sch.streams[i].session)))

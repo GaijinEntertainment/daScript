@@ -22,6 +22,7 @@ require dasllama/dasllama_image   // load_through_image, cache_via_image: the dr
 require dasllama/dasllama_layout   // q8_repack, metal_kq_scale_land: the discrete and Metal lanes' mint forms
 require daslib/apply   // finalize: every plane released
 require daslib/archive   // serialize_image_meta
+require dasllama/dasllama_env      // g_env_engine.dflash_confidence: the confidence cut's default
 require daslib/enum_trait   // the refusal names the KqFmt member a disk type is
 require daslib/fio
 require daslib/strings_boost
@@ -33,6 +34,7 @@ let DFLASH_ARCH = "dflash"
 let DFLASH_RING = 2048l       //! the context ring of a file that names no sliding window
 let DFLASH_PLAIN_DRAFTS = 3l   //! a drafter with no selector drafts this many a round by default: its fourth draft on lands too seldom for its verify row
 let DFLASH_ROUTED_DRAFTS = 5l   //! ... and any drafter over a trunk of routed experts this many: each verify row pays its own experts
+let DFLASH_HC_CUT = 0.5   //! the confidence cut a round over a hyper-connection trunk of routed experts runs where none is set (`dflash_round_cut`)
 let DFLASH_MAX_BLOCK = 32l   //! the widest block a pass runs; a round verifies the first MTP_MAX_ROWS - 1 of its drafts
 let private DFLASH_FMTS = fixed_array(KqFmt.q8, KqFmt.k4, KqFmt.k5, KqFmt.k6, KqFmt.nv4)   //! the plane formats the CPU arm serves
 
@@ -249,6 +251,7 @@ struct DflashDeviceSeams {
     stats : function<() : DflashDeviceStats>              //! the arm's counters since the attach (unset: the home keeps none here)
     //! the last landed pass's candidate lists of `nd` draft rows from row `at`: [nd][k] ids (-1 an empty slot) and logits
     cands : function<(nd, at, k : int64; var cids : array<int64>; var cvals : array<float>) : bool>
+    select_conf : bool = false                            //! a landed greedy `select_pass` leaves each pick's confidence in qs[0 .. nd) (`dflash_pick_conf`'s value)
 }
 
 //! a device arm's counters since the drafter attached: its passes and context commits with their wall, the passes whose top-k
@@ -706,6 +709,54 @@ def set_dflash_draft_temp(temp : float) {
 }
 
 def get_dflash_draft_temp() : float => g_dflash_draft_temp
+
+var private g_dflash_confidence = max(g_env_engine.dflash_confidence, 0.0)
+var private g_dflash_confidence_set = g_env_engine.dflash_confidence != 0.0   //! a cut the environment or a caller set stands; unset, a trunk runs its own default
+
+[arch(at="../ARCHITECTURE_GPU_MTP_ACCEPT.md#dflash-confidence-cut")]
+def set_dflash_confidence(cut : float) {
+    g_dflash_confidence = max(cut, 0.0)
+    g_dflash_confidence_set = true
+    to_log(LOG_INFO, "dasLLAMA: set_block_drafter_confidence({cut}) - a greedy block round {cut > 0.0 ? "keeps its drafts while their confidences' product stays at or above it" : "keeps every draft"}\n")
+}
+
+def get_dflash_confidence() : float => g_dflash_confidence
+
+//! the cut back to the environment's ask: where that names none, a trunk runs its own default again
+def unset_dflash_confidence() {
+    g_dflash_confidence = max(g_env_engine.dflash_confidence, 0.0)
+    g_dflash_confidence_set = g_env_engine.dflash_confidence != 0.0
+}
+
+//! whether the environment or a caller set the cut
+def dflash_confidence_set() : bool => g_dflash_confidence_set
+
+[arch(at="../ARCHITECTURE_GPU_MTP_ACCEPT.md#dflash-confidence-cut")]
+def dflash_round_cut(t : Model) : float {
+    return g_dflash_confidence if (g_dflash_confidence_set)
+    let lands = !g_dflash_dev_on || dev_seams().select_conf
+    return hc_routed_trunk(t) && lands ? DFLASH_HC_CUT : 0.0
+}
+
+//! a pick's confidence: its share of the softmax over its position's `n` scored slots (an empty slot adds nothing)
+def dflash_pick_conf(scores : array<float>; n, pick : int64) : float {
+    var z = 0.0
+    for (j in range64(n)) {
+        z += exp(max(scores[j] - scores[pick], -80.0))
+    }
+    return z > 0.0 ? 1.0 / z : 0.0
+}
+
+def dflash_conf_keep(conf : array<float>; nd : int64; cut : float) : int64 {
+    var keep = 0l
+    var p = 1.0
+    while (keep < nd) {
+        p *= conf[keep]
+        break if (p < cut)
+        keep++
+    }
+    return keep
+}
 
 //! the load refused; the first reason stands, since the planes after a refused one are still planned
 def private refuse(var dr : DflashDrafter; why : string) : bool {
@@ -1240,6 +1291,12 @@ def detach_block_drafter_() {
 
 def block_drafter_attached_(t : Model) : bool => mtp_block_attached(t)
 
+def set_block_drafter_confidence_(cut : float) {
+    set_dflash_confidence(cut)
+}
+
+def block_drafter_confidence_() : float => get_dflash_confidence()
+
 //! A joint round's wall split, microseconds summed since the attach: the drafts, the verify, the rejects' rollbacks, the
 //! drafter's context commits, the rounds whole, and their count
 struct public DflashTickSplit {
@@ -1324,6 +1381,9 @@ def attach_dflash_drafter(t : Model; path : string) : string {
         g_dflash_release_listening = true
     }
     to_log(LOG_INFO, "dasLLAMA: {g_dflash.v2 ? "DFlash2" : "DFlash"} drafter {base_name(path)} attached - {g_dflash.n_layers} layers, block {g_dflash.nblock}, top-{g_dflash.topk} over {length(g_dflash.target_layers)} target layers, the pass on the {g_dflash_dev_on ? home : "CPU"} over the {lane} image\n")
+    if (g_env_engine.dflash_confidence != 0.0) {
+        to_log(LOG_INFO, "dasLLAMA: DASLLAMA_DFLASH_CONFIDENCE={g_env_engine.dflash_confidence} - a greedy block round keeps its drafts while their confidences' product stays at or above {g_dflash_confidence}\n")
+    }
     return ""
 }
 
@@ -1971,6 +2031,19 @@ def private dflash_walk_with(dr : DflashDrafter; tok, nd : int64; cids : array<i
     delete scores
 }
 
+//! the greedy walk's confidences, a pick's into conf[r] (`dflash_pick_conf`): the host's cut where the picks' walk was the host's too
+def dflash_walk_conf(dr : DflashDrafter; tok, nd : int64; cids : array<int64>; cvals, hsel : array<float>; var conf : array<float>) {
+    var picks : array<int64>
+    picks |> resize(nd + 1l)
+    conf |> resize(nd)
+    dflash_walk_with(dr, tok, nd, cids, cvals, hsel, picks) $(r : int64; scores : array<float>) : int64 {
+        let b = dflash_first_best(scores, dr.topk)
+        conf[r] = dflash_pick_conf(scores, dr.topk, b)
+        return b
+    }
+    delete picks
+}
+
 //! the first slot of `scores[0 .. n)` at its maximum (slot 0 where every slot is empty)
 def dflash_first_best(scores : array<float>; n : int64) : int64 {
     var best = 0l
@@ -2103,6 +2176,16 @@ def private dflash_block_draft(t : Model; var s : Session; tok, pos, k : int64; 
     return dflash_block_draft_given(t, s, tok, pos, k, landed, none, no_vals)
 }
 
+//! the drafts of `nd` a greedy round keeps under `cut`: every one where no cut is set or the drafter carries no selector
+def private dflash_kept_under_cut(dr : DflashDrafter; tok, nd : int64; cids : array<int64>; cvals, hsel : array<float>; cut : float) : int64 {
+    return nd if (cut <= 0.0 || !dr.v2)
+    var conf : array<float>
+    dflash_walk_conf(dr, tok, nd, cids, cvals, hsel, conf)
+    let kept = dflash_conf_keep(conf, nd, cut)
+    delete conf
+    return kept
+}
+
 //! ... on the CPU arm with the trunk classifier's candidate lists `given_cids` / `given_cvals` ([nd][topk]) in place of its
 //! own classifier where they are not empty (a taped block's replay)
 [no_env]
@@ -2131,8 +2214,9 @@ def private dflash_block_draft_given(t : Model; var s : Session; tok, pos, k : i
     g_dflash_land_k = k
     verify(!given || (!g_dflash_dev_on && draft_temp <= 0.0 && long_length(given_cids) == nd * dr.topk && long_length(given_cvals) == nd * dr.topk),
         "dasLLAMA: a block's taped candidate lists replay on the CPU arm's greedy selector, [drafts][topk] each")
-    if (g_dflash_dev_on && invoke(dev_seams().selects, soft)) {
-        return dflash_device_select(t, s, dr, *q, tok, pos, rows, nd, soft, draft_temp, t0, landed)
+    let cut = soft ? 0.0 : dflash_round_cut(t)
+    if (g_dflash_dev_on && invoke(dev_seams().selects, soft) && (cut <= 0.0 || dev_seams().select_conf)) {   // a home whose selector lands no confidence leaves a cut round to the host's walk
+        return dflash_device_select(t, s, dr, *q, tok, pos, rows, nd, soft, draft_temp, t0, landed, cut)
     }
     var logits, hsel : array<float>
     if (g_dflash_dev_on) {
@@ -2172,26 +2256,28 @@ def private dflash_block_draft_given(t : Model; var s : Session; tok, pos, k : i
     } else {
         dflash_drafts_of_lists(dr, tok, nd, cids, cvals, hsel, s.mtp_vbatch)
     }
+    let kept = dflash_kept_under_cut(dr, tok, nd, cids, cvals, hsel, cut)
     if (g_dflash_trace) {
-        print("  draft pass {rows} rows, {nd} drafts: pass {t_pass / 1000} ms, select {(get_time_usec(t0) - t_pass) / 1000} ms\n")
+        print("  draft pass {rows} rows, {kept} of {nd} drafts kept: pass {t_pass / 1000} ms, select {(get_time_usec(t0) - t_pass) / 1000} ms\n")
     }
     delete logits
     delete cids
     delete cvals
     delete hsel
-    g_dflash_land_nd = nd
+    g_dflash_land_nd = kept
     g_dflash_land_rows = rows
-    return nd
+    return kept
 }
 
 //! the device's own select - the pass and the pick one submission - its `nd` drafts (a held pass's land later) and their
 //! count; 0 = the pass failed (the round steps plain). A `landed` draft holds no pass: its caller reads the ids before its verify
 def private dflash_device_select(t : Model; var s : Session; dr : DflashDrafter; q : DflashSeq; tok, pos, rows, nd : int64; soft : bool; draft_temp : float; t0 : int64;
-                                 landed : bool) : int64 {
+                                 landed : bool; cut : float) : int64 {
     let span = ring_span(q, pos, rows, g_dflash.window)
     var cids : array<int64>
     var qs : array<float>
-    let got = invoke(dev_seams().select_pass, t, dr, s.uid, tok, pos, rows, nd, span.lo, span.nctx, q.valid_lo, !landed && !sel_wanted(s), !landed && !sel_ask_reads_drafts(s), draft_temp,
+    let lands = landed || cut > 0.0   // a cut round reads its picks' confidences before its verify
+    let got = invoke(dev_seams().select_pass, t, dr, s.uid, tok, pos, rows, nd, span.lo, span.nctx, q.valid_lo, !lands && !sel_wanted(s), !lands && !sel_ask_reads_drafts(s), draft_temp,
         s.rng, s.mtp_vbatch, cids, qs)
     if (got == DflashSelect.failed) {
         to_log(LOG_ERROR, "dasLLAMA: the block drafter's device pass at {pos} failed - the round steps plain\n")
@@ -2204,14 +2290,15 @@ def private dflash_device_select(t : Model; var s : Session; dr : DflashDrafter;
             dflash_record_q(s, r, cids, r * dr.topk, qs, r * dr.topk, dr.topk)
         }
     }
+    let kept = cut > 0.0 && !g_dflash_held && long_length(qs) >= nd ? dflash_conf_keep(qs, nd, cut) : nd
     delete cids
     delete qs
     if (g_dflash_trace && !g_dflash_held) {
-        print("  draft pass {rows} rows, {nd} drafts: pass and {soft ? "drawn" : "greedy"} select {get_time_usec(t0) / 1000} ms on the device\n")
+        print("  draft pass {rows} rows, {kept} of {nd} drafts kept: pass and {soft ? "drawn" : "greedy"} select {get_time_usec(t0) / 1000} ms on the device\n")
     }
-    g_dflash_land_nd = nd
+    g_dflash_land_nd = kept
     g_dflash_land_rows = rows
-    return nd
+    return kept
 }
 
 //! the round's land, after its verify: a held pass's picks into `s.mtp_vbatch[1 ..]` (a failed one's as -1, which the walk

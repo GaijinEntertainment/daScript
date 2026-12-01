@@ -1091,7 +1091,7 @@ def private crd_head_planes(var r : CudRdec) {
 
 //! the head's planes widened to the chain at `cud_rdec_set_hc`: the carry rows [nb x hc x dim], the cat rows hc a head row and
 //! their feed
-[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-draft-head")]
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-draft-head")]
 def private crd_hc_head_planes(var r : CudRdec) {
     let hcd = r.hc_n * r.dim
     let cat = 2l * hcd * r.nb
@@ -1175,7 +1175,7 @@ def private cud_rows_or_zero(rows : array<float>; zero_elems : int64) : uint64 =
 
 //! the routed block's planes and token-step slot buffers, once a residency (the window's land in `crd_pf_setup`)
 [arch(at="../ARCHITECTURE_GPU_VULKAN_MOE.md#resident-moe-token")]
-def cud_rdec_prepare_moe(ne, k, nfe, nsh, n_moe : int64; sh_gated, norm_topk, is_gelu, act_oai : bool; wscale : float; router : array<float>; dscale : array<float>;
+def cud_rdec_prepare_moe(ne, k, nfe, nsh, n_moe : int64; sh_gated, norm_topk, is_gelu, act_oai : bool; wscale : float; router : array<float>; _router16 : array<uint16>; dscale : array<float>;
                          rbias : array<float>; gbias : array<float>; ubias : array<float>; dbias : array<float>) : bool {
     return true if (g_cud.dry)
     assert(g_crd != null, "cud_rdec_prepare_moe before prepare")
@@ -2887,7 +2887,7 @@ def private crd_head_inputs(r : CudRdec; var s : void?; nrows : int64) {
 
 //! the post-norm rows of the last residual step (`xb`) into the out block - on the chain the wide rows ahead of the head mixer,
 //! which reads them and writes none: the carry's landing
-[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-draft-head")]
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-draft-head")]
 def private crd_land_hid(r : CudRdec; var s : void?; nrows : int64) {
     if (r.carry) {
         crd_land(s, r, r.hc ? r.hcres : r.xb, r.out_hid_word, r.hid_w * nrows)
@@ -2937,7 +2937,7 @@ def private crd_hc_scatter(r : CudRdec; var s : void?; L : CudLayer; ffn : bool;
 //! the gate landing one row's conv input in the ring's slot of its position, or - over the verify's rows - every row's in the
 //! panel, which the conv reads inside the rows and the round's commit lands in the ring (`crd_ring_commit`); the conv's silu and the
 //! gated value in the streams
-[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-verify-rows")]
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-verify-rows")]
 def private crd_hc_side(r : CudRdec; var s : void?; nrows : int64) {
     let dim = r.dim
     let hc = r.hc_n
@@ -2958,7 +2958,7 @@ def private crd_hc_side(r : CudRdec; var s : void?; nrows : int64) {
 
 //! the kept verify rows' panel rows into the region's n-gram ring at their positions' slots (off `ring_tok`, the verify's first
 //! row): the CUDA home's form of the Vulkan home's ring roll copy - the verify writes no slot, the round's commit lands the rows it keeps
-[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-verify-rows"), arch(at="../ARCHITECTURE_GPU_VULKAN_MTP.md#resident-verify-rollback")]
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-verify-rows"), arch(at="../ARCHITECTURE_GPU_VULKAN_MTP.md#resident-verify-rollback")]
 def private crd_ring_commit(r : CudRdec; var s : void?; rows : int64) {
     let hcd = r.hc_n * r.dim
     var pcm = PleCommitArgs(dim = uint(r.dim), hc = uint(r.hc_n), nrows = uint(r.ngram_nrows), rows = uint(rows))
@@ -2968,7 +2968,7 @@ def private crd_ring_commit(r : CudRdec; var s : void?; rows : int64) {
 //! the head rows' cat on the chain into the head's wide rows: the embed rows (`hemb`) normed under `mtp_enorm`, each carry row's
 //! streams (`hsrc`) grouped-normed under the carry's gammas, the pairs [enorm ; hnorm_c] as hc cat rows a head row, their feed, eh_proj
 //! with the hc x `nrows` cat rows as columns into `hcres`, then the head's attention mixer into `xb` and the head's q feed
-[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-draft-head"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-verify-rows")]
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-draft-head"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-verify-rows")]
 def private crd_hc_head_prelude(r : CudRdec; var s : void?; nrows : int64) {
     let dim = r.dim
     let hc = r.hc_n
@@ -2988,7 +2988,7 @@ def private crd_hc_head_prelude(r : CudRdec; var s : void?; nrows : int64) {
 //! the verify's head warm on the chain, after the rows' classifier and the carry's landing: head row i pairs its embed row with the
 //! carry of the row before it - the parked carry for row 0, the rows' wide rows for the rest - and the head's attention stores the
 //! rows' K/V at its slot (the wide panel is dead past the head mixer)
-[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-verify-rows")]
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-verify-rows")]
 def private crd_hc_verify_warm(var r : CudRdec; var s : void?; nrows : int64; unsplit : bool) {
     let wrowb = r.hid_w * 4l
     crd_head_embeds(r, s, nrows, false)
@@ -3002,7 +3002,7 @@ def private crd_hc_verify_warm(var r : CudRdec; var s : void?; nrows : int64; un
 //! the draft on the chain, two segments around the host's sum of the head's picks: the first opens on the embed row and the
 //! uploaded wide carry, runs the head's block as a trunk layer's to its router and lands the FFN-mixed row and the logits; the
 //! second scatters the host's sum, lands the head's wide rows as the carry, runs the head's own head mixer, the classifier and the pick
-[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-draft-head")]
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-draft-head")]
 def private crd_hc_draft_chain(var r : CudRdec; seg : int64; logits_on, gathered, unsplit : bool) {
     var s = g_cud.stream
     let dim = r.dim
@@ -3036,7 +3036,7 @@ def private crd_hc_draft_chain(var r : CudRdec; seg : int64; logits_on, gathered
 //! scatters the host's sums of the layer its predecessor cut at; each layer's head and FFN run between their mixer seams, a routed
 //! layer's cut ends the segment, and the last segment runs the head mixer into the classifier; under `vrows` the rows are one
 //! stream's verify rows - a recurrent layer's rows on the verify's planes, the side input's in the panel - and the head warms after them
-[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-verify-rows")]
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-verify-rows")]
 def private crd_hc_chain(var r : CudRdec; seg, nrows : int64; logits_on, unsplit, vrows : bool) {
     var s = g_cud.stream
     let dim = r.dim
@@ -3560,7 +3560,7 @@ def private crd_count_gathers(var r : CudRdec; gathered : bool; rows : int64; tr
 //! (or its row) and the carry go into the in block's head slots, the draft command runs, the pick and the asked logits come off the
 //! out block; the hidden lands as the carry's row 0. On the chain the carry is the wide residual and `experts` sums the head's picks
 //! between the draft's two segments
-[arch(at="../ARCHITECTURE_GPU_VULKAN_MTP.md#resident-draft-head"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-draft-head")]   //! per draft, reached through the tier's registered seat
+[arch(at="../ARCHITECTURE_GPU_VULKAN_MTP.md#resident-draft-head"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-draft-head")]   //! per draft, reached through the tier's registered seat
 def cud_rdec_draft(x : array<float>; token : int64; h : array<float>; cossin : array<float>; row : int64; pick_only : bool; var logits : array<float>; experts : RdecHostExpertsFn) : int64 {
     crd_chain_settle()
     return -1l if (g_crd == null || !g_crd.ready || !g_crd.head_on || !g_crd.carry)
@@ -3637,7 +3637,7 @@ def cud_rdec_verify_dev_ids(ids : uint64; n : int64) {
 //! the same-slab verify of `n` rows at `pos` in the selected region (`RdecVerifyFn`): the rows' token blocks at their positions, the
 //! head rows' a position below, both rope sets, the rows (or their ids) and the pre-draft carry into the in block, the verify command,
 //! then every row's pick, hidden and - unless `pick_only` - logits off the out block; a hybrid's region moves on `n` rows
-[arch(at="../ARCHITECTURE_GPU_VULKAN_NROW.md#nrow-verify-command"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-verify-rows")]   //! per speculative round, reached through the tier's registered seat
+[arch(at="../ARCHITECTURE_GPU_VULKAN_NROW.md#nrow-verify-command"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-verify-rows")]   //! per speculative round, reached through the tier's registered seat
 def cud_rdec_verify(x, cossin, hemb, hcos, h0, side : array<float>; ids : array<int64>; pos, n : int64; pick_only : bool; var logits : array<float>; var picks : array<int64>; var hid : array<float>; experts : RdecHostExpertsRowsFn) : bool {
     let vt0 = ref_time_ticks()   // clock: control - the verify's wall for the stats seat, never a decision
     crd_state_settle()
@@ -4420,7 +4420,7 @@ def cud_rdec_hot_submit(l, nhit : int64; slots : int64 const?; w : float const?)
 }
 
 //! the verify rows' hits of layer `l` (`RdecHotSubmitRowsFn`): k slot and weight entries a row, a row's hits first, its misses at weight 0
-[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-verify-rows")]
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-verify-rows")]
 def cud_rdec_hot_submit_rows(l, nrows : int64; slots : int64 const?; w : float const?) {
     cud_bind()
     var r & = unsafe(*g_crd)
@@ -5551,7 +5551,7 @@ def private crd_window_host_sums(r : CudRdec; var s : void?; l : int64; var L : 
 //! a host layer's window: the shared expert's dense tail into pf_ffnout, the router GEMM over the normed rows, the rows and the logits
 //! landed and the stream waited, the host's routed sums over every row (`experts`), the sums up, then the combine over them as the one
 //! routed row of weight one a position beside the shared expert's row at its gate, and the next layer's feed
-[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-window-chain")]
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#hc-window-chain")]
 def private crd_window_host_cut(r : CudRdec; var s : void?; l : int64; var L : CudLayer; wlen : int64; segs, wsegs : array<RdecPfSeg>; experts : RdecHostExpertsRowsFn) {
     crd_window_host_sums(r, s, l, L, wlen, experts)
     if (L.moe_g4) {
@@ -5842,7 +5842,7 @@ def private crd_pf_head_eh(var r : CudRdec; var s : void?; rows : int64; y : uin
 //! carry) ; hnorm_c(wide row j - carry)] as hc cat rows - the previous window's last wide row at carry row 0 from the second window
 //! on - through eh_proj into the head rows' wide rows over the window's wide panel (dead past the head mixer), the head's attention
 //! mixer, and the head's k and v store into its mirror slot
-[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-draft-head")]
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-draft-head")]
 def private crd_window_hc_head_warm(var r : CudRdec; w0, wlen : int64; ws : RdecPfSeg) {
     var s = g_cud.stream
     let dim = r.dim
@@ -6212,7 +6212,7 @@ def private crd_one_seg(r : CudRdec; npos, pos0 : int64) : array<RdecPfSeg> => <
 
 //! the hyper-connection window's planes, once a residency: the wide rows, the mixers' normed rows with their f16 and q8 feeds, the
 //! low-rank rows and their feeds, the up rows, the scatter logits, the side input's rows, and the sites' GEMM schedules
-[cold_path, arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-window-chain")]
+[cold_path, arch(at="../ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#hc-window-chain")]
 def private crd_pf_hc_setup(var r : CudRdec) {
     let np = r.pf_np
     let slack = np + TILE_READ_SLACK
@@ -6270,7 +6270,7 @@ def private crd_hc_site_feed(r : CudRdec; var s : void?; src, xf, xq, xs : uint6
 
 //! site `site`'s mixer over the window's wide rows into pf_xb - the window's last row alone under `head`, into pf_xb's row 0: the
 //! same seams as the decode mixer, the inject logits as the router GEMM, the down and up planes as the window's q8 GEMMs
-[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-window-chain")]
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#hc-window-chain")]
 def private crd_window_hc_mix(var r : CudRdec; var s : void?; site, wlen : int64; head : bool) {
     let dim = r.dim
     let hc = r.hc_n
@@ -6301,7 +6301,7 @@ def private crd_window_hc_mix(var r : CudRdec; var s : void?; site, wlen : int64
 
 //! the window's block rows scattered into its wide rows (`crd_hc_scatter`'s window form): the wo rows, or the FFN's rows with the
 //! host's routed sums on a routed layer
-[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-window-chain")]
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#hc-window-chain")]
 def private crd_window_hc_scatter(r : CudRdec; var s : void?; L : CudLayer; wlen : int64; ffn : bool) {
     let hcd = r.hc_n * r.dim
     let moe = ffn && L.moe
@@ -6314,7 +6314,7 @@ def private crd_window_hc_scatter(r : CudRdec; var s : void?; L : CudLayer; wlen
 
 //! the n-gram side input's panel form over the window's rows of part `ws`: the side rows' feeds, the key and value GEMMs, the gate
 //! into the panel, the conv off the panel inside the window and off the ring before it, the window's last rows into the ring's slots
-[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-window-chain")]
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#hc-window-chain")]
 def private crd_window_hc_side(var r : CudRdec; var s : void?; wlen : int64; ws : RdecPfSeg) {
     let dim = r.dim
     let hc = r.hc_n
@@ -6365,7 +6365,7 @@ def private crd_window_ring_caps(r : CudRdec; var s : void?; ws : RdecPfSeg) {
 //! the hyper-connection window chain over one session's `wlen` rows: the wide rows opened off pf_x, each layer's head and FFN between
 //! its mixer seams on the window's GEMMs, a routed layer's sums off the host between, and - where the window ends the part - the head
 //! mixer over its last row into the classifier
-[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-window-chain")]
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#hc-window-chain")]
 def private crd_window_hc(var r : CudRdec; w0, wlen : int64; segs, wsegs : array<RdecPfSeg>; last : bool; experts : RdecHostExpertsRowsFn) {
     var s = g_cud.stream
     verify(long_length(wsegs) == 1l && r.pf_hc_ready, "cud prefill: the hyper-connection window holds one session's rows, on its planes")
@@ -6417,7 +6417,7 @@ def private crd_window_hc(var r : CudRdec; w0, wlen : int64; segs, wsegs : array
 
 //! The hyper-connection prefill seam (`RdecPrefillHcFn`): the embedded rows, the rope rows and the n-gram side rows of a prompt
 //! through the window chain, `experts` the host's routed sum of a layer's rows between the window's cuts
-[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-window-chain")]
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#hc-window-chain")]
 def cud_rdec_prefill_hc(x_batch : array<float>; cos_batch : array<float>; side : array<float>; npos, pos0 : int64; var logits : array<float>; experts : RdecHostExpertsRowsFn) {
     crd_state_settle()
     assert(g_crd != null && g_crd.ready && g_crd.hc && g_crd.experts_host, "cud_rdec_prefill_hc before the driver's hyper-connection seats")

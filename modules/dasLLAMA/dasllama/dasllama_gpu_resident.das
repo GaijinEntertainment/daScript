@@ -27,6 +27,7 @@ require dasllama/dasllama_gpu_stream_cache   // stream_read_span: a span of the 
 require daslib/fio
 require strings
 require dasllama/dasllama_moe   // moe_select + moe_routed_sum: the host's routed sum between a split token command's segments
+require dasllama/dasllama_qsa   // qsa_host_rows_in / _out / _hold: a session's raw indexer keys between its host rows and its region
 require dasllama/dasllama_blocks   // moe_routed_sum_rows: the host's routed sums of a window's rows between the hyper-connection chain's segments
 require dasllama/dasllama_ple   // ple_plane, moe_down_scale_fold: the per-layer-embedding planes and the gemma-4 down-scale fold
 require dasllama/dasllama_tower   // own_home_refusal: the CPU image's refusal at the arm
@@ -698,7 +699,7 @@ struct ResidentPlan {
     others_bytes : int64    //!< dedicated video memory every other process holds, when the OS answers (0 otherwise) - named in a decline
     emb_bytes : int64       //!< an untied token table's own plane the gather would place (`resident_emb_plane`) - counted only when it rides the headroom left after weights + KV (0 = a tied table's classifier plane serves, or the CPU embed)
     ple_tbl_bytes : int64   //!< the per-layer-embedding token table (gemma-4 E-series, in its own tag: q8, a superblock or a per-32 format) the window chain would gather on device - counted the same way, after the token table (0 = the host gathers)
-    host_layers : int64     //!< the routed layers whose experts serve on the host - the first this many in layer order (every one on a hyper-connection model)
+    host_layers : int64     //!< the routed layers whose experts serve on the host - the first this many in layer order (every one or none on a hyper-connection model)
     hot_slots : int64       //!< the hot expert pool's slots a routed layer, where the routed experts serve on the host (0 = no pool)
     hot_bytes : int64       //!< ... and the pool's bytes over every routed layer
     fits : bool
@@ -837,14 +838,14 @@ def private push_expert_planes(t : Model; var planes : array<ResidentPlane>; l :
     }
 }
 
-[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-draft-head")]
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-draft-head")]
 def private resident_head_ffn_plane(t : Model; kind : int) : int64 {
     let l = t.config.n_layers
     if (layer_is_moe(t, l)) return shexp_plane(t, l, kind).off
     return kind == 1 ? t.w1_offs[l] : (kind == 3 ? t.w3_offs[l] : t.w2_offs[l])
 }
 
-[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-draft-head")]
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-draft-head")]
 def private resident_head_fmts(t : Model) : tuple<fq : KqFmt; fk : KqFmt; fv : KqFmt; fo : KqFmt; f1 : KqFmt; f3 : KqFmt; f2 : KqFmt> {
     let l = t.config.n_layers
     var lf = resident_layer_fmts(t, l)
@@ -891,10 +892,10 @@ def private resident_head_decline(t : Model) : string {
 
 def private resident_head_on(t : Model) : bool => t.config.n_layer_nextn > 0l && empty(resident_head_decline(t))
 
-[arch(at="../ARCHITECTURE_GPU_VULKAN_MTP.md#resident-draft-head"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-draft-head")]
+[arch(at="../ARCHITECTURE_GPU_VULKAN_MTP.md#resident-draft-head"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-draft-head")]
 def private resident_head_routed(t : Model) : bool => layer_is_moe(t, t.config.n_layers) && resident_head_on(t)
 
-[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-draft-head")]
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-draft-head")]
 def private resident_routed_layers(t : Model) : int64 => t.config.n_layers + (resident_head_routed(t) ? 1l : 0l)
 
 [arch(at="../ARCHITECTURE_GPU_VULKAN_NROW.md#nrow-verify-command")]
@@ -906,7 +907,7 @@ def private rdec_verify_rows_want(t : Model) : int64 {
 }
 
 [arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command")]
-def private resident_host_experts(c : Config) : bool => c.hyper_conn && c.n_expert > 0l && rdec_hc_installed()
+def private resident_hc_routed(c : Config) : bool => c.hyper_conn && c.n_expert > 0l && rdec_hc_installed()
 
 //! mixer `site`'s pair at offsets `down_off` [lr x hc_dim] and `up_off` [hc_dim x lr] in its tags, under the roles `down` / `up`
 //! at `l`
@@ -1370,7 +1371,7 @@ def resident_plan(t : Model; seq_cap : int64; kdt, vdt : KVDtype; hot_cap : int6
     p.scratch_bytes = rdec_scratch_bytes(t) + resident_shadow_bytes(t, seq_cap, kdt)
     fill_plan_room(p)
     let n_moe = resident_moe_layers(t)
-    p.host_layers = host_layers >= 0l ? min(host_layers, n_moe) : (resident_host_experts(c) ? n_moe : 0l)
+    p.host_layers = host_layers >= 0l ? min(host_layers, n_moe) : (resident_hc_routed(c) ? n_moe : 0l)
     var inscope planes <- resident_planes(t, rdec_dn_geom(t), false, false, p.host_layers)
     for (pl in planes) {
         p.weight_bytes += moe_gpu_plane_bytes(pl.n, pl.rows, int(pl.f))
@@ -1525,8 +1526,18 @@ def resident_plan_pick(t : Model; rkdt : KVDtype; var seq_cap : int64&; announce
     }
     let host_ask = resident_host_layers_ask()
     let host_want = resident_host_layers_want(t.config, resident_moe_layers(t), host_ask)
-    var plan = resident_plan(t, seq_cap, rkdt, rkdt, HOT_SLOTS_AUTO, host_want)
     var room_bound, host_said = false
+    let whole = resident_hc_whole_plan(t, rkdt, seq_cap, host_ask)
+    if (announce && resident_hc_routed(t.config)) {
+        resident_hc_form_say(whole.plan, whole.why, resident_moe_layers(t))
+    }
+    var plan = whole.plan
+    if (whole.plan.fits) {
+        room_bound = whole.ctx < seq_cap
+        seq_cap = whole.ctx
+    } else {
+        plan = resident_plan(t, seq_cap, rkdt, rkdt, HOT_SLOTS_AUTO, host_want)
+    }
     if (!plan.fits && plan.weight_bytes > 0l && plan.kv_bytes > 0l) {
         let fit_ctx = resident_fit_ctx(plan, seq_cap, resident_shadow_pos_bytes(t, rkdt))
         if (fit_ctx >= rdec_min_ctx()) {
@@ -1554,9 +1565,8 @@ def resident_plan_pick(t : Model; rkdt : KVDtype; var seq_cap : int64&; announce
             plan.reason = "{plan.reason} - the context was asked whole ({rdec_ctx_pin()} positions a region: set_gpu_ctx_strict, DASLLAMA_GPU_CTX_STRICT), so the mirror is not shortened to fit"
         }
     }
-    if (announce && host_ask > 0l && host_want < 0l) {   //! the ask said after the plan settled, so a room-bound re-plan does not swallow it
-        let why = t.config.hyper_conn ? "a hyper-connection model serves every routed layer on the host" : "the plain split form does not take this model - no routed experts, no split seats installed, or more picks a row than it serves"
-        to_log(LOG_WARNING, "dasLLAMA: resident driver - the {host_ask} routed layers asked onto the host (set_gpu_host_layers, DASLLAMA_GPU_HOST_LAYERS) do not apply: {why}\n")
+    if (announce && host_ask > 0l && host_want < 0l && !resident_hc_routed(t.config)) {   // the ask said after the plan settled, so a room-bound re-plan does not swallow it; a hyper-connection model's ask is `resident_hc_form_say`'s line
+        to_log(LOG_WARNING, "dasLLAMA: resident driver - the {host_ask} routed layers asked onto the host (set_gpu_host_layers, DASLLAMA_GPU_HOST_LAYERS) do not apply: the plain split form does not take this model - no routed experts, no split seats installed, or more picks a row than it serves\n")
     } elif (announce && plan.fits && host_want > 0l && !host_said) {
         let cap_note = host_ask > host_want ? " ({host_ask} asked: the model routes {host_want} layers)" : ""
         to_log(LOG_INFO, "dasLLAMA: resident driver - the first {plan.host_layers} routed layers' experts serve on the host as asked{cap_note} (set_gpu_host_layers, DASLLAMA_GPU_HOST_LAYERS)\n")
@@ -1565,6 +1575,49 @@ def resident_plan_pick(t : Model; rkdt : KVDtype; var seq_cap : int64&; announce
         resident_ctx_shortened_say(plan, asked, seq_cap, room_bound)
     }
     return plan
+}
+
+//! why the hyper-connection chain's expert stacks stay off the device's routed block (the NextN head's among those checked), or ""
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command")]
+def private resident_hc_whole_decline(t : Model) : string {
+    let c = t.config
+    if (!rdec_hc_whole()) return "the {moe_gpu_backend_name()} home's chain sums a routed layer's experts on the host"
+    if (c.n_expert > RDEC_EXPERTS_MAX) return "{c.n_expert} experts a layer (the select kernels reach {RDEC_EXPERTS_MAX})"
+    for (l in range64(resident_routed_layers(t))) {
+        continue if (!layer_is_moe(t, l))
+        let why = resident_expert_stack_decline(t, l)
+        return why if (!empty(why))
+    }
+    return ""
+}
+
+//! the chain's whole form at `ctx`; `plan.fits` false keeps the host form, `why` saying why ("" on a model off the chain)
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command"), arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#resident-plan")]
+def private resident_hc_whole_plan(t : Model; rkdt : KVDtype; seq_cap, host_ask : int64) : tuple<plan : ResidentPlan; ctx : int64; why : string> {
+    var plan = ResidentPlan()
+    if (!resident_hc_routed(t.config)) return (plan = plan, ctx = seq_cap, why = "")
+    if (host_ask > 0l) return (plan = plan, ctx = seq_cap, why = "asked onto the host (set_gpu_host_layers, DASLLAMA_GPU_HOST_LAYERS)")
+    let stack_why = resident_hc_whole_decline(t)
+    if (!empty(stack_why)) return (plan = plan, ctx = seq_cap, why = stack_why)
+    plan = resident_plan(t, seq_cap, rkdt, rkdt, HOT_SLOTS_AUTO, 0l)
+    var ctx = seq_cap
+    if (!plan.fits && plan.weight_bytes > 0l && plan.kv_bytes > 0l && !rdec_ctx_asked_whole()) {
+        let fit_ctx = resident_fit_ctx(plan, seq_cap, resident_shadow_pos_bytes(t, rkdt))
+        if (fit_ctx >= resident_hot_floor_ctx(seq_cap, false)) {
+            ctx = fit_ctx
+            plan = resident_plan(t, ctx, rkdt, rkdt, HOT_SLOTS_AUTO, 0l)
+        }
+    }
+    return (plan = plan, ctx = ctx, why = plan.fits ? "" : "the card does not hold them beside the mirror ({plan.reason})")
+}
+
+[cold_path]
+def private resident_hc_form_say(whole : ResidentPlan; why : string; n_moe : int64) {
+    if (whole.fits) {
+        to_log(LOG_INFO, "dasLLAMA: resident driver - the {n_moe} routed layers' expert stacks ride the device: the token command and the prompt window run whole (set_gpu_host_layers, DASLLAMA_GPU_HOST_LAYERS ask them onto the host)\n")
+    } else {
+        to_log(LOG_INFO, "dasLLAMA: resident driver - the {n_moe} routed layers' expert stacks stay off the device: {why}\n")
+    }
 }
 
 [arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command")]
@@ -1677,7 +1730,6 @@ def resident_decline_reason(t : Model) : string {
     let cls_why = resident_cls_decline(t)
     if (!empty(cls_why)) return cls_why
     if (recurrent_layer_count(c) == c.n_layers) return "no attention layer (the whole-model driver serves attention or hybrid stacks)"
-    if (c.hyper_conn && g_rdec_regions_want > 1l) return "hyper-connection residual (qwen4exp) - the split token command serves one mirror region"
     for (l in range64(c.n_layers)) {
         let why = resident_layer_decline(t, l)
         if (!empty(why)) return why
@@ -1909,6 +1961,8 @@ struct private RdecStash {
     uid : uint64
     spans : array<RdecStashSpan>
     ring : array<float>   //! the n-gram conv ring the region held for its owner, where the model has one
+    qsa : array<uint16>   //! the raw indexer keys of positions [0, qsa_rows), a slot after a slot, where the driver holds indexer planes
+    qsa_rows : int64
 }
 
 var private g_rdec_regions : array<RdecRegion>
@@ -2061,6 +2115,10 @@ def private rdec_stash_region(t : Model; r : int64) {
         rdec_ngram_ring(unsafe(addr(st.ring[0])), false)
     }
     rdec_kv_spans_move(false)
+    if (rdec_qsa_carried() && reg.host_behind && reg.cnt > 0l) {   //! the raw indexer keys go with the rows they index
+        st.qsa |> reserve_resize(qsa_slot_count(c) * reg.cnt * c.indexer_head_size)
+        st.qsa_rows = rdec_qsa_rows(0l, reg.cnt, unsafe(addr(st.qsa[0])), false) ? reg.cnt : 0l
+    }
     g_rdec_stash |> emplace(reg.gen, st)
     g_rdec_stashes++
 }
@@ -2089,6 +2147,11 @@ def private rdec_unstash(t : Model; var s : Session) {
             memcpy(addr<void?>(s.ple_conv_hist[0]), addr<void const?>(st.ring[0]), long_length(st.ring) * 4l)
         }
         s.ple_ring_device = false   //! the host holds the ring now: the next window or token uploads it
+    }
+    if (st.qsa_rows > 0l && (s.kv_pool != null ? s.kv_pool.qsa_plane : !empty(s.qsa_raw))) {
+        rdec_qsa_host_rows(t, s, 0l, st.qsa_rows, unsafe(addr(st.qsa[0])), true)
+    } elif (!empty(st.spans) && s.kv_pool != null && s.kv_pool.qsa_plane) {
+        s.kv_pool.qsa_keyless = true   //! rows came back to the pages with no indexer keys beside them
     }
     delete st
     s.rdec_host_current = true
@@ -2262,8 +2325,47 @@ def private place_ffn(t : Model; planes : array<ResidentPlane>; var cur : int&; 
     return (b1 = (b1 < 0l || b3 < 0l || b2 < 0l) ? -1l : b1, b3 = b3, b2 = b2)
 }
 
+var private g_rdec_qsa_on = false   //! the armed driver holds indexer planes: a session's raw indexer keys ride its K/V rows' moves
+var private g_rdec_qsa_carry_probe = true   //! PROBE SEAM (`set_rdec_qsa_carry_probe`)
+
+//! PROBE SEAM: off, a K/V move leaves the indexer keys behind - the control of the cells that hold the carry
+def set_rdec_qsa_carry_probe(on : bool) {
+    g_rdec_qsa_carry_probe = on
+}
+
+//! PROBE SEAM: what `set_rdec_qsa_carry_probe` last wrote
+def rdec_qsa_carry_probe() : bool => g_rdec_qsa_carry_probe
+
+//! the QSA indexer's weights to the armed home, before the layers are set; "" unless the home's seat declined them
+[arch(at = "../ARCHITECTURE_ENGINE.md#qsa"), arch(at = "../ARCHITECTURE_GPU_VULKAN_HC_QSA.md#hc-qsa")]
+def private resident_upload_qsa(t : Model; seq_cap : int64) : string {
+    let c = t.config
+    g_rdec_qsa_on = false
+    return "" if (c.indexer_ratio == 0l)
+    if (!rdec_qsa_installed()) {
+        to_log(LOG_WARNING, "dasLLAMA: the armed home has no QSA indexer - its attention layers attend to every key, which past {qsa_dense_rows(c)} positions is not the model's attention\n")
+        return ""
+    }
+    let hs = c.indexer_head_size
+    var layers <- [for (l in range64(c.n_layers)); l; where layer_is_qsa(c, l)]
+    if (long_length(t.qsa16blob) != long_length(layers) * (hs + c.indexer_n_head * hs) * c.dim) {
+        return "the load read no indexer projection halves for this home (`Model.qsa16blob`)"
+    }
+    var gains : array<float>
+    gains |> resize(long_length(layers) * 2l * hs)
+    for (l, slot in layers, range64(long_length(layers))) {
+        copy_floats(t.fblob, t.idx_kn_offs[l], gains, slot * 2l * hs, hs)
+        copy_floats(t.fblob, t.idx_qn_offs[l], gains, slot * 2l * hs + hs, hs)
+    }
+    let rot = c.rope_dim > 0l ? c.rope_dim : c.head_size
+    let freq <- [for (j in range64(rot / 2l)); c.rope_freq_scale / pow(c.rope_freq_base, float(2l * j) / float(rot)) / (empty(t.rope_freqs) ? 1.0 : t.rope_freqs[j])]
+    let ok = rdec_set_qsa(layers, c.indexer_n_head, hs, c.indexer_ratio, c.indexer_top_k, rot / 2l, seq_cap, t.qsa16blob, gains, freq, c.norm_eps, c.rope_mscale)
+    g_rdec_qsa_on = ok
+    return ok ? "" : "the QSA indexer's seats declined (the tier's line above)"
+}
+
 //! "" when the seats took every hyper-connection plane, else the decline reason
-[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-draft-head")]
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-draft-head")]
 def private resident_upload_hc(t : Model; planes : array<ResidentPlane>; var cur : int&; nextn : bool) : string {
     let c = t.config
     let hc = c.hc_count
@@ -2376,7 +2478,7 @@ def stream_levers_say() {
     }
     if (!pf_window_rows_unasked()) {
         let asked = pf_window_rows_pin() > 0l ? pf_window_rows_pin() : g_env_gpu.gpu_pf_rows
-        to_log(LOG_INFO, "dasLLAMA: resident driver - the prompt window is {pf_window_rows()} rows (set_pf_window_rows_pin, DASLLAMA_GPU_PF_ROWS={asked}: rounded down to a multiple of {PF_WINDOW_MIN}, never under it; a recurrent model's window is cut at its deltanet chunk; unasked, the plan picks {PF_ROWS_WIDE} where it fits with its scratch, else {PF_ROWS_DEFAULT})\n")
+        to_log(LOG_INFO, "dasLLAMA: resident driver - the prompt window is {pf_window_rows()} rows (set_pf_window_rows_pin, DASLLAMA_GPU_PF_ROWS={asked}: rounded down to a multiple of {PF_WINDOW_MIN}, never under it; a recurrent model's window is cut at its deltanet chunk - the asked window on the Vulkan home where its scans run the 32-row form, 4096 rows elsewhere; unasked, the plan picks {PF_ROWS_WIDE} where it fits with its scratch, else {PF_ROWS_DEFAULT})\n")
     }
     if (g_env_vulkan.expert_readers != EXPERT_READERS_DEFAULT) {
         to_log(LOG_INFO, "dasLLAMA: resident driver - the expert cache reads with {g_env_vulkan.expert_readers} reader threads (DASLLAMA_EXPERT_READERS={g_env_vulkan.expert_readers}; 0 reads on the calling thread, {EXPERT_READERS_DEFAULT} is the default)\n")
@@ -2482,7 +2584,7 @@ def resident_unserved_features(c : Config) : string {
     name_list_add(names, c.q_gated && !c.qk_norm, "gated attention without qk-norm")
     name_list_add(names, c.rope_dim > 0l && c.rope_dim != c.head_size && !c.qk_norm, "partial rotary ({c.rope_dim} of {c.head_size}) without qk-norm")
     if (c.n_expert > 0l) {
-        let host = resident_host_experts(c)
+        let host = resident_hc_routed(c)
         name_list_add(names, c.moe_gate != MoeGate.softmax && c.moe_gate != MoeGate.softmax_weight, "a {c.moe_gate} router")
         name_list_add(names, c.moe_exp_probs, "an expert selection bias")
         name_list_add(names, !host && c.n_expert > RDEC_EXPERTS_MAX, "{c.n_expert} experts (the select kernels reach {RDEC_EXPERTS_MAX})")
@@ -2526,28 +2628,36 @@ def private resident_shexp_decline(t : Model; l : int64) : string {
     return ""
 }
 
+//! why routed layer `l`'s expert stacks do not ride the device's routed block, or ""
+def private resident_expert_stack_decline(t : Model; l : int64) : string {
+    let c = t.config
+    let fe1 = expert_fmt(t, t.we1_fmt, l)
+    let fe3 = expert_fmt(t, t.we3_fmt, l)
+    let fe2 = expert_fmt(t, t.we2_fmt, l)
+    if (c.moe_exps_bias && kq_sb(fe2)) {
+        return "layer {l}'s biased expert stacks feed a K-quant down plane ({fe2}) - the biased act has no Q8_K form"
+    }
+    if (!rdec_moe_ok(int(fe1), int(fe3), int(fe2))) {
+        return "layer {l}'s expert formats {fe1}/{fe3}/{fe2} are outside the resident MoE block's tile families (the f16-fed cm2 or KHR tiles, the Q8-fed batch tiles)"
+    }
+    if (kq_sb(fe1) != kq_sb(fe3)) {
+        return "layer {l}'s expert gate and up stacks mix activation-quant forms ({fe1}/{fe3}) - one feed serves both"
+    }
+    if (!kq_rows_ok(c.n_ff_exp, fe2)) {
+        return "layer {l}'s expert width {c.n_ff_exp} is not a block multiple of its down plane's format {fe2}"
+    }
+    return ""
+}
+
 [arch(at="../ARCHITECTURE_GPU_SHARED_ATTN.md#vk-decode-attn-split")]
 //! Why layer `l` keeps the whole-model driver off the model - "" when the driver serves the layer's
 //! shape (its planes placed, its own K/V, a head the attention kernels stage).
 def resident_layer_decline(t : Model; l : int64) : string {
     let c = t.config
     if (layer_is_moe(t, l)) {
-        let fe1 = expert_fmt(t, t.we1_fmt, l)
-        let fe3 = expert_fmt(t, t.we3_fmt, l)
-        let fe2 = expert_fmt(t, t.we2_fmt, l)
-        if (!resident_host_experts(c)) {   //! the host's routed chain reads the CPU planes in any format
-            if (c.moe_exps_bias && kq_sb(fe2)) {
-                return "layer {l}'s biased expert stacks feed a K-quant down plane ({fe2}) - the biased act has no Q8_K form"
-            }
-            if (!rdec_moe_ok(int(fe1), int(fe3), int(fe2))) {
-                return "layer {l}'s expert formats {fe1}/{fe3}/{fe2} are outside the resident MoE block's tile families (the f16-fed cm2 or KHR tiles, the Q8-fed batch tiles)"
-            }
-            if (kq_sb(fe1) != kq_sb(fe3)) {
-                return "layer {l}'s expert gate and up stacks mix activation-quant forms ({fe1}/{fe3}) - one feed serves both"
-            }
-            if (!kq_rows_ok(c.n_ff_exp, fe2)) {
-                return "layer {l}'s expert width {c.n_ff_exp} is not a block multiple of its down plane's format {fe2}"
-            }
+        if (!resident_hc_routed(c)) {   // the host's routed chain reads the CPU planes in any format
+            let stack_why = resident_expert_stack_decline(t, l)
+            if (!empty(stack_why)) return stack_why
         }
         let shexp_why = resident_shexp_decline(t, l)
         if (!empty(shexp_why)) return shexp_why
@@ -2833,6 +2943,8 @@ def resident_upload(t : Model; seq_cap : int64; rkdt : KVDtype; plan : ResidentP
                       int(rkdt), c.q_gated, rot, dng, slabs.units, slabs.n_slabs, cos_elems, g_rdec_regions_want, rdec_carry_planned(c), head, rdec_verify_rows_want(t))) {
         return rdec_decline("the device prepare declined (a kernel class or the mirror range - the tier's line above)")
     }
+    let qsa_why = resident_upload_qsa(t, seq_cap)
+    if (!empty(qsa_why)) return rdec_decline(qsa_why)
     rdec_note_weight_bytes(plan.weight_bytes)
     let sh_gated = c.n_ff_shexp > 0l && c.moe_shexp_gated
     if (host_experts) {
@@ -3082,7 +3194,7 @@ def resident_upload(t : Model; seq_cap : int64; rkdt : KVDtype; plan : ResidentP
     return true
 }
 
-[arch(at="../ARCHITECTURE_GPU_VULKAN_MTP.md#resident-draft-head"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-draft-head")]
+[arch(at="../ARCHITECTURE_GPU_VULKAN_MTP.md#resident-draft-head"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-draft-head")]
 //! "" with the head armed on the device, else why it is not - the load fails naming it
 def private resident_place_head(t : Model; planes : array<ResidentPlane>; var cur : int&; mir_base, mir_slab, slot_bytes : int64) : string {
     let c = t.config
@@ -3143,6 +3255,31 @@ def private resident_head_norm_rows(t : Model; hb : int64; var norms : array<flo
 }
 
 [arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#resident-plan"), arch(at="../ARCHITECTURE_GPU_VULKAN_MOE.md#resident-moe-token")]
+//! the lane's minted router halves (`Model.router16blob`) in the router plane's layout - a routed layer's expert rows, then
+//! its shared-gate row under `sh_gated` - copied as they sit; empty where the lane minted none
+def private resident_router_halves(t : Model; n_moe : int64; sh_gated : bool) : array<uint16> {
+    var halves : array<uint16>
+    return <- halves if (empty(t.router16blob))
+    let c = t.config
+    let dim = c.dim
+    let ne = c.n_expert
+    let ner = ne + (sh_gated ? 1l : 0l)
+    let gate0 = (c.n_layers + c.n_layer_nextn) * ne * dim
+    halves |> reserve_resize(n_moe * ner * dim)
+    var li = 0l
+    for (l in range64(resident_routed_layers(t))) {
+        continue if (!layer_is_moe(t, l))
+        unsafe {
+            memcpy(addr<void?>(halves[li * ner * dim]), addr<void?>(t.router16blob[l * ne * dim]), ne * dim * 2l)
+            if (sh_gated) {
+                memcpy(addr<void?>(halves[li * ner * dim + ne * dim]), addr<void?>(t.router16blob[gate0 + l * dim]), dim * 2l)
+            }
+        }
+        li++
+    }
+    return <- halves
+}
+
 def private resident_prepare_moe(t : Model; n_moe : int64; sh_gated : bool) : bool {
     let c = t.config
     let dim = c.dim
@@ -3194,9 +3331,11 @@ def private resident_prepare_moe(t : Model; n_moe : int64; sh_gated : bool) : bo
         }
         bi++
     }
+    var router16 <- resident_router_halves(t, n_moe, sh_gated)
     let ok = rdec_prepare_moe(ne, c.n_expert_used, nfe, c.n_ff_shexp, n_moe, sh_gated, c.norm_topk_prob || c.moe_gate == MoeGate.softmax_weight,
-        c.ffn_act == FfnAct.gelu, c.ffn_act == FfnAct.swiglu_oai, c.expert_weights_scale, router, dscale, rbias, gbias, ubias, dbias)
+        c.ffn_act == FfnAct.gelu, c.ffn_act == FfnAct.swiglu_oai, c.expert_weights_scale, router, router16, dscale, rbias, gbias, ubias, dbias)
     delete router
+    delete router16
     delete dscale
     delete rbias
     delete gbias
@@ -4116,8 +4255,155 @@ def set_gpu_resident_seat_accept(on : bool) {
 //! the verifies whose greedy accept the seat landed (the rows' picks alone down, one row's logits late)
 def gpu_resident_seat_accepts : int64 => g_rdec_seat_accepts
 
-[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-verify-rows")]
+var private @scratch g_rdec_vj_regs : array<int64>
+var private @scratch g_rdec_vj_h0 : array<float>
+var private @scratch g_rdec_vj_side : array<float>
+var private @scratch g_rdec_vj_logits : array<float>
+var private @scratch g_rdec_vj_picks : array<int64>
+var private @scratch g_rdec_vj_hid : array<float>
+var private g_rdec_verify_joint = false   //! the last verify was the streams' joint one: a stream's reject replays its own rows (`mtp_vbatch`)
+var private g_rdec_joint_verifies = 0l
+
+//! How many joint verifies of several streams the resident driver served in this process (a cell's served witness)
+def moe_gpu_resident_joint_verifies() : int64 => g_rdec_joint_verifies
+
+//! the streams' regions into `g_rdec_vj_regs`, each at its verify's rows: the rows the streams bring in all, or -1 where a stream
+//! has no seat - its region, its rows under the driver's verify rows, the head's rows under its position
+def private rdec_vj_seat(sessions : array<Session?>; pos, nr : array<int64>; plain : bool) : int64 {
+    let ng = long_length(sessions)
+    let vrows = rdec_verify_rows()
+    g_rdec_vj_regs |> clear()
+    g_rdec_vj_regs |> reserve(ng)
+    var total = 0l
+    for (g in range64(ng)) {
+        let r = rdec_head_seat_region(*sessions[g], pos[g] + nr[g])
+        return -1l if (r < 0l || pos[g] < 1l || pos[g] > g_rdec_regions[r].cnt || pos[g] != sessions[g].dn_pos || nr[g] > vrows || (!plain && g_rdec_regions[r].head_cnt < pos[g] - 1l))
+        g_rdec_vj_regs |> push(r)
+        total += nr[g]
+    }
+    return total
+}
+
+//! the streams' `total` rows staged for one command: every row's embed and rope, the head's embed and rope a row back, the side
+//! rows and each stream's pre-draft carry, the streams' recurrent slots owned and their regions marked used
+def private rdec_vj_stage(t : Model; var sessions : array<Session?>; pos, nr : array<int64>; total : int64; plain : bool) {
+    let c = t.config
+    let ng = long_length(sessions)
+    let dim = c.dim
+    let vocab = c.vocab_size
+    let ce = g_rdec_cos_elems
+    let carry_dim = mtp_h_dim(c)
+    let side_w = ple_in_dim(c)
+    g_rdec_x_n |> grow_resize(dim * total)
+    g_rdec_cos_n |> grow_resize(ce * total)
+    g_rdec_verify_head_embeds |> grow_resize(dim * total)
+    g_rdec_verify_head_rope |> grow_resize(ce * total)
+    g_rdec_vj_h0 |> grow_resize(carry_dim * ng)
+    g_rdec_vj_side |> grow_resize(side_w * total)
+    g_rdec_vj_logits |> grow_resize(vocab * total)
+    g_rdec_vj_picks |> grow_resize(total)
+    g_rdec_vj_hid |> grow_resize(carry_dim * total)
+    var row = 0l
+    for (g in range64(ng)) {
+        var s & = unsafe(*sessions[g])
+        let n = nr[g]
+        let p = pos[g]
+        let r = g_rdec_vj_regs[g]
+        kv_ensure(s, p + n)
+        s.dn_pos = p + n
+        rdec_select_region(r)
+        rdec_dn_own_all(s, c.n_layers)
+        g_rdec_regions[r].used = ++g_rdec_tick
+        for (i in range64(n)) {
+            unsafe {
+                embed_row(t, s.mtp_vbatch[i], addr(g_rdec_x_n[(row + i) * dim]))
+                embed_row(t, s.mtp_vbatch[i], addr(g_rdec_verify_head_embeds[(row + i) * dim]))   // unscaled, as `forward_mtp` embeds
+            }
+            rdec_rope_rows(t, p + i + s.rope_pos_delta, g_rdec_cos_n, (row + i) * ce)
+            rdec_rope_rows(t, p - 1l + i, g_rdec_verify_head_rope, (row + i) * ce)
+        }
+        mtp_ple_window_snapshot(s)
+        if (t.blocks.pre_stack_prefill != null) {
+            invoke(t.blocks.pre_stack_prefill, t, s, s.mtp_vbatch, n, p)
+        }
+        if (side_w > 0l) {
+            copy_floats(s.ple_emb_b, 0l, g_rdec_vj_side, row * side_w, n * side_w)
+        }
+        if (!plain) {
+            verify(long_length(s.mtp_xb_save) >= carry_dim, "dasLLAMA resident joint verify: the round saved no pre-draft carry in mtp_xb_save - engine bug")
+            copy_floats(s.mtp_xb_save, 0l, g_rdec_vj_h0, g * carry_dim, carry_dim)
+        }
+        row += n
+    }
+    if (c.embed_scale != 1.0) {
+        scale_inplace(unsafe(addr(g_rdec_x_n[0])), c.embed_scale, dim * total)
+    }
+}
+
+//! stream `g`'s `n` rows of the joint verify landed from row `row` of the command's: its picks, its carries, its logits where a
+//! guard step landed them, and its region's rows
+def private rdec_vj_land(t : Model; var s : Session; row, n, p, r : int64; plain, landed : bool) {
+    let c = t.config
+    let vocab = c.vocab_size
+    let carry_dim = mtp_h_dim(c)
+    s.mtp_logits_b |> overwrite_resize(n * vocab)
+    s.mtp_hrows |> overwrite_resize(n * carry_dim)
+    s.mtp_picks |> resize(n)
+    for (i in range64(n)) {
+        s.mtp_picks[i] = g_rdec_vj_picks[row + i]
+    }
+    copy_floats(g_rdec_vj_hid, row * carry_dim, s.mtp_hrows, 0l, n * carry_dim)
+    if (landed) {   // a guard step landed the rows' logits: checked wherever they land
+        copy_floats(g_rdec_vj_logits, row * vocab, s.mtp_logits_b, 0l, n * vocab)
+        for (i in range64(n)) {
+            rdec_landed_finite(s.mtp_logits_b, i * vocab, s.mtp_picks[i], "verify", p + i)
+        }
+    }
+    copy_floats(s.mtp_hrows, 0l, s.mtp_h0, 0l, carry_dim)
+    copy_floats(s.mtp_hrows, (n - 1l) * carry_dim, s.mtp_h, 0l, carry_dim)
+    s.mtp_h_pos1 = p + n
+    s.sel_row1 = 0l
+    rdec_rows_hold(s, r, p + n)
+    if (plain) {
+        rdec_block_caps_land(s, false, row, n, p)
+    } else {
+        rdec_head_device_wrote(r, p - 1l, p + n - 1l)
+    }
+    rdec_host_mark(s, false)
+}
+
+[hot_path, arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-verify-groups")]   //! per joint round
+def private vulkan_resident_verify_groups(t : Model; var sessions : array<Session?>; pos, nr : array<int64>; pick_only : bool) : bool {
+    return false if (!g_rdec_active || !rdec_verify_installed() || !get_mtp_spec() || !pick_only)
+    let c = t.config
+    rdec_block_caps_sync(t)
+    let plain = mtp_block_attached(t)
+    return false if (!c.hyper_conn || c.recr_mask == 0ul || g_rdec_experts_host || (plain && !(rdec_verify_plain() && g_rdec_bcaps_on)))
+    let ng = long_length(sessions)
+    let total = rdec_vj_seat(sessions, pos, nr, plain)
+    return false if (total < 0l || ng < 2l || total > rdec_token_n_rows())
+    rdec_vj_stage(t, sessions, pos, nr, total, plain)
+    g_rdec_split_rows_in_flight = true
+    let ok = rdec_verify_groups(g_rdec_x_n, g_rdec_cos_n, g_rdec_verify_head_embeds, plain ? g_rdec_no_rows : g_rdec_verify_head_rope, g_rdec_vj_h0, g_rdec_vj_side, g_rdec_vj_regs, pos, nr, true,
+        g_rdec_vj_logits, g_rdec_vj_picks, g_rdec_vj_hid)
+    g_rdec_split_rows_in_flight = false
+    verify(ok, "dasLLAMA resident joint verify: the driver declined rows the seat's checks passed - engine bug")
+    let landed = rdec_verify_landed_logits()
+    var row = 0l
+    for (g in range64(ng)) {
+        rdec_vj_land(t, *sessions[g], row, nr[g], pos[g], g_rdec_vj_regs[g], plain, landed)
+        row += nr[g]
+    }
+    g_sel_landing = rdec_sel_landing()
+    g_rdec_verify_joint = true
+    g_rdec_verifies += ng
+    g_rdec_joint_verifies++
+    return true
+}
+
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-verify-rows")]
 def private vulkan_resident_verify_go(t : Model; var s : Session; toks : array<int64>; n, pos, r : int64; pick_only : bool) : bool {
+    g_rdec_verify_joint = false
     let c = t.config
     let vocab = c.vocab_size
     kv_ensure(s, pos + n)
@@ -4198,7 +4484,7 @@ var private g_rdec_rollbacks = 0l
 //! How many rejected rounds the resident driver rolled back on the device in this process (a cell's served witness)
 def moe_gpu_resident_rollbacks() : int64 => g_rdec_rollbacks
 
-[hot_path, arch(at="../ARCHITECTURE_GPU_VULKAN_MTP.md#resident-verify-rollback"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-verify-rows")]   //! per rejected round
+[hot_path, arch(at="../ARCHITECTURE_GPU_VULKAN_MTP.md#resident-verify-rollback"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-verify-rows")]   //! per rejected round
 def private vulkan_resident_rollback(t : Model; var s : Session; pos, a : int64) : bool {
     return false if (!g_rdec_active || !rdec_rollback_installed())
     let r = s.rdec_region
@@ -4211,7 +4497,9 @@ def private vulkan_resident_rollback(t : Model; var s : Session; pos, a : int64)
     }
     if (c.hyper_conn) {
         mtp_ple_window_restore(s)
-        if (t.blocks.pre_stack_prefill != null && a + 1l <= long_length(g_rdec_verify_toks)) {
+        if (t.blocks.pre_stack_prefill != null && g_rdec_verify_joint) {
+            invoke(t.blocks.pre_stack_prefill, t, s, s.mtp_vbatch, a + 1l, pos)
+        } elif (t.blocks.pre_stack_prefill != null && a + 1l <= long_length(g_rdec_verify_toks)) {
             invoke(t.blocks.pre_stack_prefill, t, s, g_rdec_verify_toks, a + 1l, pos)
         }
     }
@@ -4276,7 +4564,7 @@ def private vulkan_resident_decode_go(t : Model; var s : Session; token, pos : i
     g_rdec_cossin |> grow_resize(g_rdec_cos_elems)
     rdec_rope_rows(t, pos + s.rope_pos_delta, g_rdec_cossin, 0l)   // rope at the delta'd position; KV stays at pos
     let cnt = pos + 1l
-    if (g_rdec_experts_host) {   // the split command: on a hyper-connection model forward() ran the side row's n-gram gather before this override; the routed sums run here between the segments
+    if (rdec_split_step(c)) {   // the split command: on a hyper-connection model forward() ran the side row's n-gram gather before this override; the routed sums run here between the segments
         if (c.hyper_conn && has_ple_ngram(c) && !s.ple_ring_device) {   //! the ring the CPU prefill (or a pass) wrote goes up once; the device advances it from there
             rdec_ngram_ring(unsafe(addr(s.ple_conv_hist[0])), true)
             s.ple_ring_device = true
@@ -4316,6 +4604,9 @@ var private @scratch @exact_size g_rdec_ple_rows : array<float>   //! the gather
 
 var private g_rdec_hx_t : Model const?   //! the model and session the host's routed sums run on, set around one split token
 var private g_rdec_hx_s : Session?
+
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command")]
+def private rdec_split_step(c : Config) : bool => g_rdec_experts_host || c.hyper_conn
 
 //! the caller leaves the row in `g_rdec_x` and the rope in `g_rdec_cossin`
 [arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command")]
@@ -4811,7 +5102,7 @@ def private rdec_hot_window(t : Model; s : Session; l, nrows : int64) {
     rdec_hot_batch(false)
 }
 
-[hot_path, arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command")]
+[hot_path, arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command"), arch(at="../ARCHITECTURE_GPU_VULKAN_POOL.md#pool-meet-window")]
 def private rdec_host_experts_step(l : int64; xb : float const?; logits : float const?; var acc : float?) {
     if (gpu_dec_meet() && rdec_stream_prompt(l)) {
         g_rdec_dec_meet_steps++
@@ -4922,7 +5213,7 @@ def private rdec_trace_write() {
 }
 
 //! forward_prefill's pre-step left the rows in s.x_b and the side rows in s.ple_emb_b
-[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-window-chain")]
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#hc-window-chain")]
 def private rdec_prefill_hc_run(t : Model; var s : Session; cb : array<float>; npos, start_pos : int64) {
     if (start_pos == 0l) {
         rdec_trace_prompt_start()
@@ -4942,7 +5233,7 @@ def private rdec_prefill_hc_run(t : Model; var s : Session; cb : array<float>; n
 var private g_rdec_split_rows_in_flight = false   //! while set, a layer's pooled picks go through `rdec_hot_rows_step`: one hit chain over the split command's rows (a verify's, the N-row token command's)
 
 //! false where no row hit: the chain's weights all zero, the host sums every pick
-[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-verify-rows")]
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-verify-rows")]
 def private rdec_hot_rows_step(t : Model; var s : Session; l, nrows : int64) : bool {
     let c = t.config
     let k = c.n_expert_used
@@ -5236,7 +5527,7 @@ def private resident_cache_quota(t : Model; host : array<int64>) : int64 {
     return quota
 }
 
-[cold_path, arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-stream-window")]
+[cold_path, arch(at="../ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#hc-stream-window")]
 def private resident_stream_arm(t : Model; host_layers : int64) {
     g_rdec_stream_layer |> clear()
     g_rdec_stream_declined |> clear()
@@ -5419,7 +5710,7 @@ def resident_snaps_say(asked : int64; recurrent : bool) {
 
 //! the plan the driver arms, the prompt window and the checkpoint rows picked with it: the one plan the trim's admission and the
 //! upload both ask, `announce` false for the admission's quiet ask
-[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-stream-window")]
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#hc-stream-window")]
 def private resident_window_pick(t : Model; rkdt : KVDtype; var seq_cap : int64&; announce : bool = true) : tuple<plan : ResidentPlan; stream_need : int64; ring : bool> {
     let recurrent = t.config.recr_mask != 0ul
     if (!pf_window_rows_unasked()) {
@@ -5452,7 +5743,7 @@ def private resident_window_pick(t : Model; rkdt : KVDtype; var seq_cap : int64&
     return resident_plan_carved(t, rkdt, seq_cap, true, announce)
 }
 
-[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-stream-window")]
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#hc-stream-window")]
 def private rdec_stream_rows(t : Model; var s : Session; l, nrows : int64) : bool {
     let c = t.config
     let dim = c.dim
@@ -5822,7 +6113,7 @@ def private rdec_stream_meet(t : Model; var s : Session; l, nrows, nreg : int64;
     return true
 }
 
-[hot_path, arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-window-chain")]
+[hot_path, arch(at="../ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#hc-window-chain"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#hc-stream-window"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-verify-rows")]
 def private rdec_host_experts_rows(l : int64; xb : float const?; logits : float const?; var acc : float?; row0, nrows : int64) {
     unsafe {
         let t & = *g_rdec_hx_t
@@ -6572,13 +6863,15 @@ def private rdec_row_bind(t : Model; var s : Session; r, pos, i : int64; form : 
     }
 }
 
-//! row `pos` of every attention layer that keeps its own K/V, brought from the selected region into `s`'s host cache
+//! row `pos` of every attention layer that keeps its own K/V, and the position's raw indexer keys, brought from the selected region
+//! into `s`'s host cache
 def private rdec_read_row_kv(t : Model; var s : Session; pos : int64) {
     let c = t.config
     for (l in range64(c.n_layers)) {
         continue if (!layer_owns_kv(t, l))
         rdec_host_rows(s, c, l, pos, pos + 1l, false)
     }
+    rdec_qsa_rows_move(t, s, pos, pos + 1l, false)
 }
 
 //! whether region `r` already sits among the first `n` of `regs`: two rows or segments of one call on one region
@@ -6612,6 +6905,9 @@ def private rdec_batch_rows_at_once(t : Model; ws : BatchWorkspace; var sessions
     for (g in range64(groups)) {
         let n = (nrows - row0 + (groups - g) - 1l) / (groups - g)
         if (n == 1l) {
+            if (t.config.hyper_conn) {
+                rdec_hc_row_pre_step(t, *sessions[row0], ws, row0)
+            }
             rdec_batch_one_row(t, ws, *sessions[row0], g_rdec_bregs[row0], row0)
         } else {
             rdec_batch_group(t, ws, sessions, row0, n)
@@ -6647,12 +6943,23 @@ def private rdec_batch_group(t : Model; ws : BatchWorkspace; var sessions : arra
     let ts_prep = prof_ticks()
     g_rdec_x_n |> grow_resize(dim * nrows)
     g_rdec_cos_n |> grow_resize(ce * nrows)
-    let ple_raw = rdec_ple_proj_on()
+    let hc = c.hyper_conn   // the chain's rows are the host's: each session's pre-step leaves its n-gram side row, which rides the side plane
+    let emb_gpu = g_rdec_emb_gpu && !hc
+    let ple_raw = !hc && rdec_ple_proj_on()
     g_rdec_row_ids |> resize(nrows)
     for (i in range64(nrows)) {
         g_rdec_row_ids[i] = ws.row_tokens[row0 + i]
     }
-    if (!g_rdec_emb_gpu) {   //! with the table on the device the command gathers each row and its side row off the row's id
+    if (hc) {
+        let ind = ple_in_dim(c)
+        g_rdec_ple_rows |> grow_resize(ind * nrows)
+        for (i in range64(nrows)) {
+            var s & = unsafe(*sessions[row0 + i])
+            rdec_hc_row_pre_step(t, s, ws, row0 + i)
+            copy_floats(s.ple_emb, 0l, g_rdec_ple_rows, i * ind, ind)
+        }
+        g_rdec_row_ids |> clear()
+    } elif (!emb_gpu) {   // with the table on the device the command gathers each row and its side row off the row's id
         if (has_ple(c)) {
             rdec_ple_side_rows(t, g_rdec_row_ids, nrows, ws, row0 * c.n_layers * c.n_embd_per_layer)
         }
@@ -6661,7 +6968,7 @@ def private rdec_batch_group(t : Model; ws : BatchWorkspace; var sessions : arra
     rdec_rows_planes(nrows)
     for (i in range64(nrows)) {
         var s & = unsafe(*sessions[row0 + i])
-        if (!g_rdec_emb_gpu) {
+        if (!emb_gpu) {
             copy_floats(ws.scr.x_b, (row0 + i) * dim, g_rdec_x_n, i * dim, dim)
         }
         rdec_rope_rows(t, ws.rope_positions[row0 + i], g_rdec_cos_n, i * ce)
@@ -6703,13 +7010,13 @@ def private rdec_batch_one_row(t : Model; ws : BatchWorkspace; var s : Session; 
     rdec_select_region(r)
     rdec_rope_rows(t, ws.rope_positions[i], g_rdec_cossin, 0l)
     let tok = (g_rdec_emb_gpu && i < long_length(ws.row_tokens)) ? ws.row_tokens[i] : -1l
-    if (tok < 0l || g_rdec_experts_host) {   //! a row the device gathers off its id reads no host row; the split command opens on the host's
+    if (tok < 0l || rdec_split_step(t.config)) {   // a row the device gathers off its id reads no host row; the split command opens on the host's
         copy_floats(ws.scr.x_b, i * dim, g_rdec_x, 0l, dim)
     }
     if (has_ple(c) && tok < 0l) {   //! a row with its id on the device gathers its side row there
         rdec_batch_ple_row(t, ws, i)
     }
-    let picked = g_rdec_experts_host ? rdec_token_split_host(t, s, pos, pos + 1l, s.pick_asked, g_rdec_tmp) : rdec_token(g_rdec_x, g_rdec_cossin, g_rdec_ple_rows, tok, pos, pos + 1l, s.pick_asked, g_rdec_tmp)
+    let picked = rdec_split_step(t.config) ? rdec_token_split_host(t, s, pos, pos + 1l, s.pick_asked, g_rdec_tmp) : rdec_token(g_rdec_x, g_rdec_cossin, g_rdec_ple_rows, tok, pos, pos + 1l, s.pick_asked, g_rdec_tmp)
     rdec_stash_carry(c, s, 0l, pos + 1l)
     rdec_block_caps_land(s, false, 0l, 1l, pos)
     if (!s.device_kv) {
@@ -6724,6 +7031,13 @@ def private rdec_batch_one_row(t : Model; ws : BatchWorkspace; var s : Session; 
     }
 }
 
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-rows-each")]
+def private rdec_hc_row_pre_step(t : Model; var s : Session; ws : BatchWorkspace; i : int64) {
+    copy_floats(ws.scr.x_b, i * t.config.dim, s.x, 0l, t.config.dim)
+    invoke(t.blocks.pre_stack_decode, t, s, ws.row_tokens[i], ws.positions[i])
+}
+
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-rows-each")]
 def private vulkan_resident_batch_decode_go(t : Model; ws : BatchWorkspace; var sessions : array<Session?>; nrows : int64) : bool {
     if (!has_ple(t.config)) {
         g_rdec_ple_rows |> clear()
@@ -6731,8 +7045,9 @@ def private vulkan_resident_batch_decode_go(t : Model; ws : BatchWorkspace; var 
     if (dasllama_noisy()) {
         to_log(LOG_INFO, "dasLLAMA: resident batch decode engaged ({nrows} streams)\n")   // nolint:PERF026,PERF028 — noisy-gated diagnostics
     }
-    // the N-row command takes a region a row: a plan short of the rows steps them one at a time
-    if (nrows > 1l && long_length(g_rdec_regions) >= nrows && rdec_token_n_rows() >= 2l && rdec_batch_rows_at_once(t, ws, sessions, nrows)) {
+    // the N-row command takes a region a row, and a chain with host experts steps one: else the rows step one at a time
+    let hc = t.config.hyper_conn
+    if ((!hc || !g_rdec_experts_host) && nrows > 1l && long_length(g_rdec_regions) >= nrows && rdec_token_n_rows() >= 2l && rdec_batch_rows_at_once(t, ws, sessions, nrows)) {
         return true
     }
     for (i in range64(nrows)) {
@@ -6743,6 +7058,9 @@ def private vulkan_resident_batch_decode_go(t : Model; ws : BatchWorkspace; var 
             return false   //! the CPU rails redo the whole step: rows already stepped here rewrite the same position, and their regions resync from the host
         }
         rdec_row_bind(t, s, r, ws.positions[i], i, "row-at-a-time")
+        if (hc) {
+            rdec_hc_row_pre_step(t, s, ws, i)
+        }
         rdec_batch_one_row(t, ws, s, r, i)
     }
     batch_decode_override_logits_done()
@@ -6797,6 +7115,8 @@ def resident_driver_register() {
     register_mtp_seam_override("vulkan", @@vulkan_resident_seam)
     register_mtp_draft_override("vulkan", @@vulkan_resident_draft)
     register_mtp_verify_override("vulkan", @@vulkan_resident_verify)
+    register_mtp_tick_streams("vulkan", @@rdec_tick_streams)
+    register_mtp_verify_groups_override("vulkan", @@vulkan_resident_verify_groups)
     register_mtp_verify_rows_override("vulkan", @@vulkan_verify_rows_cap)
     register_mtp_rollback_override("vulkan", @@vulkan_resident_rollback)
     register_ple_gpu_gate(@@vulkan_ple_gate)
@@ -7249,6 +7569,9 @@ var private @scratch g_rdec_pool_dsts : array<RdecDnDst>
 //! cache and the selected region in one batch (`rdec_kv_spans_move`); a shared-KV layer's rows move once, through its donor
 def private rdec_cache_rows(t : Model; var host : Session; lo, hi : int64; up : bool; head_hi : int64 = POOL_HEAD_ROWS_NONE) {
     let c = t.config
+    if (up) {
+        rdec_qsa_up_check(t, host, hi)
+    }
     g_rdec_pool_spans |> clear()
     for (l in range64(c.n_layers)) {
         continue if (!layer_owns_kv(t, l))
@@ -7258,6 +7581,101 @@ def private rdec_cache_rows(t : Model; var host : Session; lo, hi : int64; up : 
         rdec_pool_queue(host, c, c.n_layers, lo, head_hi)
     }
     rdec_kv_spans_move(up)
+    rdec_qsa_rows_move(t, host, lo, hi, up)
+}
+
+let private RDEC_QSA_MOVE_ROWS = 4096l   //! the positions a batch of the indexer rows' move holds in its scratch
+var private @scratch g_rdec_qsa_keys : array<uint16>
+
+//! page rows [j0, j1) of the pool's indexer plane - a position after a position, a key a slot - between `page` and the batch's
+//! scratch `keys`, which holds positions [p0, p0 + n) a slot after a slot
+def private rdec_qsa_page_rows(var page : uint8?; var keys : uint16?; j0, j1, p0, n, slots, hs : int64; to_page : bool) {
+    for (j in range64(j0, j1)) {
+        for (slot in range64(slots)) {
+            unsafe {
+                var at_page = reinterpret<void?>(page + ((j - j0) * slots + slot) * hs * 2l)
+                var at_keys = reinterpret<void?>(keys + (slot * n + j - p0) * hs)
+                if (to_page) {
+                    memcpy(at_page, at_keys, hs * 2l)
+                } else {
+                    memcpy(at_keys, at_page, hs * 2l)
+                }
+            }
+        }
+    }
+}
+
+//! whether the indexer rows ride the moves: the armed driver holds indexer planes and the carry's seam is on
+def private rdec_qsa_carried() : bool => g_rdec_qsa_on && g_rdec_qsa_carry_probe
+
+//! A session about to bring rows [0, hi) up from `host` holds indexer rows of its own to that position - a flat session's own
+//! rows, or pages whose every writer kept indexer keys - else it is refused by name before a row moves: the region's rows there
+//! are another session's
+def private rdec_qsa_up_check(t : Model; host : Session; hi : int64) {
+    return if (!rdec_qsa_carried() || hi <= 0l)
+    let held = host.kv_pool != null ? host.kv_pool.qsa_plane && !host.kv_pool.qsa_keyless : qsa_host_rows_hold(host, hi)
+    if (!held) {
+        panic("dasLLAMA resident driver: a session at position {hi} brings no indexer rows of its own to the region it takes - past {qsa_dense_rows(t.config)} positions its attention would pick from another session's keys")
+    }
+}
+
+//! the raw indexer keys of positions [lo, hi) between `host` and the selected region, where the armed driver holds indexer planes:
+//! a flat session's own rows, or a paged one's plane of its pool. A down-move that brings no keys - a home with no indexer
+//! planes, the carry's seam off, a seat that moved none - marks a paged host's pool keyless
+[cold_path, arch(at="../ARCHITECTURE_GPU_VULKAN_HC_QSA.md#hc-qsa"), arch(at="../ARCHITECTURE_ENGINE_SERVING.md#device-home-pool")]
+def private rdec_qsa_rows_move(t : Model; var host : Session; lo, hi : int64; up : bool) {
+    return if (hi <= lo)
+    let c = t.config
+    let paged = host.kv_pool != null
+    return if (paged ? !host.kv_pool.qsa_plane : (c.indexer_ratio == 0l || empty(host.qsa_raw)))   // a host that keeps no indexer rows
+    if (!rdec_qsa_carried()) {
+        if (!up && paged) {
+            host.kv_pool.qsa_keyless = true
+        }
+        return
+    }
+    let hs = c.indexer_head_size
+    let slots = qsa_slot_count(c)
+    var p0 = lo
+    while (p0 < hi) {
+        let n = min(RDEC_QSA_MOVE_ROWS, hi - p0)
+        g_rdec_qsa_keys |> reserve_resize(slots * n * hs)
+        var keys = unsafe(addr(g_rdec_qsa_keys[0]))
+        if (up) {
+            rdec_qsa_host_rows(t, host, p0, p0 + n, keys, false)
+        }
+        let moved = rdec_qsa_rows(p0, n, keys, up)
+        if (!up && moved) {
+            rdec_qsa_host_rows(t, host, p0, p0 + n, keys, true)
+        } elif (!up && paged) {
+            host.kv_pool.qsa_keyless = true
+        }
+        p0 += n
+    }
+}
+
+//! positions [p0, p1) of `host`'s raw indexer keys into the scratch `keys` (a slot after a slot), or out of it under `land`
+def private rdec_qsa_host_rows(t : Model; var host : Session; p0, p1 : int64; var keys : uint16?; land : bool) {
+    let c = t.config
+    if (host.kv_pool == null) {
+        if (land) {
+            qsa_host_rows_in(t, host, p0, p1, keys)
+        } else {
+            qsa_host_rows_out(c, host, p0, p1, keys)
+        }
+        return
+    }
+    var pool & = unsafe(*host.kv_pool)
+    let pr = pool.page_rows
+    let qb = kv_pool_qsa_blob(pool)
+    let kb = pool.krow_bytes[qb]
+    g_rdec_runs |> resize((p1 - p0 + pr - 1l) / pr + 1l)
+    let nruns = kv_runs(host, p0, p1, g_rdec_runs)
+    for (i in range64(nruns)) {
+        let run = g_rdec_runs[i]
+        var page = unsafe(addr(pool.kblobs[qb][run.row0 * kb]))
+        rdec_qsa_page_rows(page, keys, run.j0, run.j1, p0, p1 - p0, qsa_slot_count(c), c.indexer_head_size, land)
+    }
 }
 
 //! layer `l`'s host runs over [lo, hi) queued on the pool batch
