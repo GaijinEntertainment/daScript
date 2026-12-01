@@ -4069,15 +4069,14 @@ asked onto the host on an f16 mirror, at least the ask and fewer than the cut's 
 stream on and off - the pinned feeds over one window and two at the routed bar against the CPU form's f16 feeds, the stream twin's streamed windows against the host's sums at the stream twin's bar with the device claiming
 first), and under `DASLLAMA_CUDA=1` the CUDA feeds over one window and two, the host cells on the same pair (the host-layer count
 asserted exact, the meet handing the host its eight rarest, `stream_witness` and the N-row decline on the streamed feeds,
-a plain model's chain taking no biased act; the stream-off half of the pair is no form there - the CUDA home opens a routed
-prompt window only over a streamed group, so host layers under the pool with the prompt stream off are not supported and the
-load fails by name, which `pool_prompt_refused_cell` (`_moe_resident.das`) asserts in a child; that refusal is also the
+a plain model's chain taking no biased act; the stream-off half of the pair asks no pool there (`stream_off_pool`): the CUDA
+home opens a routed prompt window only over a streamed group, so host layers under the pool with the prompt stream off are not
+supported and that load fails by name, which `pool_prompt_refused_cell` (`_moe_resident.das`) asserts in a child as the
 stream-off pool control's whole content on this home) and the pool's two forms at an eight-slot ask (`ModelForm.pool_slots`) and an 8192 context - the DMA fill, the decode meet, and both off
 as the control on one load (the knobs read live, the DMA feed first), and an all-device load arming no pool - each a counted
 skip where the plan seats no pool, all of them a counted skip where `DASLLAMA_GPU_HEAT` shadows the
 ask, every CUDA feed within the MoE bar of the CPU form's; `test_gpu_resident_moe_q8` on the Q8_0 cut - the host-layers pair,
-the two-region form's batched-step cells, and under `DASLLAMA_CUDA=1` the default form's one-window feed and the stream-off
-load's refusal, its CPU form
+the two-region form's batched-step cells, and under `DASLLAMA_CUDA=1` the default form's one-window feed, its CPU form
 pinned to `DASLLAMA_PIN_BACKEND` running the cut's parity stream on every box (`parity_qwen2moe_cut_cell`,
 `_parity_cells.das`); `test_gpu_resident_moe_35b_cut_cpu` (family `qwen35moe`) the Qwen3.6-35B-A3B-4L UD-Q4_K_M cut on two CPU
 forms alone, on every box - under the portable pin the MoE hybrid's batched decode against sequential
@@ -4115,7 +4114,7 @@ same two lengths, a tq4 mirror's distance from f16 within 1.15 of the CPU tq4 ch
 that distance of each other, two of its seven routed layers asked onto the host (exact, asserted on the load) - the pinned feeds on the
 grid-format token table's gather; its stream twin stays on the whole UD-IQ2_XXS file in the category
 (`test_gpu_resident_moe_stream_twin_iq`, four routed layers on the host: on the cut the 40-token prefill row reads 2.77 against
-the twin's 2.66 bar; under the CUDA ask its stream-off half is the load's refusal in a child) - and under `DASLLAMA_CUDA=1` the CUDA feeds) is the MoE with no shared expert (the residual
+the twin's 2.66 bar; under the CUDA ask its stream-off half asks no pool) - and under `DASLLAMA_CUDA=1` the CUDA feeds) is the MoE with no shared expert (the residual
 step with its add partner off, the FFN-norm requant skipped); the whole-file fixtures are large-tier (`DASLLAMA_PARITY_FULL=1`)
 and the 30B Q4_K_M host-layer cells the `qwen3moe-30b` category's, the 35B UD-IQ2_XXS ctx-strict cell the `qwen35moe-35b`
 category's, and the
@@ -4214,8 +4213,8 @@ router's columns, the per-row top-k, the expert GEMVs over the rows' slots, the 
 layers' experts on the host with the device claiming first, the streamed windows' rows against the stream-off form's at the
 stream twin's bar (`STREAM_TWIN_BAR_REL`) with the chain's biased-act count (`vk_xf_biased_acts` on the Vulkan home,
 `cud_stream_stats().biased` under the CUDA ask) the witness - the chain's clamped swiglu and the picks' gate and up bias rows;
-the stream-off form is the control: no window streamed, no expert met, no biased act (`stream_off_witness`) - off the CUDA
-home, where that configuration's load fails by name in a child (`pool_prompt_refused_cell`).
+the stream-off form is the control: no window streamed, no expert met, no biased act (`stream_off_witness`) - on the CUDA
+home with no pool asked (`stream_off_pool`).
 Under `DASLLAMA_CUDA=1` on a card with the FP4 rung (every load under `set_cuda_mmq_pin(CUDA_MMQ_WINNERS)`) the default form
 also carries the CUDA driver's forced feeds (the window's schedule-fed FP4 leaf, the one-row step's fused `Mx4GemvGu` stamp)
 at one window and two within the routed block's bar - a router near-tie flips under this home's summation order on one step
