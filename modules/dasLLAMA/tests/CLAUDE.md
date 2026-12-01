@@ -115,7 +115,10 @@ carry 62 GB of container memory with their card: a child that crosses it is kill
 stops there (`LOST`), as it does for a file whose one cell needs more - the 30B carriers with their routed layers'
 experts pinned to the host.
 
-The census reads the run's opened files only: a MISSING file is one the run opens (a category's file only under its
+A run reads each source of this folder once and each model path's state off the disk once (`RunCensus`: one stat a
+path for presence and pass stamp, one read a source), whatever number of children and fixtures ask - on a pod every
+stat of a model is a round trip to the network volume -, and says so on its `DISK` line; `test_run_census_reads_once`
+holds the counts to the unique sources and paths. The census reads the run's opened files only: a MISSING file is one the run opens (a category's file only under its
 `--category`, a family's only inside `--family`), so a category the run did not ask never makes it INCOMPLETE. A test
 that names a `.gguf` that is no model file - absent on purpose, or a string a function reads as a name - spells it with
 the `no-such-` prefix (`NOT_A_MODEL_PREFIX`), and a file a test writes goes through its scratch calls; the census
@@ -126,7 +129,8 @@ A box gets its models by the run it is for: `bin/daslang -jit modules/dasLLAMA/p
 `MISSING` files the run opens, a category's file only under its `--category`, a family's only inside `--family`) and
 prints the plan first - a `FETCH` line a file its row pins by url (with the absent companions of that row), `MINT` for a
 `quantize` row with no url (minted by `fetch_models --convert -o <file>`), `CONVERT` for another recipe (by `--convert`
-where its route has one, else by hand), `UNFETCHABLE` for a file no row names - or that a row's recipe makes with its type
+where its route has one, else by hand), the tokenizer vocabularies and their corpora a test reads are `test_fixtures()` beside the specs (no catalog view
+reads them, so no sweep loads one), planned with their corpora where a run names them; `UNFETCHABLE` for a file no row names - or that a row's recipe makes with its type
 swapped, hosted nowhere - or a row pinning nothing, each with the test files that name it, and `PLAN` with the bytes and the room.
 A plan short of room is `REFUSED`, by how much; without `--fetch` (or with `--dry-run`) the plan is all. A fetched file
 lands under the models directory at its row's bytes and sha256 through the server's download rail
@@ -4571,7 +4575,10 @@ other binaries' folders removed on the runner's own binary alone, no folder for 
 cannot be stat'd, the child command carrying it), the model files a run names that a directory lacks
 (`test_missing_models`: whole quoted names, a fixture's among them, none once the directory holds them; `model_paths`
 dropping a climb, an absolute, a drive and a backslash path and the bare `.gguf` suffix), the census a fetch reads
-(`test_list_missing`: `--list-missing` prints a `<path>\t<files>` line a file alone, a subfolder's path among them,
+(`test_run_census_reads_once`: over every standing area, a census, each child's opened files and pass stamp and the
+model list read no source and stat no model path twice, a second census reads nothing, the `DISK` line says the counts;
+`test_census_inherited_dry_run`: a whole-area dry run under an inherited family, arm or category filter hands the census
+verdict no whole knob; `test_list_missing`: `--list-missing` prints a `<path>\t<files>` line a file alone, a subfolder's path among them,
 starting no child; `missing_opened` leaves a category's file out of a run naming no category and another family's out
 of a family run; `test_incomplete_kinds`: a `no-such-` name is no model, the plan's lines read back by kind, the
 selection a fetch takes without the runner-only flags, the REPORT's split by kind, the NEXT lines - fetch, make, and
