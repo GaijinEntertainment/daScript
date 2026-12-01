@@ -430,11 +430,6 @@ def prefill_warm(tr : Model; var s : Session; prompt : array<int64>; start_pos :
     s.n_past = start_pos + long_length(prompt)
 }
 
-//! one device row `gpu` within the deltanet bar of the CPU row `cpu`, the CPU row `off` - one step or one row away - as the control past it
-def private dn_row_within(t : T?; what : string; gpu, cpu, off : array<float>) {
-    row_within_ctrl(t, what, gpu, cpu, off, DN_LOGIT_BAR_REL, "(the CPU row one away as the control)")
-}
-
 //! a NextN draft's device half and its CPU half on a CPU-home load: the device draft's logits, hidden and pick; the CPU
 //! draft from the CPU prompt's own carry, and one row back (the control past the bar)
 struct MtpDraftRows {
@@ -490,30 +485,35 @@ def mtp_draft_cell(t : T?; var tr : Model; var r : MtpDraftRows) {
     }
 }
 
-//! the draft cell's CPU half on sessions of `kv`: the CPU prompt's carry drafts the device's token at its row, and one row back
-def mtp_draft_cpu_rows(var r : MtpDraftRows; tr : Model; kv : KVDtype) {
+//! the draft cell's CPU half on sessions of `kv`: the carry of a `prompt_len`-token prompt drafts the device's `token` at its
+//! row, and one row back
+def mtp_draft_cpu_rows(var r : MtpDraftRows; tr : Model; kv : KVDtype; prompt_len : int64 = DRAFT_PROMPT; token : int64 = DRAFT_TOKEN) {
     return if (!r.ran)
-    var inscope prompt <- resident_prompt(DRAFT_PROMPT)
+    var inscope prompt <- resident_prompt(prompt_len)
     var inscope s <- create_session(tr, kv)
     prefill_warm(tr, s, prompt)
     var inscope h0 <- [for (x in s.mtp_h); x]
-    let row = DRAFT_PROMPT - 1l
-    r.cpu <- draft_from(tr, s, DRAFT_TOKEN, row, h0)
+    let row = prompt_len - 1l
+    r.cpu <- draft_from(tr, s, token, row, h0)
     r.back <- draft_from(tr, s, prompt[row], row - 1l, h0)
     r.cpu_ran = true
 }
 
-def mtp_draft_within(t : T?; tag : string; r : MtpDraftRows) {
+//! the device's draft in `r` against the CPU form's on `file` within `bar` of the CPU row, its hidden too where `hidden`
+def mtp_draft_within(t : T?; tag : string; r : MtpDraftRows; file : string = "Qwen3.5-0.8B-MTP"; bar : float = DN_LOGIT_BAR_REL;
+                     hidden : bool = true) {
     return if (!r.ran)
     if (!r.cpu_ran) {
         t |> failure("{tag}the device drafted, and the CPU form collected no draft to compare it against")
         return
     }
     unsafe {
-        t |> run("{tag}Qwen3.5-0.8B-MTP: the device's NextN draft against a CPU-home load's forward_mtp on the same token and row, one row back the control") @capture(& r)(t : T ?) {
-            dn_row_within(t, "draft logits", r.gpu.logits, r.cpu.logits, r.back.logits)
-            dn_row_within(t, "draft hidden", r.gpu.h, r.cpu.h, r.back.h)
-            pick_agrees(t, "draft (row {DRAFT_PROMPT - 1l}, token {DRAFT_TOKEN})", r.pick, r.cpu.logits, DN_LOGIT_BAR_REL) $(id) => "{id}"
+        t |> run("{tag}{file}: the device's NextN draft against a CPU-home load's forward_mtp on the same token and row, one row back the control") @capture(& r)(t : T ?) {
+            row_within_ctrl(t, "draft logits", r.gpu.logits, r.cpu.logits, r.back.logits, bar, "(the CPU row one away as the control)")
+            if (hidden) {
+                row_within_ctrl(t, "draft hidden", r.gpu.h, r.cpu.h, r.back.h, bar, "(the CPU row one away as the control)")
+            }
+            pick_agrees(t, "draft", r.pick, r.cpu.logits, bar) $(id) => "{id}"
         }
     }
 }

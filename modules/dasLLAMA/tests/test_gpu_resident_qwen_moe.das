@@ -35,6 +35,7 @@ require _metal_batched_cells   // metal_qwen_moe_cells: the Qwen1.5 Q8_0 cut's M
 require _metal_prefill_cells   // prefill_parity_*: the Metal prefill rows
 require _metal_matrix_cells   // matrix_*: the support-matrix rows
 require _metal_mtp_cells   // mtp_parity_metal, mtp_verify_metal: the served image's rows
+require _mtp_resident_cells   // MtpDraftRows, mtp_draft_cpu_rows, mtp_draft_within: the NextN draft against the CPU form's
 require _child_run   // child_verb_cmd, run_verb_child: the whole-context refusal's load runs in a child
 require _metal_format_census_cells   // format_census_*: the Metal census rows
 require _kernel_coverage_cells   // coverage_zoo_metal, coverage_vk_routed: the census rows
@@ -1062,12 +1063,6 @@ def private stepped(tr : Model; var s : Session; toks : array<int64>) : StreamEn
     return <- stream_end(s)
 }
 
-//! `prompt` prefilled on `s` with the speculative warm on, the session's position at its end
-def private prefill_warm(tr : Model; var s : Session; prompt : array<int64>) {
-    forward_prefill(tr, s, prompt, long_length(prompt), 0l)
-    s.n_past = long_length(prompt)
-}
-
 //! the census of the named kernels as one sum (NO_CENSUS when the module is absent)
 def private census_sum(names : array<string>) : int64 {
     var n = 0l
@@ -1116,6 +1111,7 @@ struct private Iq4xsRows {
     chain : Held
     groups : Held
     leaf : Held
+    nextn : MtpDraftRows   //! the routed head's device draft, and the CPU form's forward_mtp on the same token and row
 }
 
 //! the census cell's device half, the load's first feed: every site's tag, no layer declined, the untied IQ4_XS table, a
@@ -1244,12 +1240,12 @@ def private verify_rows_cell(t : T?; tr : Model) {
     }
 }
 
-//! the NextN cell on a two-region form with the planes on the host: the head's prompt rows warmed by the window chain, one
-//! device draft against the CPU head's, six rounds drafted and verified on the device, a device-home session's rounds
-//! against the host-cached session's
-def private nextn_cell(t : T?; tr : Model) {
+//! the NextN cell on a two-region form loaded through `load_model_`: the head's prompt rows warmed by the window chain, one
+//! device draft kept for the CPU form's forward_mtp (`nextn_draft_within`), six rounds drafted and verified on the device,
+//! a device-home session's rounds against the host-cached session's
+def private nextn_cell(t : T?; tr : Model; var r : MtpDraftRows) {
     unsafe {
-        t |> run("{CENSUS35.file}: the routed NextN head on the device - its prompt rows warmed by the window chain, its draft against the CPU head's, every speculative round drafted and verified there, and a device-home session's rounds token for token the host-cached session's") @capture(& tr)(t : T ?) {
+        t |> run("{CENSUS35.file}: the routed NextN head on the device - its prompt rows warmed by the window chain, its draft kept for the CPU head's, every speculative round drafted and verified there, and a device-home session's rounds token for token the host-cached session's") @capture(& tr, & r)(t : T ?) {
             let spec0 = get_mtp_spec()
             set_mtp_spec(true)
             t |> equal(tr.config.n_layer_nextn, 1l, "the -MTP- file carries its NextN head")
@@ -1265,18 +1261,11 @@ def private nextn_cell(t : T?; tr : Model) {
             var h0 <- [for (x in s.mtp_h); x]
             let row = Q35_PROMPT - 1l
             let drafts0 = moe_gpu_resident_drafts()
-            var dev <- draft_from(tr, s, toks[0], row, h0)
+            delete r.gpu
+            r.gpu <- draft_from(tr, s, toks[0], row, h0)
             t |> equal(moe_gpu_resident_drafts(), drafts0 + 1l, "the routed head drafted on the device")
-            var cpu, ctrl : Draft
-            with_rdec_draft_unset() {
-                delete cpu
-                cpu <- draft_from(tr, s, toks[0], row, h0)
-                delete ctrl
-                ctrl <- draft_from(tr, s, toks[Q35_ROUNDS], row, h0)
-            }
-            t |> equal(moe_gpu_resident_drafts(), drafts0 + 1l, "the unset seat left both CPU drafts to forward_mtp")
-            row_within_ctrl(t, "the routed head's draft", dev.logits, cpu.logits, ctrl.logits, CENSUS35.bar_rel, "(the CPU draft of another token as the control)")
-            pick_agrees(t, tr, "the routed head's draft", argmax_of(dev.logits), cpu.logits, CENSUS35.bar_rel)
+            r.pick = argmax_of(r.gpu.logits)
+            r.ran = true
             copy_floats(h0, 0l, s.mtp_h, 0l, long_length(h0))
             s.mtp_h_pos1 = Q35_PROMPT
             let verifies0 = moe_gpu_resident_verifies()
@@ -1299,9 +1288,6 @@ def private nextn_cell(t : T?; tr : Model) {
             delete home
             delete host
             delete s
-            delete dev
-            delete cpu
-            delete ctrl
             delete h0
             delete fed
             delete prompt
@@ -1335,6 +1321,8 @@ def private iq4xs_rows(t : T?; var r : Iq4xsRows; var m : Model; form : ModelFor
         delete r.cpu
         r.cpu <- resident_feed_rows(m, form, Q35_PROMPT, Q35_STEPS)
         r.cpu_ran = true
+        var inscope feed <- resident_feed(1l)
+        mtp_draft_cpu_rows(r.nextn, m, form.kv, Q35_PROMPT, feed[0])
     } elif (form.regions == 1l) {
         iq4xs_one_region_rows(t, r, m, form, census_armed)
     } elif (form.regions == WIDE_ROWS) {
@@ -1347,7 +1335,7 @@ def private iq4xs_rows(t : T?; var r : Iq4xsRows; var m : Model; form : ModelFor
             }
         }
     } elif (form.host) {
-        nextn_cell(t, m)
+        nextn_cell(t, m, r.nextn)
     } else {
         if (census_armed) {
             verify_rows_cell(t, m)
@@ -1387,6 +1375,7 @@ def test_gpu_resident_moe_iq4xs(t : T?) {
         with_dasllama_jobque_() {
             if (census_armed) {
                 iq4xs_census_within(t, r)
+                mtp_draft_within(t, "", r.nextn, CENSUS35.file, CENSUS35.bar_rel, false)
             } else {
                 held_within(t, r.census, "", false)
             }
