@@ -710,6 +710,7 @@ def test_gpu_resident_moe(t : T?) {
 let private WHOLE_CTX_ROOM_MB = "400"   //! a plan room under the cut's dense planes: no host-layer split fits it
 let private WHOLE_CTX_ASKED = 4096l
 let private WHOLE_CTX_NOTE = "the context was asked whole"   //! `resident_whole_ctx_note`'s words
+let private WHOLE_CTX_PLAN = "the residency plan does not fit the card: "   //! the load's refusal, the plan's reason after it
 
 //! the resident-load verb's output on the cut under the small plan room, the context asked whole at `ctx` (0: none asked)
 def private whole_ctx_load_out(path : string; ctx : int64) : string {
@@ -725,10 +726,10 @@ def test_gpu_resident_moe_whole_ctx_refusal(t : T?) {
     let path = path_join(models_dir(), TWIN.file)
     return if (!resident_ready(t, path))
     let whole = whole_ctx_load_out(path, WHOLE_CTX_ASKED)
-    t |> success(find(whole, "does not serve this model") >= 0 && find(whole, "ROOT_DONE") < 0, "the load fails by name:\n{whole}")
+    t |> success(find(whole, WHOLE_CTX_PLAN) >= 0 && find(whole, "ROOT_DONE") < 0, "the load fails naming the plan:\n{whole}")
     t |> success(find(whole, WHOLE_CTX_NOTE) >= 0, "the refusal says the context was asked whole:\n{whole}")
     let unpinned = whole_ctx_load_out(path, 0l)
-    t |> success(find(unpinned, "does not serve this model") >= 0, "the unpinned load fails by name too:\n{unpinned}")
+    t |> success(find(unpinned, WHOLE_CTX_PLAN) >= 0, "the unpinned load fails naming the plan too:\n{unpinned}")
     t |> success(find(unpinned, WHOLE_CTX_NOTE) < 0, "the control: no context asked whole, no such note:\n{unpinned}")
 }
 

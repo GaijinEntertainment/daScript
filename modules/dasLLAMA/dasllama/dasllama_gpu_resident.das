@@ -1729,7 +1729,7 @@ def resident_trim_decline(t : Model) : string {
         if (!empty(head_why)) return "the NextN draft head stays off the device ({head_why})"
     }
     let plan = resident_run_plan(t)
-    if (!plan.fits) return TRIM_PLAN_DECLINE
+    if (!plan.fits) return empty(plan.reason) ? TRIM_PLAN_DECLINE : "{TRIM_PLAN_DECLINE}: {plan.reason}"
     if (has_ple(c) && plan.ple_tbl_bytes == 0l) return TRIM_PLE_DECLINE
     let unread = resident_host_fmt_unread(t, plan.host_layers)
     if (!empty(unread)) {
