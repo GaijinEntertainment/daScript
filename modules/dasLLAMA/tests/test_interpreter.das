@@ -190,9 +190,9 @@ def test_smoke_hears_translates_and_speaks(t : T?) {
     t |> run("a speech model that does not load ends the smoke run on the worker's error, by name") @(t : T?) {
         return if (!ready(t))
         var out = ""
-        let rc = run_example("interpreter/main.das", ["--clip", asr_clip("ru_short.wav"), "--asr-model", "absent-asr.gguf"], out)
+        let rc = run_example("interpreter/main.das", ["--clip", asr_clip("ru_short.wav"), "--asr-model", "no-such-asr.gguf"], out)
         return if (skip_without_window(t, rc, out))
         t |> success(rc != 0, "the run is a refusal, not a run that waits on the models")
-        t |> success(find(out, "the models did not load") >= 0 && find(out, "absent-asr.gguf") >= 0, "the worker's error reached the frame thread, naming the file:\n{example_tail(out)}")
+        t |> success(find(out, "the models did not load") >= 0 && find(out, "no-such-asr.gguf") >= 0, "the worker's error reached the frame thread, naming the file:\n{example_tail(out)}")
     }
 }

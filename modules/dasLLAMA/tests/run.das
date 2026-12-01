@@ -644,25 +644,71 @@ def private any_reached(stems : array<string>; reached : table<string>) : bool {
     return false
 }
 
-//! every test file and fixture of the folder by base name, each with the fixture stems its `require _<stem>` lines name
-def private folder_requires() : table<string; array<string>> {
-    var requires : table<string; array<string>>
+//! One run's reads of this folder's sources and stats of model paths, each done once and counted: the census asks the
+//! same names of many files, and on a pod every stat of a model is a round trip to the network volume. A run owns one;
+//! a function handed none makes its own, so no test shares another's answers. The gates of one run - its categories,
+//! family and full-suite ask - key what it opens
+struct RunCensus {
+    texts : table<string; string>                 //! a source of the folder by base name
+    requires : table<string; array<string>>       //! `folder_requires`, read once
+    requires_read : bool
+    present : table<string; bool>                 //! a model path: on disk
+    stamps : table<string; string>                //! a model path's `file_stamp`, off the same stat
+    opens : table<string; array<string>>          //! the gates and a model path: the files a load of it opens, none where closed
+    reads : int                                   //! the sources read
+    stats : int                                   //! the model paths whose state was read off the disk
+}
+
+//! the run's DISK line: the sources it read and the model paths whose state it read off the disk, each once. Non-private:
+//! test_run_suites.das reads it
+def census_line(disk : RunCensus) : string => "DISK {disk.reads} source(s) read, {disk.stats} model path(s) read off the disk"
+
+//! the text of the folder's source `name`, read once a run
+def census_text(var c : RunCensus; name : string) : string {
+    if (!key_exists(c.texts, name)) {
+        c.reads++
+        c.texts[name] = fread("{TESTS_DIR}/{name}")
+    }
+    return c.texts?[name] ?? ""
+}
+
+//! the model `path`'s state off one stat a run: whether it is on disk, and its `file_stamp`
+def private census_stat(var c : RunCensus; path : string) {
+    return if (key_exists(c.present, path))
+    c.stats++
+    let st = stat(path)
+    c.present[path] = st.is_valid
+    c.stamps[path] = "{int64(st.size)}:{int64(st.mtime)}"
+}
+
+//! whether the model `path` is on disk, read once a run
+def census_present(var c : RunCensus; path : string) : bool {
+    census_stat(c, path)
+    return c.present?[path] ?? false
+}
+
+//! the requires graph `folder_requires` reads, over the run's sources
+def private census_requires(var c : RunCensus) {
+    return if (c.requires_read)
+    c.requires_read = true
     fio::dir(TESTS_DIR) $(name) {
         if (name |> ends_with(".das") && (name |> starts_with("test_") || name |> starts_with("failed_") || name |> starts_with("uncategorized") || name |> starts_with("_"))) {
             var stems : array<string>
-            fopen("{TESTS_DIR}/{name}", "rb") $(f) {
-                if (f != null) {
-                    for (line in split(fread(f), "\n")) {
-                        continue if (!(line |> starts_with("require _")))
-                        var inscope parts <- split_by_chars(slice(line, length("require ")), " \t/\r")
-                        stems |> push(parts[0])
-                    }
-                }
+            for (line in split(census_text(c, name), "\n")) {
+                continue if (!(line |> starts_with("require _")))
+                var inscope parts <- split_by_chars(slice(line, length("require ")), " \t/\r")
+                stems |> push(parts[0])
             }
-            requires[name] <- stems
+            c.requires[name] <- stems
         }
     }
-    return <- requires
+}
+
+//! every test file and fixture of the folder by base name, each with the fixture stems its `require _<stem>` lines name
+def private folder_requires() : table<string; array<string>> {
+    var c : RunCensus
+    census_requires(c)
+    return <- c.requires
 }
 
 //! the test files of the folder whose `require _<stem>` reaches `stem`, through the fixtures between: a fixture's
@@ -1396,12 +1442,25 @@ struct RunTally {
 //! `dir` the child opens (`opened`, by path under `dir`; an absent one counts as such).
 //! Non-private: test_run_suites.das pins it
 def pass_stamp(dir : string; opened : array<string>; cpu, env : string) : string {
+    var disk : RunCensus
+    return pass_stamp(disk, dir, opened, cpu, env)
+}
+
+//! `pass_stamp` over the run's census `disk`: each model's stamp read once a run
+def pass_stamp(var disk : RunCensus; dir : string; opened : array<string>; cpu, env : string) : string {
+    var stamps : array<string>
+    stamps |> reserve(length(opened))
+    for (model in opened) {
+        let path = path_join(dir, model)
+        census_stat(disk, path)
+        stamps |> push("\n{model} {disk.stamps?[path] ?? ""}")
+    }
     let text = build_string() $(var w) {
         w |> write(cpu)
         w |> write("\n")
         w |> write(env)
-        for (model in opened) {
-            w |> write("\n{model} {file_stamp(path_join(dir, model))}")
+        for (line in stamps) {
+            w |> write(line)
         }
     }
     return "{hash(text)}"
@@ -1413,11 +1472,11 @@ def skips_cached(cfg : RunArgs) : bool => !cfg.rerun
 
 //! the dastest flags that report the child over `chunk` from its passes on record (`skips_cached`): the flag and the
 //! child's `pass_stamp`, over `envs` - the prefix its command line carries - and the knobs the environment sets
-def private skip_flags(cfg : RunArgs; models, envs : string; chunk : array<string>) : string {
+def private skip_flags(var disk : RunCensus; cfg : RunArgs; models, envs : string; chunk : array<string>) : string {
     return "" if (!skips_cached(cfg))
-    var inscope opened <- opened_models(chunk, models, cfg.category, cfg.family, parity_full_mode())
+    var inscope opened <- opened_models(disk, chunk, models, cfg.category, cfg.family, parity_full_mode())
     let env = "{envs}\n{env_set_knobs()}"
-    return " --skip-fully-cached --pass-stamp {pass_stamp(models, opened, child_cpu(), env)}"
+    return " --skip-fully-cached --pass-stamp {pass_stamp(disk, models, opened, child_cpu(), env)}"
 }
 
 //! the per-test cache folder of the run's binary, and the folders of earlier binaries removed when the run is
@@ -1472,7 +1531,13 @@ def model_names(text : string) : array<string> => <- [for (p in model_paths(text
 
 //! the names of `files` and of every fixture of this folder they require, at any depth
 def reached_names(files : array<string>) : table<string> {
-    var requires <- folder_requires()
+    var c : RunCensus
+    return <- reached_names(c, files)
+}
+
+//! `reached_names` over the run's census `c`
+def reached_names(var c : RunCensus; files : array<string>) : table<string> {
+    census_requires(c)
     var reached : table<string>
     var queue <- [for (f in files); base_name(f)]
     while (!empty(queue)) {
@@ -1480,7 +1545,7 @@ def reached_names(files : array<string>) : table<string> {
         queue |> pop()
         continue if (key_exists(reached, name))
         reached |> insert(name)
-        requires |> get(name) $(stems) {
+        c.requires |> get(name) $(stems) {
             for (stem in stems) {
                 queue |> push("{stem}.das")
             }
@@ -1561,21 +1626,26 @@ def names_only_written(text, model : string; calls : array<string>) : bool {
 }
 
 def missing_models(files : array<string>; dir : string) : array<tuple<name : string; asked : string>> {
+    var c : RunCensus
+    return <- missing_models(c, files, dir)
+}
+
+def missing_models(var c : RunCensus; files : array<string>; dir : string) : array<tuple<name : string; asked : string>> {
     //! The model files the run's `files`, and the fixtures they reach, name (`model_paths`, a
     //! subfolder's too) that `dir` does not hold, each with the files that name it: the cells that would skip, said before the run. A
     //! file of the model-free suite names no stocked model, and a name a file hands only to its
     //! scratch calls (`names_only_written`) is a file the test writes: neither is missing.
     //! Non-private: test_run_suites.das pins it
-    var reached <- reached_names(files)
+    var reached <- reached_names(c, files)
     let free <- {for (f in free_files()); base_name(f)}
-    let fixture = fread("{TESTS_DIR}/{SCRATCH_FIXTURE}")
+    let fixture = census_text(c, SCRATCH_FIXTURE)
     var asked : table<string; array<string>>
     for (name in keys(reached)) {
         continue if (key_exists(free, name))
-        let text = fread("{TESTS_DIR}/{name}")
+        let text = census_text(c, name)
         var inscope calls <- scratch_calls(text, fixture)
         for (model in model_paths(text)) {
-            if (!stat(path_join(dir, model)).is_valid && !names_only_written(text, model, calls)) {
+            if (!census_present(c, path_join(dir, model)) && !names_only_written(text, model, calls)) {
                 asked[model] |> push(name)
             }
         }
@@ -1595,20 +1665,38 @@ def missing_models(files : array<string>; dir : string) : array<tuple<name : str
 //! (DASLLAMA_PARITY_FULL=1) or its category lifts it - with the split shards and NextN head its load reads beside it.
 //! Non-private: test_run_suites.das pins it
 def opened_models(files : array<string>; dir, categories, family : string; full : bool) : array<string> {
-    var reached <- reached_names(files)
+    var c : RunCensus
+    return <- opened_models(c, files, dir, categories, family, full)
+}
+
+//! the files under the models folder a load of `model` (`path`, its path there) opens past the run's gates, by their
+//! path under it - none where a gate closes it or it is absent; read off the disk once a run
+def private census_opens(var c : RunCensus; model, path, categories, family : string; full : bool) : array<string> {
+    let key = "{categories}|{family}|{full}|{path}"
+    if (!key_exists(c.opens, key)) {
+        let gate = category_gate(path, categories)
+        let open = (empty(gate.why) && empty(family_skip_reason(path, family)) && census_present(c, path)
+            && empty(model_tier_skip_reason(path, full || gate.lifts_tier)))
+        let folder = slice(model, 0, length(model) - length(base_name(model)))
+        var inscope shards <- open ? gguf_shard_paths(path, [missing_ok = true]) : array<string>()
+        c.opens[key] <- [for (shard in shards); "{folder}{base_name(shard)}"; where dir_name(shard) == dir_name(path)]
+    }
+    var out : array<string>
+    c.opens |> get(key) $(o) {
+        out := o
+    }
+    return <- out
+}
+
+//! `opened_models` over the run's census `c`
+def opened_models(var c : RunCensus; files : array<string>; dir, categories, family : string; full : bool) : array<string> {
+    var reached <- reached_names(c, files)
     var out : table<string>
     let root = (dir |> ends_with("/")) ? dir : "{dir}/"
     for (name in keys(reached)) {
-        for (model in model_paths(fread("{TESTS_DIR}/{name}"))) {
-            let path = "{root}{model}"
-            let gate = category_gate(path, categories)
-            continue if (!empty(gate.why) || !empty(family_skip_reason(path, family)) || !empty(model_tier_skip_reason(path, full || gate.lifts_tier)))
-            let folder = slice(model, 0, length(model) - length(base_name(model)))
-            var inscope shards <- gguf_shard_paths(path, [missing_ok = true])
-            for (shard in shards) {
-                if (dir_name(shard) == dir_name(path)) {
-                    out |> insert("{folder}{base_name(shard)}")
-                }
+        for (model in model_paths(census_text(c, name))) {
+            for (opened in census_opens(c, model, "{root}{model}", categories, family, full)) {
+                out |> insert(opened)
             }
         }
     }
@@ -1627,11 +1715,17 @@ def child_tag(chunk : array<string>) : string {
 //! child in start order, then the model files it opens (`opened_models` under the run's --category, --family and
 //! `full`) that no earlier child opened, one path a line. Non-private: test_run_suites.das pins it
 def model_list_text(cfg : RunArgs; chunks : array<array<string>>; dir : string; full : bool) : string {
+    var c : RunCensus
+    return model_list_text(c, cfg, chunks, dir, full)
+}
+
+//! `model_list_text` over the run's census `c`
+def model_list_text(var c : RunCensus; cfg : RunArgs; chunks : array<array<string>>; dir : string; full : bool) : string {
     var seen : table<string>
     return build_string() $(w) {
         for (chunk, at in chunks, count()) {
             w |> write("# child {at}: {child_tag(chunk)}\n")
-            for (model in opened_models(chunk, dir, cfg.category, cfg.family, full)) {
+            for (model in opened_models(c, chunk, dir, cfg.category, cfg.family, full)) {
                 continue if (key_exists(seen, model))
                 seen |> insert(model)
                 w |> write("{model}\n")
@@ -1761,9 +1855,9 @@ def missing_opened(cfg : RunArgs; missing : array<tuple<name : string; asked : s
 
 //! a MISSING info line a model file the run's `files` name, the run opens (`missing_opened`: the gate `--list-missing`
 //! reads) and the models directory does not hold; returns them - the REPORT line counts them and names the first few
-def private log_missing_models(cfg : RunArgs; files : array<string>) : array<tuple<name : string; asked : string>> {
+def private log_missing_models(var disk : RunCensus; cfg : RunArgs; files : array<string>) : array<tuple<name : string; asked : string>> {
     let dir = models_dir_resolved()
-    var inscope missing <- missing_opened(cfg, missing_models(files, dir))
+    var inscope missing <- missing_opened(cfg, missing_models(disk, files, dir))
     for (m in missing) {
         to_log(LOG_INFO, "MISSING {m.name}: {dir} does not hold it, and its cells skip (named by {m.asked})\n")
     }
@@ -1999,10 +2093,10 @@ def private stop_run(cfg : RunArgs; tag, kind, why : string; at : int; var tally
 //! true where the test child's exe and the entry program's compile record are current for a run over `files` - built
 //! here, on the run's own binary, where a file takes either (`child_verb_cmd`, `child_compile_cache`) and none current
 //! stands; false, said, where a build failed
-def private child_exe_ready(cfg : RunArgs; files : array<string>) : bool {
+def private child_exe_ready(var disk : RunCensus; cfg : RunArgs; files : array<string>) : bool {
     var spawns = false
-    for (name in keys(reached_names(files))) {   //! a test spawns the child through a fixture's cell as well as by its own call
-        let text = fread("{TESTS_DIR}/{name}")
+    for (name in keys(reached_names(disk, files))) {   //! a test spawns the child through a fixture's cell as well as by its own call
+        let text = census_text(disk, name)
         spawns ||= name != "_child_run.das" && (find(text, "child_verb_cmd(") >= 0 || find(text, "child_compile_cache(") >= 0)
     }
     return true if (!spawns)
@@ -2022,10 +2116,10 @@ def private child_exe_ready(cfg : RunArgs; files : array<string>) : bool {
 //! `--await-models` ahead of the child `tag` over `chunk`, the run's `at`th: waits while `copy_gate` says so, a WAIT line
 //! as the wait starts and one as it ends, its seconds in the tally; true where the run stops. A copy that failed on this
 //! box stops this box's run alone: the stop file is the wall's
-def private await_child_models(cfg : RunArgs; models : string; chunk : array<string>; seat, tag : string; at : int;
+def private await_child_models(var disk : RunCensus; cfg : RunArgs; models : string; chunk : array<string>; seat, tag : string; at : int;
                                var tally : RunTally) : bool {
     return false if (empty(cfg.await_models))
-    var inscope opened <- opened_models(chunk, models, cfg.category, cfg.family, parity_full_mode())
+    var inscope opened <- opened_models(disk, chunk, models, cfg.category, cfg.family, parity_full_mode())
     let t0 = ref_time_ticks()
     var landed_at = t0
     var last = -1
@@ -2077,7 +2171,7 @@ def media_run(files : array<string>) : bool {
 //! and census folders), `media` whether `files` are a media run
 //! alone, `census` the run's census folder ("" none) and whether the
 //! run covers every area whole
-def private run_files(cfg : RunArgs; files : array<string>; image_arms : string; area_run : bool; envs : string;
+def private run_files(var disk : RunCensus; cfg : RunArgs; files : array<string>; image_arms : string; area_run : bool; envs : string;
                       media : bool; census : tuple<census : string; whole : bool>;
                       tune : array<tuple<name : string; value : string>>) : RunTally {
     let tmp = temp_dir()
@@ -2118,7 +2212,7 @@ def private run_files(cfg : RunArgs; files : array<string>; image_arms : string;
             }
             let log_path = path_join(tmp, "dasllama_run_{tag}_{rep}_{ref_time_ticks()}.log")
             let file_args = n == 1 ? " --test \"{chunk[0]}\"" : join([for (f in chunk); " --together \"{f}\""], "")
-            return <- tally if (stopped_by_marker(cfg, tag, tally) || await_child_models(cfg, models, chunk, seat, tag, at, tally))
+            return <- tally if (stopped_by_marker(cfg, tag, tally) || await_child_models(disk, cfg, models, chunk, seat, tag, at, tally))
             let image_child = area_run && tag == "test_model_image.das" && empty(cfg.arm)
             let run_env = child_run_env(cfg, image_child ? image_arms : cfg.arm)
             let census_child = chunk[0] == CENSUS_VERDICT
@@ -2127,7 +2221,7 @@ def private run_files(cfg : RunArgs; files : array<string>; image_arms : string;
             if (!empty(census_env)) {
                 to_log(LOG_INFO, "CENSUS whole: the verdict asserts the census floor\n")
             }
-            let skip = census_child ? "" : skip_flags(cfg, models, stamp_envs, chunk)
+            let skip = census_child ? "" : skip_flags(disk, cfg, models, stamp_envs, chunk)
             let cmd = "{envs}\"{exe}\"{disabled} -jit -module-cache {MODULE_CACHE} dastest/dastest.das --{file_args} --timeout {tmo * n}{wall_flag}{cache_flag}{skip}{run_env}{census_env} > \"{log_path}\" 2>&1"
             to_log(LOG_INFO, "START {tag}{rep_tag}: {seat}: {cmd}\n")
             let t0 = ref_time_ticks()
@@ -2346,14 +2440,14 @@ def private box_runtime_ready(cfg : RunArgs; envs : string) {
 //! the run's executor: the wasm suite's one release, else the dastest
 //! children `whole` whether the run covers every area whole
 //! (`census_whole`)
-def private run_plan(cfg : RunArgs; files : array<string>; image_arms : string; area_run : bool;
+def private run_plan(var disk : RunCensus; cfg : RunArgs; files : array<string>; image_arms : string; area_run : bool;
                      whole : bool) : RunTally {
     var inscope tune <- tune_vars(cfg)
     for (e in tune) {   //! the test child's build reads the runner's own environment
         set_env_variable(e.name, e.value)
     }
     return <- run_wasm(cfg, files) if (cfg.suite == "wasm" && !area_run)
-    if (!child_exe_ready(cfg, files)) {
+    if (!child_exe_ready(disk, cfg, files)) {
         var tally : RunTally
         tally.failures = 1
         tally.failed_tags |> push("the test child's exe")
@@ -2366,7 +2460,7 @@ def private run_plan(cfg : RunArgs; files : array<string>; image_arms : string; 
     let envs = child_envs_of(cfg, win, tune, media, g_env_test.scratch_dir, census)
     box_runtime_ready(cfg, envs)
     let seat = (census = census, whole = whole)
-    var tally <- run_files(cfg, files, image_arms, area_run, envs, media, seat, tune)
+    var tally <- run_files(disk, cfg, files, image_arms, area_run, envs, media, seat, tune)
     if (!empty(census)) {
         var why : string
         rmdir_rec(census, why)
@@ -2532,7 +2626,7 @@ def private print_report(cfg : RunArgs; areas : array<string>; n_files, n_exclud
     if (!empty(incomplete)) {
         let allowed = cfg.allow_missing ? " (--allow-missing: this run exits by its failures alone)" : ""
         to_log(LOG_ERROR, "NEXT the run is INCOMPLETE{allowed}: the MISSING lines name every model file it lacks - the lines below say how each comes onto the box, then run it again; a box that truly lacks them says so with --allow-missing\n")
-        if (!empty(missing) && !cfg.allow_missing) {
+        if (!empty(missing) && !cfg.allow_missing) {   //! an unread plan still names the command that reads it
             for (line in incomplete_next(kinds, selection_args(get_command_line_arguments()))) {
                 to_log(LOG_ERROR, "{line}\n")
             }
@@ -2658,13 +2752,17 @@ def main() : int {
         fwrite(fstdout(), missing_list_text(missing_opened(cfg, missing_models(only, models_dir_resolved()))))
         return 0
     }
-    var inscope missing_files <- log_missing_models(cfg, only)
+    var disk : RunCensus
+    var inscope missing_files <- log_missing_models(disk, cfg, only)
     let missing <- [for (m in missing_files); m.name]
     let area_run = !empty(areas) || cfg.changed
     let whole = census_whole(cfg, areas, inherited_filters())
-    let tally <- run_plan(cfg, only, plan.image_arms, area_run, whole)
-    //! --allow-missing says the box truly lacks them: no plan to read
-    var inscope kinds <- (empty(missing) || cfg.allow_missing) ? MissingKinds() : missing_kinds(missing_files)
+    let tally <- run_plan(disk, cfg, only, plan.image_arms, area_run, whole)
+    to_log(LOG_INFO, "{census_line(disk)}\n")
+    //! --allow-missing says the box truly lacks them, and a dry run on another binary (--das) runs nothing of this tree:
+    //! neither reads the plan
+    var inscope kinds <- ((empty(missing) || cfg.allow_missing) ? MissingKinds()
+        : !empty(cfg.das) ? MissingKinds(unread = "a dry run (--das) reads no fetch plan") : missing_kinds(missing_files))
     print_report(cfg, areas, length(only), length(split.excluded), missing, kinds, tally, core)
     return run_exit(tally.failures, !empty(incomplete_clause(missing, tally.kinds)), cfg.allow_missing)
 }

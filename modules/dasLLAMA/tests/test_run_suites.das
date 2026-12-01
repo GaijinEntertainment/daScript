@@ -1509,7 +1509,7 @@ def test_child_test_files_argv(t : T?) {
     t |> equal(child_test_files(["daslang", "dastest/dastest.das", "--", "--test", "modules/dasLLAMA/tests"]), "", "a folder: nothing an --only token names")
 }
 
-[test(description = "A dry runner run whose models directory lacks its file's models says each on a MISSING line at info alone and ends INCOMPLETE - its REPORT naming the missing files and their kinds off the fetch plan, its NEXT lines how to get them, the fetch command over this run's selection among them, its exit RUN_INCOMPLETE_EXIT; with --allow-missing it still says INCOMPLETE and exits clean; under a warning floor no MISSING line prints and the REPORT does", timeout = 1200)]
+[test(description = "A dry runner run whose models directory lacks its file's models says each on a MISSING line at info alone and ends INCOMPLETE - its REPORT naming the missing files - a dry run saying it reads no fetch plan for their kinds -, its NEXT lines how to get them, the plan over this run's selection among them, its exit RUN_INCOMPLETE_EXIT; with --allow-missing it still says INCOMPLETE and exits clean; under a warning floor no MISSING line prints and the REPORT does")]
 def test_runner_missing_lines_are_info(t : T?) {
     if (get_platform_name() == "windows") {
         t |> skip("the dry run stands in a POSIX no-op binary for the child")
@@ -1525,9 +1525,9 @@ def test_runner_missing_lines_are_info(t : T?) {
         "the REPORT counts the missing files:\n{info}")
     t |> success(find(info, " - INCOMPLETE: ") >= 0 && find(info, "SmolLM2-135M-Instruct-Q8_0.gguf, ") >= 0, "the REPORT says INCOMPLETE and names the first files:\n{info}")
     t |> success(find(info, "NEXT the run is INCOMPLETE: ") >= 0 && find(info, "--allow-missing") >= 0, "the NEXT line says how to get them and names the flag:\n{info}")
-    t |> success(find(info, " - of them ") >= 0 && find(info, " fetched by url, ") >= 0, "the REPORT splits the missing files by kind:\n{info}")
-    t |> success(find(info, "NEXT fetch the ") >= 0 && find(info, "fetch_models.das -- --run \"--suite stocked --only test_gpu_model_swap\" --fetch") >= 0,
-        "the fetch command over this run's selection, the child binary left out:\n{info}")
+    t |> success(find(info, "(their kinds unread: a dry run (--das) reads no fetch plan)") >= 0, "a dry run reads no plan, and says so:\n{info}")
+    t |> success(find(info, "fetch_models.das -- --run \"--suite stocked --only test_gpu_model_swap\"") >= 0,
+        "the plan over this run's selection, the child binary left out:\n{info}")
     var allowed : string
     t |> equal(run_runner(args, allowed, "DASLLAMA_MODELS_DIR={dir} DAS_LOG_LEVEL=info "), 0, "--allow-missing exits by the failures alone:\n{allowed}")
     t |> success(find(allowed, " - INCOMPLETE: ") >= 0 && find(allowed, "NEXT the run is INCOMPLETE (--allow-missing") >= 0, "... and still says INCOMPLETE:\n{allowed}")
@@ -2072,7 +2072,45 @@ def test_census_whole_run(t : T?) {
         "a narrowed run's verdict child gets no knob")
 }
 
-[test(description = "A dry run of every standing area runs the census verdict child last, hands it DASLLAMA_KERNEL_CENSUS_WHOLE=1 and says so on a CENSUS line, while the same run under an inherited DASLLAMA_TEST_FAMILY, _ARMS or _CATEGORIES and a one-area run hand it none")]
+[test(description = "A run reads each source of the folder once and each model path's state off the disk once: the census, every child's opened files and pass stamp and the model list over every standing area read no source and stat no path twice, a second census reads nothing, and a dry run prints its DISK line")]
+def test_run_census_reads_once(t : T?) {
+    let dir = path_join(test_temp_dir(), "dasllama_census_reads")
+    mkdir_rec(dir)
+    var inscope files <- area_plan(standing_areas()).files
+    var disk : RunCensus
+    var inscope missing <- missing_models(disk, files, dir)
+    t |> success(!empty(missing), "the control: an empty directory misses the files' models")
+    var inscope chunks <- child_chunks(files, 10, true)
+    for (chunk in chunks) {
+        var inscope opened <- opened_models(disk, chunk, dir, "", "", false)
+        pass_stamp(disk, dir, missing_names(missing), "cpu", "env")
+    }
+    let cfg = RunArgs()
+    model_list_text(disk, cfg, chunks, dir, false)
+    var sources = 0
+    fio::dir(TESTS_DIR) $(name) {
+        sources += name |> ends_with(".das") ? 1 : 0
+    }
+    var inscope paths : table<string>
+    for (name in keys(reached_names(files))) {
+        for (model in model_paths(fread("{TESTS_DIR}/{name}"))) {
+            paths |> insert(path_join(dir, model))
+        }
+    }
+    t |> success(disk.reads <= sources, "{disk.reads} reads over {sources} sources: none twice")
+    t |> success(disk.stats <= length(paths), "{disk.stats} model paths read off the disk over {length(paths)} named: none twice")
+    let reads = disk.reads
+    let stats = disk.stats
+    var inscope again <- missing_models(disk, files, dir)
+    t |> equal(disk.reads, reads, "a second census reads no source")
+    t |> equal(disk.stats, stats, "... and stats no path")
+    t |> success(find(census_line(disk), "DISK {reads} source(s) read, {stats} model path(s) read off the disk") == 0, census_line(disk))
+}
+
+//! the names of `missing`
+def private missing_names(missing : array<tuple<name : string; asked : string>>) : array<string> => <- [for (m in missing); m.name]
+
+[test(description = "A dry run of every standing area runs the census verdict child last, hands it DASLLAMA_KERNEL_CENSUS_WHOLE=1 and says so on a CENSUS line, and prints its DISK line; a one-area run hands the verdict no knob")]
 def test_census_whole_dry_run(t : T?) {
     if (get_platform_name() == "windows") {
         t |> skip("the dry run stands in a POSIX no-op binary for the child")
@@ -2093,18 +2131,30 @@ def test_census_whole_dry_run(t : T?) {
     t |> success(find(line, knob) >= 0, "its command carries the knob:\n{line}")
     t |> success(find(whole, "CENSUS whole:") >= 0, "the CENSUS whole line is printed")
     t |> equal(rfind(whole, "START "), at, "the verdict is the run's last child:\n{whole}")
-    for (env in fixed_array("FAMILY=llama", "ARMS=fxarm", "CATEGORIES=fxcat")) {
-        var inherited : string
-        t |> equal(run_runner("--area {all} --das /usr/bin/true", inherited, "{unfiltered}DASLLAMA_TEST_{env} "), 0,
-            "the run under an inherited {env} exits clean:\n{inherited}")
-        t |> success(find(inherited, verdict) >= 0 && find(inherited, knob) < 0,
-            "an inherited {env} leaves the knob off:\n{inherited}")
-    }
+    t |> success(find(whole, "] DISK ") >= 0, "the run says what it read off the disk:\n{whole}")
     var narrowed : string
     t |> equal(run_runner("--area audio --das /usr/bin/true", narrowed, unfiltered), 0,
         "a one-area dry run exits clean")
     t |> success(find(narrowed, verdict) >= 0 && find(narrowed, knob) < 0,
         "a one-area run leaves the knob off:\n{narrowed}")
+}
+
+[test(description = "A dry run of every standing area under an inherited DASLLAMA_TEST_FAMILY, _ARMS or _CATEGORIES runs the census verdict child and hands it no DASLLAMA_KERNEL_CENSUS_WHOLE")]
+def test_census_inherited_dry_run(t : T?) {
+    if (get_platform_name() == "windows") {
+        t |> skip("the dry run stands in a POSIX no-op binary for the child")
+        return
+    }
+    var inscope standing <- standing_areas()
+    let all = join(standing, ",")
+    let unfiltered = "DASLLAMA_TEST_FAMILY= DASLLAMA_TEST_ARMS= DASLLAMA_TEST_CATEGORIES= "
+    for (env in fixed_array("FAMILY=llama", "ARMS=fxarm", "CATEGORIES=fxcat")) {
+        var inherited : string
+        t |> equal(run_runner("--area {all} --das /usr/bin/true", inherited, "{unfiltered}DASLLAMA_TEST_{env} "), 0,
+            "the run under an inherited {env} exits clean:\n{inherited}")
+        t |> success(find(inherited, "START test_kernel_coverage.das") >= 0 && find(inherited, "DASLLAMA_KERNEL_CENSUS_WHOLE=1") < 0,
+            "an inherited {env} leaves the knob off:\n{inherited}")
+    }
 }
 
 var private g_census_verdict_ran = false   //! whether a verdict block below ran
