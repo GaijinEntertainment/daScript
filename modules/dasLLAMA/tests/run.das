@@ -24,6 +24,7 @@ require _child_run   // child_exe_ensure: the test child's exe, built before the
 require _model_categories   // the model categories a run names with --category
 require dastest/kill_switch   // KILL_SWITCH_EXIT_CODE: the exit of a child its test wall ended
 require ../performance/box_ident.das   // derive_box_name — hardware-keyed, engine-free
+require ../performance/model_specs.das   // model_specs: the rows a test walking the model table opens
 require ../../../utils/common/text_lines.das   // split_trimmed: the comma lists
 
 let MODULE_CACHE = ".cache/daslang/module_cache/dastest.dascache"
@@ -656,6 +657,8 @@ struct RunCensus {
     present : table<string; bool>                 //! a model path: on disk
     stamps : table<string; string>                //! a model path's `file_stamp`, off the same stat
     opens : table<string; array<string>>          //! the gates and a model path: the files a load of it opens, none where closed
+    walked : array<string>                        //! the files a test walking the model table opens (`spec_walked_files`)
+    walked_read : bool
     reads : int                                   //! the sources read
     stats : int                                   //! the model paths whose state was read off the disk
 }
@@ -680,6 +683,29 @@ def private census_stat(var c : RunCensus; path : string) {
     let st = stat(path)
     c.present[path] = st.is_valid
     c.stamps[path] = "{int64(st.size)}:{int64(st.mtime)}"
+}
+
+//! the files a test that walks the model table opens - `model_specs()` in its text, a name it never quotes: every row
+//! carrying a parity fixture. Non-private: test_run_suites.das pins it
+def spec_walked_files() : array<string> {
+    var inscope specs <- model_specs()
+    return <- [for (s in specs); s.file; where !empty(s.parity.gen)]
+}
+
+//! the model files the source `name` opens: the names it quotes (`model_paths`), and where it walks the model table the
+//! rows it walks (`spec_walked_files`, read once a run)
+def census_models(var c : RunCensus; name : string) : array<string> {
+    let text = census_text(c, name)
+    var out <- model_paths(text)
+    if (find(text, "model_specs()") >= 0) {
+        if (!c.walked_read) {
+            c.walked_read = true
+            c.walked <- spec_walked_files()
+        }
+        let quoted <- {for (m in out); m}
+        out |> push_from([for (m in c.walked); m; where !key_exists(quoted, m)])
+    }
+    return <- out
 }
 
 //! whether the model `path` is on disk, read once a run
@@ -1646,7 +1672,7 @@ def missing_models(var c : RunCensus; files : array<string>; dir : string) : arr
         continue if (key_exists(free, name))
         let text = census_text(c, name)
         var inscope calls <- scratch_calls(text, fixture)
-        for (model in model_paths(text)) {
+        for (model in census_models(c, name)) {
             if (!census_present(c, path_join(dir, model)) && !names_only_written(text, model, calls)) {
                 asked[model] |> push(name)
             }
@@ -1696,7 +1722,7 @@ def opened_models(var c : RunCensus; files : array<string>; dir, categories, fam
     var out : table<string>
     let root = (dir |> ends_with("/")) ? dir : "{dir}/"
     for (name in keys(reached)) {
-        for (model in model_paths(census_text(c, name))) {
+        for (model in census_models(c, name)) {
             for (opened in census_opens(c, model, "{root}{model}", categories, family, full)) {
                 out |> insert(opened)
             }

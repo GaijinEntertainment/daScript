@@ -2100,8 +2100,9 @@ def test_run_census_reads_once(t : T?) {
         sources += name |> ends_with(".das") ? 1 : 0
     }
     var inscope paths : table<string>
+    var named : RunCensus   //! a census of its own: the names, quoted or walked off the model table
     for (name in keys(reached_names(files))) {
-        for (model in model_paths(fread("{TESTS_DIR}/{name}"))) {
+        for (model in census_models(named, name)) {
             paths |> insert(path_join(dir, model))
         }
     }
@@ -2113,6 +2114,21 @@ def test_run_census_reads_once(t : T?) {
     t |> equal(disk.reads, reads, "a second census reads no source")
     t |> equal(disk.stats, stats, "... and stats no path")
     t |> success(find(census_line(disk), "DISK {reads} source(s) read, {stats} model path(s) read off the disk") == 0, census_line(disk))
+}
+
+[test(description = "A test that walks the model table opens rows it never quotes: the census lists every row carrying a parity fixture for it - a category's row on the run that names the category - and a file quoting no name and walking no table lists none")]
+def test_spec_walk_census(t : T?) {
+    var inscope walked <- spec_walked_files()
+    t |> success(has_value(walked, "Qwen3-8B-BF16.gguf"), "a parity row's file is walked: {length(walked)} rows")
+    let dir = path_join(test_temp_dir(), "dasllama_spec_walk")
+    mkdir_rec(dir)
+    var inscope missing <- missing_models(["{TESTS_DIR}/test_parity.das"], dir)
+    let row = find_index_if(missing) $(m) => m.name == "Qwen3-8B-BF16.gguf"
+    t |> success(row >= 0 && find(missing[row].asked, "test_parity.das") >= 0, "the walker's row is missing, named by the walker: {missing}")
+    var by_cat = RunArgs()
+    by_cat.category = "qwen3-8b"
+    t |> success(has_value([for (m in missing_opened(by_cat, missing)); m.name], "Qwen3-8B-BF16.gguf"), "the category run that names it opens it")
+    t |> success(!has_value([for (m in missing_opened(RunArgs(), missing)); m.name], "Qwen3-8B-BF16.gguf"), "a run naming no category does not")
 }
 
 //! the names of `missing`

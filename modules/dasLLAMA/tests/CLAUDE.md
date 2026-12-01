@@ -119,7 +119,9 @@ A run reads each source of this folder once and each model path's state off the 
 path for presence and pass stamp, one read a source), whatever number of children and fixtures ask - on a pod every
 stat of a model is a round trip to the network volume -, and says so on its `DISK` line; `test_run_census_reads_once`
 holds the counts to the unique sources and paths. The census reads the run's opened files only: a MISSING file is one the run opens (a category's file only under its
-`--category`, a family's only inside `--family`), so a category the run did not ask never makes it INCOMPLETE. A test
+`--category`, a family's only inside `--family`), so a category the run did not ask never makes it INCOMPLETE. A test that
+walks the model table (`model_specs()` in its text, `test_parity.das`) opens rows it never quotes: the census counts every
+row carrying a parity fixture for it (`spec_walked_files`), so a category's parity rows are planned, fetched and missed. A test
 that names a `.gguf` that is no model file - absent on purpose, or a string a function reads as a name - spells it with
 the `no-such-` prefix (`NOT_A_MODEL_PREFIX`) - so does any file a cell asks absent on purpose, whose skip then counts as
 no missing model -, and a file a test writes goes through its scratch calls; the census
@@ -4584,7 +4586,8 @@ other binaries' folders removed on the runner's own binary alone, no folder for 
 cannot be stat'd, the child command carrying it), the model files a run names that a directory lacks
 (`test_missing_models`: whole quoted names, a fixture's among them, none once the directory holds them; `model_paths`
 dropping a climb, an absolute, a drive and a backslash path and the bare `.gguf` suffix), the census a fetch reads
-(`test_disk_floor`: a child starts only with `DISK_FLOOR_GB` free; `test_run_census_reads_once`: over every standing area, a census, each child's opened files and pass stamp and the
+(`test_disk_floor`: a child starts only with `DISK_FLOOR_GB` free; `test_spec_walk_census`: the parity walker's rows - a category's under its run alone - are in the census;
+`test_run_census_reads_once`: over every standing area, a census, each child's opened files and pass stamp and the
 model list read no source and stat no model path twice, a second census reads nothing, the `DISK` line says the counts;
 `test_census_inherited_dry_run`: a whole-area dry run under an inherited family, arm or category filter hands the census
 verdict no whole knob; `test_list_missing`: `--list-missing` prints a `<path>\t<files>` line a file alone, a subfolder's path among them,
