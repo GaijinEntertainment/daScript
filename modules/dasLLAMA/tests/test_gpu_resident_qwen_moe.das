@@ -653,11 +653,12 @@ let private PER32_Q51 = MoeFixture(file = "Qwen1.5-MoE-A2.7B-4L-Q5_1-local.gguf"
 let private PER32_Q4032 = MoeFixture(file = "Qwen1.5-MoE-A2.7B-4L-Q4_0-local.gguf", shexp = true, bar_rel = MOE_LOGIT_BAR_REL, census = true)
 let private PER32_Q5032 = MoeFixture(file = "Qwen1.5-MoE-A2.7B-4L-Q5_0-pure-local.gguf", shexp = true, bar_rel = MOE_LOGIT_BAR_REL, census = true)
 
-//! one form's share of a low-bit expert carrier's block: on the device the `fmt` stacks' tags, census, window and fed steps; on the CPU the chain's rows
-def private lowbit_moe_rows(t : T?; var r : Per32Rows; var m : Model; form : ModelForm; fmt : KqFmt; fx : MoeFixture) {
+//! one form's share of a low-bit expert carrier's block: on the device the `fmt` stacks' tags (layers `typed_from` to the cut's
+//! last), census, window and fed steps; on the CPU the chain's rows
+def private lowbit_moe_rows(t : T?; var r : Per32Rows; var m : Model; form : ModelForm; fmt : KqFmt; fx : MoeFixture; typed_from : int64) {
     let side = main_side(r.main, form)
     if (side == MainSide.device) {
-        for (l in [3l, 11l, 19l]) {
+        for (l in range64(typed_from, m.config.n_layers)) {
             t |> equal(fmt_at(m.we1_fmt, l), fmt, "layer {l}'s gate stack loads as {fmt}")
             t |> equal(fmt_at(m.we3_fmt, l), fmt, "layer {l}'s up stack loads as {fmt}")
             t |> equal(fmt_at(m.we2_fmt, l), fmt, "layer {l}'s down stack loads as {fmt}")
@@ -677,19 +678,20 @@ def private lowbit_moe_rows(t : T?; var r : Per32Rows; var m : Model; form : Mod
 }
 
 //! a low-bit expert carrier's Metal census row (arm `census-moe-<fmt>`) and the CPU form its controls run on
-def private lowbit_carrier_metal(fx : MoeFixture; fmt : KqFmt) : MetalRows {
-    let cs = format_census_moe_lowbit(fx.file, fmt, 9l)
+def private lowbit_carrier_metal(fx : MoeFixture; fmt : KqFmt; stacks : int64) : MetalRows {
+    let cs = format_census_moe_lowbit(fx.file, fmt, stacks)
     return MetalRows(cpu = census_cpu_form(cs), census = true, cs = cs)
 }
 
-//! the q20 expert carrier (recipe in ../performance/model_specs.das): the whole Qwen1.5-MoE, not a cut, so the cut's block claim stays off it
-let private PER32_Q20 = MoeFixture(file = "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps3-Q2_0.gguf", shexp = true, bar_rel = MOE_LOGIT_BAR_REL, census = true, host_layers_ask = 4l)
+//! the q20 expert carrier (recipe in ../performance/model_specs.das): the three-block cut with layers 1 and 2's routed stacks Q2_0,
+//! two host layers asked, so the typed stacks serve one host layer and one device layer
+let private PER32_Q20 = MoeFixture(file = "moe-formats/Qwen1.5-MoE-A2.7B-3L-exps2-Q2_0-local.gguf", shexp = true, bar_rel = MOE_LOGIT_BAR_REL, census = true, host_layers_ask = 2l)
 
-[test(description = "Qwen1.5-MoE with the routed gate, up and down stacks of three layers Q2_0 reads every site in its own format on the device, those stacks on the q20 GEMVs and tiles, and holds the CPU chain's logits within the routed bar over one window and its fed steps, no call taking a CPU pass; on the Metal blob twin (arm `census-moe-q20`) the window and its decode steps hold the CPU chain's reading those stacks off their own bytes, the q20 stacks on their routed GEMVs and, under the family's crown, their tensor twins; each form loads once")]
+[test(description = "Qwen1.5-MoE-A2.7B's three-block cut with the routed gate, up and down stacks of layers 1 and 2 Q2_0 reads every site in its own format on the device, those stacks on the q20 GEMVs and tiles, and holds the CPU chain's logits within the routed bar over one window and its fed steps, no call taking a CPU pass; on the Metal blob twin (arm `census-moe-q20`) the window and its decode steps hold the CPU chain's reading those stacks off their own bytes, the q20 stacks on their routed GEMVs and, under the family's crown, their tensor twins; each form loads once")]
 def test_gpu_resident_moe_q20(t : T?) {
     return if (!family_on(t, "qwen2moe"))
     var r : Per32Rows
-    let mr = lowbit_carrier_metal(PER32_Q20, KqFmt.q20)
+    let mr = lowbit_carrier_metal(PER32_Q20, KqFmt.q20, 6l)
     var mk = MetalKept()
     var forms : array<ModelForm>
     forms_or_skips(t, forms, PER32_Q20.file, [device_form(host_layers = PER32_Q20.host_layers_ask)], arm_why("vk-per32-moe-q20"))
@@ -698,9 +700,9 @@ def test_gpu_resident_moe_q20(t : T?) {
         delete forms
         return
     }
-    if (with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps3-Q2_0.gguf", MOE_CUT_CTX, forms) $(var m, form) {
+    if (with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-3L-exps2-Q2_0-local.gguf", MOE_CUT_CTX, forms) $(var m, form) {
                 return if (metal_rows_pass(t, m, form, mr, mk))
-                lowbit_moe_rows(t, r, m, form, KqFmt.q20, PER32_Q20)
+                lowbit_moe_rows(t, r, m, form, KqFmt.q20, PER32_Q20, 1l)
             }) {
         per32_rows_within(t, PER32_Q20, r)
     }
@@ -709,39 +711,41 @@ def test_gpu_resident_moe_q20(t : T?) {
     delete forms
 }
 
-//! the q10 expert carrier: the q20 carrier's recipe with the three layers' routed stacks Q1_0 (../performance/model_specs.das)
-let private PER32_Q10 = MoeFixture(file = "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps3-Q1_0.gguf", shexp = true, bar_rel = MOE_LOGIT_BAR_REL, census = true, host_layers_ask = 4l)
+//! the q10 expert carrier (../performance/model_specs.das): the three-block cut with layer 2's routed stacks Q1_0, a device layer
+//! under two host layers - a sign-only requant of two of the cut's three blocks drives the census's greedy steps into one repeated
+//! id, so the one-step-off control has nothing to read
+let private PER32_Q10 = MoeFixture(file = "moe-formats/Qwen1.5-MoE-A2.7B-3L-exps1-Q1_0-local.gguf", shexp = true, bar_rel = MOE_LOGIT_BAR_REL, census = true, host_layers_ask = 2l)
 
-//! the q10 expert carrier on its K-quant native CPU form: layer 3's routed gate, up and down stacks serve their own bytes
+//! the q10 expert carrier on its K-quant native CPU form: layer 2's routed gate, up and down stacks serve their own bytes
 //! (`kq_expert_sites_cell`)
 def private lowbit_moe_sites_cell(t : T?; var m : Model; fx : MoeFixture; fmt : KqFmt) {
     let path = path_join(models_dir(), fx.file)
     unsafe {   //! the cell reads the block's model by reference
-        t |> run("{fx.file}: layer 3's routed expert stacks serve their own {fmt} bytes on the CPU") @capture(& m)(t : T ?) {
-            kq_expert_sites_cell(t, m, path, fmt, 3l)
+        t |> run("{fx.file}: layer 2's routed expert stacks serve their own {fmt} bytes on the CPU") @capture(& m)(t : T ?) {
+            kq_expert_sites_cell(t, m, path, fmt, 2l)
         }
     }
 }
 
-[test(description = "Qwen1.5-MoE with the routed gate, up and down stacks of three layers Q1_0 reads every site in its own format on the device, those stacks on the q10 GEMVs and tiles, and holds the CPU chain's logits within the routed bar over one window and its fed steps, no call taking a CPU pass; on the K-quant native CPU form, on every box, the routed sites load native - those stacks as q10 - and layer 3's expert gate, up and down rows match the file rows' dot within f32 reassociation; on the Metal blob twin (arm `census-moe-q10`) the window and its decode steps hold the CPU chain's reading those stacks off their own bytes, the q10 stacks on their routed GEMVs and, under the family's crown, their tensor twins; each form loads once")]
+[test(description = "Qwen1.5-MoE-A2.7B's three-block cut with the routed gate, up and down stacks of layer 2 Q1_0, a device layer under two host layers, reads every site in its own format on the device, those stacks on the q10 GEMVs and tiles, and holds the CPU chain's logits within the routed bar over one window and its fed steps, no call taking a CPU pass; on the K-quant native CPU form, on every box, the routed sites load native - those stacks as q10 - and layer 2's expert gate, up and down rows match the file rows' dot within f32 reassociation; on the Metal blob twin (arm `census-moe-q10`) the window and its decode steps hold the CPU chain's reading those stacks off their own bytes, the q10 stacks on their routed GEMVs and, under the family's crown, their tensor twins; each form loads once")]
 def test_gpu_resident_moe_q10(t : T?) {
     return if (!family_on(t, "qwen2moe"))
     var r : Per32Rows
-    let mr = lowbit_carrier_metal(PER32_Q10, KqFmt.q10)
+    let mr = lowbit_carrier_metal(PER32_Q10, KqFmt.q10, 3l)
     var mk = MetalKept()
     var forms : array<ModelForm>
     forms_or_skips(t, forms, PER32_Q10.file, [device_form(host_layers = PER32_Q10.host_layers_ask)], arm_why("vk-per32-moe-q10"))
     forms |> push(cpu_cells_form())
     metal_rows_forms(forms, mr, CENSUS_CELLS_CTX, [mr.cs.arm], [mr.cs.arm])
     var dev_ran = false
-    if (with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps3-Q1_0.gguf", MOE_CUT_CTX, forms) $(var m, form) {
+    if (with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-3L-exps1-Q1_0-local.gguf", MOE_CUT_CTX, forms) $(var m, form) {
                 dev_ran ||= on_device_home(form)
                 return if (metal_rows_pass(t, m, form, mr, mk))
                 if (form.alone) {
                     lowbit_moe_sites_cell(t, m, PER32_Q10, KqFmt.q10)
                 }
                 if (!form.alone || dev_ran) {
-                    lowbit_moe_rows(t, r, m, form, KqFmt.q10, PER32_Q10)
+                    lowbit_moe_rows(t, r, m, form, KqFmt.q10, PER32_Q10, 2l)
                 }
             }) {
         per32_rows_within(t, PER32_Q10, r)

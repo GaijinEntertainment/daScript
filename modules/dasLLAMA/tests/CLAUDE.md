@@ -774,8 +774,8 @@ census-moe-q5032`, the low-bit carriers `census-q20 census-q10` (Ternary-Bonsai 
 `qwen3`) and `census-tq2 census-tq1` (the TriLM 1.1B tq2_0 and tq1_0 files) and `census-iq1s census-iq1m` (the Llama-3.2-1B IQ1 mints, tied Q5_K tables;
 both pairs family `llama`, in `test_gpu_resident_llama.das`), the routed low-bit carriers `census-moe-tq2 census-moe-tq1
 census-moe-iq1s census-moe-iq1m` (`test_gpu_resident_moe_formats.das`) and `census-moe-q20 census-moe-q10`
-(`test_gpu_resident_qwen_moe.das`) - the whole Qwen1.5-MoE with the member on three layers' routed stacks, category
-`qwen15-moe` - and the
+(`test_gpu_resident_qwen_moe.das`) - the Qwen1.5-MoE three-block cut with the member on layers 1 and 2's routed stacks (q10 on
+layer 2's alone) - and the
 affine routed mint `census-moe-mlx4b` (the Qwen3.6-35B-A3B 4-bit snapshot's served image, large tier). Vulkan format census (`test_gpu_resident_format_census.das`, entry below):
 `vk-census vk-gather vk-per32-iq4nl32 vk-per32-q4032 vk-per32-q5032 vk-per32-q51 vk-per32-q20 vk-per32-q10`;
 `vk-per32-moe` is `test_gpu_resident_qwen_moe.das`'s per-32 MoE carriers, `vk-per32-moe-q20` and `vk-per32-moe-q10` among them. A filter token matches by
@@ -4084,10 +4084,11 @@ forms alone, on every box - under the portable pin the MoE hybrid's batched deco
 the K-quant planes requantized to q8 the cut's parity stream (`parity_qwen35moe_cut_cell`);
 `test_gpu_resident_moe_per32` (arm `vk-per32-moe`) the one-window cell on the Q5_1, Q4_0 and Q5_0 `--pure` mints' cuts - every
 site native, the q51 shared expert and routed stacks, the q4032 routed downs, the q5032 shared expert and routed stacks -
-a block a file; `test_gpu_resident_moe_q20` (arm `vk-per32-moe-q20`, category `qwen15-moe`) the whole Qwen1.5-MoE whose gate, up and
-down stacks of layers 3, 11 and 19 are Q2_0 (no cut): every site native, the window and its fed steps on the resident chain with no CPU
-pass, within the routed bar; `test_gpu_resident_moe_q10` (arm `vk-per32-moe-q10`, category `qwen15-moe`) the same cell on the Q1_0 twin, and on
-that file's K-quant native CPU form, on every box, layer 3's routed gate, up and down rows against the file rows' dot
+a block a file; `test_gpu_resident_moe_q20` (arm `vk-per32-moe-q20`) the Qwen1.5-MoE three-block cut whose gate, up and
+down stacks of layers 1 and 2 are Q2_0 under two host layers: every site native, the window and its fed steps on the resident chain with no CPU
+pass, within the routed bar; `test_gpu_resident_moe_q10` (arm `vk-per32-moe-q10`) the same cell on the Q1_0 carrier - layer 2's
+stacks alone, since a sign-only requant of two of the cut's three blocks drives the census's greedy steps into one repeated id -
+and on that file's K-quant native CPU form, on every box, layer 2's routed gate, up and down rows against the file rows' dot
 (`kq_expert_sites_cell`, `_kquant_cells.das`); both tests take the Metal blob twin and its census row under the arms
 `census-moe-q20` and `census-moe-q10`. The whole-model resident driver on a MoE
 (`DASLLAMA_GPU=1`): the expert stacks in the arena, the window
@@ -4146,22 +4147,22 @@ category, family `qwen2moe`), on every box.
 mirror on Qwen3-30B-A3B Q4_K_M at 32768 positions asked whole (the first routed layers' experts on the host, the window chain cut
 at them): layer 0's stored rows after a 40-token prompt and the fed steps against the CPU cache's through the codec rig's
 stored-rows cell - whether the cut window chain and the split token command write the mirror the decode reads.
-`test_gpu_resident_moe_formats.das` - stocked suite, `-jit` only, `DASLLAMA_GPU=1`, its Qwen1.5-MoE files the `qwen15-moe` category's; the host twin's model-level matrix on
-the smallest MoE: Qwen1.5-MoE-A2.7B-Chat's routed experts requantized to one format a file (`moe-formats/<file>-exps-<TYPE>.gguf`
-under the models dir, a junction to another drive on the reference box; the rest Q8_0; the down stacks' 1408-wide rows take the
+`test_gpu_resident_moe_formats.das` - stocked suite, `-jit` only, `DASLLAMA_GPU=1`, the whole Q8_0 file's block the `qwen15-moe` category's; the host twin's model-level matrix on
+the smallest MoE's three-block cut: Qwen1.5-MoE-A2.7B's first three blocks with the routed experts requantized to one format a
+file (`moe-formats/Qwen1.5-MoE-A2.7B-3L-exps-<TYPE>-local.gguf` under the models dir; the rest Q8_0; the down stacks' 1408-wide rows take the
 type's per-32 fallback where a superblock type is asked - Q4_K's down is Q5_0; a ternary or 1-bit grid type's file (TQ2_0,
-TQ1_0, IQ1_S, IQ1_M) is the three-layer form `moe-formats/<file>-exps3-<TYPE>.gguf`, the type on the gate and up stacks of
-layers 3, 11 and 19 alone and their down stacks the type's fallback - Q4_0 under a ternary type, IQ4_NL under IQ1_S and
+TQ1_0, IQ1_S, IQ1_M) is the two-layer form `moe-formats/Qwen1.5-MoE-A2.7B-3L-exps2-<TYPE>-local.gguf`, the type on the gate and
+up stacks of layers 1 and 2 alone - under two host layers, one typed host layer and one typed device layer - and their down stacks the type's fallback - Q4_0 under a ternary type, IQ4_NL under IQ1_S and
 IQ1_M - since a ternary requant of every stack amplifies the chains' rounding past the routed bar; the IQ1_S and IQ1_M files' blocks
-also load a K-quant native CPU form whose cell holds layer 3's routed gate and up rows to the file rows' dot,
+also load a K-quant native CPU form whose cell holds layer 1's routed gate and up rows to the file rows' dot,
 `kq_expert_sites_cell`; each of the four files' blocks takes the Metal blob twin and its census row under the arm
-`census-moe-<member>`, `format_census_moe_lowbit`), four routed layers' experts pinned to the host
+`census-moe-<member>`, `format_census_moe_lowbit`), the first routed layer's experts pinned to the host (two on the two-layer form)
 under the streamed prompt (`set_gpu_want_pf_stream`), the rare rail reading them off the tier's pinned device-layout planes through
 the format's row-major kernels: the host-pinned file's two cells a format - the split token command and the cut window chain
 against the CPU chain, one window and two, one `[test]` a format (dastest's `--test-names test_moe_formats_<TYPE>` runs one;
-the Q8_0 carrier is the source file `Qwen1.5-MoE-A2.7B-Chat.Q8_0.gguf` itself, so `test_moe_formats_Q8_0` loads it once for the
-matrix's cells and the file's Metal home rows - the blob twin's support-matrix and prefill rows, their CPU form, the parity row
-(`_metal_rows.das`, shared with `test_gpu_resident_qwen_moe.das`);
+the Q8_0 carrier is the cut's source `Qwen1.5-MoE-A2.7B-3L-Q8_0-local.gguf` itself; `test_moe_q8_source_rows` loads the
+whole `Qwen1.5-MoE-A2.7B-Chat.Q8_0.gguf` (the `qwen15-moe` category's) for the file's Metal home rows - the blob twin's
+support-matrix and prefill rows, their CPU form, the parity row (`_metal_rows.das`, shared with `test_gpu_resident_qwen_moe.das`);
 `test_moe_formats_NVFP4_35B` runs the two cells on Qwen3.6-35B-A3B's own NVFP4 file, the `qwen35moe-35b` category's (no cut of it), the nv4 row-major kernels;
 `test_moe_formats_NVFP4_30B_cut` is the MoE NVFP4 carrier on every run - the Qwen3-30B-A3B `--pure` NVFP4 mint's seven-block
 cut, every weight site nv4, router and norms F32, one load-once block of a host-pinned form (four of seven routed layers on
@@ -4175,14 +4176,14 @@ the meet's host share forced through `set_moe_host_first` and witnessed by its c
 ring would otherwise take every expert, and the fed steps' host picks witnessed off the device planes too (`g_rare_dec_rows`:
 the one-row rail). Each file is one block (`with_cpu_and_gpu_model`): its four-layer form feeds the format cells (and, on
 the Q4_K file, the rail's batched arm off), the share's pinned pool is a form of its own, each pool cell whose witness is a cold pool's
-fills opens a twenty-layer form of its own, and the CPU form's feeds answer every cell. The Q4_K file's hot-pool form puts
-twenty of its layers on the host, so the plan's room arms the unasked pool, and holds the pool's slots filled off the layers' pinned mirrors (`g_rare_slot_copies`) with its uploads counted;
-`test_moe_formats_expert_cache` streams twenty of the Q4_K file's routed layers under a 3500 MB expert cache (`set_expert_cache_mb`)
+fills opens a two-layer form of its own, and the CPU form's feeds answer every cell. The Q4_K file's hot-pool form puts
+two of its three layers on the host, so the plan's room arms the unasked pool, and holds the pool's slots filled off the layers' pinned mirrors (`g_rare_slot_copies`) with its uploads counted;
+`test_moe_formats_expert_cache` streams two of the Q4_K cut's routed layers under a 350 MB expert cache (`set_expert_cache_mb`)
 so about half of each layer's experts stay resident, holds the token command against the CPU chain with the misses read off the
 lane, and runs the same feed twice to hold that the heat profile the drop writes beside the lane (`<lane>.heat`) makes the
 second feed read fewer planes; it needs the lane file, so it skips under `DASLLAMA_IMAGE=0`, and it holds its own loads
 (`own_load`: the second load reads the heat profile the first one's drop writes beside the lane it minted).
-The Q8_0, Q4_K and IQ4_XS files' blocks (`test_moe_formats_<TYPE>`) pin the pool's knobs over twenty host layers, four cells a
+The Q8_0, Q4_K and IQ4_XS files' blocks (`test_moe_formats_<TYPE>`) pin the pool's knobs over two host layers, four cells a
 type: the fill's share first (`set_gpu_hot_share(1.0)` over a pool asked at `SHARE_CELL_SLOTS` of the carrier's 60 experts
 at the form's load, so the pool fills and the heat gate has misses to leave; `share_seen` up and `share_fills ==
 share_seen` the witness, since every expert of the carrier is a copy the tier can make, the bar the proof; a pool armed at
@@ -4195,11 +4196,9 @@ cells skip under `DASLLAMA_GPU_HEAT=0`, which asks no pool.
 The Q4_K file's four-layer form runs with the rail's batched arm off (`set_rare_batched(0)`) against the same bar, so the
 A/B arm stays honest.
 Run the format cells under `DASLLAMA_IMAGE=0` - a dozen carriers would mint a dozen images beside them,
-and the planes in RAM reach the same kernels. A file not minted skips; the mint recipe is `llama-quantize --allow-requantize
---tensor-type ffn_gate_exps=<TYPE> --tensor-type ffn_up_exps=<TYPE> --tensor-type ffn_down_exps=<TYPE> <Q8_0> <out> Q8_0`. The
-IQ2 types and IQ3_XXS need an importance matrix: `llama-imatrix -m <Q8_0> -f <a text> -o <file>.imatrix -ngl 99 -c 512 --chunks 64`
-(a prebuilt llama.cpp release's, where the box's build lacks the tool; under a minute on the card), then the same recipe with
-`--imatrix <file>`.
+and the planes in RAM reach the same kernels. A file not fetched skips; each carrier's recipe is its row in
+`../performance/model_specs.das` - the three-block Q8_0 cut quantized with `--tensor-type` overrides on its routed stacks, the IQ2,
+IQ3_XXS and IQ1 types under the cut's own importance matrix (`Qwen1.5-MoE-A2.7B-3L.imatrix.gguf`, the Q8_0 cut's companion).
 `test_gpu_resident_gptoss.das` - stocked suite, `-jit` only; the same rig on gpt-oss-4L (the 20b's first four blocks,
 `gpt-oss-4L-mxfp4-local.gguf`): the native-MXFP4 routed stacks on the mx4 expert rail, the biased router's softmax over its
 four picks, the gate / up / down bias rows at the act and the combine under the clamped swiglu, the per-head attention sinks
@@ -5207,8 +5206,8 @@ reaches it through the batch kernel.
 the native K-quant and Q4_0 planes served - on the portable-pinned form every Q4_0 plane-dequant
 prefix bit for bit the file dequant at its cursor offset, on the box's own backend the repacked expert gate and up regions,
 the tied k6 classifier and the region-list dispatch against the file's own dequant; and on the file's model_specs parity row's CPU form, the box form where the environment pins no backend, (`parity_spec_form`: the row's load mode under `DASLLAMA_PIN_BACKEND`'s pin) runs the row's frozen greedy ids on every box (`parity_spec_cell`, `_parity_cells.das`), a skipped form where the box cannot take the pin.
-`test_q20_expert_sites_cpu` (the Qwen1.5-MoE mint with every routed stack Q2_0, family `qwen2moe`, the `qwen15-moe` category's run
-alone): one block, its K-quant native CPU form - the routed sites native and layer 0's expert gate, up and down rows through `mm_f`
+`test_q20_expert_sites_cpu` (the Qwen1.5-MoE three-block cut with every routed stack Q2_0, family `qwen2moe`, every run's):
+one block, its K-quant native CPU form - the routed sites native and layer 0's expert gate, up and down rows through `mm_f`
 against the file rows' dot within f32 reassociation, a row's neighbour the control (`kq_expert_sites_cell`).
 `_kquant_cells.das` - the K-quant load's placement cells on a q8 load under the portable backend's pin
 (the planes stay disk-order, the placement oracle), each against the file's own dequant, with the plane and file dequants
