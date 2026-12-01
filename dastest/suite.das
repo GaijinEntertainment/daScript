@@ -1006,7 +1006,8 @@ def private test_any(name : string; func; args_num : int;  // nolint:STYLE038 - 
                     testLocation = "{loc}"
                 }
             }
-            if (empty(context.context.exception) && !empty(context.context.last_exception)) {   //! a recovered panic's text may be freed
+            //! a recovered panic's text may be freed
+            if (empty(context.context.exception) && !empty(context.context.last_exception)) {
                 let loc = file_info_hr(context.context.exceptionAt, context.uriPaths)
                 errorOrBlue(context.expectFailure,
                             "{loc}: {context.indenting}{context.context.last_exception}")
