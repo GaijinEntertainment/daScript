@@ -306,6 +306,7 @@ def test_argument_contracts(t : T?) {
     t |> equal(child_timeout(RunArgs(suite = "stocked")), 3600, "the stocked gate's child holds the large tier's tails")
     t |> equal(child_timeout(RunArgs(changed = true)), 3600, "--changed runs the stocked files, so its child holds the same tails")
     t |> equal(child_timeout(RunArgs(suite = "mtp", full = true)), 3600, "the full gate's child too")
+    t |> equal(child_timeout(RunArgs(category = "flash-next")), 3600, "a category's files are the large tier's: its child holds the same tails")
     t |> equal(child_timeout(RunArgs(suite = "mtp", arm = "arm12")), 1200, "an arm run keeps the arm-mode budget")
     t |> equal(child_timeout(RunArgs(area = "tts")), 1200, "... and so does an area run")
 }

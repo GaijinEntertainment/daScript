@@ -1451,7 +1451,7 @@ let private TTS_BLOCKS_FILE = "modules/dasLLAMA/dasllama/dasllama_tts_blocks.das
 // the TTS block file's *_prepare mints, the layout helpers and the layout constants' declaration
 // lines, hashed in file order. A closure change with IMAGE_VERSION unmoved is red; the finding prints the
 // value to re-stamp with.
-let private IMAGE_LAYOUT_STAMP_VERSION = 197
+let private IMAGE_LAYOUT_STAMP_VERSION = 198
 let private IMAGE_LAYOUT_STAMP_HASH = 0x4804179f3e5ee5a8ul
 
 // The helpers that decide WHERE bytes land: the page pad, the plane and total sizing, the
@@ -2956,7 +2956,11 @@ let private CUDA_CLASSES_FILE = "modules/dasLLAMA/dasllama/dasllama_cuda_classes
 let private METAL_LANES_FILE = "modules/dasLLAMA/dasllama/dasllama_metal_rail.das"
 
 //! the discrete templates one home stamps - each named in followup_general.md's row of stamps that wait on their families
-var private DISCRETE_ONE_HOME_STAMPS : table<string>
+var private DISCRETE_ONE_HOME_STAMPS <- {
+    "FaGatherT", "HcInjSumT", "HcMixF16T", "HcNormFuseT", "HcScatNormT",
+    "MoeFold16T", "QsaBiasT", "QsaListT", "QsaPoolT", "QsaProjT",
+    "QsaQueryT", "QsaScoreT", "QsaSelectT", "QsaStoreT"
+}
 
 //! `class [template] X : Y` lines of `path`: X's base, whether X is a
 //! template, and the home or shared file X lives in

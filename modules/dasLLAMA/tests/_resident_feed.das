@@ -25,6 +25,7 @@ require strings   // ends_with, slice: a Vulkan stamp name respelled as the CUDA
 require dasllama/dasllama_math   // with_dasllama_jobque_
 require dasllama/dasllama_sampling   // sample_, set_seed_: the sampled speculative stream
 require dasllama/dasllama_blocks   // set_moe_host_first / moe_host_first_pin: the stream twin's claim order
+require dasllama/dasllama_lever   // with_put_back: the pick log's ask handed back however its body leaves
 require dasllama/dasllama_env   // nolint:STYLE030,LINT019 — pf_window_rows / the pins: read under the vulkan static_if, unused in the darwin world
 require _compares   // argmax_of: the row's peak a red names; logits_of: the session's row copied
 require _model_tier   // logits_maxdiff, mirror_kv_dtype, live_maxabs, SUPPRESSED_LOGIT
@@ -1847,4 +1848,63 @@ def cuda_far_row_rows(var h : Held; m : Model) {
         }
         delete prompt
     }
+}
+
+//! which home's rule `home_draft_rows` read, by the knob that picks the home: a label's words
+def home_draft_rows_label() : string
+    => gpu_want_cuda() ? "DASLLAMA_CUDA=1: that home scores the whole table" : "DASLLAMA_CUDA unset: the Vulkan home's draft cut where the build carries it"
+
+//! the classifier rows a device draft scores of `vocab`: the Vulkan home's draft cut, every row on another home
+def home_draft_rows(vocab : int64) : int64 {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        return vk_draft_rows(vocab) if (!gpu_want_cuda())
+    }
+    return vocab
+}
+
+//! `row`'s first `n` logits
+def lead_rows(row : array<float>; n : int64) : array<float> => <- [for (i in range64(n)); row[i]]
+
+//! the logits of `row` from `n` on that a draft scored: past a draft cut every one holds the undrafted mark
+def scored_past(row : array<float>; n : int64) : int64 {
+    var live = 0l
+    for (i in range64(n, long_length(row))) {
+        if (!(row[i] <= SUPPRESSED_LOGIT * 0.5)) {   // a NaN counts as scored: it is not the mark
+            live++
+        }
+    }
+    return live
+}
+
+//! `body` with the Vulkan chain's pick log asked of every load inside it (`set_vk_pick_log_`), the ask put back after
+def with_pick_log(body : block<() : void>) {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        let pin = vk_pick_log_()
+        set_vk_pick_log_(true)
+        with_put_back($ {
+            set_vk_pick_log_(pin)
+        }) {
+            invoke(body)
+        }
+    } else {
+        invoke(body)
+    }
+}
+
+//! `rows` rows' picks routed slot `slot` landed in the whole form's pick log - its last prompt window's under `window`, else its
+//! last command's - appended to `tape`; false where the slot landed none (no log asked, or off the Vulkan home)
+def landed_slot_picks(slot, rows : int64; window : bool; var tape : array<int64>) : bool {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        return vk_rdec_pick_log_(slot, rows, window, tape)
+    } else {
+        return false
+    }
+}
+
+//! ... of every routed layer of `tr`'s trunk, in the pick tape's order: a layer after a layer
+def landed_trunk_picks(tr : Model; rows : int64; window : bool; var tape : array<int64>) : bool {
+    for (slot in range64(tr.config.n_layers)) {
+        return false if (!landed_slot_picks(slot, rows, window, tape))
+    }
+    return true
 }

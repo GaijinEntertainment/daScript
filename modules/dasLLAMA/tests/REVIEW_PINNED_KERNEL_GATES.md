@@ -141,3 +141,37 @@ them; a whole run is as `../REVIEW_GPU_KERNEL_CLASSES.md` defines it. The pinned
   approx bar (`../ARCHITECTURE_GPU_SHARED_ROWS.md#token-table-gather`).
 - `test_vulkan_kv_codec_kernels.das`'s `test_vkc_q8_da_attn` and `test_vkc_tq4_da_attn` cells must hold the codec
   attention arms (`codec_attn_arms`) against the CPU attention over the codec's rows, each arm with its controls.
+- `test_vulkan_kernels.das`'s `test_vkd_clamp_cvt_strided` cell must hold the strided clamp stamp's rows at their stride bit for bit the packed stamp's row and the CPU's
+  saturated half, with the padding between rows and the halves past the last row at their sentinel.
+- `test_vulkan_kernels.das`'s `test_vkd_qsa_seams` cell must hold each QSA indexer kernel against its CPU form on a layer slot past the first - projections, raw-key store,
+  pool, queries, scores, picks - the picks exact, and the plane of 40960 blocks.
+- `test_vulkan_kernels.das`'s `test_vkd_qsa_chain` cell must hold the indexer's kernels chained in one command as the decode driver encodes them, each stage against its
+  CPU form over the planes it read, the history rows and blocks untouched.
+- `test_vulkan_kernels.das`'s `test_vkd_qsa_rows` cell must hold the indexer's window form a chunk of rows at a time bit for bit one dispatch over the window, and its stream
+  form with each row's region off its token block, the other regions' rows untouched.
+- `test_vulkan_kernels.das`'s `test_vkd_qsa_khr` cell must hold the half-float query stamp bit for bit the plain stamp's heads, and the KHR score tile within 1e-3 of the
+  scalar stamp and of the CPU scores at every block a row sees, every other cell at its sentinel.
+- `test_vulkan_kernels.das`'s `test_vkd_qsa_select_reg` cell must hold the selection's register form bit for bit `qsa_select_cls`'s masks on the same scores, and both the CPU
+  picks, the lower block among ties.
+- `test_vulkan_kernels.das`'s `test_vkd_qsa_list` cell must hold every row's pick list exactly as the CPU loop builds it off the masks - the count, the kept blocks ascending,
+  the unfinished block - on a one-round and a two-round plane, every other word at its sentinel.
+- `test_vulkan_kernels.das`'s `test_vkd_qsa_bias` cell must hold the bias plane exact against the CPU expansion of a chunk's masks, the plane past the chunk's rows at its
+  sentinel.
+- `test_vulkan_kernels.das`'s `test_vkd_hc_fuse` cell must hold the window mixer's fused read: the half streams bit for bit the plain norm's rows rounded to half, the shares
+  against the router GEMM's logits and the CPU dots, the half-float tail bit for bit the plain tail, and the
+  half-float low-rank rows within one half step.
+- `test_vulkan_kernels.das`'s `test_vkd_hc_norm_fuse_reg` cell must hold `half2_rtn`'s rounding at exact halves, at midpoints and an f32 step off them, and the register norm against
+  the plain fused norm on the same planes within one half step.
+- `test_vulkan_kernels.das`'s `test_vkd_hc_scat_norm` cell must hold the scatter and the next mixer's register norm in one pass against the combine followed by the register norm
+  on the same planes, and each against the CPU scatter and norm.
+- `test_vulkan_kernels.das`'s `test_vkd_ple_each` cell must hold the n-gram side input's several-streams form against the CPU form, a row's taps off its own region's ring
+  and its commit into its own region's slot, the other regions' ring rows untouched.
+- `test_vulkan_kernels_attn.das`'s `test_vkd_da_attn_qsa` cell must hold the indexer layer's decode attention over each row's pick list: the plain f16 stamp bit for bit over every
+  block, the CPU attention over sparse lists, no cell past a row's own position.
+- `test_vulkan_kernels_attn.das`'s `test_vkd_fa_khr_qsa` cell must hold the gated KHR flash tile's masked stamps: the plain gated stamps bit for bit under an all-ones mask, the
+  masked causal CPU attention within 2e-3 under a sparse one, and no NaN where a row drops its first steps whole.
+- `test_vulkan_kernels_attn.das`'s `test_vkd_fa_cm2_qsa` cell must hold the gated cm2 flash tile's masked stamps over the bias plane `qsa_bias_cls` writes: the plain gated stamps
+  bit for bit under a zero bias, the masked causal CPU attention under a sparse mask, and no NaN where a row drops
+  its first steps whole.
+- `test_vulkan_kernels_attn.das`'s `test_vkd_fa_gather` cell must hold the indexer layer's gather attention over exactly a row's listed cells at or under its position: the CPU
+  softmax over them within 2e-3, and the masked KHR stamp fed the same picks as a mask within 2e-3.

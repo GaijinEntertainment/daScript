@@ -528,7 +528,14 @@ def private vk_fails(cov : table<string; int64>; whole : bool) : int {
     }).x
 }
 
-[test(description = "The Vulkan census verdict on planted tables: a dispatched blind entry fails, a pick-conditional entry is held to a dispatch only where its pick's note holds (`@vk_int8_columns`, read over every routed row) - and the floor of 24 asserts only on a whole run and counts no note key")]
+//! the Vulkan verdict's failed asserts and skips on `cov`, a run that is not whole
+def private vk_probe(cov : table<string; int64>) : int2 {
+    return probe_counts($(p) {
+        vulkan_census_verdict(p, cov, false)
+    })
+}
+
+[test(description = "The Vulkan census verdict on planted tables: a dispatched blind entry fails, a pick-conditional entry is held to a dispatch only where its pick's note holds (`@vk_int8_columns` read over every routed row, `@vk_khr_row_stride` over every DeltaNet row) and skips where its pick holds and a carrier row did not run - and the floor of 24 asserts only on a whole run and counts no note key")]
 def test_vulkan_census_verdict_branches(t : T?) {
     var inscope blinds <- vulkan_census_blind_entries()
     var inscope picks <- vulkan_census_pick_entries()
@@ -548,7 +555,16 @@ def test_vulkan_census_verdict_branches(t : T?) {
         served[k] = 1l
     }
     served["@vk_routed"] = 4l
+    served[NOTE_VK_DELTANET] = 2l
     t |> equal(vk_fails(served, false), length(picks), "no pick holds: every conditional entry dispatched fails")
     served["@vk_int8_columns"] = 1l
-    t |> equal(vk_fails(served, false), 0, "the pick holds: every conditional entry may dispatch")
+    t |> equal(vk_fails(served, false), 1, "the int8 columns hold: every conditional entry but the KHR row stride's may dispatch")
+    served[NOTE_VK_KHR_ROW_STRIDE] = 1l
+    t |> equal(vk_fails(served, false), 0, "both picks hold: every conditional entry may dispatch")
+    let khr_entry = "tower_clamp_cvt_s_cls_spv"
+    t |> equal(picks?[khr_entry] ?? "", "the KHR row stride", "{khr_entry} is conditional on the KHR row stride")
+    served[khr_entry] = 0l
+    t |> equal(vk_fails(served, false), 1, "the KHR row stride holds over both DeltaNet rows and none dispatched its entry: it fails")
+    served[NOTE_VK_DELTANET] = 1l
+    t |> equal(vk_probe(served), int2(0, 1), "a DeltaNet row did not run: the entry skips")
 }

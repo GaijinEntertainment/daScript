@@ -440,6 +440,7 @@ def private dn_row_within(t : T?; what : string; gpu, cpu, off : array<float>) {
 struct MtpDraftRows {
     ran : bool
     gpu : Draft
+    scored : int64   //! the classifier rows the device's draft scored: every row, or the home's draft cut
     pick : int64
     cpu : Draft
     back : Draft
@@ -456,7 +457,9 @@ def mtp_draft_cell(t : T?; var tr : Model; var r : MtpDraftRows) {
                 let row = DRAFT_PROMPT - 1l   // the head's row pos - 1: the round's draft at position pos
                 let drafts0 = moe_gpu_resident_drafts()
                 r.gpu <- draft_from(tr, s, DRAFT_TOKEN, row, h0)
+                r.scored = home_draft_rows(long_length(r.gpu.logits))
                 t |> equal(moe_gpu_resident_drafts(), drafts0 + 1l, "the resident head drafted")
+                t |> equal(rdec_tick_streams(), 0l, "off a hyper-connection chain the tier has no word on a tick's streams: its rounds run every stream")
                 t |> equal(s.mtp_h_pos1, 0l, "the draft's hidden is the head's own: its watermark stays 0")
                 r.pick = moe_gpu_resident_draft_pick()
                 t |> equal(r.pick, argmax_of(r.gpu.logits), "the device pick is the argmax of the logits it landed")
@@ -511,7 +514,11 @@ def mtp_draft_within(t : T?; tag : string; r : MtpDraftRows) {
     }
     unsafe {
         t |> run("{tag}Qwen3.5-0.8B-MTP: the device's NextN draft against a CPU-home load's forward_mtp on the same token and row, one row back the control") @capture(& r)(t : T ?) {
-            dn_row_within(t, "draft logits", r.gpu.logits, r.cpu.logits, r.back.logits)
+            var inscope dev <- lead_rows(r.gpu.logits, r.scored)
+            var inscope cpu <- lead_rows(r.cpu.logits, r.scored)
+            var inscope back <- lead_rows(r.back.logits, r.scored)
+            dn_row_within(t, "draft logits", dev, cpu, back)
+            t |> equal(scored_past(r.gpu.logits, r.scored), 0l, "the device scored no row past its {r.scored} ({home_draft_rows_label()}): each holds the undrafted mark")
             dn_row_within(t, "draft hidden", r.gpu.h, r.cpu.h, r.back.h)
             pick_agrees(t, "draft (row {DRAFT_PROMPT - 1l}, token {DRAFT_TOKEN})", r.pick, r.cpu.logits, DN_LOGIT_BAR_REL) $(id) => "{id}"
         }

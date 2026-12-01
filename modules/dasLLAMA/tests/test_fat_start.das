@@ -248,7 +248,7 @@ def test_the_vulkan_alt_race_sets_the_served_stamps(t : T?) {
         return
     }
     let bits = vk_alt_stamps()
-    let raced = (1l << int64(VK_ALT_Q8_GEMV)) | (1l << int64(VK_ALT_KHR_ROT)) | (1l << int64(VK_ALT_DN_TOKEN)) | (1l << int64(VK_ALT_Q8_AR_ROT)) | (1l << int64(VK_ALT_FA_TFIRST)) | (1l << int64(VK_ALT_EGU_SPLIT)) | (1l << int64(VK_ALT_N_ROT)) | VK_ALT_MMQ_AMD
+    let raced = (1l << int64(VK_ALT_Q8_GEMV)) | (1l << int64(VK_ALT_KHR_ROT)) | (1l << int64(VK_ALT_DN_TOKEN)) | (1l << int64(VK_ALT_Q8_AR_ROT)) | (1l << int64(VK_ALT_FA_TFIRST)) | (1l << int64(VK_ALT_EGU_SPLIT)) | (1l << int64(VK_ALT_N_ROT)) | (1l << int64(VK_ALT_B32_RMAJOR)) | VK_ALT_MMQ_AMD
     t |> success((bits & ~raced) == 0l, "the raced set holds only bits the race names ({bits})")
     if (vk_alt_gemv_vendor_device()) {
         t |> success((bits & (1l << int64(VK_ALT_Q8_GEMV))) != 0l, "an AMD device: the load-ahead GEMV's bit is set whatever its race would read ({bits})")

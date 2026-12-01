@@ -28,7 +28,7 @@ def private mk_shared_config() : Config {
     return c
 }
 
-[test(description = "A paged KV pool on the E-series shared-KV Config maps shared layers to their source's blob, sizes each blob's K and V row bytes by its own dtype, and allocates nothing up front")]
+[test(description = "A paged KV pool on the E-series shared-KV Config maps shared layers to their source's blob, sizes each blob's K and V row bytes by its own dtype, and allocates nothing up front; an indexer model's pool holds the raw indexer keys as a fifth, K-only plane of 96 bytes a position that a copied page carries, and a paged session of a model whose indexer keys are another width, or of one with no indexer, is refused that pool")]
 def test_kv_pool_layout(t : T?) {
     t |> run("blob_of aliases shared-KV layers; row bytes track the dtype; blobs start empty") @(t : T?) {
         let c = mk_shared_config()
@@ -43,8 +43,55 @@ def test_kv_pool_layout(t : T?) {
         }
         t |> equal(pool.capacity_groups, 0l)
         t |> equal(0, length(pool.kblobs[0]))   // nothing allocated until a session needs a page
+        t |> equal(kv_pool_qsa_blob(pool), -1l, "a model with no indexer holds no indexer plane (the control)")
         delete pool
     }
+    t |> run("an indexer model's pool holds the raw indexer keys as its last plane, K-only, and a copied page carries them") @(t : T?) {
+        var c = mk_shared_config()
+        c.indexer_ratio = 4l
+        c.indexer_head_size = 8l
+        var pool <- create_kv_pool_(c, 4l, KVDtype.f16, KVDtype.f32)
+        t |> equal(qsa_slot_count(c), 6l, "every layer of this shape is an indexer layer")
+        t |> equal(pool.nblobs, 5l, "the four K/V planes and the indexer's")
+        t |> equal(long_length(pool.blob_of), c.n_layers, "no layer owns the indexer's plane")
+        let qb = kv_pool_qsa_blob(pool)
+        t |> equal(qb, 4l)
+        t |> equal(pool.krow_bytes[qb], 6l * 8l * 2l, "a position's raw keys: a key a slot, half floats")
+        t |> equal(pool.vrow_bytes[qb], 0l)
+        let g = kv_pool_alloc_group(pool)
+        let page = pool.page_rows * pool.krow_bytes[qb]
+        for (i in range64(page)) {
+            pool.kblobs[qb][int64(g) * page + i] = uint8(i * 7l + 3l)
+        }
+        let g2 = kv_pool_copy_group(pool, g)
+        var same = true
+        for (i in range64(page)) {
+            same &&= pool.kblobs[qb][int64(g2) * page + i] == uint8(i * 7l + 3l)
+        }
+        t |> success(g2 != g && same, "the copied page holds the page's raw indexer keys")
+        var own <- make_run_state_paged(c, pool)
+        t |> success(own.kv_pool != null, "a session of the pool's own model takes it (the control)")
+        delete own
+        var wider := c
+        wider.indexer_head_size = 16l
+        var plain := c
+        plain.indexer_ratio = 0l
+        t |> success(paged_session_refused(wider, pool), "a model whose indexer keys are another width is refused the pool")
+        t |> success(paged_session_refused(plain, pool), "a model with no indexer is refused a pool that holds an indexer plane")
+        delete pool
+    }
+}
+
+//! whether a paged session of `c` over `pool` is refused
+def private paged_session_refused(c : Config; var pool : KVPool) : bool {
+    var refused = false
+    try {
+        var s <- make_run_state_paged(c, pool)
+        delete s
+    } recover {
+        refused = true
+    }
+    return refused
 }
 
 [test(description = "Pool groups allocate LIFO from a free list that grows geometrically (4 then 8 then 16), release returns a group at refcount 0, and growth inside a reserve moves no blob and keeps written rows")]

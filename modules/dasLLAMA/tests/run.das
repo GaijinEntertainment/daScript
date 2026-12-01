@@ -450,7 +450,7 @@ let MODULE_AREAS <- {
     "dasllama_vulkan_classes_dflash" => "llm", "dasllama_cuda_classes_dflash" => "llm",
     "dasllama_kv_codec" => "llm,audio",   // its f16 dot and axpy serve the parakeet decode
     "dasllama_metal_prefill" => "llm,tts,audio,vision,translate",   // its rope serves the Pocket codec transformer, its attention pair and FastConformer kernels the audio towers, its half convert the vision tower, its q8 GEMM the Bergamot chain
-    "dasllama_moe" => "llm", "dasllama_mtp_gemma" => "llm", "dasllama_vulkan_mtp_gemma" => "llm", "dasllama_cuda_mtp_gemma" => "llm",
+    "dasllama_moe" => "llm", "dasllama_qsa" => "llm", "dasllama_mtp_gemma" => "llm", "dasllama_vulkan_mtp_gemma" => "llm", "dasllama_cuda_mtp_gemma" => "llm",
     "dasllama_parity" => "llm", "dasllama_ple" => "llm", "dasllama_prefix" => "llm", "dasllama_pretok" => "llm",
     // the TTS slab builds its rope tables through it; every gguf load
     // picks its factor tensor through it, and the vision and audio
@@ -515,6 +515,7 @@ let MODULE_WITNESSES <- {
     "dasllama_arch_gemma4" => "test_gpu_resident_gemma4_e2b.das,test_gpu_resident_gemma4_dense.das,test_gpu_resident_gemma4_moe.das,test_mtp_gemma_drafter.das",
     "dasllama_arch_phi3" => "test_gpu_resident_llama.das",
     "dasllama_arch_glm4moe" => "test_dflash_drafter.das", "dasllama_arch_mistral3" => "test_chat.das,test_model_specs.das",
+    "dasllama_qsa" => "test_gpu_resident_hc_micro.das,test_vulkan_kernels.das",
     "dasllama_moe" => "test_gpu_resident_qwen_moe.das,test_gpu_resident_moe_formats.das,test_gpu_resident_gptoss.das,test_gpu_resident_gemma4_moe.das,test_vulkan_moe_cm2.das,test_vulkan_host_twin.das",
     "dasllama_mtp_gemma" => "test_mtp_gemma_drafter.das,test_gpu_resident_gemma4_e2b.das", "dasllama_vulkan_mtp_gemma" => "test_mtp_gemma_drafter.das",
     "dasllama_cuda_mtp_gemma" => "test_mtp_gemma_drafter.das",
@@ -1187,9 +1188,10 @@ def log_error_line(log_text : string) : string {
 
 //! a child's dastest timeout in seconds: the full gate, the stocked gate and --changed (the stocked files a change
 //! reaches) hold the large tier's tails - the parity file alone runs past 20 min there, the llama resident file's
-//! CPU chains past 1200 s on a cold JIT cache; 1200 s is the arm-mode budget
+//! CPU chains past 1200 s on a cold JIT cache, and a category's files are that tier's by their models; 1200 s is the
+//! arm-mode budget
 def child_timeout(cfg : RunArgs) : int
-    => (cfg.full || cfg.suite == "stocked" || cfg.suite == "gpu-kernels" || cfg.changed) ? 3600 : 1200
+    => (cfg.full || cfg.suite == "stocked" || cfg.suite == "gpu-kernels" || cfg.changed || !empty(cfg.category)) ? 3600 : 1200
 
 //! the suite forms' argument contract: 0 = run, else main's exit code
 def check_suite_args(cfg : RunArgs) : int {

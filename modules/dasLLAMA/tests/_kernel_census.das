@@ -33,6 +33,9 @@ let NOTE_VK_ROUTED = "@vk_routed"   //! sum: routed rows that ran
 //! reads the box's stored set, which a model's load applies, and the
 //! form's coopmat mode, and the verdict's process loads no model
 let NOTE_VK_INT8_COLUMNS = "@vk_int8_columns"
+let NOTE_VK_DELTANET = "@vk_deltanet"   //! sum: DeltaNet hybrid rows that ran
+//! flag: a DeltaNet row's device pads the recurrent GEMMs' f16 feeds to the KHR tile's row stride (`khr_row_stride`), as the row read it after its form's load
+let NOTE_VK_KHR_ROW_STRIDE = "@vk_khr_row_stride"
 //! flag prefix: one key a tensor crown the box profile put on the
 //! Metal home, as a zoo cell read it after its form's load
 let NOTE_METAL_CROWN = "@metal_crown."
@@ -842,6 +845,14 @@ let private CENSUS_CROWN_CONDITIONAL : table<string; string> <- {
 // An entry some rows dispatch on one kind of device and no row
 // reaches on another has a line in `VK_CENSUS_PICK_CONDITIONAL` too.
 let private VK_CENSUS_NEVER_DISPATCHED <- [
+    // the strided clamp conversion, which lands the DeltaNet rows'
+    // f16 feeds at the KHR tile's padded row stride
+    // (`khr_row_stride`): a KHR-mode device's DeltaNet rows dispatch
+    // it, and no row reaches it on a cm2-mode one, whose mode sweep
+    // runs no DeltaNet vehicle under the KHR mode - conditional on the
+    // KHR row stride (`VK_CENSUS_PICK_CONDITIONAL`); its coverage is
+    // test_vkd_clamp_cvt_strided in test_vulkan_kernels.das
+    "tower_clamp_cvt_s_cls_spv",
     // the iq4nl32 rail's cm2 l stamp (the 32-block IQ4_NL down planes
     // off the 256 lattice: the run's carriers dispatch its m and s
     // stamps and its decode GEMV, none its l stamp); its coverage is
@@ -898,14 +909,54 @@ let private VK_CENSUS_NEVER_DISPATCHED <- [
     // the hyper-connection chain (Qwen3.8-Flash-Next, the one
     // qwen4exp carrier, above the zoo's tier): the mixer seams and
     // the n-gram side input; their coverage is test_vkd_hc_seams,
-    // test_vkd_hc_rows and test_vkd_ple_side, the serving run
-    // test_gpu_resident_hc.das
+    // test_vkd_hc_rows, test_vkd_ple_side and test_vkd_ple_each, the
+    // serving run test_gpu_resident_hc.das
     "hc_init_cls_spv", "hc_norm_cls_spv", "hc_lo_rq_cls_spv", "hc_mix_cls_spv", "hc_comb_cls_spv",
     "ple_gate_cls_spv", "ple_conv_cls_spv", "ple_commit_cls_spv",
     // ... and the deltanet out-gate's sigmoid stamps the same
     // carrier's recurrent layers take; their coverage is the sigmoid
     // arms of test_vkd_dn_family
     "dn_step_sig_cls_spv", "dn_scan_p3_sig_cls_spv",
+    // ... and the QSA indexer its attention layers take, the picks'
+    // lists off the rows' token blocks, and their attention stamp over
+    // those lists; their coverage is test_vkd_qsa_seams,
+    // test_vkd_qsa_chain, test_vkd_qsa_rows and test_vkd_qsa_list in
+    // test_vulkan_kernels.das and test_vkd_da_attn_qsa in
+    // test_vulkan_kernels_attn.das
+    "qsa_proj_cls_spv", "qsa_store_cls_spv", "qsa_pool_cls_spv", "qsa_query_cls_spv", "qsa_score_cls_spv",
+    "qsa_select_cls_spv", "qsa_list_tok_cls_spv", "da_attn_f16_qsa_cls_spv",
+    // ... and the prompt window's register selection over a plane of
+    // 8192 blocks, its pick lists and the gather tile that attends
+    // them, f32 and f16 out; their coverage is test_vkd_qsa_select_reg
+    // and test_vkd_qsa_list in test_vulkan_kernels.das and
+    // test_vkd_fa_gather in test_vulkan_kernels_attn.das
+    "qsa_select_reg_cls_spv", "qsa_list_cls_spv", "fa_gather_h256_g_cls_spv", "fa_gather_h256_g_f16_cls_spv",
+    // ... and the prompt window's gated KHR h256 flash tile under the
+    // rows' masks, f32 and f16 out, with their small-tile twins and
+    // tile-first alternates; their coverage is test_vkd_fa_khr_qsa in
+    // test_vulkan_kernels_attn.das
+    "fa_khr_h256_g_qsa_cls_spv", "fa_khr_h256_g_qsa_cls_s_spv", "fa_khr_h256_g_qsa_tf_cls_spv",
+    "fa_khr_h256_g_f16_qsa_cls_spv", "fa_khr_h256_g_f16_qsa_cls_s_spv", "fa_khr_h256_g_f16_qsa_tf_cls_spv",
+    // ... and the gated cm2 h256 flash tile under the rows' bias
+    // plane, f32 and f16 out, with the class that expands the masks to
+    // it; their coverage is test_vkd_fa_cm2_qsa in
+    // test_vulkan_kernels_attn.das and test_vkd_qsa_bias in
+    // test_vulkan_kernels.das
+    "fa_cm2_h256_g_qsa_cls_spv", "fa_cm2_h256_g_f16_qsa_cls_spv", "qsa_bias_cls_spv",
+    // ... and the same carrier's prompt-window forms: the indexer's
+    // queries landed as half floats and scored on the KHR tile (off a
+    // cm2-mode device), and the mixer's fused read - the norm with
+    // the streams' scatter shares, their sum, the tail off the half
+    // streams and the low-rank row as halves (where the f16 feed
+    // admits a Q8_0 plane); their coverage is test_vkd_qsa_khr and
+    // test_vkd_hc_fuse in test_vulkan_kernels.das
+    "qsa_query_f16_cls_spv", "qsa_score_khr_cls_spv", "hc_norm_fuse_cls_spv", "hc_inj_sum_cls_spv",
+    "hc_mix_f16_cls_spv", "hc_lo_f16_cls_spv",
+    // ... and that read's register form at the carrier's 2560-wide
+    // rows, with a block's scatter into the streams folded into it;
+    // their coverage is test_vkd_hc_norm_fuse_reg and
+    // test_vkd_hc_scat_norm in test_vulkan_kernels.das
+    "hc_norm_fuse_reg_cls_spv", "hc_scat_norm_cls_spv",
     // the per-32 expert rails' KHR arms (the expert schedule on a
     // KHR-mode card: the 26B-A4B Q4_K_M's q51 down stacks, gpt-oss's
     // mx4 stacks, Flash-Next's iq4nl32 stacks - carriers above the
@@ -1257,6 +1308,10 @@ def metal_census_verdict(t : T?; cov : table<string; int64>; whole : bool) {
 //! the int8 tiles
 let private VK_PICK_INT8_COLUMNS = "the int8 columns"
 
+//! `khr_row_stride`: the device pads the DeltaNet rows' f16 feeds to
+//! the KHR tile's row stride
+let private VK_PICK_KHR_ROW_STRIDE = "the KHR row stride"
+
 
 //! Blind entries some census rows dispatch on one kind of device and
 //! no row reaches on another, and the driver pick that tells the two
@@ -1271,25 +1326,35 @@ let private VK_CENSUS_PICK_CONDITIONAL : table<string; string> <- {
     "q5032_batch_mmqs_cls_spv" => VK_PICK_INT8_COLUMNS,
     "q8_batch_mmq_cls_spv" => VK_PICK_INT8_COLUMNS, "q8_batch_mmqs_cls_spv" => VK_PICK_INT8_COLUMNS,
     "mmq_feed_cls_spv" => VK_PICK_INT8_COLUMNS, "mmq_feed16_cls_spv" => VK_PICK_INT8_COLUMNS,
-    "mmq_inv_cls_spv" => VK_PICK_INT8_COLUMNS, "mmq_probe_cls_spv" => VK_PICK_INT8_COLUMNS
+    "mmq_inv_cls_spv" => VK_PICK_INT8_COLUMNS, "mmq_probe_cls_spv" => VK_PICK_INT8_COLUMNS,
+    "tower_clamp_cvt_s_cls_spv" => VK_PICK_KHR_ROW_STRIDE
 }
 
 //! the census's routed rows (`coverage_vk_routed`): the carriers of
 //! the int8 columns' entries
 let private VK_ROUTED_ROWS = 4
 
-//! what a run's carrier rows read: the routed rows that ran, and
-//! whether the served set put a column of the routed block on the
-//! int8 tiles
+//! the census's DeltaNet rows (C60, C61): the carriers of the KHR row
+//! stride's entry
+let private VK_DELTANET_ROWS = 2
+
+//! what a run's carrier rows read: the routed rows that ran, whether
+//! the served set put a column of the routed block on the int8 tiles,
+//! the DeltaNet rows that ran, and whether their device padded the
+//! feeds to the KHR row stride
 struct private VkCarrierRows {
     routed : int
     int8_columns : bool
+    deltanet : int
+    khr_row_stride : bool
 }
 
 //! the carrier rows' notes in a census table
 def private vk_carrier_rows(cov : table<string; int64>) : VkCarrierRows {
     return VkCarrierRows(routed = int(cov?[NOTE_VK_ROUTED] ?? 0l),
-        int8_columns = (cov?[NOTE_VK_INT8_COLUMNS] ?? 0l) > 0l)
+        int8_columns = (cov?[NOTE_VK_INT8_COLUMNS] ?? 0l) > 0l,
+        deltanet = int(cov?[NOTE_VK_DELTANET] ?? 0l),
+        khr_row_stride = (cov?[NOTE_VK_KHR_ROW_STRIDE] ?? 0l) > 0l)
 }
 
 //! a driver pick as one run reads it: whether it holds, and how many
@@ -1302,11 +1367,16 @@ struct private VkPickState {
 }
 
 //! the driver pick `pick` on this run, by the answer the driver
-//! itself acts on: the served set's int8 columns as the device stood
+//! itself acts on: the served set's int8 columns, or the KHR row
+//! stride, as the device stood
 def private vk_census_pick(pick : string; rows : VkCarrierRows) : VkPickState {
     if (pick == VK_PICK_INT8_COLUMNS) {
         return VkPickState(holds = rows.int8_columns, ran = rows.routed, rows = VK_ROUTED_ROWS,
             carriers = "routed rows")
+    }
+    if (pick == VK_PICK_KHR_ROW_STRIDE) {
+        return VkPickState(holds = rows.khr_row_stride, ran = rows.deltanet, rows = VK_DELTANET_ROWS,
+            carriers = "DeltaNet rows")
     }
     panic("the Vulkan census knows no pick '{pick}'")
 }

@@ -1190,15 +1190,15 @@ def test_host_reads_every_expert_format(t : T?) {
     }
 }
 
-[test(description = "With dasVulkan, `rd_routed_slots_fit` admits a rows-times-picks product up to the 128 routed slots (16x8, 12x10, 4x32) and rejects one past it (16x9, 5x32)")]
+[test(description = "With dasVulkan, `rd_routed_slots_fit` admits a rows-times-picks product up to the 160 routed slots (16x10, 20x8, 5x32) and rejects one past it (16x11, 6x32)")]
 def test_routed_slots_fit(t : T?) {
-    t |> run("the routed planes' slot cap: every row's picks fit the 128 slots or the N-row command declines the model") @(t : T?) {
+    t |> run("the routed planes' slot cap: every row's picks fit the 160 slots or the N-row command declines the model") @(t : T?) {
         static_if (typeinfo builtin_module_exists(vulkan)) {
-            t |> success(rd_routed_slots_fit(16l, 8l), "sixteen rows of eight picks fill the slots")
-            t |> success(!rd_routed_slots_fit(16l, 9l), "sixteen rows of nine picks pass them")
-            t |> success(rd_routed_slots_fit(12l, 10l), "twelve rows of ten picks fit (the 512-expert trunk's twelve-row step)")
-            t |> success(rd_routed_slots_fit(4l, 32l), "four rows of thirty-two picks fit")
-            t |> success(!rd_routed_slots_fit(5l, 32l), "five rows of thirty-two pass them")
+            t |> success(rd_routed_slots_fit(16l, 10l), "sixteen rows of ten picks fill the slots (the 512-expert trunk's sixteen-row step)")
+            t |> success(!rd_routed_slots_fit(16l, 11l), "sixteen rows of eleven picks pass them")
+            t |> success(rd_routed_slots_fit(20l, 8l), "twenty rows of eight picks fit")
+            t |> success(rd_routed_slots_fit(5l, 32l), "five rows of thirty-two picks fit")
+            t |> success(!rd_routed_slots_fit(6l, 32l), "six rows of thirty-two pass them")
         } else {
             t |> skip("dasVulkan not present")
         }
@@ -2094,6 +2094,8 @@ def test_pf_igpu_window_rows(t : T?) {
     t |> equal(pf_igpu_window_rows(4096l, 0l, 1024l), 4096l, "the Llama-3.2-3B's key row at a context's start: the whole window")
     t |> equal(pf_igpu_window_rows(4096l, 28672l, 1024l), 1024l, "... 28672 positions in: 1024 rows")
     t |> equal(pf_igpu_window_rows(512l, 0l, 1024l), 512l, "a recurrent model's 512-row window is under the cap as it is")
+    t |> equal(pf_igpu_window_rows(4096l, 28672l, 1024l, 0l), 4096l, "the cap lifted (the knob at 0): the whole window at any depth")
+    t |> equal(pf_igpu_window_rows(4096l, 28672l, 1024l, 4l * PF_IGPU_KEY_ELEMS), 3840l, "a cap four times the default 28672 positions in: 3840 rows")
     t |> equal(pf_igpu_window_rows(4096l, 250000l, 4096l), PF_IGPU_ROWS_STEP, "a wide key row deep into a long context: the floor, one step")
     var prev = 4096l
     var over = 0
@@ -2123,14 +2125,31 @@ def test_pf_window_overlaps(t : T?) {
     }
 }
 
-[test(description = "`vk_alt_rule_bits` answers the load-ahead GEMV, the rotated residual GEMV, the tile-first flash, the split routed gate-up and the rotated N-column leaves' bits for AMD's vendor id - no raced bit and no int8 column among them - and no bit for NVIDIA's, Intel's and an unset one")]
+[test(description = "`vk_alt_rule_bits` answers the load-ahead GEMV, the rotated residual GEMV, the tile-first flash, the split routed gate-up, the rotated N-column leaves and the region-major routed down GEMV's bits for AMD's vendor id - no raced bit and no int8 column among them - and no bit for NVIDIA's, Intel's and an unset one")]
 def test_vk_alt_rule_bits(t : T?) {
     let amd = vk_alt_rule_bits(VK_VENDOR_AMD)
-    t |> equal(amd, (1l << int64(VK_ALT_Q8_GEMV)) | (1l << int64(VK_ALT_Q8_AR_ROT)) | (1l << int64(VK_ALT_FA_TFIRST)) | (1l << int64(VK_ALT_EGU_SPLIT)) | (1l << int64(VK_ALT_N_ROT)), "AMD (0x1002): the two GEMV alternates, the tile-first flash stamps, the split routed gate-up and the rotated N-column leaves")
+    t |> equal(amd, (1l << int64(VK_ALT_Q8_GEMV)) | (1l << int64(VK_ALT_Q8_AR_ROT)) | (1l << int64(VK_ALT_FA_TFIRST)) | (1l << int64(VK_ALT_EGU_SPLIT)) | (1l << int64(VK_ALT_N_ROT)) | (1l << int64(VK_ALT_B32_RMAJOR)), "AMD (0x1002): the two GEMV alternates, the tile-first flash stamps, the split routed gate-up, the rotated N-column leaves and the region-major routed down GEMV")
     t |> equal(amd & ((1l << int64(VK_ALT_KHR_ROT)) | (1l << int64(VK_ALT_DN_TOKEN)) | VK_ALT_MMQ_AMD), 0l, "... and neither a raced bit nor an int8 column, which wait for the race and the device check")
     t |> equal(vk_alt_rule_bits(0x10DEu), 0l, "control: NVIDIA takes none")
     t |> equal(vk_alt_rule_bits(0x8086u), 0l, "... nor Intel")
     t |> equal(vk_alt_rule_bits(0u), 0l, "... nor an unset vendor")
+}
+
+[test(description = "The draft cut's rule: `vk_draft_rows_by_vendor` answers 98,304 rows for AMD's vendor id and none for NVIDIA's, Intel's and an unset one; `vk_draft_rows_of` takes an ask of 0 or more over the device's own - 0 and a count at or past the vocabulary scoring every row - and the device's own under a negative ask")]
+def test_vk_draft_rows(t : T?) {
+    t |> equal(vk_draft_rows_by_vendor(VK_VENDOR_AMD), VK_DRAFT_ROWS_AMD, "AMD (0x1002): the drafts score the lowest 98,304 rows")
+    t |> equal(VK_DRAFT_ROWS_AMD, 98_304l, "... 32,768 + 65,536")
+    t |> equal(vk_draft_rows_by_vendor(0x10DEu), 0l, "control: NVIDIA scores the whole vocabulary")
+    t |> equal(vk_draft_rows_by_vendor(0x8086u), 0l, "... as Intel")
+    t |> equal(vk_draft_rows_by_vendor(0u), 0l, "... and an unset vendor")
+    let vocab = 248_320l
+    t |> equal(vk_draft_rows_of(-1l, VK_DRAFT_ROWS_AMD, vocab), VK_DRAFT_ROWS_AMD, "no ask: the device's own rows")
+    t |> equal(vk_draft_rows_of(-1l, 0l, vocab), vocab, "no ask on a device with no rule: every row")
+    t |> equal(vk_draft_rows_of(0l, VK_DRAFT_ROWS_AMD, vocab), vocab, "an ask of 0 scores every row over the device's own")
+    t |> equal(vk_draft_rows_of(4096l, VK_DRAFT_ROWS_AMD, vocab), 4096l, "an ask stands over the device's own")
+    t |> equal(vk_draft_rows_of(vocab, 0l, vocab), vocab, "an ask of the vocabulary is every row")
+    t |> equal(vk_draft_rows_of(vocab + 1l, 0l, vocab), vocab, "an ask past the vocabulary is every row")
+    t |> equal(vk_draft_rows_of(-1l, VK_DRAFT_ROWS_AMD, 30_000l), 30_000l, "the device's rows past a small vocabulary are every row")
 }
 
 //! the int8 columns' device rule: an AMD device takes the gate and up pieces and the down's s pieces, any other vendor none
@@ -2193,7 +2212,7 @@ def test_expert_heat_profile(t : T?) {
     remove(path)
 }
 
-[test(description = "`kv_codec_served` serves tq4 as asked on a plain 32-wide head, steps it to q8_0 naming a qkv bias or a non-power-of-two head, and lands tq4 and q8_0 at f16 on a 48-wide head")]
+[test(description = "`kv_codec_served` serves tq4 as asked on a plain 32-wide head, steps it to q8_0 naming a qkv bias or a non-power-of-two head, and lands tq4 and q8_0 at f16 on a 48-wide head and on a model with a QSA indexer")]
 def test_kv_codec_serving_rule(t : T?) {
     t |> run("the serving rule: tq4 steps down to q8_0 on a Q/K/V-biased attention and on a head it cannot rotate, to f16 where q8_0 holds no block either") @(t : T?) {
         var m <- shell(2l, 0ul)
@@ -2212,6 +2231,13 @@ def test_kv_codec_serving_rule(t : T?) {
         m.config.head_size = 48l
         t |> equal(kv_codec_served(m.config, KVDtype.tq4, why), KVDtype.f16, "a 48-wide head holds no block codec: tq4 lands at f16")
         t |> equal(kv_codec_served(m.config, KVDtype.q8_0, why), KVDtype.f16, "and so does q8_0")
+        m.config.head_size = 32l
+        m.config.indexer_ratio = 4l
+        t |> equal(kv_codec_served(m.config, KVDtype.q8_0, why), KVDtype.f16, "a model with a QSA indexer lands q8_0 at f16")
+        t |> success(find(why, "indexer") >= 0, "naming the indexer ({why})")
+        t |> equal(kv_codec_served(m.config, KVDtype.tq4, why), KVDtype.f16, "and tq4 with it: q8_0 is no step down there")
+        t |> equal(kv_codec_served(m.config, KVDtype.automatic, why), KVDtype.f16, "as does the automatic ask, whatever the box's rows")
+        t |> success(empty(kv_codec_serving_why(m.config, KVDtype.f16)), "f16 serves it")
         delete m
     }
 }
