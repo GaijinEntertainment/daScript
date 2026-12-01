@@ -1313,7 +1313,7 @@ def reset_audio_tower_q8() {
 //! The lane the next `load_audio_tower` naming none takes: the pin, else q8 where a GPU flavor serves the q8 lane - every GPU
 //! home, Metal's included - else the exact lane, the file's own f32 planes on a CPU-only run
 [arch(at="../ARCHITECTURE_MEDIA.md#tower-weight-lane")]
-def audio_tower_serves_q8() : bool => audio_lane_serves_q8(g_atw_pin, audio_tower_dev_flavor(true) != TowerDev.none)
+def audio_tower_serves_q8() : bool => audio_lane_serves_q8(g_atw_pin) $ => audio_tower_dev_flavor(true) != TowerDev.none
 
 //! A GPU-flavored tower reached a CPU path at `stage`: the device seat declined what the load handed it, and the CPU never runs
 //! that image (`#tower-dev-block`)

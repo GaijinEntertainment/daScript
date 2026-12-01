@@ -2979,3 +2979,26 @@ def test_gemma4a_carrier_e4b(t : T?) {
         g4a_twin_held(t, "E4B", G4A_E4B, kept, metal_on, discrete_on, false)
     }
 }
+
+[test(description = "The audio lane pick with a probing policy reads a pinned lane without probing - an exact pin never asks the home's q8 lane - and probes only where nothing names the lane; `audio_tower_serves_q8` under an exact pin answers the exact lane")]
+def test_audio_lane_pin_before_probe(t : T?) {
+    var probes = 0
+    let exact = audio_lane_serves_q8(GemmLane.exact) $ {
+        probes++
+        return true
+    }
+    t |> success(!exact && probes == 0, "an exact pin answers the exact lane and never probes the q8 lane ({probes} probes)")
+    let q8 = audio_lane_serves_q8(GemmLane.q8) $ {
+        probes++
+        return false
+    }
+    t |> success(q8 && probes == 0, "a q8 pin answers q8 with no probe ({probes} probes)")
+    let policy = audio_lane_serves_q8(GemmLane.unset) $ {
+        probes++
+        return true
+    }
+    t |> success(policy && probes == 1, "unpinned, the probe is the policy, read once ({probes} probes)")
+    set_audio_tower_q8(false)
+    t |> success(!audio_tower_serves_q8(), "the standalone tower under an exact pin takes the exact lane")
+    reset_audio_tower_q8()
+}
