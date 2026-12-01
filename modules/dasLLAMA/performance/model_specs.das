@@ -509,7 +509,17 @@ let TTS_HF = "{HF}/borisbat/dasllama-tts/resolve/a62130a44d6f8fef8a5113825c5f15b
 let ASR_HF = "{HF}/borisbat/dasllama-asr/resolve/ad7f8fedbeb982abb82dfe7f0a0a29c080a962a6"   //! the ASR carriers minted here, commit-pinned
 //! the F32 vision projectors converted on a box here and published to the format repository; it carries no converter script
 let F32_PROJECTOR_RECIPE = "convert: a locally converted F32 vision projector of the model it rides beside, published as converted; the format repository carries no converter script for it"
-let FORMATS_HF = "{HF}/borisbat/dasllama-formats/resolve/c9747f782c72e89fdd777fd1f87d288ad97738e1"   //! the format matrix, commit-pinned
+let FORMATS_HF = "{HF}/borisbat/dasllama-formats/resolve/329be57a13ece88e707654c9628b42ccf0469f46"   //! the format matrix, commit-pinned
+
+//! the provenance of a parity carrier an upstream publisher quantized under this name and later replaced with other bytes:
+//! the format repository hosts the bytes the parity fixture was minted against
+let UPSTREAM_REPLACED_RECIPE = ("recipe not recorded: an upstream publisher's quant of this name whose bytes upstream later replaced;"
+    + " hosted in the format repository because the parity fixture was minted against these bytes")
+
+//! the provenance of a parity carrier whose conversion was never recorded: the format repository hosts the bytes its fixture
+//! was frozen against
+let UNRECORDED_CARRIER_RECIPE = ("recipe not recorded: the file the parity fixture was frozen against, its conversion unrecorded;"
+    + " hosted in the format repository so these bytes stay fetchable")
 //! the borisbat/dasllama-tts commit that publishes the Pocket parity rail's reference files
 let TTS_HF_REFS_REVISION = "f0cc0de73e5ce856e1604a83114d2fe01315f3b3"
 
@@ -688,7 +698,8 @@ def model_specs() : array<ModelSpec> {   // nolint:STYLE038 — flat model-set t
             url = "{HF}/bartowski/Llama-3.2-1B-Instruct-GGUF/resolve/067b946cf014b7c697f3654f621d577a3e3afd1c/Llama-3.2-1B-Instruct-Q5_K_M.gguf",
             bytes = 911503488l, sha256 = "4f22f95fb1679ef8e2fd6f1659d23f06cd1dbedb79ff291db7413a7ae509e2a9",
             parity <- ev_llama_count()),
-        ModelSpec(file = "tinyllama-1.1b-v0.3-f16.gguf",   // parity-only carrier (F16 -> fp32 load)
+        ModelSpec(file = "tinyllama-1.1b-v0.3-f16.gguf", url = "{FORMATS_HF}/tinyllama-1.1b/tinyllama-1.1b-v0.3-f16.gguf", bytes = 2201041408l,
+            sha256 = "91ba69c3edca6723663fb263cb393d28156ca1458edff5ea6899594160acb6a7", recipe = UNRECORDED_CARRIER_RECIPE,   // parity-only carrier (F16 -> fp32 load)
             parity <- ev_tinyllama_v03()),
         ModelSpec(file = "gemma-3-1b-it-Q8_0.gguf", display = "gemma-3-1B",
             url = "{HF}/ggml-org/gemma-3-1b-it-GGUF/resolve/f9c28bcd85737ffc5aef028638d3341d49869c27/gemma-3-1b-it-Q8_0.gguf",
@@ -809,11 +820,14 @@ def model_specs() : array<ModelSpec> {   // nolint:STYLE038 — flat model-set t
         // the deltanet arm of the native-kq gate: recurrent-layer projections (attn_qkv /
         // attn_gate / ssm_out) ride kq-native planes on the CPU rail; the trio spans k4/k5/k6
         // dn planes (qkv mixes Q6_K into the Q4/Q5 files)
-        ModelSpec(file = "Qwen3.5-4B-Q4_K_M.gguf",
+        ModelSpec(file = "Qwen3.5-4B-Q4_K_M.gguf", url = "{FORMATS_HF}/Qwen3.5-4B/Qwen3.5-4B-Q4_K_M.gguf", bytes = 2708804768l,
+            sha256 = "6704dafad5369a6f0544219281153325c78bd8fd4e3e92ce7f381d69b71505ec", recipe = UPSTREAM_REPLACED_RECIPE,
             parity <- ev_qwen_count([dn_chunked = true, require_dn_kq = true])),
-        ModelSpec(file = "Qwen3.5-4B-Q5_K_M.gguf",
+        ModelSpec(file = "Qwen3.5-4B-Q5_K_M.gguf", url = "{FORMATS_HF}/Qwen3.5-4B/Qwen3.5-4B-Q5_K_M.gguf", bytes = 3074987168l,
+            sha256 = "91fd7d02b8e04f8580373f13db4cb32051a8d97bd90910ff459d3ebed9389618", recipe = UPSTREAM_REPLACED_RECIPE,
             parity <- ev_qwen_count([dn_chunked = true, require_dn_kq = true])),
-        ModelSpec(file = "Qwen3.5-4B-Q6_K.gguf",
+        ModelSpec(file = "Qwen3.5-4B-Q6_K.gguf", url = "{FORMATS_HF}/Qwen3.5-4B/Qwen3.5-4B-Q6_K.gguf", bytes = 3464055968l,
+            sha256 = "95140971f1709d22deeb82a0493471e7ed73bf1ee8afce459adc0427527bca02", recipe = UPSTREAM_REPLACED_RECIPE,
             parity <- ev_qwen_count([dn_chunked = true, require_dn_kq = true])),
         ModelSpec(file = "Mistral-7B-Instruct-v0.3-Q4_K_M.gguf",
             url = "{HF}/bartowski/Mistral-7B-Instruct-v0.3-GGUF/resolve/61fd4167fff3ab01ee1cfe0da183fa27a944db48/Mistral-7B-Instruct-v0.3-Q4_K_M.gguf",
@@ -1379,7 +1393,8 @@ def model_specs() : array<ModelSpec> {   // nolint:STYLE038 — flat model-set t
             url = "{HF}/unsloth/Qwen3.5-9B-GGUF/resolve/3885219b6810b007914f3a7950a8d1b469d598a5/Qwen3.5-9B-Q8_0.gguf",
             bytes = 9527502048l, sha256 = "809626574d0cb43d4becfa56169980da2bb448f2299270f7be443cb89d0a6ae4", display = "Qwen3.5-9B",
             parity <- ev_qwen_count([dn_chunked = true])),
-        ModelSpec(file = "Qwen3.5-9B-IQ4_XS.gguf", display = "Qwen3.5-9B-iq4xs", quant_label = "iq4_xs",
+        ModelSpec(file = "Qwen3.5-9B-IQ4_XS.gguf", url = "{FORMATS_HF}/Qwen3.5-9B/Qwen3.5-9B-IQ4_XS.gguf", bytes = 5467189600l,
+            sha256 = "ae12dbb111cf96bc990742f320b05f229a31785920e1b16ae376ae3394f94222", recipe = UPSTREAM_REPLACED_RECIPE, display = "Qwen3.5-9B-iq4xs", quant_label = "iq4_xs",
             parity <- ev_qwen_count([dn_chunked = true])),
         // the 27B at the size a 16 GB card holds whole: the official board's i-quant row
         ModelSpec(file = "Qwen3.8-27B-UD-IQ4_XS.gguf", display = "Qwen3.8-27B-iq4xs", quant_label = "iq4_xs", official = false,
@@ -1537,9 +1552,11 @@ def model_specs() : array<ModelSpec> {   // nolint:STYLE038 — flat model-set t
             url = "{HF}/bartowski/gemma-2-2b-it-GGUF/resolve/855f67caed130e1befc571b52bd181be2e858883/gemma-2-2b-it-Q4_K_M.gguf",
             bytes = 1708582752l, sha256 = "e0aee85060f168f0f2d8473d7ea41ce2f3230c1bc1374847505ea599288a7787",
             parity <- ev_gemma2_count()),
-        ModelSpec(file = "gemma-4-12b-it-Q5_K_M.gguf", display = "gemma-4-12B-q5k", quant_label = "q5_k_m",
+        ModelSpec(file = "gemma-4-12b-it-Q5_K_M.gguf", url = "{FORMATS_HF}/gemma-4-12B-it/gemma-4-12b-it-Q5_K_M.gguf", bytes = 8547268832l,
+            sha256 = "be18b1c41e1f01b07e850d2a576a46a9c3d997e35316582c38fffcdf807455d4", recipe = UPSTREAM_REPLACED_RECIPE, display = "gemma-4-12B-q5k", quant_label = "q5_k_m",
             parity <- ev_gemma_count()),
-        ModelSpec(file = "gemma-4-12b-it-Q6_K.gguf", display = "gemma-4-12B-q6k", quant_label = "q6_k",
+        ModelSpec(file = "gemma-4-12b-it-Q6_K.gguf", url = "{FORMATS_HF}/gemma-4-12B-it/gemma-4-12b-it-Q6_K.gguf", bytes = 9786022112l,
+            sha256 = "8852f089e929be9ffb39fc23e5d6e9d4d514fac9912ffa6daed60b4f9f483b4e", recipe = UPSTREAM_REPLACED_RECIPE, display = "gemma-4-12B-q6k", quant_label = "q6_k",
             parity <- ev_gemma_count()),
         ModelSpec(file = "gemma-4-E2B-it-Q4_0.gguf", display = "gemma-4-E2B-q40", quant_label = "q4_0",
             url = "{HF}/ggml-org/gemma-4-E2B-it-GGUF/resolve/2a8538c2e2d4687953a86c422c7c623cfd022880/gemma-4-E2B-it-Q4_0.gguf",
