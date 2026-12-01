@@ -205,7 +205,7 @@ def test_safetensors_snapshot(t : T?) {
             }
         }
     }
-    with_hf_snapshot(dir, false) $(m, bytes) {
+    with_hf_snapshot(dir) $(m, bytes) {
         let emb = gguf_find_tensor(m, "token_embd.weight")
         t |> success(emb >= 0, "embed_tokens -> token_embd")
         if (emb >= 0) {
@@ -291,7 +291,7 @@ def test_safetensors_moe_snapshot(t : T?) {
     let dir = write_moe_snapshot(false, false)
     t |> success(!empty(dir), "the synthetic routed snapshot is written")
     return if (empty(dir))
-    with_hf_snapshot(dir, false) $(m, bytes) {
+    with_hf_snapshot(dir) $(m, bytes) {
         t |> equal(gguf_str(m, bytes, "general.architecture"), "qwen35moe", "model_type qwen3_5_moe loads as qwen35moe")
         t |> equal(gguf_int(m, bytes, "qwen35moe.expert_count"), 2l, "num_experts")
         t |> equal(gguf_int(m, bytes, "qwen35moe.expert_used_count"), 1l, "num_experts_per_tok")
@@ -339,7 +339,7 @@ def test_safetensors_moe_snapshot(t : T?) {
     return if (empty(stray))
     var refused = false
     try {
-        with_hf_snapshot(stray, false) $(_m, _bytes) {
+        with_hf_snapshot(stray) $(_m, _bytes) {
             t |> failure("a snapshot with an unmapped layer tensor built a meta")
         }
     } recover {
@@ -354,7 +354,7 @@ def test_safetensors_moe_snapshot(t : T?) {
     return if (empty(short))
     var span_refused = false
     try {
-        with_hf_snapshot(short, false) $(_m, _bytes) {
+        with_hf_snapshot(short) $(_m, _bytes) {
             t |> failure("a snapshot whose tensor spans half its shape's bytes built a meta")
         }
     } recover {

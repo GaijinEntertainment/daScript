@@ -562,7 +562,7 @@ def private is_lower_hex(s : string) : bool {
     return true
 }
 
-[test(description = "Every test fixture pins its source at a commit (no branch name) with bytes and sha256, each tokenizer vocabulary carries its .inp and .out corpora beside it, llama2.c's checkpoint and tokenizer are fixtures, and no fixture is a spec row, a provenance entry or a catalog row - no sweep loads one")]
+[test(description = "Every test fixture pins its source at a commit (no branch name) with bytes and sha256, each tokenizer vocabulary carries its .inp and .out corpora beside it, llama2.c's checkpoint and tokenizer are fixtures, each snapshot tokenizer folder holds the three files a snapshot's tokenizer reads, and no fixture is a spec row, a provenance entry or a catalog row - no sweep loads one")]
 def test_fixtures_pinned(t : T?) {
     var inscope fixtures <- test_fixtures()
     let names <- {for (f in fixtures); f.name}
@@ -583,6 +583,11 @@ def test_fixtures_pinned(t : T?) {
     }
     t |> equal(vocabs, 7, "the seven vocabularies test_tokenizer.das reads")
     t |> success(key_exists(names, "stories15M.bin") && key_exists(names, "tokenizer.bin"), "llama2.c's checkpoint and tokenizer")
+    for (snap in fixed_array("Llama-3.2-1B-Instruct-8bit", "Qwen3.8-27B-4bit")) {
+        var inscope held <- [for (f in fixtures); base_name(f.name); where dir_name(f.name) == "hf-tokenizers/{snap}"]
+        sort(held)
+        t |> equal(join(held, ","), "config.json,tokenizer.json,tokenizer_config.json", "{snap}'s snapshot tokenizer: the files it reads")
+    }
 }
 
 [test(description = "`tts_catalog` holds exactly the spec rows carrying a TTS voice, at least five, each found by file through `tts_spec_of`, and an off-board TTS model has no cell")]
@@ -635,7 +640,7 @@ def test_tts_reference_rows(t : T?) {
     }
 }
 
-[test(description = "The runner's census reads the spec table as text (`spec_files_of`): its walked rows are exactly the table's rows carrying a parity fixture, and its hosted `.bin` names exactly the `.bin` rows, companions (none whose url is a `.gz` the fetch does not unpack), fixtures and provenance entries the table's source spells")]
+[test(description = "The runner's census reads the spec table as text (`spec_files_of`): its walked rows are exactly the table's rows carrying a parity fixture, and its hosted names exactly the `.bin` rows, companions (none whose url is a `.gz` the fetch does not unpack), fixtures and provenance entries the table's source spells, and the `.json` fixtures")]
 def test_census_reads_the_spec_table(t : T?) {
     var inscope text <- spec_files_of(fread(SPEC_TABLE), "")
     var inscope specs <- model_specs()
@@ -657,7 +662,7 @@ def test_census_reads_the_spec_table(t : T?) {
     }
     var inscope fixtures <- test_fixtures()
     for (f in fixtures) {
-        if (f.name |> ends_with(".bin")) {
+        if (f.name |> ends_with(".bin") || f.name |> ends_with(".json")) {
             hosted |> insert(f.name)
         }
     }
@@ -667,9 +672,10 @@ def test_census_reads_the_spec_table(t : T?) {
             hosted |> insert(e.name)   //! a provenance entry the table's source spells, as the ASR carriers' views do
         }
     }
-    var inscope missed <- [for (n in keys(hosted)); n; where !key_exists(text.hosted_bin, n) && find(fread(SPEC_TABLE), "\"{n}\"") >= 0]
-    var inscope extra <- [for (n in keys(text.hosted_bin)); n; where !key_exists(hosted, n)]
-    t |> success(empty(missed), "every hosted .bin the table's source spells is read: {missed}")
-    t |> success(empty(extra), "every .bin read is a hosted one: {extra}")
-    t |> success(key_exists(text.hosted_bin, "stories15M.bin") && key_exists(text.hosted_bin, "tts_g2p.bin"), "the fixtures and the companions")
+    var inscope missed <- [for (n in keys(hosted)); n; where !key_exists(text.hosted, n) && find(fread(SPEC_TABLE), "\"{n}\"") >= 0]
+    var inscope extra <- [for (n in keys(text.hosted)); n; where !key_exists(hosted, n)]
+    t |> success(empty(missed), "every hosted file the table's source spells is read: {missed}")
+    t |> success(empty(extra), "every file read is a hosted one: {extra}")
+    t |> success(key_exists(text.hosted, "stories15M.bin") && key_exists(text.hosted, "tts_g2p.bin"), "the fixtures and the companions")
+    t |> success(key_exists(text.hosted, "hf-tokenizers/Qwen3.8-27B-4bit/tokenizer.json"), "a snapshot tokenizer's file")
 }

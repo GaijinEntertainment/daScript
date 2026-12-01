@@ -141,9 +141,16 @@ def private longest_stem_len(stems, name : string) : int {
 }
 
 //! the row of `rows` (each a `name` and its `stems`) whose stem opens the most of the model file `file` (a path or a bare
-//! name): its name, "" when no row holds the file
+//! name) - a file whose name no stem opens, of the folder holding it (a snapshot tokenizer's files): its name, "" when
+//! no row holds the file
 def private stem_owner(rows; file : string) : string {
-    let name = base_name(file)
+    let own = stem_owner_of(rows, base_name(file))
+    return own if (!empty(own) || find(file, "/") < 0)
+    return stem_owner_of(rows, base_name(dir_name(file)))
+}
+
+//! the row of `rows` whose stem opens the most of the base name `name`, "" when none does
+def private stem_owner_of(rows; name : string) : string {
     var best = 0
     var owner = ""
     for (row in rows) {

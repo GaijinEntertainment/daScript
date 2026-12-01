@@ -696,13 +696,13 @@ let ASR_TABLE = "modules/dasLLAMA/performance/profile_common.das"
 //! the spec table's files the census reads
 struct SpecFiles {
     walked : array<string>   //! the files a test walking the model table opens: every row carrying a parity fixture
-    hosted_bin : table<string>   //! the `.bin` files a run can fetch
+    hosted : table<string>   //! the `.bin` and `.json` files a run can fetch
 }
 
 //! the spec table's files off the text of its source `specs` and the ASR catalog's `asr`: a row whose literal
 //! `ModelSpec(file = "<name>"` reaches a `parity <-` before the next row or the table's close is walked (the rows the
-//! builders make carry none), and every quoted `.bin` name either source holds is hosted. test_model_specs.das pins it
-//! against the table itself. Non-private: the tests read it
+//! builders make carry none), and every quoted `.bin` name either source holds and `.json` name the spec table holds
+//! is hosted. test_model_specs.das pins it against the table itself. Non-private: the tests read it
 def spec_files_of(specs, asr : string) : SpecFiles {
     var files : SpecFiles
     var inscope rows <- split(specs, "ModelSpec(file = \"")
@@ -717,8 +717,11 @@ def spec_files_of(specs, asr : string) : SpecFiles {
     }
     for (text in fixed_array(specs, asr)) {
         for (b in quoted_paths(text, ".bin")) {
-            files.hosted_bin |> insert(b)
+            files.hosted |> insert(b)
         }
+    }
+    for (j in quoted_paths(specs, ".json")) {
+        files.hosted |> insert(j)
     }
     return <- files
 }
@@ -761,15 +764,17 @@ def private count_of(text, part : string) : int {
     return n
 }
 
-//! the model files the source `name` opens: the names it quotes (`model_paths`), the `.bin` files it quotes that a run can
-//! fetch, and where it walks the model table the rows it walks - the spec table's files (`spec_files`, read once a run)
+//! the model files the source `name` opens: the names it quotes (`model_paths`), the `.bin` and `.json` files it quotes
+//! that a run can fetch, and where it walks the model table the rows it walks - the spec table's files (`spec_files`,
+//! read once a run)
 def census_models(var c : RunCensus; name : string) : array<string> {
     let text = census_text(c, name)
     var out <- model_paths(text)
-    var inscope bins <- quoted_paths(text, ".bin")
-    if (!empty(bins)) {
+    var inscope fetched <- quoted_paths(text, ".bin")
+    fetched |> push_from(quoted_paths(text, ".json"))
+    if (!empty(fetched)) {
         census_spec(c)
-        out |> push_from([for (b in bins); b; where key_exists(c.spec.hosted_bin, b) && helper_name_called(c, name, text, b)])
+        out |> push_from([for (b in fetched); b; where key_exists(c.spec.hosted, b) && helper_name_called(c, name, text, b)])
     }
     if (find(text, "model_specs()") >= 0) {
         census_spec(c)

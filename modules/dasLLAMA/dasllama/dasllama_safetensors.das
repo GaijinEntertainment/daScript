@@ -1067,10 +1067,10 @@ def private hf_qwen35_deltanet(var m : GGUFMeta; var synth : array<uint8>; synth
     delete heads
 }
 
-//! the meta of snapshot `dir` over its weight files mapped at `bases` / `sizes` (the tokenizer KVs with `tokenizer`); `synth`
-//! holds the getters' bytes, kept alive and unmoved by the caller while the meta is read
+//! the meta of snapshot `dir` over its weight files mapped at `bases` / `sizes`; `synth` holds the getters' bytes, kept
+//! alive and unmoved by the caller while the meta is read
 [arch(at="../ARCHITECTURE_ENGINE_FORMATS_MLX.md#mlx-snapshot-source")]
-def hf_snapshot_meta(dir : string; bases : array<void?>; sizes : array<int64>; var synth : array<uint8>; tokenizer : bool) : GGUFMeta {
+def hf_snapshot_meta(dir : string; bases : array<void?>; sizes : array<int64>; var synth : array<uint8>) : GGUFMeta {
     var m = GGUFMeta(hf_snapshot = true, alignment = 32l)
     var files : array<SafetensorsFile>
     files |> reserve(length(bases))
@@ -1094,9 +1094,6 @@ def hf_snapshot_meta(dir : string; bases : array<void?>; sizes : array<int64>; v
         put_qwen35_kvs(m, synth, fam.arch, cfg)
     }
     put_chat_template(m, synth, dir)
-    if (tokenizer) {
-        put_tokenizer_kvs(m, synth, dir, cfg)
-    }
     let quant = top?["quantization"]
     hf_push_tensors(m, synth, synth_shard, files, bases, fam, quant, hf_zero_centred(files, bases, fam))
     if (fam.arch != "llama") {
@@ -1119,15 +1116,15 @@ def hf_snapshot_meta(dir : string; bases : array<void?>; sizes : array<int64>; v
     return <- m
 }
 
-//! the snapshot at `dir` mapped, its meta built (the tokenizer's KVs with `tokenizer`), and `blk` invoked with the meta and
-//! the bytes its getters read; every mapping dies when `blk` returns
-def with_hf_snapshot(dir : string; tokenizer : bool; blk : block<(m : GGUFMeta; bytes : array<uint8>) : void>) {
+//! the snapshot at `dir` mapped, its meta built, and `blk` invoked with the meta and the bytes its getters read; every
+//! mapping dies when `blk` returns
+def with_hf_snapshot(dir : string; blk : block<(m : GGUFMeta; bytes : array<uint8>) : void>) {
     let files <- hf_shard_files(dir)
     var bases : array<void?>
     var sizes : array<int64>
     gguf_map_shards(files, 0, bases, sizes) {
         var synth : array<uint8>
-        var m <- hf_snapshot_meta(dir, bases, sizes, synth, tokenizer)
+        var m <- hf_snapshot_meta(dir, bases, sizes, synth)
         invoke(blk, m, synth)
         m.shard_base |> clear()
         delete m
@@ -1136,4 +1133,17 @@ def with_hf_snapshot(dir : string; tokenizer : bool; blk : block<(m : GGUFMeta; 
     bases |> clear()
     delete bases
     delete sizes
+}
+
+//! the tokenizer KVs of snapshot `dir` off its config.json, tokenizer.json and tokenizer_config.json alone - no weight
+//! file is read - and `blk` invoked with the meta and the bytes its getters read
+def with_hf_tokenizer(dir : string; blk : block<(m : GGUFMeta; bytes : array<uint8>) : void>) {
+    var synth : array<uint8>
+    var m = GGUFMeta(hf_snapshot = true)
+    let top = json_file(path_join(dir, "config.json"))
+    let fam = hf_family(top?["model_type"] ?? "")
+    put_tokenizer_kvs(m, synth, dir, empty(fam.text_cfg) ? top : top?[fam.text_cfg])
+    invoke(blk, m, synth)
+    delete m
+    delete synth
 }

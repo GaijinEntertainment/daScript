@@ -113,7 +113,7 @@ def census_cell(t : T?; tr : Model; path, tag : string; want, bound : array<stri
 def census_sites(tr : Model; path : string) : array<SiteCensus> {
     var sites : array<SiteCensus>
     if (hf_snapshot(path)) {
-        with_hf_snapshot(path, false) $(m, _bytes) {
+        with_hf_snapshot(path) $(m, _bytes) {
             delete sites
             sites <- format_census(tr, m)
         }

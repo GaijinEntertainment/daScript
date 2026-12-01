@@ -121,7 +121,10 @@ stat of a model is a round trip to the network volume -, and says so on its `DIS
 holds the counts to the unique sources and paths. The census reads the run's opened files only: a MISSING file is one the run opens (a category's file only under its
 `--category`, a family's only inside `--family`), so a category the run did not ask never makes it INCOMPLETE. A test that
 walks the model table (`model_specs()` in its text, `test_parity.das`) opens rows it never quotes: the census counts every
-row carrying a parity fixture for it (`spec_walked_files`), so a category's parity rows are planned, fetched and missed. A test
+row carrying a parity fixture for it (`spec_walked_files`), so a category's parity rows are planned, fetched and missed. A
+quoted `.bin` or `.json` name counts where the spec table's source spells it (`spec_files_of`'s `hosted`): the `.json` files
+are the snapshot tokenizer folders `hf-tokenizers/<name>/`, each file the model of its folder's name for the category and
+family gates, so the 27B folder is missed only under `--category qwen35-27b`. A test
 that names a `.gguf` that is no model file - absent on purpose, or a string a function reads as a name - spells it with
 the `no-such-` prefix (`NOT_A_MODEL_PREFIX`) - so does any file a cell asks absent on purpose, whose skip then counts as
 no missing model -, and a file a test writes goes through its scratch calls; the census
@@ -132,7 +135,9 @@ A box gets its models by the run it is for: `bin/daslang -jit modules/dasLLAMA/p
 `MISSING` files the run opens, a category's file only under its `--category`, a family's only inside `--family`) and
 prints the plan first - a `FETCH` line a file its row pins by url (with the absent companions of that row), `MINT` for a
 `quantize` row with no url (minted by `fetch_models --convert -o <file>`), `CONVERT` for another recipe (by `--convert`
-where its route has one, else by hand), the tokenizer vocabularies and their corpora a test reads are `test_fixtures()` beside the specs (no catalog view
+where its route has one, else by hand), the tokenizer vocabularies and their corpora and the snapshot tokenizers' files
+(`hf-tokenizers/<name>/`: config.json, tokenizer.json and tokenizer_config.json at a commit of the repo, all a snapshot's
+tokenizer reads) a test reads are `test_fixtures()` beside the specs (no catalog view
 reads them, so no sweep loads one), planned with their corpora where a run names them; `UNFETCHABLE` for a file no row names - or that a row's recipe makes with its type
 swapped, hosted nowhere - or a row pinning nothing, each with the test files that name it, and `PLAN` with the bytes and the room.
 A plan short of room is `REFUSED`, by how much; without `--fetch` (or with `--dry-run`) the plan is all. A fetched file

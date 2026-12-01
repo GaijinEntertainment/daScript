@@ -2181,10 +2181,10 @@ def test_hosted_bin_census(t : T?) {
     var inscope spec <- spec_files_of(fread(SPEC_TABLE), fread(ASR_TABLE))
     for (name in fixed_array("stories15M.bin", "tokenizer.bin", "ggml-tiny-q8_0.bin", "canary-qwen-2.5b-encoder-f32.bin",
             "ggml-parakeet-tdt-0.6b-v2-f32.bin", "ggml-parakeet-tdt-0.6b-v3-q8_0.bin")) {
-        t |> success(key_exists(spec.hosted_bin, name), "{name} is a hosted .bin")
+        t |> success(key_exists(spec.hosted, name), "{name} is a hosted .bin")
     }
-    t |> success(!key_exists(spec.hosted_bin, "synth_ru_stem.bin") && !key_exists(spec.hosted_bin, "no_such_vad.bin"), "a name a test writes is none")
-    let dir = path_join(test_temp_dir(), "dasllama_hosted_bin")
+    t |> success(!key_exists(spec.hosted, "synth_ru_stem.bin") && !key_exists(spec.hosted, "no_such_vad.bin"), "a name a test writes is none")
+    let dir = path_join(test_temp_dir(), "dasllama_hosted")
     mkdir_rec(dir)
     var inscope missing <- missing_models(suite_files("stocked"), dir)
     let names <- {for (m in missing); m.name}
@@ -2196,6 +2196,28 @@ def test_hosted_bin_census(t : T?) {
     var inscope batch <- missing_models(["{TESTS_DIR}/test_batch_decode.das"], dir)
     let row = find_index_if(batch) $(m) => m.name == "stories15M.bin"
     t |> success(row >= 0 && find(batch[row].asked, "_model_tier.das") >= 0, "a file calling `with_stories15m` misses it, named by the helper: {batch}")
+}
+
+[test(description = "A snapshot tokenizer's files are the model of the folder holding them: the Qwen3.8-27B folder's are the 27B category's and the Llama-3.2 folder's the llama family's, a file whose own name a stem opens keeps its own; the census of test_tokenizer.das over an empty models directory misses the Llama folder's three files on a run naming no category, and the 27B folder's only on the run that names its category")]
+def test_snapshot_tokenizer_census(t : T?) {
+    t |> equal(model_category("hf-tokenizers/Qwen3.8-27B-4bit/tokenizer.json"), "qwen35-27b", "the 27B folder's file is the 27B category's")
+    t |> equal(model_family("/root/models/hf-tokenizers/Llama-3.2-1B-Instruct-8bit/config.json"), "llama", "the Llama-3.2 folder's is the llama family's")
+    t |> equal(model_category("tokenizer.json"), "", "a bare name no stem opens is no category's")
+    t |> equal(model_category("Qwen3.8-27B-4bit/Qwen3.5-4B-Q8_0.gguf"), "qwen35-4b", "a file whose own name a stem opens keeps its own")
+    let dir = path_join(test_temp_dir(), "dasllama_snapshot_tokenizer")
+    mkdir_rec(dir)
+    var inscope missing <- missing_models(["{TESTS_DIR}/test_tokenizer.das"], dir)
+    var inscope plain <- missing_names(missing_opened(RunArgs(), missing))
+    var by_cat = RunArgs()
+    by_cat.category = "qwen35-27b"
+    var inscope named <- missing_names(missing_opened(by_cat, missing))
+    for (file in fixed_array("config.json", "tokenizer.json", "tokenizer_config.json")) {
+        let llama = "hf-tokenizers/Llama-3.2-1B-Instruct-8bit/{file}"
+        let qwen = "hf-tokenizers/Qwen3.8-27B-4bit/{file}"
+        t |> success(has_value(plain, llama), "a run naming no category misses {llama}: {plain}")
+        t |> success(!has_value(plain, qwen), "... and not {qwen}, its category's")
+        t |> success(has_value(named, qwen), "the run naming qwen35-27b misses {qwen}: {named}")
+    }
 }
 
 //! the names of `missing`

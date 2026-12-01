@@ -84,9 +84,12 @@ let LLAMA_CPP_RAW = "https://raw.githubusercontent.com/ggml-org/llama.cpp/ebd048
 let LLAMA2C_RAW = "https://raw.githubusercontent.com/karpathy/llama2.c/350e04fe35433e6d2941dce5a1f53308f87058eb"
 
 //! The files a test reads that are no catalog model: llama.cpp's tokenizer vocabularies, each with the `.inp` / `.out`
-//! corpora beside it, and llama2.c's stories15M checkpoint and tokenizer, pinned at a commit. No catalog view reads this
-//! list, so no sweep loads one; `fetch_models.das --run` plans a fixture where a run names it, its corpora beside it
+//! corpora beside it, llama2.c's stories15M checkpoint and tokenizer, and the three files a snapshot's tokenizer reads
+//! (`hf-tokenizers/<name>/`), pinned at a commit. No catalog view reads this list, so no sweep loads one;
+//! `fetch_models.das --run` plans a fixture where a run names it, its corpora beside it
 def test_fixtures() : array<ProvEntry> {
+    let llama32 = "{HF}/mlx-community/Llama-3.2-1B-Instruct-8bit/resolve/d48cdf0a4ea22d893b7c63a99d6a693e24822795"
+    let qwen38 = "{HF}/mlx-community/Qwen3.8-27B-4bit/resolve/10c35caafbb80f7dc6a7a432cdd11af10a6d4818"
     return <- [
         ProvEntry(name = "ggml-vocab-gemma-4.gguf", root = "llm", url = "{LLAMA_CPP_RAW}/models/ggml-vocab-gemma-4.gguf", bytes = 15776467l,
             sha256 = "58b1ba0b57f3b4d7c468ba4ffd91ad85190346a3d7ad7e71d1cabaae8a14bb65"),
@@ -134,7 +137,21 @@ def test_fixtures() : array<ProvEntry> {
             url = "{HF}/karpathy/tinyllamas/resolve/0bd21da7698eaf29a0d7de3992de8a46ef624add/stories15M.bin", bytes = 60816028l,
             sha256 = "cd590644d963867a2b6e5a1107f51fad663c41d79c149fbecbbb1f95fa81f49a"),
         ProvEntry(name = "tokenizer.bin", root = "llm", url = "{LLAMA2C_RAW}/tokenizer.bin", bytes = 433869l,
-            sha256 = "50a52ef822ee9e83de5ce9d0be0a025a773d019437f58b5ff9dcafb063ece361")
+            sha256 = "50a52ef822ee9e83de5ce9d0be0a025a773d019437f58b5ff9dcafb063ece361"),
+        ProvEntry(name = "hf-tokenizers/Llama-3.2-1B-Instruct-8bit/config.json", root = "llm", url = "{llama32}/config.json",
+            bytes = 1041l, sha256 = "847794a29e25927b4b98f35f5e66829e1b8bfd78f7743a9582780b4fd4a8ef9d"),
+        ProvEntry(name = "hf-tokenizers/Llama-3.2-1B-Instruct-8bit/tokenizer.json", root = "llm", url = "{llama32}/tokenizer.json",
+            bytes = 9085657l, sha256 = "79e3e522635f3171300913bb421464a87de6222182a0570b9b2ccba2a964b2b4"),
+        ProvEntry(name = "hf-tokenizers/Llama-3.2-1B-Instruct-8bit/tokenizer_config.json", root = "llm",
+            url = "{llama32}/tokenizer_config.json", bytes = 54528l,
+            sha256 = "9823dcfdc1121869029da45192238e85cf44f0b232a6d9dc20e4fe6f4242a14e"),
+        ProvEntry(name = "hf-tokenizers/Qwen3.8-27B-4bit/config.json", root = "llm", url = "{qwen38}/config.json",
+            bytes = 4932l, sha256 = "14b65a0ee06517060a6bbd979bb1a8ff54e7b304b1a1f01d54344b88b8285e85"),
+        ProvEntry(name = "hf-tokenizers/Qwen3.8-27B-4bit/tokenizer.json", root = "llm", url = "{qwen38}/tokenizer.json",
+            bytes = 19989325l, sha256 = "06b9509352d2af50381ab2247e083b80d32d5c0aba91c272ca9ff729b6a0e523"),
+        ProvEntry(name = "hf-tokenizers/Qwen3.8-27B-4bit/tokenizer_config.json", root = "llm",
+            url = "{qwen38}/tokenizer_config.json", bytes = 1165l,
+            sha256 = "792fa3f0cb88b111e54ef3134c873531008c4df471d108da17903426e308aa7b")
     ]
 }
 

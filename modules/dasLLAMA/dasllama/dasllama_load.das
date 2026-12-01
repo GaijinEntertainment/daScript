@@ -2183,7 +2183,7 @@ def load_gguf_streaming(path : string; mode : QuantMode; var t : Model; var jobs
     let lmode0 = mode
     if (hf_snapshot(path)) {
         var hok = false
-        with_hf_snapshot(path, false) $(m, bytes) {
+        with_hf_snapshot(path) $(m, bytes) {
             fill_plan_begin()
             load_gguf_parsed(t, m, bytes, lmode0, ts_load)
             fill_plan_take(jobs)
@@ -2276,7 +2276,7 @@ def private load_gguf_impl(path : string; var mode : QuantMode) : Model {
     }
     let ts_load = ref_time_ticks()
     if (hf_snapshot(path)) {
-        with_hf_snapshot(path, false) $(m, bytes) {
+        with_hf_snapshot(path) $(m, bytes) {
             load_gguf_parsed(t, m, bytes, mode, ts_load)
         }
         return <- t
