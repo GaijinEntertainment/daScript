@@ -57,10 +57,6 @@ struct FetchArgs {
     @clarg_doc = "--run: the GB (10^9 bytes) free under the models directory where its filesystem cannot say - a network volume under a quota, whose df reads the whole cluster's; default what the filesystem reports"
     free_gb : int = -1
 
-    @clarg_name = "spec-files"
-    @clarg_doc = "Print the spec table's files the test runner's census reads - a `WALKED <file>` line a row carrying a parity fixture (what a test walking the table opens), a `HOSTED_BIN <name>` line a `.bin` a run can fetch - and exit; the runner reads the table through this, carrying no engine"
-    spec_files : bool
-
     @clarg_short = "?"
     @clarg_name = "show-help"
     @clarg_doc = "Show this help and exit"
@@ -442,50 +438,6 @@ def private fetch_for_run(cfg : FetchArgs) : int {
     return failed > 0 ? 1 : 0
 }
 
-//! the ASR catalog's table, whose quoted `.bin` names are the speech carriers' files
-let private ASR_TABLE = "modules/dasLLAMA/performance/profile_common.das"
-
-//! `--spec-files`' text: a `WALKED <file>` line a spec row carrying a parity fixture, a `HOSTED_BIN <name>` line a `.bin`
-//! a run can fetch - a spec row or companion (none whose url is a `.gz` the fetch does not unpack), a test fixture, a
-//! speech carrier the ASR catalog quotes
-//! `--spec-files`: its text on stdout, the one line set a reader takes
-def private print_spec_files() : int {
-    print(spec_files_text())
-    return 0
-}
-
-def spec_files_text() : string {
-    var names : table<string>
-    var inscope specs <- model_specs()
-    for (s in specs) {
-        if (s.file |> ends_with(".bin")) {
-            names |> insert(s.file)
-        }
-        for (cp in s.companions) {
-            if (cp.name |> ends_with(".bin") && !(cp.url |> ends_with(".gz"))) {
-                names |> insert(cp.name)
-            }
-        }
-    }
-    var inscope fixtures <- test_fixtures()
-    for (f in fixtures) {
-        if (f.name |> ends_with(".bin")) {
-            names |> insert(f.name)
-        }
-    }
-    for (part in split(fread(ASR_TABLE), "\"")) {
-        if (part |> ends_with(".bin") && part != ".bin" && find(part, "\{") < 0 && find(part, " ") < 0
-                && !(part |> starts_with("/")) && find(part, "..") < 0) {
-            names |> insert(part)
-        }
-    }
-    var lines <- [for (s in specs); "WALKED {s.file}"; where !empty(s.parity.gen)]
-    var bins <- [for (n in keys(names)); "HOSTED_BIN {n}"]
-    sort(bins)
-    lines |> push_from(bins)
-    return "{join(lines, "\n")}\n"
-}
-
 [export, tune_policy(missing = "fallback")]
 def main() : int {
     var r <- parse_args(type<FetchArgs>)
@@ -500,7 +452,6 @@ def main() : int {
         return 0
     }
     return fetch_for_run(cfg) if (!empty(cfg.run) || !empty(cfg.list))
-    return print_spec_files() if (cfg.spec_files)
     var ok = 0
     var fetched = 0
     var pending = 0

@@ -7,6 +7,7 @@ require ../performance/fetch_models.das   // FetchArgs - the settling command's 
 require daslib/clargs
 require dasllama/dasllama_gguf   // MODEL_TIER_CEILING_BYTES: a file past it is a category's
 require _model_categories   // model_category: the category that holds a file
+require run   // spec_files_of: the runner census's text read of the table
 require ../../../utils/common/verified_download.das   // verified_download: the rail fetch_models downloads through
 require daslib/fio
 
@@ -632,4 +633,43 @@ def test_tts_reference_rows(t : T?) {
         t |> equal(entries[ctx].url, entries[q4].url, "tts_ctx_ru.gguf fetches the published rubert q4 file")
         t |> success(entries[ctx].bytes == entries[q4].bytes && entries[ctx].sha256 == entries[q4].sha256, "byte for byte")
     }
+}
+
+[test(description = "The runner's census reads the spec table as text (`spec_files_of`): its walked rows are exactly the table's rows carrying a parity fixture, and its hosted `.bin` names exactly the `.bin` rows, companions (none whose url is a `.gz` the fetch does not unpack), fixtures and provenance entries the table's source spells")]
+def test_census_reads_the_spec_table(t : T?) {
+    var inscope text <- spec_files_of(fread(SPEC_TABLE), "")
+    var inscope specs <- model_specs()
+    var inscope walked <- [for (s in specs); s.file; where !empty(s.parity.gen)]
+    var inscope read <- clone_to_move(text.walked)
+    sort(walked)
+    sort(read)
+    t |> equal(join(read, ","), join(walked, ","), "the walked rows")
+    var hosted : table<string>
+    for (s in specs) {
+        if (s.file |> ends_with(".bin")) {
+            hosted |> insert(s.file)
+        }
+        for (cp in s.companions) {
+            if (cp.name |> ends_with(".bin") && !(cp.url |> ends_with(".gz"))) {
+                hosted |> insert(cp.name)
+            }
+        }
+    }
+    var inscope fixtures <- test_fixtures()
+    for (f in fixtures) {
+        if (f.name |> ends_with(".bin")) {
+            hosted |> insert(f.name)
+        }
+    }
+    var inscope provenance <- models_provenance()
+    for (e in provenance) {
+        if (e.name |> ends_with(".bin") && !empty(e.url) && !(e.url |> ends_with(".gz"))) {
+            hosted |> insert(e.name)   //! a provenance entry the table's source spells, as the ASR carriers' views do
+        }
+    }
+    var inscope missed <- [for (n in keys(hosted)); n; where !key_exists(text.hosted_bin, n) && find(fread(SPEC_TABLE), "\"{n}\"") >= 0]
+    var inscope extra <- [for (n in keys(text.hosted_bin)); n; where !key_exists(hosted, n)]
+    t |> success(empty(missed), "every hosted .bin the table's source spells is read: {missed}")
+    t |> success(empty(extra), "every .bin read is a hosted one: {extra}")
+    t |> success(key_exists(text.hosted_bin, "stories15M.bin") && key_exists(text.hosted_bin, "tts_g2p.bin"), "the fixtures and the companions")
 }

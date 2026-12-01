@@ -650,7 +650,7 @@ def private any_reached(stems : array<string>; reached : table<string>) : bool {
 //! a function handed none makes its own, so no test shares another's answers. The gates of one run - its categories,
 //! family and full-suite ask - key what it opens
 struct RunCensus {
-    texts : table<string; string>                 //! a source of the folder by base name
+    texts : table<string; string>                 //! a source by its path
     requires : table<string; array<string>>       //! `folder_requires`, read once
     requires_read : bool
     present : table<string; bool>                 //! a model path: on disk
@@ -668,12 +668,15 @@ struct RunCensus {
 def census_line(disk : RunCensus) : string => "DISK {disk.reads} source(s) read, {disk.stats} model path(s) read off the disk"
 
 //! the text of the folder's source `name`, read once a run
-def census_text(var c : RunCensus; name : string) : string {
-    if (!key_exists(c.texts, name)) {
+def census_text(var c : RunCensus; name : string) : string => census_text_at(c, "{TESTS_DIR}/{name}")
+
+//! the text of the source at `path`, read once a run
+def private census_text_at(var c : RunCensus; path : string) : string {
+    if (!key_exists(c.texts, path)) {
         c.reads++
-        c.texts[name] = fread("{TESTS_DIR}/{name}")
+        c.texts[path] = fread(path)
     }
-    return c.texts?[name] ?? ""
+    return c.texts?[path] ?? ""
 }
 
 //! the model `path`'s state off one stat a run: whether it is on disk, and its `file_stamp`
@@ -685,51 +688,47 @@ def private census_stat(var c : RunCensus; path : string) {
     c.stamps[path] = "{int64(st.size)}:{int64(st.mtime)}"
 }
 
-//! the spec table's files the census reads, as `fetch_models.das --spec-files` prints them: the runner reads the table
-//! through that child, so it carries no engine
+//! the ASR catalog's source, read as text beside the spec table's (`SPEC_TABLE`): the census takes their names as it takes
+//! a test's
+let ASR_TABLE = "modules/dasLLAMA/performance/profile_common.das"
+
+//! the spec table's files the census reads
 struct SpecFiles {
     walked : array<string>   //! the files a test walking the model table opens: every row carrying a parity fixture
     hosted_bin : table<string>   //! the `.bin` files a run can fetch
-    why : string   //! the child's failure, "" where it printed the table
 }
 
-//! the spec table's files (`SpecFiles`), read off `fetch_models.das --spec-files` (interpreted: its module record makes a
-//! warm start a second or two). Non-private: test_run_suites.das pins it
-def spec_files() : SpecFiles {
-    var out = ""
-    let rc = unsafe(popen("\"{das_exe()}\"{child_disable_flags()} modules/dasLLAMA/performance/fetch_models.das -- --spec-files 2>&1") $(f) {
-        if (f != null) {
-            out = fread(f)
-        }
-    })
+//! the spec table's files off the text of its source `specs` and the ASR catalog's `asr`: a row whose literal
+//! `ModelSpec(file = "<name>"` reaches a `parity <-` before the next row or the table's close is walked (the rows the
+//! builders make carry none), and every quoted `.bin` name either source holds is hosted. test_model_specs.das pins it
+//! against the table itself. Non-private: the tests read it
+def spec_files_of(specs, asr : string) : SpecFiles {
     var files : SpecFiles
-    for (line in split(out, "\n")) {
-        if (line |> starts_with("WALKED ")) {
-            files.walked |> push(slice(line, 7))
-        } elif (line |> starts_with("HOSTED_BIN ")) {
-            files.hosted_bin |> insert(slice(line, 11))
+    var inscope rows <- split(specs, "ModelSpec(file = \"")
+    for (i in range(1, length(rows))) {
+        let row = rows[i]
+        let name = slice(row, 0, find(row, "\""))
+        let close = find(row, "\n    ]")
+        let at = find(row, "parity <-")
+        if (find(name, "\{") < 0 && at >= 0 && (close < 0 || at < close)) {
+            files.walked |> push(name)
         }
     }
-    if (rc != 0 || empty(files.walked)) {
-        files.why = "fetch_models.das --spec-files ended {rc} with {length(files.walked)} walked row(s)"
+    for (text in fixed_array(specs, asr)) {
+        for (b in quoted_paths(text, ".bin")) {
+            files.hosted_bin |> insert(b)
+        }
     }
     return <- files
 }
 
-var private g_spec_unread = ""   //! why the run reads no spec table: a dry run on another binary (--das) runs nothing of this tree
-
-//! the spec table's files, read once a run
+//! the spec table's files, read once a run (`spec_files_of` over the two sources)
 def private census_spec(var c : RunCensus) {
     if (!c.spec_read) {
         c.spec_read = true
-        if (!empty(g_spec_unread)) {
-            c.spec.why = g_spec_unread
-            return
-        }
-        c.spec <- spec_files()
-        if (!empty(c.spec.why)) {
-            to_log(LOG_WARNING, "the census reads no spec table: {c.spec.why}\n")
-        }
+        let specs = census_text_at(c, SPEC_TABLE)
+        let asr = census_text_at(c, ASR_TABLE)
+        c.spec <- spec_files_of(specs, asr)
     }
 }
 
@@ -2877,17 +2876,6 @@ def private run_scope(cfg : RunArgs) : RunScope {
     return <- scope
 }
 
-//! the process state the run's arguments `cfg` set: a list's log floor (the list is the output: the run's own lines stay out
-//! of it), a dry run's unread spec table
-def private run_mode_set(cfg : RunArgs) {
-    if (!empty(cfg.das)) {
-        g_spec_unread = "a dry run (--das) reads no spec table"
-    }
-    if (cfg.list_models || cfg.list_missing) {
-        set_env_variable("DAS_LOG_LEVEL", "error")
-    }
-}
-
 [export]
 def main() : int {
     //! the runner's lines (AREAS, START, CHANGED, REPORT, NEXT) are its output: the to_log floor is info
@@ -2902,7 +2890,9 @@ def main() : int {
         return 2
     }
     let cfg <- r |> move_unwrap
-    run_mode_set(cfg)
+    if (cfg.list_models || cfg.list_missing) {   //! the list is the output: the run's own lines stay out of it
+        set_env_variable("DAS_LOG_LEVEL", "error")
+    }
     if (cfg.help) {
         print_help(get_command_info(type<RunArgs>), "modules/dasLLAMA/tests/run.das")
         return 0

@@ -100,6 +100,42 @@ def private check_child_binary_flags() {
     }
 }
 
+//! the engine module a light tool never reaches: its requires compile the tuned kernels and print the box's notes on stdout
+let private ENGINE_ROOT = "modules/dasLLAMA/dasllama/dasllama_common.das"
+let private RUNNER_HEAVY = ("the runner reaches the engine (dasllama_common) through this require chain: it must read catalogs as "
+    + "text through modules that carry no engine - an engine compile costs every runner start and prints on the stdout a list reads")
+
+//! the path a `require <name>` line in the file at `from` names, "" where it is outside the tree (a builtin, a daslib module)
+def private require_path(from, name : string) : string {
+    return path_join(dir_name(from), "{name}.das") if (name |> starts_with("_") || name |> starts_with("."))
+    return "modules/dasLLAMA/{name}.das" if (name |> starts_with("dasllama/"))
+    return "modules/dasLLVM/{name}.das" if (name |> starts_with("llvm/"))
+    return ""
+}
+
+//! the runner's require chain (`run.das`, transitively) reaches no ENGINE_ROOT
+def private check_runner_light() {
+    var seen : table<string; string>   //! a reached file -> the chain that reached it
+    var queue <- [("{TESTS}/run.das", "run.das")]
+    while (!empty(queue)) {
+        let at = queue[length(queue) - 1]
+        queue |> pop()
+        continue if (key_exists(seen, at._0) || !fexist(at._0))
+        seen[at._0] = at._1
+        for (line in split(fread(at._0), "\n")) {
+            continue if (!(line |> starts_with("require ")))
+            let name = replace(slice(line, 8, find("{line} ", " ", 8)), ".das", "")
+            let dep = require_path(at._0, name)
+            continue if (empty(dep))
+            if (base_name(dep) == base_name(ENGINE_ROOT)) {
+                gate_finding("{TESTS}/run.das", "{RUNNER_HEAVY}: {at._1} -> {base_name(dep)}")
+            } else {
+                queue |> push((dep, "{at._1} -> {base_name(dep)}"))
+            }
+        }
+    }
+}
+
 //! every child process a test of this folder spawns is the one test child, or a licensed program: no root file, no
 //! `child_cmd` / `child_cmd_at` naming a root, and no `child_cmd_root` caller outside the licensed sets
 [arch(at = "../ARCHITECTURE_ENGINE_SUPPORT.md#test-child")]
@@ -1401,6 +1437,7 @@ def main() : int {
     }
     check_folder_shape(TESTS)
     check_one_test_child()
+    check_runner_light()
     check_child_binary_flags()
     check_test_categories()
     check_models_load_once()

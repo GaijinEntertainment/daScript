@@ -2140,8 +2140,7 @@ def test_run_census_reads_once(t : T?) {
 
 [test(description = "A test that walks the model table opens rows it never quotes: the census lists every row carrying a parity fixture for it - a category's row on the run that names the category - and a file quoting no name and walking no table lists none")]
 def test_spec_walk_census(t : T?) {
-    var inscope spec <- spec_files()
-    t |> equal(spec.why, "", "the runner reads the spec table through fetch_models.das")
+    var inscope spec <- spec_files_of(fread(SPEC_TABLE), fread(ASR_TABLE))
     t |> success(has_value(spec.walked, "Qwen3-8B-BF16.gguf"), "a parity row's file is walked: {length(spec.walked)} rows")
     let dir = path_join(test_temp_dir(), "dasllama_spec_walk")
     mkdir_rec(dir)
@@ -2175,7 +2174,7 @@ def test_rule_skips(t : T?) {
 
 [test(description = "The census sees a hosted `.bin` file a test quotes - the speech carriers, the llama2.c checkpoint and tokenizer - and no `.bin` name a test writes or no catalog holds; a helper's name counts only for a run that calls the function quoting it")]
 def test_hosted_bin_census(t : T?) {
-    var inscope spec <- spec_files()
+    var inscope spec <- spec_files_of(fread(SPEC_TABLE), fread(ASR_TABLE))
     for (name in fixed_array("stories15M.bin", "tokenizer.bin", "ggml-tiny-q8_0.bin", "canary-qwen-2.5b-encoder-f32.bin",
             "ggml-parakeet-tdt-0.6b-v2-f32.bin", "ggml-parakeet-tdt-0.6b-v3-q8_0.bin")) {
         t |> success(key_exists(spec.hosted_bin, name), "{name} is a hosted .bin")
