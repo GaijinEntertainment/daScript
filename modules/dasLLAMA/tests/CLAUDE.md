@@ -3920,8 +3920,9 @@ first), and under `DASLLAMA_CUDA=1` the CUDA feeds over one window and two, the 
 asserted exact, the meet handing the host its eight rarest, `stream_witness` and the N-row decline on the streamed feeds,
 `stream_off_witness` on the stream-off one, a plain model's chain taking no biased act) and the pool's three forms at an
 eight-slot ask (`ModelForm.pool_slots`) and an 8192 context - the DMA fill, the decode meet, and both off as the control on one load
-(the knobs read live, the DMA feed first), an all-device load arming no pool, and the prompt stream off (the DMA fill placing
-nothing, every prompt window's picks the host's: the CUDA chain opens over a streamed group only) - each a counted skip where the plan seats no pool, all of them a counted skip where `DASLLAMA_GPU_HEAT` shadows the
+(the knobs read live, the DMA feed first), an all-device load arming no pool, and the prompt stream off (the DMA fill filling
+the pool off the pinned mirrors and the decode steps' hit chains serving off it, every prompt window's picks the host's:
+the CUDA chain opens over a streamed group only) - each a counted skip where the plan seats no pool, all of them a counted skip where `DASLLAMA_GPU_HEAT` shadows the
 ask, every CUDA feed within the MoE bar of the CPU form's; `test_gpu_resident_moe_q8` on the Q8_0 cut - the host-layers pair,
 the two-region form's batched-step cells, and under `DASLLAMA_CUDA=1` the default form's one-window feed, its CPU form
 pinned to `DASLLAMA_PIN_BACKEND` running the cut's parity stream on every box (`parity_qwen2moe_cut_cell`,

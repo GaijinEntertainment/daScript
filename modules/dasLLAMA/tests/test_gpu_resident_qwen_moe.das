@@ -360,11 +360,11 @@ def private pool_streamed_rows(var r : QwenMoeRows; m : Model; form : ModelForm)
     }
 }
 
-//! the pool form with the prompt stream off: no stream stack stands,
-//! so the DMA fill places nothing and the host's fill lands every
-//! pooled expert; the CUDA chain opens a window over a streamed group
-//! only, so every prompt window's picks stay the host's
-//! (`pool_window_host_sums`)
+//! the pool form with the prompt stream off: the host layers' pinned
+//! mirrors still stand, so the DMA fill copies the pool's experts off
+//! them and the decode steps' hit chains serve off the slots; the CUDA
+//! chain opens a window over a streamed group only, so every prompt
+//! window's picks stay the host's (`pool_window_host_sums`)
 def private pool_unstreamed_rows(var r : QwenMoeRows; m : Model; form : ModelForm) {
     static_if (typeinfo builtin_module_exists(cuda)) {
         set_gpu_hot_dma(1)
@@ -380,12 +380,13 @@ def private pool_unstreamed_rows(var r : QwenMoeRows; m : Model; form : ModelFor
             "({s1.dma} placed), the pool launched {hot.submits} hit chains serving {hot.hits} " +
             "picks\n")
         if (pool_plan_held(r.pool)) {
-            r.pool |> held_equal(s1.dma, 0l, "with no streamed stack the DMA fill placed nothing " +
-                "over this load (the load resets the count) - the host's fill took every pooled " +
-                "expert")
-            r.pool |> held_equal(d.fills, 0l, "and the copy stream copied none")
+            r.pool |> held_fact(d.fills > 0l && s1.dma == d.fills, "the DMA fill filled the pool off the " +
+                "pinned mirrors, the prompt stream off: {d.fills} experts copied, {s1.dma} placed over " +
+                "this load (the load resets the count)")
             r.pool |> held_equal(s1.window_rows - s0.window_rows, 0l, "no prompt window's picks rode the " +
                 "pool's chain: this home's chain opens over a streamed group only, so the host summed them")
+            r.pool |> held_fact(hot.submits > 0l && hot.hits > 0l, "the decode steps' hit chains served " +
+                "picks off the filled slots ({hot.submits} chains, {hot.hits} picks)")
         }
     }
 }
