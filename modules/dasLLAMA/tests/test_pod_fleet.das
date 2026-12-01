@@ -400,6 +400,26 @@ def test_fleet_fetch(t : T?) {
     t |> success(find(prep_command(), link) > 0, "`up` and `sync` link through the same step: {prep_command()}")
 }
 
+[test(description = "Ahead of a run the fleet sizes each home against its pod's disk: the model list the home's run opens, the listed files not yet copied, the volume cache past what the pod holds and the root disk's free bytes on one ROOM line; a run that fits starts, one short of room or never sized is refused by name with the GB it needs and has")]
+def test_fleet_room(t : T?) {
+    let cfg = FleetArgs()
+    let cmd = room_command(cfg, "cuda", true)
+    t |> success(find(cmd, "DASLLAMA_CUDA=1 ./bin/daslang -jit modules/dasLLAMA/tests/run.das -- {home_args(cfg, "cuda", true)} --list-models") > 0,
+        "the list of the CUDA home's own run, its CUDA ask: {cmd}")
+    t |> success(find(run_command(cfg, "20261027-000000", "cuda", true), home_args(cfg, "cuda", true)) > 0, "the run starts on the arguments the room was sized for")
+    t |> success(find(cmd, "if [ -f \"$d\" ] && [ ! -L \"$d\" ]; then continue; fi;") > 0 && find(cmd, "stat -Lc %s \"$s\"") > 0,
+        "a file already a copy on the pod costs nothing, a link costs its volume file's bytes: {cmd}")
+    t |> success(find(cmd, "du -sb /workspace/cache/cuda") > 0 && find(cmd, "df -B1 --output=avail /root") > 0 && cmd |> ends_with("echo \"ROOM models=$need cache=$\{cache:-0\} held=$\{held:-0\} free=$free\""),
+        "the cache, what the pod holds of it, the root disk's room: {cmd}")
+    let gb = 1000000000l
+    t |> equal(room_refusal("noise\nROOM models={100l * gb} cache={30l * gb} held={30l * gb} free={111l * gb}\n", "cuda"), "", "100 GB of copies and the headroom fit 111 GB, the cache already held")
+    let short = room_refusal("ROOM models={167l * gb} cache={35l * gb} held=0 free={190l * gb}", "vulkan")
+    t |> success(find(short, "the vulkan home's run needs 212 GB on the pod's disk (167 GB of model copies, 35 GB of cache, 10 GB to spare) and 190 GB is free: 23 GB short") >= 0
+        && find(short, "--disk") > 0, "short of room: refused by name and size: {short}")
+    t |> success(find(room_refusal("ssh: connection refused", "cuda"), "was not sized") >= 0, "no ROOM line: refused, never started blind")
+    t |> success(find(room_refusal("ROOM models=5 cache=1 held=0", "cuda"), "short of a field") >= 0, "a ROOM line without its free field: refused")
+}
+
 [test(description = "The fleet runs the model-free suite once: on a two-pod fleet the CUDA home's command carries it whole and the Vulkan home's only its Vulkan files (`VULKAN_FREE_ONLY`), which the CUDA home runs without their module, each home's exit in its MODEL-FREE-EXIT and RUN-EXIT; on a one-pod fleet the lone pod's Vulkan command carries it whole")]
 def test_fleet_model_free_once(t : T?) {
     let cfg = FleetArgs()

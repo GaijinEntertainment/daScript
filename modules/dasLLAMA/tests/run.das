@@ -1,5 +1,6 @@
 options gen2
 options indenting = 4
+options stack = 524288   // every dasLLAMA program root takes this budget (options stack does not unify up from libs)
 options _dasllama_internal = true
 
 // The ONLY sanctioned way to run the dasLLAMA Metal suites (see modules/dasLLAMA/tests/CLAUDE.md).
@@ -2077,6 +2078,38 @@ def private stopped_by_marker(cfg : RunArgs; tag : string; var tally : RunTally)
 //! the run ends at the child `tag`, the run's `at`th, for `why`: the tally takes it, the run's stop marker (`--stop-file`)
 //! is written for the run's other boxes where `mark`, and the line to resume on is said. `kind` names the stop in the
 //! lines
+//! the GB a child starts with free under the run's models and scratch folders, at least: on a full disk a child's writes
+//! fail - a mint, a scratch file, a log - and its reds read as the tests'
+let DISK_FLOOR_GB = 5
+
+//! why a child does not start where `dir` has `free` bytes free (-1: unread), "" where it may. Non-private:
+//! test_run_suites.das pins it
+def disk_floor_why(dir : string; free : int64) : string {
+    let floor = int64(DISK_FLOOR_GB) * 1000000000l
+    return "" if (free < 0l || free >= floor)
+    return ("{dir} has {fmt(":.1f", double(free) / 1000000000.0lf)} GB free, under the {DISK_FLOOR_GB} GB a child starts"
+        + " with - a full disk fails the children's writes, not their tests; free room, then resume")
+}
+
+//! the bytes free under `dir`, -1 where the filesystem does not say
+def private free_bytes(dir : string) : int64 {
+    var err = ""
+    let space = disk_space(dir, err)
+    return empty(err) ? int64(space.available) : -1l
+}
+
+//! the run stopped ahead of the child `tag` where the models folder `models` or the scratch folder `tmp` is under
+//! DISK_FLOOR_GB free, said by name (DISK); this box's alone - the stop file is the wall's
+def private disk_stopped(cfg : RunArgs; models, tmp, tag : string; at : int; var tally : RunTally) : bool {
+    var why = disk_floor_why(models, free_bytes(models))
+    if (empty(why)) {
+        why = disk_floor_why(tmp, free_bytes(tmp))
+    }
+    return false if (empty(why))
+    stop_run(cfg, tag, "DISK", why, at, tally, false)
+    return true
+}
+
 def private stop_run(cfg : RunArgs; tag, kind, why : string; at : int; var tally : RunTally; mark : bool = true) {
     tally.walled = why
     to_log(LOG_ERROR, "{kind} {tag}: {why} - the run stops here, no later file runs\n")
@@ -2212,7 +2245,8 @@ def private run_files(var disk : RunCensus; cfg : RunArgs; files : array<string>
             }
             let log_path = path_join(tmp, "dasllama_run_{tag}_{rep}_{ref_time_ticks()}.log")
             let file_args = n == 1 ? " --test \"{chunk[0]}\"" : join([for (f in chunk); " --together \"{f}\""], "")
-            return <- tally if (stopped_by_marker(cfg, tag, tally) || await_child_models(disk, cfg, models, chunk, seat, tag, at, tally))
+            return <- tally if (stopped_by_marker(cfg, tag, tally) || disk_stopped(cfg, models, tmp, tag, at, tally)
+                || await_child_models(disk, cfg, models, chunk, seat, tag, at, tally))
             let image_child = area_run && tag == "test_model_image.das" && empty(cfg.arm)
             let run_env = child_run_env(cfg, image_child ? image_arms : cfg.arm)
             let census_child = chunk[0] == CENSUS_VERDICT

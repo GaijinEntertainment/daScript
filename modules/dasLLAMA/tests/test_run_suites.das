@@ -1559,6 +1559,15 @@ def test_incomplete_kinds(t : T?) {
     t |> success(length(only_gap) == 1 && find(only_gap[0], "NEXT nothing on this box can fix it: 1 file(s)") == 0, "only gaps left: nothing on the box fixes them: {only_gap}")
 }
 
+[test(description = "A child starts only with DISK_FLOOR_GB free under the run's models and scratch folders: under it the run stops by name and says the GB free, at or past it or with the room unread it starts")]
+def test_disk_floor(t : T?) {
+    let gb = 1000000000l
+    t |> equal(disk_floor_why("/root/models", int64(DISK_FLOOR_GB) * gb), "", "at the floor: the child starts")
+    t |> equal(disk_floor_why("/root/models", -1l), "", "an unread room stops nothing")
+    let why = disk_floor_why("/root/models", 2l * gb)
+    t |> success(find(why, "/root/models has 2.0 GB free, under the {DISK_FLOOR_GB} GB a child starts with") == 0, why)
+}
+
 [test(description = "A run is INCOMPLETE where a model file it names is missing or a cell skipped for a missing model or fixture, its exit RUN_INCOMPLETE_EXIT unless --allow-missing; a run whose skips are arm filters, another home's cells or an absent device stays complete; a failure count exits as itself, capped under RUN_INCOMPLETE_EXIT")]
 def test_run_incomplete_rule(t : T?) {
     let none : array<string>
