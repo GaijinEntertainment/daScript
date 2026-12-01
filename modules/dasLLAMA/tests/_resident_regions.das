@@ -982,14 +982,18 @@ def regions_device_home_rows(var h : Held; tr : Model) {
     delete pb
 }
 
-//! the pin cell's collection on a two-region load whose planes stay on the host: the outsider's call passes as busy by design
+//! the pin cell's collection on a two-region load: the outsider's call passes as busy by design and fails by name - the model
+//! holds no weight plane on the host
 def regions_device_home_pin_rows(var h : Held; tr : Model) {
     var pa <- prompt_a()
     var pb <- prompt_b()
     var al <- alone_runs(tr, pa, pb)
     with_device_pair(tr, pa, pb) $(var sa; var sb) {
         var outsider <- create_session(tr, mirror_kv_dtype())
-        eval(tr, outsider, pa)
+        let why = panic_text() $ {
+            eval(tr, outsider, pa)
+        }
+        h |> held_fact(find(why, NO_HOST_PLANE) >= 0, "the outsider's call fails naming the missing host plane: '{why}'")
         h |> held_only_pass("busy", "the outsider's call passed as busy, and only it")
         var ta <- [al.fa[0]]
         var tb <- [al.fb[0]]
@@ -1823,19 +1827,21 @@ def regions_reports_cell(t : T?; tr : Model) {
     }
 }
 
-//! the gap pass on a two-region load the caller made with the planes on the host: the call passes as gap by design, so a
-//! caller whose load reads the served witness after resets the passes (`reset_gpu_cpu_passes`)
+//! the gap pass on a two-region load: the call passes as gap by design and fails by name, so a caller whose load reads the
+//! served witness after resets the passes (`reset_gpu_cpu_passes`)
 def regions_gap_cell(t : T?; tr : Model) {
     unsafe {
-        t |> run("a prefill that skips positions passes as a gap, its device rows brought down first") @capture(& tr)(t : T ?) {
+        t |> run("a prefill that skips positions passes as a gap and fails naming it and the missing host plane") @capture(& tr)(t : T ?) {
             var head <- prose_ids(40l, 0l)
             var tail <- prose_ids(10l, 9l)
             var s <- create_session(tr, mirror_kv_dtype())
             eval(tr, s, head)
             t |> success(!s.rdec_host_current, "the prompt's rows live on the device alone")
-            forward_prefill(tr, s, tail, 10l, 50l)
+            let why = panic_text() $ {
+                forward_prefill(tr, s, tail, 10l, 50l)
+            }
             only_pass(t, "gap", "positions 40 to 49 were never written: the call passed as a gap", 1l)
-            t |> success(s.rdec_host_current, "and the CPU took it over rows brought down from the device")
+            t |> success(find(why, "is past the mirror's") >= 0 && find(why, NO_HOST_PLANE) >= 0, "the gap fails by name: '{why}'")
             delete s
             delete head
             delete tail
@@ -1847,20 +1853,22 @@ def regions_gap_cell(t : T?; tr : Model) {
 //! at the rig's context past it
 let REGIONS_CAPPED_CTX = CAPPED_RIG_CTX
 
-//! the cap pass on a two-region load the caller made at `REGIONS_CAPPED_CTX` with the planes on the host and the host-cached
-//! sessions at the rig's context: the call passes as cap by design, so a caller whose load reads the served witness after
+//! the cap pass on a two-region load the caller made at `REGIONS_CAPPED_CTX` with the host-cached sessions at the rig's
+//! context: the call passes as cap by design and fails by name, so a caller whose load reads the served witness after
 //! resets the passes (`reset_gpu_cpu_passes`)
 def regions_cap_cell(t : T?; tr : Model) {
     unsafe {
-        t |> run("a prefill past the region's context passes as cap, its device rows brought down first") @capture(& tr)(t : T ?) {
+        t |> run("a prefill past the region's context passes as cap and fails naming it and the missing host plane") @capture(& tr)(t : T ?) {
             t |> equal(gpu_device_session_ctx(), CAPPED_RIG_CTX, "the regions armed at the capped context")
             var head <- prose_ids(CAPPED_RIG_CTX - 96l, 0l)
             var tail <- prose_ids(200l, 9l)
             var s <- create_session(tr, mirror_kv_dtype())
             eval(tr, s, head)
-            forward_prefill(tr, s, tail, 200l, CAPPED_RIG_CTX - 96l)
+            let why = panic_text() $ {
+                forward_prefill(tr, s, tail, 200l, CAPPED_RIG_CTX - 96l)
+            }
             only_pass(t, "cap", "200 tokens from 96 short of the region's end: the call passed as cap", 1l)
-            t |> success(s.rdec_host_current, "and the CPU took it over rows brought down from the device")
+            t |> success(find(why, "reaches the mirror's context capacity") >= 0 && find(why, NO_HOST_PLANE) >= 0, "the cap fails by name: '{why}'")
             delete s
             delete head
             delete tail
@@ -1888,8 +1896,8 @@ def regions_rig_rows(t : T?; var h : Held; tr : Model; rel : float) {
     regions_scheduler_handoff_rows(h, tr)
 }
 
-//! the rig's cells a carrier's two-region form with the planes on the host runs on one load: the device-home pin's outsider
-//! and the gap pass, each pass by design reset after it
+//! the rig's cells a carrier's two-region form loaded through the minted lane (`load_resident_host`) runs on one load: the
+//! device-home pin's outsider and the gap pass, each failing by name, each pass by design reset after it
 def regions_host_rig_rows(t : T?; var h : Held; tr : Model) {
     regions_device_home_pin_rows(h, tr)
     reset_gpu_cpu_passes()
@@ -1897,8 +1905,8 @@ def regions_host_rig_rows(t : T?; var h : Held; tr : Model) {
     reset_gpu_cpu_passes()
 }
 
-//! the rig's forms a carrier loads: two regions (the rig), the same with the planes on the host (the pin and the gap pass),
-//! and at the capped context with the host-cached sessions at the rig's (the cap pass)
+//! the rig's forms a carrier loads: two regions (the rig), the same through the minted lane (the pin and the gap pass), and
+//! at the capped context with the host-cached sessions at the rig's (the cap pass)
 def regions_rig_forms() : array<ModelForm> {
     return <- [device_form(regions = 2l, ctx = REGIONS_RIG_CTX), device_form(regions = 2l, host = true, ctx = REGIONS_RIG_CTX),
         device_form(regions = 2l, host = true, ctx = REGIONS_CAPPED_CTX, host_ctx = REGIONS_RIG_CTX)]

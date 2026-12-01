@@ -20,7 +20,7 @@ struct ModelForm {
     gather : bool     //! the device gathers the token rows (`with_gpu_resident_embed`), else the host embeds them
     quant : QuantMode   //! a CPU form's load mode: q8 the CPU chain, fp32 the file's f32 chain
     regions : int64   //! a device form's mirror regions (`load_resident`'s `regions`): 0 the driver's own count
-    host : bool       //! a device form keeps the weight planes on the host beside the device's copy (`load_resident_host`)
+    host : bool       //! a device form loads through `load_model_` (`load_resident_host`), not live; no weight plane stays on the host
     split_forms : bool   //! a device form loads with the Vulkan fuse knob off - the split one-row forms; no knob off Vulkan
     ctx : int64       //! a device form's mirror context: 0 the call's
     host_layers : int64   //! routed layers' experts asked onto the host

@@ -373,10 +373,9 @@ def gap_cell(t : T?; tr : Model) {
     delete tail_a
 }
 
-//! two sessions' openings under the server's prefill pin: no segmented window, no prefill counted, each session passed to the
-//! CPU rails as `pinned_off`, its steps within the bar of a device-prefilled reference
+//! two sessions' openings under the server's prefill pin: no segmented window, no prefill counted, the first session passed
+//! as `pinned_off` and failing by name - the model holds no weight plane on the host
 def decline_cell(t : T?; tr : Model) {
-    let toks <- resident_feed(SEG_STEPS)
     var opens : array<array<int64>>
     opens |> reserve(2l)
     var sess : array<Session?>
@@ -395,35 +394,24 @@ def decline_cell(t : T?; tr : Model) {
     let pinned = pass_count("pinned_off")
     let allowed = resident_prefill_allowed()
     set_resident_prefill_allowed(false)
-    eval_segments_(tr, sess, opens)
+    let why = panic_text() $ {
+        eval_segments_(tr, sess, opens)
+    }
     set_resident_prefill_allowed(allowed)
     sess |> clear()
     t |> equal(segment_windows() - sw0, 0l, "under the prefill pin the sessions rode no segmented window{seg_counter()}")
     t |> equal(gpu_resident_prefills_() - pf0, 0l, "... and the driver counted no prefill (the served cells' counter's control)")
-    t |> equal(pass_count("pinned_off") - pinned, 2l, "the engine ran each session alone, each passed to the CPU rails as pinned off")
-    //! the steps on both sessions before any reference session takes a region: two live host-cached sessions a region each
-    var got : array<array<array<float>>>
-    got |> reserve(2l)
-    for (i in range64(2l)) {
-        got |> emplace <| steps_after(tr, sessions[i], toks)
-    }
+    t |> success(pass_count("pinned_off") - pinned >= 1l, "the engine ran a session alone, passed as pinned off")
+    t |> success(find(why, "pinned off for host-cached sessions") >= 0 && find(why, NO_HOST_PLANE) >= 0, "... and it fails by name: '{why}'")
     delete sessions
-    for (i in range64(2l)) {
-        var ref <- create_session(tr, mirror_kv_dtype())
-        seg_open_session(tr, ref, opens[i])
-        var inscope want <- steps_after(tr, ref, toks)
-        seg_hold_rows(t, "session {i} prefilled alone after the decline", got[i], want)
-        log_argmax_rows(tr, "session {i}: the device-prefilled reference, then the pinned-off form", got[i], want)
-        delete ref
-    }
-    delete got
+    delete opens
 }
 
 [cold_path]
-//! the segmented form's other declines, each leaving the segmented-window counter where it was: a segment's session on
-//! another K/V codec than the mirror (the one-session fallback passing it as `codec`), both regions held by device-home
-//! sessions (the fallback passing each as `busy`), and a session adding deepstack slices the override has no arm for (the
-//! engine runs the segments one at a time, the CPU prefill loop serving that one with no pass counted)
+//! the segmented form's other declines, each leaving the segmented-window counter where it was and failing by name - the
+//! model holds no weight plane on the host: a segment's session on another K/V codec than the mirror (the one-session
+//! fallback passing it as `codec`), both regions held by device-home sessions (the fallback passing a host-cached session as
+//! `busy`), and a session adding deepstack slices the override has no arm for (the CPU prefill loop refusing it, no pass)
 def decline_arms_cell(t : T?; tr : Model) {
     var open_a <- resident_prompt(SEG_OPEN_ROWS, 0l)
     var open_b <- resident_prompt(SEG_OPEN_ROWS, 7l)
@@ -437,10 +425,13 @@ def decline_arms_cell(t : T?; tr : Model) {
         var sess <- [unsafe(addr(sa)), unsafe(addr(sb))]
         let sw0 = segment_windows()
         let codec0 = pass_count("codec")
-        eval_segments_(tr, sess, opens)
+        let why = panic_text() $ {
+            eval_segments_(tr, sess, opens)
+        }
         sess |> clear()
         t |> equal(segment_windows() - sw0, 0l, "a segment on another K/V codec: no segmented window{seg_counter()}")
-        t |> equal(pass_count("codec") - codec0, 1l, "... the fallback passed that session to the CPU rails as codec")
+        t |> equal(pass_count("codec") - codec0, 1l, "... the fallback passed that session as codec")
+        t |> success(find(why, "is not the armed mirror codec") >= 0 && find(why, NO_HOST_PLANE) >= 0, "... and it fails by name: '{why}'")
         unsafe {
             delete sess
         }
@@ -457,10 +448,13 @@ def decline_arms_cell(t : T?; tr : Model) {
         var sess <- [unsafe(addr(ha)), unsafe(addr(hb))]
         let sw0 = segment_windows()
         let busy0 = pass_count("busy")
-        eval_segments_(tr, sess, opens)
+        let why = panic_text() $ {
+            eval_segments_(tr, sess, opens)
+        }
         sess |> clear()
         t |> equal(segment_windows() - sw0, 0l, "both regions held by device-home sessions: no segmented window{seg_counter()}")
-        t |> equal(pass_count("busy") - busy0, 2l, "... the fallback passed each host-cached session as busy")
+        t |> success(pass_count("busy") - busy0 >= 1l, "... the fallback passed a host-cached session as busy")
+        t |> success(find(why, NO_HOST_PLANE) >= 0, "... and it fails by name: '{why}'")
         unsafe {
             delete sess
         }
@@ -477,13 +471,14 @@ def decline_arms_cell(t : T?; tr : Model) {
         sb.ds_active = true
         var sess <- [unsafe(addr(sa)), unsafe(addr(sb))]
         let sw0 = segment_windows()
-        let pf0 = gpu_resident_prefills_()
         let passes0 = pass_total()
-        eval_segments_(tr, sess, opens)
+        let why = panic_text() $ {
+            eval_segments_(tr, sess, opens)
+        }
         sess |> clear()
         t |> equal(segment_windows() - sw0, 0l, "a session adding deepstack slices: no segmented window on an override with no slice-add arm{seg_counter()}")
-        t |> equal(gpu_resident_prefills_() - pf0, 1l, "... the other session's segment ran alone on the driver")
-        t |> equal(pass_total() - passes0, 0l, "... and the deepstack session took the CPU prefill loop with no pass counted")
+        t |> equal(pass_total() - passes0, 0l, "... no pass counted")
+        t |> success(find(why, NO_HOST_PLANE) >= 0, "... and the CPU prefill loop refuses the deepstack session by name: '{why}'")
         sb.ds_active = false
         unsafe {
             delete sess

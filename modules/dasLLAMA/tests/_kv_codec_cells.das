@@ -40,25 +40,15 @@ def codec_env_why(kv : KVDtype) : string {
 }
 
 //! the distance form's device side on a model armed at `kv`: an `n`-token prompt and `CODEC_FED_STEPS` fed tokens on a session
-//! of `kv` - with `cpu_prefill` the prompt on the CPU rails, the steps over the rows the driver uploaded, its pinned-off pass
-//! by design - its witnesses asserted; the device's rows back. A caller whose load reads the served witness after a
-//! `cpu_prefill` run resets the passes (`reset_gpu_cpu_passes`)
-def codec_device_rows(t : T?; tr : Model; n : int64; kv : KVDtype; cpu_prefill : bool) : array<array<float>> {
+//! of `kv`, its witnesses asserted; the device's rows back
+def codec_device_rows(t : T?; tr : Model; n : int64; kv : KVDtype) : array<array<float>> {
     var prompt <- resident_prompt(n)
     var toks <- resident_feed(CODEC_FED_STEPS)
-    let allowed0 = resident_prefill_allowed()
-    set_resident_prefill_allowed(!cpu_prefill)
     var sg <- create_session(tr, kv)
     let served0 = gpu_resident_prefills_()
     var gpu <- feed_logits(tr, sg, prompt, toks)
-    set_resident_prefill_allowed(allowed0)
-    if (cpu_prefill) {
-        t |> equal(gpu_resident_prefills_(), served0, "the prompt read on the CPU rails")
-        only_pass(t, "pinned_off", "the device served every call but the prompt the pin kept off it")
-    } else {
-        t |> equal(gpu_resident_prefills_(), served0 + 1l, "the resident window chain served the prompt")
-        served_every_call(t)
-    }
+    t |> equal(gpu_resident_prefills_(), served0 + 1l, "the resident window chain served the prompt")
+    served_every_call(t)
     t |> success(moe_gpu_resident_active(), "the driver stayed armed through the run")
     delete sg
     delete prompt
@@ -188,21 +178,11 @@ def codec_stored_within(t : T?; kv : KVDtype; kvd : int64; dev, host : array<uin
     t |> success(k_ctrl >= CODEC_ROWS_CTRL && v_ctrl >= CODEC_ROWS_CTRL, "{kv} control: a row held to the next one reads apart (K {k_ctrl}, V {v_ctrl})")
 }
 
-//! a codec form's sides shared across a block's forms: the device's rows over a 40-token prompt on the CPU rails (`up`), and
-//! layer 0's stored rows `kvd` wide on the device and on the CPU; `up_ran` says the CPU-rails form collected
+//! a codec form's sides shared across a block's forms: layer 0's stored rows `kvd` wide on the device and on the CPU
 struct CodecSides {
-    up : array<array<float>>
-    up_ran : bool
     stored_dev : array<uint8>
     stored_host : array<uint8>
     kvd : int64
-}
-
-//! the device side of the 40-token prompt on the CPU rails at `kv`, its pinned-off pass reset after it for the form's own witness
-def codec_up_rows(t : T?; var s : CodecSides; m : Model; kv : KVDtype) {
-    s.up <- codec_device_rows(t, m, 40l, kv, true)
-    reset_gpu_cpu_passes()
-    s.up_ran = true
 }
 
 //! the device side of layer 0's stored rows at `kv`

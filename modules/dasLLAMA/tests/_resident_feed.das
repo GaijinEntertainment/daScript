@@ -522,8 +522,8 @@ def load_resident(path : string; regions : int64 = 0l; strict_ctx : int64 = 0l; 
 def load_resident_lane(path : string; regions : int64 = 0l) : Model =>
     <- load_resident_by(path, regions, 0l, 0l, ResidentLoad.image)
 
-//! the resident load of a cell that runs the CPU chain on the same model, or reads its planes: the weight planes stay on the
-//! host beside the device's copy (`image`: through the image rail instead, as the run's levers leave the lane)
+//! the resident load through `load_model_`, as a program's load takes it - the home's minted lane, no weight plane left on the
+//! host (`image`: through the image rail instead, as the run's levers leave the lane)
 def load_resident_host(path : string; regions : int64 = 0l; strict_ctx : int64 = 0l; host_layers : int64 = 0l; image : bool = false) : Model =>
     <- load_resident_by(path, regions, strict_ctx, host_layers, image ? ResidentLoad.image : ResidentLoad.host)
 
@@ -605,7 +605,9 @@ def cuda_served_at_most(t : T?; c0, n : int64; what, why : string) {
     t |> success(served <= n, "{what}: the CUDA driver served {served} positions, at most {n} ({why})")
 }
 
-//! how many calls the driver passed to the CPU rails for `reason` (the `RdecPass` name; "" = any reason) since the model armed
+let NO_HOST_PLANE = "no weight plane"   //! the words every call the driver passes off a model with no host plane fails with
+
+//! how many calls the driver passed off the device for `reason` (the `RdecPass` name; "" = any reason) since the model armed
 def pass_count(reason : string) : int64 {
     var passes <- gpu_cpu_passes_()
     var n = 0l

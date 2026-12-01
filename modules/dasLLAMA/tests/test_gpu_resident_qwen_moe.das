@@ -390,7 +390,7 @@ def private qwen_moe_cpu_rows(var r : QwenMoeRows; m : Model; form : ModelForm) 
 def private qwen_moe_codec_rows(t : T?; var r : QwenMoeRows; m : Model; form : ModelForm) {
     if (gpu_kv_want_pin().value == KVDtype.tq4 && r.tq4_distance) {
         delete r.tq4_gpu
-        r.tq4_gpu <- codec_device_rows(t, m, 40l, KVDtype.tq4, false)
+        r.tq4_gpu <- codec_device_rows(t, m, 40l, KVDtype.tq4)
         r.tq4_gpu_ran = true
         return
     }

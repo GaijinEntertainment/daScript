@@ -207,7 +207,7 @@ def private llama_codec_rows(t : T?; var c : LlamaCodec; m : Model; form : Model
         }
         c.q8_ran = true
     } elif (form.on_gpu && form.kv_asked && form.kv == KVDtype.tq4) {
-        c.tq4 <- codec_device_rows(t, m, 40l, KVDtype.tq4, false)
+        c.tq4 <- codec_device_rows(t, m, 40l, KVDtype.tq4)
         c.tq4_ran = true
     } elif (!form.on_gpu && form.kv == KVDtype.q8_0 && c.q8_ran) {
         c.q8_cpu |> reserve(length(c.prompts))
@@ -341,7 +341,7 @@ def private segments_on(t : T?; var m : Model; title : string) {
     reset_gpu_cpu_passes()
 }
 
-//! the segment form: two regions, the planes on the host (the declines' CPU prefill reads them), the segment window
+//! the segment form: two regions, loaded through `load_model_` (the declines fail by name), the segment window
 def private segment_form() : ModelForm => device_form(regions = 2l, host = true, pf_window_rows = SEG_WINDOW)
 
 //! `cpus` added to `forms` where the build serves the Metal home: the

@@ -412,7 +412,7 @@ def private hybrid_q8_rows(t : T?; var r : HybridQ8Rows; var m : Model; form : M
         regions_taken_cell(t, m)
     } elif (form.on_gpu && form.regions == 2l && form.host) {
         regions_device_home_pin_rows(r.home_pin, m)
-        reset_gpu_cpu_passes()   //! the pin cell's outsider passes to the CPU by design: the form's own witness reads the calls after it
+        reset_gpu_cpu_passes()   //! the pin cell's outsider passes off the device and fails by design: the form's own witness reads the calls after it
     } elif (form.on_gpu && form.regions == 2l) {
         regions_interleaved_rows(r.regions, m)
         regions_batched_rows(r.regions, m)
