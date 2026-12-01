@@ -2351,8 +2351,8 @@ its `CASE` records - the sliding layers' rings ringed, flat and silent on a mode
 host embed only where the ids seat would gather; both device-gather lines; the Metal batch gather, gemma-4 MoE tail and fuse
 pins, the fuse line once a state, the knob's at context init; the assistant drafter's sidecar lookup, no resolver registered in
 the root, finding none and naming the module to require).
-`test_gpu_serving_declines.das` - model-free: the load's refusal of host layers under a hot pool with the prompt stream off
-on a home whose chain serves no pool-only prompt window (`test_pool_prompt_refusal`: the predicate and its text); the whole-model driver's decline reasons decided
+`test_gpu_serving_declines.das` - model-free: which prompt windows over the hot pool the host sums (`test_pool_window_host_sums`:
+the ring over an unstreamed layer, the prompt stream off on a home whose chain serves no pool-only window); the whole-model driver's decline reasons decided
 from a Config or a synthetic Model shell, and a trimmed lane's host-layer split read off synthetic
 plan entries (`vk_baked_host_layers`: the role-none marker entry's woff, -1 off a lane minted before
 the marker; `resident_unserved_features`,
@@ -3918,14 +3918,12 @@ asked onto the host on an f16 mirror, at least the ask and fewer than the cut's 
 stream on and off - the pinned feeds over one window and two at the routed bar against the CPU form's f16 feeds, the stream twin's streamed windows against the host's sums at the stream twin's bar with the device claiming
 first), and under `DASLLAMA_CUDA=1` the CUDA feeds over one window and two, the host cells on the same pair (the host-layer count
 asserted exact, the meet handing the host its eight rarest, `stream_witness` and the N-row decline on the streamed feeds,
-a plain model's chain taking no biased act; the stream-off half of the pair is no form there - its load fails by name, which
-`host_unstreamed_refusal` asserts in a child, the CUDA home serving a routed prompt window only off a streamed group) and the
-pool's two forms at an eight-slot ask (`ModelForm.pool_slots`) and an 8192 context - the DMA fill, the decode meet, and both off
-as the control on one load (the knobs read live, the DMA feed first), and an all-device load arming no pool - each a counted
-skip where the plan seats no pool, all of them a counted skip where `DASLLAMA_GPU_HEAT` shadows the
+`stream_off_witness` on the stream-off one, a plain model's chain taking no biased act) and the pool's three forms at an
+eight-slot ask (`ModelForm.pool_slots`) and an 8192 context - the DMA fill, the decode meet, and both off as the control on one load
+(the knobs read live, the DMA feed first), an all-device load arming no pool, and the prompt stream off (the DMA fill placing
+nothing, every prompt window's picks the host's: the CUDA chain opens over a streamed group only) - each a counted skip where the plan seats no pool, all of them a counted skip where `DASLLAMA_GPU_HEAT` shadows the
 ask, every CUDA feed within the MoE bar of the CPU form's; `test_gpu_resident_moe_q8` on the Q8_0 cut - the host-layers pair,
-the two-region form's batched-step cells, and under `DASLLAMA_CUDA=1` the default form's one-window feed and the stream-off
-load's refusal, its CPU form
+the two-region form's batched-step cells, and under `DASLLAMA_CUDA=1` the default form's one-window feed, its CPU form
 pinned to `DASLLAMA_PIN_BACKEND` running the cut's parity stream on every box (`parity_qwen2moe_cut_cell`,
 `_parity_cells.das`); `test_gpu_resident_moe_35b_cut_cpu` (family `qwen35moe`) the Qwen3.6-35B-A3B-4L UD-Q4_K_M cut on two CPU
 forms alone, on every box - under the portable pin the MoE hybrid's batched decode against sequential

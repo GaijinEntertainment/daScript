@@ -1504,19 +1504,12 @@ def private resident_pinned_seq_cap(t : Model; announce : bool) : int64 {
     return seq_cap
 }
 
-//! The load's refusal of `host_layers` host layers under a pool of `hot_slots` slots with the prompt stream off (`pin` -1:
-//! the environment's) on a home whose chain serves no pool-only prompt window (`serves`), naming the model at `path`; ""
-//! where the home serves the shape. Non-private: the serving declines' tests hold it
+//! whether a window reaching the pool's chain leaves its picks to the host: the ring over an unstreamed layer, or the prompt
+//! stream off where the home's chain serves no window over the pool's own planes (`home_serves`). Non-private: the serving
+//! declines' tests hold it
 [arch(at="../ARCHITECTURE_GPU_VULKAN_STREAM.md#streamed-layer-split")]
-def pool_prompt_refusal(serves : bool; host_layers, hot_slots : int64; pf_stream : bool; pin : int; path : string) : string {
-    return "" if (serves || host_layers <= 0l || hot_slots <= 0l || pf_stream)
-    let model = empty(path) ? "this model" : "'{path}'"
-    let knob = pin >= 0 ? "set_gpu_want_pf_stream(0) pinned it in process" : "DASLLAMA_GPU_PF_STREAM=0 asked it"
-    return ("{model}: {host_layers} routed layers' experts are on the host under a hot pool of {hot_slots} slots and the prompt"
-        + " stream is off ({knob}) - this home serves a routed prompt window only off a streamed group, so those layers'"
-        + " prompt windows on the pool have no route; leave the prompt stream on, ask no host layers (set_gpu_host_layers,"
-        + " DASLLAMA_GPU_HOST_LAYERS), or ask no pool (DASLLAMA_GPU_HEAT=0)")
-}
+def pool_window_host_sums(ring, streamed, prompt_streams, home_serves : bool) : bool
+    => (ring && !streamed) || (!home_serves && !prompt_streams)
 
 //! a refused plan's note where the context was asked whole: the mirror is not shortened to fit
 def private resident_whole_ctx_note() : string
@@ -5022,7 +5015,7 @@ def private rdec_hot_on(l : int64) : bool => l < long_length(g_rdec_hot) && g_rd
 [arch(at="../ARCHITECTURE_GPU_VULKAN_POOL.md#hc-hot-pool")]
 def private rdec_hot_rows_begin(t : Model; var s : Session; l, nrows : int64) : int64 {
     return 0l if (!rdec_hot_on(l))
-    if (!rdec_stream_on(l) && moe_gpu_stream_ring()) {   // the ring's pool window opens over the layer's streamed stack (its misses copy off it): an unstreamed layer has none; the whole-layer form serves it
+    if (pool_window_host_sums(moe_gpu_stream_ring(), rdec_stream_on(l), rdec_stream_prompt(l), moe_gpu_pool_prompt_window())) {
         if (!g_rdec_hot[l].unstreamed_said) {
             rdec_hot_window_unstreamed(l)
         }
@@ -5065,8 +5058,9 @@ def private rdec_hot_rows_begin(t : Model; var s : Session; l, nrows : int64) : 
 [cold_path]
 def private rdec_hot_window_unstreamed(l : int64) {
     g_rdec_hot[l].unstreamed_said = true
-    gpu_said_once(g_rdec_hot_declined, LOG_WARNING, "resident driver - the hot expert pool leaves a window's picks to the host: ",
-        "routed layer {l}'s expert stack is not streamed (DASLLAMA_GPU_PF_STREAM=0, or the pinned budget), and the chain's pool window opens over a streamed stack")
+    let why = (!rdec_stream_on(l) ? "routed layer {l}'s expert stack is not streamed (DASLLAMA_GPU_PF_STREAM=0, or the pinned budget), and the chain's pool window opens over a streamed stack"
+        : "routed layer {l}'s window runs off the prompt stream (DASLLAMA_GPU_PF_STREAM=0, set_gpu_want_pf_stream), and this home's chain opens a window over a streamed group only")
+    gpu_said_once(g_rdec_hot_declined, LOG_WARNING, "resident driver - the hot expert pool leaves a window's picks to the host: ", why)
 }
 
 //! a window the expert chain does not take - past its one chunk (`chunk`), or on formats its f16 feed does not admit - said once per reason per armed model
@@ -7523,11 +7517,6 @@ def moe_gpu_upload_lane(t : Model; lane : string) {
         g_rdec_decline_reason = empty(plan.reason) ? "the residency plan does not fit" : plan.reason
         g_rdec_memory_decline = plan.memory
         rdec_load_refused(lane, g_rdec_decline_reason)
-    }
-    let pool_why = pool_prompt_refusal(moe_gpu_pool_prompt_window(), plan.host_layers, plan.hot_slots, gpu_want_pf_stream(),
-        gpu_want_pf_stream_pin(), g_vk_image_path)
-    if (!empty(pool_why)) {
-        rdec_load_refused(lane, pool_why)
     }
     if (carved.ring && plan.host_layers > 0l) {
         set_moe_gpu_stream_ring(true, moe_gpu_ring_experts(t.config.n_expert))   //! before the first upload: the tier carves the slot at its lazy init

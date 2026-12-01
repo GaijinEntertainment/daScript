@@ -2476,16 +2476,12 @@ def test_ple_trimmed_host_reads(t : T?) {
     delete m
 }
 
-[test(description = "A load of host layers under a hot pool with the prompt stream off fails by name on a home whose chain serves no pool-only prompt window, naming the model, the host layers, the pool, the knob that turned the stream off (the environment's or the in-process pin) and what to ask instead; a home that serves it, no host layer, no pool or the stream on refuses nothing")]
-def test_pool_prompt_refusal(t : T?) {
-    t |> equal(pool_prompt_refusal(true, 2l, 60l, false, -1, "m.gguf"), "", "a home whose chain reads the pool's planes serves it")
-    t |> equal(pool_prompt_refusal(false, 0l, 60l, false, -1, "m.gguf"), "", "no host layer: nothing to refuse")
-    t |> equal(pool_prompt_refusal(false, 2l, 0l, false, -1, "m.gguf"), "", "no pool: the host sums every pick")
-    t |> equal(pool_prompt_refusal(false, 2l, 60l, true, -1, "m.gguf"), "", "the prompt stream on: the windows ride the streamed group")
-    let env = pool_prompt_refusal(false, 2l, 60l, false, -1, "/m/cut.gguf")
-    t |> success(find(env, "'/m/cut.gguf': 2 routed layers' experts are on the host under a hot pool of 60 slots") == 0, env)
-    t |> success(find(env, "the prompt stream is off (DASLLAMA_GPU_PF_STREAM=0 asked it)") > 0, "the environment's knob: {env}")
-    t |> success(find(env, "leave the prompt stream on, ask no host layers (set_gpu_host_layers, DASLLAMA_GPU_HOST_LAYERS), or ask no pool (DASLLAMA_GPU_HEAT=0)") > 0, "what to ask instead: {env}")
-    let pinned = pool_prompt_refusal(false, 2l, 60l, false, 0, "")
-    t |> success(find(pinned, "this model: ") == 0 && find(pinned, "set_gpu_want_pf_stream(0) pinned it in process") > 0, "the in-process pin, no path: {pinned}")
+[test(description = "A prompt window over the hot pool leaves its picks to the host under the ring on a layer that streams no stack, and off the prompt stream on a home whose chain serves no pool-only window (the CUDA home); the Vulkan home's batch chain serves the stream-off window, and the prompt stream on serves on either home")]
+def test_pool_window_host_sums(t : T?) {
+    t |> success(!pool_window_host_sums(true, true, false, true), "the Vulkan home, ring and stream off: its batch chain reads the pool's planes")
+    t |> success(pool_window_host_sums(true, false, false, true), "the ring over a layer that streams no stack: the host's on any home")
+    t |> success(pool_window_host_sums(true, true, false, false), "the CUDA home, ring and stream off (the Qwen1.5-MoE host pair): the host's")
+    t |> success(pool_window_host_sums(false, true, false, false), "the CUDA home, no ring and stream off: the host's - its whole-layer begin opens over a streamed group only")
+    t |> success(!pool_window_host_sums(true, true, true, false), "the CUDA home with the prompt stream on: the chain's")
+    t |> success(!pool_window_host_sums(false, true, true, false), "... the whole-layer form too")
 }
