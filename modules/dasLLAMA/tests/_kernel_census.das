@@ -971,12 +971,6 @@ let private VK_CENSUS_NEVER_DISPATCHED <- [
     // test_gigaam_discrete_twin); its coverage is
     // test_vkt_tower_fastconformer
     "tower_ga_dw_cls_spv",
-    // canary's per-feature mel normalization; its coverage is
-    // test_vkt_tower_front_mel
-    "tower_mel_norm_cls_spv",
-    // canary's front depthwise conv; its coverage is
-    // test_vkt_tower_front_mel
-    "tower_dw_conv_cls_spv",
     // canary's rel-plane attention at the 64-wide stamp (the canary
     // twin dispatches the 128-wide stamp, canary's head width): it
     // serves no stocked carrier; its kernel coverage is
@@ -988,11 +982,10 @@ let private VK_CENSUS_NEVER_DISPATCHED <- [
     // and the requant combine); their kernel coverage is
     // test_vkt_wdec_classes in test_vulkan_tower_kernels.das
     "tower_wdec_kv_cls_spv", "tower_wdec_attn_comb_cls_spv",
-    // the audio towers' classes no stocked carrier dispatches: the
-    // 64-wide windowed RPE attention stamp and the FastConformer's
-    // centered depthwise conv; their kernel coverage is
-    // test_vkt_tower_conformer and test_vkt_tower_fastconformer
-    "tower_g4a_attn64_cls_spv", "tower_cn_dw_cls_spv",
+    // the audio towers' class no stocked carrier dispatches: the
+    // 64-wide windowed RPE attention stamp; its kernel coverage is
+    // test_vkt_tower_conformer
+    "tower_g4a_attn64_cls_spv",
     // the KHR f16 GEMM (the E-series projection off cm2): no zoo row
     // carries a per-layer embedding; its coverage is
     // test_vkd_f16_gemm_khr
