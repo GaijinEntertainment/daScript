@@ -56,20 +56,23 @@ test('the serve-live offer retires when a later poll reports the file served', a
     await expect(row.getByRole('button', { name: 'serve live' })).toHaveCount(0, { timeout: 7000 });
 });
 
-test('serve live posts the load with the row path and echoes the switch', async ({ page }) => {
-    const { posts } = await openControl(page, {
-        stats: fx('stats_multi'),
-        catalog: withE4bPresent(fx('catalog_done')),
-        responses: { '/v1/models/load': { status: 200, json: {
-            ok: true, model: 'gemma-4-E4B-it-Q4_K_M.gguf', backend_effective: 'gpu:rails',
-            load_ms: 4200, ctx: 131072, tower_note: '' } } },
+// the two homes a load reports (`gpu_slot_capture`): the whole model on the GPU, or the CPU
+for (const backend of ['gpu:resident', 'cpu']) {
+    test(`serve live posts the load with the row path and echoes the switch (${backend})`, async ({ page }) => {
+        const { posts } = await openControl(page, {
+            stats: fx('stats_multi'),
+            catalog: withE4bPresent(fx('catalog_done')),
+            responses: { '/v1/models/load': { status: 200, json: {
+                ok: true, model: 'gemma-4-E4B-it-Q4_K_M.gguf', backend_effective: backend,
+                load_ms: 4200, ctx: 131072, tower_note: '' } } },
+        });
+        await page.locator('#cat-body tr').nth(E4B_ROW).getByRole('button', { name: 'serve live' }).click();
+        await expect(page.locator('#cat-note')).toContainText(`serving (${backend}, 4.2s load)`);
+        const body = lastJson(posts.filter(p => p.path === '/v1/models/load'));
+        expect(body.path).toContain('gemma-4-E4B');
+        expect(body.image_mmproj).toBe('');   // this fixture row has no vision tower on disk
     });
-    await page.locator('#cat-body tr').nth(E4B_ROW).getByRole('button', { name: 'serve live' }).click();
-    await expect(page.locator('#cat-note')).toContainText('serving (gpu:rails, 4.2s load)');
-    const body = lastJson(posts.filter(p => p.path === '/v1/models/load'));
-    expect(body.path).toContain('gemma-4-E4B');
-    expect(body.image_mmproj).toBe('');   // this fixture row has no vision tower on disk
-});
+}
 
 test('a load refusal lands in the note and re-enables the button', async ({ page }) => {
     await openControl(page, {
