@@ -391,7 +391,7 @@ struct EmbedderSlot {
     seq_len : int64
     backend : string            //! where the worker serves the model: "gpu:resident" or "cpu"
     device_prefills : int64     //! the worker device's prompt windows, as of its last answer
-    cpu_passes : int64          //! the calls its device handed to the CPU rails, as of its last answer
+    cpu_passes : int64          //! the calls its device did not serve, as of its last answer
 }
 
 var g_asr : array<AsrSlot>          //! the ASR models, the first the default a request with no `model` gets
@@ -4488,7 +4488,7 @@ struct private OaiStatsResponse {
     model : string
     active_model : string
     models : array<OaiSlotStats>
-    gpu_cpu_passes : array<OaiCpuPass>   //!< calls the armed GPU path handed back to the CPU rails since the model armed, by reason; empty = the device served every call
+    gpu_cpu_passes : array<OaiCpuPass>   //!< calls the armed GPU path did not serve since the model armed, by reason; empty = the device served every call
     ctx : int64
     uptime_s : int64
     draining : bool
@@ -6660,7 +6660,7 @@ struct private EmbEvent {
     seq_len : int64          //! ready: its context
     backend : string         //! ready: "gpu:resident" where the worker's own device tier serves the model whole, else "cpu"
     device_prefills : int64  //! ready and completed: the prompt windows the worker's device has prefilled so far
-    cpu_passes : int64       //! ready and completed: the calls its device handed to the CPU rails so far
+    cpu_passes : int64       //! ready and completed: the calls its device did not serve so far
 }
 
 struct private EmbWire {
@@ -6747,7 +6747,7 @@ let EMB_SCRATCH_TOKENS = 8192l
 //! wider, so one input of the whole context fits
 def emb_scratch_tokens(ctx : int64) : int64 => max(EMB_SCRATCH_TOKENS, ctx)
 
-//! the calls this context's device tier handed to the CPU rails, every reason summed
+//! the calls this context's device tier did not serve, every reason summed
 def private emb_cpu_passes : int64 {
     var inscope passes <- gpu_cpu_passes()
     return sum([for (p in passes); p.count])

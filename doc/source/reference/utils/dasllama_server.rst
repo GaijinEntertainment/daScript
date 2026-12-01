@@ -574,7 +574,7 @@ fits the card serves entirely from VRAM, and so do its streams - the driver
 holds a K/V region per stream, the prompt prefills on the device in 512-token
 windows, the streams decode in one batched step, and a conversation's next turn
 picks up its earlier rows from the region they were left in. ``/v1/stats``
-counts every call the device handed back to the CPU (``gpu_cpu_passes``); a
+counts every call the device did not serve (``gpu_cpu_passes``); a
 slot served this way keeps it empty. The control page's model card says which
 of these a slot got (``served``) and why it got less when it did
 (``served_note``). A recurrent (deltanet) model serves the same way, its

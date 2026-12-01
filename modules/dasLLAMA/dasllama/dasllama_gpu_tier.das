@@ -1818,7 +1818,7 @@ def public set_moe_gpu_drop_model_hook(f : MoeGpuDropModelFn) {
 
 //! Destroy every model-owned device object the tier holds (stacks, arenas, the resident
 //! driver, all lazy dispatch state); device-lifetime state survives and rebuilds lazily.
-//! Callers use dasllama_common's ``moe_gpu_drop_model_``, which also resets the marks.
+//! Callers use dasllama_gpu_resident's ``moe_gpu_drop_model_``, which also resets the marks.
 def public moe_gpu_drop_model_state() {
     invoke(g_moe_gpu_drop_model)
 }
@@ -2583,7 +2583,7 @@ var private g_gpu_cpu_pass_reasons : array<string>
 var private g_gpu_cpu_pass_words : array<string>
 var private g_gpu_cpu_pass_counts : array<int64>
 
-//! Name the reasons a served GPU path hands a call to the CPU rails, in slot order, and zero the counts - the driver that counts them registers as it arms a model.
+//! Name the reasons a served GPU path passes a call off the device, in slot order, and zero the counts - the driver that counts them registers as it arms a model.
 def public set_gpu_cpu_pass_reasons(reasons, words : array<string>) {
     if (length(reasons) != length(words)) {
         panic("dasLLAMA GPU tier: {length(reasons)} pass reasons registered with {length(words)} texts - one text per reason")
@@ -2609,7 +2609,7 @@ def public note_gpu_cpu_pass(reason_slot : int) {
     g_gpu_cpu_pass_counts[reason_slot]++
 }
 
-//! Calls the served GPU path handed to the CPU rails since the model armed, one row per reason that fired - an empty answer is the device serving every call.
+//! Calls the served GPU path did not serve since the model armed (each failed by name), one row per reason that fired - an empty answer is the device serving every call.
 def gpu_cpu_passes_() : array<tuple<reason : string; words : string; count : int64>> =>
     <- [for (r, w, n in g_gpu_cpu_pass_reasons, g_gpu_cpu_pass_words, g_gpu_cpu_pass_counts); (reason = r, words = w, count = n); where n > 0l]
 

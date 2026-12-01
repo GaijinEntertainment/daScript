@@ -3373,7 +3373,7 @@ CPU large-language-model inference in pure daslang: load a GGUF model, tokenize,
 
 - `create_device_session` - Create a DEVICE-HOME session: its K/V cache lives only in the armed GPU driver's region - no host cache, nothing over the bus per token.
 - `device_kv_max_rows` - The rows of context the armed GPU driver holds a session's K/V for under these codecs - the model's own context where no driver bounds it.
-- `gpu_cpu_passes` - Calls the armed GPU path handed back to the CPU rails since the model armed, one row per reason that fired: its name, the same in words a status page prints, the count.
+- `gpu_cpu_passes` - Calls the armed GPU path did not serve since the model armed (each failed by name), one row per reason that fired: its name, the same in words a status page prints, the count.
 - `gpu_ctx_pins` - The in-process context pins as set (`set_gpu_ctx_max`, `set_gpu_ctx_strict`), apart from the environment's knobs: a fixture reads them before it pins and puts them back after its load.
 - `gpu_device_kv_adopt` - Hand the first `npos` rows a kept `claim` holds to the fresh device-home `session`, whose `n_past` becomes `npos`.
 - `gpu_device_kv_park` - A FINISHED device-home session lets go of its K/V region and answers the claim its rows stay under (0 = none) - call it before every such session's `delete`.

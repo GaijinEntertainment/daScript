@@ -875,12 +875,12 @@ def private vk_row(file, family : string; nbs : array<int>; blocks : int64 = 0l)
     return <- r
 }
 
-//! C36: llama q8 - the resident dense ladder and the per-op rails'
-//! batched steps at 2, 4 and 8 f32 sessions
+//! C36: llama q8 - the resident dense ladder and its
+//! batched steps at 2, 4 and 8 mirror-codec sessions
 def cov_vk_c36_tinyllama : CovVkRow
     => <- vk_row("tinyllama-1.1b-chat-v1.0.Q8_0.gguf", "llama", [2, 4, 8])
 
-//! C37: gemma3 q8 - the per-op arena rails and qk_norm
+//! C37: gemma3 q8 - the resident driver's steps and qk_norm
 def cov_vk_c37_gemma3 : CovVkRow {
     let none : array<int>
     return <- vk_row("gemma-3-1b-it-Q8_0.gguf", "gemma3", none)

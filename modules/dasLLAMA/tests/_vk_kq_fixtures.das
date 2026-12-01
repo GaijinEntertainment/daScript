@@ -20,7 +20,7 @@ require dastest/testing_boost   // T?: the home guard registers its skip through
 // keep |gate| in the sane silu regime, the dequant mirrors the kernels' extraction bit-exact.
 
 //! true, with `cell`'s skip registered on `t`, where the run armed the CUDA home: the Vulkan home stands down at its
-//! [init] and installs none of its seats, so a cell needing one the per-op hooks do not carry has no Vulkan tier to run on
+//! [init] and installs none of its seats, so a cell needing one the seats every home holds alike do not carry has no Vulkan tier to run on
 def vulkan_home_skipped(t : T?; cell : string) : bool {
     return false if (!gpu_want_cuda())
     t |> skip("{cell}: the run armed the CUDA home (DASLLAMA_CUDA=1); this cell is the Vulkan home's - run it under DASLLAMA_GPU=1 alone")

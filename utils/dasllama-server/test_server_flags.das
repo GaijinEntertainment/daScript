@@ -609,7 +609,7 @@ def private slot_mtp_device_home(t : T?; file : string) {
         t |> success(verifies > 0l && verifies <= s.sched.mtp_drafted && s.sched.mtp_drafted <= verifies * depth,
             "every round's verify ran on the device: {verifies} verifies over {s.sched.mtp_drafted} drafts, at most {depth} a round")
         var passes <- gpu_cpu_passes_()
-        t |> equal(length(passes), 0, "no call passed to the CPU rails: {passes}")
+        t |> equal(length(passes), 0, "no call passed off the device: {passes}")
         delete passes
         set_device_kv(s.sched, false)
         delete events

@@ -511,7 +511,7 @@ knobs - before its first walk and puts each back at the value its getter read be
   speculative walk against the plain walk on the same device), the pass counted on the device (the commits logged: a plain
   walk with the drafter attached commits its rows' context too) and every pass ending on the device's top-k and selector
   walk, a plain walk with the drafter attached counting no pass (the control); every walk, the control's included, passes no
-  call to the CPU rails (`served_every_call`), on the CUDA home serves its decode positions on the driver
+  call off the device (`served_every_call`), on the CUDA home serves its decode positions on the driver
   (`cuda_served_since`), and a speculative walk's verifies count on the resident driver of either home
   (`moe_gpu_resident_verifies`); the walk knob off, the lists land and the host's
   walk drafts the same ids round for round with the same count accepted and no walk on the device; the selector knob off,
@@ -937,7 +937,7 @@ the image save off (`set_image_save(false)`, put back) the cached load streams t
 counted, the whole-model driver serving, no planar plane and no image on the host (`holds_planes`), no lane on disk -
 its greedy tokens the lane's token for token and its CPU embed row bit for bit; dropped and re-armed
 (`gpu_slot_rearm`) it streams the gguf again and serves the same tokens, both streams decoded to the log; a call through an f32 session, which the f16
-mirror passes to the CPU rails, is refused by name; the live load's token rows gather on the device where the lane's do. `test_vulkan_mint_family_lane_<family>` (and `test_cuda_mint_family_lane_<family>`, one
+mirror passes off the device, is refused by name; the live load's token rows gather on the device where the lane's do. `test_vulkan_mint_family_lane_<family>` (and `test_cuda_mint_family_lane_<family>`, one
 shared cell, `family_lane_cell`, a test a family) holds the trimmed lane of the families the driver serves beside the dense q8 one -
 TinyLlama-1.1B (a dense model over an untied q8 token table), gpt-oss-4L (biased routed experts over an untied q8 token table), gemma-4-E2B (per-layer embeddings), gemma-4-26B-A4B-6L
 (the routed block with its dense shared expert), the large files' cuts, and Qwen3-30B-A3B Q4_K_M (K-quant routed stacks under
@@ -2222,7 +2222,7 @@ by the drafted rounds; a pick left unconsumed would refuse the next round's open
 and `test_scheduler_mtp_device_home`, the same speculative stream with the scheduler in device mode (the stream's K/V in
 the driver's region alone, `gpu_resident_mtp_device_home` asserted first): token for token the host-cached speculating
 stream, the device's draft counter (`moe_gpu_resident_drafts`) and verify counter each up by the drafted rounds, no call
-passed to the CPU rails; same skips. On the q8 CPU form, the context cut to 512 for the first two,
+passed off the device; same skips. On the q8 CPU form, the context cut to 512 for the first two,
 `test_scheduler_mtp_stop_close` (depth 2, the bit-exact kernels pinned - `pin_spec_kernels`, put back): a
 speculating stream finishes on a stop token at cuts 2, 4, 8 and 10 of the counting reply, its tokens before the stop the plain
 reply's, its draft count exactly the figure `drain_owed_drafts` owes (each tick's round the depth under the reply's remaining
@@ -2253,7 +2253,7 @@ and 96 alike), the stop at 48's state and history differing as the control - the
 state on a counting tail. On Qwen3.5-0.8B Q8_0's planes-on-host form marked `drops_device` (`test_gpu_resident_hybrid_q8`)
 `scheduler_batching_deltanet_gpu_cell` runs as its `device_drop_cell`: the two deltanet streams on the GPU tier (the
 whole-model driver at its one region) match their solo references with the device's fused
-deltanet step recorded for every recurrent layer and no call passed to the CPU rails - two host-cached streams over one
+deltanet step recorded for every recurrent layer and no call passed off the device - two host-cached streams over one
 region, each taking it from the other, the loser's device-only rows saved first; the form skips unless `DASLLAMA_GPU=1` arms
 a tier that serves the deltanet decode step.
 `test_gpu_home.das` - model-free, device-free (a switch installs seats, nothing arms): the GPU home as a contract
@@ -2330,8 +2330,8 @@ context (`resident_shadow_ctx`: one binding of the widest K/V row's halves, the 
 and tq4, halved by a row twice as wide, none under a scalar codec). `test_resident_ring_mirror` holds the rings' plan arithmetic on a gemma-4-26B shell at 32768 x 4 - the ring rows,
 the ring bytes, the ringed mirror past seven times under the flat one, and the 26B UD-IQ3_XXS's flat 32768 x 4 plan (39949
 MB) less the flat mirror plus the ringed one under a 32 GB card's plan room (28527 MB), `test_trim_lane_ring_pin` the ring pin outside a trimmed vulkan lane's identity (the identity
-the same under either pin, the plan's mirror not, and a trimmed shell's `.dlim` mapped by name under the route off declining by
-name with the ring pin among the knobs the identity leaves out - a planar shell mapping with no decline the control), and `test_kv_ring_floor_check` the session's ring floor (`kv_ring_floor_check`: a call at or
+the same under either pin, the plan's mirror not, and a trimmed shell's `.dlim` mapped by name declining by name - the whole-model driver does not serve it this run - with
+the ring pin among the knobs the identity leaves out, a planar shell mapped on the CPU home (`with_cpu_home_`) with no decline the control), and `test_kv_ring_floor_check` the session's ring floor (`kv_ring_floor_check`: a call at or
 past it continues, one under it panics, a start at 0 clears it and the same call then continues).
 `test_vulkan_tower_route_before_a_device` holds the audio fronts' route (`vulkan_tower_front_route`)
 answering off before a device is up, where the scratch sizing asks it ahead of the arm (skips with
@@ -2605,21 +2605,14 @@ head-row bar with the two-bar one-down control, and an eighth declined-draft rou
 round over the head's host rows poisoned with NaN as the control (another draft, or non-finite
 rows). The gates around the round: the NaN-carry cell fills the carry with
 NaN before a device draft and holds that the draft panics naming the row it landed non-finite logits
-on, the drafts counter unmoved; the pass arms shapes a session for each
-of the draft and verify seats' pass arms and holds the reason counted (`pass_count` over
-`gpu_cpu_passes_`) and the device verify counter unmoved - an f32 session under the f16 mirror
-(codec: the prefill, the draft and the verify; skips under `DASLLAMA_VK_KV32=1`), a session the
-device never homed, its prompt read on the CPU rails under the server's prefill pin
-(`set_resident_prefill_allowed(false)`, the pass counted as pinned_off, no mirror region, the
-recurrent state and the carry at the prompt's end) (unhomed: the draft and the verify), and a
-round five rows past the region's rows, the rows served on the CPU rails as a continuation under
-the prefill pin (pinned_off; the region's rows still at the prompt, the recurrent state and
-the carry five past it) (gap - the draft, which has no gap arm, serves) - each round completing
-on the CPU rails with no panic, the CPU verify over the recurrent state the CPU rails hold; the
-cap arm is not shaped (a prompt past the region's cap);
-the rewind cell shapes a round off the recurrent state's position
-by hand: the draft serves, the verify passes as rewind, and the CPU rails then refuse the rewind
-by name with both positions in the text, since the recurrent state is forward-only on every
+on, the drafts counter unmoved; the pass arms cell (`mtp_pass_arms_cell`) shapes a session for each
+pass the driver takes on a model with no host plane - an f32 session under the f16 mirror (codec; skips under
+`DASLLAMA_VK_KV32=1`), a prompt under the server's prefill pin (`set_resident_prefill_allowed(false)`, pinned_off),
+a continuation five rows past the region's rows under the pin - each call failing naming the missing host plane
+(`pass_refused`), no device draft or verify run, the region's rows still at the prompt; the cap arm is not shaped
+(a prompt past the region's cap); the rewind cell (`mtp_rewind_refused_cell`) shapes a round off the recurrent
+state's position by hand: the draft, which has no rewind arm, serves on the device, and the verify's rewind pass
+fails naming the forward-only state and the missing host plane, since the recurrent state is forward-only on every
 rail; a load with the draft seat unset fails naming the head kept off the device
 (`test_gpu_resident_hybrid_mtp_head_off_refused`). A cell that unsets the seat around a call does it through
 `with_rdec_draft_unset` (`_resident_feed.das`), which puts the seat back as found on a panic too. The depth-8 cell runs on the
@@ -4719,8 +4712,8 @@ On an armed Vulkan tier, each device cell pinning the whole-model route on and t
 `embeddings_on_the_resident_driver_cell` on Qwen3-Embedding's default form - the sessions take the mirror codec, six texts are six
 device prefills, the card's matrix holds (the mean read misses it), the facade's batch is one scratch window of one
 device-home session a text matching its singles (another text's single misses the bar), a mean read past the last layer's
-32-row tail matches the planar CPU model's within `EMB_MEAN_BAR` (another text's CPU read misses it), no call passes to the
-CPU rails, a batch of more texts than the N-row command's rows (`RDEC_NROW_MAX` + 3) still sits in one packed window with
+32-row tail matches the planar CPU model's within `EMB_MEAN_BAR` (another text's CPU read misses it), no call passes off the
+device, a batch of more texts than the N-row command's rows (`RDEC_NROW_MAX` + 3) still sits in one packed window with
 every text a device prefill and matches its singles, and f32 host sessions move neither counter (the CPU reads the q8 CPU form's `embeddings_resident_mean_rows`, held to the device's by `embeddings_resident_mean_within` after the block) - then `embeddings_device_passage_cell` - a passage's device vector, held after the block by
 `embeddings_device_f32_within` to the f32 CPU form's (`embeddings_f32_passage_rows`, its own turn) within `EMB_DEV_F32_BAR`, the other passage's missing it; on its form at a 256-row region (`EMB_REGION_ROWS`) `embeddings_window_rows_cell` - `embed_window_rows` reads the region, a batch past it takes exactly the windows its rows cut into, matches its singles,
 and an unserved model reads `EMBED_WINDOW_ROWS` (the unserved read the q8 CPU form's `embeddings_unserved_window_rows`); `embeddings_ring_layers_cell` on gemma-3-1b

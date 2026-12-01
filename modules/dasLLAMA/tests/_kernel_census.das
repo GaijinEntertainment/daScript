@@ -847,7 +847,7 @@ let private VK_CENSUS_NEVER_DISPATCHED <- [
     // stamps and its decode GEMV, none its l stamp); its coverage is
     // test_vkd_iq4nl32_cm2_batch
     "iq4nl32_batch_cm2l_cls_spv",
-    // the nv4 rail's per-op batch tile and its KHR tile (NVFP4
+    // the nv4 rail's batch tile and its KHR tile (NVFP4
     // planes: the run's carriers dispatch the decode GEMV, the
     // token-table gather and the cm2 stamps); their coverage is
     // test_vkd_kq_batch_family

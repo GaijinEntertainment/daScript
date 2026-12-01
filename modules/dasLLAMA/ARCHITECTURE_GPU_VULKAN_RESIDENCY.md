@@ -222,8 +222,8 @@ the other's planes. `GpuModelMarks` is that state WHOLE: the loader-contract mar
 resident-driver per-model global (the activation, the mirror count, the mirror cap, the mirror
 codec, the device-embed arm, the NextN head's arm, the per-layer-embedding projection arm, and the armed model's planes key). The save moves the installed state out and leaves the globals
 reading as no-model; the restore is its exact inverse. The whole-model drop clears the same set
-and deselects the `"vulkan"` overrides, so a dropped model's prefill and decode take the plain
-CPU path and a later re-arm passes `resident_upload`'s no-active-override gate. The three carry
+and deselects the `"vulkan"` overrides, so a dropped model's prefill and decode fail by name on the CPU stack (`blob_only_panic`)
+until its re-arm, and a later re-arm passes `resident_upload`'s no-active-override gate. The three carry
 the same set, which is why a model's device state never survives into the next. A reader of the installed
 state runs under its model's marks: `dasllama-server` installs a slot's marks before it makes that slot's
 scheduler, where a block drafter's attach asks the installed model's driver whether its pass runs on the device.

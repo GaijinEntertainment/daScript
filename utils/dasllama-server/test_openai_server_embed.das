@@ -121,7 +121,7 @@ struct EmbedStats {
     slot_named : bool
     backend : string          //! where the worker serves the embedding model
     device_prefills : int64   //! the worker device's prompt windows
-    cpu_passes : int64        //! the calls its device handed to the CPU rails
+    cpu_passes : int64        //! the calls its device did not serve
     chat_backend : string     //! the `chat` slot's arm outcome
     chat_holds_gpu : bool     //! ... and whether it holds the engine's device tier
     active : int64            //! the engine's live streams
@@ -171,7 +171,7 @@ def private reference_vectors : RefVectors {
 }
 
 //! where the worker served a request, `before` and `after` its stats: on a box whose own load armed the device (`device_box`) the
-//! worker's tier serves the model whole beside the chat slot's resident one, with no call passed to the CPU rails; elsewhere the CPU
+//! worker's tier serves the model whole beside the chat slot's resident one, with no call passed off the device; elsewhere the CPU
 def private served_beside_chat(t : T?; before, after : EmbedStats; device_box : bool) {
     if (!device_box) {
         t |> equal(after.backend, "cpu", "a box with no device tier serves the embedding model on the CPU")
@@ -179,7 +179,7 @@ def private served_beside_chat(t : T?; before, after : EmbedStats; device_box : 
     }
     t |> equal(after.backend, "gpu:resident", "the worker's device tier serves the embedding model whole")
     t |> success(after.device_prefills > before.device_prefills, "the request's windows ran on the worker's device ({before.device_prefills} -> {after.device_prefills})")
-    t |> equal(after.cpu_passes, 0l, "no call of the worker's passed to the CPU rails")
+    t |> equal(after.cpu_passes, 0l, "no call of the worker's passed off the device")
     t |> success(after.chat_backend == "gpu:resident" && after.chat_holds_gpu, "beside the chat slot's model, resident on the engine's tier ({after.chat_backend}, holds_gpu {after.chat_holds_gpu})")
 }
 

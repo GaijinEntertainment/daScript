@@ -103,8 +103,7 @@ default.
 
 **A diff that cites as parity evidence, or as driver-against-itself evidence, a Vulkan or CUDA run
 whose log carries a `resident override passed a call` line for a call the changed path serves on
-the device is a defect.** That line is the whole-model driver naming a call it handed back to the
-CPU path.
+the device is a defect.** That line is the whole-model driver naming a call it did not serve on the device.
 
 **A diff that changes the text of `resident driver armed` or of `resident override passed a call`
 updates, in the same change, the serving-tier line definition

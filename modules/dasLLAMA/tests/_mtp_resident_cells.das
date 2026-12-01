@@ -1442,7 +1442,7 @@ def private pass_refused(t : T?; what, why : string; drafts0, verifies0 : int64)
     t |> equal(moe_gpu_resident_verifies(), verifies0, "{what}: no device verify ran")
 }
 
-//! a prefill of `toks` from `start` under the server's prefill pin (the call passes to the CPU rails as pinned_off), the pin
+//! a prefill of `toks` from `start` under the server's prefill pin (the call passes off the device as pinned_off), the pin
 //! put back whether the call panics or not; the panic's text answered
 def private pinned_prefill(tr : Model; var s : Session; toks : array<int64>; start : int64) : string {
     let allowed0 = resident_prefill_allowed()
@@ -1459,7 +1459,7 @@ let private GAP_ROWS = 5l   //! the continuation's rows past the region's, so th
 [cold_path]
 def mtp_pass_arms_cell(t : T?; var tr : Model) {
     unsafe {
-        t |> run("Qwen3.5-0.8B-MTP: on a model with no host plane every call the driver passes to the CPU rails fails naming it - an f32 session's round under the f16 mirror, a prompt under the server's prefill pin, a continuation past the region's rows under the pin; the region's rows stay at the prompt") @capture(& tr)(t : T ?) {
+        t |> run("Qwen3.5-0.8B-MTP: on a model with no host plane every call the driver passes off the device fails naming it - an f32 session's round under the f16 mirror, a prompt under the server's prefill pin, a continuation past the region's rows under the pin; the region's rows stay at the prompt") @capture(& tr)(t : T ?) {
             if (mirror_kv_dtype() != KVDtype.f16) {
                 t |> skip("the codec arm shapes an f32 session under the f16 mirror; under DASLLAMA_VK_KV32=1 the mirror is f32")
                 return

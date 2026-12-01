@@ -1473,7 +1473,7 @@ def test_gpu_resident_smollm2(t : T?) {
 
 let private TINYLLAMA_CTX = 2048l   //! tinyllama's own context: its cells read at it, the past-the-context cell cutting it
 
-[test(description = "tinyllama Q8_0 on its q8 uncached CPU form, on every box: a text running past the context embeds to a finite unit vector at cosine above 0.9999 to its leading seq_len tokens alone, the chat model file naming no pooling defaults to mean pooling, the chat engine's first-turn prefill equals the hand-built Zephyr sequence, and under a TokenConstraint the sampler emits only admitted tokens, walks the whole row, flags a dead end and a scheduler stream finishes constraint; on the Vulkan home the kernel coverage census runs the resident dense ladder and the per-op rails' batched steps at 2, 4 and 8 sessions, and under a tq4 mirror a prefill and two steps on tq4's four-head slab; each form loads once")]
+[test(description = "tinyllama Q8_0 on its q8 uncached CPU form, on every box: a text running past the context embeds to a finite unit vector at cosine above 0.9999 to its leading seq_len tokens alone, the chat model file naming no pooling defaults to mean pooling, the chat engine's first-turn prefill equals the hand-built Zephyr sequence, and under a TokenConstraint the sampler emits only admitted tokens, walks the whole row, flags a dead end and a scheduler stream finishes constraint; on the Vulkan home the kernel coverage census runs the resident dense ladder and its batched steps at 2, 4 and 8 mirror-codec sessions, and under a tq4 mirror a prefill and two steps on tq4's four-head slab; each form loads once")]
 def test_gpu_resident_tinyllama(t : T?) {
     return if (!family_on(t, "llama"))
     var forms <- [cpu_cells_form(uncached = true)]
