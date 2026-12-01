@@ -343,7 +343,7 @@ def outnumber_cell(t : T?; tr : Model) {
 }
 
 //! an owner whose region holds fewer rows than its start declines the segmented call before any bind; the fallback counts
-//! that session's gap once
+//! that session's gap once and fails by name - the model holds no weight plane on the host
 def gap_cell(t : T?; tr : Model) {
     var open_a <- resident_prompt(SEG_OPEN_ROWS, 0l)
     var open_b <- resident_prompt(SEG_OPEN_ROWS, 7l)
@@ -359,10 +359,13 @@ def gap_cell(t : T?; tr : Model) {
     chunks |> push_clone(open_b)
     let sw0 = segment_windows()
     let gap0 = pass_count("gap")
-    eval_segments_(tr, sess, chunks)
+    let why = panic_text() $ {
+        eval_segments_(tr, sess, chunks)
+    }
     sess |> clear()
     t |> equal(segment_windows() - sw0, 0l, "an owner short of its start: no segmented window{seg_counter()}")
     t |> equal(pass_count("gap") - gap0, 1l, "... the fallback passed that session's call as the gap, once")
+    t |> success(fails_by_name(why, "is past the mirror's"), "... and it fails by name: '{why}'")
     unsafe {
         delete sess
     }
