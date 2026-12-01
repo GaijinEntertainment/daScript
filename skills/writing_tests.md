@@ -111,6 +111,10 @@ test, not in the thread, and hand the path over as a field of a struct pushed wi
 and read back with `pop_archive` on a `Stream?` (`daslib/jobque_boost`) - a captured string still
 points into the test context's heap.
 
+A test of a compile error or of what the compiler logs compiles its fixture with
+`compile_issues(file_path)` (`dastest/testing_boost`): it returns `(ok, issues)` - whether the
+compile succeeded and the text it left - and runs none of the file.
+
 ## Run in this process
 
 A test does its work in the test's own process - `compile_file` then `simulate` (`rtti`), not a

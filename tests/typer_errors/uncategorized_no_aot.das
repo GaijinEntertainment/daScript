@@ -4,7 +4,6 @@ options no_aot
 require daslib/ast
 require strings
 require dastest/testing_boost public
-require _compile_issues
 
 // Verifies issue #2571: type-mismatch messages print the alias short name and a
 // single `where '<alias> = <def>'` clause instead of expanding the alias inline.
@@ -15,7 +14,8 @@ require _compile_issues
 [test(description = "an argument type mismatch message prints the typedef short name in its expecting clause and adds a where clause for the alias")]
 def test_alias_short_name_in_mismatch(t : T?) {
     t |> run("argument mismatch prints alias short name + where clause") @(t : T?) {
-        let issues = compile_issues("{get_das_root()}/tests/typer_errors/_alias_arg_mismatch.das")
+        let issues = compile_issues(
+            "{get_das_root()}/tests/typer_errors/_alias_arg_mismatch.das").issues
         // expecting-clause uses the short alias name, not the expanded tuple
         t |> success(find(issues, "expecting 'array<RttiValue> const'") >= 0,
             "short alias name in expecting clause")
@@ -37,7 +37,7 @@ def test_alias_short_name_in_mismatch(t : T?) {
 
 
 def expect_issue(t : T?; fixture, message : string) {
-    let issues = compile_issues("{get_das_root()}/tests/typer_errors/{fixture}")
+    let issues = compile_issues("{get_das_root()}/tests/typer_errors/{fixture}").issues
     t |> success(find(issues, message) >= 0,
         "expected '{message}' compiling {fixture}, got: {issues}")
 }
@@ -90,12 +90,14 @@ def test_arch_citation_shape_errors(t : T?) {
 [test(description = "a failing bare static_assert reports static assert failed and a bare concept_assert reports concept assert failed")]
 def test_bare_assert_names_its_own_construct(t : T?) {
     t |> run("a bare static_assert reports 'static assert failed'") @(t : T?) {
-        let issues = compile_issues("{get_das_root()}/tests/typer_errors/_bare_static_assert.das")
+        let issues = compile_issues(
+            "{get_das_root()}/tests/typer_errors/_bare_static_assert.das").issues
         t |> success(find(issues, "static assert failed") >= 0, "static_assert must name itself")
         t |> success(find(issues, "concept") < 0, "static_assert must not mention concepts at all")
     }
     t |> run("a bare concept_assert reports 'concept assert failed'") @(t : T?) {
-        let issues = compile_issues("{get_das_root()}/tests/typer_errors/_bare_concept_assert.das")
+        let issues = compile_issues(
+            "{get_das_root()}/tests/typer_errors/_bare_concept_assert.das").issues
         t |> success(find(issues, "concept assert failed") >= 0, "concept_assert must name itself")
         t |> success(find(issues, "static assert failed") < 0, "concept_assert must not claim to be a static assert")
     }
@@ -229,13 +231,14 @@ def test_operator_defaults_that_pad(t : T?) {
 [test(description = "a keyword used as a parameter name is reported with the parser token dump and a note naming it as a reserved word")]
 def test_reserved_word_as_parameter_name(t : T?) {
     t |> run("a keyword as a parameter name is named as the reserved word it is") @(t : T?) {
-        let issues = compile_issues("{get_das_root()}/tests/typer_errors/_reserved_word_name.das")
+        let issues = compile_issues(
+            "{get_das_root()}/tests/typer_errors/_reserved_word_name.das").issues
         t |> success(find(issues, "unexpected class") >= 0,
             "the parser's own token dump stays: {issues}")
         t |> success(find(issues, "'class' is a reserved word and cannot be used as a name") >= 0,
             "and the note names the word")
         let digits = compile_issues(
-            "{get_das_root()}/tests/typer_errors/_reserved_word_name_digits.das")
+            "{get_das_root()}/tests/typer_errors/_reserved_word_name_digits.das").issues
         t |> success(find(digits, "'int2' is a reserved word and cannot be used as a name") >= 0,
             "a type keyword with digits in it is named too: {digits}")
     }
@@ -244,7 +247,8 @@ def test_reserved_word_as_parameter_name(t : T?) {
 [test(description = "an identifier in the wrong place is not called a reserved word in the diagnostic")]
 def test_identifier_out_of_place_draws_no_note(t : T?) {
     t |> run("an identifier out of place is not called a reserved word") @(t : T?) {
-        let issues = compile_issues("{get_das_root()}/tests/typer_errors/_unexpected_name.das")
+        let issues = compile_issues(
+            "{get_das_root()}/tests/typer_errors/_unexpected_name.das").issues
         t |> success(find(issues, "unexpected name") >= 0,
             "the parser's token dump names the identifier token: {issues}")
         t |> success(find(issues, "reserved word") < 0, "and no note follows it")

@@ -926,25 +926,12 @@ def private lines_with(text, mark : string) : array<string> =>
 def private over_budget_lines(log, name : string) : array<string> =>
     <- lines_with(log, "AUTO-INLINE OVER BUDGET {name} at ")
 
-def private auto_inline_log(t : T?) : string {
-    //! the fixture's compile log; it sets log_optimization itself
-    var log = ""
-    let fixture = "{get_das_root()}/tests/optimization/_over_budget_log_fixture.das"
-    var inscope access <- make_file_access("")
-    using() $(var mg : ModuleGroup) {
-        using() $(var cop : CodeOfPolicies) {
-            compile_file(fixture, access, unsafe(addr(mg)), cop) $(ok; _program; issues) {
-                t |> success(ok, "the fixture did not compile: {issues}")
-                log = "{issues}"
-            }
-        }
-    }
-    return log
-}
-
 [test(timeout = 1200, description = "under log_optimization the heuristic inliner writes a line for each function it finds over its budget at a call or an operator site, naming the limit it breaks - nodes, a loop or bytes of locals - once however many calls it has, and none for a callee that fits, is called from a fenced caller or is private and referenced once; a line for each splice, [deprecated] and [unused_argument] callees included; and a line for a [sideeffects] callee it declines")]
 def test_auto_inline_log(t : T?) {
-    let log = auto_inline_log(t)
+    let compiled = compile_issues(
+        "{get_das_root()}/tests/optimization/_over_budget_log_fixture.das")
+    t |> success(compiled.ok, "the fixture did not compile: {compiled.issues}")
+    let log = compiled.issues
     let node_lines <- over_budget_lines(log, "over_nodes")
     let loop_lines <- over_budget_lines(log, "over_loop")
     let unrolled_lines <- over_budget_lines(log, "over_loop_of_known_passes")
