@@ -69,3 +69,47 @@ def jobque_dispatch(b : B?) {
         }
     }
 }
+
+def work_round(nj, iters : int) {
+    parallel_for(0, nj, nj) $(_rb, _re, wg) {
+        var acc = 0.
+        for (i in range(iters)) {
+            acc += sin(float(i) * 0.001)
+        }
+        if (acc != acc) {
+            panic("nan")
+        }
+        wg |> notify_and_release
+    }
+}
+
+// The wait group's own enter and exit with no job, and fork/join rounds whose jobs carry
+// work (about 5 and 50 microseconds a job), under the model runners' queue configuration.
+// The empty-job fork/join rows above move by several percent with the layout of this very
+// file; a change to the wait group's path is read off the group rows and the work rows.
+[benchmark]
+def jobque_wait_group(b : B?) {
+    with_job_que() {
+        set_jobque_fork_pool(true, true)
+        set_jobque_batch_dispatch(true)
+        set_jobque_worker_spin(SPIN_US)
+        set_jobque_join_spin(50)
+        b |> run("group/empty", 1) {
+            with_job_status(0) $(_st) {
+            }
+        }
+        b |> run("group/joined", 1) {
+            with_wait_group() $(_wg) {
+            }
+        }
+        b |> run("work/8x2k", 8) {
+            work_round(8, 2000)
+        }
+        b |> run("work/8x20k", 8) {
+            work_round(8, 20000)
+        }
+        set_jobque_join_spin(0)
+        set_jobque_worker_spin(0)
+        set_jobque_batch_dispatch(false)
+    }
+}
