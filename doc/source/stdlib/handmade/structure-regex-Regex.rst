@@ -1,6 +1,6 @@
 Regular expression structure.
 Root node of the regex.
-Original source text.
+The string the match in progress runs over.
 Captured groups.
 Character set for early out optimization.
 Whether early out optimization is enabled.

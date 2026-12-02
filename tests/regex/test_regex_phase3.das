@@ -218,3 +218,25 @@ def test_cross_features(t : T?) {
         t |> equal(m, 15)
     }
 }
+
+[test(description = "a negated set under case-insensitive matching refuses both cases of its letters, alone and under a quantifier")]
+def test_negated_set_case_insensitive(t : T?) {
+    var re : Regex
+    t |> success(regex_compile(re, "[^a]", true))
+    t |> equal(regex_match(re, "a"), -1)
+    t |> equal(regex_match(re, "A"), -1)
+    t |> equal(regex_match(re, "b"), 1)
+    var range_set : Regex
+    t |> success(regex_compile(range_set, "[^a-c]x", true))
+    t |> equal(regex_match(range_set, "Bx"), -1)
+    t |> equal(regex_match(range_set, "Dx"), 2)
+    var run : Regex
+    t |> success(regex_compile(run, "[^a]+", true))
+    t |> equal(regex_match(run, "a"), -1)
+    t |> equal(regex_match(run, "A"), -1)
+    t |> equal(regex_match(run, "bA"), 1)
+    var star : Regex
+    t |> success(regex_compile(star, "x[^a]*", true))
+    t |> equal(regex_match(star, "xA"), 1)
+    t |> equal(regex_match(star, "xbA"), 2)
+}

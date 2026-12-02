@@ -7,7 +7,8 @@ module regex shared public
 
 //! Regular expression engine.
 //!
-//! Pure-daslang regex compiler and NFA matcher. Supports character classes,
+//! Pure-daslang regex compiler and backtracking matcher. Supports
+//! character classes,
 //! capturing and non-capturing groups, named groups ``(?P<name>...)``,
 //! quantifiers (greedy and lazy), counted repetitions ``{n,m}``,
 //! alternation, anchors, word boundaries, character sets,
@@ -68,6 +69,7 @@ struct ReNode {
     subexpr : ReNode?
     @do_not_delete@do_not_convert next : ReNode?
     cset    : CharSet
+    negative : bool  //! set: written negated, `[^...]`
     index   : int
     min_rep : int
     max_rep : int
@@ -282,9 +284,18 @@ def private from_hex(ch : int) {
 
 def private from_hex(ch1, ch2) => from_hex(ch1) * 16 + from_hex(ch2)
 
-def private string_from_hex(ch1 : int) => to_char(from_hex(ch1))
-
-def private string_from_hex(ch1, ch2 : int) => to_char(from_hex(ch1, ch2))
+//! the hex escape at `offset`, `\xH` or `\xHH`: its value and its
+//! length, a length of 0 when no hex digit follows
+def private re_hex_escape(expr : string; offset : int) : int2 {
+    let hex1 = at(expr, offset + 2)
+    if (!is_hex(hex1)) {
+        note("syntax error, expecting a hex digit", offset + 2)
+        return int2(0, 0)
+    }
+    let hex2 = at(expr, offset + 3)
+    if (is_hex(hex2)) return int2(from_hex(hex1, hex2), 4)
+    return int2(from_hex(hex1), 3)
+}
 
 def private re_char(expr : string; offset : int) : MaybeReNode {
     trace("re_char", offset)
@@ -297,25 +308,10 @@ def private re_char(expr : string; offset : int) : MaybeReNode {
             return nada()
         }
         if (ech == 'x') {
-            let len = length(expr)
-            if (offset + 2 >= len) {
-                note("syntax error, expecting hex on hex1, too long {offset+1} vs {len}", offset + 2)
-                return nada()
-            }
-            let hex1 = at(expr, offset + 2)
-            if (!is_hex(hex1)) {
-                note("syntax error, expecting hex on hex1, {to_char(hex1)} is not a hex", offset + 2)
-                return nada()
-            }
-            if (offset + 2 < len) {
-                let hex2 = at(expr, offset + 3)
-                if (is_hex(hex2)) {
-                    note("hex \\{to_char(hex1)}{to_char(hex2)} {uint(from_hex(hex1,hex2))}", offset)
-                    return maybe(new ReNode(op = ReOp.Char, text = string_from_hex(hex1, hex2), textLen = 1, at = range(offset, offset + 4)))
-                }
-            }
-            note("hex \\{to_char(hex1)} {uint(from_hex(hex1))}", offset)
-            return maybe(new ReNode(op = ReOp.Char, text = string_from_hex(hex1), textLen = 1, at = range(offset, offset + 3)))
+            let hex = re_hex_escape(expr, offset)
+            if (hex.y == 0) return nada()
+            return maybe(new ReNode(op = ReOp.Char, text = to_char(hex.x), textLen = 1,
+                at = range(offset, offset + hex.y)))
         }
         if (is_set_character(ech)) {
             if (ech == 'b') {
@@ -330,101 +326,90 @@ def private re_char(expr : string; offset : int) : MaybeReNode {
     return maybe(new ReNode(op = ReOp.Char, text = to_char(ch), textLen = 1, at = range(offset, offset + 1)))
 }
 
+[arch(at="ARCHITECTURE_REGEX.md#regex-set-dash")]
 def private re_set_items(expr : string; offset : int) : MaybeReNode {  // nolint:STYLE038 - one arm per set-item grammar production
     trace("re_set_items", offset)
     if (eos(expr, offset)) return nada()
     var cset : CharSet
     var iofs = offset
     var prev_char = -1
+    var after_class = false
     var next_range = false
-    var next_meta = false
+    var dash_after_class = false
     while (!eos(expr, iofs)) {
         let ch = at(expr, iofs)
         var next_char = -1
+        var next_class = false
         if (ch == ']') {
-            note("set - break - ]", iofs);
-            break;
+            note("set - break - ]", iofs)
+            break
         } elif (ch == '\\') {
-            let che = at(expr, iofs + 1);
+            let che = at(expr, iofs + 1)
             if (che == 0) {
-                note("syntax error, expecting meta", iofs);
-                return nada();
+                note("syntax error, expecting meta", iofs)
+                return nada()
             }
             if (che == 'x') {
-                let len = length(expr);
-                if (iofs + 2 >= len) {
-                    note("syntax error, expecting hex on hex1, too long {iofs+1} vs {len}", iofs + 2);
-                    return nada();
-                }
-                let hex1 = at(expr, iofs + 2);
-                if (!is_hex(hex1)) {
-                    note("syntax error, expecting hex on hex1, {to_char(hex1)} is not a hex", iofs + 2);
-                    return nada();
-                }
-                if (iofs + 2 < len) {
-                    let hex2 = at(expr, iofs + 3);
-                    if (is_hex(hex2)) {
-                        next_char = from_hex(hex1, hex2);
-                        note("set hex \\{to_char(hex1)}{to_char(hex2)} {uint(from_hex(hex1,hex2))}", iofs);
-                        iofs += 4;
-                    } else {
-                        next_char = from_hex(hex1);
-                        note("set hex \\{to_char(hex1)} {uint(from_hex(hex1))}", iofs);
-                        iofs += 3;
-                    }
-                } else {
-                    next_char = from_hex(hex1);
-                    note("set hex \\{to_char(hex1)} {uint(from_hex(hex1))}", offset);
-                    iofs += 3;
-                }
+                let hex = re_hex_escape(expr, iofs)
+                if (hex.y == 0) return nada()
+                next_char = hex.x
+                iofs += hex.y
             } else {
-                if (next_range) {
-                    note("syntax error, expecting range, got meta", iofs);
-                    return nada();
-                }
                 if (is_set_character(che)) {
-                    next_char = -1;
-                    next_meta = true;
-                    set_meta(cset, che);
-                    note("set - meta {to_char(che)}", iofs);
+                    next_class = true
+                    set_meta(cset, che)
+                    note("set - meta {to_char(che)}", iofs)
                 } else {
-                    next_char = che;
-                    note("set - {to_char(che)}", iofs);
+                    next_char = che
+                    note("set - {to_char(che)}", iofs)
                 }
-                iofs += 2;
+                iofs += 2
             }
-        } elif (ch == '-') {
-            if (prev_char == -1) {
-                note("syntax error, expecting range, got -", iofs);
-                return nada();
-            }
-            next_range = true;
-            iofs++;
-        } else {
-            next_char = ch;
-            note("set - character {uint(ch)} {ch} {uint(ch)}", iofs);
-            iofs++;
-        }
-        note("next_char {uint(next_char)} prev_char {uint(prev_char)} next_range {next_range}", iofs);
-        if (next_char != -1) {
-            if (next_range) {
-                note("set - range {uint(prev_char)} {uint(next_char)}", iofs);
-                set_or_range(cset, range(prev_char, next_char));
-                next_range = false;
-                prev_char = -1;
+        } elif (ch == '-' && !next_range && !dash_after_class) {
+            iofs++
+            if (prev_char != -1) {
+                next_range = true
+            } elif (after_class) {
+                dash_after_class = true
             } else {
-                note("set - char {uint(next_char)}", iofs);
-                set_or_char(cset, next_char);
-                prev_char = next_char;
+                note("set - literal dash", iofs)
+                set_or_char(cset, '-')
+                prev_char = '-'
             }
-        } elif (next_meta) {
-            next_meta = false;
-        } elif (!next_range) {
-            note("syntax error???", iofs);
-            return nada();
+            continue
+        } else {
+            next_char = ch
+            note("set - character {uint(ch)} {ch} {uint(ch)}", iofs)
+            iofs++
+        }
+        if (dash_after_class || (next_class && next_range)) {
+            note("syntax error, a range in a set needs a single character on both sides", iofs)
+            return nada()
+        }
+        if (next_class) {
+            prev_char = -1
+            after_class = true
+        } elif (next_range) {
+            if (prev_char > next_char) {
+                note("syntax error, a range in a set is out of order", iofs)
+                return nada()
+            }
+            note("set - range {uint(prev_char)} {uint(next_char)}", iofs)
+            set_or_range(cset, range(prev_char, next_char))
+            next_range = false
+            prev_char = -1
+            after_class = false
+        } else {
+            note("set - char {uint(next_char)}", iofs)
+            set_or_char(cset, next_char)
+            prev_char = next_char
+            after_class = false
         }
     }
-    return maybe(new ReNode(op = ReOp.Set, cset = cset, at = range(offset, iofs)));
+    if (next_range || dash_after_class) {
+        set_or_char(cset, '-')
+    }
+    return maybe(new ReNode(op = ReOp.Set, cset = cset, at = range(offset, iofs)))
 }
 
 def private re_set(expr : string; offset : int) : MaybeReNode {
@@ -446,6 +431,7 @@ def private re_set(expr : string; offset : int) : MaybeReNode {
     oval.at.x = offset
     oval.at.y ++
     oval.op = ReOp.Set
+    oval.negative = negative
     if (negative) {
         set_negative(oval.cset)
     }
@@ -745,6 +731,7 @@ def public visit_top_down(var node : ReNode?; blk : block<(var n : ReNode?) : vo
     }
 }
 
+[arch(at="ARCHITECTURE_REGEX.md#regex-lookahead-chain")]
 def private re_assign_next(var re : Regex) {
     var id = 0
     visit_top_down(re.root) $(var node) {
@@ -812,11 +799,25 @@ def private captures_inside(var sub : ReNode?) : range {
     return first == -1 ? range(0) : range(first, past)
 }
 
+[arch(at="ARCHITECTURE_REGEX.md#regex-set-dash")]
+def private case_fold_set(var cset : CharSet; negative : bool) {
+    if (negative) {
+        set_negative(cset)
+    }
+    case_fold_set(cset)
+    if (negative) {
+        set_negative(cset)
+    }
+}
+
 def private re_assign_match_functions(var re : Regex) {  // nolint:STYLE038 - one arm per node kind
     visit_top_down(re.root) $(var node) {  // nolint:STYLE037 - the ladder IS the node-kind dispatch table
         if (node.sub_end != null) {
             node.sub_end.fun2 = @@re_match2_quantifier_pass_end
             node.sub_end.gen2 = @@re_gen2_sub_end
+            node.captures = captures_inside(node.subexpr)
+        }
+        if (node.op == ReOp.Lookahead || node.op == ReOp.NegativeLookahead) {
             node.captures = captures_inside(node.subexpr)
         }
         if (node.op == ReOp.Char) {
@@ -839,7 +840,7 @@ def private re_assign_match_functions(var re : Regex) {  // nolint:STYLE038 - on
             node.gen2 = @@re_gen2_union
         } elif (node.op == ReOp.Set) {
             if (re.caseInsensitive) {
-                case_fold_set(node.cset)
+                case_fold_set(node.cset, node.negative)
             }
             node.fun2 = @@re_match2_set
             node.gen2 = @@re_gen2_set
@@ -883,7 +884,7 @@ def private re_assign_match_functions(var re : Regex) {  // nolint:STYLE038 - on
             node.fun2 = @@re_match2_lookahead
             node.gen2 = @@re_gen2_lookahead
         } elif (node.op == ReOp.NegativeLookahead) {
-            node.fun2 = @@re_match2_negative_lookahead
+            node.fun2 = @@re_match2_lookahead
             node.gen2 = @@re_gen2_negative_lookahead
         } else {
             panic("unsupported {node.op}")
@@ -912,7 +913,7 @@ def private character_class(re : Regex; sub : ReNode?) : CharSet {
         set_or_char(cset, first_character(sub.text))
     }
     if (re.caseInsensitive) {
-        case_fold_set(cset)
+        case_fold_set(cset, sub.op == ReOp.Set && sub.negative)
     }
     return cset
 }
@@ -954,7 +955,7 @@ def private re_match2_single_char(var regex : Regex; var node : ReNode?; str : u
     }
 }
 
-[unsafe_deref]
+[unsafe_deref, arch(at="ARCHITECTURE_REGEX.md#regex-literal-compare")]
 def private re_match2_char(var regex : Regex; var node : ReNode?; str : uint8 const?) : uint8 const? {
     if (log_match_enabled) {
         print("match char `{node.text}` {str}\n")
@@ -998,7 +999,7 @@ def private re_match2_single_char_ci(var regex : Regex; var node : ReNode?; str 
     }
 }
 
-[unsafe_deref]
+[unsafe_deref, arch(at="ARCHITECTURE_REGEX.md#regex-literal-compare")]
 def private re_match2_char_ci(var regex : Regex; var node : ReNode?; str : uint8 const?) : uint8 const? {
     if (log_match_enabled) {
         print("match char ci `{node.text}` {str}\n")
@@ -1150,54 +1151,83 @@ def private re_probe_pass(var regex : Regex; var node : ReNode?; at : uint8 cons
 
 [inline]
 def private re_retry_choices(var regex : Regex; var node : ReNode?; str : uint8 const?;
-                             found_pass : bool) : uint8 const? {
+                             found_pass : bool; entry : int) : uint8 const? {
     if (!found_pass || node.single_path) return null
-    return re_quantifier_search(regex, node, str)
+    return re_quantifier_search(regex, node, str, entry)
 }
 
 [inline]
 def private re_quantifier_committed(var regex : Regex; var node : ReNode?;
-                                    str : uint8 const?) : uint8 const? {
+                                    str : uint8 const?; entry : int) : uint8 const? {
     var at = str
     var passes = 0
     while (passes < node.min_rep) {
-        if (pass_cannot_start(node, at)) return re_retry_choices(regex, node, str, passes > 0)
+        if (pass_cannot_start(node, at)) {
+            return re_retry_choices(regex, node, str, passes > 0, entry)
+        }
         let further = re_probe_pass(regex, node, at)
-        if (further == null) return re_retry_choices(regex, node, str, passes > 0)
+        if (further == null) return re_retry_choices(regex, node, str, passes > 0, entry)
         at = further
         passes++
     }
-    if (node.rest_first) return re_committed_rest_first(regex, node, str, at, passes)
-    return re_committed_longest_first(regex, node, str, at, passes)
+    if (node.rest_first) return re_committed_rest_first(regex, node, str, at, passes, entry)
+    return re_committed_longest_first(regex, node, str, at, passes, entry)
 }
 
 [inline]
 def private re_committed_rest_first(var regex : Regex; var node : ReNode?; str : uint8 const?;
-                                    from : uint8 const?; done : int) : uint8 const? {
+                                    from : uint8 const?; done : int;
+                                    entry : int) : uint8 const? {
     var at = from
     var passes = done
     while (true) {
         let rest = re_continue(regex, node, at)
         if (rest != null) return rest
         let at_max = node.max_rep != -1 && passes >= node.max_rep
-        if (at_max) return re_retry_choices(regex, node, str, passes > 0)
+        if (at_max) return re_retry_choices(regex, node, str, passes > 0, entry)
         let further = re_probe_pass(regex, node, at)
         let stuck = further == null || further == at
-        if (stuck) return re_retry_choices(regex, node, str, passes > 0 || further != null)
+        if (stuck) return re_retry_choices(regex, node, str, passes > 0 || further != null, entry)
         at = further
         passes++
     }
     return null
 }
 
+def private re_restore_captures(var regex : Regex; var node : ReNode?; snapshot : int) {
+    for (group in node.captures) {
+        regex.groups[group]._0 = node.run_captures[snapshot + group - node.captures.x]
+    }
+}
+
+//! a snapshot leaves the stack: the groups go back to it unless the
+//! node keeps what was written since
+def private re_close_captures(var regex : Regex; var node : ReNode?; snapshot : int; keep : bool) {
+    if (node.captures.x == node.captures.y) return
+    if (!keep) {
+        re_restore_captures(regex, node, snapshot)
+    }
+    node.run_captures |> resize(snapshot)
+}
+
+[arch(at="ARCHITECTURE_REGEX.md#regex-captures")]
+def private re_save_captures(regex : Regex; var node : ReNode?) : int {
+    let count = node.captures.y - node.captures.x
+    if (count == 0) return 0
+    let saved = length(node.run_captures)
+    node.run_captures |> resize(saved + count)
+    for (group in node.captures) {
+        node.run_captures[saved + group - node.captures.x] = regex.groups[group]._0
+    }
+    return saved
+}
+
 //! the passes a run gave back wrote captures too: the groups go back
 //! to what the run found, and the passes it keeps, `base` to `kept`
 //! on the stack of stops, run again to write theirs
 def private re_keep_captures(var regex : Regex; var node : ReNode?; base, kept, saved : int) {
-    for (group in node.captures) {
-        regex.groups[group]._0 = node.run_captures[saved + group - node.captures.x]
-    }
     if (node.captures.x == node.captures.y) return
+    re_restore_captures(regex, node, saved)
     for (stop in range(base, kept)) {
         let pass_from = node.run_stops[stop]
         let pass_to = node.run_stops[stop + 1]
@@ -1205,19 +1235,16 @@ def private re_keep_captures(var regex : Regex; var node : ReNode?; base, kept, 
     }
 }
 
-[inline]
+[inline, arch(at="ARCHITECTURE_REGEX.md#regex-greedy-pass-order")]
 def private re_committed_longest_first(var regex : Regex; var node : ReNode?; str : uint8 const?;
-                                       from : uint8 const?; done : int) : uint8 const? {
+                                       from : uint8 const?; done : int;
+                                       entry : int) : uint8 const? {
     var at = from
     var passes = done
     var found_empty = false
     let base = length(node.run_stops)
-    let saved = length(node.run_captures)
+    let saved = done == 0 ? entry : re_save_captures(regex, node)
     node.run_stops |> push(at)
-    node.run_captures |> reserve(saved + node.captures.y - node.captures.x)
-    for (group in node.captures) {
-        node.run_captures |> push(regex.groups[group]._0)
-    }
     while (node.max_rep == -1 || passes < node.max_rep) {
         let further = re_probe_pass(regex, node, at)
         found_empty = further == at
@@ -1227,20 +1254,21 @@ def private re_committed_longest_first(var regex : Regex; var node : ReNode?; st
         passes++
     }
     let taken = length(node.run_stops) - 1
-    var rest : uint8 const?
-    var top = taken + 1
-    while (rest == null && top > base) {
+    var top = taken
+    var rest = re_continue(regex, node, node.run_stops[top])
+    while (rest == null && node.single_path && top > base) {
         top--
-        let stop = node.run_stops[top]
-        rest = re_continue(regex, node, stop)
+        rest = re_continue(regex, node, node.run_stops[top])
     }
     if (top < taken) {
         re_keep_captures(regex, node, base, rest != null ? top : base, saved)
     }
     node.run_stops |> resize(base)
-    node.run_captures |> resize(saved)
+    if (done != 0) {
+        re_close_captures(regex, node, saved, true)
+    }
     if (rest != null) return rest
-    return re_retry_choices(regex, node, str, passes > 0 || found_empty)
+    return re_retry_choices(regex, node, str, passes > 0 || found_empty, entry)
 }
 
 struct private PassFrame {
@@ -1261,6 +1289,19 @@ def private re_pass_frame(var regex : Regex; var node : ReNode?; at : uint8 cons
     return <- frame
 }
 
+[arch(at="ARCHITECTURE_REGEX.md#regex-greedy-pass-order")]
+def private re_search_captures(var regex : Regex; var node : ReNode?; frames : array<PassFrame>;
+                               entry : int) {
+    if (node.captures.x == node.captures.y) return
+    let base = length(node.run_stops)
+    node.run_stops |> reserve(base + length(frames))
+    for (frame in frames) {
+        node.run_stops |> push(frame.at)
+    }
+    re_keep_captures(regex, node, base, length(node.run_stops) - 1, entry)
+    node.run_stops |> resize(base)
+}
+
 //! what is left to try from a frame depends only on where it stands and, until `min_rep` is
 //! reached or when `max_rep` bounds it, on how many passes it took
 def private pass_state_key(node : ReNode?; str, at : uint8 const?; passes : int) : int64 {
@@ -1272,7 +1313,7 @@ def private pass_state_key(node : ReNode?; str, at : uint8 const?; passes : int)
 //! another sequence of passes is not explored again - without the record, nested quantifiers
 //! over a failing tail are exponential in the input
 def private re_quantifier_search(var regex : Regex; var node : ReNode?;
-                                 str : uint8 const?) : uint8 const? {
+                                 str : uint8 const?; entry : int) : uint8 const? {
     var frames : array<PassFrame>
     var failed : table<int64>
     frames |> emplace(re_pass_frame(regex, node, str, 0))
@@ -1284,7 +1325,10 @@ def private re_quantifier_search(var regex : Regex; var node : ReNode?;
         if (passes >= node.min_rep && !frames[top].continued && (node.rest_first || !stops_left)) {
             frames[top].continued = true
             let rest = re_continue(regex, node, at)
-            if (rest != null) return rest
+            if (rest != null) {
+                re_search_captures(regex, node, frames, entry)
+                return rest
+            }
         } elif (stops_left) {
             let stop = frames[top].stops[frames[top].next_stop]
             frames[top].next_stop++
@@ -1300,13 +1344,16 @@ def private re_quantifier_search(var regex : Regex; var node : ReNode?;
     return null
 }
 
-[unsafe_deref]
+[unsafe_deref, arch(at="ARCHITECTURE_REGEX.md#regex-captures")]
 def private re_match2_quantifier(var regex : Regex; var node : ReNode?;
                                  str : uint8 const?) : uint8 const? {
     if (log_match_enabled) {
         print("match2 {node.op} \{{node.min_rep},{node.max_rep}\} {str}\n")
     }
-    return re_quantifier_committed(regex, node, str)
+    let entry = re_save_captures(regex, node)
+    let rest = re_quantifier_committed(regex, node, str, entry)
+    re_close_captures(regex, node, entry, rest != null)
+    return rest
 }
 
 [unsafe_deref, unused_argument(regex)]
@@ -1432,38 +1479,21 @@ def private re_match2_non_word_boundary(var regex : Regex; var node : ReNode?; s
     }
 }
 
-[unsafe_deref]
+[arch(at="ARCHITECTURE_REGEX.md#regex-captures")]
 def private re_match2_lookahead(var regex : Regex; var node : ReNode?; str : uint8 const?) : uint8 const? {
     if (log_match_enabled) {
-        print("match lookahead {str}\n")
+        print("match {node.op} {str}\n")
     }
+    let negative = node.op == ReOp.NegativeLookahead
     var nsub = node.subexpr
-    let osub = invoke(nsub.fun2, regex, nsub, str)
-    if (osub == null) return null
-    node.tail = str
-    var node2 = node.next
-    if (node2 != null) {
-        return invoke(node2.fun2, regex, node2, str)
-    } else {
-        return str
+    let entry = re_save_captures(regex, node)
+    let inside = invoke(nsub.fun2, regex, nsub, str)
+    var rest : uint8 const?
+    if ((inside != null) != negative) {
+        rest = re_continue(regex, node, str)
     }
-}
-
-[unsafe_deref]
-def private re_match2_negative_lookahead(var regex : Regex; var node : ReNode?; str : uint8 const?) : uint8 const? {
-    if (log_match_enabled) {
-        print("match negative_lookahead {str}\n")
-    }
-    var nsub = node.subexpr
-    let osub = invoke(nsub.fun2, regex, nsub, str)
-    if (osub != null) return null
-    node.tail = str
-    var node2 = node.next
-    if (node2 != null) {
-        return invoke(node2.fun2, regex, node2, str)
-    } else {
-        return str
-    }
+    re_close_captures(regex, node, entry, !negative && rest != null)
+    return rest
 }
 
 def private re_early_out(var cset : CharSet; node : ReNode?) : bool {
@@ -1528,6 +1558,13 @@ def regex_compile(var re : Regex; expr : string; case_insensitive : bool = false
     //! Compile regular expression.
     re.caseInsensitive = case_insensitive
     re.dotAll = dot_all
+    unsafe {
+        delete re.root
+    }
+    re.groups |> clear()
+    for (bits in re.earlyOut) {
+        bits = 0u
+    }
     re.root = re_parse(expr)
     if (re.root != null) {
         re_assign_next(re)
@@ -1559,16 +1596,44 @@ def regex_compile(var re : Regex) {
     return <- re
 }
 
+def private re_clear_captures(var regex : Regex) {
+    for (group in regex.groups) {
+        group._0 = range(-1, -1)
+    }
+}
+
+[arch(at="ARCHITECTURE_REGEX.md#regex-captures")]
+def private re_match_at(var regex : Regex; at : uint8 const?) : uint8 const? {
+    let stale = regex.groups[0]._0.x >= 0
+    if (stale && length(regex.groups) > 1) {
+        re_clear_captures(regex)
+    }
+    var root = regex.root
+    let stop = invoke(root.fun2, regex, root, at)
+    if (stop != null) {
+        let first = int(at - regex.match)
+        let past = int(stop - regex.match)
+        regex.groups[0]._0 = range(first, past)
+    } elif (stale) {
+        regex.groups[0]._0 = range(-1, -1)
+    }
+    return stop
+}
+
 def regex_match(var regex : Regex; str : string; offset : int = 0) : int {
     //! Returns first match for the regular expression in `str`.
     //! If `offset` is specified, first that many number of symbols will not be matched.
-    if (empty(str)) return -1
+    //! A negative `offset` finds no match; past the end is unchecked.
+    if (empty(str) || offset < 0) {
+        re_clear_captures(regex)
+        return -1
+    }
     if (log_match_enabled) {
         print("matching with `{str}` at {offset}\n")
     }
     unsafe {
         regex.match = reinterpret<uint8?>(str)
-        let mptr = invoke(regex.root.fun2, regex, regex.root, regex.match + offset)
+        let mptr = re_match_at(regex, regex.match + offset)
         if (mptr == null) return -1
         return int(mptr - regex.match)
     }
@@ -1586,7 +1651,6 @@ def regex_foreach(var regex : Regex; str : string; blk : block<(at : range) : bo
     if (empty(str)) return
     unsafe {
         regex.match = reinterpret<uint8 const?>(str)
-        var root = regex.root
         var pstr = reinterpret<uint8 const?>(str)
         var cstr = pstr
         if (regex.canEarlyOut) {
@@ -1594,7 +1658,7 @@ def regex_foreach(var regex : Regex; str : string; blk : block<(at : range) : bo
                 let Ch = int(*cstr)
                 if (Ch == 0) break
                 if (is_char_in_set(Ch, regex.earlyOut)) {
-                    let om = invoke(root.fun2, regex, root, cstr)
+                    let om = re_match_at(regex, cstr)
                     if (om != null) {
                         if (!invoke(blk, range(int(cstr - pstr), int(om - pstr)))) break  // nolint:LINT020 - block takes `range`; spans fit int
                         if (om == cstr) {
@@ -1611,7 +1675,7 @@ def regex_foreach(var regex : Regex; str : string; blk : block<(at : range) : bo
             }
         } else {
             while (int(*cstr) != 0) {
-                let om = invoke(root.fun2, regex, root, cstr)
+                let om = re_match_at(regex, cstr)
                 if (om != null) {
                     if (!invoke(blk, range(int(cstr - pstr), int(om - pstr)))) break  // nolint:LINT020 - block takes `range`; spans fit int
                     if (om == cstr) {
@@ -1635,7 +1699,6 @@ def regex_replace(var regex : Regex; str : string; blk : block<(at : string) : s
         return build_string() $(writer) {
             peek_data(str) $(sdata) {
                 regex.match = reinterpret<uint8 const?>(str)
-                var root = regex.root
                 var pstr = reinterpret<uint8 const?>(str)
                 var cstr = pstr
                 if (regex.canEarlyOut) {
@@ -1643,7 +1706,7 @@ def regex_replace(var regex : Regex; str : string; blk : block<(at : string) : s
                         let Ch = int(*cstr)
                         if (Ch == 0) break
                         if (is_char_in_set(Ch, regex.earlyOut)) {
-                            let om = invoke(root.fun2, regex, root, cstr)
+                            let om = re_match_at(regex, cstr)
                             if (om != null) {
                                 let repl = invoke(blk, slice(sdata, int(cstr - pstr), int(om - pstr)))
                                 writer |> write(repl)
@@ -1664,7 +1727,7 @@ def regex_replace(var regex : Regex; str : string; blk : block<(at : string) : s
                     }
                 } else {
                     while (int(*cstr) != 0) {
-                        let om = invoke(root.fun2, regex, root, cstr)
+                        let om = re_match_at(regex, cstr)
                         if (om != null) {
                             let repl = invoke(blk, slice(sdata, int(cstr - pstr), int(om - pstr)))
                             writer |> write(repl)
@@ -1761,7 +1824,6 @@ def regex_replace(var regex : Regex; str : string; replacement : string) : strin
     unsafe {
         return build_string() $(writer) {
             regex.match = reinterpret<uint8 const?>(str)
-            var root = regex.root
             var pstr = reinterpret<uint8 const?>(str)
             var cstr = pstr
             if (regex.canEarlyOut) {
@@ -1769,7 +1831,7 @@ def regex_replace(var regex : Regex; str : string; replacement : string) : strin
                     let Ch = int(*cstr)
                     if (Ch == 0) break
                     if (is_char_in_set(Ch, regex.earlyOut)) {
-                        let om = invoke(root.fun2, regex, root, cstr)
+                        let om = re_match_at(regex, cstr)
                         if (om != null) {
                             let match_start = int(cstr - pstr)
                             let match_end = int(om - pstr)
@@ -1792,7 +1854,7 @@ def regex_replace(var regex : Regex; str : string; replacement : string) : strin
                 }
             } else {
                 while (int(*cstr) != 0) {
-                    let om = invoke(root.fun2, regex, root, cstr)
+                    let om = re_match_at(regex, cstr)
                     if (om != null) {
                         let match_start = int(cstr - pstr)
                         let match_end = int(om - pstr)
@@ -1819,10 +1881,12 @@ def regex_search(var regex : Regex; str : string; offset : int = 0) : int2 {
     //! Searches for the first occurrence of the regular expression in `str`.
     //! Returns int2 with x = start position and y = end position, or int2(-1,-1) if not found.
     //! Unlike `regex_match` which only matches at the given offset, this scans the entire string.
-    if (empty(str)) return int2(-1, -1)
+    if (empty(str) || offset < 0) {
+        re_clear_captures(regex)
+        return int2(-1, -1)
+    }
     unsafe {
         regex.match = reinterpret<uint8 const?>(str)
-        var root = regex.root
         var pstr = reinterpret<uint8 const?>(str)
         var cstr = pstr + offset
         if (regex.canEarlyOut) {
@@ -1830,14 +1894,14 @@ def regex_search(var regex : Regex; str : string; offset : int = 0) : int2 {
                 let Ch = int(*cstr)
                 if (Ch == 0) break
                 if (is_char_in_set(Ch, regex.earlyOut)) {
-                    let om = invoke(root.fun2, regex, root, cstr)
+                    let om = re_match_at(regex, cstr)
                     if (om != null) return int2(int(cstr - pstr), int(om - pstr))
                 }
                 cstr++
             }
         } else {
             while (int(*cstr) != 0) {
-                let om = invoke(root.fun2, regex, root, cstr)
+                let om = re_match_at(regex, cstr)
                 if (om != null) return int2(int(cstr - pstr), int(om - pstr))
                 cstr++
             }

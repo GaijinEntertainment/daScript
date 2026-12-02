@@ -151,7 +151,7 @@ heap string - a slice-per-element loop over a big string is O(n^2).
 
 ## Regular expressions
 
-`daslib/regex` is a pure NFA engine, not PCRE or POSIX. `daslib/regex_boost` adds the compile-time
+`daslib/regex` is a pure-daslang backtracking engine, not PCRE or POSIX. `daslib/regex_boost` adds the compile-time
 reader macro, the default for a literal pattern.
 
 ```das
@@ -172,7 +172,7 @@ takes a const `Regex`, so it works on a `let`.
 | `regex_match(var re; str; offset = 0) : int` | **Anchored** at `offset`, not a substring search. Returns the END position (`offset + length`), or `-1`. |
 | `regex_search(var re; str; offset = 0) : int2` | Scans forward. `int2(start, end)`, `end` exclusive; `int2(-1,-1)` if absent. |
 | `regex_match_all(var re; str) : array<range>` | Every match, same start/end convention. |
-| `regex_group(re, index, match)` / `regex_group_by_name(re, name, str)` | Group text; `re[index]` / `re[name]` give the `range`. Group `0` is the whole match. |
+| `regex_group(re, index, match)` / `regex_group_by_name(re, name, str)` | Group text; `re[index]` / `re[name]` give the `range`. Group `0` is the whole match; a group that took no part reads `range(-1,-1)` and `""`. |
 | `regex_foreach(var re; str; blk)` | Per-match callback taking `at : range`. |
 | `regex_replace(var re; str; replacement)` / `(...; blk)` | Template form, or a callback computing each replacement. |
 | `regex_split(var re; str) : array<string>` | Split on every match. |
@@ -189,7 +189,7 @@ Template references: `$0` / `$&` the whole match, `$1`-`$9` numbered groups, `${
 | Feature | Syntax |
 |---|---|
 | Anchors | `^` `$` |
-| Classes | `\w` `\W` `\d` `\D` `\s` `\S` `\t` `\n` `\r` `\f` `\v`; sets `[a-z]`, `[^abc]`, `[\d_]` |
+| Classes | `\w` `\W` `\d` `\D` `\s` `\S` `\t` `\n` `\r` `\f` `\v`; sets `[a-z]`, `[^abc]`, `[\d_]`; `-` is a literal first or last in a set (`[+*-]`), and `[z-a]` or `[\d-x]` does not compile |
 | Quantifiers | greedy `+` `*` `?` `{n}` `{n,}` `{n,m}`; lazy `+?` `*?` `??` `{n,m}?` |
 | Groups | `(...)`, non-capturing `(?:...)`, named `(?P<name>...)` |
 | Lookahead, word boundary | `(?=...)`, `(?!...)`; `\b`, `\B` |

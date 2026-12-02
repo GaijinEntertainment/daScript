@@ -136,12 +136,12 @@ def test_a_greedy_group_that_gives_back_keeps_the_captures_of_the_kept_passes(t 
     t |> run("every pass given back leaves the group empty") @(t : T?) {
         var re <- regex_compile("(a|b)*a")
         t |> equal(regex_match(re, "a"), 1)
-        t |> equal(re[1], range(0))
+        t |> equal(re[1], range(-1, -1))
     }
     t |> run("a run that fails leaves no capture behind") @(t : T?) {
         var re <- regex_compile("((a)*b|ac)")
         t |> equal(regex_match(re, "ac"), 2)
-        t |> equal(re[2], range(0))
+        t |> equal(re[2], range(-1, -1))
     }
     t |> run("a match leaves the stacks of every quantifier empty") @(t : T?) {
         var re <- regex_compile("x((ab)*a)+b")
@@ -214,5 +214,51 @@ def test_a_generated_string_matches_its_quantified_pattern(t : T?) {
             let s = re_gen(re, rnd)
             t |> equal(length(s), regex_match(re, s), "{pat} generated [{s}]")
         }
+    }
+}
+
+[test(description = "a greedy group under ? or a count gives back a character of its last pass before it gives back the pass")]
+def test_a_greedy_group_gives_back_inside_its_last_pass(t : T?) {
+    t |> run("under ?") @(t : T?) {
+        var re <- regex_compile("(a+)?a")
+        t |> equal(regex_match(re, "aab"), 2)
+        t |> equal(re[1], range(0, 1))
+        var star <- regex_compile("(a*)?a")
+        t |> equal(regex_match(star, "aa"), 2)
+        t |> equal(star[1], range(0, 1))
+    }
+    t |> run("under a count") @(t : T?) {
+        var re <- regex_compile("(a+)\{0,2\}a")
+        t |> equal(regex_match(re, "aab"), 2)
+        t |> equal(re[1], range(0, 1))
+    }
+    t |> run("the shorter alternative of the pass") @(t : T?) {
+        var re <- regex_compile("(ab|a)?.")
+        t |> equal(regex_match(re, "ab"), 2)
+        t |> equal(re[1], range(0, 1))
+    }
+}
+
+[test(description = "a capture written on a path the match gave up is gone: a counted group that fell short, the inside of a lookahead whose rest failed, the inside of a negative lookahead")]
+def test_an_abandoned_path_leaves_no_capture(t : T?) {
+    t |> run("a counted group that fell short") @(t : T?) {
+        var re <- regex_compile("(?:(a)\{2\}b|ac)")
+        t |> equal(regex_match(re, "ac"), 2)
+        t |> equal(re[1], range(-1, -1))
+    }
+    t |> run("a lookahead whose rest failed") @(t : T?) {
+        var re <- regex_compile("(?:(?=(a))ab|ac)")
+        t |> equal(regex_match(re, "ac"), 2)
+        t |> equal(re[1], range(-1, -1))
+    }
+    t |> run("a lookahead whose rest matched keeps it") @(t : T?) {
+        var re <- regex_compile("(?=(a))ab")
+        t |> equal(regex_match(re, "ab"), 2)
+        t |> equal(re[1], range(0, 1))
+    }
+    t |> run("a negative lookahead whose inside matched") @(t : T?) {
+        var re <- regex_compile("(?:(?!(a))x|ab)")
+        t |> equal(regex_match(re, "ab"), 2)
+        t |> equal(re[1], range(-1, -1))
     }
 }
