@@ -779,13 +779,22 @@ namespace das {
         return names;
     }
 
+    static vector<RequireDecl> parsedRequireDecls ( const ProgramPtr & program ) {
+        vector<RequireDecl> decls;
+        for ( const auto & decl : program->allRequireDecl ) {
+            if ( get<4>(decl).fileInfo ) decls.push_back({get<1>(decl), get<3>(decl)});
+        }
+        return decls;
+    }
+
     // src/ast/ARCHITECTURE_COMPILE_MODULES.md#cache-prefix
     void recordCompiledModule ( AstSerializer * write, const FileAccessPtr & access, const string & fileName,
             const ProgramPtr & program, Module * module ) {
         int64_t size = -1;
         uint64_t hash = 0;
         stampModuleSource(access, fileName, size, hash);
-        write->parsedModules.push_back({fileName, hash, size, program, module, collectRequireNames(access->getFileInfo(fileName), access)});
+        write->parsedModules.push_back({fileName, hash, size, program, module, collectRequireNames(access->getFileInfo(fileName), access),
+            parsedRequireDecls(program)});
     }
 
     bool trySerializeProgramModule (
@@ -837,6 +846,8 @@ namespace das {
         decltype(program->moduleCacheDependencies) savedDeps;
         uint32_t reqCount = 0;
         vector<string> savedReq;
+        uint32_t declCount = 0;
+        vector<RequireDecl> savedDecls;
         if ( !serializer_read->trySerialize([&](AstSerializer & serializer) {
             serializer << saved_hash;
             serializer << saved_size;
@@ -861,11 +872,19 @@ namespace das {
                 for ( auto & req : savedReq ) {
                     serializer.serializeTemp(req);
                 }
+                serializer << declCount;
+                if ( declCount <= SER_MAX_MACRO_DEPS ) {
+                    savedDecls.resize(declCount);
+                    for ( auto & decl : savedDecls ) {
+                        serializer.serializeTemp(decl.name);
+                        serializer << decl.isPublic;
+                    }
+                }
             }
             serializer << payload_size;
-        }) || depCount > SER_MAX_MACRO_DEPS || reqCount > SER_MAX_MACRO_DEPS ) {
+        }) || depCount > SER_MAX_MACRO_DEPS || reqCount > SER_MAX_MACRO_DEPS || declCount > SER_MAX_MACRO_DEPS ) {
             serializer_read->seenNewModule = true;
-            serializer_read->failed = depCount > SER_MAX_MACRO_DEPS || reqCount > SER_MAX_MACRO_DEPS;
+            serializer_read->failed = depCount > SER_MAX_MACRO_DEPS || reqCount > SER_MAX_MACRO_DEPS || declCount > SER_MAX_MACRO_DEPS;
             if ( !serializer_read->quietCache ) logs << "ser: read failed '" << fileName << "'\n";
             return false;
         }
@@ -930,6 +949,16 @@ namespace das {
                 return false;
             }
         }
+        for ( const auto & decl : savedDecls ) {
+            if ( !access->canBeRequired(decl.name, fileName, decl.isPublic) ) {
+                serializer_read->seenNewModule = true;
+                serializer_read->failed = true;
+                serializer_read->cutoffFile = fileName;
+                serializer_read->cutoffReason = "project rejects require '" + decl.name + "'";
+                if ( !serializer_read->quietCache ) logs << "ser: project rejects require '" << decl.name << "' in '" << fileName << "'\n";
+                return false;
+            }
+        }
 
         size_t payload_start = serializer_read->buffer->bufferPos;
         // a marked record is never served - src/ast/ARCHITECTURE.md#module-cache-read
@@ -978,7 +1007,8 @@ namespace das {
             // must round-trip through the deserialized program or the next write drops them
             program->moduleCacheDependencies = das::move(savedDeps);
             if ( serializer_write != nullptr ) {
-                serializer_write->parsedModules.push_back({fileName, file_hash, file_size, program, program->thisModule.get(), das::move(savedReq)});
+                serializer_write->parsedModules.push_back({fileName, file_hash, file_size, program, program->thisModule.get(), das::move(savedReq),
+                    das::move(savedDecls)});
             }
             return true;
         }
@@ -1376,6 +1406,7 @@ namespace das {
         DasParserState parserState;
         parserState.g_Access = access.get();
         parserState.g_Program = program;
+        parserState.g_FileName = fileName;
         parserState.das_def_tab_size = daScriptEnvironment::getBound()->das_def_tab_size;
         parserState.das_gen2_make_syntax = policies.gen2_make_syntax;
         yyscan_t scanner = nullptr;
@@ -1471,7 +1502,7 @@ namespace das {
             auto serializer_write = stream.write;
             if ( serializer_write != nullptr && !program->failed() ) {    // a failed module is no record (a persistent stream's later writeback would carry it)
                 serializer_write->parsedModules.push_back({fileName, file_hash, file_size, program, program->thisModule.get(),
-                    collectRequireNames(access->getFileInfo(fileName), access)});
+                    collectRequireNames(access->getFileInfo(fileName), access), parsedRequireDecls(program)});
             }
             return program;
         }
@@ -1963,7 +1994,7 @@ namespace das {
         // from the cursor: a late walk (requireModuleNow) writes back mid-compile, and the host's
         // writeback at its end must not repeat those records
         for ( size_t pi = serializer_write->writtenModules; pi < serializer_write->parsedModules.size(); ++pi ) {
-            auto & [fileName, fileHash, fileSize, program, thisModule, requireNames] = serializer_write->parsedModules[pi];
+            auto & [fileName, fileHash, fileSize, program, thisModule, requireNames, requireDecls] = serializer_write->parsedModules[pi];
             *serializer_write << fileHash;
             *serializer_write << fileSize;
             *serializer_write << const_cast<string &>(fileName);
@@ -1982,6 +2013,12 @@ namespace das {
             *serializer_write << reqCount;
             for ( auto & req : requireNames ) {
                 *serializer_write << req;
+            }
+            uint32_t declCount = uint32_t(requireDecls.size());
+            *serializer_write << declCount;
+            for ( auto & decl : requireDecls ) {
+                *serializer_write << decl.name;
+                *serializer_write << decl.isPublic;
             }
             // record length, backpatched after the payload: lets the reader skip a record
             // that fails to deserialize for an UNCHANGED file and keep serving later ones.

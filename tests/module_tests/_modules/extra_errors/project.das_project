@@ -42,7 +42,7 @@ def module_get(req, from : string) : module_info {
 
 [export]
 def can_module_be_required(mod : string; fname : string; isPublic : bool) : bool {
-    return mod != "private_mod"
+    return mod != "private_mod" && (mod != "fio_core" || ends_with(fname, "/trusted.das"))
 }
 
 [export]

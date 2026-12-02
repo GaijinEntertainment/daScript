@@ -199,6 +199,42 @@ def test_compile_file_module_cache(t : T?) {
     rmdir_rec(tmp, err)
 }
 
+[test(description = "A record an allowing compile wrote is refused by a project that forbids a require the text scan misses - a hidden require, a hidden public, a hidden duplicate", timeout = 1200)]
+def test_hidden_require_not_served(t : T?) {
+    if (aot_host_skips(t)) return
+    var terr : string
+    let tmp = create_temp_directory("das_mc_hr", terr)
+    if (empty(tmp)) {
+        t |> failure("create_temp_directory: {terr}")
+        return
+    }
+    let root = get_das_root()
+    let fixtures = "{root}/tests/module_cache/_fixtures"
+    let project = "{fixtures}/mc_hidden_require_deny.das_project"
+    let spellings <- [
+        ("hidden", "require/*x*/fio_core public"),
+        ("public", "require fio_core /*x*/public"),
+        ("duplicate", "require fio_core\nrequire/*x*/fio_core public")
+    ]
+    for ((name, req) in spellings) {
+        t |> run(name) @(t : T?) {
+            let rootFile = path_join(tmp, "mc_hr_{name}.das")
+            fwrite(rootFile, "options gen2\n{req}\n[export]\ndef main \{\n\}\n")
+            let drv = ("{enter_dir(tmp)} {get_full_file_name(das_exe())} -dasroot {root} "
+                + "{fixtures}/mc_hidden_require_drv.das -- {rootFile} {project}")
+            var out : string
+            let ok = run_child_reported(t, name, drv, out, "MC_HR_ALLOW COMPILED")
+            t |> success(ok && !served(out, rootFile), "the forbidden module is not served:\n{out}")
+            let failed = find(out, "MC_HR_DENY FAILED") >= 0
+            t |> success(failed, "the project rejects the compile:\n{out}")
+            let named = find(out, "module 'fio_core' can't be required here") >= 0
+            t |> success(named, "the hook names the module:\n{out}")
+        }
+    }
+    var err : string
+    rmdir_rec(tmp, err)
+}
+
 [test(description = "A program served from the module cache still answers which modules it used through a typedef", timeout = 1200)]
 def test_typedef_use_survives_the_cache(t : T?) {
     if (aot_host_skips(t)) return

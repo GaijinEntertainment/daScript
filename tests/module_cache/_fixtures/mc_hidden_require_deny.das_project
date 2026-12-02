@@ -1,0 +1,11 @@
+options gen2
+
+[export]
+def module_get(req, from : string) : tuple<string; string; string> const {
+    return (req, "{req}.das", "")
+}
+
+[export]
+def can_module_be_required(mod : string; fname : string; isPublic : bool) : bool {
+    return !(mod == "fio_core" && isPublic)
+}

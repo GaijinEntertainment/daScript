@@ -58,6 +58,11 @@ a module's dependencies without touching its bytes, and a record served then wou
 dependency set. Both sides are one function, so a require only the walk knows - a host's
 `parseCustomRequire` - compares equal to itself instead of cutting the stream on every warm read.
 That mismatch is a cutoff (`require set changed`), since the modules after it may have moved too.
+The header also carries every require the parser declared - module and `public` - and the
+reader asks the compile's `canBeRequired` about each for the record's file before it serves: the
+collector misses a require a comment hides (`require/*c*/m`, `require m /*c*/public`), and a
+served module skips the parser that asks. A refusal is a cutoff; the module reparses and the
+parser reports it. The parser, like the scan, names the parsed file - never a `#line` directive's.
 The first mismatch is the cutoff: the reader marks the stream failed, the
 module and everything after it parse from source, and the writer rewrites the whole file - the
 served records re-serialized from the modules the reader restored, then the freshly parsed
