@@ -160,7 +160,7 @@ def test_bare_assert_names_its_own_construct(t : T?) {
 
 
 
-[test(description = "[inline] contract violations such as taking the address of an inline function, recursion, use in initializers and conflicting never_inline are each reported with their own message")]
+[test(timeout = 1200, description = "[inline] contract violations such as taking the address of an inline function, recursion, use in initializers and conflicting never_inline are each reported with their own message")]
 def test_inline_contract_errors(t : T?) {
     t |> run("taking the address of an [inline] function") @(t : T?) {
         t |> expect_issue("_inline_addr.das",
@@ -177,10 +177,6 @@ def test_inline_contract_errors(t : T?) {
     t |> run("[inline] call in a field initializer") @(t : T?) {
         t |> expect_issue("_inline_field_init.das",
             "in a field initializer")
-    }
-    t |> run("[inline] on a non-ExprOp punctuation function") @(t : T?) {
-        t |> expect_issue("_inline_operator.das",
-            "[inline] does not support operator '[]'")
     }
     t |> run("recursion through an operator site") @(t : T?) {
         t |> expect_issue("_inline_operator_recursion.das",

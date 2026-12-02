@@ -124,23 +124,6 @@ namespace das {
         };
 
 
-        // operator names dispatched through ExprOp1/2/3 - the node kinds the splicer plans.
-        // punctuation dispatched elsewhere ([] via ExprAt, ??, properties) stays refused
-        bool exprOpDispatchedName ( const string & name ) {
-            static const das_hash_set<string> ops = {
-                // unary (ExprOp1); ++/-- pre, +++/--- post
-                "!", "~", "++", "--", "+++", "---",
-                // binary (ExprOp2); +/-/* /% shared with unary by arity
-                "+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", "<<<", ">>>",
-                "&&", "||", "^^", "==", "!=", ">", "<", ">=", "<=",
-                "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=",
-                "<<=", ">>=", "<<<=", ">>>=", "&&=", "||=", "^^=",
-                // ternary (ExprOp3)
-                "?"
-            };
-            return ops.find(name) != ops.end();
-        }
-
         // where the function's code was written: the root generic for an instance
         // (getOriginPtr walks the fromGeneric chain), the function itself otherwise
         Function * originOf ( Function * fn ) {
@@ -1845,13 +1828,6 @@ namespace das {
         if ( fn->generator ) { err = "[inline] does not support generators"; return false; }
         if ( fn->lambda ) { err = "[inline] does not support lambdas"; return false; }
         if ( fn->isCustomProperty || fn->propertyFunction ) { err = "[inline] does not support property functions"; return false; }
-        // ExprOp-dispatched operator overloads splice; punctuation functions whose
-        // call sites are other node kinds ([], ??, properties) can't honor the contract
-        const string & plainName = originOf(fn)->name;
-        if ( !isPlainIdentifier(plainName) && !exprOpDispatchedName(plainName) ) {
-            err = "[inline] does not support operator '" + plainName + "' - its call sites do not splice";
-            return false;
-        }
         if ( fn->result && !fn->result->isVoid() ) {
             if ( fn->result->ref ) { err = "[inline] result must be by-value (or void)"; return false; }
             // the splice dissolves the call boundary a `#` result's lifetime is fenced to (30915)
