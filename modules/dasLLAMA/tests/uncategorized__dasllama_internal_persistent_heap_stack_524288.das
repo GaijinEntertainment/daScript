@@ -14,7 +14,13 @@ require dasllama/dasllama_vad   // load_vad_model, vad_probs_cpu: the load from 
 require dasllama/dasllama_math   // with_dasllama_jobque_
 require _image_memory   // read_page_aligned, zero_bytes: a host's own copy of the bin
 require _kv_prefix_cells   // the context file's cells on a synthetic Config
-require _tower_twin   // twin_rows_held: a twin's held verdict on synthetic rows
+require _tower_twin   // twin_rows_held: a twin's held verdict on synthetic rows; cpu_home_refused, gpu_tower_declines
+require dasllama/dasllama_qwen3a   // Qwen3aTower, qwen3a_encode: a GPU-flavored audio image on the CPU home
+require dasllama/dasllama_gemma3v   // the four vision towers' GPU-flavored images on the CPU home, and their CPU images
+require dasllama/dasllama_gemma4v
+require dasllama/dasllama_qwen25v
+require dasllama/dasllama_qwen3v
+require dasllama/dasllama_tokenizer   // load_tokenizer_auto: a snapshot directory's tokenizer
 require _compares   // probe_fails, probe_counts: a verdict's failed asserts and skips counted
 require strings   // find: a refusal's words; starts_with: a blind entry no other opens
 require dasllama/dasllama_gpu_rail   // RailProfSums, rail_prof_lines: the homes' one profile report
@@ -567,4 +573,160 @@ def test_vulkan_census_verdict_branches(t : T?) {
     t |> equal(vk_fails(served, false), 1, "the KHR row stride holds over both DeltaNet rows and none dispatched its entry: it fails")
     served[NOTE_VK_DELTANET] = 1l
     t |> equal(vk_probe(served), int2(0, 1), "a DeltaNet row did not run: the entry skips")
+}
+
+[test(description = "qwen3a_encode on a GPU-flavored tower asked on the CPU home refuses by name before it sizes the CPU chain's cblob requant image")]
+def test_qwen3a_gpu_image_no_cpu_requant(t : T?) {
+    let tw = Qwen3aTower(core = AudioTower(n_mel = 128l, d_model = 32l, n_head = 2l, n_ctx = QWEN3A_TOK_PER_CHUNK,
+        dev_backend = TowerDev.metal), n_ch = 4l, proj_dim = 32l, cq8 = true)
+    var inscope s <- make_encoder_state(tw.core)
+    var inscope cs = Qwen3aConvState()
+    var inscope win = MelChunk(n_mel = 128l, n_len = QWEN3A_CHUNK)
+    win.data |> resize(128l * QWEN3A_CHUNK)
+    cpu_home_refused(t, "qwen3a") $ {
+        qwen3a_encode(tw, s, cs, win)
+    }
+    t |> equal(long_length(cs.xq), 0l, "the refused encode sized no cblob requant image")
+}
+
+[test(description = "A GPU-flavored gemma3v image asked on the CPU home refuses by name having sized the residual rows a device chain lands and none of the CPU block scratch")]
+def test_gemma3v_gpu_image_no_cpu_scratch(t : T?) {
+    let tw = Gemma3vTower(image_px = 28l, patch = 14l, patch_dim = 588l, merge = 2l, n_embd = 8l, n_head = 2l, n_ff = 8l,
+        ff_pad = 8l, proj_dim = 8l, dev_backend = TowerDev.metal)
+    var inscope st = Gemma3vState()
+    var inscope planes : array<float>
+    planes |> resize(28l * 28l * 3l)
+    var inscope out : array<float>
+    cpu_home_refused(t, "gemma3v") $ {
+        gemma3v_encode(tw, st, planes, 28l, 28l, out)
+    }
+    t |> equal(long_length(st.x), 4l * tw.n_embd, "the residual rows sized for a device chain's landing")
+    t |> success(empty(st.xb) && empty(st.xb2) && empty(st.qq) && empty(st.h), "no CPU block scratch on the GPU image")
+}
+
+[test(description = "A GPU-flavored gemma4v image asked on the CPU home refuses by name having sized the residual rows a device chain lands and none of the CPU block scratch")]
+def test_gemma4v_gpu_image_no_cpu_scratch(t : T?) {
+    let tw = Gemma4vTower(patch = 16l, patch_dim = 768l, merge = 3l, pos_entries = 3l, n_embd = 8l, n_head = 2l, n_ff = 8l,
+        proj_dim = 8l, dev_backend = TowerDev.metal)
+    var inscope st = Gemma4vState()
+    var inscope planes : array<float>
+    planes |> resize(48l * 48l * 3l)
+    var inscope out : array<float>
+    cpu_home_refused(t, "gemma4v") $ {
+        gemma4v_encode(tw, st, planes, 48l, 48l, out)
+    }
+    t |> equal(long_length(st.x), 9l * tw.n_embd, "the residual rows sized for a device chain's landing")
+    t |> success(empty(st.xb) && empty(st.xb2) && empty(st.qq) && empty(st.hg) && empty(st.hu), "no CPU block scratch on the GPU image")
+}
+
+[test(description = "A GPU-flavored qwen25v image asked on the CPU home refuses by name having sized the merger rows a device chain lands and none of the CPU block scratch")]
+def test_qwen25v_gpu_image_no_cpu_scratch(t : T?) {
+    let tw = Qwen25vTower(patch = 14l, patch_dim = 588l, merge = 2l, win_px = 28l, n_embd = 8l, n_head = 2l, n_ff = 8l,
+        ff_pad = 8l, proj_dim = 8l, dev_backend = TowerDev.metal)
+    var inscope st = Qwen25vState()
+    var inscope planes : array<float>
+    planes |> resize(28l * 28l * 3l)
+    var inscope out : array<float>
+    cpu_home_refused(t, "qwen25v") $ {
+        qwen25v_encode(tw, st, planes, 28l, 28l, out)
+    }
+    t |> equal(long_length(st.mout), tw.proj_dim, "the merger rows sized for a device chain's landing")
+    t |> success(empty(st.x) && empty(st.xn) && empty(st.qq) && empty(st.hg) && empty(st.m0), "no CPU block scratch on the GPU image")
+}
+
+[test(description = "A GPU-flavored deepstack qwen3v image asked on the CPU home refuses by name having sized none of the CPU block or deepstack-tap scratch")]
+def test_qwen3v_gpu_image_no_cpu_scratch(t : T?) {
+    let tw = Qwen3vTower(patch = 16l, patch_dim = 768l, merge = 2l, pos_side = 2l, n_embd = 8l, n_head = 2l, n_ff = 8l,
+        ff_pad = 8l, proj_dim = 8l, n_deepstack = 1l, dev_backend = TowerDev.metal)
+    var inscope st = Qwen3vState()
+    var inscope planes : array<float>
+    planes |> resize(32l * 32l * 3l)
+    var inscope out : array<float>
+    cpu_home_refused(t, "qwen3v") $ {
+        qwen3v_encode(tw, st, planes, 32l, 32l, out)
+    }
+    t |> equal(long_length(st.ds_slice), tw.proj_dim, "the merger staging sized for a device chain's landing")
+    t |> success(empty(st.x) && empty(st.xn) && empty(st.qkv) && empty(st.hu) && empty(st.m0) && empty(st.ds_mid), "no CPU block or deepstack-tap scratch on the GPU image")
+}
+
+def private metal_chain_declines_cpu_image(t : T?; what : string; encode : block<() : void>) {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        var inscope d0 <- gpu_tower_declines(TowerFamily.vision)
+        let f0 = d0?["flavor"] ?? 0l
+        try {
+            invoke(encode)
+        } recover {
+            to_log(LOG_INFO, "{what}: the empty CPU image's encode stopped past the Metal chain's decline\n")
+        }
+        var inscope d1 <- gpu_tower_declines(TowerFamily.vision)
+        t |> equal((d1?["flavor"] ?? 0l) - f0, 1l, "{what}: the Metal chain declined the CPU image on its home, not its quant")
+    } else {
+        t |> skip("the Metal block chain's home check - no das_metal in this build")
+    }
+}
+
+[test(description = "On a das_metal build a CPU-home gemma3v image that is not q8, encoded outside the CPU-home scope, is declined by the Metal block chain on its home - one flavor decline counted - whatever its quant")]
+def test_gemma3v_metal_chain_declines_cpu_image(t : T?) {
+    let tw = Gemma3vTower(image_px = 28l, patch = 14l, patch_dim = 588l, merge = 2l, n_embd = 64l, n_head = 1l, n_ff = 64l, ff_pad = 64l, proj_dim = 64l)
+    var inscope st = Gemma3vState()
+    var inscope planes : array<float>
+    planes |> resize(28l * 28l * 3l)
+    var inscope out : array<float>
+    metal_chain_declines_cpu_image(t, "gemma3v") $ {
+        gemma3v_encode(tw, st, planes, 28l, 28l, out)
+    }
+}
+
+[test(description = "On a das_metal build a CPU-home gemma4v image of bf16 blocks, not q8, encoded outside the CPU-home scope, is declined by the Metal block chain on its home - one flavor decline counted - whatever its quant")]
+def test_gemma4v_metal_chain_declines_cpu_image(t : T?) {
+    let tw = Gemma4vTower(patch = 16l, patch_dim = 768l, merge = 3l, pos_entries = 3l, n_embd = 64l, n_head = 1l, n_ff = 64l,
+        proj_dim = 64l, blk_bf16 = true, layer_w = 8l, layer_w_stride = 8l)
+    var inscope st = Gemma4vState()
+    var inscope planes : array<float>
+    planes |> resize(48l * 48l * 3l)
+    var inscope out : array<float>
+    metal_chain_declines_cpu_image(t, "gemma4v") $ {
+        gemma4v_encode(tw, st, planes, 48l, 48l, out)
+    }
+}
+
+[test(description = "On a das_metal build a CPU-home qwen3v image that is not q8, encoded outside the CPU-home scope, is declined by the Metal block chain on its home - one flavor decline counted - whatever its quant")]
+def test_qwen3v_metal_chain_declines_cpu_image(t : T?) {
+    let tw = Qwen3vTower(patch = 16l, patch_dim = 768l, merge = 2l, pos_side = 2l, n_embd = 64l, n_head = 1l, n_ff = 64l, ff_pad = 64l, proj_dim = 64l)
+    var inscope st = Qwen3vState()
+    var inscope planes : array<float>
+    planes |> resize(32l * 32l * 3l)
+    var inscope out : array<float>
+    metal_chain_declines_cpu_image(t, "qwen3v") $ {
+        qwen3v_encode(tw, st, planes, 32l, 32l, out)
+    }
+}
+
+def private write_tokenizer_snapshot(dir : string) : bool {
+    let config = "\{\"model_type\":\"llama\",\"vocab_size\":4,\"eos_token_id\":[3]\}"
+    let tokenizer = ("\{\"model\":\{\"type\":\"BPE\",\"vocab\":\{\"a\":0,\"b\":1,\"ab\":2\},\"merges\":[\"a b\"]\},"
+        + "\"added_tokens\":[\{\"id\":3,\"content\":\"<|end|>\",\"special\":true\}],"
+        + "\"pre_tokenizer\":\{\"type\":\"Split\",\"pattern\":\{\"Regex\":\"\\\\p\{N\}\{1,3\}\"\}\}\}")
+    let config_tok = "\{\"bos_token\":\"<|end|>\",\"add_bos_token\":false\}"
+    return (fwrite(path_join(dir, "config.json"), config) && fwrite(path_join(dir, "tokenizer.json"), tokenizer)
+        && fwrite(path_join(dir, "tokenizer_config.json"), config_tok))
+}
+
+[test(description = "A snapshot directory holding config.json, tokenizer.json and tokenizer_config.json and no weight file loads as a byte-level BPE tokenizer: llama3's split regex names llama-bpe, the merge joins its pair, the added token is control and the specials read off the two configs")]
+def test_tokenizer_snapshot_without_weights(t : T?) {
+    let dir = path_join(test_temp_dir(), "dasllama_tokenizer_snapshot")
+    mkdir_rec(dir)
+    t |> success(write_tokenizer_snapshot(dir), "the snapshot's three files are written")
+    var tk <- load_tokenizer_auto(dir)
+    t |> equal(tk.kind, TokKind.bpe, "a snapshot tokenizer is byte-level BPE")
+    t |> equal(tk.bpe.pre, "llama-bpe", "llama3's three-digit split names llama-bpe")
+    t |> equal(length(tk.bpe.vocab), 4, "three pieces and the added token")
+    t |> equal(tk.bpe.token_type[3], 3l, "the special added token is control")
+    t |> equal(tk.bpe.bos_id, 3l, "BOS off tokenizer_config.json's spelling")
+    t |> equal(tk.bpe.eos_id, 3l, "EOS off config.json's list")
+    t |> success(!tk.bpe.add_bos, "add_bos_token false")
+    var inscope ids <- encode(tk, "ab", false)
+    t |> equal(length(ids), 1, "the merge joins a and b: {ids}")
+    t |> equal(ids[0], 2l, "into the piece ab")
+    delete tk
 }

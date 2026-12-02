@@ -151,34 +151,6 @@ def test_tokenizer_snapshot_twins(t : T?) {
 
 //! a snapshot tokenizer written to `dir`: config.json, a three-piece byte-level BPE tokenizer.json on llama3's split
 //! regex with one merge and one added token, and tokenizer_config.json spelling BOS - no weight file
-def private write_tokenizer_snapshot(dir : string) : bool {
-    let config = "\{\"model_type\":\"llama\",\"vocab_size\":4,\"eos_token_id\":[3]\}"
-    let tokenizer = ("\{\"model\":\{\"type\":\"BPE\",\"vocab\":\{\"a\":0,\"b\":1,\"ab\":2\},\"merges\":[\"a b\"]\},"
-        + "\"added_tokens\":[\{\"id\":3,\"content\":\"<|end|>\",\"special\":true\}],"
-        + "\"pre_tokenizer\":\{\"type\":\"Split\",\"pattern\":\{\"Regex\":\"\\\\p\{N\}\{1,3\}\"\}\}\}")
-    let config_tok = "\{\"bos_token\":\"<|end|>\",\"add_bos_token\":false\}"
-    return (fwrite(path_join(dir, "config.json"), config) && fwrite(path_join(dir, "tokenizer.json"), tokenizer)
-        && fwrite(path_join(dir, "tokenizer_config.json"), config_tok))
-}
-
-[test(description = "A snapshot directory holding config.json, tokenizer.json and tokenizer_config.json and no weight file loads as a byte-level BPE tokenizer: llama3's split regex names llama-bpe, the merge joins its pair, the added token is control and the specials read off the two configs")]
-def test_tokenizer_snapshot_without_weights(t : T?) {
-    let dir = path_join(test_temp_dir(), "dasllama_tokenizer_snapshot")
-    mkdir_rec(dir)
-    t |> success(write_tokenizer_snapshot(dir), "the snapshot's three files are written")
-    var tk <- load_tokenizer_auto(dir)
-    t |> equal(tk.kind, TokKind.bpe, "a snapshot tokenizer is byte-level BPE")
-    t |> equal(tk.bpe.pre, "llama-bpe", "llama3's three-digit split names llama-bpe")
-    t |> equal(length(tk.bpe.vocab), 4, "three pieces and the added token")
-    t |> equal(tk.bpe.token_type[3], 3l, "the special added token is control")
-    t |> equal(tk.bpe.bos_id, 3l, "BOS off tokenizer_config.json's spelling")
-    t |> equal(tk.bpe.eos_id, 3l, "EOS off config.json's list")
-    t |> success(!tk.bpe.add_bos, "add_bos_token false")
-    var inscope ids <- encode(tk, "ab", false)
-    t |> equal(length(ids), 1, "the merge joins a and b: {ids}")
-    t |> equal(ids[0], 2l, "into the piece ab")
-    delete tk
-}
 
 [test(description = "Without an add_bos_token key, BOS defaults on only for the llama-bpe and tekken pre-tokenizers, so the qwen35 vocab encodes Once upon a time to four ids with no BOS")]
 def test_tokenizer_bos_default(t : T?) {

@@ -651,30 +651,3 @@ def test_qwen3v_lane_knob(t : T?) {
         tt |> equal(qwen3v_serves_q8(), !(qwen3v_gpu_exact_serves() || float_batch_override_active()), "reset returns to the policy default")
     }
 }
-
-[test(description = "A GPU-flavored deepstack qwen3v image asked on the CPU home refuses by name having sized none of the CPU block or deepstack-tap scratch")]
-def test_qwen3v_gpu_image_no_cpu_scratch(t : T?) {
-    let tw = Qwen3vTower(patch = 16l, patch_dim = 768l, merge = 2l, pos_side = 2l, n_embd = 8l, n_head = 2l, n_ff = 8l,
-        ff_pad = 8l, proj_dim = 8l, n_deepstack = 1l, dev_backend = TowerDev.metal)
-    var inscope st = Qwen3vState()
-    var inscope planes : array<float>
-    planes |> resize(32l * 32l * 3l)
-    var inscope out : array<float>
-    cpu_home_refused(t, "qwen3v") $ {
-        qwen3v_encode(tw, st, planes, 32l, 32l, out)
-    }
-    t |> equal(long_length(st.ds_slice), tw.proj_dim, "the merger staging sized for a device chain's landing")
-    t |> success(empty(st.x) && empty(st.xn) && empty(st.qkv) && empty(st.hu) && empty(st.m0) && empty(st.ds_mid), "no CPU block or deepstack-tap scratch on the GPU image")
-}
-
-[test(description = "On a das_metal build a CPU-home qwen3v image that is not q8, encoded outside the CPU-home scope, is declined by the Metal block chain on its home - one flavor decline counted - whatever its quant")]
-def test_qwen3v_metal_chain_declines_cpu_image(t : T?) {
-    let tw = Qwen3vTower(patch = 16l, patch_dim = 768l, merge = 2l, pos_side = 2l, n_embd = 64l, n_head = 1l, n_ff = 64l, ff_pad = 64l, proj_dim = 64l)
-    var inscope st = Qwen3vState()
-    var inscope planes : array<float>
-    planes |> resize(32l * 32l * 3l)
-    var inscope out : array<float>
-    metal_chain_declines_cpu_image(t, "qwen3v") $ {
-        qwen3v_encode(tw, st, planes, 32l, 32l, out)
-    }
-}

@@ -458,30 +458,3 @@ def test_gemma3v_tower(t : T?) {
         gpu_tower_shutdown(TowerFamily.vision)
     }
 }
-
-[test(description = "A GPU-flavored gemma3v image asked on the CPU home refuses by name having sized the residual rows a device chain lands and none of the CPU block scratch")]
-def test_gemma3v_gpu_image_no_cpu_scratch(t : T?) {
-    let tw = Gemma3vTower(image_px = 28l, patch = 14l, patch_dim = 588l, merge = 2l, n_embd = 8l, n_head = 2l, n_ff = 8l,
-        ff_pad = 8l, proj_dim = 8l, dev_backend = TowerDev.metal)
-    var inscope st = Gemma3vState()
-    var inscope planes : array<float>
-    planes |> resize(28l * 28l * 3l)
-    var inscope out : array<float>
-    cpu_home_refused(t, "gemma3v") $ {
-        gemma3v_encode(tw, st, planes, 28l, 28l, out)
-    }
-    t |> equal(long_length(st.x), 4l * tw.n_embd, "the residual rows sized for a device chain's landing")
-    t |> success(empty(st.xb) && empty(st.xb2) && empty(st.qq) && empty(st.h), "no CPU block scratch on the GPU image")
-}
-
-[test(description = "On a das_metal build a CPU-home gemma3v image that is not q8, encoded outside the CPU-home scope, is declined by the Metal block chain on its home - one flavor decline counted - whatever its quant")]
-def test_gemma3v_metal_chain_declines_cpu_image(t : T?) {
-    let tw = Gemma3vTower(image_px = 28l, patch = 14l, patch_dim = 588l, merge = 2l, n_embd = 64l, n_head = 1l, n_ff = 64l, ff_pad = 64l, proj_dim = 64l)
-    var inscope st = Gemma3vState()
-    var inscope planes : array<float>
-    planes |> resize(28l * 28l * 3l)
-    var inscope out : array<float>
-    metal_chain_declines_cpu_image(t, "gemma3v") $ {
-        gemma3v_encode(tw, st, planes, 28l, 28l, out)
-    }
-}

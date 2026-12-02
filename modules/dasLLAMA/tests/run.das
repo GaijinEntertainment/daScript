@@ -339,11 +339,11 @@ def area_tests(area : string) : array<string> {
         return <- [ "test_asr_verbs.das", "test_audio.das", "test_audio_embedder.das", "test_cuda_tower_asr.das", "test_cuda_tower_blocks.das",
                     "test_cuda_tower_front.das", "test_cuda_tower_whisper_chain.das", "test_dasllama_lint_contracts.das", "test_gigaam.das",
                     "test_model_image.das", "test_rnnt.das", "test_tower_asr_kernels.das", "test_tower_helpers.das", "test_vad.das",
-                    "test_vulkan_tower_kernels.das", "test_whisper.das" ]
+                    "test_vulkan_tower_kernels.das", "test_whisper.das", "uncategorized__dasllama_internal_persistent_heap_stack_524288.das" ]
     } elif (area == "vision") {
         return <- [ "test_attn_span.das", "test_cuda_tower_blocks.das", "test_gemma3v.das", "test_gemma4uv.das", "test_gemma4v.das", "test_model_image.das",
                     "test_qwen25v.das", "test_qwen3v.das", "test_tower_helpers.das", "test_vision.das", "test_vision_chat.das",
-                    "test_vision_embedder.das", "test_vulkan_tower_kernels.das" ]
+                    "test_vision_embedder.das", "test_vulkan_tower_kernels.das", "uncategorized__dasllama_internal_persistent_heap_stack_524288.das" ]
     } elif (area == "tts") {
         return <- [ "test_cuda_tts_kernels.das", "test_f32_batch_tile_perms.das", "test_model_image.das", "test_tts_blocks.das", "test_tts_facade.das",
                     "test_tts_g2p.das", "test_tts_g2p_ru.das", "test_tts_g2p_ru_pack.das", "test_tts_kitten.das", "test_tts_kokoro.das", "test_tts_pocket.das",
@@ -474,11 +474,12 @@ let MODULE_AREAS <- {
 }
 
 //! the stocked llm files a change to the engine core reaches - a witness a family and home, the codec rig, the regions
-//! form, the segmented window, the CPU chains - beside every model-free llm file: the per-edit gate. The whole stocked
+//! form, the segmented window, the CPU chains, the micro rig of the Vulkan decode's row splits and wave - beside every
+//! model-free llm file: the per-edit gate. The whole stocked
 //! set stays the pre-merge gate (`--suite stocked` over the fleet, a pod a GPU home). Non-private: test_run_suites.das pins it
 let LLM_CORE_WITNESSES <- [
     "test_batch_decode.das", "test_deltanet.das", "test_forward.das",
-    "test_gpu_resident_gemma2_3.das", "test_gpu_resident_gemma4_e2b.das",
+    "test_gpu_resident_gemma2_3.das", "test_gpu_resident_gemma4_e2b.das", "test_gpu_resident_hc_micro.das",
     "test_gpu_resident_gemma4_moe.das", "test_gpu_resident_gptoss.das", "test_gpu_resident_hybrid.das",
     "test_gpu_resident_llama.das", "test_gpu_resident_qwen_moe.das", "test_gpu_resident_qwen2.das",
     "test_gpu_resident_qwen3.das",
@@ -486,7 +487,8 @@ let LLM_CORE_WITNESSES <- [
 
 let CUDA_WITNESSES = "test_cuda_kernels.das,test_gpu_resident_llama.das,test_gpu_resident_hybrid.das,test_gpu_resident_qwen3.das,test_gpu_resident_qwen2.das,test_gpu_resident_qwen_moe.das,test_mtp_gemma_drafter.das,test_cuda_mint.das,test_gpu_resident_gptoss.das,test_gpu_resident_gemma4_dense.das,test_gpu_resident_gemma4_moe.das"
 let KV_CODEC_WITNESSES = "test_kv_codec.das,test_vulkan_kv_codec_kernels.das,test_gpu_resident_llama.das,test_gpu_resident_qwen3.das,test_gpu_resident_qwen2.das"
-let TOKENIZER_WITNESSES = "test_tokenizer.das,test_tts_textnorm.das,test_chat.das,test_tok_seed.das"
+let TOKENIZER_WITNESSES = ("test_tokenizer.das,test_tts_textnorm.das,test_chat.das,test_tok_seed.das," +
+    "uncategorized__dasllama_internal_persistent_heap_stack_524288.das")
 //! the Metal drivers' witnesses: every llm file that requires a
 //! Metal cells fixture (`_metal_*_cells`, `_mlx_cells`) -
 //! test_run_suites.das derives that set and holds this row to it -

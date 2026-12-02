@@ -5,7 +5,8 @@ options _dasllama_internal = true
 
 // fetch_models — the fetch/verify driver over the provenance view (BRINGUP.md §2). The data
 // lives in model_specs.das (the model-set table) and profile_common's asr_catalog;
-// models_provenance renders both. Per carrier: the exact HF source (revision-pinned where
+// models_provenance renders both, and the walk takes the test fixtures (test_fixtures) beside
+// them. Per carrier: the exact HF source (revision-pinned where
 // upstream re-uploads bit-different files under the same name), canonical bytes + sha256, and
 // the on-box conversion recipe for the files no registry serves. Verify is the default;
 // --fetch downloads what is absent. Roots
@@ -438,6 +439,16 @@ def private fetch_for_run(cfg : FetchArgs) : int {
     return failed > 0 ? 1 : 0
 }
 
+//! the entries the verify walk (no `--run` / `--list`) reads: the board's under `--board`, else every provenance row and the
+//! test fixtures, which `-o` scopes like any row. Non-private: test_model_specs.das holds the fixtures to it
+def walk_entries(board : bool) : array<ProvEntry> {
+    var entries <- board ? board_provenance() : models_provenance()
+    if (!board) {
+        entries |> push_from(test_fixtures())
+    }
+    return <- entries
+}
+
 [export, tune_policy(missing = "fallback")]
 def main() : int {
     var r <- parse_args(type<FetchArgs>)
@@ -457,7 +468,7 @@ def main() : int {
     var pending = 0
     var failed = 0
     var canary_done = false
-    var entries <- cfg.board ? board_provenance() : models_provenance()
+    var entries <- walk_entries(cfg.board)
     for (e in entries) {
         if (!empty(cfg.only) && find(e.name, cfg.only) < 0) {
             continue

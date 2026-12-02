@@ -14,7 +14,7 @@ require daslib/fio
 // The shape invariants of the model-set table (../performance/model_specs.das, re-exported by
 // profile_common — the one source of truth behind llm_catalog / official_catalog /
 // models_provenance). Model-free data checks: a malformed row reds every PR before any box
-// fetches or measures against it.
+// fetches or measures against it. The online fetch skips (OFFLINE) where huggingface.co does not answer.
 
 [test(description = "Every model_specs row has a unique file key and unique display name, every official row pins provenance and parity evidence, and evidence carries exactly one prompt form while arm flags never appear without evidence")]
 def test_model_specs_invariants(t : T?) {
@@ -480,49 +480,6 @@ def test_fetch_plan_type_sibling(t : T?) {
     t |> success(find(line, "UNFETCHABLE moe/m-exps-Q4_K.gguf: no row; made by the recipe of moe/m-exps-Q2_0.gguf with its type swapped; hosted nowhere") == 0, line)
 }
 
-[test(description = "The download rail fetches a file:// source into place at its pinned size and sha256 with the file_identity sidecar beside it and no partial left, refuses bytes off the pin and removes them, keeps a short partial for the resume, and reads curl's HTTP status off its output", timeout = 1200)]
-def test_fetch_download_offline(t : T?) {
-    let dir = path_join(test_temp_dir(), "dasllama_fetch_offline")
-    var why : string
-    rmdir_rec(dir, why)
-    mkdir_rec(dir)
-    let src = path_join(dir, "src.bin")
-    fopen(src, "wb") $(f) {
-        f |> fwrite("the pinned bytes of a small model file")
-    }
-    let bytes = int64(stat(src).size)
-    let sha = file_sha256(src)
-    t |> equal(length(sha), 64, "the OS tool hashes the source")
-    let dest = path_join(dir, "got.gguf")
-    var verified = 0
-    let got = verified_download("file://{src}", "{dest}.partial", dest, "{dest}.sha", sha, bytes) $ {
-        verified++
-    }
-    t |> equal(got.end, DownloadEnd.done, "the pinned source lands")
-    t |> equal(verified, 1, "the verify hook ran once")
-    t |> equal(int64(stat(dest).size), bytes, "at its size")
-    t |> success(!stat("{dest}.partial").is_valid, "no partial file is left")
-    let side = fread("{dest}.sha")
-    t |> success(side |> starts_with("{sha}\t") && length(split(side, "\t")) == 3, "the sidecar is `<sha>\\t<size>\\t<mtime>`: {side}")
-    let off = path_join(dir, "off.gguf")
-    let wrong = verified_download("file://{src}", "{off}.partial", off, "{off}.sha", "00{slice(sha, 2)}", bytes) $ {
-        pass
-    }
-    t |> equal(wrong.end, DownloadEnd.sha_mismatch, "bytes off the pin are refused")
-    t |> equal(wrong.have_sha, sha, "naming the hash they carry")
-    t |> success(!stat(off).is_valid && !stat("{off}.partial").is_valid, "and removed")
-    let short = path_join(dir, "short.gguf")
-    let cut = verified_download("file://{src}", "{short}.partial", short, "{short}.sha", sha, bytes + 10l) $ {
-        pass
-    }
-    t |> equal(cut.end, DownloadEnd.incomplete, "a size off the pin is incomplete")
-    t |> equal(cut.have_bytes, bytes, "naming what arrived")
-    t |> success(stat("{short}.partial").is_valid, "the partial stays for the resume")
-    t |> equal(download_http_status("body\nDOWNLOAD-HTTP 403\n"), 403, "the status curl writes after the body")
-    t |> equal(download_http_status("curl: (6) Could not resolve host"), 0, "no status where curl wrote none")
-    rmdir_rec(dir, why)
-}
-
 [test(description = "The smallest pinned model file on huggingface.co fetches into the test's scratch directory through the download rail at its row's bytes and sha256; an offline box skips loudly", timeout = 1200)]
 def test_fetch_download_online(t : T?) {
     var probe = ""
@@ -587,6 +544,21 @@ def test_fixtures_pinned(t : T?) {
         var inscope held <- [for (f in fixtures); base_name(f.name); where dir_name(f.name) == "hf-tokenizers/{snap}"]
         sort(held)
         t |> equal(join(held, ","), "config.json,tokenizer.json,tokenizer_config.json", "{snap}'s snapshot tokenizer: the files it reads")
+    }
+}
+
+[test(description = "fetch_models' verify walk reads every provenance entry and every test fixture once, so `-o <fixture>` checks a fixture at its pin, and the board's walk reads no fixture")]
+def test_fetch_walk_holds_the_fixtures(t : T?) {
+    var inscope walk <- walk_entries(false)
+    let walked <- {for (e in walk); e.name}
+    var inscope fixtures <- test_fixtures()
+    var inscope provenance <- models_provenance()
+    t |> equal(length(walk), length(provenance) + length(fixtures), "the provenance entries and the fixtures, each once")
+    var inscope board <- walk_entries(true)
+    let boarded <- {for (e in board); e.name}
+    for (f in fixtures) {
+        t |> success(key_exists(walked, f.name), "the verify walk reads the fixture {f.name}")
+        t |> success(!key_exists(boarded, f.name), "the board's walk reads no fixture: {f.name}")
     }
 }
 

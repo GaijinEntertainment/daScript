@@ -41,7 +41,7 @@ fixtures between (a fixture no test names by require falls to its areas); an eng
 `MODULE_AREAS` areas whole but `llm`, where it reaches its `MODULE_WITNESSES` row (a leaf module's
 own carriers and kernel cells) or, with no row there, the CORE set - every model-free `llm` file
 and the `LLM_CORE_WITNESSES`, one stocked witness a family and home, the codec rig, the regions
-form, the segmented window, the CPU chains; `benchmarks/`'s `.das` the bench rows' files (`BENCH_WITNESSES`, the
+form, the segmented window, the CPU chains, the micro rig of the Vulkan decode's row splits and wave; `benchmarks/`'s `.das` the bench rows' files (`BENCH_WITNESSES`, the
 facade file's `test_pp_rows_capacity` among them); the
 checked-in `models/` weights `audio` whole; any non-`.das` file - `run.das` included -,
 `performance/` and `harness/` `infra` whole; any other path under the module every standing area, `llm` as
@@ -2323,8 +2323,10 @@ tools), and the
 Qwen3.5/3.6 `xml_function` codec - a replayed call's block, a reply's parse (content before the first block,
 an unterminated block, a nameless block, a malformed opener, a key written twice), and the values typed by the
 declared parameters (`tool_param_types`: a declared string stays text, a declared number or boolean goes bare).
-`test_scheduler.das` - stocked suite, `-jit` only; its model-free cells `test_take_within_stops` and `test_checkpoint_stops_plan`
-(a window's cut at the stop past a region's rows; the stops a region of fewer rows keeps, in the order given), then the continuous-batching scheduler (dasllama_scheduler) against
+`test_scheduler.das` - model-free suite, `-jit` only; its model-free cells `test_take_within_stops` and `test_checkpoint_stops_plan`
+(a window's cut at the stop past a region's rows; the stops a region of fewer rows keeps, in the order given) and
+`test_scheduler_regions_refusal` (a scheduler over a model that holds no host weight plane refused at creation, by name,
+where its streams outnumber the device regions; one stream, or a model holding its planes, served), then the continuous-batching scheduler (dasllama_scheduler) against
 `generate()` references: the model-free cells here; the model cells, `_scheduler_cells.das`'s, and the Metal n-gram
 capture cell run on their models' blocks (that entry below). Model-free: the idle chunk
 on a GPU is the wider of the 2048 floor and the driver's prompt window (`idle_chunk_default`), the CPU's one window, and
@@ -2901,7 +2903,7 @@ random weights hold every draft's probability under the floor; and a child under
 loads, prefills and steps the host-experts form on the compute timeline alone - the timelines stand without a
 transfer family (`ARCHITECTURE_GPU_VULKAN_LANDING.md#logits-transfer-queue`). Two cells load the trunk alone on the asked
 home (`DASLLAMA_CUDA=1` for CUDA): the feed cell holds the window chain and the split token command against the CPU chain on
-the taped picks at a 30% routed bar (both homes compound the same rounding over twelve layers into flat random rows); the
+the taped picks at a 40% routed bar (both homes compound the same rounding over twelve layers into flat random rows); the
 capture cell holds the n-gram ring a stop inside the window checkpoints against the ring a window ending there leaves. The
 carrier's `ssm_a` holds positive values (a decay past 1), so the window runs the per-token deltanet scan. Six cells are
 the Vulkan tier's, each skipping off the Vulkan home (`vulkan_home_asked`) and in a build without dasVulkan, and each
@@ -4492,8 +4494,9 @@ off, the device chain with the conv front and every block on the driver (encodes
 the CPU rows' scale with the CPU's transcript, a x3 mel outside the bar as
 the control, and the q8 lane's one `quant_mode` decline with no encode and its mel seat's -1; the kq lane (`ga_metal_kq_legs`, `ga_metal_kq_twin`) on
 the Q4_K carrier and, on `ru_short`, the mixed-member carrier - the Metal image's encode, every block and the mel on the
-device with no `quant_mode` decline, a K-quant mul_mm stamp counted, the ids the CPU kq chain's, the rows within the twin bar
-of the exact chain; on `ru_short` the seats' side
+device with no `quant_mode` decline, a K-quant mul_mm stamp counted, the ids the CPU kq chain's but where both picks hold
+under half the token mass (every pick's mass finite), the poisoned carrier's ids apart from the CPU's at a firm pick the
+control, the rows within the twin bar of the exact chain; on `ru_short` the seats' side
 arms - the mel seat declining on the knob, a clip under one window and a scratch past the device's largest buffer
 (`set_metal_take_max_probe_`) with no mel counted, the encode off a CPU mel (`gigaam_encode`) on the device within
 the bar, the held encoder rows handing off under their host rows and refusing them rewritten in place, the scratch past
@@ -4635,10 +4638,11 @@ off-board row and no on-box parity oracle), and the fetch of a run's missing mod
 `--run`): `test_fetch_plan` (a file's kind by its entry - url, quantize recipe, other recipe, none -, a fetched row's
 absent companions once, the bytes, the list read back, each kind's line, the room refusal, `NEEDS-ACCESS` on a 401 or
 403), `test_fetch_plan_type_sibling` (a file no row names that a row's recipe makes with its type swapped: unfetchable,
-said so, hosted nowhere), `test_fetch_download_offline` (a `file://` source through the download rail: landed with its sidecar, a hash off
-the pin refused and removed, a short transfer kept for the resume, the HTTP status read) and
-`test_fetch_download_online` (the smallest pinned huggingface.co file into the test's scratch directory at its pin; an
-offline box skips loudly).
+said so, hosted nowhere) and `test_fetch_download_online` (the smallest pinned huggingface.co file into the test's
+scratch directory at its pin; an offline box skips loudly); the test fixtures (`test_fixtures_pinned`: each pinned at a
+commit, no spec row or provenance entry) and the verify walk (`test_fetch_walk_holds_the_fixtures`: every provenance
+entry and fixture once, none on the board's walk). The download rail's own offline cell is
+`utils/common/tests/uncategorized.das`'s `test_fetch_download_offline` (repo root).
 `test_parity.das` - stocked suite; model-gated: the frozen parity gates - token for token, or on a
 `prefix_bar` carrier (the gemma-4-26B MoE, `../ARCHITECTURE_MEASUREMENT.md#fixture-prefix-bar`) the
 half-span prefix on every arm, the main arm carrying the loosened bar's control on the same live
@@ -4652,7 +4656,8 @@ CPU forms on one block, the rows collected a form and compared after it, a lost 
 `_parity_cells.das`'s, below), the gpt-oss
 shared-load double fixture; the cuts' forced streams are `_parity_cells.das`'s cells on the cuts' blocks: gpt-oss-4L,
 gemma-4-12B-12L, gemma-4-26B-A4B-6L and Qwen3.6-35B-A3B-4L UD-Q4_K_M write no confident text, so each is fed the reference's greedy stream
-(`forced_stream_within`) and every reference id held within a share of its row's top logit, the stream one step late the
+(`forced_stream_within`) and every reference id held within a share of its row's top logit - on the gemma-4-26B-A4B-6L cut
+all but one (`GEMMA4_26B_CUT_OUTSIDE_MAX`) -, the stream one step late the
 control (inside the bar on under one row in four, one in eight on the 35B cut at its 0.035 bar); those cells log the worst
 and second-worst gaps, the late count and the late stream's gaps sorted. The Qwen3-30B-A3B-7L cut has no cell: at twice its
 measured worst gap five of its 39 late ids sit inside the bar, so its parity stays the whole file's row. Every other compare
@@ -4996,7 +5001,13 @@ turns the ledger on, and with the pin off `DASLLAMA_GPU_PROF` decides), and the 
 VAD's load from bytes its host holds
 (`test_vad_from_memory`: the checked-in bin read one byte past a page boundary, its CPU probabilities those of the file
 load bit for bit after the host bytes are zeroed, a copy with 4096 bytes zeroed giving a different probability in some
-chunk, a 40-byte buffer - shorter than the 44-byte header - refused with a panic saying it is not a model).
+chunk, a 40-byte buffer - shorter than the 44-byte header - refused with a panic saying it is not a model). A GPU-flavored
+tower image on the CPU home (`cpu_home_refused`): qwen3a, gemma3v, gemma4v, qwen25v and qwen3v each refused by name, having
+sized the rows a device chain lands and none of the CPU block scratch (`test_*_gpu_image_no_cpu_*`); on a das_metal build a
+CPU image that is not q8, encoded outside the CPU-home scope, declined by the Metal block chain once, by flavor
+(`test_{gemma3v,gemma4v,qwen3v}_metal_chain_declines_cpu_image`, skipped without das_metal). A snapshot directory with
+no weight file loading as a byte-level BPE tokenizer (`test_tokenizer_snapshot_without_weights`). The file sits in the
+audio, vision, infra and llm areas and the tokenizer modules' witnesses.
 `test_vk_spv_diff_bins` and `test_vk_spv_diff_reads_a_directory`: the SPIR-V dump differ (`../harness/vk_spv_diff.das`, the
 identity gate a kernel fold's "byte-identical" claim rests on) - its four bins over two in-memory
 dumps (a changed byte and a changed length both read as moved, name order), the verdict's refusal
@@ -6214,6 +6225,9 @@ array the bake spent, its panic where the bake declines the model, and `tower_bl
 any layout and a device block under its own layout alone. `test_tower_staging_selects_the_backend`: under a Metal staging
 `tower_repack_backend` repacks none and leaves the backend a load selects active after the portable one was (the
 control: the earlier backend active before the call); it skips where the load's backend is the portable one.
+`test_encoder_state_gpu_image`: `make_encoder_state` on a GPU-flavored audio tower sizes the seats' rows (`x`, `xb`, `out`)
+and none of the CPU chain's scratch, the same tower's CPU image that scratch too; `test_audio_lane_pin_before_probe` and
+`test_gigaam_lane_pin_before_probe`: the audio and GigaAM lane picks read a pin before any probe of the home's lane.
 `test_matmul_batch.das` - model-free: the batched GEMMs against a plain double oracle under a NaN
 sentinel - the fp32 tile walk within `F32_TILE_REL` of the oracle at every tail shape with an
 `all_finite` assert and a poisoned expectation, the threaded walk bit for bit the one-lane walk (its
