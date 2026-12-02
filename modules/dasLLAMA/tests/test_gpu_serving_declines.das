@@ -43,7 +43,8 @@ require daslib/defer   // defer() { reset_rows_f32() } - a rows pin never outliv
 require strings
 require daslib/strings_boost
 require daslib/enum_trait   // the format-set drift guard walks the whole KqFmt enum
-require _gguf_writer   // write_tiny_gguf: the synthetic gguf
+require dasllama/dasllama_safetensors   // with_hf_snapshot: the head-off ask over an MLX snapshot's draft head
+require _gguf_writer   // write_safetensors, half_bytes, write_tiny_gguf: the synthetic snapshot and gguf
 require dasllama/dasllama_load   // load_gguf_streaming, FillJob: the plan-load whose model records the head ask
 
 [unused_argument(rows)]
@@ -2543,6 +2544,51 @@ def test_nextn_off_refusals(t : T?) {
         t |> success(find(refused, "speculation is asked of a model loaded without its NextN draft head ({NEXTN_OFF_ASK})") >= 0, "a speculative ask of a headless model loaded taking no head fails by name, the process asking the head now: '{refused}'")
         t |> equal(served, "", "control: a model loaded taking the head passes the ask to its own rule, the process asking none now")
     }
+}
+
+//! a one-layer MLX qwen4_exp snapshot whose draft head carries its two 8-bit input projections; "" where a write failed
+def private write_headed_snapshot() : string {
+    var err = ""
+    let dir = create_temp_directory("dasllama_st_head_", err)
+    return "" if (!empty(err))
+    var ts : array<tuple<name : string; dtype : string; shape : string; data : array<uint8>>>
+    ts |> reserve(9)
+    for (h in ["mtp.fc_embedding", "mtp.fc_hidden"]) {
+        ts |> emplace((name = "{h}.weight", dtype = "U32", shape = "[2,16]", data <- [for (i in range(2 * 64)); uint8(i & 255)]))
+        ts |> emplace((name = "{h}.scales", dtype = "F16", shape = "[2,1]", data <- half_bytes([0.5, 1.5], false)))
+        ts |> emplace((name = "{h}.biases", dtype = "F16", shape = "[2,1]", data <- half_bytes([-1.0, 1.0], false)))
+    }
+    let ple = "language_model.model.layers.0.ple.ple_embedding"
+    for (part, v in ["layer_multipliers", "ngram_heads_offsets", "ngram_heads_vocab_sizes"], [3, 0, 16]) {
+        ts |> emplace((name = "{ple}.{part}", dtype = "I64", shape = "[1]", data <- [for (b in range(8)); uint8(b == 0 ? v : 0)]))
+    }
+    let ok = write_safetensors(path_join(dir, "model.safetensors"), ts, 0) && fwrite(path_join(dir, "config.json"), HEADED_CONFIG)
+    return ok ? dir : ""
+}
+
+let private HEADED_CONFIG = "\{\"model_type\":\"qwen4_exp\",\"image_token_id\":5,\"quantization\":\{\"group_size\":64,\"bits\":8\},\"text_config\":\{\"hidden_size\":64,\"num_hidden_layers\":1,\"num_attention_heads\":4,\"num_key_value_heads\":2,\"head_dim\":16,\"max_position_embeddings\":1024,\"rms_norm_eps\":1e-06,\"rope_parameters\":\{\"rope_theta\":10000000,\"partial_rotary_factor\":0.25\},\"linear_conv_kernel_dim\":4,\"linear_key_head_dim\":16,\"linear_num_key_heads\":2,\"linear_num_value_heads\":4,\"linear_value_head_dim\":16,\"output_gate_type\":\"sigmoid\",\"hc_count\":2,\"hc_lowrank\":4,\"indexer_n_heads\":2,\"indexer_head_dim\":16,\"indexer_budget\":8,\"indexer_compress_ratio\":4,\"layer_types\":[\"full_attention\"],\"ple_layer_ids\":[1],\"ngram_size\":2,\"heads_per_ngram\":1,\"ple_embed_dim\":32,\"ple_conv_kernel_size\":4,\"eos_token_id\":1,\"mtp_num_hidden_layers\":1\}\}"
+
+//! the snapshot meta of `dir` under the head ask `on`: whether the draft head's `eh_proj` is in it, and the head count it carries
+def private snapshot_head(dir : string; on : bool) : tuple<eh_proj : bool; nextn : int64> {
+    var res = (eh_proj = false, nextn = -1l)
+    with_nextn_head_ask(on) {
+        with_hf_snapshot(dir) $(m, _bytes) {
+            res = (eh_proj = gguf_find_tensor(m, "blk.1.nextn.eh_proj.weight") >= 0, nextn = m.nextn_sidecar)
+        }
+    }
+    return res
+}
+
+[test(description = "An MLX qwen4_exp snapshot read by a load that takes no NextN head copies none of the draft head's input projection onto the host and carries no head count; the same snapshot read taking the head synthesizes the projection and carries the head, the control")]
+def test_nextn_off_snapshot_head(t : T?) {
+    let dir = write_headed_snapshot()
+    t |> success(!empty(dir), "the synthetic headed snapshot is written")
+    return if (empty(dir))
+    let on = snapshot_head(dir, true)
+    t |> success(on.eh_proj && on.nextn == 1l, "control: taking the head, the projection is synthesized and the head counted ({on})")
+    let off = snapshot_head(dir, false)
+    t |> success(!off.eh_proj && off.nextn == 0l, "taking no head, no projection is copied and no head is counted ({off})")
+    rmdir_rec(dir)
 }
 
 //! the head ask a planar shell's image, saved and mapped on the CPU home under the ask `on`, records on the mapped model

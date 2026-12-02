@@ -28,8 +28,9 @@ The mint entry points, per home and carrier kind:
 
 A load that takes no NextN head (`nextn_head_`: `DASLLAMA_NEXTN=0`, `set_nextn_head(false)`, the
 server's `mtp = 0`) reads the source's config with the head count at 0 and attaches no split head, so no
-home's mint reads, maps, uploads or keeps a head plane; the model serves plain decode, a speculative ask
-of it fails by name, and a head a home cannot serve never fails such a load. With the head taken, a head
+home's mint reads, maps, uploads or keeps a head plane - an MLX snapshot's draft-head projection included; the
+model records the ask (`Model.nextn_ask`), so its re-arm re-parses under it and a speculative ask of it fails by
+name whatever the process asks later, and a head a home cannot serve never fails such a load. With the head taken, a head
 the asked home cannot serve fails the load by name, the refusal naming that head-off load.
 
 A q8 `load_gguf` / `load_model_` is the streamed mint of the home asked: the discrete home's when its
