@@ -1092,7 +1092,7 @@ namespace das {
         DAS_VERIFY(mMagic==uint32_t(STATUS_MAGIC));
         DAS_VERIFY(mRef==0);
         mMagic = 0;
-        if ( mPanic ) delete [] mPanic;
+        delete [] mPanic.load(std::memory_order_relaxed);
         trackRemove();
     }
 
@@ -1125,20 +1125,22 @@ namespace das {
     // src/builtin/ARCHITECTURE_JOBQUE.md#jobque-team-panic
     bool JobStatus::NotifyAndReleasePanicked( const char * panic, LineInfo * at ) {
         lock_guard guard(mCompleteMutex);
-        if ( !mPanic ) {
+        if ( !mPanic.load(std::memory_order_relaxed) ) {
             size_t len = strlen(panic);
-            mPanic = new char[len + 1];
-            memcpy(mPanic, panic, len + 1);
+            char * text = new char[len + 1];
+            memcpy(text, panic, len + 1);
+            mPanic.store(text, std::memory_order_release);
         }
         return notifyAndReleaseLocked(at);
     }
 
     bool JobStatus::takePanic( char * out, size_t size ) {
         lock_guard guard(mCompleteMutex);
-        if ( !mPanic ) return false;
-        snprintf(out, size, "%s", mPanic);
-        delete [] mPanic;
-        mPanic = nullptr;
+        char * text = mPanic.load(std::memory_order_relaxed);
+        if ( !text ) return false;
+        snprintf(out, size, "%s", text);
+        mPanic.store(nullptr, std::memory_order_release);
+        delete [] text;
         return true;
     }
 

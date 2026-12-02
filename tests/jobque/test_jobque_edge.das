@@ -312,10 +312,9 @@ def let_go(var p : auto(TT)?&) {
     p |> release
 }
 
-//! runs `open` - a with_* block that dispatches a job holding its
-//! primitive and then panics or ends - and checks it raised a panic
-//! holding `expected` ("" for any), the job finished first, the
-//! tracking list is back where it was, and later primitives work
+//! `open` is a with_* block whose job holds its primitive past the
+//! block's end: it must raise `expected` ("" for any) after the job
+//! finished, with the tracking list restored and primitives usable
 def check_block_outlives_its_job(t : T?; expected : string;
                                  open : block<(var finished : int?) : void>) {
     with_job_que() {
