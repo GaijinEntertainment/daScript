@@ -58,10 +58,11 @@ def private allow_cpu_prefill_intent() {
     allow_cpu_prefill()
 }
 
-//! the feed cell's bar, one for both homes: rounding compounds over the twelve layers alike on each (the FFN mixer row within
-//! 0.1% of the CPU's at layer 0, 1-2.5% at layer 11), and the flat rows of random weights read it as 0.45-0.70 against maxima of
-//! 2.6-3.1 on CUDA and Vulkan; the one-step-off control reads 2.7-3.8
-let private MICRO_FEED_BAR_REL = 0.30
+//! the feed cell's bar, one for both homes: rounding compounds over the twelve random layers (the FFN mixer row within 0.1% of
+//! the CPU's at layer 0, 1-2.5% at layer 11), the picks pinned by the tape; on the discrete home every row reads 0.19-0.33 of its
+//! max |logit| under every attention, FFN-feed and expert-stream form, and the one-step-off control 2.7-3.8 absolute against
+//! maxima of 2.4-3.1 - 0.40 clears the worst row by a fifth and leaves the control past twice the bar
+let private MICRO_FEED_BAR_REL = 0.40
 let private MICRO_FEED_STEPS = 6l
 
 def private micro_ready(t : T?) : bool => resident_ready(t, path_join(models_dir(), MICRO_TRUNK)) && model_available(t, path_join(models_dir(), MICRO_HEAD))
