@@ -12005,3 +12005,30 @@ the host figures are the probe's `planes:` line (`footprint`), the lane's its si
 A load of the same file with no CPU lane beside it writes the 167.3 MB lane on both trees. The process's peak footprint
 and its resident set after the load were not read on either tree: the probe reads `/proc/self/status`, which this box
 does not have.
+
+### gpt-oss's one-window feed holds the routed block's bar (2026-12-01, zen2: RTX 5060 Ti 16 GB, Vulkan; direction-grade)
+
+`MOE_LOGIT_BAR_REL`, 0.20 of the step's max |logit| (`tests/_moe_resident.das`), holds every default-form feed of
+`tests/test_gpu_resident_gptoss.das` on `gpt-oss-4L-mxfp4-local.gguf` against the CPU chain: the prompt's row and each
+fed step, at one prompt window and at two, on the Vulkan home and the CUDA home. The one-window feed on the Vulkan home
+was held to the fixture's own 0.05 (`GPTOSS_LOGIT_BAR_REL`, removed with this change).
+
+The reading is the one-window prompt's first fed step, as the largest logit difference from the CPU chain's row, whose
+peak is 20:
+
+| GEMM mode (`DASLLAMA_COOPMAT`) | the window's router | reading |
+|---|---|---|
+| cm2 | f32 rows (before the change) | 0.24 |
+| cm2 | halves, the f16 GEMM | 1.28 |
+| cm2 | halves, `RouterGemmHalf` | 1.32 |
+| mm | halves, the f16 GEMM | 0.24 |
+| mm | halves, `RouterGemmHalf` | 0.26 |
+
+The argmax is the CPU chain's in every row, every other step reads 0.2 to 0.4, and the one-step-off controls read 4.2
+to 20.7. In cm2 mode 16-bit routing lands one of the four picks over 32 experts on the other side of a near tie at that
+step, whichever kernel reads the halves. Run: `DASLLAMA_GPU=1 bin/Release/daslang.exe -jit
+modules/dasLLAMA/tests/run.das -- --suite stocked --only test_gpu_resident_gptoss.das` on the Vulkan home, the tuned
+kernels of the box's profile, each reading the feed cell's logged difference; the CUDA home's cells of that file run
+under `DASLLAMA_CUDA=1` beside it and none of these readings is theirs. The rows compare two trees - the f32 row the
+tree before the change, the others work-in-progress commits of it - so they tell a direction and no more. Not
+recorded: the driver version and those commits' hashes, which this change's history does not keep.
