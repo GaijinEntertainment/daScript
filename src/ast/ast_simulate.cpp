@@ -26,6 +26,8 @@ das::Context * get_context ( int stackSize=0 );//link time resolved dependencies
 
 namespace das
 {
+    static constexpr uint32_t FOLDING_MAX_FAST_CALL_DEPTH = 4096;
+
     // src/ast/ARCHITECTURE.md#program-scoped-symbol-state
     static __forceinline int32_t programIndexOf ( const Context & context, const Function * fn ) {
         return context.thisProgram ? context.thisProgram->indexOf(fn) : -1;
@@ -3846,6 +3848,9 @@ namespace das
         context.verySafeContext = options.getBoolOption("very_safe_context",policies.very_safe_context);
         context.maxUnreservedSize = options.getUInt64Option("max_unreserved_size", policies.max_unreserved_size);
         context.maxFastCallDepth = uint32_t(options.getIntOption("max_fast_call_depth", int32_t(policies.max_fast_call_depth)));
+        if ( folding && context.maxFastCallDepth==0 ) {
+            context.maxFastCallDepth = FOLDING_MAX_FAST_CALL_DEPTH;
+        }
         context.maxFramedCallDepth = uint32_t(options.getIntOption("max_framed_call_depth", int32_t(policies.max_framed_call_depth)));
         astTypeInfo.clear();    // this is to be filled via typeinfo(ast_typedecl and such)
         auto disableInit = options.getBoolOption("no_init", policies.no_init);

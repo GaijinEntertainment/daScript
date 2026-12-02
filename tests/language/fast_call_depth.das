@@ -113,3 +113,16 @@ def test_host_policy_and_host_catch(t : T?) {
         }
     }
 }
+
+[test(description = "with max_fast_call_depth set, a constant-argument call whose fold overflows compiles and panics at run time")]
+def test_capped_fold_overflow_runs(t : T?) {
+    g_no_fold = 0
+    if (!guard_armed()) {
+        t |> skip(UNARMED)
+        return
+    }
+    let why = panic_text() $ {
+        g_sink = rec_forever(1)
+    }
+    t |> success(find(why, "max_fast_call_depth") >= 0, why)
+}
