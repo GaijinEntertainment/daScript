@@ -54,7 +54,7 @@ Every `.das` benchmark file in this directory tree is listed below, grouped by s
 
 | File | Description |
 |---|---|
-| `dispatch.das` | Fork/join dispatch tax - empty `parallel_for` round trip (ns/op = one job's share) across the dispatch knobs: baseline, `set_jobque_worker_spin` (spin-before-park), `set_jobque_batch_dispatch` (one-lock publish at join), and both. Pin `DAS_JOBQUE_THREADS` when recording |
+| `dispatch.das` | Fork/join dispatch tax - empty `parallel_for` round trip (ns/op = one job's share) across the dispatch knobs: baseline, `set_jobque_worker_spin` (spin-before-park), `set_jobque_batch_dispatch` (one-lock publish at join), and both; plus the wait group's own enter and exit with no job (`group/*`) and fork/join rounds whose jobs carry work (`work/*`). Pin `DAS_JOBQUE_THREADS` when recording |
 | `dispatch_timeline.das` | Standalone (`daslang -jit <file>`) timeline attribution for the same matrix - reports dispatch-loop duration, last-worker-start (ramp), and round trip medians per mode, empty and 30us-busy jobs, all in one process (interleaved A/B) |
 
 ## core/math/
