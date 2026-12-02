@@ -60,8 +60,9 @@ def file_sha256(path : string) : string {
     return length(out) == 64 ? out : ""
 }
 
-//! the sidecar of `path` at `sha_path`, as dasLLAMA's `file_identity` reads it back: `<sha>\t<size as stat prints it>\t<ISO
-//! mtime>`, `sha` the file's sha256
+//! the sidecar of `path` at `sha_path`, as dasLLAMA's `file_identity`
+//! reads it back: `<sha>\t<size as stat prints it>\t<ISO mtime>`,
+//! `sha` the file's sha256
 def write_sha_sidecar(sha_path, path, sha : string) {
     fopen(sha_path, "wb") $(f) {
         if (f != null) {

@@ -229,8 +229,10 @@ def test_wait_group_block_panic(t : T?) {
             caught = true
         }
         t |> success(caught, "the block's panic reaches the recover around it")
-        t |> equal(finished[0], 1, "the job the block dispatched finished before its wait group died")
-        t |> equal(count_jobque_leaks(), before, "the panicked group is gone from the tracking list")
+        t |> equal(finished[0], 1,
+            "the job the block dispatched finished before its wait group died")
+        t |> equal(count_jobque_leaks(), before,
+            "the panicked group is gone from the tracking list")
         with_wait_group() $(_wg) {
             t |> equal(count_jobque_leaks(), before + 1ul, "a later group is the one live entry")
         }
