@@ -153,15 +153,45 @@ def panic_with_a_parked_job_exits(t : T?) {
     }
 }
 
-[test(description = "A with_wait_group block that panics while a reference it took is never released exits the process with the panic code -2 at the drain deadline, naming the held reference, instead of recovering or hanging, proven by a child run", timeout = 1200)]
+[test(description = "A with_wait_group or with_channel block that panics, or a with_lock_box block that ends clean, while a reference it took is never released exits the process with the panic code -2 at the drain deadline, naming the held reference, instead of recovering or hanging, proven by child runs", timeout = 1200)]
 def panic_with_a_held_wait_group_exits(t : T?) {
     let panicCode = get_running_platform_name() == "windows" ? -2 : 254
+    let cases <- [
+        ("held", "with_job_status: the block panicked (boom", "wait group"),
+        ("held_channel", "with_channel: the block panicked (boom", "channel"),
+        ("held_clean", "with_lock_box: the block ended and", "lock box")]
+    for (c in cases) {
+        t |> run(c._0) @(t : T?) {
+            var output : string
+            let result = run_panic_fixture(c._0, output)
+            t |> equal(result, panicCode, output)
+            t |> success(contains(output, c._1), output)
+            t |> success(contains(output, "1 reference(s) to its {c._2} are still held"), output)
+            t |> success(!contains(output, "recovered past a held {c._2}"), output)
+        }
+    }
+}
+
+[test(description = "A panic recovered out of each block the job queue runs under a lock box's, a channel's or a stream's lock, or under a jobserver token, leaves the lock and the token free: the next call on the same primitive returns, a panicked grab leaves the box full, a panicked update stores nothing, and no primitive stays tracked, proven by a child run that a held lock would hang past its timeout", timeout = 1200)]
+def panic_in_a_locked_block_frees_the_lock(t : T?) {
     var output : string
-    let result = run_panic_fixture("held", output)
-    t |> equal(result, panicCode, output)
-    t |> success(contains(output, "1 reference(s) to its wait group are still held"), output)
-    t |> success(contains(output, "boom"), output)
-    t |> success(!contains(output, "recovered past a held wait group"), output)
+    let result = run_panic_fixture("relock", output)
+    t |> equal(result, 0, output)
+    let expected = [
+        "RELOCK get 2",
+        "RELOCK grab true true 7",
+        "RELOCK update 4",
+        "RELOCK update_empty false",
+        "RELOCK pop 1",
+        "RELOCK try_pop 1",
+        "RELOCK pop_with_timeout 1",
+        "RELOCK channel_peek 1",
+        "RELOCK stream_peek 1",
+        "RELOCK token true",
+        "RELOCK leaks 0"]
+    for (line in expected) {
+        t |> success(contains(output, line), "{line} in: {output}")
+    }
 }
 
 struct ArgCount {
