@@ -60,6 +60,20 @@ def file_sha256(path : string) : string {
     return length(out) == 64 ? out : ""
 }
 
+//! the sidecar of `path` at `sha_path`, as dasLLAMA's `file_identity` reads it back: `<sha>\t<size as stat prints it>\t<ISO
+//! mtime>`, `sha` the file's sha256
+def write_sha_sidecar(sha_path, path, sha : string) {
+    fopen(sha_path, "wb") $(f) {
+        if (f != null) {
+            let st = stat(path)
+            f |> fwrite("{sha}\t{st.size}\t{format_time(st.mtime, "%Y-%m-%dT%H:%M:%S")}")
+        }
+    }
+}
+
+//! the room a download leaves on its disk on top of its bytes
+let DOWNLOAD_HEADROOM = 1l << 30l
+
 //! the marker ahead of the HTTP status curl writes after the body
 let private HTTP_MARK = "\nDOWNLOAD-HTTP "
 
@@ -73,11 +87,9 @@ def download_http_status(out : string) : int {
 
 //! `url` downloaded into `partial` - curl resumes a partial file
 //! there and retries what it deems transient -, accepted only at
-//! `want_bytes` and `want_sha`, renamed to `final_path`, and the
-//! sidecar dasLLAMA's `file_identity` reads back written at
-//! `sha_path`: `<sha>\t<size as stat prints it>\t<ISO mtime>`, any
-//! other shape re-hashed there. `on_verify` runs once the size
-//! matched, ahead of the hash
+//! `want_bytes` and `want_sha`, renamed to `final_path`, and its
+//! sidecar written at `sha_path` (`write_sha_sidecar`). `on_verify`
+//! runs once the size matched, ahead of the hash
 def verified_download(url, partial, final_path, sha_path, want_sha : string;
                       want_bytes : int64; on_verify : block<() : void>) : DownloadOutcome {
     var out = ""
@@ -102,13 +114,7 @@ def verified_download(url, partial, final_path, sha_path, want_sha : string;
         got.end = DownloadEnd.no_rename
         return got
     }
-    fopen(sha_path, "wb") $(f) {
-        if (f != null) {
-            let fst = stat(final_path)
-            let mtime = format_time(fst.mtime, "%Y-%m-%dT%H:%M:%S")
-            f |> fwrite("{want_sha}\t{fst.size}\t{mtime}")
-        }
-    }
+    write_sha_sidecar(sha_path, final_path, want_sha)
     got.end = DownloadEnd.done
     return got
 }

@@ -17,6 +17,7 @@ require daslib/jobque_boost
 require daslib/strings_boost
 require strings
 require ../common/verified_download.das   // verified_download: the one curl-resume, size and sha256 rail
+require ../common/disk_room.das   // space_refusal, free_bytes, gb_text: the room a download needs
 
 //! The front-end packs the speech route loads beside a phoneme family's GGUF - the pack rows the
 //! /catalog document's `tts` list carries; a model row names the ones its file reads. A companion
@@ -270,10 +271,9 @@ def private download_start_item(dir, id, file, url, want_sha : string; want_byte
     if (!mkdir_rec(dir)) {
         return "cannot create models dir {dir}"
     }
-    let free = int64(disk_space(dir).available)
-    if (free > 0l && free < want_bytes + (1l << 30l)) {
-        return "not enough disk space in {dir}: need {(want_bytes >> 30l) + 2l} GB free, have {free >> 30l} GB"
-    }
+    let short = space_refusal("the download", "in {dir}", "{gb_text(want_bytes)} GB of {file}",
+        "free that much, or place the file in the models directory yourself", want_bytes, DOWNLOAD_HEADROOM, free_bytes(dir))
+    return short if (!empty(short))
     if (g_dl_events == null) {
         return "the download rail is not initialized (server boot owns the channel)"
     }

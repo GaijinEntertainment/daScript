@@ -128,12 +128,14 @@ def model_categories() : array<ModelCategory> {
     ]
 }
 
-//! the length of the longest stem of the comma list `stems` that opens `name`, 0 when none does
+//! the length of the longest stem of the comma list `stems` that opens `name`, case aside (a snapshot folder spells its model
+//! in lower case), 0 when none does
 def private longest_stem_len(stems, name : string) : int {
     var best = 0
+    let low = to_lower(name)
     for (stem in split(stems, ",")) {
-        let st = strip(stem)
-        if (length(st) > best && name |> starts_with(st)) {
+        let st = to_lower(strip(stem))
+        if (length(st) > best && low |> starts_with(st)) {
             best = length(st)
         }
     }

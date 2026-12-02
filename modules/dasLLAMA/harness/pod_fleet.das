@@ -62,6 +62,7 @@ require dasllama/dasllama_env
 require ../tests/_model_categories.das   // CUDA_PASS_ONLY, VULKAN_FREE_ONLY, CUDA_ONLY_EXCLUDE, FLEET_SKIPPED_CATEGORIES
 require ../tests/_daslang_argv.das   // disable_module_flags: the prewarm's flags for the modules a home leaves out
 require ../../../utils/common/text_lines.das   // non_empty_lines: a remote read's own line
+require ../../../utils/common/disk_room.das   // space_refusal, gb_text: the room a home's run needs
 require math   // min: the times report's top cut
 
 [CommandLineArgs]
@@ -643,12 +644,10 @@ def room_refusal(out : string; home : string) : string {
     let free = room?["free"] ?? -1l
     return "pod_fleet: the {home} home's ROOM line is short of a field: {slice(out, at)}" if (models < 0l || free < 0l)
     let cache = max(0l, (room?["cache"] ?? 0l) - (room?["held"] ?? 0l))
-    let need = models + cache + int64(ROOM_HEADROOM_GB) * 1000000000l
-    return "" if (need <= free)
-    let gb = 1000000000l
-    return ("pod_fleet: the {home} home's run needs {need / gb} GB on the pod's disk ({models / gb} GB of model copies,"
-        + " {cache / gb} GB of cache, {ROOM_HEADROOM_GB} GB to spare) and {free / gb} GB is free: {(need - free) / gb + 1l} GB"
-        + " short - `up` the pod again with a larger `--disk`, or narrow `--args`; no home started")
+    return space_refusal("pod_fleet: the {home} home's run", "on the pod's disk",
+        "{gb_text(models)} GB of model copies, {gb_text(cache)} GB of cache",
+        "`up` the pod again with a larger `--disk`, or narrow `--args`; no home started",
+        models + cache, int64(ROOM_HEADROOM_GB) * 1000000000l, free)
 }
 
 def run_command(cfg : FleetArgs; run, home : string; model_free : bool) : string {

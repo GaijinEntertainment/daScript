@@ -414,7 +414,7 @@ def test_fleet_room(t : T?) {
     let gb = 1000000000l
     t |> equal(room_refusal("noise\nROOM models={100l * gb} cache={30l * gb} held={30l * gb} free={111l * gb}\n", "cuda"), "", "100 GB of copies and the headroom fit 111 GB, the cache already held")
     let short = room_refusal("ROOM models={167l * gb} cache={35l * gb} held=0 free={190l * gb}", "vulkan")
-    t |> success(find(short, "the vulkan home's run needs 212 GB on the pod's disk (167 GB of model copies, 35 GB of cache, 10 GB to spare) and 190 GB is free: 23 GB short") >= 0
+    t |> success(find(short, "the vulkan home's run needs 212.0 GB on the pod's disk (167.0 GB of model copies, 35.0 GB of cache, 10.0 GB to spare) and 190.0 GB is free: 22.0 GB short") >= 0
         && find(short, "--disk") > 0, "short of room: refused by name and size: {short}")
     t |> success(find(room_refusal("ssh: connection refused", "cuda"), "was not sized") >= 0, "no ROOM line: refused, never started blind")
     t |> success(find(room_refusal("ROOM models=5 cache=1 held=0", "cuda"), "short of a field") >= 0, "a ROOM line without its free field: refused")

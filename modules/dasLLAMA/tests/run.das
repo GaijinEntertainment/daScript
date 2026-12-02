@@ -25,6 +25,7 @@ require _model_categories   // the model categories a run names with --category
 require dastest/kill_switch   // KILL_SWITCH_EXIT_CODE: the exit of a child its test wall ended
 require ../performance/box_ident.das   // derive_box_name — hardware-keyed, engine-free
 require ../../../utils/common/text_lines.das   // split_trimmed: the comma lists
+require ../../../utils/common/disk_room.das   // free_bytes, gb_text: the room a child starts with
 
 let MODULE_CACHE = ".cache/daslang/module_cache/dastest.dascache"
 //! the children's per-test AST records (dastest's --module-cache-dir), one folder per daslang binary: a record is
@@ -747,23 +748,12 @@ def private helper_name_called(var c : RunCensus; name, text, model : string) : 
     var inside = 0
     for (f in defined_fns(text)) {
         continue if (find(f.body, quoted) < 0)
-        inside += count_of(f.body, quoted)
+        inside += count(f.body, quoted)
         for (other in keys(c.reached)) {
             return true if (other != name && find(census_text(c, other), f.call) >= 0)
         }
     }
-    return inside < count_of(text, quoted)
-}
-
-//! how many times `part` occurs in `text`
-def private count_of(text, part : string) : int {
-    var n = 0
-    var at = find(text, part)
-    while (at >= 0) {
-        n++
-        at = find(text, part, at + length(part))
-    }
-    return n
+    return inside < count(text, quoted)
 }
 
 //! the model files the source `name` opens: the names it quotes (`model_paths`), the `.bin` and `.json` files it quotes
@@ -1494,25 +1484,12 @@ def private absent_file(reason : string) : string {
     return (find(word, ".") > 0 && !(base_name(word) |> starts_with(NOT_A_MODEL_PREFIX))) ? word : ""
 }
 
-//! the category whose stem starts the base name of `file`, case aside ("" where none does): a snapshot folder spells its
-//! model in lower case
-def private category_any_case(file : string) : string {
-    let name = to_lower(base_name(file))
-    for (cat in model_categories()) {
-        for (stem in split(cat.stems, ",")) {
-            let st = to_lower(strip(stem))
-            return cat.name if (!empty(st) && name |> starts_with(st))
-        }
-    }
-    return ""
-}
-
 //! the line of a skip a rule makes for the absent `file` under the run's `categories`, "" where no rule keeps it off the
 //! box: an M5-only file (`M5_ONLY_FILES`), a file of a category the run did not ask. Non-private: test_run_suites.das pins it
 def ruled_line(file, categories : string) : string {
     let name = base_name(file)
     return "M5-only by rule: {name}" if (list_names(M5_ONLY_FILES, name))
-    let cat = category_any_case(file)
+    let cat = model_category(file)
     return "" if (empty(cat) || list_names(categories, cat))
     return "excluded by rule ({cat} runs only under --category {cat}): {name}"
 }
@@ -2171,8 +2148,7 @@ let INCOMPLETE_NAMED = 3
 def incomplete_clause(missing : array<string>; kinds : SkipKinds) : string {
     return "" if (empty(missing) && kinds.missing == 0)
     let n = length(missing)
-    let first <- [for (m, i in missing, count()); m; where i < INCOMPLETE_NAMED]
-    let names = n == 0 ? "" : " ({join(first, ", ")}{n > INCOMPLETE_NAMED ? ", ..." : ""})"
+    let names = n == 0 ? "" : " ({first_named(missing)})"
     return " - INCOMPLETE: {n} model file(s) missing{names}, {kinds.missing} cell(s) skipped for a missing model or fixture, so those cells did not run"
 }
 
@@ -2253,15 +2229,8 @@ let DISK_FLOOR_GB = 5
 def disk_floor_why(dir : string; free : int64) : string {
     let floor = int64(DISK_FLOOR_GB) * 1000000000l
     return "" if (free < 0l || free >= floor)
-    return ("{dir} has {fmt(":.1f", double(free) / 1000000000.0lf)} GB free, under the {DISK_FLOOR_GB} GB a child starts"
+    return ("{dir} has {gb_text(free)} GB free, under the {DISK_FLOOR_GB} GB a child starts"
         + " with - a full disk fails the children's writes, not their tests; free room, then resume")
-}
-
-//! the bytes free under `dir`, -1 where the filesystem does not say
-def private free_bytes(dir : string) : int64 {
-    var err = ""
-    let space = disk_space(dir, err)
-    return empty(err) ? int64(space.available) : -1l
 }
 
 //! the run stopped ahead of the child `tag` where the models folder `models` or the scratch folder `tmp` is under

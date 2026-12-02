@@ -28,6 +28,7 @@ require [tune_framework]                  // nolint:STYLE030,LINT019 — tune_st
 require model_specs public                // the model-set table + its llm/official views
 require ../harness/tts_corpus.das public   // tts_corpus_path / tts_corpus_head - the TTS cells' sentences
 require ../harness/_corpus.das public     // load_corpus - the prompt corpus reader the served instrument shares
+require ../../../utils/common/verified_download.das   // file_sha256, write_sha_sidecar: the .sha sidecar the downloads write
 require box_ident public                  // derive_box_name, box_ram_gb, wmi_*, run_capture_argv — the box tag and the engine-free box probes, re-exported to the rigs
 
 // ===== Box + model roots =====
@@ -829,29 +830,6 @@ def gather_hardware : HardwareInfo {
 // process-lifetime cache: path -> "sha256\tsize\tmtime" (the sidecar payload)
 var private g_sha_cache : table<string; string>
 
-// hex sha256 of a file via the OS tool; "" on failure
-def private compute_sha256(path : string) : string {
-    var out = ""
-    if (is_windows()) {
-        // certutil: line 2 is the digest (spaced hex on older builds — strip non-hex)
-        let raw = run_capture("certutil -hashfile \"{path}\" SHA256", false)
-        var lines <- split(raw, "\n")
-        if (length(lines) >= 2) {
-            out = to_lower(replace(strip(lines[1]), " ", ""))
-        }
-        delete lines
-    } else {
-        let cmd = is_macos() ? "shasum -a 256 \"{path}\"" : "sha256sum \"{path}\""
-        let ln = run_capture(cmd, true)
-        var toks <- split(ln, " ")
-        if (!empty(toks)) {
-            out = to_lower(toks[0])
-        }
-        delete toks
-    }
-    return length(out) == 64 ? out : ""
-}
-
 //! Content identity of one input file, served from a `{path}.sha` sidecar so a 22 GB gguf is
 //! hashed once per box, not once per run. The sidecar is `sha256\tsize\tmtime`; a size or mtime
 //! mismatch (re-download, re-quantize) recomputes and rewrites it. `sha256` is "" only when the
@@ -891,7 +869,7 @@ def private sidecar_noise_verdict(path : string) : string {
 
     //! sha256 of an explicit sidecar file — the oracle's current-generation probe; "" when absent.
 def sidecar_generation_sha(path : string) : string =>
-    stat(path).is_valid ? compute_sha256(path) : ""
+    stat(path).is_valid ? file_sha256(path) : ""
 
 def file_identity(path : string; role : string) : InputFile {
     var fi = InputFile(role = role, name = base_name(path))
@@ -920,18 +898,14 @@ def file_identity(path : string; role : string) : InputFile {
         }
         delete cols
     }
-    let sha = compute_sha256(path)
+    let sha = file_sha256(path)
     if (empty(sha)) {
         to_log(LOG_WARNING, "dasLLAMA bench: no sha256 for {path} - identity recorded without hash\n")
         return fi
     }
     fi.sha256 = sha
     g_sha_cache[path] = "{sha}\t{stamp}"
-    fopen(side, "wb") $(f) {
-        if (f != null) {
-            fwrite(f, "{sha}\t{stamp}\n")
-        }
-    }
+    write_sha_sidecar(side, path, sha)
     return fi
 }
 

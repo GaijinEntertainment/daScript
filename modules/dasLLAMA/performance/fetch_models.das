@@ -27,6 +27,7 @@ require daslib/tune             // [tune_policy]: provisioning only — never au
 require llvm/daslib/llvm_tune   // the framework the annotation forwards to, and the visibility the auto-policy pass needs
 require dasllama/dasllama_env
 require ../../../utils/common/verified_download.das   // verified_download: the one curl-resume, size and sha256 rail
+require ../../../utils/common/disk_room.das   // space_refusal, free_bytes, gb_text: the room a plan needs
 
 [CommandLineArgs]
 struct FetchArgs {
@@ -291,8 +292,9 @@ def fetch_plan(listed : array<tuple<name : string; asked : string>>; entries : a
 //! the type a file name ends in - its last `-` word before the extension (`...-exps-Q4_K.gguf`: `Q4_K`) - and the name before it
 def private type_split(name : string) : tuple<stem : string; kind : string> {
     let dash = rfind(name, "-")
-    let dot = rfind(name, ".")
-    return (stem = "", kind = "") if (dash < 0 || dot < dash)
+    let ext = extension(name)
+    let dot = length(name) - length(ext)
+    return (stem = "", kind = "") if (dash < 0 || empty(ext) || dot < dash)
     return (stem = slice(name, 0, dash + 1), kind = slice(name, dash + 1, dot))
 }
 
@@ -310,27 +312,19 @@ def type_sibling(name : string; entries : array<ProvEntry>) : string {
     return ""
 }
 
-//! the room a fetch leaves on top of its bytes, as the server's catalog download does
-let FETCH_HEADROOM = 1l << 30l
-
-//! `bytes` in GB, one decimal
-def private gb(bytes : int64) : string => fmt(":.1f", double(bytes) / 1000000000.0lf)
-
 //! the refusal of a plan fetching `total` bytes into `dir` with `free` bytes free (-1: unknown), or "" where it fits
-//! with FETCH_HEADROOM to spare. Non-private: the fetch tests read it
+//! with DOWNLOAD_HEADROOM to spare. Non-private: the fetch tests read it
 def fetch_space_refusal(dir : string; total, free : int64) : string {
-    return "" if (total == 0l || free < 0l)
-    let need = total + FETCH_HEADROOM
-    return "" if (need <= free)
-    return ("REFUSED the plan needs {gb(need)} GB under {dir} ({gb(total)} GB of files and {gb(FETCH_HEADROOM)} GB to"
-        + " spare) and {gb(free)} GB is free: {gb(need - free)} GB short - free that much, or narrow the run")
+    return "" if (total == 0l)
+    return space_refusal("REFUSED the plan", "under {dir}", "{gb_text(total)} GB of files", "free that much, or narrow the run",
+        total, DOWNLOAD_HEADROOM, free)
 }
 
 //! the plan's line for `item`, its kind first. Non-private: the fetch tests read it
 def plan_line(item : FetchItem; dir : string) : string {
     let by = empty(item.beside) ? " (named by {item.asked})" : " (a companion on the row of {item.beside})"
     if (item.kind == FetchKind.fetch) {
-        return "FETCH {item.name}: {item.entry.bytes} bytes ({gb(item.entry.bytes)} GB) from {item.entry.url}{by}"
+        return "FETCH {item.name}: {item.entry.bytes} bytes ({gb_text(item.entry.bytes)} GB) from {item.entry.url}{by}"
     } elif (item.kind == FetchKind.mint) {
         let q = item.entry.quantize
         let source = stat(path_join(dir, q.source)).is_valid ? "on the box" : "not on the box (`-o {q.source} --fetch` brings it)"
@@ -349,7 +343,7 @@ def plan_line(item : FetchItem; dir : string) : string {
 }
 
 //! the bytes free under `dir`: `given_gb` GB where it is set (>= 0), else what the filesystem reports
-def private free_under(dir : string; given_gb : int) : int64 => given_gb >= 0 ? int64(given_gb) * 1000000000l : int64(disk_space(dir).available)
+def private free_under(dir : string; given_gb : int) : int64 => given_gb >= 0 ? int64(given_gb) * 1000000000l : free_bytes(dir)
 
 //! the census a `--run` plans over: the `--list` file's text, or the runner's `--list-missing` over `cfg.run` and its exit
 def private run_census(cfg : FetchArgs) : tuple<text : string; rc : int> {
@@ -413,8 +407,8 @@ def private fetch_for_run(cfg : FetchArgs) : int {
         kinds[int(item.kind)]++
     }
     let free = free_under(dir, cfg.free_gb)
-    to_log(LOG_INFO, ("PLAN {kinds[int(FetchKind.fetch)]} file(s) to fetch, {plan.fetch_bytes} bytes ({gb(plan.fetch_bytes)} GB),"
-        + " into {dir} with {gb(free)} GB free; {kinds[int(FetchKind.mint)]} to mint, {kinds[int(FetchKind.convert)]}"
+    to_log(LOG_INFO, ("PLAN {kinds[int(FetchKind.fetch)]} file(s) to fetch, {plan.fetch_bytes} bytes ({gb_text(plan.fetch_bytes)} GB),"
+        + " into {dir} with {gb_text(free)} GB free; {kinds[int(FetchKind.mint)]} to mint, {kinds[int(FetchKind.convert)]}"
         + " to convert, {kinds[int(FetchKind.unfetchable)]} unfetchable\n"))
     let refused = fetch_space_refusal(dir, plan.fetch_bytes, free)
     if (!empty(refused)) {

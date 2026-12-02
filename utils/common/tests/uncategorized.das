@@ -5,6 +5,7 @@ require ../text_lines.das
 require ../parallel_workers.das
 require ../cmake_cache.das
 require ../verified_download.das
+require ../disk_room.das
 require daslib/fio
 require daslib/strings_boost
 require strings
@@ -134,4 +135,14 @@ def test_fetch_download_offline(t : T?) {
     t |> equal(download_http_status("body\nDOWNLOAD-HTTP 403\n"), 403, "the status curl writes after the body")
     t |> equal(download_http_status("curl: (6) Could not resolve host"), 0, "no status where curl wrote none")
     rmdir_rec(dir, why)
+}
+
+[test(description = "space_refusal refuses bytes plus headroom past the free room by how much, in GB to a decimal, and refuses nothing where they fit exactly or the room is unread")]
+def test_space_refusal(t : T?) {
+    let gb = 1000000000l
+    t |> equal(space_refusal("the plan", "under /m", "5.0 GB of files", "free it", 5l * gb, gb, 6l * gb), "", "the bytes and the headroom fit exactly")
+    t |> equal(space_refusal("the plan", "under /m", "5.0 GB of files", "free it", 5l * gb, gb, -1l), "", "an unread room refuses nothing")
+    t |> equal(space_refusal("the plan", "under /m", "5.0 GB of files", "free it", 5l * gb, gb, 5l * gb),
+        "the plan needs 6.0 GB under /m (5.0 GB of files, 1.0 GB to spare) and 5.0 GB is free: 1.0 GB short - free it", "short by the headroom")
+    t |> equal(gb_text(1500000000l), "1.5", "GB of 10^9 bytes, one decimal")
 }

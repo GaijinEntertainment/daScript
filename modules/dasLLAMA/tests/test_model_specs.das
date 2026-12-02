@@ -442,7 +442,7 @@ def test_fetch_plan(t : T?) {
     }
     t |> run("a plan short of room is refused by how much; one that fits with the headroom, an empty one and an unknown room are not") @(t : T?) {
         let total = 5000000000l
-        t |> equal(fetch_space_refusal("/m", total, total + FETCH_HEADROOM), "", "the files and the headroom fit exactly")
+        t |> equal(fetch_space_refusal("/m", total, total + DOWNLOAD_HEADROOM), "", "the files and the headroom fit exactly")
         let short = fetch_space_refusal("/m", total, total)
         t |> success(find(short, "REFUSED the plan needs 6.1 GB under /m") == 0 && find(short, "5.0 GB is free: 1.1 GB short") > 0, "short by the headroom: {short}")
         t |> equal(fetch_space_refusal("/m", 0l, 0l), "", "nothing to fetch fits anywhere")
