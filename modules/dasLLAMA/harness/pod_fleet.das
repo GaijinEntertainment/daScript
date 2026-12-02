@@ -399,11 +399,11 @@ let FETCH_SECONDS = 6.0 * 3600.0
 
 //! the remote command that fetches onto the volume what the run of the run.das arguments `args` names and the
 //! volume's models directory lacks (fetch_models.das --run, under that directory, --fetch): the plan's room is the
-//! volume's quota `volume_gb` less what du counts under /workspace, since df there reads the whole cluster; its
-//! output, then FETCH-EXIT=<the tool's exit> as the last line. Non-private: the pod-fleet tests read it
+//! volume's quota `volume_gb` less what du counts under /workspace rounded up to a whole GB, since df there reads the
+//! whole cluster; its output, then FETCH-EXIT=<the tool's exit> as the last line. Non-private: the pod-fleet tests read it
 def fetch_command(args : string; volume_gb : int) : string =>
     ("cd {POD_TREE} && export LD_LIBRARY_PATH={POD_TREE}/lib && mkdir -p {VOLUME_MODELS}"
-        + " && used=$(du -sb /workspace | cut -f1) && free=$(( {volume_gb} - used / 1000000000 ))"
+        + " && used=$(du -sb /workspace | cut -f1) && free=$(( {volume_gb} - (used + 999999999) / 1000000000 ))"
         + " && \{ [ $free -ge 0 ] || free=0; \}"
         + " && DASLLAMA_MODELS_DIR={VOLUME_MODELS}/ ./bin/daslang -jit modules/dasLLAMA/performance/fetch_models.das --"
         + " --run \"{args}\" --fetch --free-gb $free 2>&1; echo FETCH-EXIT=$?")

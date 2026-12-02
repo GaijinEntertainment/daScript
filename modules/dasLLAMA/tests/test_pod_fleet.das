@@ -385,7 +385,7 @@ def test_fleet_fetch(t : T?) {
     t |> success(has_value(ssh, "ServerAliveInterval=60") && has_value(ssh, "ServerAliveCountMax=10"), "a long silent ssh call keeps its connection: {ssh}")
     let fetch = fetch_command("--changed --base origin/master", 500)
     t |> success(find(fetch, "cd /root/daScript && export LD_LIBRARY_PATH=/root/daScript/lib") == 0, "on the pod's own tree and runtime libraries: {fetch}")
-    t |> success(find(fetch, "used=$(du -sb /workspace | cut -f1) && free=$(( 500 - used / 1000000000 ))") > 0, "the room is the quota less what du counts on the volume: {fetch}")
+    t |> success(find(fetch, "used=$(du -sb /workspace | cut -f1) && free=$(( 500 - (used + 999999999) / 1000000000 ))") > 0, "the room is the quota less what du counts on the volume, rounded up to a whole GB: {fetch}")
     t |> success(find(fetch, "\{ [ $free -ge 0 ] || free=0; \}") > 0, "a volume past its quota has no room, never an unknown one")
     let tool = "DASLLAMA_MODELS_DIR=/workspace/models/ ./bin/daslang -jit modules/dasLLAMA/performance/fetch_models.das -- --run \"--changed --base origin/master\" --fetch --free-gb $free"
     t |> success(find(fetch, tool) > 0, "the run's own arguments, fetched into the volume's models directory: {fetch}")
