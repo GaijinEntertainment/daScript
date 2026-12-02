@@ -137,7 +137,7 @@ def image_lane_name(tag : string = ""; quant : string = "q8"; with_head : bool =
     if (!empty(rope)) {
         lane = "{lane}-{rope}"
     }
-    if (!config_free && !nextn_head_ask()) {
+    if (!config_free && !nextn_head_()) {
         lane = "{lane}-nohead"
     }
     if (quant != "q8") {
@@ -2322,7 +2322,7 @@ def private parse_image(base : void?; msize : uint64; path : string; var t; tag 
     t.image_map = base
     t.image_bytes = msize
     static_if (typeinfo safe_has_field < nextn_ask > (t)) {
-        t.nextn_ask = nextn_head_ask()   //! the identity it matched spells the ask
+        t.nextn_ask = nextn_head_()   //! the identity it matched spells the ask
     }
     return true
 }
@@ -2780,7 +2780,7 @@ def gguf_live_rearm(want : GpuTierWant; t : Model) : string {
     var why = ""
     vk_mint_reset()
     var ran = false
-    with_nextn_head_ask(t.nextn_ask) {   //! the re-parse takes the head the load took, whatever the process asks now
+    with_nextn_head_(t.nextn_ask) {   //! the re-parse takes the head the load took, whatever the process asks now
         ran = load_gguf_streaming(path, QuantMode.q8, scratch, jobs, false) $(gm : GGUFMeta; gbytes : array<uint8>) {
             if (scratch.config.n_layer_nextn != t.config.n_layer_nextn) {
                 why = "the gguf parses to {scratch.config.n_layer_nextn} NextN layers where the loaded model holds {t.config.n_layer_nextn}"

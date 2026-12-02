@@ -1399,19 +1399,6 @@ def private mtp_assistant_rounds(t : Model; var sessions : array<Session?>; toks
 def mtp_capable_(t : Model) : bool
     => t.config.n_layer_nextn > 0l || mtp_assistant_attached(t) || mtp_block_attached(t)
 
-//! whether a load takes a NextN/MTP draft head: the pin (`set_nextn_head_`), else `DASLLAMA_NEXTN`
-def nextn_head_() : bool => nextn_head_ask()
-
-//! pins for the loads that follow whether they take a NextN/MTP draft head
-def set_nextn_head_(on : bool) {
-    set_nextn_head_ask(on)
-}
-
-//! `blk` with its loads taking a NextN/MTP draft head or not, the pin put back however `blk` leaves
-def with_nextn_head_(on : bool; blk : block<() : void>) {
-    with_nextn_head_ask(on, blk)
-}
-
 //! The refusal of a speculative ask - a scheduler's `mtp`, a round - of `t` loaded with no NextN head (`Model.nextn_ask`) that
 //! drafts through nothing: the ask fails naming the knob that left the head out, never a round that drafts nothing
 def mtp_head_left_refusal(t : Model) {
@@ -1880,7 +1867,7 @@ struct Model {
     // P3-trimmed image: the big CPU weight families are EMPTY (GPU-resident consumers only);
     // embed reads embq/embs (device layout), re-gathers must slice from vkblob, CPU fallbacks fail closed
     planes_trimmed : bool = false
-    //! the NextN head ask the load that built this model ran under (`nextn_head_ask`): a re-parse of its source
+    //! the NextN head ask the load that built this model ran under (`nextn_head_`): a re-parse of its source
     //! (`gguf_live_rearm`) runs under it, and a speculative ask of it refuses by it. Not serialized - an image's lane
     //! (`-nohead`) and identity carry the ask, and a mapped image takes the ask its identity matched
     nextn_ask : bool = true

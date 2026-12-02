@@ -1270,10 +1270,10 @@ def test_image_mechanics(t : T?) {
         if (!arm_on(t, "mechanics")) {
             return
         }
-        let pin = nextn_head_ask_pin()
+        let pin = nextn_head__pin()
         let prev = rope_scaling_override()
         set_rope_scaling_override(RopeScalingOverride())
-        set_nextn_head_ask(true)
+        set_nextn_head_(true)
         let plain_lane = image_lane_name()
         let plain_id = image_identity()
         let trunk = path_join(test_temp_dir(), "dasllama_nohead.gguf")
@@ -1284,7 +1284,7 @@ def test_image_mechanics(t : T?) {
             fclose(fk)
         }
         t |> equal(mtp_head_sidecar(trunk), head, "control: with the head taken the sibling head rides the load")
-        set_nextn_head_ask(false)
+        set_nextn_head_(false)
         t |> equal(image_lane_name(), "{plain_lane}-nohead", "the planar lane takes the no-head suffix")
         t |> equal(image_lane_name(METAL_IMAGE_TAG), "metal-nohead", "so does the blob lane")
         t |> equal(image_lane_name("vulkan"), "vulkan-nohead", "and a discrete home's lane")
@@ -1294,12 +1294,12 @@ def test_image_mechanics(t : T?) {
         t |> equal(dlim_identity_tag(image_identity("img-lane")), "img-lane", "the element rides inside the last fixed field - the tag still parses")
         t |> equal(mtp_head_sidecar(trunk), "", "no split head rides a load that takes none")
         t |> success(!(image_path_for(trunk) |> ends_with("-mtp.dlim")) && image_path_for(trunk) |> ends_with("-nohead.dlim"), "the image path folds no head ({base_name(image_path_for(trunk))})")
-        set_nextn_head_ask(true)
+        set_nextn_head_(true)
         t |> equal(image_identity(), plain_id, "the ask off leaves the identity as it was")
         remove(trunk)
         remove(head)
         set_rope_scaling_override(prev)
-        restore_nextn_head_ask(pin)
+        restore_nextn_head_(pin)
     }
 }
 

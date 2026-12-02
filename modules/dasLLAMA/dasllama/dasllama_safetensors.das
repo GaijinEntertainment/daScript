@@ -658,7 +658,7 @@ def private put_qwen4exp_kvs(var m : GGUFMeta; var buf : array<uint8>; files : a
         var inscope v <- hf_read_i64(files, bases, "{hc}.{src}")
         gguf_kv_put_i64_array(m, buf, "{arch}.ple.{key}", v)
     }
-    if (nextn_head_ask() && hf_locate(files, "{fam.mtp_prefix}fc_embedding.weight").shard >= 0) {
+    if (nextn_head_() && hf_locate(files, "{fam.mtp_prefix}fc_embedding.weight").shard >= 0) {
         m.nextn_sidecar = cfg_int_or(c, "mtp_num_hidden_layers", 0l)
     }
 }
@@ -1101,7 +1101,7 @@ def hf_snapshot_meta(dir : string; bases : array<void?>; sizes : array<int64>; v
     }
     if (fam.arch == "qwen4exp") {
         hf_indexer_split(m, files, fam, cfg, quant)
-        if (nextn_head_ask()) {   //! a load that takes no head copies none of its projection
+        if (nextn_head_()) {   //! a load that takes no head copies none of its projection
             hf_mtp_eh_proj(m, synth, synth_shard, files, bases, fam, quant)
         }
         var inscope paths <- hf_shard_files(dir)

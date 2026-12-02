@@ -10,7 +10,7 @@ options persistent_heap   // a dastest root frees what it deletes only on this h
 
 require dastest/testing_boost public
 require dasllama/dasllama_common
-require dasllama/dasllama_gguf   // set_nextn_head_ask, NEXTN_OFF_ASK: the NextN head ask the refusals name
+require dasllama/dasllama_gguf   // set_nextn_head_, NEXTN_OFF_ASK: the NextN head ask the refusals name
 require _override_probes   // decode_declines: the fake override's step
 require _kernel_census   // nolint:STYLE030,LINT019 - kernel_census_reset_vulkan, in the vulkan arms
 require _model_form   // own_load: the CPU-image cell loads a shell image of its own
@@ -2529,14 +2529,14 @@ def test_nextn_off_refusals(t : T?) {
         t |> success(find(why, "load it with speculation off ({NEXTN_OFF_ASK})") >= 0, "... and names the head-off load: '{why}'")
         var m = Model(nextn_ask = false)
         var refused = ""
-        with_nextn_head_ask(true) {   //! the process asks the head again after the model's head-off load
+        with_nextn_head_(true) {   //! the process asks the head again after the model's head-off load
             refused = panic_text() $ {
                 mtp_head_left_refusal(m)
             }
         }
         m.nextn_ask = true
         var served = ""
-        with_nextn_head_ask(false) {
+        with_nextn_head_(false) {
             served = panic_text() $ {
                 mtp_head_left_refusal(m)
             }
@@ -2571,7 +2571,7 @@ let private HEADED_CONFIG = "\{\"model_type\":\"qwen4_exp\",\"image_token_id\":5
 //! the snapshot meta of `dir` under the head ask `on`: whether the draft head's `eh_proj` is in it, and the head count it carries
 def private snapshot_head(dir : string; on : bool) : tuple<eh_proj : bool; nextn : int64> {
     var res = (eh_proj = false, nextn = -1l)
-    with_nextn_head_ask(on) {
+    with_nextn_head_(on) {
         with_hf_snapshot(dir) $(m, _bytes) {
             res = (eh_proj = gguf_find_tensor(m, "blk.1.nextn.eh_proj.weight") >= 0, nextn = m.nextn_sidecar)
         }
@@ -2596,7 +2596,7 @@ def private mapped_head_ask(t : T?; on : bool) : bool {
     var terr = ""
     let path = path_join(temp_directory(terr), "dasllama_nextn_ask_{on}_{ref_time_ticks()}.dlim")
     var asked = !on
-    with_nextn_head_ask(on) {
+    with_nextn_head_(on) {
         with_cpu_home_() {
             planar_shell_image(t, path)
             var back = Model(nextn_ask = !on)
@@ -2617,7 +2617,7 @@ def private parsed_head_ask(t : T?; on : bool) : bool {
     let prior_backend = kernel_backend_seat()   //! the load picks a backend: later cells read the one they found
     var mt = Model(nextn_ask = !on)
     var jobs : array<FillJob>
-    with_nextn_head_ask(on) {
+    with_nextn_head_(on) {
         load_gguf_streaming(path, QuantMode.q8, mt, jobs) $ [unused_argument(gm, gb)] (gm : GGUFMeta; gb : array<uint8>) => true
     }
     restore_kernel_backend(prior_backend)
