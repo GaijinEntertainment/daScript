@@ -20,6 +20,7 @@ require dasllama/dasllama_common   // allow_cpu_prefill: the feed cell's CPU arm
 require dasllama/dasllama_gpu_knee   // vk_alt_stamps: the batched cell pins the alternate stamps off
 require dasllama/dasllama_lever   // with_put_back: the pin handed back however the cell leaves
 require ?vulkan dasllama/dasllama_vulkan_common   // set_vk_alt_device_rules_: the device's own alternates off for the batched cell
+require ?vulkan dasllama/dasllama_vulkan_decode   // vk_rdec_row_counts_split_alike: the joint cell's split precondition
 require _model_form   // own_load
 require _compares
 require _model_tier
@@ -951,13 +952,31 @@ def private micro_batched_step(t : T?) {
 
 let private JOINT_TOKENS = 12l
 
+//! `blk` with the decode attention's wave pinned to the joint verify's rows' workgroups at the split form's pieces, the device's
+//! put back after: a stream's own verify and the two streams' joint verify then take every layer's full split, and the
+//! precondition fails by name where they do not
+def private with_like_split(t : T?; tr : Model; blk : block<() : void>) {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        let own_rows = DEPTH + 1l
+        let joint_rows = 2l * own_rows
+        let row_wgs = da_attn_row_wgs(tr.config.n_heads, tr.config.n_heads / tr.config.n_kv_heads, 1l)
+        let wave = row_wgs * joint_rows * RD_SPLIT_PIECES   //! holds the 4-row and the 8-row verify to one count of key pieces
+        with_vk_attn_wave_(int(wave)) {
+            if (!(t |> success(vk_rdec_row_counts_split_alike(own_rows, joint_rows), "the split is not alike at {own_rows} and {joint_rows} rows under a wave of {wave}: the stream's own verify and the joint verify would sum the keys in two orders"))) return
+            invoke(blk)
+        }
+    } else {
+        invoke(blk)
+    }
+}
+
 //! `prompts`' greedy replies of `max_new` tokens under the NextN rounds, every prompt a stream of one scheduler
 def private micro_spec_replies(tr : Model; prompts : array<array<int64>>; max_new : int64) : array<array<int64>> {
     var got <- sched_replies(tr, prompts, max_new, mirror_kv_dtype(), true)
     return <- got.ids
 }
 
-[test(description = "On micro-qwen4exp at two mirror regions two greedy streams whose NextN rounds verify together - both streams' rows in one command - emit the tokens each emits under its own rounds, the joint verify served and a stream's rejected rows rolled back on the device")]
+[test(description = "On micro-qwen4exp at two mirror regions two greedy streams whose NextN rounds verify together - both streams' rows in one command - emit the tokens each emits under its own rounds, the attention wave pinned so the two verifies split the keys alike, the joint verify served and a stream's rejected rows rolled back on the device")]
 def test_gpu_resident_hc_micro_joint_round(t : T?) {
     t |> run("micro-qwen4exp, two streams' rounds as one verify: each stream against its own rounds") @(t : T?) {
         if (!micro_ready(t) || !vulkan_home_asked(t, "the streams' joint verify is the Vulkan tier's")) return
@@ -969,41 +988,47 @@ def test_gpu_resident_hc_micro_joint_round(t : T?) {
             var tr <- load_micro_form(0l, 2l)
             t |> success(moe_gpu_resident_active(), "the whole-model driver armed at two mirror regions (the load log names any decline)")
             if (moe_gpu_resident_active()) {
-                let spec0 = get_mtp_spec()
-                set_mtp_spec(true)
-                t |> equal(rdec_tick_streams(), 2l, "the tier's rounds carry two streams on the armed chain")
-                var pa <- resident_prompt(MICRO_PROMPT)
-                var pb <- ramp_ids(57l, 0l, 3000l, 91l, 6000l)
-                var only_a, only_b, both : array<array<int64>>
-                only_a |> push_clone(pa)
-                only_b |> push_clone(pb)
-                both |> push_clone(pa)
-                both |> push_clone(pb)
-                let joint0 = moe_gpu_resident_joint_verifies()
-                var ref_a <- micro_spec_replies(tr, only_a, JOINT_TOKENS)
-                var ref_b <- micro_spec_replies(tr, only_b, JOINT_TOKENS)
-                t |> equal(moe_gpu_resident_joint_verifies(), joint0, "control: a lone stream's rounds join nothing")
-                let roll0 = moe_gpu_resident_rollbacks()
-                var got <- micro_spec_replies(tr, both, JOINT_TOKENS)
-                set_mtp_spec(spec0)
-                t |> success(moe_gpu_resident_joint_verifies() > joint0, "the two streams' rows verified in one command ({moe_gpu_resident_joint_verifies() - joint0} joint verifies)")
-                t |> success(moe_gpu_resident_rollbacks() > roll0, "a stream's rejected rows rolled back on the device ({moe_gpu_resident_rollbacks() - roll0} rollbacks)")
-                t |> equal(long_length(got[0]), JOINT_TOKENS, "stream A emitted its tokens")
-                t |> success(ids_equal(got[0], ref_a[0]), "stream A beside B emits what it emits under its own rounds: {got[0]} against {ref_a[0]}")
-                t |> success(ids_equal(got[1], ref_b[0]), "stream B beside A emits what it emits under its own rounds: {got[1]} against {ref_b[0]}")
-                delete got
-                delete ref_a
-                delete ref_b
-                delete only_a
-                delete only_b
-                delete both
-                delete pa
-                delete pb
+                micro_joint_round(t, tr)
             }
             delete tr
         }
         restore_mtp_chain_min_p(cut_pin)
         restore_mtp_depth(depth_pin)
+    }
+}
+
+def private micro_joint_round(t : T?; tr : Model) {
+    with_like_split(t, tr) {
+        let spec0 = get_mtp_spec()
+        set_mtp_spec(true)
+        t |> equal(rdec_tick_streams(), 2l, "the tier's rounds carry two streams on the armed chain")
+        var pa <- resident_prompt(MICRO_PROMPT)
+        var pb <- ramp_ids(57l, 0l, 3000l, 91l, 6000l)
+        var only_a, only_b, both : array<array<int64>>
+        only_a |> push_clone(pa)
+        only_b |> push_clone(pb)
+        both |> push_clone(pa)
+        both |> push_clone(pb)
+        let joint0 = moe_gpu_resident_joint_verifies()
+        var ref_a <- micro_spec_replies(tr, only_a, JOINT_TOKENS)
+        var ref_b <- micro_spec_replies(tr, only_b, JOINT_TOKENS)
+        t |> equal(moe_gpu_resident_joint_verifies(), joint0, "control: a lone stream's rounds join nothing")
+        let roll0 = moe_gpu_resident_rollbacks()
+        var got <- micro_spec_replies(tr, both, JOINT_TOKENS)
+        set_mtp_spec(spec0)
+        t |> success(moe_gpu_resident_joint_verifies() > joint0, "the two streams' rows verified in one command ({moe_gpu_resident_joint_verifies() - joint0} joint verifies)")
+        t |> success(moe_gpu_resident_rollbacks() > roll0, "a stream's rejected rows rolled back on the device ({moe_gpu_resident_rollbacks() - roll0} rollbacks)")
+        t |> equal(long_length(got[0]), JOINT_TOKENS, "stream A emitted its tokens")
+        t |> success(ids_equal(got[0], ref_a[0]), "stream A beside B emits what it emits under its own rounds: {got[0]} against {ref_a[0]}")
+        t |> success(ids_equal(got[1], ref_b[0]), "stream B beside A emits what it emits under its own rounds: {got[1]} against {ref_b[0]}")
+        delete got
+        delete ref_a
+        delete ref_b
+        delete only_a
+        delete only_b
+        delete both
+        delete pa
+        delete pb
     }
 }
 

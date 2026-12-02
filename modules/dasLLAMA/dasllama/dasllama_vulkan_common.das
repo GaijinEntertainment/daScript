@@ -21,6 +21,7 @@ require dasllama/dasllama_gemm_schema
 require dasllama/dasllama_gpu_knee   // the short window's split rule and knee, shared with the Metal home
 require dasllama/dasllama_env
 require dasllama/dasllama_config
+require dasllama/dasllama_lever   // with_put_back: the wave seat's pin handed back however its block leaves
 require math
 require strings
 require daslib/strings_boost
@@ -3818,6 +3819,19 @@ def set_vk_alt_device_rules_(on : bool) {
 
 //! PROBE SEAM: what `set_vk_alt_device_rules_` last wrote
 def vk_alt_device_rules_() : bool => g_vk_alt_device_on
+
+//! PROBE SEAM: `blk` with the decode attention's wave pinned to `wave` workgroups, the device's own put back however `blk`
+//! leaves: a command recorded inside splits its keys by the pin (`ARCHITECTURE_GPU_SHARED_ATTN.md#vk-decode-attn-split`)
+def with_vk_attn_wave_(wave : int; blk : block<() : void>) {
+    verify(g_gpu != null, "with_vk_attn_wave_: no Vulkan device is up")
+    let own = g_gpu.attn_wave
+    g_gpu.attn_wave = wave
+    with_put_back($ {
+        g_gpu.attn_wave = own
+    }) {
+        invoke(blk)
+    }
+}
 
 //! the served set of a pin, a box's stored set and a device's own: the pin's bits alone where it is 0 or more, else the two joined
 def vk_alt_served_of(pin, stored, device : int64) : int64 => pin >= 0l ? pin : (stored | device)

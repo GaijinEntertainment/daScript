@@ -2419,6 +2419,16 @@ def private rd_layer_pieces(L : RLayer; nsplit, rows : int64) : int64 {
     return min(span, wave)
 }
 
+//! whether every attention layer takes as many pieces in a command over `rows_a` at `pieces_a` as in an N-row command
+//! over `rows_b` at the split form's
+def private rd_pieces_alike(pieces_a, rows_a, rows_b : int64) : bool {
+    for (L in g_rd.layers) {
+        continue if (L.recurrent)
+        return false if (rd_layer_pieces(L, pieces_a, rows_a) != rd_layer_pieces(L, rd_split_pieces(), rows_b))
+    }
+    return true
+}
+
 //! whether the N-row command over `rows` splits every layer's keys into the pieces the one-row command's form at `pos` does, so
 //! the two sum the keys in one order: false where the rows' workgroups over the pieces run past one wave of the SMs (the N-row
 //! command takes fewer) and past the wide position (the wide twin takes more; `ARCHITECTURE_GPU_SHARED_ATTN.md#vk-decode-attn-split`)
@@ -2426,12 +2436,14 @@ def vk_rdec_rows_split_alike(rows, pos : int64) : bool {
     if (g_rd == null || !g_rd.ready) return true
     let form = rd_form_at(pos)
     return true if (form == RdForm.unsplit)
-    for (L in g_rd.layers) {
-        continue if (L.recurrent)
-        let one = rd_layer_pieces(L, form == RdForm.wide ? rd_wide_pieces() : rd_split_pieces(), 1l)
-        return false if (one != rd_layer_pieces(L, rd_split_pieces(), rows))
-    }
-    return true
+    return rd_pieces_alike(form == RdForm.wide ? rd_wide_pieces() : rd_split_pieces(), 1l, rows)
+}
+
+//! whether the N-row commands over `rows_a` and `rows_b` split every layer's keys into one count of pieces, so the two sum
+//! the keys in one order: false where one command's rows' workgroups over the pieces run past one wave and the other's do not
+def vk_rdec_row_counts_split_alike(rows_a, rows_b : int64) : bool {
+    if (g_rd == null || !g_rd.ready) return true
+    return rd_pieces_alike(rd_split_pieces(), rows_a, rows_b)
 }
 
 //! the attention form a one-row step at `pos` takes
