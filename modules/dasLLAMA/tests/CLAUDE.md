@@ -936,7 +936,7 @@ the q8 cell (read-time transcode - qblob/qscales/compact-blob element-exact vs a
 The `image-vulkan` suite (test_model_image_vulkan, arm `vulkan`; every cell skips without the dasVulkan
 module) covers the OFFLINE vulkan mint: the runner arms DASLLAMA_GPU + a small VRAM budget so the
 probed config carries a vulkan section; `test_vulkan_dry_bake` streams SmolLM2's lane off the gguf on the DRY tier
-(no device calls, safe on GPU-less boxes) and maps it back with every plan entry role-stamped and inside the blob, and
+(no device calls, safe on GPU-less boxes) and maps it back with every plan entry inside the blob, and
 `test_vulkan_inline_bake`, on the same dry tier, holds a cold cached load: it mints the vulkan lane and no planar file,
 the served image carries the plan and the device twin, flagged trimmed, with no q8 planar plane and the token table for
 the CPU embed (`embq`: SmolLM2's tied table, the classifier's baked entry viewed). Its live-tier counterpart is

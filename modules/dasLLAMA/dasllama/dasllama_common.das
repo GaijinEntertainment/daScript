@@ -1563,12 +1563,10 @@ def gpu_upload_resident(t : Model) {
 
 // ===== the GPU-flavor bake plan record (Model.vkplan's element; built by dasllama_gpu_resident) =====
 
-//! One baked gather of the vulkan flavor's plan — walk order, offsets into Model.vkblob.
-//! `role` records WHICH walk stage produced it (VkBakeRole) — the trim pass (P3) and the
-//! slice verifier both key on it.
+//! One baked gather of a discrete home's plan: what it gathers (a format, an element offset, a row length, rows) and where its
+//! quant and scale bytes sit in Model.vkblob. The slice walk finds an entry by what it gathers.
 struct VkPlanEntry {
-    fmt : int
-    role : int
+    fmt : int64   //! a format's slot, 64 bits wide so the stored record holds no padding byte
     woff : int64
     n : int64
     rows : int64

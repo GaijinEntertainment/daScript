@@ -55,7 +55,7 @@ before the walk (the meta serializes first): the gate chain `resident_upload` de
 seams, a prefill pinned or overridden away from the driver, the features, every layer's shape and plane forms), the NextN
 head where there is one, the per-layer embedding table, and the plan's fit in the driver's arena, asked quietly so the
 pinned-context line prints once per walk. A decline fails the load naming it (`load_discrete_lane`), and so does a walk
-the mint cannot honour - the whole-model driver did not arm, a plan role outside the arena, a token table no run of jobs
+the mint cannot honour - the whole-model driver did not arm, a walk that baked no plan, a token table no run of jobs
 holds or in a format with no device row (`vk_mint_walk` abandons the save; nothing is written). The converter asks the
 same answer over its dry walk's plan, so a model mints on both rails or on neither. The planar families are refused at
 their turns (`trim_plane_dropped`); an untied token table is written into `embq` / `embs` in device layout straight off
@@ -79,7 +79,7 @@ finds a lane entry by what it gathers and not by its place (`vk_bake_find`: the 
 in the lane's own order, else the one the plan's index names), so a run under another split maps the same lane and
 reads the same stacks in another order; the lane's name and plan carry no split. A decline of a mapped lane under this
 run's knobs fails the load naming the decline and the knobs the identity leaves out (`load_model_image`, `trim_lane_run_knobs`). Every expert stack
-the device holds (`VkBakeRole.expert`) or streams (`VkBakeRole.expert_stream`) has its twin in `vkblob`, and the host
+the device holds or streams has its twin in `vkblob`, and the host
 reads a streamed stack off its pinned mirror (`ARCHITECTURE_GPU_VULKAN_STREAM.md#streamed-layer-arena`); a host layer
 whose expert format no row-major kernel reads fails the load by name (`resident_host_fmt_unread`). A lane with
 per-layer embeddings keeps the model projection as the discrete homes' f16 rows (`ple16blob`, uploaded as stored) and holds its table on
