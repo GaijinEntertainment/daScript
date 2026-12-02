@@ -264,6 +264,9 @@ def operator . size (t : Goo) : int => length(t!.a)                   // just '.
 def operator . magnitude (b : Ball) : float => length(b.dir)
 def operator . magnitude := (var b : Ball; value : float) { b.dir = normalize(b.dir) * value }
 // ball.magnitude reads, ball.magnitude := 10.0 writes
+// ball.magnitude += 1 and the statement ball.magnitude++ go through the pair,
+// or through 'def operator . magnitude +=' when the property declares one;
+// 'let m = ball.magnitude++' is an error - the pair cannot produce the value
 ```
 
 ### Copy, move and clone

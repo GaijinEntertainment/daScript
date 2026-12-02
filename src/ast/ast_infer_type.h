@@ -104,6 +104,7 @@ namespace das {
         bool relaxedPointerConst = false;
         bool promoteFoldedIntConstants = false;
         bool quietFolding = false;
+        Expression *incDecStatement = nullptr;
         bool unsafeTableLookup = false;
         bool defaultInitContainers = true;
         bool withModuleIsUnsafe = false;
@@ -526,6 +527,8 @@ namespace das {
         virtual void preVisitBlockArgument(ExprBlock *block, const VariablePtr &var, bool lastArg) override;
         virtual ExpressionPtr visitBlockArgumentInit(ExprBlock *block, const VariablePtr &arg, Expression *that) override;
 
+        virtual void preVisitBlockExpression(ExprBlock *block, Expression *that) override;
+        virtual void preVisitBlockFinalExpression(ExprBlock *block, Expression *that) override;
         virtual ExpressionPtr visitBlockExpression(ExprBlock *block, Expression *that) override;
 
         virtual ExpressionPtr visit(ExprBlock *block) override;
@@ -555,6 +558,14 @@ namespace das {
         // ExprOp1
         bool isBitfieldOp(const Function *fnc) const;
         bool hasExtraCloneFor(const TypeDeclPtr & cloneType, bool srcConst) const;
+        static bool isIncDecOperator(const string &op);
+        static string writtenOperator(const string &op);
+        bool hasIncDecProperty(const string &name) const;
+        void markIncDecStatement(Expression *that);
+        ExpressionPtr promoteIncDecToProperty(ExprOp1 *expr);
+        template <typename TT>
+        ExpressionPtr compoundThroughGetter(ExprOp2 *expr, TT *place, ExpressionPtr propGet, const string &opName);
+        virtual void preVisit(ExprOp1 *expr) override;
         virtual ExpressionPtr visit(ExprOp1 *expr) override;
         // ExprOp2
         bool isAssignmentOperator(const string &op);
