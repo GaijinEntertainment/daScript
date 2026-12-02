@@ -1,5 +1,5 @@
 options gen2
-options no_aot
+options no_aot     // compiles fixtures in-process; no AOT build compiles this folder
 
 require daslib/ast
 require strings
@@ -42,6 +42,15 @@ def expect_issue(t : T?; fixture, message : string) {
         "expected '{message}' compiling {fixture}, got: {issues}")
 }
 
+
+[test(timeout = 1200, description = "a named int constant that does not fit the other operand reports the range error at its use, not at its declaration")]
+def test_named_constant_range_error_is_at_the_use(t : T?) {
+    let issues = compile_issues(
+        "{get_das_root()}/tests/promote/failed_named_constant_out_of_range.das").issues
+    t |> success(find(issues, "does not fit in uint8") >= 0, "range error: {issues}")
+    t |> success(find(issues, "failed_named_constant_out_of_range.das:12:20") >= 0,
+        "at the use: {issues}")
+}
 
 [test(description = "an [arch] annotation with a missing, empty, anchorless, doc-less, misnamed, non-string or doubled argument is reported with its own message")]
 def test_arch_citation_shape_errors(t : T?) {

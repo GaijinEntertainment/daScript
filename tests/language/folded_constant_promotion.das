@@ -10,6 +10,11 @@ options infer_time_folding = true
 require dastest/testing_boost public
 
 let CONST_BITS = 0xFF
+let NAMED_THREE = 3
+let NAMED_BIG = 300
+
+var g_small = uint8(3)
+var g_float = 1.5
 
 def typed_uint_on_right(bits : uint) : uint => 31 - clz(bits)
 
@@ -100,12 +105,47 @@ def test_folded_int_constant_promotes(t : T?) {
     }
 }
 
-[test(description = "an operator declared on the mixed pair is still the one called when the int side is a folded constant")]
+[test(description = "an operator declared on the mixed pair is still the one called when the int side is a folded constant, a named constant or an expression over one")]
 def test_user_operator_beats_folded_promotion(t : T?) {
     let f = 2.0
     t |> equal(mixed_remainder(f, 3), 105.0)
     t |> equal(f % int(3), 105.0)
     t |> equal(f % typeinfo sizeof(type<int>), 106.0)
+    t |> equal(f % NAMED_THREE, 105.0)
+    t |> equal(f % (NAMED_THREE + 0), 105.0)
+}
+
+[test(description = "a named int constant, at module scope or local, takes the type of the other operand where the operator would not compile without it, on either side, in a compound assignment, and through an expression over it")]
+def test_named_int_constant_promotes(t : T?) {
+    t |> run("module constant beside a narrower integer") @(t : T?) {
+        t |> success(g_small == NAMED_THREE)
+        t |> success(NAMED_THREE == g_small)
+        t |> success(g_small == NAMED_THREE + 0)
+        t |> success(g_small != NAMED_BIG - 298)
+    }
+    t |> run("module constant beside a float") @(t : T?) {
+        t |> equal(typeinfo typename(g_float * NAMED_THREE), "float const")
+        t |> equal(g_float * NAMED_THREE, 4.5)
+        t |> equal(NAMED_THREE * g_float, 4.5)
+        var f = g_float
+        f *= NAMED_THREE
+        t |> equal(f, 4.5)
+    }
+    t |> run("local constant") @(t : T?) {
+        let three = 3
+        t |> equal(g_float * three, 4.5)
+        t |> success(g_small == three)
+    }
+}
+
+let NAMED_FROM_CAST = int(3.9)
+let NAMED_FROM_TYPEINFO = typeinfo sizeof(type<int>)
+
+[test(description = "a named int constant whose initializer is a cast or a typeinfo promotes like one initialized with a literal")]
+def test_named_constant_from_a_folded_initializer_promotes(t : T?) {
+    t |> equal(g_float * NAMED_FROM_CAST, 4.5)
+    t |> equal(NAMED_FROM_TYPEINFO * g_float, 6.0)
+    t |> success(g_small == NAMED_FROM_CAST + 0)
 }
 
 [test(description = "a folded int constant beside a bitfield takes the bitfield type, on either side")]

@@ -267,13 +267,15 @@ namespace das {
     ExpressionPtr InferTypes::promoteOp2Operand(const ExpressionPtr & operand, const TypeDeclPtr & targetType, bool & rangeError, bool foldedToo) {
         if (auto promoted = tryPromoteConstInt(operand, targetType, rangeError, !foldedToo)) return promoted;
         if (rangeError || !foldedToo || !operand || !operand->type || !targetType) return nullptr;
-        if (!(operand->rtti_isCall() || operand->rtti_isOp1() || operand->rtti_isOp2() || operand->rtti_isOp3())) return nullptr;
+        const bool namedConst = operand->rtti_isVar();
+        if (!(namedConst || operand->rtti_isCall() || operand->rtti_isOp1() || operand->rtti_isOp2() || operand->rtti_isOp3())) return nullptr;
         const auto sourceType = operand->type->baseType;
         if ((sourceType != Type::tInt && sourceType != Type::tUInt) || sourceType == targetType->baseType || !targetType->isNumeric()) return nullptr;
         const bool wasQuiet = quietFolding;
         quietFolding = true;
         auto value = foldConstInit(operand);
         quietFolding = wasQuiet;
+        if (value && namedConst) value->at = operand->at;
         if (!value || !tryPromoteConstInt(value, targetType, rangeError, false)) return nullptr;
         auto cast = new ExprCall(operand->at, das_to_string(targetType->baseType));
         cast->generated = true;
