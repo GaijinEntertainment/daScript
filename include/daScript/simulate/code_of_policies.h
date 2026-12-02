@@ -134,6 +134,7 @@ namespace das {
         /*option*/ bool no_fast_call = false;                      // disable fastcall
         /*option*/ bool fusion = true;                             // fuse interpreter nodes into wider superinstructions at simulate time
         /*option*/ bool scoped_stack_allocator = true;             // reuse stack memory after variables out of scope
+        /*option*/ bool lifetime_stack_allocator = true;           // reuse a local's stack slot after its last use, not at block exit
         /*option*/ bool force_inscope_pod = false;                 // force in-scope for POD-like types
         /*option*/ bool log_inscope_pod = false;                   // log in-scope for POD-like types
         /*option*/ bool force_escape_free = false;                 // escape analysis: statically free non-escaping new-pointer locals at scope exit
