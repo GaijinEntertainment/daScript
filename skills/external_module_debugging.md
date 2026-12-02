@@ -50,7 +50,7 @@ Same shape for `lint`, `find_symbol`, `goto_definition`, `find_references`, `typ
 ## Path semantics
 
 - Each `-load_module <P>` is treated as a single module folder. daslang looks for `<P>/.das_module` and runs its `initialize(<P>)` callback.
-- The path's **basename** becomes the shadow-skip key. If a module with the same basename also exists under `<project_root>/modules/<basename>/` or `<das_root>/modules/<basename>/`, the explicit `-load_module` entry wins (the others are skipped with a `local '<name>' shadows global` warning).
+- The path's **basename** becomes the shadow-skip key. If a module with the same basename also exists under `<project_root>/modules/<basename>/` or `<das_root>/modules/<basename>/`, the explicit `-load_module` entry wins (the others are skipped with a `local '<name>' shadows global` warning), and every `require` of that module then resolves under the folder you passed - a file it lacks is a missing prerequisite, never the installed copy.
 - Edits to the module's source (`.das` or `.cpp`) are picked up live - daslang reads from the path directly on every invocation.
 
 ## When to use this
