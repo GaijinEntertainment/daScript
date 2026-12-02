@@ -95,10 +95,12 @@ class AdmitOnly : TokenConstraint {
     admit : table<int64>
     all : bool = false
     probes : int = 0
+    asked : table<int64>
     committed : array<int64>
 
     def override admits(tok : int64) : bool {
         probes++
+        asked |> insert(tok)
         return all || admit |> key_exists(tok)
     }
 
@@ -120,6 +122,7 @@ def private log_pick(m : Model; what : string; want, got : int64) {
 
 //! the constrained sampler's cell on tinyllama `m`: greedy and sampled picks under a constraint, the whole-row walk, the dead
 //! end, and a scheduler stream at a dead end
+[cold_path]   // a test cell: it drives the hot sampler
 def constrained_sampler_cell(t : T?; m : Model) {
     unsafe {
         t |> run("the sampler emits only admitted tokens, greedy and sampled, and commits what it emits (tinyllama Q8)") @capture(& m)(tt : T ?) {
@@ -130,7 +133,6 @@ def constrained_sampler_cell(t : T?; m : Model) {
     }
 }
 
-[cold_path]   // a test cell: it drives the hot sampler
 def private constrained_sampler_rows(tt : T?; m : Model) {
     var s <- create_session_(m)
     let vocab = long_length(s.logits)
@@ -166,7 +168,19 @@ def private constrained_sampler_rows(tt : T?; m : Model) {
     log_pick(m, "whole-row walk", 300l, walked)
     tt |> equal(300l, walked, "the whole row is walked when the probe window's {CONSTRAINED_PROBE_K} largest are all refused")
     tt |> equal(300l, c2.committed[0], "and committed")
-    tt |> success(long_length(s.cand) == vocab, "the walk's candidate list is the whole row ({long_length(s.cand)} of {vocab})")
+    tt |> equal(long_length(c2.asked), vocab, "every token of the row is asked")
+    // two admitted tokens past the probe window: the larger logit wins, and on an exact tie the lower id
+    var pair <- { 300l, 2000l }
+    var c3 = admit_only(pair)
+    s.constrain = c3
+    s.logits[2000l] = 8.2
+    tt |> equal(2000l, sample_(s, greedy), "of the admitted tokens the whole-row answer takes the largest logit")
+    s.logits[2000l] = 8.0
+    tt |> equal(300l, sample_(s, greedy), "... and the lower id of two equal logits")
+    s.logits[2000l] = -100.0
+    unsafe {
+        delete c3
+    }
     // nothing admitted: a dead end, -1 and the flag, no commit
     var nothing : table<int64>
     var c0 = admit_only(nothing)
@@ -195,7 +209,6 @@ def private constrained_sampler_rows(tt : T?; m : Model) {
 }
 
 // the sampled path over the same row: admitted survivors alone, with top-k on and off, and the empty list's fallback
-[cold_path]
 def private sampled_draws_cell(tt : T?; m : Model; var s : Session; var far : AdmitOnly?) {
     var admit3 <- { 12l, 9l }
     var c3 = admit_only(admit3)

@@ -2238,8 +2238,8 @@ form and `sampling_deterministic_cell` (two sessions seeded alike generating ide
 `constrained_sampler_cell` on tinyllama Q8's uncached CPU form (`test_gpu_resident_tinyllama`, `test_gpu_resident_llama.das`;
 its session sizes the logits row, the cell writes the logits): the sampler under a `TokenConstraint` - a sampled draw with no cut probing
 once and refiltering only on a refusal (the admit-all constraint's probe count), the best admitted token when the
-constraint refuses the argmax, the whole row walked when it refuses the `CONSTRAINED_PROBE_K` largest (the
-candidate list asserted at the vocabulary's size), -1 and `constrain_dead` on both the greedy and the sampled
+constraint refuses the argmax, the whole row asked when it refuses the `CONSTRAINED_PROBE_K` largest (the
+distinct tokens asked asserted at the vocabulary's size), -1 and `constrain_dead` on both the greedy and the sampled
 path when it admits nothing, only admitted survivors under a temperature, one commit per emitted token, the
 argmax again with the constraint off; then a scheduler stream under a constraint that admits nothing finishes
 `constraint` with no piece emitted.

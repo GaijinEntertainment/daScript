@@ -110,7 +110,8 @@ def private first_admitted(var s : Session) : int64 {
 }
 
 // the best admitted token of the row: the argmax when it passes, else the row's k largest in logit order,
-// else every token in logit order; the winner is committed. -1 and `constrain_dead` when nothing is admitted.
+// else the largest logit among every token the constraint admits, asked in one call (the lowest id of a
+// tie; the row is read, not written); the winner is committed. -1 and `constrain_dead` when nothing is admitted.
 def private constrained_pick(var s : Session; vocab : int64) : int64 {
     let best = argmax(s, vocab)
     if (s.constrain->admits(best)) {
@@ -122,14 +123,19 @@ def private constrained_pick(var s : Session; vocab : int64) : int64 {
     if (near >= 0l) {
         return near
     }
-    s.cand |> clear()
-    s.cand |> reserve(vocab)
-    for (i in range64(vocab)) {
-        s.cand |> push(SampleCand(id = i, v = s.logits[i]))
+    s.admitted |> reserve(vocab)
+    s.admitted |> resize_no_init(vocab)   // admit_all writes every entry
+    s.constrain->admit_all(s.admitted)
+    var far = -1l
+    for (flag, i in s.admitted, count()) {
+        if (flag && (far < 0l || s.logits[i] > s.logits[far])) {
+            far = int64(i)
+        }
     }
-    let far = first_admitted(s)
     if (far < 0l) {
         s.constrain_dead = true
+    } else {
+        s.constrain->commit(far)
     }
     return far
 }

@@ -201,6 +201,25 @@ def test_grammar_constraint_walk(t : T?) {
     }
 }
 
+//! returns how many tokens the whole-row answer admits
+def private check_whole_row(t : T?; var c : TokenConstraint?; vocab : int; what : string) : int {
+    var ok : array<bool>
+    ok |> resize(vocab)
+    c->admit_all(ok)
+    var differ = 0
+    var admitted = 0
+    for (flag, id in ok, count()) {
+        if (c->admits(int64(id)) != flag) {
+            differ++
+        }
+        if (flag) {
+            admitted++
+        }
+    }
+    t |> equal(differ, 0, "{what}: the whole-row answer matches the per-token answer over all {vocab} tokens")
+    return admitted
+}
+
 def private grammar_walk_cell(t : T?) {
     var m <- load_model_uncached(MODEL_PATH, QuantMode.q8)   // the plain loader: a test never mints an image beside the model
     let vocab = int(m.config.vocab_size)
@@ -231,17 +250,25 @@ def private grammar_walk_cell(t : T?) {
     t |> success(c != null, "the constraint builds")
     return if (c == null)
     t |> success(!c->admits(eos), "the stop token is refused on an empty reply")
-    t |> equal(token_piece_of(0, 1l), "<s>", "the BOS token's piece is its marker text")
-    t |> success(!c->admits(1l), "... which no JSON document opens with")
+    t |> equal(piece(m, 1l), "<s>", "the vocabulary spells the BOS token as text")
+    t |> equal(token_piece_of(0, 1l), "", "... and the piece table gives it no bytes")
+    t |> success(!c->admits(1l), "so no grammar reaches it")
     t |> success(!c->admits(pieces["]"]), "a byte outside the grammar is refused")
     t |> success(c->admits(pieces["\{"]), "the opening brace is admitted")
+    let at_start = check_whole_row(t, c, vocab, "on an empty reply")
+    t |> success(at_start > 0 && at_start < vocab / 8, "a strict state admits few tokens ({at_start} of {vocab})")
     let ids <- ids_spelling(pieces, "\{\"answer\": 42\}")
-    for (id in ids) {
+    for (id, step in ids, count()) {
         t |> success(c->admits(id), "admits {escape(token_piece_of(0, id))}")
         c->commit(id)
+        if (step == length(ids) / 2) {
+            t |> success(check_whole_row(t, c, vocab, "mid-object") > 0)
+        }
     }
     t |> success(c->admits(eos), "the stop token is admitted once the object is complete")
     t |> success(!c->admits(pieces["\{"]), "... and nothing else is")
+    let at_end = check_whole_row(t, c, vocab, "once the object is complete")
+    t |> success(at_end >= 1 && at_end <= length(stops) + at_start, "the stop tokens and trailing space ({at_end})")
     // a fresh constraint on the same grammar starts over (the cache hands out a copy, never the walked one)
     var c2 = constraint_of(spec, m, 0, stops, err)
     t |> success(c2 != null && !c2->admits(eos), "a second constraint starts at the beginning")
