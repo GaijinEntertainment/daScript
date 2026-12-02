@@ -630,6 +630,93 @@ def test_reinterpret_of_an_extern_pointer_result(t : T?) {
     t |> equal(offset(p, 4, 0u), 4u)
 }
 
+var g_reinterpret_far_arm = false
+var g_reinterpret_text = "pointers"
+
+def offset_two_casts(p : uint8?; n : int; zero : auto(TT)) : TT {
+    unsafe {
+        return reinterpret<TT>(reinterpret<void?>(p + n)) - reinterpret<TT>(p)
+    }
+}
+
+def offset_three_casts(p : uint8?; n : int; zero : auto(TT)) : TT {
+    unsafe {
+        return reinterpret<TT>(reinterpret<void?>(reinterpret<float?>(p + n))) - reinterpret<TT>(p)
+    }
+}
+
+def offset_ternary(p : uint8?; n : int; zero : auto(TT)) : TT {
+    unsafe {
+        let q = reinterpret<TT>(g_reinterpret_far_arm ? p + 2 * n : p + n)
+        return q - reinterpret<TT>(p)
+    }
+}
+
+[test(description = "a reinterpret of a pointer sum to an integer reads the same value through a second and a third pointer cast as through a local")]
+def test_reinterpret_through_a_cast_chain(t : T?) {
+    var data : uint8[64]
+    let p = unsafe(addr(data[0]))
+    if (typeinfo sizeof(p) == 8) {
+        t |> equal(offset_two_casts(p, 4, 0ul), 4ul)
+        t |> equal(offset_three_casts(p, 4, 0ul), 4ul)
+    }
+    t |> equal(offset_two_casts(p, 4, 0u), 4u)
+    t |> equal(offset_three_casts(p, 4, 0u), 4u)
+}
+
+[test(description = "a reinterpret of a ternary whose arms are pointer sums reads the arm that was taken")]
+def test_reinterpret_through_a_ternary(t : T?) {
+    var data : uint8[64]
+    let p = unsafe(addr(data[0]))
+    g_reinterpret_far_arm = false
+    t |> equal(offset_ternary(p, 4, 0u), 4u)
+    g_reinterpret_far_arm = true
+    t |> equal(offset_ternary(p, 4, 0u), 8u)
+    g_reinterpret_far_arm = false
+}
+
+[test(description = "a reinterpret of a ?? whose default is an extern call reads the default when the pointer is null and the pointee when it is not")]
+def test_reinterpret_through_a_null_coalescing_default(t : T?) {
+    let want = hash(g_reinterpret_text)
+    var held = want + 1ul
+    let missing : uint64?
+    let present = unsafe(addr(held))
+    let via_local = unsafe(reinterpret<int?>(want))
+    let from_default = unsafe(reinterpret<int?>(missing ?? hash(g_reinterpret_text)))
+    let from_pointee = unsafe(reinterpret<int?>(present ?? hash(g_reinterpret_text)))
+    t |> equal(from_default, via_local, "the default arm")
+    t |> equal(from_pointee, unsafe(reinterpret<int?>(held)), "the pointee arm")
+}
+
+[test(description = "a reinterpret of a function address to a 32-bit integer, through a pointer cast, reads the low half of the address")]
+def test_reinterpret_of_a_function_address(t : T?) {
+    let whole = intptr(@@ip_twice)
+    let low = unsafe(reinterpret<uint>(unsafe(reinterpret<void?>(@@ip_twice))))
+    t |> equal(uint64(low), whole & 0xfffffffful)
+    t |> success(low != 0u)
+}
+
+var g_reinterpret_whole = 40l
+var g_reinterpret_real = 1.0lf
+
+def sum_bits_through_double(a, b : int64) : uint64 {
+    unsafe {
+        return reinterpret<uint64>(reinterpret<double>(a + b))
+    }
+}
+
+def sum_bits_through_uint64(a, b : double) : int64 {
+    unsafe {
+        return reinterpret<int64>(reinterpret<uint64>(a + b))
+    }
+}
+
+[test(description = "a reinterpret over a reinterpret that itself reads another slot of an operator's result keeps the bits, int64 through double and double through uint64")]
+def test_reinterpret_through_a_reinterpret_of_another_slot(t : T?) {
+    t |> equal(sum_bits_through_double(g_reinterpret_whole, 2l), 42ul)
+    t |> equal(sum_bits_through_uint64(g_reinterpret_real, 1.0lf), 4611686018427387904l)
+}
+
 class IdClass {
     def test_method() {
         pass
