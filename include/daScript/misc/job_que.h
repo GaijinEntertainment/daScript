@@ -41,7 +41,7 @@ namespace das {
         bool Notify();
         bool NotifyAndRelease( LineInfo * at = nullptr );
         bool NotifyAndReleasePanicked( const char * panic, LineInfo * at = nullptr );
-        bool hasPanic() const { return mPanic != nullptr; }
+        bool hasPanic() const { return mPanic.load(std::memory_order_acquire) != nullptr; }
         bool takePanic( char * out, size_t size );
         bool isReady();
         void Wait();
@@ -89,7 +89,7 @@ namespace das {
         condition_variable  mCond;
         atomic<int>         mRef{0};
         uint32_t            mMagic = uint32_t(STATUS_MAGIC);
-        char *              mPanic = nullptr;   // src/builtin/ARCHITECTURE_JOBQUE.md#jobque-team-panic
+        atomic<char *>      mPanic{nullptr};    // src/builtin/ARCHITECTURE_JOBQUE.md#jobque-team-panic
     };
 
     class DAS_API JobQue {
