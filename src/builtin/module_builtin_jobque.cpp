@@ -29,20 +29,48 @@ MAKE_TYPE_FACTORY(Atomic64, AtomicTT<int64_t>)
 
 namespace das {
 
-    template <typename TT>
-    struct AddReleaseGuard {
-        AddReleaseGuard ( TT * tt, Context * c, LineInfoArg * a ) : t(tt), at(a), context(c) {
-            t->addRef(a);
-        }
-        ~AddReleaseGuard () {
-            if ( int ref = t->releaseRef(at) ) {
-                context->throw_error_at(at, "synch primitive deleted while being used (ref=%i)", ref);
-            }
-        }
-        TT * t;
-        LineInfoArg * at;
-        Context * context;
+    struct HeldBlockOutcome {
+        bool    ok = true;
+        int     held = 0;
     };
+
+    static void waitOutHeldReferences ( JobStatus & primitive, const char * name, const char * noun, bool panicked, Context * context );
+
+    // src/builtin/ARCHITECTURE_JOBQUE.md#with-block-references
+    static HeldBlockOutcome runHoldingPrimitive ( JobStatus & primitive, const char * name, const char * noun,
+            Context * context, LineInfoArg * at, const callable<void()> & body ) {
+        HeldBlockOutcome outcome;
+        primitive.addRef(at);
+        outcome.ok = context->runWithCatch(body);
+        outcome.held = primitive.refCount() - 1;
+        if ( !outcome.ok || outcome.held > 0 ) {
+            waitOutHeldReferences(primitive, name, noun, !outcome.ok, context);
+        } else {
+            (void)primitive.isReady();
+        }
+        primitive.releaseRef(at);
+        return outcome;
+    }
+
+    static void raiseHeldBlockOutcome ( const HeldBlockOutcome & outcome, Context * context, LineInfoArg * at ) {
+        if ( !outcome.ok ) context->rethrow();
+        if ( outcome.held > 0 ) {
+            context->throw_error_at(at, "synch primitive deleted while being used (ref=%i)", outcome.held);
+        }
+    }
+
+    template <typename TT, typename ... Args>
+    static void withStackPrimitive ( const char * name, const char * noun, const TBlock<void,TT *> & blk,
+            Context * context, LineInfoArg * at, Args ... args ) {
+        HeldBlockOutcome outcome;
+        {
+            TT primitive(args...);
+            outcome = runHoldingPrimitive(primitive, name, noun, context, at, [&]() {
+                das_invoke<void>::invoke<TT *>(context, at, blk, &primitive);
+            });
+        }
+        raiseHeldBlockOutcome(outcome, context, at);
+    }
 
     LockBox::~LockBox() {
         lock_guard guard(mCompleteMutex);
@@ -57,9 +85,16 @@ namespace das {
         mCond.notify_all();
     }
 
+    // src/builtin/ARCHITECTURE_JOBQUE.md#invoke-under-catch
     void LockBox::get ( const TBlock<void,void *> & blk, Context * context, LineInfoArg * at ) {
-        lock_guard guard(mCompleteMutex);
-        das_invoke<void>::invoke<void *>(context, at, blk, box.data);
+        bool ok;
+        {
+            lock_guard guard(mCompleteMutex);
+            ok = context->runWithCatch([&]() {
+                das_invoke<void>::invoke<void *>(context, at, blk, box.data);
+            });
+        }
+        if ( !ok ) context->rethrow();
     }
 
     void LockBox::fill ( void * data, TypeInfo * ti, Context * context ) {
@@ -71,22 +106,42 @@ namespace das {
         mCond.notify_all();
     }
 
+    // src/builtin/ARCHITECTURE_JOBQUE.md#invoke-under-catch
     void LockBox::grab ( const TBlock<void,void *> & blk, Context * context, LineInfoArg * at ) {
-        lock_guard guard(mCompleteMutex);
-        das_invoke<void>::invoke<void *>(context, at, blk, box.data);
-        box.clear();
-        mRemaining = 0;
-        mCond.notify_all();
+        bool ok;
+        {
+            lock_guard guard(mCompleteMutex);
+            ok = context->runWithCatch([&]() {
+                das_invoke<void>::invoke<void *>(context, at, blk, box.data);
+            });
+            if ( ok ) {
+                box.clear();
+                mRemaining = 0;
+                mCond.notify_all();
+            }
+        }
+        if ( !ok ) context->rethrow();
     }
 
+    // src/builtin/ARCHITECTURE_JOBQUE.md#invoke-under-catch
     void LockBox::update ( const TBlock<void *,void *> & blk, TypeInfo * ti, Context * context, LineInfoArg * at ) {
-        lock_guard guard(mCompleteMutex);
-        void * oldData = box.data;
-        box.data = das_invoke<void *>::invoke<void *>(context, at, blk, box.data);
-        if ( oldData != box.data ) {
-            box.setFrom(context);
-            box.type = ti;
+        bool ok;
+        {
+            lock_guard guard(mCompleteMutex);
+            void * oldData = box.data;
+            void * newData = nullptr;
+            ok = context->runWithCatch([&]() {
+                newData = das_invoke<void *>::invoke<void *>(context, at, blk, box.data);
+            });
+            if ( ok ) {
+                box.data = newData;
+                if ( oldData != newData ) {
+                    box.setFrom(context);
+                    box.type = ti;
+                }
+            }
         }
+        if ( !ok ) context->rethrow();
     }
 
     Channel::~Channel() {
@@ -115,43 +170,62 @@ namespace das {
         mCond.notify_all();  // notify_one??
     }
 
+    // src/builtin/ARCHITECTURE_JOBQUE.md#invoke-under-catch
+    bool Channel::invokeOnTail ( const TBlock<void,void *> & blk, Context * context, LineInfoArg * at ) {
+        return context->runWithCatch([&]() {
+            das_invoke<void>::invoke<void *>(context, at, blk, tail.data);
+        });
+    }
+
     // src/builtin/ARCHITECTURE_JOBQUE.md#channel-idle-wait
     void Channel::pop ( const TBlock<void,void *> & blk, Context * context, LineInfoArg * at ) {
-        unique_lock guard(mCompleteMutex);
-        mCond.wait(guard, [&]() { return mRemaining <= 0 || !pipe.empty(); });
-        if ( pipe.empty() ) {
-            tail.clear();
-        } else {
-            tail = das::move(pipe.front());
-            pipe.pop_front();
+        bool ok;
+        {
+            unique_lock guard(mCompleteMutex);
+            mCond.wait(guard, [&]() { return mRemaining <= 0 || !pipe.empty(); });
+            if ( pipe.empty() ) {
+                tail.clear();
+            } else {
+                tail = das::move(pipe.front());
+                pipe.pop_front();
+            }
+            ok = invokeOnTail(blk, context, at);
         }
-        das_invoke<void>::invoke<void *>(context, at, blk, tail.data);
+        if ( !ok ) context->rethrow();
     }
 
     bool Channel::tryPop ( const TBlock<void,void *> & blk, Context * context, LineInfoArg * at ) {
-        lock_guard guard(mCompleteMutex);
-        if ( pipe.empty() ) {
-            return false;
+        bool ok;
+        {
+            lock_guard guard(mCompleteMutex);
+            if ( pipe.empty() ) {
+                return false;
+            }
+            tail = das::move(pipe.front());
+            pipe.pop_front();
+            ok = invokeOnTail(blk, context, at);
         }
-        tail = das::move(pipe.front());
-        pipe.pop_front();
-        das_invoke<void>::invoke<void *>(context, at, blk, tail.data);
+        if ( !ok ) context->rethrow();
         return true;
     }
 
     bool Channel::popWithTimeout ( int timeoutMs, const TBlock<void,void *> & blk, Context * context, LineInfoArg * at ) {
-        unique_lock uguard(mCompleteMutex);
-        if ( !mCond.wait_for(uguard, std::chrono::milliseconds(timeoutMs), [&]() {
-            return !pipe.empty() || mRemaining <= 0;
-        }) ) {
-            return false;
+        bool ok;
+        {
+            unique_lock uguard(mCompleteMutex);
+            if ( !mCond.wait_for(uguard, std::chrono::milliseconds(timeoutMs), [&]() {
+                return !pipe.empty() || mRemaining <= 0;
+            }) ) {
+                return false;
+            }
+            if ( pipe.empty() ) {
+                return false;
+            }
+            tail = das::move(pipe.front());
+            pipe.pop_front();
+            ok = invokeOnTail(blk, context, at);
         }
-        if ( pipe.empty() ) {
-            return false;
-        }
-        tail = das::move(pipe.front());
-        pipe.pop_front();
-        das_invoke<void>::invoke<void *>(context, at, blk, tail.data);
+        if ( !ok ) context->rethrow();
         return true;
     }
 
@@ -178,30 +252,34 @@ namespace das {
 
     void channelGather ( Channel * ch, const TBlock<void,void *> & blk, Context * context, LineInfoArg * at ) {
         if ( !ch ) context->throw_error_at(at, "channelGather: channel is null");
-        ch->gather([&](void * data, TypeInfo *, Context *) {
+        bool ok = ch->gather(context, [&](void * data, TypeInfo *, Context *) {
             das_invoke<void>::invoke<void *>(context, at, blk, data);
         });
+        if ( !ok ) context->rethrow();
     }
 
     void channelGatherEx ( Channel * ch, const TBlock<void,void *,const TypeInfo *, Context &> & blk, Context * context, LineInfoArg * at ) {
         if ( !ch ) context->throw_error_at(at, "channelGather: channel is null");
-        ch->gatherEx(context, [&](void * data, TypeInfo * tinfo, Context * ctx) {
+        bool ok = ch->gatherEx(context, [&](void * data, TypeInfo * tinfo, Context * ctx) {
             das_invoke<void>::invoke<void *,const TypeInfo *,Context &>(context, at, blk, data, tinfo, *ctx);
         });
+        if ( !ok ) context->rethrow();
     }
 
     void channelGatherAndForward ( Channel * ch, Channel * toCh, const TBlock<void,void *> & blk, Context * context, LineInfoArg * at ) {
         if ( !ch ) context->throw_error_at(at, "channelGather: channel is null");
-        ch->gather_and_forward(toCh, [&](void * data, TypeInfo *, Context *) {
+        bool ok = ch->gather_and_forward(context, toCh, [&](void * data, TypeInfo *, Context *) {
             das_invoke<void>::invoke<void *>(context, at, blk, data);
         });
+        if ( !ok ) context->rethrow();
     }
 
     void channelPeek ( Channel * ch, const TBlock<void,void *> & blk, Context * context, LineInfoArg * at ) {
         if ( !ch ) context->throw_error_at(at, "channelPeek: channel is null");
-        ch->for_each_item([&](void * data, TypeInfo *, Context *) {
+        bool ok = ch->for_each_item(context, [&](void * data, TypeInfo *, Context *) {
             das_invoke<void>::invoke<void *>(context, at, blk, data);
         });
+        if ( !ok ) context->rethrow();
     }
 
     void channelVerify ( Channel * ch, Context * context, LineInfoArg * at ) {
@@ -267,20 +345,22 @@ namespace das {
 
     void withJobserverToken ( Jobserver * jobserver, const TBlock<void> & blk, Context * context, LineInfoArg * at ) {
         if ( !jobserver ) context->throw_error_at(at, "with_jobserver_token: jobserver is null");
-        auto token = jobserver->acquire();
-        das_invoke<void>::invoke(context, at, blk);
+        bool ok;    // src/builtin/ARCHITECTURE_JOBQUE.md#invoke-under-catch
+        {
+            auto token = jobserver->acquire();
+            ok = context->runWithCatch([&]() {
+                das_invoke<void>::invoke(context, at, blk);
+            });
+        }
+        if ( !ok ) context->rethrow();
     }
 
     void withChannel ( const TBlock<void,Channel *> & blk, Context * context, LineInfoArg * at ) {
-        Channel ch(context);
-        AddReleaseGuard<Channel> guard(&ch, context, at);
-        das_invoke<void>::invoke<Channel *>(context, at, blk, &ch);
+        withStackPrimitive<Channel>("with_channel", "channel", blk, context, at, context);
     }
 
     void withChannelEx ( int32_t count, const TBlock<void,Channel *> & blk, Context * context, LineInfoArg * at ) {
-        Channel ch(context,count);
-        AddReleaseGuard<Channel> guard(&ch, context, at);
-        das_invoke<void>::invoke<Channel *>(context, at, blk, &ch);
+        withStackPrimitive<Channel>("with_channel", "channel", blk, context, at, context, int(count));
     }
 
     Channel * channelCreate( Context * context, LineInfoArg * at ) {
@@ -334,6 +414,19 @@ namespace das {
         context->invoke(blk, args, nullptr, at);
     }
 
+    // src/builtin/ARCHITECTURE_JOBQUE.md#invoke-under-catch
+    static void invoke_stream_item ( const TBlock<void, TTemporary<TArray<uint8_t> const>> & blk,
+                                     vector<uint8_t> && popped, Context * context, LineInfoArg * at ) {
+        bool ok;
+        {
+            vector<uint8_t> item = das::move(popped);
+            ok = context->runWithCatch([&]() {
+                invoke_stream_block(blk, item.data(), item.size(), context, at);
+            });
+        }
+        if ( !ok ) context->rethrow();
+    }
+
     void Stream::pop ( const TBlock<void, TTemporary<TArray<uint8_t> const>> & blk, Context * context, LineInfoArg * at ) {
         vector<uint8_t> item;
         {
@@ -344,7 +437,7 @@ namespace das {
                 pipe.pop_front();
             }
         }
-        invoke_stream_block(blk, item.data(), item.size(), context, at);
+        invoke_stream_item(blk, das::move(item), context, at);
     }
 
     bool Stream::tryPop ( const TBlock<void, TTemporary<TArray<uint8_t> const>> & blk, Context * context, LineInfoArg * at ) {
@@ -355,7 +448,7 @@ namespace das {
             item = das::move(pipe.front());
             pipe.pop_front();
         }
-        invoke_stream_block(blk, item.data(), item.size(), context, at);
+        invoke_stream_item(blk, das::move(item), context, at);
         return true;
     }
 
@@ -372,7 +465,7 @@ namespace das {
             item = das::move(pipe.front());
             pipe.pop_front();
         }
-        invoke_stream_block(blk, item.data(), item.size(), context, at);
+        invoke_stream_item(blk, das::move(item), context, at);
         return true;
     }
 
@@ -402,15 +495,11 @@ namespace das {
     }
 
     void withStream ( const TBlock<void, Stream *> & blk, Context * context, LineInfoArg * at ) {
-        Stream ch;
-        AddReleaseGuard<Stream> guard(&ch, context, at);
-        das_invoke<void>::invoke<Stream *>(context, at, blk, &ch);
+        withStackPrimitive<Stream>("with_stream", "stream", blk, context, at);
     }
 
     void withStreamEx ( int32_t count, const TBlock<void, Stream *> & blk, Context * context, LineInfoArg * at ) {
-        Stream ch(count);
-        AddReleaseGuard<Stream> guard(&ch, context, at);
-        das_invoke<void>::invoke<Stream *>(context, at, blk, &ch);
+        withStackPrimitive<Stream>("with_stream", "stream", blk, context, at, int(count));
     }
 
     void streamPush ( Stream * ch, const TArray<uint8_t> & data, Context * context, LineInfoArg * at ) {
@@ -450,20 +539,22 @@ namespace das {
 
     void streamGather ( Stream * ch, const TBlock<void, TTemporary<TArray<uint8_t> const>> & blk, Context * context, LineInfoArg * at ) {
         if ( !ch ) context->throw_error_at(at, "streamGather: stream is null");
-        ch->gather([&](Array * arr) {
+        bool ok = ch->gather(context, [&](Array * arr) {
             vec4f args[1];
             args[0] = cast<Array *>::from(arr);
             context->invoke(blk, args, nullptr, at);
         });
+        if ( !ok ) context->rethrow();
     }
 
     void streamPeek ( Stream * ch, const TBlock<void, TTemporary<TArray<uint8_t> const>> & blk, Context * context, LineInfoArg * at ) {
         if ( !ch ) context->throw_error_at(at, "streamPeek: stream is null");
-        ch->for_each_item([&](Array * arr) {
+        bool ok = ch->for_each_item(context, [&](Array * arr) {
             vec4f args[1];
             args[0] = cast<Array *>::from(arr);
             context->invoke(blk, args, nullptr, at);
         });
+        if ( !ok ) context->rethrow();
     }
 
     struct StreamAnnotation : ManagedStructureAnnotation<Stream,false> {
@@ -532,9 +623,7 @@ namespace das {
     }
 
     void withSeqBox ( const TBlock<void,SeqBox *> & blk, Context * context, LineInfoArg * at ) {
-        SeqBox box;
-        AddReleaseGuard<SeqBox> guard(&box, context, at);
-        das_invoke<void>::invoke<SeqBox *>(context, at, blk, &box);
+        withStackPrimitive<SeqBox>("with_seq_box", "seq box", blk, context, at);
     }
 
     // Size comes from the das side (typeinfo sizeof), so the box never needs the value's TypeInfo —
@@ -590,9 +679,7 @@ namespace das {
     }
 
     void withLockBox ( const TBlock<void,LockBox *> & blk, Context * context, LineInfoArg * at ) {
-        LockBox ch;
-        AddReleaseGuard<LockBox> guard(&ch, context, at);
-        das_invoke<void>::invoke<LockBox *>(context, at, blk, &ch);
+        withStackPrimitive<LockBox>("with_lock_box", "lock box", blk, context, at);
     }
 
     vec4f lockBoxSet ( Context & context, SimNode_CallBase * call, vec4f * args ) {
@@ -1461,7 +1548,12 @@ namespace das {
         }).detach();
     }
 
-    static void runInJobQue ( Context * context, LineInfoArg * lineInfo, const callable<void()> & body ) {
+    struct JobQueOutcome {
+        bool    ok = true;
+        bool    drained = true;
+    };
+
+    static JobQueOutcome runInJobQueCaught ( Context * context, const callable<void()> & body ) {
         bool ok;    // src/builtin/ARCHITECTURE_JOBQUE.md#jobque-block-panic
         {
             shared_ptr<JobQue> jq;
@@ -1498,13 +1590,20 @@ namespace das {
             lock_guard<mutex> guard(g_jobQueMutex);
             if ( g_jobQue.use_count()==1 ) g_jobQue.reset();
         }
-        if ( !ok ) {
+        JobQueOutcome outcome;
+        outcome.ok = ok;
+        outcome.drained = drained;
+        return outcome;
+    }
+
+    static void raiseJobQueOutcome ( const JobQueOutcome & outcome, Context * context, LineInfoArg * lineInfo ) {
+        if ( !outcome.ok ) {
             char dropped[JOB_PANIC_MSG_BYTES];
             takeJobPanic(dropped);
             context->rethrow();
         }
         raiseJobPanic(context, lineInfo);   // src/builtin/ARCHITECTURE_JOBQUE.md#jobque-team-panic
-        if ( !drained ) {
+        if ( !outcome.drained ) {
             context->throw_error_at(lineInfo,
                 "with_job_que: jobs did not complete within %d ms; queue torn down with work outstanding",
                 g_jobQueDrainTimeoutMs);
@@ -1512,17 +1611,23 @@ namespace das {
     }
 
     void withJobQue ( const TBlock<void> & block, Context * context, LineInfoArg * lineInfo ) {
-        runInJobQue(context, lineInfo, [&]() {
+        auto outcome = runInJobQueCaught(context, [&]() {
             context->invoke(block, nullptr, nullptr, lineInfo);
         });
+        raiseJobQueOutcome(outcome, context, lineInfo);
     }
 
     // src/misc/ARCHITECTURE_JOBSERVER.md#jobserver-client
+    // src/builtin/ARCHITECTURE_JOBQUE.md#invoke-under-catch
     void withJobserver ( int32_t limit, const TBlock<void,Jobserver *> & blk, Context * context, LineInfoArg * at ) {
-        Jobserver jobserver(limit);
-        runInJobQue(context, at, [&]() {
-            das_invoke<void>::invoke<Jobserver *>(context, at, blk, &jobserver);
-        });
+        JobQueOutcome outcome;
+        {
+            Jobserver jobserver(limit);
+            outcome = runInJobQueCaught(context, [&]() {
+                das_invoke<void>::invoke<Jobserver *>(context, at, blk, &jobserver);
+            });
+        }
+        raiseJobQueOutcome(outcome, context, at);
     }
 
     // Persistent job-que lifecycle. Unlike with_job_que (block-scoped), the pool created here lives
@@ -1599,8 +1704,8 @@ namespace das {
         return g_jobPanic.failed;
     }
 
-    // src/builtin/ARCHITECTURE_JOBQUE.md#wait-group-block-panic
-    static void waitOutPanickedGroup ( JobStatus & status, Context * context ) {
+    // src/builtin/ARCHITECTURE_JOBQUE.md#with-block-references
+    static void waitOutHeldReferences ( JobStatus & primitive, const char * name, const char * noun, bool panicked, Context * context ) {
         flushPendingForkJobs();
         shared_ptr<JobQue> jq;
         {
@@ -1608,45 +1713,46 @@ namespace das {
             jq = g_jobQue;
         }
         auto started = ref_time_ticks();
-        while ( status.refCount() > 1 ) {
+        while ( primitive.refCount() > 1 ) {
             if ( get_time_usec(started) / 1000 >= g_jobQueDrainTimeoutMs ) {
-                auto what = context->getException();
                 TextPrinter tp;
-                tp << "with_job_status: the block panicked (" << (what ? what : "unknown") << " at "
-                    << context->exceptionAt.describe() << ") and " << (status.refCount() - 1)
-                    << " reference(s) to its wait group are still held after " << g_jobQueDrainTimeoutMs
-                    << " ms - exiting without teardown\n";
+                tp << name << ": the block ";
+                if ( panicked ) {
+                    auto what = context->getException();
+                    tp << "panicked (" << (what ? what : "unknown") << " at "
+                        << context->exceptionAt.describe() << ")";
+                } else {
+                    tp << "ended";
+                }
+                tp << " and " << (primitive.refCount() - 1) << " reference(s) to its " << noun
+                    << " are still held after " << g_jobQueDrainTimeoutMs << " ms - exiting without teardown\n";
                 tp.output();
                 fflush(stdout);
                 _Exit(DAS_PANIC_EXIT_CODE);
             }
             if ( !jq || !jq->tryRunOneJob() ) std::this_thread::yield();
         }
-        (void)status.isReady();
+        (void)primitive.isReady();
     }
 
     // src/builtin/ARCHITECTURE_JOBQUE.md#jobque-team-panic
-    // src/builtin/ARCHITECTURE_JOBQUE.md#wait-group-block-panic
+    // src/builtin/ARCHITECTURE_JOBQUE.md#with-block-references
     void withJobStatus ( int32_t total, const TBlock<void,JobStatus *> & block, Context * context, LineInfoArg * lineInfo ) {
-        bool ok;
         const bool panicPending = jobPanicPending();
+        HeldBlockOutcome outcome;
         {
             JobStatus status(total);
-            AddReleaseGuard<JobStatus> guard(&status, context, lineInfo);
             vec4f args[1];
             args[0] = cast<JobStatus *>::from(&status);
-            ok = context->runWithCatch([&]() {
+            outcome = runHoldingPrimitive(status, "with_job_status", "wait group", context, lineInfo, [&]() {
                 context->invoke(block,args,nullptr,lineInfo);
             });
-            if ( !ok ) waitOutPanickedGroup(status, context);
         }
-        if ( !ok ) {
-            if ( !panicPending ) {
-                char dropped[JOB_PANIC_MSG_BYTES];
-                takeJobPanic(dropped);
-            }
-            context->rethrow();
+        if ( !outcome.ok && !panicPending ) {
+            char dropped[JOB_PANIC_MSG_BYTES];
+            takeJobPanic(dropped);
         }
+        raiseHeldBlockOutcome(outcome, context, lineInfo);
         raiseJobPanic(context, lineInfo);
     }
 
