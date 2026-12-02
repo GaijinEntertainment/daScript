@@ -1911,3 +1911,150 @@ def test_disable_forward_keeps_a_read_once_local(t : T?) {
     g_unroll = 1
     t |> equal(target_forward_off_keeps_local(2), 8)
 }
+
+def address_anchor(a : int) : int => a + 1
+
+[export]
+def target_intptr_pointer(p : int?) : uint64 => intptr(p)
+
+[export]
+def target_intptr_function() : uint64 => intptr(@@address_anchor)
+
+[test(description = "intptr of a pointer and of a function is spliced at its call site, in a module other than the one that declares it, and still gives the address")]
+def test_intptr_is_spliced(t : T?) {
+    ast_gc_guard() {
+        let pointer_body = body_of(t, "target_intptr_pointer")
+        t |> equal(count_of(pointer_body, "intptr"), 0, "no call left: {pointer_body}")
+        let function_body = body_of(t, "target_intptr_function")
+        t |> equal(count_of(function_body, "intptr"), 0, "no call left: {function_body}")
+    }
+    var cells : int[2]
+    let first = unsafe(addr(cells[0]))
+    let second = unsafe(addr(cells[1]))
+    t |> equal(target_intptr_pointer(second) - target_intptr_pointer(first), 4ul)
+    t |> success(target_intptr_function() != 0ul)
+}
+
+struct AddressHolder {
+    cell : int?
+}
+
+[export]
+def target_intptr_field_under_safe_index(holder : AddressHolder; seen : table<uint64; int>) : int =>
+    seen?[intptr(holder.cell)] ?? -1
+
+[test(description = "intptr of a field read is spliced under a safe index and ?? with no temporary - its body reads the parameter first, so nothing of the callee runs before the field is read")]
+def test_intptr_of_a_field_is_spliced_under_safe_index(t : T?) {
+    ast_gc_guard() {
+        let b = body_of(t, "target_intptr_field_under_safe_index")
+        t |> equal(count_of(b, "intptr"), 0, "no call left: {b}")
+        t |> equal(count_of(b, "_arg_"), 0, "no temporary: {b}")
+    }
+    var cells : int[2]
+    let known = AddressHolder(cell = unsafe(addr(cells[0])))
+    let unknown = AddressHolder(cell = unsafe(addr(cells[1])))
+    let seen <- { intptr(known.cell) => 7 }
+    t |> equal(target_intptr_field_under_safe_index(known, seen), 7)
+    t |> equal(target_intptr_field_under_safe_index(unknown, seen), -1)
+}
+
+var g_address_cell : int?
+var g_address_holder : AddressHolder
+
+[export]
+def target_intptr_global_under_safe_index(seen : table<uint64; int>) : int =>
+    seen?[intptr(g_address_cell)] ?? -1
+
+[export]
+def target_intptr_global_field_under_safe_index(seen : table<uint64; int>) : int =>
+    seen?[intptr(g_address_holder.cell)] ?? -1
+
+[test(description = "intptr of a global variable, and of a field of one, is spliced under a safe index and ?? - the read of the global is the first thing the spliced body evaluates")]
+def test_intptr_of_a_global_is_spliced_under_safe_index(t : T?) {
+    ast_gc_guard() {
+        let variable_body = body_of(t, "target_intptr_global_under_safe_index")
+        t |> equal(count_of(variable_body, "intptr"), 0, "no call left: {variable_body}")
+        let field_body = body_of(t, "target_intptr_global_field_under_safe_index")
+        t |> equal(count_of(field_body, "intptr"), 0, "no call left: {field_body}")
+    }
+    var cells : int[2]
+    g_address_cell = unsafe(addr(cells[0]))
+    g_address_holder.cell = unsafe(addr(cells[1]))
+    let seen <- { intptr(g_address_cell) => 3, intptr(g_address_holder.cell) => 4 }
+    t |> equal(target_intptr_global_under_safe_index(seen), 3)
+    t |> equal(target_intptr_global_field_under_safe_index(seen), 4)
+    g_address_cell = null
+    g_address_holder.cell = null
+    t |> equal(target_intptr_global_under_safe_index(seen), -1)
+    t |> equal(target_intptr_global_field_under_safe_index(seen), -1)
+}
+
+[inline]
+def address_gap(p, q : void?) => unsafe(reinterpret<uint64>(q)) - unsafe(reinterpret<uint64>(p))
+
+[export]
+def target_address_gap(low, high : AddressHolder) : uint64 => address_gap(low.cell, high.cell)
+
+struct AddressBits {
+    bits : uint64
+}
+
+[inline]
+def address_bits(p : void?) : AddressBits => AddressBits(bits = unsafe(reinterpret<uint64>(p)))
+
+[export]
+def target_address_bits(holder : AddressHolder) : uint64 => address_bits(holder.cell).bits
+
+[test(description = "a body with two operands at the top, or a structure literal there, has no parameter it is known to read first - a field argument of a callee that turns an address into an integer still binds a local")]
+def test_no_first_read_keeps_the_argument_local(t : T?) {
+    ast_gc_guard() {
+        let gap_body = body_of(t, "target_address_gap")
+        t |> success(has(gap_body, "_arg_p"), "p bound: {gap_body}")
+        t |> success(has(gap_body, "_arg_q"), "q bound: {gap_body}")
+        let bits_body = body_of(t, "target_address_bits")
+        t |> success(has(bits_body, "_arg_p"), "p bound: {bits_body}")
+    }
+    var cells : int[2]
+    let low = AddressHolder(cell = unsafe(addr(cells[0])))
+    let high = AddressHolder(cell = unsafe(addr(cells[1])))
+    t |> equal(target_address_gap(low, high), 4ul)
+    t |> equal(target_address_bits(high) - target_address_bits(low), 4ul)
+}
+
+var g_cell_calls = 0
+
+[never_inline]
+def counted_cell(var cells : int[2]&; index : int) : int? {
+    g_cell_calls++
+    return unsafe(addr(cells[index]))
+}
+
+[export]
+def target_intptr_call_under_safe_index(seen : table<uint64; int>; var cells : int[2]&;
+                                        index : int) : int =>
+    seen?[intptr(counted_cell(cells, index))] ?? -1
+
+[export]
+def target_intptr_call_in_loop(seen : table<uint64; int>; var cells : int[2]&) : array<int> =>
+    <- [for (index in range(2)); seen?[intptr(counted_cell(cells, index))] ?? -1]
+
+[test(description = "intptr of a call result is spliced under a safe index and ??, in a function body and in an array comprehension, and the call runs once a site")]
+def test_intptr_of_a_call_result_is_spliced_under_safe_index(t : T?) {
+    ast_gc_guard() {
+        let b = body_of(t, "target_intptr_call_under_safe_index")
+        t |> equal(count_of(b, "intptr"), 0, "no call left: {b}")
+        t |> equal(count_of(b, "_arg_"), 0, "no temporary: {b}")
+        let comprehension = body_of(t, "target_intptr_call_in_loop")
+        t |> equal(count_of(comprehension, "intptr"), 0, "no call left: {comprehension}")
+    }
+    var cells : int[2]
+    let seen <- { intptr(unsafe(addr(cells[1]))) => 7 }
+    g_cell_calls = 0
+    t |> equal(target_intptr_call_under_safe_index(seen, cells, 1), 7)
+    t |> equal(target_intptr_call_under_safe_index(seen, cells, 0), -1)
+    t |> equal(g_cell_calls, 2)
+    let all <- target_intptr_call_in_loop(seen, cells)
+    t |> equal(all[0], -1)
+    t |> equal(all[1], 7)
+    t |> equal(g_cell_calls, 4)
+}

@@ -151,6 +151,8 @@ namespace das {
             das_hash_set<Variable *>        readAsPlace;
             das_hash_set<Variable *>        readAsValue;
             das_hash_set<Variable *>        readAsLoopSource;
+            das_hash_set<Variable *>        readAsReinterpretLoad;
+            Variable *                      readFirst = nullptr;
         };
 
         class ParamReadScan : public ConstVisitor {
@@ -175,6 +177,14 @@ namespace das {
             virtual void preVisit ( const ExprRef2Value * expr ) override {
                 ConstVisitor::preVisit(expr);
                 if ( expr->subexpr->rtti_isVar() ) underR2V.insert(expr->subexpr);
+                // src/ast/ARCHITECTURE_INLINE.md#inline-reinterpret-load
+                if ( expr->subexpr->rtti_isCast() ) {
+                    auto cast = static_cast<const ExprCast *>(expr->subexpr);
+                    if ( cast->reinterpret && cast->subexpr->rtti_isVar() ) {
+                        auto var = static_cast<const ExprVar *>(cast->subexpr)->variable;
+                        if ( var && params.find(var)!=params.end() ) stats.readAsReinterpretLoad.insert(var);
+                    }
+                }
             }
             // src/ast/ARCHITECTURE_INLINE.md#inline-read-only-var-parameter
             das_hash_set<const Expression *> derefBase;
@@ -627,6 +637,7 @@ namespace das {
                 popDeclFrame();
                 return Visitor::visit(block);
             }
+            // src/ast/ARCHITECTURE_INLINE.md#inline-reinterpret-load
             virtual ExpressionPtr visit ( ExprCast * expr ) override {
                 if ( expr->type && expr->subexpr->type ) expr->type->ref = expr->subexpr->type->ref;
                 return Visitor::visit(expr);
@@ -1336,6 +1347,20 @@ namespace das {
                 body = static_cast<ExprBlock *>(only);
                 if ( body->isClosure ) return nullptr;
             }
+        }
+
+        // src/ast/ARCHITECTURE_INLINE.md#inline-parameter-read-first
+        Variable * firstEvaluatedVariable ( ExprBlock * body ) {
+            auto ret = soleReturn(body);
+            if ( !ret || !ret->subexpr ) return nullptr;
+            Expression * e = ret->subexpr;
+            vector<pair<Expression *,EvalKind>> kids;
+            while ( !e->rtti_isVar() ) {
+                childrenInEvalOrder(e, kids);
+                if ( kids.size()!=1 || !kids[0].first || e->rtti_isMakeStruct() ) return nullptr;
+                e = kids[0].first;
+            }
+            return static_cast<ExprVar *>(e)->variable;
         }
 
         // src/ast/ARCHITECTURE_INLINE.md#inline-unsafe-expression-graft
@@ -2135,6 +2160,7 @@ namespace das {
                 auto & stats = statsCache[body];
                 ParamReadScan scan(params, stats);
                 body->visit(scan);
+                stats.readFirst = firstEvaluatedVariable(body);
                 return stats;
             }
 
@@ -2540,6 +2566,8 @@ namespace das {
                 if ( argLeaf->rtti_isR2V() ) argLeaf = static_cast<ExprRef2Value *>(argLeaf)->subexpr;
                 bool leafConst = argLeaf->rtti_isConstant();
                 bool leafVar = argLeaf->rtti_isVar();
+                // src/ast/ARCHITECTURE_INLINE.md#inline-parameter-read-first
+                bool quietBeforeRead = writeFree || stats.readFirst==param;
                 auto makeArgTemp = [&]( Expression * init, bool cnst, bool ref, bool viaMove ) {   // binds the per-argument context
                     return tryBindArgTemp(site, subjName, param, caller->generator, init, cnst, ref, viaMove, plan.temps, sub);
                 };
@@ -2650,7 +2678,7 @@ namespace das {
                             }
                         }
                         if ( !hazard && (av->isGlobalVariable() || av->variable->access_ref) ) {
-                            hazard = !writeFree || effectsAfter[ai];
+                            hazard = !quietBeforeRead || effectsAfter[ai];
                         }
                     }
                     bool constForVarParam = varParam && argLeaf->type && argLeaf->type->constant;
@@ -2665,10 +2693,11 @@ namespace das {
                     auto rit = stats.readCount.find(param);
                     if ( rit != stats.readCount.end() ) reads = rit->second;
                     bool underLoop = stats.readUnderLoop.find(param)!=stats.readUnderLoop.end();
-                    bool canCalleeInvalidate = (!writeFree || effectsAfter[ai]) && !argReadsOnlyPrivateLocals(arg, sa);
+                    bool canCalleeInvalidate = (!quietBeforeRead || effectsAfter[ai]) && !argReadsOnlyPrivateLocals(arg, sa);
+                    bool takesValue = stats.readAsReinterpretLoad.find(param)!=stats.readAsReinterpretLoad.end();
                     bool needsStorage = (stats.readAsRefArg.find(param)!=stats.readAsRefArg.end() && !(arg->type && arg->type->ref))
-                        || (stats.readAsPlace.find(param)!=stats.readAsPlace.end() && !(arg->type && arg->type->isRef()));
-                    bool movable = isReorderSafe(arg, writeFree && !effectsAfter[ai]);
+                        || (stats.readAsPlace.find(param)!=stats.readAsPlace.end() && !takesValue && !(arg->type && arg->type->isRef()));
+                    bool movable = stats.readFirst==param || isReorderSafe(arg, quietBeforeRead && !effectsAfter[ai]);
                     if ( reads<=1 && !underLoop && movable && !canCalleeInvalidate
                             && !needScope && !needsStorage ) {
                         sub.substitute = arg;

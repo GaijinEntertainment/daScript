@@ -19,7 +19,7 @@ let {
     )
 }
 
-[generic]
+[generic, inline]
 def intptr(p : void?) : uint64 {
     static_if (typeinfo sizeof(p) == 4) {
         return uint64(unsafe(reinterpret<uint>(p)))
@@ -39,7 +39,7 @@ def intptr(p : smart_ptr<auto>) : uint64 {
 
 //! The address a function or lambda value carries, as `uint64` - the portable handle spelling,
 //! since it switches on `sizeof` and so zero-extends the 4-byte address of a 32-bit host.
-[generic]
+[generic, inline]
 def intptr(f : auto) : uint64 {
     concept_assert(typeinfo is_function(f) || typeinfo is_lambda(f), "intptr of a value that is not a pointer, a function or a lambda")
     static_if (typeinfo sizeof(f) == 4) {
