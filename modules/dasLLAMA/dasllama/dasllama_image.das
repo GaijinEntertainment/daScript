@@ -1290,9 +1290,9 @@ def serialize_image_meta(var arch : Archive; var t : Model) {
     arch |> serialize_raw(t.ple_conv_off)
 }
 
-//! the 5 deliberate skips: blocks, image_map, image_bytes, ngram_map, ngram_map_bytes (the image holds the table itself); the
-//! plane table counts as ONE field.
-let IMAGE_META_FIELDS = 86 + 5
+//! the 6 deliberate skips: blocks, image_map, image_bytes, ngram_map, ngram_map_bytes (the image holds the table itself),
+//! nextn_ask (the lane and the identity carry it); the plane table counts as ONE field.
+let IMAGE_META_FIELDS = 86 + 6
 
 // the tokenizer's tripwires: the SentencePiece backend's six serialized meta fields + its three
 // derived tables (lookup, pair_merge, bkey_id); the BPE backend's eight (merge_rank rides as the
@@ -2321,6 +2321,9 @@ def private parse_image(base : void?; msize : uint64; path : string; var t; tag 
     vk_image_source_forget(base)
     t.image_map = base
     t.image_bytes = msize
+    static_if (typeinfo safe_has_field < nextn_ask > (t)) {
+        t.nextn_ask = nextn_head_ask()   //! the identity it matched spells the ask
+    }
     return true
 }
 
@@ -2776,12 +2779,19 @@ def gguf_live_rearm(want : GpuTierWant; t : Model) : string {
     var jobs : array<FillJob>
     var why = ""
     vk_mint_reset()
-    let ran = load_gguf_streaming(path, QuantMode.q8, scratch, jobs, false) $(gm : GGUFMeta; gbytes : array<uint8>) {
-        resident_ple_rows_lend(scratch.ple16blob)   //! the projection the plan-load read off the gguf, for the walk over `t`
-        why = gguf_live_walk(t, gm, gbytes, jobs)
-        resident_ple_rows_drop()
-        vk_mint_release()
-        return empty(why)
+    var ran = false
+    with_nextn_head_ask(t.nextn_ask) {   //! the re-parse takes the head the load took, whatever the process asks now
+        ran = load_gguf_streaming(path, QuantMode.q8, scratch, jobs, false) $(gm : GGUFMeta; gbytes : array<uint8>) {
+            if (scratch.config.n_layer_nextn != t.config.n_layer_nextn) {
+                why = "the gguf parses to {scratch.config.n_layer_nextn} NextN layers where the loaded model holds {t.config.n_layer_nextn}"
+                return false
+            }
+            resident_ple_rows_lend(scratch.ple16blob)   //! the projection the plan-load read off the gguf, for the walk over `t`
+            why = gguf_live_walk(t, gm, gbytes, jobs)
+            resident_ple_rows_drop()
+            vk_mint_release()
+            return empty(why)
+        }
     }
     delete jobs
     delete scratch

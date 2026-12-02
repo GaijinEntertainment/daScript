@@ -43,6 +43,8 @@ require daslib/defer   // defer() { reset_rows_f32() } - a rows pin never outliv
 require strings
 require daslib/strings_boost
 require daslib/enum_trait   // the format-set drift guard walks the whole KqFmt enum
+require _gguf_writer   // write_tiny_gguf: the synthetic gguf
+require dasllama/dasllama_load   // load_gguf_streaming, FillJob: the plan-load whose model records the head ask
 
 [unused_argument(rows)]
 def private test_upload_bias(rows : array<float>) {}
@@ -2518,26 +2520,75 @@ def test_pool_prompt_refusal(t : T?) {
     t |> success(find(pinned, "this model on the cuda home: ") == 0 && find(pinned, "set_gpu_want_pf_stream(0) pinned it in process") > 0, "the in-process pin, no path: {pinned}")
 }
 
-[test(description = "A NextN head the device does not serve is refused naming the load that takes the trunk alone; a speculative ask of a model with no draft path fails naming that ask while loads take no head, and passes while they take one")]
+[test(description = "A NextN head the device does not serve is refused naming the load that takes the trunk alone; a speculative ask of a model with no draft path fails naming that ask when the model was loaded taking no head, whatever the process asks now, and passes when it was loaded taking one")]
 def test_nextn_off_refusals(t : T?) {
     t |> run("the head's refusal names the way out, and speculation of a headless load refuses by name") @(t : T?) {
         let why = head_off_refusal("layer 8 mixes activation-quant forms (qkv k6/q8/q8)")
         t |> success(find(why, "the NextN draft head stays off the device (layer 8 mixes activation-quant forms (qkv k6/q8/q8))") >= 0, "the refusal keeps the head's reason: '{why}'")
         t |> success(find(why, "load it with speculation off ({NEXTN_OFF_ASK})") >= 0, "... and names the head-off load: '{why}'")
-        let m = Model()
-        let pin = nextn_head_ask_pin()
-        set_nextn_head_ask(false)
-        let refused = panic_text() $ {
-            mtp_head_left_refusal(m)
+        var m = Model(nextn_ask = false)
+        var refused = ""
+        with_nextn_head_ask(true) {   //! the process asks the head again after the model's head-off load
+            refused = panic_text() $ {
+                mtp_head_left_refusal(m)
+            }
         }
-        set_nextn_head_ask(true)
-        let served = panic_text() $ {
-            mtp_head_left_refusal(m)
+        m.nextn_ask = true
+        var served = ""
+        with_nextn_head_ask(false) {
+            served = panic_text() $ {
+                mtp_head_left_refusal(m)
+            }
         }
-        restore_nextn_head_ask(pin)
-        t |> success(find(refused, "speculation is asked of a model loaded without its NextN draft head ({NEXTN_OFF_ASK})") >= 0, "with loads taking no head a speculative ask of a headless model fails by name: '{refused}'")
-        t |> equal(served, "", "control: with loads taking the head the ask passes to the model's own rule")
+        t |> success(find(refused, "speculation is asked of a model loaded without its NextN draft head ({NEXTN_OFF_ASK})") >= 0, "a speculative ask of a headless model loaded taking no head fails by name, the process asking the head now: '{refused}'")
+        t |> equal(served, "", "control: a model loaded taking the head passes the ask to its own rule, the process asking none now")
     }
+}
+
+//! the head ask a planar shell's image, saved and mapped on the CPU home under the ask `on`, records on the mapped model
+def private mapped_head_ask(t : T?; on : bool) : bool {
+    var terr = ""
+    let path = path_join(temp_directory(terr), "dasllama_nextn_ask_{on}_{ref_time_ticks()}.dlim")
+    var asked = !on
+    with_nextn_head_ask(on) {
+        with_cpu_home_() {
+            planar_shell_image(t, path)
+            var back = Model(nextn_ask = !on)
+            t |> success(load_model_image(path, back), "the shell's image maps under the ask {on}")
+            asked = back.nextn_ask
+            delete back
+        }
+    }
+    remove(path)
+    return asked
+}
+
+//! the head ask a plan-load of a synthetic one-layer llama gguf under the ask `on` records on its model
+def private parsed_head_ask(t : T?; on : bool) : bool {
+    let path = path_join(test_temp_dir(), "dasllama_nextn_ask_{on}.gguf")
+    var inscope ts <- tiny_model_tensors(256l, 512l, 64l, false)
+    t |> success(write_tiny_gguf(path, "llama", 256l, 512l, 64l, ts), "the synthetic gguf is written")
+    let prior_backend = kernel_backend_seat()   //! the load picks a backend: later cells read the one they found
+    var mt = Model(nextn_ask = !on)
+    var jobs : array<FillJob>
+    with_nextn_head_ask(on) {
+        load_gguf_streaming(path, QuantMode.q8, mt, jobs) $ [unused_argument(gm, gb)] (gm : GGUFMeta; gb : array<uint8>) => true
+    }
+    restore_kernel_backend(prior_backend)
+    let asked = mt.nextn_ask
+    delete jobs
+    delete mt
+    remove(path)
+    return asked
+}
+
+[test(description = "A model records the NextN head ask its load ran under: parsed off a gguf, the ask the parse ran under; mapped off an image, the ask its identity matched - a head-off load's model reads loaded without its head, a head-taking load's model, the control, reads loaded with it")]
+def test_nextn_off_load_records_ask(t : T?) {
+    own_load("parses a synthetic gguf and maps a shell image the cell itself writes, no model file")
+    t |> success(!parsed_head_ask(t, false), "the head-off parse's model records the head-off load")
+    t |> success(parsed_head_ask(t, true), "control: the head-taking parse's model records the head taken")
+    t |> success(!mapped_head_ask(t, false), "the head-off image's model records the head-off load")
+    t |> success(mapped_head_ask(t, true), "control: the head-taking image's model records the head taken")
 }
 
 [test(description = "The host-layer walk settles on the first count whose plan holds, never past the routed layer count: a walk no count holds ends at every routed layer on the host, and an ask past the floor starts there")]

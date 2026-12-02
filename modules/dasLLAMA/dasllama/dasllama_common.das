@@ -1412,10 +1412,10 @@ def with_nextn_head_(on : bool; blk : block<() : void>) {
     with_nextn_head_ask(on, blk)
 }
 
-//! The refusal of a speculative ask - a scheduler's `mtp`, a round - of `t` while loads take no NextN head and `t` drafts
-//! through nothing: the ask fails naming the knob that left the head out, never a round that drafts nothing
+//! The refusal of a speculative ask - a scheduler's `mtp`, a round - of `t` loaded with no NextN head (`Model.nextn_ask`) that
+//! drafts through nothing: the ask fails naming the knob that left the head out, never a round that drafts nothing
 def mtp_head_left_refusal(t : Model) {
-    if (!nextn_head_() && !mtp_capable_(t)) {
+    if (!t.nextn_ask && !mtp_capable_(t)) {
         panic("dasLLAMA: speculation is asked of a model loaded without its NextN draft head ({NEXTN_OFF_ASK}): nothing drafts - load it with the head to speculate")
     }
 }
@@ -1880,6 +1880,10 @@ struct Model {
     // P3-trimmed image: the big CPU weight families are EMPTY (GPU-resident consumers only);
     // embed reads embq/embs (device layout), re-gathers must slice from vkblob, CPU fallbacks fail closed
     planes_trimmed : bool = false
+    //! the NextN head ask the load that built this model ran under (`nextn_head_ask`): a re-parse of its source
+    //! (`gguf_live_rearm`) runs under it, and a speculative ask of it refuses by it. Not serialized - an image's lane
+    //! (`-nohead`) and identity carry the ask, and a mapped image takes the ask its identity matched
+    nextn_ask : bool = true
     // Native-MXFP4 expert stacks (valid when experts_mx4): the routed we1/we2/we3 stacks live here
     // as RAW disk bits (packed nibbles + E8M0 scale bytes) instead of qblob, halving resident size
     // and decode traffic vs the old MXFP4->Q8 transcode (and dropping its requant error).

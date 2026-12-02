@@ -36,6 +36,7 @@ require ?vulkan dasllama/dasllama_vulkan_prefill   // pf_f16_feed: the feed admi
 require ?vulkan dasllama/dasllama_vulkan_decode   // vk_rdec_head_embed_gathered: the head's rows gathered off their ids
 require ?cuda dasllama/dasllama_cuda_decode   // CUDA_MMQ_WINNERS / CUDA_MMQ_OFF: the NVFP4 cells' named routes
 require ?cuda _cuda_feed   // fp4_rung_why, cuda_mmq_name: the CUDA home's FP4 cells
+require dasllama/dasllama_image   // load_model_uncached, gguf_live_loaded: the live load the head-off re-arm cell streams
 require _model_tier   // models_dir() + model_available() presence/size-tier gate
 require _resident_feed
 require _cpu_gpu_model   // with_cpu_and_gpu_model, the forms, FeedRows
@@ -1075,6 +1076,43 @@ def test_gpu_resident_hybrid_mtp_nextn_off(t : T?) {
             }
             t |> success(find(round, "speculation is asked of a model loaded without its NextN draft head") >= 0, "a round fails by name: '{round}'")
         }
+    }
+}
+
+[test(description = "On a discrete home a Qwen3.5-0.8B-MTP gguf streamed live onto the device taking no NextN head, dropped and re-armed as a slot switch does it while the process takes the head again, streams back with no head: the re-arm re-parses under the load's own ask, so it serves the trunk and decodes plain, and a speculative ask of the model still fails naming the head-off load")]
+def test_gpu_resident_hybrid_mtp_nextn_off_rearm(t : T?) {
+    own_load("asserts on the live load itself and on its re-arm: the gguf streamed with no head, then streamed again under another process ask")
+    return if (!family_on(t, "qwen35") || !discrete_home_asked())
+    let path = path_join(models_dir(), MTP_CARRY_FILE)
+    return if (!model_available(t, path))
+    with_dasllama_jobque_() {
+        var inscope m <- Model()
+        with_nextn_head(false) {
+            delete m
+            m <- load_model_uncached(path)
+        }
+        t |> success(gguf_live_loaded(m) && !m.nextn_ask && m.config.n_layer_nextn == 0l, "the gguf streamed live with no head layer")
+        var eff = ""
+        var why = ""
+        with_nextn_head(true) {
+            var slot = gpu_model_marks_init()
+            gpu_slot_capture(slot)
+            moe_gpu_drop_model()
+            moe_gpu_model_marks_restore(slot)
+            why = panic_text() $ {
+                eff = gpu_slot_rearm(g_gpu_want, m)
+            }
+        }
+        t |> success(empty(why) && eff == "gpu:resident" && moe_gpu_resident_active(), "the re-arm under the head-taking ask streams the trunk back onto the device ({eff}): '{why}'")
+        var inscope s <- create_session(m)
+        var inscope prompt <- resident_prompt(DRAFT_PROMPT)
+        eval(m, s, prompt)
+        t |> success(logits_maxabs(s.logits) > 0.0 && !is_nan(logits_maxabs(s.logits)), "the re-armed trunk decodes plain")
+        let sched = panic_text() $ {
+            var inscope sch <- create_scheduler(m, 1l, mtp = true)
+        }
+        t |> success(find(sched, "speculation is asked of a model loaded without its NextN draft head") >= 0, "a speculating scheduler still fails by name: '{sched}'")
+        moe_gpu_drop_model()
     }
 }
 
