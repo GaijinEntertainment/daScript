@@ -541,7 +541,7 @@ class RouterGemv : RouterGemvT {
     typedef KT = float
     typedef XT = float
 
-    [spirv_kernel(local_size_x = 256), arch(at="../ARCHITECTURE_GPU_VULKAN_MOE.md#resident-moe-token")]
+    [spirv_kernel(local_size_x = 256), arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command")]
     def run {
         router_body()
     }
@@ -572,6 +572,27 @@ class RouterGemvF16Hw : RouterGemvT {
     [spirv_kernel(local_size_x = 256)]
     def run {
         router_body()
+    }
+}
+
+//! a routed layer's router GEMV (`RouterGemvT`): the lane's f16 rows read as pairs, x rounded to a half as the window feeds it
+[vk_dispatch(name = "router_gemv_half_cls", grid = "ne", params = "ne : int64")]
+class RouterGemvHalf : RouterGemvT {
+    typedef KT = uint
+    typedef XT = float
+    override VW = 2u
+    override XHALF = true
+
+    [spirv_kernel(local_size_x = 256), arch(at="../ARCHITECTURE_GPU_VULKAN_MOE.md#resident-moe-token")]
+    def run {
+        router_body()
+    }
+}
+
+[arch(at="../ARCHITECTURE_GPU_VULKAN_NROW.md#nrow-col-tiles")]
+def router_half_enc_cols(raw : VkCommandBuffer; var h : VkHaz; var set_ : VkDescriptorSet; var pc : GkRouterArgs; ne : int64) {
+    each_col_tile(pc, max(pc.ncols, 1u), GEMV_COL_TILE) $ {
+        enc_router_gemv_half_cls(raw, h, set_, pc, ne)
     }
 }
 
@@ -660,10 +681,30 @@ def topk_rows_enc(ne : int64; raw : VkCommandBuffer; var h : VkHaz; var set_ : V
 //! the window's router GEMM on the template both homes stamp (`RouterGemmT`)
 [vk_dispatch(name = "router_gemm_cls", grid = "wgs", params = "wgs : int64")]
 class RouterGemm : RouterGemmT {
+    typedef WT = float4
+
     [spirv_kernel(local_size_x = 256, name = "router_gemm_cls_spv")]
     def run {
         router_gemm_body()
     }
+}
+
+//! a routed layer's window router (`RouterGemmT`): the lane's f16 rows under a half x, where no f16 tile serves the window
+[vk_dispatch(name = "router_gemm_half_cls", grid = "wgs", params = "wgs : int64")]
+class RouterGemmHalf : RouterGemmT {
+    typedef WT = uint
+    override HALFW = true
+    override XHALF = true
+
+    [spirv_kernel(local_size_x = 256, name = "router_gemm_half_cls_spv")]
+    def run {
+        router_gemm_body()
+    }
+}
+
+def router_gemm_half_enc(raw : VkCommandBuffer; var h : VkHaz; var rset : VkDescriptorSet; npos, ne, dim, woff : int64) {
+    var pc = RouterGemmArgs(npos = uint(npos), ne = uint(ne), dim = uint(dim), woff = uint(woff))
+    enc_router_gemm_half_cls(raw, h, rset, pc, router_gemm_wgs(npos, ne))
 }
 
 //! npos rows of ne router logits at a row stride of ne, over the router rows at woff: one workgroup per 64 rows x 32 router rows

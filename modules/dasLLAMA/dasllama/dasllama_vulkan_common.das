@@ -2957,9 +2957,7 @@ struct RDec {
     sh_gated, norm_topk, is_gelu : bool
     act_oai : bool                //! the experts' activation is gpt-oss's clamped swiglu (`ACT_OAI`), else silu or gelu by `is_gelu`
     wscale : float
-    router_dev : uint64           //! [n_moe x ner x dim] f32 router rows, the gate row last
-    router_bytes : int64
-    router16_dev : uint64         //! the same rows as f16: the window chain's router GEMM on the cm2 tile
+    router16_dev : uint64         //! [n_moe x ner x dim] router rows as f16, the gate row last, the window tile's slack rows behind
     router16_bytes : int64
     moe_ds_dev : uint64           //! [n_moe x ne] the per-expert down scales the top-k folds into its weights (gemma-4); the filler when the model has none
     moe_ds_bytes : int64

@@ -9519,30 +9519,38 @@ def test_vkd_ar_f16_fused(t0 : T?) {
 // ===== the resident MoE block's routing kernels (router GEMM, per-row top-k, the bucket schedule, the gated combine) =====
 
 //! the router GEMM: two layers' [ner x dim] rows, the second layer's dispatched through woff; logits at the ner
-//! stride; `ner` past a half-tile exercises both rows of an invocation, under it the second row's guard alone
-def private moe_router_arm(t : T?; ner : int) {
+//! stride; `ner` past a half-tile exercises both rows of an invocation, under it the second row's guard alone; `half` the routed layers' stamp
+def private moe_router_arm(t : T?; ner : int; half : bool = false; subnormal_w : bool = false) {
     static_if (typeinfo builtin_module_exists(vulkan)) {
         var wh, xh : array<float>
-        router_gemm_planes(ner, wh, xh)
+        router_gemm_planes(ner, wh, xh, half, subnormal_w)
+        var wh16 <- cvt_f32_to_f16_sat_array(wh)
         var got : array<float>
         with_cell_planes() $(var cp : CellPlanes) {
-            let pw = cp |> in_(wh)
+            let pw = half ? cp |> in_plain(wh16) : cp |> in_(wh)
             let px = cp |> in_(xh)
-            let pl = cp |> out_(MR_NPOS * ner)
-            var sc = cp |> cls_set(fixed_array(pw, px, pl), @@set_router_gemm_cls)
+            let pl = cp |> out_(MR_NPOS * ner, 0, ner)
+            var sc = (half ? cp |> cls_set(fixed_array(pw, px, pl), @@set_router_gemm_half_cls)
+                : cp |> cls_set(fixed_array(pw, px, pl), @@set_router_gemm_cls))
             var pc = RouterGemmArgs(npos = uint(MR_NPOS), ne = uint(ner), dim = uint(MR_DIM), woff = uint(ner * MR_DIM))
             cp |> cell_record() $(raw : VkCommandBuffer; var h : VkHaz) {
-                enc_router_gemm_cls(raw, h, sc, pc, router_gemm_wgs(int64(MR_NPOS), int64(ner)))
+                if (half) {
+                    enc_router_gemm_half_cls(raw, h, sc, pc, router_gemm_wgs(int64(MR_NPOS), int64(ner)))
+                } else {
+                    enc_router_gemm_cls(raw, h, sc, pc, router_gemm_wgs(int64(MR_NPOS), int64(ner)))
+                }
             }
             delete got
             got <- cp |> plane_run(pl)
+            var whole <- cp |> plane_whole(pl)
+            t |> equal(sentinel_off(copy_span(whole, MR_NPOS * ner, ner)), 0, "router GEMM ({ner} rows): the row past the last position keeps its sentinel")
+            delete whole
         }
-        var want <- router_gemm_oracle(wh, xh, ner)
-        router_gemm_check(t, ner, got, want)
+        router_gemm_check(t, ner, got, wh, xh, half)
         delete wh
+        delete wh16
         delete xh
         delete got
-        delete want
     }
 }
 
@@ -9947,15 +9955,18 @@ def test_vkd_topk_n(t0 : T?) {
     }
 }
 
-//! the router GEMV's descriptor set on the stamp `f16` names
-def private router_set(f16 : bool; bufs; sizes; hw : bool = false) {
+//! the router GEMV's descriptor set on the stamp `f16` names; `half_x` the routed layers' stamp
+def private router_set(f16 : bool; bufs; sizes; hw : bool = false; half_x : bool = false) {
+    if (half_x) return set_router_gemv_half_cls(bufs, sizes, fixed_array(0u, 1u, 2u, 0u))
     if (f16 && hw) return set_router_gemv_f16_hw_cls(bufs, sizes, fixed_array(0u, 1u, 2u, 0u))
     return f16 ? set_router_gemv_f16_cls(bufs, sizes, fixed_array(0u, 1u, 2u, 0u)) : set_router_gemv_cls(bufs, sizes, fixed_array(0u, 1u, 2u, 0u))
 }
 
-//! the router GEMV recorded on the stamp `f16` names
-def private router_enc(f16 : bool; raw; var h; var sc; var pc; groups : int64; hw : bool = false) {
-    if (f16 && hw) {
+//! the router GEMV recorded on the stamp `f16` names; `half_x` the routed layers' stamp
+def private router_enc(f16 : bool; raw; var h; var sc; var pc; groups : int64; hw : bool = false; half_x : bool = false) {
+    if (half_x) {
+        enc_router_gemv_half_cls(raw, h, sc, pc, groups)
+    } elif (f16 && hw) {
         enc_router_gemv_f16_hw_cls(raw, h, sc, pc, groups)
     } elif (f16) {
         enc_router_gemv_f16_cls(raw, h, sc, pc, groups)
@@ -9965,21 +9976,35 @@ def private router_enc(f16 : bool; raw; var h; var sc; var pc; groups : int64; h
 }
 
 //! the CPU oracle: each row's dot with every expert row, the row under its rms and the norm row where the fused norm is on;
-//! the bar is the sum's rounding over dim terms of the same order, the envelope scaling it with the row
-def private router_cols_oracle(t : T?; arm : string; got, xh, nh, wdev : array<float>; ncols, ne, dim, obase : int; norm_on : bool; eps : float) {
-    let xn <- [for (i in range(ncols * dim)); norm_on ? xh[i] * nh[i % dim] : xh[i]]
-    var ref <- dense_ref_rows(wdev, xn, ncols, dim, ne)
+//! the bar is the sum's rounding over dim terms of the same order, the envelope scaling it with the row; under `half_x` x reads as the stamp rounds it, the unrounded dot the control
+def private router_cols_oracle(t : T?; arm : string; got, xh, nh, wdev : array<float>; ncols, ne, dim, obase : int; norm_on : bool; eps : float; half_x : bool = false) {
+    var xn <- [for (i in range(ncols * dim)); norm_on ? xh[i] * nh[i % dim] : xh[i]]
+    var inv : array<float>
+    inv |> reserve(ncols)
     for (c in range(ncols)) {
         var ss = 0.0
         for (i in range(dim)) {
             ss += xh[c * dim + i] * xh[c * dim + i]
         }
-        let inv = norm_on ? 1.0 / sqrt(ss / float(dim) + eps) : 1.0
-        for (e in range(c * ne, (c + 1) * ne)) {
-            ref.want[e] *= inv
-            ref.env[e] *= inv
+        inv |> push(norm_on ? 1.0 / sqrt(ss / float(dim) + eps) : 1.0)
+    }
+    if (half_x) {
+        var unrounded <- dense_ref_rows(wdev, xn, ncols, dim, ne)
+        for (e in range(ncols * ne)) {
+            unrounded.want[e] *= inv[e / ne]
+        }
+        check_exceeds(t, "{arm} control: x read as f32, no rounding", copy_span(got, obase, ncols * ne), unrounded.want, Bar(rel = 0.5))
+        delete unrounded
+        for (v in xn) {
+            v = half_sat_read(v)
         }
     }
+    var ref <- dense_ref_rows(wdev, xn, ncols, dim, ne)
+    for (e in range(ncols * ne)) {
+        ref.want[e] *= inv[e / ne]
+        ref.env[e] *= inv[e / ne]
+    }
+    delete inv
     check(t, "{arm}: the logits vs the CPU oracle", copy_span(got, obase, ncols * ne), ref.want, Bar(kind = BarKind.envelope, rel = 1e-4, abs_floor = 1e-6),
         Shape(row_width = ne), ref.env)
     delete ref
@@ -9988,12 +10013,12 @@ def private router_cols_oracle(t : T?; arm : string; got, xh, nh, wdev : array<f
 //! the router GEMV over `ncols` x rows against the one-row dispatch a row at a time (word for word through `nform_cols_cell`:
 //! one kernel body, the same order) and against a CPU oracle of the same dot - the f16 stamp's weights rounded as the device
 //! reads them, and under `norm_on` each row's rms under a norm row, as the gemma-4 MoE router reads its input
-def private router_cols_arm(t : T?; ncols : int; norm_on, f16 : bool; hw : bool = false) {
+def private router_cols_arm(t : T?; ncols : int; norm_on, f16 : bool; hw : bool = false; half_x : bool = false) {
     static_if (typeinfo builtin_module_exists(vulkan)) {
-        let stamp = f16 ? (hw ? "f16 halfword" : "f16") : "f32"
+        let stamp = half_x ? "f16 under a half x" : (f16 ? (hw ? "f16 halfword" : "f16") : "f32")
         let form = "router_gemv {stamp}{norm_on ? " under the fused rms" : ""}"
         let arm = "{form} over {ncols} columns"
-        let rail = (f16 ? (hw ? ensure_router_gemv_f16_hw_cls() : ensure_router_gemv_f16_cls()) : ensure_router_gemv_cls())
+        let rail = (half_x ? ensure_router_gemv_half_cls() : (f16 ? (hw ? ensure_router_gemv_f16_hw_cls() : ensure_router_gemv_f16_cls()) : ensure_router_gemv_cls()))
         if (!rail) {
             t |> skip("{arm}: the class rail declined on this device")
             return
@@ -10005,6 +10030,11 @@ def private router_cols_arm(t : T?; ncols : int; norm_on, f16 : bool; hw : bool 
         var wh <- hash_fill(ne * dim, 777u, 1000u, 500.0, 1.0)
         var xh <- hash_fill(ncol_max * dim, 31u, 1000u, 500.0, 1.0)
         var nh <- hash_fill(dim, 9u, 1000u, 1000.0, -0.5)
+        if (half_x) {   // column 1 past the half's range: the stamp saturates it, a stamp that rounds no x does not
+            for (i in range(dim, 2 * dim)) {
+                xh[i] *= 1.0e6
+            }
+        }
         var wh16 <- cvt_f32_to_f16_sat_array(wh)
         var wdev : array<float>   //! the weights as the device reads them: the f16 stamp's rounded, the f32 stamp's as given
         wdev |> resize(ne * dim)
@@ -10033,17 +10063,21 @@ def private router_cols_arm(t : T?; ncols : int; norm_on, f16 : bool; hw : bool 
         var planes <- nform_cols_cell(t, form, [ncols], ncol_max, [NformPlane(name = "the logits", words = ne, head = obase, approx = !vk_rounds_alike())], 2u,
             $(c : int; raw : VkCommandBuffer; var h : VkHaz; o : NformOuts) {
                 upload_region_at(xd1, 0l, unsafe(addr<uint8 const?>(xh[c * dim])), x1_bytes)
-                var sc1 = router_set(f16, fixed_array(wd, xd1, o.bufs[0], nd), fixed_array(w_bytes, x1_bytes, o.bytes[0], n_bytes), hw)
+                var sc1 = router_set(f16, fixed_array(wd, xd1, o.bufs[0], nd), fixed_array(w_bytes, x1_bytes, o.bytes[0], n_bytes), hw, half_x)
                 var pc1 = GkRouterArgs(ne = uint(ne), dim = uint(dim), woff = 0u, obase = uint(obase), norm_on = non, nwoff = 0u, eps = eps)
-                router_enc(f16, raw, h, sc1, pc1, int64(ne), hw)
+                router_enc(f16, raw, h, sc1, pc1, int64(ne), hw, half_x)
             },
             $(nc : int; raw : VkCommandBuffer; var h : VkHaz; o : NformOuts) {
-                var sc = router_set(f16, fixed_array(wd, xd, o.bufs[0], nd), fixed_array(w_bytes, x_bytes, o.bytes[0], n_bytes), hw)
+                var sc = router_set(f16, fixed_array(wd, xd, o.bufs[0], nd), fixed_array(w_bytes, x_bytes, o.bytes[0], n_bytes), hw, half_x)
                 var pc = GkRouterArgs(ne = uint(ne), dim = uint(dim), woff = 0u, obase = uint(obase), norm_on = non, nwoff = 0u, eps = eps, ncols = uint(nc))
-                router_enc_cols(f16, raw, h, sc, pc, int64(ne), hw)   //! past eight columns, two tiles (the second's `col0` at eight)
+                if (half_x) {
+                    router_half_enc_cols(raw, h, sc, pc, int64(ne))
+                } else {
+                    router_enc_cols(f16, raw, h, sc, pc, int64(ne), hw)   // past eight columns, two tiles (the second's `col0` at eight)
+                }
             })
         var got <- plane_floats(planes.nf[0])
-        router_cols_oracle(t, arm, got, xh, nh, wdev, ncols, ne, dim, obase, norm_on, eps)
+        router_cols_oracle(t, arm, got, xh, nh, wdev, ncols, ne, dim, obase, norm_on, eps, half_x)
         delete got
         delete planes
         delete wh
@@ -10160,7 +10194,7 @@ def test_vkd_clamp_cvt_strided(t0 : T?) {
     }
 }
 
-[test(description = "The router GEMV over 3, 8 and 12 x rows as columns equals the one-row dispatch bit for bit - at the approx bar on a device that rounds a shader at a time - on the f32, f16 and odd-dim f16 halfword stamps, with and without fused rms, and the CPU dot within its envelope bar")]
+[test(description = "The router GEMV over 3, 8 and 12 x rows as columns equals the one-row dispatch bit for bit - at the approx bar on a device that rounds a shader at a time - on the f32, f16 and odd-dim f16 halfword stamps and the routed layers' f16 stamp under an x rounded to a half (a column past the half's range saturating), with and without fused rms, and the CPU dot within its envelope bar")]
 def test_vkd_router_gemv_cols(t0 : T?) {
     t0 |> run("the router GEMV over x rows as columns == the one-row dispatch a row at a time, bit for bit, and the CPU dot") <| @(t : T?) {
         static_if (typeinfo builtin_module_exists(vulkan)) {
@@ -10177,13 +10211,16 @@ def test_vkd_router_gemv_cols(t0 : T?) {
             router_cols_arm(t, 12, false, true)   // ... the f16 stamp the same
             router_cols_arm(t, 3, false, true, true)    // the f16 rows' halfword stamp at an odd dim
             router_cols_arm(t, 12, false, true, true)   // ... past the extent, in two column tiles
+            router_cols_arm(t, 3, false, true, false, true)    // the routed layers' stamp: the halves under a half x
+            router_cols_arm(t, 12, false, true, false, true)   // ... in two column tiles
+            router_cols_arm(t, 3, true, true, false, true)     // ... under the gemma-4 router's fused rms
         } else {
             t |> skip("dasVulkan not present")
         }
     }
 }
 
-[test(description = "The resident MoE routing kernels match CPU oracles: the router GEMM at a layer offset, per-row top-k against moe_select_core, the bucket schedule word for word at 20 and 512 experts, and the combine-folded residual step")]
+[test(description = "The resident MoE routing kernels match CPU oracles: the router GEMM at a layer offset on the f32 rows and on the halves under a half x (an x row past the half's range saturating), per-row top-k against moe_select_core, the bucket schedule word for word at 20 and 512 experts, and the combine-folded residual step")]
 def test_vkd_moe_routing(t0 : T?) {
     t0 |> run("the resident MoE block's routing kernels == the CPU oracles: router GEMM, per-row top-k, the bucket schedule, the combine-folded residual step") <| @(t : T?) {
         static_if (typeinfo builtin_module_exists(vulkan)) {
@@ -10194,6 +10231,10 @@ def test_vkd_moe_routing(t0 : T?) {
             }
             moe_router_arm(t, MR_NER)
             moe_router_arm(t, 9)   //! fewer rows than the tile's half: the second row of every invocation is guarded off
+            verify(ensure_router_gemm_half_cls(), "the routed layers' half stamp must engage on a device that engaged the f32 one")
+            moe_router_arm(t, MR_NER, half = true)
+            moe_router_arm(t, 9, half = true)
+            moe_router_arm(t, MR_NER, half = true, subnormal_w = true)
             moe_topk_rows_arm(t, true, 0.0, MoeGate.softmax, false)
             moe_topk_rows_arm(t, false, 2.5, MoeGate.softmax, false)
             moe_topk_rows_arm(t, false, 0.0, MoeGate.softmax_weight, true)   //! gpt-oss: the biased pick, softmax over the picks

@@ -3058,6 +3058,7 @@ class template GkRouterGemv {
     @template_constant BF16 : bool = false   //!< VW 2: the pair is two bf16 halves, VW 1 one halfword, each widened by its bit shift (exact)
     @template_constant F16 : bool = false    //!< VW 1: the halfword is an f16
     @template_constant YSCALE : bool = false
+    @template_constant XHALF : bool = false   //!< VW 1 and 2: x rounds to a half ahead of the product, as a window's f16 feed is
 
     //! x's element i of the column at element xb (VW 1 and 2), under the norm row when `norm_on`
     [tag_function(spirv_inline)]
@@ -3066,9 +3067,17 @@ class template GkRouterGemv {
             return 0.0
         } else {
             static_if (NORM) {
-                return pa.norm_on != 0u ? x[xb + i] * wn[pa.nwoff + i] : x[xb + i]
+                static_if (XHALF) {
+                    return float(half_sat(pa.norm_on != 0u ? x[xb + i] * wn[pa.nwoff + i] : x[xb + i]))
+                } else {
+                    return pa.norm_on != 0u ? x[xb + i] * wn[pa.nwoff + i] : x[xb + i]
+                }
             } else {
-                return x[xb + i]
+                static_if (XHALF) {
+                    return float(half_sat(x[xb + i]))
+                } else {
+                    return x[xb + i]
+                }
             }
         }
     }

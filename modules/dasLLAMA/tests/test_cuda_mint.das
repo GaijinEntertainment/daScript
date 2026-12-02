@@ -66,6 +66,19 @@ def test_cuda_live_load(tst : T?) {
     }
 }
 
+[test(description = "With no lane to write, a CUDA-armed load of the routed Qwen1.5-MoE-A2.7B-4L streams the gguf onto the device and keeps no router row on the host; re-armed, it reads the router rows off the gguf again and serves the lane tokens")]
+def test_cuda_live_load_moe(tst : T?) {
+    own_load("reloads the model: the gguf streamed onto the device, re-armed, loaded again")
+    tst |> run("Qwen1.5-MoE-A2.7B-4L Q4_K_M: the gguf streamed onto the CUDA home keeps no router row on the host, and its re-arm lends the router's halves off the gguf") @(t : T?) {
+        return if (!cuda_home_asked(t))
+        with_mint_file(t, "qwen2moe", "Qwen1.5-MoE-A2.7B-4L-Q4_K_M-local.gguf") $(path) {
+            with_gpu_kv_dtype(t, KVDtype.f16) {
+                live_cell(t, path)
+            }
+        }
+    }
+}
+
 [test(description = "With the CPU lane of Qwen3.5-0.8B-MTP already on disk, a CUDA-armed load under the trim mints the trimmed cuda lane off the gguf and serves it with no planar family on the host, the CPU lane left as minted")]
 def test_cuda_mint_beside_cpu_lane(tst : T?) {
     own_load("writes `.dlim` images beside the file: the CPU lane, then the trimmed lane")

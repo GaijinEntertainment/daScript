@@ -19,7 +19,7 @@ input's key and value) and lands the block rows in `pf_xb`; the attention block 
 deltanet block (`rd_pf_recurrent`, the `dn_scan_p3_sig_cls` stamp under `dn_zsig`) read them from there
 as the plain chain does and land in `pf_xb2`; `HcCombine` over the rows scatters them, each row under its
 own inject logits (`lstride`, `row0`: the last layer's slice scatters the rows the classifier reads). The
-FFN site's mixer feeds the shared expert (`pf_ffn_block`) and the router (`RouterGemm` into `pf_mlog`);
+FFN site's mixer feeds the shared expert (`pf_ffn_block`) and the router (`RouterGemmHalf` over the router plane's f16 rows into `pf_mlog`);
 the segment then ends by landing the FFN-mixed rows and the logits (`pf_hx_host`, `pf_hlog_host`), the
 host runs `moe_routed_sum_rows` over every row (the grouped CPU expert chain, the same row set on both
 arms of a parity tape - the last layer's slice too), and the next segment (`pf_seg`, host layers plus

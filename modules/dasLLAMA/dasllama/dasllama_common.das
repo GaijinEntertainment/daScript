@@ -1657,6 +1657,15 @@ def allow_cpu_prefill(on : bool = true) {
     set_cpu_prefill(on)
 }
 
+//! a routed layer's slot in the device's router plane ends on its shared expert's gate row
+def router_gate_row(c : Config) : bool => c.n_ff_shexp > 0l && c.moe_shexp_gated
+
+//! the rows of one routed layer in the device's router plane: its experts' rows, and the shared expert's gate row where it is gated
+def router_plane_rows(c : Config) : int64 => c.n_expert + (router_gate_row(c) ? 1l : 0l)
+
+//! where layer `l`'s rows start in `Model.router16blob`, `l` the model's layer index: a slot a layer past the dense lead
+def router_half_at(c : Config; l : int64) : int64 => (l - c.n_layer_dense_lead) * router_plane_rows(c) * c.dim
+
 // The blob-only tripwire: a metal-flavor (blob-only) model carries no planar CPU planes — any
 // CPU inference against it is a wiring bug, never a fallback. (The gather paths — embed_row,
 // PLE — read the blob directly and stay legal.)
@@ -1884,9 +1893,8 @@ struct Model {
     // device's token GEMV and window tile both read; ple_model_off indexes it under ple_model_f16, and the host reads none of it
     ple16blob : array<uint16>
     ple_model_f16 : bool = false
-    // the Vulkan home's router rows as halves, read off the file's rows beside the f32 ones the decode's GEMV reads: a layer's
-    // [n_expert x dim] at the layer's index, then every layer's shared-gate row; the prompt window's f16 router GEMM reads them
     router16blob : array<uint16>
+    router_f16 : bool = false   //! the router rows ride `router16blob` alone, in the device plane's layout (`router_half_at`): `router_off` and `shexp_gate_off` are -1
     // the Vulkan home's indexer projection rows as halves, a slot an indexer layer: its key rows, then its query heads' rows
     qsa16blob : array<uint16>
     // Native K-quant planes, by int(KqFmt), valid when kquant_native; the matching *_fmt tag says which pair a weight indexes.

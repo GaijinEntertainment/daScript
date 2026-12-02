@@ -44,7 +44,7 @@ require dasllama/dasllama_tower   // own_home_refusal: an image another home hol
 // WhisperModel.enc) contribute their planes under dotted names ("enc.fblob"); string-array
 // fields ride the meta blob via serialize_strings — raw string pointers can't be planes.
 
-let IMAGE_VERSION = 200   // a discrete lane serves any host-layer split: its plan holds no split marker and its name no `-h<N>`; a plan entry carries no stage role and its format is 64 bits wide
+let IMAGE_VERSION = 201   // a discrete lane serves any host-layer split: its plan holds no split marker and its name no `-h<N>`; it holds its router rows as halves alone, in the device's layout (`router16blob` under `router_f16`: a routed layer's rows, then its gate row); `fblob` holds no router row
 
 //! The metal (blob-only) flavor's identity tag: q8 planes ride the 34B block_q8_0 blob and the
 //! kq scale planes their GPU forms — flavors are per-config and
@@ -1218,6 +1218,7 @@ def serialize_image_meta(var arch : Archive; var t : Model) {
     arch |> serialize_raw(t.experts_mx4)
     arch |> serialize_raw(t.ple_model_bf16)
     arch |> serialize_raw(t.ple_model_f16)
+    arch |> serialize_raw(t.router_f16)
     arch |> serialize_raw(t.kquant_native)
     arch |> serialize_raw(t.kq_repacked)
     arch |> serialize_raw(t.mx4_repacked)
@@ -1288,7 +1289,7 @@ def serialize_image_meta(var arch : Archive; var t : Model) {
 
 //! the 6 deliberate skips: blocks, image_map, image_bytes, ngram_map, ngram_map_bytes (the image holds the table itself),
 //! nextn_ask (the lane and the identity carry it); the plane table counts as ONE field.
-let IMAGE_META_FIELDS = 86 + 6
+let IMAGE_META_FIELDS = 87 + 6
 
 // the tokenizer's tripwires: the SentencePiece backend's six serialized meta fields + its three
 // derived tables (lookup, pair_merge, bkey_id); the BPE backend's eight (merge_rank rides as the
@@ -2753,6 +2754,7 @@ def private load_gguf_live(path : string; mode : QuantMode; var out : Model; via
     if (ran) {
         trim_drop_planes(mt)   //! the scale halves the plan-load read: the device holds them now
         delete mt.ple16blob   //! the card holds the projection; a re-arm reads it off the gguf again
+        delete mt.router16blob   //! and the router's rows
         g_gguf_live_loads++
         rearm_source_set(model_planes_key(mt), path, 0l, 0l)
         to_log(LOG_INFO, "dasLLAMA: gguf streamed onto the {moe_gpu_backend_name()} home in {get_time_usec(ts) / 1000} ms, no plane kept on the host - {via} - {path}\n")
@@ -2783,8 +2785,9 @@ def gguf_live_rearm(want : GpuTierWant; t : Model) : string {
                 return false
             }
             resident_ple_rows_lend(scratch.ple16blob)   //! the projection the plan-load read off the gguf, for the walk over `t`
+            resident_router_rows_lend(scratch.router16blob)
             why = gguf_live_walk(t, gm, gbytes, jobs)
-            resident_ple_rows_drop()
+            resident_lent_rows_drop()
             vk_mint_release()
             return empty(why)
         }

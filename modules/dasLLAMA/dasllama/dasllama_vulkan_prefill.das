@@ -789,7 +789,7 @@ def private pf_moe_setup {
         any_dev = any_dev || (L.moe && !L.experts_host)
     }
     if (g_rd.experts_host) {
-        verify(ensure_router_gemm_cls() && (g_rd.hc || ensure_cls_ar_comb() && ensure_cls_ar_comb_f16_b()), "vk prefill: the router and host-combine class rails must engage on a live device")
+        verify(ensure_router_gemm_half_cls() && (g_rd.hc || ensure_cls_ar_comb() && ensure_cls_ar_comb_f16_b()), "vk prefill: the router and host-combine class rails must engage on a live device")
         g_rd.pf_mlog = make_device_buf(np * g_rd.ner * 4l)
         pf_host_sum_ensure()
         g_rd.pf_ident_dev = make_ramp_buf(np, 0l)
@@ -799,7 +799,7 @@ def private pf_moe_setup {
     }
     g_rd.pf_moe_q8 = !pf_moe_tiles()
     let q8c = g_rd.pf_moe_q8
-    verify(ensure_router_gemm_cls() && topk_rows_ensure(g_rd.ne) && moe_sched_ensure(g_rd.ne) && ensure_cls_ar_comb() && ensure_cls_ar_comb_f16_b()
+    verify(ensure_router_gemm_half_cls() && topk_rows_ensure(g_rd.ne) && moe_sched_ensure(g_rd.ne) && ensure_cls_ar_comb() && ensure_cls_ar_comb_f16_b()
         && (q8c ? (ensure_moe_gather_f32_cls() && ensure_cls_dn_rq() && ensure_cls_q8k_rq() && ensure_q8_actrq_cls() && ensure_q8k_actrq_cls()
             && ensure_q8_batch_cls() && (!g_rd.exps_bias || ensure_q8_actrq_b_cls()))
             : (ensure_moe_gather_f16_cls() && ensure_actf16_cls() && (!g_rd.exps_bias || ensure_actf16_b_cls()))),
@@ -904,9 +904,9 @@ def private pf_moe_layer_sets(l : int64) {
     let y_bytes = nk * nfe * 4l
     let hf_bytes = (nk + TILE_READ_SLACK) * nfe * 2l
     let dn_bytes = nk * dim * 4l
-    L.pf_router_set = set_router_gemm_cls(fixed_array(g_rd.router_dev, g_rd.pf_xb, g_rd.pf_mlog),
-        fixed_array(g_rd.router_bytes, np * dim * 4l, np * ner * 4l), fixed_array(0u, VHZ_XB, VHZ_MRT))
-    L.pf_router_khr = (g_gpu.coopmat_mode == COOPMAT_MM && !L.moe_g4 && g_rd.router16_dev != 0ul && g_rd.pf_xf != 0ul && dim % 16l == 0l && np % 32l == 0l
+    L.pf_router_set = set_router_gemm_half_cls(fixed_array(g_rd.router16_dev, g_rd.pf_xb, g_rd.pf_mlog),
+        fixed_array(g_rd.router16_bytes, np * dim * 4l, np * ner * 4l), fixed_array(0u, VHZ_XB, VHZ_MRT))
+    L.pf_router_khr = (g_gpu.coopmat_mode == COOPMAT_MM && !L.moe_g4 && g_rd.pf_xf != 0ul && dim % 16l == 0l && np % 32l == 0l
         && f16_gemm_ensure(true) && ensure_tower_clamp_cvt_cls())
     if (L.pf_router_khr) {
         L.pf_router_cvt_set = set_tower_clamp_cvt_cls(fixed_array(g_rd.pf_xb, g_rd.pf_xf),
@@ -1097,7 +1097,7 @@ def private pf_moe_router(raw : VkCommandBuffer; var h : VkHaz; l, wlen : int64)
         var pg = F16GemmArgs(n = uint(dim), d = uint(ner), rows = uint(wlen), woff = uint(L.router_slot * ner * dim), ybase = 0u, ystride = uint(ner), ksplit = 0u)
         f16_gemm_enc(true, raw, h, L.pf_router_khr_set, pg, wlen, ner)
     } else {
-        router_gemm_enc(raw, h, L.pf_router_set, wlen, ner, dim, L.router_slot * ner * dim)
+        router_gemm_half_enc(raw, h, L.pf_router_set, wlen, ner, dim, L.router_slot * ner * dim)
     }
     pfq_ts(raw)
 }
@@ -3001,7 +3001,7 @@ def private pf_run_hc(x_batch : array<float>; cos_batch : array<float>; side : a
                     pf_hc_ts(raw, "shared_ffn")
                 }
                 if (L.moe && L.experts_host) {
-                    router_gemm_enc(raw, h, L.pf_router_set, wlen, g_rd.ner, dim, L.router_slot * g_rd.ner * dim)
+                    router_gemm_half_enc(raw, h, L.pf_router_set, wlen, g_rd.ner, dim, L.router_slot * g_rd.ner * dim)
                     seg++
                     pf_host_cut(raw, g_rd.pf_seg[seg], h, l, wlen, ffn_row0, experts)
                 } elif (L.moe) {

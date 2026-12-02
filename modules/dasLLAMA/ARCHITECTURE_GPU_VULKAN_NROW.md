@@ -175,9 +175,9 @@ one-row class's row bit for bit (`test_vkd_gemv_ncol`).
 more rows runs in tiles of eight, one weight pass a tile.** Every N-column kernel's push block
 carries `col0`, the tile's first column: column c reads activation row `col0 + c` and lands its
 output row `col0 + c`, so the tiles of one dispatch write disjoint rows of the planes the whole
-rows' extent binds. The encoders tile (`gemv_enc` over `GEMV_COL_TILE`, `router_enc_cols`,
+rows' extent binds. The encoders tile (`gemv_enc` over `GEMV_COL_TILE`, `router_enc_cols` and `router_half_enc_cols`,
 `q8_gemv_gu_n_enc` over `GU_N_COLS`, `pleact_enc_cols`; the CUDA home's `cud_gemv_enc`,
-`cud_router_enc_cols` and `cud_gu_n_enc`, its fused act-projection site tiling in place), so no
+`cud_router_enc_cols`, `cud_router_half_enc_cols` and `cud_gu_n_enc`, its fused act-projection site tiling in place), so no
 other driver site counts columns: a kernel handed more than eight columns at once lands wrong rows
 past the eighth; a
 tile's columns are summed exactly as the same columns of a narrower dispatch, so a row lands bit

@@ -11,7 +11,7 @@ options _dasllama_internal = true
 //       [--llama-server <llama-server binary>] [--server-arg <argument> ... [--server-engine <name>]] [--gpu vulkan]
 //       [--models-dir <dir>] [--out-dir <dir>] [--port 8911] [--config <json>] [--quick]
 //       [--max-length N] [--cell-seconds S] [--reps N] [--wide] [--boot-seconds 900] [--report]
-//       [--behind] [--slot-dir <dir>]
+//       [--behind] [--slot-dir <dir>] [--compile-threads N]
 //
 // The server runs from `--server-tree` (default: this tree) with that tree's own binary, so the bench of one tree can
 // read the server of another. A model's server flags are its config entry's `server` object; the environment the
@@ -129,6 +129,10 @@ struct RunnerArgs {
     @clarg_doc = "Start nothing: write each model's page (<entry>.md) from the run files and cards --out-dir already holds"
     report : bool
 
+    @clarg_name = "compile-threads"
+    @clarg_doc = "Threads our server's program compiles on, its start's -compile-threads (default: the binary's own)"
+    compile_threads : int
+
     @clarg_name = "boot-seconds"
     @clarg_doc = "Seconds a server may take to answer after its start (default 900)"
     boot_seconds : int
@@ -201,7 +205,11 @@ def our_server(args : RunnerArgs; gguf : string; port : int; plan : ServerPlan; 
     let binary = tree_binary(tree)
     var s <- Server(engine = "das", flavor = "tuned", tree = tree, sha = git_commit_at(tree), asks_stop = true, versioned = true)
     return <- s if (empty(binary))
-    s.argv <- [binary, "-jit", "utils/dasllama-server/main.das", "--", "-m", gguf, "-p", "{port}", "--gpu", empty(args.gpu) ? "vulkan" : args.gpu]
+    s.argv <- [binary, "-jit"]
+    if (args.compile_threads > 0) {
+        s.argv |> push_from(["-compile-threads", "{args.compile_threads}"])
+    }
+    s.argv |> push_from(["utils/dasllama-server/main.das", "--", "-m", gguf, "-p", "{port}", "--gpu", empty(args.gpu) ? "vulkan" : args.gpu])
     if (plan.ctx > 0) {
         s.argv |> push_from(["--ctx", "{plan.ctx}"])
     }

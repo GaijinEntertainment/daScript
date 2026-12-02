@@ -8,9 +8,9 @@ On a discrete home - a backend serving on a device whose memory is not the host'
 CUDA - the device holds a model's weights, and the host keeps a weight plane only where host code reads it on a served
 call. Metal wraps the mapped image's pages, and Vulkan on a device that shares the host's memory is the same RAM either
 way: neither is a discrete home. What a load leaves on the host is then: the config, the tokenizer and the meta fields;
-`fblob`, every f32 row - the router, the norms, the biases, the sinks - which the upload reads and the host chains add;
+`fblob`, every f32 row - the norms, the biases (the router's among them), the sinks - which the upload reads and the host chains add;
 `embq` / `embs`, the token table in the home's device layout, which the CPU embed decodes a row of and a lane's untied
-table is placed on the device from (a tied table's pair views the classifier's entry in a mapped lane); `ple16blob`, the per-layer embedding's model projection in the home's f16 form, which the upload reads as stored (a mapped lane's section; a gguf with no lane drops it once the card holds it); `router16blob` and `qsa16blob`, a Vulkan lane's router rows and its indexer's projection rows as halves read off the file, which the upload reads as stored; the
+table is placed on the device from (a tied table's pair views the classifier's entry in a mapped lane); `ple16blob`, the per-layer embedding's model projection in the home's f16 form, which the upload reads as stored (a mapped lane's section; a gguf with no lane drops it once the card holds it); `router16blob`, a discrete lane's router rows as halves read off the file - the one router form such a lane holds - and `qsa16blob`, a Vulkan lane's indexer projection rows as halves, each of which the upload reads as stored; the
 offset and format tables; and the pinned mirrors of the routed layers the plan serves on the host, which the rare rail
 reads (`ARCHITECTURE_GPU_VULKAN_STREAM.md#streamed-layer-arena`). The planar quant families - `qblob`, the scale planes,
 every K-quant and per-32 pair - are not among them (`trim_drop_planes`). Three loads end there: a trimmed lane mapped

@@ -979,7 +979,9 @@ megabyte in, and half way through the lane (the seam's hit count moves both time
 own, and the load starts again off the gguf, streamed onto the device (`gguf_live_loads` up by one, no image in hand,
 neither lane's file on disk) and serving the lane's tokens; with the seam at 0 the next load mints the lane and the
 driver serves it. `test_vulkan_live_load` (and
-`test_cuda_live_load` in `test_cuda_mint.das`, one shared cell, `live_cell`) holds the load that writes no lane: with
+`test_cuda_live_load` in `test_cuda_mint.das`, one shared cell, `live_cell`; `test_vulkan_live_load_moe` and
+`test_cuda_live_load_moe` run it on the routed Qwen1.5-MoE-A2.7B-4L Q4_K_M, whose re-arm reads the router's halves off the
+gguf again, the live load keeping no f16 row the card holds) holds the load that writes no lane: with
 the image save off (`set_image_save(false)`, put back) the cached load streams the gguf onto the device - one live load
 counted, the whole-model driver serving, no planar plane and no image on the host (`holds_planes`), no lane on disk -
 its greedy tokens the lane's token for token and its CPU embed row bit for bit; dropped and re-armed
@@ -1766,7 +1768,9 @@ proves a `[spirv_decode]` method called from a kernel body on the plane element 
 staging form: the index travels, the callee chains through the plane) is an ordinary call on
 the device, against the same method run on the CPU. `test_vkd_moe_routing` holds the resident MoE
 block's routing kernels to CPU oracles: the batched router GEMM at a second layer's offset (at 21
-rows, and at 9 - fewer than the tile's half, so every invocation's second row is guarded off),
+rows, and at 9 - fewer than the tile's half, so every invocation's second row is guarded off; the routed layers'
+half stamp at both counts and over subnormal weights, both operands read as halves, the unrounded oracle the control,
+a sentinel row past the last position on every arm),
 the per-row top-k against `moe_select_core` (renormalized, and scaled), the device bucket schedule
 against its CPU twin at 20 experts and, on the 512-thread stamp, at 512, and the Q8-fed chain's s-only schedule (`SchedArgs.s_only`: every bucket a run of 32-row
 tiles, no m piece) - the records and maps word for word over the whole planes (the tile
@@ -1942,9 +1946,10 @@ plain and under the router bias; then the two-deep stamp over 512 experts at ten
 the first 256, the same compares, with the one-deep stamp over the same rows as the control that misses the host select's
 picks), `test_vkd_router_gemv_cols` (the router GEMV over three, eight and twelve x rows - twelve in two column tiles,
 `router_enc_cols` - against the one-row
-dispatch a row at a time, bit for bit, on the bf16 and the f32 stamps and the bf16 halfword stamp at the odd dim 2049, with and without the fused
+dispatch a row at a time, bit for bit, on the f16 and the f32 stamps and the f16 halfword stamp at the odd dim 2049, with and without the fused
 rms, against a CPU oracle, the widest miss logged with its row and expert, the sentinel past the
-last column standing),
+last column standing; the routed layers' stamp under a half x, `router_half_enc_cols`, on the same arms with a column
+past the half's range, the oracle reading x as the stamp rounds it and the unrounded dot under the same rms the control),
 `test_vkd_q8_gemv_gu_n` (its N-column stamps - two, four and eight columns, and eleven as an eight-column tile and a
 four-column one - against the one-row
 kernel run a column at a time, bit for bit, each stamp full and short of its width, over silu and
@@ -3182,7 +3187,8 @@ Q8_0 and Q8_K requant forms and the f16 form, under silu and the clamped swiglu,
 unbiased act the control), the h64 flash and the q8_0 decode attention's sink stamps seeded with a per-head sink logit (the
 sink-free oracle the control), the q8_0 decode attention's split form at eight pieces, the last-arriving one combining,
 plain and with the sink seeded at the combine, the routed block's routing kernels against the oracles the Vulkan routing
-cell reads (`_moe_routing_oracles.das`: the router GEMM at two row counts, the per-row select renormalized, scaled and
+cell reads (`_moe_routing_oracles.das`: the router GEMM at two row counts on the f32 and the half stamp, the half
+stamp over subnormal weights too, a sentinel row past the last position, the per-row select renormalized, scaled and
 under gpt-oss's biased pick, the two-deep select (`topk_rows2_cls`) over 512 experts at ten picks a row on the Vulkan
 two-deep cell's planes (`topk_wide_planes`), plain and under the router bias, with the one-deep stamp over the same rows
 missing the host select's picks as the control, the bucket schedule at 256 and 512 experts against the CPU twin word for
@@ -3205,7 +3211,8 @@ K at 31 rows against its own oracle; `test_cud_short_window_pick`: `cud_cm2_pick
 (`test_cud_ple_finish`: three layers' slices of 256 over two rows in place against the CPU finish a slice at a time, one
 norm over every slice the control; `test_cud_router_gemv_f16`: the f16 pair and halfword router GEMV stamps at an even
 and an odd dim, three columns at a row and an output base under the output scale against the CPU dot, the sentinel past
-the last column kept; `test_cud_f16_gemm`: the small f16 x f16 GEMM on the cm2 tile at five shapes up to the E2B
+the last column kept, and the routed layers' stamp under a half x with a column past the half's range, the dot of the
+unrounded x the control; `test_cud_f16_gemm`: the small f16 x f16 GEMM on the cm2 tile at five shapes up to the E2B
 projection's whole window against the f32 dot, the header under the output base kept), the K-quant and per-32
 GEMV leaves and cm2 tiles against the Vulkan cells' oracles, the token-table gathers (the per-32 leaves against the
 engine's plane dequant), the
@@ -4128,8 +4135,8 @@ category's, and the
 cells skip without the file or the armed tier; the driver's admission of the fixture is asserted, a decline
 is a red that sends the reader to the load log - on a device with neither the cm2 tile family nor KHR cooperative
 matrices at subgroup 32, and under `DASLLAMA_COOPMAT=sdot4`, the expert pieces ride the Q8-fed chain's batch tiles
-(`../ARCHITECTURE_GPU_VULKAN_MOE.md#vk-moe-q8-chain`), the column witness counting their stamps. Every cell pins the resident
-route on, one region, and the context pins (`set_gpu_ctx_max` / `set_gpu_ctx_strict`, at their default for
+(`../ARCHITECTURE_GPU_VULKAN_MOE.md#vk-moe-q8-chain`), the column witness counting their stamps. Every cell that loads in its own
+process pins the resident route on, one region, and the context pins (`set_gpu_ctx_max` / `set_gpu_ctx_strict`, at their default for
 the fixtures with no asked context) for its load and restores the levers after through their getters, and
 every cell asserts the host-layer count `gpu_resident_host_layers` reads - zero where the card holds the
 experts whole and the fixture asks none (the load pins the ask at the fixture's, 0 included, so

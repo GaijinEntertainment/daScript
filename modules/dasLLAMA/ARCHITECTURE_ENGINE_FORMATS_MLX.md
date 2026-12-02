@@ -53,8 +53,8 @@ them with no arm: an expert row keeps the dense planes' treatment, its codes ver
 expert's projections are `ffn_{gate,up,down}_shexp`, dense planes in their own member.
 
 The router (`mlp.gate`, `ffn_gate_inp`) and the shared expert's gate vector (`mlp.shared_expert_gate`, `ffn_gate_inp_shexp`)
-are the one converted plane. Every backend's router site reads f32 rows (the CPU's top-k GEMV off the fblob, the Metal f32
-tile, the device routers), as every converter writes them, and no site of theirs takes a `KqFmt` member; the checkpoint
+are the one converted plane. Each home that serves a snapshot reads the router as f32 rows (the CPU's top-k GEMV off the fblob, the Metal f32
+tile), as every converter writes them, and no site of theirs takes a `KqFmt` member; the checkpoint
 quantizes both as 8-bit members, so `gguf_read_tensor_f32` reads them through the member's own transcode and block dequant -
 `scale * q + bias`, the value mlx-lm's dequant gives. On the 35B-A3B snapshot that is 84 MB of f32 against 18.6 GB served
 (0.45%).

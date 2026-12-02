@@ -34,6 +34,8 @@ require _model_form
 // and when the whole-model driver declines the model on this box; the K/V codecs cell also skips where DASLLAMA_VK_KV32=1
 // arms an f32 mirror over the codec it asks.
 
+let private MOE_FILE = "Qwen1.5-MoE-A2.7B-4L-Q4_K_M-local.gguf"   //! the Q4_K_M mint's four-block cut
+
 //! the forced-feed form a routed carrier's lanes are held to: the prompt's row and `MINT_STEPS` fed steps' rows on a session
 //! of `tr`, the same tokens fed on every lane, so two lanes compare row by row at the routed block's bar with the row one
 //! step off the control, where a greedy token can flip on a near-tie expert
@@ -70,6 +72,16 @@ def test_vulkan_live_load(tst : T?) {
     own_load("reloads the model: the gguf streamed onto the device, re-armed, loaded again")
     tst |> run("Qwen3.5-0.8B-MTP: the gguf streamed onto the device with no host planes serves the lane's tokens, re-arms, and refuses the CPU by name; the host-planes ask keeps the planes") @(t : T?) {
         with_mint_file(t, "qwen35", MINT_FILE) $(path) {
+            live_cell(t, path)
+        }
+    }
+}
+
+[test(description = "With no lane to write, a Vulkan-armed load of the routed Qwen1.5-MoE-A2.7B-4L streams the gguf onto the device and keeps no router row on the host; re-armed, it reads the router rows off the gguf again and serves the lane tokens")]
+def test_vulkan_live_load_moe(tst : T?) {
+    own_load("reloads the model: the gguf streamed onto the device, re-armed, loaded again")
+    tst |> run("Qwen1.5-MoE-A2.7B-4L Q4_K_M: the gguf streamed onto the device keeps no router row on the host, and its re-arm lends the router's halves off the gguf") @(t : T?) {
+        with_mint_file(t, "qwen2moe", MOE_FILE) $(path) {
             live_cell(t, path)
         }
     }
@@ -123,7 +135,6 @@ def test_vulkan_mint_family_lane_qwen3moe(tst : T?) {
     family_lane_test(tst, "qwen3moe", "Qwen3-30B-A3B-Instruct-2507-Q4_K_M.gguf")
 }
 
-let private MOE_FILE = "Qwen1.5-MoE-A2.7B-4L-Q4_K_M-local.gguf"   //! the Q4_K_M mint's four-block cut
 let private MOE_BLOCKS = 4l
 let private MOE_HOST_LAYERS = 2l   //! routed layers asked onto the host, of the cut's four: their stacks stream, the plan's room arms the unasked pool beside the mirror
 let private MOE_OTHER_SPLITS = fixed_array(1l, 3l, 0l)   //! the splits the same lane maps under after the mint: fewer host layers, more, none

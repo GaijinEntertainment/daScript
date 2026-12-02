@@ -372,7 +372,7 @@ struct CudRdec {
     ne, k, nfe, nsh, n_moe, ner : int64   //! experts, picks a row, expert width, the shared expert's width, routed layers, router rows a layer (the gated shared expert's gate row last)
     sh_gated, norm_topk, is_gelu, act_oai, router_bias, exps_bias : bool
     wscale : float
-    router, moe_rb, moe_gb, moe_ub, moe_db, moe_ds : uint64   //! [n_moe x ner x dim] f32 rows; the router bias [n_moe x ne]; the expert gate / up [n_moe x ne x nfe] and down [n_moe x ne x dim] bias rows (a biasless model binds a zero down row); the gemma-4 down scales
+    router, moe_rb, moe_gb, moe_ub, moe_db, moe_ds : uint64   //! [n_moe x ner x dim] router rows as f16; the router bias [n_moe x ne]; the expert gate / up [n_moe x ne x nfe] and down [n_moe x ne x dim] bias rows (a biasless model binds a zero down row); the gemma-4 down scales
     moe_ident : uint64       //! the ramp 0 .. RDEC_ROUTED_SLOTS: the token step's slot map (slot s's down row is row s)
     moe_meta1, moe_meta3, moe_meta2 : uint64   //! the picks' GEMV region records a slot: (wblock, xblock) pairs the expert GEMVs read
     share_host : void?         //! the last wide step's expert sharing as the device counted it (`MoeShareT`): [0] the distinct experts of the probe layer's picks, [1] their slots
@@ -1173,9 +1173,20 @@ def private cud_ramp(n : int64) : uint64 {
 
 def private cud_rows_or_zero(rows : array<float>; zero_elems : int64) : uint64 => empty(rows) ? cud_dev_zeroed(zero_elems * 4l) : buf_upload(rows, g_cud.stream)
 
+//! the first `count` of the minted halves `rows` on the device as they sit; 0 where the device gave no memory
+def private crd_upload_halves(rows : array<uint16>; count : int64) : uint64 {
+    let bytes = uint64(count * 2l)
+    let dptr = cuda_mem_alloc(bytes)
+    if (dptr != 0ul && !cuda_memcpy_htod(dptr, unsafe(addr<void?>(rows[0])), bytes, g_cud.stream)) {
+        cuda_mem_free(dptr)
+        return 0ul
+    }
+    return dptr
+}
+
 //! the routed block's planes and token-step slot buffers, once a residency (the window's land in `crd_pf_setup`)
 [arch(at="../ARCHITECTURE_GPU_VULKAN_MOE.md#resident-moe-token")]
-def cud_rdec_prepare_moe(ne, k, nfe, nsh, n_moe : int64; sh_gated, norm_topk, is_gelu, act_oai : bool; wscale : float; router : array<float>; _router16 : array<uint16>; dscale : array<float>;
+def cud_rdec_prepare_moe(ne, k, nfe, nsh, n_moe : int64; sh_gated, norm_topk, is_gelu, act_oai : bool; wscale : float; router16 : array<uint16>; dscale : array<float>;
                          rbias : array<float>; gbias : array<float>; ubias : array<float>; dbias : array<float>) : bool {
     return true if (g_cud.dry)
     assert(g_crd != null, "cud_rdec_prepare_moe before prepare")
@@ -1191,14 +1202,20 @@ def cud_rdec_prepare_moe(ne, k, nfe, nsh, n_moe : int64; sh_gated, norm_topk, is
     }
     let nb = r.nb
     assert(empty(dscale) || long_length(dscale) == n_moe * ne, "cud_rdec_prepare_moe: the down-scale plane is not [n_moe x ne]")
-    assert(long_length(router) == n_moe * ner * dim, "cud_rdec_prepare_moe: the router plane is not [n_moe x ner x dim]")
+    let halves = n_moe * ner * dim
+    if (long_length(router16) < halves) {
+        return cud_decline("the model holds {long_length(router16)} router halves of the {halves} the routed layers read ({n_moe} x {ner} x {dim}), the one form this home's router reads")
+    }
     r.moe = true
     r.ne = ne; r.k = k; r.nfe = nfe; r.nsh = nsh; r.n_moe = n_moe; r.ner = ner
     r.sh_gated = sh_gated; r.norm_topk = norm_topk; r.is_gelu = is_gelu; r.act_oai = act_oai
     r.wscale = wscale
     r.router_bias = !empty(rbias)
     r.exps_bias = !empty(gbias)
-    r.router = buf_upload(router, g_cud.stream)
+    r.router = crd_upload_halves(router16, halves)
+    if (r.router == 0ul) {
+        return cud_decline("the device gave no memory for the router plane ({halves * 2l} bytes: {n_moe} x {ner} x {dim} halves)")
+    }
     r.moe_rb = cud_rows_or_zero(rbias, ne)
     r.moe_gb = cud_rows_or_zero(gbias, nfe)
     r.moe_ub = cud_rows_or_zero(ubias, nfe)
@@ -2110,7 +2127,7 @@ def private crd_router_rows(r : CudRdec; var s : void?; L : CudLayer; nrows : in
     let nr = uint(nrows)
     var pcr = GkRouterArgs(ne = uint(r.ner), dim = uint(r.dim), woff = uint(L.router_slot * r.ner * r.dim), obase = 0u, ncols = nr,
         norm_on = L.moe_g4 ? 1u : 0u, nwoff = uint(L.n_router), eps = r.eps)
-    cud_router_enc_cols(false, s, fixed_array(r.router, L.moe_g4 ? r.x : r.xb, r.moe_dlog, r.norms), pcr, r.ner)
+    cud_router_half_enc_cols(s, fixed_array(r.router, L.moe_g4 ? r.x : r.xb, r.moe_dlog, r.norms), pcr, r.ner)
 }
 
 //! the gemma-4 routed feed into `xb`: x under the routed pre norm, the rows the experts' requant, the gather or the host reads
@@ -5522,7 +5539,7 @@ def private crd_window_router(r : CudRdec; var s : void?; L : CudLayer; wlen : i
         enc_cls_ar(s, fixed_array(r.pf_x, r.pf_ffnout, r.norms, r.pf_xb), pcn, wlen)
     }
     var pcg = RouterGemmArgs(npos = uint(wlen), ne = uint(r.ner), dim = uint(r.dim), woff = uint(L.router_slot * r.ner * r.dim))
-    enc_router_gemm_cls(s, fixed_array(r.router, r.pf_xb, r.pf_mlog), pcg, router_gemm_wgs(wlen, r.ner))
+    enc_router_gemm_half_cls(s, fixed_array(r.router, r.pf_xb, r.pf_mlog), pcg, router_gemm_wgs(wlen, r.ner))
 }
 
 //! a host layer's window up to its sums: the shared expert's dense tail into pf_ffnout off the fed rows in pf_xb, the router GEMM,
