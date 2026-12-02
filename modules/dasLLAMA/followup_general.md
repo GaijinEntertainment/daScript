@@ -3042,3 +3042,9 @@
     release re-mint, one `PERF_LEDGER.md` entry with the peak footprint and the resident memory after the load, before
     and after the change, for one vision tower and whisper large-v3 on the CPU, Metal, Vulkan and CUDA homes, with the
     wall-clock pair, measured with no lever set.
+339. **A fetch plan counts a resumable partial at its file's full size.** `fetch_models.das --run` sums every planned
+    file's whole size against the free room, and the server catalog's room check (`utils/common/disk_room.das` through
+    `model_catalog.das`) asks room for the whole artifact, while the downloader resumes a `<path>.partial` and writes
+    only the bytes that are left. A rerun after an interrupted download on a nearly full disk is refused though the
+    remaining bytes fit. Done = both checks subtract the bytes a valid partial already holds, bounded by the file's
+    size, with a cell that plans over a partial and is refused only when the remainder does not fit.
