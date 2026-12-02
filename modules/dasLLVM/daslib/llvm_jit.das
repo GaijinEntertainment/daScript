@@ -735,7 +735,8 @@ class public LlvmJitVisitor : AstVisitor {
             if ((use_option_flags && option_no_alias) || nat.noalias |> key_exists(string(a.name))) {
                 LLVMAddAttributeToFunctionArgument(fn, ai, attributes.noalias)
             }
-            if ((use_option_flags && option_no_capture) || nat.nocapture |> key_exists(string(a.name))) {
+            if ((use_option_flags && option_no_capture)
+                    || nat.nocapture |> key_exists(string(a.name)) || a._type.isGoodBlockType) {
                 LLVMAddAttributeToFunctionArgument(fn, ai, attributes.nocapture)
             }
         }
