@@ -1479,7 +1479,7 @@ def private tw_fc_dev_bind(fc : TwFc) : bool {
 
 //! GigaAM's Metal chain serves a carrier on its lane (`e`, the lane's meta): the tower knob on and its pipelines compiled; on the kq
 //! lane a base mul_mm tile for every superblock member a carrier can hold, on the exact lane the half tensor GEMM its halfword
-//! planes read through - a lane the chain would decline maps the CPU image instead (`#tower-dev-block`)
+//! planes read through - a lane the chain cannot serve fails the load by name (`tower_flavor_fails`, `#tower-dev-block`)
 def private metal_gigaam_serves_model(e : GigaamModel) : bool {
     return false if (!tw_device_up("gigaam"))
     if (e.ctc_f16 && !tw_half_ready()) {
@@ -3174,7 +3174,7 @@ def private g4v_ends_land(t : Gemma4vTower; var e : G4vEnds; ran : bool; var s :
 // trio at uend = npos / scale 1. The stem and the tail ride the same command buffer (`g4v_ends_make`); both lanes serve.
 [hot_path, arch(at="../ARCHITECTURE_GPU_TOWER.md#tower-encode-chains")]
 def private metal_gemma4v_blocks(t : Gemma4vTower; var s : Gemma4vState; planes : array<float>; w, h, npos : int64) : bool {   // nolint:STYLE038 — the dispatch chain is the shape
-    return tw_decline(MetalTowerDecline.flavor) if (cpu_flavor_pinned())
+    return false if (!tw_seat_gate(t.dev_backend))
     let d = t.n_embd
     let hs = d / t.n_head
     let ff = t.n_ff
@@ -3183,7 +3183,6 @@ def private metal_gemma4v_blocks(t : Gemma4vTower; var s : Gemma4vState; planes 
             || t.patch_dim % 32l != 0l || s.grid_w * s.grid_h != npos) {
         return tw_decline(MetalTowerDecline.shape)
     }
-    return tw_decline(MetalTowerDecline.flavor) if (t.q8 && t.dev_backend != TowerDev.metal)
     if (!metal_tower_init() || !tw_q8_vis_ready(t)) {   // per-encode: re-arms after any shutdown seat
         return tw_decline(MetalTowerDecline.device)
     }
@@ -3386,7 +3385,7 @@ def private g3v_tail_land(t : Gemma3vTower; var tl : G3vTail; ran : bool; var s 
 // scale stays 1/sqrt(72)); ffn serves at the layout's ff_pad. The stem and the tail ride the same command buffer (`g3v_tail_make`); both lanes serve.
 [hot_path, arch(at="../ARCHITECTURE_IMAGE_GPU_PLANES.md#image-tower-twin-plane"), arch(at="../ARCHITECTURE_GPU_TOWER.md#tower-attn-routes"), arch(at="../ARCHITECTURE_GPU_TOWER.md#tower-encode-chains")]
 def private metal_gemma3v_blocks(t : Gemma3vTower; var s : Gemma3vState; planes : array<float>; w, h, npos : int64) : bool {   // nolint:STYLE038 — the dispatch chain is the shape
-    return tw_decline(MetalTowerDecline.flavor) if (cpu_flavor_pinned())
+    return false if (!tw_seat_gate(t.dev_backend))
     let d = t.n_embd
     let hs = d / t.n_head
     let ff = t.ff_pad
@@ -3395,7 +3394,6 @@ def private metal_gemma3v_blocks(t : Gemma3vTower; var s : Gemma3vState; planes 
     if (d % 64l != 0l || ff % 64l != 0l || hs > 128l) {
         return tw_decline(MetalTowerDecline.shape)
     }
-    return tw_decline(MetalTowerDecline.flavor) if (t.q8 && t.dev_backend != TowerDev.metal)
     if (!metal_tower_init() || !tw_q8_vis_ready(t) || (g3v_half(t) && !tw_half_ready())) {   // per-encode: re-arms after any shutdown seat
         return tw_decline(MetalTowerDecline.device)
     }
@@ -3565,7 +3563,7 @@ def private tw_mm(enc : MetalComputeEncoder?; f16w, bf16w : bool; bwh, bblob : M
 // (hazard-ordered), the tail merger follows, ONE readback lands proj outputs for the scatter.
 [hot_path, arch(at="../ARCHITECTURE_IMAGE_GPU_PLANES.md#image-tower-twin-plane"), arch(at="../ARCHITECTURE_GPU_TOWER.md#tower-attn-routes"), arch(at="../ARCHITECTURE_GPU_TOWER.md#tower-encode-chains")]
 def private metal_qwen3v_blocks(t : Qwen3vTower; var s : Qwen3vState; planes : array<float>; w, h, npos : int64) : bool {   // nolint:STYLE038 — the dispatch chain is the shape
-    return tw_decline(MetalTowerDecline.flavor) if (cpu_flavor_pinned())
+    return false if (!tw_seat_gate(t.dev_backend))
     let d = t.n_embd
     let hs = d / t.n_head
     let ff = t.ff_pad
@@ -3576,7 +3574,6 @@ def private metal_qwen3v_blocks(t : Qwen3vTower; var s : Qwen3vState; planes : a
     if (d % 64l != 0l || ff % 64l != 0l || hs > 128l || hs % 2l != 0l || proj % 64l != 0l || npos % 4l != 0l || t.patch_dim % 64l != 0l) {
         return tw_decline(MetalTowerDecline.shape)
     }
-    return tw_decline(MetalTowerDecline.flavor) if (t.q8 && t.dev_backend != TowerDev.metal)
     if (!metal_tower_init() || !tw_q8_vis_ready(t) || (q3v_half(t) && !t.blk_bf16 && !tw_half_ready())) {   // per-encode: re-arms after any shutdown seat
         return tw_decline(MetalTowerDecline.device)
     }

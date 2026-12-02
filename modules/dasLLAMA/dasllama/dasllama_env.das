@@ -56,6 +56,9 @@ struct public EngineEnv {
     @clarg_doc = "Split NextN/MTP head GGUF to attach to the trunk being loaded (the split mtp-<model>.gguf form: its blk.<n_layers>.* tensors become the draft block; its copies of the trunk's tables are ignored). Default: the mtp-<trunk basename> sibling beside the trunk when present. The head rides the split-shard walk, so one prepared image carries trunk and head."
     mtp_head : string = ""
 
+    @clarg_doc = "Whether a load takes a NextN/MTP draft head - the file's own or a split head beside it. 0 loads the trunk alone on every home: no head plane is read, mapped, uploaded or kept, so a head a home cannot serve never fails the load, the model serves plain decode, its image is its own lane (`-nohead`), and asking speculation of it fails by name. set_nextn_head pins it in process; the server's mtp = 0 asks it for that slot's load."
+    nextn : bool = true
+
     @clarg_doc = "RoPE scaling override for the load: yarn | linear | none; unset keeps the file's rope.scaling keys, none drops them (a file's per-pair factor tensors and attn_factor stay, as llama.cpp keeps them). yarn folds the NTK-by-parts frequency ramp and the 1 + 0.1 ln(s) magnitude into the rope tables (llama.cpp --rope-scaling yarn). The Qwen families publish the recipe (Qwen2.5-Instruct 7B and up, Qwen3, Qwen3-Next / 3.5 / 3.8: factor 4 over the trained context) and ship no scaling keys because static YaRN costs a little on short texts - arm it when a conversation needs the length; no other vendor validates it, and a non-Qwen file logs a warning. The override is baked into the prepared image, under its own lane."
     rope_scaling : string = ""
 
@@ -130,7 +133,7 @@ struct public EngineEnv {
     vad_stream_gpu : bool = false
 
     @clarg_default_doc = "unset (each family's own lane)"
-    @clarg_doc = "The weight lane an audio tower load asks for where the program pins none, on every home: whisper's encoder, qwen3a, the chat towers (load_audio_tower: qwen2audio, voxtral, ultravox, omni), canary, parakeet, gemma4a and GigaAM - not the vision towers, TTS or the LLM. 8 = the q8 lane; 16 = the exact lane - the f16 image on a GPU home, the family's exact f32 planes on a CPU-only run; unset = each family's policy (q8 on every GPU home, GigaAM's exact lane on Metal, the chat towers' f32 load on a CPU-only run). Any other number logs a warning and keeps the policy. A family's API pin beats it (set_<family>_q8, set_asr_tower_q8, set_audio_tower_q8, the facade's set_asr_fp32 / set_asr_tower_fp32) and reset_<family>_q8 returns to it; set, it beats DASLLAMA_VK_GIGAAM_EXACT, which moves only GigaAM's default on the discrete homes. It asks a lane and changes nothing about what serves it: a lane a home cannot serve maps the CPU image as the pin does, and a quantized GigaAM carrier keeps its own planes (a pin alone dequantizes it). A lane it moves off the policy says so once a process (`dasLLAMA: DASLLAMA_AUDIO_LANE=<v> ...`), and each load's lane line names it."
+    @clarg_doc = "The weight lane an audio tower load asks for where the program pins none, on every home: whisper's encoder, qwen3a, the chat towers (load_audio_tower: qwen2audio, voxtral, ultravox, omni), canary, parakeet, gemma4a and GigaAM - not the vision towers, TTS or the LLM. 8 = the q8 lane; 16 = the exact lane - the f16 image on a GPU home, the family's exact f32 planes on a CPU-only run; unset = each family's policy (q8 on every GPU home, GigaAM's exact lane on Metal, the chat towers' f32 load on a CPU-only run). Any other number logs a warning and keeps the policy. A family's API pin beats it (set_<family>_q8, set_asr_tower_q8, set_audio_tower_q8, the facade's set_asr_fp32 / set_asr_tower_fp32) and reset_<family>_q8 returns to it; set, it beats DASLLAMA_VK_GIGAAM_EXACT, which moves only GigaAM's default on the discrete homes. It asks a lane and changes nothing about what serves it: a lane the asked home cannot serve fails the load naming the home and the reason, as the pin does, and a quantized GigaAM carrier keeps its own planes (a pin alone dequantizes it). Where it decides a lane it says so once a process (`dasLLAMA: DASLLAMA_AUDIO_LANE=<v> ...`), and each load's lane line names it."
     audio_lane : Option<int>
 }
 
@@ -206,7 +209,7 @@ struct public GpuTierEnv {
     gpu_hot_share : float = 0.0
 
     @clarg_default_doc = "0"
-    @clarg_doc = "Hot expert slots a layer: on the whole-model driver with the routed experts on the host (a hyper-connection MoE, or a plain MoE's host layers), the slots of the hot expert pool - unset = every slot that fits beside the weights and the mirror, else up to 32 out of the mirror's context; a count asks that many; 0 keeps every routed expert on the host."
+    @clarg_doc = "Hot expert slots a layer: on the whole-model driver with the routed experts on the host (a hyper-connection MoE, or a plain MoE's host layers), the slots of the hot expert pool - unset = every slot that fits beside the weights, the token table and the mirror, else up to 32 out of the mirror's context; a count asks that many; 0 keeps every routed expert on the host."
     gpu_heat : Option<int64>
 
     @clarg_doc = "Report lifetime GPU queue submissions (real commands plus staging round-trips), and trace every routed row the host sums - the split token command's host segment and the CPU forward alike - as one moe_k line (the layer, the session, the first pick, the L1 of the feed row and of the routed sum). The tower chains' and the TTS seats' device time by profile role, a report a chain (`<home> tower <chain> gpu:`): the Vulkan tower's chains and every home's TTS seats - Vulkan, CUDA and Metal."
@@ -995,7 +998,7 @@ struct public TestEnv {
     gc_stress : bool = false
 
     @clarg_path
-    @clarg_doc = "Directory of llama2.c reference checkpoints for the forward/decode parity tests."
+    @clarg_doc = "Directory of llama2.c reference checkpoints for the forward/decode parity tests; unset, the models directory."
     llama2c_dir : string = ""
 
     @clarg_path

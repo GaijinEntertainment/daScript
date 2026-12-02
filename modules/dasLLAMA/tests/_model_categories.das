@@ -35,6 +35,15 @@ let VULKAN_FREE_ONLY = ("vulkan,fat_start,gen_records_args,gpu_serving_declines,
 //! out, runs none of them; `test_run_suites.das` holds the tokens to that set
 let CUDA_ONLY_EXCLUDE = "test_cuda_kernels,test_cuda_tower,test_cuda_tts"
 
+//! the model categories a pod fleet leaves out - their files too big for a pod: its fetch plans none of their files and its
+//! runs open none, unless the fleet's `--args` name one by `--category`
+let FLEET_SKIPPED_CATEGORIES = "flash-next,glm45-air"
+
+//! the files no host publishes, by the owner's rule: their cells run on the M5 alone, whose models directory holds them -
+//! the ru-stress carriers, converted from a checkpoint that is not distributed. A run elsewhere names each on an "M5-only by
+//! rule" line, never as a missing model
+let M5_ONLY_FILES = "ru-stress-rubert-base.gguf,ru-stress-rubert-base-f32.gguf"
+
 //! A model category: model files no run opens unless the run names the category. `stems` is a comma
 //! list - a file is the category's when its name starts with one of them; `opens` a comma list of
 //! stems of files no category holds - the towers its decoders pair with, the model whose test its
@@ -63,7 +72,7 @@ def model_categories() : array<ModelCategory> {
         (name = "qwen35-27b", stems = "Qwen3.6-27B,Qwen3.8-27B-Q,Qwen3.8-27B-UD,Qwen3.8-27B.i1,Qwen3.8-27B-4bit,Qwen3.8-27B-DFlash2,mtp-Qwen3.6-27B,mtp-Qwen3.8-27B", opens = "",
             topics = "the deltanet hybrid at its sixty-four trunk layers: the NextN draft block at layer index 64 under self-speculative decode, the DFlash block drafter's rounds on the 27B trunk, the NextN head files' architectures, the tokenizer.json twin of the 27B's GGUF, the Metal MTP rail on the 27B"),
         (name = "qwen15-moe", stems = "Qwen1.5-MoE-A2.7B-Chat", opens = "",
-            topics = "the shared-expert routed block at its twenty-four blocks: the host twin's model-level matrix - the routed experts requantized to one format a file, routed layers' experts pinned to the host under the streamed prompt, the hot pool and the expert cache on twenty host layers; the Metal home's row of the whole Q8_0 file - prefill, decode and the batched step against the portable CPU chain, the short prefill window on the gathered expert route"),
+            topics = "the shared-expert routed block at its twenty-four blocks: the Metal home's row of the whole Q8_0 file and its frozen greedy fixture - prefill, decode and the batched step against the portable CPU chain, the short prefill window on the gathered expert route"),
         (name = "qwen3moe-30b", stems = ("Qwen3-30B-A3B-Instruct-2507,Qwen3-30B-A3B-Q8_0,"
                 + "Qwen3-30B-A3B-Thinking-2507,Qwen3-30B-A3B-NVFP4-pure"), opens = "",
             topics = "the routed block with no shared expert at its forty-eight blocks: the host-layer split a strict 32768 context forces on a 16 GB card - the split token command and the cut window chain against the CPU chain, a 30-layer ask past the forced count, a two-token prompt on the window chain, layer 0's mirror rows the cut chain writes; the Metal home's row of the Q4_K_M file - qwen3 attention and the GPU MoE route on every path, the generate and the continuation against the portable CPU chain, the short prefill window on the gathered expert route; the frozen greedy fixtures of the base Q8_0 and the Thinking files"),
@@ -119,12 +128,14 @@ def model_categories() : array<ModelCategory> {
     ]
 }
 
-//! the length of the longest stem of the comma list `stems` that opens `name`, 0 when none does
+//! the length of the longest stem of the comma list `stems` that opens `name`, case aside (a snapshot folder spells its model
+//! in lower case), 0 when none does
 def private longest_stem_len(stems, name : string) : int {
     var best = 0
+    let low = to_lower(name)
     for (stem in split(stems, ",")) {
-        let st = strip(stem)
-        if (length(st) > best && name |> starts_with(st)) {
+        let st = to_lower(strip(stem))
+        if (length(st) > best && low |> starts_with(st)) {
             best = length(st)
         }
     }
@@ -132,9 +143,16 @@ def private longest_stem_len(stems, name : string) : int {
 }
 
 //! the row of `rows` (each a `name` and its `stems`) whose stem opens the most of the model file `file` (a path or a bare
-//! name): its name, "" when no row holds the file
+//! name) - a file whose name no stem opens, of the folder holding it (a snapshot tokenizer's files): its name, "" when
+//! no row holds the file
 def private stem_owner(rows; file : string) : string {
-    let name = base_name(file)
+    let own = stem_owner_of(rows, base_name(file))
+    return own if (!empty(own) || find(file, "/") < 0)
+    return stem_owner_of(rows, base_name(dir_name(file)))
+}
+
+//! the row of `rows` whose stem opens the most of the base name `name`, "" when none does
+def private stem_owner_of(rows; name : string) : string {
     var best = 0
     var owner = ""
     for (row in rows) {

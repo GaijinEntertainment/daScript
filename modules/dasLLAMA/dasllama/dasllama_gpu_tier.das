@@ -1804,12 +1804,22 @@ var g_moe_gpu_ffn_xf_begin = @@moe_gpu_unset_ffn_xf_begin
 var g_moe_gpu_ffn_xf_join = @@moe_gpu_unset_ffn_xf_join
 var g_moe_gpu_ffn_xf_rows = @@moe_gpu_no_ffn_xf_rows
 
-//! Tier registration of the async f16-fed chain (beside set_moe_gpu_ffn_xf_hooks).
-def public set_moe_gpu_ffn_xf_async_hooks(begin : MoeGpuFfnXfBeginFn; join : MoeGpuFfnXfJoinFn; rows : MoeGpuFfnXfRowsFn) {
+//! Tier registration of the async f16-fed chain (beside set_moe_gpu_ffn_xf_hooks). `pool_window` says whether the chain
+//! serves a routed prompt window over the hot pool's own device planes, off any streamed group (`moe_gpu_pool_prompt_window`)
+def public set_moe_gpu_ffn_xf_async_hooks(begin : MoeGpuFfnXfBeginFn; join : MoeGpuFfnXfJoinFn; rows : MoeGpuFfnXfRowsFn;
+                                          pool_window : bool = true) {
     g_moe_gpu_ffn_xf_begin = begin
     g_moe_gpu_ffn_xf_join = join
     g_moe_gpu_ffn_xf_rows = rows
+    g_moe_gpu_pool_prompt_window = pool_window
 }
+
+var private g_moe_gpu_pool_prompt_window = true
+
+//! whether the armed home's expert chain serves a routed prompt window over the hot pool's own planes, off any streamed
+//! group - a home with no batch chain opens one only over a streamed group, so its load of host layers under a pool with the
+//! prompt stream off fails by name (`pool_prompt_refusal`)
+def public moe_gpu_pool_prompt_window() : bool => g_moe_gpu_pool_prompt_window
 
 //! The bucket-row cap of the async arm (one chunk); 0 when no async chain is installed.
 def public moe_gpu_ffn_xf_async_rows(n, nfe : int64) : int64 =>
@@ -1891,7 +1901,7 @@ def public set_moe_gpu_drop_model_hook(f : MoeGpuDropModelFn) {
 
 //! Destroy every model-owned device object the tier holds (stacks, arenas, the resident
 //! driver, all lazy dispatch state); device-lifetime state survives and rebuilds lazily.
-//! Callers use dasllama_common's ``moe_gpu_drop_model_``, which also resets the marks.
+//! Callers use dasllama_gpu_resident's ``moe_gpu_drop_model_``, which also resets the marks.
 def public moe_gpu_drop_model_state() {
     invoke(g_moe_gpu_drop_model)
 }
@@ -1907,7 +1917,7 @@ struct GpuTierWant {
     auto_tier : bool     //!< ask for the discrete home: the whole-model driver, hybrid for a MoE the card does not hold whole
     moe_stream : int64   //!< streamed prefill layers S below the device-held set (auto: -1 = all of them)
     vram_mb : int64      //!< resident-weight VRAM cap override in MB (0 = query the device)
-    heat : int64         //!< hot expert pool slots per layer C (0 = the plan's pick)
+    heat : int64         //!< hot expert pool slots per layer C (0 = the plan's pick, < 0 no pool, as DASLLAMA_GPU_HEAT=0)
 }
 
 var g_gpu_want = GpuTierWant()
@@ -2656,7 +2666,7 @@ var private g_gpu_cpu_pass_reasons : array<string>
 var private g_gpu_cpu_pass_words : array<string>
 var private g_gpu_cpu_pass_counts : array<int64>
 
-//! Name the reasons a served GPU path hands a call to the CPU rails, in slot order, and zero the counts - the driver that counts them registers as it arms a model.
+//! Name the reasons a served GPU path passes a call off the device, in slot order, and zero the counts - the driver that counts them registers as it arms a model.
 def public set_gpu_cpu_pass_reasons(reasons, words : array<string>) {
     if (length(reasons) != length(words)) {
         panic("dasLLAMA GPU tier: {length(reasons)} pass reasons registered with {length(words)} texts - one text per reason")
@@ -2682,7 +2692,7 @@ def public note_gpu_cpu_pass(reason_slot : int) {
     g_gpu_cpu_pass_counts[reason_slot]++
 }
 
-//! Calls the served GPU path handed to the CPU rails since the model armed, one row per reason that fired - an empty answer is the device serving every call.
+//! Calls the served GPU path did not serve since the model armed (each failed by name), one row per reason that fired - an empty answer is the device serving every call.
 def gpu_cpu_passes_() : array<tuple<reason : string; words : string; count : int64>> =>
     <- [for (r, w, n in g_gpu_cpu_pass_reasons, g_gpu_cpu_pass_words, g_gpu_cpu_pass_counts); (reason = r, words = w, count = n); where n > 0l]
 

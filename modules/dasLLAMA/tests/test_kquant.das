@@ -1936,15 +1936,16 @@ def private routed_dispatch_cell(t : T?; tr : Model; x : array<float>; var xq : 
     delete offs
 }
 
-[test(description = "The Qwen1.5-MoE mint with every routed expert stack Q2_0, on its K-quant native CPU form, on every box: every routed site loads native - the expert planes as q20 - and layer 0's expert gate, up and down rows match the file rows' dot within f32 reassociation; the form loads once")]
+[test(description = "The Qwen1.5-MoE-A2.7B three-block cut with every routed expert stack Q2_0, on its K-quant native CPU form, on every box: every routed site loads native - the expert planes as q20 - and layer 0's expert gate, up and down rows match the file rows' dot within f32 reassociation; the form loads once")]
 def test_q20_expert_sites_cpu(t : T?) {
     return if (!family_on(t, "qwen2moe"))
     let forms <- [cpu_cells_form()]
-    with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-Q2_0.gguf", Q20_EXPS_CTX, forms, false) $(var m, form) {
+    with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-3L-exps-Q2_0-local.gguf", Q20_EXPS_CTX, forms, false) $(var m, form) {
         return if (!form.alone)
-        let path = path_join(models_dir(), "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-Q2_0.gguf")
+        cut_within(t, "the q20 expert carrier: ", m, 3l, "qwen2moe")
+        let path = path_join(models_dir(), "moe-formats/Qwen1.5-MoE-A2.7B-3L-exps-Q2_0-local.gguf")
         unsafe {   //! the cell captures the loaded model by reference
-            t |> run("moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-Q2_0.gguf: the routed expert stacks serve their own q20 bytes on the CPU") @capture(& m)(t : T ?) {
+            t |> run("moe-formats/Qwen1.5-MoE-A2.7B-3L-exps-Q2_0-local.gguf: the routed expert stacks serve their own q20 bytes on the CPU") @capture(& m)(t : T ?) {
                 kq_expert_sites_cell(t, m, path, KqFmt.q20, 0l)
             }
         }

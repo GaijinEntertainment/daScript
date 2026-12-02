@@ -1399,6 +1399,14 @@ def private mtp_assistant_rounds(t : Model; var sessions : array<Session?>; toks
 def mtp_capable_(t : Model) : bool
     => t.config.n_layer_nextn > 0l || mtp_assistant_attached(t) || mtp_block_attached(t)
 
+//! The refusal of a speculative ask - a scheduler's `mtp`, a round - of `t` loaded with no NextN head (`Model.nextn_ask`) that
+//! drafts through nothing: the ask fails naming the knob that left the head out, never a round that drafts nothing
+def mtp_head_left_refusal(t : Model) {
+    if (!t.nextn_ask && !mtp_capable_(t)) {
+        panic("dasLLAMA: speculation is asked of a model loaded without its NextN draft head ({NEXTN_OFF_ASK}): nothing drafts - load it with the head to speculate")
+    }
+}
+
 //! One speculative round at the configured depth (get_mtp_depth): commits `tok`, returns the
 //! accepted draft count a with the accepted drafts in s.mtp_vbatch[1..a]: the k-deep round (`mtp_spec_round_k`) on the active decode
 //! override's seats where it owns `t` (`mtp_seats_own`), else on the CPU's.
@@ -1859,6 +1867,10 @@ struct Model {
     // P3-trimmed image: the big CPU weight families are EMPTY (GPU-resident consumers only);
     // embed reads embq/embs (device layout), re-gathers must slice from vkblob, CPU fallbacks fail closed
     planes_trimmed : bool = false
+    //! the NextN head ask the load that built this model ran under (`nextn_head_`): a re-parse of its source
+    //! (`gguf_live_rearm`) runs under it, and a speculative ask of it refuses by it. Not serialized - an image's lane
+    //! (`-nohead`) and identity carry the ask, and a mapped image takes the ask its identity matched
+    nextn_ask : bool = true
     // Native-MXFP4 expert stacks (valid when experts_mx4): the routed we1/we2/we3 stacks live here
     // as RAW disk bits (packed nibbles + E8M0 scale bytes) instead of qblob, halving resident size
     // and decode traffic vs the old MXFP4->Q8 transcode (and dropping its requant error).
@@ -2900,6 +2912,7 @@ def private dlim_cpu_source_impl(var c : DlimCpuConfig) {
     c.iq3s_lut = iq3s_serve_lut()
     c.rope_override = rope_override_spelling()
     c.rows_f32 = active_rows_f32()
+    c.no_head = !nextn_head_()
 }
 
 def private dlim_metal_source_impl(var c : DlimMetalConfig) : bool {
@@ -4021,26 +4034,28 @@ def eval_segments_(t : Model; var sessions : array<Session?>; toks : array<array
         panic("eval_segments: {n} sessions and {length(toks)} chunks")
     }
     if (n == 0l) return   //! as eval_ on no token: nothing to prefill, nothing to advance
-    for (sp, i in sessions, count()) {
+    for (i in range64(n)) {
+        let sp = sessions[i]
         if (sp == null) {
             panic("eval_segments: segment {i} names no session")
         }
         if (empty(toks[i])) {
             panic("eval_segments: segment {i} carries no token")
         }
-        for (j in range(i)) {
+        for (j in range64(i)) {
             if (sessions[j] == sp) {
                 panic("eval_segments: segments {j} and {i} are one session")
             }
         }
     }
     g_eval_segs |> clear()
-    for (sp, i in sessions, count()) {
+    for (i in range64(n)) {   //! by index: a failure by name inside a `for` over the caller's `sessions` would leave it locked for good
+        var sp = sessions[i]
         let np = long_length(toks[i])
         if (np == 1l) {   //! a one-token chunk keeps eval's dispatch - the decode step - and would cost the window a segment's dispatches for one row
             eval_(t, *sp, toks[i])
         } else {
-            g_eval_segs |> push(PrefillSeg(s = sp, start_pos = sp.n_past, npos = np, toki = int64(i)))
+            g_eval_segs |> push(PrefillSeg(s = sp, start_pos = sp.n_past, npos = np, toki = i))
         }
     }
     let nw = long_length(g_eval_segs)
@@ -7228,6 +7243,7 @@ def private mtp_pick_ask_sampled_panic {
 [hot_path]   // the per-round entry: the draft, the verify, the walk and the reject all run under it
 def mtp_spec_eval(t : Model; var s : Session; tok : int64; var accepted : int64&) : bool {
     let c = t.config
+    mtp_head_left_refusal(t)
     let pos = s.n_past
     mtp_round_begin(s)
     // pos < 1: nothing evaled yet — the zero-init mtp_h_pos1 sentinel COLLIDES with pos == 0
@@ -7477,6 +7493,7 @@ def mtp_spec_round_k(t : Model; var s : Session; tok : int64; k_req : int64) : i
         var d = 0l
         return mtp_spec_eval(t, s, tok, d) ? 1l : 0l
     }
+    mtp_head_left_refusal(t)   //! the one-row round above refuses inside mtp_spec_eval
     let pos = s.n_past
     mtp_round_begin(s)
     if (blockd && seated && !mtp_block_seat_serves(t, s)) {   //! the seat declines the trunk's shape and no joint verify took the round
@@ -8190,7 +8207,8 @@ def forward_prefill(t : Model; var s : Session; tokens : array<int64>; npos, sta
 
 [no_alloc, no_env, no_io, arch(at="../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-segments")]
 def forward_prefill_segments(t : Model; var segs : array<PrefillSeg>; toks : array<array<int64>>; skip_logits : bool = false) {
-    for (sg in segs) {
+    for (i in range64(long_length(segs))) {   // nolint:PERF018 - by index: a failure by name inside a `for` over `segs` would leave it locked for good
+        var sg = segs[i]
         kv_capacity_check(t, sg.npos, sg.start_pos)
         if (!empty(sg.s.dn_stops)) {
             dn_capture_begin(*sg.s, toks[sg.toki], sg.npos, sg.start_pos)
@@ -8205,18 +8223,20 @@ def forward_prefill_segments(t : Model; var segs : array<PrefillSeg>; toks : arr
         done = invoke(g_prefill_seg_override, t, segs)
     }
     if (done) {
-        for (sg in segs) {
+        for (i in range64(long_length(segs))) {   // nolint:PERF018 - by index, as above
+            var sg = segs[i]
             if (!g_prefill_logits_done) {
                 prefill_cpu_logits(t, *sg.s, sg.npos, sg.start_pos, skip_logits)
             }
             mtp_block_commit(t, *sg.s, sg.start_pos, sg.npos)   //! the device window landed each segment's captures as it closed
         }
     } else {
-        for (sg in segs) {
-            forward_prefill_body(t, *sg.s, sg.npos, sg.start_pos, skip_logits)
+        for (i in range64(long_length(segs))) {   // nolint:PERF018 - by index, as above
+            forward_prefill_body(t, *segs[i].s, segs[i].npos, segs[i].start_pos, skip_logits)
         }
     }
-    for (sg in segs) {
+    for (i in range64(long_length(segs))) {   // nolint:PERF018 - by index, as above
+        var sg = segs[i]
         forward_prefill_warm(t, *sg.s, toks[sg.toki], sg.npos, sg.start_pos)
         if (!empty(sg.s.dn_captures)) {
             dn_capture_check(*sg.s)

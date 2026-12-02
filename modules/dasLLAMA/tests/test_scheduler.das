@@ -5,6 +5,8 @@ options _dasllama_internal = true
 
 require dastest/testing_boost public
 require dasllama/dasllama_scheduler   // the scheduler under test
+require dasllama/dasllama   // Model, gpu_device_sessions: the regions refusal's planes-trimmed shell
+require strings
 
 // The continuous-batching scheduler's model-free tests: the stop scan,
 // the idle chunk, the checkpoint stops' plan. The model cells of
@@ -85,4 +87,26 @@ def test_checkpoint_stops_plan(t : T?) {
         let twice = checkpoint_stops_plan(fixed_array(96l, 96l, 239l, 48l), 0l, 240l, 2l)
         t |> success(stops_are(twice, 96l, 239l, 0l, 0l), "a marker equal to one taken spends no row ({twice})")
     }
+}
+
+[test(description = "A scheduler over a model that holds no weight plane on the host is refused at creation, by name, where its streams outnumber the armed driver's device regions - the text the server's slot refusal gives, with the library's remedy; one stream, or a model that holds its planes, is served")]
+def test_scheduler_regions_refusal(t : T?) {
+    var shell = Model()
+    shell.arch = "llama"
+    shell.planes_trimmed = true
+    let regions = gpu_device_sessions()
+    let why = scheduler_regions_why(shell, regions + 2l)
+    t |> success(find(why, "its {regions + 2l} streams cannot each hold a device region ({regions} regions): load it with a region a stream") == 0
+        && find(why, "set_device_kv") >= 0, "the refusal names the streams, the regions and the calls: {why}")
+    t |> equal(scheduler_regions_why(shell, 1l), "", "one stream is served")
+    t |> equal(streams_regions_why(4l, 1l, "serve fewer"), "its 4 streams cannot each hold a device region (1 regions): serve fewer", "the shared sentence, the caller's remedy last")
+    t |> equal(streams_regions_why(2l, 2l, "serve fewer"), "", "a region a stream: no refusal")
+    let refused = panic_text() $ {
+        var sch <- create_scheduler(shell, regions + 2l)
+        delete sch
+    }
+    t |> success(find(refused, "dasllama_scheduler: a llama model that holds no weight plane on the host - its ") >= 0, "create_scheduler refuses the shape at creation: {refused}")
+    shell.planes_trimmed = false
+    t |> equal(scheduler_regions_why(shell, regions + 2l), "", "a model that holds its planes is not this rule's")
+    delete shell
 }

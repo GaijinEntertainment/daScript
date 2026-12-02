@@ -301,15 +301,17 @@ def private with_two_vision_models(port : int; blk : block<(base_url : string) :
         new_thread() @() {
             set_metal_mode(MetalMode.off)
             allow_cpu_prefill()   // both slots serve on the CPU arm: the cell is the routing, not a backend
-            var ma <- load_model_(path_join(models_dir(), GEMMA), QuantMode.q8)
-            add_model(ma, "gemma")
-            set_model_vision("gemma", path_join(models_dir(), GEMMA_MM))
-            var mb <- load_model_(path_join(models_dir(), QWEN), QuantMode.q8)
-            add_model(mb, "qwen", SlotOpts(backend = "cpu"))
-            set_model_vision("qwen", path_join(models_dir(), QWEN_MM))
-            set_default_model("gemma")
-            set_default_max_tokens(32l)
-            run_server(port)   // blocks until POST /shutdown
+            with_cpu_home() {   //! both slots load and serve on the CPU home, asked by name
+                var ma <- load_model_(path_join(models_dir(), GEMMA), QuantMode.q8)
+                add_model(ma, "gemma")
+                set_model_vision("gemma", path_join(models_dir(), GEMMA_MM))
+                var mb <- load_model_(path_join(models_dir(), QWEN), QuantMode.q8)
+                add_model(mb, "qwen", SlotOpts(backend = "cpu"))
+                set_model_vision("qwen", path_join(models_dir(), QWEN_MM))
+                set_default_model("gemma")
+                set_default_max_tokens(32l)
+                run_server(port)   // blocks until POST /shutdown
+            }
             finished |> notify_and_release
         }
         let ready = serve_clients(port, 2400, "/v1/models", blk)   // up to ~240 s: two loads, two mmprojs, the JIT

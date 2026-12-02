@@ -11,6 +11,10 @@ require daslib/clargs
 //            serving slot's worker loop waiting for work
 //   thread   a detached new_thread that never returns
 //   clean    nothing - the panic finds no job and no thread
+//   held     no que: a with_wait_group block takes a reference it
+//            never releases, then panics inside a try/recover - the
+//            group cannot be outlived, so the process exits at the
+//            deadline instead of recovering
 // The process exits with -2 either way. The parked worker waits on
 // a sleep, not a channel: a `with_channel` scope a panic unwinds out
 // of is its own failure (its release guard sees the channel held).
@@ -26,6 +30,17 @@ def main : int {
     let mode = empty(args) ? "job" : args[0]
     if (mode == "clean") {
         panic("boom")
+    }
+    if (mode == "held") {
+        try {
+            with_wait_group() $(wg) {
+                wg |> add_ref
+                panic("boom")
+            }
+        } recover {
+            print("recovered past a held wait group\n")
+        }
+        return 0
     }
     create_job_que()
     if (mode == "thread") {

@@ -1660,25 +1660,27 @@ def private with_llama_server2(path_a, path_b : string; port : int; blk : block<
         new_thread() @() {
             set_metal_mode(MetalMode.off)
             allow_cpu_prefill()   // multi-slot routing test: both slots serve on the CPU arm
-            var ma <- load_model(path_a, QuantMode.q8)
-            add_model(ma, "tiny")
-            var mb <- load_model(path_b, QuantMode.q8)
-            add_model(mb, "smol", SlotOpts(backend = "cpu"))
-            set_default_model("tiny")
-            set_default_max_tokens(4l)
-            var surf <- {
-                "config" => JV((port = port, model = path_a, streams = 4)),
-                "sources" => JV((port = "cli")),
-                "authoritative" => JV(false),
-                "config_path" => JV(""),
-                "save_path" => JV(TEST_SAVE_PATH)
+            with_cpu_home() {   //! both slots load and serve on the CPU home, asked by name
+                var ma <- load_model(path_a, QuantMode.q8)
+                add_model(ma, "tiny")
+                var mb <- load_model(path_b, QuantMode.q8)
+                add_model(mb, "smol", SlotOpts(backend = "cpu"))
+                set_default_model("tiny")
+                set_default_max_tokens(4l)
+                var surf <- {
+                    "config" => JV((port = port, model = path_a, streams = 4)),
+                    "sources" => JV((port = "cli")),
+                    "authoritative" => JV(false),
+                    "config_path" => JV(""),
+                    "save_path" => JV(TEST_SAVE_PATH)
+                }
+                var sdoc = JV(surf)
+                set_config_surface(write_json_compact(sdoc), TEST_SAVE_PATH, path_a)
+                unsafe {
+                    delete sdoc
+                }
+                run_server(port)   // blocks until POST /shutdown
             }
-            var sdoc = JV(surf)
-            set_config_surface(write_json_compact(sdoc), TEST_SAVE_PATH, path_a)
-            unsafe {
-                delete sdoc
-            }
-            run_server(port)   // blocks until POST /shutdown
             finished |> notify_and_release
         }
         let ready = serve_clients(port, 600, "/v1/models", blk)   // up to ~60s: two loads + JIT

@@ -1294,8 +1294,8 @@ struct AudioTowerFlavor {}
 
 let private AUDIO_TOWER_DEV_CONSUMED <- ["qblob", "qscales16"]   //! the planes an AudioTower bake converts: a GPU flavor carries their device forms instead
 
-//! The device flavor a standalone tower's load on the `q8` lane takes: the registered driver's where its chain serves the lane,
-//! else `none` - the CPU image
+//! The device flavor a standalone tower's load on the `q8` lane takes (`tower_dev_flavor`): the asked home's, or `none` - the CPU
+//! image - where no GPU home is asked
 def audio_tower_dev_flavor(q8 : bool) : TowerDev => tower_dev_flavor(g_audio_tower_flavor, q8)
 
 var private g_atw_pin = GemmLane.unset
@@ -1313,7 +1313,7 @@ def reset_audio_tower_q8() {
 //! The lane the next `load_audio_tower` naming none takes: the pin, else q8 where a GPU flavor serves the q8 lane - every GPU
 //! home, Metal's included - else the exact lane, the file's own f32 planes on a CPU-only run
 [arch(at="../ARCHITECTURE_MEDIA.md#tower-weight-lane")]
-def audio_tower_serves_q8() : bool => audio_lane_serves_q8(g_atw_pin, audio_tower_dev_flavor(true) != TowerDev.none)
+def audio_tower_serves_q8() : bool => audio_lane_serves_q8(g_atw_pin) $ => audio_tower_dev_flavor(true) != TowerDev.none
 
 //! A GPU-flavored tower reached a CPU path at `stage`: the device seat declined what the load handed it, and the CPU never runs
 //! that image (`#tower-dev-block`)
@@ -1541,17 +1541,32 @@ struct EncoderState {
     @exact_size xsi : array<float>   // per-32-block scales for xqi
 }
 
+//! An encoder state for `t`: the rows every seat lands (`x`, `xb`, `out`), and the CPU chain's scratch only where the CPU
+//! chain encodes - a CPU image; a GPU image's seats read and land those three alone, and the CPU chain refuses that image
+//! (`tower_cpu_refuse`)
 def make_encoder_state(t : AudioTower) : EncoderState {
-    let tin = AUDIO_CHUNK_FRAMES
     let tt = t.n_ctx
     let d = t.d_model
     var s = EncoderState()
     // whole-clip towers carry tt = the clip's own frame count — minutes-scale buffers here
+    s.x |> reserve_resize(tt * d)
+    s.xb |> reserve_resize(tt * d)
+    s.out |> reserve_resize(audio_tokens_per_chunk(t) * t.proj_dim)
+    if (t.dev_backend == TowerDev.none) {
+        enc_cpu_buffers(t, s)
+    }
+    return <- s
+}
+
+//! the CPU chain's encoder scratch: the conv stem's images, the block loop's projections, heads and FFN hidden, the
+//! projector tail's rows, and the q8 lane's requant image
+def private enc_cpu_buffers(t : AudioTower; var s : EncoderState) {
+    let tin = AUDIO_CHUNK_FRAMES
+    let tt = t.n_ctx
+    let d = t.d_model
     s.x1 |> reserve_resize(tin * 3l * t.n_mel)
     s.y1 |> reserve_resize(tin * d)
     s.x2 |> reserve_resize(tt * 3l * d)
-    s.x |> reserve_resize(tt * d)
-    s.xb |> reserve_resize(tt * d)
     s.xb2 |> reserve_resize(tt * d)
     s.qq |> reserve_resize(tt * d)
     s.kk |> reserve_resize(tt * d)
@@ -1567,7 +1582,6 @@ def make_encoder_state(t : AudioTower) : EncoderState {
             s.pg |> reserve_resize(rows * t.mm1_out / 2l)
         }
     }
-    s.out |> reserve_resize(rows * t.proj_dim)
     if (t.q8) {   // largest requant image any tower GEMM feeds (conv2 3d / fc2 ff / projector mats)
         var need = tt * max(3l * d, t.n_ff)
         if (t.proj_dim > 0l && t.proj_kind != AudioProjKind.qwen2a) {
@@ -1576,7 +1590,6 @@ def make_encoder_state(t : AudioTower) : EncoderState {
         s.xqi |> reserve_resize(need)
         s.xsi |> reserve_resize(need / 32l)
     }
-    return <- s
 }
 
 def private enc_attention(t : AudioTower; var s : EncoderState; tt : int64) {

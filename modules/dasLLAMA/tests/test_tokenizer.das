@@ -15,8 +15,9 @@ require _tokenizer_corpus
 // SPM-style BPE (gemma-4), and SentencePiece (phi-3, llama-spm). The vocab fixtures are
 // machine-local (gitignored model dir), so each case skips cleanly when absent - the file rides
 // the runner's model-free suite and reports SKIPPED where the vocab fixtures are not stocked. A
-// snapshot twin case also skips where its HF-cache snapshot or its GGUF twin is not stocked, and
-// where the twin is a category's (the Qwen3.8-27B one, qwen35-27b) the run does not name. The
+// snapshot twin case also skips where its snapshot tokenizer fixture (`hf-tokenizers/<name>/`) or
+// its GGUF twin is not stocked, and where the twin is a category's (the Qwen3.8-27B one,
+// qwen35-27b) the run does not name. The
 // Mistral v0.3 byte-piece cell's file is the mistral-7b category's: it runs under
 // `--category mistral-7b` alone.
 
@@ -85,19 +86,22 @@ def test_tokenizer_qwen35(t : T?) {
     corpus_case(t, "qwen35 BPE (mark-absorbing letter runs) vs the llama.cpp corpus", "ggml-vocab-qwen35.gguf")
 }
 
-//! a snapshot's tokenizer.json against its GGUF twin's tokenizer: the same ids over the corpus `corpus` (a vocab fixture's
-//! .inp beside the models), the same specials and the same token table
-def private snapshot_twin_case(t : T?; title, repo, twin, corpus : string) {
+//! a snapshot tokenizer's files (`fixture`, the three `test_fixtures` pins under the models directory) against its GGUF
+//! twin's tokenizer: the same ids over the corpus `corpus` (a vocab fixture's .inp beside the models), the same specials
+//! and the same token table
+def private snapshot_twin_case(t : T?; title, twin, corpus : string; fixture : string[3]) {
     t |> run(title) @(t : T?) {
-        let snap = hf_snapshot_dir(repo)
         let twin_path = path_join(models_dir(), twin)
-        let inp = path_join(models_dir(), corpus)
-        if (empty(snap) || !fexist(inp)) {
-            t |> skip("{repo} snapshot or {inp} not present")
-            return
-        }
         return if (!model_available(t, twin_path))
-        var a <- load_tokenizer_auto(snap)
+        for (name in fixed_array(corpus, fixture[0], fixture[1], fixture[2])) {
+            let p = path_join(models_dir(), name)
+            if (!fexist(p)) {
+                t |> skip("{p} not present")
+                return
+            }
+        }
+        let inp = path_join(models_dir(), corpus)
+        var a <- load_tokenizer_auto(dir_name(path_join(models_dir(), fixture[0])))
         var b <- load_tokenizer_auto(twin_path)
         t |> equal(a.bpe.pre, b.bpe.pre, "the split regex names the twin's pre-tokenizer")
         t |> equal(a.bpe.bos_id, b.bpe.bos_id, "bos")
@@ -137,11 +141,16 @@ def private snapshot_twin_case(t : T?; title, repo, twin, corpus : string) {
 
 [test(description = "A HF snapshot's tokenizer.json loads to the same pre-tokenizer, specials, token table, types and merge count as its GGUF twin and encodes every corpus input to identical ids, for Llama-3.2 and Qwen3.8")]
 def test_tokenizer_snapshot_twins(t : T?) {
-    snapshot_twin_case(t, "Llama-3.2 tokenizer.json vs its GGUF twin over the llama-bpe corpus", "mlx-community/Llama-3.2-1B-Instruct-8bit",
-        "Llama-3.2-1B-Instruct-Q8_0.gguf", "ggml-vocab-llama-bpe.gguf.inp")
-    snapshot_twin_case(t, "Qwen3.8 tokenizer.json vs its GGUF twin over the qwen35 corpus", "mlx-community/Qwen3.8-27B-4bit",
-        "Qwen3.8-27B-Q4_K_M.gguf", "ggml-vocab-qwen35.gguf.inp")
+    snapshot_twin_case(t, "Llama-3.2 tokenizer.json vs its GGUF twin over the llama-bpe corpus", "Llama-3.2-1B-Instruct-Q8_0.gguf",
+        "ggml-vocab-llama-bpe.gguf.inp", fixed_array("hf-tokenizers/Llama-3.2-1B-Instruct-8bit/config.json",
+            "hf-tokenizers/Llama-3.2-1B-Instruct-8bit/tokenizer.json", "hf-tokenizers/Llama-3.2-1B-Instruct-8bit/tokenizer_config.json"))
+    snapshot_twin_case(t, "Qwen3.8 tokenizer.json vs its GGUF twin over the qwen35 corpus", "Qwen3.8-27B-Q4_K_M.gguf",
+        "ggml-vocab-qwen35.gguf.inp", fixed_array("hf-tokenizers/Qwen3.8-27B-4bit/config.json",
+            "hf-tokenizers/Qwen3.8-27B-4bit/tokenizer.json", "hf-tokenizers/Qwen3.8-27B-4bit/tokenizer_config.json"))
 }
+
+//! a snapshot tokenizer written to `dir`: config.json, a three-piece byte-level BPE tokenizer.json on llama3's split
+//! regex with one merge and one added token, and tokenizer_config.json spelling BOS - no weight file
 
 [test(description = "Without an add_bos_token key, BOS defaults on only for the llama-bpe and tekken pre-tokenizers, so the qwen35 vocab encodes Once upon a time to four ids with no BOS")]
 def test_tokenizer_bos_default(t : T?) {

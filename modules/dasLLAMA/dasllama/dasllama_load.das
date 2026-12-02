@@ -2183,7 +2183,7 @@ def load_gguf_streaming(path : string; mode : QuantMode; var t : Model; var jobs
     let lmode0 = mode
     if (hf_snapshot(path)) {
         var hok = false
-        with_hf_snapshot(path, false) $(m, bytes) {
+        with_hf_snapshot(path) $(m, bytes) {
             fill_plan_begin()
             load_gguf_parsed(t, m, bytes, lmode0, ts_load)
             fill_plan_take(jobs)
@@ -2276,7 +2276,7 @@ def private load_gguf_impl(path : string; var mode : QuantMode) : Model {
     }
     let ts_load = ref_time_ticks()
     if (hf_snapshot(path)) {
-        with_hf_snapshot(path, false) $(m, bytes) {
+        with_hf_snapshot(path) $(m, bytes) {
             load_gguf_parsed(t, m, bytes, mode, ts_load)
         }
         return <- t
@@ -2736,6 +2736,11 @@ def private load_gguf_parsed(var t : Model; m : GGUFMeta; bytes : array<uint8> |
             // the second probe catches a malformed file whose block_count already counts the
             // draft block — its nextn tensors sit one below the first probe's index
             panic("dasLLAMA: file ships NextN tensors but no nextn_predict_layers key - refusing to guess")
+        }
+        t.nextn_ask = nextn_head_()
+        if (t.config.n_layer_nextn > 0l && !t.nextn_ask) {
+            to_log(LOG_INFO, "dasLLAMA: the NextN draft head is left out of the load ({NEXTN_OFF_ASK}): the trunk serves plain decode\n")
+            t.config.n_layer_nextn = 0l
         }
         // KV-head count: scalar (uniform), or gemma4's per-layer array — which must collapse to the
         // TWO layer classes (one value on sliding layers, one on global) the engine models

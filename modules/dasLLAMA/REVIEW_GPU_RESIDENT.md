@@ -52,8 +52,8 @@ host-cached sessions when none is.** The driver panics on a device-home session 
 `set_cuda_window_fault_`, `set_moe_gpu_streams`, `set_rdec_dn_snaps`, `set_vk_alt_stamps`, `vk_rdec_chain_mode_set`,
 `cud_rdec_chain_mode_set`, `install_moe_gpu_resident_site_feeds`,
 `install_moe_gpu_resident_kv_ring`,
-`install_moe_gpu_resident_kv_share`, and the home's seat switchers `set_gpu_home_`,
-`reset_gpu_home_seats` and `reinstall_gpu_home_seats`; this list is the trigger.** The load reads these values once,
+`install_moe_gpu_resident_kv_share`, `set_nextn_head`, `set_nextn_head_`, `with_nextn_head`, and the home's seat
+switchers `set_gpu_home_`, `reset_gpu_home_seats` and `reinstall_gpu_home_seats`; this list is the trigger.** The load reads these values once,
 to decide what the whole-model GPU driver holds on the device; a value set after the load never
 reaches that decision.
 

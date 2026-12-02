@@ -1342,13 +1342,15 @@ def private q3omni_form(path, form : string) : AsrModel {
 }
 
 // The Qwen3-Omni-30B pair: the mmproj's block, whose one form is the facade's load with the thinker - the qwen3omni-30b category run's alone.
-[test(description = "Qwen3-Omni-30B audio-in, with the shared qwen3a AuT tower feeding the MoE thinker, transcribes jfk and two librispeech clips to llama-mtmd-cli's full greedy id sequences, trailing im_end included")]
+[test(description = "Qwen3-Omni-30B audio-in on the CPU home, with the shared qwen3a AuT tower feeding the MoE thinker, transcribes jfk and two librispeech clips to llama-mtmd-cli's full greedy id sequences on f32 K/V, trailing im_end included")]
 def test_qwen3omni_pair(t : T?) {
     let cell = "Qwen3-Omni-30B greedy audio transcription is token-for-token with llama-mtmd-cli"
     return if (!family_on(t, "qwen3") || !asr_decoder_available(t, "Qwen3-Omni-30B-A3B-Instruct-Q8_0.gguf"))   //! the qwen3omni-30b category's
-    with_model_once(t, "audio", "mmproj-Qwen3-Omni-30B-A3B-Instruct-bf16.gguf", ["image_asr"], @@q3omni_form) $(var m; form) {
-        t |> success(m.kind == AsrKind.qwen3omni, "mmproj-Qwen3-Omni-30B-A3B-Instruct-bf16.gguf: the {form} form is the facade's Qwen3-Omni pair")
-        tower_cell(t, cell, m, @@test_qwen3omni_audio_oracle)
+    with_cpu_home_() {   //! the frozen mtmd ids are the f32 parity rail's: the pair loads and decodes on the CPU home, asked by name
+        with_model_once(t, "audio", "mmproj-Qwen3-Omni-30B-A3B-Instruct-bf16.gguf", ["image_asr"], @@q3omni_form) $(var m; form) {
+            t |> success(m.kind == AsrKind.qwen3omni, "mmproj-Qwen3-Omni-30B-A3B-Instruct-bf16.gguf: the {form} form is the facade's Qwen3-Omni pair")
+            tower_cell(t, cell, m, @@test_qwen3omni_audio_oracle)
+        }
     }
 }
 

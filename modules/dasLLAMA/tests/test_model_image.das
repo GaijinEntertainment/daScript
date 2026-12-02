@@ -919,7 +919,7 @@ def test_image_answers_for_its_head(t : T?) {
         let source = path_join(test_temp_dir(), "dasllama_head_trunk.gguf")
         let near = path_join(test_temp_dir(), "mtp-dasllama_head_trunk.gguf")
         let folder = path_join(test_temp_dir(), "dasllama_head_far")
-        let far = path_join(folder, "mtp-dasllama_head_trunk.gguf")
+        let far = path_join(path_join(test_temp_dir(), "dasllama_head_far"), "mtp-dasllama_head_trunk.gguf")
         mkdir(folder)
         write_source(t, source, 5000)
         write_source(t, near, 7000)
@@ -951,9 +951,9 @@ def test_image_answers_for_its_head(t : T?) {
             return
         }
         let folder = path_join(test_temp_dir(), "dasllama_head_moved")
-        let names = fixed_array("dasllama_head_trunk.gguf", "mtp-dasllama_head_trunk.gguf")
-        let source = path_join(test_temp_dir(), names[0])
-        let head = path_join(test_temp_dir(), names[1])
+        let source = path_join(test_temp_dir(), "dasllama_head_trunk.gguf")
+        let head = path_join(test_temp_dir(), "mtp-dasllama_head_trunk.gguf")
+        let names = fixed_array(base_name(source), base_name(head))
         mkdir(folder)
         write_source(t, source, 5000)
         write_source(t, head, 7000)
@@ -981,7 +981,7 @@ def test_image_answers_for_its_head(t : T?) {
     }
 }
 
-[test(description = "On a synthetic carrier the .dlim image round-trips planes and nested fields element-exact, declines wrong tag, version, meta, section-count, size and absent files, tees the cold in-memory build to disk, and spells lanes and rope suffixes")]
+[test(description = "On a synthetic carrier the .dlim image round-trips planes and nested fields element-exact, declines wrong tag, version, meta, section-count, size and absent files, tees the cold in-memory build to disk, and spells lanes, rope suffixes and the no-head lane - its identity element, and no split head riding it")]
 def test_image_mechanics(t : T?) {
     t |> run("synthetic carrier: round trip, nested planes, declines, unmap-remap") @(t : T?) {
         if (!arm_on(t, "mechanics")) {
@@ -1161,7 +1161,7 @@ def test_image_mechanics(t : T?) {
         t |> equal(dlim_file_lane("m.gguf.metal.dlim"), "metal", "the last dot-segment is the lane")
         t |> equal(dlim_file_lane("m.Q4_K_M.gguf.cpu-arm-i8mm-fp32.dlim"), "cpu-arm-i8mm-fp32", "the source's own dots stay out of the lane")
         t |> equal(dlim_file_lane("m.gguf.0xc09d7ce0fafeac5c.dlim"), "", "a hash-named legacy image has no lane")
-        t |> equal(dlim_file_lane("m.gguf"), "", "a file that is no image has no lane")
+        t |> equal(dlim_file_lane("no-such-model.gguf"), "", "a file that is no image has no lane")
         t |> equal(dlim_file_lane("m.dlim"), "", "an image with no lane segment has none")
         let prev_rope = rope_scaling_override()
         set_rope_scaling_override(RopeScalingOverride())   // the cells below spell lanes with the override off; the env may have seeded one
@@ -1265,6 +1265,41 @@ def test_image_mechanics(t : T?) {
         set_rope_scaling_override(RopeScalingOverride())
         t |> equal(image_identity(), plain_id, "the override off leaves the identity as it was")
         set_rope_scaling_override(prev)
+    }
+    t |> run("lanes: a load that takes no NextN head is its own lane and identity, and attaches no split head") @(t : T?) {
+        if (!arm_on(t, "mechanics")) {
+            return
+        }
+        let pin = nextn_head__pin()
+        let prev = rope_scaling_override()
+        set_rope_scaling_override(RopeScalingOverride())
+        set_nextn_head_(true)
+        let plain_lane = image_lane_name()
+        let plain_id = image_identity()
+        let trunk = path_join(test_temp_dir(), "dasllama_nohead.gguf")
+        let head = path_join(test_temp_dir(), "mtp-dasllama_nohead.gguf")
+        for (f in [trunk, head]) {
+            let fk = fopen(f, "wb")
+            t |> success(fk != null, "the fake file {base_name(f)} exists")
+            fclose(fk)
+        }
+        t |> equal(mtp_head_sidecar(trunk), head, "control: with the head taken the sibling head rides the load")
+        set_nextn_head_(false)
+        t |> equal(image_lane_name(), "{plain_lane}-nohead", "the planar lane takes the no-head suffix")
+        t |> equal(image_lane_name(METAL_IMAGE_TAG), "metal-nohead", "so does the blob lane")
+        t |> equal(image_lane_name("vulkan"), "vulkan-nohead", "and a discrete home's lane")
+        register_image_family_tag("img-lane-free", true)
+        t |> equal(image_lane_name("img-lane-free"), "img-lane-free", "a config-free family's lane takes none")
+        t |> success(find(image_identity(), " nohead") >= 0, "the identity spells the ask ({image_identity()})")
+        t |> equal(dlim_identity_tag(image_identity("img-lane")), "img-lane", "the element rides inside the last fixed field - the tag still parses")
+        t |> equal(mtp_head_sidecar(trunk), "", "no split head rides a load that takes none")
+        t |> success(!(image_path_for(trunk) |> ends_with("-mtp.dlim")) && image_path_for(trunk) |> ends_with("-nohead.dlim"), "the image path folds no head ({base_name(image_path_for(trunk))})")
+        set_nextn_head_(true)
+        t |> equal(image_identity(), plain_id, "the ask off leaves the identity as it was")
+        remove(trunk)
+        remove(head)
+        set_rope_scaling_override(prev)
+        restore_nextn_head_(pin)
     }
 }
 
@@ -1491,7 +1526,7 @@ def test_cpu_q8_load_is_the_image(t : T?) {
     if (!family_on(t, "llama") || !arm_on(t, "smol")) return
     let path = path_join(models_dir(), "SmolLM2-135M-Instruct-Q8_0.gguf")
     return if (!jit_model_available(t, path))
-    if (moe_gpu_bake_tag() != "" || get_metal_mode() != MetalMode.off) {
+    if (!empty(asked_image_tag())) {
         t |> skip("the CPU home's mint only: a GPU home is armed")
         return
     }
@@ -1524,7 +1559,7 @@ def test_cpu_memory_mint_is_the_image(t : T?) {
     if (!family_on(t, "llama") || !arm_on(t, "smol")) return
     let path = path_join(models_dir(), "SmolLM2-135M-Instruct-Q8_0.gguf")
     return if (!jit_model_available(t, path))
-    if (moe_gpu_bake_tag() != "" || get_metal_mode() != MetalMode.off) {
+    if (!empty(asked_image_tag())) {
         t |> skip("the CPU home's mint only: a GPU home is armed")
         return
     }
@@ -1584,7 +1619,7 @@ def test_tied_float_table_is_one_q8_table(t : T?) {
     if (!family_on(t, "llama") || !arm_on(t, "smol")) return
     let path = path_join(models_dir(), "SmolLM2-135M-Instruct-Q8_0.gguf")
     return if (!jit_model_available(t, path))
-    if (moe_gpu_bake_tag() != "" || get_metal_mode() != MetalMode.off) {
+    if (!empty(asked_image_tag())) {
         t |> skip("the CPU and Metal homes' loads: a discrete home is armed")
         return
     }
@@ -2222,9 +2257,12 @@ def private mx4_streamed_mint(t : T?; path : string) {
         t |> skip("the peak-footprint leg reads `/usr/bin/time -l`, a macOS form - the byte compare below still runs")
         remove(img)
     }
-    var te <- load_model_(path, QuantMode.q8)
-    let eager = (q = blob_hash(te.mxq), s = blob_hash(te.mxs), repacked = te.mx4_repacked)
-    delete te   // the eager turn: its expert planes' hashes collected, the load gone before the image maps
+    var eager = (q = 0ul, s = 0ul, repacked = false)
+    with_cpu_home_() {   //! the eager load's planes are the CPU home's: asked by name, whatever home the run asks for
+        var te <- load_model_(path, QuantMode.q8)
+        eager = (q = blob_hash(te.mxq), s = blob_hash(te.mxs), repacked = te.mx4_repacked)
+        delete te   // the eager turn: its expert planes' hashes collected, the load gone before the image maps
+    }
     var tm <- load_model_cached(path, QuantMode.q8, [planar_only = true])
     t |> success(tm.image_map != null && stat(img).is_valid, "the planar image maps")
     t |> equal(blob_hash(tm.mxq), eager.q, "the minted nibble plane is the eager load's (its hash, the eager turn's)")

@@ -20,7 +20,7 @@ struct ModelForm {
     gather : bool     //! the device gathers the token rows (`with_gpu_resident_embed`), else the host embeds them
     quant : QuantMode   //! a CPU form's load mode: q8 the CPU chain, fp32 the file's f32 chain
     regions : int64   //! a device form's mirror regions (`load_resident`'s `regions`): 0 the driver's own count
-    host : bool       //! a device form keeps the weight planes on the host beside the device's copy (`load_resident_host`)
+    host : bool       //! a device form loads through `load_model_` (`load_resident_host`), not live; no weight plane stays on the host
     split_forms : bool   //! a device form loads with the Vulkan fuse knob off - the split one-row forms; no knob off Vulkan
     ctx : int64       //! a device form's mirror context: 0 the call's
     host_layers : int64   //! routed layers' experts asked onto the host
@@ -42,7 +42,7 @@ struct ModelForm {
     //! -1 the environment's; no knob off Vulkan
     fuse_bisect : int64 = -1l
     //! the hot expert pool's slots a layer asked through the tier's want
-    //! (`want_heat`) for the load: 0 the want as the call found it
+    //! (`want_heat`) for the load: 0 the want as the call found it, < 0 no pool
     pool_slots : int64
     //! the mirror context `ctx` asked whole (`set_gpu_ctx_strict`): the
     //! load declines where the card cannot hold it, else it shrinks
@@ -71,6 +71,9 @@ struct ModelForm {
     //! the NextN head file (its name under the models folder) pinned for the
     //! load (`set_mtp_head_path`), the pin cleared after it: "" none
     mtp_head : string
+    //! the load takes no NextN draft head (`with_nextn_head(false)`): the
+    //! trunk alone, plain decode
+    nextn_off : bool
     //! the load takes the f32 weight-scale plane (`set_wscale_f16(false)`),
     //! put back after it: else the engine's default scale
     wscale_f32 : bool
@@ -104,7 +107,7 @@ def device_form(ring : bool = true; gather : bool = true; regions : int64 = 0l; 
                 cuda_window_fault : bool = false; mtp_head : string = "";
                 drops_device : bool = false; cuda_head_warm_fault : bool = false;
                 block_rounds : bool = false; cuda_mmq_fault : bool = false;
-                coopmat : int = -1) : ModelForm =>
+                coopmat : int = -1; nextn_off : bool = false) : ModelForm =>
     ModelForm(on_gpu = true, kv = KVDtype.f16, kv_asked = false, ring = ring, gather = gather,
         quant = QuantMode.q8, regions = regions, host = host, split_forms = split_forms, ctx = ctx,
         host_layers = host_layers, pf_stream = pf_stream, pf_window_rows = pf_window_rows,
@@ -113,7 +116,7 @@ def device_form(ring : bool = true; gather : bool = true; regions : int64 = 0l; 
         cuda_window_fault = cuda_window_fault, mtp_head = mtp_head, drops_device = drops_device,
         cuda_head_warm_fault = cuda_head_warm_fault, block_rounds = block_rounds,
         cuda_mmq_fault = cuda_mmq_fault,
-        coopmat = coopmat)
+        coopmat = coopmat, nextn_off = nextn_off)
 
 //! a form on the Metal home, loaded and run under `MetalMode.required`: the file's blob twin (`blob_twin`: the q8 load turned
 //! into the blob the Metal drivers serve) or, `image`, its served image (`load_model_cached`, the metal-blob `.dlim` minted
@@ -260,7 +263,7 @@ def on_device_home(f : ModelForm) : bool => f.on_gpu && !f.on_metal
 def device_default(f : ModelForm) : bool => (on_device_home(f) && !f.kv_asked && f.ring && f.gather && f.regions == 0l && !f.host && !f.split_forms
     && f.ctx == 0l && f.mtp_depth == 0l && !f.mmq_off && f.host_ctx == 0l && f.fuse_bisect < 0l
     && f.pool_slots == 0l && !f.strict_ctx && !f.cuda_window_fault && !f.cuda_head_warm_fault && empty(f.mtp_head)
-    && !f.block_rounds && !f.cuda_mmq_fault && f.coopmat < 0)
+    && !f.block_rounds && !f.cuda_mmq_fault && f.coopmat < 0 && !f.nextn_off)
 
 //! which side of a block's default pair a form is (`main_side`)
 enum MainSide {
@@ -329,7 +332,7 @@ def form_owed(f : ModelForm; mark : FormMark; device_ran : bool) : FormOwed {
 //! and no fault seat (the
 //! seat's load streams the file)
 def is_lane_form(f : ModelForm) : bool => (on_device_home(f) && !f.host && f.host_layers == 0l && f.pool_slots == 0l
-    && !f.cuda_window_fault && empty(f.mtp_head) && f.coopmat < 0)
+    && !f.cuda_window_fault && empty(f.mtp_head) && f.coopmat < 0 && !f.nextn_off)
 
 //! a CPU form as its messages name it
 def private cpu_form_name(f : ModelForm) : string {
@@ -344,7 +347,8 @@ def private cpu_form_name(f : ModelForm) : string {
 //! the load-time pins of `f` beyond its head, as a form's name words them
 def private load_pins_note(f : ModelForm) : string {
     let scale = f.wscale_f32 ? ", the f32 weight scale" : ""
-    return empty(f.iq3s_serve) ? scale : "{scale}, IQ3_S served as {f.iq3s_serve}"
+    let pins = empty(f.iq3s_serve) ? scale : "{scale}, IQ3_S served as {f.iq3s_serve}"
+    return "{pins}{speculation_note(f)}"
 }
 
 //! a Metal form as its messages name it
@@ -355,8 +359,10 @@ def private metal_form_name(f : ModelForm) : string {
 }
 
 //! what a form's load does about speculation, as `form_name` words it
-def private speculation_note(f : ModelForm) : string
-    => f.block_rounds ? ", a block drafter's round asked" : ""
+def private speculation_note(f : ModelForm) : string {
+    let rounds = f.block_rounds ? ", a block drafter's round asked" : ""
+    return f.nextn_off ? "{rounds}, the NextN head left out" : rounds
+}
 
 //! the form as its messages name it
 def form_name(f : ModelForm) : string {
@@ -367,7 +373,7 @@ def form_name(f : ModelForm) : string {
 //! the load-time asks of `f`'s tier and drivers - the pool's slots, the coopmat
 //! mode - as a form's name words them
 def private tier_want_note(f : ModelForm) : string {
-    let heat = f.pool_slots > 0l ? ", {f.pool_slots} pool slots" : ""
+    let heat = f.pool_slots > 0l ? ", {f.pool_slots} pool slots" : (f.pool_slots < 0l ? ", no pool (DASLLAMA_CUDA=1: `stream_off_pool`)" : "")
     return f.coopmat >= 0 ? "{heat}, coopmat mode {f.coopmat}" : heat
 }
 

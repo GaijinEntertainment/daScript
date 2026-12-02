@@ -34,15 +34,17 @@ def private model_missing(t : T?) : bool {
 
 [test(description = "eval_batch_ over three ragged stories15M prompts with fp32 weights and f32 KV reproduces each sequential stream logits and final caches within 1e-6, while another row reference lands outside the bar")]
 def test_batch_decode_fp32(t : T?) {
-    t |> run("batched decode == sequential, fp32 weights + f32 KV (needs stories15M.bin)") @(t : T?) {
-        if (model_missing(t)) {
-            return
+    with_cpu_home_() {   //! the llama2.c oracle's cells read the CPU rails: the checkpoint loads on the CPU home, asked by name
+        t |> run("batched decode == sequential, fp32 weights + f32 KV (needs stories15M.bin)") @(t : T?) {
+            if (model_missing(t)) {
+                return
+            }
+            var tr <- load_checkpoint(MODEL_PATH, QuantMode.fp32)
+            with_unfused_jobque() {
+                batch_vs_ref(t, tr, KVDtype.f32, 8l, 1.0e-6, "fp32")
+            }
+            delete tr
         }
-        var tr <- load_checkpoint(MODEL_PATH, QuantMode.fp32)
-        with_unfused_jobque() {
-            batch_vs_ref(t, tr, KVDtype.f32, 8l, 1.0e-6, "fp32")
-        }
-        delete tr
     }
 }
 

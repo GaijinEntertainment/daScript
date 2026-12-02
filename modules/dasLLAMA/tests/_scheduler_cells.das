@@ -82,31 +82,31 @@ def private text_of(pieces : array<string>) : string {
 
 // ===== two deltanet streams turn about on the GPU tier: each reads its own recurrent state =====
 
-//! the fused deltanet step's control: off the tier, the stream's steps
-//! run on the CPU and the step's census count stays
-def private dn_step_cpu_control(t : T?; var m : Model; prompt, want : array<int64>) {
+//! the fused deltanet step's control: dropped from the tier, the model - no weight plane on the host - serves no stream: the
+//! stream's call fails by name and the step's census count stays
+def private dn_step_dropped_control(t : T?; var m : Model; prompt : array<int64>) {
     moe_gpu_drop_model()
     let flat0 = census("dn_step_cls_spv")
     var none : array<int64>
     var sch <- create_scheduler(m, 1l, 2l, 64l)
     var events : array<SchedEvent>
-    t |> success(submit(m, sch, make_req(30l, prompt, SamplingParams(), 8l, none)),
-        "CPU stream queued")
-    drain(m, sch, events)
-    var got <- toks_of(events, 30l)
-    t |> success(ids_equal(got, want), "the CPU stream matches generate ({got})")
-    t |> success(census("dn_step_cls_spv") == flat0,
-        "control: dropped from the tier, no fused deltanet step recorded")
-    delete got
+    t |> success(submit(m, sch, make_req(30l, prompt, SamplingParams(), 8l, none)), "the stream queued")
+    let why = panic_text() $ {
+        drain(m, sch, events)
+    }
+    t |> success(fails_by_name(why), "control: dropped from the tier, the stream fails by name: '{why}'")
+    t |> success(census("dn_step_cls_spv") == flat0, "control: dropped from the tier, no fused deltanet step recorded")
     delete events
     delete sch
 }
 
-//! On the GPU tier, two Qwen3.5-0.8B deltanet streams decoded turn about match their solo generate references token for token, share decode steps, record fused deltanet steps on device, and pass nothing to the CPU rails, `m`'s context cut to 256 for it
+//! On the GPU tier, two Qwen3.5-0.8B deltanet streams, device-home a region each, decoded turn about match their solo
+//! generate references token for token, share decode steps, record fused deltanet steps on device and pass no call off it;
+//! a scheduler of more streams than the regions is refused at creation by name; `m`'s context cut to 256 for it
 def scheduler_batching_deltanet_gpu_cell(t : T?; var m : Model) {
     with_ctx_cut(m, 256l) {
         unsafe {
-            t |> run("two interleaved deltanet streams on the GPU tier match their solo references, their deltanet steps counted on the device (needs Qwen3.5-0.8B-Q8_0, DASLLAMA_GPU=1)") @capture(& m)(t : T ?) {
+            t |> run("two interleaved device-home deltanet streams on the GPU tier match their solo references, their deltanet steps counted on the device, and more streams than regions are refused at creation (needs Qwen3.5-0.8B-Q8_0, DASLLAMA_GPU=1)") @capture(& m)(t : T ?) {
                 if (!moe_gpu_resident_active()) {
                     t |> skip("the whole-model driver is not armed - needs DASLLAMA_GPU=1 on a device that serves it")
                     return
@@ -130,11 +130,23 @@ def scheduler_batching_deltanet_gpu_cell(t : T?; var m : Model) {
                 to_log(LOG_INFO, "one-stream scheduler B: \"{text_of(pieces_of(events1, 11l))}\" | generate B: \"{text_of(refs[1].pieces)}\"\n")
                 t |> success(ids_equal(sa, refs[0].toks), "stream A through a one-stream scheduler matches generate ({sa} vs {refs[0].toks})")
                 t |> success(ids_equal(sb, refs[1].toks), "stream B through a one-stream scheduler matches generate ({sb} vs {refs[1].toks})")
+                let regions = gpu_device_sessions()
+                let refused = panic_text() $ {
+                    var over <- create_scheduler(m, regions + 1l, 2l, 64l)
+                    delete over
+                }
+                t |> success(find(refused, "its {regions + 1l} streams cannot each hold a device region ({regions} regions)") >= 0 && find(refused, "set_device_kv") >= 0,
+                    "a scheduler of more streams than regions is refused at creation by name: '{refused}'")
+                if (regions < 2l) {
+                    t |> failure("the form arms {regions} region(s): the two device-home streams need two")
+                    return
+                }
                 var sch <- create_scheduler(m, 2l, 2l, 64l)
+                t |> success(set_device_kv(sch, true), "the idle scheduler admits device-home streams")
                 var events : array<SchedEvent>
                 t |> success(submit(m, sch, make_req(20l, pa, greedy, 8l, none)), "stream A queued")
                 t |> success(submit(m, sch, make_req(21l, pb, greedy, 8l, none)), "stream B queued")
-                drain(m, sch, events)   //! two host-cached streams over the load's one region: each takes it from the other, the other's device-only rows saved first
+                drain(m, sch, events)   //! two device-home streams, a region each
                 var ga <- toks_of(events, 20l)
                 var gb <- toks_of(events, 21l)
                 to_log(LOG_INFO, "two-stream A: \"{text_of(pieces_of(events, 20l))}\" | solo A: \"{text_of(refs[0].pieces)}\"\n")
@@ -146,9 +158,9 @@ def scheduler_batching_deltanet_gpu_cell(t : T?; var m : Model) {
                     let stepped = census("dn_step_cls_spv") - step0
                     t |> success(stepped >= nrec, "the streams' deltanet steps ran on the device: {stepped} fused-step dispatches recorded over {nrec} recurrent layers")
                 }
-                t |> equal(pass_total() - passes0, 0l, "no call passed to the CPU rails")
+                t |> equal(pass_total() - passes0, 0l, "no call passed off the device")
                 if (step0 != NO_CENSUS) {
-                    dn_step_cpu_control(t, m, pa, refs[0].toks)
+                    dn_step_dropped_control(t, m, pa)
                 }
                 delete sa
                 delete sb

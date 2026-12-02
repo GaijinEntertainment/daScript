@@ -56,18 +56,8 @@ def image_tower_form(path : string; f : TowerForm; pin : function<(on : bool) : 
     return <- e
 }
 
-//! `encode` of a GPU home's image on the CPU home (`with_cpu_home_`) is refused by name: an image is served by its own home alone
-def cpu_home_refused(tt : T?; what : string; encode : block<() : void>) {
-    var refused = false
-    with_cpu_home_() {
-        try {
-            invoke(encode)
-        } recover {
-            refused = true
-        }
-    }
-    tt |> success(refused, "{what}: the CPU home refuses the GPU home's image")
-}
+//! a CPU-home image that is not q8, encoded outside the CPU-home scope on a das_metal build: the Metal block chain declines it
+//! on its home - one `flavor` decline counted - whatever its quant; `encode` stops past the decline on the image's empty planes
 
 //! the staged read a lane family's tower form is minted from (`tower_stage_key_of`)
 def tower_stage_key(form : string) : string {

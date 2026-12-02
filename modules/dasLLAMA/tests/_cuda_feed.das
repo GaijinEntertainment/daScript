@@ -73,8 +73,8 @@ typedef CudRdecStats = tuple<tokens : int64; graph : bool; windows : int64; unsp
 
 //! ... with `witness`, the caller's own reads of the driver's counters, run after the fed steps while the model still holds the card
 def cuda_forced_feed(t : T?; file, arch : string; n, windows : int64; bar : float; host_layers : int64; host_more : bool; witness : block<void>) {
-    cuda_feed_rig(t, file, arch, host_layers, host_more) $(tr : Model; _path : string; before : CudRdecStats) {
-        forced_feed_over(t, tr, "{file} cuda ", n, 8l, bar) $ {
+    cuda_feed_rig(t, file, arch, host_layers, host_more) $(tr : Model; path : string; before : CudRdecStats) {
+        forced_feed_over(t, tr, path, "{file} cuda ", n, 8l, bar) $ {
             cuda_feed_served(t, before, n, windows, witness)
         }
     }

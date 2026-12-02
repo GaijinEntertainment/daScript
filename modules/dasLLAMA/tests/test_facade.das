@@ -11,6 +11,7 @@ require dasllama/dasllama_gpu_tier   // the K/V room seam a cell doubles
 require ?das_metal dasllama/dasllama_metal_common   // the mirror ceiling behind that seam on a Metal box
 require dasllama/dasllama_common
 require dasllama/dasllama_load
+require dasllama/dasllama_image   // asked_image_tag: the home a load asks
 require dasllama/dasllama_bench
 require dasllama/dasllama_math   // with_dasllama_jobque_
 require daslib/jobque_boost
@@ -211,16 +212,18 @@ def private pp_row_panics(var tr : Model; seq_len, plen : int64; warm : bool) : 
 
 [test(description = "On stories15M the pp bench warmup and a timed pp rep panic on a session whose seq_len is under the prompt length before writing, and the warmup runs on a session that fits")]
 def test_pp_rows_capacity(t : T?) {
-    t |> run("the pp rows refuse a session sized under their prompt (needs stories15M)") @(t : T?) {
-        if (!stat(STORIES_MODEL_PATH).is_valid) {
-            t |> skip("stories15M.bin not present at {STORIES_MODEL_PATH} (set DASLLAMA_LLAMA2C_DIR)")
-            return
-        }
-        var tr <- load_checkpoint(STORIES_MODEL_PATH)
-        with_dasllama_jobque_() {
-            t |> success(!pp_row_panics(tr, 16l, 8l, true), "a session that fits runs the warmup")
-            t |> success(pp_row_panics(tr, 4l, 8l, true), "the warmup prefill checks the cap before it writes")
-            t |> success(pp_row_panics(tr, 4l, 8l, false), "a timed rep checks the cap before it writes")
+    with_cpu_home_() {   //! the llama2.c oracle's cells read the CPU rails: the checkpoint loads on the CPU home, asked by name
+        t |> run("the pp rows refuse a session sized under their prompt (needs stories15M)") @(t : T?) {
+            if (!stat(STORIES_MODEL_PATH).is_valid) {
+                t |> skip("stories15M.bin not present at {STORIES_MODEL_PATH} (set DASLLAMA_LLAMA2C_DIR)")
+                return
+            }
+            var tr <- load_checkpoint(STORIES_MODEL_PATH)
+            with_dasllama_jobque_() {
+                t |> success(!pp_row_panics(tr, 16l, 8l, true), "a session that fits runs the warmup")
+                t |> success(pp_row_panics(tr, 4l, 8l, true), "the warmup prefill checks the cap before it writes")
+                t |> success(pp_row_panics(tr, 4l, 8l, false), "a timed rep checks the cap before it writes")
+            }
         }
     }
 }
@@ -243,7 +246,7 @@ def test_load_model_default_is_q8(t : T?) {
     own_load("the default-mode facade load is the assertion")
     let path = path_join(models_dir(), "SmolLM2-135M-Instruct-Q8_0.gguf")
     return if (!model_available(t, path))
-    if (moe_gpu_bake_tag() != "" || get_metal_mode() != MetalMode.off) {
+    if (!empty(asked_image_tag())) {
         t |> skip("the CPU and Metal homes' loads: a GPU home is armed")
         return
     }

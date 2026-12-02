@@ -42,6 +42,7 @@ struct GaLeg {
     n : int64
     x : array<float>
     ids : array<int>
+    ps : array<float>   //! each pick's probability within the token slice
     text : string
 }
 
@@ -58,6 +59,7 @@ def ga_leg(m : GigaamModel; samples : array<float>; scale : float = 1.0) : GaLeg
     r.x <- copy_span(st.x, 0l, r.n * m.d_model)
     gigaam_decode(m, st, r.n)
     r.ids <- [for (k in st.toks); k.id]
+    r.ps <- [for (k in st.toks); k.p]
     r.text = gigaam_detokenize(m, st.toks)
     delete st
     return <- r
@@ -665,11 +667,35 @@ def ga_metal_kq_legs(t : T?; m : GigaamModel; var k : GaKept) {
     }
 }
 
+//! the greedy picks of a kq-lane decode no two chains need agree on: both picks hold under half the token mass
+let private KQ_TIE_P = 0.5
+
+//! where `b`'s ids part from `a`'s: at a pick both hold under KQ_TIE_P (`ties`), or elsewhere - a count past the shorter stream
+//! counted there too (`firm`)
+def private ga_ids_apart(a, b : GaLeg) : tuple<ties : int; firm : int> {
+    var ties = 0
+    var firm = abs(length(a.ids) - length(b.ids))
+    for (i in range(min(length(a.ids), length(b.ids)))) {
+        continue if (a.ids[i] == b.ids[i])
+        if (a.ps[i] < KQ_TIE_P && b.ps[i] < KQ_TIE_P) {
+            ties++
+        } else {
+            firm++
+        }
+    }
+    return (ties = ties, firm = firm)
+}
+
 //! one clip's kq-lane verdict on a device chain named `home`, the exact chain `ex` the reference: the frame count and the
-//! token ids the CPU kq chain's, the device rows within the three-way bar, the poisoned carrier's rows outside it
+//! token ids the CPU kq chain's but at a near tie, the device rows within the three-way bar, the poisoned carrier's rows
+//! outside it and its ids apart from the CPU's at a firm pick
 def private ga_kq_held(t : T?; tag, home : string; n_layer : int64; ex, cpu, dev, bad : GaLeg) {
     t |> equal(dev.n, cpu.n, "{tag}: the frame count")
-    t |> equal(dev.ids, cpu.ids, "{tag}: the token ids are the CPU kq chain's")
+    t |> success(all_finite(cpu.ps) && all_finite(dev.ps) && all_finite(bad.ps), "{tag}: every pick's token mass is finite, so a NaN is no firm part")
+    let apart = ga_ids_apart(cpu, dev)
+    to_log(LOG_INFO, "test_audio: {tag}: ids apart from the CPU kq chain's - {apart.ties} at a near tie, {apart.firm} elsewhere\n")
+    t |> equal(apart.firm, 0, "{tag}: the token ids are the CPU kq chain's but where both picks hold under {KQ_TIE_P} of the token mass ({apart.ties} such)")
+    t |> success(ga_ids_apart(cpu, bad).firm > 0, "{tag}: the control - the poisoned carrier's ids part from the CPU kq chain's at a firm pick")
     to_log(LOG_INFO, "test_audio: {tag} cpu: {cpu.text}\n")
     to_log(LOG_INFO, "test_audio: {tag} gpu: {dev.text}\n")
     var kq_ex = TowerParityStats()

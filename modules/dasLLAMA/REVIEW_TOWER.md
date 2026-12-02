@@ -129,7 +129,7 @@ device weights, `VtResident`), `vt_ln_chain_ensure` (the kernel classes) and `vt
 scratch buffers and schedule table), directly or through `vt_ln_ready`; on CUDA `cut_aud_attach`,
 `cut_ln_ensure` and `cut_aud_scratch`.** The stem leaves its output rows on the device, in the
 chain's x buffer; a path that rebuilds the weights or scratch on its own drops those rows unread,
-and the CPU block loop then reads stale rows.
+and the block chain then reads stale rows.
 
 **A diff that adds or changes a route a tower or ASR-decoder seat serves - one dispatch path the seat can take -
 puts every kernel class or builder that route dispatches, wherever the dispatching function sits, in the route's

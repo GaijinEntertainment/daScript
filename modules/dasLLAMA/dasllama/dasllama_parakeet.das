@@ -906,8 +906,8 @@ struct ParakeetFlavor {}
 
 let private PARAKEET_DEV_CONSUMED <- ["qblob", "qscales", "kq", "ks", "gemm_seats"]   //! the planes a Parakeet bake converts: a GPU flavor carries their device forms instead
 
-//! The device flavor a load of a carrier with lane meta `e` takes: the registered driver's where its chain serves the lane,
-//! else `none` - the CPU image; a home its flavor picks whose device decode does not take the head fails the load by name
+//! The device flavor a load of a carrier with lane meta `e` takes (`tower_dev_flavor`): the asked home's, or `none` - the CPU
+//! image - where no GPU home is asked; a home its flavor picks whose device decode does not take the head fails the load by name
 def parakeet_dev_flavor(e : ParakeetModel) : TowerDev {
     let dev = tower_dev_flavor(g_parakeet_flavor, e)
     return dev if (dev == TowerDev.none || rnnt_gpu_projects(RnntEnc()))

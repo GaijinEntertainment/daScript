@@ -153,6 +153,17 @@ def panic_with_a_parked_job_exits(t : T?) {
     }
 }
 
+[test(description = "A with_wait_group block that panics while a reference it took is never released exits the process with the panic code -2 at the drain deadline, naming the held reference, instead of recovering or hanging, proven by a child run", timeout = 1200)]
+def panic_with_a_held_wait_group_exits(t : T?) {
+    let panicCode = get_running_platform_name() == "windows" ? -2 : 254
+    var output : string
+    let result = run_panic_fixture("held", output)
+    t |> equal(result, panicCode, output)
+    t |> success(contains(output, "1 reference(s) to its wait group are still held"), output)
+    t |> success(contains(output, "boom"), output)
+    t |> success(!contains(output, "recovered past a held wait group"), output)
+}
+
 struct ArgCount {
     count : int
 }

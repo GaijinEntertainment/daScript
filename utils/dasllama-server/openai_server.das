@@ -391,7 +391,7 @@ struct EmbedderSlot {
     seq_len : int64
     backend : string            //! where the worker serves the model: "gpu:resident" or "cpu"
     device_prefills : int64     //! the worker device's prompt windows, as of its last answer
-    cpu_passes : int64          //! the calls its device handed to the CPU rails, as of its last answer
+    cpu_passes : int64          //! the calls its device did not serve, as of its last answer
 }
 
 var g_asr : array<AsrSlot>          //! the ASR models, the first the default a request with no `model` gets
@@ -617,10 +617,7 @@ def slot_device_kv_why(s : ModelSlot) : string {
     if (s.sched.mtp && !gpu_resident_mtp_device_home(s.model)) {
         return "its self-speculation does not run whole on the card (the draft head, its verify or a rejected round's rollback - the load log names which): serve it with mtp off"
     }
-    if (s.gpu_regions < s.sched.max_streams) {
-        return "its {s.sched.max_streams} streams cannot each hold a device region ({s.gpu_regions} regions): ask a region a stream (the server's --streams with --ctx), or serve fewer streams"
-    }
-    return ""
+    return streams_regions_why(s.sched.max_streams, s.gpu_regions, "ask a region a stream (the server's --streams with --ctx), or serve fewer streams")
 }
 
 def private sync_slot_device_kv(var s : ModelSlot; holds_gpu : bool) {
@@ -3038,8 +3035,19 @@ def gpu_slot_load_begin() {
 
 //! a slot's model loaded on the home the slot asks: a `cpu` slot, and every slot of a server on the CPU home
 //! (`set_server_cpu_home`), on the CPU home (`load_model_on_cpu_home`) whatever the environment asks or another slot
-//! armed, every other slot under the want the caller set
-def slot_load_model(path : string; quant : QuantMode; backend : string) : Model {
+//! armed, every other slot under the want the caller set; `head` false - the slot's mtp = 0 - loads it with no NextN
+//! draft head (`with_nextn_head`), so a head the home cannot serve never fails a slot that does not speculate
+def slot_load_model(path : string; quant : QuantMode; backend : string; head : bool = true) : Model {
+    return <- slot_load_on_home(path, quant, backend) if (head)
+    var m = Model()
+    with_nextn_head(false) {
+        delete m   // fresh above; the delete licenses the move on this heap (PERF030)
+        m <- slot_load_on_home(path, quant, backend)
+    }
+    return <- m
+}
+
+def private slot_load_on_home(path : string; quant : QuantMode; backend : string) : Model {
     return <- load_model_on_cpu_home(path, quant) if (server_cpu_home_for(backend))
     return <- load_model(path, quant)
 }
@@ -3163,7 +3171,7 @@ def private handle_model_load(req : FrontReq; var resp : Reply) : http_status { 
     }
     var failed = catch_worker_panic(failure) {
         delete m   // fresh above; the delete licenses the move on this heap (PERF030)
-        m <- slot_load_model(rpath, quant, backend)
+        m <- slot_load_model(rpath, quant, backend, g_sched_defaults.mtp != 0)
     }
     if (failed) {
         if (prev_owner >= 0) {
@@ -4488,7 +4496,7 @@ struct private OaiStatsResponse {
     model : string
     active_model : string
     models : array<OaiSlotStats>
-    gpu_cpu_passes : array<OaiCpuPass>   //!< calls the armed GPU path handed back to the CPU rails since the model armed, by reason; empty = the device served every call
+    gpu_cpu_passes : array<OaiCpuPass>   //!< calls the armed GPU path did not serve since the model armed, by reason; empty = the device served every call
     ctx : int64
     uptime_s : int64
     draining : bool
@@ -6660,7 +6668,7 @@ struct private EmbEvent {
     seq_len : int64          //! ready: its context
     backend : string         //! ready: "gpu:resident" where the worker's own device tier serves the model whole, else "cpu"
     device_prefills : int64  //! ready and completed: the prompt windows the worker's device has prefilled so far
-    cpu_passes : int64       //! ready and completed: the calls its device handed to the CPU rails so far
+    cpu_passes : int64       //! ready and completed: the calls its device did not serve so far
 }
 
 struct private EmbWire {
@@ -6747,7 +6755,7 @@ let EMB_SCRATCH_TOKENS = 8192l
 //! wider, so one input of the whole context fits
 def emb_scratch_tokens(ctx : int64) : int64 => max(EMB_SCRATCH_TOKENS, ctx)
 
-//! the calls this context's device tier handed to the CPU rails, every reason summed
+//! the calls this context's device tier did not serve, every reason summed
 def private emb_cpu_passes : int64 {
     var inscope passes <- gpu_cpu_passes()
     return sum([for (p in passes); p.count])
@@ -8164,7 +8172,7 @@ struct private SchedDefaults {
     prefix_states : int64        //! a recurrent model's checkpoint count budget
     prefix_state_bytes : int64   //! ... and byte budget (0 = the count alone)
     kv_dtype : KVDtype
-    mtp : int   //! -1 auto (`mtp_auto_arms`) | 0 off | 1 on
+    mtp : int = -1   //! -1 auto (`mtp_auto_arms`) | 0 off | 1 on
 }
 
 var private g_sched_defaults = SchedDefaults()
@@ -8280,7 +8288,7 @@ def private init_one_scheduler(var s : ModelSlot) {
         to_log(LOG_INFO, "dasllama-server: {s.name}: a recurrent model's checkpoints: up to {states} within {g_sched_defaults.prefix_state_bytes / 1048576l} MB\n")
     }
     s.sched <- create_scheduler(s.model, s_streams, g_sched_defaults.max_queue, s_chunk, s_pages, pfx, s_kv, spec, s_idle,
-                                states, g_sched_defaults.prefix_state_bytes)
+                                states, g_sched_defaults.prefix_state_bytes, false)   //! the slot refusal names an unserved shape (`slot_card_refusal`)
     slot_default_chunk(s)
 }
 

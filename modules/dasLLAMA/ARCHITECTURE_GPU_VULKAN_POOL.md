@@ -26,8 +26,8 @@ them. Where the card holds no plan of every expert stack - the mirror shortened 
 not at all under a strict pin (`set_gpu_ctx_strict`, the server's `--ctx`) - the plan
 (`resident_plan_host_layers`) moves the fewest routed layers' expert stacks - the first in layer order - for the
 rest to fit beside a mirror of the context asked whole, or unasked of the pool's floor (`resident_hot_floor_ctx`: the
-model's context past 32768 positions shortened to it) (`resident_host_layers_fit`), and never fewer than the ask; the pool over those layers takes what is
-left. With no strict pin, a plan that fits with every routed layer on the host at no context then shortens the
+model's context past 32768 positions shortened to it) (`resident_host_layers_fit`), and never fewer than the ask; the token table's room set aside first, the pool over those layers takes what
+is left. With no strict pin, a plan that fits with every routed layer on the host at no context then shortens the
 mirror. So a plain MoE the card does not hold whole is served in this form, on one copy of its host layers'
 experts (`ARCHITECTURE_GPU_VULKAN_STREAM.md#streamed-layer-arena`).
 The count is the resident plan's (`ResidentPlan.hot_slots`, `resident_hot_slots`), sized with the

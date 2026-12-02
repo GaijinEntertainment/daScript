@@ -44,6 +44,7 @@ require dasllama/dasllama_dflash               // the DFlash block drafter's att
 require dasllama/dasllama_math                 // engine-level knobs (wrapped below, not re-exported)
 require dasllama/dasllama_tune                 // the kernel report (wrapped below, not re-exported)
 require dasllama/dasllama_par                  // the single-thread gate of the dispatch macros (wrapped below, not re-exported)
+require dasllama/dasllama_gguf                 // the nextn_head_ lever (wrapped below, not re-exported)
 require dasllama/dasllama_gpu_tier             // GPU tier status + marks (wrapped below, not re-exported)
 require dasllama/dasllama_gpu_resident         // resident slot-switch/pin surface (wrapped below, not re-exported)
 
@@ -711,7 +712,7 @@ def gpu_resident_prefills() : int64 {
 }
 
 def gpu_cpu_passes() : array<tuple<reason : string; words : string; count : int64>> {
-    //! Calls the armed GPU path handed back to the CPU rails since the model armed, one row per
+    //! Calls the armed GPU path did not serve since the model armed (each failed by name), one row per
     //! reason that fired: its name, the same in words a status page prints, the count. Empty means the device served every call.
     return <- gpu_cpu_passes_()
 }
@@ -872,6 +873,24 @@ def mtp_drafter_stats(model : Model) : MtpAssistantStats {
     //! The attached drafter's device rounds since its attach: drafts made, drafts accepted, rounds,
     //! and the verifies whose rows carried two streams or more. Zeros with no drafter attached.
     return mtp_drafter_stats_(model)
+}
+
+def nextn_head() : bool {
+    //! Whether a load takes a NextN/MTP draft head (``set_nextn_head``, else ``DASLLAMA_NEXTN``, on by default).
+    return nextn_head_()
+}
+
+def set_nextn_head(on : bool) {
+    //! Pin, for the loads that follow in this process, whether they take a NextN/MTP draft head. Off, a load takes the trunk
+    //! alone on every home - no head plane read, mapped, uploaded or kept, so a head a home cannot serve never fails the
+    //! load - serves plain decode under its own image lane (``-nohead``), and a speculative ask of it fails by name.
+    set_nextn_head_(on)
+}
+
+def with_nextn_head(on : bool; blk : block<() : void>) {
+    //! ``blk`` with the loads inside it taking a NextN/MTP draft head or not (``set_nextn_head``), the ask put back after it
+    //! however ``blk`` leaves.
+    with_nextn_head_(on, blk)
 }
 
 def mtp_capable(model : Model) : bool {

@@ -19,7 +19,6 @@ require dasllama/dasllama_env   // g_env_engine.image: the rail's switch
 require dasllama/dasllama_kv_dtype
 require daslib/fio   // stat, remove
 require daslib/rtti   // this_context().last_exception: a refused call's text
-require strings   // find: the refusal names the model's form
 require _model_tier   // models_dir, model_available, family_on, mirror_kv_dtype
 require _compares   // jit_only
 require _resident_feed   // load_resident_at
@@ -186,7 +185,7 @@ def live_cell(t : T?; path : string) {
         log_gen_texts(live, "live load / re-armed live load", b.ids, r.ids)
         t |> equal(mismatch_exact(a.ids, r.ids), 0, "... and serves the same tokens (both streams decoded above)")
         let why = cpu_call_refusal(live)
-        t |> success(find(why, "the model holds no weight plane on the host") >= 0, "a call the driver passes to the CPU is refused by name: '{why}'")
+        t |> success(fails_by_name(why, "the model holds no weight plane on the host"), "a call the driver passes to the CPU is refused by name: '{why}'")
         delete live
         moe_gpu_drop_model()
         restore_image_save(save_pin)

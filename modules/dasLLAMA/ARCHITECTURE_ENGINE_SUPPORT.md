@@ -66,9 +66,9 @@ anchor.
   reference exe spawns through (no shell: a missing program is an empty answer, never a console
   line). A sanctioned public entry point, required by path, like the exchange: the fifth door in
   `dasllama_lint`'s allowed table, and the SDK bundle installs it beside `model_specs.das`.
-- **`performance/fetch_models.das`** - the fetch/verify driver over the provenance view.
-  Verify by default, `--fetch` downloads; it never converts on `--fetch`, never benches, and
-  it touches no tune state (`tune_policy(missing="fallback")`). BRINGUP.md sec.2 is the runbook.
+- **`performance/fetch_models.das`** - the fetch/verify driver over the provenance view, or (`--run`) over a test run's
+  missing files. Verify by default, `--fetch` downloads through the server's rail (`utils/common/verified_download.das`);
+  it never converts on `--fetch`, never benches, and touches no tune state. BRINGUP.md sec.2 is the runbook.
 - **`dasllama/dasllama_exchange_schema.das`** - engine-free validation for exchange submissions
   (record stores + tune sidecars) and the board policy the recorder, the site projection and the
   ladder share (`RETIRED_BOXES`, the audio outlier rule and its clip rates, the run-key matcher);
@@ -112,7 +112,8 @@ program's compile - a record serves the root file it was written from, by path -
 the runtime libraries, the build environment and the sources the build reads. A test computes that
 key from the environment it inherits, so the runner first sets on itself each tune variable it hands
 its children (`tune_vars_of`). A spawn then costs a process start, where a root of its own costs an
-engine compile inside its test. A standalone exe keeps its sidecar beside it, so the per-box file's
+engine compile inside its test; a verb cell run where no exe stands for its key (plain dastest, outside the runner) skips,
+naming the runner command that builds it. A standalone exe keeps its sidecar beside it, so the per-box file's
 hook stands down in the test child (`ARCHITECTURE_MEASUREMENT_FAT_START.md#box-runtime-file`).
 
 `tests/REVIEW.das`'s `check_one_test_child` reds a `_*_root.das` file, a `child_cmd` or

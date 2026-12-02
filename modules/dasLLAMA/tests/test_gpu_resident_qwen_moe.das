@@ -30,10 +30,13 @@ require _cuda_feed   // cuda_forced_feed, stream_witness: the CUDA home's own ce
 require _segment_cells   // recurrent_segments_cell, SEG_WINDOW: the 35B cut's segmented windows
 require _parity_cells   // parity_qwen2moe_cut_cell, parity_qwen35moe_cut_cell: the cuts' parity streams on their pinned CPU forms; the 30B's parity row
 require _batch_decode_cells   // batch_decode_hybrid_moe_cell: the 35B UD-Q4_K_M cut's portable-pinned CPU form
+require _metal_rows   // MetalRows, metal_rows_*: the Metal home's rows a file's block carries
 require _metal_batched_cells   // metal_qwen_moe_cells: the Qwen1.5 Q8_0 cut's Metal form's cells
 require _metal_prefill_cells   // prefill_parity_*: the Metal prefill rows
 require _metal_matrix_cells   // matrix_*: the support-matrix rows
 require _metal_mtp_cells   // mtp_parity_metal, mtp_verify_metal: the served image's rows
+require _mtp_resident_cells   // MtpDraftRows, mtp_draft_cpu_rows, mtp_draft_within: the NextN draft against the CPU form's
+require _child_run   // child_verb_cmd, run_verb_child: the whole-context refusal's load runs in a child
 require _metal_format_census_cells   // format_census_*: the Metal census rows
 require _kernel_coverage_cells   // coverage_zoo_metal, coverage_vk_routed: the census rows
 
@@ -69,170 +72,10 @@ require _kernel_coverage_cells   // coverage_zoo_metal, coverage_vk_routed: the 
 // compiles no Metal-4 tensor twin). The file is -jit only, and skips without the file or the armed tier; a codec form skips where
 // DASLLAMA_VK_KV32=1 arms the f32 mirror over its codec; the two-window feeds where the prompt window is not PF_WINDOW_ROWS
 // rows; the CUDA home's own cells off DASLLAMA_CUDA=1, the pool cells where DASLLAMA_GPU_HEAT shadows their slot ask or the
-// plan seats no pool; the driver's admission of every fixture is asserted, never skipped - on a device with neither the cm2 tile
+// plan seats no pool, a host-split fixture's device-routed cells where the card holds no routed layer beside the mirror; the
+// driver's admission of every fixture is asserted, never skipped - on a device with neither the cm2 tile
 // family nor KHR cooperative matrices at subgroup 32 (or under DASLLAMA_COOPMAT=sdot4) the expert pieces ride the Q8-fed
 // chain's batch tiles.
-
-// The Metal home's rows ride each file's block: the blob twin's
-// census, coverage zoo, support-matrix and prefill cells, their
-// controls on the portable CPU form after it, the served image's
-// NextN and verify cells, the compares after the block (`MetalRows`).
-
-//! the Metal coverage zoo row a file's blob twin runs
-enum private MetalZoo {
-    none
-    qwen2moe   //! C14, the Qwen1.5-MoE Q8_0 cut
-    qwen3moe   //! C12, the Qwen3-30B Q4_K_M cut
-}
-
-//! the Metal home's rows of one model file and the CPU form their
-//! controls run on (`cpu`)
-struct private MetalRows {
-    cpu : ModelForm = ModelForm()
-    zoo : MetalZoo
-    prefill : bool
-    pf : PrefillRow
-    census : bool
-    cs : CensusRow
-    family : bool
-    fam : MatrixFamilyRow = MatrixFamilyRow()
-    hybrid : bool
-    hy : MatrixHybridRow
-    qwen2moe : bool
-    verify : bool
-    vr : MtpVerifyRow = MtpVerifyRow()
-    mtp : bool
-    mp : MtpParityRow = MtpParityRow()
-}
-
-//! what a file's Metal cells keep for their controls and compares
-struct private MetalKept {
-    prefill : PrefillKept
-    census : CensusKept
-    family : MatrixFamilyKept
-    hybrid : MatrixHybridKept
-    qwen2moe : MatrixQwen2moeKept
-}
-
-//! the rows' controls on a CPU form, else none
-def private metal_rows_cpu(r : MetalRows) : bool => (r.prefill || r.census || r.family
-    || r.hybrid || r.qwen2moe)
-
-//! the rows' blob twin cells, else none
-def private metal_rows_twin(r : MetalRows) : bool => metal_rows_cpu(r) || r.zoo != MetalZoo.none
-
-//! the forms `r` asks onto `forms`: the blob twin at `ctx` where the
-//! arm filter reaches one of `arms`, and on a das_metal build the CPU
-//! form of its controls where it reaches one of `cpu_arms`; the
-//! served image where a NextN or verify row runs, the verify's only
-//! where the filter reaches its arms
-def private metal_rows_forms(var forms : array<ModelForm>; r : MetalRows; ctx : int64;
-                             arms, cpu_arms : array<string>) {
-    if (metal_rows_twin(r) && any_arm_on(arms)) {
-        forms |> push(metal_form(ctx = ctx, iq3s_serve = r.cpu.iq3s_serve))
-    }
-    if (metal_rows_cpu(r) && any_arm_on(cpu_arms) && empty(metal_build_why())) {
-        forms |> push(r.cpu)
-    }
-    var inscope verify_arms <- mtp_verify_arms(r.vr.tag)
-    if (r.mtp || (r.verify && any_arm_on(verify_arms))) {
-        forms |> push(metal_form(image = true, ctx = METAL_MTP_CELLS_CTX))
-    }
-}
-
-//! the rows' Metal cells on a Metal form `form`: the served image's,
-//! or the twin's - the prefill row last, as it shuts the drivers down
-def private metal_rows_cells(t : T?; var m : Model; form : ModelForm; r : MetalRows;
-                             var kept : MetalKept) {
-    if (form.metal_image) {
-        if (r.verify) {
-            mtp_verify_metal(t, m, form, r.vr)
-        }
-        if (r.mtp) {
-            mtp_parity_metal(t, m, form, r.mp)
-        }
-        return
-    }
-    if (r.zoo == MetalZoo.qwen2moe) {
-        coverage_zoo_metal(t, m, form, cov_zoo_c14_qwen2moe())
-    } elif (r.zoo == MetalZoo.qwen3moe) {
-        coverage_zoo_metal(t, m, form, cov_zoo_c12_qwen3moe())
-    }
-    if (r.census) {
-        format_census_metal(t, m, form, r.cs, kept.census)
-    }
-    metal_rows_matrix(t, m, form, r, kept)
-    if (r.prefill) {
-        prefill_parity_metal(t, m, form, r.pf, kept.prefill)
-    }
-}
-
-//! the rows' support-matrix cells on the blob twin
-def private metal_rows_matrix(t : T?; var m : Model; form : ModelForm; r : MetalRows;
-                              var kept : MetalKept) {
-    if (r.family) {
-        matrix_family_metal(t, m, form, r.fam, kept.family)
-    }
-    if (r.hybrid) {
-        matrix_hybrid_metal(t, m, form, r.hy, kept.hybrid)
-    }
-    if (r.qwen2moe) {
-        matrix_qwen2moe_metal(t, m, form, kept.qwen2moe)
-    }
-}
-
-//! the rows' controls on the pass of their CPU form that stands alone
-def private metal_rows_controls(t : T?; var m : Model; form : ModelForm; r : MetalRows;
-                                var kept : MetalKept) {
-    return if (!metal_rows_cpu(r) || !alone_pass_of(form, r.cpu))
-    if (r.census) {
-        format_census_cpu(t, m, form, r.cs, kept.census)
-    }
-    if (r.family) {
-        matrix_family_cpu(t, m, form, r.fam, kept.family)
-    }
-    if (r.hybrid) {
-        matrix_hybrid_cpu(t, m, form, r.hy, kept.hybrid)
-    }
-    if (r.qwen2moe) {
-        matrix_qwen2moe_cpu(t, m, form, kept.qwen2moe)
-    }
-    if (r.prefill) {
-        prefill_parity_cpu(t, m, form, kept.prefill)
-    }
-}
-
-//! the rows' compares after the block, `kept` freed
-def private metal_rows_verdict(t : T?; r : MetalRows; var kept : MetalKept) {
-    if (r.census) {
-        format_census_verdict(t, r.cs, kept.census)
-    }
-    if (r.family) {
-        matrix_family_verdict(t, r.fam, kept.family)
-    }
-    if (r.hybrid) {
-        matrix_hybrid_verdict(t, r.hy, kept.hybrid)
-    }
-    if (r.qwen2moe) {
-        matrix_qwen2moe_verdict(t, kept.qwen2moe)
-    }
-    if (r.prefill) {
-        prefill_parity_verdict(t, kept.prefill)
-    }
-    delete kept
-}
-
-//! a block's pass on the rows `r`: a Metal form's cells, the controls
-//! on their CPU form; true where the pass was the rows' alone
-def private metal_rows_pass(t : T?; var m : Model; form : ModelForm; r : MetalRows;
-                            var kept : MetalKept) : bool {
-    if (form.on_metal) {
-        metal_rows_cells(t, m, form, r, kept)
-        return true
-    }
-    metal_rows_controls(t, m, form, r, kept)
-    return !form.on_gpu && metal_rows_cpu(r) && same_cpu_load(form, r.cpu)
-}
 
 //! the census form (`vk_census_form`) for `file`'s Vulkan row where
 //! the `coverage-vk` arm runs: off the CUDA home where the tier arms,
@@ -389,7 +232,7 @@ def private qwen_moe_cpu_rows(var r : QwenMoeRows; m : Model; form : ModelForm) 
 def private qwen_moe_codec_rows(t : T?; var r : QwenMoeRows; m : Model; form : ModelForm) {
     if (gpu_kv_want_pin().value == KVDtype.tq4 && r.tq4_distance) {
         delete r.tq4_gpu
-        r.tq4_gpu <- codec_device_rows(t, m, 40l, KVDtype.tq4, false)
+        r.tq4_gpu <- codec_device_rows(t, m, 40l, KVDtype.tq4)
         r.tq4_gpu_ran = true
         return
     }
@@ -518,33 +361,6 @@ def private pool_streamed_rows(var r : QwenMoeRows; m : Model; form : ModelForm)
     }
 }
 
-//! the pool form with the prompt stream off: no stream stack stands,
-//! so the DMA fill places nothing and the host's fill lands every
-//! pooled expert, the hit chains still serving off the slots
-def private pool_unstreamed_rows(var r : QwenMoeRows; m : Model; form : ModelForm) {
-    static_if (typeinfo builtin_module_exists(cuda)) {
-        set_gpu_hot_dma(1)
-        set_gpu_dec_meet(0)
-        let d0 = pool_meter()
-        r.pool_feeds |> emplace <| cuda_feed_rows(r.pool, m, form, 40l, 1l)
-        let d = pool_since(d0)
-        let s1 = gpu_resident_hot_stats()
-        let hot = cud_rdec_hot_stats()
-        to_log(LOG_INFO, "{TWIN.file}: {gpu_resident_hot_slots()} pool slots a layer with the " +
-            "prompt stream off; the DMA fill copied {d.fills} experts " +
-            "({s1.dma} placed), the pool launched {hot.submits} hit chains serving {hot.hits} " +
-            "picks\n")
-        if (pool_plan_held(r.pool)) {
-            r.pool |> held_equal(s1.dma, 0l, "with no streamed stack the DMA fill placed nothing " +
-                "over this load (the load resets the count) - the host's fill took every pooled " +
-                "expert")
-            r.pool |> held_equal(d.fills, 0l, "and the copy stream copied none")
-            r.pool |> held_fact(hot.submits > 0l && hot.hits > 0l, "the pool's hit chains served " +
-                "picks off the host-filled slots ({hot.submits} chains, {hot.hits} picks)")
-        }
-    }
-}
-
 //! the pool counters' control: the pool's ask with every routed
 //! layer's experts on the device - no host layer, so no pool, no hit
 //! chain, no DMA fill and no met step
@@ -577,11 +393,7 @@ def private qwen2moe_pool_rows(var r : QwenMoeRows; m : Model; form : ModelForm)
         r.pool |> held_equal(gpu_resident_host_layers(), QWEN2MOE_HOST_LAYERS,
             "exactly the first {QWEN2MOE_HOST_LAYERS} routed layers' experts serve on the host " +
             "as asked (set_gpu_host_layers; the card holds the rest)")
-        if (form.pf_stream) {
-            pool_streamed_rows(r, m, form)
-        } else {
-            pool_unstreamed_rows(r, m, form)
-        }
+        pool_streamed_rows(r, m, form)   //! the stream-off pool control is not supported on this home (`pool_prompt_refused_cell`)
     }
     restore_stream_pins(pins)
 }
@@ -655,20 +467,22 @@ def private qwen_moe_rows_within(t : T?; tag : string; r : QwenMoeRows) {
     }
 }
 
-//! a Qwen1.5-MoE cut's host-layers pair: the prompt stream on, then off
-def private host_pair(var forms : array<ModelForm>; layers : int64) {
+//! a Qwen1.5-MoE cut's host-layers pair: the prompt stream on, then off - the off form on a home whose chain serves the
+//! pool's prompt window - on the CUDA home (`cuda`) with no pool, the configuration it serves (`stream_off_pool`)
+def private host_pair(var forms : array<ModelForm>; layers : int64; cuda : bool) {
     forms |> push(device_form(regions = 1l, host_layers = layers) |> asking(KVDtype.f16))
-    forms |> push(device_form(regions = 1l, host_layers = layers, pf_stream = false) |> asking(KVDtype.f16))
+    forms |> push(device_form(regions = 1l, host_layers = layers, pf_stream = false, pool_slots = stream_off_pool(cuda)) |> asking(KVDtype.f16))
 }
 
 //! the Q4_K_M cut's forms: the default, the q8_0 mirror and the tq4
 //! ask (a codec the environment keeps off held as a skip), the
-//! host-layers pair, and on the CUDA home the pool's three forms (held
-//! as a skip where the environment shadows their ask)
+//! host-layers pair, and on the CUDA home the pool's two forms (held
+//! as a skip where the environment shadows their ask) - its stream-off
+//! pool control is the load's refusal (`pool_prompt_refused_cell`)
 def private twin_forms(var r : QwenMoeRows) : array<ModelForm> {
     var forms <- [device_form()]
     codec_forms(forms, r.codec, [KVDtype.q8_0, KVDtype.tq4], device_form()) $(kv) => "the {kv} ask"
-    host_pair(forms, QWEN2MOE_HOST_LAYERS)
+    host_pair(forms, QWEN2MOE_HOST_LAYERS, gpu_want_cuda())
     return <- forms if (!r.cuda)
     let why = pool_shadow_why()
     if (!empty(why)) {
@@ -678,12 +492,10 @@ def private twin_forms(var r : QwenMoeRows) : array<ModelForm> {
     forms |> push(device_form(regions = 1l, ctx = POOL_CTX, host_layers = QWEN2MOE_HOST_LAYERS,
         pool_slots = POOL_SLOTS))
     forms |> push(device_form(regions = 1l, ctx = POOL_CTX, pool_slots = POOL_SLOTS))
-    forms |> push(device_form(regions = 1l, ctx = POOL_CTX, host_layers = QWEN2MOE_HOST_LAYERS,
-        pf_stream = false, pool_slots = POOL_SLOTS))
     return <- forms
 }
 
-[test(description = "On Qwen1.5-MoE-A2.7B-4L Q4_K_M, the four-block cut, the resident routed window and token command hold the CPU chain's logits within the routed bar over one and two windows, the routed census growing by the routed layer count; a q8_0 mirror holds the CPU chain on q8_0 sessions, and a tq4 ask serves at q8_0 by the serving rule; with two of the four routed layers' experts asked onto the host the split token command and the cut window chain hold the routed bar over one and two windows and the streamed windows the stream twin's bar of the host's sums; on the CUDA driver the feeds over one and two windows, the host cells with the meet splitting the experts and the prompt stream off as control, and the hot pool's DMA fill and decode meet, both off, an all-device load and an unstreamed pool as controls, every feed within 20 percent of max logit of the CPU chain; off the CUDA home the default form feeds the Vulkan kernel census's routed row; each form loads once")]
+[test(description = "On Qwen1.5-MoE-A2.7B-4L Q4_K_M, the four-block cut, the resident routed window and token command hold the CPU chain's logits within the routed bar over one and two windows, the routed census growing by the routed layer count; a q8_0 mirror holds the CPU chain on q8_0 sessions, and a tq4 ask serves at q8_0 by the serving rule; with two of the four routed layers' experts asked onto the host the split token command and the cut window chain hold the routed bar over one and two windows and the streamed windows the stream twin's bar of the host's sums; on the CUDA driver the feeds over one and two windows, the host cells with the meet splitting the experts and the prompt stream off as the reference (no pool asked: that home opens a routed prompt window only over a streamed group), and the hot pool's DMA fill and decode meet, both off and an all-device load as controls, every feed within 20 percent of max logit of the CPU chain, while the stream-off pool control's load (the host layers under the pool, the prompt stream off) fails by name in a child; off the CUDA home the default form feeds the Vulkan kernel census's routed row; each form loads once")]
 def test_gpu_resident_moe(t : T?) {
     return if (!family_on(t, "qwen2moe"))
     var r = QwenMoeRows()
@@ -702,14 +514,43 @@ def test_gpu_resident_moe(t : T?) {
     if (ran) {
         qwen_moe_rows_within(t, "Qwen1.5-MoE-A2.7B-4L Q4_K_M: ", r)
     }
+    if (gpu_want_cuda()) {
+        pool_prompt_refused_cell(t, "Qwen1.5-MoE-A2.7B-4L-Q4_K_M-local.gguf", QWEN2MOE_HOST_LAYERS)
+    }
     delete r
     delete forms
+}
+
+let private WHOLE_CTX_ROOM_MB = "400"   //! a plan room under the cut's dense planes: no host-layer split fits it
+let private WHOLE_CTX_ASKED = 4096l
+let private WHOLE_CTX_NOTE = "the context was asked whole"   //! `resident_whole_ctx_note`'s words
+let private WHOLE_CTX_PLAN = "the residency plan does not fit the card: "   //! the load's refusal, the plan's reason after it
+
+//! the resident-load verb's output on the cut under the small plan room, the context asked whole at `ctx` (0: none asked)
+def private whole_ctx_load_out(path : string; ctx : int64) : string {
+    var out : string
+    run_verb_child(child_verb_cmd("resident-load", [(name = "DASLLAMA_GPU", value = "1"), (name = "DASLLAMA_GPU_VRAM_MB", value = WHOLE_CTX_ROOM_MB)],
+        "\"{path}\" {ctx}"), 240.0, out)
+    return out
+}
+
+[test(description = "On the Qwen1.5-MoE-A2.7B-4L Q4_K_M cut under a plan room smaller than its dense planes, the whole-model load fails by name in a child run, and with the context asked whole the reason says so and that the mirror is not shortened - the MoE's host-layers form included; asked unpinned the same refusal carries no such note (the control)")]
+def test_gpu_resident_moe_whole_ctx_refusal(t : T?) {
+    return if (!family_on(t, "qwen2moe"))
+    let path = path_join(models_dir(), TWIN.file)
+    return if (!resident_ready(t, path))
+    let whole = whole_ctx_load_out(path, WHOLE_CTX_ASKED)
+    t |> success(find(whole, WHOLE_CTX_PLAN) >= 0 && find(whole, "ROOT_DONE") < 0, "the load fails naming the plan:\n{whole}")
+    t |> success(find(whole, WHOLE_CTX_NOTE) >= 0, "the refusal says the context was asked whole:\n{whole}")
+    let unpinned = whole_ctx_load_out(path, 0l)
+    t |> success(find(unpinned, WHOLE_CTX_PLAN) >= 0, "the unpinned load fails naming the plan too:\n{unpinned}")
+    t |> success(find(unpinned, WHOLE_CTX_NOTE) < 0, "the control: no context asked whole, no such note:\n{unpinned}")
 }
 
 let private PARITY_CUT_CTX = 2048l   //! the parity row's load context (`parity_row_load`)
 
 
-[test(description = "On Qwen1.5-MoE-A2.7B-4L Q8_0, the four-block cut over Q8_0 expert stacks, two of the four routed layers' experts asked onto the host hold the CPU chain within the routed bar over one and two windows and the streamed windows the stream twin's bar of the host's sums; the N-row command's plain act and shared-expert requant batch two sessions bit for bit what each reads alone, at one window and past the unsplit position; on the CUDA driver under the pinned MMQ winners the one-window feed and the host cells hold 20 percent of max logit of the CPU chain, the meet splitting the experts and the prompt stream off as control; on the q8 CPU form, on every box, the cut fed the parity reference's greedy stream after the counting fixture keeps every reference id within 2% of its row's top logit, the stream one step late outside; on the Metal home's blob twin, one load on a das_metal build: on the shared-expert Qwen1.5-MoE-A2.7B-4L Q8_0, the batched bench row serves four streams at a rate through the Metal batched driver's rows site, every timed step a device step, none on the CPU stack; on Qwen1.5-MoE-A2.7B-4L Q8_0, one row through the batched driver's same-slab verify lands logits within 2.0 of the single-row step's over 12 rounds, while the one-step-off control lands outside that bar; on the same twin the Metal kernel census's zoo row and the short prefill window on the gathered expert route within 0.08 of the CPU peak on the portable CPU form, a changed last token outside; off the CUDA home the default form feeds the Vulkan census's routed row; each form loads once")]
+[test(description = "On Qwen1.5-MoE-A2.7B-4L Q8_0, the four-block cut over Q8_0 expert stacks, two of the four routed layers' experts asked onto the host hold the CPU chain within the routed bar over one and two windows and the streamed windows the stream twin's bar of the host's sums; the N-row command's plain act and shared-expert requant batch two sessions bit for bit what each reads alone, at one window and past the unsplit position; on the CUDA driver under the pinned MMQ winners the one-window feed and the host cells hold 20 percent of max logit of the CPU chain, the meet splitting the experts and the prompt stream off, with no pool asked, as the reference; on the q8 CPU form, on every box, the cut fed the parity reference's greedy stream after the counting fixture keeps every reference id within 2% of its row's top logit, the stream one step late outside; on the Metal home's blob twin, one load on a das_metal build: on the shared-expert Qwen1.5-MoE-A2.7B-4L Q8_0, the batched bench row serves four streams at a rate through the Metal batched driver's rows site, every timed step a device step, none on the CPU stack; on Qwen1.5-MoE-A2.7B-4L Q8_0, one row through the batched driver's same-slab verify lands logits within 2.0 of the single-row step's over 12 rounds, while the one-step-off control lands outside that bar; on the same twin the Metal kernel census's zoo row and the short prefill window on the gathered expert route within 0.08 of the CPU peak on the portable CPU form, a changed last token outside; off the CUDA home the default form feeds the Vulkan census's routed row; each form loads once")]
 def test_gpu_resident_moe_q8(t : T?) {
     return if (!family_on(t, "qwen2moe"))
     var r = QwenMoeRows()
@@ -724,7 +565,7 @@ def test_gpu_resident_moe_q8(t : T?) {
     if (r.cuda) {
         forms |> push(device_form())
     }
-    host_pair(forms, QWEN2MOE_HOST_LAYERS)
+    host_pair(forms, QWEN2MOE_HOST_LAYERS, gpu_want_cuda())
     forms |> push(device_form(regions = 2l, ctx = REGIONS_RIG_CTX))
     //! the parity row's environment pin; the row's K-quant native knob reads nothing on a file whose tagged sites are all Q8_0
     forms |> push(cpu_cells_form(backend = g_env_engine.pin_backend))
@@ -813,11 +654,13 @@ let private PER32_Q51 = MoeFixture(file = "Qwen1.5-MoE-A2.7B-4L-Q5_1-local.gguf"
 let private PER32_Q4032 = MoeFixture(file = "Qwen1.5-MoE-A2.7B-4L-Q4_0-local.gguf", shexp = true, bar_rel = MOE_LOGIT_BAR_REL, census = true)
 let private PER32_Q5032 = MoeFixture(file = "Qwen1.5-MoE-A2.7B-4L-Q5_0-pure-local.gguf", shexp = true, bar_rel = MOE_LOGIT_BAR_REL, census = true)
 
-//! one form's share of a low-bit expert carrier's block: on the device the `fmt` stacks' tags, census, window and fed steps; on the CPU the chain's rows
-def private lowbit_moe_rows(t : T?; var r : Per32Rows; var m : Model; form : ModelForm; fmt : KqFmt; fx : MoeFixture) {
+//! one form's share of a low-bit expert carrier's block: on the device the `fmt` stacks' tags (layers `typed_from` to the cut's
+//! last), census, window and fed steps; on the CPU the chain's rows
+def private lowbit_moe_rows(t : T?; var r : Per32Rows; var m : Model; form : ModelForm; fmt : KqFmt; fx : MoeFixture; typed_from : int64) {
     let side = main_side(r.main, form)
     if (side == MainSide.device) {
-        for (l in [3l, 11l, 19l]) {
+        cut_held(r.carrier, m, PER32_CUT_BLOCKS, "qwen2moe")
+        for (l in range64(typed_from, m.config.n_layers)) {
             t |> equal(fmt_at(m.we1_fmt, l), fmt, "layer {l}'s gate stack loads as {fmt}")
             t |> equal(fmt_at(m.we3_fmt, l), fmt, "layer {l}'s up stack loads as {fmt}")
             t |> equal(fmt_at(m.we2_fmt, l), fmt, "layer {l}'s down stack loads as {fmt}")
@@ -837,30 +680,32 @@ def private lowbit_moe_rows(t : T?; var r : Per32Rows; var m : Model; form : Mod
 }
 
 //! a low-bit expert carrier's Metal census row (arm `census-moe-<fmt>`) and the CPU form its controls run on
-def private lowbit_carrier_metal(fx : MoeFixture; fmt : KqFmt) : MetalRows {
-    let cs = format_census_moe_lowbit(fx.file, fmt, 9l)
+def private lowbit_carrier_metal(fx : MoeFixture; fmt : KqFmt; stacks : int64) : MetalRows {
+    let cs = format_census_moe_lowbit(fx.file, fmt, stacks)
     return MetalRows(cpu = census_cpu_form(cs), census = true, cs = cs)
 }
 
-//! the q20 expert carrier (recipe in ../performance/model_specs.das): the whole Qwen1.5-MoE, not a cut, so the cut's block claim stays off it
-let private PER32_Q20 = MoeFixture(file = "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps3-Q2_0.gguf", shexp = true, bar_rel = MOE_LOGIT_BAR_REL, census = true, host_layers_ask = 4l)
+//! the q20 expert carrier (recipe in ../performance/model_specs.das): the three-block cut with layers 1 and 2's routed stacks Q2_0,
+//! two host layers asked, so the typed stacks serve one host layer and one device layer
+let private PER32_CUT_BLOCKS = 3l   //! the low-bit expert carriers' cut: three trunk blocks
+let private PER32_Q20 = MoeFixture(file = "moe-formats/Qwen1.5-MoE-A2.7B-3L-exps2-Q2_0-local.gguf", shexp = true, bar_rel = MOE_LOGIT_BAR_REL, census = true, host_layers_ask = 2l)
 
-[test(description = "Qwen1.5-MoE with the routed gate, up and down stacks of three layers Q2_0 reads every site in its own format on the device, those stacks on the q20 GEMVs and tiles, and holds the CPU chain's logits within the routed bar over one window and its fed steps, no call taking a CPU pass; on the Metal blob twin (arm `census-moe-q20`) the window and its decode steps hold the CPU chain's reading those stacks off their own bytes, the q20 stacks on their routed GEMVs and, under the family's crown, their tensor twins; each form loads once")]
+[test(description = "Qwen1.5-MoE-A2.7B's three-block cut with the routed gate, up and down stacks of layers 1 and 2 Q2_0 reads every site in its own format on the device, those stacks on the q20 GEMVs and tiles, and holds the CPU chain's logits within the routed bar over one window and its fed steps, no call taking a CPU pass; on the Metal blob twin (arm `census-moe-q20`) the window and its decode steps hold the CPU chain's reading those stacks off their own bytes, the q20 stacks on their routed GEMVs and, under the family's crown, their tensor twins; each form loads once")]
 def test_gpu_resident_moe_q20(t : T?) {
     return if (!family_on(t, "qwen2moe"))
     var r : Per32Rows
-    let mr = lowbit_carrier_metal(PER32_Q20, KqFmt.q20)
+    let mr = lowbit_carrier_metal(PER32_Q20, KqFmt.q20, 6l)
     var mk = MetalKept()
     var forms : array<ModelForm>
     forms_or_skips(t, forms, PER32_Q20.file, [device_form(host_layers = PER32_Q20.host_layers_ask)], arm_why("vk-per32-moe-q20"))
-    metal_rows_forms(forms, mr, CENSUS_CELLS_CTX, [mr.cs.arm], [mr.cs.arm])
+    metal_rows_forms(t, forms, mr, CENSUS_CELLS_CTX, [mr.cs.arm], [mr.cs.arm])
     if (empty(forms)) {   //! the arm filter left every form of the block out
         delete forms
         return
     }
-    if (with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps3-Q2_0.gguf", MOE_CUT_CTX, forms) $(var m, form) {
+    if (with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-3L-exps2-Q2_0-local.gguf", MOE_CUT_CTX, forms) $(var m, form) {
                 return if (metal_rows_pass(t, m, form, mr, mk))
-                lowbit_moe_rows(t, r, m, form, KqFmt.q20, PER32_Q20)
+                lowbit_moe_rows(t, r, m, form, KqFmt.q20, PER32_Q20, 1l)
             }) {
         per32_rows_within(t, PER32_Q20, r)
     }
@@ -869,39 +714,41 @@ def test_gpu_resident_moe_q20(t : T?) {
     delete forms
 }
 
-//! the q10 expert carrier: the q20 carrier's recipe with the three layers' routed stacks Q1_0 (../performance/model_specs.das)
-let private PER32_Q10 = MoeFixture(file = "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps3-Q1_0.gguf", shexp = true, bar_rel = MOE_LOGIT_BAR_REL, census = true, host_layers_ask = 4l)
+//! the q10 expert carrier (../performance/model_specs.das): the three-block cut with layer 2's routed stacks Q1_0, a device layer
+//! under two host layers - a sign-only requant of two of the cut's three blocks drives the census's greedy steps into one repeated
+//! id, so the one-step-off control has nothing to read
+let private PER32_Q10 = MoeFixture(file = "moe-formats/Qwen1.5-MoE-A2.7B-3L-exps1-Q1_0-local.gguf", shexp = true, bar_rel = MOE_LOGIT_BAR_REL, census = true, host_layers_ask = 2l)
 
-//! the q10 expert carrier on its K-quant native CPU form: layer 3's routed gate, up and down stacks serve their own bytes
+//! the q10 expert carrier on its K-quant native CPU form: layer 2's routed gate, up and down stacks serve their own bytes
 //! (`kq_expert_sites_cell`)
 def private lowbit_moe_sites_cell(t : T?; var m : Model; fx : MoeFixture; fmt : KqFmt) {
     let path = path_join(models_dir(), fx.file)
     unsafe {   //! the cell reads the block's model by reference
-        t |> run("{fx.file}: layer 3's routed expert stacks serve their own {fmt} bytes on the CPU") @capture(& m)(t : T ?) {
-            kq_expert_sites_cell(t, m, path, fmt, 3l)
+        t |> run("{fx.file}: layer 2's routed expert stacks serve their own {fmt} bytes on the CPU") @capture(& m)(t : T ?) {
+            kq_expert_sites_cell(t, m, path, fmt, 2l)
         }
     }
 }
 
-[test(description = "Qwen1.5-MoE with the routed gate, up and down stacks of three layers Q1_0 reads every site in its own format on the device, those stacks on the q10 GEMVs and tiles, and holds the CPU chain's logits within the routed bar over one window and its fed steps, no call taking a CPU pass; on the K-quant native CPU form, on every box, the routed sites load native - those stacks as q10 - and layer 3's expert gate, up and down rows match the file rows' dot within f32 reassociation; on the Metal blob twin (arm `census-moe-q10`) the window and its decode steps hold the CPU chain's reading those stacks off their own bytes, the q10 stacks on their routed GEMVs and, under the family's crown, their tensor twins; each form loads once")]
+[test(description = "Qwen1.5-MoE-A2.7B's three-block cut with the routed gate, up and down stacks of layer 2 Q1_0, a device layer under two host layers, reads every site in its own format on the device, those stacks on the q10 GEMVs and tiles, and holds the CPU chain's logits within the routed bar over one window and its fed steps, no call taking a CPU pass; on the K-quant native CPU form, on every box, the routed sites load native - those stacks as q10 - and layer 2's expert gate, up and down rows match the file rows' dot within f32 reassociation; on the Metal blob twin (arm `census-moe-q10`) the window and its decode steps hold the CPU chain's reading those stacks off their own bytes, the q10 stacks on their routed GEMVs and, under the family's crown, their tensor twins; each form loads once")]
 def test_gpu_resident_moe_q10(t : T?) {
     return if (!family_on(t, "qwen2moe"))
     var r : Per32Rows
-    let mr = lowbit_carrier_metal(PER32_Q10, KqFmt.q10)
+    let mr = lowbit_carrier_metal(PER32_Q10, KqFmt.q10, 3l)
     var mk = MetalKept()
     var forms : array<ModelForm>
     forms_or_skips(t, forms, PER32_Q10.file, [device_form(host_layers = PER32_Q10.host_layers_ask)], arm_why("vk-per32-moe-q10"))
     forms |> push(cpu_cells_form())
-    metal_rows_forms(forms, mr, CENSUS_CELLS_CTX, [mr.cs.arm], [mr.cs.arm])
+    metal_rows_forms(t, forms, mr, CENSUS_CELLS_CTX, [mr.cs.arm], [mr.cs.arm])
     var dev_ran = false
-    if (with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps3-Q1_0.gguf", MOE_CUT_CTX, forms) $(var m, form) {
+    if (with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-3L-exps1-Q1_0-local.gguf", MOE_CUT_CTX, forms) $(var m, form) {
                 dev_ran ||= on_device_home(form)
                 return if (metal_rows_pass(t, m, form, mr, mk))
                 if (form.alone) {
                     lowbit_moe_sites_cell(t, m, PER32_Q10, KqFmt.q10)
                 }
                 if (!form.alone || dev_ran) {
-                    lowbit_moe_rows(t, r, m, form, KqFmt.q10, PER32_Q10)
+                    lowbit_moe_rows(t, r, m, form, KqFmt.q10, PER32_Q10, 2l)
                 }
             }) {
         per32_rows_within(t, PER32_Q10, r)
@@ -926,13 +773,13 @@ def private per32_block(cs : CensusRow) : Per32Block {
 }
 
 //! a per-32 cut's forms: the default where the `vk-per32-moe` arm
-//! runs (`device`), the Metal census row's
-def private per32_forms(b : Per32Block; device : bool) : array<ModelForm> {
+//! runs (`device`), the Metal census row's - its skips on `t`
+def private per32_forms(t : T?; b : Per32Block; device : bool) : array<ModelForm> {
     var forms : array<ModelForm>
     if (device) {
         forms |> push(device_form())
     }
-    metal_rows_forms(forms, b.metal, CENSUS_CELLS_CTX, [b.metal.cs.arm], [b.metal.cs.arm])
+    metal_rows_forms(t, forms, b.metal, CENSUS_CELLS_CTX, [b.metal.cs.arm], [b.metal.cs.arm])
     return <- forms
 }
 
@@ -961,19 +808,19 @@ def test_gpu_resident_moe_per32(t : T?) {
     }
     let device = empty(why)
     var q51 <- per32_block(format_census_moe_q51())
-    var q51_forms <- per32_forms(q51, device)
+    var q51_forms <- per32_forms(t, q51, device)
     let q51_ran = with_cpu_and_gpu_model(t, "llm", "Qwen1.5-MoE-A2.7B-4L-Q5_1-local.gguf", MOE_CUT_CTX, q51_forms) $(var m, form) {
         per32_pass(t, q51, m, form, PER32_Q51)
     }
     per32_within(t, PER32_Q51, q51, q51_ran)
     var q4032 <- per32_block(format_census_moe_q4032())
-    var q4032_forms <- per32_forms(q4032, device)
+    var q4032_forms <- per32_forms(t, q4032, device)
     let q4032_ran = with_cpu_and_gpu_model(t, "llm", "Qwen1.5-MoE-A2.7B-4L-Q4_0-local.gguf", MOE_CUT_CTX, q4032_forms) $(var m, form) {
         per32_pass(t, q4032, m, form, PER32_Q4032)
     }
     per32_within(t, PER32_Q4032, q4032, q4032_ran)
     var q5032 <- per32_block(format_census_moe_q5032())
-    var q5032_forms <- per32_forms(q5032, device)
+    var q5032_forms <- per32_forms(t, q5032, device)
     let q5032_ran = with_cpu_and_gpu_model(t, "llm", "Qwen1.5-MoE-A2.7B-4L-Q5_0-pure-local.gguf", MOE_CUT_CTX, q5032_forms) $(var m, form) {
         per32_pass(t, q5032, m, form, PER32_Q5032)
     }
@@ -981,22 +828,6 @@ def test_gpu_resident_moe_per32(t : T?) {
     delete q51_forms
     delete q4032_forms
     delete q5032_forms
-}
-
-[test(description = "On the whole Qwen1.5-MoE-A2.7B-Chat Q8_0 file, the qwen15-moe category's, on the Metal home's blob twin: softmax-no-renorm select and the sigmoid-gated shared expert, prefill, decode and the batched step engaging, the batched step within 8.0 of the portable CPU chain's batched stack, the metal-overrides generate token for token the CPU chain's and the continuation within 4.0; the short prefill window on the gathered expert route holding the CPU chain's argmax; on the parity row's CPU form, on every box, the file's frozen greedy ids token for token with its reference-prefill arm; each form loads once")]
-def test_metal_moe_qwen15_whole(t : T?) {
-    return if (!family_on(t, "qwen2moe"))
-    let mr = MetalRows(cpu = prefill_cpu_form(), qwen2moe = true, prefill = true,
-        pf = prefill_qwen15_moe())
-    var mk = MetalKept()
-    var forms : array<ModelForm>
-    var inscope arms <- ["fam-qwen2moe", "moe-gemv"]
-    metal_rows_forms(forms, mr, MATRIX_CTX, arms, arms)
-    with_cpu_and_gpu_model(t, "llm", "Qwen1.5-MoE-A2.7B-Chat.Q8_0.gguf", PARITY_ROW_CTX, forms, parity = true) $(var m, form) {
-        metal_rows_pass(t, m, form, mr, mk)
-    }
-    metal_rows_verdict(t, mr, mk)
-    delete forms
 }
 
 // Qwen3.6-35B-A3B's four-block cuts (`Qwen3.6-35B-A3B-4L-*-local.gguf`, family `qwen35moe`): three recurrent deltanet
@@ -1222,12 +1053,6 @@ def private stepped(tr : Model; var s : Session; toks : array<int64>) : StreamEn
     return <- stream_end(s)
 }
 
-//! `prompt` prefilled on `s` with the speculative warm on, the session's position at its end
-def private prefill_warm(tr : Model; var s : Session; prompt : array<int64>) {
-    forward_prefill(tr, s, prompt, long_length(prompt), 0l)
-    s.n_past = long_length(prompt)
-}
-
 //! the census of the named kernels as one sum (NO_CENSUS when the module is absent)
 def private census_sum(names : array<string>) : int64 {
     var n = 0l
@@ -1276,6 +1101,7 @@ struct private Iq4xsRows {
     chain : Held
     groups : Held
     leaf : Held
+    nextn : MtpDraftRows   //! the routed head's device draft, and the CPU form's forward_mtp on the same token and row
 }
 
 //! the census cell's device half, the load's first feed: every site's tag, no layer declined, the untied IQ4_XS table, a
@@ -1404,12 +1230,12 @@ def private verify_rows_cell(t : T?; tr : Model) {
     }
 }
 
-//! the NextN cell on a two-region form with the planes on the host: the head's prompt rows warmed by the window chain, one
-//! device draft against the CPU head's, six rounds drafted and verified on the device, a device-home session's rounds
-//! against the host-cached session's
-def private nextn_cell(t : T?; tr : Model) {
+//! the NextN cell on a two-region form loaded through `load_model_`: the head's prompt rows warmed by the window chain, one
+//! device draft kept for the CPU form's forward_mtp (`nextn_draft_within`), six rounds drafted and verified on the device,
+//! a device-home session's rounds against the host-cached session's
+def private nextn_cell(t : T?; tr : Model; var r : MtpDraftRows) {
     unsafe {
-        t |> run("{CENSUS35.file}: the routed NextN head on the device - its prompt rows warmed by the window chain, its draft against the CPU head's, every speculative round drafted and verified there, and a device-home session's rounds token for token the host-cached session's") @capture(& tr)(t : T ?) {
+        t |> run("{CENSUS35.file}: the routed NextN head on the device - its prompt rows warmed by the window chain, its draft kept for the CPU head's, every speculative round drafted and verified there, and a device-home session's rounds token for token the host-cached session's") @capture(& tr, & r)(t : T ?) {
             let spec0 = get_mtp_spec()
             set_mtp_spec(true)
             t |> equal(tr.config.n_layer_nextn, 1l, "the -MTP- file carries its NextN head")
@@ -1425,18 +1251,13 @@ def private nextn_cell(t : T?; tr : Model) {
             var h0 <- [for (x in s.mtp_h); x]
             let row = Q35_PROMPT - 1l
             let drafts0 = moe_gpu_resident_drafts()
-            var dev <- draft_from(tr, s, toks[0], row, h0)
+            delete r.gpu
+            r.gpu <- draft_from(tr, s, toks[0], row, h0)
+            r.scored = home_draft_rows(long_length(r.gpu.logits))
             t |> equal(moe_gpu_resident_drafts(), drafts0 + 1l, "the routed head drafted on the device")
-            var cpu, ctrl : Draft
-            with_rdec_draft_unset() {
-                delete cpu
-                cpu <- draft_from(tr, s, toks[0], row, h0)
-                delete ctrl
-                ctrl <- draft_from(tr, s, toks[Q35_ROUNDS], row, h0)
-            }
-            t |> equal(moe_gpu_resident_drafts(), drafts0 + 1l, "the unset seat left both CPU drafts to forward_mtp")
-            row_within_ctrl(t, "the routed head's draft", dev.logits, cpu.logits, ctrl.logits, CENSUS35.bar_rel, "(the CPU draft of another token as the control)")
-            pick_agrees(t, tr, "the routed head's draft", argmax_of(dev.logits), cpu.logits, CENSUS35.bar_rel)
+            r.pick = argmax_of(r.gpu.logits)
+            r.dev_h0 := h0
+            r.ran = true
             copy_floats(h0, 0l, s.mtp_h, 0l, long_length(h0))
             s.mtp_h_pos1 = Q35_PROMPT
             let verifies0 = moe_gpu_resident_verifies()
@@ -1459,9 +1280,6 @@ def private nextn_cell(t : T?; tr : Model) {
             delete home
             delete host
             delete s
-            delete dev
-            delete cpu
-            delete ctrl
             delete h0
             delete fed
             delete prompt
@@ -1495,6 +1313,8 @@ def private iq4xs_rows(t : T?; var r : Iq4xsRows; var m : Model; form : ModelFor
         delete r.cpu
         r.cpu <- resident_feed_rows(m, form, Q35_PROMPT, Q35_STEPS)
         r.cpu_ran = true
+        var inscope feed <- resident_feed(1l)
+        mtp_draft_cpu_rows(r.nextn, m, form.kv, Q35_PROMPT, feed[0])
     } elif (form.regions == 1l) {
         iq4xs_one_region_rows(t, r, m, form, census_armed)
     } elif (form.regions == WIDE_ROWS) {
@@ -1507,7 +1327,7 @@ def private iq4xs_rows(t : T?; var r : Iq4xsRows; var m : Model; form : ModelFor
             }
         }
     } elif (form.host) {
-        nextn_cell(t, m)
+        nextn_cell(t, m, r.nextn)
     } else {
         if (census_armed) {
             verify_rows_cell(t, m)
@@ -1534,7 +1354,7 @@ def test_gpu_resident_moe_iq4xs(t : T?) {
     let mr = MetalRows(cpu = cpu_cells_form(backend = "portable"), census = true,
         cs = format_census_iq4xs_pure(), mtp = true, mp = mtp_parity_qwen36_35b_iq4xs_cut())
     var mk = MetalKept()
-    metal_rows_forms(forms, mr, CENSUS_CELLS_CTX, [mr.cs.arm], [mr.cs.arm])
+    metal_rows_forms(t, forms, mr, CENSUS_CELLS_CTX, [mr.cs.arm], [mr.cs.arm])
     var ran = false
     with_cuda_mmq_winners() {
         ran = with_cpu_and_gpu_model(t, "llm", "Qwen3.6-35B-A3B-4L-MTP-IQ4_XS-pure-local.gguf", REGIONS_RIG_CTX, forms) $(var m, form) {
@@ -1547,6 +1367,7 @@ def test_gpu_resident_moe_iq4xs(t : T?) {
         with_dasllama_jobque_() {
             if (census_armed) {
                 iq4xs_census_within(t, r)
+                mtp_draft_within(t, "", r.nextn, CENSUS35.file, CENSUS35.bar_rel, false)
             } else {
                 held_within(t, r.census, "", false)
             }
@@ -1574,7 +1395,7 @@ def test_metal_moe_35b_whole(t : T?) {
     var mk = MetalKept()
     var forms : array<ModelForm>
     var inscope arms <- ["fam-qwen35moe"]
-    metal_rows_forms(forms, mr, MATRIX_CTX, arms, arms)
+    metal_rows_forms(t, forms, mr, MATRIX_CTX, arms, arms)
     with_cpu_and_gpu_model(t, "llm", "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf", PARITY_ROW_CTX, forms, parity = true) $(var m, form) {
         metal_rows_pass(t, m, form, mr, mk)
     }
@@ -1589,7 +1410,7 @@ def test_metal_mtp_35b_whole(t : T?) {
     var mk = MetalKept()
     var forms : array<ModelForm>
     var inscope no_arms : array<string>
-    metal_rows_forms(forms, mr, METAL_MTP_CELLS_CTX, no_arms, no_arms)
+    metal_rows_forms(t, forms, mr, METAL_MTP_CELLS_CTX, no_arms, no_arms)
     with_cpu_and_gpu_model(t, "llm", "Qwen3.6-35B-A3B-MTP-UD-Q4_K_M.gguf", PARITY_ROW_CTX, forms, parity = true) $(var m, form) {
         metal_rows_pass(t, m, form, mr, mk)
     }
@@ -1604,7 +1425,7 @@ def test_metal_mtp_35b_iq4xs_whole(t : T?) {
     var mk = MetalKept()
     var forms : array<ModelForm>
     var inscope no_arms : array<string>
-    metal_rows_forms(forms, mr, METAL_MTP_CELLS_CTX, no_arms, no_arms)
+    metal_rows_forms(t, forms, mr, METAL_MTP_CELLS_CTX, no_arms, no_arms)
     with_cpu_and_gpu_model(t, "llm", "Qwen3.6-35B-A3B-MTP-IQ4_XS-pure.gguf", METAL_MTP_CELLS_CTX,
             forms) $(var m, form) {
         metal_rows_pass(t, m, form, mr, mk)
@@ -1620,7 +1441,7 @@ def test_metal_census_iq3s4_moe(t : T?) {
     let mr = MetalRows(cpu = census_cpu_form(cs), census = true, cs = cs)
     var mk = MetalKept()
     var forms : array<ModelForm>
-    metal_rows_forms(forms, mr, CENSUS_CELLS_CTX, [mr.cs.arm], [mr.cs.arm])
+    metal_rows_forms(t, forms, mr, CENSUS_CELLS_CTX, [mr.cs.arm], [mr.cs.arm])
     with_cpu_and_gpu_model(t, "llm", "Qwen3.6-35B-A3B-4L-UD-IQ3_S-local.gguf", MOE_CUT_CTX, forms) $(var m, form) {
         metal_rows_pass(t, m, form, mr, mk)
     }
@@ -1679,7 +1500,7 @@ def test_gpu_resident_moe_no_shexp(t : T?) {
     let mr = MetalRows(cpu = prefill_cpu_form("grid"), prefill = true,
         pf = prefill_qwen3_30b_7l_iq2xxs())
     var mk = MetalKept()
-    metal_rows_forms(forms, mr, PREFILL_QWEN3_30B_7L_IQ2XXS_CTX, ["moe-base"], ["moe-base"])
+    metal_rows_forms(t, forms, mr, PREFILL_QWEN3_30B_7L_IQ2XXS_CTX, ["moe-base"], ["moe-base"])
     push_vk_census_form(t, "Qwen3-30B-A3B-7L-UD-IQ2_XXS-local.gguf", forms)
     let ran = with_cpu_and_gpu_model(t, "llm", "Qwen3-30B-A3B-7L-UD-IQ2_XXS-local.gguf", MOE_CUT_CTX, forms) $(var m, form) {
         return if (metal_rows_pass(t, m, form, mr, mk)
@@ -1701,7 +1522,7 @@ def test_metal_moe_base_q3kxl(t : T?) {
         pf = prefill_qwen3_30b_7l_q3kxl())
     var mk = MetalKept()
     var forms : array<ModelForm>
-    metal_rows_forms(forms, mr, PREFILL_QWEN3_30B_7L_Q3KXL_CTX, ["moe-base"], ["moe-base"])
+    metal_rows_forms(t, forms, mr, PREFILL_QWEN3_30B_7L_Q3KXL_CTX, ["moe-base"], ["moe-base"])
     with_cpu_and_gpu_model(t, "llm", "Qwen3-30B-A3B-7L-UD-Q3_K_XL-local.gguf", MOE_CUT_CTX, forms) $(var m, form) {
         metal_rows_pass(t, m, form, mr, mk)
     }
@@ -1761,13 +1582,13 @@ def private stream_twin_rows_within(t : T?; tag : string; r : StreamTwinRows) {
     }
 }
 
-[test(description = "Qwen3-30B UD-IQ2_XXS with four routed layers pinned to the host: the streamed windows' rows sit within the stream twin's bar of the host sums, the device claiming first; on the parity row's CPU form, on every box, the file's frozen greedy ids token for token; each form loads once")]
+[test(description = "Qwen3-30B UD-IQ2_XXS with four routed layers pinned to the host: the streamed windows' rows sit within the stream twin's bar of the host sums (on the CUDA home the host-sums half asks no pool), the device claiming first; on the parity row's CPU form, on every box, the file's frozen greedy ids token for token; each form loads once")]
 def test_gpu_resident_moe_stream_twin_iq(t : T?) {
     return if (!family_on(t, "qwen3moe"))
     var r : StreamTwinRows
     var forms <- [for (stream in fixed_array(true, false));
         device_form(regions = 1l, ctx = MOE_CUT_CTX, host_layers = TWIN_IQ_HOST_LAYERS,
-            pf_stream = stream) |> asking(KVDtype.f16)]
+            pf_stream = stream, pool_slots = stream ? 0l : stream_off_pool(gpu_want_cuda())) |> asking(KVDtype.f16)]
     let pins = pin_stream(0l, plain_steps = false)   //! the device claims first
     with_cpu_and_gpu_model(t, "llm", "Qwen3-30B-A3B-Instruct-2507-UD-IQ2_XXS.gguf", PARITY_ROW_CTX, forms, false, true) $(var m, form) {
         if (form.on_gpu) {
@@ -1789,7 +1610,7 @@ def test_regions_batched_steps_q30(t : T?) {
     let mr = MetalRows(cpu = prefill_cpu_form(), zoo = MetalZoo.qwen3moe, prefill = true,
         pf = prefill_qwen3_30b_7l(), verify = true, vr = mtp_verify_qwen3_30b_a3b_cut())
     var mk = MetalKept()
-    metal_rows_forms(forms, mr, KERNEL_COVERAGE_CTX, ["moe-gemv", "coverage"], ["moe-gemv"])
+    metal_rows_forms(t, forms, mr, KERNEL_COVERAGE_CTX, ["moe-gemv", "coverage"], ["moe-gemv"])
     let ran = with_cpu_and_gpu_model(t, "llm", "Qwen3-30B-A3B-7L-Q4_K_M-local.gguf", REGIONS_RIG_CTX, forms, false) $(var m, form) {
         return if (metal_rows_pass(t, m, form, mr, mk)
             || vk_census_cell(t, m, form, cov_vk_c63_qwen3moe_q4km()))
@@ -2009,7 +1830,7 @@ def test_gpu_resident_moe_host_layers(t : T?) {
         family = true, fam = matrix_row_qwen3moe_30b())
     var mk = MetalKept()
     var inscope arms <- ["fam-qwen3moe", "moe-gemv"]
-    metal_rows_forms(forms, mr, MATRIX_CTX, arms, arms)
+    metal_rows_forms(t, forms, mr, MATRIX_CTX, arms, arms)
     let ran = with_cpu_and_gpu_model(t, "llm", "Qwen3-30B-A3B-Instruct-2507-Q4_K_M.gguf", Q30_HOST_SPLIT.strict_ctx, forms, parity = true) $(var m, form) {
         return if (metal_rows_pass(t, m, form, mr, mk))
         q30_host_rows(t, r, m, form)
@@ -2171,7 +1992,7 @@ def test_gpu_resident_moe_host_35b(t : T?) {
     let mr = MetalRows(mtp = true, mp = mtp_parity_qwen36_35b_cut())
     var mk = MetalKept()
     var inscope no_arms : array<string>
-    metal_rows_forms(forms, mr, METAL_MTP_CELLS_CTX, no_arms, no_arms)
+    metal_rows_forms(t, forms, mr, METAL_MTP_CELLS_CTX, no_arms, no_arms)
     let pins = pin_stream(MOE_HOST_FIRST, pf_stream = 1)   //! the meet's host share and the plain steps, read at the load and live
     var ran = false
     with_cuda_mmq_winners() {

@@ -93,7 +93,7 @@ before it reads the meta or a plane: `refuse_other_home_image` compares the home
 the tag the load asked for (`image_tag_home`: `metal` and a lane's `-metal` flavor feed Metal, a `vulkan|` / `cuda|` model lane
 and a lane's `-vulkan` / `-cuda` flavor the discrete homes, every other tag the CPU) and panics naming both where they differ.
 A load therefore asks exactly one home: the model's named `.dlim` asks Metal in metal mode, else the armed discrete lane, else
-the CPU; a tower's asks its family's registered driver (`tower_dlim_dev`). No load tries a second home's image after a first
+the CPU (`asked_image_tag`, also the tag `load_model_image` maps with when its caller names none); a tower's asks its family's registered driver (`tower_dlim_dev`). No load tries a second home's image after a first
 declines, and no attach receives another home's planes: an image minted in memory and handed to another home's seat fails
 there the same way (`tower_own_image` on every discrete seat).
 

@@ -114,8 +114,9 @@ def asr_samples(t : T?; name : string) : array<float> {
 //! an ASR family's oracle dumps under the model root, beside the TTS families' `tts_oracle/`
 def asr_oracle_dir(family : string) : string => path_join(models_dir(), "asr_oracle/{family}")
 
-//! the machine-local llama2.c checkout (stories15M.bin, tokenizer.bin); override with DASLLAMA_LLAMA2C_DIR (e.g. the x64 handoff box)
-def llama2c_dir() : string => root_or(g_env_test.llama2c_dir, "/Users/borisbatkin/Work/llama2.c")
+//! where llama2.c's stories15M.bin and tokenizer.bin sit: the models directory, as `test_fixtures` pins them; DASLLAMA_LLAMA2C_DIR
+//! names another folder
+def llama2c_dir() : string => root_or(g_env_test.llama2c_dir, models_dir())
 
 //! `body` with the half rows' form pinned and no bake target armed, both put back after it
 def with_rows_f32(floats : bool; body : block<() : void>) {
@@ -630,8 +631,8 @@ def with_threaded_jobque(blk : block<void>) {
     set_target_chunk_work(prev_thresh)
 }
 
-//! llama2.c's stories15M.bin, loaded once as Q8_0 for `blk`'s cells, then deleted; a `backend` pinned for the load and the
-//! cells and cleared after. Skips off the JIT or without the file
+//! llama2.c's stories15M.bin, loaded once as Q8_0 on the CPU home for `blk`'s cells, then deleted; a `backend` pinned for the
+//! load and the cells and cleared after. Skips off the JIT or without the file
 def with_stories15m(t : T?; backend : string; blk : block<(var tr : Model) : void>) {
     return if (!jit_only(t))
     let path = path_join(llama2c_dir(), "stories15M.bin")
@@ -642,12 +643,14 @@ def with_stories15m(t : T?; backend : string; blk : block<(var tr : Model) : voi
     if (!empty(backend)) {
         pin_kernel_backend(backend)
     }
-    var tr <- load_checkpoint(path, QuantMode.q8)
-    invoke(blk, tr)
+    with_cpu_home_() {   //! the llama2.c oracle's cells read the CPU rails: the checkpoint loads on the CPU home, asked by name
+        var tr <- load_checkpoint(path, QuantMode.q8)
+        invoke(blk, tr)
+        delete tr
+    }
     if (!empty(backend)) {
         clear_kernel_backend_pin()
     }
-    delete tr
 }
 
 //! the same on the box's own backend

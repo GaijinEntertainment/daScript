@@ -111,8 +111,8 @@ def test_fleet_commands(t : T?) {
     t |> success(find(report, "  11 s  cell_x") >= 0 && find(report, "cell_y") < 0, "a cell keeps its longest reading, the top list cuts at `top`")
     let status = status_command("20261027-000000")
     t |> success(find(status, "REPORT") >= 0 && find(status, "RUN-EXIT") >= 0
-        && find(status, "MISSING") >= 0,
-        "the status reads each home's REPORT, RUN-EXIT and MISSING lines")
+        && find(status, "|MISSING) ") >= 0,
+        "the status reads each home's REPORT, RUN-EXIT and MISSING lines, the MISSING ones at the info level they print at")
     t |> success(find(status, "|WALL |LOST |STOPPED'") >= 0, "and the lines of a run that stopped short: the wall, the lost batch, the stop")
     //! a partial `down` leaves the indices sparse: `up` numbers past
     //! the largest
@@ -122,6 +122,21 @@ def test_fleet_commands(t : T?) {
     t |> equal(next_pod_index(none), 1, "an empty fleet numbers from 1")
     t |> equal(home_path("/abs/path"), "/abs/path", "an absolute path stands")
     t |> success(!(home_path("~/.ssh/runpod") |> starts_with("~")) && home_path("~/.ssh/runpod") |> ends_with("/.ssh/runpod"), "a ~ path lands under the home")
+}
+
+[test(description = "The fleet status names each home's verdict: INCOMPLETE where a REPORT line says a run's model files or fixtures were missing - ahead of RUN-EXIT, so an incomplete run never reads green -, else green or red by RUN-EXIT; and no fleet run command passes --allow-missing")]
+def test_fleet_status_incomplete_verdict(t : T?) {
+    let status = status_command("20261027-000000")
+    let incomplete = find(status, "VERDICT $h: INCOMPLETE")
+    let green = find(status, "VERDICT $h: green")
+    t |> success(incomplete >= 0 && find(status, " - INCOMPLETE: ") >= 0, "the status reads the REPORT's INCOMPLETE clause: {status}")
+    t |> success(green > incomplete, "INCOMPLETE is decided before RUN-EXIT's green")
+    let cfg = FleetArgs(args = "--suite stocked")
+    for (home in ["vulkan", "cuda"]) {
+        for (mf in [true, false]) {
+            t |> success(find(run_command(cfg, "20261027-000000", home, mf), "--allow-missing") < 0, "the {home} run passes no --allow-missing")
+        }
+    }
 }
 
 [test(description = "The fleet seats a pod a GPU home: two pods run the Vulkan then the CUDA home in the fleet's order, one pod the Vulkan home with the CUDA home unseated, and a third pod is refused")]
@@ -359,6 +374,52 @@ def test_fleet_model_copy(t : T?) {
     t |> success(!runs_model_free("--changed --base origin/master") && !runs_model_free("--suite stocked --exclude model-free"), "another run is not it")
 }
 
+[test(description = "The fleet's fetch runs fetch_models --run over the run's own arguments with the volume's models directory as the target and the volume's quota less du as the room, its exit the last line; FETCH-EXIT reads back, a missing one as -1; the link step links each volume file no link or copy stands for, and `prep` links through it")]
+def test_fleet_fetch(t : T?) {
+    t |> equal(FleetArgs().volume_gb, 500, "the volume's quota in GB")
+    t |> equal(FLEET_SKIPPED_CATEGORIES, "flash-next,glm45-air", "the categories too big for a pod")
+    t |> equal(join(fleet_left_out("--changed --base origin/master"), ","), "flash-next,glm45-air", "a run naming no category leaves both out")
+    t |> equal(join(fleet_left_out("--category gemma4-moe,flash-next"), ","), "glm45-air", "a run naming one by --category gets it")
+    t |> equal(join(fleet_left_out("--category=glm45-air"), ","), "flash-next", "the = spelling too")
+    let ssh <- ssh_argv(FleetArgs(), FleetPod(ip = "10.0.0.2", port = 22), "true")
+    t |> success(has_value(ssh, "ServerAliveInterval=60") && has_value(ssh, "ServerAliveCountMax=10"), "a long silent ssh call keeps its connection: {ssh}")
+    let fetch = fetch_command("--changed --base origin/master", 500)
+    t |> success(find(fetch, "cd /root/daScript && export LD_LIBRARY_PATH=/root/daScript/lib") == 0, "on the pod's own tree and runtime libraries: {fetch}")
+    t |> success(find(fetch, "used=$(du -sb /workspace | cut -f1) && free=$(( 500 - (used + 999999999) / 1000000000 ))") > 0, "the room is the quota less what du counts on the volume, rounded up to a whole GB: {fetch}")
+    t |> success(find(fetch, "\{ [ $free -ge 0 ] || free=0; \}") > 0, "a volume past its quota has no room, never an unknown one")
+    let tool = "DASLLAMA_MODELS_DIR=/workspace/models/ ./bin/daslang -jit modules/dasLLAMA/performance/fetch_models.das -- --run \"--changed --base origin/master\" --fetch --free-gb $free"
+    t |> success(find(fetch, tool) > 0, "the run's own arguments, fetched into the volume's models directory: {fetch}")
+    t |> success(fetch |> ends_with("2>&1; echo FETCH-EXIT=$?"), "the tool's exit is the last line: {fetch}")
+    t |> equal(fetch_exit("PLAN 1 file(s)\nFETCH-DONE 1 fetched, 0 failed\nFETCH-EXIT=0\n"), 0, "a clean fetch")
+    t |> equal(fetch_exit("REFUSED the plan needs\nFETCH-EXIT=2"), 2, "a refused plan")
+    t |> equal(fetch_exit("FETCH-EXIT=1 echoed by a log\nFETCH-EXIT=0\n"), 0, "the last line counts")
+    t |> equal(fetch_exit("ssh: connect to host 10.0.0.2 port 2222: Connection refused\n"), -1, "no exit line: the call itself failed")
+    let link = link_command()
+    t |> success(find(link, "cd /workspace/models && find . -type d -exec mkdir -p /root/models/\{\} \\;") == 0, "the volume's folders made on the pod, never linked: {link}")
+    t |> success(find(link, "-exec sh -c '[ -e \"$1/$0\" ] || ln -s \"$2/$0\" \"$1/$0\"' \{\} /root/models /workspace/models \\;") > 0, "a link where no link or copy stands: {link}")
+    t |> success(find(prep_command(), link) > 0, "`up` and `sync` link through the same step: {prep_command()}")
+}
+
+[test(description = "Ahead of a run the fleet sizes each home against its pod's disk: the model list the home's run opens, the listed files not yet copied, the volume cache past what the pod holds and the root disk's free bytes on one ROOM line; a run that fits starts, one short of room or never sized is refused by name with the GB it needs and has")]
+def test_fleet_room(t : T?) {
+    let cfg = FleetArgs()
+    let cmd = room_command(cfg, "cuda", true)
+    t |> success(find(cmd, "DASLLAMA_CUDA=1 ./bin/daslang -jit modules/dasLLAMA/tests/run.das -- {home_args(cfg, "cuda", true)} --list-models") > 0,
+        "the list of the CUDA home's own run, its CUDA ask: {cmd}")
+    t |> success(find(run_command(cfg, "20261027-000000", "cuda", true), home_args(cfg, "cuda", true)) > 0, "the run starts on the arguments the room was sized for")
+    t |> success(find(cmd, "if [ -f \"$d\" ] && [ ! -L \"$d\" ]; then continue; fi;") > 0 && find(cmd, "stat -Lc %s \"$s\"") > 0,
+        "a file already a copy on the pod costs nothing, a link costs its volume file's bytes: {cmd}")
+    t |> success(find(cmd, "du -sb /workspace/cache/cuda") > 0 && find(cmd, "df -B1 --output=avail /root") > 0 && cmd |> ends_with("echo \"ROOM models=$need cache=$\{cache:-0\} held=$\{held:-0\} free=$free\""),
+        "the cache, what the pod holds of it, the root disk's room: {cmd}")
+    let gb = 1000000000l
+    t |> equal(room_refusal("noise\nROOM models={100l * gb} cache={30l * gb} held={30l * gb} free={111l * gb}\n", "cuda"), "", "100 GB of copies and the headroom fit 111 GB, the cache already held")
+    let short = room_refusal("ROOM models={167l * gb} cache={35l * gb} held=0 free={190l * gb}", "vulkan")
+    t |> success(find(short, "the vulkan home's run needs 212.0 GB on the pod's disk (167.0 GB of model copies, 35.0 GB of cache, 10.0 GB to spare) and 190.0 GB is free: 22.0 GB short") >= 0
+        && find(short, "--disk") > 0, "short of room: refused by name and size: {short}")
+    t |> success(find(room_refusal("ssh: connection refused", "cuda"), "was not sized") >= 0, "no ROOM line: refused, never started blind")
+    t |> success(find(room_refusal("ROOM models=5 cache=1 held=0", "cuda"), "short of a field") >= 0, "a ROOM line without its free field: refused")
+}
+
 [test(description = "The fleet runs the model-free suite once: on a two-pod fleet the CUDA home's command carries it whole and the Vulkan home's only its Vulkan files (`VULKAN_FREE_ONLY`), which the CUDA home runs without their module, each home's exit in its MODEL-FREE-EXIT and RUN-EXIT; on a one-pod fleet the lone pod's Vulkan command carries it whole")]
 def test_fleet_model_free_once(t : T?) {
     let cfg = FleetArgs()
@@ -453,6 +514,7 @@ def test_fleet_copier(t : T?) {
     let copy = copy_command("/x/copy")
     t |> success(find(copy, "while IFS= read -r p; do case \"$p\" in \"#\"*|\"\") continue;; esac;") == 0 && find(copy, "done < /x/copy/models.txt;") >= 0, "the list's paths in order, its child lines skipped: {copy}")
     t |> success(find(copy, "d=/root/models/$p; s=/workspace/models/$p;") >= 0, "a copy from the volume into the pod's models directory")
+    t |> success(find(copy, "if [ ! -f \"$s\" ]; then echo \"the model list carries a line that is not a file: $p\" > /x/copy/failed; exit 1; fi;") > 0, "a line naming no volume file fails the walk by name")
     t |> success(find(copy, "if [ -f \"$d\" ] && [ ! -L \"$d\" ] && [ \"$(stat -c %s.%Y \"$d\")\" = \"$(stat -c %s.%Y \"$s\")\" ]; then continue; fi;") >= 0, "a copy of the volume file's size and time stays: a second run copies nothing, a replaced file is copied again")
     t |> success(find(copy, "rm -f \"$d\" && rsync -a --whole-file \"$s\" \"$d\"") >= 0, "the link goes before rsync writes its own file in its place")
     let dropped = "&& sync \"$d\" && sh modules/dasLLAMA/harness/pod_mem_track.sh drop \"$d\" \"$s\" && echo \"COPIED $p\""
@@ -465,10 +527,43 @@ def test_fleet_copier(t : T?) {
     t |> success(find(copy, "|| \{ echo \"$p\" > /x/copy/failed; exit 1; \};") >= 0 && find(copy, "; echo ok > /x/copy/done") >= 0, "a failed copy marks its file and ends the walk, a whole walk marks done")
     t |> success(find(copy, "'") < 0, "the copier holds no single quote: it rides inside the detached command's")
     let status = status_command("20261027-000000")
-    t |> success(find(status, "grep -E '^(\\[[IWE]\\] )?(REPORT|NEXT|WAIT) |") >= 0, "every REPORT line, a red one too (its line carries no [I] mark), and the WAIT lines: {status}")
+    t |> success(find(status, "grep -E '^(\\[[IWE]\\] )?(REPORT|NEXT|WAIT|MISSING) |") >= 0, "every REPORT line, a red one too (its line carries no [I] mark), and the WAIT lines: {status}")
     t |> success(find(status, "MODEL-FREE-EXIT|COPY-FAILED|RUN-EXIT") >= 0, "the two runs' verdicts and the copy's failure")
     t |> success(find(status, "c=/workspace/logs/fleet/20261027-000000/$h/copy; if [ -f $c/failed ]; then echo \"COPY $h: failed on $(cat $c/failed)\";") >= 0
         && find(status, "elif [ -f $c/done ]; then") >= 0 && find(status, "else echo \"COPY $h: running\"; fi;") >= 0, "the copy's state a home")
+}
+
+[test(description = "The copier fails its walk on a list line that names no file under the volume's models folder - an engine line a list must never carry - naming the line, before it touches the pod's models folder")]
+def test_fleet_copier_refuses_a_stray_line(t : T?) {
+    if (get_platform_name() == "windows") {
+        t |> skip("the copier is a POSIX shell walk")
+        return
+    }
+    let root = path_join(test_temp_dir(), "dasllama_fleet_stray")
+    var why : string
+    rmdir_rec(root, why)
+    for (sub in fixed_array("state", "pod", "volume")) {
+        mkdir_rec(path_join(root, sub))
+    }
+    let stray = "[W] dasLLAMA: DASLLAMA_ALLOW_UNTUNED=1 - tune mint suppressed"
+    fwrite(path_join(root, "state/models.txt"), "# child 0: test_x.das\n{stray}\nmodel.gguf\n")
+    let cmd = copy_command(path_join(root, "state"), path_join(root, "pod"), path_join(root, "volume"))
+    let rc = unsafe(popen("sh -c '{cmd}' 2>&1") $(f) {
+        if (f != null) {
+            fread(f)
+        }
+    })
+    t |> success(rc != 0, "the walk ends red")
+    t |> equal(fread(path_join(root, "state/failed")), "the model list carries a line that is not a file: {stray}\n", "the failure names the line")
+    t |> success(!stat(path_join(root, "state/done")).is_valid, "the walk is not done")
+    var inscope landed : array<string>
+    fio::dir(path_join(root, "pod")) $(name) {
+        if (name != "." && name != "..") {
+            landed |> push(name)
+        }
+    }
+    t |> success(empty(landed), "nothing lands in the pod's models folder: {landed}")
+    rmdir_rec(root, why)
 }
 
 [test(description = "A home's run copies its own volume cache onto the pod ahead of the model list and the prewarm and back once both runs end, ahead of RUN-EXIT and outside its code, by rsync -a with no --delete, the volume's files past fourteen days pruned; the status reads the CACHE-IN and CACHE-OUT lines")]

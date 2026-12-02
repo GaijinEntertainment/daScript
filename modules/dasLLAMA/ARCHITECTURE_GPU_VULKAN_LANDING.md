@@ -53,7 +53,7 @@ over-commit check reads a row on a picking stream at its cadence. The seams carr
 `RdecTokenFn`'s `pick_only`, a null `lrows` pointer of `RdecTokenNFn` - and answer the id, which
 the driver hands to the session (`rdec_land_pick`: `Session.pick_ready`, `pick_tok`) for the next
 `sample_` to return; a row-at-a-time step the driver declines after some rows landed takes their
-picks back (`rdec_unland_picks`), since the CPU rails redo every row's logits. The scheduler asks it
+picks back (`rdec_unland_picks`), since the per-row path's redo lands every row's logits or fails by name. The scheduler asks it
 a step for every stream whose parameters are a bare argmax (`sampler_is_argmax`: temperature at or
 under zero, penalties off - the served default) and clears the ask after the step's sample; a
 temperature or a penalty lands the logits as before, and so does every caller that never sets

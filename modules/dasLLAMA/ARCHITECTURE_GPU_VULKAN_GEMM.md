@@ -38,7 +38,7 @@ real window's skew needs (a 467-row bucket is 15 s tiles or 4 m columns). A regi
 tile's row count goes to the decode GEMV family. The s and m tiles' fast path loads a partial column
 UNCLAMPED (the layout's row dimension rounded up to the column) and clamps only the store, so every
 f16 plane the chain feeds them - the gathered activation image and the hidden plane - is sized with
-128 rows of slack past its last region (`TILE_READ_SLACK`, `ffn_cm2_chunk_rows`); the l tile takes
+128 rows of slack past its last region (`TILE_READ_SLACK`, `xf_chunk_rows`); the l tile takes
 the edge path on a partial column, since only a window's last column is ever partial there; the
 dense chain's planes hold the whole window's rows, so a partial m column's load stays inside them. A
 partial last WEIGHT tile (a 2112-wide plane's 17th, a 704-wide expert's 6th) loads the plane's last

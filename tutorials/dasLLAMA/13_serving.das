@@ -19,7 +19,7 @@ require strings
 //   - Multi-model GPU serving: the tier want/arm calls and the slot dance
 //     (capture, rearm, hydrate, drop, the resident-prefill pin)
 //   - Streams served from the device: device-home sessions, their K/V regions,
-//     park and adopt, and the counter that says a call ran on the CPU
+//     park and adopt, the counter of calls the device did not serve
 //   - A block drafter (DFlash / DFlash2): attach_block_drafter,
 //     generate_drafted
 //
@@ -204,8 +204,8 @@ def sequential_round(m : Model) : int64 {
 //
 // After the load, the arm outcome belongs to THAT model. gpu_slot_capture
 // moves it into a GpuModelMarks holder (gpu_model_marks_init makes an empty
-// one) and classifies what the model got: "cpu", "gpu:rails" (some weights
-// ride device rails), or "gpu:resident" (the whole stack lives on device).
+// one) and classifies what the model got: "cpu" or "gpu:resident"
+// (the whole-model driver serves it on the device).
 //
 // A switch has two halves, and the ORDER is the contract. Switch-out first:
 // moe_gpu_hydrate_session pulls each live session's KV back to host memory
@@ -303,8 +303,11 @@ def section_gpu_slots(m : Model) {
 // (true for every model the driver serves; a recurrent model's state
 // rides the rows).
 //
-// gpu_cpu_passes is the honesty counter: every call the GPU path handed back to
-// the CPU, by reason. A slot served from the device keeps it empty.
+// gpu_cpu_passes is the honesty counter: every call the GPU
+// path did not serve, by reason. The model on the GPU keeps
+// no weights in host memory, so such a call stops with an
+// error that names the reason. A run that gets here lists
+// none.
 
 def section_device_streams(m : Model; var sch : Scheduler) {
     let regions = gpu_device_sessions()
@@ -348,7 +351,7 @@ def section_device_streams(m : Model; var sch : Scheduler) {
     set_device_kv(sch, false)
 
     let passes <- gpu_cpu_passes()
-    print("calls that ran on the CPU instead: {passes}\n")
+    print("calls the device did not serve: {passes}\n")
 }
 
 // ──────────────────────────────────────────────────────────────────

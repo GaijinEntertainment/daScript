@@ -592,10 +592,6 @@ only catch, at serve time; the gate retires `REVIEW_GPU.md`'s two dispatch-ladde
 (38 today) that pass a `*_tgmem` global to `metal_set_threadgroup_memory_length` with no
 non-zero test: a stamp that gates its `@workgroup` state off makes the global read 0 and the
 call throw, which the gate in `test_metal_gemv_kernels.das`'s `w13sw_gate` now guards by hand.
-(c) A `REVIEW.das` check that `BLOB_SCALE_PLANES` (`dasllama/dasllama_load.das`) and the
-`name == "..."` arms of `metal_blob_scale_plane` (`dasllama/dasllama_layout.das`) name one
-roster: a format added to the ladder and not the roster loses the split-transform memo and
-never takes its device form in the streamed build.
 (d) A `REVIEW.das` check that two fields sharing one `@binding` in a class template are
 `@template_gate`d on one axis with opposite polarity (`GATHERED ka` beside `"!GATHERED" ndim`):
 a pair gated on two axes stamps a class with two fields, or none, on one buffer index, and
@@ -739,17 +735,6 @@ bucket counts (beside `MetalBufferPool`'s pool functions, reachable from
 `dasllama/dasllama_metal_common.das`), and a cell on the image suite's `mtower` arm
 (`tests/test_model_image.das`) that encodes one tower chain twice and asserts the bucket counts read the same after the second encode as after the
 first.
-
-## 30. The Pocket frames q8 blob rounds a load-quantized model's scales to f16
-
-`pk_frames_write`'s 34-byte Q8_0 blob (`pk_blob_q8`) stores each block's scale as a halfword, so a Pocket model
-quantized at load from a float file serves the frames seat with `q * f16(d)` where the CPU q8
-lane multiplies by the f32 `d` it minted - up to 2^-11 of relative distance per block, the gap
-the shared slab writer closed for every other seat (`tsw_put_q8` reads the f32 scale). A Q8_0
-file is untouched: its scales are halfwords already. The work: an f32-scale blob layout for the
-frames GEMV (a 36-byte block, or the scales as a separate row the kernel reads beside the
-quants), its kernel arm, and the frames q8 cell on a float-minted file reading the CPU lane's
-weights exactly.
 
 ## 34. The single-row NextN verify under a window or sinks still asks the chunked pair
 

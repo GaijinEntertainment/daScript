@@ -13,7 +13,7 @@ require dasllama/dasllama_math  // with_dasllama_jobque_ + the runtime knob sett
 
 // End-to-end oracle: needs llama2.c's stories15M.bin + tokenizer.bin (gitignored, 60MB).
 // Skips cleanly when absent (e.g. in CI), so it's a real regression locally and a no-op elsewhere.
-// override the machine-local llama2.c checkout with DASLLAMA_LLAMA2C_DIR (e.g. on the x64 handoff box)
+// Both sit in the models directory (`test_fixtures` pins them); DASLLAMA_LLAMA2C_DIR names another folder
 let MODEL_PATH = path_join(llama2c_dir(), "stories15M.bin")
 let TOKENIZER_PATH = path_join(llama2c_dir(), "tokenizer.bin")
 // llama2.c greedy (-t 0.0): empty-prompt IDs, and encode("Once upon a time", bos).
@@ -22,99 +22,105 @@ let PROMPT_ORACLE <- [1l, 9038l, 2501l, 263l, 931l]
 
 [test(description = "On fp32 stories15M the tokenizer encodes the prompt to llama2.c's ids and empty-prompt greedy decode with scalar activations reproduces llama2.c's 12 token ids token for token")]
 def test_forward_end_to_end(t : T?) {
-    t |> run("forward + tokenizer match llama2.c (needs stories15M.bin)") @(t : T?) {
-        return if (!jit_only(t))
-        if (!stat(MODEL_PATH).is_valid || !stat(TOKENIZER_PATH).is_valid) {
-            t |> skip("stories15M.bin / tokenizer.bin not present")
-            return
+    with_cpu_home_() {   //! the llama2.c oracle's cells read the CPU rails: the checkpoint loads on the CPU home, asked by name
+        t |> run("forward + tokenizer match llama2.c (needs stories15M.bin)") @(t : T?) {
+            return if (!jit_only(t))
+            if (!stat(MODEL_PATH).is_valid || !stat(TOKENIZER_PATH).is_valid) {
+                t |> skip("stories15M.bin / tokenizer.bin not present")
+                return
+            }
+            var tr <- load_checkpoint(MODEL_PATH, QuantMode.fp32)
+            let c = tr.config
+            var tk <- load_tokenizer(TOKENIZER_PATH, c.vocab_size)
+            // BPE encoder vs llama2.c tokenization
+            let pt <- encode(tk, "Once upon a time", true, false)
+            t |> success(ids_equal(pt, PROMPT_ORACLE), "encode prompt tokens")
+            // full forward + greedy decode, token-for-token (threads the classifier)
+            let prev_act = get_act_vec()
+            set_act_vec(false)   // token-exact oracle => bit-exact scalar act (exp4 tolerance: test_silu)
+            with_dasllama_jobque_() {
+                var s <- make_run_state(c)
+                let bos_only <- encode(tk, "", true, false)
+                let ids <- generate(tr, s, bos_only, length(ORACLE))
+                t |> success(ids_equal(ids, ORACLE), "empty-prompt greedy token-for-token")
+                delete s
+            }
+            delete tk
+            delete tr
+            set_act_vec(prev_act)
         }
-        var tr <- load_checkpoint(MODEL_PATH, QuantMode.fp32)
-        let c = tr.config
-        var tk <- load_tokenizer(TOKENIZER_PATH, c.vocab_size)
-        // BPE encoder vs llama2.c tokenization
-        let pt <- encode(tk, "Once upon a time", true, false)
-        t |> success(ids_equal(pt, PROMPT_ORACLE), "encode prompt tokens")
-        // full forward + greedy decode, token-for-token (threads the classifier)
-        let prev_act = get_act_vec()
-        set_act_vec(false)   // token-exact oracle => bit-exact scalar act (exp4 tolerance: test_silu)
-        with_dasllama_jobque_() {
-            var s <- make_run_state(c)
-            let bos_only <- encode(tk, "", true, false)
-            let ids <- generate(tr, s, bos_only, length(ORACLE))
-            t |> success(ids_equal(ids, ORACLE), "empty-prompt greedy token-for-token")
-            delete s
-        }
-        delete tk
-        delete tr
-        set_act_vec(prev_act)
     }
 }
 
 [test(description = "With every 2-D weight of stories15M quantized to Q8_0, empty-prompt greedy decode still reproduces the llama2.c fp32 oracle's 12 token ids token for token")]
 def test_forward_q8(t : T?) {
-    t |> run("all-weights Q8 forward matches fp32 oracle (needs stories15M.bin)") @(t : T?) {
-        return if (!jit_only(t))
-        if (!stat(MODEL_PATH).is_valid || !stat(TOKENIZER_PATH).is_valid) {
-            t |> skip("stories15M.bin / tokenizer.bin not present")
-            return
+    with_cpu_home_() {   //! the llama2.c oracle's cells read the CPU rails: the checkpoint loads on the CPU home, asked by name
+        t |> run("all-weights Q8 forward matches fp32 oracle (needs stories15M.bin)") @(t : T?) {
+            return if (!jit_only(t))
+            if (!stat(MODEL_PATH).is_valid || !stat(TOKENIZER_PATH).is_valid) {
+                t |> skip("stories15M.bin / tokenizer.bin not present")
+                return
+            }
+            var tr <- load_checkpoint(MODEL_PATH, QuantMode.q8)
+            if (cpu_home_mints(QuantMode.q8)) {
+                t |> success(tr.image_map != null, "the CPU home's q8 checkpoint load serves the streamed mint's image")
+            }
+            let c = tr.config
+            var tk <- load_tokenizer(TOKENIZER_PATH, c.vocab_size)
+            // Q8 is effectively lossless at greedy decode on stories15M: still token-for-token.
+            let prev_act = get_act_vec()
+            set_act_vec(false)   // token-exact oracle => bit-exact scalar act (exp4 tolerance: test_silu)
+            with_dasllama_jobque_() {
+                var s <- make_run_state(c)
+                let bos_only <- encode(tk, "", true, false)
+                let ids <- generate(tr, s, bos_only, length(ORACLE))
+                t |> success(ids_equal(ids, ORACLE), "Q8 empty-prompt greedy token-for-token")
+                delete s
+            }
+            delete tk
+            delete tr
+            set_act_vec(prev_act)
         }
-        var tr <- load_checkpoint(MODEL_PATH, QuantMode.q8)
-        if (cpu_home_mints(QuantMode.q8)) {
-            t |> success(tr.image_map != null, "the CPU home's q8 checkpoint load serves the streamed mint's image")
-        }
-        let c = tr.config
-        var tk <- load_tokenizer(TOKENIZER_PATH, c.vocab_size)
-        // Q8 is effectively lossless at greedy decode on stories15M: still token-for-token.
-        let prev_act = get_act_vec()
-        set_act_vec(false)   // token-exact oracle => bit-exact scalar act (exp4 tolerance: test_silu)
-        with_dasllama_jobque_() {
-            var s <- make_run_state(c)
-            let bos_only <- encode(tk, "", true, false)
-            let ids <- generate(tr, s, bos_only, length(ORACLE))
-            t |> success(ids_equal(ids, ORACLE), "Q8 empty-prompt greedy token-for-token")
-            delete s
-        }
-        delete tk
-        delete tr
-        set_act_vec(prev_act)
     }
 }
 
 [test(description = "Decode attention forced fully threaded and forced inline leaves bit-identical logits after five stories15M positions, so any difference is a race in the head loop")]
 def test_forward_threaded_decode_attention(t : T?) {
-    t |> run("threaded decode attention is bit-exact vs inline (needs stories15M.bin)") @(t : T?) {
-        return if (!jit_only(t))
-        if (!stat(MODEL_PATH).is_valid) {
-            t |> skip("stories15M.bin not present")
-            return
-        }
-        var tr <- load_checkpoint(MODEL_PATH, QuantMode.fp32)
-        let c = tr.config
-        var s_thr <- make_run_state(c)
-        var s_inl <- make_run_state(c)
-        let prev_thr = get_target_chunk_work()
-        with_dasllama_jobque_() {
-            // same token sequence through both sessions; heads write disjoint att/xb slices, so the
-            // threaded head loop must be BIT-exact vs inline — any diff is a race, not a tolerance
-            set_target_chunk_work(1l)   // always thread (every attention work count >= 2 lanes)
-            for (p, tok in count(), PROMPT_ORACLE) {
-                forward(tr, s_thr, tok, int64(p))
+    with_cpu_home_() {   //! the llama2.c oracle's cells read the CPU rails: the checkpoint loads on the CPU home, asked by name
+        t |> run("threaded decode attention is bit-exact vs inline (needs stories15M.bin)") @(t : T?) {
+            return if (!jit_only(t))
+            if (!stat(MODEL_PATH).is_valid) {
+                t |> skip("stories15M.bin not present")
+                return
             }
-            set_target_chunk_work(1l << 60l)   // never thread (lanes_for_work == 1 -> inline)
-            for (p, tok in count(), PROMPT_ORACLE) {
-                forward(tr, s_inl, tok, int64(p))
+            var tr <- load_checkpoint(MODEL_PATH, QuantMode.fp32)
+            let c = tr.config
+            var s_thr <- make_run_state(c)
+            var s_inl <- make_run_state(c)
+            let prev_thr = get_target_chunk_work()
+            with_dasllama_jobque_() {
+                // same token sequence through both sessions; heads write disjoint att/xb slices, so the
+                // threaded head loop must be BIT-exact vs inline — any diff is a race, not a tolerance
+                set_target_chunk_work(1l)   // always thread (every attention work count >= 2 lanes)
+                for (p, tok in count(), PROMPT_ORACLE) {
+                    forward(tr, s_thr, tok, int64(p))
+                }
+                set_target_chunk_work(1l << 60l)   // never thread (lanes_for_work == 1 -> inline)
+                for (p, tok in count(), PROMPT_ORACLE) {
+                    forward(tr, s_inl, tok, int64(p))
+                }
             }
-        }
-        set_target_chunk_work(prev_thr)
-        var exact = true
-        for (i in range64(c.vocab_size)) {
-            if (s_thr.logits[i] != s_inl.logits[i]) {
-                exact = false
+            set_target_chunk_work(prev_thr)
+            var exact = true
+            for (i in range64(c.vocab_size)) {
+                if (s_thr.logits[i] != s_inl.logits[i]) {
+                    exact = false
+                }
             }
+            t |> success(exact, "logits bit-exact after 5 positions, threaded vs inline")
+            delete s_thr
+            delete s_inl
+            delete tr
         }
-        t |> success(exact, "logits bit-exact after 5 positions, threaded vs inline")
-        delete s_thr
-        delete s_inl
-        delete tr
     }
 }

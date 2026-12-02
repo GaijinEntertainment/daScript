@@ -12,6 +12,7 @@ require dasllama/dasllama_env   // models_dir_resolved: the models directory the
 require _child_run   // disable_module_flags, child_cmd_root_leaving: what a spawned child leaves out
 require _kernel_census   // census_read_of, with_kernel_census
 require daslib/fio
+require daslib/rtti   // this_context: the panic a verb cell's skip raises
 require daslib/strings_boost
 require strings
 require math
@@ -311,12 +312,13 @@ def test_argument_contracts(t : T?) {
     t |> equal(child_timeout(RunArgs(area = "tts")), 1200, "... and so does an area run")
 }
 
-//! the runner on `args`; `env` is a POSIX prefix of `NAME=value ` tokens its children inherit
-def private run_runner(args : string; var output : string&; env : string = "") : int {
+//! the runner on `args`; `env` is a POSIX prefix of `NAME=value ` tokens its children inherit; a dry run tests the runner,
+//! not coverage, so it says `--allow-missing` unless `allow_missing` is false
+def private run_runner(args : string; var output : string&; env : string = ""; allow_missing : bool = true) : int {
     //! the runner's child logs land in the test's own folder; cmd.exe has no `NAME=value` prefix, and `temp_dir` reads TEMP there
     let scratch = get_platform_name() == "windows" ? "" : "TMPDIR='{test_temp_dir()}' "
     let cache = "-module-cache {path_join(test_temp_dir(), "run_suites.dascache")}"   //! and its compile record
-    return unsafe(popen_timeout("{scratch}{env}{das_exe()} -dasroot {get_das_root()} {cache} {TESTS_DIR}/run.das -- {args}", 120.0, $(f) {
+    return unsafe(popen_timeout("{scratch}{env}{das_exe()} -dasroot {get_das_root()} {cache} {TESTS_DIR}/run.das -- {args}{allow_missing ? " --allow-missing" : ""}", 120.0, $(f) {
         if (f != null) {
             output = fread(f)
         }
@@ -1344,6 +1346,7 @@ def test_missing_models(t : T?) {
     let fixture = find_index_if(via) $(m) => find(m.asked, "_mtp_resident_cells.das") >= 0
     t |> success(fixture >= 0, "a fixture the file requires is read too: {via}")
     for (m in missing) {
+        mkdir_rec(dir_name(path_join(dir, m.name)))
         fopen(path_join(dir, m.name), "wb") $(f) {
             f |> fwrite("x")
         }
@@ -1353,23 +1356,64 @@ def test_missing_models(t : T?) {
     rmdir_rec(dir, why)
 }
 
-[test(description = "`missing_models` reports a stocked model a file names and no file the test writes: a name every line hands to a scratch call - `test_temp_dir()`, a function of the scratch fixture, or a function of the file that calls one - is synthesized, one plain line makes it a model, and a model-free suite's file names no model at all")]
+[test(description = "`--list-missing` prints the missing census alone, a `<path>\\t<files>` line a file the run opens - a subfolder's path included, a category's file only on a run naming its category, a family's only inside --family - and starts no child")]
+def test_list_missing(t : T?) {
+    let listed = missing_list_text([(name = "a.gguf", asked = "test_x.das, test_y.das"), (name = "drafters/d/b.gguf", asked = "test_z.das")])
+    t |> equal(listed, "a.gguf\ttest_x.das, test_y.das\ndrafters/d/b.gguf\ttest_z.das\n", "a line a file: its path, a tab, the files that name it")
+    let big = "Llama-3.3-70B-Instruct-Q4_K_M.gguf"
+    t |> equal(model_category(big), "llama33-70b", "the control: the 70B file is a category's")
+    let both <- [(name = big, asked = "x.das"), (name = "Llama-3.2-1B-Instruct-Q8_0.gguf", asked = "y.das")]
+    let plain = RunArgs()
+    let kept <- missing_opened(plain, both)
+    t |> equal(length(kept), 1, "a run naming no category leaves the category's file out: {kept}")
+    t |> equal(kept[0].name, "Llama-3.2-1B-Instruct-Q8_0.gguf", "and keeps the file no category holds")
+    var by_cat = RunArgs()
+    by_cat.category = "llama33-70b"
+    t |> success(has_value([for (m in missing_opened(by_cat, both)); m.name], big), "a run naming its category keeps it")
+    var by_family = RunArgs()
+    by_family.family = "qwen3"
+    t |> equal(length(missing_opened(by_family, both)), 0, "a family run leaves another family's file out")
+    if (get_platform_name() == "windows") {
+        t |> skip("the end-to-end list runs the runner under a POSIX environment prefix")
+        return
+    }
+    let dir = path_join(test_temp_dir(), "dasllama_list_missing")
+    var why : string
+    rmdir_rec(dir, why)
+    mkdir_rec(dir)
+    var out : string
+    let rc = run_runner("--suite stocked --only gemma4_e2b --batch 1 --list-missing --das /usr/bin/false", out, "DASLLAMA_MODELS_DIR={dir} ")
+    t |> equal(rc, 0, "the list exits clean:\n{out}")
+    t |> success(find(out, "START ") < 0 && find(out, "REPORT") < 0 && find(out, "ONLY ") < 0 && find(out, "MISSING") < 0, "the runner prints the list alone and starts no child:\n{out}")
+    //! the test's own `-module-cache` flag prints its record's line ahead of the runner's
+    var inscope lines <- [for (ln in split(out, "\n")); ln; where !empty(ln) && !(ln |> starts_with("ser: ")) && !(ln |> starts_with("deser: "))]
+    t |> success(!empty(lines) && !has_value([for (ln in lines); find(ln, "\t") > 0], false), "every line is a path and its askers:\n{out}")
+    t |> success(has_value([for (ln in lines); ln |> starts_with("gemma-4-E2B-it-Q8_0.gguf\t")], true), "the file's own model:\n{out}")
+    t |> success(has_value([for (ln in lines); ln |> starts_with("drafters/")], true), "a subfolder's model by its path:\n{out}")
+    t |> success(!has_value([for (ln in lines); !empty(model_category(slice(ln, 0, find(ln, "\t"))))], true), "no category's file on a run naming none:\n{out}")
+    rmdir_rec(dir, why)
+}
+
+[test(description = "`missing_models` reports a stocked model a file names and no file the test writes: a name every line hands to a scratch call - `test_temp_dir()`, a function of the scratch fixture, a function of the file that calls one, or a `path_join` onto a local bound to one - is synthesized, one plain line makes it a model, and a model-free suite's file names no model at all")]
 def test_missing_models_leave_scratch_files(t : T?) {
     let fixture = "def scratch_path(name : string) : string => name\ndef arch_gguf(name, arch : string) : string => name\n"
     let text = ("def private synth_file(name : string) : string \{\n    return scratch_path(name)\n\}\n"
         + "def plain(name : string) : string => name\n"
         + "let a = arch_gguf(\"made.gguf\", \"x\")\nlet b = synth_file(\"wrapped.gguf\")\n"
         + "let c = path_join(test_temp_dir(), \"temp.gguf\")\nlet d = plain(\"stocked.gguf\")\n"
-        + "let e = scratch_path(\"both.gguf\")\nlet f = path_join(models_dir(), \"both.gguf\")\n")
+        + "let e = scratch_path(\"both.gguf\")\nlet f = path_join(models_dir(), \"both.gguf\")\n"
+        + "let dir = scratch_path(\"ud\")\nlet g = mapped(path_join(dir, \"mapped.gguf\"))\nlet h = mapped(path_join(home, \"homed.gguf\"))\n")
     var inscope calls <- scratch_calls(text, fixture)
     t |> success(has_value(calls, "arch_gguf(") && has_value(calls, "synth_file(") && !has_value(calls, "plain("),
         "the fixture's functions and the file's own wrapper are scratch calls, a plain function is none: {calls}")
-    for (made in fixed_array("made.gguf", "wrapped.gguf", "temp.gguf")) {
+    t |> success(has_value(calls, "path_join(dir, ") && !has_value(calls, "path_join(home, "), "a join onto a local bound to a scratch call is one: {calls}")
+    for (made in fixed_array("made.gguf", "wrapped.gguf", "temp.gguf", "mapped.gguf")) {
         t |> success(names_only_written(text, made, calls), "{made} is a file the test writes")
     }
     t |> success(!names_only_written(text, "stocked.gguf", calls), "a name no scratch call takes is a model (the control)")
     t |> success(!names_only_written(text, "both.gguf", calls), "a name one line reads from the models directory is a model")
     t |> success(!names_only_written(text, "unnamed.gguf", calls), "a name the text does not hold is not synthesized")
+    t |> success(!names_only_written(text, "homed.gguf", calls), "a join onto a local no scratch call binds is a model")
     let dir = path_join(test_temp_dir(), "dasllama_missing_scratch")
     mkdir_rec(dir)
     let missing <- missing_models(["{TESTS_DIR}/test_tts_g2p_ru.das"], dir)
@@ -1381,6 +1425,213 @@ def test_missing_models_leave_scratch_files(t : T?) {
     t |> equal(length(free), 0, "a model-free suite's file names no stocked model: {free}")
     var why : string
     rmdir_rec(dir, why)
+}
+
+[test(description = "`skip_kinds_of` counts a child log's skip lines by the reason the skip helpers give - a missing model, a family or category filter, the size tier, the test child not built, another - and `skip_report` says each count, a skip with no line read and the missing model files, while `report_level` puts the REPORT at warning on a skip or a missing file, error on a failure, info on neither")]
+def test_skip_kinds_and_report(t : T?) {
+    let big = path_join(test_temp_dir(), "Tier-Probe.gguf")
+    fopen(big, "wb") $(f) {
+        f |> fwrite("xx")
+    }
+    let reasons <- [model_tier_skip_reason("/nonexistent/Absent-Model.gguf", false),
+        family_skip_reason("Llama-3.2-1B-Instruct-Q8_0.gguf", "qwen3"),
+        category_skip_reason("Llama-3.2-1B-Instruct-Q8_0.gguf", "gemma4-e4b"),
+        model_tier_skip_reason(big, false, 1ul),
+        child_exe_skip_text("k", "test_a.das"),
+        "no CUDA device with NVRTC"]
+    let log_text = join([for (r in reasons); "[I] \tskipped: {r}"], "\n") + "\n--- SKIPPED 'cell'\n6 tests, 0 passed, 0 failed, 0 errors, 6 skipped\n"
+    let kinds = skip_kinds_of(log_text)
+    t |> equal(kinds.missing, 1, "an absent model file is a missing model: {reasons[0]}")
+    t |> equal(kinds.filter, 2, "a family and a category the run did not name are filters: {reasons[1]} / {reasons[2]}")
+    t |> equal(kinds.full, 1, "a model past the size tier is the full suite's: {reasons[3]}")
+    t |> equal(kinds.child, 1, "the test child's missing exe is its own reason")
+    t |> equal(kinds.other, 1, "an absent device is another reason")
+    let said = skip_report(7, kinds, 3)
+    t |> success(find(said, "7 cell(s) skipped - 1 a missing model or fixture, 2 an arm, family or category filter, ") == 0, "the clause leads with the count and the reasons in order: {said}")
+    t |> success(find(said, "1 the test child not built") >= 0 && find(said, "1 no reason line read") >= 0, "a skip past the lines read is said as unread: {said}")
+    t |> success(find(said, ", 3 model file(s) missing (each on a MISSING info line)") >= 0, "the missing model files ride the same clause: {said}")
+    t |> equal(skip_report(0, SkipKinds(), 0), "0 cell(s) skipped", "nothing skipped, nothing missing: the bare count")
+    t |> equal(report_level(1, 4, 2), LOG_ERROR, "a failure: error")
+    t |> equal(report_level(0, 4, 0), LOG_WARNING, "a skip: warning - the run's one summary of them")
+    t |> equal(report_level(0, 0, 2), LOG_WARNING, "a missing model file: warning")
+    t |> equal(report_level(0, 0, 0), LOG_INFO, "neither: info")
+}
+
+//! `s` as the body of a das string literal: its quotes, backslashes and braces escaped
+def private das_literal(s : string) : string {
+    return build_string() $(w) {
+        for (c in s) {
+            if (c == '"' || c == '\\' || c == '{' || c == '}') {
+                w |> write_char('\\')
+            }
+            w |> write_char(c)
+        }
+    }
+}
+
+[test(description = "A dastest child whose cells skip with the real helpers' reasons - an absent model, a split missing a sibling shard, a family filter, the test child not built, an absent device - writes a log the runner's classifier counts by reason, every skip line read and their sum the summary's skipped count, and a run's tally adds the kinds")]
+def test_skip_kinds_from_a_child_log(t : T?) {
+    let shard = path_join(test_temp_dir(), "Split-Probe-00001-of-00002.gguf")   //! its sibling never written
+    fopen(shard, "wb") $(f) {
+        f |> fwrite("xx")
+    }
+    let reasons <- [model_tier_skip_reason("/nonexistent/Absent-Model.gguf", false), model_tier_skip_reason(shard, false),
+        family_skip_reason("Llama-3.2-1B-Instruct-Q8_0.gguf", "qwen3"), child_exe_skip_text("k", "test_a.das"), "no CUDA device with NVRTC"]
+    t |> success(find(reasons[1], "missing sibling shard") >= 0, "the split's reason names the missing sibling: {reasons[1]}")
+    let src = path_join(test_temp_dir(), "skip_kinds_child.das")
+    fopen(src, "wb") $(f) {
+        f |> fwrite("options gen2\nrequire dastest/testing_boost public\n")
+        for (r, i in reasons, count()) {
+            f |> fwrite("[test(description = \"skip {i}\")]\ndef test_skip_{i}(t : T?) \{\n    t |> skip(\"{das_literal(r)}\")\n\}\n")
+        }
+    }
+    var out : string
+    let rc = run_child(child_cmd_at("dastest/dastest.das", [(name = "DAS_LOG_LEVEL", value = "info")], "--test \"{src}\""), out)
+    let kinds = skip_kinds_of(out)
+    let skipped = skipped_cells(child_summary(rc, out))
+    t |> equal(skipped, length(reasons), "the child skipped every cell:\n{out}")
+    t |> equal(kinds.missing, 2, "an absent model and a split missing a sibling shard are missing files")
+    t |> equal(kinds.filter, 1, "a family the run did not name is a filter")
+    t |> equal(kinds.child, 1, "the test child's missing exe is its own reason")
+    t |> equal(kinds.other, 1, "an absent device is another reason")
+    t |> equal(kinds.missing + kinds.filter + kinds.full + kinds.child + kinds.other, skipped, "every skip line of the log was read")
+    var tally = RunTally()
+    var one = RunTally(skipped = skipped, kinds = kinds)
+    tally += one
+    tally += one
+    t |> equal(tally.kinds.missing, 4, "a run's tally adds each child's kinds")
+    t |> equal(tally.skipped, 2 * skipped, "... beside its skipped count")
+    delete one
+    delete tally
+}
+
+[test(description = "`child_test_files` names the base names of the files dastest was handed by `--test` and `--together`, none where no file was handed, and nothing where a value is a folder")]
+def test_child_test_files_argv(t : T?) {
+    t |> equal(child_test_files(["daslang", "dastest/dastest.das", "--", "--test", "modules/dasLLAMA/tests/test_a.das", "--together", "x/test_b.das"]),
+        "test_a.das,test_b.das", "both flags' files, base names, in order")
+    t |> equal(child_test_files(["daslang", "dastest/dastest.das", "--", "--test-names", "test_x"]), "", "no file handed: none")
+    t |> equal(child_test_files(["daslang", "dastest/dastest.das", "--", "--test", "modules/dasLLAMA/tests"]), "", "a folder: nothing an --only token names")
+}
+
+[test(description = "A dry runner run whose models directory lacks its file's models says each on a MISSING line at info alone and ends INCOMPLETE - its REPORT naming the missing files - a dry run saying it reads no fetch plan for their kinds -, its NEXT lines how to get them, the plan over this run's selection among them, its exit RUN_INCOMPLETE_EXIT; with --allow-missing it still says INCOMPLETE and exits clean; under a warning floor no MISSING line prints and the REPORT does")]
+def test_runner_missing_lines_are_info(t : T?) {
+    if (get_platform_name() == "windows") {
+        t |> skip("the dry run stands in a POSIX no-op binary for the child")
+        return
+    }
+    let dir = path_join(test_temp_dir(), "dasllama_missing_info")
+    mkdir_rec(dir)
+    let args = "--suite stocked --only test_gpu_model_swap --das /usr/bin/true"
+    var info : string
+    t |> equal(run_runner(args, info, "DASLLAMA_MODELS_DIR={dir} DAS_LOG_LEVEL=info ", false), RUN_INCOMPLETE_EXIT, "the dry run missing its models exits INCOMPLETE:\n{info}")
+    t |> success(find(info, "[I] MISSING SmolLM2-135M-Instruct-Q8_0.gguf") >= 0, "a missing model is an info line:\n{info}")
+    t |> success(find(info, "REPORT suite stocked only test_gpu_model_swap: ") >= 0 && find(info, "[W] REPORT ") < 0 && find(info, " model file(s) missing (each on a MISSING info line)") >= 0,
+        "the REPORT counts the missing files:\n{info}")
+    t |> success(find(info, " - INCOMPLETE: ") >= 0 && find(info, "SmolLM2-135M-Instruct-Q8_0.gguf, ") >= 0, "the REPORT says INCOMPLETE and names the first files:\n{info}")
+    t |> success(find(info, "NEXT the run is INCOMPLETE: ") >= 0 && find(info, "--allow-missing") >= 0, "the NEXT line says how to get them and names the flag:\n{info}")
+    t |> success(find(info, "(their kinds unread: a dry run (--das) reads no fetch plan)") >= 0, "a dry run reads no plan, and says so:\n{info}")
+    t |> success(find(info, "fetch_models.das -- --run \"--suite stocked --only test_gpu_model_swap\"") >= 0,
+        "the plan over this run's selection, the child binary left out:\n{info}")
+    var allowed : string
+    t |> equal(run_runner(args, allowed, "DASLLAMA_MODELS_DIR={dir} DAS_LOG_LEVEL=info "), 0, "--allow-missing exits by the failures alone:\n{allowed}")
+    t |> success(find(allowed, " - INCOMPLETE: ") >= 0 && find(allowed, "NEXT the run is INCOMPLETE (--allow-missing") >= 0, "... and still says INCOMPLETE:\n{allowed}")
+    var warned : string
+    t |> equal(run_runner(args, warned, "DASLLAMA_MODELS_DIR={dir} DAS_LOG_LEVEL=warning ", false), RUN_INCOMPLETE_EXIT, "the dry run under a warning floor exits INCOMPLETE too:\n{warned}")
+    t |> success(find(warned, "] MISSING ") < 0, "no MISSING line under a warning floor:\n{warned}")
+    t |> success(find(warned, "REPORT suite stocked only test_gpu_model_swap: ") >= 0, "the REPORT still prints, at error level:\n{warned}")
+}
+
+[test(description = "The census leaves out a `no-such-` name; the fetch plan's lines read back by kind; the selection a fetch takes drops the runner-only flags and their values; the REPORT clause splits the missing files by kind or says why it could not; the NEXT lines fetch, make, and say nothing on the box fixes a file no row pins")]
+def test_incomplete_kinds(t : T?) {
+    t |> equal(join(model_paths("\"no-such-mmproj.gguf\" \"drafters/no-such-x.gguf\" \"real.gguf\""), ","), "real.gguf", "a no-such- name is no model")
+    let kinds <- plan_kinds("[I] FETCH a.gguf: 9 bytes\n[W] MINT b.gguf: no url\n[W] CONVERT c.gguf: no url\n[W] UNFETCHABLE d.gguf: no row\n[I] PLAN 1 file(s) to fetch\nnoise\n")
+    t |> equal(join(kinds.fetch, ","), "a.gguf", "a FETCH line")
+    t |> equal(join(kinds.make, ","), "b.gguf,c.gguf", "MINT and CONVERT are made on the box")
+    t |> equal(join(kinds.unfetchable, ","), "d.gguf", "an UNFETCHABLE line; the PLAN line and noise are none")
+    let sel = selection_args(["daslang", "-jit", "run.das", "--", "--suite", "stocked", "--batch", "30", "--reap-images", "--await-models", "/s",
+        "--das=/x", "--only", "a,b", "--allow-missing"])
+    t |> equal(sel, "--suite stocked --only a,b", "the flags that pick files and cells, the runner's own left out with their values")
+    t |> equal(missing_kinds_clause(MissingKinds(unread = "fetch_models.das ended 1 with 0 plan line(s)")), " (their kinds unread: fetch_models.das ended 1 with 0 plan line(s))", "an unread plan says why")
+    let clause = missing_kinds_clause(kinds)
+    t |> equal(clause, " - of them 1 fetched by url, 2 made on this box, 1 with no row or no url in model_specs (d.gguf)", "the split")
+    let next <- incomplete_next(kinds, "--area llm")
+    t |> equal(length(next), 3, "a line a kind: {next}")
+    t |> success(find(next[0], "NEXT fetch the 1 pinned file(s): {MODEL_FETCH_COMMAND} --run \"--area llm\" --fetch") == 0, next[0])
+    t |> success(find(next[1], "NEXT make the 2 file(s) on this box (b.gguf, c.gguf)") == 0, next[1])
+    t |> success(find(next[2], "NEXT 1 file(s) have no row or no url in model_specs.das (d.gguf)") == 0, "with fetchable files beside, no 'nothing can fix it': {next[2]}")
+    let only_gap <- incomplete_next(MissingKinds(unfetchable <- ["d.gguf"]), "--area llm")
+    t |> success(length(only_gap) == 1 && find(only_gap[0], "NEXT nothing on this box can fix it: 1 file(s)") == 0, "only gaps left: nothing on the box fixes them: {only_gap}")
+}
+
+[test(description = "A child starts only with DISK_FLOOR_GB free under the run's models and scratch folders: under it the run stops by name and says the GB free, at or past it or with the room unread it starts")]
+def test_disk_floor(t : T?) {
+    let gb = 1000000000l
+    t |> equal(disk_floor_why("/root/models", int64(DISK_FLOOR_GB) * gb), "", "at the floor: the child starts")
+    t |> equal(disk_floor_why("/root/models", -1l), "", "an unread room stops nothing")
+    let why = disk_floor_why("/root/models", 2l * gb)
+    t |> success(find(why, "/root/models has 2.0 GB free, under the {DISK_FLOOR_GB} GB a child starts with") == 0, why)
+}
+
+[test(description = "A run whose models and scratch folders hold less than DISK_FLOOR_GB free stops ahead of its first child by name - the DISK line with the room it read, no child started - and exits red; with the floor met the same run starts its children")]
+def test_disk_stopped_run(t : T?) {
+    if (get_platform_name() == "windows") {
+        t |> skip("the dry run stands in a POSIX no-op binary for the child")
+        return
+    }
+    var low : string
+    t |> success(run_runner("--area infra --das /usr/bin/true --free-gb 1", low) != 0, "a run under the floor exits red:\n{low}")
+    let line_at = find(low, "DISK failed_dasllama_lint_require.das: ")
+    let line = line_at < 0 ? "" : slice(low, line_at, find(low, "\n", line_at))
+    t |> success(find(line, "has 1.0 GB free, under the {DISK_FLOOR_GB} GB a child starts with") > 0 && find(line, "the run stops here, no later file runs") > 0,
+        "the DISK line names the first child and the room it read, and stops the run:\n{low}")
+    t |> success(find(low, "START ") < 0, "... and no child starts:\n{low}")
+    var met : string
+    t |> equal(run_runner("--area infra --das /usr/bin/true --free-gb 1000", met), 0, "control: with the floor met the run exits clean:\n{met}")
+    t |> success(find(met, "START ") >= 0 && find(met, "the run stops here") < 0, "... and starts its children:\n{met}")
+}
+
+[test(description = "A run is INCOMPLETE where a model file it names is missing or a cell skipped for a missing model or fixture, its exit RUN_INCOMPLETE_EXIT unless --allow-missing; a run whose skips are arm filters, another home's cells or an absent device stays complete; a failure count exits as itself, capped under RUN_INCOMPLETE_EXIT")]
+def test_run_incomplete_rule(t : T?) {
+    let none : array<string>
+    t |> equal(incomplete_clause(none, SkipKinds(filter = 3, other = 2)), "", "filter and device skips alone: complete")
+    t |> equal(run_exit(0, false, false), 0, "a complete run with no failure exits clean")
+    let one_cell = incomplete_clause(none, SkipKinds(missing = 1))
+    t |> success(find(one_cell, " - INCOMPLETE: 0 model file(s) missing, 1 cell(s) skipped for a missing model or fixture") == 0, "a missing-fixture skip alone is INCOMPLETE: {one_cell}")
+    let names <- ["a.gguf", "b.gguf", "c.gguf", "d.gguf"]
+    let four = incomplete_clause(names, SkipKinds())
+    t |> success(find(four, "4 model file(s) missing (a.gguf, b.gguf, c.gguf, ...)") >= 0, "the first {INCOMPLETE_NAMED} names, the rest elided: {four}")
+    t |> equal(run_exit(0, true, false), RUN_INCOMPLETE_EXIT, "INCOMPLETE exits with its own code")
+    t |> equal(run_exit(0, true, true), 0, "--allow-missing exits by the failures alone")
+    t |> equal(run_exit(2, true, false), 2, "a failure count wins over INCOMPLETE")
+    t |> equal(run_exit(1000, false, false), RUN_INCOMPLETE_EXIT - 1, "a failure count never reads as INCOMPLETE or wraps to 0")
+    let kinds = skip_kinds_of("[I] \tskipped: das_metal not present\n[I] \tskipped: jfk.wav not present\n[I] \tskipped: dasVulkan not present\n[I] \tskipped: /t/no-such-once.model not present\n")
+    t |> equal(kinds.missing, 1, "a file not present is missing")
+    t |> equal(kinds.other, 3, "a module not present, and a file absent on purpose (no-such-), is another reason")
+}
+
+[test(description = "A test child's verb with no exe built for this tree's key skips its cell - the panic dastest records as a skip, never a command - and the skip text names the reason and the runner command over every standing area and the files given; the skip text reads as the child kind")]
+def test_verb_cell_skips_without_the_child_exe(t : T?) {
+    var reached = false
+    var panicked = ""
+    //! a build variable re-keys the exe, so none stands for the key; the cell's skip line stays out of this file's log under
+    //! the error floor, where the runner would count it
+    with_env_variables([(name = "DAS_JIT_BASELINE", value = "no-child-exe-{ref_time_ticks()}"), (name = "DAS_LOG_LEVEL", value = "error"),
+            (name = "DAS_LOGGER_LEVEL", value = "error")]) {
+        try {
+            let cmd = child_verb_cmd("ping", [(name = "DAS_LOG_LEVEL", value = "info")])
+            reached = !empty(cmd)
+        } recover {
+            panicked = this_context().last_exception
+        }
+    }
+    t |> success(!reached, "no command comes back for an exe that does not stand")
+    t |> success(panicked |> starts_with("test skipped"), "the panic opens with dastest's skip mark: '{panicked}'")
+    let text = child_exe_skip_text("k1", "test_a.das,test_b.das")
+    t |> success(text |> starts_with(CHILD_EXE_SKIP), "the skip opens with its reason: {text}")
+    t |> equal(CHILD_RUN_AREAS, join(standing_areas(), ","), "the command names every standing area the runner has")
+    t |> success(find(text, "modules/dasLLAMA/tests/run.das -- --area {CHILD_RUN_AREAS} --only test_a.das,test_b.das") >= 0, "and the runner command over the files given: {text}")
+    t |> success(find(child_exe_skip_text("k1", ""), "--only") < 0, "a folder run names no --only")
+    t |> equal(skip_kinds_of("[W] \tskipped: {text}\n").child, 1, "the runner counts it as the child kind")
 }
 
 [test(description = "`reap_images` removes the .dlim and .tmp files a directory gained since the kept set was taken, counts them and their bytes, and leaves the kept images and every other file; a second reap removes nothing")]
@@ -1525,6 +1776,23 @@ def private stocked_models_dir(name : string; files : array<string>) : string {
     return dir
 }
 
+//! `out` past the leading lines the test's own `-module-cache` flag prints ahead of the runner's: its record read or written
+def private cache_lines_dropped(out : string) : string {
+    var at = 0
+    while (slice(out, at) |> starts_with("ser: ") || slice(out, at) |> starts_with("deser: ")) {
+        let nl = find(out, "\n", at)
+        break if (nl < 0)
+        at = nl + 1
+    }
+    return slice(out, at)
+}
+
+//! `ln` names a model file: a relative path, no space, ending in an extension a model file has
+def private is_model_line(ln : string) : bool {
+    return false if (find(ln, " ") >= 0 || ln |> starts_with("/") || ln |> starts_with("["))
+    return ln |> ends_with(".gguf") || ln |> ends_with(".bin") || ln |> ends_with(".inp") || ln |> ends_with(".out")
+}
+
 //! the path lines of a `--list-models` text, its child lines left out
 def private listed_paths(text : string) : array<string> =>
     <- [for (ln in split(text, "\n")); ln; where !empty(ln) && !(ln |> starts_with("#"))]
@@ -1571,10 +1839,15 @@ def test_list_models(t : T?) {
         var out : string
         let rc = run_runner("--suite stocked --only resident_llama,gemma4_e2b --batch 1 --list-models --das /usr/bin/false", out, "DASLLAMA_MODELS_DIR={dir} ")
         t |> equal(rc, 0, "the list exits clean:\n{out}")
-        let cache_line = "deser: clean - all modules from cache\n"   //! the test's own `-module-cache` flag prints it, ahead of the runner
-        out = (out |> starts_with(cache_line)) ? slice(out, length(cache_line)) : out
+        out = cache_lines_dropped(out)
         t |> success(find(out, "# child 0: ") == 0 && find(out, "START ") < 0 && find(out, "REPORT") < 0 && find(out, "ONLY ") < 0, "the runner prints the list alone and starts no child:\n{out}")
         t |> success(has_value(listed_paths(out), "gemma-4-E2B-it-Q8_0.gguf"), "the runner's list is the run's:\n{out}")
+        var whole : string   //! the whole stocked list, as the fleet's copier reads it: the table read and the engine's knobs in play
+        let whole_rc = run_runner("--suite stocked --batch 30 --list-models --das /usr/bin/false", whole, "DASLLAMA_MODELS_DIR={dir} DASLLAMA_ALLOW_UNTUNED=1 ")
+        t |> equal(whole_rc, 0, "the stocked list exits clean")
+        var inscope stray <- [for (ln in split(whole, "\n")); ln; where !empty(ln) && !(ln |> starts_with("# child ")) && !(ln |> starts_with("deser: "))
+            && !(ln |> starts_with("ser: ")) && !is_model_line(ln)]
+        t |> success(find(whole, ".gguf\n") > 0 && empty(stray), "every line of the stocked list is a child line or a model file: {stray}")
     } else {
         t |> skip("the end-to-end list runs the runner under a POSIX environment prefix")
     }
@@ -1851,7 +2124,124 @@ def test_census_whole_run(t : T?) {
         "a narrowed run's verdict child gets no knob")
 }
 
-[test(description = "A dry run of every standing area runs the census verdict child last, hands it DASLLAMA_KERNEL_CENSUS_WHOLE=1 and says so on a CENSUS line, while the same run under an inherited DASLLAMA_TEST_FAMILY, _ARMS or _CATEGORIES and a one-area run hand it none")]
+[test(description = "A run reads each source of the folder once and each model path's state off the disk once: the census, every child's opened files and pass stamp and the model list over every standing area read no source and stat no path twice, a second census reads nothing, and a dry run prints its DISK line")]
+def test_run_census_reads_once(t : T?) {
+    let dir = path_join(test_temp_dir(), "dasllama_census_reads")
+    mkdir_rec(dir)
+    var inscope files <- area_plan(standing_areas()).files
+    var disk : RunCensus
+    var inscope missing <- missing_models(disk, files, dir)
+    t |> success(!empty(missing), "the control: an empty directory misses the files' models")
+    var inscope chunks <- child_chunks(files, 10, true)
+    for (chunk in chunks) {
+        var inscope opened <- opened_models(disk, chunk, dir, "", "", false)
+        pass_stamp(disk, dir, missing_names(missing), "cpu", "env")
+    }
+    let cfg = RunArgs()
+    model_list_text(disk, cfg, chunks, dir, false)
+    var sources = 0
+    fio::dir(TESTS_DIR) $(name) {
+        sources += name |> ends_with(".das") ? 1 : 0
+    }
+    var inscope paths : table<string>
+    var named : RunCensus   //! a census of its own: the names, quoted or walked off the model table
+    for (name in keys(reached_names(files))) {
+        for (model in census_models(named, name)) {
+            paths |> insert(path_join(dir, model))
+        }
+    }
+    t |> success(disk.reads <= sources, "{disk.reads} reads over {sources} sources: none twice")
+    t |> success(disk.stats <= length(paths), "{disk.stats} model paths read off the disk over {length(paths)} named: none twice")
+    let reads = disk.reads
+    let stats = disk.stats
+    var inscope again <- missing_models(disk, files, dir)
+    t |> equal(disk.reads, reads, "a second census reads no source")
+    t |> equal(disk.stats, stats, "... and stats no path")
+    t |> success(find(census_line(disk), "DISK {reads} source(s) read, {stats} model path(s) read off the disk") == 0, census_line(disk))
+}
+
+[test(description = "A test that walks the model table opens rows it never quotes: the census lists every row carrying a parity fixture for it - a category's row on the run that names the category - and a file quoting no name and walking no table lists none")]
+def test_spec_walk_census(t : T?) {
+    var inscope spec <- spec_files_of(fread(SPEC_TABLE), fread(ASR_TABLE))
+    t |> success(has_value(spec.walked, "Qwen3-8B-BF16.gguf"), "a parity row's file is walked: {length(spec.walked)} rows")
+    let dir = path_join(test_temp_dir(), "dasllama_spec_walk")
+    mkdir_rec(dir)
+    var inscope missing <- missing_models(["{TESTS_DIR}/test_parity.das"], dir)
+    let row = find_index_if(missing) $(m) => m.name == "Qwen3-8B-BF16.gguf"
+    t |> success(row >= 0 && find(missing[row].asked, "test_parity.das") >= 0, "the walker's row is missing, named by the walker: {missing}")
+    var by_cat = RunArgs()
+    by_cat.category = "qwen3-8b"
+    t |> success(has_value([for (m in missing_opened(by_cat, missing)); m.name], "Qwen3-8B-BF16.gguf"), "the category run that names it opens it")
+    t |> success(!has_value([for (m in missing_opened(RunArgs(), missing)); m.name], "Qwen3-8B-BF16.gguf"), "a run naming no category does not")
+}
+
+[test(description = "A skip a rule makes is no missing model: an M5-only file is said M5-only by rule wherever the run stands, a file of a category the run did not ask - the snapshot folder's lower-case spelling too - is excluded by rule and missing on the run that names its category; the census leaves an M5-only file off the missing list")]
+def test_rule_skips(t : T?) {
+    t |> equal(ruled_line("ru-stress-rubert-base.gguf", ""), "M5-only by rule: ru-stress-rubert-base.gguf", "an M5-only file")
+    t |> equal(ruled_line("/root/models/ru-stress-rubert-base-f32.gguf", "qwen15-moe"), "M5-only by rule: ru-stress-rubert-base-f32.gguf", "by its base name, whatever the run names")
+    let kap = ruled_line("/root/.cache/kapitsa/models/qwen3.8-flash-next-4bit", "")
+    t |> success(find(kap, "excluded by rule (flash-next runs only under --category flash-next)") == 0, "the lower-case snapshot folder is the category's: {kap}")
+    t |> equal(ruled_line("/root/.cache/kapitsa/models/qwen3.8-flash-next-4bit", "flash-next"), "", "the run that names the category misses it")
+    t |> equal(ruled_line("SmolLM2-135M-Instruct-Q8_0.gguf", ""), "", "a file no rule keeps off is missing")
+    let log = ("[I] \tskipped: ru-stress-rubert-base.gguf not present\n[I] \tskipped: snapshot /root/.cache/kapitsa/models/qwen3.8-flash-next-4bit not present\n"
+        + "[I] \tskipped: SmolLM2-135M-Instruct-Q8_0.gguf not present\n")
+    let kinds = skip_kinds_of(log, "")
+    t |> equal(kinds.rule, 2, "two skips a rule makes")
+    t |> equal(kinds.missing, 1, "one missing model")
+    t |> success(find(kinds.ruled, "M5-only by rule: ru-stress-rubert-base.gguf\n") == 0, "the M5-only line: {kinds.ruled}")
+    t |> success(find(skip_report(3, kinds, 0), "2 a file a rule keeps off the box") >= 0, skip_report(3, kinds, 0))
+    let m5 <- [(name = "ru-stress-rubert-base.gguf", asked = "test_tts_g2p_ru.das"), (name = "SmolLM2-135M-Instruct-Q8_0.gguf", asked = "x.das")]
+    t |> equal(join([for (m in missing_opened(RunArgs(), m5)); m.name], ","), "SmolLM2-135M-Instruct-Q8_0.gguf", "an M5-only file is never MISSING")
+}
+
+[test(description = "The census sees a hosted `.bin` file a test quotes - the speech carriers, the llama2.c checkpoint and tokenizer - and no `.bin` name a test writes or no catalog holds; a helper's name counts only for a run that calls the function quoting it")]
+def test_hosted_bin_census(t : T?) {
+    var inscope spec <- spec_files_of(fread(SPEC_TABLE), fread(ASR_TABLE))
+    for (name in fixed_array("stories15M.bin", "tokenizer.bin", "ggml-tiny-q8_0.bin", "canary-qwen-2.5b-encoder-f32.bin",
+            "ggml-parakeet-tdt-0.6b-v2-f32.bin", "ggml-parakeet-tdt-0.6b-v3-q8_0.bin")) {
+        t |> success(key_exists(spec.hosted, name), "{name} is a hosted .bin")
+    }
+    t |> success(!key_exists(spec.hosted, "synth_ru_stem.bin") && !key_exists(spec.hosted, "no_such_vad.bin"), "a name a test writes is none")
+    let dir = path_join(test_temp_dir(), "dasllama_hosted")
+    mkdir_rec(dir)
+    var inscope missing <- missing_models(suite_files("stocked"), dir)
+    let names <- {for (m in missing); m.name}
+    for (name in fixed_array("stories15M.bin", "ggml-tiny-q8_0.bin", "canary-qwen-2.5b-encoder-f32.bin")) {
+        t |> success(key_exists(names, name), "the stocked census misses {name} in an empty directory")
+    }
+    var inscope moe <- missing_models(["{TESTS_DIR}/test_gpu_resident_qwen_moe.das"], dir)
+    t |> success(!has_value([for (m in moe); m.name], "stories15M.bin"), "a file calling no llama2.c helper misses no checkpoint the helper file quotes: {moe}")
+    var inscope batch <- missing_models(["{TESTS_DIR}/test_batch_decode.das"], dir)
+    let row = find_index_if(batch) $(m) => m.name == "stories15M.bin"
+    t |> success(row >= 0 && find(batch[row].asked, "_model_tier.das") >= 0, "a file calling `with_stories15m` misses it, named by the helper: {batch}")
+}
+
+[test(description = "A snapshot tokenizer's files are the model of the folder holding them: the Qwen3.8-27B folder's are the 27B category's and the Llama-3.2 folder's the llama family's, a file whose own name a stem opens keeps its own; the census of test_tokenizer.das over an empty models directory misses the Llama folder's three files on a run naming no category, and the 27B folder's only on the run that names its category")]
+def test_snapshot_tokenizer_census(t : T?) {
+    t |> equal(model_category("hf-tokenizers/Qwen3.8-27B-4bit/tokenizer.json"), "qwen35-27b", "the 27B folder's file is the 27B category's")
+    t |> equal(model_family("/root/models/hf-tokenizers/Llama-3.2-1B-Instruct-8bit/config.json"), "llama", "the Llama-3.2 folder's is the llama family's")
+    t |> equal(model_category("tokenizer.json"), "", "a bare name no stem opens is no category's")
+    t |> equal(model_category("Qwen3.8-27B-4bit/Qwen3.5-4B-Q8_0.gguf"), "qwen35-4b", "a file whose own name a stem opens keeps its own")
+    let dir = path_join(test_temp_dir(), "dasllama_snapshot_tokenizer")
+    mkdir_rec(dir)
+    var inscope missing <- missing_models(["{TESTS_DIR}/test_tokenizer.das"], dir)
+    var inscope plain <- missing_names(missing_opened(RunArgs(), missing))
+    var by_cat = RunArgs()
+    by_cat.category = "qwen35-27b"
+    var inscope named <- missing_names(missing_opened(by_cat, missing))
+    for (file in fixed_array("config.json", "tokenizer.json", "tokenizer_config.json")) {
+        let llama = "hf-tokenizers/Llama-3.2-1B-Instruct-8bit/{file}"
+        let qwen = "hf-tokenizers/Qwen3.8-27B-4bit/{file}"
+        t |> success(has_value(plain, llama), "a run naming no category misses {llama}: {plain}")
+        t |> success(!has_value(plain, qwen), "... and not {qwen}, its category's")
+        t |> success(has_value(named, qwen), "the run naming qwen35-27b misses {qwen}: {named}")
+    }
+}
+
+//! the names of `missing`
+def private missing_names(missing : array<tuple<name : string; asked : string>>) : array<string> => <- [for (m in missing); m.name]
+
+[test(description = "A dry run of every standing area runs the census verdict child last, hands it DASLLAMA_KERNEL_CENSUS_WHOLE=1 and says so on a CENSUS line, and prints its DISK line; a one-area run hands the verdict no knob")]
 def test_census_whole_dry_run(t : T?) {
     if (get_platform_name() == "windows") {
         t |> skip("the dry run stands in a POSIX no-op binary for the child")
@@ -1872,18 +2262,30 @@ def test_census_whole_dry_run(t : T?) {
     t |> success(find(line, knob) >= 0, "its command carries the knob:\n{line}")
     t |> success(find(whole, "CENSUS whole:") >= 0, "the CENSUS whole line is printed")
     t |> equal(rfind(whole, "START "), at, "the verdict is the run's last child:\n{whole}")
-    for (env in fixed_array("FAMILY=llama", "ARMS=fxarm", "CATEGORIES=fxcat")) {
-        var inherited : string
-        t |> equal(run_runner("--area {all} --das /usr/bin/true", inherited, "{unfiltered}DASLLAMA_TEST_{env} "), 0,
-            "the run under an inherited {env} exits clean:\n{inherited}")
-        t |> success(find(inherited, verdict) >= 0 && find(inherited, knob) < 0,
-            "an inherited {env} leaves the knob off:\n{inherited}")
-    }
+    t |> success(find(whole, "] DISK ") >= 0, "the run says what it read off the disk:\n{whole}")
     var narrowed : string
     t |> equal(run_runner("--area audio --das /usr/bin/true", narrowed, unfiltered), 0,
         "a one-area dry run exits clean")
     t |> success(find(narrowed, verdict) >= 0 && find(narrowed, knob) < 0,
         "a one-area run leaves the knob off:\n{narrowed}")
+}
+
+[test(description = "A dry run of every standing area under an inherited DASLLAMA_TEST_FAMILY, _ARMS or _CATEGORIES runs the census verdict child and hands it no DASLLAMA_KERNEL_CENSUS_WHOLE")]
+def test_census_inherited_dry_run(t : T?) {
+    if (get_platform_name() == "windows") {
+        t |> skip("the dry run stands in a POSIX no-op binary for the child")
+        return
+    }
+    var inscope standing <- standing_areas()
+    let all = join(standing, ",")
+    let unfiltered = "DASLLAMA_TEST_FAMILY= DASLLAMA_TEST_ARMS= DASLLAMA_TEST_CATEGORIES= "
+    for (env in fixed_array("FAMILY=llama", "ARMS=fxarm", "CATEGORIES=fxcat")) {
+        var inherited : string
+        t |> equal(run_runner("--area {all} --das /usr/bin/true", inherited, "{unfiltered}DASLLAMA_TEST_{env} "), 0,
+            "the run under an inherited {env} exits clean:\n{inherited}")
+        t |> success(find(inherited, "START test_kernel_coverage.das") >= 0 && find(inherited, "DASLLAMA_KERNEL_CENSUS_WHOLE=1") < 0,
+            "an inherited {env} leaves the knob off:\n{inherited}")
+    }
 }
 
 var private g_census_verdict_ran = false   //! whether a verdict block below ran

@@ -9,6 +9,7 @@ require dasllama/dasllama_gguf
 require dasllama/dasllama_layout   // q8_gather_rows - the row-major gather the device split equals
 require dasllama/dasllama_common    // dequant_kq_plane_sb - the plane dequant the f32 fallback must match
 require dasllama/dasllama_load   // load_model_ - the load's decline of an unread tensor type
+require dasllama/dasllama_gpu_tier   // with_cpu_home_: the decline cells' loads are the CPU home's
 require dasllama/dasllama_image   // the home mint a q8 load runs through (its [init] registers it)
 require dasllama/dasllama_tower   // tower_read_gemm_q8: the q8 lane's read of a Q8_0 GEMM as stored
 require dasllama/dasllama_arch_llama   // the llama arch the demotion cells' synthetic files declare
@@ -105,8 +106,10 @@ def private load_panic(bytes : array<uint8>; name : string) : string {
         fwrite(f, bytes)
     }
     return panic_text() ${
-        var m <- load_model_(path, QuantMode.q8)
-        delete m
+        with_cpu_home_() {   //! the subject is the gguf reader's decline: the load is the CPU home's, asked by name
+            var m <- load_model_(path, QuantMode.q8)
+            delete m
+        }
     }
 }
 
@@ -339,51 +342,55 @@ def test_tower_read_gemm_q8_stored(t : T?) {
     t |> success(moved > 0, "the control - the dequantized blocks requantize to other quants ({moved} moved)")
 }
 
-[test(description = "On a synthetic 10-block Q8_0 tensor (10 rows of 32) the laid q8 read (`tower_read_gemm_q8_laid`) under the load's repacking backend writes the bytes of a plain read repacked in place, at its offset alone, and without `rep` the plain read's; the control - the backend's interleave differs from the row-major read", timeout = 600)]
+[test(description = "On a synthetic 40-block Q8_0 tensor (40 rows of 32) the laid q8 read (`tower_read_gemm_q8_laid`) under the load's repacking backend writes the bytes of a plain read repacked in place, at its offset alone, and without `rep` the plain read's; the control - the backend's interleave differs from the row-major read. On a load backend that lays row-major the repacked half skips by name", timeout = 600)]
 def test_tower_read_gemm_q8_laid(t : T?) {
     var data <- synth_q8_0_bytes()
-    data |> push_from(synth_q8_0_bytes())   //! 10 rows: a full row group of the interleave and a tail
-    let gg <- synth_gguf(GGML_TYPE_Q8_0, 320l, data)
+    for (_ in range(7)) {   //! 40 rows: two full row groups of the widest interleave (16 rows) and a tail
+        data |> push_from(synth_q8_0_bytes())
+    }
+    let gg <- synth_gguf(GGML_TYPE_Q8_0, 1280l, data)
     var m <- parse_gguf_meta(gg)
-    let rep = select_matmul_backend_for_load_()
-    t |> success(rep, "this box's load backend repacks the q8 planes - the case under test")
     var @scratch wscratch : array<float>
     var ref_q, laid_q, flat_q : array<int8>
     var ref_s, laid_s, flat_s : array<float>
-    ref_q |> resize(352)
-    laid_q |> resize(352)
-    for (i in range(352)) {
+    ref_q |> resize(1312)
+    laid_q |> resize(1312)
+    for (i in range(1312)) {
         ref_q[i] = int8(i % 7 - 3)
         laid_q[i] = ref_q[i]
     }
-    ref_s |> resize(11)
-    laid_s |> resize(11)
-    tower_read_gemm_q8(m, gg, "t", ref_q, ref_s, wscratch, 32l, 320l, "test")
+    ref_s |> resize(41)
+    laid_s |> resize(41)
+    tower_read_gemm_q8(m, gg, "t", ref_q, ref_s, wscratch, 32l, 1280l, "test")
     flat_q := ref_q
     flat_s := ref_s
-    repack_q8q8_weight(ref_q, ref_s, 32l, 32l, 10l)
-    tower_read_gemm_q8_laid(m, gg, "t", laid_q, laid_s, wscratch, 32l, 32l, 320l, true, "test")
+    var plain_q : array<int8>
+    var plain_s : array<float>
+    plain_q |> resize(1312)
+    plain_s |> resize(41)
+    tower_read_gemm_q8_laid(m, gg, "t", plain_q, plain_s, wscratch, 32l, 32l, 1280l, false, "test")
+    var unlaid = 0
+    for (i in range(32, 1312)) {
+        unlaid += plain_q[i] == flat_q[i] ? 0 : 1
+    }
+    t |> equal(unlaid, 0, "without `rep` the laid read is the plain read")
+    if (!select_matmul_backend_for_load_()) {
+        t |> skip("this box's load backend lays q8 planes row-major: the repacked laid read has no case here")
+        return
+    }
+    repack_q8q8_weight(ref_q, ref_s, 32l, 32l, 40l)
+    tower_read_gemm_q8_laid(m, gg, "t", laid_q, laid_s, wscratch, 32l, 32l, 1280l, true, "test")
     var differ = 0
     var moved = 0
-    for (i in range(352)) {
+    for (i in range(1312)) {
         differ += laid_q[i] == ref_q[i] ? 0 : 1
         moved += flat_q[i] == ref_q[i] ? 0 : 1
     }
-    for (i in range(11)) {
+    for (i in range(41)) {
         differ += laid_s[i] == ref_s[i] ? 0 : 1
     }
     t |> equal(differ, 0, "the laid read equals the plain read repacked in place, the bytes before its offset untouched")
     t |> success(moved > 0, "the control - the interleave moves {moved} quants off the row-major read")
-    var plain_q : array<int8>
-    var plain_s : array<float>
-    plain_q |> resize(352)
-    plain_s |> resize(11)
-    tower_read_gemm_q8_laid(m, gg, "t", plain_q, plain_s, wscratch, 32l, 32l, 320l, false, "test")
-    var unlaid = 0
-    for (i in range(32, 352)) {
-        unlaid += plain_q[i] == flat_q[i] ? 0 : 1
-    }
-    t |> equal(unlaid, 0, "without `rep` the laid read is the plain read")
 }
 
 [test(description = "A synthetic F16 tensor [2][3] laid by `tower_put_halves` at [3][4] past an offset lands its halfwords as stored on the padded pitch, zero halfwords in the pad column and the pad row, and leaves the bytes before its offset alone; the control - the prefill differs from every byte it writes", timeout = 600)]

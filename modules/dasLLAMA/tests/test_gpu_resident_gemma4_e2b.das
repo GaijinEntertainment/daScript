@@ -522,7 +522,11 @@ def private release_within(t : T?; tag : string;
 [test(description = "On a discrete home a gemma-4-E2B Q8_0 load with the device token gather off fails naming the per-layer embedding table, which the lane carries on the device alone; the gather-on loads of the same file are its control", standalone = "own_load: a load the product refuses")]
 def test_gpu_resident_gemma4_e2b_gather_off_refused(t : T?) {
     own_load("a load the product refuses: the gather off on a per-layer-embedding model")
-    return if (!family_on(t, "gemma4e") || !discrete_home_asked())
+    return if (!family_on(t, "gemma4e"))
+    if (!discrete_home_asked()) {
+        t |> skip("no discrete home is asked: the per-layer embedding table's refusal is a discrete home's load")
+        return
+    }
     let path = path_join(models_dir(), "gemma-4-E2B-it-Q8_0.gguf")
     return if (!model_available(t, path))
     var why = ""
@@ -856,29 +860,6 @@ def private tail_cut_rows(var h : Held; m : Model) {
     }
     delete prompt
     delete other
-}
-
-//! the CUDA pre-step on one form: the counters a 40-row prompt and one step on `PRE_STEP_TOK` moved (held), the window's last side
-//! row and the step's side row as the device built them
-//! the prefill counter's control on the CUDA home: a prompt under the server's prefill pin (`set_resident_prefill_allowed(false)`,
-//! put back) passes to the CPU rails as `pinned_off`, the window chain's count stays and the CUDA driver serves no position
-def private cuda_prefill_pinned_off(var h : Held; m : Model) {
-    var prompt <- resident_prompt(40l)
-    var sc <- create_session(m, mirror_kv_dtype())
-    let served0 = gpu_resident_prefills_()
-    let c0 = cuda_positions_served()
-    let pinned0 = pass_count("pinned_off")
-    let allowed0 = resident_prefill_allowed()
-    set_resident_prefill_allowed(false)
-    forward_prefill(m, sc, prompt, 40l, 0l)
-    set_resident_prefill_allowed(allowed0)
-    h |> held_equal(gpu_resident_prefills_(), served0, "control: under the server's prefill pin the window chain served no prompt - its counter stays")
-    h |> held_fact(pass_count("pinned_off") - pinned0 >= 1l, "control: the prompt passed to the CPU rails as pinned_off ({pass_count("pinned_off") - pinned0} counted)")
-    if (c0 >= 0l) {
-        h |> held_equal(cuda_positions_served(), c0, "control: the pinned-off prompt: the CUDA driver served no position")
-    }
-    delete sc
-    delete prompt
 }
 
 //! one short greedy chat turn on `m` (its context cut to 512 for the turn, put back): the continuation alone, decoded

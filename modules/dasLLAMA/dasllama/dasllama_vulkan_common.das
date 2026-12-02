@@ -21,6 +21,7 @@ require dasllama/dasllama_gemm_schema
 require dasllama/dasllama_gpu_knee   // the short window's split rule and knee, shared with the Metal home
 require dasllama/dasllama_env
 require dasllama/dasllama_config
+require dasllama/dasllama_lever   // with_put_back: the wave seat's pin handed back however its block leaves
 require math
 require strings
 require daslib/strings_boost
@@ -1250,13 +1251,13 @@ def public vk_ext_roster(phys : VkPhysicalDevice) : array<VkExtEntry> {
             knob = "DASLLAMA_VK_REBAR", off = !g_env_vulkan.vk_rebar,
             rides = "uploads write straight into VRAM; without it every upload stages through host memory"),
         VkExtEntry(name = "maxStorageBufferRange", present = props.limits.maxStorageBufferRange > 0u,
-            rides = "one side of a whole-model driver's K/V mirror slab - a contiguous run of attention layers - binds as one range ({int(props.limits.maxStorageBufferRange >> 20u)} MiB here): every stream's region shares it, so the region count divides each stream's context, and the widest layer's rows bound it; a layer past it declines the driver, and the load fails; a hyper-connection model's mixer inject rows and window panels bind as one range each and decline the seats past it, and a routed layer's hot expert pool binds each plane as one range and keeps its experts on the host past it; the tower driver (the vision and audio towers, the audio fronts and the VAD) binds a tower's gathered weights, its largest scratch buffer, canary's rel table and the VAD's slab as one range each, and declines `shape` past it; the transducer seat (`register_rnnt_gpu`'s Vulkan decode) binds its weight planes and per-clip planes as one range each, and declines `shape` past it; the TTS seats bind each weight slab and each scratch slot as one range and decline a slot past it (the Pocket codec's column slots at a long chunk)"),
+            rides = "one side of a whole-model driver's K/V mirror slab - a contiguous run of attention layers - binds as one range ({int(props.limits.maxStorageBufferRange >> 20u)} MiB here): every stream's region shares it, so the region count divides each stream's context, and the widest layer's rows bound it; a layer past it declines the driver, and the load fails; a hyper-connection model's mixer inject rows, norm rows and window panels bind as one range each, and past it the driver declines and the load fails, and a routed layer's hot expert pool binds each plane as one range and keeps its experts on the host past it; the tower driver (the vision and audio towers, the audio fronts and the VAD) binds a tower's gathered weights, its largest scratch buffer, canary's rel table and the VAD's slab as one range each, and declines `shape` past it; the transducer seat (`register_rnnt_gpu`'s Vulkan decode) binds its weight planes and per-clip planes as one range each, and declines `shape` past it; the TTS seats bind each weight slab and each scratch slot as one range and decline a slot past it (the Pocket codec's column slots at a long chunk)"),
         VkExtEntry(name = "minStorageBufferOffsetAlignment dividing {RAIL_META_ALIGN} B",
             present = props.limits.minStorageBufferOffsetAlignment > 0ul && RAIL_META_ALIGN % int64(props.limits.minStorageBufferOffsetAlignment) == 0l,
-            rides = "the whisper decoder's GEMV records, each bound as a view of the schedule plane at a {RAIL_META_ALIGN}-byte multiple ({int64(props.limits.minStorageBufferOffsetAlignment)} B here); without it the decoder declines `align` and the CPU chain decodes"),
+            rides = "the whisper decoder's GEMV records, each bound as a view of the schedule plane at a {RAIL_META_ALIGN}-byte multiple ({int64(props.limits.minStorageBufferOffsetAlignment)} B here); without it the decoder declines `align`: a CPU image decodes on the CPU chain, a Vulkan image refuses by name"),
         VkExtEntry(name = "maxComputeSharedMemorySize of {int(ROW_SLAB_SMALL_WG_BYTES)} B or more", present = props.limits.maxComputeSharedMemorySize >= ROW_SLAB_SMALL_WG_BYTES,
             knob = "DASLLAMA_VK_WG_CAP", off = props.limits.maxComputeSharedMemorySize >= ROW_SLAB_SMALL_WG_BYTES && vk_wg_cap(props.limits.maxComputeSharedMemorySize, g_env_vulkan.vk_wg_cap) < ROW_SLAB_SMALL_WG_BYTES,
-            rides = "the row slabs of the add+rms family and the prefill-attention prep ({int(props.limits.maxComputeSharedMemorySize)} B here): their 8192-float stamps at {int(ROW_SLAB_WG_BYTES)} B or more, their {RDEC_AR_SMALL_DIM}-float twins under it; without either the deltanet and prefill-attention chains stay on the CPU rail"),
+            rides = "the row slabs of the add+rms family and the prefill-attention prep ({int(props.limits.maxComputeSharedMemorySize)} B here): their 8192-float stamps at {int(ROW_SLAB_WG_BYTES)} B or more, their {RDEC_AR_SMALL_DIM}-float twins under it; without either the whole-model driver's arm refuses the device and the load fails"),
         VkExtEntry(name = "VK_NV_cooperative_vector", present = cooperative_vector_supported(phys),
             rides = "enabled on the device; no kernel reads it yet"),
         VkExtEntry(name = "VK_KHR_portability_enumeration (instance)", present = instance_extension_available("VK_KHR_portability_enumeration"),
@@ -3818,6 +3819,19 @@ def set_vk_alt_device_rules_(on : bool) {
 
 //! PROBE SEAM: what `set_vk_alt_device_rules_` last wrote
 def vk_alt_device_rules_() : bool => g_vk_alt_device_on
+
+//! PROBE SEAM: `blk` with the decode attention's wave pinned to `wave` workgroups, the device's own put back however `blk`
+//! leaves: a command recorded inside splits its keys by the pin (`ARCHITECTURE_GPU_SHARED_ATTN.md#vk-decode-attn-split`)
+def with_vk_attn_wave_(wave : int; blk : block<() : void>) {
+    verify(g_gpu != null, "with_vk_attn_wave_: no Vulkan device is up")
+    let own = g_gpu.attn_wave
+    g_gpu.attn_wave = wave
+    with_put_back($ {
+        g_gpu.attn_wave = own
+    }) {
+        invoke(blk)
+    }
+}
 
 //! the served set of a pin, a box's stored set and a device's own: the pin's bits alone where it is 0 or more, else the two joined
 def vk_alt_served_of(pin, stored, device : int64) : int64 => pin >= 0l ? pin : (stored | device)

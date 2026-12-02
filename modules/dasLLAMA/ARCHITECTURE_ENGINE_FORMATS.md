@@ -60,8 +60,8 @@ anchor.
   single-sourcing them is generator-rail work, never a hand-merge. Float multiply order in the
   builders is contractual (parity-pinned).
 - **`dasllama_gguf.das`** - the GGUF container: KV/tensor descriptors, the byte-level reader, the
-  mapping, and the record writers and rewritten head a file written from another takes. Codecs live
-  in `dasllama_convert`; this file finds bytes, it does not decode them.
+  mapping, the record writers and rewritten head a file written from another takes, and the load's
+  NextN head ask. Codecs live in `dasllama_convert`; this file finds bytes, it does not decode them.
 - **`dasllama_layout.das`** - disk-format -> compute-layout transforms at LOAD scope: the blob
   transform, the CPU repack walkers, the GPU tier gathers, the per-region Q8_0 quants and
   halfword scales -> Metal-34B block writer (`q8_region_to_metal_blob`), the GGUF Q8_0 blocks'

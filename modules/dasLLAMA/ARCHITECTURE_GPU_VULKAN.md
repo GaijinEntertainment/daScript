@@ -26,7 +26,7 @@ The module gate's nine Vulkan checks (`REVIEW.das`) read these files. `check_khr
 reads `class template KqCm2BatchT` in `dasllama_gpu_kernels_discrete.das` and licenses no names: its
 `khr_stage16` is declared abstract. `check_ar_max_dim_triple` reads `RDEC_AR_MAX_DIM` in
 `dasllama_gpu_tier.das`, the extent of `ArBase`'s `row` slab (its `ROW_CAP`) in `dasllama_gpu_kernels_discrete.das` and the
-`c.dim` cap of `attn_dec_shape_ok` in `dasllama_blocks.das`, and licenses no names: the three
+row stash `ROW_CAP` of `ArCombG4T` in the same file, and licenses no names: the three
 numbers agree, and every small-slab stamp's `ROW_CAP` in `dasllama_vulkan_classes.das` is `RDEC_AR_SMALL_DIM`.
 `check_khr_rot_alternates` reads every `[vk_dispatch]` name of the form `<format>_batch_khr_cls` in
 `dasllama_vulkan_classes.das` and requires its `<format>_batch_khr_rot_cls` alternate declared with

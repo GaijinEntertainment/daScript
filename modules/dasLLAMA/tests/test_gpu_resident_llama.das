@@ -66,7 +66,7 @@ require ?vulkan dasllama/dasllama_vulkan_common   // nolint:STYLE030,LINT019 - C
 //   (`greedy_chain_rows`) on the Q8_0 file, on both homes; the Q5_1 mint's q51 tag on every dense plane on the Vulkan home.
 // - Llama-3.2-1B Q8_0: on the Vulkan home the batched bench row at two regions; on the CUDA home the N-row command's
 //   batched rows at two regions and at twelve (on the rows tensor leaf and with its knee off), the q8_0 K/V mirror's forced
-//   feeds at one window and two, the route-off load running the window and eight steps on the CPU rails, and the window
+//   feeds at one window and two, and the window
 //   chain's planes taken at the arm (a load under the window-fault seat refusing a prompt window by name, then the
 //   one-region form, the seat lifted, holding the planes before any prompt). The kernel
 //   skip (`kernel_skip_rows`) runs on both homes on the default form, after its feeds. On the CUDA home two lifecycle cells
@@ -207,7 +207,7 @@ def private llama_codec_rows(t : T?; var c : LlamaCodec; m : Model; form : Model
         }
         c.q8_ran = true
     } elif (form.on_gpu && form.kv_asked && form.kv == KVDtype.tq4) {
-        c.tq4 <- codec_device_rows(t, m, 40l, KVDtype.tq4, false)
+        c.tq4 <- codec_device_rows(t, m, 40l, KVDtype.tq4)
         c.tq4_ran = true
     } elif (!form.on_gpu && form.kv == KVDtype.q8_0 && c.q8_ran) {
         c.q8_cpu |> reserve(length(c.prompts))
@@ -341,7 +341,7 @@ def private segments_on(t : T?; var m : Model; title : string) {
     reset_gpu_cpu_passes()
 }
 
-//! the segment form: two regions, the planes on the host (the declines' CPU prefill reads them), the segment window
+//! the segment form: two regions, loaded through `load_model_` (the declines fail by name), the segment window
 def private segment_form() : ModelForm => device_form(regions = 2l, host = true, pf_window_rows = SEG_WINDOW)
 
 //! `cpus` added to `forms` where the build serves the Metal home: the
@@ -747,7 +747,7 @@ def test_gpu_resident_llama_1b(t : T?) {
     if (r.feeds.cuda) {
         skip_cell(t, "{FILE_1B}: bench_tg_batched_rep's refusal and served rep: {vulkan_home_why("the batched bench row is the Vulkan home's cell")}")
     } else {
-        skip_cell(t, "{FILE_1B}: the N-row command's batched rows, the q8_0 mirror's feeds and the route-off load: {cuda_home_why()}")
+        skip_cell(t, "{FILE_1B}: the N-row command's batched rows and the q8_0 mirror's feeds: {cuda_home_why()}")
     }
     tensor_carrier_held(t, FILE_1B)
     let ran = with_cpu_and_gpu_model(t, "llm", "Llama-3.2-1B-Instruct-Q8_0.gguf", REGIONS_RIG_CTX, forms, parity = true) $(var m, form) {
@@ -1473,7 +1473,7 @@ def test_gpu_resident_smollm2(t : T?) {
 
 let private TINYLLAMA_CTX = 2048l   //! tinyllama's own context: its cells read at it, the past-the-context cell cutting it
 
-[test(description = "tinyllama Q8_0 on its q8 uncached CPU form, on every box: a text running past the context embeds to a finite unit vector at cosine above 0.9999 to its leading seq_len tokens alone, the chat model file naming no pooling defaults to mean pooling, the chat engine's first-turn prefill equals the hand-built Zephyr sequence, and under a TokenConstraint the sampler emits only admitted tokens, walks the whole row, flags a dead end and a scheduler stream finishes constraint; on the Vulkan home the kernel coverage census runs the resident dense ladder and the per-op rails' batched steps at 2, 4 and 8 sessions, and under a tq4 mirror a prefill and two steps on tq4's four-head slab; each form loads once")]
+[test(description = "tinyllama Q8_0 on its q8 uncached CPU form, on every box: a text running past the context embeds to a finite unit vector at cosine above 0.9999 to its leading seq_len tokens alone, the chat model file naming no pooling defaults to mean pooling, the chat engine's first-turn prefill equals the hand-built Zephyr sequence, and under a TokenConstraint the sampler emits only admitted tokens, walks the whole row, flags a dead end and a scheduler stream finishes constraint; on the Vulkan home the kernel coverage census runs the resident dense ladder and its batched steps at 2, 4 and 8 mirror-codec sessions, and under a tq4 mirror a prefill and two steps on tq4's four-head slab; each form loads once")]
 def test_gpu_resident_tinyllama(t : T?) {
     return if (!family_on(t, "llama"))
     var forms <- [cpu_cells_form(uncached = true)]

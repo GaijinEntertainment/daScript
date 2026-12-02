@@ -136,7 +136,7 @@ struct and the body; a stamp sets the template constants its home needs and maps
 | `GkPleFinish` | `MetalPleFinish` (`XSCALE`: the projection's 1 / sqrt(dim) in the finish, `rsqrt`) | `PleFinish` (the projection arrives scaled, `1 / sqrt`) | `XSCALE`, `RSQRT`; 256 lanes a slice on both |
 | `GkRnntPred` / `GkRnntJoint` / `GkRnntPick` | `MetalRnntGates`, `MetalRnntProj` (`GATES` off), `MetalRnntJoint`, `MetalRnntPick` | `RnntGates`, `RnntProj`, `RnntJoint`, `RnntPick` | `GATES`; the pick's `WG` 256 on both (`ARCHITECTURE_MEDIA_ASR.md#rnnt-device-decode`) |
 | `GkCtcPick` | `MetalCtcPick` | `CtcPick` | nothing; 256 lanes a frame on both, the argmax on `GkWgArgmax` (`ARCHITECTURE_MEDIA_ASR.md#gigaam-planes`) |
-| `GkDwConvRows` | `MetalG4aDw` (`FORM` 1), `MetalCnDw` / `MetalPkDw` (2), `MetalGaDw` / `MetalGaDwH` (3, `TAP_F16`: the taps the carrier's halfwords at binding 3), `MetalSt2PoolDw` (0) | `TowerDwConv5`, `TowerCnDw` / `TowerPkDw`, `TowerGaDw` / `TowerGaDwH`, `TtsPoolDw` | `FORM`, `K`, `TAP_MAJOR`, `TAP_F16` |
+| `GkDwConvRows` | `MetalG4aDw` (`FORM` 1), `MetalCnDw` / `MetalPkDw` (2), `MetalGaDw` / `MetalGaDwH` (3, `TAP_F16`: the taps the carrier's halfwords at binding 3), `MtTtsPoolDw` (0) | `TowerDwConv5`, `TowerCnDw` / `TowerPkDw`, `TowerGaDw` / `TowerGaDwH`, `TtsPoolDw` | `FORM`, `K`, `TAP_MAJOR`, `TAP_F16` |
 | `GkVadEnc` | `MetalVadEnc` | `TowerVadEnc` | nothing; 128 lanes a chunk on both |
 | `GkVadLstm` | `MetalVadLstm` | `TowerVadLstm` | `PTR_LOADS`: the Metal stamp reads the recurrent rows off a pointer, the SPIR-V stamp indexes them (SPIR-V takes no `addr`); one workgroup of 1024 on both, the recurrence's weights in registers |
 

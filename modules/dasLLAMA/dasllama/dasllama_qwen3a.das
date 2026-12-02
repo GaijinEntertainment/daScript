@@ -628,7 +628,7 @@ def qwen3a_encode(t : Qwen3aTower; var s : EncoderState; var cs : Qwen3aConvStat
     if (npos > t.core.n_ctx) {
         panic("qwen3a_encode: window has {npos} positions, tower sized for {t.core.n_ctx}")
     }
-    if (t.cq8) {   // requant image for the cblob trio (cout: 13×feat rows; mm1/mm2: npos×d)
+    if (t.cq8 && t.core.dev_backend == TowerDev.none) {   // the CPU chain's requant image for the cblob trio (cout: 13×feat rows; mm1/mm2: npos×d)
         let need = max(QWEN3A_TOK_PER_CHUNK * 16l * nch, npos * d)
         cs.xq |> grow_resize(need)
         cs.xs |> grow_resize(need / 32l)

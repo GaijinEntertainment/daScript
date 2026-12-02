@@ -20,7 +20,7 @@ require _embedding_cells   // the embedding cells on a loaded model, and the car
 // pooling (`{arch}.pooling_type`) and ends every text with EOS (`add_eos_token`); a chat model names neither and is read by the
 // mean. Each model file's embedding cells run on its block's forms (`_embedding_cells.das`, the Qwen3-Embedding Metal cell
 // among them in `test_gpu_resident_qwen3.das`); the fresh-session cell's loads are its own. It skips off the JIT and without
-// its carriers.
+// its carriers; the no-output-layer cell, the CPU and Metal homes' loads, skips where a discrete home is armed.
 
 [test(description = "`session_keeps_rows_only` is false exactly for recurrent state, a NextN head and the per-layer n-gram ring")]
 def test_embeddings_session_rules(t : T?) {
@@ -56,34 +56,35 @@ def test_embeddings_batch_fresh_sessions(t : T?) {
         let emb_path = path_join(models_dir(), "Qwen3-Embedding-0.6B-Q8_0.gguf")
         let other_path = path_join(models_dir(), "tinyllama-1.1b-chat-v1.0.Q8_0.gguf")
         return if (!jit_model_available(tt, path) || !jit_model_available(tt, emb_path) || !jit_model_available(tt, other_path))
-        var emb <- load_model_(emb_path, QuantMode.q8)
-        moe_gpu_drop_model()   //! a device tier arms the next load: the embedding model reads on the CPU both times, so the two reads compare
-        var inscope before <- embed(emb, EMB_DOCS[0])
-        var m <- load_model_uncached(path, QuantMode.q8)
-        tt |> success(!session_keeps_rows_only(m.config), "the carrier keeps recurrent state past its rows - the fresh-session arm")
-        var texts <- batch_texts()
-        let fresh_builds = embed_pool_builds()
-        let worst = batch_vs_single(m, texts, POOLING_MEAN, 0l, EMBED_WINDOW_ROWS)
-        tt |> equal(embed_pool_builds(), fresh_builds, "the recurrent model's batch and singles took no pooled session - the pool, keyed to the embedding model, was never rebuilt")
-        tt |> success(worst > 0.9999, "the recurrent model's batch against its singles: least cosine {worst}")
-        let shifted = batch_vs_single(m, texts, POOLING_MEAN, 0l, EMBED_WINDOW_ROWS, 1)
-        tt |> success(shifted < 0.9999, "the control: against another text's single the bar misses ({shifted})")
-        var other <- load_model_uncached(other_path, QuantMode.q8)
-        let builds = embed_pool_builds()
-        var inscope other_v <- embed(other, EMB_DOCS[0])
-        tt |> equal(builds + 1, embed_pool_builds(), "another pooled model's geometry rebuilds the pool")
-        var inscope other_again <- embed(other, EMB_DOCS[1])
-        tt |> equal(builds + 1, embed_pool_builds(), "the control: the same model's next call keeps the pool")
-        tt |> equal(other.config.dim, long_length(other_v), "tinyllama reads its own width")
-        delete other
-        var inscope after <- embed(emb, EMB_DOCS[0])
-        tt |> equal(builds + 2, embed_pool_builds(), "... and the embedding model's next call rebuilds it back")
-        tt |> success(cosine(before, after) > 0.99999, "the embedding model's pooled session reads the same vector after another model ran ({cosine(before, after)})")
-        var inscope after_other <- embed(emb, EMB_DOCS[1])
-        tt |> success(cosine(before, after_other) < 0.99999, "the control: another text's read misses the bar ({cosine(before, after_other)})")
-        delete texts
-        delete m
-        delete emb
+        with_cpu_home_() {   //! the pool and the reads are the CPU rails': every load is the CPU home's, asked by name
+            var emb <- load_model_(emb_path, QuantMode.q8)
+            var inscope before <- embed(emb, EMB_DOCS[0])
+            var m <- load_model_uncached(path, QuantMode.q8)
+            tt |> success(!session_keeps_rows_only(m.config), "the carrier keeps recurrent state past its rows - the fresh-session arm")
+            var texts <- batch_texts()
+            let fresh_builds = embed_pool_builds()
+            let worst = batch_vs_single(m, texts, POOLING_MEAN, 0l, EMBED_WINDOW_ROWS)
+            tt |> equal(embed_pool_builds(), fresh_builds, "the recurrent model's batch and singles took no pooled session - the pool, keyed to the embedding model, was never rebuilt")
+            tt |> success(worst > 0.9999, "the recurrent model's batch against its singles: least cosine {worst}")
+            let shifted = batch_vs_single(m, texts, POOLING_MEAN, 0l, EMBED_WINDOW_ROWS, 1)
+            tt |> success(shifted < 0.9999, "the control: against another text's single the bar misses ({shifted})")
+            var other <- load_model_uncached(other_path, QuantMode.q8)
+            let builds = embed_pool_builds()
+            var inscope other_v <- embed(other, EMB_DOCS[0])
+            tt |> equal(builds + 1, embed_pool_builds(), "another pooled model's geometry rebuilds the pool")
+            var inscope other_again <- embed(other, EMB_DOCS[1])
+            tt |> equal(builds + 1, embed_pool_builds(), "the control: the same model's next call keeps the pool")
+            tt |> equal(other.config.dim, long_length(other_v), "tinyllama reads its own width")
+            delete other
+            var inscope after <- embed(emb, EMB_DOCS[0])
+            tt |> equal(builds + 2, embed_pool_builds(), "... and the embedding model's next call rebuilds it back")
+            tt |> success(cosine(before, after) > 0.99999, "the embedding model's pooled session reads the same vector after another model ran ({cosine(before, after)})")
+            var inscope after_other <- embed(emb, EMB_DOCS[1])
+            tt |> success(cosine(before, after_other) < 0.99999, "the control: another text's read misses the bar ({cosine(before, after_other)})")
+            delete texts
+            delete m
+            delete emb
+        }
     }
 }
 
@@ -129,7 +130,7 @@ def private no_output_layer_cells(t : T?; m : Model; file, home : string; q8, lo
 [test(description = "Qwen3-Embedding-0.6B f16 and Q8_0, files that declare an embedding model over a tied table, load with no output layer and the table held once - the f16 file's as its exact fp32 rows, the Q8_0 file's as its q8 rows - on the CPU home and on the Metal home, read the card's cosine matrix within EMB_BAR on both, and a decode step or a prefill asking either for logits fails naming the missing output layer")]
 def test_embedding_model_has_no_output_layer(t : T?) {
     own_load("asserts on the load itself - the staged planes it lands on: no classifier plane on either home")
-    if (moe_gpu_bake_tag() != "" || get_metal_mode() != MetalMode.off) {
+    if (!empty(asked_image_tag())) {
         t |> skip("the CPU and Metal homes' loads: a discrete home is armed")
         return
     }

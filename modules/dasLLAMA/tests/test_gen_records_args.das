@@ -12,6 +12,7 @@ require math
 require strings
 require daslib/strings_boost
 require daslib/env_registry
+require dasllama/dasllama_env   // registered_env_names: the knobs the env receipt may name
 
 // Model-free instruments for the measurement orchestrator's pure seams: the pybench args
 // builder's per-tool arms, the GPU-pair roster, the ZERO-cells refusal, the receipt form, the
@@ -389,6 +390,15 @@ def test_bench_env_line_spells_home_as_tilde(t : T?) {
     }
     t |> success(find(line, "DASLLAMA_MODELS_DIR=~/\"my models\"") >= 0, "the env receipt spells the home ~ outside the quotes a value with a space needs: {line}")
     t |> success(find(line, "/Users/") < 0, "no home directory survives in the env receipt")
+}
+
+[test(description = "Every DASLLAMA_ name the env receipt records (`BENCH_ENV_VARS`) is a knob the engine registers, so the receipt names no deleted knob")]
+def test_bench_env_vars_are_registered(t : T?) {
+    var inscope known <- registered_env_names()
+    for (name in BENCH_ENV_VARS) {
+        continue if (!starts_with(name, "DASLLAMA_"))
+        t |> success(has(known, name), "{name} is in the env receipt but no EnvConfig declares it")
+    }
 }
 
 [test(description = "`tts_ref_args` runs the torch arm on the tts venv with one model at the das voice, the asked device, limit, passes and threads, the mlx arm with the mlx engine and no device, and the engine name follows the package")]

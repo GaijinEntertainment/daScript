@@ -7,11 +7,15 @@ require ../performance/fetch_models.das   // FetchArgs - the settling command's 
 require daslib/clargs
 require dasllama/dasllama_gguf   // MODEL_TIER_CEILING_BYTES: a file past it is a category's
 require _model_categories   // model_category: the category that holds a file
+require run   // spec_files_of: the runner census's text read of the table
+require ../../../utils/common/verified_download.das   // verified_download: the rail fetch_models downloads through
+require daslib/fio
+require ../../../tests/dasHV/_dashv_test_common.das   // with_test_server: the hub stand-in a failed fetch reads
 
 // The shape invariants of the model-set table (../performance/model_specs.das, re-exported by
 // profile_common — the one source of truth behind llm_catalog / official_catalog /
 // models_provenance). Model-free data checks: a malformed row reds every PR before any box
-// fetches or measures against it.
+// fetches or measures against it. The online fetch skips (OFFLINE) where huggingface.co does not answer.
 
 [test(description = "Every model_specs row has a unique file key and unique display name, every official row pins provenance and parity evidence, and evidence carries exactly one prompt form while arm flags never appear without evidence")]
 def test_model_specs_invariants(t : T?) {
@@ -385,6 +389,208 @@ def test_fetch_models_flags(t : T?) {
     }
 }
 
+[test(description = "fetch_models --run classifies a listed file by its provenance entry - a url fetches, a quantize recipe mints, any other recipe converts, no row or a row pinning nothing is unfetchable -, adds a fetched row's companions the directory lacks once, sums the fetched bytes, reads the runner's list, says each kind's line, refuses a plan short of room by how much, and names a gated file's 401 or 403 a file that needs access")]
+def test_fetch_plan(t : T?) {
+    let fetched = ProvEntry(name = "a.gguf", root = "llm", url = "https://huggingface.co/o/r/resolve/0123/a.gguf", bytes = 100l, sha256 = "aa")
+    let minted = ProvEntry(name = "m.gguf", root = "llm", quantize = QuantizeRecipe(source = "src.gguf", imatrix = "m.imatrix", fmt = "IQ1_S", token_type = "q8_0"))
+    let converted = ProvEntry(name = "v.gguf", root = "llm", recipe = "convert: a script")
+    let bare = ProvEntry(name = "r.gguf", root = "llm")
+    t |> run("each kind is its entry's: a url first, then a quantize recipe, then any recipe, else none") @(t : T?) {
+        t |> equal(fetch_kind(fetched), FetchKind.fetch, "a url fetches")
+        var both = minted
+        both.url = "https://huggingface.co/x"
+        t |> equal(fetch_kind(both), FetchKind.fetch, "a published mint fetches")
+        t |> equal(fetch_kind(minted), FetchKind.mint, "a quantize recipe with no url mints")
+        t |> equal(fetch_kind(converted), FetchKind.convert, "another recipe converts")
+        t |> equal(fetch_kind(bare), FetchKind.unfetchable, "a row pinning nothing is unfetchable")
+    }
+    t |> run("the runner's list reads back as (name, asked), a line a file, the lines with no tab left out") @(t : T?) {
+        let listed <- missing_list_parse("a.gguf\ttest_x.das, test_y.das\nsub/b.gguf\ttest_z.das\nnoise\n\n")
+        t |> equal(length(listed), 2, "two files: {listed}")
+        t |> equal(listed[0].name, "a.gguf", "the first file")
+        t |> equal(listed[0].asked, "test_x.das, test_y.das", "with the files that name it")
+        t |> equal(listed[1].name, "sub/b.gguf", "a subfolder's file by its path")
+    }
+    t |> run("the plan: a kind a file, a fetched row's absent companions once, the fetched bytes summed") @(t : T?) {
+        let dir = path_join(test_temp_dir(), "dasllama_fetch_plan")
+        mkdir_rec(dir)
+        fopen(path_join(dir, "c_have.gguf"), "wb") $(f) {
+            f |> fwrite("x")
+        }
+        let c_have = ProvEntry(name = "c_have.gguf", root = "llm", url = "https://huggingface.co/c_have", bytes = 7l, sha256 = "cc")
+        let c_new = ProvEntry(name = "c_new.gguf", root = "llm", url = "https://huggingface.co/c_new", bytes = 20l, sha256 = "dd")
+        var inscope entries <- [fetched, minted, converted, bare, c_have, c_new]
+        var inscope companions : table<string; array<string>>
+        companions["a.gguf"] <- ["c_have.gguf", "c_new.gguf", "m.gguf"]
+        let listed <- [(name = "a.gguf", asked = "t1.das"), (name = "m.gguf", asked = "t2.das"), (name = "v.gguf", asked = "t3.das"),
+                       (name = "r.gguf", asked = "t4.das"), (name = "u.gguf", asked = "t5.das")]
+        var inscope plan <- fetch_plan(listed, entries, companions, dir)
+        let names <- [for (item in plan.items); item.name]
+        t |> equal(join(names, ","), "a.gguf,c_new.gguf,m.gguf,v.gguf,r.gguf,u.gguf", "each listed file once, a fetched row's absent companion beside it, the one on disk and the one listed already not again")
+        let kinds <- [for (item in plan.items); int(item.kind)]
+        t |> equal(join([for (k in kinds); "{k}"], ","), "{int(FetchKind.fetch)},{int(FetchKind.fetch)},{int(FetchKind.mint)},{int(FetchKind.convert)},{int(FetchKind.unfetchable)},{int(FetchKind.unfetchable)}", "the kinds in order")
+        t |> equal(plan.fetch_bytes, 120l, "the fetched bytes: the file and its absent companion")
+        t |> success(find(plan_line(plan.items[0], dir), "FETCH a.gguf: 100 bytes") == 0 && find(plan_line(plan.items[0], dir), fetched.url) > 0
+            && find(plan_line(plan.items[0], dir), "named by t1.das") > 0, "a fetch line: the bytes, the url, the files naming it: {plan_line(plan.items[0], dir)}")
+        t |> success(find(plan_line(plan.items[1], dir), "a companion on the row of a.gguf") > 0, "a companion's line names the row it rides: {plan_line(plan.items[1], dir)}")
+        let mint = plan_line(plan.items[2], dir)
+        t |> success(find(mint, "MINT m.gguf") == 0 && find(mint, "IQ1_S from src.gguf, not on the box") > 0 && find(mint, "--convert -o m.gguf") > 0, "a mint line: the format, its source's state, the command that mints it: {mint}")
+        t |> success(find(plan_line(plan.items[3], dir), "CONVERT v.gguf: no url - converted on-box, by hand: convert: a script") == 0, "a convert line with no route carries the recipe to run by hand")
+        t |> success(find(plan_line(plan.items[4], dir), "UNFETCHABLE r.gguf: its row has no url and no recipe") == 0, "a row pinning nothing is said so")
+        t |> success(find(plan_line(plan.items[5], dir), "UNFETCHABLE u.gguf: no model_specs or asr_catalog row names it (named by t5.das)") == 0, "a file no row names, with the files that name it")
+        var why : string
+        rmdir_rec(dir, why)
+    }
+    t |> run("a plan short of room is refused by how much; one that fits with the headroom, an empty one and an unknown room are not") @(t : T?) {
+        let total = 5000000000l
+        t |> equal(fetch_space_refusal("/m", total, total + DOWNLOAD_HEADROOM), "", "the files and the headroom fit exactly")
+        let short = fetch_space_refusal("/m", total, total)
+        t |> success(find(short, "REFUSED the plan needs 6.1 GB under /m") == 0 && find(short, "5.0 GB is free: 1.1 GB short") > 0, "short by the headroom: {short}")
+        t |> equal(fetch_space_refusal("/m", 0l, 0l), "", "nothing to fetch fits anywhere")
+        t |> equal(fetch_space_refusal("/m", total, -1l), "", "an unknown room refuses nothing")
+    }
+    t |> run("a gated file's 401 or 403 needs access, another HTTP error and each other end say what failed, a landed file says nothing") @(t : T?) {
+        t |> equal(fetch_failure(fetched, DownloadOutcome(end = DownloadEnd.done, http = 200)), "", "a landed file")
+        for (code in [401, 403]) {
+            let gated = fetch_failure(fetched, DownloadOutcome(end = DownloadEnd.incomplete, have_bytes = 29l, http = code))
+            t |> success(find(gated, "NEEDS-ACCESS a.gguf: ") == 0 && find(gated, "HTTP {code}") > 0 && find(gated, "without a token") > 0, "HTTP {code}: {gated}")
+        }
+        t |> success(find(fetch_failure(fetched, DownloadOutcome(end = DownloadEnd.incomplete, http = 404)), "FAILED a.gguf: {fetched.url} answered HTTP 404") == 0, "another HTTP error names its status")
+        t |> success(find(fetch_failure(fetched, DownloadOutcome(end = DownloadEnd.incomplete, have_bytes = 60l, http = 206)), "60 of 100 bytes arrived") > 0, "a short transfer names what arrived")
+        t |> success(find(fetch_failure(fetched, DownloadOutcome(end = DownloadEnd.sha_mismatch, have_sha = "ff", http = 200)), "sha256 ff, its row pins aa") > 0, "a wrong hash names both")
+        t |> success(find(fetch_failure(fetched, DownloadOutcome(end = DownloadEnd.no_curl)), "curl is not on the box") > 0, "no curl")
+        t |> success(find(fetch_failure(fetched, DownloadOutcome(end = DownloadEnd.no_rename, http = 200)), "could not be renamed") > 0, "no rename")
+    }
+}
+
+//! the hub stand-in of the fetch run's cell: every path answers HTTP 404 with a body, as a hub answers a revision it lost
+class FetchGoneServer : HvWebServer {
+    def override onInit {
+        ANY("*") <| @ [unused_argument(req)] (var req : HttpRequest?; var resp : HttpResponse?) : http_status {
+            return resp |> JSON("\{\"error\":\"gone\"}", http_status.NOT_FOUND)
+        }
+    }
+}
+
+[test(description = "fetch_models --run exits 2 where the runner's census failed or the plan does not fit the room, 0 where it fits and no fetch is asked, and 1 where a fetch failed, whose partial file holding the HTTP error's body is removed")]
+def test_fetch_census_exits(t : T?) {
+    let dir = path_join(test_temp_dir(), "dasllama_fetch_census")
+    let partial = path_join(dir, "gone.gguf.partial")
+    var inscope companions : table<string; array<string>>
+    let listed = "gone.gguf\ttest_x.das\n"
+    with_test_server(type<FetchGoneServer>) $(base) {
+        var inscope entries <- [ProvEntry(name = "gone.gguf", root = "llm", url = "{base}/gone.gguf", bytes = 10l, sha256 = "aa")]
+        t |> equal(fetch_census((text = listed, rc = 3), "--suite x", entries, companions, dir, 1000, true), 2, "a failed census exits 2")
+        t |> equal(fetch_census((text = listed, rc = 0), "--suite x", entries, companions, dir, 0, true), 2, "a plan past the room exits 2")
+        t |> success(!stat(partial).is_valid, "... and fetches nothing")
+        t |> equal(fetch_census((text = listed, rc = 0), "--suite x", entries, companions, dir, 1000, false), 0, "a plan that fits with no fetch asked exits 0")
+        t |> equal(fetch_census((text = listed, rc = 0), "--suite x", entries, companions, dir, 1000, true), 1, "a fetch the hub answers HTTP 404 exits 1")
+        t |> success(!stat(partial).is_valid, "and the partial file holding the error's body is removed")
+    }
+    var why : string
+    rmdir_rec(dir, why)
+}
+
+[test(description = "A file no row names that a row's recipe makes with its type swapped - the same stem, the recipe spelling the type - plans as unfetchable, said so and hosted nowhere; another stem or a name with no type has no such row")]
+def test_fetch_plan_type_sibling(t : T?) {
+    let q2 = ProvEntry(name = "moe/m-exps-Q2_0.gguf", root = "llm", url = "https://huggingface.co/q2", bytes = 9l, sha256 = "ee",
+        recipe = "llama-quantize --tensor-type ffn_up_exps=Q2_0 m.Q8_0.gguf m-exps-Q2_0.gguf Q8_0")
+    let other = ProvEntry(name = "moe/m-exps3-Q1_0.gguf", root = "llm", recipe = "llama-quantize --tensor-type x=Q1_0 a b Q8_0")
+    let fetched_only = ProvEntry(name = "moe/n-exps-Q2_0.gguf", root = "llm", url = "https://huggingface.co/n", bytes = 9l, sha256 = "ff")
+    var inscope entries <- [q2, other, fetched_only]
+    t |> equal(type_sibling("moe/m-exps-Q4_K.gguf", entries), q2.name, "the row of the same stem whose recipe spells its type")
+    t |> equal(type_sibling("moe/n-exps-Q4_K.gguf", entries), "", "a row of the same stem with no recipe spelling its type makes nothing")
+    t |> equal(type_sibling("moe/m-exps9-Q4_K.gguf", entries), "", "another stem has no sibling")
+    t |> equal(type_sibling("plain.gguf", entries), "", "a name with no type has none")
+    var inscope companions : table<string; array<string>>
+    var inscope plan <- fetch_plan([(name = "moe/m-exps-Q4_K.gguf", asked = "t.das")], entries, companions, test_temp_dir())
+    t |> equal(plan.items[0].kind, FetchKind.unfetchable, "still nothing to fetch")
+    let line = plan_line(plan.items[0], test_temp_dir())
+    t |> success(find(line, "UNFETCHABLE moe/m-exps-Q4_K.gguf: no row; made by the recipe of moe/m-exps-Q2_0.gguf with its type swapped; hosted nowhere") == 0, line)
+}
+
+[test(description = "The smallest pinned model file on huggingface.co fetches into the test's scratch directory through the download rail at its row's bytes and sha256; an offline box skips loudly", timeout = 1200)]
+def test_fetch_download_online(t : T?) {
+    var probe = ""
+    let online = run_and_capture(["curl", "-sSI", "--max-time", "15", "-o", "/dev/null", "-w", "%\{http_code\}", "https://huggingface.co"], probe, 30.0)
+    if (online != 0 || !(probe |> starts_with("2") || probe |> starts_with("3"))) {
+        t |> skip("OFFLINE: huggingface.co did not answer (curl exit {online}, '{probe}') - the real fetch is unproven on this box")
+        return
+    }
+    var inscope entries <- models_provenance()
+    var at = -1
+    for (e, i in entries, count()) {
+        if (e.url |> starts_with("https://huggingface.co/") && (at < 0 || e.bytes < entries[at].bytes)) {
+            at = i
+        }
+    }
+    t |> success(at >= 0, "a pinned file lives on huggingface.co")
+    return if (at < 0)
+    let e = entries[at]
+    let dir = path_join(test_temp_dir(), "dasllama_fetch_online")
+    var why : string
+    rmdir_rec(dir, why)
+    mkdir_rec(dir)
+    let dest = path_join(dir, base_name(e.name))
+    let got = verified_download(e.url, "{dest}.partial", dest, "{dest}.sha", e.sha256, e.bytes) $ {
+        pass
+    }
+    t |> equal(fetch_failure(e, got), "", "{e.name} ({e.bytes} bytes) lands")
+    t |> equal(file_sha256(dest), e.sha256, "at its row's sha256")
+    rmdir_rec(dir, why)
+}
+
+//! `s` is digits and lower-case hex letters alone: a commit's spelling
+def private is_lower_hex(s : string) : bool {
+    for (c in s) {
+        return false if (!is_number(c) && (c < 'a' || c > 'f'))
+    }
+    return true
+}
+
+[test(description = "Every test fixture pins its source at a commit (no branch name) with bytes and sha256, each tokenizer vocabulary carries its .inp and .out corpora beside it, llama2.c's checkpoint and tokenizer are fixtures, each snapshot tokenizer folder holds the three files a snapshot's tokenizer reads, and no fixture is a spec row, a provenance entry or a catalog row - no sweep loads one")]
+def test_fixtures_pinned(t : T?) {
+    var inscope fixtures <- test_fixtures()
+    let names <- {for (f in fixtures); f.name}
+    var inscope provenance <- models_provenance()
+    let pinned <- {for (e in provenance); e.name}
+    var inscope full <- full_catalog()
+    let rows <- {for (s in full); s.file}
+    var vocabs = 0
+    for (f in fixtures) {
+        var inscope revs <- [for (part in split(f.url, "/")); part; where length(part) == 40 && is_lower_hex(part)]
+        t |> success(f.url |> starts_with("https://") && length(revs) == 1, "{f.name} names its source at a commit: {f.url}")
+        t |> success(f.bytes > 0l && length(f.sha256) == 64, "{f.name} pins bytes and sha256")
+        t |> success(!key_exists(pinned, f.name) && !key_exists(rows, f.name), "{f.name} is no spec row and no provenance entry")
+        if (f.name |> ends_with(".gguf")) {
+            vocabs++
+            t |> success(key_exists(names, "{f.name}.inp") && key_exists(names, "{f.name}.out"), "{f.name} carries its corpora")
+        }
+    }
+    t |> equal(vocabs, 7, "the seven vocabularies test_tokenizer.das reads")
+    t |> success(key_exists(names, "stories15M.bin") && key_exists(names, "tokenizer.bin"), "llama2.c's checkpoint and tokenizer")
+    for (snap in fixed_array("Llama-3.2-1B-Instruct-8bit", "Qwen3.8-27B-4bit")) {
+        var inscope held <- [for (f in fixtures); base_name(f.name); where dir_name(f.name) == "hf-tokenizers/{snap}"]
+        sort(held)
+        t |> equal(join(held, ","), "config.json,tokenizer.json,tokenizer_config.json", "{snap}'s snapshot tokenizer: the files it reads")
+    }
+}
+
+[test(description = "fetch_models' verify walk reads every provenance entry and every test fixture once, so `-o <fixture>` checks a fixture at its pin, and the board's walk reads no fixture")]
+def test_fetch_walk_holds_the_fixtures(t : T?) {
+    var inscope walk <- walk_entries(false)
+    let walked <- {for (e in walk); e.name}
+    var inscope fixtures <- test_fixtures()
+    var inscope provenance <- models_provenance()
+    t |> equal(length(walk), length(provenance) + length(fixtures), "the provenance entries and the fixtures, each once")
+    var inscope board <- walk_entries(true)
+    let boarded <- {for (e in board); e.name}
+    for (f in fixtures) {
+        t |> success(key_exists(walked, f.name), "the verify walk reads the fixture {f.name}")
+        t |> success(!key_exists(boarded, f.name), "the board's walk reads no fixture: {f.name}")
+    }
+}
+
 [test(description = "`tts_catalog` holds exactly the spec rows carrying a TTS voice, at least five, each found by file through `tts_spec_of`, and an off-board TTS model has no cell")]
 def test_tts_catalog_is_a_view(t : T?) {
     t |> run("the TTS board is exactly the model rows carrying a TTS cell") @(t : T?) {
@@ -433,4 +639,44 @@ def test_tts_reference_rows(t : T?) {
         t |> equal(entries[ctx].url, entries[q4].url, "tts_ctx_ru.gguf fetches the published rubert q4 file")
         t |> success(entries[ctx].bytes == entries[q4].bytes && entries[ctx].sha256 == entries[q4].sha256, "byte for byte")
     }
+}
+
+[test(description = "The runner's census reads the spec table as text (`spec_files_of`): its walked rows are exactly the table's rows carrying a parity fixture, and its hosted names exactly the `.bin` rows, companions (none whose url is a `.gz` the fetch does not unpack), fixtures and provenance entries the table's source spells, and the `.json` fixtures")]
+def test_census_reads_the_spec_table(t : T?) {
+    var inscope text <- spec_files_of(fread(SPEC_TABLE), "")
+    var inscope specs <- model_specs()
+    var inscope walked <- [for (s in specs); s.file; where !empty(s.parity.gen)]
+    var inscope read <- clone_to_move(text.walked)
+    sort(walked)
+    sort(read)
+    t |> equal(join(read, ","), join(walked, ","), "the walked rows")
+    var hosted : table<string>
+    for (s in specs) {
+        if (s.file |> ends_with(".bin")) {
+            hosted |> insert(s.file)
+        }
+        for (cp in s.companions) {
+            if (cp.name |> ends_with(".bin") && !(cp.url |> ends_with(".gz"))) {
+                hosted |> insert(cp.name)
+            }
+        }
+    }
+    var inscope fixtures <- test_fixtures()
+    for (f in fixtures) {
+        if (f.name |> ends_with(".bin") || f.name |> ends_with(".json")) {
+            hosted |> insert(f.name)
+        }
+    }
+    var inscope provenance <- models_provenance()
+    for (e in provenance) {
+        if (e.name |> ends_with(".bin") && !empty(e.url) && !(e.url |> ends_with(".gz"))) {
+            hosted |> insert(e.name)   //! a provenance entry the table's source spells, as the ASR carriers' views do
+        }
+    }
+    var inscope missed <- [for (n in keys(hosted)); n; where !key_exists(text.hosted, n) && find(fread(SPEC_TABLE), "\"{n}\"") >= 0]
+    var inscope extra <- [for (n in keys(text.hosted)); n; where !key_exists(hosted, n)]
+    t |> success(empty(missed), "every hosted file the table's source spells is read: {missed}")
+    t |> success(empty(extra), "every file read is a hosted one: {extra}")
+    t |> success(key_exists(text.hosted, "stories15M.bin") && key_exists(text.hosted, "tts_g2p.bin"), "the fixtures and the companions")
+    t |> success(key_exists(text.hosted, "hf-tokenizers/Qwen3.8-27B-4bit/tokenizer.json"), "a snapshot tokenizer's file")
 }

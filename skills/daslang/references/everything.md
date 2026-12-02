@@ -3201,11 +3201,14 @@ CPU large-language-model inference in pure daslang: load a GGUF model, tokenize,
 - `mtp_capable` - Whether `model` can run a speculative round: a NextN head of its own, or an assistant drafter attached - what a scheduler's `mtp` asks for.
 - `mtp_drafter_sidecar` - The assistant drafter file a model ships beside it (gemma-4: `mtp-<stem>-Q8_0.gguf`, `<stem>` the file name before its quant token, an unsloth `-UD` tag dropped where the head has none), "" where there is none.
 - `mtp_drafter_stats` - The attached drafter's device rounds since its attach: drafts made, drafts accepted, rounds, and the verifies whose rows carried two streams or more.
+- `nextn_head` - Whether a load takes a NextN/MTP draft head (`set_nextn_head`, else `DASLLAMA_NEXTN`, on by default).
 - `release_kv_pages` - Return `session`'s KV pages to its pool (no-op on flat sessions).
 - `set_block_drafter_confidence` - The block drafter's confidence cut, process-wide: a greedy round keeps its drafts while the running product of their selector probabilities stays at or above `cut`, a verify row a kept draft; 0 or under keeps every draft.
+- `set_nextn_head` - Pin, for the loads that follow in this process, whether they take a NextN/MTP draft head.
 - `setup_dasllama_jobque` - Configure the job queue for dasLLAMA's fork/join matmul dispatch: pooled fork contexts, batched dispatch, the worker spin-before-park window (`jobque_spin_us`; 0 disables).
 - `with_cpu_home` - The CPU home inside `blk`, put back however it leaves: no load, carrier pick or seat inside asks a GPU home and the Metal LLM mode reads `off` whatever `set_metal_mode` set, so an LLM, and a lane a GPU home refuses by name (the `exact` translator's f32 planes), loads and runs on the CPU.
 - `with_dasllama_jobque` - Run `blk` inside a fresh `with_job_que()` that `setup_dasllama_jobque()` has configured — the one-call form of the pair.
+- `with_nextn_head` - `blk` with the loads inside it taking a NextN/MTP draft head or not (`set_nextn_head`), the ask put back after it however `blk` leaves.
 
 ### Prefix cache
 
@@ -3375,7 +3378,7 @@ CPU large-language-model inference in pure daslang: load a GGUF model, tokenize,
 
 - `create_device_session` - Create a DEVICE-HOME session: its K/V cache lives only in the armed GPU driver's region - no host cache, nothing over the bus per token.
 - `device_kv_max_rows` - The rows of context the armed GPU driver holds a session's K/V for under these codecs - the model's own context where no driver bounds it.
-- `gpu_cpu_passes` - Calls the armed GPU path handed back to the CPU rails since the model armed, one row per reason that fired: its name, the same in words a status page prints, the count.
+- `gpu_cpu_passes` - Calls the armed GPU path did not serve since the model armed (each failed by name), one row per reason that fired: its name, the same in words a status page prints, the count.
 - `gpu_ctx_pins` - The in-process context pins as set (`set_gpu_ctx_max`, `set_gpu_ctx_strict`), apart from the environment's knobs: a fixture reads them before it pins and puts them back after its load.
 - `gpu_device_kv_adopt` - Hand the first `npos` rows a kept `claim` holds to the fresh device-home `session`, whose `n_past` becomes `npos`.
 - `gpu_device_kv_park` - A FINISHED device-home session lets go of its K/V region and answers the claim its rows stay under (0 = none) - call it before every such session's `delete`.

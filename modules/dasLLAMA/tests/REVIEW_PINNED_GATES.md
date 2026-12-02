@@ -36,20 +36,25 @@ measured on. This file's part of the pinned set, one entry a bullet, each with w
   media run's heap setting, the children's scratch folder, the `--disable-module` flags each child of a
   `DASLLAMA_DISABLE_MODULES` run carries and the pass stamp they key apart, the crown race's gate (`box_race_possible`,
   `box_runtime_owed`, `box_manifest_pick`, the `BOXRACE` lines), every stocked model past the large tier a category's,
-  and the fleet's Vulkan-free slice of the model-free suite (`VULKAN_FREE_ONLY`) and the CUDA-only files a run drops
-  with dasCUDA left out (`CUDA_ONLY_EXCLUDE`).
+  the fleet's Vulkan-free slice of the model-free suite (`VULKAN_FREE_ONLY`) and the CUDA-only files a run drops
+  with dasCUDA left out (`CUDA_ONLY_EXCLUDE`), the INCOMPLETE rule (a missing model file or a missing-model skip ends
+  a run INCOMPLETE, its exit `RUN_INCOMPLETE_EXIT` unless `--allow-missing`; arm filters, another home's cells and an
+  absent device leave it complete), `--list-missing`, the `DISK_FLOOR_GB` stop, the skip counts by reason
+  (`skip_kinds_of`, `skip_report`), `child_test_files`, the census reading each source and model path once, and the
+  skips a rule makes (an M5-only file, a category the run did not ask) never counted missing.
 - `test_run_suites.das`'s `test_child_chunks` cell must hold the `--batch` chunking (`child_chunks`: `per` files a
   child in order; an area run's image file, a `cant_` / `failed_` / `invalid_` file and a tier contract file alone, the
   files around it in one batch).
-- `test_run_suites.das`'s `test_census_whole_run`, `test_census_whole_dry_run`, `test_census_verdict_reads`,
-  `test_reach_for_path` and `test_metal_witnesses_hold_metal_cells_files` cells must hold the census verdict's whole
-  run (`census_whole`, the first two cells: every standing area, no narrowing flag, no family filter inherited from the
-  environment, and the verdict child's `DASLLAMA_KERNEL_CENSUS_WHOLE=1` only after such a run reported no file from an
-  earlier pass and failed none) and its read (the third: a skip where no census folder is named, a failure where a
+- `test_run_suites.das`'s `test_census_whole_run`, `test_census_whole_dry_run`, `test_census_inherited_dry_run`,
+  `test_census_verdict_reads`, `test_reach_for_path` and `test_metal_witnesses_hold_metal_cells_files` cells must hold
+  the census verdict's whole run (`census_whole`, the first three cells: every standing area, no narrowing flag, no
+  family, arm or category filter inherited from the environment, and the verdict child's
+  `DASLLAMA_KERNEL_CENSUS_WHOLE=1` only after such a run reported no file from an earlier pass and failed none) and its
+  read (the fourth: a skip where no census folder is named, a failure where a
   named folder holds no file of the home, the merged table and the whole flag reaching the verdict), every
   `MODULE_WITNESSES` row and `LLM_CORE_WITNESSES` naming only census files and every witness row's module existing
-  with a `MODULE_AREAS` row that holds `llm` (the fourth), and every llm file that requires a Metal cells fixture in
-  the witness row of each Metal driver module (the fifth).
+  with a `MODULE_AREAS` row that holds `llm` (the fifth), and every llm file that requires a Metal cells fixture in
+  the witness row of each Metal driver module (the sixth).
 - `test_facade_docs.das`'s `test_program_roots` cell must hold the `ROOT_DIRS` sweep, `options stack = 524288` and the
   prefill intent.
 - `test_env_registry.das` must hold the `../ENVIRONMENT.md` knob contract.
@@ -62,7 +67,11 @@ measured on. This file's part of the pinned set, one entry a bullet, each with w
   off-board row and no on-box parity oracle (`tts_oracle*`), and the companion contract: a companion two rows pin
   (each row's cell consumes it) carries one provenance - url, bytes, sha256 - on both, and the provenance view holds
   it once; every sha-pinned provenance url at a revision, never `resolve/main`;
-  and every provenance entry past `MODEL_TIER_CEILING_BYTES` a category's (`test_large_rows_have_a_category`).
+  every provenance entry past `MODEL_TIER_CEILING_BYTES` a category's (`test_large_rows_have_a_category`), the fetch of a
+  run's missing models (`fetch_models --run`: a file's kind by its entry, a row's recipe with its type swapped
+  unfetchable, the plan lines), the online fetch through the download rail at a row's pin, the test fixtures pinned at
+  a commit and none a spec row or provenance entry (`test_fixtures_pinned`), the verify walk holding every fixture
+  (`walk_entries`), and the hosted names the spec table's source spells (`spec_files_of`).
 - `uncategorized_persistent_heap_stack_524288.das`'s `test_float_a_gate` cell must hold the MSL emitter's refusal of a
   float A operand (the activation input) to `tmm2d_q8u_f32` in a kernel that lacks `[metal_kernel(float_a_ok=true)]`,
   the error naming the FLOAT A operand, and the same kernel compiling under that annotation.

@@ -14,8 +14,8 @@ be 4-byte aligned - every plane is copied out, never viewed in place.
 `hf_snapshot_meta` builds the `GGUFMeta` the GGUF loader already walks, so `load_gguf_parsed` runs on
 it: tensors renamed to their GGUF names (`hf_gguf_stem`; a vision tower or draft head is not read), dims
 reversed to GGUF order, and the config's geometry written as the `{arch}.*` KVs a converter writes. The
-KVs, the chat template, the tokenizer KVs and the synthetic tensors (llama3's `rope_freqs.weight`) live in
-one extra buffer, the meta's last shard: its bytes are the `bytes` every KV getter reads. The family a
+KVs, the chat template and the synthetic tensors (llama3's `rope_freqs.weight`) live in one extra buffer,
+the meta's last shard: its bytes are the `bytes` every KV getter reads. The family a
 `model_type` loads as is `hf_family` (`llama`; `qwen3_5` as qwen35, `qwen3_5_moe` as qwen35moe and `qwen4_exp` as qwen4exp,
 their geometry under `text_config`). A family that names a draft-head prefix (`mtp_prefix`) reads that head too.
 
@@ -30,7 +30,9 @@ the converter permutes them to adjacent pairs; the meta marks it (`hf_rope_halve
 those rows as NEOX pairs, so no row moves. The streamed load does not arm on a snapshot (the transcode
 reads three tensors per plane); the image mint converts eagerly.
 
-The tokenizer is tokenizer.json written as the GGUF tokenizer KVs: the vocab padded to the model's
+The tokenizer is a meta of its own (`with_hf_tokenizer`), built off config.json, tokenizer.json and
+tokenizer_config.json with no weight file read, so a directory holding those three files is a tokenizer
+source. It is tokenizer.json written as the GGUF tokenizer KVs: the vocab padded to the model's
 `vocab_size` with UNUSED `[PAD<i>]` rows, the merges as `left right` strings, the converter's token types
 (an added token is control where marked special or spelled `<|...|>`, user-defined otherwise), and the
 pre-tokenizer its split regex names (`hf_bpe_pre`: `\p{N}{1,3}` is llama-bpe, `\p{M}` qwen35, `\p{N}`

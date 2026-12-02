@@ -88,8 +88,9 @@ tails of gemma4a, qwen3a (`vulkan_q3a_proj`) and the chat towers; a GPU image's 
   serves on the same resident where the GEMMs ride the cm2 feed: conv1 as a k3 im2col to f16 and the f16 GEMM
   over an f16 slab of the file's f32 weights (3 n_mel padded to 64), conv2 as an im2col into the chain's f16 feed and the q8
   tile over the plane the upload gathers (the f16 lane's arm: `ARCHITECTURE_GPU_TOWER_RAIL.md#whisper-chains`), the biases, GELU and
-  position rows off a plane of the stem's own; the residual rows read back into the state and left in the
-  chain's x buffer, which the block loop reads without its upload (`x_ready`). The mel stays on the CPU; a
+  position rows off a plane of the stem's own; the residual rows left in the chain's x buffer, pending against
+  the state, which the block chain reads without its upload (`x_ready`). The mel rides the device mel seat
+  (`register_whisper_mel_gpu`, `vulkan_q3a_mel`); a
   device without the cm2 feed fails a whisper-class load by name (`vt_whisper_class_serves`). The chat projector tail rides the chain behind the last block
   (`register_tower_blocks_tail_gpu`, `tower_chat_tail`): the CPU `audio_projector_tail`'s steps at its widths - the pair
   pool and the post-norm (ultravox norms every position, then rms-norms the stacked rows), the projector GEMMs
@@ -162,8 +163,8 @@ forced l column would read and write past them. The rounded rows past the live c
 
 The whisper-class stem leaves its rows on the device (`x_ready`, a pending readback naming the
 encoder state's `x`), and the block chain takes them there; a block hook that declines after the
-stem served lands them first (`vt_x_flush`), so the CPU block loop reads what the stem computed
-and the served loop never copies them out. A pending never outlives its encode, so the resident's
+stem served lands them first (`vt_x_flush`); the stem serves on the Vulkan image alone, whose CPU
+block loop refuses (`tower_cpu_refuse`), and the served loop never copies them out. A pending never outlives its encode, so the resident's
 release and the device's drop only forget the mark. The whisper encode asks the
 blocks-with-post-norm seat (`register_tower_blocks_ln_post_gpu`) and, off it, runs the CPU block
 loop itself: on the seat the chain folds the tower's post-norm into the last block's post-add (the

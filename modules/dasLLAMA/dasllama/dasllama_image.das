@@ -131,10 +131,14 @@ def image_lane_name(tag : string = ""; quant : string = "q8"; with_head : bool =
     } else {
         lane = tag
     }
-    // a config-free family's identity carries no rope override, so its lane takes none either
-    let rope = (tag != "" && has_value(g_config_free_tags, tag)) ? "" : rope_override_lane()
+    // a config-free family's identity carries no rope override and no head ask, so its lane takes neither
+    let config_free = tag != "" && has_value(g_config_free_tags, tag)
+    let rope = config_free ? "" : rope_override_lane()
     if (!empty(rope)) {
         lane = "{lane}-{rope}"
+    }
+    if (!config_free && !nextn_head_()) {
+        lane = "{lane}-nohead"
     }
     if (quant != "q8") {
         lane = "{lane}-{quant}"
@@ -1286,9 +1290,9 @@ def serialize_image_meta(var arch : Archive; var t : Model) {
     arch |> serialize_raw(t.ple_conv_off)
 }
 
-//! the 5 deliberate skips: blocks, image_map, image_bytes, ngram_map, ngram_map_bytes (the image holds the table itself); the
-//! plane table counts as ONE field.
-let IMAGE_META_FIELDS = 86 + 5
+//! the 6 deliberate skips: blocks, image_map, image_bytes, ngram_map, ngram_map_bytes (the image holds the table itself),
+//! nextn_ask (the lane and the identity carry it); the plane table counts as ONE field.
+let IMAGE_META_FIELDS = 86 + 6
 
 // the tokenizer's tripwires: the SentencePiece backend's six serialized meta fields + its three
 // derived tables (lookup, pair_merge, bkey_id); the BPE backend's eight (merge_rank rides as the
@@ -2317,6 +2321,9 @@ def private parse_image(base : void?; msize : uint64; path : string; var t; tag 
     vk_image_source_forget(base)
     t.image_map = base
     t.image_bytes = msize
+    static_if (typeinfo safe_has_field < nextn_ask > (t)) {
+        t.nextn_ask = nextn_head_()   //! the identity it matched spells the ask
+    }
     return true
 }
 
@@ -2663,8 +2670,18 @@ def private trim_lane_home(path : string) : string {
     return moe_gpu_home_word()
 }
 
-//! Model entry point — see load_image (`tag` = the flavor, like save_model_image).
-def load_model_image(path : string; var t : Model; tag : string = ""; quant : string = "q8") : bool {
+//! the image tag of the home a load asks - "" (the CPU's) for a `planar_only` load or inside the CPU-home scope, Metal's under a
+//! Metal mode, else the asked discrete home's lane tag (`moe_gpu_bake_tag`: "" with no GPU home asked)
+[arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#image-own-home")]
+def asked_image_tag(planar_only : bool = false) : string {
+    return "" if (planar_only || cpu_flavor_pinned())
+    return METAL_IMAGE_TAG if (get_metal_mode() != MetalMode.off)
+    return moe_gpu_bake_tag()
+}
+
+//! Model entry point — see load_image (`tag` = the flavor, like save_model_image); the tag defaults to the asked home's, so another
+//! home's image refuses before its meta is read
+def load_model_image(path : string; var t : Model; tag : string = asked_image_tag(); quant : string = "q8") : bool {
     if (!load_image(path, t, tag, quant)) {
         return false
     }
@@ -2762,12 +2779,19 @@ def gguf_live_rearm(want : GpuTierWant; t : Model) : string {
     var jobs : array<FillJob>
     var why = ""
     vk_mint_reset()
-    let ran = load_gguf_streaming(path, QuantMode.q8, scratch, jobs, false) $(gm : GGUFMeta; gbytes : array<uint8>) {
-        resident_ple_rows_lend(scratch.ple16blob)   //! the projection the plan-load read off the gguf, for the walk over `t`
-        why = gguf_live_walk(t, gm, gbytes, jobs)
-        resident_ple_rows_drop()
-        vk_mint_release()
-        return empty(why)
+    var ran = false
+    with_nextn_head_(t.nextn_ask) {   //! the re-parse takes the head the load took, whatever the process asks now
+        ran = load_gguf_streaming(path, QuantMode.q8, scratch, jobs, false) $(gm : GGUFMeta; gbytes : array<uint8>) {
+            if (scratch.config.n_layer_nextn != t.config.n_layer_nextn) {
+                why = "the gguf parses to {scratch.config.n_layer_nextn} NextN layers where the loaded model holds {t.config.n_layer_nextn}"
+                return false
+            }
+            resident_ple_rows_lend(scratch.ple16blob)   //! the projection the plan-load read off the gguf, for the walk over `t`
+            why = gguf_live_walk(t, gm, gbytes, jobs)
+            resident_ple_rows_drop()
+            vk_mint_release()
+            return empty(why)
+        }
     }
     delete jobs
     delete scratch
@@ -3082,8 +3106,9 @@ def load_model_cached(path : string; mode : QuantMode = QuantMode.q8;
         apply_box_profile_runtime()
         let ts_img = ref_time_ticks()
         var t = Model()
-        let metal_first = !planar_only && get_metal_mode() != MetalMode.off
-        let vk_tag = (planar_only || metal_first) ? "" : moe_gpu_bake_tag()
+        let asked = asked_image_tag(planar_only)
+        let metal_first = asked == METAL_IMAGE_TAG
+        let vk_tag = metal_first ? "" : asked
         var loaded = false
         if (vk_tag != "") {
             vulkan_bake_slice_begin()
@@ -3100,7 +3125,7 @@ def load_model_cached(path : string; mode : QuantMode = QuantMode.q8;
                 panic("dasLLAMA: metal mode `required`, and '{path}' is not this box's metal-blob image (identity {image_identity(METAL_IMAGE_TAG)}) - the Metal home serves its metal-blob image alone; load the source gguf, which mints it")
             }
         } else {
-            loaded = load_model_image(path, t)
+            loaded = load_model_image(path, t, "")
         }
         if (!loaded) {
             let pk = image_peek(path)
@@ -3127,7 +3152,7 @@ def load_model_cached(path : string; mode : QuantMode = QuantMode.q8;
         }
         var t = Model()
         let img = image_path_for(path)
-        if (load_model_image(img, t)) {
+        if (load_model_image(img, t, "")) {
             to_log(LOG_INFO, "dasLLAMA: prepared image mapped in {get_time_usec(ts_img) / 1000} ms - {img}\n")
             return <- t
         }

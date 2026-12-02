@@ -27,6 +27,7 @@ require dasllama/dasllama_gemma4a   // Gemma4aEncoder
 require dasllama/dasllama_audio   // AudioTower
 require dasllama/dasllama_gigaam   // GigaamModel: tower_ga_front16's two convs
 require dasllama/dasllama_qwen3a   // Qwen3aTower: tower_q3a_front16's three convs
+require dasllama/dasllama_common   // GemmLane: the lane pins the audio pick reads
 
 // Model-free unit tests for the encoder-tower helpers both the audio (gemma4a) and vision
 // (gemma4v) towers build on: each pins the shape against an in-test reference so a tower-side
@@ -798,4 +799,55 @@ def test_tower_front_rows_bakes_stacks(t : T?) {
         }
         t |> success(find(why, "the front convs ride the staging's rows, and they hold 0 floats") >= 0, "a bake with no rows fails by name: '{why}'")
     }
+}
+
+[test(description = "make_encoder_state on a GPU-flavored audio tower sizes the rows its seats land - x, xb and out - and none of the CPU chain's scratch; the same tower's CPU image sizes that scratch too")]
+def test_encoder_state_gpu_image(t : T?) {
+    var tw = AudioTower(n_mel = 80l, d_model = 64l, n_head = 2l, n_layer = 1l, n_ff = 256l, n_ctx = 1500l,
+        proj_dim = 32l, q8 = true, dev_backend = TowerDev.metal)
+    let rows = audio_tokens_per_chunk(tw)
+    var inscope g <- make_encoder_state(tw)
+    t |> equal(long_length(g.x), tw.n_ctx * tw.d_model, "the GPU image's state holds the residual rows")
+    t |> equal(long_length(g.xb), tw.n_ctx * tw.d_model, "the GPU image's state holds the normed rows")
+    t |> equal(long_length(g.out), rows * tw.proj_dim, "the GPU image's state holds the soft tokens")
+    for (n in [long_length(g.x1), long_length(g.x2), long_length(g.qq), long_length(g.hp), long_length(g.att), long_length(g.h),
+               long_length(g.pooled), long_length(g.xqi), long_length(g.xsi)]) {
+        t |> equal(n, 0l, "the GPU image's state holds none of the CPU chain's scratch")
+    }
+    tw.dev_backend = TowerDev.none
+    var inscope c <- make_encoder_state(tw)
+    t |> equal(long_length(c.h), tw.n_ctx * tw.n_ff, "the CPU image's state holds the FFN hidden")
+    t |> success(!empty(c.xqi) && !empty(c.att) && !empty(c.x1), "the CPU image's state holds the requant image, the scores and the conv stem")
+}
+
+[test(description = "The audio lane pick with a probing policy reads a pinned lane without probing - an exact pin never asks the home's q8 lane - and probes only where nothing names the lane; `audio_tower_serves_q8` under an exact pin answers the exact lane")]
+def test_audio_lane_pin_before_probe(t : T?) {
+    var probes = 0
+    let exact = audio_lane_serves_q8(GemmLane.exact) $ {
+        probes++
+        return true
+    }
+    t |> success(!exact && probes == 0, "an exact pin answers the exact lane and never probes the q8 lane ({probes} probes)")
+    let q8 = audio_lane_serves_q8(GemmLane.q8) $ {
+        probes++
+        return false
+    }
+    t |> success(q8 && probes == 0, "a q8 pin answers q8 with no probe ({probes} probes)")
+    let policy = audio_lane_serves_q8(GemmLane.unset) $ {
+        probes++
+        return true
+    }
+    t |> success(policy && probes == 1, "unpinned, the probe is the policy, read once ({probes} probes)")
+    set_audio_tower_q8(false)
+    t |> success(!audio_tower_serves_q8(), "the standalone tower under an exact pin takes the exact lane")
+    reset_audio_tower_q8()
+}
+
+[test(description = "GigaAM's lane pick reads its pin before the exact-lane probe: under a q8 pin `gigaam_serves_q8` answers q8 and under an exact pin the exact lane, whatever the home's exact seat would answer")]
+def test_gigaam_lane_pin_before_probe(t : T?) {
+    set_gigaam_q8(true)
+    t |> success(gigaam_serves_q8(), "a q8 pin takes the q8 lane")
+    set_gigaam_q8(false)
+    t |> success(!gigaam_serves_q8(), "an exact pin takes the exact lane")
+    reset_gigaam_q8()
 }

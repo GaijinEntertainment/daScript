@@ -118,7 +118,7 @@ two clamps (`g4v_tail_body`). With the tail on the device the soft tokens alone 
 rows stay there. The vision chains serve both weight lanes: an exact tower's block GEMMs ride the f32
 tiles over the blob (the crowned halfword twin where the crown compiles it), a q8 tower's the prefill
 ladder's q8 GEMM over the vision q8 slab (`g_tw_q8_vis`: the family's block regions repacked once a
-tower beside the audio slab, `tw_q8_attach_vis` over the family's block list - `gemma3v_all_regions`,
+tower beside the audio slab, `tw_q8_attach_slab` over the family's block list (`tw_q8_regions`) - `gemma3v_all_regions`,
 `qwen3v_block_regions` with the fused qkv split three ways, `gemma4v_all_regions` -
 keyed by the tower's q8 planes and their scales) with the half feed where the ladder reads one (`pf_q8_mm_half`), so a pinned q8 tower
 serves on the driver and declines nothing; the families register the f32 lane as served, so the policy

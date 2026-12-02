@@ -47,8 +47,9 @@ def codec_forms(var forms : array<ModelForm>; var h : Held; kvs : array<KVDtype>
 }
 
 //! `load` under the form's load-time pins, each put back after it: the head (`set_mtp_head_path`) where `f` names one, the
-//! f32 weight scale where asked, the IQ3_S serving mode where named
+//! f32 weight scale where asked, the IQ3_S serving mode where named, no NextN head where `f` leaves it out
 def private load_pinned(f : ModelForm; load : block<() : Model>) : Model {
+    let nextn = nextn_head__pin()
     let scale = get_wscale_f16()
     let iq3s = get_iq3s_serve_pin()
     if (f.wscale_f32) {
@@ -60,7 +61,11 @@ def private load_pinned(f : ModelForm; load : block<() : Model>) : Model {
     if (!empty(f.mtp_head)) {
         set_mtp_head_path(path_join(models_dir(), f.mtp_head))
     }
+    if (f.nextn_off) {
+        set_nextn_head_(false)
+    }
     var m <- invoke(load)
+    restore_nextn_head_(nextn)
     if (!empty(f.mtp_head)) {
         clear_mtp_head_path()
     }
@@ -113,8 +118,8 @@ def private device_form_run(t : T?; path : string; ctx : int64; form : ModelForm
     if (form.host_layers > 0l) {
         set_gpu_want_pf_stream(form.pf_stream ? 1 : 0)
     }
-    if (form.pool_slots > 0l) {
-        want_heat(form.pool_slots)   //! the plan seats the pool at load; the stream pins put the want back
+    if (form.pool_slots != 0l) {
+        want_heat(form.pool_slots)   //! the plan seats the pool at load (none at a negative ask); the stream pins put the want back
     }
     let depth = mtp_depth_pin()
     if (form.mtp_depth > 0l) {

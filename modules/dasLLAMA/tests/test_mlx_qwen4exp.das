@@ -164,7 +164,7 @@ def test_qwen4exp_snapshot_meta(t : T?) {
     let dir = write_fn_snapshot(false)
     t |> success(!empty(dir), "the synthetic qwen4_exp snapshot is written")
     return if (empty(dir))
-    with_hf_snapshot(dir, false) $(m, bytes) {
+    with_hf_snapshot(dir) $(m, bytes) {
         t |> equal(gguf_str(m, bytes, "general.architecture"), "qwen4exp", "model_type qwen4_exp loads as qwen4exp")
         t |> equal(gguf_int(m, bytes, "qwen4exp.hyper_connection.count"), 4l, "hc_count")
         t |> equal(gguf_int(m, bytes, "qwen4exp.attention.indexer.top_k"), 8l, "indexer_budget")
@@ -226,7 +226,7 @@ def test_qwen4exp_snapshot_meta(t : T?) {
     return if (empty(stray))
     var refused = false
     try {
-        with_hf_snapshot(stray, false) $(_m, _bytes) {
+        with_hf_snapshot(stray) $(_m, _bytes) {
             t |> failure("a draft-head tensor no GGUF name maps built a meta")
         }
     } recover {
@@ -329,7 +329,7 @@ def test_qwen4exp_pack_kvs(t : T?) {
         if (!family_on(t, "qwen4exp")) return
         var inscope fp <- fn_paths(t)
         return if (empty(fp.pack))
-        with_hf_snapshot(fp.pack, false) $(m, bytes) {
+        with_hf_snapshot(fp.pack) $(m, bytes) {
             with_gguf([fp.served]) $(g, gb) {
                 for (k in FN_INT_KVS) {
                     t |> equal(gguf_int(m, bytes, "qwen4exp.{k}"), gguf_int(g, gb, "qwen4exp.{k}"), k)
@@ -382,7 +382,7 @@ def test_qwen4exp_pack_tensors(t : T?) {
         if (!family_on(t, "qwen4exp")) return
         var inscope fp <- fn_paths(t)
         return if (empty(fp.pack))
-        with_hf_snapshot(fp.pack, false) $(m, bytes) {
+        with_hf_snapshot(fp.pack) $(m, bytes) {
             with_gguf(fp.bf16) $(g, gb) {
                 for (n in FN_EXACT) {
                     var inscope a <- gguf_read_f32_arr(m, bytes, n, "test")

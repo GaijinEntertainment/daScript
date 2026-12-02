@@ -92,8 +92,12 @@ Other arms of the runner: `--no-tune` runs any suite but the image suites on the
 caches as NaN, so a read of a row no store wrote reds its cell - the run a change to a K/V store or reader cites.
 `--reap-images` deletes the images a run's children mint, for a box whose run alone writes its models directory (a
 fleet pod's own folder, where `harness/pod_fleet.das` passes it). The runner's `REPORT` and `NEXT` lines say what
-ran, what the run skipped (a filtered arm, an absent device, or a missing model), and what is still owed. The rest:
-`tests/CLAUDE.md`.
+ran, what the run skipped, counted by reason (a missing model, a filter, the full suite, the child exe), how many model
+files are missing, and what is still owed; the per-cell skips and the `MISSING` lines are info. A run whose files miss a
+model, or whose cells skip for one, says INCOMPLETE and exits `RUN_INCOMPLETE_EXIT` (254) where no file failed;
+`--allow-missing`, only on the command line of a box that truly lacks them, exits by the failures alone.
+`--list-missing` starts no child and lists the model files the run opens that the box lacks - the list
+`performance/fetch_models.das -- --run "<run.das arguments>"` fetches. The rest: `tests/CLAUDE.md`.
 
 Follow the daslang **gen2** conventions - the root `CLAUDE.md` rules apply to every `.das` file
 here.

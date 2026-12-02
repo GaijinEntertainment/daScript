@@ -980,6 +980,9 @@ def private resident_head_decline(t : Model) : string {
     return ""
 }
 
+//! a NextN head the device does not serve, for `why`: the refusal names the load that takes the trunk alone
+def head_off_refusal(why : string) : string => "the NextN draft head stays off the device ({why}): load it with speculation off ({NEXTN_OFF_ASK})"
+
 def private resident_head_on(t : Model) : bool => t.config.n_layer_nextn > 0l && empty(resident_head_decline(t))
 
 [arch(at="../ARCHITECTURE_GPU_VULKAN_MTP.md#resident-draft-head"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-draft-head")]
@@ -1469,22 +1472,17 @@ def resident_plan(t : Model; seq_cap : int64; kdt, vdt : KVDtype; hot_cap : int6
     p.weight_bytes += resident_dn_ba_f32_bytes(t)
     p.weight_bytes += resident_ple_f32_bytes(t)
     p.weight_bytes += resident_router_bytes(c, n_moe)
-    if (p.host_layers > 0l && rdec_hot_installed() && c.n_expert_used <= int64(RDEC_HOT_PICKS)) {
-        let room = p.usable_bytes - p.weight_bytes - p.scratch_bytes
-        let floor_kv = resident_mirror_bytes(t, resident_hot_floor_ctx(seq_cap, rdec_ctx_asked_whole()), kdt, g_rdec_regions_want) * 8l / 7l
-        let fit = resident_hot_fit(resident_hot_ask(), hot_cap, room - p.kv_bytes, room - floor_kv, resident_hot_slot_bytes_host_layers(t, p.host_layers), c.n_expert)
-        p.hot_slots = fit.slots
-        p.hot_bytes = fit.hot_bytes
-        p.scratch_bytes += fit.chain_bytes
-        if (g_env_gpu.gpu_prof) {
-            to_log(LOG_INFO, "resident plan pool fit at ctx {seq_cap}: room {room >> 20l} MB, beside the mirror {(room - p.kv_bytes) >> 20l}, beside the floor {(room - floor_kv) >> 20l}, a slot {resident_hot_slot_bytes_host_layers(t, p.host_layers) >> 20l} over {p.host_layers} host layers, asked {resident_hot_ask()} cap {hot_cap} -> {fit.slots} slots\n")
-        }
+    let emb = resident_emb_plane(t)
+    let emb_bytes = resident_emb_gather_want(c) && emb.on ? moe_gpu_plane_bytes(c.dim, c.vocab_size, int(emb.f)) : 0l
+    let pool = p.host_layers > 0l && rdec_hot_installed() && c.n_expert_used <= int64(RDEC_HOT_PICKS)
+    let floor_kv = pool ? resident_mirror_bytes(t, resident_hot_floor_ctx(seq_cap, rdec_ctx_asked_whole()), kdt, g_rdec_regions_want) * 8l / 7l : 0l
+    let slot_bytes = pool ? resident_hot_slot_bytes_host_layers(t, p.host_layers) : 0l
+    let pool_room = resident_pool_and_table(p, pool, emb_bytes, floor_kv, pool ? resident_hot_ask() : HOT_SLOTS_NONE, hot_cap, slot_bytes, c.n_expert)
+    if (pool && g_env_gpu.gpu_prof) {
+        to_log(LOG_INFO, "resident plan pool fit at ctx {seq_cap}: room {pool_room >> 20l} MB, beside the mirror {(pool_room - p.kv_bytes) >> 20l}, beside the floor {(pool_room - floor_kv) >> 20l}, a slot {slot_bytes >> 20l} over {p.host_layers} host layers, asked {resident_hot_ask()} cap {hot_cap} -> {p.hot_slots} slots\n")
     }
     let total = p.weight_bytes + p.kv_bytes + p.scratch_bytes + p.hot_bytes
     let usable = p.usable_bytes
-    let emb = resident_emb_plane(t)
-    let emb_bytes = resident_emb_gather_want(c) && emb.on ? moe_gpu_plane_bytes(c.dim, c.vocab_size, int(emb.f)) : 0l
-    p.emb_bytes = total + emb_bytes <= usable ? emb_bytes : 0l
     p.weight_bytes += p.emb_bytes
     let ple_tbl_want = has_ple(c) && resident_emb_fmt_ok(t.ple_emb_fmt) && resident_gpu_embed() && rdec_prefill_ids_installed() && rdec_ple_installed()
     let ple_tbl_bytes = ple_tbl_want ? moe_gpu_plane_bytes(c.n_layers * c.n_embd_per_layer, c.vocab_size, int(t.ple_emb_fmt)) : 0l
@@ -1507,6 +1505,22 @@ def resident_plan(t : Model; seq_cap : int64; kdt, vdt : KVDtype; hot_cap : int6
             : "needs {total >> 20l} MB of {usable >> 20l} MB (weights alone {p.weight_bytes >> 20l} MB){room}")
     }
     return p
+}
+
+//! The pool (where `pool`) and the token table over `p`'s room: the table's bytes are set aside before the pool is sized, or the
+//! pool pushes the table off the card and the host-layer walk hands the host every routed layer chasing it. Returns the pool's
+//! room. Non-private: the serving declines' tests hold it
+def resident_pool_and_table(var p : ResidentPlan; pool : bool; emb_bytes, floor_kv, want, hot_cap, slot_bytes, n_expert : int64) : int64 {
+    let room = p.usable_bytes - p.weight_bytes - p.scratch_bytes - emb_bytes
+    if (pool) {
+        let fit = resident_hot_fit(want, hot_cap, room - p.kv_bytes, room - floor_kv, slot_bytes, n_expert)
+        p.hot_slots = fit.slots
+        p.hot_bytes = fit.hot_bytes
+        p.scratch_bytes += fit.chain_bytes
+    }
+    let total = p.weight_bytes + p.kv_bytes + p.scratch_bytes + p.hot_bytes
+    p.emb_bytes = total + emb_bytes <= p.usable_bytes ? emb_bytes : 0l
+    return room
 }
 
 //! the plan's room and its parts, under the prof knob: what bounds the pool reads off one line
@@ -1595,6 +1609,24 @@ def private resident_pinned_seq_cap(t : Model; announce : bool) : int64 {
     return seq_cap
 }
 
+//! The load's refusal of `host_layers` host layers under a pool of `hot_slots` slots with the prompt stream off (`pin` -1:
+//! the environment's) on the `home` whose chain serves no pool-only prompt window (`serves`), naming the model at `path`;
+//! "" where the home serves the shape. Non-private: the serving declines' tests hold it
+[arch(at="../ARCHITECTURE_GPU_VULKAN_STREAM.md#streamed-layer-split")]
+def pool_prompt_refusal(serves : bool; host_layers, hot_slots : int64; pf_stream : bool; pin : int; path, home : string) : string {
+    return "" if (serves || host_layers <= 0l || hot_slots <= 0l || pf_stream)
+    let model = empty(path) ? "this model" : "'{path}'"
+    let knob = pin >= 0 ? "set_gpu_want_pf_stream(0) pinned it in process" : "DASLLAMA_GPU_PF_STREAM=0 asked it"
+    return ("{model} on the {home} home: {host_layers} routed layers' experts are on the host under a hot pool of {hot_slots} slots"
+        + " and the prompt stream is off ({knob}) - the {home} home opens a routed prompt window only over a streamed group,"
+        + " never over the pool's own planes, so this configuration is not supported; leave the prompt stream on, ask no host"
+        + " layers (set_gpu_host_layers, DASLLAMA_GPU_HOST_LAYERS), or ask no pool (DASLLAMA_GPU_HEAT=0)")
+}
+
+//! a refused plan's note where the context was asked whole: the mirror is not shortened to fit
+def private resident_whole_ctx_note() : string
+    => " - the context was asked whole ({rdec_ctx_pin()} positions a region: set_gpu_ctx_strict, DASLLAMA_GPU_CTX_STRICT), so the mirror is not shortened to fit"
+
 //! the plan the walk uploads against; `seq_cap` comes back as the context the plan settled on; `announce` prints the
 //! pinned cap and the host-layers ask once per walk - a prediction of the plan asks quietly
 [arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#resident-plan"), arch(at="../ARCHITECTURE_GPU_VULKAN_POOL.md#hc-hot-pool")]
@@ -1651,8 +1683,11 @@ def resident_plan_pick(t : Model; rkdt : KVDtype; var seq_cap : int64&; announce
                     }
                 }
             }
+            if (!plan.fits && rdec_ctx_asked_whole()) {
+                plan.reason = "{plan.reason}{resident_whole_ctx_note()}"
+            }
         } elif (rdec_ctx_asked_whole()) {
-            plan.reason = "{plan.reason} - the context was asked whole ({rdec_ctx_pin()} positions a region: set_gpu_ctx_strict, DASLLAMA_GPU_CTX_STRICT), so the mirror is not shortened to fit"
+            plan.reason = "{plan.reason}{resident_whole_ctx_note()}"
         }
     }
     if (announce && host_ask > 0l && host_want < 0l && !resident_hc_routed(t.config)) {   // the ask said after the plan settled, so a room-bound re-plan does not swallow it; a hyper-connection model's ask is `resident_hc_form_say`'s line
@@ -1762,16 +1797,26 @@ def private resident_plan_host_layers(t : Model; rkdt : KVDtype; seq_cap : int64
     return all_host if (h0 < 0l)
     var plan = all_host
     let ask = resident_host_layers_ask()
-    var h = clamp(ask, h0, n_moe)
-    while (h <= n_moe) {   // the pool over the host layers takes room the count did not see: one more layer to the host where the candidate misses
-        plan = resident_plan(t, seq_cap, rkdt, rkdt, HOT_SLOTS_AUTO, h)
-        break if (plan.fits && resident_plan_table_on(t, plan))
-        h++
+    //! the pool over the host layers takes room the count did not see: one more layer to the host where the candidate misses
+    let h = host_layers_walk(clamp(ask, h0, n_moe), n_moe) $(cand) {
+        plan = resident_plan(t, seq_cap, rkdt, rkdt, HOT_SLOTS_AUTO, cand)
+        return plan.fits && resident_plan_table_on(t, plan)
     }
     if (announce && plan.fits) {
         resident_host_layers_say(h, n_moe, seq_cap, ask > h0 ? " - {ask} asked (set_gpu_host_layers, DASLLAMA_GPU_HOST_LAYERS) where {h0} would fit" : "")
     }
     return plan
+}
+
+//! the host-layer count the plan walk settles on: `from` up, one layer at a time, to the first count whose plan `holds`, never past
+//! `n_moe` - every routed layer on the host is the last count tried, held or not (the plan it built stands). Non-private: the
+//! serving declines' tests hold it
+def host_layers_walk(from, n_moe : int64; holds : block<(h : int64) : bool>) : int64 {
+    var h = from
+    while (!invoke(holds, h) && h < n_moe) {
+        h++
+    }
+    return h
 }
 
 //! the plan holds the token table the device gathers its rows off (`resident_emb_gather_want`): a hybrid split moves one more
@@ -1861,10 +1906,10 @@ def resident_trim_decline(t : Model) : string {
     if (!empty(why)) return why
     if (c.n_layer_nextn > 0l) {
         let head_why = resident_head_decline(t)
-        if (!empty(head_why)) return "the NextN draft head stays off the device ({head_why})"
+        if (!empty(head_why)) return head_off_refusal(head_why)
     }
     let plan = resident_run_plan(t)
-    if (!plan.fits) return TRIM_PLAN_DECLINE
+    if (!plan.fits) return empty(plan.reason) ? TRIM_PLAN_DECLINE : "{TRIM_PLAN_DECLINE}: {plan.reason}"
     if (has_ple(c) && plan.ple_tbl_bytes == 0l) return TRIM_PLE_DECLINE
     let unread = resident_host_fmt_unread(t, plan.host_layers)
     if (!empty(unread)) {
@@ -2096,6 +2141,9 @@ def private rdec_bind_region(t : Model; var s : Session) : int64 {
             }
         }
         if (r < 0l) {
+            if (t.planes_trimmed) {
+                rdec_pass_fail(RdecPass.busy, n, 0l)
+            }
             rdec_pass_once(RdecPass.busy, n, 0l)
             return -1l
         }
@@ -2998,6 +3046,7 @@ def resident_upload(t : Model; seq_cap : int64; rkdt : KVDtype; plan : ResidentP
     g_rdec_peel_declined |> clear()
     g_rdec_head_warm_decline_said = false
     g_rdec_pool_head_decline_said = false
+    g_rdec_assist_cap_said = false
     set_gpu_cpu_pass_reasons([for (k in type<RdecPass>); "{k}"], [for (k in type<RdecPass>); rdec_pass_words(k)])
     vulkan_bake_role(VkBakeRole.arena)
     vk_bake_mark_split(plan.host_layers)
@@ -3014,7 +3063,7 @@ def resident_upload(t : Model; seq_cap : int64; rkdt : KVDtype; plan : ResidentP
     let (qd, kvd, hs) = resident_attn_maxima(c)
     let head_why = c.n_layer_nextn > 0l ? resident_head_decline(t) : ""
     let head = c.n_layer_nextn > 0l && empty(head_why)
-    if (!empty(head_why)) return rdec_decline("the NextN draft head stays off the device ({head_why})")
+    if (!empty(head_why)) return rdec_decline(head_off_refusal(head_why))
     var inscope slabs <- resident_mirror_slabs(t, seq_cap, rkdt, resident_slab_cap_units(rkdt, g_rdec_regions_want), head)
     let cos_elems = resident_cos_elems(c)
     let dng = rdec_dn_geom(t)
@@ -3224,7 +3273,7 @@ def resident_upload(t : Model; seq_cap : int64; rkdt : KVDtype; plan : ResidentP
     }
     if (head) {
         let head_off = resident_place_head(t, planes, cur, slabs.base[c.n_layers], slabs.slab[c.n_layers], g_rdec_regions_want * seq_cap * kv_row_bytes(rkdt, layer_kv_dim(c, c.n_layers)) * 2l)
-        if (!empty(head_off)) return rdec_decline("the NextN draft head stays off the device ({head_off})")
+        if (!empty(head_off)) return rdec_decline(head_off_refusal(head_off))
     }
     //! a per-layer-embedding model keeps the CPU embed unless its token table sits on the device too: the pre-step wants both gathers in one
     //! place; a hyper-connection model keeps it too - its window chain reads the pre-step's rows, never token ids
@@ -3515,7 +3564,7 @@ def private rdec_land_pick(var s : Session; pick : int64) {
     }
 }
 
-//! the picks the first `n` rows landed, taken back: the step is declined after them, and the CPU rails' redo lands every row's logits
+//! the picks the first `n` rows landed, taken back: the step is declined after them, and the per-row path's redo lands every row's logits or fails by name
 def private rdec_unland_picks(var sessions : array<Session?>; n : int64) {
     for (i in range64(n)) {
         var s & = unsafe(*sessions[i])
@@ -3535,7 +3584,7 @@ var private @scratch @exact_size g_rdec_cossin : array<float>
 var private @scratch @exact_size g_rdec_cossin_next : array<float>   //! the next position's rope row a chained step stages
 var private @scratch @exact_size g_rdec_tmp : array<float>
 
-// why a resident override handed a call back to the CPU rails; each kind is said once per armed model
+// why a resident override passed a call off the device; each kind is said once per armed model
 enum private RdecPass {
     codec
     gap
@@ -3616,7 +3665,7 @@ def private rdec_pass_words(kind : RdecPass) : string {
 def private rdec_pass_text(kind : RdecPass; a, b : int64) : string {
     var why = ""
     if (kind == RdecPass.codec) {
-        why = "the session's K/V codec {kv_dtype_of(int(a))}/{kv_dtype_of(int(b))} is not the armed mirror codec {g_rdec_kvdt} (a session made for the CPU rails)"
+        why = "the session's K/V codec {kv_dtype_of(int(a))}/{kv_dtype_of(int(b))} is not the armed mirror codec {g_rdec_kvdt} (create the session in the armed mirror codec)"
     } elif (kind == RdecPass.gap) {
         why = "position {a} is past the mirror's {b} live rows"
     } elif (kind == RdecPass.cap) {
@@ -3791,22 +3840,28 @@ def assist_bind_rung(active, codec_ok : bool; end, cap : int64; owns : bool; nre
     return AssistBindRung.no_region
 }
 
-//! the region `s`'s assistant round of `nr` rows from `pos` serves in, bound and holding the session's rows to `pos`, or -1 (another
-//! codec or past the region's context, the pass counted; no region but the ones the tick's earlier streams bound, `taken`, free) -
-//! every rung before any state moves, so a refused stream steps plain after the tick's verify and takes no region from it
+//! the region `s`'s round of `nr` rows from `pos` serves in, bound and holding its rows to `pos`, or -1 (another codec or past the
+//! region's context: a skipped round, no pass - the plain step counts its own; no free region but `taken`) - every rung before
+//! any state moves, so a refused stream steps plain after the tick's verify and takes no region from it
 [arch(at="../ARCHITECTURE_GPU_VULKAN_MTP.md#resident-assistant-drafter")]
 def gpu_resident_assist_bind(t : Model; var s : Session; pos, nr : int64; taken : array<int64>) : int64 {
     let held = rdec_takes(t)
-    let rung = assist_bind_rung(held, held && rdec_session_codec_ok(s), pos + nr, g_rdec_cap, rdec_owns(s, s.rdec_region),
+    let rung = assist_bind_rung(held, held && !rdec_session_codec_gate(s).passes, pos + nr, g_rdec_cap, rdec_owns(s, s.rdec_region),
         long_length(g_rdec_regions), taken) $(i) => g_rdec_regions[i].pinned
-    if (rung == AssistBindRung.cap) {
-        rdec_pass_once(RdecPass.cap, pos + nr, g_rdec_cap)
-    }
+    rdec_assist_cap_say(pos, nr) if (rung == AssistBindRung.cap && !g_rdec_assist_cap_said)
     return -1l if (rung != AssistBindRung.bind)
     let r = rdec_bind_region(t, s)
     return -1l if (r < 0l)
     rdec_row_bind(t, s, r, pos, 0l, "assistant")
     return r
+}
+
+var private g_rdec_assist_cap_said = false   //! the assistant round past the region's context said, once an armed model
+
+[cold_path]
+def private rdec_assist_cap_say(pos, nr : int64) {
+    g_rdec_assist_cap_said = true
+    to_log(LOG_INFO, "dasLLAMA: the assistant drafter's round of {nr} rows from position {pos} runs past the {g_rdec_cap} positions the GPU holds: the stream steps plain, no draft (said once per armed model)\n")
 }
 
 var private @scratch @exact_size g_rdec_av_hid : array<float>
@@ -4817,8 +4872,11 @@ def private resident_hot_slot_bytes_host_layers(t : Model; host_layers : int64) 
     return bytes
 }
 
-//! the pool's slot count asked: `DASLLAMA_GPU_HEAT`, else the want's count, else the auto arm
-def private resident_hot_ask() : int64 => g_env_gpu.gpu_heat ?? (gpu_want_heat() > 0l ? gpu_want_heat() : HOT_SLOTS_AUTO)
+//! the pool's slot count asked: `DASLLAMA_GPU_HEAT`, else the want's count (a negative want no pool), else the auto arm
+def private resident_hot_ask() : int64 {
+    let want = gpu_want_heat()
+    return g_env_gpu.gpu_heat ?? (want > 0l ? want : (want < 0l ? 0l : HOT_SLOTS_AUTO))
+}
 
 //! The slots a routed layer's pool takes from the room beside the whole mirror (`room_bytes`) or beside a mirror at its
 //! floor (`floor_bytes`), a slot costing `slot_bytes_all_layers` over the routed layers; `want` > 0 is a count asked, < 0 the auto arm, 0 no pool
@@ -6258,7 +6316,7 @@ def private rdec_host_experts_rows(l : int64; xb : float const?; logits : float 
 def private vulkan_ple_gate(t : Model; s : Session; npos, start_pos : int64) : bool
     => has_ple(t.config) && rdec_takes(t) && rdec_ple_proj_on()
 
-// the "vulkan" whole-prefill override — host KV hydrates back on demand, so the CPU rails always take over from a valid authority
+// the "vulkan" whole-prefill override — a call it passes fails by name (`rdec_pass_fail`); host KV hydrates back on demand
 [hot_path, arch(at="../ARCHITECTURE_GPU.md#gpu-backends")]   // per prefill call
 def private vulkan_resident_prefill(t : Model; var s : Session; npos, start_pos : int64) : bool {
     return false if (!rdec_takes(t))
@@ -7160,7 +7218,7 @@ def private vulkan_resident_batch_decode_go(t : Model; ws : BatchWorkspace; var 
         let r = rdec_bind_region(t, s)
         if (r < 0l) {
             rdec_unland_picks(sessions, i)
-            return false   //! the CPU rails redo the whole step: rows already stepped here rewrite the same position, and their regions resync from the host
+            return false   //! the per-row path redoes the whole step or fails by name: rows already stepped here rewrite the same position, and their regions resync from the host
         }
         rdec_row_bind(t, s, r, ws.positions[i], i, "row-at-a-time")
         if (hc) {
@@ -8026,6 +8084,11 @@ def moe_gpu_upload_lane(t : Model; lane : string) {
         g_rdec_decline_reason = empty(plan.reason) ? "the residency plan does not fit" : plan.reason
         g_rdec_memory_decline = plan.memory
         rdec_load_refused(lane, g_rdec_decline_reason)
+    }
+    let pool_why = pool_prompt_refusal(moe_gpu_pool_prompt_window(), plan.host_layers, plan.hot_slots, gpu_want_pf_stream(),
+        gpu_want_pf_stream_pin(), g_vk_image_path, moe_gpu_backend_name())
+    if (!empty(pool_why)) {
+        rdec_load_refused(lane, pool_why)
     }
     if (carved.ring && plan.host_layers > 0l) {
         set_moe_gpu_stream_ring(true, moe_gpu_ring_experts(t.config.n_expert))   //! before the first upload: the tier carves the slot at its lazy init

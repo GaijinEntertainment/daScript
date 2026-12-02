@@ -276,7 +276,7 @@ def test_model_once_block(t : T?) {
                 skips++
             }
         }
-        let ran = model_once_at(p, "infra", "once_absent.model", path_join(root, "once_absent.model"), ["a", "b"], @@once_gate, @@once_form) $(var m; form) {
+        let ran = model_once_at(p, "infra", "no-such-once.model", path_join(root, "no-such-once.model"), ["a", "b"], @@once_gate, @@once_form) $(var m; form) {
             cells += m.form == form ? 1 : 2
         }
         unsafe {

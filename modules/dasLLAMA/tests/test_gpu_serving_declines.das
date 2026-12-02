@@ -10,9 +10,12 @@ options persistent_heap   // a dastest root frees what it deletes only on this h
 
 require dastest/testing_boost public
 require dasllama/dasllama_common
+require dasllama/dasllama_gguf   // set_nextn_head_, NEXTN_OFF_ASK: the NextN head ask the refusals name
 require _override_probes   // decode_declines: the fake override's step
 require _kernel_census   // nolint:STYLE030,LINT019 - kernel_census_reset_vulkan, in the vulkan arms
 require _model_form   // own_load: the CPU-image cell loads a shell image of its own
+require _metal_blob_twin   // metal_home_seat, restore_metal_home: the Metal home a Metal-mode cell puts back
+require dasllama/dasllama_lever   // with_put_back: the Metal home put back however a Metal-mode cell leaves
 require dasllama/dasllama_sampling
 require dasllama/dasllama_gpu_resident
 require dasllama/dasllama_blocks   // rm_dev_serves - the formats the host reads a host layer's experts in, device layout
@@ -42,6 +45,9 @@ require daslib/defer   // defer() { reset_rows_f32() } - a rows pin never outliv
 require strings
 require daslib/strings_boost
 require daslib/enum_trait   // the format-set drift guard walks the whole KqFmt enum
+require dasllama/dasllama_safetensors   // with_hf_snapshot: the head-off ask over an MLX snapshot's draft head
+require _gguf_writer   // write_safetensors, half_bytes, write_tiny_gguf: the synthetic snapshot and gguf
+require dasllama/dasllama_load   // load_gguf_streaming, FillJob: the plan-load whose model records the head ask
 
 [unused_argument(rows)]
 def private test_upload_bias(rows : array<float>) {}
@@ -698,17 +704,11 @@ def test_metal_decline_panic_names_site(t : T?) {
             m.w3_fmt <- [KqFmt.k4, KqFmt.mx4]
             let words = metal_fmt_decline_words("decode", "{MetalDecodeDecline.kquant_native}", m)
             t |> equal(words, "kquant_native - layer 1's FFN up plane is mx4, a format the Metal kernels do not read there")
-            let mode0 = get_metal_mode()
-            let seat = kernel_backend_seat()
-            let pf0 = active_prefill_override()
-            let dc0 = active_decode_override()
-            set_metal_mode(MetalMode.required)
-            let why = panic_text() $ { decline(MetalDecodeDecline.kquant_native, words) }
-            let bare = panic_text() $ { decline(MetalDecodeDecline.shape) }
-            set_metal_mode(mode0)
-            select_prefill_override(pf0)
-            select_decode_override(dc0)
-            restore_kernel_backend(seat)
+            var why, bare : string
+            with_metal_mode(MetalMode.required) {
+                why = panic_text() $ { decline(MetalDecodeDecline.kquant_native, words) }
+                bare = panic_text() $ { decline(MetalDecodeDecline.shape) }
+            }
             t |> success(find(why, "decode declined: {words} (the GPU cannot serve this call)") >= 0, "the panic names the site and member: {why}")
             t |> success(find(bare, "decode declined: shape (") >= 0, "a decline no plane format decided panics with its reason alone (the control): {bare}")
             delete m
@@ -1624,12 +1624,12 @@ def test_resident_ring_mirror(t : T?) {
     }
 }
 
-//! the decline mapping the image at `path` raises (empty where it maps), and whether it mapped
-def private lane_map(path : string) : tuple<why : string; mapped : bool> {
+//! the decline mapping the image at `path` as the home of `tag` raises (empty where it maps), and whether it mapped
+def private lane_map(path, tag : string) : tuple<why : string; mapped : bool> {
     var mapped = false
     let why = panic_text() $ {
         var back = Model()
-        mapped = load_model_image(path, back)
+        mapped = load_model_image(path, back, tag)
         delete back
     }
     return (why = why, mapped = mapped)
@@ -1667,10 +1667,10 @@ def test_trim_lane_ring_pin(t : T?) {
             t |> success(save_model_image(lane, path), "a {trimmed ? "trimmed" : "planar"} shell's image saves")
             var r = (why = "", mapped = false)
             if (trimmed) {
-                r = lane_map(path)
+                r = lane_map(path, "")
             } else {
                 with_cpu_home_() {   //! the planar shell is a CPU image: the CPU home maps it, in its own turn
-                    r = lane_map(path)
+                    r = lane_map(path, "")
                 }
             }
             let why = r.why
@@ -1690,20 +1690,34 @@ def test_trim_lane_ring_pin(t : T?) {
     }
 }
 
+//! a two-layer planar shell's image - the CPU home's - saved at `path`
+def private planar_shell_image(t : T?; path : string) {
+    var shell = Model()
+    shell.arch = "llama"
+    shell.quant = QuantMode.q8
+    shell.config.n_layers = 2l
+    t |> success(save_model_image(shell, path), "the planar shell's image saves")
+    delete shell
+}
+
+//! `blk` under Metal mode `mode`, the Metal home it found put back however `blk` leaves
+def private with_metal_mode(mode : MetalMode; blk : block<() : void>) {
+    let seat = metal_home_seat()
+    set_metal_mode(mode)
+    with_put_back($ {
+        restore_metal_home(seat)
+    }, blk)
+}
+
 //! a planar shell's image - the CPU home's - asked onto a GPU home: the map fails naming that a CPU-home image arms no GPU
 //! home (`cpu_image_arm_refused`), the same file's `planar_only` load is the CPU home's and maps it, as `with_cpu_home_` does
 [test(description = "With a GPU home asked, mapping a planar shell's CPU-home image fails naming that a CPU-home image cannot arm a GPU home, while its planar_only load and its map under with_cpu_home_ both map it cleanly")]
 def test_cpu_image_arm_refused(t : T?) {
-    own_load("maps a planar shell image the cell writes itself - no model file, so no form of a model's block")
+    own_load("loads a copy of the file that the cell itself writes: a planar shell image, no model file")
     t |> run("a CPU-home image never arms a GPU home: the map refuses by name, planar_only loads it on the CPU home") @(t : T?) {
         var terr = ""
         let path = path_join(temp_directory(terr), "dasllama_cpu_image_arm_{ref_time_ticks()}.dlim")
-        var shell = Model()
-        shell.arch = "llama"
-        shell.quant = QuantMode.q8
-        shell.config.n_layers = 2l
-        t |> success(save_model_image(shell, path), "the planar shell's image saves")
-        delete shell
+        planar_shell_image(t, path)
         let want0 = g_gpu_want
         var want = want0
         want.auto_tier = true
@@ -1711,7 +1725,7 @@ def test_cpu_image_arm_refused(t : T?) {
         if (!gpu_want_auto()) {
             t |> skip("DASLLAMA_GPU turns every GPU home off in this environment: no home is asked, so nothing reaches the arm")
         } else {
-            let r = lane_map(path)
+            let r = lane_map(path, "")   //! the CPU tag by name: past the open, the arm refuses it
             t |> success(!r.mapped && find(r.why, "this is the CPU home's image") >= 0,
                 "the map with a GPU home asked fails by name: '{r.why}'")
             var mapped = false
@@ -1725,10 +1739,98 @@ def test_cpu_image_arm_refused(t : T?) {
         set_gpu_tier_want_(want0)
         var c = (why = "", mapped = false)
         with_cpu_home_() {
-            c = lane_map(path)
+            c = lane_map(path, "")
         }
         t |> success(empty(c.why) && c.mapped, "control: the CPU home maps it ({c.why})")
         remove(path)
+    }
+}
+
+//! the image at `path` with its meta layout fingerprint flipped: a map that reads the meta declines it, one that refuses the image's
+//! home first never gets there
+def private flip_layout_fingerprint(path : string) {
+    var inscope bytes : array<uint8>
+    bytes |> resize(int64(stat(path).size))
+    fopen(path, "rb") $(f) {
+        long_fread(f, bytes)
+    }
+    bytes[IMAGE_LAYOUT_FP_AT] = uint8(0xFF - int(bytes[IMAGE_LAYOUT_FP_AT]))
+    fopen(path, "wb") $(f) {
+        long_fwrite(f, bytes)
+    }
+}
+
+let private IMAGE_LAYOUT_FP_AT = 48l   //! the header's meta layout fingerprint (`load_image`'s second gate, after the home's)
+
+//! `blk` with this build's GPU home asked: Metal on a das_metal build, else the discrete home's want - each put back after; the
+//! box's skip said where no GPU home answers an image tag
+def private with_gpu_image_home(t : T?; blk : block<() : void>) {
+    let want0 = g_gpu_want
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        with_metal_mode(MetalMode.required) {
+            invoke(blk)
+        }
+    } else {
+        var want = want0
+        want.auto_tier = true
+        set_gpu_tier_want_(want)
+        if (empty(asked_image_tag())) {
+            t |> skip("no GPU home answers an image tag on this box: nothing asks another home's image")
+        } else {
+            invoke(blk)
+        }
+        set_gpu_tier_want_(want0)
+    }
+}
+
+//! a CPU-home image mapped with the default tag under a GPU home's ask refuses by the image's home before its meta is read: the
+//! same image with its meta fingerprint flipped still refuses by home, where the CPU home's map reads the meta and declines it
+[test(description = "Under a GPU home's ask, mapping a CPU-home image with load_model_image's default tag refuses naming both homes before the image's meta is read - an image whose meta layout fingerprint is flipped refuses the same way - while the CPU home's map of that image reads the meta and declines it with no refusal (the control)")]
+def test_default_tag_refuses_before_meta(t : T?) {
+    own_load("loads a copy of the file that the cell itself writes: a planar shell image, no model file")
+    t |> run("the default tag is the asked home's: another home's image refuses at the open") @(t : T?) {
+        let path = path_join(test_temp_dir(), "dasllama_default_tag_{ref_time_ticks()}.dlim")
+        planar_shell_image(t, path)
+        flip_layout_fingerprint(path)
+        with_gpu_image_home(t) {
+            var mapped = false
+            let why = panic_text() $ {
+                var back = Model()
+                mapped = load_model_image(path, back)
+                delete back
+            }
+            t |> success(!mapped && find(why, "this is the CPU home's image") >= 0,
+                "the open refuses the CPU image by its home, the meta unread: '{why}'")
+        }
+        var c = (why = "", mapped = false)
+        with_cpu_home_() {
+            c = lane_map(path, "")
+        }
+        t |> success(empty(c.why) && !c.mapped, "control: the CPU home's map reads the meta and declines the flipped fingerprint ({c.why})")
+        remove(path)
+    }
+}
+
+[test(description = "`asked_image_tag` answers the home a load asks: Metal's tag under a Metal mode, the CPU's \"\" inside the CPU-home scope and for a planar_only load under that same mode, and \"\" with no GPU home asked")]
+def test_asked_image_tag_arms(t : T?) {
+    t |> run("each arm of the asked home's tag") @(t : T?) {
+        if (get_metal_mode() == MetalMode.off && moe_gpu_bake_tag() == "") {
+            t |> equal(asked_image_tag(), "", "no GPU home asked: the CPU's tag")
+        }
+        static_if (typeinfo builtin_module_exists(das_metal)) {
+            with_metal_mode(MetalMode.required) {
+                t |> equal(asked_image_tag(), METAL_IMAGE_TAG, "a Metal mode asks the Metal image")
+                t |> equal(asked_image_tag(true), "", "a planar_only load asks the CPU image under it")
+                with_cpu_home_() {
+                    t |> equal(asked_image_tag(), "", "inside the CPU-home scope nothing asks a GPU home")
+                }
+            }
+        } else {
+            with_cpu_home_() {
+                t |> equal(asked_image_tag(), "", "inside the CPU-home scope nothing asks a GPU home")
+            }
+            t |> equal(asked_image_tag(true), "", "a planar_only load asks the CPU image")
+        }
     }
 }
 
@@ -2399,4 +2501,190 @@ def test_ple_trimmed_host_reads(t : T?) {
     t |> success(refused, "a host gather of a row panics: the lane carries no plane to read it from")
     delete dst
     delete m
+}
+
+[test(description = "A load of host layers under a hot pool with the prompt stream off fails by name on a home whose chain opens no pool-only prompt window (the CUDA home), naming the model, the home, the host layers, the pool, the knob that turned the stream off (the environment's or the in-process pin) and what to ask instead; a home that serves it (the Vulkan home), no host layer, no pool or the stream on refuses nothing")]
+def test_pool_prompt_refusal(t : T?) {
+    t |> equal(pool_prompt_refusal(true, 2l, 60l, false, -1, "m.gguf", "vulkan"), "", "the Vulkan home's batch chain reads the pool's planes: it serves")
+    t |> equal(pool_prompt_refusal(false, 0l, 60l, false, -1, "m.gguf", "cuda"), "", "no host layer: nothing to refuse")
+    t |> equal(pool_prompt_refusal(false, 2l, 0l, false, -1, "m.gguf", "cuda"), "", "no pool: the host sums every pick")
+    t |> equal(pool_prompt_refusal(false, 2l, 60l, true, -1, "m.gguf", "cuda"), "", "the prompt stream on: the windows ride the streamed group")
+    let env = pool_prompt_refusal(false, 2l, 60l, false, -1, "/m/cut.gguf", "cuda")
+    t |> success(find(env, "'/m/cut.gguf' on the cuda home: 2 routed layers' experts are on the host under a hot pool of 60 slots") == 0, env)
+    t |> success(find(env, "the prompt stream is off (DASLLAMA_GPU_PF_STREAM=0 asked it)") > 0 && find(env, "this configuration is not supported") > 0,
+        "the knob and the verdict: {env}")
+    t |> success(find(env, "leave the prompt stream on, ask no host layers (set_gpu_host_layers, DASLLAMA_GPU_HOST_LAYERS), or ask no pool (DASLLAMA_GPU_HEAT=0)") > 0, "what to ask instead: {env}")
+    let pinned = pool_prompt_refusal(false, 2l, 60l, false, 0, "", "cuda")
+    t |> success(find(pinned, "this model on the cuda home: ") == 0 && find(pinned, "set_gpu_want_pf_stream(0) pinned it in process") > 0, "the in-process pin, no path: {pinned}")
+}
+
+[test(description = "A NextN head the device does not serve is refused naming the load that takes the trunk alone; a speculative ask of a model with no draft path fails naming that ask when the model was loaded taking no head, whatever the process asks now, and passes when it was loaded taking one")]
+def test_nextn_off_refusals(t : T?) {
+    t |> run("the head's refusal names the way out, and speculation of a headless load refuses by name") @(t : T?) {
+        let why = head_off_refusal("layer 8 mixes activation-quant forms (qkv k6/q8/q8)")
+        t |> success(find(why, "the NextN draft head stays off the device (layer 8 mixes activation-quant forms (qkv k6/q8/q8))") >= 0, "the refusal keeps the head's reason: '{why}'")
+        t |> success(find(why, "load it with speculation off ({NEXTN_OFF_ASK})") >= 0, "... and names the head-off load: '{why}'")
+        var m = Model(nextn_ask = false)
+        var refused = ""
+        with_nextn_head_(true) {   //! the process asks the head again after the model's head-off load
+            refused = panic_text() $ {
+                mtp_head_left_refusal(m)
+            }
+        }
+        m.nextn_ask = true
+        var served = ""
+        with_nextn_head_(false) {
+            served = panic_text() $ {
+                mtp_head_left_refusal(m)
+            }
+        }
+        t |> success(find(refused, "speculation is asked of a model loaded without its NextN draft head ({NEXTN_OFF_ASK})") >= 0, "a speculative ask of a headless model loaded taking no head fails by name, the process asking the head now: '{refused}'")
+        t |> equal(served, "", "control: a model loaded taking the head passes the ask to its own rule, the process asking none now")
+    }
+}
+
+//! a one-layer MLX qwen4_exp snapshot whose draft head carries its two 8-bit input projections; "" where a write failed
+def private write_headed_snapshot() : string {
+    var err = ""
+    let dir = create_temp_directory("dasllama_st_head_", err)
+    return "" if (!empty(err))
+    var ts : array<tuple<name : string; dtype : string; shape : string; data : array<uint8>>>
+    ts |> reserve(9)
+    for (h in ["mtp.fc_embedding", "mtp.fc_hidden"]) {
+        ts |> emplace((name = "{h}.weight", dtype = "U32", shape = "[2,16]", data <- [for (i in range(2 * 64)); uint8(i & 255)]))
+        ts |> emplace((name = "{h}.scales", dtype = "F16", shape = "[2,1]", data <- half_bytes([0.5, 1.5], false)))
+        ts |> emplace((name = "{h}.biases", dtype = "F16", shape = "[2,1]", data <- half_bytes([-1.0, 1.0], false)))
+    }
+    let ple = "language_model.model.layers.0.ple.ple_embedding"
+    for (part, v in ["layer_multipliers", "ngram_heads_offsets", "ngram_heads_vocab_sizes"], [3, 0, 16]) {
+        ts |> emplace((name = "{ple}.{part}", dtype = "I64", shape = "[1]", data <- [for (b in range(8)); uint8(b == 0 ? v : 0)]))
+    }
+    let ok = write_safetensors(path_join(dir, "model.safetensors"), ts, 0) && fwrite(path_join(dir, "config.json"), HEADED_CONFIG)
+    return ok ? dir : ""
+}
+
+let private HEADED_CONFIG = "\{\"model_type\":\"qwen4_exp\",\"image_token_id\":5,\"quantization\":\{\"group_size\":64,\"bits\":8\},\"text_config\":\{\"hidden_size\":64,\"num_hidden_layers\":1,\"num_attention_heads\":4,\"num_key_value_heads\":2,\"head_dim\":16,\"max_position_embeddings\":1024,\"rms_norm_eps\":1e-06,\"rope_parameters\":\{\"rope_theta\":10000000,\"partial_rotary_factor\":0.25\},\"linear_conv_kernel_dim\":4,\"linear_key_head_dim\":16,\"linear_num_key_heads\":2,\"linear_num_value_heads\":4,\"linear_value_head_dim\":16,\"output_gate_type\":\"sigmoid\",\"hc_count\":2,\"hc_lowrank\":4,\"indexer_n_heads\":2,\"indexer_head_dim\":16,\"indexer_budget\":8,\"indexer_compress_ratio\":4,\"layer_types\":[\"full_attention\"],\"ple_layer_ids\":[1],\"ngram_size\":2,\"heads_per_ngram\":1,\"ple_embed_dim\":32,\"ple_conv_kernel_size\":4,\"eos_token_id\":1,\"mtp_num_hidden_layers\":1\}\}"
+
+//! the snapshot meta of `dir` under the head ask `on`: whether the draft head's `eh_proj` is in it, and the head count it carries
+def private snapshot_head(dir : string; on : bool) : tuple<eh_proj : bool; nextn : int64> {
+    var res = (eh_proj = false, nextn = -1l)
+    with_nextn_head_(on) {
+        with_hf_snapshot(dir) $(m, _bytes) {
+            res = (eh_proj = gguf_find_tensor(m, "blk.1.nextn.eh_proj.weight") >= 0, nextn = m.nextn_sidecar)
+        }
+    }
+    return res
+}
+
+[test(description = "An MLX qwen4_exp snapshot read by a load that takes no NextN head copies none of the draft head's input projection onto the host and carries no head count; the same snapshot read taking the head synthesizes the projection and carries the head, the control")]
+def test_nextn_off_snapshot_head(t : T?) {
+    let dir = write_headed_snapshot()
+    t |> success(!empty(dir), "the synthetic headed snapshot is written")
+    return if (empty(dir))
+    let on = snapshot_head(dir, true)
+    t |> success(on.eh_proj && on.nextn == 1l, "control: taking the head, the projection is synthesized and the head counted ({on})")
+    let off = snapshot_head(dir, false)
+    t |> success(!off.eh_proj && off.nextn == 0l, "taking no head, no projection is copied and no head is counted ({off})")
+    rmdir_rec(dir)
+}
+
+//! the head ask a planar shell's image, saved and mapped on the CPU home under the ask `on`, records on the mapped model
+def private mapped_head_ask(t : T?; on : bool) : bool {
+    var terr = ""
+    let path = path_join(temp_directory(terr), "dasllama_nextn_ask_{on}_{ref_time_ticks()}.dlim")
+    var asked = !on
+    with_nextn_head_(on) {
+        with_cpu_home_() {
+            planar_shell_image(t, path)
+            var back = Model(nextn_ask = !on)
+            t |> success(load_model_image(path, back), "the shell's image maps under the ask {on}")
+            asked = back.nextn_ask
+            delete back
+        }
+    }
+    remove(path)
+    return asked
+}
+
+//! the head ask a plan-load of a synthetic one-layer llama gguf under the ask `on` records on its model
+def private parsed_head_ask(t : T?; on : bool) : bool {
+    let path = path_join(test_temp_dir(), "dasllama_nextn_ask_{on}.gguf")
+    var inscope ts <- tiny_model_tensors(256l, 512l, 64l, false)
+    t |> success(write_tiny_gguf(path, "llama", 256l, 512l, 64l, ts), "the synthetic gguf is written")
+    let prior_backend = kernel_backend_seat()   //! the load picks a backend: later cells read the one they found
+    var mt = Model(nextn_ask = !on)
+    var jobs : array<FillJob>
+    with_nextn_head_(on) {
+        load_gguf_streaming(path, QuantMode.q8, mt, jobs) $ [unused_argument(gm, gb)] (gm : GGUFMeta; gb : array<uint8>) => true
+    }
+    restore_kernel_backend(prior_backend)
+    let asked = mt.nextn_ask
+    delete jobs
+    delete mt
+    remove(path)
+    return asked
+}
+
+[test(description = "A model records the NextN head ask its load ran under: parsed off a gguf, the ask the parse ran under; mapped off an image, the ask its identity matched - a head-off load's model reads loaded without its head, a head-taking load's model, the control, reads loaded with it")]
+def test_nextn_off_load_records_ask(t : T?) {
+    own_load("parses a synthetic gguf and maps a shell image the cell itself writes, no model file")
+    t |> success(!parsed_head_ask(t, false), "the head-off parse's model records the head-off load")
+    t |> success(parsed_head_ask(t, true), "control: the head-taking parse's model records the head taken")
+    t |> success(!mapped_head_ask(t, false), "the head-off image's model records the head-off load")
+    t |> success(mapped_head_ask(t, true), "control: the head-taking image's model records the head taken")
+}
+
+[test(description = "A live gguf's re-arm whose re-parse counts other NextN layers than the loaded model holds - the gguf or its split head changed since the load - fails naming both counts, before any plane streams")]
+def test_gguf_live_rearm_head_count(t : T?) {
+    own_load("parses a synthetic one-layer llama gguf the cell writes, under a shell model that holds a NextN layer")
+    let path = path_join(test_temp_dir(), "dasllama_rearm_heads.gguf")
+    var inscope ts <- tiny_model_tensors(256l, 512l, 64l, false)
+    t |> success(write_tiny_gguf(path, "llama", 256l, 512l, 64l, ts), "the synthetic gguf is written")
+    let prior_backend = kernel_backend_seat()
+    let want = g_gpu_want
+    var m = Model(nextn_ask = true)
+    m.config.n_layer_nextn = 1l
+    m.fblob |> push(0.0)
+    let key = model_planes_key(m)
+    rearm_source_set(key, path, 0l, 0l)
+    let why = panic_text() $ {
+        gguf_live_rearm(GpuTierWant(), m)
+    }
+    set_gpu_tier_want_(want)
+    restore_kernel_backend(prior_backend)
+    vk_image_source_forget(unsafe(reinterpret<void?>(key)))
+    delete m
+    remove(path)
+    t |> success(find(why, "the gguf parses to 0 NextN layers where the loaded model holds 1") >= 0, "the re-arm fails naming both counts: '{why}'")
+}
+
+[test(description = "The host-layer walk settles on the first count whose plan holds, never past the routed layer count: a walk no count holds ends at every routed layer on the host, and an ask past the floor starts there")]
+def test_host_layers_walk(t : T?) {
+    t |> equal(host_layers_walk(22l, 48l) $(h) => h >= 23l, 23l, "the first count that holds")
+    t |> equal(host_layers_walk(22l, 48l) $(_h) => false, 48l, "no count holds: every routed layer on the host, never 49 of 48")
+    t |> equal(host_layers_walk(48l, 48l) $(_h) => false, 48l, "a walk from the last count stays there")
+    var tried = 0l
+    let at = host_layers_walk(30l, 48l) $(_h) {
+        tried++
+        return true
+    }
+    t |> success(at == 30l && tried == 1l, "the first count tried that holds ends the walk at once ({at}, {tried} tried)")
+}
+
+[test(description = "The resident plan sets the token table's room aside before it sizes the hot pool: on a card where a pool sized over the table's room would leave the table no room, the table stays on the card and the pool takes the slots the rest holds; with no table the pool takes that room, and with no pool the table rides alone")]
+def test_resident_pool_after_table(t : T?) {
+    let gib = 1l << 30l
+    let base = ResidentPlan(usable_bytes = 20l * gib, weight_bytes = 10l * gib, scratch_bytes = gib, kv_bytes = 2l * gib)
+    var p = base
+    let room = resident_pool_and_table(p, true, gib, 2l * gib, HOT_SLOTS_AUTO, HOT_SLOTS_AUTO, gib, 512l)
+    t |> equal(room, 8l * gib, "the pool's room leaves the table's bytes out")
+    t |> equal(p.emb_bytes, gib, "the table stays on the card")
+    t |> equal(p.hot_slots, 5l, "the pool takes the slots the room past the table and the mirror holds")
+    t |> success(p.weight_bytes + p.kv_bytes + p.scratch_bytes + p.hot_bytes + p.emb_bytes <= p.usable_bytes, "and the whole plan fits the card ({p})")
+    var tied = base
+    resident_pool_and_table(tied, true, 0l, 2l * gib, HOT_SLOTS_AUTO, HOT_SLOTS_AUTO, gib, 512l)
+    t |> success(tied.hot_slots == 6l && tied.emb_bytes == 0l, "control: with no table to set aside the pool takes its room ({tied.hot_slots} slots)")
+    var no_pool = base
+    resident_pool_and_table(no_pool, false, gib, 0l, HOT_SLOTS_NONE, HOT_SLOTS_AUTO, 0l, 512l)
+    t |> success(no_pool.hot_slots == 0l && no_pool.hot_bytes == 0l && no_pool.emb_bytes == gib, "with no pool the table rides alone ({no_pool})")
 }

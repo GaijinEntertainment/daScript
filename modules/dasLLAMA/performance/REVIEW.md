@@ -118,17 +118,18 @@ validator ignores run keys it does not know, so an unvalidated field ships silen
 it name the tool that writes that file and read the file for no other tool** - a row recovered
 across tools lands in the second tool's record carrying the wrong engine, and looks real.
 
-**Outside `model_specs()` (text, in `model_specs.das`) and `asr_catalog()` (audio, in
-`profile_common.das`), a `.das` function under this folder that lists model files, quants,
+**Outside `model_specs()` (text, in `model_specs.das`), `asr_catalog()` (audio, in
+`profile_common.das`) and `test_fixtures()` (the files a test reads that are no model, in
+`model_specs.das`), a `.das` function under this folder that lists model files, quants,
 board membership, provenance, or parity fixtures is a defect - write it as a view over those
-two functions (a function that iterates, filters or picks their rows).** Board membership is
+three functions (a function that iterates, filters or picks their rows).** Board membership is
 which models the site results board shows.
 
-**A diff that adds or changes a view over `model_specs()` or `asr_catalog()` recomputes from them
-on every call; a view storing a `url`, `bytes`, or `sha256` of its own is a defect.**
+**A diff that adds or changes a view over `model_specs()`, `asr_catalog()` or `test_fixtures()`
+recomputes from them on every call; a view storing a `url`, `bytes`, or `sha256` of its own is a defect.**
 
-**A view over `model_specs()` or `asr_catalog()` selects its rows by one field whose value on
-the row states membership; a view that matches a field against a list of literal values - file
+**A view over `model_specs()`, `asr_catalog()` or `test_fixtures()` selects its rows by one field
+whose value on the row states membership; a view that matches a field against a list of literal values - file
 names, name prefixes, recipe constants - is a defect.** A literal list is a second catalog that
 drifts from the first.
 

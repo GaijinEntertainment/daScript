@@ -14,6 +14,7 @@ require daslib/fio                                      // path_join / sleep
 require math                                            // min
 require strings                                         // repeat
 require dasllama/dasllama_env                           // g_env_gpu: the GPU home the environment asks for
+require dasllama/dasllama_image                         // with_image_save: the head-off cell's loads write no image
 
 // The self-speculation default: unset, a slot runs MTP when it serves ONE stream on Metal and
 // plain decode on the CPU or when it serves several; an explicit setting wins; a model with no
@@ -207,6 +208,22 @@ def test_mtp_default_on_cpu(t : T?) {
                 }
             }
             t |> equal(before, after, "the constrained stream drafted nothing")
+        }
+    }
+}
+
+[test(description = "a slot whose mtp is 0 loads its model with no NextN head - a head no home serves never fails a slot that does not speculate - and puts the ask back after the load; the slot's default load takes the head", timeout = 1200)]
+def test_slot_mtp_off_loads_no_head(t : T?) {
+    t |> run("mtp = 0 reaches the slot's load: the trunk alone") @(t : T?) {
+        return if (model_missing(t, MTP_PATH))
+        with_image_save(false) {   //! the images build in memory: nothing is written beside the model
+            var off <- slot_load_model(MTP_PATH, QuantMode.q8, "cpu", false)
+            t |> equal(off.config.n_layer_nextn, 0l, "the slot's load under mtp = 0 took no head layer")
+            t |> success(nextn_head(), "the head ask is put back after the slot's load")
+            delete off
+            var on <- slot_load_model(MTP_PATH, QuantMode.q8, "cpu")
+            t |> equal(on.config.n_layer_nextn, 1l, "control: the slot's default load takes the head")
+            delete on
         }
     }
 }

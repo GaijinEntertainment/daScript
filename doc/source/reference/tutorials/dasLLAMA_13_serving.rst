@@ -171,8 +171,8 @@ backend can install its hooks, ``moe_gpu_weight_budget`` says how many bytes
 of weights the armed backend will hold resident, and ``gpu_tier_status`` is
 the running snapshot a status page reads. After the load,
 ``gpu_slot_capture`` moves the arm outcome into a ``GpuModelMarks`` holder
-(``gpu_model_marks_init`` makes an empty one) and classifies it: ``"cpu"``,
-``"gpu:rails"``, or ``"gpu:resident"``:
+(``gpu_model_marks_init`` makes an empty one) and classifies it: ``"cpu"``
+or ``"gpu:resident"``:
 
 .. das-doc: given var s = Session()
 .. code-block:: das
@@ -184,7 +184,7 @@ the running snapshot a status page reads. After the load,
    print("budget {moe_gpu_weight_budget()} bytes on '{gpu_tier_status().device}'\n")
    // ... load_model runs here ...
    var slot = gpu_model_marks_init()
-   let outcome = gpu_slot_capture(slot)   // "cpu" | "gpu:rails" | "gpu:resident"
+   let outcome = gpu_slot_capture(slot)   // "cpu" | "gpu:resident"
 
 A switch has two halves, and the order is the contract. Switch-out first:
 ``moe_gpu_hydrate_session`` pulls each live session's KV back to host memory
@@ -307,16 +307,15 @@ The scheduler does all of this per stream once we switch it with
 it on only when every stream gets a region — ``gpu_device_sessions()`` is at
 least the scheduler's stream count.
 
-``gpu_cpu_passes`` is the honesty counter: every call the GPU path handed
-back to the CPU, by reason, with the reason in plain words. Streams served
-from the device keep it empty. Run this tutorial with the vulkan tier armed
-and the counter lists the earlier sections' paged sessions — those keep their
-cache on the host, so their calls ran on the CPU:
+``gpu_cpu_passes`` is the honesty counter: every call the GPU path did not
+serve, by reason, with the reason in plain words. The model on the GPU keeps
+no weights in host memory, so such a call stops with an error that names the
+reason. A run that gets this far lists none:
 
 .. code-block:: das
 
    for (p in gpu_cpu_passes()) {
-       print("{p.count} calls ran on the CPU: {p.words}\n")
+       print("{p.count} calls the device did not serve: {p.words}\n")
    }
 
 A block drafter

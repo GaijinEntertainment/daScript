@@ -40,7 +40,8 @@ let ENGINE_FILES = [
     "modules/dasLLAMA/dasllama/dasllama_image.das",  // dlim_inventory_ / dlim_clean_ / prepared_image_alignment_ (the image surface)
     "modules/dasLLAMA/dasllama/dasllama_tune.das",   // kernel_report_
     "modules/dasLLAMA/dasllama/dasllama_gpu_tier.das",     // gpu_tier_status_ / set_gpu_tier_want_ / moe_gpu_tier_arm_ / moe_gpu_weight_budget_
-    "modules/dasLLAMA/dasllama/dasllama_gpu_resident.das"  // the slot ops + marks / hydrate / drop / prefill pin
+    "modules/dasLLAMA/dasllama/dasllama_gpu_resident.das",  // the slot ops + marks / hydrate / drop / prefill pin
+    "modules/dasLLAMA/dasllama/dasllama_gguf.das"   // the nextn_head_ lever: nextn_head_ / set_nextn_head_ / with_nextn_head_
 ]
 let EXAMPLES = ["examples/dasLLAMA/run.das", "examples/dasLLAMA/chat.das"]
 
@@ -96,7 +97,7 @@ def test_facade_docstrings_inside_body(t : T?) {
     }
 }
 
-[test(description = "The facade's public defs and the listed engine files' trailing-underscore defs map one to one: each facade name wraps an engine name_ and each engine name_ has a facade stub")]
+[test(description = "The facade's public defs and the listed engine files' trailing-underscore defs - a trailing-underscore `[lever]` getter with its generated set_ and with_ forms - map one to one: each facade name wraps an engine name_ and each engine name_ has a facade stub")]
 def test_facade_engine_names_one_to_one(t : T?) {
     t |> run("facade stubs <-> engine underscore spellings are 1:1") @(t : T?) {
         var facade : table<string>
@@ -108,11 +109,18 @@ def test_facade_engine_names_one_to_one(t : T?) {
         }
         var engine : table<string>
         for (path in ENGINE_FILES) {
+            var lever = false
             for (line in read_lines(path)) {
                 let name = toplevel_def_name(line)
                 if (!empty(name) && ends_with(name, "_")) {
-                    engine |> insert(slice(name, 0, length(name) - 1))
+                    let stem = slice(name, 0, length(name) - 1)
+                    engine |> insert(stem)
+                    if (lever) {   //! a `[lever]` getter's generated pin and block forms have no def line of their own
+                        engine |> insert("set_{stem}")
+                        engine |> insert("with_{stem}")
+                    }
                 }
+                lever = line |> starts_with("[lever")
             }
         }
         for (name in keys(facade)) {

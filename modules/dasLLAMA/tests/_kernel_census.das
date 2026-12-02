@@ -853,11 +853,6 @@ let private VK_CENSUS_NEVER_DISPATCHED <- [
     // KHR row stride (`VK_CENSUS_PICK_CONDITIONAL`); its coverage is
     // test_vkd_clamp_cvt_strided in test_vulkan_kernels.das
     "tower_clamp_cvt_s_cls_spv",
-    // the iq4nl32 rail's cm2 l stamp (the 32-block IQ4_NL down planes
-    // off the 256 lattice: the run's carriers dispatch its m and s
-    // stamps and its decode GEMV, none its l stamp); its coverage is
-    // test_vkd_iq4nl32_cm2_batch
-    "iq4nl32_batch_cm2l_cls_spv",
     // the nv4 rail's per-op batch tile and its KHR tile (NVFP4
     // planes: the run's carriers dispatch the decode GEMV, the
     // token-table gather and the cm2 stamps); their coverage is
@@ -870,11 +865,10 @@ let private VK_CENSUS_NEVER_DISPATCHED <- [
     // under the KHR mode the KHR tile, and the decode GEMV, which
     // count; the Qwen1.5-MoE carrier of
     // test_gpu_resident_qwen_moe.das is the qwen15-moe category's,
-    // which no whole run opens) - its l and m stamps (the m stamp its
-    // e column too), its routed down's summing twin, and its int8
-    // tiles; their coverage is test_vkd_q20_cm2_batch,
-    // test_vkd_q20_gemv and test_vkd_mmq_tiles
-    "q20_batch_cm2l_cls_spv", "q20_batch_cm2m_cls_spv", "q20_gemv_sum_cls_spv",
+    // which no whole run opens) - its l stamp, its routed down's
+    // summing twin, and its int8 tiles; their coverage is
+    // test_vkd_q20_cm2_batch, test_vkd_q20_gemv and test_vkd_mmq_tiles
+    "q20_batch_cm2l_cls_spv", "q20_gemv_sum_cls_spv",
     "q20_batch_mmq_cls_spv", "q20_batch_mmqs_cls_spv",
     // the q10 rail's stamps no cell of a whole run dispatches (native
     // Q1_0 planes: the Bonsai and Llama-3.2-1B carriers of
@@ -882,11 +876,10 @@ let private VK_CENSUS_NEVER_DISPATCHED <- [
     // gather window - under the cm2 mode the s stamp, under the KHR
     // mode the KHR tile, and the decode GEMV; the Qwen1.5-MoE carrier
     // of test_gpu_resident_qwen_moe.das is the qwen15-moe
-    // category's) - its l and m stamps (the m stamp its e column
-    // too), its routed down's summing twin, and its int8 tiles;
-    // their coverage is test_vkd_q10_cm2_batch, test_vkd_q10_gemv
-    // and test_vkd_mmq_tiles
-    "q10_batch_cm2l_cls_spv", "q10_batch_cm2m_cls_spv", "q10_gemv_sum_cls_spv",
+    // category's) - its l stamp, its routed down's summing twin, and
+    // its int8 tiles; their coverage is test_vkd_q10_cm2_batch,
+    // test_vkd_q10_gemv and test_vkd_mmq_tiles
+    "q10_batch_cm2l_cls_spv", "q10_gemv_sum_cls_spv",
     "q10_batch_mmq_cls_spv", "q10_batch_mmqs_cls_spv",
     // the tq2 token-table gather (no catalogued file carries a TQ2_0
     // token table: the Llama-3.2-1B TQ2_0 mint keeps Q6_K, TriLM 1.1B
@@ -898,14 +891,9 @@ let private VK_CENSUS_NEVER_DISPATCHED <- [
     // test_vkd_emb_gather_family
     "kq_emb_tq1_cls_spv",
     // the 1-bit grid members' token-table gathers (the Llama-3.2-1B
-    // IQ1_S and IQ1_M mints keep Q6_K tables) and their expert
-    // schedule's e columns (no cell of a whole run routes an IQ1
-    // expert stack: the carriers, the Qwen1.5-MoE exps3 IQ1 files of
-    // test_gpu_resident_moe_formats.das, are the qwen15-moe
-    // category's); their coverage is test_vkd_emb_gather_family,
-    // test_vkd_iq1s_cm2_batch and test_vkd_iq1m_cm2_batch
-    "kq_emb_iq1s_cls_spv", "kq_emb_iq1m_cls_spv", "kq_batch_iq1s_cm2e_cls_spv",
-    "kq_batch_iq1m_cm2e_cls_spv",
+    // IQ1_S and IQ1_M mints keep Q6_K tables); their coverage is
+    // test_vkd_emb_gather_family
+    "kq_emb_iq1s_cls_spv", "kq_emb_iq1m_cls_spv",
     // the hyper-connection chain (Qwen3.8-Flash-Next, the one
     // qwen4exp carrier, above the zoo's tier): the mixer seams and
     // the n-gram side input; their coverage is test_vkd_hc_seams,
@@ -982,11 +970,6 @@ let private VK_CENSUS_NEVER_DISPATCHED <- [
     "q51_batch_mmq_cls_spv", "q51_batch_mmqs_cls_spv", "q5032_batch_mmq_cls_spv",
     "q5032_batch_mmqs_cls_spv", "q8_batch_mmq_cls_spv", "q8_batch_mmqs_cls_spv", "mmq_feed_cls_spv",
     "mmq_feed16_cls_spv", "mmq_inv_cls_spv", "mmq_probe_cls_spv",
-    // the IQ4_XS and iq3s4 experts' fused gate+up+act+requant GEMVs
-    // (the gemma-4 26B's Unsloth dynamic files' gate_up stacks, above
-    // the run's tier); their coverage is test_vkd_kq_gemv_k4_gu in
-    // test_vulkan_kernels.das
-    "kq_gemv_iq4xs_gu_cls_spv", "kq_gemv_iq3s4_gu_cls_spv",
     // the attention-sink twins a whole run leaves idle (gpt-oss's
     // per-head sink logits: its carrier dispatches the f16-out cm2
     // tile and the f16 token pass): the f32-out h64 cm2 tile, the
@@ -1021,21 +1004,12 @@ let private VK_CENSUS_NEVER_DISPATCHED <- [
     // their kernel coverage is test_vkt_fa_bidir in
     // test_vulkan_tower_kernels.das
     "fa_khr_h64_bidir_cls_spv", "fa_khr_h128_bidir_cls_spv",
-    // the whisper-class projector tails' swapped SwiGLU; its coverage
-    // is test_vkt_tower_tail_rows
-    "tower_swiglu_swapped_cls_spv",
     // gigaam's biased tap-major depthwise conv: no census row reaches
     // it because the Vulkan census loads no gigaam carrier
     // (gigaam-v3-e2e-rnnt-f16.gguf, run by
     // test_gigaam_discrete_twin); its coverage is
     // test_vkt_tower_fastconformer
     "tower_ga_dw_cls_spv",
-    // canary's per-feature mel normalization; its coverage is
-    // test_vkt_tower_front_mel
-    "tower_mel_norm_cls_spv",
-    // canary's front depthwise conv; its coverage is
-    // test_vkt_tower_front_mel
-    "tower_dw_conv_cls_spv",
     // canary's rel-plane attention at the 64-wide stamp (the canary
     // twin dispatches the 128-wide stamp, canary's head width): it
     // serves no stocked carrier; its kernel coverage is
@@ -1047,11 +1021,10 @@ let private VK_CENSUS_NEVER_DISPATCHED <- [
     // and the requant combine); their kernel coverage is
     // test_vkt_wdec_classes in test_vulkan_tower_kernels.das
     "tower_wdec_kv_cls_spv", "tower_wdec_attn_comb_cls_spv",
-    // the audio towers' classes no stocked carrier dispatches: the
-    // 64-wide windowed RPE attention stamp and the FastConformer's
-    // centered depthwise conv; their kernel coverage is
-    // test_vkt_tower_conformer and test_vkt_tower_fastconformer
-    "tower_g4a_attn64_cls_spv", "tower_cn_dw_cls_spv",
+    // the audio towers' class no stocked carrier dispatches: the
+    // 64-wide windowed RPE attention stamp; its kernel coverage is
+    // test_vkt_tower_conformer
+    "tower_g4a_attn64_cls_spv",
     // the KHR f16 GEMM (the E-series projection off cm2): no zoo row
     // carries a per-layer embedding; its coverage is
     // test_vkd_f16_gemm_khr

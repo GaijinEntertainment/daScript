@@ -21,7 +21,7 @@ require ?vulkan _vkd_oracles   // vkd_k16_roundings: the accumulation bar's scal
 // plane to f16 after the act. Unlike test_vulkan_tier this file leaves the coopmat mode at the
 // router's default - the chain serves only in mode 4 on an NV_coopmat2 device, and skips
 // loudly anywhere else. Without dasVulkan (or with no Vulkan device) every check feints cleanly.
-// The streamed and async split cells skip under the CUDA ask (DASLLAMA_CUDA=1), where the Vulkan per-op tier stands aside
+// The streamed and async split cells skip under the CUDA ask (DASLLAMA_CUDA=1), where the Vulkan home stands aside
 // and a streamed stack draws its pinned memory from the CUDA home.
 
 let NE = 3l   // experts per synthetic stack

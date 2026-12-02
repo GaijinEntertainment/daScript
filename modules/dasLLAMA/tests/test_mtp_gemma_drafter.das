@@ -15,7 +15,7 @@ require ?das_metal dasllama/dasllama_metal_prefill   // the metal prefill overri
 require ?das_metal metal/das_metal_boost   // metal_live_object_count - the leak gate
 require ?vulkan dasllama/dasllama_vulkan_mtp_gemma   // the subject's Vulkan half: one draft step on the resident driver
 require ?cuda dasllama/dasllama_cuda_mtp_gemma   // the subject's CUDA half: the same step on the CUDA home's resident driver
-require dasllama/dasllama_gpu_tier   // gpu_want_cuda: which discrete home the served cells read
+require dasllama/dasllama_gpu_tier   // gpu_want_cuda: which discrete home the served cells read; reset_gpu_cpu_passes: the by-design codec pass
 require dasllama/dasllama_gpu_resident   // nolint:STYLE030,LINT019 — gpu_resident_prefills_, read in the vulkan half: the trunk's served witness
 require daslib/jobque_boost
 require daslib/fio
@@ -104,9 +104,10 @@ def test_gemma_drafter_refusals(t : T?) {
         let dir = scratch_path("ud")
         mkdir_rec(dir)
         let head = arch_gguf(path_join("ud", "mtp-gemma-4-26B-A4B-it-Q8_0.gguf"), "gemma4-assistant")
-        for (trunk in ["gemma-4-26B-A4B-it-UD-Q4_K_M.gguf", "gemma-4-26B-A4B-it-UD-IQ3_XXS.gguf", "gemma-4-26B-A4B-it-Q4_K_M.gguf", "gemma-4-26B-A4B-it-IQ4_XS.gguf"]) {
-            t |> equal(gemma_drafter_sidecar(path_join(dir, trunk)), head, "{trunk} finds mtp-gemma-4-26B-A4B-it-Q8_0.gguf")
-            t |> equal(mtp_drafter_sidecar(path_join(dir, trunk)), head, "{trunk} finds it through the facade")
+        for (trunk in [path_join(dir, "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf"), path_join(dir, "gemma-4-26B-A4B-it-UD-IQ3_XXS.gguf"),
+                path_join(dir, "gemma-4-26B-A4B-it-Q4_K_M.gguf"), path_join(dir, "gemma-4-26B-A4B-it-IQ4_XS.gguf")]) {
+            t |> equal(gemma_drafter_sidecar(trunk), head, "{base_name(trunk)} finds mtp-gemma-4-26B-A4B-it-Q8_0.gguf")
+            t |> equal(mtp_drafter_sidecar(trunk), head, "{base_name(trunk)} finds it through the facade")
         }
         let own = arch_gguf(path_join("ud", "mtp-gemma-4-26B-A4B-it-UD-Q8_0.gguf"), "gemma4-assistant")
         t |> equal(gemma_drafter_sidecar(path_join(dir, "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf")), own, "a head named with the trunk's -UD tag wins over the untagged one")
@@ -209,7 +210,7 @@ def test_mtp_assistant_registry_after_a_refusal(t : T?) {
             stats = @@() : MtpAssistantStats => MtpAssistantStats()))
         var shell = Model()
         let why = panic_text() {
-            attach_mtp_drafter_(shell, "zz-drafter.gguf")
+            attach_mtp_drafter_(shell, "no-such-drafter.gguf")
         }
         t |> success(find(why, "zz_panics refuses") >= 0, "the backend's refusal raised out of the attach: '{why}'")
         let after = panic_text() {
@@ -221,7 +222,7 @@ def test_mtp_assistant_registry_after_a_refusal(t : T?) {
         }
         t |> equal(after, "", "a registration after the refusal inserts: the registry is not locked")
         drop_mtp_assistant("zz_panics")
-        let declined = attach_mtp_drafter_(shell, "zz-drafter.gguf")
+        let declined = attach_mtp_drafter_(shell, "no-such-drafter.gguf")
         t |> success(find(declined, "zz_after: zz_after declines") >= 0, "and the next attach walks the registry again: '{declined}'")
         t |> success(!mtp_assistant_attached(shell), "with nothing attached")
         drop_mtp_assistant("zz_after")
@@ -1014,6 +1015,29 @@ def private drafter_kv_layers(dr : GemmaDrafter) : array<int64> {
     return <- out
 }
 
+//! a discrete home's draft step anchored at the region's context, and one on a session of another codec: the bind skips each
+//! round and counts no CPU pass - nothing leaves the device; the codec round's plain step counts its one pass and fails by name
+def private skipped_rounds_uncounted(t : T?; trg : Model; var s : Session; row : GStepRow; tag : string) {
+    let cap = gpu_device_session_ctx()
+    let p0 = pass_total()
+    var dg = -1l
+    var hg : array<float>
+    hg |> resize(long_length(row.hg))
+    t |> success(!dev_draft_step(trg, s, row.seed, cap, row.h, dg, hg), "{tag}: a draft step anchored at the region's context {cap} is skipped")
+    t |> equal(pass_total(), p0, "{tag}: the skipped round counts no CPU pass (gpu_cpu_passes)")
+    var other <- make_run_state(trg.config, KVDtype.f32, KVDtype.f32)
+    t |> success(!dev_draft_step(trg, other, row.seed, row.anchor, row.h, dg, hg), "{tag}: a draft step on an f32 session, not the mirror's codec, is skipped")
+    t |> equal(pass_total(), p0, "{tag}: the codec's skipped round counts no CPU pass either (gpu_cpu_passes)")
+    let why = panic_text() $ {
+        forward(trg, other, row.seed, 0l)
+    }
+    t |> equal(pass_total() - p0, 1l, "{tag}: the plain step after the codec's skipped round counts its pass once (gpu_cpu_passes)")
+    t |> success(fails_by_name(why, "CPU decode stack"), "{tag}: ... and the CPU decode stack refuses it by name: '{why}'")
+    reset_gpu_cpu_passes()   //! the codec pass is by design: the served witnesses after it read the calls after it
+    delete other
+    delete hg
+}
+
 //! the GPU drafter step on the served `trg` over `prompt`: one decode step lands the carry, the device drafts off its argmax,
 //! a discrete home's window witness runs on the live rows, and the step's inputs, outputs and the drafter's K/V rows come back
 [cold_path]
@@ -1039,6 +1063,7 @@ def private gstep_collect(t : T?; trg : Model; dr : GemmaDrafter; prompt : array
     } else {
         t |> success(dev_draft_step(trg, s, row.seed, row.anchor, row.h, row.dg, row.hg), "{tag}: the device draft step served")
         dev_drafter_last_logits(row.lg)
+        skipped_rounds_uncounted(t, trg, s, row, tag)
     }
     moe_gpu_hydrate_session(trg, s)   //! the rows come off the host cache: the resident driver's device-only rows come down first
     if (window_control && oracle_q8()) {

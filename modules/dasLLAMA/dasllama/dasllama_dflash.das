@@ -91,7 +91,7 @@ struct DflashDrafter {
     blob : array<uint8>
     @safe_when_uninitialized kq : KqPlanes[KQ_FMT_COUNT]
     dq : array<uint8>   //! a discrete lane's Q8_0 GEMV planes in the device form: 32 quant bytes a block
-    ds : array<uint8>   //! ... and an f16 scale a block
+    @exact_size ds : array<uint8>   //! ... and an f16 scale a block
     book_q : array<uint8>
     book_s : array<uint8>
     fblob : array<float>
@@ -963,6 +963,7 @@ def private dflash_dev_w(var dr : DflashDrafter; m : GGUFMeta; bytes : array<uin
         let base = long_length(dr.dq) / Q8_BLOCK_ELEMS
         dr.dq |> push_from(tq)
         let s0 = long_length(dr.ds)
+        dr.ds |> ensure_capacity(s0 + long_length(ts) * 2l)
         dr.ds |> resize(s0 + long_length(ts) * 2l)
         unsafe {
             memcpy(addr(dr.ds[s0]), addr(ts[0]), long_length(ts) * 2l)
@@ -977,8 +978,8 @@ def private dflash_dev_w(var dr : DflashDrafter; m : GGUFMeta; bytes : array<uin
     let fi = int(fmt)
     let n = k * rows
     var shell = Model()   // the gather reads a model's planes: this one tensor's, in the file's order
-    shell.kq[fi].q |> resize(n / kq_elems(fmt) * kq_qsb(fmt))
-    shell.kq[fi].s |> resize(n / kq_elems(fmt) * kq_ssb(fmt))
+    shell.kq[fi].q |> reserve_resize(n / kq_elems(fmt) * kq_qsb(fmt))
+    shell.kq[fi].s |> reserve_resize(n / kq_elems(fmt) * kq_ssb(fmt))
     gguf_transcode_kq(m, bytes, name, fmt, shell.kq[fi].q, shell.kq[fi].s, 0l, n)
     if (scale != 0.0) {   // a tensor's scale rides its rows on the device
         shell.site_scale[site_scale_key(fmt, 0l)] = scale

@@ -687,18 +687,21 @@ def private g4v_im2col(t : Gemma4vTower; var s : Gemma4vState; planes : array<fl
     return npos
 }
 
-//! sizes every block buffer for this canvas on both routes; the CPU im2col with the pixel map only under `im2col`
+//! sizes the residual rows for this canvas on both routes (a device chain whose tail stays off lands its block rows there) and
+//! the block scratch on a CPU image alone (the CPU chain refuses a GPU image); the CPU im2col with the pixel map only under `im2col`
 def private g4v_stem_cols(t : Gemma4vTower; var s : Gemma4vState; planes : array<float>; w, h : int64; im2col : bool) : int64 {
     let d = t.n_embd
     let npos = im2col ? g4v_im2col(t, s, planes, w, h) : (w / t.patch) * (h / t.patch)
     ensure_length(s.x, npos * d)
-    ensure_length(s.xb, npos * d)
-    ensure_length(s.xb2, npos * d)
-    ensure_length(s.qq, npos * d)
-    ensure_length(s.kk, npos * d)
-    ensure_length(s.vv, npos * d)
-    ensure_length(s.hg, npos * t.n_ff)
-    ensure_length(s.hu, npos * t.n_ff)
+    if (t.dev_backend == TowerDev.none) {
+        ensure_length(s.xb, npos * d)
+        ensure_length(s.xb2, npos * d)
+        ensure_length(s.qq, npos * d)
+        ensure_length(s.kk, npos * d)
+        ensure_length(s.vv, npos * d)
+        ensure_length(s.hg, npos * t.n_ff)
+        ensure_length(s.hu, npos * t.n_ff)
+    }
     return npos
 }
 

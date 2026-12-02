@@ -787,10 +787,33 @@ def quant_stem(stem : string) : string {
     return cut < 0 ? stem : slice(stem, 0, cut)
 }
 
-//! The split NextN/MTP head that rides `path`'s shard walk: the override / `DASLLAMA_MTP_HEAD` when set, else beside the trunk
-//! the `mtp-<trunk basename>` sibling, then `mtp-<stem>-Q8_0.gguf` for the quant stem and for it without `-UD` (one published
-//! head quant beside several trunk quants), else "". An assistant drafter is never a head - its weights ride their own lane.
+//! whether a load takes a NextN/MTP draft head: the lever (`set_nextn_head_`), else `DASLLAMA_NEXTN`
+[lever]
+def nextn_head_() : bool => g_env_engine.nextn
+
+//! the ways to ask a load with no NextN head, as a refusal names them
+let NEXTN_OFF_ASK = "DASLLAMA_NEXTN=0, set_nextn_head(false), the server's mtp = 0"
+
+var private g_head_off_said : table<string>   //! the split heads a head-off load has announced leaving out, each said once
+
+//! The split NextN/MTP head that rides `path`'s shard walk: "" under a load that takes no head (`nextn_head_`) - the head
+//! it would have taken announced once - else the found head, else "".
 def mtp_head_sidecar(path : string) : string {
+    let side = mtp_head_found(path)
+    if (!empty(side) && !nextn_head_()) {
+        if (!key_exists(g_head_off_said, side)) {
+            g_head_off_said |> insert(side)
+            to_log(LOG_INFO, "dasLLAMA: the split NextN draft head {base_name(side)} is left out of the load ({NEXTN_OFF_ASK}): the trunk serves plain decode\n")
+        }
+        return ""
+    }
+    return side
+}
+
+//! the split head beside `path`: the override / `DASLLAMA_MTP_HEAD`, else beside the trunk `mtp-<trunk basename>`, then
+//! `mtp-<stem>-Q8_0.gguf` for the quant stem with and without `-UD`, else "". An assistant drafter is never a head - its
+//! weights ride their own lane.
+def private mtp_head_found(path : string) : string {
     let name = base_name(path)
     if (name |> starts_with("mtp-")) {   // a head loaded on its own never recurses onto itself
         return ""

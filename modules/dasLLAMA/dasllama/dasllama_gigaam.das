@@ -1057,8 +1057,8 @@ def private gg_mint(var st : GigaamStaging; var out : GigaamModel; img : string)
 [tower_flavor(family = "gigaam", model = "GigaamModel", lane = "model")]
 struct GigaamFlavor {}
 
-//! The device flavor a load of a carrier with meta `e` takes: the registered driver's where its chain serves the carrier, else
-//! `none` - the CPU image; a home its flavor picks whose encoder seat or device decode says no fails the load by name
+//! The device flavor a load of a carrier with meta `e` takes (`tower_dev_flavor`): the asked home's, or `none` - the CPU image -
+//! where no GPU home is asked; a home its flavor picks whose encoder seat or device decode says no fails the load by name
 def gigaam_dev_flavor(e : GigaamModel) : TowerDev {
     let dev = tower_dev_flavor(g_gigaam_flavor, e)
     return dev if (dev == TowerDev.none || (gigaam_gpu_serves() && rnnt_gpu_projects(RnntEnc())))
@@ -1482,7 +1482,7 @@ def reset_gigaam_q8() {
 }
 
 [arch(at="../ARCHITECTURE_MEDIA.md#tower-weight-lane")]
-def gigaam_serves_q8() : bool => audio_lane_serves_q8(g_ga_pin, !gigaam_gpu_exact_serves())
+def gigaam_serves_q8() : bool => audio_lane_serves_q8(g_ga_pin) $ => !gigaam_gpu_exact_serves()
 
 //! The encode over ``st.mel``: the GPU encode hook first, else the CPU front, the rope tables, then the block hook or
 //! the CPU blocks. Leaves the encoder rows in ``st.x``; returns their count, 0 off an empty mel.

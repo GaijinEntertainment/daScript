@@ -28,6 +28,7 @@ require [tune_framework]                  // nolint:STYLE030,LINT019 — tune_st
 require model_specs public                // the model-set table + its llm/official views
 require ../harness/tts_corpus.das public   // tts_corpus_path / tts_corpus_head - the TTS cells' sentences
 require ../harness/_corpus.das public     // load_corpus - the prompt corpus reader the served instrument shares
+require ../../../utils/common/verified_download.das   // file_sha256, write_sha_sidecar: the .sha sidecar the downloads write
 require box_ident public                  // derive_box_name, box_ram_gb, wmi_*, run_capture_argv — the box tag and the engine-free box probes, re-exported to the rigs
 
 // ===== Box + model roots =====
@@ -829,29 +830,6 @@ def gather_hardware : HardwareInfo {
 // process-lifetime cache: path -> "sha256\tsize\tmtime" (the sidecar payload)
 var private g_sha_cache : table<string; string>
 
-// hex sha256 of a file via the OS tool; "" on failure
-def private compute_sha256(path : string) : string {
-    var out = ""
-    if (is_windows()) {
-        // certutil: line 2 is the digest (spaced hex on older builds — strip non-hex)
-        let raw = run_capture("certutil -hashfile \"{path}\" SHA256", false)
-        var lines <- split(raw, "\n")
-        if (length(lines) >= 2) {
-            out = to_lower(replace(strip(lines[1]), " ", ""))
-        }
-        delete lines
-    } else {
-        let cmd = is_macos() ? "shasum -a 256 \"{path}\"" : "sha256sum \"{path}\""
-        let ln = run_capture(cmd, true)
-        var toks <- split(ln, " ")
-        if (!empty(toks)) {
-            out = to_lower(toks[0])
-        }
-        delete toks
-    }
-    return length(out) == 64 ? out : ""
-}
-
 //! Content identity of one input file, served from a `{path}.sha` sidecar so a 22 GB gguf is
 //! hashed once per box, not once per run. The sidecar is `sha256\tsize\tmtime`; a size or mtime
 //! mismatch (re-download, re-quantize) recomputes and rewrites it. `sha256` is "" only when the
@@ -891,7 +869,7 @@ def private sidecar_noise_verdict(path : string) : string {
 
     //! sha256 of an explicit sidecar file — the oracle's current-generation probe; "" when absent.
 def sidecar_generation_sha(path : string) : string =>
-    stat(path).is_valid ? compute_sha256(path) : ""
+    stat(path).is_valid ? file_sha256(path) : ""
 
 def file_identity(path : string; role : string) : InputFile {
     var fi = InputFile(role = role, name = base_name(path))
@@ -920,18 +898,14 @@ def file_identity(path : string; role : string) : InputFile {
         }
         delete cols
     }
-    let sha = compute_sha256(path)
+    let sha = file_sha256(path)
     if (empty(sha)) {
         to_log(LOG_WARNING, "dasLLAMA bench: no sha256 for {path} - identity recorded without hash\n")
         return fi
     }
     fi.sha256 = sha
     g_sha_cache[path] = "{sha}\t{stamp}"
-    fopen(side, "wb") $(f) {
-        if (f != null) {
-            fwrite(f, "{sha}\t{stamp}\n")
-        }
-    }
+    write_sha_sidecar(side, path, sha)
     return fi
 }
 
@@ -1206,7 +1180,9 @@ def asr_catalog() : array<AsrModelSpec> {   // nolint:STYLE038 — flat catalog 
                          ProvEntry(name = "gigaam-v3-e2e-rnnt-q8_0.gguf", root = "llm",
                 url = "{GIGAAM_AT}/gigaam-v3-e2e-rnnt-q8_0.gguf",
                 bytes = 248765312l, sha256 = "3aa25ce8a3e8ea9ebc66fc1f1a650a8d515f85c1846c76aaba1af84c1ded56b0"),
-                         ProvEntry(name = "gigaam-v3-e2e-rnnt-q4_k-mix-local.gguf", root = "llm", recipe = GIGAAM_KQ_MIX_RECIPE)]),
+                         ProvEntry(name = "gigaam-v3-e2e-rnnt-q4_k-mix-local.gguf", root = "llm",
+                url = "{ASR_HF}/gigaam-v3-e2e-rnnt-q4_k-mix-local.gguf", bytes = 193321856l,
+                sha256 = "7e895d6da64d8cf6ce0960834c72ae99240e06dae63db7098d5e164eaf9992e8", recipe = GIGAAM_KQ_MIX_RECIPE)]),
         AsrModelSpec(display = "Whisper tiny", das_model = "ggml-tiny.bin",
             das_mmproj = "", root = wroot, metal_served = true,
             refs <- [AsrRef(tool = "whisper-cli", handle = "ggml-tiny-q8_0.bin", exec_fmt = "q8_0"),
@@ -2193,19 +2169,16 @@ struct BenchRun {
 // Every env var the dasLLAMA engine + the tune rail consult. Capturing the WHOLE set (not a curated
 // "interesting" subset) is deliberate: an unrecorded var is exactly how two different configs come
 // to look like the same row.
-let private BENCH_ENV_VARS = fixed_array(
+//! The environment a benchmark row records: every DASLLAMA_ name in it is a registered knob (`registered_env_names`)
+let BENCH_ENV_VARS = fixed_array(
     "DAS_JOBQUE_AFFINITY", "DAS_JOBQUE_TEAM_RANK_GATE", "DAS_JOBQUE_THREADS",
     "DAS_TUNE_MANIFEST", "DAS_TUNE_MODE",
     "DASLLAMA_ACCEL", "DASLLAMA_ACCEL_F16", "DASLLAMA_ACCEL_F16_STRIPS", "DASLLAMA_ACCEL_MIN_MMAC",
     "DASLLAMA_ACCEL_MIN_NTOK", "DASLLAMA_ALLOW_INTERP_LOAD", "DASLLAMA_BATCH_GRID_2D",
     "DASLLAMA_BENCH_VERBOSE", "DASLLAMA_BOX", "DASLLAMA_CALLER_PRIO", "DASLLAMA_CM2_TILE", "DASLLAMA_CONV_PROF",
     "DASLLAMA_COOPMAT", "DASLLAMA_CPU", "DASLLAMA_CPU_PREFILL", "DASLLAMA_EXPERT_REUSE",
-    "DASLLAMA_FUSED_DECODE", "DASLLAMA_GPU", "DASLLAMA_GPU_ATTN", "DASLLAMA_GPU_CLS",
-    "DASLLAMA_GPU_COMBINE", "DASLLAMA_GPU_DEC_SPAN", "DASLLAMA_GPU_DEC_TAIL", "DASLLAMA_GPU_MOE_SPLIT",
-    "DASLLAMA_GPU_DENSE", "DASLLAMA_GPU_DENSE_ATTN",
-    "DASLLAMA_GPU_DENSE_SHEXP", "DASLLAMA_GPU_DN", "DASLLAMA_GPU_DND", "DASLLAMA_GPU_HEAT",
-    "DASLLAMA_GPU_MIN_CTX", "DASLLAMA_GPU_MOE_LAYERS", "DASLLAMA_GPU_MOE_STREAM",
-    "DASLLAMA_GPU_NAME", "DASLLAMA_GPU_PROF", "DASLLAMA_GPU_QKV", "DASLLAMA_GPU_RESIDENT", "DASLLAMA_GPU_SHEXP",
+    "DASLLAMA_FUSED_DECODE", "DASLLAMA_GPU", "DASLLAMA_GPU_HEAT", "DASLLAMA_GPU_MIN_CTX",
+    "DASLLAMA_GPU_MOE_SPLIT", "DASLLAMA_GPU_MOE_STREAM", "DASLLAMA_GPU_NAME", "DASLLAMA_GPU_PROF",
     "DASLLAMA_GPU_VRAM_MB", "DASLLAMA_IMAGE", "DASLLAMA_METAL_ATTN", "DASLLAMA_METAL_ATTN_D",
     "DASLLAMA_METAL_ATTN_SINGLE", "DASLLAMA_METAL_BATCH_CONCURRENT", "DASLLAMA_METAL_BATCH_FUSE",
     "DASLLAMA_METAL_BATCH_GEMM_MIN", "DASLLAMA_METAL_BATCH_MM", "DASLLAMA_METAL_BATCH_MV",

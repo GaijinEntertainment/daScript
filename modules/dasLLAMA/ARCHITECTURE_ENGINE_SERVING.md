@@ -195,6 +195,10 @@ like any other's: its n-gram conv ring rides the region's checkpoint rows and th
 is seeded from the tokens the scheduler keeps (`ple_window_seed`) at adoption (`parked_adopt`) and when a snapshot is filed
 (`pool_keep`). An indexer model's pool holds the raw indexer keys as one more plane a page (`KVPool.qsa_plane`): an opening's
 export writes them beside its K/V rows and its import brings them up (`ARCHITECTURE_GPU_VULKAN_HC_QSA.md#hc-qsa`).
+A model that holds no weight plane on the host serves a stream from a device region alone, so a scheduler over it takes no
+more streams than the armed driver's regions: `create_scheduler` refuses that shape at creation, by name
+(`scheduler_regions_why`), in the sentence dasllama-server's slot refusal gives (`streams_regions_why`), and one stream on a
+host-cached session in the mirror codec stays served.
 
 - **Down.** A copy is made when the card is about to lose the state, not before: nothing crosses the bus before a stream's
   first token, and a conversation that goes on in its own region copies nothing. Each checkpoint stop the region keeps

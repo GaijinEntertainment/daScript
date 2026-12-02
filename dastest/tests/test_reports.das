@@ -249,3 +249,26 @@ def failure_reports_outlive_the_test_heap(t : T?) {
     }
     delete_json(result)
 }
+
+//! Isolate the intentional panic in a child.
+[test(description = "a test that recovers one panic and then dies on another reports the panic that ended it alone - the recovered panic's text, freed by then, is never read", timeout = 1200)]
+def recovered_panic_is_not_reported(t : T?) {
+    let report = path_join(test_temp_dir(), "stale.json")
+    let arguments <- [get_host_binary(), "-dasroot", get_das_root(),
+        "-no-module-cache", path_join(get_das_root(), "dastest/dastest.das"),
+        "--", "--test", path_join(get_das_root(),
+            "dastest/tests/_fixture_stale_recover.das"), "--json-file", report]
+    var output : string
+    let code = run_and_capture(arguments, output, 120.0)
+    t |> equal(code, 1, output)
+    var error : string
+    var result = read_json(fread(report), error)
+    t |> strictEqual(error, "", output)
+    if (result == null) { return }
+    let entries = result?.tests?[0]?.messages
+    t |> success(entries.value is _array, output)
+    if (entries.value is _array) { t |> equal(length(entries.value as _array), 1, output) }
+    let message = result?.tests?[0]?.messages?[0] ?? ""
+    t |> success(find(message, ": uncaught panic after the recovered one") >= 0, message)
+    delete_json(result)
+}

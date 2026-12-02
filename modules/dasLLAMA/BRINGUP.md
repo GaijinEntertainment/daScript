@@ -154,6 +154,7 @@ bin/daslang modules/dasLLAMA/performance/fetch_models.das -- --fetch           #
 # after section 3's setup_asr_rig (the nemo venv + refs): the conversions, tool-driven
 bin/daslang modules/dasLLAMA/performance/fetch_models.das -- --convert
 bin/daslang modules/dasLLAMA/performance/fetch_models.das --   # later: verify-only, must end 0 failed
+bin/daslang -jit modules/dasLLAMA/performance/fetch_models.das -- --run "--area llm" --fetch   # what one test run names
 ```
 
 - **The same filename exists in multiple HF repos with different bytes** - lmstudio's and

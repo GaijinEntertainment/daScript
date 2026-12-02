@@ -41,7 +41,7 @@ fixtures between (a fixture no test names by require falls to its areas); an eng
 `MODULE_AREAS` areas whole but `llm`, where it reaches its `MODULE_WITNESSES` row (a leaf module's
 own carriers and kernel cells) or, with no row there, the CORE set - every model-free `llm` file
 and the `LLM_CORE_WITNESSES`, one stocked witness a family and home, the codec rig, the regions
-form, the segmented window, the CPU chains; `benchmarks/`'s `.das` the bench rows' files (`BENCH_WITNESSES`, the
+form, the segmented window, the CPU chains, the micro rig of the Vulkan decode's row splits and wave; `benchmarks/`'s `.das` the bench rows' files (`BENCH_WITNESSES`, the
 facade file's `test_pp_rows_capacity` among them); the
 checked-in `models/` weights `audio` whole; any non-`.das` file - `run.das` included -,
 `performance/` and `harness/` `infra` whole; any other path under the module every standing area, `llm` as
@@ -94,10 +94,19 @@ directory reaps nothing, the images there being every pod's). The tool's default
 adds `DASLLAMA_PARITY_FULL=1` for an arc's final run, lifting it for the files no category holds - a model past it
 is a category's and runs only under `run.das --category`. The image suite's
 arms the plan owns run on one box with the rail on, through dastest's `--test` with `DASLLAMA_TEST_ARMS` set to
-them, and the PR cites that run beside the fleet's two home runs. The run starts with a `MISSING` line a model file its files - and
-the fixtures they require - name that the models directory does not hold (never a name of a model-free suite's file, nor one a file hands only to its scratch calls - the dastest temp-directory call, a `_scratch_dir.das` function, a function of the file that calls one: a file the test writes), and ends with `REPORT` (files, failures,
-cells skipped - a filtered arm, an absent device, or a missing model - and files excluded) and `NEXT` (what is still
-owed). `pod_fleet.das -- status` reads each home's log (`vulkan.log`, `cuda.log`) under its home's name, its `PREWARM` and `CACHE-IN` / `CACHE-OUT` lines among them, and each home's memory peak (the largest child's resident
+them, and the PR cites that run beside the fleet's two home runs. The run starts with an info-level `MISSING` line a model file its files - and
+the fixtures they require - name, a subfolder's path too, that the models directory does not hold (never a name of a model-free suite's file, nor one a file hands only to its scratch calls - the dastest temp-directory call, a `_scratch_dir.das` function, a function of the file that calls one: a file the test writes), and ends with `REPORT` (files, failures,
+cells skipped counted by reason - missing model, filter, full suite only, child exe not built, other - the model files
+missing, and files excluded; at warning level where anything was skipped or missing, the run's one such line) and `NEXT` (what is still
+owed). A run whose files miss a model file (a `MISSING` line) or whose cells skip for a missing model or fixture is
+INCOMPLETE: its `REPORT` says so at error level, naming the count and the first files and splitting them by what gets
+them onto the box - fetched by url, made on the box, no row or no url in `model_specs.das` (read off `fetch_models.das
+--list`'s plan) -, its `NEXT` lines say how - the fetch command for this run's selection (`model_fetch_command`), the plan
+whose MINT and CONVERT lines name what makes each made file, and for the rest that nothing on the box can fix it: a gap
+in the table keeps the run INCOMPLETE until a row pins the file -, and it exits `RUN_INCOMPLETE_EXIT` (254) where no file failed; a failed run
+exits its failure count, capped at 253. `--allow-missing` - only on the command line of a box that truly lacks them -
+exits by the failures alone and still says INCOMPLETE. Skips for an arm filter, another home's cell or an absent device
+leave a run complete. `pod_fleet.das -- status` reads each home's log (`vulkan.log`, `cuda.log`) under its home's name, its `PREWARM` and `CACHE-IN` / `CACHE-OUT` lines among them, each home's `VERDICT` (INCOMPLETE where a `REPORT` line says so - never green -, else green or red by `RUN-EXIT`), and each home's memory peak (the largest child's resident
 kB and its file, `harness/pod_mem_track.sh`, which also drops the model copies' unmapped pages from the page cache while
 the pod stands past half its memory limit - the limit counts the cache, and a cache at it stalls loads and CPU cells on
 reclaim; the copier drops each copy's pages as it lands); `pod_fleet.das -- times`
@@ -105,6 +114,45 @@ reads a run's child logs into where its test time went: every file's seconds and
 carry 62 GB of container memory with their card: a child that crosses it is killed (`exit=137`, no verdict) and the run
 stops there (`LOST`), as it does for a file whose one cell needs more - the 30B carriers with their routed layers'
 experts pinned to the host.
+
+A run reads each source of this folder once and each model path's state off the disk once (`RunCensus`: one stat a
+path for presence and pass stamp, one read a source), whatever number of children and fixtures ask - on a pod every
+stat of a model is a round trip to the network volume -, and says so on its `DISK` line; `test_run_census_reads_once`
+holds the counts to the unique sources and paths. The census reads the run's opened files only: a MISSING file is one the run opens (a category's file only under its
+`--category`, a family's only inside `--family`), so a category the run did not ask never makes it INCOMPLETE. A test that
+walks the model table (`model_specs()` in its text, `test_parity.das`) opens rows it never quotes: the census counts every
+row carrying a parity fixture for it (`spec_walked_files`), so a category's parity rows are planned, fetched and missed. A
+quoted `.bin` or `.json` name counts where the spec table's source spells it (`spec_files_of`'s `hosted`): the `.json` files
+are the snapshot tokenizer folders `hf-tokenizers/<name>/`, each file the model of its folder's name for the category and
+family gates, so the 27B folder is missed only under `--category qwen35-27b`. A test
+that names a `.gguf` that is no model file - absent on purpose, or a string a function reads as a name - spells it with
+the `no-such-` prefix (`NOT_A_MODEL_PREFIX`) - so does any file a cell asks absent on purpose, whose skip then counts as
+no missing model -, and a file a test writes goes through its scratch calls; the census
+lists neither.
+
+A box gets its models by the run it is for: `bin/daslang -jit modules/dasLLAMA/performance/fetch_models.das -- --run
+"<run.das arguments>" --fetch` takes the runner's census of that run (`run.das -- <arguments> --list-missing`: the
+`MISSING` files the run opens, a category's file only under its `--category`, a family's only inside `--family`) and
+prints the plan first - a `FETCH` line a file its row pins by url (with the absent companions of that row), `MINT` for a
+`quantize` row with no url (minted by `fetch_models --convert -o <file>`), `CONVERT` for another recipe (by `--convert`
+where its route has one, else by hand), the tokenizer vocabularies and their corpora and the snapshot tokenizers' files
+(`hf-tokenizers/<name>/`: config.json, tokenizer.json and tokenizer_config.json at a commit of the repo, all a snapshot's
+tokenizer reads) a test reads are `test_fixtures()` beside the specs (no catalog view
+reads them, so no sweep loads one), planned with their corpora where a run names them; `UNFETCHABLE` for a file no row names - or that a row's recipe makes with its type
+swapped, hosted nowhere - or a row pinning nothing, each with the test files that name it, and `PLAN` with the bytes and the room.
+A plan short of room is `REFUSED`, by how much; without `--fetch` (or with `--dry-run`) the plan is all. A fetched file
+lands under the models directory at its row's bytes and sha256 through the server's download rail
+(`utils/common/verified_download.das`), its `.sha` sidecar beside it; an HTTP 401 or 403 is `NEEDS-ACCESS` - a gated
+file, and the fetch reads no token. The fleet runs the same step on its first pod against the volume's models
+directory before every `run` (`pod_fleet.das -- fetch` alone), its room the volume's quota (`--volume-gb`) less what
+`du` counts, then links the new files into every pod's folder; a fetch that fails or is refused starts no home. Then it sizes each
+home against its pod's disk (`room_command`: the bytes of the files the home's `--list-models` names that are not yet
+copies on the pod, the volume cache past what the pod holds, `df` of the root disk) and starts no home when one would not
+fit with `ROOM_HEADROOM_GB` to spare, naming the GB needed and free (`room_refusal`). In a run, a child starts only with
+`DISK_FLOOR_GB` free under the models and scratch folders (`--free-gb N` reads N GB where their filesystem cannot say):
+under it the run stops by name (`DISK`), so a full disk never reads as the tests' reds. A pod runs no
+category of `FLEET_SKIPPED_CATEGORIES` (`flash-next`, `glm45-air`: too big for a pod) unless the fleet's `--args` name it
+by `--category`: its files are never planned, fetched or missing there, and the fetch's line names what it left out.
 
 `all` (the default) runs the Metal kernel files (the `kernels` suite) and `test_model_image` - it omits
 `mtp`, `gpu-kernels`, `image-vulkan`, `model-free`, `stocked`, `wasm` and `examples`. The Mac model cells sit on
@@ -510,7 +558,7 @@ knobs - before its first walk and puts each back at the value its getter read be
   speculative walk against the plain walk on the same device), the pass counted on the device (the commits logged: a plain
   walk with the drafter attached commits its rows' context too) and every pass ending on the device's top-k and selector
   walk, a plain walk with the drafter attached counting no pass (the control); every walk, the control's included, passes no
-  call to the CPU rails (`served_every_call`), on the CUDA home serves its decode positions on the driver
+  call off the device (`served_every_call`), on the CUDA home serves its decode positions on the driver
   (`cuda_served_since`), and a speculative walk's verifies count on the resident driver of either home
   (`moe_gpu_resident_verifies`); the walk knob off, the lists land and the host's
   walk drafts the same ids round for round with the same count accepted and no walk on the device; the selector knob off,
@@ -731,8 +779,8 @@ census-moe-q5032`, the low-bit carriers `census-q20 census-q10` (Ternary-Bonsai 
 `qwen3`) and `census-tq2 census-tq1` (the TriLM 1.1B tq2_0 and tq1_0 files) and `census-iq1s census-iq1m` (the Llama-3.2-1B IQ1 mints, tied Q5_K tables;
 both pairs family `llama`, in `test_gpu_resident_llama.das`), the routed low-bit carriers `census-moe-tq2 census-moe-tq1
 census-moe-iq1s census-moe-iq1m` (`test_gpu_resident_moe_formats.das`) and `census-moe-q20 census-moe-q10`
-(`test_gpu_resident_qwen_moe.das`) - the whole Qwen1.5-MoE with the member on three layers' routed stacks, category
-`qwen15-moe` - and the
+(`test_gpu_resident_qwen_moe.das`) - the Qwen1.5-MoE three-block cut with the member on layers 1 and 2's routed stacks (q10 on
+layer 2's alone) - and the
 affine routed mint `census-moe-mlx4b` (the Qwen3.6-35B-A3B 4-bit snapshot's served image, large tier). Vulkan format census (`test_gpu_resident_format_census.das`, entry below):
 `vk-census vk-gather vk-per32-iq4nl32 vk-per32-q4032 vk-per32-q5032 vk-per32-q51 vk-per32-q20 vk-per32-q10`;
 `vk-per32-moe` is `test_gpu_resident_qwen_moe.das`'s per-32 MoE carriers, `vk-per32-moe-q20` and `vk-per32-moe-q10` among them. A filter token matches by
@@ -936,7 +984,7 @@ the image save off (`set_image_save(false)`, put back) the cached load streams t
 counted, the whole-model driver serving, no planar plane and no image on the host (`holds_planes`), no lane on disk -
 its greedy tokens the lane's token for token and its CPU embed row bit for bit; dropped and re-armed
 (`gpu_slot_rearm`) it streams the gguf again and serves the same tokens, both streams decoded to the log; a call through an f32 session, which the f16
-mirror passes to the CPU rails, is refused by name; the live load's token rows gather on the device where the lane's do. `test_vulkan_mint_family_lane_<family>` (and `test_cuda_mint_family_lane_<family>`, one
+mirror passes off the device, is refused by name; the live load's token rows gather on the device where the lane's do. `test_vulkan_mint_family_lane_<family>` (and `test_cuda_mint_family_lane_<family>`, one
 shared cell, `family_lane_cell`, a test a family) holds the trimmed lane of the families the driver serves beside the dense q8 one -
 TinyLlama-1.1B (a dense model over an untied q8 token table), gpt-oss-4L (biased routed experts over an untied q8 token table), gemma-4-E2B (per-layer embeddings), gemma-4-26B-A4B-6L
 (the routed block with its dense shared expert), the large files' cuts, and Qwen3-30B-A3B Q4_K_M (K-quant routed stacks under
@@ -2275,8 +2323,10 @@ tools), and the
 Qwen3.5/3.6 `xml_function` codec - a replayed call's block, a reply's parse (content before the first block,
 an unterminated block, a nameless block, a malformed opener, a key written twice), and the values typed by the
 declared parameters (`tool_param_types`: a declared string stays text, a declared number or boolean goes bare).
-`test_scheduler.das` - stocked suite, `-jit` only; its model-free cells `test_take_within_stops` and `test_checkpoint_stops_plan`
-(a window's cut at the stop past a region's rows; the stops a region of fewer rows keeps, in the order given), then the continuous-batching scheduler (dasllama_scheduler) against
+`test_scheduler.das` - model-free suite, `-jit` only; its model-free cells `test_take_within_stops` and `test_checkpoint_stops_plan`
+(a window's cut at the stop past a region's rows; the stops a region of fewer rows keeps, in the order given) and
+`test_scheduler_regions_refusal` (a scheduler over a model that holds no host weight plane refused at creation, by name,
+where its streams outnumber the device regions; one stream, or a model holding its planes, served), then the continuous-batching scheduler (dasllama_scheduler) against
 `generate()` references: the model-free cells here; the model cells, `_scheduler_cells.das`'s, and the Metal n-gram
 capture cell run on their models' blocks (that entry below). Model-free: the idle chunk
 on a GPU is the wider of the 2048 floor and the driver's prompt window (`idle_chunk_default`), the CPU's one window, and
@@ -2341,7 +2391,7 @@ by the drafted rounds; a pick left unconsumed would refuse the next round's open
 and `test_scheduler_mtp_device_home`, the same speculative stream with the scheduler in device mode (the stream's K/V in
 the driver's region alone, `gpu_resident_mtp_device_home` asserted first): token for token the host-cached speculating
 stream, the device's draft counter (`moe_gpu_resident_drafts`) and verify counter each up by the drafted rounds, no call
-passed to the CPU rails; same skips. On the q8 CPU form, the context cut to 512 for the first two,
+passed off the device; same skips. On the q8 CPU form, the context cut to 512 for the first two,
 `test_scheduler_mtp_stop_close` (depth 2, the bit-exact kernels pinned - `pin_spec_kernels`, put back): a
 speculating stream finishes on a stop token at cuts 2, 4, 8 and 10 of the counting reply, its tokens before the stop the plain
 reply's, its draft count exactly the figure `drain_owed_drafts` owes (each tick's round the depth under the reply's remaining
@@ -2372,7 +2422,7 @@ and 96 alike), the stop at 48's state and history differing as the control - the
 state on a counting tail. On Qwen3.5-0.8B Q8_0's planes-on-host form marked `drops_device` (`test_gpu_resident_hybrid_q8`)
 `scheduler_batching_deltanet_gpu_cell` runs as its `device_drop_cell`: the two deltanet streams on the GPU tier (the
 whole-model driver at its one region) match their solo references with the device's fused
-deltanet step recorded for every recurrent layer and no call passed to the CPU rails - two host-cached streams over one
+deltanet step recorded for every recurrent layer and no call passed off the device - two host-cached streams over one
 region, each taking it from the other, the loser's device-only rows saved first; the form skips unless `DASLLAMA_GPU=1` arms
 a tier that serves the deltanet decode step.
 `test_gpu_home.das` - model-free, device-free (a switch installs seats, nothing arms): the GPU home as a contract
@@ -2428,7 +2478,8 @@ its `CASE` records - the sliding layers' rings ringed, flat and silent on a mode
 host embed only where the ids seat would gather; both device-gather lines; the Metal batch gather, gemma-4 MoE tail and fuse
 pins, the fuse line once a state, the knob's at context init; the assistant drafter's sidecar lookup, no resolver registered in
 the root, finding none and naming the module to require).
-`test_gpu_serving_declines.das` - model-free: the whole-model driver's decline reasons decided
+`test_gpu_serving_declines.das` - model-free: the load's refusal of host layers under a hot pool with the prompt stream off
+on a home whose chain serves no pool-only prompt window (`test_pool_prompt_refusal`: the predicate and its text); the whole-model driver's decline reasons decided
 from a Config or a synthetic Model shell, and a trimmed lane's host-layer split read off synthetic
 plan entries (`vk_baked_host_layers`: the role-none marker entry's woff, -1 off a lane minted before
 the marker; `resident_unserved_features`,
@@ -2449,8 +2500,8 @@ context (`resident_shadow_ctx`: one binding of the widest K/V row's halves, the 
 and tq4, halved by a row twice as wide, none under a scalar codec). `test_resident_ring_mirror` holds the rings' plan arithmetic on a gemma-4-26B shell at 32768 x 4 - the ring rows,
 the ring bytes, the ringed mirror past seven times under the flat one, and the 26B UD-IQ3_XXS's flat 32768 x 4 plan (39949
 MB) less the flat mirror plus the ringed one under a 32 GB card's plan room (28527 MB), `test_trim_lane_ring_pin` the ring pin outside a trimmed vulkan lane's identity (the identity
-the same under either pin, the plan's mirror not, and a trimmed shell's `.dlim` mapped by name under the route off declining by
-name with the ring pin among the knobs the identity leaves out - a planar shell mapping with no decline the control), and `test_kv_ring_floor_check` the session's ring floor (`kv_ring_floor_check`: a call at or
+the same under either pin, the plan's mirror not, and a trimmed shell's `.dlim` mapped by name declining by name - the whole-model driver does not serve it this run - with
+the ring pin among the knobs the identity leaves out, a planar shell mapped on the CPU home (`with_cpu_home_`) with no decline the control), and `test_kv_ring_floor_check` the session's ring floor (`kv_ring_floor_check`: a call at or
 past it continues, one under it panics, a start at 0 clears it and the same call then continues).
 `test_vulkan_tower_route_before_a_device` holds the audio fronts' route (`vulkan_tower_front_route`)
 answering off before a device is up, where the scratch sizing asks it ahead of the arm (skips with
@@ -2724,21 +2775,14 @@ head-row bar with the two-bar one-down control, and an eighth declined-draft rou
 round over the head's host rows poisoned with NaN as the control (another draft, or non-finite
 rows). The gates around the round: the NaN-carry cell fills the carry with
 NaN before a device draft and holds that the draft panics naming the row it landed non-finite logits
-on, the drafts counter unmoved; the pass arms shapes a session for each
-of the draft and verify seats' pass arms and holds the reason counted (`pass_count` over
-`gpu_cpu_passes_`) and the device verify counter unmoved - an f32 session under the f16 mirror
-(codec: the prefill, the draft and the verify; skips under `DASLLAMA_VK_KV32=1`), a session the
-device never homed, its prompt read on the CPU rails under the server's prefill pin
-(`set_resident_prefill_allowed(false)`, the pass counted as pinned_off, no mirror region, the
-recurrent state and the carry at the prompt's end) (unhomed: the draft and the verify), and a
-round five rows past the region's rows, the rows served on the CPU rails as a continuation under
-the prefill pin (pinned_off; the region's rows still at the prompt, the recurrent state and
-the carry five past it) (gap - the draft, which has no gap arm, serves) - each round completing
-on the CPU rails with no panic, the CPU verify over the recurrent state the CPU rails hold; the
-cap arm is not shaped (a prompt past the region's cap);
-the rewind cell shapes a round off the recurrent state's position
-by hand: the draft serves, the verify passes as rewind, and the CPU rails then refuse the rewind
-by name with both positions in the text, since the recurrent state is forward-only on every
+on, the drafts counter unmoved; the pass arms cell (`mtp_pass_arms_cell`) shapes a session for each
+pass the driver takes on a model with no host plane - an f32 session under the f16 mirror (codec; skips under
+`DASLLAMA_VK_KV32=1`), a prompt under the server's prefill pin (`set_resident_prefill_allowed(false)`, pinned_off),
+a continuation five rows past the region's rows under the pin - each call failing naming the missing host plane
+(`pass_refused`), no device draft or verify run, the region's rows still at the prompt; the cap arm is not shaped
+(a prompt past the region's cap); the rewind cell (`mtp_rewind_refused_cell`) shapes a round off the recurrent
+state's position by hand: the draft, which has no rewind arm, serves on the device, and the verify's rewind pass
+fails naming the forward-only state and the missing host plane, since the recurrent state is forward-only on every
 rail; a load with the draft seat unset fails naming the head kept off the device
 (`test_gpu_resident_hybrid_mtp_head_off_refused`). A cell that unsets the seat around a call does it through
 `with_rdec_draft_unset` (`_resident_feed.das`), which puts the seat back as found on a panic too. The depth-8 cell runs on the
@@ -2859,7 +2903,7 @@ random weights hold every draft's probability under the floor; and a child under
 loads, prefills and steps the host-experts form on the compute timeline alone - the timelines stand without a
 transfer family (`ARCHITECTURE_GPU_VULKAN_LANDING.md#logits-transfer-queue`). Two cells load the trunk alone on the asked
 home (`DASLLAMA_CUDA=1` for CUDA): the feed cell holds the window chain and the split token command against the CPU chain on
-the taped picks at a 30% routed bar (both homes compound the same rounding over twelve layers into flat random rows); the
+the taped picks at a 40% routed bar (both homes compound the same rounding over twelve layers into flat random rows); the
 capture cell holds the n-gram ring a stop inside the window checkpoints against the ring a window ending there leaves. The
 carrier's `ssm_a` holds positive values (a decay past 1), so the window runs the per-token deltanet scan. Six cells are
 the Vulkan tier's, each skipping off the Vulkan home (`vulkan_home_asked`) and in a build without dasVulkan, and each
@@ -3580,7 +3624,7 @@ cell a model block runs takes the block's load: its collection `regions_*_rows` 
 continuation, recurrent park, paged, checkpoint, pool, speculating pool, head-rows and prefill-chunks cells its body
 `regions_*_cell(t, tr)`, run on the block's load (`regions_continues_cell` carries both
 continuation subtests on one load; the parked claim's `regions_park_adopt_cell`, the guards' `regions_guards_cell`, the
-reports' `regions_reports_cell` and on a route-off load `regions_route_off_cell`, the passes' `regions_gap_cell` and
+reports' `regions_reports_cell`, the passes' `regions_gap_cell` and
 `regions_cap_cell` - the cap's load at `REGIONS_CAPPED_CTX`, its host-cached sessions at the rig's context - the same way;
 a by-design pass a body leaves - the guards' busy, the gap, the cap, the pin's outsider - is the caller's to reset before
 the form's served witness); `regions_rig_rows` runs a two-region form's whole rig on one load (the reports first - their status
@@ -3706,9 +3750,8 @@ cells, by the names the file entries use:
   on a carrier with no draft head, or where the driver does not run the whole speculative round on the device;
 - the guards (`regions_guards_cell`): a third device-home session over two regions panics with its `busy` counted and
   the owners step on untouched;
-- the driver's reports (`regions_reports_cell`, the route-off load's `regions_route_off_cell`): every pass reason reads in words of its own, the plan's K/V scales with the
-  region count and a count under one plans one, the tier status counts both mirror sides, a load under a switched-off route
-  says `not attempted`;
+- the driver's reports (`regions_reports_cell`): every pass reason reads in words of its own, the plan's K/V scales with the
+  region count and a count under one plans one, the tier status counts both mirror sides;
 - the two passes (`regions_gap_cell`, `regions_cap_cell`), each bringing its rows down first: a prefill that skips positions
   (`gap`) and one past the region's context (`cap`, on a load capped at 4096 positions).
 
@@ -4033,10 +4076,12 @@ asked onto the host on an f16 mirror, at least the ask and fewer than the cut's 
 stream on and off - the pinned feeds over one window and two at the routed bar against the CPU form's f16 feeds, the stream twin's streamed windows against the host's sums at the stream twin's bar with the device claiming
 first), and under `DASLLAMA_CUDA=1` the CUDA feeds over one window and two, the host cells on the same pair (the host-layer count
 asserted exact, the meet handing the host its eight rarest, `stream_witness` and the N-row decline on the streamed feeds,
-`stream_off_witness` on the stream-off one, a plain model's chain taking no biased act) and the pool's three forms at an
-eight-slot ask (`ModelForm.pool_slots`) and an 8192 context - the DMA fill, the decode meet, and both off as the control on one load
-(the knobs read live, the DMA feed first), an all-device load arming no pool, and the prompt stream off (the DMA fill placing
-nothing) - each a counted skip where the plan seats no pool, all of them a counted skip where `DASLLAMA_GPU_HEAT` shadows the
+a plain model's chain taking no biased act; the stream-off half of the pair asks no pool there (`stream_off_pool`): the CUDA
+home opens a routed prompt window only over a streamed group, so host layers under the pool with the prompt stream off are not
+supported and that load fails by name, which `pool_prompt_refused_cell` (`_moe_resident.das`) asserts in a child as the
+stream-off pool control's whole content on this home) and the pool's two forms at an eight-slot ask (`ModelForm.pool_slots`) and an 8192 context - the DMA fill, the decode meet, and both off
+as the control on one load (the knobs read live, the DMA feed first), and an all-device load arming no pool - each a counted
+skip where the plan seats no pool, all of them a counted skip where `DASLLAMA_GPU_HEAT` shadows the
 ask, every CUDA feed within the MoE bar of the CPU form's; `test_gpu_resident_moe_q8` on the Q8_0 cut - the host-layers pair,
 the two-region form's batched-step cells, and under `DASLLAMA_CUDA=1` the default form's one-window feed, its CPU form
 pinned to `DASLLAMA_PIN_BACKEND` running the cut's parity stream on every box (`parity_qwen2moe_cut_cell`,
@@ -4046,10 +4091,11 @@ forms alone, on every box - under the portable pin the MoE hybrid's batched deco
 the K-quant planes requantized to q8 the cut's parity stream (`parity_qwen35moe_cut_cell`);
 `test_gpu_resident_moe_per32` (arm `vk-per32-moe`) the one-window cell on the Q5_1, Q4_0 and Q5_0 `--pure` mints' cuts - every
 site native, the q51 shared expert and routed stacks, the q4032 routed downs, the q5032 shared expert and routed stacks -
-a block a file; `test_gpu_resident_moe_q20` (arm `vk-per32-moe-q20`, category `qwen15-moe`) the whole Qwen1.5-MoE whose gate, up and
-down stacks of layers 3, 11 and 19 are Q2_0 (no cut): every site native, the window and its fed steps on the resident chain with no CPU
-pass, within the routed bar; `test_gpu_resident_moe_q10` (arm `vk-per32-moe-q10`, category `qwen15-moe`) the same cell on the Q1_0 twin, and on
-that file's K-quant native CPU form, on every box, layer 3's routed gate, up and down rows against the file rows' dot
+a block a file; `test_gpu_resident_moe_q20` (arm `vk-per32-moe-q20`) the Qwen1.5-MoE three-block cut whose gate, up and
+down stacks of layers 1 and 2 are Q2_0 under two host layers: every site native, the window and its fed steps on the resident chain with no CPU
+pass, within the routed bar; `test_gpu_resident_moe_q10` (arm `vk-per32-moe-q10`) the same cell on the Q1_0 carrier - layer 2's
+stacks alone, since a sign-only requant of two of the cut's three blocks drives the census's greedy steps into one repeated id -
+and on that file's K-quant native CPU form, on every box, layer 2's routed gate, up and down rows against the file rows' dot
 (`kq_expert_sites_cell`, `_kquant_cells.das`); both tests take the Metal blob twin and its census row under the arms
 `census-moe-q20` and `census-moe-q10`. The whole-model resident driver on a MoE
 (`DASLLAMA_GPU=1`): the expert stacks in the arena, the window
@@ -4076,7 +4122,7 @@ same two lengths, a tq4 mirror's distance from f16 within 1.15 of the CPU tq4 ch
 that distance of each other, two of its seven routed layers asked onto the host (exact, asserted on the load) - the pinned feeds on the
 grid-format token table's gather; its stream twin stays on the whole UD-IQ2_XXS file in the category
 (`test_gpu_resident_moe_stream_twin_iq`, four routed layers on the host: on the cut the 40-token prefill row reads 2.77 against
-the twin's 2.66 bar) - and under `DASLLAMA_CUDA=1` the CUDA feeds) is the MoE with no shared expert (the residual
+the twin's 2.66 bar; under the CUDA ask its stream-off half asks no pool) - and under `DASLLAMA_CUDA=1` the CUDA feeds) is the MoE with no shared expert (the residual
 step with its add partner off, the FFN-norm requant skipped); the whole-file fixtures are large-tier (`DASLLAMA_PARITY_FULL=1`)
 and the 30B Q4_K_M host-layer cells the `qwen3moe-30b` category's, the 35B UD-IQ2_XXS ctx-strict cell the `qwen35moe-35b`
 category's, and the
@@ -4108,19 +4154,22 @@ category, family `qwen2moe`), on every box.
 mirror on Qwen3-30B-A3B Q4_K_M at 32768 positions asked whole (the first routed layers' experts on the host, the window chain cut
 at them): layer 0's stored rows after a 40-token prompt and the fed steps against the CPU cache's through the codec rig's
 stored-rows cell - whether the cut window chain and the split token command write the mirror the decode reads.
-`test_gpu_resident_moe_formats.das` - stocked suite, `-jit` only, `DASLLAMA_GPU=1`, its Qwen1.5-MoE files the `qwen15-moe` category's; the host twin's model-level matrix on
-the smallest MoE: Qwen1.5-MoE-A2.7B-Chat's routed experts requantized to one format a file (`moe-formats/<file>-exps-<TYPE>.gguf`
-under the models dir, a junction to another drive on the reference box; the rest Q8_0; the down stacks' 1408-wide rows take the
+`test_gpu_resident_moe_formats.das` - stocked suite, `-jit` only, `DASLLAMA_GPU=1`, the whole Q8_0 file's block the `qwen15-moe` category's; the host twin's model-level matrix on
+the smallest MoE's three-block cut: Qwen1.5-MoE-A2.7B's first three blocks with the routed experts requantized to one format a
+file (`moe-formats/Qwen1.5-MoE-A2.7B-3L-exps-<TYPE>-local.gguf` under the models dir; the rest Q8_0; the down stacks' 1408-wide rows take the
 type's per-32 fallback where a superblock type is asked - Q4_K's down is Q5_0; a ternary or 1-bit grid type's file (TQ2_0,
-TQ1_0, IQ1_S, IQ1_M) is the three-layer form `moe-formats/<file>-exps3-<TYPE>.gguf`, the type on the gate and up stacks of
-layers 3, 11 and 19 alone and their down stacks the type's fallback - Q4_0 under a ternary type, IQ4_NL under IQ1_S and
+TQ1_0, IQ1_S, IQ1_M) is the two-layer form `moe-formats/Qwen1.5-MoE-A2.7B-3L-exps2-<TYPE>-local.gguf`, the type on the gate and
+up stacks of layers 1 and 2 alone - under two host layers, one typed host layer and one typed device layer - and their down stacks the type's fallback - Q4_0 under a ternary type, IQ4_NL under IQ1_S and
 IQ1_M - since a ternary requant of every stack amplifies the chains' rounding past the routed bar; the IQ1_S and IQ1_M files' blocks
-also load a K-quant native CPU form whose cell holds layer 3's routed gate and up rows to the file rows' dot,
+also load a K-quant native CPU form whose cell holds layer 1's routed gate and up rows to the file rows' dot,
 `kq_expert_sites_cell`; each of the four files' blocks takes the Metal blob twin and its census row under the arm
-`census-moe-<member>`, `format_census_moe_lowbit`), four routed layers' experts pinned to the host
+`census-moe-<member>`, `format_census_moe_lowbit`), the first routed layer's experts pinned to the host (two on the two-layer form)
 under the streamed prompt (`set_gpu_want_pf_stream`), the rare rail reading them off the tier's pinned device-layout planes through
 the format's row-major kernels: the host-pinned file's two cells a format - the split token command and the cut window chain
 against the CPU chain, one window and two, one `[test]` a format (dastest's `--test-names test_moe_formats_<TYPE>` runs one;
+the Q8_0 carrier is the cut's source `Qwen1.5-MoE-A2.7B-3L-Q8_0-local.gguf` itself; `test_moe_q8_source_rows` loads the
+whole `Qwen1.5-MoE-A2.7B-Chat.Q8_0.gguf` (the `qwen15-moe` category's) for the file's Metal home rows - the blob twin's
+support-matrix and prefill rows, their CPU form, the parity row (`_metal_rows.das`, shared with `test_gpu_resident_qwen_moe.das`);
 `test_moe_formats_NVFP4_35B` runs the two cells on Qwen3.6-35B-A3B's own NVFP4 file, the `qwen35moe-35b` category's (no cut of it), the nv4 row-major kernels;
 `test_moe_formats_NVFP4_30B_cut` is the MoE NVFP4 carrier on every run - the Qwen3-30B-A3B `--pure` NVFP4 mint's seven-block
 cut, every weight site nv4, router and norms F32, one load-once block of a host-pinned form (four of seven routed layers on
@@ -4132,16 +4181,18 @@ rail's witnesses, each within the routed bar of the CPU chain; on the CUDA home,
 it holds the window chain again, the seat's control),
 the meet's host share forced through `set_moe_host_first` and witnessed by its counter, since a small carrier's device
 ring would otherwise take every expert, and the fed steps' host picks witnessed off the device planes too (`g_rare_dec_rows`:
-the one-row rail). Each file is one block (`with_cpu_and_gpu_model`): its four-layer form feeds the format cells (and, on
+the one-row rail). Each file is one block (`with_cpu_and_gpu_model`): its format form - the fixture's host layers under a pool pinned at
+16 slots (`RAIL_CELL_SLOTS`), since a pool the plan sizes holds every expert of a cut's host layer and leaves the fed steps no
+pick for the rail - feeds the format cells (and, on
 the Q4_K file, the rail's batched arm off), the share's pinned pool is a form of its own, each pool cell whose witness is a cold pool's
-fills opens a twenty-layer form of its own, and the CPU form's feeds answer every cell. The Q4_K file's hot-pool form puts
-twenty of its layers on the host, so the plan's room arms the unasked pool, and holds the pool's slots filled off the layers' pinned mirrors (`g_rare_slot_copies`) with its uploads counted;
-`test_moe_formats_expert_cache` streams twenty of the Q4_K file's routed layers under a 3500 MB expert cache (`set_expert_cache_mb`)
+fills opens a two-layer form of its own, and the CPU form's feeds answer every cell. The Q4_K file's hot-pool form puts
+two of its three layers on the host, so the plan's room arms the unasked pool, and holds the pool's slots filled off the layers' pinned mirrors (`g_rare_slot_copies`) with its uploads counted;
+`test_moe_formats_expert_cache` streams two of the Q4_K cut's routed layers under a 350 MB expert cache (`set_expert_cache_mb`)
 so about half of each layer's experts stay resident, holds the token command against the CPU chain with the misses read off the
 lane, and runs the same feed twice to hold that the heat profile the drop writes beside the lane (`<lane>.heat`) makes the
 second feed read fewer planes; it needs the lane file, so it skips under `DASLLAMA_IMAGE=0`, and it holds its own loads
 (`own_load`: the second load reads the heat profile the first one's drop writes beside the lane it minted).
-The Q8_0, Q4_K and IQ4_XS files' blocks (`test_moe_formats_<TYPE>`) pin the pool's knobs over twenty host layers, four cells a
+The Q8_0, Q4_K and IQ4_XS files' blocks (`test_moe_formats_<TYPE>`) pin the pool's knobs over two host layers, four cells a
 type: the fill's share first (`set_gpu_hot_share(1.0)` over a pool asked at `SHARE_CELL_SLOTS` of the carrier's 60 experts
 at the form's load, so the pool fills and the heat gate has misses to leave; `share_seen` up and `share_fills ==
 share_seen` the witness, since every expert of the carrier is a copy the tier can make, the bar the proof; a pool armed at
@@ -4154,11 +4205,9 @@ cells skip under `DASLLAMA_GPU_HEAT=0`, which asks no pool.
 The Q4_K file's four-layer form runs with the rail's batched arm off (`set_rare_batched(0)`) against the same bar, so the
 A/B arm stays honest.
 Run the format cells under `DASLLAMA_IMAGE=0` - a dozen carriers would mint a dozen images beside them,
-and the planes in RAM reach the same kernels. A file not minted skips; the mint recipe is `llama-quantize --allow-requantize
---tensor-type ffn_gate_exps=<TYPE> --tensor-type ffn_up_exps=<TYPE> --tensor-type ffn_down_exps=<TYPE> <Q8_0> <out> Q8_0`. The
-IQ2 types and IQ3_XXS need an importance matrix: `llama-imatrix -m <Q8_0> -f <a text> -o <file>.imatrix -ngl 99 -c 512 --chunks 64`
-(a prebuilt llama.cpp release's, where the box's build lacks the tool; under a minute on the card), then the same recipe with
-`--imatrix <file>`.
+and the planes in RAM reach the same kernels. A file not fetched skips; each carrier's recipe is its row in
+`../performance/model_specs.das` - the three-block Q8_0 cut quantized with `--tensor-type` overrides on its routed stacks, the IQ2,
+IQ3_XXS and IQ1 types under the cut's own importance matrix (`Qwen1.5-MoE-A2.7B-3L.imatrix.gguf`, the Q8_0 cut's companion).
 `test_gpu_resident_gptoss.das` - stocked suite, `-jit` only; the same rig on gpt-oss-4L (the 20b's first four blocks,
 `gpt-oss-4L-mxfp4-local.gguf`): the native-MXFP4 routed stacks on the mx4 expert rail, the biased router's softmax over its
 four picks, the gate / up / down bias rows at the act and the combine under the clamped swiglu, the per-head attention sinks
@@ -4172,7 +4221,8 @@ router's columns, the per-row top-k, the expert GEMVs over the rows' slots, the 
 layers' experts on the host with the device claiming first, the streamed windows' rows against the stream-off form's at the
 stream twin's bar (`STREAM_TWIN_BAR_REL`) with the chain's biased-act count (`vk_xf_biased_acts` on the Vulkan home,
 `cud_stream_stats().biased` under the CUDA ask) the witness - the chain's clamped swiglu and the picks' gate and up bias rows;
-the stream-off form is the control: no window streamed, no expert met, no biased act (`stream_off_witness`).
+the stream-off form is the control: no window streamed, no expert met, no biased act (`stream_off_witness`) - on the CUDA
+home with no pool asked (`stream_off_pool`).
 Under `DASLLAMA_CUDA=1` on a card with the FP4 rung (every load under `set_cuda_mmq_pin(CUDA_MMQ_WINNERS)`) the default form
 also carries the CUDA driver's forced feeds (the window's schedule-fed FP4 leaf, the one-row step's fused `Mx4GemvGu` stamp)
 at one window and two within the routed block's bar - a router near-tie flips under this home's summation order on one step
@@ -4444,8 +4494,9 @@ off, the device chain with the conv front and every block on the driver (encodes
 the CPU rows' scale with the CPU's transcript, a x3 mel outside the bar as
 the control, and the q8 lane's one `quant_mode` decline with no encode and its mel seat's -1; the kq lane (`ga_metal_kq_legs`, `ga_metal_kq_twin`) on
 the Q4_K carrier and, on `ru_short`, the mixed-member carrier - the Metal image's encode, every block and the mel on the
-device with no `quant_mode` decline, a K-quant mul_mm stamp counted, the ids the CPU kq chain's, the rows within the twin bar
-of the exact chain; on `ru_short` the seats' side
+device with no `quant_mode` decline, a K-quant mul_mm stamp counted, the ids the CPU kq chain's but where both picks hold
+under half the token mass (every pick's mass finite), the poisoned carrier's ids apart from the CPU's at a firm pick the
+control, the rows within the twin bar of the exact chain; on `ru_short` the seats' side
 arms - the mel seat declining on the knob, a clip under one window and a scratch past the device's largest buffer
 (`set_metal_take_max_probe_`) with no mel counted, the encode off a CPU mel (`gigaam_encode`) on the device within
 the bar, the held encoder rows handing off under their host rows and refusing them rewritten in place, the scratch past
@@ -4523,7 +4574,7 @@ pins, and reset from the EXACT pin), the environment's lane ask (`test_audio_lan
 the test child's `audio-lane` verb (`_child_run.das`), `DASLLAMA_AUDIO_LANE` unset, `8`, `16` and `4` - unset every family's
 un-pinned lane and reset its own policy, read in the child, and nothing naming the knob; `8` and `16` every family's
 un-pinned lane and reset the knob's, both pins and the facade's `set_asr_tower_q8` beating it, the whisper facade's lane the
-knob's and its fp32 rail the exact one, one say line where a family moved off its policy and none where none moved, and the
+knob's and its fp32 rail the exact one, one say line where the knob decides a lane, and the
 lane line naming the knob for the lane it asked and saying it does not reach the other (`audio_lane_unheard`); `4` a warning naming the value, every lane the unset child's, the two knob
 values' lanes apart the control), the ASR decoder's K/V dtype knob (`get_asr_kv`: f16 by default, each `set_asr_kv`
 value read back, put back as found), and parakeet's SPM detokenizer over a toy vocab.
@@ -4583,7 +4634,17 @@ before the quantize, a present one skipped), the mmproj pairing lookup (`mmproj_
 by position; >= 2 official vision rows), the pinned image fixture's provenance
 (`bench_image_fixture` rides some spec's companion list), and the board fetch (`board_provenance`:
 every official row, the image fixture, every ASR carrier and mmproj and every TTS model, no
-off-board row and no on-box parity oracle).
+off-board row and no on-box parity oracle), and the fetch of a run's missing models (`../performance/fetch_models.das`
+`--run`): `test_fetch_plan` (a file's kind by its entry - url, quantize recipe, other recipe, none -, a fetched row's
+absent companions once, the bytes, the list read back, each kind's line, the room refusal, `NEEDS-ACCESS` on a 401 or
+403), `test_fetch_plan_type_sibling` (a file no row names that a row's recipe makes with its type swapped: unfetchable,
+said so, hosted nowhere), `test_fetch_census_exits` (`--run`'s exits - 2 on a failed census or a plan past the room, 1 on
+a failed fetch - and a partial file holding an HTTP error's body removed, against an in-process server answering 404) and
+`test_fetch_download_online` (the smallest pinned huggingface.co file into the test's
+scratch directory at its pin; an offline box skips loudly); the test fixtures (`test_fixtures_pinned`: each pinned at a
+commit, no spec row or provenance entry) and the verify walk (`test_fetch_walk_holds_the_fixtures`: every provenance
+entry and fixture once, none on the board's walk). The download rail's own offline cell is
+`utils/common/tests/uncategorized.das`'s `test_fetch_download_offline` (repo root).
 `test_parity.das` - stocked suite; model-gated: the frozen parity gates - token for token, or on a
 `prefix_bar` carrier (the gemma-4-26B MoE, `../ARCHITECTURE_MEASUREMENT.md#fixture-prefix-bar`) the
 half-span prefix on every arm, the main arm carrying the loosened bar's control on the same live
@@ -4597,7 +4658,8 @@ CPU forms on one block, the rows collected a form and compared after it, a lost 
 `_parity_cells.das`'s, below), the gpt-oss
 shared-load double fixture; the cuts' forced streams are `_parity_cells.das`'s cells on the cuts' blocks: gpt-oss-4L,
 gemma-4-12B-12L, gemma-4-26B-A4B-6L and Qwen3.6-35B-A3B-4L UD-Q4_K_M write no confident text, so each is fed the reference's greedy stream
-(`forced_stream_within`) and every reference id held within a share of its row's top logit, the stream one step late the
+(`forced_stream_within`) and every reference id held within a share of its row's top logit - on the gemma-4-26B-A4B-6L cut
+all but one (`GEMMA4_26B_CUT_OUTSIDE_MAX`) -, the stream one step late the
 control (inside the bar on under one row in four, one in eight on the 35B cut at its 0.035 bar); those cells log the worst
 and second-worst gaps, the late count and the late stream's gaps sorted. The Qwen3-30B-A3B-7L cut has no cell: at twice its
 measured worst gap five of its 39 late ids sit inside the bar, so its parity stays the whole file's row. Every other compare
@@ -4691,7 +4753,17 @@ causes, and a dry run under the knob printing the line and the count where one w
 other binaries' folders removed on the runner's own binary alone, no folder for a binary that
 cannot be stat'd, the child command carrying it), the model files a run names that a directory lacks
 (`test_missing_models`: whole quoted names, a fixture's among them, none once the directory holds them; `model_paths`
-dropping a climb, an absolute, a drive and a backslash path and the bare `.gguf` suffix), the reap
+dropping a climb, an absolute, a drive and a backslash path and the bare `.gguf` suffix), the census a fetch reads
+(`test_disk_floor`: a child starts only with `DISK_FLOOR_GB` free; `test_disk_stopped_run`: a run under it, the room
+given by `--free-gb`, stops on its `DISK` line with no child started; `test_spec_walk_census`: the parity walker's rows - a category's under its run alone - are in the census;
+`test_run_census_reads_once`: over every standing area, a census, each child's opened files and pass stamp and the
+model list read no source and stat no model path twice, a second census reads nothing, the `DISK` line says the counts;
+`test_census_inherited_dry_run`: a whole-area dry run under an inherited family, arm or category filter hands the census
+verdict no whole knob; `test_list_missing`: `--list-missing` prints a `<path>\t<files>` line a file alone, a subfolder's path among them,
+starting no child; `missing_opened` leaves a category's file out of a run naming no category and another family's out
+of a family run; `test_incomplete_kinds`: a `no-such-` name is no model, the plan's lines read back by kind, the
+selection a fetch takes without the runner-only flags, the REPORT's split by kind, the NEXT lines - fetch, make, and
+nothing on the box for a file no row pins), the reap
 (`test_reap_images`: the images and temp files a directory gained go, the kept ones and every other file stay; through
 `reap_after` a run without `--reap-images` removes nothing and one with it removes a subfolder's image too), the K/V
 start a `--poison-kv` run hands its children (`test_poison_kv_envs`: `DASLLAMA_KV_INIT=poison` on both shells' forms,
@@ -4704,7 +4776,7 @@ Requires `run` by bare same-dir name.
 `uncategorized_persistent_heap_stack_524288.das` - model-free: the tune interrupt gate in a
 spawned child (`test_interrupt_aborts_without_minting`), the Metal lens's FLOAT A refusal (`test_float_a_gate`) and
 the class mint's returned text (`test_class_mint_text`: `../harness/class_mint_text.das`'s two forms, each parsed back).
-`test_pod_fleet.das` - model-free, the same options as the file above: the pod fleet's planners, sixteen tests.
+`test_pod_fleet.das` - model-free, the same options as the file above: the pod fleet's planners, nineteen tests.
 Requires `run` by bare same-dir name (`run_exclusion`).
 `test_fleet_recorded_homes` (pod-free): a fleet file that records each pod's home seats it there whatever its order or
 index, a pod with no recorded home takes the first home left, `unseated_homes` names the homes `up` fills - the CUDA
@@ -4738,6 +4810,11 @@ an `--only` in the caller's `--args` refused, no `--shard` on either,
 `--batch 30` on both unless the caller's `--args` name a `--batch` (`batched_args`; the model-free suite's `--args`
 get none), `--full` adding `DASLLAMA_PARITY_FULL=1` to both, each log named by its home - and the status reading
 `<home>.log` and `<home>/mem_peak.txt` under each home's name.
+`test_fleet_fetch` (pod-free): the fetch command - `fetch_models.das --run` over the run's own arguments, the volume's
+models directory its target, the room the volume's quota less `du`, never below zero, `FETCH-EXIT` its last line -
+`fetch_exit` reading the last such line and -1 where none came, the link step `prep` shares; `test_fleet_room`: the room
+check's command and refusals, the categories a pod leaves
+out unless named (`FLEET_SKIPPED_CATEGORIES`, `fleet_left_out`), and the ssh keepalive.
 `test_fleet_prewarm` (pod-free): each home's run warms the CUDA kernels (`../harness/cuda_prewarm.das`) in the
 pod's tree after the copier starts and ahead of the model-free suite, a red prewarm reds `RUN-EXIT` without stopping
 the suites, the status reads its lines, and the tool's line and exit code (`cuda_warm_line`, `cuda_warm_exit` of
@@ -4870,8 +4947,8 @@ On an armed Vulkan tier, each device cell pinning the whole-model route on and t
 `embeddings_on_the_resident_driver_cell` on Qwen3-Embedding's default form - the sessions take the mirror codec, six texts are six
 device prefills, the card's matrix holds (the mean read misses it), the facade's batch is one scratch window of one
 device-home session a text matching its singles (another text's single misses the bar), a mean read past the last layer's
-32-row tail matches the planar CPU model's within `EMB_MEAN_BAR` (another text's CPU read misses it), no call passes to the
-CPU rails, a batch of more texts than the N-row command's rows (`RDEC_NROW_MAX` + 3) still sits in one packed window with
+32-row tail matches the planar CPU model's within `EMB_MEAN_BAR` (another text's CPU read misses it), no call passes off the
+device, a batch of more texts than the N-row command's rows (`RDEC_NROW_MAX` + 3) still sits in one packed window with
 every text a device prefill and matches its singles, and f32 host sessions move neither counter (the CPU reads the q8 CPU form's `embeddings_resident_mean_rows`, held to the device's by `embeddings_resident_mean_within` after the block) - then `embeddings_device_passage_cell` - a passage's device vector, held after the block by
 `embeddings_device_f32_within` to the f32 CPU form's (`embeddings_f32_passage_rows`, its own turn) within `EMB_DEV_F32_BAR`, the other passage's missing it; on its form at a 256-row region (`EMB_REGION_ROWS`) `embeddings_window_rows_cell` - `embed_window_rows` reads the region, a batch past it takes exactly the windows its rows cut into, matches its singles,
 and an unserved model reads `EMBED_WINDOW_ROWS` (the unserved read the q8 CPU form's `embeddings_unserved_window_rows`); `embeddings_ring_layers_cell` on gemma-3-1b
@@ -4927,7 +5004,13 @@ turns the ledger on, and with the pin off `DASLLAMA_GPU_PROF` decides), and the 
 VAD's load from bytes its host holds
 (`test_vad_from_memory`: the checked-in bin read one byte past a page boundary, its CPU probabilities those of the file
 load bit for bit after the host bytes are zeroed, a copy with 4096 bytes zeroed giving a different probability in some
-chunk, a 40-byte buffer - shorter than the 44-byte header - refused with a panic saying it is not a model).
+chunk, a 40-byte buffer - shorter than the 44-byte header - refused with a panic saying it is not a model). A GPU-flavored
+tower image on the CPU home (`cpu_home_refused`): qwen3a, gemma3v, gemma4v, qwen25v and qwen3v each refused by name, having
+sized the rows a device chain lands and none of the CPU block scratch (`test_*_gpu_image_no_cpu_*`); on a das_metal build a
+CPU image that is not q8, encoded outside the CPU-home scope, declined by the Metal block chain once, by flavor
+(`test_{gemma3v,gemma4v,qwen3v}_metal_chain_declines_cpu_image`, skipped without das_metal). A snapshot directory with
+no weight file loading as a byte-level BPE tokenizer (`test_tokenizer_snapshot_without_weights`). The file sits in the
+audio, vision, infra and llm areas and the tokenizer modules' witnesses.
 `test_vk_spv_diff_bins` and `test_vk_spv_diff_reads_a_directory`: the SPIR-V dump differ (`../harness/vk_spv_diff.das`, the
 identity gate a kernel fold's "byte-identical" claim rests on) - its four bins over two in-memory
 dumps (a changed byte and a changed length both read as moved, name order), the verdict's refusal
@@ -5144,8 +5227,8 @@ reaches it through the batch kernel.
 the native K-quant and Q4_0 planes served - on the portable-pinned form every Q4_0 plane-dequant
 prefix bit for bit the file dequant at its cursor offset, on the box's own backend the repacked expert gate and up regions,
 the tied k6 classifier and the region-list dispatch against the file's own dequant; and on the file's model_specs parity row's CPU form, the box form where the environment pins no backend, (`parity_spec_form`: the row's load mode under `DASLLAMA_PIN_BACKEND`'s pin) runs the row's frozen greedy ids on every box (`parity_spec_cell`, `_parity_cells.das`), a skipped form where the box cannot take the pin.
-`test_q20_expert_sites_cpu` (the Qwen1.5-MoE mint with every routed stack Q2_0, family `qwen2moe`, the `qwen15-moe` category's run
-alone): one block, its K-quant native CPU form - the routed sites native and layer 0's expert gate, up and down rows through `mm_f`
+`test_q20_expert_sites_cpu` (the Qwen1.5-MoE three-block cut with every routed stack Q2_0, family `qwen2moe`, every run's):
+one block, its K-quant native CPU form - the routed sites native and layer 0's expert gate, up and down rows through `mm_f`
 against the file rows' dot within f32 reassociation, a row's neighbour the control (`kq_expert_sites_cell`).
 `_kquant_cells.das` - the K-quant load's placement cells on a q8 load under the portable backend's pin
 (the planes stay disk-order, the placement oracle), each against the file's own dequant, with the plane and file dequants
@@ -6145,6 +6228,9 @@ array the bake spent, its panic where the bake declines the model, and `tower_bl
 any layout and a device block under its own layout alone. `test_tower_staging_selects_the_backend`: under a Metal staging
 `tower_repack_backend` repacks none and leaves the backend a load selects active after the portable one was (the
 control: the earlier backend active before the call); it skips where the load's backend is the portable one.
+`test_encoder_state_gpu_image`: `make_encoder_state` on a GPU-flavored audio tower sizes the seats' rows (`x`, `xb`, `out`)
+and none of the CPU chain's scratch, the same tower's CPU image that scratch too; `test_audio_lane_pin_before_probe` and
+`test_gigaam_lane_pin_before_probe`: the audio and GigaAM lane picks read a pin before any probe of the home's lane.
 `test_matmul_batch.das` - model-free: the batched GEMMs against a plain double oracle under a NaN
 sentinel - the fp32 tile walk within `F32_TILE_REL` of the oracle at every tail shape with an
 `all_finite` assert and a poisoned expectation, the threaded walk bit for bit the one-lane walk (its

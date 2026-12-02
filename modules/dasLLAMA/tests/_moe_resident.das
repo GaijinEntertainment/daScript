@@ -32,6 +32,7 @@ require _model_tier public   // models_dir() + model_available() presence/size-t
 require _resident_feed public   // resident_ready, load_resident, resident_prompt, resident_then_cpu_feed, feed_steps_within, tile_arm_tag
 require _format_census   // census_cell: a census fixture's every site in its own format
 require _cpu_gpu_model   // ModelForm, FeedRows, feed_rows: the forced feed's collector form
+require _child_run   // child_verb_cmd, run_verb_child: the unsupported configuration's load, read in a child
 
 [init]
 def private allow_cpu_prefill_intent() {
@@ -240,6 +241,11 @@ def moe_fixture_admitted(var h : Held; tr : Model; fx : MoeFixture) : int64 {
             "at least the first {fx.host_layers_ask} routed layers' experts serve on the host " +
             "as the fixture asked (set_gpu_host_layers), and fewer than all " +
             "{tr.config.n_layers}: {host_layers} do")
+    } elif (fx.expect_host_layers && host_layers >= tr.config.n_layers) {   //! a box fact: no routed layer left on this card's device
+        h |> held_skip("this card holds no device-routed layer beside the {fx.strict_ctx}-position mirror: all " +
+            "{tr.config.n_layers} routed layers' experts serve on the host, so the device-routed cells need a card with room " +
+            "for one routed layer's experts beside the mirror and the token table")
+        return -1l
     } elif (fx.expect_host_layers) {
         h |> held_fact(host_layers < tr.config.n_layers,
             "the card does not hold the experts whole: the first {host_layers} of " +
@@ -294,7 +300,7 @@ def private moe_forced_feed_pinned(t : T?; n : int64; fx : MoeFixture) {
     }
     with_dasllama_jobque_() {
         let at = moe_census_at(tr, host_layers)
-        forced_feed_over(t, tr, "", n, FED_STEPS, fx.bar_rel) $ {
+        forced_feed_over(t, tr, path, "", n, FED_STEPS, fx.bar_rel) $ {
             held_on(t) $(var h) {
                 moe_census_rows(h, at, fx, n, FED_STEPS)
             }
@@ -385,10 +391,15 @@ def private moe_census_rows(var h : Held; at : MoeCensusAt; fx : MoeFixture; n, 
     let topk = census(at.topk_key) - at.topk
     //! a load's first feed records it; a later feed on the load
     //! records at most a form the first never reached
-    let recorded = !first || topk >= at.device_routed_layers
-    h |> held_fact(recorded && topk % at.device_routed_layers == 0l,
-        "the token command recorded a top-k per device-routed layer ({topk} over " +
-        "{at.device_routed_layers} layers{first ? "" : ", a later feed of the load"})")
+    if (at.device_routed_layers == 0l) {   //! every routed layer's experts on the host: each runs its router alone, past the command
+        h |> held_equal(topk, 0l, "every routed layer's experts are on the host, each layer's router running alone: the token " +
+            "command recorded no device top-k")
+    } else {
+        let recorded = !first || topk >= at.device_routed_layers
+        h |> held_fact(recorded && topk % at.device_routed_layers == 0l,
+            "the token command recorded a top-k per device-routed layer ({topk} over " +
+            "{at.device_routed_layers} layers{first ? "" : ", a later feed of the load"})")
+    }
     let edelta = column_census(at.col) - at.pieces
     let ewant = 3l * at.per_plane * at.device_routed_layers * windows
     if (fx.fp4_chain && fp4_chain_served()) {   //! the FP4 chain's own stamps, apart from the cm2 e tiles the column counts beside them
@@ -594,4 +605,24 @@ def private moe_host_twin_within(t : T?; tag : string; r : MoeHostRows) {
             return feed_piece(r.twin_on, r.twin_off, id)
         }
     }
+}
+
+//! the pool a stream-off reference form asks (`ModelForm.pool_slots`): none on the CUDA home (`cuda`), which opens no prompt
+//! window over the pool's own planes - the host sums the host layers' prompt picks there - and the plan's pick elsewhere; the form's
+//! name says the CUDA ask where it takes no pool
+def stream_off_pool(cuda : bool) : int64 => cuda ? -1l : 0l
+
+//! on the CUDA home, `file`'s load with `host_layers` routed layers' experts on the host under the hot pool and the prompt stream
+//! off, in a child: the load fails by name - the home opens no prompt window over the pool's own planes, so the configuration
+//! is not supported there (`pool_prompt_refusal`)
+def pool_prompt_refused_cell(t : T?; file : string; host_layers : int64) {
+    let path = path_join(models_dir(), file)
+    var out : string
+    run_verb_child(child_verb_cmd("resident-load", [(name = "DASLLAMA_GPU", value = "1"), (name = "DASLLAMA_CUDA", value = "1"),
+        (name = "DASLLAMA_GPU_HOST_LAYERS", value = "{host_layers}"), (name = "DASLLAMA_GPU_PF_STREAM", value = "0")],
+        "\"{path}\" 0"), 240.0, out)
+    t |> success(find(out, "on the cuda home: {host_layers} routed layers' experts are on the host under a hot pool of") >= 0
+        && find(out, "the prompt stream is off (DASLLAMA_GPU_PF_STREAM=0 asked it)") >= 0
+        && find(out, "this configuration is not supported") >= 0 && find(out, "ROOT_DONE") < 0,
+        "{file}: the CUDA home's load of {host_layers} host layers under the pool with the prompt stream off fails by name:\n{out}")
 }

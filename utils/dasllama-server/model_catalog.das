@@ -16,6 +16,8 @@ require daslib/json_boost
 require daslib/jobque_boost
 require daslib/strings_boost
 require strings
+require ../common/verified_download.das   // verified_download: the one curl-resume, size and sha256 rail
+require ../common/disk_room.das   // space_refusal, free_bytes, gb_text: the room a download needs
 
 //! The front-end packs the speech route loads beside a phoneme family's GGUF - the pack rows the
 //! /catalog document's `tts` list carries; a model row names the ones its file reads. A companion
@@ -221,43 +223,17 @@ def public catalog_events_shutdown {
     }
 }
 
-def private sha_cmd(path : string) : array<string> {
-    if (get_platform_name() == "windows") {
-        return <- ["certutil", "-hashfile", path, "SHA256"]
+//! the failure text of a download that ended `got`, wanted at `want_bytes` and `want_sha`, bound for `final_path`
+def private dl_failure_text(got : DownloadOutcome; want_bytes : int64; want_sha, final_path : string) : string {
+    if (got.end == DownloadEnd.no_curl) {
+        return "curl is not installed - the catalog downloads through curl; install it, or place the file in the models directory yourself"
+    } elif (got.end == DownloadEnd.incomplete) {
+        return "download incomplete ({got.have_bytes} of {want_bytes} bytes) - network trouble; retry resumes where it stopped"
+    } elif (got.end == DownloadEnd.sha_mismatch) {
+        let have = got.have_sha
+        return "sha256 MISMATCH (have {empty(have) ? "unhashable" : slice(have, 0, 12)}..., want {slice(want_sha, 0, 12)}...) - deleted; the pinned upstream file changed or the transfer corrupted"
     }
-    if (get_platform_name() == "darwin") {
-        return <- ["shasum", "-a", "256", path]
-    }
-    return <- ["sha256sum", path]
-}
-
-// hex sha256 via the OS tool (certutil / sha256sum / shasum) — "" on failure
-def private file_sha256(path : string) : string {
-    var out = ""
-    var args <- sha_cmd(path)
-    var captured = ""
-    let rc = run_and_capture(args, captured, 3600.0)
-    delete args
-    if (rc != 0) {
-        return ""
-    }
-    // certutil: the digest is line 2; sha256sum/shasum: first token of line 1
-    var lines <- split(captured, "\n")
-    defer() {
-        delete lines
-    }
-    if (get_platform_name() == "windows") {
-        if (length(lines) >= 2) {
-            out = to_lower(replace(strip(lines[1]), " ", ""))
-        }
-    } elif (!empty(lines)) {
-        var toks <- split(strip(lines[0]), " ")
-        if (!empty(toks)) {
-            out = to_lower(toks[0])
-        }
-        delete toks
-    }
-    return length(out) == 64 ? out : ""
+    return "verified but could not rename into place: {final_path}"
 }
 
 def private dl_worker(url_, partial_, final_path_, sha_path_, want_sha_ : string; want_bytes : int64; var events : Channel?&) {
@@ -271,41 +247,12 @@ def private dl_worker(url_, partial_, final_path_, sha_path_, want_sha_ : string
     let final_path = clone_string(final_path_)
     let sha_path = clone_string(sha_path_)
     let want_sha = clone_string(want_sha_)
-    // curl owns resume (-C -) and retries; its exit status is advisory — the verify is the gate
-    var args <- ["curl", "-sSL", "-C", "-", "--retry", "5", "--retry-delay", "10", "-o", partial, url]
-    var out = ""
-    let spawned = run_and_capture(args, out, 86400.0)
-    delete args
-    if (spawned == -1) {
-        events |> push_clone(DlEvent(kind = DlEventKind.failed,
-            text = "curl is not installed - the catalog downloads through curl; install it, or place the file in the models directory yourself"))
-        return
+    let got = verified_download(url, partial, final_path, sha_path, want_sha, want_bytes) $ {
+        events |> push_clone(DlEvent(kind = DlEventKind.verifying, text = ""))
     }
-    let st = stat(partial)
-    if (!st.is_valid || int64(st.size) != want_bytes) {
-        events |> push_clone(DlEvent(kind = DlEventKind.failed,
-            text = "download incomplete ({st.is_valid ? int64(st.size) : 0l} of {want_bytes} bytes) - network trouble; retry resumes where it stopped"))
+    if (got.end != DownloadEnd.done) {
+        events |> push_clone(DlEvent(kind = DlEventKind.failed, text = dl_failure_text(got, want_bytes, want_sha, final_path)))
         return
-    }
-    events |> push_clone(DlEvent(kind = DlEventKind.verifying, text = ""))
-    let have = file_sha256(partial)
-    if (have != want_sha) {
-        remove(partial)   // wrong bytes re-download from zero — resume would keep the corruption
-        events |> push_clone(DlEvent(kind = DlEventKind.failed,
-            text = "sha256 MISMATCH (have {empty(have) ? "unhashable" : slice(have, 0, 12)}..., want {slice(want_sha, 0, 12)}...) - deleted; the pinned upstream file changed or the transfer corrupted"))
-        return
-    }
-    if (!rename(partial, final_path)) {
-        events |> push_clone(DlEvent(kind = DlEventKind.failed, text = "verified but could not rename into place: {final_path}"))
-        return
-    }
-    fopen(sha_path, "wb") $(f) {
-        if (f != null) {
-            let fst = stat(final_path)
-            // the exact file_identity sidecar shape (profile_common): size prints as the raw
-            // uint64 (hex) and the mtime as ISO seconds - any drift and the cache silently re-hashes
-            f |> fwrite("{want_sha}\t{fst.size}\t{format_time(fst.mtime, "%Y-%m-%dT%H:%M:%S")}")
-        }
     }
     events |> push_clone(DlEvent(kind = DlEventKind.done, text = ""))
 }
@@ -324,10 +271,9 @@ def private download_start_item(dir, id, file, url, want_sha : string; want_byte
     if (!mkdir_rec(dir)) {
         return "cannot create models dir {dir}"
     }
-    let free = int64(disk_space(dir).available)
-    if (free > 0l && free < want_bytes + (1l << 30l)) {
-        return "not enough disk space in {dir}: need {(want_bytes >> 30l) + 2l} GB free, have {free >> 30l} GB"
-    }
+    let short = space_refusal("the download", "in {dir}", "{gb_text(want_bytes)} GB of {file}",
+        "free that much, or place the file in the models directory yourself", want_bytes, DOWNLOAD_HEADROOM, free_bytes(dir))
+    return short if (!empty(short))
     if (g_dl_events == null) {
         return "the download rail is not initialized (server boot owns the channel)"
     }

@@ -36,7 +36,9 @@ per-layer embedding's projection is read off the gguf into the home's f16 rows (
 then dropped (`load_gguf_live`); a re-arm's plan-load reads the rows again and lends them to its walk
 (`resident_ple_rows_lend`). The load's log line names what put it on this
 arm and the ask that turns it off. A re-arm streams the gguf again over the same model (`gguf_live_rearm`,
-`gguf_live_loaded`): the model keeps its source's path (`rearm_source`), and the walk needs no host plane; a re-arm
+`gguf_live_loaded`): the model keeps its source's path (`rearm_source`) and the NextN head ask its load ran under
+(`Model.nextn_ask`), the re-parse runs under that ask whatever the process asks now, a re-parse whose head count is not
+the model's fails the re-arm by name, and the walk needs no host plane; a re-arm
 whose walk declines drops what it placed and answers `cpu`, the model then serving nothing - every call a panic by name.
 
 ### A mapped gguf's pages go as the next tensor's read begins {#gguf-source-release}

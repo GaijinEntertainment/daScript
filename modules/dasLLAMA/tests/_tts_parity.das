@@ -1135,6 +1135,17 @@ def tts_cpu_home_refuses(t : T?; var m : TtsModel; name, text, voice : string) {
         "{name}: back on its home the refused image speaks again")
 }
 
+//! the device image's pieces of the file at `path` (pocket's or styletts2's), the model freed: its own frame, so the cell that
+//! loads it twice holds no model on its stack
+def private tts_dev_pieces(path : string; pocket : bool) : int64 {
+    if (pocket) {
+        var inscope pm <- pocket_tts_minted(path, PkMint.device)
+        return pm.pocket.devplan.n
+    }
+    var inscope sm <- styletts2_form(path, "q8@dev")
+    return sm.model.devplan.n
+}
+
 [cold_path]
 def tts_unbuilt_seats_fail_the_load(t : T?; path : string; pocket : bool) {
     //! A home whose seats' classes did not build (`set_tts_ready_fault_`, put back) cannot serve
@@ -1165,7 +1176,8 @@ def tts_unbuilt_seats_fail_the_load(t : T?; path : string; pocket : bool) {
                 to_log(LOG_INFO, "the pick answered {lost}\n")
             }
             loaded = panic_text() $ {
-                var inscope lost <- pocket ? pocket_tts_minted(path, PkMint.device) : styletts2_form(path, "q8@dev")
+                let lost = tts_dev_pieces(path, pocket)
+                to_log(LOG_INFO, "the load minted {lost} pieces\n")
             }
         }
         for (why, what in [picked, loaded], ["flavor pick", "load"]) {
@@ -1173,8 +1185,7 @@ def tts_unbuilt_seats_fail_the_load(t : T?; path : string; pocket : bool) {
                 && find(why, "the synthesis seats") >= 0 && find(why, "never maps the CPU image") >= 0,
                 "{name}: with the classes read as not built the {what} fails naming the seats: '{why}'")
         }
-        var inscope m <- pocket ? pocket_tts_minted(path, PkMint.device) : styletts2_form(path, "q8@dev")
-        let pieces = pocket ? m.pocket.devplan.n : m.model.devplan.n
+        let pieces = tts_dev_pieces(path, pocket)
         t |> success(pieces > 0l, "{name}: after the refusal, the classes built, the load mints the home's image ({pieces} pieces)")
     }
 }

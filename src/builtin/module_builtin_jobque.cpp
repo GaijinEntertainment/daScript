@@ -1594,14 +1594,58 @@ namespace das {
         status = nullptr;
     }
 
+    static bool jobPanicPending () {
+        lock_guard<mutex> lock(g_jobPanic.guard);
+        return g_jobPanic.failed;
+    }
+
+    // src/builtin/ARCHITECTURE_JOBQUE.md#wait-group-block-panic
+    static void waitOutPanickedGroup ( JobStatus & status, Context * context ) {
+        flushPendingForkJobs();
+        shared_ptr<JobQue> jq;
+        {
+            lock_guard<mutex> guard(g_jobQueMutex);
+            jq = g_jobQue;
+        }
+        auto started = ref_time_ticks();
+        while ( status.refCount() > 1 ) {
+            if ( get_time_usec(started) / 1000 >= g_jobQueDrainTimeoutMs ) {
+                auto what = context->getException();
+                TextPrinter tp;
+                tp << "with_job_status: the block panicked (" << (what ? what : "unknown") << " at "
+                    << context->exceptionAt.describe() << ") and " << (status.refCount() - 1)
+                    << " reference(s) to its wait group are still held after " << g_jobQueDrainTimeoutMs
+                    << " ms - exiting without teardown\n";
+                tp.output();
+                fflush(stdout);
+                _Exit(DAS_PANIC_EXIT_CODE);
+            }
+            if ( !jq || !jq->tryRunOneJob() ) std::this_thread::yield();
+        }
+        (void)status.isReady();
+    }
+
     // src/builtin/ARCHITECTURE_JOBQUE.md#jobque-team-panic
+    // src/builtin/ARCHITECTURE_JOBQUE.md#wait-group-block-panic
     void withJobStatus ( int32_t total, const TBlock<void,JobStatus *> & block, Context * context, LineInfoArg * lineInfo ) {
+        bool ok;
+        const bool panicPending = jobPanicPending();
         {
             JobStatus status(total);
             AddReleaseGuard<JobStatus> guard(&status, context, lineInfo);
             vec4f args[1];
             args[0] = cast<JobStatus *>::from(&status);
-            context->invoke(block,args,nullptr,lineInfo);
+            ok = context->runWithCatch([&]() {
+                context->invoke(block,args,nullptr,lineInfo);
+            });
+            if ( !ok ) waitOutPanickedGroup(status, context);
+        }
+        if ( !ok ) {
+            if ( !panicPending ) {
+                char dropped[JOB_PANIC_MSG_BYTES];
+                takeJobPanic(dropped);
+            }
+            context->rethrow();
         }
         raiseJobPanic(context, lineInfo);
     }

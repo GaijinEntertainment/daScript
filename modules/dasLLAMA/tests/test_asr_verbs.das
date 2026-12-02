@@ -279,7 +279,7 @@ def test_audio_lane_knobs(t : T?) {
 
 let private LANE_FAMILIES = ["qwen3a", "gemma4a", "canary", "parakeet", "gigaam", "tower"]
 let private LANE_SAY = "dasLLAMA: DASLLAMA_AUDIO_LANE="
-let private LANE_SAY_TAIL = " over its family's own lane; unset it for that lane"
+let private LANE_SAY_TAIL = ", whatever its family's own lane; unset it for that lane"
 
 //! the test child's `audio-lane` verb under DASLLAMA_AUDIO_LANE=`v` ("" unset), at the info floor its records print at
 def private audio_lane_child(t : T?; v : string) : string {
@@ -325,11 +325,7 @@ def private knob_lanes(t : T?; out, v : string) {
     t |> equal(lane_at(out, "whisper", "rail_exact"), "exact", "the facade's tower fp32 rail beats the knob")
     t |> equal(lane_at(out, "parakeet", "facade_q8"), "q8", "set_asr_tower_q8(true) beats the knob")
     t |> equal(lane_at(out, "parakeet", "facade_exact"), "exact", "set_asr_tower_q8(false) beats the knob")
-    var moved = lane_at(out, "whisper", "unpinned") != word_after(out, "POLICY whisper ")
-    for (fam in LANE_FAMILIES) {
-        moved = moved || word_after(out, "POLICY {fam} ") != want
-    }
-    t |> equal(count(out, LANE_SAY_TAIL), moved ? 1 : 0, "the knob says itself once where it moves a family off its policy, never where it moves none:\n{out}")
+    t |> equal(count(out, LANE_SAY_TAIL), 1, "the knob says itself once where it decides a lane, whatever the family's policy:\n{out}")
     let ann = slice(out, find(out, "CASE announce"))
     let asked = "asked by DASLLAMA_AUDIO_LANE={v}"
     t |> equal(count(ann, asked), 1, "the lane line names the knob for the lane it asked, and only that one:\n{ann}")
@@ -368,7 +364,6 @@ def test_audio_lane_env(t : T?) {
     }
     t |> run("16: every un-pinned family takes the exact lane, a pin beats it both ways, reset returns to it") @(t : T?) {
         knob_lanes(t, exact, "16")
-        t |> equal(count(exact, LANE_SAY_TAIL), 1, "the q8 families moved off their policy: one line")
     }
     t |> run("4: a warning naming the value, and every lane the unset run's") @(t : T?) {
         t |> success(find(bad, "DASLLAMA_AUDIO_LANE=4 is not one of 8 | 16") >= 0, "the malformed value warns:\n{bad}")

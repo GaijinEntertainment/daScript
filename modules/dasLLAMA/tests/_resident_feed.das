@@ -523,8 +523,8 @@ def load_resident(path : string; regions : int64 = 0l; strict_ctx : int64 = 0l; 
 def load_resident_lane(path : string; regions : int64 = 0l) : Model =>
     <- load_resident_by(path, regions, 0l, 0l, ResidentLoad.image)
 
-//! the resident load of a cell that runs the CPU chain on the same model, or reads its planes: the weight planes stay on the
-//! host beside the device's copy (`image`: through the image rail instead, as the run's levers leave the lane)
+//! the resident load through `load_model_`, as a program's load takes it - the home's minted lane, no weight plane left on the
+//! host (`image`: through the image rail instead, as the run's levers leave the lane)
 def load_resident_host(path : string; regions : int64 = 0l; strict_ctx : int64 = 0l; host_layers : int64 = 0l; image : bool = false) : Model =>
     <- load_resident_by(path, regions, strict_ctx, host_layers, image ? ResidentLoad.image : ResidentLoad.host)
 
@@ -606,7 +606,12 @@ def cuda_served_at_most(t : T?; c0, n : int64; what, why : string) {
     t |> success(served <= n, "{what}: the CUDA driver served {served} positions, at most {n} ({why})")
 }
 
-//! how many calls the driver passed to the CPU rails for `reason` (the `RdecPass` name; "" = any reason) since the model armed
+let NO_HOST_PLANE = "no weight plane"   //! the words every call the driver passes off a model with no host plane fails with
+
+//! `why` is the failure of a call passed off a model with no host plane, carrying the pass's own `words` where given
+def fails_by_name(why : string; words : string = "") : bool => find(why, NO_HOST_PLANE) >= 0 && (empty(words) || find(why, words) >= 0)
+
+//! how many calls the driver passed off the device for `reason` (the `RdecPass` name; "" = any reason) since the model armed
 def pass_count(reason : string) : int64 {
     var passes <- gpu_cpu_passes_()
     var n = 0l
@@ -1167,8 +1172,10 @@ struct FeedPair {
 
 //! `prompt` then `toks` through the resident driver armed on `tr` (`after_prefill` between the resident prefill and its
 //! first step, then the stayed-armed and served-prefill witnesses under `t`, then `after_gpu`, the caller's own witnesses
-//! while the driver still holds the model), then the model dropped off the device and the same tokens through the CPU chain
-def resident_then_cpu_feed(t : T?; tr : Model; prompt, toks : array<int64>; after_prefill : block<void>; after_gpu : block<void>) : FeedPair {
+//! while the driver still holds the model), then the model dropped off the device and the same tokens through the CPU chain of
+//! `path` loaded on the CPU home - the device model holds no weight plane on the host
+def resident_then_cpu_feed(t : T?; tr : Model; path : string; prompt, toks : array<int64>; after_prefill : block<void>; after_gpu : block<void>) : FeedPair {
+    own_load("drops the model before its last step: the device model leaves the device, then the CPU home's load of the same file feeds the tokens")
     var pair : FeedPair
     var sg <- create_session(tr, mirror_kv_dtype())
     let served0 = gpu_resident_prefills_()
@@ -1178,14 +1185,20 @@ def resident_then_cpu_feed(t : T?; tr : Model; prompt, toks : array<int64>; afte
     t |> equal(gpu_resident_prefills_(), served0 + 1l, "the resident window chain served the {long_length(prompt)}-token prompt")
     cuda_served_since(t, c0, long_length(prompt) + long_length(toks), "the resident feed")
     invoke(after_gpu)
+    let kv = mirror_kv_dtype()
     delete sg
     moe_gpu_drop_model()
-    pair.cpu <- feed_alone(tr, mirror_kv_dtype(), prompt, toks)
+    with_cpu_home_() {
+        var cpu <- load_model_(path, QuantMode.q8)
+        pair.cpu <- feed_alone(cpu, kv, prompt, toks)
+        delete cpu
+    }
     return <- pair
 }
 
 //! the same with no seat between the resident prefill and its first step
-def resident_then_cpu_feed(t : T?; tr : Model; prompt, toks : array<int64>; after_gpu : block<void>) : FeedPair => <- resident_then_cpu_feed(t, tr, prompt, toks, $ {}, after_gpu)
+def resident_then_cpu_feed(t : T?; tr : Model; path : string; prompt, toks : array<int64>; after_gpu : block<void>) : FeedPair =>
+    <- resident_then_cpu_feed(t, tr, path, prompt, toks, $ {}, after_gpu)
 
 //! the stream twin's bar, of the row's largest live logit: the device's chain over its share of the routed experts against the host's
 //! f32 sums over the same share reads 0.4 to 1.0 of the rows' 7-12 max logits on both homes (Qwen1.5-MoE Q8_0 and gpt-oss on the
@@ -1257,17 +1270,17 @@ def f32_chain_witness(t : T?; what : string; gpu, cpu, f32_rows : array<array<fl
     t |> success(dist.dev_ref_ctrl > ratio * dist.cpu_ref, "{what} control: the f32 rows one step off sit past that bound ({dist.dev_ref_ctrl})")
 }
 
-//! the forced-feed form: an `n`-token `resident_prompt` and `steps` fed tokens through `resident_then_cpu_feed` (`after_gpu`
-//! the caller's witnesses), every row held by `feed_steps_within` at `bar_rel` under `tag`
-def forced_feed_over(t : T?; tr : Model; tag : string; n, steps : int64; bar_rel : float; after_gpu : block<void>) {
-    forced_feed_over(t, tr, tag, n, steps, bar_rel, 0l, after_gpu)
+//! the forced-feed form: an `n`-token `resident_prompt` and `steps` fed tokens through `resident_then_cpu_feed` over `tr`, the
+//! device load of `path` (`after_gpu` the caller's witnesses), every row held by `feed_steps_within` at `bar_rel` under `tag`
+def forced_feed_over(t : T?; tr : Model; path, tag : string; n, steps : int64; bar_rel : float; after_gpu : block<void>) {
+    forced_feed_over(t, tr, path, tag, n, steps, bar_rel, 0l, after_gpu)
 }
 
 //! the same over the prompt `resident_prompt(n, salt)`
-def forced_feed_over(t : T?; tr : Model; tag : string; n, steps : int64; bar_rel : float; salt : int64; after_gpu : block<void>) {
+def forced_feed_over(t : T?; tr : Model; path, tag : string; n, steps : int64; bar_rel : float; salt : int64; after_gpu : block<void>) {
     var prompt <- resident_prompt(n, salt)
     var toks <- resident_feed(steps)
-    var fed <- resident_then_cpu_feed(t, tr, prompt, toks, after_gpu)
+    var fed <- resident_then_cpu_feed(t, tr, path, prompt, toks, after_gpu)
     feed_steps_within(t, tr, tag, n, fed.gpu, fed.cpu, toks, bar_rel)
     delete fed
     delete prompt

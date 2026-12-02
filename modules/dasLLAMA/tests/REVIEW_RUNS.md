@@ -13,9 +13,18 @@ test file or a cell as `REVIEW.md` (beside this file) defines it.
 
 **A PR whose change reaches a test file or a cell runs `run.das -- --suite model-free`.**
 
+**A `run.das` run a PR cites runs on a box where `../performance/fetch_models.das -- --run "<that run's
+arguments>"` plans no `FETCH` line, and the PR body quotes the fetch plan's `PLAN` line beside the run's
+`REPORT` line.** A file a row pins by url and the box lacks skips its cells, and a run over skipped
+cells reads green; `--fetch` brings each such file onto the box.
+
 **A PR quotes each `run.das` run it cites by its whole `REPORT` line, the count of files not run
 included, and a cited run passes no `--rerun`.** A file the run reports from an earlier pass counts
 as run; `--rerun` runs every file and records no pass.
+
+**A run a PR cites is never an INCOMPLETE one, and a cell skipped for a missing model or fixture is
+never cited as coverage.** An INCOMPLETE run did not run the cells its missing files gate;
+`--allow-missing` changes its exit, not what it ran.
 
 **A final PR runs `run.das -- --changed --base <the commit its body names>` on a box holding the
 stocked artifacts of every file its `PLAN` line counts, never a whole-directory run instead.**

@@ -258,7 +258,7 @@ module gains five functions, each as visible as the getter:
 - `with_X(v : T) { ... }` pins `v` for its block and puts back the pin it found however the block leaves: a panic
   is re-raised once the pin is back (`with_put_back`, the restore the test cells' own pins return through too).
 
-The engine's levers: `source_release` (`dasllama_gguf.das`), `image_save`
+The engine's levers: `source_release` and `nextn_head_` (`dasllama_gguf.das`), `image_save`
 (`dasllama_image.das`), `lane_read` and `gpu_kv_want`
 (`dasllama_gpu_resident.das`), `kv_init` and `cpu_prefill` (`dasllama_common.das`; `allow_cpu_prefill` sets
 it). `gpu_kv_want`'s body is a constant: the codec's knob has spellings that name none, so `resident_mirror_ask`

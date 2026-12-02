@@ -97,6 +97,16 @@ the last two from the tree:
    declined by name at load (step 8 names each backend's decline). The list joins the PR body
    with the other answers, and step 8's served cells cover it.
 
+   Every site includes the NextN draft head's: its eh_proj, its attention q/k/v and o and its FFN
+   (`resident_head_decline`, `dasllama_gpu_resident.das`; `ARCHITECTURE_GPU_VULKAN_MTP.md#resident-draft-head`) are sites of their own on every home that
+   drafts, and a head the home declines fails a headed load. Every site also includes a mixed one:
+   a per-tensor quant recipe puts the format beside another at one site that reads several planes
+   off one activation feed - the attention's q/k/v, the FFN's gate/up, the deltanet's qkv/z (the
+   published UD files carry q in Q6_K beside k/v in Q8_0) - so for each such site the list says
+   whether each home feeds every plane its own form (`rdec_can_mix_site_forms`, the trunk's and the
+   head's checks alike) or declines the mix by name. The format is not landed while any of these
+   sites is unanswered on any home.
+
    A format whose value carries a whole-tensor factor beside its block scales (NVFP4: ModelOpt's second
    scaling level, a `<tensor>.scale` GGUF tensor) keeps the plane bytes pure and lands the factor in the
    matmul epilogues (`ARCHITECTURE_ENGINE_FORMATS_NV4.md#nv4-site-scale`): `detect_site_scales` reads it per
@@ -953,7 +963,9 @@ still passes. Then `test_model_image` for the image round trip, then the records
 
 **Each site x backend pair the format serves has a served cell.** The pairs are step 0,
 question 5's list: every pair whose row length the block length divides and that the load does
-not decline. For each, a cell loads a file whose plane at that site carries the format and makes
+not decline, the NextN head's sites and the mixed sites included - a head cell loads a file whose
+head carries the format with speculation asked, and a mixed site's cell a file whose layer puts the
+format beside another at that site. For each, a cell loads a file whose plane at that site carries the format and makes
 the assertions `REVIEW_KQ_FORMATS.md`'s proving rule names.
 On the Vulkan whole-model driver the cell also runs `served_every_call`
 (`tests/_resident_feed.das`), which asserts no call took a CPU pass. Where no catalogued file puts
@@ -978,7 +990,8 @@ Every backend's decline names the site (`kq_site_words`, `dasllama_kqformat.das`
   site beside the disk type and the served form;
 - Vulkan: the whole-model driver's `resident_decline_reason` (`dasllama_gpu_resident.das`)
   returns the reason before a byte uploads - a layer's or shared expert's plane format by layer
-  through `resident_layer_decline`, the tied classifier through `resident_cls_decline`;
+  through `resident_layer_decline`, the tied classifier through `resident_cls_decline`, the NextN
+  head's planes and their mix through `resident_head_decline`, whose refusal names the head-off load;
 - Metal: `decode_shape_decline` (`dasllama_metal_shapes.das`) answers
   `MetalDecodeDecline.kquant_native` for a dense or table plane whose format
   `kq_fmt_gpu_supported` refuses (`kq_load_gpu_unserved` names it), and `moe_fmt_metal_served`

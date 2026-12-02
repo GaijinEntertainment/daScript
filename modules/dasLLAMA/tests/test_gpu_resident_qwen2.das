@@ -12,7 +12,7 @@ require dasllama/dasllama_kv_dtype   // KVDtype: the codec forms' mirror asks
 require dasllama/dasllama_gpu_resident   // gpu_kv_want_pin: the ask a codec form loaded under
 require _model_tier   // models_dir() + model_available() presence/size-tier gate
 require _resident_feed   // Held, held_within, held_pf_window, dense_planes_tagged
-require _kv_codec_cells   // the codec cells' halves, the per-op cells
+require _kv_codec_cells   // the codec cells' halves
 require _cpu_gpu_model   // with_cpu_and_gpu_model, the forms, DenseFeeds
 require _parity_cells   // the parity cells the block's parity knob reaches (`_::`): the files' model_specs parity rows on their blocks
 require _resident_regions   // the regions cells' collections, REGIONS_RIG_CTX
@@ -36,11 +36,11 @@ require dasllama/dasllama_bpe   // the 1.5B file's raw tokenizer: its ChatML ren
 //   the device and the CPU form, the prefill logits and every step's within the bar, the one-step-off control past it; a
 //   dropped or misplaced bias moves the logits far past the bar (the bias is a large share of a 0.5B's k rows). On the
 //   Vulkan home one window and two; the q8_0 K/V mirror (the Q8_0 one of the three weight formats a codec's parity owes) in
-//   the forced-feed form on its own bar, the distance form with the prompt on the CPU rails and the stored-rows form; a tq4
+//   the forced-feed form on its own bar and the stored-rows form; a tq4
 //   ask served at q8_0 by the serving rule. On both homes the regions rig on the default codec and on a q8_0 mirror: one
 //   region's handover, two regions' interleaved and batched steps, continuations, device-home sessions, the parked claim,
-//   the guards, the reports, the device-mode, paged and pooled schedulers, the pin and the gap and cap passes, and the
-//   route-off load's decline. On the CUDA home the forced feed over one window and two with the driver's counters. On its q8
+//   the guards, the reports, the device-mode, paged and pooled schedulers, the pin and the gap and cap passes.
+//   On the CUDA home the forced feed over one window and two with the driver's counters. On its q8
 //   and uncached CPU forms, on every box, the file's own CPU cells: the model facade (`_facade_cells.das`), the chat
 //   renders (`_chat_cells.das`) and the codec step-down rule (`_kv_codec_cpu_cells.das`); on its parity row's CPU form the
 //   row's frozen greedy ids (`parity_spec_cell`).
@@ -53,8 +53,8 @@ require dasllama/dasllama_bpe   // the 1.5B file's raw tokenizer: its ChatML ren
 // Every test skips off the JIT, without DASLLAMA_GPU=1 on a device the driver serves, without the file under models_dir(),
 // or where the plan does not fit the card; a codec form is a held skip where DASLLAMA_VK_KV32=1 arms an f32 mirror over its
 // codec; the two-window feeds where the prompt window is not PF_WINDOW_ROWS rows. Under DASLLAMA_CUDA=1 the Vulkan home's
-// cells - the bias and iq4nl32 feeds' Vulkan form, the q8_0 mirror's feed, distance and stored rows, the tq4 ask, the per-op
-// rails - give way to the CUDA feeds. A parity row's form (the row's load mode and K-quant knob under DASLLAMA_PIN_BACKEND's
+// cells - the bias and iq4nl32 feeds' Vulkan form, the q8_0 mirror's feed, distance and stored rows, the tq4 ask - give way
+// to the CUDA feeds. A parity row's form (the row's load mode and K-quant knob under DASLLAMA_PIN_BACKEND's
 // pin) loads on every box and skips where the box cannot take that pin.
 
 [init]
@@ -69,9 +69,6 @@ let private QWEN2_LOGIT_BAR_REL = 0.06
 //! its own - and two roundings of two nearby queries part by whole quant steps on a share of the elements, on top of the f16
 //! reading: 0.42-0.89 of a 9.4-18 max logit, the one-step-off controls 4.7-11
 let private Q8KV_BAR_REL = 0.10
-//! the codec bars hold ratios of the rows' summed largest differences:
-let private CODEC_DIST_REL = 1.25   //! the device's distance from the f16 chain, of the CPU codec chain's own: reads 0.95-1.01, the f16 rows one step off 1.6-3.7
-let private CODEC_PAIR_REL = 0.8    //! the two codec chains' distance from each other, of the CPU codec chain's from f16: reads 0.20 (q8_0) to 0.61 (tq4), the CPU codec rows one step off 1.5-3.7
 //! layer 0's stored bytes against the CPU cache's: the K rows (the bias carries them) and the steps' V rows (one Q8_0 feed on both
 //! chains) differ at 0.002-0.01 of their bytes; the prefill's V rows at 0.39 - its GEMM reads f16 rows where the CPU reads Q8_0
 //! blocks - against 0.97 for a row held to the next one (the control)
@@ -91,8 +88,7 @@ def private bias_held(var c : DenseFeeds; m : Model) {
 }
 
 //! the q8_0 mirror's cells on the 0.5B: the forced feeds' device rows (the q8_0 form) and the tq4 ask's (the serving rule's
-//! form), the distance form's device rows with the prompt on the CPU rails (the q8_0 form with the planes on the host), layer
-//! 0's stored rows on both sides, and the CPU form's q8_0 feeds and f16 rows; each `_ran` says its device form collected
+//! form), layer 0's stored rows on both sides, and the CPU form's q8_0 feeds; each `_ran` says its device form collected
 struct Qwen2CodecRows {
     feeds : array<int64>
     gpu : array<FeedRows>
@@ -101,7 +97,6 @@ struct Qwen2CodecRows {
     down_ran : bool
     sides : CodecSides
     cpu : array<FeedRows>
-    f16 : FeedRows
     h : Held
 }
 
@@ -117,11 +112,10 @@ struct Qwen2Rows {
 }
 
 //! the 0.5B Q8_0 file's forms: the default (the feeds); one region (the handover), two regions (the rig, the paged and pooled
-//! schedulers), the same with the planes on the host (the pin and the gap pass), at the capped context (the cap pass) and
-//! the per-op form (the decline reason); the q8 and uncached CPU forms whose cells stand alone; under a q8_0 mirror (a codec
-//! the environment keeps off held as a skip) on the Vulkan home the plain form (the forced feeds, the stored rows), the planes
-//! on the host (the prompt on the CPU rails) and the tq4 ask (the serving rule), on both homes the regions forms again and the
-//! per-op form asking the codec
+//! schedulers), the same through `load_model_` (the pin and the gap pass, failing by name), at the capped context (the cap pass); the
+//! q8 and uncached CPU forms whose cells stand alone; under a q8_0 mirror (a codec
+//! the environment keeps off held as a skip) on the Vulkan home the plain form (the forced feeds, the stored rows) and the tq4
+//! ask (the serving rule), on both homes the regions forms again
 def private qwen2_forms(var r : Qwen2Rows) : array<ModelForm> {
     let cuda = gpu_want_cuda()
     var forms <- [device_form(), device_form(regions = 1l, ctx = REGIONS_RIG_CTX)]
@@ -136,7 +130,6 @@ def private qwen2_forms(var r : Qwen2Rows) : array<ModelForm> {
     }
     if (!cuda) {
         forms |> push(device_form() |> asking(KVDtype.q8_0))
-        forms |> push(device_form(host = true) |> asking(KVDtype.q8_0))
         forms |> push(device_form() |> asking(KVDtype.tq4))
     }
     forms |> push_from(regions_rig_forms(KVDtype.q8_0))
@@ -183,8 +176,6 @@ def private qwen2_codec_rows(t : T?; var c : Qwen2CodecRows; var m : Model; form
         c.down <- resident_feed_rows(m, form, 40l, CODEC_FED_STEPS)
         c.down_ran = true
         coverage_vk_codec(t, m, form, cov_vk_codec_qwen2(KVDtype.tq4))
-    } elif (form.on_gpu && form.host) {
-        codec_up_rows(t, c.sides, m, KVDtype.q8_0)
     } elif (form.on_gpu) {
         c.gpu |> reserve(length(c.feeds))
         for (n in c.feeds) {
@@ -193,22 +184,19 @@ def private qwen2_codec_rows(t : T?; var c : Qwen2CodecRows; var m : Model; form
         codec_stored_device_rows(t, c.sides, m, KVDtype.q8_0)
         c.ran = true
         coverage_vk_codec(t, m, form, cov_vk_codec_qwen2(KVDtype.q8_0))
-    } elif (form.kv == KVDtype.q8_0 && (c.ran || c.sides.up_ran || c.down_ran)) {
+    } elif (form.kv == KVDtype.q8_0 && (c.ran || c.down_ran)) {
         c.cpu |> reserve(length(c.feeds))
         for (n in c.feeds) {
             c.cpu |> emplace <| resident_feed_rows(m, form, n, CODEC_FED_STEPS)
         }
-        var f16 = form
-        f16.kv = KVDtype.f16
-        c.f16 <- resident_feed_rows(m, f16, 40l, CODEC_FED_STEPS)
         if (c.ran) {
             c.sides.stored_host <- codec_stored_host(m, KVDtype.q8_0)
         }
     }
 }
 
-//! the q8_0 mirror's compares after the block: the forced feeds on q8_0 sessions, the tq4 ask's feed at the q8_0 bar, the
-//! distance form with the prompt on the CPU rails (its prompt's row out of the sums), and layer 0's stored rows
+//! the q8_0 mirror's compares after the block: the forced feeds on q8_0 sessions, the tq4 ask's feed at the q8_0 bar, and
+//! layer 0's stored rows
 def private qwen2_codec_within(t : T?; c : Qwen2CodecRows) {
     held_within(t, c.h, "Qwen2.5-0.5B q8_0: ", false)
     return if (empty(c.cpu))
@@ -222,20 +210,9 @@ def private qwen2_codec_within(t : T?; c : Qwen2CodecRows) {
     if (c.down_ran) {
         feed_rows_within(t, "Qwen2.5-0.5B tq4 asked, q8_0 served: ", c.down, c.cpu[0], Q8KV_BAR_REL)
     }
-    if (c.sides.up_ran) {
-        unsafe {
-            t |> run("Qwen2.5-0.5B: the device steps over q8_0 rows the CPU prefill wrote") @capture(& c)(t : T ?) {
-                codec_distances_within(t, "q8_0, 40 tokens, the prompt on the CPU rails", c.sides.up, c.cpu[0].rows, c.f16.rows, 1,
-                        CODEC_DIST_REL, CODEC_PAIR_REL) $(id) {
-                    return feed_piece(c.cpu[0], c.f16, id)
-                }
-            }
-        }
-    }
 }
 
-//! one form's collection of the 0.5B Q8_0 file's cells into `r`; the regions forms' and the per-op forms' own cells run on
-//! their load
+//! one form's collection of the 0.5B Q8_0 file's cells into `r`; the regions forms' own cells run on their load
 def private qwen2_rows(t : T?; var r : Qwen2Rows; var m : Model; form : ModelForm) {
     if (form.on_metal) {
         qwen2_metal_cells(t, r, m, form)
@@ -271,7 +248,7 @@ def private qwen2_rows(t : T?; var r : Qwen2Rows; var m : Model; form : ModelFor
     }
 }
 
-[test(description = "On Qwen2.5-0.5B Q8_0 with the q/k/v bias folded into the device rope stage the resident chain holds the CPU chain's logits within 6 percent over one and two windows plus eight steps, on the CUDA driver with every position served; a q8_0 K/V mirror holds the CPU chain on q8_0 sessions within 10 percent, its steps over rows a CPU prefill wrote sit within 1.25 times the CPU codec chain's distance from the f16 rows, and its layer 0 stored rows match the CPU cache's within the byte bars; a tq4 ask arms the q8_0 mirror by the serving rule and holds the q8_0 bar; on the default codec and on a q8_0 mirror the regions rig's cells - a region handed over, interleaved, continued, batched, device-home, parked, guarded, reported, scheduled, paged and pooled, the pin and the gap and cap passes - read what each session reads alone, and the route-off load reports never attempted; on the q8 CPU form, on every box, `load_model_` owns the tokenizer and the model facade delegates to it; on the uncached CPU form the Hermes tool block, the call replay and results turn and the vocab-gated think suppress render, and a tq4 ask serves at q8_0 in a session, a pool and a chat while q8_0 asked stays q8_0; on the parity row's CPU form, on every box, the file's frozen greedy ids token for token; on the Metal home's blob twin, one load a weight scale on a das_metal build, the support matrix's qwen2 row - the path cells (a q8_0-KV row on the f32 scale), the metal-overrides generate token for token the portable CPU form's - and the coverage zoo's qwen2 row on the f16 scale; on the Vulkan home the codec census's q8_0 and tq4 passes; each form loads once")]
+[test(description = "On Qwen2.5-0.5B Q8_0 with the q/k/v bias folded into the device rope stage the resident chain holds the CPU chain's logits within 6 percent over one and two windows plus eight steps, on the CUDA driver with every position served; a q8_0 K/V mirror holds the CPU chain on q8_0 sessions within 10 percent, and its layer 0 stored rows match the CPU cache's within the byte bars; a tq4 ask arms the q8_0 mirror by the serving rule and holds the q8_0 bar; on the default codec and on a q8_0 mirror the regions rig's cells - a region handed over, interleaved, continued, batched, device-home, parked, guarded, reported, scheduled, paged and pooled - read what each session reads alone, while the pin's outsider and the gap and cap passes fail by name; on the q8 CPU form, on every box, `load_model_` owns the tokenizer and the model facade delegates to it; on the uncached CPU form the Hermes tool block, the call replay and results turn and the vocab-gated think suppress render, and a tq4 ask serves at q8_0 in a session, a pool and a chat while q8_0 asked stays q8_0; on the parity row's CPU form, on every box, the file's frozen greedy ids token for token; on the Metal home's blob twin, one load a weight scale on a das_metal build, the support matrix's qwen2 row - the path cells (a q8_0-KV row on the f32 scale), the metal-overrides generate token for token the portable CPU form's - and the coverage zoo's qwen2 row on the f16 scale; on the Vulkan home the codec census's q8_0 and tq4 passes; each form loads once")]
 def test_gpu_resident_qwen2(t : T?) {
     return if (!family_on(t, "qwen2"))
     var r : Qwen2Rows

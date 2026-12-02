@@ -144,14 +144,12 @@ def private run_ew_lab(b) {   // nolint:STYLE038 — flat lab driver: buffers bo
     var totalbuf = upload_u32(dev, uint(nb * hidden))
     // arm descriptors
     var psos_oa <- [pso_addrms]
-    var bufs_oa <- [xbuf, abuf, wbuf, ybuf, argbuf]   //! the lab binds by slot (its one timing loop over raw pipelines): the stamp's args ride the binding past the class's highest bound buffer, 4
-    var bufss_oa <- [bufs_oa]
+    var bufss_oa <- [[xbuf, abuf, wbuf, ybuf, argbuf]]   //! the lab binds by slot (its one timing loop over raw pipelines): the stamp's args ride the binding past the class's highest bound buffer, 4
     var groups_oa <- [uint3(uint(nb), 1u, 1u)]
     var threads_oa <- [1024u]
     var tgm_oa <- [metal_add_rms_msl_tgmem]
     var psos_os <- [pso_swiglu]
-    var bufs_os <- [gbuf, ubuf, totalbuf]
-    var bufss_os <- [bufs_os]
+    var bufss_os <- [[gbuf, ubuf, totalbuf]]
     var groups_os <- [uint3(uint((nb * hidden + 127l) / 128l), 1u, 1u)]
     var threads_os <- [128u]
     var tgm_os <- [0ul]
@@ -198,15 +196,11 @@ def private run_ew_lab(b) {   // nolint:STYLE038 — flat lab driver: buffers bo
     slot_row("ew B2 swiglu: ours", ok_os, "1e-3 g", b_os)
     psos_oa |> clear()
     psos_os |> clear()
-    bufs_oa |> clear()
-    bufs_os |> clear()
     bufss_oa |> clear()
     bufss_os |> clear()
     unsafe {
         delete psos_oa
         delete psos_os
-        delete bufs_oa
-        delete bufs_os
         delete bufss_oa
         delete bufss_os
     }
