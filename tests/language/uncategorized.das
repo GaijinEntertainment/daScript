@@ -268,3 +268,23 @@ def test_debug_yields_its_argument(t : T?) {
     t |> equal(pair.a, 7)
     t |> equal(pair.b, 2.5)
 }
+
+var g_fold_probe = 0
+
+[never_inline]
+def ten_over(x : int) : int => 10 / x
+
+def unbounded_fast(n : int) : int => n < 0 ? 0 : unbounded_fast(n + 1)
+
+[never_inline]
+def folds_unbounded_fast : int => unbounded_fast(1)
+
+[test(description = "with no max_fast_call_depth, a constant call to an unbounded fastcall recursion compiles, and a pure constant call that panics compiles and panics at run time")]
+def test_folding_cap_stays_in_folding(t : T?) {
+    t |> success(@@folds_unbounded_fast != null)
+    g_fold_probe = 0
+    let why = panic_text() $ {
+        g_fold_probe = ten_over(0)
+    }
+    t |> success(why != "", "10 / 0 must panic at run time")
+}
