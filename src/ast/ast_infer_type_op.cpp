@@ -169,7 +169,68 @@ namespace das {
         newNode->isConstLiteral = srcConst->isConstLiteral;
         return newNode;
     }
+    static string propertyReadName(const Expression *expr) {
+        if (!expr->rtti_isCall()) return "";
+        auto getter = static_cast<const ExprCall *>(expr);
+        if (getter->name.compare(0, 2, ".`") != 0 || getter->arguments.size() != 1) return "";
+        return getter->name.substr(2);
+    }
+    bool InferTypes::isIncDecOperator(const string &op) {
+        return op == "++" || op == "+++" || op == "--" || op == "---";
+    }
+    string InferTypes::writtenOperator(const string &op) {
+        return (op == "+++" || op == "---") ? op.substr(1) : op;
+    }
+    bool InferTypes::hasIncDecProperty(const string &name) const {
+        const string prop = ".`" + name;
+        return hasPropertyFunction(prop) || hasPropertyFunction(prop + "`+=") || hasPropertyFunction(prop + "`-=");
+    }
+    // src/ast/ARCHITECTURE_INFER.md#property-inc-dec
+    void InferTypes::markIncDecStatement(Expression *that) {
+        const bool incDec = !strictProperties && that->rtti_isOp1() && isIncDecOperator(static_cast<ExprOp1 *>(that)->op);
+        incDecStatement = incDec ? that : nullptr;
+    }
+    void InferTypes::preVisitBlockExpression(ExprBlock *block, Expression *that) {
+        Visitor::preVisitBlockExpression(block, that);
+        markIncDecStatement(that);
+    }
+    void InferTypes::preVisitBlockFinalExpression(ExprBlock *block, Expression *that) {
+        Visitor::preVisitBlockFinalExpression(block, that);
+        markIncDecStatement(that);
+    }
+    void InferTypes::preVisit(ExprOp1 *expr) {
+        Visitor::preVisit(expr);
+        if (expr != incDecStatement) return;
+        incDecStatement = nullptr;
+        if (expr->subexpr->rtti_isField()) {
+            auto field = static_cast<ExprField *>(expr->subexpr);
+            if (hasIncDecProperty(field->name)) field->underClone = true;
+        } else if (expr->subexpr->rtti_isVar() && !with.empty()) {
+            auto var = static_cast<ExprVar *>(expr->subexpr);
+            if (hasIncDecProperty(var->name)) var->underClone = true;
+        }
+    }
+    // src/ast/ARCHITECTURE_INFER.md#property-inc-dec
+    ExpressionPtr InferTypes::promoteIncDecToProperty(ExprOp1 *expr) {
+        if (expr->subexpr->type || !isIncDecOperator(expr->op)) return nullptr;
+        if (expr->subexpr->rtti_isField()) {
+            auto field = static_cast<ExprField *>(expr->subexpr);
+            if (!field->underClone || !field->value->type || field->value->type->isAliasOrExpr()) return nullptr;
+        } else if (expr->subexpr->rtti_isVar()) {
+            auto var = static_cast<ExprVar *>(expr->subexpr);
+            if (!var->underClone) return nullptr;
+        } else {
+            return nullptr;
+        }
+        auto one = new ExprConstInt(expr->at, 1);
+        one->isConstLiteral = true;
+        return new ExprOp2(expr->at, expr->op[0] == '+' ? "+=" : "-=", expr->subexpr, one);
+    }
     ExpressionPtr InferTypes::visit(ExprOp1 *expr) {
+        if (auto nExpr = promoteIncDecToProperty(expr)) {
+            reportAstChanged();
+            return nExpr;
+        }
         if (!expr->subexpr->type || expr->subexpr->type->isAliasOrExpr())
             return Visitor::visit(expr); // failed to infer
         // pointer arithmetics
@@ -211,14 +272,22 @@ namespace das {
                 }
             }
         }
-        if (expr->op == "++" || expr->op == "+++" || expr->op == "--" || expr->op == "---") {
+        if (isIncDecOperator(expr->op)) {
+            const auto written = writtenOperator(expr->op);
             if (expr->subexpr->type->isWorkhorseType()) {
                 if (!expr->subexpr->type->ref) {
-                    error(expr->op + " can't be applied to non reference " + describeType(expr->subexpr->type), "", "",
-                          expr->at, CompilationError::cant_apply_op);
+                    const auto property = propertyReadName(expr->subexpr);
+                    if (!property.empty() && !strictProperties) {
+                        error(written + " on property '" + property + "' has no value to use", "",
+                              "write '" + property + (written == "++" ? " += 1" : " -= 1") + "' as a statement of its own",
+                              expr->at, CompilationError::cant_apply_op);
+                    } else {
+                        error(written + " can't be applied to non reference " + describeType(expr->subexpr->type), "", "",
+                              expr->at, CompilationError::cant_apply_op);
+                    }
                     return Visitor::visit(expr);
                 } else if (expr->subexpr->type->constant) {
-                    error(expr->op + " can't be applied to constant " + describeType(expr->subexpr->type), "", "",
+                    error(written + " can't be applied to constant " + describeType(expr->subexpr->type), "", "",
                           expr->at, CompilationError::cant_apply_op);
                     return Visitor::visit(expr);
                 }
@@ -267,13 +336,15 @@ namespace das {
     ExpressionPtr InferTypes::promoteOp2Operand(const ExpressionPtr & operand, const TypeDeclPtr & targetType, bool & rangeError, bool foldedToo) {
         if (auto promoted = tryPromoteConstInt(operand, targetType, rangeError, !foldedToo)) return promoted;
         if (rangeError || !foldedToo || !operand || !operand->type || !targetType) return nullptr;
-        if (!(operand->rtti_isCall() || operand->rtti_isOp1() || operand->rtti_isOp2() || operand->rtti_isOp3())) return nullptr;
+        const bool namedConst = operand->rtti_isVar();
+        if (!(namedConst || operand->rtti_isCall() || operand->rtti_isOp1() || operand->rtti_isOp2() || operand->rtti_isOp3())) return nullptr;
         const auto sourceType = operand->type->baseType;
         if ((sourceType != Type::tInt && sourceType != Type::tUInt) || sourceType == targetType->baseType || !targetType->isNumeric()) return nullptr;
         const bool wasQuiet = quietFolding;
         quietFolding = true;
         auto value = foldConstInit(operand);
         quietFolding = wasQuiet;
+        if (value && namedConst) value->at = operand->at;
         if (!value || !tryPromoteConstInt(value, targetType, rangeError, false)) return nullptr;
         auto cast = new ExprCall(operand->at, das_to_string(targetType->baseType));
         cast->generated = true;
@@ -358,6 +429,22 @@ namespace das {
             }
         }
     }
+    // src/ast/ARCHITECTURE_INFER.md#property-inc-dec
+    template <typename TT>
+    ExpressionPtr InferTypes::compoundThroughGetter(ExprOp2 *expr, TT *place, ExpressionPtr propGet, const string &opName) {
+        auto opRight = new ExprOp2(expr->at, opName, propGet, expr->right);
+        opRight->type = new TypeDecl(*expr->right->type);
+        if (auto cloneSet = promoteToProperty(place, opRight)) {
+            removeR2v(cloneSet);
+            return cloneSet;
+        }
+        if (hasPropertyFunction(".`" + place->name + "`clone")) {
+            opRight->type = nullptr;
+            return new ExprCopy(expr->at, place, opRight, true);
+        }
+        expr->left = propGet;
+        return expr;
+    }
     ExpressionPtr InferTypes::promoteOp2ToProperty(ExprOp2 *expr) {
         // a.b += c  -> a`b`set(a`b`get() + c)
         if (expr->right->type && !expr->right->type->isAutoOrAlias()) {
@@ -366,15 +453,7 @@ namespace das {
             if (expr->left->rtti_isVar()) {
                 ExprVar *evar = (ExprVar *)(expr->left);
                 if (auto propGet = promoteToProperty(evar, nullptr)) { // we need both get and set
-                    auto opRight = new ExprOp2(expr->at, opName, propGet, expr->right);
-                    opRight->type = new TypeDecl(*expr->right->type);
-                    if (auto cloneSet = promoteToProperty(evar, opRight)) {
-                        removeR2v(cloneSet);
-                        return cloneSet;
-                    } else {
-                        expr->left = propGet;
-                        return expr;
-                    }
+                    return compoundThroughGetter(expr, evar, propGet, opName);
                 }
             } else if (expr->left->rtti_isField()) {
                 ExprField *efield = (ExprField *)(expr->left);
@@ -382,16 +461,8 @@ namespace das {
                     removeR2v(propSetOp);
                     return propSetOp;                                           // we need only set
                 } else if (auto propGet = promoteToProperty(efield, nullptr)) { // we need both get and set
-                    auto opRight = new ExprOp2(expr->at, opName, propGet, expr->right);
-                    opRight->type = new TypeDecl(*expr->right->type);
                     efield->value = efield->value->clone();
-                    if (auto cloneSet = promoteToProperty(efield, opRight)) {
-                        removeR2v(cloneSet);
-                        return cloneSet;
-                    } else {
-                        expr->left = propGet;
-                        return expr;
-                    }
+                    return compoundThroughGetter(expr, efield, propGet, opName);
                 }
             } else if (expr->left->rtti_isAt()) {
                 ExprAt *eat = (ExprAt *)(expr->left);
@@ -861,9 +932,8 @@ namespace das {
     }
     string InferTypes::privateSetterInfo(ExprOp2 *expr) const {
         if (!verbose || !reportPrivateFunctions) return "";
-        if (!expr->left->rtti_isCall()) return "";
+        if (propertyReadName(expr->left).empty()) return "";
         auto getter = static_cast<ExprCall *>(expr->left);
-        if (getter->name.compare(0, 2, ".`") != 0 || getter->arguments.size() != 1) return "";
         vector<TypeDeclPtr> types = { getter->arguments[0]->type, expr->right->type };
         auto setterName = "_::" + getter->name + "`clone";
         MatchingFunctions setters, generics;

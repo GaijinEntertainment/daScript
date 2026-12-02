@@ -976,6 +976,32 @@ typedef LateOpCellValue = LateOpCell
 
 typedef LateOpHolderValue = LateOpHolder
 
+struct LateSetHolder {
+    raw : uint
+}
+
+[test(description = "a compound assignment and ++ on a property ahead of its setter, whose signature names a later typedef, wait for the setter and then go through the getter and the setter")]
+def test_property_compound_ahead_of_its_setter(t : T?) {
+    var holder : LateSetHolder
+    holder.step += 2u
+    holder.step += 1
+    holder.step++
+    t |> equal(holder.raw, 4u)
+    with (holder) {
+        step += 2u
+        step--
+    }
+    t |> equal(holder.raw, 5u)
+}
+
+def operator . step(h : LateSetHolder) : uint => h.raw
+
+def operator . step :=(var h : LateSetHolderValue; v : uint) {
+    h.raw = v
+}
+
+typedef LateSetHolderValue = LateSetHolder
+
 struct LatePairHolder {
     v : int
 }

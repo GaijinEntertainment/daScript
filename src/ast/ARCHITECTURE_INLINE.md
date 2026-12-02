@@ -48,6 +48,42 @@ variable given to a non-`var` parameter is substituted and each read of it is ty
 const variable given to a `var` parameter always binds a local, since a read cannot drop its
 constness.
 
+## A parameter the body reads first {#inline-parameter-read-first}
+
+An argument that reads storage the callee can write binds a local: the call read it before the
+body ran, and a substituted argument is read where the body reads the parameter. A callee counts
+as one that can write when it has an observable effect, and turning an address into an integer
+is one (`ARCHITECTURE_EFFECTS.md#observable-effects`), so `intptr` and every helper built like
+it is such a callee. An argument with an effect of its own, a call, binds a local for the same
+reason: a substituted argument moves.
+
+When the read of the parameter is the first thing the body evaluates, nothing of the callee runs
+between the two moments and the argument does not move: it is evaluated once, where the call
+was. It then substitutes, a call result included. `firstEvaluatedVariable` finds that read: the
+body is one `return` (`soleReturn`), and from the returned expression down every node has
+exactly one operand, until a variable. A node with two operands or more ends the search, because
+the order a call evaluates its arguments in is not defined. A structure literal ends it too: its
+block, when it has one, runs after the fields and can read the parameter again. Such a chain
+holds one read and no other, so the body reads no second parameter.
+
+Without a local the call grafts as an expression, which is the only form a site under `?[` or
+`??` takes: `tab?[intptr(node.field)] ?? none`, `tab?[intptr(handle_of(x))] ?? none`. An effect
+of a later argument still binds a local (`ARCHITECTURE_INLINE.md#inline-argument-after-sibling`).
+
+## A `reinterpret` under a load {#inline-reinterpret-load}
+
+`reinterpret<uint64>(p)` of a parameter is a cast typed as a reference into the parameter's
+storage, with a load above it: inference gives a `reinterpret` the reference flag of its
+operand. `ParamReadScan` counts the parameter as read as a place, and a value put under a node
+typed for a reference needs storage, so the argument would bind a local.
+
+No inference pass runs after a splice, so `InlineBodyRewriter` applies that one rule itself:
+after its operand is substituted, a cast takes the operand's reference flag again, and the load
+above a cast that is now a value goes away. So this one place read needs no storage: the scan
+records the shape (`readAsReinterpretLoad`), and `classifyArguments` lets a value substitute
+there. The spliced body is the tree inference builds for `reinterpret<uint64>(node.field)`
+written by hand.
+
 ## An `unsafe` body grafted as an expression {#inline-unsafe-expression-graft}
 
 A callee body that is one `return <expr>` grafts into the caller as that expression;

@@ -124,23 +124,6 @@ namespace das {
         };
 
 
-        // operator names dispatched through ExprOp1/2/3 - the node kinds the splicer plans.
-        // punctuation dispatched elsewhere ([] via ExprAt, ??, properties) stays refused
-        bool exprOpDispatchedName ( const string & name ) {
-            static const das_hash_set<string> ops = {
-                // unary (ExprOp1); ++/-- pre, +++/--- post
-                "!", "~", "++", "--", "+++", "---",
-                // binary (ExprOp2); +/-/* /% shared with unary by arity
-                "+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", "<<<", ">>>",
-                "&&", "||", "^^", "==", "!=", ">", "<", ">=", "<=",
-                "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=",
-                "<<=", ">>=", "<<<=", ">>>=", "&&=", "||=", "^^=",
-                // ternary (ExprOp3)
-                "?"
-            };
-            return ops.find(name) != ops.end();
-        }
-
         // where the function's code was written: the root generic for an instance
         // (getOriginPtr walks the fromGeneric chain), the function itself otherwise
         Function * originOf ( Function * fn ) {
@@ -168,6 +151,8 @@ namespace das {
             das_hash_set<Variable *>        readAsPlace;
             das_hash_set<Variable *>        readAsValue;
             das_hash_set<Variable *>        readAsLoopSource;
+            das_hash_set<Variable *>        readAsReinterpretLoad;
+            Variable *                      readFirst = nullptr;
         };
 
         class ParamReadScan : public ConstVisitor {
@@ -192,6 +177,14 @@ namespace das {
             virtual void preVisit ( const ExprRef2Value * expr ) override {
                 ConstVisitor::preVisit(expr);
                 if ( expr->subexpr->rtti_isVar() ) underR2V.insert(expr->subexpr);
+                // src/ast/ARCHITECTURE_INLINE.md#inline-reinterpret-load
+                if ( expr->subexpr->rtti_isCast() ) {
+                    auto cast = static_cast<const ExprCast *>(expr->subexpr);
+                    if ( cast->reinterpret && cast->subexpr->rtti_isVar() ) {
+                        auto var = static_cast<const ExprVar *>(cast->subexpr)->variable;
+                        if ( var && params.find(var)!=params.end() ) stats.readAsReinterpretLoad.insert(var);
+                    }
+                }
             }
             // src/ast/ARCHITECTURE_INLINE.md#inline-read-only-var-parameter
             das_hash_set<const Expression *> derefBase;
@@ -644,6 +637,7 @@ namespace das {
                 popDeclFrame();
                 return Visitor::visit(block);
             }
+            // src/ast/ARCHITECTURE_INLINE.md#inline-reinterpret-load
             virtual ExpressionPtr visit ( ExprCast * expr ) override {
                 if ( expr->type && expr->subexpr->type ) expr->type->ref = expr->subexpr->type->ref;
                 return Visitor::visit(expr);
@@ -1355,6 +1349,20 @@ namespace das {
             }
         }
 
+        // src/ast/ARCHITECTURE_INLINE.md#inline-parameter-read-first
+        Variable * firstEvaluatedVariable ( ExprBlock * body ) {
+            auto ret = soleReturn(body);
+            if ( !ret || !ret->subexpr ) return nullptr;
+            Expression * e = ret->subexpr;
+            vector<pair<Expression *,EvalKind>> kids;
+            while ( !e->rtti_isVar() ) {
+                childrenInEvalOrder(e, kids);
+                if ( kids.size()!=1 || !kids[0].first || e->rtti_isMakeStruct() ) return nullptr;
+                e = kids[0].first;
+            }
+            return static_cast<ExprVar *>(e)->variable;
+        }
+
         // src/ast/ARCHITECTURE_INLINE.md#inline-unsafe-expression-graft
         Expression * underCalleeUnsafe ( Function * callee, Expression * grafted, const LineInfo & at ) {
             if ( !callee || !callee->hasUnsafe || !grafted ) return grafted;
@@ -1845,13 +1853,6 @@ namespace das {
         if ( fn->generator ) { err = "[inline] does not support generators"; return false; }
         if ( fn->lambda ) { err = "[inline] does not support lambdas"; return false; }
         if ( fn->isCustomProperty || fn->propertyFunction ) { err = "[inline] does not support property functions"; return false; }
-        // ExprOp-dispatched operator overloads splice; punctuation functions whose
-        // call sites are other node kinds ([], ??, properties) can't honor the contract
-        const string & plainName = originOf(fn)->name;
-        if ( !isPlainIdentifier(plainName) && !exprOpDispatchedName(plainName) ) {
-            err = "[inline] does not support operator '" + plainName + "' - its call sites do not splice";
-            return false;
-        }
         if ( fn->result && !fn->result->isVoid() ) {
             if ( fn->result->ref ) { err = "[inline] result must be by-value (or void)"; return false; }
             // the splice dissolves the call boundary a `#` result's lifetime is fenced to (30915)
@@ -2159,6 +2160,7 @@ namespace das {
                 auto & stats = statsCache[body];
                 ParamReadScan scan(params, stats);
                 body->visit(scan);
+                stats.readFirst = firstEvaluatedVariable(body);
                 return stats;
             }
 
@@ -2564,6 +2566,8 @@ namespace das {
                 if ( argLeaf->rtti_isR2V() ) argLeaf = static_cast<ExprRef2Value *>(argLeaf)->subexpr;
                 bool leafConst = argLeaf->rtti_isConstant();
                 bool leafVar = argLeaf->rtti_isVar();
+                // src/ast/ARCHITECTURE_INLINE.md#inline-parameter-read-first
+                bool quietBeforeRead = writeFree || stats.readFirst==param;
                 auto makeArgTemp = [&]( Expression * init, bool cnst, bool ref, bool viaMove ) {   // binds the per-argument context
                     return tryBindArgTemp(site, subjName, param, caller->generator, init, cnst, ref, viaMove, plan.temps, sub);
                 };
@@ -2674,7 +2678,7 @@ namespace das {
                             }
                         }
                         if ( !hazard && (av->isGlobalVariable() || av->variable->access_ref) ) {
-                            hazard = !writeFree || effectsAfter[ai];
+                            hazard = !quietBeforeRead || effectsAfter[ai];
                         }
                     }
                     bool constForVarParam = varParam && argLeaf->type && argLeaf->type->constant;
@@ -2689,10 +2693,11 @@ namespace das {
                     auto rit = stats.readCount.find(param);
                     if ( rit != stats.readCount.end() ) reads = rit->second;
                     bool underLoop = stats.readUnderLoop.find(param)!=stats.readUnderLoop.end();
-                    bool canCalleeInvalidate = (!writeFree || effectsAfter[ai]) && !argReadsOnlyPrivateLocals(arg, sa);
+                    bool canCalleeInvalidate = (!quietBeforeRead || effectsAfter[ai]) && !argReadsOnlyPrivateLocals(arg, sa);
+                    bool takesValue = stats.readAsReinterpretLoad.find(param)!=stats.readAsReinterpretLoad.end();
                     bool needsStorage = (stats.readAsRefArg.find(param)!=stats.readAsRefArg.end() && !(arg->type && arg->type->ref))
-                        || (stats.readAsPlace.find(param)!=stats.readAsPlace.end() && !(arg->type && arg->type->isRef()));
-                    bool movable = isReorderSafe(arg, writeFree && !effectsAfter[ai]);
+                        || (stats.readAsPlace.find(param)!=stats.readAsPlace.end() && !takesValue && !(arg->type && arg->type->isRef()));
+                    bool movable = stats.readFirst==param || isReorderSafe(arg, quietBeforeRead && !effectsAfter[ai]);
                     if ( reads<=1 && !underLoop && movable && !canCalleeInvalidate
                             && !needScope && !needsStorage ) {
                         sub.substitute = arg;

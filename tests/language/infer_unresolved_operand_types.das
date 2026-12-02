@@ -305,7 +305,7 @@ def test_pointer_stride_over_self_referential_struct(t : T?) {
     unsafe {
         var arr : SelfLinked[4]
         var p = addr(arr[0])
-        var q = p + 1
+        let q = p + 1
         t |> equal(intptr(q) - intptr(p), uint64(typeinfo sizeof(type<SelfLinked>)))
     }
 }
@@ -317,7 +317,7 @@ def test_pointer_stride_over_array_of_inferred_struct(t : T?) {
     unsafe {
         var arr : InferredFieldPair[4]
         var p = addr(arr[0])
-        var q = p + 1
+        let q = p + 1
         t |> equal(intptr(q) - intptr(p), uint64(typeinfo sizeof(type<InferredFieldPair>)))
     }
 }

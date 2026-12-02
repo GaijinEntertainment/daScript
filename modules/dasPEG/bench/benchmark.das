@@ -35,7 +35,7 @@ def main {
 
     profile(10, "std json") {
         var discard_error : string
-        var json <- read_json(input, discard_error)
+        let json <- read_json(input, discard_error)
         print("{intptr(unsafe(addr(json)))}")
     }
 }

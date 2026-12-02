@@ -609,6 +609,9 @@ namespace das {
                 reportAstChanged();
             }
         } else {
+            if (seedNullLiteralFromTarget(var->init, var->type) == SeedLiteral::seeded) {
+                return Visitor::visitGlobalLetInit(var, init);
+            }
             bool rangeError = false;
             if (auto promoted = tryPromoteConstInt(var->init, var->type, rangeError)) {
                 reportAstChanged();
@@ -5835,6 +5838,9 @@ namespace das {
                 reportAstChanged();
             }
         } else {
+            if (seedNullLiteralFromTarget(var->init, var->type) == SeedLiteral::seeded) {
+                return Visitor::visitLetInit(expr, var, init);
+            }
             bool rangeError = false;
             if (auto promoted = tryPromoteConstInt(var->init, var->type, rangeError)) {
                 reportAstChanged();

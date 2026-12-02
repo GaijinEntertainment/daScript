@@ -1498,7 +1498,7 @@ def public play_sound_from_file(filename : string; rate, channels : int; sid : S
                                 loop : bool = false) {
     //! plays sound from file. If sid is INVALID_SID, a new SID is generated.
     //! note - this function is blocking for the duration of the decoder creation
-    var decoder = make_decoder(filename, rate, channels)
+    let decoder = make_decoder(filename, rate, channels)
     if (decoder == null) return INVALID_SID
     let useSid = sid != INVALID_SID ? sid : generate_sound_sid()
     push_cmd(
@@ -1514,7 +1514,7 @@ def public play_3d_sound_from_file(filename : string; position : float3; attenua
                                    loop : bool = false) {
     //! plays 3D sound from file. If sid is INVALID_SID, a new SID is generated.
     //! note - this function is blocking for the duration of the decoder creation
-    var decoder = make_decoder(filename, rate, channels)
+    let decoder = make_decoder(filename, rate, channels)
     if (decoder == null) return INVALID_SID
     let useSid = sid != INVALID_SID ? sid : generate_sound_sid()
     push_cmd(AudioCommand(add_decoder_3d =

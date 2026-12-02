@@ -56,8 +56,8 @@ from literals - so in `31 - clz(0xFF)` the `31` becomes uint and the result is u
 When neither side is a literal and no operator accepts the two types as written, an int or uint
 constant the compiler can evaluate - `int(2)`, a `typeinfo` result, a builtin called on
 constants - takes the other operand's type: `f *= int(2)`, `long_length(a) * typeinfo sizeof(T)`.
-A runtime int and a named constant (`let N = 3`) never do. `options promote_folded_int_constants = false`
-turns this off.
+A named constant counts (`let N = 3`: `f * N` is float); a runtime int never does.
+`options promote_folded_int_constants = false` turns this off.
 
 Integer and bitfield targets are range-checked (`var d : uint8 = 256` is an error);
 `float`/`double` targets always accept, so a literal above 2^24 silently loses precision in a
@@ -205,7 +205,8 @@ first element (`int[4]` -> `int?#`).
 
 Unlike `array<T>`, a fixed array of copyable elements copies with plain assignment. Build with
 `fixed_array(1, 2, 3, 4)` or `fixed_array<float>(1.0, 2.0)`. Range indexing yields a dynamic
-sub-array: `let b <- a[1..3]` is `array<int>`.
+sub-array: `let b <- a[1..3]` is `array<int>`. A fixed array of pointers needs a space,
+`var a : int? [2]`: `int?[2]` is a syntax error, because `?[` is the safe-index operator.
 
 ## Pointers
 
@@ -240,7 +241,11 @@ value does not assign to a typed pointer variable or pass to a typed pointer par
 (`error[30107]` at a call). `null` has no pointer type of its own: it takes the type of the
 variable, parameter, other ternary branch (`c ? null : p` is `p`'s type) or other `return` it
 meets, and is `void?` only when nothing else names a type. A typed pointer variable binds to a
-`var p : void?&` parameter only inside `unsafe` (`error[31013]`).
+`var p : void?&` parameter only inside `unsafe` (`error[31013]`). In a container literal,
+`fixed_array(null, p)` and `[null, p]` take `p`'s type, and a literal of nulls alone takes the
+pointer type of the variable, field, assignment or `return` it initializes
+(`var a : int? [2] = fixed_array(null, null)`); as a call argument it stays `void?[2]` - write
+`fixed_array<int?>(null, null)`.
 
 **A `void?` carries no stride, so arithmetic on one is refused outright** - `error[30950]
 operations on 'void' pointers are prohibited`, even inside `unsafe`. Do byte math on `intptr(p)`,

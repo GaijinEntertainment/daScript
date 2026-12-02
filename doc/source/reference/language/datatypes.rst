@@ -239,7 +239,8 @@ as ``31 - clz(bits)``.
 
 When neither operand is a literal, an ``int`` or ``uint`` constant the compiler can evaluate
 takes the type of the other operand. Such a constant is a cast of a literal, a ``typeinfo``
-result, or a builtin called on constants:
+result, a builtin called on constants, or a named constant - a ``let`` whose initializer is
+one of these or a literal:
 
 .. code-block:: das
 
@@ -251,9 +252,10 @@ This applies only where no operator accepts the two types as written. An operato
 declares for the mixed pair, such as ``operator +(a : float; b : int)``, is still the one
 called.
 
-A runtime ``int`` does not promote. A named constant does not promote: with ``let N = 3`` at
-module scope, ``f * N`` is an error. ``options promote_folded_int_constants = false`` turns
-this rule off, and then only a literal adapts.
+With ``let N = 3``, ``f * N`` is ``float * float`` and ``uint8(3) == N`` compares two
+``uint8`` values. A constant that does not fit the other operand is an error. A runtime ``int``
+does not promote. ``options promote_folded_int_constants = false`` turns this rule off, and
+then only a literal adapts: ``f * N`` and ``f * (N + 0)`` are both errors.
 
 Where promotion does not apply
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

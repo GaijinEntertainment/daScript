@@ -42,7 +42,7 @@ def test_dynamic_type_cast(t : T?) {
     t |> equal(f->hello(), "hello from Foo!")
     var b = new Bar()
     t |> equal(b->hello(), "hello from Bar!")
-    var f2 = b |> dynamic_type_cast(type<Foo>)
+    let f2 = b |> dynamic_type_cast(type<Foo>)
     t |> equal(intptr(b), intptr(f2))
     var b2 = f |> dynamic_type_cast(type<Bar>)
     t |> equal(null, b2)
@@ -55,7 +55,7 @@ def test_as(t : T?) {
     f->hello()
     var b = new Bar()
     b->hello()
-    var f2 = b as Foo
+    let f2 = b as Foo
     t |> equal(intptr(b), intptr(f2))
     var b2 = f ?as Bar
     t |> equal(null, b2)

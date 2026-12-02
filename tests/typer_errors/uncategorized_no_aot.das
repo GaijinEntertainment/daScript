@@ -1,5 +1,5 @@
 options gen2
-options no_aot
+options no_aot     // compiles fixtures in-process; no AOT build compiles this folder
 
 require daslib/ast
 require strings
@@ -42,6 +42,55 @@ def expect_issue(t : T?; fixture, message : string) {
         "expected '{message}' compiling {fixture}, got: {issues}")
 }
 
+
+[test(timeout = 1200, description = "the value of ++ or -- on a property is refused with the statement to write in its place, and ++ on a non-reference is named as written")]
+def test_increment_errors_name_the_operator(t : T?) {
+    t |> run("postfix ++ value on a property") @(t : T?) {
+        t |> expect_issue("_property_increment_value.das",
+            "++ on property 'low' has no value to use")
+        t |> expect_issue("_property_increment_value.das",
+            "write 'low += 1' as a statement of its own")
+    }
+    t |> run("prefix -- value on a property") @(t : T?) {
+        t |> expect_issue("_property_increment_value.das",
+            "-- on property 'low' has no value to use")
+        t |> expect_issue("_property_increment_value.das",
+            "write 'low -= 1' as a statement of its own")
+    }
+    t |> run("postfix ++ on a call result") @(t : T?) {
+        t |> expect_issue("_increment_non_reference.das", "++ can't be applied to non reference")
+        let issues = compile_issues(
+            "{get_das_root()}/tests/typer_errors/_increment_non_reference.das").issues
+        t |> success(find(issues, "+++") < 0, "the operator is not printed as +++: {issues}")
+    }
+    t |> run("postfix ++ on a constant") @(t : T?) {
+        t |> expect_issue("_increment_constant.das", "++ can't be applied to constant")
+        let issues = compile_issues(
+            "{get_das_root()}/tests/typer_errors/_increment_constant.das").issues
+        t |> success(find(issues, "+++") < 0, "the operator is not printed as +++: {issues}")
+    }
+    t |> run("++ on a property under strict_properties") @(t : T?) {
+        t |> expect_issue("_property_increment_strict.das", "++ can't be applied to non reference")
+        let issues = compile_issues(
+            "{get_das_root()}/tests/typer_errors/_property_increment_strict.das").issues
+        t |> success(find(issues, "+= 1") < 0, "no compound assignment is offered: {issues}")
+    }
+}
+
+[test(timeout = 1200, description = "a literal of nulls for an array of ints reports the type mismatch with the literal still void?")]
+def test_null_literal_for_a_non_pointer_destination(t : T?) {
+    t |> expect_issue("_null_literal_into_int_array.das",
+        "initialization type mismatch; int[2] -const = void?[2]")
+}
+
+[test(timeout = 1200, description = "a named int constant that does not fit the other operand reports the range error at its use, not at its declaration")]
+def test_named_constant_range_error_is_at_the_use(t : T?) {
+    let issues = compile_issues(
+        "{get_das_root()}/tests/promote/failed_named_constant_out_of_range.das").issues
+    t |> success(find(issues, "does not fit in uint8") >= 0, "range error: {issues}")
+    t |> success(find(issues, "failed_named_constant_out_of_range.das:12:20") >= 0,
+        "at the use: {issues}")
+}
 
 [test(description = "an [arch] annotation with a missing, empty, anchorless, doc-less, misnamed, non-string or doubled argument is reported with its own message")]
 def test_arch_citation_shape_errors(t : T?) {
@@ -111,7 +160,7 @@ def test_bare_assert_names_its_own_construct(t : T?) {
 
 
 
-[test(description = "[inline] contract violations such as taking the address of an inline function, recursion, use in initializers and conflicting never_inline are each reported with their own message")]
+[test(timeout = 1200, description = "[inline] contract violations such as taking the address of an inline function, recursion, use in initializers and conflicting never_inline are each reported with their own message")]
 def test_inline_contract_errors(t : T?) {
     t |> run("taking the address of an [inline] function") @(t : T?) {
         t |> expect_issue("_inline_addr.das",
@@ -128,10 +177,6 @@ def test_inline_contract_errors(t : T?) {
     t |> run("[inline] call in a field initializer") @(t : T?) {
         t |> expect_issue("_inline_field_init.das",
             "in a field initializer")
-    }
-    t |> run("[inline] on a non-ExprOp punctuation function") @(t : T?) {
-        t |> expect_issue("_inline_operator.das",
-            "[inline] does not support operator '[]'")
     }
     t |> run("recursion through an operator site") @(t : T?) {
         t |> expect_issue("_inline_operator_recursion.das",

@@ -25,6 +25,15 @@ reports any incompatibility; an auto literal the destination cannot take is a mi
 the call site reports as a default argument that does not match the signature and every other
 site leaves to the same ordinary check.
 
+A null in a container literal has no `auto` to resolve, and a literal of nulls alone is typed
+`void?`. `seedNullLiteralFromTarget` gives each such null the pointee type of its destination
+(`ExprConstPtr::ptrType`) and the literal that element type, a nested literal level by level,
+at the sites below and at a `let` or global initializer; an array literal's `to_array_move`
+call goes back to its generic name for the next pass to instance. A table literal is not
+seeded, because the instance its `void?` form made answers the new call too; nor is a call
+argument, whose candidate is chosen by a type the literal does not have yet. With no
+destination, the first element that holds no untyped null types the literal (`inferMakeArrayType`).
+
 The destinations that seed are: a call's argument, once a single candidate function is chosen
 (`inferFunctionCall`); an `invoke` argument, against the block, lambda or function type's
 parameter - class and struct method calls lower to `invoke`, so this is the method-call path;
@@ -44,24 +53,44 @@ promotion passes before the operator lookup, right operand first in each.
 The first pass moves only a literal: an `ExprConst` the parser marked `isConstLiteral`, or one
 infer-time folding built from such operands (`-1`, `(1 + 1)`). That keeps the type of a computed
 constant where a literal can adapt to it: `31 - clz(0xFF)` is `uint`, as `31 - clz(bits)` is.
+The value of a named constant is not a literal: `getConstExpr` clears the mark on the copy of
+the initializer it hands out, so `N + 0` folds to a constant the first pass leaves alone.
 
 The second pass runs under `promote_folded_int_constants` (policy and option, on by default) and
-moves any `int` or `uint` constant. It runs only for a pair of different numeric types that no
-operator accepts as written: `op2LookupMisses` asks the lookup first, without reporting, and a
-match or a pending candidate (`#pending-signature`) leaves the pair to the lookup. A user
-operator on the mixed pair, `operator +(float; int)`, is called as before. A program that
-compiles with the option off compiles to the same types with it on.
+moves any `int` or `uint` constant, a named one included: a `let`, at module scope or local,
+whose initializer the compiler can evaluate. It runs only for a pair of different numeric
+types that no operator accepts as written: `op2LookupMisses` asks the lookup first, without
+reporting, and a match or a pending candidate (`#pending-signature`) leaves the pair to the
+lookup. A user operator on the mixed pair, `operator +(float; int)`, is called as before. A
+program that compiles with the option off compiles to the same types with it on.
 
-A profile that keeps source shapes (`no_infer_time_folding`: lint, the LSP, MCP) has no folded
-constant to move. There the second pass evaluates the operand on a detached copy through
-`foldConstInit`. It does so for a call or an operator only, the shapes folding collapses in
-place. When the value promotes, the pass wraps the operand in a generated cast to the other
-side's type. The operand itself stays in the tree for the lint rules, and the program compiles
-under both profiles.
+Two operands reach the second pass unfolded: a read of a named constant, under every profile,
+and a call or an operator under a profile that keeps source shapes (`no_infer_time_folding`:
+lint, the LSP, MCP). The pass evaluates such an operand on a detached copy through
+`foldConstInit`. When the value promotes, the pass wraps the operand in a generated cast to the
+other side's type. The operand itself stays in the tree for the lint rules, and the program
+compiles under both profiles.
 
 That evaluation changes nothing in the tree, so it runs under `quietFolding`: a fold reported
 from it would mark the pass as changed, and a pair it cannot promote - a value out of the
 target's range - would restart inference on every pass.
+
+## `++` and `--` on a property (`ast_infer_type_op.cpp`) {#property-inc-dec}
+
+`s.a++`, `++s.a` and the `--` forms, as a statement on a property, become `s.a += 1` or
+`s.a -= 1`, and the compound-assignment path does the rest: the property's own `+=` when it
+declares one, its getter and setter otherwise. `preVisit(ExprOp1)` keeps the operand of a
+statement-position `++` or `--` from turning into a getter call when a property of that name
+exists. `promoteIncDecToProperty` rewrites once the object is typed and the operand is not,
+which is a field or a variable that does not exist. A getter and a setter cannot produce the
+value of the expression, so in any other position the operand becomes the getter call and the
+error names the statement to write.
+
+A compound assignment through a getter and a setter types the stored value in a second pass.
+`promoteOp2ToProperty` first looks for the setter with the right operand's type, which is the
+property's type when the two agree. When that misses and a setter of that name exists,
+`compoundThroughGetter` leaves `prop = get() op right` for the next pass, where a literal on
+the right adapts to the getter's type before the setter is looked up.
 
 ## Overloads of `=`, `<-` and `:=` (`ast_infer_type_op.cpp`, `ast_infer_type_function.cpp`) {#assign-operator-lookup}
 
