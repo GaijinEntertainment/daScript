@@ -329,6 +329,14 @@ def test_extra_module_private(t : T?) {
         t |> success(reports_readably(extra_module_diagnostic(base, ["uses_private"]),
             "module 'private_mod' can't be required here"))
     }
+    t |> run("a require a comment hides from the scan is asked too") @(t : T?) {
+        t |> success(reports_readably(extra_module_diagnostic(base, ["uses_hidden_require"]),
+            "module 'fio_core' can't be required here"))
+    }
+    t |> run("a line directive does not change the file the project is asked about") @(t : T?) {
+        t |> success(reports_readably(extra_module_diagnostic(base, ["uses_spoofed_origin"]),
+            "module 'fio_core' can't be required here"))
+    }
 }
 
 [test(description = "an extra module requiring a blocked module reports it readably, and a blocked dependency of a native module is named")]

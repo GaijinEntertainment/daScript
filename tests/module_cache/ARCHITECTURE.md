@@ -175,7 +175,8 @@ this document states what the folder is and why its tests take the shape they do
   two scripts one process compiles over them,
   `mc_gcm_mod` with `mc_gcm_drv` - the same shape as a shared module and the script that requires
   it, `mc_cf_drv` - the `compile_file` driver, the file it compiles and
-  whether it caches on its argv; the `mc_late_*` set a late require targets: a shared module with a
+  whether it caches on its argv; `mc_hidden_require_*` - a driver compiling one file under one
+  cache key first with every require allowed, then under the project forbidding a public `fio_core`; the `mc_late_*` set a late require targets: a shared module with a
   macro context, one without, one that is not shared, one that does not compile, one declaring
   another name, and a macro module whose call macro requires the first from inside a compile);
   a case needing a macro-bearing module graph puts it here instead of writing the script inline.

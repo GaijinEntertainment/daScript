@@ -1308,6 +1308,12 @@ namespace das {
     }
 
     static void ast_requireOneModule ( yyscan_t scanner, const string & name, string * modalias, bool pub, const LineInfo & atName ) {
+        if ( !yyextra->g_Access->canBeRequired(name, yyextra->g_FileName, pub) ) {
+            yyextra->g_Program->allRequireDecl.push_back(make_tuple((Module *)nullptr,name,string(),pub,atName));
+            das_yyerror(scanner,"module '" + name + "' can't be required here; the project's can_module_be_required hook rejects it",atName,
+                CompilationError::lookup_module);
+            return;
+        }
         auto info = yyextra->g_Access->getModuleInfo(name, yyextra->g_FileAccessStack.back()->name);
         auto mod = yyextra->g_Program->addModule(info.moduleName);
         if ( !mod ) {

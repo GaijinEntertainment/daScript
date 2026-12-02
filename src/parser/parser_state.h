@@ -49,6 +49,7 @@ namespace das {
         ReaderMacro * g_ReaderMacro = nullptr;
         ExprReader * g_ReaderExpr = nullptr;
         vector<FileInfo *> g_FileAccessStack;
+        string g_FileName;
         FileAccess * g_Access = nullptr;     // src/ast/ARCHITECTURE_COMPILE_MODULES.md#compile-workers
         ProgramPtr g_Program;
         void push_nesteds ( int Ch) {

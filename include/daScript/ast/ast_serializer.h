@@ -116,6 +116,11 @@ namespace das {
         bool operator != ( const SerializeNodeId & o ) const noexcept { return index != o.index; }
     };
 
+    struct RequireDecl {
+        string  name;
+        bool    isPublic = false;
+    };
+
     struct DAS_CC_API AstSerializer {
         ~AstSerializer ();
         AstSerializer ( SerializationStorage * storage, bool isWriting );
@@ -203,8 +208,8 @@ namespace das {
         vector<pair<void *, SerializeNodeId>>       pendingRefs;    // storage of a TT * slot, and the number it waits for
         // fieldRefs tuple contains: fieldptr, module, structname, fieldname
         vector<tuple<Structure::FieldDeclarationRef*, Module *, string, string>>       fieldRefs;
-        // parsedModules record: fileName, source content hash, source size, program, thisModule, the collector's require names
-        vector<tuple<string, uint64_t, int64_t, ProgramPtr, Module*, vector<string>>> parsedModules;
+        // parsedModules record: fileName, source content hash, source size, program, thisModule, the collector's require names, the parser's require declarations
+        vector<tuple<string, uint64_t, int64_t, ProgramPtr, Module*, vector<string>, vector<RequireDecl>>> parsedModules;
         size_t                                      writtenModules = 0;     // parsedModules already in the stream (writebackModules)
     // tracking for shared modules
         das_hash_set<Module *>                      writingReadyModules;
@@ -361,7 +366,7 @@ namespace das {
         AstSerializer & serializeModule ( Module & module, bool already_exists );
 
         static constexpr uint32_t getVersion () {
-            return 304;   // 304: a shadowed module folder serves its compiled-in require rows
+            return 305;   // 305: the parser asks can_module_be_required for every require
         }
 
         void serializeProgram ( ProgramPtr program, ModuleGroup & libGroup ) noexcept;
