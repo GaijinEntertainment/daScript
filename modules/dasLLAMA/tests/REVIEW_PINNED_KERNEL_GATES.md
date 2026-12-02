@@ -112,7 +112,8 @@ them; a whole run is as `../REVIEW_GPU_KERNEL_CLASSES.md` defines it. The pinned
   `test_vkd_iq3s4_cm2_batch`, `test_vkd_f16_gemm_khr`, `test_vkd_f16_gemm_s`, `test_vkd_kq_batch_family`,
   `test_vkd_khr_rot_tiles`, `test_vkd_nv4_cm2_batch`, `test_vkd_q20_cm2_batch`, `test_vkd_q10_cm2_batch`, `test_vkd_iq1s_cm2_batch`
   and `test_vkd_iq1m_cm2_batch` cells - the census's evidence for the classes no cell of a whole run dispatches - must
-  hold each class against its CPU oracle at the bar the cell sets, with the cell's poisoned-element control.
+  hold each class against its CPU oracle at the bar the cell sets, with the cell's poisoned-element control;
+  `test_vkd_khr_rot_tiles` holds each format's KHR tile alone (`khr_only`), the rotation bit moving no cm2 tile.
 - `test_vulkan_kernels_attn.das`'s `test_vkd_fa_cm2`, `test_vkd_fa_khr`, `test_vkd_fa_khr_h256_softcap`,
   `test_vkd_fa_khr_h256_gated`, `test_vkd_fa_khr_tfirst`, `test_vkd_fa_khr_small_twins`, `test_vkd_da_attn`,
   `test_vkd_da_attn_rqk`, `test_vkd_da_attn_tile` and `test_vkd_da_attn_bw` cells - the census's evidence for the

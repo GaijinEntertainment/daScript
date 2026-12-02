@@ -2826,19 +2826,15 @@
     CPU on a model with no planar plane declined by name to its caller, the server failing the request and not the
     process; a declined re-arm restoring the model to a served state or failing the slot's bind; the host copies a
     re-arm alone reads read again from the file at the re-arm; and the live walk taking the models it declines today.
-307. **A tower's device seat leaves its host planes, and host memory a GPU call never reads, in place.** On the Vulkan
-    and CUDA homes a vision or audio tower's image stays mapped whole after the upload touched every byte of it, read
-    again only for a re-upload after a model drop and for the upload key's sample of host words; nothing releases the
-    pages. An ASR decoder's sessions are flat host-KV sessions at up to 8192 positions (`create_session_`, Qwen3-ASR's
-    `create_qwen3a_asr_session` among them) whatever home serves the decoder, never `create_device_session_`.
-    Parakeet's, canary's and gemma4a's stage scratch, sized lazily inside the CPU stages, is not traced against their
-    device hooks. Some weights sit in two forms at once: gemma3v's and qwen3v's exact lanes as f32 and a full f16 twin,
-    qwen25v uploading both, whisper's tied embedding as f32 and q8 on its CPU q8 image. With the image rail off a
-    tower's image is built in anonymous memory. Done = for each tower family on each home, the host bytes after the
-    load, after the first device-served call and a session's, each held to a stated need; the ASR decoder sessions and
-    the three families' stage scratch sized where a call stays on the CPU; the uploaded pages released or the image read
-    as the live load reads its gguf (`ARCHITECTURE_ENGINE_MEMORY.md#gguf-live-load`); and the two-form cases either one
-    form or the reason for both in the family's architecture section.
+307. **A tower's device seat leaves its host planes, and CPU scratch a GPU call never reads, in place.** On the Vulkan and
+    CUDA homes a vision or audio tower's image stays mapped whole after the upload touched every byte of it, read again
+    only for a re-upload after a model drop and for the upload key's sample of host words; nothing releases the pages.
+    An ASR decoder's sessions are flat at 8192 positions. Some weights sit in two forms at once: gemma3v's and qwen3v's
+    exact lanes as f32 and a full f16 twin, qwen25v uploading both, whisper's tied embedding as f32 and q8 on its CPU q8
+    image. With the image rail off a tower's image is built in anonymous memory. Done = for each tower family on each
+    home, the host bytes after the load, after the first device-served call and a session's, each held to a stated
+    need; the scratch sized where a call stays on the CPU; the uploaded pages released or the image read as the live
+    load reads its gguf (`ARCHITECTURE_ENGINE_MEMORY.md#gguf-live-load`); and the two-form cases either one form or the reason for both in the family's architecture section.
 308. **A plane the residency plan charges is taken past the arm on three paths.** The CUDA home takes its window
     chain's planes when the driver arms (`ARCHITECTURE_ENGINE_MEMORY.md#cuda-window-planes-at-arm`); the Vulkan home
     takes its own inside the first prefill (`pf_setup`), and the CUDA home's NextN head warm planes
@@ -3034,3 +3030,15 @@
     as resident regions. Done = the CUDA begin serves a pool-only window off the pool's device planes, its install
     passes `pool_window = true`, and the stream-off forms of `test_gpu_resident_moe`, `_moe_q8`, `test_gpu_resident_gptoss`
     and `test_gpu_resident_moe_stream_twin_iq` run on the CUDA home in place of `pool_prompt_refused_cell`.
+337. **An ASR decoder a device home serves runs host-KV sessions, and three ASR families' stage scratch is untraced.**
+    An ASR decoder's sessions are flat host-KV sessions (`create_session_`, Qwen3-ASR's `create_qwen3a_asr_session`
+    among them) whatever home serves the decoder, never `create_device_session_`. Parakeet's, canary's and gemma4a's
+    stage scratch, sized lazily inside the CPU stages, is not traced against their device hooks. Done = a device-served
+    ASR decoder on a device-home session, and the three families' stage scratch sized only where a stage runs on the CPU.
+338. **The host memory the tower scratch cut and the token-table pool room saved has no ledger figure.** The CPU scratch
+    a GPU-flavored audio or vision tower image no longer sizes (`make_encoder_state`, the block scratch of gemma3v,
+    gemma4v, qwen25v, qwen3v and qwen3a) and the hot pool's room that now leaves the token table out
+    (`dasllama_gpu_resident.das`) change what a load holds on the host, with no `PERF_LEDGER.md` entry. Done = at the next
+    release re-mint, one `PERF_LEDGER.md` entry with the peak footprint and the resident memory after the load, before
+    and after the change, for one vision tower and whisper large-v3 on the CPU, Metal, Vulkan and CUDA homes, with the
+    wall-clock pair, measured with no lever set.
