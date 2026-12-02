@@ -10,6 +10,7 @@ require _model_categories   // model_category: the category that holds a file
 require run   // spec_files_of: the runner census's text read of the table
 require ../../../utils/common/verified_download.das   // verified_download: the rail fetch_models downloads through
 require daslib/fio
+require ../../../tests/dasHV/_dashv_test_common.das   // with_test_server: the hub stand-in a failed fetch reads
 
 // The shape invariants of the model-set table (../performance/model_specs.das, re-exported by
 // profile_common — the one source of truth behind llm_catalog / official_catalog /
@@ -460,6 +461,34 @@ def test_fetch_plan(t : T?) {
         t |> success(find(fetch_failure(fetched, DownloadOutcome(end = DownloadEnd.no_curl)), "curl is not on the box") > 0, "no curl")
         t |> success(find(fetch_failure(fetched, DownloadOutcome(end = DownloadEnd.no_rename, http = 200)), "could not be renamed") > 0, "no rename")
     }
+}
+
+//! the hub stand-in of the fetch run's cell: every path answers HTTP 404 with a body, as a hub answers a revision it lost
+class FetchGoneServer : HvWebServer {
+    def override onInit {
+        ANY("*") <| @ [unused_argument(req)] (var req : HttpRequest?; var resp : HttpResponse?) : http_status {
+            return resp |> JSON("\{\"error\":\"gone\"}", http_status.NOT_FOUND)
+        }
+    }
+}
+
+[test(description = "fetch_models --run exits 2 where the runner's census failed or the plan does not fit the room, 0 where it fits and no fetch is asked, and 1 where a fetch failed, whose partial file holding the HTTP error's body is removed")]
+def test_fetch_census_exits(t : T?) {
+    let dir = path_join(test_temp_dir(), "dasllama_fetch_census")
+    let partial = path_join(dir, "gone.gguf.partial")
+    var inscope companions : table<string; array<string>>
+    let listed = "gone.gguf\ttest_x.das\n"
+    with_test_server(type<FetchGoneServer>) $(base) {
+        var inscope entries <- [ProvEntry(name = "gone.gguf", root = "llm", url = "{base}/gone.gguf", bytes = 10l, sha256 = "aa")]
+        t |> equal(fetch_census((text = listed, rc = 3), "--suite x", entries, companions, dir, 1000, true), 2, "a failed census exits 2")
+        t |> equal(fetch_census((text = listed, rc = 0), "--suite x", entries, companions, dir, 0, true), 2, "a plan past the room exits 2")
+        t |> success(!stat(partial).is_valid, "... and fetches nothing")
+        t |> equal(fetch_census((text = listed, rc = 0), "--suite x", entries, companions, dir, 1000, false), 0, "a plan that fits with no fetch asked exits 0")
+        t |> equal(fetch_census((text = listed, rc = 0), "--suite x", entries, companions, dir, 1000, true), 1, "a fetch the hub answers HTTP 404 exits 1")
+        t |> success(!stat(partial).is_valid, "and the partial file holding the error's body is removed")
+    }
+    var why : string
+    rmdir_rec(dir, why)
 }
 
 [test(description = "A file no row names that a row's recipe makes with its type swapped - the same stem, the recipe spelling the type - plans as unfetchable, said so and hosted nowhere; another stem or a name with no type has no such row")]

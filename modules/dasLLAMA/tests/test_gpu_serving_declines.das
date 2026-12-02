@@ -2634,6 +2634,30 @@ def test_nextn_off_load_records_ask(t : T?) {
     t |> success(mapped_head_ask(t, true), "control: the head-taking image's model records the head taken")
 }
 
+[test(description = "A live gguf's re-arm whose re-parse counts other NextN layers than the loaded model holds - the gguf or its split head changed since the load - fails naming both counts, before any plane streams")]
+def test_gguf_live_rearm_head_count(t : T?) {
+    own_load("parses a synthetic one-layer llama gguf the cell writes, under a shell model that holds a NextN layer")
+    let path = path_join(test_temp_dir(), "dasllama_rearm_heads.gguf")
+    var inscope ts <- tiny_model_tensors(256l, 512l, 64l, false)
+    t |> success(write_tiny_gguf(path, "llama", 256l, 512l, 64l, ts), "the synthetic gguf is written")
+    let prior_backend = kernel_backend_seat()
+    let want = g_gpu_want
+    var m = Model(nextn_ask = true)
+    m.config.n_layer_nextn = 1l
+    m.fblob |> push(0.0)
+    let key = model_planes_key(m)
+    rearm_source_set(key, path, 0l, 0l)
+    let why = panic_text() $ {
+        gguf_live_rearm(GpuTierWant(), m)
+    }
+    set_gpu_tier_want_(want)
+    restore_kernel_backend(prior_backend)
+    vk_image_source_forget(unsafe(reinterpret<void?>(key)))
+    delete m
+    remove(path)
+    t |> success(find(why, "the gguf parses to 0 NextN layers where the loaded model holds 1") >= 0, "the re-arm fails naming both counts: '{why}'")
+}
+
 [test(description = "The host-layer walk settles on the first count whose plan holds, never past the routed layer count: a walk no count holds ends at every routed layer on the host, and an ask past the floor starts there")]
 def test_host_layers_walk(t : T?) {
     t |> equal(host_layers_walk(22l, 48l) $(h) => h >= 23l, 23l, "the first count that holds")
@@ -2645,4 +2669,22 @@ def test_host_layers_walk(t : T?) {
         return true
     }
     t |> success(at == 30l && tried == 1l, "the first count tried that holds ends the walk at once ({at}, {tried} tried)")
+}
+
+[test(description = "The resident plan sets the token table's room aside before it sizes the hot pool: on a card where a pool sized over the table's room would leave the table no room, the table stays on the card and the pool takes the slots the rest holds; with no table the pool takes that room, and with no pool the table rides alone")]
+def test_resident_pool_after_table(t : T?) {
+    let gib = 1l << 30l
+    let base = ResidentPlan(usable_bytes = 20l * gib, weight_bytes = 10l * gib, scratch_bytes = gib, kv_bytes = 2l * gib)
+    var p = base
+    let room = resident_pool_and_table(p, true, gib, 2l * gib, HOT_SLOTS_AUTO, HOT_SLOTS_AUTO, gib, 512l)
+    t |> equal(room, 8l * gib, "the pool's room leaves the table's bytes out")
+    t |> equal(p.emb_bytes, gib, "the table stays on the card")
+    t |> equal(p.hot_slots, 5l, "the pool takes the slots the room past the table and the mirror holds")
+    t |> success(p.weight_bytes + p.kv_bytes + p.scratch_bytes + p.hot_bytes + p.emb_bytes <= p.usable_bytes, "and the whole plan fits the card ({p})")
+    var tied = base
+    resident_pool_and_table(tied, true, 0l, 2l * gib, HOT_SLOTS_AUTO, HOT_SLOTS_AUTO, gib, 512l)
+    t |> success(tied.hot_slots == 6l && tied.emb_bytes == 0l, "control: with no table to set aside the pool takes its room ({tied.hot_slots} slots)")
+    var no_pool = base
+    resident_pool_and_table(no_pool, false, gib, 0l, HOT_SLOTS_NONE, HOT_SLOTS_AUTO, 0l, 512l)
+    t |> success(no_pool.hot_slots == 0l && no_pool.hot_bytes == 0l && no_pool.emb_bytes == gib, "with no pool the table rides alone ({no_pool})")
 }

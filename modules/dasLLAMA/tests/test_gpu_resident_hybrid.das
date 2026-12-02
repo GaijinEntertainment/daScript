@@ -1021,7 +1021,11 @@ def private head_classes_decline(beh : int64; feh : int; bq, bk, bv, bo, b1, b3,
 [test(description = "On a discrete home a Qwen3.5-0.8B-MTP load whose device declines the NextN head's classes at the upload fails naming the head kept off the device and why, instead of serving a CPU draft; the hybrid_mtp forms' loads, the seat installed, are its control")]
 def test_gpu_resident_hybrid_mtp_head_seat_refused(t : T?) {
     own_load("a load the product refuses: the NextN head's classes declined at the upload")
-    return if (!family_on(t, "qwen35") || !discrete_home_asked())
+    return if (!family_on(t, "qwen35"))
+    if (!discrete_home_asked()) {
+        t |> skip("no discrete home is asked: the NextN head seat's refusal is a discrete home's upload")
+        return
+    }
     let path = path_join(models_dir(), MTP_CARRY_FILE)
     return if (!model_available(t, path))
     let seat = g_rdec_set_head
@@ -1037,7 +1041,11 @@ def test_gpu_resident_hybrid_mtp_head_seat_refused(t : T?) {
 [test(description = "On a discrete home a Qwen3.5-0.8B-MTP load with the draft seat unset fails naming the NextN draft head kept off the device; the hybrid_mtp forms' loads, the seat installed, are its control")]
 def test_gpu_resident_hybrid_mtp_head_off_refused(t : T?) {
     own_load("a load the product refuses: the NextN head with no draft seat")
-    return if (!family_on(t, "qwen35") || !discrete_home_asked())
+    return if (!family_on(t, "qwen35"))
+    if (!discrete_home_asked()) {
+        t |> skip("no discrete home is asked: the NextN head seat's refusal is a discrete home's upload")
+        return
+    }
     let path = path_join(models_dir(), MTP_CARRY_FILE)
     return if (!model_available(t, path))
     let seat = unset_rdec_draft()
@@ -1049,7 +1057,7 @@ def test_gpu_resident_hybrid_mtp_head_off_refused(t : T?) {
     t |> success(find(why, "NextN draft head stays off the device") >= 0, "the load fails naming the head kept off the device: '{why}'")
 }
 
-[test(description = "A Qwen3.5-0.8B-MTP load that takes no NextN head, on whatever home the run asks, holds the trunk alone - no head layer and no eh_proj plane - and decodes plain; asking speculation of it, a scheduler's mtp or a round, fails naming the head-off load; the hybrid_mtp forms' loads, the head taken, are its control")]
+[test(description = "A Qwen3.5-0.8B-MTP load that takes no NextN head, on whatever home the run asks, holds the trunk alone - no head layer and no eh_proj plane - and decodes plain; asking speculation of it, a scheduler's mtp, a one-row round or a k-deep one, fails naming the head-off load; the hybrid_mtp forms' loads, the head taken, are its control")]
 def test_gpu_resident_hybrid_mtp_nextn_off(t : T?) {
     own_load("asserts on the load itself - the staged planes it lands on: the trunk alone under the head-off ask, on whatever home the run asks")
     return if (!family_on(t, "qwen35"))
@@ -1075,6 +1083,10 @@ def test_gpu_resident_hybrid_mtp_nextn_off(t : T?) {
                 mtp_spec_eval(m, s, DRAFT_TOKEN, acc)
             }
             t |> success(find(round, "speculation is asked of a model loaded without its NextN draft head") >= 0, "a round fails by name: '{round}'")
+            let deep = panic_text() $ {
+                mtp_spec_round_k(m, s, DRAFT_TOKEN, 3l)
+            }
+            t |> success(find(deep, "speculation is asked of a model loaded without its NextN draft head") >= 0, "a k-deep round fails by name: '{deep}'")
         }
     }
 }
@@ -1082,7 +1094,11 @@ def test_gpu_resident_hybrid_mtp_nextn_off(t : T?) {
 [test(description = "On a discrete home a Qwen3.5-0.8B-MTP gguf streamed live onto the device taking no NextN head, dropped and re-armed as a slot switch does it while the process takes the head again, streams back with no head: the re-arm re-parses under the load's own ask, so it serves the trunk and decodes plain, and a speculative ask of the model still fails naming the head-off load")]
 def test_gpu_resident_hybrid_mtp_nextn_off_rearm(t : T?) {
     own_load("asserts on the live load itself and on its re-arm: the gguf streamed with no head, then streamed again under another process ask")
-    return if (!family_on(t, "qwen35") || !discrete_home_asked())
+    return if (!family_on(t, "qwen35"))
+    if (!discrete_home_asked()) {
+        t |> skip("no discrete home is asked: the live gguf's re-arm streams onto a discrete home")
+        return
+    }
     let path = path_join(models_dir(), MTP_CARRY_FILE)
     return if (!model_available(t, path))
     with_dasllama_jobque_() {

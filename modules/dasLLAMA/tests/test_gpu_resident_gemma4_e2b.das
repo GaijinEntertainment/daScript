@@ -522,7 +522,11 @@ def private release_within(t : T?; tag : string;
 [test(description = "On a discrete home a gemma-4-E2B Q8_0 load with the device token gather off fails naming the per-layer embedding table, which the lane carries on the device alone; the gather-on loads of the same file are its control", standalone = "own_load: a load the product refuses")]
 def test_gpu_resident_gemma4_e2b_gather_off_refused(t : T?) {
     own_load("a load the product refuses: the gather off on a per-layer-embedding model")
-    return if (!family_on(t, "gemma4e") || !discrete_home_asked())
+    return if (!family_on(t, "gemma4e"))
+    if (!discrete_home_asked()) {
+        t |> skip("no discrete home is asked: the per-layer embedding table's refusal is a discrete home's load")
+        return
+    }
     let path = path_join(models_dir(), "gemma-4-E2B-it-Q8_0.gguf")
     return if (!model_available(t, path))
     var why = ""

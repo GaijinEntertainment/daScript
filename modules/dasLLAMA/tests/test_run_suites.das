@@ -1572,6 +1572,24 @@ def test_disk_floor(t : T?) {
     t |> success(find(why, "/root/models has 2.0 GB free, under the {DISK_FLOOR_GB} GB a child starts with") == 0, why)
 }
 
+[test(description = "A run whose models and scratch folders hold less than DISK_FLOOR_GB free stops ahead of its first child by name - the DISK line with the room it read, no child started - and exits red; with the floor met the same run starts its children")]
+def test_disk_stopped_run(t : T?) {
+    if (get_platform_name() == "windows") {
+        t |> skip("the dry run stands in a POSIX no-op binary for the child")
+        return
+    }
+    var low : string
+    t |> success(run_runner("--area infra --das /usr/bin/true --free-gb 1", low) != 0, "a run under the floor exits red:\n{low}")
+    let line_at = find(low, "DISK failed_dasllama_lint_require.das: ")
+    let line = line_at < 0 ? "" : slice(low, line_at, find(low, "\n", line_at))
+    t |> success(find(line, "has 1.0 GB free, under the {DISK_FLOOR_GB} GB a child starts with") > 0 && find(line, "the run stops here, no later file runs") > 0,
+        "the DISK line names the first child and the room it read, and stops the run:\n{low}")
+    t |> success(find(low, "START ") < 0, "... and no child starts:\n{low}")
+    var met : string
+    t |> equal(run_runner("--area infra --das /usr/bin/true --free-gb 1000", met), 0, "control: with the floor met the run exits clean:\n{met}")
+    t |> success(find(met, "START ") >= 0 && find(met, "the run stops here") < 0, "... and starts its children:\n{met}")
+}
+
 [test(description = "A run is INCOMPLETE where a model file it names is missing or a cell skipped for a missing model or fixture, its exit RUN_INCOMPLETE_EXIT unless --allow-missing; a run whose skips are arm filters, another home's cells or an absent device stays complete; a failure count exits as itself, capped under RUN_INCOMPLETE_EXIT")]
 def test_run_incomplete_rule(t : T?) {
     let none : array<string>

@@ -149,8 +149,8 @@ directory before every `run` (`pod_fleet.das -- fetch` alone), its room the volu
 home against its pod's disk (`room_command`: the bytes of the files the home's `--list-models` names that are not yet
 copies on the pod, the volume cache past what the pod holds, `df` of the root disk) and starts no home when one would not
 fit with `ROOM_HEADROOM_GB` to spare, naming the GB needed and free (`room_refusal`). In a run, a child starts only with
-`DISK_FLOOR_GB` free under the models and scratch folders: under it the run stops by name (`DISK`), so a full disk never
-reads as the tests' reds. A pod runs no
+`DISK_FLOOR_GB` free under the models and scratch folders (`--free-gb N` reads N GB where their filesystem cannot say):
+under it the run stops by name (`DISK`), so a full disk never reads as the tests' reds. A pod runs no
 category of `FLEET_SKIPPED_CATEGORIES` (`flash-next`, `glm45-air`: too big for a pod) unless the fleet's `--args` name it
 by `--category`: its files are never planned, fetched or missing there, and the fetch's line names what it left out.
 
@@ -4638,7 +4638,9 @@ off-board row and no on-box parity oracle), and the fetch of a run's missing mod
 `--run`): `test_fetch_plan` (a file's kind by its entry - url, quantize recipe, other recipe, none -, a fetched row's
 absent companions once, the bytes, the list read back, each kind's line, the room refusal, `NEEDS-ACCESS` on a 401 or
 403), `test_fetch_plan_type_sibling` (a file no row names that a row's recipe makes with its type swapped: unfetchable,
-said so, hosted nowhere) and `test_fetch_download_online` (the smallest pinned huggingface.co file into the test's
+said so, hosted nowhere), `test_fetch_census_exits` (`--run`'s exits - 2 on a failed census or a plan past the room, 1 on
+a failed fetch - and a partial file holding an HTTP error's body removed, against an in-process server answering 404) and
+`test_fetch_download_online` (the smallest pinned huggingface.co file into the test's
 scratch directory at its pin; an offline box skips loudly); the test fixtures (`test_fixtures_pinned`: each pinned at a
 commit, no spec row or provenance entry) and the verify walk (`test_fetch_walk_holds_the_fixtures`: every provenance
 entry and fixture once, none on the board's walk). The download rail's own offline cell is
@@ -4752,7 +4754,8 @@ other binaries' folders removed on the runner's own binary alone, no folder for 
 cannot be stat'd, the child command carrying it), the model files a run names that a directory lacks
 (`test_missing_models`: whole quoted names, a fixture's among them, none once the directory holds them; `model_paths`
 dropping a climb, an absolute, a drive and a backslash path and the bare `.gguf` suffix), the census a fetch reads
-(`test_disk_floor`: a child starts only with `DISK_FLOOR_GB` free; `test_spec_walk_census`: the parity walker's rows - a category's under its run alone - are in the census;
+(`test_disk_floor`: a child starts only with `DISK_FLOOR_GB` free; `test_disk_stopped_run`: a run under it, the room
+given by `--free-gb`, stops on its `DISK` line with no child started; `test_spec_walk_census`: the parity walker's rows - a category's under its run alone - are in the census;
 `test_run_census_reads_once`: over every standing area, a census, each child's opened files and pass stamp and the
 model list read no source and stat no model path twice, a second census reads nothing, the `DISK` line says the counts;
 `test_census_inherited_dry_run`: a whole-area dry run under an inherited family, arm or category filter hands the census
