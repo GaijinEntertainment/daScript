@@ -1510,6 +1510,36 @@ namespace das {
     bool InferTypes::canVisitMakeArrayIndex(ExprMakeArray *, int, Expression *init, bool) {
         return !(init->rtti_isConstant() && init->type);
     }
+    void InferTypes::inferMakeArrayType(ExprMakeArray *expr, Expression *typeSource) {
+        TypeDeclPtr mkt = nullptr;
+        if (!expr->gen2 && expr->makeType->baseType==Type::tFixedArray && typeSource->type->baseType!=Type::tFixedArray) {
+            if (expr->makeType->firstType->baseType!=Type::tFixedArray && expr->makeType->fixedDim == TypeDecl::dimAuto) {
+                auto infT = new TypeDecl(*expr->makeType->firstType);
+                mkt = TypeDecl::inferGenericType(infT, typeSource->type, false, false, nullptr);
+                if (mkt) {
+                    mkt = makeFixedArrayTypeDecl(int32_t(expr->values.size()), mkt);
+                }
+            }
+        } else {
+            mkt = TypeDecl::inferGenericType(expr->makeType, typeSource->type, false, false, nullptr);
+        }
+        if (!mkt) {
+            error("array type can't be inferred, " + describeType(expr->makeType) + " = " + describeType(typeSource->type), "", "",
+              typeSource->at, CompilationError::not_resolved_yet_array_type);
+            return;
+        }
+        mkt->ref = false;
+        mkt->constant = false;
+        TypeDecl::applyAutoContracts(mkt, typeSource->type);
+        if (mkt->isVoid()) {
+            error("array element type can't be void", "", "",
+                  typeSource->at, CompilationError::invalid_array);
+            return;
+        }
+        expr->makeType = mkt;
+        if ( !expr->makeType->at.fileInfo ) expr->makeType->at = expr->at;
+        reportAstChanged();
+    }
     ExpressionPtr InferTypes::visitMakeArrayIndex(ExprMakeArray *expr, int index, Expression *init, bool last) {
         if (expr->makeType && expr->makeType->isExprType()) {
             return Visitor::visitMakeArrayIndex(expr, index, init, last);
@@ -1520,36 +1550,8 @@ namespace das {
         if (!expr->recordType) {
             if (index == 0) {
                 if (init->type && !init->type->isAutoOrAlias()) {
-                    // blah[] vs blah
-                    TypeDeclPtr mkt = nullptr;
-                    if (!expr->gen2 && expr->makeType->baseType==Type::tFixedArray && init->type->baseType!=Type::tFixedArray) {
-                        if (expr->makeType->firstType->baseType!=Type::tFixedArray && expr->makeType->fixedDim == TypeDecl::dimAuto) {
-                            auto infT = new TypeDecl(*expr->makeType->firstType);
-                            mkt = TypeDecl::inferGenericType(infT, init->type, false, false, nullptr);
-                            if (mkt) {
-                                mkt = makeFixedArrayTypeDecl(int32_t(expr->values.size()), mkt);
-                            }
-                        }
-                    } else {
-                        mkt = TypeDecl::inferGenericType(expr->makeType, init->type, false, false, nullptr);
-                    }
-                    if (!mkt) {
-                        error("array type can't be inferred, " + describeType(expr->makeType) + " = " + describeType(init->type), "", "",
-                          init->at, CompilationError::not_resolved_yet_array_type);
-                    } else {
-                        mkt->ref = false;
-                        mkt->constant = false;
-                        TypeDecl::applyAutoContracts(mkt, init->type);
-                        if (mkt->isVoid()) {
-                            error("array element type can't be void", "", "",
-                                  init->at, CompilationError::invalid_array);
-                            return Visitor::visitMakeArrayIndex(expr, index, init, last);
-                        }
-                        expr->makeType = mkt;
-                        if ( !expr->makeType->at.fileInfo ) expr->makeType->at = expr->at;
-                        reportAstChanged();
-                        return Visitor::visitMakeArrayIndex(expr, index, init, last);
-                    }
+                    // ARCHITECTURE_INFER.md#literal-takes-target-type
+                    if (!holdsUntypedNull(init)) inferMakeArrayType(expr, init);
                 } else {
                     error("can't infer array auto type, first element type is undefined", "", "",
                       init->at, CompilationError::not_resolved_yet_array_type);
@@ -1642,6 +1644,15 @@ namespace das {
             return Visitor::visit(expr);
         }
         if (!expr->recordType) {
+            // ARCHITECTURE_INFER.md#literal-takes-target-type
+            if (expr->makeType && expr->makeType->isAuto() && holdsUntypedNull(expr->values[0])) {
+                Expression *source = nullptr;
+                for (auto &value : expr->values) {
+                    if (!value->type || value->type->isAutoOrAlias()) return Visitor::visit(expr);
+                    if (!source && !holdsUntypedNull(value)) source = value;
+                }
+                inferMakeArrayType(expr, source ? source : expr->values[0]);
+            }
             return Visitor::visit(expr);
         }
         if (expr->recordType->isVariant()) {

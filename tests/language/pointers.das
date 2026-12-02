@@ -717,6 +717,147 @@ def test_reinterpret_through_a_reinterpret_of_another_slot(t : T?) {
     t |> equal(sum_bits_through_uint64(g_reinterpret_real, 1.0lf), 4611686018427387904l)
 }
 
+struct NullHolder {
+    slots : int? [2]
+}
+
+var g_null_pair : int? [2] = fixed_array(null, null)
+
+def null_pair() : int? [2] => fixed_array(null, null)
+
+[test(description = "a fixed array and an array literal of nulls take the pointer type of what they initialize: a local, a global, a struct field, an assignment, a move, a return and a tuple element")]
+def test_null_literal_takes_the_destination_pointer_type(t : T?) {
+    t |> run("fixed array") @(t : T?) {
+        var local : int? [2] = fixed_array(null, null)
+        t |> success(local[0] == null && local[1] == null)
+        t |> success(g_null_pair[0] == null && g_null_pair[1] == null)
+        var x = 1
+        var later : int? [2]
+        later[0] = unsafe(addr(x))
+        later = fixed_array(null, null)
+        t |> success(later[0] == null)
+        let returned = null_pair()
+        t |> success(returned[1] == null)
+        var holder = NullHolder(slots = fixed_array(null, null))
+        t |> success(holder.slots[0] == null)
+    }
+    t |> run("array") @(t : T?) {
+        let list : array<int?> <- [null, null]
+        t |> equal(length(list), 2)
+        t |> success(list[0] == null && list[1] == null)
+        var again : array<int?>
+        again |> push(null)
+        unsafe {
+            delete again
+        }
+        again <- [null, null, null]
+        t |> equal(length(again), 3)
+    }
+    t |> run("tuple element") @(t : T?) {
+        var pair : tuple<int? [2]; int> = (fixed_array(null, null), 7)
+        t |> success(pair._0[0] == null && pair._0[1] == null)
+        t |> equal(pair._1, 7)
+    }
+}
+
+[test(description = "a container literal that starts with null takes its element type from the first element that is not null, a null table value takes the value type of the other pairs, and a literal of nulls alone stays void?")]
+def test_null_first_literal_takes_the_first_typed_element(t : T?) {
+    var x = 5
+    var px = unsafe(addr(x))
+    t |> run("fixed array") @(t : T?) {
+        var first_null = fixed_array(null, px)
+        t |> equal(typeinfo typename(first_null), "int?[2]")
+        t |> success(first_null[0] == null)
+        t |> equal(*first_null[1], 5)
+        var typed : int? [3] = fixed_array(null, null, px)
+        t |> equal(*typed[2], 5)
+        t |> equal(typeinfo typename(fixed_array(null, null)), "void?[2]")
+    }
+    t |> run("array") @(t : T?) {
+        let list <- [null, null, px]
+        t |> equal(typeinfo typename(list), "array<int?> const")
+        t |> equal(length(list), 3)
+        t |> equal(*list[2], 5)
+    }
+    t |> run("table") @(t : T?) {
+        let null_first <- { 1 => null, 2 => px }
+        t |> equal(typeinfo typename(null_first), "table<int;int?> const")
+        t |> equal(length(null_first), 2)
+        let null_last <- { 1 => px, 2 => null }
+        t |> equal(length(null_last), 2)
+        t |> success((null_last?[2] ?? px) == null)
+    }
+}
+
+struct NullGridHolder {
+    grid : int? [2][2]
+}
+
+def null_grid() : int? [2][2] => fixed_array(fixed_array(null, null), fixed_array(null, null))
+
+[test(description = "a nested fixed array or array literal of nulls takes the pointer type of what it initializes at every level: a local, a struct field and a return value")]
+def test_nested_null_literal_takes_the_destination_pointer_type(t : T?) {
+    var x = 5
+    var px = unsafe(addr(x))
+    var matrix : int? [2][2] = fixed_array(fixed_array(null, null), fixed_array(null, null))
+    t |> equal(typeinfo typename(matrix), "int?[2][2]")
+    matrix[1][0] = px
+    t |> equal(*matrix[1][0], 5)
+    t |> success(matrix[0][1] == null)
+    var rows : array<array<int?>> <- [[null, null], [null]]
+    t |> equal(typeinfo typename(rows), "array<array<int?>>")
+    rows[1][0] = px
+    t |> equal(*rows[1][0], 5)
+    t |> equal(length(rows[0]), 2)
+    var mixed : array<int? [2]> <- [fixed_array(null, null), fixed_array(null, null)]
+    t |> equal(typeinfo typename(mixed), "array<int?[2]>")
+    mixed[0][1] = px
+    t |> equal(*mixed[0][1], 5)
+    var holder = NullGridHolder(
+        grid = fixed_array(fixed_array(null, null), fixed_array(null, null)))
+    t |> success(holder.grid[1][1] == null)
+    holder.grid = null_grid()
+    holder.grid[0][0] = px
+    t |> equal(*holder.grid[0][0], 5)
+}
+
+var g_late_cell = 7
+
+def null_cells(cells : int? [2]) : int => (cells[0] == null ? 1 : 0) + (cells[1] == null ? 1 : 0)
+
+[test(description = "a literal of one null is void? with nothing to name its type and takes a declared pointer type, and a null-first literal waits for an element that is typed in a later pass")]
+def test_single_null_and_late_typed_element(t : T?) {
+    var x = 5
+    var px = unsafe(addr(x))
+    t |> equal(typeinfo typename(fixed_array(null)), "void?[1]")
+    var one : int? [1] = fixed_array(null)
+    t |> equal(typeinfo typename(one), "int?[1]")
+    t |> success(one[0] == null)
+    one[0] = px
+    t |> equal(*one[0], 5)
+    let only <- [null]
+    t |> equal(typeinfo typename(only), "array<void?> const")
+    t |> equal(length(only), 1)
+    var late = fixed_array(null, late_cell())
+    t |> equal(typeinfo typename(late), "int?[2]")
+    t |> success(late[0] == null)
+    t |> equal(*late[1], 7)
+    late[0] = px
+    t |> equal(*late[0], 5)
+}
+
+def late_cell() => unsafe(addr(g_late_cell))
+
+[test(description = "a literal of nulls for a void? destination stays void?, and as a call argument fixed_array<int?>(null, null) names the pointer type")]
+def test_null_literal_void_destination_and_argument(t : T?) {
+    var x = 5
+    var raw : void? [2] = fixed_array(null, null)
+    t |> equal(typeinfo typename(raw), "void?[2]")
+    raw[0] = unsafe(addr(x))
+    t |> success(raw[0] != null && raw[1] == null)
+    t |> equal(null_cells(fixed_array<int?>(null, null)), 2)
+}
+
 class IdClass {
     def test_method() {
         pass

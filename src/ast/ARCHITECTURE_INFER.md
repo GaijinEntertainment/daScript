@@ -25,6 +25,15 @@ reports any incompatibility; an auto literal the destination cannot take is a mi
 the call site reports as a default argument that does not match the signature and every other
 site leaves to the same ordinary check.
 
+A null in a container literal has no `auto` to resolve, and a literal of nulls alone is typed
+`void?`. `seedNullLiteralFromTarget` gives each such null the pointee type of its destination
+(`ExprConstPtr::ptrType`) and the literal that element type, a nested literal level by level,
+at the sites below and at a `let` or global initializer; an array literal's `to_array_move`
+call goes back to its generic name for the next pass to instance. A table literal is not
+seeded, because the instance its `void?` form made answers the new call too; nor is a call
+argument, whose candidate is chosen by a type the literal does not have yet. With no
+destination, the first element that holds no untyped null types the literal (`inferMakeArrayType`).
+
 The destinations that seed are: a call's argument, once a single candidate function is chosen
 (`inferFunctionCall`); an `invoke` argument, against the block, lambda or function type's
 parameter - class and struct method calls lower to `invoke`, so this is the method-call path;

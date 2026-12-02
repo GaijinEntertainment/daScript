@@ -1809,8 +1809,94 @@ namespace das {
     }
 
     // ARCHITECTURE_INFER.md#literal-takes-target-type
+    bool InferTypes::holdsUntypedNull(const Expression *value) {
+        if (value->rtti_isNullPtr()) {
+            auto cptr = static_cast<const ExprConstPtr *>(value);
+            return !cptr->isSmartPtr && !cptr->ptrType;
+        }
+        if (value->rtti_isMakeTuple()) {
+            for (auto &element : static_cast<const ExprMakeTuple *>(value)->values) {
+                if (holdsUntypedNull(element)) return true;
+            }
+        }
+        return false;
+    }
+    bool InferTypes::seedNullElement(Expression *value, const TypeDeclPtr &elementType) {
+        if (!elementType || elementType->isAutoOrAlias()) return false;
+        if (value->rtti_isNullPtr()) {
+            auto cptr = static_cast<ExprConstPtr *>(value);
+            if (cptr->isSmartPtr || cptr->ptrType) return false;
+            if (!elementType->isPointer() || elementType->smartPtr) return false;
+            if (!elementType->firstType || elementType->firstType->isVoid()) return false;
+            cptr->ptrType = new TypeDecl(*elementType->firstType);
+            cptr->type = new TypeDecl(Type::tPointer, cptr->at);
+            cptr->type->firstType = new TypeDecl(*cptr->ptrType);
+            cptr->type->constant = cptr->type->firstType->constant;
+            reportAstChanged();
+            return true;
+        }
+        if (value->rtti_isMakeTuple() && elementType->baseType == Type::tTuple) {
+            auto mkTuple = static_cast<ExprMakeTuple *>(value);
+            if (mkTuple->values.size() != elementType->argTypes.size()) return false;
+            bool seeded = false;
+            for (size_t i = 0, is = mkTuple->values.size(); i != is; ++i) {
+                seeded |= seedNullElement(mkTuple->values[i], elementType->argTypes[i]);
+            }
+            return seeded;
+        }
+        return seedNullLiteralFromTarget(value, elementType) == SeedLiteral::seeded;
+    }
+    bool InferTypes::seedNullArray(ExprMakeArray *mka, const TypeDeclPtr &elementType) {
+        bool seeded = false;
+        for (auto &value : mka->values) {
+            seeded |= seedNullElement(value, elementType);
+        }
+        if (seeded) {
+            mka->makeType = new TypeDecl(*elementType);
+            mka->makeType->ref = false;
+            mka->makeType->constant = false;
+            mka->constValues = false;
+        }
+        return seeded;
+    }
+    // ARCHITECTURE_INFER.md#literal-takes-target-type
+    InferTypes::SeedLiteral InferTypes::seedNullLiteralFromTarget(Expression *arg, const TypeDeclPtr &target) {
+        if (!arg || !target || target->isAutoOrAlias()) return SeedLiteral::untouched;
+        if (arg->rtti_isMakeTuple()) {
+            auto mkTuple = static_cast<ExprMakeTuple *>(arg);
+            if (target->baseType != Type::tTuple || mkTuple->values.size() != target->argTypes.size()) return SeedLiteral::untouched;
+            auto result = SeedLiteral::untouched;
+            for (size_t i = 0, is = mkTuple->values.size(); i != is; ++i) {
+                if (seedNullLiteralFromTarget(mkTuple->values[i], target->argTypes[i]) == SeedLiteral::seeded) {
+                    result = SeedLiteral::seeded;
+                }
+            }
+            return result;
+        }
+        if (arg->rtti_isMakeArray()) {
+            auto mka = static_cast<ExprMakeArray *>(arg);
+            if (!mka->gen2 || target->baseType != Type::tFixedArray || !target->firstType) return SeedLiteral::untouched;
+            return seedNullArray(mka, target->firstType) ? SeedLiteral::seeded : SeedLiteral::untouched;
+        }
+        if (!arg->rtti_isCall()) return SeedLiteral::untouched;
+        auto call = static_cast<ExprCall *>(arg);
+        if (!call->func || call->arguments.size() != 1) return SeedLiteral::untouched;
+        auto literal = call->arguments[0];
+        if (!literal->rtti_isMakeArray() || literal->rtti_isMakeTuple()) return SeedLiteral::untouched;
+        auto mka = static_cast<ExprMakeArray *>(literal);
+        if (!mka->gen2 || target->baseType != Type::tArray || !target->firstType) return SeedLiteral::untouched;
+        if (!call->func->isBuiltinGenericInstance("to_array_move")) return SeedLiteral::untouched;
+        if (!seedNullArray(mka, target->firstType)) return SeedLiteral::untouched;
+        call->name = "to_array_move";
+        call->func = nullptr;
+        call->type = nullptr;
+        return SeedLiteral::seeded;
+    }
+
+    // ARCHITECTURE_INFER.md#literal-takes-target-type
     InferTypes::SeedLiteral InferTypes::seedAutoLiteralFromTarget(Expression *arg, const TypeDeclPtr &target) {
         if (!arg || !target || target->isAutoOrAlias()) return SeedLiteral::untouched;
+        if (!arg->rtti_isMakeTuple() && seedNullLiteralFromTarget(arg, target) == SeedLiteral::seeded) return SeedLiteral::seeded;
         if (arg->rtti_isMakeTuple() && target->baseType == Type::tTuple) {
             auto mkTuple = static_cast<ExprMakeTuple*>(arg);
             if (mkTuple->values.size() != target->argTypes.size()) return SeedLiteral::untouched;
