@@ -238,8 +238,10 @@ resolves the module through the following chain (in order):
 1. **Parse** the require path: ``top = "foo"``, ``mod_name = "bar"``
 2. **daslib** — if ``top == "daslib"``, resolve from the ``daslib/``
    directory
-3. **Static modules** — try ``NATIVE_MODULE`` macro matches (compiled
-   into the static binary only)
+3. **Compiled-in modules** — try ``NATIVE_MODULE`` macro matches, the
+   rows the binary carries for the modules of the tree it was built
+   from; a row of a module folder that ``-load_module`` or
+   ``<project_root>/modules/`` shadows resolves under that folder
 4. **Dynamic modules** — try ``g_dyn_modules_resolve`` entries
    populated by ``.das_module`` scripts via ``register_native_path``
 5. **Extra roots** — try the ``extraRoots`` map (set by the host
@@ -476,7 +478,8 @@ that keeps the tree elsewhere calls ``setDasRoot`` first.
 Each entry in ``load_modules`` is the path to a single module folder
 (the one containing ``.das_module``), bypassing the
 ``<project_root>/modules/<name>`` scan.  Path basenames shadow same-named
-entries from dasroot and project_root.  This is the C++ equivalent of
+entries from dasroot and project_root, and every ``require`` of a shadowed
+module resolves under the folder that shadows it.  This is the C++ equivalent of
 daslang's ``-load_module <path>`` CLI flag (repeatable).
 
 

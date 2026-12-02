@@ -361,7 +361,7 @@ namespace das {
         AstSerializer & serializeModule ( Module & module, bool already_exists );
 
         static constexpr uint32_t getVersion () {
-            return 303;   // 303: a regex set rejects a range out of order or over a class
+            return 304;   // 304: a shadowed module folder serves its compiled-in require rows
         }
 
         void serializeProgram ( ProgramPtr program, ModuleGroup & libGroup ) noexcept;

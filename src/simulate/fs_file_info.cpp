@@ -4,6 +4,7 @@
 #include "daScript/misc/sysos.h"
 #include "daScript/misc/dep_recorder.h"
 #include "daScript/ast/ast.h"
+#include "daScript/ast/dyn_modules.h"
 #include "daScript/simulate/aot_builtin_fio.h"
 
 #define DASLIB_MODULE_NAME  "daslib"
@@ -181,7 +182,7 @@ namespace das {
     void FsFileAccess::introduceNativeModules () {
         #define NATIVE_MODULE(category, subdir_name, dir_name, das_name) \
             { \
-                string nativePath = getDasRoot() + "/modules/" + #dir_name + "/" + #subdir_name + "/" + #das_name + ".das"; \
+                string nativePath = native_module_file(#dir_name, #subdir_name, #das_name); \
                 introduceFileFromDisk(nativePath, nativePath); \
             }
         #include "modules/external_resolve.inc"
@@ -197,7 +198,7 @@ namespace das {
         string path = last_np == np ? "" : req.substr(np + 1, last_np - np - 1);
         #define NATIVE_MODULE(category, subdir_name, dir_name, das_name) \
             if ( top == #category && mod_name == #das_name && (path.empty() || path == #subdir_name) ) { \
-                string nativePath = getDasRoot() + "/modules/" + #dir_name + "/" + #subdir_name + "/" + #das_name + ".das"; \
+                string nativePath = native_module_file(#dir_name, #subdir_name, #das_name); \
                 return introduceFileFromDisk(nativePath, nativePath); \
             }
         #include "modules/external_resolve.inc"
@@ -278,7 +279,7 @@ namespace das {
             #define NATIVE_MODULE(category, subdir_name, dir_name, das_name) \
                 if ( top==#category && mod_name==#das_name && (path.empty() || path == #subdir_name) ) { \
                     info.moduleName = mod_name; \
-                    info.fileName = getDasRoot() + "/modules/" + #dir_name + "/" + #subdir_name + "/" + #das_name + ".das"; \
+                    info.fileName = native_module_file(#dir_name, #subdir_name, #das_name); \
                     return info; \
                 }
             #include "modules/external_resolve.inc"

@@ -53,4 +53,6 @@ DAS_API string registered_dynamic_module_name(const char * path, const char * cp
 DAS_API vector<string> dynamic_module_artifacts();
 DAS_API void clear_deferred_dynamic_modules();                      // the rows are the scan's: cleared at scan start and at shutdown
 DAS_CC_API void ignore_dynamic_module_manifests(bool ignore);
+// src/ast/ARCHITECTURE_MODULE_SCAN.md#shadowed-module-folder
+DAS_API string native_module_file(const char * dir_name, const char * subdir_name, const char * das_name);
 }

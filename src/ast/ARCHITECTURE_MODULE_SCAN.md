@@ -195,10 +195,10 @@ host that calls the registrar without reading the vintage first.
 ## One scan per process {#one-scan-per-process}
 
 The scan's state belongs to the process, not to an environment: the deferred rows and their
-loader, the rows still pending a retry, the registered modules and native paths, the module
-groups, and the replayed manifests waiting for a module name. A scan starts by clearing the
-deferred rows and those manifests, and the shutdown of any environment clears the deferred rows
-and removes the loader (`#module-scan-manifest` says what each is for). A process therefore
+loader, the rows still pending a retry, the registered modules and native paths, the shadowed
+module folders, the module groups, and the replayed manifests waiting for a module name. A scan
+starts by clearing the deferred rows, those manifests and the shadowed folders, and the shutdown
+of any environment clears the deferred rows and removes the loader (`#module-scan-manifest` says what each is for). A process therefore
 scans in one environment, on the thread that initializes it, before another thread compiles. A
 second environment that scans drops the first one's deferred rows, and one that shuts down
 takes the rows and the loader from the rest, so several environments that each scan a module
@@ -207,5 +207,32 @@ tree of their own are not a supported setup
 than the scanning one reaches is guarded - the deferred rows and the module groups by a mutex
 each, the loader as an atomic, a deferred load by a lock of its own - because a compile on one
 thread loads a deferred module while a running script on another asks `has_module`. The
-pending rows, the registered modules and paths and the waiting manifests take no lock: the scan
-writes them.
+pending rows, the registered modules and paths, the shadowed folders and the waiting manifests
+take no lock: the scan writes them. The registered paths and the shadowed folders stay as the
+scan left them until the next scan: a compile reads both.
+
+## A shadowed module folder {#shadowed-module-folder}
+
+A `require top/name` is resolved by `FsFileAccess::getModuleInfo` in this order: the project
+file's `module_get`, the file-path forms, `daslib/`, the `NATIVE_MODULE` rows compiled into the
+binary, the rows a descriptor registered at run time (`register_native_path`), the host's extra
+roots, `dastest/`. A compiled-in row names a module folder and a file inside it, and its file
+is built when the row is asked: `<dasroot>/modules/<folder>/<subdir>/<name>.das`.
+
+A module folder is shadowed when a folder of the same name is passed with `-load_module`, or
+a folder of that name sits under `<project_root>/modules/`; `-load_module` wins over the project root. The scan
+skips the shadowed folder's descriptor, and it records the pair in `g_shadowed_module_folders`,
+folder name to shadowing folder. `native_module_file` answers every compiled-in row from that
+map, so a row of a shadowed folder resolves under the folder that shadows it. Every require
+the module serves then comes from one tree: the files the local descriptor registers, and the
+files only the binary's rows name. A file the local folder lacks is a missing prerequisite, not
+the installed file. Names compare as the file system does: folded to lower case on Windows and
+macOS, exact on Linux. A folder named by `--disable-module` shadows nothing, by either route:
+the scan loads no descriptor for it, and its rows stay on the installed folder. A folder with
+no `.das_module` in it shadows nothing: it is not a copy of the module, only a folder of that
+name - a test tree that mirrors `modules/<name>/tests` under its temporary root is one. The scan
+loads the installed descriptor as if the folder were not there.
+
+The rows are asked before the registered paths, so skipping the descriptor alone is half a
+shadow: a name with a row stays on the installed folder, a name only the local descriptor
+registers goes to the local one, and the program compiles against a mix of the two trees.

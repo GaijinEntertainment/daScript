@@ -71,11 +71,14 @@ def make_groups_fixture(tmp : string) : GroupsFixture {
     )
 }
 
-def write_driver(fx : GroupsFixture; name : string; requires : string; expr : string) : string {
-    let path = path_join(fx.tmp, name)
+def write_driver(tmp, name, requires, expr : string) : string {
+    let path = path_join(tmp, name)
     fwrite(path, driver(requires, expr))
     return path
 }
+
+def write_driver(fx : GroupsFixture; name : string; requires : string; expr : string) : string =>
+    write_driver(fx.tmp, name, requires, expr)
 
 def run_driver(fx : GroupsFixture; script : string; var out : string&;
                cache : string = "-no-module-cache") : int =>
@@ -1637,4 +1640,91 @@ def test_late_require_keeps_global_offsets(t : T?) {
     t |> success(late != null)
     t |> equal(g_a, 1)
     t |> equal(read_c(), 3)
+}
+
+let SHADOW_DESCRIPTOR = ("options gen2\nrequire daslib/fio\n\n[export]\n" +
+    "def initialize(project_path : string) \{\n" +
+    "    register_native_path(\"lr1\", \"lr1\", \"\{project_path\}/lr1/lr1.das\")\n" +
+    "    register_native_path(\"lr1\", \"extra\", \"\{project_path\}/lr1/extra.das\")\n" +
+    "\}\n")
+def shadow_lr1(marker : string) : string =>
+    ("options gen2\nmodule lr1\ndef public lr1_copy_marker() : string \{\n" +
+    "    return \"{marker}\"\n\}\n")
+let SHADOW_EXTRA = ("options gen2\nmodule extra\n" +
+    "def public extra_marker() : string \{\n    return \"extra\"\n\}\n")
+let SHADOW_GBNF = ("options gen2\nmodule gbnf\n" +
+    "def public gbnf_copy_marker() : string \{\n    return \"gbnf\"\n\}\n")
+
+// its descriptor registers lr1 and extra, a file the tree lacks;
+// gbnf only the binary's own rows name
+def make_shadow_copy(folder : string; marker : string = "copy") {
+    let lr1Dir = path_join(folder, "lr1")
+    var merr : string
+    mkdir_rec(lr1Dir, merr)
+    fwrite(path_join(folder, ".das_module"), SHADOW_DESCRIPTOR)
+    fwrite(path_join(lr1Dir, "lr1.das"), shadow_lr1(marker))
+    fwrite(path_join(lr1Dir, "extra.das"), SHADOW_EXTRA)
+    fwrite(path_join(lr1Dir, "gbnf.das"), SHADOW_GBNF)
+}
+
+[test(description = "A folder that shadows an in-tree module, by -load_module or under the project root, serves every require of that module: the files its descriptor registers, a file only the binary's own rows name, and a missing file is an error and not the tree's copy; -load_module wins over the project root; a folder named by --disable-module, a file named as a module, and a folder with no descriptor shadow nothing", timeout = 1200)]
+def test_shadowed_module_folder(t : T?) {
+    var terr : string
+    let tmp = create_temp_directory("das_module_shadow", terr)
+    if (empty(tmp)) {
+        t |> failure("create_temp_directory: {terr}")
+        return
+    }
+    let copy = path_join(tmp, "dasLR1")
+    let project = path_join(tmp, "project")
+    make_shadow_copy(copy)
+    make_shadow_copy(path_join(path_join(project, "modules"), "dasLR1"))
+    let exe = "{trace_prefix()}\"{das_exe()}\" -dasroot \"{get_das_root()}\" -no-module-cache"
+    let both = write_driver(tmp, "both.das", "require lr1/lr1\nrequire lr1/extra",
+        "lr1_copy_marker() + extra_marker()")
+    var out : string
+    run_child_reported(t, "-load_module", "{exe} -load_module \"{copy}\" \"{both}\"", out,
+        "PROBE copyextra")
+    run_child_reported(t, "project root", "{exe} -project_root \"{project}\" \"{both}\"", out,
+        "PROBE copyextra")
+    let loaded = path_join(path_join(tmp, "loaded"), "dasLR1")
+    make_shadow_copy(loaded, "loaded")
+    run_child_reported(t, "-load_module wins over the project root",
+        "{exe} -project_root \"{project}\" -load_module \"{loaded}\" \"{both}\"", out,
+        "PROBE loadedextra")
+    let plain = write_driver(tmp, "plain.das", "require lr1/lr1", "1")
+    let rows_rc = run_child("{exe} -no-dynamic-modules \"{plain}\"", out)
+    let binary_has_lr1_rows = rows_rc == 0 && find(out, "PROBE 1") >= 0
+    if (binary_has_lr1_rows) {
+        let unlisted = write_driver(tmp, "unlisted.das", "require lr1/gbnf", "gbnf_copy_marker()")
+        run_child_reported(t, "a file only the binary's rows name",
+            "{exe} -load_module \"{copy}\" \"{unlisted}\"", out, "PROBE gbnf")
+        let missing = write_driver(tmp, "missing.das", "require lr1/json_schema", "1")
+        let missing_rc = run_child("{exe} -load_module \"{copy}\" \"{missing}\"", out)
+        t |> success(missing_rc != 0 && find(out, "PROBE 1") < 0,
+            "a file the copy lacks is not served from the tree: rc={missing_rc}\n{out}")
+        t |> success(find(out, "json_schema") >= 0, "the error names the file: {out}")
+        let disabled = "--disable-module dasLR1 \"{missing}\""
+        run_child_reported(t, "a disabled -load_module folder shadows nothing",
+            "{exe} -load_module \"{copy}\" {disabled}", out, "PROBE 1")
+        let stray = path_join(tmp, "stray")
+        var merr : string
+        mkdir_rec(path_join(stray, "modules"), merr)
+        fwrite(path_join(path_join(stray, "modules"), "dasLR1"), "not a folder")
+        run_child_reported(t, "a file named as a module shadows nothing",
+            "{exe} -project_root \"{stray}\" \"{missing}\"", out, "PROBE 1")
+        let bare = path_join(tmp, "bare")
+        mkdir_rec(path_join(path_join(path_join(bare, "modules"), "dasLR1"), "tests"), merr)
+        run_child_reported(t, "a folder with no descriptor shadows nothing",
+            "{exe} -project_root \"{bare}\" \"{missing}\"", out, "PROBE 1")
+        t |> success(find(out, "shadows global") < 0, "the installed descriptor loads: {out}")
+        let bare_module = path_join(path_join(bare, "modules"), "dasLR1")
+        run_child_reported(t, "a -load_module folder with no descriptor shadows nothing",
+            "{exe} -load_module \"{bare_module}\" \"{missing}\"", out, "PROBE 1")
+        t |> success(find(out, "shadows global") < 0, "the installed descriptor loads: {out}")
+        run_child_reported(t, "a disabled project folder shadows nothing",
+            "{exe} -project_root \"{project}\" {disabled}", out, "PROBE 1")
+    }
+    var err : string
+    rmdir_rec(tmp, err)
 }

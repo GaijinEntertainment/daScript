@@ -5,7 +5,9 @@
 Both binaries try compiled-in `NATIVE_MODULE` rows first
 (`#include "modules/external_resolve.inc"`, generated under `<build>/include`), the
 `.das_module` scan second; the rows serve runs with no scan (`-no-dynamic-modules`, a host
-that never calls `require_dynamic_modules`). Only the C++ arm splits: `daslang_static`
+that never calls `require_dynamic_modules`). A row of a module folder that `-load_module` or the
+project root shadows resolves under the shadowing folder
+(`src/ast/ARCHITECTURE_MODULE_SCAN.md#shadowed-module-folder`). Only the C++ arm splits: `daslang_static`
 includes `external_pull.inc` and links `libDasModule*` statically; `daslang`
 (`DAS_ENABLE_DLL`) dlopens `.shared_module` DLLs per `register_dynamic_module`.
 

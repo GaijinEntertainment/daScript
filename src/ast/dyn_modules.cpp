@@ -212,6 +212,10 @@ static bool portable_row_path(const string & recorded, const string & dasRoot, s
     return true;
 }
 
+// Always lowercase, on every platform — unlike normalize_module_name (which is
+// identity on case-sensitive Linux). The explicit `--disable-module` list is
+// user intent, not a filesystem-shadow concern, so `--disable-module dashv`
+// must match the on-disk folder `dasHV` everywhere, including CI's Linux.
 static das::string force_lower(const das::string &name) {
     das::string out = name;
     for (auto &c : out) {
@@ -551,21 +555,33 @@ static das::string normalize_module_name(const das::string &name) {
 #endif
 }
 
-// Always lowercase, on every platform — unlike normalize_module_name (which is
-// identity on case-sensitive Linux). The explicit `--disable-module` list is
-// user intent, not a filesystem-shadow concern, so `--disable-module dashv`
-// must match the on-disk folder `dasHV` everywhere, including CI's Linux.
-// Collect directory names under path/modules/ without loading anything
-static das_hash_set<das::string> collect_module_names(const das::string &path) {
-    das_hash_set<das::string> result;
+// src/ast/ARCHITECTURE_MODULE_SCAN.md#shadowed-module-folder
+static das_hash_map<das::string, das::string> g_shadowed_module_folders;
+
+das::string native_module_file(const char * dir_name, const char * subdir_name, const char * das_name) {
+    auto it = g_shadowed_module_folders.find(normalize_module_name(das::string(dir_name)));
+    das::string folder = it != g_shadowed_module_folders.end() ? it->second : das::getDasRoot() + "/modules/" + dir_name;
+    return folder + "/" + subdir_name + "/" + das_name + ".das";
+}
+
+static bool holds_module_descriptor(const das::string &folder) {
+    uint64_t size = 0; int64_t mtime = 0; bool isDirectory = false;
+    return das::das_file_stat_utf8((folder + "/" + MODULE_SUFFIX).c_str(), size, mtime, isDirectory) && !isDirectory;
+}
+
+static das_hash_map<das::string, das::string> collect_module_folders(const das::string &path) {
+    das_hash_map<das::string, das::string> result;
 #if DAS_NO_FILEIO
     return result;
 #else
     das::string modules_path = path + "/modules/";
-    das_each_directory_entry(modules_path.c_str(), [](const char * name, bool, void * user) {
-        if (name[0] == '.') return;
-        ((das_hash_set<das::string> *) user)->insert(normalize_module_name(das::string(name)));
-    }, &result);
+    struct Walk { das::string modules_path; das_hash_map<das::string, das::string> * result; } walk { modules_path, &result };
+    das_each_directory_entry(modules_path.c_str(), [](const char * name, bool isDirectory, void * user) {
+        if (!isDirectory || name[0] == '.') return;
+        auto & w = *(Walk *) user;
+        if (!holds_module_descriptor(w.modules_path + name)) return;
+        (*w.result)[normalize_module_name(das::string(name))] = w.modules_path + name;
+    }, &walk);
     return result;
 #endif // DAS_NO_FILEIO
 }
@@ -599,21 +615,23 @@ static bool init_modules_for_folder(FileAccessPtr fa, const das::string &path, d
 #endif // DAS_NO_FILEIO
 }
 
-static das::string path_basename(const das::string &path) {
-    // Trim trailing separators so "/mods/foo/" yields "foo" (otherwise
-    // `substr(slash+1)` would be empty and shadow-skip would key on "").
+static das::string trim_trailing_separators(const das::string &path) {
     size_t end = path.size();
     while (end > 0 && (path[end - 1] == '/' || path[end - 1] == '\\')) {
         --end;
     }
-    if (end == 0) {
-        return das::string();
-    }
-    auto slash = path.find_last_of("\\/", end - 1);
+    return path.substr(0, end);
+}
+
+static das::string path_basename(const das::string &path) {
+    // Trim trailing separators so "/mods/foo/" yields "foo" (otherwise
+    // `substr(slash+1)` would be empty and shadow-skip would key on "").
+    das::string trimmed = trim_trailing_separators(path);
+    auto slash = trimmed.find_last_of("\\/");
     if (slash == das::string::npos) {
-        return path.substr(0, end);
+        return trimmed;
     }
-    return path.substr(slash + 1, end - slash - 1);
+    return trimmed.substr(slash + 1);
 }
 
 static void move_all_nodes(gc_root & from, gc_root & to) {
@@ -692,6 +710,9 @@ bool require_dynamic_modules(FileAccessPtr file_access,
         disabled_set.insert(force_lower(m));
     }
     const das_hash_set<das::string> *disabled_ptr = disabled_set.empty() ? nullptr : &disabled_set;
+    auto is_disabled = [&](const das::string &folder_name) {
+        return disabled_set.count(force_lower(folder_name)) != 0;
+    };
     bool has_project = !project_root.empty() &&
         normalizeFileName(das_root.c_str()) !=
         normalizeFileName(project_root.c_str());
@@ -699,17 +720,26 @@ bool require_dynamic_modules(FileAccessPtr file_access,
     // both project_root scans and explicit -load_module paths take precedence
     // over das_root entries with matching basenames.
     das_hash_set<das::string> dasroot_skip;
+    g_shadowed_module_folders.clear();
     if (has_project) {
-        dasroot_skip = collect_module_names(project_root);
+        for (const auto &kv : collect_module_folders(project_root)) {
+            dasroot_skip.insert(kv.first);
+            if (!is_disabled(kv.first)) {
+                g_shadowed_module_folders[kv.first] = kv.second;
+            }
+        }
     }
     // Basenames are normalized for case-insensitive filesystems (Windows, macOS)
     // so e.g. `-load_module D:/mods/dasimgui` shadows `modules/dasImgui`.
     das_hash_set<das::string> load_module_names;
     for (const auto &p : load_modules) {
-        load_module_names.insert(normalize_module_name(path_basename(p)));
-    }
-    for (const auto &name : load_module_names) {
+        if (!holds_module_descriptor(p)) continue;
+        auto name = normalize_module_name(path_basename(p));
+        load_module_names.insert(name);
         dasroot_skip.insert(name);
+        if (!is_disabled(path_basename(p))) {
+            g_shadowed_module_folders[name] = trim_trailing_separators(p);
+        }
     }
     DepStampCache stamps;
     bool all_good = das::init_modules_for_folder(file_access, das_root, tout, stamps,
@@ -722,7 +752,7 @@ bool require_dynamic_modules(FileAccessPtr file_access,
     }
     // Finally, init each explicit -load_module path directly (unless disabled).
     for (const auto &p : load_modules) {
-        if (disabled_ptr && disabled_ptr->count(force_lower(path_basename(p)))) {
+        if (is_disabled(path_basename(p))) {
             continue;
         }
         all_good &= (Result::OK == init_dyn_modules(file_access, p, tout, stamps));
