@@ -83,10 +83,12 @@ def work_round(nj, iters : int) {
     }
 }
 
-// The wait group's own enter and exit with no job, and fork/join rounds whose jobs carry
-// work (about 5 and 50 microseconds a job), under the model runners' queue configuration.
-// The empty-job fork/join rows above move by several percent with the layout of this very
-// file; a change to the wait group's path is read off the group rows and the work rows.
+// The wait group's own enter and exit with no job, and fork/join
+// rounds whose jobs carry work (about 5 and 50 microseconds a job),
+// under the model runners' queue configuration. The empty-job
+// fork/join rows above move by several percent with the layout of
+// this very file; a change to the wait group's path is read off the
+// group rows and the work rows.
 [benchmark]
 def jobque_wait_group(b : B?) {
     with_job_que() {
