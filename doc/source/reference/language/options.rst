@@ -425,7 +425,7 @@ Safety and Strictness
      - bool
      - true
      - Lets an ``int`` or ``uint`` constant the compiler can evaluate (``int(1)``,
-       ``typeinfo sizeof(type<int>)``) take the type of the other operand in a numeric
+       ``typeinfo sizeof(type<int>)``, a named ``let N = 3``) take the type of the other operand in a numeric
        operator or a compound assignment, where no operator accepts the two types as
        written. A literal on the other side still adapts first. When ``false``, only a
        literal adapts. See :ref:`Integer literal promotion <integer_literal_promotion>`.

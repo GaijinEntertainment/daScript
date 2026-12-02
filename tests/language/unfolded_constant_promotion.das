@@ -7,6 +7,11 @@ def operator %(a : float; b : int) : float => a + float(b) + 100.0
 
 def mixed_remainder(a : float; b : int) : float => a % b
 
+let NAMED_THREE = 3
+
+var g_small = 3u8
+var g_float = 1.5
+
 [test(description = "with infer-time folding off, the lint, LSP and MCP compile policy, an int constant from a call or an operator still promotes toward the other operand, on either side and in a compound assignment")]
 def test_unfolded_int_constant_promotes(t : T?) {
     t |> run("compound assignment takes a cast literal") @(t : T?) {
@@ -43,6 +48,19 @@ def test_user_operator_beats_unfolded_promotion(t : T?) {
     t |> equal(mixed_remainder(f, 3), 105.0)
     t |> equal(f % int(3), 105.0)     // nolint:PERF020 -- the cast is under test
     t |> equal(f % typeinfo sizeof(type<int>), 106.0)
+}
+
+[test(description = "with infer-time folding off, a named int constant still takes the type of the other operand, at module scope or local, on either side and in a compound assignment")]
+def test_unfolded_named_int_constant_promotes(t : T?) {
+    t |> success(g_small == NAMED_THREE)
+    t |> success(NAMED_THREE == g_small)
+    t |> success(g_small == NAMED_THREE + 0)
+    t |> equal(g_float * NAMED_THREE, 4.5)
+    var f = g_float
+    f *= NAMED_THREE
+    t |> equal(f, 4.5)
+    let three = 3
+    t |> equal(g_float * three, 4.5)
 }
 
 [test(description = "with infer-time folding off, an int constant beside a bitfield takes the bitfield type, on either side")]

@@ -573,6 +573,12 @@ namespace das {
         auto folded = evalAndFold(copy);
         return ( folded && folded->rtti_isConstant() ) ? folded : nullptr;
     }
+    // src/ast/ARCHITECTURE_INFER.md#op2-int-promotion
+    static ExpressionPtr namedConstValue ( ExpressionPtr folded, const LineInfo & at ) {
+        stampMissingAt(folded, at);
+        if ( folded->rtti_isConstant() ) static_cast<ExprConst *>(folded)->isConstLiteral = false;
+        return folded;
+    }
     ExpressionPtr FoldingVisitor::getConstExpr ( Expression * expr ) {
         if ( expr->rtti_isConstant() && expr->type && expr->type->isFoldable() ) {
             if ( expr->type->isEnum() ) {
@@ -610,11 +616,9 @@ namespace das {
                     !var->block ) {
                     if ( variable->init->rtti_isConstant() ) {
                         if ( recordConstAccess && !isFrozenGlobal(variable) ) variable->access_fold = true;
-                        auto folded = variable->init->clone();
                         // a C++-registered constant has no location of its own, so the folded
                         // value reports where it was used
-                        stampMissingAt(folded, expr->at);
-                        return folded;
+                        return namedConstValue(variable->init->clone(), expr->at);
                     } else if ( constExprFolding.count(variable)==0 ) {
                         // a const read N times costs its whole init N times over without this,
                         // and a chain whose every level reads the one above it is exponential
@@ -624,9 +628,7 @@ namespace das {
                         auto memo = constExprFolded.find(variable);
                         if ( memo != constExprFolded.end() ) {
                             if ( recordConstAccess && !isFrozenGlobal(variable) ) variable->access_fold = true;
-                            auto folded = memo->second->clone();
-                            stampMissingAt(folded, expr->at);
-                            return folded;
+                            return namedConstValue(memo->second->clone(), expr->at);
                         }
                         // the in-flight set breaks an init cycle (A = B + 1; B = A + 1): a
                         // revisited global reads as non-constant, and the standard init-loop
@@ -637,7 +639,7 @@ namespace das {
                         if ( folded ) {
                             if ( recordConstAccess && !isFrozenGlobal(variable) ) variable->access_fold = true;
                             constExprFolded[variable] = folded->clone();
-                            return folded;
+                            return namedConstValue(folded, expr->at);
                         }
                     }
                 }
