@@ -123,6 +123,23 @@ def private check_valid(t : T?; words : array<uint>; tag : string) {
     }
 }
 
+class KTwo {
+    @ssbo @binding = 0 txs : array<float>
+    @ssbo @binding = 1 tys : array<float>
+
+    [spirv_kernel(local_size_x=64, name="k2_first_spv")]
+    def first {
+        let i = gl_GlobalInvocationID.x
+        tys[i] = txs[i] * 2.0
+    }
+
+    [spirv_kernel(local_size_x=32, name="k2_second_spv")]
+    def second {
+        let i = gl_GlobalInvocationID.x
+        tys[i] = txs[i] + 1.0
+    }
+}
+
 [test(description = "A class kernel emits the expected opcode shape and decorations.")]
 def test_kernel_class_shape(t : T?) {
     t |> run("class kernel: opcode shape + decorations") <| @(t : T?) {
@@ -192,5 +209,20 @@ def test_kernel_class_reflection(t : T?) {
         t |> equal(refl.push_constants[0].size, 8)
         t |> equal(refl.local_size, int3(64, 1, 1))
         finalize(refl)
+    }
+}
+
+[test(description = "Every kernel of a class with two kernels is emitted.")]
+def test_kernel_class_two_kernels(t : T?) {
+    t |> run("class with two kernels: both modules exist") <| @(t : T?) {
+        t |> equal(k2_first_spv[0], SPV_MAGIC)
+        t |> equal(k2_second_spv[0], SPV_MAGIC)
+        let local_size = uint(SpvExecutionMode.LocalSize)
+        t |> success(op_has_operand_pair(k2_first_spv, SpvOp.ExecutionMode, local_size, 64u),
+            "first: LocalSize x = 64")
+        t |> success(op_has_operand_pair(k2_second_spv, SpvOp.ExecutionMode, local_size, 32u),
+            "second: LocalSize x = 32")
+        check_valid(t, k2_first_spv, "k2_first")
+        check_valid(t, k2_second_spv, "k2_second")
     }
 }

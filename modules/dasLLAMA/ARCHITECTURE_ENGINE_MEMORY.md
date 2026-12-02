@@ -55,6 +55,17 @@ a synthesized one, an image its host holds - never arms: on such memory the same
 replaces any row a load left there. `DASLLAMA_SOURCE_RELEASE=0` (`set_source_release` in process) keeps every page until
 the mapping closes; `gguf_tensors_released` counts the tensors whose pages went.
 
+A walk that knows the order of its tensors runs a tensor ahead (`gguf_with_read_ahead`; the mint's walk takes the order
+from its measuring walk's asks, `vk_mint_tensor_order`): entering a tensor starts a job that reads the next one off the
+disk, so that tensor's own read-ahead finds it read, and the held tensors' pages are let go by jobs, each counted as it is
+asked. The walk's thread goes on to its transcode meanwhile, and the jobs join where the walk ends. A tensor streamed raw
+(`gguf_stream_tensor_raw_no_read_ahead`) is not read ahead whole: its sink reads it ahead as it streams. The engine's queue
+holds a new job back to its join (batched dispatch), so each of these jobs is published at once (`map_range_job`,
+`flush_jobque_batch`). `DASLLAMA_PREFETCH=0` turns the read-ahead jobs off and leaves the release jobs on. A process
+with no job queue, and one in single-thread mode, asks no such job (`map_jobs_on`): the walk reads and releases on its own
+thread, and so do the n-gram table's stream and the slice walk. A walk that panics joins its jobs and clears its state
+before the panic goes on (`with_put_back`), as the slice walk does with its kept plane pair.
+
 ### A streamed token table is a job a piece of rows {#table-piece-jobs}
 
 The plan-load records a token table - the embedding, the classifier, the per-layer embedding table - whose f16 form is past
@@ -88,12 +99,17 @@ upload - and a window whose planes are missing refuses by name (`crd_pf_ready`):
 
 **The load reads one byte of every page of a mapped n-gram table, so the table's pages stand in the
 process's working set** (`touch_ngram_table`, a step of `NGRAM_TOUCH_STRIDE`; the snapshot's map,
-`map_ngram_table`, and the image's load alike). The read-ahead at the map (`prefetch_map`) brings the table
+`map_ngram_table`, and the image's load alike). The table is cut into `NGRAM_TOUCH_CHUNK` spans over
+`DASLLAMA_NGRAM_TOUCH_JOBS` jobs (eight unset), and a job reads its span ahead (`prefetch_map`) and then touches it, so the touch rides the
+read. The read-ahead brings the table
 into the file cache and no further. A page the process has not touched still takes a soft fault at its
 first read, and a prompt's gather (`ngram_gather`) reads each position's rows off random pages of the
-table - a fresh page a row, a row a head. The faults are taken one at a time under the process's
-working-set lock, so the gather's lanes do not share them, and over an untouched table a new prompt's
+table - a fresh page a row, a row a head. The faults contend on the process's
+working-set lock, which is why the touch rides a few jobs and not every lane, and why the
+gather's lanes share them poorly, and over an untouched table a new prompt's
 gather is all fault time. Touched once at load, the pages stay mapped for the model's life and the gather
-is its decode alone. The table counts in the working set as the same physical pages the file cache already
+is its decode alone. A streamed save hands the table to the image's writer a group at a time
+(`stream_ngram_table`, `NGRAM_STREAM_GROUP`): a group's pages are read ahead and touched before its turn, so the
+writer's copy takes no fault, and a job reads the next group off the disk while this one is written. The table counts in the working set as the same physical pages the file cache already
 holds, with no second copy. Reading the rows off the file instead of the mapping (buffered or direct), and
 copying the table into the process's own memory, are both slower than the faults.

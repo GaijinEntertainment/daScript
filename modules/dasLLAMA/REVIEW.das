@@ -1453,7 +1453,7 @@ let private TTS_BLOCKS_FILE = "modules/dasLLAMA/dasllama/dasllama_tts_blocks.das
 // lines, hashed in file order. A closure change with IMAGE_VERSION unmoved is red; the finding prints the
 // value to re-stamp with.
 let private IMAGE_LAYOUT_STAMP_VERSION = 198
-let private IMAGE_LAYOUT_STAMP_HASH = 0xa17d9f78e6c2bccaul
+let private IMAGE_LAYOUT_STAMP_HASH = 0xa566450f44185b40ul
 
 // The helpers that decide WHERE bytes land: the page pad, the plane and total sizing, the
 // writer's append / zero-fill / header patch, the header's scalar stores, the lattice
@@ -2980,6 +2980,16 @@ def private scan_class_decls(path, home : string; var base : table<string; strin
     }
 }
 
+def private check_class_files_inline_off {
+    dir(ENGINE_DIR) $(name) {
+        return if (!ends_with(name, ".das") || find(name, "_classes") < 0)
+        let path = "{ENGINE_DIR}/{name}"
+        if (find(read_lf(path), "\noptions disable_auto_inline\n") < 0) {
+            gate_finding(path, "a kernel class file declares `options disable_auto_inline`: its methods are the emitter's input, and CPU inlining of them adds compile time and changes the emitted shader")
+        }
+    }
+}
+
 [arch(at = "ARCHITECTURE_GPU.md#gpu-backends")]
 def private check_shared_template_homes {
     var base, templates, owner : table<string; string>
@@ -4221,6 +4231,7 @@ def main() : int {
     check_race_bind_numbers()
     check_gpu_role_partition()
     check_fastmath_default()
+    check_class_files_inline_off()
     check_mirror_slab_access()
     check_per_call_buffers()
     check_metal_kernel_load_addressing()

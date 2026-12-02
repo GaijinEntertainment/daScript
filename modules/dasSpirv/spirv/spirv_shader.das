@@ -23,6 +23,7 @@ require daslib/ast
 require daslib/rtti
 require daslib/ast_boost
 require daslib/templates_boost
+require daslib/shader_emit_common
 require daslib/strings_boost
 require strings
 
@@ -36,13 +37,37 @@ def private build_uint_array_literal(words : array<uint>; at : LineInfo) : Expre
             memcpy(addr(bytes[0]), addr(words[0]), n * 4)
         }
     }
-    var blob = new ExprConstString(at = at)
+    var blob = new ExprConstString(at = at, _type = new TypeDecl(at = at, baseType = Type.tString))
+    blob._type.flags.constant = true
     blob.value |> clone(bytes)
     delete bytes
+    let reflectMod = find_compiling_module("spirv_reflect")
+    var unpackFn = find_unique_function(reflectMod, "unpack_spirv_words")
     var unpack = new ExprCall(at = at, name := "spirv_reflect::unpack_spirv_words")
+    unpack.func = unpackFn
+    unpack._type = clone_type(unpackFn.result)
     unpack.arguments |> emplace(blob)
-    unpack.arguments |> emplace_new() <| new ExprConstInt(at = at, value = n)
+    var count = new ExprConstInt(at = at, value = n,
+        _type = new TypeDecl(at = at, baseType = Type.tInt))
+    count._type.flags.constant = true
+    unpack.arguments |> emplace(count)
     return unpack
+}
+
+//! the global a shader's words land in: the annotation's `name =`,
+//! else the function's name with a `spirv` tail
+[macro_function]
+def private spirv_global_name(func : FunctionPtr; args : AnnotationArgumentList) : string =>
+    args |> find_arg("name") ?as tString ?? "{func.name}`spirv"
+
+[macro_function]
+def private spirv_global_name(method : FunctionPtr) : string {
+    for (ann in method.annotations) {
+        if (ann.annotation.name == "spirv_kernel") {
+            return spirv_global_name(method, ann.arguments)
+        }
+    }
+    return "{method.name}`spirv"
 }
 
 // Per-shader auxiliary function names. The dasGlsl/dasOpenGL split puts the body fill in a backend
@@ -79,7 +104,7 @@ class SpirvShader : AstFunctionAnnotation {
     }
     def override apply(var func : FunctionPtr; var group : ModuleGroup; var args : AnnotationArgumentList; var errors : das_string) : bool {
         func.flags.exports = true   // temporary: keeps the function alive through dependency collection
-        let argName = args |> find_arg("name") ?as tString ?? "{func.name}`spirv"
+        let argName = spirv_global_name(func, args)
         var atype = new TypeDecl(at = func.at, baseType = Type.tArray)
         atype.firstType = new TypeDecl(at = func.at, baseType = Type.tUInt)
         if (!add_global_var(compiling_module(), argName, atype, func.at, false)) {
@@ -132,7 +157,7 @@ class SpirvShader : AstFunctionAnnotation {
         return true
     }
     def override fixup(var func : FunctionPtr; var group : ModuleGroup; var args : AnnotationArgumentList; progArgs : AnnotationArgumentList; var errors : das_string) : bool {
-        let argName = args |> find_arg("name") ?as tString ?? "{func.name}`spirv"
+        let argName = spirv_global_name(func, args)
         var err : array<string>
         // local_size_{x,y,z} take an int literal OR the name of a module-scope int constant -- the same
         // rule the layout indices follow. A compute shader whose workgroup size is a platform config
@@ -183,15 +208,18 @@ class SpirvShader : AstFunctionAnnotation {
             var words <- generate_spirv(func, err, shader_stage(), local_size, local_size_ids, mesh_cfg, early_frag, precise, refl, kernel_self_of(func))
             if (err |> empty()) {
                 glob.init = build_uint_array_literal(words, func.at)
+                glob.flags.init_via_move = true
                 // Fill the companion reflection global in the same fixup (gated on the blob's
                 // null init, so both fill exactly once).
                 var rwords <- encode_reflection(refl)
                 var rglob <- find_variable(compiling_module(), "{argName}_reflect")
                 if (rglob != null && rglob.init == null) {
                     rglob.init = build_uint_array_literal(rwords, func.at)
+                    rglob.flags.init_via_move = true
                 }
                 rglob := null
                 delete rwords
+                retire_kernel_class(func, "spirv_kernel") $(method) => spirv_global_name(method)
             }
             finalize(refl)
             delete words

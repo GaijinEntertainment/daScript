@@ -115,7 +115,8 @@ def private host_kq_new(_t : KqTag_q20 | KqTag_q10) : KqGemvBase? => null
 def private host_kq_new(_t : KqTag_nv4) : KqGemvBase? => new HostKqGemvNv4()
 def private host_kq_new(_t : KqTag_mlx4 | KqTag_mlx8 | KqTag_mlx4b | KqTag_mlx8b | KqTag_mlx6b) : KqGemvBase? => null
 
-def private host_kq_cls(f : KqFmt) : KqGemvBase? {   // nolint:STYLE037 - kq_fmt_stamp's generated arms, one a format
+//! a superblock member's GEMV class on the CPU, its staged codebook filled; null for a member the family does not stamp
+def host_kq_cls(f : KqFmt) : KqGemvBase? {   // nolint:STYLE037 - kq_fmt_stamp's generated arms, one a format
     var k : KqGemvBase?
     kq_fmt_stamp(f) $(F) {
         k = host_kq_new(F)

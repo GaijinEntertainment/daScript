@@ -11,6 +11,7 @@ require dasllama/dasllama_math   // rmsnorm - the reference's grouped norm
 require dasllama/dasllama_math_gen   // bf16_bits - the affine fixture's scale and bias halves
 require dasllama/dasllama_gpu_math
 require dasllama/dasllama_par   // get_disp_count - the split legs' witness
+require dasllama/dasllama_load   // touch_ngram_span, stream_ngram_groups
 require daslib/jobque_boost   // with_job_que - the threaded leg
 require math
 require _compares
@@ -529,4 +530,121 @@ def test_ngram_row_decoders(t : T?) {
         delete s
         delete m
     }
+}
+
+let private TOUCH_CHUNK = 65536l   //! the touch cells' chunk: sixteen touch steps
+
+//! `nb` bytes of a pattern whose neighbouring touch steps differ
+def private touch_pattern(nb : int64) : array<uint8> =>
+    <- [for (i in range64(nb)); uint8((i * 131l + (i >> 12l) * 7l) & 255l)]
+
+//! one byte a 4096-byte step of `buf`, summed on this thread: the touch's reference
+def private serial_touch_sum(buf : array<uint8>) : uint {
+    var sum = 0u
+    var i = 0l
+    while (i < long_length(buf)) {
+        sum += uint(buf[i])
+        i += 4096l
+    }
+    return sum
+}
+
+[test(description = "`touch_ngram_span` over five chunks and a ragged tail, on one job, two or eight, sums one byte a 4096-byte step exactly as one serial walk does, with the read-ahead on and off, inline and over a job queue; a changed byte between two steps moves nothing and a changed touched byte moves the sum")]
+def test_ngram_touch_chunks(t : T?) {
+    let nb = 5l * TOUCH_CHUNK + 12345l
+    var buf <- touch_pattern(nb)
+    let want = serial_touch_sum(buf)
+    let base = unsafe(addr<void?>(buf[0]))
+    t |> success(!is_job_que_available(), "the inline leg needs a que-less process")
+    t |> equal(touch_ngram_span(base, nb, TOUCH_CHUNK, 8, false), want, "inline: the serial walk's sum")
+    t |> equal(touch_ngram_span(base, nb, TOUCH_CHUNK, 8, true), want, "inline, each chunk read ahead: the same sum")
+    with_dasllama_jobque_() {
+        t |> equal(touch_ngram_span(base, nb, TOUCH_CHUNK, 1, false), want, "over the job queue on one job: the same sum")
+        t |> equal(touch_ngram_span(base, nb, TOUCH_CHUNK, 2, false), want, "... on two jobs, three chunks each")
+        t |> equal(touch_ngram_span(base, nb, TOUCH_CHUNK, 8, false), want, "... on a job a chunk")
+        t |> equal(touch_ngram_span(base, nb, TOUCH_CHUNK, 8, true), want, "... each chunk read ahead")
+        let between = 3l * TOUCH_CHUNK + 8193l
+        buf[between] = uint8(int(buf[between]) ^ 255)
+        t |> equal(touch_ngram_span(base, nb, TOUCH_CHUNK, 8, false), want, "a byte between two steps is not read")
+        let touched = 3l * TOUCH_CHUNK + 8192l
+        buf[touched] = uint8(int(buf[touched]) ^ 255)
+        t |> success(touch_ngram_span(base, nb, TOUCH_CHUNK, 8, false) != want, "the control - a changed touched byte moves the sum")
+    }
+    delete buf
+}
+
+//! what a stream handed its sink
+struct private StreamSeen {
+    lens : array<int64>    //!< the groups' lengths, in the order they came
+    bytes : array<uint8>   //!< the groups' bytes, in the order they came
+    off_order : int = -1   //!< the first group whose pointer was not the buffer's next byte; -1: none
+    jobs : int64           //!< the read-ahead jobs the stream asked
+}
+
+def private stream_collect(base : void?; nb, group : int64; read_ahead : bool) : StreamSeen {
+    var seen = StreamSeen()
+    var at = 0l
+    let jobs0 = ngram_stream_ahead_jobs()
+    stream_ngram_groups(base, nb, group, read_ahead) $(p : void?; len : int64) {
+        let was = long_length(seen.bytes)
+        seen.bytes |> resize(was + len)
+        unsafe {
+            if (seen.off_order < 0 && p != reinterpret<void?>(reinterpret<uint8?>(base) + at)) {
+                seen.off_order = length(seen.lens)
+            }
+            memcpy(addr(seen.bytes[was]), p, len)
+        }
+        seen.lens |> push(len)
+        at += len
+    }
+    seen.jobs = ngram_stream_ahead_jobs() - jobs0
+    return <- seen
+}
+
+def private stream_checks(t : T?; seen : StreamSeen; buf : array<uint8>; lens : array<int64>; leg : string) {
+    t |> equal(length(seen.lens), length(lens), "{leg}: the groups handed on")
+    for (got, want in seen.lens, lens) {
+        t |> equal(got, want, "{leg}: a group's length")
+    }
+    t |> equal(seen.off_order, -1, "{leg}: every group starts at the buffer's next byte")
+    t |> equal(mismatch_exact(seen.bytes, buf, 0, 0, length(seen.bytes)), 0, "{leg}: every byte handed on is the buffer's")
+}
+
+[test(description = "`stream_ngram_groups` hands a buffer to its sink in order as whole groups and a ragged last one, every byte once; over a job queue with the read-ahead on a job is asked for every group but the first, none inline, none in single-thread mode and none with the read-ahead off; an empty buffer reaches no sink")]
+def test_ngram_stream_groups(t : T?) {
+    let group = 4l * TOUCH_CHUNK
+    let nb = 3l * group + 777l
+    var buf <- touch_pattern(nb)
+    let base = unsafe(addr<void?>(buf[0]))
+    t |> success(!is_job_que_available(), "the inline leg needs a que-less process")
+    var solo <- stream_collect(base, nb, group, true)
+    stream_checks(t, solo, buf, [group, group, group, 777l], "inline")
+    t |> equal(solo.jobs, 0l, "with no job queue the stream asks no job")
+    delete solo
+    with_dasllama_jobque_() {
+        var ahead <- stream_collect(base, nb, group, true)
+        stream_checks(t, ahead, buf, [group, group, group, 777l], "read ahead")
+        t |> equal(ahead.jobs, 3l, "a job reads each group but the first ahead")
+        delete ahead
+        var plain <- stream_collect(base, nb, group, false)
+        stream_checks(t, plain, buf, [group, group, group, 777l], "no read-ahead")
+        t |> equal(plain.jobs, 0l, "with the read-ahead off the stream asks no job")
+        delete plain
+        let single_mode = get_single_thread_()
+        set_single_thread_(true)
+        var single <- stream_collect(base, nb, group, true)
+        set_single_thread_(single_mode)
+        stream_checks(t, single, buf, [group, group, group, 777l], "single-thread")
+        t |> equal(single.jobs, 0l, "in single-thread mode the stream asks no job")
+        delete single
+        var whole <- stream_collect(base, 2l * group, group, true)
+        stream_checks(t, whole, buf, [group, group], "two whole groups")
+        t |> equal(whole.jobs, 1l, "two groups ask one job")
+        delete whole
+        var none <- stream_collect(base, 0l, group, true)
+        t |> equal(length(none.lens), 0, "an empty buffer reaches no sink")
+        t |> equal(none.jobs, 0l, "... and asks no job")
+        delete none
+    }
+    delete buf
 }

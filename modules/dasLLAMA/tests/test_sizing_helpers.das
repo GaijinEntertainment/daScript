@@ -72,7 +72,7 @@ def test_ensure_length(t : T?) {
     }
 }
 
-[test(description = "`overwrite_resize` shrinks length while keeping capacity, and an 80 MB grow reserves exactly the needed capacity without a panic")]
+[test(description = "`overwrite_resize` shrinks length while keeping capacity, grows back inside that capacity with no new reserve, and an 80 MB grow reserves exactly the needed capacity without a panic")]
 def test_overwrite_resize(t : T?) {
     t |> run("grow-only no-init scratch") @(t : T?) {
         var s : array<float>
@@ -81,6 +81,9 @@ def test_overwrite_resize(t : T?) {
         let cap0 = long_capacity(s)
         overwrite_resize(s, 10l)           // need below length: shrink, capacity kept
         t |> equal(long_length(s), 10l)
+        t |> equal(long_capacity(s), cap0)
+        overwrite_resize(s, 500l)          // a grow inside the capacity: the buffer kept, nothing reserved
+        t |> equal(long_length(s), 500l)
         t |> equal(long_capacity(s), cap0)
         overwrite_resize(s, 20000000l)     // 80 MB grow: exact reserve inside, no panic
         t |> equal(long_length(s), 20000000l)

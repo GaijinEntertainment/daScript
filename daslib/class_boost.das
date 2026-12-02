@@ -54,3 +54,66 @@ class ExplicitClassMethodMacro : ClassMethodMacro {
     //! allowing overloading of const and non-const class methods.
     override explicitConstClassMethod : bool = true
 }
+
+//! the function a class field's initializer takes the address of,
+//! or null when the field holds no method
+def private method_of_init(init : ExpressionPtr) : Function? {
+    return null if (init == null)
+    return (init as ExprAddr).func if (init is ExprAddr)
+    return method_of_init((init as ExprCast).subexpr) if (init is ExprCast)
+    return method_of_init((init as ExprRef2Value).subexpr) if (init is ExprRef2Value)
+    return null
+}
+
+def public for_each_own_method(var cls : Structure?; blk : block<(var method : Function?) : void>) {
+    //! Calls ``blk`` with every method whose address a field of the
+    //! class holds and that the class itself declares. Static and
+    //! inherited methods are left out.
+    for (fld in cls.fields) {
+        var method = method_of_init(fld.init)
+        if (method != null && method.classParent == cls) {
+            invoke(blk, method)
+        }
+    }
+}
+
+def public type_names_class(t : TypeDeclPtr; cls : Structure?) : bool {
+    //! True when the type is the class or holds it anywhere inside.
+    return false if (t == null)
+    return true if (t.structType == cls || type_names_class(t.firstType, cls)
+        || type_names_class(t.secondType, cls))
+    for (argT in t.argTypes) {
+        return true if (type_names_class(argT, cls))
+    }
+    return false
+}
+
+def public function_names_class(fn : FunctionPtr; cls : Structure?) : bool {
+    //! True when the function's result or one of its arguments
+    //! names the class.
+    return true if (type_names_class(fn.result, cls))
+    for (arg in fn.arguments) {
+        return true if (type_names_class(arg._type, cls))
+    }
+    return false
+}
+
+def public retire_class(var cls : Structure?) {
+    //! Turns a class, its own methods, its constructors and its
+    //! finalizers into templates, which every later compile pass
+    //! skips. Static methods stay. For a class only a macro read.
+    cls.flags.isTemplate = true
+    for_each_own_method(cls) $(var method) {
+        method.moreFlags.isTemplate = true
+    }
+    for_each_function(cls._module, string(cls.name)) $(ctor) {
+        if (type_names_class(ctor.result, cls)) {
+            ctor.moreFlags.isTemplate = true
+        }
+    }
+    for_each_function(cls._module, "finalize") $(fin) {
+        if (function_names_class(fin, cls)) {
+            fin.moreFlags.isTemplate = true
+        }
+    }
+}

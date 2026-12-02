@@ -1,4 +1,5 @@
 options gen2
+options _keep_kernel_classes = true    // the cells run these classes on the CPU as the reference
 options indenting = 4
 
 // Metal-4 tensor ops (mpp::tensor_ops::matmul2d) through the das kernel rail: each tmm2d_*

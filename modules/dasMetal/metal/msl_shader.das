@@ -92,6 +92,9 @@ class MetalKernel : AstFunctionAnnotation {
                 _type = new TypeDecl(at = func.at, baseType = Type.tUInt64))
             tgGlob._type.flags.constant = true
         }
+        retire_kernel_class(func, "metal_kernel") $(method) {
+            return kernel_global_name(method, "metal_kernel", "_msl")
+        }
         return true
     }
 }

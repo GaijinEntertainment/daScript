@@ -1327,6 +1327,7 @@ def document_module_command_line(_root : string) {
 def document_module_class_boost(_root : string) {
     var mod = find_module("class_boost")
     var groups <- array<DocGroup>(
+        group_by_regex("Class structure", mod, %regex~(for_each_own_method|type_names_class|function_names_class|retire_class)$%%)
     )
     document("Class method macros", mod, "class_boost.rst", groups)
 }
