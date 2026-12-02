@@ -60,15 +60,11 @@ def test_vulkan_dry_bake(tst : T?) {
             t |> success(load_image(img, b, tag), "the lane parses back (no upload: the dry tier holds no device)")
             t |> success(long_length(b.vkplan) > 0l, "plan has entries ({long_length(b.vkplan)})")
             t |> success(long_length(b.vkblob) > 0l, "blob has bytes ({long_length(b.vkblob)})")
-            // every entry is role-stamped (the host-layer split marker carries its own role) and points inside the blob
-            var roles_ok = true
             var bounds_ok = true
             for (e in b.vkplan) {
-                roles_ok = roles_ok && e.role != int(VkBakeRole.none)
                 bounds_ok = (bounds_ok && e.wq_off + e.wq_bytes <= long_length(b.vkblob)
                     && e.ws_off + e.ws_bytes <= long_length(b.vkblob))
             }
-            t |> success(roles_ok, "every plan entry carries a stage role")
             t |> success(bounds_ok, "every plan entry's planes sit inside the blob")
             delete b
             remove(img)

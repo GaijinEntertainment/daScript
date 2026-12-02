@@ -2386,24 +2386,6 @@ def test_kv_codec_auto(t : T?) {
     delete m
 }
 
-[test(description = "`vk_baked_host_layers` reads a lane's host-layer split as the `host_split` marker entry's woff, and answers -1 for a plan minted before the marker or an empty plan")]
-def test_baked_host_layers(t : T?) {
-    t |> run("a lane's host-layer split read off its plan's marker entry: the host_split entry's woff, -1 where the lane carries none") @(t : T?) {
-        let arena = int(VkBakeRole.arena)
-        let iq4xs = int(KqFmt.iq4xs)
-        var plan <- [VkPlanEntry(fmt = iq4xs, role = arena, woff = 3000l, n = 2048l, rows = 131072l),
-                     VkPlanEntry(fmt = -1, role = int(VkBakeRole.host_split), woff = 18l, n = 0l, rows = 0l),
-                     VkPlanEntry(fmt = iq4xs, role = arena, woff = 4000l, n = 2048l, rows = 131072l)]
-        t |> equal(vk_baked_host_layers(plan), 18l, "the marker's woff is the split")
-        var old <- [VkPlanEntry(fmt = iq4xs, role = arena, woff = 3000l, n = 2048l, rows = 131072l)]
-        t |> equal(vk_baked_host_layers(old), -1l, "a lane minted before the marker answers -1")
-        let none : array<VkPlanEntry>
-        t |> equal(vk_baked_host_layers(none), -1l, "an empty plan answers -1")
-        delete plan
-        delete old
-    }
-}
-
 [test(description = "With no Vulkan device up, `vulkan_tower_front_route` answers false without a null dereference, so the scratch sizing can ask it ahead of the arm")]
 def test_vulkan_tower_route_before_a_device(t : T?) {
     t |> run("the audio fronts' route answers off before a device is up - the scratch sizing asks it ahead of the arm") @(t : T?) {
