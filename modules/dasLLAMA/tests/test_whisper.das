@@ -1173,15 +1173,6 @@ def private whisper_lane_child(t : T?; v, model_path, clip : string) : string {
     return out
 }
 
-//! the rest of the line after `key` in `out` ("" where no line carries it)
-def private line_after(out, key : string) : string {
-    let at = find(out, key)
-    return "" if (at < 0)
-    let from = at + length(key)
-    let eol = find(out, "\n", from)
-    return strip(slice(out, from, eol < 0 ? length(out) : eol))
-}
-
 [test(description = "In a child process, DASLLAMA_AUDIO_LANE=16 loads tiny's exact encoder (f16 where the home is halfword) and =8 the q8 one, each lane line naming the knob, and both read the same jfk sentence past the words floor")]
 def test_whisper_audio_lane_env(t : T?) {
     t |> run("DASLLAMA_AUDIO_LANE=16 takes tiny's facade load onto the exact encoder (the home's f16 lane), =8 onto q8, one jfk sentence on both") @(t : T?) {

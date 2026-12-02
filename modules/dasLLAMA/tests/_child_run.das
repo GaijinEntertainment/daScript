@@ -300,3 +300,12 @@ def child_verb_cmd(verb : string; envs : array<tuple<name : string; value : stri
     let tail = empty(args) ? verb : "{verb} {args}"
     return shell_line(envs, "\"{path}\" {tail}")
 }
+
+//! the rest of the line after `key` in a child's output `out` ("" where no line carries it)
+def line_after(out, key : string) : string {
+    let at = find(out, key)
+    return "" if (at < 0)
+    let from = at + length(key)
+    let eol = find(out, "\n", from)
+    return strip(slice(out, from, eol < 0 ? length(out) : eol))
+}

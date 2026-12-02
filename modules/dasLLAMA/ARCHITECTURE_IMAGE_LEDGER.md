@@ -27,6 +27,10 @@ any other table type fails the load.
 The loader rule of `tests/REVIEW.md` keeps a test whose subject is not the `.dlim` image rail off the rail. The cells below
 fire it and are ruled acceptable, each with its reason.
 
+- **The 35B room-split cell** - `test_gpu_resident_moe_35b_room_split` (`tests/test_gpu_resident_qwen_moe.das`) loads
+  the whole Qwen3.6-35B-A3B in the test child through the image rail under a pinned plan room: the lane's mint, its
+  admission and its map under another host-layer split are the cell's subject. The pin mints under the home's own lane
+  name, so the cell moves a lane it finds there aside and puts it back, and removes the one it minted.
 - **The TTS facade cells** - the `image` form of a voice file's block (`styletts2_form`, `pocket_form` in
   `tests/_tts_parity.das`), loaded once for the cells of `tests/test_tts_kitten.das`, `tests/test_tts_kokoro.das`
   and `tests/test_tts_pocket.das` that read the facade's own load, `test_kokoro_ru_facade` among them,

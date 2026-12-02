@@ -4013,9 +4013,10 @@ The ring cells of `test_gpu_resident_gemma3` and `test_gpu_resident_gemma4_e2b` 
 eight fed steps on a ringed form and on a flat one (`device_form(ring = false)`) - the logits bit for bit at the prompt and every
 step, the ringed load arming rings and charging less mirror, the row a step off the control - on the f16 and q8_0 mirrors of
 the gemma-3-1b, the f16 and tq4 ones of the E2B. `test_gpu_resident_gemma3_load_log` reads the driver's
-load log (`ring_load_announces`: two loads in the test child, its `resident-load <path> <ctx> [step]` verb, which
-`resident_load_log` spawns through `_child_run.das`; `step` also
-prefills a short prompt and decodes one token through the armed driver) - the ringed load naming its rings, the flat
+load log (`ring_load_announces`: two loads in the test child, its `resident-load <path> <ctx> [lane] [step]` verb, which
+`resident_load_log` spawns through `_child_run.das`; the verb prints the plan room the tier reads (`RESIDENT_ROOM`), `lane`
+loads through the image rail, the home's lane mapped or minted, and `step` also prefills a short prompt and decodes one
+token through the armed driver, the two picks decoded on its `RESIDENT_TEXT` line) - the ringed load naming its rings, the flat
 one under `DASLLAMA_GPU_KV_RING=0` its every-row mirror, the host embed under `DASLLAMA_VK_GPU_EMBED=0` saying so and the
 gathering load not.
 Arm `g4e-kq` (`test_gpu_resident_gemma4_e2b_ple_planes` and its `_q40` and `_q8` siblings, a test a file): the E2B Q4_K_M (the per-layer gate and projection planes F32 on disk,
@@ -4132,7 +4133,8 @@ route on, one region, and the context pins (`set_gpu_ctx_max` / `set_gpu_ctx_str
 the fixtures with no asked context) for its load and restores the levers after through their getters, and
 every cell asserts the host-layer count `gpu_resident_host_layers` reads - zero where the card holds the
 experts whole and the fixture asks none (the load pins the ask at the fixture's, 0 included, so
-`DASLLAMA_GPU_HOST_LAYERS` never reaches it), the red naming the environment knobs that override the pins. Three fixtures take the
+`DASLLAMA_GPU_HOST_LAYERS` never reaches it), the red naming the environment knobs that override the pins; the room-split
+cell loads in the test child, whose environment the cell writes. Three fixtures take the
 host-layer form (beside it, on every box, the file's model_specs parity row's CPU form (`parity_spec_form`: the row's load mode under `DASLLAMA_PIN_BACKEND`'s pin) runs the row's frozen greedy ids on every box (`parity_spec_cell`, `_parity_cells.das`), a skipped form where the box cannot take the pin): `test_gpu_resident_moe_host_layers` on the 17 GB Qwen3-30B-A3B Q4_K_M with 32768
 positions asked whole, which a 16 GB card does not hold beside every expert, so the plan moves the first
 routed layers' experts to the host (the cell asserts not all did; it skips on a card that holds every stack,
@@ -4143,7 +4145,14 @@ the host (`MoeFixture.host_layers_ask`, `set_gpu_host_layers`) - past the count 
 least 30 serve there; `test_gpu_resident_moe_ctx_strict` on the Qwen3.6-35B
 UD-IQ2_XXS hybrid with the context asked whole (`set_gpu_ctx_max(131072)` + `set_gpu_ctx_strict`, the
 pins read first and put back after the load), asserting the armed region holds exactly that context
-and experts yielded to it. The census witnesses count the device's routed blocks (the layers less the
+and experts yielded to it; `test_gpu_resident_moe_35b_room_split` loads the whole Qwen3.6-35B-A3B UD-Q4_K_M in the
+test child through the image rail (`resident-load <path> 0 lane step`) under a 12000 MB plan room
+(`DASLLAMA_GPU_VRAM_MB`), the child's own `RESIDENT_ROOM` line held to the pin: the cold load mints the home's lane
+and admits it with routed layers' experts on the host and decodes a token; the warm load maps the lane with the same
+split and token; a load asking two more host layers (`DASLLAMA_GPU_HOST_LAYERS`) maps the same lane, minting none, and
+decodes (one lane serves every split, `vk_bake_find`); each load's split, tokens and their text are an info line. A lane
+the box already holds for the file is moved aside and put back, the minted one removed. It skips with the image rail
+off (`DASLLAMA_IMAGE=0`) and on a card whose weight room, the lane tag's budget word, is under the pin. The census witnesses count the device's routed blocks (the layers less the
 host ones), and the unsplit-twin witness is skipped under host layers (the split command records the
 split form alone). `test_gpu_resident_moe_host_layers`' host-split form holds a two-token prompt on the host-layers fixture to the window chain (the peel declines routed experts on the host).
 `test_gpu_moe_q4km_parity`: the whole Qwen1.5-MoE-A2.7B-Chat Q4_K_M mint's parity row CPU form (the `qwen15-moe`
