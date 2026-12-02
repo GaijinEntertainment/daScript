@@ -5,6 +5,7 @@ module constraints shared public
 
 require dasllama/dasllama
 require lr1/lr1
+require lr1/trie
 require lr1/gbnf
 require lr1/json_schema
 require daslib/json
@@ -20,6 +21,9 @@ require strings
 
 //! Per served slot, every token's bytes: decoded once, on the first constrained request the slot serves.
 var private g_token_pieces : array<array<string>>
+
+//! Per served slot, the trie of its pieces: built on the first whole-row answer the slot is asked for.
+var private g_token_tries : array<LrTrie>
 
 //! Compiled grammars by their GBNF text: a schema the clients repeat compiles once. Clients choose the
 //! keys, so the table is emptied once it holds `GRAMMAR_CACHE_MAX` grammars.
@@ -37,6 +41,24 @@ def token_pieces(m : Model; slot : int) {
         for (id in range(vocab)) {
             g_token_pieces[slot][id] = piece(m, int64(id))   // the stream's own text for the token
         }
+        let bos = bos_id(m)   // a vocabulary may spell it as text: never a grammar's bytes. The stop tokens are the constraint's `ends`
+        if (bos >= 0l && bos < int64(vocab)) {
+            g_token_pieces[slot][int(bos)] = ""
+        }
+    }
+}
+
+//! The trie of `slot`'s pieces, built when first asked for: a slot whose constraint never answers for
+//! the whole row never holds one.
+def private token_trie_of(slot : int) : LrTrie& {
+    if (slot >= length(g_token_tries)) {
+        g_token_tries |> resize(slot + 1)
+    }
+    if (g_token_tries[slot].limit == 0) {
+        g_token_tries[slot] <- lr_trie(g_token_pieces[slot])
+    }
+    unsafe {
+        return g_token_tries[slot]
     }
 }
 
@@ -51,6 +73,7 @@ def token_piece_of(slot : int; id : int64) : string {
 //! Forget every slot's piece table (the server shut down).
 def reset_token_pieces() {
     delete g_token_pieces
+    delete g_token_tries
     delete g_grammar_cache
 }
 
@@ -59,6 +82,10 @@ def erase_token_pieces(slot : int) {
     if (slot < length(g_token_pieces)) {
         delete g_token_pieces[slot]
         g_token_pieces |> erase(slot)
+    }
+    if (slot < length(g_token_tries)) {
+        delete g_token_tries[slot]
+        g_token_tries |> erase(slot)
     }
 }
 
@@ -86,6 +113,7 @@ def private grammar_for(gbnf : string; var err : string&) : Grammar {
 class GrammarConstraint : TokenConstraint {
     g : Grammar
     st : LrStack
+    probe : LrFrontier
     ends : table<int64>
     slot : int
 
@@ -97,14 +125,22 @@ class GrammarConstraint : TokenConstraint {
         if (empty(piece)) {
             return false
         }
-        var probe : LrStack
-        probe.stacks := st.stacks
-        return lr_step_bytes(g, probe, piece)
+        return lr_accepts_bytes(g, st, probe, piece)
     }
 
     def override commit(tok : int64) : void {
         if (!(ends |> key_exists(tok))) {
             lr_step_bytes(g, st, token_piece_of(slot, tok))
+        }
+    }
+
+    def override admit_all(var ok : array<bool>) : void {
+        lr_admitted(g, st, token_trie_of(slot), probe, ok)
+        let at_end = lr_probe_at_end(g, st, probe, lr_probe_start(st, probe))
+        for (tok in keys(ends)) {
+            if (tok >= 0l && tok < long_length(ok)) {
+                ok[tok] = at_end
+            }
         }
     }
 }

@@ -4705,6 +4705,27 @@ half-width dot); the whole bf16 tower set shares that gap.
   reused, so the growth is paid once a session. `utils/dasllama-server`'s token piece table holds one string a token
   a served slot, built on the slot's first constrained request: about (24 + the piece's bytes) x vocab, 6 MB at
   151936 and 10 MB at 262144, freed with the slot. Neither is measured; the formulas are the record.
+- **STATED (2026-12-02) - the token constraint's whole-row answer.** Replaces the entry above's `Session.cand`
+  figure (16 x vocab bytes a session): `Session.cand` no longer grows to the row. When a constraint refuses every
+  candidate of the probe window the sampler asks it once for the whole row into `Session.admitted`, 1 B a token:
+  152 KB at a 151936-entry vocabulary, 256 KB at 262144, `@scratch @exact_size`, grown once a session. The
+  piece-table figure of the entry above stands. `utils/dasllama-server` answers that question from a trie of the
+  slot's pieces, built on the slot's first whole-row answer and freed with the slot: 2.56 MB measured on tinyllama's
+  32000 tokens (the heap bytes the first answer allocated), about 80 B a token.
+- **MEASURED (2026-12-02) - the grammar constraint a token, one trie walk against one probe a token.** tinyllama
+  Q8 (32000 tokens), the grammar of a two-property JSON schema (195 states, no conflict), `-jit`, one thread, Linux on
+  an AMD Zen 4 box, the engine and `utils/dasllama-server/constraints.das` of this change; a throwaway program timing
+  `TokenConstraint.admit_all` (mean of 20) against `admits` over every token (one pass) and over 256 tokens (mean of 20):
+
+  | state | tokens admitted | one walk | every token probed | 256 probes | one probe |
+  |---|---|---|---|---|---|
+  | empty reply | 3 | 14 us | 1825 us | 14.6 us | 0.057 us |
+  | inside a string | 31729 | 5248 us | 12565 us | 71.9 us | 0.28 us |
+  | before a number | 26 | 19 us | 2494 us | 18.2 us | 0.071 us |
+
+  The sampler keeps asking a token at a time for the argmax and the probe window and walks the trie only when the
+  window is refused whole: inside free text the argmax is almost always admitted at 0.28 us, where a walk a step
+  would cost 5.2 ms.
 
 - **MEASURED (2026-10-06, `direction-grade`, `debug-jit`) - the 4-bit formats of Qwen3.6-35B-A3B at equal bytes, and
   four races on their Metal expert GEMVs.** M1 Max (MacBookPro18,2, 64 GB), Metal, one stream, the sidecar

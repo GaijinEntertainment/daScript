@@ -5,7 +5,10 @@ options no_unused_function_arguments = false
 
 require dastest/testing_boost public
 require lr1/lr1
+require lr1/trie
 require strings
+require daslib/strings_boost
+require math
 
 // The LALR(1) engine on grammars assembled by hand: acceptance, the viable-prefix refusal, the next-byte
 // set, probing whole strings, epsilon and left-recursive rules, and the verdicts on a conflicting and an
@@ -199,6 +202,7 @@ def test_lr1_stack_cap(t : T?) {
         }
         t |> success(fed > 0 && fed < 64, "the acceptor fed {fed} bytes before the set would pass the cap")
         t |> success(length(st.stacks) <= LR_MAX_STACKS, "the set never holds more than the cap ({length(st.stacks)})")
+        t |> equal(length(st.stacks), LR_MAX_STACKS, "a set exactly at the cap is kept")
         t |> success(!lr_step(g, st, uint8('x')), "the refused byte stays refused")
         t |> success(!lr_at_end(g, st), "... and the set stands where it was, mid-sentence")
         var short <- lr_start(g)
@@ -247,4 +251,421 @@ def test_lr1_long_production(t : T?) {
     let nrules = length(g.rule_names)
     let gotos_b <- [for (si in range(g.nstates)); si; where g.goto_nt[si * nrules + b] >= 0]
     t |> equal(gotos_b, shifts_b, "... and goes to b's state from the same state")
+}
+
+// list ::= list item | item ; item ::= u | v ; u ::= 'x' ; v ::= 'x'
+// ; root ::= list '!' every x is read two ways and both readings
+// reduce to the same item, so two stacks open and merge per byte
+def private merging() : Grammar {
+    var gb : GrammarBuilder
+    let root = rule_id(gb, "root")
+    let list = rule_id(gb, "list")
+    let item = rule_id(gb, "item")
+    let u = rule_id(gb, "u")
+    let v = rule_id(gb, "v")
+    add_production(gb, root, [sym_rule(list), sym_byte('!')])
+    add_production(gb, list, [sym_rule(list), sym_rule(item)])
+    add_production(gb, list, [sym_rule(item)])
+    add_production(gb, item, [sym_rule(u)])
+    add_production(gb, item, [sym_rule(v)])
+    add_production(gb, u, [sym_byte('x')])
+    add_production(gb, v, [sym_byte('x')])
+    return <- build_grammar(gb, root)
+}
+
+// r ::= 'a' r | 'a'  - the stack grows one frame per byte and unwinds
+// at the end of input
+def private right_recursive() : Grammar {
+    var gb : GrammarBuilder
+    let r = rule_id(gb, "r")
+    add_production(gb, r, [sym_byte('a'), sym_rule(r)])
+    add_production(gb, r, [sym_byte('a')])
+    return <- build_grammar(gb, r)
+}
+
+def private canon(st : LrStack) : string {
+    var rows <- [for (s in st.stacks); join(s, ",")]
+    sort(rows)
+    return join(rows, " | ")
+}
+
+//! the state after `text` fed in one call; "refused" when the call
+//! refuses
+def private fed_whole(g : Grammar; text : string) : string {
+    var st <- lr_start(g)
+    return lr_step_bytes(g, st, text) ? "{canon(st)} end={lr_at_end(g, st)}" : "refused"
+}
+
+//! the state after `text`, fed `chunk` bytes at a time; "refused"
+//! when a call refuses
+def private fed_in_chunks(g : Grammar; text : string; chunk : int) : string {
+    var st <- lr_start(g)
+    var at = 0
+    while (at < length(text)) {
+        let n = min(chunk, length(text) - at)
+        let part = slice(text, at, at + n)   // nolint:PERF031 - a test's short string
+        return "refused" if (!lr_step_bytes(g, st, part))
+        at += n
+    }
+    return "{canon(st)} end={lr_at_end(g, st)}"
+}
+
+[test(description = "A probe walks bytes ahead of the state without moving it: a step answers for one more byte, a refused byte leaves the earlier ranges usable, a rewind takes the walk back to a range, the end-of-input question is answered at any range, and lr_accepts_bytes answers for a whole string")]
+def test_lr1_probe(t : T?) {
+    var g <- arith()
+    var st <- lr_start(g)
+    t |> success(lr_step_bytes(g, st, "12+"))
+    let before = canon(st)
+    var fr : LrFrontier
+    let here = lr_probe_start(st, fr)
+    t |> success(!lr_probe_at_end(g, st, fr, here), "the operator is not an end")
+    let digit = lr_probe_step(g, st, fr, here, uint8('7'))
+    t |> success(digit.x != digit.y, "a digit may come next")
+    t |> success(lr_probe_at_end(g, st, fr, digit), "... and completes the sentence")
+    let twice = lr_probe_step(g, st, fr, here, uint8('+'))
+    t |> success(twice.x == twice.y, "a second operator is refused")
+    let plus = lr_probe_step(g, st, fr, digit, uint8('+'))
+    t |> success(plus.x != plus.y, "the range before the refusal still steps")
+    t |> success(!lr_probe_at_end(g, st, fr, plus))
+    lr_probe_rewind(fr, here)
+    let nine = lr_probe_step(g, st, fr, here, uint8('9'))
+    t |> success(nine.x != nine.y && lr_probe_at_end(g, st, fr, nine),
+        "after a rewind the walk takes another byte")
+    t |> success(lr_accepts_bytes(g, st, fr, "7+8"), "a whole string that may follow")
+    t |> success(!lr_accepts_bytes(g, st, fr, "7++"), "one that may not")
+    t |> success(!lr_accepts_bytes(g, st, fr, "+"))
+    t |> success(lr_accepts_bytes(g, st, fr, ""), "nothing may always follow")
+    t |> equal(canon(st), before, "no probe moved the state")
+    t |> success(lr_step(g, st, uint8('7')) && lr_at_end(g, st))
+}
+
+[test(description = "A string fed in one call, byte by byte, or in chunks leaves the same stack set and the same end-of-input answer, on a deterministic grammar, on one whose readings merge and on one whose readings multiply, for strings shorter and longer than one probe; a refused string of either length leaves the state where it was")]
+def test_lr1_feeding_paths_agree(t : T?) {
+    var sum <- arith()
+    var merge <- merging()
+    t |> success(merge.conflicts > 0, "the merging grammar has a conflict")
+    let long_sum = repeat("12+", 40) + "7"
+    let long_list = repeat("x", 150)
+    for (text in ["1", "12+34", "12+", "1+2+3+4+5+6+7+8", long_sum, long_sum + "+", "1++2",
+        long_sum + "+x"]) {
+        let whole = fed_whole(sum, text)
+        for (chunk in [1, 5, 64, 65]) {
+            t |> equal(fed_in_chunks(sum, text, chunk), whole,
+                "sum, {length(text)} bytes by {chunk}")
+        }
+    }
+    for (text in ["x", "xx!", "xxxxx", long_list, long_list + "!", long_list + "!x", "!"]) {
+        let whole = fed_whole(merge, text)
+        for (chunk in [1, 5, 64, 65]) {
+            t |> equal(fed_in_chunks(merge, text, chunk), whole,
+                "merging, {length(text)} bytes by {chunk}")
+        }
+    }
+    t |> equal(fed_whole(merge, long_list + "!"), fed_whole(merge, "x!"),
+        "every reading of the list merged")
+    t |> success(lr_matches(merge, long_list + "!") && !lr_matches(merge, long_list))
+    for (text in ["12+34+", long_sum + "+"]) {
+        var st <- lr_start(sum)
+        t |> success(lr_step_bytes(sum, st, text))
+        let before = canon(st)
+        t |> success(!lr_step_bytes(sum, st, "5+6+x"), "a short string with a refused byte")
+        t |> equal(canon(st), before)
+        t |> success(!lr_step_bytes(sum, st, long_sum + "+x"), "a long one")
+        t |> equal(canon(st), before)
+        t |> success(!lr_step_bytes(sum, st, long_sum + "x"), "a long one refused after a digit")
+        t |> equal(canon(st), before, "the state is the one before the string")
+        t |> success(!lr_accepts(sum, st, uint8('+')), "... which would admit an operator")
+        t |> success(lr_step_bytes(sum, st, "5") && lr_at_end(sum, st),
+            "... and the state still accepts")
+    }
+}
+
+[test(description = "A grammar whose stack grows one frame per byte is fed in memory linear in the input: twice the bytes allocate about twice the heap, and no string; on a stack 4096 frames deep neither a question nor a short string allocates what a copy of the stack would")]
+def test_lr1_deep_stack_is_linear(t : T?) {
+    var g <- right_recursive()
+    t |> equal(g.err, "")
+    t |> equal(g.conflicts, 0)
+    var heap : array<int64>
+    heap |> reserve(2)
+    for (n in [2048, 4096]) {
+        let text = repeat("a", n)
+        let h0 = heap_allocation_stats().x
+        let s0 = string_heap_allocation_stats().x
+        let ok = lr_matches(g, text)
+        let strings = int64(string_heap_allocation_stats().x - s0)
+        heap |> push(int64(heap_allocation_stats().x - h0))
+        t |> success(ok, "{n} bytes are a sentence")
+        t |> equal(strings, 0l, "no string is built for {n} bytes")
+    }
+    t |> success(heap[1] < heap[0] * 3l, "4096 bytes allocate {heap[1]}, 2048 bytes {heap[0]}")
+    var st <- lr_start(g)
+    t |> success(lr_step_bytes(g, st, repeat("a", 4096)), "a stack 4096 frames deep")
+    var fr : LrFrontier
+    let warm = lr_accepts_bytes(g, st, fr, "aaa")
+    let q0 = heap_allocation_stats().x
+    let asked = (lr_accepts(g, st, uint8('a')) && lr_at_end(g, st) && lr_accepts_bytes(g, st, fr,
+        "aaaaaaaa")
+        && lr_next_bytes(g, st)['a'] && warm)
+    let questions = int64(heap_allocation_stats().x - q0)
+    let s0 = heap_allocation_stats().x
+    let stepped = lr_step_bytes(g, st, "aaaaaaaa") && lr_step(g, st, uint8('a'))
+    let steps = int64(heap_allocation_stats().x - s0)
+    t |> success(asked && stepped)
+    t |> success(questions < 16384l,
+        "the questions on a deep stack allocate {questions} bytes, less than a copy of it")
+    t |> success(steps < 16384l, "a short string and a byte on a deep stack allocate {steps} bytes")
+    var grown <- lr_start(g)
+    var room = capacity(grown.stacks[0])
+    var resized = 0
+    for (_ in range(4096)) {
+        lr_step(g, grown, uint8('a'))
+        if (capacity(grown.stacks[0]) != room) {
+            room = capacity(grown.stacks[0])
+            resized++
+        }
+    }
+    t |> success(resized < 64,
+        "4096 bytes sized the stack's buffer anew {resized} times: a byte must not move the stack")
+}
+
+[test(description = "A rule that derives the empty string through itself on the right is refused at once and not walked forever, the same rule recursive on the left is accepted, and a cycle of unit rules is accepted and ends", timeout = 60)]
+def test_lr1_cyclic_rules(t : T?) {
+    t |> run("an empty-string cycle on the right: the byte is refused") @(t : T?) {
+        // root ::= a 'x' ; a ::= b a | "" ; b ::= ""
+        var gb : GrammarBuilder
+        let root = rule_id(gb, "root")
+        let a = rule_id(gb, "a")
+        let b = rule_id(gb, "b")
+        add_production(gb, root, [sym_rule(a), sym_byte('x')])
+        add_production(gb, a, [sym_rule(b), sym_rule(a)])
+        var none_a : array<GrammarSym>
+        add_production(gb, a, none_a)
+        var none_b : array<GrammarSym>
+        add_production(gb, b, none_b)
+        var g <- build_grammar(gb, root)
+        t |> equal(g.err, "")
+        var st <- lr_start(g)
+        let before = canon(st)
+        t |> success(!lr_accepts(g, st, uint8('x')), "the question refuses")
+        var fr : LrFrontier
+        let h0 = heap_allocation_stats().x
+        let probed = lr_accepts_bytes(g, st, fr, "x")
+        let walked = int64(heap_allocation_stats().x - h0)
+        t |> success(!probed && walked < 16384l,
+            "the cycle is cut after the grammar's few states, not at the stack cap: {walked} bytes")
+        t |> success(!lr_step(g, st, uint8('x')), "the step refuses")
+        t |> equal(canon(st), before, "the state stands where it was")
+        t |> success(!lr_matches(g, "x"))
+    }
+    t |> run("the same rule recursive on the left") @(t : T?) {
+        // root ::= a 'x' ; a ::= a b | "" ; b ::= ""
+        var gb : GrammarBuilder
+        let root = rule_id(gb, "root")
+        let a = rule_id(gb, "a")
+        let b = rule_id(gb, "b")
+        add_production(gb, root, [sym_rule(a), sym_byte('x')])
+        add_production(gb, a, [sym_rule(a), sym_rule(b)])
+        var none_a : array<GrammarSym>
+        add_production(gb, a, none_a)
+        var none_b : array<GrammarSym>
+        add_production(gb, b, none_b)
+        var g <- build_grammar(gb, root)
+        t |> equal(g.err, "")
+        t |> success(lr_matches(g, "x") && !lr_matches(g, "xx") && !lr_matches(g, ""))
+    }
+    t |> run("a cycle of unit rules") @(t : T?) {
+        // root ::= a 'x' ; a ::= b | 'y' ; b ::= a
+        var gb : GrammarBuilder
+        let root = rule_id(gb, "root")
+        let a = rule_id(gb, "a")
+        let b = rule_id(gb, "b")
+        add_production(gb, root, [sym_rule(a), sym_byte('x')])
+        add_production(gb, a, [sym_rule(b)])
+        add_production(gb, a, [sym_byte('y')])
+        add_production(gb, b, [sym_rule(a)])
+        var g <- build_grammar(gb, root)
+        t |> equal(g.err, "")
+        t |> success(lr_matches(g, "yx") && !lr_matches(g, "x") && !lr_matches(g, "yy"))
+    }
+}
+
+//! `lr_admitted` over `strings` at `st` against the answer of one
+//! probe a string
+def private check_admitted(t : T?; g : Grammar; st : LrStack; strings : array<string>;
+                           what : string) : array<bool> {
+    let trie <- lr_trie(strings)
+    var fr : LrFrontier
+    var ok : array<bool>
+    ok |> resize(length(strings))
+    let before = canon(st)
+    lr_admitted(g, st, trie, fr, ok)
+    for (text, flag, id in strings, ok, count()) {
+        let one = !empty(text) && lr_accepts_bytes(g, st, fr, text)
+        t |> equal(flag, one, "{what}: string {id} '{text}'")
+    }
+    t |> equal(canon(st), before, "{what}: the walk left the state where it was")
+    return <- ok
+}
+
+[test(description = "A trie of byte strings is walked against the acceptor once and answers, for every string, whether its bytes may come next: the admitted and the refused, strings that share a prefix, two ids with the same bytes, the empty string, on a deterministic grammar and on one whose readings fork")]
+def test_lr1_trie(t : T?) {
+    let strings <- ["", "1", "12", "1+", "+", "7+8", "12+3", "x", "1", "+1", "12+", "1+2+3", "1++"]
+    let trie <- lr_trie(strings)
+    t |> equal(trie.limit, length(strings))
+    t |> equal(length(trie.ids), length(strings) - 1, "every string but the empty one has an entry")
+    t |> equal(trie.size[0], length(trie.byte), "the root's subtree is the whole trie")
+    var g <- arith()
+    var st <- lr_start(g)
+    let at_start <- check_admitted(t, g, st, strings, "at the start")
+    t |> success(at_start[1] && at_start[8], "both ids of the same bytes are admitted")
+    t |> success(!at_start[0], "the empty string has no answer")
+    t |> success(!at_start[4] && !at_start[7] && !at_start[9] && !at_start[12],
+        "an operator first, a letter, a doubled operator")
+    t |> success(at_start[2] && at_start[5] && at_start[10] && at_start[11])
+    t |> success(lr_step_bytes(g, st, "12+"))
+    let after_op <- check_admitted(t, g, st, strings, "after an operator")
+    t |> success(after_op[1] && after_op[3] && !after_op[4] && !after_op[9],
+        "a number may follow, an operator may not")
+    var merge <- merging()
+    var forked <- lr_start(merge)
+    t |> success(lr_step_bytes(merge, forked, "xx"))
+    let lists <- ["x", "xx", "x!", "!", "!x", "xx!", "y", "xxxxxxxx!"]
+    let in_list <- check_admitted(t, merge, forked, lists, "inside a list read two ways")
+    t |> success(in_list[0] && in_list[2] && in_list[3] && !in_list[4] && !in_list[6] && in_list[7])
+    var few : array<bool>
+    few |> resize(3)
+    let list_trie <- lr_trie(lists)
+    var fr : LrFrontier
+    lr_admitted(merge, forked, list_trie, fr, few)
+    t |> success(few[0] && few[1] && few[2] && length(few) == 3,
+        "an answer array shorter than the ids is filled and left its size")
+}
+
+[test(description = "A reading that reaches the accept action at a conflicting cell is accepted, and two readings that end on the same states are one stack: after the byte that brings them together, in one call over that byte, and where a cycle of unit rules meets its own stack again")]
+def test_lr1_forks_accept_and_merge(t : T?) {
+    t |> run("the accept action among a conflicting cell's actions") @(t : T?) {
+        // root ::= 'x' | a ; a ::= root
+        var gb : GrammarBuilder
+        let root = rule_id(gb, "root")
+        let a = rule_id(gb, "a")
+        add_production(gb, root, [sym_byte('x')])
+        add_production(gb, root, [sym_rule(a)])
+        add_production(gb, a, [sym_rule(root)])
+        var g <- build_grammar(gb, root)
+        t |> equal(g.err, "")
+        t |> success(g.conflicts > 0)
+        t |> success(lr_matches(g, "x") && !lr_matches(g, "xx") && !lr_matches(g, ""))
+    }
+    t |> run("two stacks that differ below their top become one") @(t : T?) {
+        // root ::= s 'z' 'z' ; s ::= u 'y' | v 'y' ; u ::= 'x' ; v ::= 'x'
+        var gb : GrammarBuilder
+        let root = rule_id(gb, "root")
+        let s = rule_id(gb, "s")
+        let u = rule_id(gb, "u")
+        let v = rule_id(gb, "v")
+        add_production(gb, root, [sym_rule(s), sym_byte('z'), sym_byte('z')])
+        add_production(gb, s, [sym_rule(u), sym_byte('y')])
+        add_production(gb, s, [sym_rule(v), sym_byte('y')])
+        add_production(gb, u, [sym_byte('x')])
+        add_production(gb, v, [sym_byte('x')])
+        var g <- build_grammar(gb, root)
+        var st <- lr_start(g)
+        t |> success(lr_step_bytes(g, st, "xy"))
+        t |> equal(length(st.stacks), 2, "both readings of x are open after y")
+        t |> success(lr_step(g, st, uint8('z')))
+        t |> equal(length(st.stacks), 1, "... and are one stack after z")
+        var whole <- lr_start(g)
+        t |> success(lr_step_bytes(g, whole, "xyz"))
+        t |> equal(length(whole.stacks), 1, "the same in one call")
+    }
+    t |> run("a cycle of unit rules leaves one stack") @(t : T?) {
+        // root ::= a 'x' 'x' ; a ::= b | 'y' ; b ::= a
+        var gb : GrammarBuilder
+        let root = rule_id(gb, "root")
+        let a = rule_id(gb, "a")
+        let b = rule_id(gb, "b")
+        add_production(gb, root, [sym_rule(a), sym_byte('x'), sym_byte('x')])
+        add_production(gb, a, [sym_rule(b)])
+        add_production(gb, a, [sym_byte('y')])
+        add_production(gb, b, [sym_rule(a)])
+        var g <- build_grammar(gb, root)
+        var st <- lr_start(g)
+        t |> success(lr_step_bytes(g, st, "y") && lr_step(g, st, uint8('x')))
+        t |> equal(length(st.stacks), 1)
+    }
+}
+
+[test(description = "A probe of many bytes stands many states above the stack it started on and is not taken for a rule that derives the empty string through itself: forty bytes of a right-recursive list of reduced items are admitted as one probe, fed as one string, and complete the sentence")]
+def test_lr1_long_probe_is_not_a_cycle(t : T?) {
+    // list ::= item list | item ; item ::= 'x'
+    var gb : GrammarBuilder
+    let list = rule_id(gb, "list")
+    let item = rule_id(gb, "item")
+    add_production(gb, list, [sym_rule(item), sym_rule(list)])
+    add_production(gb, list, [sym_rule(item)])
+    add_production(gb, item, [sym_byte('x')])
+    var g <- build_grammar(gb, list)
+    t |> equal(g.err, "")
+    t |> success(g.nstates < 40, "fewer states ({g.nstates}) than the probe has bytes")
+    var st <- lr_start(g)
+    var fr : LrFrontier
+    let text = repeat("x", 40)
+    t |> success(lr_accepts_bytes(g, st, fr, text), "the probe")
+    t |> success(lr_step_bytes(g, st, text), "the same bytes fed")
+    t |> success(lr_at_end(g, st))
+}
+
+[test(description = "On a grammar that did not build every entry point of the acceptor answers no: a step, a string, each question, a probe and the next-byte set")]
+def test_lr1_ill_formed_grammar_answers_no(t : T?) {
+    var gb : GrammarBuilder
+    let loop = rule_id(gb, "loop")
+    add_production(gb, loop, [sym_rule(loop), sym_byte('x')])
+    var g <- build_grammar(gb, loop)
+    t |> success(!empty(g.err), "the grammar did not build")
+    var st <- lr_start(g)
+    var fr : LrFrontier
+    let at = lr_probe_start(st, fr)
+    t |> success(!lr_step(g, st, uint8('x')), "lr_step")
+    t |> success(!lr_step_bytes(g, st, "x"), "lr_step_bytes")
+    t |> success(!lr_matches(g, "x"), "lr_matches")
+    t |> success(!lr_accepts(g, st, uint8('x')), "lr_accepts")
+    t |> success(!lr_accepts_bytes(g, st, fr, "x"), "lr_accepts_bytes")
+    t |> success(!lr_at_end(g, st), "lr_at_end")
+    t |> success(!lr_probe_at_end(g, st, fr, at), "lr_probe_at_end")
+    let after = lr_probe_step(g, st, fr, at, uint8('x'))
+    t |> success(after.x == after.y, "lr_probe_step")
+    t |> success(!lr_next_bytes(g, st)['x'], "lr_next_bytes")
+}
+
+[test(description = "The trie walk goes back up several levels at once when a string that ends deep is followed by one that starts at the root, and an answer array used before is written whole, the refused entries too")]
+def test_lr1_trie_walk_returns_and_overwrites(t : T?) {
+    t |> run("a deep string then a sibling of the root") @(t : T?) {
+        // root ::= 'a' 'a' 'b' | 'b'
+        var gb : GrammarBuilder
+        let root = rule_id(gb, "root")
+        add_production(gb, root, [sym_byte('a'), sym_byte('a'), sym_byte('b')])
+        add_production(gb, root, [sym_byte('b')])
+        var g <- build_grammar(gb, root)
+        let st <- lr_start(g)
+        let trie <- lr_trie(["aa", "b"])
+        var fr : LrFrontier
+        var ok : array<bool>
+        ok |> resize(2)
+        lr_admitted(g, st, trie, fr, ok)
+        t |> success(ok[0] && ok[1], "both are admitted: {ok[0]}, {ok[1]}")
+    }
+    t |> run("an answer array filled by an earlier walk") @(t : T?) {
+        var g <- arith()
+        let start <- lr_start(g)
+        var after_number <- lr_start(g)
+        t |> success(lr_step_bytes(g, after_number, "12"))
+        let trie <- lr_trie(["1", "+"])
+        var fr : LrFrontier
+        var ok : array<bool>
+        ok |> resize(2)
+        lr_admitted(g, after_number, trie, fr, ok)
+        t |> success(ok[0] && ok[1], "after a number a digit and an operator may follow")
+        lr_admitted(g, start, trie, fr, ok)
+        t |> success(ok[0] && !ok[1], "at the start the operator is written false: {ok[1]}")
+    }
 }
