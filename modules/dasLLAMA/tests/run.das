@@ -1831,10 +1831,9 @@ def private census_opens(var c : RunCensus; model, path, categories, family : st
 def opened_models(var c : RunCensus; files : array<string>; dir, categories, family : string; full : bool) : array<string> {
     var reached <- reached_names(c, files)
     var out : table<string>
-    let root = (dir |> ends_with("/")) ? dir : "{dir}/"
     for (name in keys(reached)) {
         for (model in census_models(c, name)) {
-            for (opened in census_opens(c, model, "{root}{model}", categories, family, full)) {
+            for (opened in census_opens(c, model, path_join(dir, model), categories, family, full)) {
                 out |> insert(opened)
             }
         }
