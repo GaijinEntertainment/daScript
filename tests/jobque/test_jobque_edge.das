@@ -174,29 +174,20 @@ def test_block_panic_releases_the_queue(t : T?) {
     t |> success(!is_job_que_available(), "and releases it")
 }
 
-[test(description = "A job's panic recorded while a with_job_que block runs is dropped when the block itself panics: one panic reaches the recover around the block, the queue is released, and the next with_job_que block ends clean")]
+[test(description = "A panic of a job that holds no wait group, recorded while a with_job_que block runs, is dropped when the block itself panics: the block's own panic reaches the recover around the block, the queue is released, and the next with_job_que block ends clean")]
 def test_block_panic_drops_a_recorded_job_panic(t : T?) {
-    var recovered = false
+    var message = ""
     try {
         with_job_que() {
-            var status = job_status_create()
-            status |> append(1)
             new_job() @() {
-                //! the worker records the panic, then notifies the
-                //! captured status for the job
-                if (status != null) {
-                    panic("the job's panic")
-                }
-                status |> notify_and_release
+                panic("the job's panic")
             }
-            status |> join
-            unsafe(job_status_remove(status))
             panic("the block's own panic")
         }
     } recover {
-        recovered = true
+        message = clone_string(this_context().last_exception)
     }
-    t |> success(recovered, "the block's panic reaches the recover around it")
+    t |> success(find(message, "the block's own panic") >= 0, message)
     t |> success(!is_job_que_available(), "the queue the block opened is released")
     var later = true
     try {
@@ -537,5 +528,199 @@ def test_stream_pop_panic(t : T?) {
         t |> equal(st.total, 0)
         st |> push(bytes)
         t |> equal(st.total, 1, "the stream still takes pushes")
+    }
+}
+
+//! the panic text a recover around `blk` catches, or "" when it ends
+//! clean
+def recovered_panic(blk : block<() : void>) : string {
+    var message = ""
+    try {
+        invoke(blk)
+    } recover {
+        message = clone_string(this_context().last_exception)
+    }
+    return message
+}
+
+[test(description = "Of two nested wait groups, the one whose job panicked raises that job's panic at its own end and the other ends clean, whichever group ends first")]
+def test_nested_groups_raise_their_own_job_panic(t : T?) {
+    with_job_que() {
+        t |> run("the inner group's job panics") @(t : T?) {
+            var inner = ""
+            let outer = recovered_panic() {
+                with_wait_group() $(_outer) {
+                    inner = recovered_panic() {
+                        with_wait_group() $(wg) {
+                            wg |> append(1)
+                            new_job() @() {
+                                if (wg != null) {
+                                    panic("the inner job's panic")
+                                }
+                                wg |> notify_and_release
+                            }
+                            wg |> join
+                        }
+                    }
+                }
+            }
+            t |> success(find(inner, "JOB EXCEPTION: the inner job's panic") >= 0, inner)
+            t |> equal(outer, "", "the outer group ends clean")
+        }
+        t |> run("the outer group's job panics") @(t : T?) {
+            var inner = "unset"
+            let outer = recovered_panic() {
+                with_wait_group() $(wg) {
+                    wg |> append(1)
+                    new_job() @() {
+                        if (wg != null) {
+                            panic("the outer job's panic")
+                        }
+                        wg |> notify_and_release
+                    }
+                    wg |> join
+                    inner = recovered_panic() {
+                        with_wait_group() $(_inner) {}
+                    }
+                }
+            }
+            t |> equal(inner, "", "the inner group ends clean")
+            t |> success(find(outer, "JOB EXCEPTION: the outer job's panic") >= 0, outer)
+        }
+    }
+}
+
+[test(description = "A wait group on a thread whose job panics raises that panic on its thread when it ends, and a wait group the main thread ends in the meantime ends clean")]
+def test_groups_on_two_threads_raise_their_own_job_panic(t : T?) {
+    with_job_que() {
+        var thread_raised = 0
+        with_channel(1) $(ch) {
+            with_wait_group() $(wg) {
+                wg |> append(1)
+                new_job() @() {
+                    sleep(200u)
+                    wg |> notify_and_release
+                }
+                new_thread() @() {
+                    var raised = 0
+                    try {
+                        with_wait_group() $(tg) {
+                            tg |> append(1)
+                            new_job() @() {
+                                if (tg != null) {
+                                    panic("the thread group's job panic")
+                                }
+                                tg |> notify_and_release
+                            }
+                            sleep(400u)
+                            tg |> join
+                        }
+                    } recover {
+                        raised = 1
+                    }
+                    ch |> push_clone(IntVal(v = raised))
+                    ch |> notify_and_release
+                }
+                wg |> join
+            }
+            ch |> for_each_clone() $(v : IntVal#) {
+                thread_raised = v.v
+            }
+        }
+        t |> equal(thread_raised, 1, "the thread's group raised its job's panic")
+    }
+}
+
+[test(description = "A wait group block's own panic drops only its own group's job panic: a job panic another group records while the block runs is raised by that group")]
+def test_block_panic_keeps_another_groups_job_panic(t : T?) {
+    with_job_que() {
+        var inner = ""
+        let outer = recovered_panic() {
+            with_wait_group() $(wg) {
+                wg |> append(1)
+                new_job() @() {
+                    sleep(20u)
+                    if (wg != null) {
+                        panic("the outer job's panic")
+                    }
+                    wg |> notify_and_release
+                }
+                inner = recovered_panic() {
+                    with_wait_group() $(_inner) {
+                        wg |> join
+                        panic("the inner block's own panic")
+                    }
+                }
+            }
+        }
+        t |> success(find(inner, "the inner block's own panic") >= 0, inner)
+        t |> success(find(outer, "JOB EXCEPTION: the outer job's panic") >= 0, outer)
+    }
+}
+
+[test(description = "A job that holds no wait group panics into the queue: a wait group ending later does not raise it, and the with_job_que block raises it at its end")]
+def test_groupless_job_panic_surfaces_at_the_queue_end(t : T?) {
+    var group = "unset"
+    let queue = recovered_panic() {
+        with_job_que() {
+            new_job() @() {
+                panic("the lone job's panic")
+            }
+            sleep(50u)
+            group = recovered_panic() {
+                with_wait_group() $(_wg) {}
+            }
+        }
+    }
+    t |> equal(group, "", "the wait group ends clean")
+    t |> success(find(queue, "JOB EXCEPTION: the lone job's panic") >= 0, queue)
+}
+
+[test(description = "A job that captured two wait groups and panics records its panic in both: each raises it at its own end")]
+def test_job_capturing_two_groups_panics_into_both(t : T?) {
+    with_job_que() {
+        var inner = ""
+        let outer = recovered_panic() {
+            with_wait_group() $(a) {
+                inner = recovered_panic() {
+                    with_wait_group() $(b) {
+                        a |> append(1)
+                        b |> append(1)
+                        new_job() @() {
+                            if (a != null && b != null) {
+                                panic("the shared job's panic")
+                            }
+                            a |> notify_and_release
+                            b |> notify_and_release
+                        }
+                        b |> join
+                    }
+                }
+                a |> join
+            }
+        }
+        t |> success(find(inner, "JOB EXCEPTION: the shared job's panic") >= 0, inner)
+        t |> success(find(outer, "JOB EXCEPTION: the shared job's panic") >= 0, outer)
+    }
+}
+
+[test(description = "A job panic recorded in a group made by job_status_create is raised by job_status_remove, after the group is gone")]
+def test_created_group_raises_its_job_panic_at_removal(t : T?) {
+    with_job_que() {
+        let before = count_jobque_leaks()
+        var status = job_status_create()
+        status |> append(1)
+        new_job() @() {
+            if (status != null) {
+                panic("the created group's job panic")
+            }
+            status |> notify_and_release
+        }
+        status |> join
+        let message = recovered_panic() {
+            unsafe(job_status_remove(status))
+        }
+        t |> success(find(message, "JOB EXCEPTION: the created group's job panic") >= 0, message)
+        t |> equal(count_jobque_leaks(), before, "the group is gone from the tracking list")
     }
 }
