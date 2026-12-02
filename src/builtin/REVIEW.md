@@ -1,7 +1,7 @@
 # Builtin Modules Code Review Checklist
 
 **Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture
-docs: `ARCHITECTURE.md`, `ARCHITECTURE_DASBIND.md`.
+docs: `ARCHITECTURE.md`, `ARCHITECTURE_DASBIND.md`, `ARCHITECTURE_JOBQUE.md`.
 
 **Weakening the bind-flavor scan in `review_nttp.das`, which `REVIEW.das` runs, is a defect -
 adding a prefix to `is_shared_generic_helper`, loosening `is_plain_value_bind`, or dropping from
@@ -112,3 +112,11 @@ new node with the old node's number or name.
 `AstSerializer::serializeProgram` (`module_builtin_ast_serialize.cpp`) - to hand the bytes out,
 hash them, or write them - calls `flush()` first.** The writer grows the vector by doubling and
 counts the bytes in `writePos`, so before a flush the vector is longer than the stream.
+
+**A diff to `module_builtin_jobque.cpp` or to a template in
+`include/daScript/simulate/aot_builtin_jobque.h` (repo root) that invokes user code - a block, a
+lambda, a callback - while a C++ object whose destructor matters is live in that frame - a held
+lock, a stack primitive, a token, a container that owns items - runs the invoke under
+`context->runWithCatch` and re-raises with `context->rethrow()` only after that object's scope
+has closed, and never throws from a destructor.** With exceptions off a panic is a longjmp that
+runs no destructor (`ARCHITECTURE_JOBQUE.md#invoke-under-catch`).
