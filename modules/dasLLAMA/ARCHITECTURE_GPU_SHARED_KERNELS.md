@@ -122,7 +122,7 @@ struct and the body; a stamp sets the template constants its home needs and maps
 | `GkMoeCombine` | `MetalMoeCombine`, `MetalMoeReduce` (`GATHERED`) | `MoeCombine` (`WINDOW`: the chunk window, the accumulate, the zero-weight skip), `MoeCombineRow` (`BYROW`: a bundle's region rows) | `GATHERED`, `WINDOW`, `BYROW`, `SLOT_X4` |
 | `GkDnGate` | `MetalDnGate` / `Sig` (`rsqrt`), `MetalDnGateHX` (the window: the out projection's twin beside the rows) | `DnScanP3` / `Sig` | `ZSIG`, `RSQRT`, `HX` |
 | `GkQknRopeKv` | `MetalQknRope16` / `32` (one row), `MetalQknRopeB16` / `B32` (rows), `MetalPfQkn` / `HX` (the window, the q twin) | `QknRopeKv` / `F16` | `KT`, `CLAMP16`, `V_WG`, `LANES` / `EPT`, `HX` |
-| `GkRouterGemv` | one Metal shell (`MetalRouterGemvT`: the grid onto the rows under `ROW_WG`) under two formats - the f32 rows (`MetalMoeRouterT`: `MetalMoeRouter`, a workgroup a row, the decode column; `MetalMoeRouterB`, a subgroup a row, `COL_CLAMP`, 8 columns) and the E-series side rows' projection's bf16 words (`MetalPleProjBf16T`: `MetalPleProjBf16One`, `MetalPleProjBf16`, the same two shapes; `MetalPleProjBf16HwT`: `MetalPleProjBf16HwOne`, `MetalPleProjBf16Hw`, a bf16 halfword a lane), and the f32 rows a lane an element (`MetalF32RowsT`: `MetalF32RowsOne`, `MetalF32RowsB`, the same two shapes) | `RouterGemv` (a workgroup a row, `NORM`), `RouterGemvF16` (the f16 words under `YSCALE`), `RouterGemvF16Hw` (the same rows an f16 halfword a lane) | `ROW_WG`, `VW`, `NC`, `COL_CLAMP`, `NORM`, `BIAS`, `BF16`, `F16`, `YSCALE` |
+| `GkRouterGemv` | one Metal shell (`MetalRouterGemvT`: the grid onto the rows under `ROW_WG`) under two formats - the f32 rows (`MetalMoeRouterT`: `MetalMoeRouter`, a workgroup a row, the decode column; `MetalMoeRouterB`, a subgroup a row, `COL_CLAMP`, 8 columns) and the E-series side rows' projection's bf16 words (`MetalPleProjBf16T`: `MetalPleProjBf16One`, `MetalPleProjBf16`, the same two shapes; `MetalPleProjBf16HwT`: `MetalPleProjBf16HwOne`, `MetalPleProjBf16Hw`, a bf16 halfword a lane), and the f32 rows a lane an element (`MetalF32RowsT`: `MetalF32RowsOne`, `MetalF32RowsB`, the same two shapes) | `RouterGemv` (a workgroup a row, `NORM`), `RouterGemvF16` (the f16 words under `YSCALE`), `RouterGemvF16Hw` (the same rows an f16 halfword a lane), `RouterGemvHalf` / `CuRouterGemvHalf` (the routed layers' f16 words under an x rounded to a half, `XHALF`) | `ROW_WG`, `VW`, `NC`, `COL_CLAMP`, `NORM`, `BIAS`, `BF16`, `F16`, `YSCALE`, `XHALF` |
 | `GkPkGemv` | `MtTtsPkGemv*` (f32 rows), `MtTtsPkGemvSt*` (stored leaves, with the home's row dot for its own layout), `ROWS` 16 | `TtsPkGemv*`, `TtsPkGemvSt*` (`QUAD`), `ROWS` 4 | the epilogues, `QUAD`, `RSQRT`, `ROWS` |
 | `GkMoeCombine` `SH` | `MetalMoeCombineSh`, `MetalMoeReduceSh` | the combine twins' `gated` arm | `SH`: the shared row under its gate logit, the router's row `ne` |
 | `GkCat2` | `MetalCat2` | `Cat2` | nothing; position- or stream-major, the a row repeated over the streams |
@@ -206,7 +206,7 @@ stores keeps the deinterleave and the epilogue - the two dispatches the row abov
 ### The routed block's routing kernels both discrete homes stamp {#moe-routing-kernels}
 
 **The routed block's routing kernels are the discrete file's templates, stamped by both discrete homes.** The batched
-router GEMM `RouterGemmT` (`RouterGemm` / `CuRouterGemm`, its grid `router_gemm_wgs`), the select records `TopKRecords`
+router GEMM `RouterGemmT` (`RouterGemmHalf` / `CuRouterGemmHalf` over the routed layers' f16 rows, `RouterGemm` / `CuRouterGemm` over f32 rows - the hyper-connection inject's; its grid `router_gemm_wgs`), the select records `TopKRecords`
 and the bucket schedule `MoeSchedT` (their rows in the pair table above), the f16 gather `MoeGatherT` (`MoeGatherF16` /
 `CuMoeGatherF16`), the combine-folded residual step `ArCombBase` (`ClsArComb` / `CuClsArComb`, the f32 normed-row form on
 both; the f16 and Q8_0 twins the Vulkan home's) the biased act `ActF16T` (`ActF16B` / `CuActF16B`) and the biased act + requant `ActRqBT` (`Q8ActRqB` on Vulkan;
@@ -222,8 +222,8 @@ products per float4 added in k order (the scalar loop's sums to the bit). The st
 sixteen lanes reading sixteen rows land on all eight 16-byte bank groups, so a warp's two weight loads take two
 wavefronts each and its four activation loads (two distinct rows) one; the scalar tile is bound by that shared-memory
 traffic at about six FMAs per staged float4. The 64-wide K step is why the MoE seats ask for a 64-multiple row width. The
-router plane holds every MoE layer's f32 rows, and a gated shared expert's gate vector rides as one more row past the
-experts, so one dispatch writes the logits row `[ne | gate]` per position.
+router plane holds every MoE layer's f16 rows, and a gated shared expert's gate vector rides as one more row past the
+experts, so one dispatch writes the logits row `[ne | gate]` per position. The half stamp decodes two pair words into a staged float4 (`HALFW`) and rounds each x element to a half before the product (`XHALF`), the operands the f16 GEMM routes of the window and the token step's GEMV read.
 
 **The bucket schedule is written on the device,** one workgroup: the experts' slot counts
 are an atomic tally over the window (a thread an expert, 256 of them or the 512-thread stamp past 256 experts, stride the

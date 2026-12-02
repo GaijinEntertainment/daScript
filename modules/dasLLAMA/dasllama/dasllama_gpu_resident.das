@@ -1138,9 +1138,8 @@ def private resident_dn_ba_f32_bytes(t : Model) : int64 {
     return t.dn_ba_f32 ? recurrent_layer_count(c) * 2l * c.ssm_dt_rank * c.dim * 4l : 0l
 }
 
-//! the router planes: every MoE layer's f32 rows, the shared expert's gate row beside them when it is gated, and the f16 mirror the cm2 route's window GEMM reads (counted whatever the route, the plan's other terms run high too)
-def private resident_router_bytes(c : Config; n_moe : int64) : int64 => (
-    n_moe * (c.n_expert + (c.n_ff_shexp > 0l && c.moe_shexp_gated ? 1l : 0l)) * c.dim * 6l)
+//! the router plane as halves: every MoE layer's rows, its gate row where the shared expert is gated
+def private resident_router_bytes(c : Config; n_moe : int64) : int64 => n_moe * router_plane_rows(c) * c.dim * 2l
 
 // the driver's device allocations past weights + KV — the prefill window buffers dominate.
 // An estimate, deliberately a touch high; the flat term carries the decode/batch smalls.
@@ -2978,7 +2977,11 @@ def private trimmed_lane_unarmed_panic(lane, why : string) {
 //! the arm's decline of an E-series model whose projection is not the discrete home's form
 let PLE_PROJ_FORM_WHY = "the per-layer-embedding projection is not the discrete home's f16 rows (`ple16blob`): the model was built for another home"
 
+//! the arm's decline of a routed model whose router rows are not the discrete home's form
+let ROUTER_FORM_WHY = "the router rows are not the discrete home's f16 rows (`router16blob`): the model was built for another home"
+
 var private g_ple_rows_lent : array<uint16>   //! a live re-arm's projection rows, read off its gguf for the one walk
+var private g_router_rows_lent : array<uint16>   //! a live re-arm's router rows, read off its gguf for the one walk
 
 //! `rows` - the projection's f16 rows a live re-arm read off its gguf - seated by the next arm of a model that holds none
 [arch(at="../ARCHITECTURE_ENGINE_MEMORY.md#gguf-live-load")]
@@ -2987,9 +2990,17 @@ def resident_ple_rows_lend(var rows : array<uint16>) {
     g_ple_rows_lent <- rows
 }
 
+//! `rows` - the router's f16 rows a live re-arm read off its gguf - seated by the next arm of a model that holds none
+[arch(at="../ARCHITECTURE_ENGINE_MEMORY.md#gguf-live-load")]
+def resident_router_rows_lend(var rows : array<uint16>) {
+    delete g_router_rows_lent
+    g_router_rows_lent <- rows
+}
+
 //! the lent rows released once the walk seated them
-def resident_ple_rows_drop() {
+def resident_lent_rows_drop() {
     delete g_ple_rows_lent
+    delete g_router_rows_lent
 }
 
 //! Reserve arenas + place every dense plane + wire the resident decode driver. Returns false (and
@@ -3061,7 +3072,7 @@ def resident_upload(t : Model; seq_cap : int64; rkdt : KVDtype; plan : ResidentP
     let qsa_why = resident_upload_qsa(t, seq_cap)
     if (!empty(qsa_why)) return rdec_decline(qsa_why)
     rdec_note_weight_bytes(plan.weight_bytes)
-    let sh_gated = c.n_ff_shexp > 0l && c.moe_shexp_gated
+    let sh_gated = router_gate_row(c)
     if (host_experts) {
         rdec_set_host_experts(true)
         let which = host_layers == n_moe ? "the {n_moe} routed layers' experts" : "the first {host_layers} of {n_moe} routed layers' experts"
@@ -3370,48 +3381,20 @@ def private resident_head_norm_rows(t : Model; hb : int64; var norms : array<flo
 }
 
 [arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#resident-plan"), arch(at="../ARCHITECTURE_GPU_VULKAN_MOE.md#resident-moe-token")]
-//! the lane's minted router halves (`Model.router16blob`) in the router plane's layout - a routed layer's expert rows, then
-//! its shared-gate row under `sh_gated` - copied as they sit; empty where the lane minted none
-def private resident_router_halves(t : Model; n_moe : int64; sh_gated : bool) : array<uint16> {
-    var halves : array<uint16>
-    return <- halves if (empty(t.router16blob))
+def private resident_seat_moe(t : Model; n_moe : int64; sh_gated : bool; router16 : array<uint16>;
+                              dscale, rbias, gbias, ubias, dbias : array<float>) : bool {
     let c = t.config
-    let dim = c.dim
-    let ne = c.n_expert
-    let ner = ne + (sh_gated ? 1l : 0l)
-    let gate0 = (c.n_layers + c.n_layer_nextn) * ne * dim
-    halves |> reserve_resize(n_moe * ner * dim)
-    var li = 0l
-    for (l in range64(resident_routed_layers(t))) {
-        continue if (!layer_is_moe(t, l))
-        unsafe {
-            memcpy(addr<void?>(halves[li * ner * dim]), addr<void?>(t.router16blob[l * ne * dim]), ne * dim * 2l)
-            if (sh_gated) {
-                memcpy(addr<void?>(halves[li * ner * dim + ne * dim]), addr<void?>(t.router16blob[gate0 + l * dim]), dim * 2l)
-            }
-        }
-        li++
-    }
-    return <- halves
+    return rdec_prepare_moe(c.n_expert, c.n_expert_used, c.n_ff_exp, c.n_ff_shexp, n_moe, sh_gated, c.norm_topk_prob || c.moe_gate == MoeGate.softmax_weight,
+        c.ffn_act == FfnAct.gelu, c.ffn_act == FfnAct.swiglu_oai, c.expert_weights_scale, router16, dscale, rbias, gbias, ubias, dbias)
 }
 
 def private resident_prepare_moe(t : Model; n_moe : int64; sh_gated : bool) : bool {
     let c = t.config
     let dim = c.dim
     let ne = c.n_expert
-    let ner = ne + (sh_gated ? 1l : 0l)
-    var router : array<float>
-    router |> reserve_resize(n_moe * ner * dim)
-    var li = 0l
-    for (l in range64(resident_routed_layers(t))) {
-        continue if (!layer_is_moe(t, l))
-        unsafe {
-            memcpy(addr<void?>(router[li * ner * dim]), addr<void?>(t.fblob[t.router_off + l * ne * dim]), ne * dim * 4l)
-            if (sh_gated) {
-                memcpy(addr<void?>(router[li * ner * dim + ne * dim]), addr<void?>(t.fblob[t.shexp_gate_off + l * dim]), dim * 4l)
-            }
-        }
-        li++
+    return rdec_decline(ROUTER_FORM_WHY) if (!t.router_f16)
+    if (n_moe != resident_routed_layers(t) - c.n_layer_dense_lead) {
+        return rdec_decline("{n_moe} routed layers hold an expert stack where {resident_routed_layers(t) - c.n_layer_dense_lead} sit past the dense lead, so the minted router rows are not the device's plane")
     }
     var dscale : array<float>
     if (c.moe_dense_shexp) {
@@ -3446,11 +3429,8 @@ def private resident_prepare_moe(t : Model; n_moe : int64; sh_gated : bool) : bo
         }
         bi++
     }
-    var router16 <- resident_router_halves(t, n_moe, sh_gated)
-    let ok = rdec_prepare_moe(ne, c.n_expert_used, nfe, c.n_ff_shexp, n_moe, sh_gated, c.norm_topk_prob || c.moe_gate == MoeGate.softmax_weight,
-        c.ffn_act == FfnAct.gelu, c.ffn_act == FfnAct.swiglu_oai, c.expert_weights_scale, router, router16, dscale, rbias, gbias, ubias, dbias)
-    delete router
-    delete router16
+    let ok = (empty(t.router16blob) ? resident_seat_moe(t, n_moe, sh_gated, g_router_rows_lent, dscale, rbias, gbias, ubias, dbias)
+        : resident_seat_moe(t, n_moe, sh_gated, t.router16blob, dscale, rbias, gbias, ubias, dbias))
     delete dscale
     delete rbias
     delete gbias
@@ -6245,7 +6225,7 @@ def private rdec_host_experts_rows(l : int64; xb : float const?; logits : float 
         let c = t.config
         let dim = c.dim
         let ne = c.n_expert
-        let ner = ne + (c.n_ff_shexp > 0l && c.moe_shexp_gated ? 1l : 0l)   //! the device's router plane carries the shared expert's gate row last
+        let ner = router_plane_rows(c)   //! the device's router plane carries the shared expert's gate row last
         s.xb_b |> grow_resize(nrows * dim)
         s.moe_rlog |> grow_resize(nrows * ne)
         memcpy(addr<void?>(s.xb_b[0]), reinterpret<void const?>(xb + row0 * dim), nrows * dim * 4l)

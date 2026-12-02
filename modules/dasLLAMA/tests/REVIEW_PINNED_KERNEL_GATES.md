@@ -96,7 +96,8 @@ them; a whole run is as `../REVIEW_GPU_KERNEL_CLASSES.md` defines it. The pinned
 - `test_vulkan_kernels.das`'s `test_vkd_router_gemv_cols` cell must hold the router GEMV over x rows as columns
   against the one-row dispatch bit for bit - at the approx bar where `vk_rounds_alike` is false, a device whose compiler
   rounds a shader at a time (`../ARCHITECTURE_GPU_SHARED_ROWS.md#token-table-gather`) - and the CPU dot, the f16 rows'
-  halfword stamp at an odd dim among its arms.
+  halfword stamp at an odd dim and the routed layers' stamp under a half x among its arms, the half-x arm's control the
+  dot of the unrounded x under the same rms.
 - `test_vulkan_kernels_gemm.das`'s `test_vkd_f32_khr_batch` cell must hold the staged KHR tile over f32 rows against
   the CPU oracle with each weight rounded to f16, whole and in two k chunks through the reduce.
 - `test_vulkan_kernels.das`'s `test_vkd_kq_gemv_k4_gu` cell must hold the fused gate + up + act + requant on Q4_K,

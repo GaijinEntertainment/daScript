@@ -58,11 +58,10 @@ require _kernel_coverage_cells   // cov_zoo_c13_gptoss: the kernel census's zoo 
 // where unset) with the K-quant planes requantized to q8, the
 // parity reference's greedy stream (`_parity_cells.das`), a pin
 // the box cannot take skipping that form loudly.
-//! gpt-oss's logits bar: the routed chain's noise reads 0.06-0.15 of a 7-15 max logit on the 5060 Ti (0.9-2.2%) at 40 and 600 tokens and
-//! every step, the argmax agreeing everywhere - the four picks over 32 experts on a biased softmax sit far from a near-tie on
-//! this fixture - while the one-step-off controls read 4.2-18.9, so a 5% bar keeps a 2x margin over the noise and 12x under the control
-let private GPTOSS_LOGIT_BAR_REL = 0.05
-let private GPTOSS = MoeFixture(file = "gpt-oss-4L-mxfp4-local.gguf", shexp = false, bar_rel = GPTOSS_LOGIT_BAR_REL, window = 128l)   //! the 20b's four-block cut (its row in ../performance/model_specs.das)
+//! gpt-oss's logits bar is the routed block's on every home: the router reads halves there, and a near-tie among four picks of 32
+//! lands on a fed step - 1.28-1.32 of a 20 peak (one-window first step, RTX 5060 Ti cm2), 0.458 (two-window, RTX PRO 4500), 1.4-1.6
+//! (the CUDA home's FP4 leaf) - the argmax intact, every other step 0.2-0.4; the one-step-off controls read 4.2-20.7
+let private GPTOSS = MoeFixture(file = "gpt-oss-4L-mxfp4-local.gguf", shexp = false, bar_rel = MOE_LOGIT_BAR_REL, window = 128l)   //! the 20b's four-block cut (its row in ../performance/model_specs.das)
 let private MX4 = int(KqFmt.mx4)   //! the fixture's expert format, as the chain's admission reads it
 
 
@@ -312,15 +311,6 @@ def private gptoss_rows(var r : GptossRows; m : Model; form : ModelForm) {
     }
 }
 
-//! a default-form feed's bar: the fixture's over one window; the
-//! routed block's over two - the two-window prompt's first fed step
-//! lands a router near-tie on the RTX PRO 4500, 0.458 against the 5%
-//! bar's 0.341, the argmax intact, the later steps 0.07 - and on the
-//! CUDA home, whose FP4 leaf reads 1.4-1.6 of a 20 peak on the cut
-def private main_feed_bar(f : FeedRows) : float {
-    return GPTOSS_LOGIT_BAR_REL if (prompt_windows(f.nprompt) == 1l && !gpu_want_cuda())
-    return MOE_LOGIT_BAR_REL
-}
 
 //! the sink stamp's feeds: the device's against the CPU's at the
 //! same codec, the default form's where the two codecs agree
@@ -367,7 +357,7 @@ def private gptoss_rows_within(t : T?; r : GptossRows) {
             continue if (i >= length(r.cpu_feeds))
             var inscope cpu <- feed_prefix(r.cpu_feeds[i], FED_STEPS)
             let tag = "gpt-oss-4L, {f.nprompt} tokens ({cuda_knob()}): "
-            feed_rows_within(t, tag, f, cpu, main_feed_bar(f))
+            feed_rows_within(t, tag, f, cpu, GPTOSS.bar_rel)
         }
         for (i in range(min(length(r.cuda_feeds), length(r.cpu_feeds)))) {
             let tag = "gpt-oss-4L cuda, {r.cuda_feeds[i].nprompt} tokens: "

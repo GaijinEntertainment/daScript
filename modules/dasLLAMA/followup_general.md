@@ -3048,3 +3048,8 @@
     only the bytes that are left. A rerun after an interrupted download on a nearly full disk is refused though the
     remaining bytes fit. Done = both checks subtract the bytes a valid partial already holds, bounded by the file's
     size, with a cell that plans over a partial and is refused only when the remainder does not fit.
+340. **The discrete homes' routed rows on the board were minted under f32 routing.** A routed model's router on the
+    Vulkan and the CUDA home reads f16 rows under an input rounded to a half (`ARCHITECTURE_GPU_VULKAN_MOE.md#resident-moe-token`),
+    which the records rig's routed cells reach on both legs with no cell of their own. Done = the release re-mint's
+    `performance/gen_bench_records.das -- --legs vulkan` and `--legs cuda` rows of every routed model, each row's last
+    board figure beside the new one in that re-mint's `PERF_LEDGER.md` entry.

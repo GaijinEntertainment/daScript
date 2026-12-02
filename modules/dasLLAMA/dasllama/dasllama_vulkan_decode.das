@@ -602,7 +602,7 @@ def vk_rdec_set_host_experts(on : bool) {
 }
 
 [arch(at="../ARCHITECTURE_GPU_VULKAN_MOE.md#resident-moe-token"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command")]
-def vk_rdec_prepare_moe(ne, k, nfe, nsh, n_moe : int64; sh_gated, norm_topk, is_gelu, act_oai : bool; wscale : float; router : array<float>; router16 : array<uint16>; dscale : array<float>;
+def vk_rdec_prepare_moe(ne, k, nfe, nsh, n_moe : int64; sh_gated, norm_topk, is_gelu, act_oai : bool; wscale : float; router16 : array<uint16>; dscale : array<float>;
                         rbias : array<float>; gbias : array<float>; ubias : array<float>; dbias : array<float>) : bool {
     let ner = ne + (nsh > 0l && sh_gated ? 1l : 0l)
     let reach = (g_rd_has_host_layers || ne <= MOE_MAX_EXPERTS) && k <= MAX_ROUTED_SLOTS && nfe % 32l == 0l
@@ -615,7 +615,7 @@ def vk_rdec_prepare_moe(ne, k, nfe, nsh, n_moe : int64; sh_gated, norm_topk, is_
         to_log(LOG_WARNING, "dasLLAMA vulkan resident: the MoE geometry ({ne} experts, {k} routed, expert width {nfe}, dim {dim}) is outside the routing kernels' reach\n")
         return false
     }
-    if (!vk_range_ok(n_moe * ner * dim * 4l)) {   //! the router plane binds as one range
+    if (!vk_range_ok((n_moe * ner + ROUTER16_SLACK_ROWS) * dim * 2l)) {
         to_log(LOG_WARNING, "dasLLAMA vulkan resident: the router plane ({n_moe} layers x {ner} rows x {dim}) passes the device's storage range {vk_max_storage_range()}\n")
         return false
     }
@@ -639,7 +639,7 @@ def vk_rdec_prepare_moe(ne, k, nfe, nsh, n_moe : int64; sh_gated, norm_topk, is_
     r.wscale = wscale
     r.router_bias = !empty(rbias)
     r.exps_bias = !empty(gbias)
-    if (!(ensure_router_gemv_cls() && topk_n_ensure(ne) && ensure_cls_ar_comb()
+    if (!(ensure_router_gemv_cls() && ensure_router_gemv_half_cls() && topk_n_ensure(ne) && ensure_cls_ar_comb()
             && ensure_q8_actrq_cls() && ensure_q8k_actrq_cls() && (!r.exps_bias || ensure_q8_actrq_b_cls()))) {
         to_log(LOG_WARNING, "dasLLAMA vulkan resident: the routing class rails declined on this device\n")
         return false
@@ -675,19 +675,13 @@ def vk_rdec_prepare_moe(ne, k, nfe, nsh, n_moe : int64; sh_gated, norm_topk, is_
     if (vk_pick_log_()) {
         r.pick_log_dev = make_device_buf(n_moe * MAX_ROUTED_SLOTS * 4l)
     }
-    r.router_bytes = long_length(router) * 4l
-    assert(r.router_bytes == n_moe * r.ner * dim * 4l, "vk_rdec_prepare_moe: the router plane is not [n_moe x ner x dim]")
-    r.router_dev = rd_upload_rows(router)
-    if (!empty(router16)) {   // the lane's minted halves: the window's f16 router GEMM reads them, the decode's GEMV the f32 rows
-        assert(long_length(router16) == long_length(router), "vk_rdec_prepare_moe: the router's halves are not the router plane's rows")
-        if (f16g_shape_ok(dim)) {
-            r.router16_bytes = long_length(router16) * 2l
-            r.router16_dev = rd_upload_halves(router16)
-        } elif (g_gpu.coopmat_mode == COOPMAT_MM && dim % 16l == 0l) {
-            r.router16_bytes = (long_length(router16) + ROUTER16_SLACK_ROWS * dim) * 2l
-            r.router16_dev = rd_upload_halves(router16, ROUTER16_SLACK_ROWS * dim)
-        }
+    let halves = n_moe * r.ner * dim
+    if (long_length(router16) < halves) {
+        to_log(LOG_WARNING, "dasLLAMA vulkan resident: the model holds {long_length(router16)} router halves of the {halves} the routed layers read ({n_moe} x {r.ner} x {dim}), the one form this home's router reads\n")
+        return false
     }
+    r.router16_bytes = (halves + ROUTER16_SLACK_ROWS * dim) * 2l
+    r.router16_dev = rd_upload_halves(router16, halves, ROUTER16_SLACK_ROWS * dim)
     if (empty(dscale)) {
         r.moe_ds_dev = r.dummy
         r.moe_ds_bytes = 256l
@@ -728,8 +722,7 @@ def private rd_moe_sets(var L : RLayer) {
     if (g_rd.experts_host && L.be1 < 0l) {
         L.experts_host = true
         let rx = L.moe_g4 ? g_rd.x_dev : g_rd.xb_dev   //! the gemma-4 router norms x itself: xb holds the routed feed the host reads
-        L.s_router = set_router_gemv_cls(fixed_array(g_rd.router_dev, rx, g_rd.moe_dlog_dev, g_rd.norms_dev),
-            fixed_array(g_rd.router_bytes, dim * 4l * nb, g_rd.ner * 4l * nb, g_rd.norms_bytes), fixed_array(0u, L.moe_g4 ? VHZ_X : VHZ_XB, VHZ_MRT, 0u))
+        L.s_router = rd_router_set(rx, L.moe_g4 ? VHZ_X : VHZ_XB, dim * 4l * nb)
         if (!g_rd.hc) {
             let rows_bytes = dim * 4l * nb
             let slots_bytes = MAX_ROUTED_SLOTS * 4l
@@ -775,8 +768,7 @@ def private rd_moe_sets(var L : RLayer) {
         L.s_pre2_rq = set_ar_rq_stamp(L.pre2_stamp, g_rd.x_dev, VHZ_X, g_rd.moe_xq_dev, g_rd.moe_xs_dev)   //! add off: the aa slot binds x itself
     }
     L.rtn_fused = L.moe_g4 && vk_fuse_on()
-    L.s_router = set_router_gemv_cls(fixed_array(g_rd.router_dev, L.rtn_fused ? g_rd.x_dev : g_rd.xb_dev, g_rd.moe_dlog_dev, g_rd.norms_dev),
-        fixed_array(g_rd.router_bytes, rows_bytes, g_rd.ner * 4l * nb, g_rd.norms_bytes), fixed_array(0u, L.rtn_fused ? VHZ_X : VHZ_XB, VHZ_MRT, 0u))
+    L.s_router = rd_router_set(L.rtn_fused ? g_rd.x_dev : g_rd.xb_dev, L.rtn_fused ? VHZ_X : VHZ_XB, rows_bytes)
     let tk = rd_topk_binds()
     L.s_topk = set_topk_n_cls(tk.bufs, tk.sizes, tk.bits)
     L.s_egate = gemv_planes_set(L.fe1, pe1, g_rd.moe_meta1_dev, META_BYTES, VHZ_MRT, xqb, xsb, xq_bytes, xs_bytes, VHZ_XQ, g_rd.egate_dev, egu_bytes, VHZ_GATE)
@@ -1083,16 +1075,13 @@ def private rd_upload_rows(rows : array<float>) : uint64 => dev_upload(rows)
 
 let private ROUTER16_SLACK_ROWS = 16l   //! zero rows past the half-float router plane: the KHR GEMM's last fragment reads them
 
-//! the minted halves `rows` on the device as they sit, `slack` zero elements after them
-def private rd_upload_halves(rows : array<uint16>; slack : int64 = 0l) : uint64 {
-    return dev_upload(rows) if (slack == 0l)
-    var padded : array<uint16>
-    padded |> reserve_resize(long_length(rows) + slack)
-    unsafe {
-        memcpy(addr<void?>(padded[0]), addr<void?>(rows[0]), long_length(rows) * 2l)
+//! the first `count` of the minted halves `rows` on the device as they sit, `slack` zero elements after them
+def private rd_upload_halves(rows : array<uint16>; count, slack : int64) : uint64 {
+    let dev = make_device_buf((count + slack) * 2l)
+    upload_region_at(dev, 0l, unsafe(addr<uint8 const?>(rows[0])), count * 2l)
+    if (slack > 0l) {
+        upload_fill(dev, count * 2l, slack * 2l, 0u)
     }
-    let dev = dev_upload(padded)
-    delete padded
     return dev
 }
 
@@ -1337,7 +1326,7 @@ def vk_rdec_set_qsa(layers : array<int64>; nh, hs, ratio, top_k, half, seq : int
     r.qsa_cap = cap
     r.qsa_eps = eps
     r.qsa_mscale = mscale
-    r.qsa_w_dev = rd_upload_halves(proj16)   // the lane's minted halves: the token's and the window's projections read this one plane
+    r.qsa_w_dev = dev_upload(proj16)
     r.qsa_gain_dev = rd_upload_rows(gains)
     r.qsa_freq_dev = rd_upload_rows(freq)
     r.qsa_proj_dev = make_device_buf(prow * 4l * nb)
@@ -2001,6 +1990,10 @@ def private rd_encode_routed_sum(raw : VkCommandBuffer; var h : VkHaz; l : int64
     }
 }
 
+def private rd_router_set(rx : uint64; xbits : uint; xbytes : int64) : VkDescriptorSet
+    => set_router_gemv_half_cls(fixed_array(g_rd.router16_dev, rx, g_rd.moe_dlog_dev, g_rd.norms_dev),
+        fixed_array(g_rd.router16_bytes, xbytes, g_rd.ner * 4l * g_rd.nb, g_rd.norms_bytes), fixed_array(0u, xbits, VHZ_MRT, 0u))
+
 [arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command")]
 def private rd_encode_host_cut(raw : VkCommandBuffer; var h : VkHaz; var L : RLayer; l, nrows : int64; stamp : string) {
     if (L.moe_g4) {   //! the routed feed the host reads; the router norms x itself
@@ -2008,7 +2001,7 @@ def private rd_encode_host_cut(raw : VkCommandBuffer; var h : VkHaz; var L : RLa
     }
     var pcr = GkRouterArgs(ne = uint(g_rd.ner), dim = uint(g_rd.dim), woff = uint(L.router_slot * g_rd.ner * g_rd.dim), obase = 0u,
         norm_on = L.moe_g4 ? 1u : 0u, nwoff = L.moe_g4 ? uint(rd_norm_off(l, RD_NORM_ROUTER)) : 0u, eps = g_rd.eps, ncols = uint(nrows))
-    router_enc_cols(false, raw, h, L.s_router, pcr, g_rd.ner)
+    router_half_enc_cols(raw, h, L.s_router, pcr, g_rd.ner)
     if (!empty(stamp)) {
         rd_ts(raw, stamp)
     }
@@ -3176,7 +3169,7 @@ def private rd_encode_moe(raw : VkCommandBuffer; var h : VkHaz; var L : RLayer; 
     }
     var pcr = GkRouterArgs(ne = uint(g_rd.ner), dim = uint(dim), woff = uint(L.router_slot * g_rd.ner * dim), obase = 0u,
         norm_on = L.rtn_fused ? 1u : 0u, nwoff = uint(rd_norm_off(l, RD_NORM_ROUTER)), eps = g_rd.eps, ncols = nr)
-    router_enc_cols(false, raw, h, L.s_router, pcr, g_rd.ner)
+    router_half_enc_cols(raw, h, L.s_router, pcr, g_rd.ner)
     rd_ts(raw, "m:router")
     var pct = gk_topk_routing(g_rd.ne, k, g_rd.norm_topk, g_rd.wscale, g_rd.ner, g_rd.router_bias, uint(L.router_slot * g_rd.ne),
         L.moe_g4 ? uint(L.router_slot * g_rd.ne) : GK_NO_DSCALE)

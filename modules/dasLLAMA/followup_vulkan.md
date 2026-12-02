@@ -2142,12 +2142,6 @@ module) is independent and can land any time - it is pure structure.
     (`PERF_LEDGER.md`, the several-streams entry), and every other trunk runs its rounds a stream at a time. Done = a
     plain NextN trunk (Qwen3.5 MTP) and a routed one read at two to sixteen streams on an AMD and an NVIDIA device,
     rounds in turn against the batched step, and the tier's word set from the reading.
-175. **The router sits on the Vulkan device in two layouts.** A lane mints the router rows as halves beside the f32 rows
-    (`Model.router16blob`, `ARCHITECTURE_IMAGE_VULKAN.md`): the prompt window's f16 router GEMM reads the halves, the
-    token command's router GEMV the f32 plane (`router_dev`, `router16_dev`). One layout means the token's GEMV reads
-    the halves too, which moves the expert picks of every routed model on this home - a near-tie flips - so it is a
-    change of its own, with the routed carriers' forced-feed bars and pick tapes re-read. Done = the token's router
-    GEMV on the minted halves, the f32 router plane gone from the device, and every routed carrier's cells green.
 176. **Four Flash-Next defaults stand on readings a process a setting, not on a race.** The draft's classifier row cut
     on an AMD device (`VK_DRAFT_ROWS_AMD`), the region-major routed down walk from 48 regions (`RD_RMAJOR_REGIONS`),
     the two streams a joint round carries (`RD_JOINT_STREAMS`) and the chain cut of a hyper-connection trunk of routed

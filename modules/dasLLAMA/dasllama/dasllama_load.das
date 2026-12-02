@@ -191,12 +191,17 @@ def private layout_offsets(var t : Model) : LayoutSizes {   // nolint:STYLE037,S
             fo += layers * dim * c.ssm_dt_rank
         }
     }
-    if (c.n_expert > 0l) {  // MoE: per-layer router matrices + shared-expert gate vectors, fp32
-        t.router_off = fo
-        fo += layers * c.n_expert * dim
-        if (c.n_ff_shexp > 0l && c.moe_shexp_gated) {
-            t.shexp_gate_off = fo
-            fo += layers * dim
+    if (c.n_expert > 0l) {  // MoE: per-layer router matrices + shared-expert gate vectors - a discrete lane's halves, else fp32
+        if (t.router_f16) {
+            t.router_off = -1l
+            t.shexp_gate_off = -1l
+        } else {
+            t.router_off = fo
+            fo += layers * c.n_expert * dim
+            if (router_gate_row(c)) {
+                t.shexp_gate_off = fo
+                fo += layers * dim
+            }
         }
         if (c.moe_router_bias) {  // gpt-oss: router logits bias
             t.router_b_off = fo
@@ -3098,6 +3103,7 @@ def private load_gguf_parsed(var t : Model; m : GGUFMeta; bytes : array<uint8> |
         // gemma-4 E-series: keep per_layer_model_proj in its native BF16 — half the per-token
         // read; dot_bf16's widen is the exact bit shift, so the values match the fp32 expand
         t.ple_model_f16 = has_ple(t.config) && discrete_lane_mints()
+        t.router_f16 = t.config.n_expert > 0l && discrete_lane_mints()
         t.ple_model_bf16 = (has_ple(t.config) && !t.ple_model_f16
             && gguf_tensor_type(m, "per_layer_model_proj.weight") == GGML_TYPE_BF16)
         let kv = t.config.kv_dim
@@ -3333,18 +3339,18 @@ def private load_gguf_parsed(var t : Model; m : GGUFMeta; bytes : array<uint8> |
                 load_big(m, bytes, "blk.{l}.attn_output.weight", t, t.wo_offs[l], qd_l * dim, scratch, 0l, fmt_at(t.wo_fmt, l))
             }
             if (t.config.n_expert > 0l && l >= t.config.n_layer_dense_lead) {
-                // MoE: fp32 router (+ shared-expert gate vector) -> fblob; the 3D expert stacks are
+                // MoE: the router (+ shared-expert gate vector) -> a discrete lane's halves, else fp32 in fblob; the 3D expert stacks are
                 // expert-major on disk, so ONE contiguous load lands every expert's 2D matrix at its
                 // we*_off + (l*n_expert + e) * (dim*n_ff_exp) slot
                 let ne = t.config.n_expert
                 let ege = dim * t.config.n_ff_exp
-                gguf_read_tensor_f32(m, bytes, "blk.{l}.ffn_gate_inp.weight", t.fblob, t.router_off + l * ne * dim, ne * dim)
-                if (vulkan_lane_mints()) {
+                if (t.router_f16) {
                     if (empty(t.router16blob)) {
-                        let gate_rows = t.config.n_ff_shexp > 0l && t.config.moe_shexp_gated ? layers_ld * dim : 0l
-                        t.router16blob |> reserve_resize(layers_ld * ne * dim + gate_rows)
+                        t.router16blob |> reserve_resize(router_half_at(t.config, layers_ld))
                     }
-                    gguf_read_tensor_f16_rows_into(m, bytes, "blk.{l}.ffn_gate_inp.weight", ne, dim, t.router16blob, l * ne * dim)
+                    gguf_read_tensor_f16_rows_into(m, bytes, "blk.{l}.ffn_gate_inp.weight", ne, dim, t.router16blob, router_half_at(t.config, l))
+                } else {
+                    gguf_read_tensor_f32(m, bytes, "blk.{l}.ffn_gate_inp.weight", t.fblob, t.router_off + l * ne * dim, ne * dim)
                 }
                 if (t.config.moe_router_bias) {
                     gguf_read_tensor_f32(m, bytes, "blk.{l}.ffn_gate_inp.bias", t.fblob, t.router_b_off + l * ne, ne)
@@ -3395,9 +3401,10 @@ def private load_gguf_parsed(var t : Model; m : GGUFMeta; bytes : array<uint8> |
                 if (t.config.n_ff_shexp > 0l) {
                     let she = dim * t.config.n_ff_shexp
                     if (t.config.moe_shexp_gated) {   // glm4moe's shared expert is ungated — no gate vector on disk
-                        gguf_read_tensor_f32(m, bytes, "blk.{l}.ffn_gate_inp_shexp.weight", t.fblob, t.shexp_gate_off + l * dim, dim)
-                        if (!empty(t.router16blob)) {
-                            gguf_read_tensor_f16_rows_into(m, bytes, "blk.{l}.ffn_gate_inp_shexp.weight", 1l, dim, t.router16blob, layers_ld * t.config.n_expert * dim + l * dim)
+                        if (t.router_f16) {
+                            gguf_read_tensor_f16_rows_into(m, bytes, "blk.{l}.ffn_gate_inp_shexp.weight", 1l, dim, t.router16blob, router_half_at(t.config, l) + ne * dim)
+                        } else {
+                            gguf_read_tensor_f32(m, bytes, "blk.{l}.ffn_gate_inp_shexp.weight", t.fblob, t.shexp_gate_off + l * dim, dim)
                         }
                     }
                     if (shexp_plane_q8(t, l, 1)) {   //! the q8 transcode of the planes whose tags left them on q8 alone
@@ -3701,11 +3708,10 @@ def cpu_home_mints(mode : QuantMode) : bool
 def discrete_home_asked() : bool => moe_gpu_tier_installed() && gpu_want_auto()
 
 //! the load builds a discrete home's model: a q8 load that home serves (`discrete_home_mints`) with its lane tag armed - the
-//! E-series projection is then minted in that home's f16 form (`ple16blob`)
+//! E-series projection and the router rows are then minted in that home's f16 form (`ple16blob`, `router16blob`)
 def discrete_lane_mints() : bool => discrete_home_mints(QuantMode.q8) && moe_gpu_bake_tag() != ""
 
-//! the load builds the Vulkan home's model: its router rows and its indexer projection rows are read as halves too
-//! (`router16blob`, `qsa16blob`), the form the prompt window's f16 GEMMs read
+//! the load builds the Vulkan home's model: its indexer projection rows read as halves (`qsa16blob`), the device's one projection plane
 def vulkan_lane_mints() : bool => discrete_lane_mints() && !gpu_want_cuda()
 
 //! the indexer layers below layer `l`: an indexer layer's slot, and at the layer count the slots a model holds

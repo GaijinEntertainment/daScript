@@ -1506,12 +1506,12 @@ def test_cud_ple_finish(t0 : T?) {
 
 //! the f16 router-form GEMV stamps (the E-series projection's rows): the pairs stamp at an even dim and the halfword stamp at an odd
 //! one, ne rows at a row base, three columns in one dispatch under the output scale (`yscale`), against the CPU dot at the approx
-//! bar; the sentinel past the last column stands, a poisoned output the control
-[test(description = "The f16 router GEMV stamps (pairs at dim 1536, halfword at odd dim 1537) match the CPU dot of 32 rows over three columns at a row base and an output base under yscale within 2e-3, the sentinel outside kept.")]
+//! bar; the sentinel past the last column stands, a poisoned output the control; the half-x arm's column 1 past the half's range is its control
+[test(description = "The f16 router GEMV stamps (pairs at dim 1536, halfword at odd dim 1537, and the routed layers' pairs under an x rounded to a half with a column past the half's range) match the CPU dot of 32 rows over three columns at a row base and an output base under yscale within 2e-3, the sentinel outside kept.")]
 def test_cud_router_gemv_f16(t0 : T?) {
-    for (spec in [(dim = 1536, hw = false), (dim = 1537, hw = true)]) {
-        t0 |> run("router_gemv_f16{spec.hw ? "_hw" : ""} (dim {spec.dim}) == the CPU dot at a row base, an output base and three columns") <| @(t : T?) {
-            if (!(spec.hw ? ensure_router_gemv_f16_hw_cls() : ensure_router_gemv_f16_cls())) {
+    for (spec in [(dim = 1536, hw = false, half_x = false), (dim = 1537, hw = true, half_x = false), (dim = 1536, hw = false, half_x = true)]) {
+        t0 |> run("router_gemv_f16{spec.hw ? "_hw" : ""}{spec.half_x ? " under a half x" : ""} (dim {spec.dim}) == the CPU dot at a row base, an output base and three columns") <| @(t : T?) {
+            if (!(spec.half_x ? ensure_router_gemv_half_cls() : (spec.hw ? ensure_router_gemv_f16_hw_cls() : ensure_router_gemv_f16_cls()))) {
                 t |> skip("no CUDA device with NVRTC")
                 return
             }
@@ -1523,6 +1523,11 @@ def test_cud_router_gemv_f16(t0 : T?) {
             let out_n = obase + ncols * ne + 8
             var inscope wh <- hash_fill(layer1_woff + ne * dim, 4242u, 1000u, 500.0, 1.0)
             var inscope xh <- hash_fill(ncols * dim, 99u, 1000u, 500.0, 1.0)
+            if (spec.half_x) {
+                for (i in range(dim, 2 * dim)) {
+                    xh[i] *= 1.0e6
+                }
+            }
             var inscope w16 <- cvt_f32_to_f16_sat_array(wh)
             let yscale = 1.0 / sqrt(float(dim))
             var inscope want : array<float>
@@ -1534,7 +1539,8 @@ def test_cud_router_gemv_f16(t0 : T?) {
                 for (e in range(ne)) {
                     var acc = 0.0
                     for (k in range(dim)) {
-                        acc += f16_to_f32(uint(w16[layer1_woff + e * dim + k])) * xh[c * dim + k]
+                        let x = xh[c * dim + k]
+                        acc += f16_to_f32(uint(w16[layer1_woff + e * dim + k])) * (spec.half_x ? half_sat_read(x) : x)
                     }
                     want[obase + c * ne + e] = acc * yscale
                 }
@@ -1542,12 +1548,14 @@ def test_cud_router_gemv_f16(t0 : T?) {
             var s = g_cud.stream
             var bufs = fixed_array(buf_upload(w16, s), buf_upload(xh, s), buf_fill(out_n, Y_SENTINEL, s), buf_upload(xh, s))
             var pc = GkRouterArgs(ne = uint(ne), dim = uint(dim), woff = uint(layer1_woff), obase = uint(obase), ncols = uint(ncols), yscale = yscale)
-            if (spec.hw) {
+            if (spec.half_x) {
+                enc_router_gemv_half_cls(s, bufs, pc, int64(ne))
+            } elif (spec.hw) {
                 enc_router_gemv_f16_hw_cls(s, bufs, pc, int64(ne))
             } else {
                 enc_router_gemv_f16_cls(s, bufs, pc, int64(ne))
             }
-            let tag = spec.hw ? "router_gemv_f16_hw" : "router_gemv_f16"
+            let tag = spec.half_x ? "router_gemv_half" : (spec.hw ? "router_gemv_f16_hw" : "router_gemv_f16")
             t |> success(cud_sync(), "{tag}: the launch completes ({cuda_last_error()})")
             var inscope got <- buf_download(bufs[2], out_n, type<float>)
             cuda_mem_free(bufs)
@@ -3175,23 +3183,31 @@ def test_cud_dn_family(t0 : T?) {   // nolint:STYLE038 — the family's four cel
     }
 }
 
-//! the router GEMM over two layers' [ner x dim] rows, the second layer's dispatched through woff, against the shared oracle
-def private cud_router_arm(t : T?; ner : int) {
+//! the router GEMM over two layers' [ner x dim] rows, the second layer's dispatched through woff, against the shared oracle; `half` the routed layers' stamp
+def private cud_router_arm(t : T?; ner : int; half : bool = false; subnormal_w : bool = false) {
     var wh, xh : array<float>
-    router_gemm_planes(ner, wh, xh)
+    router_gemm_planes(ner, wh, xh, half, subnormal_w)
+    var wh16 <- cvt_f32_to_f16_sat_array(wh)
     var s = g_cud.stream
-    var bufs = fixed_array(buf_upload(wh, s), buf_upload(xh, s), buf_fill(MR_NPOS * ner, Y_SENTINEL, s))
+    var bufs = fixed_array(half ? buf_upload(wh16, s) : buf_upload(wh, s), buf_upload(xh, s), buf_fill((MR_NPOS + 1) * ner, Y_SENTINEL, s))
     var pc = RouterGemmArgs(npos = uint(MR_NPOS), ne = uint(ner), dim = uint(MR_DIM), woff = uint(ner * MR_DIM))
-    enc_router_gemm_cls(s, bufs, pc, router_gemm_wgs(int64(MR_NPOS), int64(ner)))
-    t |> success(cud_sync(), "router GEMM ({ner} rows): the launch completes ({cuda_last_error()})")
-    var got <- buf_download(bufs[2], MR_NPOS * ner, type<float>)
+    if (half) {
+        enc_router_gemm_half_cls(s, bufs, pc, router_gemm_wgs(int64(MR_NPOS), int64(ner)))
+    } else {
+        enc_router_gemm_cls(s, bufs, pc, router_gemm_wgs(int64(MR_NPOS), int64(ner)))
+    }
+    t |> success(cud_sync(), "router GEMM ({ner} rows{half ? ", the half stamp" : ""}): the launch completes ({cuda_last_error()})")
+    var whole <- buf_download(bufs[2], (MR_NPOS + 1) * ner, type<float>)
     cuda_mem_free(bufs)
-    var want <- router_gemm_oracle(wh, xh, ner)
-    router_gemm_check(t, ner, got, want)
+    var got <- copy_span(whole, 0, MR_NPOS * ner)
+    let past = length([for (i in range(MR_NPOS * ner, (MR_NPOS + 1) * ner)); i; where whole[i] != Y_SENTINEL])
+    t |> equal(past, 0, "router GEMM ({ner} rows): the row past the last position keeps its sentinel")
+    delete whole
+    router_gemm_check(t, ner, got, wh, xh, half)
     delete wh
+    delete wh16
     delete xh
     delete got
-    delete want
 }
 
 //! the per-row select against the host select over the same rows
@@ -3489,7 +3505,7 @@ def private cud_ar_comb_arm(t : T?; gated, with_sh, dbias : bool) {
     delete want_y
 }
 
-[test(description = "Every routed-block routing kernel - router GEMM, top-k up to 512 experts, the bucket schedule word for word, the gathers and combines over a slot window, the combine-folded residual step - matches the shared CPU oracle.")]
+[test(description = "Every routed-block routing kernel - router GEMM on the f32 rows and on the halves under a half x, top-k up to 512 experts, the bucket schedule word for word, the gathers and combines over a slot window, the combine-folded residual step - matches the shared CPU oracle.")]
 def test_cud_moe_routing(t0 : T?) {
     t0 |> run("CUDA routed-block routing kernels == the CPU oracles: router GEMM, per-row top-k (the one-deep stamp, and the two-deep one over 512 experts), the bucket schedule, the gather as halves and as floats, the per-expert chain's by-row gather and combine, the combine-folded residual step") <| @(t : T?) {
         if (!(ensure_router_gemm_cls() && ensure_topk_rows_cls() && ensure_moe_sched_cls() && ensure_moe_sched2_cls() && ensure_cls_ar_comb())) {
@@ -3500,6 +3516,10 @@ def test_cud_moe_routing(t0 : T?) {
             "the two-deep select, the gathers, the routed combine and the per-expert chain's by-row pair must compile on a device that compiled the one-deep select")
         cud_router_arm(t, MR_NER)
         cud_router_arm(t, 9)   // fewer rows than the tile's half: the second row of every invocation is guarded off
+        verify(ensure_router_gemm_half_cls(), "the routed layers' half stamp must compile on a device that compiled the f32 one")
+        cud_router_arm(t, MR_NER, half = true)
+        cud_router_arm(t, 9, half = true)
+        cud_router_arm(t, MR_NER, half = true, subnormal_w = true)
         cud_topk_rows_arm(t, true, 0.0, MoeGate.softmax, false)
         cud_topk_rows_arm(t, false, 2.5, MoeGate.softmax, false)
         cud_topk_rows_arm(t, false, 0.0, MoeGate.softmax_weight, true)   // gpt-oss: the biased pick, softmax over the picks

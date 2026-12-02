@@ -174,6 +174,7 @@ def live_cell(t : T?; path : string) {
         t |> equal(gguf_live_loads(), live0 + 1l, "with no lane to write the gguf streams onto the device")
         t |> success(moe_gpu_resident_active(), "the live load is served by the whole-model driver")
         t |> success(live.planes_trimmed && live.image_map == null && !holds_planes(live), "the live load holds no planar plane and no image on the host")
+        t |> success(empty(live.router16blob) && empty(live.ple16blob), "... and no f16 row the card holds: the router's and the projection's go once uploaded")
         t |> equal(gpu_resident_embed_gathers(), lane_gathers, "the live load's token rows gather on the device where the lane's do ({lane_gathers})")
         t |> success(!stat(img_v).is_valid, "the live load wrote no lane")
         var b <- witness_steps(t, live, "the live load")

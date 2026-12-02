@@ -5506,6 +5506,27 @@ class CuRouterGemvF16 : RouterGemvT {
     }
 }
 
+//! a routed layer's token router (`RouterGemvT`): the lane's f16 rows as pairs under an x rounded to a half
+[cuda_dispatch(name = "router_gemv_half_cls", grid = "ne", params = "ne : int64")]
+class CuRouterGemvHalf : RouterGemvT {
+    typedef KT = uint
+    typedef XT = float
+    override VW = 2u
+    override XHALF = true
+
+    [cuda_kernel(local_size_x = 256, name = "router_gemv_half_cls_cuda")]
+    def run {
+        router_body()
+    }
+}
+
+[arch(at="../ARCHITECTURE_GPU_VULKAN_NROW.md#nrow-col-tiles")]
+def cud_router_half_enc_cols(var s : void?; bufs : uint64 const[4]; var pc : GkRouterArgs; ne : int64) {
+    each_col_tile(pc, max(pc.ncols, 1u), GEMV_COL_TILE) $ {
+        enc_router_gemv_half_cls(s, bufs, pc, ne)
+    }
+}
+
 //! the router GEMV stamp (`RouterGemvT`) over the f16 rows a halfword a lane, for an odd dim or base: a row then starts mid-word,
 //! off the pairs' word grid
 [cuda_dispatch(name = "router_gemv_f16_hw_cls", grid = "ne", params = "ne : int64")]
@@ -6187,7 +6208,22 @@ class CuDnStepSig : DnStepFusedT {
 //! the window's router GEMM (`RouterGemmT`)
 [cuda_dispatch(name = "router_gemm_cls", grid = "wgs", params = "wgs : int64")]
 class CuRouterGemm : RouterGemmT {
+    typedef WT = float4
+
     [cuda_kernel(local_size_x = 256, name = "router_gemm_cls_cuda")]
+    def run {
+        router_gemm_body()
+    }
+}
+
+//! a routed layer's window router (`RouterGemmT`): the lane's f16 rows under a half x
+[cuda_dispatch(name = "router_gemm_half_cls", grid = "wgs", params = "wgs : int64")]
+class CuRouterGemmHalf : RouterGemmT {
+    typedef WT = uint
+    override HALFW = true
+    override XHALF = true
+
+    [cuda_kernel(local_size_x = 256, name = "router_gemm_half_cls_cuda")]
     def run {
         router_gemm_body()
     }

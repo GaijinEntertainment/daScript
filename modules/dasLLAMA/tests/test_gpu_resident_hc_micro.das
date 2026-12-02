@@ -502,9 +502,9 @@ def test_gpu_resident_hc_micro_whole_form(t : T?) {
             t |> success(moe_gpu_resident_active(), "the whole-model driver armed on the trunk (the load log names any decline)")
             t |> equal(gpu_resident_host_layers(), 0l, "with no ask the plan holds every routed layer's expert stacks on the device: the micro model fits any card whole")
             t |> equal(gpu_resident_hot_slots(), 0l, "the whole form arms no hot expert pool")
-            let c = whole.config
-            t |> equal(long_length(whole.router16blob), (c.n_layers + c.n_layer_nextn) * c.n_expert * c.dim + (c.n_ff_shexp > 0l && c.moe_shexp_gated ? (c.n_layers + c.n_layer_nextn) * c.dim : 0l),
-                "the Vulkan lane read its router rows off the file as halves: a layer's experts, then every layer's shared-gate row")
+            t |> success(whole.router_f16 && whole.router_off < 0l && whole.shexp_gate_off < 0l,
+                "the load read its router rows off the file as halves, its one router form: no f32 router row in the model")
+            t |> success(empty(whole.router16blob), "... and the streamed load dropped them once the card held them ({long_length(whole.router16blob)} halves left on the host)")
             t |> success(!empty(whole.qsa16blob), "... and its indexer projection rows ({long_length(whole.qsa16blob)} halves)")
             let prefills0 = gpu_resident_prefills_()
             var got <- micro_rows(whole, prompt, toks)

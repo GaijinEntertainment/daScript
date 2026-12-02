@@ -5345,28 +5345,41 @@ struct RouterGemmArgs {
     woff : uint      //! this layer's row base in w (elements)
 }
 
-//! the window's router GEMM: npos rows of ne logits over the f32 router rows
 [ |> template_struct_instance]
 class template RouterGemmT {
-    @ssbo @binding = 0 @role = "weight" w4 : array<float4>   //! the router rows, row-major [ne x dim] per layer, as the stage's float4
+    @ssbo @binding = 0 @role = "weight" w4 : array<WT>   //! the router rows, row-major [ne x dim] per layer: a float4 a slot, or two f16 pair words
     @ssbo @binding = 1 x4 : array<float4>      //! the FFN-normed rows, as float4
     @ssbo @binding = 2 logits : array<float>   //! [npos x ne]
     @push_constant pa : RouterGemmArgs
     @workgroup xs : float4[int(ROUTER_TP * ROUTER_LD)]
     @workgroup ws : float4[int(ROUTER_TE * ROUTER_LD)]
+    @template_constant HALFW : bool = false
+    @template_constant XHALF : bool = false
 
     //! the stage's float4 of slot `s` (row s / ROUTER_K4, k4 s % ROUTER_K4) of x rows from `p0` at step `kb`; zero past the window
     def fetch_x(p0, kb, s : uint) : float4 {
         let row = s / ROUTER_K4
         if (p0 + row >= pa.npos) return float4(0.0)
-        return x4[((p0 + row) * pa.dim + kb) / 4u + (s % ROUTER_K4)]
+        let v = x4[((p0 + row) * pa.dim + kb) / 4u + (s % ROUTER_K4)]
+        static_if (XHALF) {
+            return float4(float(half_sat(v.x)), float(half_sat(v.y)), float(half_sat(v.z)), float(half_sat(v.w)))
+        } else {
+            return v
+        }
     }
 
     //! ... and of the router rows from `eg0`; zero past the experts
     def fetch_w(eg0, kb, s : uint) : float4 {
         let row = s / ROUTER_K4
         if (eg0 + row >= pa.ne) return float4(0.0)
-        return w4[(pa.woff + (eg0 + row) * pa.dim + kb) / 4u + (s % ROUTER_K4)]
+        let at = (pa.woff + (eg0 + row) * pa.dim + kb) / 4u + (s % ROUTER_K4)
+        static_if (HALFW) {
+            let lo = unpackHalf2x16(w4[2u * at])
+            let hi = unpackHalf2x16(w4[2u * at + 1u])
+            return float4(lo.x, lo.y, hi.x, hi.y)
+        } else {
+            return w4[at]
+        }
     }
 
     //! a fetched float4 into its stage row at k4 `s % ROUTER_K4`

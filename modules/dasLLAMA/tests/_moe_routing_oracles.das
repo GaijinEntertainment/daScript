@@ -29,28 +29,34 @@ let MR_NER = MR_NE + 1   //! the shared expert's gate row rides past the experts
 //! one 32-bit word to a float in [-2, 2)
 def hash_unit(i : uint) : float => float(hash_word(i) % 4096u) / 1024.0 - 2.0
 
-//! the router GEMM cell's planes: two layers' [ner x dim] rows (the dispatch reads the second through woff), the npos x rows
-def router_gemm_planes(ner : int; var wh, xh : array<float>) {
+let MR_SAT_ROW = 2   //! the half stamp's x row past the half's range: the poisoned control's row 5 keeps its scale
+
+//! the router GEMM cell's planes: two layers' [ner x dim] rows (the second read through woff), npos x rows; `half` puts every value off the half grid and x row `MR_SAT_ROW` past its range (a stamp rounding neither reads otherwise), `subnormal_w` every weight under 2^-14 (a subnormal-flushing decode reads zeros)
+def router_gemm_planes(ner : int; var wh, xh : array<float>; half : bool = false; subnormal_w : bool = false) {
     let nw = 2 * ner * MR_DIM
     wh |> resize(nw)
     xh |> resize(MR_NPOS * MR_DIM)
+    let fine = half ? 1.0003 : 1.0
+    let wmul = subnormal_w ? 1.0e-5 : 0.25
     for (i in range(nw)) {
-        wh[i] = hash_unit(uint(i) + 11u) * 0.25
+        wh[i] = hash_unit(uint(i) + 11u) * wmul * fine
     }
     for (i in range(MR_NPOS * MR_DIM)) {
-        xh[i] = hash_unit(uint(i) + 7_777u)
+        xh[i] = hash_unit(uint(i) + 7_777u) * fine * (half && i / MR_DIM == MR_SAT_ROW ? 1.0e6 : 1.0)
     }
 }
 
-//! the router GEMM's oracle: the second layer's rows dotted with every x row, logits at the ner stride
-def router_gemm_oracle(wh, xh : array<float>; ner : int) : array<float> {
+//! the router GEMM's oracle: the second layer's rows dotted with every x row, logits at the ner stride; under `half` both read as the half stamp reads them (`half_sat_read`)
+def router_gemm_oracle(wh, xh : array<float>; ner : int; half : bool = false) : array<float> {
     var want : array<float>
     want |> resize(MR_NPOS * ner)
     for (p in range(MR_NPOS)) {
         for (e in range(ner)) {
             var acc = 0.0
             for (c in range(MR_DIM)) {
-                acc += wh[ner * MR_DIM + e * MR_DIM + c] * xh[p * MR_DIM + c]
+                let w = wh[ner * MR_DIM + e * MR_DIM + c]
+                let x = xh[p * MR_DIM + c]
+                acc += half ? half_sat_read(w) * half_sat_read(x) : w * x
             }
             want[p * ner + e] = acc
         }
@@ -58,11 +64,19 @@ def router_gemm_oracle(wh, xh : array<float>; ner : int) : array<float> {
     return <- want
 }
 
-//! the router GEMM's rows against the oracle, then one poisoned element the bar reds
-def router_gemm_check(t : T?; ner : int; got : array<float>; var want : array<float>) {
+//! the router GEMM's rows `got` against the oracle over the cell's planes, then one poisoned element the bar reds; under
+//! `half` the oracle that rounds neither operand is a control too
+def router_gemm_check(t : T?; ner : int; got, wh, xh : array<float>; half : bool) {
+    var want <- router_gemm_oracle(wh, xh, ner, half)
     check_rows(t, "router GEMM over {ner} rows against the CPU oracle at the second layer's offset", got, want, Bar(rel = 1e-4), ner)
     want[5 * ner + 3] += 0.5
     check_exceeds(t, "router GEMM control ({ner} rows): one poisoned element", got, want, Bar(rel = 1e-4))
+    delete want
+    if (half) {
+        var unrounded <- router_gemm_oracle(wh, xh, ner)
+        check_exceeds(t, "router GEMM half control ({ner} rows): the rows and x read as f32, no rounding", got, unrounded, Bar(rel = 1e-4))
+        delete unrounded
+    }
 }
 
 //! the per-row select cell's planes: logits rows at the ner stride spread past any near-tie; two layers' router bias rows (the dispatch reads the second at rboff MR_NE, the first a decoy), wide enough to move picks, or zero

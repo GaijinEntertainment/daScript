@@ -4,6 +4,7 @@ options _dasllama_internal = true
 module _vk_kq_fixtures shared public   //! shared: the harness's probe fixture (a shared module) requires it
 
 require daslib/f16_cvt
+require math   // clamp: the half read's range
 require dasllama/dasllama_convert
 require dasllama/dasllama_gpu_tier
 require dasllama/dasllama_kqformat   // KQ_B32_ELEMS: the q8_0 block the stacks' scales step by
@@ -29,6 +30,9 @@ def vulkan_home_skipped(t : T?; cell : string) : bool {
 
 //! a float rounded through f16 and back - the value the device reads where it stages a plane in halves
 def f16r(v : float) : float => f16_to_f32(f32_to_f16(v))
+
+//! `v` as a kernel that rounds it to a half reads it: clamped to the half's range, then rounded - the oracles' own spelling, since the stamps call the engine's `half_sat`
+def half_sat_read(v : float) : float => f16r(clamp(v, -65504.0, 65504.0))
 
 //! `v` as a little-endian f16 at byte `off` of `b`
 def put_f16(var b : array<uint8>; off : int64; v : float) {

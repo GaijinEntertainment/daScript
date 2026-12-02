@@ -39,8 +39,8 @@ except where a probe arm is named.
 - **The router GEMM** rides the cm2 tile where the split-k scratch exists (an f16 feed on a
   cm2 device) and the model width is a 512-multiple: the FFN-normed rows are converted to f16
   into the x feed plane, then `F16GemmCm2` - an f16 x f16 GEMM on the workgroup-scope 128 x 128
-  tile with an f32 accumulator, its weights an f16 copy of the router rows minted at prepare
-  beside the decode GEMV's f32 plane - runs eight k chunks into the split-k scratch planes and
+  tile with an f32 accumulator, its weights the router plane's f16 rows, the one router form
+  on the device - runs eight k chunks into the split-k scratch planes and
   the reduce sums them into the logits (`pf_f16g_enc`). The grid of such a GEMM alone (four
   position tiles by two row tiles on the 35B) leaves the device under-filled, which is what the
   chunks are for. The same class computes the E-series' per-layer-embedding projection, which
@@ -49,8 +49,11 @@ except where a probe arm is named.
   (`ple_proj_shape_ok`: a KHR device at subgroup 32, `dim` and the projected width 16-multiples); its
   store stages each fragment in workgroup memory and lands only the elements inside `rows` and `d`,
   so a width off the 16-lattice (the tower's rel-plane GEMM at 2 npos - 1 columns) never spills a
-  fragment's tail into the next row. Off that route `RouterGemm` serves, the span's router
-  GEMV batched on the shared tile (`ARCHITECTURE_GPU_SHARED_KERNELS.md#moe-routing-kernels`),
+  fragment's tail into the next row. On a KHR-mode device the same class is the router's route off the split-k one
+  (`pf_router_khr`: no gemma-4 router, `dim` a 16-multiple, the window a 32-multiple) over the same f16 feed and rows.
+  Off both routes, and on every host layer, `RouterGemmHalf` serves, the span's router
+  GEMV batched on the shared tile (`ARCHITECTURE_GPU_SHARED_KERNELS.md#moe-routing-kernels`)
+  over the same f16 rows, each x row rounded to a half as the f16 feed rounds it,
   whose 64-wide K step is why the MoE seats ask for a 64-multiple row width.
 - **The per-row select** (`TopKRows`, one workgroup per position) is the decode top-k's records
   without the GEMV meta (`TopKRecords` with `META` off) over each row: the softmax, k picks largest-first with ties to the lower index, the
@@ -121,9 +124,11 @@ run of 32-row tiles on the s column, no m piece, the column tiles 32 wide (`pf_m
 block over arena expert planes.** (The CUDA home's token step runs the same tail in `crd_moe_tail`
 over its captured graph, the top-k's records as its GEMV regions.) After the layer's attention head and the FFN norm, a layer
 with a shared expert runs the dense tail over the shared triple (gate, up, the act, down into
-`ffnout`), then the routed block: the router GEMV (`RouterGemv`) over the f32 normed row reads
-the driver's router plane - every MoE layer's rows and, when the shared expert is gated, its gate
-row last - into one logits row; the top-k (`TopKN` at one workgroup, the span's kernel over the decode's core)
+`ffnout`), then the routed block: the router GEMV (`RouterGemvHalf`) rounds the f32 normed row
+to a half and reads the driver's router plane - every MoE layer's rows as f16 and, when the shared
+expert is gated, its gate row last - into one logits row, so the token step and the window score a
+row on the same 16-bit operands (a lane's rows are minted as halves off the file, `Model.router16blob`,
+and uploaded as stored; a model holding none is declined by name); the top-k (`TopKN` at one workgroup, the span's kernel over the decode's core)
 writes the k routing weights and the three expert GEMVs' slot regions, each a `(block, feed
 block)` pair whose block is the expert plane's slab-local base plus the pick's stride; gate and
 up run the class GEMV over k regions, the act writes k hidden rows (Q4_K, IQ4_XS, iq3s4 or IQ2_S gate and up stacks in one
@@ -172,9 +177,8 @@ registers on the built layer through its own seat (`vk_rdec_set_moe_experts`, th
 attention form calls after its quad); the window chain's recurrent block precedes the same
 routed block (`ARCHITECTURE_GPU_VULKAN_MOE.md#vk-prefill-moe-block`, the tail every head shares).
 
-**The routed block runs the router GEMV over an f32 plane** (`router_gemv_cls`: one workgroup per
-expert row, f32 in and f32 out - the host router's own arithmetic rather than a quant chain, so the
-device's picks track the CPU's up to summation order), the softmax + top-k, the FFN chain over the
+**The routed block runs the router GEMV over the f16 router plane** (`router_gemv_half_cls`: one workgroup per
+expert row, the f32 normed row rounded to a half, f32 out - the operands the window's router reads), the softmax + top-k, the FFN chain over the
 arena's expert planes and the routed combine onto the resident driver's activation row. The resident
 prefill (`ARCHITECTURE_GPU_VULKAN_MOE.md#vk-prefill-moe-block`) fills the one mirror the token
 command reads.
