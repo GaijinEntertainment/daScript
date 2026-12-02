@@ -205,11 +205,11 @@ correctness required it, and the alternative that was rejected.
   xor, which is `GLSLstd450.Pow` - undefined for a negative base, as GLSL leaves it.
 
 - **The reinterpret-slot wrapper** (`SimNode_ReinterpretSlot` in `simulate_nodes.h`) - one
-  virtual call and a `vec4f` round-trip on a value `reinterpret` whose operand is a C++-bound
-  call (an extern, an intrinsic, an operator lowered to one) and whose target type reads a
-  different eval slot; a reinterpret of a local, a global, a constant, a field or a das
-  function's result simulates to the operand node alone, as before. Correctness required it
-  because a bound call's node answers only its own return kind's typed eval - `DAS_NODE`
+  virtual call and a `vec4f` round-trip on a value `reinterpret` whose target reads a different
+  eval slot, when its operand is a C++-bound call (an extern, an intrinsic, an operator lowered
+  to one), a function address (`@@f`), or hands the typed eval on to one of them: a cast, an arm
+  of `?:`, the default of `??`. Any other operand simulates to the operand node alone.
+  Correctness required it because such a node answers only some typed evals - `DAS_NODE`
   defines `eval` and one `eval<Kind>` - so `reinterpret<int?>(f())` of a `uint64` extern asked
   `evalPtr` of a node that throws on it. Rejected alternative: every typed eval on every bound
   call node, which multiplies the extern template instantiations by the eight slots.

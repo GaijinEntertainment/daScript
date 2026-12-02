@@ -1658,14 +1658,31 @@ namespace das
         return sv_trySimulate(expr->subexpr, extraOffset, r2vType);
     }
 
+    // include/daScript/simulate/ARCHITECTURE.md#sanctioned-hot-path-additions
+    static bool answersOnlyItsOwnEval ( const Expression * expr ) {
+        if ( expr->rtti_isOp3() ) {
+            auto op3 = static_cast<const ExprOp3 *>(expr);
+            return answersOnlyItsOwnEval(op3->left) || answersOnlyItsOwnEval(op3->right);
+        } else if ( expr->rtti_isCallFunc() ) {
+            auto call = static_cast<const ExprCallFunc *>(expr);
+            return call->func && call->func->builtIn;
+        } else if ( expr->rtti_isAddr() ) {
+            return true;
+        } else if ( expr->rtti_isCast() ) {
+            return answersOnlyItsOwnEval(static_cast<const ExprCast *>(expr)->subexpr);
+        } else if ( expr->rtti_isNullCoalescing() ) {
+            return answersOnlyItsOwnEval(static_cast<const ExprNullCoalescing *>(expr)->defaultValue);
+        }
+        return false;
+    }
+
+    // include/daScript/simulate/ARCHITECTURE.md#sanctioned-hot-path-additions
     static bool readsThroughAnotherSlot ( const ExprCast * expr ) {
         const auto & fromType = expr->subexpr->type;
         const auto & toType = expr->type;
         if ( !expr->reinterpret || fromType->isRef() || toType->isRef() ) return false;
         if ( fromType->getR2VType() == toType->getR2VType() ) return false;
-        if ( !expr->subexpr->rtti_isCallFunc() ) return false;
-        auto call = static_cast<const ExprCallFunc *>(expr->subexpr);
-        return call->func && call->func->builtIn;
+        return answersOnlyItsOwnEval(expr->subexpr);
     }
 
     void SimulateVisitor::visit(const ExprCast * expr) {
