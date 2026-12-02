@@ -43,6 +43,12 @@ def expect_issue(t : T?; fixture, message : string) {
 }
 
 
+[test(timeout = 1200, description = "a literal of nulls for an array of ints reports the type mismatch with the literal still void?")]
+def test_null_literal_for_a_non_pointer_destination(t : T?) {
+    t |> expect_issue("_null_literal_into_int_array.das",
+        "initialization type mismatch; int[2] -const = void?[2]")
+}
+
 [test(timeout = 1200, description = "a named int constant that does not fit the other operand reports the range error at its use, not at its declaration")]
 def test_named_constant_range_error_is_at_the_use(t : T?) {
     let issues = compile_issues(

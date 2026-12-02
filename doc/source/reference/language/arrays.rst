@@ -26,6 +26,22 @@ Alternative syntax is:
 
   var a = fixed_array(1,2,3,4)
 
+An array literal takes its element type from its first element. A literal that starts with
+``null`` takes the type of the first element that is not ``null``, and a fixed array or array
+literal of ``null`` alone takes the pointer type of the variable, field, assignment or
+``return`` it initializes:
+
+.. code-block:: das
+
+  var x = 1
+  var px = unsafe(addr(x))
+  var a = fixed_array(null, px)                     // int?[2]
+  var b : int? [2] = fixed_array(null, null)        // int?[2]
+  var c : array<int?> <- [null, null]               // array<int?>
+
+With nothing to name the type, ``fixed_array(null, null)`` is ``void?[2]``. As a function
+argument, write ``fixed_array<int?>(null, null)``.
+
 There are static arrays (of fixed size, allocated on the stack), and dynamic arrays (size is dynamic, allocated on the heap):
 
 .. code-block:: das

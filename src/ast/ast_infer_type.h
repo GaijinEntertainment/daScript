@@ -516,6 +516,11 @@ namespace das {
         void setBlockCopyMoveFlags(ExprBlock *block);
         enum class SeedLiteral { untouched, seeded, mismatch };
         SeedLiteral seedAutoLiteralFromTarget(Expression *arg, const TypeDeclPtr &target);
+        SeedLiteral seedNullLiteralFromTarget(Expression *arg, const TypeDeclPtr &target);
+        bool seedNullElement(Expression *value, const TypeDeclPtr &elementType);
+        bool seedNullArray(ExprMakeArray *mka, const TypeDeclPtr &elementType);
+        static bool holdsUntypedNull(const Expression *value);
+        void inferMakeArrayType(ExprMakeArray *expr, Expression *typeSource);
         virtual void preVisit(ExprBlock *block) override;
         virtual void preVisitBlockFinal(ExprBlock *block) override;
         virtual void preVisitBlockArgument(ExprBlock *block, const VariablePtr &var, bool lastArg) override;
