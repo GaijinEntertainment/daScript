@@ -95,6 +95,14 @@ namespace das {
         return invokeDataCaught(blk, data, context, at, []() {});
     }
 
+    // src/builtin/ARCHITECTURE_JOBQUE.md#with-block-references
+    template <typename TT>
+    static void deleteAfterLastNotify ( TT * & primitive ) {
+        (void)primitive->isReady();
+        delete primitive;
+        primitive = nullptr;
+    }
+
     LockBox::~LockBox() {
         lock_guard guard(mCompleteMutex);
         box.clear();
@@ -380,8 +388,7 @@ namespace das {
         if ( !ch ) context->throw_error_at(at, "channelRemove: channel is null");
         if (!ch->isValid()) context->throw_error_at(at, "channel is invalid (already deleted?)");
         if (ch->releaseRef(at)) context->throw_error_at(at, "channel being deleted while being used");
-        delete ch;
-        ch = nullptr;
+        deleteAfterLastNotify(ch);
     }
 
     Stream::~Stream() {
@@ -496,8 +503,7 @@ namespace das {
         if ( !ch ) context->throw_error_at(at, "streamRemove: stream is null");
         if (!ch->isValid()) context->throw_error_at(at, "stream is invalid (already deleted?)");
         if (ch->releaseRef(at)) context->throw_error_at(at, "stream being deleted while being used");
-        delete ch;
-        ch = nullptr;
+        deleteAfterLastNotify(ch);
     }
 
     void withStream ( const TBlock<void, Stream *> & blk, Context * context, LineInfoArg * at ) {
@@ -624,8 +630,11 @@ namespace das {
     void seqBoxRelease( SeqBox * & box, Context * context, LineInfoArg * at ) {
         if ( !box ) context->throw_error_at(at, "seqBoxRelease: box is null");
         if (!box->isValid()) context->throw_error_at(at, "seq box is invalid (already deleted?)");
-        if ( box->releaseRef(at)==0 ) delete box;
-        box = nullptr;
+        if ( box->releaseRef(at)==0 ) {
+            deleteAfterLastNotify(box);
+        } else {
+            box = nullptr;
+        }
     }
 
     void withSeqBox ( const TBlock<void,SeqBox *> & blk, Context * context, LineInfoArg * at ) {
@@ -680,8 +689,7 @@ namespace das {
         if ( !ch ) context->throw_error_at(at, "lockBoxRemove: lock box is null");
         if (!ch->isValid()) context->throw_error_at(at, "lock box is invalid (already deleted?)");
         if (ch->releaseRef(at)) context->throw_error_at(at, "lock box being deleted while being used");
-        delete ch;
-        ch = nullptr;
+        deleteAfterLastNotify(ch);
     }
 
     void withLockBox ( const TBlock<void,LockBox *> & blk, Context * context, LineInfoArg * at ) {
@@ -970,6 +978,7 @@ namespace das {
     }
 
     // src/builtin/ARCHITECTURE_JOBQUE.md#thread-loop-collection
+    // src/builtin/ARCHITECTURE_JOBQUE.md#jobque-team-panic
     __forceinline void invoke_job_lambda ( Context * forkContext, LineInfoArg * lineinfo, Lambda & flambda, bool detached, JobCaptures * caps, bool repeat = false, int32_t captureSize = 0 ) {
         GcRootLambda root(flambda, forkContext);
         auto outerCaptures = g_jobCaptures;
@@ -1624,10 +1633,11 @@ namespace das {
     void withJobserver ( int32_t limit, const TBlock<void,Jobserver *> & blk, Context * context, LineInfoArg * at ) {
         JobQueOutcome outcome;
         {
-            Jobserver jobserver(limit);
+            auto jobserver = make_unique<Jobserver>(limit);
             outcome = runInJobQueCaught(context, [&]() {
-                das_invoke<void>::invoke<Jobserver *>(context, at, blk, &jobserver);
+                das_invoke<void>::invoke<Jobserver *>(context, at, blk, jobserver.get());
             });
+            if ( !outcome.drained ) (void)jobserver.release();
         }
         raiseJobQueOutcome(outcome, context, at);
     }
@@ -1755,9 +1765,8 @@ namespace das {
         if (!ch->isValid()) context->throw_error_at(at, "job status is invalid (already deleted?)");
         if (ch->releaseRef(at)) context->throw_error_at(at, "job status being deleted while being used");
         char jobPanic[JOB_PANIC_MSG_BYTES];
-        bool jobFailed = ch->hasPanic() && ch->takePanic(jobPanic, JOB_PANIC_MSG_BYTES);
-        delete ch;
-        ch = nullptr;
+        bool jobFailed = ch->takePanic(jobPanic, JOB_PANIC_MSG_BYTES);
+        deleteAfterLastNotify(ch);
         if ( jobFailed ) context->throw_error_at(at, "%s", jobPanic);  // src/builtin/ARCHITECTURE_JOBQUE.md#jobque-team-panic
     }
 

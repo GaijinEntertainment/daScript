@@ -4,12 +4,16 @@ Companion to `ARCHITECTURE.md`; each section is cited by its anchor.
 
 ### A job's panic is the caller's {#jobque-team-panic}
 
-Every job body runs under the same catch (`runWithCatch`), whichever way it was dispatched, and its
-panic reaches the caller as the caller's own panic, `JOB EXCEPTION: <what> at <where>` - recoverable
-by a `try/recover` around the dispatch for a graceful shutdown, and an exit code of 1 where nothing
-catches it. The re-raise always happens where the caller's frame holds nothing a longjmp would skip:
-with exceptions off a panic is a longjmp that runs no destructor, so the clones, the guards and the
-recorder live in an inner scope and the message crosses it in a stack buffer.
+A job body that runs on a worker or a fork context runs under one catch (`runWithCatch`), whichever
+way it was dispatched, and its panic reaches the caller as the caller's own panic, `JOB EXCEPTION:
+<what> at <where>` - recoverable by a `try/recover` around the dispatch for a graceful shutdown, and
+the host's `DAS_PANIC_EXIT_CODE` (`#jobque-panic-teardown`) where nothing catches it. A team
+dispatch that runs inline - one chunk, no workers, or team mode off - calls the lambda on the caller
+under no catch of its own: those frames hold no C++ object with a destructor, so the panic leaves as
+the caller's own panic, without the `JOB EXCEPTION:` prefix, and the lambda's capture stays on the
+context heap. The re-raise always happens where the caller's frame holds nothing a longjmp would
+skip: with exceptions off a panic is a longjmp that runs no destructor, so the clones, the guards
+and the recorder live in an inner scope and the message crosses it in a stack buffer.
 
 A team dispatch - `parallel_for` in team mode, its indexed form and the multi-stage chain - runs its
 chunks on worker clones and on the caller's own slot; the first panic is recorded under a mutex, the
@@ -19,22 +23,26 @@ short, the team runs to completion, the clones are cleaned up, and the caller re
 the caller's slot never longjmps out of the team callback mid-run: that left the workers waiting on a
 completion that never came, and the stage chain's dispatch mutex held.
 
-A fifo job (`new_job`, `parallel_for` off team mode) panics on a worker with no caller frame under it,
-and its panic belongs to the wait groups its lambda captured and had not released itself. The worker
-clears its context and notifies and releases each such group - the panic skipped the job's own
-`notify_and_release`, and a join on that group would otherwise never return - writing the panic into
-the group under the group's own lock as it does; the job's siblings run on. A group keeps the first
-panic written into it, and a job that captured two groups writes into both, so each group's owner
-learns its job failed. The record is a pointer in the `JobStatus` that stays null until a panic: a
-group's clean end reads it once. A group raises only its own record, at its own end: the end of its
-`with_job_status` block - which is where `parallel_for` returns - or `job_status_remove` for a group
-made by `job_status_create`, after the group is deleted. A group that is never removed leaks, and the
-jobque leak report names it. A job that holds no group when it panics - it captured none, or released
-them before its panic - records into one queue-level record instead, which the `with_job_que` block
-raises at its end, before the drain's own complaint. A block that panics itself leaves with its own
-panic instead (`#with-block-references`). A `join` never raises: it may run inside a block whose guard
-a longjmp would skip. A detached `new_thread` has no join point to report at, so its panic reports on
-the thread and ends the process there.
+A fifo job (`new_job`, `parallel_for` off team mode) panics on a worker with no caller frame under
+it, and its panic belongs to the wait groups its lambda captured and had not released itself. Its
+groups are the top-level fields of the lambda's capture typed `JobStatus?`: a group reached through
+a struct, tuple or array field is not one, and neither is a `Channel` or another `JobStatus`
+subclass; a job holding none of them is group-less. The worker clears its context and notifies and
+releases each such group - the panic skipped the job's own `notify_and_release`, and a join on that
+group would otherwise never return - writing the panic into the group under the group's own lock as
+it does; the job's siblings run on. A group keeps the first panic written into it, and a job that
+captured two groups writes into both, so each group's owner learns its job failed. The record is a
+pointer in the `JobStatus` that stays null until a panic: a group's clean end reads it once. A group
+raises only its own record, at its own end: the end of its `with_job_status` block - which is where
+`parallel_for` returns - or `job_status_remove` for a group made by `job_status_create`, after the
+group is deleted. A group that is never removed leaks, and the jobque leak report names it. A job
+that holds no group when it panics - it captured none, or released them before its panic - records
+into the queue-level record instead, one per process. Every `with_job_que` block raises what that
+record holds at its end, before the drain's own complaint - so a nested or concurrent `with_job_que`
+raises a group-less job's panic dispatched under another scope too. A block that panics itself
+leaves with its own panic instead (`#with-block-references`). A `join` never raises: it may run
+inside a block whose guard a longjmp would skip. A detached `new_thread` has no join point to report
+at, so its panic reports on the thread and ends the process there.
 
 ### A panic of the `with_job_que` block releases the queue {#jobque-block-panic}
 
@@ -44,9 +52,9 @@ thread, outside any dispatch - is a longjmp with exceptions off, and one that le
 would skip that reference: the count never returns to one, so no later `with_job_que` releases the
 queue and `is_job_que_available` answers true for the rest of the process. The block therefore runs
 under `runWithCatch`; the queue is flushed, drained and released exactly as on a clean exit, and the
-block's panic leaves from there. It is the one panic that leaves: a job's panic recorded while the
-block ran is taken and dropped with it, so it does not surface at the end of a later, unrelated
-scope, and the drain's complaint is not raised.
+block's panic leaves from there. It is the one panic that leaves: whatever the process-wide
+queue-level record holds is taken and dropped with it - a group-less job's panic from this block,
+or from another scope that recorded it meanwhile - and the drain's complaint is not raised.
 
 ### A user block runs where a panic skips no destructor {#invoke-under-catch}
 
@@ -71,9 +79,11 @@ after (`context->rethrow()`). An object whose destructor matters: a held mutex, 
   skipped destructor would leave in the tracking list. `gather_and_forward` forwards its items
   even when the callback panicked. The catch is a `setjmp`: a gather takes one per call, never
   one per item, since a gather runs every audio block.
-- `with_jobserver_token` returns its token, and `with_jobserver` destroys its `Jobserver`,
-  before the block's panic leaves; `with_jobserver` raises the job queue's outcome, as
-  `with_job_que` does, only after the `Jobserver` is gone.
+- `with_jobserver_token` returns its token before the block's panic leaves. `with_jobserver`
+  holds its `Jobserver` on the heap and destroys it once the queue drained, then raises the job
+  queue's outcome as `with_job_que` does. A drain that did not finish leaves jobs running that
+  can hold or take a token, and a token points into its `Jobserver`'s state: that `Jobserver` is
+  kept alive and never freed, the one leak this path takes.
 
 The stack primitives of the `with_*` blocks are the case that needs more than a catch
 (`#with-block-references`).
@@ -90,9 +100,11 @@ call, and a later primitive or dispatch crashes.
 The block runs under `runWithCatch`. When it ends - by a panic, or with references other than
 its own still held - the jobs it dispatched may still hold the primitive, since each capture
 took a reference. The batch is flushed and the caller waits, running queued jobs itself, until
-the block's own reference is the only one. It then takes the primitive's lock once: the last
-`notify_and_release` drops its reference inside that lock and still touches the primitive
-before it unlocks. The primitive is destroyed in order, and then the block's panic leaves - or,
+the block's own reference is the only one. On every end, clean ones included, it then takes the
+primitive's lock once: the last `notify_and_release` drops its reference inside that lock and
+still touches the primitive before it unlocks. `job_status_remove`, `channel_remove`,
+`lock_box_remove`, `stream_remove` and the deleting `seq_box_release` take the same lock once
+before they delete. The primitive is destroyed in order, and then the block's panic leaves - or,
 for a block that ended while the primitive was referenced, the panic
 `synch primitive deleted while being used (ref=N)`, N the references it ended with. Nothing
 throws from a destructor, so an exceptions-on build keeps the same order.
@@ -104,10 +116,10 @@ it is the corruption above. So the process prints the block's panic, or that the
 and how many references are held, and exits with `DAS_PANIC_EXIT_CODE` without teardown, as
 `#jobque-panic-teardown` does.
 
-For `with_job_status`, the group's own recorded job panic is dropped with the block's panic, as
-the queue-level record is at the end of a `with_job_que` block. Every other group's record - an
-outer group's job, another thread's group - belongs to that group and is raised at that group's
-end.
+For `with_job_status`, the group's own recorded job panic is dropped with the block's panic, as the
+queue-level record is at the end of a `with_job_que` block, and dropped too when a block that ended
+while referenced raises `synch primitive deleted while being used`. Every other group's record - an
+outer group's job, another thread's group - belongs to that group and is raised at that group's end.
 
 ### Idle channel consumers {#channel-idle-wait}
 
