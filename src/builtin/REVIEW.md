@@ -114,9 +114,10 @@ hash them, or write them - calls `flush()` first.** The writer grows the vector 
 counts the bytes in `writePos`, so before a flush the vector is longer than the stream.
 
 **A diff to `module_builtin_jobque.cpp` or to a template in
-`include/daScript/simulate/aot_builtin_jobque.h` (repo root) that invokes user code - a block, a
-lambda, a callback - while a C++ object whose destructor matters is live in that frame - a held
-lock, a stack primitive, a token, a container that owns items - runs the invoke under
-`context->runWithCatch` and re-raises with `context->rethrow()` only after that object's scope
-has closed, and never throws from a destructor.** With exceptions off a panic is a longjmp that
-runs no destructor (`ARCHITECTURE_JOBQUE.md#invoke-under-catch`).
+`include/daScript/simulate/aot_builtin_jobque.h` (repo root) that calls daslang code (a block, a
+lambda, a callback) while its C++ frame holds an object whose destructor unlocks a mutex, returns
+a jobserver token, unlinks a `JobStatus` from the tracking list, or frees items a container owns
+runs that call under `context->runWithCatch`, calls `context->rethrow()` only after that object's
+scope has closed, and never throws from a destructor.** With exceptions off a panic is a longjmp
+that runs no destructor (`ARCHITECTURE_JOBQUE.md#invoke-under-catch`,
+`ARCHITECTURE_JOBQUE.md#with-block-references`).
