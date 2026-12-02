@@ -43,6 +43,40 @@ def expect_issue(t : T?; fixture, message : string) {
 }
 
 
+[test(timeout = 1200, description = "the value of ++ or -- on a property is refused with the statement to write in its place, and ++ on a non-reference is named as written")]
+def test_increment_errors_name_the_operator(t : T?) {
+    t |> run("postfix ++ value on a property") @(t : T?) {
+        t |> expect_issue("_property_increment_value.das",
+            "++ on property 'low' has no value to use")
+        t |> expect_issue("_property_increment_value.das",
+            "write 'low += 1' as a statement of its own")
+    }
+    t |> run("prefix -- value on a property") @(t : T?) {
+        t |> expect_issue("_property_increment_value.das",
+            "-- on property 'low' has no value to use")
+        t |> expect_issue("_property_increment_value.das",
+            "write 'low -= 1' as a statement of its own")
+    }
+    t |> run("postfix ++ on a call result") @(t : T?) {
+        t |> expect_issue("_increment_non_reference.das", "++ can't be applied to non reference")
+        let issues = compile_issues(
+            "{get_das_root()}/tests/typer_errors/_increment_non_reference.das").issues
+        t |> success(find(issues, "+++") < 0, "the operator is not printed as +++: {issues}")
+    }
+    t |> run("postfix ++ on a constant") @(t : T?) {
+        t |> expect_issue("_increment_constant.das", "++ can't be applied to constant")
+        let issues = compile_issues(
+            "{get_das_root()}/tests/typer_errors/_increment_constant.das").issues
+        t |> success(find(issues, "+++") < 0, "the operator is not printed as +++: {issues}")
+    }
+    t |> run("++ on a property under strict_properties") @(t : T?) {
+        t |> expect_issue("_property_increment_strict.das", "++ can't be applied to non reference")
+        let issues = compile_issues(
+            "{get_das_root()}/tests/typer_errors/_property_increment_strict.das").issues
+        t |> success(find(issues, "+= 1") < 0, "no compound assignment is offered: {issues}")
+    }
+}
+
 [test(timeout = 1200, description = "a literal of nulls for an array of ints reports the type mismatch with the literal still void?")]
 def test_null_literal_for_a_non_pointer_destination(t : T?) {
     t |> expect_issue("_null_literal_into_int_array.das",

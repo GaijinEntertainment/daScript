@@ -962,6 +962,12 @@ Expected output:
 
 It now has accessor ``magnitude`` which can be used to get and set the magnitude of the ``dir`` field.
 
+A compound assignment reads through the getter and writes through the setter, and so do ``++``
+and ``--`` written as a statement: ``f.magnitude += 1``, ``f.magnitude++``. A property that
+declares its own compound operator, ``def operator . magnitude += (var foo : Foo; value : float)``,
+has that operator called instead. The value of ``f.magnitude++`` or ``++f.magnitude`` is not
+available: write the statement, then read the property.
+
 Classes allow to overload accessors for properties as well:
 
 .. code-block:: das

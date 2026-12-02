@@ -75,6 +75,23 @@ That evaluation changes nothing in the tree, so it runs under `quietFolding`: a 
 from it would mark the pass as changed, and a pair it cannot promote - a value out of the
 target's range - would restart inference on every pass.
 
+## `++` and `--` on a property (`ast_infer_type_op.cpp`) {#property-inc-dec}
+
+`s.a++`, `++s.a` and the `--` forms, as a statement on a property, become `s.a += 1` or
+`s.a -= 1`, and the compound-assignment path does the rest: the property's own `+=` when it
+declares one, its getter and setter otherwise. `preVisit(ExprOp1)` keeps the operand of a
+statement-position `++` or `--` from turning into a getter call when a property of that name
+exists. `promoteIncDecToProperty` rewrites once the object is typed and the operand is not,
+which is a field or a variable that does not exist. A getter and a setter cannot produce the
+value of the expression, so in any other position the operand becomes the getter call and the
+error names the statement to write.
+
+A compound assignment through a getter and a setter types the stored value in a second pass.
+`promoteOp2ToProperty` first looks for the setter with the right operand's type, which is the
+property's type when the two agree. When that misses and a setter of that name exists,
+`compoundThroughGetter` leaves `prop = get() op right` for the next pass, where a literal on
+the right adapts to the getter's type before the setter is looked up.
+
 ## Overloads of `=`, `<-` and `:=` (`ast_infer_type_op.cpp`, `ast_infer_type_function.cpp`) {#assign-operator-lookup}
 
 An `ExprCopy` or `ExprMove` whose `no_promotion` flag is clear first looks for a user function

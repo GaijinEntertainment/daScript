@@ -1566,6 +1566,147 @@ def test_property_promotion_paths(t : T?) {
     }
 }
 
+struct Packed {
+    bits : uint
+    scale : float
+}
+
+def operator . low(p : Packed) : uint => p.bits & 7u
+
+def operator . low :=(var p : Packed; v : uint) {
+    p.bits = (p.bits & ~7u) | (v & 7u)
+}
+
+def operator . gain(p : Packed) : float => p.scale
+
+def operator . gain :=(var p : Packed; v : float) {
+    p.scale = v
+}
+
+struct Tally {
+    total : int
+    steps : int
+}
+
+def operator . sum(c : Tally) : int => c.total
+
+def operator . sum :=(var c : Tally; v : int) {
+    c.total = v
+}
+
+def operator . sum +=(var c : Tally; v : int) {
+    c.total += v
+    c.steps++
+}
+
+def operator . sum -=(var c : Tally; v : int) {
+    c.total -= v
+    c.steps++
+}
+
+[test(description = "++ and -- as statements on a property go through its getter and setter, prefix and postfix, on a value, through a pointer, in a with block and in a finally block")]
+def test_property_increment_statements(t : T?) {
+    t |> run("uint property, postfix and prefix") @(t : T?) {
+        var p = Packed(bits = 0x12u)
+        p.low++
+        t |> equal(p.bits, 0x13u)
+        ++p.low
+        t |> equal(p.bits, 0x14u)
+        p.low--
+        --p.low
+        t |> equal(p.bits, 0x12u)
+    }
+    t |> run("float property") @(t : T?) {
+        var p = Packed(scale = 1.5)
+        p.gain++
+        t |> equal(p.scale, 2.5)
+        p.gain--
+        t |> equal(p.scale, 1.5)
+    }
+    t |> run("through a pointer") @(t : T?) {
+        var p = Packed(bits = 0x10u)
+        var pp = unsafe(addr(p))
+        pp.low++
+        ++pp.low
+        t |> equal(p.bits, 0x12u)
+    }
+    t |> run("in a with block") @(t : T?) {
+        var p = Packed(bits = 0x10u)
+        with (p) {
+            low++
+            --low
+            low++
+        }
+        t |> equal(p.bits, 0x11u)
+    }
+    t |> run("in a finally block") @(t : T?) {
+        var p = Packed(bits = 0x10u)
+        {
+            p.low++
+        } finally {
+            p.low++
+        }
+        t |> equal(p.bits, 0x12u)
+    }
+}
+
+[test(description = "++ and -- on a property that declares its own += and -= call those operators with 1")]
+def test_property_increment_uses_own_compound_operator(t : T?) {
+    var c = Tally()
+    c.sum++
+    ++c.sum
+    t |> equal(c.total, 2)
+    t |> equal(c.steps, 2)
+    c.sum--
+    t |> equal(c.total, 1)
+    t |> equal(c.steps, 3)
+}
+
+struct StepLedger {
+    balance : int
+    steps : int
+}
+
+def operator . amount +=(var ledger : StepLedger; value : int) {
+    ledger.balance += value
+    ledger.steps++
+}
+
+def operator . amount -=(var ledger : StepLedger; value : int) {
+    ledger.balance -= value
+    ledger.steps++
+}
+
+[test(description = "++ and -- as statements on a property that has only its own += and -=, and no getter, call those operators with 1")]
+def test_property_increment_with_compound_operators_only(t : T?) {
+    var ledger = StepLedger()
+    ledger.amount++
+    ++ledger.amount
+    ledger.amount++
+    ledger.amount--
+    t |> equal(ledger.balance, 2)
+    t |> equal(ledger.steps, 4)
+}
+
+[test(description = "a compound assignment on a property takes an int literal as the property's type, and a shift count beside a uint property")]
+def test_property_compound_assignment_literal(t : T?) {
+    var p = Packed(bits = 1u, scale = 1.5)
+    p.low += 2
+    t |> equal(p.bits, 3u)
+    p.low <<= 1
+    t |> equal(p.bits, 6u)
+    p.gain += 1
+    t |> equal(p.scale, 2.5)
+    p.gain *= 2
+    t |> equal(p.scale, 5.0)
+    with (p) {
+        low -= 4
+        gain -= 1
+    }
+    t |> equal(p.bits, 2u)
+    t |> equal(p.scale, 4.0)
+}
+
 struct U {
     x : int
 }
