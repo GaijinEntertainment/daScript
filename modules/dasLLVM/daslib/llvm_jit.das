@@ -20,6 +20,7 @@ require llvm/daslib/llvm_jit_intrin
 require llvm/daslib/llvm_jit_lower
 require llvm/daslib/llvm_jit_common
 require llvm/daslib/llvm_jit_runtime
+require llvm/daslib/ir_dsl
 require llvm/daslib/llvm_jit_di
 require llvm/daslib/llvm_jit_code
 require llvm/daslib/llvm_cpu_class
@@ -711,8 +712,10 @@ class public LlvmJitVisitor : AstVisitor {
             if (a._type.isRef) {
                 LLVMSetParamAlignment(param, uint(a._type.alignOf))
                 LLVMAddAttributeToFunctionArgument(fn, ai, attributes.nonnull)
-                LLVMAddAttributeToFunctionArgument(fn, ai, LLVMCreateEnumAttribute(g_ctx,
-                    LLVMGetEnumAttributeKindForName("dereferenceable"), uint64(a._type.sizeOf)))
+                if (!a._type.isGoodBlockType) {
+                    LLVMAddAttributeToFunctionArgument(fn, ai, LLVMCreateEnumAttribute(g_ctx,
+                        LLVMGetEnumAttributeKindForName("dereferenceable"), uint64(a._type.sizeOf)))
+                }
             }
             LLVMSetValueName(param, string(a.name))
             //! a container, or a type holding one, is lock-written by `for`:
@@ -947,6 +950,12 @@ class public LlvmJitVisitor : AstVisitor {
                 arg_v = LLVMBuildLoadData2Aligned(g_builder, arg_type, arg_ptr, a._type.alignOf, "arg_value_{ai}")
             } else {
                 arg_v = LLVMBuildLoadData2Aligned(g_builder, arg_type, arg_ptr, a._type.alignOf, "arg_any_{ai}")
+            }
+            if (arg_v != null && a._type.isGoodBlockType) {
+                var env = LLVMBuildAlloca(g_builder, block_env_type(), "env_{ai}")
+                ir_at(g_builder, null, null) {
+                    arg_v = call(FN_JIT_DAS_TO_ENV, [ir(arg_v), ir(env)]).v
+                }
             }
             if (arg_v != null) {
                 wargs |> push(arg_v)
@@ -1316,6 +1325,8 @@ class public LlvmJitVisitor : AstVisitor {
             LLVMBuildStore(g_builder, src, tdst)
         } elif (isMakeLocal(arg.init)) {
             pass
+        } elif (arg._type.isGoodBlockType) {
+            setV(arg, getE(expr))
         } else {
             if (arg.flags.init_via_move && arg._type.canMove && !arg._type.isGoodBlockType) {
                 build_move(tdst, expr, true)
@@ -1551,6 +1562,9 @@ class public LlvmJitVisitor : AstVisitor {
                 if (ai < 0) continue
                 var arg_ptr = LLVMBuildGEP2(g_builder, types.LLVMFloat4Type(), args, types.ConstI32(uint64(ai)), "call_arg_{ai}_ptr")
                 var arg_val = getE(a)
+                if (a._type.isGoodBlockType) {
+                    arg_val = block_to_das(arg_val)
+                }
                 var arg_cast_type = type_to_llvm_abi_type(a._type)
                 if (a._type.isRef) {
                     arg_val = LLVMBuildPointerCast(g_builder, arg_val, arg_cast_type, "call_arg_{ai}_cast")
@@ -1728,12 +1742,63 @@ class public LlvmJitVisitor : AstVisitor {
         return ofunc
     }
 
+    def block_env_type : LLVMOpaqueType? =>
+        jit_struct_type(type<tuple<impl : void?; das : void?>>)
+
+    def block_to_das(env : LLVMOpaqueValue?) : LLVMOpaqueValue? {
+        var das : LLVMOpaqueValue?
+        ir_at(g_builder, null, null) {
+            das = load_ptr(field(ir(env), block_env_type(), 1)).v
+        }
+        return das
+    }
+
+    def block_impl_fn_type(blockT : TypeDeclPtr; isCmres : bool) : LLVMOpaqueType? {
+        var fun_args <- [for (t in blockT.argTypes); type_to_llvm_abi_type(t)]
+        fun_args |> push(types.LLVMVoidPtrType())
+        fun_args |> push(types.LLVMVoidPtrType())
+        if (isCmres) {
+            fun_args |> push(types.LLVMVoidPtrType())
+            return LLVMFunctionType(types.t_void, fun_args)
+        }
+        let isVoid = blockT.firstType == null || blockT.firstType.isVoid
+        let resT = isVoid ? types.t_void : type_to_llvm_abi_type(blockT.firstType)
+        return LLVMFunctionType(resT, fun_args)
+    }
+
+    def build_block_call_params(expr : ExprInvoke?; blockT : TypeDeclPtr) {
+        var params : array<LLVMOpaqueValue?>
+        for (ai in range(1, length(expr.arguments))) {
+            assume a = expr.arguments[ai]
+            assume argT = blockT.argTypes[ai - 1]
+            let src = getE(a)
+            let abiT = type_to_llvm_abi_type(argT)
+            if (argT.flags.ref && !a._type.flags.ref) {
+                let tmpT = type_to_llvm_type(a._type)
+                var tmp : LLVMOpaqueValue?
+                at_function_entry() {
+                    tmp = LLVMBuildAlloca(g_builder, tmpT, "invoke_arg_{ai}_byval2ref")
+                }
+                LLVMBuildStore(g_builder, src, tmp)
+                params |> push(tmp)
+            } elif (LLVMGetTypeKind(abiT) == LLVMTypeKind.LLVMPointerTypeKind) {
+                params |> push(LLVMBuildPointerCast(g_builder, src, abiT, "invoke_arg_{ai}_ptr"))
+            } else {
+                params |> push(coerce_scalar_to_abi(src, abiT))
+            }
+        }
+        return <- params
+    }
+
     def build_call_params(expr : ExprCallFunc?; extern_func : Function? = null) {
         var params : array<LLVMOpaqueValue?>
 
         for (a, ai in expr.arguments, count()) {
             assume funcArg = expr.func.arguments[ai]
-            assume src = getE(a);
+            var src = getE(a)
+            if (extern_func != null && a._type.isGoodBlockType) {
+                src = block_to_das(src)
+            }
             if (funcArg._type.baseType == Type.anyArgument) {
                 params |> push(cast_to_vec4f(a._type, src))
             } elif (a._type.baseType == Type.fakeContext) {
@@ -4020,8 +4085,8 @@ class public LlvmJitVisitor : AstVisitor {
         let catch_ptr = emit_block_value(expr.catch_block, expr.at, flag, slot)
         return if (catch_ptr == null)
         var params = fixed_array(
-            try_ptr,                    // try block
-            catch_ptr,                  // catch block
+            block_to_das(try_ptr),    // try block
+            block_to_das(catch_ptr),  // catch block
             get_line_info_ptr(expr.at), // LineInfo
             get_context_param()         // Context
         )
@@ -4906,7 +4971,7 @@ class public LlvmJitVisitor : AstVisitor {
         if (expr._block != null) {
             var params : array<LLVMOpaqueValue?>
 
-            var block_ptr = getE(expr._block)
+            var block_ptr = block_to_das(getE(expr._block))
             block_ptr = LLVMBuildPointerCast(g_builder, block_ptr, LLVMPointerType(types.t_int8, 0u), "")
             params |> push(block_ptr)
         // put put the result of ExprMakeStruct as the sole argument to the block
@@ -5360,6 +5425,9 @@ class public LlvmJitVisitor : AstVisitor {
 // ExprRef2Ptr
     def override visitExprRef2Ptr(expr : ExprRef2Ptr?) : ExpressionPtr {
         var tsrc = getE(expr.subexpr)
+        if (expr.subexpr._type.isGoodBlockType) {
+            tsrc = block_to_das(tsrc)
+        }
         setE(expr, tsrc)
         return expr
     }
@@ -5948,26 +6016,44 @@ class public LlvmJitVisitor : AstVisitor {
                 setE(expr, cres)
             }
         } elif (blockT.isGoodBlockType) {
-            var args = build_array_of_arguments(expr.arguments, true)
             var blk = getE(expr.arguments[0])
             check_ptr_zero(blk, expr.at, "invoke null block")
-            var params : array<LLVMOpaqueValue?>  // nolint:STYLE012 — conditional cmresEval push between fixed args
-            params |> push(blk)
-            params |> push(args)
-            if (cmresEval != null) {
-                params |> push(cmresEvalPtr)
+            let isCmres = cmresEval != null
+            let isVoid = !isCmres && (blockT.firstType == null || blockT.firstType.isVoid)
+            let resT = isCmres || isVoid ? types.t_int1 : type_to_llvm_abi_type(blockT.firstType)
+            let envT = block_env_type()
+            let none = ir(LLVMConstInt(types.t_int1, 0ul, 0))
+            var params <- [for (p in build_block_call_params(expr, blockT)); ir(p)]
+            var res : Ir
+            ir_at(g_builder, null, null) {
+                let env = ir(blk)
+                let impl = load_ptr(field(env, envT, 0))
+                res = if_value(!is_null(impl), $() : Ir {
+                    params |> push(ir(blk))
+                    params |> push(ir(get_context_param()))
+                    if (isCmres) {
+                        params |> push(ir(cmresEvalPtr))
+                    }
+                    let r = call(block_impl_fn_type(blockT, isCmres), impl, params)
+                    return isCmres || isVoid ? none : r
+                }, $() : Ir {
+                    var args = build_array_of_arguments(expr.arguments, true)
+                    var cargs <- [load_ptr(field(env, envT, 1)), ir(args), ir(get_context_param())]
+                    if (isCmres) {
+                        cargs |> push(ir(cmresEvalPtr), 2)
+                    }
+                    let invokeFn = isCmres ? FN_JIT_INVOKE_BLOCK_WITH_CMRES : FN_JIT_INVOKE_BLOCK
+                    let r = call(invokeFn, cargs)
+                    if (isCmres || isVoid) {
+                        return none
+                    }
+                    return ir(coerce_scalar_to_abi(cast_from_vec4f(expr, expr._type, r.v), resT))
+                })
             }
-            params |> push(get_context_param())
-            var func = LLVMGetNamedFunction(g_mod, cmresEval != null ? FN_JIT_INVOKE_BLOCK_WITH_CMRES : FN_JIT_INVOKE_BLOCK)
-            var typ = g_fn_types[cmresEval != null ? FN_JIT_INVOKE_BLOCK_WITH_CMRES : FN_JIT_INVOKE_BLOCK]
-            var ccall = LLVMBuildCall2(g_builder, typ, func, params, "invoke")
-            if (cmresEval != null) {
+            if (isCmres) {
                 setE(expr, cmresEval)
-            } elif (blockT.firstType == null || blockT.firstType.isVoid) {
-                setE(expr, ccall)
-            } else {
-                var cres = cast_from_vec4f(expr, expr._type, ccall)
-                setE(expr, cres)
+            } elif (!isVoid) {
+                setE(expr, res.v)
             }
         } else {
             failed_E(expr, "invoke({describe(blockT)},...) is not supported yet")
@@ -7256,7 +7342,8 @@ class public LlvmJitVisitor : AstVisitor {
     def override canVisitMakeBlockBody(expr : ExprMakeBlock?) : bool => false
 
     def override preVisitExprMakeBlock(expr : ExprMakeBlock?) : void {
-        let blk_ptr = emit_block_value(expr._block, expr.at)
+        let light = uid.block_light |> key_exists(thisFunc)
+        let blk_ptr = emit_block_value(expr._block, expr.at, null, null, light)
         setE(expr, blk_ptr) if (blk_ptr != null)
     }
 
@@ -7275,12 +7362,15 @@ class public LlvmJitVisitor : AstVisitor {
 
     def emit_block_value(blockExpr : ExpressionPtr; at : LineInfo;
                          exit_flag : LLVMOpaqueValue? = null;
-                         exit_slot : LLVMOpaqueValue? = null) : LLVMOpaqueValue? {
+                         exit_slot : LLVMOpaqueValue? = null;
+                         light : bool = false) : LLVMOpaqueValue? {
         var captured <- capture_block(blockExpr)
         sort(captured) <| cmp_by(string(_.variable.name))
-        // build block type
-        var blk_fields <- build_block_type()
-        blk_fields |> push(LLVMArrayType(types.LLVMFloat4Type(), 10u))
+        let envT = block_env_type()
+        var das_fields <- build_block_type()
+        das_fields |> push(LLVMArrayType(types.LLVMFloat4Type(), 10u))
+        var dasT = StructType(types, das_fields)
+        var blk_fields <- light ? [types.LLVMVoidPtrType()] : [envT, dasT]
         blk_fields |> reserve(length(blk_fields) + length(captured) + 2)
         let first_field_index = length(blk_fields)
         for (c in captured) {
@@ -7366,37 +7456,51 @@ class public LlvmJitVisitor : AstVisitor {
             rawBlock.returnType = null
         }
 
-        // call jit_make_block
-        var blk_ptr = LLVMBuildPointerCast(g_builder, blk, LLVMPointerType(g_t_block, 0u), "")
-        assume annBlock = blockExpr as ExprBlock
-        let argStackTop = annBlock.stackTop
-        var ann_data_ptr : LLVMOpaqueValue? = null
-        if (annBlock.annotationDataSid != 0 |> uint64()) {
-            // A block_macro's payload is a compile-process address, so it can never be baked into
-            // generated code -- resolve it from the context's sid->data table, as aot_cpp.das does.
-            ann_data_ptr = LLVMBuildCall2(g_builder, g_fn_types[FN_JIT_AD_BY_SID],
-                LLVMGetNamedFunction(g_mod, FN_JIT_AD_BY_SID),
-                fixed_array(types.ConstI64(annBlock.annotationDataSid), get_context_param()), "")
-        } else {
-            // Just an optimization.
-            ann_data_ptr = LLVMConstInt(types.t_int64, 0 |> uint64(), 0)
+        var das : LLVMOpaqueValue?
+        if (!light) {
+            das = LLVMBuildStructGEP2(g_builder, this_block_type, blk, 1u, "das_block")
+            var ann_data = types.ConstI64(0ul)
+            if (rawBlock.annotationDataSid != 0ul) {
+                let sid = types.ConstI64(rawBlock.annotationDataSid)
+                ir_at(g_builder, null, null) {
+                    ann_data = call(FN_JIT_AD_BY_SID, [ir(sid), ir(get_context_param())]).v
+                }
+            }
+            let nargs = length(rawBlock.arguments)
+            let entry = make_block_entry(blk_make.impl, nargs, rawBlock.returnType)
+            ir_at(g_builder, null, null) {
+                call(FN_JIT_MAKE_BLOCK, [ir(das), ir(types.ConstI32(uint64(rawBlock.stackTop))),
+                    ir(ann_data), ir(blk_make.func), ir(entry),
+                    ir(LLVMConstPointerNull(types.LLVMVoidPtrType())),
+                    ir(get_line_info_ptr(at)), ir(get_context_param())])
+                store(field(ir(das), g_t_block, int(JIT_BLOCK.FUNCTION_ARGUMENTS)), ir(blk))
+            }
         }
-        let null_ptr = LLVMConstPointerNull(types.LLVMVoidPtrType())
-        let func_ptr = LLVMBuildPointerCast(g_builder, blk_make.func, types.LLVMVoidPtrType(), "")
-        let impl_ptr = LLVMBuildPointerCast(g_builder, blk_make.impl, types.LLVMVoidPtrType(), "")
-        var params = fixed_array(
-            blk_ptr,                                                    // blk
-            types.ConstI32(uint64(argStackTop)),                        // argStackTop
-            ann_data_ptr,                                               // annotation data
-            func_ptr,                                                   // bodyNode
-            impl_ptr,                                                   // jitImpl
-            null_ptr,                                                   // TODO: funcInfo
-            get_line_info_ptr(at),                                      // LineInfo
-            get_context_param()                                         // Context
-        )
-        var typ = g_fn_types[FN_JIT_MAKE_BLOCK]
-        LLVMBuildCall2(g_builder, typ, LLVMGetNamedFunction(g_mod, FN_JIT_MAKE_BLOCK), params, "")
-        return blk_ptr
+        ir_at(g_builder, null, null) {
+            store(ir(blk), ir(blk_make.impl))
+            if (das != null) {
+                store(field(ir(blk), envT, 1), ir(das))
+            }
+        }
+        return blk
+    }
+
+    def make_block_entry(impl : LLVMOpaqueValue?; nargs : int;
+                         res : TypeDeclPtr) : LLVMOpaqueValue? {
+        let implT = LLVMGlobalGetValueType(impl)
+        let np = int(LLVMCountParamTypes(implT))
+        let isVoid = LLVMGetTypeKind(LLVMGetReturnType(implT)) == LLVMTypeKind.LLVMVoidTypeKind
+        let entry = ir_function("block_entry", implT, -1, -1) {
+            let env = load_ptr(field(arg(nargs), g_t_block, int(JIT_BLOCK.FUNCTION_ARGUMENTS))).v
+            var args <- [for (i in range(np)); i == nargs ? ir(env) : arg(i)]
+            let r = call(impl, args)
+            if (!isVoid) {
+                ret(r)
+            }
+        }
+        let ret_ext = res != null ? need_z_or_s_ext(res) : null
+        LLVMAddAttributeAtIndex(entry, 0u, ret_ext) if (ret_ext != null)
+        return entry
     }
 
 // ExprMemZero
@@ -8781,6 +8885,9 @@ class public DisableJitVisitor : AstVisitor {
     disable : bool
     reason : string
     uids : table<uint64, uint64>
+    @do_not_delete fn : Function?
+    calls : array<tuple<caller : Function?; callee : Function?>>
+    leaks : table<Function?>
     def TypeInfoVisitor {
         disable = false
     }
@@ -8911,6 +9018,40 @@ class public DisableJitVisitor : AstVisitor {
 
     def override preVisitExprCall(expr : ExprCall?) : void {
         disable_builtin_call(expr)
+        for (a in expr.arguments) {
+            if (!a._type.isGoodBlockType) continue
+            if (expr.func == null || expr.func.flags.builtIn) {
+                leaks |> insert(fn)
+            } else {
+                calls |> push((caller = fn, callee = expr.func))
+            }
+        }
+    }
+
+    def override preVisitExprInvoke(expr : ExprInvoke?) : void {
+        for (a, i in expr.arguments, count()) {
+            if (i > 0 && a._type.isGoodBlockType) {
+                leaks |> insert(fn)
+            }
+        }
+    }
+
+    def override preVisitExprRef2Ptr(expr : ExprRef2Ptr?) : void {
+        if (expr.subexpr._type.isGoodBlockType) {
+            leaks |> insert(fn)
+        }
+    }
+
+    def override preVisitExprCast(expr : ExprCast?) : void {
+        if (expr.castFlags.reinterpretCast && expr.subexpr._type.isGoodBlockType) {
+            leaks |> insert(fn)
+        }
+    }
+
+    def override preVisitExprMakeStruct(expr : ExprMakeStruct?) : void {
+        if (expr._block != null) {
+            leaks |> insert(fn)
+        }
     }
 }
 

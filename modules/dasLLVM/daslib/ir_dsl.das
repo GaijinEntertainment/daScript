@@ -106,9 +106,16 @@ def return_if(cond, v : Ir) {
 }
 
 //! calls `f`, a function of this module
-def call(f : LLVMOpaqueValue?; var args : array<Ir>) : Ir {
-    var vs <- [for (a in args); a.v]
+def call(f : LLVMOpaqueValue?; args : array<Ir>) : Ir {
+    var vs <- [for (a in args); unsafe(reinterpret<LLVMOpaqueValue?>(a.v))]
     return ir(LLVMBuildCall2(g_ir.b, LLVMGlobalGetValueType(f), f, vs, ""))
+}
+
+def call(name : string; args : array<Ir>) : Ir => call(LLVMGetNamedFunction(g_mod, name), args)
+
+def call(t : LLVMOpaqueType?; f : Ir; args : array<Ir>) : Ir {
+    var vs <- [for (a in args); unsafe(reinterpret<LLVMOpaqueValue?>(a.v))]
+    return ir(LLVMBuildCall2(g_ir.b, t, f.v, vs, ""))
 }
 
 //! `then_v` when `cond` holds, else `else_v`; the code of each side

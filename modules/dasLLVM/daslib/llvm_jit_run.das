@@ -602,6 +602,7 @@ def private run_split_codegen(prog : Program?; ctx : Context?; funcs : array<Fun
             }
             chain = (chain ^ hash(get_mangled_name(fun))) * JIT_FNV_PRIME   // a rename must re-key: the symbol lives in the .o
             chain = (chain ^ get_function_aot_hash(prog, fun)) * JIT_FNV_PRIME
+            chain = (chain ^ (uids.block_light |> key_exists(fun) ? 2ul : 1ul)) * JIT_FNV_PRIME
         }
         chain = fold_jit_only_inputs(prog, buckets[pname], chain)
         let pkey = (chain ^ env_salt) * JIT_FNV_PRIME
@@ -904,6 +905,7 @@ def public run_jit(prog : Program?; var ctx : Context?; cli_opts : JitCliOptions
         for (fun in plan.candidates) {
             disableJitVisitor.disable = false
             disableJitVisitor.reason = ""
+            disableJitVisitor.fn = fun
             // if DisableJitVisitor ever grows a preVisitFunction check again, it must
             // be dispatched explicitly here — `visit(fun)` never calls preVisitFunction
             fun |> visit(disableJitVisitorAdapter)
@@ -916,10 +918,13 @@ def public run_jit(prog : Program?; var ctx : Context?; cli_opts : JitCliOptions
             }
         }
     }
+    mark_jit_selection(prog, funcs)
+    var block_leaks <- disableJitVisitor.leaks
+    settle_block_leaks(prog, disableJitVisitor.calls, block_leaks)
+    var block_light <- {for (f in funcs); f; where !(block_leaks |> key_exists(f))}
     unsafe {
         delete disableJitVisitor
     }
-    mark_jit_selection(prog, funcs)
     settle_panic_wrappers(prog, funcs)
     to_log(LOG_INFO, "LLVM JIT: {length(g_panic_wrapped)} of {length(funcs)} functions "
         + "get a panic wrapper\n")
@@ -953,6 +958,7 @@ def public run_jit(prog : Program?; var ctx : Context?; cli_opts : JitCliOptions
 
         let attrs = new Attributes(g_ctx)
         var uids = create_uid_nodes(prog, funcs, gen_exe)
+        uids.block_light <- block_light
         // split mode declares per partition inside run_split_codegen (eager-declaring all
         // functions into every partition module would be O(funcs x partitions) dead work)
         if (!jit_split) {

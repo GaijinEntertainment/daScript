@@ -166,9 +166,10 @@ namespace das {
     }
 
     DAS_SUPPRESS_UB vec4f SimNode_JitBlock::eval ( Context & context ) {
-        if ( !blockPtr->argumentsOffset ) return context.result = func(&context, nullptr, nullptr, blockPtr );
+        auto env = (Block *) blockPtr->functionArguments;
+        if ( !blockPtr->argumentsOffset ) return context.result = func(&context, nullptr, nullptr, env );
         auto ba = (BlockArguments *) ( context.stack.bottom() + blockPtr->argumentsOffset );
-        return context.result = func(&context, ba->arguments, ba->copyOrMoveResult, blockPtr );
+        return context.result = func(&context, ba->arguments, ba->copyOrMoveResult, env );
     }
 
     SimNode * SimNode_Jit::visit ( SimVisitor & vis ) {
@@ -783,6 +784,18 @@ extern "C" {
         return it != context->tabAdLookup->end() ? it->second : 0;
     }
 
+    struct JitBlockEnv {
+        void *  impl;
+        Block * das;
+    };
+
+    DAS_API JitBlockEnv * jit_das_to_env ( Block * blk, JitBlockEnv * storage ) {
+        if ( blk->jitFunction ) return (JitBlockEnv *) blk->functionArguments;
+        storage->impl = nullptr;
+        storage->das = blk;
+        return storage;
+    }
+
     DAS_API void jit_debug ( vec4f res, TypeInfo * typeInfo, char * message, Context * context, LineInfoArg * at ) {
         FPE_DISABLE;
         TextWriter ssw;
@@ -888,6 +901,7 @@ extern "C" {
     void *das_get_jit_free_persistent() { return (void *)&jit_free_persistent; }
     void *das_get_jit_array_resize() { return (void *)&builtin_array_resize; }
     void *das_get_jit_make_block() { return (void *)&jit_make_block; }
+    void *das_get_jit_das_to_env() { return (void *)&jit_das_to_env; }
     void *das_get_jit_try_recover() { return (void *)&jit_try_recover; }
     void *das_get_jit_ad_by_sid() { return (void *)&jit_ad_by_sid; }
     void *das_get_jit_debug() { return (void *)&jit_debug; }

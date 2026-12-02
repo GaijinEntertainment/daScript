@@ -65,6 +65,7 @@ let public FN_JIT_FREE_PERSISTENT   = "jit_free_persistent"
 let public FN_JIT_ARRAY_RESIZE      = "jit_array_resize"
 let public FN_JIT_STR_CAT           = "jit_str_cat"
 let public FN_JIT_MAKE_BLOCK        = "jit_make_block"
+let public FN_JIT_DAS_TO_ENV       = "jit_das_to_env"
 let public FN_JIT_TRY_RECOVER       = "jit_try_recover"
 let public FN_JIT_AD_BY_SID         = "jit_ad_by_sid"
 let public FN_JIT_DEBUG             = "jit_debug"
@@ -914,6 +915,8 @@ def public init_jit_state(target : JitTarget;  // nolint:STYLE038 - order-couple
     jit_add_extern(FN_JIT_MAKE_BLOCK,
         jit_fn_type($(blk : void?; argStackTop : int; ad : int64; bodyNode, jitImpl, funcInfo, at, ctx : void?) : void {}),
         get_jit_make_block(), fixed_array(nounwind, willreturn), (nocapture, [0, 3, 4, 5, 6]))
+    jit_add_extern(FN_JIT_DAS_TO_ENV, jit_fn_type($(blk, storage : void?) : void? {}),
+        get_jit_das_to_env(), fixed_array(nounwind, willreturn))
     jit_add_extern(FN_JIT_TRY_RECOVER,
         jit_fn_type($(tryBlock, catchBlock, at, ctx : void?) : void {}),
         get_jit_try_recover(), (nocapture, [0, 1, 2, 3]))
