@@ -84,7 +84,7 @@ def with_cold_lane(t : T?; path, what : string; body : block<(var cold : Model; 
     remove(image_path_for(path, moe_gpu_bake_tag()))
     remove(img_p)
     var cold <- load_cached_q8(path)
-    let img_v = image_path_for(path, moe_gpu_bake_tag(), "q8", gpu_resident_host_layers())   //! the lane the run's host-layer split names
+    let img_v = image_path_for(path, moe_gpu_bake_tag())
     if (moe_gpu_resident_active()) {
         t |> success(stat(img_v).is_valid && !stat(img_p).is_valid, "the cold load minted {what}'s {image_lane_name(moe_gpu_bake_tag())} lane and no planar lane")
         invoke(body, cold, img_v)
@@ -256,7 +256,7 @@ def family_lane_cell(t : T?; path : string) {
     let live0 = gguf_live_loads()
     var live <- load_cached_q8(path)
     restore_image_save(save_pin)
-    let img_t = image_path_for(path, moe_gpu_bake_tag(), "q8", resident_run_host_layers(live))   //! the lane this run's split names
+    let img_t = image_path_for(path, moe_gpu_bake_tag())
     remove(img_t)
     t |> success(gguf_live_loads() == live0 + 1l && moe_gpu_resident_active(), "with no lane to write the gguf streams onto the device and the whole-model driver serves it")
     t |> success(gpu_resident_embed_gathers(), "live: the token rows gather on the device, as the staged load's do")

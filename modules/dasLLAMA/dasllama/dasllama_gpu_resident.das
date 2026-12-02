@@ -46,7 +46,6 @@ enum VkBakeRole {
     expert          //!< resident expert stack (VRAM)
     expert_stream   //!< streamed expert stack (pinned mirror; the host's decode picks, window sums and pool fills read it there)
     arena           //!< resident-driver arena plane (dense models)
-    host_split      //!< the plan's host-layer split marker: no gather, `woff` the count (`vk_bake_mark_split`)
 }
 
 enum private VkBakeMode {
@@ -58,7 +57,9 @@ enum private VkBakeMode {
 var private g_vk_bake = VkBakeMode.off
 var private g_vk_bake_blob : array<uint8>
 var private g_vk_bake_plan : array<VkPlanEntry>
-var private g_vk_bake_cursor = 0l
+var private g_vk_bake_cursor = 0l   //! the place after the last served entry: where a walk in the lane's own order asks next
+var private g_vk_bake_index : table<int64; int>   //! a lane entry's place by what it gathers (`vk_bake_key`), built at the first ask out of order
+var private @exact_size g_vk_bake_asked : array<bool>
 var private g_vk_bake_role = VkBakeRole.none
 
 // P2 imported mirrors: the mapped-blob window of each sliced gather, keyed woff*8+fmt (the
@@ -126,12 +127,12 @@ def vk_image_source_recall(base : void?) : bool {
 }
 
 def private vk_stream_source_provider(woff : int64; fmt : int) : MoeGpuStreamSource {
-    let k = woff * 8l + int64(fmt)
+    let k = vk_bake_key(int64(fmt), woff)
     return key_exists(g_vk_stream_sources, k) ? (g_vk_stream_sources?[k] ?? default<MoeGpuStreamSource>) : default<MoeGpuStreamSource>
 }
 
 def private vk_slice_window_provider(woff : int64; fmt : int) : MoeGpuSliceWindow {
-    let k = woff * 8l + int64(fmt)
+    let k = vk_bake_key(int64(fmt), woff)
     if (!key_exists(g_vk_slice_windows, k)) {
         return default<MoeGpuSliceWindow>
     }
@@ -287,6 +288,8 @@ def vulkan_bake_slice_begin {
     g_vk_bake_role = VkBakeRole.none
     g_vk_mint_on = false
     g_vk_bake_cursor = 0l
+    g_vk_bake_index |> clear()
+    g_vk_bake_asked |> clear()
     g_vk_slice_windows |> clear()
     g_vk_stream_sources |> clear()
     g_vk_slice_copies = 0l
@@ -296,8 +299,12 @@ def vulkan_bake_slice_begin {
 //! Disarm after a successful flavor load; a partially-consumed plan means the walk diverged
 //! (the slicer already declined to live gathers — correct, just slower) and is worth a rebake.
 def vulkan_bake_slice_end(t : Model) {
-    if (g_vk_bake != VkBakeMode.off && g_vk_bake_cursor != long_length(t.vkplan)) {
-        to_log(LOG_WARNING, "dasLLAMA vulkan image: the GPU walk consumed {g_vk_bake_cursor} of {length(t.vkplan)} baked gathers - the image is stale for this run's shape, consider rebaking\n")
+    var asked = 0
+    for (was_asked in g_vk_bake_asked) {
+        asked += was_asked ? 1 : 0
+    }
+    if (g_vk_bake != VkBakeMode.off && asked != length(t.vkplan)) {
+        to_log(LOG_WARNING, "dasLLAMA vulkan image: the GPU walk asked for {asked} of {length(t.vkplan)} baked gathers - the image is stale for this run's shape, consider rebaking\n")
     }
     if (g_vk_slice_copies > 0l) {
         to_log(LOG_INFO, "dasLLAMA vulkan image: the GPU walk copied {g_vk_slice_copies} baked plane(s) out of the mapping, faulting the lane's pages in, where a lane read leaves them out ({g_vk_slice_copy_why})\n")
@@ -343,20 +350,25 @@ def private vk_bake_collect(fmt : int; woff, n, rows : int64; wq, ws : array<uin
     g_vk_bake_plan |> push(e)
 }
 
-//! the plan's host-layer split, recorded into the collected plan as a marker entry (`VkBakeRole.host_split`, `woff` the count,
-//! no bytes): a lane serves no other split, and the map reads it back (`vk_baked_host_layers`) before any upload
-def private vk_bake_mark_split(host_layers : int64) {
-    return if (g_vk_bake != VkBakeMode.collect)
-    g_vk_bake_plan |> push(VkPlanEntry(fmt = -1, role = int(VkBakeRole.host_split), woff = host_layers, n = 0l, rows = 0l,
-        wq_off = 0l, wq_bytes = 0l, ws_off = 0l, ws_bytes = 0l))
-}
+def private vk_bake_key(fmt : int; woff : int64) : int64 => woff * 64l + int64(fmt)
 
+//! the place of the lane's entry for a walk's gather, -1 where the lane holds none
 [arch(at="../ARCHITECTURE_IMAGE_VULKAN.md#image-vulkan-mint")]
-def vk_baked_host_layers(plan : array<VkPlanEntry>) : int64 {
-    for (e in plan) {
-        return e.woff if (e.role == int(VkBakeRole.host_split))
+def private vk_bake_find(t : Model; fmt : int; woff, n, rows : int64) : int64 {
+    let role = int(g_vk_bake_role)
+    if (g_vk_bake_cursor < long_length(t.vkplan)) {
+        let c = t.vkplan[int(g_vk_bake_cursor)]
+        return g_vk_bake_cursor if (c.fmt == fmt && c.woff == woff && c.n == n && c.rows == rows && c.role == role)
     }
-    return -1l
+    if (empty(g_vk_bake_index)) {
+        for (e, i in t.vkplan, count()) {
+            g_vk_bake_index |> insert(vk_bake_key(e.fmt, e.woff), i)
+        }
+    }
+    let at = g_vk_bake_index?[vk_bake_key(fmt, woff)] ?? -1
+    return -1l if (at < 0)
+    let e = t.vkplan[at]
+    return e.n == n && e.rows == rows && e.role == role ? int64(at) : -1l
 }
 
 def private vk_mint_gather(fmt : int; woff, n, rows, slice_rows : int64; var wq : array<uint8>; var ws : array<uint8>; disk : bool) : bool
@@ -506,25 +518,24 @@ def private vk_bake_slice(t : Model; fmt : int; woff, n, rows : int64;
     if (g_vk_bake != VkBakeMode.slice) {
         return false
     }
-    // the bake records only ACCEPTED gathers — serve a would-refuse mismatch EMPTY (the refusal is pure arithmetic), hold the cursor: the walk re-refuses, rolls back, and re-syncs with the plan
-    while (g_vk_bake_cursor < long_length(t.vkplan) && t.vkplan[int(g_vk_bake_cursor)].role == int(VkBakeRole.host_split)) {
-        g_vk_bake_cursor++
-    }
-    if (g_vk_bake_cursor >= long_length(t.vkplan)) {
-        return vk_bake_slice_off(n, rows, fmt, wq, ws, "the GPU walk overran the baked plan at gather {g_vk_bake_cursor}")
-    }
-    let e = t.vkplan[int(g_vk_bake_cursor)]
-    if (e.fmt != fmt || e.woff != woff || e.n != n || e.rows != rows || e.role != int(g_vk_bake_role)) {
+    let at = vk_bake_find(t, fmt, woff, n, rows)
+    if (at < 0l) {
         return vk_bake_slice_off(n, rows, fmt, wq, ws,
-            "baked gather {g_vk_bake_cursor} is (fmt {e.fmt} role {e.role} woff {e.woff} {e.n}x{e.rows}), the walk wants (fmt {fmt} role {int(g_vk_bake_role)} woff {woff} {n}x{rows})")
+            "the lane's plan holds no gather (fmt {fmt} role {int(g_vk_bake_role)} woff {woff} {n}x{rows}) - the walk's gather at place {g_vk_bake_cursor}")
     }
-    g_vk_bake_cursor++
+    let e = t.vkplan[int(at)]
+    g_vk_bake_cursor = at + 1l
+    if (empty(g_vk_bake_asked)) {
+        g_vk_bake_asked |> reserve(length(t.vkplan))
+        g_vk_bake_asked |> resize(length(t.vkplan))
+    }
+    g_vk_bake_asked[int(at)] = true
     if (e.wq_off + e.wq_bytes > long_length(t.vkblob) || e.ws_off + e.ws_bytes > long_length(t.vkblob)) {
         panic("dasLLAMA vulkan image: baked gather {g_vk_bake_cursor - 1l} reaches past the device twin ({e.wq_off}+{e.wq_bytes} / {e.ws_off}+{e.ws_bytes} of {long_length(t.vkblob)} bytes) - the lane is corrupt, delete it to re-mint")
     }
     // record the mapped window (P2: the stream-mirror path imports it instead of copying)
     unsafe {
-        g_vk_slice_windows |> insert(e.woff * 8l + int64(fmt), SliceWindow(
+        g_vk_slice_windows |> insert(vk_bake_key(e.fmt, e.woff), SliceWindow(
             wq = e.wq_bytes > 0l ? addr<void?>(t.vkblob[e.wq_off]) : null,
             ws = e.ws_bytes > 0l ? addr<void?>(t.vkblob[e.ws_off]) : null,
             wq_bytes = e.wq_bytes, ws_bytes = e.ws_bytes))
@@ -532,7 +543,7 @@ def private vk_bake_slice(t : Model; fmt : int; woff, n, rows : int64;
     // a streamed stack off a mapped image reads its planes from the file: they go over empty, the mapping's pages never faulted
     if ((g_vk_bake_role == VkBakeRole.expert_stream || g_vk_gather_stream) && g_env_vulkan.vk_stream_file_read && !empty(g_vk_image_path)
             && e.wq_off + e.wq_bytes <= g_vk_image_vkblob_bytes && e.ws_off + e.ws_bytes <= g_vk_image_vkblob_bytes) {
-        g_vk_stream_sources |> insert(e.woff * 8l + int64(fmt), (path = g_vk_image_path,
+        g_vk_stream_sources |> insert(vk_bake_key(e.fmt, e.woff), (path = g_vk_image_path,
             qoff = g_vk_image_vkblob_off + e.wq_off, qbytes = e.wq_bytes, soff = g_vk_image_vkblob_off + e.ws_off, sbytes = e.ws_bytes))
         wq |> resize(0)
         ws |> resize(0)
@@ -571,7 +582,7 @@ def private moe_gpu_gather(t : Model; f : KqFmt; woff : int64; n, rows, slice_ro
 def vk_plan_trim_served(t : Model) : bool {
     var ok = !empty(t.vkplan)
     for (e in t.vkplan) {
-        ok = ok && (e.role == int(VkBakeRole.arena) || e.role == int(VkBakeRole.expert) || e.role == int(VkBakeRole.expert_stream) || e.role == int(VkBakeRole.host_split))
+        ok = ok && (e.role == int(VkBakeRole.arena) || e.role == int(VkBakeRole.expert) || e.role == int(VkBakeRole.expert_stream))
     }
     return ok
 }
@@ -1915,16 +1926,8 @@ def resident_trim_decline(t : Model) : string {
     if (!empty(unread)) {
         panic("dasLLAMA: {unread} - the host reads a host layer's experts in device layout alone, through the row-major kernels")
     }
-    if (t.planes_trimmed && !empty(t.vkplan)) {
-        let baked = vk_baked_host_layers(t.vkplan)
-        if (baked >= 0l && baked != plan.host_layers) {
-            return "{TRIM_SPLIT_DECLINE} ({baked} routed layers' experts on the host in the lane, {plan.host_layers} in this run's plan)"
-        }
-    }
     return ""
 }
-
-let TRIM_SPLIT_DECLINE = "the lane's host-layer split is not this run's plan's"
 
 //! the plan the upload arms for `t` under this run's knobs: its window, its rows, its carve
 def private resident_run_plan(t : Model) : ResidentPlan {
@@ -1932,14 +1935,6 @@ def private resident_run_plan(t : Model) : ResidentPlan {
     let plan = resident_window_pick(t, resident_mirror_dtype_of(t), seq_cap, false).plan
     set_moe_gpu_stream_need(0l)
     return plan
-}
-
-//! the routed layers whose experts this run's plan holds on the host for `t` - the split a discrete lane's name carries; 0
-//! where the card holds every one or no plan fits
-def resident_run_host_layers(t : Model) : int64 {
-    return 0l if (t.config.n_expert == 0l)   //! a dense model has no routed layer to hold on the host
-    let plan = resident_run_plan(t)
-    return plan.fits ? plan.host_layers : 0l
 }
 
 //! the first of the first `host_layers` routed layers whose expert format the host cannot read in device layout (`rm_dev_serves`),
@@ -3050,7 +3045,6 @@ def resident_upload(t : Model; seq_cap : int64; rkdt : KVDtype; plan : ResidentP
     g_rdec_assist_cap_said = false
     set_gpu_cpu_pass_reasons([for (k in type<RdecPass>); "{k}"], [for (k in type<RdecPass>); rdec_pass_words(k)])
     vulkan_bake_role(VkBakeRole.arena)
-    vk_bake_mark_split(plan.host_layers)
     let gate_why = g_resident_upload_fault ? RESIDENT_UPLOAD_FAULT : resident_decline_reason(t)
     if (!empty(gate_why)) return rdec_decline(gate_why)
     let c = t.config

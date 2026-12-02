@@ -126,13 +126,12 @@ def test_vulkan_mint_family_lane_qwen3moe(tst : T?) {
 let private MOE_FILE = "Qwen1.5-MoE-A2.7B-4L-Q4_K_M-local.gguf"   //! the Q4_K_M mint's four-block cut
 let private MOE_BLOCKS = 4l
 let private MOE_HOST_LAYERS = 2l   //! routed layers asked onto the host, of the cut's four: their stacks stream, the plan's room arms the unasked pool beside the mirror
+let private MOE_OTHER_SPLITS = fixed_array(1l, 3l, 0l)   //! the splits the same lane maps under after the mint: fewer host layers, more, none
 
-//! the MoE lane with two of the cut's four routed layers' expert stacks streamed to the host's pinned mirrors: the lane, named by
-//! that split, carries no planar family and the host reads the mirrors through the rare rail, cold and warm
-[test(description = "Qwen1.5-MoE-A2.7B-4L with two of its four routed layers streamed to the host mints the lane its host-layer split names, with no planar family on the host; its host picks read the mirrors through the rare rail, and the warm lane's fed logit rows hold the routed-block bar against the cold mint's")]
+[test(description = "Qwen1.5-MoE-A2.7B-4L with two of its four routed layers streamed to the host mints the home's one lane, with no planar family on the host, and the same lane maps under one, three and no host layers within the routed bar of the mint's rows; its host picks read the mirrors through the rare rail, and the warm lane's fed logit rows hold the routed-block bar against the cold mint's")]
 def test_vulkan_mint_moe_streamed(tst : T?) {
-    own_load("writes a `.dlim` image beside the file: the split's lane, mapped back warm")
-    tst |> run("Qwen1.5-MoE-A2.7B-4L Q4_K_M with two of its four routed layers streamed: the split names the lane, no planar family on the host, the host picks off the mirrors, cold and warm") @(t : T?) {
+    own_load("writes a `.dlim` image beside the file: the home's one lane, mapped back warm and under other splits")
+    tst |> run("Qwen1.5-MoE-A2.7B-4L Q4_K_M with two of its four routed layers streamed: one lane for every split, no planar family on the host, the host picks off the mirrors, cold and warm") @(t : T?) {
         return if (!family_on(t, "qwen2moe"))
         let path = path_join(models_dir(), MOE_FILE)
         return if (mint_skip(t, path))
@@ -140,14 +139,12 @@ def test_vulkan_mint_moe_streamed(tst : T?) {
         let pf0 = gpu_want_pf_stream_pin()
         set_gpu_host_layers_(MOE_HOST_LAYERS)
         set_gpu_want_pf_stream(1)
-        remove(image_path_for(path, moe_gpu_bake_tag(), "q8", MOE_HOST_LAYERS))
         with_cold_lane(t, path, "the MoE") $(var cold; img_v) {
             t |> success(cold.planes_trimmed && long_length(cold.qblob) == 0l && long_length(cold.embq) > 0l && long_length(cold.vkplan) > 0l,
                 "the lane serves with no planar family on the host, the token table in device layout")
             cut_within(t, "", cold, MOE_BLOCKS)
             t |> equal(gpu_resident_host_layers(), MOE_HOST_LAYERS, "the first {MOE_HOST_LAYERS} routed layers' experts serve on the host")
-            t |> success(dlim_file_lane(img_v) |> ends_with("-h{MOE_HOST_LAYERS}"), "the lane's name carries the run's host-layer split: {img_v}")
-            t |> success(!stat(image_path_for(path, moe_gpu_bake_tag())).is_valid, "control: no lane is written under the unsplit name")
+            t |> success(find(base_name(img_v), "-h{MOE_HOST_LAYERS}") < 0, "the lane's name carries no host-layer split ({base_name(img_v)})")
             let r0 = g_rare_dec_rows
             var a <- witness_steps(t, cold, "the cold lane")
             var a_rows <- feed_rows(cold)
@@ -164,6 +161,21 @@ def test_vulkan_mint_moe_streamed(tst : T?) {
             t |> equal(mismatch_exact(a.row, c.row), 0, "the CPU embed row off the device-layout table is the cold mint's, bit for bit")
             delete warm
             moe_gpu_drop_model()
+            let stamp = stat(img_v).mtime
+            for (other in MOE_OTHER_SPLITS) {
+                set_gpu_host_layers_(other)
+                var moved <- load_cached_q8(path)
+                t |> success(moe_gpu_resident_active() && moved.image_map != null && moved.planes_trimmed, "the lane minted at {MOE_HOST_LAYERS} host layers maps under {other}")
+                t |> equal(gpu_resident_host_layers(), other, "... with {other} routed layers' experts on the host")
+                t |> success(stat(img_v).mtime == stamp, "... and no lane is minted for it")
+                var m_rows <- feed_rows(moved)
+                to_log(LOG_INFO, "the MoE lane's last fed row: {pick_text(moved, a_rows[length(a_rows) - 1])} minted at {MOE_HOST_LAYERS} host layers, {pick_text(moved, m_rows[length(m_rows) - 1])} mapped under {other}\n")
+                hold_feed_rows(t, "the lane's rows under {other} host layers against the mint's under {MOE_HOST_LAYERS}", m_rows, a_rows)
+                delete moved
+                moe_gpu_drop_model()
+                delete m_rows
+            }
+            set_gpu_host_layers_(MOE_HOST_LAYERS)
             delete a
             delete c
             delete a_rows

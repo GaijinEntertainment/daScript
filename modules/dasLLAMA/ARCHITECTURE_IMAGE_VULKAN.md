@@ -36,7 +36,7 @@ twin: the lane carries the planar families alone, as a CPU-mode load's lane does
 the CPU lane on its own first load: each lane is its mode's (`#image-lane-name`). The mapped lane arms the device
 through the slice walk; the mint's dry walk armed nothing off the streamed struct the map replaces.
 
-**The CUDA home mints the `cuda` lane by the same walk.** The mint, the slice, the plan's marker entries and the stream
+**The CUDA home mints the `cuda` lane by the same walk.** The mint, the slice and the stream
 sources live in the shared driver (`dasllama_gpu_resident`), so the CUDA home's registration fills the same seats - the bake
 tag off the discrete config section with `home` set to `cuda` (`cud_dlim_source`), the dry-bake arm (`cud_dry_bake_arm`: it
 refuses a config whose `home` is not `cuda` or whose tag disagrees with this process' wants, arms the device for the walk's
@@ -47,8 +47,7 @@ arithmetic (the format and the row lattice) and the mint's dry flag (`cud_mint_d
 its accept / refuse arithmetic and allocates nothing, the arenas counting blocks with no device memory behind them,
 `g_cud_dry_arenas`; the pool arms nothing and the pre-step's projection stays with the host under the dry walk, as on the
 Vulkan home) - and `image_lane_name` folds a `cuda*` tag into the `cuda` lane. The two lanes hold the same device-layout
-planes and differ in the plan; a box with both homes keeps one lane each, since each home's budget and carve move the
-plan's split. The CUDA home's stream mirrors are its own pinned copies, never imports of the mapping, so the unmap notice
+planes and differ in the plan each home's walk lays; a box with both homes keeps one lane each. The CUDA home's stream mirrors are its own pinned copies, never imports of the mapping, so the unmap notice
 has nothing to release there.
 
 **A lane is the trimmed lane, and a load it cannot serve fails.** `planes_trimmed` is answered by `resident_trim_decline`
@@ -72,14 +71,14 @@ driver-side mint arm - is reset by every bake entry point, so a panic mid-walk l
 The identity does not fold the context pin, the mirror codec, the sliding layers' ring pin or the host-layers ask
 (`DASLLAMA_GPU_CTX_MAX`, `DASLLAMA_GPU_KV` / `set_gpu_kv_dtype`, `DASLLAMA_VK_KV32`, `DASLLAMA_GPU_KV_RING` /
 `set_gpu_kv_ring`, `DASLLAMA_GPU_HOST_LAYERS` / `set_gpu_host_layers`): each moves what the plan charges the card, since
-the K/V mirror is the device's and never the lane's. On a MoE the plan's host-layer split moves the lane's bytes too: a
-routed layer the plan keeps on the device bakes its expert stacks whole into the arena, a layer it moves to the host
-bakes them an expert at a time for the stream. The bake records the split as a marker entry of the plan
-(`VkBakeRole.host_split`, its `woff` the count, no bytes; the slice walks past it, `vk_baked_host_layers` reads it back),
-and the lane's NAME carries the split (`-h<N>`, `resident_run_host_layers`), so each split mints and maps its own lane: a
-mapped lane whose split is not this run's sends the load to the lane the run's split names, and a cold mint whose split
-names a lane already on disk maps that one. Any other decline of a mapped lane under this run's knobs fails the load
-naming the decline and the knobs the identity leaves out (`load_model_image`, `trim_lane_run_knobs`). Every expert stack
+the K/V mirror is the device's and never the lane's. On a MoE one lane serves every host-layer split. A routed layer's expert stacks
+are gathered the same way whether the plan keeps the layer on the device or moves it to the host - one gather a stack,
+row-major, an expert's rows contiguous - so the split changes no byte of the lane, only the order the minting walk laid
+the stacks in: a device layer's after that layer's own planes, a host layer's behind the classifier. The slice walk
+finds a lane entry by what it gathers and not by its place (`vk_bake_find`: the entry at the cursor where the walk runs
+in the lane's own order, else the one the plan's index names), so a run under another split maps the same lane and
+reads the same stacks in another order; the lane's name and plan carry no split. A decline of a mapped lane under this
+run's knobs fails the load naming the decline and the knobs the identity leaves out (`load_model_image`, `trim_lane_run_knobs`). Every expert stack
 the device holds (`VkBakeRole.expert`) or streams (`VkBakeRole.expert_stream`) has its twin in `vkblob`, and the host
 reads a streamed stack off its pinned mirror (`ARCHITECTURE_GPU_VULKAN_STREAM.md#streamed-layer-arena`); a host layer
 whose expert format no row-major kernel reads fails the load by name (`resident_host_fmt_unread`). A lane with
