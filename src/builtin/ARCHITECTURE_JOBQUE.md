@@ -41,6 +41,21 @@ block's panic leaves from there. It is the one panic that leaves: a job's panic 
 block ran is taken and dropped with it, so it does not surface at the end of a later, unrelated
 scope, and the drain's complaint is not raised.
 
+### A panic of a `with_job_status` block outlives no wait group {#wait-group-block-panic}
+
+The wait group of `with_job_status` - and so of `with_wait_group` and `parallel_for` - is a
+`JobStatus` on the caller's C++ stack, and every `JobStatus` is a node of the process-wide
+tracking list (`count_jobque_leaks`, `--track-job-status`) that its destructor unlinks. With
+exceptions off, a panic of the block that a `try/recover` outside catches would longjmp over that
+destructor: the list keeps a node in a dead stack frame, and every later `JobStatus` the process
+creates writes its link into that address - the live frames of whatever then runs at that depth,
+so a later dispatch jumps to garbage, on whichever platform the frame layout puts a return address
+or a callee's pointer there. The block therefore runs under `runWithCatch`. On a panic, the jobs it
+already dispatched still hold the wait group - each capture took a reference - so the batch is
+flushed and the caller waits, running queued jobs itself, until its guard's reference is the only
+one; the group is then destroyed in order and the block's panic leaves. As at the end of a
+`with_job_que` block, a job's panic recorded meanwhile is dropped with it.
+
 ### Idle channel consumers {#channel-idle-wait}
 
 `Channel::pop` waits on a condition variable until an item arrives or all producers

@@ -3,6 +3,7 @@ options no_unused_function_arguments = false
 options no_unused_block_arguments = false
 require dastest/testing_boost public
 require daslib/jobque_boost
+require daslib/fio
 
 struct IntVal {
     v : int
@@ -204,4 +205,67 @@ def test_block_panic_drops_a_recorded_job_panic(t : T?) {
         later = false
     }
     t |> success(later, "a later block does not end on the earlier job's panic")
+}
+
+[test(description = "A panic of a with_wait_group block, recovered outside it, waits for the job the block dispatched before the group dies and leaves no wait group in the jobque tracking list, so a later group leaves the list as it found it")]
+def test_wait_group_block_panic(t : T?) {
+    with_job_que() {
+        let before = count_jobque_leaks()
+        var finished : array<int>
+        finished |> resize(1)
+        var pf = unsafe(addr(finished[0]))
+        var caught = false
+        try {
+            with_wait_group() $(wg) {
+                wg |> append(1)
+                new_job() @() {
+                    sleep(100u)
+                    unsafe(pf[0]) = 1
+                    wg |> notify_and_release
+                }
+                panic("the wait group block's own panic")
+            }
+        } recover {
+            caught = true
+        }
+        t |> success(caught, "the block's panic reaches the recover around it")
+        t |> equal(finished[0], 1, "the job the block dispatched finished before its wait group died")
+        t |> equal(count_jobque_leaks(), before, "the panicked group is gone from the tracking list")
+        with_wait_group() $(_wg) {
+            t |> equal(count_jobque_leaks(), before + 1ul, "a later group is the one live entry")
+        }
+        t |> equal(count_jobque_leaks(), before, "and leaves the list as it found it")
+        delete finished
+    }
+}
+
+[test(description = "A job's panic recorded while a with_wait_group block runs is dropped when the block itself panics: one panic reaches the recover around the group, and a later group ends clean")]
+def test_wait_group_block_panic_drops_a_recorded_job_panic(t : T?) {
+    with_job_que() {
+        var recovered = false
+        try {
+            with_wait_group() $(wg) {
+                wg |> append(1)
+                new_job() @() {
+                    if (wg != null) {
+                        panic("the job's panic")
+                    }
+                    wg |> notify_and_release
+                }
+                panic("the block's own panic")
+            }
+        } recover {
+            recovered = true
+        }
+        t |> success(recovered, "the block's panic reaches the recover around the group")
+        var later = true
+        try {
+            with_wait_group() $(_wg) {
+                later = true
+            }
+        } recover {
+            later = false
+        }
+        t |> success(later, "a later group does not end on the earlier job's panic")
+    }
 }

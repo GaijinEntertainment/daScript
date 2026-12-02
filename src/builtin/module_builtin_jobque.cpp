@@ -1595,13 +1595,28 @@ namespace das {
     }
 
     // src/builtin/ARCHITECTURE_JOBQUE.md#jobque-team-panic
+    // src/builtin/ARCHITECTURE_JOBQUE.md#wait-group-block-panic
     void withJobStatus ( int32_t total, const TBlock<void,JobStatus *> & block, Context * context, LineInfoArg * lineInfo ) {
+        bool ok;
         {
             JobStatus status(total);
             AddReleaseGuard<JobStatus> guard(&status, context, lineInfo);
             vec4f args[1];
             args[0] = cast<JobStatus *>::from(&status);
-            context->invoke(block,args,nullptr,lineInfo);
+            ok = context->runWithCatch([&]() {
+                context->invoke(block,args,nullptr,lineInfo);
+            });
+            if ( !ok ) {
+                flushPendingForkJobs();
+                while ( status.refCount() > 1 ) {
+                    if ( !g_jobQue || !g_jobQue->tryRunOneJob() ) std::this_thread::yield();
+                }
+            }
+        }
+        if ( !ok ) {
+            char dropped[JOB_PANIC_MSG_BYTES];
+            takeJobPanic(dropped);
+            context->rethrow();
         }
         raiseJobPanic(context, lineInfo);
     }
