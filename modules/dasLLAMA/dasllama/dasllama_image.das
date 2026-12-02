@@ -44,7 +44,7 @@ require dasllama/dasllama_tower   // own_home_refusal: an image another home hol
 // WhisperModel.enc) contribute their planes under dotted names ("enc.fblob"); string-array
 // fields ride the meta blob via serialize_strings — raw string pointers can't be planes.
 
-let IMAGE_VERSION = 198   // a Vulkan lane holds its router rows and its indexer projection rows as halves beside the f32 (`router16blob`, `qsa16blob`), the form the prompt window's f16 GEMMs read
+let IMAGE_VERSION = 199   // a discrete lane serves any host-layer split: its plan holds no split marker and its name no `-h<N>`
 
 //! The metal (blob-only) flavor's identity tag: q8 planes ride the 34B block_q8_0 blob and the
 //! kq scale planes their GPU forms — flavors are per-config and
@@ -115,17 +115,16 @@ def private head_lane_suffix(head : string) : string => "-mtp-{head_lane_fold(he
 
 //! `with_head`: a split NextN head rides the load, so the trunk-alone and the headed image never share a path
 [arch(at = "../ARCHITECTURE_IMAGE.md#image-lane-name")]
-def image_lane_name(tag : string = ""; quant : string = "q8"; with_head : bool = false; head : string = "";
-                    host_layers : int64 = 0l) : string {
+def image_lane_name(tag : string = ""; quant : string = "q8"; with_head : bool = false; head : string = "") : string {
     var lane = ""
     let serve = iq3s_serve_mode()
     let serve_fold = serve == "lut" || serve == "grid" ? "-{serve}" : ""
     if (tag == "") {
         lane = "cpu-{image_cpu_class()}{serve_fold}"
     } elif (tag |> starts_with("vulkan")) {
-        lane = host_layers > 0l ? "vulkan-h{host_layers}" : "vulkan"
+        lane = "vulkan"
     } elif (tag |> starts_with("cuda")) {
-        lane = host_layers > 0l ? "cuda-h{host_layers}" : "cuda"
+        lane = "cuda"
     } elif (tag == METAL_IMAGE_TAG) {
         lane = "{tag}{serve_fold}"
     } else {
@@ -157,9 +156,9 @@ def private legacy_image_path(gguf_path : string; tag : string; quant : string) 
 }
 
 [arch(at = "../ARCHITECTURE_IMAGE.md#image-lane-name"), arch(at = "../ARCHITECTURE_IMAGE.md#image-identity-head-fold")]
-def image_path_for(gguf_path : string; tag : string = ""; quant : string = "q8"; host_layers : int64 = 0l) : string {
+def image_path_for(gguf_path : string; tag : string = ""; quant : string = "q8") : string {
     let side = mtp_head_sidecar(gguf_path)
-    let lane = image_lane_name(tag, quant, !empty(side), side, host_layers)
+    let lane = image_lane_name(tag, quant, !empty(side), side)
     let path = "{gguf_path}.{lane}.dlim"
     if (!stat(path).is_valid) {
         let old = legacy_image_path(gguf_path, tag, quant)
@@ -667,9 +666,6 @@ def private dlim_peek_stale(p : DlimPeek) : string {
     return ""
 }
 
-//! the lane at `path` reads current - this IMAGE_VERSION, its layout stamp - so it maps; a stale or broken one is minted over
-def private dlim_lane_current(path : string) : bool => empty(dlim_peek_stale(image_peek(path)))
-
 def dlim_image_verdict(p : DlimPeek; current : table<string>) : string {
     let stale = dlim_peek_stale(p)
     return stale if (!empty(stale))
@@ -725,8 +721,8 @@ def dlim_inventory_(gguf_path : string) : array<DlimImageInfo> {
 //! lane; a hash-named legacy image's is the identity's (quant, tag)) plus BROKEN and version-stale
 //! images anywhere - other lanes fold other bake contexts' state, and this save proves nothing there
 [arch(at = "../ARCHITECTURE_IMAGE.md#image-lane-name")]
-def dlim_gc_stale(source_path : string; tag : string = ""; quant : string = "q8"; host_layers : int64 = 0l) {
-    let keep = image_path_for(source_path, tag, quant, host_layers)
+def dlim_gc_stale(source_path : string; tag : string = ""; quant : string = "q8") {
+    let keep = image_path_for(source_path, tag, quant)
     let lane = dlim_file_lane(base_name(keep))
     let legacy_lane = "{quant}#{tag}"
     var inv <- dlim_inventory_(source_path)
@@ -2944,19 +2940,17 @@ def private load_model_metal(path : string) : Model {
 //! Call inside ``with_job_que()``.
 let private NO_LANE = "no lane maps"
 
-//! the lane at `img_v` mapped into `t` and armed on the discrete home: `why` "" where it serves this run, `NO_LANE` where none
-//! maps, else why the driver does not serve it (`t` emptied); `split` is this run's host-layer split for the mapped model
-def private discrete_lane_arm(img_v, vk_tag : string; var t : Model) : tuple<why : string; split : int64> {
+//! maps the lane at `img_v` into `t` and arms it: "" where it serves this run, `NO_LANE` where none maps, else why not (`t` emptied)
+def private discrete_lane_arm(img_v, vk_tag : string; var t : Model) : string {
     let ts_arm = ref_time_ticks()
     vulkan_bake_slice_begin()
     if (!load_image(img_v, t, vk_tag)) {
         vulkan_bake_disarm()
-        return (why = NO_LANE, split = 0l)
+        return NO_LANE
     }
     lane_stage_since("{LANE_ARM_STAGE}/1 map + parse (the n-gram table's read-ahead inside)", ts_arm, 0l)
     let ts_trim = ref_time_ticks()
     let why = t.planes_trimmed ? resident_trim_decline(t) : "the lane carries planar families beside its device twin"
-    let split = resident_run_host_layers(t)
     lane_stage_since("{LANE_ARM_STAGE}/2 trim check", ts_trim, 0l)
     if (empty(why)) {
         let ts_ple = ref_time_ticks()
@@ -2973,11 +2967,11 @@ def private discrete_lane_arm(img_v, vk_tag : string; var t : Model) : tuple<why
         let ts_end = ref_time_ticks()
         vulkan_bake_slice_end(t)
         lane_stage_since("{LANE_ARM_STAGE}/5 slice end", ts_end, 0l)
-        return (why = "", split = split)
+        return ""
     }
     vulkan_bake_disarm()
     delete t
-    return (why = why, split = split)
+    return why
 }
 
 //! `path` streamed onto the armed discrete home with no image written (`load_gguf_live`), or the load fails naming why
@@ -2990,30 +2984,23 @@ def private discrete_live(path : string; mode : QuantMode; via : string) : Model
     return <- out
 }
 
-//! `path` served on the armed discrete home off its lane: the lane this run's host-layer split names maps, else the mint writes
-//! it straight off the gguf and maps it; a lane this run's driver does not serve, or a model the mint writes no lane for, fails
-//! the load naming why
 [arch(at = "../ARCHITECTURE_IMAGE_VULKAN.md#image-vulkan-mint"), arch(at = "../ARCHITECTURE_ENGINE_MEMORY.md#failed-save-restarts")]
 def private load_discrete_lane(path : string; mode : QuantMode; vk_tag : string; ts_img : int64) : Model {
     let home = moe_gpu_backend_name()
     var t = Model()
-    var img_v = image_path_for(path, vk_tag)
+    let img_v = image_path_for(path, vk_tag)
     let ts_lane = ref_time_ticks()
     delete g_lane_stages
-    var r = discrete_lane_arm(img_v, vk_tag, t)
-    if (r.why |> starts_with(TRIM_SPLIT_DECLINE)) {
-        img_v = image_path_for(path, vk_tag, "q8", r.split)
-        r = discrete_lane_arm(img_v, vk_tag, t)
-    }
-    if (empty(r.why)) {
+    var why = discrete_lane_arm(img_v, vk_tag, t)
+    if (empty(why)) {
         to_log(LOG_INFO, "dasLLAMA: prepared {home} image mapped in {get_time_usec(ts_img) / 1000} ms - {img_v}\n")
         lane_stage_report("load of a lane on disk", get_time_nsec(ts_lane))
         return <- t
     }
     delete g_lane_stages
     lane_stage_since("1 lane probe (no lane on disk)", ts_lane, 0l)
-    if (r.why != NO_LANE) {
-        panic("dasLLAMA: the {home} lane '{img_v}' maps, and the whole-model driver does not serve it this run ({r.why}; {trim_lane_run_knobs()} sit outside the lane's identity) - the {home} home serves its own lane or fails the load")
+    if (why != NO_LANE) {
+        panic("dasLLAMA: the {home} lane '{img_v}' maps, and the whole-model driver does not serve it this run ({why}; {trim_lane_run_knobs()} sit outside the lane's identity) - the {home} home serves its own lane or fails the load")
     }
     if (g_image_frozen) {
         panic("dasLLAMA: no prepared {home} image for '{path}' ({img_v}) and artifacts are frozen - pre-mint it")
@@ -3026,7 +3013,6 @@ def private load_discrete_lane(path : string; mode : QuantMode; vk_tag : string;
     var mt = Model()
     var jobs : array<FillJob>
     var declined = ""
-    var split_lane = ""
     var saved = false
     let ts_s = ref_time_ticks()
     var ts_save_end = 0l   // when the save ended inside the load's block: the mapping closes after it
@@ -3038,14 +3024,6 @@ def private load_discrete_lane(path : string; mode : QuantMode; vk_tag : string;
         lane_stage_since("3 trim check", ts_trim, 0l)
         return false if (!empty(declined))
         mt.planes_trimmed = true
-        let s_img = image_path_for(path, vk_tag, "q8", resident_run_host_layers(mt))
-        if (s_img != img_v) {
-            img_v = s_img
-            if (dlim_lane_current(s_img)) {   //! this run's split names a CURRENT lane on disk: it maps below, nothing is minted
-                split_lane = s_img
-                return false
-            }
-        }
         let ts_save = ref_time_ticks()
         saved = save_model_image_streaming(mt, gm, gbytes, jobs, img_v, vk_tag)
         lane_stage_since(SAVE_STAGE, ts_save, 0l)
@@ -3067,22 +3045,18 @@ def private load_discrete_lane(path : string; mode : QuantMode; vk_tag : string;
         vulkan_bake_disarm()
         panic("dasLLAMA: the {home} home cannot serve '{path}' - {declined}; no lane is written")
     }
-    if (saved || !empty(split_lane)) {
-        if (saved) {
-            to_log(LOG_INFO, "dasLLAMA: prepared {home} image streamed in {get_time_usec(ts_s) / 1000} ms - {img_v}\n")
-        }
+    if (saved) {
+        to_log(LOG_INFO, "dasLLAMA: prepared {home} image streamed in {get_time_usec(ts_s) / 1000} ms - {img_v}\n")
         let ts_arm = ref_time_ticks()
-        r = discrete_lane_arm(img_v, vk_tag, t)
+        why = discrete_lane_arm(img_v, vk_tag, t)
         lane_stage_since(LANE_ARM_STAGE, ts_arm, 0l)
-        if (!empty(r.why)) {
-            panic("dasLLAMA: the {home} lane '{img_v}' does not serve the run that names it ({r.why})")
+        if (!empty(why)) {
+            panic("dasLLAMA: the {home} lane '{img_v}' does not serve the run that minted it ({why})")
         }
-        if (saved) {
-            let ts_gc = ref_time_ticks()
-            dlim_gc_stale(path, vk_tag, "q8", r.split)
-            lane_stage_since("7 stale lanes collected", ts_gc, 0l)
-            lane_stage_report("cold mint and load", get_time_nsec(ts_lane))
-        }
+        let ts_gc = ref_time_ticks()
+        dlim_gc_stale(path, vk_tag)
+        lane_stage_since("7 stale lanes collected", ts_gc, 0l)
+        lane_stage_report("cold mint and load", get_time_nsec(ts_lane))
         return <- t
     }
     to_log(LOG_WARNING, "dasLLAMA: the {home} lane for '{path}' was not written (the save lost a write part way) - the gguf streams onto the card\n")

@@ -571,22 +571,17 @@ def main() : int {
     return 2 if (out_is_source(cfg, cfg.out, "-o"))
     let want_blob = cfg.flavor == Flavor.metal
     let vulkan = cfg.flavor == Flavor.vulkan
-    let split_named = vulkan && cfg.out == ""   //! the lane's name carries the plan's host-layer split, known once the model is read
     to_log(LOG_INFO, "dasllama-convert: {cfg.model}\n")
-    if (!split_named) {
-        to_log(LOG_INFO, "dasllama-convert:   -> {out}\n")
-    }
+    to_log(LOG_INFO, "dasllama-convert:   -> {out}\n")
     to_log(LOG_INFO, "dasllama-convert:   identity {image_identity(tag, qs)}\n")
 
     if (!cfg.keep_stale_tmp) {
         sweep_stale_tmp(cfg.model)
     }
-    return 0 if (!split_named && mint_present(cfg, out))
+    return 0 if (mint_present(cfg, out))
 
     var rc = 1
     var minted = false
-    var present = false
-    var dest = out
     let ts = ref_time_ticks()
     // the job que carries the transcode passes; the load spins its own if we do not
     with_job_que() {
@@ -614,14 +609,8 @@ def main() : int {
                     return false
                 }
                 mt.planes_trimmed = true
-                if (split_named) {
-                    dest = image_path_for(cfg.model, tag, qs, resident_run_host_layers(mt))
-                    to_log(LOG_INFO, "dasllama-convert:   -> {dest}\n")
-                    present = mint_present(cfg, dest)
-                    return true if (present)
-                }
             }
-            return save_model_image_streaming(mt, gm, gbytes, jobs, dest, tag, qs)
+            return save_model_image_streaming(mt, gm, gbytes, jobs, out, tag, qs)
         }
         rc = sok ? 0 : 1
         if (!empty(why)) {
@@ -629,14 +618,14 @@ def main() : int {
         } elif (!minted) {
             to_log(LOG_ERROR, "dasllama-convert: an image is minted off the source file by the streamed route alone - this run could not stream '{cfg.model}'\n")
         } elif (!sok) {
-            to_log(LOG_ERROR, "dasllama-convert: streamed write of '{dest}' failed - see the error above\n")
+            to_log(LOG_ERROR, "dasllama-convert: streamed write of '{out}' failed - see the error above\n")
         }
         delete jobs
         delete mt
     }
-    if (rc == 0 && !present) {
+    if (rc == 0) {
         var st : FStat
-        let bytes = stat(dest, st) ? int64(st.size) : 0l
+        let bytes = stat(out, st) ? int64(st.size) : 0l
         let total_ms = int64(get_time_usec(ts)) / 1000l
         to_log(LOG_INFO, "dasllama-convert: wrote {bytes >> 20l} MB (streamed) in {total_ms} ms total\n")
         dlim_gc_stale(cfg.model, tag, qs)   // the fresh bake proves ITS LANE's siblings dead

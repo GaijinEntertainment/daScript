@@ -949,7 +949,7 @@ off the lane file (`vk_slice_file_reads` rising); dropped and re-armed (`gpu_slo
 file again and serves the same tokens; mapped once more with the lane read off (`set_lane_read(false)`, put back) it
 reads none and serves the tokens the read lane serves (the control). `test_vulkan_mint_moe_streamed` (family
 `qwen2moe`): Qwen1.5-MoE-A2.7B-4L Q4_K_M's four-block cut with two of its four routed layers asked onto the host and the
-prompt stream pinned on mints the lane its split names (`-h2`, no lane under the unsplit name as the control), with no
+prompt stream pinned on mints the home's one lane (its name carries no split), with no
 planar family on the host; its host picks read the host layers' pinned mirrors through the rare rail (`g_rare_dec_rows`
 up), and the warm lane's fed rows hold the routed-block bar against the cold mint's with the same embed row; the pins
 are put back. `test_vulkan_mint_kv_codecs` holds the lane to the K/V mirror's codecs: the lane minted cold under a q8_0
@@ -2480,9 +2480,7 @@ pins, the fuse line once a state, the knob's at context init; the assistant draf
 the root, finding none and naming the module to require).
 `test_gpu_serving_declines.das` - model-free: the load's refusal of host layers under a hot pool with the prompt stream off
 on a home whose chain serves no pool-only prompt window (`test_pool_prompt_refusal`: the predicate and its text); the whole-model driver's decline reasons decided
-from a Config or a synthetic Model shell, and a trimmed lane's host-layer split read off synthetic
-plan entries (`vk_baked_host_layers`: the role-none marker entry's woff, -1 off a lane minted before
-the marker; `resident_unserved_features`,
+from a Config or a synthetic Model shell (`resident_unserved_features`,
 `resident_layer_decline`) - every unserved feature and layer
 shape is named in the text a user reads, a served one yields ""; the MoE names among them (the
 router shapes the routed block's kernels do not serve, the expert and slot counts past their
