@@ -4,8 +4,8 @@ require daslib/fio
 require daslib/clargs
 require daslib/rtti
 
-// The child for the panic-teardown test in uncategorized.das, and the
-// root modules/dasLLVM/tests/llvm_exe.das builds as an
+// The child for the panic-teardown tests in test_jobque_edge.das,
+// and the root modules/dasLLVM/tests/llvm_exe.das builds as an
 // exe. The first argument picks what main leaves running when it
 // panics - the shutdown that would have stopped it never runs:
 //   (none)   a persistent que whose one job never returns, like a
@@ -85,45 +85,40 @@ def relock_lock_box() {
     }
 }
 
+//! pushes `pushes` items into a fresh channel, recovers the panic of
+//! `op` on it, and prints how many items the channel then holds
+def relock_channel_case(name : string; pushes : int; op : block<(var ch : Channel?) : void>) {
+    with_channel() $(ch) {
+        for (i in range(pushes)) {
+            ch |> push_clone(IntVal(v = i))
+        }
+        try {
+            invoke(op, ch)
+        } recover {}
+        print("RELOCK {name} {ch.total}\n")
+    }
+}
+
 def relock_channel() {
-    with_channel() $(ch) {
-        ch |> push_clone(IntVal(v = 1))
-        ch |> push_clone(IntVal(v = 2))
-        try {
-            _builtin_channel_pop(ch) $(_vd) {
-                panic("pop")
-            }
-        } recover {}
-        print("RELOCK pop {ch.total}\n")
+    relock_channel_case("pop", 2) $(var ch : Channel?) {
+        _builtin_channel_pop(ch) $(_vd) {
+            panic("pop")
+        }
     }
-    with_channel() $(ch) {
-        ch |> push_clone(IntVal(v = 1))
-        ch |> push_clone(IntVal(v = 2))
-        try {
-            ch |> try_pop() $(_v : IntVal#) {
-                panic("try_pop")
-            }
-        } recover {}
-        print("RELOCK try_pop {ch.total}\n")
+    relock_channel_case("try_pop", 2) $(var ch : Channel?) {
+        ch |> try_pop() $(_v : IntVal#) {
+            panic("try_pop")
+        }
     }
-    with_channel() $(ch) {
-        ch |> push_clone(IntVal(v = 1))
-        ch |> push_clone(IntVal(v = 2))
-        try {
-            ch |> pop_with_timeout(100) $(_v : IntVal#) {
-                panic("pop_with_timeout")
-            }
-        } recover {}
-        print("RELOCK pop_with_timeout {ch.total}\n")
+    relock_channel_case("pop_with_timeout", 2) $(var ch : Channel?) {
+        ch |> pop_with_timeout(100) $(_v : IntVal#) {
+            panic("pop_with_timeout")
+        }
     }
-    with_channel() $(ch) {
-        ch |> push_clone(IntVal(v = 1))
-        try {
-            ch |> peek() $(_v : IntVal#) {
-                panic("peek")
-            }
-        } recover {}
-        print("RELOCK channel_peek {ch.total}\n")
+    relock_channel_case("channel_peek", 1) $(var ch : Channel?) {
+        ch |> peek() $(_v : IntVal#) {
+            panic("peek")
+        }
     }
 }
 
@@ -162,6 +157,17 @@ def relock_after_panics() {
     print("RELOCK leaks {int64(count_jobque_leaks()) - int64(before)}\n")
 }
 
+//! runs `blk` - a with_* block that takes a reference it never
+//! releases - and says so if the process recovers past it
+def held(noun : string; blk : block<() : void>) : int {
+    try {
+        invoke(blk)
+    } recover {
+        print("recovered past a held {noun}\n")
+    }
+    return 0
+}
+
 def park_forever() {
     while (true) {
         sleep(10u)
@@ -176,36 +182,27 @@ def main : int {
         panic("boom")
     }
     if (mode == "held") {
-        try {
+        return held("wait group") {
             with_wait_group() $(wg) {
                 wg |> add_ref
                 panic("boom")
             }
-        } recover {
-            print("recovered past a held wait group\n")
         }
-        return 0
     }
     if (mode == "held_channel") {
-        try {
+        return held("channel") {
             with_channel() $(ch) {
                 ch |> add_ref
                 panic("boom")
             }
-        } recover {
-            print("recovered past a held channel\n")
         }
-        return 0
     }
     if (mode == "held_clean") {
-        try {
+        return held("lock box") {
             with_lock_box() $(box) {
                 box |> add_ref
             }
-        } recover {
-            print("recovered past a held lock box\n")
         }
-        return 0
     }
     if (mode == "relock") {
         relock_after_panics()
