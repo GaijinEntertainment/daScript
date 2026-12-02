@@ -20,7 +20,7 @@ require _embedding_cells   // the embedding cells on a loaded model, and the car
 // pooling (`{arch}.pooling_type`) and ends every text with EOS (`add_eos_token`); a chat model names neither and is read by the
 // mean. Each model file's embedding cells run on its block's forms (`_embedding_cells.das`, the Qwen3-Embedding Metal cell
 // among them in `test_gpu_resident_qwen3.das`); the fresh-session cell's loads are its own. It skips off the JIT and without
-// its carriers.
+// its carriers; the no-output-layer cell, the CPU and Metal homes' loads, skips where a discrete home is armed.
 
 [test(description = "`session_keeps_rows_only` is false exactly for recurrent state, a NextN head and the per-layer n-gram ring")]
 def test_embeddings_session_rules(t : T?) {

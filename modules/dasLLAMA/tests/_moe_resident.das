@@ -608,7 +608,8 @@ def private moe_host_twin_within(t : T?; tag : string; r : MoeHostRows) {
 }
 
 //! the pool a stream-off reference form asks (`ModelForm.pool_slots`): none on the CUDA home (`cuda`), which opens no prompt
-//! window over the pool's own planes - the host sums the host layers' prompt picks there - and the plan's pick elsewhere
+//! window over the pool's own planes - the host sums the host layers' prompt picks there - and the plan's pick elsewhere; the form's
+//! name says the CUDA ask where it takes no pool
 def stream_off_pool(cuda : bool) : int64 => cuda ? -1l : 0l
 
 //! on the CUDA home, `file`'s load with `host_layers` routed layers' experts on the host under the hot pool and the prompt stream

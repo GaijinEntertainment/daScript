@@ -1050,7 +1050,7 @@ def test_gpu_resident_hybrid_mtp_head_off_refused(t : T?) {
 
 [test(description = "A Qwen3.5-0.8B-MTP load that takes no NextN head, on whatever home the run asks, holds the trunk alone - no head layer and no eh_proj plane - and decodes plain; asking speculation of it, a scheduler's mtp or a round, fails naming the head-off load; the hybrid_mtp forms' loads, the head taken, are its control")]
 def test_gpu_resident_hybrid_mtp_nextn_off(t : T?) {
-    own_load("a load with the NextN head left out: the product's load with no image, under the head-off ask")
+    own_load("asserts on the load itself - the staged planes it lands on: the trunk alone under the head-off ask, on whatever home the run asks")
     return if (!family_on(t, "qwen35"))
     let path = path_join(models_dir(), MTP_CARRY_FILE)
     return if (!model_available(t, path))

@@ -61,16 +61,22 @@ def metal_rows_twin(r : MetalRows) : bool => metal_rows_cpu(r) || r.zoo != Metal
 
 //! the forms `r` asks onto `forms`: the blob twin at `ctx` where the
 //! arm filter reaches one of `arms`, and on a das_metal build the CPU
-//! form of its controls where it reaches one of `cpu_arms`; the
+//! form of its controls where it reaches one of `cpu_arms` - a skipped
+//! cell on `t` naming the build where it is no das_metal one; the
 //! served image where a NextN or verify row runs, the verify's only
 //! where the filter reaches its arms
-def metal_rows_forms(var forms : array<ModelForm>; r : MetalRows; ctx : int64;
+def metal_rows_forms(t : T?; var forms : array<ModelForm>; r : MetalRows; ctx : int64;
                      arms, cpu_arms : array<string>) {
     if (metal_rows_twin(r) && any_arm_on(arms)) {
         forms |> push(metal_form(ctx = ctx, iq3s_serve = r.cpu.iq3s_serve))
     }
-    if (metal_rows_cpu(r) && any_arm_on(cpu_arms) && empty(metal_build_why())) {
-        forms |> push(r.cpu)
+    if (metal_rows_cpu(r) && any_arm_on(cpu_arms)) {
+        let why = metal_build_why()
+        if (empty(why)) {
+            forms |> push(r.cpu)
+        } else {
+            skip_cell(t, "the Metal rows' CPU control form ({form_name(r.cpu)}): {why}")
+        }
     }
     var inscope verify_arms <- mtp_verify_arms(r.vr.tag)
     if (r.mtp || (r.verify && any_arm_on(verify_arms))) {

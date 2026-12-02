@@ -1713,7 +1713,7 @@ def private with_metal_mode(mode : MetalMode; blk : block<() : void>) {
 //! home (`cpu_image_arm_refused`), the same file's `planar_only` load is the CPU home's and maps it, as `with_cpu_home_` does
 [test(description = "With a GPU home asked, mapping a planar shell's CPU-home image fails naming that a CPU-home image cannot arm a GPU home, while its planar_only load and its map under with_cpu_home_ both map it cleanly")]
 def test_cpu_image_arm_refused(t : T?) {
-    own_load("maps a planar shell image the cell writes itself - no model file, so no form of a model's block")
+    own_load("loads a copy of the file that the cell itself writes: a planar shell image, no model file")
     t |> run("a CPU-home image never arms a GPU home: the map refuses by name, planar_only loads it on the CPU home") @(t : T?) {
         var terr = ""
         let path = path_join(temp_directory(terr), "dasllama_cpu_image_arm_{ref_time_ticks()}.dlim")
@@ -1787,7 +1787,7 @@ def private with_gpu_image_home(t : T?; blk : block<() : void>) {
 //! same image with its meta fingerprint flipped still refuses by home, where the CPU home's map reads the meta and declines it
 [test(description = "Under a GPU home's ask, mapping a CPU-home image with load_model_image's default tag refuses naming both homes before the image's meta is read - an image whose meta layout fingerprint is flipped refuses the same way - while the CPU home's map of that image reads the meta and declines it with no refusal (the control)")]
 def test_default_tag_refuses_before_meta(t : T?) {
-    own_load("maps a planar shell image the cell writes itself - no model file, so no form of a model's block")
+    own_load("loads a copy of the file that the cell itself writes: a planar shell image, no model file")
     t |> run("the default tag is the asked home's: another home's image refuses at the open") @(t : T?) {
         let path = path_join(test_temp_dir(), "dasllama_default_tag_{ref_time_ticks()}.dlim")
         planar_shell_image(t, path)

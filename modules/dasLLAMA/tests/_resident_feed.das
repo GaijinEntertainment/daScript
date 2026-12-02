@@ -1175,6 +1175,7 @@ struct FeedPair {
 //! while the driver still holds the model), then the model dropped off the device and the same tokens through the CPU chain of
 //! `path` loaded on the CPU home - the device model holds no weight plane on the host
 def resident_then_cpu_feed(t : T?; tr : Model; path : string; prompt, toks : array<int64>; after_prefill : block<void>; after_gpu : block<void>) : FeedPair {
+    own_load("drops the model before its last step: the device model leaves the device, then the CPU home's load of the same file feeds the tokens")
     var pair : FeedPair
     var sg <- create_session(tr, mirror_kv_dtype())
     let served0 = gpu_resident_prefills_()

@@ -17,7 +17,8 @@ require dasllama/dasllama_load   // discrete_home_asked: the head refusal runs w
 // where the run names its category (`--category qwen35-9b`, `../TEST_CATEGORIES.md`); the two 27B carriers are layer cuts of
 // the whole files (their rows in `../performance/model_specs.das`: the first eight trunk blocks - attention at blocks 3 and 7 -
 // and the NextN block), in no category, so every run opens them. Every test skips off the JIT, without DASLLAMA_GPU=1 on a
-// device the driver serves, without the file under models_dir(), or where the plan does not fit the card at two regions.
+// device the driver serves, without the file under models_dir(), or where the plan does not fit the card at two regions;
+// the 27B head refusal skips where no discrete home is asked.
 // - Qwen3.5-9B-MTP UD-Q5_K_XL: recurrent projections on K-quant planes, so the N-row command's recurrent form takes the rows'
 //   Q8_K feed at every recurrent head - the site the rows' next-site stamp must leave unfused - beside the gated q over the
 //   rows; its K-quant draft head through the pool's moves. Its block also loads the Vulkan
@@ -96,8 +97,12 @@ def test_regions_hybrid_27b_q3kxl(t : T?) {
 
 [test(description = "On a discrete home the eight-block Qwen3.8-27B UD-Q3_K_XL cut loaded with its NextN head fails naming the head's mixed activation-quant forms and the head-off load that serves the trunk; `test_regions_hybrid_27b_q3kxl`'s head-off form is its control")]
 def test_regions_hybrid_27b_q3kxl_head_refused(t : T?) {
-    own_load("a load the product refuses: the NextN head's planes mix activation-quant forms at one site")
-    return if (!family_on(t, "qwen35") || !discrete_home_asked())
+    own_load("asserts on the load itself - its refusal: the NextN head's planes mix activation-quant forms at one site")
+    return if (!family_on(t, "qwen35"))
+    if (!discrete_home_asked()) {
+        t |> skip("no discrete home is asked: the head's refusal is a discrete home's")
+        return
+    }
     let path = path_join(models_dir(), "Qwen3.8-27B-8L-UD-Q3_K_XL-local.gguf")
     return if (!model_available(t, path))
     let why = panic_text() $ {

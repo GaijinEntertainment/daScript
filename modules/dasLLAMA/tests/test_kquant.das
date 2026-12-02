@@ -1942,6 +1942,7 @@ def test_q20_expert_sites_cpu(t : T?) {
     let forms <- [cpu_cells_form()]
     with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-3L-exps-Q2_0-local.gguf", Q20_EXPS_CTX, forms, false) $(var m, form) {
         return if (!form.alone)
+        cut_within(t, "the q20 expert carrier: ", m, 3l, "qwen2moe")
         let path = path_join(models_dir(), "moe-formats/Qwen1.5-MoE-A2.7B-3L-exps-Q2_0-local.gguf")
         unsafe {   //! the cell captures the loaded model by reference
             t |> run("moe-formats/Qwen1.5-MoE-A2.7B-3L-exps-Q2_0-local.gguf: the routed expert stacks serve their own q20 bytes on the CPU") @capture(& m)(t : T ?) {

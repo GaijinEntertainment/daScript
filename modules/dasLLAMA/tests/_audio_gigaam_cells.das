@@ -691,6 +691,7 @@ def private ga_ids_apart(a, b : GaLeg) : tuple<ties : int; firm : int> {
 //! outside it and its ids apart from the CPU's at a firm pick
 def private ga_kq_held(t : T?; tag, home : string; n_layer : int64; ex, cpu, dev, bad : GaLeg) {
     t |> equal(dev.n, cpu.n, "{tag}: the frame count")
+    t |> success(all_finite(cpu.ps) && all_finite(dev.ps) && all_finite(bad.ps), "{tag}: every pick's token mass is finite, so a NaN is no firm part")
     let apart = ga_ids_apart(cpu, dev)
     to_log(LOG_INFO, "test_audio: {tag}: ids apart from the CPU kq chain's - {apart.ties} at a near tie, {apart.firm} elsewhere\n")
     t |> equal(apart.firm, 0, "{tag}: the token ids are the CPU kq chain's but where both picks hold under {KQ_TIE_P} of the token mass ({apart.ties} such)")

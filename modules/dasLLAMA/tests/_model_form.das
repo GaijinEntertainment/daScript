@@ -373,7 +373,7 @@ def form_name(f : ModelForm) : string {
 //! the load-time asks of `f`'s tier and drivers - the pool's slots, the coopmat
 //! mode - as a form's name words them
 def private tier_want_note(f : ModelForm) : string {
-    let heat = f.pool_slots > 0l ? ", {f.pool_slots} pool slots" : (f.pool_slots < 0l ? ", no pool" : "")
+    let heat = f.pool_slots > 0l ? ", {f.pool_slots} pool slots" : (f.pool_slots < 0l ? ", no pool (DASLLAMA_CUDA=1: `stream_off_pool`)" : "")
     return f.coopmat >= 0 ? "{heat}, coopmat mode {f.coopmat}" : heat
 }
 
