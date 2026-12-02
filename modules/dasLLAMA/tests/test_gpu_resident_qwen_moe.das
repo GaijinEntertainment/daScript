@@ -13,7 +13,10 @@ require dasllama/dasllama_gpu_resident   // moe_gpu_resident_active
 require dasllama/dasllama_transformer   // umbrella fires each arch [init] registration (qwen2moe)
 require daslib/jobque_boost
 require daslib/fio
+require daslib/strings_boost   // split: the lane tag's words
+require daslib/strings_convert   // try_to_int64: a child's line, the tag's budget word
 require dasllama/dasllama_gpu_tier
+require dasllama/dasllama_image   // image_path_for: the 35B room split's lane, removed before and after
 require _gpu_tier_armed   // gpu_tier_armed: the armed-tier skip
 require _model_tier   // models_dir() + model_available() presence/size-tier gate, the logits compares
 require _resident_feed   // feed_logits, the per-step bar, Held
@@ -69,7 +72,8 @@ require _kernel_coverage_cells   // coverage_zoo_metal, coverage_vk_routed: the 
 // (qwen3moe-30b, qwen35moe-35b, qwen3coder-next), run under `--category`. The Qwen1.5 Q8_0 cut's Metal form (`metal_form`, the blob twin) carries the
 // Metal batched driver's shared-expert cells (`_metal_batched_cells.das`: the batched row and the one-row same-slab verify), one
 // skipped cell on a build without das_metal, as is each q20 and q10 carrier's Metal form (its crowned window where the box
-// compiles no Metal-4 tensor twin). The file is -jit only, and skips without the file or the armed tier; a codec form skips where
+// compiles no Metal-4 tensor twin). The file is -jit only, and skips without the file or the armed tier; the 35B's room-split
+// cell also with the image rail off (DASLLAMA_IMAGE=0) and on a card whose weight room is under the 12000 MB it pins; a codec form skips where
 // DASLLAMA_VK_KV32=1 arms the f32 mirror over its codec; the two-window feeds where the prompt window is not PF_WINDOW_ROWS
 // rows; the CUDA home's own cells off DASLLAMA_CUDA=1, the pool cells where DASLLAMA_GPU_HEAT shadows their slot ask or the
 // plan seats no pool, a host-split fixture's device-routed cells where the card holds no routed layer beside the mirror; the
@@ -548,6 +552,93 @@ def test_gpu_resident_moe_whole_ctx_refusal(t : T?) {
 }
 
 let private PARITY_CUT_CTX = 2048l   //! the parity row's load context (`parity_row_load`)
+
+let private ROOM_SPLIT_FILE = "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf"   //! the whole 35B, the qwen35moe-35b category's
+let private ROOM_SPLIT_MB = 12000l   //! a plan room under the 35B's expert stacks: the plan moves routed layers to the host
+let private ROOM_SPLIT_ROUTED = 40l   //! the 35B's routed layers
+let private ROOM_SPLIT_MORE = 2l   //! the routed layers past the room's split the third load asks onto the host
+let private ROOM_SPLIT_SECONDS = 360.0   //! one child's budget, three under the test's 1200: a cold mint of the lane, its load and one token
+
+//! the weight room of the home's lane tag in MB - its budget word, the card's own where nothing pins it - or -1
+def private lane_tag_room_mb(tag : string) : int64 {
+    for (word in split(tag, " ")) {
+        continue if (!starts_with(word, "b"))
+        let mb = try_to_int64(slice(word, 1))
+        return mb |> unwrap if (!(mb |> is_err))
+    }
+    return -1l
+}
+
+//! the resident-load verb's output on `path` through the image rail under the pinned plan room, one token decoded past
+//! the load, `asked` routed layers asked onto the host (0: the plan's own split), the info log beside the driver's line
+def private room_split_load(path : string; asked : int64) : string {
+    var envs <- [(name = "DASLLAMA_GPU", value = "1"), (name = "DASLLAMA_GPU_VRAM_MB", value = "{ROOM_SPLIT_MB}"),
+        (name = "DAS_LOG_LEVEL", value = "info")]
+    if (asked > 0l) {
+        envs |> push((name = "DASLLAMA_GPU_HOST_LAYERS", value = "{asked}"))
+    }
+    var out : string
+    run_verb_child(child_verb_cmd("resident-load", envs, "\"{path}\" 0 lane step"), ROOM_SPLIT_SECONDS, out)
+    delete envs
+    let split = asked > 0l ? "{asked} host layers asked" : "the plan's own split"
+    to_log(LOG_INFO, "35B under a {ROOM_SPLIT_MB} MB plan room, {split}: {room_split_host_layers(out)} routed layers on the host, {line_after(out, "RESIDENT_STEP ")}, text '{line_after(out, "RESIDENT_TEXT ")}'\n")
+    return out
+}
+
+//! the routed layers on the host the verb's load line reads, -1 where the driver did not arm
+def private room_split_host_layers(out : string) : int64 {
+    let key = "RESIDENT_LOAD active=true host_layers="
+    return -1l if (find(out, key) < 0)
+    let layers = try_to_int64(line_after(out, key))
+    return layers |> is_err ? -1l : layers |> unwrap
+}
+
+[test(description = "On the whole Qwen3.6-35B-A3B UD-Q4_K_M under a 12000 MB plan room, a load through the image rail in a child mints the home's lane, admits it with routed layers' experts on the host and decodes a token; the lane maps back warm with the same split and token, and maps under two more host layers with no lane minted for them", timeout = 1200)]
+def test_gpu_resident_moe_35b_room_split(t : T?) {
+    return if (!family_on(t, "qwen35moe"))
+    let path = path_join(models_dir(), ROOM_SPLIT_FILE)
+    return if (!resident_ready(t, path))
+    if (!g_env_engine.image) {
+        t |> skip("the image rail is off (DASLLAMA_IMAGE=0) - the lane mint has nothing to write")
+        return
+    }
+    let card_mb = lane_tag_room_mb(moe_gpu_bake_tag())
+    if (card_mb < ROOM_SPLIT_MB) {
+        t |> skip("the card's weight room ({card_mb} MB, the lane tag's budget word) is under the {ROOM_SPLIT_MB} MB this cell pins")
+        return
+    }
+    let home = moe_gpu_backend_name()   //! the home DASLLAMA_CUDA picks beside DASLLAMA_GPU: the load's lines name it
+    let lane = image_path_for(path, moe_gpu_bake_tag())
+    let kept = "{lane}.kept-by-room-split"   //! the box's own lane of this file, put back after: the pin mints another under its name
+    let had = stat(lane).is_valid
+    if (had) {
+        rename(lane, kept)
+    }
+    let cold = room_split_load(path, 0l)
+    let split = room_split_host_layers(cold)
+    t |> equal(line_after(cold, "RESIDENT_ROOM pin_mb="), "{ROOM_SPLIT_MB}", "the child's tier read the pinned plan room:\n{cold}")
+    t |> success(find(cold, "prepared {home} image streamed") >= 0 && split > 0l && split <= ROOM_SPLIT_ROUTED,
+        "the cold load minted the {home} lane (the home DASLLAMA_CUDA picks) and admitted it with routed layers' experts on the host:\n{cold}")
+    let cold_step = line_after(cold, "RESIDENT_STEP ")
+    t |> success(!empty(cold_step), "... and decoded past the load:\n{cold}")
+    let stamp = stat(lane).mtime
+    let warm = room_split_load(path, 0l)
+    t |> success(find(warm, "prepared {home} image mapped") >= 0 && stat(lane).mtime == stamp, "the warm load maps the lane, minting none:\n{warm}")
+    t |> equal(room_split_host_layers(warm), split, "... with the cold load's {split} routed layers on the host")
+    t |> equal(line_after(warm, "RESIDENT_STEP "), cold_step,
+        "... and decodes the cold load's tokens: the same lane bytes under the same plan on one device, so the logits are the cold load's")
+    let asked = split + ROOM_SPLIT_MORE
+    t |> success(asked <= ROOM_SPLIT_ROUTED, "the room's split of {split} leaves {ROOM_SPLIT_MORE} of {ROOM_SPLIT_ROUTED} routed layers to ask onto the host")
+    let moved = room_split_load(path, asked)
+    t |> success(find(moved, "prepared {home} image mapped") >= 0 && stat(lane).mtime == stamp,
+        "the lane minted at {split} host layers maps under {asked}, minting none:\n{moved}")
+    t |> equal(room_split_host_layers(moved), asked, "... with {asked} routed layers' experts on the host")
+    t |> success(!empty(line_after(moved, "RESIDENT_STEP ")), "... and decodes past the load:\n{moved}")
+    remove(lane)
+    if (had) {
+        rename(kept, lane)
+    }
+}
 
 
 [test(description = "On Qwen1.5-MoE-A2.7B-4L Q8_0, the four-block cut over Q8_0 expert stacks, two of the four routed layers' experts asked onto the host hold the CPU chain within the routed bar over one and two windows and the streamed windows the stream twin's bar of the host's sums; the N-row command's plain act and shared-expert requant batch two sessions bit for bit what each reads alone, at one window and past the unsplit position; on the CUDA driver under the pinned MMQ winners the one-window feed and the host cells hold 20 percent of max logit of the CPU chain, the meet splitting the experts and the prompt stream off, with no pool asked, as the reference; on the q8 CPU form, on every box, the cut fed the parity reference's greedy stream after the counting fixture keeps every reference id within 2% of its row's top logit, the stream one step late outside; on the Metal home's blob twin, one load on a das_metal build: on the shared-expert Qwen1.5-MoE-A2.7B-4L Q8_0, the batched bench row serves four streams at a rate through the Metal batched driver's rows site, every timed step a device step, none on the CPU stack; on Qwen1.5-MoE-A2.7B-4L Q8_0, one row through the batched driver's same-slab verify lands logits within 2.0 of the single-row step's over 12 rounds, while the one-step-off control lands outside that bar; on the same twin the Metal kernel census's zoo row and the short prefill window on the gathered expert route within 0.08 of the CPU peak on the portable CPU form, a changed last token outside; off the CUDA home the default form feeds the Vulkan census's routed row; each form loads once")]
