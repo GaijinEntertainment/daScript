@@ -368,8 +368,8 @@ Optimization and AOT
     at the call site, so a cross-module ``[inline]`` body carrying it is a compile-time
     error. Operator overloads (``+``, ``==``,
     ``+=``, unary ``-``, ...) take ``[inline]`` too - their operator sites splice exactly
-    like calls; punctuation functions dispatched through other node kinds (``[]``,
-    ``??``, properties) are refused. ``options disable_inline`` (or the
+    like calls, and so do the operators the compiler turns into a call: ``[]``, ``?[]``,
+    ``??`` and property operators with their setters. ``options disable_inline`` (or the
     host-side ``CodeOfPolicies::disable_inline``) turns splicing off - calls stay regular
     calls - while the declaration-level contract checks (body shape, recursion, ``@@``)
     still run; call-site splice checks do not apply, since nothing splices.

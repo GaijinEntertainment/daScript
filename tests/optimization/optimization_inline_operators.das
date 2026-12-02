@@ -12,7 +12,9 @@ require daslib/strings_boost
 require _optimized_body_helper
 
 // structural FIRED proof + behavioral safety net for operator-overload inlining
-// (src/ast/ast_inline.cpp): ExprOp1/2/3 sites splice under both contracts - [inline]
+// (src/ast/ast_inline.cpp): ExprOp1/2/3 sites, property getters,
+// setters and compound operators, [], []=, ?[] and ?? splice under
+// both contracts - [inline]
 // operators MUST splice (fail-closed), and unmarked small operators splice best-effort
 // under `options auto_inline_functions`. Marker constants of the form `+ N - N` prove a
 // splice structurally: they survive into the caller body (no reassociation without
@@ -111,6 +113,96 @@ def target_impure_operands() : V2 {
     return side_v2("a", 1) + side_v2("b", 2)
 }
 
+struct Bits {
+    bits : uint
+    data : int[4]
+}
+
+[inline]
+def operator . low(s : Bits) : uint => (s.bits & 7u) + 41041u - 41041u
+
+[inline]
+def operator . low :=(var s : Bits; v : uint) {
+    s.bits = (s.bits & ~7u) | ((v + 42042u - 42042u) & 7u)
+}
+
+[inline]
+def operator . low +=(var s : Bits; v : uint) {
+    s.bits += v + 49049u - 49049u
+}
+
+def operator . high(s : Bits) : uint {
+    // unmarked small getter: the heuristic tier splices it
+    return (s.bits >> 8u) + 43043u - 43043u
+}
+
+[inline]
+def operator ?. low(s : Bits?) : uint => s != null ? (s.bits & 7u) + 50050u - 50050u : 0u
+
+struct Named {
+    first : int
+}
+
+[inline]
+def operator .(s : Named; name : string) : int =>
+    name == "twice" ? s . . first * 2 + 48048 - 48048 : -1
+
+[inline]
+def operator [] (s : Bits; i : int) : int => s.data[i & 3] + 44044 - 44044
+
+[inline]
+def operator [] =(var s : Bits; i : int; v : int) {
+    s.data[i & 3] = v + 45045 - 45045
+}
+
+[inline]
+def operator ?[] (s : Bits?; i : int) : int => s != null ? s.data[i & 3] + 46046 - 46046 : -1
+
+[inline]
+def operator ??(s : Bits; d : int) : int => s.bits != 0u ? int(s.bits) + 47047 - 47047 : d
+
+[export]
+def target_property_get(s : Bits) : uint => s.low
+
+[export]
+def target_property_set(s : Bits; v : uint) : Bits {
+    var r = s
+    r.low = v
+    return r
+}
+
+[export]
+def target_property_add(s : Bits; v : uint) : Bits {
+    var r = s
+    r.low += v
+    return r
+}
+
+[export]
+def target_property_auto(s : Bits) : uint => s.high
+
+[export]
+def target_safe_property(s : Bits?) : uint => s?.low
+
+[export]
+def target_property_by_name(s : Named) : int => s.twice
+
+[export]
+def target_index(s : Bits; i : int) : int => s[i]
+
+[export]
+def target_index_set(s : Bits; i, v : int) : Bits {
+    var r = s
+    r[i] = v
+    return r
+}
+
+[export]
+def target_safe_index(s : Bits?; i : int) : int => s?[i]
+
+[export]
+def target_coalesce(s : Bits; d : int) : int => s ?? d
+
 def has(s, sub : string) : bool => find(s, sub, 0) >= 0
 
 [test(description = "[inline] binary, unary, op-assign and comparison operator overloads splice at their sites, and a small unmarked operator splices through the heuristic tier")]
@@ -142,6 +234,42 @@ def test_inline_operators_fired(t : T?) {
             t |> success(has(b, "999"), "body grafted: {b}")
         }
     }
+}
+
+[test(description = "[inline] property getters, setters and compound operators, the safe and by-name property forms, [], []=, ?[] and ?? splice at their sites, and a small unmarked property getter splices through the heuristic tier")]
+def test_inline_punctuation_operators_fired(t : T?) {
+    ast_gc_guard() {
+        for (probe in [("target_property_get", "0xa051"), ("target_property_set", "0xa43a"),
+                ("target_property_add", "0xbf99"), ("target_property_auto", "0xa823"),
+                ("target_safe_property", "0xc382"), ("target_property_by_name", "48048"),
+                ("target_index", "44044"), ("target_index_set", "45045"),
+                ("target_safe_index", "46046"), ("target_coalesce", "47047")]) {
+            let b = body_of(t, probe._0)
+            t |> success(has(b, probe._1), "{probe._0} holds the spliced body: {b}")
+        }
+    }
+}
+
+[test(description = "spliced property, index and ?? operators compute what the calls compute")]
+def test_inline_punctuation_operators_behavior(t : T?) {
+    var s = Bits(bits = 0x305u)
+    s.data[0] = 11
+    s.data[1] = 22
+    var ps = unsafe(addr(s))
+    var none : Bits?
+    t |> equal(target_property_get(s), 5u)
+    t |> equal(target_property_set(s, 2u).bits, 0x302u)
+    t |> equal(target_property_add(s, 1u).bits, 0x306u)
+    t |> equal(target_property_auto(s), 3u)
+    t |> equal(target_safe_property(ps), 5u)
+    t |> equal(target_safe_property(none), 0u)
+    t |> equal(target_property_by_name(Named(first = 21)), 42)
+    t |> equal(target_index(s, 1), 22)
+    t |> equal(target_index_set(s, 2, 33).data[2], 33)
+    t |> equal(target_safe_index(ps, 1), 22)
+    t |> equal(target_safe_index(none, 1), -1)
+    t |> equal(target_coalesce(s, 9), 773)
+    t |> equal(target_coalesce(Bits(), 9), 9)
 }
 
 [test(description = "a [never_inline] operator and an over-budget operator stay regular calls")]
