@@ -166,6 +166,16 @@ namespace das {
                 tt(f.data, f.type, f.from ? f.from : owner);
             }
         }
+        // src/builtin/ARCHITECTURE_JOBQUE.md#invoke-under-catch
+        template <typename TT>
+        bool for_each_item ( Context * context, TT && tt ) {
+            lock_guard guard(mCompleteMutex);
+            return context->runWithCatch([&]() {
+                for ( auto & f : pipe ) {
+                    tt(f.data, f.type, f.from ? f.from : owner);
+                }
+            });
+        }
         // gather/gatherEx/gather_and_forward drain the pipe under the lock, then run
         // the callback OUTSIDE it. The callback is arbitrary user code — it may push
         // to or query this very channel (reentrancy), and it may be arbitrarily slow
@@ -173,18 +183,20 @@ namespace das {
         // under the lock starved the main thread's per-frame push into a dead page).
         // Items pushed during a gather join the next drain, never the current one.
         template <typename TT>
-        void gather ( TT && tt ) {
+        bool gather ( Context * context, TT && tt ) {
             decltype(pipe) drained;
             {
                 lock_guard guard(mCompleteMutex);
                 drained.swap(pipe);
             }
-            for ( auto & f : drained ) {
-                tt(f.data, f.type, f.from ? f.from : owner);
-            }
+            return context->runWithCatch([&]() {
+                for ( auto & f : drained ) {
+                    tt(f.data, f.type, f.from ? f.from : owner);
+                }
+            });
         }
         template <typename TT>
-        void gatherEx ( Context * ctx, TT && tt ) {
+        bool gatherEx ( Context * ctx, TT && tt ) {
             decltype(pipe) drained;
             {
                 lock_guard guard(mCompleteMutex);
@@ -198,20 +210,24 @@ namespace das {
                     }
                 }
             }
-            for ( auto & f : drained ) {
-                tt(f.data, f.type, f.from ? f.from : owner);
-            }
+            return ctx->runWithCatch([&]() {
+                for ( auto & f : drained ) {
+                    tt(f.data, f.type, f.from ? f.from : owner);
+                }
+            });
         }
         template <typename TT>
-        void gather_and_forward ( Channel * that, TT && tt ) {
+        bool gather_and_forward ( Context * context, Channel * that, TT && tt ) {
             decltype(pipe) drained;
             {
                 lock_guard guard(mCompleteMutex);
                 drained.swap(pipe);
             }
-            for ( auto & f : drained ) {
-                tt(f.data, f.type, f.from ? f.from : owner);
-            }
+            bool ok = context->runWithCatch([&]() {
+                for ( auto & f : drained ) {
+                    tt(f.data, f.type, f.from ? f.from : owner);
+                }
+            });
             {
                 lock_guard guard2(that->mCompleteMutex);
                 for ( auto & f : drained ) {
@@ -219,7 +235,10 @@ namespace das {
                 }
             }
             that->mCond.notify_all();  // notify_one??
+            return ok;
         }
+    protected:
+        bool invokeOnTail ( const TBlock<void,void *> & blk, Context * context, LineInfoArg * at );
     protected:
         uint32_t            mSleepMs = 1;
         deque<Feature>      pipe;
@@ -240,30 +259,35 @@ namespace das {
         bool isEmpty() const;
         int  total() const;
     public:
+        // src/builtin/ARCHITECTURE_JOBQUE.md#invoke-under-catch
         template <typename TT>
-        void for_each_item ( TT && tt ) {
+        bool for_each_item ( Context * context, TT && tt ) {
             lock_guard guard(mCompleteMutex);
-            for ( auto & v : pipe ) {
-                Array arr;
-                array_mark_locked(arr, (void *)v.data(), v.size());
-                tt(&arr);
-            }
+            return context->runWithCatch([&]() {
+                for ( auto & v : pipe ) {
+                    Array arr;
+                    array_mark_locked(arr, (void *)v.data(), v.size());
+                    tt(&arr);
+                }
+            });
         }
         // Same drain-first rule as Channel::gather above: the callback (the audio
         // command ladder, arbitrary user code) runs OUTSIDE the lock and may push
         // to or query this stream; items pushed during a gather join the next drain.
         template <typename TT>
-        void gather ( TT && tt ) {
+        bool gather ( Context * context, TT && tt ) {
             decltype(pipe) drained;
             {
                 lock_guard guard(mCompleteMutex);
                 drained.swap(pipe);
             }
-            for ( auto & v : drained ) {
-                Array arr;
-                array_mark_locked(arr, (void *)v.data(), v.size());
-                tt(&arr);
-            }
+            return context->runWithCatch([&]() {
+                for ( auto & v : drained ) {
+                    Array arr;
+                    array_mark_locked(arr, (void *)v.data(), v.size());
+                    tt(&arr);
+                }
+            });
         }
     protected:
         uint32_t                mSleepMs = 1;

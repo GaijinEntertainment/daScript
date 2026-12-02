@@ -25,7 +25,7 @@ job's lambda captured and had not released itself - the panic skipped the job's 
 `notify_and_release`, and a join on that group would otherwise never return - and the job's siblings
 run on. The caller re-raises when its enclosing `with_job_status` block ends - which is where
 `parallel_for` returns - or when the `with_job_que` block ends, before the drain's own complaint.
-A block that panics itself leaves with its own panic instead (`#wait-group-block-panic`). A
+A block that panics itself leaves with its own panic instead (`#with-block-references`). A
 `join` never raises: it may run inside a block whose guard a longjmp would skip. A detached
 `new_thread` has no join point to report at, so its panic reports on the thread and ends the process
 there, as before.
@@ -42,30 +42,66 @@ block's panic leaves from there. It is the one panic that leaves: a job's panic 
 block ran is taken and dropped with it, so it does not surface at the end of a later, unrelated
 scope, and the drain's complaint is not raised.
 
-### A panic of a `with_job_status` block outlives no wait group {#wait-group-block-panic}
+### A user block runs where a panic skips no destructor {#invoke-under-catch}
 
-The wait group of `with_job_status` - and so of `with_wait_group` and `parallel_for` - is a
-`JobStatus` on the caller's C++ stack. Every `JobStatus` is a node of the process-wide tracking
-list (`count_jobque_leaks`, `--track-job-status`), and its destructor unlinks it. With exceptions
-off, a panic of the block that a `try/recover` outside catches would longjmp over that destructor.
-The dead node stays linked; the next insert or unlink writes into that dead frame, which by then
-belongs to a live call, and a later dispatch jumps to garbage.
+With exceptions off a panic is a longjmp, and it runs no C++ destructor. So the binder invokes
+user code - a block, a peek or gather callback - only where nothing with a destructor that
+matters is live, or under `runWithCatch` with that object in a scope the panic is re-raised
+after (`context->rethrow()`). An object whose destructor matters: a held mutex, a token, a
+`JobStatus` linked in the tracking list, a container that owns items.
 
-The block therefore runs under `runWithCatch`. On a panic, the jobs it already dispatched still
-hold the wait group, since each capture took a reference. The batch is flushed and the caller
-waits, running queued jobs itself, until its guard's reference is the only one. It then takes the
-group's lock once: the last `notify_and_release` drops its reference inside that lock and still
-touches the group before it unlocks. The group is destroyed in order and the block's panic leaves.
+- A block the primitive's contract runs under its lock - `LockBox` `get`, `grab` and `update`,
+  `Channel` `pop`, `try_pop` and `pop_with_timeout`, and the channel and stream peeks - keeps
+  the lock for the block and runs it under the catch inside the locked scope, so the lock is
+  released before the panic leaves. A panic that left under it would leave the mutex locked,
+  and the next call on that primitive would wait forever.
+- A panicked `grab` leaves the box as it was: still full, not cleared, its `isReady` unchanged,
+  so a later `grab` takes the same value. A panicked `update` stores nothing: the box keeps the
+  pointer it had, though a block that changed the value in place before its panic leaves the
+  change.
+- A stream pop holds the popped bytes, and a gather holds the drained items, across the
+  callback; the catch wraps the item's invoke, or the gather's whole loop, so they are freed
+  before the panic leaves - a gather's drained channel items are tracked `Feature`s, which a
+  skipped destructor would leave in the tracking list. `gather_and_forward` forwards its items
+  even when the callback panicked. The catch is a `setjmp`: a gather takes one per call, never
+  one per item, since a gather runs every audio block.
+- `with_jobserver_token` returns its token, and `with_jobserver` destroys its `Jobserver`,
+  before the block's panic leaves; `with_jobserver` raises the job queue's outcome, as
+  `with_job_que` does, only after the `Jobserver` is gone.
+
+The stack primitives of the `with_*` blocks are the case that needs more than a catch
+(`#with-block-references`).
+
+### A `with_*` block outlives every reference to its primitive {#with-block-references}
+
+`with_job_status` - and so `with_wait_group` and `parallel_for` - `with_channel`, `with_stream`,
+`with_seq_box` and `with_lock_box` each put their primitive on the caller's C++ stack. Every
+primitive is a `JobStatus`, a node of the process-wide tracking list (`count_jobque_leaks`,
+`--track-job-status`), and its destructor unlinks it. A node whose destructor is skipped stays
+linked; the next insert or unlink writes into that dead frame, which by then belongs to a live
+call, and a later primitive or dispatch crashes.
+
+The block runs under `runWithCatch`. When it ends - by a panic, or with references other than
+its own still held - the jobs it dispatched may still hold the primitive, since each capture
+took a reference. The batch is flushed and the caller waits, running queued jobs itself, until
+the block's own reference is the only one. It then takes the primitive's lock once: the last
+`notify_and_release` drops its reference inside that lock and still touches the primitive
+before it unlocks. The primitive is destroyed in order, and then the block's panic leaves - or,
+for a block that ended while the primitive was referenced, the panic
+`synch primitive deleted while being used (ref=N)`, N the references it ended with. Nothing
+throws from a destructor, so an exceptions-on build keeps the same order.
 
 The wait is bounded by the `with_job_que` drain timeout (3000 ms). A reference still held at the
-deadline - a job blocked on input the block would have sent after its panic, a `new_thread` that
-captured the group, an `add_ref` never released - cannot be outlived, and destroying the group
-under it is the corruption above. So the process prints the panic and how many references are
-held, and exits with `DAS_PANIC_EXIT_CODE` without teardown, as `#jobque-panic-teardown` does.
+deadline - a job blocked on input the block would have sent, a `new_thread` that captured the
+primitive, an `add_ref` never released - cannot be outlived, and destroying the primitive under
+it is the corruption above. So the process prints the block's panic, or that the block ended,
+and how many references are held, and exits with `DAS_PANIC_EXIT_CODE` without teardown, as
+`#jobque-panic-teardown` does.
 
-A job's panic recorded while the block ran is dropped with the block's panic, as at the end of a
-`with_job_que` block. A job panic already pending when the block started - an outer group's job,
-another thread's group - is kept and raised where it would have been.
+For `with_job_status`, a job's panic recorded while the block ran is dropped with the block's
+panic, as at the end of a `with_job_que` block. A job panic already pending when the block
+started - an outer group's job, another thread's group - is kept and raised where it would have
+been.
 
 ### Idle channel consumers {#channel-idle-wait}
 
