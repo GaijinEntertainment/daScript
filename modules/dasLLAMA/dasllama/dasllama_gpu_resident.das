@@ -3848,10 +3848,7 @@ def gpu_resident_assist_bind(t : Model; var s : Session; pos, nr : int64; taken 
     let held = rdec_takes(t)
     let rung = assist_bind_rung(held, held && !rdec_session_codec_gate(s).passes, pos + nr, g_rdec_cap, rdec_owns(s, s.rdec_region),
         long_length(g_rdec_regions), taken) $(i) => g_rdec_regions[i].pinned
-    if (rung == AssistBindRung.cap && !g_rdec_assist_cap_said) {
-        g_rdec_assist_cap_said = true
-        to_log(LOG_INFO, "dasLLAMA: the assistant drafter's round of {nr} rows from position {pos} runs past the {g_rdec_cap} positions the GPU holds: the stream steps plain, no draft (said once per armed model)\n")
-    }
+    rdec_assist_cap_say(pos, nr) if (rung == AssistBindRung.cap && !g_rdec_assist_cap_said)
     return -1l if (rung != AssistBindRung.bind)
     let r = rdec_bind_region(t, s)
     return -1l if (r < 0l)
@@ -3860,6 +3857,12 @@ def gpu_resident_assist_bind(t : Model; var s : Session; pos, nr : int64; taken 
 }
 
 var private g_rdec_assist_cap_said = false   //! the assistant round past the region's context said, once an armed model
+
+[cold_path]
+def private rdec_assist_cap_say(pos, nr : int64) {
+    g_rdec_assist_cap_said = true
+    to_log(LOG_INFO, "dasLLAMA: the assistant drafter's round of {nr} rows from position {pos} runs past the {g_rdec_cap} positions the GPU holds: the stream steps plain, no draft (said once per armed model)\n")
+}
 
 var private @scratch @exact_size g_rdec_av_hid : array<float>
 
