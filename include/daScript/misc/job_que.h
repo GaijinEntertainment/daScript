@@ -40,6 +40,9 @@ namespace das {
         JobStatus & operator = ( const JobStatus & ) = delete;
         bool Notify();
         bool NotifyAndRelease( LineInfo * at = nullptr );
+        bool NotifyAndReleasePanicked( const char * panic, LineInfo * at = nullptr );
+        bool hasPanic() const { return mPanic != nullptr; }
+        bool takePanic( char * out, size_t size );
         bool isReady();
         void Wait();
         bool WaitFor(int timeoutMs);   // false = timed out; timeoutMs <= 0 polls
@@ -79,12 +82,14 @@ namespace das {
     protected:
         void trackInsert();
         void trackRemove();
+        bool notifyAndReleaseLocked( LineInfo * at );
     protected:
         mutable std::mutex  mCompleteMutex;
         atomic<uint32_t>    mRemaining{0};  // atomic so Wait()'s spin phase can poll lock-free; all writes stay under mCompleteMutex for the condvar protocol
         condition_variable  mCond;
         atomic<int>         mRef{0};
         uint32_t            mMagic = uint32_t(STATUS_MAGIC);
+        char *              mPanic = nullptr;   // src/builtin/ARCHITECTURE_JOBQUE.md#jobque-team-panic
     };
 
     class DAS_API JobQue {

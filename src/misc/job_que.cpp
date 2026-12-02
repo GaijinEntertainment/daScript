@@ -1092,6 +1092,7 @@ namespace das {
         DAS_VERIFY(mMagic==uint32_t(STATUS_MAGIC));
         DAS_VERIFY(mRef==0);
         mMagic = 0;
+        if ( mPanic ) delete [] mPanic;
         trackRemove();
     }
 
@@ -1105,8 +1106,7 @@ namespace das {
         return true;
     }
 
-    bool JobStatus::NotifyAndRelease( LineInfo * at ) {
-        lock_guard guard(mCompleteMutex);
+    bool JobStatus::notifyAndReleaseLocked( LineInfo * at ) {
         trackEvent(at, false);
         mRef--;
         if ( mRemaining == 0 ) return false;
@@ -1114,6 +1114,31 @@ namespace das {
         if ( mRemaining==0 ) {
             mCond.notify_all();
         }
+        return true;
+    }
+
+    bool JobStatus::NotifyAndRelease( LineInfo * at ) {
+        lock_guard guard(mCompleteMutex);
+        return notifyAndReleaseLocked(at);
+    }
+
+    // src/builtin/ARCHITECTURE_JOBQUE.md#jobque-team-panic
+    bool JobStatus::NotifyAndReleasePanicked( const char * panic, LineInfo * at ) {
+        lock_guard guard(mCompleteMutex);
+        if ( !mPanic ) {
+            size_t len = strlen(panic);
+            mPanic = new char[len + 1];
+            memcpy(mPanic, panic, len + 1);
+        }
+        return notifyAndReleaseLocked(at);
+    }
+
+    bool JobStatus::takePanic( char * out, size_t size ) {
+        lock_guard guard(mCompleteMutex);
+        if ( !mPanic ) return false;
+        snprintf(out, size, "%s", mPanic);
+        delete [] mPanic;
+        mPanic = nullptr;
         return true;
     }
 

@@ -19,16 +19,22 @@ short, the team runs to completion, the clones are cleaned up, and the caller re
 the caller's slot never longjmps out of the team callback mid-run: that left the workers waiting on a
 completion that never came, and the stage chain's dispatch mutex held.
 
-A fifo job (`new_job`, `parallel_for` off team mode) panics on a worker with no caller frame under it:
-the worker records the first panic and clears its context, notifies and releases every wait group the
-job's lambda captured and had not released itself - the panic skipped the job's own
-`notify_and_release`, and a join on that group would otherwise never return - and the job's siblings
-run on. The caller re-raises when its enclosing `with_job_status` block ends - which is where
-`parallel_for` returns - or when the `with_job_que` block ends, before the drain's own complaint.
-A block that panics itself leaves with its own panic instead (`#with-block-references`). A
-`join` never raises: it may run inside a block whose guard a longjmp would skip. A detached
-`new_thread` has no join point to report at, so its panic reports on the thread and ends the process
-there, as before.
+A fifo job (`new_job`, `parallel_for` off team mode) panics on a worker with no caller frame under it,
+and its panic belongs to the wait groups its lambda captured and had not released itself. The worker
+clears its context and notifies and releases each such group - the panic skipped the job's own
+`notify_and_release`, and a join on that group would otherwise never return - writing the panic into
+the group under the group's own lock as it does; the job's siblings run on. A group keeps the first
+panic written into it, and a job that captured two groups writes into both, so each group's owner
+learns its job failed. The record is a pointer in the `JobStatus` that stays null until a panic: a
+group's clean end reads it once. A group raises only its own record, at its own end: the end of its
+`with_job_status` block - which is where `parallel_for` returns - or `job_status_remove` for a group
+made by `job_status_create`, after the group is deleted. A group that is never removed leaks, and the
+jobque leak report names it. A job that holds no group when it panics - it captured none, or released
+them before its panic - records into one queue-level record instead, which the `with_job_que` block
+raises at its end, before the drain's own complaint. A block that panics itself leaves with its own
+panic instead (`#with-block-references`). A `join` never raises: it may run inside a block whose guard
+a longjmp would skip. A detached `new_thread` has no join point to report at, so its panic reports on
+the thread and ends the process there.
 
 ### A panic of the `with_job_que` block releases the queue {#jobque-block-panic}
 
@@ -98,10 +104,10 @@ it is the corruption above. So the process prints the block's panic, or that the
 and how many references are held, and exits with `DAS_PANIC_EXIT_CODE` without teardown, as
 `#jobque-panic-teardown` does.
 
-For `with_job_status`, a job's panic recorded while the block ran is dropped with the block's
-panic, as at the end of a `with_job_que` block. A job panic already pending when the block
-started - an outer group's job, another thread's group - is kept and raised where it would have
-been.
+For `with_job_status`, the group's own recorded job panic is dropped with the block's panic, as
+the queue-level record is at the end of a `with_job_que` block. Every other group's record - an
+outer group's job, another thread's group - belongs to that group and is raised at that group's
+end.
 
 ### Idle channel consumers {#channel-idle-wait}
 
