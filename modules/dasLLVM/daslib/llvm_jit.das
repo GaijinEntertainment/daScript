@@ -274,6 +274,12 @@ def private has_parameter(arguments : dasvector`ptr`Variable; param_name : strin
     return false
 }
 
+struct JitPrologue {
+    state : LLVMOpaqueValue?
+    @safe_when_uninitialized at : LineInfo
+    size : uint
+}
+
 [macro]
 class public LlvmJitVisitor : AstVisitor {
     adapter : VisitorAdapter?
@@ -315,7 +321,7 @@ class public LlvmJitVisitor : AstVisitor {
     function_entry : LLVMOpaqueBasicBlock?
     function_body : LLVMOpaqueBasicBlock?
     monad2block : table<Expression?; LLVMOpaqueBasicBlock?>
-    prologue : LLVMOpaqueValue?
+    @safe_when_uninitialized prologue : JitPrologue
     labels : table<int; LLVMOpaqueBasicBlock?>
     sortedLabels : array<SLabel>
     finallyBlocks : table<ExprBlock?; LLVMOpaqueBasicBlock?>
@@ -1048,19 +1054,9 @@ class public LlvmJitVisitor : AstVisitor {
         LLVMPositionBuilderAtEnd(g_builder, function_entry)
         // enter
         build_enter(funAt)
-        // allocate prologue if need be
+        prologue = JitPrologue(at = funAt, size = totalStackSize)
         if (need_prologue) {
-            prologue = LLVMBuildAlloca(g_builder, g_t_stack_state, "prologue")
-            prologue = LLVMBuildPointerCast(g_builder, prologue, LLVMPointerType(g_t_stack_state, 0u), "")
-            var params = fixed_array(
-                get_string_constant_ptr(g_builder, "{thisFunc.name}"),
-                get_line_info_ptr(funAt),
-                types.ConstI32(uint64(totalStackSize)),
-                prologue,
-                get_context_param(),
-                get_line_info_ptr(funAt)    // at — used for stack-overflow throw
-            )
-            build_jit_runtime_call(g_builder, JitRuntime.jit_prologue, params)
+            prologue.state = LLVMBuildAlloca(g_builder, g_t_stack_state, "prologue")
         }
         // allocate arguments (promoted to local variables). hasMakeBlock forces always-promote so
         // block-captured argument variables are addressable; could be narrowed to captured-only.
@@ -1086,6 +1082,30 @@ class public LlvmJitVisitor : AstVisitor {
         LLVMPositionBuilderAtEnd(g_builder, function_body)
     }
 
+    def finish_prologue {
+        if (prologue.state != null) {
+            let cur = LLVMGetInsertBlock(g_builder)
+            let first = LLVMGetFirstInstruction(function_body)
+            if (first != null) {
+                LLVMPositionBuilder(g_builder, function_body, first)
+            } else {
+                LLVMPositionBuilderAtEnd(g_builder, function_body)
+            }
+            clear_builder_location()
+            var params = fixed_array(
+                get_string_constant_ptr(g_builder, "{thisFunc.name}"),
+                get_line_info_ptr(prologue.at),
+                types.ConstI32(uint64(prologue.size)),
+                prologue.state,
+                get_context_param(),
+                get_line_info_ptr(prologue.at)
+            )
+            build_jit_runtime_call(g_builder, JitRuntime.jit_prologue, params)
+            LLVMPositionBuilderAtEnd(g_builder, cur)
+        }
+        prologue = JitPrologue()
+    }
+
     def override canVisitFunctionArgumentInit(fun : Function?; arg : VariablePtr; value : ExpressionPtr) : bool =>
         false
 
@@ -1105,7 +1125,7 @@ class public LlvmJitVisitor : AstVisitor {
             null, fun.at, g_panic_wrapped |> key_exists(intptr(fun)))
         debug_before_function(fun)
         build_function_entry(fun.at, hash(get_mangled_name(fun)),
-                             fun.flags.hasMakeBlock || flags.emit_prologue,
+                             flags.emit_prologue,
                              fun.totalStackSize, fun.arguments)
         process_function_hints(fun.annotations, fun.arguments, "{fun.name}")
         process_labels(fun.body)
@@ -1114,9 +1134,9 @@ class public LlvmJitVisitor : AstVisitor {
     }
 
     def build_epilogue {
-        if (prologue != null) {
+        if (prologue.state != null) {
             var params = fixed_array(
-                prologue,
+                prologue.state,
                 get_context_param()
             )
             build_jit_runtime_call(g_builder, JitRuntime.jit_epilogue, params)
@@ -1127,6 +1147,7 @@ class public LlvmJitVisitor : AstVisitor {
         LLVMGetBasicBlockTerminator(LLVMGetInsertBlock(g_builder)) != null
 
     def override visitFunction(fun : FunctionPtr) : FunctionPtr {
+        finish_prologue()
         LLVMPositionBuilderAtEnd(g_builder, function_entry)
         clear_builder_location()
         LLVMBuildBr(g_builder, function_body)
@@ -7280,7 +7301,7 @@ class public LlvmJitVisitor : AstVisitor {
         build_wrapper_function(fnmna, block_das_name(thisBlock, func), thisBlock.arguments, thisBlock.returnType, isCmres, captureType, thisBlock.at)
         debug_before_block(thisBlock, func)
         build_function_entry(expr.at, hash(fnmna),
-            thisBlock.blockFlags.hasMakeBlock || flags.emit_prologue,
+            flags.emit_prologue,
             SIZE_OF_PROLOGUE, thisBlock.arguments)
         process_function_hints(thisBlock.annotations, thisBlock.arguments,
             block_das_name(thisBlock, func))
@@ -7291,6 +7312,7 @@ class public LlvmJitVisitor : AstVisitor {
 
     def post_make_block(var blk : ExprBlock?) {
         add_default_terminator(blk)
+        finish_prologue()
         LLVMPositionBuilderAtEnd(g_builder, function_entry)
         clear_builder_location()
         LLVMBuildBr(g_builder, function_body)
@@ -7469,7 +7491,7 @@ class public LlvmJitVisitor : AstVisitor {
             let nargs = length(rawBlock.arguments)
             let entry = make_block_entry(blk_make.impl, nargs, rawBlock.returnType)
             ir_at(g_builder, null, null) {
-                call(FN_JIT_MAKE_BLOCK, [ir(das), ir(types.ConstI32(uint64(rawBlock.stackTop))),
+                call(FN_JIT_MAKE_BLOCK, [ir(das), ir(types.ConstI32(0ul)),
                     ir(ann_data), ir(blk_make.func), ir(entry),
                     ir(LLVMConstPointerNull(types.LLVMVoidPtrType())),
                     ir(get_line_info_ptr(at)), ir(get_context_param())])

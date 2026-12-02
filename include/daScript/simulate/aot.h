@@ -2489,10 +2489,10 @@ namespace das {
     };
 
     struct das_make_block_base : Block, SimNode_ClosureBlock {
-        das_make_block_base ( Context * context, uint32_t argStackTop, uint64_t ann, FuncInfo * fi )
+        das_make_block_base ( Context * context, uint32_t, uint64_t ann, FuncInfo * fi )
                 : SimNode_ClosureBlock(LineInfo(),false,false,ann) {
             stackOffset = context->stack.spi();
-            argumentsOffset = argStackTop ? (context->stack.spi() + argStackTop) : 0;
+            argumentsOffset = 0;
             body = this;
             jitFunction = nullptr;
             functionArguments = context->abiArguments();
@@ -2514,9 +2514,8 @@ namespace das {
         }
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
             DAS_PROFILE_NODE
-            vec4f ** arguments = (vec4f **)(context.stack.bottom() + argumentsOffset);
             using Indices = make_index_sequence<sizeof...(argType)>;
-            return cast<resType>::from ( callBlockFunction(*arguments, Indices()) );
+            return cast<resType>::from ( callBlockFunction(context.abiThisBlockArg, Indices()) );
         }
         BlockFn blockFunction;
     };
@@ -2579,9 +2578,8 @@ namespace das {
         }
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
             DAS_PROFILE_NODE
-            vec4f ** arguments = (vec4f **)(context.stack.bottom() + argumentsOffset);
             using Indices = make_index_sequence<sizeof...(argType)>;
-            callBlockFunction(*arguments, Indices());
+            callBlockFunction(context.abiThisBlockArg, Indices());
             return v_zero();
         }
         BlockFn blockFunction;
@@ -2601,11 +2599,10 @@ namespace das {
         }
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
             DAS_PROFILE_NODE
-            auto ba = (BlockArguments *) ( context.stack.bottom() + argumentsOffset );
             using ResultType = typename remove_const<resType>::type;
-            ResultType * result = (ResultType *) ba->copyOrMoveResult;
+            ResultType * result = (ResultType *) context.abiThisBlockCMRES;
             using Indices = make_index_sequence<sizeof...(argType)>;
-            *result = callBlockFunction(ba->arguments, Indices());
+            *result = callBlockFunction(context.abiThisBlockArg, Indices());
             return cast<void *>::from(result);
         }
         BlockFn blockFunction;
@@ -2621,9 +2618,8 @@ namespace das {
         };
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
             DAS_PROFILE_NODE
-            auto ba = (BlockArguments *) ( context.stack.bottom() + argumentsOffset );
             using ResultType = typename remove_const<resType>::type;
-            ResultType * result = (ResultType *) ba->copyOrMoveResult;
+            ResultType * result = (ResultType *) context.abiThisBlockCMRES;
             *result = blockFunction();
             return cast<void *>::from(result);
         }
