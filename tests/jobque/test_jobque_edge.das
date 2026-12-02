@@ -269,3 +269,34 @@ def test_wait_group_block_panic_drops_a_recorded_job_panic(t : T?) {
         t |> success(later, "a later group does not end on the earlier job's panic")
     }
 }
+
+[test(description = "A job panic already pending when a with_wait_group block starts survives that block's own recovered panic: the outer group still raises it when it ends")]
+def test_wait_group_block_panic_keeps_an_earlier_job_panic(t : T?) {
+    with_job_que() {
+        var outer_raised = false
+        var inner_recovered = false
+        try {
+            with_wait_group() $(outer) {
+                outer |> append(1)
+                new_job() @() {
+                    if (outer != null) {
+                        panic("the outer job's panic")
+                    }
+                    outer |> notify_and_release
+                }
+                outer |> join
+                try {
+                    with_wait_group() $(_inner) {
+                        panic("the inner block's own panic")
+                    }
+                } recover {
+                    inner_recovered = true
+                }
+            }
+        } recover {
+            outer_raised = true
+        }
+        t |> success(inner_recovered, "the inner block's panic reaches the recover around it")
+        t |> success(outer_raised, "the outer group still raises its job's earlier panic")
+    }
+}
