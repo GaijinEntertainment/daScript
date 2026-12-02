@@ -602,13 +602,6 @@ def private prepareProgramForEmission(var program : ProgramPtr) : BlockVariableC
     checkAllUsedFunctionsCanAot(program)
     var foreign <- foreignUsedFunctions(program, false)
 
-    var pmarker = new PrologueMarker();
-    make_visitor(*pmarker) $(adapter_p) {
-        visit(program, adapter_p)
-        for (fn in foreign) {
-            visit(fn, adapter_p)
-        }
-    }
 
     var flags = new SetPrinterFlags();
     make_visitor(*flags) $(flags_adapter) {
@@ -619,7 +612,6 @@ def private prepareProgramForEmission(var program : ProgramPtr) : BlockVariableC
     }
     unsafe {
         delete flags
-        delete pmarker
         delete noAotMarker
     }
 

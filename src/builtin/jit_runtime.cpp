@@ -167,9 +167,7 @@ namespace das {
 
     DAS_SUPPRESS_UB vec4f SimNode_JitBlock::eval ( Context & context ) {
         auto env = (Block *) blockPtr->functionArguments;
-        if ( !blockPtr->argumentsOffset ) return context.result = func(&context, nullptr, nullptr, env );
-        auto ba = (BlockArguments *) ( context.stack.bottom() + blockPtr->argumentsOffset );
-        return context.result = func(&context, ba->arguments, ba->copyOrMoveResult, env );
+        return context.result = func(&context, context.abiThisBlockArg, context.abiThisBlockCMRES, env );
     }
 
     SimNode * SimNode_Jit::visit ( SimVisitor & vis ) {

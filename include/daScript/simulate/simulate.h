@@ -738,22 +738,23 @@ namespace das
 #endif
             BlockArguments * __restrict ba = nullptr;
             BlockArguments saveArguments;
-            if ( block.argumentsOffset || cmres ) {
+            if ( block.argumentsOffset ) {
                 ba = (BlockArguments *) ( STB + block.argumentsOffset );
                 saveArguments = *ba;
                 ba->arguments = args;
                 ba->copyOrMoveResult = (char *) cmres;
-                TBA = abiThisBlockArg;
-                abiThisBlockArg = args;
             }
+            TBA = abiThisBlockArg;
+            abiThisBlockArg = args;
+            abiThisBlockCMRES = cmres;
             vec4f * __restrict saveFunctionArguments = abiArg;
             abiArg = block.functionArguments;
             vec4f block_result = block.body->eval(*this);
             abiArg = saveFunctionArguments;
             if ( ba ) {
                 *ba = saveArguments;
-                abiThisBlockArg = TBA;
             }
+            abiThisBlockArg = TBA;
             stack.pop(EP, SP);
             return block_result;
         }
@@ -914,6 +915,7 @@ namespace das
         Bitfield                        category = Bitfield(0u);
     public:
         vec4f *         abiThisBlockArg;
+        void *          abiThisBlockCMRES = nullptr;
         vec4f *         abiArg;
         void *          abiCMRES;
     public:
@@ -1313,14 +1315,15 @@ __forceinline void profileNode ( SimNode * node ) {
 #endif
         BlockArguments * ba = nullptr;
         BlockArguments saveArguments;
-        if ( block.argumentsOffset || cmres ) {
+        if ( block.argumentsOffset ) {
             ba = (BlockArguments *) ( STB + block.argumentsOffset );
             saveArguments = *ba;
             ba->arguments = args;
             ba->copyOrMoveResult = (char *) cmres;
-            TBA = abiThisBlockArg;
-            abiThisBlockArg = args;
         }
+        TBA = abiThisBlockArg;
+        abiThisBlockArg = args;
+        abiThisBlockCMRES = cmres;
         vec4f * __restrict saveFunctionArguments = abiArg;
         abiArg = block.functionArguments;
         SimNode_ClosureBlock * cb = (SimNode_ClosureBlock *) block.body;
@@ -1328,8 +1331,8 @@ __forceinline void profileNode ( SimNode * node ) {
         abiArg = saveFunctionArguments;
         if ( ba ) {
             *ba = saveArguments;
-            abiThisBlockArg = TBA;
         }
+        abiThisBlockArg = TBA;
         stack.pop(EP, SP);
         return result;
     }

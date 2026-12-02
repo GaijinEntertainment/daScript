@@ -550,27 +550,6 @@ def public report_unproven_collect_carriers(program : ProgramPtr; all_modules : 
     }
 }
 
-class public PrologueMarker : AstVisitor {
-    //! AST visitor that marks functions requiring a prologue for AOT compilation.
-    @do_not_delete func : Function? <- null;
-
-    def override preVisitFunction(var f : FunctionPtr) {
-        func = f;
-    }
-    def override visitFunction(var that : FunctionPtr) {
-        func = null;
-        return <- that;
-    }
-    def override preVisitExprMakeBlock(expr : ExprMakeBlock?) {
-        if (func != null && func.flags.hasMakeBlock) {
-            let blk = expr._block as ExprBlock;
-            if (!blk.blockFlags.aotSkipMakeBlock) {
-                func.flags.aotNeedPrologue = true;
-            }
-        }
-    }
-};
-
 class UseTypeMarker : AstVisitor {
     //! AST visitor that collects structs, enums and handled types used in AOT-eligible functions,
     //! and the modules whose functions the used functions and globals call (externs included).
@@ -1540,7 +1519,7 @@ class public CppAot : AstVisitor {
         write(*ss, " {aotFuncName(program, fn)} ( Context * __context__");
     }
     def override preVisitFunctionBody(fn : FunctionPtr; expr : ExpressionPtr) {
-        if (fn.flags.aotNeedPrologue || prologue) {
+        if (prologue) {
             write(*ss, " ) \{ das_stack_prologue __prologue(__context__,{fn.totalStackSize:d},\"{fn.name} \" DAS_FILE_LINE);\n");
         } elif (!(expr is ExprBlock)) {
             write(*ss, " ) \{\n");
@@ -1569,7 +1548,7 @@ class public CppAot : AstVisitor {
     }
     def override visitFunctionArgument(fn : FunctionPtr; that : VariablePtr; last : bool) => that
     def override visitFunction(fn : FunctionPtr) {
-        if (fn.flags.aotNeedPrologue || prologue) {
+        if (prologue) {
             write(*ss, "}\n");
         } elif (fn.body != null && !(fn.body is ExprBlock)) {
             write(*ss, ";\n");
@@ -4741,11 +4720,6 @@ def public run_aot(prog : Program?; var pctx : Context?; cop : CodeOfPolicies) :
                     visit(program, adapter_coll)
                 }
 
-                var pmarker = new PrologueMarker();
-                make_visitor(*pmarker) $(adapter_p) {
-                    visit(program, adapter_p)
-                }
-
                 var flags = new SetPrinterFlags();
                 make_visitor(*flags) $(flags_adapter) {
                     visit(program, flags_adapter)
@@ -4774,7 +4748,6 @@ def public run_aot(prog : Program?; var pctx : Context?; cop : CodeOfPolicies) :
                     delete cpp_aot.collector
                     delete cpp_aot
                     delete flags
-                    delete pmarker
                     delete marker_vis
                 }
                 fail_on_aot_emit_error(program)
@@ -4819,11 +4792,6 @@ def public run_aot_function(prog : Program?; var _pctx : Context?; cop : CodeOfP
                 visit(program, adapter_coll)
             }
 
-            var pmarker = new PrologueMarker();
-            make_visitor(*pmarker) $(adapter_p) {
-                visit(program, adapter_p)
-            }
-
             var flags = new SetPrinterFlags();
             make_visitor(*flags) $(flags_adapter) {
                 visit(program, flags_adapter)
@@ -4854,7 +4822,6 @@ def public run_aot_function(prog : Program?; var _pctx : Context?; cop : CodeOfP
                 delete cpp_aot.collector
                 delete cpp_aot
                 delete flags
-                delete pmarker
                 delete marker_vis
             }
             fail_on_aot_emit_error(program)
