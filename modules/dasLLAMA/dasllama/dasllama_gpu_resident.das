@@ -2851,6 +2851,7 @@ def resident_layer_decline(t : Model; l : int64) : string {
 //! `resident_layer_decline`'s attention-layer half: its own or a donor's K/V, its q/k/v planes, a head the kernels stage, one feed form
 def private resident_attn_layer_decline(t : Model; l : int64) : string {
     let c = t.config
+    if (l >= long_length(t.kv_src) || l >= long_length(t.wq_offs)) return "layer {l} lacks a q/k plane"
     let kvsh = t.kv_src[l] != l   //! a shared-KV layer projects Q only and reads its donor's rows (the donor sits below it)
     if (kvsh && t.kv_src[l] > l) return "layer {l} shares layer {t.kv_src[l]}'s K/V, a layer above it"
     if (kvsh && !rdec_can_share_kv()) return "layer {l} shares layer {t.kv_src[l]}'s K/V, and this home projects every layer's k and v"
