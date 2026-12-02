@@ -122,6 +122,7 @@ class public UidNodes {
     //! set for a second walk of one initializer, so that
     //! walk's blocks get names of their own
     block_name_salt : string
+    block_light : table<Function?>
 
     def UidNodes(prog : Program?; var tab : table<void?, uint64>) {
         namesp = prog.thisNamespace |> string()

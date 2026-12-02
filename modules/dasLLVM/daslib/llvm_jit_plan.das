@@ -406,6 +406,22 @@ def private scan_body(fn : FunctionPtr; key : uint64; var scan : StrictAliasingS
     return scan.punning
 }
 
+def public settle_block_leaks(prog : Program?;
+                              calls : array<tuple<caller : Function?; callee : Function?>>;
+                              var leaks : table<Function?>) {
+    var changed = true
+    while (changed) {
+        changed = false
+        for (c in calls) {
+            if (!(leaks |> key_exists(c.caller))
+                    && (!is_jit_selected(prog, c.callee) || leaks |> key_exists(c.callee))) {
+                leaks |> insert(c.caller)
+                changed = true
+            }
+        }
+    }
+}
+
 //! the typed model's verdicts for this compile, before either cache
 //! key folds them; nothing to compute with the option off
 def private settle_strict_aliasing(candidates : array<FunctionPtr>) {
