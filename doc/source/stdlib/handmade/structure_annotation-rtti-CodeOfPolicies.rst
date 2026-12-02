@@ -90,6 +90,7 @@ Log the AST after every optimizer pass (verbose). Host-side counterpart of ``opt
 Disables fast call optimization.
 Fuses interpreter nodes into wider superinstructions at simulate time (on by default). Host-side counterpart of ``options fusion`` (the option overrides the policy).
 Reuse stack memory after variables go out of scope.
+Reuse a local's stack slot after its last use, not at block exit (on by default; the debugger keeps block-exit slots). Host-side counterpart of ``options lifetime_stack_allocator`` (the option overrides the policy).
 Force in-scope for POD-like types.
 Log in-scope for POD-like types.
 Escape analysis: free non-escaping ``new`` pointer locals at scope exit (GC-equivalent raw collect, no finalizer).

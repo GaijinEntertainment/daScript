@@ -381,6 +381,7 @@ namespace das
             };
             uint32_t     stackFlags = 0;
         };
+        uint32_t        stackDeathIndex = 0;
 
         AnnotationArgumentList  annotation;
     };

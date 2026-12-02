@@ -623,6 +623,10 @@ Miscellaneous
      - bool
      - true
      - Reuses stack memory after variables go out of scope.
+   * - ``lifetime_stack_allocator``
+     - bool
+     - true
+     - Reuses a local's stack slot after its last use, not at block exit.
    * - ``force_inscope_pod``
      - bool
      - false

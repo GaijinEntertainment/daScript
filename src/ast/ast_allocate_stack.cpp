@@ -233,6 +233,112 @@ namespace das {
         }
     };
 
+    static bool leaksAddress ( Variable * var ) {
+        return var->type->ref || var->type->isPointer() || var->type->baseType==Type::tBlock;
+    }
+
+    typedef das_hash_map<Expression *, vector<Variable *>> LocalDeaths;
+
+    static LocalDeaths localDeaths ( Function * func ) {
+        class LocalLifetimes : public Visitor {
+        public:
+            struct Stmt { Expression * expr; uint32_t index; };
+            struct Info {
+                int32_t         stmtIndex = -1;
+                Stmt            death = {nullptr, 0};
+            };
+            das_hash_map<Variable *, Info>  locals;
+            bool                            skipFunction = false;
+        protected:
+            vector<Stmt>                    stmts;
+            vector<uint32_t>                stmtCounts;
+            int32_t                         escapeDepth = 0;
+            virtual void preVisit ( ExprBlock * block ) override {
+                Visitor::preVisit(block);
+                stmtCounts.push_back(0);
+            }
+            virtual ExpressionPtr visit ( ExprBlock * block ) override {
+                stmtCounts.pop_back();
+                return Visitor::visit(block);
+            }
+            virtual void preVisitBlockExpression ( ExprBlock * block, Expression * expr ) override {
+                Visitor::preVisitBlockExpression(block, expr);
+                stmts.push_back({expr, stmtCounts.back()++});
+            }
+            virtual ExpressionPtr visitBlockExpression ( ExprBlock * block, Expression * expr ) override {
+                stmts.pop_back();
+                return Visitor::visitBlockExpression(block, expr);
+            }
+            virtual void preVisitLet ( ExprLet * expr, const VariablePtr & var, bool last ) override {
+                Visitor::preVisitLet(expr, var, last);
+                var->stackDeathIndex = 0;
+                if ( escapeDepth || stmts.empty() || stmts.back().expr!=expr || leaksAddress(var) || var->aliasCMRES ) return;
+                locals[var].stmtIndex = int32_t(stmts.size()) - 1;
+            }
+            virtual void preVisitLetInit ( ExprLet * let, const VariablePtr & var, Expression * init ) override {
+                Visitor::preVisitLetInit(let, var, init);
+                if ( leaksAddress(var) ) escapeDepth ++;
+            }
+            virtual ExpressionPtr visitLetInit ( ExprLet * let, const VariablePtr & var, Expression * that ) override {
+                if ( leaksAddress(var) ) escapeDepth --;
+                return Visitor::visitLetInit(let, var, that);
+            }
+            virtual void preVisit ( ExprRef2Ptr * expr ) override { Visitor::preVisit(expr); escapeDepth ++; }
+            virtual ExpressionPtr visit ( ExprRef2Ptr * expr ) override { escapeDepth --; return Visitor::visit(expr); }
+            virtual void preVisitBlockFinal ( ExprBlock * block ) override { Visitor::preVisitBlockFinal(block); escapeDepth ++; }
+            virtual void visitBlockFinal ( ExprBlock * block ) override { escapeDepth --; Visitor::visitBlockFinal(block); }
+            virtual void preVisit ( ExprLabel * expr ) override { Visitor::preVisit(expr); skipFunction = true; }
+            virtual void preVisit ( ExprGoto * expr ) override { Visitor::preVisit(expr); skipFunction = true; }
+            virtual void preVisit ( ExprVar * expr ) override {
+                Visitor::preVisit(expr);
+                if ( !expr->local ) return;
+                auto it = locals.find(expr->variable);
+                if ( it==locals.end() || it->second.stmtIndex<0 ) return;
+                auto & info = it->second;
+                if ( escapeDepth || info.stmtIndex>=int32_t(stmts.size()) ) {
+                    info.stmtIndex = -1;
+                } else {
+                    info.death = stmts[info.stmtIndex];
+                }
+            }
+        };
+        LocalLifetimes lifetimes;
+        func->body->visit(lifetimes);
+        LocalDeaths deaths;
+        if ( lifetimes.skipFunction ) return deaths;
+        for ( auto & it : lifetimes.locals ) {
+            if ( it.second.stmtIndex<0 || !it.second.death.expr ) continue;
+            it.first->stackDeathIndex = it.second.death.index + 1;
+            deaths[it.second.death.expr].push_back(it.first);
+        }
+        return deaths;
+    }
+
+    class SlotStack {
+    public:
+        struct Range { uint32_t begin, end; };
+        void push ( Range slot ) {
+            if ( slot.end!=slot.begin ) slots.push_back(slot);
+        }
+        uint32_t release ( uint32_t begin, uint32_t stackTop ) {
+            dead.insert(begin);
+            while ( !slots.empty() && slots.back().end==stackTop && dead.erase(slots.back().begin) ) {
+                stackTop = slots.back().begin;
+                slots.pop_back();
+            }
+            return stackTop;
+        }
+        void popTo ( uint32_t stackTop ) {
+            while ( !slots.empty() && slots.back().begin>=stackTop ) {
+                dead.erase(slots.back().begin);
+                slots.pop_back();
+            }
+        }
+    private:
+        vector<Range>           slots;
+        das_hash_set<uint32_t>  dead;
+    };
+
     class AllocateStack : public Visitor {
     public:
         AllocateStack( const ProgramPtr & prog, bool permanent, bool everything, TextWriter & ls ) : logs(ls) {
@@ -242,6 +348,8 @@ namespace das {
             optimize = prog->getOptimize();
             noFastCall = prog->options.getBoolOption("no_fast_call", prog->policies.no_fast_call);
             scopedStackAllocator = prog->options.getBoolOption("scoped_stack_allocator", prog->policies.scoped_stack_allocator);
+            lifetimeAllocator = scopedStackAllocator && !prog->getDebugger()
+                && prog->options.getBoolOption("lifetime_stack_allocator", prog->policies.lifetime_stack_allocator);
             if( log ) {
                 logs << "\nSTACK INFORMATION in " << prog->thisModule->name << ":\n";
             }
@@ -270,6 +378,25 @@ namespace das {
         bool                    isPermanent = false;
         bool                    isEverything = false;
         bool                    scopedStackAllocator = false;
+        bool                    lifetimeAllocator = false;
+        LocalDeaths             deaths;
+        SlotStack               slots;
+    protected:
+        uint32_t allocateLocal ( uint32_t size ) {
+            auto off = allocateStack(size);
+            if ( lifetimeAllocator ) slots.push({off, stackTop});
+            return off;
+        }
+        void freeDeadLocals ( Expression * stmt ) {
+            auto it = deaths.find(stmt);
+            if ( it==deaths.end() ) return;
+            auto & seg = stackTopStack.back();
+            seg.maxStack = max(seg.maxStack, stackTop);
+            for ( auto var : it->second ) {
+                stackTop = slots.release(var->stackTop, stackTop);
+                if ( log ) logs << "\t" << var->stackTop << "\tdead " << var->name << ", line " << stmt->at.line << "\n";
+            }
+        }
     protected:
         virtual bool canVisitStructureFieldInit ( Structure * ) override { return false; }
         virtual bool canVisitArgumentInit ( Function * , const VariablePtr &, Expression * ) override { return false; }
@@ -313,6 +440,7 @@ namespace das {
             }
             if (doNotOptimize == 0) {
                 stackTop = top.startSegment; // reduce stackTop => reuse space
+                slots.popTo(stackTop);
             }
             return top;
         }
@@ -375,6 +503,9 @@ namespace das {
             func = f;
             stackTop = sizeof(Prologue);
             pushSp();
+            if ( lifetimeAllocator && f->body ) {
+                deaths = localDeaths(f);
+            }
             if ( log ) {
                 if (!program->isUsed(func)) logs << "unused ";
                 logs << func->describe() << "\n";
@@ -384,6 +515,7 @@ namespace das {
             auto top = popSp();
             func->totalStackSize = top.maxStack;
             DAS_ASSERT(stackTopStack.empty());
+            deaths.clear();
             // detecting fastcall; a needCallerStackFrame carrier (the transitive closure
             // over every referenced callee, operators included) keeps a real frame
             func->fastCall = false;
@@ -535,6 +667,7 @@ namespace das {
             if (!expr->rtti_isLet()) {
                 popSp();
             }
+            if ( lifetimeAllocator && !inStruct && doNotOptimize==0 ) freeDeadLocals(expr);
             return Visitor::visitBlockExpression(block, expr);
         }
 
@@ -698,7 +831,7 @@ namespace das {
                         << "\tlet " << var->name << ", line " << var->at.line << "\n";
                 }
             } else {
-                var->stackTop = allocateStack(sz);
+                var->stackTop = allocateLocal(sz);
                 if ( log ) {
                     logs << "\t" << var->stackTop << "\t" << sz
                         << "\tlet " << var->name << ", line " << var->at.line << "\n";

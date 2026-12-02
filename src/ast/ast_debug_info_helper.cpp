@@ -41,8 +41,16 @@ namespace das {
             Visitor::preVisit(block);
             scopes.emplace_back();
         }
+        virtual ExpressionPtr visitBlockExpression ( ExprBlock * block, Expression * expr ) override {
+            scopes.back().stmtEnd.push_back(pos);
+            return Visitor::visitBlockExpression(block, expr);
+        }
         virtual ExpressionPtr visit ( ExprBlock * block ) override {
-            for ( auto v : scopes.back() ) intervals[v].close = pos;
+            auto & ends = scopes.back().stmtEnd;
+            for ( auto v : scopes.back().vars ) {
+                auto idx = v->stackDeathIndex;
+                intervals[v].close = ( idx && idx<=ends.size() ) ? ends[idx-1] : pos;
+            }
             scopes.pop_back();
             return Visitor::visit(block);
         }
@@ -51,7 +59,7 @@ namespace das {
             // a no-init declaration opens right here; visitLetInit below moves the open
             // point past the init for initialized ones
             intervals[var].open = pos;
-            if ( !scopes.empty() ) scopes.back().push_back(var);
+            if ( !scopes.empty() ) scopes.back().vars.push_back(var);
             bodyVars.push_back(var);
         }
         virtual ExpressionPtr visitLetInit ( ExprLet * let, const VariablePtr & var, Expression * that ) override {
@@ -76,7 +84,8 @@ namespace das {
     public:
         das_hash_map<Variable *, FramePosInterval> & intervals;
         das_hash_map<const Expression *, uint32_t> & positions;
-        vector<vector<Variable *>> scopes;
+        struct Scope { vector<Variable *> vars; vector<uint32_t> stmtEnd; };
+        vector<Scope> scopes;
         vector<Variable *> bodyVars;
         uint32_t pos = 0;
         bool sawLabel = false;

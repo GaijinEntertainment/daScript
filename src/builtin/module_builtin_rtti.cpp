@@ -1061,6 +1061,7 @@ namespace das {
             addField<DAS_BIND_MANAGED_FIELD(no_fast_call)>("no_fast_call");
             addField<DAS_BIND_MANAGED_FIELD(fusion)>("fusion");
             addField<DAS_BIND_MANAGED_FIELD(scoped_stack_allocator)>("scoped_stack_allocator");
+            addField<DAS_BIND_MANAGED_FIELD(lifetime_stack_allocator)>("lifetime_stack_allocator");
             addField<DAS_BIND_MANAGED_FIELD(force_inscope_pod)>("force_inscope_pod");
             addField<DAS_BIND_MANAGED_FIELD(log_inscope_pod)>("log_inscope_pod");
             addField<DAS_BIND_MANAGED_FIELD(force_escape_free)>("force_escape_free");

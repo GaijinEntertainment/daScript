@@ -47,3 +47,17 @@ def public instance_body_of(t : T?; nm : string) : string {
     let clean <- [for (ln in split(body, "\n")); ln; where find(ln, "coverage(") < 0]
     return join(clean, "\n")
 }
+
+def public compiled_frame_of(t : T?; name, src, fn : string) : int {
+    var frame = -1
+    using() $(var cop : CodeOfPolicies) {
+        compile(name, src, cop) $(ok; program; issues) {
+            t |> success(ok, "{name} compiles: {issues}")
+            for_each_function(get_this_module(program), fn) $(func) {
+                frame = int(func.totalStackSize)
+            }
+        }
+    }
+    t |> success(frame >= 0, "function {fn} of {name} found")
+    return frame
+}

@@ -3,6 +3,8 @@ options _nolint = "PERF013" // the '-= 1' compound write is a shape under test, 
 
 require dastest/testing_boost public
 require daslib/defer
+require daslib/strings_boost
+require _optimized_body_helper
 
 // behavioral coverage for the ConstFolding algebraic identities:
 // every fold must be value-preserving, and purity gates must keep
@@ -625,4 +627,28 @@ def test_prefix_global_order(t : T?) {
         let y = g_scalar + clobber_and_one()
         t |> equal(y, 11)
     }
+}
+
+def private sequential_locals_source(locals : int; lifetime : bool) : string {
+    return build_string() $(w) {
+        w |> write("options gen2\noptions lifetime_stack_allocator = {lifetime}\n")
+        w |> write("[export]\ndef main(n : int) : int \{\n    var s = 0\n")
+        for (i in range(locals)) {
+            w |> write("    var buf{i} : int[200]\n")
+            w |> write("    buf{i}[n % 200] = n + {i}\n    s += buf{i}[0]\n")
+        }
+        w |> write("    return s\n\}\n")
+    }
+}
+
+[test(description = "lifetime stack: 24 locals of 800 bytes, each dead after its statement, leave the frame as big as 4 do")]
+def test_dead_locals_share_the_frame(t : T?) {
+    t |> equal(compiled_frame_of(t, "frame_4", sequential_locals_source(4, true), "main"),
+        compiled_frame_of(t, "frame_24", sequential_locals_source(24, true), "main"))
+}
+
+[test(description = "block-exit stack: the same 24 locals each keep a slot to the end of the block")]
+def test_block_exit_locals_grow_the_frame(t : T?) {
+    t |> success(compiled_frame_of(t, "exit_frame_24", sequential_locals_source(24, false), "main")
+        > compiled_frame_of(t, "exit_frame_4", sequential_locals_source(4, false), "main"))
 }
