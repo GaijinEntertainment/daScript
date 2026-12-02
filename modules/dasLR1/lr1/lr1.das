@@ -5,12 +5,16 @@ options strict_smart_pointers = true
 module lr1 shared public
 
 require daslib/strings_boost
+require math
 
-// An LALR(1) parser generator over BYTE terminals, built at run time from a grammar a program assembles
-// (`GrammarBuilder`) or reads from text (`lr1/gbnf`), and an incremental acceptor over its tables: feed one
-// byte, ask which bytes may come next, probe a whole byte string on a copy of the stack. The acceptor has
-// the viable-prefix property - a byte is refused the moment no sentence of the grammar extends the prefix -
-// so a sampler masking tokens through it never emits a prefix it must later undo.
+// An LALR(1) parser generator over BYTE terminals, built at run time
+// from a grammar a program assembles (`GrammarBuilder`) or reads from
+// text (`lr1/gbnf`), and an incremental acceptor over its tables:
+// feed one byte, ask which bytes may come next, probe a whole byte
+// string with the state unmoved. The acceptor has the viable-prefix
+// property - a byte is refused the moment no sentence of the grammar
+// extends the prefix - so a sampler masking tokens through it never
+// emits a prefix it must later undo.
 
 //! A set of bytes: one flag per byte value.
 typedef ByteSet = bool[256]
@@ -52,10 +56,42 @@ struct Grammar {
 
 let ACCEPT = 2147483647   //!< the EOF-column action that marks acceptance
 
-//! The acceptor's state: the set of live LR stacks - one for a deterministic grammar, several while an
-//! ambiguous grammar's alternatives are all still open. A copy for a probe clones the set.
+//! Stacks under decision, each an overlay on a live stack of an
+//! `LrStack`: the first `keep` states of stack `base`, then
+//! `own_count` states of its own from `own_states`. While `hashed`,
+//! `by_hash` finds an overlay by the hash of its states.
+struct LrOverlays {
+    base : array<int>
+    keep : array<int>
+    own_from : array<int>
+    own_count : array<int>
+    own_states : array<int>
+    by_hash : table<uint64; int>
+    hashed : bool
+}
+
+//! A probe of an `LrStack`. `live` holds the overlays of every range
+//! handed out, in order: a step appends and rewrites none, so going
+//! back is a truncation. The other fields are one step's scratch.
+struct LrFrontier {
+    live : LrOverlays
+    walked : LrOverlays
+    work : array<int>
+    pending : int
+    cur : array<int>
+    reduced : array<int>
+    acts : array<int>
+}
+
+//! The acceptor's state: the set of live LR stacks - one for a
+//! deterministic grammar, several while an ambiguous grammar's
+//! alternatives are all still open. `prefix_hashes[i][d]` covers the
+//! first `d + 1` states of stack `i`; `scratch` is where `lr_step`
+//! and `lr_step_bytes` decide bytes before they write.
 struct LrStack {
     stacks : array<array<int>>
+    prefix_hashes : array<array<uint64>>
+    scratch : LrFrontier
 }
 
 //! The most stacks the acceptor keeps alive; past it the acceptor refuses, so a pathological grammar
@@ -625,162 +661,469 @@ def lr_start(g : Grammar) : LrStack {
     var st : LrStack
     var one : array<int>
     one |> push(0)
+    var hashes : array<uint64>
+    hashes |> push(hash_combine64(FNV1A_SEED, 0ul))
     st.stacks |> emplace(one)
+    st.prefix_hashes |> emplace(hashes)
     return <- st
 }
 
-// every action of a cell: the primary one, then the alternatives of a conflicting cell
-def private actions_at(g : Grammar; state, cls : int; var out : array<int>) {
-    out |> clear()
-    let cell = state * (g.nclasses + 1) + cls
-    let a = g.action[cell]
-    if (a != 0) {
-        out |> push(a)
-        g.alt |> get(cell) $(extra) {
-            for (x in extra) {
-                out |> push(x)
-            }
-        }
+//! Whether two arrays hold the same values in the same order.
+def ints_equal(a, b : array<int>) : bool {
+    return false if (length(a) != length(b))
+    for (x, y in a, b) {
+        return false if (x != y)
     }
-}
-
-def private stack_key(st : array<int>) : string => join(st, ",")
-
-// follow every reduce chain of `st` on lookahead `cls`; each stack whose chain ends in a shift (or in
-// ACCEPT on the EOF column) lands in `out`, the shift target at its top for a terminal class; false when
-// the set would grow past LR_MAX_STACKS (the chains left unwalked)
-def private resolve(g : Grammar; st : array<int>; cls : int; var out : array<array<int>>; var seen : table<string>) : bool {
-    var work : array<array<int>>
-    var first := st
-    work |> emplace(first)
-    var acts : array<int>
-    while (!empty(work)) {
-        return false if (length(out) > LR_MAX_STACKS)
-        var inscope cur <- work[length(work) - 1]
-        work |> pop()
-        let key = stack_key(cur)
-        continue if (seen |> key_exists(key))
-        seen |> insert(key)
-        actions_at(g, cur[length(cur) - 1], cls, acts)
-        for (a in acts) {
-            if (a == ACCEPT) {
-                var done := cur
-                done |> push(ACCEPT)
-                out |> emplace(done)
-            } elif (a > 0) {
-                var shifted := cur
-                shifted |> push(a - 1)
-                out |> emplace(shifted)
-            } else {
-                let p & = unsafe(g.prods[-1 - a])
-                var reduced := cur
-                reduced |> resize(length(reduced) - length(p.rhs))
-                let to = g.goto_nt[reduced[length(reduced) - 1] * length(g.rule_names) + p.lhs]
-                if (to >= 0) {
-                    reduced |> push(to)
-                    work |> emplace(reduced)
-                }
-            }
-        }
-    }
-    return length(out) <= LR_MAX_STACKS
-}
-
-// the stack set after consuming terminal class `cls`; empty when the class is refused - by the grammar, or
-// because the set would grow past LR_MAX_STACKS
-def private advance(g : Grammar; st : LrStack; cls : int) : LrStack {
-    var next : LrStack
-    next.stacks |> reserve(length(st.stacks))
-    var seen : table<string>
-    for (s in st.stacks) {
-        if (!resolve(g, s, cls, next.stacks, seen)) {
-            next.stacks |> clear()
-            return <- next
-        }
-    }
-    // dedupe the survivors
-    var uniq : table<string>
-    var kept : array<array<int>>
-    kept |> reserve(length(next.stacks))
-    for (s in next.stacks) {
-        let k = stack_key(s)
-        if (!(uniq |> key_exists(k))) {
-            uniq |> insert(k)
-            kept |> emplace(s)
-        }
-    }
-    next.stacks <- kept
-    return <- next
-}
-
-//! Feed one byte: true and the state advanced, or false and the state unchanged (the byte is refused).
-def lr_step(g : Grammar; var st : LrStack; b : uint8) : bool {
-    return false if (!empty(g.err) || empty(st.stacks))
-    var next <- advance(g, st, g.byte_class[int(b)])
-    if (empty(next.stacks)) {
-        return false
-    }
-    st.stacks <- next.stacks
     return true
 }
 
-//! Whether the prefix fed so far is a complete sentence (the end of input is acceptable here).
-def lr_at_end(g : Grammar; st : LrStack) : bool {
-    return false if (!empty(g.err))
-    let next <- advance(g, st, g.nclasses)
-    for (s in next.stacks) {
-        if (s[length(s) - 1] == ACCEPT) {
-            return true
+def private overlays_clear(var set : LrOverlays) {
+    set.base |> clear()
+    set.keep |> clear()
+    set.own_from |> clear()
+    set.own_count |> clear()
+    set.own_states |> clear()
+    forget_hashes(set)
+}
+
+def private forget_hashes(var set : LrOverlays) {
+    if (set.hashed) {
+        set.by_hash |> clear()
+        set.hashed = false
+    }
+}
+
+def private frontier_reset(var fr : LrFrontier; stacks : array<array<int>>) : range {
+    overlays_clear(fr.live)
+    let n = length(stacks)
+    fr.live.base |> reserve(n)
+    fr.live.keep |> reserve(n)
+    fr.live.own_from |> reserve(n)
+    fr.live.own_count |> reserve(n)
+    for (i in range(n)) {
+        fr.live.base |> push(i)
+        fr.live.keep |> push(length(stacks[i]))
+        fr.live.own_from |> push(0)
+        fr.live.own_count |> push(0)
+    }
+    return range(0, n)
+}
+
+def private frontier_truncate(var fr : LrFrontier; n : int) {
+    fr.live.own_states |> resize(n > 0 ? fr.live.own_from[n - 1] + fr.live.own_count[n - 1] : 0)
+    fr.live.base |> resize(n)
+    fr.live.keep |> resize(n)
+    fr.live.own_from |> resize(n)
+    fr.live.own_count |> resize(n)
+}
+
+def private overlay_hash(prefix_hashes : array<array<uint64>>; b, k : int; states : array<int>;
+                         from, count : int) : uint64 {
+    var h = prefix_hashes[b][k - 1]
+    for (i in range(from, from + count)) {
+        h = hash_combine64(h, uint64(states[i]))
+    }
+    return h
+}
+
+//! walked from the top down: overlays on one base share every state
+//! below both keeps
+def private overlays_equal(stacks : array<array<int>>; b1, k1 : int; s1 : array<int>; f1, c1 : int;
+                           b2, k2 : int; s2 : array<int>; f2, c2 : int) : bool {
+    return false if (k1 + c1 != k2 + c2)
+    var i = k1 + c1
+    while (i > 0) {
+        i--
+        return true if (b1 == b2 && i < k1 && i < k2)
+        let x = i < k1 ? stacks[b1][i] : s1[f1 + i - k1]
+        let y = i < k2 ? stacks[b2][i] : s2[f2 + i - k2]
+        return false if (x != y)
+    }
+    return true
+}
+
+//! the overlay `(b, k, states)` joins `set`; with `unique`, false and
+//! nothing added when the set already holds it since its hashes were
+//! last forgotten
+[arch(at="../ARCHITECTURE.md#overlay")]
+def private overlay_add(stacks : array<array<int>>; prefix_hashes : array<array<uint64>>;
+                        var set : LrOverlays;
+                        b, k : int; states : array<int>; unique : bool) : bool {
+    if (unique) {
+        let h = overlay_hash(prefix_hashes, b, k, states, 0, length(states))
+        let at = set.by_hash?[h] ?? -1
+        if (at >= 0 && overlays_equal(stacks, b, k, states, 0, length(states),
+                set.base[at], set.keep[at], set.own_states, set.own_from[at], set.own_count[at])) {
+            return false
+        }
+        set.by_hash[h] = length(set.base)
+        set.hashed = true
+    }
+    set.base |> push(b)
+    set.keep |> push(k)
+    set.own_from |> push(length(set.own_states))
+    set.own_count |> push(length(states))
+    set.own_states |> push_from(states)
+    return true
+}
+
+def private work_push(var fr : LrFrontier; b, k, floor : int; states : array<int>) {
+    fr.work |> push_from(states)
+    fr.work |> push(length(states))   // nolint:STYLE012 - a record appended to the records under it
+    fr.work |> push(floor)
+    fr.work |> push(k)
+    fr.work |> push(b)
+    fr.pending++
+}
+
+//! the item on top of the work stack: its own states go to `fr.cur`.
+//! `floor` is the fewest of them it held since the step began
+def private work_pop(var fr : LrFrontier) : tuple<b : int; k : int; floor : int> {
+    let n = length(fr.work)
+    let b = fr.work[n - 1]
+    let k = fr.work[n - 2]
+    let floor = fr.work[n - 3]
+    let c = fr.work[n - 4]
+    fr.cur |> clear()
+    fr.cur |> reserve(c)
+    for (i in range(n - 4 - c, n - 4)) {
+        fr.cur |> push(fr.work[i])
+    }
+    fr.work |> resize(n - 4 - c)
+    fr.pending--
+    return (b = b, k = k, floor = floor)
+}
+
+//! reduce by `prod` on the stack `stacks[b][0..k)` plus `states`: the
+//! base states it keeps, -1 when the goto is undefined
+def private reduce_onto(g : Grammar; stacks : array<array<int>>; b, k : int;
+                        var states : array<int>; prod : int) : int {
+    let p & = unsafe(g.prods[prod])
+    let n = length(p.rhs)
+    let have = length(states)
+    var keep = k
+    if (n <= have) {
+        states |> resize(have - n)
+    } else {
+        states |> clear()
+        keep -= n - have
+    }
+    let top = empty(states) ? stacks[b][keep - 1] : states[length(states) - 1]
+    let to = g.goto_nt[top * length(g.rule_names) + p.lhs]
+    return -1 if (to < 0)
+    states |> push(to)
+    return keep
+}
+
+//! every action of a conflicting cell on the item `(b, k, fr.cur)`;
+//! false when the step is over the limit
+[arch(at="../ARCHITECTURE.md#stack-set")]
+def private fork_item(g : Grammar; stacks : array<array<int>>;
+                      prefix_hashes : array<array<uint64>>; var fr : LrFrontier;
+                      b, k, floor, cell : int; var accepted : bool&) : bool {
+    fr.acts |> clear()
+    fr.acts |> push(g.action[cell])
+    g.alt |> get(cell) $(extra) {
+        fr.acts |> push_from(extra)
+    }
+    for (a in fr.acts) {
+        if (a == ACCEPT) {
+            accepted = true
+        } elif (a > 0) {
+            fr.cur |> push(a - 1)
+            overlay_add(stacks, prefix_hashes, fr.live, b, k, fr.cur, true)
+            fr.cur |> pop()
+        } else {
+            fr.reduced |> clear()
+            fr.reduced |> push_from(fr.cur)
+            let keep = reduce_onto(g, stacks, b, k, fr.reduced, -1 - a)
+            continue if (keep < 0)
+            let next_floor = min(floor, length(fr.reduced) - 1)
+            return false if (length(fr.reduced) - next_floor > g.nstates)
+            if (overlay_add(stacks, prefix_hashes, fr.walked, b, keep, fr.reduced, true)) {
+                work_push(fr, b, keep, next_floor, fr.reduced)
+            }
         }
     }
-    return false
+    return true
+}
+
+//! Walks every reduce chain of the overlays `at` on lookahead `cls`,
+//! appending one overlay per chain that ends in a shift: their count,
+//! or on the end-of-input column 1 when some chain accepts. -1 past
+//! the acceptor's limit: LR_MAX_STACKS live forks, or a chain
+//! `nstates` states above its lowest point.
+[arch(at="../ARCHITECTURE.md#overlay")]
+def private frontier_step(g : Grammar; stacks : array<array<int>>;
+                          prefix_hashes : array<array<uint64>>; var fr : LrFrontier;
+                          at : range; cls : int) : int {
+    let first = length(fr.live.base)
+    fr.work |> clear()
+    fr.pending = 0
+    overlays_clear(fr.walked)
+    forget_hashes(fr.live)
+    for (o in at) {
+        fr.cur |> clear()
+        fr.cur |> reserve(fr.live.own_count[o])
+        for (i in range(fr.live.own_from[o], fr.live.own_from[o] + fr.live.own_count[o])) {
+            fr.cur |> push(fr.live.own_states[i])
+        }
+        work_push(fr, fr.live.base[o], fr.live.keep[o], length(fr.cur), fr.cur)
+    }
+    let ambiguous = g.conflicts > 0
+    var unique = at.y - at.x > 1
+    var accepted = false
+    while (fr.pending > 0) {
+        let item = work_pop(fr)
+        var k = item.k
+        var floor = item.floor
+        while (true) {
+            let top = empty(fr.cur) ? stacks[item.b][k - 1] : fr.cur[length(fr.cur) - 1]
+            let cell = top * (g.nclasses + 1) + cls
+            let a = g.action[cell]
+            break if (a == 0)
+            if (ambiguous && g.alt |> key_exists(cell)) {
+                unique = true
+                return -1 if (!fork_item(g, stacks, prefix_hashes, fr, item.b, k, floor, cell,
+                    accepted))
+                break
+            }
+            if (a == ACCEPT) {
+                accepted = true
+                break
+            }
+            if (a > 0) {
+                fr.cur |> push(a - 1)
+                overlay_add(stacks, prefix_hashes, fr.live, item.b, k, fr.cur, unique)
+                break
+            }
+            k = reduce_onto(g, stacks, item.b, k, fr.cur, -1 - a)
+            break if (k < 0)
+            floor = min(floor, length(fr.cur) - 1)
+            return -1 if (length(fr.cur) - floor > g.nstates)
+        }
+        return -1 if (length(fr.live.base) - first + fr.pending > LR_MAX_STACKS)
+    }
+    return (accepted ? 1 : 0) if (cls == g.nclasses)
+    return length(fr.live.base) - first
+}
+
+[arch(at="../ARCHITECTURE.md#overlay")]
+def private apply_overlay(var stack : array<int>; var hashes : array<uint64>; set : LrOverlays;
+                          o : int) {
+    let k = set.keep[o]
+    stack |> resize(k)
+    hashes |> resize(k)
+    var h = hashes[k - 1]
+    for (i in range(set.own_from[o], set.own_from[o] + set.own_count[o])) {
+        let state = set.own_states[i]
+        h = hash_combine64(h, uint64(state))
+        // an exact-size reserve here would move the whole stack a byte
+        stack |> push(state)    // nolint:PERF006
+        hashes |> push(h)       // nolint:PERF006
+    }
+}
+
+//! the stack set becomes the overlays `at`: an overlay that is the
+//! last on its stack takes that stack and rewrites its top in place,
+//! any other is a copy
+[arch(at="../ARCHITECTURE.md#overlay")]
+def private commit(var stacks : array<array<int>>; var prefix_hashes : array<array<uint64>>;
+                   set : LrOverlays; at : range) {
+    if (at.y - at.x == 1 && length(stacks) == 1) {
+        apply_overlay(stacks[0], prefix_hashes[0], set, at.x)
+        return
+    }
+    var uses : array<int>
+    uses |> resize(length(stacks))
+    for (o in at) {
+        uses[set.base[o]]++
+    }
+    var next_stacks : array<array<int>>
+    var next_hashes : array<array<uint64>>
+    next_stacks |> reserve(at.y - at.x)
+    next_hashes |> reserve(at.y - at.x)
+    for (o in at) {
+        let b = set.base[o]
+        uses[b]--
+        if (uses[b] == 0) {
+            var stack <- stacks[b]
+            var hashes <- prefix_hashes[b]
+            apply_overlay(stack, hashes, set, o)
+            next_stacks |> emplace(stack)
+            next_hashes |> emplace(hashes)
+        } else {
+            var stack <- [for (i in range(set.keep[o])); stacks[b][i]]
+            var hashes <- [for (i in range(set.keep[o])); prefix_hashes[b][i]]
+            apply_overlay(stack, hashes, set, o)
+            next_stacks |> emplace(stack)
+            next_hashes |> emplace(hashes)
+        }
+    }
+    delete stacks
+    delete prefix_hashes
+    stacks <- next_stacks
+    prefix_hashes <- next_hashes
+}
+
+def lr_step(g : Grammar; var st : LrStack; b : uint8) : bool {
+    //! Feed one byte: true and the state advanced, or false and the state
+    //! unchanged (the byte is refused).
+    return false if (!empty(g.err) || empty(st.stacks))
+    let at = frontier_reset(st.scratch, st.stacks)
+    let n = frontier_step(g, st.stacks, st.prefix_hashes, st.scratch, at, g.byte_class[int(b)])
+    return false if (n <= 0)
+    commit(st.stacks, st.prefix_hashes, st.scratch.live, range(at.y, at.y + n))
+    return true
+}
+
+def lr_probe_start(st : LrStack; var fr : LrFrontier) : range {
+    //! Starts a probe of `st` in `fr`: the range it returns stands for
+    //! the state as it is. A probe reads `st` and never writes it; it
+    //! stays valid until `st` moves.
+    return frontier_reset(fr, st.stacks)
+}
+
+def lr_probe_step(g : Grammar; st : LrStack; var fr : LrFrontier; at : range; b : uint8) : range {
+    //! The probe `at` one byte further: the range that stands for the
+    //! state after `b`, empty when `b` is refused. Ranges are handed out
+    //! in order, so the ones that came before `at` stay valid.
+    let first = length(fr.live.base)
+    return range(first, first) if (!empty(g.err) || at.x == at.y)
+    let n = frontier_step(g, st.stacks, st.prefix_hashes, fr, at, g.byte_class[int(b)])
+    if (n <= 0) {
+        frontier_truncate(fr, first)
+        return range(first, first)
+    }
+    return range(first, first + n)
+}
+
+//! Whether the input may end at the probe `at`.
+def lr_probe_at_end(g : Grammar; st : LrStack; var fr : LrFrontier; at : range) : bool {
+    return false if (!empty(g.err) || at.x == at.y)
+    let first = length(fr.live.base)
+    let n = frontier_step(g, st.stacks, st.prefix_hashes, fr, at, g.nclasses)
+    frontier_truncate(fr, first)
+    return n > 0
+}
+
+def lr_probe_rewind(var fr : LrFrontier; at : range) {
+    //! Forgets every range handed out after `at`: the walk goes back to
+    //! `at` and may step it again.
+    frontier_truncate(fr, at.y)
+}
+
+def lr_at_end(g : Grammar; st : LrStack) : bool {
+    //! Whether the prefix fed so far is a complete sentence (the end of
+    //! input is acceptable here).
+    var inscope fr : LrFrontier
+    return lr_probe_at_end(g, st, fr, lr_probe_start(st, fr))
 }
 
 //! Whether `b` may come next, the state untouched.
 def lr_accepts(g : Grammar; st : LrStack; b : uint8) : bool {
+    var inscope fr : LrFrontier
+    let after = lr_probe_step(g, st, fr, lr_probe_start(st, fr), b)
+    return after.x != after.y
+}
+
+//! the range after every byte of `s` from the range `start`, empty
+//! when a byte is refused
+def private frontier_walk(g : Grammar; stacks : array<array<int>>;
+                          prefix_hashes : array<array<uint64>>; var fr : LrFrontier;
+                          start : range; s : string) : range {
+    var at = start
+    peek_data(s) $(d : array<uint8> const#) {
+        for (b in d) {
+            let first = length(fr.live.base)
+            let n = frontier_step(g, stacks, prefix_hashes, fr, at, g.byte_class[int(b)])
+            at = range(first, first + max(n, 0))
+            break if (n <= 0)
+        }
+    }
+    return at
+}
+
+def lr_accepts_bytes(g : Grammar; st : LrStack; var fr : LrFrontier; s : string) : bool {
+    //! Whether every byte of `s` may come next in turn, the state
+    //! untouched: the whole-token probe a sampler asks per candidate.
+    //! `fr` is the caller's, so a thousand probes allocate nothing.
     return false if (!empty(g.err))
-    let next <- advance(g, st, g.byte_class[int(b)])
-    return !empty(next.stacks)
+    let after = frontier_walk(g, st.stacks, st.prefix_hashes, fr, lr_probe_start(st, fr), s)
+    return after.x != after.y
 }
 
 //! The set of bytes that may come next.
 def lr_next_bytes(g : Grammar; st : LrStack) : ByteSet {
     var out : ByteSet
     return out if (!empty(g.err))
-    var by_class : table<int; bool>
+    var inscope fr : LrFrontier
+    let at = lr_probe_start(st, fr)
+    var by_class : array<int>
+    by_class |> resize(g.nclasses)
     for (b in range(256)) {
         let cls = g.byte_class[b]
-        if (!(by_class |> key_exists(cls))) {
-            let next <- advance(g, st, cls)
-            by_class[cls] = !empty(next.stacks)
+        if (by_class[cls] == 0) {
+            let first = length(fr.live.base)
+            let n = frontier_step(g, st.stacks, st.prefix_hashes, fr, at, cls)
+            frontier_truncate(fr, first)
+            by_class[cls] = n > 0 ? 1 : -1
         }
-        out[b] = by_class[cls]
+        out[b] = by_class[cls] > 0
     }
     return out
 }
 
-//! Feed every byte of `s`: true when all were accepted (the state advanced past them), false and the
-//! state unchanged otherwise - the whole-token probe a sampler asks per candidate.
-def lr_step_bytes(g : Grammar; var st : LrStack; s : string) : bool {
-    var probe : LrStack
-    probe.stacks := st.stacks
+//! the most bytes `lr_step_bytes` decides as one probe
+let private LR_PROBE_BYTES = 64
+
+//! feeds `s` byte by byte; false at the first refused byte, the bytes
+//! before it stay fed
+def private feed_each(g : Grammar; var st : LrStack; s : string) : bool {
     var ok = true
     peek_data(s) $(d : array<uint8> const#) {
         for (b in d) {
-            if (!lr_step(g, probe, b)) {
+            if (!lr_step(g, st, b)) {
                 ok = false
                 break
             }
         }
     }
-    if (ok) {
-        st.stacks <- probe.stacks
-    }
     return ok
+}
+
+//! feeds a long `s` on the state itself, under a copy to go back to
+//! when a byte is refused
+def private step_bytes_in_place(g : Grammar; var st : LrStack; s : string) : bool {
+    var saved_stacks := st.stacks
+    var saved_hashes := st.prefix_hashes
+    if (feed_each(g, st, s)) {
+        delete saved_stacks
+        delete saved_hashes
+        return true
+    }
+    delete st.stacks
+    delete st.prefix_hashes
+    st.stacks <- saved_stacks
+    st.prefix_hashes <- saved_hashes
+    return false
+}
+
+def lr_step_bytes(g : Grammar; var st : LrStack; s : string) : bool {
+    //! Feed every byte of `s`: true when all were accepted (the state
+    //! advanced past them), false and the state unchanged otherwise.
+    return false if (!empty(g.err) || empty(st.stacks))
+    return true if (empty(s))
+    return step_bytes_in_place(g, st, s) if (length(s) > LR_PROBE_BYTES)
+    let start = frontier_reset(st.scratch, st.stacks)
+    let after = frontier_walk(g, st.stacks, st.prefix_hashes, st.scratch, start, s)
+    return false if (after.x == after.y)
+    commit(st.stacks, st.prefix_hashes, st.scratch.live, after)
+    return true
 }
 
 //! Whether the whole string `s` is a sentence of the grammar.
 def lr_matches(g : Grammar; s : string) : bool {
-    var st <- lr_start(g)
-    return lr_step_bytes(g, st, s) && lr_at_end(g, st)
+    var inscope st <- lr_start(g)
+    return feed_each(g, st, s) && lr_at_end(g, st)
 }

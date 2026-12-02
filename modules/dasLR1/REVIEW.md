@@ -17,11 +17,6 @@ no sentence can be completed (`ARCHITECTURE.md#viable-prefix`).
 others is a defect** - keep the cell's first action in `action` and every other in `alt`, keyed by the
 cell index, and let the stack set carry them (`ARCHITECTURE.md#stack-set`).
 
-**A diff that makes a public `lr_*` function answer whether a byte may come next, or whether the input may
-end, other than through the stacks' reduce chains to a shift (or to the accept action on the end-of-input
-column) is a defect** - a sampler masks tokens through these answers and never undoes an emitted prefix
-(`ARCHITECTURE.md#viable-prefix`).
-
 **A diff that makes the acceptor drop a live stack when the set would pass `LR_MAX_STACKS` is a defect** -
 refuse the byte and leave the set as it was (`ARCHITECTURE.md#stack-set`).
 

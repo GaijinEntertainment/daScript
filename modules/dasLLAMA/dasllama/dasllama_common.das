@@ -3212,6 +3212,13 @@ struct SamplingParams {
 class TokenConstraint {
     def abstract admits(tok : int64) : bool
     def abstract commit(tok : int64) : void
+    def admit_all(var ok : array<bool>) : void {
+        //! `ok[tok]` = `admits(tok)` for the whole row, in one call: a constraint that can answer for every
+        //! token at once overrides it
+        for (flag, tok in ok, count()) {
+            flag = admits(int64(tok))
+        }
+    }
 }
 
 //! The owner of a constraint: a request, then the stream that admits it. Freed with its holder, so no
@@ -3293,8 +3300,9 @@ struct Session {
     rng : int4                // sampling RNG state (seeded in make_run_state; reseed via set_seed)
     recent : array<int64>     // recently generated tokens, for the repetition penalty
     sample_scratch : array<float>  // vocab-sized scratch for the reference sampler (top-k off)
-    @scratch @exact_size cand : array<SampleCand>   //! the top-k sampler's candidate list, a reused buffer: the k largest logits (ties at the k-th kept), ascending by id after selection; the whole row when a constraint refuses every candidate
+    @scratch @exact_size cand : array<SampleCand>   //! the top-k sampler's candidate list, a reused buffer: the k largest logits (ties at the k-th kept), ascending by id after selection
     @scratch @exact_size cand_full : array<SampleCand>   //! a constrained draw's copy of the candidates' logits: the draw runs unconstrained first, and a refused pick refilters from this copy
+    @scratch @exact_size admitted : array<bool>   //! a constrained pick's whole-row answer: the tokens the constraint admits
     sampled : bool            //! the last sample_'s pick can differ from the raw argmax (a temperature, a penalty at temp 0, or a constraint - not a bare argmax): the Metal driver's greedy chain stands down
     @do_not_delete spec_params : SamplingParams?   //! the caller's sampler, set before a speculative round for its accept walk to draw with; null or a bare argmax (temp <= 0, penalties off) keeps the argmax-match walk
     mtp_pre_drawn : bool           //! the accept walk drew this session's next token already: the next sample_ returns mtp_pre_tok and clears this

@@ -561,14 +561,6 @@ def private more_digits(var w : StringBuilderWriter; min_digits, max_digits : in
 def private tail_of(ds : array<int>; from : int) : array<int> =>
     <- [for (i in range(from, length(ds))); ds[i]]
 
-def private same_digits(a, b : array<int>) : bool {
-    return false if (length(a) != length(b))
-    for (x, y in a, b) {
-        return false if (x != y)
-    }
-    return true
-}
-
 // the digit-by-digit alternatives of the integers from `from` to `to`, both digit strings of one
 // length (the converter's uniform_range)
 def private uniform_range(var w : StringBuilderWriter; from, to : array<int>) {
@@ -594,7 +586,7 @@ def private uniform_range(var w : StringBuilderWriter; from, to : array<int>) {
             let sub_nines <- repeat_digit('9', sub_len)
             var to_reached = false
             w |> write("(")
-            if (same_digits(from_sub, sub_zeros)) {
+            if (ints_equal(from_sub, sub_zeros)) {
                 digit_range(w, from[i], to[i] - 1)
                 w |> write(" ")
                 more_digits(w, sub_len, sub_len)
@@ -607,7 +599,7 @@ def private uniform_range(var w : StringBuilderWriter; from, to : array<int>) {
                 w |> write(")")
                 if (from[i] < to[i] - 1) {
                     w |> write(" | ")
-                    if (same_digits(to_sub, sub_nines)) {
+                    if (ints_equal(to_sub, sub_nines)) {
                         digit_range(w, from[i] + 1, to[i])
                         to_reached = true
                     } else {

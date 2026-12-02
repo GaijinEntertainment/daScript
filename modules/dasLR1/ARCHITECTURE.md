@@ -9,8 +9,13 @@ under `modules/`.
 ## File charters
 
 - `lr1/lr1.das` - the grammar data (`GrammarBuilder`, `Grammar`), the LALR(1) table builder and the
-  acceptor (`LrStack`, `lr_start`, `lr_step`, `lr_accepts`, `lr_at_end`, `lr_next_bytes`,
-  `lr_step_bytes`, `lr_matches`). Knows nothing of grammar text or schemas.
+  acceptor: the state (`LrStack`, `lr_start`), the calls that move it (`lr_step`, `lr_step_bytes`,
+  `lr_matches`), the questions that do not (`lr_accepts`, `lr_accepts_bytes`, `lr_at_end`,
+  `lr_next_bytes`) and the probe they are all made of (`LrFrontier`, `LrOverlays`, `lr_probe_start`,
+  `lr_probe_step`, `lr_probe_at_end`, `lr_probe_rewind`). Knows nothing of grammar text or schemas.
+- `lr1/trie.das` - byte strings by id as a trie (`LrTrie`, `lr_trie`) and the one walk that asks the
+  acceptor which of them may come next (`lr_admitted`). Knows nothing of tokens: a caller with a
+  vocabulary hands in each token's bytes.
 - `lr1/gbnf.das` - GBNF text to a `Grammar` (`gbnf_grammar`), the repetition cap `GBNF_REPEAT_CAP`
   and the hex-digit reader `hex_digit_value`. Owns the dialect: literals, classes, repetition
   suffixes, groups, comments, rule continuation. Never a parser of anything but grammar text.
@@ -39,13 +44,22 @@ is then a set of LR stacks (`LrStack.stacks`): at a conflicting cell it forks, a
 dies, and two stacks with the same states are one. The language accepted is exactly the grammar's, so a
 grammar author - a schema compiler, or a hand-written GBNF with adjacent optionals or repeated sets -
 never has to make the grammar LALR(1). A deterministic grammar runs one stack and pays nothing for the
-fork machinery. The set is capped at `LR_MAX_STACKS`: a byte whose reduce chains would grow it past the
-cap is refused and the set stays as it was, never trimmed, because a trimmed set could drop the one
+fork machinery. The set is capped at `LR_MAX_STACKS`: a byte whose reduce chains hold more readings than
+the cap at once, finished and still open together, is refused and the set stays as it was, never trimmed, because a trimmed set could drop the one
 stack that completes the sentence and later refuse a byte of the grammar's own language. The refusal
 is the acceptor's limit, not the grammar's: a grammar whose readings multiply along the input - a
-right-recursive rule with two spellings of the same byte - hits it after a few bytes, and so does a
-rule that derives the empty string through a cycle of itself. A grammar the schema compiler emits is
-deterministic and never comes near it.
+right-recursive rule with two spellings of the same byte - hits it after a few bytes. A grammar the
+schema compiler emits is deterministic and never comes near it.
+
+A reduce chain has two bounds of its own, because a chain reads no byte and so nothing else ends it. A
+rule that derives the empty string through itself on the right (`a ::= b a | ""`, `b ::= ""`) pushes a
+state per turn for ever: a chain that stands more states above its lowest point than the grammar has
+states has passed some state twice with nothing read between, and the byte is refused as it is at the
+cap. A cycle of unit rules (`a ::= b`, `b ::= a`) comes back to a stack it already held, and that
+chain ends there - the stack it would reach again is already walked. Such a cycle always passes a
+conflicting cell, where going round once more and leaving the cycle are both actions, so the stacks a
+fork has walked are the only memory a step needs. Counting reduces would not do for either: a right-recursive rule unwinds one reduce per byte it read when the input ends, thousands
+of them in one legitimate chain.
 
 ## The viable-prefix property {#viable-prefix}
 
@@ -59,12 +73,35 @@ end-of-input column the same way, through the reduce chains, so a stop token is 
 the sentence is complete; `lr_accepts` and `lr_next_bytes` answer for a byte, or for all 256, over the
 same chains without moving the set.
 
-## Probing on a copy
+## A byte is decided on an overlay {#overlay}
 
-`lr_step` moves the stack set; a probe for "may these bytes come next" copies `LrStack.stacks` and
-steps the copy (`lr_step_bytes` on the copy, as the server's token constraint does). The copy is the
-whole state - the tables are read-only - so a probe costs the stacks' depth and nothing else, and the
-sampler can probe a thousand candidates against one state.
+No step writes a live stack while it decides its byte. A stack under decision is an overlay: the first
+`keep` states of a live stack, then a few states of its own. A reduce pops the overlay's own states
+first and lowers `keep` after that, a goto or a shift pushes onto its own states, and the live stack
+under it is only read. The cost of deciding a byte is then the length of its reduce chain plus the
+overlay's own states, whatever the depth of the stack - copying the stack per byte would make a grammar
+whose stack grows with the input quadratic in it. The one cost that does follow the depth is a merge of
+two overlays that stand on different live stacks: they are compared down both stacks, so a grammar that
+forks and merges on every byte of a deep structure pays the depth a merge.
+
+A set of overlays is a frontier (`LrFrontier`). A step appends the overlays after the byte and
+rewrites none, so every earlier set stays valid and going back is a truncation. `lr_step` is one step
+and a commit: where a live stack ends up under one overlay it is rewritten at its top in place, and
+only a stack that really forked is copied. The questions (`lr_accepts`, `lr_accepts_bytes`,
+`lr_at_end`, `lr_next_bytes`) are the same step with no commit, so they agree with `lr_step` byte for
+byte, the cap included. `lr_step_bytes` decides a string of up to `LR_PROBE_BYTES` bytes as one probe
+and commits once; a longer one is stepped on the state itself under a copy to go back to, since an
+overlay's own states grow with the string and every byte walks them.
+
+Two overlays are one stack when their states are equal, on whichever live stacks they stand. Each live
+stack keeps the hash of each of its prefixes (`LrStack.prefix_hashes`), so an overlay's hash is its base
+prefix's hash folded with its own few states; equal hashes are then compared state by state, because a
+wrong merge would drop a live stack. A deterministic grammar never forks and looks up no hash.
+
+The trie walk (`lr_admitted`) is this probe over many strings at once: one range of overlays a trie
+depth, a step a byte, a truncation on the way back up, and a refused byte closes the whole subtree
+under it. Its cost follows the strings the grammar admits at this state, so a strict state answers for
+a whole vocabulary in a few steps.
 
 ## GBNF, the dialect read
 
