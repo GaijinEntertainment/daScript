@@ -12,6 +12,7 @@ Right child node
 Subexpression node
 Next node in the list
 Character set for character class matching
+Set: written negated, ``[^...]``
 Index for character class matching
 Minimum repetition count for counted quantifiers
 Maximum repetition count for counted quantifiers (-1 means unlimited)

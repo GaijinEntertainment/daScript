@@ -29,7 +29,8 @@ Supported syntax:
 - ``(?=...)`` — positive lookahead assertion
 - ``(?!...)`` — negative lookahead assertion
 - ``|`` — alternation; an alternative may be empty (``a|``, ``(b|)``), and so may a group (``()``)
-- ``[abc]``, ``[a-z]``, ``[^abc]`` — character sets (negated with ``^``)
+- ``[abc]``, ``[a-z]``, ``[^abc]`` — character sets (negated with ``^``); a ``-`` is a range only
+  between two single characters and a literal at the edge of a set (``[+*-]``, ``[-+*]``)
 - ``\w`` ``\W`` — word / non-word characters
 - ``\d`` ``\D`` — digit / non-digit characters
 - ``\s`` ``\S`` — whitespace / non-whitespace characters

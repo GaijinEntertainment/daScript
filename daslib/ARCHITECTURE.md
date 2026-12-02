@@ -9,6 +9,7 @@ Companion documents carry separate concerns.
 - `ARCHITECTURE_LINQ.md` - the in-memory linq family (linq, linq_boost, linq_das); `ARCHITECTURE_LINQ_FOLD.md` - the `_fold` splice kernel, `ARCHITECTURE_LINQ_FOLD_SOURCES.md` - its array, decs, json, table and sql adapters; `ARCHITECTURE_SQL_LINQ.md` - sql_linq and sql_migrate.
 - `ARCHITECTURE_CURSOR.md` - sec. 40: ast_cursor, the cursor module the LSP and MCP navigation tools share.
 - `ARCHITECTURE_SYNTAX.md` - sec. 42: the raw assignment spellings, the formatter / printer / builtin sides of the lexer, parser and inference pairs.
+- `ARCHITECTURE_REGEX.md` - sec. 23: regex, the backtracking matcher and its captures.
 - `ARCHITECTURE_MEMORY.md` - sec. 43: runtime memory snapshots; `ARCHITECTURE_RST.md` - sec. 44: rst_comment, the `//!` reader's require closure.
 
 ## 8. ast_verify {#ast-verify}
@@ -114,15 +115,6 @@ Companion documents carry separate concerns.
 
 - **Instrumentation is `generated`** (lint-invisible, inliner-safe) and asserts become
   verify so their spliced counters survive release.
-
-## 23. regex
-
-- **Zero-width nodes (lookahead, Bos/Eos, word boundaries) leave `subexpr.next` null on
-  purpose** - chaining them would consume the continuation.
-- **The literal matchers compare byte-by-byte and return on the first mismatch** - a
-  fixed-`textLen` block compare (memcmp) reads past the terminator whenever the terminator
-  falls before the literal's last byte (the tail at least two bytes shorter than the
-  literal).
 
 ## 24. debugger
 

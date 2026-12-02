@@ -132,6 +132,7 @@ Square brackets define a set of characters to match:
 - ``[a-z]`` — matches a range
 - ``[^abc]`` — negated set (matches anything NOT listed)
 - ``[\d_]`` — shorthand classes work inside sets
+- ``[+*-]``, ``[-+*]`` — a ``-`` first or last in a set is a literal dash
 
 ::
 

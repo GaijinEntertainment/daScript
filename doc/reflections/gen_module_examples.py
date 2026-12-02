@@ -1197,7 +1197,8 @@ Supported syntax:
 - ``(?:...)`` — non-capturing group
 - ``(?P<name>...)`` — named capturing group
 - ``|`` — alternation
-- ``[abc]``, ``[a-z]``, ``[^abc]`` — character sets (negated with ``^``)
+- ``[abc]``, ``[a-z]``, ``[^abc]`` — character sets (negated with ``^``); a ``-`` is a range only
+  between two single characters and a literal at the edge of a set (``[+*-]``, ``[-+*]``)
 - ``\\w`` ``\\W`` — word / non-word characters
 - ``\\d`` ``\\D`` — digit / non-digit characters
 - ``\\s`` ``\\S`` — whitespace / non-whitespace characters

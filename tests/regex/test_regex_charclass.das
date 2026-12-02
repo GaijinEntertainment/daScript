@@ -2,6 +2,7 @@ options gen2
 options no_unused_function_arguments = false
 options no_unused_block_arguments = false
 require dastest/testing_boost public
+require daslib/regex
 require _regex_test_helpers
 
 // ── \w (word characters) ────────────────────────────────────
@@ -169,4 +170,85 @@ def test_classes_in_sets(t : T?) {
     t |> run("\\w in set") @(t : T?) {
         t |> equal(regex_test_match("[\\w.]+", "foo.bar"), 7)
     }
+}
+
+[test(description = "a dash is a literal at the edge of a set: last, first, first after ^, right after a range and after a class escape")]
+def test_set_dash_at_the_edge_is_a_literal(t : T?) {
+    t |> run("last") @(t : T?) {
+        t |> equal(regex_test_match("[+*-]", "-"), 1)
+        t |> equal(regex_test_match("[+*-]", "+"), 1)
+        t |> equal(regex_test_match("[+*/=;()\{\}-]", "-"), 1)
+    }
+    t |> run("first") @(t : T?) {
+        t |> equal(regex_test_match("[-+*]", "-"), 1)
+        t |> equal(regex_test_match("[-+*]", "*"), 1)
+    }
+    t |> run("first after ^") @(t : T?) {
+        t |> equal(regex_test_match("[^-a]", "-"), -1)
+        t |> equal(regex_test_match("[^-a]", "a"), -1)
+        t |> equal(regex_test_match("[^-a]", "b"), 1)
+    }
+    t |> run("after a range") @(t : T?) {
+        for (text in ["a", "b", "-", "c"]) {
+            t |> equal(regex_test_match("[a-b-c]", text), 1, text)
+        }
+        t |> equal(regex_test_match("[a-b-c]", "d"), -1)
+    }
+    t |> run("after a class escape, last") @(t : T?) {
+        t |> equal(regex_test_match("[\\d-]", "5"), 1)
+        t |> equal(regex_test_match("[\\d-]", "-"), 1)
+    }
+    t |> run("an escaped dash stays a literal") @(t : T?) {
+        t |> equal(regex_test_match("[a\\-z]", "-"), 1)
+        t |> equal(regex_test_match("[a\\-z]", "m"), -1)
+    }
+}
+
+[test(description = "a dash between two single characters is a range, a dash itself and an escaped character included as an end")]
+def test_set_dash_between_two_characters_is_a_range(t : T?) {
+    t |> run("a range that starts at a dash") @(t : T?) {
+        for (text in ["-", ".", "/"]) {
+            t |> equal(regex_test_match("[--/]", text), 1, text)
+        }
+        t |> equal(regex_test_match("[--/]", "0"), -1)
+    }
+    t |> run("a range that ends at a dash") @(t : T?) {
+        for (text in ["+", ",", "-"]) {
+            t |> equal(regex_test_match("[+--]", text), 1, text)
+        }
+        t |> equal(regex_test_match("[+--]", "."), -1)
+    }
+    t |> run("an escaped character ends a range") @(t : T?) {
+        t |> equal(regex_test_match("[!-\\/]", "#"), 1)
+        t |> equal(regex_test_match("[!-\\/]", "/"), 1)
+        t |> equal(regex_test_match("[!-\\/]", "0"), -1)
+    }
+}
+
+[test(description = "a range out of order, and a range with a class escape at either end, do not compile")]
+def test_malformed_set_range_does_not_compile(t : T?) {
+    for (pattern in ["[z-a]", "[a--]", "[\\d-x]", "[a\\d-x]", "[a-\\d]", "[\\d--]"]) {
+        var re : Regex
+        t |> success(!regex_compile(re, pattern), pattern)
+    }
+}
+
+[test(description = "a class escape followed by a range, then a literal dash, compiles: the range closes what the class opened")]
+def test_set_range_after_a_class_escape(t : T?) {
+    for (text in ["5", "a", "b", "c", "-", "x"]) {
+        t |> equal(regex_test_match("[\\da-c-x]", text), 1, text)
+    }
+    t |> equal(regex_test_match("[\\da-c-x]", "d"), -1)
+}
+
+[test(description = "a hex escape takes one or two hex digits; with none it does not compile, inside a set and outside one")]
+def test_hex_escape_needs_a_digit(t : T?) {
+    for (pattern in ["\\xg", "[\\xg]", "\\x", "[\\x]"]) {
+        var re : Regex
+        t |> success(!regex_compile(re, pattern), pattern)
+    }
+    t |> equal(regex_test_match("\\x41", "A"), 1)
+    t |> equal(regex_test_match("[\\x41]", "A"), 1)
+    t |> equal(regex_test_match("\\x9", "\t"), 1)
+    t |> equal(regex_test_match("[\\x9]", "\t"), 1)
 }

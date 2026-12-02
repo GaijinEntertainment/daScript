@@ -4,18 +4,18 @@
 docs: `ARCHITECTURE.md`, `ARCHITECTURE_CAPI.md`, `ARCHITECTURE_CURSOR.md`, `ARCHITECTURE_EMIT.md`,
 `ARCHITECTURE_JOBQUE.md`, `ARCHITECTURE_LINQ.md`, `ARCHITECTURE_LINQ_FOLD.md`,
 `ARCHITECTURE_LINQ_FOLD_SOURCES.md`, `ARCHITECTURE_LINT.md`, `ARCHITECTURE_MEMORY.md`,
-`ARCHITECTURE_RST.md`, `ARCHITECTURE_SHADER.md`, `ARCHITECTURE_SQL_LINQ.md`,
-`ARCHITECTURE_STYLE_LINT.md`, `ARCHITECTURE_SYNTAX.md`. A diff touching the linq family -
-`linq*.das`, `sql_*.das` - applies `REVIEW_LINQ.md` too. A diff that changes compile-time
-AST-building code - a class deriving an `Ast*Annotation` or `Ast*Macro`; an `AstVisitor` a macro
-or an annotation runs at compile time whose visit method creates an AST node or returns a node
-other than the one it received; any `AstVisitor` in `aot_cpp.das`; a `[macro_function]`; or any
-function that calls `qmacro*`, `apply_template`, `macro_error`, or `macro_sticky_error` - applies
-`REVIEW_MACROS.md` too. A diff touching `daspkg.das` - the functions a `.das_package` manifest
-body calls - applies `utils/daspkg/REVIEW.md` (repo root) too. A diff touching
-`shader_lingua_franca.das` or `shader_emit_common.das` - the declarations and helpers the shader
-emitters share - applies `modules/REVIEW_SHADER_EMITTERS.md` (repo root) too. A diff touching a
-file listed in `RULE_MODULES` of `utils/lint/REVIEW.das` (repo root) applies
+`ARCHITECTURE_REGEX.md`, `ARCHITECTURE_RST.md`, `ARCHITECTURE_SHADER.md`,
+`ARCHITECTURE_SQL_LINQ.md`, `ARCHITECTURE_STYLE_LINT.md`, `ARCHITECTURE_SYNTAX.md`. A diff touching
+the linq family - `linq*.das`, `sql_*.das` - applies `REVIEW_LINQ.md` too. A diff that changes
+compile-time AST-building code - a class deriving an `Ast*Annotation` or `Ast*Macro`; an
+`AstVisitor` a macro or an annotation runs at compile time whose visit method creates an AST node or
+returns a node other than the one it received; any `AstVisitor` in `aot_cpp.das`; a
+`[macro_function]`; or any function that calls `qmacro*`, `apply_template`, `macro_error`, or
+`macro_sticky_error` - applies `REVIEW_MACROS.md` too. A diff touching `daspkg.das` - the functions
+a `.das_package` manifest body calls - applies `utils/daspkg/REVIEW.md` (repo root) too. A diff
+touching `shader_lingua_franca.das` or `shader_emit_common.das` - the declarations and helpers the
+shader emitters share - applies `modules/REVIEW_SHADER_EMITTERS.md` (repo root) too. A diff touching
+a file listed in `RULE_MODULES` of `utils/lint/REVIEW.das` (repo root) applies
 `utils/lint/REVIEW.md` (repo root) too.
 
 **A diff that changes a `.das` here that an `AOT_*_MODULE_FILES` variable of
