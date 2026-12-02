@@ -14,6 +14,8 @@ require dasllama/dasllama_gguf   // set_nextn_head_, NEXTN_OFF_ASK: the NextN he
 require _override_probes   // decode_declines: the fake override's step
 require _kernel_census   // nolint:STYLE030,LINT019 - kernel_census_reset_vulkan, in the vulkan arms
 require _model_form   // own_load: the CPU-image cell loads a shell image of its own
+require _metal_blob_twin   // metal_home_seat, restore_metal_home: the Metal home a Metal-mode cell puts back
+require dasllama/dasllama_lever   // with_put_back: the Metal home put back however a Metal-mode cell leaves
 require dasllama/dasllama_sampling
 require dasllama/dasllama_gpu_resident
 require dasllama/dasllama_blocks   // rm_dev_serves - the formats the host reads a host layer's experts in, device layout
@@ -1698,18 +1700,13 @@ def private planar_shell_image(t : T?; path : string) {
     delete shell
 }
 
-//! `blk` under Metal mode `mode`, the mode, the kernel backend pin and both overrides put back after
+//! `blk` under Metal mode `mode`, the Metal home it found put back however `blk` leaves
 def private with_metal_mode(mode : MetalMode; blk : block<() : void>) {
-    let mode0 = get_metal_mode()
-    let seat = kernel_backend_seat()
-    let pf0 = active_prefill_override()
-    let dc0 = active_decode_override()
+    let seat = metal_home_seat()
     set_metal_mode(mode)
-    invoke(blk)
-    set_metal_mode(mode0)
-    select_prefill_override(pf0)
-    select_decode_override(dc0)
-    restore_kernel_backend(seat)
+    with_put_back($ {
+        restore_metal_home(seat)
+    }, blk)
 }
 
 //! a planar shell's image - the CPU home's - asked onto a GPU home: the map fails naming that a CPU-home image arms no GPU
