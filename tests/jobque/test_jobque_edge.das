@@ -4,7 +4,10 @@ options no_unused_block_arguments = false
 require dastest/testing_boost public
 require daslib/jobque_boost
 require daslib/fio
+require daslib/clargs
 require daslib/rtti
+require daslib/runtime_memory
+require daslib/strings_boost
 require strings
 
 struct IntVal {
@@ -176,16 +179,13 @@ def test_block_panic_releases_the_queue(t : T?) {
 
 [test(description = "A panic of a job that holds no wait group, recorded while a with_job_que block runs, is dropped when the block itself panics: the block's own panic reaches the recover around the block, the queue is released, and the next with_job_que block ends clean")]
 def test_block_panic_drops_a_recorded_job_panic(t : T?) {
-    var message = ""
-    try {
+    let message = panic_text() {
         with_job_que() {
             new_job() @() {
                 panic("the job's panic")
             }
             panic("the block's own panic")
         }
-    } recover {
-        message = clone_string(this_context().last_exception)
     }
     t |> success(find(message, "the block's own panic") >= 0, message)
     t |> success(!is_job_que_available(), "the queue the block opened is released")
@@ -296,26 +296,40 @@ def test_wait_group_block_panic_keeps_an_earlier_job_panic(t : T?) {
     }
 }
 
+//! the body of a job that holds primitive `p`: it outlives the end of
+//! the block that dispatched it, marks `finished`, then lets `p` go
+def hold_then_finish(var p : auto(TT)?&; var finished : int?) {
+    sleep(100u)
+    *finished = 1
+    let_go(p)
+}
+
+def let_go(var p : SeqBox?&) {
+    p |> seq_box_release
+}
+
+def let_go(var p : auto(TT)?&) {
+    p |> release
+}
+
 //! runs `open` - a with_* block that dispatches a job holding its
-//! primitive, then panics - under a try/recover, and checks the job
-//! finished before the primitive died, the tracking list is back
-//! where it was, and a lock box and a channel opened after it work
-def check_block_panic_outlives_its_job(t : T?; open : block<(var finished : int?) : void>) {
+//! primitive and then panics or ends - and checks it raised a panic
+//! holding `expected` ("" for any), the job finished first, the
+//! tracking list is back where it was, and later primitives work
+def check_block_outlives_its_job(t : T?; expected : string;
+                                 open : block<(var finished : int?) : void>) {
     with_job_que() {
         let before = count_jobque_leaks()
         var finished : array<int>
         finished |> resize(1)
-        var caught = false
-        try {
+        let message = panic_text() {
             invoke(open, unsafe(addr(finished[0])))
-        } recover {
-            caught = true
         }
-        t |> success(caught, "the block's panic reaches the recover around it")
+        t |> success(message != "" && find(message, expected) >= 0, message)
         t |> equal(finished[0], 1,
             "the job the block dispatched finished before its primitive died")
         t |> equal(count_jobque_leaks(), before,
-            "the panicked primitive is gone from the tracking list")
+            "the primitive is gone from the tracking list")
         var got = 0
         with_lock_box() $(box) {
             box |> set(IntVal(v = 5))
@@ -337,137 +351,103 @@ def check_block_panic_outlives_its_job(t : T?; open : block<(var finished : int?
     }
 }
 
-[test(description = "A panic of a with_channel block, recovered outside it, waits for the job holding the channel before the channel dies and leaves no channel in the jobque tracking list, so later primitives work")]
-def test_with_channel_block_panic(t : T?) {
-    check_block_panic_outlives_its_job(t) $(var finished : int?) {
-        with_channel() $(ch) {
-            new_job() @() {
-                sleep(100u)
-                *finished = 1
-                ch |> release
+[test(description = "A panic of a with_channel, with_stream, with_seq_box or with_lock_box block, recovered outside it, waits for the job holding the primitive before the primitive dies and leaves it out of the jobque tracking list, so later primitives work")]
+def test_with_block_panic(t : T?) {
+    t |> run("with_channel") @(t : T?) {
+        check_block_outlives_its_job(t, "the block's own panic") $(var finished : int?) {
+            with_channel() $(ch) {
+                new_job() @() {
+                    hold_then_finish(ch, finished)
+                }
+                panic("the block's own panic")
             }
-            panic("the channel block's own panic")
         }
     }
-}
-
-[test(description = "A panic of a with_stream block, recovered outside it, waits for the job holding the stream before the stream dies and leaves no stream in the jobque tracking list, so later primitives work")]
-def test_with_stream_block_panic(t : T?) {
-    check_block_panic_outlives_its_job(t) $(var finished : int?) {
-        with_stream() $(st) {
-            new_job() @() {
-                sleep(100u)
-                *finished = 1
-                st |> release
+    t |> run("with_stream") @(t : T?) {
+        check_block_outlives_its_job(t, "the block's own panic") $(var finished : int?) {
+            with_stream() $(st) {
+                new_job() @() {
+                    hold_then_finish(st, finished)
+                }
+                panic("the block's own panic")
             }
-            panic("the stream block's own panic")
         }
     }
-}
-
-[test(description = "A panic of a with_seq_box block, recovered outside it, waits for the job holding the box before the box dies and leaves no seq box in the jobque tracking list, so later primitives work")]
-def test_with_seq_box_block_panic(t : T?) {
-    check_block_panic_outlives_its_job(t) $(var finished : int?) {
-        with_seq_box() $(box) {
-            new_job() @() {
-                sleep(100u)
-                *finished = 1
-                box |> seq_box_release
+    t |> run("with_seq_box") @(t : T?) {
+        check_block_outlives_its_job(t, "the block's own panic") $(var finished : int?) {
+            with_seq_box() $(box) {
+                new_job() @() {
+                    hold_then_finish(box, finished)
+                }
+                panic("the block's own panic")
             }
-            panic("the seq box block's own panic")
         }
     }
-}
-
-[test(description = "A panic of a with_lock_box block, recovered outside it, waits for the job holding the box before the box dies and leaves no lock box in the jobque tracking list, so later primitives work")]
-def test_with_lock_box_block_panic(t : T?) {
-    check_block_panic_outlives_its_job(t) $(var finished : int?) {
-        with_lock_box() $(box) {
-            new_job() @() {
-                sleep(100u)
-                *finished = 1
-                box |> release
+    t |> run("with_lock_box") @(t : T?) {
+        check_block_outlives_its_job(t, "the block's own panic") $(var finished : int?) {
+            with_lock_box() $(box) {
+                new_job() @() {
+                    hold_then_finish(box, finished)
+                }
+                panic("the block's own panic")
             }
-            panic("the lock box block's own panic")
         }
     }
 }
 
 [test(description = "A with_channel or with_wait_group block that ends while a job still holds its primitive raises the deleted-while-being-used panic only after the job released it, and leaves the jobque tracking list as it found it")]
 def test_with_block_ending_while_referenced(t : T?) {
+    let expected = "synch primitive deleted while being used (ref=1)"
     t |> run("with_channel") @(t : T?) {
-        check_ended_while_referenced(t) $(var finished : int?) {
+        check_block_outlives_its_job(t, expected) $(var finished : int?) {
             with_channel() $(ch) {
                 new_job() @() {
-                    sleep(100u)
-                    *finished = 1
-                    ch |> release
+                    hold_then_finish(ch, finished)
                 }
             }
         }
     }
     t |> run("with_wait_group") @(t : T?) {
-        check_ended_while_referenced(t) $(var finished : int?) {
+        check_block_outlives_its_job(t, expected) $(var finished : int?) {
             with_wait_group() $(wg) {
                 new_job() @() {
-                    sleep(100u)
-                    *finished = 1
-                    wg |> release
+                    hold_then_finish(wg, finished)
                 }
             }
         }
     }
 }
 
-//! runs `open` - a with_* block that dispatches a job holding its
-//! primitive and ends without waiting for it - under a try/recover
-def check_ended_while_referenced(t : T?; open : block<(var finished : int?) : void>) {
-    with_job_que() {
+//! pushes two items into a fresh channel, runs `drain` on it with a
+//! panicking callback, and checks the drained items are freed
+def check_drain_panic_frees(t : T?; drain : block<(var ch : Channel?) : void>) {
+    with_channel() $(ch) {
+        ch |> push_clone(IntVal(v = 1))
+        ch |> push_clone(IntVal(v = 2))
         let before = count_jobque_leaks()
-        var finished : array<int>
-        finished |> resize(1)
-        var message = ""
-        try {
-            invoke(open, unsafe(addr(finished[0])))
-        } recover {
-            message = clone_string(this_context().last_exception)
+        let message = panic_text() {
+            invoke(drain, ch)
         }
-        let expected = "synch primitive deleted while being used (ref=1)"
-        t |> success(find(message, expected) >= 0, message)
-        t |> equal(finished[0], 1, "the job released the primitive before the block's panic")
-        t |> equal(count_jobque_leaks(), before, "the primitive is gone from the tracking list")
-        delete finished
+        t |> success(message != "", "the callback's panic reaches the recover")
+        t |> equal(count_jobque_leaks(), before - 2ul, "the drained items are freed")
+        t |> equal(ch.total, 0)
     }
 }
 
 [test(description = "A panic in a channel gather or gather_ex callback, recovered, frees the items the gather drained, and gather_and_forward still forwards them, so the jobque tracking list holds no drained item")]
 def test_channel_gather_panic(t : T?) {
     t |> run("gather") @(t : T?) {
-        with_channel() $(ch) {
-            ch |> push_clone(IntVal(v = 1))
-            ch |> push_clone(IntVal(v = 2))
-            let before = count_jobque_leaks()
-            try {
-                ch |> gather() $(_v : IntVal#) {
-                    panic("gather")
-                }
-            } recover {}
-            t |> equal(count_jobque_leaks(), before - 2ul, "the drained items are freed")
-            t |> equal(ch.total, 0)
+        check_drain_panic_frees(t) $(var ch : Channel?) {
+            ch |> gather() $(_v : IntVal#) {
+                panic("gather")
+            }
         }
     }
     t |> run("gather_ex") @(t : T?) {
-        with_channel() $(ch) {
-            ch |> push_clone(IntVal(v = 1))
-            ch |> push_clone(IntVal(v = 2))
-            let before = count_jobque_leaks()
-            try {
-                ch |> gather_ex() $(_v : IntVal#; _info : TypeInfo const?; var _ctx : Context) {
-                    panic("gather_ex")
-                }
-            } recover {}
-            t |> equal(count_jobque_leaks(), before - 2ul, "the drained items are freed")
-            t |> equal(ch.total, 0)
+        check_drain_panic_frees(t) $(var ch : Channel?) {
+            ch |> gather_ex() $(_v : IntVal#; _info : TypeInfo const?; var _ctx : Context) {
+                panic("gather_ex")
+            }
         }
     }
     t |> run("gather_and_forward") @(t : T?) {
@@ -475,11 +455,12 @@ def test_channel_gather_panic(t : T?) {
             with_channel() $(dst) {
                 src |> push_clone(IntVal(v = 1))
                 src |> push_clone(IntVal(v = 2))
-                try {
+                let message = panic_text() {
                     src |> gather_and_forward(dst) $(_v : IntVal#) {
                         panic("gather_and_forward")
                     }
-                } recover {}
+                }
+                t |> success(message != "", "the callback's panic reaches the recover")
                 t |> equal(src.total, 0)
                 t |> equal(dst.total, 2, "the drained items are forwarded")
             }
@@ -494,53 +475,48 @@ def test_stream_pop_panic(t : T?) {
         for (_ in range(4)) {
             st |> push(bytes)
         }
-        var caught = 0
-        try {
+        let pop_panic = panic_text() {
             st |> pop() $(_view : array<uint8># -const) {
                 panic("pop")
             }
-        } recover {
-            caught++
         }
-        try {
+        t |> equal(pop_panic, "pop")
+        let try_pop_panic = panic_text() {
             st |> try_pop() $(_view : array<uint8># -const) {
                 panic("try_pop")
             }
-        } recover {
-            caught++
         }
-        try {
+        t |> equal(try_pop_panic, "try_pop")
+        let pop_with_timeout_panic = panic_text() {
             st |> pop_with_timeout(100) $(_view : array<uint8># -const) {
                 panic("pop_with_timeout")
             }
-        } recover {
-            caught++
         }
+        t |> equal(pop_with_timeout_panic, "pop_with_timeout")
         t |> equal(st.total, 1)
-        try {
+        let gather_panic = panic_text() {
             st |> gather() $(_view : array<uint8># -const) {
                 panic("gather")
             }
-        } recover {
-            caught++
         }
-        t |> equal(caught, 4)
+        t |> equal(gather_panic, "gather")
         t |> equal(st.total, 0)
         st |> push(bytes)
         t |> equal(st.total, 1, "the stream still takes pushes")
     }
 }
 
-//! the panic text a recover around `blk` catches, or "" when it ends
-//! clean
-def recovered_panic(blk : block<() : void>) : string {
-    var message = ""
-    try {
-        invoke(blk)
-    } recover {
-        message = clone_string(this_context().last_exception)
+//! dispatches a job holding `wg` that panics with "job <tag> panics",
+//! and joins it: the panic is in `wg`'s record when this returns
+def panic_job_into(var wg : JobStatus?; tag : int) {
+    wg |> append(1)
+    new_job() @() {
+        if (wg != null) {
+            panic("job {tag} panics")
+        }
+        wg |> notify_and_release
     }
-    return message
+    wg |> join
 }
 
 [test(description = "Of two nested wait groups, the one whose job panicked raises that job's panic at its own end and the other ends clean, whichever group ends first")]
@@ -548,130 +524,121 @@ def test_nested_groups_raise_their_own_job_panic(t : T?) {
     with_job_que() {
         t |> run("the inner group's job panics") @(t : T?) {
             var inner = ""
-            let outer = recovered_panic() {
+            let outer = panic_text() {
                 with_wait_group() $(_outer) {
-                    inner = recovered_panic() {
+                    inner = panic_text() {
                         with_wait_group() $(wg) {
-                            wg |> append(1)
-                            new_job() @() {
-                                if (wg != null) {
-                                    panic("the inner job's panic")
-                                }
-                                wg |> notify_and_release
-                            }
-                            wg |> join
+                            panic_job_into(wg, 1)
                         }
                     }
                 }
             }
-            t |> success(find(inner, "JOB EXCEPTION: the inner job's panic") >= 0, inner)
+            t |> success(find(inner, "JOB EXCEPTION: job 1 panics") >= 0, inner)
             t |> equal(outer, "", "the outer group ends clean")
         }
         t |> run("the outer group's job panics") @(t : T?) {
             var inner = "unset"
-            let outer = recovered_panic() {
+            let outer = panic_text() {
                 with_wait_group() $(wg) {
-                    wg |> append(1)
-                    new_job() @() {
-                        if (wg != null) {
-                            panic("the outer job's panic")
-                        }
-                        wg |> notify_and_release
-                    }
-                    wg |> join
-                    inner = recovered_panic() {
+                    panic_job_into(wg, 2)
+                    inner = panic_text() {
                         with_wait_group() $(_inner) {}
                     }
                 }
             }
             t |> equal(inner, "", "the inner group ends clean")
-            t |> success(find(outer, "JOB EXCEPTION: the outer job's panic") >= 0, outer)
+            t |> success(find(outer, "JOB EXCEPTION: job 2 panics") >= 0, outer)
         }
     }
 }
 
-[test(description = "A wait group on a thread whose job panics raises that panic on its thread when it ends, and a wait group the main thread ends in the meantime ends clean")]
+[test(description = "A wait group on a thread whose job has panicked raises that panic on its thread at its end, and a wait group the main thread ends after that panic and before that end ends clean")]
 def test_groups_on_two_threads_raise_their_own_job_panic(t : T?) {
     with_job_que() {
-        var thread_raised = 0
-        with_channel(1) $(ch) {
-            with_wait_group() $(wg) {
-                wg |> append(1)
-                new_job() @() {
-                    sleep(200u)
-                    wg |> notify_and_release
-                }
-                new_thread() @() {
-                    var raised = 0
-                    try {
-                        with_wait_group() $(tg) {
-                            tg |> append(1)
-                            new_job() @() {
-                                if (tg != null) {
-                                    panic("the thread group's job panic")
-                                }
-                                tg |> notify_and_release
+        var thread = ""
+        var main = "unset"
+        with_channel(1) $(panicked) {
+            with_channel(1) $(go) {
+                with_channel(1) $(result) {
+                    new_thread() @() {
+                        let message = panic_text() {
+                            with_wait_group() $(tg) {
+                                panic_job_into(tg, 3)
+                                panicked |> push_clone(IntVal(v = 1))
+                                panicked |> notify_and_release
+                                go |> for_each_clone() $(_v : IntVal#) {}
+                                go |> release
                             }
-                            sleep(400u)
-                            tg |> join
                         }
-                    } recover {
-                        raised = 1
+                        result |> push_clone(IntVal(v = find(message, "job 3 panics") >= 0 ? 1 : 0))
+                        result |> notify_and_release
                     }
-                    ch |> push_clone(IntVal(v = raised))
-                    ch |> notify_and_release
+                    panicked |> for_each_clone() $(_v : IntVal#) {}
+                    main = panic_text() {
+                        with_wait_group() $(_wg) {}
+                    }
+                    go |> push_clone(IntVal(v = 1))
+                    go |> notify
+                    result |> for_each_clone() $(v : IntVal#) {
+                        thread = v.v == 1 ? "raised" : "clean"
+                    }
                 }
-                wg |> join
-            }
-            ch |> for_each_clone() $(v : IntVal#) {
-                thread_raised = v.v
             }
         }
-        t |> equal(thread_raised, 1, "the thread's group raised its job's panic")
+        t |> equal(main, "", "the main thread's group, ended after the panic, ends clean")
+        t |> equal(thread, "raised", "the thread's group raised its job's panic")
     }
 }
 
-[test(description = "A wait group block's own panic drops only its own group's job panic: a job panic another group records while the block runs is raised by that group")]
+[test(description = "A wait group block's own panic drops only its own group's job panic: a job panic another group recorded is raised by that group")]
 def test_block_panic_keeps_another_groups_job_panic(t : T?) {
     with_job_que() {
         var inner = ""
-        let outer = recovered_panic() {
+        let outer = panic_text() {
             with_wait_group() $(wg) {
-                wg |> append(1)
-                new_job() @() {
-                    sleep(20u)
-                    if (wg != null) {
-                        panic("the outer job's panic")
-                    }
-                    wg |> notify_and_release
-                }
-                inner = recovered_panic() {
+                inner = panic_text() {
                     with_wait_group() $(_inner) {
-                        wg |> join
+                        panic_job_into(wg, 4)
                         panic("the inner block's own panic")
                     }
                 }
             }
         }
         t |> success(find(inner, "the inner block's own panic") >= 0, inner)
-        t |> success(find(outer, "JOB EXCEPTION: the outer job's panic") >= 0, outer)
+        t |> success(find(outer, "JOB EXCEPTION: job 4 panics") >= 0, outer)
     }
 }
 
-[test(description = "A job that holds no wait group panics into the queue: a wait group ending later does not raise it, and the with_job_que block raises it at its end")]
+//! the count of idle pooled fork contexts once the fork a job holds
+//! returns - after the worker recorded that job's panic - with `idle`
+//! read before the job was dispatched
+def idle_after_return(idle : uint64) : uint64 => idle == 0ul ? 1ul : idle
+
+[test(description = "A job that holds no wait group panics into the queue: a wait group that ends after the panic is recorded ends clean, and the with_job_que block raises the panic at its end")]
 def test_groupless_job_panic_surfaces_at_the_queue_end(t : T?) {
     var group = "unset"
-    let queue = recovered_panic() {
+    var recorded = false
+    let queue = panic_text() {
         with_job_que() {
+            set_jobque_fork_pool(true, false)
+            let idle = context_idle_forks().count
             new_job() @() {
                 panic("the lone job's panic")
             }
-            sleep(50u)
-            group = recovered_panic() {
+            for (_ in range(5000)) {
+                if (context_idle_forks().count == idle_after_return(idle)) {
+                    recorded = true
+                    break
+                }
+                sleep(1u)
+            }
+            group = panic_text() {
                 with_wait_group() $(_wg) {}
             }
         }
     }
+    set_jobque_fork_pool(false, false)
+    t |> success(recorded, "the job's fork returned, so its panic was recorded first")
     t |> equal(group, "", "the wait group ends clean")
     t |> success(find(queue, "JOB EXCEPTION: the lone job's panic") >= 0, queue)
 }
@@ -680,9 +647,9 @@ def test_groupless_job_panic_surfaces_at_the_queue_end(t : T?) {
 def test_job_capturing_two_groups_panics_into_both(t : T?) {
     with_job_que() {
         var inner = ""
-        let outer = recovered_panic() {
+        let outer = panic_text() {
             with_wait_group() $(a) {
-                inner = recovered_panic() {
+                inner = panic_text() {
                     with_wait_group() $(b) {
                         a |> append(1)
                         b |> append(1)
@@ -709,18 +676,84 @@ def test_created_group_raises_its_job_panic_at_removal(t : T?) {
     with_job_que() {
         let before = count_jobque_leaks()
         var status = job_status_create()
-        status |> append(1)
-        new_job() @() {
-            if (status != null) {
-                panic("the created group's job panic")
-            }
-            status |> notify_and_release
-        }
-        status |> join
-        let message = recovered_panic() {
+        panic_job_into(status, 5)
+        let message = panic_text() {
             unsafe(job_status_remove(status))
         }
-        t |> success(find(message, "JOB EXCEPTION: the created group's job panic") >= 0, message)
+        t |> success(find(message, "JOB EXCEPTION: job 5 panics") >= 0, message)
         t |> equal(count_jobque_leaks(), before, "the group is gone from the tracking list")
+    }
+}
+
+//! the panic fixture's exit code and output, in `mode`
+def run_panic_fixture(mode : string; var output : string&) : int {
+    var args <- [get_host_binary(), "-dasroot", get_das_root(), "-no-module-cache",
+        "{get_das_root()}/tests/jobque/_fixture_panic_parked_job.das"]
+    if (!empty(mode)) {
+        args |> push("--")
+        args |> push(mode)
+    }
+    return run_and_capture(args, output, 60.0)
+}
+
+[test(description = "A panic in main with a job or a detached thread still parked on a channel exits with the panic code -2 instead of hanging the teardown, and a panic with nothing running tears down as before with the same code, proven by child runs", timeout = 1200)]
+def panic_with_a_parked_job_exits(t : T?) {
+    let panicCode = get_running_platform_name() == "windows" ? -2 : 254
+    for (mode in ["", "thread"]) {
+        t |> run(empty(mode) ? "a parked que job" : "a parked detached thread") @(t : T?) {
+            var output : string
+            let result = run_panic_fixture(mode, output)
+            t |> equal(result, panicCode, output)
+            t |> success(contains(output, "EXCEPTION: boom"), output)
+            t |> success(contains(output, "exiting without teardown"), output)
+        }
+    }
+    t |> run("nothing running: the regular teardown, no early exit") @(t : T?) {
+        var output : string
+        let result = run_panic_fixture("clean", output)
+        t |> equal(result, panicCode, output)
+        t |> success(contains(output, "EXCEPTION: boom"), output)
+        t |> success(!contains(output, "exiting without teardown"), output)
+    }
+}
+
+[test(description = "A with_wait_group or with_channel block that panics, or a with_lock_box block that ends clean, while a reference it took is never released exits the process with the panic code -2 at the drain deadline, naming the held reference, instead of recovering or hanging, proven by child runs", timeout = 1200)]
+def panic_with_a_held_wait_group_exits(t : T?) {
+    let panicCode = get_running_platform_name() == "windows" ? -2 : 254
+    let cases <- [
+        ("held", "with_job_status: the block panicked (boom", "wait group"),
+        ("held_channel", "with_channel: the block panicked (boom", "channel"),
+        ("held_clean", "with_lock_box: the block ended and", "lock box")]
+    for (c in cases) {
+        t |> run(c._0) @(t : T?) {
+            var output : string
+            let result = run_panic_fixture(c._0, output)
+            t |> equal(result, panicCode, output)
+            t |> success(contains(output, c._1), output)
+            t |> success(contains(output, "1 reference(s) to its {c._2} are still held"), output)
+            t |> success(!contains(output, "recovered past a held {c._2}"), output)
+        }
+    }
+}
+
+[test(description = "A panic recovered out of each block the job queue runs under a lock box's, a channel's or a stream's lock, or under a jobserver token, leaves the lock and the token free: the next call on the same primitive returns, a panicked grab leaves the box full, a panicked update stores nothing, and no primitive stays tracked, proven by a child run that a held lock would hang past its timeout", timeout = 1200)]
+def panic_in_a_locked_block_frees_the_lock(t : T?) {
+    var output : string
+    let result = run_panic_fixture("relock", output)
+    t |> equal(result, 0, output)
+    let expected = [
+        "RELOCK get 2",
+        "RELOCK grab true true 7",
+        "RELOCK update 4",
+        "RELOCK update_empty false",
+        "RELOCK pop 1",
+        "RELOCK try_pop 1",
+        "RELOCK pop_with_timeout 1",
+        "RELOCK channel_peek 1",
+        "RELOCK stream_peek 1",
+        "RELOCK token true",
+        "RELOCK leaks 0"]
+    for (line in expected) {
+        t |> success(contains(output, line), "{line} in: {output}")
     }
 }
