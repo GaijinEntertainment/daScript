@@ -877,6 +877,13 @@ namespace das {
         cc->clearException();
     }
 
+    static void formatJobPanic ( Context * cc, char * msg ) {
+        auto what = cc->getException();
+        string text = what ? what : "unknown";
+        while ( !text.empty() && (text.back()=='\n' || text.back()=='\r') ) text.pop_back();
+        snprintf(msg, JOB_PANIC_MSG_BYTES, "JOB EXCEPTION: %s at %s", text.c_str(), cc->exceptionAt.describe().c_str());
+    }
+
     static bool takeJobPanic ( char * msg ) {
         lock_guard<mutex> lock(g_jobPanic.guard);
         if ( !g_jobPanic.failed ) return false;
@@ -980,10 +987,14 @@ namespace das {
                     what ? what : "unknown",
                     forkContext->exceptionAt.describe().c_str());
             }
-            recordJobPanic(forkContext);
-            if ( caps ) {
-                for ( auto status : caps->statuses ) status->NotifyAndRelease(lineinfo);
+            if ( caps && !caps->statuses.empty() ) {
+                char msg[JOB_PANIC_MSG_BYTES];
+                formatJobPanic(forkContext, msg);
+                forkContext->clearException();
+                for ( auto status : caps->statuses ) status->NotifyAndReleasePanicked(msg, lineinfo);
                 caps->statuses.clear();
+            } else {
+                recordJobPanic(forkContext);
             }
         }
     }
@@ -1699,11 +1710,6 @@ namespace das {
         status = nullptr;
     }
 
-    static bool jobPanicPending () {
-        lock_guard<mutex> lock(g_jobPanic.guard);
-        return g_jobPanic.failed;
-    }
-
     // src/builtin/ARCHITECTURE_JOBQUE.md#with-block-references
     static void waitOutHeldReferences ( JobStatus & primitive, const char * name, const char * noun, bool panicked, Context * context ) {
         flushPendingForkJobs();
@@ -1738,8 +1744,9 @@ namespace das {
     // src/builtin/ARCHITECTURE_JOBQUE.md#jobque-team-panic
     // src/builtin/ARCHITECTURE_JOBQUE.md#with-block-references
     void withJobStatus ( int32_t total, const TBlock<void,JobStatus *> & block, Context * context, LineInfoArg * lineInfo ) {
-        const bool panicPending = jobPanicPending();
         HeldBlockOutcome outcome;
+        char jobPanic[JOB_PANIC_MSG_BYTES];
+        bool jobFailed = false;
         {
             JobStatus status(total);
             vec4f args[1];
@@ -1747,13 +1754,10 @@ namespace das {
             outcome = runHoldingPrimitive(status, "with_job_status", "wait group", context, lineInfo, [&]() {
                 context->invoke(block,args,nullptr,lineInfo);
             });
-        }
-        if ( !outcome.ok && !panicPending ) {
-            char dropped[JOB_PANIC_MSG_BYTES];
-            takeJobPanic(dropped);
+            if ( status.hasPanic() ) jobFailed = status.takePanic(jobPanic, JOB_PANIC_MSG_BYTES);
         }
         raiseHeldBlockOutcome(outcome, context, lineInfo);
-        raiseJobPanic(context, lineInfo);
+        if ( jobFailed ) context->throw_error_at(lineInfo, "%s", jobPanic);
     }
 
     JobStatus * jobStatusCreate( Context *, LineInfoArg * at ) {
@@ -1767,8 +1771,11 @@ namespace das {
         if ( !ch ) context->throw_error_at(at, "jobStatusRemove: job status is null");
         if (!ch->isValid()) context->throw_error_at(at, "job status is invalid (already deleted?)");
         if (ch->releaseRef(at)) context->throw_error_at(at, "job status being deleted while being used");
+        char jobPanic[JOB_PANIC_MSG_BYTES];
+        bool jobFailed = ch->hasPanic() && ch->takePanic(jobPanic, JOB_PANIC_MSG_BYTES);
         delete ch;
         ch = nullptr;
+        if ( jobFailed ) context->throw_error_at(at, "%s", jobPanic);  // src/builtin/ARCHITECTURE_JOBQUE.md#jobque-team-panic
     }
 
     void waitForJob ( JobStatus * status, Context * context, LineInfoArg * at ) {
