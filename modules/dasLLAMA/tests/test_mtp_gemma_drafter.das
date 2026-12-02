@@ -15,7 +15,7 @@ require ?das_metal dasllama/dasllama_metal_prefill   // the metal prefill overri
 require ?das_metal metal/das_metal_boost   // metal_live_object_count - the leak gate
 require ?vulkan dasllama/dasllama_vulkan_mtp_gemma   // the subject's Vulkan half: one draft step on the resident driver
 require ?cuda dasllama/dasllama_cuda_mtp_gemma   // the subject's CUDA half: the same step on the CUDA home's resident driver
-require dasllama/dasllama_gpu_tier   // gpu_want_cuda: which discrete home the served cells read
+require dasllama/dasllama_gpu_tier   // gpu_want_cuda: which discrete home the served cells read; reset_gpu_cpu_passes: the by-design codec pass
 require dasllama/dasllama_gpu_resident   // nolint:STYLE030,LINT019 — gpu_resident_prefills_, read in the vulkan half: the trunk's served witness
 require daslib/jobque_boost
 require daslib/fio
@@ -1033,6 +1033,7 @@ def private skipped_rounds_uncounted(t : T?; trg : Model; var s : Session; row :
     }
     t |> equal(pass_total() - p0, 1l, "{tag}: the plain step after the codec's skipped round counts its pass once (gpu_cpu_passes)")
     t |> success(fails_by_name(why, "CPU decode stack"), "{tag}: ... and the CPU decode stack refuses it by name: '{why}'")
+    reset_gpu_cpu_passes()   //! the codec pass is by design: the served witnesses after it read the calls after it
     delete other
     delete hg
 }
