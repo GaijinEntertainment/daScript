@@ -1474,22 +1474,15 @@ def resident_plan(t : Model; seq_cap : int64; kdt, vdt : KVDtype; hot_cap : int6
     p.weight_bytes += resident_router_bytes(c, n_moe)
     let emb = resident_emb_plane(t)
     let emb_bytes = resident_emb_gather_want(c) && emb.on ? moe_gpu_plane_bytes(c.dim, c.vocab_size, int(emb.f)) : 0l
-    if (p.host_layers > 0l && rdec_hot_installed() && c.n_expert_used <= int64(RDEC_HOT_PICKS)) {
-        //! the token table's room is set aside first: a pool sized over it would push the table off the card, and the host-layer
-        //! walk would hand the host every routed layer chasing it
-        let room = p.usable_bytes - p.weight_bytes - p.scratch_bytes - emb_bytes
-        let floor_kv = resident_mirror_bytes(t, resident_hot_floor_ctx(seq_cap, rdec_ctx_asked_whole()), kdt, g_rdec_regions_want) * 8l / 7l
-        let fit = resident_hot_fit(resident_hot_ask(), hot_cap, room - p.kv_bytes, room - floor_kv, resident_hot_slot_bytes_host_layers(t, p.host_layers), c.n_expert)
-        p.hot_slots = fit.slots
-        p.hot_bytes = fit.hot_bytes
-        p.scratch_bytes += fit.chain_bytes
-        if (g_env_gpu.gpu_prof) {
-            to_log(LOG_INFO, "resident plan pool fit at ctx {seq_cap}: room {room >> 20l} MB, beside the mirror {(room - p.kv_bytes) >> 20l}, beside the floor {(room - floor_kv) >> 20l}, a slot {resident_hot_slot_bytes_host_layers(t, p.host_layers) >> 20l} over {p.host_layers} host layers, asked {resident_hot_ask()} cap {hot_cap} -> {fit.slots} slots\n")
-        }
+    let pool = p.host_layers > 0l && rdec_hot_installed() && c.n_expert_used <= int64(RDEC_HOT_PICKS)
+    let floor_kv = pool ? resident_mirror_bytes(t, resident_hot_floor_ctx(seq_cap, rdec_ctx_asked_whole()), kdt, g_rdec_regions_want) * 8l / 7l : 0l
+    let slot_bytes = pool ? resident_hot_slot_bytes_host_layers(t, p.host_layers) : 0l
+    let pool_room = resident_pool_and_table(p, pool, emb_bytes, floor_kv, pool ? resident_hot_ask() : HOT_SLOTS_NONE, hot_cap, slot_bytes, c.n_expert)
+    if (pool && g_env_gpu.gpu_prof) {
+        to_log(LOG_INFO, "resident plan pool fit at ctx {seq_cap}: room {pool_room >> 20l} MB, beside the mirror {(pool_room - p.kv_bytes) >> 20l}, beside the floor {(pool_room - floor_kv) >> 20l}, a slot {slot_bytes >> 20l} over {p.host_layers} host layers, asked {resident_hot_ask()} cap {hot_cap} -> {p.hot_slots} slots\n")
     }
     let total = p.weight_bytes + p.kv_bytes + p.scratch_bytes + p.hot_bytes
     let usable = p.usable_bytes
-    p.emb_bytes = total + emb_bytes <= usable ? emb_bytes : 0l
     p.weight_bytes += p.emb_bytes
     let ple_tbl_want = has_ple(c) && resident_emb_fmt_ok(t.ple_emb_fmt) && resident_gpu_embed() && rdec_prefill_ids_installed() && rdec_ple_installed()
     let ple_tbl_bytes = ple_tbl_want ? moe_gpu_plane_bytes(c.n_layers * c.n_embd_per_layer, c.vocab_size, int(t.ple_emb_fmt)) : 0l
@@ -1512,6 +1505,22 @@ def resident_plan(t : Model; seq_cap : int64; kdt, vdt : KVDtype; hot_cap : int6
             : "needs {total >> 20l} MB of {usable >> 20l} MB (weights alone {p.weight_bytes >> 20l} MB){room}")
     }
     return p
+}
+
+//! The pool (where `pool`) and the token table over `p`'s room: the table's bytes are set aside before the pool is sized, or the
+//! pool pushes the table off the card and the host-layer walk hands the host every routed layer chasing it. Returns the pool's
+//! room. Non-private: the serving declines' tests hold it
+def resident_pool_and_table(var p : ResidentPlan; pool : bool; emb_bytes, floor_kv, want, hot_cap, slot_bytes, n_expert : int64) : int64 {
+    let room = p.usable_bytes - p.weight_bytes - p.scratch_bytes - emb_bytes
+    if (pool) {
+        let fit = resident_hot_fit(want, hot_cap, room - p.kv_bytes, room - floor_kv, slot_bytes, n_expert)
+        p.hot_slots = fit.slots
+        p.hot_bytes = fit.hot_bytes
+        p.scratch_bytes += fit.chain_bytes
+    }
+    let total = p.weight_bytes + p.kv_bytes + p.scratch_bytes + p.hot_bytes
+    p.emb_bytes = total + emb_bytes <= p.usable_bytes ? emb_bytes : 0l
+    return room
 }
 
 //! the plan's room and its parts, under the prof knob: what bounds the pool reads off one line

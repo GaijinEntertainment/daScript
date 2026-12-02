@@ -25,7 +25,7 @@ require _model_categories   // the model categories a run names with --category
 require dastest/kill_switch   // KILL_SWITCH_EXIT_CODE: the exit of a child its test wall ended
 require ../performance/box_ident.das   // derive_box_name — hardware-keyed, engine-free
 require ../../../utils/common/text_lines.das   // split_trimmed: the comma lists
-require ../../../utils/common/disk_room.das   // free_bytes, gb_text: the room a child starts with
+require ../../../utils/common/disk_room.das   // free_under, gb_text: the room a child starts with
 
 let MODULE_CACHE = ".cache/daslang/module_cache/dastest.dascache"
 //! the children's per-test AST records (dastest's --module-cache-dir), one folder per daslang binary: a record is
@@ -92,6 +92,9 @@ struct RunArgs {
     @clarg_name = "stop-file"
     @clarg_doc = "A marker shared by the boxes of one run (the fleet's two homes, a pod each): the run that sees a test past the wall writes it, and a run that finds it starts no further child, so one box at the wall ends every box's run"
     stop_file : string
+    @clarg_name = "free-gb"
+    @clarg_doc = "The GB (10^9 bytes) free under the models and scratch folders the disk floor reads (DISK_FLOOR_GB) where their filesystem cannot say - a network volume under a quota, whose df reads the whole cluster's; default what the filesystem reports"
+    free_gb : int = -1
     @clarg_name = "poison-kv"
     @clarg_doc = "Start every child's K/V slabs as NaN (DASLLAMA_KV_INIT=poison): a read of a row no store wrote reaches the logits as NaN and reds its cell - the run a change to a K/V store or reader cites. Every session then touches its whole slab, so the run's memory is not the product's"
     poison_kv : bool
@@ -2236,9 +2239,9 @@ def disk_floor_why(dir : string; free : int64) : string {
 //! the run stopped ahead of the child `tag` where the models folder `models` or the scratch folder `tmp` is under
 //! DISK_FLOOR_GB free, said by name (DISK); this box's alone - the stop file is the wall's
 def private disk_stopped(cfg : RunArgs; models, tmp, tag : string; at : int; var tally : RunTally) : bool {
-    var why = disk_floor_why(models, free_bytes(models))
+    var why = disk_floor_why(models, free_under(models, cfg.free_gb))
     if (empty(why)) {
-        why = disk_floor_why(tmp, free_bytes(tmp))
+        why = disk_floor_why(tmp, free_under(tmp, cfg.free_gb))
     }
     return false if (empty(why))
     stop_run(cfg, tag, "DISK", why, at, tally, false)

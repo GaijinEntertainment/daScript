@@ -27,7 +27,7 @@ require daslib/tune             // [tune_policy]: provisioning only — never au
 require llvm/daslib/llvm_tune   // the framework the annotation forwards to, and the visibility the auto-policy pass needs
 require dasllama/dasllama_env
 require ../../../utils/common/verified_download.das   // verified_download: the one curl-resume, size and sha256 rail
-require ../../../utils/common/disk_room.das   // space_refusal, free_bytes, gb_text: the room a plan needs
+require ../../../utils/common/disk_room.das   // space_refusal, free_under, gb_text: the room a plan needs
 
 [CommandLineArgs]
 struct FetchArgs {
@@ -342,9 +342,6 @@ def plan_line(item : FetchItem; dir : string) : string {
     return "UNFETCHABLE {item.name}: {why}{by}"
 }
 
-//! the bytes free under `dir`: `given_gb` GB where it is set (>= 0), else what the filesystem reports
-def private free_under(dir : string; given_gb : int) : int64 => given_gb >= 0 ? int64(given_gb) * 1000000000l : free_bytes(dir)
-
 //! the census a `--run` plans over: the `--list` file's text, or the runner's `--list-missing` over `cfg.run` and its exit
 def private run_census(cfg : FetchArgs) : tuple<text : string; rc : int> {
     return (text = fread(cfg.list), rc = 0) if (!empty(cfg.list))
@@ -383,22 +380,28 @@ def private plan_companions() : table<string; array<string>> {
     return <- companions
 }
 
-//! `--run`: the runner's census of `cfg.run`, its plan printed, refused where it does not fit, then fetched under --fetch.
-//! 0 when every fetched file landed (or nothing was asked), 1 when one did not, 2 when the census failed or the plan
-//! does not fit
+//! `--run`: the runner's census of `cfg.run` planned over every provenance entry under the models directory, fetched under
+//! --fetch (``fetch_census``)
 def private fetch_for_run(cfg : FetchArgs) : int {
     if (empty(g_env_core.log_level)) {   //! the plan is the output: the to_log floor is info unless the environment set one
         set_env_variable("DAS_LOG_LEVEL", "info")
     }
-    let census = run_census(cfg)
-    if (census.rc != 0) {
-        to_log(LOG_ERROR, "fetch_models: the runner's census of `{cfg.run}` failed (exit {census.rc}):\n{census.text}\n")
-        return 2
-    }
-    let dir = models_dir()
-    mkdir_rec(dir)
     var inscope entries <- plan_entries()
     var inscope companions <- plan_companions()
+    return fetch_census(run_census(cfg), cfg.run, entries, companions, models_dir(), cfg.free_gb, cfg.fetch && !cfg.dry_run)
+}
+
+//! A run's `census` (`run.das --list-missing`'s text and exit, of the run `what`) planned over `entries` and `companions`
+//! into `dir` with `free_gb` GB free (-1: what the filesystem reports): the plan printed, refused where it does not fit,
+//! then fetched where `fetch`. 0 when every fetched file landed (or nothing was asked), 1 when one did not, 2 when the
+//! census failed or the plan does not fit - `--run`'s exit. Non-private: the fetch tests drive it over entries of their own
+def fetch_census(census : tuple<text : string; rc : int>; what : string; entries : array<ProvEntry>;
+                 companions : table<string; array<string>>; dir : string; free_gb : int; fetch : bool) : int {
+    if (census.rc != 0) {
+        to_log(LOG_ERROR, "fetch_models: the runner's census of `{what}` failed (exit {census.rc}):\n{census.text}\n")
+        return 2
+    }
+    mkdir_rec(dir)
     var inscope plan <- fetch_plan(missing_list_parse(census.text), entries, companions, dir)
     var kinds : array<int>
     kinds |> resize(4)
@@ -406,7 +409,7 @@ def private fetch_for_run(cfg : FetchArgs) : int {
         to_log(item.kind == FetchKind.fetch ? LOG_INFO : LOG_WARNING, "{plan_line(item, dir)}\n")
         kinds[int(item.kind)]++
     }
-    let free = free_under(dir, cfg.free_gb)
+    let free = free_under(dir, free_gb)
     to_log(LOG_INFO, ("PLAN {kinds[int(FetchKind.fetch)]} file(s) to fetch, {plan.fetch_bytes} bytes ({gb_text(plan.fetch_bytes)} GB),"
         + " into {dir} with {gb_text(free)} GB free; {kinds[int(FetchKind.mint)]} to mint, {kinds[int(FetchKind.convert)]}"
         + " to convert, {kinds[int(FetchKind.unfetchable)]} unfetchable\n"))
@@ -415,7 +418,7 @@ def private fetch_for_run(cfg : FetchArgs) : int {
         to_log(LOG_ERROR, "{refused}\n")
         return 2
     }
-    return 0 if (!cfg.fetch || cfg.dry_run)
+    return 0 if (!fetch)
     var landed = 0
     var failed = 0
     for (item in plan.items) {
