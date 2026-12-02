@@ -162,19 +162,13 @@ namespace das {
         template <typename TT>
         void for_each_item ( TT && tt ) {
             lock_guard guard(mCompleteMutex);
-            for ( auto & f : pipe ) {
-                tt(f.data, f.type, f.from ? f.from : owner);
-            }
+            visitItems(pipe, tt);
         }
         // src/builtin/ARCHITECTURE_JOBQUE.md#invoke-under-catch
         template <typename TT>
-        bool for_each_item ( Context * context, TT && tt ) {
+        bool for_each_item_caught ( Context * context, TT && tt ) {
             lock_guard guard(mCompleteMutex);
-            return context->runWithCatch([&]() {
-                for ( auto & f : pipe ) {
-                    tt(f.data, f.type, f.from ? f.from : owner);
-                }
-            });
+            return visitItemsCaught(context, pipe, tt);
         }
         // gather/gatherEx/gather_and_forward drain the pipe under the lock, then run
         // the callback OUTSIDE it. The callback is arbitrary user code — it may push
@@ -183,62 +177,78 @@ namespace das {
         // under the lock starved the main thread's per-frame push into a dead page).
         // Items pushed during a gather join the next drain, never the current one.
         template <typename TT>
-        bool gather ( Context * context, TT && tt ) {
-            decltype(pipe) drained;
-            {
-                lock_guard guard(mCompleteMutex);
-                drained.swap(pipe);
-            }
-            return context->runWithCatch([&]() {
-                for ( auto & f : drained ) {
-                    tt(f.data, f.type, f.from ? f.from : owner);
-                }
-            });
+        void gather ( TT && tt ) {
+            auto drained = drainAll();
+            visitItems(drained, tt);
         }
         template <typename TT>
-        bool gatherEx ( Context * ctx, TT && tt ) {
-            decltype(pipe) drained;
-            {
-                lock_guard guard(mCompleteMutex);
-                for ( auto f = pipe.begin(); f != pipe.end(); ) {
-                    auto itOwner = f->from ? f->from : owner;
-                    if ( itOwner == ctx ) {
-                        drained.emplace_back(das::move(*f));
-                        f = pipe.erase(f);
-                    } else {
-                        ++f;
-                    }
-                }
-            }
-            return ctx->runWithCatch([&]() {
-                for ( auto & f : drained ) {
-                    tt(f.data, f.type, f.from ? f.from : owner);
-                }
-            });
+        bool gather_caught ( Context * context, TT && tt ) {
+            auto drained = drainAll();
+            return visitItemsCaught(context, drained, tt);
         }
         template <typename TT>
-        bool gather_and_forward ( Context * context, Channel * that, TT && tt ) {
-            decltype(pipe) drained;
-            {
-                lock_guard guard(mCompleteMutex);
-                drained.swap(pipe);
-            }
-            bool ok = context->runWithCatch([&]() {
-                for ( auto & f : drained ) {
-                    tt(f.data, f.type, f.from ? f.from : owner);
-                }
-            });
-            {
-                lock_guard guard2(that->mCompleteMutex);
-                for ( auto & f : drained ) {
-                    that->pipe.emplace_back(das::move(f));
-                }
-            }
-            that->mCond.notify_all();  // notify_one??
+        void gatherEx ( Context * ctx, TT && tt ) {
+            auto drained = drainFrom(ctx);
+            visitItems(drained, tt);
+        }
+        template <typename TT>
+        bool gatherEx_caught ( Context * ctx, TT && tt ) {
+            auto drained = drainFrom(ctx);
+            return visitItemsCaught(ctx, drained, tt);
+        }
+        template <typename TT>
+        void gather_and_forward ( Channel * that, TT && tt ) {
+            auto drained = drainAll();
+            visitItems(drained, tt);
+            that->forwardFrom(drained);
+        }
+        template <typename TT>
+        bool gather_and_forward_caught ( Context * context, Channel * that, TT && tt ) {
+            auto drained = drainAll();
+            bool ok = visitItemsCaught(context, drained, tt);
+            that->forwardFrom(drained);
             return ok;
         }
     protected:
-        bool invokeOnTail ( const TBlock<void,void *> & blk, Context * context, LineInfoArg * at );
+        template <typename TT>
+        void visitItems ( deque<Feature> & items, TT && tt ) {
+            for ( auto & f : items ) {
+                tt(f.data, f.type, f.from ? f.from : owner);
+            }
+        }
+        template <typename TT>
+        bool visitItemsCaught ( Context * context, deque<Feature> & items, TT && tt ) {
+            return context->runWithCatch([&]() { visitItems(items, tt); });
+        }
+        deque<Feature> drainAll () {
+            deque<Feature> drained;
+            lock_guard guard(mCompleteMutex);
+            drained.swap(pipe);
+            return drained;
+        }
+        deque<Feature> drainFrom ( Context * ctx ) {
+            deque<Feature> drained;
+            lock_guard guard(mCompleteMutex);
+            for ( auto f = pipe.begin(); f != pipe.end(); ) {
+                auto itOwner = f->from ? f->from : owner;
+                if ( itOwner == ctx ) {
+                    drained.emplace_back(das::move(*f));
+                    f = pipe.erase(f);
+                } else {
+                    ++f;
+                }
+            }
+            return drained;
+        }
+        void forwardFrom ( deque<Feature> & drained ) {
+            {
+                lock_guard guard(mCompleteMutex);
+                for ( auto & f : drained ) {
+                    pipe.emplace_back(das::move(f));
+                }
+            }
+            mCond.notify_all();  // notify_one??
+        }
     protected:
         uint32_t            mSleepMs = 1;
         deque<Feature>      pipe;
@@ -259,35 +269,48 @@ namespace das {
         bool isEmpty() const;
         int  total() const;
     public:
+        template <typename TT>
+        void for_each_item ( TT && tt ) {
+            lock_guard guard(mCompleteMutex);
+            visitItems(pipe, tt);
+        }
         // src/builtin/ARCHITECTURE_JOBQUE.md#invoke-under-catch
         template <typename TT>
-        bool for_each_item ( Context * context, TT && tt ) {
+        bool for_each_item_caught ( Context * context, TT && tt ) {
             lock_guard guard(mCompleteMutex);
-            return context->runWithCatch([&]() {
-                for ( auto & v : pipe ) {
-                    Array arr;
-                    array_mark_locked(arr, (void *)v.data(), v.size());
-                    tt(&arr);
-                }
-            });
+            return visitItemsCaught(context, pipe, tt);
         }
         // Same drain-first rule as Channel::gather above: the callback (the audio
         // command ladder, arbitrary user code) runs OUTSIDE the lock and may push
         // to or query this stream; items pushed during a gather join the next drain.
         template <typename TT>
-        bool gather ( Context * context, TT && tt ) {
-            decltype(pipe) drained;
-            {
-                lock_guard guard(mCompleteMutex);
-                drained.swap(pipe);
+        void gather ( TT && tt ) {
+            auto drained = drainAll();
+            visitItems(drained, tt);
+        }
+        template <typename TT>
+        bool gather_caught ( Context * context, TT && tt ) {
+            auto drained = drainAll();
+            return visitItemsCaught(context, drained, tt);
+        }
+    protected:
+        template <typename TT>
+        void visitItems ( deque<vector<uint8_t>> & items, TT && tt ) {
+            for ( auto & v : items ) {
+                Array arr;
+                array_mark_locked(arr, (void *)v.data(), v.size());
+                tt(&arr);
             }
-            return context->runWithCatch([&]() {
-                for ( auto & v : drained ) {
-                    Array arr;
-                    array_mark_locked(arr, (void *)v.data(), v.size());
-                    tt(&arr);
-                }
-            });
+        }
+        template <typename TT>
+        bool visitItemsCaught ( Context * context, deque<vector<uint8_t>> & items, TT && tt ) {
+            return context->runWithCatch([&]() { visitItems(items, tt); });
+        }
+        deque<vector<uint8_t>> drainAll () {
+            deque<vector<uint8_t>> drained;
+            lock_guard guard(mCompleteMutex);
+            drained.swap(pipe);
+            return drained;
         }
     protected:
         uint32_t                mSleepMs = 1;
