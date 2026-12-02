@@ -98,7 +98,7 @@ the last two from the tree:
    with the other answers, and step 8's served cells cover it.
 
    Every site includes the NextN draft head's: its eh_proj, its attention q/k/v and o and its FFN
-   (`resident_head_decline`, `dasllama_gpu_resident.das`) are sites of their own on every home that
+   (`resident_head_decline`, `dasllama_gpu_resident.das`; `ARCHITECTURE_GPU_VULKAN_MTP.md#resident-draft-head`) are sites of their own on every home that
    drafts, and a head the home declines fails a headed load. Every site also includes a mixed one:
    a per-tensor quant recipe puts the format beside another at one site that reads several planes
    off one activation feed - the attention's q/k/v, the FFN's gate/up, the deltanet's qkv/z (the

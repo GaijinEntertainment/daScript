@@ -3037,6 +3037,7 @@ def resident_upload(t : Model; seq_cap : int64; rkdt : KVDtype; plan : ResidentP
     g_rdec_peel_declined |> clear()
     g_rdec_head_warm_decline_said = false
     g_rdec_pool_head_decline_said = false
+    g_rdec_assist_cap_said = false
     set_gpu_cpu_pass_reasons([for (k in type<RdecPass>); "{k}"], [for (k in type<RdecPass>); rdec_pass_words(k)])
     vulkan_bake_role(VkBakeRole.arena)
     vk_bake_mark_split(plan.host_layers)
@@ -3838,12 +3839,18 @@ def gpu_resident_assist_bind(t : Model; var s : Session; pos, nr : int64; taken 
     let held = rdec_takes(t)
     let rung = assist_bind_rung(held, held && !rdec_session_codec_gate(s).passes, pos + nr, g_rdec_cap, rdec_owns(s, s.rdec_region),
         long_length(g_rdec_regions), taken) $(i) => g_rdec_regions[i].pinned
+    if (rung == AssistBindRung.cap && !g_rdec_assist_cap_said) {
+        g_rdec_assist_cap_said = true
+        to_log(LOG_INFO, "dasLLAMA: the assistant drafter's round of {nr} rows from position {pos} runs past the {g_rdec_cap} positions the GPU holds: the stream steps plain, no draft (said once per armed model)\n")
+    }
     return -1l if (rung != AssistBindRung.bind)
     let r = rdec_bind_region(t, s)
     return -1l if (r < 0l)
     rdec_row_bind(t, s, r, pos, 0l, "assistant")
     return r
 }
+
+var private g_rdec_assist_cap_said = false   //! the assistant round past the region's context said, once an armed model
 
 var private @scratch @exact_size g_rdec_av_hid : array<float>
 

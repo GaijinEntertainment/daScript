@@ -91,7 +91,7 @@ struct DflashDrafter {
     blob : array<uint8>
     @safe_when_uninitialized kq : KqPlanes[KQ_FMT_COUNT]
     dq : array<uint8>   //! a discrete lane's Q8_0 GEMV planes in the device form: 32 quant bytes a block
-    ds : array<uint8>   //! ... and an f16 scale a block
+    @exact_size ds : array<uint8>   //! ... and an f16 scale a block
     book_q : array<uint8>
     book_s : array<uint8>
     fblob : array<float>

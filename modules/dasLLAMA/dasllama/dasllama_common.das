@@ -1442,9 +1442,6 @@ def mtp_spec_round(t : Model; var s : Session; tok : int64) : int64 {
         g_round1_s[0] = null   // borrowed
         return g_round1_acc[0] if (ran)
     }
-    if (t.config.n_layer_nextn <= 0l) {
-        mtp_head_left_refusal(t)
-    }
     return mtp_spec_round_k(t, s, tok, get_mtp_depth())
 }
 
@@ -7255,9 +7252,7 @@ def private mtp_pick_ask_sampled_panic {
 [hot_path]   // the per-round entry: the draft, the verify, the walk and the reject all run under it
 def mtp_spec_eval(t : Model; var s : Session; tok : int64; var accepted : int64&) : bool {
     let c = t.config
-    if (c.n_layer_nextn <= 0l) {
-        mtp_head_left_refusal(t)
-    }
+    mtp_head_left_refusal(t)
     let pos = s.n_past
     mtp_round_begin(s)
     // pos < 1: nothing evaled yet — the zero-init mtp_h_pos1 sentinel COLLIDES with pos == 0
@@ -7507,6 +7502,7 @@ def mtp_spec_round_k(t : Model; var s : Session; tok : int64; k_req : int64) : i
         var d = 0l
         return mtp_spec_eval(t, s, tok, d) ? 1l : 0l
     }
+    mtp_head_left_refusal(t)   //! the one-row round above refuses inside mtp_spec_eval
     let pos = s.n_past
     mtp_round_begin(s)
     if (blockd && seated && !mtp_block_seat_serves(t, s)) {   //! the seat declines the trunk's shape and no joint verify took the round
