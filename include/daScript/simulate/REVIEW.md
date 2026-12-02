@@ -9,8 +9,9 @@ the signature, return type, overload set or existence of a C++ name `daslib/aot_
 root) writes into generated code, whole or built from a prefix, or what that name does or
 returns, applies `daslib/REVIEW.md` too; so does a diff that renames, retypes or removes a flag
 or field a function under `daslib/` (repo root) reads. A diff that adds, reorders or retypes a
-member of a C++ type das binds through an annotation applies `src/builtin/REVIEW.md` too.
-Checklist discovery walks changed paths only, so it never opens either checklist on its own.
+member of a C++ type das binds through an annotation applies `src/builtin/REVIEW.md` too; so does
+a diff to a template in `aot_builtin_jobque.h` that calls daslang code. Checklist discovery walks
+changed paths only, so it never opens either checklist on its own.
 
 **A diff that makes a layout change to a struct or class a header under this folder declares -
 a data member added, removed, reordered, renamed or retyped, a virtual function added, removed
