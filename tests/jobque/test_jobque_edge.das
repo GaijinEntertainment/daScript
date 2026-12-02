@@ -4,6 +4,8 @@ options no_unused_block_arguments = false
 require dastest/testing_boost public
 require daslib/jobque_boost
 require daslib/fio
+require daslib/rtti
+require strings
 
 struct IntVal {
     v : int
@@ -300,5 +302,240 @@ def test_wait_group_block_panic_keeps_an_earlier_job_panic(t : T?) {
         }
         t |> success(inner_recovered, "the inner block's panic reaches the recover around it")
         t |> success(outer_raised, "the outer group still raises its job's earlier panic")
+    }
+}
+
+//! runs `open` - a with_* block that dispatches a job holding its
+//! primitive, then panics - under a try/recover, and checks the job
+//! finished before the primitive died, the tracking list is back
+//! where it was, and a lock box and a channel opened after it work
+def check_block_panic_outlives_its_job(t : T?; open : block<(var finished : int?) : void>) {
+    with_job_que() {
+        let before = count_jobque_leaks()
+        var finished : array<int>
+        finished |> resize(1)
+        var caught = false
+        try {
+            invoke(open, unsafe(addr(finished[0])))
+        } recover {
+            caught = true
+        }
+        t |> success(caught, "the block's panic reaches the recover around it")
+        t |> equal(finished[0], 1,
+            "the job the block dispatched finished before its primitive died")
+        t |> equal(count_jobque_leaks(), before,
+            "the panicked primitive is gone from the tracking list")
+        var got = 0
+        with_lock_box() $(box) {
+            box |> set(IntVal(v = 5))
+            box |> get() $(v : IntVal#) {
+                got = v.v
+            }
+        }
+        t |> equal(got, 5, "a later lock box stores and reads")
+        var popped = 0
+        with_channel() $(ch) {
+            ch |> push_clone(IntVal(v = 6))
+            ch |> try_pop() $(v : IntVal#) {
+                popped = v.v
+            }
+        }
+        t |> equal(popped, 6, "a later channel pushes and pops")
+        t |> equal(count_jobque_leaks(), before, "and both leave the list as they found it")
+        delete finished
+    }
+}
+
+[test(description = "A panic of a with_channel block, recovered outside it, waits for the job holding the channel before the channel dies and leaves no channel in the jobque tracking list, so later primitives work")]
+def test_with_channel_block_panic(t : T?) {
+    check_block_panic_outlives_its_job(t) $(var finished : int?) {
+        with_channel() $(ch) {
+            new_job() @() {
+                sleep(100u)
+                *finished = 1
+                ch |> release
+            }
+            panic("the channel block's own panic")
+        }
+    }
+}
+
+[test(description = "A panic of a with_stream block, recovered outside it, waits for the job holding the stream before the stream dies and leaves no stream in the jobque tracking list, so later primitives work")]
+def test_with_stream_block_panic(t : T?) {
+    check_block_panic_outlives_its_job(t) $(var finished : int?) {
+        with_stream() $(st) {
+            new_job() @() {
+                sleep(100u)
+                *finished = 1
+                st |> release
+            }
+            panic("the stream block's own panic")
+        }
+    }
+}
+
+[test(description = "A panic of a with_seq_box block, recovered outside it, waits for the job holding the box before the box dies and leaves no seq box in the jobque tracking list, so later primitives work")]
+def test_with_seq_box_block_panic(t : T?) {
+    check_block_panic_outlives_its_job(t) $(var finished : int?) {
+        with_seq_box() $(box) {
+            new_job() @() {
+                sleep(100u)
+                *finished = 1
+                box |> seq_box_release
+            }
+            panic("the seq box block's own panic")
+        }
+    }
+}
+
+[test(description = "A panic of a with_lock_box block, recovered outside it, waits for the job holding the box before the box dies and leaves no lock box in the jobque tracking list, so later primitives work")]
+def test_with_lock_box_block_panic(t : T?) {
+    check_block_panic_outlives_its_job(t) $(var finished : int?) {
+        with_lock_box() $(box) {
+            new_job() @() {
+                sleep(100u)
+                *finished = 1
+                box |> release
+            }
+            panic("the lock box block's own panic")
+        }
+    }
+}
+
+[test(description = "A with_channel or with_wait_group block that ends while a job still holds its primitive raises the deleted-while-being-used panic only after the job released it, and leaves the jobque tracking list as it found it")]
+def test_with_block_ending_while_referenced(t : T?) {
+    t |> run("with_channel") @(t : T?) {
+        check_ended_while_referenced(t) $(var finished : int?) {
+            with_channel() $(ch) {
+                new_job() @() {
+                    sleep(100u)
+                    *finished = 1
+                    ch |> release
+                }
+            }
+        }
+    }
+    t |> run("with_wait_group") @(t : T?) {
+        check_ended_while_referenced(t) $(var finished : int?) {
+            with_wait_group() $(wg) {
+                new_job() @() {
+                    sleep(100u)
+                    *finished = 1
+                    wg |> release
+                }
+            }
+        }
+    }
+}
+
+//! runs `open` - a with_* block that dispatches a job holding its
+//! primitive and ends without waiting for it - under a try/recover
+def check_ended_while_referenced(t : T?; open : block<(var finished : int?) : void>) {
+    with_job_que() {
+        let before = count_jobque_leaks()
+        var finished : array<int>
+        finished |> resize(1)
+        var message = ""
+        try {
+            invoke(open, unsafe(addr(finished[0])))
+        } recover {
+            message = clone_string(this_context().last_exception)
+        }
+        let expected = "synch primitive deleted while being used (ref=1)"
+        t |> success(find(message, expected) >= 0, message)
+        t |> equal(finished[0], 1, "the job released the primitive before the block's panic")
+        t |> equal(count_jobque_leaks(), before, "the primitive is gone from the tracking list")
+        delete finished
+    }
+}
+
+[test(description = "A panic in a channel gather or gather_ex callback, recovered, frees the items the gather drained, and gather_and_forward still forwards them, so the jobque tracking list holds no drained item")]
+def test_channel_gather_panic(t : T?) {
+    t |> run("gather") @(t : T?) {
+        with_channel() $(ch) {
+            ch |> push_clone(IntVal(v = 1))
+            ch |> push_clone(IntVal(v = 2))
+            let before = count_jobque_leaks()
+            try {
+                ch |> gather() $(_v : IntVal#) {
+                    panic("gather")
+                }
+            } recover {}
+            t |> equal(count_jobque_leaks(), before - 2ul, "the drained items are freed")
+            t |> equal(ch.total, 0)
+        }
+    }
+    t |> run("gather_ex") @(t : T?) {
+        with_channel() $(ch) {
+            ch |> push_clone(IntVal(v = 1))
+            ch |> push_clone(IntVal(v = 2))
+            let before = count_jobque_leaks()
+            try {
+                ch |> gather_ex() $(_v : IntVal#; _info : TypeInfo const?; var _ctx : Context) {
+                    panic("gather_ex")
+                }
+            } recover {}
+            t |> equal(count_jobque_leaks(), before - 2ul, "the drained items are freed")
+            t |> equal(ch.total, 0)
+        }
+    }
+    t |> run("gather_and_forward") @(t : T?) {
+        with_channel() $(src) {
+            with_channel() $(dst) {
+                src |> push_clone(IntVal(v = 1))
+                src |> push_clone(IntVal(v = 2))
+                try {
+                    src |> gather_and_forward(dst) $(_v : IntVal#) {
+                        panic("gather_and_forward")
+                    }
+                } recover {}
+                t |> equal(src.total, 0)
+                t |> equal(dst.total, 2, "the drained items are forwarded")
+            }
+        }
+    }
+}
+
+[test(description = "A panic in a stream pop, try_pop, pop_with_timeout or gather block reaches the recover around the call and leaves the stream usable")]
+def test_stream_pop_panic(t : T?) {
+    with_stream() $(st) {
+        let bytes = [1u8]
+        for (_ in range(4)) {
+            st |> push(bytes)
+        }
+        var caught = 0
+        try {
+            st |> pop() $(_view : array<uint8># -const) {
+                panic("pop")
+            }
+        } recover {
+            caught++
+        }
+        try {
+            st |> try_pop() $(_view : array<uint8># -const) {
+                panic("try_pop")
+            }
+        } recover {
+            caught++
+        }
+        try {
+            st |> pop_with_timeout(100) $(_view : array<uint8># -const) {
+                panic("pop_with_timeout")
+            }
+        } recover {
+            caught++
+        }
+        t |> equal(st.total, 1)
+        try {
+            st |> gather() $(_view : array<uint8># -const) {
+                panic("gather")
+            }
+        } recover {
+            caught++
+        }
+        t |> equal(caught, 4)
+        t |> equal(st.total, 0)
+        st |> push(bytes)
+        t |> equal(st.total, 1, "the stream still takes pushes")
     }
 }
