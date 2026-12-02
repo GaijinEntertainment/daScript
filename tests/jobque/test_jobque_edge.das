@@ -609,11 +609,6 @@ def test_block_panic_keeps_another_groups_job_panic(t : T?) {
     }
 }
 
-//! the count of idle pooled fork contexts once the fork a job holds
-//! returns - after the worker recorded that job's panic - with `idle`
-//! read before the job was dispatched
-def idle_after_return(idle : uint64) : uint64 => idle == 0ul ? 1ul : idle
-
 [test(description = "A job that holds no wait group panics into the queue: a wait group that ends after the panic is recorded ends clean, and the with_job_que block raises the panic at its end")]
 def test_groupless_job_panic_surfaces_at_the_queue_end(t : T?) {
     var group = "unset"
@@ -621,12 +616,13 @@ def test_groupless_job_panic_surfaces_at_the_queue_end(t : T?) {
     let queue = panic_text() {
         with_job_que() {
             set_jobque_fork_pool(true, false)
-            let idle = context_idle_forks().count
+            t |> equal(context_idle_forks().count, 0ul,
+                "the fork pool starts empty: one idle fork is the job's, returned")
             new_job() @() {
                 panic("the lone job's panic")
             }
             for (_ in range(5000)) {
-                if (context_idle_forks().count == idle_after_return(idle)) {
+                if (context_idle_forks().count == 1ul) {
                     recorded = true
                     break
                 }
