@@ -1213,12 +1213,62 @@ amplifies the staging more than kokoro's), the exact twins the A/B. The served-l
 waveform figure without a bar; a phase-insensitive instrument - a per-window spectral compare tolerant of one
 frame of shift - would gate the served lane end to end.
 
-## 77. An indexer model's attention layers attend to every key on Metal
+## 78. The router is f32 on the Metal home, in the blob and on the device
+
+A routed layer's router on a discrete home is 16-bit - halves in the image and on the device, read under an input row
+rounded to a half by the prompt window and the token step alike (`ARCHITECTURE_GPU_VULKAN_MOE.md#resident-moe-token`) -
+and the CPU home keeps f32 rows. The Metal home is f32 throughout, an asymmetry `ARCHITECTURE_GPU_ASYMMETRIES.md#gpu-asymmetries`
+lists. Its mint writes the router as f32 rows and no halves, and every reader copies a layer's rows into a device buffer
+at its first use, a gated shared expert's gate row glued on behind them (`upload_region`, `upload_region_cat`) - weight
+bytes put together at arm, which the serving-image rule does not allow.
+
+What the discrete homes do, as the form to follow:
+
+- **The mint.** `dasllama_load.das` sets `Model.router_f16` where `discrete_lane_mints()` holds and reads each routed
+  layer's `ffn_gate_inp.weight` rows, then its `ffn_gate_inp_shexp.weight` row where the shared expert is gated
+  (`router_gate_row`), straight off the file as halves into `Model.router16blob` at `router_half_at(config, l)`: a layer's
+  slot is `router_plane_rows(config)` rows of `dim`. Under `router_f16` `router_off` and `shexp_gate_off` are -1 and
+  `fblob` holds no router row. `serialize_image_meta` stores the flag; the blob is a plane of the image.
+- **The token step.** `GkRouterGemv` (`dasllama_gpu_kernels_common.das`) carries the half-pair weight arm and `XHALF`,
+  the input rounded through `half_sat`; the discrete stamps are `RouterGemvHalf` and `CuRouterGemvHalf`, each a few
+  lines over the shared body, tiled by `router_half_enc_cols` / `cud_router_half_enc_cols`.
+- **The prompt window.** The f16 GEMM serves the router where the device has one over the f16 feed; elsewhere
+  `RouterGemmT` under `HALFW` and `XHALF` (`RouterGemmHalf`, `CuRouterGemmHalf`).
+- **The arm.** The halves upload as stored (`rd_upload_halves`, `crd_upload_halves`); a model without them is declined
+  by name (`ROUTER_FORM_WHY`). A load with no image drops its halves once uploaded, and its re-arm lends them off the
+  gguf (`resident_router_rows_lend`).
+
+The Metal readers to move: the decode step's `MetalMoeRouter` (the fat chain's `MetalMoeRouterN`), which serves the
+one-row and batched steps, the verify rows, the NextN layer, the gemma-4 form and the hyper-connection layers; the
+window's f32 tile (`MetalF32ExactMm` through `pf_enc_router_mm`, a function and a `router_mm` hold it shares with the
+per-layer-embedding planes and the deltanet beta and alpha pair, which stay f32); the window's fallback and the
+shared-gate dot on `MetalMoeRouterB`. The token step's Metal stamps are new stamps over the shared template and no new
+kernel code; the window's tile is the half tensor tile over the half twin of its input, or an f16-weights dense stamp
+where the box has no tensor tile, and the gemma-4 router's input has no half twin today.
+
+The cells the discrete homes hold it with: the stamps' kernel-unit arms in `tests/test_vulkan_kernels.das` and
+`tests/test_cuda_kernels.das` (`router_cols_arm` under `half_x`, `moe_router_arm` / `cud_router_arm` under `half` and
+`subnormal_w`, the oracle `router_gemm_oracle` reading both operands as halves, the unrounded oracle the control), the
+routed carriers' forced feeds at `MOE_LOGIT_BAR_REL`, and a routed live load with its re-arm
+(`test_vulkan_live_load_moe`).
+
+Done = the Metal blob mints a layer's halves (the router rows, then the gate row) and no f32 router rows, its image
+version and layout stamp moved; the decode step, the window and its fallback read them under a half input, bound off
+the image with no copy at arm; `moe_metal_ok` refuses a model with no halves by name; `router_f32_gate` holds the
+halves tile against the dot over the f16 rows with the f32 rows as its control; the routed carriers' cells green at
+their bars; `harness/router_race.das` re-read on the halves forms; the asymmetry's entry deleted; and the Metal
+`GkRouterGemv` stamps' generated source (`DASLLAMA_METAL_MSL_DUMP=<dir>`) diffed against the tree before `XHALF`
+came to the shared template, which no Mac run has read. With row 79 it is what
+the Metal home owes a hyper-connection model's routing and attention; rows 31, 32, 61 and 70 are that model's other open
+items here.
+
+## 79. An indexer model's attention layers attend to every key on Metal, and its blob holds no projection halves
 
 The Metal home carries no indexer code: on a hyper-connection model with a QSA indexer (Qwen3.8-Flash-Next) its attention
 layers attend to every key, where the CPU chain and the Vulkan tier pick the indexer's keys
 (`ARCHITECTURE_ENGINE.md#qsa`, `ARCHITECTURE_GPU_VULKAN_HC_QSA.md#hc-qsa`). The two agree while a context is under the
-indexer's dense rows (`qsa_dense_rows`) and part past them, and no line at the load says so. Done = the indexer's
-planes and dispatches on the Metal home's decode step and window, or its load declining an indexer model past the
-dense rows by name; until then one line at the load, as the discrete homes' rail says for a home with no seat
-(`resident_upload_qsa`).
+indexer's dense rows (`qsa_dense_rows`) and part past them, and no line at the load says so. The indexer's projection
+rows are minted as halves for the Vulkan lane alone (`Model.qsa16blob`, the one form the device holds), so a Metal blob
+carries none. Done = the indexer's projection rows minted as halves into the Metal blob, and its planes and dispatches
+on the Metal home's decode step and window, or its load declining an indexer model past the dense rows by name; until
+then one line at the load, as the discrete homes' rail says for a home with no seat (`resident_upload_qsa`).
