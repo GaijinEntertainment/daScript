@@ -3184,6 +3184,7 @@ def private crd_chain(var r : CudRdec; seg, nrows : int64; logits_on, gathered, 
         crd_ar_rq(r, s, r.n_layers > 0l ? crd_head_feed_fmt(r.layers[0]) : r.cls_fmt, r.x, pc_pro, nrows, r.n_layers > 0l && crd_storex_head(r.layers[0]))
     } else {
         crd_host_resume(r, s, r.layers[l0 - 1l], l0 - 1l, nrows)
+        crd_cap(r, s, l0 - 1l, r.x, r.cap_host, CRD_NB, 0l, nrows)   //! a host layer's rows close at its resume
     }
     for (l in range64(l0, seg_host_layer < 0l ? r.n_layers : seg_host_layer + 1l)) {
         let L & = unsafe(r.layers[l])
@@ -3203,7 +3204,9 @@ def private crd_chain(var r : CudRdec; seg, nrows : int64; logits_on, gathered, 
         if (L.ple) {
             crd_ple_block(r, s, l, L, nrows)
         }
-        crd_cap(r, s, l, r.x, r.cap_host, CRD_NB, 0l, nrows)
+        if (l != seg_host_layer) {
+            crd_cap(r, s, l, r.x, r.cap_host, CRD_NB, 0l, nrows)
+        }
     }
     return if (seg_host_layer >= 0l)
     crd_cls_tail(r, s, nrows, logits_on)
@@ -3551,9 +3554,9 @@ def cud_rdec_rq_rows(var s : void?; fmt : int; src, outq, outs : uint64; elems :
 }
 
 //! The block drafter's capture rows armed for the trunk layers `layers` (empty = off): the commands copy each one's output rows to
-//! a pinned host block as the layer closes, and the captured graphs go so the next step re-captures with the copies. False where
-//! the driver cannot capture a layer - a host cut or a hyper-connection chain closes its residual elsewhere
-//! (`RdecBlockCapsArmFn`); a per-layer-embedding layer's rows are captured past its branch's step
+//! a pinned host block as the layer closes - a layer whose routed experts serve on the host at its resume - and the captured
+//! graphs go so the next step re-captures with the copies. False where the driver cannot capture a layer - a hyper-connection
+//! chain closes its residual elsewhere (`RdecBlockCapsArmFn`); a per-layer-embedding layer's rows are captured past its branch's step
 [cold_path]
 def cud_rdec_block_caps_arm(layers : array<int64>) : bool {
     crd_chain_settle()
@@ -3562,7 +3565,7 @@ def cud_rdec_block_caps_arm(layers : array<int64>) : bool {
     crd_caps_free(r)
     crd_graphs_drop(r)
     return true if (empty(layers))
-    let why = (r.experts_host ? "the routed experts run on the host, which cuts a layer's residual off the device"
+    let why = (r.hc ? "the hyper-connection chain closes a layer's residual in its wide rows, which this home's commands do not capture"
         : (rdec_caps_slots(layers, r.n_layers, r.cap_slots) ? "" : "a capture layer is off the trunk"))
     if (!empty(why)) {
         rdec_caps_decline_say("cuda", long_length(layers), why)
