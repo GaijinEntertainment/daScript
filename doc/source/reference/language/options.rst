@@ -421,6 +421,12 @@ Safety and Strictness
        is left empty. When ``false``, such an element is an error. ``name := value`` in a
        named tuple clones under either setting.
        See :ref:`Move, Copy, and Clone <move_copy_clone>`.
+   * - ``relaxed_void_pointer``
+     - bool
+     - false
+     - Lets a ``void?`` value pass to a typed pointer parameter of a function, an operator or
+       an invoked block with no ``reinterpret``. When ``false``, such an argument is
+       ``error[30107]``. See :ref:`Pointers <pointers>`.
    * - ``promote_folded_int_constants``
      - bool
      - true

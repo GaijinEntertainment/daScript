@@ -101,6 +101,7 @@ namespace das {
         bool alwaysExportInitializer = false;
         bool relaxedAssign = false;
         bool relaxedLiteralMove = false;
+        bool relaxedVoidPointer = false;
         bool relaxedPointerConst = false;
         bool promoteFoldedIntConstants = false;
         bool quietFolding = false;
