@@ -41,9 +41,9 @@ anchor.
   call, `prefill_one_chunk`) - the quantum `chunk_tokens` while
   a stream decodes, since the call is the stall every decoding stream waits out, and at least `idle_chunk_tokens`
   while none does, since a prefill window's cost is mostly fixed and nothing waits on it; `chunk_defaults` names
-  both sizes per serving backend (the chunk 512 where a GPU prefills and 64 on the CPU, whose chunk costs its token count, so the stall follows it down; idle 512
-  on the CPU and on a GPU the wider of 2048 and the driver's prompt window, `idle_chunk_default` - on Metal four windows in one call run within a few
-  percent of the whole prompt's rate, and on Vulkan a window streams the routed layers' expert stacks through the device once, so a chunk
+  both sizes per serving backend (the chunk 512 where a discrete GPU prefills, on Metal the whole 4096-row window - a 512-row window there costs half as much again a row, and sixteen prompts together prefill at 5700 tok/s under it against 3400 - and 64 on the CPU, whose chunk costs its token count, so the stall follows it down; a prompt past one window sends its odd part first, `window_take`, so the short window runs where the fewest keys lie behind it; idle 512
+  on the CPU and on a GPU the wider of 2048 and the driver's prompt window, `idle_chunk_default` - on Metal one 4096-row window a call
+  (`METAL_IDLE_CHUNK_TOKENS`), and on Vulkan a window streams the routed layers' expert stacks through the device once, so a chunk
   under the window streams them again per chunk: a 3k prompt in two 2048 chunks sweeps twice where the 4096 window sweeps once); paged serving donates finished streams'
   KV pages to the prefix cache, device mode parks their regions. The paged pool's blobs hold reserved address
   room for every stream's context plus the cache's retention, up to `KV_POOL_RESERVE_BYTES` (`kv_pool_reserve`):

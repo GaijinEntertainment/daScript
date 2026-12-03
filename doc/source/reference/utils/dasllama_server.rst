@@ -289,11 +289,11 @@ no default stands in for it. An argument no flag claims - a flag and its value p
    * - ``--chunk``
      -
      - *backend*
-     - Prefill quantum in tokens while a stream is decoding: decode stalls at most this many per tick. Default: 512 where a GPU prefills (a window's cost is mostly fixed there, so a small chunk runs a prompt at a fraction of the window's rate), 64 on the CPU (a chunk costs its token count, so a short one keeps the stall short at 13 - 29% of the prompt's rate)
+     - Prefill quantum in tokens while a stream is decoding: decode stalls at most this many per tick. Default: a whole 4096-row window on Metal (a window's cost is mostly fixed, so a 512-row one costs half as much again a row; sixteen prompts together prefill at 5700 tok/s with it and 3400 at 512, a decoding stream pausing 0.7 s a window against 0.2), 512 on a discrete GPU, 64 on the CPU (a chunk costs its token count, so a short one keeps the stall short at 13 - 29% of the prompt's rate)
    * - ``--chunk-idle``
      -
      - *backend*
-     - Prefill quantum in tokens while no stream is decoding (never under ``--chunk``): nothing waits on the tick, so the window can be wide. Default: on a GPU the wider of 2048 and the driver's prompt window, 512 on the CPU
+     - Prefill quantum in tokens while no stream is decoding (never under ``--chunk``): nothing waits on the tick, so the window can be wide. Default: 4096 on Metal, on a discrete GPU the wider of 2048 and the driver's prompt window, 512 on the CPU
    * - ``--page-rows``
      -
      - ``64``

@@ -8364,12 +8364,12 @@ def prefills_on_gpu(on_metal : bool; backend_effective : string) : bool
     => on_metal || backend_effective != "cpu"
 
 //! The prefill quantum's two sizes for a slot the backend `backend_effective` (and the Metal flavor) prefills: `chunk` while a
-//! stream decodes, `idle` while none does - the resident driver's own prompt window widens the idle chunk, any other backend
-//! takes the floor. Non-private: test_server_flags.das gates it.
+//! stream decodes, `idle` while none does - the Metal home's window or the resident driver's own prompt window widens the idle
+//! chunk, any other backend takes the floor. Non-private: test_server_flags.das gates it.
 def slot_chunk_defaults(on_metal : bool; backend_effective : string) : tuple<chunk : int64; idle : int64> {
     let on_gpu = prefills_on_gpu(on_metal, backend_effective)
-    let window = backend_effective == "gpu:resident" ? gpu_device_prefill_window() : 0l
-    return (chunk = chunk_default(on_gpu), idle = idle_chunk_default(on_gpu, window))
+    let window = on_metal ? METAL_IDLE_CHUNK_TOKENS : (backend_effective == "gpu:resident" ? gpu_device_prefill_window() : 0l)
+    return (chunk = chunk_default(on_gpu, on_metal), idle = idle_chunk_default(on_gpu, window))
 }
 
 //! A slot's unset chunk and idle chunk follow the backend that prefills THIS slot now. The scheduler's own default reads the

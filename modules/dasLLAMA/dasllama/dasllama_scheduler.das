@@ -171,11 +171,12 @@ def private prefill_chunk(m : Model; sch : Scheduler; head_end : int64) : int64 
 
 let DEFAULT_CHUNK_TOKENS = 512l   //! one prefill window: a window's cost is mostly fixed, so a smaller chunk runs a prompt at a fraction of the window's rate
 let CPU_CHUNK_TOKENS = 64l        //! the CPU's chunk while a stream decodes: a CPU chunk's time is its token count, so the stall follows it down - under 32 tokens a batch leaves the batched kernels
-let GPU_IDLE_CHUNK_TOKENS = 2048l   //! the idle chunk's floor on a GPU: four windows in one call on Metal, within a few percent of the whole prompt's rate; on Vulkan the chunk follows the driver's prompt window (`idle_chunk_default`), since a window streams the routed layers' expert stacks through the device once and a chunk under it streams them again per chunk
+let GPU_IDLE_CHUNK_TOKENS = 2048l   //! the idle chunk's floor on a GPU: the Metal home's is `METAL_IDLE_CHUNK_TOKENS`; on Vulkan the chunk follows the driver's prompt window (`idle_chunk_default`), since a window streams the routed layers' expert stacks through the device once and a chunk under it streams them again per chunk
+let METAL_IDLE_CHUNK_TOKENS = 4096l   //! the Metal home's chunk, a stream decoding or none: one whole window a call - a 512-row window costs half as much again a row, and a wider one no less
 
 //! The chunk while a stream decodes on a backend: one window where a GPU prefills, `CPU_CHUNK_TOKENS` on the CPU.
-def chunk_default(on_gpu : bool) : int64
-    => on_gpu ? DEFAULT_CHUNK_TOKENS : CPU_CHUNK_TOKENS
+def chunk_default(on_gpu : bool; on_metal : bool = false) : int64
+    => on_metal ? METAL_IDLE_CHUNK_TOKENS : (on_gpu ? DEFAULT_CHUNK_TOKENS : CPU_CHUNK_TOKENS)
 
 //! The idle chunk where the device prefills `window` positions a call: the wider of the floor and the window
 def idle_chunk_default(on_gpu : bool; window : int64) : int64
@@ -184,7 +185,7 @@ def idle_chunk_default(on_gpu : bool; window : int64) : int64
 //! The prefill quantum's two sizes on the backend `m` is served by: `chunk` while a stream decodes, `idle` while none does.
 def chunk_defaults(m : Model) : tuple<chunk : int64; idle : int64> {
     let on_gpu = m.metal_blob || gpu_tier_status().supported
-    return (chunk = chunk_default(on_gpu), idle = idle_chunk_default(on_gpu, gpu_device_prefill_window()))
+    return (chunk = chunk_default(on_gpu, m.metal_blob), idle = idle_chunk_default(on_gpu, m.metal_blob ? METAL_IDLE_CHUNK_TOKENS : gpu_device_prefill_window()))
 }
 
 //! A finished device-home stream's K/V rows - and a recurrent model's state at their end - kept on the device for the next request that opens with the same tokens.
@@ -1101,7 +1102,18 @@ def private any_prefilling_before_a_shared_checkpoint(sch : Scheduler) : bool {
 //! whether a media span's K/V is still to stand for the stream: its body, and the text around it, eval as one call of their own
 def private stream_has_span_ahead(st : Stream) : bool => next_span(st.spans) >= 0
 
-def private chunk_take(st : Stream; chunk, prompt_end : int64) : int64 => take_within_rows(st, min(chunk, prompt_end - st.n_prefilled))
+//! The rows a stream's next window takes of the `left` it still owes, a window holding `quantum` at most: all of them where
+//! they fit, else the odd part first - every window after it is a whole one, and the short one, which costs the most a row,
+//! runs where the fewest keys lie behind it
+def window_take(left, quantum : int64) : int64 {
+    return max(left, 0l) if (left <= quantum || quantum <= 0l)
+    let odd = left % quantum
+    return odd != 0l ? odd : quantum
+}
+
+//! ... within `budget` rows of the tick's window, and cut at the stream's checkpoint stops
+def private chunk_take(st : Stream; quantum, budget, prompt_end : int64) : int64
+    => take_within_rows(st, min(budget, window_take(prompt_end - st.n_prefilled, quantum)))
 
 //! `take` rows of a window from row `lo`, cut where it would hold more of `stops` strictly inside it than `rows`: the window
 //! ends at the stop past that count
@@ -1186,7 +1198,7 @@ def private prefill_tick(m : Model; var sch : Scheduler; var events : array<Sche
         break if (budget <= 0l)
         var st & = unsafe(sch.streams[i])
         continue if (st.state != StreamState.prefilling || stream_has_span_ahead(st))
-        let take = chunk_take(st, min(budget, quantum), long_length(st.prompt))
+        let take = chunk_take(st, quantum, budget, long_length(st.prompt))
         continue if (take <= 0l)
         window_stops(st, take)
         let k = long_length(sch.seg_stream_idx)
@@ -1259,7 +1271,8 @@ def private prefill_one_chunk(m : Model; var sch : Scheduler; var events : array
             sch.prefill_evals ++
         } else {
             let head_end = si >= 0 ? sch.streams[i].spans[si].at : np   //! never past the next media span's start: a stop inside or past a span waits for the span's own eval
-            let take = chunk_take(sch.streams[i], prefill_chunk(m, sch, head_end), head_end)
+            let quantum = prefill_chunk(m, sch, head_end)
+            let take = chunk_take(sch.streams[i], quantum, quantum, head_end)
             window_stops(sch.streams[i], take)
             sch.chunk |> resize(take)
             for (k in range64(take)) {
