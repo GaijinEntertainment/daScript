@@ -107,6 +107,7 @@ def bpe_tokenizer_of_meta(m : GGUFMeta; bytes : array<uint8> | #) : BpeTokenizer
 //! the GGUF loader and the image reader, never serialized. A pair probe replaces the
 //! concat-and-hash rank lookup byte-identically.
 def build_bpe_derived(var tk : BpeTokenizer) {
+    bpe_cache_reset()   //! a tokenizer built at a freed one's address must not read the freed one's pieces
     tk.byte_id |> resize(256)
     for (b in range(256)) {
         tk.byte_id[b] = tk.lookup?[BYTE2UNI[b]] ?? -1l
@@ -302,6 +303,86 @@ def private bpe_merge_ids(tk : BpeTokenizer; var syms : array<int64>) {
     }
 }
 
+// ===== the piece cache =====
+// A pre-tokenizer piece merges by itself, so its token ids follow from its codepoints alone: a piece seen before is
+// looked up by them, not merged again. One cache a context, holding the pieces of the tokenizer that encoded last.
+
+struct private BpePiece {
+    cpt0 : int    //!< the piece's first codepoint in `g_bpe_cache_cpts`
+    ncpt : int
+    id0 : int     //!< its first token id in `g_bpe_cache_ids`
+    nid : int
+}
+
+let private BPE_CACHE_PIECES = 200000   //! the pieces the cache holds; full, it starts again empty
+let private BPE_CACHE_PIECE_CPTS = 64   //! a longer piece is merged each time
+
+var private g_bpe_cache_of : void?   //!< the tokenizer whose pieces the cache holds
+var private @scratch g_bpe_cache : table<uint64; BpePiece>
+var private @scratch g_bpe_cache_cpts : array<int>
+var private @scratch g_bpe_cache_ids : array<int64>
+var private g_bpe_cache_on = true
+var private g_bpe_cache_hits = 0l
+
+//! The piece cache's switch - off, every piece is merged: the reference a test holds the cached ids to.
+def public set_bpe_piece_cache(on : bool) {
+    g_bpe_cache_on = on
+    bpe_cache_reset()
+}
+
+def public get_bpe_piece_cache() : bool => g_bpe_cache_on
+
+//! Lifetime pieces answered from the cache - the cache's witness.
+def public bpe_piece_cache_hits() : int64 => g_bpe_cache_hits
+
+def private bpe_cache_reset() {
+    g_bpe_cache_of = null
+    g_bpe_cache |> clear()
+    g_bpe_cache_cpts |> clear()
+    g_bpe_cache_ids |> clear()
+}
+
+//! FNV-1a over a piece's codepoints
+def private bpe_piece_hash(cpts : array<int>; pos, n : int) : uint64 {
+    var h = 14695981039346656037ul
+    for (i in range(pos, pos + n)) {
+        h = (h ^ uint64(cpts[i])) * 1099511628211ul
+    }
+    return h
+}
+
+//! the cached ids of the piece `cpts[pos, pos + n)` appended to `ids`; false where the cache holds no such piece
+def private bpe_cache_take(cpts : array<int>; pos, n : int; h : uint64; var ids : array<int64>) : bool {
+    return false if (!key_exists(g_bpe_cache, h))
+    let e = g_bpe_cache[h]
+    return false if (e.ncpt != n)
+    for (i in range(n)) {
+        return false if (g_bpe_cache_cpts[e.cpt0 + i] != cpts[pos + i])
+    }
+    for (i in range(e.nid)) {
+        ids |> push(g_bpe_cache_ids[e.id0 + i])   // nolint:PERF006 — the text's ids grow by pieces; a reserve a piece defeats the geometric growth
+    }
+    g_bpe_cache_hits++
+    return true
+}
+
+//! the piece `cpts[pos, pos + n)` filed with the ids it made, `ids[id0, length(ids))`
+def private bpe_cache_file(cpts : array<int>; pos, n : int; h : uint64; ids : array<int64>; id0 : int) {
+    if (length(g_bpe_cache) >= BPE_CACHE_PIECES) {
+        let of = g_bpe_cache_of
+        bpe_cache_reset()
+        g_bpe_cache_of = of
+    }
+    let e = BpePiece(cpt0 = length(g_bpe_cache_cpts), ncpt = n, id0 = length(g_bpe_cache_ids), nid = length(ids) - id0)
+    for (i in range(pos, pos + n)) {
+        g_bpe_cache_cpts |> push(cpts[i])   // nolint:PERF006 — the arena grows by pieces across every text
+    }
+    for (i in range(id0, length(ids))) {
+        g_bpe_cache_ids |> push(ids[i])   // nolint:PERF006 — the arena grows by pieces across every text
+    }
+    g_bpe_cache[h] = e
+}
+
 // ===== SPM-style BPE (Gemma-4) =====
 
 var private BYTE_TOKEN_NAME : array<string>   // byte -> its "<0xXX>" fallback-token spelling
@@ -410,7 +491,20 @@ def bpe_encode(tk : BpeTokenizer; text : string) : array<int64> {
     var pos = 0
     var cpb : array<uint8>   // one codepoint's UTF-8 bytes, reused across the walk (no string per codepoint)
     cpb |> reserve(4)
+    let who = unsafe(addr<void?>(tk))
+    if (g_bpe_cache_of != who) {
+        bpe_cache_reset()
+        g_bpe_cache_of = who
+    }
     for (off in offs) {
+        let cached = g_bpe_cache_on && off <= BPE_CACHE_PIECE_CPTS
+        let h = cached ? bpe_piece_hash(cpts, pos, off) : 0ul
+        if (cached && bpe_cache_take(cpts, pos, off, h, ids)) {
+            pos += off
+            continue
+        }
+        let id0 = length(ids)
+        let pos0 = pos
         var inscope syms : array<int64>
         syms |> reserve(off)
         var has_unk = false
@@ -446,6 +540,9 @@ def bpe_encode(tk : BpeTokenizer; text : string) : array<int64> {
             }
         }
         delete syms
+        if (cached) {
+            bpe_cache_file(cpts, pos0, off, h, ids, id0)
+        }
     }
     return <- ids
 }

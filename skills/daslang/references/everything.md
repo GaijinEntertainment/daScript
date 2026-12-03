@@ -164,6 +164,9 @@ The BUILTIN module contains core runtime functions available in all daslang prog
 ### Type aliases
 
 - `half` - `half` spells the `float16` scalar without reserving the identifier — it is a builtin type alias, so locals and fields named `half` keep working.
+- `vfloat4` - `vfloat4` is another name for `float4`: a builtin type alias, so code written over a lane count names the 4-, 8- and 16-lane types alike.
+- `vint4` - `vint4` is another name for `int4`: a builtin type alias, so code written over a lane count names the 4-, 8- and 16-lane types alike.
+- `vuint4` - `vuint4` is another name for `uint4`: a builtin type alias, so code written over a lane count names the 4-, 8- and 16-lane types alike.
 - `print_flags` - This bitfield specifies how exactly values are to be printed
 
 ### Constants

@@ -2222,6 +2222,12 @@ namespace das
             case tUByte4:
             case tUByte8:
             case tUByte16:
+            case tVFloat8:
+            case tVFloat16:
+            case tVInt8:
+            case tVInt16:
+            case tVUInt8:
+            case tVUInt16:
                 return true;
             default:
                 return false;
@@ -2266,9 +2272,15 @@ namespace das
             case tUShort8:
             case tByte8:
             case tUByte8:
+            case tVFloat8:
+            case tVInt8:
+            case tVUInt8:
                 return 8;
             case tByte16:
             case tUByte16:
+            case tVFloat16:
+            case tVInt16:
+            case tVUInt16:
                 return 16;
             default:
                 DAS_ASSERTF(0,
@@ -2315,6 +2327,12 @@ namespace das
             case tUByte4:
             case tUByte8:
             case tUByte16:  return Type::tUInt8;
+            case tVFloat8:
+            case tVFloat16: return Type::tFloat;
+            case tVInt8:
+            case tVInt16:   return Type::tInt;
+            case tVUInt8:
+            case tVUInt16:  return Type::tUInt;
             default:
                 DAS_ASSERTF(0,
                        "we should not even be here. we are calling getVectorBaseType on an unsuppored baseType."
@@ -2330,6 +2348,8 @@ namespace das
                 case 2:     return Type::tFloat2;
                 case 3:     return Type::tFloat3;
                 case 4:     return Type::tFloat4;
+                case 8:     return Type::tVFloat8;
+                case 16:    return Type::tVFloat16;
                 default:    DAS_ASSERTF(0, "we should not be herewe are calling getVectorType on an unsuppored baseType."
                                    "likely new vector type been added.");
                             return Type::none;
@@ -2339,6 +2359,8 @@ namespace das
                 case 2:     return Type::tInt2;
                 case 3:     return Type::tInt3;
                 case 4:     return Type::tInt4;
+                case 8:     return Type::tVInt8;
+                case 16:    return Type::tVInt16;
                 default:    DAS_ASSERTF(0, "we should not be here. we are calling getVectorType on an unsuppored baseType."
                                    "likely new vector type been added.");
                     return Type::none;
@@ -2348,6 +2370,8 @@ namespace das
                 case 2:     return Type::tUInt2;
                 case 3:     return Type::tUInt3;
                 case 4:     return Type::tUInt4;
+                case 8:     return Type::tVUInt8;
+                case 16:    return Type::tVUInt16;
                 default:    DAS_ASSERTF(0, "we should not be here. we are calling getVectorType on an unsuppored baseType."
                                    "likely new vector type been added.");
                     return Type::none;
@@ -2808,6 +2832,15 @@ namespace das
         }
     }
 
+    bool TypeDecl::hasWideInvokeSignature() const {
+        if ( baseType!=Type::tBlock && baseType!=Type::tFunction && baseType!=Type::tLambda ) return false;
+        if ( firstType && firstType->getArgumentSlots()!=1 ) return true;
+        for ( auto & argT : argTypes ) {
+            if ( argT->getArgumentSlots()!=1 ) return true;
+        }
+        return false;
+    }
+
     bool TypeDecl::isCtorType() const {
         switch ( baseType ) {
             // case Type::tBool:
@@ -2862,6 +2895,12 @@ namespace das
             case Type::tUByte4:
             case Type::tUByte8:
             case Type::tUByte16:
+            case Type::tVFloat8:
+            case Type::tVFloat16:
+            case Type::tVInt8:
+            case Type::tVInt16:
+            case Type::tVUInt8:
+            case Type::tVUInt16:
             // case Type::tPointer:
                 return true;
             default:
@@ -3504,6 +3543,12 @@ namespace das
             case Type::tFloat4:
             case Type::tRange:
             case Type::tURange:
+            case Type::tVFloat8:
+            case Type::tVFloat16:
+            case Type::tVInt8:
+            case Type::tVInt16:
+            case Type::tVUInt8:
+            case Type::tVUInt16:
                 return index * 4;
             case Type::tHalf2:
             case Type::tHalf3:
@@ -3931,6 +3976,12 @@ namespace das
                 case Type::tUByte4:         ss << "q4"; break;
                 case Type::tUByte8:         ss << "q8"; break;
                 case Type::tUByte16:        ss << "q16"; break;
+                case Type::tVFloat8:        ss << "gf8"; break;
+                case Type::tVFloat16:       ss << "gf16"; break;
+                case Type::tVInt8:          ss << "gi8"; break;
+                case Type::tVInt16:         ss << "gi16"; break;
+                case Type::tVUInt8:         ss << "gu8"; break;
+                case Type::tVUInt16:        ss << "gu16"; break;
                 case Type::tRange:          ss << "r"; break;
                 case Type::tURange:         ss << "z"; break;
                 case Type::tRange64:        ss << "r64"; break;
@@ -4129,6 +4180,12 @@ namespace das
         {   Type::tUByte4,      "tUByte4"},
         {   Type::tUByte8,      "tUByte8"},
         {   Type::tUByte16,     "tUByte16"},
+        {   Type::tVFloat8,     "tVFloat8"},
+        {   Type::tVFloat16,    "tVFloat16"},
+        {   Type::tVInt8,       "tVInt8" },
+        {   Type::tVInt16,      "tVInt16"},
+        {   Type::tVUInt8,      "tVUInt8"},
+        {   Type::tVUInt16,     "tVUInt16"},
         {   Type::tDouble,      "tDouble" },
         {   Type::tRange,       "tRange" },
         {   Type::tURange,      "tURange"},
@@ -4193,6 +4250,12 @@ namespace das
         {   Type::tUByte4,      "ubyte4"   },
         {   Type::tUByte8,      "ubyte8"   },
         {   Type::tUByte16,     "ubyte16"  },
+        {   Type::tVFloat8,     "vfloat8"  },
+        {   Type::tVFloat16,    "vfloat16" },
+        {   Type::tVInt8,       "vint8"    },
+        {   Type::tVInt16,      "vint16"   },
+        {   Type::tVUInt8,      "vuint8"   },
+        {   Type::tVUInt16,     "vuint16"  },
         {   Type::tDouble,      "double"   },
         {   Type::tRange,       "range"    },
         {   Type::tURange,      "urange"   },
@@ -4681,6 +4744,52 @@ namespace das
                         if ( ch[1]=='c' )                   { ch+=2; return new TypeDecl(Type::fakeContext, at); }
                 else    if ( ch[1]=='l' )                   { ch+=2; return new TypeDecl(Type::fakeLineInfo, at); }
                 else                                        { error("unsupported mangled name format - expecting fake...", ch); return new TypeDecl(); }
+            }
+            case 'g': {
+                        if ( ch[1]=='f' && ch[2]=='8' )                 { ch+=3; return new TypeDecl(Type::tVFloat8, at); }
+                else    if ( ch[1]=='f' && ch[2]=='1' && ch[3]=='6' )   { ch+=4; return new TypeDecl(Type::tVFloat16, at); }
+                else    if ( ch[1]=='i' && ch[2]=='8' )                 { ch+=3; return new TypeDecl(Type::tVInt8, at); }
+                else    if ( ch[1]=='i' && ch[2]=='1' && ch[3]=='6' )   { ch+=4; return new TypeDecl(Type::tVInt16, at); }
+                else    if ( ch[1]=='u' && ch[2]=='8' )                 { ch+=3; return new TypeDecl(Type::tVUInt8, at); }
+                else    if ( ch[1]=='u' && ch[2]=='1' && ch[3]=='6' )   { ch+=4; return new TypeDecl(Type::tVUInt16, at); }
+                else                                                    { error("unsupported mangled name format - expecting wide vector", ch); return new TypeDecl(); }
+            }
+            case 'h': {
+                        if ( ch[1]=='2' )                   { ch+=2; return new TypeDecl(Type::tHalf2, at); }
+                else    if ( ch[1]=='3' )                   { ch+=2; return new TypeDecl(Type::tHalf3, at); }
+                else    if ( ch[1]=='4' )                   { ch+=2; return new TypeDecl(Type::tHalf4, at); }
+                else    if ( ch[1]=='8' )                   { ch+=2; return new TypeDecl(Type::tHalf8, at); }
+                else                                        { ch+=1; return new TypeDecl(Type::tFloat16, at); }
+            }
+            case 'w': {
+                        if ( ch[1]=='2' )                   { ch+=2; return new TypeDecl(Type::tShort2, at); }
+                else    if ( ch[1]=='3' )                   { ch+=2; return new TypeDecl(Type::tShort3, at); }
+                else    if ( ch[1]=='4' )                   { ch+=2; return new TypeDecl(Type::tShort4, at); }
+                else    if ( ch[1]=='8' )                   { ch+=2; return new TypeDecl(Type::tShort8, at); }
+                else                                        { error("unsupported mangled name format - expecting short vector", ch); return new TypeDecl(); }
+            }
+            case 'x': {
+                        if ( ch[1]=='2' )                   { ch+=2; return new TypeDecl(Type::tUShort2, at); }
+                else    if ( ch[1]=='3' )                   { ch+=2; return new TypeDecl(Type::tUShort3, at); }
+                else    if ( ch[1]=='4' )                   { ch+=2; return new TypeDecl(Type::tUShort4, at); }
+                else    if ( ch[1]=='8' )                   { ch+=2; return new TypeDecl(Type::tUShort8, at); }
+                else                                        { error("unsupported mangled name format - expecting ushort vector", ch); return new TypeDecl(); }
+            }
+            case 'c': {
+                        if ( ch[1]=='2' )                   { ch+=2; return new TypeDecl(Type::tByte2, at); }
+                else    if ( ch[1]=='3' )                   { ch+=2; return new TypeDecl(Type::tByte3, at); }
+                else    if ( ch[1]=='4' )                   { ch+=2; return new TypeDecl(Type::tByte4, at); }
+                else    if ( ch[1]=='8' )                   { ch+=2; return new TypeDecl(Type::tByte8, at); }
+                else    if ( ch[1]=='1' && ch[2]=='6' )     { ch+=3; return new TypeDecl(Type::tByte16, at); }
+                else                                        { error("unsupported mangled name format - expecting byte vector", ch); return new TypeDecl(); }
+            }
+            case 'q': {
+                        if ( ch[1]=='2' )                   { ch+=2; return new TypeDecl(Type::tUByte2, at); }
+                else    if ( ch[1]=='3' )                   { ch+=2; return new TypeDecl(Type::tUByte3, at); }
+                else    if ( ch[1]=='4' )                   { ch+=2; return new TypeDecl(Type::tUByte4, at); }
+                else    if ( ch[1]=='8' )                   { ch+=2; return new TypeDecl(Type::tUByte8, at); }
+                else    if ( ch[1]=='1' && ch[2]=='6' )     { ch+=3; return new TypeDecl(Type::tUByte16, at); }
+                else                                        { error("unsupported mangled name format - expecting ubyte vector", ch); return new TypeDecl(); }
             }
             case 'i': {
                         if ( ch[1]=='2' )                   { ch+=2; return new TypeDecl(Type::tInt2, at); }

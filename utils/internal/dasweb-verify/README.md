@@ -83,6 +83,25 @@ Console samples are checked by a stdout pattern against the output pane
 instead; audio samples only have to boot without wedging (interpreted audio
 breakup is a known parked issue, not a failure here).
 
+### Dropped requests
+
+The playground warms a spare run frame for the next run while the current
+program runs. A file that spare cannot fetch makes it post `runtime aborted`,
+and the page prints that line into the output pane of the run in flight - so a
+request the network lost fails a row whose own program is fine. The page
+rebuilds the spare by itself; the verdict has already read the line.
+
+The runner records every request Chromium reports as failed during a row, with
+its net error. A FAIL row names up to three of them in its detail; a cancelled
+request (`net::ERR_ABORTED`) is the page tearing a frame down and is not named.
+
+A FAIL row runs once more when one of those requests is a transport drop - the
+four net errors the artifact navigation retry uses, a connection that died with
+no response. Any other failed request, a timeout among them, a wedge and a row
+that threw are never run again. The second verdict is the row's verdict,
+and the retry prints `request dropped, retrying the row` on stderr, so a nightly
+log counts how often the edge loses a request.
+
 ### expectations.json
 
 One row per sample, keyed by the picker name the deployed manifest carries,

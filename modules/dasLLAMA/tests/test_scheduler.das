@@ -55,6 +55,37 @@ def test_idle_chunk_follows_the_window(t : T?) {
     }
 }
 
+[test(description = "`window_take` gives a stream its odd part first: a prompt that fits one window goes whole, one past it takes what is left over a whole number of windows and then whole windows to its end, and a prompt of whole windows takes a whole one; the chunk of a Metal-served model is its whole window, a discrete GPU's and the CPU's the short ones")]
+def test_window_take_odd_part_first(t : T?) {
+    t |> run("a prompt's windows: the odd part, then whole ones") @(t : T?) {
+        t |> equal(window_take(4087l, 4096l), 4087l, "a prompt inside one window goes whole")
+        t |> equal(window_take(4096l, 4096l), 4096l, "a prompt of exactly one window")
+        t |> equal(window_take(4188l, 4096l), 92l, "one window and 92 rows: the 92 first")
+        t |> equal(window_take(4188l - 92l, 4096l), 4096l, "... then the whole window")
+        t |> equal(window_take(30405l, 4096l), 30405l - 7l * 4096l, "a long prompt's odd part first ({30405l - 7l * 4096l} rows)")
+        t |> equal(window_take(8192l, 4096l), 4096l, "a prompt of whole windows takes a whole one")
+        var left = 30405l
+        var windows = 0
+        var short = 0
+        while (left > 0l) {
+            let take = window_take(left, 4096l)
+            short += take < 4096l ? 1 : 0
+            t |> success(windows == 0 || take == 4096l, "window {windows} past the first is a whole one ({take})")
+            left -= take
+            windows++
+        }
+        t |> equal(windows, 8, "the prompt went in eight windows")
+        t |> equal(short, 1, "one of them short, the first (the control: a short window at the end would be the eighth)")
+        t |> equal(window_take(100l, 0l), 100l, "no quantum: what is left")
+        t |> equal(window_take(0l, 4096l), 0l, "nothing left")
+    }
+    t |> run("the chunk beside a decoding stream by home") @(t : T?) {
+        t |> equal(chunk_default(true, true), METAL_IDLE_CHUNK_TOKENS, "Metal: its whole window")
+        t |> equal(chunk_default(true, false), DEFAULT_CHUNK_TOKENS, "a discrete GPU: one 512-row window")
+        t |> equal(chunk_default(false), CPU_CHUNK_TOKENS, "the CPU: the short chunk")
+    }
+}
+
 [test(description = "`take_within_stops` leaves a window whole while it holds no more checkpoint stops strictly inside it than a region keeps rows, ends it at the stop past that count, takes the stops in any order, and counts neither a stop on the window's first row nor one on its end")]
 def test_take_within_stops(t : T?) {
     t |> run("a window holding more stops than a region keeps rows ends at the stop past the rows") @(t : T?) {

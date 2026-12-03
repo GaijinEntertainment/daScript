@@ -137,7 +137,7 @@ struct ServerArgs {
     @clarg_doc = "Worker CPU affinity: -1 = platform default (QoS on darwin, off elsewhere), 0 = off, 1 = ideal-CPU hint, 2 = hard mask (DAS_JOBQUE_AFFINITY env overrides)"
     affinity : int = -1
 
-    @clarg_doc = "Prefill chunk in tokens while a stream is decoding: decode stalls at most this many per tick (default: the serving backend's - 64 on the CPU, 512 on a GPU)"
+    @clarg_doc = "Prefill chunk in tokens while a stream is decoding: decode stalls at most this many per tick (default: the serving backend's - 64 on the CPU, 512 on a discrete GPU, a whole 4096-row window on Metal)"
     chunk : int
 
     @clarg_doc = "Prefill chunk in tokens while no stream is decoding, never under --chunk (default: the serving backend's - on a GPU the wider of 2048 and the driver's prompt window, 512 on the CPU)"
@@ -157,6 +157,17 @@ struct ServerArgs {
 
     @clarg_doc = "Flat preallocated KV sessions — disables paged serving and the prefix cache"
     flat : bool
+
+    @clarg_doc = "A Metal-served model runs one full prefill window, a short window and one step on a scratch session at its load, so the first request pays no first-use cost (default on; --prewarm=false loads without it)"
+    prewarm : bool
+
+    @clarg_name = "turn-close"
+    @clarg_doc = "A paged slot closes a finished turn - evals its closing tokens and files the turn's end in the prefix cache, so the conversation's next turn attaches there (default on). --turn-close=false files nothing at a turn's end: the close runs in line after the last token, ahead of the next request, and the next turn then prefills the reply again"
+    turn_close : bool
+
+    @clarg_name = "kv-fixed"
+    @clarg_doc = "A Metal-served slot sizes every stream's device K/V once, at the context it serves, when the slot starts (default on). --kv-fixed=false lets a stream's device K/V grow with its conversation, rebuilt each time it is outgrown"
+    kv_fixed : bool
 
     @clarg_doc = "MTP/NextN self-speculative decode. Unset: off, except a slot that runs one stream (--streams 1) on a GPU the model's catalog row lists under serve_mtp (performance/model_specs.das: the platforms, metal or vulkan, where its self-speculation measured a win) - Metal, or the whole model resident on a Vulkan device; off at several streams, on the CPU, on a model the device serves in part, or on a model with no catalog row; a MoE whose routed experts the resident driver sums on the host arms too, and a NextN round on a Vulkan or CUDA home drafts three; a drafting Vulkan slot keeps its streams' caches on the card where the driver runs the draft head, its verify and a rejected round's rollback on the device, and is refused at the load naming it where any of them stays on the host; true/false sets it outright; false (mtp = false on a [[models]] entry) also loads the model with no NextN head, so a head the home cannot serve never fails a slot that does not speculate; it says nothing of a block drafter (--drafter), which attaches under either value. Needs a model with an in-file NextN head (the -MTP- GGUFs), a split NextN head beside the model file or named by its catalog row's serve_drafter (mtp-<file>, else mtp-<stem>-Q8_0.gguf, <stem> the file name before its quant token, an unsloth -UD tag dropped; loaded as the trunk's last shard), or an assistant drafter GGUF beside it (gemma-4: the same mtp-<stem>-Q8_0.gguf names), which the load attaches on Metal or on the Vulkan resident driver and which drafts at the box's runtime.mtp_depth_assistant depth on Metal and three a round on a Vulkan or CUDA home - any other model serves plain with a log line. A sampled or penalized request draws each verify row with its own sampler, keeping its distribution at a lower acceptance rate. A constrained reply (response_format, a forced tool_choice) decodes plain."
     mtp : bool
@@ -319,7 +330,10 @@ var private g_cfg_authoritative = false
 let CONFIG_KEYS = fixed_array("model", "port", "host", "quant", "kv_dtype", "metal", "gpu",
     "gpu_stream", "gpu_vram_mb", "asr", "mmproj", "image_mmproj", "audio_mmproj", "drafter", "asr_workers", "tts", "tts_lane", "tts_voices_dir",
     "translate", "ctx", "max_tokens", "streams", "threads", "team_dispatch", "affinity", "chunk", "chunk_idle", "page_rows",
-    "prefix", "prefix_states", "prefix_state_mb", "flat", "mtp", "mtp_accept", "draft_confidence", "mtp_depth", "rope_scaling", "rope_scale", "yarn_orig_ctx", "lcpp_bin", "models_dir", "models")
+    "prefix", "prefix_states", "prefix_state_mb", "flat", "prewarm", "turn_close", "kv_fixed", "mtp", "mtp_accept", "draft_confidence", "mtp_depth", "rope_scaling", "rope_scale", "yarn_orig_ctx", "lcpp_bin", "models_dir", "models")
+
+//! a policy that is on unless the command line or the config file set it: `value` where either named `key`, else on
+def private default_on(key : string; value : bool) : bool => cfg_sourced(key) ? value : true
 
 def private from_cli(key : string) : bool
     => (g_cfg_sources?[key] ?? "") == "cli"
@@ -587,6 +601,15 @@ def mark_cli_sources(cfg : ServerArgs) {   // nolint:STYLE037,STYLE038 — one f
     if (cli_has_flag("--flat")) {
         g_cfg_sources["flat"] = "cli"
     }
+    if (cli_has_flag("--prewarm")) {
+        g_cfg_sources["prewarm"] = "cli"
+    }
+    if (cli_has_flag("--turn-close")) {
+        g_cfg_sources["turn_close"] = "cli"
+    }
+    if (cli_has_flag("--kv-fixed")) {
+        g_cfg_sources["kv_fixed"] = "cli"
+    }
     if (cli_has_flag("--mtp")) {
         g_cfg_sources["mtp"] = "cli"
     }
@@ -647,6 +670,9 @@ def private apply_session_keys(root : JsonValue?; var cfg : ServerArgs; auth : b
     cfg_from_toml(root, "prefix_states", cfg.prefix_states, auth)
     cfg_from_toml(root, "prefix_state_mb", cfg.prefix_state_mb, auth)
     cfg_from_toml(root, "flat", cfg.flat, auth)
+    cfg_from_toml(root, "prewarm", cfg.prewarm, auth)
+    cfg_from_toml(root, "turn_close", cfg.turn_close, auth)
+    cfg_from_toml(root, "kv_fixed", cfg.kv_fixed, auth)
     cfg_from_toml(root, "mtp", cfg.mtp, auth)
     cfg_from_toml(root, "mtp_accept", cfg.mtp_accept, auth)
     cfg_from_toml(root, "draft_confidence", cfg.draft_confidence, auth)
@@ -938,8 +964,10 @@ def boot_slot_opts(ent : ModelEntry) : SlotOpts {
 
 //! What an unset `chunk` resolves to on the GET /config surface, before any model loads: the scheduler's own
 //! default (`chunk_default`) over the configured backend. Non-private: test_server_flags.das gates it.
-def chunk_default_resolved(gpu, metal : string) : int
-    => int(chunk_default(gpu_home_picked(gpu, resolved_metal_mode(metal_mode_of(metal).mode, gpu))))
+def chunk_default_resolved(gpu, metal : string) : int {
+    let mode = resolved_metal_mode(metal_mode_of(metal).mode, gpu)
+    return int(chunk_default(gpu_home_picked(gpu, mode), mode != MetalMode.off))
+}
 
 //! One roster entry as the control page's editor reads and writes it; `mtp` rides as the bool the
 //! editor validates, an inherited (-1) knob as absence.
@@ -1016,6 +1044,9 @@ def build_config_surface(cfg : ServerArgs; save_path : string) : string {
         prefix_states = cfg_sourced("prefix_states") && cfg.prefix_states >= 0 ? cfg.prefix_states : int(PREFIX_STATES_AUTO),
         prefix_state_mb = cfg.prefix_state_mb,   // 0 = a quarter of the box's RAM, resolved at init
         flat = cfg.flat,
+        prewarm = default_on("prewarm", cfg.prewarm),
+        turn_close = default_on("turn_close", cfg.turn_close),
+        kv_fixed = default_on("kv_fixed", cfg.kv_fixed),
         mtp = config_mtp_resolved(cfg, gpu),
         mtp_accept = cfg.mtp_accept,
         draft_confidence = double(cfg.draft_confidence),
@@ -1462,6 +1493,7 @@ def init() {   // nolint:STYLE037,STYLE038 — boot sequence: the knobs are orde
     }
     set_bench_config(g_cfg.lcpp_bin, daslang_bin)
 
+    set_slot_policies(default_on("prewarm", g_cfg.prewarm), default_on("turn_close", g_cfg.turn_close), default_on("kv_fixed", g_cfg.kv_fixed))
     g_server_ready = init_server(
         port, streams,
         [chunk_tokens = chunk, page_rows = page_rows, prefix_groups = prefix,

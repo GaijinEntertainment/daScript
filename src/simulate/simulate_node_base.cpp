@@ -77,6 +77,10 @@ namespace das
         return cast<uint64_t>::to(eval(context));
     }
 
+    void SimNode::evalTo ( Context & context, char * ) {
+        context.throw_error_at(debugInfo, "internal error, this node has no wide vector value");
+    }
+
     char * SimNode::evalPtr ( Context & context ) {
         WARN_SLOW_CAST(Ptr);
         return cast<char *>::to(eval(context));
@@ -167,8 +171,44 @@ namespace das
         V_END();
     }
 
+    int Function::getArgumentSlot ( const vector<VariablePtr> & arguments, int index ) {
+        int slot = 0;
+        for ( int i=0; i!=index; ++i ) {
+            auto & argT = arguments[i]->type;
+            slot += argT ? argT->getArgumentSlots() : 1;
+        }
+        return slot;
+    }
+
+    bool Function::hasWideSignature() const {
+        return result->getArgumentSlots()!=1 || getArgumentSlot(int(arguments.size()))!=int(arguments.size());
+    }
+
+    bool Function::hasWideAnyArgument ( const vector<ExpressionPtr> & args ) const {
+        for ( size_t i=0, is=min(args.size(), arguments.size()); i!=is; ++i ) {
+            bool any = arguments[i]->type->baseType==Type::anyArgument;
+            if ( any && args[i]->type && args[i]->type->getArgumentSlots()!=1 ) return true;
+        }
+        return false;
+    }
+
     SimNode * Function::makeSimNode ( Context & context, const vector<ExpressionPtr> & ) {
-        if ( copyOnReturn || moveOnReturn ) {
+        if ( hasWideSignature() ) {
+            SimNode_CallWideBase * call;
+            if ( fastCall ) {
+                call = context.code->makeNode<SimNode_FastCallWide>(at);
+                call->checked = context.maxFastCallDepth!=0;
+            } else {
+                call = context.code->makeNode<SimNode_CallWide>(at);
+                call->checked = context.maxFramedCallDepth!=0;
+            }
+            call->wideResult = result->getArgumentSlots()!=1;
+            call->copyOrMoveResult = copyOnReturn || moveOnReturn;
+            for ( size_t i=0, is=arguments.size(); i!=is; ++i ) {
+                call->argSlots[i] = uint8_t(arguments[i]->type->getArgumentSlots());
+            }
+            return call;
+        } else if ( copyOnReturn || moveOnReturn ) {
             if ( context.maxFramedCallDepth ) {
                 return context.code->makeNodeUnrollAny<SimNode_CallAndCopyOrMoveChecked>(int(arguments.size()), at);
             }
@@ -190,9 +230,66 @@ namespace das
     SimNode * GetR2V ( Context & context, const LineInfo & at, const TypeDeclPtr & type, SimNode * expr ) {
         if ( type->isRefType() ) {
             return expr;
+        } else if ( type->isWideVectorType() ) {
+            return context.code->makeNode<SimNode_Ref2ValueWide>(at, expr, uint32_t(type->getSizeOf()));
         } else {
             return context.code->makeValueNode<SimNode_Ref2Value>(type->getR2VType(), at, expr);
         }
+    }
+
+    SimNode * SetValue ( Context & context, const LineInfo & at, const TypeDecl & type, SimNode * left, SimNode * right ) {
+        if ( type.isWideVectorType() ) {
+            return context.code->makeNode<SimNode_SetWide>(at, left, right, uint32_t(type.getSizeOf()));
+        } else {
+            return context.code->makeValueNode<SimNode_Set>(type.getR2VType(), at, left, right);
+        }
+    }
+
+    void throwWideThroughEval ( Context & context, const LineInfo & at ) {
+        context.throw_error_at(at, "internal error, a wide vector value read through eval");
+    }
+
+    vec4f SimNode_WideValue::eval ( Context & context ) {
+        throwWideThroughEval(context, debugInfo);
+    }
+
+    vec4f SimNode_SetWide::eval ( Context & context ) {
+        DAS_PROFILE_NODE
+        alignas(16) char value[sizeof(vfloat16)];
+        r->evalTo(context, value);
+        memcpy(l->evalPtr(context), value, size);
+        return v_zero();
+    }
+
+    SimNode * SimNode_Ref2ValueWide::visit ( SimVisitor & vis ) {
+        V_BEGIN();
+        V_OP(Ref2ValueWide);
+        V_SUB(subexpr);
+        V_ARG(size);
+        V_END();
+    }
+
+    SimNode * SimNode_SetWide::visit ( SimVisitor & vis ) {
+        V_BEGIN();
+        V_OP(SetWide);
+        V_SUB(l);
+        V_SUB(r);
+        V_ARG(size);
+        V_END();
+    }
+
+    SimNode * SimNode_CallWide::visit ( SimVisitor & vis ) {
+        V_BEGIN();
+        V_OP(CallWide);
+        V_CALL();
+        V_END();
+    }
+
+    SimNode * SimNode_FastCallWide::visit ( SimVisitor & vis ) {
+        V_BEGIN();
+        V_OP(FastCallWide);
+        V_CALL();
+        V_END();
     }
 
     SimNode* SimNode_FastCallAny::visit(SimVisitor& vis) {

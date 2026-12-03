@@ -195,9 +195,9 @@ def test_mtp_setting_tri_state(t : T?) {
         t |> success(!mtp_default_resolved(4, "vulkan", "", "vulkan"), "four streams on a Vulkan device")
     }
     t |> run("an unset chunk resolves to one window where a GPU prefills, the short chunk on the CPU") @(t : T?) {
-        t |> equal(chunk_default_resolved("metal", ""), 512, "Metal")
+        t |> equal(chunk_default_resolved("metal", ""), 4096, "Metal: a whole window")
         t |> equal(chunk_default_resolved("vulkan", ""), 512, "a Vulkan device")
-        t |> equal(chunk_default_resolved("", "required"), 512, "the legacy --metal required")
+        t |> equal(chunk_default_resolved("", "required"), 4096, "the legacy --metal required")
         t |> equal(chunk_default_resolved("", ""), 64, "no device")
         t |> equal(chunk_default_resolved("off", "required"), 64, "the CPU, whatever --metal says")
     }
@@ -215,8 +215,8 @@ def test_slot_chunk_defaults(t : T?) {
         t |> equal(cpu.chunk, 64l, "a CPU slot's chunk is the short one")
         t |> equal(cpu.idle, DEFAULT_CHUNK_TOKENS, "a CPU slot's idle chunk is one window")
         let metal = slot_chunk_defaults(true, "cpu")
-        t |> equal(metal.chunk, DEFAULT_CHUNK_TOKENS, "the Metal flavor's chunk is one window")
-        t |> equal(metal.idle, GPU_IDLE_CHUNK_TOKENS, "the Metal flavor's idle chunk is the GPU floor")
+        t |> equal(metal.chunk, METAL_IDLE_CHUNK_TOKENS, "the Metal flavor's chunk is its whole 4096-row window, a stream decoding or none")
+        t |> equal(metal.idle, METAL_IDLE_CHUNK_TOKENS, "the Metal flavor's idle chunk is its 4096-row window")
         let resident = slot_chunk_defaults(false, "gpu:resident")
         t |> equal(resident.chunk, DEFAULT_CHUNK_TOKENS, "the resident driver's chunk is one window")
         t |> success(resident.idle >= GPU_IDLE_CHUNK_TOKENS, "the resident driver's idle chunk is the floor or the driver's wider prompt window ({resident.idle})")
@@ -924,5 +924,25 @@ def test_speculation_config_keys(t : T?) {
     var bare = ServerArgs(config = path)
     t |> success(apply_config(bare), "the bare config reads")
     t |> success(empty(bare.mtp_accept) && bare.draft_confidence == 0.0 && bare.mtp_depth == 0, "control: the knobs stay at their defaults")
+    remove(path)
+}
+
+[test(description = "The slot policies prewarm, turn_close and kv_fixed are on where the config names none and take the config file's value where it names one: the surface carries each value, and the source of a named key")]
+def test_slot_policy_keys(t : T?) {
+    let path = path_join(test_temp_dir(), "slot_policies.toml")
+    t |> success(fwrite(path, "model = \"a.gguf\"\nturn_close = false\nprewarm = false\n"), "wrote the config")
+    var cfg = ServerArgs(config = path)
+    t |> success(apply_config(cfg), "the config reads")
+    var err = ""
+    var js = read_json(build_config_surface(cfg, ""), err)
+    t |> equal(js?["config"]?["turn_close"] ?? true, false, "turn_close off, as the file says")
+    t |> equal(js?["config"]?["prewarm"] ?? true, false, "prewarm off, as the file says")
+    t |> equal(js?["config"]?["kv_fixed"] ?? false, true, "kv_fixed, which the file does not name, is on (the control)")
+    t |> equal(js?["sources"]?["turn_close"] ?? "", "toml", "a named key's source is the config")
+    t |> equal(js?["sources"]?["kv_fixed"] ?? "", "default", "an unnamed key reads as the default")
+    t |> equal(server_unknown_argument(["-m", "x.gguf", "--prewarm=false", "--turn-close=false", "--kv-fixed=false"]), "", "the three flags are the server's own")
+    unsafe {
+        delete js
+    }
     remove(path)
 }

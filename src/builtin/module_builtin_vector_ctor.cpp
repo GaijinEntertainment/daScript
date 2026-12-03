@@ -353,7 +353,69 @@ ADD_SVEC_SPLAT(VTYPE,ETYPE,double)   ADD_SVEC_CTOR_##N(VTYPE,ETYPE,double) \
 ADD_SVEC_SPLAT(VTYPE,ETYPE,int32_t)  ADD_SVEC_CTOR_##N(VTYPE,ETYPE,int32_t) \
 ADD_SVEC_SPLAT(VTYPE,ETYPE,uint32_t) ADD_SVEC_CTOR_##N(VTYPE,ETYPE,uint32_t)
 
+    // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-operations
+    template <typename VT, typename ET>
+    struct SimNode_WVecSplat : SimNode_CallBase {
+        SimNode_WVecSplat(const LineInfo & at) : SimNode_CallBase(at,"") {}
+        virtual SimNode * visit ( SimVisitor & vis ) override {
+            V_BEGIN();
+            V_OP(WVecSplat);
+            V_SUB(arguments[0]);
+            V_END();
+        }
+        virtual vec4f DAS_EVAL_ABI eval(Context & context) override {
+            throwWideThroughEval(context, debugInfo);
+        }
+        virtual void evalTo ( Context & context, char * dst ) override {
+            DAS_PROFILE_NODE
+            ET value = cast<ET>::to(arguments[0]->eval(context));
+            ET * el = (ET *) dst;
+            for ( int i=0, is=int(sizeof(VT)/sizeof(ET)); i!=is; ++i ) {
+                el[i] = value;
+            }
+        }
+    };
+
+    template <typename VT, typename ET, int vecS>
+    struct SimNode_WVecCtor : SimNode_CallBase {
+        SimNode_WVecCtor(const LineInfo & at) : SimNode_CallBase(at,"") {}
+        virtual SimNode * visit ( SimVisitor & vis ) override {
+            V_BEGIN();
+            V_OP(WVecCtor);
+            for ( int i=0; i!=vecS; ++i ) {
+                arguments[i] = vis.sub(arguments[i],"argument");
+            }
+            V_END();
+        }
+        virtual vec4f DAS_EVAL_ABI eval(Context & context) override {
+            throwWideThroughEval(context, debugInfo);
+        }
+        virtual void evalTo ( Context & context, char * dst ) override {
+            DAS_PROFILE_NODE
+            vec4f argValues[vecS];
+            evalArgs(context, argValues);
+            ET * el = (ET *) dst;
+            for ( int i=0; i!=vecS; ++i ) {
+                el[i] = cast<ET>::to(argValues[i]);
+            }
+        }
+    };
+
+#define ADD_WVEC_FAMILY_8(VTYPE,ETYPE) \
+addFunction ( (new BuiltInFn<SimNode_WVecSplat<VTYPE,ETYPE>,const VTYPE,ETYPE>(#VTYPE,lib,#VTYPE,false)) ); \
+addFunction ( (new BuiltInFn<SimNode_WVecCtor<VTYPE,ETYPE,8>,const VTYPE,ETYPE,ETYPE,ETYPE,ETYPE,ETYPE,ETYPE,ETYPE,ETYPE>(#VTYPE,lib,#VTYPE,false)) );
+
+#define ADD_WVEC_FAMILY_16(VTYPE,ETYPE) \
+addFunction ( (new BuiltInFn<SimNode_WVecSplat<VTYPE,ETYPE>,const VTYPE,ETYPE>(#VTYPE,lib,#VTYPE,false)) ); \
+addFunction ( (new BuiltInFn<SimNode_WVecCtor<VTYPE,ETYPE,16>,const VTYPE,ETYPE,ETYPE,ETYPE,ETYPE,ETYPE,ETYPE,ETYPE,ETYPE,ETYPE,ETYPE,ETYPE,ETYPE,ETYPE,ETYPE,ETYPE,ETYPE>(#VTYPE,lib,#VTYPE,false)) );
+
     void Module_BuiltIn::addVectorCtor(ModuleLibrary & lib) {
+        ADD_WVEC_FAMILY_8(vfloat8, float);
+        ADD_WVEC_FAMILY_16(vfloat16, float);
+        ADD_WVEC_FAMILY_8(vint8, int32_t);
+        ADD_WVEC_FAMILY_16(vint16, int32_t);
+        ADD_WVEC_FAMILY_8(vuint8, uint32_t);
+        ADD_WVEC_FAMILY_16(vuint16, uint32_t);
         // float2
         ADD_VEC_CTOR_1(float2,"v_splats");
         ADD_VEC_CTOR_2(float2,"float2");
@@ -580,6 +642,8 @@ ADD_SVEC_SPLAT(VTYPE,ETYPE,uint32_t) ADD_SVEC_CTOR_##N(VTYPE,ETYPE,uint32_t)
 #undef ADD_SVEC_BITOPS
 #undef ADD_SVEC_CVT
 #undef ADD_SVEC_CVT_SAT
+#undef ADD_WVEC_FAMILY_8
+#undef ADD_WVEC_FAMILY_16
     }
 }
 

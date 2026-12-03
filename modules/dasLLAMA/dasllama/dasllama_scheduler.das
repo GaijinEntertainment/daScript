@@ -5,6 +5,7 @@ module dasllama_scheduler shared public
 
 require dasllama/dasllama_lint public
 require dasllama/dasllama   // the public facade — the scheduler reaches no engine internals
+require dasllama/dasllama_env   // g_env_engine.turn_close: the finished turn's close
 require math
 require strings             // tail bookkeeping for the poll surface (length / slice / peek_data)
 require daslib/utf8_utils   // is_first_byte_of_utf8_char: codepoint-safe tail/head trims
@@ -170,11 +171,12 @@ def private prefill_chunk(m : Model; sch : Scheduler; head_end : int64) : int64 
 
 let DEFAULT_CHUNK_TOKENS = 512l   //! one prefill window: a window's cost is mostly fixed, so a smaller chunk runs a prompt at a fraction of the window's rate
 let CPU_CHUNK_TOKENS = 64l        //! the CPU's chunk while a stream decodes: a CPU chunk's time is its token count, so the stall follows it down - under 32 tokens a batch leaves the batched kernels
-let GPU_IDLE_CHUNK_TOKENS = 2048l   //! the idle chunk's floor on a GPU: four windows in one call on Metal, within a few percent of the whole prompt's rate; on Vulkan the chunk follows the driver's prompt window (`idle_chunk_default`), since a window streams the routed layers' expert stacks through the device once and a chunk under it streams them again per chunk
+let GPU_IDLE_CHUNK_TOKENS = 2048l   //! the idle chunk's floor on a GPU: the Metal home's is `METAL_IDLE_CHUNK_TOKENS`; on Vulkan the chunk follows the driver's prompt window (`idle_chunk_default`), since a window streams the routed layers' expert stacks through the device once and a chunk under it streams them again per chunk
+let METAL_IDLE_CHUNK_TOKENS = 4096l   //! the Metal home's chunk, a stream decoding or none: one whole window a call - a 512-row window costs half as much again a row, and a wider one no less
 
 //! The chunk while a stream decodes on a backend: one window where a GPU prefills, `CPU_CHUNK_TOKENS` on the CPU.
-def chunk_default(on_gpu : bool) : int64
-    => on_gpu ? DEFAULT_CHUNK_TOKENS : CPU_CHUNK_TOKENS
+def chunk_default(on_gpu : bool; on_metal : bool = false) : int64
+    => on_metal ? METAL_IDLE_CHUNK_TOKENS : (on_gpu ? DEFAULT_CHUNK_TOKENS : CPU_CHUNK_TOKENS)
 
 //! The idle chunk where the device prefills `window` positions a call: the wider of the floor and the window
 def idle_chunk_default(on_gpu : bool; window : int64) : int64
@@ -183,7 +185,7 @@ def idle_chunk_default(on_gpu : bool; window : int64) : int64
 //! The prefill quantum's two sizes on the backend `m` is served by: `chunk` while a stream decodes, `idle` while none does.
 def chunk_defaults(m : Model) : tuple<chunk : int64; idle : int64> {
     let on_gpu = m.metal_blob || gpu_tier_status().supported
-    return (chunk = chunk_default(on_gpu), idle = idle_chunk_default(on_gpu, gpu_device_prefill_window()))
+    return (chunk = chunk_default(on_gpu, m.metal_blob), idle = idle_chunk_default(on_gpu, m.metal_blob ? METAL_IDLE_CHUNK_TOKENS : gpu_device_prefill_window()))
 }
 
 //! A finished device-home stream's K/V rows - and a recurrent model's state at their end - kept on the device for the next request that opens with the same tokens.
@@ -207,6 +209,7 @@ struct Scheduler {
     // paged serving (page_rows > 0 at create): sessions page KV out of the pool, and finished
     // streams donate their pages to the prefix cache so repeat prefixes skip their prefill
     paged : bool
+    turn_close : bool = true                // a finished turn is closed into the prefix cache; off, nothing is filed at a turn's end
     pool : KVPool
     prefix : PrefixCache
     kv_dtype : KVDtype = KVDtype.automatic       // KV codec for every stream (pool-wide when paged)
@@ -282,7 +285,7 @@ def create_scheduler(model : Model; max_streams : int64 = 4l; max_queue : int64 
                      prefix_groups : int64 = 0l; kv_dtype : KVDtype = KVDtype.automatic;
                      mtp : bool = false; idle_chunk_tokens : int64 = -1l;
                      prefix_states : int64 = DEFAULT_PREFIX_STATES; prefix_state_bytes : int64 = 0l;
-                     regions_checked : bool = true) : Scheduler {
+                     regions_checked : bool = true; kv_fixed : bool = false; turn_close : bool = true) : Scheduler {
     if (regions_checked) {
         let why = scheduler_regions_why(model, max(1l, max_streams))
         if (!empty(why)) {
@@ -297,7 +300,11 @@ def create_scheduler(model : Model; max_streams : int64 = 4l; max_queue : int64 
                          max_queue = max(1l, max_queue), chunk_tokens = chunk_tokens > 0l ? chunk_tokens : dflt.chunk,
                          idle_chunk_tokens = idle_chunk_tokens >= 0l ? idle_chunk_tokens : dflt.idle,
                          kv_dtype = kv_dtype, mtp = mtp && mtp_capable_(model))
+    sch.turn_close = turn_close
     gpu_dn_room(sch.max_streams)   //! every stream's recurrent state device-resident at once, before the first prefill
+    if (kv_fixed) {   //! a server's stated context: every stream's device K/V sized once at it
+        gpu_kv_fixed_room(sch.max_streams, model.config.seq_len)
+    }
     if (page_rows > 0l) {
         sch.paged = true
         sch.pool <- create_kv_pool(model, page_rows, kv_dtype)
@@ -750,6 +757,14 @@ def evict(var sch : Scheduler; id : int64; var events : array<SchedEvent>) : boo
     return false
 }
 
+//! a finished stream's reap of a millisecond or more on one INFO line: its close, its pages' release, its session's delete
+[cold_path]
+def private reap_said(id, close_us, pages_us, delete_us : int64) {
+    if (close_us + pages_us + delete_us >= 1000l) {
+        to_log(LOG_INFO, "[stream {id}] reaped in {(close_us + pages_us + delete_us) / 1000l} ms: the close {close_us / 1000l}, the pages' release {pages_us / 1000l}, the session's delete {delete_us / 1000l}\n")
+    }
+}
+
 def private reap_finished(m : Model; var sch : Scheduler) {
     var i = 0
     while (i < length(sch.streams)) {
@@ -766,18 +781,24 @@ def private reap_finished(m : Model; var sch : Scheduler) {
                 n_gen = sch.streams[i].n_gen, ttft_us = sch.streams[i].ttft_us,
                 prompt_head = sch.streams[i].prompt_head, gen_tail = string(sch.streams[i].gen_tail_bytes),
                 done_at = ref_time_ticks()))
+            let t_reap = ref_time_ticks()
+            let reaped_id = sch.streams[i].id
+            var close_us = 0l
             if (sch.streams[i].session.device_kv) {
                 let t_park = prof_ticks()
                 park_stream(m, sch, sch.streams[i])
                 prof_add("sched_park", t_park)
             } elif (sch.paged) {
-                if (sch.streams[i].finish != "media_lost" && !sch.streams[i].no_cache) {
+                if (sch.streams[i].finish != "media_lost" && !sch.streams[i].no_cache && sch.turn_close && g_env_engine.turn_close) {
                     donate_stream(m, sch, sch.streams[i])
                 }
+                close_us = int64(get_time_usec(t_reap))
                 release_kv_pages(sch.streams[i].session)
             }
+            let pages_us = int64(get_time_usec(t_reap))
             delete sch.streams[i]   // erase is a raw memmove — finalize the owned session first
             sch.streams |> erase(i)
+            reap_said(reaped_id, close_us, pages_us - close_us, int64(get_time_usec(t_reap)) - pages_us)
             sch.n_finished ++
         } else {
             i ++
@@ -1081,7 +1102,18 @@ def private any_prefilling_before_a_shared_checkpoint(sch : Scheduler) : bool {
 //! whether a media span's K/V is still to stand for the stream: its body, and the text around it, eval as one call of their own
 def private stream_has_span_ahead(st : Stream) : bool => next_span(st.spans) >= 0
 
-def private chunk_take(st : Stream; chunk, prompt_end : int64) : int64 => take_within_rows(st, min(chunk, prompt_end - st.n_prefilled))
+//! The rows a stream's next window takes of the `left` it still owes, a window holding `quantum` at most: all of them where
+//! they fit, else the odd part first - every window after it is a whole one, and the short one, which costs the most a row,
+//! runs where the fewest keys lie behind it
+def window_take(left, quantum : int64) : int64 {
+    return max(left, 0l) if (left <= quantum || quantum <= 0l)
+    let odd = left % quantum
+    return odd != 0l ? odd : quantum
+}
+
+//! ... within `budget` rows of the tick's window, and cut at the stream's checkpoint stops
+def private chunk_take(st : Stream; quantum, budget, prompt_end : int64) : int64
+    => take_within_rows(st, min(budget, window_take(prompt_end - st.n_prefilled, quantum)))
 
 //! `take` rows of a window from row `lo`, cut where it would hold more of `stops` strictly inside it than `rows`: the window
 //! ends at the stop past that count
@@ -1166,7 +1198,7 @@ def private prefill_tick(m : Model; var sch : Scheduler; var events : array<Sche
         break if (budget <= 0l)
         var st & = unsafe(sch.streams[i])
         continue if (st.state != StreamState.prefilling || stream_has_span_ahead(st))
-        let take = chunk_take(st, min(budget, quantum), long_length(st.prompt))
+        let take = chunk_take(st, quantum, budget, long_length(st.prompt))
         continue if (take <= 0l)
         window_stops(st, take)
         let k = long_length(sch.seg_stream_idx)
@@ -1239,7 +1271,8 @@ def private prefill_one_chunk(m : Model; var sch : Scheduler; var events : array
             sch.prefill_evals ++
         } else {
             let head_end = si >= 0 ? sch.streams[i].spans[si].at : np   //! never past the next media span's start: a stop inside or past a span waits for the span's own eval
-            let take = chunk_take(sch.streams[i], prefill_chunk(m, sch, head_end), head_end)
+            let quantum = prefill_chunk(m, sch, head_end)
+            let take = chunk_take(sch.streams[i], quantum, quantum, head_end)
             window_stops(sch.streams[i], take)
             sch.chunk |> resize(take)
             for (k in range64(take)) {
@@ -1323,14 +1356,17 @@ def private adopt_spans(var st : Stream; matched : int64) {
 // conversation (prompt + reply + close + new user turn) extends the cached prefix. The tail is
 // skipped when it cannot fit; evicted streams donate only what ran. prefix_insert trims to n_past.
 def private donate_stream(m : Model; var sch : Scheduler; var st : Stream) {
+    let t_close = ref_time_ticks()
     close_turn(m, sch, st)
+    let window_us = int64(get_time_usec(t_close))
     moe_gpu_hydrate_session(m, st.session)   //! rows a GPU driver stepped live on its copy alone until they come down into the pages
     let why = prefix_insert(sch.prefix, sch.pool, st.session, sch.donate_toks, st.prompt_head)
+    let close_us = int64(get_time_usec(t_close))
     sch.last_toks := sch.donate_toks
     sch.last_toks |> resize(min(long_length(sch.last_toks), st.session.n_past))
     if (!empty(st.session.dn_state_prefix)) {
         let kept = empty(why) ? "this conversation's next turn attaches here" : "not kept - " + why
-        to_log(LOG_INFO, "[stream {st.id}] finished turn checkpoint at {st.session.n_past} tok: {kept} ({length(sch.prefix.states)} checkpoints, {sch.prefix.state_bytes / 1048576l} MB)\n")
+        to_log(LOG_INFO, "[stream {st.id}] finished turn checkpoint at {st.session.n_past} tok: {kept} ({length(sch.prefix.states)} checkpoints, {sch.prefix.state_bytes / 1048576l} MB); the close took {close_us / 1000l} ms, {window_us / 1000l} of them its closing tokens' eval\n")
     }
 }
 

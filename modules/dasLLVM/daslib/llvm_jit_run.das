@@ -41,7 +41,7 @@ var LINK_WHOLE_LIB = false // when true, standalone exe links against the whole 
 
 // Read by tests-cpp/small/test_jit_emitter_pin.cpp: FNV-1a64 of the emitter sources
 // (normalized to LF; file list in the test)
-let LLVM_JIT_EMITTER_HASH : uint64 = 0x6e95b13db11ddf68ul
+let LLVM_JIT_EMITTER_HASH : uint64 = 0x6da60e2f9afd9600ul
 
 [arch(at = "../ARCHITECTURE_FAST_MATH.md#never-fast-math")]
 def private apply_fast_math_to_module(m : LLVMOpaqueModule?) {
@@ -906,8 +906,9 @@ def public run_jit(prog : Program?; var ctx : Context?; cli_opts : JitCliOptions
             disableJitVisitor.disable = false
             disableJitVisitor.reason = ""
             disableJitVisitor.fn = fun
-            // if DisableJitVisitor ever grows a preVisitFunction check again, it must
-            // be dispatched explicitly here — `visit(fun)` never calls preVisitFunction
+            // `visit(fun)` never calls preVisitFunction:
+            // the signature check is dispatched here
+            disableJitVisitor->signature_fallback(fun)
             fun |> visit(disableJitVisitorAdapter)
             if (!disableJitVisitor.disable) {
                 funcs |> push(fun)

@@ -473,7 +473,13 @@ namespace das {
             case Type::tUByte3:
             case Type::tUByte4:
             case Type::tUByte8:
-            case Type::tUByte16:        return nullptr;
+            case Type::tUByte16:
+            case Type::tVFloat8:
+            case Type::tVFloat16:
+            case Type::tVInt8:
+            case Type::tVInt16:
+            case Type::tVUInt8:
+            case Type::tVUInt16:        return nullptr;
             case Type::tPointer: {
                 auto res = new ExprConstPtr(at, cast<void *>::to(value));
                 res->isSmartPtr = type->smartPtr;

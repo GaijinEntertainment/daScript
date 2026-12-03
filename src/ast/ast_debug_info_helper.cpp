@@ -391,6 +391,8 @@ namespace das {
             info->flags |= TypeInfo::flag_refType;
             info->flags &= ~TypeInfo::flag_ref;
         }
+        if (type->getArgumentSlots()!=1)
+            info->flags |= TypeInfo::flag_wideValue;
         if (type->canCopy())
             info->flags |= TypeInfo::flag_canCopy;
         if (type->isPod())

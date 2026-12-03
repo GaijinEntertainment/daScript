@@ -920,6 +920,13 @@ def gpu_dn_room(n : int64) {
     gpu_dn_room_(n)
 }
 
+def gpu_kv_fixed_room(sessions : int64; rows : int64) {
+    //! State a serving context ahead of its sessions - ``sessions`` of them, each ``rows`` of K/V: a
+    //! driver whose device K/V grows with a session (the Metal mirror) sizes it once for them, so no
+    //! prompt pays a regrow. A server names its streams and context; a driver with fixed regions ignores it.
+    gpu_kv_fixed_room_(sessions, rows)
+}
+
 def gpu_slot_capture(var st : dasllama_gpu_resident::GpuModelMarks) : string {
     //! Capture the INSTALLED model's tier state into ``st`` right after its ``load_model`` and
     //! classify it — "gpu:resident" | "cpu" — from the CAPTURED marks, never the

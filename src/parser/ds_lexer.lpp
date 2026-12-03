@@ -533,6 +533,12 @@ CHAR_ESCAPE     \\([abfnrtv\\\'\"?]|x[0-9a-fA-F]{1,2}|[0-3][0-7]{0,2}|[4-7][0-7]
 <normal>"ubyte4"                                        return DAS_TUBYTE4;
 <normal>"ubyte8"                                        return DAS_TUBYTE8;
 <normal>"ubyte16"                                       return DAS_TUBYTE16;
+<normal>"vfloat8"                                   return DAS_TVFLOAT8;
+<normal>"vfloat16"                                  return DAS_TVFLOAT16;
+<normal>"vint8"                                     return DAS_TVINT8;
+<normal>"vint16"                                    return DAS_TVINT16;
+<normal>"vuint8"                                    return DAS_TVUINT8;
+<normal>"vuint16"                                   return DAS_TVUINT16;
 <normal>[_[:alpha:]][_[:alnum:]\`]* {
     auto it = yyextra->das_keywords.find(yytext);
     if ( it != yyextra->das_keywords.end() ) {

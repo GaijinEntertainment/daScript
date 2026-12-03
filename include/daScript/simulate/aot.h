@@ -3004,6 +3004,7 @@ namespace das {
             if (!simFunc) __context__->throw_error_at(__lineinfo__, "invoke null function");
             if (!unique) __context__->throw_error_at(__lineinfo__, "invoke non-unique function %s", funcName);
             if ( simFunc->cmres ) __context__->throw_error_at(__lineinfo__, "can't dynamically invoke function %s, which returns by reference",funcName);
+            if ( simFunc->wide ) __context__->throw_error_at(__lineinfo__, "can't dynamically invoke function %s, which takes or returns a wide vector", funcName);
             if ( simFunc->unsafe ) __context__->throw_error_at(__lineinfo__, "can't dynamically invoke unsafe function %s",funcName);
             if ( simFunc->aotFunction ) {
                 using fnPtrType = ResType (*) ( Context * );
@@ -3023,6 +3024,7 @@ namespace das {
             if (!simFunc) __context__->throw_error_at(__lineinfo__, "invoke null function");
             if (!unique) __context__->throw_error_at(__lineinfo__, "invoke non-unique function %s", funcName);
             if ( simFunc->cmres ) __context__->throw_error_at(__lineinfo__, "can't dynamically invoke function %s, which returns by reference",funcName);
+            if ( simFunc->wide ) __context__->throw_error_at(__lineinfo__, "can't dynamically invoke function %s, which takes or returns a wide vector", funcName);
             if ( simFunc->unsafe ) __context__->throw_error_at(__lineinfo__, "can't dynamically invoke unsafe function %s",funcName);
             if ( simFunc->aotFunction ) {
                 using fnPtrType = ResType (*) ( Context *, ArgType... );
@@ -3046,6 +3048,7 @@ namespace das {
             if (!simFunc) __context__->throw_error_at(__lineinfo__, "invoke null function");
             if (!unique) __context__->throw_error_at(__lineinfo__, "invoke non-unique function %s", funcName);
             if ( simFunc->cmres ) __context__->throw_error_at(__lineinfo__, "can't dynamically invoke function %s, which returns by reference",funcName);
+            if ( simFunc->wide ) __context__->throw_error_at(__lineinfo__, "can't dynamically invoke function %s, which takes or returns a wide vector", funcName);
             if ( simFunc->unsafe ) __context__->throw_error_at(__lineinfo__, "can't dynamically invoke unsafe function %s",funcName);
             if ( simFunc->aotFunction ) {
                 using fnPtrType = void (*) ( Context * );
@@ -3064,6 +3067,7 @@ namespace das {
             if (!simFunc) __context__->throw_error_at(__lineinfo__, "invoke null function");
             if (!unique) __context__->throw_error_at(__lineinfo__, "invoke non-unique function %s", funcName);
             if ( simFunc->cmres ) __context__->throw_error_at(__lineinfo__, "can't dynamically invoke function %s, which returns by reference",funcName);
+            if ( simFunc->wide ) __context__->throw_error_at(__lineinfo__, "can't dynamically invoke function %s, which takes or returns a wide vector", funcName);
             if ( simFunc->unsafe ) __context__->throw_error_at(__lineinfo__, "can't dynamically invoke unsafe function %s",funcName);
             if ( simFunc->aotFunction ) {
                 using fnPtrType = void (*) ( Context *, ArgType... );

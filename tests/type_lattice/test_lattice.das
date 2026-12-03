@@ -142,3 +142,136 @@ def test_lattice_user_operators(t : T?) {
         t |> success(r == half4(1.5h, 2.5h, 3.5h, 4.5h), "sum")
     }
 }
+
+struct private LatticeRecord {
+    tag : int
+    f : float16
+    h : half4
+    s : short8
+    b : byte16
+    u : ubyte3
+    tail : int
+}
+
+def private make_record(seed : int) : LatticeRecord {
+    return LatticeRecord(tag = 1, f = float16(float(seed)), h = half4(float(seed), 2., 3., 4.),
+                         s = short8(seed), b = byte16(seed), u = ubyte3(uint(seed)), tail = 2)
+}
+
+def private same_record(a, b : LatticeRecord) : bool {
+    let scalars = a.tag == b.tag && a.f == b.f && a.tail == b.tail
+    return scalars && a.h == b.h && a.s == b.s && a.b == b.b && a.u == b.u
+}
+
+[test(description = "the hash and the binary serializer cover a struct's float16 and 16-bit and 8-bit vector fields: a change in any one of them changes the hash, and a save and load brings every field back")]
+def test_lattice_hash_and_binary(t : T?) {
+    let base = make_record(3)
+    t |> run("hash") @(t : T?) {
+        var other = make_record(3)
+        t |> equal(hash(base), hash(other))
+        other.f = float16(4.)
+        t |> success(hash(base) != hash(other), "float16")
+        other = make_record(3)
+        other.h = half4(3., 2., 3., 5.)
+        t |> success(hash(base) != hash(other), "half4")
+        other = make_record(3)
+        other.s = short8(4)
+        t |> success(hash(base) != hash(other), "short8")
+        other = make_record(3)
+        other.b = byte16(4)
+        t |> success(hash(base) != hash(other), "byte16")
+        other = make_record(3)
+        other.u = ubyte3(4u)
+        t |> success(hash(base) != hash(other), "ubyte3")
+    }
+    t |> run("binary save and load") @(t : T?) {
+        var copy : LatticeRecord
+        binary_save(base) $(data) {
+            binary_load(copy, data)
+        }
+        t |> success(same_record(base, copy), "every field comes back")
+    }
+}
+
+struct private AllLattice {
+    f : float16
+    h2 : half2
+    h3 : half3
+    h4 : half4
+    h8 : half8
+    s2 : short2
+    s3 : short3
+    s4 : short4
+    s8 : short8
+    us2 : ushort2
+    us3 : ushort3
+    us4 : ushort4
+    us8 : ushort8
+    b2 : byte2
+    b3 : byte3
+    b4 : byte4
+    b8 : byte8
+    b16 : byte16
+    ub2 : ubyte2
+    ub3 : ubyte3
+    ub4 : ubyte4
+    ub8 : ubyte8
+    ub16 : ubyte16
+}
+
+def private make_all_lattice(seed : int) : AllLattice {
+    return AllLattice(f = float16(float(seed)), h2 = half2(seed), h3 = half3(seed),
+                      h4 = half4(seed), h8 = half8(seed), s2 = short2(seed), s3 = short3(seed),
+                      s4 = short4(seed), s8 = short8(seed), us2 = ushort2(seed),
+                      us3 = ushort3(seed), us4 = ushort4(seed), us8 = ushort8(seed),
+                      b2 = byte2(seed), b3 = byte3(seed), b4 = byte4(seed), b8 = byte8(seed),
+                      b16 = byte16(seed), ub2 = ubyte2(seed), ub3 = ubyte3(seed),
+                      ub4 = ubyte4(seed), ub8 = ubyte8(seed), ub16 = ubyte16(seed))
+}
+
+def private same_all_lattice(a, b : AllLattice) : bool {
+    let halves = a.f == b.f && a.h2 == b.h2 && a.h3 == b.h3 && a.h4 == b.h4 && a.h8 == b.h8
+    let shorts = a.s2 == b.s2 && a.s3 == b.s3 && a.s4 == b.s4 && a.s8 == b.s8
+    let ushorts = a.us2 == b.us2 && a.us3 == b.us3 && a.us4 == b.us4 && a.us8 == b.us8
+    let bytes = a.b2 == b.b2 && a.b3 == b.b3 && a.b4 == b.b4 && a.b8 == b.b8 && a.b16 == b.b16
+    let ubytes = a.ub2 == b.ub2 && a.ub3 == b.ub3 && a.ub4 == b.ub4 && a.ub8 == b.ub8
+    return halves && shorts && ushorts && bytes && ubytes && a.ub16 == b.ub16
+}
+
+[test(description = "float16 and each of the 22 small vector types has its own row in the hash walker and in the binary serializer: two values of one type that differ hash differently, and a save and load brings every field of a struct back")]
+def test_lattice_every_type_hash_and_binary(t : T?) {
+    t |> run("hash") @(t : T?) {
+        t |> success(hash(float16(3.)) != hash(float16(4.)), "float16")
+        t |> success(hash(half2(3)) != hash(half2(4)), "half2")
+        t |> success(hash(half3(3)) != hash(half3(4)), "half3")
+        t |> success(hash(half4(3)) != hash(half4(4)), "half4")
+        t |> success(hash(half8(3)) != hash(half8(4)), "half8")
+        t |> success(hash(short2(3)) != hash(short2(4)), "short2")
+        t |> success(hash(short3(3)) != hash(short3(4)), "short3")
+        t |> success(hash(short4(3)) != hash(short4(4)), "short4")
+        t |> success(hash(short8(3)) != hash(short8(4)), "short8")
+        t |> success(hash(ushort2(3)) != hash(ushort2(4)), "ushort2")
+        t |> success(hash(ushort3(3)) != hash(ushort3(4)), "ushort3")
+        t |> success(hash(ushort4(3)) != hash(ushort4(4)), "ushort4")
+        t |> success(hash(ushort8(3)) != hash(ushort8(4)), "ushort8")
+        t |> success(hash(byte2(3)) != hash(byte2(4)), "byte2")
+        t |> success(hash(byte3(3)) != hash(byte3(4)), "byte3")
+        t |> success(hash(byte4(3)) != hash(byte4(4)), "byte4")
+        t |> success(hash(byte8(3)) != hash(byte8(4)), "byte8")
+        t |> success(hash(byte16(3)) != hash(byte16(4)), "byte16")
+        t |> success(hash(ubyte2(3)) != hash(ubyte2(4)), "ubyte2")
+        t |> success(hash(ubyte3(3)) != hash(ubyte3(4)), "ubyte3")
+        t |> success(hash(ubyte4(3)) != hash(ubyte4(4)), "ubyte4")
+        t |> success(hash(ubyte8(3)) != hash(ubyte8(4)), "ubyte8")
+        t |> success(hash(ubyte16(3)) != hash(ubyte16(4)), "ubyte16")
+    }
+    t |> run("binary save and load") @(t : T?) {
+        let base = make_all_lattice(3)
+        var copy : AllLattice
+        binary_save(base) $(data) {
+            binary_load(copy, data)
+        }
+        t |> success(same_all_lattice(base, copy), "every field comes back")
+        t |> equal(same_all_lattice(base, make_all_lattice(4)), false)
+    }
+}

@@ -101,6 +101,7 @@ namespace das
                 bool    unsafe : 1;
                 bool    cmres : 1;
                 bool    pinvoke : 1;
+                bool    wide : 1;
             };
         };
         const LineInfo * getLineInfo() const;
@@ -126,6 +127,7 @@ namespace das
         virtual uint32_t    evalUInt ( Context & context );
         virtual int64_t     evalInt64 ( Context & context );
         virtual uint64_t    evalUInt64 ( Context & context );
+        virtual void        evalTo ( Context & context, char * dst );
         LineInfo debugInfo;
         virtual bool rtti_node_isSourceBase() const { return false;  }
         virtual bool rtti_node_isBlock() const { return false; }
@@ -1098,6 +1100,10 @@ __forceinline void profileNode ( SimNode * node ) {
         virtual vec4f DAS_EVAL_ABI eval ( das::Context & context ) override {
             DAS_KEEPALIVE_CALL(&context);
             return value->eval(context);
+        }
+        virtual void evalTo ( das::Context & context, char * dst ) override {
+            DAS_KEEPALIVE_CALL(&context);
+            value->evalTo(context, dst);
         }
         SimNode * value = nullptr;
     };

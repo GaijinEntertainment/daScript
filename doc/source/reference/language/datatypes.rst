@@ -68,6 +68,31 @@ index does not match). For shader code, the packed single-group forms ``sdot4``/
 (two ``uint`` words as 4+4 8-bit lanes) live in ``daslib/shader_lingua_franca`` and lower to
 native GPU ops.
 
+Daslang's wide vectors hold 8 or 16 lanes of 32 bits:
+
+.. das-doc: skip
+.. code-block:: das
+
+    vfloat8, vfloat16                             - 8 and 16 float lanes
+    vint8, vint16                                 - 8 and 16 int lanes
+    vuint8, vuint16                               - 8 and 16 uint lanes
+
+A wide vector is 32 or 64 bytes, aligned to 16, and passes by value: it is a local, a field, an
+array element, an argument and a result of a function or a block like any other value.
+``vfloat8(x)`` copies one scalar to every lane and ``vfloat8(x0, x1, x2, x3, x4, x5, x6, x7)``
+takes one scalar per lane; the scalars are of the lane type. ``v[i]`` reads and writes one lane.
+Two wide vectors of one type support ``+ - * /``, unary minus, ``==`` and ``!=``. Integer lanes
+wrap, and an integer division by zero panics. Swizzles work as on other vectors and yield at
+most four lanes (``v.s7``, ``v.s7531``, ``v.lo`` of an 8-lane vector); the one wider result is
+the low or the high half of a 16-lane vector (``.lo``, ``.hi``, or the same eight lanes as
+digits), which is the 8-lane vector of the same lane type and can be stored into. There is no
+compound assignment and there
+are no mixed vector-scalar forms. ``vfloat4``, ``vint4`` and ``vuint4`` are aliases of ``float4``,
+``int4`` and ``uint4``, so code written over a lane count names all three widths alike.
+
+Wide vectors run in the interpreter: the JIT leaves a function that uses one to the
+interpreter, and a file that uses one opts out of AOT with ``options no_aot``.
+
 Beyond ``xyzw`` (which stays capped at 4 lanes), all vectors support OpenCL-style ``.s``
 swizzles — ``s`` followed by one hex lane digit per output lane, repeats allowed: ``v.s0``,
 ``v.s3210``, ``b16.sf``, ``h8.s0246``. The 8/16-lane forms add ``.lo`` / ``.hi`` for their

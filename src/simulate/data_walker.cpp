@@ -14,7 +14,7 @@ namespace das {
     }
 
     void DataWalker::walk ( vec4f x, TypeInfo * info ) {
-        if ( info->flags & TypeInfo::flag_refType ) {
+        if ( info->flags & (TypeInfo::flag_refType | TypeInfo::flag_wideValue) ) {
             walk(cast<char *>::to(x), info );
         } else {
             walk((char *)&x, info );
@@ -259,6 +259,12 @@ namespace das {
                 case Type::tUByte4:     UByte4(*((ubyte4 *)pa)); break;
                 case Type::tUByte8:     UByte8(*((ubyte8 *)pa)); break;
                 case Type::tUByte16:    UByte16(*((ubyte16 *)pa)); break;
+                case Type::tVFloat8:    VFloat8(*((vfloat8 *)pa)); break;
+                case Type::tVFloat16:   VFloat16(*((vfloat16 *)pa)); break;
+                case Type::tVInt8:      VInt8(*((vint8 *)pa)); break;
+                case Type::tVInt16:     VInt16(*((vint16 *)pa)); break;
+                case Type::tVUInt8:     VUInt8(*((vuint8 *)pa)); break;
+                case Type::tVUInt16:    VUInt16(*((vuint16 *)pa)); break;
                 case Type::tEnumeration:    WalkEnumeration(*((int32_t *)pa), info->enumType); break;
                 case Type::tEnumeration8:   WalkEnumeration8(*((int8_t *)pa),  info->enumType); break;
                 case Type::tEnumeration16:  WalkEnumeration16(*((int16_t *)pa), info->enumType); break;

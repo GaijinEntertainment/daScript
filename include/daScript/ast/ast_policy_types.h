@@ -19,6 +19,7 @@ namespace  das {
         switch ( Type(ToBasicType<TT>::type) ) {
             case Type::tFloat: case Type::tFloat2: case Type::tFloat3: case Type::tFloat4:
             case Type::tDouble: case Type::tFloat16: case Type::tHalf2: case Type::tHalf3: case Type::tHalf4: case Type::tHalf8:
+            case Type::tVFloat8: case Type::tVFloat16:
                 return fn;
             default:
                 return fn->setMayRaise();

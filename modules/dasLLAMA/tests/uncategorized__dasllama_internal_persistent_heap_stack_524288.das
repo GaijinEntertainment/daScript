@@ -21,6 +21,8 @@ require dasllama/dasllama_gemma4v
 require dasllama/dasllama_qwen25v
 require dasllama/dasllama_qwen3v
 require dasllama/dasllama_tokenizer   // load_tokenizer_auto: a snapshot directory's tokenizer
+require dasllama/dasllama_bpe   // set_bpe_piece_cache, bpe_piece_cache_hits: the piece cache's switch and witness
+require dasllama/dasllama_unicode   // cpt_class_read, cpt_class_searched: a codepoint's class by the table and by the search
 require _compares   // probe_fails, probe_counts: a verdict's failed asserts and skips counted
 require strings   // find: a refusal's words; starts_with: a blind entry no other opens
 require dasllama/dasllama_gpu_rail   // RailProfSums, rail_prof_lines: the homes' one profile report
@@ -729,4 +731,57 @@ def test_tokenizer_snapshot_without_weights(t : T?) {
     t |> equal(length(ids), 1, "the merge joins a and b: {ids}")
     t |> equal(ids[0], 2l, "into the piece ab")
     delete tk
+}
+
+[test(description = "The piece cache of the byte-level BPE encode answers a piece seen before with the ids its merge made: a text of repeated pieces encodes to the same ids with the cache on and off, its hits rising only when on; a second tokenizer's encode reads none of the first one's pieces")]
+def test_bpe_piece_cache(t : T?) {
+    let dir = path_join(test_temp_dir(), "dasllama_tokenizer_piece_cache")
+    mkdir_rec(dir)
+    t |> success(write_tokenizer_snapshot(dir), "the snapshot's three files are written")
+    var tk <- load_tokenizer_auto(dir)
+    var tk2 <- load_tokenizer_auto(dir)
+    let text = "ab abab b a ab abab b a ab 123 ab abab"
+    let was = get_bpe_piece_cache()
+    set_bpe_piece_cache(false)
+    let h0 = bpe_piece_cache_hits()
+    var inscope plain <- encode(tk, text, false)
+    t |> equal(bpe_piece_cache_hits() - h0, 0l, "off, no piece is answered from the cache")
+    set_bpe_piece_cache(true)
+    let h1 = bpe_piece_cache_hits()
+    var inscope first <- encode(tk, text, false)
+    let within = bpe_piece_cache_hits() - h1
+    var inscope again <- encode(tk, text, false)
+    let across = bpe_piece_cache_hits() - h1 - within
+    t |> success(!empty(plain) && within > 0l && across > within, "on, the repeated pieces hit inside one text ({within}) and every piece of the same text again ({across})")
+    t |> success(length(plain) == length(first) && length(plain) == length(again), "the three encodes make as many ids ({length(plain)})")
+    var same = length(plain) == length(first) && length(plain) == length(again)
+    for (i in range(same ? length(plain) : 0)) {
+        same &&= plain[i] == first[i] && plain[i] == again[i]
+    }
+    t |> success(same, "the cached encodes' ids are the merged ones")
+    let h2 = bpe_piece_cache_hits()
+    var inscope other <- encode(tk2, "ab", false)
+    t |> equal(bpe_piece_cache_hits() - h2, 0l, "another tokenizer's first piece is merged, not read from the first one's cache")
+    t |> success(length(other) == 1 && other[0] == 2l, "... into the piece ab")
+    set_bpe_piece_cache(was)
+    delete tk
+    delete tk2
+}
+
+[test(description = "A codepoint's class - letter, number, mark, whitespace - read off the low table equals the class the range search and the whitespace list give, for every codepoint; the classes of a letter, a digit, a space and a combining mark differ, and a codepoint past the table reads its range")]
+def test_unicode_class_table(t : T?) {
+    var off = 0
+    var first = -1
+    for (c in range(0x110000)) {
+        if (cpt_class_read(c) != cpt_class_searched(c)) {
+            off++
+            first = first < 0 ? c : first
+        }
+    }
+    t |> equal(off, 0, "every codepoint's class is the searched one (the first that differs: {first})")
+    t |> success(cpt_is_letter('a') && !cpt_is_number('a') && !cpt_is_whitespace('a'), "a is a letter")
+    t |> success(cpt_is_number('7') && !cpt_is_letter('7'), "7 is a number")
+    t |> success(cpt_is_whitespace(' ') && cpt_is_whitespace(12288) && !cpt_is_letter(' '), "the space and the ideographic space are whitespace")
+    t |> success(cpt_is_mark(769) && !cpt_is_letter(769), "the combining acute is a mark")
+    t |> success(cpt_is_letter(19968) && cpt_is_number(120782) && !cpt_is_whitespace(19968), "past the table a CJK ideograph is a letter and a mathematical digit a number")
 }

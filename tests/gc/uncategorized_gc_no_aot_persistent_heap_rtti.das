@@ -97,3 +97,24 @@ def test_collect_chains_stay_walkable(t : T?) {
         t |> equal(live, "must_stay_1")
     }
 }
+
+[never_inline]
+def private collect_beside_wide(v : vint8; keep : array<string>; w : vfloat16;
+                                tail : string) : int {
+    unsafe(heap_collect(true, false))
+    var total = v[7] + int(w[15]) + length(tail)
+    for (s in keep) {
+        total += length(s)
+    }
+    return total
+}
+
+def private fresh_strings() : array<string> => <- [for (i in range(4)); "wide/{i}/kept"]
+
+[test(description = "a collect inside a function that takes wide vectors by value keeps the array and the string arguments that come after them: the root walk reads each argument from its own slot")]
+def test_collect_beside_wide_arguments(t : T?) {
+    let junk = churn_strings("wide")
+    t |> success(junk > 0, "garbage to collect")
+    let total = collect_beside_wide(vint8(1), fresh_strings(), vfloat16(2.0), "tail-{g_one}")
+    t |> equal(total, 1 + 2 + 6 + 4 * 11)
+}

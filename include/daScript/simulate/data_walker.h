@@ -135,6 +135,12 @@ namespace das {
         virtual void UByte4 ( ubyte4 & ) {}
         virtual void UByte8 ( ubyte8 & ) {}
         virtual void UByte16 ( ubyte16 & ) {}
+        virtual void VFloat8 ( vfloat8 & ) {}
+        virtual void VFloat16 ( vfloat16 & ) {}
+        virtual void VInt8 ( vint8 & ) {}
+        virtual void VInt16 ( vint16 & ) {}
+        virtual void VUInt8 ( vuint8 & ) {}
+        virtual void VUInt16 ( vuint16 & ) {}
         virtual void VoidPtr ( void * & ) {}
         virtual void WalkBlock ( Block * ) {}
         virtual void WalkFunction ( Func * ) {}

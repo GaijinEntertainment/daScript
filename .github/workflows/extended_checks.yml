@@ -315,3 +315,21 @@ jobs:
     - uses: wagoid/commitlint-github-action@v6
       with:
         configFile: ci/commitlint.json
+
+  # its own job, so branch rules can require it by name; commitlint skips merge commits
+  no_merge_commits:
+    if: github.event_name == 'pull_request' && inputs.lane != 'extended_nightly'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+    - name: "No merge commits on the branch"
+      env:
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      run: |
+        python3 ci/check_branch_history.py merges "$BASE_SHA" "$HEAD_SHA"

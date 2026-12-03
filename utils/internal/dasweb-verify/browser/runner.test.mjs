@@ -4,7 +4,9 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { Artifacts, collectPageErrors } from './runner.mjs';
+import {
+    Artifacts, collectFailedRequests, collectPageErrors, retryRowOnDroppedRequest, verifyAttempt,
+} from './runner.mjs';
 
 const run = promisify(execFile);
 const RUNNER = fileURLToPath(new URL('./runner.mjs', import.meta.url));
@@ -146,6 +148,201 @@ test('an artifact page collects its page errors from the moment it opens', async
     emit('error', 'dependency: wasm-instantiate');
     emit('error', 'Uncaught RangeError: offset is out of bounds');
     assert.deepEqual(artifacts.pageErrors, ['Uncaught RangeError: offset is out of bounds']);
+});
+
+function requestPage() {
+    const listeners = {};
+    const page = { on(event, fn) { listeners[event] = fn; } };
+    const fail = (url, errorText) => listeners.requestfailed({
+        url: () => url,
+        failure: () => (errorText === null ? null : { errorText }),
+    });
+    return { page, fail };
+}
+
+const GATE_URL = 'https://daslang.io/files/wasm-gate.js';
+
+test('collectFailedRequests records the url and the net error of each failed request', () => {
+    const { page, fail } = requestPage();
+    const failed = [];
+    collectFailedRequests(page, failed);
+    fail(GATE_URL, 'net::ERR_CONNECTION_CLOSED');
+    fail('https://daslang.io/x', null);
+    assert.deepEqual(failed, [
+        { url: GATE_URL, error: 'net::ERR_CONNECTION_CLOSED' },
+        { url: 'https://daslang.io/x', error: '' },
+    ]);
+});
+
+test('an artifact page collects its failed requests, and a new load forgets the old ones', async () => {
+    const { page, fail } = requestPage();
+    page.goto = async () => ({});
+    const context = { async addInitScript() {}, async newPage() { return page; } };
+    const artifacts = new Artifacts({ async newContext() { return context; } }, {});
+    await artifacts.open();
+    fail(GATE_URL, 'net::ERR_CONNECTION_RESET');
+    assert.equal(artifacts.failedRequests.length, 1);
+    await artifacts.load(ARTIFACT_URL);
+    assert.deepEqual(artifacts.failedRequests, []);
+});
+
+function scriptedAttempts(outcomes) {
+    let calls = 0;
+    const attempt = async () => outcomes[calls++];
+    return { attempt, calls: () => calls };
+}
+
+const DROPPED = [{ url: GATE_URL, error: 'net::ERR_CONNECTION_CLOSED' }];
+const REFUSED = [{ url: GATE_URL, error: 'net::ERR_CONNECTION_REFUSED' }];
+const failRow = (detail, failedRequests) => ({ status: 'FAIL', detail, failedRequests });
+const passRow = { status: 'PASS', detail: '', failedRequests: [] };
+
+test('a retryable row with a dropped request runs once more, and the second verdict stands', async () => {
+    const { attempt, calls } = scriptedAttempts([
+        { result: failRow('first', DROPPED), retryable: true },
+        { result: passRow, retryable: false },
+    ]);
+    let result;
+    await captureStderr(async () => { result = await retryRowOnDroppedRequest('Tree (benchmark)', attempt); });
+    assert.equal(calls(), 2);
+    assert.equal(result, passRow);
+});
+
+test('the row retry is spent once: a second dropped FAIL is the verdict', async () => {
+    const second = failRow('second', DROPPED);
+    const { attempt, calls } = scriptedAttempts([
+        { result: failRow('first', DROPPED), retryable: true },
+        { result: second, retryable: true },
+        { result: passRow, retryable: false },
+    ]);
+    let result;
+    await captureStderr(async () => { result = await retryRowOnDroppedRequest('Tree (benchmark)', attempt); });
+    assert.equal(calls(), 2);
+    assert.equal(result, second);
+});
+
+test('a retryable row whose failed request is not a drop is never run again', async () => {
+    const first = failRow('first', REFUSED);
+    const { attempt, calls } = scriptedAttempts([
+        { result: first, retryable: true },
+        { result: passRow, retryable: false },
+    ]);
+    const written = await captureStderr(async () => {
+        assert.equal(await retryRowOnDroppedRequest('Tree (benchmark)', attempt), first);
+    });
+    assert.equal(calls(), 1);
+    assert.deepEqual(written, []);
+});
+
+test('a retryable row with no failed request is never run again', async () => {
+    const first = failRow('first', []);
+    const { attempt, calls } = scriptedAttempts([
+        { result: first, retryable: true },
+        { result: passRow, retryable: false },
+    ]);
+    assert.equal(await retryRowOnDroppedRequest('Tree (benchmark)', attempt), first);
+    assert.equal(calls(), 1);
+});
+
+test('a row that is not retryable is never run again, whatever its requests did', async () => {
+    const first = failRow('wedge', DROPPED);
+    const { attempt, calls } = scriptedAttempts([
+        { result: first, retryable: false },
+        { result: passRow, retryable: false },
+    ]);
+    const written = await captureStderr(async () => {
+        assert.equal(await retryRowOnDroppedRequest('Tree (benchmark)', attempt), first);
+    });
+    assert.equal(calls(), 1);
+    assert.deepEqual(written, []);
+});
+
+test('the row retry names the sample, the url and the net error on stderr', async () => {
+    const { attempt } = scriptedAttempts([
+        { result: failRow('first', DROPPED), retryable: true },
+        { result: passRow, retryable: false },
+    ]);
+    const written = await captureStderr(() => retryRowOnDroppedRequest('Tree (benchmark)', attempt));
+    assert.equal(written.length, 1);
+    assert.match(written[0],
+        /Tree \(benchmark\): request dropped, retrying the row: .*files\/wasm-gate\.js net::ERR_CONNECTION_CLOSED/);
+});
+
+const STALE = [{ url: 'https://daslang.io/from-the-row-before', error: 'net::ERR_CONNECTION_RESET' }];
+const BOTH_TABS = [...DROPPED, ...REFUSED];
+
+// Both tabs start with a request left over from the row before, and each loses
+// one request when the sample is selected.
+function tabsLosingRequests(over = {}) {
+    const artifacts = { failedRequests: [...STALE], pageErrors: [], page: null, async blank() {}, async restart() {} };
+    const pg = {
+        failedRequests: [...STALE],
+        pageErrors: [],
+        page: null,
+        restarts: 0,
+        async selectMode() {},
+        async selectSample() {
+            this.failedRequests.push(...DROPPED);
+            artifacts.failedRequests.push(...REFUSED);
+        },
+        async clearAndRun() {},
+        async readOutput() { return []; },
+        async readRunFrameProbe() { return null; },
+        async reset() {},
+        async restart() { this.restarts++; },
+        ...over,
+    };
+    return { pg, artifacts };
+}
+const CONSOLE_ROW = {
+    name: 'Tree (benchmark)',
+    mode: 'interpreter',
+    spec: { kind: 'console', action: 'run', stdout: '^ok', budget_ms: 2000, min_observe_ms: 0 },
+    sample: {},
+};
+const attemptOn = ({ pg, artifacts }) => verifyAttempt(pg, artifacts, CONSOLE_ROW, 0, {}, Date.now());
+
+test('a FAIL verdict carries the failed requests of both tabs and is retryable', async () => {
+    const tabs = tabsLosingRequests({
+        async readOutput() { return [{ text: 'runtime aborted: no gate', color: '' }]; },
+    });
+    const { result, retryable } = await attemptOn(tabs);
+    assert.deepEqual(result.failedRequests, BOTH_TABS);
+    assert.equal(retryable, true);
+});
+
+test('a PASS verdict carries no failed request and is not retryable', async () => {
+    const tabs = tabsLosingRequests({ async readOutput() { return [{ text: 'ok', color: '' }]; } });
+    const { result, retryable } = await attemptOn(tabs);
+    assert.deepEqual(result.failedRequests, []);
+    assert.equal(retryable, false);
+});
+
+test('a row that threw carries its failed requests and is not retryable', async () => {
+    const tabs = tabsLosingRequests({ async clearAndRun() { throw new Error('frame-ready timed out'); } });
+    const { result, retryable } = await attemptOn(tabs);
+    assert.equal(result.status, 'FAIL');
+    assert.equal(result.detail, 'frame-ready timed out');
+    assert.deepEqual(result.failedRequests, BOTH_TABS);
+    assert.equal(retryable, false);
+    assert.equal(tabs.pg.restarts, 0);
+});
+
+test('a wedge carries its failed requests, rebuilds the tab and is not retryable', async () => {
+    const wedge = Object.assign(new Error('page stopped answering evaluate'), { wedge: true });
+    const tabs = tabsLosingRequests({ async readOutput() { throw wedge; } });
+    const { result, retryable } = await attemptOn(tabs);
+    assert.equal(result.status, 'FAIL');
+    assert.equal(result.detail, 'wedge');
+    assert.deepEqual(result.failedRequests, BOTH_TABS);
+    assert.equal(retryable, false);
+    assert.equal(tabs.pg.restarts, 1);
+});
+
+test('a row that threw before it lost a request carries none from the row before', async () => {
+    const tabs = tabsLosingRequests({ async selectMode() { throw new Error('no engine radio'); } });
+    const { result } = await attemptOn(tabs);
+    assert.deepEqual(result.failedRequests, []);
 });
 
 // main() is behind an entry-point check so `node --test` can import this module.

@@ -89,6 +89,17 @@ int8, `ubyte` unsigned.
   accumulates, `idot(a, b)` reduces to one `int`) and `shuffle(lut, idx)` - bytes out of a
   16-entry `byte16` by `ubyte16` index.
 
+Wide vectors - `vfloat8`, `vfloat16`, `vint8`, `vint16`, `vuint8`, `vuint16` - hold 8 or 16
+lanes of 32 bits and pass by value. `vfloat8(1.0)` copies one scalar to every lane, the 8- or
+16-argument form takes one scalar per lane, and `v[i]` is one lane. Two of one type take
+`+ - * /`, unary minus, `==` and `!=`, lane by lane; integer lanes wrap and an integer division
+by zero panics. Swizzles yield at most four lanes (`v.s7`, `v.s7531`, `v.lo` of an 8-lane
+vector), except the low or high half of a 16-lane vector (`.lo`, `.hi`, or `.s89abcdef`): the
+writable 8-lane half (`v16.hi = vfloat8(0.0)`). There is no
+`+=` and there are no vector-scalar forms. `vfloat4`, `vint4` and `vuint4` are other names for
+`float4`, `int4` and `uint4`. AOT does not support wide vectors: a file that uses one declares
+`options no_aot`.
+
 ## Enumerations
 
 ```das

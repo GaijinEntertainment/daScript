@@ -968,7 +968,13 @@ typedef enum das_base_type {
     DAS_TYPE_UBYTE3,
     DAS_TYPE_UBYTE4,
     DAS_TYPE_UBYTE8,
-    DAS_TYPE_UBYTE16
+    DAS_TYPE_UBYTE16,
+    DAS_TYPE_VFLOAT8,
+    DAS_TYPE_VFLOAT16,
+    DAS_TYPE_VINT8,
+    DAS_TYPE_VINT16,
+    DAS_TYPE_VUINT8,
+    DAS_TYPE_VUINT16
 } das_base_type;
 
 // --- Type introspection: flag constants ---

@@ -3218,6 +3218,30 @@
                     },
                     {
                       "type": "STRING",
+                      "value": "vfloat8"
+                    },
+                    {
+                      "type": "STRING",
+                      "value": "vfloat16"
+                    },
+                    {
+                      "type": "STRING",
+                      "value": "vint8"
+                    },
+                    {
+                      "type": "STRING",
+                      "value": "vint16"
+                    },
+                    {
+                      "type": "STRING",
+                      "value": "vuint8"
+                    },
+                    {
+                      "type": "STRING",
+                      "value": "vuint16"
+                    },
+                    {
+                      "type": "STRING",
                       "value": "range"
                     },
                     {
@@ -4024,6 +4048,30 @@
                                         {
                                           "type": "STRING",
                                           "value": "ubyte16"
+                                        },
+                                        {
+                                          "type": "STRING",
+                                          "value": "vfloat8"
+                                        },
+                                        {
+                                          "type": "STRING",
+                                          "value": "vfloat16"
+                                        },
+                                        {
+                                          "type": "STRING",
+                                          "value": "vint8"
+                                        },
+                                        {
+                                          "type": "STRING",
+                                          "value": "vint16"
+                                        },
+                                        {
+                                          "type": "STRING",
+                                          "value": "vuint8"
+                                        },
+                                        {
+                                          "type": "STRING",
+                                          "value": "vuint16"
                                         },
                                         {
                                           "type": "STRING",
@@ -13589,6 +13637,30 @@
         },
         {
           "type": "STRING",
+          "value": "vfloat8"
+        },
+        {
+          "type": "STRING",
+          "value": "vfloat16"
+        },
+        {
+          "type": "STRING",
+          "value": "vint8"
+        },
+        {
+          "type": "STRING",
+          "value": "vint16"
+        },
+        {
+          "type": "STRING",
+          "value": "vuint8"
+        },
+        {
+          "type": "STRING",
+          "value": "vuint16"
+        },
+        {
+          "type": "STRING",
           "value": "void"
         },
         {
@@ -15397,6 +15469,30 @@
       {
         "type": "STRING",
         "value": "ubyte16"
+      },
+      {
+        "type": "STRING",
+        "value": "vfloat8"
+      },
+      {
+        "type": "STRING",
+        "value": "vfloat16"
+      },
+      {
+        "type": "STRING",
+        "value": "vint8"
+      },
+      {
+        "type": "STRING",
+        "value": "vint16"
+      },
+      {
+        "type": "STRING",
+        "value": "vuint8"
+      },
+      {
+        "type": "STRING",
+        "value": "vuint16"
       },
       {
         "type": "STRING",

@@ -754,8 +754,8 @@ def private paged_mtp(t : T?; tr : Model) {   // nolint:LINT012,LINT019 - the bo
         let greedy = SamplingParams()
         var toks : array<array<int64>>
         toks |> reserve(2)
-        t |> equal(chunk_defaults(tr).idle, GPU_IDLE_CHUNK_TOKENS, "a Metal-served model's idle prefill quantum is the wide one")
-        t |> equal(chunk_defaults(tr).chunk, DEFAULT_CHUNK_TOKENS, "and its chunk beside a decoding stream is one window")
+        t |> equal(chunk_defaults(tr).idle, METAL_IDLE_CHUNK_TOKENS, "a Metal-served model's idle prefill quantum is its 4096-row window")
+        t |> equal(chunk_defaults(tr).chunk, METAL_IDLE_CHUNK_TOKENS, "and its chunk beside a decoding stream is the same whole window")
         for (page_rows in [0l, 64l]) {
             let kind = page_rows == 0l ? "flat" : "paged"
             var sch <- create_scheduler(tr, 1l, 4l, 64l, page_rows, 0l, KVDtype.f16, true)
@@ -847,7 +847,8 @@ def private prefix_checkpoint(t : T?; tr : Model) {   // nolint:LINT012,LINT019 
         req.stable_at = cut
         t |> success(submit(tr, near, req), "the request marked at its opening queued")
         scheduler_step(tr, near, events)
-        t |> equal(near.prefill_tokens, chunk, "the first window is the {chunk}-token chunk: a checkpoint {cut} tokens out no longer ends it")
+        let first = window_take(long_length(pb), chunk)   //! a prompt past one window sends its odd part first
+        t |> equal(near.prefill_tokens, first, "the first window is the prompt's odd part past whole {chunk}-token chunks ({first} tokens): a checkpoint {cut} tokens out does not end it")
         t |> equal(near.prefix.n_state_inserts, 0l, "... and no checkpoint stands yet")
         scheduler_step(tr, near, events)
         t |> success(near.prefix.n_state_inserts >= 1l, "the second window carried the stop at {cut} inside it and left its checkpoint ({near.prefix.n_state_inserts} standing)")

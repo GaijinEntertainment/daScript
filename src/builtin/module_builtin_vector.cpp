@@ -82,6 +82,113 @@ namespace das
                         ->setSideEffects(SideEffects::modifyArgument) );
     }
 
+    // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-operations
+    template <typename ET, bool isFloat = std::is_floating_point<ET>::value>
+    struct WideWrap { typedef typename std::make_unsigned<ET>::type type; };
+
+    template <typename ET>
+    struct WideWrap<ET,true> { typedef ET type; };
+
+    template <typename ET>
+    struct WideLanes {
+        typedef typename WideWrap<ET>::type WT;
+        static __forceinline void Add ( ET * a, const ET * b, int n, Context &, LineInfo * ) {
+            for ( int i=0; i!=n; ++i ) a[i] = ET(WT(a[i]) + WT(b[i]));
+        }
+        static __forceinline void Sub ( ET * a, const ET * b, int n, Context &, LineInfo * ) {
+            for ( int i=0; i!=n; ++i ) a[i] = ET(WT(a[i]) - WT(b[i]));
+        }
+        static __forceinline void Mul ( ET * a, const ET * b, int n, Context &, LineInfo * ) {
+            for ( int i=0; i!=n; ++i ) a[i] = ET(WT(a[i]) * WT(b[i]));
+        }
+        static __forceinline void Div ( ET * a, const ET * b, int n, Context & context, LineInfo * at ) {
+            if constexpr ( !std::is_floating_point<ET>::value ) {
+                for ( int i=0; i!=n; ++i ) {
+                    if ( b[i]==0 ) context.throw_error_at(at, "division by zero");
+                    if constexpr ( std::is_signed<ET>::value ) {
+                        if ( a[i]==std::numeric_limits<ET>::min() && b[i]==ET(-1) ) context.throw_error_at(at, "division overflow");
+                    }
+                }
+            }
+            for ( int i=0; i!=n; ++i ) a[i] = a[i] / b[i];
+        }
+        static __forceinline void Unm ( ET * a, int n ) {
+            if constexpr ( std::is_floating_point<ET>::value ) {
+                for ( int i=0; i!=n; ++i ) a[i] = -a[i];
+            } else {
+                for ( int i=0; i!=n; ++i ) a[i] = ET(WT(0) - WT(a[i]));
+            }
+        }
+    };
+
+#define DEFINE_WIDE_OP2(CALL)                                                               \
+    template <typename VT, typename ET>                                                     \
+    struct SimNode_Wide##CALL : SimNode_Op2 {                                               \
+        SimNode_Wide##CALL ( const LineInfo & at ) : SimNode_Op2(at) {}                     \
+        virtual SimNode * visit ( SimVisitor & vis ) override {                             \
+            return visitOp2(vis, #CALL "Wide", sizeof(VT), typeName<VT>::name());           \
+        }                                                                                   \
+        virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {                    \
+            throwWideThroughEval(context, debugInfo); \
+        }                                                                                   \
+        virtual void evalTo ( Context & context, char * dst ) override {                    \
+            DAS_PROFILE_NODE                                                                \
+            VT rv;                                                                          \
+            l->evalTo(context, dst);                                                        \
+            r->evalTo(context, (char *) &rv);                                               \
+            WideLanes<ET>::CALL((ET *) dst, rv.s, int(sizeof(VT)/sizeof(ET)), context, &debugInfo); \
+        }                                                                                   \
+    };
+
+    DEFINE_WIDE_OP2(Add)
+    DEFINE_WIDE_OP2(Sub)
+    DEFINE_WIDE_OP2(Mul)
+    DEFINE_WIDE_OP2(Div)
+#undef DEFINE_WIDE_OP2
+
+    template <typename VT, typename ET>
+    struct SimNode_WideUnm : SimNode_Op1 {
+        SimNode_WideUnm ( const LineInfo & at ) : SimNode_Op1(at) {}
+        virtual SimNode * visit ( SimVisitor & vis ) override {
+            return visitOp1(vis, "UnmWide", sizeof(VT), typeName<VT>::name());
+        }
+        virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
+            throwWideThroughEval(context, debugInfo);
+        }
+        virtual void evalTo ( Context & context, char * dst ) override {
+            DAS_PROFILE_NODE
+            x->evalTo(context, dst);
+            WideLanes<ET>::Unm((ET *) dst, int(sizeof(VT)/sizeof(ET)));
+        }
+    };
+
+    template <typename VT, bool EQUAL>
+    struct SimNode_WideEqu : SimNode_Op2 {
+        DAS_BOOL_NODE;
+        SimNode_WideEqu ( const LineInfo & at ) : SimNode_Op2(at) {}
+        virtual SimNode * visit ( SimVisitor & vis ) override {
+            return visitOp2(vis, EQUAL ? "EquWide" : "NotEquWide", sizeof(VT), typeName<VT>::name());
+        }
+        __forceinline bool compute ( Context & context ) {
+            DAS_PROFILE_NODE
+            VT lv, rv;
+            l->evalTo(context, (char *) &lv);
+            r->evalTo(context, (char *) &rv);
+            return (lv==rv)==EQUAL;
+        }
+    };
+
+    template <typename VT, typename ET>
+    void addFunctionWide ( Module & mod, const ModuleLibrary & lib ) {
+        mod.addFunction( (new BuiltInFn<SimNode_WideEqu<VT,true>,  bool, const VT, const VT>("==", lib, "Equ")) );
+        mod.addFunction( (new BuiltInFn<SimNode_WideEqu<VT,false>, bool, const VT, const VT>("!=", lib, "NotEqu")) );
+        mod.addFunction( (new BuiltInFn<SimNode_WideAdd<VT,ET>, VT, VT, VT>("+", lib, "Add")) );
+        mod.addFunction( (new BuiltInFn<SimNode_WideSub<VT,ET>, VT, VT, VT>("-", lib, "Sub")) );
+        mod.addFunction( (new BuiltInFn<SimNode_WideMul<VT,ET>, VT, VT, VT>("*", lib, "Mul")) );
+        mod.addFunction( divisionMayRaise<VT>(new BuiltInFn<SimNode_WideDiv<VT,ET>, VT, VT, VT>("/", lib, "Div")) );
+        mod.addFunction( (new BuiltInFn<SimNode_WideUnm<VT,ET>, VT, VT>("-", lib, "Unm")) );
+    }
+
     void Module_BuiltIn::addVectorTypes(ModuleLibrary & lib) {
         // float2
         addFunctionBasic<float2>(*this,lib);
@@ -146,5 +253,11 @@ namespace das
         // scalar float16 — numeric + ordered comparisons
         addFunctionNumeric<float16_t>(*this,lib);
         addFunctionOrdered<float16_t>(*this,lib);
+        addFunctionWide<vfloat8,float>(*this,lib);
+        addFunctionWide<vfloat16,float>(*this,lib);
+        addFunctionWide<vint8,int32_t>(*this,lib);
+        addFunctionWide<vint16,int32_t>(*this,lib);
+        addFunctionWide<vuint8,uint32_t>(*this,lib);
+        addFunctionWide<vuint16,uint32_t>(*this,lib);
     }
 }

@@ -152,6 +152,16 @@ namespace das
 
         SimulateVisitor ( Context & ctx ) : context(ctx) {}
 
+        // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-calls
+        const Function * func = nullptr;
+        int argumentSlot ( const ExprVar * expr ) const {
+            return func ? func->getArgumentSlot(expr->argumentIndex) : expr->argumentIndex;
+        }
+        int blockArgumentSlot ( const ExprVar * expr ) const {
+            return Function::getArgumentSlot(expr->pBlock->arguments, expr->argumentIndex);
+        }
+        SimNode_CallBase * sv_makeWideInvoke ( const ExprInvoke * expr, uint32_t methodOffset );
+
         struct LabelScope { const Expression * root; const uint8_t * known = nullptr; uint32_t total = 0; };
         vector<LabelScope> labelScopes;
         void sv_collectKnownLabels();
@@ -215,6 +225,7 @@ namespace das
         void sv_simulateBlock(const ExprBlock * expr, SimNode_Block * block);
         void sv_whileSimulateFinal(ExpressionPtr bod, SimNode_Block * blk);
         vector<SimNode *> sv_collectExpressions(const vector<ExpressionPtr> & lis, das_map<int32_t,uint32_t> * ofsmap = nullptr);
+        SimNode * sv_discardWide ( const Expression * expr, SimNode * node );
         SimNode * sv_keepAlive(const LineInfo & at, SimNode * result);
 
         // All ExprConstXxx types simulate identically: ConstValue(at, value)
@@ -397,7 +408,7 @@ namespace das
         if ( rightType.isRef() ) {
             return context.code->makeNode<SimNode_MoveRefValue>(at, left, right, rightType.getSizeOf());
         } else {
-            return context.code->makeValueNode<SimNode_Set>(rightType.getR2VType(), at, left, right);
+            return SetValue(context, at, rightType, left, right);
         }
     }
 
@@ -429,7 +440,7 @@ namespace das
         if ( rightType.isRef() ) {
             return context.code->makeNode<SimNode_CopyRefValue>(at, left, right, rightType.getSizeOf());
         } else {
-            return context.code->makeValueNode<SimNode_Set>(rightType.getR2VType(), at, left, right);
+            return SetValue(context, at, rightType, left, right);
         }
     }
 
@@ -459,7 +470,7 @@ namespace das
         if ( rightType.isRef() ) {
             return context.code->makeNode<SimNode_MoveRefValue>(at, left, right, rightType.getSizeOf());
         } else {
-            return context.code->makeValueNode<SimNode_Set>(rightType.getR2VType(), at, left, right);
+            return SetValue(context, at, rightType, left, right);
         }
     }
 
@@ -491,7 +502,7 @@ namespace das
         if ( rightType.isRef() ) {
             return context.code->makeNode<SimNode_CopyRefValue>(at, left, right, rightType.getSizeOf());
         } else {
-            return context.code->makeValueNode<SimNode_Set>(rightType.getR2VType(), at, left, right);
+            return SetValue(context, at, rightType, left, right);
         }
     }
 
@@ -521,7 +532,7 @@ namespace das
         if ( rightType.isRef() ) {
             return context.code->makeNode<SimNode_MoveRefValue>(at, left, right, rightType.getSizeOf());
         } else  {
-            return context.code->makeValueNode<SimNode_Set>(rightType.getR2VType(), at, left, right);
+            return SetValue(context, at, rightType, left, right);
         }
     }
 
@@ -555,7 +566,7 @@ namespace das
         if ( rightType.isRef() ) {
             return context.code->makeNode<SimNode_CopyRefValue>(at, left, right, rightType.getSizeOf());
         } else {
-            return context.code->makeValueNode<SimNode_Set>(rightType.getR2VType(), at, left, right);
+            return SetValue(context, at, rightType, left, right);
         }
     }
 
@@ -589,7 +600,7 @@ namespace das
         if ( rightType.isRef() ) {
             return context.code->makeNode<SimNode_CopyRefValue>(at, left, right, rightType.getSizeOf());
         } else {
-            return context.code->makeValueNode<SimNode_Set>(rightType.getR2VType(), at, left, right);
+            return SetValue(context, at, rightType, left, right);
         }
     }
 
@@ -624,7 +635,7 @@ namespace das
             // its ok to generate simplified set here
             auto left = getE(lE);
             auto right = getE(rE);
-            return context.code->makeValueNode<SimNode_Set>(rightType.getR2VType(), at, left, right);
+            return SetValue(context, at, rightType, left, right);
         }
     }
 
@@ -650,10 +661,12 @@ namespace das
             }
         }
         SimulateVisitor sv(context);
+        sv.func = this;
         sv.simulateExpression(body);
         if ( fastCall ) {
             DAS_ASSERT(totalStackSize == sizeof(Prologue) && "function can't allocate stack");
-            DAS_ASSERT((result->isWorkhorseType() || result->isVoid()) && "fastcall can only return a workhorse type");
+            DAS_ASSERT((result->isWorkhorseType() || result->isVoid() || result->getArgumentSlots()!=1)
+                && "fastcall can only return a workhorse type or a wide vector");
             DAS_ASSERT(body->rtti_isBlock() && "function must contain a block");
             auto block = static_cast<ExprBlock*>(body);
             if ( block->list.size()==0 ) {
@@ -669,7 +682,7 @@ namespace das
                     return context.code->makeNode<SimNode_NOP>(retE->at);
                 }
             } else {
-                return sv.getE(block->list.back());
+                return sv.sv_discardWide(block->list.back(), sv.getE(block->list.back()));
             }
         } else {
 #if DAS_DEBUGGER
@@ -934,7 +947,7 @@ namespace das
                     auto left = context.code->makeNode<SimNode_FieldDeref>(mks->at, simV, fieldOffset);
                     auto right = getE(decl->value);
                     if ( !decl->value->type->isRef() ) {
-                        cpy = context.code->makeValueNode<SimNode_Set>(decl->value->type->getR2VType(), decl->at, left, right);
+                        cpy = SetValue(context, decl->at, *decl->value->type, left, right);
                     } else if ( decl->moveSemantics ) {
                         cpy = context.code->makeNode<SimNode_MoveRefValue>(decl->at, left, right, fieldSize);
                     } else {
@@ -996,7 +1009,11 @@ namespace das
         blk->list = (SimNode **) context.code->allocate(sizeof(SimNode *)*blk->total);
         for ( uint32_t i=0, is=blk->total; i!=is; ++i )
             blk->list[i] = simlist[i];
-        setE(expr, blk);
+        if ( expr->type && expr->type->getArgumentSlots()!=1 ) {
+            setE(expr, context.code->makeNode<SimNode_ZeroWide>(at, uint32_t(expr->type->getSizeOf())));
+        } else {
+            setE(expr, blk);
+        }
     }
 
 
@@ -1274,6 +1291,8 @@ namespace das
             } else {
                 context.thisProgram->error("internal compilation error, simulateNullCoalescing returned null", "", "", at, CompilationError::internal_expression);
             }
+        } else if ( expr->type->isWideVectorType() ) {
+            setE(expr, context.code->makeNode<SimNode_NullCoalescingWide>(at, getE(expr->subexpr), getE(expr->defaultValue), uint32_t(expr->type->getSizeOf())));
         } else {
             setE(expr, context.code->makeValueNode<SimNode_NullCoalescing>(expr->type->getR2VType(), at, getE(expr->subexpr), getE(expr->defaultValue)));
         }
@@ -1344,8 +1363,12 @@ namespace das
         string message;
         if ( expr->arguments.size()==2 && expr->arguments[1]->rtti_isStringConstant() )
             message = static_cast<ExprConstString*>(expr->arguments[1])->getValue();
-        setE(expr, context.code->makeNode<SimNode_Debug>(at, getE(expr->arguments[0]),
-            pTypeInfo, context.constStringHeap->impl_allocateString(message)));
+        char * text = context.constStringHeap->impl_allocateString(message);
+        if ( expr->arguments[0]->type->getArgumentSlots()!=1 ) {
+            setE(expr, context.code->makeNode<SimNode_DebugWide>(at, getE(expr->arguments[0]), pTypeInfo, text));
+        } else {
+            setE(expr, context.code->makeNode<SimNode_Debug>(at, getE(expr->arguments[0]), pTypeInfo, text));
+        }
     }
 
     void SimulateVisitor::visit(const ExprMemZero * expr) {
@@ -1397,6 +1420,36 @@ namespace das
         setE(expr, context.code->makeNode<SimNode_MakeBlock>(at, getE(expr->block), argSp, expr->stackTop, info));
     }
 
+    // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-invoke
+    SimNode_CallBase * SimulateVisitor::sv_makeWideInvoke ( const ExprInvoke * expr, uint32_t methodOffset ) {
+        const auto &at = expr->at;
+        auto blockT = expr->arguments[0]->type;
+        int first = expr->isInvokeMethod ? 1 : 0;
+        int nArg = int(expr->arguments.size()) - first;
+        SimNode_CallWideBase * pInvoke;
+        if ( blockT->baseType==Type::tBlock ) {
+            pInvoke = context.code->makeNode<SimNode_InvokeWide>(at);
+        } else {
+            auto kind = SimNode_InvokeFunctionWide::Kind::lambda;
+            if ( blockT->baseType==Type::tFunction ) {
+                kind = expr->isInvokeMethod ? SimNode_InvokeFunctionWide::Kind::method : SimNode_InvokeFunctionWide::Kind::function;
+            }
+            auto errorMessage = context.code->allocateName(", "+expr->arguments[0]->describe());
+            auto pFn = context.code->makeNode<SimNode_InvokeFunctionWide>(at, kind, errorMessage);
+            pFn->methodOffset = methodOffset;
+            pInvoke = pFn;
+        }
+        pInvoke->wideResult = expr->type && expr->type->getArgumentSlots()!=1;
+        pInvoke->copyOrMoveResult = expr->isCopyOrMove();
+        if ( pInvoke->copyOrMoveResult ) {
+            pInvoke->cmresEval = context.code->makeNode<SimNode_GetLocal>(at, expr->stackTop);
+        }
+        for ( int a=0; a!=nArg; ++a ) {
+            pInvoke->argSlots[a] = uint8_t(expr->arguments[a+first]->type->getArgumentSlots());
+        }
+        return pInvoke;
+    }
+
     void SimulateVisitor::visit(const ExprInvoke * expr) {
         const auto &at = expr->at;
         auto blockT = expr->arguments[0]->type;
@@ -1411,7 +1464,13 @@ namespace das
             }
             methodOffset = field->fieldRef->offset;
         }
-        {
+        bool wideInvoke = expr->type && expr->type->getArgumentSlots()!=1;
+        for ( size_t i=1, is=expr->arguments.size(); i!=is; ++i ) {
+            wideInvoke |= expr->arguments[i]->type && expr->arguments[i]->type->getArgumentSlots()!=1;
+        }
+        if ( wideInvoke ) {
+            pInvoke = sv_makeWideInvoke(expr, methodOffset);
+        } else {
             if ( expr->isCopyOrMove() ) {
                 DAS_ASSERTF ( blockT->baseType!=Type::tString, "its never CMRES for named function" );
                 auto getSp = context.code->makeNode<SimNode_GetLocal>(at, expr->stackTop);
@@ -1568,7 +1627,11 @@ namespace das
 
     void SimulateVisitor::visit(const ExprTypeDecl * expr) {
         const auto &at = expr->at;
-        setE(expr, context.code->makeNode<SimNode_ConstValue>(at, v_zero()));
+        if ( expr->type && expr->type->getArgumentSlots()!=1 ) {
+            setE(expr, context.code->makeNode<SimNode_ZeroWide>(at, uint32_t(expr->type->getSizeOf())));
+        } else {
+            setE(expr, context.code->makeNode<SimNode_ConstValue>(at, v_zero()));
+        }
     }
 
     void SimulateVisitor::visit(const ExprTypeInfo * expr) {
@@ -1760,7 +1823,14 @@ namespace das
             auto ptrT = expr->type;
             while ( ptrT->baseType==Type::tFixedArray && ptrT->firstType ) ptrT = ptrT->firstType;
             int32_t bytes = ptrT->firstType->getBaseSizeOf();
-            if ( expr->initializer ) {
+            if ( expr->initializer && expr->func->hasWideSignature() ) {
+                auto pCall = context.code->makeNode<SimNode_NewWithInitializerWide>(at, uint32_t(bytes), persistent);
+                for ( size_t a=0, as=expr->func->arguments.size(); a!=as; ++a ) {
+                    pCall->argSlots[a] = uint8_t(expr->func->arguments[a]->type->getArgumentSlots());
+                }
+                sv_simulateCall(expr->func, expr, pCall);
+                newNode = pCall;
+            } else if ( expr->initializer ) {
                 auto pCall = (SimNode_CallBase *) context.code->makeNodeUnrollAny<SimNode_NewWithInitializer>(
                     int(expr->arguments.size()), at, bytes, persistent);
                 pCall->cmresEval = nullptr;
@@ -1961,6 +2031,12 @@ namespace das
                 } else {
                     setE(expr, res);
                 }
+            } else if ( expr->subexpr->type->isWideVectorType() ) {
+                switch ( expr->type->baseType ) {
+                    case tInt:      setE(expr, (SimNode *) context.code->makeNode<SimNode_AtWide<int32_t>>(at, prv, pidx, range, errorMessage)); break;
+                    case tUInt:     setE(expr, (SimNode *) context.code->makeNode<SimNode_AtWide<uint32_t>>(at, prv, pidx, range, errorMessage)); break;
+                    default:        setE(expr, (SimNode *) context.code->makeNode<SimNode_AtWide<float>>(at, prv, pidx, range, errorMessage)); break;
+                }
             } else if ( expr->noBoundCheck ) {
                 switch ( expr->type->baseType ) {
                     case tInt:      setE(expr, (SimNode *) context.code->makeNode<SimNode_AtVectorU<int32_t>>(at, prv, pidx, range)); break;
@@ -2141,6 +2217,14 @@ namespace das
         }
     }
 
+    SimNode * SimulateVisitor::sv_discardWide ( const Expression * expr, SimNode * node ) {
+        if ( expr->type && !expr->type->isRef() && expr->type->isWideVectorType() ) {
+            return context.code->makeNode<SimNode_DiscardWide>(expr->at, node);
+        } else {
+            return node;
+        }
+    }
+
     vector<SimNode *> SimulateVisitor::sv_collectExpressions ( const vector<ExpressionPtr> & lis,
                                                                das_map<int32_t,uint32_t> * ofsmap ) {
         vector<SimNode *> simlist;
@@ -2161,7 +2245,7 @@ namespace das
             }
             auto it = e2v.find(node);
             if ( it != e2v.end() && it->second ) {
-                simlist.push_back(it->second);
+                simlist.push_back(sv_discardWide(node, it->second));
             }
         }
         return simlist;
@@ -2333,6 +2417,12 @@ namespace das
             bool seq = TypeDecl::isSequencialMask(expr->fields);
             if (seq && expr->value->type->ref) {
                 setE(expr, sv_trySimulate(expr, 0, expr->type));
+            } else if ( expr->type->isWideVectorType() ) {
+                setE(expr, context.code->makeNode<SimNode_SwizzleWideToWide>(at, getE(expr->value),
+                    expr->fields.data(), uint8_t(expr->fields.size())));
+            } else if ( expr->value->type->isWideVectorType() ) {
+                setE(expr, context.code->makeNode<SimNode_SwizzleWide>(at, getE(expr->value),
+                    expr->fields.data(), uint8_t(expr->fields.size())));
             } else {
                 auto srcBT = expr->value->type->getVectorBaseType();
                 if ( srcBT==Type::tFloat16 || srcBT==Type::tInt16 || srcBT==Type::tUInt16 ) {
@@ -2522,7 +2612,13 @@ namespace das
 
     void SimulateVisitor::visit(const ExprStringBuilder * expr) {
         const auto &at = expr->at;
-        SimNode_StringBuilder * pSB = context.code->makeNode<SimNode_StringBuilder>(expr->isTempString, at);
+        bool wide = false;
+        for ( auto & elem : expr->elements ) {
+            wide |= elem->type->getArgumentSlots()!=1;
+        }
+        SimNode_StringBuilder * pSB = wide
+            ? context.code->makeNode<SimNode_StringBuilderWide>(expr->isTempString, at)
+            : context.code->makeNode<SimNode_StringBuilder>(expr->isTempString, at);
         if ( int nArg = (int) expr->elements.size() ) {
             pSB->arguments = (SimNode **) context.code->allocate(nArg * sizeof(SimNode *));
             pSB->types = (TypeInfo **) context.code->allocate(nArg * sizeof(TypeInfo *));
@@ -2575,15 +2671,15 @@ namespace das
                 return nullptr;
             } else if ( expr->variable->type->isPointer() ) {
                 if ( r2vType->baseType!=Type::none ) {
-                    return context.code->makeValueNode<SimNode_GetArgumentRefOffR2V>(r2vType->getR2VType(), at, expr->argumentIndex, extraOffset);
+                    return context.code->makeValueNode<SimNode_GetArgumentRefOffR2V>(r2vType->getR2VType(), at, argumentSlot(expr), extraOffset);
                 } else {
-                    return context.code->makeNode<SimNode_GetArgumentRefOff>(at, expr->argumentIndex, extraOffset);
+                    return context.code->makeNode<SimNode_GetArgumentRefOff>(at, argumentSlot(expr), extraOffset);
                 }
             } else if (expr->variable->type->isRef()) {
                 if ( r2vType->baseType!=Type::none ) {
-                    return context.code->makeValueNode<SimNode_GetArgumentRefOffR2V>(r2vType->getR2VType(), at, expr->argumentIndex, extraOffset);
+                    return context.code->makeValueNode<SimNode_GetArgumentRefOffR2V>(r2vType->getR2VType(), at, argumentSlot(expr), extraOffset);
                 } else {
-                    return context.code->makeNode<SimNode_GetArgumentRefOff>(at, expr->argumentIndex, extraOffset);
+                    return context.code->makeNode<SimNode_GetArgumentRefOff>(at, argumentSlot(expr), extraOffset);
                 }
             }
         } else { // global
@@ -2598,30 +2694,30 @@ namespace das
             if (expr->variable->type->isRef()) {
                 if (expr->r2v && !expr->type->isRefType()) {
                     if ( expr->thisBlock ) {
-                        setE(expr, context.code->makeValueNode<SimNode_GetThisBlockArgumentR2V>(expr->type->getR2VType(), at, expr->argumentIndex));
+                        setE(expr, context.code->makeValueNode<SimNode_GetThisBlockArgumentR2V>(expr->type->getR2VType(), at, blockArgumentSlot(expr)));
                     } else {
-                        setE(expr, context.code->makeValueNode<SimNode_GetBlockArgumentR2V>(expr->type->getR2VType(), at, expr->argumentIndex, blk->stackTop));
+                        setE(expr, context.code->makeValueNode<SimNode_GetBlockArgumentR2V>(expr->type->getR2VType(), at, blockArgumentSlot(expr), blk->stackTop));
                     }
                 } else {
                     if ( expr->thisBlock ) {
-                        setE(expr, context.code->makeNode<SimNode_GetThisBlockArgument>(at, expr->argumentIndex));
+                        setE(expr, context.code->makeNode<SimNode_GetThisBlockArgument>(at, blockArgumentSlot(expr)));
                     } else {
-                        setE(expr, context.code->makeNode<SimNode_GetBlockArgument>(at, expr->argumentIndex, blk->stackTop));
+                        setE(expr, context.code->makeNode<SimNode_GetBlockArgument>(at, blockArgumentSlot(expr), blk->stackTop));
                     }
                 }
             } else {
                 if (expr->r2v && !expr->type->isRefType()) {
                     if ( expr->thisBlock ) {
-                        setE(expr, context.code->makeNode<SimNode_GetThisBlockArgument>(at, expr->argumentIndex));
+                        setE(expr, context.code->makeNode<SimNode_GetThisBlockArgument>(at, blockArgumentSlot(expr)));
                     } else {
-                        setE(expr, context.code->makeNode<SimNode_GetBlockArgument>(at, expr->argumentIndex, blk->stackTop));
+                        setE(expr, context.code->makeNode<SimNode_GetBlockArgument>(at, blockArgumentSlot(expr), blk->stackTop));
                     }
                 }
                 else {
                     if ( expr->thisBlock ) {
-                        setE(expr, context.code->makeNode<SimNode_GetThisBlockArgumentRef>(at, expr->argumentIndex));
+                        setE(expr, context.code->makeNode<SimNode_GetThisBlockArgumentRef>(at, blockArgumentSlot(expr)));
                     } else {
-                        setE(expr, context.code->makeNode<SimNode_GetBlockArgumentRef>(at, expr->argumentIndex, blk->stackTop));
+                        setE(expr, context.code->makeNode<SimNode_GetBlockArgumentRef>(at, blockArgumentSlot(expr), blk->stackTop));
                     }
                 }
             }
@@ -2635,16 +2731,16 @@ namespace das
         } else if ( expr->argument) {
             if (expr->variable->type->isRef()) {
                 if (expr->r2v && !expr->type->isRefType()) {
-                    setE(expr, context.code->makeValueNode<SimNode_GetArgumentR2V>(expr->type->getR2VType(), at, expr->argumentIndex));
+                    setE(expr, context.code->makeValueNode<SimNode_GetArgumentR2V>(expr->type->getR2VType(), at, argumentSlot(expr)));
                 } else {
-                    setE(expr, context.code->makeNode<SimNode_GetArgument>(at, expr->argumentIndex));
+                    setE(expr, context.code->makeNode<SimNode_GetArgument>(at, argumentSlot(expr)));
                 }
             } else {
                 if (expr->r2v && !expr->type->isRefType()) {
-                    setE(expr, context.code->makeNode<SimNode_GetArgument>(at, expr->argumentIndex));
+                    setE(expr, context.code->makeNode<SimNode_GetArgument>(at, argumentSlot(expr)));
                 }
                 else {
-                    setE(expr, context.code->makeNode<SimNode_GetArgumentRef>(at, expr->argumentIndex));
+                    setE(expr, context.code->makeNode<SimNode_GetArgumentRef>(at, argumentSlot(expr)));
                 }
             }
         } else {
@@ -2778,8 +2874,13 @@ namespace das
 
     void SimulateVisitor::visit(const ExprOp3 * expr) {
         const auto &at = expr->at;
-        setE(expr, context.code->makeNode<SimNode_IfThenElse>(at,
-            getE(expr->subexpr), getE(expr->left), getE(expr->right)));
+        if ( !expr->type->isRef() && expr->type->isWideVectorType() ) {
+            setE(expr, context.code->makeNode<SimNode_IfThenElseWide>(at,
+                getE(expr->subexpr), getE(expr->left), getE(expr->right)));
+        } else {
+            setE(expr, context.code->makeNode<SimNode_IfThenElse>(at,
+                getE(expr->subexpr), getE(expr->left), getE(expr->right)));
+        }
     }
 
     void SimulateVisitor::visit(const ExprTag * expr) {
@@ -2946,7 +3047,18 @@ namespace das
                 setE(expr, nullptr);
                 return;
             }
-            if ( expr->moveSemantics ) {
+            if ( expr->subexpr->type->isWideVectorType() ) {
+                uint32_t size = uint32_t(expr->subexpr->type->getSizeOf());
+                if ( expr->subexpr->type->isRef() ) {
+                    DAS_ASSERT(expr->moveSemantics && !expr->returnInBlock && "inference dereferences every other wide return");
+                    setE(expr, context.code->makeNode<SimNode_ReturnAndMove>(at, simSubE, size));
+                } else if ( expr->returnInBlock ) {
+                    DAS_ASSERT(expr->stackTop && "a block with a wide result owns a BlockArguments record");
+                    setE(expr, context.code->makeNode<SimNode_ReturnWideFromBlock>(at, simSubE, expr->stackTop));
+                } else {
+                    setE(expr, context.code->makeNode<SimNode_ReturnWide>(at, simSubE));
+                }
+            } else if ( expr->moveSemantics ) {
                 if ( expr->subexpr->type->isRef() ) {
                     setE(expr, context.code->makeValueNode<SimNode_ReturnAndMoveR2V>(expr->subexpr->type->getR2VType(), at, simSubE));
                 } else {
@@ -3870,6 +3982,7 @@ namespace das
                     if ( pfun->result->isRefType() && !pfun->result->ref ) {
                         gfun.cmres = true;
                     }
+                    gfun.wide = pfun->hasWideSignature();
                     if ( pfun->module->builtIn && !pfun->module->promoted ) {
                         gfun.builtin = true;
                     }

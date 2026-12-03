@@ -89,8 +89,11 @@ namespace das
             this->builtinLinkName = linker_name_of<func>();
             constructInterop(makeBuiltinArgs<RetT, Args...>(lib));
         }
-        virtual SimNode * makeSimNode ( Context & context, const vector<ExpressionPtr> & ) override {
+        virtual SimNode * makeSimNode ( Context & context, const vector<ExpressionPtr> & args ) override {
             const char * fnName = context.code->allocateName(this->name);
+            if ( this->hasWideAnyArgument(args) ) {
+                return context.code->makeNode<SimNode_InteropFuncCallWide>(BuiltInFunction::at,fnName,func);
+            }
             return context.code->makeNode<SimNode_InteropFuncCall<func>>(BuiltInFunction::at,fnName);
         }
         virtual void * getBuiltinAddress() const override { return (void *) func; }

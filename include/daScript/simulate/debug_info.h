@@ -290,6 +290,8 @@ namespace das
             flag_stringHeapGC = 1<<14,
             flag_private = 1<<15,
             flag_classMethod = 1<<16,   // struct field is a class method (set on the field VarInfo)
+            // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-any
+            flag_wideValue = 1<<17,
         };
         union {
             StructInfo *                structType;
@@ -348,6 +350,10 @@ namespace das
                     _dimSize, _dim, _flags, _size, _hash) {}
         __forceinline bool isRef() const { return flags & flag_ref; }
         __forceinline bool isRefType() const { return flags & flag_refType; }
+        // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-any
+        __forceinline int getArgumentSlots() const {
+            return (flags & (flag_ref | flag_refType)) ? 1 : getWideArgumentSlots(type);
+        }
         __forceinline bool isRefValue() const { return flags & flag_refValue; }
         __forceinline bool canCopy() const { return flags & flag_canCopy; }
         __forceinline bool isPod() const { return flags & flag_isPod; }

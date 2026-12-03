@@ -663,6 +663,28 @@ namespace das {
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override;
     };
 
+    // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-operations
+    struct DAS_CC_API SimNode_SwizzleWide : SimNode {
+        SimNode_SwizzleWide ( const LineInfo & at, SimNode * rv, const uint8_t * fi, uint8_t cnt )
+            : SimNode(at), value(rv), count(cnt) {
+            for ( int i = 0; i != 4; ++i ) fields[i] = i < cnt ? fi[i] : 0;
+        }
+        virtual SimNode * visit ( SimVisitor & vis ) override;
+        virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
+            DAS_PROFILE_NODE
+            alignas(16) uint32_t lanes[16];
+            value->evalTo(context, (char *) lanes);
+            alignas(16) uint32_t picked[4] = { 0, 0, 0, 0 };
+            for ( int i = 0; i != count; ++i ) picked[i] = lanes[fields[i]];
+            vec4f res;
+            memcpy(&res, picked, sizeof(res));
+            return res;
+        }
+        SimNode *   value;
+        uint8_t     fields[4];
+        uint8_t     count;
+    };
+
     // 16/8-bit lattice lane shuffle — up to maxLanes indices over byte-packed lanes.
     // A 1-lane result lands in the low bytes, which is exactly the widened-lane-0 scalar
     // convention little-endian consumers truncate from.
@@ -1240,6 +1262,42 @@ SIM_NODE_AT_VECTOR(UInt,  uint32_t)
 SIM_NODE_AT_VECTOR(Int64, int64_t)
 SIM_NODE_AT_VECTOR(UInt64,uint64_t)
 SIM_NODE_AT_VECTOR(Float, float)
+
+    // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-operations
+    template <typename TT>
+    struct SimNode_AtWide;
+
+#define SIM_NODE_AT_WIDE(TYPE,CTYPE)                                                            \
+    template <>                                                                                 \
+    struct SimNode_AtWide<CTYPE> : SimNode_WithErrorMessage {                                   \
+        SimNode_AtWide ( const LineInfo & at, SimNode * rv, SimNode * idx, uint32_t rng, const char * msg ) \
+            : SimNode_WithErrorMessage(at,msg), value(rv), index(idx), range(rng) {}            \
+        virtual SimNode * visit ( SimVisitor & vis ) override {                                 \
+            V_BEGIN();                                                                          \
+            V_OP(AtWide "_" #TYPE);                                                             \
+            V_SUB(value);                                                                       \
+            V_SUB(index);                                                                       \
+            V_ARG(range);                                                                       \
+            V_END();                                                                            \
+        }                                                                                       \
+        __forceinline CTYPE compute ( Context & context ) {                                     \
+            DAS_PROFILE_NODE                                                                    \
+            alignas(16) CTYPE lanes[16];                                                        \
+            value->evalTo(context, (char *) lanes);                                             \
+            int32_t idx = index->evalInt(context);                                              \
+            if (idx<0 || uint32_t(idx) >= range) {                                              \
+                context.throw_error_at(debugInfo,"vector index out of range, %d of %u%s", idx, range, errorMessage); \
+            }                                                                                   \
+            return lanes[idx];                                                                  \
+        }                                                                                       \
+        DAS_NODE(TYPE, CTYPE)                                                                   \
+        SimNode * value, * index;                                                               \
+        uint32_t  range;                                                                        \
+    };
+
+SIM_NODE_AT_WIDE(Int,   int32_t)
+SIM_NODE_AT_WIDE(UInt,  uint32_t)
+SIM_NODE_AT_WIDE(Float, float)
 
     // rvalue v[i] for the 16/8-bit lattice vectors. The typed-eval ABI (DAS_NODE) has no
     // slots for the small element types, so these return the element through the generic
@@ -1917,6 +1975,7 @@ SIM_NODE_AT_VECTOR(Float, float)
             if (!simFunc) context.throw_error_at(debugInfo,"invoke null function. function %s not found%s", funcName, errorMessage);
             if (!unique) context.throw_error_at(debugInfo,"invoke non-unique function %s%s", funcName, errorMessage);
             if ( simFunc->cmres ) context.throw_error_at(debugInfo,"can't dynamically invoke function %s, which returns by reference%s", funcName, errorMessage);
+            if ( simFunc->wide ) context.throw_error_at(debugInfo,"can't dynamically invoke function %s, which takes or returns a wide vector%s", funcName, errorMessage);
             if ( simFunc->unsafe ) context.throw_error_at(debugInfo,"can't dynamically invoke unsafe function%s%s", funcName, errorMessage);
             if ( argCount>1 ) {
                 return context.call(simFunc, argValues + 1, &debugInfo);
@@ -1936,6 +1995,7 @@ SIM_NODE_AT_VECTOR(Float, float)
             if (!simFunc) context.throw_error_at(debugInfo,"invoke null function. function %s not found%s", funcName, errorMessage); \
             if (!unique) context.throw_error_at(debugInfo,"invoke non-unique function %s%s", funcName, errorMessage); \
             if ( simFunc->cmres ) context.throw_error_at(debugInfo,"can't dynamically invoke function %s, which returns by reference%s", funcName, errorMessage); \
+            if ( simFunc->wide ) context.throw_error_at(debugInfo,"can't dynamically invoke function %s, which takes or returns a wide vector%s", funcName, errorMessage); \
             if ( simFunc->unsafe ) context.throw_error_at(debugInfo,"can't dynamically invoke unsafe function%s%s", funcName, errorMessage); \
             if ( argCount>1 ) {                                                                 \
                 return cast<CTYPE>::to(context.call(simFunc, argValues + 1, &debugInfo));       \
@@ -1961,6 +2021,7 @@ SIM_NODE_AT_VECTOR(Float, float)
             if (!simFunc) context.throw_error_at(debugInfo,"invoke null function. function %s not found%s", funcName, errorMessage);
             if (!unique) context.throw_error_at(debugInfo,"invoke non-unique function %s%s", funcName, errorMessage);
             if ( simFunc->cmres ) context.throw_error_at(debugInfo,"can't dynamically invoke function %s, which returns by reference%s", funcName, errorMessage);
+            if ( simFunc->wide ) context.throw_error_at(debugInfo,"can't dynamically invoke function %s, which takes or returns a wide vector%s", funcName, errorMessage);
             if ( simFunc->unsafe ) context.throw_error_at(debugInfo,"can't dynamically invoke unsafe function%s%s", funcName, errorMessage);
             return context.call(simFunc, argValues + 1, &debugInfo);
         }
@@ -1976,6 +2037,7 @@ SIM_NODE_AT_VECTOR(Float, float)
             if (!simFunc) context.throw_error_at(debugInfo,"invoke null function. function %s not found%s", funcName, errorMessage); \
             if (!unique) context.throw_error_at(debugInfo,"invoke non-unique function %s%s", funcName, errorMessage); \
             if ( simFunc->cmres ) context.throw_error_at(debugInfo,"can't dynamically invoke function %s, which returns by reference%s", funcName, errorMessage); \
+            if ( simFunc->wide ) context.throw_error_at(debugInfo,"can't dynamically invoke function %s, which takes or returns a wide vector%s", funcName, errorMessage); \
             if ( simFunc->unsafe ) context.throw_error_at(debugInfo,"can't dynamically invoke unsafe function%s%s", funcName, errorMessage); \
             return cast<CTYPE>::to(context.call(simFunc, argValues + 1, &debugInfo)); \
         }
@@ -2263,7 +2325,14 @@ SIM_NODE_AT_VECTOR(Float, float)
         SimNode_StringBuilder ( bool ts, const LineInfo & at ) : SimNode_CallBase(at,""), isTempString(ts) {}
         virtual SimNode * visit ( SimVisitor & vis ) override;
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override;
+        vec4f buildString ( Context & context, vec4f * argValues );
         bool isTempString;
+    };
+
+    // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-any
+    struct DAS_CC_API SimNode_StringBuilderWide : SimNode_StringBuilder {
+        SimNode_StringBuilderWide ( bool ts, const LineInfo & at ) : SimNode_StringBuilder(ts,at) {}
+        virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override;
     };
 
     // CAST
@@ -2293,9 +2362,18 @@ SIM_NODE_AT_VECTOR(Float, float)
             : SimNode(at), subexpr(s), typeInfo(ti), message(msg) {}
         virtual SimNode * visit ( SimVisitor & vis ) override;
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override;
+        void printValue ( Context & context, vec4f value );
         SimNode *       subexpr;
         TypeInfo *      typeInfo;
         const char *    message;
+    };
+
+    // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-any
+    struct DAS_CC_API SimNode_DebugWide : SimNode_Debug {
+        SimNode_DebugWide ( const LineInfo & at, SimNode * s, TypeInfo * ti, char * msg )
+            : SimNode_Debug(at,s,ti,msg) {}
+        virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override;
+        virtual void evalTo ( Context & context, char * dst ) override;
     };
 
     // "TypeInfo"
@@ -3015,6 +3093,325 @@ SIM_NODE_AT_VECTOR(Float, float)
         SimNode * subexpr;
     };
 
+    // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#eval-to
+    DAS_NORETURN_PREFIX DAS_API void throwWideThroughEval ( Context & context, const LineInfo & at ) DAS_NORETURN_SUFFIX;
+
+    struct DAS_API SimNode_WideValue : SimNode {
+        SimNode_WideValue ( const LineInfo & at ) : SimNode(at) {}
+        virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override;
+    };
+
+    struct DAS_API SimNode_Ref2ValueWide : SimNode_WideValue {
+        SimNode_Ref2ValueWide ( const LineInfo & at, SimNode * s, uint32_t sz )
+            : SimNode_WideValue(at), subexpr(s), size(sz) {}
+        virtual SimNode * visit ( SimVisitor & vis ) override;
+        virtual void evalTo ( Context & context, char * dst ) override {
+            DAS_PROFILE_NODE
+            memcpy(dst, subexpr->evalPtr(context), size);
+        }
+        SimNode * subexpr;
+        uint32_t size;
+    };
+
+    struct DAS_CC_API SimNode_NullCoalescingWide : SimNode_WideValue {
+        SimNode_NullCoalescingWide ( const LineInfo & at, SimNode * s, SimNode * dv, uint32_t sz )
+            : SimNode_WideValue(at), subexpr(s), value(dv), size(sz) {}
+        virtual SimNode * visit ( SimVisitor & vis ) override;
+        virtual void evalTo ( Context & context, char * dst ) override {
+            DAS_PROFILE_NODE
+            if ( auto ptr = subexpr->evalPtr(context) ) {
+                memcpy(dst, ptr, size);
+            } else {
+                value->evalTo(context, dst);
+            }
+        }
+        SimNode * subexpr, * value;
+        uint32_t size;
+    };
+
+    struct DAS_CC_API SimNode_IfThenElseWide : SimNode_WideValue {
+        SimNode_IfThenElseWide ( const LineInfo & at, SimNode * c, SimNode * t, SimNode * f )
+            : SimNode_WideValue(at), cond(c), if_true(t), if_false(f) {}
+        virtual SimNode * visit ( SimVisitor & vis ) override;
+        virtual void evalTo ( Context & context, char * dst ) override {
+            DAS_PROFILE_NODE
+            if ( cond->evalBool(context) ) {
+                if_true->evalTo(context, dst);
+            } else {
+                if_false->evalTo(context, dst);
+            }
+        }
+        SimNode * cond, * if_true, * if_false;
+    };
+
+    struct DAS_API SimNode_SetWide : SimNode {
+        SimNode_SetWide ( const LineInfo & at, SimNode * ll, SimNode * rr, uint32_t sz )
+            : SimNode(at), l(ll), r(rr), size(sz) {}
+        virtual SimNode * visit ( SimVisitor & vis ) override;
+        virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override;
+        SimNode * l, * r;
+        uint32_t size;
+    };
+
+    struct DAS_CC_API SimNode_ZeroWide : SimNode_WideValue {
+        SimNode_ZeroWide ( const LineInfo & at, uint32_t sz )
+            : SimNode_WideValue(at), size(sz) {}
+        virtual SimNode * visit ( SimVisitor & vis ) override;
+        virtual void evalTo ( Context &, char * dst ) override {
+            memset(dst, 0, size);
+        }
+        uint32_t size;
+    };
+
+    // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-operations
+    struct DAS_CC_API SimNode_SwizzleWideToWide : SimNode_WideValue {
+        SimNode_SwizzleWideToWide ( const LineInfo & at, SimNode * rv, const uint8_t * fi, uint8_t cnt )
+            : SimNode_WideValue(at), value(rv), count(cnt) {
+            for ( int i = 0; i != 16; ++i ) fields[i] = i < cnt ? fi[i] : 0;
+        }
+        virtual SimNode * visit ( SimVisitor & vis ) override;
+        virtual void evalTo ( Context & context, char * dst ) override {
+            DAS_PROFILE_NODE
+            alignas(16) uint32_t lanes[16];
+            value->evalTo(context, (char *) lanes);
+            uint32_t * picked = (uint32_t *) dst;
+            for ( int i = 0; i != count; ++i ) picked[i] = lanes[fields[i]];
+        }
+        SimNode *   value;
+        uint8_t     fields[16];
+        uint8_t     count;
+    };
+
+    struct DAS_CC_API SimNode_DiscardWide : SimNode {
+        SimNode_DiscardWide ( const LineInfo & at, SimNode * s )
+            : SimNode(at), subexpr(s) {}
+        virtual SimNode * visit ( SimVisitor & vis ) override;
+        virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
+            DAS_PROFILE_NODE
+            alignas(16) char value[sizeof(vfloat16)];
+            subexpr->evalTo(context, value);
+            return v_zero();
+        }
+        SimNode * subexpr;
+    };
+
+    struct DAS_CC_API SimNode_ReturnWide : SimNode {
+        SimNode_ReturnWide ( const LineInfo & at, SimNode * s )
+            : SimNode(at), subexpr(s) {}
+        virtual SimNode * visit ( SimVisitor & vis ) override;
+        virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
+            DAS_PROFILE_NODE
+            subexpr->evalTo(context, context.abiCopyOrMoveResult());
+            context.stopFlags |= EvalFlags::stopForReturn;
+            return v_zero();
+        }
+        SimNode * subexpr;
+    };
+
+    // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-calls
+    struct DAS_API SimNode_CallWideBase : SimNode_CallBase {
+        SimNode_CallWideBase ( const LineInfo & at ) : SimNode_CallBase(at,"") {}
+        __forceinline void evalArgsWide ( Context & context, vec4f * argValues ) {
+            vec4f * slot = argValues;
+            for ( int i=0, is=nArguments; i!=is && !context.stopFlags; ++i ) {
+                int slots = argSlots[i];
+                if ( slots==1 ) {
+                    *slot = arguments[i]->eval(context);
+                } else {
+                    arguments[i]->evalTo(context, (char *) slot);
+                }
+                slot += slots;
+            }
+        }
+        uint8_t argSlots[DAS_MAX_FUNCTION_ARGUMENTS];
+        bool    wideResult = false;
+        bool    copyOrMoveResult = false;
+        bool    checked = false;
+    };
+
+    struct DAS_API SimNode_CallWide : SimNode_CallWideBase {
+        SimNode_CallWide ( const LineInfo & at ) : SimNode_CallWideBase(at) {}
+        virtual SimNode * visit ( SimVisitor & vis ) override;
+        virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
+            DAS_PROFILE_NODE
+            if ( wideResult ) throwWideThroughEval(context, debugInfo);
+            char * cmres = copyOrMoveResult ? cmresEval->evalPtr(context) : nullptr;
+            vec4f argValues[DAS_MAX_FUNCTION_ARGUMENTS];
+            evalArgsWide(context, argValues);
+            if ( checked ) context.enterCheckedFramedCall(debugInfo, fnPtr);
+            auto res = copyOrMoveResult
+                ? context.callWithCopyOnReturn(fnPtr, argValues, cmres, &debugInfo)
+                : context.call(fnPtr, argValues, &debugInfo);
+            if ( checked ) context.framedCallDepth --;
+            return res;
+        }
+        virtual void evalTo ( Context & context, char * dst ) override {
+            DAS_PROFILE_NODE
+            if ( !wideResult ) SimNode::evalTo(context, dst);
+            vec4f argValues[DAS_MAX_FUNCTION_ARGUMENTS];
+            evalArgsWide(context, argValues);
+            if ( checked ) context.enterCheckedFramedCall(debugInfo, fnPtr);
+            context.callWithCopyOnReturn(fnPtr, argValues, dst, &debugInfo);
+            if ( checked ) context.framedCallDepth --;
+        }
+    };
+
+    struct DAS_API SimNode_FastCallWide : SimNode_CallWideBase {
+        SimNode_FastCallWide ( const LineInfo & at ) : SimNode_CallWideBase(at) {}
+        virtual SimNode * visit ( SimVisitor & vis ) override;
+        virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
+            DAS_PROFILE_NODE
+            if ( wideResult ) throwWideThroughEval(context, debugInfo);
+            vec4f argValues[DAS_MAX_FUNCTION_ARGUMENTS];
+            evalArgsWide(context, argValues);
+            if ( checked ) context.enterCheckedFastCall(debugInfo, fnPtr);
+            auto aa = context.abiArg;
+            context.abiArg = argValues;
+            auto res = fnPtr->code->eval(context);
+            context.stopFlags &= ~(EvalFlags::stopForReturn | EvalFlags::stopForBreak | EvalFlags::stopForContinue);
+            context.abiArg = aa;
+            if ( checked ) context.fastCallDepth --;
+            return res;
+        }
+        virtual void evalTo ( Context & context, char * dst ) override {
+            DAS_PROFILE_NODE
+            if ( !wideResult ) SimNode::evalTo(context, dst);
+            vec4f argValues[DAS_MAX_FUNCTION_ARGUMENTS];
+            evalArgsWide(context, argValues);
+            if ( checked ) context.enterCheckedFastCall(debugInfo, fnPtr);
+            auto aa = context.abiArg;
+            context.abiArg = argValues;
+            fnPtr->code->evalTo(context, dst);
+            context.stopFlags &= ~(EvalFlags::stopForReturn | EvalFlags::stopForBreak | EvalFlags::stopForContinue);
+            context.abiArg = aa;
+            if ( checked ) context.fastCallDepth --;
+        }
+    };
+
+    // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-invoke
+    struct DAS_CC_API SimNode_InvokeWide : SimNode_CallWideBase {
+        SimNode_InvokeWide ( const LineInfo & at ) : SimNode_CallWideBase(at) {}
+        virtual SimNode * visit ( SimVisitor & vis ) override;
+        virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
+            DAS_PROFILE_NODE
+            if ( wideResult ) throwWideThroughEval(context, debugInfo);
+            char * cmres = copyOrMoveResult ? cmresEval->evalPtr(context) : nullptr;
+            vec4f argValues[DAS_MAX_FUNCTION_ARGUMENTS];
+            evalArgsWide(context, argValues);
+            Block * block = cast<Block *>::to(argValues[0]);
+            return context.invoke(*block, argValues + 1, cmres, &debugInfo);
+        }
+        virtual void evalTo ( Context & context, char * dst ) override {
+            DAS_PROFILE_NODE
+            if ( !wideResult ) SimNode::evalTo(context, dst);
+            vec4f argValues[DAS_MAX_FUNCTION_ARGUMENTS];
+            evalArgsWide(context, argValues);
+            Block * block = cast<Block *>::to(argValues[0]);
+            context.invoke(*block, argValues + 1, dst, &debugInfo);
+        }
+    };
+
+    struct DAS_CC_API SimNode_InvokeFunctionWide : SimNode_CallWideBase {
+        enum class Kind : uint8_t { function, method, lambda };
+        SimNode_InvokeFunctionWide ( const LineInfo & at, Kind k, const char * msg )
+            : SimNode_CallWideBase(at), kind(k) { errorMessage = msg; }
+        virtual SimNode * visit ( SimVisitor & vis ) override;
+        __forceinline SimFunction * target ( Context & context, vec4f * argValues, vec4f * & args ) {
+            if ( kind==Kind::function ) {
+                SimFunction * simFunc = cast<Func>::to(argValues[0]).PTR;
+                if ( !simFunc ) context.throw_error_at(debugInfo, "invoke null function%s", errorMessage);
+                args = argValues + 1;
+                return simFunc;
+            } else if ( kind==Kind::method ) {
+                char * classPtr = cast<char *>::to(argValues[0]);
+                SimFunction * simFunc = ((Func *)(classPtr + methodOffset))->PTR;
+                if ( !simFunc ) context.throw_error_at(debugInfo, "invoke null method function%s", errorMessage);
+                args = argValues;
+                return simFunc;
+            } else {
+                SimFunction ** funMnh = cast<SimFunction **>::to(argValues[0]);
+                if ( !funMnh ) context.throw_error_at(debugInfo, "invoke null lambda%s", errorMessage);
+                SimFunction * simFunc = *funMnh;
+                if ( !simFunc ) context.throw_error_at(debugInfo, "invoke null lambda function%s", errorMessage);
+                args = argValues;
+                return simFunc;
+            }
+        }
+        virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
+            DAS_PROFILE_NODE
+            if ( wideResult ) throwWideThroughEval(context, debugInfo);
+            char * cmres = copyOrMoveResult ? cmresEval->evalPtr(context) : nullptr;
+            vec4f argValues[DAS_MAX_FUNCTION_ARGUMENTS];
+            evalArgsWide(context, argValues);
+            vec4f * args;
+            SimFunction * simFunc = target(context, argValues, args);
+            if ( copyOrMoveResult ) {
+                return context.callWithCopyOnReturn(simFunc, args, cmres, &debugInfo);
+            } else {
+                return context.callOrFastcall(simFunc, args, &debugInfo);
+            }
+        }
+        virtual void evalTo ( Context & context, char * dst ) override {
+            DAS_PROFILE_NODE
+            if ( !wideResult ) SimNode::evalTo(context, dst);
+            vec4f argValues[DAS_MAX_FUNCTION_ARGUMENTS];
+            evalArgsWide(context, argValues);
+            vec4f * args;
+            SimFunction * simFunc = target(context, argValues, args);
+            if ( simFunc->fastcall ) {
+                auto aa = context.abiArg;
+                context.abiArg = args;
+                simFunc->code->evalTo(context, dst);
+                context.stopFlags = 0;
+                context.abiArg = aa;
+            } else {
+                context.callWithCopyOnReturn(simFunc, args, dst, &debugInfo);
+            }
+        }
+        uint32_t methodOffset = 0;
+        Kind     kind;
+    };
+
+    struct DAS_CC_API SimNode_NewWithInitializerWide : SimNode_CallWideBase {
+        DAS_PTR_NODE;
+        SimNode_NewWithInitializerWide ( const LineInfo & at, uint32_t b, bool ps )
+            : SimNode_CallWideBase(at), bytes(b), persistent(ps) {}
+        virtual SimNode * visit ( SimVisitor & vis ) override;
+        __forceinline char * compute ( Context & context ) {
+            DAS_PROFILE_NODE
+            char * ptr;
+            if ( !persistent ) {
+                ptr = context.allocate(bytes, &debugInfo);
+                context.heap->mark_comment(ptr, "new with initializer");
+                context.heap->mark_location(ptr, &debugInfo);
+            } else {
+                ptr = (char *) das_aligned_alloc16(bytes);
+                if ( !ptr ) context.throw_error_at(debugInfo, "out of C++ heap memory, requested %u bytes", uint32_t(bytes));
+            }
+            vec4f argValues[DAS_MAX_FUNCTION_ARGUMENTS];
+            evalArgsWide(context, argValues);
+            context.callWithCopyOnReturn(fnPtr, argValues, ptr, &debugInfo);
+            return ptr;
+        }
+        uint32_t bytes;
+        bool     persistent;
+    };
+
+    struct DAS_CC_API SimNode_ReturnWideFromBlock : SimNode {
+        SimNode_ReturnWideFromBlock ( const LineInfo & at, SimNode * s, uint32_t asp )
+            : SimNode(at), subexpr(s), argStackTop(asp) {}
+        virtual SimNode * visit ( SimVisitor & vis ) override;
+        virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
+            DAS_PROFILE_NODE
+            auto ba = (BlockArguments *) ( context.stack.sp() + argStackTop );
+            subexpr->evalTo(context, ba->copyOrMoveResult);
+            context.stopFlags |= EvalFlags::stopForReturn;
+            return v_zero();
+        }
+        SimNode * subexpr;
+        uint32_t argStackTop;
+    };
+
     // POINTER TO REFERENCE (CAST)
     struct DAS_API SimNode_Ptr2Ref : SimNode_WithErrorMessage {      // ptr -> &value
         DAS_PTR_NODE;
@@ -3039,6 +3436,10 @@ SIM_NODE_AT_VECTOR(Float, float)
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
             DAS_PROFILE_NODE
             return subexpr->eval(context);
+        }
+        virtual void evalTo ( Context & context, char * dst ) override {
+            DAS_PROFILE_NODE
+            subexpr->evalTo(context, dst);
         }
         SimNode * subexpr;
     };
@@ -3677,6 +4078,11 @@ SIM_NODE_AT_VECTOR(Float, float)
             context.instrumentCallback(subexpr->debugInfo);
             return subexpr->eval(context);
         }
+        virtual void evalTo ( Context & context, char * dst ) override {
+            DAS_PROFILE_NODE
+            context.instrumentCallback(subexpr->debugInfo);
+            subexpr->evalTo(context, dst);
+        }
 #define EVAL_NODE(TYPE,CTYPE) \
         virtual CTYPE eval##TYPE ( Context & context ) override { \
                 DAS_PROFILE_NODE \
@@ -3699,6 +4105,12 @@ SIM_NODE_AT_VECTOR(Float, float)
             auto res = subexpr->eval(context);
             context.instrumentFunctionCallback(func, false, userData);
             return res;
+        }
+        virtual void evalTo ( Context & context, char * dst ) override {
+            DAS_PROFILE_NODE
+            context.instrumentFunctionCallback(func, true, userData);
+            subexpr->evalTo(context, dst);
+            context.instrumentFunctionCallback(func, false, userData);
         }
 #define EVAL_NODE(TYPE,CTYPE) \
         virtual CTYPE eval##TYPE ( Context & context ) override { \
@@ -3725,6 +4137,12 @@ SIM_NODE_AT_VECTOR(Float, float)
             auto res = subexpr->eval(context);
             context.instrumentFunctionCallbackThreadLocal(func, false, userData);
             return res;
+        }
+        virtual void evalTo ( Context & context, char * dst ) override {
+            DAS_PROFILE_NODE
+            context.instrumentFunctionCallbackThreadLocal(func, true, userData);
+            subexpr->evalTo(context, dst);
+            context.instrumentFunctionCallbackThreadLocal(func, false, userData);
         }
 #define EVAL_NODE(TYPE,CTYPE) \
         virtual CTYPE eval##TYPE ( Context & context ) override { \

@@ -2459,10 +2459,10 @@ namespace das
             SideEffects::modifyExternal, "builtin_error")
                 ->args({"text","context","at"});
         addInterop<builtin_sprint,char *,vec4f,PrintFlags>(*this, lib, "sprint",
-            SideEffects::modifyExternal, "builtin_sprint")
+            SideEffects::modifyExternal, "builtin_sprint")->takesWideAny()
                 ->args({"value","flags"})->setTempStringResult();
         addInterop<builtin_json_sprint,char *,vec4f,bool>(*this, lib, "sprint_json",
-            SideEffects::modifyExternal, "builtin_json_sprint")
+            SideEffects::modifyExternal, "builtin_json_sprint")->takesWideAny()
                 ->args({"value","humanReadable"})->setTempStringResult();
         addInterop<builtin_json_sscan,bool,char *,vec4f &>(*this, lib, "sscan_json",
             SideEffects::modifyArgumentAndExternal|SideEffects::invoke, "builtin_json_sscan")
@@ -2603,7 +2603,7 @@ namespace das
         addCall<ExprDebug>          ("debug");
         addCall<ExprMemZero>        ("memzero");
         // hash
-        addInterop<_builtin_hash,uint64_t,vec4f>(*this, lib, "hash", SideEffects::none, "_builtin_hash")->arg("data");
+        addInterop<_builtin_hash,uint64_t,vec4f>(*this, lib, "hash", SideEffects::none, "_builtin_hash")->takesWideAny()->arg("data");
         addExternInline<DAS_BIND_FUN(hash64z)>(*this, lib, "hash", SideEffects::none, "hash64z")->arg("data");
         addExternInline<DAS_BIND_FUN(_builtin_hash_int8)>(*this, lib, "hash", SideEffects::none, "_builtin_hash_int8")->arg("value");
         addExternInline<DAS_BIND_FUN(_builtin_hash_uint8)>(*this, lib, "hash", SideEffects::none, "_builtin_hash_uint8")->arg("value");

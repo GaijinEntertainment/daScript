@@ -278,7 +278,7 @@ namespace das {
                 || e->rtti_isCall() || e->rtti_isCast() || e->rtti_isSwizzle()
                 || e->rtti_isField() || e->rtti_isAt()) ) return false;
             if ( e->rtti_isCopy() || e->rtti_isClone() || e->rtti_isSequence() ) return false;
-            if ( e->type->ref || e->type->isRefType() ) return false;
+            if ( e->type->ref || e->type->isRefType() || e->type->isWideVectorType() ) return false;
             if ( e->type->baseType==Type::tVoid ) return false;
             return true;
         }
