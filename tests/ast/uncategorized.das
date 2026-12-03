@@ -7,6 +7,7 @@ require daslib/rtti
 require _annotation64_builder
 require daslib/ast
 require daslib/ast_verify
+require daslib/enum_trait
 
 [wide_field_arguments(copied=4102444800l)]
 struct BuiltWideArguments { field : int }
@@ -79,6 +80,26 @@ def parse_mangled_name_skips_expression_hash(t : T?) {
             t |> equal(nested.baseType, Type.tArray)
             t |> equal(nested.firstType.fixedDim, -2)
             t |> equal(nested.firstType.firstType.baseType, Type.tFloat)
+        }
+    }
+}
+
+[test(description = "parse_mangled_name reads back the name get_mangled_name writes for every base type except structures, handles, fixed arrays, distinct types and type macros, alone and as an array element, the 16-bit and 8-bit scalar and vector types among them")]
+def parse_mangled_name_reads_every_plain_base_type(t : T?) {
+    ast_gc_guard() {
+        using() $(var mg : ModuleGroup) {
+            for (bt in each(Type.none)) {
+                continue if (bt == Type.none || bt == Type.typeMacro || bt == Type.tStructure
+                    || bt == Type.tHandle || bt == Type.tFixedArray || bt == Type.tDistinct)
+                var decl = new TypeDecl(baseType = bt)
+                let name = get_mangled_name(decl)
+                let parsed = parse_mangled_name(name, mg, null)
+                t |> equal(parsed.baseType, bt, name)
+                t |> equal(get_mangled_name(parsed), name)
+                let element = parse_mangled_name("1<{name}>A", mg, null)
+                t |> equal(element.baseType, Type.tArray, name)
+                t |> equal(element.firstType.baseType, bt, name)
+            }
         }
     }
 }
