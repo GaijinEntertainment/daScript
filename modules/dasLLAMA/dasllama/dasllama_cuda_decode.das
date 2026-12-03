@@ -5603,11 +5603,16 @@ def private crd_window_host_sums(r : CudRdec; var s : void?; l : int64; var L : 
     }
     cuda_memcpy_dtoh(r.pf_hx_host, r.pf_xb, uint64(wlen * dim * 4l), s)
     cuda_memcpy_dtoh(r.pf_hlog_host, r.pf_mlog, uint64(wlen * r.ner * 4l), s)
+    let t_cut = ref_time_ticks()
     if (!cud_sync()) {
         panic("dasLLAMA cuda resident: the window's host cut did not land: {cuda_last_error()}")
     }
+    let cut_us = get_time_usec(t_cut)
     unsafe {
         invoke(experts, l, reinterpret<float const?>(r.pf_hx_host), reinterpret<float const?>(r.pf_hlog_host), reinterpret<float?>(r.pf_hacc_host), 0l, wlen)
+    }
+    if (g_env_gpu.gpu_prof) {
+        to_log(LOG_INFO, "crd_cut l{l}: {wlen} rows, {cut_us} us the wait for the cut, {get_time_usec(t_cut) - cut_us} us the host's sums\n")   // nolint:PERF026,PERF028,LINT019 — gpu_prof-gated report leg
     }
     cuda_memcpy_htod(r.pf_hacc_dev, r.pf_hacc_host, uint64(wlen * dim * 4l), s)
 }
