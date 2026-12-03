@@ -279,18 +279,41 @@ def test_fleet_cpu_floor(t : T?) {
     t |> success(keeps_pod(0.0, CpuMax(cores = 10.2)) && keeps_pod(0.0, CpuMax(failure = "x")),
         "`--min-cores 0` keeps every pod")
     t |> equal(FleetArgs().min_cores, 20.0, "the floor's default")
-    let refused = floor_refusal(2, 20.0, 1.0, ["10.2 cores, 2.0 GB/s of fresh memory", "27.2 cores, 0.3 GB/s of fresh memory"])
+    let refused = floor_refusal(2, 20.0, 1.0, 0.0, ["10.2 cores, 2.0 GB/s of fresh memory", "27.2 cores, 0.3 GB/s of fresh memory"])
     t |> success(find(refused, "POD 2: all 2 tries") >= 0 && find(refused, "the 20.0-core floor or the 1.0 GB/s memory floor") >= 0,
         "the failure names the pod and both floors: {refused}")
     t |> success(find(refused, "(10.2 cores, 2.0 GB/s of fresh memory; 27.2 cores, 0.3 GB/s of fresh memory)") >= 0,
         "and what each try read: {refused}")
     t |> success(find(refused, "`--min-cores 0` and `--min-gbs 0` keep such a pod") >= 0, "and the two ways to keep such a pod: {refused}")
-    let cores_only = floor_refusal(1, 20.0, 0.0, ["10.2 cores"])
+    let cores_only = floor_refusal(1, 20.0, 0.0, 0.0, ["10.2 cores"])
     t |> success(find(cores_only, "under the 20.0-core floor (10.2 cores); `--min-cores 0` keeps such a pod") >= 0,
         "a floor that is off is not named: {cores_only}")
-    let memory_only = floor_refusal(1, 0.0, 1.0, ["27.2 cores, 0.3 GB/s of fresh memory"])
+    let memory_only = floor_refusal(1, 0.0, 1.0, 0.0, ["27.2 cores, 0.3 GB/s of fresh memory"])
     t |> success(find(memory_only, "under the 1.0 GB/s memory floor (") >= 0 && find(memory_only, "core floor") < 0,
         "nor is the core floor where it is off: {memory_only}")
+    let limit_only = floor_refusal(1, 0.0, 0.0, 60.0, ["27.2 cores, a 30.0 GB memory limit"])
+    t |> success(find(limit_only, "under the 60.0 GB memory limit floor (27.2 cores, a 30.0 GB memory limit); `--min-memory-gb 0` keeps such a pod") >= 0,
+        "the memory limit floor is named with its own flag: {limit_only}")
+}
+
+[test(description = "`up`'s memory limit read: a pod whose cgroup limit is at the floor or over stays and one under it is replaced, each naming the limit in GB; `max` is no limit and stays; a failed read and a line that is no limit are unread and replaced; with the floor off nothing is read and every pod stays.")]
+def test_up_memory_limit(t : T?) {
+    t |> equal(memory_max_command(), "cat /sys/fs/cgroup/memory.max", "the read command")
+    t |> equal(FleetArgs().min_memory_gb, 60.0, "the floor's default")
+    let fleet = limit_reading(60.0, 0, "Warning: Permanently added the host\n61999996928\n")
+    t |> success(fleet.kept, "a 62 GB pod stays")
+    t |> equal(fleet.text, "a 62.0 GB memory limit", "its reading names the limit, off the last line")
+    let short = limit_reading(60.0, 0, "29999996928\n")
+    t |> success(!short.kept, "a 30 GB pod is replaced")
+    t |> equal(short.text, "a 30.0 GB memory limit", "and its reading names the limit")
+    let unlimited = limit_reading(60.0, 0, "max\n")
+    t |> success(unlimited.kept && unlimited.text == "no memory limit", "a pod under no limit stays: {unlimited.text}")
+    let lost = limit_reading(60.0, 255, "61999996928\n")
+    t |> success(!lost.kept && lost.text == "no memory limit read (ssh exit 255)", "a failed read is an unread limit, whatever it printed: {lost.text}")
+    let odd = limit_reading(60.0, 0, "cat: no such file\n")
+    t |> success(!odd.kept && find(odd.text, "no memory limit read ('cat: no such file')") == 0, "a line that is no limit is unread: {odd.text}")
+    let off = limit_reading(0.0, 255, "")
+    t |> success(off.kept && empty(off.text), "`--min-memory-gb 0` keeps every pod and reads nothing")
 }
 
 [test(description = "`up`'s memory read: `memory_rate` turns the last line of dd's output into GB a second and any other text into a failure naming it, `keeps_memory` keeps a pod at or over the floor and every pod with the check off and replaces a slower or unread one, `pod_reading` keeps a pod only over both floors and names what it read, the floor defaults to 1 GB/s, and a run's children take DAS_NO_HUGEPAGE_HINT")]

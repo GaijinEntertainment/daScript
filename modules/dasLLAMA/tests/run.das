@@ -2712,18 +2712,6 @@ def private run_plan(var disk : RunCensus; cfg : RunArgs; files : array<string>;
     for (e in tune) {   //! the test child's build reads the runner's own environment
         set_env_variable(e.name, e.value)
     }
-    return <- run_wasm(cfg, files) if (cfg.suite == "wasm" && !area_run)
-    if (!child_exe_ready(disk, cfg, files)) {
-        var tally : RunTally
-        tally.failures = 1
-        tally.failed_tags |> push("the test child's exe")
-        return <- tally
-    }
-    var inscope tested <- [for (f in files); f; where f != CENSUS_VERDICT]
-    let media = media_run(tested)   //! the verdict child loads no model: it makes no run less a media run
-    let census = has_value(files, CENSUS_VERDICT) ? census_folder() : ""
-    let win = get_platform_name() == "windows"
-    let envs = child_envs_of(cfg, win, tune, media, g_env_test.scratch_dir, census)
     let limit = container_memory_limit()
     if (limit >= 0l) {
         to_log(LOG_INFO, "MEMORY the container's limit is {gb_text(limit)} GB (cgroup memory.max), read around every child\n")
@@ -2736,6 +2724,18 @@ def private run_plan(var disk : RunCensus; cfg : RunArgs; files : array<string>;
         tally.failed_tags |> push("the container's memory limit")
         return <- tally
     }
+    return <- run_wasm(cfg, files) if (cfg.suite == "wasm" && !area_run)
+    if (!child_exe_ready(disk, cfg, files)) {
+        var tally : RunTally
+        tally.failures = 1
+        tally.failed_tags |> push("the test child's exe")
+        return <- tally
+    }
+    var inscope tested <- [for (f in files); f; where f != CENSUS_VERDICT]
+    let media = media_run(tested)   //! the verdict child loads no model: it makes no run less a media run
+    let census = has_value(files, CENSUS_VERDICT) ? census_folder() : ""
+    let win = get_platform_name() == "windows"
+    let envs = child_envs_of(cfg, win, tune, media, g_env_test.scratch_dir, census)
     box_runtime_ready(cfg, envs)
     if (!cuda_prewarm_ready(cfg, envs)) {
         var tally : RunTally
