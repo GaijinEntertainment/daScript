@@ -128,12 +128,26 @@ struct private CudXf {
     bundles : int64
     experts : int64
     biased : int64              //! the chain's acts that took the routed form's bias rows
+    dev_x : uint64              //! the window's rows where they stand on the device (0 = staged off the host): nothing of the window crosses but its weights and maps
 }
 
 let private CXF_DMA_RING = 4   //! DMA fill batches in flight: a layer's a batch
 
 var private g_cxf = CudXf()
 var private g_cxf_said : table<string>
+
+//! The driver's window keeps its rows on the device at `x` ([npos x n] f32) for the chains opened until it is cleared with 0: the
+//! gather reads them there, the accumulator is not copied out, and the join neither waits nor hands rows out - the driver
+//! reads the sums off `cud_xf_acc` behind the chain on the device stream
+def cud_xf_device_rows(x : uint64) {
+    g_cxf.dev_x = x
+}
+
+//! the chain's accumulator, [npos x n] f32: a window kept on the device leaves its routed sums here
+def cud_xf_acc : uint64 => g_cxf.acc
+
+//! the plane the gather reads the window's rows off
+def private cxf_x : uint64 => g_cxf.dev_x != 0ul ? g_cxf.dev_x : g_cxf.xf_dev
 
 //! StreamPinnedAllocFn: page-locked host memory the copy stream DMAs from; `soft` turns a refusal into a null record
 def cud_pinned_alloc(bytes : int64; soft : bool) : PinnedBuf {
@@ -498,7 +512,9 @@ def private cxf_prepare(xp : float const?; wp : float const?; invp : uint const?
     assert(nrows * 4l <= COMB_WI_BYTES && npos * n * 4l <= BATCH_Y_BYTES, "dasLLAMA cuda stream: combined output exceeds capacity")
     cxf_planes(n, nfe, npos, nrows)
     unsafe {
-        par_memcpy(g_cxf.x_stage, reinterpret<void?>(xp), npos * n * 4l)
+        if (g_cxf.dev_x == 0ul) {
+            par_memcpy(g_cxf.x_stage, reinterpret<void?>(xp), npos * n * 4l)
+        }
         par_memcpy(g_cxf.w_stage, reinterpret<void?>(wp), nrows * 4l)
         par_memcpy(g_cxf.inv_stage, reinterpret<void?>(invp), nrows * 4l)
     }
@@ -507,7 +523,9 @@ def private cxf_prepare(xp : float const?; wp : float const?; invp : uint const?
 //! the window's rows, weights and map onto the device, the accumulator zeroed - the first launch of a window
 def private cxf_land_window(nk, npos, n : int64) {
     var s = g_cud.stream
-    cuda_memcpy_htod(g_cxf.xf_dev, g_cxf.x_stage, uint64(npos * n * 4l), s)
+    if (g_cxf.dev_x == 0ul) {
+        cuda_memcpy_htod(g_cxf.xf_dev, g_cxf.x_stage, uint64(npos * n * 4l), s)
+    }
     cuda_memcpy_htod(g_cxf.w_dev, g_cxf.w_stage, uint64(nk * 4l), s)
     cuda_memcpy_htod(g_cxf.inv_dev, g_cxf.inv_stage, uint64(nk * 4l), s)
     cuda_memset_d8(g_cxf.acc, 0u8, uint64(npos * n * 4l), s)
@@ -563,7 +581,7 @@ def private cxf_chunk(si : int; g : int; offs1 : int64 const?; offs3 : int64 con
     let rows = r1 - r0
     let k = uint(nk / npos)
     var pcg = GatherArgs(n = uint(n), k = k, r0 = uint(r0), r1 = uint(r1))
-    enc_moe_gather_f16_cls(s, fixed_array(g_cxf.xf_dev, g_cxf.inv_dev, g_cxf.xg), pcg, nk)
+    enc_moe_gather_f16_cls(s, fixed_array(cxf_x(), g_cxf.inv_dev, g_cxf.xg), pcg, nk)
     g_cxf_nb[0] = nb
     g_cxf_nb[1] = nb
     g_cxf_nb[2] = nb
@@ -581,7 +599,9 @@ def private cxf_chunk(si : int; g : int; offs1 : int64 const?; offs3 : int64 con
 
 //! the accumulator out: the copy queued on the device stream, the join's event after it
 def private cxf_close_out(npos, n : int64) {
-    cuda_memcpy_dtoh(g_cxf.out_stage, g_cxf.acc, uint64(npos * n * 4l), g_cud.stream)
+    if (g_cxf.dev_x == 0ul) {
+        cuda_memcpy_dtoh(g_cxf.out_stage, g_cxf.acc, uint64(npos * n * 4l), g_cud.stream)
+    }
     cuda_event_record(g_cxf.ev_last, g_cud.stream)
 }
 
@@ -656,7 +676,9 @@ def cud_moe_ffn_xf_begin(offs1 : int64 const?; offs3 : int64 const?; offs2 : int
 def cud_moe_ffn_xf_join(var goutp : float?) {
     cud_bind()
     assert(g_cxf.pending, "dasLLAMA cuda stream: a join with nothing in flight")
-    if (g_cxf.empty) {   // the window pushed no expert: its share of the rows is zero
+    if (g_cxf.dev_x != 0ul) {   // the sums stay in the accumulator, read behind the chain on the device stream: nothing to wait, nothing to hand out
+        verify(!g_cxf.empty, "dasLLAMA cuda stream: a window kept on the device pushed no expert")
+    } elif (g_cxf.empty) {   // the window pushed no expert: its share of the rows is zero
         for (i in range64(g_cxf.pend_bytes / 4l)) {
             unsafe(goutp[i]) = 0.0
         }
@@ -882,7 +904,7 @@ def private cxf_record_bundle(var e : CxfEntry; rows : int64; nb : int64; first 
     cuda_memcpy_htod(e.bkt_dev, e.bkt_host, uint64(rows * 4l), s)
     let k = uint(m.nk / m.npos)
     var pcg = GatherArgs(n = uint(m.n), k = k, r0 = 0u, r1 = uint(rows))
-    enc_moe_gather_f16_row_cls(s, fixed_array(g_cxf.xf_dev, e.bkt_dev, g_cxf.xg), pcg, rows)
+    enc_moe_gather_f16_row_cls(s, fixed_array(cxf_x(), e.bkt_dev, g_cxf.xg), pcg, rows)
     g_cxf_nb[0] = nb
     g_cxf_nb[1] = nb
     g_cxf_nb[2] = nb

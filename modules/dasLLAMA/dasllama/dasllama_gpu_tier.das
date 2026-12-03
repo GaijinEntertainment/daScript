@@ -881,6 +881,33 @@ def public rdec_pf_window_take(left, window : int64; odd_first : bool) : int64 {
     return odd >= PF_WINDOW_MIN ? odd : window
 }
 
+var private g_rdec_window_device : array<int64>   //! a layer -> the rows from which its prompt window stays on the device, 0 = never
+
+//! Layer `l`'s prompt window of `min_rows` rows or more runs every routed expert on the device, its rows never brought down and
+//! its sums left in the home's accumulator (0 = never): the driver marks its streamed layers at the arm, and a home's window
+//! chain asks before the layer's cut (`rdec_window_device`), since the cut is where the rows would cross
+def public set_rdec_window_device(l, min_rows : int64) {
+    if (l >= long_length(g_rdec_window_device)) {
+        g_rdec_window_device |> resize(l + 1l)
+    }
+    g_rdec_window_device[l] = min_rows
+}
+
+//! no layer's window stays on the device: the arm's first step and the model's drop
+def public rdec_window_device_clear {
+    g_rdec_window_device |> clear()
+}
+
+def public rdec_window_device(l, nrows : int64) : bool
+    => l < long_length(g_rdec_window_device) && g_rdec_window_device[l] > 0l && nrows >= g_rdec_window_device[l]
+
+//! DASLLAMA_GPU_PF_DEVICE_SUMS=0 said at a driver's load with streamed layers (`streamed`): nothing where the knob stands on in `env`
+def public rdec_pf_device_sums_say(env : GpuTierEnv; streamed : bool) {
+    if (streamed && !env.gpu_pf_device_sums) {
+        to_log(LOG_INFO, "dasLLAMA: DASLLAMA_GPU_PF_DEVICE_SUMS=0 - a streamed layer's prompt window splits its experts with the host, and its rows and routed sums cross the bus each layer (unset it, or set it to 1, to run every picked expert on the device)\n")
+    }
+}
+
 //! DASLLAMA_GPU_PF_ODD_FIRST said at a driver's load: nothing where the knob stands off in `env`
 def public rdec_pf_odd_first_say(env : GpuTierEnv) {
     if (env.gpu_pf_odd_first) {

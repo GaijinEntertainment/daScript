@@ -56,6 +56,8 @@ def private prompt_of(m : Model; n : int64) : array<int64> {
     return <- ids
 }
 
+var private g_top = ""   //! the last prefill's three best logits, id and value: two runs of the probe agree where this line does
+
 //! one prefill of `ids` on a fresh session; its wall in milliseconds
 def private prefill_ms(m : Model; ids : array<int64>) : double {
     var s <- make_run_state(m.config, KVDtype.f16, KVDtype.f16)
@@ -63,6 +65,16 @@ def private prefill_ms(m : Model; ids : array<int64>) : double {
     eval_(m, s, ids)
     cud_sync()
     let ms = double(get_time_usec(t0)) / 1000.0lf
+    var best = fixed_array(-1, -1, -1)
+    for (b in range(3)) {
+        for (i in range(length(s.logits))) {
+            continue if (i == best[0] || i == best[1])
+            if (best[b] < 0 || s.logits[i] > s.logits[best[b]]) {
+                best[b] = i
+            }
+        }
+    }
+    g_top = "{best[0]} {fmt(":.4f", s.logits[best[0]])}, {best[1]} {fmt(":.4f", s.logits[best[1]])}, {best[2]} {fmt(":.4f", s.logits[best[2]])}"
     delete s
     return ms
 }
@@ -92,6 +104,7 @@ def main : int {
         print("{base_name(a.model)}: {n} prompt tokens, {gpu_resident_host_layers()} routed layers' experts on the host\n")
         let warm = prefill_ms(m, ids)
         let plain = prefill_ms(m, ids)
+        print("LOGITS the last row's three best, id and value: {g_top}\n")
         print("PLAIN prefill {fmt(":.1f", plain)} ms = {fmt(":.1f", double(n) * 1000.0lf / plain)} tok/s (the first, warming prefill {fmt(":.1f", warm)} ms)\n")
         cud_launch_timing(true)
         let timed_first = prefill_ms(m, ids)   // the rail's first prefill pays what a plain launch pays once and a replayed graph never did

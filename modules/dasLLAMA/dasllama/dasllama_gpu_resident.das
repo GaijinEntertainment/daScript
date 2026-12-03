@@ -5662,6 +5662,7 @@ def private resident_cache_quota(t : Model; host : array<int64>) : int64 {
 def private resident_stream_arm(t : Model; host_layers : int64) {
     g_rdec_stream_layer |> clear()
     g_rdec_stream_declined |> clear()
+    rdec_window_device_clear()
     return if (host_layers <= 0l)
     if (!moe_gpu_streams()) {
         to_log(LOG_INFO, "dasLLAMA: resident driver - the prompt keeps the host's sums for the {host_layers} routed layers on the host: this tier streams no expert stack\n")
@@ -5699,6 +5700,12 @@ def private resident_stream_arm(t : Model; host_layers : int64) {
             break
         }
         g_rdec_stream_layer[l] = true
+        let ef = resident_expert_fmts(t, l)
+        // a full window stays on the device where the chain takes the layer at the standing window and every expert is in the
+        // mirror; a shorter one keeps the meet, whose host share costs a short prompt less than the sweep of the tail's copies
+        let on_device = (g_env_gpu.gpu_pf_device_sums && gpu_want_pf_stream() && !gpu_dec_meet() && (quota <= 0l || quota >= c.n_expert)
+            && moe_gpu_ffn_xf_ok(pf_window_rows(), c.dim, ef.f1, ef.f3, ef.f2))
+        set_rdec_window_device(l, on_device ? pf_window_rows() : 0l)
         for (k in [1, 3, 2]) {
             let p = resident_expert_plane(t, l, k)
             bytes += moe_gpu_plane_bytes(p.n, c.n_expert * p.rows, int(p.f))
@@ -5710,6 +5717,7 @@ def private resident_stream_arm(t : Model; host_layers : int64) {
     moe_gpu_stream_cache_order([for (e in range64(0l)); int(e)])
     delete wq
     delete ws
+    rdec_pf_device_sums_say(g_env_gpu, armed > 0l)
     if (armed > 0l) {
         let prompt = (gpu_want_pf_stream() ? "the prompt streams them through the device (DASLLAMA_GPU_PF_STREAM=0 keeps the host's sums)"
             : "the prompt keeps the host's sums (set_gpu_want_pf_stream, DASLLAMA_GPU_PF_STREAM=0; =1 streams them through the device)")
@@ -5876,7 +5884,7 @@ def private resident_window_pick(t : Model; rkdt : KVDtype; var seq_cap : int64&
 }
 
 [arch(at="../ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#hc-stream-window")]
-def private rdec_stream_rows(t : Model; var s : Session; l, nrows : int64) : bool {
+def private rdec_stream_rows(t : Model; var s : Session; l, nrows : int64; on_device : bool = false) : bool {
     let c = t.config
     let dim = c.dim
     let nfe = c.n_ff_exp
@@ -5920,13 +5928,25 @@ def private rdec_stream_rows(t : Model; var s : Session; l, nrows : int64) : boo
         }
         moe_gpu_xf_pool_window(unsafe(addr<int const?>(g_pool_copies[0])), npool, l, t.we1_offs[l], ef.f1)
     }
-    var served = rdec_stream_meet(t, s, l, nrows, nreg, ef.f1, ef.f3, ef.f2)
-    if (!served && ring) {   //! the meet declined: the same chain, every bundle the device's, since a whole layer has no slot to land in
+    if (on_device) {   //! every region is the device's: the pool's promotions all land
+        verify(rare_window_ready(t, s, l, nreg), "dasLLAMA: resident driver - a window kept on the device found an expert its mirror does not hold")
+        s.moe_exp_gpu |> grow_resize(ne)
+        for (e in range64(ne)) {
+            s.moe_exp_gpu[e] = int8(0)
+        }
+        for (oe in s.moe_ord) {
+            s.moe_exp_gpu[oe.x] = int8(1)
+        }
+    }
+    var served = !on_device && rdec_stream_meet(t, s, l, nrows, nreg, ef.f1, ef.f3, ef.f2)
+    if (!served && ring) {   //! the meet declined, or the window stays on the device: the same chain, every bundle the device's, since a whole layer has no slot to land in
         matmul_moe_gpu_ffn_combined_xf_begin(s.moe_offs1, s.moe_offs3, s.moe_offs2, nreg, s.xb_b, s.moe_w_b, s.moe_inv,
             dim, nfe, nk, nrows, ef.f1, ef.f3, ef.f2, c.ffn_act == FfnAct.gelu)
         matmul_moe_gpu_ffn_combined_xf_join(s.moe_gpu_out)
-        unsafe {
-            memcpy(addr<void?>(s.xb2_b[0]), addr<void const?>(s.moe_gpu_out[0]), nrows * dim * 4l)
+        if (!on_device) {
+            unsafe {
+                memcpy(addr<void?>(s.xb2_b[0]), addr<void const?>(s.moe_gpu_out[0]), nrows * dim * 4l)
+            }
         }
         served = true
     }
@@ -5940,8 +5960,10 @@ def private rdec_stream_rows(t : Model; var s : Session; l, nrows : int64) : boo
         rdec_stream_offs(t, s, l, 0l)   //! the whole chain binds the streamed stack alone: the pool prefix's offsets go back to it
         matmul_moe_gpu_ffn_combined_xf(s.moe_gpu_out, s.moe_offs1, s.moe_offs3, s.moe_offs2, nreg, s.xb_b, s.moe_w_b, s.moe_inv,
             dim, nfe, nk, nrows, ef.f1, ef.f3, ef.f2, c.ffn_act == FfnAct.gelu)
-        unsafe {
-            memcpy(addr<void?>(s.xb2_b[0]), addr<void const?>(s.moe_gpu_out[0]), nrows * dim * 4l)
+        if (!on_device) {
+            unsafe {
+                memcpy(addr<void?>(s.xb2_b[0]), addr<void const?>(s.moe_gpu_out[0]), nrows * dim * 4l)
+            }
         }
     }
     rdec_stream_form_clear()
@@ -6254,15 +6276,24 @@ def private rdec_host_experts_rows(l : int64; xb : float const?; logits : float 
         let dim = c.dim
         let ne = c.n_expert
         let ner = router_plane_rows(c)   //! the device's router plane carries the shared expert's gate row last
+        let on_device = xb == null   //! the home kept the window's rows: every picked expert runs there, and the sums stay in its accumulator
         s.xb_b |> grow_resize(nrows * dim)
         s.moe_rlog |> grow_resize(nrows * ne)
-        memcpy(addr<void?>(s.xb_b[0]), reinterpret<void const?>(xb + row0 * dim), nrows * dim * 4l)
+        if (!on_device) {
+            memcpy(addr<void?>(s.xb_b[0]), reinterpret<void const?>(xb + row0 * dim), nrows * dim * 4l)
+        }
         for (r in range64(nrows)) {
             memcpy(addr<void?>(s.moe_rlog[r * ne]), reinterpret<void const?>(logits + (row0 + r) * ner), ne * 4l)
         }
         moe_routed_rows_select(t, s, l, nrows)
         moe_down_scale_fold(t, l, s.moe_idx_b, s.moe_w_b, nrows * c.n_expert_used)
         rdec_trace_picks(l, nrows, c.n_expert_used, addr<int64 const?>(s.moe_idx_b[0]), addr<float const?>(s.moe_w_b[0]))
+        if (on_device) {
+            if (g_rdec_split_rows_in_flight || !rdec_stream_prompt(l) || !rdec_stream_rows(t, s, l, nrows, true)) {
+                panic("dasLLAMA: resident driver - a home kept layer {l}'s window of {nrows} rows on the device, and the streamed chain does not serve it")
+            }
+            return
+        }
         if (g_rdec_split_rows_in_flight) {
             let chained = rdec_hot_on(l) && rdec_hot_rows_step(t, s, l, nrows)
             moe_routed_rows_sum(t, s, l, nrows, chained)

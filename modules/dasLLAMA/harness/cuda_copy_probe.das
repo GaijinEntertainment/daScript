@@ -13,6 +13,8 @@ options _dasllama_internal = true
 
 require dasllama/dasllama_lint public
 require dasllama/dasllama_cuda_common
+require dasllama/dasllama_cuda_classes         // enc_hc_comb_cls: a kernel that writes a plane, for the mapping's test
+require dasllama/dasllama_gpu_kernels_common   // GkHcCombArgs
 require daslib/clargs
 require math
 
@@ -166,6 +168,74 @@ def main : int {
         cuda_stream_synchronize(cs)
     }
     print("host to device, 64 KB on the device stream behind the {a.mb} MB copy: {fmt(":.2f", small_only)} ms to land\n")
+    // the same two crossings through the locked block's device mapping, as device-to-device copies on the device stream
+    let logits = 4200000l
+    cuda_memset_d8(dev_down, 7u8, uint64(logits), ds)
+    cuda_stream_synchronize(ds)
+    var map_down = 1.0e30lf
+    var map_up = 1.0e30lf
+    for (_r in range(a.reps)) {
+        unsafe {
+            memset8(host_down.host, 0u8, int(logits))
+        }
+        cuda_memcpy_htod(dev, mapped.host, uint64(bytes), cs)
+        var t0 = ref_time_ticks()
+        cuda_memcpy_dtod(host_down.dev, dev_down, uint64(logits), ds)
+        cuda_stream_synchronize(ds)
+        map_down = min(map_down, double(get_time_usec(t0)) / 1000.0lf)
+        cuda_stream_synchronize(cs)
+        cuda_memcpy_htod(dev, mapped.host, uint64(bytes), cs)
+        t0 = ref_time_ticks()
+        cuda_memcpy_dtod(dev_down, host_down.dev, uint64(small), ds)
+        cuda_stream_synchronize(ds)
+        map_up = min(map_up, double(get_time_usec(t0)) / 1000.0lf)
+        cuda_stream_synchronize(cs)
+    }
+    var landed = 0u8
+    unsafe {
+        let hb = reinterpret<uint8?>(host_down.host)
+        landed = hb[int(logits) - 1]
+    }
+    print("through the device mapping behind the {a.mb} MB copy: 4.2 MB down {fmt(":.2f", map_down)} ms (its last byte reads {int(landed)}, 7 = landed), 64 KB up {fmt(":.2f", map_up)} ms\n")
+    // a KERNEL writing the locked block through its device mapping while the copy engine is busy: the scatter adds onto 4.1 MB of mapped rows
+    let krows = 100
+    let kdim = 2560
+    let khc = 4
+    let outr = buf_fill(krows * kdim, 0.25, ds)
+    let inj = buf_fill(krows * khc, 0.125, ds)
+    var kern_down = 1.0e30lf
+    var kern_alone = 1.0e30lf
+    if (ensure_hc_comb_cls()) {
+        var pcc = GkHcCombArgs(dim = uint(kdim), hc = uint(khc), moe_on = 0u, sh_on = 0u, gated = 0u, rows = uint(krows), row0 = 0u, lstride = 8u)
+        let wgs = (int64(krows * khc * kdim) + 255l) / 256l
+        for (r in range(a.reps + 1)) {
+            unsafe {
+                memset8(host_down.host, 0u8, krows * khc * kdim * 4)
+            }
+            var t0 = ref_time_ticks()
+            enc_hc_comb_cls(ds, fixed_array(host_down.dev, outr, inj, outr, inj), pcc, wgs)
+            cuda_stream_synchronize(ds)
+            if (r > 0) {
+                kern_alone = min(kern_alone, double(get_time_usec(t0)) / 1000.0lf)
+            }
+            cuda_memcpy_htod(dev, mapped.host, uint64(bytes), cs)
+            t0 = ref_time_ticks()
+            enc_hc_comb_cls(ds, fixed_array(host_down.dev, outr, inj, outr, inj), pcc, wgs)
+            cuda_stream_synchronize(ds)
+            if (r > 0) {
+                kern_down = min(kern_down, double(get_time_usec(t0)) / 1000.0lf)
+            }
+            cuda_stream_synchronize(cs)
+        }
+        var first = 0.0
+        unsafe {
+            let hf = reinterpret<float?>(host_down.host)
+            first = hf[0]
+        }
+        print("a kernel writing 4.1 MB of the mapped block: {fmt(":.2f", kern_alone)} ms alone, {fmt(":.2f", kern_down)} ms behind the {a.mb} MB copy (the block's first value reads {first}, nonzero = landed)\n")
+    }
+    cuda_mem_free(outr)
+    cuda_mem_free(inj)
     cuda_mem_free(dev)
     cuda_mem_free(dev_down)
     cuda_mem_free_host(mapped.host)

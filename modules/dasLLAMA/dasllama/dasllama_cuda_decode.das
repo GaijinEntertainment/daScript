@@ -5590,8 +5590,11 @@ def private crd_window_router(r : CudRdec; var s : void?; L : CudLayer; wlen : i
 }
 
 //! a host layer's window up to its sums: the shared expert's dense tail into pf_ffnout off the fed rows in pf_xb, the router GEMM,
-//! the rows and the logits landed and the stream waited, the host's routed sums over every row (`experts`) up into pf_hacc_dev
-def private crd_window_host_sums(r : CudRdec; var s : void?; l : int64; var L : CudLayer; wlen : int64; experts : RdecHostExpertsRowsFn) {
+//! the rows and the logits landed and the stream waited, the host's routed sums over every row (`experts`) up into pf_hacc_dev;
+//! where the layer's window stays on the device (`rdec_window_device`) the logits alone cross, through the mapped block by the
+//! copy kernel, `experts` is handed no rows and runs every pick on the device, and the sums stand in the chain's accumulator.
+//! Returns the plane holding the sums
+def private crd_window_host_sums(r : CudRdec; var s : void?; l : int64; var L : CudLayer; wlen : int64; experts : RdecHostExpertsRowsFn) : uint64 {
     let dim = r.dim
     if (L.b1 >= 0l) {
         cud_time_site("shared expert")
@@ -5604,20 +5607,35 @@ def private crd_window_host_sums(r : CudRdec; var s : void?; l : int64; var L : 
         crd_g4_feed(r, s, L, r.pf_x, r.pf_ffnout, r.pf_xb, wlen)
     }
     cud_time_site("routed experts")
-    cuda_memcpy_dtoh(r.pf_hx_host, r.pf_xb, uint64(wlen * dim * 4l), s)
-    cuda_memcpy_dtoh(r.pf_hlog_host, r.pf_mlog, uint64(wlen * r.ner * 4l), s)
+    let on_device = rdec_window_device(l, wlen)
+    if (on_device) {
+        cud_words(s, r.pf_mlog, r.pf_hlog_dev, wlen * r.ner)
+    } else {
+        cuda_memcpy_dtoh(r.pf_hx_host, r.pf_xb, uint64(wlen * dim * 4l), s)
+        cuda_memcpy_dtoh(r.pf_hlog_host, r.pf_mlog, uint64(wlen * r.ner * 4l), s)
+    }
     let t_cut = ref_time_ticks()
     if (!cud_sync()) {
         panic("dasLLAMA cuda resident: the window's host cut did not land: {cuda_last_error()}")
     }
     let cut_us = get_time_usec(t_cut)
-    unsafe {
-        invoke(experts, l, reinterpret<float const?>(r.pf_hx_host), reinterpret<float const?>(r.pf_hlog_host), reinterpret<float?>(r.pf_hacc_host), 0l, wlen)
+    if (on_device) {
+        cud_xf_device_rows(r.pf_xb)
+        unsafe {
+            invoke(experts, l, null, reinterpret<float const?>(r.pf_hlog_host), null, 0l, wlen)
+        }
+        cud_xf_device_rows(0ul)
+    } else {
+        unsafe {
+            invoke(experts, l, reinterpret<float const?>(r.pf_hx_host), reinterpret<float const?>(r.pf_hlog_host), reinterpret<float?>(r.pf_hacc_host), 0l, wlen)
+        }
     }
     if (g_env_gpu.gpu_prof) {
-        to_log(LOG_INFO, "crd_cut l{l}: {wlen} rows, {cut_us} us the wait for the cut, {get_time_usec(t_cut) - cut_us} us the host's sums\n")   // nolint:PERF026,PERF028,LINT019 — gpu_prof-gated report leg
+        to_log(LOG_INFO, "crd_cut l{l}: {wlen} rows, {cut_us} us the wait for the cut, {get_time_usec(t_cut) - cut_us} us the {on_device ? "device's" : "host's"} sums\n")   // nolint:PERF026,PERF028,LINT019 — gpu_prof-gated report leg
     }
+    return cud_xf_acc() if (on_device)
     cuda_memcpy_htod(r.pf_hacc_dev, r.pf_hacc_host, uint64(wlen * dim * 4l), s)
+    return r.pf_hacc_dev
 }
 
 //! a host layer's window: the shared expert's dense tail into pf_ffnout, the router GEMM over the normed rows, the rows and the logits
@@ -5625,15 +5643,15 @@ def private crd_window_host_sums(r : CudRdec; var s : void?; l : int64; var L : 
 //! routed row of weight one a position beside the shared expert's row at its gate, and the next layer's feed
 [arch(at="../ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#hc-window-chain")]
 def private crd_window_host_cut(r : CudRdec; var s : void?; l : int64; var L : CudLayer; wlen : int64; segs, wsegs : array<RdecPfSeg>; experts : RdecHostExpertsRowsFn) {
-    crd_window_host_sums(r, s, l, L, wlen, experts)
+    let sums = crd_window_host_sums(r, s, l, L, wlen, experts)
     if (L.moe_g4) {
         var pcg4 = crd_g4_comb_args(r, L)
-        enc_cls_ar_comb_g4(s, fixed_array(r.pf_x, r.pf_ident, r.pf_ones, r.pf_hacc_dev, r.pf_ffnout, r.norms, r.pf_xb), pcg4, wlen)
+        enc_cls_ar_comb_g4(s, fixed_array(r.pf_x, r.pf_ident, r.pf_ones, sums, r.pf_ffnout, r.norms, r.pf_xb), pcg4, wlen)
     } else {
         var pc14 = crd_comb_args(r, L)
         pc14.slots = 1u
         pc14.dbias_on = 0u   // the host summed the bias rows
-        enc_cls_ar_comb(s, fixed_array(r.pf_x, r.pf_ffnout, r.norms, r.pf_xb, r.pf_ident, r.pf_ones, r.pf_hacc_dev, r.pf_mlog, r.moe_db, r.pf_midx), pc14, wlen)
+        enc_cls_ar_comb(s, fixed_array(r.pf_x, r.pf_ffnout, r.norms, r.pf_xb, r.pf_ident, r.pf_ones, sums, r.pf_mlog, r.moe_db, r.pf_midx), pc14, wlen)
     }
     if (l + 1l < r.n_layers) {
         crd_x_feeds_from(r, s, r.pf_xb, wlen, crd_head_feeds(r, r.layers[l + 1l]))
@@ -6374,12 +6392,12 @@ def private crd_window_hc_mix(var r : CudRdec; var s : void?; site, wlen : int64
 //! the window's block rows scattered into its wide rows (`crd_hc_scatter`'s window form): the wo rows, or the FFN's rows with the
 //! host's routed sums on a routed layer
 [arch(at="../ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#hc-window-chain")]
-def private crd_window_hc_scatter(r : CudRdec; var s : void?; L : CudLayer; wlen : int64; ffn : bool) {
+def private crd_window_hc_scatter(r : CudRdec; var s : void?; L : CudLayer; wlen : int64; ffn : bool; sums : uint64 = 0ul) {
     let hcd = r.hc_n * r.dim
     let moe = ffn && L.moe
     var pcc = GkHcCombArgs(dim = uint(r.dim), hc = uint(r.hc_n), moe_on = moe ? 1u : 0u, sh_on = (moe && L.b1 >= 0l) ? 1u : 0u,
         gated = (moe && r.sh_gated) ? 1u : 0u, rows = uint(wlen), row0 = 0u, lstride = uint(r.ner))
-    let bufs = (ffn ? fixed_array(r.pf_hcres, r.pf_ffnout, r.pf_hcinj, moe ? r.pf_hacc_dev : r.dummy, moe ? r.pf_mlog : r.dummy)
+    let bufs = (ffn ? fixed_array(r.pf_hcres, r.pf_ffnout, r.pf_hcinj, moe ? sums : r.dummy, moe ? r.pf_mlog : r.dummy)
         : fixed_array(r.pf_hcres, r.pf_xb2, r.pf_hcinj, r.dummy, r.dummy))
     enc_hc_comb_cls(s, bufs, pcc, (hcd * wlen + 255l) / 256l)
 }
@@ -6476,16 +6494,17 @@ def private crd_window_hc(var r : CudRdec; w0, wlen : int64; segs, wsegs : array
         crd_window_hc_scatter(r, s, L, wlen, false)
         cud_time_site("ffn mixer")
         crd_window_hc_mix(r, s, 2l * l + 1l, wlen, false)
+        var sums = 0ul
         if (L.moe) {
             verify(L.experts_host, "cud prefill: the hyper-connection chain serves routed experts on the host alone")
-            crd_window_host_sums(r, s, l, L, wlen, experts)
+            sums = crd_window_host_sums(r, s, l, L, wlen, experts)
         } else {
             cud_time_site("dense ffn")
             crd_x_feeds_from(r, s, r.pf_xb, wlen, crd_gu_feeds(r, L))
             crd_window_ffn(r, s, L, wlen)
         }
         cud_time_site("ffn scatter")
-        crd_window_hc_scatter(r, s, L, wlen, true)
+        crd_window_hc_scatter(r, s, L, wlen, true, sums)
     }
     cud_time_site("classifier")
     let lr = ws.row0 + ws.npos - 1l
