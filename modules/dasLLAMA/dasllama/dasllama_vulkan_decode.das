@@ -3204,7 +3204,7 @@ def private rd_encode_moe(raw : VkCommandBuffer; var h : VkHaz; var L : RLayer; 
         rd_ts(raw, "m:e_gate")
         gemv_enc(L.fe3, raw, h, L.s_eup, pcg, k * nfe * nrows)
         rd_ts(raw, "m:e_up")
-        let dkq = kq_sb(L.fe2)
+        let dkq = kq_sb(L.fe2) && !L.egu   //! a layer whose one-row step fuses gate and up feeds its down stack Q8_0 blocks at every row count
         let slot_elems = k * nfe * nrows
         var pca = ActArgs(nelem = uint(slot_elems), act = act_code(g_rd.act_oai, g_rd.is_gelu), nblk = uint(slot_elems / kq_unit(dkq)),
             bias_on = g_rd.exps_bias ? 1u : 0u, gboff = uint(L.router_slot * g_rd.ne * nfe), brow = uint(nfe))
@@ -3221,9 +3221,9 @@ def private rd_encode_moe(raw : VkCommandBuffer; var h : VkHaz; var L : RLayer; 
         pcd.ncols = nr
         gemv_shell_enc(L.fe2, GEMV_SHELL_SUM, raw, h, L.s_edown_sum, pcd, gemv_wgs(dim * nrows, 0u))
         rd_ts(raw, "m:e_down_sum")
-    } elif (one && L.egu && kq_sb(L.fe2)) {   //! the fused step's Q8_0 hidden rows under a superblock down stack: the plain leaf's set, the stamp that reads a scale a block
+    } elif (L.egu && kq_sb(L.fe2)) {   //! the layer's Q8_0 hidden rows - the fused step's, the N-row act's alike - under a superblock down stack: the plain leaf's set, the stamp that reads a scale a block, so a row reads the same at any row count
         pcd.lanes_per_row = gemv_lanes_per_row(L.fe2, nfe)
-        gemv_shell_enc(L.fe2, GEMV_SHELL_XB, raw, h, L.s_edown, pcd, gemv_wgs(k * dim, pcd.lanes_per_row))
+        gemv_shell_enc(L.fe2, GEMV_SHELL_XB, raw, h, L.s_edown, pcd, gemv_wgs(k * dim * nrows, pcd.lanes_per_row))
         rd_ts(raw, "m:e_down")
     } else {
         pcd.rmajor = k * nrows >= RD_RMAJOR_REGIONS && vk_b32_rmajor() ? 1u : 0u
