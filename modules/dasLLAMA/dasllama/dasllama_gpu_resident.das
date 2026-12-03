@@ -5778,13 +5778,14 @@ def private resident_ring_admits(t : Model) : bool {
     return true
 }
 
-//! the tier's streamed-slot carve: a whole layer's three planes, or the chain's ring of experts under the ring form - the ring's
-//! quant and scale capacities summed apart, as the slot sizes them
+//! the tier's streamed-slot carve: a whole layer's experts, or the chain's ring of them under the ring form - the quant and scale
+//! capacities summed apart in both, as the slot sizes them (`stream_slot_caps`): the widest quant plane and the widest scale plane
+//! belong to different formats on a model of mixed ones, and their sum is past any one layer's planes
 [arch(at="../ARCHITECTURE_GPU_VULKAN_STREAM.md#stream-slot-ring")]
 def private resident_stream_need(t : Model; sp : tuple<sgu : int64; sdn : int64; gu_q : int64; gu_s : int64; dn_q : int64; dn_s : int64>; ring : bool) : int64 {
     return 0l if (sp.sgu <= 0l)
-    return 2l * sp.sgu + sp.sdn if (!ring)
-    return (2l * (sp.gu_q + sp.gu_s) + sp.dn_q + sp.dn_s) * moe_gpu_ring_experts(t.config.n_expert)
+    let experts = ring ? moe_gpu_ring_experts(t.config.n_expert) : t.config.n_expert
+    return (2l * (sp.gu_q + sp.gu_s) + sp.dn_q + sp.dn_s) * experts
 }
 
 //! the residency plan with the streamed slot's carve ahead of it where the model streams: the plan asked without a carve first, and
