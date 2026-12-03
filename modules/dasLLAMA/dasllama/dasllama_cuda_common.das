@@ -450,6 +450,11 @@ def cud_launch(c : CudClass; ord : int; stream : void?; bufs : uint64 const[]; v
     for (i in range(nb * 8 + pbytes, len)) {
         g_cud_blob[i] = 0u8
     }
+    if (g_cud_timing && g_cud_walk != CudWalk.dry) {
+        let ta = ref_time_ticks()
+        cuda_stream_synchronize(stream)
+        g_cud_ahead[c.names[ord]] = (g_cud_ahead?[c.names[ord]] ?? 0l) + get_time_nsec(ta)   // nolint:PERF026 — the profile rail's key inserts at its first timed launch
+    }
     let t0 = g_cud_timing ? ref_time_ticks() : 0l
     g_cud_launch_serial++
     if (g_cud_walk == CudWalk.dry) {
@@ -480,8 +485,10 @@ def cud_launch_serial : int64 => g_cud_launch_serial
 
 var private g_cud_timing = false
 var private g_cud_times : table<string; int64>
+var private g_cud_ahead : table<string; int64>   //! the wait, a kernel, on what its stream held ahead of the launch: copies, another stream's event
 
-//! the profile rail: every launch waited on its stream and its wall time summed under its kernel's name; a driver that replays
+//! the profile rail: every launch waited on its stream and its wall time summed under its kernel's name, the stream drained ahead
+//! of it and that wait - the copies and the events queued since the launch before - summed apart; a driver that replays
 //! captured graphs runs its commands plainly while the rail is on (`cud_launch_timing_on`), since a capture launches nothing
 def cud_launch_timing(on : bool) {
     g_cud_timing = on
@@ -494,10 +501,15 @@ var private g_cud_time_n : table<string; int64>
 //! the wall time `kernel`'s timed launches took this process, in nanoseconds
 def cud_kernel_time_ns(kernel : string) : int64 => g_cud_times?[kernel] ?? 0l
 
-//! every kernel the profile rail timed since the last call: its milliseconds and launches, the widest first; the rail's sums start over
+//! every kernel the profile rail timed since the last call: its milliseconds and launches, and under `ahead of <kernel>` the wait
+//! on what its stream held ahead of those launches, the widest first; the rail's sums start over
 def cud_kernel_times_take : array<tuple<ms : double; n : int64; name : string>> {
     var rows <- [for (name, ns in keys(g_cud_times), values(g_cud_times)); (ms = double(ns) / 1.0e6lf, n = g_cud_time_n?[name] ?? 0l, name = name)]
+    for (name, ns in keys(g_cud_ahead), values(g_cud_ahead)) {
+        rows |> push((ms = double(ns) / 1.0e6lf, n = g_cud_time_n?[name] ?? 0l, name = "ahead of {name}"))
+    }
     sort(rows) <| cmp_by(-_.ms)
+    g_cud_ahead |> clear()
     g_cud_times |> clear()
     g_cud_time_n |> clear()
     return <- rows

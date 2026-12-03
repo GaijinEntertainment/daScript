@@ -94,7 +94,8 @@ def main : int {
         let plain = prefill_ms(m, ids)
         print("PLAIN prefill {fmt(":.1f", plain)} ms = {fmt(":.1f", double(n) * 1000.0lf / plain)} tok/s (the first, warming prefill {fmt(":.1f", warm)} ms)\n")
         cud_launch_timing(true)
-        cuda_times_drop()
+        let timed_first = prefill_ms(m, ids)   // the rail's first prefill pays what a plain launch pays once and a replayed graph never did
+        cuda_times_report("the rail's first prefill", 1l, 5.0lf, "ms in the timed launches of the rail's first prefill, whose wall was {fmt(":.1f", timed_first)} ms")
         let timed = prefill_ms(m, ids)
         cud_launch_timing(false)
         cuda_times_report("the prefill", 1l, double(a.floor), "ms in the timed launches of a prefill whose wall was {fmt(":.1f", timed)} ms")

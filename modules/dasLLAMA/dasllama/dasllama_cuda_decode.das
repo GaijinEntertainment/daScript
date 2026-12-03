@@ -456,7 +456,8 @@ struct CudRdec {
     hot_ident1 : uint64          //! the ramp 1 .. RDEC_ROUTED_SLOTS: the combine's slot window over the hit rows
     hot_hits, hot_submits : int64
     pf_hx_host, pf_hlog_host, pf_hacc_host : void?   //! the window's cut: [np x dim] mixed rows, [np x ner] logits, [np x dim] sums
-    pf_hx_dev, pf_hlog_dev, pf_hacc_dev : uint64
+    pf_hx_dev, pf_hlog_dev : uint64
+    pf_hacc_dev : uint64   //! the sums on the device, a copy up a host layer: `pf_mdn`'s head, which no host layer's window writes - a kernel reading the pinned block in place reads it across the bus
     pf_ones : uint64             //! np floats of one
     pf_ident : uint64            //! the ramp 0 .. np: the window's one slot a position under the host form
     //! the hyper-connection chain (`cud_rdec_set_hc`, `ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command`): the wide residual, the mixer's planes a site
@@ -5386,7 +5387,7 @@ def private crd_pf_moe_setup(var r : CudRdec; np : int64) {
         let ha = cuda_mem_alloc_host_mapped(uint64(np * dim * 4l))
         r.pf_hx_host = hx.host; r.pf_hx_dev = hx.dev
         r.pf_hlog_host = hl.host; r.pf_hlog_dev = hl.dev
-        r.pf_hacc_host = ha.host; r.pf_hacc_dev = ha.dev
+        r.pf_hacc_host = ha.host; r.pf_hacc_dev = r.pf_mdn
         if (r.pf_hx_host == null || r.pf_hlog_host == null || r.pf_hacc_host == null) {
             panic("cud prefill: the window's host cut blocks did not allocate ({cuda_last_error()})")
         }
