@@ -6,7 +6,6 @@ options _dasllama_internal = true
 // The routed experts' gate + up + act on the CUDA home at one row, the 35B's shape (eight slots of 512 hidden rows over a
 // 2048-wide feed), a format a row of arms:
 //   split  - the gate GEMV, the up GEMV, the act and its Q8_0 requant: three launches
-//   merged - one GEMV over the gate regions then the up regions as one list of rows, then the act requant: two launches
 //   fused  - the fused gate-up stamp: one launch
 // and the down GEMV over the hidden rows on the plain leaf (a Q8_K feed) and on the stamp that reads Q8_0 blocks.
 // DEVICE time: an arm's --ring steps are captured as ONE CUDA graph, each step over the next weight copy, so a graph launch
@@ -95,14 +94,12 @@ def private probe_fmt(fmt, reps, ring : int) {
     var f <- kq_gemv_fix(fmt, 2 * K, NFE, nsb, 4441u, wsh, nsb, 64, 23u, 17u, 0.5, 0.25, 5)   // the gate stack's slots, then the up stack's
     var inscope rg <- slot_regions(0, NFE, nsb, 0)
     var inscope ru <- slot_regions(rows * nsb, NFE, nsb, 0)
-    var inscope rgu <- [for (i in range(K * 4)); i < K * 2 ? rg[i] : ru[i - K * 2]]   // the gate regions, then the up regions: one list of rows
     var inscope wqs <- [for (_c in range(ring)); buf_upload(f.wqh, s)]
     var inscope wss <- [for (_c in range(ring)); buf_upload(f.wsh, s)]
     let xq = buf_upload(f.xqh, s)
     let xs = buf_upload(f.xsh, s)
     let prg = buf_upload(rg, s)
     let pru = buf_upload(ru, s)
-    let prgu = buf_upload(rgu, s)
     let ygu = buf_fill(2 * rows, 0.0, s)   // the gate rows, then the up rows
     let yg = ygu
     let yu = ygu + uint64(rows * 4)
@@ -110,7 +107,6 @@ def private probe_fmt(fmt, reps, ring : int) {
     let os = buf_fill(rows / 32, 0.0, s)
     let zero = buf_fill(16, 0u, s)
     var pc = GemvArgs(n = uint(DIM), d = uint(NFE), nreg = uint(K), ybase = 0u)
-    var pc2 = GemvArgs(n = uint(DIM), d = uint(NFE), nreg = uint(2 * K), ybase = 0u)
     var pca = ActArgs(nelem = uint(rows), act = ACT_SILU, nblk = uint(rows / 32))
     var pcg = GemvArgs(n = uint(DIM), d = uint(NFE), nreg = uint(K), ybase = 0u, lanes_per_row = gemv_lanes_per_row(fmt, int64(DIM)), act = ACT_SILU)
     let us_gemv = graph_us(reps, ring) $(c) {
@@ -122,10 +118,6 @@ def private probe_fmt(fmt, reps, ring : int) {
     let us_split = graph_us(reps, ring) $(c) {
         cud_gemv_enc(fmt, s, fixed_array(wqs[c], wss[c], prg, xq, xs, yg), pc, int64(rows))
         cud_gemv_enc(fmt, s, fixed_array(wqs[c], wss[c], pru, xq, xs, yu), pc, int64(rows))
-        cud_actrq_enc(s, fixed_array(yg, yu, oq, os), false, pca, int64(rows))
-    }
-    let us_merged = graph_us(reps, ring) $(c) {
-        cud_gemv_enc(fmt, s, fixed_array(wqs[c], wss[c], prgu, xq, xs, ygu), pc2, int64(2 * rows))
         cud_actrq_enc(s, fixed_array(yg, yu, oq, os), false, pca, int64(rows))
     }
     let us_fused = graph_us(reps, ring) $(c) {
@@ -149,8 +141,8 @@ def private probe_fmt(fmt, reps, ring : int) {
         cud_gemv_xb_enc(fmt, s, fixed_array(dqs[c], dss[c], pdr, oq, os, yd), pcd, int64(drows))
     }
     let mb = (long_length(f.wqh) + long_length(f.wsh)) * 4l * int64(ring) >> 20l
-    print("{name}, {ring} copies ({mb} MB of gate and up planes), device us a step: one GEMV {us_gemv} | act {us_act} | split {us_split} | merged {us_merged} | fused {us_fused} | down plain {us_down}, over Q8_0 {us_down_xb}\n")
-    for (b in fixed_array(xq, xs, prg, pru, prgu, ygu, oq, os, zero, pdr, yd)) {
+    print("{name}, {ring} copies ({mb} MB of gate and up planes), device us a step: one GEMV {us_gemv} | act {us_act} | split {us_split} | fused {us_fused} | down plain {us_down}, over Q8_0 {us_down_xb}\n")
+    for (b in fixed_array(xq, xs, prg, pru, ygu, oq, os, zero, pdr, yd)) {
         cuda_mem_free(b)
     }
     for (c in range(ring)) {
