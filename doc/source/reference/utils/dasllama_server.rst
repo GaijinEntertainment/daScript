@@ -316,6 +316,25 @@ no default stands in for it. An argument no flag claims - a flag and its value p
      -
      - ---
      - Flat preallocated KV sessions --- disables paged serving and the prefix cache
+   * - ``--prewarm``
+     -
+     - *on*
+     - A Metal-served model runs one full prefill window, a short window and one step on
+       a scratch session at its load, so the first request pays no first-use cost;
+       ``--prewarm=false`` loads without it (config key ``prewarm``)
+   * - ``--turn-close``
+     -
+     - *on*
+     - A paged slot closes a finished turn --- evals its closing tokens and files the
+       turn's end in the prefix cache, so the conversation's next turn attaches there.
+       ``--turn-close=false`` files nothing at a turn's end; the close runs in line after
+       the last token, ahead of the next request (config key ``turn_close``)
+   * - ``--kv-fixed``
+     -
+     - *on*
+     - A Metal-served slot sizes every stream's device K/V once, at the context it serves,
+       when the slot starts; ``--kv-fixed=false`` lets it grow with the conversation,
+       rebuilt each time it is outgrown (config key ``kv_fixed``)
    * - ``--drafter``
      -
      - ---

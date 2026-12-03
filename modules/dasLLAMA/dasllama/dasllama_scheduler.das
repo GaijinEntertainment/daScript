@@ -208,6 +208,7 @@ struct Scheduler {
     // paged serving (page_rows > 0 at create): sessions page KV out of the pool, and finished
     // streams donate their pages to the prefix cache so repeat prefixes skip their prefill
     paged : bool
+    turn_close : bool = true                // a finished turn is closed into the prefix cache; off, nothing is filed at a turn's end
     pool : KVPool
     prefix : PrefixCache
     kv_dtype : KVDtype = KVDtype.automatic       // KV codec for every stream (pool-wide when paged)
@@ -283,7 +284,7 @@ def create_scheduler(model : Model; max_streams : int64 = 4l; max_queue : int64 
                      prefix_groups : int64 = 0l; kv_dtype : KVDtype = KVDtype.automatic;
                      mtp : bool = false; idle_chunk_tokens : int64 = -1l;
                      prefix_states : int64 = DEFAULT_PREFIX_STATES; prefix_state_bytes : int64 = 0l;
-                     regions_checked : bool = true; kv_fixed : bool = false) : Scheduler {
+                     regions_checked : bool = true; kv_fixed : bool = false; turn_close : bool = true) : Scheduler {
     if (regions_checked) {
         let why = scheduler_regions_why(model, max(1l, max_streams))
         if (!empty(why)) {
@@ -298,6 +299,7 @@ def create_scheduler(model : Model; max_streams : int64 = 4l; max_queue : int64 
                          max_queue = max(1l, max_queue), chunk_tokens = chunk_tokens > 0l ? chunk_tokens : dflt.chunk,
                          idle_chunk_tokens = idle_chunk_tokens >= 0l ? idle_chunk_tokens : dflt.idle,
                          kv_dtype = kv_dtype, mtp = mtp && mtp_capable_(model))
+    sch.turn_close = turn_close
     gpu_dn_room(sch.max_streams)   //! every stream's recurrent state device-resident at once, before the first prefill
     if (kv_fixed) {   //! a server's stated context: every stream's device K/V sized once at it
         gpu_kv_fixed_room(sch.max_streams, model.config.seq_len)
@@ -786,7 +788,7 @@ def private reap_finished(m : Model; var sch : Scheduler) {
                 park_stream(m, sch, sch.streams[i])
                 prof_add("sched_park", t_park)
             } elif (sch.paged) {
-                if (sch.streams[i].finish != "media_lost" && !sch.streams[i].no_cache && g_env_engine.turn_close) {
+                if (sch.streams[i].finish != "media_lost" && !sch.streams[i].no_cache && sch.turn_close && g_env_engine.turn_close) {
                     donate_stream(m, sch, sch.streams[i])
                 }
                 close_us = int64(get_time_usec(t_reap))
