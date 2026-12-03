@@ -3340,7 +3340,7 @@ def private rd_caps_free {
 }
 
 //! `layers`: the trunk layers whose output rows every token, verify and prefill command captures from here on (empty = none);
-//! false where the driver cannot capture a layer - a host cut closes its residual off the device (`RdecBlockCapsArmFn`)
+//! a layer whose routed experts serve on the host is captured past its resume; false where a layer is off the trunk (`RdecBlockCapsArmFn`)
 [cold_path]
 def vk_rdec_block_caps_arm(layers : array<int64>) : bool {
     rd_chain_settle()
@@ -3348,10 +3348,8 @@ def vk_rdec_block_caps_arm(layers : array<int64>) : bool {
     rd_caps_free()
     rd_recorded_forget()
     return true if (empty(layers))
-    let why = (g_rd.experts_host ? "the routed experts run on the host, which cuts a layer's residual off the device"
-        : (rdec_caps_slots(layers, g_rd.n_layers, g_rd.cap_slots) ? "" : "a capture layer is off the trunk"))
-    if (!empty(why)) {
-        rdec_caps_decline_say("vulkan", long_length(layers), why)
+    if (!rdec_caps_slots(layers, g_rd.n_layers, g_rd.cap_slots)) {
+        rdec_caps_decline_say("vulkan", long_length(layers), "a capture layer is off the trunk")
         return false
     }
     g_rd.cap_host = make_host_buf(long_length(layers) * g_rd.nb * g_rd.dim * 4l, false, [cached = true])
