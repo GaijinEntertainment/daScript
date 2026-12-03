@@ -4445,6 +4445,11 @@ def private crd_hot_stage(r : CudRdec; H : CudHot; nreg, wlen : int64; slots : i
 //! the hit chain launched unwaited on the device stream, so it runs while the host sums the misses; the next segment orders behind it
 def private crd_hot_go(var r : CudRdec; l, nreg, nrows : int64) {
     let H & = unsafe(r.hot[l])
+    if (cud_launch_timing_on()) {   //! a timed launch waits the stream, which no capture admits: the chain runs plainly, as a segment does
+        crd_hot_chain(r, g_cud.stream, H, nreg, nrows)
+        r.hot_submits++
+        return
+    }
     let key = int64((int(CrdCmd.hot) << 26) | (int(l) << 12) | (int(nreg) << 4) | int(nrows))
     if (!key_exists(r.graphs, key)) {
         // the chain's classes load ahead of the capture: a module load inside a capture invalidates it, and a K-quant stack's Q8_K feed may have no launch before the pool's first chain
