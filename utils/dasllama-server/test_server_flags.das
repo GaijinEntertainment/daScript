@@ -396,7 +396,7 @@ def private string_key_precedence(t : T?; key : string; flag : block<(var a : Se
 
 //! The block drafter's two spellings: `--drafter` on the command line and `drafter` in the config, and a roster entry's own
 //! path reaching its slot's options.
-[test(description = "--drafter and --draft-confidence parse onto the server arguments (the cut 0 with no flag), the drafter's config key lands with no flag and under a flag only when the config is authoritative, a roster entry's drafter reaches its slot options, and both keys read back on the config surface")]
+[test(description = "--drafter and --draft-confidence parse onto the server arguments (the cut 0 with no flag), the drafter's config key lands with no flag and under a flag only when the config is authoritative, a roster entry's drafter reaches its slot options, a slot that names a drafter or asks mtp off loads with no NextN head, and both keys read back on the config surface")]
 def test_drafter_flag_and_key(t : T?) {
     t |> run("--drafter parses onto the server's arguments") @(t : T?) {
         let r <- parse_args(type<ServerArgs>, ["--drafter", "df.gguf", "--audio-mmproj", "au.gguf"])
@@ -429,6 +429,12 @@ def test_drafter_flag_and_key(t : T?) {
         t |> equal(boot_slot_drafter(ModelEntry(path = "m.gguf", drafter = "df.gguf"), true, "cli.gguf"), "df.gguf", "the entry's own wins")
         t |> equal(boot_slot_drafter(ModelEntry(path = "m.gguf"), true, "cli.gguf"), "cli.gguf", "the default model takes the flag's")
         t |> equal(boot_slot_drafter(ModelEntry(path = "m.gguf"), false, "cli.gguf"), "", "another model takes none")
+    }
+    t |> run("a slot's load takes the NextN head unless its mtp ask is off or it names a block drafter") @(t : T?) {
+        t |> success(slot_takes_head(-1, "") && slot_takes_head(1, ""), "unset or on, no drafter: the head rides the load")
+        t |> success(!slot_takes_head(0, ""), "mtp = 0 leaves the head out")
+        t |> success(!slot_takes_head(-1, "df.gguf") && !slot_takes_head(1, "df.gguf"), "a block drafter is the slot's speculator: no head beside it")
+        t |> success(!slot_takes_head(0, "df.gguf"), "nor under mtp = 0")
     }
     t |> run("a [[models]] table's drafter key and the flat key both read back on the config surface") @(t : T?) {
         let path = path_join(test_temp_dir(), "drafter_roster.toml")

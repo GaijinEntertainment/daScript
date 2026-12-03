@@ -8199,6 +8199,11 @@ def runtime_slot_opts(path : string; cpu_only : bool) : SlotOpts
 def slot_mtp_want(opts : SlotOpts; server_mtp : int) : int
     => opts.mtp >= 0 ? opts.mtp : server_mtp
 
+//! Whether a slot's load takes the model's NextN head: not where its `mtp` ask is off, and not where the slot names a
+//! block drafter - the drafter is the slot's speculator, and a head nothing drafts through holds its planes and its
+//! K/V slot on the card. Non-private: a test gates it.
+def slot_takes_head(mtp : int; drafter : string) : bool => mtp != 0 && empty(drafter)
+
 //! Whether a slot speculates: asked on, or unset where
 //! `mtp_auto_arms` arms it over the slot's catalog platforms.
 //! Non-private: a test gates it.
@@ -8269,11 +8274,8 @@ def private init_one_scheduler(var s : ModelSlot) {
     let s_kv = slot_kv_dtype(s.opts)
     let want = slot_mtp_want(s.opts, g_sched_defaults.mtp)
     var spec = slot_mtp_arms(s.opts, g_sched_defaults.mtp, s_streams, slot_flavor(s) == "metal", s.backend_effective)
-    let drafted = want != 0 && slot_block_drafter(s)   //! a block drafter speculates at any stream count: its rounds join the streams and stand down where the plain batch outruns them
+    let drafted = slot_block_drafter(s)   //! a block drafter is its own ask, whatever the slot's `mtp` says of the NextN head, and speculates at any stream count: its rounds join the streams and stand down where the plain batch outruns them
     spec = spec || drafted
-    if (want == 0 && !empty(s.opts.drafter)) {
-        to_log(LOG_WARNING, "dasllama-server: {s.name}: the block drafter {base_name(s.opts.drafter)} is not attached - self-spec is off (--mtp=false), which turns every drafter off; {s.name} decodes plain\n")
-    }
     if (spec && !drafted && s.model.config.n_layer_nextn <= 0l) {
         let side = attach_mtp_sidecar(s.model, s.path)
         if (!empty(side)) {
