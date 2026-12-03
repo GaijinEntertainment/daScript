@@ -1041,6 +1041,9 @@ namespace das
         // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-any
         bool        wideAnyArguments = false;
         BuiltInFunction * takesWideAny () { wideAnyArguments = true; return this; }
+        // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-invoke
+        bool        wideInvokeSignatureArguments = false;
+        BuiltInFunction * takesWideInvokeSignature () { wideInvokeSignatureArguments = true; return this; }
         virtual string getAotBasicName() const override {
             return cppName.empty() ? name : cppName;
         }

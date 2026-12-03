@@ -3928,6 +3928,7 @@ The AST module provides access to the abstract syntax tree representation of das
 - `Function.origin` - Returns the origin function, indicating which generic function this was instantiated from, if any.
 - `Function.getMangledNameHash` - Returns the mangled name hash of the given function.
 - `Function.isGeneric` - Returns whether the given function is a generic function.
+- `Function.hasWideSignature` - Returns whether the given function takes or returns a wide vector by value.
 - `Function` - Function declaration.
 - `ModuleLibrary` - Object which holds list of `Module` and provides access to them.
 - `ExprCopy` - Copy operator (`expr1 = expr2`)
@@ -4069,6 +4070,8 @@ The AST module provides access to the abstract syntax tree representation of das
 - `TypeDecl.isAuto` - Returns whether the type definition contains an auto type.
 - `TypeDecl.isAutoOrAlias` - Returns whether the type definition contains an auto or alias type.
 - `TypeDecl.isVectorType` - Returns whether the given type is a vector type such as int2, float3, or range64.
+- `TypeDecl.isWideVectorType` - Returns whether the given type is a wide vector type: vfloat8, vfloat16, vint8, vint16, vuint8 or vuint16.
+- `TypeDecl.argumentSlots` - Returns the number of argument slots a value of the given type takes in a call: 2 for an 8-lane wide vector passed by value, 4 for a 16-lane one, and 1 for any other type and for any reference.
 - `TypeDecl.isBitfield` - Returns whether the given type is a bitfield type.
 - `TypeDecl.isLocal` - Returns whether the given type is a local type that can be allocated on the stack.
 - `TypeDecl.hasClasses` - Returns whether the type definition contains any class types.

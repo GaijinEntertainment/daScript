@@ -63,6 +63,12 @@ let g_intrin_lookup <- {
         "$::uint2" => @@intrinsic_builtin_int_vec,
         "$::uint3" => @@intrinsic_builtin_int_vec,
         "$::uint4" => @@intrinsic_builtin_int_vec,
+        "$::vfloat8" => @@intrinsic_builtin_float_vec,
+        "$::vfloat16" => @@intrinsic_builtin_float_vec,
+        "$::vint8" => @@intrinsic_builtin_int_vec,
+        "$::vint16" => @@intrinsic_builtin_int_vec,
+        "$::vuint8" => @@intrinsic_builtin_int_vec,
+        "$::vuint16" => @@intrinsic_builtin_int_vec,
     // 16/8-bit int-lattice c-tors + converts (fp16 family lives in the gated table below)
         "$::short2" => @@intrinsic_builtin_lattice_vec,
         "$::short3" => @@intrinsic_builtin_lattice_vec,

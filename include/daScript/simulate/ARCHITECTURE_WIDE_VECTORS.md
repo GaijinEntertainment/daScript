@@ -106,7 +106,10 @@ itself handed. So a producer can write `dst` before it has read everything it ne
 A caller that does not pass the pointer cannot call a function with a wide result: the return
 would write through the pointer of an outer frame. `Context::call` and `callOrFastcall` are
 such callers, and they also fill one slot per argument. A C++ host uses `callWithCopyOnReturn`
-with a result buffer, over an argument array laid out by slot. A function with a wide argument
+with a result buffer, over an argument array laid out by slot. A caller that has a callee it
+found at run time and a place for a wide result uses `Context::callOrFastcallTo`: a fast-call
+callee runs its one expression into the result pointer, and any other callee is called with
+the pointer as its copy-or-move result. A function with a wide argument
 or result carries `SimFunction::wide`, and every caller that finds its callee at run time
 reads it and panics: `invoke` by name, the `pinvoke` family behind `invoke_in_context`, and
 the C API's lambda call. The C API refuses to bind a function with a wide argument or result.
@@ -144,7 +147,10 @@ panic of `SimFunction::wide`.
 A builtin that invokes a block, a function or a lambda it was handed - a sort with a
 comparator - fills one slot per argument and passes no result pointer. Inference rejects a
 block, function or lambda whose type has a wide argument or result
-(`TypeDecl::hasWideInvokeSignature`) as an argument of any builtin.
+(`TypeDecl::hasWideInvokeSignature`) as an argument of a builtin, unless the builtin says at
+registration that it never invokes what it is handed
+(`BuiltInFunction::takesWideInvokeSignature`): `is_jit_function` is one: it only reads the
+function's code node.
 
 ## Wide operations {#wide-operations}
 
@@ -230,10 +236,22 @@ it, and report a wide one as the address of its first slot.
 `DataWalker` has a leaf per wide type (`VFloat8` .. `VUInt16`). The das class
 `DapiDataWalker` has the same six, and `src/builtin/debugapi_gen.inc` is generated from it.
 
-The JIT has no form for a wide value. `DisableJitVisitor` declines a function whose signature,
-locals, block arguments or expressions carry one - directly, or behind a pointer, an array or
-a table (`has_wide_vector_type`) - and that function runs in the interpreter.
 The AOT emitter knows the C++ names of the six (`type_cpp_names` in `daslib/aot_cpp.das`), so
 it can write a declaration that mentions one - the method table of `DapiDataWalker` in every
 file that requires `daslib/debugger`. It has no code for a wide value, so a file that uses one
 is marked `options no_aot`.
+
+## Wide values and the JIT {#wide-jit}
+
+The JIT compiles a function that uses a wide value; how its emitter does that is
+`modules/dasLLVM/ARCHITECTURE_WIDE_VECTORS.md`. Two pieces of it live in the runtime.
+
+A function the JIT compiled has `SimNode_Jit` as its code node. A fast call with a wide result
+evaluates that node through `evalTo` (`#wide-calls`), so `SimNode_Jit::evalTo` calls the
+compiled wrapper with `dst` as its result pointer. `eval` passes `Context::abiCMRES`, which a
+framed call has set to the same `dst`.
+
+Compiled code that calls an interpreted function with a wide result goes through
+`jit_call_wide` (`src/builtin/jit_runtime.cpp`), which is one call of
+`Context::callOrFastcallTo` (`#wide-calls`), the call `evalTo` of `SimNode_InvokeFunctionWide`
+makes.

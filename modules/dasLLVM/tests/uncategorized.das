@@ -606,3 +606,28 @@ def test_every_float2_operator_is_emitted_lane_by_lane(t : T?) {
             "{name} holds no packed float2 operation, found {join(packed, ", ")}:\n{fn_ir}")
     }
 }
+
+let private WIDE_IR_TYPES = ["<8 x float>", "<16 x float>", "<8 x i32>", "<16 x i32>"]
+
+def private is_wide_access(line : string) : bool {
+    for (ty in WIDE_IR_TYPES) {
+        return true if (find(line, "load {ty}") >= 0 || find(line, "store {ty}") >= 0)
+    }
+    return false
+}
+
+[test(description = "every load and store of a wide vector in JIT IR carries 16-byte alignment, the alignment the interpreter gives a wide value", timeout = 1200)]
+def test_wide_loads_and_stores_align_to_16(t : T?) {
+    let out = jit_dump(t, "modules/dasLLVM/tests/_exe_wide_vectors_root.das", [])
+    var wide = 0
+    var loose = ""
+    for (line in split(out, "\n")) {
+        continue if (!is_wide_access(line))
+        wide++
+        if (find(line, ", align 16") < 0) {
+            loose = line
+        }
+    }
+    t |> success(wide > 0, "the dump carries wide loads and stores: {tail(out)}")
+    t |> success(empty(loose), "a wide load or store is not 16-byte aligned: {loose}")
+}

@@ -3295,6 +3295,8 @@ namespace das
         case Type::tInt2:
         case Type::tInt3:
         case Type::tInt4:
+        case Type::tVInt8:
+        case Type::tVInt16:
             return true;
         default:;
         }
@@ -3314,6 +3316,8 @@ namespace das
         case Type::tUInt2:
         case Type::tUInt3:
         case Type::tUInt4:
+        case Type::tVUInt8:
+        case Type::tVUInt16:
             return true;
         default:;
         }

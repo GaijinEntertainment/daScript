@@ -189,6 +189,28 @@ def test_exe_shared_module_function_address(t : T?) {
     rmdir_rec_result(dir)
 }
 
+let private WIDE_VECTORS_ROOT = "modules/dasLLVM/tests/_exe_wide_vectors_root.das"
+
+[test(description = "a standalone exe that computes with wide vectors - arithmetic, constructors, lanes, halves, a struct field, an array, a global, a block, a function pointer and a lambda - prints what the interpreter prints, and refuses a by-name call of a function with a wide result as the interpreter does", timeout = 1200)]
+def test_exe_wide_vectors(t : T?) {
+    let dir_r = create_temp_directory_result("llvm_exe_wide_vectors")
+    if (!(dir_r is value)) {
+        t |> failure("temp dir failed")
+        return
+    }
+    let dir = unsafe(dir_r.value)
+    var hout = ""
+    let hrc = run_and_capture([das_exe(), "-no-module-cache", WIDE_VECTORS_ROOT], hout, 300.0)
+    t |> equal(0, hrc, "the fixture runs interpreted on the host: {tail(hout)}")
+    t |> success(find(hout, "lambda 13,16,19,22,25,28,31,34") >= 0,
+                 "the interpreted run computes its last value: {tail(hout)}")
+    t |> success(find(hout, "by-name call refused true") >= 0,
+                 "the interpreter refuses the by-name call: {tail(hout)}")
+    let out = build_and_run(t, dir, "wide_vectors", WIDE_VECTORS_ROOT, [], [])
+    t |> equal(hout, out, "the exe prints the interpreter's text")
+    rmdir_rec_result(dir)
+}
+
 // A standalone exe built split (`--jit-split-modules`: one partition a das module, the entry in a
 // partition of its own) and split-plus-LTO (`--jit-lto`: bitcode partitions, the link inlines across
 // them) runs the fixture the way the one-unit exe does, and leaves no partition object beside itself.

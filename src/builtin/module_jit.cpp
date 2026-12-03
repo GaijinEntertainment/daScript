@@ -643,6 +643,8 @@ namespace das {
                 SideEffects::none, "das_get_jit_call_or_fastcall");
             addExternInline<DAS_BIND_FUN(das_get_jit_call_with_cmres)>(*this, lib, "get_jit_call_with_cmres",
                 SideEffects::none, "das_get_jit_call_with_cmres");
+            addExternInline<DAS_BIND_FUN(das_get_jit_call_wide)>(*this, lib, "get_jit_call_wide",
+                SideEffects::none, "das_get_jit_call_wide");
             addExternInline<DAS_BIND_FUN(das_get_jit_invoke_block)>(*this, lib, "get_jit_invoke_block",
                 SideEffects::none, "das_get_jit_invoke_block");
             addExternInline<DAS_BIND_FUN(das_get_jit_invoke_block_with_cmres)>(*this, lib, "get_jit_invoke_block_with_cmres",

@@ -253,6 +253,15 @@ class public CollectExternVisitor : AstVisitor {
         reg_standalone_fn = LLVMAddFunctionWithType(g_mod, "jit_register_standalone_function", reg_standalone_fn_type)
     }
 
+    [arch(at="../ARCHITECTURE_WIDE_VECTORS.md#wide-jit-exe")]
+    def mark_wide_signature(findex : int) {
+        let name = "jit_set_standalone_function_wide"
+        let mark_type = jit_fn_type($(ctx : void?; index : uint64) : void {})
+        let mark = declare_extern_fn(name, mark_type)
+        let index = types.ConstI64(uint64(findex))
+        LLVMBuildCall2(builder, mark_type, mark, fixed_array(standalone_ctx, index), "")
+    }
+
     def register_function(fn : Function?) : LLVMOpaqueValue? {
         // AOT-into-host: a Func VALUE is the host's SimFunction*, looked up by mnh against the ctor's Context* (works for builtins too).
         if (jit_mod == LlvmJitMode.LLVM_AOT) {
@@ -280,7 +289,11 @@ class public CollectExternVisitor : AstVisitor {
             types.ConstI1(fn.moreFlags.pinvoke),
             types.ConstI32(fn.arguments |> length |> uint64),
         )
-        return LLVMBuildCall2(builder, reg_standalone_fn_type, reg_standalone_fn, reg_args, "")
+        let reg = LLVMBuildCall2(builder, reg_standalone_fn_type, reg_standalone_fn, reg_args, "")
+        if (fn.hasWideSignature) {
+            mark_wide_signature(findex)
+        }
+        return reg
     }
 
     def override preVisitFunction(var fun : FunctionPtr) : void {

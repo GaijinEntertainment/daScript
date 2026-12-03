@@ -118,6 +118,8 @@ namespace das {
             addProperty<DAS_BIND_MANAGED_PROP(isAuto)>("isAuto","isAuto");
             addProperty<DAS_BIND_MANAGED_PROP(isAutoOrAlias)>("isAutoOrAlias","isAutoOrAlias");
             addProperty<DAS_BIND_MANAGED_PROP(isVectorType)>("isVectorType","isVectorType");
+            addProperty<DAS_BIND_MANAGED_PROP(isWideVectorType)>("isWideVectorType","isWideVectorType");
+            addProperty<DAS_BIND_MANAGED_PROP(getArgumentSlots)>("argumentSlots","getArgumentSlots");
             addProperty<DAS_BIND_MANAGED_PROP(isBitfield)>("isBitfield","isBitfield");
             addProperty<bool (TypeDecl::*)() const, &ManagedType::isLocal>("isLocal", "isLocal");
             addProperty<bool (TypeDecl::*)() const, &ManagedType::hasClasses>("hasClasses", "hasClasses");
@@ -231,6 +233,7 @@ namespace das {
             this->template addProperty<DAS_BIND_MANAGED_PROP(getOriginPtr)>("origin","getOriginPtr");
             this->template addProperty<DAS_BIND_MANAGED_PROP(getMangledNameHash)>("getMangledNameHash");
             this->template addProperty<DAS_BIND_MANAGED_PROP(isGeneric)>("isGeneric","isGeneric");
+            this->template addProperty<DAS_BIND_MANAGED_PROP(hasWideSignature)>("hasWideSignature","hasWideSignature");
         }
     };
 

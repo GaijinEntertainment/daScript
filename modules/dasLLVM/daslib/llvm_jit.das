@@ -922,6 +922,38 @@ class public LlvmJitVisitor : AstVisitor {
         return generated
     }
 
+    def arg_slot_ptr(args : LLVMOpaqueValue?; slot : int; name : string) : LLVMOpaqueValue? =>
+        LLVMBuildGEP2(g_builder, types.LLVMFloat4Type(), args, types.ConstI32(uint64(slot)), name)
+
+    [arch(at="../ARCHITECTURE_WIDE_VECTORS.md#wide-jit-alignment")]
+    def clamp_wide_alignment(fn : LLVMOpaqueValue?) {
+        for_each_instruction(fn) $(inst) {
+            let op = LLVMGetInstructionOpcode(inst)
+            if (op == LLVMOpcode.LLVMLoad || op == LLVMOpcode.LLVMStore) {
+                let accessed = op == LLVMOpcode.LLVMLoad ? inst : LLVMGetOperand(inst, 0u)
+                if (is_wide_llvm_vector(LLVMTypeOf(accessed)) && LLVMGetAlignment(inst) > 16u) {
+                    LLVMSetAlignment(inst, 16u)
+                }
+            }
+        }
+    }
+
+    [arch(at="../ARCHITECTURE_WIDE_VECTORS.md#wide-jit-values")]
+    def wide_temp(t : TypeDeclPtr; name : string) : LLVMOpaqueValue? {
+        var tmp : LLVMOpaqueValue?
+        at_function_entry() {
+            tmp = LLVMBuildAlloca(g_builder, type_to_llvm_type(t), name)
+            LLVMSetAlignment(tmp, 16u)
+        }
+        return tmp
+    }
+
+    def wide_spill(t : TypeDeclPtr; value : LLVMOpaqueValue?; name : string) : LLVMOpaqueValue? {
+        var tmp = wide_temp(t, name)
+        LLVMBuildStore(g_builder, value, tmp)
+        return tmp
+    }
+
     def build_wrapper_function(fnmna : DllName; dasName : string;
                                arguments : dasvector`ptr`Variable; var result : TypeDeclPtr;
                                isCmres : bool; captureType : LLVMOpaqueType?; at : LineInfo;
@@ -944,8 +976,10 @@ class public LlvmJitVisitor : AstVisitor {
         }
         var wargs : array<LLVMOpaqueValue?>
         var args = LLVMGetParam(wfunc, 1u)
+        var slot = 0
         for (a, ai in arguments, count()) {
-            var arg_ptr = LLVMBuildGEP2(g_builder, types.LLVMFloat4Type(), args, types.ConstI32(uint64(ai)), "arg_ptr_{ai}")
+            var arg_ptr = arg_slot_ptr(args, slot, "arg_ptr_{ai}")
+            slot += a._type.argumentSlots
             var arg_type = type_to_llvm_abi_type(a._type)
             arg_ptr = LLVMBuildPointerCast(g_builder, arg_ptr, LLVMPointerType(arg_type, 0u), "")
             var arg_v : LLVMOpaqueValue?
@@ -979,6 +1013,11 @@ class public LlvmJitVisitor : AstVisitor {
         if (!result.isVoid) {
             if (isCmres) {
                 LLVMBuildRet(g_builder, cast_ptr_to_vec4f(LLVMGetParam(wfunc, 2u)))
+            } elif (is_wide_value(result)) {
+                ir_at(g_builder, null, null) {
+                    store(arg(2), ir(ret_v))
+                    ret(ir(LLVMConstNull(types.LLVMFloat4Type())))
+                }
             } else {
                 var tres = cast_to_vec4f(result, ret_v)
                 if (tres != null) {
@@ -992,6 +1031,7 @@ class public LlvmJitVisitor : AstVisitor {
         }
         // Wrapper-scoped location must not leak onto the next function's entry code.
         clear_builder_location()
+        clamp_wide_alignment(wfunc)
     }
 
     def create_line_info_global(at : LineInfo; dummy : LLVMOpaqueValue?) {
@@ -1153,6 +1193,7 @@ class public LlvmJitVisitor : AstVisitor {
         clear_builder_location()
         LLVMBuildBr(g_builder, function_body)
         debug_after_function()
+        clamp_wide_alignment(ffunc)
         LLVM_JIT_ALLOW_UNALIGNED_VECTOR_READ_OUT_OF_BOUNDS = ldu_hint
         ffunc = null
         thisFunc = null
@@ -1361,7 +1402,7 @@ class public LlvmJitVisitor : AstVisitor {
 
 // ExprStringBuilder
     def override visitExprStringBuilder(expr : ExprStringBuilder?) : ExpressionPtr {
-        var args = build_array_of_arguments(expr.elements)
+        var args = build_array_of_any_arguments(expr.elements)
         var func = LLVMGetNamedFunction(g_mod, expr.stringBuilderFlags.isTempString ? FN_JIT_STRING_BUILDER_TEMP : FN_JIT_STRING_BUILDER)
         assert(func != null)
         // Evaluate all elements into a stack vec4f[] array
@@ -1566,38 +1607,45 @@ class public LlvmJitVisitor : AstVisitor {
     }
 
 // ExprCall
-    def build_array_of_arguments(arguments : dasvector`ptr`Expression; skip0 : bool = false) : LLVMOpaqueValue? {
-        var nargs = length(arguments)
-        var from_ai = 0
-        if (skip0) {
-            nargs --
-            from_ai --
+    [arch(at="../ARCHITECTURE_WIDE_VECTORS.md#wide-jit-calls")]
+    def build_array_of_arguments(arguments : dasvector`ptr`Expression; skip0 : bool = false;
+                                 any_slots : bool = false) : LLVMOpaqueValue? {
+        let first = skip0 ? 1 : 0
+        var nslots = 0
+        for (i in range(first, length(arguments))) {
+            nslots += any_slots ? 1 : arguments[i]._type.argumentSlots
         }
         var args : LLVMOpaqueValue?
-        if (nargs != 0) {
+        if (nslots != 0) {
             at_function_entry() {
-                args = LLVMBuildAlloca(g_builder, LLVMArrayType(types.LLVMFloat4Type(), uint(nargs)), "args")
+                let slots_type = LLVMArrayType(types.LLVMFloat4Type(), uint(nslots))
+                args = LLVMBuildAlloca(g_builder, slots_type, "args")
                 LLVMSetAlignment(args, 16u)
                 args = LLVMBuildPointerCast(g_builder, args, LLVMPointerType(types.LLVMFloat4Type(), 0u), "call_args_ptr")
             }
-            for (a, ai in arguments, range(from_ai, 100500)) {
-                if (ai < 0) continue
-                var arg_ptr = LLVMBuildGEP2(g_builder, types.LLVMFloat4Type(), args, types.ConstI32(uint64(ai)), "call_arg_{ai}_ptr")
+            var slot = 0
+            for (i in range(first, length(arguments))) {
+                assume a = arguments[i]
+                var arg_ptr = arg_slot_ptr(args, slot, "call_arg_{slot}_ptr")
                 var arg_val = getE(a)
                 if (a._type.isGoodBlockType) {
                     arg_val = block_to_das(arg_val)
                 }
                 var arg_cast_type = type_to_llvm_abi_type(a._type)
                 if (a._type.isRef) {
-                    arg_val = LLVMBuildPointerCast(g_builder, arg_val, arg_cast_type, "call_arg_{ai}_cast")
+                    let cast_name = "call_arg_{slot}_cast"
+                    arg_val = LLVMBuildPointerCast(g_builder, arg_val, arg_cast_type, cast_name)
+                } elif (any_slots && is_wide_value(a._type)) {
+                    arg_val = wide_spill(a._type, arg_val, "call_arg_{slot}_wide")
+                    arg_cast_type = LLVMPointerType(arg_cast_type, 0u)
                 } elif (need_z_or_s_ext(a._type) != null) {
                     // types must be zero/sign-extended to i32 before
                     // storing into the vec4f args slot to avoid garbage.
                     // Garbage can lead to incorrect conversion to bool.
                     if (a._type.isSignedInteger) {
-                        arg_val = LLVMBuildSExt(g_builder, arg_val, types.t_int32, "sext_{ai}")
+                        arg_val = LLVMBuildSExt(g_builder, arg_val, types.t_int32, "sext_{slot}")
                     } else {
-                        arg_val = LLVMBuildZExt(g_builder, arg_val, types.t_int32, "zext_{ai}")
+                        arg_val = LLVMBuildZExt(g_builder, arg_val, types.t_int32, "zext_{slot}")
                     }
                     arg_cast_type = types.t_int32
                 } elif (is_lattice_small_type(a._type.baseType)) {
@@ -1606,12 +1654,16 @@ class public LlvmJitVisitor : AstVisitor {
                     arg_cast_type = types.LLVMFloat4Type()
                 }
                 LLVMBuildStore2(g_builder, types, arg_cast_type, arg_val, arg_ptr)
+                slot += any_slots ? 1 : a._type.argumentSlots
             }
         } else {
             args = LLVMConstPointerNull(LLVMPointerType(types.LLVMFloat4Type(), 0u))
         }
         return args
     }
+
+    def build_array_of_any_arguments(arguments : dasvector`ptr`Expression) : LLVMOpaqueValue? =>
+        build_array_of_arguments(arguments, false, true)
 
     def build_interop_call(func : Function?; fn_type : LLVMOpaqueType?; loaded_func : LLVMOpaqueValue?;
                            args : dasvector`ptr`Expression; var params : array<LLVMOpaqueValue?>;
@@ -2031,7 +2083,7 @@ class public LlvmJitVisitor : AstVisitor {
         }
         if (expr.func.flags.builtIn) {
             if (expr.func.flags.interopFn) {
-                var args = build_array_of_arguments(expr.arguments)
+                var args = build_array_of_any_arguments(expr.arguments)
                 var func = register_interop_function(expr)
 
                 var types_arr_ptr : LLVMOpaqueValue?
@@ -2140,6 +2192,10 @@ class public LlvmJitVisitor : AstVisitor {
                 var cmresPtr : LLVMOpaqueValue?
                 if (cmresEval != null) {
                     cmresPtr = LLVMBuildPointerCast(g_builder, cmresEval, types.LLVMVoidPtrType(), "")
+                }
+                if (is_wide_value(expr._type)) {
+                    setE(expr, build_wide_call(glob_fn_ptr, args, expr._type))
+                    return
                 }
                 var ccall = build_call_helper(glob_fn_ptr, args, cmresPtr)
                 if (cmresEval != null) {
@@ -5941,13 +5997,28 @@ class public LlvmJitVisitor : AstVisitor {
             fixed_array(simfunc, args, cmres, get_context_param()), "")
     }
 
-    def build_call_dispatch(simfunc, args : LLVMOpaqueValue?; cmres : LLVMOpaqueValue? = null) : LLVMOpaqueValue? {
+    [arch(at="../ARCHITECTURE_WIDE_VECTORS.md#wide-jit-calls")]
+    def build_wide_call_helper(simfunc, args, res : LLVMOpaqueValue?) {
+        ir_at(g_builder, null, null) {
+            call(FN_JIT_CALL_WIDE, [ir(simfunc), ir(args), ir(res), ir(get_context_param())])
+        }
+    }
+
+    def build_wide_call(simfunc, args : LLVMOpaqueValue?; resT : TypeDeclPtr) : LLVMOpaqueValue? {
+        var res = wide_temp(resT, "wide_result")
+        build_wide_call_helper(simfunc, args, res)
+        return LLVMBuildLoad2(g_builder, type_to_llvm_type(resT), res, "wide_result_value")
+    }
+
+    def build_call_dispatch(simfunc, args : LLVMOpaqueValue?; cmres : LLVMOpaqueValue? = null;
+                            wide_res : LLVMOpaqueValue? = null) : LLVMOpaqueValue? {
         var slot = LLVMBuildGEP2(g_builder, types.t_int8,
             LLVMBuildPointerCast(g_builder, simfunc, LLVMPointerType(types.t_int8, 0u), ""),
             types.ConstI32(uint64(SIMFUNCTION_OFFSET_OF_JIT_FUNCTION)), "simfn.jitp")
         var jitfn = LLVMBuildLoad2(g_builder, types.LLVMVoidPtrType(), slot, "simfn.jitfn")
         var direct = LLVMBuildIsNotNull(g_builder, jitfn, "simfn.jitted")
-        let cmresArg = cmres != null ? cmres : LLVMConstPointerNull(types.LLVMVoidPtrType())
+        let resArg = cmres != null ? cmres : wide_res
+        let cmresArg = resArg != null ? resArg : LLVMConstPointerNull(types.LLVMVoidPtrType())
         var res = build_select(direct, types.LLVMFloat4Type()) {
             var r = LLVMBuildCall2(g_builder, g_t_jit_function, jitfn,
                 fixed_array(get_context_param(), args, cmresArg), "")
@@ -5957,9 +6028,30 @@ class public LlvmJitVisitor : AstVisitor {
             return r
         }
         lpipe() {
+            if (wide_res != null) {
+                build_wide_call_helper(simfunc, args, wide_res)
+                return LLVMConstNull(types.LLVMFloat4Type())
+            }
             return build_call_helper(simfunc, args, cmres)
         }
         return res
+    }
+
+    def build_simfunction_invoke(expr : ExprInvoke?;
+                                 simfunc, args, cmresEval, cmresEvalPtr : LLVMOpaqueValue?) {
+        let wide = is_wide_value(expr._type)
+        var wideRes = wide ? wide_temp(expr._type, "invoke_wide_result") : null
+        var ccall = build_call_dispatch(simfunc, args, cmresEvalPtr, wideRes)
+        if (cmresEval != null) {
+            setE(expr, cmresEval)
+        } elif (wide) {
+            let resT = type_to_llvm_type(expr._type)
+            setE(expr, LLVMBuildLoad2(g_builder, resT, wideRes, "invoke_wide_value"))
+        } elif (expr.arguments[0]._type.firstType.isVoid) {
+            setE(expr, ccall)
+        } else {
+            setE(expr, cast_from_vec4f(expr, expr._type, ccall))
+        }
     }
 
     def override visitExprInvoke(expr : ExprInvoke?) : ExpressionPtr {
@@ -6003,30 +6095,14 @@ class public LlvmJitVisitor : AstVisitor {
             var SIMFUNCTION = LLVMBuildExtractValue(g_builder, FUNC, uint(JIT_FUNCTION.SIM_FUNCTION), "SIMFUNCTION")
             SIMFUNCTION = LLVMBuildPointerCast(g_builder, SIMFUNCTION, types.LLVMVoidPtrType(), "")
             check_ptr_zero(SIMFUNCTION, expr.at, "invoke null method")
-            var ccall = build_call_dispatch(SIMFUNCTION, args, cmresEvalPtr)
-            if (cmresEval != null) {
-                setE(expr, cmresEval)
-            } elif (blockT.firstType.isVoid) {
-                setE(expr, ccall)
-            } else {
-                var cres = cast_from_vec4f(expr, expr._type, ccall)
-                setE(expr, cres)
-            }
+            build_simfunction_invoke(expr, SIMFUNCTION, args, cmresEval, cmresEvalPtr)
         } elif (blockT.isGoodFunctionType) {
             var args = build_array_of_arguments(expr.arguments, true)
             var FUNC = getE(expr.arguments[0])
             var SIMFUNCTION = LLVMBuildExtractValue(g_builder, FUNC, uint(JIT_FUNCTION.SIM_FUNCTION), "SIMFUNCTION")
             SIMFUNCTION = LLVMBuildPointerCast(g_builder, SIMFUNCTION, types.LLVMVoidPtrType(), "")
             check_ptr_zero(SIMFUNCTION, expr.at, "invoke null function")
-            var ccall = build_call_dispatch(SIMFUNCTION, args, cmresEvalPtr)
-            if (cmresEval != null) {
-                setE(expr, cmresEval)
-            } elif (blockT.firstType.isVoid) {
-                setE(expr, ccall)
-            } else {
-                var cres = cast_from_vec4f(expr, expr._type, ccall)
-                setE(expr, cres)
-            }
+            build_simfunction_invoke(expr, SIMFUNCTION, args, cmresEval, cmresEvalPtr)
         } elif (blockT.isGoodLambdaType) {
             var args = build_array_of_arguments(expr.arguments, false)
             var LAMBDA = getE(expr.arguments[0])
@@ -6037,15 +6113,7 @@ class public LlvmJitVisitor : AstVisitor {
             var SIMFUNCTION = LLVMBuildExtractValue(g_builder, LAMBDA, uint(JIT_LAMBDA.EVAL), "EVAL")
             SIMFUNCTION = LLVMBuildPointerCast(g_builder, SIMFUNCTION, types.LLVMVoidPtrType(), "")
             check_ptr_zero(SIMFUNCTION, expr.at, "invoke null lambda")
-            var ccall = build_call_dispatch(SIMFUNCTION, args, cmresEvalPtr)
-            if (cmresEval != null) {
-                setE(expr, cmresEval)
-            } elif (blockT.firstType.isVoid) {
-                setE(expr, ccall)
-            } else {
-                var cres = cast_from_vec4f(expr, expr._type, ccall)
-                setE(expr, cres)
-            }
+            build_simfunction_invoke(expr, SIMFUNCTION, args, cmresEval, cmresEvalPtr)
         } elif (blockT.isGoodBlockType) {
             var blk = getE(expr.arguments[0])
             check_ptr_zero(blk, expr.at, "invoke null block")
@@ -6054,6 +6122,9 @@ class public LlvmJitVisitor : AstVisitor {
             let resT = isCmres || isVoid ? types.t_int1 : type_to_llvm_abi_type(blockT.firstType)
             let envT = block_env_type()
             let none = ir(LLVMConstInt(types.t_int1, 0ul, 0))
+            let wide = !isCmres && is_wide_value(expr._type)
+            let wideRes = wide ? wide_temp(expr._type, "invoke_wide_result") : null
+            let resPtr = isCmres ? cmresEvalPtr : wideRes
             var params <- [for (p in build_block_call_params(expr, blockT)); ir(p)]
             var res : Ir
             ir_at(g_builder, null, null) {
@@ -6070,13 +6141,17 @@ class public LlvmJitVisitor : AstVisitor {
                 }, $() : Ir {
                     var args = build_array_of_arguments(expr.arguments, true)
                     var cargs <- [load_ptr(field(env, envT, 1)), ir(args), ir(get_context_param())]
-                    if (isCmres) {
-                        cargs |> push(ir(cmresEvalPtr), 2)
+                    if (resPtr != null) {
+                        cargs |> push(ir(resPtr), 2)
                     }
-                    let invokeFn = isCmres ? FN_JIT_INVOKE_BLOCK_WITH_CMRES : FN_JIT_INVOKE_BLOCK
+                    let invokeFn = (resPtr != null ? FN_JIT_INVOKE_BLOCK_WITH_CMRES
+                        : FN_JIT_INVOKE_BLOCK)
                     let r = call(invokeFn, cargs)
                     if (isCmres || isVoid) {
                         return none
+                    }
+                    if (wideRes != null) {
+                        return load(ir(wideRes), resT)
                     }
                     return ir(coerce_scalar_to_abi(cast_from_vec4f(expr, expr._type, r.v), resT))
                 })
@@ -7326,6 +7401,7 @@ class public LlvmJitVisitor : AstVisitor {
         LLVMPositionBuilderAtEnd(g_builder, function_entry)
         clear_builder_location()
         LLVMBuildBr(g_builder, function_body)
+        clamp_wide_alignment(ffunc)
         thisBlock = null
         thisFunc = null
     }
@@ -7999,6 +8075,8 @@ class public LlvmJitVisitor : AstVisitor {
         var tres : LLVMOpaqueValue?
         if (etype.isRef) {
             tres = cast_ptr_to_vec4f(tsrc)
+        } elif (is_wide_value(etype)) {
+            tres = cast_ptr_to_vec4f(wide_spill(etype, tsrc, "wide_any"))
         } elif (etype.isWorkhorseType) {
             let bt = etype.baseType
             if (bt == Type.tInt || bt == Type.tUInt || bt == Type.tBitfield || bt == Type.tEnumeration) {
@@ -8944,28 +9022,6 @@ class public DisableJitVisitor : AstVisitor {
             decline("16/8-bit lattice type `{describe(t)}` at {at}")
         }
     }
-    def wide_fallback(t : TypeDeclPtr; at : LineInfo) {
-        if (!disable && has_wide_vector_type(t)) {
-            decline("wide vector type `{describe(t)}` at {describe(at)}")
-        }
-    }
-    def signature_fallback(fun : FunctionPtr) {
-        wide_fallback(fun.result, fun.at)
-        for (arg in fun.arguments) {
-            wide_fallback(arg._type, arg.at)
-        }
-    }
-    def override preVisitExpression(expr : ExpressionPtr) : void {
-        wide_fallback(expr._type, expr.at)
-    }
-    def override preVisitExprLetVariable(expr : ExprLet?; arg : VariablePtr;
-                                         lastArg : bool) : void {
-        wide_fallback(arg._type, arg.at)
-    }
-    def override preVisitExprBlockArgument(blk : ExprBlock?; arg : VariablePtr;
-                                           lastArg : bool) : void {
-        wide_fallback(arg._type, arg.at)
-    }
     def override preVisitExprTypeInfo(expr : ExprTypeInfo?) : void {
         if (expr.trait == "ast_typedecl" || expr.trait == "rtti_classinfo" || expr.trait == "rtti_typeinfo") {
             pass
@@ -9016,19 +9072,25 @@ class public DisableJitVisitor : AstVisitor {
         }
     }
 
+    [arch(at="../ARCHITECTURE_WIDE_VECTORS.md#wide-jit-builtins")]
     def disable_builtin_call(expr : ExprCallFunc?) {
         // an unresolved call has no builtin to gate on; DllExternResolver takes the same early out
         if (expr.func == null) {
             return
         }
+        let no_intrinsic = !has_intrinsic(jit_target, expr)
         if (expr.func.flags.builtIn && !expr.func.flags.interopFn && get_builtin_function_address(expr.func) == null) {
-            if (!has_intrinsic(jit_target, expr) && !is_dasbind_late(expr.func)) {
+            if (no_intrinsic && !is_dasbind_late(expr.func)) {
                 decline("unsupported builtin `{expr.func._module.name}::{expr.func.name}` " +
                     "at {describe(expr.at)}")
             }
         }
-        if (!disable && expr.func.flags.builtIn && !expr.func.flags.interopFn
-                && !has_intrinsic(jit_target, expr)) {
+        let native_builtin = expr.func.flags.builtIn && !expr.func.flags.interopFn
+        if (native_builtin && no_intrinsic && expr.func.hasWideSignature) {
+            failed("builtin `{expr.func._module.name}::{expr.func.name}` takes or returns " +
+                "a wide vector by value and has no JIT intrinsic, at {describe(expr.at)}")
+        }
+        if (!disable && native_builtin && no_intrinsic) {
             // lattice values cross a builtin call as intrinsics or in interop
             // vec4f slots; the direct-extern ABI has no half / packed-vector
             // form, so those calls still fall back. A ref crosses nothing.

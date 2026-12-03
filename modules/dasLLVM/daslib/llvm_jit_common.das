@@ -44,6 +44,7 @@ let public LLVM_INLINE_THRESHOLD = 1024u // 225u
 let public FN_JIT_EXCEPTION         = "jit_exception"
 let public FN_JIT_CALL_OR_FASTCALL  = "jit_call_or_fastcall"
 let public FN_JIT_CALL_WITH_CMRES   = "jit_call_with_cmres"
+let public FN_JIT_CALL_WIDE         = "jit_call_wide"
 let public FN_JIT_INVOKE_BLOCK      = "jit_invoke_block"
 let public FN_JIT_INVOKE_BLOCK_WITH_CMRES = "jit_invoke_block_with_cmres"
 let public FN_JIT_STRING_BUILDER    = "jit_string_builder"
@@ -855,6 +856,8 @@ def public init_jit_state(target : JitTarget;  // nolint:STYLE038 - order-couple
         get_jit_call_or_fastcall(), fixed_array(nounwind, willreturn), (nocapture, [0, 1, 2]))
     jit_add_extern(FN_JIT_CALL_WITH_CMRES, jit_fn_type($(func, args, cmres, ctx : void?) : float4 {}),
         get_jit_call_with_cmres(), fixed_array(nounwind, willreturn), (nocapture, [0, 1, 2, 3]))
+    jit_add_extern(FN_JIT_CALL_WIDE, jit_fn_type($(func, args, res, ctx : void?) : void {}),
+        get_jit_call_wide(), fixed_array(nounwind, willreturn), (nocapture, [0, 1, 2, 3]))
     jit_add_extern(FN_JIT_INVOKE_BLOCK, jit_fn_type($(blk, args, ctx : void?) : float4 {}),
         get_jit_invoke_block(), fixed_array(nounwind, willreturn), (nocapture, [0, 1, 2]))
     jit_add_extern(FN_JIT_INVOKE_BLOCK_WITH_CMRES, jit_fn_type($(blk, args, cmres, ctx : void?) : float4 {}),
@@ -1498,6 +1501,10 @@ def public base_type_to_llvm_type(t : Type) {  // nolint:STYLE037 - exact-type d
     return g_prim_t.LLVMByteVecType(4u) if (t == Type.tByte4 || t == Type.tUByte4)
     return g_prim_t.LLVMByteVecType(8u) if (t == Type.tByte8 || t == Type.tUByte8)
     return g_prim_t.LLVMByteVecType(16u) if (t == Type.tByte16 || t == Type.tUByte16)
+    return LLVMVectorType(g_prim_t.t_float, 8u) if (t == Type.tVFloat8)
+    return LLVMVectorType(g_prim_t.t_float, 16u) if (t == Type.tVFloat16)
+    return LLVMVectorType(g_prim_t.t_int32, 8u) if (t == Type.tVInt8 || t == Type.tVUInt8)
+    return LLVMVectorType(g_prim_t.t_int32, 16u) if (t == Type.tVInt16 || t == Type.tVUInt16)
     failed("base_type_to_llvm_type: unsupported type {t}")
     return g_prim_t.t_int32
 }
@@ -1514,7 +1521,7 @@ def public type_to_llvm_abi_type(t : TypeDeclPtr) {
         return LLVMPointerType(type_to_llvm_type(t), 0u)
     } elif (t.isPointer) {
         return get_type_pointer(t.firstType)
-    } elif (t.isWorkhorseType) {
+    } elif (t.isWorkhorseType || t.isWideVectorType) {
         return base_type_to_llvm_type(t.baseType)
     } elif (t.baseType == Type.tFunction || t.baseType == Type.tLambda) {
         return type_to_llvm_type(t)
@@ -1558,7 +1565,7 @@ def public type_to_llvm_type(t : TypeDeclPtr) {
         res = LLVMArrayType(type_to_llvm_type(t.firstType), uint(t.fixedDim))
     } elif (t.isPointer) {
         res = get_type_pointer(t.firstType)
-    } elif (t.isWorkhorseType) {
+    } elif (t.isWorkhorseType || t.isWideVectorType) {
         res = base_type_to_llvm_type(t.baseType)
     } elif (t.isStructure) {
         res = LLVMArrayType(g_prim_t.t_int8, uint(t.sizeOf))

@@ -1,0 +1,86 @@
+# dasLLVM architecture - wide vectors
+
+Companion to `ARCHITECTURE.md`: how the emitter compiles the six wide vector types - `vfloat8`,
+`vfloat16`, `vint8`, `vint16`, `vuint8`, `vuint16`. What the types are, and how the interpreter
+runs them, is `include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md` (repo root).
+
+## A wide value is an SSA vector {#wide-jit-values}
+
+A wide vector by value is an LLVM vector of 8 or 16 lanes: `<8 x float>`, `<16 x i32>`
+(`base_type_to_llvm_type`, `daslib/llvm_jit_common.das`). It is not a workhorse type and not a
+reference type, so `type_to_llvm_type` and `type_to_llvm_abi_type` name it beside the workhorse
+arm, and `is_wide_value` (`daslib/llvm_boost.das`) is the test the emitter uses: a wide type
+that is not a reference.
+
+The operators, the lane index, the swizzles and the constructors are the emitters every other
+vector uses: each reads the lane count from the type, so 8 and 16 lanes need no emitter of
+their own - one row a type in `base_type_to_llvm_type`, in the intrinsic table
+(`daslib/llvm_jit_intrin.das`) and in `di_lane_shape` (`daslib/llvm_jit_di.das`). A half of a
+16-lane vector is a shuffle of eight lanes, or an offset from the address of an lvalue.
+
+A function takes a wide argument and returns a wide result by value, in the default calling
+rule of the target. On a machine without 256-bit or 512-bit registers LLVM splits the value
+into the registers it has, and where the calling rule has no register for it the value goes
+through memory. Nothing in the emitter depends on which of the two happens.
+
+Where a wide value needs an address - an `any` slot, a result pointer handed to the
+interpreter - `wide_temp` gives it a stack slot in the function's entry block.
+
+## Wide loads and stores are aligned to 16 {#wide-jit-alignment}
+
+LLVM gives a load or a store of `<8 x float>` the alignment of the type, 32 bytes, and of
+`<16 x float>` 64. The das heap, the globals block, a stack frame and an argument slot all align
+to 16, so that alignment is wrong for every wide value in memory, and an aligned move on a
+16-aligned address faults.
+
+`clamp_wide_alignment` (`daslib/llvm_jit.das`) runs over each function the emitter builds from
+das code - the body, the wrapper, a block's body - when it is complete, and lowers to 16 the
+alignment of every load and store of a vector wider than 128 bits. One pass over the finished
+function is safer than setting an alignment at each load and store site: the emitter has
+hundreds of them, and a site that forgets is a fault only on the machines that use the aligned
+move. A body an `[llvm_code]` generator writes is not walked: a generator states its own
+alignments.
+
+## Calls across the interpreter boundary {#wide-jit-calls}
+
+The interpreter calls emitted code through the wrapper, `(context, vec4f * args, cmres)`. An
+argument array is laid out by slot: a wide argument by value takes two or four slots
+(`TypeDecl::argumentSlots`), so the wrapper reads argument `i` at the sum of the slots before
+it, and loads a wide one straight from its first slot. A wide result does not come back in the
+`vec4f` the wrapper returns. The wrapper stores it through `cmres`, the result pointer the
+interpreter passes for a wide result. A function with a wide result is not a `cmres` function
+in any other sense: its implementation returns the vector by value.
+
+Emitted code that calls interpreted code builds the same array (`build_array_of_arguments`):
+a wide value is stored across its slots. A wide result needs a pointer to write to, so the
+caller gives it a stack slot and loads the vector back after the call. Three call paths pass
+that pointer. A function the emitter did not compile is called through `jit_call_wide`, which
+runs a fast-call function's one expression into the pointer and calls any other function with
+the pointer as its result. A function pointer, a lambda or a method reaches a compiled callee's
+wrapper directly, with the pointer in the `cmres` position, and `jit_call_wide` otherwise. A
+block that has no compiled body is invoked with the pointer as its result.
+
+An `any` slot holds one `vec4f` whatever the type, so a wide value by value in one - a string
+builder element, an interop argument, the argument of `debug` - is a pointer to a stack copy
+(`any_slots` of `build_array_of_arguments`, the wide arm of `cast_to_vec4f`). The walker on the
+other side reads `TypeInfo::flag_wideValue`.
+
+## A standalone exe marks its wide functions {#wide-jit-exe}
+
+The runtime refuses to call a function with a wide argument or result when it finds the callee
+by name - `invoke_in_context` and its family - because such a caller lays out one slot for each
+argument and passes no result pointer. The test is `SimFunction::wide`. A standalone exe builds
+its function records itself (`register_function`, `daslib/llvm_exe.das`), so for each function
+with a wide signature it also calls `jit_set_standalone_function_wide`, and the refusal holds in
+an exe as it does in the interpreter.
+
+## A builtin with a wide value by value needs an intrinsic {#wide-jit-builtins}
+
+A C++ function cannot take or return a wide vector by value through the interop templates, so a
+builtin that does is one the tiers implement themselves: a node in the interpreter, an
+intrinsic here. The gate (`DisableJitVisitor`) therefore does not decline a function that calls
+such a builtin with no intrinsic: it reports an error that names the builtin, and the compile
+fails. A silent decline would leave the function in the interpreter, and nothing would tell the
+user. A builtin that takes a wide vector by reference is an ordinary call: the argument is a
+pointer. `wide_bump_no_intrinsic` of the `UnitTest` module (`modules/dasUnitTest`, repo root) is
+such a builtin kept without an intrinsic, so a test can see the error.

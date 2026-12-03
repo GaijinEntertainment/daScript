@@ -4,7 +4,8 @@ options disable_forward    // the debug-info test names every local of `hot`
 // child fixture of llvm_jit_debug_info.das: one function covering every DWARF shape the rail
 // describes - scalars, a struct argument, an enum, a string, a vector local, a nested block,
 // a ref local, a while latch, a fixed array, a container, a tuple, a self-referencing struct
-// reached through a pointer, and a block that captures a local by reference
+// reached through a pointer, a block that captures a local by
+// reference, and two wide vector locals
 
 struct Point {
     x : float
@@ -31,6 +32,10 @@ def hot(n : int; scale : float; p : Point; m : Mode; tag : string) : int {
     var acc = 0
     var f4 = float4(1.0, 2.0, 3.0, 4.0)
     f4 = f4 * scale
+    var w16 = vfloat16(scale)
+    w16 = w16 * w16
+    var u8 = vuint8(uint(n))
+    u8 = u8 + u8
     for (i in range(n)) {
         acc += i * i
         if (i == n / 2) {
@@ -56,6 +61,7 @@ def hot(n : int; scale : float; p : Point; m : Mode; tag : string) : int {
         return a * 2
     }
     return (acc + g_calls + dim3[1] + length(xs) + pair._0 + node.value + blocked + int(f4.w)
+        + int(w16[15]) + int(u8[7])
         + (m == Mode.slow ? length(tag) : 0))
 }
 

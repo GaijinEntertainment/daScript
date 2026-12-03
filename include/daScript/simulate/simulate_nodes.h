@@ -3358,15 +3358,7 @@ SIM_NODE_AT_WIDE(Float, float)
             evalArgsWide(context, argValues);
             vec4f * args;
             SimFunction * simFunc = target(context, argValues, args);
-            if ( simFunc->fastcall ) {
-                auto aa = context.abiArg;
-                context.abiArg = args;
-                simFunc->code->evalTo(context, dst);
-                context.stopFlags = 0;
-                context.abiArg = aa;
-            } else {
-                context.callWithCopyOnReturn(simFunc, args, dst, &debugInfo);
-            }
+            context.callOrFastcallTo(simFunc, args, dst, &debugInfo);
         }
         uint32_t methodOffset = 0;
         Kind     kind;

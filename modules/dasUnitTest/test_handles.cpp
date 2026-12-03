@@ -699,6 +699,24 @@ int64_t testStringArgLength ( const char * str ) {
     return str ? int64_t(strlen(str)) : -1;
 }
 
+// modules/dasLLVM/ARCHITECTURE_WIDE_VECTORS.md#wide-jit-builtins
+struct SimNode_WideBumpNoIntrinsic : SimNode_CallBase {
+    SimNode_WideBumpNoIntrinsic ( const LineInfo & at ) : SimNode_CallBase(at,"") {}
+    virtual SimNode * visit ( SimVisitor & vis ) override {
+        V_BEGIN();
+        V_OP(WideBumpNoIntrinsic);
+        V_SUB(arguments[0]);
+        V_END();
+    }
+    virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
+        throwWideThroughEval(context, debugInfo);
+    }
+    virtual void evalTo ( Context & context, char * dst ) override {
+        arguments[0]->evalTo(context, dst);
+        for ( int i=0; i!=8; ++i ) ((int32_t *) dst)[i] ++;
+    }
+};
+
 Module_UnitTest::Module_UnitTest() : Module("UnitTest") {
     ModuleLibrary lib(this);
     lib.addBuiltInModule();
@@ -733,6 +751,7 @@ Module_UnitTest::Module_UnitTest() : Module("UnitTest") {
     addAlias(typeFactory<Point3>::make(lib));
     addVectorAnnotation<Point3Array>(this,lib,new Point3ArrayAnnotation(lib));
     addCtorAndUsing<Point3Array>(*this, lib, "Point3Array", "Point3Array");
+    addFunction( new BuiltInFn<SimNode_WideBumpNoIntrinsic, vint8, vint8>("wide_bump_no_intrinsic", lib, "wide_bump_no_intrinsic") );
     addExtern<DAS_BIND_FUN(testFourStrings)>(*this, lib, "test_four_strings",
         SideEffects::none, "testFourStrings")->args({"a","b","c","d"});
     addExtern<DAS_BIND_FUN(testFourPointers)>(*this, lib, "test_four_pointers",
