@@ -1326,14 +1326,17 @@ def private adopt_spans(var st : Stream; matched : int64) {
 // conversation (prompt + reply + close + new user turn) extends the cached prefix. The tail is
 // skipped when it cannot fit; evicted streams donate only what ran. prefix_insert trims to n_past.
 def private donate_stream(m : Model; var sch : Scheduler; var st : Stream) {
+    let t_close = ref_time_ticks()
     close_turn(m, sch, st)
+    let window_us = int64(get_time_usec(t_close))
     moe_gpu_hydrate_session(m, st.session)   //! rows a GPU driver stepped live on its copy alone until they come down into the pages
     let why = prefix_insert(sch.prefix, sch.pool, st.session, sch.donate_toks, st.prompt_head)
+    let close_us = int64(get_time_usec(t_close))
     sch.last_toks := sch.donate_toks
     sch.last_toks |> resize(min(long_length(sch.last_toks), st.session.n_past))
     if (!empty(st.session.dn_state_prefix)) {
         let kept = empty(why) ? "this conversation's next turn attaches here" : "not kept - " + why
-        to_log(LOG_INFO, "[stream {st.id}] finished turn checkpoint at {st.session.n_past} tok: {kept} ({length(sch.prefix.states)} checkpoints, {sch.prefix.state_bytes / 1048576l} MB)\n")
+        to_log(LOG_INFO, "[stream {st.id}] finished turn checkpoint at {st.session.n_past} tok: {kept} ({length(sch.prefix.states)} checkpoints, {sch.prefix.state_bytes / 1048576l} MB); the close took {close_us / 1000l} ms, {window_us / 1000l} of them its closing tokens' eval\n")
     }
 }
 

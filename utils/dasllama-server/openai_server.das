@@ -108,6 +108,7 @@ struct FrontReq {
     method : string
     path : string
     body : string
+    arrived : int64         //! ref_time_ticks when the front took the request off the wire
     loopback : bool         //! the peer, its Host and its Origin all say loopback (the operator surface's gate)
     file_path : string      //! a multipart upload the front saved to a temp file
     form_format : string    //! the upload's `response_format` field
@@ -3450,6 +3451,7 @@ def private register_request(srv : FrontLink; writer : WriterRef;
     g_slots[g_cur].last_used = ref_time_ticks()
     set_writer_keepalive_timeout(srv, writer, LLM_WRITER_KEEPALIVE_MS)
     to_log(LOG_INFO, "[req {rid}] {prefix}: prompt={np} tok, stream={streaming}, max_new={max_new}\n")
+    req_path_said(rid)
     var wire <- StreamWire(writer = writer, streaming = streaming, include_usage = include_usage, is_chat = is_chat,
                            slot = g_cur, id = cid, created = created,
                            has_tools = tools_declared && tool_mode != ToolMode.none,
@@ -3626,12 +3628,29 @@ def private next_user_start(msgs_v : JsonValue?; start : int) : int {
     return -1
 }
 
+var private g_req_arrived = 0l    //!< when the front took the chat request the engine is handling off the wire; 0 = none
+var private g_req_us : int64[3]   //!< usec from then: at the handler's entry, after the JSON parse, after the render
+
+//! a chat request's path to its submit on one INFO line: the wait for the engine loop, the parse, the render with its
+//! tokenizing, the submit
+[cold_path]
+def private req_path_said(rid : int64) {
+    return if (g_req_arrived == 0l)
+    let now = int64(get_time_usec(g_req_arrived))
+    let ms = fixed_array(double(g_req_us[0]), double(g_req_us[1] - g_req_us[0]), double(g_req_us[2] - g_req_us[1]), double(now - g_req_us[2]))
+    to_log(LOG_INFO, "[req {rid}] path: {fmt(":.1f", double(now) / 1000.0lf)} ms from the wire to the queue - waited for the engine {fmt(":.1f", ms[0] / 1000.0lf)}, JSON {fmt(":.1f", ms[1] / 1000.0lf)}, render and tokenize {fmt(":.1f", ms[2] / 1000.0lf)}, submit {fmt(":.1f", ms[3] / 1000.0lf)}\n")
+    g_req_arrived = 0l
+}
+
 def private handle_chat(srv : FrontLink; req : FrontReq; writer : WriterRef) {
     if (reject_deferred_while_draining(srv, writer) || reject_while_benching(srv, writer)) {
         return
     }
+    g_req_arrived = req.arrived
+    g_req_us[0] = g_req_arrived != 0l ? int64(get_time_usec(g_req_arrived)) : 0l
     var perr = ""
     var js = read_json(req.body, perr)
+    g_req_us[1] = g_req_arrived != 0l ? int64(get_time_usec(g_req_arrived)) : 0l
     if (js == null) {
         bad_request(srv, writer, "invalid JSON: {perr}")
         return
@@ -4036,6 +4055,7 @@ def private handle_chat_tail(srv : FrontLink; writer : WriterRef; js : JsonValue
         }
         to_log(LOG_INFO, "/v1/chat/completions: {spec.kind} constraint armed\n")
     }
+    g_req_us[2] = g_req_arrived != 0l ? int64(get_time_usec(g_req_arrived)) : 0l
     var spans <- media_spans(prompt, refs)
     register_request(srv, writer, prompt, stop_ids, close, stop_strs, spans, params, max_new,
                      streaming, true, "chatcmpl",
@@ -7416,7 +7436,7 @@ def private front_forward(var req : HttpRequest?; var writer : HttpResponseWrite
     let path = "{req.path}"
     let slot = method == "POST" ? slot_path_id(path) : ""
     let row = empty(slot) ? route_row(path, method) : RouteRow(route = Route.slot_action)
-    var fr = FrontReq(kind = FrontKind.request, wid = wid, route = row.route,
+    var fr = FrontReq(kind = FrontKind.request, wid = wid, route = row.route, arrived = ref_time_ticks(),
         method = method, path = path, loopback = front_is_loopback(req), slot = slot)
     if (!empty(slot)) {
         fr.action = get_param(req, "action")
