@@ -4835,7 +4835,7 @@ let private CONFIG_KEY_KINDS <- {
     "tts" => "s", "tts_lane" => "s", "tts_voices_dir" => "s", "translate" => "s",
     "ctx" => "i", "max_tokens" => "i", "streams" => "i", "threads" => "i", "team_dispatch" => "s",
     "affinity" => "i", "chunk" => "i", "chunk_idle" => "i", "page_rows" => "i", "prefix" => "i", "prefix_states" => "i", "prefix_state_mb" => "i", "flat" => "b",
-    "mtp" => "b", "rope_scaling" => "s", "rope_scale" => "f", "yarn_orig_ctx" => "i",
+    "mtp" => "b", "mtp_accept" => "s", "draft_confidence" => "f", "mtp_depth" => "i", "rope_scaling" => "s", "rope_scale" => "f", "yarn_orig_ctx" => "i",
     "lcpp_bin" => "s", "models_dir" => "s", "image_mmproj" => "s", "audio_mmproj" => "s", "drafter" => "s", "models" => "a",
     "exchange_url" => "s", "exchange_accept" => "s", "exchange_submit" => "s", "host" => "s"
 }

@@ -166,7 +166,7 @@ struct ServerArgs {
     mtp_accept : string = ""
 
     @clarg_name = "draft-confidence"
-    @clarg_doc = "The block drafter's confidence cut, process-wide (--drafter, DFlash2): a greedy round keeps its drafts while the running product of their selector probabilities stays at or above this, and its verify runs one row a kept draft; 0 (default) takes DASLLAMA_DFLASH_CONFIDENCE, else the trunk's own default (0.5 over a hyper-connection trunk of routed experts, none elsewhere); a negative value keeps every draft."
+    @clarg_doc = "The block drafter's confidence cut, process-wide (--drafter, DFlash2): a greedy round keeps its drafts while the running product of their selector probabilities stays at or above this, and its verify runs one row a kept draft; 0 (default) takes DASLLAMA_DFLASH_CONFIDENCE, else the trunk's own default (0.5 over routed experts - a hyper-connection trunk on any home, any routed trunk on a Vulkan or CUDA home - none elsewhere); a negative value keeps every draft."
     draft_confidence : float = 0.0
 
     @clarg_name = "mtp-depth"
@@ -319,7 +319,7 @@ var private g_cfg_authoritative = false
 let CONFIG_KEYS = fixed_array("model", "port", "host", "quant", "kv_dtype", "metal", "gpu",
     "gpu_stream", "gpu_vram_mb", "asr", "mmproj", "image_mmproj", "audio_mmproj", "drafter", "asr_workers", "tts", "tts_lane", "tts_voices_dir",
     "translate", "ctx", "max_tokens", "streams", "threads", "team_dispatch", "affinity", "chunk", "chunk_idle", "page_rows",
-    "prefix", "prefix_states", "prefix_state_mb", "flat", "mtp", "rope_scaling", "rope_scale", "yarn_orig_ctx", "lcpp_bin", "models_dir", "models")
+    "prefix", "prefix_states", "prefix_state_mb", "flat", "mtp", "mtp_accept", "draft_confidence", "mtp_depth", "rope_scaling", "rope_scale", "yarn_orig_ctx", "lcpp_bin", "models_dir", "models")
 
 def private from_cli(key : string) : bool
     => (g_cfg_sources?[key] ?? "") == "cli"
@@ -590,6 +590,15 @@ def mark_cli_sources(cfg : ServerArgs) {   // nolint:STYLE037,STYLE038 — one f
     if (cli_has_flag("--mtp")) {
         g_cfg_sources["mtp"] = "cli"
     }
+    if (!empty(cfg.mtp_accept)) {
+        g_cfg_sources["mtp_accept"] = "cli"
+    }
+    if (cfg.draft_confidence != 0.0) {
+        g_cfg_sources["draft_confidence"] = "cli"
+    }
+    if (cfg.mtp_depth > 0) {
+        g_cfg_sources["mtp_depth"] = "cli"
+    }
     if (!empty(cfg.rope_scaling)) {
         g_cfg_sources["rope_scaling"] = "cli"
     }
@@ -639,6 +648,9 @@ def private apply_session_keys(root : JsonValue?; var cfg : ServerArgs; auth : b
     cfg_from_toml(root, "prefix_state_mb", cfg.prefix_state_mb, auth)
     cfg_from_toml(root, "flat", cfg.flat, auth)
     cfg_from_toml(root, "mtp", cfg.mtp, auth)
+    cfg_from_toml(root, "mtp_accept", cfg.mtp_accept, auth)
+    cfg_from_toml(root, "draft_confidence", cfg.draft_confidence, auth)
+    cfg_from_toml(root, "mtp_depth", cfg.mtp_depth, auth)
     cfg_from_toml(root, "rope_scaling", cfg.rope_scaling, auth)
     cfg_from_toml(root, "rope_scale", cfg.rope_scale, auth)
     cfg_from_toml(root, "yarn_orig_ctx", cfg.yarn_orig_ctx, auth)
@@ -1005,6 +1017,9 @@ def build_config_surface(cfg : ServerArgs; save_path : string) : string {
         prefix_state_mb = cfg.prefix_state_mb,   // 0 = a quarter of the box's RAM, resolved at init
         flat = cfg.flat,
         mtp = config_mtp_resolved(cfg, gpu),
+        mtp_accept = cfg.mtp_accept,
+        draft_confidence = double(cfg.draft_confidence),
+        mtp_depth = cfg.mtp_depth,
         rope_scaling = cfg.rope_scaling,
         rope_scale = double(cfg.rope_scale),
         yarn_orig_ctx = cfg.yarn_orig_ctx,

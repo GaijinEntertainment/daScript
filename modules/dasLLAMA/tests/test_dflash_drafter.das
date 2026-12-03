@@ -162,7 +162,7 @@ def test_dflash_default_drafts(t : T?) {
     delete dr
 }
 
-[test(description = "The block drafter's confidence cut: a pick's confidence is its share of its position's scored slots' softmax (an empty slot adds nothing), a round keeps the leading drafts whose confidences' running product stays at or above the cut, the setter clamps a negative cut to off, and unset a routed hyper-connection trunk runs its own default cut where every other trunk runs none")]
+[test(description = "The block drafter's confidence cut: a pick's confidence is its share of its position's scored slots' softmax (an empty slot adds nothing), a round keeps the leading drafts whose confidences' running product stays at or above the cut, the setter clamps a negative cut to off, and unset a routed trunk runs its own default cut - a hyper-connection one on any home, any on a discrete home, where the selector's confidences reach the host - where every other trunk runs none")]
 def test_dflash_confidence_cut(t : T?) {
     t |> run("a pick's confidence is its softmax share of the scored slots") @(t : T?) {
         let scores <- [2.0, 1.0, 0.0, -3.4e38]
@@ -206,16 +206,22 @@ def test_dflash_confidence_cut(t : T?) {
         plain.config.n_expert = 8l
         var dense <- Model()
         dense.config.hc_count = 4l
-        t |> equal(dflash_round_cut(hc), DFLASH_HC_CUT, "the routed hyper-connection trunk's own default")
+        t |> equal(dflash_round_cut(hc), DFLASH_ROUTED_CUT, "the routed hyper-connection trunk's own default")
         t |> equal(dflash_round_cut(plain), 0.0, "a routed trunk without hyper-connections keeps every draft")
         t |> equal(dflash_round_cut(dense), 0.0, "as does a hyper-connection trunk without routed experts")
+        t |> equal(dflash_trunk_cut(true, false, "cuda", true), DFLASH_ROUTED_CUT, "a routed trunk on the CUDA home: the default cut")
+        t |> equal(dflash_trunk_cut(true, false, "vulkan", true), DFLASH_ROUTED_CUT, "... and on the Vulkan home")
+        t |> equal(dflash_trunk_cut(true, false, "metal", true), 0.0, "a routed trunk off the discrete homes keeps every draft")
+        t |> equal(dflash_trunk_cut(true, true, "metal", true), DFLASH_ROUTED_CUT, "a hyper-connection routed trunk cuts on any home")
+        t |> equal(dflash_trunk_cut(false, false, "cuda", true), 0.0, "a dense trunk on a discrete home keeps every draft")
+        t |> equal(dflash_trunk_cut(true, true, "cuda", false), 0.0, "no cut where the selector's confidences do not reach the host")
         set_dflash_confidence(0.3)
         t |> equal(dflash_round_cut(hc), 0.3, "a set cut stands over the default")
         t |> equal(dflash_round_cut(plain), 0.3, "... and on a trunk with none")
         set_dflash_confidence(-1.0)
         t |> equal(dflash_round_cut(hc), 0.0, "a negative cut keeps every draft where the default would cut")
         unset_dflash_confidence()
-        t |> equal(dflash_round_cut(hc), DFLASH_HC_CUT, "unset again, the default is back")
+        t |> equal(dflash_round_cut(hc), DFLASH_ROUTED_CUT, "unset again, the default is back")
         delete hc
         delete plain
         delete dense

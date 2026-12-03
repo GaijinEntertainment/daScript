@@ -899,3 +899,30 @@ def test_gpu_spelling_refused(t : T?) {
         t |> equal(effective_gpu(GpuKnobs(gpu = "OFF")), "off")
     }
 }
+
+[test(description = "The speculation knobs are config keys: `mtp_accept`, `draft_confidence` and `mtp_depth` read off the TOML into the server's arguments, show on the GET /config surface with the config as their source, and a config that names none leaves them at their defaults with no source")]
+def test_speculation_config_keys(t : T?) {
+    let path = path_join(test_temp_dir(), "speculation_keys.toml")
+    t |> success(fwrite(path, "mtp_accept = \"exact\"\ndraft_confidence = 0.5\nmtp_depth = 4\n"), "wrote the config")
+    var cfg = ServerArgs(config = path)
+    t |> success(apply_config(cfg), "the config reads")
+    t |> equal(cfg.mtp_accept, "exact", "the acceptance is the config's")
+    t |> equal(cfg.draft_confidence, 0.5, "the confidence cut is the config's")
+    t |> equal(cfg.mtp_depth, 4, "the depth is the config's")
+    var err = ""
+    var js = read_json(build_config_surface(cfg, ""), err)
+    t |> equal(js?["config"]?["mtp_accept"] ?? "", "exact", "the acceptance is on the surface")
+    t |> equal(js?["config"]?["draft_confidence"] ?? 0.0lf, 0.5lf, "the cut is on the surface")
+    t |> equal(js?["config"]?["mtp_depth"] ?? 0, 4, "the depth is on the surface")
+    for (key in fixed_array("mtp_accept", "draft_confidence", "mtp_depth")) {
+        t |> equal(js?["sources"]?[key] ?? "", "toml", "{key}: its source is the config")
+    }
+    unsafe {
+        delete js
+    }
+    t |> success(fwrite(path, "port = 8099\n"), "wrote a config that names none of them")
+    var bare = ServerArgs(config = path)
+    t |> success(apply_config(bare), "the bare config reads")
+    t |> success(empty(bare.mtp_accept) && bare.draft_confidence == 0.0 && bare.mtp_depth == 0, "control: the knobs stay at their defaults")
+    remove(path)
+}
