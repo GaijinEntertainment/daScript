@@ -3326,16 +3326,21 @@ class public LlvmJitVisitor : AstVisitor {
     }
 
     def division_overflow_cond(lval, right : LLVMOpaqueValue?; opType : TypeDeclPtr) : LLVMOpaqueValue? {
-        if (opType.baseType != Type.tInt && opType.baseType != Type.tInt64) {
+        //! true where the left side is the smallest integer and
+        //! the right side is -1: one bit, or one bit per lane
+        if (!opType.isSignedIntegerOrIntVec) {
             panic("division overflow guard on {describe(opType)}")
         }
         let ty = type_to_llvm_type(opType)
-        let intMin = 1ul << uint64(LLVMGetIntTypeWidth(ty) - 1u)
-        var is_min = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntEQ, lval,
-            LLVMConstInt(ty, intMin, 0), "cmp_is_intmin")
-        var is_m1 = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntEQ, right,
-            LLVMConstAllOnes(ty), "cmp_is_minus_one")
-        return LLVMBuildAnd(g_builder, is_min, is_m1, "cmp_div_ovf")
+        let laneTy = opType.isVectorType ? LLVMGetElementType(ty) : ty
+        let intMin = LLVMConstInt(laneTy, 1ul << uint64(LLVMGetIntTypeWidth(laneTy) - 1u), 0)
+        var cond : LLVMOpaqueValue?
+        ir_at(g_builder, null, null) {
+            let smallest = ir(build_broadcast_vector(g_builder, opType, intMin))
+            let minus_one = ir(LLVMConstAllOnes(ty))
+            cond = ((ir(lval) == smallest) & (ir(right) == minus_one)).v
+        }
+        return cond
     }
 
     def check_division_overflow(lval, right : LLVMOpaqueValue?; at : LineInfo; opType : TypeDeclPtr) {
@@ -3344,7 +3349,11 @@ class public LlvmJitVisitor : AstVisitor {
         var check_end = append_basic_block("check_ovf_end")
         LLVMBuildBr(g_builder, check_ovf)
         LLVMPositionBuilderAtEnd(g_builder, check_ovf)
-        LLVMBuildCondBr(g_builder, division_overflow_cond(lval, right, opType), check_true, check_end)
+        var cond = division_overflow_cond(lval, right, opType)
+        if (opType.isVectorType) {
+            cond = reduce_bit_vector(cond, opType.vectorDim, "!=")
+        }
+        LLVMBuildCondBr(g_builder, cond, check_true, check_end)
         LLVMPositionBuilderAtEnd(g_builder, check_true)
         build_exception("division overflow", at)
         LLVMBuildBr(g_builder, check_end)
@@ -3587,7 +3596,7 @@ class public LlvmJitVisitor : AstVisitor {
                 if (!isExprIntNZ(expr.right)) {
                     check_divide_by_0(right, expr.at, opType, string(expr.op))
                 }
-                if (opType.isSignedInteger) {
+                if (opType.isSignedIntegerOrIntVec) {
                     let lval = expr.op == "/" || expr.op == "%" ? left : r2v_left
                     if (expr.op == "%" || expr.op == "%=") {
                         right = LLVMBuildSelect(g_builder, division_overflow_cond(lval, right, opType),
