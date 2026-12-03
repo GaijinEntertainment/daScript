@@ -803,6 +803,110 @@ class CuKqGemvK6 : K6GemvT {
     }
 }
 
+//! the routed experts' gate + up dots, the act and its requant in one dispatch on the one-row step (`KqGemvLeafT.gu_shell`): a
+//! stamp a superblock format, one family - a workgroup an activated Q8_0 block of the hidden rows
+[cuda_dispatch(name = "kq_gemv_k4_gu_cls", kernel = "run", family = "kq_gemv_gu_cls", grid = "wgs", params = "wgs : int64")]
+class CuKqGemvK4Gu : K4GemvT {
+    override GU = true
+
+    [cuda_kernel(local_size_x = 256, name = "kq_gemv_k4_gu_cls_cuda"), arch(at="../ARCHITECTURE_GPU_SHARED_GEMM.md#moe-gate-up-fused")]
+    def run {
+        gu_shell()
+    }
+}
+
+[cuda_dispatch(name = "kq_gemv_k5_gu_cls", kernel = "run", family = "kq_gemv_gu_cls", grid = "wgs", params = "wgs : int64")]
+class CuKqGemvK5Gu : K5GemvT {
+    override GU = true
+
+    [cuda_kernel(local_size_x = 256, name = "kq_gemv_k5_gu_cls_cuda")]
+    def run {
+        gu_shell()
+    }
+}
+
+[cuda_dispatch(name = "kq_gemv_k6_gu_cls", kernel = "run", family = "kq_gemv_gu_cls", grid = "wgs", params = "wgs : int64")]
+class CuKqGemvK6Gu : K6GemvT {
+    override GU = true
+
+    [cuda_kernel(local_size_x = 256, name = "kq_gemv_k6_gu_cls_cuda")]
+    def run {
+        gu_shell()
+    }
+}
+
+[cuda_dispatch(name = "kq_gemv_iq4xs_gu_cls", kernel = "run", family = "kq_gemv_gu_cls", grid = "wgs", params = "wgs : int64")]
+class CuKqGemvIq4xsGu : Iq4xsGemvCudT {
+    override GU = true
+
+    [cuda_kernel(local_size_x = 256, name = "kq_gemv_iq4xs_gu_cls_cuda")]
+    def run {
+        gu_shell()
+    }
+}
+
+[cuda_dispatch(name = "kq_gemv_nv4_gu_cls", kernel = "run", family = "kq_gemv_gu_cls", grid = "wgs", params = "wgs : int64")]
+class CuKqGemvNv4Gu : Nv4GemvPrmtT {
+    override GU = true
+
+    [cuda_kernel(local_size_x = 256, name = "kq_gemv_nv4_gu_cls_cuda")]
+    def run {
+        gu_shell()
+    }
+}
+
+//! the routed down stack's GEMV over the fused gate-up's hidden rows: the superblock leaf reading a Q8_0 feed, a scale a
+//! 32-block (`KqGemvShellT`'s `XB32`), a stamp a superblock format on the plain leaf's family
+[cuda_dispatch(name = "kq_gemv_k4_xb_cls", kernel = "run", family = "kq_gemv_cls", grid = "wgs", params = "wgs : int64")]
+class CuKqGemvK4Xb : K4GemvT {
+    override XB32 = true
+
+    [cuda_kernel(local_size_x = 64, name = "kq_gemv_k4_xb_cls_cuda")]
+    def run {
+        leaf_body()
+    }
+}
+
+[cuda_dispatch(name = "kq_gemv_k5_xb_cls", kernel = "run", family = "kq_gemv_cls", grid = "wgs", params = "wgs : int64")]
+class CuKqGemvK5Xb : K5GemvT {
+    override XB32 = true
+
+    [cuda_kernel(local_size_x = 64, name = "kq_gemv_k5_xb_cls_cuda")]
+    def run {
+        leaf_body()
+    }
+}
+
+[cuda_dispatch(name = "kq_gemv_k6_xb_cls", kernel = "run", family = "kq_gemv_cls", grid = "wgs", params = "wgs : int64")]
+class CuKqGemvK6Xb : K6GemvT {
+    override XB32 = true
+
+    [cuda_kernel(local_size_x = 64, name = "kq_gemv_k6_xb_cls_cuda")]
+    def run {
+        leaf_body()
+    }
+}
+
+[cuda_dispatch(name = "kq_gemv_iq4xs_xb_cls", kernel = "run", family = "kq_gemv_cls", grid = "wgs", params = "wgs : int64")]
+class CuKqGemvIq4xsXb : Iq4xsGemvCudT {
+    override XB32 = true
+
+    [cuda_kernel(local_size_x = 64, name = "kq_gemv_iq4xs_xb_cls_cuda")]
+    def run {
+        leaf_body()
+    }
+}
+
+[cuda_dispatch(name = "kq_gemv_nv4_xb_cls", kernel = "run", family = "kq_gemv_cls", grid = "wgs", params = "wgs : int64")]
+class CuKqGemvNv4Xb : Nv4GemvPrmtT {
+    override XB32 = true
+
+    [cuda_kernel(local_size_x = 64, name = "kq_gemv_nv4_xb_cls_cuda")]
+    def run {
+        leaf_body()
+    }
+}
+
 [cuda_dispatch(name = "kq_gemv_iq2s_cls", kernel = "run", family = "kq_gemv_cls", grid = "wgs", params = "wgs : int64")]
 class CuKqGemvIq2s : Iq2sGemvT {
     [cuda_kernel(local_size_x = 64, name = "kq_gemv_iq2s_cls_cuda")]
@@ -1363,10 +1467,12 @@ class CuMx4GemvN : Blk32GemvRunT {
     }
 }
 
-//! the MXFP4 expert stacks' gate + up dots, the act and its Q8_0 requant in one dispatch on the one-row step (`Mx4GemvGuT`): a
+//! the MXFP4 expert stacks' gate + up dots, the act and its requant in one dispatch on the one-row step (`Blk32GemvGuT`): a
 //! workgroup an activated block of the hidden rows, the gate and up bias rows joined under the slot's expert where the model carries them
 [cuda_dispatch(name = "mx4_gemv_gu_cls", grid = "wgs", params = "wgs : int64")]
-class CuMx4GemvGu : Mx4GemvGuT {
+class CuMx4GemvGu : Blk32GemvGuT {
+    typedef FMT = KqTag_mx4
+
     [cuda_kernel(local_size_x = 256, name = "mx4_gemv_gu_cls_cuda"), arch(at="../ARCHITECTURE_GPU_SHARED_GEMM.md#moe-gate-up-fused")]
     def run {
         gu_body()
@@ -1837,6 +1943,80 @@ def cud_gemv_cls_enc(fmt : int; var s : void?; bufs : uint64 const[6]; var pc : 
         kq_tile_stamp(fmt, CUD_SKIP_B32, "gemv") <| $() {
             tile_enc_cls(s, bufs, pc, wgs)
         }
+    }
+}
+
+let CUD_GU_SHELLS = "gu_cls"   //! the fused routed gate-up shell, the one tail of its ladders
+//! the (format, shell) pairs no fused gate-up stamp serves: the superblock ladder (the per-32 members dropped), then the per-32 one
+let private CUD_GU_SKIP_KQ = "q8 q51 mx4 iq4nl32 q4032 q5032 q20 q10 q40/gu_cls k3/gu_cls iq3s/gu_cls iq3xxs/gu_cls iq4nl/gu_cls k2/gu_cls iq2s/gu_cls iq2xs/gu_cls iq2xxs/gu_cls iq3s4/gu_cls iq1s/gu_cls iq1m/gu_cls tq2/gu_cls tq1/gu_cls"
+let private CUD_GU_SKIP_B32 = "!b32 q8/gu_cls q51/gu_cls iq4nl32/gu_cls q4032/gu_cls q5032/gu_cls q20/gu_cls q10/gu_cls"
+
+//! whether format `fmt` stamps the fused routed gate-up shell on this home
+def cud_gemv_gu_fmt(fmt : int) : bool {
+    let shell = 0
+    return kq_sb(fmt) ? kq_tile_stamped(fmt, CUD_GU_SKIP_KQ, shell, CUD_GU_SHELLS) : kq_tile_stamped(fmt, CUD_GU_SKIP_B32, shell, CUD_GU_SHELLS)
+}
+
+//! the fused routed gate-up stamp of format `fmt` loads
+def cud_gemv_gu_ensure(fmt : int) : bool {   // nolint:STYLE037 - the stamp's ladders, one arm per KqFmt member
+    let shell = 0
+    var r = false
+    if (kq_sb(fmt)) {
+        kq_tile_stamp(fmt, CUD_GU_SKIP_KQ, "gemv", shell, CUD_GU_SHELLS) <| $() {
+            r = tile_ensure()
+        }
+    } else {
+        kq_tile_stamp(fmt, CUD_GU_SKIP_B32, "gemv", shell, CUD_GU_SHELLS) <| $() {
+            r = tile_ensure()
+        }
+    }
+    return r
+}
+
+//! one fused routed gate-up dispatch of format `fmt`: `bufs` is the per-32 family's [wq, ws, gate regions, xq, xs, y, up regions,
+//! gate bias, up bias, slot experts, outq, outs]; a superblock stamp carries no bias rows and takes the grid codebooks at its seventh
+def cud_gemv_gu_enc(fmt : int; var s : void?; bufs : uint64 const[12]; var pc : GemvArgs; wgs : int64) {   // nolint:STYLE037 - the stamp's ladders, one arm per KqFmt member
+    let shell = 0
+    if (kq_sb(fmt)) {
+        var kb = fixed_array(bufs[0], bufs[1], bufs[2], bufs[3], bufs[4], bufs[5], cud_kq_grid(), bufs[6], bufs[10], bufs[11])
+        kq_tile_stamp(fmt, CUD_GU_SKIP_KQ, "gemv", shell, CUD_GU_SHELLS) <| $() {
+            tile_enc(s, kb, pc, wgs)
+        }
+    } else {
+        kq_tile_stamp(fmt, CUD_GU_SKIP_B32, "gemv", shell, CUD_GU_SHELLS) <| $() {
+            tile_enc(s, bufs, pc, wgs)
+        }
+    }
+}
+
+let CUD_XB_SHELLS = "xb_cls"   //! the superblock GEMV over a Q8_0 feed, the one tail of its ladders
+//! the (format, shell) pairs no such stamp serves, the per-32 members dropped: their own GEMV reads the Q8_0 feed
+let private CUD_XB_SKIP = "q8 q51 mx4 iq4nl32 q4032 q5032 q20 q10 q40/xb_cls k3/xb_cls iq3s/xb_cls iq3xxs/xb_cls iq4nl/xb_cls k2/xb_cls iq2s/xb_cls iq2xs/xb_cls iq2xxs/xb_cls iq3s4/xb_cls iq1s/xb_cls iq1m/xb_cls tq2/xb_cls tq1/xb_cls"
+
+//! whether superblock format `fmt` stamps the GEMV over a Q8_0 feed on this home
+def cud_gemv_xb_fmt(fmt : int) : bool {
+    let shell = 0
+    return kq_sb(fmt) && kq_tile_stamped(fmt, CUD_XB_SKIP, shell, CUD_XB_SHELLS)
+}
+
+//! the GEMV over a Q8_0 feed of superblock format `fmt` loads
+def cud_gemv_xb_ensure(fmt : int) : bool {   // nolint:STYLE037 - the stamp's ladder, one arm per KqFmt member
+    let shell = 0
+    var r = false
+    kq_tile_stamp(fmt, CUD_XB_SKIP, "gemv", shell, CUD_XB_SHELLS) <| $() {
+        r = tile_ensure()
+    }
+    return r
+}
+
+//! one GEMV of superblock format `fmt` over `rows` rows against a Q8_0 feed: `bufs` is the family's [wq, ws, regions, xq, xs, y]
+def cud_gemv_xb_enc(fmt : int; var s : void?; bufs : uint64 const[6]; var pc : GemvArgs; rows : int64) {   // nolint:STYLE037 - the stamp's ladder, one arm per KqFmt member
+    let shell = 0
+    pc.lanes_per_row = gemv_lanes_per_row(fmt, int64(pc.n))
+    let wgs = cud_gemv_wgs(rows, pc.lanes_per_row)
+    var kb = fixed_array(bufs[0], bufs[1], bufs[2], bufs[3], bufs[4], bufs[5], cud_kq_grid())
+    kq_tile_stamp(fmt, CUD_XB_SKIP, "gemv", shell, CUD_XB_SHELLS) <| $() {
+        tile_enc(s, kb, pc, wgs)
     }
 }
 

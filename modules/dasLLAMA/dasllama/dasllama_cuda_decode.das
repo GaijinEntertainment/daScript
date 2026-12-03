@@ -217,7 +217,7 @@ struct CudLayer {
     fe1, fe3, fe2 : int
     xe_own : bool           //! the experts read a feed of their own activation class, requantized off the stored normed row (the shared expert's feed is the other class)
     moe_mmq : bool          //! the window's expert pieces on the FP4 expert chain (every stack mx4 or every stack nv4, the MMQ knob on, a card at the rung): the gathered rows as the stacks' FP4 feed over the schedule's s and m columns
-    egu : bool              //! the one-row step's gate + up dots, act and requant in one dispatch (`Mx4GemvGuT`): mx4 gate and up stacks over a per-32 down stack
+    egu : bool              //! the one-row step's gate + up dots, act and requant in one dispatch (`crd_egu_fits`): gate and up stacks of one format with a fused gate-up stamp
     experts_host : bool     //! a routed layer whose experts serve on the host: the router alone runs here, the command cuts after it and resumes on the host's sum
     moe_g4 : bool           //! the gemma-4 routed form: the layer's own FFN triple as the dense branch, the routed feed x under its own pre norm,
                             //! the router over a weightless rms of x under its scale row, the picks' weights under the per-expert down scales, the
@@ -1281,13 +1281,22 @@ def cud_rdec_set_moe_experts(l, router_slot, be1, be3, be2 : int64; fe1, fe3, fe
     L.be1 = be1; L.be3 = be3; L.be2 = be2
     L.fe1 = fe1; L.fe3 = fe3; L.fe2 = fe2
     L.xe_own = L.b1 >= 0l && kq_sb(fe1) != kq_sb(L.f1)
-    L.egu = fe1 == int(KqFmt.mx4) && fe3 == int(KqFmt.mx4) && !kq_sb(fe2) && r.nfe % Q8_BLOCK_ELEMS == 0l && ensure_mx4_gemv_gu_cls()
+    L.egu = crd_egu_fits(r, fe1, fe3, fe2) && cud_gemv_gu_ensure(fe1) && (!kq_sb(fe2) || cud_gemv_xb_ensure(fe2))
     let knob = r.pf_knob != CUDA_MMQ_UNPINNED ? r.pf_knob : crd_mmq_knob()
     L.moe_mmq = knob != CUDA_MMQ_OFF && g_cud.sm >= FP4_RUNG_SM && fe1 == fe3 && fe3 == fe2 && crd_moe_mmq_fits(fe1, r.dim, r.nfe, r.exps_bias)
     if (L.moe_mmq && r.pf_mmq_rows == 0l && r.pf_nk > 0l) {   // a window already sized: the chain's planes now; else at the window's setup
         crd_pf_moe_mmq_setup(r)
     }
     crd_graphs_drop(r)
+}
+
+//! whether a routed layer's gate and up stacks take the fused gate-up stamp at one row: one format with a stamp, the hidden rows
+//! whole Q8_0 blocks, a superblock down stack with a stamp that reads them (`cud_gemv_xb_fmt`), and - on a superblock gate and up,
+//! whose shell carries no bias rows and no clamped act - neither
+[arch(at="../ARCHITECTURE_GPU_SHARED_GEMM.md#moe-gate-up-fused")]
+def crd_egu_fits(r : CudRdec; fe1, fe3, fe2 : int) : bool {
+    return false if (fe1 != fe3 || !cud_gemv_gu_fmt(fe1) || r.nfe % Q8_BLOCK_ELEMS != 0l || (kq_sb(fe2) && !cud_gemv_xb_fmt(fe2)))
+    return !kq_sb(fe1) || (r.dim % KQ_SB_ELEMS == 0l && !r.exps_bias && !r.act_oai)
 }
 
 [arch(at="../ARCHITECTURE_GPU_ASYMMETRIES_CUDA.md#cuda-asymmetries")]
@@ -2366,15 +2375,21 @@ def private crd_moe_tail(r : CudRdec; var s : void?; L : CudLayer; nrows : int64
     }
     if (nrows == 1l && L.egu) {   // the one-row step: the gate and up dots, the act and its requant in one dispatch, a workgroup an activated Q8_0 block
         let a = g_cud_arenas[L.fe1]
-        var pcg = GemvArgs(n = uint(dim), d = uint(nfe), nreg = uint(k), ybase = 0u, act = act_code(r.act_oai, r.is_gelu),
-            bias_on = r.exps_bias ? 1u : 0u, gboff = uint(L.router_slot * r.ne * nfe))
-        enc_mx4_gemv_gu_cls(s, fixed_array(a.wq, a.ws, r.moe_meta1, xq, xs, r.egate, r.moe_meta3, r.moe_gb, r.moe_ub, r.moe_eidx, r.ehq, r.ehs), pcg, k * nfe / Q8_BLOCK_ELEMS)
+        var pcg = GemvArgs(n = uint(dim), d = uint(nfe), nreg = uint(k), ybase = 0u, lanes_per_row = gemv_lanes_per_row(L.fe1, dim),
+            act = act_code(r.act_oai, r.is_gelu), bias_on = r.exps_bias ? 1u : 0u, gboff = uint(L.router_slot * r.ne * nfe))
+        cud_gemv_gu_enc(L.fe1, s, fixed_array(a.wq, a.ws, r.moe_meta1, xq, xs, r.egate, r.moe_meta3, r.moe_gb, r.moe_ub, r.moe_eidx, r.ehq, r.ehs), pcg, k * nfe / Q8_BLOCK_ELEMS)
     } else {
         crd_gemv(s, L.fe1, r.moe_meta1, xq, xs, r.egate, dim, nfe, 0u, k * nrows)
         crd_gemv(s, L.fe3, r.moe_meta3, xq, xs, r.eup, dim, nfe, 0u, k * nrows)
         crd_moe_act(r, s, L, r.egate, r.eup, r.ehq, r.ehs, k * nfe * nrows)
     }
-    crd_gemv(s, L.fe2, r.moe_meta2, r.ehq, r.ehs, r.edown, nfe, dim, 0u, k * nrows)
+    if (nrows == 1l && L.egu && kq_sb(L.fe2)) {   // the fused step's hidden rows are Q8_0 blocks: a superblock down stack reads them through its own stamp, a scale a block
+        let ad = g_cud_arenas[L.fe2]
+        var pcd = GemvArgs(n = uint(nfe), d = uint(dim), nreg = uint(k), ybase = 0u)
+        cud_gemv_xb_enc(L.fe2, s, fixed_array(ad.wq, ad.ws, r.moe_meta2, r.ehq, r.ehs, r.edown), pcd, k * dim)
+    } else {
+        crd_gemv(s, L.fe2, r.moe_meta2, r.ehq, r.ehs, r.edown, nfe, dim, 0u, k * nrows)
+    }
     if (L.moe_g4) {
         var pcg = crd_g4_comb_args(r, L)
         enc_cls_ar_comb_g4(s, fixed_array(r.x, r.moe_ident, r.moe_w, r.edown, r.ffnout, r.norms, r.xb), pcg, nrows)

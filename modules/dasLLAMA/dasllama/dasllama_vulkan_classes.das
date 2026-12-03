@@ -10029,7 +10029,9 @@ class Mx4Batch : Blk32BatchT {
 
 //! bindings 10 and 11 sit at the hazard rail's cap (`SetBits` holds twelve): a thirteenth plane here is a rail change, not a line
 [vk_dispatch(name = "mx4_gemv_gu_cls", grid = "wgs", params = "wgs : int64")]
-class Mx4GemvGu : Mx4GemvGuT {
+class Mx4GemvGu : Blk32GemvGuT {
+    typedef FMT = KqTag_mx4
+
     [spirv_kernel(local_size_x = 256, name = "mx4_gemv_gu_cls_spv"), arch(at="../ARCHITECTURE_GPU_VULKAN_MOE.md#resident-moe-token")]
     def run {
         gu_body()

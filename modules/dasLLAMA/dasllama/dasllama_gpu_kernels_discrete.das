@@ -1217,8 +1217,7 @@ def mx4_sdot(nib, x : uint) : int {
 }
 
 [ |> template_struct_instance]
-class template Mx4GemvGuT : Blk32GemvT {
-    typedef FMT = KqTag_mx4
+class template Blk32GemvGuT : Blk32GemvT {
     @ssbo @binding = 6 regions3 : array<uint>   //! the up stack's (rel_wblock, xblock) pairs per slot
     @ssbo @binding = 7 @role = "weight" gb : array<float>   //! the gate-bias plane ([ne x d] rows a layer), read under `bias_on`
     @ssbo @binding = 8 @role = "weight" ub : array<float>   //! ... and the up-bias plane
@@ -1370,6 +1369,7 @@ class template KqGemvShellT : KqGemvBase {
     @template_constant NCMAX : int = 8   //!< the columns the N-column shell's stamp carries (4 or 8): a narrower stamp holds fewer accumulators, so more of its groups run at once
     @template_constant KROT : bool = false   //!< the alternate N-column walk: lane group g starts its blocks g steps in and wraps, so the groups of a workgroup read different columns at once
     @template_constant SITE_SCALE : bool = false   //!< the plane has a scale `blk_decode` leaves out: a shell multiplies a stored row by `plane_site_scale`
+    @template_constant XB32 : bool = false   //!< the activation's scales are a 32-block's (a Q8_0 feed), a superblock's otherwise: the routed down stack's read of the fused gate-up's hidden rows
 
     //! fills wl / wh with the lo / hi int8 quads (x's lo / hi words), returns (A_lo, B_lo, A_hi, B_hi): the block adds axs x (A_lo dot_lo + B_lo bsum_lo + A_hi dot_hi + B_hi bsum_hi)
     def override blk_decode(wsb, blk : uint; var wl : uint4&; var wh : uint4&) : float4 => float4(0.0)
@@ -1433,7 +1433,11 @@ class template KqGemvShellT : KqGemvBase {
             let bhi = sdot4(xh.x, KQC_ONES) + sdot4(xh.y, KQC_ONES) + sdot4(xh.z, KQC_ONES) + sdot4(xh.w, KQC_ONES)
             f = mad(terms.w, float(bhi), mad(terms.y, float(blo), f))
         }
-        return axs[xsb] * f
+        static_if (XB32) {
+            return axs[xsb * 8u + blk] * f
+        } else {
+            return axs[xsb] * f
+        }
     }
 
     def override blk_contrib(wsb, blk, xsb : uint) : float {
