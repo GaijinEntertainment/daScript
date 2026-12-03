@@ -203,11 +203,15 @@ the strict-warning compile of the default targets.
 
 Both configure Ninja in `build/`. `build_windows_relwithdebinfo_nightly` builds RelWithDebInfo
 and its `Test` step runs `run_build_sanitizers`; `build_windows_release_llvm_nightly` builds
-Release and its `Test` step runs `run_build`, retried as `run_build_isolated` when it fails.
+Release and its `Test` step runs `run_build`, retried as `run_build_isolated` when it fails. It is
+a matrix over `DAS_CPP_EXCEPTIONS` (`OFF`, `ON`); the `ON` job also runs `run_tests_jit_in_memory`
+(step `Test: in-memory JIT`): JIT code stays in memory and a panic is a C++ throw that unwinds
+through it. That needs Windows to mirror; on Linux and mac the unwinder finds JIT frames on its own.
 
 | CI step | Local mirror | Notes |
 |---|---|---|
 | Test | `cmake --build build --config <type> --target <lane>` | the job's build type and lane target, named above |
+| Test: in-memory JIT | `cmake --build build --config Release --target run_tests_jit_in_memory` | exceptions `ON` job only |
 | Build time by target | `python3 ci/ninja_log_report.py build/.ninja_log` | red or green; what it prints is in the build matrix table |
 
 ## nightly.yml - build_windows_mingw

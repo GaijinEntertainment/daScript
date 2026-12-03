@@ -255,6 +255,15 @@ jobs:
     if: needs.pre_job.outputs.nightly == 'true'
     runs-on: windows-latest
     timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - exceptions: 'OFF'
+            slot: ''
+          - exceptions: 'ON'
+            slot: '-eh'
+    name: build_windows_release_llvm_nightly (exceptions ${{ matrix.exceptions }})
     permissions:
       contents: read
       actions: write
@@ -318,8 +327,8 @@ jobs:
       uses: actions/cache/restore@v4
       with:
         path: ${{ runner.temp }}/sccache
-        key: sccache-windows-64-Release-llvm@${{ github.run_id }}
-        restore-keys: sccache-windows-64-Release-llvm@
+        key: sccache-windows-64-Release-llvm${{ matrix.slot }}@${{ github.run_id }}
+        restore-keys: sccache-windows-64-Release-llvm${{ matrix.slot }}@
 
     - name: "Build: Daslang Release with LLVM"
       run: |
@@ -330,12 +339,17 @@ jobs:
           -DCMAKE_C_COMPILER_LAUNCHER=sccache \
           -DCMAKE_CXX_COMPILER_LAUNCHER=sccache \
           -DDAS_LLVM_DISABLED=${{ env.das_llvm_disabled }} \
+          -DDAS_CPP_EXCEPTIONS=${{ matrix.exceptions }} \
           -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
 
     - name: "Test"
       run: |
         cmake --build ./build --config Release --target run_build --parallel \
           || cmake --build ./build --config Release --target run_build_isolated --parallel
+
+    - name: "Test: in-memory JIT"
+      if: matrix.exceptions == 'ON'
+      run: cmake --build ./build --config Release --target run_tests_jit_in_memory --parallel
 
     - name: "Build time by target"
       if: ${{ !cancelled() }}
@@ -346,13 +360,13 @@ jobs:
       uses: actions/cache/save@v4
       with:
         path: ${{ runner.temp }}/sccache
-        key: sccache-windows-64-Release-llvm@${{ github.run_id }}
+        key: sccache-windows-64-Release-llvm${{ matrix.slot }}@${{ github.run_id }}
 
     - name: "Prune older sccache slots"
       if: ${{ !cancelled() && github.ref == 'refs/heads/master' }}
       env:
         GH_TOKEN: ${{ github.token }}
-        SCKEY: sccache-windows-64-Release-llvm@
+        SCKEY: sccache-windows-64-Release-llvm${{ matrix.slot }}@
       run: |
         # best effort, and the newest entry survives whatever this run saved: a save that produced
         # nothing must not wipe the last good slot, and a listing hiccup must not fail the lane
