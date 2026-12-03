@@ -901,7 +901,7 @@ namespace das {
             return;
         }
         if (argVoid) {
-            if (!arg->rtti_isNullPtr()) {
+            if (!arg->rtti_isNullPtr() && !relaxedVoidPointer) {
                 error("can't pass " + describeType(arg->type) + " to a parameter of type " + describeType(paramType),
                       "a void? value becomes a typed pointer only through reinterpret", "",
                       at, CompilationError::invalid_argument_type);

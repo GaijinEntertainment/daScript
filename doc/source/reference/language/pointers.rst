@@ -385,6 +385,9 @@ else names a type:
     var untyped : void? = null
     read_leaf(untyped)                       // error: a void? value needs reinterpret
 
+``options relaxed_void_pointer = true`` lets such an argument pass to a typed pointer
+parameter, as code written before this rule expects.
+
 A typed pointer variable binds to a ``var p : void?&`` parameter only inside
 ``unsafe``, because the callee can store a pointer of any type into it.
 

@@ -261,7 +261,8 @@ meets, and is `void?` only when nothing else names a type. A typed pointer varia
 `fixed_array(null, p)` and `[null, p]` take `p`'s type, and a literal of nulls alone takes the
 pointer type of the variable, field, assignment or `return` it initializes
 (`var a : int? [2] = fixed_array(null, null)`); as a call argument it stays `void?[2]` - write
-`fixed_array<int?>(null, null)`.
+`fixed_array<int?>(null, null)`. `options relaxed_void_pointer = true` lets a `void?` argument
+pass to a typed pointer parameter, as code written before `error[30107]` expects.
 
 **A `void?` carries no stride, so arithmetic on one is refused outright** - `error[30950]
 operations on 'void' pointers are prohibited`, even inside `unsafe`. Do byte math on `intptr(p)`,
