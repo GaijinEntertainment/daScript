@@ -2100,7 +2100,7 @@ def private crd_topk_args(r : CudRdec; L : CudLayer) : GkTopKArgs {
 }
 
 def private crd_moe_act(r : CudRdec; var s : void?; L : CudLayer; gate, up, outq, outs : uint64; slot_elems : int64) {
-    let dkq = kq_sb(L.fe2)
+    let dkq = kq_sb(L.fe2) && !L.egu   // a layer whose one-row step fuses gate and up feeds its down stack Q8_0 blocks at every row count
     var pca = ActArgs(nelem = uint(slot_elems), act = act_code(r.act_oai, r.is_gelu), nblk = uint(slot_elems / kq_unit(dkq)),
         bias_on = r.exps_bias ? 1u : 0u, gboff = uint(L.router_slot * r.ne * r.nfe), brow = uint(r.nfe))
     if (r.exps_bias) {   // the picks' gate and up bias rows join before the activation (`ActRqBT`), the slots' experts the top-k wrote
@@ -2383,10 +2383,10 @@ def private crd_moe_tail(r : CudRdec; var s : void?; L : CudLayer; nrows : int64
         crd_gemv(s, L.fe3, r.moe_meta3, xq, xs, r.eup, dim, nfe, 0u, k * nrows)
         crd_moe_act(r, s, L, r.egate, r.eup, r.ehq, r.ehs, k * nfe * nrows)
     }
-    if (nrows == 1l && L.egu && kq_sb(L.fe2)) {   // the fused step's hidden rows are Q8_0 blocks: a superblock down stack reads them through its own stamp, a scale a block
+    if (L.egu && kq_sb(L.fe2)) {   // the layer's hidden rows are Q8_0 blocks, the fused step's and the N-row act's alike: a superblock down stack reads them through its own stamp, a scale a block, so a row reads the same at any row count
         let ad = g_cud_arenas[L.fe2]
-        var pcd = GemvArgs(n = uint(nfe), d = uint(dim), nreg = uint(k), ybase = 0u)
-        cud_gemv_xb_enc(L.fe2, s, fixed_array(ad.wq, ad.ws, r.moe_meta2, r.ehq, r.ehs, r.edown), pcd, k * dim)
+        var pcd = GemvArgs(n = uint(nfe), d = uint(dim), nreg = uint(k * nrows), ybase = 0u)
+        cud_gemv_xb_enc(L.fe2, s, fixed_array(ad.wq, ad.ws, r.moe_meta2, r.ehq, r.ehs, r.edown), pcd, k * nrows * dim)
     } else {
         crd_gemv(s, L.fe2, r.moe_meta2, r.ehq, r.ehs, r.edown, nfe, dim, 0u, k * nrows)
     }

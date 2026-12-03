@@ -861,6 +861,170 @@ def test_cud_kq_gemv_family(t0 : T?) {
     }
 }
 
+//! the formats this home stamps the fused routed gate-up shell for, and the superblock GEMV over a Q8_0 feed
+let private CUD_GU_FMTS = fixed_array(int(KqFmt.k4), int(KqFmt.k5), int(KqFmt.k6), int(KqFmt.iq4xs), int(KqFmt.nv4))
+
+//! one shape of the fused gate-up stamp of `fmt`: `nreg` slots of `d` hidden rows over an `nsb`-superblock feed, a slot a plane;
+//! `oracle` holds the gate rows to the CPU oracle too (a shape of few rows: among thousands one cancels to near zero)
+def private gu_case(t : T?; fmt, d, nreg, nsb : int; oracle : bool) {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        let rows = nreg * d
+        let nblk = rows / 32
+        let n = nsb * 256
+        let tag = "{kq_fmt_of_slot(fmt)} gu {nreg} x {d} over {n}"
+        var inscope wsh <- kq_ws_plane(fmt, kq_ws_words(fmt, 2 * rows * nsb), 3u, 91u, d * nsb)
+        var f <- kq_gemv_fix(fmt, 2 * nreg, d, nsb, 4441u, wsh, nsb, 64, 23u, 17u, 0.5, 0.25, 5)   //! the gate stack's slots, then the up stack's
+        var inscope rg <- [for (i in range(nreg * 2)); f.regs[i]]
+        var inscope ru <- [for (i in range(nreg * 2)); f.regs[nreg * 2 + i]]
+        var inscope y_g <- kq_gemv_oracle(fmt, f.wqh, f.wsh, f.xqh, f.xsh, rg, n, d, nreg)
+        var s = g_cud.stream
+        var bufs = fixed_array(buf_upload(f.wqh, s), buf_upload(f.wsh, s), buf_upload(rg, s), buf_upload(ru, s), buf_upload(f.xqh, s), buf_upload(f.xsh, s),
+            buf_fill(rows, Y_SENTINEL, s), buf_fill(rows, Y_SENTINEL, s), buf_fill(rows, Y_SENTINEL, s),
+            buf_fill(rows / 4, I8_SENTINEL_BITS, s), buf_fill(nblk, NAN_SENTINEL_BITS, s), buf_fill(rows / 4, I8_SENTINEL_BITS, s), buf_fill(nblk, NAN_SENTINEL_BITS, s),
+            buf_fill(16, 0u, s))
+        let wq = bufs[0]
+        let ws = bufs[1]
+        let prg = bufs[2]
+        let pru = bufs[3]
+        let xq = bufs[4]
+        let xs = bufs[5]
+        let yg = bufs[6]       //! the fused run's gate rows
+        let yg2 = bufs[7]      //! the split path's gate rows
+        let yu = bufs[8]       //! ... and its up rows
+        let oq = bufs[9]
+        let os = bufs[10]
+        let oq2 = bufs[11]
+        let os2 = bufs[12]
+        let none = bufs[13]    //! the bias planes and the slot experts a superblock stamp never reads
+        var pcg = GemvArgs(n = uint(n), d = uint(d), nreg = uint(nreg), ybase = 0u, lanes_per_row = gemv_lanes_per_row(fmt, int64(n)), act = ACT_GELU)
+        cud_gemv_gu_enc(fmt, s, fixed_array(wq, ws, prg, xq, xs, yg, pru, none, none, none, oq, os), pcg, int64(nblk))
+        t |> success(cud_sync(), "{tag}: the fused launch completes ({cuda_last_error()})")
+        var inscope y <- buf_download(yg, rows, type<float>)
+        if (oracle) {
+            check_rows(t, "{tag}: the gate rows vs the CPU oracle", y, y_g, BAR_APPROX_CTRL, 1)
+        }
+        var pc = GemvArgs(n = uint(n), d = uint(d), nreg = uint(nreg), ybase = 0u)
+        var pca = ActArgs(nelem = uint(rows), act = ACT_GELU, nblk = uint(nblk))
+        cud_gemv_enc(fmt, s, fixed_array(wq, ws, prg, xq, xs, yg2), pc, int64(rows))
+        cud_gemv_enc(fmt, s, fixed_array(wq, ws, pru, xq, xs, yu), pc, int64(rows))
+        cud_actrq_enc(s, fixed_array(yg2, yu, oq2, os2), false, pca, int64(rows))
+        t |> success(cud_sync(), "{tag}: the split path's launches complete ({cuda_last_error()})")
+        var inscope y2 <- buf_download(yg2, rows, type<float>)
+        let badg = mismatch_exact(y, y2)
+        t |> success(badg == 0, "{tag}: the gate rows are the gate GEMV's bit for bit ({badg} of {rows} differ)")
+        var inscope q1 <- buf_download(oq, rows / 4, type<uint>)
+        var inscope s1 <- buf_download(os, nblk, type<uint>)
+        var inscope q2 <- buf_download(oq2, rows / 4, type<uint>)
+        var inscope s2 <- buf_download(os2, nblk, type<uint>)
+        let unwritten = words_at(q1, I8_SENTINEL_BITS)
+        t |> success(unwritten.n == 0, "{tag}: the fused run writes every quant word ({unwritten.n} left at the sentinel, the first at {unwritten.at})")
+        let dq = words_differ(q1, q2)
+        let dsc = words_differ(s1, s2)
+        t |> success(dq.n == 0 && dsc.n == 0, "{tag}: the hidden rows are the split path's word for word ({dq.n} of {rows / 4} quant words and {dsc.n} of {nblk} scales differ, the first at {dq.at} / {dsc.at})")
+        cud_actrq_enc(s, fixed_array(yu, yg2, oq2, os2), false, pca, int64(rows))   //! the control: the act over the two rows swapped - the dots run to thousands, where a row of one sign and its partner of the other tell the orders apart
+        t |> success(cud_sync(), "{tag}: the control's launch completes ({cuda_last_error()})")
+        var inscope q3 <- buf_download(oq2, rows / 4, type<uint>)
+        let dctl = words_differ(q1, q3)
+        t |> success(dctl.n > 0, "{tag}: the act over the up rows in the gate's place differs ({dctl.n} quant words): the word compare tells two hidden rows apart")
+        cuda_mem_free(bufs)
+        delete f
+    }
+}
+
+[test(description = "The fused routed gate-up stamp (Q4_K, Q5_K, Q6_K, IQ4_XS, NVFP4) lands its gate rows bit for bit the gate GEMV's - within 2e-3 of the CPU oracle under a poison control at 3 slots of 64 rows - and the activated hidden rows' Q8_0 blocks word for word the split path's (two GEMVs and the act requant) there and at 8 slots of 512, the act over the two rows swapped differing.")]
+def test_cud_kq_gemv_gu(t0 : T?) {
+    t0 |> run("CUDA fused kq gate + up + act == the split path, its gate rows the CPU oracle") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            if (!(ensure_q8_gemv_cls() && ensure_q8_actrq_cls())) {
+                t |> skip("no CUDA device with NVRTC")
+                return
+            }
+            for (fmt in CUD_GU_FMTS) {
+                if (!(cud_gemv_gu_fmt(fmt) && cud_gemv_gu_ensure(fmt) && cud_gemv_ensure(fmt))) {
+                    t |> failure("{kq_fmt_of_slot(fmt)}: the fused gate-up stamp or its GEMV leaf did not build on a live device")
+                    continue
+                }
+                gu_case(t, fmt, 64, 3, 11, true)    //! two blocks a slot over the 26B's routed feed
+                gu_case(t, fmt, 512, 8, 8, false)   //! the 35B's routed step
+            }
+        } else {
+            t |> skip("dasVulkan not present: the kq oracle runs its leaves on the CPU")
+        }
+    }
+}
+
+//! one width of the superblock GEMV of `fmt` over a Q8_0 feed: two regions of three rows over `nsb` superblocks
+def private xb_case(t : T?; fmt, nsb : int) {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        let d = 3
+        let nreg = 2
+        let rows = nreg * d
+        let n = nsb * 256
+        let tag = "{kq_fmt_of_slot(fmt)} over a Q8_0 feed, n {n}"
+        var inscope wsh <- kq_ws_plane(fmt, kq_ws_words(fmt, rows * nsb), 1u, uint(fmt) * 13u, d * nsb)
+        var f <- kq_gemv_fix(fmt, nreg, d, nsb, uint(fmt) * 77777u, wsh, nsb, 64, 31u, 5u, 0.5, 0.25, 7)
+        var inscope xs_eq <- [for (i in range(nsb * 8)); f.xsh[i / 8]]                                  //! a superblock's scale at each of its blocks
+        var inscope xs_blk <- [for (i in range(nsb * 8)); f.xsh[i / 8] * (0.5 + 0.25 * float(i % 8))]   //! a scale a block, eight values a superblock
+        var inscope xs_first <- [for (j in range(nsb)); xs_blk[j * 8]]                                  //! the control's superblock scale: its first block's
+        var inscope y_ref : array<float>
+        y_ref |> resize(rows)
+        for (b in range(8)) {   // the oracle a block at a time: every other block's quants zero, the block's own scale the superblock's
+            var inscope xq_b <- [for (w, i in f.xqh, count()); (i % 64) / 8 == b ? w : 0u]
+            var inscope xs_b <- [for (j in range(nsb)); xs_blk[j * 8 + b]]
+            var inscope y_b <- kq_gemv_oracle(fmt, f.wqh, f.wsh, xq_b, xs_b, f.regs, n, d, nreg)
+            for (acc, v in y_ref, y_b) {
+                acc += v
+            }
+        }
+        var s = g_cud.stream
+        var bufs = fixed_array(buf_upload(f.wqh, s), buf_upload(f.wsh, s), buf_upload(f.regs, s), buf_upload(f.xqh, s),
+            buf_upload(f.xsh, s), buf_upload(xs_eq, s), buf_upload(xs_blk, s), buf_upload(xs_first, s),
+            buf_fill(rows, Y_SENTINEL, s), buf_fill(rows, Y_SENTINEL, s), buf_fill(rows, Y_SENTINEL, s), buf_fill(rows, Y_SENTINEL, s))
+        var pc = GemvArgs(n = uint(n), d = uint(d), nreg = uint(nreg), ybase = 0u)
+        cud_gemv_enc(fmt, s, fixed_array(bufs[0], bufs[1], bufs[2], bufs[3], bufs[4], bufs[8]), pc, int64(rows))       // the plain leaf over the Q8_K feed
+        cud_gemv_xb_enc(fmt, s, fixed_array(bufs[0], bufs[1], bufs[2], bufs[3], bufs[5], bufs[9]), pc, int64(rows))    // the same scales a block
+        cud_gemv_xb_enc(fmt, s, fixed_array(bufs[0], bufs[1], bufs[2], bufs[3], bufs[6], bufs[10]), pc, int64(rows))   // a scale a block
+        cud_gemv_enc(fmt, s, fixed_array(bufs[0], bufs[1], bufs[2], bufs[3], bufs[7], bufs[11]), pc, int64(rows))      // the control
+        t |> success(cud_sync(), "{tag}: the launches complete ({cuda_last_error()})")
+        var inscope y_plain <- buf_download(bufs[8], rows, type<float>)
+        var inscope y_eq <- buf_download(bufs[9], rows, type<float>)
+        var inscope y_blk <- buf_download(bufs[10], rows, type<float>)
+        var inscope y_first <- buf_download(bufs[11], rows, type<float>)
+        let unstored = sentinel_rows(y_eq)
+        t |> success(unstored.n == 0, "{tag}: every row stored ({unstored.n} at the sentinel, the first at {unstored.at})")
+        let bad = mismatch_exact(y_eq, y_plain)
+        t |> success(bad == 0, "{tag}: under scales equal across each superblock the rows are the plain leaf's bit for bit ({bad} of {rows} differ)")
+        check_rows(t, "{tag}: a scale a block vs the CPU oracle summed a block at a time", y_blk, y_ref, BAR_APPROX_CTRL, 1)
+        let off = mismatch_approx(y_first, y_blk)
+        t |> success(off > 0, "{tag}: the plain leaf under each superblock's first scale sits outside the bar ({off} of {rows} rows): the block scales are read")
+        cuda_mem_free(bufs)
+        delete f
+    }
+}
+
+[test(description = "The superblock GEMV over a Q8_0 feed (Q4_K, Q5_K, Q6_K, IQ4_XS, NVFP4) reads a scale a 32-block at 256, 512 and 5120 wide: under scales equal across each superblock its rows are the plain leaf's bit for bit, under scales that differ block to block they match the CPU oracle summed a block at a time within 2e-3 under a poison control, and the plain leaf's rows under a superblock's first scale sit outside that bar.")]
+def test_cud_kq_gemv_xb(t0 : T?) {
+    t0 |> run("CUDA kq GEMV over a Q8_0 feed == the plain leaf under equal scales, the CPU oracle a block at a time") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            if (!ensure_q8_gemv_cls()) {
+                t |> skip("no CUDA device with NVRTC")
+                return
+            }
+            for (fmt in CUD_GU_FMTS) {
+                if (!(cud_gemv_xb_fmt(fmt) && cud_gemv_xb_ensure(fmt) && cud_gemv_ensure(fmt))) {
+                    t |> failure("{kq_fmt_of_slot(fmt)}: the Q8_0-feed stamp or the plain leaf did not build on a live device")
+                    continue
+                }
+                for (nsb in fixed_array(1, 2, 20)) {
+                    xb_case(t, fmt, nsb)
+                }
+            }
+        } else {
+            t |> skip("dasVulkan not present: the kq oracle runs its leaves on the CPU")
+        }
+    }
+}
+
 let private BAR_APPROX_CTRL = Bar(rel = APPROX_REL, poison_of_max = true, poison_abs = 0.5)   //! the Vulkan cells' approximate bar with its poison control
 
 //! the words of two device planes that differ, and the first such word (-1 where none)
