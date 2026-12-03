@@ -933,10 +933,17 @@ def public cuda_moe_fp4_rows_say(env : VulkanEnv; fp4_layers : int64) {
 
 //! DASLLAMA_CUDA_MOE_GU in `env` said at the CUDA driver's load on a model with `gu_layers` routed layers whose stacks take the fused gate-up stamp
 def public cuda_moe_gu_say(env : VulkanEnv; gu_layers : int64) {
-    if (gu_layers > 0l && env.cuda_moe_gu == 0l) {
+    return if (gu_layers <= 0l)
+    if (env.cuda_moe_gu == CUDA_MOE_GU_SPLIT) {
         to_log(LOG_INFO, "dasLLAMA cuda tier: DASLLAMA_CUDA_MOE_GU=0 - the one-row routed step runs the gate GEMV, the up GEMV and the act as three dispatches on {gu_layers} routed layers (unset it, or set it to 1, for the fused gate-up stamp)\n")
+    } elif (env.cuda_moe_gu == CUDA_MOE_GU_MERGED) {
+        to_log(LOG_INFO, "dasLLAMA cuda tier: DASLLAMA_CUDA_MOE_GU=2 - the routed gate and up ride one GEMV, the gate slots' rows then the up slots', on {gu_layers} routed layers (unset it, or set it to 1, for the fused gate-up stamp)\n")
     }
 }
+
+let CUDA_MOE_GU_SPLIT = 0l    //! DASLLAMA_CUDA_MOE_GU: the gate GEMV, the up GEMV and the act as three dispatches
+let CUDA_MOE_GU_FUSED = 1l    //! ... the one-row step on the fused gate-up stamp
+let CUDA_MOE_GU_MERGED = 2l   //! ... one GEMV over the gate slots' rows then the up slots'
 
 //! a home's decode tile knob at 0 said at the block drafter's attach, where it leaves a drafter with dense layers at a head
 //! of 128 (`dense_h128`) on the scalar tiles: `knob` the env spelling, `value` its value

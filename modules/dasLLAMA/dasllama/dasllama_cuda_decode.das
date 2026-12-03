@@ -1222,7 +1222,7 @@ def cud_rdec_prepare_moe(ne, k, nfe, nsh, n_moe : int64; sh_gated, norm_topk, is
     r.moe_db = cud_rows_or_zero(dbias, dim)
     r.moe_ds = empty(dscale) ? cud_dev_zeroed(256l) : buf_upload(dscale, g_cud.stream)   // the gemma-4 per-expert down scales, [n_moe x ne]; else a zero row the top-k binds and never reads
     r.moe_ident = cud_ramp(RDEC_ROUTED_SLOTS)
-    r.moe_meta1 = cud_dev_zeroed(RDEC_ROUTED_SLOTS * 8l)
+    r.moe_meta1 = cud_dev_zeroed(RDEC_ROUTED_SLOTS * 16l)   // the gate records, and room behind them for the up records where one GEMV reads both (`crd_gu_merged_on`)
     r.moe_meta3 = cud_dev_zeroed(RDEC_ROUTED_SLOTS * 8l)
     r.moe_meta2 = cud_dev_zeroed(RDEC_ROUTED_SLOTS * 8l)
     let sh = cuda_mem_alloc_host_mapped(16ul)
@@ -1241,7 +1241,7 @@ def cud_rdec_prepare_moe(ne, k, nfe, nsh, n_moe : int64; sh_gated, norm_topk, is
     r.moe_dlog = cud_dev_zeroed(ner * 4l * nb)
     r.moe_xq = cud_dev_zeroed(dim * nb)
     r.moe_xs = cud_dev_zeroed((dim / Q8_BLOCK_ELEMS) * 4l * nb)
-    r.egate = cud_dev_zeroed(nb * k * nfe * 4l)
+    r.egate = cud_dev_zeroed(nb * k * nfe * 8l)   // the gate rows, and room behind them for the up rows of the merged GEMV
     r.eup = cud_dev_zeroed(nb * k * nfe * 4l)
     r.ehq = cud_dev_zeroed(nb * k * nfe)
     r.ehs = cud_dev_zeroed((nb * k * nfe / Q8_BLOCK_ELEMS) * 4l)
@@ -1373,9 +1373,11 @@ def private crd_knobs_say(r : CudRdec) {
     var wide = 0l
     var fp4 = 0l
     var gu = 0l
+    var same = 0l   // the routed layers whose gate and up stacks share a format: the merged GEMV's
     for (L in r.layers) {
         fp4 += L.moe_mmq ? 1l : 0l
         gu += L.egu ? 1l : 0l
+        same += L.moe && !L.experts_host && L.fe1 == L.fe3 ? 1l : 0l
         continue if (L.recurrent)
         let flat = L.window == 0l
         let big = L.hs == 512l || L.hs == 256l
@@ -1387,7 +1389,7 @@ def private crd_knobs_say(r : CudRdec) {
     }
     cuda_attn_knobs_say(g_env_vulkan, tile, far, wide, CRD_TILE_SPLIT_MAX)
     cuda_moe_fp4_rows_say(g_env_vulkan, fp4)
-    cuda_moe_gu_say(g_env_vulkan, gu)
+    cuda_moe_gu_say(g_env_vulkan, g_env_vulkan.cuda_moe_gu == CUDA_MOE_GU_MERGED ? same : gu)
 }
 
 def cud_rdec_set_cls(cls_block : int64; cls_fmt : int; cap : float; supp : array<int64>) {
@@ -2208,9 +2210,15 @@ def set_cuda_moe_gu(on : int64) {
     }
 }
 
-//! whether layer `L`'s routed step runs on the fused gate-up stamp: its stacks take the stamp (`crd_egu_fits`) and the knob is on
-def private crd_egu_on(L : CudLayer) : bool =>
-    L.egu && (g_crd_moe_gu >= 0l ? g_crd_moe_gu : g_env_vulkan.cuda_moe_gu) != 0l
+//! the routed gate and up form asked: the pin, else the environment's word
+def private crd_moe_gu_mode() : int64 => g_crd_moe_gu >= 0l ? g_crd_moe_gu : g_env_vulkan.cuda_moe_gu
+
+//! whether layer `L`'s routed step runs on the fused gate-up stamp: its stacks take the stamp (`crd_egu_fits`) and the knob asks it
+def private crd_egu_on(L : CudLayer) : bool => L.egu && crd_moe_gu_mode() == CUDA_MOE_GU_FUSED
+
+//! whether layer `L`'s routed gate and up ride one GEMV - the gate slots' rows, then the up slots' - at any row count: one
+//! format, so one arena and one leaf serve both stacks, and the knob asks it
+def private crd_gu_merged_on(L : CudLayer) : bool => L.fe1 == L.fe3 && crd_moe_gu_mode() == CUDA_MOE_GU_MERGED
 
 //! -1: the environment's word (DASLLAMA_CUDA_MOE_FP4_ROWS), itself -1 for the driver's rule (`crd_moe_form`), which reads the experts the last step of the width touched
 var private g_crd_moe_fp4_rows = -1l
@@ -2385,7 +2393,10 @@ def private crd_moe_tail(r : CudRdec; var s : void?; L : CudLayer; nrows : int64
     }
     crd_router_rows(r, s, L, nrows)
     var pct = crd_topk_args(r, L)
-    cud_topk_n_enc(r.ne, s, fixed_array(r.moe_dlog, r.moe_meta1, r.moe_meta3, r.moe_meta2, r.moe_w, r.moe_ds, r.moe_rb, r.moe_eidx), pct, nrows)
+    let merged = crd_gu_merged_on(L) && !crd_moe_wide(r, L, nrows)
+    let meta3 = merged ? r.moe_meta1 + uint64(k * nrows * 8l) : r.moe_meta3   // merged: the up records right behind the gate records, one list of rows
+    let eup = merged ? r.egate + uint64(k * nrows * nfe * 4l) : r.eup         // ... and the up rows right behind the gate rows
+    cud_topk_n_enc(r.ne, s, fixed_array(r.moe_dlog, r.moe_meta1, meta3, r.moe_meta2, r.moe_w, r.moe_ds, r.moe_rb, r.moe_eidx), pct, nrows)
     if (nrows > 1l && L.router_slot == r.n_moe / 2l && r.share_dev != 0ul && k * nrows <= int64(MOE_SHARE_SLOTS) && ensure_moe_share_cls()) {
         var pcsh = MoeShareArgs(nslots = uint(k * nrows))   // the middle routed layer speaks for the step: how far its rows share experts
         enc_moe_share_cls(s, fixed_array(r.moe_eidx, r.share_dev), pcsh, 1l)
@@ -2399,6 +2410,9 @@ def private crd_moe_tail(r : CudRdec; var s : void?; L : CudLayer; nrows : int64
         var pcg = GemvArgs(n = uint(dim), d = uint(nfe), nreg = uint(k), ybase = 0u, lanes_per_row = gemv_lanes_per_row(L.fe1, dim),
             act = act_code(r.act_oai, r.is_gelu), bias_on = r.exps_bias ? 1u : 0u, gboff = uint(L.router_slot * r.ne * nfe))
         cud_gemv_gu_enc(L.fe1, s, fixed_array(a.wq, a.ws, r.moe_meta1, xq, xs, r.egate, r.moe_meta3, r.moe_gb, r.moe_ub, r.moe_eidx, r.ehq, r.ehs), pcg, k * nfe / Q8_BLOCK_ELEMS)
+    } elif (merged) {   // one GEMV over the gate slots' rows then the up slots': the two stacks as one list of rows
+        crd_gemv(s, L.fe1, r.moe_meta1, xq, xs, r.egate, dim, nfe, 0u, 2l * k * nrows)
+        crd_moe_act(r, s, L, r.egate, eup, r.ehq, r.ehs, k * nfe * nrows)
     } else {
         crd_gemv(s, L.fe1, r.moe_meta1, xq, xs, r.egate, dim, nfe, 0u, k * nrows)
         crd_gemv(s, L.fe3, r.moe_meta3, xq, xs, r.eup, dim, nfe, 0u, k * nrows)
