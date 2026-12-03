@@ -786,8 +786,12 @@ def private rd_moe_sets(var L : RLayer) {
     //! clamped act, so a biased or gpt-oss-activated kq stack takes the three dispatches; the per-32 twin (`Mx4GemvGu`, gpt-oss and
     //! gemma-4's MXFP4 stacks) carries both, under its own set layout
     let gu_b32 = !kq_sb(L.fe1)
-    L.egu = (L.fe1 == L.fe3 && gemv_shell_fmt(L.fe1, GEMV_SHELL_GU) && !kq_sb(L.fe2) && nfe % Q8_BLOCK_ELEMS == 0l && pe1.wq == pe3.wq
-        && (gu_b32 || !g_rd.exps_bias && !g_rd.act_oai) && vk_fuse_on() && !vk_egu_split() && gemv_shell_ensure(L.fe1, GEMV_SHELL_GU))
+    //! the fused step's hidden rows are Q8_0 blocks: a per-32 down stack reads them as it is, a superblock one through its
+    //! `GEMV_SHELL_XB` stamp, a scale a block
+    let down_xb = kq_sb(L.fe2) && gemv_shell_fmt(L.fe2, GEMV_SHELL_XB)
+    L.egu = (L.fe1 == L.fe3 && gemv_shell_fmt(L.fe1, GEMV_SHELL_GU) && (!kq_sb(L.fe2) || down_xb) && nfe % Q8_BLOCK_ELEMS == 0l && pe1.wq == pe3.wq
+        && (gu_b32 || !g_rd.exps_bias && !g_rd.act_oai) && vk_fuse_on() && !vk_egu_split() && gemv_shell_ensure(L.fe1, GEMV_SHELL_GU)
+        && (!down_xb || gemv_shell_ensure(L.fe2, GEMV_SHELL_XB)))
     if (L.egu && gu_b32) {
         L.s_egu = set_mx4_gemv_gu_cls(fixed_array(pe1.wq, pe1.ws, g_rd.moe_meta1_dev, xqb, xsb, g_rd.egate_dev, g_rd.moe_meta3_dev, g_rd.moe_gb_dev, g_rd.moe_ub_dev, g_rd.moe_eidx_dev, g_gpu.hq_dev, g_gpu.hs_dev),
             fixed_array(pe1.wqb, pe1.wsb, META_BYTES, dim, (dim / Q8_BLOCK_ELEMS) * 4l, k * nfe * 4l, META_BYTES, g_rd.moe_gub_bytes, g_rd.moe_gub_bytes, MAX_ROUTED_SLOTS * 4l, BATCH_HQ_BYTES, BATCH_HS_BYTES),
@@ -3217,6 +3221,10 @@ def private rd_encode_moe(raw : VkCommandBuffer; var h : VkHaz; var L : RLayer; 
         pcd.ncols = nr
         gemv_shell_enc(L.fe2, GEMV_SHELL_SUM, raw, h, L.s_edown_sum, pcd, gemv_wgs(dim * nrows, 0u))
         rd_ts(raw, "m:e_down_sum")
+    } elif (one && L.egu && kq_sb(L.fe2)) {   //! the fused step's Q8_0 hidden rows under a superblock down stack: the plain leaf's set, the stamp that reads a scale a block
+        pcd.lanes_per_row = gemv_lanes_per_row(L.fe2, nfe)
+        gemv_shell_enc(L.fe2, GEMV_SHELL_XB, raw, h, L.s_edown, pcd, gemv_wgs(k * dim, pcd.lanes_per_row))
+        rd_ts(raw, "m:e_down")
     } else {
         pcd.rmajor = k * nrows >= RD_RMAJOR_REGIONS && vk_b32_rmajor() ? 1u : 0u
         gemv_enc(L.fe2, raw, h, L.s_edown, pcd, k * dim * nrows)

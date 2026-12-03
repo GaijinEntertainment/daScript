@@ -1999,10 +1999,10 @@ def test_vkd_emb_gather_b32(t0 : T?) {
     }
 }
 
-//! the kq experts' gate+up+act twins (Q4_K, IQ4_XS and the iq3s4 form of IQ3_S) against the family cell's oracle run twice:
+//! the kq experts' gate+up+act twins (Q4_K, Q5_K, Q6_K, IQ4_XS, the iq3s4 form of IQ3_S, IQ2_S and NVFP4, whose two stacks carry a site scale each) against the family cell's oracle run twice:
 //! both stacks' rows in one plane (the up stack's regions after the gate's), the activated rows' Q8_0 blocks within a quant step at
 //! every lane split, the scales within 2e-3, and the three-kernel path's hidden rows byte for byte; a poisoned oracle element must red
-[test(description = "The fused kq gate and up GEMV with gelu and Q8_0 requant (k4, iq4xs, iq3s4, iq2s) matches the CPU chain, quants within a step at every lane split, and the three-kernel path byte for byte")]
+[test(description = "The fused kq gate and up GEMV with gelu and Q8_0 requant (k4, k5, k6, iq4xs, iq3s4, iq2s, nv4) matches the CPU chain, quants within a step at every lane split, and the three-kernel path byte for byte")]
 def test_vkd_kq_gemv_k4_gu(t0 : T?) {
     t0 |> run("kq gate + up GEMVs, the act and its Q8_0 requant in one dispatch == the CPU chain") <| @(t : T?) {
         static_if (typeinfo builtin_module_exists(vulkan)) {
@@ -2010,7 +2010,7 @@ def test_vkd_kq_gemv_k4_gu(t0 : T?) {
                 t |> skip("no Vulkan device")
                 return
             }
-            for (fmt in fixed_array(int(KqFmt.k4), int(KqFmt.iq4xs), int(KqFmt.iq3s4), int(KqFmt.iq2s))) {   //! iq2s: the grid staged over the 256 lanes
+            for (fmt in fixed_array(int(KqFmt.k4), int(KqFmt.k5), int(KqFmt.k6), int(KqFmt.iq4xs), int(KqFmt.iq3s4), int(KqFmt.iq2s), int(KqFmt.nv4))) {   //! iq2s: the grid staged over the 256 lanes; nv4: a site scale a stack
             if (!(gemv_shell_ensure(fmt, GEMV_SHELL_GU) && gemv_cls_ensure(fmt))) {
                 t |> failure("the {kq_fmt_of_slot(fmt)} gu and GEMV classes did not build on a live device")
                 continue
@@ -2022,10 +2022,9 @@ def test_vkd_kq_gemv_k4_gu(t0 : T?) {
             let rows = nreg * d
             let nblk = rows / 32
             let nwsb = 2 * rows * nsb   // the gate stack's rows, then the up stack's
-            let wq_words = nwsb * 32
             let ws_words_n = kq_ws_words(fmt, nwsb)
-            var inscope wqh <- hashed_words(wq_words, 7u, 4441u)
-            var inscope wsh <- ws_plane(ws_words_n, 3u, 91u)
+            var inscope wqh <- kq_dev_wq_plane(fmt, nwsb, 7u, 4441u)
+            var inscope wsh <- kq_ws_plane(fmt, ws_words_n, 3u, 91u, rows * nsb)   //! an nv4 stack its own site scale: the up rows under the gate's would miss
             var inscope xqh <- hashed_words(nsb * 64, 23u, 17u)
             var inscope xsh <- row_fill(nsb, 1, 0, 0.25, -0.5, 5)
             var rg <- gu_regions(nreg, d, nsb)
@@ -2106,6 +2105,126 @@ def test_vkd_kq_gemv_k4_gu(t0 : T?) {
             }
         } else {
             t |> skip("dasVulkan not present")
+        }
+    }
+}
+
+//! the superblock GEMV over a Q8_0 feed (`GEMV_SHELL_XB`, `KqGemvShellT`'s `XB32`) - the routed down stack's read of the fused
+//! gate-up's hidden rows - on the 35B's hidden width, three slots each at its own feed rows: under block scales equal across a
+//! superblock the plain leaf's rows bit for bit, under scales that differ block to block the CPU dot with each block under its own
+//! scale, the plain leaf under the superblock's first scale and the dot under the next block's scale both outside the bar
+[test(description = "The superblock GEMV over a Q8_0 feed (k4, k5, k6, iq4xs, iq3s4, iq2s, nv4) equals the plain leaf bit for bit under block scales equal across a superblock, and under differing ones matches the CPU dot with each block's own scale at every lane split, the plain leaf and a one-block-off dot both outside the bar")]
+def test_vkd_kq_gemv_xb(t0 : T?) {
+    t0 |> run("a superblock GEMV reading one activation scale a 32-block == the CPU dot under the blocks' scales") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            if (!gemv_cls_ensure(int(KqFmt.k4))) {
+                t |> skip("no Vulkan device")
+                return
+            }
+            for (fmt in fixed_array(int(KqFmt.k4), int(KqFmt.k5), int(KqFmt.k6), int(KqFmt.iq4xs), int(KqFmt.iq3s4), int(KqFmt.iq2s), int(KqFmt.nv4))) {
+                if (!(gemv_shell_ensure(fmt, GEMV_SHELL_XB) && gemv_cls_ensure(fmt))) {
+                    t |> failure("the {kq_fmt_of_slot(fmt)} xb and GEMV classes did not build on a live device")
+                    continue
+                }
+                xb_gemv_holds(t, fmt)
+            }
+        } else {
+            t |> skip("dasVulkan not present")
+        }
+    }
+}
+
+//! `test_vkd_kq_gemv_xb`'s legs for format slot `fmt`
+def private xb_gemv_holds(t : T?; fmt : int) {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        let nsb = 2      // 512 wide: the 35B's hidden rows
+        let d = 40
+        let nreg = 3
+        let rows = nreg * d
+        let nwsb = rows * nsb
+        let nxsb = nreg * nsb   // a slot its own feed rows
+        var inscope wqh <- kq_dev_wq_plane(fmt, nwsb, 11u, 977u)
+        var inscope wsh <- kq_ws_plane(fmt, kq_ws_words(fmt, nwsb), 5u, 37u, d * nsb)
+        var inscope xqh <- hashed_words(nxsb * 64, 23u, 17u)
+        var inscope regs <- [for (i in range(nreg * 2)); i % 2 == 0 ? uint((i / 2) * d * nsb) : uint((i / 2) * nsb)]
+        var inscope xs_k <- row_fill(nxsb, 1, 0, 0.25, -0.5, 5)                    // a scale a superblock
+        var inscope xs_eq <- [for (i in range(nxsb * 8)); xs_k[i / 8]]             // ... the same scale on each of its blocks
+        var inscope xs_var <- row_fill(nxsb * 8, 7, 3, 0.125, -0.25, 5)            // a scale a block, differing inside a superblock
+        var inscope xs_first <- [for (i in range(nxsb)); xs_var[i * 8]]            // a superblock under its first block's scale
+        var inscope ones <- [for (_i in range(nxsb)); 1.0]
+        var varies = 0
+        for (i in range(nxsb * 8)) {
+            varies += xs_var[i] != xs_var[(i / 8) * 8] ? 1 : 0
+        }
+        t |> success(varies > nxsb, "{kq_fmt_of_slot(fmt)} xb: the block scales differ inside a superblock ({varies} of {nxsb * 8} off their superblock's first)")
+        var k = kq_cls_ref(fmt, wqh, wsh, xqh, ones)   // unit feed scales: a block's contribution bare of its scale
+        var inscope y_ref <- gemv_float_walk(regs, nsb * 256, d, nreg) $(var acc : float&; sb, xsb : int) {
+            let site_scale = k->plane_site_scale(uint(sb))
+            for (blk in range(8)) {
+                acc += site_scale * xs_var[xsb * 8 + blk] * k->blk_contrib(uint(sb), uint(blk), uint(xsb))
+            }
+        }
+        var inscope y_next <- gemv_float_walk(regs, nsb * 256, d, nreg) $(var acc : float&; sb, xsb : int) {   // the control: every block under the next block's scale
+            let site_scale = k->plane_site_scale(uint(sb))
+            for (blk in range(8)) {
+                acc += site_scale * xs_var[xsb * 8 + (blk + 1) % 8] * k->blk_contrib(uint(sb), uint(blk), uint(xsb))
+            }
+        }
+        unsafe {
+            delete k
+        }
+        with_cell_planes() $(var cp : CellPlanes) {
+            let pwq = cp |> in_plain(wqh)
+            let pws = cp |> in_plain(wsh)
+            let prg = cp |> in_plain(regs)
+            let pxq = cp |> in_plain(xqh)
+            let pxk = cp |> in_(xs_k)
+            let pxe = cp |> in_(xs_eq)
+            let pxv = cp |> in_(xs_var)
+            let pxf = cp |> in_(xs_first)
+            let py = cp |> out_(rows)
+            let over_k = fixed_array(pwq, pws, prg, pxq, pxk, py)
+            let over_eq = fixed_array(pwq, pws, prg, pxq, pxe, py)
+            let over_var = fixed_array(pwq, pws, prg, pxq, pxv, py)
+            let over_first = fixed_array(pwq, pws, prg, pxq, pxf, py)
+            var s_k = gemv_cls_set(fmt, gather_planes(cp.dev, over_k), gather_planes(cp.bytes, over_k), gather_planes(cp.hazard_bit, over_k))
+            var s_eq = gemv_cls_set(fmt, gather_planes(cp.dev, over_eq), gather_planes(cp.bytes, over_eq), gather_planes(cp.hazard_bit, over_eq))
+            var s_var = gemv_cls_set(fmt, gather_planes(cp.dev, over_var), gather_planes(cp.bytes, over_var), gather_planes(cp.hazard_bit, over_var))
+            var s_first = gemv_cls_set(fmt, gather_planes(cp.dev, over_first), gather_planes(cp.bytes, over_first), gather_planes(cp.hazard_bit, over_first))
+            for (lanes_per_row in fixed_array(0u, 16u, 8u)) {
+                let lanes = lanes_per_row == 0u ? g_gpu.subgroup_size : int64(lanes_per_row)
+                let tag = "{kq_fmt_of_slot(fmt)} xb {nreg} x {d} over {nsb * 256} at {lanes} lanes per row"
+                var pc = GemvArgs(n = uint(nsb * 256), d = uint(d), nreg = uint(nreg), ybase = 0u, lanes_per_row = lanes_per_row)
+                let wgs = gemv_wgs(int64(rows), lanes_per_row)
+                cp |> plane_refill(py)
+                cp |> cell_record() $(raw : VkCommandBuffer; var h : VkHaz) {
+                    gemv_cls_enc(fmt, raw, h, s_k, pc, wgs)
+                }
+                var inscope y_plain <- cp |> plane_run(py)
+                cp |> plane_refill(py)
+                cp |> cell_record() $(raw : VkCommandBuffer; var h : VkHaz) {
+                    gemv_shell_enc(fmt, GEMV_SHELL_XB, raw, h, s_eq, pc, wgs)
+                }
+                var inscope y_eq <- cp |> plane_run(py)
+                let bad_eq = mismatch_exact(y_eq, y_plain)
+                t |> success(bad_eq == 0, "{tag}: under block scales equal across a superblock the rows are the plain leaf's bit for bit ({bad_eq} of {rows} off)")
+                cp |> plane_refill(py)
+                cp |> cell_record() $(raw : VkCommandBuffer; var h : VkHaz) {
+                    gemv_shell_enc(fmt, GEMV_SHELL_XB, raw, h, s_var, pc, wgs)
+                }
+                var inscope y_var <- cp |> plane_run(py)
+                let bad_var = mismatch_approx(y_var, y_ref)
+                t |> success(bad_var == 0, "{tag}: under a scale a block the rows match the CPU dot with each block's own scale ({bad_var} of {rows} off)")
+                let off_next = mismatch_approx(y_var, y_next)
+                t |> success(off_next * 2 > rows, "{tag}: the bar reds the dot with every block under the next block's scale ({off_next} of {rows} rows outside)")
+                cp |> plane_refill(py)
+                cp |> cell_record() $(raw : VkCommandBuffer; var h : VkHaz) {
+                    gemv_cls_enc(fmt, raw, h, s_first, pc, wgs)
+                }
+                var inscope y_first <- cp |> plane_run(py)
+                let off_first = mismatch_approx(y_var, y_first)
+                t |> success(off_first * 2 > rows, "{tag}: the plain leaf under each superblock's first scale sits outside the bar ({off_first} of {rows} rows outside)")
+            }
         }
     }
 }
