@@ -10,6 +10,7 @@
 
 #include "daScript/simulate/aot.h"
 #include "daScript/simulate/aot_builtin_jit.h"
+#include "daScript/simulate/aot_builtin_dasbind.h"
 #include "daScript/simulate/aot_builtin_jobque.h"
 #include "daScript/simulate/aot_builtin.h"
 #include "daScript/simulate/aot_builtin_rtti.h"
@@ -30,6 +31,16 @@
 #include <inttypes.h>
 #include <cstdlib>
 #include <cstring>
+
+#if defined(_WIN32) && defined(_M_X64) && !defined(_GAMING_XBOX) && !defined(_DURANGO)
+    #ifndef WIN32_LEAN_AND_MEAN
+        #define WIN32_LEAN_AND_MEAN
+    #endif
+    #ifndef NOMINMAX
+        #define NOMINMAX
+    #endif
+    #include <windows.h>
+#endif
 
 #if !DAS_NO_FILEIO
 #include <filesystem>
@@ -939,6 +950,80 @@ extern "C" {
     void *das_get_jit_initialize_fileinfo () { return (void*)&jit_initialize_fileinfo; }
     void *das_get_jit_free_fileinfo () { return (void*)&jit_free_fileinfo; }
     void *das_get_jit_ast_typedecl () { return (void*)&jit_ast_typedecl; }
+
+#if defined(_WIN32) && defined(_M_X64) && !defined(_GAMING_XBOX) && !defined(_DURANGO)
+    struct JitSehMemory {
+        uint8_t * base = nullptr;
+        size_t used = 0;
+        struct Range { uint8_t * at; size_t size; };
+        vector<Range> pdata;
+        vector<Range> code;
+        vector<RUNTIME_FUNCTION *> tables;
+    };
+    static const size_t JIT_SEH_RESERVE = size_t(1) << 31;
+    static const size_t JIT_SEH_PAGE = 4096;
+
+    static uint8_t * jit_seh_alloc ( JitSehMemory * mm, uintptr_t size, size_t align, const char * name, bool isCode ) {
+        if ( align == 0 ) return nullptr;
+        if ( isCode && align < JIT_SEH_PAGE ) align = JIT_SEH_PAGE;
+        const size_t at = (mm->used + align - 1) & ~(align - 1);
+        size_t end = at + size;
+        if ( isCode ) end = (end + JIT_SEH_PAGE - 1) & ~(JIT_SEH_PAGE - 1);
+        if ( end > JIT_SEH_RESERVE ) return nullptr;
+        uint8_t * ptr = mm->base + at;
+        if ( !VirtualAlloc(ptr, size ? size : 1, MEM_COMMIT, PAGE_READWRITE) ) return nullptr;
+        mm->used = end;
+        if ( isCode ) mm->code.push_back({ptr, size_t(size)});
+        if ( name && strcmp(name, ".pdata") == 0 ) mm->pdata.push_back({ptr, size_t(size)});
+        return ptr;
+    }
+    static uint8_t * jit_seh_alloc_code ( void * mm, uintptr_t size, unsigned align, unsigned, const char * name ) {
+        return jit_seh_alloc((JitSehMemory *)mm, size, align, name, true);
+    }
+    static uint8_t * jit_seh_alloc_data ( void * mm, uintptr_t size, unsigned align, unsigned, const char * name, int ) {
+        return jit_seh_alloc((JitSehMemory *)mm, size, align, name, false);
+    }
+    static int jit_seh_finalize ( void * opaque, char ** ) {
+        auto mm = (JitSehMemory *)opaque;
+        bool ok = true;
+        for ( auto & c : mm->code ) {
+            DWORD old;
+            ok = VirtualProtect(c.at, c.size ? c.size : 1, PAGE_EXECUTE_READ, &old) && ok;
+        }
+        mm->code.clear();
+        for ( auto & t : mm->pdata ) {
+            auto table = (RUNTIME_FUNCTION *)t.at;
+            DWORD count = 0;
+            while ( (count + 1) * sizeof(RUNTIME_FUNCTION) <= t.size && table[count].EndAddress != 0 ) count++;
+            if ( count && RtlAddFunctionTable(table, count, DWORD64(mm->base)) ) mm->tables.push_back(table);
+        }
+        mm->pdata.clear();
+        FlushInstructionCache(GetCurrentProcess(), mm->base, mm->used);
+        return ok ? 0 : 1;
+    }
+    static void jit_seh_destroy ( void * opaque ) {
+        auto mm = (JitSehMemory *)opaque;
+        for ( auto table : mm->tables ) RtlDeleteFunctionTable(table);
+        VirtualFree(mm->base, 0, MEM_RELEASE);
+        delete mm;
+    }
+
+    void * jit_seh_memory_manager () {
+        typedef void * ( * CreateFn ) ( void *, void *, void *, void *, void * );
+        auto lib = dasbind_get_library("llvm");
+        auto create = lib ? (CreateFn) getFunctionAddress(lib, "LLVMCreateSimpleMCJITMemoryManager") : nullptr;
+        if ( !create ) return nullptr;
+        auto mm = new JitSehMemory();
+        mm->base = (uint8_t *)VirtualAlloc(nullptr, JIT_SEH_RESERVE, MEM_RESERVE, PAGE_NOACCESS);
+        if ( !mm->base ) {
+            delete mm;
+            return nullptr;
+        }
+        return create(mm, (void *)&jit_seh_alloc_code, (void *)&jit_seh_alloc_data, (void *)&jit_seh_finalize, (void *)&jit_seh_destroy);
+    }
+#else
+    void * jit_seh_memory_manager () { return nullptr; }
+#endif
 
     template <typename KeyType>
     int32_t jit_table_at ( Table * tab, KeyType key, int32_t valueTypeSize, Context * context, LineInfoArg * at ) {

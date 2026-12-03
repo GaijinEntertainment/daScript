@@ -784,6 +784,39 @@ def public init_jit(target : JitTarget; cg_opt_level : uint; target_triple : str
     init_jit_state(target, cg_opt_level, target_triple, "llvm_jit_module")
 }
 
+struct private JitMCJITOptions {
+    OptLevel : uint
+    CodeModel : int
+    NoFramePointerElim : int
+    EnableFastISel : int
+    MCJMM : void?
+}
+
+[macro_function]
+def private create_jit_engine(cg_opt_level : uint) {
+    let mm = jit_seh_memory_manager()
+    if (mm == null) {
+        LLVMCreateJITCompilerForModule(g_engine, g_mod, cg_opt_level)
+        return
+    }
+    var opts : JitMCJITOptions
+    let size = uint64(typeinfo sizeof(opts))
+    let p = unsafe(addr(opts))
+    let o = unsafe(reinterpret<LLVMMCJITCompilerOptions?>(p))
+    LLVMInitializeMCJITCompilerOptions(o, size)
+    opts.OptLevel = cg_opt_level
+    opts.MCJMM = mm
+    var error : string
+    let engine = unsafe(addr(g_engine))
+    let err = unsafe(addr(error))
+    let failed = LLVMCreateMCJITCompilerForModule(engine, g_mod, o, size, err)
+    if (failed != 0) {
+        let msg = clone_string(error)
+        LLVMDisposeMessage(error)
+        panic(msg)
+    }
+}
+
 // nolint:STYLE014 - the overwrite-without-disposal contract below is load-bearing
 // One fresh emitter state: context, module (named module_name), MCJIT engine, PrimitiveTypes,
 // per-module caches, and the full runtime-extern declaration set. init_jit guards + delegates here.
@@ -809,7 +842,7 @@ def public init_jit_state(target : JitTarget;  // nolint:STYLE038 - order-couple
     g_target_wasm = target_wasm(target)
     g_str2v |> clear()
     g_mod = LLVMModuleCreateWithNameInContext(module_name, g_ctx)
-    LLVMCreateJITCompilerForModule(g_engine, g_mod, cg_opt_level)
+    create_jit_engine(cg_opt_level)
     // Cross-compile targets (wasm32, etc.): pin the module's data layout to the TARGET's, not the
     // host's, BEFORE any IR is built — LLVM constant-folds GEPs against the current layout, so a
     // host/target pointer-size mismatch bakes wrong strides and the loop never terminates.
