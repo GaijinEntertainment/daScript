@@ -11,6 +11,7 @@ require dasllama/dasllama_gguf   // model_tier_skip_reason: a file past the tier
 require dasllama/dasllama_env   // models_dir_resolved: the models directory the runner reads
 require _child_run   // disable_module_flags, child_cmd_root_leaving: what a spawned child leaves out
 require _kernel_census   // census_read_of, with_kernel_census
+require ../../../utils/common/container_memory.das   // memory_limit_of, memory_events_of: the cgroup's files as the runner reads them
 require daslib/fio
 require daslib/rtti   // this_context: the panic a verb cell's skip raises
 require daslib/strings_boost
@@ -2068,6 +2069,31 @@ def test_box_race_possible(t : T?) {
     t |> success(!box_race_possible(metal_build = true, no_tune = false, manifest = "/m5.tune.json", policy = ""), "a manifest holds them")
     t |> success(!box_race_possible(metal_build = true, no_tune = false, manifest = "", policy = "reference"), "reference is crownless")
     t |> success(!box_race_possible(metal_build = true, no_tune = false, manifest = "", policy = "fallback"), "and so is the fallback policy")
+}
+
+[test(description = "A run in a container starts no child under the memory floor and reads the limit's counters around each step: no limit, a floor of 0 and a limit at the floor pass, a 30 GB limit under a 60 GB floor is refused naming both and the flag; a step whose counters did not move says nothing, limit hits make a line with the count, and a kernel kill stops the run naming the limit.")]
+def test_container_memory_guard(t : T?) {
+    let gb = 1000000000l
+    t |> equal(memory_floor_why(-1l, 60), "", "outside a container there is no limit: never refused")
+    t |> equal(memory_floor_why(30l * gb, 0), "", "a floor of 0 turns the check off")
+    t |> equal(memory_floor_why(60l * gb, 60), "", "a limit at the floor passes")
+    t |> equal(memory_floor_why(62l * gb, 60), "", "a fleet pod's limit passes")
+    let short = memory_floor_why(30l * gb, 60)
+    t |> success(find(short, "30.0 GB") >= 0 && find(short, "60 GB") >= 0 && find(short, "--min-memory-gb") >= 0,
+        "a 30 GB limit under a 60 GB floor is refused, naming both and the flag: {short}")
+    t |> equal(memory_limit_of("29999996928\n"), 29999996928l, "the cgroup's number is the limit")
+    t |> equal(memory_limit_of("max\n"), -1l, "`max` names no limit")
+    t |> equal(memory_limit_of(""), -1l, "nor does an unread file")
+    let ev = memory_events_of("low 0\nhigh 0\nmax 422969\noom 1\noom_kill 1\noom_group_kill 0\n")
+    t |> success(ev.hits == 422969l && ev.kills == 1l, "the counters read off the cgroup's lines: {ev.hits} hits, {ev.kills} kills")
+    let quiet = memory_step_line("a child", 62l * gb, MemoryEvents(hits = 5l, kills = 0l), MemoryEvents(hits = 5l, kills = 0l))
+    t |> success(!quiet.kill && empty(quiet.text), "counters that did not move say nothing: '{quiet.text}'")
+    let hit = memory_step_line("test_a.das", 30l * gb, MemoryEvents(hits = 5l, kills = 0l), MemoryEvents(hits = 905l, kills = 0l))
+    t |> success(!hit.kill && find(hit.text, "MEMORY test_a.das") == 0 && find(hit.text, "900 time(s)") >= 0 && find(hit.text, "30.0 GB") >= 0,
+        "limit hits make a line with the count: {hit.text}")
+    let killed = memory_step_line("test_a.das", 30l * gb, MemoryEvents(hits = 5l, kills = 0l), ev)
+    t |> success(killed.kill && find(killed.text, "killed 1 process") >= 0 && find(killed.text, "30.0 GB") >= 0,
+        "a kernel kill stops the run, naming the limit: {killed.text}")
 }
 
 [test(description = "The runner warms the CUDA kernels ahead of its first child only on its own binary, on a build with the CUDA module whose children keep it, where the cubin cache holds nothing; the prewarm program's exit and output make its line: its own PREWARM line with the seconds where it warmed, the no-card line with the note's name, and a failure that carries the output where it exits nonzero or prints no line of its own.")]

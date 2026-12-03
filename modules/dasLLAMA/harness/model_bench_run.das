@@ -47,6 +47,7 @@ require daslib/strings_boost   // join, replace, find
 require strings
 require math
 require _model_bench  // the config's shape and the run file the bench writes
+require ../../../utils/common/container_memory.das   // the container's memory limit and its counters: a short pod is refused, a kernel kill fails the run
 require _model_bench_report  // the model's page over both sides' run files
 
 [CommandLineArgs]
@@ -132,6 +133,10 @@ struct RunnerArgs {
     @clarg_name = "compile-threads"
     @clarg_doc = "Threads our server's program compiles on, its start's -compile-threads (default: the binary's own)"
     compile_threads : int
+
+    @clarg_name = "min-memory-gb"
+    @clarg_doc = "The least memory limit, in GB (10^9 bytes), a container may give the servers this run starts (its cgroup's memory.max): under it no server starts - a short limit has a load thrash against it and the kernel kill it, and the rows time the limit. 60 is a fleet pod's class; 0 turns the check off. A box outside a container has no limit and is never refused"
+    min_memory_gb : int = 60
 
     @clarg_name = "boot-seconds"
     @clarg_doc = "Seconds a server may take to answer after its start (default 900)"
@@ -727,5 +732,23 @@ def main : int {
         print("error: the config {config_path} does not read\n")
         return 1
     }
-    return run_models(args, config) > 0 ? 1 : 0
+    let limit = container_memory_limit()
+    if (limit >= 0l) {
+        print("model_bench_run: MEMORY the container's limit is {limit / 1000000000l} GB (cgroup memory.max)\n")
+    }
+    let short = args.report ? "" : memory_floor_why(limit, args.min_memory_gb)
+    if (!empty(short)) {
+        print("error: MEMORY {short} - no server starts\n")
+        return 1
+    }
+    let mem0 = container_memory_events()
+    let failed = run_models(args, config)
+    let mem = memory_step_line("the run", limit, mem0, container_memory_events())
+    if (mem.kill) {   // a row timed while the kernel killed a process at the limit is the limit's
+        print("error: MEMORY {mem.text} - its rows are not a measurement\n")
+        return 1
+    } elif (!empty(mem.text)) {
+        print("model_bench_run: {mem.text}")
+    }
+    return failed > 0 ? 1 : 0
 }
