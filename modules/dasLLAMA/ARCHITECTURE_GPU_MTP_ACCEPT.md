@@ -114,6 +114,9 @@ the cut, and its verify runs one row a kept draft** (`set_dflash_confidence`, `D
 `dflash_conf_keep`). A draft's confidence is its pick's share of the softmax over its position's scored
 candidates (`dflash_pick_conf`), so a draft the drafter itself doubts costs no verify row. A cut at 0 or
 under keeps every draft, and a round that draws its drafts (a draft temperature above 0) is not cut.
+A round over a trunk of routed experts asks five drafts where no cut is set (`DFLASH_ROUTED_DRAFTS`: each
+verify row pays its own experts); under a cut a caller or the environment set it asks the whole block, and the
+cut ends it (`dflash_default_drafts`).
 
 Where neither a caller nor the environment set a cut, a greedy round over a hyper-connection trunk of
 routed experts runs `DFLASH_HC_CUT` (`dflash_round_cut`), as the NextN chain cut does there

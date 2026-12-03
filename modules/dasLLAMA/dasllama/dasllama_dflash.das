@@ -33,7 +33,7 @@ require math
 let DFLASH_ARCH = "dflash"
 let DFLASH_RING = 2048l       //! the context ring of a file that names no sliding window
 let DFLASH_PLAIN_DRAFTS = 3l   //! a drafter with no selector drafts this many a round by default: its fourth draft on lands too seldom for its verify row
-let DFLASH_ROUTED_DRAFTS = 5l   //! ... and any drafter over a trunk of routed experts this many: each verify row pays its own experts
+let DFLASH_ROUTED_DRAFTS = 5l   //! ... and any drafter over a trunk of routed experts this many where no set confidence cut trims the round: each verify row pays its own experts
 let DFLASH_HC_CUT = 0.5   //! the confidence cut a round over a hyper-connection trunk of routed experts runs where none is set (`dflash_round_cut`)
 let DFLASH_MAX_BLOCK = 32l   //! the widest block a pass runs; a round verifies the first MTP_MAX_ROWS - 1 of its drafts
 let private DFLASH_FMTS = fixed_array(KqFmt.q8, KqFmt.k4, KqFmt.k5, KqFmt.k6, KqFmt.nv4)   //! the plane formats the CPU arm serves
@@ -728,6 +728,7 @@ var private g_dflash_confidence_set = g_env_engine.dflash_confidence != 0.0   //
 def set_dflash_confidence(cut : float) {
     g_dflash_confidence = max(cut, 0.0)
     g_dflash_confidence_set = true
+    dflash_drafts_refresh()
     to_log(LOG_INFO, "dasLLAMA: set_block_drafter_confidence({cut}) - a greedy block round {cut > 0.0 ? "keeps its drafts while their confidences' product stays at or above it" : "keeps every draft"}\n")
 }
 
@@ -737,6 +738,16 @@ def get_dflash_confidence() : float => g_dflash_confidence
 def unset_dflash_confidence() {
     g_dflash_confidence = max(g_env_engine.dflash_confidence, 0.0)
     g_dflash_confidence_set = g_env_engine.dflash_confidence != 0.0
+    dflash_drafts_refresh()
+}
+
+var private g_dflash_routed = false   //! the attached drafter's trunk routes experts: its rounds take the routed cap
+
+//! the attached drafter's drafts a round under the cut as it now stands
+def private dflash_drafts_refresh() {
+    if (g_dflash_on) {
+        mtp_block_drafts_set(dflash_default_drafts(g_dflash_routed, g_dflash, g_dflash_confidence_set && g_dflash_confidence > 0.0))
+    }
 }
 
 //! whether the environment or a caller set the cut
@@ -1437,6 +1448,7 @@ def attach_dflash_drafter(t : Model; path : string) : string {
     dflash_ring_layout(g_dflash, dev_home)
     g_dflash_on = true
     g_dflash_hc = t.config.hyper_conn ? t.config.hc_count : 0l
+    g_dflash_routed = t.config.n_expert > 0l
     if (dev_home) {
         let held0 = moe_gpu_os_memory().usage
         let declined = invoke(g_dflash_dev[home].ready, t, g_dflash)
@@ -1455,7 +1467,7 @@ def attach_dflash_drafter(t : Model; path : string) : string {
     }
     var layers := g_dflash.target_layers
     register_mtp_block_drafter(MtpBlockSeams(attached = @@dflash_attached, captured = @@dflash_capture, captured_rows = @@dflash_capture_rows,
-        draft = @@dflash_block_draft, land = @@dflash_land, commit = @@dflash_commit, layers <- layers, drafts = dflash_default_drafts(t, g_dflash)))
+        draft = @@dflash_block_draft, land = @@dflash_land, commit = @@dflash_commit, layers <- layers, drafts = dflash_default_drafts(g_dflash_routed, g_dflash, g_dflash_confidence_set && g_dflash_confidence > 0.0)))
     if (!g_dflash_release_listening) {   //! the listener registry has no unregister: one registration a process
         register_session_release_listener(@@dflash_release)
         g_dflash_release_listening = true
@@ -1658,9 +1670,11 @@ def private dflash_capture_rows(var s : Session; img : array<float>; rows, pos0 
     q.caps_pos0 = pos0
 }
 
-//! the drafts a round asks for where no depth is set: the block's, under the cap of a selector-less drafter or a routed trunk
-def private dflash_default_drafts(t : Model; dr : DflashDrafter) : int64 {
-    let cap = !dr.v2 ? DFLASH_PLAIN_DRAFTS : t.config.n_expert > 0l ? DFLASH_ROUTED_DRAFTS : dr.nblock - 1l
+//! The drafts a round asks for where no depth is set: the block's, under the cap of a selector-less drafter, or of a trunk of
+//! routed experts (`routed`) where no confidence cut a caller or the environment set trims the round (`cut_set`) - under one
+//! the cut ends the round, and a verify row is paid a kept draft. Non-private: the drafter's tests hold it
+def dflash_default_drafts(routed : bool; dr : DflashDrafter; cut_set : bool) : int64 {
+    let cap = !dr.v2 ? DFLASH_PLAIN_DRAFTS : (routed && !cut_set) ? DFLASH_ROUTED_DRAFTS : dr.nblock - 1l
     return min(dr.nblock - 1l, cap)
 }
 

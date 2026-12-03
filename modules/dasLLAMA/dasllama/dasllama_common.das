@@ -641,6 +641,13 @@ def register_mtp_block_drafter(var seams : MtpBlockSeams) {
     g_mtp_block_gen++
 }
 
+//! the attached block drafter's drafts a round, where its own rule moved past the attach (a confidence cut set or unset)
+def mtp_block_drafts_set(drafts : int64) {
+    if (g_mtp_block_set) {
+        g_mtp_block.drafts = drafts
+    }
+}
+
 def unregister_mtp_block_drafter() {
     g_mtp_block_set = false
     delete g_mtp_block

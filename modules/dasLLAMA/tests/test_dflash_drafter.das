@@ -147,6 +147,21 @@ def test_dflash_metal_seat_rows(t : T?) {
     }
 }
 
+[test(description = "The drafts a block round asks with no depth set: the whole block over a dense trunk, five over a trunk of routed experts and the whole block there under a set confidence cut, three for a selector-less drafter whatever the trunk and the cut, and never more than the block holds")]
+def test_dflash_default_drafts(t : T?) {
+    var dr = DflashDrafter(v2 = true, nblock = 16l)
+    t |> equal(dflash_default_drafts(false, dr, false), 15l, "a dense trunk: the block's drafts")
+    t |> equal(dflash_default_drafts(true, dr, false), DFLASH_ROUTED_DRAFTS, "a routed trunk with no cut set: the routed cap")
+    t |> equal(dflash_default_drafts(true, dr, true), 15l, "a routed trunk under a set cut: the block's, the cut ending the round")
+    dr.nblock = 4l
+    t |> equal(dflash_default_drafts(true, dr, false), 3l, "a block under the routed cap: the block's")
+    dr.nblock = 16l
+    dr.v2 = false
+    t |> equal(dflash_default_drafts(false, dr, false), DFLASH_PLAIN_DRAFTS, "a selector-less drafter: its own cap")
+    t |> equal(dflash_default_drafts(true, dr, true), DFLASH_PLAIN_DRAFTS, "... over a routed trunk under a set cut too: no selector, no confidence to cut by")
+    delete dr
+}
+
 [test(description = "The block drafter's confidence cut: a pick's confidence is its share of its position's scored slots' softmax (an empty slot adds nothing), a round keeps the leading drafts whose confidences' running product stays at or above the cut, the setter clamps a negative cut to off, and unset a routed hyper-connection trunk runs its own default cut where every other trunk runs none")]
 def test_dflash_confidence_cut(t : T?) {
     t |> run("a pick's confidence is its softmax share of the scored slots") @(t : T?) {
