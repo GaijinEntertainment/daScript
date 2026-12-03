@@ -3053,3 +3053,9 @@
     which the records rig's routed cells reach on both legs with no cell of their own. Done = the release re-mint's
     `performance/gen_bench_records.das -- --legs vulkan` and `--legs cuda` rows of every routed model, each row's last
     board figure beside the new one in that re-mint's `PERF_LEDGER.md` entry.
+341. **The reduced draft is the Vulkan home's alone, and under it the verify still scores the whole vocabulary.**
+    `DASLLAMA_VK_DRAFT_ROWS` cuts the classifier rows a speculative draft scores - the NextN head's draft and the block
+    drafter's selected pass - to the lowest N token ids; its default is the whole vocabulary, 98304 rows on an AMD device.
+    The verify's rows score every vocabulary row whatever the cut, a defect in the verifier, and the CUDA and the Metal
+    home have no cut at all. Done = the verify's rows score under the draft's cut, and the cut - the draft's and the
+    verify's - serves on the CUDA and the Metal home as on the Vulkan one.
