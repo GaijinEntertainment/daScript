@@ -5010,7 +5010,7 @@ def private cud_sched_set(var sc : CudSched; wblk, rows : int64) {
     var rec : uint[4]
     var cur = 4l
     batch_sched_map(unsafe(addr(rec[0])), cur, 0l, wblk, rows, 0l)
-    cuda_memcpy_htod(sc.buf, unsafe(addr<void?>(rec[0])), 16ul, g_cud.stream)
+    cud_up(sc.buf, unsafe(addr<void?>(rec[0])), 16l)
     sc.wblk = wblk
     sc.rows = rows
 }
@@ -6168,6 +6168,14 @@ def private crd_cap_win_room(var r : CudRdec; npos : int64; hidden : bool) {
 //! the call's segments as the window chain: windows of the engine's prompt-window rows over the segments' rows back to back,
 //! `feed(w0, wlen)` putting a window's rows into pf_x, its rope rows up, the chain, and each segment's logits off its slot of the
 //! out block
+//! whether a window of `wlen` rows keeps a streamed layer on the device, its stack swept ahead on the copy stream
+def private crd_window_swept(r : CudRdec; wlen : int64) : bool {
+    for (l in range64(r.n_layers)) {
+        return true if (rdec_window_device(l, wlen))
+    }
+    return false
+}
+
 def private crd_prefill_windows(var r : CudRdec; cos_batch : array<float>; segs : array<RdecPfSeg>; var logits : array<float>; experts : RdecHostExpertsRowsFn; feed : block<(w0 : int64; wlen : int64) : void>) {
     crd_pf_ready(r)
     let hidden = g_crd_hidden_ask   // an embedding's call: every row's final residual lands, no classifier runs, no segment needs a logits slot
@@ -6214,7 +6222,9 @@ def private crd_prefill_windows(var r : CudRdec; cos_batch : array<float>; segs 
         if (r.hybrid) {
             crd_dn_zero_fresh(r, g_crd_wsegs)
         }
+        cud_up_on(crd_window_swept(r, wlen))
         crd_window(r, w0, wlen, segs, g_crd_wsegs, last, hidden, experts)
+        cud_up_on(false)
         if (hidden) {   // the window's final residual rows, read off the device under the sync below
             cuda_memcpy_dtoh(unsafe(addr<void?>(g_crd_hidden[w0 * r.dim])), r.pf_x, uint64(wlen * r.dim * 4l), g_cud.stream)
         }
@@ -6418,7 +6428,7 @@ def private crd_window_hc_side(var r : CudRdec; var s : void?; wlen : int64; ws 
     crd_hc_site_feed(r, s, r.pf_hcemb, r.pf_hcembf, r.pf_hcembq, r.pf_hcembs, ind, dim, r.ngram_bval, wlen)
     crd_site(r, r.pf_hcsch[nsite + 1l], q8, r.ngram_bval, r.pf_hcembf, r.pf_hcembq, r.pf_hcembs, r.dummy, 0ul, 0ul, 0ul, r.pf_pleval, ind, dim, wlen)
     var tm = TokMeta(pos = uint(ws.pos0), cnt = uint(wlen), dnslot = uint(ws.region))
-    cuda_memcpy_htod(r.pf_hctok, unsafe(addr<void?>(tm)), uint64(TOK_META_BYTES), s)
+    cud_up(r.pf_hctok, unsafe(addr<void?>(tm)), TOK_META_BYTES)
     var pcg = GkPleGateArgs(dim = uint(dim), hc = uint(hc), nrows = uint(nrows), rows = uint(wlen), pos0 = uint(ws.pos0), eps = r.eps, inv_sq = 1.0 / sqrt(float(dim)))
     enc_ple_gate_cls(s, fixed_array(r.pf_plekey, r.pf_hcres, r.pf_pleval, r.pf_plegated, r.plehist, r.plew, r.pf_hctok, r.pf_hpanel), pcg, wlen * hc)
     var pcc = GkPleConvArgs(dim = uint(dim), hc = uint(hc), kern = uint(r.ngram_kern), dil = uint(r.ngram_dil), rows = uint(wlen), pos0 = uint(ws.pos0))

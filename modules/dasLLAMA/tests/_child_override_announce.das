@@ -139,7 +139,7 @@ let private KNOB_PIECES_CAP = 128l   //! the far row's key pieces at most, as th
 def private knob_lines(gpu : GpuTierEnv; vk : VulkanEnv; reach : bool) {
     let n = reach ? 1l : 0l
     rdec_tail_cut_say(gpu, reach)
-    rdec_pf_device_sums_say(gpu, reach)
+    rdec_pf_device_rows_say(gpu, reach)
     if (reach) {
         rdec_pf_odd_first_say(gpu)
     }
@@ -164,7 +164,7 @@ def private knob_cases {
     knob_lines(gpu, vk, true)
     gpu.gpu_pf_tail_cut = false
     gpu.gpu_pf_odd_first = true
-    gpu.gpu_pf_device_sums = false
+    gpu.gpu_pf_device_rows = -1l
     gpu.gpu_dn_snaps = 9l
     vk.vk_attn_tile = 0l
     vk.vk_attn_tile_far = 0l

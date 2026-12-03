@@ -901,10 +901,14 @@ def public rdec_window_device_clear {
 def public rdec_window_device(l, nrows : int64) : bool
     => l < long_length(g_rdec_window_device) && g_rdec_window_device[l] > 0l && nrows >= g_rdec_window_device[l]
 
-//! DASLLAMA_GPU_PF_DEVICE_SUMS=0 said at a driver's load with streamed layers (`streamed`): nothing where the knob stands on in `env`
-def public rdec_pf_device_sums_say(env : GpuTierEnv; streamed : bool) {
-    if (streamed && !env.gpu_pf_device_sums) {
-        to_log(LOG_INFO, "dasLLAMA: DASLLAMA_GPU_PF_DEVICE_SUMS=0 - a streamed layer's prompt window splits its experts with the host, and its rows and routed sums cross the bus each layer (unset it, or set it to 1, to run every picked expert on the device)\n")
+//! DASLLAMA_GPU_PF_DEVICE_ROWS said at a driver's load with streamed layers on a home that sweeps them (`sweeps`): nothing where
+//! the knob stands unset in `env`
+def public rdec_pf_device_rows_say(env : GpuTierEnv; sweeps : bool) {
+    return if (!sweeps || env.gpu_pf_device_rows == 0l)
+    if (env.gpu_pf_device_rows < 0l) {
+        to_log(LOG_INFO, "dasLLAMA: DASLLAMA_GPU_PF_DEVICE_ROWS={env.gpu_pf_device_rows} - a streamed layer's prompt window splits its experts with the host at every size, and its rows and routed sums cross the bus each layer (unset it, or set it to 0, to sweep a full window's layers onto the device)\n")
+    } else {
+        to_log(LOG_INFO, "dasLLAMA: DASLLAMA_GPU_PF_DEVICE_ROWS={env.gpu_pf_device_rows} - a streamed layer's prompt window of {env.gpu_pf_device_rows} rows or more runs every picked expert on the device behind a whole-layer sweep (unset it, or set it to 0, for the full window alone)\n")
     }
 }
 
@@ -1877,12 +1881,28 @@ var g_moe_gpu_ffn_xf_rows = @@moe_gpu_no_ffn_xf_rows
 //! Tier registration of the async f16-fed chain (beside set_moe_gpu_ffn_xf_hooks). `pool_window` says whether the chain
 //! serves a routed prompt window over the hot pool's own device planes, off any streamed group (`moe_gpu_pool_prompt_window`)
 def public set_moe_gpu_ffn_xf_async_hooks(begin : MoeGpuFfnXfBeginFn; join : MoeGpuFfnXfJoinFn; rows : MoeGpuFfnXfRowsFn;
-                                          pool_window : bool = true) {
+                                          pool_window : bool = true; sweeps : bool = false) {
     g_moe_gpu_ffn_xf_begin = begin
     g_moe_gpu_ffn_xf_join = join
     g_moe_gpu_ffn_xf_rows = rows
     g_moe_gpu_pool_prompt_window = pool_window
+    g_moe_gpu_stream_sweeps = sweeps
 }
+
+var private g_moe_gpu_stream_sweeps = false
+var private g_moe_gpu_stream_sweep = false
+
+//! whether the armed home's whole-layer rail serves a window whose rows and routed sums stay on the device, the next layer's
+//! stack copied onto its other slot meanwhile (`set_moe_gpu_ffn_xf_async_hooks`'s `sweeps`)
+def public moe_gpu_stream_sweeps() : bool => g_moe_gpu_stream_sweeps
+
+//! The load streams as whole-layer sweeps: two whole-layer slots where the ring form keeps one ring. The driver decides it with
+//! the plan, ahead of the carve, and the home counts its slots off it
+def public set_moe_gpu_stream_sweep(on : bool) {
+    g_moe_gpu_stream_sweep = on
+}
+
+def public moe_gpu_stream_sweep() : bool => g_moe_gpu_stream_sweep
 
 var private g_moe_gpu_pool_prompt_window = true
 

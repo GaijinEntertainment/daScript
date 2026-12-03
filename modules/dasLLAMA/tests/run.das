@@ -29,6 +29,9 @@ require ../../../utils/common/disk_room.das   // free_under, gb_text: the room a
 require ../../../utils/common/container_memory.das   // the container's memory limit and its counters, read around every child
 
 let MODULE_CACHE = ".cache/daslang/module_cache/dastest.dascache"
+//! the threads a child compiles its test program on (dastest's --compile-threads): the program is the engine whole, minutes on
+//! one thread wherever an engine module changed; the children run one at a time, so the threads are the run's own
+let CHILD_COMPILE_THREADS = 4
 //! the children's per-test AST records (dastest's --module-cache-dir), one folder per daslang binary: a record is
 //! keyed by the binary, so a rebuild opens a new folder and the run removes the folders of the binaries before it
 let CHILD_CACHE_ROOT = ".cache/daslang/module_cache/dastest_tests"
@@ -2397,7 +2400,7 @@ def private run_files(var disk : RunCensus; cfg : RunArgs; files : array<string>
                 to_log(LOG_INFO, "CENSUS whole: the verdict asserts the census floor\n")
             }
             let skip = census_child ? "" : skip_flags(disk, cfg, models, stamp_envs, chunk)
-            let cmd = "{envs}\"{exe}\"{disabled} -jit -module-cache {MODULE_CACHE} dastest/dastest.das --{file_args} --timeout {tmo * n}{wall_flag}{cache_flag}{skip}{run_env}{census_env} > \"{log_path}\" 2>&1"
+            let cmd = "{envs}\"{exe}\"{disabled} -jit -module-cache {MODULE_CACHE} dastest/dastest.das --{file_args} --compile-threads {CHILD_COMPILE_THREADS} --timeout {tmo * n}{wall_flag}{cache_flag}{skip}{run_env}{census_env} > \"{log_path}\" 2>&1"
             to_log(LOG_INFO, "START {tag}{rep_tag}: {seat}: {cmd}\n")
             let t0 = ref_time_ticks()
             let mem0 = container_memory_events()

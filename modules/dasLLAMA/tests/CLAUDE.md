@@ -212,7 +212,8 @@ timeout - 3600 s per child on the stocked gate, under `--changed` and under `--c
 file alone runs past 20 minutes and the llama resident file's CPU chains run past 1200 s on a cold
 JIT cache; 1200 s in arm mode - and repeats a file only when `--nreps` is
 passed explicitly (default 1, never best-of-N). Every child runs `-jit -module-cache .cache/daslang/module_cache/dastest.dascache`
-(dastest's own module graph) and `--module-cache-dir .cache/daslang/module_cache/dastest_tests/<size>-<mtime>` (the
+(dastest's own module graph), `--compile-threads 4` (`CHILD_COMPILE_THREADS`: the test program's modules compile on four
+threads - the children run one at a time) and `--module-cache-dir .cache/daslang/module_cache/dastest_tests/<size>-<mtime>` (the
 test program's AST record, one per file, the folder keyed by the daslang binary): a record serves the child's
 unchanged module prefix, so an engine test file that parses in ~90 s cold opens in a few seconds warm, and an
 engine edit re-parses the edited module and the modules after it alone. The `CACHE` line names the folder; a

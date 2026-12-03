@@ -735,7 +735,7 @@ let private GATHER_OFF = "dasLLAMA metal batch decode: the batched rows take the
 let private G4_UNFUSED = "dasLLAMA metal decode: the gemma-4 MoE tail runs its unfused chain, not the one-step form, as asked (set_metal_moe_g4_unfused)"
 let private NO_SIDECAR_RESOLVER = "dasLLAMA: no assistant drafter sidecar resolver is registered - require dasllama/dasllama_mtp_gemma (dasllama/dasllama_transformer requires it)"
 let private ODD_FIRST_ON = "dasLLAMA: DASLLAMA_GPU_PF_ODD_FIRST=1 - a prefill call past the prompt window runs its odd part as the first window where it is 128 rows or more (unset it for whole windows first)"
-let private DEVICE_SUMS_OFF = "dasLLAMA: DASLLAMA_GPU_PF_DEVICE_SUMS=0 - a streamed layer's prompt window splits its experts with the host, and its rows and routed sums cross the bus each layer (unset it, or set it to 1, to run every picked expert on the device)"
+let private DEVICE_ROWS_OFF = "dasLLAMA: DASLLAMA_GPU_PF_DEVICE_ROWS=-1 - a streamed layer's prompt window splits its experts with the host at every size, and its rows and routed sums cross the bus each layer (unset it, or set it to 0, to sweep a full window's layers onto the device)"
 let private TAIL_CUT_OFF = "dasLLAMA: DASLLAMA_GPU_PF_TAIL_CUT=0 - every prompt row walks every layer of the shared-K/V tail (unset it, or set it to 1, to stop a row nobody reads at the last layer that stores K/V rows)"
 let private DN_SNAPS_9 = "dasLLAMA: resident driver - a region keeps 4 recurrent checkpoint rows as asked (DASLLAMA_GPU_DN_SNAPS=9, held to 1 .. 4, whether the plan fits them or not; unset it, or set it to 0, for the most the plan holds)"
 let private VK_TILE_OFF = "dasLLAMA vulkan tier: DASLLAMA_VK_ATTN_TILE=0 - the rows of one session attend on the row form on 3 layers (unset it, or set it to -1, for the tile form where the device's prefill flash is the KHR arm)"
@@ -801,7 +801,7 @@ def test_override_announces(t : T?) {
         let quiet = case_lines(out, "knobs_default")
         t |> success(find(quiet, "DASLLAMA_") < 0, "every knob at its default, no line:\n{quiet}")
         let moved = case_lines(out, "knobs_moved")
-        for (line in [TAIL_CUT_OFF, DEVICE_SUMS_OFF, ODD_FIRST_ON, DN_SNAPS_9, VK_TILE_OFF, VK_FAR_OFF, VK_WIDE_OFF, VK_DFLASH_TILE_OFF, CUDA_FAR_64, CUDA_PIECES_200, CUDA_WIDE_OFF, CUDA_FP4_4, CUDA_GU_OFF]) {
+        for (line in [TAIL_CUT_OFF, DEVICE_ROWS_OFF, ODD_FIRST_ON, DN_SNAPS_9, VK_TILE_OFF, VK_FAR_OFF, VK_WIDE_OFF, VK_DFLASH_TILE_OFF, CUDA_FAR_64, CUDA_PIECES_200, CUDA_WIDE_OFF, CUDA_FP4_4, CUDA_GU_OFF]) {
             t |> equal(count(moved, line), 1, "the moved knob's line once:\n{line}\nin\n{moved}")
         }
         let bare = case_lines(out, "knobs_moved_no_reach")

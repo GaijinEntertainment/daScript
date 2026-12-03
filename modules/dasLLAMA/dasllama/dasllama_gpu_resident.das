@@ -5701,11 +5701,9 @@ def private resident_stream_arm(t : Model; host_layers : int64) {
         }
         g_rdec_stream_layer[l] = true
         let ef = resident_expert_fmts(t, l)
-        // a full window stays on the device where the chain takes the layer at the standing window and every expert is in the
-        // mirror; a shorter one keeps the meet, whose host share costs a short prompt less than the sweep of the tail's copies
-        let on_device = (g_env_gpu.gpu_pf_device_sums && gpu_want_pf_stream() && !gpu_dec_meet() && (quota <= 0l || quota >= c.n_expert)
-            && moe_gpu_ffn_xf_ok(pf_window_rows(), c.dim, ef.f1, ef.f3, ef.f2))
-        set_rdec_window_device(l, on_device ? pf_window_rows() : 0l)
+        let on_device = moe_gpu_stream_sweep() && moe_gpu_ffn_xf_ok(pf_window_rows(), c.dim, ef.f1, ef.f3, ef.f2)
+        let device_rows = g_env_gpu.gpu_pf_device_rows > 0l ? g_env_gpu.gpu_pf_device_rows : pf_window_rows()
+        set_rdec_window_device(l, on_device ? device_rows : 0l)
         for (k in [1, 3, 2]) {
             let p = resident_expert_plane(t, l, k)
             bytes += moe_gpu_plane_bytes(p.n, c.n_expert * p.rows, int(p.f))
@@ -5717,7 +5715,7 @@ def private resident_stream_arm(t : Model; host_layers : int64) {
     moe_gpu_stream_cache_order([for (e in range64(0l)); int(e)])
     delete wq
     delete ws
-    rdec_pf_device_sums_say(g_env_gpu, armed > 0l)
+    rdec_pf_device_rows_say(g_env_gpu, armed > 0l && moe_gpu_stream_sweeps())
     if (armed > 0l) {
         let prompt = (gpu_want_pf_stream() ? "the prompt streams them through the device (DASLLAMA_GPU_PF_STREAM=0 keeps the host's sums)"
             : "the prompt keeps the host's sums (set_gpu_want_pf_stream, DASLLAMA_GPU_PF_STREAM=0; =1 streams them through the device)")
@@ -5796,13 +5794,21 @@ def private resident_stream_need(t : Model; sp : tuple<sgu : int64; sdn : int64;
     return (2l * (sp.gu_q + sp.gu_s) + sp.dn_q + sp.dn_s) * experts
 }
 
+//! the load's streamed layers take the whole-layer sweep
+[arch(at="../ARCHITECTURE_GPU_VULKAN_STREAM.md#stream-sweep")]
+def private resident_sweep_want() : bool
+    => moe_gpu_stream_sweeps() && g_env_gpu.gpu_pf_device_rows >= 0l && gpu_want_pf_stream() && !gpu_dec_meet() && expert_cache_mb() <= 0l
+
 //! the residency plan with the streamed slot's carve ahead of it where the model streams: the plan asked without a carve first, and
 //! where it does not fit whole, again behind the carve the slot takes - the ring's where the chain admits every routed layer
 def private resident_plan_carved(t : Model; rkdt : KVDtype; var seq_cap : int64&; ring_on : bool; log_fit : bool = true) : tuple<plan : ResidentPlan; stream_need : int64; ring : bool> {
+    set_moe_gpu_stream_sweep(false)
     var plan = resident_plan_pick(t, rkdt, seq_cap, log_fit)
     return (plan = plan, stream_need = 0l, ring = false) if (t.config.n_expert == 0l || moe_gpu_weight_budget_() <= 0l || (plan.fits && plan.host_layers == 0l))
     let streams = moe_gpu_streams()   // a tier that streams no stack carves no slot: the host-layers move alone
-    let ring = streams && ring_on && resident_ring_admits(t)
+    let sweep = streams && resident_sweep_want()
+    set_moe_gpu_stream_sweep(sweep)   // ahead of the carve: the home counts its slots off it
+    let ring = streams && ring_on && !sweep && resident_ring_admits(t)
     let need = streams ? resident_stream_need(t, resident_stream_planes(t), ring) : 0l
     set_moe_gpu_stream_need(need)   // the carve goes before the plan: what the slot leaves is the pool's
     let cap_uncarved = seq_cap
@@ -5907,7 +5913,10 @@ def private rdec_stream_rows(t : Model; var s : Session; l, nrows : int64; on_de
     }
     lpt_order(s.moe_ord)
     let nreg = long_length(s.moe_ord)
-    let npool = rdec_stream_pool_prefix(t, s, l, nrows, nreg)
+    if (on_device && gpu_hot_dma() && rdec_hot_on(l)) {   // the sweep serves no pick off the pool; its picks still warm the pool's heat
+        rdec_hot_note(unsafe(g_rdec_hot[l]), unsafe(addr<int64 const?>(s.moe_idx_b[0])), nk, nrows)
+    }
+    let npool = on_device ? 0l : rdec_stream_pool_prefix(t, s, l, nrows, nreg)
     rdec_stream_offs(t, s, l, npool)
     rdec_stream_form_set(t, s, l)
     s.moe_inv |> grow_resize(nk)
@@ -5928,25 +5937,14 @@ def private rdec_stream_rows(t : Model; var s : Session; l, nrows : int64; on_de
         }
         moe_gpu_xf_pool_window(unsafe(addr<int const?>(g_pool_copies[0])), npool, l, t.we1_offs[l], ef.f1)
     }
-    if (on_device) {   //! every region is the device's: the pool's promotions all land
-        verify(rare_window_ready(t, s, l, nreg), "dasLLAMA: resident driver - a window kept on the device found an expert its mirror does not hold")
-        s.moe_exp_gpu |> grow_resize(ne)
-        for (e in range64(ne)) {
-            s.moe_exp_gpu[e] = int8(0)
-        }
-        for (oe in s.moe_ord) {
-            s.moe_exp_gpu[oe.x] = int8(1)
-        }
-    }
+    verify(!on_device || !ring, "dasLLAMA: resident driver - a window kept on the device runs the whole-layer rail, and the load's slot is the ring")
     var served = !on_device && rdec_stream_meet(t, s, l, nrows, nreg, ef.f1, ef.f3, ef.f2)
-    if (!served && ring) {   //! the meet declined, or the window stays on the device: the same chain, every bundle the device's, since a whole layer has no slot to land in
+    if (!served && ring) {   //! the meet declined: the same chain, every bundle the device's, since a whole layer has no slot to land in
         matmul_moe_gpu_ffn_combined_xf_begin(s.moe_offs1, s.moe_offs3, s.moe_offs2, nreg, s.xb_b, s.moe_w_b, s.moe_inv,
             dim, nfe, nk, nrows, ef.f1, ef.f3, ef.f2, c.ffn_act == FfnAct.gelu)
         matmul_moe_gpu_ffn_combined_xf_join(s.moe_gpu_out)
-        if (!on_device) {
-            unsafe {
-                memcpy(addr<void?>(s.xb2_b[0]), addr<void const?>(s.moe_gpu_out[0]), nrows * dim * 4l)
-            }
+        unsafe {
+            memcpy(addr<void?>(s.xb2_b[0]), addr<void const?>(s.moe_gpu_out[0]), nrows * dim * 4l)
         }
         served = true
     }
@@ -7997,6 +7995,7 @@ def moe_gpu_drop_model_() {
     delete g_vk_measure_asks
     g_vk_stream_sources |> clear()
     set_moe_gpu_stream_ring(false)
+    set_moe_gpu_stream_sweep(false)
     g_rdec_trace_header_written = false
     g_rdec_trace_header = (layers = 0, experts = 0, k = 0)
     g_rdec_experts_host = false
@@ -8078,6 +8077,7 @@ def moe_gpu_upload_lane(t : Model; lane : string) {
     let rkdt = resident_mirror_dtype_of(t, true)
     var seq_cap = 0l
     set_moe_gpu_stream_ring(false)
+    set_moe_gpu_stream_sweep(false)
     let carved = resident_window_pick(t, rkdt, seq_cap)
     let plan = carved.plan
     if (!plan.fits) {

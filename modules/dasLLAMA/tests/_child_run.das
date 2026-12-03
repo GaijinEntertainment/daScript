@@ -226,9 +226,9 @@ def child_exe_ensure() : string {
     var exe = ChildBuild()
     var parse = ChildBuild()
     let noenv : array<string>
-    var inscope exe_argv <- daslang_argv(das_exe(), ["-dasroot", root, "-exe", "-output", path,
+    var inscope exe_argv <- daslang_argv(das_exe(), ["-dasroot", root, "-compile-threads", "4", "-exe", "-output", path,
         "{root}/{CHILD_ROOT}", "--", "--jit-split-modules=-1"])
-    var inscope parse_argv <- daslang_argv(das_exe(), ["-dasroot", root, "-module-cache", cache,
+    var inscope parse_argv <- daslang_argv(das_exe(), ["-dasroot", root, "-compile-threads", "4", "-module-cache", cache,
         "-compile-only", entries])
     unsafe {
         exe.proc = spawn_process(exe_argv, "", noenv)

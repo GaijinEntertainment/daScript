@@ -192,6 +192,32 @@ and the plan counts it, the pool holding 41 slots a layer; on Qwen3.6-35B the po
 the whole-layer slot's 64, `lcpp_bench`'s frozen-fixture gate
 holding 8/8 on both (the prefill rotation rows of `PERF_LEDGER.md` carry the runs).
 
+### On the CUDA home a full prompt window sweeps each streamed layer whole and stays on the device {#stream-sweep}
+
+**A load sweeps where the home's whole-layer rail serves a window on the device (`moe_gpu_stream_sweeps`), the prompt
+streams, the decode keeps the pool's hit chain, `DASLLAMA_GPU_PF_DEVICE_ROWS` does not ask the meet alone, and no expert
+cache budget leaves an expert off its pinned mirror (`resident_sweep_want`).** The driver decides it with the plan, ahead
+of the carve (`set_moe_gpu_stream_sweep`): the load takes two whole-layer slots and no ring (`cud_stream_slot_count`), and
+each streamed layer the chain admits is marked with the rows from which its window stays on the device
+(`set_rdec_window_device`: the knob's count, the full prompt window unasked).
+
+**Such a window brings nothing of itself across the bus but the router's logits.** At the layer's cut the logits cross to
+the host through the mapped block by the word-copy kernel (`cud_words`), the host selects the picks and builds the regions
+as for any window, and the whole-layer rail runs every picked expert: its gather reads the window's rows where they stand
+(`cud_xf_device_rows`), its chunks run over the layer's slot, the accumulator is not copied out, and the scatter reads the
+routed sums off it (`cud_xf_acc`) behind the chain on the device stream. The window's picks still count into the pool's
+heat (`rdec_hot_note`); no pick is served off a pool slot.
+
+**While a layer computes, the next layer's stack is copied onto the other slot** (`cxf_group_prefetch`), the copy waiting
+only that slot's own last reader (`CxfSlot.rd`), so the link and the compute overlap. The copy engine serves every stream
+in the order copies were queued, whatever stream queued them - on the reference box 46 MB down behind 600 MB up lands
+after 45.7 ms against 3.2 ms alone, in pieces or whole, and 64 KB waits the same; a copy between two device buffers and a
+kernel writing mapped host memory wait nothing (`harness/cuda_copy_probe.das`). So inside a swept window (`cud_up_on`) the
+chain's weights, maps and schedules stage in the home's mapped block and cross by the word-copy kernel (`cud_up`).
+
+**A shorter window keeps the meet**, its per-expert copies landing at each expert's own index in the first slot. On the
+Flash-Next Coder (RTX 5060 Ti, 8192 tokens, two windows) the meet reads 8288 ms and the sweep 4945 ms.
+
 ### The streamed stacks are an expert cache, its misses read off the lane on demand {#expert-cache}
 
 **A streamed layer keeps a quota of its experts resident in its pinned stack; the rest come off the

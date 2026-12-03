@@ -26,6 +26,7 @@ struct CudGpu {
     rows_per_wg : int64      //! subgroups a workgroup at `CUD_WG_X` - the GEMV ladders' output rows a workgroup
     stream : void?
     copy : CudCopy           //! the copy stream: every pinned stack's DMA rides it, apart from the launches on `stream`
+    up : CudUp               //! the staged uploads' mapped block (`cud_up`)
     side : CudSide           //! the rail's side streams, a fork's branches (`rail_fork`)
     commit : void?           //! the recurrent commit's stream: a hybrid round's kept rows scan into their slots beside the drafter's pass
     nvrtc : int              //! the NVRTC version, read once at the arm: the prewarm's cache keys
@@ -36,6 +37,15 @@ struct CudGpu {
 
 struct CudCopy {
     stream : void?
+}
+
+//! the mapped host block the device stream's small uploads stage in: the word-copy kernel reads it at `dev`, the next stage
+//! lands at `at`, and the cursor starts over each time the stream drains (`cud_sync`)
+struct CudUp {
+    host : void?
+    dev : uint64
+    at : int64
+    on : bool   //! a swept window is running: the copy stream holds a layer's stack ahead of the device stream's small uploads
 }
 
 let CUD_SIDE_STREAMS = 2   //! a rail fork's branches beside the main stream
@@ -196,6 +206,8 @@ def cud_shutdown() {
     g_cud_off_rung |> clear()
     g_cud_epoch++
     g_cud_prewarm_rows = -1
+    cuda_mem_free_host(g_cud.up.host)
+    g_cud.up = CudUp()
     cuda_stream_destroy(g_cud.stream)
     g_cud.stream = null
     cuda_stream_destroy(g_cud.copy.stream)
@@ -221,7 +233,11 @@ def cud_context_release {
     cud_shutdown()
 }
 
-def cud_sync() : bool => g_cud.ready && cuda_stream_synchronize(g_cud.stream)
+def cud_sync() : bool {
+    return false if (!g_cud.ready || !cuda_stream_synchronize(g_cud.stream))
+    g_cud.up.at = 0l   // every staged upload's copy kernel ran: the block starts over
+    return true
+}
 
 var private g_cud_modules : array<CudaModule?>   //! every kernel module loaded under the live device, released at shutdown
 var private g_cud_off_rung : table<string>   //! the kernels this card has no target for: FP4 rung texts below `FP4_RUNG_SM`

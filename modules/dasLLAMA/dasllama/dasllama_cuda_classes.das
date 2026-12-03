@@ -4794,6 +4794,45 @@ def public cud_words(var s : void?; src, dst : uint64; words : int64) {
     enc_words_copy(s, fixed_array(src, dst), pc, words_copy_wgs(words))
 }
 
+let private CUD_UP_BYTES = 16_777_216l   //! the staged uploads' block: a routed layer's maps and schedules are about a megabyte
+
+//! a swept window opens and closes the staged uploads (`cud_up`)
+def public cud_up_on(on : bool) {
+    g_cud.up.on = on
+}
+
+//! `bytes` (whole words) of host memory `src` onto device `dst` on the device stream. Inside a swept window (`cud_up_on`) it
+//! crosses with no copy-engine work: staged into the home's mapped block and copied by the word-copy kernel, so `src` is free
+//! once the call returns - the copy engine serves every stream in the order copies were queued, so a cuMemcpy of a schedule
+//! would wait behind the next layer's whole stack, tens of milliseconds, and a kernel reading the mapped block does not. A
+//! stage past the block's end drains the stream first. Outside a swept window, for a block too wide to stage and on the lane
+//! mint's dry walk it is the plain copy
+def public cud_up(dst : uint64; src : void?; bytes : int64) {
+    assert((bytes & 3l) == 0l, "cud_up: an upload of whole words")
+    return if (bytes == 0l)
+    if (!g_cud.up.on || bytes > CUD_UP_BYTES || g_cud.dry) {
+        cuda_memcpy_htod(dst, src, uint64(bytes), g_cud.stream)
+        return
+    }
+    if (g_cud.up.host == null) {
+        let m = cuda_mem_alloc_host_mapped(uint64(CUD_UP_BYTES))
+        if (m.host == null) {
+            panic("dasLLAMA cuda tier: the staged uploads' mapped block ({CUD_UP_BYTES} bytes) did not allocate: {cuda_last_error()}")
+        }
+        g_cud.up.host = m.host
+        g_cud.up.dev = m.dev
+        g_cud.up.at = 0l
+    }
+    if (g_cud.up.at + bytes > CUD_UP_BYTES && !cud_sync()) {
+        panic("dasLLAMA cuda tier: the device stream did not drain for a staged upload: {cuda_last_error()}")
+    }
+    unsafe {
+        memcpy(reinterpret<void?>(reinterpret<uint8?>(g_cud.up.host) + g_cud.up.at), src, bytes)
+    }
+    cud_words(g_cud.stream, g_cud.up.dev + uint64(g_cud.up.at), dst, bytes / 4l)
+    g_cud.up.at = (g_cud.up.at + bytes + 15l) / 16l * 16l   // a stage starts on the copy kernel's four-word load
+}
+
 var private g_cud_dev_failures = 0l   //! the `cud_dev_zeroed` calls the card had no room for, since the process began
 
 //! the `cud_dev_zeroed` calls that came back 0: a setup that allocates several planes reads it before and after, and one that

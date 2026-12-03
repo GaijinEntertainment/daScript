@@ -197,6 +197,24 @@ def main : int {
         landed = hb[int(logits) - 1]
     }
     print("through the device mapping behind the {a.mb} MB copy: 4.2 MB down {fmt(":.2f", map_down)} ms (its last byte reads {int(landed)}, 7 = landed), 64 KB up {fmt(":.2f", map_up)} ms\n")
+    // a copy between two DEVICE buffers on the device stream while the copy engine is busy with the link
+    let dev_b = cuda_mem_alloc(uint64(down))
+    var dd_alone = 1.0e30lf
+    var dd_behind = 1.0e30lf
+    for (_r in range(a.reps)) {
+        var t0 = ref_time_ticks()
+        cuda_memcpy_dtod(dev_b, dev_down, uint64(down), ds)
+        cuda_stream_synchronize(ds)
+        dd_alone = min(dd_alone, double(get_time_usec(t0)) / 1000.0lf)
+        cuda_memcpy_htod(dev, mapped.host, uint64(bytes), cs)
+        t0 = ref_time_ticks()
+        cuda_memcpy_dtod(dev_b, dev_down, uint64(down), ds)
+        cuda_stream_synchronize(ds)
+        dd_behind = min(dd_behind, double(get_time_usec(t0)) / 1000.0lf)
+        cuda_stream_synchronize(cs)
+    }
+    print("device to device, {a.down_mb} MB: {fmt(":.2f", dd_alone)} ms alone, {fmt(":.2f", dd_behind)} ms behind the {a.mb} MB copy\n")
+    cuda_mem_free(dev_b)
     // a KERNEL writing the locked block through its device mapping while the copy engine is busy: the scatter adds onto 4.1 MB of mapped rows
     let krows = 100
     let kdim = 2560

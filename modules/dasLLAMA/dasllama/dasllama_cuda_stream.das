@@ -27,7 +27,9 @@ require math
 let private CXF_WS_FLOOR = 64l             //! a scale plane's least bytes: a format with no scales still binds one
 
 //! one stream slot: three plane pairs (gate, up, down) on the device, the group resident in it whole (-1 none, or a ring),
-//! and the event its last whole-layer copy recorded
+//! the event its last whole-layer copy recorded, and the event the last whole-layer chain that read it recorded (`read`: one
+//! has) - the next copy into the slot waits that reader alone, so a layer's copy starts while the layer before it, on the
+//! other slot, still computes
 struct private CxfSlot {
     wq : uint64[3]
     ws : uint64[3]
@@ -35,6 +37,8 @@ struct private CxfSlot {
     scap : int64[3]
     group : int = -1
     ev : void?
+    rd : void?
+    read : bool
 }
 
 //! a ring entry of the per-expert chain: its copy's and its chain's events, the push it carries, its three schedule planes
@@ -204,8 +208,8 @@ def cud_moe_drop_stacks(n : int; stream : bool) {
 }
 
 //! the stream slots the carve counts: one under the split (the chain's ring fills on demand), two with the whole-layer rail
-//! (compute on one while the other fills)
-def cud_stream_slot_count : int => gpu_want_moe_split() ? 1 : 2
+//! (compute on one while the other fills) - the knob's whole-layer arm, and a load that sweeps its full windows
+def cud_stream_slot_count : int => (gpu_want_moe_split() && !moe_gpu_stream_sweep()) ? 1 : 2
 
 //! the bytes the streamed slots take off the weight budget where the prompt streams: the driver's need a slot
 def cud_stream_carve : int64 {
@@ -343,6 +347,7 @@ def private cxf_slots {
             sl.scap[k] = s
         }
         sl.ev = cuda_event_create_untimed()
+        sl.rd = cuda_event_create_untimed()
         g_cxf.slots |> emplace(sl)
     }
     let ring = max(moe_gpu_stream_ring_experts(), 1l)
@@ -430,7 +435,7 @@ def private cxf_sched(var e : CxfEntry; k : int; fmt : int; d : int64; blks, row
     if (map_off + wg > e.sched_words) {
         panic("dasLLAMA cuda stream: a schedule of {nb} regions and {wg} workgroups passes its plane ({e.sched_words} words)")
     }
-    cuda_memcpy_htod(e.sched[k], e.sched_host[k], uint64((map_off + wg) * 4l), g_cud.stream)
+    cud_up(e.sched[k], e.sched_host[k], (map_off + wg) * 4l)
     return (wgs = wg, tc = tc)
 }
 
@@ -455,8 +460,10 @@ def private cxf_slot_of(g : int) : int {
 def private cxf_copy_group(si, g : int) {
     verify(!moe_gpu_stream_ring(), "dasLLAMA cuda stream: the streamed slot is the chain's ring of experts - a whole layer's copy has no room in it")
     var sl & = unsafe(g_cxf.slots[si])
-    if (sl.group >= 0) {
-        panic("dasLLAMA cuda stream: the slot's wait on its last reader did not queue ({cuda_last_error()})") if (!cuda_stream_wait_event(g_cud.copy.stream, g_cxf.ev_last))   // the slot's last reader retired before its planes change
+    if (sl.read) {
+        panic("dasLLAMA cuda stream: the slot's wait on its last reader did not queue ({cuda_last_error()})") if (!cuda_stream_wait_event(g_cud.copy.stream, sl.rd))   // the slot's last reader retired before its planes change
+    } elif (sl.group >= 0) {   // a per-expert chain's fills: its window's close stands for its reads
+        panic("dasLLAMA cuda stream: the slot's wait on the last window did not queue ({cuda_last_error()})") if (!cuda_stream_wait_event(g_cud.copy.stream, g_cxf.ev_last))
     }
     for (k in range(3)) {
         let ss & = unsafe(g_stream_stacks[g * 3 + k])
@@ -526,8 +533,8 @@ def private cxf_land_window(nk, npos, n : int64) {
     if (g_cxf.dev_x == 0ul) {
         cuda_memcpy_htod(g_cxf.xf_dev, g_cxf.x_stage, uint64(npos * n * 4l), s)
     }
-    cuda_memcpy_htod(g_cxf.w_dev, g_cxf.w_stage, uint64(nk * 4l), s)
-    cuda_memcpy_htod(g_cxf.inv_dev, g_cxf.inv_stage, uint64(nk * 4l), s)
+    cud_up(g_cxf.w_dev, g_cxf.w_stage, nk * 4l)
+    cud_up(g_cxf.inv_dev, g_cxf.inv_stage, nk * 4l)
     cuda_memset_d8(g_cxf.acc, 0u8, uint64(npos * n * 4l), s)
 }
 
@@ -628,6 +635,8 @@ def cud_moe_ffn_xf(var goutp : float?; offs1 : int64 const?; offs3 : int64 const
         ci++
     }
     cxf_close_out(npos, n)
+    cuda_event_record(g_cxf.slots[si].rd, g_cud.stream)
+    g_cxf.slots[si].read = true
     g_cxf.pending = true
     g_cxf.per_expert = false
     g_cxf.empty = false
@@ -665,6 +674,8 @@ def cud_moe_ffn_xf_begin(offs1 : int64 const?; offs3 : int64 const?; offs2 : int
     cxf_land_window(nrows, npos, n)
     cxf_chunk(si, g, offs1, offs3, offs2, nregions, n, nfe, nrows, npos, 0l, nrows, 0l, f1, f3, f2, is_gelu)
     cxf_close_out(npos, n)
+    cuda_event_record(g_cxf.slots[si].rd, g_cud.stream)
+    g_cxf.slots[si].read = true
     g_cxf.pending = true
     g_cxf.per_expert = false
     g_cxf.empty = false
@@ -886,7 +897,7 @@ def private cxf_act(e : CxfEntry; rows, nfe : int64; is_gelu : bool) {
     if (bp.gb == 0ul) {
         panic("dasLLAMA cuda stream: the routed form asks a biased act, and the resident driver holds no bias planes")
     }
-    cuda_memcpy_htod(e.rex_dev, e.rex_host, uint64(rows * 4l), s)
+    cud_up(e.rex_dev, e.rex_host, rows * 4l)
     enc_actf16_b_cls(s, fixed_array(g_cxf.y1, g_cxf.y2, g_cxf.hf, bp.gb, bp.ub, e.rex_dev), pca, wgs)
     g_cxf.biased++
 }
@@ -901,7 +912,7 @@ def private cxf_record_bundle(var e : CxfEntry; rows : int64; nb : int64; first 
     if (first) {
         cxf_land_window(m.nk, m.npos, m.n)
     }
-    cuda_memcpy_htod(e.bkt_dev, e.bkt_host, uint64(rows * 4l), s)
+    cud_up(e.bkt_dev, e.bkt_host, rows * 4l)
     let k = uint(m.nk / m.npos)
     var pcg = GatherArgs(n = uint(m.n), k = k, r0 = 0u, r1 = uint(rows))
     enc_moe_gather_f16_row_cls(s, fixed_array(cxf_x(), e.bkt_dev, g_cxf.xg), pcg, rows)
@@ -1068,6 +1079,7 @@ def cud_stream_drop {
             cuda_mem_free(sl.ws[k])
         }
         cuda_event_destroy(sl.ev)
+        cuda_event_destroy(sl.rd)
     }
     g_cxf.slots |> clear()
     g_cxf_said |> clear()   // the next model's declines log afresh
