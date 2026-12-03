@@ -300,6 +300,10 @@ def private cxf_planes_drop {
     g_cxf.wi_bytes = 0l
 }
 
+//! The meet's bundles this home holds unfinished before the host stops offering it more: the ring's four widest. The thread that
+//! offers them runs the host's batches between offers, a batch several milliseconds, and two bundles ahead drain inside one
+let private CUD_XF_AHEAD = 4l
+
 //! the stream slots, made at the first streamed window (the caller holds it to that window): the carve's count, each the caps
 //! the stacks ask
 [cold_path, arch(at="../ARCHITECTURE_GPU_VULKAN_STREAM.md#stream-slot-ring")]
@@ -311,7 +315,7 @@ def private cxf_slots {
     if (need > 0l && slot_bytes > need) {
         panic("dasLLAMA cuda stream: a stream slot ({slot_bytes} bytes) exceeds the carved stream reserve ({need})")
     }
-    assert(XF_AHEAD * XF_BUNDLE <= MOE_GPU_LAND_EXPERTS,
+    assert(CUD_XF_AHEAD * XF_BUNDLE <= MOE_GPU_LAND_EXPERTS,
         "dasLLAMA cuda stream: the ring holds fewer experts than the chain keeps in flight - a position would be reused under a chain still reading it")
     g_cxf.slots |> reserve(nslots)
     for (_i in range(nslots)) {
@@ -900,7 +904,7 @@ def private cxf_record_bundle(var e : CxfEntry; rows : int64; nb : int64; first 
 }
 
 //! MoeGpuFfnXfPushFn: regions [r_lo, r_hi) as one bundle on ring entry `pushed % XF_RING`; without `wait` an entry still in
-//! flight, or XF_AHEAD bundles already unfinished, answers false and nothing is queued
+//! flight, or CUD_XF_AHEAD bundles already unfinished, answers false and nothing is queued
 [arch(at="../ARCHITECTURE_GPU_VULKAN_STREAM.md#streamed-layer-split")]
 def cud_moe_ffn_xf_push(r_lo, r_hi : int64; wait : bool) : bool {
     cud_bind()
@@ -912,7 +916,7 @@ def cud_moe_ffn_xf_push(r_lo, r_hi : int64; wait : bool) : bool {
         while (m.done < m.pushed && cuda_event_ready(g_cxf.entries[int(m.done % int64(XF_RING))].ev_c)) {
             m.done++
         }
-        return false if (m.pushed - m.done >= XF_AHEAD || (e.pushed >= 0l && (!cuda_event_ready(e.ev_c) || !cuda_event_ready(e.ev_x))))
+        return false if (m.pushed - m.done >= CUD_XF_AHEAD || (e.pushed >= 0l && (!cuda_event_ready(e.ev_c) || !cuda_event_ready(e.ev_x))))
     }
     let bundle_rows = xf_bundle_rows(m, r_lo, r_hi)
     assert(bundle_rows >= 0l, "dasLLAMA cuda stream: the expert chain's bundle passes the chunk cap or XF_BUNDLE")
