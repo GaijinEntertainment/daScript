@@ -754,6 +754,14 @@ def evict(var sch : Scheduler; id : int64; var events : array<SchedEvent>) : boo
     return false
 }
 
+//! a finished stream's reap of a millisecond or more on one INFO line: its close, its pages' release, its session's delete
+[cold_path]
+def private reap_said(id, close_us, pages_us, delete_us : int64) {
+    if (close_us + pages_us + delete_us >= 1000l) {
+        to_log(LOG_INFO, "[stream {id}] reaped in {(close_us + pages_us + delete_us) / 1000l} ms: the close {close_us / 1000l}, the pages' release {pages_us / 1000l}, the session's delete {delete_us / 1000l}\n")
+    }
+}
+
 def private reap_finished(m : Model; var sch : Scheduler) {
     var i = 0
     while (i < length(sch.streams)) {
@@ -770,6 +778,9 @@ def private reap_finished(m : Model; var sch : Scheduler) {
                 n_gen = sch.streams[i].n_gen, ttft_us = sch.streams[i].ttft_us,
                 prompt_head = sch.streams[i].prompt_head, gen_tail = string(sch.streams[i].gen_tail_bytes),
                 done_at = ref_time_ticks()))
+            let t_reap = ref_time_ticks()
+            let reaped_id = sch.streams[i].id
+            var close_us = 0l
             if (sch.streams[i].session.device_kv) {
                 let t_park = prof_ticks()
                 park_stream(m, sch, sch.streams[i])
@@ -778,10 +789,13 @@ def private reap_finished(m : Model; var sch : Scheduler) {
                 if (sch.streams[i].finish != "media_lost" && !sch.streams[i].no_cache && g_env_engine.turn_close) {
                     donate_stream(m, sch, sch.streams[i])
                 }
+                close_us = int64(get_time_usec(t_reap))
                 release_kv_pages(sch.streams[i].session)
             }
+            let pages_us = int64(get_time_usec(t_reap))
             delete sch.streams[i]   // erase is a raw memmove — finalize the owned session first
             sch.streams |> erase(i)
+            reap_said(reaped_id, close_us, pages_us - close_us, int64(get_time_usec(t_reap)) - pages_us)
             sch.n_finished ++
         } else {
             i ++
