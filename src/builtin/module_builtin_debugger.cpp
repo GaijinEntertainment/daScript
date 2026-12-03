@@ -763,6 +763,36 @@ namespace debugger {
                 invoke_UByte16(context,fn_UByte16,classPtr,value);
             }
         }
+        virtual void VFloat8 ( vfloat8 & value ) override {
+           if ( auto fn_VFloat8 = get_VFloat8(classPtr) ) {
+                invoke_VFloat8(context,fn_VFloat8,classPtr,value);
+            }
+        }
+        virtual void VFloat16 ( vfloat16 & value ) override {
+           if ( auto fn_VFloat16 = get_VFloat16(classPtr) ) {
+                invoke_VFloat16(context,fn_VFloat16,classPtr,value);
+            }
+        }
+        virtual void VInt8 ( vint8 & value ) override {
+           if ( auto fn_VInt8 = get_VInt8(classPtr) ) {
+                invoke_VInt8(context,fn_VInt8,classPtr,value);
+            }
+        }
+        virtual void VInt16 ( vint16 & value ) override {
+           if ( auto fn_VInt16 = get_VInt16(classPtr) ) {
+                invoke_VInt16(context,fn_VInt16,classPtr,value);
+            }
+        }
+        virtual void VUInt8 ( vuint8 & value ) override {
+           if ( auto fn_VUInt8 = get_VUInt8(classPtr) ) {
+                invoke_VUInt8(context,fn_VUInt8,classPtr,value);
+            }
+        }
+        virtual void VUInt16 ( vuint16 & value ) override {
+           if ( auto fn_VUInt16 = get_VUInt16(classPtr) ) {
+                invoke_VUInt16(context,fn_VUInt16,classPtr,value);
+            }
+        }
         virtual void WalkBlock ( Block * value ) override {
            if ( auto fn_WalkBlock = get_WalkBlock(classPtr) ) {
                 invoke_WalkBlock(context,fn_WalkBlock,classPtr,*value);
@@ -1096,8 +1126,9 @@ namespace debugger {
             }
             if ( info ) {
                 if ( walker->canWalkArguments() ) {
+                    vec4f * slot = pp->arguments;
                     for ( uint32_t i=0, is=info->count; i!=is; ++i ) {
-                        walker->onArgument(info, i, info->fields[i], pp->arguments[i]);
+                        walker->onArgument(info, i, info->fields[i], walkArgument(slot, info->fields[i]));
                     }
                 }
             }
@@ -1178,6 +1209,11 @@ namespace debugger {
                     + " arguments, but " + to_string(call->nArguments-2) + " provided";
                 return;
             }
+            if ( simFn->wide ) {
+                exAt = call->debugInfo;
+                exText = string("pinvoke '") + fn + "' takes or returns a wide vector";
+                return;
+            }
             invCtx->exception = nullptr;
             if ( !invCtx->ownStack ) {
                 StackAllocator sharedStack(8*1024);
@@ -1227,6 +1263,7 @@ namespace debugger {
         if ( !invCtx->contextMutex ) context.throw_error_at(call->debugInfo,"threadlock_context is not set");
         if ( simFn->debugInfo->count!=uint32_t(nUserArgs) ) context.throw_error_at(call->debugInfo,
             "pinvoke function expects %u arguments, but %u provided", simFn->debugInfo->count, nUserArgs);
+        if ( simFn->wide ) context.throw_error_at(call->debugInfo, "pinvoke function takes or returns a wide vector");
         vec4f res = v_zero();
         LineInfo exAt;
         string exText;
@@ -1266,6 +1303,7 @@ namespace debugger {
         if ( !simFn ) context.throw_error_at(call->debugInfo, "pinvoke can't find function #%p", (void*)simFn);
         if ( simFn->debugInfo->count!=uint32_t(call->nArguments-1) ) context.throw_error_at(call->debugInfo,
             "pinvoke function expects %u arguments, but %u provided", simFn->debugInfo->count, call->nArguments-2);
+        if ( simFn->wide ) context.throw_error_at(call->debugInfo, "pinvoke function takes or returns a wide vector");
         if ( !invCtx->contextMutex ) context.throw_error_at(call->debugInfo,"threadlock_context is not set");
         vec4f res = v_zero();
         LineInfo exAt;

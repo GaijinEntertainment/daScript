@@ -827,6 +827,10 @@ namespace das
         VariablePtr findArgument(const string & name);
         SimNode * simulate (Context & context) const;
         virtual SimNode * makeSimNode ( Context & context, const vector<ExpressionPtr> & arguments );
+        static int getArgumentSlot ( const vector<VariablePtr> & arguments, int index );
+        int getArgumentSlot ( int index ) const { return getArgumentSlot(arguments, index); }
+        bool hasWideSignature() const;
+        bool hasWideAnyArgument ( const vector<ExpressionPtr> & args ) const;
         string describeName(DescribeModule moduleName = DescribeModule::no) const;
         string describe(DescribeModule moduleName = DescribeModule::no, DescribeExtra extra = DescribeExtra::no) const;
         virtual FunctionPtr visit(Visitor & vis);
@@ -1034,6 +1038,9 @@ namespace das
         BuiltInFunction ( const char *fn, const char * fnCpp );
         bool        noFolding = false;
         FunctionPtr noFold () { noFolding = true; return this; }
+        // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-any
+        bool        wideAnyArguments = false;
+        BuiltInFunction * takesWideAny () { wideAnyArguments = true; return this; }
         virtual string getAotBasicName() const override {
             return cppName.empty() ? name : cppName;
         }
@@ -1982,7 +1989,7 @@ namespace das
     };
 
     // src/ast/ARCHITECTURE_MODULE_SCAN.md#shared-module-vintage
-    #define DAS_ABI_VERSION 7
+    #define DAS_ABI_VERSION 8
     constexpr DAS_ABI_LOCAL uint64_t das_abi_vintage () {
         constexpr uint64_t sizes[] = {
             uint64_t(DAS_BUILD_ID), uint64_t(DAS_ABI_VERSION),

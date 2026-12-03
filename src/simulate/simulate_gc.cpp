@@ -3,6 +3,7 @@
 #include "daScript/ast/ast.h"
 #include "daScript/simulate/simulate.h"
 #include "daScript/simulate/data_walker.h"
+#include "daScript/simulate/interop.h"
 #include "simulate_gc.h"
 #include "daScript/simulate/debug_print.h"
 #include "daScript/misc/performance_time.h"
@@ -649,10 +650,12 @@ namespace das
             if ( info ) {
                 if ( info->count ) {
                     tp << "ARGUMENTS:\n";
+                    vec4f * slot = pp->arguments;
                     for ( uint32_t i=0, is=info->count; i!=is; ++i ) {
+                        vec4f value = walkArgument(slot, info->fields[i]);
                         if ( (info->fields[i]->flags | walker.gcAlways) & walker.gcFlags ) {
                             walker.prepare(info->fields[i]->name);
-                            walker.walk(pp->arguments[i], info->fields[i]);
+                            walker.walk(value, info->fields[i]);
                         }
                     }
                 }
@@ -1061,9 +1064,10 @@ namespace das
             // dishonest frames (AOT/JIT, position-less or foreign-space entry) were refused
             // by the pre-scan above
             if ( info ) {
+                vec4f * slot = pp->arguments;
                 for ( uint32_t i=0, is=info->count; i!=is; ++i ) {
                     walker.prepare();
-                    walker.walk(pp->arguments[i], info->fields[i]);
+                    walker.walk(walkArgument(slot, info->fields[i]), info->fields[i]);
                 }
                 uint32_t framePos = lineFramePos(handoff, info->spaceId);
                 if ( info->locals && framePos ) {

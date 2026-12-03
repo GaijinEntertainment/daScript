@@ -197,6 +197,9 @@ namespace das {
         bool isAliasOrExpr() const;
         __forceinline bool isVectorType() const;
         bool isBaseVectorType() const;
+        __forceinline bool isWideVectorType() const;
+        __forceinline int getArgumentSlots() const;
+        bool hasWideInvokeSignature() const;
         __forceinline bool isBitfield() const;
         bool isSafeToDelete() const;
         bool isSafeToDelete ( das_set<Structure*> & dep) const;
@@ -893,6 +896,15 @@ namespace das {
 
     __forceinline bool TypeDecl::isVectorType() const {
         return isBaseVectorType();
+    }
+
+    __forceinline bool TypeDecl::isWideVectorType() const {
+        return getWideArgumentSlots(baseType)!=1;
+    }
+
+    // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-calls
+    __forceinline int TypeDecl::getArgumentSlots() const {
+        return ref ? 1 : getWideArgumentSlots(baseType);
     }
 
     __forceinline bool TypeDecl::isConst() const {

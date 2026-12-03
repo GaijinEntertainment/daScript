@@ -427,6 +427,12 @@ namespace das {
                 case Type::tUByte4:  return scanVec<uint8_t>(dst, 4);
                 case Type::tUByte8:  return scanVec<uint8_t>(dst, 8);
                 case Type::tUByte16: return scanVec<uint8_t>(dst, 16);
+                case Type::tVFloat8:  return scanVecF(dst, 8);
+                case Type::tVFloat16: return scanVecF(dst, 16);
+                case Type::tVInt8:    return scanVec<int32_t>(dst, 8);
+                case Type::tVInt16:   return scanVec<int32_t>(dst, 16);
+                case Type::tVUInt8:   return scanVec<uint32_t>(dst, 8);
+                case Type::tVUInt16:  return scanVec<uint32_t>(dst, 16);
                 case Type::tRange:    return scanRange<int32_t>(dst);
                 case Type::tURange:   return scanRange<uint32_t>(dst);
                 case Type::tRange64:  return scanRange<int64_t>(dst);

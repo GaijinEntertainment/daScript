@@ -460,6 +460,16 @@ def describe(blk : LLVMOpaqueBasicBlock?) {
 def public is_lattice_small_type(t : Type) =>
     int(t) >= int(Type.tFloat16) && int(t) <= int(Type.tUByte16)
 
+def public is_wide_vector_type(t : Type) =>
+    int(t) >= int(Type.tVFloat8) && int(t) <= int(Type.tVUInt16)
+
+def public has_wide_vector_type(t : TypeDeclPtr) : bool {
+    //! A wide vector, or a pointer, an array or a table that holds one.
+    return false if (t == null)
+    return true if (is_wide_vector_type(t.baseType))
+    return has_wide_vector_type(t.firstType) || has_wide_vector_type(t.secondType)
+}
+
 // the fp16 sub-family (scalar float16 + half2/3/4/8)
 def public is_f16_small_type(t : Type) => int(t) >= int(Type.tFloat16) && int(t) <= int(Type.tHalf8)
 

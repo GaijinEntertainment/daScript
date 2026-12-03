@@ -397,6 +397,39 @@ namespace das
     static_assert(sizeof(half3) == 6 && sizeof(half8) == 16 && sizeof(byte3) == 3 && sizeof(byte16) == 16,
         "small-element vectors must be tightly packed");
 
+    template <typename TT, int N>
+    struct alignas(16) wvec {
+        TT s[N];
+        __forceinline friend StringWriter & operator<< (StringWriter & stream, const wvec<TT,N> & vec) {
+            for ( int i = 0; i != N; ++i ) {
+                if ( i ) stream << DAS_PRINT_VEC_SEPARATROR;
+                stream << vec.s[i];
+            }
+            return stream;
+        }
+        __forceinline bool operator == ( const wvec<TT,N> & vec ) const {
+            for ( int i = 0; i != N; ++i ) if ( !(s[i] == vec.s[i]) ) return false;
+            return true;
+        }
+        __forceinline bool operator != ( const wvec<TT,N> & vec ) const { return !(*this == vec); }
+        __forceinline TT & operator [] ( int i ) { return s[i]; }
+        __forceinline const TT & operator [] ( int i ) const { return s[i]; }
+    };
+
+    typedef wvec<float, 8> vfloat8;
+    typedef wvec<float, 16> vfloat16;
+    typedef wvec<int32_t, 8> vint8;
+    typedef wvec<int32_t, 16> vint16;
+    typedef wvec<uint32_t, 8> vuint8;
+    typedef wvec<uint32_t, 16> vuint16;
+
+    static_assert(sizeof(vfloat8) == 32 && sizeof(vint8) == 32 && sizeof(vuint8) == 32
+        && sizeof(vfloat16) == 64 && sizeof(vint16) == 64 && sizeof(vuint16) == 64,
+        "wide vectors must be tightly packed");
+    static_assert(alignof(vfloat8) == 16 && alignof(vint8) == 16 && alignof(vuint8) == 16
+        && alignof(vfloat16) == 16 && alignof(vint16) == 16 && alignof(vuint16) == 16,
+        "wide vectors align to the vec4f slot");
+
     // lane-wise conversions between lattice vectors and the 32-bit families (and between
     // lattice families). The names carry the template args so AOT can emit them verbatim.
     template <typename TO, typename TOE, typename FROM, typename FE>

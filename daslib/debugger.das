@@ -213,6 +213,12 @@ class DapiDataWalker {
     def abstract UByte4(var value : ubyte4&) : void
     def abstract UByte8(var value : ubyte8&) : void
     def abstract UByte16(var value : ubyte16&) : void
+    def abstract VFloat8(var value : vfloat8&) : void
+    def abstract VFloat16(var value : vfloat16&) : void
+    def abstract VInt8(var value : vint8&) : void
+    def abstract VInt16(var value : vint16&) : void
+    def abstract VUInt8(var value : vuint8&) : void
+    def abstract VUInt16(var value : vuint16&) : void
     def abstract WalkBlock(var value : DapiBlock) : void
     def abstract WalkFunction(var value : DapiFunc) : void
     def abstract WalkEnumeration(var value : int&; ei : EnumInfo) : void

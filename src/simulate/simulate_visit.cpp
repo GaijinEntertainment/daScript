@@ -804,6 +804,94 @@ namespace das {
         V_END();
     }
 
+    SimNode * SimNode_SwizzleWide::visit ( SimVisitor & vis ) {
+        const char * hex = "0123456789abcdef";
+        char lanes[5] = { 0, 0, 0, 0, 0 };
+        for ( int i=0; i!=count; ++i ) lanes[i] = hex[fields[i]];
+        V_BEGIN();
+        V_OP(SwizzleWide);
+        V_SUB(value);
+        V_ARG(lanes);
+        V_END();
+    }
+
+    SimNode * SimNode_InvokeWide::visit ( SimVisitor & vis ) {
+        V_BEGIN();
+        V_OP(InvokeWide);
+        V_CALL();
+        V_END();
+    }
+
+    SimNode * SimNode_InvokeFunctionWide::visit ( SimVisitor & vis ) {
+        V_BEGIN();
+        if ( kind==Kind::function ) {
+            V_OP(InvokeFnWide);
+        } else if ( kind==Kind::method ) {
+            V_OP(InvokeMethodWide);
+            V_ARG(methodOffset);
+        } else {
+            V_OP(InvokeLambdaWide);
+        }
+        V_CALL();
+        V_END();
+    }
+
+    SimNode * SimNode_NewWithInitializerWide::visit ( SimVisitor & vis ) {
+        V_BEGIN();
+        V_OP(NewWithInitializerWide);
+        V_CALL();
+        V_ARG(bytes);
+        V_ARG(persistent);
+        V_END();
+    }
+
+    SimNode * SimNode_ReturnWideFromBlock::visit ( SimVisitor & vis ) {
+        V_BEGIN();
+        V_OP(ReturnWideFromBlock);
+        V_SUB(subexpr);
+        V_SP_EX(argStackTop);
+        V_END();
+    }
+
+    SimNode * SimNode_ZeroWide::visit ( SimVisitor & vis ) {
+        V_BEGIN();
+        V_OP(ZeroWide);
+        V_ARG(size);
+        V_END();
+    }
+
+    SimNode * SimNode_DiscardWide::visit ( SimVisitor & vis ) {
+        V_BEGIN();
+        V_OP(DiscardWide);
+        V_SUB(subexpr);
+        V_END();
+    }
+
+    SimNode * SimNode_ReturnWide::visit ( SimVisitor & vis ) {
+        V_BEGIN();
+        V_OP(ReturnWide);
+        V_SUB(subexpr);
+        V_END();
+    }
+
+    SimNode * SimNode_IfThenElseWide::visit ( SimVisitor & vis ) {
+        V_BEGIN_CR();
+        V_OP(IfThenElseWide);
+        V_SUB(cond);
+        V_SUB(if_true);
+        V_SUB(if_false);
+        V_END();
+    }
+
+    SimNode * SimNode_NullCoalescingWide::visit ( SimVisitor & vis ) {
+        V_BEGIN();
+        V_OP(NullCoalescingWide);
+        V_SUB(subexpr);
+        V_SUB(value);
+        V_ARG(size);
+        V_END();
+    }
+
     SimNode * SimNode_MoveRefValue::visit ( SimVisitor & vis ) {
         V_BEGIN();
         V_OP(MoveRefValue);

@@ -1,0 +1,1268 @@
+options gen2
+options no_aot     // the AOT emitter has no code for a wide vector value
+
+require dastest/testing_boost public
+require daslib/rtti
+require daslib/debugger
+require strings
+require _wide_fastcall_mod
+
+struct WideHolder {
+    tag : int
+    f8 : vfloat8
+    i16 : vint16
+    tail : int
+}
+
+var g_wide_f16 : vfloat16
+var g_wide_u8 : vuint8
+var g_wide_pick = 0
+
+def private fill_f(var v : auto&; base : float) {
+    for (i in range(typeinfo sizeof(v) / 4)) {
+        v[i] = base + float(i)
+    }
+}
+
+def private holds_f(v : auto&; base : float) : bool {
+    for (i in range(typeinfo sizeof(v) / 4)) {
+        return false if (v[i] != base + float(i))
+    }
+    return true
+}
+
+def private fill_i(var v : auto&; base : int) {
+    for (i in range(typeinfo sizeof(v) / 4)) {
+        v[i] = base + i
+    }
+}
+
+def private holds_i(v : auto&; base : int) : bool {
+    for (i in range(typeinfo sizeof(v) / 4)) {
+        return false if (v[i] != base + i)
+    }
+    return true
+}
+
+def private fill_u(var v : auto&; base : uint) {
+    for (i in range(typeinfo sizeof(v) / 4)) {
+        v[i] = base + uint(i)
+    }
+}
+
+def private holds_u(v : auto&; base : uint) : bool {
+    for (i in range(typeinfo sizeof(v) / 4)) {
+        return false if (v[i] != base + uint(i))
+    }
+    return true
+}
+
+[test(description = "A local of each of the six wide vector types starts as zeros, has 8 or 16 lanes of 4 bytes, and keeps what each lane was given.")]
+def test_wide_local_lanes(t : T?) {
+    t |> run("sizes") @(t : T?) {
+        t |> equal(typeinfo sizeof(type<vfloat8>), 32)
+        t |> equal(typeinfo sizeof(type<vint8>), 32)
+        t |> equal(typeinfo sizeof(type<vuint8>), 32)
+        t |> equal(typeinfo sizeof(type<vfloat16>), 64)
+        t |> equal(typeinfo sizeof(type<vint16>), 64)
+        t |> equal(typeinfo sizeof(type<vuint16>), 64)
+    }
+    t |> run("zero start") @(t : T?) {
+        let f8 : vfloat8
+        let i16 : vint16
+        let u16 : vuint16
+        for (i in range(8)) {
+            t |> equal(f8[i], 0.0)
+        }
+        for (i in range(16)) {
+            t |> equal(i16[i], 0)
+            t |> equal(u16[i], 0u)
+        }
+    }
+    t |> run("lane write and read") @(t : T?) {
+        var f8 : vfloat8
+        var f16 : vfloat16
+        var i8 : vint8
+        var i16 : vint16
+        var u8 : vuint8
+        var u16 : vuint16
+        fill_f(f8, 1.5)
+        fill_f(f16, -4.0)
+        fill_i(i8, -3)
+        fill_i(i16, 100)
+        fill_u(u8, 0xfffffff0)
+        fill_u(u16, 7u)
+        t |> success(holds_f(f8, 1.5), "vfloat8")
+        t |> success(holds_f(f16, -4.0), "vfloat16")
+        t |> success(holds_i(i8, -3), "vint8")
+        t |> success(holds_i(i16, 100), "vint16")
+        t |> success(holds_u(u8, 0xfffffff0), "vuint8")
+        t |> success(holds_u(u16, 7u), "vuint16")
+        t |> equal(f8[7], 8.5)
+        t |> equal(i16[15], 115)
+        t |> equal(u8[7], 0xfffffff7)
+        f8[7] = -1.0
+        t |> equal(f8[7], -1.0)
+        t |> equal(f8[6], 7.5)
+    }
+}
+
+[test(description = "A wide vector copies whole: a let from a variable, an assignment and a choice between two variables each carry every lane, and the copy does not follow later writes to the source.")]
+def test_wide_copy(t : T?) {
+    t |> run("let from a variable") @(t : T?) {
+        var a : vfloat16
+        fill_f(a, 2.0)
+        let b = a
+        a[15] = 0.0
+        t |> success(holds_f(b, 2.0), "the copy keeps its lanes")
+    }
+    t |> run("assignment") @(t : T?) {
+        var a, b : vint8
+        fill_i(a, 40)
+        fill_i(b, -40)
+        b = a
+        a[0] = 0
+        t |> success(holds_i(b, 40), "all eight lanes copied")
+    }
+    t |> run("choice between two variables") @(t : T?) {
+        var a, b : vuint16
+        fill_u(a, 10u)
+        fill_u(b, 500u)
+        for (pick in range(2)) {
+            g_wide_pick = pick
+            let c = g_wide_pick == 0 ? a : b
+            t |> success(holds_u(c, pick == 0 ? 10u : 500u), "pick {pick}")
+        }
+    }
+}
+
+[test(description = "A wide vector is stored whole in a struct field, a fixed array, an array, a tuple, a table value and a global, next to its neighbours and without touching them.")]
+def test_wide_storage(t : T?) {
+    t |> run("struct field") @(t : T?) {
+        var h : WideHolder
+        var f8 : vfloat8
+        var i16 : vint16
+        fill_f(f8, 3.0)
+        fill_i(i16, 1000)
+        h.tag = 11
+        h.tail = 22
+        h.f8 = f8
+        h.i16 = i16
+        t |> equal(h.tag, 11)
+        t |> equal(h.tail, 22)
+        t |> success(holds_f(h.f8, 3.0), "float field")
+        t |> success(holds_i(h.i16, 1000), "int field")
+        h.i16[15] = -1
+        t |> equal(h.tail, 22)
+        t |> equal(h.i16[14], 1014)
+    }
+    t |> run("fixed array") @(t : T?) {
+        var fa : vuint8[3]
+        fill_u(fa[0], 1u)
+        fill_u(fa[2], 300u)
+        fa[1] = fa[2]
+        t |> success(holds_u(fa[0], 1u), "first")
+        t |> success(holds_u(fa[1], 300u), "copied")
+        t |> success(holds_u(fa[2], 300u), "last")
+    }
+    t |> run("array") @(t : T?) {
+        var arr : array<vfloat16>
+        arr |> resize(4)
+        var v : vfloat16
+        fill_f(v, 9.0)
+        arr[3] = v
+        fill_f(arr[1], -9.0)
+        t |> equal(arr[0][15], 0.0)
+        t |> equal(arr[2][0], 0.0)
+        t |> success(holds_f(arr[1], -9.0), "filled in place")
+        t |> success(holds_f(arr[3], 9.0), "copied in")
+    }
+    t |> run("table value") @(t : T?) {
+        var tab : table<int; vint8>
+        var v : vint8
+        fill_i(v, 70)
+        tab[5] = v
+        fill_i(v, 80)
+        tab[6] = v
+        t |> success(holds_i(tab[5], 70), "key 5")
+        t |> success(holds_i(tab[6], 80), "key 6")
+    }
+    t |> run("global") @(t : T?) {
+        fill_f(g_wide_f16, 0.25)
+        fill_u(g_wide_u8, 90u)
+        let copy = g_wide_f16
+        g_wide_f16[0] = 100.0
+        t |> success(holds_f(copy, 0.25), "the copy of the global")
+        t |> success(holds_u(g_wide_u8, 90u), "the other global")
+        t |> equal(g_wide_f16[0], 100.0)
+    }
+}
+
+[test(description = "A wide vector read by value inside a struct, tuple or array literal lands whole in the literal, also when a choice or a null default picks it.")]
+def test_wide_value_in_literal(t : T?) {
+    t |> run("struct literal") @(t : T?) {
+        var f8 : vfloat8
+        var i16 : vint16
+        fill_f(f8, 5.0)
+        fill_i(i16, -16)
+        let h = WideHolder(tag = 1, f8 = f8, i16 = i16, tail = 2)
+        f8[0] = 0.0
+        t |> equal(h.tag, 1)
+        t |> equal(h.tail, 2)
+        t |> success(holds_f(h.f8, 5.0), "float field")
+        t |> success(holds_i(h.i16, -16), "int field")
+    }
+    t |> run("tuple and array literals") @(t : T?) {
+        var a, b : vuint16
+        fill_u(a, 1u)
+        fill_u(b, 1000u)
+        let tp = (7, a, 8)
+        let lit = fixed_array(a, b)
+        t |> equal(tp._0, 7)
+        t |> equal(tp._2, 8)
+        t |> success(holds_u(tp._1, 1u), "tuple element")
+        t |> success(holds_u(lit[0], 1u), "first element")
+        t |> success(holds_u(lit[1], 1000u), "second element")
+    }
+    t |> run("a choice inside a literal") @(t : T?) {
+        var a, b : vfloat8
+        fill_f(a, 1.0)
+        fill_f(b, 2.0)
+        for (pick in range(2)) {
+            g_wide_pick = pick
+            let byInt = WideHolder(f8 = g_wide_pick == 0 ? a : b)
+            let byFloat = WideHolder(f8 = a[g_wide_pick] > 1.5 ? a : b)
+            t |> success(holds_f(byInt.f8, pick == 0 ? 1.0 : 2.0), "int compare, pick {pick}")
+            t |> success(holds_f(byFloat.f8, pick == 0 ? 2.0 : 1.0), "float compare, pick {pick}")
+        }
+    }
+    t |> run("a null default inside a literal") @(t : T?) {
+        var a, b : vfloat8
+        fill_f(a, 1.0)
+        fill_f(b, 2.0)
+        let none : vfloat8? = null
+        let some : vfloat8? = unsafe(addr(a))
+        let fromDefault = WideHolder(f8 = none ?? b)
+        let fromPointer = WideHolder(f8 = some ?? b)
+        t |> success(holds_f(fromDefault.f8, 2.0), "the default is taken for a null pointer")
+        t |> success(holds_f(fromPointer.f8, 1.0), "the pointee is taken otherwise")
+    }
+}
+
+var g_wide_calls = 0
+
+[never_inline]
+def private mixed_framed(a : int; v : vfloat8; b : float; w : vint16; s : string; u : vuint8;
+                         c : int) : bool {
+    let scalars = a == 1 && b == 2.5 && s == "three" && c == 4
+    return scalars && holds_f(v, 10.0) && holds_i(w, 20) && holds_u(u, 30u)
+}
+
+[never_inline]
+def private mixed_fast(a : int; v : vfloat8; b : float; w : vint16; c : int) : float =>
+    float(a) + v[7] + b + float(w[15]) + float(c)
+
+[never_inline]
+def private bump_copy(var v : vint8) : int {
+    v[0] = 99
+    return v[0] + v[7]
+}
+
+[never_inline]
+def private wrap_holder(tag : int; v : vfloat8; tail : int) : WideHolder =>
+    WideHolder(tag = tag, f8 = v, tail = tail)
+
+[never_inline]
+def private make_f8(base : float) : vfloat8 {
+    var v : vfloat8
+    fill_f(v, base)
+    return v
+}
+
+[never_inline]
+def private make_i8(base : int) : vint8 {
+    g_wide_calls++
+    var v : vint8
+    fill_i(v, base)
+    return v
+}
+
+[never_inline]
+def private pick_fast(a, b : vfloat8; first : bool) : vfloat8 => first ? a : b
+
+[never_inline]
+def private same_fast(v : vint16) : vint16 => v
+
+[never_inline]
+def private take_all(var v : vint8&) : vint8 => <- v
+
+[never_inline]
+def private count_down(v : vint8; n : int) : vint8 {
+    return v if (n == 0)
+    var next = v
+    next[0]++
+    return count_down(next, n - 1)
+}
+
+[never_inline]
+def private with_finally(base : int) : vint8 {
+    var v : vint8
+    fill_i(v, base)
+    return v
+} finally {
+    let other = make_i8(-1000)
+    g_wide_calls += other[0] == -1000 ? 0 : 1000
+}
+
+[never_inline]
+def operator %(a, b : vint8) : vint8 {
+    var r : vint8
+    for (i in range(8)) {
+        r[i] = a[i] % b[i]
+    }
+    return r
+}
+
+def private inlined_sum(v : vint8; n : int) : int => v[0] + v[7] + n
+
+def private inlined_double(v : vint8) : vint8 {
+    var r = v
+    r[0] *= 2
+    return r
+}
+
+[test(description = "A small callee with a wide argument or result that the optimizer inlines gives the same answer as the call.")]
+def test_wide_inlined_callee(t : T?) {
+    var v : vint8
+    fill_i(v, 4)
+    t |> equal(inlined_sum(v, 100), 4 + 11 + 100)
+    let d = inlined_double(v)
+    t |> equal(d[0], 8)
+    t |> equal(d[7], 11)
+    t |> equal(v[0], 4)
+}
+
+[test(description = "A wide vector passed by value takes two or four argument slots: every argument before, between and after it arrives intact in a framed and in a fast call, and the callee writes only its own copy.")]
+def test_wide_call_arguments(t : T?) {
+    var f8 : vfloat8
+    var i16 : vint16
+    var u8 : vuint8
+    var i8 : vint8
+    fill_f(f8, 10.0)
+    fill_i(i16, 20)
+    fill_u(u8, 30u)
+    fill_i(i8, 1)
+    t |> run("framed call, seven arguments") @(t : T?) {
+        t |> success(mixed_framed(1, f8, 2.5, i16, "three", u8, 4), "all seven arrive")
+    }
+    t |> run("fast call, five arguments") @(t : T?) {
+        t |> equal(mixed_fast(1, f8, 2.5, i16, 4), 1.0 + 17.0 + 2.5 + 35.0 + 4.0)
+    }
+    t |> run("the callee owns its copy") @(t : T?) {
+        t |> equal(bump_copy(i8), 99 + 8)
+        t |> success(holds_i(i8, 1), "the caller's value is unchanged")
+    }
+    t |> run("a struct result beside a wide argument") @(t : T?) {
+        let h = wrap_holder(5, f8, 7)
+        t |> equal(h.tag, 5)
+        t |> success(holds_f(h.f8, 10.0), "the wide field")
+        t |> equal(h.tail, 7)
+    }
+    t |> run("a call result as an argument") @(t : T?) {
+        t |> success(mixed_framed(1, make_f8(10.0), 2.5, i16, "three", u8, 4), "nested call")
+        t |> equal(bump_copy(make_i8(1)), 99 + 8)
+    }
+}
+
+[test(description = "A function returns a wide vector by value from a framed and from a fast call: into a let, an assignment, a field, an argument and a dropped statement, through recursion, a move return, a finally block and a user operator.")]
+def test_wide_call_result(t : T?) {
+    t |> run("let, assignment and field") @(t : T?) {
+        let fromLet = make_f8(3.0)
+        var assigned = make_f8(1.0)
+        t |> success(holds_f(assigned, 1.0), "first value")
+        assigned = make_f8(4.0)
+        let h = WideHolder(tag = 5, f8 = make_f8(6.0), tail = 7)
+        t |> success(holds_f(fromLet, 3.0), "let")
+        t |> success(holds_f(assigned, 4.0), "assignment")
+        t |> success(holds_f(h.f8, 6.0), "field")
+        t |> equal(h.tag, 5)
+        t |> equal(h.tail, 7)
+    }
+    t |> run("fast call results") @(t : T?) {
+        var a, b : vfloat8
+        var w : vint16
+        fill_f(a, 1.0)
+        fill_f(b, 2.0)
+        fill_i(w, 300)
+        for (pick in range(2)) {
+            g_wide_pick = pick
+            let c = pick_fast(a, b, g_wide_pick == 0)
+            t |> success(holds_f(c, pick == 0 ? 1.0 : 2.0), "pick {pick}")
+        }
+        let same = same_fast(w)
+        t |> success(holds_i(same, 300), "a value passed straight through")
+    }
+    t |> run("a dropped result still runs the call") @(t : T?) {
+        g_wide_calls = 0
+        make_i8(0)
+        make_i8(0)
+        t |> equal(g_wide_calls, 2)
+    }
+    t |> run("recursion") @(t : T?) {
+        var v : vint8
+        fill_i(v, 0)
+        let r = count_down(v, 50)
+        t |> equal(r[0], 50)
+        t |> equal(r[7], 7)
+        t |> equal(v[0], 0)
+    }
+    t |> run("move return empties the source") @(t : T?) {
+        var v : vint8
+        fill_i(v, 60)
+        let taken = take_all(v)
+        t |> success(holds_i(taken, 60), "the result has the value")
+        t |> equal(v[0], 0)
+        t |> equal(v[7], 0)
+    }
+    t |> run("a finally block that makes another wide value") @(t : T?) {
+        g_wide_calls = 0
+        let r = with_finally(70)
+        t |> success(holds_i(r, 70), "the result survives the finally block")
+        t |> equal(g_wide_calls, 1)
+    }
+    t |> run("user operator") @(t : T?) {
+        var a, b : vint8
+        fill_i(a, 100)
+        fill_i(b, 7)
+        let r = a % b
+        for (i in range(8)) {
+            t |> equal(r[i], (100 + i) % (7 + i))
+        }
+    }
+}
+
+[never_inline]
+def private apply_block(v : vint8; n : int;
+                        blk : block<(a : vint8; k : int; b : vint16) : vint8>) : vint8 {
+    var w : vint16
+    fill_i(w, 500)
+    return invoke(blk, v, n, w)
+}
+
+[never_inline]
+def private apply_inner(n : int; blk : block<(z : int) : vint8>) : vint8 => invoke(blk, n)
+
+[never_inline]
+def private scalar_block(v : vfloat8;
+                         blk : block<(tag : int; a : vfloat8; tail : int) : float>) : float =>
+    invoke(blk, 3, v, 4)
+
+[never_inline]
+def private holder_block(v : vfloat8; blk : block<(a : vfloat8) : WideHolder>) : WideHolder =>
+    invoke(blk, v)
+
+[never_inline]
+def private move_block(var v : vint8&; blk : block<(var a : vint8&) : vint8>) : vint8 =>
+    invoke(blk, v)
+
+[never_inline]
+def private dropped_block(v : vint8; blk : block<(a : vint8) : vint8>) {
+    invoke(blk, v)
+}
+
+[never_inline]
+def private add_first(v : vint8; n : int) : vint8 {
+    var r = v
+    r[0] += n
+    return r
+}
+
+[never_inline]
+def private sum_ends(tag : int; v : vint8; tail : int) : int => tag + v[0] + v[7] + tail
+
+[never_inline]
+def private call_function(fn : function<(v : vint8; n : int) : vint8>;
+                          v : vint8; n : int) : vint8 => invoke(fn, v, n)
+
+[never_inline]
+def private call_scalar_function(fn : function<(tag : int; v : vint8; tail : int) : int>;
+                                 v : vint8) : int => invoke(fn, 1000, v, 2000)
+
+[never_inline]
+def private call_lambda(lam : lambda<(v : vint8; n : int) : vint8>; v : vint8; n : int) : vint8 =>
+    invoke(lam, v, n)
+
+class WideCounter {
+    total : vint8
+    tag : int
+    def WideCounter(start : vint8; t : int) {
+        total = start
+        tag = t
+    }
+    def add(v : vint8; scale : int) : vint8 {
+        for (i in range(8)) {
+            total[i] += v[i] * scale
+        }
+        return total
+    }
+    def first(v : vint8; bias : int) : int => total[0] + v[0] + bias
+}
+
+[test(description = "A block takes wide vectors by value among other arguments and returns one: the block's own arguments, an outer block's arguments read from an inner block, a scalar result, a struct result, a move return and a dropped result.")]
+def test_wide_block_invoke(t : T?) {
+    var v : vint8
+    var f8 : vfloat8
+    fill_i(v, 10)
+    fill_f(f8, 1.0)
+    t |> run("arguments by slot and a wide result") @(t : T?) {
+        let r = apply_block(v, 3) $(a : vint8; k : int; b : vint16) : vint8 {
+            var res = a
+            res[0] += k
+            res[7] += b[15]
+            return res
+        }
+        t |> equal(r[0], 13)
+        t |> equal(r[1], 11)
+        t |> equal(r[7], 17 + 515)
+        t |> success(holds_i(v, 10), "the caller's value is unchanged")
+    }
+    t |> run("an outer block's arguments read from an inner block") @(t : T?) {
+        let r = apply_block(v, 3) $(a : vint8; k : int; b : vint16) : vint8 {
+            return apply_inner(k) $(z : int) : vint8 {
+                var res = a
+                res[0] += z + k
+                res[7] += b[0]
+                return res
+            }
+        }
+        t |> equal(r[0], 16)
+        t |> equal(r[7], 17 + 500)
+    }
+    t |> run("a scalar result") @(t : T?) {
+        let s = scalar_block(f8) $(tag : int; a : vfloat8; tail : int) : float {
+            return float(tag) + a[0] + a[7] + float(tail)
+        }
+        t |> equal(s, 3.0 + 1.0 + 8.0 + 4.0)
+    }
+    t |> run("a struct result") @(t : T?) {
+        let h = holder_block(f8) $(a : vfloat8) : WideHolder {
+            return WideHolder(tag = 5, f8 = a, tail = 7)
+        }
+        t |> equal(h.tag, 5)
+        t |> success(holds_f(h.f8, 1.0), "the wide field")
+        t |> equal(h.tail, 7)
+    }
+    t |> run("move return empties the source") @(t : T?) {
+        var src : vint8
+        fill_i(src, 40)
+        let got = move_block(src) $(var a : vint8&) : vint8 {
+            return <- a
+        }
+        t |> success(holds_i(got, 40), "the result has the value")
+        t |> equal(src[0], 0)
+        t |> equal(src[7], 0)
+    }
+    t |> run("a dropped result still runs the block") @(t : T?) {
+        var seen = 0
+        dropped_block(v) $(a : vint8) : vint8 {
+            seen = a[7]
+            return a
+        }
+        t |> equal(seen, 17)
+    }
+}
+
+[test(description = "A function pointer, a lambda and a class method take and return wide vectors by value through invoke, and new passes one to a constructor.")]
+def test_wide_function_invoke(t : T?) {
+    var v : vint8
+    fill_i(v, 10)
+    t |> run("function pointer") @(t : T?) {
+        let r = call_function(@@add_first, v, 5)
+        t |> equal(r[0], 15)
+        t |> equal(r[7], 17)
+        t |> equal(call_scalar_function(@@sum_ends, v), 1000 + 10 + 17 + 2000)
+    }
+    t |> run("lambda with a capture") @(t : T?) {
+        let bias = 100
+        var captured : vint8
+        fill_i(captured, 1000)
+        var lam <- @(a : vint8; n : int) : vint8 {
+            var res = a
+            res[0] += n + bias
+            res[7] += captured[7]
+            return res
+        }
+        let r = call_lambda(lam, v, 2)
+        t |> equal(r[0], 112)
+        t |> equal(r[7], 17 + 1007)
+        unsafe {
+            delete lam
+        }
+    }
+    t |> run("class method and constructor") @(t : T?) {
+        var c = new WideCounter(v, 9)
+        t |> success(holds_i(c.total, 10), "the constructor stored its argument")
+        t |> equal(c.tag, 9)
+        let r = c->add(v, 2)
+        t |> equal(r[0], 30)
+        t |> equal(r[7], 51)
+        t |> equal(c.total[7], 51)
+        t |> equal(c->first(v, 5), 30 + 10 + 5)
+        unsafe {
+            delete c
+        }
+    }
+}
+
+[test(description = "A wide vector is built from one scalar copied to every lane and from one scalar per lane, constant or computed.")]
+def test_wide_constructors(t : T?) {
+    t |> run("one scalar for every lane") @(t : T?) {
+        let f8 = vfloat8(1.5)
+        let i8 = vint8(-3)
+        let u8 = vuint8(5u)
+        let f16 = vfloat16(2.5)
+        let i16 = vint16(4)
+        let u16 = vuint16(0xffffffffu)
+        for (i in range(8)) {
+            t |> equal(f8[i], 1.5)
+            t |> equal(i8[i], -3)
+            t |> equal(u8[i], 5u)
+        }
+        for (i in range(16)) {
+            t |> equal(f16[i], 2.5)
+            t |> equal(i16[i], 4)
+            t |> equal(u16[i], 0xffffffffu)
+        }
+    }
+    t |> run("one scalar per lane") @(t : T?) {
+        let f8 = vfloat8(0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0)
+        let i8 = vint8(20, 21, 22, 23, 24, 25, 26, 27)
+        let u8 = vuint8(1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u)
+        let f16 = vfloat16(10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0,
+                           18.0, 19.0, 20.0, 21.0, 22.0, 23.0, 24.0, 25.0)
+        let i16 = vint16(-5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
+        let u16 = vuint16(100u, 101u, 102u, 103u, 104u, 105u, 106u, 107u,
+                          108u, 109u, 110u, 111u, 112u, 113u, 114u, 115u)
+        t |> success(holds_f(f8, 0.0), "vfloat8")
+        t |> success(holds_i(i8, 20), "vint8")
+        t |> success(holds_u(u8, 1u), "vuint8")
+        t |> success(holds_f(f16, 10.0), "vfloat16")
+        t |> success(holds_i(i16, -5), "vint16")
+        t |> success(holds_u(u16, 100u), "vuint16")
+    }
+    t |> run("computed scalars") @(t : T?) {
+        g_wide_pick = 30
+        let splat = vint8(g_wide_pick)
+        let lanes = vint8(g_wide_pick, g_wide_pick + 1, g_wide_pick + 2, g_wide_pick + 3,
+                          g_wide_pick + 4, g_wide_pick + 5, g_wide_pick + 6, g_wide_pick + 7)
+        t |> equal(splat[0], 30)
+        t |> equal(splat[7], 30)
+        t |> success(holds_i(lanes, 30), "one computed scalar per lane")
+    }
+}
+
+def private check_arithmetic(t : T?; a, b : auto(VT); exactQuotient : bool) {
+    let sum = a + b
+    let diff = a - b
+    let prod = a * b
+    let quot = a / b
+    let neg = -a
+    let mixed = (a + b) * a - (-b)
+    for (i in range(typeinfo sizeof(a) / 4)) {
+        t |> equal(sum[i], a[i] + b[i])
+        t |> equal(diff[i], a[i] - b[i])
+        t |> equal(prod[i], a[i] * b[i])
+        if (exactQuotient) {
+            t |> equal(quot[i], a[i] / b[i])
+        } else {
+            let off = double(quot[i]) - double(a[i] / b[i])
+            t |> success(off > -1e-4lf && off < 1e-4lf, "quotient within a reciprocal step")
+        }
+        t |> equal(neg[i], -a[i])
+        t |> equal(mixed[i], (a[i] + b[i]) * a[i] - (-b[i]))
+    }
+}
+
+[test(description = "A wide vector adds, subtracts, multiplies, divides and negates lane by lane for float, int and uint lanes at both widths; integer lanes wrap, an integer division by zero or an overflowing one panics, and a float division by zero does not.")]
+def test_wide_arithmetic(t : T?) {
+    t |> run("every type, lane by lane") @(t : T?) {
+        var f8a, f8b : vfloat8
+        var f16a, f16b : vfloat16
+        var i8a, i8b : vint8
+        var i16a, i16b : vint16
+        var u8a, u8b : vuint8
+        var u16a, u16b : vuint16
+        fill_f(f8a, 10.0)
+        fill_f(f8b, 1.0)
+        fill_f(f16a, 100.0)
+        fill_f(f16b, 2.0)
+        fill_i(i8a, 50)
+        fill_i(i8b, -9)
+        fill_i(i16a, -40)
+        fill_i(i16b, 3)
+        fill_u(u8a, 60u)
+        fill_u(u8b, 7u)
+        fill_u(u16a, 5u)
+        fill_u(u16b, 90u)
+        check_arithmetic(t, f8a, f8b, !HOST_FAST_MATH)
+        check_arithmetic(t, f16a, f16b, !HOST_FAST_MATH)
+        check_arithmetic(t, i8a, i8b, true)
+        check_arithmetic(t, i16a, i16b, true)
+        check_arithmetic(t, u8a, u8b, true)
+        check_arithmetic(t, u16a, u16b, true)
+    }
+    t |> run("integer lanes wrap") @(t : T?) {
+        t |> success(vint8(2147483647) + vint8(1) == vint8(-2147483647) - vint8(1), "int")
+        t |> success(vuint8(0xffffffffu) + vuint8(2u) == vuint8(1u), "uint")
+        t |> success(vint16(65536) * vint16(65536) == vint16(0), "int product")
+    }
+    t |> run("a result as an argument, a field and a returned value") @(t : T?) {
+        var a, b : vfloat8
+        fill_f(a, 1.0)
+        fill_f(b, 2.0)
+        let h = wrap_holder(5, a + b, 7)
+        let p = pick_fast(a + b, a - b, true)
+        t |> success(h.f8 == a + b, "argument and field")
+        t |> success(p == a + b, "returned value")
+    }
+    t |> run("division") @(t : T?) {
+        g_wide_pick = 0
+        var divisor = vint8(2)
+        divisor[7] = g_wide_pick
+        var udivisor = vuint16(2u)
+        udivisor[15] = uint(g_wide_pick)
+        var intZero = false
+        try {
+            let q = vint8(8) / divisor
+            g_wide_calls = q[0]
+        } recover {
+            intZero = true
+        }
+        var uintZero = false
+        try {
+            let q = vuint16(8u) / udivisor
+            g_wide_calls = int(q[0])
+        } recover {
+            uintZero = true
+        }
+        var overflow = false
+        try {
+            let q = (vint8(-2147483647) - vint8(1)) / vint8(g_wide_pick - 1)
+            g_wide_calls = q[0]
+        } recover {
+            overflow = true
+        }
+        t |> success(intZero, "int division by zero")
+        t |> success(uintZero, "uint division by zero")
+        t |> success(overflow, "int division overflow")
+        let inf = vfloat8(1.0) / vfloat8(float(g_wide_pick))
+        t |> success(HOST_FAST_MATH || inf[0] > 1e30, "float division by zero is infinity")
+    }
+}
+
+[test(description = "A lane is read by index straight from a wide value that has no storage: a call result and an arithmetic result, with the index checked against the lane count.")]
+def test_wide_lane_of_a_value(t : T?) {
+    var a : vint16
+    fill_i(a, 100)
+    g_wide_pick = 7
+    t |> equal(make_f8(3.0)[7], 10.0)
+    t |> equal(make_i8(40)[g_wide_pick], 47)
+    t |> equal((a + a)[15], 230)
+    t |> equal((vuint8(9u) * vuint8(3u))[0], 27u)
+    var failed = false
+    try {
+        g_wide_pick = 8
+        g_wide_calls = make_i8(40)[g_wide_pick]
+    } recover {
+        failed = true
+    }
+    t |> success(failed, "index 8 of 8 lanes panics")
+}
+
+[test(description = "Two wide vectors are equal when every lane is equal, and not equal when one lane differs, as a value and as a condition.")]
+def test_wide_equality(t : T?) {
+    var a, b : vint16
+    var fa, fb : vfloat8
+    fill_i(a, 1)
+    fill_i(b, 1)
+    fill_f(fa, 1.0)
+    fill_f(fb, 1.0)
+    t |> equal(a == b, true)
+    t |> equal(a != b, false)
+    t |> equal(fa == fb, true)
+    b[15] = 0
+    fb[0] = -1.0
+    t |> equal(a == b, false)
+    t |> equal(a != b, true)
+    t |> equal(fa != fb, true)
+    t |> equal(make_f8(1.0) == fa, true)
+    t |> equal(make_f8(2.0) != fa, true)
+    let picked = a == b ? 1 : 2
+    t |> equal(picked, 2)
+}
+
+[export]
+def wide_result_by_name() : vint8 => vint8(5)
+
+var g_wide_function_name = "wide_result_by_name"
+
+[export]
+def wide_argument_by_name(scale : float; v : vfloat8) : void {
+    g_wide_calls = int(scale + v[0])
+}
+
+var g_wide_argument_name = "wide_argument_by_name"
+
+[test(description = "An invoke by name refuses a function that takes or returns a wide vector with a panic: it neither writes a result through a pointer it never got nor reads argument slots it was not given."), no_jit]
+def test_wide_signature_by_name_panics(t : T?) {
+    var resultRefused = false
+    try {
+        invoke(g_wide_function_name)
+    } recover {
+        resultRefused = true
+    }
+    t |> success(resultRefused, "a wide result")
+    var argumentRefused = false
+    g_wide_calls = -1
+    try {
+        invoke(g_wide_argument_name, 1.0, float4(1.0))
+    } recover {
+        argumentRefused = true
+    }
+    t |> success(argumentRefused, "a wide argument")
+    t |> equal(g_wide_calls, -1)
+}
+
+[never_inline]
+def private witness_size(w : auto(TT)) : int {
+    g_wide_calls++
+    return typeinfo sizeof(w)
+}
+
+[never_inline]
+def private default_result() : vint8 {
+    g_wide_calls++
+    return default<vint8>
+}
+
+[test(description = "type<> of a wide type passes as a by-value argument of a real call, and default<> of one is a zero value as a result, an argument and an operand.")]
+def test_wide_witness_and_default(t : T?) {
+    t |> equal(witness_size(type<vint8>), 32)
+    t |> equal(witness_size(type<vint16>), 64)
+    t |> success(default_result() == vint8(0), "default as a result")
+    t |> equal(bump_copy(default<vint8>), 99)
+    t |> success(vint8(5) + default<vint8> == vint8(5), "default as an operand")
+}
+
+[never_inline]
+def private is_null_wide(p : vint8?) : bool => p == null
+
+[test(description = "reinterpret reads the first lanes of a wide variable as a narrower vector and turns a wide value into another wide type of the same size, and a function that only handles a pointer to a wide vector runs.")]
+def test_wide_reinterpret_and_pointer(t : T?) {
+    var v : vfloat8
+    fill_f(v, 1.0)
+    let lo = unsafe(reinterpret<float4>(v))
+    t |> equal(lo, float4(1.0, 2.0, 3.0, 4.0))
+    let bits = unsafe(reinterpret<vuint8>(vfloat8(1.0) + vfloat8(1.0)))
+    t |> equal(bits[0], 0x40000000u)
+    t |> equal(bits[7], 0x40000000u)
+    var lanes : vint8
+    var none : vint8?
+    t |> equal(is_null_wide(unsafe(addr(lanes))), false)
+    t |> equal(is_null_wide(none), true)
+}
+
+typedef IntLanes8 = vint8
+
+[test(description = "An alias of a wide type is a constructor for it, like the type's own name.")]
+def test_wide_alias_constructor(t : T?) {
+    let splat = IntLanes8(7)
+    let lanes = IntLanes8(1, 2, 3, 4, 5, 6, 7, 8)
+    t |> success(splat == vint8(7), "one scalar")
+    t |> success(holds_i(lanes, 1), "one scalar per lane")
+}
+
+[test(description = "vfloat4, vint4 and vuint4 are other names for float4, int4 and uint4.")]
+def test_wide_four_lane_aliases(t : T?) {
+    let f : vfloat4 = vfloat4(1.0, 2.0, 3.0, 4.0)
+    let i : vint4 = vint4(1, 2, 3, 4)
+    let u : vuint4 = vuint4(1u, 2u, 3u, 4u)
+    t |> equal(f, float4(1.0, 2.0, 3.0, 4.0))
+    t |> equal(i, int4(1, 2, 3, 4))
+    t |> equal(u, uint4(1u, 2u, 3u, 4u))
+    t |> equal(f + f, float4(2.0, 4.0, 6.0, 8.0))
+}
+
+[test(description = "A swizzle of a wide vector picks lanes in any order, from a variable and from a value that has no storage, and a sequential swizzle of a variable is a place to store.")]
+def test_wide_swizzle(t : T?) {
+    var a : vfloat8
+    var b : vint16
+    fill_f(a, 3.0)
+    fill_i(b, 100)
+    t |> run("of a variable") @(t : T?) {
+        t |> equal(a.x, 3.0)
+        t |> equal(a.s7, 10.0)
+        t |> equal(a.lo, float4(3.0, 4.0, 5.0, 6.0))
+        t |> equal(a.hi, float4(7.0, 8.0, 9.0, 10.0))
+        t |> equal(a.s76, float2(10.0, 9.0))
+        t |> equal(a.s7531, float4(10.0, 8.0, 6.0, 4.0))
+        t |> equal(b.sf, 115)
+        t |> equal(b.sfe0, int3(115, 114, 100))
+    }
+    t |> run("of a value") @(t : T?) {
+        t |> equal(make_f8(3.0).s7, 10.0)
+        t |> equal(make_f8(3.0).hi, float4(7.0, 8.0, 9.0, 10.0))
+        t |> equal((a + a).s70, float2(20.0, 6.0))
+        t |> equal((b + b).sf, 230)
+    }
+    t |> run("stored into") @(t : T?) {
+        var w = a
+        w.s7 = 99.0
+        w.lo = float4(1.0, 2.0, 3.0, 4.0)
+        t |> equal(w[0], 1.0)
+        t |> equal(w[3], 4.0)
+        t |> equal(w[4], 7.0)
+        t |> equal(w[7], 99.0)
+    }
+}
+
+[test(description = "A whole wide vector prints as its lanes joined by commas through a string builder and sprint, comes back unchanged from debug, hashes equal only when every lane is equal, and survives a binary save and load, from a variable and from a value that has no storage.")]
+def test_wide_as_any_value(t : T?) {
+    var a : vint8
+    fill_i(a, 1)
+    let f = vfloat8(1.5)
+    t |> run("string builder") @(t : T?) {
+        t |> equal("{a}", "1,2,3,4,5,6,7,8")
+        t |> equal("{f}", "1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5")
+        t |> equal("[{a + a}] {a[0]}", "[2,4,6,8,10,12,14,16] 1")
+        t |> equal("{a[7]} [{make_i8(10)}]", "8 [10,11,12,13,14,15,16,17]")
+    }
+    t |> run("sprint") @(t : T?) {
+        t |> equal(sprint(a, print_flags.singleLine), "vint8 = 1,2,3,4,5,6,7,8")
+        t |> equal(sprint(a + a, print_flags.singleLine), "vint8 = 2,4,6,8,10,12,14,16")
+    }
+    t |> run("debug hands its argument on") @(t : T?) {
+        let d = debug(make_i8(3))
+        t |> success(holds_i(d, 3), "the value comes back")
+    }
+    t |> run("hash") @(t : T?) {
+        var same, other : vint8
+        fill_i(same, 1)
+        fill_i(other, 2)
+        t |> equal(hash(a), hash(same))
+        t |> success(hash(a) != hash(other), "one lane apart")
+        t |> success(hash(a + a) != hash(a), "of a value")
+    }
+    t |> run("binary save and load") @(t : T?) {
+        var h = WideHolder(tag = 5, tail = 7)
+        var copy : WideHolder
+        fill_f(h.f8, 1.0)
+        fill_i(h.i16, 10)
+        binary_save(h) $(data) {
+            binary_load(copy, data)
+        }
+        t |> equal(copy.tag, 5)
+        t |> success(holds_f(copy.f8, 1.0), "f8")
+        t |> success(holds_i(copy.i16, 10), "i16")
+        t |> equal(copy.tail, 7)
+    }
+}
+
+class WideLogWalker : DapiDataWalker {
+    log : string
+    def override Int(var value : int&) : void {
+        log += "Int:{value}\n"
+    }
+    def override VFloat8(var value : vfloat8&) : void {
+        log += "VFloat8:{value}\n"
+    }
+    def override VFloat16(var value : vfloat16&) : void {
+        log += "VFloat16:{value}\n"
+    }
+    def override VInt8(var value : vint8&) : void {
+        log += "VInt8:{value}\n"
+        value[0] = -1
+    }
+    def override VInt16(var value : vint16&) : void {
+        log += "VInt16:{value}\n"
+    }
+    def override VUInt8(var value : vuint8&) : void {
+        log += "VUInt8:{value}\n"
+    }
+    def override VUInt16(var value : vuint16&) : void {
+        log += "VUInt16:{value}\n"
+    }
+}
+
+[test(description = "A das data walker gets each of the six wide types as its own leaf, by reference, alone and as a struct field between other fields.")]
+def test_wide_data_walker(t : T?) {
+    t |> run("the six leaves") @(t : T?) {
+        var walker = new WideLogWalker()
+        var f8 = vfloat8(1.0)
+        var f16 = vfloat16(2.0)
+        var i8 = vint8(3)
+        var i16 = vint16(4)
+        var u8 = vuint8(5u)
+        var u16 = vuint16(6u)
+        let floats = "VFloat8:{f8}\nVFloat16:{f16}\n"
+        let ints = "VInt8:{i8}\nVInt16:{i16}\n"
+        let expected = "{floats}{ints}VUInt8:{u8}\nVUInt16:{u16}\n"
+        make_data_walker(walker) $(adapter) {
+            unsafe {
+                adapter |> walk_data(addr(f8), typeinfo rtti_typeinfo(f8))
+                adapter |> walk_data(addr(f16), typeinfo rtti_typeinfo(f16))
+                adapter |> walk_data(addr(i8), typeinfo rtti_typeinfo(i8))
+                adapter |> walk_data(addr(i16), typeinfo rtti_typeinfo(i16))
+                adapter |> walk_data(addr(u8), typeinfo rtti_typeinfo(u8))
+                adapter |> walk_data(addr(u16), typeinfo rtti_typeinfo(u16))
+            }
+        }
+        t |> equal(walker.log, expected)
+        t |> equal(i8[0], -1)
+        t |> equal(i8[7], 3)
+        unsafe {
+            delete walker
+        }
+    }
+    t |> run("struct fields") @(t : T?) {
+        var walker = new WideLogWalker()
+        var h = WideHolder(tag = 5, tail = 7)
+        fill_f(h.f8, 1.0)
+        fill_i(h.i16, 10)
+        let expected = "Int:5\nVFloat8:{h.f8}\nVInt16:{h.i16}\nInt:7\n"
+        make_data_walker(walker) $(adapter) {
+            adapter |> walk_data(unsafe(addr(h)), typeinfo rtti_typeinfo(h))
+        }
+        t |> equal(walker.log, expected)
+        unsafe {
+            delete walker
+        }
+    }
+}
+
+def private wide_sequence(n : int) : iterator<vint8> {
+    return <- generator<vint8> {
+        for (i in range(n)) {
+            yield vint8(i)
+        }
+        return false
+    }
+}
+
+[test(description = "A string writer writes a whole wide vector as its lanes joined by commas and the json printer writes it as an array of its lanes, and a for loop gets every wide value of a generator, an array and a fixed array.")]
+def test_wide_writers_and_loops(t : T?) {
+    let a = vint8(1, 2, 3, 4, 5, 6, 7, 8)
+    t |> run("string writer") @(t : T?) {
+        let text = build_string() $(var writer) {
+            writer |> write(a)
+            writer |> write("|")
+            writer |> write(a + a)
+        }
+        t |> equal(text, "1,2,3,4,5,6,7,8|2,4,6,8,10,12,14,16")
+    }
+    t |> run("json") @(t : T?) {
+        t |> equal(sprint_json(a, false), "[1,2,3,4,5,6,7,8]")
+        t |> equal(sprint_json(vfloat8(1.5), false), "[1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5]")
+        t |> equal(sprint_json(a + a, false), "[2,4,6,8,10,12,14,16]")
+    }
+    t |> run("generator") @(t : T?) {
+        var total = 0
+        for (v in wide_sequence(4)) {
+            total += v[0] + v[7]
+        }
+        t |> equal(total, 12)
+    }
+    t |> run("array and fixed array") @(t : T?) {
+        var values : array<vint8> <- [vint8(1), vint8(2)]
+        var sum = vint8(0)
+        for (v in values) {
+            sum = sum + v
+        }
+        t |> success(sum == vint8(3), "array")
+        var fixed : vint8[3]
+        for (v, i in fixed, range(3)) {
+            v = vint8(i + 10)
+        }
+        t |> equal(fixed[0][0], 10)
+        t |> equal(fixed[2][7], 12)
+    }
+}
+
+[never_inline]
+def private invoke_no_arguments(blk : block<() : vint8>) : vint8 => invoke(blk)
+
+[never_inline]
+def private holder_from(v : vfloat8) : WideHolder => WideHolder(tag = 5, f8 = v, tail = 7)
+
+[never_inline]
+def private call_holder_function(fn : function<(v : vfloat8) : WideHolder>;
+                                 v : vfloat8) : WideHolder => invoke(fn, v)
+
+[never_inline]
+def private after_wide(v : vfloat8; var total : int&; p : int?; w : vint16;
+                       var last : float&) : int {
+    total += int(v[7]) + w[15]
+    last = v[0]
+    return *p
+}
+
+[test(description = "A block with no arguments returns a wide vector; a function pointer returns a struct beside a wide argument; a pointer to a fast call of another module returns a wide vector; a null function pointer and a null lambda panic; a reference and a pointer argument after a wide one arrive from their own slots; a repeated wide subexpression gives the same lanes each time.")]
+def test_wide_invoke_corners(t : T?) {
+    var v : vint8
+    var f8 : vfloat8
+    var i16 : vint16
+    fill_i(v, 10)
+    fill_f(f8, 10.0)
+    fill_i(i16, 20)
+    t |> run("block with no arguments") @(t : T?) {
+        g_wide_pick = 6
+        let r = invoke_no_arguments() $() : vint8 {
+            return vint8(g_wide_pick)
+        }
+        t |> success(r == vint8(6), "the result comes back")
+    }
+    t |> run("function pointer with a struct result") @(t : T?) {
+        let h = call_holder_function(@@holder_from, f8)
+        t |> equal(h.tag, 5)
+        t |> success(holds_f(h.f8, 10.0), "the wide field")
+        t |> equal(h.tail, 7)
+    }
+    t |> run("pointer to a fast call") @(t : T?) {
+        let r = call_function(@@fast_bump, v, 5)
+        t |> equal(r[0], 15)
+        t |> equal(r[7], 22)
+    }
+    t |> run("null targets") @(t : T?) {
+        let nullFunction : function<(v : vint8; n : int) : vint8>
+        let nullLambda : lambda<(v : vint8; n : int) : vint8>
+        var functionRefused = false
+        try {
+            let r = call_function(nullFunction, v, 1)
+            g_wide_calls = r[0]
+        } recover {
+            functionRefused = true
+        }
+        var lambdaRefused = false
+        try {
+            let r = call_lambda(nullLambda, v, 1)
+            g_wide_calls = r[0]
+        } recover {
+            lambdaRefused = true
+        }
+        t |> success(functionRefused, "null function pointer")
+        t |> success(lambdaRefused, "null lambda")
+    }
+    t |> run("reference and pointer arguments after a wide one") @(t : T?) {
+        var total = 1
+        var number = 42
+        var last = 0.0
+        t |> equal(after_wide(f8, total, unsafe(addr(number)), i16, last), 42)
+        t |> equal(total, 1 + 17 + 35)
+        t |> equal(last, 10.0)
+    }
+    t |> run("repeated subexpression") @(t : T?) {
+        var w : vint8
+        fill_i(w, 1)
+        t |> equal((v + w)[0] + (v + w)[7], 11 + 25)
+        t |> success((v + w) * (v + w) == (v + w) * (v + w), "both sides agree")
+    }
+}
+
+struct WideAll {
+    f8 : vfloat8
+    f16 : vfloat16
+    i8 : vint8
+    i16 : vint16
+    u8 : vuint8
+    u16 : vuint16
+}
+
+def private make_wide_all(seed : int) : WideAll {
+    return WideAll(f8 = vfloat8(float(seed)), f16 = vfloat16(float(seed)), i8 = vint8(seed),
+                   i16 = vint16(seed), u8 = vuint8(uint(seed)), u16 = vuint16(uint(seed)))
+}
+
+[test(description = "Each of the six wide types has its own row in every walker: a change in a field of any one of them changes a struct's hash, a binary save and load brings all six back, each prints its lanes through the string builder and the json printer, and each scans back from json.")]
+def test_wide_walker_rows(t : T?) {
+    let base = make_wide_all(3)
+    t |> run("hash") @(t : T?) {
+        var other = make_wide_all(3)
+        t |> equal(hash(base), hash(other))
+        other.f8 = vfloat8(4.0)
+        t |> success(hash(base) != hash(other), "vfloat8")
+        other = make_wide_all(3)
+        other.f16 = vfloat16(4.0)
+        t |> success(hash(base) != hash(other), "vfloat16")
+        other = make_wide_all(3)
+        other.i8 = vint8(4)
+        t |> success(hash(base) != hash(other), "vint8")
+        other = make_wide_all(3)
+        other.i16 = vint16(4)
+        t |> success(hash(base) != hash(other), "vint16")
+        other = make_wide_all(3)
+        other.u8 = vuint8(4u)
+        t |> success(hash(base) != hash(other), "vuint8")
+        other = make_wide_all(3)
+        other.u16 = vuint16(4u)
+        t |> success(hash(base) != hash(other), "vuint16")
+    }
+    t |> run("binary save and load") @(t : T?) {
+        var copy : WideAll
+        binary_save(base) $(data) {
+            binary_load(copy, data)
+        }
+        t |> success(copy.f8 == base.f8 && copy.f16 == base.f16, "float lanes")
+        t |> success(copy.i8 == base.i8 && copy.i16 == base.i16, "int lanes")
+        t |> success(copy.u8 == base.u8 && copy.u16 == base.u16, "uint lanes")
+    }
+    t |> run("string builder") @(t : T?) {
+        let halves = "0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5"
+        let twos = "-2,-2,-2,-2,-2,-2,-2,-2,-2,-2,-2,-2,-2,-2,-2,-2"
+        t |> equal("{vfloat16(0.5)}", halves)
+        t |> equal("{vint16(-2)}", twos)
+        t |> equal("{vuint8(7u)}", "7,7,7,7,7,7,7,7")
+        t |> equal("{vuint16(9u)}", "9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9")
+    }
+    t |> run("json print and scan") @(t : T?) {
+        let halves = "0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5"
+        let twos = "-2,-2,-2,-2,-2,-2,-2,-2,-2,-2,-2,-2,-2,-2,-2,-2"
+        t |> equal(sprint_json(vfloat16(0.5), false), "[{halves}]")
+        t |> equal(sprint_json(vint16(-2), false), "[{twos}]")
+        t |> equal(sprint_json(vuint8(7u), false), "[7,7,7,7,7,7,7,7]")
+        t |> equal(sprint_json(vuint16(9u), false), "[9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9]")
+        var f8 : vfloat8
+        var f16 : vfloat16
+        var i8 : vint8
+        var i16 : vint16
+        var u8 : vuint8
+        var u16 : vuint16
+        t |> equal(sscan_json(sprint_json(base.f8, false), f8), true)
+        t |> equal(sscan_json(sprint_json(base.f16, false), f16), true)
+        t |> equal(sscan_json(sprint_json(base.i8, false), i8), true)
+        t |> equal(sscan_json(sprint_json(base.i16, false), i16), true)
+        t |> equal(sscan_json(sprint_json(base.u8, false), u8), true)
+        t |> equal(sscan_json(sprint_json(base.u16, false), u16), true)
+        t |> success(f8 == base.f8 && f16 == base.f16, "float lanes")
+        t |> success(i8 == base.i8 && i16 == base.i16, "int lanes")
+        t |> success(u8 == base.u8 && u16 == base.u16, "uint lanes")
+    }
+}
+
+[export, pinvoke]
+def agent_wide_result() : vint8 => vint8(1)
+
+def setup_wide_agent(_ctx : Context) {
+    install_new_debug_agent(new DapiDebugAgent(), "wide_vectors_test")
+}
+
+[test(description = "invoke_in_context refuses a function with a wide result with a panic: it has no result pointer to give it.")]
+def test_wide_pinvoke_refused(t : T?) {
+    fork_debug_agent_context(@@setup_wide_agent)
+    var refused = false
+    try {
+        unsafe(invoke_in_context(get_debug_agent_context("wide_vectors_test"), "agent_wide_result"))
+    } recover {
+        refused = true
+    }
+    t |> success(refused, "the call panics")
+}

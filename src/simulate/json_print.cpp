@@ -358,6 +358,21 @@ namespace das {
         virtual void UByte4 ( ubyte4 & value ) override { printSVec4<ubyte4, uint32_t>(value); }
         virtual void UByte8 ( ubyte8 & value ) override { printSVecN<ubyte8, uint32_t, 8>(value); }
         virtual void UByte16 ( ubyte16 & value ) override { printSVecN<ubyte16, uint32_t, 16>(value); }
+        template <typename TT, int N>
+        void printWVecF ( const TT & value ) {
+            ss << "[";
+            for ( int i = 0; i != N; ++i ) {
+                if ( i ) ss << ",";
+                printReal(value.s[i]);
+            }
+            ss << "]";
+        }
+        virtual void VFloat8 ( vfloat8 & value ) override { printWVecF<vfloat8, 8>(value); }
+        virtual void VFloat16 ( vfloat16 & value ) override { printWVecF<vfloat16, 16>(value); }
+        virtual void VInt8 ( vint8 & value ) override { printSVecN<vint8, int32_t, 8>(value); }
+        virtual void VInt16 ( vint16 & value ) override { printSVecN<vint16, int32_t, 16>(value); }
+        virtual void VUInt8 ( vuint8 & value ) override { printSVecN<vuint8, int64_t, 8>(value); }
+        virtual void VUInt16 ( vuint16 & value ) override { printSVecN<vuint16, int64_t, 16>(value); }
         virtual void Range ( range & value ) override {
             ss << "[" << value.x << "," << value.y << "]";
         }

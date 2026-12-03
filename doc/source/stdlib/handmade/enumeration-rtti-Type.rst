@@ -78,3 +78,9 @@ Packed uint8 vector of 3 lanes (storage + converts).
 Packed uint8 vector of 4 lanes (storage + converts).
 Packed uint8 vector of 8 lanes (storage + converts).
 Packed uint8 vector of 16 lanes (storage + converts).
+Wide float vector of 8 lanes (32 bytes, passed by value).
+Wide float vector of 16 lanes (64 bytes, passed by value).
+Wide int vector of 8 lanes (32 bytes, passed by value).
+Wide int vector of 16 lanes (64 bytes, passed by value).
+Wide uint vector of 8 lanes (32 bytes, passed by value).
+Wide uint vector of 16 lanes (64 bytes, passed by value).

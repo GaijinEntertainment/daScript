@@ -72,6 +72,19 @@ def isSequencialMask(fields : dasvector`uint8) {
 }
 
 
+def private wide_type_cpp_names(t : Type) : tuple<cpp : string; ctype : string> {
+    //! The rows of `type_cpp_names` for the wide vector types.
+    return match (t) {
+        Type.tVFloat8 => (cpp = "vfloat8", ctype = "tVFloat8")
+        Type.tVFloat16 => (cpp = "vfloat16", ctype = "tVFloat16")
+        Type.tVInt8 => (cpp = "vint8", ctype = "tVInt8")
+        Type.tVInt16 => (cpp = "vint16", ctype = "tVInt16")
+        Type.tVUInt8 => (cpp = "vuint8", ctype = "tVUInt8")
+        Type.tVUInt16 => (cpp = "vuint16", ctype = "tVUInt16")
+        _ => (cpp = "", ctype = "")
+    }
+}
+
 def private type_cpp_names(t : Type) : tuple<cpp : string; ctype : string> {
     //! A Type's spelling in emitted C++ and its Type:: enumerator name; "" where the emitter has none.
     return match (t) {
@@ -146,7 +159,7 @@ def private type_cpp_names(t : Type) : tuple<cpp : string; ctype : string> {
         Type.tTuple => (cpp = "Tuple", ctype = "tTuple")
         Type.tVariant => (cpp = "Variant", ctype = "tVariant")
         Type.tHandle => (cpp = "", ctype = "tHandle")
-        _ => (cpp = "", ctype = "")
+        _ => wide_type_cpp_names(t)
     }
 }
 

@@ -87,6 +87,7 @@ namespace das
                 bool    unsafe : 1;
                 bool    cmres : 1;
                 bool    pinvoke : 1;
+                bool    wide : 1;
             };
         };
         const LineInfo * getLineInfo() const;
@@ -105,6 +106,7 @@ namespace das
         virtual uint32_t    evalUInt ( Context & context );
         virtual int64_t     evalInt64 ( Context & context );
         virtual uint64_t    evalUInt64 ( Context & context );
+        virtual void        evalTo ( Context & context, char * dst );
         LineInfo debugInfo;
         virtual bool rtti_node_isSourceBase() const { return false;  }
         virtual bool rtti_node_isBlock() const { return false; }

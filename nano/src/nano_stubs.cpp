@@ -50,6 +50,7 @@ namespace das {
     float SimNode::evalFloat ( Context & context ) { return cast<float>::to(eval(context)); }
     double SimNode::evalDouble ( Context & context ) { return cast<double>::to(eval(context)); }
     int32_t SimNode::evalInt ( Context & context ) { return cast<int32_t>::to(eval(context)); }
+    void SimNode::evalTo ( Context & context, char * ) { context.throw_error_at(debugInfo, "internal error, this node has no wide vector value"); }
     uint32_t SimNode::evalUInt ( Context & context ) { return cast<uint32_t>::to(eval(context)); }
     int64_t SimNode::evalInt64 ( Context & context ) { return cast<int64_t>::to(eval(context)); }
     uint64_t SimNode::evalUInt64 ( Context & context ) { return cast<uint64_t>::to(eval(context)); }

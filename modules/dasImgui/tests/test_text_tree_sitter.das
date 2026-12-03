@@ -216,6 +216,8 @@ let CANARY_SECTIONS : array<CanarySection> <- [
         snippet = "def can_trailing_dot() \{\n    let f = 2.\n    print(\"\{f\}\\n\")\n    0.\n\}"),
     CanarySection(name = "comment between else and its brace",
         snippet = "def can_comment_else(a : int) \{\n    if (a == 0) \{\n        print(\"zero\\n\")\n    \} else/* nothing to do */ \{\n    \}\n\}"),
+    CanarySection(name = "wide vector types",
+        snippet = "var can_wide : vfloat8\n\ndef can_wide_lane(a : vint16) : vuint8 => vuint8(1u)"),
     CanarySection(name = "lambda capture list",
         snippet = "def can_lambda_capture() \{\n    let total = 1\n    let lam = @ capture(copy(total)) () \{\n        print(\"\{total\}\\n\")\n    \}\n    invoke(lam)\n\}")
 ]

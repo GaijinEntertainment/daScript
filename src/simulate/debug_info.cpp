@@ -73,6 +73,12 @@ namespace das
         {   Type::tUByte4,      "ubyte4"},
         {   Type::tUByte8,      "ubyte8"},
         {   Type::tUByte16,     "ubyte16"},
+        {   Type::tVFloat8,     "vfloat8"},
+        {   Type::tVFloat16,    "vfloat16"},
+        {   Type::tVInt8,       "vint8" },
+        {   Type::tVInt16,      "vint16"},
+        {   Type::tVUInt8,      "vuint8"},
+        {   Type::tVUInt16,     "vuint16"},
         {   Type::tDouble,      "double" },
         {   Type::tRange,       "range" },
         {   Type::tURange,      "urange"},
@@ -168,6 +174,12 @@ namespace das
             case tUByte4:       return sizeof(ubyte4);
             case tUByte8:       return sizeof(ubyte8);
             case tUByte16:      return sizeof(ubyte16);
+            case tVFloat8:      return sizeof(vfloat8);
+            case tVFloat16:     return sizeof(vfloat16);
+            case tVInt8:        return sizeof(vint8);
+            case tVInt16:       return sizeof(vint16);
+            case tVUInt8:       return sizeof(vuint8);
+            case tVUInt16:      return sizeof(vuint16);
             case tDouble:       return sizeof(double);
             case tRange:        return sizeof(range);
             case tURange:       return sizeof(urange);
@@ -251,6 +263,12 @@ namespace das
             case tUByte4:       return alignof(ubyte4);
             case tUByte8:       return alignof(ubyte8);
             case tUByte16:      return alignof(ubyte16);
+            case tVFloat8:      return alignof(vfloat8);
+            case tVFloat16:     return alignof(vfloat16);
+            case tVInt8:        return alignof(vint8);
+            case tVInt16:       return alignof(vint16);
+            case tVUInt8:       return alignof(vuint8);
+            case tVUInt16:      return alignof(vuint16);
             case tDouble:       return alignof(double);
             case tRange:        return alignof(range);
             case tURange:       return alignof(urange);
@@ -778,6 +796,12 @@ namespace das
                 case Type::tUByte4:         ss << "q4"; break;
                 case Type::tUByte8:         ss << "q8"; break;
                 case Type::tUByte16:        ss << "q16"; break;
+                case Type::tVFloat8:        ss << "gf8"; break;
+                case Type::tVFloat16:       ss << "gf16"; break;
+                case Type::tVInt8:          ss << "gi8"; break;
+                case Type::tVInt16:         ss << "gi16"; break;
+                case Type::tVUInt8:         ss << "gu8"; break;
+                case Type::tVUInt16:        ss << "gu16"; break;
                 case Type::tRange:          ss << "r"; break;
                 case Type::tURange:         ss << "z"; break;
                 case Type::tRange64:        ss << "r64"; break;

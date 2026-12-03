@@ -12386,7 +12386,31 @@
     "named": false
   },
   {
+    "type": "vfloat16",
+    "named": false
+  },
+  {
+    "type": "vfloat8",
+    "named": false
+  },
+  {
+    "type": "vint16",
+    "named": false
+  },
+  {
+    "type": "vint8",
+    "named": false
+  },
+  {
     "type": "void",
+    "named": false
+  },
+  {
+    "type": "vuint16",
+    "named": false
+  },
+  {
+    "type": "vuint8",
     "named": false
   },
   {

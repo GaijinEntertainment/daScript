@@ -103,17 +103,23 @@ protected:
     __fn_UByte4 = 99,
     __fn_UByte8 = 100,
     __fn_UByte16 = 101,
-    __fn_WalkBlock = 102,
-    __fn_WalkFunction = 103,
-    __fn_WalkEnumeration = 104,
-    __fn_WalkEnumeration8 = 105,
-    __fn_WalkEnumeration16 = 106,
-    __fn_WalkEnumeration64 = 107,
-    __fn_FakeContext = 108,
-    __fn_InvalidData = 109,
+    __fn_VFloat8 = 102,
+    __fn_VFloat16 = 103,
+    __fn_VInt8 = 104,
+    __fn_VInt16 = 105,
+    __fn_VUInt8 = 106,
+    __fn_VUInt16 = 107,
+    __fn_WalkBlock = 108,
+    __fn_WalkFunction = 109,
+    __fn_WalkEnumeration = 110,
+    __fn_WalkEnumeration8 = 111,
+    __fn_WalkEnumeration16 = 112,
+    __fn_WalkEnumeration64 = 113,
+    __fn_FakeContext = 114,
+    __fn_InvalidData = 115,
   };
 protected:
-  int _das_class_method_offset[110];
+  int _das_class_method_offset[116];
 public:
   DapiDataWalker_Adapter ( const StructInfo * info ) {
       _das_class_method_offset[__fn_canVisitHandle] = info->fields[2]->offset;
@@ -218,14 +224,20 @@ public:
       _das_class_method_offset[__fn_UByte4] = info->fields[101]->offset;
       _das_class_method_offset[__fn_UByte8] = info->fields[102]->offset;
       _das_class_method_offset[__fn_UByte16] = info->fields[103]->offset;
-      _das_class_method_offset[__fn_WalkBlock] = info->fields[104]->offset;
-      _das_class_method_offset[__fn_WalkFunction] = info->fields[105]->offset;
-      _das_class_method_offset[__fn_WalkEnumeration] = info->fields[106]->offset;
-      _das_class_method_offset[__fn_WalkEnumeration8] = info->fields[107]->offset;
-      _das_class_method_offset[__fn_WalkEnumeration16] = info->fields[108]->offset;
-      _das_class_method_offset[__fn_WalkEnumeration64] = info->fields[109]->offset;
-      _das_class_method_offset[__fn_FakeContext] = info->fields[110]->offset;
-      _das_class_method_offset[__fn_InvalidData] = info->fields[111]->offset;
+      _das_class_method_offset[__fn_VFloat8] = info->fields[104]->offset;
+      _das_class_method_offset[__fn_VFloat16] = info->fields[105]->offset;
+      _das_class_method_offset[__fn_VInt8] = info->fields[106]->offset;
+      _das_class_method_offset[__fn_VInt16] = info->fields[107]->offset;
+      _das_class_method_offset[__fn_VUInt8] = info->fields[108]->offset;
+      _das_class_method_offset[__fn_VUInt16] = info->fields[109]->offset;
+      _das_class_method_offset[__fn_WalkBlock] = info->fields[110]->offset;
+      _das_class_method_offset[__fn_WalkFunction] = info->fields[111]->offset;
+      _das_class_method_offset[__fn_WalkEnumeration] = info->fields[112]->offset;
+      _das_class_method_offset[__fn_WalkEnumeration8] = info->fields[113]->offset;
+      _das_class_method_offset[__fn_WalkEnumeration16] = info->fields[114]->offset;
+      _das_class_method_offset[__fn_WalkEnumeration64] = info->fields[115]->offset;
+      _das_class_method_offset[__fn_FakeContext] = info->fields[116]->offset;
+      _das_class_method_offset[__fn_InvalidData] = info->fields[117]->offset;
   }
   __forceinline Func get_canVisitHandle ( void * self ) const {
     return getDasClassMethod(self,_das_class_method_offset[__fn_canVisitHandle]);
@@ -1142,6 +1154,60 @@ public:
   __forceinline void invoke_UByte16 ( Context * __context__, Func __funcCall__, void * self, ubyte16 & value ) const {
     das_invoke_function<void>::invoke
       <void *,ubyte16 &>
+        (__context__,nullptr,__funcCall__,
+          self,value);
+  }
+  __forceinline Func get_VFloat8 ( void * self ) const {
+    return getDasClassMethod(self,_das_class_method_offset[__fn_VFloat8]);
+  }
+  __forceinline void invoke_VFloat8 ( Context * __context__, Func __funcCall__, void * self, vfloat8 & value ) const {
+    das_invoke_function<void>::invoke
+      <void *,vfloat8 &>
+        (__context__,nullptr,__funcCall__,
+          self,value);
+  }
+  __forceinline Func get_VFloat16 ( void * self ) const {
+    return getDasClassMethod(self,_das_class_method_offset[__fn_VFloat16]);
+  }
+  __forceinline void invoke_VFloat16 ( Context * __context__, Func __funcCall__, void * self, vfloat16 & value ) const {
+    das_invoke_function<void>::invoke
+      <void *,vfloat16 &>
+        (__context__,nullptr,__funcCall__,
+          self,value);
+  }
+  __forceinline Func get_VInt8 ( void * self ) const {
+    return getDasClassMethod(self,_das_class_method_offset[__fn_VInt8]);
+  }
+  __forceinline void invoke_VInt8 ( Context * __context__, Func __funcCall__, void * self, vint8 & value ) const {
+    das_invoke_function<void>::invoke
+      <void *,vint8 &>
+        (__context__,nullptr,__funcCall__,
+          self,value);
+  }
+  __forceinline Func get_VInt16 ( void * self ) const {
+    return getDasClassMethod(self,_das_class_method_offset[__fn_VInt16]);
+  }
+  __forceinline void invoke_VInt16 ( Context * __context__, Func __funcCall__, void * self, vint16 & value ) const {
+    das_invoke_function<void>::invoke
+      <void *,vint16 &>
+        (__context__,nullptr,__funcCall__,
+          self,value);
+  }
+  __forceinline Func get_VUInt8 ( void * self ) const {
+    return getDasClassMethod(self,_das_class_method_offset[__fn_VUInt8]);
+  }
+  __forceinline void invoke_VUInt8 ( Context * __context__, Func __funcCall__, void * self, vuint8 & value ) const {
+    das_invoke_function<void>::invoke
+      <void *,vuint8 &>
+        (__context__,nullptr,__funcCall__,
+          self,value);
+  }
+  __forceinline Func get_VUInt16 ( void * self ) const {
+    return getDasClassMethod(self,_das_class_method_offset[__fn_VUInt16]);
+  }
+  __forceinline void invoke_VUInt16 ( Context * __context__, Func __funcCall__, void * self, vuint16 & value ) const {
+    das_invoke_function<void>::invoke
+      <void *,vuint16 &>
         (__context__,nullptr,__funcCall__,
           self,value);
   }

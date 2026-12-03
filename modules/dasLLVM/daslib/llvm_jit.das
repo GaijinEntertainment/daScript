@@ -8935,6 +8935,28 @@ class public DisableJitVisitor : AstVisitor {
             decline("16/8-bit lattice type `{describe(t)}` at {at}")
         }
     }
+    def wide_fallback(t : TypeDeclPtr; at : LineInfo) {
+        if (!disable && has_wide_vector_type(t)) {
+            decline("wide vector type `{describe(t)}` at {describe(at)}")
+        }
+    }
+    def signature_fallback(fun : FunctionPtr) {
+        wide_fallback(fun.result, fun.at)
+        for (arg in fun.arguments) {
+            wide_fallback(arg._type, arg.at)
+        }
+    }
+    def override preVisitExpression(expr : ExpressionPtr) : void {
+        wide_fallback(expr._type, expr.at)
+    }
+    def override preVisitExprLetVariable(expr : ExprLet?; arg : VariablePtr;
+                                         lastArg : bool) : void {
+        wide_fallback(arg._type, arg.at)
+    }
+    def override preVisitExprBlockArgument(blk : ExprBlock?; arg : VariablePtr;
+                                           lastArg : bool) : void {
+        wide_fallback(arg._type, arg.at)
+    }
     def override preVisitExprTypeInfo(expr : ExprTypeInfo?) : void {
         if (expr.trait == "ast_typedecl" || expr.trait == "rtti_classinfo" || expr.trait == "rtti_typeinfo") {
             pass
