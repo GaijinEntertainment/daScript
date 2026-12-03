@@ -255,6 +255,75 @@ namespace das {
         virtual void URange64 ( urange64 & data ) override {
             serialize(data);
         }
+        virtual void Float16 ( float16_t & data ) override {
+            serialize(data);
+        }
+        virtual void Half2 ( half2 & data ) override {
+            serialize(data);
+        }
+        virtual void Half3 ( half3 & data ) override {
+            serialize(data);
+        }
+        virtual void Half4 ( half4 & data ) override {
+            serialize(data);
+        }
+        virtual void Half8 ( half8 & data ) override {
+            serialize(data);
+        }
+        virtual void Short2 ( short2 & data ) override {
+            serialize(data);
+        }
+        virtual void Short3 ( short3 & data ) override {
+            serialize(data);
+        }
+        virtual void Short4 ( short4 & data ) override {
+            serialize(data);
+        }
+        virtual void Short8 ( short8 & data ) override {
+            serialize(data);
+        }
+        virtual void UShort2 ( ushort2 & data ) override {
+            serialize(data);
+        }
+        virtual void UShort3 ( ushort3 & data ) override {
+            serialize(data);
+        }
+        virtual void UShort4 ( ushort4 & data ) override {
+            serialize(data);
+        }
+        virtual void UShort8 ( ushort8 & data ) override {
+            serialize(data);
+        }
+        virtual void Byte2 ( byte2 & data ) override {
+            serialize(data);
+        }
+        virtual void Byte3 ( byte3 & data ) override {
+            serialize(data);
+        }
+        virtual void Byte4 ( byte4 & data ) override {
+            serialize(data);
+        }
+        virtual void Byte8 ( byte8 & data ) override {
+            serialize(data);
+        }
+        virtual void Byte16 ( byte16 & data ) override {
+            serialize(data);
+        }
+        virtual void UByte2 ( ubyte2 & data ) override {
+            serialize(data);
+        }
+        virtual void UByte3 ( ubyte3 & data ) override {
+            serialize(data);
+        }
+        virtual void UByte4 ( ubyte4 & data ) override {
+            serialize(data);
+        }
+        virtual void UByte8 ( ubyte8 & data ) override {
+            serialize(data);
+        }
+        virtual void UByte16 ( ubyte16 & data ) override {
+            serialize(data);
+        }
         virtual void FakeContext ( Context * ) override {
             DAS_ASSERT(0 && "can't serialize context");
         }
