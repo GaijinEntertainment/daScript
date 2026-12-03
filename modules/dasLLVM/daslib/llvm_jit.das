@@ -278,6 +278,7 @@ struct JitPrologue {
     state : LLVMOpaqueValue?
     @safe_when_uninitialized at : LineInfo
     size : uint
+    counts_fast_call : bool
 }
 
 [macro]
@@ -1168,13 +1169,34 @@ class public LlvmJitVisitor : AstVisitor {
         build_function_entry(fun.at, hash(get_mangled_name(fun)),
                              flags.emit_prologue,
                              fun.totalStackSize, fun.arguments)
+        if (fun.flags.fastCall && g_jit_max_fast_call_depth != 0u) {
+            build_enter_fast_call(fun)
+        }
         process_function_hints(fun.annotations, fun.arguments, "{fun.name}")
         process_labels(fun.body)
         process_finally(fun.body)
         set_builder_location(fun.at)
     }
 
+    def build_enter_fast_call(fun : FunctionPtr) {
+        prologue.counts_fast_call = true
+        let cap = int64(g_jit_max_fast_call_depth)
+        let name = get_mangled_name(fun)
+        let message = "stack overflow, max_fast_call_depth {cap} exceeded while calling {name}"
+        var params = fixed_array(
+            get_string_constant_ptr(g_builder, message),
+            types.ConstI32(uint64(g_jit_max_fast_call_depth)),
+            get_context_param(),
+            get_line_info_ptr(fun.at)
+        )
+        build_jit_runtime_call(g_builder, JitRuntime.jit_enter_fast_call, params)
+    }
+
     def build_epilogue {
+        if (prologue.counts_fast_call) {
+            var params = fixed_array(get_context_param())
+            build_jit_runtime_call(g_builder, JitRuntime.jit_leave_fast_call, params)
+        }
         if (prologue.state != null) {
             var params = fixed_array(
                 prologue.state,
