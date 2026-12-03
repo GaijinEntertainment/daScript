@@ -419,7 +419,8 @@ let private WIDE_BAR_REL = 0.10
 //! so the carriers whose rows read a tenth keep the wide bar and its control. The Qwen3-30B seven-block cut holds it where
 //! the N-column leaves walk rotated (`home_ncol_rotates`): on the Radeon 8060S its batched rows sit at float noise from the
 //! row alone on the plain walk and, on the rotated one, past the wide bar where a near-tie flips an expert, the row one off
-//! well past this bar
+//! well past this bar; and where the one-row routed step fuses gate and up (`home_routed_fuses`): on the RTX 5060 Ti's Vulkan
+//! home one batched row of eight, past the unsplit position, reads 2.02 of a 13.5 peak
 let private ROUTED_BAR_REL = 0.25
 //! `ctrl_bar` holds no share of the peak but the control form (`tq4_within`): the gemma-4 26B's
 //! double router amplifies a float-class difference at a near-tie into whole logits (15.6 of a 23 peak on the RTX PRO 4500 against 20.7 for the row one off, the support matrix's own finding on the file), so its batched rows

@@ -97,6 +97,20 @@ def ramp_ids(n, salt, base, stride, span : int64) : array<int64> => <- [for (i i
 //! one prompt reduce its attention in two orders, so two row counts round apart (the 0.5B's own device-vs-CPU rounding reads
 //! 0.30-0.50 of a 9.5-18 max logit, `test_gpu_resident_qwen2.das`'s bar)
 let SPLIT_BAR_REL = 0.06
+
+//! whether the armed Vulkan home's one-row routed step takes the fused gate-up leaf (the driver's pick: the fuse rail on, no
+//! split rule - `vk_egu_split`): the layer's hidden rows then feed a superblock down stack as Q8_0 blocks, a scale a 32-block,
+//! and under that feed a row of the K-quant routed cuts sits on a router near-tie that another summation order of the same
+//! rows flips. The CUDA home's routed cuts read no such row
+def home_routed_fuses : bool {
+    static_if (typeinfo builtin_module_exists(cuda)) {
+        return false if (gpu_want_cuda())
+    }
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        return g_gpu != null && vk_fuse_on() && !vk_egu_split()
+    }
+    return false
+}
 let private FAR_ROW_TOK = 1234l   //! the token the far row's step takes
 //! ... on a device whose compiler rounds a shader at a time (`home_rounds_alike`), where the row command's residual GEMV
 //! walks its K rotated and the rows command's tiles do not: the gemma-4-E2B's peel on the Radeon 8060S reads a 1-row tail bit

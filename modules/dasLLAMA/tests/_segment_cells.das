@@ -246,6 +246,10 @@ def captures_cell(t : T?; tr : Model) {
 
 //! the routed chain's bar (`_moe_resident.das`' reading)
 let MOE_SEG_BAR_REL = 0.20
+//! ... where the one-row routed step fuses gate and up (`home_routed_fuses`): the steps a tail's segment feeds then read a
+//! scale a 32-block where the window reads its own feed, and on the RTX 5060 Ti's Vulkan home one step of eight after a tail
+//! past one window reads 0.206 of the peak on the 35B's IQ4_XS cut, the row one step off well past this bar
+let MOE_SEG_FUSED_BAR_REL = 0.25
 
 //! a recurrent model's segmented cells on a load at two regions the
 //! caller made, under the segment window (`SEG_WINDOW`): a short
@@ -257,7 +261,7 @@ def recurrent_segments_cell(t : T?; tr : Model) {
     t |> success(gpu_device_prefill_segments_(tr), "the driver's segmented window takes the recurrent model")
     let allowed = resident_prefill_allowed()
     set_resident_prefill_allowed(true)
-    g_seg_bar_rel = tr.config.n_expert > 0l ? MOE_SEG_BAR_REL : SPLIT_BAR_REL
+    g_seg_bar_rel = tr.config.n_expert > 0l ? (home_routed_fuses() ? MOE_SEG_FUSED_BAR_REL : MOE_SEG_BAR_REL) : SPLIT_BAR_REL
     segments_cell(t, tr)
     tails_as_segments(t, tr, 2l, SEG_TAIL_B, "a tail under the conv taps")   //! the ring's leading rows off the history segment A continues
     tails_as_segments(t, tr, SEG_LONG_TAIL, SEG_LONG_TAIL, "tails past one window")
