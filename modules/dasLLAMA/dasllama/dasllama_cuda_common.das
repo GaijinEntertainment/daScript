@@ -450,10 +450,12 @@ def cud_launch(c : CudClass; ord : int; stream : void?; bufs : uint64 const[]; v
     for (i in range(nb * 8 + pbytes, len)) {
         g_cud_blob[i] = 0u8
     }
-    if (g_cud_timing && g_cud_walk != CudWalk.dry) {
+    let timed = g_cud_timing && g_cud_walk != CudWalk.dry
+    let tkey = !timed || empty(g_cud_time_site) ? c.names[ord] : "{g_cud_time_site} | {c.names[ord]}"
+    if (timed) {
         let ta = ref_time_ticks()
         cuda_stream_synchronize(stream)
-        g_cud_ahead[c.names[ord]] = (g_cud_ahead?[c.names[ord]] ?? 0l) + get_time_nsec(ta)   // nolint:PERF026 — the profile rail's key inserts at its first timed launch
+        g_cud_ahead[tkey] = (g_cud_ahead?[tkey] ?? 0l) + get_time_nsec(ta)   // nolint:PERF026 — the profile rail's key inserts at its first timed launch
     }
     let t0 = g_cud_timing ? ref_time_ticks() : 0l
     g_cud_launch_serial++
@@ -469,10 +471,10 @@ def cud_launch(c : CudClass; ord : int; stream : void?; bufs : uint64 const[]; v
     } elif (!cuda_launch(c.fns[ord], uint3(groups, 1u, 1u), c.blocks[ord], c.smem[ord], stream, unsafe(addr<void?>(g_cud_blob[0])), uint64(len))) {
         panic("dasLLAMA cuda tier: {c.names[ord]} launch failed: {cuda_last_error()}")
     }
-    if (g_cud_timing && g_cud_walk != CudWalk.dry) {
+    if (timed) {
         cuda_stream_synchronize(stream)
-        g_cud_times[c.names[ord]] = (g_cud_times?[c.names[ord]] ?? 0l) + get_time_nsec(t0)   // nolint:PERF026 — the profile rail's key inserts at its first timed launch
-        g_cud_time_n[c.names[ord]] = (g_cud_time_n?[c.names[ord]] ?? 0l) + 1l   // nolint:PERF026 — the same
+        g_cud_times[tkey] = (g_cud_times?[tkey] ?? 0l) + get_time_nsec(t0)   // nolint:PERF026 — the profile rail's key inserts at its first timed launch
+        g_cud_time_n[tkey] = (g_cud_time_n?[tkey] ?? 0l) + 1l   // nolint:PERF026 — the same
     }
     return if (g_cud_walk == CudWalk.quiet)
     g_cud_census[c.names[ord]] = (g_cud_census?[c.names[ord]] ?? 0) + 1   // nolint:PERF026 — a kernel's key inserts at its first launch, a count after
@@ -495,6 +497,14 @@ def cud_launch_timing(on : bool) {
 }
 
 def cud_launch_timing_on : bool => g_cud_timing
+
+var private g_cud_time_site = ""
+
+//! the profile rail's site: the timed launches from here on sum under `<site> | <kernel>`, so one kernel's time splits by the
+//! chain step that launched it; "" sums under the kernel alone. A driver names its steps whether the rail is on or not
+def cud_time_site(site : string) {
+    g_cud_time_site = site
+}
 
 var private g_cud_time_n : table<string; int64>
 

@@ -5594,13 +5594,16 @@ def private crd_window_router(r : CudRdec; var s : void?; L : CudLayer; wlen : i
 def private crd_window_host_sums(r : CudRdec; var s : void?; l : int64; var L : CudLayer; wlen : int64; experts : RdecHostExpertsRowsFn) {
     let dim = r.dim
     if (L.b1 >= 0l) {
+        cud_time_site("shared expert")
         crd_x_feeds_from(r, s, r.pf_xb, wlen, crd_gu_feeds(r, L))
         crd_window_ffn(r, s, L, wlen)
     }
+    cud_time_site("router")
     crd_window_router(r, s, L, wlen)
     if (L.moe_g4) {   // the routed feed the host reads
         crd_g4_feed(r, s, L, r.pf_x, r.pf_ffnout, r.pf_xb, wlen)
     }
+    cud_time_site("routed experts")
     cuda_memcpy_dtoh(r.pf_hx_host, r.pf_xb, uint64(wlen * dim * 4l), s)
     cuda_memcpy_dtoh(r.pf_hlog_host, r.pf_mlog, uint64(wlen * r.ner * 4l), s)
     let t_cut = ref_time_ticks()
@@ -6450,29 +6453,41 @@ def private crd_window_hc(var r : CudRdec; w0, wlen : int64; segs, wsegs : array
     for (l in range64(r.n_layers)) {
         var L & = unsafe(r.layers[l])
         if (r.ngram && l == r.ngram_layer) {
+            cud_time_site("n-gram side")
             crd_window_hc_side(r, s, wlen, ws)
         }
+        cud_time_site("head mixer")
         crd_window_hc_mix(r, s, 2l * l, wlen, false)
+        cud_time_site("head feeds")
         crd_x_feeds_from(r, s, r.pf_xb, wlen, crd_head_feeds(r, L))
         if (L.recurrent) {
+            cud_time_site("deltanet")
             crd_window_dn(r, L, wlen, wsegs)
         } else {
             let kvq = kv_block_codec(r.kv_dt)
+            cud_time_site("attention qkv")
             crd_window_qkv(r, l, L, wsegs, wlen, false)
+            cud_time_site("attention")
             crd_window_attn(r, l, L, kvq ? r.ksh : r.k_slabs[L.mir_slab], kvq ? r.vsh : r.v_slabs[L.mir_slab], wsegs, wlen, kvq, r.kv_dt == KVDtype.tq4)
+            cud_time_site("attention out")
             crd_site(r, L.sch[SCH_O], L.fo, L.bo, r.pf_af, r.pf_aq, r.pf_as, r.pf_asum, r.pf_a4q, r.pf_a4s, r.pf_ars, r.pf_xb2, L.qd, dim, wlen)
         }
+        cud_time_site("head scatter")
         crd_window_hc_scatter(r, s, L, wlen, false)
+        cud_time_site("ffn mixer")
         crd_window_hc_mix(r, s, 2l * l + 1l, wlen, false)
         if (L.moe) {
             verify(L.experts_host, "cud prefill: the hyper-connection chain serves routed experts on the host alone")
             crd_window_host_sums(r, s, l, L, wlen, experts)
         } else {
+            cud_time_site("dense ffn")
             crd_x_feeds_from(r, s, r.pf_xb, wlen, crd_gu_feeds(r, L))
             crd_window_ffn(r, s, L, wlen)
         }
+        cud_time_site("ffn scatter")
         crd_window_hc_scatter(r, s, L, wlen, true)
     }
+    cud_time_site("classifier")
     let lr = ws.row0 + ws.npos - 1l
     if (rdec_part_end_slot(segs, ws) >= 0l) {
         crd_window_hc_mix(r, s, r.hc_final_site, wlen, true)
@@ -6482,6 +6497,7 @@ def private crd_window_hc(var r : CudRdec; w0, wlen : int64; segs, wsegs : array
     if (warm) {
         crd_window_hc_head_warm(r, w0, wlen, ws)
     }
+    cud_time_site("")
 }
 
 //! The hyper-connection prefill seam (`RdecPrefillHcFn`): the embedded rows, the rope rows and the n-gram side rows of a prompt
