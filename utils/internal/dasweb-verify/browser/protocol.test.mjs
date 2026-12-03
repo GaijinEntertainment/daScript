@@ -262,6 +262,31 @@ test('a dropped connection is retryable, every other navigation failure is not',
     assert.equal(P.isTransportDrop('page stopped answering evaluate'), false);
 });
 
+const GATE = 'https://daslang.io/files/wasm-gate.js';
+const RUNTIME = 'https://daslang.io/playground/daslang.wasm';
+
+test('appendFailedRequests names the failed requests and leaves a cancelled one out', () => {
+    assert.equal(P.appendFailedRequests('runtime aborted: x', []), 'runtime aborted: x');
+    assert.equal(P.appendFailedRequests('runtime aborted: x', undefined), 'runtime aborted: x');
+    assert.equal(P.appendFailedRequests('runtime aborted: x', [{ url: RUNTIME, error: 'net::ERR_ABORTED' }]),
+        'runtime aborted: x');
+    assert.equal(
+        P.appendFailedRequests('runtime aborted: x', [
+            { url: RUNTIME, error: 'net::ERR_ABORTED' },
+            { url: GATE, error: 'net::ERR_CONNECTION_CLOSED' },
+            { url: RUNTIME, error: '' },
+        ]),
+        `runtime aborted: x — failed request: ${GATE} (net::ERR_CONNECTION_CLOSED), ${RUNTIME} (no net error)`);
+});
+
+test('appendFailedRequests names three requests and counts the rest', () => {
+    const failed = [1, 2, 3, 4, 5].map((n) => ({ url: `https://daslang.io/f${n}`, error: 'net::ERR_FAILED' }));
+    assert.equal(P.appendFailedRequests('d', failed),
+        'd — failed request: https://daslang.io/f1 (net::ERR_FAILED), https://daslang.io/f2 (net::ERR_FAILED), '
+        + 'https://daslang.io/f3 (net::ERR_FAILED), and 2 more');
+    assert.equal(P.appendFailedRequests('d', failed.slice(0, 3)).endsWith('f3 (net::ERR_FAILED)'), true);
+});
+
 test('every expectations row resolves, and the shipped manifest is fully covered', async () => {
     const table = JSON.parse(await readFile(path.join(HERE, 'expectations.json'), 'utf8'));
     for (const name of Object.keys(table.samples)) {

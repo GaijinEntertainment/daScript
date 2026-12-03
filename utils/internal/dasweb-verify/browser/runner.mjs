@@ -49,6 +49,8 @@ const PAGE_READY_MS = 90000;
 const ARTIFACT_NAV_ATTEMPTS = 2;
 const ARTIFACT_NAV_RETRY_MS = 1000;
 
+const ROW_ATTEMPTS = 2;
+
 function parseArgs(argv) {
     const cfg = {
         baseUrl: 'https://daslang.io',
@@ -135,6 +137,13 @@ export function collectPageErrors(page, cfg, pageErrors) {
     });
 }
 
+export function collectFailedRequests(page, failedRequests) {
+    page.on('requestfailed', (request) => {
+        const failure = request.failure();
+        failedRequests.push({ url: request.url(), error: failure ? failure.errorText : '' });
+    });
+}
+
 // ── the playground tab ────────────────────────────────────────────────────
 
 class Playground {
@@ -144,6 +153,7 @@ class Playground {
         this.context = null;
         this.page = null;
         this.pageErrors = [];
+        this.failedRequests = [];
     }
 
     async open() {
@@ -152,6 +162,7 @@ class Playground {
         await this.context.addInitScript(installProbe, { pollGl: false });
         this.page = await this.context.newPage();
         collectPageErrors(this.page, this.cfg, this.pageErrors);
+        collectFailedRequests(this.page, this.failedRequests);
         await this.page.goto(`${this.cfg.baseUrl}/playground/index.html`, { waitUntil: 'load', timeout: PAGE_READY_MS });
         // The interpreter engine gates Run on the local runtime finishing its
         // load; the wasm radio unlocks only once the build service answers.
@@ -306,6 +317,7 @@ export class Artifacts {
         this.context = null;
         this.page = null;
         this.pageErrors = [];
+        this.failedRequests = [];
     }
 
     async open() {
@@ -313,6 +325,7 @@ export class Artifacts {
         await this.context.addInitScript(installProbe, { pollGl: true });
         this.page = await this.context.newPage();
         collectPageErrors(this.page, this.cfg, this.pageErrors);
+        collectFailedRequests(this.page, this.failedRequests);
     }
 
     async close() {
@@ -330,6 +343,7 @@ export class Artifacts {
         if (!this.page) await this.open();
         for (let attempt = 1; ; attempt++) {
             this.pageErrors.length = 0;
+            this.failedRequests.length = 0;
             try {
                 const nav = await withDeadline(
                     this.page.goto(url, { waitUntil: 'commit', timeout: 120000 }), 130000, 'artifact-goto');
@@ -460,25 +474,40 @@ async function verifyWasm(pg, artifacts, row, index) {
     return obs;
 }
 
-async function verifySample(pg, artifacts, row, index, cfg) {
-    const started = Date.now();
+export async function retryRowOnDroppedRequest(name, attempt) {
+    for (let n = 1; ; n++) {
+        const { result, retryable } = await attempt();
+        const dropped = retryable && n < ROW_ATTEMPTS
+            ? result.failedRequests.find((request) => P.isTransportDrop(request.error)) : null;
+        if (!dropped) return result;
+        process.stderr.write(`  ${name}: request dropped, retrying the row: ${dropped.url} ${dropped.error}\n`);
+    }
+}
+
+export async function verifyAttempt(pg, artifacts, row, index, cfg, started) {
+    pg.failedRequests.length = 0;
+    artifacts.failedRequests.length = 0;
     let obs;
     try {
         if (row.mode === 'interpreter') obs = await verifyInterpreter(pg, row, index);
         else if (row.mode === 'wasm') obs = await verifyWasm(pg, artifacts, row, index);
         else throw new Error(`unknown mode "${row.mode}"`);
     } catch (e) {
-        if (e instanceof WedgeError || e.wedge) {
-            const shot = await screenshot(shotPage(pg, artifacts, row), row, cfg);
-            await pg.restart();
-            await artifacts.restart();
-            return { ...row, status: 'FAIL', ms: Date.now() - started, detail: `wedge${shot ? ' — ' + shot : ''}` };
-        }
-        return { ...row, status: 'FAIL', ms: Date.now() - started, detail: String(e.message || e) };
+        const failedRequests = [...pg.failedRequests, ...artifacts.failedRequests];
+        const failRow = (detail) => ({
+            result: { ...row, status: 'FAIL', ms: Date.now() - started, detail, failedRequests },
+            retryable: false,
+        });
+        if (!(e instanceof WedgeError || e.wedge)) return failRow(String(e.message || e));
+        const shot = await screenshot(shotPage(pg, artifacts, row), row, cfg);
+        await pg.restart();
+        await artifacts.restart();
+        return failRow(`wedge${shot ? ' — ' + shot : ''}`);
     }
     const v = P.verdict(row.spec, obs);
-    const out = { ...row, status: v.status, ms: Date.now() - started, detail: v.detail };
+    const out = { ...row, status: v.status, ms: Date.now() - started, detail: v.detail, failedRequests: [] };
     if (v.status === 'FAIL') {
+        out.failedRequests = [...pg.failedRequests, ...artifacts.failedRequests];
         const shot = await screenshot(shotPage(pg, artifacts, row), row, cfg);
         if (shot) out.detail = `${out.detail} — ${shot}`;
     }
@@ -489,7 +518,14 @@ async function verifySample(pg, artifacts, row, index, cfg) {
         await pg.restart();
         await artifacts.restart();
     }
-    return out;
+    return { result: out, retryable: v.status === 'FAIL' };
+}
+
+async function verifySample(pg, artifacts, row, index, cfg) {
+    const started = Date.now();
+    const attempt = () => verifyAttempt(pg, artifacts, row, index, cfg, started);
+    const result = await retryRowOnDroppedRequest(row.name, attempt);
+    return { ...result, detail: P.appendFailedRequests(result.detail, result.failedRequests) };
 }
 
 // A page-rail failure is a picture of the ARTIFACT (the black canvas), not of

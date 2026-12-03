@@ -92,6 +92,17 @@ export function isTransportDrop(text) {
     return TRANSPORT_DROPS.some((code) => s.includes(code));
 }
 
+const MAX_NAMED_REQUESTS = 3;
+const PAGE_TEARDOWN = 'net::ERR_ABORTED';
+
+export function appendFailedRequests(detail, failed) {
+    const reported = (failed || []).filter((r) => !String(r.error ?? '').includes(PAGE_TEARDOWN));
+    if (!reported.length) return detail;
+    const named = reported.slice(0, MAX_NAMED_REQUESTS).map((r) => `${r.url} (${r.error || 'no net error'})`);
+    const more = reported.length > MAX_NAMED_REQUESTS ? `, and ${reported.length - MAX_NAMED_REQUESTS} more` : '';
+    return `${detail} — failed request: ${named.join(', ')}${more}`;
+}
+
 export function normalizeColor(color) {
     if (!color) return '';
     const m = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/.exec(color);
