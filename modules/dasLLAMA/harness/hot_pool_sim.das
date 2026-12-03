@@ -10,11 +10,17 @@ options _dasllama_internal = true   // the engine's trace and pool constants: an
 //   daslang -jit modules/dasLLAMA/harness/hot_pool_sim.das -- <trace.moet> [--slots 32] [--policy heat|lru|lfu] [--decay 256]
 //       [--hyst 2.0] [--swaps 1] [--fills 2] [--window-swaps 8] [--device-us 22000] [--miss-us 72] [--place-us 840] [--reset-per-seq]
 //       [--async [--place-host-us 570] [--place-link-us 172]] [--per-layer]
+//
+// `--ring-mb N` replays the trace through the ring cache instead: one byte ring every layer shares, an expert landed at its
+// head and the oldest entries run over, an entry worth keeping (`--carry`) copied forward on the device in place of the drop.
+//       --ring-mb 5750 [--layer-kb a,b,...| --expert-kb 2476] [--carry none|decode|any|late [--late-rows 256]] [--blind]
+//       [--lend-kb-row 900] [--swaps 0]
 
 require daslib/clargs
 require daslib/fio
 require math
 require strings
+require daslib/strings_boost   // split: the per-layer sizes' list
 require dasllama/dasllama_gpu_resident   // MOET_MAGIC, RDEC_TRACE_PROMPT_MARK, RDEC_HOT_WINDOW_MIN: the trace's and the pool's constants, one home
 require daslib/cmp
 
@@ -75,6 +81,27 @@ struct Args {
 
     @clarg_doc = "Print every layer's hit share"
     per_layer : bool = false
+
+    @clarg_doc = "The ring cache instead of the per-layer pool: one ring of this many megabytes every layer shares (0 = the pool). An expert a decode step or a prompt window misses lands at the head; the oldest entries are run over. `--swaps` is then the misses a layer's decode step lands (0 = every one)"
+    ring_mb : int = 0
+
+    @clarg_doc = "ring: an expert's bytes in the ring, in KiB, every layer alike (the Flash-Next Coder's mean with its scale shadows: 2476)"
+    expert_kb : int = 2476
+
+    @clarg_doc = "ring: an expert's bytes a routed layer, in KiB, a comma list in layer order; replaces --expert-kb"
+    layer_kb : string = ""
+
+    @clarg_doc = "ring: which entries the head carries forward instead of dropping - none (first in, first out), decode (picked by a decode step since it landed or was last carried), any (picked by a decode step or a window), late (a decode step, or one of a window's last --late-rows rows)"
+    carry : string = "decode"
+
+    @clarg_doc = "ring, carry late: the rows at a window's end whose picks count"
+    late_rows : int = 256
+
+    @clarg_doc = "ring: a prompt window lands every expert of its layer, picked or not (the sweep issued ahead of the picks); default: the picked ones"
+    blind : bool = false
+
+    @clarg_doc = "ring: the ring's bytes a prompt window borrows for its scratch, KiB a row (the Flash-Next Coder: 900); they come back at the first decode step after it. 0 = the scratch lives outside the ring"
+    lend_kb_row : int = 0
 }
 
 struct Rec {
@@ -98,6 +125,7 @@ def read_trace(path : string) : Trace {
         if (f == null) {
             panic("hot_pool_sim: cannot open {path}")
         }
+        bytes |> reserve(int64(fstat(f).size))
         bytes |> resize(int64(fstat(f).size))
         fread(f, bytes)
     }
@@ -210,9 +238,15 @@ def place(var L : Layer; e, slot : int) {
     L.places++
 }
 
-//! a decode step's picks: noted, placed under the step budgets, then counted as hits or misses
+//! a decode step's picks: noted, placed under the step budgets, and counted as hits or misses - before the placements under
+//! `--async`, where a placement lands for the step after, and after them otherwise
 def decode_step(var L : Layer; ids : array<int>; k : int) {
     note(L, ids, k, 1)
+    if (g_cfg.async) {
+        for (j in range(k)) {
+            L.hits += L.slot_of[ids[j]] >= 0 ? 1l : 0l
+        }
+    }
     var budget = L.nfree > 0 ? g_cfg.fills : g_cfg.swaps
     for (j in range(k)) {
         break if (budget == 0)
@@ -223,8 +257,10 @@ def decode_step(var L : Layer; ids : array<int>; k : int) {
         place(L, e, slot)
         budget--
     }
-    for (j in range(k)) {
-        L.hits += L.slot_of[ids[j]] >= 0 ? 1l : 0l
+    if (!g_cfg.async) {
+        for (j in range(k)) {
+            L.hits += L.slot_of[ids[j]] >= 0 ? 1l : 0l
+        }
     }
     L.picks += int64(k)
 }
@@ -251,6 +287,227 @@ def window_step(var L : Layer; ids : array<int>; n, rows : int) {
     L.window_rows += int64(n)
 }
 
+enum Carry {
+    none
+    decode
+    any
+    late
+}
+
+struct RingEntry {
+    layer : int = -1
+    expert : int
+    bytes : int64
+    landed : int   //! the step it landed at: a hit from the step after
+    picked : bool  //! picked, by the carry rule's count, since it landed or was last carried
+}
+
+//! the ring cache: its entries in landing order from `tail`, each (layer, expert)'s entry, the bytes held and the cap in force
+struct Ring {
+    cap, cap_now, used : int64
+    q : array<RingEntry>
+    tail : int
+    at : array<int>
+    ne : int
+    live : int
+    bytes : array<int64>   //! [layers] an expert's bytes
+    hits, picks, places, placed_bytes, carries, carried_bytes : int64
+    window_need, window_have, window_bytes, window_layers : int64
+    lent_max : int64
+}
+
+var g_carry = Carry.decode
+var g_step = 0
+var g_prot_a = -1   //! the layers a window is reading: their entries are never dropped
+var g_prot_b = -1
+
+def carry_of(word : string) : Carry {
+    if (word == "none") {
+        return Carry.none
+    } elif (word == "decode") {
+        return Carry.decode
+    } elif (word == "any") {
+        return Carry.any
+    } elif (word == "late") {
+        return Carry.late
+    }
+    panic("hot_pool_sim: --carry {word} is not none, decode, any or late")
+}
+
+//! the queue's dead head dropped once it is the longer half
+def ring_compact(var R : Ring) {
+    return if (R.tail < 8192 || R.tail * 2 < length(R.q))
+    var q : array<RingEntry>
+    q |> reserve(length(R.q) - R.tail + 1024)
+    for (i in range(R.tail, length(R.q))) {
+        continue if (R.q[i].layer < 0)
+        R.at[R.q[i].layer * R.ne + R.q[i].expert] = length(q)
+        q |> push(R.q[i])
+    }
+    R.q <- q
+    R.tail = 0
+}
+
+//! room for `bytes` more under the cap in force: the oldest entries dropped, the kept ones carried to the head
+def ring_room(var R : Ring; bytes : int64) {
+    var carried = 0
+    while (R.used + bytes > R.cap_now) {
+        if (R.tail >= length(R.q)) {
+            panic("hot_pool_sim: the ring of {R.cap_now >> 20l} MB holds no room for {bytes} bytes")
+        }
+        var e = R.q[R.tail]
+        R.q[R.tail].layer = -1
+        R.tail++
+        continue if (e.layer < 0)
+        let key = e.layer * R.ne + e.expert
+        let prot = e.layer == g_prot_a || e.layer == g_prot_b
+        if (prot || (e.picked && g_carry != Carry.none)) {
+            if (carried > R.live) {
+                panic("hot_pool_sim: the ring of {R.cap_now >> 20l} MB is all in use by the window's two layers")
+            }
+            carried++
+            e.picked = false
+            R.at[key] = length(R.q)
+            R.q |> push(e)
+            R.carries++
+            R.carried_bytes += e.bytes
+        } else {
+            R.at[key] = -1
+            R.used -= e.bytes
+            R.live--
+        }
+    }
+    ring_compact(R)
+}
+
+def ring_land(var R : Ring; layer, expert : int) {
+    let bytes = R.bytes[layer]
+    ring_room(R, bytes)
+    R.at[layer * R.ne + expert] = length(R.q)
+    R.q |> push(RingEntry(layer = layer, expert = expert, bytes = bytes, landed = g_step, picked = false))
+    R.used += bytes
+    R.live++
+    R.places++
+    R.placed_bytes += bytes
+}
+
+//! a decode step's picks of one layer: a hit is an entry landed before this step; the misses land, `--swaps` of them at most
+def ring_decode_step(var R : Ring; layer : int; ids : array<int>; k : int) {
+    g_step++
+    g_prot_a = -1
+    g_prot_b = -1
+    R.cap_now = R.cap   // the prompt's scratch came back
+    var budget = g_cfg.swaps > 0 ? g_cfg.swaps : k
+    for (j in range(k)) {
+        let at = R.at[layer * R.ne + ids[j]]
+        if (at >= 0 && R.q[at].landed < g_step) {
+            R.hits++
+            R.q[at].picked = true
+        }
+    }
+    R.picks += int64(k)
+    for (j in range(k)) {
+        break if (budget == 0)
+        continue if (R.at[layer * R.ne + ids[j]] >= 0)
+        ring_land(R, layer, ids[j])
+        budget--
+    }
+}
+
+//! a prompt window of `rows` rows on one layer: the ring lends the window's scratch, the layer's needed experts not in the ring land
+def ring_window_step(var R : Ring; layer : int; ids : array<int>; rows, k : int) {
+    g_step++
+    g_prot_b = g_prot_a
+    g_prot_a = layer
+    let lent = int64(rows) * int64(g_cfg.lend_kb_row) * 1024l
+    R.lent_max = max(R.lent_max, lent)
+    R.cap_now = R.cap - lent
+    var need : array<bool>
+    need |> resize(R.ne)
+    for (j in range(rows * k)) {
+        need[ids[j]] = true
+    }
+    for (e in range(R.ne)) {
+        continue if (!need[e] && !g_cfg.blind)
+        R.window_need++
+        if (R.at[layer * R.ne + e] >= 0) {
+            R.window_have++
+        } else {
+            ring_land(R, layer, e)
+            R.window_bytes += R.bytes[layer]
+        }
+    }
+    R.window_layers++
+    let first = g_carry == Carry.any ? 0 : (g_carry == Carry.late ? max(rows - g_cfg.late_rows, 0) : rows)
+    for (j in range(first * k, rows * k)) {
+        let at = R.at[layer * R.ne + ids[j]]
+        if (at >= 0) {
+            R.q[at].picked = true
+        }
+    }
+    delete need
+}
+
+//! the trace through the ring cache, and its report
+def run_ring(tr : Trace; cfg : Args) : int {
+    var R : Ring
+    R.ne = tr.ne
+    R.cap = int64(cfg.ring_mb) << 20l
+    R.cap_now = R.cap
+    R.at |> resize(tr.layers * tr.ne)
+    for (a in R.at) {
+        a = -1
+    }
+    R.bytes |> resize(tr.layers)
+    var listed <- split(cfg.layer_kb, ",")
+    if (!empty(cfg.layer_kb) && length(listed) != tr.layers) {
+        panic("hot_pool_sim: --layer-kb names {length(listed)} layers, the trace has {tr.layers}")
+    }
+    for (l in range(tr.layers)) {
+        R.bytes[l] = int64(empty(cfg.layer_kb) ? cfg.expert_kb : to_int(listed[l])) * 1024l
+    }
+    var seqs = 0
+    var tokens = 0l
+    var first_routed = -1
+    for (r in tr.recs) {
+        if (r.layer == RDEC_TRACE_PROMPT_MARK) {
+            seqs++
+            continue
+        }
+        if (int64(r.rows) < RDEC_HOT_WINDOW_MIN) {
+            for (row in range(r.rows)) {
+                var inscope ids <- [for (j in range(tr.k)); r.ids[row * tr.k + j]]
+                ring_decode_step(R, r.layer, ids, tr.k)
+                if (first_routed < 0) {
+                    first_routed = r.layer
+                }
+                tokens += r.layer == first_routed ? 1l : 0l
+            }
+        } else {
+            ring_window_step(R, r.layer, r.ids, r.rows, tr.k)
+        }
+    }
+    let steps = max(tokens, 1l)
+    let misses = R.picks - R.hits
+    var mean = 0l
+    for (b in R.bytes) {
+        mean += b
+    }
+    mean /= int64(tr.layers)
+    let dec_places = R.places - (R.window_need - R.window_have)
+    let path_us = double(cfg.device_us) + double(misses) * double(cfg.miss_us) / double(steps)
+    let link_us = double(dec_places) * double(cfg.place_link_us) / double(steps)
+    print("hot_pool_sim {cfg.trace}: {tr.layers} routed layers, {tr.ne} experts, k {tr.k}, {seqs} sequences, {tokens} decode tokens, {length(tr.recs)} records\n")
+    let windows = cfg.blind ? "blind" : "picked"
+    let landed = cfg.swaps > 0 ? "{cfg.swaps}" : "every"
+    print("  ring {cfg.ring_mb} MB = {R.cap / mean} experts of {tr.layers * tr.ne} at the mean {mean >> 10l} KiB, carry {cfg.carry}, {windows} windows, lend {cfg.lend_kb_row} KiB a row (the most lent {R.lent_max >> 20l} MB), {landed} miss a layer's step landed\n")
+    print("  decode picks on the device: {R.hits} of {R.picks} ({double(R.hits) * 100.0lf / double(max(R.picks, 1l)):.1f}%), {double(dec_places) / double(steps):.1f} placements a token\n")
+    print("  modeled token: {max(path_us, link_us) / 1000.0lf:.1f} ms = max(device {double(cfg.device_us) / 1000.0lf:.1f} + misses {double(misses) * double(cfg.miss_us) / double(steps) / 1000.0lf:.1f}, link {link_us / 1000.0lf:.1f}) -> {1.0e6lf / max(path_us, link_us):.1f} tok/s\n")
+    print("  windows: {R.window_have} of {R.window_need} needed experts already in the ring ({double(R.window_have) * 100.0lf / double(max(R.window_need, 1l)):.1f}%), {R.window_bytes / max(R.window_layers, 1l) >> 20l} MB landed a window layer (a whole layer {mean * int64(tr.ne) >> 20l} MB)\n")
+    print("  carried forward on the device: {R.carries} entries, {R.carried_bytes >> 20l} MB in all\n")
+    return 0
+}
+
 //! the `--policy` word as the enum; any other word is a usage error
 def policy_of(word : string) : Policy {
     if (word == "heat") {
@@ -271,6 +528,10 @@ def main : int {
     g_cfg = cfg
     g_policy = policy_of(cfg.policy)
     var tr <- read_trace(cfg.trace)
+    if (cfg.ring_mb > 0) {
+        g_carry = carry_of(cfg.carry)
+        return run_ring(tr, cfg)
+    }
     var layers : array<Layer>
     layers |> resize(tr.layers)
     for (L in layers) {
