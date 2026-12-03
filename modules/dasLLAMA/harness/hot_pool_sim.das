@@ -4,12 +4,13 @@ options _dasllama_internal = true   // the engine's trace and pool constants: an
 
 // The hot expert pool's offline instrument: a routed pick trace (`DASLLAMA_MOE_TRACE`, the host expert steps of a serving run -
 // a layer, its rows, k expert ids and weights a row, a mark at each prompt that starts at position 0) replayed through a pool
-// policy, per layer, at a slot count; the hit share of the decode picks, the placements, and a token wall modeled from the measured
-// costs. A policy that wins here earns the live run; the live run's per-layer profile (DASLLAMA_GPU_PROF) is its cross-check.
+// policy, per layer, at a slot count; the hit share of the decode picks, the placements, and the bytes they move over the link.
+// It models no time: whether a landing overlaps the token's compute or waits on its path is the driver's, so what a hit share
+// is worth only a live run says. A policy that wins here earns the live run; the live run's per-layer profile
+// (DASLLAMA_GPU_PROF) is its cross-check.
 //
 //   daslang -jit modules/dasLLAMA/harness/hot_pool_sim.das -- <trace.moet> [--slots 32] [--policy heat|lru|lfu] [--decay 256]
-//       [--hyst 2.0] [--swaps 1] [--fills 2] [--window-swaps 8] [--device-us 22000] [--miss-us 72] [--place-us 840] [--reset-per-seq]
-//       [--async [--place-host-us 570] [--place-link-us 172]] [--per-layer]
+//       [--hyst 2.0] [--swaps 1] [--fills 2] [--window-swaps 8] [--reset-per-seq] [--async] [--expert-kb 2476] [--per-layer]
 //
 // `--ring-mb N` replays the trace through the ring cache instead: one byte ring every layer shares, an expert landed at its
 // head and the oldest entries run over, an entry worth keeping (`--carry`) copied forward on the device in place of the drop.
@@ -58,23 +59,8 @@ struct Args {
     @clarg_doc = "Experts a window's step may swap into a full pool, a layer"
     window_swaps : int = 8
 
-    @clarg_doc = "The token's device wall, us (the zen2's 5060 Ti: 22000 a plain token)"
-    device_us : int = 22000
-
-    @clarg_doc = "A miss's host expert sum, us (72 on the zen2)"
-    miss_us : int = 72
-
-    @clarg_doc = "A placement's gather + upload, us (840 on the zen2), on the token's path"
-    place_us : int = 840
-
-    @clarg_doc = "The async placement model instead: a placement costs `place-host-us` on the token's path (the host's layout gather; 0 with a device-layout mirror of the experts in host memory) and `place-link-us` of link time that overlaps the device's wall - the token is the longer of the compute path and the link's queue"
+    @clarg_doc = "A placement serves from the step after the one that made it (a copy queued behind the step's own work); default: from the step that made it (a placement the step waits for)"
     async : bool = false
-
-    @clarg_doc = "async: a placement's host work on the token's path, us (570 the layout gather; 0 with a device-layout mirror)"
-    place_host_us : int = 570
-
-    @clarg_doc = "async: a placement's link time, us (2.25 MB over PCIe 4.0 x8 at 13 GB/s: 172)"
-    place_link_us : int = 172
 
     @clarg_doc = "Empty the pool at every sequence mark (a fresh process a prompt); default: the pool persists as the serving process does"
     reset_per_seq : bool = false
@@ -85,7 +71,7 @@ struct Args {
     @clarg_doc = "The ring cache instead of the per-layer pool: one ring of this many megabytes every layer shares (0 = the pool). An expert a decode step or a prompt window misses lands at the head; the oldest entries are run over. `--swaps` is then the misses a layer's decode step lands (0 = every one)"
     ring_mb : int = 0
 
-    @clarg_doc = "ring: an expert's bytes in the ring, in KiB, every layer alike (the Flash-Next Coder's mean with its scale shadows: 2476)"
+    @clarg_doc = "An expert's bytes on the device, in KiB, every layer alike: what one placement moves over the link (the Flash-Next Coder's mean in the ring, with its scale shadows: 2476; in the per-layer pool: 2145)"
     expert_kb : int = 2476
 
     @clarg_doc = "ring: an expert's bytes a routed layer, in KiB, a comma list in layer order; replaces --expert-kb"
@@ -311,7 +297,9 @@ struct Ring {
     ne : int
     live : int
     bytes : array<int64>   //! [layers] an expert's bytes
-    hits, picks, places, placed_bytes, carries, carried_bytes : int64
+    hits, picks, places, carries : int64
+    dec_bytes, dec_carried, win_carried : int64   //! the bytes decode steps landed, and the bytes copied forward under decode steps and under windows
+    window_rows : int64                          //! window rows, a layer each
     window_need, window_have, window_bytes, window_layers : int64
     lent_max : int64
 }
@@ -370,7 +358,11 @@ def ring_room(var R : Ring; bytes : int64) {
             R.at[key] = length(R.q)
             R.q |> push(e)
             R.carries++
-            R.carried_bytes += e.bytes
+            if (g_prot_a >= 0) {
+                R.win_carried += e.bytes
+            } else {
+                R.dec_carried += e.bytes
+            }
         } else {
             R.at[key] = -1
             R.used -= e.bytes
@@ -388,7 +380,9 @@ def ring_land(var R : Ring; layer, expert : int) {
     R.used += bytes
     R.live++
     R.places++
-    R.placed_bytes += bytes
+    if (g_prot_a < 0) {
+        R.dec_bytes += bytes
+    }
 }
 
 //! a decode step's picks of one layer: a hit is an entry landed before this step; the misses land, `--swaps` of them at most
@@ -438,6 +432,7 @@ def ring_window_step(var R : Ring; layer : int; ids : array<int>; rows, k : int)
         }
     }
     R.window_layers++
+    R.window_rows += int64(rows)
     let first = g_carry == Carry.any ? 0 : (g_carry == Carry.late ? max(rows - g_cfg.late_rows, 0) : rows)
     for (j in range(first * k, rows * k)) {
         let at = R.at[layer * R.ne + ids[j]]
@@ -488,23 +483,20 @@ def run_ring(tr : Trace; cfg : Args) : int {
         }
     }
     let steps = max(tokens, 1l)
-    let misses = R.picks - R.hits
     var mean = 0l
     for (b in R.bytes) {
         mean += b
     }
     mean /= int64(tr.layers)
     let dec_places = R.places - (R.window_need - R.window_have)
-    let path_us = double(cfg.device_us) + double(misses) * double(cfg.miss_us) / double(steps)
-    let link_us = double(dec_places) * double(cfg.place_link_us) / double(steps)
     print("hot_pool_sim {cfg.trace}: {tr.layers} routed layers, {tr.ne} experts, k {tr.k}, {seqs} sequences, {tokens} decode tokens, {length(tr.recs)} records\n")
     let windows = cfg.blind ? "blind" : "picked"
     let landed = cfg.swaps > 0 ? "{cfg.swaps}" : "every"
     print("  ring {cfg.ring_mb} MB = {R.cap / mean} experts of {tr.layers * tr.ne} at the mean {mean >> 10l} KiB, carry {cfg.carry}, {windows} windows, lend {cfg.lend_kb_row} KiB a row (the most lent {R.lent_max >> 20l} MB), {landed} miss a layer's step landed\n")
-    print("  decode picks on the device: {R.hits} of {R.picks} ({double(R.hits) * 100.0lf / double(max(R.picks, 1l)):.1f}%), {double(dec_places) / double(steps):.1f} placements a token\n")
-    print("  modeled token: {max(path_us, link_us) / 1000.0lf:.1f} ms = max(device {double(cfg.device_us) / 1000.0lf:.1f} + misses {double(misses) * double(cfg.miss_us) / double(steps) / 1000.0lf:.1f}, link {link_us / 1000.0lf:.1f}) -> {1.0e6lf / max(path_us, link_us):.1f} tok/s\n")
-    print("  windows: {R.window_have} of {R.window_need} needed experts already in the ring ({double(R.window_have) * 100.0lf / double(max(R.window_need, 1l)):.1f}%), {R.window_bytes / max(R.window_layers, 1l) >> 20l} MB landed a window layer (a whole layer {mean * int64(tr.ne) >> 20l} MB)\n")
-    print("  carried forward on the device: {R.carries} entries, {R.carried_bytes >> 20l} MB in all\n")
+    print("  decode picks on the device: {R.hits} of {R.picks} ({double(R.hits) * 100.0lf / double(max(R.picks, 1l)):.1f}%), a landing serving from the next step\n")
+    print("  over the link, decode: {double(dec_places) / double(steps):.1f} landings a token, {double(R.dec_bytes >> 20l) / double(steps):.0f} MB a token\n")
+    print("  windows: {R.window_have} of {R.window_need} needed experts already in the ring ({double(R.window_have) * 100.0lf / double(max(R.window_need, 1l)):.1f}%); over the link {R.window_bytes / max(R.window_layers, 1l) >> 20l} MB a window layer (a whole layer {mean * int64(tr.ne) >> 20l} MB), {double(R.window_bytes >> 10l) / double(max(R.window_rows / int64(tr.layers), 1l)):.0f} KiB a prompt token\n")
+    print("  copied forward on the device: {double(R.dec_carried >> 20l) / double(steps):.0f} MB a decode token, {double(R.win_carried >> 10l) / double(max(R.window_rows / int64(tr.layers), 1l)):.0f} KiB a prompt token ({R.carries} entries in all)\n")
     return 0
 }
 
@@ -575,23 +567,12 @@ def main : int {
         whits += L.window_hits
         wrows += L.window_rows
     }
-    let misses = picks - hits
     let steps = max(tokens, 1l)
-    var per_token_us = double(cfg.device_us) + double(misses) * double(cfg.miss_us) / double(steps) + double(places) * double(cfg.place_us) / double(steps)
-    var link_us = 0.0lf
-    if (cfg.async) {
-        let path_us = double(cfg.device_us) + double(misses) * double(cfg.miss_us) / double(steps) + double(places) * double(cfg.place_host_us) / double(steps)
-        link_us = double(places) * double(cfg.place_link_us) / double(steps)
-        per_token_us = max(path_us, link_us)
-    }
     print("hot_pool_sim {cfg.trace}: {tr.layers} routed layers, {tr.ne} experts, k {tr.k}, {seqs} sequences, {tokens} decode tokens, {length(tr.recs)} records\n")
     print("  policy {cfg.policy} slots {cfg.slots} decay {cfg.decay} hyst {cfg.hyst} swaps {cfg.swaps} fills {cfg.fills} window-swaps {cfg.window_swaps}\n")
-    print("  decode picks on the device: {hits} of {picks} ({double(hits) * 100.0lf / double(max(picks, 1l)):.1f}%), {places} placements ({double(places) / double(steps):.2f} a token); window rows {whits} of {wrows} ({double(whits) * 100.0lf / double(max(wrows, 1l)):.1f}%)\n")
-    if (cfg.async) {
-        print("  modeled token (async placements): {per_token_us / 1000.0lf:.1f} ms = max(device {double(cfg.device_us) / 1000.0lf:.1f} + misses {double(misses) * double(cfg.miss_us) / double(steps) / 1000.0lf:.1f} + placements' host {double(places) * double(cfg.place_host_us) / double(steps) / 1000.0lf:.1f}, link {link_us / 1000.0lf:.1f}) -> {1.0e6lf / per_token_us:.1f} tok/s\n")
-    } else {
-        print("  modeled token: {per_token_us / 1000.0lf:.1f} ms = device {double(cfg.device_us) / 1000.0lf:.1f} + misses {double(misses) * double(cfg.miss_us) / double(steps) / 1000.0lf:.1f} + placements {double(places) * double(cfg.place_us) / double(steps) / 1000.0lf:.1f} -> {1.0e6lf / per_token_us:.1f} tok/s\n")
-    }
+    let landing = cfg.async ? "a placement serving from the next step" : "a placement serving its own step"
+    print("  decode picks on the device: {hits} of {picks} ({double(hits) * 100.0lf / double(max(picks, 1l)):.1f}%), {landing}; window rows {whits} of {wrows} ({double(whits) * 100.0lf / double(max(wrows, 1l)):.1f}%)\n")
+    print("  over the link: {places} placements, the windows' among them ({double(places) / double(steps):.1f} a decode token, {double(places) * double(cfg.expert_kb) / 1024.0lf / double(steps):.0f} MB a decode token at {cfg.expert_kb} KiB an expert)\n")
     if (cfg.per_layer) {
         let line = build_string() $(var w) {
             for (l in range(length(layers))) {
