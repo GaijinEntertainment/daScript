@@ -6,10 +6,10 @@ Companions: `ARCHITECTURE_TARGET_FEATURES.md` (CPU feature truth, the tier gates
 `ARCHITECTURE_CPU_CLASSES.md` (the CPU classes, the fat mode, tune under a class),
 `ARCHITECTURE_DEBUG_INFO.md` (the `--jit-debug` DWARF rail - sec.12), `ARCHITECTURE_JIT_ENTRY.md`
 (the entry module, the emitter-free cache hit, the candidate-set key), `ARCHITECTURE_EXE.md` (the
-standalone exe's link decision and startup - sec.10), `ARCHITECTURE_FAST_MATH.md`
-(`[never_fast_math]`), `ARCHITECTURE_CODEGEN_IDENTITY.md` (the DLL cache key and the split obj
-cache - sec.2), `ARCHITECTURE_VECTOR_MATH.md` (the inline-polynomial vector math rail - sec.8)
-and `ARCHITECTURE_SOLID_CONTEXT.md` (a solid array's hidden base - sec.15).
+standalone exe's link decision and startup - sec.10), `ARCHITECTURE_FAST_MATH.md` (`[never_fast_math]`),
+`ARCHITECTURE_CODEGEN_IDENTITY.md` (the DLL cache key and the split obj cache - sec.2),
+`ARCHITECTURE_VECTOR_MATH.md` (the inline-polynomial vector math rail - sec.8), `ARCHITECTURE_SOLID_CONTEXT.md`
+(a solid array's hidden base - sec.15) and `ARCHITECTURE_WIDE_VECTORS.md` (the 8 and 16 lane types).
 
 ## 1. The jit backend pipeline
 

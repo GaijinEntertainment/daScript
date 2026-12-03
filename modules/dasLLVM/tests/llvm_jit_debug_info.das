@@ -54,7 +54,8 @@ def private fixture_line_of(needle : string) : int {
 }
 
 let private FIXTURE_ARGS = ["n", "scale", "p", "m", "tag"]
-let private FIXTURE_LOCALS = ["acc", "f4", "i", "inner", "acc_ref", "spin", "dim3", "xs", "pair", "head", "node", "blocked"]
+let private FIXTURE_LOCALS = ["acc", "f4", "w16", "u8",
+    "i", "inner", "acc_ref", "spin", "dim3", "xs", "pair", "head", "node", "blocked"]
 
 //! the source line of the first !dbg attachment in a piece of IR, -1 when it carries none
 def private dbg_line_of(dump : string; ir : string) : int {
@@ -178,6 +179,10 @@ def test_types_are_described(t : T?) {
             "a ref local's slot holds a pointer, so its location derefs once")
         t |> success(find(out, "flags: DIFlagVector") >= 0,
             "float4 is a vector of lanes, not one opaque value:\n{out_tail(out)}")
+        t |> success(find(out, "!DISubrange(count: 16") >= 0,
+            "a 16-lane vector carries its lane count:\n{out_tail(out)}")
+        t |> success(find(out, "!DISubrange(count: 8") >= 0,
+            "an 8-lane vector carries its lane count:\n{out_tail(out)}")
         t |> equal(0, count_of(out, "<temporary!>"), "no unresolved placeholder survives into the module")
     }
 }

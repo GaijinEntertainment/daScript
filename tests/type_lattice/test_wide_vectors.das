@@ -683,6 +683,17 @@ def private check_arithmetic(t : T?; a, b : auto(VT); exactQuotient : bool) {
     }
 }
 
+def private vint16_division_overflow_panics : bool {
+    var panicked = false
+    try {
+        let q = (vint16(-2147483647) - vint16(1)) / vint16(g_wide_pick - 1)
+        g_wide_calls = q[0]
+    } recover {
+        panicked = true
+    }
+    return panicked
+}
+
 [test(description = "A wide vector adds, subtracts, multiplies, divides and negates lane by lane for float, int and uint lanes at both widths; integer lanes wrap, an integer division by zero or an overflowing one panics, and a float division by zero does not.")]
 def test_wide_arithmetic(t : T?) {
     t |> run("every type, lane by lane") @(t : T?) {
@@ -755,6 +766,7 @@ def test_wide_arithmetic(t : T?) {
         t |> success(intZero, "int division by zero")
         t |> success(uintZero, "uint division by zero")
         t |> success(overflow, "int division overflow")
+        t |> success(vint16_division_overflow_panics(), "16-lane int division overflow")
         let inf = vfloat8(1.0) / vfloat8(float(g_wide_pick))
         t |> success(HOST_FAST_MATH || inf[0] > 1e30, "float division by zero is infinity")
     }
@@ -1315,4 +1327,276 @@ def test_wide_pinvoke_refused(t : T?) {
         refused = true
     }
     t |> success(refused, "the call panics")
+}
+
+struct TierResults {
+    fast : vfloat8
+    mixed : vint16
+    scalar : float
+}
+
+[never_inline]
+def private tier_fast_jit(a, b : vfloat8) : vfloat8 => a * b + a
+
+[never_inline, no_jit]
+def private tier_fast_interp(a, b : vfloat8) : vfloat8 => a * b + a
+
+[never_inline]
+def private tier_mixed_jit(tag : int; v : vfloat8; scale : float; w : vint16; s : string;
+                           u : vuint8; tail : int) : vint16 {
+    var r = w
+    for (i in range(16)) {
+        r[i] = r[i] + tag + tail + int(v[i & 7] * scale) + int(u[i & 7]) + length(s)
+    }
+    return r
+}
+
+[never_inline, no_jit]
+def private tier_mixed_interp(tag : int; v : vfloat8; scale : float; w : vint16; s : string;
+                              u : vuint8; tail : int) : vint16 {
+    var r = w
+    for (i in range(16)) {
+        r[i] = r[i] + tag + tail + int(v[i & 7] * scale) + int(u[i & 7]) + length(s)
+    }
+    return r
+}
+
+[never_inline]
+def private tier_scalar_jit(a : vfloat8; n : int; b : vfloat16) : float => a[n] + b[15 - n]
+
+[never_inline, no_jit]
+def private tier_scalar_interp(a : vfloat8; n : int; b : vfloat16) : float => a[n] + b[15 - n]
+
+//! no `@@` names a tier_direct function: a function whose address
+//! is taken is not a fast call
+[never_inline]
+def private tier_direct_jit(a, b : vfloat8) : vfloat8 => a * b + a
+
+[never_inline, no_jit]
+def private tier_direct_interp(a, b : vfloat8) : vfloat8 => a * b + a
+
+[never_inline]
+def private tier_direct_calls_interp_jit(a, b : vfloat8) : vfloat8 {
+    let once = tier_direct_interp(a, b)
+    let twice = tier_direct_interp(once, b)
+    return once + twice
+}
+
+[never_inline, no_jit]
+def private tier_direct_calls_jit_interp(a, b : vfloat8) : vfloat8 {
+    let once = tier_direct_jit(a, b)
+    let twice = tier_direct_jit(once, b)
+    return once + twice
+}
+
+def private check_tier_direct(t : T?; r : vfloat8) {
+    for (i in range(8)) {
+        let a = 1.0 + float(i)
+        let b = 0.5 + float(i)
+        let once = a * b + a
+        t |> equal(r[i], once + (once * b + once))
+    }
+}
+
+[never_inline]
+def private tier_calls_interp_jit(a, b : vfloat8; w : vint16; u : vuint8;
+                                  f16 : vfloat16) : TierResults =>
+    TierResults(fast = tier_fast_interp(a, b),
+                mixed = tier_mixed_interp(3, a, 2.0, w, "four", u, 7),
+                scalar = tier_scalar_interp(a, 2, f16))
+
+[never_inline, no_jit]
+def private tier_calls_jit_interp(a, b : vfloat8; w : vint16; u : vuint8;
+                                  f16 : vfloat16) : TierResults =>
+    TierResults(fast = tier_fast_jit(a, b),
+                mixed = tier_mixed_jit(3, a, 2.0, w, "four", u, 7),
+                scalar = tier_scalar_jit(a, 2, f16))
+
+def private check_tier_results(t : T?; r : TierResults) {
+    for (i in range(8)) {
+        let a = 1.0 + float(i)
+        t |> equal(r.fast[i], a * (0.5 + float(i)) + a)
+    }
+    for (i in range(16)) {
+        let k = i & 7
+        t |> equal(r.mixed[i], 100 + i + 3 + 7 + int((1.0 + float(k)) * 2.0) + 5 + k + 4)
+    }
+    t |> equal(r.scalar, 3.0 + 23.0)
+}
+
+[test(description = "A call that crosses between JIT-compiled and interpreted code carries wide vectors by value among other arguments and brings a wide result back, in both directions, through a fast call and a framed call.")]
+def test_wide_calls_across_tiers(t : T?) {
+    var a, b : vfloat8
+    var w : vint16
+    var u : vuint8
+    var f16 : vfloat16
+    fill_f(a, 1.0)
+    fill_f(b, 0.5)
+    fill_i(w, 100)
+    fill_u(u, 5u)
+    fill_f(f16, 10.0)
+    if (jit_enabled()) {
+        t |> success(is_jit_function(@@tier_fast_jit), "tier_fast_jit is compiled")
+        t |> success(is_jit_function(@@tier_mixed_jit), "tier_mixed_jit is compiled")
+        t |> success(is_jit_function(@@tier_scalar_jit), "tier_scalar_jit is compiled")
+        t |> success(is_jit_function(@@tier_calls_interp_jit), "tier_calls_interp_jit is compiled")
+        t |> success(!is_jit_function(@@tier_fast_interp), "tier_fast_interp is not")
+        t |> success(!is_jit_function(@@tier_mixed_interp), "tier_mixed_interp is not")
+        t |> success(!is_jit_function(@@tier_scalar_interp), "tier_scalar_interp is not")
+        t |> success(!is_jit_function(@@tier_calls_jit_interp), "tier_calls_jit_interp is not")
+    }
+    t |> run("compiled code calls interpreted code") @(t : T?) {
+        check_tier_results(t, tier_calls_interp_jit(a, b, w, u, f16))
+    }
+    t |> run("interpreted code calls compiled code") @(t : T?) {
+        check_tier_results(t, tier_calls_jit_interp(a, b, w, u, f16))
+    }
+    t |> run("compiled code keeps the results of interpreted fast calls in locals") @(t : T?) {
+        check_tier_direct(t, tier_direct_calls_interp_jit(a, b))
+    }
+    t |> run("interpreted code keeps the results of compiled fast calls in locals") @(t : T?) {
+        check_tier_direct(t, tier_direct_calls_jit_interp(a, b))
+    }
+}
+
+typedef TierBinary = function<(a, b : vfloat8) : vfloat8>
+
+[never_inline]
+def private tier_invoke_function_jit(fn : TierBinary; a, b : vfloat8) : vfloat8 =>
+    invoke(fn, a, b)
+
+[never_inline, no_jit]
+def private tier_invoke_function_interp(fn : TierBinary; a, b : vfloat8) : vfloat8 =>
+    invoke(fn, a, b)
+
+[never_inline]
+def private tier_invoke_lambda_jit(lam : lambda<(a : vint8; n : int) : vint8>; a : vint8) : vint8 =>
+    invoke(lam, a, 3)
+
+[never_inline, no_jit]
+def private tier_invoke_lambda_interp(lam : lambda<(a : vint8; n : int) : vint8>;
+                                      a : vint8) : vint8 =>
+    invoke(lam, a, 3)
+
+[never_inline]
+def private tier_move_jit(var v : vint8&) : vint8 => <- v
+
+[never_inline, no_jit]
+def private tier_move_interp(var v : vint8&) : vint8 => <- v
+
+[test(description = "A function pointer and a lambda invoked from JIT-compiled and from interpreted code take and return wide vectors whichever side compiled the callee, and a move return of a wide variable crosses the same way.")]
+def test_wide_invokes_across_tiers(t : T?) {
+    var a, b, expected : vfloat8
+    fill_f(a, 1.0)
+    fill_f(b, 0.5)
+    for (i in range(8)) {
+        expected[i] = a[i] * b[i] + a[i]
+    }
+    t |> run("function pointer") @(t : T?) {
+        let jitToJit = tier_invoke_function_jit(@@tier_fast_jit, a, b)
+        let jitToInterp = tier_invoke_function_jit(@@tier_fast_interp, a, b)
+        let interpToJit = tier_invoke_function_interp(@@tier_fast_jit, a, b)
+        let interpToInterp = tier_invoke_function_interp(@@tier_fast_interp, a, b)
+        t |> success(jitToJit == expected, "compiled invokes compiled")
+        t |> success(jitToInterp == expected, "compiled invokes interpreted")
+        t |> success(interpToJit == expected, "interpreted invokes compiled")
+        t |> success(interpToInterp == expected, "interpreted invokes interpreted")
+    }
+    t |> run("lambda") @(t : T?) {
+        let k = 4
+        let lam <- @(v : vint8; n : int) : vint8 => v * vint8(n) + vint8(k)
+        var v : vint8
+        fill_i(v, 1)
+        let fromJit = tier_invoke_lambda_jit(lam, v) - v - v
+        let fromInterp = tier_invoke_lambda_interp(lam, v) - v - v
+        t |> success(holds_i(fromJit, 5), "invoked from compiled code")
+        t |> success(holds_i(fromInterp, 5), "invoked from interpreted code")
+    }
+    t |> run("move return") @(t : T?) {
+        var m1, m2 : vint8
+        fill_i(m1, 1)
+        fill_i(m2, 1)
+        let fromJit = tier_move_jit(m1)
+        let fromInterp = tier_move_interp(m2)
+        t |> success(holds_i(fromJit, 1) && m1 == vint8(0), "from compiled code")
+        t |> success(holds_i(fromInterp, 1) && m2 == vint8(0), "from interpreted code")
+    }
+}
+
+[never_inline]
+def private tier_takes_block_jit(a : vfloat8;
+                                 blk : block<(x : vfloat8; n : int) : vfloat8>) : vfloat8 =>
+    invoke(blk, a, 2) + a
+
+[never_inline, no_jit]
+def private tier_takes_block_interp(a : vfloat8;
+                                    blk : block<(x : vfloat8; n : int) : vfloat8>) : vfloat8 =>
+    invoke(blk, a, 2) + a
+
+[never_inline]
+def private tier_block_to_interp_jit(a : vfloat8; k : float) : vfloat8 {
+    return tier_takes_block_interp(a) $(x : vfloat8; n : int) : vfloat8 {
+        return x * vfloat8(float(n)) + vfloat8(k)
+    }
+}
+
+[never_inline, no_jit]
+def private tier_block_to_jit_interp(a : vfloat8; k : float) : vfloat8 {
+    return tier_takes_block_jit(a) $(x : vfloat8; n : int) : vfloat8 {
+        return x * vfloat8(float(n)) + vfloat8(k)
+    }
+}
+
+[never_inline]
+def private tier_block_to_jit_jit(a : vfloat8; k : float) : vfloat8 {
+    return tier_takes_block_jit(a) $(x : vfloat8; n : int) : vfloat8 {
+        return x * vfloat8(float(n)) + vfloat8(k)
+    }
+}
+
+[never_inline, no_jit]
+def private tier_sum_sequence_interp(n : int) : vint8 {
+    var acc = vint8(0)
+    for (v in wide_sequence(n)) {
+        acc = acc + v
+    }
+    return acc
+}
+
+[test(description = "A block with a wide argument and a wide result is invoked across JIT-compiled and interpreted code in both directions, and interpreted code reads the wide values a compiled generator yields.")]
+def test_wide_blocks_across_tiers(t : T?) {
+    var a : vfloat8
+    fill_f(a, 1.0)
+    let jitToInterp = tier_block_to_interp_jit(a, 10.0) - a - a
+    let interpToJit = tier_block_to_jit_interp(a, 10.0) - a - a
+    let jitToJit = tier_block_to_jit_jit(a, 10.0) - a - a
+    t |> success(holds_f(jitToInterp, 11.0), "a compiled block invoked by interpreted code")
+    t |> success(holds_f(interpToJit, 11.0), "an interpreted block invoked by compiled code")
+    t |> success(holds_f(jitToJit, 11.0), "a compiled block invoked by compiled code")
+    t |> success(tier_sum_sequence_interp(5) == vint8(10),
+                 "a compiled generator read by interpreted code")
+}
+
+[test(description = "Under the JIT the wide-vector workers this test names - fast and framed arguments, results, returns, invokes, defaults and blocks - are compiled, not left to the interpreter.")]
+def test_wide_workers_are_compiled(t : T?) {
+    if (!jit_enabled()) {
+        t |> skip("the JIT is off")
+        return
+    }
+    t |> success(is_jit_function(@@mixed_framed), "mixed_framed is compiled")
+    t |> success(is_jit_function(@@mixed_fast), "mixed_fast is compiled")
+    t |> success(is_jit_function(@@make_f8), "make_f8 is compiled")
+    t |> success(is_jit_function(@@pick_fast), "pick_fast is compiled")
+    t |> success(is_jit_function(@@same_fast), "same_fast is compiled")
+    t |> success(is_jit_function(@@take_all), "take_all is compiled")
+    t |> success(is_jit_function(@@with_finally), "with_finally is compiled")
+    t |> success(is_jit_function(@@count_down), "count_down is compiled")
+    t |> success(is_jit_function(@@apply_block), "apply_block is compiled")
+    t |> success(is_jit_function(@@call_function), "call_function is compiled")
+    t |> success(is_jit_function(@@call_lambda), "call_lambda is compiled")
+    t |> success(is_jit_function(@@wrap_holder), "wrap_holder is compiled")
+    t |> success(is_jit_function(@@default_result), "default_result is compiled")
+    t |> success(is_jit_function(@@tier_takes_block_jit), "tier_takes_block_jit is compiled")
+    t |> success(is_jit_function(@@tier_block_to_interp_jit),
+                 "tier_block_to_interp_jit is compiled")
 }

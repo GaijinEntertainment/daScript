@@ -2980,7 +2980,7 @@ namespace das
         // jit
         addExternInline<DAS_BIND_FUN(das_is_jit_function)>(*this, lib, "is_jit_function",
                 SideEffects::worstDefault, "das_is_jit_function")
-                    ->args({"function"});
+                    ->takesWideInvokeSignature()->args({"function"});
         addExternInline<DAS_BIND_FUN(das_is_aot_function)>(*this, lib, "is_aot_function",
                 SideEffects::worstDefault, "das_is_aot_function")
                     ->args({"function"});

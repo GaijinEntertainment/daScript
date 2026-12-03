@@ -4,6 +4,7 @@ options no_aot     // the AOT emitter has no code for a wide vector value
 
 require dastest/testing_boost public
 require daslib/rtti
+require daslib/ast
 require daslib/debugger
 require strings
 
@@ -34,7 +35,9 @@ class ArgumentWalker : DapiStackWalker {
     def override onCorruptStack(pp : Prologue) : void {}
 }
 
-[never_inline]
+//! the stack walk reads arguments from interpreter frames, so the
+//! workers of both stack walk tests stay interpreted under the JIT
+[never_inline, no_jit]
 def private walk_from(tag : int; v : vfloat8; mid : int; w : vint16; tail : string;
                       var walker : ArgumentWalker?) : int {
     make_stack_walker(walker) $(adapter) {
@@ -43,13 +46,23 @@ def private walk_from(tag : int; v : vfloat8; mid : int; w : vint16; tail : stri
     return tag + mid + int(v[0]) + w[0] + length(tail)
 }
 
-[never_inline]
+[never_inline, no_jit]
 def private walk_from_block(blk : block<(first : int; v : vint8; last : int) : int>) : int {
     var v : vint8
     for (i in range(8)) {
         v[i] = 40 + i
     }
     return invoke(blk, 1, v, 2)
+}
+
+[never_inline, no_jit]
+def private walk_inside_block(var walker : ArgumentWalker?) : int {
+    return walk_from_block() $(first : int; v : vint8; last : int) : int {
+        make_stack_walker(walker) $(adapter) {
+            adapter |> walk_stack(this_context(), LineInfo())
+        }
+        return first + v[7] + last
+    }
 }
 
 [test(description = "A stack walk reports every argument of a frame that takes wide vectors by value: the wide ones whole, and the ones after them from their own slots, for a function and for a block.")]
@@ -71,13 +84,7 @@ def test_wide_stack_walk_arguments(t : T?) {
     }
     t |> run("block frame") @(t : T?) {
         var walker = new ArgumentWalker()
-        let r = walk_from_block() $(first : int; v : vint8; last : int) : int {
-            make_stack_walker(walker) $(adapter) {
-                adapter |> walk_stack(this_context(), LineInfo())
-            }
-            return first + v[7] + last
-        }
-        t |> equal(r, 1 + 47 + 2)
+        t |> equal(walk_inside_block(walker), 1 + 47 + 2)
         var first, wide, last : bool
         for (s in walker.seen) {
             first ||= ends_with(s, "|0|first|1")
@@ -93,7 +100,7 @@ def test_wide_stack_walk_arguments(t : T?) {
     }
 }
 
-[never_inline]
+[never_inline, no_jit]
 def private walk_and_make(var walker : ArgumentWalker?; base : int) : vint8 {
     make_stack_walker(walker) $(adapter) {
         adapter |> walk_stack(this_context(), LineInfo())
@@ -101,7 +108,7 @@ def private walk_and_make(var walker : ArgumentWalker?; base : int) : vint8 {
     return vint8(base)
 }
 
-[never_inline]
+[never_inline, no_jit]
 def private fast_wide_result(var walker : ArgumentWalker?; base : int) : vint8 =>
     walk_and_make(walker, base)
 
@@ -114,5 +121,33 @@ def test_wide_fast_call_has_no_frame(t : T?) {
     t |> equal(has_value(walker.frames, "fast_wide_result"), false)
     unsafe {
         delete walker
+    }
+}
+
+[test(description = "A wide vector type answers the type predicates the JIT reads: it is a wide vector type, it takes 2 or 4 argument slots, and the integer vector predicates follow the sign of its lanes.")]
+def test_wide_type_predicates(t : T?) {
+    ast_gc_guard() {
+        let f4 = typeinfo ast_typedecl(type<float4>)
+        let f8 = typeinfo ast_typedecl(type<vfloat8>)
+        var i8 = typeinfo ast_typedecl(type<vint8>)
+        var i16 = typeinfo ast_typedecl(type<vint16>)
+        var u8 = typeinfo ast_typedecl(type<vuint8>)
+        var u16 = typeinfo ast_typedecl(type<vuint16>)
+        t |> success(!f4.isWideVectorType, "float4 is not a wide vector type")
+        t |> success(f8.isWideVectorType && i16.isWideVectorType, "wide types")
+        t |> success(u8.isWideVectorType, "an unsigned wide type")
+        t |> equal(f4.argumentSlots, 1)
+        t |> equal(f8.argumentSlots, 2)
+        t |> equal(i16.argumentSlots, 4)
+        for (signedType in [i8, i16]) {
+            t |> success(signedType.isSignedIntegerOrIntVec, "signed lanes")
+            t |> success(!signedType.isUnsignedIntegerOrIntVec, "signed is not unsigned")
+        }
+        for (unsignedType in [u8, u16]) {
+            t |> success(unsignedType.isUnsignedIntegerOrIntVec, "unsigned lanes")
+            t |> success(!unsignedType.isSignedIntegerOrIntVec, "unsigned is not signed")
+        }
+        t |> success(!f8.isSignedIntegerOrIntVec, "float lanes are not signed integers")
+        t |> success(!f8.isUnsignedIntegerOrIntVec, "float lanes are not unsigned integers")
     }
 }

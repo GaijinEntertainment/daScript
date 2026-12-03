@@ -50,6 +50,8 @@ namespace das {
             : SimNode(at), func(eval) {}
         virtual SimNode * visit ( SimVisitor & vis ) override;
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override;
+        // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-jit
+        virtual void evalTo ( Context & context, char * dst ) override;
         virtual bool rtti_node_isJit() const override { return true; }
         virtual void * rtti_node_jitFunction() const override { return (void *) func; }
         JitFunction func = nullptr;
@@ -157,6 +159,10 @@ namespace das {
         return result;
     }
 
+    DAS_SUPPRESS_UB void SimNode_Jit::evalTo ( Context & context, char * dst ) {
+        func(&context, context.abiArg, dst);
+    }
+
     SimNode * SimNode_JitBlock::visit ( SimVisitor & vis ) {
         uint64_t fptr = (uint64_t) func;
         V_BEGIN();
@@ -251,6 +257,12 @@ extern "C" {
     DAS_API vec4f jit_call_with_cmres ( SimFunction * fn, vec4f * args, void * cmres, Context * context ) {
         if ( !fn ) context->throw_error("jit_call_with_cmres: null function (unresolved LLVM-AOT call target)");
         return context->callWithCopyOnReturn(fn, args, cmres, nullptr);
+    }
+
+    // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-jit
+    DAS_API void jit_call_wide ( SimFunction * fn, vec4f * args, void * res, Context * context ) {
+        if ( !fn ) context->throw_error("jit_call_wide: null function (unresolved LLVM-AOT call target)");
+        context->callOrFastcallTo(fn, args, (char *) res, nullptr);
     }
 
     DAS_API char * jit_string_builder ( Context & context, int32_t nArgs, TypeInfo ** types, LineInfoArg * at, vec4f * args ) {
@@ -400,6 +412,11 @@ extern "C" {
             gv.flags = shared ? 1u : 0u;
         }
 
+        void setStandaloneFunctionWide ( uint64_t index ) {
+            DAS_ASSERT(index < (uint64_t) totalFunctions);
+            functions[index].wide = true;
+        }
+
         void setStandaloneFunctionArgInfo ( uint64_t index, uint32_t arg, void * debugInfo ) {
             DAS_ASSERT(index < (uint64_t) totalFunctions);
             auto finfo = functions[index].debugInfo;
@@ -457,6 +474,11 @@ extern "C" {
     // is the exe-resident TypeInfo, so it can only be wired at codegen time).
     DAS_API void jit_set_global_var ( Context * ctx, uint64_t index, uint64_t offset, void* debugInfo, int shared ) {
         static_cast<JitContext *>(ctx)->setStandaloneGlobalInfo(index, offset, debugInfo, shared);
+    }
+
+    // modules/dasLLVM/ARCHITECTURE_WIDE_VECTORS.md#wide-jit-exe
+    DAS_API void jit_set_standalone_function_wide ( Context * ctx, uint64_t index ) {
+        static_cast<JitContext *>(ctx)->setStandaloneFunctionWide(index);
     }
 
     DAS_API void jit_set_standalone_function_arg ( Context * ctx, uint64_t index, uint32_t arg, void * debugInfo ) {
@@ -884,6 +906,7 @@ extern "C" {
     void *das_get_jit_invoke_block() { return (void *)&jit_invoke_block; }
     void *das_get_jit_invoke_block_with_cmres() { return (void *)&jit_invoke_block_with_cmres; }
     void *das_get_jit_call_with_cmres() { return (void *)&jit_call_with_cmres; }
+    void *das_get_jit_call_wide() { return (void *)&jit_call_wide; }
     void *das_get_jit_string_builder() { return (void *)&jit_string_builder; }
     void *das_get_jit_string_builder_temp() { return (void *)&jit_string_builder_temp; }
     void *das_get_jit_get_global_mnh() { return (void *)&jit_get_global_mnh; }

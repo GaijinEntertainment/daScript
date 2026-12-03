@@ -6563,8 +6563,10 @@ namespace das {
                     error("'" + expr->name + "' does not take a wide vector by value", "", "",
                           expr->at, CompilationError::invalid_argument_type);
                 }
+                // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-invoke
+                bool acceptsWideInvokeSignature = static_cast<BuiltInFunction *>(expr->func)->wideInvokeSignatureArguments;
                 for (auto &arg : expr->arguments) {
-                    if (arg->type && arg->type->hasWideInvokeSignature()) {
+                    if (!acceptsWideInvokeSignature &&arg->type && arg->type->hasWideInvokeSignature()) {
                         error("'" + expr->name + "' is a builtin: it does not take a block, function or lambda with a wide vector argument or result",
                               "", "", expr->at, CompilationError::invalid_argument_type);
                     }

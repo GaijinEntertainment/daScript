@@ -41,7 +41,7 @@ var LINK_WHOLE_LIB = false // when true, standalone exe links against the whole 
 
 // Read by tests-cpp/small/test_jit_emitter_pin.cpp: FNV-1a64 of the emitter sources
 // (normalized to LF; file list in the test)
-let LLVM_JIT_EMITTER_HASH : uint64 = 0xb208711f64821030ul
+let LLVM_JIT_EMITTER_HASH : uint64 = 0x22e4ede682cb8c48ul
 
 [arch(at = "../ARCHITECTURE_FAST_MATH.md#never-fast-math")]
 def private apply_fast_math_to_module(m : LLVMOpaqueModule?) {
@@ -906,9 +906,6 @@ def public run_jit(prog : Program?; var ctx : Context?; cli_opts : JitCliOptions
             disableJitVisitor.disable = false
             disableJitVisitor.reason = ""
             disableJitVisitor.fn = fun
-            // `visit(fun)` never calls preVisitFunction:
-            // the signature check is dispatched here
-            disableJitVisitor->signature_fallback(fun)
             fun |> visit(disableJitVisitorAdapter)
             if (!disableJitVisitor.disable) {
                 funcs |> push(fun)
@@ -918,6 +915,15 @@ def public run_jit(prog : Program?; var ctx : Context?; cli_opts : JitCliOptions
                 to_log(LOG_INFO, "LLVM JIT: declined {fun.name}\n")
             }
         }
+    }
+    if (!empty(g_errors)) {
+        let errors = join(g_errors, "\n")
+        delete g_errors
+        unsafe {
+            delete disableJitVisitor
+        }
+        reset_jit_globals_after_failure()
+        panic("LLVM JIT cannot compile this program:\n{errors}\n")
     }
     mark_jit_selection(prog, funcs)
     var block_leaks <- disableJitVisitor.leaks

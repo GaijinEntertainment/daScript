@@ -4,7 +4,8 @@
 docs: `ARCHITECTURE.md`, `ARCHITECTURE_CODEGEN_IDENTITY.md`, `ARCHITECTURE_CPU_CLASSES.md`,
 `ARCHITECTURE_DEBUG_INFO.md`, `ARCHITECTURE_EXE.md`, `ARCHITECTURE_FAST_MATH.md`,
 `ARCHITECTURE_JIT_ENTRY.md`, `ARCHITECTURE_LIB.md`, `ARCHITECTURE_SOLID_CONTEXT.md`,
-`ARCHITECTURE_TARGET_FEATURES.md`, `ARCHITECTURE_VECTOR_MATH.md`. Planned work: `LEDGER.md`.
+`ARCHITECTURE_TARGET_FEATURES.md`, `ARCHITECTURE_VECTOR_MATH.md`, `ARCHITECTURE_WIDE_VECTORS.md`.
+Planned work: `LEDGER.md`.
 The `tests/` subfolder has its own checklist, `tests/REVIEW.md`: a `[test]` file, or a file that
 exists only for tests to build, run or require (a program root, a client, a fixture module),
 answers to it wherever the diff puts it under this module.

@@ -460,14 +460,18 @@ def describe(blk : LLVMOpaqueBasicBlock?) {
 def public is_lattice_small_type(t : Type) =>
     int(t) >= int(Type.tFloat16) && int(t) <= int(Type.tUByte16)
 
-def public is_wide_vector_type(t : Type) =>
-    int(t) >= int(Type.tVFloat8) && int(t) <= int(Type.tVUInt16)
+//! a wide vector by value: an SSA vector, two or four argument slots
+def public is_wide_value(t : TypeDeclPtr) : bool => t != null && !t.flags.ref && t.isWideVectorType
 
-def public has_wide_vector_type(t : TypeDeclPtr) : bool {
-    //! A wide vector, or a pointer, an array or a table that holds one.
-    return false if (t == null)
-    return true if (is_wide_vector_type(t.baseType))
-    return has_wide_vector_type(t.firstType) || has_wide_vector_type(t.secondType)
+//! a vector of more than 128 bits
+def public is_wide_llvm_vector(t : LLVMOpaqueType?) : bool {
+    return false if (LLVMGetTypeKind(t) != LLVMTypeKind.LLVMVectorTypeKind)
+    let lane = LLVMGetElementType(t)
+    let lane_kind = LLVMGetTypeKind(lane)
+    let lane_bits = (lane_kind == LLVMTypeKind.LLVMIntegerTypeKind ? LLVMGetIntTypeWidth(lane)
+        : lane_kind == LLVMTypeKind.LLVMHalfTypeKind ? 16u
+        : lane_kind == LLVMTypeKind.LLVMFloatTypeKind ? 32u : 64u)
+    return LLVMGetVectorSize(t) * lane_bits > 128u
 }
 
 // the fp16 sub-family (scalar float16 + half2/3/4/8)

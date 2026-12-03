@@ -92,6 +92,28 @@ def test_guarded_load_through_an_odd_pointer_is_skipped(t : T?) {
     t |> equal(0, rc, "the guarded load through an odd pointer is skipped, got:\n{out}")
 }
 
+[test(description = "a program that calls a builtin taking and returning a wide vector by value with no JIT intrinsic runs interpreted, and under -jit its compile fails with an error that names the builtin", timeout = 1200)]
+def test_wide_builtin_with_no_intrinsic_fails_the_jit_compile(t : T?) {
+    if (!jit_enabled()) {
+        t |> skip("the child runs under -jit, which this build does not carry")
+        return
+    }
+    let bin = get_host_binary()
+    let fixture = "{FIXTURE_DIR}/_fixture_wide_builtin_no_intrinsic.das"
+    var interpreted : array<string>
+    let rcInterpreted = spawn_in_temp("\"{bin}\" -dasroot \"{get_das_root()}\" \"{fixture}\"",
+                                      interpreted)
+    t |> equal(0, rcInterpreted, "the program runs interpreted, got:\n{join(interpreted, "\n")}")
+    t |> success(interpreted |> has("WIDE_BUMP 2,3,4,5,6,7,8,9"), "every lane is bumped")
+    var lines : array<string>
+    let rc = spawn_in_temp("\"{bin}\" {NO_DLL_CACHE_JIT} \"{fixture}\"", lines)
+    let out = join(lines, "\n")
+    t |> success(rc != 0, "the compile under -jit fails, got:\n{out}")
+    let expectedError = ("`UnitTest::wide_bump_no_intrinsic` takes or returns a wide vector "
+        + "by value and has no JIT intrinsic")
+    t |> success(out |> find(expectedError) >= 0, "the error names the builtin, got:\n{out}")
+}
+
 def private launder_calls(dump : string) : int {
     let ln <- split(fread(dump), "\n")
     return count_with(ln, "call ptr @llvm.launder.invariant.group")

@@ -7,17 +7,19 @@ require dastest/testing_boost public
 
 var g_depth_seed = 1
 
-[never_inline]
+//! the depth caps count interpreted calls, so the workers stay
+//! interpreted under the JIT
+[never_inline, no_jit]
 def private framed_step(v : vint8; n : int) : vint8 {
     var next = v
     next[0] += n
     return next
 }
 
-[never_inline]
+[never_inline, no_jit]
 def private fast_step(v : vint8; n : int) : int => v[0] + v[7] + n
 
-[never_inline]
+[never_inline, no_jit]
 def private framed_forever(v : vint8) : vint8 {
     var next = v
     next[0] += g_depth_seed
@@ -25,7 +27,7 @@ def private framed_forever(v : vint8) : vint8 {
     return framed_forever(next)
 }
 
-[never_inline]
+[never_inline, no_jit]
 def private fast_forever(v : vint8; n : int) : int =>
     n > 300 ? v[0] : fast_forever(v, n + g_depth_seed)
 
