@@ -13,6 +13,12 @@
 
 namespace das {
 
+    // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-operations
+    static bool isWideHalfSwizzle ( const TypeDeclPtr & valT, const vector<uint8_t> & fields ) {
+        return valT->isWideVectorType() && valT->getVectorDim()==16 && fields.size()==8
+            && (fields[0]==0 || fields[0]==8) && TypeDecl::isSequencialMask(fields);
+    }
+
     // local or global (only used by type inference)
     static bool isLocalOrGlobal ( ExpressionPtr expr ) {
         if ( expr->rtti_isVar() ) {
@@ -4039,10 +4045,14 @@ namespace das {
             error("invalid swizzle mask " + expr->mask, "", "",
                   expr->at, CompilationError::invalid_swizzle_mask);
         } else if (int rdim = int(expr->fields.size());
-                   valT->isRange() ? (rdim > 2) : !TypeDecl::hasVectorType(valT->getVectorBaseType(), rdim)) {
-            // e.g. .s01230123 on a float4 — 8 lanes, but the float family has no 8-wide vector
-            error("swizzle ." + expr->mask + " yields " + to_string(rdim)
-                    + " lane(s) - no such vector of '" + das_to_string(valT->getVectorBaseType()) + "'", "", "",
+                   valT->isRange() ? (rdim > 2) : !(TypeDecl::hasVectorType(valT->getVectorBaseType(), rdim)
+                        || isWideHalfSwizzle(valT, expr->fields))) {
+            auto bt = valT->getVectorBaseType();
+            bool wideLanes = !valT->isRange() && (rdim==8 || rdim==16)
+                && (bt==Type::tFloat || bt==Type::tInt || bt==Type::tUInt);
+            error("swizzle ." + expr->mask + " yields " + to_string(rdim) + " lane(s) - "
+                    + (wideLanes ? string("only .lo / .hi of a 16-lane vector yields a wide vector")
+                                 : "no such vector of '" + das_to_string(bt) + "'"), "", "",
                   expr->at, CompilationError::invalid_swizzle_mask);
         } else {
             auto bt = valT->getVectorBaseType();

@@ -18,7 +18,8 @@ binding does not compile.
 
 They are vectors for the dimension helpers: `isVectorType()` is true, `getVectorDim()`
 answers 8 or 16, `getVectorBaseType()` answers the lane type, and a lane sits at
-`index * 4`. `hasVectorType` stops at 4 lanes, so a swizzle never produces one. They are
+`index * 4`. `hasVectorType` stops at 4 lanes, so a swizzle does not produce a wide vector
+through it; the one exception, a half of a 16-lane vector, is in `#wide-operations`. They are
 constructor types (`isCtorType`), so an alias of one is a constructor for it.
 
 Their alignment is 16, not 32 or 64. The heap, the globals block, a stack frame and the
@@ -172,11 +173,17 @@ it is allowed only to a type of the same size, where `SimNode_ReinterpretSlot` f
 `evalTo`; a value of another size is a compile error, because the two sides travel on
 different rails. `RefFolding` keeps the `ExprRef2Value` of a wide operand outside the cast.
 
-A swizzle yields at most four lanes, so its result is never wide. A sequential swizzle of an
-lvalue (`.x`, `.s7`, `.lo`, `.hi`) is an offset from the value's address, as on any vector,
-and can be stored into. Every other swizzle - lanes out of order, or a source that is not an
-lvalue - is `SimNode_SwizzleWide`: the source goes into a buffer and the picked lanes come back
-in a `vec4f`.
+A swizzle of a wide vector yields at most four lanes, with one exception: the low or the high
+half of a 16-lane vector - `.lo`, `.hi`, or the same eight lanes written as digits - is the
+8-lane wide vector of the same lane type (`isWideHalfSwizzle` in `src/ast/ast_infer_type.cpp`).
+Any other swizzle that yields eight or sixteen lanes of 32 bits is a compile error.
+
+A sequential swizzle of an lvalue (`.x`, `.s7`, `.lo`, `.hi`) is an offset from the value's
+address, as on any vector, and can be stored into; a half of a 16-lane lvalue is read by value
+through `SimNode_Ref2ValueWide` like any other wide place. Every other swizzle - lanes out of
+order, or a source that is not an lvalue - puts the source into a buffer: `SimNode_SwizzleWide`
+hands the picked lanes back in a `vec4f`, and `SimNode_SwizzleWideToWide` writes a wide result
+to `dst`.
 
 The lane arithmetic is `WideLanes<ET>`. Signed lanes add, subtract, multiply and negate
 through `uint32_t`, so they wrap. An integer division checks every lane before it divides any:
