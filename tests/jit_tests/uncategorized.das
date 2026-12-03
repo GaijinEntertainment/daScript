@@ -47,6 +47,23 @@ def test_debug(t : T?) {
     debug_me(Foo(a = 1, b = 2.0))
 }
 
+[sideeffects]
+def debug_and_add(value : int) : int {
+    let seen = debug(value, "value=")
+    return seen + 1
+}
+
+[sideeffects]
+def debug_and_scale(value : float4) : float4 => debug(value, "value=") * 2.0
+
+[test(description = "debug() returns its argument in JIT-compiled code: an int and a float4 the caller then computes with")]
+def test_debug_returns_its_argument(t : T?) {
+    t |> success(!jit_enabled() || is_jit_function(@@debug_and_add))
+    t |> success(!jit_enabled() || is_jit_function(@@debug_and_scale))
+    t |> equal(debug_and_add(13), 14)
+    t |> equal(debug_and_scale(float4(1.0, 2.0, 3.0, 4.0)), float4(2.0, 4.0, 6.0, 8.0))
+}
+
 // NOTE: I commented out tests in this file until we'll
 // introduce new methods to fuzzer to generate bounded
 // test cases. Otherwise UBSAN complains about

@@ -5908,8 +5908,8 @@ class public LlvmJitVisitor : AstVisitor {
             get_line_info_ptr(expr.at)   // at
         )
         var typ = g_fn_types[FN_JIT_DEBUG]
-        var dbg = LLVMBuildCall2(g_builder, typ, LLVMGetNamedFunction(g_mod, FN_JIT_DEBUG), params, "")
-        setE(expr, dbg)
+        LLVMBuildCall2(g_builder, typ, LLVMGetNamedFunction(g_mod, FN_JIT_DEBUG), params, "")
+        setE(expr, getE(expr.arguments[0]))
         return expr
     }
 
