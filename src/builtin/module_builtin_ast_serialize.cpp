@@ -1526,6 +1526,12 @@ namespace das {
             case tUByte4:
             case tUByte8:
             case tUByte16:
+            case tVFloat8:
+            case tVFloat16:
+            case tVInt8:
+            case tVInt16:
+            case tVUInt8:
+            case tVUInt16:
                 ser << alias;
                 DAS_VERIFYF_MULTI(!annotation, !structType, !enumType, !firstType, !secondType,
                                 argTypes.empty(), argNames.empty());

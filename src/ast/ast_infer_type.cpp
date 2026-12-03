@@ -778,7 +778,7 @@ namespace das {
         if (!standaloneContext) {
             func->noAot |= disableAot;
         }
-        if (f->arguments.size() > DAS_MAX_FUNCTION_ARGUMENTS) {
+        if (f->getArgumentSlot(int(f->arguments.size())) > DAS_MAX_FUNCTION_ARGUMENTS) {
             error("function has too many arguments, max allowed is DAS_MAX_FUNCTION_ARGUMENTS=" DAS_STR(DAS_MAX_FUNCTION_ARGUMENTS), "", "",
                   f->at, CompilationError::exceeds_function_argument);
         }
@@ -2087,6 +2087,23 @@ namespace das {
             if (!argType->isRef())
                 expr->arguments[i + 1] = Expression::autoDereference(expr->arguments[i + 1]);
         }
+        // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-invoke
+        int argumentSlots = 0;
+        for (size_t i = expr->isInvokeMethod ? 1 : 0, is = expr->arguments.size(); i != is; ++i) {
+            auto &passType = expr->arguments[i]->type;
+            if (!passType) continue;
+            argumentSlots += passType->getArgumentSlots();
+            if (blockT->isString() && passType->isWideVectorType()) {
+                error("invoke by name with a wide vector argument is not supported", "", "",
+                      expr->at, CompilationError::invalid_argument_type);
+                return Visitor::visit(expr);
+            }
+        }
+        if (argumentSlots > DAS_MAX_FUNCTION_ARGUMENTS) {
+            error("too many arguments in invoke, max allowed is DAS_MAX_FUNCTION_ARGUMENTS=" DAS_STR(DAS_MAX_FUNCTION_ARGUMENTS), "", "",
+                  expr->at, CompilationError::exceeds_function_argument);
+            return Visitor::visit(expr);
+        }
         if (blockT->firstType) {
             TypeDecl::clone(expr->type, blockT->firstType);
         } else {
@@ -3250,6 +3267,13 @@ namespace das {
         if (expr->reinterpret) {
             TypeDecl::clone(expr->type, expr->castType);
             expr->type->ref = expr->subexpr->type->ref;
+            // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#eval-to
+            bool wide = expr->subexpr->type->isWideVectorType() || expr->castType->isWideVectorType();
+            if (wide && !expr->type->ref && expr->subexpr->type->getSizeOf() != expr->castType->getSizeOf()) {
+                error("reinterpret of a wide vector value to or from a type of another size needs a variable, not a value", "", "",
+                      expr->at, CompilationError::invalid_cast_type);
+                return Visitor::visit(expr);
+            }
         } else if (expr->castType->isGoodBlockType() || expr->castType->isGoodFunctionType() || expr->castType->isGoodLambdaType()) {
             expr->type = castFunc(expr->at, expr->subexpr->type, expr->castType, expr->upcast);
         } else if (expr->castType->isHandle()) {
@@ -6521,6 +6545,20 @@ namespace das {
             for (size_t ai = 0; ai != nArgs; ++ai) {
                 verifyVoidPointerArgument(expr->arguments[ai], expr->func->arguments[ai]->type,
                                           expr->func->builtIn, safeExpression(expr), expr->at);
+            }
+            // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-any
+            if (expr->func->builtIn) {
+                if (expr->func->hasWideAnyArgument(expr->arguments)
+                    && !static_cast<BuiltInFunction *>(expr->func)->wideAnyArguments) {
+                    error("'" + expr->name + "' does not take a wide vector by value", "", "",
+                          expr->at, CompilationError::invalid_argument_type);
+                }
+                for (auto &arg : expr->arguments) {
+                    if (arg->type && arg->type->hasWideInvokeSignature()) {
+                        error("'" + expr->name + "' is a builtin: it does not take a block, function or lambda with a wide vector argument or result",
+                              "", "", expr->at, CompilationError::invalid_argument_type);
+                    }
+                }
             }
         }
         if (expr->func && expr->func->unsafeOperation && !safeExpression(expr)) {

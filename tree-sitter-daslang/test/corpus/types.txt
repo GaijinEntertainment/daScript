@@ -470,3 +470,27 @@ def f(a : $t(b)) {
         subexpression: (variable
           name: (identifier))))
     body: (block_expression)))
+
+================================================================================
+Wide vector types
+================================================================================
+
+var a : vfloat8
+var b : vint16
+var c : vuint8
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (global_let
+    variables: (variable_declaration
+      name: (identifier)
+      type: (basic_type)))
+  (global_let
+    variables: (variable_declaration
+      name: (identifier)
+      type: (basic_type)))
+  (global_let
+    variables: (variable_declaration
+      name: (identifier)
+      type: (basic_type))))

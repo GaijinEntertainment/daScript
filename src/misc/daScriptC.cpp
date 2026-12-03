@@ -546,6 +546,7 @@ vec4f das_context_eval_lambda ( das_context * context, das_lambda * lambda, vec4
     if (!fnpp) ((Context *)context)->throw_error("invoke null lambda");
     SimFunction * simFunc = *fnpp;
     if (!simFunc) ((Context *)context)->throw_error("invoke null function");
+    if ( simFunc->wide ) ((Context *)context)->throw_error("invoke of a lambda that takes or returns a wide vector");
     vec4f result = ((Context *)context)->callOrFastcall(simFunc, arguments, nullptr);
     return result;
 }
@@ -703,6 +704,9 @@ void das_module_bind_interop_function_n ( das_module * mod, das_module_group * l
     const char * arg = args_string.c_str();
     while ( *arg ) {
         auto tt = parser.parseTypeFromMangledName(arg, *(ModuleLibrary*)lib,(Module *)mod);
+        if ( tt->getArgumentSlots()!=1 ) {
+            DAS_FATAL_ERROR("%s: a wide vector is not passed or returned by value through the C API\n", name_string.c_str());
+        }
         arguments.push_back(tt);
         while (*arg==' ') arg ++;
     }
@@ -732,6 +736,9 @@ void das_module_bind_interop_function_unaligned_n ( das_module * mod, das_module
     const char * arg = args_string.c_str();
     while ( *arg ) {
         auto tt = parser.parseTypeFromMangledName(arg, *(ModuleLibrary*)lib,(Module *)mod);
+        if ( tt->getArgumentSlots()!=1 ) {
+            DAS_FATAL_ERROR("%s: a wide vector is not passed or returned by value through the C API\n", name_string.c_str());
+        }
         arguments.push_back(tt);
         while (*arg==' ') arg ++;
     }
@@ -1203,6 +1210,12 @@ static_assert(DAS_TYPE_UBYTE3 == (int)Type::tUByte3, "DAS_TYPE_UBYTE3 mismatch")
 static_assert(DAS_TYPE_UBYTE4 == (int)Type::tUByte4, "DAS_TYPE_UBYTE4 mismatch");
 static_assert(DAS_TYPE_UBYTE8 == (int)Type::tUByte8, "DAS_TYPE_UBYTE8 mismatch");
 static_assert(DAS_TYPE_UBYTE16 == (int)Type::tUByte16, "DAS_TYPE_UBYTE16 mismatch");
+static_assert(DAS_TYPE_VFLOAT8 == (int)Type::tVFloat8, "DAS_TYPE_VFLOAT8 mismatch");
+static_assert(DAS_TYPE_VFLOAT16 == (int)Type::tVFloat16, "DAS_TYPE_VFLOAT16 mismatch");
+static_assert(DAS_TYPE_VINT8 == (int)Type::tVInt8, "DAS_TYPE_VINT8 mismatch");
+static_assert(DAS_TYPE_VINT16 == (int)Type::tVInt16, "DAS_TYPE_VINT16 mismatch");
+static_assert(DAS_TYPE_VUINT8 == (int)Type::tVUInt8, "DAS_TYPE_VUINT8 mismatch");
+static_assert(DAS_TYPE_VUINT16 == (int)Type::tVUInt16, "DAS_TYPE_VUINT16 mismatch");
 
 // --- Type introspection: entry points ---
 

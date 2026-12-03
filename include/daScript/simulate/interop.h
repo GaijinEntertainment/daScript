@@ -522,6 +522,38 @@ namespace das
 
     typedef vec4f ( InteropFunction ) ( Context & context, SimNode_CallBase * node, vec4f * args );
 
+    // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-any
+    __forceinline void evalArgsAny ( Context & context, SimNode_CallBase * call, vec4f * argValues, vfloat16 * wide ) {
+        for ( int i=0, is=call->nArguments; i!=is && !context.stopFlags; ++i ) {
+            if ( call->types && call->types[i] && call->types[i]->getArgumentSlots()!=1 ) {
+                call->arguments[i]->evalTo(context, (char *)(wide + i));
+                argValues[i] = cast<char *>::from((char *)(wide + i));
+            } else {
+                argValues[i] = call->arguments[i]->eval(context);
+            }
+        }
+    }
+
+    __forceinline vec4f walkArgument ( vec4f * & slot, TypeInfo * info ) {
+        int slots = info->getArgumentSlots();
+        vec4f value = slots==1 ? *slot : cast<char *>::from((char *) slot);
+        slot += slots;
+        return value;
+    }
+
+    struct SimNode_InteropFuncCallWide : SimNode_ExtFuncCallBase {
+        SimNode_InteropFuncCallWide ( const LineInfo & at, const char * fnName, InteropFunction * f )
+            : SimNode_ExtFuncCallBase(at,fnName), fn(f) { }
+        virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
+            DAS_PROFILE_NODE
+            vec4f * args = (vec4f *)(alloca(nArguments * sizeof(vec4f)));
+            vfloat16 * wide = (vfloat16 *)(alloca(nArguments * sizeof(vfloat16)));
+            evalArgsAny(context, this, args, wide);
+            return fn(context,this,args);
+        }
+        InteropFunction * fn;
+    };
+
     template <InteropFunction fn>
     struct SimNode_InteropFuncCall : SimNode_ExtFuncCallBase {
         SimNode_InteropFuncCall ( const LineInfo & at, const char * fnName )

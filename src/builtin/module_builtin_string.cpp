@@ -1143,7 +1143,7 @@ namespace das
             addExternInline<DAS_BIND_FUN(builtin_string_peek_and_modify)>(*this, lib, "modify_data",
                 SideEffects::modifyExternal,"builtin_string_peek_and_modify")->args({"str","block","context","lineinfo"})->setTempStringResult();
             addInterop<builtin_write_string,StringBuilderWriter &,StringBuilderWriter,vec4f> (*this, lib, "write",
-                SideEffects::modifyExternal, "builtin_write_string")->args({"writer","anything"});
+                SideEffects::modifyExternal, "builtin_write_string")->takesWideAny()->args({"writer","anything"});
             addExtern<DAS_BIND_FUN(write_string_char),SimNode_ExtFuncCallRef>(*this, lib, "write_char",
                 SideEffects::modifyExternal, "write_string_char")->args({"writer","ch"});
             addExtern<DAS_BIND_FUN(write_string_chars),SimNode_ExtFuncCallRef>(*this, lib, "write_chars",

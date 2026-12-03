@@ -391,7 +391,7 @@ namespace das {
                 if ( !func->exports && !func->addr && func->totalStackSize==sizeof(Prologue) && func->arguments.size()<=32 ) {
                     if (func->body->rtti_isBlock()) {
                         auto block = static_cast<ExprBlock*>(func->body);
-                        if ( func->result->isWorkhorseType() ) {
+                        if ( func->result->isWorkhorseType() || func->result->getArgumentSlots()!=1 ) {
                             if (block->list.size()==1 && block->finalList.size()==0 && block->list.back()->rtti_isReturn()) {
                                 auto ret = (ExprReturn *) block->list.back();
                                 if ( !ret->moveSemantics ) func->fastCall = true;   // can't fast-call return <-
@@ -497,7 +497,8 @@ namespace das {
             }
             scopes.push_back(block);
             block->maxLabelIndex = -1;
-            if ( block->arguments.size() || block->copyOnReturn || block->moveOnReturn ) {
+            bool wideResult = block->isClosure && block->returnType && block->returnType->getArgumentSlots()!=1;
+            if ( block->arguments.size() || block->copyOnReturn || block->moveOnReturn || wideResult ) {
                 auto sz = uint32_t(sizeof(BlockArguments));
                 block->stackTop = allocateStack(sz);
                 if ( log ) {

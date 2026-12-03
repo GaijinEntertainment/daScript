@@ -324,6 +324,24 @@ namespace das {
         virtual void UByte16 ( ubyte16 & data ) override {
             serialize(data);
         }
+        virtual void VFloat8 ( vfloat8 & data ) override {
+            serialize(data);
+        }
+        virtual void VFloat16 ( vfloat16 & data ) override {
+            serialize(data);
+        }
+        virtual void VInt8 ( vint8 & data ) override {
+            serialize(data);
+        }
+        virtual void VInt16 ( vint16 & data ) override {
+            serialize(data);
+        }
+        virtual void VUInt8 ( vuint8 & data ) override {
+            serialize(data);
+        }
+        virtual void VUInt16 ( vuint16 & data ) override {
+            serialize(data);
+        }
         virtual void FakeContext ( Context * ) override {
             DAS_ASSERT(0 && "can't serialize context");
         }

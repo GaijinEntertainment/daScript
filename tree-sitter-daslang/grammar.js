@@ -37,8 +37,8 @@ const BASIC_TYPES = [
   'bool', 'string', 'int', 'int8', 'int16', 'int64', 'int2', 'int3', 'int4', 'uint', 'uint8', 'uint16', 'uint64',
   'uint2', 'uint3', 'uint4', 'float', 'float2', 'float3', 'float4', 'float16', 'half2', 'half3', 'half4', 'half8',
   'short2', 'short3', 'short4', 'short8', 'ushort2', 'ushort3', 'ushort4', 'ushort8', 'byte2', 'byte3', 'byte4',
-  'byte8', 'byte16', 'ubyte2', 'ubyte3', 'ubyte4', 'ubyte8', 'ubyte16', 'void', 'range', 'urange', 'range64',
-  'urange64', 'double', 'bitfield',
+  'byte8', 'byte16', 'ubyte2', 'ubyte3', 'ubyte4', 'ubyte8', 'ubyte16', 'vfloat8', 'vfloat16', 'vint8', 'vint16',
+  'vuint8', 'vuint16', 'void', 'range', 'urange', 'range64', 'urange64', 'double', 'bitfield',
 ];
 
 // constraint: das_type_name of the compiler parser, the basic types that name a function or a method

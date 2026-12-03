@@ -2,6 +2,7 @@
 
 #include "daScript/simulate/simulate.h"
 #include "daScript/simulate/simulate_nodes.h"
+#include "daScript/simulate/interop.h"
 #include "daScript/simulate/runtime_array.h"
 #include "daScript/simulate/runtime_table_nodes.h"
 #include "daScript/simulate/runtime_string_delete.h"
@@ -62,10 +63,7 @@ namespace das
         }
         return v_zero();
     }
-    vec4f SimNode_StringBuilder::eval ( Context & context ) {
-        DAS_PROFILE_NODE
-        vec4f * argValues = (vec4f *)(alloca(nArguments * sizeof(vec4f)));
-        evalArgs(context, argValues);
+    __forceinline vec4f SimNode_StringBuilder::buildString ( Context & context, vec4f * argValues ) {
         StringBuilderWriter writer;
         DebugDataWalker<StringBuilderWriter> walker(writer, PrintFlags::string_builder);
         for ( int i=0, is=nArguments; i!=is; ++i ) {
@@ -80,6 +78,21 @@ namespace das
         } else {
             return v_zero();
         }
+    }
+
+    vec4f SimNode_StringBuilder::eval ( Context & context ) {
+        DAS_PROFILE_NODE
+        vec4f * argValues = (vec4f *)(alloca(nArguments * sizeof(vec4f)));
+        evalArgs(context, argValues);
+        return buildString(context, argValues);
+    }
+
+    vec4f SimNode_StringBuilderWide::eval ( Context & context ) {
+        DAS_PROFILE_NODE
+        vec4f * argValues = (vec4f *)(alloca(nArguments * sizeof(vec4f)));
+        vfloat16 * wide = (vfloat16 *)(alloca(nArguments * sizeof(vfloat16)));
+        evalArgsAny(context, this, argValues, wide);
+        return buildString(context, argValues);
     }
 
     vec4f SimNode_StringIterator::eval ( Context & context ) {

@@ -1372,6 +1372,7 @@ namespace das {
             case Type::tUShort2:    case Type::tUShort3:    case Type::tUShort4:    case Type::tUShort8:
             case Type::tByte2:      case Type::tByte3:      case Type::tByte4:      case Type::tByte8:      case Type::tByte16:
             case Type::tUByte2:     case Type::tUByte3:     case Type::tUByte4:     case Type::tUByte8:     case Type::tUByte16:
+            case Type::tVFloat8:    case Type::tVFloat16:   case Type::tVInt8:      case Type::tVInt16:     case Type::tVUInt8:     case Type::tVUInt16:
                 break;
             default:
                 DAS_VERIFYF(false,"unsupported type %i in rtti_builtin_variable_value for %s. i guess new Type::type has been added",

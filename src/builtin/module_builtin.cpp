@@ -276,6 +276,12 @@ namespace das
             halfT->alias = "half";
             addAlias(halfT);
         }
+        // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-operations
+        for ( auto wide4 : { make_pair(Type::tFloat4,"vfloat4"), make_pair(Type::tInt4,"vint4"), make_pair(Type::tUInt4,"vuint4") } ) {
+            auto aliasT = new TypeDecl(wide4.first, cppBindingLineInfo());
+            aliasT->alias = wide4.second;
+            addAlias(aliasT);
+        }
         // VECTOR & MATRIX TYPES
         addVectorTypes(lib);
         addVectorCtor(lib);

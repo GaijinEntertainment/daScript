@@ -366,7 +366,7 @@ namespace das {
         AstSerializer & serializeModule ( Module & module, bool already_exists );
 
         static constexpr uint32_t getVersion () {
-            return 305;   // 305: the parser asks can_module_be_required for every require
+            return 306;   // 306: wide vector base types (vfloat/vint/vuint 8 and 16 lanes)
         }
 
         void serializeProgram ( ProgramPtr program, ModuleGroup & libGroup ) noexcept;

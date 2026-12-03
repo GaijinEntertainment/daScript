@@ -309,6 +309,12 @@
 %token  DAS_TUBYTE4         "ubyte4"
 %token  DAS_TUBYTE8         "ubyte8"
 %token  DAS_TUBYTE16        "ubyte16"
+%token  DAS_TVFLOAT8        "vfloat8"
+%token  DAS_TVFLOAT16       "vfloat16"
+%token  DAS_TVINT8          "vint8"
+%token  DAS_TVINT16         "vint16"
+%token  DAS_TVUINT8         "vuint8"
+%token  DAS_TVUINT16        "vuint16"
 %token  DAS_TTUPLE          "tuple"
 %token  DAS_TVARIANT        "variant"
 %token  DAS_GENERATOR       "generator"
@@ -1578,6 +1584,12 @@ das_type_name
     |   DAS_TUBYTE4  { $$ = new string("ubyte4"); }
     |   DAS_TUBYTE8  { $$ = new string("ubyte8"); }
     |   DAS_TUBYTE16 { $$ = new string("ubyte16"); }
+    |   DAS_TVFLOAT8 { $$ = new string("vfloat8"); }
+    |   DAS_TVFLOAT16 { $$ = new string("vfloat16"); }
+    |   DAS_TVINT8 { $$ = new string("vint8"); }
+    |   DAS_TVINT16 { $$ = new string("vint16"); }
+    |   DAS_TVUINT8 { $$ = new string("vuint8"); }
+    |   DAS_TVUINT16 { $$ = new string("vuint16"); }
     ;
 
 optional_template
@@ -3500,6 +3512,12 @@ basic_type_declaration
     |   DAS_TUBYTE4     { $$ = Type::tUByte4; }
     |   DAS_TUBYTE8     { $$ = Type::tUByte8; }
     |   DAS_TUBYTE16    { $$ = Type::tUByte16; }
+    |   DAS_TVFLOAT8    { $$ = Type::tVFloat8; }
+    |   DAS_TVFLOAT16   { $$ = Type::tVFloat16; }
+    |   DAS_TVINT8      { $$ = Type::tVInt8; }
+    |   DAS_TVINT16     { $$ = Type::tVInt16; }
+    |   DAS_TVUINT8     { $$ = Type::tVUInt8; }
+    |   DAS_TVUINT16    { $$ = Type::tVUInt16; }
     |   DAS_TVOID       { $$ = Type::tVoid; }
     |   DAS_TRANGE      { $$ = Type::tRange; }
     |   DAS_TURANGE     { $$ = Type::tURange; }

@@ -85,6 +85,12 @@ namespace das {
     template <> struct typeName<ubyte4>   { constexpr static const char * name() { return "ubyte4"; } };
     template <> struct typeName<ubyte8>   { constexpr static const char * name() { return "ubyte8"; } };
     template <> struct typeName<ubyte16>  { constexpr static const char * name() { return "ubyte16"; } };
+    template <> struct typeName<vfloat8>  { constexpr static const char * name() { return "vfloat8"; } };
+    template <> struct typeName<vfloat16> { constexpr static const char * name() { return "vfloat16"; } };
+    template <> struct typeName<vint8>    { constexpr static const char * name() { return "vint8"; } };
+    template <> struct typeName<vint16>   { constexpr static const char * name() { return "vint16"; } };
+    template <> struct typeName<vuint8>   { constexpr static const char * name() { return "vuint8"; } };
+    template <> struct typeName<vuint16>  { constexpr static const char * name() { return "vuint16"; } };
     template <> struct typeName<range>    { constexpr static const char * name() { return "range"; } };
     template <> struct typeName<urange>   { constexpr static const char * name() { return "urange"; } };
     template <> struct typeName<range64>  { constexpr static const char * name() { return "range64"; } };

@@ -511,6 +511,24 @@ namespace das {
         virtual void UByte16 ( ubyte16 & bv ) override {
             ss << bv;
         }
+        virtual void VFloat8 ( vfloat8 & wv ) override {
+            ss << wv;
+        }
+        virtual void VFloat16 ( vfloat16 & wv ) override {
+            ss << wv;
+        }
+        virtual void VInt8 ( vint8 & wv ) override {
+            ss << wv;
+        }
+        virtual void VInt16 ( vint16 & wv ) override {
+            ss << wv;
+        }
+        virtual void VUInt8 ( vuint8 & wv ) override {
+            ss << wv;
+        }
+        virtual void VUInt16 ( vuint16 & wv ) override {
+            ss << wv;
+        }
         virtual void FakeContext ( Context * ctx ) override {
             ss << "context 0x" << HEX << intptr_t(ctx) << DEC;
         }

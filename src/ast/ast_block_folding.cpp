@@ -41,7 +41,10 @@ namespace das {
     protected:
         // note: loop_source is set during type inference (ast_infer_type.cpp)
         virtual ExpressionPtr visit ( ExprRef2Value * expr ) override {
-            if ( expr->subexpr->rtti_isCast() ) {
+            // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#eval-to
+            if ( expr->type->isWideVectorType() || expr->subexpr->type->isWideVectorType() ) {
+                return Visitor::visit(expr);
+            } else if ( expr->subexpr->rtti_isCast() ) {
                 reportFolding();
                 auto ecast = static_cast<ExprCast*>(expr->subexpr);
                 auto nr2v = new ExprRef2Value();

@@ -124,16 +124,31 @@ namespace das
         context->to_out(nullptr, ssw.str().c_str());
     }
 
+    __forceinline void SimNode_Debug::printValue ( Context & context, vec4f value ) {
+        TextWriter ssw;
+        if ( message ) ssw << message << " ";
+        ssw << debug_type(typeInfo) << " = " << debug_value(value, typeInfo, PrintFlags::debugger)
+            << " at " << debugInfo.describe() << "\n";
+        context.to_out(&debugInfo, ssw.str().c_str());
+    }
+
     vec4f SimNode_Debug::eval ( Context & context ) {
         DAS_PROFILE_NODE
         FPE_DISABLE;
         vec4f res = subexpr->eval(context);
-        TextWriter ssw;
-        if ( message ) ssw << message << " ";
-        ssw << debug_type(typeInfo) << " = " << debug_value(res, typeInfo, PrintFlags::debugger)
-            << " at " << debugInfo.describe() << "\n";
-        context.to_out(&debugInfo, ssw.str().c_str());
+        printValue(context, res);
         return res;
+    }
+
+    vec4f SimNode_DebugWide::eval ( Context & context ) {
+        throwWideThroughEval(context, debugInfo);
+    }
+
+    void SimNode_DebugWide::evalTo ( Context & context, char * dst ) {
+        DAS_PROFILE_NODE
+        FPE_DISABLE;
+        subexpr->evalTo(context, dst);
+        printValue(context, cast<char *>::from(dst));
     }
 
     // SimNode_Assert
