@@ -2989,11 +2989,11 @@
     whose forms pin the host layers and the regions, the cross-form compares after the call; the Flash-Next block's
     CPU rows kept and compared after the call; and the form a cell asserts under pinned by the block's form where a
     box can hold it, a box fact otherwise.
-332. **A set confidence cut moves the block drafter's selection to the host on the CUDA and Metal homes.** Their
-    selectors land no confidence (`DflashDevSeams.select_conf`, the Vulkan walk's alone), so a round under a cut a
+332. **A set confidence cut moves the block drafter's selection to the host on the Metal home.** Its
+    selector lands no confidence (`DflashDevSeams.select_conf`, the discrete homes' walks' alone), so a round under a cut a
     caller or the environment set runs the host's walk over the landed lists there (`dflash_draft_pass`); a trunk's
-    own default stays off on those homes. Done = each home's walk lands its picks' confidences as the Vulkan stamp
-    does, the cut read on the device, and a round under a set cut held to the host's kept count on each.
+    own default stays off on that home. Done = Metal's walk lands its picks' confidences as the discrete stamps
+    do, the cut read on the device, and a round under a set cut held to the host's kept count.
 333. **Branches of the Flash-Next work no test fails without.** The confidence cut inside a round (the host walk's
     keep, the device's keep, the fall to the host's walk, `dflash_round_cut`'s landing word); the chain cut's 0.5
     default reaching a round (every micro cell pins it); the CPU indexer's own functions (`dasllama_qsa.das`: the

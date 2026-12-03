@@ -873,17 +873,6 @@ def private df_land(var drafts : array<int64>; nd : int64; var rng : int4&; var 
     }
 }
 
-//! the walk's confidences out of the landing, a pick's after the picks (`select_conf`)
-def private dflash_land_conf(land : void?; nd : int64; var qs : array<float>) {
-    qs |> resize(nd)
-    unsafe {
-        let cw = reinterpret<float?>(land)
-        for (r in range64(nd)) {
-            qs[r] = cw[nd + 1l + r]
-        }
-    }
-}
-
 //! the pass with the selector's top-k on the device: each draft row's `topk` best logits (a list a slice, the slices' lists
 //! merged) and its selector row - kilobytes where the rows' logits are megabytes - then the walk over them on the device
 //! where the codebooks let it, the picks alone landed, else the host's own (`dflash_walk`). Where the round lets it hold and

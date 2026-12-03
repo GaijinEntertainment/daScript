@@ -1130,8 +1130,8 @@ panel's second block on each kernel - the rows ahead of the block poisoned, they
 The Metal ring's growth has its cell on a model: `_dflash_cells.das` runs `dense_ring_leg` on the E2B trunk, the
 discrete homes' dense leg at a prompt past one window, the growths read off `metal_dflash_ring_grows`.
 Its `df_topk_gate` and `df_walk_gate` hold the
-DFlash2 device selector to `_dflash_oracle.das`'s oracle (the fixture the CUDA home's walk cell, `test_cud_dflash_walk` in
-`test_cuda_tower_asr.das`, runs the same legs over through `_discrete_cells.das`'s `df_walk_case`; the Vulkan home's, `test_vkt_dflash_walk` in `test_vulkan_tower_kernels.das`, the same case under `conf` - its stamp lands
+DFlash2 device selector to `_dflash_oracle.das`'s oracle (the fixture the discrete homes' walk cells, `test_cud_dflash_walk` in
+`test_cuda_tower_asr.das` and `test_vkt_dflash_walk` in `test_vulkan_tower_kernels.das`, run the same legs over through `_discrete_cells.das`'s `df_walk_case` under `conf` - each home's stamp lands
 each pick's confidence after the picks (`cbase`), held within 1e-4 relative of the host's `dflash_walk_conf` and the
 confidence cut (`dflash_conf_keep`) over them keeping the host's count at cuts between the host's running products; the discrete homes' top-k cells, `test_cud_dflash_topk` and `test_vkt_dflash_topk`, run this gate's five shapes through `df_topk_case`, and their pass-kernel cells, `test_cud_dflash_pass_kernels` and `test_vkt_dflash_pass_kernels`, the conv, norm-and-rope and block-attention cases - `df_attn_case`'s nine shapes at the panel's two blocks: a dense layer's, one key tile, two, two at heads of 96, a key-value head of four, of one and of six query heads, and the chunks that end short at ten queries and at five, every tile dispatch a count worked out by hand, NaN rows after the block's V rows and sentinel slots after its partials) and to the engine's host twins (`dflash_top_k_row`, `dflash_walk`) id for id:
 the two-stage top-k (`MetalDflashTopkSlices`'s lists a slice against the oracle's list of each slice, `MetalDflashTopkMerge`'s rows

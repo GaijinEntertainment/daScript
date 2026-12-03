@@ -493,6 +493,17 @@ def dflash_device_shape_why(dr : DflashDrafter; hs_max, keys_max, rows : int64) 
 //! a landed id word as the host reads it: a slot no id filled (all ones) is -1
 def dflash_slot_id(w : uint) : int64 => w == 0xFFFFFFFFu ? -1l : int64(w)
 
+//! a discrete home's greedy walk's confidences out of the landing at `land`, a pick's after the `nd + 1` picks (`select_conf`)
+def dflash_land_conf(land : void?; nd : int64; var qs : array<float>) {
+    qs |> resize(nd)
+    unsafe {
+        let cw = reinterpret<float?>(land)
+        for (r in range64(nd)) {
+            qs[r] = cw[nd + 1l + r]
+        }
+    }
+}
+
 //! a discrete home's sampled walk landing at `land` (its host view of the landing buffer), read behind the `nd + 1` picks: every
 //! position's `k` candidates into cids[r * k ..] (an empty slot as -1), their q into qs[r * k ..], and the LCG state the walk
 //! stepped back into `rng`
