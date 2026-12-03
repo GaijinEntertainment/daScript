@@ -2070,6 +2070,27 @@ def test_box_race_possible(t : T?) {
     t |> success(!box_race_possible(metal_build = true, no_tune = false, manifest = "", policy = "fallback"), "and so is the fallback policy")
 }
 
+[test(description = "The runner warms the CUDA kernels ahead of its first child only on its own binary, on a build with the CUDA module whose children keep it, where the cubin cache holds nothing; the prewarm program's exit and output make its line: its own PREWARM line with the seconds where it warmed, the no-card line with the note's name, and a failure that carries the output where it exits nonzero or prints no line of its own.")]
+def test_cuda_prewarm_lines(t : T?) {
+    t |> success(cuda_prewarm_owed(das_standin = "", cuda_build = true, disabled = "", cached = 0), "an empty cubin cache on a CUDA build owes the prewarm")
+    t |> success(cuda_prewarm_owed(das_standin = "", cuda_build = true, disabled = "dasVulkan", cached = 0), "another module left out changes nothing")
+    t |> success(!cuda_prewarm_owed(das_standin = "", cuda_build = true, disabled = "", cached = 1), "a cache holding a file owes none: a kernel, or the no-card note")
+    t |> success(!cuda_prewarm_owed(das_standin = "", cuda_build = false, disabled = "", cached = 0), "no CUDA module, no kernels")
+    t |> success(!cuda_prewarm_owed(das_standin = "", cuda_build = true, disabled = "dasVulkan, dasCUDA", cached = 0), "children that leave dasCUDA out load none")
+    t |> success(!cuda_prewarm_owed(das_standin = "/usr/bin/true", cuda_build = true, disabled = "", cached = 0), "a --das stand-in owes none")
+    let warmed = cuda_prewarm_line(0, "a log line\nPREWARM compiled=540 cached=0 failed=0 refused=3 in 41 s\n", 52.5lf)
+    t |> success(!warmed.fail && !warmed.none && find(warmed.text, "PREWARM compiled=540 cached=0 failed=0 refused=3 in 41 s") == 0 && find(warmed.text, "(52.5s)") >= 0,
+        "a warm is the program's own line with the step's seconds: {warmed.text}")
+    let none = cuda_prewarm_line(0, "PREWARM none: no card arms\n", 3.0lf)
+    t |> success(!none.fail && none.none && find(none.text, "PREWARM none: no card arms") == 0 && find(none.text, CUDA_PREWARM_NONE) >= 0,
+        "no card is its line naming the note: {none.text}")
+    let failed = cuda_prewarm_line(1, "PREWARM compiled=3 cached=0 failed=2 refused=0 in 9 s\n", 9.0lf)
+    t |> success(failed.fail && find(failed.text, "PREWARM failed (exit 1)") == 0 && find(failed.text, "failed=2") >= 0 && find(failed.text, CUDA_PREWARM_ROOT) >= 0,
+        "a nonzero exit fails the run, carrying the output and the command: {failed.text}")
+    let silent = cuda_prewarm_line(0, "the program died before its line", 1.0lf)
+    t |> success(silent.fail && find(silent.text, "PREWARM failed (exit 0)") == 0, "a clean exit with no line of its own fails too: {silent.text}")
+}
+
 [test(description = "The per-box runtime file is made ready only for a run on its own binary whose children may race the crowns, its manifest the caller's, else the box file where valid, else none; the race program's exit and output make the BOXRACE line: a failed line on a nonzero exit or no file named, the raced line with its seconds, none where a valid file held")]
 def test_box_runtime_lines(t : T?) {
     t |> equal(box_manifest_pick("/caller.json", "/box.json", true), "/caller.json",
