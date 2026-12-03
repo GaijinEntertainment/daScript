@@ -734,6 +734,7 @@ let private GATHER_TAIL = " for the prefill window, the one-row step, the N-row 
 let private GATHER_OFF = "dasLLAMA metal batch decode: the batched rows take the rows the host embeds, not the device gather off their ids, as asked (set_metal_batch_gather)"
 let private G4_UNFUSED = "dasLLAMA metal decode: the gemma-4 MoE tail runs its unfused chain, not the one-step form, as asked (set_metal_moe_g4_unfused)"
 let private NO_SIDECAR_RESOLVER = "dasLLAMA: no assistant drafter sidecar resolver is registered - require dasllama/dasllama_mtp_gemma (dasllama/dasllama_transformer requires it)"
+let private ODD_FIRST_ON = "dasLLAMA: DASLLAMA_GPU_PF_ODD_FIRST=1 - a prefill call past the prompt window runs its odd part as the first window where it is 128 rows or more (unset it for whole windows first)"
 let private TAIL_CUT_OFF = "dasLLAMA: DASLLAMA_GPU_PF_TAIL_CUT=0 - every prompt row walks every layer of the shared-K/V tail (unset it, or set it to 1, to stop a row nobody reads at the last layer that stores K/V rows)"
 let private DN_SNAPS_9 = "dasLLAMA: resident driver - a region keeps 4 recurrent checkpoint rows as asked (DASLLAMA_GPU_DN_SNAPS=9, held to 1 .. 4, whether the plan fits them or not; unset it, or set it to 0, for the most the plan holds)"
 let private VK_TILE_OFF = "dasLLAMA vulkan tier: DASLLAMA_VK_ATTN_TILE=0 - the rows of one session attend on the row form on 3 layers (unset it, or set it to -1, for the tile form where the device's prefill flash is the KHR arm)"
@@ -799,7 +800,7 @@ def test_override_announces(t : T?) {
         let quiet = case_lines(out, "knobs_default")
         t |> success(find(quiet, "DASLLAMA_") < 0, "every knob at its default, no line:\n{quiet}")
         let moved = case_lines(out, "knobs_moved")
-        for (line in [TAIL_CUT_OFF, DN_SNAPS_9, VK_TILE_OFF, VK_FAR_OFF, VK_WIDE_OFF, VK_DFLASH_TILE_OFF, CUDA_FAR_64, CUDA_PIECES_200, CUDA_WIDE_OFF, CUDA_FP4_4, CUDA_GU_OFF]) {
+        for (line in [TAIL_CUT_OFF, ODD_FIRST_ON, DN_SNAPS_9, VK_TILE_OFF, VK_FAR_OFF, VK_WIDE_OFF, VK_DFLASH_TILE_OFF, CUDA_FAR_64, CUDA_PIECES_200, CUDA_WIDE_OFF, CUDA_FP4_4, CUDA_GU_OFF]) {
             t |> equal(count(moved, line), 1, "the moved knob's line once:\n{line}\nin\n{moved}")
         }
         let bare = case_lines(out, "knobs_moved_no_reach")
@@ -1024,4 +1025,15 @@ def test_rdec_caps_helpers(t : T?) {
 def test_gpu_tier_seats_put_back(t : T?) {
     t |> success(reinstall_gpu_home_seats(), "the home's entry installers run again over the doubles")
     t |> success(!moe_gpu_tier_arm_(), "the tier stays unarmed")
+}
+
+[test(description = "A prefill call's windows: whole windows first and the odd part last with the odd-first knob off; under it the odd part first where it is 128 rows or more, a shorter odd part still last, a call of whole windows unchanged, and a call that fits one window taken whole either way")]
+def test_rdec_pf_window_take(t : T?) {
+    t |> equal(rdec_pf_window_take(8318l, 4096l, false), 4096l, "the knob off: a whole window first")
+    t |> equal(rdec_pf_window_take(126l, 4096l, false), 126l, "... and the odd part last")
+    t |> equal(rdec_pf_window_take(8392l, 4096l, true), 200l, "the knob on: the odd part of 200 rows first")
+    t |> equal(rdec_pf_window_take(8192l, 4096l, true), 4096l, "... and whole windows after it")
+    t |> equal(rdec_pf_window_take(8318l, 4096l, true), 4096l, "an odd part of 126 rows, under the floor, stays last")
+    t |> equal(rdec_pf_window_take(4000l, 4096l, true), 4000l, "a call that fits one window is taken whole")
+    t |> equal(rdec_pf_window_take(4000l, 4096l, false), 4000l, "... with the knob off too (the control)")
 }

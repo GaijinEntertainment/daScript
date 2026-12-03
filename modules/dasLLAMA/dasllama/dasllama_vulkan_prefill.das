@@ -291,7 +291,7 @@ def private pf_dn_window_cut : int64 {
 [arch(at="../ARCHITECTURE_GPU_VULKAN_WINDOW.md#vk-prefill-dn-block")]
 def private pf_window_len(npos, w0, keys0 : int64) : int64 {
     let taps = max(g_rd.dn_dconv - 1l, 0l)
-    var wlen = min(pf_window_cap(keys0), npos - w0)
+    var wlen = rdec_pf_window_take(npos - w0, pf_window_cap(keys0), g_env_gpu.gpu_pf_odd_first)
     if (g_rd.hybrid) {
         wlen = min(wlen, pf_dn_window_cut())
     }

@@ -139,6 +139,9 @@ let private KNOB_PIECES_CAP = 128l   //! the far row's key pieces at most, as th
 def private knob_lines(gpu : GpuTierEnv; vk : VulkanEnv; reach : bool) {
     let n = reach ? 1l : 0l
     rdec_tail_cut_say(gpu, reach)
+    if (reach) {
+        rdec_pf_odd_first_say(gpu)
+    }
     resident_snaps_say(gpu.gpu_dn_snaps, reach)
     vk_attn_knobs_say(vk, 3l * n, 2l * n, false)
     vk_fa_wide_say(vk, reach)
@@ -159,6 +162,7 @@ def private knob_cases {
     mark("knobs_default")
     knob_lines(gpu, vk, true)
     gpu.gpu_pf_tail_cut = false
+    gpu.gpu_pf_odd_first = true
     gpu.gpu_dn_snaps = 9l
     vk.vk_attn_tile = 0l
     vk.vk_attn_tile_far = 0l

@@ -137,7 +137,7 @@ struct ServerArgs {
     @clarg_doc = "Worker CPU affinity: -1 = platform default (QoS on darwin, off elsewhere), 0 = off, 1 = ideal-CPU hint, 2 = hard mask (DAS_JOBQUE_AFFINITY env overrides)"
     affinity : int = -1
 
-    @clarg_doc = "Prefill chunk in tokens while a stream is decoding: decode stalls at most this many per tick (default: the serving backend's - 64 on the CPU, 512 on a discrete GPU, a whole 4096-row window on Metal)"
+    @clarg_doc = "Prefill chunk in tokens while a stream is decoding: decode stalls at most this many per tick (default: the serving backend's - 64 on the CPU, a whole 4096-row window on a GPU)"
     chunk : int
 
     @clarg_doc = "Prefill chunk in tokens while no stream is decoding, never under --chunk (default: the serving backend's - on a GPU the wider of 2048 and the driver's prompt window, 512 on the CPU)"

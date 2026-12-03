@@ -872,6 +872,22 @@ def public set_rdec_prefill_tail_cut(on : bool) {
 
 def public rdec_prefill_tail_cut() : bool => g_rdec_pf_tail_cut && g_env_gpu.gpu_pf_tail_cut
 
+//! The rows a prefill call's next window takes of the `left` it still owes, a window holding `window` at most: whole windows
+//! first and the odd part last, or under `DASLLAMA_GPU_PF_ODD_FIRST` (`odd_first`) the odd part first where it is
+//! `PF_WINDOW_MIN` rows or more - a shorter one stays last, where a window's rows may be under the chain's tile
+def public rdec_pf_window_take(left, window : int64; odd_first : bool) : int64 {
+    return min(left, window) if (!odd_first || left <= window || window <= 0l)
+    let odd = left % window
+    return odd >= PF_WINDOW_MIN ? odd : window
+}
+
+//! DASLLAMA_GPU_PF_ODD_FIRST said at a driver's load: nothing where the knob stands off in `env`
+def public rdec_pf_odd_first_say(env : GpuTierEnv) {
+    if (env.gpu_pf_odd_first) {
+        to_log(LOG_INFO, "dasLLAMA: DASLLAMA_GPU_PF_ODD_FIRST=1 - a prefill call past the prompt window runs its odd part as the first window where it is {PF_WINDOW_MIN} rows or more (unset it for whole windows first)\n")
+    }
+}
+
 //! DASLLAMA_GPU_PF_TAIL_CUT=0 said at a driver's load on a model with a shared-K/V tail (`tail`): nothing where the knob
 //! stands on in `env` or the model has no tail to cut
 def public rdec_tail_cut_say(env : GpuTierEnv; tail : bool) {

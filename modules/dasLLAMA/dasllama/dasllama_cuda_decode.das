@@ -6162,7 +6162,7 @@ def private crd_prefill_windows(var r : CudRdec; cos_batch : array<float>; segs 
     crd_cap_win_room(r, npos, hidden)
     var w0 = 0l
     while (w0 < npos) {
-        let wlen = min(r.pf_np, npos - w0)
+        let wlen = rdec_pf_window_take(npos - w0, r.pf_np, g_env_gpu.gpu_pf_odd_first)
         let last = w0 + wlen >= npos
         r.pf_wlen = wlen
         rdec_window_segs(segs, w0, wlen, g_crd_wsegs)
