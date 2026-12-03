@@ -83,7 +83,10 @@ array element, an argument and a result of a function or a block like any other 
 takes one scalar per lane; the scalars are of the lane type. ``v[i]`` reads and writes one lane.
 Two wide vectors of one type support ``+ - * /``, unary minus, ``==`` and ``!=``. Integer lanes
 wrap, and an integer division by zero panics. Swizzles work as on other vectors and yield at
-most four lanes (``v.s7``, ``v.lo``, ``v.s7531``). There is no compound assignment and there
+most four lanes (``v.s7``, ``v.s7531``, ``v.lo`` of an 8-lane vector); the one wider result is
+the low or the high half of a 16-lane vector (``.lo``, ``.hi``, or the same eight lanes as
+digits), which is the 8-lane vector of the same lane type and can be stored into. There is no
+compound assignment and there
 are no mixed vector-scalar forms. ``vfloat4``, ``vint4`` and ``vuint4`` are aliases of ``float4``,
 ``int4`` and ``uint4``, so code written over a lane count names all three widths alike.
 

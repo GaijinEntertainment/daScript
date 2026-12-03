@@ -2417,6 +2417,9 @@ namespace das
             bool seq = TypeDecl::isSequencialMask(expr->fields);
             if (seq && expr->value->type->ref) {
                 setE(expr, sv_trySimulate(expr, 0, expr->type));
+            } else if ( expr->type->isWideVectorType() ) {
+                setE(expr, context.code->makeNode<SimNode_SwizzleWideToWide>(at, getE(expr->value),
+                    expr->fields.data(), uint8_t(expr->fields.size())));
             } else if ( expr->value->type->isWideVectorType() ) {
                 setE(expr, context.code->makeNode<SimNode_SwizzleWide>(at, getE(expr->value),
                     expr->fields.data(), uint8_t(expr->fields.size())));

@@ -815,6 +815,17 @@ namespace das {
         V_END();
     }
 
+    SimNode * SimNode_SwizzleWideToWide::visit ( SimVisitor & vis ) {
+        const char * hex = "0123456789abcdef";
+        char lanes[17] = { 0 };
+        for ( int i=0; i!=count; ++i ) lanes[i] = hex[fields[i]];
+        V_BEGIN();
+        V_OP(SwizzleWideToWide);
+        V_SUB(value);
+        V_ARG(lanes);
+        V_END();
+    }
+
     SimNode * SimNode_InvokeWide::visit ( SimVisitor & vis ) {
         V_BEGIN();
         V_OP(InvokeWide);

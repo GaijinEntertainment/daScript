@@ -926,6 +926,56 @@ def test_wide_swizzle(t : T?) {
     }
 }
 
+def private sum_ends_f8(v : vfloat8) : float => v[0] + v[7]
+
+[test(description = "The .lo and .hi of a 16-lane wide vector are 8-lane wide vectors: read from a variable and from a value that has no storage, passed by value and by reference, and stored into on a variable without touching the other half.")]
+def test_wide_half_swizzle(t : T?) {
+    var a : vfloat16
+    var b : vint16
+    var u : vuint16
+    fill_f(a, 3.0)
+    fill_i(b, 100)
+    fill_u(u, 7u)
+    t |> run("of a variable") @(t : T?) {
+        let lo : vfloat8 = a.lo
+        let hi : vfloat8 = a.hi
+        t |> success(holds_f(lo, 3.0))
+        t |> success(holds_f(hi, 11.0))
+        t |> success(holds_i(b.lo, 100))
+        t |> success(holds_i(b.hi, 108))
+        t |> success(holds_u(u.hi, 15u))
+        t |> equal(a.s89abcdef == hi, true)
+        t |> equal(a.hi.lo, float4(11.0, 12.0, 13.0, 14.0))
+        t |> equal(sum_ends_f8(a.hi), 29.0)
+        t |> equal("{b.hi}", "108,109,110,111,112,113,114,115")
+    }
+    t |> run("of a value") @(t : T?) {
+        let lo = (a + a).lo
+        let hi = same_fast(b).hi
+        t |> equal(lo == make_f8(3.0) + make_f8(3.0), true)
+        t |> success(holds_i(hi, 108))
+        t |> equal((u + u).hi[7], 44u)
+        t |> equal((a + a).hi.s7, 36.0)
+        t |> equal(sum_ends_f8((a + a).lo), 26.0)
+    }
+    t |> run("stored into") @(t : T?) {
+        var w = a
+        w.hi = make_f8(50.0)
+        t |> success(holds_f(w.lo, 3.0))
+        t |> success(holds_f(w.hi, 50.0))
+        w.lo = w.hi
+        t |> success(holds_f(w.lo, 50.0))
+        fill_f(w.hi, 70.0)
+        t |> equal(w[8], 70.0)
+        t |> equal(w[15], 77.0)
+        t |> equal(w[7], 57.0)
+        w.lo = (a + a).hi
+        t |> equal(w[0], 22.0)
+        t |> equal(w[7], 36.0)
+        t |> equal(w[8], 70.0)
+    }
+}
+
 [test(description = "A whole wide vector prints as its lanes joined by commas through a string builder and sprint, comes back unchanged from debug, hashes equal only when every lane is equal, and survives a binary save and load, from a variable and from a value that has no storage.")]
 def test_wide_as_any_value(t : T?) {
     var a : vint8

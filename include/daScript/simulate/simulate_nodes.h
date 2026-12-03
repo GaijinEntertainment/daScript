@@ -3163,6 +3163,25 @@ SIM_NODE_AT_WIDE(Float, float)
         uint32_t size;
     };
 
+    // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-operations
+    struct DAS_CC_API SimNode_SwizzleWideToWide : SimNode_WideValue {
+        SimNode_SwizzleWideToWide ( const LineInfo & at, SimNode * rv, const uint8_t * fi, uint8_t cnt )
+            : SimNode_WideValue(at), value(rv), count(cnt) {
+            for ( int i = 0; i != 16; ++i ) fields[i] = i < cnt ? fi[i] : 0;
+        }
+        virtual SimNode * visit ( SimVisitor & vis ) override;
+        virtual void evalTo ( Context & context, char * dst ) override {
+            DAS_PROFILE_NODE
+            alignas(16) uint32_t lanes[16];
+            value->evalTo(context, (char *) lanes);
+            uint32_t * picked = (uint32_t *) dst;
+            for ( int i = 0; i != count; ++i ) picked[i] = lanes[fields[i]];
+        }
+        SimNode *   value;
+        uint8_t     fields[16];
+        uint8_t     count;
+    };
+
     struct DAS_CC_API SimNode_DiscardWide : SimNode {
         SimNode_DiscardWide ( const LineInfo & at, SimNode * s )
             : SimNode(at), subexpr(s) {}
