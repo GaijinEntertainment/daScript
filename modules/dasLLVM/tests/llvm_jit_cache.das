@@ -475,6 +475,17 @@ def test_salt_folds_layouts(t : T?) {
         t |> success(on != off)
         t |> equal(on, salt(layouts))
     }
+    t |> run("each fastcall depth cap is another salt, and no cap is the uncapped salt") @(t : T?) {
+        let uncapped = salt(layouts)
+        g_jit_max_fast_call_depth = 64u
+        let cap64 = salt(layouts)
+        g_jit_max_fast_call_depth = 65u
+        let cap65 = salt(layouts)
+        g_jit_max_fast_call_depth = 0u
+        t |> success(cap64 != uncapped)
+        t |> success(cap65 != cap64)
+        t |> equal(uncapped, salt(layouts))
+    }
 }
 
 def private folder_entries(folder : string) : array<string> {

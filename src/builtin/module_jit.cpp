@@ -822,6 +822,7 @@ namespace das {
             addConstant<uint32_t>(*this, "CONTEXT_OFFSET_OF_SHARED", uint32_t(uint32_t(offsetof(Context, shared))));
             static_assert(offsetof(Context, tempStringBusy)==offsetof(Context, tempStringWanted)+1, "the JIT arms both with one store");
             addConstant<uint32_t>(*this, "CONTEXT_OFFSET_OF_TEMP_STRING_WANTED", uint32_t(uint32_t(offsetof(Context, tempStringWanted))));
+            addConstant<uint32_t>(*this, "CONTEXT_OFFSET_OF_FAST_CALL_DEPTH", uint32_t(offsetof(Context, fastCallDepth)));
             // lets make sure its all aot ready
             verifyAotReady();
         }

@@ -161,6 +161,8 @@ let public JIT_HOST_FAST_INTEGER_MOD : bool = DAS_FAST_INTEGER_MOD
 //! opts a function in regardless, `[hint(no_strict_aliasing)]` out
 var public g_jit_strict_aliasing = true
 
+var public g_jit_max_fast_call_depth = 0u
+
 let public JIT_STRICT_ALIASING_ATTR = "das-strict-aliasing"
 let public JIT_NO_STRICT_ALIASING_ATTR = "das-no-strict-aliasing"
 
@@ -749,6 +751,10 @@ def public jit_env_salt(opt_level : int; size_level : int; emit_prologue : bool;
     h = (h ^ (g_jit_fast_math ? 1ul : 0ul)) * JIT_FNV_PRIME   // fast-math changes codegen → distinct cache
     h = (h ^ (JIT_HOST_FAST_INTEGER_MOD ? 1ul : 0ul)) * JIT_FNV_PRIME
     h = (h ^ (g_jit_strict_aliasing ? 1ul : 0ul)) * JIT_FNV_PRIME
+    if (g_jit_max_fast_call_depth != 0u) {
+        h = (h ^ uint64(g_jit_max_fast_call_depth)) * JIT_FNV_PRIME
+        h = (h ^ uint64(CONTEXT_OFFSET_OF_FAST_CALL_DEPTH)) * JIT_FNV_PRIME
+    }
     h = (h ^ uint64(int(g_jit_wrappers))) * JIT_FNV_PRIME
     h = (h ^ ((sanitize.address ? 1ul : 0ul) | (sanitize.undefined ? 2ul : 0ul) | (JIT_HOST_ASAN ? 4ul : 0ul))) * JIT_FNV_PRIME
     // split-built and monolith DLLs differ in inlining — never share a cache entry (bool only: partition count is data-driven)
@@ -1637,6 +1643,9 @@ def public make_jit_plan(prog : Program?; var ctx : Context?; announce : bool; c
     // that unless the program says otherwise; `options fast_math` still wins either way
     g_jit_fast_math = (prog._options |> find_arg("fast_math") ?as tBool ?? (prog.policies.fast_math || HOST_FAST_MATH)) || (prog._options |> find_arg("_jit_fast_math") ?as tBool ?? false)
     g_jit_strict_aliasing = prog._options |> find_arg("strict_aliasing") ?as tBool ?? true
+    let policy_cap = int(prog.policies.max_fast_call_depth)
+    let option_cap = prog._options |> find_arg("max_fast_call_depth") ?as tInt ?? policy_cap
+    g_jit_max_fast_call_depth = uint(option_cap)
     g_jit_wrappers = jit_wrappers_of(cli_opts.wrappers |> unwrap_or(""),
         jit_mode_wrappers(plan.emit_aot_object || plan.aot_host, plan.gen_exe), announce)
     resolve_static_option(plan, cli_opts, announce)

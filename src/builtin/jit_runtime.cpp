@@ -612,6 +612,7 @@ extern "C" {
         if ( strcmp(slot,"stopFlags")==0 ) return uint32_t(offsetof(Context, stopFlags));
         if ( strcmp(slot,"evalTop")==0 ) return uint32_t(offsetof(Context, stack) + offsetof(StackAllocator, evalTop));
         if ( strcmp(slot,"tempStringWanted")==0 ) return uint32_t(offsetof(Context, tempStringWanted));
+        if ( strcmp(slot,"fastCallDepth")==0 ) return uint32_t(offsetof(Context, fastCallDepth));
         DAS_FATAL_ERROR("jit: unknown context offset slot %s\n", slot);
         return uint32_t(-1);
     }

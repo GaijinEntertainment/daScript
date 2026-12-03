@@ -27,6 +27,8 @@ enum public JitRuntime {
     jit_epilogue
     jit_half_to_float
     jit_float_to_half
+    jit_enter_fast_call
+    jit_leave_fast_call
 }
 
 //! calls runtime helper `fn`, defining its body into g_mod on the module's first call
@@ -48,6 +50,8 @@ def private define_jit_runtime_helper(fn : JitRuntime) : LLVMOpaqueValue? {
     if (fn == JitRuntime.jit_prologue) return define_prologue(name)
     if (fn == JitRuntime.jit_half_to_float) return define_half_to_float(name)
     if (fn == JitRuntime.jit_float_to_half) return define_float_to_half(name)
+    if (fn == JitRuntime.jit_enter_fast_call) return define_enter_fast_call(name)
+    if (fn == JitRuntime.jit_leave_fast_call) return define_leave_fast_call(name)
     return define_epilogue(name)
 }
 
@@ -125,6 +129,26 @@ def private define_prologue(name : string) : LLVMOpaqueValue? {
         for (i, v in range(5), fixed_array(ir(LLVMConstNull(g_prim_t.LLVMVoidPtrType())), arg(0), arg(1), arg(2), is_jit)) {
             store(field(newTop, pt, i), v)
         }
+    }
+}
+
+def private fast_call_depth_offset() : Ir =>
+    ir(context_offset_value(ir_builder(), "fastCallDepth", CONTEXT_OFFSET_OF_FAST_CALL_DEPTH))
+
+def private define_enter_fast_call(name : string) : LLVMOpaqueValue? {
+    let fn_type = jit_fn_type($(message : void?; cap : int; ctx, at : void?) : void {})
+    return ir_function(name, fn_type, 2, 3) {
+        let depthP = offset(arg(2), fast_call_depth_offset())
+        let depth = load32(depthP) + ir(1u)
+        store(depthP, depth)
+        throw_if(above(depth, arg(1)), arg(0))
+    }
+}
+
+def private define_leave_fast_call(name : string) : LLVMOpaqueValue? {
+    return ir_function(name, jit_fn_type($(ctx : void?) : void {}), 0, -1) {
+        let depthP = offset(arg(0), fast_call_depth_offset())
+        store(depthP, load32(depthP) - ir(1u))
     }
 }
 
