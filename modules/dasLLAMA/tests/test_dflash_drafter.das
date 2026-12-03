@@ -36,6 +36,7 @@ require _resident_feed   // resident_trunk, load_resident_at: the discrete homes
 require _cpu_gpu_model   // with_cpu_and_gpu_model, the forms: the 27B trunk's block
 require _parity_cells   // the parity cells the block's parity knob reaches (`_::`): the 27B trunk's model_specs parity row on its block
 require dasllama/dasllama_gpu_resident   // moe_gpu_resident_verifies: the discrete walks' verifies on the resident driver
+require dasllama/dasllama_gpu_tier   // RdecSpec, rdec_spec_plan, rdec_drafter_need: what the speculation ask left the plan
 require ?vulkan dasllama/dasllama_vulkan_dflash   // nolint:STYLE030,LINT019 - the Vulkan arm registers at init
 require ?cuda dasllama/dasllama_cuda_dflash   // nolint:STYLE030,LINT019 - the CUDA arm registers at init
 require _kernel_census   // nolint:STYLE030,LINT019 - kernel_census_reset_metal, inside the das_metal halves
@@ -471,6 +472,37 @@ def test_dflash_image_lanes(t : T?) {
     for (lane in fixed_array(DFLASH_LANE_CPU, DFLASH_LANE_METAL, DFLASH_LANE_VULKAN, DFLASH_LANE_CUDA)) {
         remove(image_path_for(p, lane))
     }
+    remove(p)
+}
+
+[test(description = "A block drafter's device need, off a synthesized whole DFlash2 file on the CUDA lane: the planes-and-rows term holds more than the lane's planes, a session's ring is two planes of the layout's bytes, a hundred dense slots adding a hundred positions' bytes; and the speculation ask plans the head's rounds, nothing, or - a drafter named with no discrete home asked - the drafter's round with nothing sized")]
+def test_dflash_device_need(t : T?) {
+    return if (!arm_on(t, "dflash-image"))
+    let p = synth_dflash_file("need_dflash.gguf")
+    var mints = 0l
+    var dev <- mint_lane(p, DFLASH_LANE_CUDA, mints)
+    t |> success(dev.ok, "the whole drafter loads on the CUDA lane: '{dev.why}'")
+    if (dev.ok) {
+        dflash_ring_layout(dev, true)
+        let need = dflash_device_need(dev)
+        let planes = long_length(dev.dq) + long_length(dev.ds) + long_length(dev.book_q) + long_length(dev.book_s)
+        t |> success(planes > 0l && need.fixed > planes, "the planes-and-rows term holds the lane's planes and the pass's rows past them ({need.fixed} over {planes})")
+        t |> equal(need.ring_base, 2l * dflash_ring_bytes(dev, 0l, DFLASH_DEVICE_ROWS), "a session's ring with no dense slot: the K and the V plane")
+        t |> equal(need.ring_base + 100l * need.ring_pos, 2l * dflash_ring_bytes(dev, 100l, DFLASH_DEVICE_ROWS), "a hundred dense slots add a hundred positions' bytes")
+    }
+    delete dev
+    let spec0 = rdec_spec_plan()
+    let need0 = rdec_drafter_need()
+    set_gpu_resident_speculation_(true)
+    t |> equal(rdec_spec_plan(), RdecSpec.nextn, "no drafter named, the head taken: the head's rounds")
+    set_gpu_resident_speculation_(false)
+    t |> equal(rdec_spec_plan(), RdecSpec.none, "no drafter named, no head taken: nothing speculates")
+    if (!gpu_want_arms_tier()) {
+        set_gpu_resident_speculation_(false, p)
+        t |> success(rdec_spec_plan() == RdecSpec.drafter && rdec_drafter_need().fixed == 0l, "a drafter named with no discrete home asked: its round planned, nothing sized")
+    }
+    set_rdec_spec_plan(spec0, need0)
+    remove(image_path_for(p, DFLASH_LANE_CUDA))
     remove(p)
 }
 

@@ -103,9 +103,13 @@ def private cud_weight_budget : int64 {
     return 0l if (!cud_init())
     let dry = cud_dry_budget()   // a mint's dry walk plans against the lane identity's cap, not the free memory left beside what this process holds
     let pin = gpu_want_vram_mb()
-    let room = dry > 0l ? dry : (pin > 0l ? pin * 1_000_000l : int64(cuda_device_free_memory()) - CUD_VRAM_HEADROOM)
+    let room = dry > 0l ? dry : (pin > 0l ? pin * 1_000_000l : int64(cuda_device_free_memory()) - CUD_VRAM_HEADROOM + cud_drafter_held())
     return max(room - cud_stream_carve(), 0l)
 }
+
+//! the attached block drafter's bytes on the card where the plan charges the drafter itself (`RdecSpec.drafter`): the free
+//! bytes already miss them, and a re-arm's plan would charge them twice
+def private cud_drafter_held : int64 => rdec_spec_plan() == RdecSpec.drafter ? rdec_drafter_landed() : 0l
 
 def private cud_plane_bytes(n, rows : int64; fmt : int) : int64 {
     return 0l if (!kq_rows_ok(n, fmt))

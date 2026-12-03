@@ -2652,6 +2652,45 @@ def public set_moe_gpu_stream_need(bytes : int64) {
 
 def public moe_gpu_stream_need() : int64 => g_moe_gpu_stream_need
 
+//! what speculates on the models loaded next, as the resident plan reads it (`set_rdec_spec_plan`)
+enum RdecSpec {
+    unsaid   //! no ask: a model's own NextN head takes its depth's verify rows, a trunk with no head a block drafter's widest
+    none     //! nothing speculates: the load prepares no verify rows
+    nextn    //! the model's own NextN head, at its depth
+    drafter  //! a block drafter: its round's widest rows, and its device bytes where the ask sized them
+}
+
+//! a block drafter's bytes on a discrete home, as the resident plan sets them aside: `fixed` whatever the context - its planes
+//! and a pass's rows - and a region's context ring, `ring_base` plus `ring_pos` a position; all 0 = not sized
+struct RdecDrafterNeed {
+    fixed : int64
+    ring_base : int64
+    ring_pos : int64
+}
+
+var private g_rdec_spec = RdecSpec.unsaid
+var private g_rdec_drafter_need = RdecDrafterNeed()
+var private g_rdec_drafter_landed = 0l
+
+//! The loads that follow are planned for `spec`; under `RdecSpec.drafter`, `need` is the drafter's device bytes where the caller
+//! sized them (`dflash_device_need`)
+def public set_rdec_spec_plan(spec : RdecSpec; need : RdecDrafterNeed = RdecDrafterNeed()) {
+    g_rdec_spec = spec
+    g_rdec_drafter_need = need
+}
+
+def public rdec_spec_plan() : RdecSpec => g_rdec_spec
+
+def public rdec_drafter_need() : RdecDrafterNeed => g_rdec_drafter_need
+
+//! the bytes the attached block drafter's arm holds on the device (0 = none attached there): a home whose budget reads the
+//! device's free bytes hands them back to a plan that charges the drafter itself
+def public set_rdec_drafter_landed(bytes : int64) {
+    g_rdec_drafter_landed = bytes
+}
+
+def public rdec_drafter_landed() : int64 => g_rdec_drafter_landed
+
 var private g_moe_gpu_dat_need = 0l
 
 def public moe_gpu_dat_need() : int64 => g_moe_gpu_dat_need

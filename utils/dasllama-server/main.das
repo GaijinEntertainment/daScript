@@ -1327,13 +1327,14 @@ def init() {   // nolint:STYLE037,STYLE038 — boot sequence: the knobs are orde
                 continue
             }
             let slot_drafter = boot_slot_drafter(ent, i == def_idx, g_cfg.drafter)
+            let slot_mtp = ent.mtp >= 0 ? ent.mtp : mtp_setting(cfg_sourced("mtp"), g_cfg.mtp)
             if (gpu_is_discrete(gpu)) {
                 if (ent.backend != "cpu") {
                     gpu_slot_load_begin()
                 }
                 set_gpu_tier_want(ent.backend != "cpu" ? slot_want : GpuTierWant())   // zero want: loads CPU-only
                 gpu_residency_ask(ent.streams > 0 ? int64(ent.streams) : streams, ectx, pick_kv_dtype(empty(ent.kv_dtype) ? g_cfg.kv_dtype : ent.kv_dtype),
-                                  !empty(slot_drafter))
+                                  slot_takes_head(slot_mtp, slot_drafter), slot_drafter)
             }
             print("loading {ent.path} ...\n")
             if (!empty(g_cfg.mtp_accept)) {
@@ -1349,7 +1350,6 @@ def init() {   // nolint:STYLE037,STYLE038 — boot sequence: the knobs are orde
             apply_rope_scaling(g_cfg.rope_scaling, g_cfg.rope_scale, int64(g_cfg.yarn_orig_ctx))
             apply_rope_scaling(ent.rope_scaling, ent.rope_scale, int64(ent.yarn_orig_ctx))
             let head_pinned = pin_catalog_head(ent.path)
-            let slot_mtp = ent.mtp >= 0 ? ent.mtp : mtp_setting(cfg_sourced("mtp"), g_cfg.mtp)
             var m <- slot_load_model(ent.path, pick_quant(!empty(ent.quant) ? ent.quant : g_cfg.quant), ent.backend, slot_takes_head(slot_mtp, slot_drafter))
             if (head_pinned) {
                 unpin_catalog_head()   // the pin named this slot's head; the next slot resolves its own

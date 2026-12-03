@@ -253,7 +253,8 @@ struct ModelSlot {
     gpu_ask_streams : int64        //! the K/V regions and the context this slot's load asked the whole-model driver for:
     gpu_ask_ctx : int64             //! the engine keeps one process-wide ask, so a rearm restores the slot's own first
     gpu_ask_kv : KVDtype = KVDtype.f16   //! the K/V codec this slot's load asked the device mirror in
-    gpu_ask_block_rounds : bool    //! this slot's load asked the driver to prepare a block drafter's round
+    gpu_ask_nextn : bool = true    //! this slot's load took the model's NextN head: it speculates through it where no drafter is named
+    gpu_ask_drafter : string       //! the block drafter file this slot's load named to the driver's plan ("" = none)
     resident_decline : string               //! why the whole-model GPU driver does not serve this slot (its decline, with the remedy where one exists); "" when it does, or no GPU was asked for
     is_default : bool
     last_used : int64
@@ -453,7 +454,8 @@ def add_model(var m : Model; name : string; opts : SlotOpts = SlotOpts(); path :
     slot.gpu_ask_streams = g_gpu_ask_streams
     slot.gpu_ask_ctx = g_gpu_ask_ctx
     slot.gpu_ask_kv = g_gpu_ask_kv
-    slot.gpu_ask_block_rounds = g_gpu_ask_block_rounds
+    slot.gpu_ask_nextn = g_gpu_ask_nextn
+    slot.gpu_ask_drafter = g_gpu_ask_drafter
     slot_clamp_ctx_to_region(slot)
     // the load's arm outcome (routing marks + resident-driver state) belongs to THIS slot:
     // capture it, so two models' offset-keyed marks never mix. Whichever slot is stepped gets
@@ -534,17 +536,20 @@ def private uninstall_slot_marks() {
 var private g_gpu_ask_streams = 0l
 var private g_gpu_ask_ctx = 0l
 var private g_gpu_ask_kv = KVDtype.f16
-var private g_gpu_ask_block_rounds = false
+var private g_gpu_ask_nextn = true
+var private g_gpu_ask_drafter = ""
 
 //! before the load or rearm: a K/V region per stream of `ctx` positions, asked whole when `ctx` > 0 (0 = the model's own, shortened
-//! to the card's room), held in the streams' codec `kv`; `block_rounds` where the slot names a block drafter, so a model with
-//! its own NextN head prepares the drafter's whole round
-def gpu_residency_ask(streams, ctx : int64; kv : KVDtype = KVDtype.f16; block_rounds : bool = false) {
+//! to the card's room), held in the streams' codec `kv`, and what speculates on the slot, which the driver's plan holds room
+//! for and no more - the block drafter file `drafter` where the slot names one, else the model's NextN head where its load
+//! takes it (`nextn`, `slot_takes_head`), else nothing
+def gpu_residency_ask(streams, ctx : int64; kv : KVDtype = KVDtype.f16; nextn : bool = true; drafter : string = "") {
     g_gpu_ask_streams = streams
     g_gpu_ask_ctx = ctx
     g_gpu_ask_kv = kv
-    g_gpu_ask_block_rounds = block_rounds
-    set_gpu_resident_block_rounds(block_rounds)
+    g_gpu_ask_nextn = nextn
+    g_gpu_ask_drafter = drafter
+    set_gpu_resident_speculation(nextn, drafter)
     set_gpu_resident_regions(streams)
     set_gpu_ctx_max(ctx)
     set_gpu_ctx_strict(gpu_ctx_asked_whole(ctx))
@@ -553,7 +558,7 @@ def gpu_residency_ask(streams, ctx : int64; kv : KVDtype = KVDtype.f16; block_ro
 
 //! the residency ask slot `s`'s load made, asked again: the engine keeps one process-wide ask, so a re-arm restores the slot's own
 def slot_residency_ask(s : ModelSlot) {
-    gpu_residency_ask(s.gpu_ask_streams, s.gpu_ask_ctx, s.gpu_ask_kv, s.gpu_ask_block_rounds)
+    gpu_residency_ask(s.gpu_ask_streams, s.gpu_ask_ctx, s.gpu_ask_kv, s.gpu_ask_nextn, s.gpu_ask_drafter)
 }
 
 def private slot_clamp_ctx_to_region(var slot : ModelSlot) {
@@ -3169,7 +3174,7 @@ def private handle_model_load(req : FrontReq; var resp : Reply) : http_status { 
     var m = Model()
     var failure = ""
     if (!cpu_only) {
-        gpu_residency_ask(g_sched_defaults.max_streams, js?["ctx"] ?? g_boot_ctx, g_sched_defaults.kv_dtype)   // a model loaded at run time takes no block drafter
+        gpu_residency_ask(g_sched_defaults.max_streams, js?["ctx"] ?? g_boot_ctx, g_sched_defaults.kv_dtype, g_sched_defaults.mtp != 0)   // a model loaded at run time takes no block drafter
     }
     var failed = catch_worker_panic(failure) {
         delete m   // fresh above; the delete licenses the move on this heap (PERF030)

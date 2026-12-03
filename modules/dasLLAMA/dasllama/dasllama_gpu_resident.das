@@ -760,7 +760,8 @@ struct ResidentPlan {
     weight_bytes : int64
     kv_bytes : int64
     kv_ring_bytes : int64   //!< the part of `kv_bytes` the sliding layers' rings hold, whatever the context
-    scratch_bytes : int64   //!< the driver's own device scratch (prefill window + decode smalls)
+    scratch_bytes : int64   //!< the driver's own device scratch (prefill window + decode smalls), and `drafter_bytes`
+    drafter_bytes : int64   //!< the part of `scratch_bytes` set aside for the block drafter a speculation ask sized: its planes, a pass's rows and every region's ring at the context
     headroom_bytes : int64  //!< desktop slack the auto arm leaves unfilled (0 when VRAM is pinned, or when the OS budget answers)
     budget_bytes : int64
     usable_bytes : int64    //!< what the plan may fill: the budget minus the headroom, capped by the room the OS reports when it answers and no pin overrides
@@ -972,9 +973,17 @@ def private resident_routed_layers(t : Model) : int64 => t.config.n_layers + (re
 [arch(at="../ARCHITECTURE_GPU_VULKAN_NROW.md#nrow-verify-command")]
 def private rdec_verify_rows_want(t : Model) : int64 {
     return 0l if (!rdec_verify_installed())
-    return (g_rdec_block_rounds_want ? MTP_MAX_ROWS : mtp_depth_nextn_discrete() + 1l) if (resident_head_on(t))
-    //! a trunk with no head of its own: a block drafter attached past the load asks rows with no head row, to the round's widest
-    return (t.config.n_layer_nextn == 0l && rdec_verify_plain()) ? MTP_MAX_ROWS : 0l
+    return verify_rows_planned(rdec_spec_plan(), resident_head_on(t), t.config.n_layer_nextn == 0l && rdec_verify_plain(), mtp_depth_nextn_discrete() + 1l)
+}
+
+//! The verify rows a load prepares under the speculation asked: none under `RdecSpec.none`; with the model's head homed
+//! (`head`) the round's widest for a block drafter, else the head's depth plus one (`depth_rows`); on a trunk with no head
+//! the widest where the home steps a block drafter's rows with no head row (`plain`), unless the ask is the head's alone.
+//! Non-private: the serving declines' tests hold it
+def verify_rows_planned(spec : RdecSpec; head, plain : bool; depth_rows : int64) : int64 {
+    return 0l if (spec == RdecSpec.none)
+    return (spec == RdecSpec.drafter ? MTP_MAX_ROWS : depth_rows) if (head)
+    return (spec != RdecSpec.nextn && plain) ? MTP_MAX_ROWS : 0l
 }
 
 [arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command")]
@@ -1438,7 +1447,8 @@ def resident_plan(t : Model; seq_cap : int64; kdt, vdt : KVDtype; hot_cap : int6
     let (krow, vrow) = resident_kv_row_bytes(t, kdt, vdt)
     p.kv_bytes = resident_mirror_bytes(t, seq_cap, kdt, g_rdec_regions_want)
     p.kv_ring_bytes = resident_ring_bytes(t, seq_cap, kdt, g_rdec_regions_want)
-    p.scratch_bytes = rdec_scratch_bytes(t) + resident_shadow_bytes(t, seq_cap, kdt)
+    p.drafter_bytes = rdec_drafter_bytes(seq_cap)
+    p.scratch_bytes = rdec_scratch_bytes(t) + resident_shadow_bytes(t, seq_cap, kdt) + p.drafter_bytes
     fill_plan_room(p)
     let n_moe = resident_moe_layers(t)
     p.host_layers = host_layers >= 0l ? min(host_layers, n_moe) : (resident_hc_routed(c) ? n_moe : 0l)
@@ -1470,7 +1480,7 @@ def resident_plan(t : Model; seq_cap : int64; kdt, vdt : KVDtype; hot_cap : int6
     if (!p.fits) {
         p.memory = true
         // a shorter context is the remedy that actually works — weights are fixed, KV is not
-        let cap_fit = (krow + vrow) > 0l ? resident_fit_ctx(p, seq_cap, resident_shadow_pos_bytes(t, kdt)) : 0l
+        let cap_fit = (krow + vrow) > 0l ? resident_fit_ctx(p, seq_cap, resident_ctx_pos_bytes(t, kdt)) : 0l
         var room = ""
         if (p.others_bytes > 0l) {
             room = " - other processes hold {p.others_bytes >> 20l} MB of the card"
@@ -1506,7 +1516,7 @@ def private resident_plan_trace(p : ResidentPlan; seq_cap : int64) {
     return if (!g_env_gpu.gpu_prof)
     let carve = moe_gpu_stream_ring() ? "the ring" : "a whole layer"
     let verdict = p.fits ? "fits" : "does not fit"
-    to_log(LOG_INFO, "resident plan at ctx {seq_cap}: budget {p.budget_bytes >> 20l} MB after the stream carve of {moe_gpu_stream_need() >> 20l} MB ({carve}), usable {p.usable_bytes >> 20l}, weights {p.weight_bytes >> 20l}, kv {p.kv_bytes >> 20l}, scratch {p.scratch_bytes >> 20l}, pool {p.hot_slots} slots {p.hot_bytes >> 20l} MB, host layers {p.host_layers}, {verdict}\n")
+    to_log(LOG_INFO, "resident plan at ctx {seq_cap}: budget {p.budget_bytes >> 20l} MB after the stream carve of {moe_gpu_stream_need() >> 20l} MB ({carve}), usable {p.usable_bytes >> 20l}, weights {p.weight_bytes >> 20l}, kv {p.kv_bytes >> 20l}, scratch {p.scratch_bytes >> 20l} (a block drafter's {p.drafter_bytes >> 20l} in it), pool {p.hot_slots} slots {p.hot_bytes >> 20l} MB, host layers {p.host_layers}, {verdict}\n")
 }
 
 //! the mirror codec asked, the knob that asked it by the spelling a user sets, and why an ask the mirror cannot arm became f16
@@ -1552,6 +1562,22 @@ def private resident_shadow_bytes(t : Model; seq_cap : int64; dt : KVDtype) : in
 
 //! the shadow's bytes a position: both sides' rows of one layer as halves; 0 under a scalar codec
 def private resident_shadow_pos_bytes(t : Model; dt : KVDtype) : int64 => kv_block_codec(dt) ? 2l * resident_attn_maxima(t.config).kvd * 2l : 0l
+
+//! the scratch bytes a position of context costs: the block codec's shadow rows, and the ring of the block drafter the load sets room aside for
+def private resident_ctx_pos_bytes(t : Model; dt : KVDtype) : int64 => resident_shadow_pos_bytes(t, dt) + rdec_drafter_pos_bytes()
+
+//! The device bytes the load sets aside for the block drafter a speculation ask sized (`set_rdec_spec_plan`), at `seq_cap`
+//! positions a region: its planes and a pass's rows, and every region's context ring. 0 with no drafter sized.
+//! Non-private: the serving declines' tests hold it
+def rdec_drafter_bytes(seq_cap : int64) : int64 {
+    let need = rdec_drafter_need()
+    return 0l if (rdec_spec_plan() != RdecSpec.drafter || need.fixed <= 0l)
+    return need.fixed + g_rdec_regions_want * (need.ring_base + seq_cap * need.ring_pos)
+}
+
+//! ... and what a position of context adds to them
+def rdec_drafter_pos_bytes() : int64
+    => rdec_spec_plan() == RdecSpec.drafter && rdec_drafter_need().fixed > 0l ? g_rdec_regions_want * rdec_drafter_need().ring_pos : 0l
 
 //! the context `p`, planned at `seq_cap` and past its room, shortens to: the room past the weights, the pool and the scratch
 //! that does not scale, over the mirror's and the shadow's (`shadow_pos`) bytes a position, one part in eight left as slack
@@ -1638,7 +1664,7 @@ def resident_plan_pick(t : Model; rkdt : KVDtype; var seq_cap : int64&; announce
         plan = resident_plan(t, seq_cap, rkdt, rkdt, HOT_SLOTS_AUTO, host_want)
     }
     if (!plan.fits && plan.weight_bytes > 0l && plan.kv_bytes > 0l) {
-        let fit_ctx = resident_fit_ctx(plan, seq_cap, resident_shadow_pos_bytes(t, rkdt))
+        let fit_ctx = resident_fit_ctx(plan, seq_cap, resident_ctx_pos_bytes(t, rkdt))
         if (fit_ctx >= rdec_min_ctx()) {
             seq_cap = fit_ctx
             room_bound = true
@@ -1650,7 +1676,7 @@ def resident_plan_pick(t : Model; rkdt : KVDtype; var seq_cap : int64&; announce
             plan = resident_plan_host_layers(t, rkdt, seq_cap, announce)   //! says its own count, the ask's note inside it
             host_said = true
             if (!plan.fits && !rdec_ctx_asked_whole() && plan.weight_bytes > 0l && plan.kv_bytes > 0l) {
-                let host_ctx = resident_fit_ctx(plan, seq_cap, resident_shadow_pos_bytes(t, rkdt))
+                let host_ctx = resident_fit_ctx(plan, seq_cap, resident_ctx_pos_bytes(t, rkdt))
                 if (host_ctx >= rdec_min_ctx()) {
                     seq_cap = host_ctx
                     room_bound = true
@@ -1704,7 +1730,7 @@ def private resident_hc_whole_plan(t : Model; rkdt : KVDtype; seq_cap, host_ask 
     plan = resident_plan(t, seq_cap, rkdt, rkdt, HOT_SLOTS_AUTO, 0l)
     var ctx = seq_cap
     if (!plan.fits && plan.weight_bytes > 0l && plan.kv_bytes > 0l && !rdec_ctx_asked_whole()) {
-        let fit_ctx = resident_fit_ctx(plan, seq_cap, resident_shadow_pos_bytes(t, rkdt))
+        let fit_ctx = resident_fit_ctx(plan, seq_cap, resident_ctx_pos_bytes(t, rkdt))
         if (fit_ctx >= resident_hot_floor_ctx(seq_cap, false)) {
             ctx = fit_ctx
             plan = resident_plan(t, ctx, rkdt, rkdt, HOT_SLOTS_AUTO, 0l)
@@ -1815,9 +1841,10 @@ def private resident_ctx_shortened_say(plan : ResidentPlan; asked, seq_cap : int
     let kv_per_k = seq_cap > 0l ? (plan.kv_bytes / regions) * 1000l / seq_cap >> 20l : 0l
     let each = regions > 1l ? " a region ({regions} regions, set_gpu_resident_regions - a server's streams - share the mirror)" : ""
     let hot = plan.hot_bytes > 0l ? " and the hot expert pool {plan.hot_bytes >> 20l} MB" : ""
+    let drafter = plan.drafter_bytes > 0l ? " (the block drafter's {plan.drafter_bytes >> 20l} MB in it)" : ""
     var why = "one K/V mirror slab's range on this device ({moe_gpu_binding_cap(regions) >> 20l} MB) over the widest attention layer's rows and the regions"
     if (room_bound) {
-        why = "the card's room: {plan.usable_bytes >> 20l} MB usable, the weights {plan.weight_bytes >> 20l} MB and the scratch {plan.scratch_bytes >> 20l} MB{hot} leave {plan.kv_bytes >> 20l} MB for the K/V mirror at {kv_per_k} MB a thousand positions"
+        why = "the card's room: {plan.usable_bytes >> 20l} MB usable, the weights {plan.weight_bytes >> 20l} MB and the scratch {plan.scratch_bytes >> 20l} MB{drafter}{hot} leave {plan.kv_bytes >> 20l} MB for the K/V mirror at {kv_per_k} MB a thousand positions"
     }
     to_log(LOG_WARNING, "dasLLAMA: resident driver - K/V mirror {seq_cap} positions{each} of the {asked} asked: {why}; fewer regions, a smaller model or a smaller mirror codec (f16 over f32: DASLLAMA_VK_KV32=0; q8_0 or tq4 over f16: DASLLAMA_GPU_KV, set_gpu_kv_dtype in process) raise it, and a context asked whole (set_gpu_ctx_strict, DASLLAMA_GPU_CTX_STRICT) declines the driver instead\n")
 }
@@ -2073,15 +2100,14 @@ def set_gpu_resident_regions_(n : int64) {
 //! The mirror regions the next load asks for (`set_gpu_resident_regions_`).
 def gpu_resident_regions_want() : int64 => g_rdec_regions_want
 
-var private g_rdec_block_rounds_want = false
-
+//! the speculation ask's block-drafter form with no drafter sized (`set_rdec_spec_plan`); off puts back no ask at all
 [arch(at="../ARCHITECTURE_GPU_VULKAN_NROW.md#nrow-verify-command")]
 def set_gpu_resident_block_rounds_(on : bool) {
-    g_rdec_block_rounds_want = on
+    set_rdec_spec_plan(on ? RdecSpec.drafter : RdecSpec.unsaid)
 }
 
-//! Whether the next load prepares a block drafter's round (`set_gpu_resident_block_rounds_`).
-def gpu_resident_block_rounds_want() : bool => g_rdec_block_rounds_want
+//! Whether the next load prepares a block drafter's round (`set_gpu_resident_block_rounds_`, or a speculation ask naming a drafter).
+def gpu_resident_block_rounds_want() : bool => rdec_spec_plan() == RdecSpec.drafter
 
 //! The mirror region `s` prefills and decodes in, or -1 when every region holds a live device-home session and the call must pass.
 //! A session that lost its region gets its saved rows back first; a region another host-cached session holds rows in that its
@@ -3315,7 +3341,7 @@ def resident_upload(t : Model; seq_cap : int64; rkdt : KVDtype; plan : ResidentP
     set_mtp_home_discrete(true)
     let regions = g_rdec_regions_want > 1l ? " x {g_rdec_regions_want} regions (set_gpu_resident_regions in process: each region takes a share of the mirror's context)" : ""
     let slab_say = slabs.n_slabs > 1l ? " in {slabs.n_slabs} mirror slabs" : ""
-    let rounds = g_rdec_block_rounds_want && resident_head_on(t) ? ", {MTP_MAX_ROWS} verify rows for a block drafter's round (set_gpu_resident_block_rounds)" : ""
+    let rounds = rdec_spec_plan() == RdecSpec.drafter && resident_head_on(t) ? ", {MTP_MAX_ROWS} verify rows for a block drafter's round (set_gpu_resident_block_rounds)" : ""
     to_log(LOG_INFO, "dasLLAMA: resident driver armed ({c.n_layers} layers, dim {dim}, ctx {seq_cap}{regions}, kv {kvname}{slab_say}{rounds}, device prefill + decode)\n")
     return true
 }

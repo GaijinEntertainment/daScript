@@ -17,7 +17,7 @@ and `ARCHITECTURE_GPU_SHARED_GEMM.md`, the deltanet decode step and the hybrid t
 The resident driver is all-or-nothing, so the plan IS the decision, and it is computed from
 `Model` metadata alone. It sizes four numbers against the tier's weight budget: the dense weight
 planes, the KV mirror at `seq_cap` (a sliding layer's ring at its window, `ARCHITECTURE_GPU_KV_RING.md#kv-sliding-ring`), the driver's own device scratch, and the headroom the auto
-arm leaves unfilled (zero when the user pins VRAM). The scratch scales with the prompt window (`rdec_scratch_bytes` over
+arm leaves unfilled (zero when the user pins VRAM). A block drafter the host named before the load (`set_gpu_resident_speculation`) is in the scratch: its planes and a pass's rows, and every region's context ring a position (`dflash_device_need`, `rdec_drafter_bytes`) - one attached with no ask lands past the plan, and past a WDDM card's brim its kernels read demoted memory. The scratch scales with the prompt window (`rdec_scratch_bytes` over
 `pf_window_rows()`: the window's panels a row, a hyper-connection model's four-stream panels the widest), and the window
 is the plan's to pick where no knob or pin names one: the wide window first (`PF_ROWS_WIDE`, 4096 rows, one expert sweep
 for a 3k prompt), the narrow one (`PF_ROWS_DEFAULT`, 2048) where the plan does not fit with the wide

@@ -974,6 +974,15 @@ def set_gpu_resident_block_rounds(on : bool) {
     set_gpu_resident_block_rounds_(on)
 }
 
+def set_gpu_resident_speculation(nextn : bool; drafter : string = "") {
+    //! Tell the whole-model GPU driver what speculates on the models loaded next, so its memory plan holds that and no more:
+    //! the block drafter file ``drafter`` where one is named (``attach_block_drafter`` after the load) - the round's widest
+    //! verify rows, and the drafter's own planes and context ring set aside on the card - else the model's own NextN head
+    //! (``nextn``) at its depth, else nothing, which prepares no verify rows. With no ask a model's head takes its depth's
+    //! rows, a model with no head a block drafter's widest, and no room is held for a drafter.
+    set_gpu_resident_speculation_(nextn, drafter)
+}
+
 def set_gpu_ctx_max(n : int64) {
     //! Cap the whole-model GPU driver's K/V context at ``n`` positions per region for the models
     //! loaded next (0 lifts it): a server's ``ctx``. The card's room still bounds it; a cap under the arming floor lowers

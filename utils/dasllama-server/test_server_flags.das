@@ -713,26 +713,32 @@ def test_slot_mtp_platforms(t : T?) {
     }
 }
 
-[test(description = "the residency ask of a slot that names a block drafter asks the driver for the drafter's round, a plain slot's ask clears it, and a re-arm asks again what the slot's load asked")]
-def test_residency_ask_block_rounds(t : T?) {
+[test(description = "the residency ask tells the driver's plan what speculates on the slot - a block drafter where the slot names one, the model's NextN head where its load takes it, nothing where it takes neither - and a re-arm asks again what the slot's load asked")]
+def test_residency_ask_speculation(t : T?) {
     let pins0 = gpu_ctx_pins()
     let kv_pin0 = gpu_kv_dtype_pin()
     let regions0 = gpu_resident_regions_want()
-    let rounds0 = gpu_resident_block_rounds_want()
-    gpu_residency_ask(1l, 0l, KVDtype.f16, true)
-    t |> success(gpu_resident_block_rounds_want(), "a slot with a block drafter: the next load prepares the drafter's round")
+    let spec0 = rdec_spec_plan()
+    let need0 = rdec_drafter_need()
+    let drafter = "no-such-drafter.gguf"   //! the plan's kind is the ask's; a file that does not load sizes nothing
+    gpu_residency_ask(1l, 0l, KVDtype.f16, false, drafter)
+    t |> equal(rdec_spec_plan(), RdecSpec.drafter, "a slot with a block drafter: the next load is planned for the drafter's round")
+    t |> success(gpu_resident_block_rounds_want(), "... which is the block-rounds ask's own state")
     gpu_residency_ask(1l, 0l)
-    t |> success(!gpu_resident_block_rounds_want(), "a plain slot's ask clears it for the load that follows")
-    var slot = ModelSlot(gpu_ask_streams = 1l, gpu_ask_block_rounds = true)
+    t |> equal(rdec_spec_plan(), RdecSpec.nextn, "a slot whose load takes the head: planned for the head's rounds")
+    gpu_residency_ask(1l, 0l, KVDtype.f16, false)
+    t |> equal(rdec_spec_plan(), RdecSpec.none, "a slot that takes neither: planned for no speculation")
+    var slot = ModelSlot(gpu_ask_streams = 1l, gpu_ask_nextn = false, gpu_ask_drafter = drafter)
     slot_residency_ask(slot)
-    t |> success(gpu_resident_block_rounds_want(), "a re-arm asks again what the slot's load asked")
-    slot.gpu_ask_block_rounds = false
+    t |> equal(rdec_spec_plan(), RdecSpec.drafter, "a re-arm asks again what the slot's load asked")
+    slot.gpu_ask_drafter = ""
     slot_residency_ask(slot)
-    t |> success(!gpu_resident_block_rounds_want(), "and a plain slot's re-arm asks plain")
+    t |> equal(rdec_spec_plan(), RdecSpec.none, "and a plain slot's re-arm asks plain")
     unsafe {
         delete slot
     }
-    gpu_residency_ask(regions0, pins0.ctx_max, KVDtype.f16, rounds0)
+    gpu_residency_ask(regions0, pins0.ctx_max)
+    set_rdec_spec_plan(spec0, need0)
     set_gpu_ctx_strict(pins0.strict)
     if (kv_pin0.pinned) {
         set_gpu_kv_dtype(kv_pin0.dt)
