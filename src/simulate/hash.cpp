@@ -44,6 +44,29 @@ namespace das
         virtual void URange ( urange & t ) override     { update(t); }
         virtual void Range64 ( range64 & t ) override   { update(t); }
         virtual void URange64 ( urange64 & t ) override { update(t); }
+        virtual void Float16 ( float16_t & t ) override { update(t); }
+        virtual void Half2 ( half2 & t ) override { update(t); }
+        virtual void Half3 ( half3 & t ) override { update(t); }
+        virtual void Half4 ( half4 & t ) override { update(t); }
+        virtual void Half8 ( half8 & t ) override { update(t); }
+        virtual void Short2 ( short2 & t ) override { update(t); }
+        virtual void Short3 ( short3 & t ) override { update(t); }
+        virtual void Short4 ( short4 & t ) override { update(t); }
+        virtual void Short8 ( short8 & t ) override { update(t); }
+        virtual void UShort2 ( ushort2 & t ) override { update(t); }
+        virtual void UShort3 ( ushort3 & t ) override { update(t); }
+        virtual void UShort4 ( ushort4 & t ) override { update(t); }
+        virtual void UShort8 ( ushort8 & t ) override { update(t); }
+        virtual void Byte2 ( byte2 & t ) override { update(t); }
+        virtual void Byte3 ( byte3 & t ) override { update(t); }
+        virtual void Byte4 ( byte4 & t ) override { update(t); }
+        virtual void Byte8 ( byte8 & t ) override { update(t); }
+        virtual void Byte16 ( byte16 & t ) override { update(t); }
+        virtual void UByte2 ( ubyte2 & t ) override { update(t); }
+        virtual void UByte3 ( ubyte3 & t ) override { update(t); }
+        virtual void UByte4 ( ubyte4 & t ) override { update(t); }
+        virtual void UByte8 ( ubyte8 & t ) override { update(t); }
+        virtual void UByte16 ( ubyte16 & t ) override { update(t); }
         virtual void VoidPtr ( void * & p ) override    { update(uint64_t(intptr_t(p))); }
         // WalkBlock
         virtual void WalkFunction ( Func * fn ) override { if ( fn && fn->PTR ) update(fn->PTR->mangledNameHash); }
