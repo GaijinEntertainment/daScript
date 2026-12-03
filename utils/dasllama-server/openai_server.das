@@ -8311,6 +8311,34 @@ def private init_one_scheduler(var s : ModelSlot) {
                                 states, g_sched_defaults.prefix_state_bytes, false,   //! the slot refusal names an unserved shape (`slot_card_refusal`)
                                 true)   //! the slot's context is the one it serves: the device K/V is sized once at it
     slot_default_chunk(s)
+    slot_prewarm(s)
+}
+
+let private PREWARM_TEXT = "The lamp in the hall is on and the door to the garden is shut. "
+
+//! One full idle window, a three-row window and one step on a scratch session at a Metal-served slot's load: the buffers a
+//! window of that size takes, their wiring and the first-use work of each form are paid here, not by the first request
+def private slot_prewarm(var s : ModelSlot) {
+    return if (!s.model.metal_blob)
+    let rows = min(s.sched.idle_chunk_tokens, s.model.config.seq_len - 16l)
+    return if (rows < 16l)
+    let t0 = ref_time_ticks()
+    var ids <- encode(s.model, PREWARM_TEXT, true, false)
+    return if (empty(ids))
+    let unit = long_length(ids)
+    ids |> reserve(rows)
+    for (i in range64(unit, rows)) {
+        ids |> push(ids[1l + (i - 1l) % (unit - 1l)])
+    }
+    ids |> resize(rows)
+    var ses <- create_session(s.model, slot_kv_dtype(s.opts))
+    eval(s.model, ses, ids)
+    var tail <- [for (i in range(3)); ids[1 + i]]
+    eval(s.model, ses, tail)
+    var one <- [ids[1]]
+    eval(s.model, ses, one)
+    delete ses
+    to_log(LOG_INFO, "dasllama-server: {s.name}: prewarmed a {rows}-row window, a 3-row window and a step in {get_time_usec(t0) / 1000} ms\n")
 }
 
 //! Whether a GPU prefills a slot: the Metal flavor, or a Vulkan tier arm of either kind - what picks the slot's default chunk. Non-private: test_server_flags.das gates it.

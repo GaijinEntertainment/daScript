@@ -5,6 +5,7 @@ module dasllama_scheduler shared public
 
 require dasllama/dasllama_lint public
 require dasllama/dasllama   // the public facade — the scheduler reaches no engine internals
+require dasllama/dasllama_env   // g_env_engine.turn_close: the finished turn's close
 require math
 require strings             // tail bookkeeping for the poll surface (length / slice / peek_data)
 require daslib/utf8_utils   // is_first_byte_of_utf8_char: codepoint-safe tail/head trims
@@ -774,7 +775,7 @@ def private reap_finished(m : Model; var sch : Scheduler) {
                 park_stream(m, sch, sch.streams[i])
                 prof_add("sched_park", t_park)
             } elif (sch.paged) {
-                if (sch.streams[i].finish != "media_lost" && !sch.streams[i].no_cache) {
+                if (sch.streams[i].finish != "media_lost" && !sch.streams[i].no_cache && g_env_engine.turn_close) {
                     donate_stream(m, sch, sch.streams[i])
                 }
                 release_kv_pages(sch.streams[i].session)
