@@ -4754,6 +4754,43 @@ namespace das
                 else    if ( ch[1]=='u' && ch[2]=='1' && ch[3]=='6' )   { ch+=4; return new TypeDecl(Type::tVUInt16, at); }
                 else                                                    { error("unsupported mangled name format - expecting wide vector", ch); return new TypeDecl(); }
             }
+            case 'h': {
+                        if ( ch[1]=='2' )                   { ch+=2; return new TypeDecl(Type::tHalf2, at); }
+                else    if ( ch[1]=='3' )                   { ch+=2; return new TypeDecl(Type::tHalf3, at); }
+                else    if ( ch[1]=='4' )                   { ch+=2; return new TypeDecl(Type::tHalf4, at); }
+                else    if ( ch[1]=='8' )                   { ch+=2; return new TypeDecl(Type::tHalf8, at); }
+                else                                        { ch+=1; return new TypeDecl(Type::tFloat16, at); }
+            }
+            case 'w': {
+                        if ( ch[1]=='2' )                   { ch+=2; return new TypeDecl(Type::tShort2, at); }
+                else    if ( ch[1]=='3' )                   { ch+=2; return new TypeDecl(Type::tShort3, at); }
+                else    if ( ch[1]=='4' )                   { ch+=2; return new TypeDecl(Type::tShort4, at); }
+                else    if ( ch[1]=='8' )                   { ch+=2; return new TypeDecl(Type::tShort8, at); }
+                else                                        { error("unsupported mangled name format - expecting short vector", ch); return new TypeDecl(); }
+            }
+            case 'x': {
+                        if ( ch[1]=='2' )                   { ch+=2; return new TypeDecl(Type::tUShort2, at); }
+                else    if ( ch[1]=='3' )                   { ch+=2; return new TypeDecl(Type::tUShort3, at); }
+                else    if ( ch[1]=='4' )                   { ch+=2; return new TypeDecl(Type::tUShort4, at); }
+                else    if ( ch[1]=='8' )                   { ch+=2; return new TypeDecl(Type::tUShort8, at); }
+                else                                        { error("unsupported mangled name format - expecting ushort vector", ch); return new TypeDecl(); }
+            }
+            case 'c': {
+                        if ( ch[1]=='2' )                   { ch+=2; return new TypeDecl(Type::tByte2, at); }
+                else    if ( ch[1]=='3' )                   { ch+=2; return new TypeDecl(Type::tByte3, at); }
+                else    if ( ch[1]=='4' )                   { ch+=2; return new TypeDecl(Type::tByte4, at); }
+                else    if ( ch[1]=='8' )                   { ch+=2; return new TypeDecl(Type::tByte8, at); }
+                else    if ( ch[1]=='1' && ch[2]=='6' )     { ch+=3; return new TypeDecl(Type::tByte16, at); }
+                else                                        { error("unsupported mangled name format - expecting byte vector", ch); return new TypeDecl(); }
+            }
+            case 'q': {
+                        if ( ch[1]=='2' )                   { ch+=2; return new TypeDecl(Type::tUByte2, at); }
+                else    if ( ch[1]=='3' )                   { ch+=2; return new TypeDecl(Type::tUByte3, at); }
+                else    if ( ch[1]=='4' )                   { ch+=2; return new TypeDecl(Type::tUByte4, at); }
+                else    if ( ch[1]=='8' )                   { ch+=2; return new TypeDecl(Type::tUByte8, at); }
+                else    if ( ch[1]=='1' && ch[2]=='6' )     { ch+=3; return new TypeDecl(Type::tUByte16, at); }
+                else                                        { error("unsupported mangled name format - expecting ubyte vector", ch); return new TypeDecl(); }
+            }
             case 'i': {
                         if ( ch[1]=='2' )                   { ch+=2; return new TypeDecl(Type::tInt2, at); }
                 else    if ( ch[1]=='3' )                   { ch+=2; return new TypeDecl(Type::tInt3, at); }
