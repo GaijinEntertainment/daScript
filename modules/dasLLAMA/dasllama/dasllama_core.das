@@ -880,6 +880,13 @@ def nextn_head() : bool {
     return nextn_head_()
 }
 
+def file_has_nextn_head(path : string) : bool {
+    //! Whether the GGUF at ``path`` has a NextN/MTP draft head a load could take or leave out: its own, or a split head found
+    //! beside it. True where the file's header does not read, so false says the file is known to carry none - and a load of
+    //! it with the head ask off (``set_nextn_head``) would only name a second image of the same bytes.
+    return file_has_nextn_head_(path)
+}
+
 def set_nextn_head(on : bool) {
     //! Pin, for the loads that follow in this process, whether they take a NextN/MTP draft head. Off, a load takes the trunk
     //! alone on every home - no head plane read, mapped, uploaded or kept, so a head a home cannot serve never fails the

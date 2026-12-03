@@ -3036,9 +3036,11 @@ def gpu_slot_load_begin() {
 //! a slot's model loaded on the home the slot asks: a `cpu` slot, and every slot of a server on the CPU home
 //! (`set_server_cpu_home`), on the CPU home (`load_model_on_cpu_home`) whatever the environment asks or another slot
 //! armed, every other slot under the want the caller set; `head` false - the slot's mtp = 0 - loads it with no NextN
-//! draft head (`with_nextn_head`), so a head the home cannot serve never fails a slot that does not speculate
+//! draft head (`with_nextn_head`), so a head the home cannot serve never fails a slot that does not speculate. A file
+//! with no head (`file_has_nextn_head`) loads under the ask as it stands: the head-less ask of it would only name a
+//! second image of the same bytes
 def slot_load_model(path : string; quant : QuantMode; backend : string; head : bool = true) : Model {
-    return <- slot_load_on_home(path, quant, backend) if (head)
+    return <- slot_load_on_home(path, quant, backend) if (head || !file_has_nextn_head(path))
     var m = Model()
     with_nextn_head(false) {
         delete m   // fresh above; the delete licenses the move on this heap (PERF030)

@@ -811,6 +811,19 @@ def mtp_head_sidecar(path : string) : string {
 }
 
 //! the split head beside `path`: the override / `DASLLAMA_MTP_HEAD`, else beside the trunk `mtp-<trunk basename>`, then
+//! Whether the GGUF at `path` has a NextN head a load could take or leave out: its own (`<arch>.nextn_predict_layers` above
+//! 0) or a split head found beside it (`mtp_head_found`). True where the header does not read - a source this peek cannot
+//! judge keeps whatever ask it was given - so false says the file is known to carry none.
+def file_has_nextn_head_(path : string) : bool {
+    return true if (!empty(mtp_head_found(path)))
+    var own = 0l
+    let read = gguf_header_read(path) $(m; bytes) {
+        let arch = gguf_str_or(m, bytes, "general.architecture", "")
+        own = gguf_int_or(m, bytes, "{arch}.nextn_predict_layers", 0l)
+    }
+    return !read || own > 0l
+}
+
 //! `mtp-<stem>-Q8_0.gguf` for the quant stem with and without `-UD`, else "". An assistant drafter is never a head - its
 //! weights ride their own lane.
 def private mtp_head_found(path : string) : string {
