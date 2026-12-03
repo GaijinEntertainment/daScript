@@ -8271,6 +8271,9 @@ def private init_one_scheduler(var s : ModelSlot) {
     var spec = slot_mtp_arms(s.opts, g_sched_defaults.mtp, s_streams, slot_flavor(s) == "metal", s.backend_effective)
     let drafted = want != 0 && slot_block_drafter(s)   //! a block drafter speculates at any stream count: its rounds join the streams and stand down where the plain batch outruns them
     spec = spec || drafted
+    if (want == 0 && !empty(s.opts.drafter)) {
+        to_log(LOG_WARNING, "dasllama-server: {s.name}: the block drafter {base_name(s.opts.drafter)} is not attached - self-spec is off (--mtp=false), which turns every drafter off; {s.name} decodes plain\n")
+    }
     if (spec && !drafted && s.model.config.n_layer_nextn <= 0l) {
         let side = attach_mtp_sidecar(s.model, s.path)
         if (!empty(side)) {
