@@ -698,6 +698,11 @@ class public DebugVarCache {
 // `\?` is `?` to a C compiler and hides the ??-sequences it would otherwise read as trigraphs
 def private c_literal(s : auto implicit) : string => escape(s) |> replace("?", "\\?")
 
+def private aot_fast_call_cap(program : ProgramPtr) : uint {
+    let policy_cap = int(program.policies.max_fast_call_depth)
+    return uint(program._options |> find_arg("max_fast_call_depth") ?as tInt ?? policy_cap)
+}
+
 
 def private writeAnnotationArgInit(var sb : StringBuilderWriter; arg : AnnotationArgumentInfo) {
     if (arg.basicType == Type.tBool) {
@@ -1381,6 +1386,8 @@ class public CppAot : AstVisitor {
     fixedGlobalOffsets : bool = false;
     cross_platform : bool = false;
     fastMath : bool = false;
+    fastCallCap : uint = 0u;
+    @do_not_delete bodyFunction : Function ?;
     aot_filter_function : string;
 
     cachedTi = new DebugVarCache()
@@ -1572,7 +1579,8 @@ class public CppAot : AstVisitor {
         }
         wideArgumentCopies |> clear()
     }
-    def override preVisitFunctionBody(fn : FunctionPtr; expr : ExpressionPtr) {
+    def override preVisitFunctionBody(var fn : FunctionPtr; expr : ExpressionPtr) {
+        bodyFunction = fn
         if (prologue) {
             write(*ss, " ) \{ das_stack_prologue __prologue(__context__,{fn.totalStackSize:d},\"{fn.name} \" DAS_FILE_LINE);\n");
         } elif (!(expr is ExprBlock)) {
@@ -1643,6 +1651,11 @@ class public CppAot : AstVisitor {
         blk.blockFlags.finallyBeforeBody = true;
         write(*ss, "\{\n");
         tab ++;
+        if (length(scopes) == 1 && fastCallCap != 0u && bodyFunction.flags.fastCall) {
+            let name = c_literal(get_mangled_name(bodyFunction))
+            write(*ss, "{tabs()}das_fast_call_guard __fast_call_guard(__context__,");
+            write(*ss, "{int64(fastCallCap)}u,\"{name}\");\n");
+        }
         writeWideArgumentCopies()
         assume vars = collector.variables[blk];
         for (variable in vars) {
@@ -4809,6 +4822,7 @@ def public run_aot(prog : Program?; var pctx : Context?; cop : CodeOfPolicies) :
                                             solidContext = program.policies.solid_context ||
                                                     (program._options |> find_arg("solid_context") ?as tBool ?? false),
                                             cross_platform = cop.cross_platform,
+                                            fastCallCap = aot_fast_call_cap(program),
                                             fastMath = program._options |> find_arg("fast_math") ?as tBool ?? program.policies.fast_math)
                 cpp_aot.helper.cross_platform = cop.cross_platform;
                 make_visitor(*cpp_aot) $(adapter) {
@@ -4882,6 +4896,7 @@ def public run_aot_function(prog : Program?; var _pctx : Context?; cop : CodeOfP
                                                 (program._options |> find_arg("solid_context") ?as tBool ?? false),
                                         cross_platform = cop.cross_platform,
                                         fastMath = program._options |> find_arg("fast_math") ?as tBool ?? program.policies.fast_math,
+                                        fastCallCap = aot_fast_call_cap(program),
                                         aot_filter_function = func_name)
             cpp_aot.helper.cross_platform = cop.cross_platform;
             make_visitor(*cpp_aot) $(adapter) {
