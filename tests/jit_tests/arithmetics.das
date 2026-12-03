@@ -795,3 +795,48 @@ def test_unsafe_division_check(t : T?) {
         t |> success(panicked, "an un-hinted INT_MIN / -1 beside hinted functions still panics")
     }
 }
+
+var g_vector_division_sink = 0
+var g_vector_division_zero = 0
+
+[test(description = "an int2, int3 or int4 division panics when one lane divides by zero or divides the smallest integer by -1, in the plain and the compound form, and a uint4 division panics on a zero lane")]
+def test_vector_integer_division_checks(t : T?) {
+    let z = g_vector_division_zero
+    let smallest = -2147483647 - 1 + z
+    let m1 = z - 1
+    t |> run("division by zero") @(t : T?) {
+        expect_div_panic(t, "int2") $ {
+            g_vector_division_sink = div_jit(int2(8, 8), int2(2, z)).x
+        }
+        expect_div_panic(t, "int3") $ {
+            g_vector_division_sink = div_jit(int3(8, 8, 8), int3(2, 2, z)).x
+        }
+        expect_div_panic(t, "int4") $ {
+            g_vector_division_sink = div_jit(int4(8, 8, 8, 8), int4(2, 2, 2, z)).x
+        }
+        expect_div_panic(t, "uint4") $ {
+            let q = div_jit(uint4(8u, 8u, 8u, 8u), uint4(2u, uint(z), 2u, 2u))
+            g_vector_division_sink = int(q.x)
+        }
+        expect_div_panic(t, "int4 /=") $ {
+            g_vector_division_sink = div_equ_jit(int4(8, 8, 8, 8), int4(z, 2, 2, 2)).x
+        }
+        t |> equal(div_jit(int3(8, 8, 8), int3(2, 2, 2 + z)), int3(4, 4, 4), "no zero lane")
+    }
+    t |> run("division overflow") @(t : T?) {
+        expect_div_panic(t, "int2") $ {
+            g_vector_division_sink = div_jit(int2(8, smallest), int2(2, m1)).x
+        }
+        expect_div_panic(t, "int3") $ {
+            g_vector_division_sink = div_jit(int3(smallest, 8, 8), int3(m1, 2, 2)).x
+        }
+        expect_div_panic(t, "int4") $ {
+            g_vector_division_sink = div_jit(int4(8, 8, 8, smallest), int4(2, 2, 2, m1)).x
+        }
+        expect_div_panic(t, "int4 /=") $ {
+            g_vector_division_sink = div_equ_jit(int4(8, smallest, 8, 8), int4(2, m1, 2, 2)).x
+        }
+        t |> equal(div_jit(int4(8, smallest, 8, 8), int4(m1, 2, 2, 2)).x, -8,
+                   "the smallest integer and -1 in different lanes")
+    }
+}
