@@ -1372,8 +1372,10 @@ def private crd_knobs_say(r : CudRdec) {
     var far = 0l
     var wide = 0l
     var fp4 = 0l
+    var gu = 0l
     for (L in r.layers) {
         fp4 += L.moe_mmq ? 1l : 0l
+        gu += L.egu ? 1l : 0l
         continue if (L.recurrent)
         let flat = L.window == 0l
         let big = L.hs == 512l || L.hs == 256l
@@ -1385,6 +1387,7 @@ def private crd_knobs_say(r : CudRdec) {
     }
     cuda_attn_knobs_say(g_env_vulkan, tile, far, wide, CRD_TILE_SPLIT_MAX)
     cuda_moe_fp4_rows_say(g_env_vulkan, fp4)
+    cuda_moe_gu_say(g_env_vulkan, gu)
 }
 
 def cud_rdec_set_cls(cls_block : int64; cls_fmt : int; cap : float; supp : array<int64>) {
@@ -2100,7 +2103,7 @@ def private crd_topk_args(r : CudRdec; L : CudLayer) : GkTopKArgs {
 }
 
 def private crd_moe_act(r : CudRdec; var s : void?; L : CudLayer; gate, up, outq, outs : uint64; slot_elems : int64) {
-    let dkq = kq_sb(L.fe2) && !L.egu   // a layer whose one-row step fuses gate and up feeds its down stack Q8_0 blocks at every row count
+    let dkq = kq_sb(L.fe2) && !crd_egu_on(L)   // a layer whose one-row step fuses gate and up feeds its down stack Q8_0 blocks at every row count
     var pca = ActArgs(nelem = uint(slot_elems), act = act_code(r.act_oai, r.is_gelu), nblk = uint(slot_elems / kq_unit(dkq)),
         bias_on = r.exps_bias ? 1u : 0u, gboff = uint(L.router_slot * r.ne * r.nfe), brow = uint(r.nfe))
     if (r.exps_bias) {   // the picks' gate and up bias rows join before the activation (`ActRqBT`), the slots' experts the top-k wrote
@@ -2190,6 +2193,24 @@ def private crd_host_resume(r : CudRdec; var s : void?; L : CudLayer; l, nrows :
     }
     crd_rq_rows(s, L.fnext, r.xb, r.xq, r.xs, dim * nrows)
 }
+
+//! -1: the environment's word (DASLLAMA_CUDA_MOE_GU)
+var private g_crd_moe_gu = -1l
+
+//! The one-row routed step's fused gate-up stamp on (1) or off (0) over the environment's word, -1 the environment's again;
+//! the captured commands go, the next step records the asked form
+def set_cuda_moe_gu(on : int64) {
+    return if (g_crd_moe_gu == on)
+    crd_chain_settle()
+    g_crd_moe_gu = on
+    if (g_crd != null) {
+        crd_graphs_drop(*g_crd)
+    }
+}
+
+//! whether layer `L`'s routed step runs on the fused gate-up stamp: its stacks take the stamp (`crd_egu_fits`) and the knob is on
+def private crd_egu_on(L : CudLayer) : bool =>
+    L.egu && (g_crd_moe_gu >= 0l ? g_crd_moe_gu : g_env_vulkan.cuda_moe_gu) != 0l
 
 //! -1: the environment's word (DASLLAMA_CUDA_MOE_FP4_ROWS), itself -1 for the driver's rule (`crd_moe_form`), which reads the experts the last step of the width touched
 var private g_crd_moe_fp4_rows = -1l
@@ -2373,7 +2394,7 @@ def private crd_moe_tail(r : CudRdec; var s : void?; L : CudLayer; nrows : int64
         crd_moe_tail_sched(r, s, L, nrows)
         return
     }
-    if (nrows == 1l && L.egu) {   // the one-row step: the gate and up dots, the act and its requant in one dispatch, a workgroup an activated Q8_0 block
+    if (nrows == 1l && crd_egu_on(L)) {   // the one-row step: the gate and up dots, the act and its requant in one dispatch, a workgroup an activated Q8_0 block
         let a = g_cud_arenas[L.fe1]
         var pcg = GemvArgs(n = uint(dim), d = uint(nfe), nreg = uint(k), ybase = 0u, lanes_per_row = gemv_lanes_per_row(L.fe1, dim),
             act = act_code(r.act_oai, r.is_gelu), bias_on = r.exps_bias ? 1u : 0u, gboff = uint(L.router_slot * r.ne * nfe))
@@ -2383,7 +2404,7 @@ def private crd_moe_tail(r : CudRdec; var s : void?; L : CudLayer; nrows : int64
         crd_gemv(s, L.fe3, r.moe_meta3, xq, xs, r.eup, dim, nfe, 0u, k * nrows)
         crd_moe_act(r, s, L, r.egate, r.eup, r.ehq, r.ehs, k * nfe * nrows)
     }
-    if (L.egu && kq_sb(L.fe2)) {   // the layer's hidden rows are Q8_0 blocks, the fused step's and the N-row act's alike: a superblock down stack reads them through its own stamp, a scale a block, so a row reads the same at any row count
+    if (crd_egu_on(L) && kq_sb(L.fe2)) {   // the layer's hidden rows are Q8_0 blocks, the fused step's and the N-row act's alike: a superblock down stack reads them through its own stamp, a scale a block, so a row reads the same at any row count
         let ad = g_cud_arenas[L.fe2]
         var pcd = GemvArgs(n = uint(nfe), d = uint(dim), nreg = uint(k * nrows), ybase = 0u)
         cud_gemv_xb_enc(L.fe2, s, fixed_array(ad.wq, ad.ws, r.moe_meta2, r.ehq, r.ehs, r.edown), pcd, k * nrows * dim)

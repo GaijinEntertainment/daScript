@@ -931,6 +931,13 @@ def public cuda_moe_fp4_rows_say(env : VulkanEnv; fp4_layers : int64) {
     }
 }
 
+//! DASLLAMA_CUDA_MOE_GU in `env` said at the CUDA driver's load on a model with `gu_layers` routed layers whose stacks take the fused gate-up stamp
+def public cuda_moe_gu_say(env : VulkanEnv; gu_layers : int64) {
+    if (gu_layers > 0l && env.cuda_moe_gu == 0l) {
+        to_log(LOG_INFO, "dasLLAMA cuda tier: DASLLAMA_CUDA_MOE_GU=0 - the one-row routed step runs the gate GEMV, the up GEMV and the act as three dispatches on {gu_layers} routed layers (unset it, or set it to 1, for the fused gate-up stamp)\n")
+    }
+}
+
 //! a home's decode tile knob at 0 said at the block drafter's attach, where it leaves a drafter with dense layers at a head
 //! of 128 (`dense_h128`) on the scalar tiles: `knob` the env spelling, `value` its value
 def public dflash_tile_knob_say(home, knob : string; value : int64; dense_h128 : bool) {

@@ -591,6 +591,9 @@ struct public VulkanEnv {
     @clarg_doc = "The rows from which the CUDA home's N-row step (a verify, a batched step) feeds a routed layer's MXFP4 or NVFP4 expert stacks through the window's FP4 chain - the activations quantized to e2m1, where the one-row step feeds Q8_0. -1 (the default) is the driver's rule over the experts the rows touch; 0 = never, the rows on the one-row step's feed. A test's `set_cuda_moe_fp4_rows` pins over it."
     cuda_moe_fp4_rows : int64 = -1l
 
+    @clarg_doc = "The CUDA home's one-row routed step on the fused gate-up stamp - a routed layer's gate and up dots, the act and its Q8_0 requant in one dispatch, where the two stacks share a format with the stamp - and, on such a layer, a superblock down stack reading the hidden rows as Q8_0 blocks at every row count. 0 = the gate GEMV, the up GEMV and the act as three dispatches, the down stack on its own feed: a same-build A/B."
+    cuda_moe_gu : int64 = 1l
+
     @clarg_doc = "The CUDA home's prefill flash pass at a head of 512 or 256 on its wide tile - 48 query rows of a head a block at 512 and 96 at 256, the keys walked once for all of them, the K and V rows of a step staged in shared memory (gemma-4's global layers, the deltanet hybrids' attention). 0 = the narrower tiles every home shares."
     cuda_fa_wide : int64 = 1l
 

@@ -746,6 +746,7 @@ let private CUDA_FAR_64 = "dasLLAMA cuda tier: DASLLAMA_CUDA_ATTN_TILE_FAR=64 - 
 let private CUDA_PIECES_200 = "dasLLAMA cuda tier: DASLLAMA_CUDA_ATTN_TILE_PIECES=200 - the far row splits a K/V head's q tile into 128 key pieces, held to 128 at most (unset it, or set it to 0, for the driver's pick by the keys an SM serves)"
 let private CUDA_WIDE_OFF = "dasLLAMA cuda tier: DASLLAMA_CUDA_FA_WIDE=0 - the prefill flash pass at a head of 512 or 256 runs the narrower tiles every home shares on 2 layers (unset it, or set it to 1, for the wide tile)"
 let private CUDA_FP4_4 = "dasLLAMA cuda tier: DASLLAMA_CUDA_MOE_FP4_ROWS=4 - the N-row step feeds the FP4 expert chain from 4 rows on 5 routed layers (unset it, or set it to -1, for the driver's rule over the experts the rows touch)"
+let private CUDA_GU_OFF = "dasLLAMA cuda tier: DASLLAMA_CUDA_MOE_GU=0 - the one-row routed step runs the gate GEMV, the up GEMV and the act as three dispatches on 6 routed layers (unset it, or set it to 1, for the fused gate-up stamp)"
 let private CUDA_DFLASH_TILE_OFF = "dasLLAMA cuda dflash: DASLLAMA_CUDA_ATTN_TILE=0 - the block drafter's dense layers attend on the scalar tiles (unset it for the flash tile's decode form)"
 let private FUSE_OFF = "dasLLAMA metal decode: every decode sandwich seam runs the split chain (the branch's post norm, the add, the next norm) on the one-row step and every batched row step, as asked (set_metal_decode_fuse, DASLLAMA_METAL_FUSE=0)"
 
@@ -798,7 +799,7 @@ def test_override_announces(t : T?) {
         let quiet = case_lines(out, "knobs_default")
         t |> success(find(quiet, "DASLLAMA_") < 0, "every knob at its default, no line:\n{quiet}")
         let moved = case_lines(out, "knobs_moved")
-        for (line in [TAIL_CUT_OFF, DN_SNAPS_9, VK_TILE_OFF, VK_FAR_OFF, VK_WIDE_OFF, VK_DFLASH_TILE_OFF, CUDA_FAR_64, CUDA_PIECES_200, CUDA_WIDE_OFF, CUDA_FP4_4]) {
+        for (line in [TAIL_CUT_OFF, DN_SNAPS_9, VK_TILE_OFF, VK_FAR_OFF, VK_WIDE_OFF, VK_DFLASH_TILE_OFF, CUDA_FAR_64, CUDA_PIECES_200, CUDA_WIDE_OFF, CUDA_FP4_4, CUDA_GU_OFF]) {
             t |> equal(count(moved, line), 1, "the moved knob's line once:\n{line}\nin\n{moved}")
         }
         let bare = case_lines(out, "knobs_moved_no_reach")

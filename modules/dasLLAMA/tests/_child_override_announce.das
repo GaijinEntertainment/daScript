@@ -144,6 +144,7 @@ def private knob_lines(gpu : GpuTierEnv; vk : VulkanEnv; reach : bool) {
     vk_fa_wide_say(vk, reach)
     cuda_attn_knobs_say(vk, 4l * n, 3l * n, 2l * n, KNOB_PIECES_CAP)
     cuda_moe_fp4_rows_say(vk, 5l * n)
+    cuda_moe_gu_say(vk, 6l * n)
     dflash_tile_knob_say("vulkan", "DASLLAMA_VK_ATTN_TILE", vk.vk_attn_tile, reach)
     dflash_tile_knob_say("cuda", "DASLLAMA_CUDA_ATTN_TILE", vk.cuda_attn_tile, reach)
 }
@@ -165,6 +166,7 @@ def private knob_cases {
     vk.cuda_attn_tile_far = 64l
     vk.cuda_attn_tile_pieces = 200l
     vk.cuda_moe_fp4_rows = 4l
+    vk.cuda_moe_gu = 0l
     vk.cuda_fa_wide = 0l
     mark("knobs_moved")
     knob_lines(gpu, vk, true)
