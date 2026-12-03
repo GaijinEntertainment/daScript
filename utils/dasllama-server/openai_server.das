@@ -8288,7 +8288,8 @@ def private init_one_scheduler(var s : ModelSlot) {
         to_log(LOG_INFO, "dasllama-server: {s.name}: a recurrent model's checkpoints: up to {states} within {g_sched_defaults.prefix_state_bytes / 1048576l} MB\n")
     }
     s.sched <- create_scheduler(s.model, s_streams, g_sched_defaults.max_queue, s_chunk, s_pages, pfx, s_kv, spec, s_idle,
-                                states, g_sched_defaults.prefix_state_bytes, false)   //! the slot refusal names an unserved shape (`slot_card_refusal`)
+                                states, g_sched_defaults.prefix_state_bytes, false,   //! the slot refusal names an unserved shape (`slot_card_refusal`)
+                                true)   //! the slot's context is the one it serves: the device K/V is sized once at it
     slot_default_chunk(s)
 }
 

@@ -282,7 +282,7 @@ def create_scheduler(model : Model; max_streams : int64 = 4l; max_queue : int64 
                      prefix_groups : int64 = 0l; kv_dtype : KVDtype = KVDtype.automatic;
                      mtp : bool = false; idle_chunk_tokens : int64 = -1l;
                      prefix_states : int64 = DEFAULT_PREFIX_STATES; prefix_state_bytes : int64 = 0l;
-                     regions_checked : bool = true) : Scheduler {
+                     regions_checked : bool = true; kv_fixed : bool = false) : Scheduler {
     if (regions_checked) {
         let why = scheduler_regions_why(model, max(1l, max_streams))
         if (!empty(why)) {
@@ -298,6 +298,9 @@ def create_scheduler(model : Model; max_streams : int64 = 4l; max_queue : int64 
                          idle_chunk_tokens = idle_chunk_tokens >= 0l ? idle_chunk_tokens : dflt.idle,
                          kv_dtype = kv_dtype, mtp = mtp && mtp_capable_(model))
     gpu_dn_room(sch.max_streams)   //! every stream's recurrent state device-resident at once, before the first prefill
+    if (kv_fixed) {   //! a server's stated context: every stream's device K/V sized once at it
+        gpu_kv_fixed_room(sch.max_streams, model.config.seq_len)
+    }
     if (page_rows > 0l) {
         sch.paged = true
         sch.pool <- create_kv_pool(model, page_rows, kv_dtype)
