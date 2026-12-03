@@ -23,6 +23,13 @@ jobs:
     name: Test parser
     timeout-minutes: 30
     runs-on: ${{matrix.os}}
+    # parser-test-action runs `npm install` for the Node bindings. One registry fetch that goes
+    # idle fails the job after npm's five minute default; a shorter wait with retries does not.
+    env:
+      npm_config_fetch_timeout: 120000
+      npm_config_fetch_retries: 5
+      npm_config_fetch_retry_mintimeout: 15000
+      npm_config_fetch_retry_maxtimeout: 90000
     strategy:
       fail-fast: false
       # The swift toolchain parser-test-action installs is built for ubuntu 24.04 and does not
