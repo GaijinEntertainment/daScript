@@ -1006,6 +1006,19 @@ namespace das
         uint32_t                        maxFramedCallDepth = 0;           //! fixed at simulate: 0 exactly when the program carries no guarded framed-call nodes
     };
 
+    struct das_fast_call_guard {
+        __forceinline das_fast_call_guard ( Context * __context__, uint32_t cap, const char * fn )
+            : context(__context__) {
+            if ( ++context->fastCallDepth > cap ) {
+                context->throw_error_ex("stack overflow, max_fast_call_depth %u exceeded while calling %s", cap, fn);
+            }
+        }
+        __forceinline ~das_fast_call_guard () {
+            context->fastCallDepth --;
+        }
+        Context * context;
+    };
+
     class SharedStackGuard {
     public:
         inline static DAS_THREAD_LOCAL(StackAllocator *) lastContextStack;

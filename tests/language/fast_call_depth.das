@@ -126,3 +126,46 @@ def test_capped_fold_overflow_runs(t : T?) {
     }
     t |> success(find(why, "max_fast_call_depth") >= 0, why)
 }
+
+[never_inline]
+def local_rec_forever(n : int) : int => n < 0 ? 0 : local_rec_forever(n + 1)
+
+[never_inline]
+def local_rec_sum(n : int) : int => n == 0 ? 0 : n + local_rec_sum(n - 1)
+
+[never_inline]
+def framed_local_rec_sum(n : int) : int {
+    var r = local_rec_sum(n)
+    r += g_no_fold
+    return r
+}
+
+[never_inline]
+def framed_local_rec_forever(n : int) : int {
+    var r = local_rec_forever(n)
+    r += g_no_fold
+    return r
+}
+
+[test(description = "a fastcall recursion of this file, AOT or jitted when the run is, passes at the cap, panics one call past it, and recovers a thousand overflows without drift", timeout = 120)]
+def test_own_fast_call_depth(t : T?) {
+    g_no_fold = 0
+    let probe = panic_text() $ { g_sink = framed_local_rec_forever(g_no_fold) }
+    if (find(probe, "max_fast_call_depth") < 0) {
+        t |> skip(UNARMED)
+        return
+    }
+    t |> run("at the cap passes, one call past it panics") @(t : T?) {
+        t |> equal(framed_local_rec_sum(DEPTH_LIMIT - 1 + g_no_fold), triangular(DEPTH_LIMIT - 1))
+        let why = panic_text() $ { g_sink = framed_local_rec_sum(DEPTH_LIMIT + g_no_fold) }
+        let expected = "max_fast_call_depth {DEPTH_LIMIT} exceeded while calling local_rec_sum"
+        t |> success(find(why, expected) >= 0, why)
+    }
+    t |> run("a thousand recovered unbounded recursions, then one at the cap passes") @(t : T?) {
+        for (_i in range(1000)) {
+            let why = panic_text() $ { g_sink = framed_local_rec_forever(g_no_fold) }
+            t |> success(find(why, "max_fast_call_depth {DEPTH_LIMIT} exceeded") >= 0, why)
+        }
+        t |> equal(framed_local_rec_sum(DEPTH_LIMIT - 1 + g_no_fold), triangular(DEPTH_LIMIT - 1))
+    }
+}

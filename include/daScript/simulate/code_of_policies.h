@@ -173,7 +173,7 @@ namespace das {
     // one-liners
         /*option*/ bool temp_table_lint_warning = false;
         bool module_cache = false;               // a script's compile_file runs under the default module cache
-        /*option*/ uint32_t max_fast_call_depth = 0;  // interpreter only; 0 = unchecked.
+        /*option*/ uint32_t max_fast_call_depth = 0;  // 0 = unchecked.
         bool keep_symbol_tables = false;         // keep usedFunctions and the function/variable indices past the main simulate
         bool promote_shared_unoptimized = false; // src/ast/ARCHITECTURE_SHARED.md#shared-promotion
         /*option*/ uint32_t max_framed_call_depth = 0;  // interpreter only; 0 = unchecked.
