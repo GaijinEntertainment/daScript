@@ -4755,16 +4755,16 @@ namespace das {
     __forceinline vec4f cvt_ifloat2 ( int2 i ) { return v_cvt_vec4f(v_cast_vec4i(vec4f(i))); }
     __forceinline vec4f cvt_ifloat3 ( int3 i ) { return v_cvt_vec4f(v_cast_vec4i(vec4f(i))); }
     __forceinline vec4f cvt_ifloat4 ( int4 i ) { return v_cvt_vec4f(v_cast_vec4i(vec4f(i))); }
-    __forceinline vec4f cvt_ufloat2 ( uint2 i ) { return v_cvt_vec4f(v_cast_vec4i(vec4f(i))); }
-    __forceinline vec4f cvt_ufloat3 ( uint3 i ) { return v_cvt_vec4f(v_cast_vec4i(vec4f(i))); }
-    __forceinline vec4f cvt_ufloat4 ( uint4 i ) { return v_cvt_vec4f(v_cast_vec4i(vec4f(i))); }
+    __forceinline vec4f cvt_ufloat2 ( uint2 i ) { return quarter_uint_to_float(vec4f(i)); }
+    __forceinline vec4f cvt_ufloat3 ( uint3 i ) { return quarter_uint_to_float(vec4f(i)); }
+    __forceinline vec4f cvt_ufloat4 ( uint4 i ) { return quarter_uint_to_float(vec4f(i)); }
 
     __forceinline vec4f cvt_int2 ( float2 f ) { return v_cast_vec4f(v_cvt_vec4i(f)); }
     __forceinline vec4f cvt_int3 ( float3 f ) { return v_cast_vec4f(v_cvt_vec4i(f)); }
     __forceinline vec4f cvt_int4 ( float4 f ) { return v_cast_vec4f(v_cvt_vec4i(f)); }
-    __forceinline vec4f cvt_uint2 ( float2 f ) { return v_cast_vec4f(v_cvt_vec4i(f)); }
-    __forceinline vec4f cvt_uint3 ( float3 f ) { return v_cast_vec4f(v_cvt_vec4i(f)); }
-    __forceinline vec4f cvt_uint4 ( float4 f ) { return v_cast_vec4f(v_cvt_vec4i(f)); }
+    __forceinline vec4f cvt_uint2 ( float2 f ) { return quarter_float_to_uint(f); }
+    __forceinline vec4f cvt_uint3 ( float3 f ) { return quarter_float_to_uint(f); }
+    __forceinline vec4f cvt_uint4 ( float4 f ) { return quarter_float_to_uint(f); }
 
     __forceinline vec4f cvt_pass ( vec4f i ) { return i; }
 
