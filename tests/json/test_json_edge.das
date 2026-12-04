@@ -857,3 +857,35 @@ def test_variant_json(t : T?) {
         t |> equal(result, s)
     }
 }
+
+struct WideJsonHolder {
+    f8 : vfloat8
+    u16 : vuint16
+}
+
+[test(description = "a wide vector converts to a JSON array of its lanes and back, alone and as a field")]
+def test_wide_vector_json(t : T?) {
+    var f8 = vfloat8(1.5)
+    f8[7] = -2.
+    let js = JV(f8)
+    t |> equal(js is _array, true)
+    t |> equal(length(js as _array), 8)
+    t |> equal((js as _array)[7] ?? 0., -2.)
+    t |> success(from_JV(js, type<vfloat8>) == f8, "a vfloat8 comes back lane for lane")
+    var i16 : vint16
+    for (i in range(16)) {
+        i16[i] = i - 8
+    }
+    t |> success(from_JV(JV(i16), type<vint16>) == i16, "a vint16 comes back lane for lane")
+    let shortArray = JV([1, 2, 3])
+    var padded = vint8(0)
+    padded[0] = 1
+    padded[1] = 2
+    padded[2] = 3
+    t |> success(from_JV(shortArray, type<vint8>) == padded, "a short array leaves lanes zero")
+    let notArray = JV("text")
+    t |> success(from_JV(notArray, type<vuint8>) == vuint8(0u), "no array gives zero lanes")
+    let holder = WideJsonHolder(f8 = f8, u16 = vuint16(7u))
+    let back = from_JV(JV(holder), type<WideJsonHolder>)
+    t |> success(back.f8 == holder.f8 && back.u16 == holder.u16, "wide fields of a struct")
+}

@@ -346,6 +346,42 @@ def public operator :=(var cv : ComponentValue; val : float4x4) {
     set(cv, val)
 }
 
+def public operator :=(var cv : ComponentValue; val : vfloat8) {
+    //! Sets individual component value. Verifies that the value is of
+    //! the correct type.
+    set(cv, val)
+}
+
+def public operator :=(var cv : ComponentValue; val : vfloat16) {
+    //! Sets individual component value. Verifies that the value is of
+    //! the correct type.
+    set(cv, val)
+}
+
+def public operator :=(var cv : ComponentValue; val : vint8) {
+    //! Sets individual component value. Verifies that the value is of
+    //! the correct type.
+    set(cv, val)
+}
+
+def public operator :=(var cv : ComponentValue; val : vint16) {
+    //! Sets individual component value. Verifies that the value is of
+    //! the correct type.
+    set(cv, val)
+}
+
+def public operator :=(var cv : ComponentValue; val : vuint8) {
+    //! Sets individual component value. Verifies that the value is of
+    //! the correct type.
+    set(cv, val)
+}
+
+def public operator :=(var cv : ComponentValue; val : vuint16) {
+    //! Sets individual component value. Verifies that the value is of
+    //! the correct type.
+    set(cv, val)
+}
+
 def public operator :=(var cv : ComponentValue; val : double) {
     //! Sets individual component value. Verifies that the value is of the correct type.
     set(cv, val)

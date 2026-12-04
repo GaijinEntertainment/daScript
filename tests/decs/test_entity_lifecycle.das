@@ -163,6 +163,32 @@ def test_entity_many_component_types(t : T?) {
     }
 }
 
+[test(description = "an entity holds a component of each wide vector type and a query reads it")]
+def test_entity_wide_vector_components(t : T?) {
+    restart()
+    let eid = create_entity() @(eid, cmp) {
+        cmp.f8 := vfloat8(1.5)
+        cmp.f16 := vfloat16(2.5)
+        cmp.i8 := vint8(-3)
+        cmp.i16 := vint16(-4)
+        cmp.u8 := vuint8(5u)
+        cmp.u16 := vuint16(6u)
+    }
+    commit()
+    var seen = 0
+    query(eid) $(f8 : vfloat8; f16 : vfloat16; i8 : vint8; i16 : vint16;
+                 u8 : vuint8; u16 : vuint16) {
+        t |> success(f8 == vfloat8(1.5), "vfloat8")
+        t |> success(f16 == vfloat16(2.5), "vfloat16")
+        t |> success(i8 == vint8(-3), "vint8")
+        t |> success(i16 == vint16(-4), "vint16")
+        t |> success(u8 == vuint8(5u), "vuint8")
+        t |> success(u16 == vuint16(6u), "vuint16")
+        seen++
+    }
+    t |> equal(seen, 1)
+}
+
 [test(description = "entity_count sums entities over all archetypes")]
 def test_entity_count_across_archetypes(t : T?) {
     restart()

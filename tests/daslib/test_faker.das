@@ -124,3 +124,33 @@ def test_faker_composite_draws_in_order(t : T?) {
         t |> equal(u64, uint64(low_half) | (uint64(high_half) << 32ul))
     }
 }
+
+[test(description = "a wide vector draw takes its lanes in the order scalar draws would")]
+def test_faker_wide_draws_in_order(t : T?) {
+    var wide <- Faker()
+    var scalar <- Faker()
+    let f8 = wide |> random_vfloat8
+    for (i in range(8)) {
+        t |> equal(f8[i], scalar |> random_float)
+    }
+    let f16 = wide |> random_vfloat16
+    for (i in range(16)) {
+        t |> equal(f16[i], scalar |> random_float)
+    }
+    let i8 = wide |> random_vint8
+    for (i in range(8)) {
+        t |> equal(i8[i], scalar |> random_int)
+    }
+    let i16 = wide |> random_vint16
+    for (i in range(16)) {
+        t |> equal(i16[i], scalar |> random_int)
+    }
+    let u8 = wide |> random_vuint8
+    for (i in range(8)) {
+        t |> equal(u8[i], scalar |> random_uint)
+    }
+    let u16 = wide |> random_vuint16
+    for (i in range(16)) {
+        t |> equal(u16[i], scalar |> random_uint)
+    }
+}
