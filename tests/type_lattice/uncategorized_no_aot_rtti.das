@@ -1,6 +1,6 @@
 options gen2
 options rtti
-options no_aot     // the AOT emitter has no code for a wide vector value
+options no_aot     // the stack walk reads interpreter frames
 
 require dastest/testing_boost public
 require daslib/rtti

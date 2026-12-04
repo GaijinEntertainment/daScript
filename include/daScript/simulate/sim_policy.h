@@ -916,6 +916,71 @@ namespace  das {
     template <> struct SimPolicy<half3> : SimPolicy_HalfVec<3> {};
     template <> struct SimPolicy<half4> : SimPolicy_HalfVec<4> {};
     template <> struct SimPolicy<half8> : SimPolicy_HalfVec<8> {};
+
+    // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-operations
+    template <typename ET, bool isFloat = std::is_floating_point<ET>::value>
+    struct WideWrap { typedef typename std::make_unsigned<ET>::type type; };
+
+    template <typename ET>
+    struct WideWrap<ET,true> { typedef ET type; };
+
+    template <typename ET>
+    struct WideLanes {
+        typedef typename WideWrap<ET>::type WT;
+        static __forceinline void Add ( ET * a, const ET * b, int n, Context &, LineInfo * ) {
+            for ( int i=0; i!=n; ++i ) a[i] = ET(WT(a[i]) + WT(b[i]));
+        }
+        static __forceinline void Sub ( ET * a, const ET * b, int n, Context &, LineInfo * ) {
+            for ( int i=0; i!=n; ++i ) a[i] = ET(WT(a[i]) - WT(b[i]));
+        }
+        static __forceinline void Mul ( ET * a, const ET * b, int n, Context &, LineInfo * ) {
+            for ( int i=0; i!=n; ++i ) a[i] = ET(WT(a[i]) * WT(b[i]));
+        }
+        static __forceinline void Div ( ET * a, const ET * b, int n, Context & context, LineInfo * at ) {
+            if constexpr ( !std::is_floating_point<ET>::value ) {
+                for ( int i=0; i!=n; ++i ) {
+                    if ( b[i]==0 ) context.throw_error_at(at, "division by zero");
+                    if constexpr ( std::is_signed<ET>::value ) {
+                        if ( a[i]==std::numeric_limits<ET>::min() && b[i]==ET(-1) ) context.throw_error_at(at, "division overflow");
+                    }
+                }
+            }
+            for ( int i=0; i!=n; ++i ) a[i] = a[i] / b[i];
+        }
+        static __forceinline void Unm ( ET * a, int n ) {
+            if constexpr ( std::is_floating_point<ET>::value ) {
+                for ( int i=0; i!=n; ++i ) a[i] = -a[i];
+            } else {
+                for ( int i=0; i!=n; ++i ) a[i] = ET(WT(0) - WT(a[i]));
+            }
+        }
+    };
+
+#define DAS_WIDE_POLICY_OP2(CALL)                                                           \
+        static __forceinline VT CALL ( const VT & a, const VT & b, Context & context, LineInfo * at ) { \
+            VT res = a;                                                                     \
+            WideLanes<ET>::CALL(res.s, b.s, N, context, at);                                \
+            return res;                                                                     \
+        }
+
+    template <typename ET, int N>
+    struct SimPolicy_Wide {
+        typedef wvec<ET,N> VT;
+        DAS_WIDE_POLICY_OP2(Add)
+        DAS_WIDE_POLICY_OP2(Sub)
+        DAS_WIDE_POLICY_OP2(Mul)
+        DAS_WIDE_POLICY_OP2(Div)
+        static __forceinline VT Unm ( const VT & a, Context &, LineInfo * ) {
+            VT res = a;
+            WideLanes<ET>::Unm(res.s, N);
+            return res;
+        }
+        static __forceinline bool Equ ( const VT & a, const VT & b, Context &, LineInfo * ) { return a==b; }
+        static __forceinline bool NotEqu ( const VT & a, const VT & b, Context &, LineInfo * ) { return a!=b; }
+    };
+#undef DAS_WIDE_POLICY_OP2
+
+    template <typename ET, int N> struct SimPolicy<wvec<ET,N>> : SimPolicy_Wide<ET,N> {};
     template <> struct SimPolicy<char *> : SimPolicy_String {};
 
 }

@@ -49,6 +49,10 @@ def weighted_sum(v : Vec3) : float {
     return total
 }
 
+// A wide vector is POD too: eight or sixteen lanes held by value.
+[export]
+def blend(a, b : vfloat8; k : float) : vfloat8 => a * vfloat8(1.0 - k) + b * vfloat8(k)
+
 [export]
 def collatz_steps(n : int) : int {
     var steps = 0

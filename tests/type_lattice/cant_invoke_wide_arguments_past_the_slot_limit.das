@@ -1,7 +1,6 @@
 //! An invoke whose arguments take more than 32 argument slots must
 //! not compile: the block and nine vfloat16 values take 37.
 options gen2
-options no_aot
 expect 30505
 
 [never_inline]

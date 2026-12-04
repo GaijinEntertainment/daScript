@@ -83,44 +83,6 @@ namespace das
     }
 
     // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-operations
-    template <typename ET, bool isFloat = std::is_floating_point<ET>::value>
-    struct WideWrap { typedef typename std::make_unsigned<ET>::type type; };
-
-    template <typename ET>
-    struct WideWrap<ET,true> { typedef ET type; };
-
-    template <typename ET>
-    struct WideLanes {
-        typedef typename WideWrap<ET>::type WT;
-        static __forceinline void Add ( ET * a, const ET * b, int n, Context &, LineInfo * ) {
-            for ( int i=0; i!=n; ++i ) a[i] = ET(WT(a[i]) + WT(b[i]));
-        }
-        static __forceinline void Sub ( ET * a, const ET * b, int n, Context &, LineInfo * ) {
-            for ( int i=0; i!=n; ++i ) a[i] = ET(WT(a[i]) - WT(b[i]));
-        }
-        static __forceinline void Mul ( ET * a, const ET * b, int n, Context &, LineInfo * ) {
-            for ( int i=0; i!=n; ++i ) a[i] = ET(WT(a[i]) * WT(b[i]));
-        }
-        static __forceinline void Div ( ET * a, const ET * b, int n, Context & context, LineInfo * at ) {
-            if constexpr ( !std::is_floating_point<ET>::value ) {
-                for ( int i=0; i!=n; ++i ) {
-                    if ( b[i]==0 ) context.throw_error_at(at, "division by zero");
-                    if constexpr ( std::is_signed<ET>::value ) {
-                        if ( a[i]==std::numeric_limits<ET>::min() && b[i]==ET(-1) ) context.throw_error_at(at, "division overflow");
-                    }
-                }
-            }
-            for ( int i=0; i!=n; ++i ) a[i] = a[i] / b[i];
-        }
-        static __forceinline void Unm ( ET * a, int n ) {
-            if constexpr ( std::is_floating_point<ET>::value ) {
-                for ( int i=0; i!=n; ++i ) a[i] = -a[i];
-            } else {
-                for ( int i=0; i!=n; ++i ) a[i] = ET(WT(0) - WT(a[i]));
-            }
-        }
-    };
-
 #define DEFINE_WIDE_OP2(CALL)                                                               \
     template <typename VT, typename ET>                                                     \
     struct SimNode_Wide##CALL : SimNode_Op2 {                                               \

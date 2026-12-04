@@ -90,8 +90,7 @@ compound assignment and there
 are no mixed vector-scalar forms. ``vfloat4``, ``vint4`` and ``vuint4`` are aliases of ``float4``,
 ``int4`` and ``uint4``, so code written over a lane count names all three widths alike.
 
-The JIT compiles a function that uses wide vectors as it compiles any other function. AOT has no
-code for them: a file that uses one opts out of AOT with ``options no_aot``.
+The JIT and AOT compile a function that uses wide vectors as they compile any other function.
 
 Beyond ``xyzw`` (which stays capped at 4 lanes), all vectors support OpenCL-style ``.s``
 swizzles — ``s`` followed by one hex lane digit per output lane, repeats allowed: ``v.s0``,

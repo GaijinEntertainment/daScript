@@ -29,6 +29,9 @@ def record_init {
 def get_first : int => g_first
 
 [export]
+def wide_twice(a : vfloat8) : vfloat8 => a + a
+
+[export]
 def get_second : int => g_second
 
 [export]

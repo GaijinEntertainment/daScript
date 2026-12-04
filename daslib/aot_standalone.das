@@ -34,13 +34,7 @@ def writeStandaloneContextMethods(var prog : ProgramPtr; var logs : StringBuilde
         var inscope vars : array<string>
         vars |> reserve(length(fn.arguments))
         for (variable in fn.arguments) {
-            let type_str = build_string() $(var wr) {
-                if (isLocalVec(variable._type)) {
-                    describeLocalCppType(unsafe(addr(wr)), variable._type, cfg.cross_platform);
-                } else {
-                    write(wr, describeCppType(variable._type, DescribeConfig(cross_platform = cfg.cross_platform)));
-                }
-            }
+            let type_str = describeArgumentCppType(variable._type, cfg.cross_platform)
             vars.push("{type_str} {variable._type.isRefType ? "& " : ""}{coll.getVarName(variable)}")
         }
         let vars_str = join(vars, ", ");
@@ -439,7 +433,8 @@ def GetFunctionInfo(program : ProgramPtr; pfun : Function?; index : int; info : 
                     "{pfun._module.moduleFlags.builtIn}",
                     "{pfun._module.moduleFlags.promoted}",
                     "{pfun.result.isRefType && !pfun.result.flags.ref}",
-                    "{pfun.moreFlags.pinvoke}"]
+                    "{pfun.moreFlags.pinvoke}",
+                    "{pfun.hasWideSignature}"]
         write(tw, "        \{{index}, FunctionInfo({args|>join(", ")}), {info}\},\n");
     }
 }

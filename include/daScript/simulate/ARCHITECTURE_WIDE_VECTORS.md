@@ -191,7 +191,7 @@ order, or a source that is not an lvalue - puts the source into a buffer: `SimNo
 hands the picked lanes back in a `vec4f`, and `SimNode_SwizzleWideToWide` writes a wide result
 to `dst`.
 
-The lane arithmetic is `WideLanes<ET>`. Signed lanes add, subtract, multiply and negate
+The lane arithmetic is `WideLanes<ET>` (`sim_policy.h`). Signed lanes add, subtract, multiply and negate
 through `uint32_t`, so they wrap. An integer division checks every lane before it divides any:
 a zero divisor is the "division by zero" panic and `INT32_MIN / -1` is "division overflow",
 the scalar `int` messages. A float division checks nothing.
@@ -236,11 +236,6 @@ it, and report a wide one as the address of its first slot.
 `DataWalker` has a leaf per wide type (`VFloat8` .. `VUInt16`). The das class
 `DapiDataWalker` has the same six, and `src/builtin/debugapi_gen.inc` is generated from it.
 
-The AOT emitter knows the C++ names of the six (`type_cpp_names` in `daslib/aot_cpp.das`), so
-it can write a declaration that mentions one - the method table of `DapiDataWalker` in every
-file that requires `daslib/debugger`. It has no code for a wide value, so a file that uses one
-is marked `options no_aot`.
-
 ## Wide values and the JIT {#wide-jit}
 
 The JIT compiles a function that uses a wide value; how its emitter does that is
@@ -255,3 +250,43 @@ Compiled code that calls an interpreted function with a wide result goes through
 `jit_call_wide` (`src/builtin/jit_runtime.cpp`), which is one call of
 `Context::callOrFastcallTo` (`#wide-calls`), the call `evalTo` of `SimNode_InvokeFunctionWide`
 makes.
+
+## Wide values and AOT {#wide-aot}
+
+AOT C++ holds a wide value in `wvec<ET, N>` (`vfloat8` .. `vuint16`, the names
+`type_cpp_names` in `daslib/aot_cpp.das` gives the emitter). Its constructors are the
+two das constructors, one value for every lane or one value per lane, so the emitter writes
+`vfloat8(...)` for either. The operators are `SimPolicy<wvec<ET, N>>`, over the lane loops the
+interpreter's nodes run (`#wide-operations`). A lane read or write is `das_index`, and a
+swizzle goes through the element-pointer helpers the small-element vectors use.
+
+A function takes a wide argument as `const T &` and returns a wide result by value. The
+64-bit calling conventions (Windows, System V, AArch64) pass a struct that size through memory,
+so by value would be the same pointer plus a copy. An argument declared `var` is copied into a
+local at the top of the body, because the callee may write it.
+
+The slot layout of `#wide-calls` appears only where AOT code meets the interpreter, and
+`das_arg_slots<T>` is the one description of it: the slot count, `put` into a slot array, `get`
+from one. `das_packed_args` lays out the arguments of a call into interpreted code,
+`das_arg_slot_offset` finds an argument of a block the interpreter invokes (`das_make_block`),
+and the registration wrapper of a function reads each argument at its slot. In those template
+argument lists a wide type by value is spelled `T` and a reference to one `T &`: both are
+references in C++ (`das_arg_param<T>`), and they take different slots.
+
+An `invoke` whose signature has a wide argument or result is `das_invoke_wide`,
+`das_invoke_function_wide`, `das_invoke_lambda_wide` or `das_invoke_method_wide`. They are
+separate from `das_invoke` and its siblings because their argument types cannot be deduced,
+and hand-written C++ calls those with deduced ones. Each calls AOT code directly when the
+callee has it. Otherwise it packs the slots. A block goes through `Context::invoke`, with a
+result pointer when its result is wide; a function, a lambda or a method with a wide result
+goes through `Context::callOrFastcallTo`, which also runs a callee the JIT compiled.
+
+A function with a wide result registers as copy-on-return (`returnsByAddress` in
+`daslib/aot_cpp.das`), so its wrapper stores the result through `Context::abiCMRES`.
+`SimNode_AotCMRES::evalTo` serves a fast call: it points `abiCMRES` at `dst` for the call. A
+block with a wide result is `das_make_block_cmres` for the same reason. A standalone context
+carries `SimFunction::wide` in its function table (`FunctionInfo::wide`), so it refuses a call
+by name as a compiled program does.
+
+A wide value in an `any` slot (`#wide-any`) is the address of the C++ value: the emitter
+writes `cast<T &>` for it, and a temporary lives until the consumer returns.

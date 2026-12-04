@@ -5159,6 +5159,7 @@ The AST_BOOST module provides high-level utilities for working with the AST. It 
 - `isExpression` - Returns `true` if the given `TypeDeclPtr` refers to an `ast` module handled type whose name starts with `Expr`, including pointer-to-expression types.
 - `isMakeLocal` - Returns `true` if the expression is any `ExprMakeLocal` subclass: `ExprMakeStruct`, `ExprMakeArray`, `ExprMakeTuple`, or `ExprMakeVariant`.
 - `isVectorType` - Returns `true` if the given `Type` is a vector, range, or urange type (`int2`..`int4`, `uint2`..`uint4`, `float2`..`float4`, `range`, `urange`, `range64`, `urange64`).
+- `isWideValue` - Returns `true` if a `TypeDeclPtr` is a wide vector held by value: one of `vfloat8`, `vfloat16`, `vint8`, `vint16`, `vuint8`, `vuint16` with no `ref` flag.
 - `is_bare_variant_case` - Returns true when `name` is a case of the variant `typ` that was declared without a value (with no type).
 - `is_class_method` - Returns `true` if a `TypeDeclPtr` field represents a class method — a non-dim `tFunction` whose first argument is the class structure (or a parent of it).
 - `is_same_or_inherited` - Returns `true` if `child` is the same `Structure` as `parent` or is transitively inherited from `parent` by walking the parent chain.

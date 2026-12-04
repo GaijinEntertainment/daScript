@@ -1,7 +1,6 @@
 //! A wide vector times a scalar must not compile: the arithmetic
 //! takes two wide vectors of one type.
 options gen2
-options no_aot
 expect 30341
 
 [export]

@@ -1,7 +1,7 @@
 options gen2
 options max_fast_call_depth = 256
 options max_framed_call_depth = 256
-options no_aot     // the AOT emitter has no code for a wide vector value
+options no_aot     // the depth caps count interpreted calls
 
 require dastest/testing_boost public
 

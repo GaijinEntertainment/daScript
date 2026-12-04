@@ -1,7 +1,6 @@
 //! Eight lanes in order that start in the middle of a 16-lane wide
 //! vector must not compile: only its low or its high half is wide.
 options gen2
-options no_aot
 expect 30246
 
 [export]

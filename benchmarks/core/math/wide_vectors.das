@@ -1,6 +1,5 @@
 options gen2
 options persistent_heap
-options no_aot     // the AOT emitter has no code for a wide vector value
 
 require dastest/testing_boost
 

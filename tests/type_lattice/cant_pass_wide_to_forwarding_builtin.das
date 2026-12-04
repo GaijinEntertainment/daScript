@@ -2,7 +2,6 @@
 //! arguments into another call must not compile: the builtin fills
 //! one slot for it.
 options gen2
-options no_aot
 expect 30107
 
 require debugapi

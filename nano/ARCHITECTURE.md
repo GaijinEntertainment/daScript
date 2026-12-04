@@ -144,7 +144,7 @@ links all five into one program as the `nano_ctx` test.
 
 | tier | what it uses | example |
 |---|---|---|
-| A | POD compute - structs, enums, dims, no heap | `01_pure` |
+| A | POD compute - structs, enums, dims, wide vectors, no heap | `01_pure` |
 | B | arrays, tables, `new`/`delete` through the scope-free path | `02_heap` |
 | C | lambdas, function pointers, generators - the runtime function tables | `03_closures` |
 | output | `print` reaching the embedder's sink | `04_c_binding` |

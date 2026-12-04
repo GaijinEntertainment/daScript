@@ -1,5 +1,4 @@
 options gen2
-options no_aot     // the AOT emitter has no code for a wide vector value
 
 require dastest/testing_boost public
 require daslib/rtti
@@ -491,6 +490,101 @@ def private call_scalar_function(fn : function<(tag : int; v : vint8; tail : int
 [never_inline]
 def private call_lambda(lam : lambda<(v : vint8; n : int) : vint8>; v : vint8; n : int) : vint8 =>
     invoke(lam, v, n)
+
+class TierScaler {
+    k : float
+    [never_inline]
+    def scale_jit(v : vfloat8) : vfloat8 => v * vfloat8(k)
+    [never_inline, no_jit, no_aot]
+    def scale_interp(v : vfloat8) : vfloat8 => v * vfloat8(k)
+    [never_inline]
+    def weigh_jit(v : vfloat8; n : int) : float => v[n] * k
+    [never_inline, no_jit, no_aot]
+    def weigh_interp(v : vfloat8; n : int) : float => v[n] * k
+}
+
+typedef TierScalerMethod = function<(var self : TierScaler; v : vfloat8) : vfloat8>
+
+var g_tier_stored : vfloat8
+
+[never_inline]
+def private tier_store_compiled(v : vfloat8; k : float) {
+    g_tier_stored = v * vfloat8(k)
+}
+
+[never_inline, no_jit, no_aot]
+def private tier_store_interp(v : vfloat8; k : float) {
+    g_tier_stored = v * vfloat8(k)
+}
+
+[never_inline]
+def private tier_methods_compiled(var s : TierScaler?; v : vfloat8) : vfloat8 {
+    let both = s->scale_jit(v) + s->scale_interp(v)
+    return both * vfloat8(s->weigh_jit(v, 1) + s->weigh_interp(v, 2))
+}
+
+[never_inline, no_jit, no_aot]
+def private tier_methods_interp(var s : TierScaler?; v : vfloat8) : vfloat8 {
+    let both = s->scale_jit(v) + s->scale_interp(v)
+    return both * vfloat8(s->weigh_jit(v, 1) + s->weigh_interp(v, 2))
+}
+
+[never_inline]
+def private tier_store_twice_compiled(v : vfloat8) : vfloat8 {
+    tier_store_interp(v, 2.0)
+    let first = g_tier_stored
+    tier_store_compiled(v, 3.0)
+    return first + g_tier_stored
+}
+
+[never_inline, no_jit, no_aot]
+def private tier_store_twice_interp(v : vfloat8) : vfloat8 {
+    tier_store_interp(v, 2.0)
+    let first = g_tier_stored
+    tier_store_compiled(v, 3.0)
+    return first + g_tier_stored
+}
+
+[test(description = "A class method and a call with no result carry wide vectors between compiled and interpreted code, whichever side compiled the caller and the callee.")]
+def test_wide_methods_across_tiers(t : T?) {
+    var v : vfloat8
+    fill_f(v, 1.0)
+    t |> run("class methods") @(t : T?) {
+        var s = new TierScaler(k = 2.0)
+        let fromCompiled = tier_methods_compiled(s, v)
+        let fromInterp = tier_methods_interp(s, v)
+        for (i in range(8)) {
+            t |> equal(fromCompiled[i], 40.0 * v[i])
+            t |> equal(fromInterp[i], 40.0 * v[i])
+        }
+        unsafe {
+            delete s
+        }
+    }
+    t |> run("a null method") @(t : T?) {
+        var s = new TierScaler(k = 2.0)
+        s.scale_interp = unsafe(reinterpret<TierScalerMethod>(null))
+        var refused = false
+        try {
+            let r = tier_methods_compiled(s, v)
+            g_wide_calls = int(r[0])
+        } recover {
+            refused = true
+        }
+        t |> success(refused, "a call through a null method panics")
+        unsafe {
+            delete s
+        }
+    }
+    t |> run("calls with no result") @(t : T?) {
+        let fromCompiled = tier_store_twice_compiled(v)
+        let fromInterp = tier_store_twice_interp(v)
+        for (i in range(8)) {
+            t |> equal(fromCompiled[i], 5.0 * v[i])
+            t |> equal(fromInterp[i], 5.0 * v[i])
+        }
+    }
+}
 
 class WideCounter {
     total : vint8
@@ -1336,14 +1430,14 @@ struct TierResults {
 }
 
 [never_inline]
-def private tier_fast_jit(a, b : vfloat8) : vfloat8 => a * b + a
+def private tier_fast_compiled(a, b : vfloat8) : vfloat8 => a * b + a
 
-[never_inline, no_jit]
+[never_inline, no_jit, no_aot]
 def private tier_fast_interp(a, b : vfloat8) : vfloat8 => a * b + a
 
 [never_inline]
-def private tier_mixed_jit(tag : int; v : vfloat8; scale : float; w : vint16; s : string;
-                           u : vuint8; tail : int) : vint16 {
+def private tier_mixed_compiled(tag : int; v : vfloat8; scale : float; w : vint16; s : string;
+                                u : vuint8; tail : int) : vint16 {
     var r = w
     for (i in range(16)) {
         r[i] = r[i] + tag + tail + int(v[i & 7] * scale) + int(u[i & 7]) + length(s)
@@ -1351,7 +1445,7 @@ def private tier_mixed_jit(tag : int; v : vfloat8; scale : float; w : vint16; s 
     return r
 }
 
-[never_inline, no_jit]
+[never_inline, no_jit, no_aot]
 def private tier_mixed_interp(tag : int; v : vfloat8; scale : float; w : vint16; s : string;
                               u : vuint8; tail : int) : vint16 {
     var r = w
@@ -1362,30 +1456,37 @@ def private tier_mixed_interp(tag : int; v : vfloat8; scale : float; w : vint16;
 }
 
 [never_inline]
-def private tier_scalar_jit(a : vfloat8; n : int; b : vfloat16) : float => a[n] + b[15 - n]
+def private tier_scalar_compiled(a : vfloat8; n : int; b : vfloat16) : float => a[n] + b[15 - n]
 
-[never_inline, no_jit]
+[never_inline, no_jit, no_aot]
 def private tier_scalar_interp(a : vfloat8; n : int; b : vfloat16) : float => a[n] + b[15 - n]
 
 //! no `@@` names a tier_direct function: a function whose address
 //! is taken is not a fast call
 [never_inline]
-def private tier_direct_jit(a, b : vfloat8) : vfloat8 => a * b + a
+def private tier_direct_compiled(a, b : vfloat8) : vfloat8 => a * b + a
 
-[never_inline, no_jit]
+[never_inline, no_jit, no_aot]
 def private tier_direct_interp(a, b : vfloat8) : vfloat8 => a * b + a
 
+[never_inline, no_jit, no_aot]
+def private tier_splat_interp(n : int) : vint8 => vint8(n)
+
 [never_inline]
-def private tier_direct_calls_interp_jit(a, b : vfloat8) : vfloat8 {
+def private tier_splat_twice_compiled(n : int) : vint8 =>
+    tier_splat_interp(n) + tier_splat_interp(n + 1)
+
+[never_inline]
+def private tier_direct_calls_interp_compiled(a, b : vfloat8) : vfloat8 {
     let once = tier_direct_interp(a, b)
     let twice = tier_direct_interp(once, b)
     return once + twice
 }
 
-[never_inline, no_jit]
-def private tier_direct_calls_jit_interp(a, b : vfloat8) : vfloat8 {
-    let once = tier_direct_jit(a, b)
-    let twice = tier_direct_jit(once, b)
+[never_inline, no_jit, no_aot]
+def private tier_direct_calls_compiled_interp(a, b : vfloat8) : vfloat8 {
+    let once = tier_direct_compiled(a, b)
+    let twice = tier_direct_compiled(once, b)
     return once + twice
 }
 
@@ -1399,18 +1500,18 @@ def private check_tier_direct(t : T?; r : vfloat8) {
 }
 
 [never_inline]
-def private tier_calls_interp_jit(a, b : vfloat8; w : vint16; u : vuint8;
-                                  f16 : vfloat16) : TierResults =>
+def private tier_calls_interp_compiled(a, b : vfloat8; w : vint16; u : vuint8;
+                                       f16 : vfloat16) : TierResults =>
     TierResults(fast = tier_fast_interp(a, b),
                 mixed = tier_mixed_interp(3, a, 2.0, w, "four", u, 7),
                 scalar = tier_scalar_interp(a, 2, f16))
 
-[never_inline, no_jit]
-def private tier_calls_jit_interp(a, b : vfloat8; w : vint16; u : vuint8;
-                                  f16 : vfloat16) : TierResults =>
-    TierResults(fast = tier_fast_jit(a, b),
-                mixed = tier_mixed_jit(3, a, 2.0, w, "four", u, 7),
-                scalar = tier_scalar_jit(a, 2, f16))
+[never_inline, no_jit, no_aot]
+def private tier_calls_compiled_interp(a, b : vfloat8; w : vint16; u : vuint8;
+                                       f16 : vfloat16) : TierResults =>
+    TierResults(fast = tier_fast_compiled(a, b),
+                mixed = tier_mixed_compiled(3, a, 2.0, w, "four", u, 7),
+                scalar = tier_scalar_compiled(a, 2, f16))
 
 def private check_tier_results(t : T?; r : TierResults) {
     for (i in range(8)) {
@@ -1424,7 +1525,7 @@ def private check_tier_results(t : T?; r : TierResults) {
     t |> equal(r.scalar, 3.0 + 23.0)
 }
 
-[test(description = "A call that crosses between JIT-compiled and interpreted code carries wide vectors by value among other arguments and brings a wide result back, in both directions, through a fast call and a framed call.")]
+[test(description = "A call that crosses between compiled (JIT or AOT) and interpreted code carries wide vectors by value among other arguments and brings a wide result back, in both directions, through a fast call and a framed call.")]
 def test_wide_calls_across_tiers(t : T?) {
     var a, b : vfloat8
     var w : vint16
@@ -1436,55 +1537,61 @@ def test_wide_calls_across_tiers(t : T?) {
     fill_u(u, 5u)
     fill_f(f16, 10.0)
     if (jit_enabled()) {
-        t |> success(is_jit_function(@@tier_fast_jit), "tier_fast_jit is compiled")
-        t |> success(is_jit_function(@@tier_mixed_jit), "tier_mixed_jit is compiled")
-        t |> success(is_jit_function(@@tier_scalar_jit), "tier_scalar_jit is compiled")
-        t |> success(is_jit_function(@@tier_calls_interp_jit), "tier_calls_interp_jit is compiled")
+        t |> success(is_jit_function(@@tier_fast_compiled), "tier_fast_compiled is compiled")
+        t |> success(is_jit_function(@@tier_mixed_compiled), "tier_mixed_compiled is compiled")
+        t |> success(is_jit_function(@@tier_scalar_compiled), "tier_scalar_compiled is compiled")
+        t |> success(is_jit_function(@@tier_calls_interp_compiled),
+            "tier_calls_interp_compiled is compiled")
         t |> success(!is_jit_function(@@tier_fast_interp), "tier_fast_interp is not")
         t |> success(!is_jit_function(@@tier_mixed_interp), "tier_mixed_interp is not")
         t |> success(!is_jit_function(@@tier_scalar_interp), "tier_scalar_interp is not")
-        t |> success(!is_jit_function(@@tier_calls_jit_interp), "tier_calls_jit_interp is not")
+        t |> success(!is_jit_function(@@tier_calls_compiled_interp),
+            "tier_calls_compiled_interp is not")
     }
     t |> run("compiled code calls interpreted code") @(t : T?) {
-        check_tier_results(t, tier_calls_interp_jit(a, b, w, u, f16))
+        check_tier_results(t, tier_calls_interp_compiled(a, b, w, u, f16))
     }
     t |> run("interpreted code calls compiled code") @(t : T?) {
-        check_tier_results(t, tier_calls_jit_interp(a, b, w, u, f16))
+        check_tier_results(t, tier_calls_compiled_interp(a, b, w, u, f16))
     }
     t |> run("compiled code keeps the results of interpreted fast calls in locals") @(t : T?) {
-        check_tier_direct(t, tier_direct_calls_interp_jit(a, b))
+        check_tier_direct(t, tier_direct_calls_interp_compiled(a, b))
     }
     t |> run("interpreted code keeps the results of compiled fast calls in locals") @(t : T?) {
-        check_tier_direct(t, tier_direct_calls_jit_interp(a, b))
+        check_tier_direct(t, tier_direct_calls_compiled_interp(a, b))
+    }
+    t |> run("compiled code fast-calls interpreted code with only a wide result") @(t : T?) {
+        t |> success(tier_splat_twice_compiled(3) == vint8(7), "both results arrive")
     }
 }
 
 typedef TierBinary = function<(a, b : vfloat8) : vfloat8>
 
 [never_inline]
-def private tier_invoke_function_jit(fn : TierBinary; a, b : vfloat8) : vfloat8 =>
+def private tier_invoke_function_compiled(fn : TierBinary; a, b : vfloat8) : vfloat8 =>
     invoke(fn, a, b)
 
-[never_inline, no_jit]
+[never_inline, no_jit, no_aot]
 def private tier_invoke_function_interp(fn : TierBinary; a, b : vfloat8) : vfloat8 =>
     invoke(fn, a, b)
 
 [never_inline]
-def private tier_invoke_lambda_jit(lam : lambda<(a : vint8; n : int) : vint8>; a : vint8) : vint8 =>
+def private tier_invoke_lambda_compiled(lam : lambda<(a : vint8; n : int) : vint8>;
+                                        a : vint8) : vint8 =>
     invoke(lam, a, 3)
 
-[never_inline, no_jit]
+[never_inline, no_jit, no_aot]
 def private tier_invoke_lambda_interp(lam : lambda<(a : vint8; n : int) : vint8>;
                                       a : vint8) : vint8 =>
     invoke(lam, a, 3)
 
 [never_inline]
-def private tier_move_jit(var v : vint8&) : vint8 => <- v
+def private tier_move_compiled(var v : vint8&) : vint8 => <- v
 
-[never_inline, no_jit]
+[never_inline, no_jit, no_aot]
 def private tier_move_interp(var v : vint8&) : vint8 => <- v
 
-[test(description = "A function pointer and a lambda invoked from JIT-compiled and from interpreted code take and return wide vectors whichever side compiled the callee, and a move return of a wide variable crosses the same way.")]
+[test(description = "A function pointer and a lambda invoked from compiled (JIT or AOT) and from interpreted code take and return wide vectors whichever side compiled the callee, and a move return of a wide variable crosses the same way.")]
 def test_wide_invokes_across_tiers(t : T?) {
     var a, b, expected : vfloat8
     fill_f(a, 1.0)
@@ -1493,13 +1600,13 @@ def test_wide_invokes_across_tiers(t : T?) {
         expected[i] = a[i] * b[i] + a[i]
     }
     t |> run("function pointer") @(t : T?) {
-        let jitToJit = tier_invoke_function_jit(@@tier_fast_jit, a, b)
-        let jitToInterp = tier_invoke_function_jit(@@tier_fast_interp, a, b)
-        let interpToJit = tier_invoke_function_interp(@@tier_fast_jit, a, b)
+        let compiledToCompiled = tier_invoke_function_compiled(@@tier_fast_compiled, a, b)
+        let compiledToInterp = tier_invoke_function_compiled(@@tier_fast_interp, a, b)
+        let interpToCompiled = tier_invoke_function_interp(@@tier_fast_compiled, a, b)
         let interpToInterp = tier_invoke_function_interp(@@tier_fast_interp, a, b)
-        t |> success(jitToJit == expected, "compiled invokes compiled")
-        t |> success(jitToInterp == expected, "compiled invokes interpreted")
-        t |> success(interpToJit == expected, "interpreted invokes compiled")
+        t |> success(compiledToCompiled == expected, "compiled invokes compiled")
+        t |> success(compiledToInterp == expected, "compiled invokes interpreted")
+        t |> success(interpToCompiled == expected, "interpreted invokes compiled")
         t |> success(interpToInterp == expected, "interpreted invokes interpreted")
     }
     t |> run("lambda") @(t : T?) {
@@ -1507,54 +1614,119 @@ def test_wide_invokes_across_tiers(t : T?) {
         let lam <- @(v : vint8; n : int) : vint8 => v * vint8(n) + vint8(k)
         var v : vint8
         fill_i(v, 1)
-        let fromJit = tier_invoke_lambda_jit(lam, v) - v - v
+        let fromCompiled = tier_invoke_lambda_compiled(lam, v) - v - v
         let fromInterp = tier_invoke_lambda_interp(lam, v) - v - v
-        t |> success(holds_i(fromJit, 5), "invoked from compiled code")
+        t |> success(holds_i(fromCompiled, 5), "invoked from compiled code")
         t |> success(holds_i(fromInterp, 5), "invoked from interpreted code")
     }
     t |> run("move return") @(t : T?) {
         var m1, m2 : vint8
         fill_i(m1, 1)
         fill_i(m2, 1)
-        let fromJit = tier_move_jit(m1)
+        let fromCompiled = tier_move_compiled(m1)
         let fromInterp = tier_move_interp(m2)
-        t |> success(holds_i(fromJit, 1) && m1 == vint8(0), "from compiled code")
+        t |> success(holds_i(fromCompiled, 1) && m1 == vint8(0), "from compiled code")
         t |> success(holds_i(fromInterp, 1) && m2 == vint8(0), "from interpreted code")
     }
 }
 
 [never_inline]
-def private tier_takes_block_jit(a : vfloat8;
-                                 blk : block<(x : vfloat8; n : int) : vfloat8>) : vfloat8 =>
+def private tier_takes_block_compiled(a : vfloat8;
+                                      blk : block<(x : vfloat8; n : int) : vfloat8>) : vfloat8 =>
     invoke(blk, a, 2) + a
 
-[never_inline, no_jit]
+[never_inline, no_jit, no_aot]
 def private tier_takes_block_interp(a : vfloat8;
                                     blk : block<(x : vfloat8; n : int) : vfloat8>) : vfloat8 =>
     invoke(blk, a, 2) + a
 
 [never_inline]
-def private tier_block_to_interp_jit(a : vfloat8; k : float) : vfloat8 {
+def private tier_block_to_interp_compiled(a : vfloat8; k : float) : vfloat8 {
     return tier_takes_block_interp(a) $(x : vfloat8; n : int) : vfloat8 {
         return x * vfloat8(float(n)) + vfloat8(k)
     }
 }
 
-[never_inline, no_jit]
-def private tier_block_to_jit_interp(a : vfloat8; k : float) : vfloat8 {
-    return tier_takes_block_jit(a) $(x : vfloat8; n : int) : vfloat8 {
+[never_inline, no_jit, no_aot]
+def private tier_block_to_compiled_interp(a : vfloat8; k : float) : vfloat8 {
+    return tier_takes_block_compiled(a) $(x : vfloat8; n : int) : vfloat8 {
         return x * vfloat8(float(n)) + vfloat8(k)
     }
 }
 
 [never_inline]
-def private tier_block_to_jit_jit(a : vfloat8; k : float) : vfloat8 {
-    return tier_takes_block_jit(a) $(x : vfloat8; n : int) : vfloat8 {
+def private tier_block_to_compiled_compiled(a : vfloat8; k : float) : vfloat8 {
+    return tier_takes_block_compiled(a) $(x : vfloat8; n : int) : vfloat8 {
         return x * vfloat8(float(n)) + vfloat8(k)
     }
 }
 
-[never_inline, no_jit]
+typedef TierScalarBlock = block<(x : vfloat8; n : int) : float>
+typedef TierVoidBlock = block<(x : vfloat8; n : int) : void>
+typedef TierTwoWideBlock = block<(x : vfloat8; y : vint16; n : int) : vfloat8>
+
+[never_inline]
+def private tier_scalar_block_compiled(a : vfloat8; blk : TierScalarBlock) : float =>
+    invoke(blk, a, 2)
+
+[never_inline, no_jit, no_aot]
+def private tier_scalar_block_interp(a : vfloat8; blk : TierScalarBlock) : float =>
+    invoke(blk, a, 2)
+
+[never_inline]
+def private tier_void_block_compiled(a : vfloat8; blk : TierVoidBlock) {
+    invoke(blk, a, 2)
+}
+
+[never_inline, no_jit, no_aot]
+def private tier_void_block_interp(a : vfloat8; blk : TierVoidBlock) {
+    invoke(blk, a, 2)
+}
+
+[never_inline, no_jit, no_aot]
+def private tier_scalar_block_to_compiled_interp(a : vfloat8) : float {
+    return tier_scalar_block_compiled(a) $(x : vfloat8; n : int) : float {
+        return x[7] * float(n)
+    }
+}
+
+[never_inline]
+def private tier_scalar_block_to_interp_compiled(a : vfloat8) : float {
+    return tier_scalar_block_interp(a) $(x : vfloat8; n : int) : float {
+        return x[7] * float(n)
+    }
+}
+
+[never_inline, no_jit, no_aot]
+def private tier_void_block_to_compiled_interp(a : vfloat8) : float {
+    var seen = 0.0
+    tier_void_block_compiled(a) $(x : vfloat8; n : int) {
+        seen = x[7] * float(n)
+    }
+    return seen
+}
+
+[never_inline]
+def private tier_void_block_to_interp_compiled(a : vfloat8) : float {
+    var seen = 0.0
+    tier_void_block_interp(a) $(x : vfloat8; n : int) {
+        seen = x[7] * float(n)
+    }
+    return seen
+}
+
+[never_inline, no_jit, no_aot]
+def private tier_two_wide_block_interp(a : vfloat8; w : vint16; blk : TierTwoWideBlock) : vfloat8 =>
+    invoke(blk, a, w, 3)
+
+[never_inline]
+def private tier_two_wide_block_compiled(a : vfloat8; w : vint16) : vfloat8 {
+    return tier_two_wide_block_interp(a, w) $(x : vfloat8; y : vint16; n : int) : vfloat8 {
+        return x + vfloat8(float(y[15] + n))
+    }
+}
+
+[never_inline, no_jit, no_aot]
 def private tier_sum_sequence_interp(n : int) : vint8 {
     var acc = vint8(0)
     for (v in wide_sequence(n)) {
@@ -1563,18 +1735,28 @@ def private tier_sum_sequence_interp(n : int) : vint8 {
     return acc
 }
 
-[test(description = "A block with a wide argument and a wide result is invoked across JIT-compiled and interpreted code in both directions, and interpreted code reads the wide values a compiled generator yields.")]
+[test(description = "A block with wide arguments is invoked across compiled (JIT or AOT) and interpreted code in both directions, with a wide result, a scalar result and no result, and interpreted code reads the wide values a compiled generator yields.")]
 def test_wide_blocks_across_tiers(t : T?) {
     var a : vfloat8
     fill_f(a, 1.0)
-    let jitToInterp = tier_block_to_interp_jit(a, 10.0) - a - a
-    let interpToJit = tier_block_to_jit_interp(a, 10.0) - a - a
-    let jitToJit = tier_block_to_jit_jit(a, 10.0) - a - a
-    t |> success(holds_f(jitToInterp, 11.0), "a compiled block invoked by interpreted code")
-    t |> success(holds_f(interpToJit, 11.0), "an interpreted block invoked by compiled code")
-    t |> success(holds_f(jitToJit, 11.0), "a compiled block invoked by compiled code")
+    let compiledToInterp = tier_block_to_interp_compiled(a, 10.0) - a - a
+    let interpToCompiled = tier_block_to_compiled_interp(a, 10.0) - a - a
+    let compiledToCompiled = tier_block_to_compiled_compiled(a, 10.0) - a - a
+    t |> success(holds_f(compiledToInterp, 11.0), "a compiled block invoked by interpreted code")
+    t |> success(holds_f(interpToCompiled, 11.0), "an interpreted block invoked by compiled code")
+    t |> success(holds_f(compiledToCompiled, 11.0), "a compiled block invoked by compiled code")
     t |> success(tier_sum_sequence_interp(5) == vint8(10),
                  "a compiled generator read by interpreted code")
+    t |> equal(tier_scalar_block_to_compiled_interp(a), 16.0)
+    t |> equal(tier_scalar_block_to_interp_compiled(a), 16.0)
+    t |> equal(tier_void_block_to_compiled_interp(a), 16.0)
+    t |> equal(tier_void_block_to_interp_compiled(a), 16.0)
+    var w : vint16
+    fill_i(w, 100)
+    let two = tier_two_wide_block_compiled(a, w)
+    for (i in range(8)) {
+        t |> equal(two[i], float(i) + 119.0)
+    }
 }
 
 [test(description = "Under the JIT the wide-vector workers this test names - fast and framed arguments, results, returns, invokes, defaults and blocks - are compiled, not left to the interpreter.")]
@@ -1596,7 +1778,8 @@ def test_wide_workers_are_compiled(t : T?) {
     t |> success(is_jit_function(@@call_lambda), "call_lambda is compiled")
     t |> success(is_jit_function(@@wrap_holder), "wrap_holder is compiled")
     t |> success(is_jit_function(@@default_result), "default_result is compiled")
-    t |> success(is_jit_function(@@tier_takes_block_jit), "tier_takes_block_jit is compiled")
-    t |> success(is_jit_function(@@tier_block_to_interp_jit),
-                 "tier_block_to_interp_jit is compiled")
+    t |> success(is_jit_function(@@tier_takes_block_compiled),
+        "tier_takes_block_compiled is compiled")
+    t |> success(is_jit_function(@@tier_block_to_interp_compiled),
+                 "tier_block_to_interp_compiled is compiled")
 }

@@ -1296,6 +1296,11 @@ def public isCMRESType(blockT : TypeDeclPtr) {
     return blockT != null && blockT.isRefType && !blockT.flags.ref
 }
 
+def public isWideValue(vtype : TypeDeclPtr) : bool {
+    //! Returns true if the type is a wide vector held by value.
+    return vtype != null && !vtype.flags.ref && vtype.isWideVectorType
+}
+
 bitfield DebugExpressionFlags {
     //! Flags controlling debug expression output formatting.
     refCount,
