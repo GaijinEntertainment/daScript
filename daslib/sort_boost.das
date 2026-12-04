@@ -57,7 +57,14 @@ def public partial_sort(var a : array<auto(TT)> | #; n : int) {
 //! Sort the first ``n`` elements of ``a`` using ``cmp(x, y) -> "x < y"``.
 def public partial_sort(var a : array<auto(TT)> | #; n : int; cmp : block<(x, y : TT) : bool>) {
     if (length(a) <= 1 || n <= 0) return
-    static_if (typeinfo is_numeric_comparable(type<TT>)) {
+    static_if (typeinfo is_vector(type<TT>) && typeinfo sizeof(type<TT>) > 16) {
+        unsafe {
+            __builtin_partial_sort_array_any_cblock(a, typeinfo sizeof(a[0]),
+                length(a), n) $(x, y : TT&) : bool {
+                return invoke(cmp, x, y)
+            }
+        }
+    } static_elif (typeinfo is_numeric_comparable(type<TT>)) {
         unsafe {
             __builtin_partial_sort_cblock_array(a, typeinfo sizeof(a[0]), length(a), n, cmp)
         }
@@ -106,7 +113,14 @@ def public nth_element(var a : array<auto(TT)> | #; n : int) {
 //! Place the ``n``-th element under ``cmp`` ordering at position ``n``.
 def public nth_element(var a : array<auto(TT)> | #; n : int; cmp : block<(x, y : TT) : bool>) {
     if (length(a) <= 1 || n < 0 || n >= length(a)) return
-    static_if (typeinfo is_numeric_comparable(type<TT>)) {
+    static_if (typeinfo is_vector(type<TT>) && typeinfo sizeof(type<TT>) > 16) {
+        unsafe {
+            __builtin_nth_element_array_any_cblock(a, typeinfo sizeof(a[0]),
+                length(a), n) $(x, y : TT&) : bool {
+                return invoke(cmp, x, y)
+            }
+        }
+    } static_elif (typeinfo is_numeric_comparable(type<TT>)) {
         unsafe {
             __builtin_nth_element_cblock_array(a, typeinfo sizeof(a[0]), length(a), n, cmp)
         }
@@ -154,7 +168,14 @@ def public make_heap(var a : array<auto(TT)> | #) {
 //! Restructure ``a`` into a heap ordered by ``cmp(x, y) -> "x precedes y"``.
 def public make_heap(var a : array<auto(TT)> | #; cmp : block<(x, y : TT) : bool>) {
     if (length(a) <= 1) return
-    static_if (typeinfo is_numeric_comparable(type<TT>)) {
+    static_if (typeinfo is_vector(type<TT>) && typeinfo sizeof(type<TT>) > 16) {
+        unsafe {
+            __builtin_make_heap_array_any_cblock(a, typeinfo sizeof(a[0]),
+                length(a)) $(x, y : TT&) : bool {
+                return invoke(cmp, x, y)
+            }
+        }
+    } static_elif (typeinfo is_numeric_comparable(type<TT>)) {
         unsafe {
             __builtin_make_heap_cblock_array(a, typeinfo sizeof(a[0]), length(a), cmp)
         }
@@ -203,7 +224,14 @@ def public push_heap(var a : array<auto(TT)> | #) {
 //! Sift up the last element using ``cmp``.
 def public push_heap(var a : array<auto(TT)> | #; cmp : block<(x, y : TT) : bool>) {
     if (length(a) <= 1) return
-    static_if (typeinfo is_numeric_comparable(type<TT>)) {
+    static_if (typeinfo is_vector(type<TT>) && typeinfo sizeof(type<TT>) > 16) {
+        unsafe {
+            __builtin_push_heap_array_any_cblock(a, typeinfo sizeof(a[0]),
+                length(a)) $(x, y : TT&) : bool {
+                return invoke(cmp, x, y)
+            }
+        }
+    } static_elif (typeinfo is_numeric_comparable(type<TT>)) {
         unsafe {
             __builtin_push_heap_cblock_array(a, typeinfo sizeof(a[0]), length(a), cmp)
         }
@@ -252,7 +280,14 @@ def public pop_heap(var a : array<auto(TT)> | #) {
 //! Move the max-under-``cmp`` element to a[length-1].
 def public pop_heap(var a : array<auto(TT)> | #; cmp : block<(x, y : TT) : bool>) {
     if (length(a) <= 1) return
-    static_if (typeinfo is_numeric_comparable(type<TT>)) {
+    static_if (typeinfo is_vector(type<TT>) && typeinfo sizeof(type<TT>) > 16) {
+        unsafe {
+            __builtin_pop_heap_array_any_cblock(a, typeinfo sizeof(a[0]),
+                length(a)) $(x, y : TT&) : bool {
+                return invoke(cmp, x, y)
+            }
+        }
+    } static_elif (typeinfo is_numeric_comparable(type<TT>)) {
         unsafe {
             __builtin_pop_heap_cblock_array(a, typeinfo sizeof(a[0]), length(a), cmp)
         }

@@ -15,6 +15,6 @@ def takes_wide(v : vfloat8) : void {
 def main() {
     let v = vfloat8(1.0)
     unsafe {
-        invoke_in_context(this_context(), "takes_wide", v)
+        invoke_debug_agent_method("wide_agent", "takes_wide", v)
     }
 }

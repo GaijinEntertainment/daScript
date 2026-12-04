@@ -467,6 +467,9 @@ def public is_lattice_small_value(t : TypeDeclPtr) : bool =>
 //! a wide vector by value: an SSA vector, two or four argument slots
 def public is_wide_value(t : TypeDeclPtr) : bool => t != null && !t.flags.ref && t.isWideVectorType
 
+def public is_wide_base_type(t : Type) : bool =>
+    int(t) >= int(Type.tVFloat8) && int(t) <= int(Type.tVUInt16)
+
 //! a vector of more than 128 bits
 def public is_wide_llvm_vector(t : LLVMOpaqueType?) : bool {
     return false if (LLVMGetTypeKind(t) != LLVMTypeKind.LLVMVectorTypeKind)

@@ -249,6 +249,19 @@ namespace das
         context.throw_error_at(at, "internal error, a wide vector value read through eval");
     }
 
+    vec4f invokeByNameWide ( Context & context, vec4f * argValues, const uint8_t * argSlots,
+            int nArguments, LineInfo * at, const char * errorMessage ) {
+        auto funcName = cast<char *>::to(argValues[0]);
+        if ( !funcName ) context.throw_error_at(at, "invoke null function. name is empty%s", errorMessage);
+        bool unique = false;
+        SimFunction * simFunc = context.findFunction(funcName, unique);
+        if ( !simFunc ) context.throw_error_at(at, "invoke null function. function %s not found%s", funcName, errorMessage);
+        if ( !unique ) context.throw_error_at(at, "invoke non-unique function %s%s", funcName, errorMessage);
+        if ( simFunc->cmres ) context.throw_error_at(at, "can't dynamically invoke function %s, which returns by reference%s", funcName, errorMessage);
+        if ( simFunc->unsafe ) context.throw_error_at(at, "can't dynamically invoke unsafe function %s%s", funcName, errorMessage);
+        return callCheckingSlots(context, simFunc, argValues + 1, argSlots + 1, nArguments - 1, at, errorMessage);
+    }
+
     vec4f SimNode_WideValue::eval ( Context & context ) {
         throwWideThroughEval(context, debugInfo);
     }

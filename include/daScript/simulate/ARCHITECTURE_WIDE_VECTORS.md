@@ -12,9 +12,9 @@ Six base types hold 8 or 16 lanes of 32 bits: `vfloat8`, `vfloat16`, `vint8`, `v
 A wide vector is a value type that is not a workhorse type. A workhorse value fits the 16-byte
 `vec4f` a node's `eval` returns; a wide value does not. So `isRefType()` and
 `isWorkhorseType()` are both false for the six, and `TypeDecl::isWideVectorType()` is the
-test for them. They have no `cast<T>`, no row in `makeValueNode`, and are not table keys. A
-C++ function bound through the interop templates takes and returns one through `evalTo`
-(`ARCHITECTURE_WIDE_EXTERNS.md#wide-externs`).
+test for them. They have no `cast<T>` and no row in `makeValueNode`. A wide vector is a table
+key: `ARCHITECTURE_WIDE_SERVICES.md#wide-table-key`. A C++ function bound through the interop
+templates takes and returns one through `evalTo` (`ARCHITECTURE_WIDE_EXTERNS.md#wide-externs`).
 
 They are vectors for the dimension helpers: `isVectorType()` is true, `getVectorDim()`
 answers 8 or 16, `getVectorBaseType()` answers the lane type, and a lane sits at
@@ -111,8 +111,8 @@ found at run time and a place for a wide result uses `Context::callOrFastcallTo`
 callee runs its one expression into the result pointer, and any other callee is called with
 the pointer as its copy-or-move result. A function with a wide argument
 or result carries `SimFunction::wide`, and every caller that finds its callee at run time
-reads it and panics: `invoke` by name, the `pinvoke` family behind `invoke_in_context`, and
-the C API's lambda call. The C API refuses to bind a function with a wide argument or result.
+reads it: `invoke` by name and the `pinvoke` family check the callee's argument widths
+(`ARCHITECTURE_WIDE_SERVICES.md`), the C API's lambda call panics, and the C API binds none.
 
 The function instrumentation wrappers (`SimNodeDebug_InstrumentFunction` and its siblings)
 forward `evalTo`: a profiler wraps a function's code node, and a fast call with a wide result
@@ -139,18 +139,16 @@ evaluates into it. A block with a wide result owns that record even when it has 
 
 `SimNode_KeepAlive` forwards `evalTo`: it wraps an invoke and nothing fuses it.
 
-An `invoke` by name with a wide argument is a compile error: the callee is found at run time,
-so its slot layout is not known. The test is the argument's type, whether or not it is a
-reference. A callee found by name that itself takes or returns a wide vector is the run-time
-panic of `SimFunction::wide`.
+An `invoke` by name finds its callee at run time and checks the callee's slot layout there:
+`ARCHITECTURE_WIDE_SERVICES.md#wide-invoke-by-name`.
 
-A builtin that invokes a block, a function or a lambda it was handed - a sort with a
-comparator - fills one slot per argument and passes no result pointer. Inference rejects a
-block, function or lambda whose type has a wide argument or result
-(`TypeDecl::hasWideInvokeSignature`) as an argument of a builtin, unless the builtin says at
-registration that it never invokes what it is handed
-(`BuiltInFunction::takesWideInvokeSignature`): `is_jit_function` is one: it only reads the
-function's code node.
+A builtin that invokes a block, a function or a lambda it was handed fills one slot per
+argument and passes no result pointer. Inference rejects one whose type has a wide argument
+or result (`TypeDecl::hasWideInvokeSignature`) as an argument of a builtin, unless the builtin
+says at registration that it never invokes it (`BuiltInFunction::takesWideInvokeSignature`):
+`is_jit_function` only reads the function's code node. A sort or heap generic with a
+comparator over wide elements hands its builtin an adapter block with reference arguments,
+which invokes the comparator.
 
 ## Wide operations {#wide-operations}
 
@@ -233,9 +231,9 @@ and prints from there. Simulation picks each of the three only when an argument 
 
 An interop builtin takes a wide value in an `any` argument only when it says so at
 registration (`BuiltInFunction::takesWideAny`): `sprint`, `sprint_json`, `hash` and `write`
-do, because each hands the slot to a walker. Any other builtin with an `any` argument reads
-it as a plain slot - the `pinvoke` family forwards its arguments to a callee in another
-context - so inference rejects a wide by-value argument to it.
+do, because each hands the slot to a walker, and the `pinvoke` family does
+(`ARCHITECTURE_WIDE_SERVICES.md#wide-pinvoke`). Any other builtin with an `any` argument reads
+it as a plain slot, so inference rejects a wide by-value argument to it.
 
 A stack walk steps the argument array by slot width (`walkArgument`): the frame dump, the GC
 root walk and the debugger's `onArgument` all read an argument at the sum of the slots before
@@ -293,8 +291,8 @@ A function with a wide result registers as copy-on-return (`returnsByAddress` in
 `daslib/aot_cpp.das`), so its wrapper stores the result through `Context::abiCMRES`.
 `SimNode_AotCMRES::evalTo` serves a fast call: it points `abiCMRES` at `dst` for the call. A
 block with a wide result is `das_make_block_cmres` for the same reason. A standalone context
-carries `SimFunction::wide` in its function table (`FunctionInfo::wide`), so it refuses a call
-by name as a compiled program does.
+carries `SimFunction::wide` in its function table (`FunctionInfo::wide`) and no `FuncInfo`, so
+a call by name that involves a wide vector panics there.
 
 A wide value in an `any` slot (`#wide-any`) is the address of the C++ value: the emitter
 writes `cast<T &>` for it, and a temporary lives until the consumer returns.

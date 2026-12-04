@@ -20,6 +20,47 @@ namespace das {
         context->to_out(at, text);
     }
 
+    bool knowsArgumentSlots ( const SimFunction * fn ) {
+        FuncInfo * info = fn->debugInfo;
+        if ( !info || !info->result || (info->count && !info->fields) ) return false;
+        for ( uint32_t i=0; i!=info->count; ++i ) {
+            if ( !info->fields[i] ) return false;
+        }
+        return true;
+    }
+
+    vec4f callDroppingWideResult ( Context & context, SimFunction * fn, vec4f * args, LineInfo * at ) {
+        FuncInfo * info = fn->debugInfo;
+        if ( info && info->result && info->result->getArgumentSlots()!=1 ) {
+            alignas(16) char result[sizeof(vfloat16)];
+            context.callOrFastcallTo(fn, args, result, at);
+            return v_zero();
+        }
+        return context.callOrFastcall(fn, args, at);
+    }
+
+    vec4f callCheckingSlots ( Context & context, SimFunction * fn, vec4f * args, const uint8_t * argSlots,
+            int nArguments, LineInfo * at, const char * errorMessage ) {
+        if ( !knowsArgumentSlots(fn) ) {
+            context.throw_error_at(at, "can't dynamically invoke function %s with a wide vector argument or result: the context keeps no type info for it%s",
+                fn->name, errorMessage);
+        }
+        FuncInfo * info = fn->debugInfo;
+        if ( int(info->count)!=nArguments ) {
+            context.throw_error_at(at, "can't dynamically invoke function %s, it takes %i arguments and the invoke passes %i%s",
+                fn->name, int(info->count), nArguments, errorMessage);
+        }
+        for ( int i=0; i!=nArguments; ++i ) {
+            int takes = info->fields[i]->getArgumentSlots();
+            int passed = argSlots ? argSlots[i] : 1;
+            if ( takes!=passed ) {
+                context.throw_error_at(at, "can't dynamically invoke function %s, argument %s takes a value of another width than the one passed%s",
+                    fn->name, info->fields[i]->name, errorMessage);
+            }
+        }
+        return callDroppingWideResult(context, fn, args, at);
+    }
+
     void builtin_feint ( char *, Context *, LineInfoArg * ) {
         // this function intentionally does nothing. its a fair replacement for the print, where we don't want print
     }

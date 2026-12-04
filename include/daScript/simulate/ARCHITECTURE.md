@@ -23,7 +23,7 @@ computes the right one, and that cost is the fix, not a regression.
 ## Table key hashing
 
 A table key hashes on every rail as the interpreter's table node hashes it. A builtin key type -
-`heap.h`'s `makeTableKeyValueNode` list: scalars, the vectors, the ranges, strings, pointers -
+`heap.h`'s `makeTableKeyNode` list: scalars, vectors, wide vectors, ranges, strings, pointers -
 hashes as itself, `hash_function(context, key)`: `hash_uint32`/`hash_uint64` for the scalar and
 range specializations, `hash_blockz64` for strings, `hash_block64` over `sizeof(key)` bytes
 otherwise (8 for an `int2`, 12 for a `float3`). A handled key - a `ManagedValueAnnotation<OT>`

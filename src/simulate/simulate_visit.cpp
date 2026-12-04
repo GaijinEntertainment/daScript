@@ -841,6 +841,13 @@ namespace das {
         V_END();
     }
 
+    SimNode * SimNode_InvokeFnByNameWide::visit ( SimVisitor & vis ) {
+        V_BEGIN();
+        V_OP(InvokeFnByNameWide);
+        V_CALL();
+        V_END();
+    }
+
     SimNode * SimNode_InvokeFunctionWide::visit ( SimVisitor & vis ) {
         V_BEGIN();
         if ( kind==Kind::function ) {

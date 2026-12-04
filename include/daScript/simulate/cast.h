@@ -488,6 +488,7 @@ namespace das
     template <> struct WrapsBuiltinValue<urange> { enum { value = true }; };
     template <> struct WrapsBuiltinValue<range64> { enum { value = true }; };
     template <> struct WrapsBuiltinValue<urange64> { enum { value = true }; };
+    template <typename ET, int N> struct WrapsBuiltinValue<wvec<ET,N>> { enum { value = true }; };
 
     // 16/8-bit lattice vectors — byte-packed in the low bytes of the slot; prune handles
     // every size (incl. the odd 2/3/6-byte widths) after the generic-memcpy branch above

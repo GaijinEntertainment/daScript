@@ -661,6 +661,12 @@ namespace das
 
 #define DAS_SINGLE_STEP(context,at,forceStep)
 
+    // include/daScript/simulate/ARCHITECTURE_WIDE_SERVICES.md#wide-invoke-by-name
+    DAS_API vec4f callCheckingSlots ( Context & context, SimFunction * fn, vec4f * args, const uint8_t * argSlots,
+        int nArguments, LineInfo * at, const char * errorMessage );
+    DAS_API vec4f callDroppingWideResult ( Context & context, SimFunction * fn, vec4f * args, LineInfo * at );
+    DAS_API bool knowsArgumentSlots ( const SimFunction * fn );
+
     template <typename TT>
     struct EvalTT { static __forceinline TT eval ( Context & context, SimNode * node ) {
         return cast<TT>::to(node->eval(context)); }};

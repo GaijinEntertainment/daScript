@@ -1433,6 +1433,9 @@ namespace das
         SimNode_CallWideBase * pInvoke;
         if ( blockT->baseType==Type::tBlock ) {
             pInvoke = context.code->makeNode<SimNode_InvokeWide>(at);
+        } else if ( blockT->baseType==Type::tString ) {
+            auto errorMessage = context.code->allocateName(", "+expr->arguments[0]->describe());
+            pInvoke = context.code->makeNode<SimNode_InvokeFnByNameWide>(at, errorMessage);
         } else {
             auto kind = SimNode_InvokeFunctionWide::Kind::lambda;
             if ( blockT->baseType==Type::tFunction ) {
@@ -1545,10 +1548,10 @@ namespace das
         if ( expr->arguments[0]->type->isGoodTableType() ) {
             uint32_t valueTypeSize = expr->arguments[0]->type->secondType->getSizeOf();
             Type valueType = expr->arguments[0]->type->firstType->getR2VType();
-            if ( !expr->arguments[0]->type->firstType->isWorkhorseType() ) {
+            if ( !expr->arguments[0]->type->firstType->isWorkhorseType() && !expr->arguments[0]->type->firstType->isWideVectorType() ) {
                 val = context.code->makeNode<SimNode_CastToWorkhorse>(at, val);
             }
-            setE(expr, context.code->makeTableKeyValueNode<SimNode_TableErase>(valueType, at, cont, val, valueTypeSize));
+            setE(expr, context.code->makeTableKeyNode<SimNode_TableErase>(valueType, at, cont, val, valueTypeSize));
         } else {
             DAS_ASSERTF(0, "we should not even be here. erase can only accept tables. infer type should have failed.");
             context.thisProgram->error("internal compilation error, generating erase for non-table type", "", "", at, CompilationError::internal_table);
@@ -1563,10 +1566,10 @@ namespace das
         if ( expr->arguments[0]->type->isGoodTableType() ) {
             DAS_ASSERTF(expr->arguments[0]->type->secondType->getSizeOf()==0,"Expecting value type size to be 0 for set insert");
             Type valueType = expr->arguments[0]->type->firstType->getR2VType();
-            if ( !expr->arguments[0]->type->firstType->isWorkhorseType() ) {
+            if ( !expr->arguments[0]->type->firstType->isWorkhorseType() && !expr->arguments[0]->type->firstType->isWideVectorType() ) {
                 val = context.code->makeNode<SimNode_CastToWorkhorse>(at, val);
             }
-            setE(expr, context.code->makeTableKeyValueNode<SimNode_TableSetInsert>(valueType, at, cont, val));
+            setE(expr, context.code->makeTableKeyNode<SimNode_TableSetInsert>(valueType, at, cont, val));
         } else {
             DAS_ASSERTF(0, "we should not even be here. erase can only accept tables. infer type should have failed.");
             context.thisProgram->error("internal compilation error, generating set insert for non-table type", "", "", at, CompilationError::internal_table);
@@ -1586,10 +1589,10 @@ namespace das
             } else {
                 auto val = getE(expr->arguments[1]);
                 Type valueType = keyT->getR2VType();
-                if ( !keyT->isWorkhorseType() ) {
+                if ( !keyT->isWorkhorseType() && !keyT->isWideVectorType() ) {
                     val = context.code->makeNode<SimNode_CastToWorkhorse>(at, val);
                 }
-                setE(expr, context.code->makeTableKeyValueNode<SimNode_TableFind>(valueType, at, cont, val, valueTypeSize));
+                setE(expr, context.code->makeTableKeyNode<SimNode_TableFind>(valueType, at, cont, val, valueTypeSize));
             }
         } else {
             DAS_ASSERTF(0, "we should not even be here. find can only accept tables. infer type should have failed.");
@@ -1610,10 +1613,10 @@ namespace das
             } else {
                 auto val = getE(expr->arguments[1]);
                 Type valueType = keyT->getR2VType();
-                if ( !keyT->isWorkhorseType() ) {
+                if ( !keyT->isWorkhorseType() && !keyT->isWideVectorType() ) {
                     val = context.code->makeNode<SimNode_CastToWorkhorse>(at, val);
                 }
-                setE(expr, context.code->makeTableKeyValueNode<SimNode_KeyExists>(valueType, at, cont, val, valueTypeSize));
+                setE(expr, context.code->makeTableKeyNode<SimNode_KeyExists>(valueType, at, cont, val, valueTypeSize));
             }
         } else {
             DAS_ASSERTF(0, "we should not even be here. find can only accept tables. infer type should have failed.");
@@ -2095,10 +2098,10 @@ namespace das
             } else {
                 auto pidx = getE(expr->index);
                 Type keyType = keyT->getR2VType();
-                if ( !keyT->isWorkhorseType() ) {
+                if ( !keyT->isWorkhorseType() && !keyT->isWideVectorType() ) {
                     pidx = context.code->makeNode<SimNode_CastToWorkhorse>(at, pidx);
                 }
-                res = context.code->makeTableKeyValueNode<SimNode_TableIndex>(keyType, at, prv, pidx, valueTypeSize, 0);
+                res = context.code->makeTableKeyNode<SimNode_TableIndex>(keyType, at, prv, pidx, valueTypeSize, 0);
             }
             if ( expr->r2v ) {
                 setE(expr, GetR2V(context, at, expr->type, res));
@@ -2137,10 +2140,10 @@ namespace das
                 } else {
                     auto pidx = getE(expr->index);
                     Type valueType = seT->firstType->getR2VType();
-                    if ( !seT->firstType->isWorkhorseType() ) {
+                    if ( !seT->firstType->isWorkhorseType() && !seT->firstType->isWideVectorType() ) {
                         pidx = context.code->makeNode<SimNode_CastToWorkhorse>(at, pidx);
                     }
-                    setE(expr, context.code->makeTableKeyValueNode<SimNode_SafeTableIndex>(valueType, at, prv, pidx, valueTypeSize, 0));
+                    setE(expr, context.code->makeTableKeyNode<SimNode_SafeTableIndex>(valueType, at, prv, pidx, valueTypeSize, 0));
                 }
             } else if ( seT->baseType==Type::tFixedArray ) {
                 uint32_t range = uint32_t(seT->fixedDim);
@@ -2193,10 +2196,10 @@ namespace das
                 } else {
                     auto pidx = getE(expr->index);
                     Type valueType = seT->firstType->getR2VType();
-                    if ( !seT->firstType->isWorkhorseType() ) {
+                    if ( !seT->firstType->isWorkhorseType() && !seT->firstType->isWideVectorType() ) {
                         pidx = context.code->makeNode<SimNode_CastToWorkhorse>(at, pidx);
                     }
-                    setE(expr, context.code->makeTableKeyValueNode<SimNode_SafeTableIndex>(valueType, at, prv, pidx, valueTypeSize, 0));
+                    setE(expr, context.code->makeTableKeyNode<SimNode_SafeTableIndex>(valueType, at, prv, pidx, valueTypeSize, 0));
                 }
             } else if ( seT->baseType==Type::tFixedArray ) {
                 uint32_t range = uint32_t(seT->fixedDim);

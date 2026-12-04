@@ -3122,9 +3122,10 @@ namespace das {
             if (!simFunc) __context__->throw_error_at(__lineinfo__, "invoke null function");
             if (!unique) __context__->throw_error_at(__lineinfo__, "invoke non-unique function %s", funcName);
             if ( simFunc->cmres ) __context__->throw_error_at(__lineinfo__, "can't dynamically invoke function %s, which returns by reference",funcName);
-            if ( simFunc->wide ) __context__->throw_error_at(__lineinfo__, "can't dynamically invoke function %s, which takes or returns a wide vector", funcName);
             if ( simFunc->unsafe ) __context__->throw_error_at(__lineinfo__, "can't dynamically invoke unsafe function %s",funcName);
-            if ( simFunc->aotFunction ) {
+            if ( simFunc->wide ) {
+                callCheckingSlots(*__context__, simFunc, nullptr, nullptr, 0, __lineinfo__, "");
+            } else if ( simFunc->aotFunction ) {
                 using fnPtrType = void (*) ( Context * );
                 auto fnPtr = (fnPtrType) simFunc->aotFunction;
                 (*fnPtr) ( __context__ );
@@ -3141,15 +3142,18 @@ namespace das {
             if (!simFunc) __context__->throw_error_at(__lineinfo__, "invoke null function");
             if (!unique) __context__->throw_error_at(__lineinfo__, "invoke non-unique function %s", funcName);
             if ( simFunc->cmres ) __context__->throw_error_at(__lineinfo__, "can't dynamically invoke function %s, which returns by reference",funcName);
-            if ( simFunc->wide ) __context__->throw_error_at(__lineinfo__, "can't dynamically invoke function %s, which takes or returns a wide vector", funcName);
             if ( simFunc->unsafe ) __context__->throw_error_at(__lineinfo__, "can't dynamically invoke unsafe function %s",funcName);
-            if ( simFunc->aotFunction ) {
+            if ( simFunc->wide || size_t(das_packed_args<ArgType...>::count)!=sizeof...(ArgType) ) {
+                das_packed_args<ArgType...> packed(arg...);
+                const uint8_t slots[] = { uint8_t(das_arg_slots<ArgType>::count)... };
+                callCheckingSlots(*__context__, simFunc, packed.slots, slots, int(sizeof...(ArgType)), __lineinfo__, "");
+            } else if ( simFunc->aotFunction ) {
                 using fnPtrType = void (*) ( Context *, ArgType... );
                 auto fnPtr = (fnPtrType) simFunc->aotFunction;
                 (*fnPtr) ( __context__, das::forward<ArgType>(arg)... );
             } else {
-                vec4f arguments [] = { cast<ArgType>::from(arg)... };
-                __context__->callOrFastcall(simFunc, arguments, __lineinfo__);
+                das_packed_args<ArgType...> packed(arg...);
+                __context__->callOrFastcall(simFunc, packed.slots, __lineinfo__);
             }
         }
     };

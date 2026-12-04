@@ -1080,9 +1080,20 @@ __forceinline void profileNode ( SimNode * node ) {
 #define DAS_FLOAT_NODE  DAS_NODE(Float,float)
 #define DAS_DOUBLE_NODE DAS_NODE(Double,double)
 
+    // include/daScript/simulate/ARCHITECTURE_WIDE_SERVICES.md#wide-invoke-by-name
+    DAS_API vec4f callCheckingSlots ( Context & context, SimFunction * fn, vec4f * args, const uint8_t * argSlots,
+        int nArguments, LineInfo * at, const char * errorMessage );
+    DAS_API vec4f callDroppingWideResult ( Context & context, SimFunction * fn, vec4f * args, LineInfo * at );
+    DAS_API bool knowsArgumentSlots ( const SimFunction * fn );
+    DAS_API vec4f invokeByNameWide ( Context & context, vec4f * argValues, const uint8_t * argSlots,
+        int nArguments, LineInfo * at, const char * errorMessage );
+
     template <typename TT>
     struct EvalTT { static __forceinline TT eval ( Context & context, SimNode * node ) {
         return cast<TT>::to(node->eval(context)); }};
+    template <typename ET, int N>
+    struct EvalTT<wvec<ET,N>> { static __forceinline wvec<ET,N> eval ( Context & context, SimNode * node ) {
+        wvec<ET,N> value{}; node->evalTo(context, (char *) &value); return value; }};
     template <>
     struct EvalTT<int32_t> { static __forceinline int32_t eval ( Context & context, SimNode * node ) {
         return node->evalInt(context); }};

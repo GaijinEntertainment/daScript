@@ -49,8 +49,14 @@ namespace das
             case Type::tString:         table_reserve_internal<char *>(context, arr, newCapacity, valueTypeSize, at); break;
             case Type::tPointer:        table_reserve_internal<void *>(context, arr, newCapacity, valueTypeSize, at); break;
             case Type::tDouble:         table_reserve_internal<double>(context, arr, newCapacity, valueTypeSize, at); break;
+            case Type::tVFloat8:
+            case Type::tVInt8:
+            case Type::tVUInt8:         table_reserve_internal<vuint8>(context, arr, newCapacity, valueTypeSize, at); break;
+            case Type::tVFloat16:
+            case Type::tVInt16:
+            case Type::tVUInt16:        table_reserve_internal<vuint16>(context, arr, newCapacity, valueTypeSize, at); break;
             default:
-                context.throw_error_at(at, "usupported table reserve type");
+                context.throw_error_at(at, "unsupported table reserve type");
                 return;
         }
     }
@@ -199,6 +205,8 @@ namespace das
         case 8:     new (iter) TableKeysIterator<uint64_t>(&tab, stride, at); break;
         case 12:    new (iter) TableKeysIterator<float3>(&tab, stride, at); break;
         case 16:    new (iter) TableKeysIterator<vec4f>(&tab, stride, at); break;
+        case 32:    new (iter) TableKeysIterator<vuint8>(&tab, stride, at); break;
+        case 64:    new (iter) TableKeysIterator<vuint16>(&tab, stride, at); break;
         default:    __context__->throw_error_at(at, "unsupported key type, stride=%i", stride);
         }
         result = { (Iterator *) iter };

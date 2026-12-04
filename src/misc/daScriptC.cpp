@@ -1681,6 +1681,12 @@ void das_array_unlock ( das_context * context, das_array * arr ) {
         case Type::tURange64:       { typedef urange64  KEY_TYPE; BODY; break; } \
         case Type::tString:         { typedef char *    KEY_TYPE; BODY; break; } \
         case Type::tPointer:        { typedef void *    KEY_TYPE; BODY; break; } \
+        case Type::tVFloat8: \
+        case Type::tVInt8: \
+        case Type::tVUInt8:         { typedef vuint8    KEY_TYPE; BODY; break; } \
+        case Type::tVFloat16: \
+        case Type::tVInt16: \
+        case Type::tVUInt16:        { typedef vuint16   KEY_TYPE; BODY; break; } \
         default: ((Context *)context)->throw_error("unsupported table key type"); break; \
     }
 

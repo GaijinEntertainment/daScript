@@ -38,6 +38,13 @@ namespace das
         }
     };
 
+    template <typename ET, int N>
+    struct KeyCompare <wvec<ET,N>> {
+        __forceinline bool operator () ( const wvec<ET,N> & a, const wvec<ET,N> & b ) {
+            return memcmp(&a, &b, sizeof(a)) == 0;
+        }
+    };
+
     template <>
     struct KeyCompare <vec4f> {
         __forceinline bool operator () ( const vec4f & a, const vec4f & b ) {
@@ -71,6 +78,16 @@ namespace das
     // otherwise. (Decoupling them — e.g. a smaller minCapacity for memory — means switching
     // PackedFind back to a capacity-bounded scan, losing the fixed unroll.)
     constexpr static uint32_t TABLE_MAX_LINEAR_CAPACITY = 8;
+
+    // include/daScript/simulate/ARCHITECTURE_WIDE_SERVICES.md#wide-table-key
+    template <typename KeyType>
+    __forceinline uint64_t tableKeysOffset ( uint64_t capacity, uint32_t valueTypeSize ) {
+        uint64_t offset = capacity * uint64_t(valueTypeSize);
+        if constexpr ( alignof(KeyType) > 8 ) {
+            offset = (offset + alignof(KeyType) - 1) & ~uint64_t(alignof(KeyType) - 1);
+        }
+        return offset;
+    }
 
     // Reduce a 64-bit hash to the 32-bit hashKey stored in LARGE (open-addressed) tables. The
     // 0/1 sentinels (EMPTY/KILLED) remap to the FNV-32 prime so a real key never reads as an
@@ -518,15 +535,16 @@ namespace das
             uint64_t newHashBytes = newPacked ? uint64_t(PackedPolicy<KeyType>::hashBytes)
                 : (PackedPolicy<KeyType>::storesHash ? uint64_t(sizeof(TableHashKey)) : uint64_t(1));
             uint64_t perSlot = uint64_t(valueTypeSize) + uint64_t(sizeof(KeyType)) + newHashBytes;
-            if ( perSlot && newCapacity > UINT64_MAX / perSlot ) {
+            if ( perSlot && newCapacity > (UINT64_MAX - alignof(KeyType)) / perSlot ) {
                 context->throw_error_ex("can't grow table, capacity*perSlot overflows uint64 [capacity=%llu]", (unsigned long long)newCapacity);
                 return false;
             }
-            uint64_t memSize64 = newCapacity * perSlot;
+            uint64_t keysOffset = tableKeysOffset<KeyType>(newCapacity, valueTypeSize);
+            uint64_t memSize64 = keysOffset + newCapacity * (uint64_t(sizeof(KeyType)) + newHashBytes);
             const char * prev_comment = tab.data ? context->heap->get_comment(tab.data) : nullptr;
             newTab.data = (char *) context->allocate(memSize64, at);
             context->heap->mark_comment(newTab.data, prev_comment ? prev_comment : "table");
-            newTab.keys = newTab.data + newCapacity * valueTypeSize;
+            newTab.keys = newTab.data + keysOffset;
             newTab.hashes = (TableHashKey *)(newTab.keys + newCapacity * sizeof(KeyType));
             newTab.size = tab.size;
             newTab.capacity = newCapacity;
