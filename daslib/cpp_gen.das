@@ -214,7 +214,7 @@ def onInner(var root) {
                     skip = !loc |> is_valid_loc
                 }
             }
-            if (skip) {  // nolint:STYLE005 (const-folded verbose-print leaves single continue)
+            if (skip) {
                 print("// skipping {decl["name"] as _string}\n") if (verbose)
                 continue
             }

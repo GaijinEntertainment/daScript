@@ -45,6 +45,7 @@ namespace das {
         InferTypes(const ProgramPtr &prog, TextWriter *logs_);
         bool finished() const;
         bool verbose = true;
+        bool keepFoldedIfShape = false;
 
     protected:
         Structure *currentStructure = nullptr;
@@ -795,5 +796,5 @@ namespace das {
     };
 
     void inferTypes ( Program * program, TextWriter & logs, ModuleGroup & libGroup );
-    void inferTypesDirty ( Program * program, TextWriter & logs, bool verbose );
+    void inferTypesDirty ( Program * program, TextWriter & logs, bool verbose, bool keepFoldedIfShape = false );
 }

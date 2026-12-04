@@ -108,6 +108,10 @@ namespace das {
             }
         } else if ( expr->rtti_isIfThenElse() ) {
             auto ite = static_cast<ExprIfThenElse*>(expr);
+            if ( ite->cond->rtti_isConstant() ) {
+                auto taken = static_cast<ExprConstBool*>(ite->cond)->getValue() ? ite->if_true : ite->if_false;
+                return taken && exprReturns(taken);
+            }
             if ( ite->if_false ) {
                 return exprReturns(ite->if_true) && exprReturns(ite->if_false);
             }
