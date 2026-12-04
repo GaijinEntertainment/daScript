@@ -2726,3 +2726,47 @@ def test_wide_table_keys(t : T?) {
     t |> equal(length(back), 2)
     t |> equal(back?[vint8(-4)] ?? 0, 40)
 }
+
+let WIDE_SUM = vfloat8(1.) + vfloat8(2.)
+let WIDE_SPLAT = vfloat8(3.)
+let WIDE_LANES = vint8(1, 2, 3, 4, 5, 6, 7, 8)
+
+let DOUBLED_1 = WIDE_SPLAT + WIDE_SPLAT
+let DOUBLED_2 = DOUBLED_1 + DOUBLED_1
+let DOUBLED_3 = DOUBLED_2 + DOUBLED_2
+let DOUBLED_4 = DOUBLED_3 + DOUBLED_3
+let DOUBLED_5 = DOUBLED_4 + DOUBLED_4
+let DOUBLED_6 = DOUBLED_5 + DOUBLED_5
+let DOUBLED_7 = DOUBLED_6 + DOUBLED_6
+let DOUBLED_8 = DOUBLED_7 + DOUBLED_7
+let DOUBLED_9 = DOUBLED_8 + DOUBLED_8
+let DOUBLED_10 = DOUBLED_9 + DOUBLED_9
+
+def folded_wide_branch() : int {
+    static_if (vint8(3) != vint8(4)) {
+        return 1
+    } else {
+        return 2
+    }
+}
+
+def first_lane_of_splat(k : float) : float => vfloat8(k).x
+
+[test(description = "a compare and a swizzle of wide constants fold: static_assert and static_if read them")]
+def test_wide_constant_folding(t : T?) {
+    static_assert(vint8(2) == vint8(2), "a wide compare")
+    static_assert(WIDE_LANES == vint8(1, 2, 3, 4, 5, 6, 7, 8), "a constant global compares")
+    static_assert(WIDE_SUM == WIDE_SPLAT, "two constant globals compare")
+    static_assert(vfloat8(3.).x == 3., "a lane of a constructor")
+    static_assert((vfloat8(1.) + vfloat8(2.)).w == 3., "a lane of a sum")
+    static_assert(WIDE_SUM.x == 3., "a lane of a constant global")
+    static_assert(WIDE_LANES.xy == int2(1, 2), "two lanes of a constant global")
+    static_assert(WIDE_LANES.s7 == 8, "a lane above the fourth")
+    static_assert(dot(vfloat8(1.), vfloat8(2.)) == 16., "a reduction")
+    t |> equal(folded_wide_branch(), 1)
+    let k = 3.
+    t |> equal(first_lane_of_splat(k), 3., "a folded swizzle of a constructor keeps its lanes")
+    t |> equal(WIDE_LANES.zw, int2(3, 4))
+    static_assert(DOUBLED_3.x == 24., "a short chain of constants folds")
+    t |> equal(DOUBLED_10.x, 3072., "a chain too long to fold is computed at run time")
+}

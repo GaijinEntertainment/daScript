@@ -674,6 +674,9 @@ namespace das {
                 error("unsafe operator '" + expr->name + "' must be inside the 'unsafe' block", "", "",
                       expr->at, CompilationError::unsafe_operator);
             } else if (enableInferTimeFolding && isConstExprFunc(expr->func)) {
+                if (expr->left->type->isWideVectorType() || expr->right->type->isWideVectorType()) {
+                    if (auto folded = foldOverWide(expr)) return folded;
+                }
                 auto lcc = getConstExpr(expr->left);
                 auto rcc = getConstExpr(expr->right);
                 if (lcc && rcc) {
