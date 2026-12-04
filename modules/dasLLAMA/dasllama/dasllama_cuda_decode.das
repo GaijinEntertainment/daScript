@@ -269,6 +269,7 @@ struct CudRdec {
     hybrid : bool        //! some layer is recurrent: the deltanet geometry, planes and parity words below serve
     dn_cd, dn_kd, dn_di, dn_nvh, dn_nkh, dn_ds, dn_dconv : int64
     dn_ba_f32, dn_zsig : bool
+    dn_w : int64                         //! the rows the recurrent layers' smalls planes lay their beta and g rows out for: the prompt window, DN_WINDOW at least
     dn_decay_grows : bool                //! some recurrent head's `a` is positive: its decay passes 1, its state grows past the chunked scan's f16 pairs
     q : uint64                           //! the gated query plane: [q | gate] rows, 2 qd a row
     dn_proj, dn_oq, dn_os, dn_of : uint64   //! the recurrent head's projection row ([qkv | z]), the step's Q8_0 o row (or its f32 row under a superblock out plane)
@@ -826,6 +827,7 @@ def cud_rdec_prepare(n_layers, n_attn, dim, qd, kv_dim, head_size, n_heads, hidd
     r.hybrid = hybrid
     if (hybrid) {
         r.dn_cd = dn.cd; r.dn_kd = dn.kd; r.dn_di = dn.di; r.dn_nvh = dn.nvh; r.dn_nkh = dn.nkh; r.dn_ds = dn.ds; r.dn_dconv = dn.dconv
+        r.dn_w = max(DN_WINDOW, pf_window_rows())
         r.dn_ba_f32 = dn.ba_f32
         r.dn_zsig = dn.zsig
         r.dn_proj = cud_dev_zeroed((dn.cd + dn.di) * 4l * nb)
@@ -1756,7 +1758,7 @@ def cud_rdec_set_dn_layer(l, bqkv, bz, bout, bbeta, balpha, b1, b3, b2, ba_off :
     let nslot = r.regions
     let state_bytes = r.dn_nvh * r.dn_ds * r.dn_ds * 4l
     let ring_elems = r.dn_cd * (r.dn_dconv - 1l)
-    let smalls_bytes = (DN_SM_HIST + nslot * 2l * ring_elems + DN_SM_SLACK) * 4l
+    let smalls_bytes = (dn_sm_hist(r.dn_w) + nslot * 2l * ring_elems + DN_SM_SLACK) * 4l
     let state_dev = cud_dev_zeroed(state_bytes * nslot)
     let smalls_dev = cud_dev_zeroed(smalls_bytes)
     if (state_dev == 0ul || smalls_dev == 0ul) {
@@ -1766,12 +1768,12 @@ def cud_rdec_set_dn_layer(l, bqkv, bz, bout, bbeta, balpha, b1, b3, b2, ba_off :
     L.dn |> resize(nslot)
     for (s in range64(nslot)) {
         L.dn[s] = CudDnSlot(state_dev = state_dev, smalls_dev = smalls_dev, slot_state_bytes = state_bytes, ring_image_bytes = ring_elems * 4l,
-                            smalls_bytes = smalls_bytes, state_byte_off = s * state_bytes, hist_float_off = DN_SM_HIST + s * 2l * ring_elems)
+                            smalls_bytes = smalls_bytes, state_byte_off = s * state_bytes, hist_float_off = dn_sm_hist(r.dn_w) + s * 2l * ring_elems)
     }
-    crd_dn_smalls_put(smalls_dev, DN_SM_TAPS, convw, r.dn_cd * r.dn_dconv)
-    crd_dn_smalls_put(smalls_dev, DN_SM_WNORM, wnormp, r.dn_ds)
-    crd_dn_smalls_put(smalls_dev, DN_SM_A, ap, r.dn_nvh)
-    crd_dn_smalls_put(smalls_dev, DN_SM_DT, dtp, r.dn_nvh)
+    crd_dn_smalls_put(smalls_dev, dn_sm_taps(r.dn_w), convw, r.dn_cd * r.dn_dconv)
+    crd_dn_smalls_put(smalls_dev, dn_sm_wnorm(r.dn_w), wnormp, r.dn_ds)
+    crd_dn_smalls_put(smalls_dev, dn_sm_a(r.dn_w), ap, r.dn_nvh)
+    crd_dn_smalls_put(smalls_dev, dn_sm_dt(r.dn_w), dtp, r.dn_nvh)
     for (h in range64(r.dn_nvh)) {
         r.dn_decay_grows ||= unsafe(ap[h]) > 0.0
     }
@@ -2692,7 +2694,7 @@ def private crd_dn_ba(r : CudRdec; var s : void?; L : CudLayer; nrows : int64; f
     let st0 & = unsafe(L.dn[0])
     if (r.dn_ba_f32) {
         var pcb = GkRouterArgs(ne = uint(2l * nvh), dim = uint(dim), woff = uint(L.ba_off), obase = uint(DN_SM_BETA),
-            ne_split = uint(nvh), obase_split = uint(DN_SM_G), ncols = nr)
+            ne_split = uint(nvh), obase_split = uint(dn_sm_g(r.dn_w)), ncols = nr)
         cud_router_enc_cols(false, s, fixed_array(r.dn_ba, r.xb, st0.smalls_dev, r.norms), pcb, 2l * nvh)
         return
     }
@@ -2703,7 +2705,7 @@ def private crd_dn_ba(r : CudRdec; var s : void?; L : CudLayer; nrows : int64; f
     if (kq_sb(L.falpha) != kq_sb(L.fbeta)) {
         crd_rq_rows(s, L.falpha, r.xb, r.xq, r.xs, dim * nrows)
     }
-    crd_gemv(s, L.falpha, L.regs_dnalpha, r.xq, r.xs, st0.smalls_dev, dim, nvh, uint(DN_SM_G), 1l, nr, uint(nvh))
+    crd_gemv(s, L.falpha, L.regs_dnalpha, r.xq, r.xs, st0.smalls_dev, dim, nvh, uint(dn_sm_g(r.dn_w)), 1l, nr, uint(nvh))
 }
 
 //! a recurrent layer's head over `nrows` rows, a row a slot: the qkv and z GEMVs into one projection row a row, the beta and
@@ -2729,8 +2731,8 @@ def private crd_dn_head(r : CudRdec; var s : void?; L : CudLayer; nrows : int64)
     }
     crd_dn_ba(r, s, L, nrows, feed_fmt)
     var pcd = DnStepArgs(cd = uint(cd), kd = uint(r.dn_kd), nkh = uint(r.dn_nkh), ds = uint(r.dn_ds), dconv = uint(r.dn_dconv),
-        beta_off = uint(DN_SM_BETA), g_off = uint(DN_SM_G), taps_off = uint(DN_SM_TAPS), wnorm_off = uint(DN_SM_WNORM),
-        a_off = uint(DN_SM_A), dt_off = uint(DN_SM_DT), hist_off = uint(DN_SM_HIST), eps = r.eps, qscale = 1.0 / sqrt(float(r.dn_ds)),
+        beta_off = uint(DN_SM_BETA), g_off = uint(dn_sm_g(r.dn_w)), taps_off = uint(dn_sm_taps(r.dn_w)), wnorm_off = uint(dn_sm_wnorm(r.dn_w)),
+        a_off = uint(dn_sm_a(r.dn_w)), dt_off = uint(dn_sm_dt(r.dn_w)), hist_off = uint(dn_sm_hist(r.dn_w)), eps = r.eps, qscale = 1.0 / sqrt(float(r.dn_ds)),
         out_f32 = kq_sb(L.fout) ? 1u : 0u, beta_row_stride = uint(nvh), row0 = 0u)
     var step_bufs = fixed_array(r.dn_proj, st0.state_dev, st0.smalls_dev, r.dn_os, r.dn_oq, r.tok, r.dn_of)
     if (r.dn_zsig) {
@@ -2748,7 +2750,7 @@ def private crd_dn_head(r : CudRdec; var s : void?; L : CudLayer; nrows : int64)
 //! chunked form where it serves; under `no_state` the slot's state stays as found
 def private crd_dn_scan_rows(r : CudRdec; var s : void?; L : CudLayer; st : CudDnSlot; conv : uint64; nrows : int64; no_state : bool) {
     var pcs = DnScanArgs(npos = uint(nrows), cd = uint(r.dn_cd), kd = uint(r.dn_kd), nvh = uint(r.dn_nvh), nkh = uint(r.dn_nkh), ds = uint(r.dn_ds),
-        beta_off = uint(DN_SM_BETA), g_off = uint(DN_SM_G), a_off = uint(DN_SM_A), dt_off = uint(DN_SM_DT),
+        beta_off = uint(DN_SM_BETA), g_off = uint(dn_sm_g(r.dn_w)), a_off = uint(dn_sm_a(r.dn_w)), dt_off = uint(dn_sm_dt(r.dn_w)),
         o_off = uint(DN_O_OFF), di = uint(r.dn_di), region_state_base = uint(st.state_byte_off / 4l), row0 = 0u, no_state = no_state ? 1u : 0u)
     var bufs = fixed_array(conv, st.state_dev, L.dn[0].smalls_dev, r.dnv_o, r.dummy, r.dummy)
     if (crd_dn_chunk_on(r)) {
@@ -2782,11 +2784,11 @@ def private crd_dn_head_rows(r : CudRdec; var s : void?; L : CudLayer; nrows : i
     crd_dn_ba(r, s, L, nrows, feed_fmt)
     let img = uint(st.ring_image_bytes / 4l)
     var pcc = GkDnConvArgs(npos = nr, cd = uint(cd), kd = uint(r.dn_kd), ds = uint(r.dn_ds), dconv = uint(r.dn_dconv),
-        hist_mode = 1u, taps_off = uint(DN_SM_TAPS), hist_off = uint(st.hist_float_off) + uint(r.dn_parity[r.region]) * img,
+        hist_mode = 1u, taps_off = uint(dn_sm_taps(r.dn_w)), hist_off = uint(st.hist_float_off) + uint(r.dn_parity[r.region]) * img,
         eps = r.eps, qscale = 1.0 / sqrt(float(r.dn_ds)), row0 = 0u)
     enc_dn_conv_cls(s, fixed_array(raw, conv, smalls), pcc, dn_conv_wgs(cd, nrows))
     crd_dn_scan_rows(r, s, L, st, conv, nrows, true)
-    var pc3 = GkDnGateArgs(nvh = uint(r.dn_nvh), di = uint(di), ds = uint(r.dn_ds), o_off = uint(DN_O_OFF), wnorm_off = uint(DN_SM_WNORM), eps = r.eps)
+    var pc3 = GkDnGateArgs(nvh = uint(r.dn_nvh), di = uint(di), ds = uint(r.dn_ds), o_off = uint(DN_O_OFF), wnorm_off = uint(dn_sm_wnorm(r.dn_w)), eps = r.eps)
     if (r.dn_zsig) {
         enc_dn_scan_p3_sig_cls(s, fixed_array(r.dnv_z, r.dnv_o, smalls), pc3, nrows)
     } else {
@@ -5101,7 +5103,7 @@ def private crd_pf_ready(var r : CudRdec) {
 
 //! `crd_pf_setup`'s allocations
 def private crd_pf_planes(var r : CudRdec) {
-    let np = r.hybrid ? min(pf_window_rows(), DN_WINDOW) : pf_window_rows()   //! a recurrent window is one deltanet chunk: the smalls planes and the scan workspace hold DN_WINDOW rows
+    let np = r.hybrid && !crd_dn_chunk_on(r) ? min(pf_window_rows(), DN_WINDOW) : pf_window_rows()   //! the token-at-a-time scan stages a window's decays in DN_WINDOW floats of workgroup memory; the chunked scan walks any window
     r.pf_wlen = np
     let dim = r.dim
     var qd = r.qd
@@ -6055,20 +6057,20 @@ def private crd_window_dn(r : CudRdec; var L : CudLayer; wlen : int64; wsegs : a
     crd_site(r, L.sch[SCH_DNZ], L.fz, L.bz, r.pf_xf, r.pf_xq, r.pf_xs, r.pf_xsum, r.pf_x4q, r.pf_x4s, r.pf_xrs, r.pf_dnz, dim, di, wlen)
     if (r.dn_ba_f32) {
         var pcb = DnBaArgs(npos = uint(wlen), dim = uint(dim), nvh = uint(nvh), woff = uint(L.ba_off), xstride = uint(dim),
-            obase_b = uint(DN_SM_BETA), obase_g = uint(DN_SM_G), ostride = uint(nvh))
+            obase_b = uint(DN_SM_BETA), obase_g = uint(dn_sm_g(r.dn_w)), ostride = uint(nvh))
         enc_dn_ba_cls(s, fixed_array(r.dn_ba, r.pf_xf, smalls), pcb, dn_ba_wgs(wlen, nvh))
     } else {
         crd_site(r, L.sch[SCH_DNBETA], L.fbeta, L.bbeta, r.pf_xf, r.pf_xq, r.pf_xs, r.pf_xsum, r.pf_x4q, r.pf_x4s, r.pf_xrs, r.pf_dnbg, dim, nvh, wlen)
         cuda_memcpy_dtod(smalls + uint64(DN_SM_BETA * 4l), r.pf_dnbg, uint64(wlen * nvh * 4l), s)
         crd_site(r, L.sch[SCH_DNALPHA], L.falpha, L.balpha, r.pf_xf, r.pf_xq, r.pf_xs, r.pf_xsum, r.pf_x4q, r.pf_x4s, r.pf_xrs, r.pf_dnbg, dim, nvh, wlen)
-        cuda_memcpy_dtod(smalls + uint64(DN_SM_G * 4l), r.pf_dnbg, uint64(wlen * nvh * 4l), s)
+        cuda_memcpy_dtod(smalls + uint64(dn_sm_g(r.dn_w) * 4l), r.pf_dnbg, uint64(wlen * nvh * 4l), s)
     }
     let img = uint(st0.ring_image_bytes / 4l)
     for (ws in wsegs) {
         let st & = unsafe(L.dn[ws.region])
         let cur = uint(r.pf_dn_cur[ws.region])
         var pcc = GkDnConvArgs(npos = uint(ws.npos), cd = uint(cd), kd = uint(r.dn_kd), ds = uint(ds), dconv = uint(r.dn_dconv),
-            hist_mode = 1u, taps_off = uint(DN_SM_TAPS), hist_off = uint(st.hist_float_off) + cur * img,
+            hist_mode = 1u, taps_off = uint(dn_sm_taps(r.dn_w)), hist_off = uint(st.hist_float_off) + cur * img,
             eps = r.eps, qscale = 1.0 / sqrt(float(ds)), row0 = uint(ws.row0))
         enc_dn_conv_cls(s, fixed_array(r.pf_dnqkv, r.pf_dnconv, smalls), pcc, dn_conv_wgs(cd, ws.npos))
     }
@@ -6076,7 +6078,7 @@ def private crd_window_dn(r : CudRdec; var L : CudLayer; wlen : int64; wsegs : a
         let st & = unsafe(L.dn[ws.region])
         let wc = crd_part_caps(int64(wi))
         var pcs = DnScanArgs(npos = uint(ws.npos), cd = uint(cd), kd = uint(r.dn_kd), nvh = uint(nvh), nkh = uint(r.dn_nkh), ds = uint(ds),
-            beta_off = uint(DN_SM_BETA), g_off = uint(DN_SM_G), a_off = uint(DN_SM_A), dt_off = uint(DN_SM_DT),
+            beta_off = uint(DN_SM_BETA), g_off = uint(dn_sm_g(r.dn_w)), a_off = uint(dn_sm_a(r.dn_w)), dt_off = uint(dn_sm_dt(r.dn_w)),
             o_off = uint(DN_O_OFF), di = uint(di), region_state_base = uint(st.state_byte_off / 4l), row0 = uint(ws.row0),
             cap_n = uint(wc.n), cap_rec = uint(wc.rec), cap_state_off = uint(L.snap_off / 4l))
         let caps = wc.n > 0l ? r.pf_cap_dev : r.dummy
@@ -6094,7 +6096,7 @@ def private crd_window_dn(r : CudRdec; var L : CudLayer; wlen : int64; wsegs : a
             enc_dn_cap_tail_cls(s, fixed_array(r.pf_dnqkv, smalls, r.pf_cap_dev, r.snap_dev), pcx, dn_cap_tail_wgs(cd, taps) * wc.n)
         }
     }
-    var pc3 = GkDnGateArgs(nvh = uint(nvh), di = uint(di), ds = uint(ds), o_off = uint(DN_O_OFF), wnorm_off = uint(DN_SM_WNORM), eps = r.eps)
+    var pc3 = GkDnGateArgs(nvh = uint(nvh), di = uint(di), ds = uint(ds), o_off = uint(DN_O_OFF), wnorm_off = uint(dn_sm_wnorm(r.dn_w)), eps = r.eps)
     if (r.dn_zsig) {
         enc_dn_scan_p3_sig_cls(s, fixed_array(r.pf_dnz, r.pf_dnws, smalls), pc3, wlen)
     } else {

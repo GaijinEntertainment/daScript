@@ -24,6 +24,7 @@ require math
 // the pinned stacks DMA on, the chain's bundles on the device stream each waiting its own copy's event, the hot pool's DMA
 // fill off the same stacks, and the expert cache the two homes share (`dasllama_gpu_stream_cache`).
 
+let private CXF_Y_BYTES = 4l * BATCH_Y_BYTES   //! a window's rows and accumulator at most: this home sizes both planes to the window (`cxf_planes`), where the batch tier's are fixed
 let private CXF_WS_FLOOR = 64l             //! a scale plane's least bytes: a format with no scales still binds one
 
 //! one stream slot: three plane pairs (gate, up, down) on the device, the group resident in it whole (-1 none, or a ring),
@@ -226,7 +227,7 @@ def cud_moe_ffn_xf_ok(npos, n : int64; f1, f3, f2 : int) : bool {
     for (f in [f1, f3, f2]) {
         return false if (!expert_chain_fmt_ok(kq_fmt_of_slot(f)))
     }
-    return npos * n * 4l <= BATCH_Y_BYTES
+    return npos * n * 4l <= CXF_Y_BYTES
 }
 
 //! MoeGpuFfnXfRowsFn
@@ -887,7 +888,7 @@ def private cxf_group_of(offs1 : int64 const?; f1 : int) : int {
 //! the window staged: the x rows, the weights and the map in pinned memory, the chain planes sized
 def private cxf_prepare(xp : float const?; wp : float const?; invp : uint const?; n, nfe, nrows, npos : int64) {
     assert(npos > 0l && nrows % npos == 0l, "dasLLAMA cuda stream: the chain serves the combined form only")
-    assert(nrows * 4l <= COMB_WI_BYTES && npos * n * 4l <= BATCH_Y_BYTES, "dasLLAMA cuda stream: combined output exceeds capacity")
+    assert(nrows * 4l <= COMB_WI_BYTES && npos * n * 4l <= CXF_Y_BYTES, "dasLLAMA cuda stream: combined output exceeds capacity")
     cxf_planes(n, nfe, npos, nrows)
     unsafe {
         if (g_cxf.dev_x == 0ul) {
