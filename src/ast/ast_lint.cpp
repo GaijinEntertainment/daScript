@@ -1138,6 +1138,13 @@ namespace das {
             func = nullptr;
             return Visitor::visit(fn);
         }
+        das_hash_map<Structure *, uint64_t> structSizes;
+        uint64_t sizeOf ( const TypeDecl * type ) {
+            if ( type->baseType!=Type::tStructure || !type->structType ) return type->getSizeOf64();
+            auto it = structSizes.find(type->structType);
+            if ( it!=structSizes.end() ) return it->second;
+            return structSizes[type->structType] = type->getSizeOf64();
+        }
         virtual void preVisitArgument ( Function * fn, const VariablePtr & var, bool lastArg ) override {
             Visitor::preVisitArgument(fn, var, lastArg);
             if ( checkUnusedArgument ) {
@@ -1147,7 +1154,7 @@ namespace das {
                         var->at, CompilationError::invalid_function_argument);
                 }
             }
-            if ( var->type->getSizeOf64()>0x7fffffff ) {
+            if ( sizeOf(var->type)>0x7fffffff ) {
                 program->error("argument variable " + var->name + " is too big", "", "",
                     var->at,CompilationError::exceeds_argument);
             }

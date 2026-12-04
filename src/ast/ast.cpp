@@ -2,6 +2,7 @@
 
 #include "daScript/ast/ast.h"
 #include "daScript/ast/ast_visitor.h"
+#include "daScript/ast/ast_generate.h"
 #include "daScript/simulate/standalone_ctx_utils.h"
 
 namespace das {
@@ -302,20 +303,42 @@ namespace das {
     // the plain name "finalize" (parser: ast_structVarDef), so the registry lookup is
     // by that name with the classParent identity check filtering out other classes'
     // finalizers and free-function struct finalizers.
+    template <typename TT>
+    static void forEachUserFinalizerOwner ( Module * mod, TT && visit ) {
+        uint64_t hName = hash64z("finalize");
+        if ( auto kv = mod->functionsByName.find(hName) ) {
+            for ( auto * fn : kv->second ) {
+                if ( !fn->generated && fn->classParent ) visit(fn->classParent);
+            }
+        }
+        if ( auto kv = mod->genericsByName.find(hName) ) {
+            for ( auto * fn : kv->second ) {
+                if ( !fn->generated && fn->classParent ) visit(fn->classParent);
+            }
+        }
+    }
+
     bool Structure::hasUserFinalizer() const {
         if ( !module ) return false;
-        uint64_t hName = hash64z("finalize");
-        if ( auto kv = module->functionsByName.find(hName) ) {
-            for ( auto * fn : kv->second ) {
-                if ( !fn->generated && fn->classParent == this ) return true;
+        bool found = false;
+        forEachUserFinalizerOwner(module, [&](Structure * owner) { found |= owner==this; });
+        return found;
+    }
+
+    Structure * findChainFinalizerAncestor ( Structure * cls ) {
+        if ( !cls || !cls->isClass || !cls->parent ) return nullptr;
+        das_hash_map<Module *, das_hash_set<Structure *>> owners;
+        for ( auto * anc = cls->parent; anc; anc = anc->parent ) {
+            if ( !anc->module ) continue;
+            auto it = owners.find(anc->module);
+            if ( it==owners.end() ) {
+                it = owners.emplace(anc->module, das_hash_set<Structure *>()).first;
+                auto & set = it->second;
+                forEachUserFinalizerOwner(anc->module, [&](Structure * owner) { set.insert(owner); });
             }
+            if ( it->second.count(anc) ) return anc;
         }
-        if ( auto kv = module->genericsByName.find(hName) ) {
-            for ( auto * fn : kv->second ) {
-                if ( !fn->generated && fn->classParent == this ) return true;
-            }
-        }
-        return false;
+        return nullptr;
     }
 
     struct StructureWalkGuard {
@@ -421,54 +444,63 @@ namespace das {
         return (int) (size <= 0x7fffffff ? size : 1);
     }
 
-    uint64_t Structure::getSizeOf64() const {
-        int structAl = getAlignOf() - 1;
-        StructureWalkGuard guard(this);
-        if ( !guard.entered ) return 1;
-        uint64_t size = 0;
+    static void structLayout ( const Structure * st, bool * failed, uint64_t & size, int & align );
+
+    static void fieldLayout ( const TypeDecl * type, bool * failed, uint64_t & size, int & align ) {
+        const TypeDecl * elem = type;
+        while ( elem->baseType==Type::tFixedArray && elem->firstType && elem->fixedDim>0 ) elem = elem->firstType;
+        if ( elem->baseType==Type::tStructure && elem->structType && !elem->structType->circular ) {
+            structLayout(elem->structType, failed, size, align);
+            size *= type->getCountOf64();
+        } else if ( failed ) {
+            align = type->getAlignOfFailed(*failed);
+            size = type->getSizeOf64(*failed);
+        } else {
+            align = type->getAlignOf();
+            size = type->getSizeOf64();
+        }
+    }
+
+    static void structLayout ( const Structure * st, bool * failed, uint64_t & size, int & align ) {
+        StructureWalkGuard guard(st);
+        size = 1;
+        align = 1;
+        if ( !guard.entered ) return;
+        size = 0;
         const Structure * cppLayoutParent = nullptr;
-        for ( const auto & fd : fields ) {
-            int fieldAlignemnt = fd.type->getAlignOf();
-            int al = fieldAlignemnt - 1;
-            if ( cppLayout ) {
-                auto fp = findFieldParent(fd.name);
+        for ( const auto & fd : st->fields ) {
+            uint64_t fieldSize = 0;
+            int fieldAlign = 1;
+            fieldLayout(fd.type, failed, fieldSize, fieldAlign);
+            align = das::max(fieldAlign, align);
+            int al = fieldAlign - 1;
+            if ( st->cppLayout ) {
+                auto fp = st->findFieldParent(fd.name);
                 if ( fp!=cppLayoutParent ) {
-                    if (DAS_NON_POD_PADDING || !cppLayoutNotPod) {
-                        size = cppLayoutParent ? cppLayoutParent->getSizeOf64() : 0;
+                    if (DAS_NON_POD_PADDING || !st->cppLayoutNotPod) {
+                        size = cppLayoutParent ? (failed ? cppLayoutParent->getSizeOf64(*failed) : cppLayoutParent->getSizeOf64()) : 0;
                     }
                     cppLayoutParent = fp;
                 }
             }
             size = (size + al) & ~al;
-            // an empty struct field is 0 bytes in daScript but occupies >=1 byte in C++.
-            size += das::max(uint64_t(1), fd.type->getSizeOf64());
+            size += das::max(uint64_t(1), fieldSize);
         }
+        int structAl = align - 1;
         size = (size + structAl) & ~structAl;
+    }
+
+    uint64_t Structure::getSizeOf64() const {
+        uint64_t size = 0;
+        int align = 1;
+        structLayout(this, nullptr, size, align);
         return size;
     }
 
     uint64_t Structure::getSizeOf64(bool & failed) const {
-        int structAl = getAlignOfFailed(failed) - 1;
-        StructureWalkGuard guard(this);
-        if ( !guard.entered ) return 1;
         uint64_t size = 0;
-        const Structure * cppLayoutParent = nullptr;
-        for ( const auto & fd : fields ) {
-            int fieldAlignemnt = fd.type->getAlignOfFailed(failed);
-            int al = fieldAlignemnt - 1;
-            if ( cppLayout ) {
-                auto fp = findFieldParent(fd.name);
-                if ( fp!=cppLayoutParent ) {
-                    if (DAS_NON_POD_PADDING || !cppLayoutNotPod) {
-                        size = cppLayoutParent ? cppLayoutParent->getSizeOf64(failed) : 0;
-                    }
-                    cppLayoutParent = fp;
-                }
-            }
-            size = (size + al) & ~al;
-            size += das::max(uint64_t(1), fd.type->getSizeOf64(failed));
-        }
-        size = (size + structAl) & ~structAl;
+        int align = 1;
+        structLayout(this, &failed, size, align);
         return size;
     }
 

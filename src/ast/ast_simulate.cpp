@@ -151,6 +151,7 @@ namespace das
         das_hash_map<const Expression*, SimNode*> e2v;
         das_hash_map<const Expression*, vector<SimNode*>> makeLocalInits;
         das_hash_map<const ExprLet*, vector<SimNode*>> letInitVec;
+        das_hash_set<const Expression*> inLogicalChain;
 
         SimulateVisitor ( Context & ctx ) : context(ctx) {}
 
@@ -303,6 +304,7 @@ namespace das
         void visit(const ExprNullCoalescing * expr) override;
         void visit(const ExprGoto * expr) override;
         void visit(const ExprOp1 * expr) override;
+        void preVisit(const ExprOp2 * expr) override;
         void visit(const ExprOp2 * expr) override;
         void visit(const ExprOp3 * expr) override;
         void visit(const ExprCopy * expr) override;
@@ -1125,9 +1127,10 @@ namespace das
             }
             if (init0) simlist.push_back(init0);
         }
+        auto offsets = mkt->makeType->getTupleFieldOffsets();
         for ( int index=0; index != total; ++index ) {
             auto & val = mkt->values[index];
-            uint32_t offset = mkt->extraOffset + mkt->makeType->getTupleFieldOffset(index);
+            uint32_t offset = mkt->extraOffset + offsets[index];
             SimNode * cpy;
             if ( val->rtti_isMakeLocal() ) {
                 // so what happens here, is we ask it for the generated commands and append it to this list only
@@ -2846,14 +2849,22 @@ namespace das
         }
     }
 
+    void SimulateVisitor::preVisit(const ExprOp2 * expr) {
+        if ( expr->op!="&&" && expr->op!="||" ) return;
+        for ( const Expression * side : { expr->left, expr->right } ) {
+            if ( side->rtti_isOp2() && static_cast<const ExprOp2*>(side)->func==expr->func ) inLogicalChain.insert(side);
+        }
+    }
+
     void SimulateVisitor::visit(const ExprOp2 * expr) {
         const auto &at = expr->at;
         // special case for logical operator sequence
         if ( expr->func->builtIn && expr->func->module->name=="$" && expr->func->arguments[0]->type->isBool() ) {
             if ( expr->func->name=="||" || expr->func->name=="&&" ) {
+                if ( inLogicalChain.count(expr) ) return;
                 vector<ExpressionPtr> flat;
                 flattenOrSequence(expr, flat);
-                if ( flat.size()>2 && flat.size()<=7 ) {
+                if ( flat.size()>2 ) {
                     SimNode_CallBase * pSimNode;
                     if ( expr->func->name=="||" ) {
                         pSimNode = (SimNode_OrAny *) context.code->makeNodeUnrollAny<SimNode_OrT>((int32_t)flat.size(), at);

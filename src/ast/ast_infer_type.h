@@ -26,13 +26,172 @@ namespace das {
         return false;
     }
 
+    class LocalScope {
+    public:
+        size_t size() const { return vars.size(); }
+        auto begin() const { return vars.begin(); }
+        auto end() const { return vars.end(); }
+        void push_back ( const VariablePtr & var ) {
+            auto at = uint32_t(vars.size());
+            vars.push_back(var);
+            byName[var->name].push_back(at);
+            if ( !var->aka.empty() && var->aka!=var->name ) byName[var->aka].push_back(at);
+            indexAliases(at);
+        }
+        void typed ( Variable * var ) {
+            auto it = byName.find(var->name);
+            if ( it!=byName.end() && vars[it->second.back()]==var ) indexAliases(it->second.back());
+        }
+        void resize ( size_t n ) {
+            while ( vars.size()>n ) {
+                auto var = vars.back();
+                auto at = uint32_t(vars.size() - 1);
+                removeAt(byName, var->name, at);
+                if ( !var->aka.empty() && var->aka!=var->name ) removeAt(byName, var->aka, at);
+                forEachAlias(var->type, [&]( const string & name ) { removeAt(byAlias, name, at); });
+                vars.pop_back();
+            }
+        }
+        template <typename TT>
+        TypeDecl * findAliasLast ( const string & name, TT && find ) const {
+            auto named = byAlias.find(name);
+            if ( named==byAlias.end() ) return nullptr;
+            for ( auto it = named->second.rbegin(); it!=named->second.rend(); ++it ) {
+                if ( *it>=vars.size() ) continue;
+                if ( auto t = find(vars[*it]) ) return t;
+            }
+            return nullptr;
+        }
+        Variable * findLast ( const string & name ) const {
+            auto it = byName.find(name);
+            return it!=byName.end() ? vars[it->second.back()] : nullptr;
+        }
+        Variable * findFirst ( const string & name ) const {
+            auto it = byName.find(name);
+            return it!=byName.end() ? vars[it->second.front()] : nullptr;
+        }
+        Variable * findFirstNamed ( const string & name ) const {
+            auto it = byName.find(name);
+            if ( it==byName.end() ) return nullptr;
+            for ( auto at : it->second ) {
+                if ( vars[at]->name==name ) return vars[at];
+            }
+            return nullptr;
+        }
+        template <typename TT>
+        void forEachNamed ( const string & name, TT && fn ) const {
+            auto it = byName.find(name);
+            if ( it==byName.end() ) return;
+            for ( auto at : it->second ) {
+                if ( vars[at]->name==name ) fn(vars[at]);
+            }
+        }
+        bool contains ( Variable * var ) const {
+            auto it = byName.find(var->name);
+            return it!=byName.end() && any_of(it->second.begin(), it->second.end(), [&]( uint32_t at ) { return vars[at]==var; });
+        }
+    protected:
+        static void removeAt ( das_hash_map<string, vector<uint32_t>> & index, const string & key, uint32_t at ) {
+            auto it = index.find(key);
+            if ( it==index.end() ) return;
+            auto pos = lower_bound(it->second.begin(), it->second.end(), at);
+            if ( pos==it->second.end() || *pos!=at ) return;
+            it->second.erase(pos);
+            if ( it->second.empty() ) index.erase(it);
+        }
+        vector<VariablePtr>                         vars;
+        das_hash_map<string, vector<uint32_t>>      byName;
+        das_hash_map<string, vector<uint32_t>>      byAlias;
+        template <typename TT>
+        static void forEachAlias ( const TypeDecl * type, TT && fn ) {
+            if ( !type ) return;
+            if ( !type->alias.empty() ) fn(type->alias);
+            forEachAlias(type->firstType, fn);
+            forEachAlias(type->secondType, fn);
+            for ( auto & arg : type->argTypes ) forEachAlias(arg, fn);
+        }
+        void indexAliases ( uint32_t at ) {
+            auto & type = vars[at]->type;
+            if ( !type || !type->computeAliasCache() ) return;
+            forEachAlias(type, [&]( const string & name ) {
+                auto & positions = byAlias[name];
+                auto pos = lower_bound(positions.begin(), positions.end(), at);
+                if ( pos==positions.end() || *pos!=at ) positions.insert(pos, at);
+            });
+        }
+    };
+
+    class OverloadIndex {
+    public:
+        static constexpr size_t minIndexed = 16;
+        template <typename TT>
+        void forEachCandidate ( const vector<Function *> & overloads, const vector<TypeDeclPtr> & types, TT && fn ) {
+            update(overloads);
+            vector<uint32_t> candidates;
+            for ( auto & [argIndex, positions] : byArgument ) {
+                auto passType = argIndex<types.size() ? types[argIndex] : nullptr;
+                if ( passType && passType->baseType!=Type::tStructure && !passType->isAutoOrAlias() ) continue;
+                if ( !passType || !passType->structType ) {
+                    candidates.insert(candidates.end(), positions.begin(), positions.end());
+                    continue;
+                }
+                for ( auto st = passType->structType; st; st = st->parent ) {
+                    auto it = keyed.find(key(argIndex, st));
+                    if ( it!=keyed.end() ) candidates.insert(candidates.end(), it->second.begin(), it->second.end());
+                }
+            }
+            if ( candidates.empty() ) {
+                for ( auto at : unkeyed ) fn(overloads[at]);
+                return;
+            }
+            candidates.insert(candidates.end(), unkeyed.begin(), unkeyed.end());
+            sort(candidates.begin(), candidates.end());
+            for ( auto at : candidates ) fn(overloads[at]);
+        }
+    protected:
+        static constexpr uint32_t maxKeyedArgument = 64;
+        static uint64_t key ( uint32_t argIndex, const Structure * st ) { return uint64_t(uintptr_t(st)) * maxKeyedArgument + argIndex; }
+        static bool isResolved ( const TypeDecl * type ) { return !type->isAutoOrAlias() && !type->isAliasOrExpr(); }
+        void update ( const vector<Function *> & overloads ) {
+            if ( overloads.size()<indexed || (indexed && overloads[indexed-1]!=lastIndexed) ) {
+                indexed = 0;
+                unkeyed.clear();
+                keyed.clear();
+                byArgument.clear();
+            }
+            for ( ; indexed<overloads.size(); ++indexed ) {
+                auto pFn = overloads[indexed];
+                uint32_t keyArgument = maxKeyedArgument;
+                bool resolved = true;
+                for ( uint32_t ai=0, ais=uint32_t(pFn->arguments.size()); ai!=ais && resolved; ++ai ) {
+                    auto argType = pFn->arguments[ai]->type;
+                    resolved = isResolved(argType);
+                    if ( keyArgument==maxKeyedArgument && argType->baseType==Type::tStructure && argType->structType ) keyArgument = ai;
+                }
+                if ( !resolved || keyArgument==maxKeyedArgument ) {
+                    unkeyed.push_back(uint32_t(indexed));
+                } else {
+                    keyed[key(keyArgument, pFn->arguments[keyArgument]->type->structType)].push_back(uint32_t(indexed));
+                    byArgument[keyArgument].push_back(uint32_t(indexed));
+                }
+            }
+            lastIndexed = overloads.empty() ? nullptr : overloads.back();
+        }
+        size_t                                      indexed = 0;
+        Function *                                  lastIndexed = nullptr;
+        vector<uint32_t>                            unkeyed;
+        das_hash_map<uint64_t, vector<uint32_t>>    keyed;
+        das_map<uint32_t, vector<uint32_t>>         byArgument;
+    };
+
     class CaptureLambda : public Visitor {
     public:
         CaptureLambda() = delete;
-        CaptureLambda(bool cm);
+        CaptureLambda(bool cm, const LocalScope & lc);
         virtual void preVisit(ExprVar *expr) override;
         virtual void preVisit(ExprCall *expr) override;
         das_hash_set<VariablePtr> scope;
+        const LocalScope & locals;
         safe_var_set capt;
         bool fail = false;
         bool inClassMethod = false;
@@ -51,7 +210,7 @@ namespace das {
         Structure *currentStructure = nullptr;
         FunctionPtr func = nullptr;
         VariablePtr globalVar = nullptr;
-        vector<VariablePtr> local;
+        LocalScope local;
         vector<ExpressionPtr> loop;
         Expression *comprehensionFor = nullptr;  // comprehension-embedded ExprFor legally has a null body until lowering
         vector<ExprBlock *> blocks;
@@ -124,6 +283,15 @@ namespace das {
         mutable uint32_t pendingCandidateCount = 0;
         mutable const Function * pendingCandidate = nullptr;
         das_hash_set<const Function *> pendingGenerics;
+        mutable das_hash_map<uint64_t, OverloadIndex> overloadIndex;
+        template <typename TT>
+        void forEachOverload ( Module * mod, uint64_t hFuncName, const vector<Function *> & overloads, const vector<TypeDeclPtr> & types, TT && fn ) const {
+            if ( overloads.size()<OverloadIndex::minIndexed ) {
+                for ( auto pFn : overloads ) fn(pFn);
+                return;
+            }
+            overloadIndex[hash_combine64(uint64_t(uintptr_t(mod)), hFuncName)].forEachCandidate(overloads, types, fn);
+        }
 
     public:
         vector<FunctionPtr> extraFunctions;
@@ -138,6 +306,10 @@ namespace das {
         void checkEmptyName(const string &name, const char *nodeKind, const LineInfo &at);
         bool rejectVoidVariantCase(const TypeDeclPtr &variantType, int index, const string &name, const LineInfo &at, CompilationError cerr);
         void reportAstChanged();
+        ExpressionPtr foldedOperand ( Expression * expr ) {
+            if ( !demandFoldConstInit && (expr->rtti_isOp1() || expr->rtti_isOp2() || expr->rtti_isOp3()) ) return nullptr;
+            return getConstExpr(expr);
+        }
         virtual void reportFolding() override;
         string describeType(const TypeDeclPtr &decl) const;
         string describeType(const TypeDecl *decl) const;

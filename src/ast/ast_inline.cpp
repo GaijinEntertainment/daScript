@@ -745,20 +745,18 @@ namespace das {
             return bc;
         }
 
-        // spliced locals join the caller frame PERMANENTLY (slots are not reused across
-        // sites), so unbounded splicing overflows documented `options stack` contracts
         constexpr int64_t AUTO_INLINE_CALLEE_STACK_BYTES  = 512;
         constexpr int64_t AUTO_INLINE_CALLER_FRAME_BYTES  = 4096;
-        constexpr int64_t AUTO_INLINE_CALLER_GROWTH_BYTES = 2048;
 
         // best-effort candidacy config; caches live one patch round - splices change bodies
         struct AutoInlineCfg {
             bool blockLiterals = false;     // block-literal call sites + invoke-block sites
             bool functions = false;         // heuristic tier over plain calls (auto_inline_functions)
-            int  budget = 32;               // heuristic node budget (auto_inline_cost)
+            int  budget = 64;               // heuristic node budget (auto_inline_cost)
             int  unrollBudget = 0;
             Module * thisModule = nullptr;  // heuristic tier is same-module-only
             das_hash_map<Function *, string> * budgetCache = nullptr;   // why a body is over the budget; empty when it fits
+            das_hash_map<Function *, bool> * blockBudgetCache = nullptr;
             das_hash_set<Function *> * budgetExempt = nullptr;  // private, referenced exactly once: moves, not duplicates
             das_hash_set<Function *> * overBudgetLogged = nullptr;
         };
@@ -798,13 +796,23 @@ namespace das {
             return autoCandidateFn(fn, cfg) && fitsAutoInlineBudget(fn, cfg);
         }
 
+        bool fitsBlockLiteralBudget ( Function * fn, const AutoInlineCfg & cfg ) {
+            if ( !cfg.blockBudgetCache ) return true;
+            if ( cfg.budgetExempt && cfg.budgetExempt->find(fn)!=cfg.budgetExempt->end() ) return true;
+            auto it = cfg.blockBudgetCache->find(fn);
+            if ( it != cfg.blockBudgetCache->end() ) return it->second;
+            bool ok = bodyCost(fn->body).nodes <= cfg.budget;
+            (*cfg.blockBudgetCache)[fn] = ok;
+            return ok;
+        }
+
         bool autoEligibleCall ( const ExprCall * call, const AutoInlineCfg & cfg ) {
             if ( !call->func || call->func->mustInline || call->func->builtIn ) return false;
             if ( !call->func->body || call->func->isTemplate ) return false;
             if ( call->func->neverInline ) return false;    // explicit opt-out, both tiers
             if ( cfg.blockLiterals ) {
                 for ( auto & a : call->arguments ) {
-                    if ( a->rtti_isMakeBlock() ) return true;   // we look for block variables in BlockBindingScan
+                    if ( a->rtti_isMakeBlock() ) return fitsBlockLiteralBudget(call->func, cfg);   // we look for block variables in BlockBindingScan
                 }
             }
             return autoEligibleFn(call->func, cfg);
@@ -995,11 +1003,13 @@ namespace das {
         struct BlockBinding {
             ExprMakeBlock * literal = nullptr;
             string          withModule;
+            int             invokes = 0;
         };
         class BlockBindingScan : public Visitor {
         public:
             das_hash_map<Variable *, BlockBinding> binding;
             das_hash_set<Variable *> disq;
+            das_hash_map<Variable *, int> invokes;
         protected:
             das_hash_set<Expression *> invokeArg0;
             vector<string> withModules;
@@ -1025,7 +1035,10 @@ namespace das {
                 if ( expr->arguments.empty() ) return;
                 Expression * a0 = expr->arguments[0];
                 if ( a0->rtti_isR2V() ) a0 = static_cast<ExprRef2Value *>(a0)->subexpr;
-                if ( a0->rtti_isVar() ) invokeArg0.insert(a0);
+                if ( a0->rtti_isVar() ) {
+                    invokeArg0.insert(a0);
+                    if ( auto var = static_cast<ExprVar *>(a0)->variable ) invokes[var] ++;
+                }
             }
             virtual void preVisit ( ExprVar * expr ) override {
                 Visitor::preVisit(expr);
@@ -1989,7 +2002,7 @@ namespace das {
         }
 
         bool spliceGraphReaches ( Function * target, Function * cur, const AutoInlineCfg & cfg,
-                das_hash_set<Function *> & visited ) {
+                das_hash_set<Function *> & visited, vector<Function *> & path, das_hash_set<Function *> & onCycle ) {
             if ( !cur->body ) return false;
             bool found = false;
             lookupExpressions(cur->body, [&](const Expression * expr) {
@@ -2002,9 +2015,15 @@ namespace das {
                         : autoEligibleFn(fn, cfg);
                     if ( !eligible ) return;
                 }
-                if ( fn==target ) { found = true; return; }
+                if ( fn==target ) {
+                    found = true;
+                    for ( auto f : path ) onCycle.insert(f);
+                    return;
+                }
                 if ( visited.insert(fn).second ) {
-                    if ( spliceGraphReaches(target, fn, cfg, visited) ) found = true;
+                    path.push_back(fn);
+                    if ( spliceGraphReaches(target, fn, cfg, visited, path, onCycle) ) found = true;
+                    path.pop_back();
                 }
             });
             return found;
@@ -2012,9 +2031,11 @@ namespace das {
 
         // over the combined graph: [inline] calls AND auto-eligible calls/operator sites -
         // splicing a cycle would re-manufacture eligible sites every round
-        bool isRecursiveThroughInlineGraph ( Function * fn, const AutoInlineCfg & cfg ) {
+        bool isRecursiveThroughInlineGraph ( Function * fn, const AutoInlineCfg & cfg, das_hash_set<Function *> & onCycle ) {
+            if ( onCycle.find(fn)!=onCycle.end() ) return true;
             das_hash_set<Function *> visited;
-            return spliceGraphReaches(fn, fn, cfg, visited);
+            vector<Function *> path = { fn };
+            return spliceGraphReaches(fn, fn, cfg, visited, path, onCycle);
         }
 
     } // anonymous namespace
@@ -2022,13 +2043,6 @@ namespace das {
     // ----- the patch pass -----
 
     namespace {
-
-        bool blockHasLabel ( ExprBlock * blk ) {
-            for ( auto & e : blk->list ) {
-                if ( e->rtti_isLabel() ) return true;
-            }
-            return false;
-        }
 
         void scopeStatements ( ExprBlock * blk, int from, int count, das_hash_map<ExprBlock *, int> & indexShift ) {
             if ( count<=0 ) return;
@@ -2067,6 +2081,7 @@ namespace das {
             das_hash_map<ExprBlock *, ParamReadStats> statsCache;
             das_hash_map<Function *, bool> shapeCache;
             das_hash_map<Function *, pair<bool,string>> autoOkCache;
+            das_hash_set<Function *> inlineCycleMembers;
             das_hash_map<ExprMakeBlock *, pair<bool,string>> invokeBlockShapeCache;
             das_hash_map<Function *, CrossVerdict> privateUseCache;
             das_hash_map<Function *, bool> cycleCache;
@@ -2137,7 +2152,7 @@ namespace das {
                     if ( !genericAlias.empty() ) {
                         ok = false;
                         why = "body carries a generic alias type<" + genericAlias + ">";
-                    } else if ( isRecursiveThroughInlineGraph(fn, moduleAutoCfg) ) {
+                    } else if ( isRecursiveThroughInlineGraph(fn, moduleAutoCfg, inlineCycleMembers) ) {
                         ok = false;
                         why = "recursive through the inline graph";
                     }
@@ -2216,14 +2231,20 @@ namespace das {
             struct CallerSpliceState {
                 das_hash_map<Variable *, BlockBinding> bindings;    // let-bound block literals invokes may resolve to
                 das_hash_set<string> callerDeclNames;               // caller decl names (can_shadow capture check)
-                int64_t grownBytes = 0;                             // frame bytes the heuristic tier charged this round
                 das_hash_map<ExprBlock *, int> indexShift;          // statement index drift per block after splices
+                das_hash_map<ExprBlock *, bool> labeled;
+                bool hasLabel ( ExprBlock * blk ) {
+                    auto it = labeled.find(blk);
+                    if ( it!=labeled.end() ) return it->second;
+                    return labeled[blk] = any_of(blk->list.begin(), blk->list.end(), []( const ExpressionPtr & e ) { return e->rtti_isLabel(); });
+                }
             };
 
             // what a site splices: a callee function, or an invoke's block literal
             struct SpliceSubject {
                 Function *      fn = nullptr;       // MustCall / AutoCall
                 ExprMakeBlock * literal = nullptr;  // InvokeBlock
+                int             literalInvokes = 1;
                 string          name;
             };
 
@@ -2345,7 +2366,11 @@ namespace das {
                     BlockBindingScan bscan;
                     caller->body->visit(bscan);
                     for ( auto & kv : bscan.binding ) {
-                        if ( bscan.disq.find(kv.first)==bscan.disq.end() ) state.bindings[kv.first] = kv.second;
+                        if ( bscan.disq.find(kv.first)==bscan.disq.end() ) {
+                            auto & b = state.bindings[kv.first];
+                            b = kv.second;
+                            b.invokes = bscan.invokes[kv.first];
+                        }
                     }
                 }
                 {
@@ -2401,6 +2426,7 @@ namespace das {
                                 return false;
                             }
                             subj.literal = bit->second.literal;
+                            subj.literalInvokes = bit->second.invokes;
                         }
                     }
                 }
@@ -2448,6 +2474,10 @@ namespace das {
             if ( site.kind==SiteKind::InvokeBlock ) {
                 string why;
                 if ( !invokeBlockShapeOk(subj.literal, why) ) { decline(site, why, callLike->at); return false; }
+                if ( subj.literalInvokes > 1 && bodyCost(subj.literal->block).nodes > moduleAutoCfg.budget ) {
+                    decline(site, "a block literal invoked from several sites is over the size cap", callLike->at);
+                    return false;
+                }
                 auto blk = static_cast<ExprBlock *>(subj.literal->block);
                 auto inv = static_cast<ExprInvoke *>(callLike);
                 if ( inv->arguments.size() != blk->arguments.size()+1 ) { decline(site, "argument count mismatch", callLike->at); return false; }
@@ -2771,6 +2801,15 @@ namespace das {
             inlineId ++;
         }
 
+        static bool ternaryLowers ( ExprOp3 * op3 ) {
+            auto & lt = op3->left->type;
+            auto & rt = op3->right->type;
+            return lt && rt && op3->type && !op3->type->ref
+                && !lt->isVoid() && !rt->isVoid()
+                && !lt->isVoidPointer() && !rt->isVoidPointer()
+                && lt->isSameType(*rt, RefMatters::no, ConstMatters::no, TemporaryMatters::yes);
+        }
+
         // a statement-needing splice in a conditionally- or repeatedly-evaluated position must wait: rewrite
         // the position into a splice-friendly shape and let the next round splice there.
         // true = the site was consumed (lowered, or refused with a report); false = the
@@ -2853,17 +2892,8 @@ namespace das {
                         return true;
                     }
                 }
-                // splitting into arm stores loses the ternary's per-arm coercion (void? panic
-                // arms, null literals) and would copy a ref result - only same-typed by-value arms survive
                 if ( condOp->rtti_isOp3() ) {
-                    auto op3 = static_cast<ExprOp3 *>(condOp);
-                    auto & lt = op3->left->type;
-                    auto & rt = op3->right->type;
-                    bool armsMatch = lt && rt && condOp->type && !condOp->type->ref
-                        && !lt->isVoid() && !rt->isVoid()
-                        && !lt->isVoidPointer() && !rt->isVoidPointer()
-                        && lt->isSameType(*rt, RefMatters::no, ConstMatters::no, TemporaryMatters::yes);
-                    if ( !armsMatch ) {
+                    if ( !ternaryLowers(static_cast<ExprOp3 *>(condOp)) ) {
                         siteFail(site, "can't inline " + subjName + " inside a mixed-type ternary - hoist the call into its own statement", callLike->at);
                         return true;
                     }
@@ -2889,7 +2919,7 @@ namespace das {
                     }
                 }
                 auto & list = site.anchor.block->list;
-                bool labeled = blockHasLabel(site.anchor.block);
+                bool labeled = state.hasLabel(site.anchor.block);
                 if ( labeled && site.stmt->rtti_isLet() ) {
                     siteFail(site, "can't inline " + subjName + " here: a declaration in a block with labels - hoist the call into its own statement", callLike->at);
                     return true;
@@ -2937,14 +2967,28 @@ namespace das {
                 };
                 if ( condOp->rtti_isOp3() ) {
                     // let t = c ? A : call()   =>   var t; if (c) { t = A } else { t = call() }
-                    auto op3 = static_cast<ExprOp3 *>(condOp);
-                    auto thenBlk = new ExprBlock();
-                    thenBlk->at = op3->at;
-                    thenBlk->list.push_back(armStore(op3->at, op3->left));
-                    auto elseBlk = new ExprBlock();
-                    elseBlk->at = op3->at;
-                    elseBlk->list.push_back(armStore(op3->at, op3->right));
-                    replacement.push_back(makeIf(op3->at, op3->subexpr, thenBlk, elseBlk));
+                    Expression * lowered = nullptr;
+                    ExprBlock * into = nullptr;
+                    for ( auto op3 = static_cast<ExprOp3 *>(condOp); op3; ) {
+                        ExprOp3 * next = nullptr;
+                        ExprBlock * nextInto = nullptr;
+                        auto lowerArm = [&]( Expression * arm ) -> ExprBlock * {
+                            auto blk = new ExprBlock();
+                            blk->at = op3->at;
+                            if ( arm->rtti_isOp3() && exprContains(arm, callLike) && ternaryLowers(static_cast<ExprOp3 *>(arm)) ) {
+                                next = static_cast<ExprOp3 *>(arm);
+                                nextInto = blk;
+                            } else {
+                                blk->list.push_back(armStore(op3->at, arm));
+                            }
+                            return blk;
+                        };
+                        auto ifx = makeIf(op3->at, op3->subexpr, lowerArm(op3->left), lowerArm(op3->right));
+                        if ( into ) into->list.push_back(ifx); else lowered = ifx;
+                        into = nextInto;
+                        op3 = next;
+                    }
+                    replacement.push_back(lowered);
                 } else if ( condOp->rtti_isOp2() ) {
                     // let t = a && call()   =>   var t; t = a; if (t) { t = call() }   (|| negates the guard)
                     auto op2 = static_cast<ExprOp2 *>(condOp);
@@ -2998,7 +3042,7 @@ namespace das {
                     return;
                 }
             }
-            bool labeled = blockHasLabel(site.anchor.block);
+            bool labeled = state.hasLabel(site.anchor.block);
             if ( labeled && site.stmt->rtti_isLet() ) {
                 siteFail(site, "can't inline " + subjName + " here: a declaration in a block with labels - hoist the call into its own statement", callLike->at);
                 return;
@@ -3195,14 +3239,6 @@ namespace das {
             }
             int anchorIndex = liveAnchorIndex(site, subj.name, state);
             if ( anchorIndex < 0 ) return;
-            if ( site.kind==SiteKind::AutoCall && calleeFn ) {
-                int64_t calleeBytes = bodyCost(calleeFn->body).stackBytes;
-                if ( state.grownBytes + calleeBytes > AUTO_INLINE_CALLER_GROWTH_BYTES ) {
-                    decline(site, "caller frame growth budget exhausted this round", callLike->at);
-                    return;
-                }
-                state.grownBytes += calleeBytes;
-            }
             SpliceInputs in;
             if ( !canInlineSubjectAtSite(site, subj, in) ) return;
             // a cross-module callee body carries _inl locals minted by its own module's
@@ -3502,6 +3538,7 @@ namespace das {
         bool autoFns = autoEnabled
             && options.getBoolOption("auto_inline_functions", policies.auto_inline_functions);
         das_hash_map<Function *, string> budgetCache;
+        das_hash_map<Function *, bool> blockBudgetCache;
         das_hash_set<Function *> budgetExempt;
         AutoInlineCfg autoCfg;
         autoCfg.blockLiterals = autoEnabled;
@@ -3510,6 +3547,7 @@ namespace das {
         autoCfg.unrollBudget = autoEnabled ? options.getIntOption("loop_unroll_cost", policies.loop_unroll_cost) : 0;
         autoCfg.thisModule = thisModule.get();
         autoCfg.budgetCache = &budgetCache;
+        autoCfg.blockBudgetCache = &blockBudgetCache;
         autoCfg.budgetExempt = &budgetExempt;
         das_hash_set<Function *> overBudgetLogged;
         autoCfg.overBudgetLogged = &overBudgetLogged;
@@ -3597,6 +3635,10 @@ namespace das {
         });
         for ( auto fn : order ) {
             patch.processFunction(fn);
+            if ( patch.splicedCallers.count(fn) ) {
+                budgetCache.erase(fn);
+                blockBudgetCache.erase(fn);
+            }
             if ( failed() ) break;
         }
         for ( auto fn : patch.splicedCallers ) InferFlagRefresh(fn, forceInscopePod).run();

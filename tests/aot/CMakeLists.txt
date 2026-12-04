@@ -221,6 +221,7 @@ SET(AOT_LINQ_MODULE_FILES
 )
 
 FILE(GLOB AOT_READER_MACRO_FILES RELATIVE ${PROJECT_SOURCE_DIR} CONFIGURE_DEPENDS "tests/reader_macro/*.das")
+list(FILTER AOT_READER_MACRO_FILES EXCLUDE REGEX "/_dup_")
 
 FILE(GLOB AOT_MACRO_CALL_FILES RELATIVE ${PROJECT_SOURCE_DIR} CONFIGURE_DEPENDS "tests/macro_call/*.das")
 # Exclude helpers (files prefixed with `_`); they are required transitively

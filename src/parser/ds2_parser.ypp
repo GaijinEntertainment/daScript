@@ -545,6 +545,8 @@
 %type <pExpression>         expression_return
 %type <pExpression>         expression_yield
 %type <pExpression>         expression_else
+%type <pExpression>         expression_final_else
+%type <pExpression>         expression_elifs
 %type <pExpression>         expression_if_then_else
 %type <pExpression>         expression_if_then_else_oneliner
 %type <pExpression>         expression_if_one_liner
@@ -949,16 +951,29 @@ optional_emit_semis
     ;
 
 expression_else
+    :   expression_elifs[chain] expression_final_else[tail] {
+        $$ = $tail;
+        auto arms = $chain ? static_cast<ExprBlock *>($chain)->list : vector<ExpressionPtr>();
+        for ( size_t i = arms.size(); i-- != 0; $$ = arms[i] ) static_cast<ExprIfThenElse *>(arms[i])->if_false = $$;
+    }
+    ;
+
+expression_final_else
     :                                                      { $$ = nullptr; }
     |   DAS_ELSE[eloc] optional_emit_semis {
     } expression_else_block[block] {
         $$ = $block;
     }
-    |   elif_or_static_elif[loc] '(' expr[cond] ')' optional_emit_semis {
-    } expression_else_block[block] expression_else[then] {
-        auto eite = new ExprIfThenElse(tokAt(scanner,@$),$cond,$block,$then);
+    ;
+
+expression_elifs
+    :                                                      { $$ = nullptr; }
+    |   expression_elifs[chain] elif_or_static_elif[loc] '(' expr[cond] ')' optional_emit_semis {
+    } expression_else_block[block] {
+        auto eite = new ExprIfThenElse(tokRangeAt(scanner,@loc,@block),$cond,$block,nullptr);
         eite->isStatic = $loc;
-        $$ = eite;
+        $$ = $chain ? $chain : new ExprBlock();
+        static_cast<ExprBlock *>($$)->list.push_back(eite);
     }
     ;
 

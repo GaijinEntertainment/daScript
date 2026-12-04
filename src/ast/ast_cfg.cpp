@@ -135,6 +135,36 @@ namespace das {
         };
     }
 
+    static void orderReversePostorder ( Cfg & cfg ) {
+        vector<CfgBlock *> post;
+        post.reserve(cfg.blocks.size());
+        vector<uint8_t> seen(cfg.blocks.size(), 0);
+        vector<pair<CfgBlock *, size_t>> stack;
+        seen[cfg.entry->id] = 1;
+        stack.emplace_back(cfg.entry, 0);
+        while ( !stack.empty() ) {
+            auto blk = stack.back().first;
+            auto next = stack.back().second;
+            if ( next < blk->succ.size() ) {
+                stack.back().second++;
+                auto s = blk->succ[next];
+                if ( !seen[s->id] ) {
+                    seen[s->id] = 1;
+                    stack.emplace_back(s, 0);
+                }
+            } else {
+                post.push_back(blk);
+                stack.pop_back();
+            }
+        }
+        vector<CfgBlock *> order(post.rbegin(), post.rend());
+        for ( auto b : cfg.blocks ) {
+            if ( !seen[b->id] ) order.push_back(b);
+        }
+        for ( uint32_t i = 0, is = uint32_t(order.size()); i != is; ++i ) order[i]->id = i;
+        cfg.blocks = das::move(order);
+    }
+
     Cfg buildCfg ( Function * fn ) {
         Cfg cfg;
         cfg.func = fn;
@@ -148,6 +178,7 @@ namespace das {
         } else {
             cfg.addEdge(cfg.entry, cfg.exit);
         }
+        orderReversePostorder(cfg);
         return cfg;
     }
 

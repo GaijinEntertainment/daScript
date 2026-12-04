@@ -61,3 +61,35 @@ def public compiled_frame_of(t : T?; name, src, fn : string) : int {
     t |> success(frame >= 0, "function {fn} of {name} found")
     return frame
 }
+
+def public optimizer_log_lines(t : T?; name, src, prefix : string) : int {
+    var count = 0
+    using() $(var cop : CodeOfPolicies) {
+        cop.log_optimization = true
+        compile(name, src, cop) $(ok; _program; issues) {
+            t |> success(ok, "{name} compiles: {issues}")
+            for (ln in split(string(issues), "\n")) {
+                if (starts_with(ln, prefix)) {
+                    count ++
+                }
+            }
+        }
+    }
+    return count
+}
+
+def public compiled_body_of(t : T?; name, src, fn : string) : string {
+    var body = ""
+    using() $(var cop : CodeOfPolicies) {
+        compile(name, src, cop) $(ok; program; issues) {
+            t |> success(ok, "{name} compiles: {issues}")
+            for_each_function(get_this_module(program), fn) $(func) {
+                if (empty(body)) {
+                    body = "{describe(func.body)}"
+                }
+            }
+        }
+    }
+    t |> success(!empty(body), "function {fn} of {name} found")
+    return body
+}

@@ -85,7 +85,7 @@ namespace das {
         return false;
     }
 
-    CaptureLambda::CaptureLambda(bool cm) : inClassMethod(cm) {}
+    CaptureLambda::CaptureLambda(bool cm, const LocalScope & lc) : locals(lc), inClassMethod(cm) {}
     void CaptureLambda::preVisit(ExprVar *expr) {
         if (!expr->type) { // trying to capture non-inferred section
             fail = true;
@@ -93,7 +93,7 @@ namespace das {
         }
         auto var = expr->variable;
         if (expr->local || expr->argument || expr->block) {
-            if (expr->argument || (scope.find(var) != scope.end())) {
+            if (expr->argument || (scope.find(var) != scope.end()) || locals.contains(var)) {
                 auto varT = var->type;
                 if (!varT || varT->isAutoOrAlias()) {
                     fail = true;
@@ -3876,12 +3876,9 @@ namespace das {
                     }
                 }
             }
-            for (auto &lv : local) {
-                if (lv->name == var->name) {
-                    error("block argument '" + var->name + "' is shadowed by local variable '" + lv->name + ": " + describeType(lv->type) + "' at line " + to_string(lv->at.line), "", "",
-                          var->at, CompilationError::already_declared_block_argument);
-                    break;
-                }
+            if (auto lv = local.findFirstNamed(var->name)) {
+                error("block argument '" + var->name + "' is shadowed by local variable '" + lv->name + ": " + describeType(lv->type) + "' at line " + to_string(lv->at.line), "", "",
+                      var->at, CompilationError::already_declared_block_argument);
             }
             if (auto eW = hasMatchingWith(var->name)) {
                 error("block argument '" + var->name + "' is shadowed by with expression at line " + to_string(eW->at.line), "", "",
@@ -4605,20 +4602,17 @@ namespace das {
             }
         }
         // local (that on the stack)
-        for (auto it = local.rbegin(); it != local.rend(); ++it) {
-            auto var = *it;
-            if (var->name == expr->name || var->aka == expr->name) {
-                expr->variable = var;
-                expr->local = true;
-                if (cloneResolvedType(expr, var->type)) {
-                    expr->type->ref = true;
-                }
-                var->used_in_finally = inFinally.empty() ? false : inFinally.back();
-                if (consumeDepth) {
-                    var->consumed = true;
-                }
-                return Visitor::visit(expr);
+        if (auto var = local.findLast(expr->name)) {
+            expr->variable = var;
+            expr->local = true;
+            if (cloneResolvedType(expr, var->type)) {
+                expr->type->ref = true;
             }
+            var->used_in_finally = inFinally.empty() ? false : inFinally.back();
+            if (consumeDepth) {
+                var->consumed = true;
+            }
+            return Visitor::visit(expr);
         }
         // block arguments
         for (auto it = blocks.rbegin(); it != blocks.rend(); ++it) {
@@ -4932,16 +4926,14 @@ namespace das {
     }
     struct MarkNamedVariablesUsed : Visitor {
         Function * func = nullptr;
-        vector<VariablePtr> * local = nullptr;
+        const LocalScope * local = nullptr;
         vector<ExprBlock *> * scopes = nullptr;
         virtual void preVisit(ExprVar * expr) override {
             Visitor::preVisit(expr);
             for (auto & arg : func->arguments) {
                 if (arg->name == expr->name) arg->marked_used = true;
             }
-            for (auto & var : *local) {
-                if (var->name == expr->name) var->marked_used = true;
-            }
+            local->forEachNamed(expr->name, [](Variable * var) { var->marked_used = true; });
             for (auto block : *scopes) {
                 for (auto stmt : block->list) {
                     if (!stmt->rtti_isLet()) continue;
@@ -5092,12 +5084,10 @@ namespace das {
                 }
             }
             // local variable
-            for (const auto &lv : local) {
-                if (lv->name == name || lv->aka == name) {
-                    error("can't assume " + name + ", alias already taken by local variable at " + lv->at.describe(), "", "",
-                          expr->at, CompilationError::already_declared_assume_alias);
-                    return;
-                }
+            if (auto lv = local.findFirst(name)) {
+                error("can't assume " + name + ", alias already taken by local variable at " + lv->at.describe(), "", "",
+                      expr->at, CompilationError::already_declared_assume_alias);
+                return;
             }
             // with
             if (auto mW = hasMatchingWith(name)) {
@@ -5290,14 +5280,19 @@ namespace das {
                       expr->at, CompilationError::invalid_with_type);
             }
             if (pSt) {
-                for (auto fi : pSt->fields) {
+                auto shadows = [&](Variable * lv) {
+                    error("with expression shadows local variable " +
+                              lv->name + " at line " + to_string(lv->at.line),
+                          "", "",
+                          expr->at, CompilationError::already_declared_with_shadow);
+                };
+                if (local.size() < pSt->fields.size()) {
                     for (auto &lv : local) {
-                        if (lv->name == fi.name) {
-                            error("with expression shadows local variable " +
-                                      lv->name + " at line " + to_string(lv->at.line),
-                                  "", "",
-                                  expr->at, CompilationError::already_declared_with_shadow);
-                        }
+                        if (pSt->findField(lv->name)) shadows(lv);
+                    }
+                } else {
+                    for (const auto &fi : pSt->fields) {
+                        local.forEachNamed(fi.name, shadows);
                     }
                 }
             }
@@ -5492,12 +5487,9 @@ namespace das {
                         }
                     }
                 }
-                for (auto &lv : local) {
-                    if (lv->name == pVar->name) {
-                        error("for loop iterator variable " + pVar->name + " is shadowed by another local variable " + lv->name + ": " + describeType(lv->type) + " at line " + to_string(lv->at.line), "", "",
-                              pVar->at, CompilationError::already_declared_variable);
-                        break;
-                    }
+                if (auto lv = local.findFirstNamed(pVar->name)) {
+                    error("for loop iterator variable " + pVar->name + " is shadowed by another local variable " + lv->name + ": " + describeType(lv->type) + " at line " + to_string(lv->at.line), "", "",
+                          pVar->at, CompilationError::already_declared_variable);
                 }
                 if (auto eW = hasMatchingWith(pVar->name)) {
                     error("for loop iterator variable " + pVar->name + " is shadowed by with expression at line " + to_string(eW->at.line), "", "",
@@ -5683,12 +5675,9 @@ namespace das {
                     }
                 }
             }
-            for (auto &lv : local) {
-                if (lv->name == var->name) {
-                    error("local variable " + var->name + " is shadowed by another local variable " + lv->name + ": " + describeType(lv->type) + " at line " + to_string(lv->at.line), "", "",
-                          var->at, CompilationError::already_declared_local_variable);
-                    break;
-                }
+            if (auto lv = local.findFirstNamed(var->name)) {
+                error("local variable " + var->name + " is shadowed by another local variable " + lv->name + ": " + describeType(lv->type) + " at line " + to_string(lv->at.line), "", "",
+                      var->at, CompilationError::already_declared_local_variable);
             }
             if (auto eW = hasMatchingWith(var->name)) {
                 error("local variable " + var->name + " is shadowed by with expression at line " + to_string(eW->at.line), "", "",
@@ -5869,6 +5858,7 @@ namespace das {
                 var->type = varT;
                 if ( !var->type->at.fileInfo ) var->type->at = var->at;
                 var->type->sanitize();
+                local.typed(var);
                 reportAstChanged();
             }
         } else {
@@ -6591,7 +6581,7 @@ namespace das {
                     failed = true;
                     break;
                 }
-                if (auto carg = getConstExpr(arg)) {
+                if (auto carg = foldedOperand(arg)) {
                     cargs.push_back(carg);
                 } else if (arg->type->baseType == Type::fakeContext || arg->type->baseType == Type::fakeLineInfo) {
                     cargs.push_back(cloneWithType(arg));

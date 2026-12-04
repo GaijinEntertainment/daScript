@@ -314,11 +314,8 @@ namespace das {
                     return ast->assumeType;
                 }
             }
-            for (auto it = local.rbegin(), its = local.rend(); it != its; ++it) {
-                auto &var = *it;
-                if (auto vT = var->type->findAlias(name, false, constUnderDim)) {
-                    return vT;
-                }
+            if (auto vT = local.findAliasLast(name, [&](Variable *var) { return var->type->findAlias(name, false, constUnderDim); })) {
+                return vT;
             }
             for (auto &arg : func->arguments) {
                 if (auto aT = arg->type->findAlias(name, false, constUnderDim)) {
@@ -1581,12 +1578,9 @@ namespace das {
                         }
                     }
                 }
-                for (auto &lv : local) {
-                    if (lv->name == part) {
-                        error("can't destructure into " + part + ", name is shadowed by local variable " + lv->name + ": " + describeType(lv->type) + " at line " + to_string(lv->at.line), "", "",
-                              varAt, shadowError);
-                        break;
-                    }
+                if (auto lv = local.findFirstNamed(part)) {
+                    error("can't destructure into " + part + ", name is shadowed by local variable " + lv->name + ": " + describeType(lv->type) + " at line " + to_string(lv->at.line), "", "",
+                          varAt, shadowError);
                 }
                 if (auto eW = hasMatchingWith(part)) {
                     error("can't destructure into " + part + ", name is shadowed by with expression at line " + to_string(eW->at.line), "", "",

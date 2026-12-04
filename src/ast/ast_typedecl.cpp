@@ -3404,6 +3404,20 @@ namespace das
         return -1;
     }
 
+    vector<int> TypeDecl::getTupleFieldOffsets () const {
+        DAS_ASSERT(baseType==Type::tTuple);
+        vector<int> offsets;
+        offsets.reserve(argTypes.size());
+        int size = 0;
+        for ( const auto & argT : argTypes ) {
+            int al = argT->getAlignOf() - 1;
+            size = (size + al) & ~al;
+            offsets.push_back(size);
+            size += argT->getSizeOf();
+        }
+        return offsets;
+    }
+
     int TypeDecl::getTupleSize() const {
         uint64_t size = getTupleSize64();
         DAS_ASSERTF(size<=0x7fffffff,"tuple size is too big %lu",(unsigned long)size);
@@ -3751,38 +3765,35 @@ namespace das
         return "";
     }
 
-    bool isCircularType ( const TypeDeclPtr & type, vector<const TypeDecl *> & all ) {
-        if ( type->baseType==Type::tPointer ) {
-            return false;
+    static bool isCircularType ( const TypeDeclPtr & type, das_hash_set<const TypeDecl *> & onPath ) {
+        switch ( type->baseType ) {
+            case Type::tStructure: case Type::tTuple: case Type::tVariant: case Type::option: case Type::tFixedArray: break;
+            default: return false;
         }
-        // if ( type->firstType && isCircularType(type->firstType, all) ) return true;
-        // if ( type->secondType && isCircularType(type->secondType, all) ) return true;
-        auto pt = type;
-        for (auto it : all) {
-            if ( it == pt ) return true;
-        }
-        all.push_back(pt);
+        if ( !onPath.insert(type).second ) return true;
+        bool circular = false;
         if ( type->baseType==Type::tStructure ) {
             if ( type->structType ) {
                 for ( auto & fd : type->structType->fields ) {
-                    if ( isCircularType(fd.type, all) ) return true;
+                    if ( isCircularType(fd.type, onPath) ) { circular = true; break; }
                 }
             }
         }  else if ( type->baseType==Type::tTuple || type->baseType==Type::tVariant || type->baseType == Type::option ) {
             for ( auto & arg : type->argTypes ) {
-                if ( isCircularType(arg, all) ) return true;
+                if ( isCircularType(arg, onPath) ) { circular = true; break; }
             }
         } else if ( type->baseType==Type::tFixedArray ) {
             // inline storage — no heap indirection to break the cycle, must descend
-            if ( type->firstType && isCircularType(type->firstType, all) ) return true;
+            circular = type->firstType && isCircularType(type->firstType, onPath);
         }
-        all.pop_back();
+        if ( circular ) return true;
+        onPath.erase(type);
         return false;
     }
 
     bool isCircularType ( const TypeDeclPtr & type ) {
-        vector<const TypeDecl *> all;
-        return isCircularType(type, all);
+        das_hash_set<const TypeDecl *> onPath;
+        return isCircularType(type, onPath);
     }
 
     void TypeDecl::addVariant(const string & name, const TypeDeclPtr & tt) {

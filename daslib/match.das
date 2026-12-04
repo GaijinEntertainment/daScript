@@ -2135,11 +2135,15 @@ def private match_coverage(var types : array<TypeDeclPtr>;
     var arms : array<SolverArm>
     arms |> reserve(length(patterns))
     var inscope values : table<string; int>
+    var inscope arm_rows : array<array<int>>
+    arm_rows |> resize(length(patterns))
+    for (r, ri in rows, count()) {
+        arm_rows[r.arm] |> push(ri)
+    }
     for (pat, ai in patterns, count()) {
-        var cells <- [for (r in rows);
-            [for (cell, ci in r.cells, count());
-                cell == null ? SolverCell(any = true) : classify_cell(parts[ci], cell)];
-            where r.arm == ai]
+        var cells <- [for (ri in arm_rows[ai]);
+            [for (cell, ci in rows[ri].cells, count());
+                cell == null ? SolverCell(any = true) : classify_cell(parts[ci], cell)]]
         var guard <- arm_guard(pat, types, values)
         arms |> emplace(SolverArm(rows <- cells, guard <- guard))
     }

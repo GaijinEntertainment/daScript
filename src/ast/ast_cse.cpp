@@ -2,6 +2,7 @@
 
 #include "daScript/ast/ast.h"
 #include "daScript/ast/ast_visitor.h"
+#include "daScript/ast/ast_const_visitor.h"
 #include "daScript/ast/ast_expressions.h"
 #include "daScript/ast/ast_cfg.h"
 #include "ast_generate_typed.h"
@@ -285,62 +286,76 @@ namespace das {
 
         // bucketing companion to Expression::sameAs - collisions are fine (verified
         // by sameAs), a hash mismatch for sameAs-equal trees is not
-        uint64_t cseHash ( Expression * e ) {
-            if ( !e ) return 0;
-            uint64_t h = hash_blockz64((const uint8_t *) e->__rtti);
-            auto mix = [&]( uint64_t v ) { h = (h ^ v) * 1099511628211ul; };
-            if ( e->rtti_isConstant() ) {
-                auto c = static_cast<ExprConst *>(e);
-                mix(uint64_t(c->baseType));
-                if ( e->rtti_isStringConstant() ) {
-                    mix(hash_blockz64((const uint8_t *) static_cast<ExprConstString *>(e)->text.c_str()));
-                } else {
-                    mix(hash_block64((const uint8_t *) &c->value, sizeof(vec4f)));
+        uint64_t cseHash ( Expression * root, das_hash_map<const Expression *, uint64_t> & hashes ) {
+            class CseHasher : public ConstVisitor {
+            public:
+                CseHasher ( das_hash_map<const Expression *, uint64_t> & hs ) : hashes(hs) {}
+                uint64_t of ( const Expression * e ) const {
+                    auto it = e ? hashes.find(e) : hashes.end();
+                    return it!=hashes.end() ? it->second : 0;
                 }
-            } else if ( e->rtti_isVar() ) {
-                mix(uint64_t(uintptr_t(static_cast<ExprVar *>(e)->variable)));
-            } else if ( e->rtti_isR2V() ) {
-                mix(cseHash(static_cast<ExprRef2Value *>(e)->subexpr));
-            } else if ( e->rtti_isField() ) {
-                auto f = static_cast<ExprField *>(e);
-                mix(hash_blockz64((const uint8_t *) f->name.c_str()));
-                mix(cseHash(f->value));
-            } else if ( e->rtti_isAt() ) {
-                auto a = static_cast<ExprAt *>(e);
-                mix(cseHash(a->subexpr));
-                mix(cseHash(a->index));
-            } else if ( e->rtti_isOp3() ) {
-                auto op = static_cast<ExprOp3 *>(e);
-                mix(hash_blockz64((const uint8_t *) op->op.c_str()));
-                mix(uint64_t(uintptr_t(op->func)));
-                mix(cseHash(op->subexpr));
-                mix(cseHash(op->left));
-                mix(cseHash(op->right));
-            } else if ( e->rtti_isOp2() ) {
-                auto op = static_cast<ExprOp2 *>(e);
-                mix(hash_blockz64((const uint8_t *) op->op.c_str()));
-                mix(uint64_t(uintptr_t(op->func)));
-                mix(cseHash(op->left));
-                mix(cseHash(op->right));
-            } else if ( e->rtti_isOp1() ) {
-                auto op = static_cast<ExprOp1 *>(e);
-                mix(hash_blockz64((const uint8_t *) op->op.c_str()));
-                mix(uint64_t(uintptr_t(op->func)));
-                mix(cseHash(op->subexpr));
-            } else if ( e->rtti_isCall() ) {
-                auto c = static_cast<ExprCall *>(e);
-                mix(uint64_t(uintptr_t(c->func)));
-                for ( auto & arg : c->arguments ) mix(cseHash(arg));
-            } else if ( e->rtti_isCast() ) {
-                auto c = static_cast<ExprCast *>(e);
-                if ( c->castType ) mix(uint64_t(c->castType->baseType));
-                mix(cseHash(c->subexpr));
-            } else if ( e->rtti_isSwizzle() ) {
-                auto s = static_cast<ExprSwizzle *>(e);
-                if ( !s->fields.empty() ) mix(hash_block64((const uint8_t *) s->fields.data(), s->fields.size()));
-                mix(cseHash(s->value));
-            }
-            return h;
+            protected:
+                das_hash_map<const Expression *, uint64_t> & hashes;
+                virtual void visitExpression ( const Expression * e ) override {
+                    uint64_t h = hash_blockz64((const uint8_t *) e->__rtti);
+                    auto mix = [&]( uint64_t v ) { h = (h ^ v) * 1099511628211ul; };
+                    if ( e->rtti_isConstant() ) {
+                        auto c = static_cast<const ExprConst *>(e);
+                        mix(uint64_t(c->baseType));
+                        if ( e->rtti_isStringConstant() ) {
+                            mix(hash_blockz64((const uint8_t *) static_cast<const ExprConstString *>(e)->text.c_str()));
+                        } else {
+                            mix(hash_block64((const uint8_t *) &c->value, sizeof(vec4f)));
+                        }
+                    } else if ( e->rtti_isVar() ) {
+                        mix(uint64_t(uintptr_t(static_cast<const ExprVar *>(e)->variable)));
+                    } else if ( e->rtti_isR2V() ) {
+                        mix(of(static_cast<const ExprRef2Value *>(e)->subexpr));
+                    } else if ( e->rtti_isField() ) {
+                        auto f = static_cast<const ExprField *>(e);
+                        mix(hash_blockz64((const uint8_t *) f->name.c_str()));
+                        mix(of(f->value));
+                    } else if ( e->rtti_isAt() ) {
+                        auto a = static_cast<const ExprAt *>(e);
+                        mix(of(a->subexpr));
+                        mix(of(a->index));
+                    } else if ( e->rtti_isOp3() ) {
+                        auto op = static_cast<const ExprOp3 *>(e);
+                        mix(hash_blockz64((const uint8_t *) op->op.c_str()));
+                        mix(uint64_t(uintptr_t(op->func)));
+                        mix(of(op->subexpr));
+                        mix(of(op->left));
+                        mix(of(op->right));
+                    } else if ( e->rtti_isOp2() ) {
+                        auto op = static_cast<const ExprOp2 *>(e);
+                        mix(hash_blockz64((const uint8_t *) op->op.c_str()));
+                        mix(uint64_t(uintptr_t(op->func)));
+                        mix(of(op->left));
+                        mix(of(op->right));
+                    } else if ( e->rtti_isOp1() ) {
+                        auto op = static_cast<const ExprOp1 *>(e);
+                        mix(hash_blockz64((const uint8_t *) op->op.c_str()));
+                        mix(uint64_t(uintptr_t(op->func)));
+                        mix(of(op->subexpr));
+                    } else if ( e->rtti_isCall() ) {
+                        auto c = static_cast<const ExprCall *>(e);
+                        mix(uint64_t(uintptr_t(c->func)));
+                        for ( auto & arg : c->arguments ) mix(of(arg));
+                    } else if ( e->rtti_isCast() ) {
+                        auto c = static_cast<const ExprCast *>(e);
+                        if ( c->castType ) mix(uint64_t(c->castType->baseType));
+                        mix(of(c->subexpr));
+                    } else if ( e->rtti_isSwizzle() ) {
+                        auto s = static_cast<const ExprSwizzle *>(e);
+                        if ( !s->fields.empty() ) mix(hash_block64((const uint8_t *) s->fields.data(), s->fields.size()));
+                        mix(of(s->value));
+                    }
+                    hashes[e] = h;
+                }
+            };
+            CseHasher hasher(hashes);
+            if ( root && !hashes.count(root) ) root->visit(hasher);
+            return hasher.of(root);
         }
 
         struct CsePair {
@@ -461,8 +476,9 @@ namespace das {
         class CseMatch : public Visitor {
         public:
             CseMatch ( const vector<CsePair> & ps, const das_hash_map<uint64_t, vector<int>> & bh,
-                       const CsePrescan & sc, das_hash_map<Expression *, Variable *> & pl )
-                : pairs(ps), byHash(bh), scan(sc), plan(pl) {}
+                       const CsePrescan & sc, das_hash_map<Expression *, Variable *> & pl,
+                       das_hash_map<const Expression *, uint64_t> & hs )
+                : pairs(ps), byHash(bh), scan(sc), plan(pl), hashes(hs) {}
             void setStatement ( const vector<uint64_t> & av, const CseStmtInfo * si, const CseAnchor & anch ) {
                 avail = &av;
                 anchored = anch.block!=nullptr;
@@ -485,6 +501,7 @@ namespace das {
             das_hash_map<Expression *, Variable *> & plan;
             const vector<uint64_t> * avail = nullptr;
             das_hash_set<Variable *> touched;   // vars this statement declares or stores to
+            das_hash_map<const Expression *, uint64_t> & hashes;
             CseAnchor anchor;
             bool anchored = false;
             bool stmtOpaque = false;
@@ -505,7 +522,7 @@ namespace das {
             bool match ( Expression * expr, Variable *& out ) const {
                 if ( !anchored || !avail ) return false;
                 if ( !cseCandidateRoot(expr) ) return false;
-                auto bit = byHash.find(cseHash(expr));
+                auto bit = byHash.find(cseHash(expr, hashes));
                 if ( bit==byHash.end() ) return false;
                 for ( int pi : bit->second ) {
                     if ( !(((*avail)[pi>>6] >> (pi&63)) & 1) ) continue;
@@ -568,6 +585,7 @@ namespace das {
             // pair and per-statement gen/kill collection
             vector<CsePair> pairs;
             das_hash_map<uint64_t, vector<int>> byHash;
+            das_hash_map<const Expression *, uint64_t> hashes;
             das_hash_map<Expression *, CseStmtInfo> stmtInfo;
             das_hash_set<Variable *> stmtKills;
             auto addPair = [&]( Expression * stmt, CseStmtInfo & SI, Expression * E, Variable * v ) {
@@ -580,7 +598,7 @@ namespace das {
                     if ( m==v ) return;     // t = f(t): stale the moment the store lands
                     if ( stmtKills.find(m)!=stmtKills.end() ) return;   // input stored this statement
                 }
-                uint64_t h = cseHash(E);
+                uint64_t h = cseHash(E, hashes);
                 auto & bucket = byHash[h];
                 for ( int pi : bucket ) {
                     if ( pairs[pi].var==v && pairs[pi].expr->sameAs(E) ) {
@@ -624,10 +642,15 @@ namespace das {
                 }
             }
             if ( pairs.empty() ) return;
-            das_hash_map<Variable *, vector<int>> pairsTouchingVar;
+            das_hash_map<Variable *, vector<pair<int, uint64_t>>> pairsTouchingVar;
+            auto touch = [&]( Variable * v, int i ) {
+                auto & words = pairsTouchingVar[v];
+                if ( words.empty() || words.back().first!=i>>6 ) words.push_back({i>>6, 0});
+                words.back().second |= 1ull<<(i&63);
+            };
             for ( int i=0, is=int(pairs.size()); i!=is; ++i ) {
-                pairsTouchingVar[pairs[i].var].push_back(i);
-                for ( auto m : pairs[i].mentions ) pairsTouchingVar[m].push_back(i);
+                touch(pairs[i].var, i);
+                for ( auto m : pairs[i].mentions ) touch(m, i);
             }
             size_t np = pairs.size();
             size_t nw = (np + 63) / 64;
@@ -640,7 +663,7 @@ namespace das {
             auto killVar = [&]( Variable * v, vector<uint64_t> & avail ) {
                 auto it = pairsTouchingVar.find(v);
                 if ( it==pairsTouchingVar.end() ) return;
-                for ( int pi : it->second ) avail[pi>>6] &= ~(1ull<<(pi&63));
+                for ( auto [w, bits] : it->second ) avail[w] &= ~bits;
             };
             // kills first, then gen: a store's rhs was computed before the store
             // landed, and pairs whose inputs die in their own statement were
@@ -682,7 +705,7 @@ namespace das {
                 }
             }
             // final scan: mark rewritable occurrences
-            CseMatch matcher(pairs, byHash, scan, plan);
+            CseMatch matcher(pairs, byHash, scan, plan, hashes);
             for ( auto b : cfg.blocks ) {
                 cur = IN[b->id];
                 for ( auto stmt : b->stmts ) {

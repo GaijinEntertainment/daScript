@@ -480,3 +480,120 @@ def test_annotated_block_declines_inline(t : T?) {
         t |> equal(target_annotated_block(), 60)
     }
 }
+
+def private block_literal_sites_source(sites : int) : string {
+    return build_string() $(w) {
+        w |> write("options gen2\ndef heavy(n : int; blk : block<(v : int) : int>) : int \{\n")
+        w |> write("    var buf : int[200]\n    buf[n % 200] = n\n    return invoke(blk, buf[0])\n\}\n")
+        w |> write("[export]\ndef main \{\n    var s = 0\n")
+        for (i in range(sites)) {
+            w |> write("    s += heavy({i}) $(v) => v + {i}\n")
+        }
+        w |> write("    print(\"\{s\}\\n\")\n\}\n")
+    }
+}
+
+[test(description = "24 block-literal call sites in one caller splice in as many inline rounds as four: no per-round frame budget holds them back")]
+def test_block_literal_sites_inline_in_one_round(t : T?) {
+    t |> equal(optimizer_log_lines(t, "block_sites_4", block_literal_sites_source(4), "INLINE: "),
+        optimizer_log_lines(t, "block_sites_24", block_literal_sites_source(24), "INLINE: "))
+}
+
+[test(description = "24 inlined calls of a callee with an 800-byte local leave the caller's frame as big as 4 do: the stack allocator gives each splice the slots of the one before")]
+def test_spliced_locals_share_the_frame(t : T?) {
+    t |> equal(compiled_frame_of(t, "frame_4", block_literal_sites_source(4), "main"),
+        compiled_frame_of(t, "frame_24", block_literal_sites_source(24), "main"))
+}
+
+def private scoped_calls_source(calls : int) : string {
+    return build_string() $(w) {
+        w |> write("options gen2\nvar g_seed = 3\ndef plain(n : int) : int \{\n    var buf : int[100]\n    buf[n % 100] = n\n    return buf[0] + 1\n\}\n")
+        w |> write("[export]\ndef main \{\n    var s = 0\n    let k = g_seed\n")
+        for (i in range(calls)) {
+            w |> write("    s += plain(k + {i})\n")
+        }
+        w |> write("    print(\"\{s\}\\n\")\n\}\n")
+    }
+}
+
+[test(description = "24 calls of a callee with a 400-byte local splice into one caller with as few declines as 4: no per-round frame budget holds them back")]
+def test_scoped_splices_do_not_count_against_the_frame(t : T?) {
+    t |> equal(optimizer_log_lines(t, "scoped_4", scoped_calls_source(4), "AUTO-INLINE DECLINED"),
+        optimizer_log_lines(t, "scoped_24", scoped_calls_source(24), "AUTO-INLINE DECLINED"))
+}
+
+def private guarded_callee_source(guards : int) : string {
+    return build_string() $(w) {
+        w |> write("options gen2\ndef private guarded(src : int[1]; blk : block<(v : int) : int>) : int \{\n")
+        for (i in range(guards)) {
+            w |> write("    if (src[0] == {i}) \{\n        return -{i}\n    \}\n")
+        }
+        w |> write("    return invoke(blk, src[0])\n\}\n")
+        w |> write("def target(src : int[1]) : int => src |> guarded() $(v) => v * 3\n")
+        w |> write("[export]\ndef main \{\n    var src : int[1]\n    src[0] = 100\n    print(\"\{target(src)\}\\n\")\n\}\n")
+    }
+}
+
+[test(description = "a block-literal call into a callee with 12 guard returns inlines in as many rounds as one with 2: the nested ternary around the call lowers in one step")]
+def test_nested_ternary_lowers_in_one_round(t : T?) {
+    t |> equal(optimizer_log_lines(t, "guarded_2", guarded_callee_source(2), "INLINE: "),
+        optimizer_log_lines(t, "guarded_12", guarded_callee_source(12), "INLINE: "))
+}
+
+def private big_block_callee_source(stmts : int) : string {
+    return build_string() $(w) {
+        w |> write("options gen2\nvar g = 0\ndef big(n : int; blk : block<(v : int) : int>) : int \{\n")
+        for (i in range(stmts)) {
+            w |> write("    g += n * {i + 1}\n")
+        }
+        w |> write("    return invoke(blk, g)\n\}\n")
+        w |> write("[export]\ndef main \{\n    let s = big(3) $(v) => v + 1\n    print(\"\{s\}\\n\")\n\}\n")
+    }
+}
+
+[test(description = "a block-literal call site splices a small callee, and leaves a callee far over the auto-inline budget a call")]
+def test_block_literal_callee_size_cap(t : T?) {
+    let small = compiled_body_of(t, "big_block_4", big_block_callee_source(4), "main")
+    t |> success(!has(small, "big("), "small callee splices: {small}")
+    let large = compiled_body_of(t, "big_block_400", big_block_callee_source(400), "main")
+    t |> success(has(large, "big("), "large callee stays a call: {large}")
+}
+
+def private repeated_invoke_source(invokes, stmts : int) : string {
+    return build_string() $(w) {
+        w |> write("options gen2\nvar g = 0\ndef many(blk : block<(v : int) : void>) \{\n")
+        for (i in range(invokes)) {
+            w |> write("    invoke(blk, {i})\n")
+        }
+        w |> write("\}\n[export]\ndef main \{\n    many() $(v) \{\n")
+        for (_i in range(stmts)) {
+            w |> write("        g += v * 7777\n")
+        }
+        w |> write("    \}\n    print(\"\{g\}\\n\")\n\}\n")
+    }
+}
+
+[test(description = "a block literal invoked from several sites splices into each of them while the copies stay small, and stays a block once they would not")]
+def test_repeated_invoke_size_cap(t : T?) {
+    let small = compiled_body_of(t, "repeated_small", repeated_invoke_source(3, 2), "main")
+    t |> equal(length(split(small, "g += ")) - 1, 6, "3 invokes of a 2-statement block splice: {small}")
+    let large = compiled_body_of(t, "repeated_large", repeated_invoke_source(20, 40), "main")
+    t |> success(length(split(large, "g += ")) - 1 <= 40, "20 invokes of a 40-statement block do not: {large}")
+}
+
+def private call_chain_source(depth : int) : string {
+    return build_string() $(w) {
+        w |> write("options gen2\ndef f0(x : int) : int \{\n    return x + 1\n\}\n")
+        for (i in range(1, depth)) {
+            w |> write("def f{i}(x : int) : int \{\n    return f{i - 1}(x) + {i * 7}\n\}\n")
+        }
+        w |> write("[export]\ndef main \{\n    print(\"\{f{depth - 1}(3)\}\\n\")\n\}\n")
+    }
+}
+
+[test(description = "a chain of 60 small functions, each calling the one before, splices only while the callee is still inside the auto-inline budget: the last body does not carry the whole chain")]
+def test_call_chain_splice_stops_at_the_budget(t : T?) {
+    let body = compiled_body_of(t, "call_chain_60", call_chain_source(60), "f59")
+    let adds = length(split(body, " + ")) - 1
+    t |> success(adds < 40, "{adds} additions spliced into f59: {body}")
+}
