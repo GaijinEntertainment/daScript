@@ -84,6 +84,10 @@ namespace das {
             ,"bool","void","string","range64","urange64","range","urange","int","int8","int16","int64"
             ,"int2","int3","int4","uint","bitfield","uint8","uint16","uint64","uint2","uint3","uint4"
             ,"double","float","float2","float3","float4"
+            ,"vfloat8","vfloat16","vint8","vint16","vuint8","vuint16"
+            ,"float16","half2","half3","half4","half8"
+            ,"short2","short3","short4","short8","ushort2","ushort3","ushort4","ushort8"
+            ,"byte2","byte3","byte4","byte8","byte16","ubyte2","ubyte3","ubyte4","ubyte8","ubyte16"
         };
         if ( !str ) return false;
         return das_kw.find(str) != das_kw.end();

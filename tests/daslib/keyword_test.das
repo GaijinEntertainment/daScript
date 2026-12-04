@@ -35,6 +35,13 @@ def test_is_das_keyword(t : T?) {
     t |> success(is_das_keyword("smart_ptr"), "smart_ptr is a daScript keyword")
     t |> success(is_das_keyword("static_if"), "static_if is a daScript keyword")
     t |> success(is_das_keyword("float4"), "float4 is a daScript keyword")
+    for (name in ["vfloat8", "vfloat16", "vint8", "vint16", "vuint8", "vuint16",
+            "float16", "half2", "half3", "half4", "half8",
+            "short2", "short3", "short4", "short8", "ushort2", "ushort3", "ushort4", "ushort8",
+            "byte2", "byte3", "byte4", "byte8", "byte16",
+            "ubyte2", "ubyte3", "ubyte4", "ubyte8", "ubyte16"]) {
+        t |> success(is_das_keyword(name), "{name} is a daslang keyword")
+    }
     t |> success(is_das_keyword("recover"), "recover is a daScript keyword")
     t |> success(is_das_keyword("fixed_array"), "fixed_array is a daScript keyword")
     // negative
