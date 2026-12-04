@@ -304,14 +304,14 @@ def test_lattice_extern_by_value(t : T?) {
     }
 }
 
-[never_inline, no_aot]
+[never_inline]
 def private extern_half_negate(h : float16) : float16 => test_half_negate(h)
 
-[test(description = "A scalar float16 crosses a bound C++ function by value in every tier; under the JIT the function that calls it stays in the interpreter, because the wrapper has no form for a scalar float16.")]
+[test(description = "A scalar float16 crosses a bound C++ function by value in every tier, and under the JIT the function that calls it is compiled.")]
 def test_lattice_scalar_half_extern(t : T?) {
     let h = float16(float(g_small_lane_seed) * 1.5)
     t |> success(extern_half_negate(h) == float16(-1.5))
     if (jit_enabled()) {
-        t |> success(!is_jit_function(@@extern_half_negate), "extern_half_negate is not compiled")
+        t |> success(is_jit_function(@@extern_half_negate), "extern_half_negate is compiled")
     }
 }

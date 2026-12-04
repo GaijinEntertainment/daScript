@@ -66,6 +66,15 @@ template <typename TT> struct ResolvedWrapType<svec3<TT>, false> { enum { value 
 template <typename TT> struct ResolvedWrapType<svec4<TT>, false> { enum { value = true }; typedef vec4f type; typedef vec4f rettype; };
 template <typename TT> struct ResolvedWrapType<svec8<TT>, false> { enum { value = true }; typedef vec4f type; typedef vec4f rettype; };
 template <typename TT> struct ResolvedWrapType<svec16<TT>, false> { enum { value = true }; typedef vec4f type; typedef vec4f rettype; };
+template <> struct ResolvedWrapType<float16_t, false> { enum { value = true }; typedef vec4f type; typedef vec4f rettype; };
+
+struct HalfInSlot : float16_t {
+    HalfInSlot ( vec4f slot ) : float16_t(cast<float16_t>::to(slot)) {}
+    operator vec4f () const { return cast<float16_t>::from(*this); }
+};
+
+template <> struct WrapArgType<float16_t> { typedef HalfInSlot type; };
+template <> struct WrapRetType<float16_t> { typedef HalfInSlot type; };
 
 template <typename T>
 using JitSideT = ResolvedWrapType<

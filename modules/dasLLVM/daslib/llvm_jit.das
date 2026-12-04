@@ -1761,13 +1761,13 @@ class public LlvmJitVisitor : AstVisitor {
         if (isCMRES(func) || is_wide_value(func.result)) {
             arg_types |> push(LLVMPointerType(res_type, 0u))
             res_type = types.t_void
-        } elif (is_lattice_small_vector_value(func.result)) {
+        } elif (is_lattice_small_value(func.result)) {
             res_type = types.LLVMFloat4Type()
         }
         for (arg in func.arguments) {
             if (is_wide_value(arg._type)) {
                 arg_types |> push(LLVMPointerType(type_to_llvm_type(arg._type), 0u))
-            } elif (is_lattice_small_vector_value(arg._type)) {
+            } elif (is_lattice_small_value(arg._type)) {
                 arg_types |> push(types.LLVMFloat4Type())
             } else {
                 arg_types |> push(type_to_llvm_abi_type(arg._type))
@@ -1907,8 +1907,8 @@ class public LlvmJitVisitor : AstVisitor {
                 params |> push(cast_to_vec4f(a._type, src))
             } elif (extern_func != null && is_wide_value(funcArg._type)) {
                 params |> push(wide_spill(funcArg._type, src, "arg_{funcArg.name}_wide"))
-            } elif (extern_func != null && is_lattice_small_vector_value(funcArg._type)) {
-                params |> push(lattice_vec_to_vec4f(funcArg._type, src))
+            } elif (extern_func != null && is_lattice_small_value(funcArg._type)) {
+                params |> push(cast_to_vec4f(funcArg._type, src))
             } elif (a._type.baseType == Type.fakeContext) {
                 params |> push(get_context_param())
             } elif (a._type.baseType == Type.fakeLineInfo) {
@@ -2199,8 +2199,8 @@ class public LlvmJitVisitor : AstVisitor {
                     setE(expr, ccall)
                 } else {
                     var ccall = build_interop_call(expr.func, typ, func, expr.arguments, params, false, "")
-                    if (is_lattice_small_vector_value(expr.func.result)) {
-                        ccall = vec4f_to_lattice_vec(expr.func.result, ccall)
+                    if (is_lattice_small_value(expr.func.result)) {
+                        ccall = cast_from_vec4f(expr, expr.func.result, ccall)
                     }
                     setE(expr, ccall)
                 }
@@ -9063,15 +9063,6 @@ class public DisableJitVisitor : AstVisitor {
     // inside it, so expr.func there is legitimately null.
     def override canVisitFunctionArgumentInit(fun : Function?; arg : VariablePtr; value : ExpressionPtr) : bool =>
         false
-    [arch(at="../ARCHITECTURE_WIDE_VECTORS.md#small-lane-externs")]
-    def scalar_half_crosses(expr : ExprCallFunc?) : bool {
-        return true if (!expr._type.isRef && expr._type.baseType == Type.tFloat16)
-        for (arg in expr.arguments) {
-            return true if (!arg._type.isRef && arg._type.baseType == Type.tFloat16)
-        }
-        return false
-    }
-
     def lattice_fallback(t : TypeDeclPtr; at : LineInfo) {
         if (!disable && t != null && is_lattice_small_type(t.baseType)) {
             decline("16/8-bit lattice type `{describe(t)}` at {at}")
@@ -9145,10 +9136,6 @@ class public DisableJitVisitor : AstVisitor {
             && get_builtin_function_address(expr.func) == null) {
             failed("builtin `{expr.func._module.name}::{expr.func.name}` takes or returns " +
                 "a wide vector by value and has no JIT intrinsic, at {describe(expr.at)}")
-        }
-        if (!disable && native_builtin && no_intrinsic && scalar_half_crosses(expr)) {
-            decline("a scalar float16 crosses " +
-                "`{expr.func._module.name}::{expr.func.name}` at {describe(expr.at)}")
         }
     }
 
