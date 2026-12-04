@@ -452,9 +452,10 @@ struct CudRdec {
     hx_host, hlog_host, hacc_host : void?   //! the rows the host reads and writes: [nb x dim] mixed rows, [nb x ner] logits, [nb x dim] sums
     hx_dev, hlog_dev, hacc_dev : uint64   //! the mapped rows' device addresses; `hacc_dev` a device buffer the sums are copied into (`hacc_map` the mapped block's address)
     hacc_map : uint64
-    win_base : uint64[3]         //! the cache ring's tails a prompt's window planes are carved from (`crd_pf_dev`): address, bytes, bytes taken
-    win_len : int64[3]
-    win_at : int64[3]
+    win_base : uint64[8]         //! the cache ring's window spans a prompt's window planes are carved from (`crd_pf_dev`): address, bytes, bytes taken
+    win_len : int64[8]
+    win_at : int64[8]
+    win_spans : int
     win_on : bool                //! the window's planes ride the ring on this model
     win_held : bool              //! ... and hold its tails now: a prompt is running
     win_over : int64             //! the bytes of window planes the tails had no room for (device allocations of their own)
@@ -5404,7 +5405,7 @@ def cuda_window_planes_held : bool => g_crd != null && g_crd.pf_np > 0l && !g_cr
 def private crd_pf_dev(var r : CudRdec; bytes : int64) : uint64 {
     if (r.win_on) {
         let need = (max(bytes, 1l) + 255l) / 256l * 256l
-        for (k in range(3)) {
+        for (k in range(r.win_spans)) {
             if (r.win_at[k] + need <= r.win_len[k]) {
                 let at = r.win_base[k] + uint64(r.win_at[k])
                 r.win_at[k] += need
@@ -5418,7 +5419,7 @@ def private crd_pf_dev(var r : CudRdec; bytes : int64) : uint64 {
 
 //! whether device address `b` is a window plane carved off the ring: not a device allocation to free
 def private crd_win_owns(r : CudRdec; b : uint64) : bool {
-    for (k in range(3)) {
+    for (k in range(r.win_spans)) {
         return true if (r.win_len[k] > 0l && b >= r.win_base[k] && b < r.win_base[k] + uint64(r.win_len[k]))
     }
     return false
@@ -5429,7 +5430,9 @@ def private crd_win_owns(r : CudRdec; b : uint64) : bool {
 def private crd_window_hold(var r : CudRdec) {
     return if (r.win_held || !cud_ring_window_ready())
     if (!r.win_on) {
-        for (k in range(3)) {
+        r.win_spans = cud_ring_window_spans()
+        verify(r.win_spans <= 8, "cud decode: the cache ring lends the window more spans than the driver holds")
+        for (k in range(r.win_spans)) {
             let span = cud_ring_window_span(k)
             r.win_base[k] = span.base
             r.win_len[k] = span.len
@@ -5465,7 +5468,7 @@ def private crd_pf_ready(var r : CudRdec) {
     crd_window_hold(r)
     crd_pf_setup(r, true)
     if (r.win_over > 0l && !r.pf_failed) {
-        to_log(LOG_WARNING, "dasLLAMA cuda resident: {r.win_over >> 20l} MB of the window's planes found no room in the cache ring's tails ({(r.win_len[0] + r.win_len[1] + r.win_len[2]) >> 20l} MB) and took device room of their own\n")
+        to_log(LOG_WARNING, "dasLLAMA cuda resident: {r.win_over >> 20l} MB of the window's planes found no room in the cache ring's window spans and took device room of their own\n")
         r.win_over = 0l
     }
     if (r.pf_failed) {

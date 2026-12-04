@@ -341,7 +341,6 @@ def private cxf_planes_drop {
 //! offers them runs the host's batches between offers, a batch several milliseconds, and two bundles ahead drain inside one
 let private CUD_XF_AHEAD = 4l
 
-let private CXF_RING_SHADOWS = 4    //! scale shadows a plane kind: the formats' distinct scale-to-quant ratios
 let private CXF_RING_READERS = 8    //! whole-layer chains whose end event a run may still name
 let private CXF_RING_RUN = 32l      //! the experts one run lands at most: what the head drops, or steps over, at a time
 let private CXF_RING_CARVE_PCT = 240l   //! the ring's bytes, in percent of one whole layer's carve
@@ -366,22 +365,46 @@ struct private CxfRun {
     rd_i : int         //! ... its entry, or its reader event
     rd_gen : int64     //! ... the entry's push, or the event's generation: a later one means that reader retired
     batch : int64      //! the decode copy batch that carries its bytes: read once that batch is done (0 = a prompt's, long landed)
+    lane : int         //! the lane its bytes sit in
 }
 
-//! The cache ring: three byte rings, a plane kind each, every streamed layer's experts landing at the heads back to back at
-//! their own size - a run of neighbouring experts in one copy a plane. A kernel finds an expert's scales by the block index it
-//! finds its quants by, so each scale-to-quant ratio among the formats has its own scale plane shadowing the whole ring (`ws`).
-//! A landing drops the runs its bytes cover; a run the running window or the window before it asked for is stepped over.
+let private CXF_RING_LANES = 4   //! the scale-to-quant signatures the cache ring holds a lane for
+let private CXF_RING_ALIGN = 256l   //! a quant ring's start and a window span's, in the ring's one block: a device allocation's own alignment
+
+//! One signature's part of the cache ring: the stacks whose three planes share their scale-to-quant ratios (gate, up, down)
+//! land here - three quant rings, a scale plane beside each sized to its ring exactly (one ratio a plane, so an expert's
+//! scales sit at its quants' block index and nothing more), and a log of its own. `lo` .. `cap` is the part of a quant
+//! ring experts use: a prompt's window planes take `win` bytes of one end (`win_low`: the low one)
+struct private CxfLane {
+    ssb : int64[3]              //! the signature: a kind's scale unit bytes (0 = a format with no scales) ...
+    qg : int64[3]               //! ... and the quant bytes of a scale group
+    share : int64[3]            //! the lane's stacks' quant bytes a kind
+    widest : int64[3]           //! ... and their widest expert
+    unit : int64[3]             //! a landing's alignment: whole scale groups of every format of the kind
+    full : int64[3]             //! a quant ring's bytes
+    win : int64[3]
+    win_low : bool[3]
+    lo : int64[3]
+    cap : int64[3]
+    head : int64[3]
+    wq : uint64[3]
+    ws : uint64[3]
+    q : array<int>              //! the lane's live runs in landing order, a circular queue: the oldest at `q_at`
+    q_at, q_n : int
+}
+
+//! The cache ring: a lane a scale-to-quant signature (`CxfLane`), three byte rings in each, a plane kind a ring, every
+//! streamed layer's experts landing at its lane's heads back to back at their own size - a run of neighbouring experts in
+//! one copy a plane. A kernel finds an expert's scales by the block index it finds its quants by, which one ratio a scale
+//! plane makes exact. A landing drops the runs its bytes cover; a run the running window or the window before it asked for
+//! is stepped over. Every quant ring is a span of one device block (`qblock`), so two rings' window ends meet
 struct private CxfRing {
     on : bool
     nexp : int64
-    cap : int64[3]                  //! a quant ring's bytes
-    unit : int64[3]                 //! a landing's alignment: whole scale groups of every format of the kind
-    head : int64[3]
-    wq : uint64[3]
-    ws : array<uint64>              //! [3 x CXF_RING_SHADOWS] the scale shadows
-    sh_qg : array<int64>            //! ... a shadow's quant bytes a scale group
-    sh_ssb : array<int64>           //! ... and its scale unit's bytes; 0 = unused
+    lanes : array<CxfLane>
+    lane_of_g : array<int>          //! a stream group's lane
+    qblock : uint64                 //! the one device block every quant ring is a span of
+    spans : array<tuple<base : uint64; len : int64>>   //! the window's spans: the rings' window ends, two neighbours as one
     ws_none : uint64                //! the plane a format with no scales binds
     runs : array<CxfRun>
     free : array<int>               //! the dead entries of `runs`
@@ -393,8 +416,6 @@ struct private CxfRing {
     reader_at : int
     ev_land : void?                 //! the copy stream's mark behind a window's landings
     lands, found, copies : int64
-    q : array<int>                  //! the live runs in landing order, a circular queue: the oldest at `q_at`
-    q_at, q_n : int
     scratch : uint64[3]             //! an expert's plane staged where a slide's old and new places overlap
     scratch_s : uint64              //! ... and its scales
     slides : int64                  //! the runs a landing slid ahead of the gap
@@ -408,9 +429,7 @@ struct private CxfRing {
     batch_done : int64              //! ... the last one whose copies are known to have landed
     bev : array<void?>              //! ... their end events, a ring of `CXF_RING_BATCHES`
     poll_step : int64 = -1l         //! the step that last asked the events
-    full : int64[3]                 //! a quant ring's bytes with no prompt running: `cap` while a window holds its tail is `full - win`
-    win : int64[3]                  //! the tail of each quant ring a prompt's window planes take
-    win_held : bool
+    win_held : bool                 //! a prompt's window holds the rings' window ends
 }
 
 var private g_cring = CxfRing()
@@ -426,82 +445,137 @@ def private cring_gcd(a, b : int64) : int64 {
     return x
 }
 
-//! the scale shadow of plane kind `k` a format's planes ride: the one of its ratio, claimed at the ring's making
-def private cring_shadow(k : int; b : DevBlockBytes; claim : bool) : int {
-    let qg = b.qsb * b.sgroup
-    for (i in range(CXF_RING_SHADOWS)) {
-        let at = k * CXF_RING_SHADOWS + i
-        if (g_cring.sh_ssb[at] == 0l && claim) {
-            g_cring.sh_ssb[at] = b.ssb
-            g_cring.sh_qg[at] = qg
-            return at
-        }
-        return at if (g_cring.sh_ssb[at] != 0l && g_cring.sh_ssb[at] * qg == b.ssb * g_cring.sh_qg[at])
+//! whether lane `L` holds the signature (`ssb`, `qg`): each kind's ratio the same
+def private cring_sig_same(L : CxfLane; ssb, qg : int64[3]) : bool {
+    for (k in range(3)) {
+        return false if (L.ssb[k] * qg[k] != ssb[k] * L.qg[k])
     }
-    panic("dasLLAMA cuda stream: the cache ring holds {CXF_RING_SHADOWS} scale shadows a plane kind, and the streamed stacks' formats need more")
-    return -1
+    return true
 }
 
-//! The ring made over the streamed stacks, `budget` bytes in all: each plane kind's quant ring takes the kind's share of the
-//! stacks' quant bytes, so the three fill at one rate, and a scale shadow a ratio rides beside it
+//! the live runs over every lane
+def private cring_runs : int {
+    var n = 0
+    for (L in g_cring.lanes) {
+        n += L.q_n
+    }
+    return n
+}
+
+//! The ring made over the streamed stacks, `budget` bytes in all: a lane a signature, each quant ring taking its stacks'
+//! share of the bytes with its exact scale plane counted in, so the rings fill at one rate. The quant rings are spans of
+//! one device block, every other one with its window end low, so two neighbours' window ends are one span
 [cold_path, arch(at="../ARCHITECTURE_GPU_VULKAN_STREAM.md#stream-cache-ring")]
 def private cring_make(budget : int64) {
     var R & = unsafe(g_cring)
-    let nst = length(g_stream_stacks)
+    let ng = length(g_stream_stacks) / 3
     R.nexp = g_stream_stacks[0].nexp
-    R.ws |> resize(3 * CXF_RING_SHADOWS)
-    R.sh_qg |> resize(3 * CXF_RING_SHADOWS)
-    R.sh_ssb |> resize(3 * CXF_RING_SHADOWS)
-    var share : int64[3]
-    var widest : int64[3]
-    var weight = 0.0lf
-    for (k in range(3)) {
-        R.unit[k] = 1l
-        for (gi in range(nst / 3)) {
+    R.lane_of_g |> resize(ng)
+    var widest_all : int64[3]
+    var widest_s = CXF_WS_FLOOR
+    for (gi in range(ng)) {
+        var ssb, qg : int64[3]
+        for (k in range(3)) {
             let ss & = unsafe(g_stream_stacks[gi * 3 + k])
             verify(ss.nexp == R.nexp && ss.slots >= ss.nexp, "dasLLAMA cuda stream: the cache ring takes whole stacks of one expert count")
             let b = dev_block_bytes(kq_fmt_of_slot(ss.fmt))
-            let qg = b.qsb * b.sgroup
-            R.unit[k] = R.unit[k] / cring_gcd(R.unit[k], qg) * qg
-            share[k] += ss.wqbytes
-            widest[k] = max(widest[k], ss.qlen)
-            if (ss.slen > 0l) {
-                cring_shadow(k, b, true)
+            qg[k] = b.qsb * b.sgroup
+            ssb[k] = ss.slen > 0l ? b.ssb : 0l
+        }
+        var li = -1
+        for (i in range(length(R.lanes))) {
+            if (li < 0 && cring_sig_same(R.lanes[i], ssb, qg)) {
+                li = i
             }
         }
-        var ratio = 1.0lf
-        for (i in range(CXF_RING_SHADOWS)) {
-            let at = k * CXF_RING_SHADOWS + i
-            ratio += R.sh_ssb[at] > 0l ? double(R.sh_ssb[at]) / double(R.sh_qg[at]) : 0.0lf
+        if (li < 0) {
+            if (length(R.lanes) >= CXF_RING_LANES) {
+                panic("dasLLAMA cuda stream: the streamed stacks have more scale-to-quant signatures than the cache ring's {CXF_RING_LANES} lanes")
+            }
+            li = length(R.lanes)
+            R.lanes |> resize(li + 1)
+            R.lanes[li].ssb = ssb
+            R.lanes[li].qg = qg
+            for (k in range(3)) {
+                R.lanes[li].unit[k] = 1l
+            }
         }
-        weight += double(share[k]) * ratio
+        R.lane_of_g[gi] = li
+        var L & = unsafe(R.lanes[li])
+        for (k in range(3)) {
+            let ss & = unsafe(g_stream_stacks[gi * 3 + k])
+            L.unit[k] = L.unit[k] / cring_gcd(L.unit[k], qg[k]) * qg[k]
+            L.share[k] += ss.wqbytes
+            L.widest[k] = max(L.widest[k], ss.qlen)
+            widest_all[k] = max(widest_all[k], ss.qlen)
+            widest_s = max(widest_s, ss.slen)
+        }
+    }
+    var weight = 0.0lf
+    for (L in R.lanes) {
+        for (k in range(3)) {
+            weight += double(L.share[k]) * (1.0lf + (L.ssb[k] > 0l ? double(L.ssb[k]) / double(L.qg[k]) : 0.0lf))
+        }
     }
     let ring_bytes = budget + (g_cxf.ring_pool_layers > 0l ? g_cxf.ring_pool_bytes : 0l)
-    for (k in range(3)) {
-        R.cap[k] = int64(double(ring_bytes) * double(share[k]) / weight) / R.unit[k] * R.unit[k]
-        if (R.cap[k] < widest[k] * R.nexp) {   // the running window's experts are never dropped: a layer has to fit
-            panic("dasLLAMA cuda stream: the cache ring's {budget >> 20l} MB leave plane kind {k} {R.cap[k]} bytes, under one layer's {R.nexp} experts of {widest[k]} bytes")
+    var quant = 0l
+    var scales = 0l
+    for (L in R.lanes) {
+        for (k in range(3)) {
+            L.full[k] = int64(double(ring_bytes) * double(L.share[k]) / weight) / L.unit[k] * L.unit[k]
+            if (L.full[k] < L.widest[k] * R.nexp) {   // the running window's experts are never dropped: a layer has to fit
+                panic("dasLLAMA cuda stream: the cache ring's {ring_bytes >> 20l} MB leave a lane's plane kind {k} {L.full[k]} bytes, under one layer's {R.nexp} experts of {L.widest[k]} bytes")
+            }
+            quant += L.full[k]
         }
-        R.wq[k] = cxf_dev(R.cap[k])
-        R.full[k] = R.cap[k]
-        for (i in range(CXF_RING_SHADOWS)) {
-            let at = k * CXF_RING_SHADOWS + i
-            if (R.sh_ssb[at] > 0l) {
-                R.ws[at] = cxf_dev(max(R.cap[k] / R.sh_qg[at] * R.sh_ssb[at], CXF_WS_FLOOR))
+    }
+    if (g_cxf.ring_window_bytes > 0l) {   // a prompt's window planes take an end of each quant ring, by the rings' own shares
+        for (L in R.lanes) {
+            for (k in range(3)) {
+                L.win[k] = (int64(double(g_cxf.ring_window_bytes) * double(L.full[k]) / double(quant)) + L.unit[k] - 1l) / L.unit[k] * L.unit[k]
+                if (L.full[k] - L.win[k] < L.widest[k] * R.nexp) {
+                    panic("dasLLAMA cuda stream: the window's {g_cxf.ring_window_bytes >> 20l} MB leave a lane's plane kind {k} {(L.full[k] - L.win[k]) >> 20l} MB while a prompt runs, under one layer's {R.nexp} experts")
+                }
             }
         }
-        R.head[k] = 0l
+    }
+    R.qblock = cxf_dev(quant + int64(length(R.lanes)) * 3l * CXF_RING_ALIGN)
+    var at = 0l
+    var low = false
+    var open = false   // a span waits its neighbour's low window end
+    for (L in R.lanes) {
+        for (k in range(3)) {
+            at = (at + CXF_RING_ALIGN - 1l) / CXF_RING_ALIGN * CXF_RING_ALIGN   // a ring starts where a device allocation would: the kernels' wide loads need it
+            L.wq[k] = R.qblock + uint64(at)
+            L.win_low[k] = low
+            L.cap[k] = L.full[k]
+            L.lo[k] = 0l
+            L.head[k] = 0l
+            if (L.ssb[k] > 0l) {
+                let sbytes = max(L.full[k] / L.qg[k] * L.ssb[k], CXF_WS_FLOOR)
+                L.ws[k] = cxf_dev(sbytes)
+                scales += sbytes
+            }
+            if (L.win[k] > 0l) {
+                if (low && open) {   // the neighbour's high window end, the pad between the two rings and this low one are one span
+                    var last & = unsafe(R.spans[length(R.spans) - 1])
+                    last.len = int64(L.wq[k] - last.base) + L.win[k]
+                } else {
+                    let from = low ? at : (at + L.full[k] - L.win[k] + CXF_RING_ALIGN - 1l) / CXF_RING_ALIGN * CXF_RING_ALIGN
+                    R.spans |> push((base = R.qblock + uint64(from), len = (low ? L.win[k] : at + L.full[k] - from)))
+                }
+                open = !low
+            }
+            at += L.full[k]
+            low = !low
+        }
     }
     R.ws_none = cxf_dev(CXF_WS_FLOOR)
-    var widest_s = CXF_WS_FLOOR
-    for (ss in g_stream_stacks) {
-        widest_s = max(widest_s, ss.slen)
-    }
     for (k in range(3)) {
-        R.scratch[k] = cxf_dev(widest[k])
+        R.scratch[k] = cxf_dev(widest_all[k])
     }
     R.scratch_s = cxf_dev(widest_s)
-    R.run_of |> resize(nst / 3 * int(R.nexp))
+    R.run_of |> resize(ng * int(R.nexp))
     for (v in R.run_of) {
         v = -1
     }
@@ -516,69 +590,49 @@ def private cring_make(budget : int64) {
     for (ev in R.bev) {
         ev = cuda_event_create_untimed()
     }
-    R.l_of_g |> resize(nst / 3)
+    R.l_of_g |> resize(ng)
     for (v in R.l_of_g) {
         v = -1
     }
     R.serial = 0l
     R.cur_g = -1
     R.on = true
-    if (g_cxf.ring_window_bytes > 0l) {   // a prompt's window planes take each quant ring's tail, by the rings' own shares
-        let all = R.full[0] + R.full[1] + R.full[2]
-        for (k in range(3)) {
-            R.win[k] = (int64(double(g_cxf.ring_window_bytes) * double(R.full[k]) / double(all)) + R.unit[k] - 1l) / R.unit[k] * R.unit[k]
-            if (R.full[k] - R.win[k] < widest[k] * R.nexp) {
-                panic("dasLLAMA cuda stream: the window's {g_cxf.ring_window_bytes >> 20l} MB leave plane kind {k} of the cache ring {(R.full[k] - R.win[k]) >> 20l} MB while a prompt runs, under one layer's {R.nexp} experts")
-            }
-        }
-        to_log(LOG_INFO, "dasLLAMA cuda stream: a prompt's window planes take {(R.win[0] + R.win[1] + R.win[2]) >> 20l} MB of the ring's tails while it runs ({R.win[0] >> 20l} + {R.win[1] >> 20l} + {R.win[2] >> 20l}), and the experts there go\n")
+    var window = 0l
+    for (sp in R.spans) {
+        window += sp.len
     }
-    to_log(LOG_INFO, "dasLLAMA cuda stream: the cache ring - {ring_bytes >> 20l} MB ({(ring_bytes - budget) >> 20l} of them the decode pool's): quant rings of {R.cap[0] >> 20l} + {R.cap[1] >> 20l} + {R.cap[2] >> 20l} MB (gate, up, down) and their scale shadows\n")
+    if (window > 0l) {
+        to_log(LOG_INFO, "dasLLAMA cuda stream: a prompt's window planes take {window >> 20l} MB of the ring's window ends while it runs, in {length(R.spans)} spans, and the experts there go\n")
+    }
+    to_log(LOG_INFO, "dasLLAMA cuda stream: the cache ring - {ring_bytes >> 20l} MB ({(ring_bytes - budget) >> 20l} of them the decode pool's): {length(R.lanes)} lanes, quant rings {quant >> 20l} MB in one block and scale planes {scales >> 20l} MB\n")
+    for (L, li in R.lanes, count()) {
+        to_log(LOG_INFO, "dasLLAMA cuda stream:   lane {li}: quant rings {L.full[0] >> 20l} + {L.full[1] >> 20l} + {L.full[2] >> 20l} MB (gate, up, down), scale units {L.ssb[0]}/{L.qg[0]}, {L.ssb[1]}/{L.qg[1]}, {L.ssb[2]}/{L.qg[2]} bytes\n")
+    }
 }
 
-//! the ring's scale planes against what rides them, under the prof knob: a plane kind's quant ring and, a scale plane, its
-//! ratio, its bytes, the stacks of that ratio and the bytes the experts in the ring have in it now
+//! the ring's scale planes against what rides them, under the prof knob: a lane's quant rings and scale planes, and the
+//! bytes the experts in the ring have in each now
 [cold_path]
 def private cring_scale_say(when : string) {
     var R & = unsafe(g_cring)
-    var used : int64[12]
-    var quant : int64[3]
-    var stacks : int[12]
-    var bare : int[3]
-    let nst = length(g_stream_stacks)
-    for (gi in range(nst / 3)) {
-        for (k in range(3)) {
-            let ss & = unsafe(g_stream_stacks[gi * 3 + k])
-            if (ss.slen > 0l) {
-                stacks[cring_shadow(k, dev_block_bytes(kq_fmt_of_slot(ss.fmt)), false)]++
-            } else {
-                bare[k]++
-            }
-        }
-    }
-    for (i in range(R.q_n)) {
-        let run & = unsafe(R.runs[R.q[(R.q_at + i) % length(R.q)]])
-        for (k in range(3)) {
-            let ss & = unsafe(g_stream_stacks[run.g * 3 + k])
-            quant[k] += run.len[k]
-            if (ss.slen > 0l) {
-                used[cring_shadow(k, dev_block_bytes(kq_fmt_of_slot(ss.fmt)), false)] += int64(run.n) * ss.slen
-            }
-        }
-    }
-    var line = "ring scales ({when}), {R.q_n} runs:"
+    var line = "ring scales ({when}), {cring_runs()} runs:"
     var all_planes = 0l
     var all_used = 0l
-    for (k in range(3)) {
-        line += " kind {k} quant {quant[k] >> 20l} of {R.cap[k] >> 20l} MB, {bare[k]} stacks with no scales;"
-        for (i in range(CXF_RING_SHADOWS)) {
-            let at = k * CXF_RING_SHADOWS + i
-            if (R.sh_ssb[at] > 0l) {
-                let plane = max(R.full[k] / R.sh_qg[at] * R.sh_ssb[at], CXF_WS_FLOOR)
-                all_planes += plane
-                all_used += used[at]
-                line += " plane {R.sh_ssb[at]}/{R.sh_qg[at]} bytes: {used[at] >> 20l} of {plane >> 20l} MB used, {stacks[at]} stacks;"
+    for (L, li in R.lanes, count()) {
+        var quant, used : int64[3]
+        for (i in range(L.q_n)) {
+            let run & = unsafe(R.runs[L.q[(L.q_at + i) % length(L.q)]])
+            for (k in range(3)) {
+                quant[k] += run.len[k]
+                used[k] += int64(run.n) * g_stream_stacks[run.g * 3 + k].slen
             }
+        }
+        line += " lane {li}, {L.q_n} runs:"
+        for (k in range(3)) {
+            let plane = L.ssb[k] > 0l ? max(L.full[k] / L.qg[k] * L.ssb[k], CXF_WS_FLOOR) : 0l
+            all_planes += plane
+            all_used += used[k]
+            line += " kind {k} quant {quant[k] >> 20l} of {L.cap[k] >> 20l} MB, scales {used[k] >> 20l} of {plane >> 20l} MB;"
         }
     }
     to_log(LOG_INFO, "{line} all scale planes {all_used >> 20l} of {all_planes >> 20l} MB used\n")
@@ -587,11 +641,11 @@ def private cring_scale_say(when : string) {
 [cold_path]
 def private cring_drop {
     return if (!g_cring.on)
-    for (k in range(3)) {
-        cuda_mem_free(g_cring.wq[k])
-    }
-    for (b in g_cring.ws) {
-        cuda_mem_free(b)
+    cuda_mem_free(g_cring.qblock)
+    for (L in g_cring.lanes) {
+        for (k in range(3)) {
+            cuda_mem_free(L.ws[k])
+        }
     }
     cuda_mem_free(g_cring.ws_none)
     for (k in range(3)) {
@@ -610,13 +664,13 @@ def private cring_drop {
     g_cring.cur_g = -1
 }
 
-//! the ring's planes as group `g`'s kernels bind them: the quant rings and the shadow of each plane's format
+//! the ring's planes as group `g`'s kernels bind them: its lane's quant rings and scale planes
 def private cring_planes(g : int) : CxfPool {
     var pl = CxfPool(on = true)
+    let L & = unsafe(g_cring.lanes[g_cring.lane_of_g[g]])
     for (k in range(3)) {
-        let ss & = unsafe(g_stream_stacks[g * 3 + k])
-        pl.wq[k] = g_cring.wq[k]
-        pl.ws[k] = ss.slen > 0l ? g_cring.ws[cring_shadow(k, dev_block_bytes(kq_fmt_of_slot(ss.fmt)), false)] : g_cring.ws_none
+        pl.wq[k] = L.wq[k]
+        pl.ws[k] = g_stream_stacks[g * 3 + k].slen > 0l ? L.ws[k] : g_cring.ws_none
     }
     return pl
 }
@@ -660,64 +714,66 @@ def private cring_evict(ri : int) {
     R.free |> push(ri)
 }
 
-def private cring_q_push(ri : int) {
-    var R & = unsafe(g_cring)
-    if (R.q_n == length(R.q)) {   // the queue grows: its runs oldest first from entry 0
+def private cring_q_push(lane, ri : int) {
+    var L & = unsafe(g_cring.lanes[lane])
+    if (L.q_n == length(L.q)) {   // the queue grows: its runs oldest first from entry 0
         var wider : array<int>
-        wider |> resize(max(64, 2 * R.q_n))
-        for (i in range(R.q_n)) {
-            wider[i] = R.q[(R.q_at + i) % length(R.q)]
+        wider |> resize(max(64, 2 * L.q_n))
+        for (i in range(L.q_n)) {
+            wider[i] = L.q[(L.q_at + i) % length(L.q)]
         }
-        delete R.q
-        R.q <- wider
-        R.q_at = 0
+        delete L.q
+        L.q <- wider
+        L.q_at = 0
     }
-    R.q[(R.q_at + R.q_n) % length(R.q)] = ri
-    R.q_n++
+    L.q[(L.q_at + L.q_n) % length(L.q)] = ri
+    L.q_n++
 }
 
-def private cring_q_pop : int {
-    var R & = unsafe(g_cring)
-    let ri = R.q[R.q_at]
-    R.q_at = (R.q_at + 1) % length(R.q)
-    R.q_n--
+def private cring_q_pop(lane : int) : int {
+    var L & = unsafe(g_cring.lanes[lane])
+    let ri = L.q[L.q_at]
+    L.q_at = (L.q_at + 1) % length(L.q)
+    L.q_n--
     return ri
 }
 
-//! whether `len` bytes fit at ring `k`'s write position ahead of the oldest run: the position aligned, and wrapped to the ring's
-//! start past a tail too short
-def private cring_fits(k : int; len : int64; own : int64 = 0l) : bool {
+//! whether `len` bytes fit at the write position of `lane`'s ring `k` ahead of the lane's oldest run: the position aligned,
+//! and wrapped to the ring's low end past a tail too short
+def private cring_fits(lane, k : int; len : int64; own : int64 = 0l) : bool {
     var R & = unsafe(g_cring)
-    let unit = own > 0l ? own : R.unit[k]   // a landing aligns to every format of the kind, a slide to the run's own
-    var at = (R.head[k] + unit - 1l) / unit * unit
-    if (R.q_n == 0) {
-        R.head[k] = at + len > R.cap[k] ? 0l : at
+    var L & = unsafe(R.lanes[lane])
+    let unit = own > 0l ? own : L.unit[k]   // a landing aligns to every format of the kind, a slide to the run's own
+    var at = (L.head[k] + unit - 1l) / unit * unit
+    if (L.q_n == 0) {
+        L.head[k] = at + len > L.cap[k] ? L.lo[k] : at
         return true
     }
-    let oldest = R.runs[R.q[R.q_at]].off[k]   // a wide run's rest starts off the unit: the side is the unaligned position's
-    if (R.head[k] > oldest) {
-        if (at + len <= R.cap[k]) {
-            R.head[k] = at
+    let oldest = R.runs[L.q[L.q_at]].off[k]   // a wide run's rest starts off the unit: the side is the unaligned position's
+    if (L.head[k] > oldest) {
+        if (at + len <= L.cap[k]) {
+            L.head[k] = at
             return true
         }
-        R.head[k] = 0l
-        at = 0l
+        L.head[k] = L.lo[k]
+        at = L.lo[k]
     }
     return false if (at + len > oldest)
-    R.head[k] = at
+    L.head[k] = at
     return true
 }
 
-//! run `ri`, popped off the queue's front, slides to the write positions and is the newest again: a copy on the card where its
-//! old and new places are apart, an expert at a time through the scratch where they overlap
+//! run `ri`, popped off its lane's queue front, slides to the write positions and is the newest again: a copy on the card
+//! where its old and new places are apart, an expert at a time through the scratch where they overlap
 def private cring_slide(ri : int) {
     var R & = unsafe(g_cring)
     var run & = unsafe(R.runs[ri])
+    var L & = unsafe(R.lanes[run.lane])
     cring_wait_reader(run)
     for (k in range(3)) {
         let fb = dev_block_bytes(kq_fmt_of_slot(g_stream_stacks[run.g * 3 + k].fmt))
-        verify(cring_fits(k, run.len[k], fb.qsb * fb.sgroup), "dasLLAMA cuda stream: a ring run slides into the room it leaves")
-        let dst = R.head[k]
+        verify(cring_fits(run.lane, k, run.len[k], fb.qsb * fb.sgroup), "dasLLAMA cuda stream: a ring run slides into the room it leaves")
+        let dst = L.head[k]
         let src = run.off[k]
         if (dst != src) {
             let ss & = unsafe(g_stream_stacks[run.g * 3 + k])
@@ -725,11 +781,11 @@ def private cring_slide(ri : int) {
             let apart = dst + run.len[k] <= src || src + run.len[k] <= dst
             let step = apart ? run.len[k] : ss.qlen
             let sstep = apart ? int64(run.n) * ss.slen : ss.slen
-            let shadow = ss.slen > 0l ? R.ws[cring_shadow(k, b, false)] : 0ul
+            let shadow = L.ws[k]
             var done = 0l
             while (done < run.len[k]) {
-                let qs = R.wq[k] + uint64(src + done)
-                let qd = R.wq[k] + uint64(dst + done)
+                let qs = L.wq[k] + uint64(src + done)
+                let qd = L.wq[k] + uint64(dst + done)
                 let s_from = shadow + uint64(dev_scale_off(b, (src + done) / b.qsb))
                 let s_to = shadow + uint64(dev_scale_off(b, (dst + done) / b.qsb))
                 var ok = true
@@ -751,47 +807,48 @@ def private cring_slide(ri : int) {
             }
         }
         run.off[k] = dst
-        R.head[k] = dst + run.len[k]
+        L.head[k] = dst + run.len[k]
     }
     R.slides++
-    cring_q_push(ri)
+    cring_q_push(run.lane, ri)
 }
 
-//! Room for `len` bytes a plane at the write positions: the oldest runs leave the queue's front until the gap ahead of them
-//! holds it - a run the running window or the one before asked for slides to the write position (the gap passes over it), any
-//! other is dropped. A turn of the queue that drops nothing spares the running window's runs alone, and a second such turn
-//! means the ring is too small for the window
+//! Room for `len` bytes a plane at `lane`'s write positions: the lane's oldest runs leave its queue's front until the gap
+//! ahead of them holds it - a run the running window or the one before asked for slides to the write position (the gap
+//! passes over it), any other is dropped. A turn of the queue that drops nothing spares the running window's runs alone,
+//! and a second such turn means the lane is too small for the window
 [arch(at="../ARCHITECTURE_GPU_VULKAN_STREAM.md#stream-cache-ring")]
-def private cring_room(len : int64[3]; what : string; heat : float = -1.0) : bool {
+def private cring_room(lane : int; len : int64[3]; what : string; heat : float = -1.0) : bool {
     var R & = unsafe(g_cring)
+    var L & = unsafe(R.lanes[lane])
     var spared = R.serial - 1l
     var slid = 0
     var budget = CXF_RING_OFFER_SLIDE
     while (true) {
         var fits = true
         for (k in range(3)) {
-            let fk = cring_fits(k, len[k])
+            let fk = cring_fits(lane, k, len[k])
             fits = fits && fk
         }
         return true if (fits)
-        if (R.q_n == 0) {
-            panic("dasLLAMA cuda stream: the cache ring is narrower than {what}")
+        if (L.q_n == 0) {
+            panic("dasLLAMA cuda stream: the cache ring's lane {lane} is narrower than {what}")
         }
         if (heat >= 0.0) {   // a decode offer: the oldest expert stays where it is hotter than the offered one, and slides
-            cring_front_single()
-            let front = R.runs[R.q[R.q_at]]
+            cring_front_single(lane)
+            let front = R.runs[L.q[L.q_at]]
             let hot = front.g >= 0 && R.l_of_g[front.g] >= 0 ? rdec_ring_interest(int64(R.l_of_g[front.g]), int64(front.e0)) : 0.0
             if (hot + CXF_RING_GAIN > heat) {
                 budget -= front.len[0] + front.len[1] + front.len[2]
                 return false if (budget < 0l)
-                cring_slide(cring_q_pop())
-                R.runs[R.q[(R.q_at + R.q_n - 1) % length(R.q)]].batch = R.batch + 1l
+                cring_slide(cring_q_pop(lane))
+                R.runs[L.q[(L.q_at + L.q_n - 1) % length(L.q)]].batch = R.batch + 1l
             } else {
-                cring_evict(cring_q_pop())
+                cring_evict(cring_q_pop(lane))
             }
             continue
         }
-        let ri = cring_q_pop()
+        let ri = cring_q_pop(lane)
         if (R.runs[ri].stamp < spared) {
             cring_evict(ri)
             slid = 0
@@ -799,9 +856,9 @@ def private cring_room(len : int64[3]; what : string; heat : float = -1.0) : boo
         }
         cring_slide(ri)
         slid++
-        if (slid > R.q_n) {
+        if (slid > L.q_n) {
             if (spared == R.serial) {
-                panic("dasLLAMA cuda stream: the cache ring has no room for {what} beside the running window's")
+                panic("dasLLAMA cuda stream: the cache ring's lane {lane} has no room for {what} beside the running window's")
             }
             spared = R.serial
             slid = 0
@@ -824,23 +881,25 @@ def private cring_poll {
     }
 }
 
-//! whether a decode offer of `len` bytes a plane at `heat` would find its room inside the slide budget: the queue read from its
-//! front, an expert no hotter than the offer counted as room and a hotter one as bytes to slide - nothing moves
-def private cring_would_fit(len : int64[3]; heat : float) : bool {
+//! whether a decode offer of `len` bytes a plane at `heat` would find its room in `lane` inside the slide budget: the
+//! lane's queue read from its front, an expert no hotter than the offer counted as room and a hotter one as bytes to
+//! slide - nothing moves
+def private cring_would_fit(lane : int; len : int64[3]; heat : float) : bool {
     var R & = unsafe(g_cring)
-    return true if (R.q_n == 0)
+    let L & = unsafe(R.lanes[lane])
+    return true if (L.q_n == 0)
     var need : int64[3]
     var short = false
-    let front = R.runs[R.q[R.q_at]]
+    let front = R.runs[L.q[L.q_at]]
     for (k in range(3)) {
-        let gap = R.head[k] > front.off[k] ? max(R.cap[k] - R.head[k], front.off[k]) : front.off[k] - R.head[k]
-        need[k] = len[k] + R.unit[k] - gap   // the write position may round up a unit
+        let gap = L.head[k] > front.off[k] ? max(L.cap[k] - L.head[k], front.off[k] - L.lo[k]) : front.off[k] - L.head[k]
+        need[k] = len[k] + L.unit[k] - gap   // the write position may round up a unit
         short ||= need[k] > 0l
     }
     return true if (!short)
     var slide = 0l
-    for (i in range(R.q_n)) {
-        let run = R.runs[R.q[(R.q_at + i) % length(R.q)]]
+    for (i in range(L.q_n)) {
+        let run = R.runs[L.q[(L.q_at + i) % length(L.q)]]
         let layer = run.g >= 0 ? R.l_of_g[run.g] : -1
         for (j in range(run.n)) {
             var bytes : int64[3]
@@ -863,10 +922,11 @@ def private cring_would_fit(len : int64[3]; heat : float) : bool {
     return false
 }
 
-//! the queue's front run as a run of one expert: a wider run gives up its first expert, the rest keeps the front after it
-def private cring_front_single {
+//! `lane`'s front run as a run of one expert: a wider run gives up its first expert, the rest keeps the front after it
+def private cring_front_single(lane : int) {
     var R & = unsafe(g_cring)
-    let ri = R.q[R.q_at]
+    var L & = unsafe(R.lanes[lane])
+    let ri = L.q[L.q_at]
     return if (R.runs[ri].n == 1)
     var first = R.runs[ri]
     var rest & = unsafe(R.runs[ri])
@@ -887,13 +947,13 @@ def private cring_front_single {
     }
     R.runs[fi] = first
     R.run_of[first.g * int(R.nexp) + first.e0] = fi
-    if (R.q_n == length(R.q)) {   // room for one more entry ahead of the front
-        cring_q_push(0)
-        R.q_n--
+    if (L.q_n == length(L.q)) {   // room for one more entry ahead of the front
+        cring_q_push(lane, 0)
+        L.q_n--
     }
-    R.q_at = (R.q_at + length(R.q) - 1) % length(R.q)
-    R.q[R.q_at] = fi
-    R.q_n++
+    L.q_at = (L.q_at + length(L.q) - 1) % length(L.q)
+    L.q[L.q_at] = fi
+    L.q_n++
 }
 
 //! RdecRingWindowFn: a prompt's window planes take `bytes` of the ring while it runs: said ahead of the ring's making
@@ -906,65 +966,72 @@ def cud_ring_window_want(bytes : int64) {
 def cud_ring_window_ready : bool {
     return false if (g_cxf.ring_window_bytes <= 0l || !cxf_init())
     cring_need()
-    return g_cring.win[0] + g_cring.win[1] + g_cring.win[2] > 0l
+    return !empty(g_cring.spans)
 }
 
 def cud_ring_window_wanted : bool => g_cxf.ring_window_bytes > 0l
 
-//! the tail of quant ring `k` a prompt's window planes take: its device address and bytes
-def cud_ring_window_span(k : int) : tuple<base : uint64; len : int64>
-    => (base = g_cring.wq[k] + uint64(g_cring.full[k] - g_cring.win[k]), len = g_cring.win[k])
+//! the spans of the ring a prompt's window planes take: how many, and span `i`'s device address and bytes
+def cud_ring_window_spans : int => length(g_cring.spans)
 
-//! A prompt begins: the rings shrink by their window tails, every run that reaches into a tail leaves, and the copy stream
-//! is waited - a decode landing still in flight may write there. False where the window already holds its tails
+def cud_ring_window_span(i : int) : tuple<base : uint64; len : int64> => g_cring.spans[i]
+
+//! A prompt begins: every quant ring gives up its window end, every run that reaches into one leaves, and the copy stream
+//! is waited - a decode landing still in flight may write there. False where the window already holds its ends
 def cud_ring_window_hold : bool {
     var R & = unsafe(g_cring)
     return false if (!R.on || R.win_held)
     if (g_env_gpu.gpu_prof) {
-        cring_scale_say("a prompt's start, before its window takes the tails")
+        cring_scale_say("a prompt's start, before its window takes the ring's ends")
     }
-    var kept : array<int>
-    kept |> reserve(R.q_n)
     var gone = 0
-    for (i in range(R.q_n)) {
-        let ri = R.q[(R.q_at + i) % length(R.q)]
-        var out = false
+    for (L in R.lanes) {
+        var kept : array<int>
+        kept |> reserve(L.q_n)
+        for (i in range(L.q_n)) {
+            let ri = L.q[(L.q_at + i) % length(L.q)]
+            var out = false
+            for (k in range(3)) {
+                out = out || (L.win_low[k] ? R.runs[ri].off[k] < L.win[k] : R.runs[ri].off[k] + R.runs[ri].len[k] > L.full[k] - L.win[k])
+            }
+            if (out) {
+                gone += R.runs[ri].n
+                cring_evict(ri)
+            } else {
+                kept |> push(ri)
+            }
+        }
+        L.q_at = 0
+        L.q_n = 0
+        for (ri in kept) {
+            L.q[L.q_n] = ri
+            L.q_n++
+        }
         for (k in range(3)) {
-            out = out || R.runs[ri].off[k] + R.runs[ri].len[k] > R.full[k] - R.win[k]
+            L.lo[k] = L.win_low[k] ? L.win[k] : 0l
+            L.cap[k] = L.win_low[k] ? L.full[k] : L.full[k] - L.win[k]
+            L.head[k] = clamp(L.head[k], L.lo[k], L.cap[k])
         }
-        if (out) {
-            gone += R.runs[ri].n
-            cring_evict(ri)
-        } else {
-            kept |> push(ri)
-        }
-    }
-    R.q_at = 0
-    R.q_n = 0
-    for (ri in kept) {
-        R.q[R.q_n] = ri
-        R.q_n++
-    }
-    for (k in range(3)) {
-        R.cap[k] = R.full[k] - R.win[k]
-        R.head[k] = min(R.head[k], R.cap[k])
     }
     R.win_held = true
     if (!cuda_stream_synchronize(g_cud.copy.stream)) {
         panic("dasLLAMA cuda stream: the copy stream did not drain ahead of a prompt's window ({cuda_last_error()})")
     }
     if (g_env_gpu.gpu_prof) {
-        to_log(LOG_INFO, "dasLLAMA cuda stream: a prompt's window took the ring's tails - {gone} experts left, {R.q_n} runs stay\n")
+        to_log(LOG_INFO, "dasLLAMA cuda stream: a prompt's window took the ring's ends - {gone} experts left, {cring_runs()} runs stay\n")
     }
     return true
 }
 
-//! the prompt is over: the rings are whole again, their tails free room
+//! the prompt is over: the rings are whole again, their window ends free room
 def cud_ring_window_release {
     var R & = unsafe(g_cring)
     return if (!R.on || !R.win_held)
-    for (k in range(3)) {
-        R.cap[k] = R.full[k]
+    for (L in R.lanes) {
+        for (k in range(3)) {
+            L.lo[k] = 0l
+            L.cap[k] = L.full[k]
+        }
     }
     R.win_held = false
 }
@@ -1002,15 +1069,26 @@ def private cring_group(l, woff1 : int64; f1 : int) : int {
     return R.g_of_l[l]
 }
 
-//! the ring's planes as a layer of formats `fmts` (gate, up, down) binds them: the quant rings, each format's scale shadow
+//! the ring's planes as a layer of formats `fmts` (gate, up, down) binds them: its signature's lane's quant rings and scale planes
 def cud_ring_pool_planes(fmts : int[3]) : tuple<wq : uint64[3]; ws : uint64[3]> {
     cring_need()
-    var wq, ws : uint64[3]
+    var ssb, qg : int64[3]
     for (k in range(3)) {
         let b = dev_block_bytes(kq_fmt_of_slot(fmts[k]))
-        wq[k] = g_cring.wq[k]
-        ws[k] = b.ssb > 0l ? g_cring.ws[cring_shadow(k, b, false)] : g_cring.ws_none
+        qg[k] = b.qsb * b.sgroup
+        ssb[k] = b.ssb
     }
+    var wq, ws : uint64[3]
+    for (L in g_cring.lanes) {
+        if (cring_sig_same(L, ssb, qg)) {
+            for (k in range(3)) {
+                wq[k] = L.wq[k]
+                ws[k] = L.ssb[k] > 0l ? L.ws[k] : g_cring.ws_none
+            }
+            return (wq = wq, ws = ws)
+        }
+    }
+    panic("dasLLAMA cuda stream: no lane of the cache ring holds a layer of formats {fmts[0]}/{fmts[1]}/{fmts[2]}")
     return (wq = wq, ws = ws)
 }
 
@@ -1051,9 +1129,10 @@ def cud_rdec_ring_offer(l, e, woff1 : int64; f1 : int; heat : float) : bool {
         return false if (!stream_slot(g * 3 + k, e).present)
         len[k] = g_stream_stacks[g * 3 + k].qlen
     }
+    let lane = R.lane_of_g[g]
     R.offers++
     cring_poll()
-    if (R.batch - R.batch_done >= int64(CXF_RING_BATCHES) - 1l || !cring_would_fit(len, heat)) {
+    if (R.batch - R.batch_done >= int64(CXF_RING_BATCHES) - 1l || !cring_would_fit(lane, len, heat)) {
         R.refused++
         return false
     }
@@ -1071,7 +1150,7 @@ def cud_rdec_ring_offer(l, e, woff1 : int64; f1 : int; heat : float) : bool {
         }
         g_cxf.dma_open = true
     }
-    if (!cring_room(len, "an expert of group {g}", heat)) {
+    if (!cring_room(lane, len, "an expert of group {g}", heat)) {
         R.refused++
         return false
     }
@@ -1080,7 +1159,7 @@ def cud_rdec_ring_offer(l, e, woff1 : int64; f1 : int; heat : float) : bool {
     R.landed++
     g_cxf.dma_fills++
     if (g_env_gpu.gpu_prof && (R.offers & 1023l) == 0l) {
-        to_log(LOG_INFO, "dasLLAMA cuda stream: ring decode - {R.offers} offers, {R.landed} landed, {R.refused} refused, {R.slides} slides; {R.q_n} runs in the ring\n")
+        to_log(LOG_INFO, "dasLLAMA cuda stream: ring decode - {R.offers} offers, {R.landed} landed, {R.refused} refused, {R.slides} slides; {cring_runs()} runs in the ring\n")
         if ((R.offers & 8191l) == 0l) {
             cring_scale_say("decode")
         }
@@ -1088,22 +1167,23 @@ def cud_rdec_ring_offer(l, e, woff1 : int64; f1 : int; heat : float) : bool {
     return true
 }
 
-//! Experts [e0, e0 + n) of group `g` land at the write positions as one run, the newest (`cring_room` makes the room)
+//! Experts [e0, e0 + n) of group `g` land at its lane's write positions as one run, the newest (`cring_room` makes the room)
 [arch(at="../ARCHITECTURE_GPU_VULKAN_STREAM.md#stream-cache-ring")]
 def private cring_land(g : int; e0 : int64; n : int64) {
-    var R & = unsafe(g_cring)
     var len : int64[3]
     for (k in range(3)) {
         len[k] = n * g_stream_stacks[g * 3 + k].qlen
     }
-    cring_room(len, "{n} experts of group {g}")
+    cring_room(g_cring.lane_of_g[g], len, "{n} experts of group {g}")
     cring_land_at(g, e0, n, len)
 }
 
-//! experts [e0, e0 + n) of group `g` copied off their pinned stacks to the write positions, which hold `len`: the newest run
+//! experts [e0, e0 + n) of group `g` copied off their pinned stacks to its lane's write positions, which hold `len`: the newest run
 def private cring_land_at(g : int; e0, n : int64; len : int64[3]) : int {
     var R & = unsafe(g_cring)
-    let o = R.head
+    let lane = R.lane_of_g[g]
+    var L & = unsafe(R.lanes[lane])
+    let o = L.head
     for (k in range(3)) {
         let sk = g * 3 + k
         let ss & = unsafe(g_stream_stacks[sk])
@@ -1115,13 +1195,12 @@ def private cring_land_at(g : int; e0, n : int64; len : int64[3]) : int {
         let b = dev_block_bytes(kq_fmt_of_slot(ss.fmt))
         unsafe {
             verify(reinterpret<uint8?>(last.q) == reinterpret<uint8?>(first.q) + (n - 1l) * ss.qlen, "dasLLAMA cuda stream: a stack's neighbouring experts are not neighbours in its pinned plane")
-            cuda_memcpy_htod(R.wq[k] + uint64(o[k]), reinterpret<void?>(first.q), uint64(len[k]), g_cud.copy.stream)
+            cuda_memcpy_htod(L.wq[k] + uint64(o[k]), reinterpret<void?>(first.q), uint64(len[k]), g_cud.copy.stream)
             if (ss.slen > 0l) {
-                let at = cring_shadow(k, b, false)
-                cuda_memcpy_htod(R.ws[at] + uint64(dev_scale_off(b, o[k] / b.qsb)), reinterpret<void?>(first.s), uint64(n * ss.slen), g_cud.copy.stream)
+                cuda_memcpy_htod(L.ws[k] + uint64(dev_scale_off(b, o[k] / b.qsb)), reinterpret<void?>(first.s), uint64(n * ss.slen), g_cud.copy.stream)
             }
         }
-        R.head[k] = o[k] + len[k]
+        L.head[k] = o[k] + len[k]
         R.copies += ss.slen > 0l ? 2l : 1l
     }
     var ri = length(R.runs)
@@ -1131,8 +1210,8 @@ def private cring_land_at(g : int; e0, n : int64; len : int64[3]) : int {
     } else {
         R.runs |> push(CxfRun())
     }
-    R.runs[ri] = CxfRun(live = true, g = g, e0 = int(e0), n = int(n), off = o, len = len, stamp = R.serial, rd = CxfRead.none)
-    cring_q_push(ri)
+    R.runs[ri] = CxfRun(live = true, g = g, e0 = int(e0), n = int(n), off = o, len = len, stamp = R.serial, rd = CxfRead.none, lane = lane)
+    cring_q_push(lane, ri)
     for (i in range64(n)) {
         R.run_of[g * int(R.nexp) + int(e0 + i)] = ri
     }
