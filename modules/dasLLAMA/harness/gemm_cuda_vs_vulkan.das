@@ -9,6 +9,9 @@ options stack = 524288
 // Q4_0, IQ4_NL and the four per-32 formats) and the FP4 rung's nv4 leaf at the same shapes, the cm2 flash tile at head 64
 // over the same window (32 heads, kv width 512) and the decode
 // attention's split and unsplit forms - the time a dispatch and the rate it makes.
+// INT8 EXPERT LEAVES: `--only moe8` races the MMQ template's expert leaves against the f16 m tiles at the Flash-Next Coder's
+// expert planes, CUDA alone - the same planes and schedule, the int8 arm over the f16 rows requantized; each arm's time and
+// rate, and the widest difference of the two outputs.
 // ATTRIBUTION SWEEP: `--only moe[,<fmt>]` races the expert tiles instead: the s and m (or e) columns over a schedule of many
 // regions, each its own expert plane, at gemma-4-26B-A4B's expert shapes - timing-only on both homes, no output compared,
 // the figures attribute the routed block's gap between the homes and never stand as parity.
@@ -210,6 +213,89 @@ def moe_planes(fmt, k, d, nreg, rows_per, ttile : int) : Planes {
     return <- p
 }
 
+//! one int8 expert leaf against its format's f16 m tile (CUDA alone), the same planes and the same schedule of `nreg` buckets of
+//! `rows_per` rows, a bucket an expert plane: each arm's time and rate, and the widest difference of the two outputs over
+//! every bucket as a share of the f16 output's largest magnitude (the int8 feed is the f16 rows requantized, so the two agree
+//! to the requant's error and no closer), the int8 arm's largest relative error against the dense leaves' CPU reference over a
+//! sample a bucket
+def moe8_report(fmt, k, d, nreg, rows_per : int) : int {
+    let name = "{kq_fmt_of_slot(fmt)}"
+    let cuw = cu_why(cud_cm2_ensure(fmt, CUD_CM2_TC_M))
+    if (cuw != "" || !cud_mmq_moe_ensure(fmt)) {
+        let why = cuw != "" ? cuw : CU_CLASS_REFUSED
+        print("{name} moe8 k {k} d {d} cuda refused: {why}\n")
+        return 0
+    }
+    var inscope p <- moe_planes(fmt, k, d, nreg, rows_per, 128)
+    var inscope m <- mmq_planes(p, k, p.rows + int(TILE_READ_SLACK))
+    let cs = g_cud.stream
+    let ny = p.rows * d
+    var fb = fixed_array(buf_upload(p.wq, cs), buf_upload(p.ws, cs), buf_upload(p.sched, cs), buf_upload(p.xf, cs), buf_fill(ny, 0.0, cs))
+    let fb_alt = fixed_array(fb[0], fb[1], fb[2], fb[3], buf_fill(ny, 0.0, cs))
+    var ib = fixed_array(fb[0], fb[1], buf_upload(m.xq, cs), buf_upload(m.xs, cs), buf_fill(ny, 0.0, cs), fb[2])
+    let ib_alt = fixed_array(ib[0], ib[1], ib[2], ib[3], buf_fill(ny, 0.0, cs), ib[5])
+    var pcf = BatchArgs(n = uint(k), d = uint(d), map_off = uint(p.map_off))
+    var pci = MmqArgs(n = uint(k), d = uint(d), map_off = uint(p.map_off))
+    let wgs = int64(p.wgs)
+    let shape = pad_right("{name} k {k} d {d} x{nreg}r{rows_per}", 34, ' ')
+    var measured = 0
+    let frow = cuda_rounds(ROUNDS, WARMUPS, DISPATCHES) $(i) {
+        cud_cm2_enc(fmt, CUD_CM2_TC_M, g_cud.stream, (i & 1) == 0 ? fb : fb_alt, pcf, wgs)
+    }
+    measured += report_cuda("{shape} f16 m ", frow, "timing-only", "TFLOP/s") $(us) => tflops(p.rows, k, d, us)
+    let irow = cuda_rounds(ROUNDS, WARMUPS, DISPATCHES) $(i) {
+        cud_mmq_moe_enc(fmt, g_cud.stream, (i & 1) == 0 ? ib : ib_alt, pci, wgs)
+    }
+    cud_sync()
+    let yf <- buf_download(fb[4], ny, type<float>)
+    let yi <- buf_download(ib[4], ny, type<float>)
+    var ymax = 0.0
+    var dmax = 0.0
+    for (a, b in yf, yi) {
+        ymax = max(ymax, abs(a))
+        dmax = max(dmax, abs(a - b))
+    }
+    let is_b32 = mmq_is_b32(fmt)
+    let cpu_checked = !is_b32 || nreg <= 32   // the per-32 reference reads the planes as bytes: the small schedule's alone
+    var inscope wq_bytes : array<uint8>
+    var inscope ws_bytes : array<uint8>
+    if (is_b32 && cpu_checked) {
+        wq_bytes <- word_plane_bytes(p.wq)
+        ws_bytes <- word_plane_bytes(p.ws)
+    }
+    var err = cpu_checked ? 0.0 : -1.0
+    for (smp in range(cpu_checked ? 64 : 0)) {   // a sample a bucket in turn: its own plane's row, one of its own rows
+        let r = smp % nreg
+        let tok = r * rows_per + (smp * 7919) % rows_per
+        let row = (smp * 104729 + 13) % d
+        let want = (is_b32 ? b32_mmq_ref(kq_fmt_of_slot(fmt), wq_bytes, ws_bytes, m.xq, m.xs, k, tok, r * d + row)
+            : sb_mmq_ref(fmt, p.wq, p.ws, m.xq, m.xs, k, tok, r * d + row))
+        let got = yi[tok * d + row]
+        err = max(err, abs(got - want) / max(1.0, max(abs(got), abs(want))))
+    }
+    let f16_diff = dmax / max(ymax, 1.0e-30)
+    measured += report_cuda("{shape} int8  ", irow, "max rel err vs cpu {err}; widest difference from the f16 tile {f16_diff} of its largest output {ymax}", "TFLOP/s") $(us) => tflops(p.rows, k, d, us)
+    cuda_mem_free(fb)
+    cuda_mem_free(fb_alt[4])
+    for (b in [ib[2], ib[3], ib[4], ib_alt[4]]) {
+        cuda_mem_free(b)
+    }
+    return measured
+}
+
+//! the int8 expert leaves' race (`--only moe8`) at the Flash-Next Coder's expert planes - 640 hidden rows over a 2560-wide feed, the
+//! gate and up stacks' IQ4_XS and the down stack's per-32 IQ4_NL - over 32 buckets of 128 rows (every tile whole) and over a
+//! 4096-row window's 256 buckets of 160 rows (a bucket two tiles, the second a quarter full)
+def race_moe8_rows : int {
+    var measured = 0
+    print("the int8 expert leaves against the f16 m tiles at the Flash-Next Coder's expert shapes, a region an expert plane\n")
+    for (col in [(nreg = 32, rows_per = 128), (nreg = 256, rows_per = 160)]) {
+        measured += moe8_report(int(KqFmt.iq4xs), 2560, 640, col.nreg, col.rows_per)
+        measured += moe8_report(int(KqFmt.iq4nl32), 640, 2560, col.nreg, col.rows_per)
+    }
+    return measured
+}
+
 //! the expert tiles at gemma-4-26B-A4B's expert planes (128 experts, 8 routed: a 512-row window's 4096 bucket rows) on each home's
 //! s column (128 regions of 32 rows) and m column (32 regions of 128 rows; the e column on the formats that stamp one), the
 //! window's k4 gate/up and q51 down formats and the IQ3_XXS file's iq3xxs stacks
@@ -258,13 +344,16 @@ def xf_at(p : Planes; e : int) : float {
 }
 
 //! the int8 activation panel off the f16 one: a 32-block's scale is its largest magnitude over 127, the quants rounded to it
-def mmq_planes(p : Planes; k : int) : MmqPlanes {
+def mmq_planes(p : Planes; k : int; rows : int = ROWS) : MmqPlanes {
     var m : MmqPlanes
     let nb = k / 32
-    m.xq |> resize(ROWS * k / 4)
-    m.xs |> resize(ROWS * nb)
-    m.xsum |> resize(ROWS * nb)
-    for (tok in range(ROWS)) {
+    m.xq |> reserve(rows * (k / 4))
+    m.xq |> resize(rows * (k / 4))
+    m.xs |> reserve(rows * nb)
+    m.xs |> resize(rows * nb)
+    m.xsum |> reserve(rows * nb)
+    m.xsum |> resize(rows * nb)
+    for (tok in range(rows)) {
         for (b in range(nb)) {
             var amax = 0.0
             for (i in range(32)) {
@@ -730,6 +819,12 @@ def main {
     }
     if (key_exists(only, "dnscan")) {
         measured += race_dn_scan_rows()
+        cud_shutdown()
+        require_measured(measured)
+        return
+    }
+    if (key_exists(only, "moe8")) {
+        measured += race_moe8_rows()
         cud_shutdown()
         require_measured(measured)
         return

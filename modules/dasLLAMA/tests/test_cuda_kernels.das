@@ -668,6 +668,85 @@ def private sentinel_misses(y : array<float>; from : int) : int {
     return n
 }
 
+//! one MMQ expert leaf (`MmqT` under `MOE`) over three packed buckets of 20, 150 and 300 rows, a bucket its own plane, against
+//! the dense leaves' CPU reference on every bucket row: a bucket under one tile, one whose second tile is part full and runs
+//! into the next bucket's rows, one whose third does; the rows past the last bucket keep the sentinel
+def private cud_mmq_moe_cell(t : T?; f : KqFmt; k : int) {
+    let fmt = int(f)
+    let d = 256
+    let ne = 3
+    let nk = 470
+    let superblocks = f == KqFmt.iq4xs
+    let nb = k / 32
+    let units = superblocks ? d * (k / 256) : d * nb   // an expert plane in the schedule's units: superblocks, or 32-blocks
+    var inscope cnts <- [20l, 150l, 300l]
+    var inscope row0s <- [0l, 20l, 170l]
+    var inscope blks <- [for (e in range(ne)); int64(e * units)]
+    let wtiles = int64(d / 128)
+    var wgs = 0l
+    for (c in cnts) {
+        wgs += sched_region_wgs(c, 128l, wtiles)
+    }
+    var inscope sched : array<uint>
+    sched |> resize(4 * ne + int(wgs) + 2)
+    let wrote = sched_regions(unsafe(addr(sched[0])), blks, row0s, cnts, 128l, wtiles)
+    t |> equal(wrote, wgs, "{f} MMQ expert leaf: the schedule's map is the buckets' tiles")
+    sched[4 * ne + int(wgs)] = SCHED_NONE   // two workgroups past the map's bound do nothing
+    sched[4 * ne + int(wgs) + 1] = SCHED_NONE
+    var inscope wq : array<uint>
+    var inscope ws : array<uint>
+    if (superblocks) {
+        wq <- hashed_words(ne * units * 32, 17u, 9u + uint(fmt))
+        ws <- hashed_words(ne * units * 2, 5u, 23u)
+        for (sb in range(ne * units)) {
+            ws[sb * 2] = (ws[sb * 2] & 0xFFFF0000u) | (packHalf2x16(float2(0.002 + 0.001 * float(sb % 7), 0.0)) & 0xFFFFu)
+        }
+    } else {
+        wq <- hashed_words(ne * units * int(kq_qsb(f) / 4l), 19u, uint(fmt) * 31u)
+        ws <- [for (j in range(ne * units / 2)); packHalf2x16(float2(0.002 * float(1 + (2 * j) % 7), 0.002 * float(1 + (2 * j + 1) % 7)))]
+    }
+    let xrows = nk + int(TILE_READ_SLACK)
+    var inscope xq <- hashed_words(xrows * k / 4, 7u, 3u)
+    var inscope xs <- row_fill(xrows * nb, 1, 0, 0.125, 0.25, 5)
+    var s = g_cud.stream
+    let yrows = nk + 128
+    var bufs = fixed_array(buf_upload(wq, s), buf_upload(ws, s), buf_upload(xq, s), buf_upload(xs, s), buf_fill(yrows * d, Y_SENTINEL, s), buf_upload(sched, s))
+    var pc = MmqArgs(n = uint(k), d = uint(d), map_off = uint(4 * ne))
+    cud_mmq_moe_enc(fmt, s, bufs, pc, wgs + 2l)
+    t |> success(cud_sync(), "{f} MMQ expert leaf: the launch completes ({cuda_last_error()})")
+    var inscope y <- buf_download(bufs[4], yrows * d, type<float>)
+    cuda_mem_free(bufs)
+    t |> equal(sentinel_misses(y, nk * d), 0, "{f} MMQ expert leaf: the rows past the last bucket keep their sentinel (the store's row guard)")
+    y |> resize(nk * d)
+    var inscope wq_bytes : array<uint8>
+    var inscope ws_bytes : array<uint8>
+    if (!superblocks) {
+        wq_bytes <- word_plane_bytes(wq)
+        ws_bytes <- word_plane_bytes(ws)
+    }
+    var inscope want : array<float>
+    want |> reserve(nk * d)
+    for (b in range(nk)) {
+        let e = b < 20 ? 0 : (b < 170 ? 1 : 2)
+        for (col in range(d)) {
+            want |> push(superblocks ? sb_mmq_ref(fmt, wq, ws, xq, xs, k, b, e * d + col) : b32_mmq_ref(f, wq_bytes, ws_bytes, xq, xs, k, b, e * d + col))
+        }
+    }
+    check_rows(t, "{f} MMQ expert leaf at K {k} vs the block-scaled reference (every row of the three buckets)", y, want, Q8_GEMV_BAR, d)
+}
+
+[test(description = "The MMQ expert leaves - IQ4_XS at K 1024 and per-32 IQ4_NL at K 640, an odd count of k128 steps - over three packed buckets of 20, 150 and 300 rows, a bucket its own plane, match the dense leaves' CPU reference on every bucket row; the rows past the last bucket keep the sentinel.")]
+def test_cud_mmq_moe(t0 : T?) {
+    t0 |> run("CUDA MMQ leaves over the expert schedule (IQ4_XS, per-32 IQ4_NL) == the block-scaled CPU reference: packed buckets, part-full tiles, an odd step count, sentinel workgroups") <| @(t : T?) {
+        if (!(ensure_iq4xs_mmq_moe() && ensure_iq4nl32_mmq_moe())) {
+            t |> skip("no CUDA device with NVRTC")
+            return
+        }
+        cud_mmq_moe_cell(t, KqFmt.iq4xs, 1024)
+        cud_mmq_moe_cell(t, KqFmt.iq4nl32, 640)
+    }
+}
+
 //! the FP4 expert leaf on both schedule columns against the CPU reference: buckets of 20, 150, 300 rows packed by the CPU ladder twin (s alone, its tile running into the next bucket; one m and a 22-row s, its tile running into the next bucket; two m and a partial m, the last tile running past the window into a sentinel tail), the pieces' row counts asserted, the m column dispatched before the s one as the window does, so a store past its rows reds the neighbour it lands in or the tail - the store's row guard on both columns; d 320 (its column guard), two sentinel m workgroups; nv4 k 768 under a site scale a plane (a tile reading another plane's factor reds its bucket), mx4 k 2880 (the k tail)
 def private fp4_moe_ladder_cell(t : T?; nv4 : bool) {
     static_if (typeinfo builtin_module_exists(vulkan)) {
