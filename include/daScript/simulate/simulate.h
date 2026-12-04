@@ -189,6 +189,7 @@ namespace das
     ,   stopForContinue     = 1 << 2
     ,   jumpToLabel         = 1 << 3
     ,   yield               = 1 << 4
+    ,   stopForAbort        = 1 << 5
     };
 
 #define DAS_PROCESS_LOOP_FLAGS_LABELED(beginLabel,endLabel,howtocontinue) \

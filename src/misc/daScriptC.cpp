@@ -541,6 +541,35 @@ char * das_context_get_exception ( das_context * context ) {
     return (char *) ((Context *)context)->getException();
 }
 
+void das_context_clear_exception ( das_context * context ) {
+    ((Context *)context)->clearException();
+}
+
+int das_context_get_stack_walk ( das_context * context, char * buf, int cap ) {
+    if ( !context ) return 0;
+    Context * ctx = (Context *) context;
+    if ( !ctx->exception ) return 0;
+    const string walk = ctx->getStackWalk(&ctx->exceptionAt, false, false);
+    const int need = (int) walk.size();
+    if ( buf && cap > 0 ) {
+        const int n = need < cap - 1 ? need : cap - 1;
+        memcpy(buf, walk.data(), (size_t) n);
+        buf[n] = '\0';
+    }
+    return need;
+}
+
+int das_context_request_abort ( das_context * context ) {
+    if ( !context ) return 0;
+    ((Context *)context)->stopFlags |= EvalFlags::stopForAbort;
+    return 1;
+}
+
+int das_context_abort_requested ( das_context * context ) {
+    if ( !context ) return 0;
+    return (((Context *)context)->stopFlags & EvalFlags::stopForAbort) ? 1 : 0;
+}
+
 vec4f das_context_eval_lambda ( das_context * context, das_lambda * lambda, vec4f * arguments ) {
     SimFunction ** fnpp = (SimFunction **) lambda;
     if (!fnpp) ((Context *)context)->throw_error("invoke null lambda");
