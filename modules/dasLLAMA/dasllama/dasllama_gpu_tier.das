@@ -2721,15 +2721,21 @@ def public moe_gpu_stream_ring() : bool => g_moe_gpu_stream_ring
 def public moe_gpu_stream_ring_experts() : int64 => g_moe_gpu_stream_ring_experts
 
 var private g_moe_gpu_stream_need = 0l
+var private g_moe_gpu_stream_chain = 0l
 
 //! Loader contract: worst-case streamed-slot bytes of THIS model (2x gate/up + down device
 //! planes of the largest expert layer, via moe_gpu_plane_bytes). The tier carves its stream
 //! reserve from this instead of a fixed guess; 0 = unknown (tier falls back to its constant).
-def public set_moe_gpu_stream_need(bytes : int64) {
+def public set_moe_gpu_stream_need(bytes : int64; chain : int64 = 0l) {
     g_moe_gpu_stream_need = bytes
+    g_moe_gpu_stream_chain = chain
 }
 
 def public moe_gpu_stream_need() : int64 => g_moe_gpu_stream_need
+
+//! the bytes of the expert chain's chunk planes at this model's widths, set with the need: a home whose chain sizes its own
+//! planes carves them with its slots
+def public moe_gpu_stream_chain() : int64 => g_moe_gpu_stream_chain
 
 //! what speculates on the models loaded next, as the resident plan reads it (`set_rdec_spec_plan`)
 enum RdecSpec {

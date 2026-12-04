@@ -217,7 +217,7 @@ def cud_stream_carve : int64 {
     return 0l if (gpu_want_moe_stream() == 0l || !gpu_want_pf_stream())
     let need = moe_gpu_stream_need()
     return 0l if (need <= 0l)
-    return moe_gpu_stream_sweep() ? need * CXF_RING_CARVE_PCT / 100l : int64(cud_stream_slot_count()) * need
+    return moe_gpu_stream_chain() + (moe_gpu_stream_sweep() ? need * CXF_RING_CARVE_PCT / 100l : int64(cud_stream_slot_count()) * need)
 }
 
 //! MoeGpuFfnXfOkFn: the chain serves a layer whose triple the cm2 tiles stamp (every expert format of the arena set), the
@@ -231,7 +231,11 @@ def cud_moe_ffn_xf_ok(npos, n : int64; f1, f3, f2 : int) : bool {
 }
 
 //! MoeGpuFfnXfRowsFn
-def cud_moe_ffn_xf_async_rows(n, nfe : int64) : int64 => xf_chunk_rows(n, nfe)
+let private CXF_CHUNK_MUL = 4l   //! this home's chunk in shared chunk caps: a chunk's gather and combine each walk the whole window, so a layer pays them once a chunk
+
+def private cud_xf_chunk_rows(n, nfe : int64) : int64 => xf_chunk_rows(n, nfe) * CXF_CHUNK_MUL
+
+def cud_moe_ffn_xf_async_rows(n, nfe : int64) : int64 => cud_xf_chunk_rows(n, nfe)
 
 def private cxf_dev(bytes : int64) : uint64 {
     let b = cuda_mem_alloc(uint64(bytes))
@@ -256,7 +260,7 @@ def private cxf_planes(n, nfe, npos, nk : int64) {
         cxf_planes_drop()
         g_cxf.n = n
         g_cxf.nfe = nfe
-        g_cxf.cap = xf_chunk_rows(n, nfe)
+        g_cxf.cap = cud_xf_chunk_rows(n, nfe)
         let cap = g_cxf.cap
         g_cxf.xg = cxf_dev((cap + TILE_READ_SLACK) * n * 2l)
         g_cxf.hf = cxf_dev((cap + TILE_READ_SLACK) * nfe * 2l)
@@ -1065,7 +1069,7 @@ def cud_moe_ffn_xf_begin(offs1 : int64 const?; offs3 : int64 const?; offs2 : int
         cud_moe_ffn_xf_close()
         return
     }
-    let cap = xf_chunk_rows(n, nfe)
+    let cap = cud_xf_chunk_rows(n, nfe)
     assert(nrows <= cap, "dasLLAMA cuda stream: the async chain serves one chunk")
     let g = cxf_group_of(offs1, f1)
     let si = cxf_group_bind(g, f3, f2)

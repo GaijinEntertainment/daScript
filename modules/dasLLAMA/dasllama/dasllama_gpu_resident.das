@@ -5678,7 +5678,7 @@ def private resident_stream_arm(t : Model; host_layers : int64) {
         host |> push(sl)
     }
     stream_levers_say()
-    set_moe_gpu_stream_need(resident_stream_need(t, resident_stream_planes(t), moe_gpu_stream_ring()))   // the tier's streamed-slot carve: a whole layer's planes, or the chain's ring
+    set_moe_gpu_stream_need(resident_stream_need(t, resident_stream_planes(t), moe_gpu_stream_ring()), resident_stream_chain(t))   // the tier's streamed-slot carve: a whole layer's planes, or the chain's ring
     let quota = resident_cache_quota(t, host)
     if (quota > 0l) {
         g_expert_heat_armed = true
@@ -5797,6 +5797,16 @@ def private resident_stream_need(t : Model; sp : tuple<sgu : int64; sdn : int64;
 let RDEC_SWEEP_ROWS = 1536l   //! the rows from which a streamed layer's window sweeps where the knob names none: the sweep costs a layer's stack over the link whatever the rows, the meet its tail's copies and a host share that grow with them, and the two cross near 1300 rows on the reference box
 
 //! the load's streamed layers take the whole-layer sweep
+//! the expert chain's chunk planes at the home's chunk rows: the gathered f16 rows and the f16 hidden rows with the tiles' read
+//! slack, the gate and up f32 rows, the down f32 rows
+def private resident_stream_chain(t : Model) : int64 {
+    let n = t.config.dim
+    let nfe = t.config.n_ff_exp
+    let rows = moe_gpu_ffn_xf_async_rows(n, nfe)
+    return 0l if (rows <= 0l)
+    return (rows + TILE_READ_SLACK) * (n + nfe) * 2l + rows * (2l * nfe + n) * 4l
+}
+
 [arch(at="../ARCHITECTURE_GPU_VULKAN_STREAM.md#stream-sweep")]
 def private resident_sweep_want() : bool
     => moe_gpu_stream_sweeps() && g_env_gpu.gpu_pf_device_rows >= 0l && gpu_want_pf_stream() && !gpu_dec_meet() && expert_cache_mb() <= 0l
@@ -5812,7 +5822,7 @@ def private resident_plan_carved(t : Model; rkdt : KVDtype; var seq_cap : int64&
     set_moe_gpu_stream_sweep(sweep)   // ahead of the carve: the home counts its slots off it
     let ring = streams && ring_on && !sweep && resident_ring_admits(t)
     let need = streams ? resident_stream_need(t, resident_stream_planes(t), ring) : 0l
-    set_moe_gpu_stream_need(need)   // the carve goes before the plan: what the slot leaves is the pool's
+    set_moe_gpu_stream_need(need, need > 0l ? resident_stream_chain(t) : 0l)   // the carve goes before the plan: what the slot leaves is the pool's
     let cap_uncarved = seq_cap
     if (need > 0l) {
         plan = resident_plan_pick(t, rkdt, seq_cap, log_fit)
