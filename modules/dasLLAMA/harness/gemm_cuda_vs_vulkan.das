@@ -204,7 +204,7 @@ def moe_planes(fmt, k, d, nreg, rows_per, ttile : int) : Planes {
         p.ws <- kq_ws_plane(fmt, kq_ws_words(fmt, nreg * blocks), 1u, uint(fmt) * 13u)
     } else {
         p.wq <- hashed_words(nreg * blocks * int(kq_qsb(f) / 4l), 1u, uint(fmt) * 77777u)
-        p.ws <- ws_plane((nreg * blocks * int(kq_ssb(f)) + 3) / 4, 1u, uint(fmt) * 13u)
+        p.ws <- ws_plane((int(kq_sbytes(f, int64(nreg * blocks))) + 3) / 4, 1u, uint(fmt) * 13u)
     }
     p.xf <- ws_plane((p.rows + int(TILE_READ_SLACK)) * k / 2, 3u, 5u)
     var sr <- moe_sched(nreg, rows_per, blocks, ttile, (d + 127) / 128)
@@ -227,6 +227,13 @@ def moe8_report(fmt, k, d, nreg, rows_per : int) : int {
         return 0
     }
     var inscope p <- moe_planes(fmt, k, d, nreg, rows_per, 128)
+    let iq3_row = fmt == int(KqFmt.iq3s4) || fmt == int(KqFmt.iq3xxs)
+    let by_rows = iq3_row || fmt == int(KqFmt.iq2s)   // no integer reference: the engine's dequant of the device row
+    if (iq3_row) {   // an iq3 scale row's word 0 is d alone: the dequant reads its high half as scale bits, the kernels do not
+        for (sb in range(length(p.ws) / 2)) {
+            p.ws[sb * 2] &= 0xFFFFu
+        }
+    }
     var inscope m <- mmq_planes(p, k, p.rows + int(TILE_READ_SLACK))
     let cs = g_cud.stream
     let ny = p.rows * d
@@ -256,11 +263,12 @@ def moe8_report(fmt, k, d, nreg, rows_per : int) : int {
         ymax = max(ymax, abs(a))
         dmax = max(dmax, abs(a - b))
     }
-    let is_b32 = mmq_is_b32(fmt)
-    let cpu_checked = !is_b32 || nreg <= 32   // the per-32 reference reads the planes as bytes: the small schedule's alone
+    let is_b32 = mmq_is_b32(fmt) || fmt == int(KqFmt.q20)   // Q2_0 has an expert leaf and no dense one
+    let as_bytes = is_b32 || by_rows
+    let cpu_checked = !as_bytes || nreg <= 32   // a byte-plane reference reads the small schedule's planes alone
     var inscope wq_bytes : array<uint8>
     var inscope ws_bytes : array<uint8>
-    if (is_b32 && cpu_checked) {
+    if (as_bytes && cpu_checked) {
         wq_bytes <- word_plane_bytes(p.wq)
         ws_bytes <- word_plane_bytes(p.ws)
     }
@@ -269,8 +277,14 @@ def moe8_report(fmt, k, d, nreg, rows_per : int) : int {
         let r = smp % nreg
         let tok = r * rows_per + (smp * 7919) % rows_per
         let row = (smp * 104729 + 13) % d
-        let want = (is_b32 ? b32_mmq_ref(kq_fmt_of_slot(fmt), wq_bytes, ws_bytes, m.xq, m.xs, k, tok, r * d + row)
-            : sb_mmq_ref(fmt, p.wq, p.ws, m.xq, m.xs, k, tok, r * d + row))
+        var want = 0.0
+        if (is_b32) {
+            want = b32_mmq_ref(kq_fmt_of_slot(fmt), wq_bytes, ws_bytes, m.xq, m.xs, k, tok, r * d + row)
+        } elif (by_rows) {
+            want = dev_row_mmq_ref(kq_fmt_of_slot(fmt), wq_bytes, ws_bytes, m.xq, m.xs, k, tok, r * d + row)
+        } else {
+            want = sb_mmq_ref(fmt, p.wq, p.ws, m.xq, m.xs, k, tok, r * d + row)
+        }
         let got = yi[tok * d + row]
         err = max(err, abs(got - want) / max(1.0, max(abs(got), abs(want))))
     }
@@ -291,8 +305,11 @@ def race_moe8_rows : int {
     var measured = 0
     print("the int8 expert leaves against the f16 m tiles at the Flash-Next Coder's expert shapes, a region an expert plane\n")
     for (col in [(nreg = 32, rows_per = 128), (nreg = 256, rows_per = 160)]) {
-        measured += moe8_report(int(KqFmt.iq4xs), 2560, 640, col.nreg, col.rows_per)
+        for (gu in [KqFmt.iq4xs, KqFmt.iq3s4, KqFmt.iq3xxs, KqFmt.iq2s]) {
+            measured += moe8_report(int(gu), 2560, 640, col.nreg, col.rows_per)
+        }
         measured += moe8_report(int(KqFmt.iq4nl32), 640, 2560, col.nreg, col.rows_per)
+        measured += moe8_report(int(KqFmt.q20), 640, 2560, col.nreg, col.rows_per)
     }
     return measured
 }

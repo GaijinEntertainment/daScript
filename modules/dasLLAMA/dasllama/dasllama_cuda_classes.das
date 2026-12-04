@@ -1906,20 +1906,33 @@ def cud_mmq_ensure(fmt : int) : bool {
 //! whether `fmt` has an expert leaf on the MMQ template (`MmqT` under `MOE`), compiled
 def cud_mmq_moe_ensure(fmt : int) : bool {
     return ensure_iq4xs_mmq_moe() if (fmt == int(KqFmt.iq4xs))
+    return ensure_iq3s4_mmq_moe() if (fmt == int(KqFmt.iq3s4))
+    return ensure_iq3xxs_mmq_moe() if (fmt == int(KqFmt.iq3xxs))
+    return ensure_iq2s_mmq_moe() if (fmt == int(KqFmt.iq2s))
     return ensure_iq4nl32_mmq_moe() if (fmt == int(KqFmt.iq4nl32))
+    return ensure_q20_mmq_moe() if (fmt == int(KqFmt.q20))
     return false
 }
 
 //! whether the expert leaf of `fmt` reads its token rows through the row map (a gate / up leaf: `ROWMAP`), or in bucket order
-def cud_mmq_moe_mapped(fmt : int) : bool => fmt == int(KqFmt.iq4xs)
+def cud_mmq_moe_mapped(fmt : int) : bool
+    => fmt == int(KqFmt.iq4xs) || fmt == int(KqFmt.iq3s4) || fmt == int(KqFmt.iq3xxs) || fmt == int(KqFmt.iq2s)
 
 //! the expert leaf of `fmt` over the expert schedule: the planes, the Q8_0 rows and their scales, the output rows, the schedule,
 //! and the row map a mapped leaf reads (unread by the others)
 def cud_mmq_moe_enc(fmt : int; var s : void?; bufs : uint64 const[7]; var pc : MmqArgs; wgs : int64) {
     if (fmt == int(KqFmt.iq4xs)) {
         enc_iq4xs_mmq_moe(s, bufs, pc, wgs)
+    } elif (fmt == int(KqFmt.iq3s4)) {
+        enc_iq3s4_mmq_moe(s, bufs, pc, wgs)
+    } elif (fmt == int(KqFmt.iq3xxs)) {
+        enc_iq3xxs_mmq_moe(s, bufs, pc, wgs)
+    } elif (fmt == int(KqFmt.iq2s)) {
+        enc_iq2s_mmq_moe(s, bufs, pc, wgs)
     } elif (fmt == int(KqFmt.iq4nl32)) {
         enc_iq4nl32_mmq_moe(s, fixed_array(bufs[0], bufs[1], bufs[2], bufs[3], bufs[4], bufs[5]), pc, wgs)
+    } elif (fmt == int(KqFmt.q20)) {
+        enc_q20_mmq_moe(s, fixed_array(bufs[0], bufs[1], bufs[2], bufs[3], bufs[4], bufs[5]), pc, wgs)
     } else {
         panic("dasLLAMA cuda: no MMQ expert leaf stamps format slot {fmt}")
     }
@@ -3524,6 +3537,13 @@ class template MmqT {
     //! every leaf names a format tag `FMT`: a per-32 leaf's (`B32`) picks its block words, scale word and decode through the `blk32_*` family, the others' is unread
     @template_constant K4 : bool = false      //!< the weight side: Q4_K superblocks decoded to int8 through registers, a scale and a min a 32-block
     @template_constant LUT : bool = false     //!< ... a codebook superblock format (IQ4_XS, IQ4_NL): the nibbles through the codebook to signed int8, a scale a 32-block, no min
+    @template_constant IQODD : bool = false   //!< ... iq3s4: the nibbles to the odd codebook 2q - 15 by arithmetic, over IQ4_XS's tiling
+    @template_constant GRID : bool = false    //!< a grid codebook leaf (`GRID3X`, `GRID2S`): the weight plane as words, the codebook's `GRID_WORDS` words in workgroup memory
+    @template_constant GRID_WORDS : uint = 256u
+    @template_constant GRID3X : bool = false  //!< ... IQ3_XXS: a superblock 24 words (sixteen of grid index bytes, eight aux words), the halved codebook
+    @template_constant GRID2S : bool = false  //!< ... IQ2_S: a superblock 18 words (eight of index bytes, eight sign words, two of qh bytes), an index two codebook words
+    @template_constant S16 : bool = false     //!< the five-word scale row carries a strip byte a 16 (IQ2_S): a 32-block's two halves fold under their own scales, two products a block
+    @template_constant SCGRID : bool = false  //!< the two-word scale row's sub-scale is the iq3 row's 1 + 2s (iq3s4, IQ3_XXS); off, IQ4_XS's signed six bits
     @template_constant QSC : bool = false     //!< the superblock scale row is Q4_0's (five words of d pairs: Q4_0, IQ4_NL); off, IQ4_XS's two words or Q4_K's five
     @template_constant KQ : bool = false      //!< a superblock leaf (K4, LUT or the Q4_0 superblock leaf): the scale rows as words, the weight stage through registers
     @template_constant B32 : bool = false     //!< a per-32 leaf (`FMT`: Q5_1, Q4_0, Q5_0, IQ4_NL): a block's words through registers, a scale word a block; off every stage axis, raw Q8_0 blocks by cp.async
@@ -3533,6 +3553,7 @@ class template MmqT {
     @template_constant MOE : bool = false     //!< the expert schedule's form: the workgroup's record names the plane's block base, the bucket's row base and count and the tile among the bucket's `ceil(cnt / 128)` row tiles; the store is guarded at the bucket's end
     @ssbo @binding = 0 @readonly @role = "weight" wq4 : array<uint4>    //! Q8_0 blocks as two uint4: (row, kb) at (row * nb + kb) * 2; Q4_K and IQ4_XS superblocks as eight, block g's 16 nibble bytes at (row * nsb + sb) * 8 + g
     @ssbo @binding = 0 @readonly @role = "weight" @template_gate = B32 wq : array<uint>        //! the same plane as words: a per-32 block's four nibble words and, on Q5_1 and Q5_0, its qh word
+    @ssbo @binding = 0 @readonly @role = "weight" @template_gate = GRID wqg : array<uint>    //! the same plane as words: a grid leaf's superblock
     @ssbo @binding = 1 @readonly @template_gate = "!WORDS" ws4 : array<uint4>    //! weight scales as halves, (row, kb) at row * nb + kb
     @ssbo @binding = 1 @readonly @role = "weight" @template_gate = WORDS wsu : array<uint>        //! the scale rows: Q4_K's five words a superblock - d | dmin, eight sc bytes, eight mn bytes; IQ4_XS's two - d with the scales' high bits, the scales' low nibbles; a per-32 format's word a block or a pair
     @ssbo @binding = 2 @readonly xq4 : array<uint4>    //! the activation quants, the same shape over tokens
@@ -3546,6 +3567,8 @@ class template MmqT {
     @workgroup sb : uint4[2304]
     @workgroup sws : float2[512]    //! row-scale pairs: slot (r >> 4) * 8 + (r & 7) holds rows g, g + 8
     @workgroup sxs : float4[256]    //! token-scale quads: slot (c >> 4) * 4 + ((c & 7) >> 1)
+    @workgroup @template_gate = GRID gridw : uint[int(GRID_WORDS)]   //! a grid leaf's codebook, a word four int8 magnitudes
+    @workgroup @template_gate = S16 sws2 : float2[512]   //! the rows' scales of each 32-block's high 16, in `sws`'s slots (`sws` holds the low 16's)
     @workgroup @template_gate = MIN rm16 : uint4[512]    //! the rows' min terms as halves (-dmin x mn, or m): [group][row][16 blocks], two groups of four steps in turn
     @workgroup @template_gate = MIN cx16 : uint4[512]    //! the tokens' scale x sum as halves: [group][token][16 blocks]
 
@@ -3556,6 +3579,12 @@ class template MmqT {
     def sb_codes(w : uint4; sh : uint) : uint4 {
         static_if (K4) {
             return blk32_nib_quad(w, sh)
+        } elif (GRID3X) {   // `w` is (index word 0, index word 1, aux): a half's four grid words under its two 7-bit sign fields
+            return grid_signed(iq3xxs_idx4(sh == 0u ? w.x : w.y), iq3xxs_sgn4(w.z, sh >> 1u))
+        } elif (GRID2S) {   // `w` is (index word, sign word, qh byte): a half's two indices, two grid words each, under its two sign bytes
+            return grid_signed(iq2s_idx4(w.x, w.z, sh >> 1u), sign_word_sgn4(w.y, sh >> 1u))
+        } elif (IQODD) {
+            return iq3s4_quad(w, sh)
         } elif (LUT) {
             return iq4_quad(blk32_nib_quad(w, sh))
         } else {
@@ -3563,10 +3592,49 @@ class template MmqT {
         }
     }
 
+    //! the four codebook words at `i`, each signed by its nibble of `sg`
+    def grid_signed(i, sg : uint4) : uint4 {
+        static_if (GRID) {
+            return uint4(iq3s_signed(gridw[i.x], sg.x), iq3s_signed(gridw[i.y], sg.y),
+                         iq3s_signed(gridw[i.z], sg.z), iq3s_signed(gridw[i.w], sg.w))
+        } else {
+            return uint4(0u)
+        }
+    }
+
+    //! a superblock leaf's raw words of the 32-block a lane stages at step `kb` (`ksrc` its quad of superblock 0): the nibble
+    //! quad, or a grid leaf's words of the block as `sb_codes` reads them
+    def kq_raw(ksrc, kb : uint) : uint4 {
+        static_if (GRID3X) {
+            let wsb = (ksrc >> 3u) + (kb >> 1u)
+            let blk = (kb & 1u) * 4u + (ksrc & 7u)
+            return uint4(wqg[wsb * 24u + blk * 2u], wqg[wsb * 24u + blk * 2u + 1u], wqg[wsb * 24u + 16u + blk], 0u)
+        } elif (GRID2S) {
+            let wsb = (ksrc >> 3u) + (kb >> 1u)
+            let blk = (kb & 1u) * 4u + (ksrc & 7u)
+            let qh = (wqg[wsb * 18u + 16u + (blk >> 2u)] >> ((blk & 3u) * 8u)) & 255u
+            return uint4(wqg[wsb * 18u + blk], wqg[wsb * 18u + 8u + blk], qh, 0u)
+        } else {
+            return wq4[ksrc + (kb >> 1u) * 8u + (kb & 1u) * 4u]
+        }
+    }
+
+    //! a two-word scale row's sub-scale of block `blk`
+    [unused_argument(w0)]
+    def sb_sub_sc(w0, w1, blk : uint) : int {
+        static_if (SCGRID) {
+            return grid_sc(w1, blk)
+        } else {
+            return iq4xs_sc(w0, w1, blk)
+        }
+    }
+
     //! a per-32 block's half `sh` as signed int8 lanes: the format's decode, IQ4_NL's through the home's permute
     def b32_codes(w4 : uint4; qh, sh : uint) : uint4 {
         static_if (typeinfo typename(type<FMT>) == typeinfo typename(type<KqTag_iq4nl32>)) {
             return iq4_quad(blk32_nib_quad(w4, sh))
+        } static_elif (typeinfo typename(type<FMT>) == typeinfo typename(type<KqTag_q20>)) {
+            return blk32_q20_quad(sh == 0u ? w4.x : w4.y)   // a half is one code word
         } else {
             return blk32_quad(type<FMT>, w4, qh, sh)
         }
@@ -3576,8 +3644,13 @@ class template MmqT {
     def b32_words(wb : uint; var w4 : uint4&; var qh : uint&) {
         static_if (B32) {
             let b = wb * blk32_qwords(type<FMT>)
-            w4 = uint4(wq[b], wq[b + 1u], wq[b + 2u], wq[b + 3u])
-            qh = wq[b + blk32_qh_off(type<FMT>)]
+            static_if (typeinfo typename(type<FMT>) == typeinfo typename(type<KqTag_q20>)) {
+                w4 = uint4(wq[b], wq[b + 1u], 0u, 0u)   // Q2_0's block is two code words
+                qh = 0u
+            } else {
+                w4 = uint4(wq[b], wq[b + 1u], wq[b + 2u], wq[b + 3u])
+                qh = wq[b + blk32_qh_off(type<FMT>)]
+            }
         } else {
             w4 = uint4(0u)
             qh = 0u
@@ -3685,12 +3758,24 @@ class template MmqT {
         var wnext : uint4
         var qhn = 0u
         let b32b0 = wblk + (m0 + krow) * nb + kblk   // a per-32 leaf: the lane's block of step 0; step kb adds kb * 4
+        static_if (GRID3X) {   // the codebook ahead of the first decode
+            if (tid < 256u) {
+                gridw[tid] = iq3xxs_grid_word(int(tid))
+            }
+            barrier()
+        }
+        static_if (GRID2S) {
+            for [unroll] (gk in range(4)) {
+                gridw[tid + uint(gk) * 512u] = iq2s_grid_word(int(tid + uint(gk) * 512u))
+            }
+            barrier()
+        }
         static_if (KQ) {
-            wnext = wq4[ksrc]
+            wnext = kq_raw(ksrc, 0u)
             sa[kdst] = sb_codes(wnext, 0u)
             sa[kdst + 1u] = sb_codes(wnext, 4u)
             if (nb4 > 1u) {
-                wnext = wq4[ksrc + 4u]
+                wnext = kq_raw(ksrc, 1u)
             }
         } else {
             static_if (B32) {
@@ -3711,7 +3796,7 @@ class template MmqT {
         var wcur = uint4(0u)
         var xcur = uint4(0u)
         var xscur = uint4(0u)
-        let sb_sc_words = (K4 || QSC) ? 5u : 2u
+        let sb_sc_words = (K4 || QSC || S16) ? 5u : 2u
         var sb_sc_cur, sb_sc_next : uint[5]
         let ksrow = (wblk + (m0 + wr) * nsb) * sb_sc_words
         var b32_sc_min : float2[4]
@@ -3737,10 +3822,17 @@ class template MmqT {
                     for [unroll] (b in range(4)) {
                         sws[uint(b) * 64u + wslot][int(wcomp)] = q40_d_of(sb_sc_cur[b >> 1], uint(b))
                     }
+                } elif (S16) {
+                    let dx = unpackHalf2x16(sb_sc_cur[0]).x
+                    for [unroll] (b in range(4)) {
+                        let strip = sb_sc_cur[1 + (b >> 1)] >> uint((b & 1) * 16)
+                        sws[uint(b) * 64u + wslot][int(wcomp)] = dx * float(strip & 255u)
+                        sws2[uint(b) * 64u + wslot][int(wcomp)] = dx * float((strip >> 8u) & 255u)
+                    }
                 } else {
                     let dx = unpackHalf2x16(sb_sc_cur[0]).x
                     for [unroll] (b in range(4)) {
-                        sws[uint(b) * 64u + wslot][int(wcomp)] = dx * float(iq4xs_sc(sb_sc_cur[0], sb_sc_cur[1], uint(b)))
+                        sws[uint(b) * 64u + wslot][int(wcomp)] = dx * float(sb_sub_sc(sb_sc_cur[0], sb_sc_cur[1], uint(b)))
                     }
                 }
                 if (nsb > 1u) {
@@ -3809,7 +3901,7 @@ class template MmqT {
                             sa[st2 * 1152u + kdst] = sb_codes(wnext, 0u)
                             sa[st2 * 1152u + kdst + 1u] = sb_codes(wnext, 4u)
                             if (nk + 1u < nb4) {
-                                wnext = wq4[ksrc + ((nk + 1u) >> 1u) * 8u + ((nk + 1u) & 1u) * 4u]
+                                wnext = kq_raw(ksrc, nk + 1u)
                             }
                         } else {
                             static_if (B32) {
@@ -3858,11 +3950,20 @@ class template MmqT {
                                     for [unroll] (b in range(4)) {
                                         sws[st2 * 256u + uint(b) * 64u + wslot][int(wcomp)] = q40_d_of(sb_sc_cur[int((b0 + uint(b)) >> 1u)], b0 + uint(b))
                                     }
+                                } elif (S16) {
+                                    let dx = unpackHalf2x16(sb_sc_cur[0]).x
+                                    let b0 = (nk & 1u) * 4u
+                                    for [unroll] (b in range(4)) {
+                                        let blk = b0 + uint(b)
+                                        let strip = sb_sc_cur[int(1u + (blk >> 1u))] >> ((blk & 1u) * 16u)
+                                        sws[st2 * 256u + uint(b) * 64u + wslot][int(wcomp)] = dx * float(strip & 255u)
+                                        sws2[st2 * 256u + uint(b) * 64u + wslot][int(wcomp)] = dx * float((strip >> 8u) & 255u)
+                                    }
                                 } else {
                                     let dx = unpackHalf2x16(sb_sc_cur[0]).x
                                     let b0 = (nk & 1u) * 4u
                                     for [unroll] (b in range(4)) {
-                                        sws[st2 * 256u + uint(b) * 64u + wslot][int(wcomp)] = dx * float(iq4xs_sc(sb_sc_cur[0], sb_sc_cur[1], b0 + uint(b)))
+                                        sws[st2 * 256u + uint(b) * 64u + wslot][int(wcomp)] = dx * float(sb_sub_sc(sb_sc_cur[0], sb_sc_cur[1], b0 + uint(b)))
                                     }
                                 }
                             } else {
@@ -3930,6 +4031,30 @@ class template MmqT {
                         let cs0 = sxs[sx]
                         let cs1 = sxs[sx + 4u]
                         var s00, s01, s10, s11 : coopmatAcc_s32_16x16
+                        static_if (S16) {   // the block's high 16 first, under its own row scales, off a second load whose low words are zeroed
+                            var a0h, a1h : coopmatA_s8_16x32
+                            ldmatrix(a0h, unsafe(addr(sa[abase])))
+                            ldmatrix(a1h, unsafe(addr(sa[abase + 144u])))
+                            mma_frag_set(a0h, 0, 0u)
+                            mma_frag_set(a0h, 1, 0u)
+                            mma_frag_set(a1h, 0, 0u)
+                            mma_frag_set(a1h, 1, 0u)
+                            mma_frag_set(a0, 2, 0u)
+                            mma_frag_set(a0, 3, 0u)
+                            mma_frag_set(a1, 2, 0u)
+                            mma_frag_set(a1, 3, 0u)
+                            let rh0 = sws2[sw]
+                            let rh1 = sws2[sw + 8u]
+                            var h00, h01, h10, h11 : coopmatAcc_s32_16x16
+                            h00 = coopmatMulAdd(a0h, b0, h00)   // nolint:STYLE011 - MulAdd seeds from its own zero-filled tile
+                            mma_scale_acc(f00, h00, rh0, cs0)
+                            h01 = coopmatMulAdd(a0h, b1, h01)
+                            mma_scale_acc(f01, h01, rh0, cs1)
+                            h10 = coopmatMulAdd(a1h, b0, h10)
+                            mma_scale_acc(f10, h10, rh1, cs0)
+                            h11 = coopmatMulAdd(a1h, b1, h11)
+                            mma_scale_acc(f11, h11, rh1, cs1)
+                        }
                         s00 = coopmatMulAdd(a0, b0, s00)   // nolint:STYLE011 - MulAdd seeds from its own zero-filled tile
                         mma_scale_acc(f00, s00, rs0, cs0)
                         s01 = coopmatMulAdd(a0, b1, s01)
@@ -4865,6 +4990,60 @@ class CuIq4xsMmqMoe : MmqT {
     }
 }
 
+//! the iq3s4 expert leaf (`IQODD`, `SCGRID`): IQ4_XS's tiling under the odd codebook and the iq3 row's sub-scale
+[cuda_dispatch(name = "iq3s4_mmq_moe", grid = "wgs", params = "wgs : int64")]
+class CuIq3s4MmqMoe : MmqT {
+    typedef FMT = KqTag_q4032
+    override KQ = true
+    override WORDS = true
+    override IQODD = true
+    override SCGRID = true
+    override MOE = true
+    override ROWMAP = true
+
+    [cuda_kernel(local_size_x = 512, name = "iq3s4_mmq_moe_cuda")]
+    def run {
+        mmq_body()
+    }
+}
+
+//! the IQ3_XXS expert leaf (`GRID3X`, `SCGRID`): the grid words signed to int8 off a codebook staged a tile
+[cuda_dispatch(name = "iq3xxs_mmq_moe", grid = "wgs", params = "wgs : int64")]
+class CuIq3xxsMmqMoe : MmqT {
+    typedef FMT = KqTag_q4032
+    override KQ = true
+    override WORDS = true
+    override GRID = true
+    override GRID3X = true
+    override SCGRID = true
+    override MOE = true
+    override ROWMAP = true
+
+    [cuda_kernel(local_size_x = 512, name = "iq3xxs_mmq_moe_cuda")]
+    def run {
+        mmq_body()
+    }
+}
+
+//! the IQ2_S expert leaf (`GRID2S`, `S16`): two codebook words an index, a 32-block's halves under their own strip scales
+[cuda_dispatch(name = "iq2s_mmq_moe", grid = "wgs", params = "wgs : int64")]
+class CuIq2sMmqMoe : MmqT {
+    typedef FMT = KqTag_q4032
+    override KQ = true
+    override WORDS = true
+    override GRID = true
+    override GRID_WORDS = 2048u
+    override GRID2S = true
+    override S16 = true
+    override MOE = true
+    override ROWMAP = true
+
+    [cuda_kernel(local_size_x = 512, name = "iq2s_mmq_moe_cuda")]
+    def run {
+        mmq_body()
+    }
+}
+
 //! the per-32 IQ4_NL expert leaf fed from the expert schedule (`MOE`): a routed layer's down stack over the hidden Q8_0 rows
 [cuda_dispatch(name = "iq4nl32_mmq_moe", grid = "wgs", params = "wgs : int64")]
 class CuIq4nl32MmqMoe : MmqT {
@@ -4874,6 +5053,20 @@ class CuIq4nl32MmqMoe : MmqT {
     override MOE = true
 
     [cuda_kernel(local_size_x = 512, name = "iq4nl32_mmq_moe_cuda")]
+    def run {
+        mmq_body()
+    }
+}
+
+//! the Q2_0 expert leaf fed from the expert schedule (`MOE`): a routed layer's down stack over the hidden Q8_0 rows
+[cuda_dispatch(name = "q20_mmq_moe", grid = "wgs", params = "wgs : int64")]
+class CuQ20MmqMoe : MmqT {
+    typedef FMT = KqTag_q20
+    override B32 = true
+    override WORDS = true
+    override MOE = true
+
+    [cuda_kernel(local_size_x = 512, name = "q20_mmq_moe_cuda")]
     def run {
         mmq_body()
     }

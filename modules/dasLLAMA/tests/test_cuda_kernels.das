@@ -677,7 +677,8 @@ def private cud_mmq_moe_cell(t : T?; f : KqFmt; k : int) {
     let d = 256
     let ne = 3
     let nk = 470
-    let superblocks = f == KqFmt.iq4xs
+    let superblocks = kq_sb(f)
+    let nibble_tiled = f == KqFmt.iq4xs   // the integer reference's tiling; the other superblock leaves compare with the dequantized rows
     let nb = k / 32
     let units = superblocks ? d * (k / 256) : d * nb   // an expert plane in the schedule's units: superblocks, or 32-blocks
     var inscope cnts <- [20l, 150l, 300l]
@@ -697,10 +698,15 @@ def private cud_mmq_moe_cell(t : T?; f : KqFmt; k : int) {
     var inscope wq : array<uint>
     var inscope ws : array<uint>
     if (superblocks) {
-        wq <- hashed_words(ne * units * 32, 17u, 9u + uint(fmt))
-        ws <- hashed_words(ne * units * 2, 5u, 23u)
+        wq <- hashed_words(ne * units * int(kq_dev_qsb(f) / 4l), 17u, 9u + uint(fmt))
+        let row_words = int(kq_dev_ssb(f) / 4l)   // two, or IQ2_S's five: d, then sixteen strip bytes
+        ws <- hashed_words(ne * units * row_words, 5u, 23u)
+        let high = nibble_tiled ? 0xFFFF0000u : 0u   // IQ4_XS's scale high bits ride word 0; an iq3 row's word 0 is d alone
         for (sb in range(ne * units)) {
-            ws[sb * 2] = (ws[sb * 2] & 0xFFFF0000u) | (packHalf2x16(float2(0.002 + 0.001 * float(sb % 7), 0.0)) & 0xFFFFu)
+            ws[sb * row_words] = (ws[sb * row_words] & high) | (packHalf2x16(float2(0.002 + 0.001 * float(sb % 7), 0.0)) & 0xFFFFu)
+            for (j in range(1, row_words == 5 ? 5 : 1)) {   // IQ2_S's strip bytes in a file's range, 2 ls + 1 <= 31
+                ws[sb * 5 + j] &= 0x1F1F1F1Fu
+            }
         }
     } else {
         wq <- hashed_words(ne * units * int(kq_qsb(f) / 4l), 19u, uint(fmt) * 31u)
@@ -723,9 +729,13 @@ def private cud_mmq_moe_cell(t : T?; f : KqFmt; k : int) {
     y |> resize(nk * d)
     var inscope wq_bytes : array<uint8>
     var inscope ws_bytes : array<uint8>
-    if (!superblocks) {
+    var inscope wrows : array<float>
+    if (!nibble_tiled) {
         wq_bytes <- word_plane_bytes(wq)
         ws_bytes <- word_plane_bytes(ws)
+    }
+    if (superblocks && !nibble_tiled) {
+        wrows <- dev_rows_f32(f, wq_bytes, ws_bytes, k, ne * d)
     }
     var inscope want : array<float>
     want |> reserve(nk * d)
@@ -733,21 +743,32 @@ def private cud_mmq_moe_cell(t : T?; f : KqFmt; k : int) {
         let e = b < 20 ? 0 : (b < 170 ? 1 : 2)
         for (col in range(d)) {
             let tok = int(rowmap[b])
-            want |> push(superblocks ? sb_mmq_ref(fmt, wq, ws, xq, xs, k, tok, e * d + col) : b32_mmq_ref(f, wq_bytes, ws_bytes, xq, xs, k, tok, e * d + col))
+            let row = e * d + col
+            if (nibble_tiled) {
+                want |> push(sb_mmq_ref(fmt, wq, ws, xq, xs, k, tok, row))
+            } elif (superblocks) {
+                want |> push(rows_mmq_ref(wrows, xq, xs, k, tok, row))
+            } else {
+                want |> push(b32_mmq_ref(f, wq_bytes, ws_bytes, xq, xs, k, tok, row))
+            }
         }
     }
     check_rows(t, "{f} MMQ expert leaf at K {k} vs the block-scaled reference (every row of the three buckets)", y, want, Q8_GEMV_BAR, d)
 }
 
-[test(description = "The MMQ expert leaves - IQ4_XS at K 1024, its token rows through a row map, and per-32 IQ4_NL at K 640, an odd count of k128 steps - over three packed buckets of 20, 150 and 300 rows, a bucket its own plane, match the dense leaves' CPU reference on every bucket row; the rows past the last bucket keep the sentinel.")]
+[test(description = "The MMQ expert leaves - IQ4_XS and iq3s4 at K 1024 and IQ3_XXS and IQ2_S at K 768, their token rows through a row map, and per-32 IQ4_NL and Q2_0 at K 640, an odd count of k128 steps - over three packed buckets of 20, 150 and 300 rows, a bucket its own plane, match the CPU reference on every bucket row (the dense leaves' integer reference, or the engine's dequant of the device rows for the grid leaves); the rows past the last bucket keep the sentinel.")]
 def test_cud_mmq_moe(t0 : T?) {
-    t0 |> run("CUDA MMQ leaves over the expert schedule (IQ4_XS, per-32 IQ4_NL) == the block-scaled CPU reference: packed buckets, part-full tiles, an odd step count, sentinel workgroups") <| @(t : T?) {
-        if (!(ensure_iq4xs_mmq_moe() && ensure_iq4nl32_mmq_moe())) {
+    t0 |> run("CUDA MMQ leaves over the expert schedule (IQ4_XS, iq3s4, IQ3_XXS, IQ2_S, per-32 IQ4_NL, Q2_0) == the block-scaled CPU reference: packed buckets, part-full tiles, an odd step count, sentinel workgroups") <| @(t : T?) {
+        if (!(ensure_iq4xs_mmq_moe() && ensure_iq4nl32_mmq_moe() && ensure_iq3s4_mmq_moe() && ensure_iq3xxs_mmq_moe() && ensure_iq2s_mmq_moe() && ensure_q20_mmq_moe())) {
             t |> skip("no CUDA device with NVRTC")
             return
         }
         cud_mmq_moe_cell(t, KqFmt.iq4xs, 1024)
         cud_mmq_moe_cell(t, KqFmt.iq4nl32, 640)
+        cud_mmq_moe_cell(t, KqFmt.iq3s4, 1024)
+        cud_mmq_moe_cell(t, KqFmt.iq3xxs, 768)
+        cud_mmq_moe_cell(t, KqFmt.iq2s, 768)
+        cud_mmq_moe_cell(t, KqFmt.q20, 640)
     }
 }
 
