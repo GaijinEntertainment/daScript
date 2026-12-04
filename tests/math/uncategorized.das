@@ -34,3 +34,20 @@ def test_scalar_crt_twins(t : T?) {
         }
     }
 }
+
+var g_abs_top_bit = 0x80000000u
+
+[never_inline]
+def private unsigned_abs(x : uint; y : uint64;
+                         v : uint4) : tuple<x : uint; y : uint64; v : uint4> =>
+    (x = abs(x), y = abs(y), v = abs(v))
+
+[test(description = "abs of an unsigned value is the value itself, also when its top bit is set, for uint, uint64 and uint4.")]
+def test_abs_of_unsigned(t : T?) {
+    let top = g_abs_top_bit + 5u
+    let top64 = (uint64(g_abs_top_bit) << 32ul) + 5ul
+    let res = unsigned_abs(top, top64, uint4(top, 1u, top + 1u, 0xffffffffu))
+    t |> equal(res.x, top)
+    t |> equal(res.y, top64)
+    t |> equal(res.v, uint4(top, 1u, top + 1u, 0xffffffffu))
+}

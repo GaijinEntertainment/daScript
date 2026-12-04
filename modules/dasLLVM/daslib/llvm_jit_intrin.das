@@ -1746,7 +1746,9 @@ def intrinsic_math_mad_op3(var ctx : JitCtx; expr : ExprCallFunc?; arguments : a
 def intrinsic_math_abs(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
     assume opType = expr.arguments[0]._type
     var int_name = ""
-    if (opType.isInteger || (opType.isVectorType && (opType.vectorBaseType == Type.tInt || opType.vectorBaseType == Type.tUInt))) {
+    if (opType.baseType == Type.tUInt || opType.baseType == Type.tUInt64
+        || (opType.isVectorType && opType.vectorBaseType == Type.tUInt)) return arguments[0]
+    if (opType.isInteger || (opType.isVectorType && opType.vectorBaseType == Type.tInt)) {
         if (opType.baseType == Type.tInt64 || opType.baseType == Type.tUInt64) {
             int_name = "llvm.abs.i64"
         } else {
