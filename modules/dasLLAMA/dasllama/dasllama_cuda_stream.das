@@ -389,6 +389,11 @@ struct private CxfRing {
     reader_at : int
     ev_land : void?                 //! the copy stream's mark behind a window's landings
     lands, found, copies : int64
+    q : array<int>                  //! the live runs in landing order, a circular queue: the oldest at `q_at`
+    q_at, q_n : int
+    scratch : uint64[3]             //! an expert's plane staged where a slide's old and new places overlap
+    scratch_s : uint64              //! ... and its scales
+    slides : int64                  //! the runs a landing slid ahead of the gap
 }
 
 var private g_cring = CxfRing()
@@ -469,6 +474,14 @@ def private cring_make(budget : int64) {
         R.head[k] = 0l
     }
     R.ws_none = cxf_dev(CXF_WS_FLOOR)
+    var widest_s = CXF_WS_FLOOR
+    for (ss in g_stream_stacks) {
+        widest_s = max(widest_s, ss.slen)
+    }
+    for (k in range(3)) {
+        R.scratch[k] = cxf_dev(widest[k])
+    }
+    R.scratch_s = cxf_dev(widest_s)
     R.run_of |> resize(nst / 3 * int(R.nexp))
     for (v in R.run_of) {
         v = -1
@@ -495,6 +508,10 @@ def private cring_drop {
         cuda_mem_free(b)
     }
     cuda_mem_free(g_cring.ws_none)
+    for (k in range(3)) {
+        cuda_mem_free(g_cring.scratch[k])
+    }
+    cuda_mem_free(g_cring.scratch_s)
     for (ev in g_cring.readers) {
         cuda_event_destroy(ev)
     }
@@ -530,18 +547,22 @@ def private cring_window(g : int) {
 }
 
 //! run `ri` leaves the ring: the copy stream waits what last read it, where that reader may still run
-def private cring_evict(ri : int) {
-    var R & = unsafe(g_cring)
-    var run & = unsafe(R.runs[ri])
+def private cring_wait_reader(run : CxfRun) {
     var ev : void?
     if (run.rd == CxfRead.bundle && g_cxf.entries[run.rd_i].pushed == run.rd_gen) {
         ev = g_cxf.entries[run.rd_i].ev_c
-    } elif (run.rd == CxfRead.layer && R.reader_gen[run.rd_i] == run.rd_gen) {
-        ev = R.readers[run.rd_i]
+    } elif (run.rd == CxfRead.layer && g_cring.reader_gen[run.rd_i] == run.rd_gen) {
+        ev = g_cring.readers[run.rd_i]
     }
     if (ev != null && !cuda_stream_wait_event(g_cud.copy.stream, ev)) {
         panic("dasLLAMA cuda stream: the copy stream's wait on a ring run's reader did not queue ({cuda_last_error()})")
     }
+}
+
+def private cring_evict(ri : int) {
+    var R & = unsafe(g_cring)
+    var run & = unsafe(R.runs[ri])
+    cring_wait_reader(run)
     for (i in range(run.n)) {
         R.run_of[run.g * int(R.nexp) + run.e0 + i] = -1
     }
@@ -549,52 +570,144 @@ def private cring_evict(ri : int) {
     R.free |> push(ri)
 }
 
-//! Experts [e0, e0 + n) of group `g` land at the heads as one run. A run its bytes would cover is dropped, unless the running
-//! window or the one before it asked for it: the head steps over that one. Once a ring has come round, only the running
-//! window's runs are stepped over, and a ring that comes round again with no room is too small for the window
+def private cring_q_push(ri : int) {
+    var R & = unsafe(g_cring)
+    if (R.q_n == length(R.q)) {   // the queue grows: its runs oldest first from entry 0
+        var wider : array<int>
+        wider |> resize(max(64, 2 * R.q_n))
+        for (i in range(R.q_n)) {
+            wider[i] = R.q[(R.q_at + i) % length(R.q)]
+        }
+        delete R.q
+        R.q <- wider
+        R.q_at = 0
+    }
+    R.q[(R.q_at + R.q_n) % length(R.q)] = ri
+    R.q_n++
+}
+
+def private cring_q_pop : int {
+    var R & = unsafe(g_cring)
+    let ri = R.q[R.q_at]
+    R.q_at = (R.q_at + 1) % length(R.q)
+    R.q_n--
+    return ri
+}
+
+//! whether `len` bytes fit at ring `k`'s write position ahead of the oldest run: the position aligned, and wrapped to the ring's
+//! start past a tail too short
+def private cring_fits(k : int; len : int64) : bool {
+    var R & = unsafe(g_cring)
+    R.head[k] = (R.head[k] + R.unit[k] - 1l) / R.unit[k] * R.unit[k]
+    if (R.q_n == 0) {
+        if (R.head[k] + len > R.cap[k]) {
+            R.head[k] = 0l
+        }
+        return true
+    }
+    let oldest = R.runs[R.q[R.q_at]].off[k]
+    if (R.head[k] > oldest) {
+        return true if (R.head[k] + len <= R.cap[k])
+        R.head[k] = 0l
+    }
+    return R.head[k] + len <= oldest
+}
+
+//! run `ri`, popped off the queue's front, slides to the write positions and is the newest again: a copy on the card where its
+//! old and new places are apart, an expert at a time through the scratch where they overlap
+def private cring_slide(ri : int) {
+    var R & = unsafe(g_cring)
+    var run & = unsafe(R.runs[ri])
+    cring_wait_reader(run)
+    for (k in range(3)) {
+        verify(cring_fits(k, run.len[k]), "dasLLAMA cuda stream: a ring run slides into the room it leaves")
+        let dst = R.head[k]
+        let src = run.off[k]
+        if (dst != src) {
+            let ss & = unsafe(g_stream_stacks[run.g * 3 + k])
+            let b = dev_block_bytes(kq_fmt_of_slot(ss.fmt))
+            let apart = dst + run.len[k] <= src || src + run.len[k] <= dst
+            let step = apart ? run.len[k] : ss.qlen
+            let sstep = apart ? int64(run.n) * ss.slen : ss.slen
+            let shadow = ss.slen > 0l ? R.ws[cring_shadow(k, b, false)] : 0ul
+            var done = 0l
+            while (done < run.len[k]) {
+                let qs = R.wq[k] + uint64(src + done)
+                let qd = R.wq[k] + uint64(dst + done)
+                let s_from = shadow + uint64(dev_scale_off(b, (src + done) / b.qsb))
+                let s_to = shadow + uint64(dev_scale_off(b, (dst + done) / b.qsb))
+                var ok = true
+                if (apart) {
+                    ok = cuda_memcpy_dtod(qd, qs, uint64(step), g_cud.copy.stream)
+                    ok &&= ss.slen == 0l || cuda_memcpy_dtod(s_to, s_from, uint64(sstep), g_cud.copy.stream)
+                } else {
+                    ok = cuda_memcpy_dtod(R.scratch[k], qs, uint64(step), g_cud.copy.stream)
+                    ok &&= cuda_memcpy_dtod(qd, R.scratch[k], uint64(step), g_cud.copy.stream)
+                    if (ss.slen > 0l) {
+                        ok &&= cuda_memcpy_dtod(R.scratch_s, s_from, uint64(sstep), g_cud.copy.stream)
+                        ok &&= cuda_memcpy_dtod(s_to, R.scratch_s, uint64(sstep), g_cud.copy.stream)
+                    }
+                }
+                if (!ok) {
+                    panic("dasLLAMA cuda stream: a ring run's slide did not queue ({cuda_last_error()})")
+                }
+                done += step
+            }
+        }
+        run.off[k] = dst
+        R.head[k] = dst + run.len[k]
+    }
+    R.slides++
+    cring_q_push(ri)
+}
+
+//! Room for `len` bytes a plane at the write positions: the oldest runs leave the queue's front until the gap ahead of them
+//! holds it - a run the running window or the one before asked for slides to the write position (the gap passes over it), any
+//! other is dropped. A turn of the queue that drops nothing spares the running window's runs alone, and a second such turn
+//! means the ring is too small for the window
+[arch(at="../ARCHITECTURE_GPU_VULKAN_STREAM.md#stream-cache-ring")]
+def private cring_room(len : int64[3]; what : string) {
+    var R & = unsafe(g_cring)
+    var spared = R.serial - 1l
+    var slid = 0
+    while (true) {
+        var fits = true
+        for (k in range(3)) {
+            let fk = cring_fits(k, len[k])
+            fits = fits && fk
+        }
+        return if (fits)
+        if (R.q_n == 0) {
+            panic("dasLLAMA cuda stream: the cache ring is narrower than {what}")
+        }
+        let ri = cring_q_pop()
+        if (R.runs[ri].stamp < spared) {
+            cring_evict(ri)
+            slid = 0
+            continue
+        }
+        cring_slide(ri)
+        slid++
+        if (slid > R.q_n) {
+            if (spared == R.serial) {
+                panic("dasLLAMA cuda stream: the cache ring has no room for {what} beside the running window's")
+            }
+            spared = R.serial
+            slid = 0
+        }
+    }
+}
+
+//! Experts [e0, e0 + n) of group `g` land at the write positions as one run, the newest (`cring_room` makes the room)
 [arch(at="../ARCHITECTURE_GPU_VULKAN_STREAM.md#stream-cache-ring")]
 def private cring_land(g : int; e0 : int64; n : int64) {
     var R & = unsafe(g_cring)
-    var o, len : int64[3]
-    var laps : int[3]
+    var len : int64[3]
     for (k in range(3)) {
         len[k] = n * g_stream_stacks[g * 3 + k].qlen
-        o[k] = (R.head[k] + R.unit[k] - 1l) / R.unit[k] * R.unit[k]
     }
-    var settled = false
-    while (!settled) {
-        settled = true
-        for (k in range(3)) {
-            if (o[k] + len[k] > R.cap[k]) {
-                o[k] = 0l
-                laps[k]++
-                if (laps[k] > 2) {
-                    panic("dasLLAMA cuda stream: the cache ring has no room for {n} experts of group {g} beside the running window's")
-                }
-            }
-        }
-        let spared = max(laps[0], max(laps[1], laps[2])) < 2 ? R.serial - 1l : R.serial
-        for (ri in range(length(R.runs))) {
-            let run & = unsafe(R.runs[ri])
-            continue if (!run.live)
-            var covers = false
-            for (k in range(3)) {
-                covers ||= run.off[k] < o[k] + len[k] && o[k] < run.off[k] + run.len[k]
-            }
-            continue if (!covers)
-            if (run.stamp < spared) {
-                cring_evict(ri)
-                continue
-            }
-            for (k in range(3)) {
-                if (run.off[k] < o[k] + len[k] && o[k] < run.off[k] + run.len[k]) {
-                    o[k] = (run.off[k] + run.len[k] + R.unit[k] - 1l) / R.unit[k] * R.unit[k]
-                }
-            }
-            settled = false
-            break
-        }
-    }
+    cring_room(len, "{n} experts of group {g}")
+    let o = R.head
     for (k in range(3)) {
         let sk = g * 3 + k
         let ss & = unsafe(g_stream_stacks[sk])
@@ -623,6 +736,7 @@ def private cring_land(g : int; e0 : int64; n : int64) {
         R.runs |> push(CxfRun())
     }
     R.runs[ri] = CxfRun(live = true, g = g, e0 = int(e0), n = int(n), off = o, len = len, stamp = R.serial, rd = CxfRead.none)
+    cring_q_push(ri)
     for (i in range64(n)) {
         R.run_of[g * int(R.nexp) + int(e0 + i)] = ri
     }
