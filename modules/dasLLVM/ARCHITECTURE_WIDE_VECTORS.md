@@ -102,16 +102,15 @@ names the builtin, and the compile fails. A silent decline would leave the funct
 interpreter, and nothing would tell the user. `wide_bump_no_intrinsic` of the `UnitTest` module
 (`modules/dasUnitTest`, repo root) is such a builtin, kept so a test can see the error.
 
-## A small-lane vector crosses a C++ function in a vec4f {#small-lane-externs}
+## A small-lane value crosses a C++ function in a vec4f {#small-lane-externs}
 
 A small-lane vector - `half2` .. `half8`, `short2` .. `ushort8`, `byte2` .. `ubyte16` - is 16
 bytes or fewer, and its C++ type converts to and from a `vec4f` by copying its bytes into the
-low end. `ResolvedWrapType` (`jit_abi.h`) names `vec4f` as its wrapper form, so the wrapper of a
-bound C++ function takes and returns one in a `vec4f`. `extern_fn_type` declares it that way,
-and the call converts with the pair the interop slot uses, `lattice_vec_to_vec4f` and
-`vec4f_to_lattice_vec`. The conversions between a wide vector and a small-lane one are such
-calls. `WrapType` itself stays unspecialized for these types, because the table key hash reads
-it.
-
-A scalar `float16` has no such form, so the gate still declines a function where one crosses
-a builtin call that has no intrinsic (`scalar_half_crosses`).
+low end. A scalar `float16` converts as the interop slot carries it: its bits, widened, in lane
+0 (`HalfInSlot`). `ResolvedWrapType` (`jit_abi.h`) names `vec4f` as the wrapper
+form of each, so the wrapper of a bound C++ function takes and returns one in a `vec4f`.
+`extern_fn_type` declares it that way, and the call converts with the pair the interop slot
+uses, `cast_to_vec4f` and `cast_from_vec4f`. The conversions between a wide vector and a
+small-lane one are such calls. `WrapType` itself stays unspecialized for these types, because
+the table key hash reads it. The gate declines no function because a small-lane value crosses
+a bound C++ function in it.
