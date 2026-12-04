@@ -39,6 +39,10 @@ def public mma_frag_set(var m : coopmatA_s8_16x32; i : int; w : uint) : void {}
 [unused_argument(m, i, w), sideeffects, arch(at = "../ARCHITECTURE_EMIT.md#cuda-kernel-vocabulary-tiers")]
 def public mma_frag_set(var m : coopmatB_s8_32x16; i : int; w : uint) : void {}
 
+//! one k half of the s8 fragments' product added into `s`: `half` 0 is k 0..15 of the 32, 1 is k 16..31
+[unused_argument(s, a, b, half), sideeffects, arch(at = "../ARCHITECTURE_EMIT.md#cuda-kernel-vocabulary-tiers")]
+def public mma_k16_acc(var s : coopmatAcc_s32_16x16; a : coopmatA_s8_16x32; b : coopmatB_s8_32x16; half : int) : void {}
+
 [unused_argument(f, s, rs, cs), sideeffects, arch(at = "../ARCHITECTURE_EMIT.md#cuda-kernel-vocabulary-tiers")]
 def public mma_scale_acc(var f : coopmatAcc_f32_16x16; s : coopmatAcc_s32_16x16; rs : float2; cs : float4) : void {}
 

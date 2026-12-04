@@ -3885,6 +3885,9 @@ class template MmqT {
                 }
             }
         }
+        // a bucket's last tile is part full: a warp's token columns past the bucket's end, sixteen at a time, run no product
+        let live0 = t0 + wn * 32u < tile.w
+        let live1 = t0 + wn * 32u + 16u < tile.w
         var kb2 = 0u
         while (kb2 < nb4) {
             for [unroll] (q in range(2)) {
@@ -4018,51 +4021,54 @@ class template MmqT {
                         let su = uint(s)
                         let abase = st * 1152u + (wm * 32u + mr + 8u * (mt & 1u)) * 9u + su * 2u + (mt >> 1u)   // the lane's A row: matrices (rows lo, k lo), (rows hi, k lo), (rows lo, k hi), (rows hi, k hi)
                         let bbase = st * 1152u + (wn * 32u + mr + 8u * (mt >> 1u)) * 9u + su * 2u + (mt & 1u)   // the lane's B row: (n lo, k lo), (n lo, k hi), (n hi, k lo), (n hi, k hi)
-                        var a0, a1 : coopmatA_s8_16x32
-                        ldmatrix(a0, unsafe(addr(sa[abase])))
-                        ldmatrix(a1, unsafe(addr(sa[abase + 144u])))
-                        var b0, b1 : coopmatB_s8_32x16
-                        ldmatrix(b0, unsafe(addr(sb[bbase])))
-                        ldmatrix(b1, unsafe(addr(sb[bbase + 144u])))
-                        let sw = st * 256u + su * 64u + wm * 16u + g
-                        let sx = st * 128u + su * 32u + wn * 8u + t
-                        let rs0 = sws[sw]
-                        let rs1 = sws[sw + 8u]
-                        let cs0 = sxs[sx]
-                        let cs1 = sxs[sx + 4u]
-                        var s00, s01, s10, s11 : coopmatAcc_s32_16x16
-                        static_if (S16) {   // the block's high 16 first, under its own row scales, off a second load whose low words are zeroed
-                            var a0h, a1h : coopmatA_s8_16x32
-                            ldmatrix(a0h, unsafe(addr(sa[abase])))
-                            ldmatrix(a1h, unsafe(addr(sa[abase + 144u])))
-                            mma_frag_set(a0h, 0, 0u)
-                            mma_frag_set(a0h, 1, 0u)
-                            mma_frag_set(a1h, 0, 0u)
-                            mma_frag_set(a1h, 1, 0u)
-                            mma_frag_set(a0, 2, 0u)
-                            mma_frag_set(a0, 3, 0u)
-                            mma_frag_set(a1, 2, 0u)
-                            mma_frag_set(a1, 3, 0u)
-                            let rh0 = sws2[sw]
-                            let rh1 = sws2[sw + 8u]
-                            var h00, h01, h10, h11 : coopmatAcc_s32_16x16
-                            h00 = coopmatMulAdd(a0h, b0, h00)   // nolint:STYLE011 - MulAdd seeds from its own zero-filled tile
-                            mma_scale_acc(f00, h00, rh0, cs0)
-                            h01 = coopmatMulAdd(a0h, b1, h01)
-                            mma_scale_acc(f01, h01, rh0, cs1)
-                            h10 = coopmatMulAdd(a1h, b0, h10)
-                            mma_scale_acc(f10, h10, rh1, cs0)
-                            h11 = coopmatMulAdd(a1h, b1, h11)
-                            mma_scale_acc(f11, h11, rh1, cs1)
+                        if (live0) {   // the warp's first sixteen token columns hold a bucket row
+                            var a0, a1 : coopmatA_s8_16x32
+                            ldmatrix(a0, unsafe(addr(sa[abase])))
+                            ldmatrix(a1, unsafe(addr(sa[abase + 144u])))
+                            var b0, b1 : coopmatB_s8_32x16
+                            ldmatrix(b0, unsafe(addr(sb[bbase])))
+                            let sw = st * 256u + su * 64u + wm * 16u + g
+                            let sx = st * 128u + su * 32u + wn * 8u + t
+                            let rs0 = sws[sw]
+                            let rs1 = sws[sw + 8u]
+                            let cs0 = sxs[sx]
+                            let cs1 = sxs[sx + 4u]
+                            var s00, s01, s10, s11 : coopmatAcc_s32_16x16
+                            static_if (S16) {   // a k16 product a half, each under its own row scales
+                                let rh0 = sws2[sw]
+                                let rh1 = sws2[sw + 8u]
+                                var h00, h01, h10, h11 : coopmatAcc_s32_16x16
+                                ldmatrix(b1, unsafe(addr(sb[bbase + 144u])))   // sixteen products a block: one run, no branch a half
+                                mma_k16_acc(s00, a0, b0, 0)
+                                mma_scale_acc(f00, s00, rs0, cs0)
+                                mma_k16_acc(h00, a0, b0, 1)
+                                mma_scale_acc(f00, h00, rh0, cs0)
+                                mma_k16_acc(s01, a0, b1, 0)
+                                mma_scale_acc(f01, s01, rs0, cs1)
+                                mma_k16_acc(h01, a0, b1, 1)
+                                mma_scale_acc(f01, h01, rh0, cs1)
+                                mma_k16_acc(s10, a1, b0, 0)
+                                mma_scale_acc(f10, s10, rs1, cs0)
+                                mma_k16_acc(h10, a1, b0, 1)
+                                mma_scale_acc(f10, h10, rh1, cs0)
+                                mma_k16_acc(s11, a1, b1, 0)
+                                mma_scale_acc(f11, s11, rs1, cs1)
+                                mma_k16_acc(h11, a1, b1, 1)
+                                mma_scale_acc(f11, h11, rh1, cs1)
+                            } else {
+                                s00 = coopmatMulAdd(a0, b0, s00)   // nolint:STYLE011 - MulAdd seeds from its own zero-filled tile
+                                mma_scale_acc(f00, s00, rs0, cs0)
+                                s10 = coopmatMulAdd(a1, b0, s10)
+                                mma_scale_acc(f10, s10, rs1, cs0)
+                                if (live1) {
+                                    ldmatrix(b1, unsafe(addr(sb[bbase + 144u])))
+                                    s01 = coopmatMulAdd(a0, b1, s01)
+                                    mma_scale_acc(f01, s01, rs0, cs1)
+                                    s11 = coopmatMulAdd(a1, b1, s11)
+                                    mma_scale_acc(f11, s11, rs1, cs1)
+                                }
+                            }
                         }
-                        s00 = coopmatMulAdd(a0, b0, s00)   // nolint:STYLE011 - MulAdd seeds from its own zero-filled tile
-                        mma_scale_acc(f00, s00, rs0, cs0)
-                        s01 = coopmatMulAdd(a0, b1, s01)
-                        mma_scale_acc(f01, s01, rs0, cs1)
-                        s10 = coopmatMulAdd(a1, b0, s10)
-                        mma_scale_acc(f10, s10, rs1, cs0)
-                        s11 = coopmatMulAdd(a1, b1, s11)
-                        mma_scale_acc(f11, s11, rs1, cs1)
                     }
                     static_if (MIN) {
                         if ((kb & 3u) == 3u) {

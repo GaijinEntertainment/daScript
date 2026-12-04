@@ -3372,7 +3372,7 @@ def private atomic_call(var ctx : CudaCtx; ec : ExprCall?; cname : string) : str
 }
 
 //! the CUDA-only intrinsics a body calls as statements
-let private INTRINSIC_STATEMENTS : table<string> <- { "cp_async_16", "cp_async_commit", "cp_async_wait", "ldmatrix", "ldmatrix_trans", "mma_scale_acc", "mma_acc_set", "mma_acc_scale_rows", "mma_frag_set", "mma_block_scaled", "mma_block_scaled_mx", "mma_scale_cols", "bar_sync", "cuda_asm" }
+let private INTRINSIC_STATEMENTS : table<string> <- { "cp_async_16", "cp_async_commit", "cp_async_wait", "ldmatrix", "ldmatrix_trans", "mma_scale_acc", "mma_k16_acc", "mma_acc_set", "mma_acc_scale_rows", "mma_frag_set", "mma_block_scaled", "mma_block_scaled_mx", "mma_scale_cols", "bar_sync", "cuda_asm" }
 
 [arch(at="../ARCHITECTURE_EMIT.md#cuda-kernel-vocabulary-tiers")]
 def private need_arch_a(var ctx : CudaCtx) {
@@ -3494,6 +3494,20 @@ def private cuda_intrinsic_call(var ctx : CudaCtx; ec : ExprCall?; cname : strin
         let lane = emit_value(ctx, ec.arguments[0])
         let k = emit_value(ctx, ec.arguments[1])
         return cname == "mma_acc_row" ? "(unsigned)__das_cm_row(0, int(({lane}) >> 2), {k})" : "(unsigned)__das_cm_col(0, int(({lane}) & 3u), {k})"
+    }
+    if (cname == "mma_k16_acc") {   //! the s8 fragments' k half as a product of its own: two m16n8k16 mma.sync, one an n-half
+        let si = na == 4 ? coop_type_of(ec.arguments[0]._type) : CoopInfo(ok = false)
+        let ai = na == 4 ? coop_type_of(ec.arguments[1]._type) : CoopInfo(ok = false)
+        let bi = na == 4 ? coop_type_of(ec.arguments[2]._type) : CoopInfo(ok = false)
+        let typed = si.ok && ai.ok && bi.ok && si.comp == "s32" && ai.comp == "s8" && ai.use == "A" && bi.comp == "s8" && bi.use == "B"
+        if (!(typed && ec.arguments[3] is ExprConstInt)) {
+            shader_error(ctx, ec.at, "mma_k16_acc(s32 accumulator, s8 A fragment, s8 B fragment, the k half as a literal 0 or 1)")
+            return "/*mma_k16_acc*/"
+        }
+        need_coopmat(ctx)
+        register_helper(ctx, "{HELPER_RANK_INTRINSIC}mma_k16_acc", "__device__ __forceinline__ void __das_mma_k16_acc(__das_cmC_s32& c, const __das_cmA_s8& a, const __das_cmB_s8& b, int h) \{ asm(\"mma.sync.aligned.m16n8k16.row.col.s32.s8.s8.s32 \{%0,%1,%2,%3\}, \{%4,%5\}, \{%6\}, \{%0,%1,%2,%3\};\" : \"+r\"(c.r[0]), \"+r\"(c.r[1]), \"+r\"(c.r[2]), \"+r\"(c.r[3]) : \"r\"(a.r[2 * h]), \"r\"(a.r[2 * h + 1]), \"r\"(b.r[h])); asm(\"mma.sync.aligned.m16n8k16.row.col.s32.s8.s8.s32 \{%0,%1,%2,%3\}, \{%4,%5\}, \{%6\}, \{%0,%1,%2,%3\};\" : \"+r\"(c.r[4]), \"+r\"(c.r[5]), \"+r\"(c.r[6]), \"+r\"(c.r[7]) : \"r\"(a.r[2 * h]), \"r\"(a.r[2 * h + 1]), \"r\"(b.r[2 + h])); \}")
+        census_kind(ctx, "call.mma_k16_acc")
+        return "__das_mma_k16_acc({emit_value(ctx, ec.arguments[0])}, {emit_value(ctx, ec.arguments[1])}, {emit_value(ctx, ec.arguments[2])}, {emit_value(ctx, ec.arguments[3])})"
     }
     if (cname == "mma_scale_acc") {
         let fi = na == 4 ? coop_type_of(ec.arguments[0]._type) : CoopInfo(ok = false)
