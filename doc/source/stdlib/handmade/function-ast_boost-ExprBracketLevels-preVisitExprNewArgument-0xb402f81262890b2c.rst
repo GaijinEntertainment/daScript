@@ -1,0 +1,1 @@
+Marks a ``new`` constructor argument as bracket-free.

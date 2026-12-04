@@ -4,7 +4,6 @@ Type of the expression
 Runtime type information of the class of the expression (i.e "ExprConstant", "ExprCall", etc)
 Expression generation flags
 Expression flags
-Expression print flags
 List of expressions in the main body of the block
 List of expressions in the 'finally' section of the block
 Declared return type of the block, if any (for closures)

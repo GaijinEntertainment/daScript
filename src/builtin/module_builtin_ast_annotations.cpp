@@ -167,7 +167,6 @@ namespace das {
         ann.addFieldEx("__rtti", "__rtti", offsetof(Expression, __rtti), makeType<const char *>(*ann.mlib));
         ann.addFieldEx("genFlags", "genFlags", offsetof(Expression, genFlags), makeExprGenFlagsFlags());
         ann.addFieldEx("flags", "flags", offsetof(Expression, flags), makeExprFlagsFlags());
-        ann.addFieldEx("printFlags", "printFlags", offsetof(Expression, printFlags), makeExprPrintFlagsFlags());
     }
 
     void init_expr_looks_like_call ( BasicStructureAnnotation & ann ) {

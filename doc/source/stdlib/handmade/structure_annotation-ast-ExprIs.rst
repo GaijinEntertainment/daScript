@@ -4,7 +4,6 @@ Type of the expression
 Runtime type information of the class of the expression (i.e "ExprConstant", "ExprCall", etc)
 Expression generation flags
 Expression flags
-Expression print flags
 Subexpression being checked
 Type being checked against
 If true, the original operator applies - user overloads are not consulted (the `!is` raw form)

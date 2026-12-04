@@ -1,0 +1,1 @@
+Marks the condition of an ``if`` as bracket-free.

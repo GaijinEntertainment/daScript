@@ -4,7 +4,6 @@ Type of the expression
 Runtime type information of the class of the expression (i.e "ExprConstant", "ExprCall", etc)
 Expression generation flags
 Expression flags
-Expression print flags
 Name of the macro being called
 List of argument expressions
 If the arguments failed to infer their types

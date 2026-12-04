@@ -4,7 +4,6 @@ Type of the expression
 Runtime type information of the class of the expression (i.e "ExprConstant", "ExprCall", etc)
 Expression generation flags
 Expression flags
-Expression print flags
 Name of the named call
 Non-named arguments passed to the call
 Named arguments passed to the call

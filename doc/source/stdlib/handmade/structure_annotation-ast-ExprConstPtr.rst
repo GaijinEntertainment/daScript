@@ -4,7 +4,6 @@ Type of the expression
 Runtime type information of the class of the expression (i.e "ExprConstant", "ExprCall", etc)
 Expression generation flags
 Expression flags
-Expression print flags
 Base type of the constant expression
 Pointer value. Typically this is 'null' constant, so the value is zero.
 True when this constant resulted from implicit int-literal promotion

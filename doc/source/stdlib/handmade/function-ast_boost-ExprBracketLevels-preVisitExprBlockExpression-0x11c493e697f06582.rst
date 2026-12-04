@@ -1,0 +1,1 @@
+Marks a statement of a block as bracket-free.

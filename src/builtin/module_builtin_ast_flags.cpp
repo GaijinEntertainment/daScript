@@ -37,13 +37,6 @@ namespace das {
         return ft;
     }
 
-    TypeDeclPtr makeExprPrintFlagsFlags() {
-        auto ft = new TypeDecl(Type::tBitfield, cppBindingLineInfo());
-        ft->alias = "ExprPrintFlags";
-        ft->argNames = { "topLevel", "argLevel", "bottomLevel" };
-        return ft;
-    }
-
     TypeDeclPtr makeExprBlockFlags() {
         auto ft = new TypeDecl(Type::tBitfield, cppBindingLineInfo());
         ft->alias = "ExprBlockFlags";
@@ -296,7 +289,6 @@ namespace das {
         addAlias(makeExprGenFlagsFlags());
         addAlias(makeExprLetFlagsFlags());
         addAlias(makeExprFlagsFlags());
-        addAlias(makeExprPrintFlagsFlags());
         addAlias(makeFunctionFlags());
         addAlias(makeMoreFunctionFlags());
         addAlias(makeMoreFunctionFlags2());

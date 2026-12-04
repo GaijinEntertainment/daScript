@@ -1,0 +1,1 @@
+Returns ``true`` when ``expr`` is printed without brackets according to ``levels``.

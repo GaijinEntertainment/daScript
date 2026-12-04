@@ -3859,7 +3859,6 @@ The AST module provides access to the abstract syntax tree representation of das
 - `ExprGenFlags` - generation (genFlags) properties of the `Expression` object.
 - `ExprLetFlags` - properties of the `ExprLet` object.
 - `ExprFlags` - properties of the `Expression` object.
-- `ExprPrintFlags` - printing properties of the `Expression` object.
 - `FunctionFlags` - properties of the `Function` object.
 - `MoreFunctionFlags` - additional properties of the `Function` object.
 - `MoreFunctionFlags2` - Overflow word for function flags (moreFlags is full at 32 bits).
@@ -5134,6 +5133,20 @@ The AST_BOOST module provides high-level utilities for working with the AST. It 
 - `BetterRttiVisitor.visitExprIsVariant` - Visitor override that replaces `expr is Type` on `Expression` subclasses with an `__rtti` string comparison, returning `true` if the runtime type matches.
 - `BetterRttiVisitor.visitExprAsVariant` - Visitor override that replaces `expr as Type` on `Expression` subclasses with an RTTI-checked cast via `__rtti`, panicking on mismatch.
 - `BetterRttiVisitor.visitExprSafeAsVariant` - Visitor override that replaces `expr ?as Type` on `Expression` subclasses with an RTTI-checked cast via `__rtti`, returning `null` on mismatch instead of panicking.
+- `ExprBracketLevels` - AST visitor that collects the expressions an infix emitter prints without surrounding brackets.
+- `ExprBracketLevels.preVisitExprBlockExpression` - Marks a statement of a block as bracket-free.
+- `ExprBracketLevels.preVisitExprNewArgument` - Marks a `new` constructor argument as bracket-free.
+- `ExprBracketLevels.preVisitExprLooksLikeCallArgument` - Marks an argument of a call-like expression as bracket-free.
+- `ExprBracketLevels.preVisitExprCallArgument` - Marks a call argument as bracket-free.
+- `ExprBracketLevels.preVisitExprCopy` - Marks the right side of a copy as bracket-free when the copy itself is.
+- `ExprBracketLevels.preVisitExprClone` - Marks the right side of a clone as bracket-free when the clone itself is.
+- `ExprBracketLevels.preVisitExprWhile` - Marks the condition of a `while` as bracket-free.
+- `ExprBracketLevels.preVisitExprIfThenElse` - Marks the condition of an `if` as bracket-free.
+- `ExprBracketLevels.preVisitExprArrayComprehension` - Marks the parts of an array comprehension as bracket-free.
+- `ExprBracketLevels.preVisitExprTypeInfo` - Marks the subexpression of a `typeinfo` as bracket-free.
+- `ExprBracketLevels.preVisitExprVar` - Marks a variable reference as bracket-free.
+- `ExprBracketLevels.preVisitExprReturn` - Marks the returned value as bracket-free.
+- `ExprBracketLevels.mark` - Records `expr` as printed without brackets.
 
 ### Containers
 
@@ -5176,6 +5189,7 @@ The AST_BOOST module provides high-level utilities for working with the AST. It 
 - `is_class_method` - Returns `true` if a `TypeDeclPtr` field represents a class method — a non-dim `tFunction` whose first argument is the class structure (or a parent of it).
 - `is_same_or_inherited` - Returns `true` if `child` is the same `Structure` as `parent` or is transitively inherited from `parent` by walking the parent chain.
 - `need_rtti` - Returns true when a standalone AOT context or JIT exe built from the program must carry its function and global RTTI tables.
+- `no_bracket` - Returns `true` when `expr` is printed without brackets according to `levels`.
 - `peel_distinct` - Returns the type under every `distinct` level; a type that is not distinct comes back as is.
 - `root_generic` - Returns the generic an instance came from, walked to the root; a `[template]` instance of an overloaded generic is two levels deep (instance, mangled overload, root).
 - `table_key_storage_base_type` - Returns the base type a table key is stored and hashed as: a `distinct` key peels to its underlying type, a handled key to its value type.
@@ -5195,6 +5209,11 @@ The AST_BOOST module provides high-level utilities for working with the AST. It 
 - `make_static_assert_false` - Creates an `ExprStaticAssert` expression node that always fails at compile time with the given error message text.
 - `override_method` - Replaces the initializer of a field named `name` in the given structure with an `@@funcName` function address cast, effectively overriding that class method.
 - `panic_expr_as` - Helper function that panics with `"invalid 'as' expression or null pointer dereference"` and returns `null` — used as the failure branch in `as` variant casts.
+
+### Visitors
+
+- `delete_bracket_levels` - Frees an `ExprBracketLevels` made by `new_bracket_levels`.
+- `new_bracket_levels` - Creates an empty `ExprBracketLevels` to visit a program or a function with.
 
 ### Type generation
 

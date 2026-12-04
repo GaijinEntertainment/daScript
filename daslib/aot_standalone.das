@@ -12,7 +12,6 @@ require daslib/ast_boost
 require daslib/templates_boost
 require daslib/functional
 
-require daslib/ast_print_flags
 require daslib/aot_constants
 require daslib/aot_cpp
 require daslib/c_api_header
@@ -335,6 +334,13 @@ class StandaloneContextGen : CppAot {
         solidContext = program.policies.solid_context || (program._options |> find_arg("solid_context") ?as tBool ?? false);
         fixedGlobalOffsets = solidContext;
         helper.cross_platform = cp;
+        brackets = new_bracket_levels()
+        make_visitor(*brackets) $(brackets_adapter) {
+            visit(program_, brackets_adapter)
+            for (fn in foreign) {
+                visit(fn, brackets_adapter)
+            }
+        }
     }
 
     used_functions : table<string>;
@@ -506,6 +512,7 @@ def genStandaloneSrc(var program : ProgramPtr;
             writeGlobalVarInfos(gen.helper, globalInfos, tw)
             unsafe {
                 delete gen.collector
+                delete_bracket_levels(gen.brackets)
                 delete gen
             }
         }
@@ -597,16 +604,7 @@ def private prepareProgramForEmission(var program : ProgramPtr) : BlockVariableC
     checkAllUsedFunctionsCanAot(program)
     var foreign <- foreignUsedFunctions(program, false)
 
-
-    var flags = new SetPrinterFlags();
-    make_visitor(*flags) $(flags_adapter) {
-        visit(program, flags_adapter)
-        for (fn in foreign) {
-            visit(fn, flags_adapter)
-        }
-    }
     unsafe {
-        delete flags
         delete noAotMarker
     }
 
