@@ -366,7 +366,7 @@ namespace das {
         AstSerializer & serializeModule ( Module & module, bool already_exists );
 
         static constexpr uint32_t getVersion () {
-            return 309;   // 309: relaxed_void_pointer policy
+            return 310;   // 310: wide vectors take scalar and compound operators
         }
 
         void serializeProgram ( ProgramPtr program, ModuleGroup & libGroup ) noexcept;

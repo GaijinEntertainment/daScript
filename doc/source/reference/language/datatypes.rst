@@ -86,17 +86,19 @@ takes one scalar per lane; a scalar of another numeric type is cast to the lane 
 (``vint8(f8)``, ``vfloat16(u16)``), and so does a small-lane vector of the same lane count
 (``vint8(s8)``, ``byte16(i16)``, ``byte16_sat(i16)``, ``half8(f8)``). ``v[i]`` reads and writes
 one lane.
-Two wide vectors of one type support ``+ - * /``, unary minus, ``==`` and ``!=``, and integer
-lanes also ``& | ^`` and ``<< >>`` by a scalar count. Integer lanes
+Two wide vectors of one type support ``+ - * /``, unary minus and plus, ``==`` and ``!=``, and
+integer lanes also ``& | ^`` and ``<< >>`` by a scalar count. A wide vector multiplies and
+divides with a scalar of its lane type in either order (``v * 2.0``, ``1.0 / v``), and every
+operator has its compound form (``+=``, ``*= 2.0``, ``&=``, ``<<=``). Integer lanes
 wrap, and an integer division by zero panics. The ``math`` functions of ``float4``, ``int4``
 and ``uint4`` work on the wide types lane by lane (``sin``, ``sqrt``, ``min``, ``clamp``,
 ``mad``, ``floori``, ...), and ``dot``, ``hadd``, ``hmin``, ``hmax``, ``length``, ``distance``
-and ``normalize`` take all 8 or 16 lanes. Swizzles work as on other vectors and yield at
-most four lanes (``v.s7``, ``v.s7531``, ``v.lo`` of an 8-lane vector); the one wider result is
-the low or the high half of a 16-lane vector (``.lo``, ``.hi``, or the same eight lanes as
-digits), which is the 8-lane vector of the same lane type and can be stored into. There is no
-compound assignment, and arithmetic
-takes two wide vectors: ``v * 2.0`` does not compile. ``vfloat4``, ``vint4`` and ``vuint4`` are aliases of ``float4``,
+and ``normalize`` take all 8 or 16 lanes. Swizzles work as on other vectors (``v.s7``,
+``v.s7531``, ``v.lo`` of an 8-lane vector), and a swizzle that yields 8 or 16 lanes of
+``float``, ``int`` or ``uint`` is the wide vector of that lane type, whatever its source:
+``v8.s76543210``, ``f4.s01230123``, ``v16.hi``. The low or the high half of a 16-lane variable
+(``.lo``, ``.hi``, or the same eight lanes as digits) can be stored
+into. ``vfloat4``, ``vint4`` and ``vuint4`` are aliases of ``float4``,
 ``int4`` and ``uint4``, so code written over a lane count names all three widths alike.
 
 The JIT and AOT compile a function that uses wide vectors as they compile any other function.

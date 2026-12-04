@@ -2435,7 +2435,7 @@ namespace das
         switch ( bt ) {
             case Type::tFloat:
             case Type::tInt:
-            case Type::tUInt:       return dim>=2 && dim<=4;
+            case Type::tUInt:       return (dim>=2 && dim<=4) || dim==8 || dim==16;
             case Type::tFloat16:
             case Type::tInt16:
             case Type::tUInt16:     return dim==2 || dim==3 || dim==4 || dim==8;

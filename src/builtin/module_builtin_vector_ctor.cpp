@@ -668,14 +668,12 @@ addFunction ( (new BuiltInFn<SimNode_WVecCtor<VTYPE,ETYPE,16>,const VTYPE,ETYPE,
         // families: per-lane <<//>> by a scalar count (masked to lane width; signed >> is
         // arithmetic), bitwise & | ^, and the five compound assigns — the JIT overrides all
         // of them with native vector IR
-#define ADD_SVEC_BITOPS_VALUE(VTYPE,ETYPE) \
+#define ADD_SVEC_BITOPS(VTYPE,ETYPE) \
     addExternInline<DAS_BIND_FUN((das_sv_shr<VTYPE,ETYPE>))>(*this, lib, ">>", SideEffects::none, "das_sv_shr<" #VTYPE "," #ETYPE ">")->args({"v","count"}); \
     addExternInline<DAS_BIND_FUN((das_sv_shl<VTYPE,ETYPE>))>(*this, lib, "<<", SideEffects::none, "das_sv_shl<" #VTYPE "," #ETYPE ">")->args({"v","count"}); \
     addExternInline<DAS_BIND_FUN((das_sv_and<VTYPE>))>(*this, lib, "&", SideEffects::none, "das_sv_and<" #VTYPE ">")->args({"a","b"}); \
     addExternInline<DAS_BIND_FUN((das_sv_or<VTYPE>))>(*this, lib, "|", SideEffects::none, "das_sv_or<" #VTYPE ">")->args({"a","b"}); \
-    addExternInline<DAS_BIND_FUN((das_sv_xor<VTYPE>))>(*this, lib, "^", SideEffects::none, "das_sv_xor<" #VTYPE ">")->args({"a","b"});
-#define ADD_SVEC_BITOPS(VTYPE,ETYPE) \
-    ADD_SVEC_BITOPS_VALUE(VTYPE,ETYPE) \
+    addExternInline<DAS_BIND_FUN((das_sv_xor<VTYPE>))>(*this, lib, "^", SideEffects::none, "das_sv_xor<" #VTYPE ">")->args({"a","b"}); \
     addExternInline<DAS_BIND_FUN((das_sv_set_shr<VTYPE,ETYPE>))>(*this, lib, ">>=", SideEffects::modifyArgument, "das_sv_set_shr<" #VTYPE "," #ETYPE ">")->args({"v","count"}); \
     addExternInline<DAS_BIND_FUN((das_sv_set_shl<VTYPE,ETYPE>))>(*this, lib, "<<=", SideEffects::modifyArgument, "das_sv_set_shl<" #VTYPE "," #ETYPE ">")->args({"v","count"}); \
     addExternInline<DAS_BIND_FUN((das_sv_set_and<VTYPE>))>(*this, lib, "&=", SideEffects::modifyArgument, "das_sv_set_and<" #VTYPE ">")->args({"a","b"}); \
@@ -701,12 +699,11 @@ addFunction ( (new BuiltInFn<SimNode_WVecCtor<VTYPE,ETYPE,16>,const VTYPE,ETYPE,
         ADD_SVEC_BITOPS(ushort8, uint16_t);
 
         // include/daScript/simulate/ARCHITECTURE_WIDE_EXTERNS.md#wide-externs
-        ADD_SVEC_BITOPS_VALUE(vint8, int32_t);
-        ADD_SVEC_BITOPS_VALUE(vint16, int32_t);
-        ADD_SVEC_BITOPS_VALUE(vuint8, uint32_t);
-        ADD_SVEC_BITOPS_VALUE(vuint16, uint32_t);
+        ADD_SVEC_BITOPS(vint8, int32_t);
+        ADD_SVEC_BITOPS(vint16, int32_t);
+        ADD_SVEC_BITOPS(vuint8, uint32_t);
+        ADD_SVEC_BITOPS(vuint16, uint32_t);
 #undef ADD_SVEC_BITOPS
-#undef ADD_SVEC_BITOPS_VALUE
 #undef ADD_SVEC_CVT
 #undef ADD_SVEC_CVT_SAT
 #undef ADD_WVEC_FAMILY_8

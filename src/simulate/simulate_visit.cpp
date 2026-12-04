@@ -815,15 +815,23 @@ namespace das {
         V_END();
     }
 
-    SimNode * SimNode_SwizzleWideToWide::visit ( SimVisitor & vis ) {
+    SimNode * SimNode_SwizzleWideToWide::visitPicked ( SimVisitor & vis, const char * op ) {
         const char * hex = "0123456789abcdef";
         char lanes[17] = { 0 };
         for ( int i=0; i!=count; ++i ) lanes[i] = hex[fields[i]];
         V_BEGIN();
-        V_OP(SwizzleWideToWide);
+        vis.op(op);
         V_SUB(value);
         V_ARG(lanes);
         V_END();
+    }
+
+    SimNode * SimNode_SwizzleWideToWide::visit ( SimVisitor & vis ) {
+        return visitPicked(vis, "SwizzleWideToWide");
+    }
+
+    SimNode * SimNode_SwizzleVecToWide::visit ( SimVisitor & vis ) {
+        return visitPicked(vis, "SwizzleVecToWide");
     }
 
     SimNode * SimNode_InvokeWide::visit ( SimVisitor & vis ) {

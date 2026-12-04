@@ -981,6 +981,41 @@ namespace  das {
 #undef DAS_WIDE_POLICY_OP2
 
     template <typename ET, int N> struct SimPolicy<wvec<ET,N>> : SimPolicy_Wide<ET,N> {};
+
+    // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-operations
+    template <typename WT>
+    using wide_scalar = typename wide_lane<WT>::type;
+
+    template <typename WT>
+    using wide_lanes_op = void (*) ( wide_scalar<WT> *, const wide_scalar<WT> *, int, Context &, LineInfo * );
+
+    template <typename WT>
+    constexpr int wide_lane_count () { return int(sizeof(WT) / sizeof(wide_scalar<WT>)); }
+
+    template <typename WT, wide_lanes_op<WT> op>
+    __forceinline WT wide_op_scalar ( WT a, wide_scalar<WT> s, Context * context, LineInfoArg * at ) {
+        WT b(s);
+        op(a.s, b.s, wide_lane_count<WT>(), *context, at);
+        return a;
+    }
+
+    template <typename WT, wide_lanes_op<WT> op>
+    __forceinline WT wide_scalar_op ( wide_scalar<WT> s, WT b, Context * context, LineInfoArg * at ) {
+        WT a(s);
+        op(a.s, b.s, wide_lane_count<WT>(), *context, at);
+        return a;
+    }
+
+    template <typename WT, wide_lanes_op<WT> op>
+    __forceinline void wide_set_op ( WT & a, WT b, Context * context, LineInfoArg * at ) {
+        op(a.s, b.s, wide_lane_count<WT>(), *context, at);
+    }
+
+    template <typename WT, wide_lanes_op<WT> op>
+    __forceinline void wide_set_op_scalar ( WT & a, wide_scalar<WT> s, Context * context, LineInfoArg * at ) {
+        WT b(s);
+        op(a.s, b.s, wide_lane_count<WT>(), *context, at);
+    }
     template <> struct SimPolicy<char *> : SimPolicy_String {};
 
 }

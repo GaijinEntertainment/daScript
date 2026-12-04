@@ -2007,6 +2007,7 @@ class public CppAot : AstVisitor {
     def override visitExprOp1(var that : ExprOp1?) : ExpressionPtr {
         if (!that.func.flags.builtIn || that.func.flags.callBased) {
             CallFunc_visitCallArg(that, that.subexpr, true);
+            writeOperatorFakeArguments(that.func, 1)
             CallFunc_visit(that);
             that.arguments.clear();
         } elif (isOpPolicy1(that)) {
@@ -2222,6 +2223,16 @@ class public CppAot : AstVisitor {
             write(*ss, " {plainOp2Text(that)} ");
         }
     }
+    def writeOperatorFakeArguments(fn : Function?; operands : int) {
+        for (ai in range(operands, length(fn.arguments))) {
+            assume bt = fn.arguments[ai]._type.baseType
+            if (bt == Type.fakeContext) {
+                write(*ss, ",{AOT_FAKE_CONTEXT}")
+            } elif (bt == Type.fakeLineInfo) {
+                write(*ss, ",{AOT_FAKE_LINE_INFO}")
+            }
+        }
+    }
     def override visitExprOp2(var that : ExprOp2?) : ExpressionPtr {
         if (needsOrderedOperands(that)) {
             write(*ss, "; \})");
@@ -2232,6 +2243,7 @@ class public CppAot : AstVisitor {
         }
         if (!that.func.flags.builtIn || that.func.flags.callBased) {
             CallFunc_visitCallArg(that, that.right, true);
+            writeOperatorFakeArguments(that.func, 2)
             CallFunc_visit(that);
         } elif (isOpPolicy2(that)) {
             assume pt = opPolicyBase(that);
@@ -2651,11 +2663,11 @@ class public CppAot : AstVisitor {
         return that;
     }
     def override visitExprFakeContext(var c : ExprFakeContext?) : ExpressionPtr {
-        write(*ss, "__context__");
+        write(*ss, AOT_FAKE_CONTEXT);
         return c;
     }
     def override visitExprFakeLineInfo(var c : ExprFakeLineInfo?) : ExpressionPtr {
-        write(*ss, "((LineInfoArg *)(&LineInfo::g_LineInfoNULL))");
+        write(*ss, AOT_FAKE_LINE_INFO);
         return c;
     }
     def override visitExprConstPtr(var c : ExprConstPtr?) : ExpressionPtr {
@@ -2962,11 +2974,15 @@ class public CppAot : AstVisitor {
     }
     def is_lattice_elem(t : Type) : bool =>
         t == Type.tFloat16 || t == Type.tInt16 || t == Type.tUInt16 || t == Type.tInt8 || t == Type.tUInt8
-    def swizzles_by_element(srcT : TypeDeclPtr) : bool =>
-        srcT.isVectorType && (is_lattice_elem(srcT.vectorBaseType) || srcT.isWideVectorType)
+    def swizzles_by_element(expr : ExprSwizzle?) : bool {
+        assume srcT = expr.value._type
+        return false if (!srcT.isVectorType)
+        return (is_lattice_elem(srcT.vectorBaseType) || srcT.isWideVectorType
+            || expr._type.isWideVectorType)
+    }
     def override preVisitExprSwizzle(expr : ExprSwizzle?) {
         assume srcT = expr.value._type
-        if (swizzles_by_element(srcT)) {
+        if (swizzles_by_element(expr)) {
             let et = das_to_cppString(srcT.vectorBaseType)
             let type_str = describeCppType(expr._type, DescribeConfig(skip_ref = true, cross_platform = cross_platform))
             if (expr._type.flags.ref) {
@@ -2977,6 +2993,9 @@ class public CppAot : AstVisitor {
                     .to_array()
                     ._fold()) |> join(",")
                 write(*ss, "das_swizzle_small<{type_str},{et},{field_str}>::swizzle(")
+            }
+            if (srcT.flags.aotAlias) {
+                write(*ss, "das_alias<{srcT.alias}>::from(");
             }
             return
         }
@@ -3023,7 +3042,7 @@ class public CppAot : AstVisitor {
         if (expr.value._type.flags.aotAlias) {
             write(*ss, ")");
         }
-        if (swizzles_by_element(expr.value._type)) {
+        if (swizzles_by_element(expr)) {
             write(*ss, ")");
             return expr;
         }
@@ -4858,6 +4877,8 @@ def public run_aot(prog : Program?; var pctx : Context?; cop : CodeOfPolicies) :
 }
 
 
+let AOT_FAKE_CONTEXT = "__context__"
+let AOT_FAKE_LINE_INFO = "((LineInfoArg *)(&LineInfo::g_LineInfoNULL))"
 let AOT_FUNC_BEGIN = "/*<<AOT_FUNC_BEGIN>>*/"
 let AOT_FUNC_END = "/*<<AOT_FUNC_END>>*/"
 
