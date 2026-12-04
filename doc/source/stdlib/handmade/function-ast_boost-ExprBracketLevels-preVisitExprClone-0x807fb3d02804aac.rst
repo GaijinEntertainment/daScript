@@ -1,0 +1,1 @@
+Marks the right side of a clone as bracket-free when the clone itself is.

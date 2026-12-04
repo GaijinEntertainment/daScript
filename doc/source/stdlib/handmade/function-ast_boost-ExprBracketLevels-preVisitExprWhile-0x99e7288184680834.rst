@@ -1,0 +1,1 @@
+Marks the condition of a ``while`` as bracket-free.

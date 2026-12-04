@@ -710,14 +710,6 @@ namespace das
             };
             uint32_t    flags = 0;
         };
-        union {
-            struct {
-                bool    topLevel :  1;
-                bool    argLevel : 1;
-                bool    bottomLevel : 1;
-            };
-            uint32_t    printFlags = 0;
-        };
     };
 
     struct ExprLooksLikeCall;
@@ -1729,7 +1721,6 @@ namespace das
         void visitModulesInOrder(Visitor & vis, bool visitGenerics = false);
         void visitModules(Visitor & vis, bool visitGenerics = false);
         void visit(Visitor & vis, bool visitGenerics = false, bool sortStructures = false);
-        void setPrintFlags();
         void aotCpp ( Context & context, TextWriter & logs, bool cross_platform = false );
         void registerAotCpp ( TextWriter & logs, Context & context, bool headers = true, bool allModules = false );
         void validateAotCpp ( TextWriter & logs, Context & context );

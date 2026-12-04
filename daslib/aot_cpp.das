@@ -11,7 +11,6 @@ require daslib/ast_boost
 require daslib/templates_boost
 require daslib/linq_boost
 
-require daslib/ast_print_flags
 require daslib/aot_constants
 require daslib/try_exits
 
@@ -1375,6 +1374,7 @@ class public CppAot : AstVisitor {
     helper : AotDebugInfoHelper ? = new AotDebugInfoHelper();
     program : ProgramPtr;
     @do_not_delete collector : BlockVariableCollector ? = new BlockVariableCollector();
+    @do_not_delete brackets : ExprBracketLevels ?
     aotPrefix : table<string>;
     temp_site_calls : table<uint64; bool>;
     @do_not_delete local_temp_names : table<Expression?; int>;
@@ -1397,8 +1397,7 @@ class public CppAot : AstVisitor {
     }
     def tabs() => build_string() $(writer) { write_chars(writer, ' ', 4 * tab); }
 
-    def noBracket(expr : ExpressionPtr) =>
-        expr.printFlags.topLevel || expr.printFlags.bottomLevel || expr.printFlags.argLevel
+    def noBracket(expr : ExpressionPtr) => no_bracket(brackets, expr)
     def override preVisitEnumeration(enu : EnumerationPtr) {
         if (enu.external) {
             write(*ss, "#if 0 // external enum\n");
@@ -1999,7 +1998,7 @@ class public CppAot : AstVisitor {
             if (that.op != "+++" && that.op != "---") {
                 write(*ss, that.op);
             }
-            if (!noBracket(that) && !that.subexpr.printFlags.bottomLevel) {
+            if (!noBracket(that) && !(that.subexpr is ExprVar)) {
                 write(*ss, "(");
             }
         }
@@ -2024,7 +2023,7 @@ class public CppAot : AstVisitor {
                     write(*ss, slice(op, 0, 2));
                 }
             }
-            if (!noBracket(that) && !that.subexpr.printFlags.bottomLevel) {
+            if (!noBracket(that) && !(that.subexpr is ExprVar)) {
                 write(*ss, ")");
             }
         }
@@ -4828,14 +4827,15 @@ def public run_aot(prog : Program?; var pctx : Context?; cop : CodeOfPolicies) :
                     visit(program, adapter_coll)
                 }
 
-                var flags = new SetPrinterFlags();
-                make_visitor(*flags) $(flags_adapter) {
-                    visit(program, flags_adapter)
+                var brackets = new_bracket_levels()
+                make_visitor(*brackets) $(brackets_adapter) {
+                    visit(program, brackets_adapter)
                 }
 
                 var cpp_aot = new CppAot(ss = unsafe(addr(tmp_writer)),
                                             program := program,
                                             collector = coll,
+                                            brackets = brackets,
                                             prologue = program._options |> find_arg("aot_prologue") ?as tBool ?? false ||
                                                     program.getDebugger,
                                             solidContext = program.policies.solid_context ||
@@ -4856,7 +4856,7 @@ def public run_aot(prog : Program?; var pctx : Context?; cop : CodeOfPolicies) :
                     delete cpp_aot.helper.helper
                     delete cpp_aot.collector
                     delete cpp_aot
-                    delete flags
+                    delete_bracket_levels(brackets)
                     delete marker_vis
                 }
                 fail_on_aot_emit_error(program)
@@ -4903,14 +4903,15 @@ def public run_aot_function(prog : Program?; var _pctx : Context?; cop : CodeOfP
                 visit(program, adapter_coll)
             }
 
-            var flags = new SetPrinterFlags();
-            make_visitor(*flags) $(flags_adapter) {
-                visit(program, flags_adapter)
+            var brackets = new_bracket_levels()
+            make_visitor(*brackets) $(brackets_adapter) {
+                visit(program, brackets_adapter)
             }
 
             var cpp_aot = new CppAot(ss = unsafe(addr(tmp_writer)),
                                         program := program,
                                         collector = coll,
+                                        brackets = brackets,
                                         prologue = program._options |> find_arg("aot_prologue") ?as tBool ?? false ||
                                                 program.getDebugger,
                                         solidContext = program.policies.solid_context ||
@@ -4933,7 +4934,7 @@ def public run_aot_function(prog : Program?; var _pctx : Context?; cop : CodeOfP
                 delete cpp_aot.helper.helper
                 delete cpp_aot.collector
                 delete cpp_aot
-                delete flags
+                delete_bracket_levels(brackets)
                 delete marker_vis
             }
             fail_on_aot_emit_error(program)

@@ -164,7 +164,6 @@ namespace das {
     TypeDeclPtr makeExprLetFlagsFlags();
     TypeDeclPtr makeExprGenFlagsFlags();
     TypeDeclPtr makeExprFlagsFlags();
-    TypeDeclPtr makeExprPrintFlagsFlags();
     TypeDeclPtr makeExprBlockFlags();
     TypeDeclPtr makeMakeFieldDeclFlags();
     TypeDeclPtr makeExprAtFlags();

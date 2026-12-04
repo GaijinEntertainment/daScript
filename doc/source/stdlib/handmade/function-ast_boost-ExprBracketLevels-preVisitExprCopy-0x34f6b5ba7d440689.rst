@@ -1,0 +1,1 @@
+Marks the right side of a copy as bracket-free when the copy itself is.

@@ -1636,3 +1636,81 @@ def public find_temp_string_site(call : ExprCall?) : tuple<callee : Expression?;
     return no_site if (!keep_busy && call.func.name != "_temp_string_buffered")
     return (callee = call.arguments[0], keep_busy = keep_busy)
 }
+
+class ExprBracketLevels : AstVisitor {
+    //! Collects the expressions an infix emitter prints without brackets.
+    //! Visit a program or a function with it, then ask `no_bracket`.
+    @do_not_delete bracketFree : table<Expression?>
+
+    def mark(expr : Expression?) {
+        //! Records `expr` as printed without brackets.
+        bracketFree |> insert(expr)
+    }
+
+    def override preVisitExprBlockExpression(block1 : ExprBlock?; var expr : ExpressionPtr) {
+        mark(expr)
+    }
+
+    def override preVisitExprNewArgument(call : ExprNew?; var expr : Expression?; last : bool) {
+        mark(expr)
+    }
+
+    def override preVisitExprCallArgument(call : ExprCall?; var expr : Expression?; last : bool) {
+        mark(expr)
+    }
+
+    def override preVisitExprLooksLikeCallArgument(call : ExprLooksLikeCall?; var expr : Expression?; last : bool) {
+        mark(expr)
+    }
+
+    def override preVisitExprIfThenElse(var expr : ExprIfThenElse?) {
+        mark(expr.cond)
+    }
+
+    def override preVisitExprWhile(var expr : ExprWhile?) {
+        mark(expr.cond)
+    }
+
+    def override preVisitExprReturn(var expr : ExprReturn?) {
+        mark(expr.subexpr) if (expr.subexpr != null)
+    }
+
+    def override preVisitExprCopy(var expr : ExprCopy?) {
+        mark(expr.right) if (bracketFree |> key_exists(expr))
+    }
+
+    def override preVisitExprClone(var expr : ExprClone?) {
+        mark(expr.right) if (bracketFree |> key_exists(expr))
+    }
+
+    def override preVisitExprVar(var expr : ExprVar?) {
+        mark(expr)
+    }
+
+    def override preVisitExprTypeInfo(var expr : ExprTypeInfo?) {
+        mark(expr.subexpr) if (expr.subexpr != null)
+    }
+
+    def override preVisitExprArrayComprehension(var expr : ExprArrayComprehension?) {
+        mark(expr.subexpr)
+        mark(expr.exprWhere) if (expr.exprWhere != null)
+    }
+}
+
+def public new_bracket_levels() : ExprBracketLevels? {
+    //! An empty table to visit with; `delete_bracket_levels` frees it.
+    return new ExprBracketLevels()
+}
+
+def public delete_bracket_levels(var levels : ExprBracketLevels?) {
+    //! Frees a table made by `new_bracket_levels`.
+    unsafe {
+        delete levels
+    }
+}
+
+def public no_bracket(levels : ExprBracketLevels?; expr : Expression?) : bool {
+    //! True when `expr` prints without brackets; with no `levels`,
+    //! every expression keeps its brackets.
+    return levels != null && levels.bracketFree |> key_exists(expr)
+}
