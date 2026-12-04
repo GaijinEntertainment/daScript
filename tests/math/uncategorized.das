@@ -51,3 +51,27 @@ def test_abs_of_unsigned(t : T?) {
     t |> equal(res.y, top64)
     t |> equal(res.v, uint4(top, 1u, top + 1u, 0xffffffffu))
 }
+
+[never_inline]
+def private unsigned_to_float(v2 : uint2; v3 : uint3;
+                              v4 : uint4) : tuple<a : float2; b : float3; c : float4> =>
+    (a = float2(v2), b = float3(v3), c = float4(v4))
+
+[never_inline]
+def private float_to_unsigned(v2 : float2; v3 : float3;
+                              v4 : float4) : tuple<a : uint2; b : uint3; c : uint4> =>
+    (a = uint2(v2), b = uint3(v3), c = uint4(v4))
+
+[test(description = "A uint vector with the top bit set converts to float as an unsigned value, and a float past 2^31 converts to uint, lane by lane as the scalar casts do, for 2, 3 and 4 lanes.")]
+def test_unsigned_vector_conversions(t : T?) {
+    let top = g_abs_top_bit + 256u
+    let big = float(top)
+    let f = unsigned_to_float(uint2(top, 1u), uint3(1u, top, 2u), uint4(3u, 4u, 5u, top))
+    t |> equal(f.a, float2(big, 1.0))
+    t |> equal(f.b, float3(1.0, big, 2.0))
+    t |> equal(f.c, float4(3.0, 4.0, 5.0, big))
+    let u = float_to_unsigned(float2(big, 1.0), float3(1.0, big, 2.0), float4(3.0, 4.0, 5.0, big))
+    t |> equal(u.a, uint2(top, 1u))
+    t |> equal(u.b, uint3(1u, top, 2u))
+    t |> equal(u.c, uint4(3u, 4u, 5u, top))
+}
