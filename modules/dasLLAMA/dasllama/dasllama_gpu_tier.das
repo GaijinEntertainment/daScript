@@ -596,6 +596,31 @@ def public rdec_ring_window(bytes : int64) {
     invoke(g_rdec_ring_window, bytes)
 }
 
+//! The ring filled from a ranked profile: the driver names every ranked expert once, the most picked first
+//! (`RdecRingSeedNoteFn`), and asks the fill at each token step (`RdecRingSeedRunFn`) - true where the ring ran one, which
+//! it does when it was made and after a prompt gave its window ends back
+typedef RdecRingSeedNoteFn = function<(l, e, woff1 : int64; f1 : int) : void>
+typedef RdecRingSeedRunFn = function<() : bool>
+
+[unused_argument(l, e, woff1, f1)]
+def rdec_ring_seed_note_none(l, e, woff1 : int64; f1 : int) {}
+
+def rdec_ring_seed_run_none : bool => false
+
+var private g_rdec_ring_seed_note = @@rdec_ring_seed_note_none
+var private g_rdec_ring_seed_run = @@rdec_ring_seed_run_none
+
+def public install_moe_gpu_resident_ring_seed(note : RdecRingSeedNoteFn; run : RdecRingSeedRunFn) {
+    g_rdec_ring_seed_note = note
+    g_rdec_ring_seed_run = run
+}
+
+def public rdec_ring_seed_note(l, e, woff1 : int64; f1 : int) {
+    invoke(g_rdec_ring_seed_note, l, e, woff1, f1)
+}
+
+def public rdec_ring_seed_run() : bool => invoke(g_rdec_ring_seed_run)
+
 def public rdec_ring_has(l, e, woff1 : int64; f1 : int) : bool => invoke(g_rdec_ring_has, l, e, woff1, f1)
 
 def public rdec_ring_offer(l, e, woff1 : int64; f1 : int; heat : float) : bool => invoke(g_rdec_ring_offer, l, e, woff1, f1, heat)

@@ -4771,6 +4771,9 @@ def private rdec_split_step(c : Config) : bool => g_rdec_experts_host || c.hyper
 def private rdec_token_split_host(t : Model; var s : Session; pos, cnt : int64; pick_only : bool; var logits : array<float>) : int64 {
     var picked = -1l
     with_host_experts(t, s) {
+        if (!empty(g_rdec_seed)) {
+            rdec_ring_seed_step(t)
+        }
         picked = rdec_token_split(g_rdec_x, g_rdec_cossin, t.config.hyper_conn ? s.ple_emb : g_rdec_no_side, pos, cnt, pick_only, logits, @@rdec_host_experts_step)
     }
     return picked
@@ -4969,6 +4972,7 @@ def private resident_hot_arm(t : Model; plan : ResidentPlan) {
     g_rdec_hot_slots = armed > 0l ? slots : 0l
     set_rdec_ring_interest_fn(@@rdec_ring_heat)
     set_rdec_after_launch_fn(@@rdec_ring_offers_run)
+    ring_seed_load(t)
     to_log(LOG_INFO, "dasLLAMA: resident driver - hot expert pool{ask}: {slots} slots on {armed} routed layers ({(armed > 0l ? slots * slot_bytes : 0l) >> 20l} MB); the host sums the picks outside it\n")
 }
 
@@ -5479,6 +5483,83 @@ struct private RdecRingPend {
 }
 
 var private g_rdec_ring_pend : RdecRingPend
+
+let private RING_SEED_MAGIC = 0x50525453u   //! the profile file's leading "STRP"
+let private RING_SEED_HEAT_TOP = 32.0       //! the heat DASLLAMA_GPU_RING_SEED_HEAT gives the profile's first expert; its last gets none
+
+var private g_rdec_seed : array<int>        //! DASLLAMA_GPU_RING_SEED's experts (layer x n_expert + expert), the most picked first
+var private g_rdec_seed_noted = false       //! ... the ring has been told them
+
+//! the ranked profile at `path` for a model of `nl` routed layers and `ne` experts; empty, with a warning, where the file
+//! is not one or is another model's
+[cold_path]
+def private ring_seed_read(path : string; nl, ne : int64) : array<int> {
+    var order : array<int>
+    fopen(path, "rb") $(f) {
+        if (f == null) {
+            to_log(LOG_WARNING, "dasLLAMA: resident driver - DASLLAMA_GPU_RING_SEED: cannot open '{path}' - the cache ring fills from decode's misses\n")
+            return
+        }
+        var hdr : array<uint>   //! the magic, the version, the layer count, the expert count, the slot count, the pair count
+        hdr |> resize(6)
+        if (long_fread(f, hdr) != 24l || hdr[0] != RING_SEED_MAGIC || hdr[1] != 1u || int64(hdr[2]) != nl || int64(hdr[3]) != ne) {
+            to_log(LOG_WARNING, "dasLLAMA: resident driver - DASLLAMA_GPU_RING_SEED: '{path}' is not this model's ranked profile ({hdr[2]} x {hdr[3]}, version {hdr[1]}; want {nl} x {ne}, version 1) - the cache ring fills from decode's misses\n")
+            return
+        }
+        let n = int(hdr[5])
+        var pairs : array<uint16>
+        pairs |> resize(n * 2)
+        if (long_fread(f, pairs) != int64(n) * 4l) {
+            to_log(LOG_WARNING, "dasLLAMA: resident driver - DASLLAMA_GPU_RING_SEED: '{path}' is short - the cache ring fills from decode's misses\n")
+            return
+        }
+        order |> reserve(n)
+        for (i in range(n)) {
+            let l = int(pairs[i * 2])
+            let e = int(pairs[i * 2 + 1])
+            if (int64(l) < nl && int64(e) < ne) {
+                order |> push(l * int(ne) + e)
+            }
+        }
+    }
+    return <- order
+}
+
+//! the profile read for the model being armed, where the knob names one
+[cold_path]
+def private ring_seed_load(t : Model) {
+    delete g_rdec_seed
+    g_rdec_seed_noted = false
+    return if (empty(g_env_gpu.gpu_ring_seed))
+    g_rdec_seed <- ring_seed_read(g_env_gpu.gpu_ring_seed, t.config.n_layers, t.config.n_expert)
+    if (!empty(g_rdec_seed)) {
+        to_log(LOG_INFO, "dasLLAMA: resident driver - the cache ring fills from the ranked profile '{g_env_gpu.gpu_ring_seed}' ({length(g_rdec_seed)} experts){g_env_gpu.gpu_ring_seed_heat ? ", which sets the experts' heat as well" : ""}\n")
+    }
+}
+
+//! The profile's part of a token command, ahead of its launch: the ring is told the ranked experts once, then asked to
+//! begin the fill it owes - at its making, and after a prompt. A fill under DASLLAMA_GPU_RING_SEED_HEAT sets every
+//! profiled expert's heat by its rank
+def private rdec_ring_seed_step(t : Model) {
+    let ne = int(t.config.n_expert)
+    if (!g_rdec_seed_noted) {
+        g_rdec_seed_noted = true
+        for (p in g_rdec_seed) {
+            let l = int64(p / ne)
+            if (rdec_ring_on(l)) {
+                rdec_ring_seed_note(l, int64(p % ne), t.we1_offs[l], resident_expert_fmts(t, l).f1)
+            }
+        }
+    }
+    return if (!rdec_ring_seed_run() || !g_env_gpu.gpu_ring_seed_heat)
+    let n = float(length(g_rdec_seed))
+    for (p, rank in g_rdec_seed, count()) {
+        let l = int64(p / ne)
+        if (rdec_ring_on(l)) {
+            g_rdec_hot[l].heat[p % ne] = RING_SEED_HEAT_TOP * (n - float(rank)) / n
+        }
+    }
+}
 
 //! RdecAfterLaunchFn: the kept offers handed to the ring and their copies fenced. Behind the next segment's launch the
 //! decode thread only waits, so the copy calls cost the step nothing; the ring reads what lands from a later step
@@ -6060,7 +6141,7 @@ def private rdec_stream_rows(t : Model; var s : Session; l, nrows : int64; on_de
     }
     lpt_order(s.moe_ord)
     let nreg = long_length(s.moe_ord)
-    if (on_device && gpu_hot_dma() && (rdec_hot_on(l) || rdec_ring_on(l))) {   // the sweep serves no pick off the pool; its picks still warm the pool's heat
+    if (on_device && gpu_hot_dma() && rdec_hot_on(l)) {   // the sweep serves no pick off the pool; its picks still warm the pool's heat. A ring layer's heat is decode's alone: a prompt's picks say little of the text that follows it
         rdec_hot_note(unsafe(g_rdec_hot[l]), unsafe(addr<int64 const?>(s.moe_idx_b[0])), nk, nrows)
     }
     let npool = on_device ? 0l : rdec_stream_pool_prefix(t, s, l, nrows, nreg)

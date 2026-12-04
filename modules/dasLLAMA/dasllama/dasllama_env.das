@@ -228,6 +228,12 @@ struct public GpuTierEnv {
     @clarg_doc = "Report the decode thread's time across the whole-model driver's token command on the CUDA home, split by what the thread was doing - the segments' launch calls, the waits for their ends, the routed layers' picks, the cache's split and offers, the hit chains' launch calls, the host's sum of the misses - as one `decode clock` line every 64 tokens (LOG_INFO): a token's parts in microseconds, which sum to its wall, and its segment, hit and miss counts. It traces nothing else, so the token's speed stands."
     gpu_dec_clock : bool = false
 
+    @clarg_doc = "A ranked expert profile the CUDA home's cache ring is filled from, at the load and after every prompt: a file of (layer, expert) pairs, the most picked first ('STRP', version 1 - the layer count, the expert count, the pair count twice, then two 16-bit numbers a pair). The experts already in the ring that the profile ranks inside the ring's room stay, the rest leave, and the missing ones land in rank order. Unset: the ring fills from decode's misses alone."
+    gpu_ring_seed : string = ""
+
+    @clarg_doc = "With DASLLAMA_GPU_RING_SEED: every fill of the ring from the profile also sets each expert's pick heat from its rank, so the ring keeps a profiled expert against a miss until the picks of the running text outweigh the profile."
+    gpu_ring_seed_heat : bool = false
+
     @clarg_doc = "Record the routed picks of every layer's host expert step under the whole-model driver - a layer, its rows, k expert ids and weights a row, in serving order - and write them to this file when the model drops: the hot expert pool's policy experiments replay the trace offline (harness/hot_pool_sim.das). Unset: no trace."
     moe_trace : string = ""
 }

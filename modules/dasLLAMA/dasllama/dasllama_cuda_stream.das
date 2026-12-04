@@ -430,6 +430,18 @@ struct private CxfRing {
     bev : array<void?>              //! ... their end events, a ring of `CXF_RING_BATCHES`
     poll_step : int64 = -1l         //! the step that last asked the events
     win_held : bool                 //! a prompt's window holds the rings' window ends
+    seed_due : bool                 //! the ring was made, or a prompt gave its window ends back: the profile's fill is owed
+    seed_order : array<int>         //! the profile's experts the ring has room for (group x nexp + expert), the most picked first
+    seed_target : array<bool>       //! [groups x nexp] ... the same as a set
+    seed_used : array<int64>        //! [lanes x 3] the bytes they take of a lane's quant rings
+    seed_full : array<bool>         //! a lane the profile already fills
+    seed_filling : bool             //! a fill is landing its experts, a few a step
+    seed_at : int                   //! ... the next of `seed_order` it looks at
+    seed_stop : array<bool>         //! ... a lane whose gap it has filled
+    seed_landed : int               //! ... the experts landed so far, their bytes, the steps taken, and its start
+    seed_bytes : int64
+    seed_steps : int
+    seed_t0 : int64
 }
 
 var private g_cring = CxfRing()
@@ -597,6 +609,7 @@ def private cring_make(budget : int64) {
     R.serial = 0l
     R.cur_g = -1
     R.on = true
+    R.seed_due = true
     var window = 0l
     for (sp in R.spans) {
         window += sp.len
@@ -607,6 +620,14 @@ def private cring_make(budget : int64) {
     to_log(LOG_INFO, "dasLLAMA cuda stream: the cache ring - {ring_bytes >> 20l} MB ({(ring_bytes - budget) >> 20l} of them the decode pool's): {length(R.lanes)} lanes, quant rings {quant >> 20l} MB in one block and scale planes {scales >> 20l} MB\n")
     for (L, li in R.lanes, count()) {
         to_log(LOG_INFO, "dasLLAMA cuda stream:   lane {li}: quant rings {L.full[0] >> 20l} + {L.full[1] >> 20l} + {L.full[2] >> 20l} MB (gate, up, down), scale units {L.ssb[0]}/{L.qg[0]}, {L.ssb[1]}/{L.qg[1]}, {L.ssb[2]}/{L.qg[2]} bytes\n")
+    }
+    if (g_env_gpu.gpu_prof) {   // the ring's shape as harness/hot_pool_sim.das reads it
+        for (L, li in R.lanes, count()) {
+            to_log(LOG_INFO, "ring geometry lane {li} full {L.full[0]} {L.full[1]} {L.full[2]} win {L.win[0]} {L.win[1]} {L.win[2]} low {L.win_low[0] ? 1 : 0} {L.win_low[1] ? 1 : 0} {L.win_low[2] ? 1 : 0} unit {L.unit[0]} {L.unit[1]} {L.unit[2]}\n")
+        }
+        for (g in range(length(R.lane_of_g))) {
+            to_log(LOG_INFO, "ring geometry group {g} lane {R.lane_of_g[g]} qlen {g_stream_stacks[g * 3].qlen} {g_stream_stacks[g * 3 + 1].qlen} {g_stream_stacks[g * 3 + 2].qlen}\n")
+        }
     }
 }
 
@@ -1034,6 +1055,7 @@ def cud_ring_window_release {
         }
     }
     R.win_held = false
+    R.seed_due = true
 }
 
 //! a routed layer's decode experts live in the cache ring, `bytes` of pool room joining it: said ahead of the ring's making
@@ -1064,6 +1086,9 @@ def private cring_group(l, woff1 : int64; f1 : int) : int {
         R.g_of_l[l] = stream_group_of(woff1, f1)
         if (R.g_of_l[l] >= 0) {
             R.l_of_g[R.g_of_l[l]] = int(l)
+        }
+        if (g_env_gpu.gpu_prof) {
+            to_log(LOG_INFO, "ring geometry layer {l} group {R.g_of_l[l]}\n")
         }
     }
     return R.g_of_l[l]
@@ -1165,6 +1190,157 @@ def cud_rdec_ring_offer(l, e, woff1 : int64; f1 : int; heat : float) : bool {
         }
     }
     return true
+}
+
+let private CXF_RING_SEED_STEP = 3      //! the profile's experts a token step lands: the bus's pace, so the copy calls never wait
+let private CXF_RING_SEED_FLIGHT = 56l  //! ... and none where this many copy batches are in flight
+
+//! RdecRingSeedNoteFn: expert `e` of layer `l` is the profile's next, the most picked first: it joins the fill's set while
+//! its lane's quant rings hold it beside the ones named before it
+def cud_rdec_ring_seed_note(l, e, woff1 : int64; f1 : int) {
+    cud_bind()
+    return if (!cxf_init())
+    cring_need()
+    var R & = unsafe(g_cring)
+    let g = cring_group(l, woff1, f1)
+    return if (g < 0)
+    if (empty(R.seed_target)) {
+        R.seed_target |> resize(length(R.run_of))
+        R.seed_used |> resize(length(R.lanes) * 3)
+        R.seed_full |> resize(length(R.lanes))
+    }
+    let lane = R.lane_of_g[g]
+    return if (R.seed_full[lane])
+    let L & = unsafe(R.lanes[lane])
+    var need : int64[3]
+    var fits = true
+    for (k in range(3)) {
+        return if (!stream_slot(g * 3 + k, e).present)
+        need[k] = (g_stream_stacks[g * 3 + k].qlen + L.unit[k] - 1l) / L.unit[k] * L.unit[k]
+        fits &&= R.seed_used[lane * 3 + k] + need[k] <= L.full[k]
+    }
+    if (!fits) {
+        R.seed_full[lane] = true
+        return
+    }
+    for (k in range(3)) {
+        R.seed_used[lane * 3 + k] += need[k]
+    }
+    let at = g * int(R.nexp) + int(e)
+    R.seed_target[at] = true
+    R.seed_order |> push(at)
+}
+
+//! whether `len` bytes a plane fit at `lane`'s write positions with every run staying where it is
+def private cring_gap_fits(lane : int; len : int64[3]) : bool {
+    let R & = unsafe(g_cring)
+    let L & = unsafe(R.lanes[lane])
+    for (k in range(3)) {
+        if (L.q_n == 0) {
+            return false if (len[k] > L.cap[k] - L.lo[k])
+            continue
+        }
+        let front = R.runs[L.q[L.q_at]].off[k]
+        let gap = L.head[k] > front ? max(L.cap[k] - L.head[k], front - L.lo[k]) : front - L.head[k]
+        return false if (len[k] + L.unit[k] > gap)
+    }
+    return true
+}
+
+//! decode's open copy batch closed: its runs are read once the batch's event fires
+def private cring_batch_close {
+    var R & = unsafe(g_cring)
+    R.batch++
+    cuda_event_record(R.bev[int(R.batch % int64(CXF_RING_BATCHES))], g_cud.copy.stream)
+    g_cxf.dma_open = false
+}
+
+//! RdecRingSeedRunFn: a fill from the profile begins where one is owed - asked ahead of a token command's launch, so no
+//! kernel reads the ring. A prompt's window ends go back to the ring. Every expert in the ring is taken off its lane's
+//! queue front in turn: one of the fill's set slides to the write position, any other leaves - the room left is one gap,
+//! which the token steps that follow fill (`cring_seed_more`)
+def cud_rdec_ring_seed_run : bool {
+    var R & = unsafe(g_cring)
+    return false if (!R.on || empty(R.seed_order) || (!R.seed_due && !R.win_held))
+    cud_bind()
+    cud_ring_window_release()
+    return false if (!R.seed_due)
+    R.seed_due = false
+    let t0 = ref_time_ticks()
+    if (g_cxf.dma_open) {
+        cring_batch_close()
+    }
+    var kept = 0
+    var gone = 0
+    for (li in range(length(R.lanes))) {
+        var experts = 0
+        for (i in range(R.lanes[li].q_n)) {
+            experts += R.runs[R.lanes[li].q[(R.lanes[li].q_at + i) % length(R.lanes[li].q)]].n
+        }
+        for (_i in range(experts)) {
+            cring_front_single(li)
+            let ri = cring_q_pop(li)
+            if (R.seed_target[R.runs[ri].g * int(R.nexp) + R.runs[ri].e0]) {
+                cring_slide(ri)
+                R.runs[ri].batch = R.batch + 1l
+                kept++
+            } else {
+                cring_evict(ri)
+                gone++
+            }
+        }
+    }
+    cring_batch_close()
+    R.seed_filling = true
+    R.seed_at = 0
+    R.seed_landed = 0
+    R.seed_bytes = 0l
+    R.seed_steps = 0
+    R.seed_t0 = ref_time_ticks()
+    R.seed_stop |> clear()
+    R.seed_stop |> resize(length(R.lanes))
+    to_log(LOG_INFO, "dasLLAMA cuda stream: a fill from the profile begins - {kept} experts stay, {gone} leave, {get_time_usec(t0)} us of the decode thread\n")
+    return true
+}
+
+//! a token step's share of the running fill: the next `CXF_RING_SEED_STEP` of the set's experts not in the ring land in
+//! their lanes' gaps, in the step's copy batch; the fill ends with the set, or where every lane's gap is full
+def private cring_seed_more {
+    var R & = unsafe(g_cring)
+    R.seed_steps++
+    R.poll_step = -1l
+    cring_poll()
+    return if (R.batch - R.batch_done >= CXF_RING_SEED_FLIGHT)
+    var landed = 0
+    while (landed < CXF_RING_SEED_STEP && R.seed_at < length(R.seed_order)) {
+        let at = R.seed_order[length(R.seed_order) - 1 - R.seed_at]   //! the least picked first: the ring's oldest runs leave first
+        R.seed_at++
+        continue if (R.run_of[at] >= 0)
+        let g = at / int(R.nexp)
+        let lane = R.lane_of_g[g]
+        continue if (R.seed_stop[lane])
+        var len : int64[3]
+        for (k in range(3)) {
+            len[k] = g_stream_stacks[g * 3 + k].qlen
+        }
+        if (!cring_gap_fits(lane, len)) {
+            R.seed_stop[lane] = true
+            continue
+        }
+        verify(cring_room(lane, len, "a profile expert of group {g}"), "dasLLAMA cuda stream: the ring's gap holds a profile expert")
+        let ri = cring_land_at(g, int64(at % int(R.nexp)), 1l, len)
+        R.runs[ri].batch = R.batch + 1l
+        R.seed_bytes += len[0] + len[1] + len[2]
+        R.seed_landed++
+        landed++
+    }
+    if (landed > 0) {
+        g_cxf.dma_open = true
+    }
+    if (R.seed_at >= length(R.seed_order)) {
+        R.seed_filling = false
+        to_log(LOG_INFO, "dasLLAMA cuda stream: the fill from the profile ended - {R.seed_landed} experts landed ({R.seed_bytes >> 20l} MB) over {R.seed_steps} token steps and {get_time_usec(R.seed_t0) / 1000} ms; {cring_runs()} runs in the ring\n")
+    }
 }
 
 //! Experts [e0, e0 + n) of group `g` land at its lane's write positions as one run, the newest (`cring_room` makes the room)
@@ -2136,6 +2312,9 @@ def cud_rdec_hot_dma(l, slot, e, woff1 : int64; f1 : int) : bool {
 def cud_rdec_hot_dma_flush(l : int64) {
     cud_bind()
     g_cring.step++
+    if (g_cring.seed_filling) {
+        cring_seed_more()
+    }
     return if (!g_cxf.dma_open)
     if (g_cring.on && g_cxf.ring_pool_layers > 0l) {   // the ring's landings ride the copy stream unwaited: the batch's event says when its runs may be read
         g_cring.batch++
