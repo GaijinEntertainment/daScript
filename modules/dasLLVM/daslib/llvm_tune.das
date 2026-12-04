@@ -1419,7 +1419,7 @@ struct TuneScopeStatus {
     //! copies, so a caller in another macro module reads an empty bank. Deduped by name.
 def tune_scopes_status(prog : Program?; view : TuneView) : array<TuneScopeStatus> {
     var found <- declared_scopes(prog)
-    // pass 2: each scope's demanded kernels across its declaring + covers= modules
+    // each scope's demanded kernels, declaring + covers= modules
     var rows : array<TuneScopeStatus>
     rows |> reserve(length(found))
     let mpath = tune_manifest_path()
@@ -1432,43 +1432,69 @@ def tune_scopes_status(prog : Program?; view : TuneView) : array<TuneScopeStatus
     return <- rows
 }
 
-// pass 1: the declared scopes (name, tuner, covers, version pin) off the [tune_scope] annotations, deduped by name
-def private declared_scopes(prog : Program?) : array<TuneScope> {
-    var found : array<TuneScope>
-    var seen : table<string>
+//! One `[tune_scope]`'s record off its annotation arguments, for the
+//! apply and the AST walk alike; `verr` names an unresolved pin.
+def private scope_of_annotation(args : AnnotationArgumentList; declFile, modName : string;
+                                prog : Program?; var verr : string&) : TuneScope {
+    var sc = TuneScope(modName = modName, manifestPath = tune_manifest_path())
+    let nv = find_arg(args, "name")
+    if (nv is tString) { sc.scopeName = nv as tString }
+    let tv = find_arg(args, "tuner")
+    if (tv is tString) { sc.tunerPath = resolve_decl_path(declFile, tv as tString) }
+    let cv = find_arg(args, "covers")
+    if (cv is tString) { sc.covers = cv as tString }
+    let dv = find_arg(args, "defaults")
+    if (dv is tString) { sc.defaultsPath = resolve_decl_path(declFile, dv as tString) }
+    let vv = find_arg(args, "version_of")
+    if (vv is tString) {
+        var keyOverride = ""
+        let kov = find_arg(args, "version_key")
+        if (kov is tString) { keyOverride = kov as tString }
+        resolve_version_of(prog, vv as tString, keyOverride,
+            sc.versionKey, sc.versionExpected, verr)
+    }
+    return sc
+}
+
+// every named [tune_scope] on the AST, in the program's module order
+def private for_each_declared_scope(prog : Program?;
+                                    blk : block<(sc : TuneScope) : void>) {
     prog |> for_each_module() $(mod) {
         mod |> for_each_structure() $(st) {
             for (ann in st.annotations) {
-                if (ann.annotation.name == "tune_scope") {
-                    var sc = TuneScope(modName = "{mod.name}")
-                    let nv = find_arg(ann.arguments, "name")
-                    if (nv is tString) { sc.scopeName = nv as tString }
-                    let tv = find_arg(ann.arguments, "tuner")
-                    if (tv is tString) {
-                        sc.tunerPath = resolve_decl_path("{st.at.fileInfo.name}", tv as tString)
-                    }
-                    let cv = find_arg(ann.arguments, "covers")
-                    if (cv is tString) { sc.covers = cv as tString }
-                    let vv = find_arg(ann.arguments, "version_of")
-                    if (vv is tString) {
-                        var keyOverride = ""
-                        let kov = find_arg(ann.arguments, "version_key")
-                        if (kov is tString) { keyOverride = kov as tString }
-                        var verr = ""
-                        // a bad spec already failed the library compile; a miss here just unpins
-                        resolve_version_of(prog, vv as tString, keyOverride,
-                            sc.versionKey, sc.versionExpected, verr)
-                    }
-                    if (!empty(sc.scopeName) && !(seen |> key_exists(sc.scopeName))) {
-                        seen |> insert(sc.scopeName)
-                        found |> push(sc)
-                    }
+                continue if (ann.annotation.name != "tune_scope")
+                // a bad spec failed the library compile; a miss here unpins
+                var verr = ""
+                let sc = scope_of_annotation(ann.arguments, "{st.at.fileInfo.name}",
+                    "{mod.name}", prog, verr)
+                if (!empty(sc.scopeName)) {
+                    invoke(blk, sc)
                 }
             }
         }
     }
+}
+
+// the declared scopes, one per scope name
+def private declared_scopes(prog : Program?) : array<TuneScope> {
+    var found : array<TuneScope>
+    var seen : table<string>
+    for_each_declared_scope(prog) $(sc) {
+        if (!(seen |> key_exists(sc.scopeName))) {
+            seen |> insert(sc.scopeName)
+            found |> push(sc)
+        }
+    }
     delete seen
     return <- found
+}
+
+[arch(at = "../ARCHITECTURE_CPU_CLASSES.md#tune-scope-bank")]
+def private bank_declared_scopes(prog : Program?) {
+    return if (tune_aot_gate())
+    for_each_declared_scope(prog) $(sc) {
+        g_scopes[sc.modName] = sc
+    }
 }
 
 // one scope's status row: its demanded kernels, their fallback stamps, and under fat the
@@ -2475,52 +2501,26 @@ def tune_scope_apply(var st : StructurePtr; var _group : ModuleGroup;
         errors := "[tune_scope]: name=\"<scope name>\" is required"
         return false
     }
-    let sname = nv as tString
-    var tuner = ""
-    let tv = find_arg(args, "tuner")
-    if (tv is tString) {
-        tuner = resolve_decl_path(string(st.at.fileInfo.name), tv as tString)
+    var verr = ""
+    let sc = scope_of_annotation(args, string(st.at.fileInfo.name),
+        "{compiling_module().name}", get_ptr(compiling_program()), verr)
+    if (!empty(verr)) {
+        errors := "[tune_scope]: {verr}"
+        return false
     }
-    var covers = ""
-    let cv = find_arg(args, "covers")
-    if (cv is tString) {
-        covers = cv as tString
-    }
-    var versionKey = ""
-    var versionExpected = ""
-    let vv = find_arg(args, "version_of")
-    if (vv is tString) {
-        var keyOverride = ""
-        let kv = find_arg(args, "version_key")
-        if (kv is tString) {
-            keyOverride = kv as tString
-        }
-        var verr = ""
-        if (!resolve_version_of(get_ptr(compiling_program()), vv as tString, keyOverride, versionKey, versionExpected, verr)) {
-            errors := "[tune_scope]: {verr}"
-            return false
-        }
-    }
-    var defaults = ""
-    let dv = find_arg(args, "defaults")
-    if (dv is tString) {
-        defaults = resolve_decl_path(string(st.at.fileInfo.name), dv as tString)
-    }
-    if (!empty(defaults)) {
-        for (m in split(covers, ";")) {
+    if (!empty(sc.defaultsPath)) {
+        for (m in split(sc.covers, ";")) {
             continue if (empty(m))
             if (module_compiled(m)) {
-                errors := "[tune_scope] '{sname}': covers= module '{m}' compiled before this scope, so its kernels could not read the defaults profile - require this scope's module from '{m}'"
+                errors := ("[tune_scope] '{sc.scopeName}': covers= module '{m}' compiled before"
+                    + " this scope, so its kernels could not read the defaults profile"
+                    + " - require this scope's module from '{m}'")
                 return false
             }
         }
     }
     // overwrite, not error: shared-module macro state persists across compiles in one process
-    g_scopes["{compiling_module().name}"] = TuneScope(scopeName = sname,
-        modName = "{compiling_module().name}", covers = covers,
-        manifestPath = tune_manifest_path(), tunerPath = tuner,
-        versionKey = versionKey, versionExpected = versionExpected,
-        defaultsPath = defaults)
+    g_scopes[sc.modName] = sc
     return true
 }
 
@@ -3479,6 +3479,7 @@ def tune_policy_apply(var func : FunctionPtr; var _group : ModuleGroup;
     if (tune_policy_gated() && !exe_status_report()) {
         return true
     }
+    bank_declared_scopes(get_ptr(compiling_program()))
     var inscope view <- tune_view(tune_process_target())
     var errs = ""
     if (tune_exe_gate()) {
@@ -3527,7 +3528,9 @@ def private library_status_init(view : TuneView) : bool {
     //! `[tune_scope]` and no `[tune_policy]` acts as `missing = "auto"`
     //! (`skills/tune.md`). A root with no `main` never tunes.
 def tune_default_policy_apply(_prog : ProgramPtr; _mod : Module?) : bool {
-    return false if (is_in_completion() || !empty("{compiling_module().name}") || empty(g_scopes))
+    return false if (is_in_completion() || !empty("{compiling_module().name}"))
+    bank_declared_scopes(get_ptr(compiling_program()))
+    return false if (empty(g_scopes))
     announce_forced_file()
     let target = tune_process_target()
     // self-gates on a named file; covers exe and declared-policy roots
