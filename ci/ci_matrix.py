@@ -96,7 +96,8 @@ def extended_cells(nightly):
             dict(target="windows", architecture=64, role=role, runner="windows-latest", architecture_string="x64", **cmake)
             for role in ("all_core", "all_modules")
         ]
-    return [dict(role="core", **linux), dict(role="modules", **linux)]
+    return [dict(role="core", self_hosted_label="dasci", **linux),
+            dict(role="modules", self_hosted_label="dasci", **linux)]
 
 
 def main(argv):

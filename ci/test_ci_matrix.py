@@ -176,6 +176,12 @@ class ExtendedMatrix(unittest.TestCase):
                 self.assertTrue(cell.get("runner"), cell)
                 self.assertIn("architecture", cell, cell)
 
+    def test_only_the_per_pr_linux_cells_name_a_self_hosted_label(self):
+        for cell in ci_matrix.extended_cells(False):
+            self.assertEqual(cell.get("self_hosted_label"), "dasci", cell)
+        for cell in ci_matrix.extended_cells(True):
+            self.assertNotIn("self_hosted_label", cell, cell)
+
 
 class WorkflowShapes(unittest.TestCase):
     """The workflows consume the matrices through pre_job; the role split must leave every step
@@ -199,6 +205,36 @@ class WorkflowShapes(unittest.TestCase):
             text = self.read(name)
             self.assertFalse(re.search(r"^  schedule:", text, re.M), "%s carries a cron of its own" % name)
             self.assertFalse("uses: ./.github/workflows/nightly_issue.yml" in text, "%s files its own nightly issue" % name)
+
+    SELF_HOSTED_GUARD = ("(github.event_name != 'pull_request' || "
+                         "github.event.pull_request.head.repo.full_name == github.repository)")
+
+    def assert_self_hosted_routing(self, name):
+        # a fork's pull request runs its own workflow copy: outside code on a self-hosted runner
+        runs_on = re.findall(r"^    runs-on: (.*)$", self.read(name), re.M)
+        routed = [r for r in runs_on if "matrix.self_hosted_label" in r]
+        self.assertEqual(len(routed), 1, (name, runs_on))
+        self.assertIn("vars.DASCI_RUNNERS == 'on'", routed[0], name)
+        self.assertIn(self.SELF_HOSTED_GUARD, routed[0], name)
+        self.assertTrue(routed[0].rstrip().endswith("|| matrix.runner }}"), (name, routed[0]))
+
+    def test_extended_checks_routes_its_labelled_cells_off_forks_and_behind_the_switch(self):
+        self.assert_self_hosted_routing("extended_checks.yml")
+
+    def test_cache_steps_split_on_the_runner_kind(self):
+        # a GitHub cache step on a self-hosted runner moves gigabytes the runner's own disk already
+        # holds; a local-slot step on a hosted runner has no DASCI_CACHE to read or write
+        routed = [n for n in sorted(os.listdir(WORKFLOWS))
+                  if n.endswith(".yml") and "matrix.self_hosted_label" in self.read(n)]
+        self.assertTrue(routed)
+        for name in routed:
+            text = self.read(name)
+            for step in re.split(r"\n(?=    - )", text):
+                if "uses: actions/cache" in step:
+                    self.assertIn("runner.environment != 'self-hosted'", step, (name, step))
+                if "ci/local_slot.sh" in step:
+                    self.assertIn("runner.environment == 'self-hosted'", step, (name, step))
+            self.assertIn("ci/local_slot.sh save", text, name)
 
     def test_role_conditions_only_exclude(self):
         # `matrix.role == 'core'` would drop the step from the nightly `all` job; the only admitted

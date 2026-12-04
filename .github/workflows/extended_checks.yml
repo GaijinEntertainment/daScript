@@ -61,7 +61,7 @@ jobs:
       (github.event_name == 'schedule' && github.repository == 'GaijinEntertainment/daScript')
       || (github.event_name != 'schedule' && needs.pre_job.outputs.should_skip != 'true')
     name: "extended_checks (${{ matrix.target }}, ${{ matrix.role }})"
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ (matrix.self_hosted_label && vars.DASCI_RUNNERS == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(format('["self-hosted","{0}"]', matrix.self_hosted_label)) || matrix.runner }}
     timeout-minutes: 300
     # actions: write needed for `gh cache delete` in the sccache refresh step.
     permissions:
@@ -149,7 +149,7 @@ jobs:
     # happened: 6 cache entries for 2 keys, all PR-scoped, ~836MB of quota, and
     # every Windows job still missing and rebuilding openssl (8.5 min a run).
     - name: "Restore vcpkg + openssl"
-      if: runner.os == 'Windows'
+      if: runner.os == 'Windows' && runner.environment != 'self-hosted'
       uses: actions/cache/restore@v4
       with:
         # vcpkg.exe + ports/triplets/scripts + installed/<triplet>/openssl.
@@ -186,6 +186,11 @@ jobs:
         else
           echo "SCCACHE_CACHE_SIZE=1500M" >> $GITHUB_ENV
         fi
+        # DASCI_CACHE is the self-hosted runner's own disk; the repository's cache quota does not bound it.
+        if [ -n "${DASCI_CACHE:-}" ]; then
+          echo "SCCACHE_DIR=$DASCI_CACHE/sccache/extended-${{ matrix.target }}-${{ matrix.architecture }}" >> $GITHUB_ENV
+          echo "SCCACHE_CACHE_SIZE=20000M" >> $GITHUB_ENV
+        fi
     # Non-windows: the launcher exported via env also wraps the GLFW/libhv ExternalProject
     # sub-builds — harmless on gcc/clang. Windows passes it on the main configure only
     # (Build step), so the sub-builds keep plain cl.
@@ -194,10 +199,11 @@ jobs:
         echo "CMAKE_C_COMPILER_LAUNCHER=sccache" >> $GITHUB_ENV
         echo "CMAKE_CXX_COMPILER_LAUNCHER=sccache" >> $GITHUB_ENV
     # Stable per-config key in its own `sccache-extended-*` namespace so it never
-    # clobbers build.yml's slots. Every run restores; save only on master (delete
-    # first — GHA caches are immutable, so a plain save under an existing key is
-    # a no-op).
+    # clobbers build.yml's slots. Every hosted run restores; save only on master
+    # (delete first — GHA caches are immutable, so a plain save under an existing
+    # key is a no-op). A self-hosted run keeps its slot on its own disk instead.
     - name: "Restore sccache objects"
+      if: runner.environment != 'self-hosted'
       uses: actions/cache/restore@v4
       with:
         path: |
@@ -206,6 +212,14 @@ jobs:
           .cache/daslang/test_cache
         key: sccache-extended-${{ matrix.target }}-${{ matrix.architecture }}@${{ github.run_id }}
         restore-keys: sccache-extended-${{ matrix.target }}-${{ matrix.architecture }}@
+
+    # The role is in the path because the two roles run at the same time.
+    - name: "Restore local daslang caches"
+      if: runner.environment == 'self-hosted'
+      run: >-
+        bash ci/local_slot.sh restore
+        daslang/extended-${{ matrix.target }}-${{ matrix.architecture }}-${{ matrix.role }}
+        .cache/daslang/lint_cache .cache/daslang/test_cache
 
     - name: "Build: Daslang (Release)"
       run: |
@@ -273,7 +287,7 @@ jobs:
       run: python3 ci/ninja_log_report.py build/.ninja_log
 
     - name: "Save sccache objects"
-      if: ${{ !cancelled() && matrix.role != 'modules' && matrix.role != 'all_modules' && github.ref == 'refs/heads/master' }}
+      if: ${{ !cancelled() && matrix.role != 'modules' && matrix.role != 'all_modules' && github.ref == 'refs/heads/master' && runner.environment != 'self-hosted' }}
       uses: actions/cache/save@v4
       with:
         path: |
@@ -283,7 +297,7 @@ jobs:
         key: sccache-extended-${{ matrix.target }}-${{ matrix.architecture }}@${{ github.run_id }}
 
     - name: "Prune older sccache slots"
-      if: ${{ !cancelled() && matrix.role != 'modules' && matrix.role != 'all_modules' && github.ref == 'refs/heads/master' }}
+      if: ${{ !cancelled() && matrix.role != 'modules' && matrix.role != 'all_modules' && github.ref == 'refs/heads/master' && runner.environment != 'self-hosted' }}
       env:
         GH_TOKEN: ${{ github.token }}
         SCKEY: sccache-extended-${{ matrix.target }}-${{ matrix.architecture }}@
@@ -295,6 +309,15 @@ jobs:
           --jq 'sort_by(.createdAt) | reverse | .[1:] | .[].id' \
           | while read -r id; do gh cache delete "$id" -R ${{ github.repository }}; done
         true
+
+    # Every run writes: the runner's disk is not split by branch, so any run's save serves every
+    # later run, and no fork reaches this runner.
+    - name: "Save local daslang caches"
+      if: ${{ !cancelled() && runner.environment == 'self-hosted' }}
+      run: >-
+        bash ci/local_slot.sh save
+        daslang/extended-${{ matrix.target }}-${{ matrix.architecture }}-${{ matrix.role }}
+        .cache/daslang/lint_cache .cache/daslang/test_cache
 
     - name: "Runner info at the end"
       if: ${{ !cancelled() }}

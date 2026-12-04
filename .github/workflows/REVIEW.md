@@ -9,9 +9,9 @@ has one; a job that runs on a pull request only when the author opts in - a labe
 body - is not one. A per-PR check is a step or a matrix cell that a per-PR lane runs on such a pull
 request or push and that fails the lane when the tree or a published artifact is wrong; the job's
 trigger and the job-level keys that decide whether, where, and how long it runs - `if:`, `needs:`,
-`runs-on`, `timeout-minutes` - are part of every check the job runs. A provisioning step only
-prepares the runner and checks nothing - a checkout, a toolchain install, a version pin - and is not
-itself a per-PR check.
+`runs-on`, `timeout-minutes` - are part of every check the job runs. A provisioning step checks
+nothing - it prepares the runner or carries the job's state between runs: a checkout, a toolchain
+install, a version pin, a cache restore or save - and is not itself a per-PR check.
 
 **A diff that weakens a per-PR check is a defect: deleting it, a provisioning step it needs, or
 a step whose output its job's `if:` or matrix reads, while no per-PR lane still runs its cases,
@@ -68,7 +68,9 @@ on the PR's head commit.** A check that fails for a non-defect turns a green bra
 everyone.
 
 **A diff that changes a per-PR lane's trigger, path filter, `if:`, `needs:`, `runs-on`, or
-`timeout-minutes`, and leaves the lane running on that pull request, states in its PR body the
+`timeout-minutes`, or a step whose `if:` runs it only on a self-hosted runner
+(`runner.environment == 'self-hosted'`), and leaves the lane running on that pull request, states
+in its PR body the
 URL of the lane's green run on the PR's head commit.**
 
 **A step in `pages.yml` that names more than one id under `examples/games/` spells them as a
