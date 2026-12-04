@@ -124,6 +124,27 @@ namespace das {
         mutable uint32_t pendingCandidateCount = 0;
         mutable const Function * pendingCandidate = nullptr;
         das_hash_set<const Function *> pendingGenerics;
+        mutable das_hash_map<uint64_t, vector<Module *>> modulesNaming;
+        template <typename TT>
+        void forEachModuleNaming ( const string & moduleName, uint64_t hFuncName, TT && fn ) const {
+            if ( moduleName!="*" ) {
+                program->library.foreach(fn, moduleName);
+                return;
+            }
+            auto it = modulesNaming.find(hFuncName);
+            if ( it==modulesNaming.end() ) {
+                vector<Module *> mods;
+                program->library.foreach([&]( Module * mod ) -> bool {
+                    if ( mod==thisModule || mod->functionsByName.find(hFuncName) || mod->genericsByName.find(hFuncName) ) mods.push_back(mod);
+                    return true;
+                }, "*");
+                it = modulesNaming.emplace(hFuncName, das::move(mods)).first;
+            }
+            auto mods = it->second;
+            for ( auto mod : mods ) {
+                if ( !fn(mod) ) break;
+            }
+        }
 
     public:
         vector<FunctionPtr> extraFunctions;
