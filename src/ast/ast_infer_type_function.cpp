@@ -1270,7 +1270,7 @@ namespace das {
             auto initVar = static_cast<ExprVar *>(init)->variable;
             if ( initVar && initVar->generated ) return nullptr;
         }
-        if ( !program->library.hasFunctionOrGenericNamed(opName) ) return nullptr;
+        if ( !namedInLibrary(opName) ) return nullptr;
         MatchingFunctions generics;
         auto fns = getAssignFunc(opName, varType, init->type, generics);
         if ( fns.empty() && generics.empty() ) return nullptr;

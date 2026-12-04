@@ -1266,7 +1266,6 @@ namespace das
         fragile_hash<vector<Function*>>             functionsByName;    // all functions of the same name
         safebox<Function, FunctionPtr>              generics;           // mangled name 2 generic name
         fragile_hash<vector<Function*>>             genericsByName;     // all generics of the same name
-        uint64_t                                    nameGeneration = 0;
         mutable das_insert_only_map<string, ExprCallFactory>    callThis;
         das_insert_only_map<string, unique_ptr<TypeInfoMacro>>  typeInfoMacros;
         das_insert_only_map<uint64_t, uint64_t>             annotationData;
@@ -1431,14 +1430,10 @@ namespace das
         Module* getThisModule() const { return thisModule; }
         void reset();
         void renameModule ( Module * module, const string & newName );
-        bool hasFunctionOrGenericNamed ( const string & name ) const;
     protected:
         vector<Module *>                modules;
         safebox_map<Module *>           moduleLookupByHash;
         Module *                        thisModule = nullptr;
-        mutable das_hash_map<uint64_t, bool>    functionNameCache;
-        mutable uint64_t                functionNameCacheGeneration = 0;
-        mutable size_t                  functionNameCacheModuleCount = 0;
     };
 
     struct DAS_API ModuleGroupUserData {

@@ -98,8 +98,8 @@ An `ExprCopy` or `ExprMove` whose `no_promotion` flag is clear first looks for a
 named `=` or `<-` whose two parameters take the left type as a mutable reference and the right
 type, by the ordinary overload rules (`inferAssignOperator`); a match replaces the node with a
 call to it, and the built-in operation runs only when there is none. An `ExprClone` runs the
-same lookup for `clone`, the name `operator :=` declares. Each lookup starts with the module
-library's cached name probe (`hasFunctionOrGenericNamed`), so a program that declares no such
+same lookup for `clone`, the name `operator :=` declares. Each lookup starts with the
+pass's name probe (`namedInLibrary`), so a program that declares no such
 operator pays no temporary call per copy or move, and it does not run while either operand's
 type is still unresolved, void, or an expression type. While a candidate's own signature is
 unresolved the lookup is pending (`#pending-signature`): the pass reports it and is not the

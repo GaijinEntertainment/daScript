@@ -1122,7 +1122,7 @@ namespace das {
         return nullptr;
     }
     bool InferTypes::hasPropertyFunction(const string &propFnName) const {
-        return program->library.hasFunctionOrGenericNamed(propFnName);
+        return namedInLibrary(propFnName);
     }
     ExpressionPtr InferTypes::tryProperty(const PropertyProbe &probe, const LineInfo &at, ExpressionPtr value, ExpressionPtr right) {
         if (right)
