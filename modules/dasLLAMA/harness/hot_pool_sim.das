@@ -101,11 +101,20 @@ struct Args {
     @clarg_doc = "ring: the decode steps between an offer's landing and its first read"
     land_steps : int = 2
 
-    @clarg_doc = "ring: which older experts an offer leaves in the ring - heat (the ones hotter than the offer, moved ahead of the gap), none (first in, first out), all (the ring never drops an expert for an offer)"
+    @clarg_doc = "ring: which older experts an offer leaves in the ring - heat (the ones hotter than the offer, moved ahead of the gap), none (first in, first out), all (the ring never drops an expert for an offer), future (the ones the trace picks again sooner than the offered one: the ring's mechanics under a policy that knows the future), ideal (no ring: a cache of the ring's bytes that knows the future and drops the expert picked again last - the ceiling at this size, these offers a step and this landing delay)"
     keep : string = "heat"
 
     @clarg_doc = "ring: print a line every this many decode picks - the picks served and the experts landed since the last one, as the serving run's `hot expert pool:` lines count them (15360 there); 0 = none"
     series : int = 0
+
+    @clarg_doc = "ring: the half-life, in decode tokens, of the heat of an expert its layer's step did not pick: an unpicked expert cools every token (0 = the heat cools by --decay alone; --decay 0 turns the halvings off)"
+    cool : float = 0.0
+
+    @clarg_doc = "ring: the decode tokens ahead, inside the reply, a decision is judged by - a refused or dropped expert picked again in them, a landed or kept one never picked in them"
+    judge : int = 32
+
+    @clarg_doc = "ring: a decision this close to the reply's end is not judged for a pick that never came: its future is not in the trace"
+    judge_tail : int = 10
 }
 
 struct Rec {
@@ -292,9 +301,11 @@ def window_step(var L : Layer; ids : array<int>; n, rows : int) {
 }
 
 enum Keep {
-    heat   //! the shipped one: an older expert hotter than the offer moves ahead of the gap, a colder one leaves
-    none   //! first in, first out
-    all    //! an offer drops nothing: it lands in free room or not at all
+    heat     //! the shipped one: an older expert hotter than the offer moves ahead of the gap, a colder one leaves
+    none     //! first in, first out
+    all      //! an offer drops nothing: it lands in free room or not at all
+    future   //! an older expert the trace picks again sooner than the offered one moves ahead of the gap
+    ideal    //! no ring: the cache that knows the future (`run_ideal`)
 }
 
 //! a lane of the cache ring: three byte rings (gate, up, down), each with its window end
@@ -345,12 +356,90 @@ struct SimRing {
     win_lands, win_found, win_slides, win_bytes : int64
     meet_dev : array<int>   //! the device's expert count of each shared window, in the serving run's order
     meet_at : int
+    //! decode's decisions judged by the reply's next `--judge` tokens: how many, how many of them the trace calls wrong, and the picks at stake
+    j_ref, j_ref_wrong, j_ref_picks : int64       //! an offer refused; wrong = picked again
+    j_drop, j_drop_wrong, j_drop_picks : int64    //! an expert dropped for an offer; wrong = picked again
+    j_land, j_land_seen, j_land_wrong, j_land_picks : int64   //! an offer landed; wrong = never picked (of the ones far enough from the reply's end)
+    j_keep, j_keep_seen, j_keep_wrong : int64     //! an expert kept and moved; wrong = never picked
     ser_hits, ser_picks, ser_placed : int64   //! since the last `--series` line
 }
 
 var g_step = 0
 var g_keep = Keep.heat
 var g_slide_budget = 0l
+var g_tok = 0            //! the running decode token, counted from the trace's first
+var g_cur_l = 0          //! the layer whose step is running
+var g_offer_next = 0     //! --keep future: the token that next picks the offered expert
+var g_cool = 1.0         //! what an unpicked expert's heat is multiplied by a token
+
+//! the trace's decode picks ahead of the replay: each expert's tokens, and each token's reply end
+struct Future {
+    picks : array<array<int>>   //! [layers x ne] the decode tokens that pick the expert, ascending
+    cur : array<int>            //! [layers x ne] the first of them not behind the replay
+    seq_end : array<int>        //! [tokens] the last token of the token's reply
+}
+
+var g_fut = Future()
+
+def future_build(tr : Trace) {
+    g_fut.picks |> resize(tr.layers * tr.ne)
+    g_fut.cur |> resize(tr.layers * tr.ne)
+    var tok = -1
+    var first_routed = -1
+    var seq_start = 0
+    for (r in tr.recs) {
+        continue if (r.layer < 0)
+        if (r.rows != 1) {   // a prompt: the reply before it ended at `tok`
+            for (_t in range(seq_start, tok + 1)) {
+                g_fut.seq_end |> push(tok)
+            }
+            seq_start = tok + 1
+            continue
+        }
+        if (first_routed < 0) {
+            first_routed = r.layer
+        }
+        if (r.layer == first_routed) {
+            tok++
+        }
+        for (j in range(tr.k)) {
+            g_fut.picks[r.layer * tr.ne + r.ids[j]] |> push(tok)
+        }
+    }
+    for (_t in range(seq_start, tok + 1)) {
+        g_fut.seq_end |> push(tok)
+    }
+}
+
+//! the first decode token an expert of layer `l` can still be picked at: this token where its layer's step is ahead, the next otherwise
+def fut_from(l : int) : int => l > g_cur_l ? g_tok : g_tok + 1
+
+//! the next decode token at or after `from` that picks expert `key`; INT_MAX = none
+def fut_next(key, from : int) : int {
+    var c = g_fut.cur[key]
+    let n = length(g_fut.picks[key])
+    while (c < n && g_fut.picks[key][c] < from) {
+        c++
+    }
+    g_fut.cur[key] = c
+    return c < n ? g_fut.picks[key][c] : INT_MAX
+}
+
+//! the picks of expert `key` from token `from` through the judged tokens of the running reply
+def fut_picks(key, from : int) : int {
+    let last = min(g_tok + g_cfg.judge, g_fut.seq_end[g_tok])
+    fut_next(key, from)
+    var n = 0
+    var c = g_fut.cur[key]
+    while (c < length(g_fut.picks[key]) && g_fut.picks[key][c] <= last) {
+        n++
+        c++
+    }
+    return n
+}
+
+//! whether the reply runs far enough past the running token to judge a pick that never comes
+def fut_seen : bool => g_fut.seq_end[g_tok] - g_tok >= g_cfg.judge_tail
 
 def keep_of(word : string) : Keep {
     if (word == "heat") {
@@ -359,8 +448,12 @@ def keep_of(word : string) : Keep {
         return Keep.none
     } elif (word == "all") {
         return Keep.all
+    } elif (word == "future") {
+        return Keep.future
+    } elif (word == "ideal") {
+        return Keep.ideal
     }
-    panic("hot_pool_sim: --keep {word} is not heat, none or all")
+    panic("hot_pool_sim: --keep {word} is not heat, none, all, future or ideal")
 }
 
 def sim_q_n(L : SimLane) : int => length(L.q) - L.q_at
@@ -502,6 +595,9 @@ def sim_keeps(R : SimRing; g, e : int; heat : float) : bool {
         return false
     } elif (g_keep == Keep.all) {
         return true
+    } elif (g_keep == Keep.future) {
+        let l = R.l_of_g[g]
+        return fut_next(l * R.ne + e, fut_from(l)) <= g_offer_next
     }
     return R.heat[R.l_of_g[g] * R.ne + e] + g_cfg.gain > heat
 }
@@ -557,7 +653,16 @@ def sim_room_offer(var R : SimRing; lane : int; len : int64[3]; heat : float) : 
             R.slide_bytes += sim_slide(R, ri)
             R.slides++
             R.runs[ri].ready = g_step + g_cfg.land_steps
+            R.j_keep++
+            if (fut_seen()) {
+                R.j_keep_seen++
+                R.j_keep_wrong += fut_picks(R.l_of_g[front.g] * R.ne + front.e0, fut_from(R.l_of_g[front.g])) == 0 ? 1l : 0l
+            }
         } else {
+            let again = fut_picks(R.l_of_g[front.g] * R.ne + front.e0, fut_from(R.l_of_g[front.g]))
+            R.j_drop++
+            R.j_drop_wrong += again > 0 ? 1l : 0l
+            R.j_drop_picks += int64(again)
             sim_evict(R, sim_q_pop(L))
             R.evicted++
         }
@@ -645,16 +750,32 @@ def sim_release(var R : SimRing) {
 }
 
 def sim_note(var R : SimRing; l : int; ids : array<int>; n, rows : int) {
+    if (g_cool < 1.0 && rows == 1) {   // every expert cools, and a picked one gets its heat back with the pick
+        for (e in range(R.ne)) {
+            R.heat[l * R.ne + e] *= g_cool
+        }
+        for (j in range(n)) {
+            R.heat[l * R.ne + ids[j]] /= g_cool
+        }
+    }
     for (j in range(n)) {
         R.heat[l * R.ne + ids[j]]++
     }
     R.rows[l] += rows
-    if (R.rows[l] >= g_cfg.decay) {
+    if (g_cfg.decay > 0 && R.rows[l] >= g_cfg.decay) {
         R.rows[l] = 0
         for (e in range(R.ne)) {
             R.heat[l * R.ne + e] *= 0.5
         }
     }
+}
+
+//! what orders a step's misses for its offers: the heat, or under --keep future how soon the trace picks the expert again
+def sim_offer_score(R : SimRing; l, e : int) : float {
+    if (g_keep == Keep.future) {
+        return -float(fut_next(l * R.ne + e, g_tok + 1))
+    }
+    return R.heat[l * R.ne + e]
 }
 
 //! a decode step's picks of layer `l`: a hit is a run read from this step or before; the hottest misses are offered
@@ -694,9 +815,13 @@ def sim_decode_step(var R : SimRing; l : int; ids : array<int>; k : int; first :
     }
     for (_o in range(g_cfg.offers)) {
         var best = -1
+        var best_score = 0.0
         for (j in range(length(miss))) {
-            if (miss[j] >= 0 && (best < 0 || R.heat[l * R.ne + miss[j]] > R.heat[l * R.ne + miss[best]])) {
+            continue if (miss[j] < 0)
+            let score = sim_offer_score(R, l, miss[j])
+            if (best < 0 || score > best_score) {
                 best = j
+                best_score = score
             }
         }
         break if (best < 0)
@@ -706,7 +831,12 @@ def sim_decode_step(var R : SimRing; l : int; ids : array<int>; k : int; first :
             R.ser_placed++
             continue
         }
-        let heat = R.heat[l * R.ne + e]
+        let key = l * R.ne + e
+        if (g_keep == Keep.future) {
+            g_offer_next = fut_next(key, g_tok + 1)
+            continue if (g_offer_next == INT_MAX)   // never picked again: no offer
+        }
+        let heat = R.heat[key]
         R.offers++
         if (g_cfg.series > 0 && (R.offers & 1023l) == 0l) {
             var live = 0
@@ -715,14 +845,24 @@ def sim_decode_step(var R : SimRing; l : int; ids : array<int>; k : int; first :
             }
             print("  ring decode - {R.offers} offers, {R.landed} landed, {R.refused} refused, {R.slides + R.win_slides} slides; {live} runs in the ring\n")
         }
+        let again = fut_picks(key, g_tok + 1)
         if (!sim_would_fit(R, lane, len, heat) || !sim_room_offer(R, lane, len, heat)) {
             R.refused++
+            R.j_ref++
+            R.j_ref_wrong += again > 0 ? 1l : 0l
+            R.j_ref_picks += int64(again)
             continue
         }
         sim_land(R, g, e, 1, g_step + g_cfg.land_steps)
         R.landed++
         R.ser_placed++
         R.land_bytes += len[0] + len[1] + len[2]
+        R.j_land++
+        R.j_land_picks += int64(again)
+        if (fut_seen()) {
+            R.j_land_seen++
+            R.j_land_wrong += again == 0 ? 1l : 0l
+        }
     }
     delete miss
 }
@@ -900,9 +1040,8 @@ def best_fixed(tr : Trace; R : SimRing) : double {
     return double(served) * 100.0lf / double(max(total, 1l))
 }
 
-//! the trace through the cache ring, and its report
-def run_ring(tr : Trace; cfg : Args) : int {
-    var R = SimRing()
+//! the ring's shape and the trace's future, read for a run
+def ring_init(tr : Trace; cfg : Args; var R : SimRing) {
     R.ne = tr.ne
     R.g_of_l <- [for (l in range(tr.layers)); l]
     read_shape(cfg.ring_shape, R, tr.layers)
@@ -918,6 +1057,165 @@ def run_ring(tr : Trace; cfg : Args) : int {
     R.heat |> resize(tr.layers * tr.ne)
     R.rows |> resize(tr.layers)
     g_slide_budget = int64(cfg.slide_kb) * 1024l
+    g_cool = cfg.cool > 0.0 ? exp(-log(2.0) / cfg.cool) : 1.0
+    future_build(tr)
+}
+
+//! The cache that knows the future, at the ring's bytes: no ring, no order - an expert takes its bytes of its lane's three
+//! planes, a step offers the misses the trace picks again soonest, an offer drops the lane's experts picked again last while
+//! they are picked later than it, and reads from the next token. A prompt takes the window's bytes of every plane and lands
+//! nothing. What a cache of this size can serve under these offers a step and this landing delay
+def run_ideal(tr : Trace; cfg : Args) : int {
+    var R = SimRing()
+    ring_init(tr, cfg, R)
+    let lanes = length(R.lanes)
+    var used : array<int64>
+    used |> resize(lanes * 3)
+    var inside : array<bool>
+    inside |> resize(tr.layers * tr.ne)
+    var ready : array<int>
+    ready |> resize(tr.layers * tr.ne)
+    var members : array<array<int>>
+    members |> resize(lanes)
+    var held = false
+    var hits : int64[4]
+    var picks : int64[4]
+    var landed = 0l
+    var tokens = 0l
+    var first_routed = -1
+    var tok_seq = 0
+    for (r in tr.recs) {
+        continue if (r.layer < 0)
+        if (r.rows != 1) {
+            if (!held) {   // the prompt's window takes its bytes: the experts picked again last leave
+                held = true
+                tok_seq = 0
+                for (lane in range(lanes)) {
+                    while (true) {
+                        var over = false
+                        for (k in range(3)) {
+                            over ||= used[lane * 3 + k] > R.lanes[lane].full[k] - (cfg.no_window ? 0l : R.lanes[lane].win[k])
+                        }
+                        break if (!over || empty(members[lane]))
+                        var worst = 0
+                        var worst_next = -1
+                        for (i in range(length(members[lane]))) {
+                            let key = members[lane][i]
+                            let nx = fut_next(key, g_tok + 1)
+                            if (nx > worst_next) {
+                                worst = i
+                                worst_next = nx
+                            }
+                        }
+                        let key = members[lane][worst]
+                        let g = R.g_of_l[key / tr.ne]
+                        for (k in range(3)) {
+                            used[lane * 3 + k] -= R.qlen[g * 3 + k]
+                        }
+                        inside[key] = false
+                        members[lane] |> erase(worst)
+                    }
+                }
+            }
+            continue
+        }
+        held = false
+        if (first_routed < 0) {
+            first_routed = r.layer
+        }
+        if (r.layer == first_routed) {
+            tokens++
+            tok_seq++
+        }
+        g_tok = int(tokens) - 1
+        g_cur_l = r.layer
+        let l = r.layer
+        let g = R.g_of_l[l]
+        let lane = R.lane_of_g[g]
+        let bucket = tok_seq <= 64 ? 0 : (tok_seq <= 128 ? 1 : (tok_seq <= 256 ? 2 : 3))
+        var miss : array<int>
+        for (j in range(tr.k)) {
+            let key = l * tr.ne + r.ids[j]
+            if (inside[key] && ready[key] <= g_tok) {
+                hits[bucket]++
+            } elif (!inside[key]) {
+                miss |> push(key)
+            }
+        }
+        picks[bucket] += int64(tr.k)
+        for (_o in range(cfg.offers)) {
+            var best = -1
+            var best_next = INT_MAX
+            for (j in range(length(miss))) {
+                continue if (miss[j] < 0)
+                let nx = fut_next(miss[j], g_tok + 1)
+                if (nx < best_next) {
+                    best = j
+                    best_next = nx
+                }
+            }
+            break if (best < 0)
+            let key = miss[best]
+            miss[best] = -1
+            var fits = false
+            while (!fits) {
+                fits = true
+                for (k in range(3)) {
+                    fits &&= used[lane * 3 + k] + R.qlen[g * 3 + k] <= R.lanes[lane].full[k]
+                }
+                break if (fits || empty(members[lane]))
+                var worst = 0
+                var worst_next = -1
+                for (i in range(length(members[lane]))) {
+                    let other = members[lane][i]
+                    let nx = fut_next(other, fut_from(other / tr.ne))
+                    if (nx > worst_next) {
+                        worst = i
+                        worst_next = nx
+                    }
+                }
+                break if (worst_next <= best_next)   // every expert in the lane is picked again sooner
+                let other = members[lane][worst]
+                let og = R.g_of_l[other / tr.ne]
+                for (k in range(3)) {
+                    used[lane * 3 + k] -= R.qlen[og * 3 + k]
+                }
+                inside[other] = false
+                members[lane] |> erase(worst)
+            }
+            continue if (!fits)
+            for (k in range(3)) {
+                used[lane * 3 + k] += R.qlen[g * 3 + k]
+            }
+            inside[key] = true
+            ready[key] = g_tok + 1
+            members[lane] |> push(key)
+            landed++
+        }
+        delete miss
+    }
+    let all_hits = hits[0] + hits[1] + hits[2] + hits[3]
+    let all_picks = picks[0] + picks[1] + picks[2] + picks[3]
+    var names <- ["1-64", "65-128", "129-256", "later"]
+    let by = build_string() $(var w) {
+        for (b in range(4)) {
+            if (picks[b] > 0l) {
+                w |> write("{names[b]}: {double(hits[b]) * 100.0lf / double(picks[b]):.1f}%  ")
+            }
+        }
+    }
+    print("hot_pool_sim {cfg.trace}: {tr.layers} routed layers, {tr.ne} experts, k {tr.k}, {tokens} decode tokens\n")
+    print("  the cache that knows the future, at the ring's bytes, {cfg.offers} offers a layer's step, read from the next token{cfg.no_window ? ", the prompt's window outside it" : ""}\n")
+    print("  decode picks on the device: {all_hits} of {all_picks} ({double(all_hits) * 100.0lf / double(max(all_picks, 1l)):.1f}%)\n")
+    print("  by the token's place after its prompt: {by}\n")
+    print("  over the link, decode: {double(landed) / double(max(tokens, 1l)):.1f} landed a token\n")
+    return 0
+}
+
+//! the trace through the cache ring, and its report
+def run_ring(tr : Trace; cfg : Args) : int {
+    var R = SimRing()
+    ring_init(tr, cfg, R)
     var seqs = 0
     var tokens = 0l
     var first_routed = -1
@@ -932,6 +1230,8 @@ def run_ring(tr : Trace; cfg : Args) : int {
             }
             let first = r.layer == first_routed
             tokens += first ? 1l : 0l
+            g_tok = int(tokens) - 1
+            g_cur_l = r.layer
             sim_decode_step(R, r.layer, r.ids, tr.k, first)
         } else {
             sim_window_step(R, r.layer, r.ids, r.rows, tr.k)
@@ -968,6 +1268,13 @@ def run_ring(tr : Trace; cfg : Args) : int {
     print("  over the link, decode: {double(R.offers) / double(steps):.1f} offers a token, {double(R.landed) / double(steps):.1f} landed ({double(R.land_bytes >> 20l) / double(steps):.0f} MB), {double(R.refused) / double(steps):.1f} refused\n")
     print("  moved on the card, decode: {double(R.slides) / double(steps):.1f} experts a token ({double(R.slide_bytes >> 20l) / double(steps):.0f} MB a token, the windows' moves among the bytes); dropped for an offer: {double(R.evicted) / double(steps):.1f} a token\n")
     print("  prompts: {R.holds}, {R.hold_gone / max(R.holds, 1l)} experts leave at a prompt's start; a prompt lands {R.win_lands / max(R.holds, 1l)} experts ({(R.win_bytes / max(R.holds, 1l)) >> 20l} MB) and finds {R.win_found / max(R.holds, 1l)} in the ring; {live} experts in the ring at the end\n")
+    let pct = @(a, b : int64) : double => double(a) * 100.0lf / double(max(b, 1l))
+    let per = @(a : int64) : double => double(a) / double(steps)
+    print("  decode's decisions, judged by the reply's next {cfg.judge} tokens:\n")
+    print("    refused: {invoke(per, R.j_ref):.1f} offers a token, {invoke(pct, R.j_ref_wrong, R.j_ref):.0f}% of them picked again ({invoke(per, R.j_ref_picks):.1f} picks a token)\n")
+    print("    dropped: {invoke(per, R.j_drop):.1f} experts a token, {invoke(pct, R.j_drop_wrong, R.j_drop):.0f}% of them picked again ({invoke(per, R.j_drop_picks):.1f} picks a token)\n")
+    print("    landed:  {invoke(per, R.j_land):.1f} experts a token, {invoke(pct, R.j_land_wrong, R.j_land_seen):.0f}% of them never picked ({invoke(per, R.j_land_picks):.1f} picks a token)\n")
+    print("    kept and moved: {invoke(per, R.j_keep):.1f} experts a token, {invoke(pct, R.j_keep_wrong, R.j_keep_seen):.0f}% of them never picked\n")
     return 0
 }
 
@@ -993,7 +1300,7 @@ def main : int {
     var tr <- read_trace(cfg.trace)
     if (!empty(cfg.ring_shape)) {
         g_keep = keep_of(cfg.keep)
-        return run_ring(tr, cfg)
+        return g_keep == Keep.ideal ? run_ideal(tr, cfg) : run_ring(tr, cfg)
     }
     var layers : array<Layer>
     layers |> resize(tr.layers)

@@ -234,6 +234,12 @@ struct public GpuTierEnv {
     @clarg_doc = "With DASLLAMA_GPU_RING_SEED: every fill of the ring from the profile also sets each expert's pick heat from its rank, so the ring keeps a profiled expert against a miss until the picks of the running text outweigh the profile."
     gpu_ring_seed_heat : bool = false
 
+    @clarg_doc = "The half-life, in decode tokens, of an expert's pick heat on a layer whose experts live in the CUDA home's cache ring: an expert its layer's token step did not pick cools every token, so the ring keeps what the running text picks. 0: the heat is a pick count that halves every 256 routed rows."
+    gpu_ring_cool : float = 8.0
+
+    @clarg_doc = "The misses a layer's token step offers the CUDA home's cache ring, the hottest first (1 to 8)."
+    gpu_ring_offers : int64 = 2l
+
     @clarg_doc = "Record the routed picks of every layer's host expert step under the whole-model driver - a layer, its rows, k expert ids and weights a row, in serving order - and write them to this file when the model drops: the hot expert pool's policy experiments replay the trace offline (harness/hot_pool_sim.das). Unset: no trace."
     moe_trace : string = ""
 }

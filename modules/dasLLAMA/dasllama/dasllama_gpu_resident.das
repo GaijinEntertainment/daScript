@@ -4973,6 +4973,7 @@ def private resident_hot_arm(t : Model; plan : ResidentPlan) {
     set_rdec_ring_interest_fn(@@rdec_ring_heat)
     set_rdec_after_launch_fn(@@rdec_ring_offers_run)
     ring_seed_load(t)
+    g_rdec_ring_cool = g_env_gpu.gpu_ring_cool > 0.0 ? exp(-log(2.0) / g_env_gpu.gpu_ring_cool) : 1.0
     to_log(LOG_INFO, "dasLLAMA: resident driver - hot expert pool{ask}: {slots} slots on {armed} routed layers ({(armed > 0l ? slots * slot_bytes : 0l) >> 20l} MB); the host sums the picks outside it\n")
 }
 
@@ -5469,7 +5470,7 @@ def private rdec_ring_on(l : int64) : bool => l < long_length(g_rdec_hot) && g_r
 //! RdecRingInterestFn: expert `e`'s heat on ring layer `l`
 def rdec_ring_heat(l, e : int64) : float => rdec_ring_on(l) ? g_rdec_hot[l].heat[e] : 0.0
 
-let private RDEC_RING_OFFERS_STEP = 2   //! the misses a token step offers the ring a layer, the hottest first
+let private RDEC_RING_OFFERS_STEP = 8   //! the misses a token step offers the ring a layer at most (DASLLAMA_GPU_RING_OFFERS), the hottest first
 let private RDEC_RING_OFFER_HEAT = 0.0  //! ... each picked this often of late
 
 //! a ring layer's offers, kept from its token step to the launch of the segment that follows it (`rdec_ring_offers_run`)
@@ -5575,6 +5576,24 @@ def private rdec_ring_offers_run() {
     rdec_hot_dma_flush(p.l)
 }
 
+var private g_rdec_ring_cool = 1.0   //! what a token step multiplies an unpicked expert's heat by (DASLLAMA_GPU_RING_COOL's half-life); 1 = no cooling
+
+//! a ring layer's token step noted in its heat: under DASLLAMA_GPU_RING_COOL every expert the step did not pick cools, and
+//! a picked one gains its pick; with no cooling the pick counts halve every `RDEC_HOT_DECAY` rows
+def private rdec_ring_note(var H : HotLayer; idx : int64 const?; k : int64) {
+    if (g_rdec_ring_cool >= 1.0) {
+        rdec_hot_note(H, idx, k, 1l)
+        return
+    }
+    let cool = g_rdec_ring_cool
+    for (h in H.heat) {
+        h *= cool
+    }
+    for (j in range64(k)) {
+        H.heat[unsafe(idx[j])] = H.heat[unsafe(idx[j])] / cool + 1.0
+    }
+}
+
 //! The token step on a ring layer: the picks the ring holds go to the device by expert, the rest pack to the front of
 //! s.moe_idx / s.moe_w for the host, and the hottest misses are kept as the layer's offers to the ring, which reads them
 //! from a later step where it lands them. Returns the miss count
@@ -5589,7 +5608,7 @@ def private rdec_ring_step(t : Model; var s : Session; l : int64) : int64 {
     let woff = t.we1_offs[l]
     let f1 = resident_expert_fmts(t, l).f1
     rdec_ring_offers_run()   //! a home that launched no segment since the last step: its offers go now
-    rdec_hot_note(H, unsafe(addr<int64 const?>(s.moe_idx[0])), k, 1l)
+    rdec_ring_note(H, unsafe(addr<int64 const?>(s.moe_idx[0])), k)
     for (j in range64(k)) {
         let e = s.moe_idx[j]
         if (rdec_ring_has(l, e, woff, f1)) {
@@ -5611,7 +5630,7 @@ def private rdec_ring_step(t : Model; var s : Session; l : int64) : int64 {
     pend.woff = woff
     pend.f1 = f1
     pend.n = 0
-    for (_o in range(RDEC_RING_OFFERS_STEP)) {
+    for (_o in range(clamp(int(g_env_gpu.gpu_ring_offers), 1, RDEC_RING_OFFERS_STEP))) {
         var best = -1l
         for (j in range64(km)) {
             if (!asked[j] && (best < 0l || H.heat[s.moe_idx[j]] > H.heat[s.moe_idx[best]])) {
