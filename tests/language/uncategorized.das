@@ -251,3 +251,20 @@ def test_widened_small_int_plain_read(t : T?) {
         delete holder
     }
 }
+
+struct DebugPair {
+    a : int
+    b : float
+}
+
+[test(description = "debug yields its argument: a scalar, a string and a struct each read back the value that went in")]
+def test_debug_yields_its_argument(t : T?) {
+    var n = 5
+    let scalar = debug(n, "scalar=")
+    t |> equal(scalar, 5)
+    let text = debug("abc")
+    t |> equal(text, "abc")
+    let pair = debug(DebugPair(a = 7, b = 2.5))
+    t |> equal(pair.a, 7)
+    t |> equal(pair.b, 2.5)
+}
