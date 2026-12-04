@@ -63,6 +63,7 @@ def public fuzz_debug(fuzz_count : int; blk : block) {
 def public fuzz_numeric_and_vector_op1(t; var fake : Faker; funcname : string) {
     //! fuzzes generic function that takes single numeric or vector argument.
     //! arguments are: int, uint, float, double, string, int2, int3, int4, uint2, uint3, uint4, float2, float3, float4
+    //! and wide: vint8, vint16, vuint8, vuint16, vfloat8, vfloat16
     invoke(funcname, t, fake |> random_int)
     invoke(funcname, t, fake |> random_uint)
     invoke(funcname, t, fake |> random_float)
@@ -70,27 +71,38 @@ def public fuzz_numeric_and_vector_op1(t; var fake : Faker; funcname : string) {
     invoke(funcname, t, fake |> random_int2)
     invoke(funcname, t, fake |> random_int3)
     invoke(funcname, t, fake |> random_int4)
+    invoke(funcname, t, fake |> random_vint8)
+    invoke(funcname, t, fake |> random_vint16)
     invoke(funcname, t, fake |> random_uint2)
     invoke(funcname, t, fake |> random_uint3)
     invoke(funcname, t, fake |> random_uint4)
+    invoke(funcname, t, fake |> random_vuint8)
+    invoke(funcname, t, fake |> random_vuint16)
     invoke(funcname, t, fake |> random_float2)
     invoke(funcname, t, fake |> random_float3)
     invoke(funcname, t, fake |> random_float4)
+    invoke(funcname, t, fake |> random_vfloat8)
+    invoke(funcname, t, fake |> random_vfloat16)
 }
 
 [constant_expression(funcname)]
 def public fuzz_numeric_and_vector_signed_op1(t; var fake : Faker; funcname : string) {
     //! fuzzes generic function that takes single numeric or vector argument.
     //! arguments are: int, uint, float, double, string, int2, int3, int4, uint2, uint3, uint4, float2, float3, float4
+    //! and wide: vint8, vint16, vfloat8, vfloat16
     invoke(funcname, t, fake |> random_int)
     invoke(funcname, t, fake |> random_float)
     invoke(funcname, t, fake |> random_double)
     invoke(funcname, t, fake |> random_int2)
     invoke(funcname, t, fake |> random_int3)
     invoke(funcname, t, fake |> random_int4)
+    invoke(funcname, t, fake |> random_vint8)
+    invoke(funcname, t, fake |> random_vint16)
     invoke(funcname, t, fake |> random_float2)
     invoke(funcname, t, fake |> random_float3)
     invoke(funcname, t, fake |> random_float4)
+    invoke(funcname, t, fake |> random_vfloat8)
+    invoke(funcname, t, fake |> random_vfloat16)
 }
 
 [constant_expression(funcname)]
@@ -141,48 +153,61 @@ def public fuzz_all_unsigned_ints_op1(t; var fake : Faker; funcname : string) {
 def public fuzz_float_double_or_float_vec_op1(t; var fake : Faker; funcname : string) {
     //! fuzzes generic function that takes single numeric or vector argument.
     //! arguments are: float, double, float2, float3, float4
+    //! and wide: vfloat8, vfloat16
     invoke(funcname, t, fake |> random_float)
     invoke(funcname, t, fake |> random_double)
     invoke(funcname, t, fake |> random_float2)
     invoke(funcname, t, fake |> random_float3)
     invoke(funcname, t, fake |> random_float4)
+    invoke(funcname, t, fake |> random_vfloat8)
+    invoke(funcname, t, fake |> random_vfloat16)
 }
 
 [constant_expression(funcname)]
 def public fuzz_float_or_float_vec_op1(t; var fake : Faker; funcname : string) {
     //! fuzzes generic function that takes single numeric or vector argument.
     //! arguments are: float, float2, float3, float4
+    //! and wide: vfloat8, vfloat16
     invoke(funcname, t, fake |> random_float)
     invoke(funcname, t, fake |> random_float2)
     invoke(funcname, t, fake |> random_float3)
     invoke(funcname, t, fake |> random_float4)
+    invoke(funcname, t, fake |> random_vfloat8)
+    invoke(funcname, t, fake |> random_vfloat16)
 }
 
 [constant_expression(funcname)]
 def public fuzz_float_or_float_vec_op2(t; var fake : Faker; funcname : string) {
     //! fuzzes generic function that takes two numeric or vector arguments.
     //! arguments are: float, float2, float3, float4
+    //! and wide: vfloat8, vfloat16
     invoke(funcname, t, fake |> random_float, fake |> random_float)
     invoke(funcname, t, fake |> random_float2, fake |> random_float2)
     invoke(funcname, t, fake |> random_float3, fake |> random_float3)
     invoke(funcname, t, fake |> random_float4, fake |> random_float4)
+    invoke(funcname, t, fake |> random_vfloat8, fake |> random_vfloat8)
+    invoke(funcname, t, fake |> random_vfloat16, fake |> random_vfloat16)
 }
 
 [constant_expression(funcname)]
 def public fuzz_float_double_or_float_vec_op2(t; var fake : Faker; funcname : string) {
     //! fuzzes generic function that takes two numeric or vector arguments.
     //! arguments are: float, double, float2, float3, float4
+    //! and wide: vfloat8, vfloat16
     invoke(funcname, t, fake |> random_float, fake |> random_float)
     invoke(funcname, t, fake |> random_double, fake |> random_double)
     invoke(funcname, t, fake |> random_float2, fake |> random_float2)
     invoke(funcname, t, fake |> random_float3, fake |> random_float3)
     invoke(funcname, t, fake |> random_float4, fake |> random_float4)
+    invoke(funcname, t, fake |> random_vfloat8, fake |> random_vfloat8)
+    invoke(funcname, t, fake |> random_vfloat16, fake |> random_vfloat16)
 }
 
 [constant_expression(funcname)]
 def public fuzz_numeric_and_vector_op2(t; var fake : Faker; funcname : string) {
     //! fuzzes generic function that takes two numeric or vector arguments.
     //! arguments are: int, uint, float, double, int2, int3, int4, uint2, uint3, uint4, float2, float3, float4
+    //! and wide: vint8, vint16, vuint8, vuint16, vfloat8, vfloat16
     invoke(funcname, t, fake |> random_int,  fake |> random_int)
     invoke(funcname, t, fake |> random_uint, fake |> random_uint)
     invoke(funcname, t, fake |> random_float, fake |> random_float)
@@ -190,18 +215,25 @@ def public fuzz_numeric_and_vector_op2(t; var fake : Faker; funcname : string) {
     invoke(funcname, t, fake |> random_int2,  fake |> random_int2)
     invoke(funcname, t, fake |> random_int3,  fake |> random_int3)
     invoke(funcname, t, fake |> random_int4,  fake |> random_int4)
+    invoke(funcname, t, fake |> random_vint8,  fake |> random_vint8)
+    invoke(funcname, t, fake |> random_vint16,  fake |> random_vint16)
     invoke(funcname, t, fake |> random_uint2,  fake |> random_uint2)
     invoke(funcname, t, fake |> random_uint3,  fake |> random_uint3)
     invoke(funcname, t, fake |> random_uint4,  fake |> random_uint4)
+    invoke(funcname, t, fake |> random_vuint8,  fake |> random_vuint8)
+    invoke(funcname, t, fake |> random_vuint16,  fake |> random_vuint16)
     invoke(funcname, t, fake |> random_float2, fake |> random_float2)
     invoke(funcname, t, fake |> random_float3, fake |> random_float3)
     invoke(funcname, t, fake |> random_float4, fake |> random_float4)
+    invoke(funcname, t, fake |> random_vfloat8, fake |> random_vfloat8)
+    invoke(funcname, t, fake |> random_vfloat16, fake |> random_vfloat16)
 }
 
 [constant_expression(funcname)]
 def public fuzz_numeric_and_vector_op2_no_unint_vec(t; var fake : Faker; funcname : string) {
     //! fuzzes generic function that takes two numeric or vector arguments.
     //! arguments are: int, uint, float, double, int2, int3, int4, float2, float3, float4
+    //! and wide: vint8, vint16, vfloat8, vfloat16
     invoke(funcname, t, fake |> random_int,  fake |> random_int)
     invoke(funcname, t, fake |> random_uint, fake |> random_uint)
     invoke(funcname, t, fake |> random_float, fake |> random_float)
@@ -209,9 +241,13 @@ def public fuzz_numeric_and_vector_op2_no_unint_vec(t; var fake : Faker; funcnam
     invoke(funcname, t, fake |> random_int2,  fake |> random_int2)
     invoke(funcname, t, fake |> random_int3,  fake |> random_int3)
     invoke(funcname, t, fake |> random_int4,  fake |> random_int4)
+    invoke(funcname, t, fake |> random_vint8,  fake |> random_vint8)
+    invoke(funcname, t, fake |> random_vint16,  fake |> random_vint16)
     invoke(funcname, t, fake |> random_float2, fake |> random_float2)
     invoke(funcname, t, fake |> random_float3, fake |> random_float3)
     invoke(funcname, t, fake |> random_float4, fake |> random_float4)
+    invoke(funcname, t, fake |> random_vfloat8, fake |> random_vfloat8)
+    invoke(funcname, t, fake |> random_vfloat16, fake |> random_vfloat16)
 }
 
 
@@ -242,6 +278,7 @@ def public fuzz_compareable_op2(t; var fake : Faker; funcname : string) {
 def public fuzz_eq_neq_op2(t; var fake : Faker; funcname : string) {
     //! fuzzes generic function that takes two numeric or vector arguments.
     //! arguments are: int, uint, int64, uint64, float, double, string, int2, int3, int4, uint2, uint3, uint4, float2, float3, float4
+    //! and wide: vint8, vint16, vuint8, vuint16, vfloat8, vfloat16
     invoke(funcname, t, fake |> random_int,  fake |> random_int)
     invoke(funcname, t, fake |> random_uint, fake |> random_uint)
     invoke(funcname, t, fake |> random_int64,  fake |> random_int64)
@@ -252,70 +289,100 @@ def public fuzz_eq_neq_op2(t; var fake : Faker; funcname : string) {
     invoke(funcname, t, fake |> random_int2,  fake |> random_int2)
     invoke(funcname, t, fake |> random_int3,  fake |> random_int3)
     invoke(funcname, t, fake |> random_int4,  fake |> random_int4)
+    invoke(funcname, t, fake |> random_vint8,  fake |> random_vint8)
+    invoke(funcname, t, fake |> random_vint16,  fake |> random_vint16)
     invoke(funcname, t, fake |> random_uint2,  fake |> random_uint2)
     invoke(funcname, t, fake |> random_uint3,  fake |> random_uint3)
     invoke(funcname, t, fake |> random_uint4,  fake |> random_uint4)
+    invoke(funcname, t, fake |> random_vuint8,  fake |> random_vuint8)
+    invoke(funcname, t, fake |> random_vuint16,  fake |> random_vuint16)
     invoke(funcname, t, fake |> random_float2, fake |> random_float2)
     invoke(funcname, t, fake |> random_float3, fake |> random_float3)
     invoke(funcname, t, fake |> random_float4, fake |> random_float4)
+    invoke(funcname, t, fake |> random_vfloat8, fake |> random_vfloat8)
+    invoke(funcname, t, fake |> random_vfloat16, fake |> random_vfloat16)
 }
 
 [constant_expression(funcname)]
 def public fuzz_numeric_vec_scal_op2(t; var fake : Faker; funcname : string) {
     //! fuzzes generic function that takes vector and matching scalar on the right
     //! arguments pairs are: int2,int; int3,int; uint2,uint; uint3,uint; uint4,uint; int4,int; float2,float; float3,float; float4,float
+    //! and wide: vint8, vint16, vuint8, vuint16, vfloat8, vfloat16
     invoke(funcname, t, fake |> random_int2,  fake |> random_int)
     invoke(funcname, t, fake |> random_int3,  fake |> random_int)
     invoke(funcname, t, fake |> random_int4,  fake |> random_int)
+    invoke(funcname, t, fake |> random_vint8,  fake |> random_int)
+    invoke(funcname, t, fake |> random_vint16,  fake |> random_int)
     invoke(funcname, t, fake |> random_uint2,  fake |> random_uint)
     invoke(funcname, t, fake |> random_uint3,  fake |> random_uint)
     invoke(funcname, t, fake |> random_uint4,  fake |> random_uint)
+    invoke(funcname, t, fake |> random_vuint8,  fake |> random_uint)
+    invoke(funcname, t, fake |> random_vuint16,  fake |> random_uint)
     invoke(funcname, t, fake |> random_float2, fake |> random_float)
     invoke(funcname, t, fake |> random_float3, fake |> random_float)
     invoke(funcname, t, fake |> random_float4, fake |> random_float)
+    invoke(funcname, t, fake |> random_vfloat8, fake |> random_float)
+    invoke(funcname, t, fake |> random_vfloat16, fake |> random_float)
 }
 
 [constant_expression(funcname)]
 def public fuzz_numeric_scal_vec_op2(t; var fake : Faker; funcname : string) {
     //! fuzzes generic function that takes vector and matching scalar on the left
     //! arguments pairs are: int2,int; int3,int; uint2,uint; uint3,uint; uint4,uint; int4,int; float2,float; float3,float; float4,float
+    //! and wide: vint8, vint16, vuint8, vuint16, vfloat8, vfloat16
     invoke(funcname, t, fake |> random_int,  fake |> random_int2)
     invoke(funcname, t, fake |> random_int,  fake |> random_int3)
     invoke(funcname, t, fake |> random_int,  fake |> random_int4)
+    invoke(funcname, t, fake |> random_int,  fake |> random_vint8)
+    invoke(funcname, t, fake |> random_int,  fake |> random_vint16)
     invoke(funcname, t, fake |> random_uint,  fake |> random_uint2)
     invoke(funcname, t, fake |> random_uint,  fake |> random_uint3)
     invoke(funcname, t, fake |> random_uint,  fake |> random_uint4)
+    invoke(funcname, t, fake |> random_uint,  fake |> random_vuint8)
+    invoke(funcname, t, fake |> random_uint,  fake |> random_vuint16)
     invoke(funcname, t, fake |> random_float, fake |> random_float2)
     invoke(funcname, t, fake |> random_float, fake |> random_float3)
     invoke(funcname, t, fake |> random_float, fake |> random_float4)
+    invoke(funcname, t, fake |> random_float, fake |> random_vfloat8)
+    invoke(funcname, t, fake |> random_float, fake |> random_vfloat16)
 }
 
 [constant_expression(funcname)]
 def public fuzz_int_vector_op2(t; var fake : Faker; funcname : string) {
     //! fuzzes generic function that takes two numeric or vector arguments.
     //! arguments are: int, uint, int2, int3, int4, uint2, uint3, uint4
+    //! and wide: vint8, vint16, vuint8, vuint16
     invoke(funcname, t, fake |> random_int,  fake |> random_int)
     invoke(funcname, t, fake |> random_uint, fake |> random_uint)
     invoke(funcname, t, fake |> random_int2,  fake |> random_int2)
     invoke(funcname, t, fake |> random_int3,  fake |> random_int3)
     invoke(funcname, t, fake |> random_int4,  fake |> random_int4)
+    invoke(funcname, t, fake |> random_vint8,  fake |> random_vint8)
+    invoke(funcname, t, fake |> random_vint16,  fake |> random_vint16)
     invoke(funcname, t, fake |> random_uint2,  fake |> random_uint2)
     invoke(funcname, t, fake |> random_uint3,  fake |> random_uint3)
     invoke(funcname, t, fake |> random_uint4,  fake |> random_uint4)
+    invoke(funcname, t, fake |> random_vuint8,  fake |> random_vuint8)
+    invoke(funcname, t, fake |> random_vuint16,  fake |> random_vuint16)
 }
 
 [constant_expression(funcname)]
 def public fuzz_shift_op2(t; var fake : Faker; funcname : string) {
     //! fuzzes generic function that takes numeric or vector argument, with matching shift type on the right.
     //! arguments are: int, uint, int2, int3, int4, uint2, uint3, uint4
+    //! and wide: vint8, vint16, vuint8, vuint16
     invoke(funcname, t, fake |> random_int,  fake |> random_int)
     invoke(funcname, t, fake |> random_uint, fake |> random_uint)
     invoke(funcname, t, fake |> random_int2,  fake |> random_int)
     invoke(funcname, t, fake |> random_int3,  fake |> random_int)
     invoke(funcname, t, fake |> random_int4,  fake |> random_int)
+    invoke(funcname, t, fake |> random_vint8,  fake |> random_int)
+    invoke(funcname, t, fake |> random_vint16,  fake |> random_int)
     invoke(funcname, t, fake |> random_uint2,  fake |> random_int)
     invoke(funcname, t, fake |> random_uint3,  fake |> random_int)
     invoke(funcname, t, fake |> random_uint4,  fake |> random_int)
+    invoke(funcname, t, fake |> random_vuint8,  fake |> random_int)
+    invoke(funcname, t, fake |> random_vuint16,  fake |> random_int)
 }
 
 [constant_expression(funcname)]
@@ -340,41 +407,58 @@ def public fuzz_numeric_op3(t; var fake : Faker; funcname : string) {
 def public fuzz_vec_op3(t; var fake : Faker; funcname : string) {
     //! fuzzes generic function that takes three numeric or vector arguments.
     //! arguments are: float2, float3, float4, int2, int3, int4, uint2, uint3, uint4
+    //! and wide: vfloat8, vfloat16, vint8, vint16, vuint8, vuint16
     invoke(funcname, t, fake |> random_float2, fake |> random_float2, fake |> random_float2)
     invoke(funcname, t, fake |> random_float3, fake |> random_float3, fake |> random_float3)
     invoke(funcname, t, fake |> random_float4, fake |> random_float4, fake |> random_float4)
+    invoke(funcname, t, fake |> random_vfloat8, fake |> random_vfloat8, fake |> random_vfloat8)
+    invoke(funcname, t, fake |> random_vfloat16, fake |> random_vfloat16, fake |> random_vfloat16)
     invoke(funcname, t, fake |> random_int2, fake |> random_int2, fake |> random_int2)
     invoke(funcname, t, fake |> random_int3, fake |> random_int3, fake |> random_int3)
     invoke(funcname, t, fake |> random_int4, fake |> random_int4, fake |> random_int4)
+    invoke(funcname, t, fake |> random_vint8, fake |> random_vint8, fake |> random_vint8)
+    invoke(funcname, t, fake |> random_vint16, fake |> random_vint16, fake |> random_vint16)
     invoke(funcname, t, fake |> random_uint2, fake |> random_uint2, fake |> random_uint2)
     invoke(funcname, t, fake |> random_uint3, fake |> random_uint3, fake |> random_uint3)
     invoke(funcname, t, fake |> random_uint4, fake |> random_uint4, fake |> random_uint4)
+    invoke(funcname, t, fake |> random_vuint8, fake |> random_vuint8, fake |> random_vuint8)
+    invoke(funcname, t, fake |> random_vuint16, fake |> random_vuint16, fake |> random_vuint16)
 }
 
 [constant_expression(funcname)]
 def public fuzz_vec_mad_op3(t; var fake : Faker; funcname : string) {
     //! fuzzes generic function that takes three numeric or vector arguments.
     //! arguments are: float2, float3, float4, int2, int3, int4, uint2, uint3, uint4 second argument is float, int, uint accordingly
+    //! and wide: vfloat8, vfloat16, vint8, vint16, vuint8, vuint16
     invoke(funcname, t, fake |> random_float2, fake |> random_float, fake |> random_float2)
     invoke(funcname, t, fake |> random_float3, fake |> random_float, fake |> random_float3)
     invoke(funcname, t, fake |> random_float4, fake |> random_float, fake |> random_float4)
+    invoke(funcname, t, fake |> random_vfloat8, fake |> random_float, fake |> random_vfloat8)
+    invoke(funcname, t, fake |> random_vfloat16, fake |> random_float, fake |> random_vfloat16)
     invoke(funcname, t, fake |> random_int2, fake |> random_int, fake |> random_int2)
     invoke(funcname, t, fake |> random_int3, fake |> random_int, fake |> random_int3)
     invoke(funcname, t, fake |> random_int4, fake |> random_int, fake |> random_int4)
+    invoke(funcname, t, fake |> random_vint8, fake |> random_int, fake |> random_vint8)
+    invoke(funcname, t, fake |> random_vint16, fake |> random_int, fake |> random_vint16)
     invoke(funcname, t, fake |> random_uint2, fake |> random_uint, fake |> random_uint2)
     invoke(funcname, t, fake |> random_uint3, fake |> random_uint, fake |> random_uint3)
     invoke(funcname, t, fake |> random_uint4, fake |> random_uint, fake |> random_uint4)
+    invoke(funcname, t, fake |> random_vuint8, fake |> random_uint, fake |> random_vuint8)
+    invoke(funcname, t, fake |> random_vuint16, fake |> random_uint, fake |> random_vuint16)
 }
 
 [constant_expression(funcname)]
 def public fuzz_float_double_or_float_vec_op3(t; var fake : Faker; funcname : string) {
     //! fuzzes generic function that takes three numeric or vector arguments.
     //! arguments are: float, double, float2, float3, float4
+    //! and wide: vfloat8, vfloat16
     invoke(funcname, t, fake |> random_float, fake |> random_float, fake |> random_float)
     invoke(funcname, t, fake |> random_double, fake |> random_double, fake |> random_double)
     invoke(funcname, t, fake |> random_float2, fake |> random_float2, fake |> random_float2)
     invoke(funcname, t, fake |> random_float3, fake |> random_float3, fake |> random_float3)
     invoke(funcname, t, fake |> random_float4, fake |> random_float4, fake |> random_float4)
+    invoke(funcname, t, fake |> random_vfloat8, fake |> random_vfloat8, fake |> random_vfloat8)
+    invoke(funcname, t, fake |> random_vfloat16, fake |> random_vfloat16, fake |> random_vfloat16)
 }
 
 
