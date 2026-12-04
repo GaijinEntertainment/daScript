@@ -295,6 +295,7 @@ namespace das {
                 func->callCaptureString = true;
             }
             if ( func && call->func->nestsCompile ) func->nestsCompile = true;
+            if ( func && call->func->builtIn && call->func->noAot ) func->noAot = true;
             if (builtInDependencies || !call->func->builtIn) {
                 useFunction(call->func);
             }
