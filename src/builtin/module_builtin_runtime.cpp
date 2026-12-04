@@ -1103,10 +1103,10 @@ namespace das
             // Only print safe fields — describe() may crash on dangling sub-type pointers
             const char * locFile = (td->at.fileInfo) ? td->at.fileInfo->name.c_str() : nullptr;
             if ( locFile ) {
-                DAS_FATAL_LOG("  [%" PRIu64 "] id=%" PRIu64 " baseType=%d at %s:%" PRIi32 "\n",
+                DAS_FATAL_LOG("  [%" PRIu64 "] id=%" PRIu32 " baseType=%d at %s:%" PRIi32 "\n",
                     idx, td->gc_id, int(td->baseType), locFile, td->at.line);
             } else {
-                DAS_FATAL_LOG("  [%" PRIu64 "] id=%" PRIu64 " baseType=%d (no location)\n",
+                DAS_FATAL_LOG("  [%" PRIu64 "] id=%" PRIu32 " baseType=%d (no location)\n",
                     idx, td->gc_id, int(td->baseType));
             }
             node = node->gc_next;
