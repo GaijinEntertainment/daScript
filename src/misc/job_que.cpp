@@ -66,6 +66,30 @@ namespace das {
 #else
     constexpr uint32_t JOBQUE_SPIN_DEADLINE_STRIDE = 1u;
 #endif
+
+    constexpr uint32_t SPIN_WAIT_WORD_FREE_PASSES = 4096u;
+    constexpr uint32_t SPIN_WAIT_WORD_CLOCK_STRIDE = 64u;
+
+    // src/builtin/ARCHITECTURE_JOBQUE.md#spin-wait-word
+    bool spinWaitWord ( const void * word, uint32_t was, int32_t limitUs, Context * context, LineInfoArg * at ) {
+        if ( !word ) context->throw_error_at(at, "spin_wait_word: the word is null");
+        auto w = static_cast<const volatile uint32_t *>(word);
+        if ( *w != was ) return true;
+        for ( uint32_t pass = 0; pass != SPIN_WAIT_WORD_FREE_PASSES; ++pass ) {
+            jobque_spin_relax();
+            if ( *w != was ) return true;
+        }
+        if ( limitUs <= 0 ) return false;
+        using Clock = detail::JobQueSpinClock;
+        auto deadline = Clock::now() + std::chrono::duration_cast<Clock::time_point::duration>(std::chrono::microseconds(limitUs));
+        for ( ;; ) {
+            for ( uint32_t pass = 0; pass != SPIN_WAIT_WORD_CLOCK_STRIDE; ++pass ) {
+                jobque_spin_relax();
+                if ( *w != was ) return true;
+            }
+            if ( Clock::now() >= deadline ) return false;
+        }
+    }
 }
 
 // Feature tracking statics

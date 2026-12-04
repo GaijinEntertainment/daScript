@@ -541,6 +541,179 @@ def private rdec_unset_hot_dma_flush(l : int64) {}
 var private g_rdec_hot_dma = @@rdec_unset_hot_dma
 var private g_rdec_hot_dma_flush = @@rdec_unset_hot_dma_flush
 
+//! A home whose decode experts live in the cache ring its prompt streams through, in place of a pool of slots a layer: whether
+//! the model at hand takes that form; whether expert `e` of the layer at `woff1` is on the device and read this step; and a
+//! miss offered with its heat, which the ring lands where it displaces experts no hotter than it (true), read from the next step
+typedef RdecRingFormFn = function<() : bool>
+typedef RdecRingHasFn = function<(l, e, woff1 : int64; f1 : int) : bool>
+typedef RdecRingOfferFn = function<(l, e, woff1 : int64; f1 : int; heat : float) : bool>
+//! the driver's word on expert `e` of layer `l`: its decaying pick count, which the ring keeps the hotter experts by
+typedef RdecRingInterestFn = function<(l, e : int64) : float>
+
+def rdec_ring_form_none : bool => false
+
+[unused_argument(l, e, woff1, f1)]
+def rdec_ring_has_none(l, e, woff1 : int64; f1 : int) : bool => false
+
+[unused_argument(l, e, woff1, f1, heat)]
+def rdec_ring_offer_none(l, e, woff1 : int64; f1 : int; heat : float) : bool => false
+
+[unused_argument(l, e)]
+def private rdec_ring_interest_none(l, e : int64) : float => 0.0
+
+var private g_rdec_ring_form = @@rdec_ring_form_none
+var private g_rdec_ring_has = @@rdec_ring_has_none
+var private g_rdec_ring_offer = @@rdec_ring_offer_none
+var private g_rdec_ring_interest = @@rdec_ring_interest_none
+
+def public install_moe_gpu_resident_ring(form : RdecRingFormFn; has : RdecRingHasFn; offer : RdecRingOfferFn) {
+    g_rdec_ring_form = form
+    g_rdec_ring_has = has
+    g_rdec_ring_offer = offer
+}
+
+def public set_rdec_ring_interest_fn(interest : RdecRingInterestFn) {
+    g_rdec_ring_interest = interest
+}
+
+def public rdec_ring_form() : bool => invoke(g_rdec_ring_form)
+
+//! The prefill window's planes ride the cache ring: `bytes` of the ring's planes are the window's while a prompt runs, and
+//! hold experts the rest of the time. The driver says the bytes once, ahead of the ring's making; 0 = the window's planes
+//! are the home's own allocations
+typedef RdecRingWindowFn = function<(bytes : int64) : void>
+
+[unused_argument(bytes)]
+def rdec_ring_window_none(bytes : int64) {}
+
+var private g_rdec_ring_window = @@rdec_ring_window_none
+
+def public set_rdec_ring_window_fn(window : RdecRingWindowFn) {
+    g_rdec_ring_window = window
+}
+
+def public rdec_ring_window(bytes : int64) {
+    invoke(g_rdec_ring_window, bytes)
+}
+
+def public rdec_ring_has(l, e, woff1 : int64; f1 : int) : bool => invoke(g_rdec_ring_has, l, e, woff1, f1)
+
+def public rdec_ring_offer(l, e, woff1 : int64; f1 : int; heat : float) : bool => invoke(g_rdec_ring_offer, l, e, woff1, f1, heat)
+
+def public rdec_ring_interest(l, e : int64) : float => invoke(g_rdec_ring_interest, l, e)
+
+//! The driver's work that serves no part of the running step (the cache's offers): a home whose token command waits a
+//! segment calls `rdec_after_launch` behind the segment's launch, so the work runs while the device does
+typedef RdecAfterLaunchFn = function<() : void>
+
+def rdec_after_launch_none() {}
+
+var private g_rdec_after_launch = @@rdec_after_launch_none
+
+def public set_rdec_after_launch_fn(after : RdecAfterLaunchFn) {
+    g_rdec_after_launch = after
+}
+
+def public rdec_after_launch() {
+    invoke(g_rdec_after_launch)
+}
+
+//! The decode thread's time across a token command, split by what the thread was doing. One running mark: `dec_lap` gives
+//! the time since the last mark to a part and moves the mark, so the parts sum to the token's wall with nothing counted twice
+enum DecClock {
+    outside        //! between two token commands: the sampler, the reply's bookkeeping, the next step's inputs
+    seg_launch     //! a segment's launch call
+    seg_wait       //! the wait for a segment's end
+    pick           //! a routed layer's picks: the rows read in, the top-k, the weight folds
+    cache          //! the cache's split of the picks into hits and misses, the hit records staged
+    hit_launch     //! a hit chain's launch call
+    offer          //! the cache's offers: the copy calls behind the misses
+    miss           //! the host's sum of the misses
+    tail           //! the rest of the host's layer step
+    close          //! the command past its last segment
+}
+
+enum DecCount {
+    segments
+    hit_chains
+    hits
+    misses
+    offers
+}
+
+let private DEC_CLOCK_PARTS = 10
+let private DEC_CLOCK_COUNTS = 5
+let private DEC_CLOCK_NAMES = fixed_array("outside the command", "segment launch", "segment wait", "picks", "cache split", "hit launch", "offers", "miss sum", "step tail", "close")
+let private DEC_CLOCK_SAY_TOKENS = 64l           //! tokens a report line
+let private DEC_CLOCK_BREAK_NS = 50_000_000l     //! a longer gap between two token commands is a reply's boundary, left out
+
+var private g_dec_clock_live = false
+var private g_dec_clock_mark = 0l
+var private g_dec_clock_win = 0l
+var private g_dec_clock_tokens = 0l
+var private g_dec_clock_ticks : int64[DEC_CLOCK_PARTS]
+var private g_dec_clock_counts : int64[DEC_CLOCK_COUNTS]
+
+//! a token command opens (`on`: the profile's knob and a token command) or any other command does, which stops the laps
+def public dec_clock_open(on : bool) {
+    g_dec_clock_live = on
+    return if (!on)
+    let now = ref_time_ticks()   // clock: control - the profile's split of a token, never a decision
+    if (g_dec_clock_mark != 0l && get_time_nsec(g_dec_clock_mark) < DEC_CLOCK_BREAK_NS) {
+        g_dec_clock_ticks[int(DecClock.outside)] += now - g_dec_clock_mark
+    }
+    if (g_dec_clock_win == 0l) {
+        g_dec_clock_win = now
+    }
+    g_dec_clock_mark = now
+}
+
+def public dec_lap(part : DecClock) {
+    return if (!g_dec_clock_live)
+    let now = ref_time_ticks()   // clock: control - the same
+    g_dec_clock_ticks[int(part)] += now - g_dec_clock_mark
+    g_dec_clock_mark = now
+}
+
+def public dec_count(what : DecCount; n : int64) {
+    return if (!g_dec_clock_live)
+    g_dec_clock_counts[int(what)] += n
+}
+
+//! the token command's end: the report line every `DEC_CLOCK_SAY_TOKENS` tokens, a token's parts in microseconds
+def public dec_clock_close() {
+    return if (!g_dec_clock_live)
+    dec_lap(DecClock.close)
+    g_dec_clock_live = false
+    g_dec_clock_tokens++
+    if (g_dec_clock_tokens >= DEC_CLOCK_SAY_TOKENS) {
+        dec_clock_say()
+    }
+}
+
+[cold_path]
+def private dec_clock_say() {
+    let ns_tick = double(get_time_nsec(g_dec_clock_win)) / double(max(ref_time_ticks() - g_dec_clock_win, 1l))
+    let per = ns_tick / 1000.0lf / double(g_dec_clock_tokens)
+    var total = 0l
+    for (t in g_dec_clock_ticks) {
+        total += t
+    }
+    var line = "decode clock: {g_dec_clock_tokens} tokens, a token {int64(double(total) * per)} us ="
+    for (i in range(DEC_CLOCK_PARTS)) {
+        line += "{i > 0 ? " +" : ""} {DEC_CLOCK_NAMES[i]} {int64(double(g_dec_clock_ticks[i]) * per)}"
+        g_dec_clock_ticks[i] = 0l
+    }
+    let n = double(g_dec_clock_tokens)
+    line += "; a token {double(g_dec_clock_counts[int(DecCount.segments)]) / n:.1f} segments, {double(g_dec_clock_counts[int(DecCount.hit_chains)]) / n:.1f} hit chains, {double(g_dec_clock_counts[int(DecCount.hits)]) / n:.1f} hits, {double(g_dec_clock_counts[int(DecCount.misses)]) / n:.1f} misses, {double(g_dec_clock_counts[int(DecCount.offers)]) / n:.1f} offers"
+    to_log(LOG_INFO, "{line}\n")
+    for (c in g_dec_clock_counts) {
+        c = 0l
+    }
+    g_dec_clock_tokens = 0l
+    g_dec_clock_win = 0l
+}
+
 def public install_moe_gpu_resident_hot_dma(dma : RdecHotDmaFn; flush : RdecHotDmaFlushFn) {
     g_rdec_hot_dma = dma
     g_rdec_hot_dma_flush = flush

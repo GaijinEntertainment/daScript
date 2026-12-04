@@ -1947,6 +1947,9 @@ namespace das {
             addExtern<DAS_BIND_FUN(atomicDec<int64_t>)>(*this, lib, "dec",
                 SideEffects::modifyArgumentAndExternal, "atomicDec<int64_t>")
                     ->args({ "atomic", "context","line" });
+            addExtern<DAS_BIND_FUN(spinWaitWord)>(*this, lib, "spin_wait_word",
+                SideEffects::accessExternal, "spinWaitWord")
+                    ->args({ "word", "was", "limit_usec", "context","line" })->unsafeOperation = true;
             // lock box
             addExtern<DAS_BIND_FUN(lockBoxCreate)>(*this, lib, "lock_box_create",
                 SideEffects::invoke, "lockBoxCreate")

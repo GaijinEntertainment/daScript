@@ -239,6 +239,8 @@ struct CudLayer {
 //! over the hit chain's region geometry (`HotLayerGeom`)
 struct CudHot : HotLayerGeom {
     wq1, ws1, wq3, ws3, wq2, ws2 : uint64
+    ring : bool     //! the layer's decode experts live in the cache ring (`cud_ring_pool_form`): no planes of its own, hits named by expert
+    fixed : bool    //! the token step's hit chain keeps the layer's k regions whatever the hit count, the picks the ring does not hold marked `GEMV_REGION_SKIP`: one captured chain a layer
 }
 
 //! the greedy chain's state (ARCHITECTURE_GPU_VULKAN_LANDING.md#vk-greedy-chain): `ask` the engine's ask for the next step with
@@ -448,12 +450,31 @@ struct CudRdec {
     nseg : int64
     seg_layer : array<int64>     //! the host layers in layer order, then -1 for the last segment
     hx_host, hlog_host, hacc_host : void?   //! the rows the host reads and writes: [nb x dim] mixed rows, [nb x ner] logits, [nb x dim] sums
-    hx_dev, hlog_dev, hacc_dev : uint64
-    ones : uint64                //! `RDEC_ROUTED_SLOTS` floats of one: the host's sum as the one routed row of weight one
+    hx_dev, hlog_dev, hacc_dev : uint64   //! the mapped rows' device addresses; `hacc_dev` a device buffer the sums are copied into (`hacc_map` the mapped block's address)
+    hacc_map : uint64
+    win_base : uint64[3]         //! the cache ring's tails a prompt's window planes are carved from (`crd_pf_dev`): address, bytes, bytes taken
+    win_len : int64[3]
+    win_at : int64[3]
+    win_on : bool                //! the window's planes ride the ring on this model
+    win_held : bool              //! ... and hold its tails now: a prompt is running
+    win_over : int64             //! the bytes of window planes the tails had no room for (device allocations of their own)
+    cut_mark_host : void?        //! a mapped word a cut segment's last kernel sets: the host waits on it in place (`crd_cut_wait`)
+    cut_mark_dev : uint64
+    cut_mark_val : uint = 1u     //! the value a cut's mark is recorded with: 1 in a segment's own graph, the step's turn in the token's one graph
+    tg_flag_host : void?         //! the token graph's host word, mapped: segment `s`'s hit records are in at 2 s + 1, its routed sum at 2 s + 2
+    tg_flag_dev : uint64
+    cmd_serial : int64           //! the commands launched, counted at their start
+    tg_serial : int64            //! the command a token graph is in flight for: a hit chain submitted inside it posts its records, launches nothing
+    tg_seg : int64               //! ... the segment whose host step runs
+    tg_posted : bool             //! ... and whether that step posted its records
+    tg_ask : bool                //! the next command may run as the token's one graph: its host steps are the one-token ones
+    tg_said : bool
+    ones : uint64               //! `RDEC_ROUTED_SLOTS` floats of one: the host's sum as the one routed row of weight one
     hot_slots : int64
     hot : array<CudHot>          //! a layer's pool, or off
-    hot_meta1_host, hot_meta3_host, hot_meta2_host, hot_w_host : void?   //! the hit chain's region records and weights, the host writes them a step
-    hot_meta1_dev, hot_meta3_dev, hot_meta2_dev, hot_w_dev : uint64
+    hot_meta1_host, hot_meta3_host, hot_meta2_host, hot_w_host : void?   //! the hit chain's region records and weights, the host writes them a step: one mapped block, `hot_meta1_host` its base
+    hot_meta1_dev, hot_meta3_dev, hot_meta2_dev, hot_w_dev : uint64      //! ... and the device block the kernels read them from, in the same layout (`hot_meta1_dev` its base): a kernel's read of mapped memory crosses the bus a thread at a time
+    hot_in_map : uint64          //! the mapped block's device address: the source of the step's copies into the device block
     hot_ident1 : uint64          //! the ramp 1 .. RDEC_ROUTED_SLOTS: the combine's slot window over the hit rows
     hot_hits, hot_submits : int64
     pf_hx_host, pf_hlog_host, pf_hacc_host : void?   //! the window's cut: [np x dim] mixed rows, [np x ner] logits, [np x dim] sums
@@ -498,13 +519,20 @@ def private crd_served(var r : CudRdec; n : int64) {
 //! positions the CUDA driver served in this process, every model counted: a compare reads it before and after its device rows
 def cud_rdec_served_total : int64 => g_crd_served_total
 
+//! a device buffer freed, unless it is a window plane carved off the cache ring's tails
+def private crd_free_dev(r : CudRdec; b : uint64) {
+    if (!crd_win_owns(r, b)) {
+        cuda_mem_free(b)
+    }
+}
+
 def private crd_free_buffers(var r : CudRdec) {
     for (b in [r.mmf_q, r.mmf_s, r.mmf_m]) {
-        cuda_mem_free(b)
+        crd_free_dev(r, b)
     }
     for (b in [r.x, r.xq, r.xs, r.proj, r.attn, r.attn_part, r.ar_cnt, r.aq, r.as_, r.hq, r.hs_, r.xb2, r.norms, r.cos, r.logits, r.pick_part_max, r.pick_part_id, r.tok, r.dummy, r.supp, r.cls_regs,
                 r.gate, r.up, r.ffnout, r.xb, r.kst, r.vst, r.stage_tok, r.ksh, r.vsh, r.tq4_signs]) {
-        cuda_mem_free(b)
+        crd_free_dev(r, b)
     }
     for (b in [r.pf_x, r.pf_xf, r.pf_q, r.pf_kv, r.pf_v, r.pf_attn, r.pf_af, r.pf_xb2, r.pf_gate, r.pf_up, r.pf_hf, r.pf_ffnout, r.pf_cos, r.pf_xq, r.pf_xs, r.pf_splitk,
                 r.pf_aq, r.pf_as, r.pf_hq, r.pf_hs, r.pf_xsum, r.pf_asum, r.pf_hsum, r.pf_kst, r.pf_vst,
@@ -512,25 +540,25 @@ def private crd_free_buffers(var r : CudRdec) {
                 r.q, r.dn_proj, r.dn_oq, r.dn_os, r.dn_of, r.dn_ba,
                 r.pf_dnqkv, r.pf_dnconv, r.pf_dnz, r.pf_dnbg, r.pf_dnws, r.pf_dnof, r.pf_dnoq, r.pf_dnos, r.pf_dnosum,
                 r.router, r.moe_rb, r.moe_gb, r.moe_ub, r.moe_db, r.moe_ds, r.moe_ident, r.moe_meta1, r.moe_meta3, r.moe_meta2, r.moe_w, r.moe_eidx, r.moe_dlog,
-                r.moe_xq, r.moe_xs, r.egate, r.eup, r.ehq, r.ehs, r.edown,
+                r.moe_xq, r.moe_xs, r.egate, r.eup, r.ehq, r.ehs, r.edown, r.hacc_dev, r.hot_meta1_dev,
                 r.pf_xb, r.pf_mlog, r.pf_midx, r.pf_mw, r.pf_minv, r.pf_bex, r.pf_msch1, r.pf_msch3, r.pf_msch2, r.pf_mxg, r.pf_mhf, r.pf_my1, r.pf_my2, r.pf_mdn, r.bias, r.sinks,
                 r.pf_mxf, r.pf_mx4q, r.pf_mx4s, r.pf_mxrs, r.pf_mh4q, r.pf_mh4s, r.pf_mhrs, r.pf_mmy1, r.pf_mmy2, r.pf_mmdn,
                 r.head_eh_regs, r.head_tok, r.hemb, r.hsrc, r.hn_a, r.hn_b, r.head_cat, r.roll_dev, r.roll_conv, r.dnv_z, r.dnv_o, r.snap_dev,
                 r.pf_hemb, r.pf_hsrc, r.pf_hna, r.pf_hnb, r.pf_hcat, r.pf_hcos, r.pf_hcatf, r.pf_hcatq, r.pf_hcats, r.pf_hcatsum,
                 r.pf_hcat4q, r.pf_hcat4s, r.pf_hcatrs, r.pf_cap_dev, r.ones, r.hot_ident1, r.pf_ones, r.pf_ident,
                 r.ple_dev, r.pleg, r.pleact, r.ple_gf32, r.ple_pf32, r.pf_ple, r.pf_pleg, r.ple_wp, r.ple_pnorm, r.tok_plep, r.pf_plep]) {
-        cuda_mem_free(b)
+        crd_free_dev(r, b)
     }
     for (H in r.hot) {
         for (b in [H.wq1, H.ws1, H.wq3, H.ws3, H.wq2, H.ws2]) {
-            cuda_mem_free(b)
+            crd_free_dev(r, b)
         }
     }
     for (b in [r.hcres, r.hcxn, r.hcxnq, r.hcxns, r.hclo, r.hcloq, r.hclos, r.hcgate, r.hcinj, r.hcn, r.hcinjw,
                 r.pleq, r.ples, r.plekey, r.pleval, r.plegated, r.plepanel, r.plehist, r.plew, r.ngram_regs_key, r.ngram_regs_val,
                 r.pf_hcres, r.pf_hcxn, r.pf_hcxf, r.pf_hcxq, r.pf_hcxs, r.pf_hclo, r.pf_hclof, r.pf_hcloq, r.pf_hclos, r.pf_hcup, r.pf_hcinj, r.pf_hctok,
                 r.pf_hcemb, r.pf_hcembf, r.pf_hcembq, r.pf_hcembs, r.pf_plekey, r.pf_pleval, r.pf_plegated, r.pf_hpanel, r.hcatq, r.hcats, r.ring_tok]) {
-        cuda_mem_free(b)
+        crd_free_dev(r, b)
     }
     for (S in r.hc_sites) {
         cuda_mem_free(S.regs_down)
@@ -542,7 +570,7 @@ def private crd_free_buffers(var r : CudRdec) {
     if (r.side_host != null) {
         cuda_mem_free_host(r.side_host)
     }
-    for (hb in [r.hx_host, r.hlog_host, r.hacc_host, r.hot_meta1_host, r.hot_meta3_host, r.hot_meta2_host, r.hot_w_host, r.pf_hx_host, r.pf_hlog_host, r.pf_hacc_host,
+    for (hb in [r.hx_host, r.hlog_host, r.hacc_host, r.cut_mark_host, r.tg_flag_host, r.hot_meta1_host, r.pf_hx_host, r.pf_hlog_host, r.pf_hacc_host,
                 r.sel_words_host, r.sel_hdr_host, r.sel_ids_host, r.sel_vals_host, r.sel_rec_host, r.ple_in_host]) {
         cuda_mem_free_host(hb)
     }
@@ -551,10 +579,10 @@ def private crd_free_buffers(var r : CudRdec) {
     }
     crd_layer_free(r.head)
     for (b in r.k_slabs) {
-        cuda_mem_free(b)
+        crd_free_dev(r, b)
     }
     for (b in r.v_slabs) {
-        cuda_mem_free(b)
+        crd_free_dev(r, b)
     }
     for (L in r.layers) {
         crd_layer_free(L)
@@ -740,7 +768,28 @@ def cud_rdec_emb_gather(var s : void?; ids, y : uint64; npos : int64; escale : f
 def crd_xf_pool_planes(l : int64) : CxfPool {
     return CxfPool() if (g_crd == null || l >= long_length(g_crd.hot) || !g_crd.hot[l].on)
     let H & = unsafe(g_crd.hot[l])
+    return CxfPool() if (H.ring)   // the ring holds the layer's experts: a window has no pool regions
     return CxfPool(on = true, wq = fixed_array(H.wq1, H.wq3, H.wq2), ws = fixed_array(H.ws1, H.ws3, H.ws2), blk = fixed_array(H.blk1, H.blk3, H.blk2), slots = g_crd.hot_slots)
+}
+
+//! a pool layer's planes as its kernels bind them, [wq1, ws1, wq3, ws3, wq2, ws2]: its own, or the cache ring's
+def private crd_hot_planes(H : CudHot) : uint64[6] {
+    if (H.ring) {
+        let p = cud_ring_pool_planes(fixed_array(H.f1, H.f3, H.f2))
+        return fixed_array(p.wq[0], p.ws[0], p.wq[1], p.ws[1], p.wq[2], p.ws[2])
+    }
+    return fixed_array(H.wq1, H.ws1, H.wq3, H.ws3, H.wq2, H.ws2)
+}
+
+//! a ring layer's hit weights zeroed ahead of the host's step: a step that submits no hits adds no stale row at the combine
+def private crd_hot_zero(r : CudRdec; l : int64) {
+    return if (l >= long_length(r.hot) || !r.hot[l].ring)
+    unsafe {
+        var wp = reinterpret<float?>(r.hot_w_host)
+        for (i in range64(RDEC_ROUTED_SLOTS)) {
+            wp[i] = 0.0
+        }
+    }
 }
 
 //! CxfBiasPlanesFn: the routed experts' gate and up bias planes (`cud_rdec_prepare_moe` uploads them), 0 on a model with none
@@ -1255,8 +1304,13 @@ def cud_rdec_prepare_moe(ne, k, nfe, nsh, n_moe : int64; sh_gated, norm_topk, is
         let ha = cuda_mem_alloc_host_mapped(uint64(dim * 4l * nb))
         r.hx_host = hx.host; r.hx_dev = hx.dev
         r.hlog_host = hl.host; r.hlog_dev = hl.dev
-        r.hacc_host = ha.host; r.hacc_dev = ha.dev
-        if (r.hx_host == null || r.hlog_host == null || r.hacc_host == null) return cud_decline("the host cut's mapped blocks did not allocate ({cuda_last_error()})")
+        r.hacc_host = ha.host; r.hacc_map = ha.dev
+        r.hacc_dev = cud_dev_zeroed(dim * 4l * nb)
+        let cm = cuda_mem_alloc_host_mapped(64ul)
+        r.cut_mark_host = cm.host; r.cut_mark_dev = cm.dev
+        let tf = cuda_mem_alloc_host_mapped(64ul)
+        r.tg_flag_host = tf.host; r.tg_flag_dev = tf.dev
+        if (r.hx_host == null || r.hlog_host == null || r.hacc_host == null || r.cut_mark_host == null || r.tg_flag_host == null) return cud_decline("the host cut's mapped blocks did not allocate ({cuda_last_error()})")
         var ones <- [for (_i in range64(RDEC_ROUTED_SLOTS)); 1.0]
         r.ones = buf_upload(ones, g_cud.stream)
     }
@@ -2165,14 +2219,23 @@ def private crd_host_cut(r : CudRdec; var s : void?; L : CudLayer; nrows : int64
         crd_g4_feed(r, s, L, r.x, r.ffnout, r.xb, nrows)
     }
     crd_router_rows(r, s, L, nrows)
-    cuda_memcpy_dtoh(r.hx_host, r.xb, uint64(dim * 4l * nrows), s)
-    cuda_memcpy_dtoh(r.hlog_host, r.moe_dlog, uint64(r.ner * 4l * nrows), s)
+    cud_words(s, r.xb, r.hx_dev, dim * nrows)
+    cud_words(s, r.moe_dlog, r.hlog_dev, r.ner * nrows)
+    cud_mark(s, r.cut_mark_dev, 0, r.cut_mark_val)
 }
 
-//! the host's routed sums of layer `l` up into `hacc_dev`, the pool's hit rows added under their weights where the layer has one
+//! the hit chain's mapped block in words: the three stacks' region records (a pair a routed slot), then the slots' weights
+let private CRD_HOT_IN_M3 = RDEC_ROUTED_SLOTS * 2l
+let private CRD_HOT_IN_M2 = RDEC_ROUTED_SLOTS * 4l
+let private CRD_HOT_IN_W = RDEC_ROUTED_SLOTS * 6l
+let private CRD_HOT_IN_WORDS = RDEC_ROUTED_SLOTS * 7l
+
+//! the host's routed sums of layer `l` copied off the mapped block into `hacc_dev`, the pool's hit rows added under their
+//! weights (copied off the mapped block as well) where the layer has one
 def private crd_host_sums_up(r : CudRdec; var s : void?; l, nrows : int64) {
-    cuda_memcpy_htod(r.hacc_dev, r.hacc_host, uint64(r.dim * 4l * nrows), s)
+    cud_words(s, r.hacc_map, r.hacc_dev, r.dim * nrows)
     if (l < long_length(r.hot) && r.hot[l].on) {
+        cud_words(s, r.hot_in_map + uint64(CRD_HOT_IN_W * 4l), r.hot_w_dev, nrows * r.k)
         var pcc = GkMoeCombArgs(n = uint(r.dim), k = uint(r.k), r0 = 1u, r1 = uint(nrows * r.k) + 1u)
         enc_combine_cls(s, fixed_array(r.hacc_dev, r.hot_ident1, r.hot_w_dev, r.edown), pcc, nrows)
     }
@@ -3356,7 +3419,12 @@ def private crd_segments_setup(var r : CudRdec) {
 
 //! one segment launched as its graph (or run plainly on the driver's first run, so every kernel loads before a capture) and waited -
 //! or, under the greedy chain (`wait` off), left running for the chained step to queue behind
-def private crd_launch_seg(var r : CudRdec; cmd : CrdCmd; seg, nrows : int64; logits_on, gathered, unsplit : bool; wait : bool = true) {
+def private crd_launch_seg(var r : CudRdec; cmd : CrdCmd; seg, nrows : int64; logits_on, gathered, unsplit : bool; wait : bool = true; cut : bool = false) {
+    if (cut) {
+        unsafe {
+            *reinterpret<uint?>(r.cut_mark_host) = 0u
+        }
+    }
     if (r.token_steps == 0l || cud_launch_timing_on()) {
         crd_run_cmd(r, cmd, seg, nrows, logits_on, gathered, unsplit)
     } else {
@@ -3365,9 +3433,169 @@ def private crd_launch_seg(var r : CudRdec; cmd : CrdCmd; seg, nrows : int64; lo
             panic("dasLLAMA cuda resident: the {cmd} command did not launch: {cuda_last_error()}")
         }
     }
+    dec_lap(DecClock.seg_launch)
+    rdec_after_launch()
+    dec_lap(DecClock.offer)
     return if (!wait)
+    if (cut && crd_cut_wait(r)) {
+        dec_lap(DecClock.seg_wait)
+        return
+    }
     if (!cud_sync()) {
         panic("dasLLAMA cuda resident: the {cmd} command failed on the device (segment {seg}): {cuda_last_error()}")
+    }
+    if (cut) {
+        panic("dasLLAMA cuda resident: the {cmd} command's segment {seg} ended with its cut's mark unset")
+    }
+    dec_lap(DecClock.seg_wait)
+}
+
+let private CRD_CUT_WAIT_LIMIT_US = 60_000_000   //! a cut's mark this late is the device's fault to say: the stream's own wait names it
+
+//! the wait for a cut segment's end with no driver call: the segment's last kernel sets the mapped mark word, which the host
+//! reads in place until it changes; false past the limit
+def private crd_cut_wait(r : CudRdec) : bool => unsafe(spin_wait_word(r.cut_mark_host, 0u, CRD_CUT_WAIT_LIMIT_US))
+
+let private CRD_TG_SEG = 255l   //! the graph key's segment field for the token's one graph
+
+//! whether host layer `l`'s hits ride the token graph: a pool whose chain keeps a fixed region count
+def private crd_tg_hits(r : CudRdec; l : int64) : bool => l >= 0l && l < long_length(r.hot) && r.hot[l].on && r.hot[l].fixed
+
+//! whether the token command runs as one graph: the knob, and every host layer's pool - where it has one - a fixed chain
+def private crd_tg_on(r : CudRdec) : bool {
+    return false if (g_env_vulkan.cuda_token_graph == 0l || r.tg_flag_host == null || r.cut_mark_host == null || r.nseg < 2l)
+    for (seg in range64(r.nseg - 1l)) {
+        let l = r.seg_layer[seg]
+        return false if (l < long_length(r.hot) && r.hot[l].on && !r.hot[l].fixed)
+    }
+    return true
+}
+
+//! the token's whole chain on the device stream: every segment, and behind a host layer's cut the device's wait for the hit
+//! records, the fixed hit chain and its mark where the layer has a pool, then the wait for the host's routed sum. Segment `s`
+//! marks its cut 2 s + 1 and its hits' end 2 s + 2 in the device's word, and waits the host's word at the same two values
+def private crd_tg_record(var r : CudRdec; nrows : int64; logits_on, gathered, unsplit : bool) {
+    var s = g_cud.stream
+    for (seg in range64(r.nseg)) {
+        r.cut_mark_val = uint(seg * 2l + 1l)
+        crd_run_cmd(r, CrdCmd.token, seg, nrows, logits_on, gathered, unsplit)
+        if (seg + 1l < r.nseg) {
+            let l = r.seg_layer[seg]
+            if (crd_tg_hits(r, l)) {
+                cud_wait(s, r.tg_flag_dev, r.cut_mark_dev, 0, uint(seg * 2l + 1l), 1)
+                crd_hot_chain(r, s, r.hot[l], r.k, nrows, true)
+                cud_mark(s, r.cut_mark_dev, 0, uint(seg * 2l + 2l))
+            }
+            cud_wait(s, r.tg_flag_dev, r.cut_mark_dev, 0, uint(seg * 2l + 2l), 1)
+        }
+    }
+    r.cut_mark_val = 1u
+}
+
+//! the token's one graph, captured on its key's first replay
+def private crd_tg_ensure_graph(var r : CudRdec; nrows : int64; logits_on, gathered, unsplit : bool) : int64 {
+    let key = (crd_graph_key(CrdCmd.token, CRD_TG_SEG, nrows, 0l, logits_on, gathered, unsplit, r.attn_far)
+        | int64((r.wide_fp4 ? CRD_KEY_WIDE_FP4 : 0) | (r.wide_tile ? CRD_KEY_WIDE_TILE : 0)))
+    return key if (key_exists(r.graphs, key))
+    for (seg in range64(r.nseg - 1l)) {   // the hit chains' classes load ahead of the capture: a module load inside a capture invalidates it
+        let l = r.seg_layer[seg]
+        if (crd_tg_hits(r, l)) {
+            let H & = unsafe(r.hot[l])
+            verify(ensure_cls_q8k_rq() && ensure_cls_dn_rq() && ensure_q8k_actrq_cls() && ensure_q8_actrq_cls()
+                && cud_gemv_rskip_ensure(H.f1) && cud_gemv_rskip_ensure(H.f3) && cud_gemv_rskip_ensure(H.f2), "cud decode: the hit chain's classes must load on a live device")
+        }
+    }
+    verify(ensure_wait_word() && ensure_mark_word(), "cud decode: the token graph's wait and mark must load on a live device")
+    let g = cuda_graph_capture(g_cud.stream) {
+        crd_tg_record(r, nrows, logits_on, gathered, unsplit)
+    }
+    if (g == null) {
+        panic("dasLLAMA cuda resident: the token's one graph did not capture ({nrows} rows): {cuda_last_error()}")
+    }
+    r.graphs[key] = g
+    return key
+}
+
+//! the host's word set to `v`: the device's wait at `v` goes on
+def private crd_tg_post(r : CudRdec; v : int64) {
+    unsafe {
+        *reinterpret<uint?>(r.tg_flag_host) = uint(v)
+    }
+}
+
+//! the wait for the device's word to reach `want` (the word only grows), read in place; false past the limit
+def private crd_tg_wait(r : CudRdec; want : uint) : bool {
+    unsafe {
+        var word = reinterpret<uint?>(r.cut_mark_host)
+        var cur = *word
+        while (cur < want) {
+            return false if (!spin_wait_word(r.cut_mark_host, cur, CRD_CUT_WAIT_LIMIT_US))
+            cur = *word
+        }
+    }
+    return true
+}
+
+[cold_path]
+def private crd_tg_fail(r : CudRdec; seg : int64; what : string) {
+    crd_tg_post(r, 4294967295l)   //! every wait of the graph passes: the device runs the token out, and the stream's own wait returns
+    let ended = cud_sync()
+    panic("dasLLAMA cuda resident: the token graph's device side did not reach {what} of segment {seg} (the stream's own wait: {ended ? "ended" : cuda_last_error()})")
+}
+
+//! the token command as one graph (`crd_tg_record`), launched once: the host waits the device's word for a segment's cut, runs
+//! the layer's host step (its hit records posted by `cud_rdec_hot_submit`), posts the routed sum, and hands the cache its offers
+//! once the hits' end is marked - the copies then need no mark on the device stream
+def private crd_launch_token(var r : CudRdec; nrows : int64; logits_on, gathered, unsplit : bool; host : block<(l : int64) : void>) {
+    unsafe {
+        var cw = reinterpret<uint?>(r.cut_mark_host)
+        cw[0] = 0u
+        cw[1] = 0u
+    }
+    crd_tg_post(r, 0l)
+    let key = crd_tg_ensure_graph(r, nrows, logits_on, gathered, unsplit)
+    if (!cuda_graph_launch(r.graphs[key], g_cud.stream)) {
+        panic("dasLLAMA cuda resident: the token's one graph did not launch: {cuda_last_error()}")
+    }
+    dec_lap(DecClock.seg_launch)
+    for (seg in range64(r.nseg - 1l)) {
+        let l = r.seg_layer[seg]
+        if (!crd_tg_wait(r, uint(seg * 2l + 1l))) {
+            crd_tg_fail(r, seg, "the cut")
+        }
+        dec_lap(DecClock.seg_wait)
+        dec_count(DecCount.segments, 1l)
+        r.tg_seg = seg
+        r.tg_posted = false
+        invoke(host, l)
+        let hits = crd_tg_hits(r, l)
+        if (hits && !r.tg_posted) {   // a host step that submitted no hit chain: every region marked empty
+            crd_hot_stage(r, r.hot[l], l, 0l, r.k, null, null, true)
+            crd_tg_post(r, seg * 2l + 1l)
+        }
+        crd_tg_post(r, seg * 2l + 2l)
+        dec_lap(DecClock.tail)
+        if (hits && !crd_tg_wait(r, uint(seg * 2l + 2l))) {
+            crd_tg_fail(r, seg, "the hits' end")
+        }
+        cud_ring_host_guards(hits)
+        rdec_after_launch()
+        cud_ring_host_guards(false)
+        dec_lap(DecClock.offer)
+    }
+    if (!cud_sync()) {
+        panic("dasLLAMA cuda resident: the token's one graph failed on the device: {cuda_last_error()}")
+    }
+    dec_lap(DecClock.seg_wait)
+    dec_count(DecCount.segments, 1l)
+    var gave_up = 0u
+    var host_word = 0u
+    unsafe {
+        gave_up = reinterpret<uint?>(r.cut_mark_host)[1]
+        host_word = *reinterpret<uint?>(r.tg_flag_host)
+    }
+    if (gave_up != 0u) {
+        panic("dasLLAMA cuda resident: the token graph's device side gave up its wait for the host's word to reach {gave_up} (segment {(gave_up - 1u) / 2u}'s {(gave_up & 1u) != 0u ? "hit records" : "routed sum"}); the host's word ended at {host_word}")
     }
 }
 
@@ -3376,6 +3604,10 @@ def private crd_launch_seg(var r : CudRdec; cmd : CrdCmd; seg, nrows : int64; lo
 //! count, which picks the attention's unsplit form under the unsplit position
 [arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command")]
 def private crd_launch(var r : CudRdec; cmd : CrdCmd; nrows : int64; logits_on, gathered : bool; maxcnt : int64; wait : bool; host : block<(l : int64) : void>) {
+    r.cmd_serial++
+    crd_window_release(r)
+    let one_graph = r.tg_ask
+    r.tg_ask = false
     let unsplit = r.unsplit_on && maxcnt < RD_UNSPLIT_POS
     r.attn_far = crd_far_row(r, cmd, nrows, maxcnt)
     if (r.attn_far != CrdFar.row) {
@@ -3388,10 +3620,23 @@ def private crd_launch(var r : CudRdec; cmd : CrdCmd; nrows : int64; logits_on, 
     crd_moe_form(r, cmd == CrdCmd.draft ? 1l : nrows)
     let selected = r.sel_ask && r.sel_ask_rows == nrows   // the selection stands in for the rows' logits: the command lands the picks alone
     r.ch.landed = 0
-    for (seg in range64(nseg)) {
-        crd_launch_seg(r, cmd, seg, nrows, logits_on && !selected, gathered, unsplit, wait || seg + 1l < nseg || selected)
-        if (seg + 1l < nseg) {
-            invoke(host, cmd == CrdCmd.draft ? r.n_layers : r.seg_layer[seg])
+    dec_clock_open(g_env_gpu.gpu_dec_clock && cmd == CrdCmd.token)
+    if (one_graph && cmd == CrdCmd.token && wait && r.token_steps > 0l && !cud_launch_timing_on() && crd_tg_on(r)) {   //! the first step runs a segment at a time, plainly: a kernel's first load may wait the stream, which a device waiting the host never clears
+        if (!r.tg_said) {
+            r.tg_said = true
+            to_log(LOG_INFO, "dasLLAMA cuda resident: the token command runs as one graph - {r.nseg} segments, the device waiting the host's hit records and routed sums on a mapped word\n")
+        }
+        r.tg_serial = r.cmd_serial
+        crd_launch_token(r, nrows, logits_on && !selected, gathered, unsplit, host)
+        r.tg_serial = 0l
+    } else {
+        for (seg in range64(nseg)) {
+            crd_launch_seg(r, cmd, seg, nrows, logits_on && !selected, gathered, unsplit, wait || seg + 1l < nseg || selected, seg + 1l < nseg)
+            dec_count(DecCount.segments, 1l)
+            if (seg + 1l < nseg) {
+                invoke(host, cmd == CrdCmd.draft ? r.n_layers : r.seg_layer[seg])
+                dec_lap(DecClock.tail)
+            }
         }
     }
     r.token_steps++
@@ -3406,6 +3651,7 @@ def private crd_launch(var r : CudRdec; cmd : CrdCmd; nrows : int64; logits_on, 
         verify(cud_sync(), "cud decode: the selection did not land")
         r.sel_landed = nrows
     }
+    dec_clock_close()
 }
 
 //! RdecSelAskFn: the next command of `nrows` rows lands its selection (`words` SEL_WORDS a row) in place of its logits rows
@@ -3640,7 +3886,7 @@ def cud_rdec_draft(x : array<float>; token : int64; h : array<float>; cossin : a
     crd_stage_head_rows(r, cossin, row, 1l)
     crd_launch(r, CrdCmd.draft, 1l, !pick_only, gathered, row + 1l, true) $(l : int64) {
         unsafe {
-            invoke(experts, l, reinterpret<float const?>(r.hx_host), reinterpret<float const?>(r.hlog_host), reinterpret<float?>(r.hacc_host))
+            crd_hot_zero(r, l); invoke(experts, l, reinterpret<float const?>(r.hx_host), reinterpret<float const?>(r.hlog_host), reinterpret<float?>(r.hacc_host))
         }
     }
     r.drafts++
@@ -3751,7 +3997,7 @@ def cud_rdec_verify(x, cossin, hemb, hcos, h0, side : array<float>; ids : array<
     let lt0 = ref_time_ticks()   // clock: control - the command's wall for the stats seat
     crd_launch(r, plain ? CrdCmd.verify_plain : CrdCmd.verify, n, !pick_only, gathered, pos + n, true) $(l : int64) {
         unsafe {
-            invoke(experts, l, reinterpret<float const?>(r.hx_host), reinterpret<float const?>(r.hlog_host), reinterpret<float?>(r.hacc_host), 0l, n)
+            crd_hot_zero(r, l); invoke(experts, l, reinterpret<float const?>(r.hx_host), reinterpret<float const?>(r.hlog_host), reinterpret<float?>(r.hacc_host), 0l, n)
         }
     }
     g_crd_verify_cmd_us += int64(get_time_usec(lt0))
@@ -4314,9 +4560,10 @@ def cud_rdec_token_split(x : array<float>; cossin : array<float>; side : array<f
             memcpy(r.side_host, addr<void?>(side[0]), r.ngram_ind * 4l)
         }
     }
+    r.tg_ask = true
     crd_launch(r, CrdCmd.token, 1l, !pick_only, false, cnt, true) $(l : int64) {
         unsafe {
-            invoke(experts, l, reinterpret<float const?>(r.hx_host), reinterpret<float const?>(r.hlog_host), reinterpret<float?>(r.hacc_host))
+            crd_hot_zero(r, l); invoke(experts, l, reinterpret<float const?>(r.hx_host), reinterpret<float const?>(r.hlog_host), reinterpret<float?>(r.hacc_host))
         }
     }
     if (r.hybrid) {
@@ -4352,13 +4599,23 @@ def cud_rdec_hot_layer(l, slots : int64; f1, f3, f2 : int) : tuple<base : int64;
     let b1 = dev_block_bytes(kq_fmt_of_slot(f1))
     let b3 = dev_block_bytes(kq_fmt_of_slot(f3))
     let b2 = dev_block_bytes(kq_fmt_of_slot(f2))
-    H.wq1 = cud_dev_zeroed(slots * H.blk1 * b1.qsb)
-    H.ws1 = cud_dev_zeroed(max(dev_scale_bytes(b1, slots * H.blk1), 64l))
-    H.wq3 = cud_dev_zeroed(slots * H.blk3 * b3.qsb)
-    H.ws3 = cud_dev_zeroed(max(dev_scale_bytes(b3, slots * H.blk3), 64l))
-    H.wq2 = cud_dev_zeroed(slots * H.blk2 * b2.qsb)
-    H.ws2 = cud_dev_zeroed(max(dev_scale_bytes(b2, slots * H.blk2), 64l))
-    if (H.wq1 == 0ul || H.wq3 == 0ul || H.wq2 == 0ul || g_crd_hot_fault) {
+    H.ring = cud_ring_pool_form()
+    H.fixed = H.ring && cud_gemv_rskip_fmt(f1) && cud_gemv_rskip_fmt(f3) && cud_gemv_rskip_fmt(f2)
+    if (H.ring && !H.fixed) {
+        to_log(LOG_INFO, "dasLLAMA cuda resident: layer {l}'s hit chain is captured a hit count (formats {f1}/{f3}/{f2}: one of them has no region-skipping GEMV stamp)\n")
+    }
+    if (H.ring) {   // the pool's bytes join the cache ring
+        cud_ring_pool_arm(l, slots * (H.blk1 * b1.qsb + H.blk3 * b3.qsb + H.blk2 * b2.qsb
+            + dev_scale_bytes(b1, H.blk1) + dev_scale_bytes(b3, H.blk3) + dev_scale_bytes(b2, H.blk2)))
+    } else {
+        H.wq1 = cud_dev_zeroed(slots * H.blk1 * b1.qsb)
+        H.ws1 = cud_dev_zeroed(max(dev_scale_bytes(b1, slots * H.blk1), 64l))
+        H.wq3 = cud_dev_zeroed(slots * H.blk3 * b3.qsb)
+        H.ws3 = cud_dev_zeroed(max(dev_scale_bytes(b3, slots * H.blk3), 64l))
+        H.wq2 = cud_dev_zeroed(slots * H.blk2 * b2.qsb)
+        H.ws2 = cud_dev_zeroed(max(dev_scale_bytes(b2, slots * H.blk2), 64l))
+    }
+    if ((!H.ring && (H.wq1 == 0ul || H.wq3 == 0ul || H.wq2 == 0ul)) || g_crd_hot_fault) {
         let err = cuda_last_error()
         for (b in [H.wq1, H.ws1, H.wq3, H.ws3, H.wq2, H.ws2]) {
             cuda_mem_free(b)
@@ -4367,15 +4624,19 @@ def cud_rdec_hot_layer(l, slots : int64; f1, f3, f2 : int) : tuple<base : int64;
     }
     if (r.hot_slots == 0l) {
         r.hot_slots = slots
-        let m1 = cuda_mem_alloc_host_mapped(uint64(RDEC_ROUTED_SLOTS * 8l))
-        let m3 = cuda_mem_alloc_host_mapped(uint64(RDEC_ROUTED_SLOTS * 8l))
-        let m2 = cuda_mem_alloc_host_mapped(uint64(RDEC_ROUTED_SLOTS * 8l))
-        let mw = cuda_mem_alloc_host_mapped(uint64(RDEC_ROUTED_SLOTS * 4l))
-        r.hot_meta1_host = m1.host; r.hot_meta1_dev = m1.dev
-        r.hot_meta3_host = m3.host; r.hot_meta3_dev = m3.dev
-        r.hot_meta2_host = m2.host; r.hot_meta2_dev = m2.dev
-        r.hot_w_host = mw.host; r.hot_w_dev = mw.dev
-        verify(r.hot_meta1_host != null && r.hot_meta3_host != null && r.hot_meta2_host != null && r.hot_w_host != null, "cud decode: the pool's mapped blocks did not allocate")
+        let hin = cuda_mem_alloc_host_mapped(uint64(CRD_HOT_IN_WORDS * 4l))
+        verify(hin.host != null, "cud decode: the pool's mapped block did not allocate")
+        r.hot_in_map = hin.dev
+        r.hot_meta1_dev = cud_dev_zeroed(CRD_HOT_IN_WORDS * 4l)
+        r.hot_meta3_dev = r.hot_meta1_dev + uint64(CRD_HOT_IN_M3 * 4l)
+        r.hot_meta2_dev = r.hot_meta1_dev + uint64(CRD_HOT_IN_M2 * 4l)
+        r.hot_w_dev = r.hot_meta1_dev + uint64(CRD_HOT_IN_W * 4l)
+        unsafe {
+            r.hot_meta1_host = hin.host
+            r.hot_meta3_host = reinterpret<void?>(reinterpret<uint?>(hin.host) + int(CRD_HOT_IN_M3))
+            r.hot_meta2_host = reinterpret<void?>(reinterpret<uint?>(hin.host) + int(CRD_HOT_IN_M2))
+            r.hot_w_host = reinterpret<void?>(reinterpret<uint?>(hin.host) + int(CRD_HOT_IN_W))
+        }
         unsafe {
             var wp = reinterpret<float?>(r.hot_w_host)
             for (i in range64(RDEC_ROUTED_SLOTS)) {
@@ -4401,6 +4662,9 @@ def cud_rdec_hot_upload(l, slot : int64; wq1 : array<uint8>; ws1 : array<uint8>;
     let r & = unsafe(*g_crd)
     let H & = unsafe(r.hot[l])
     assert(H.on && slot >= 0l && slot < r.hot_slots, "cud_rdec_hot_upload: a slot outside the layer's pool")
+    if (H.ring) {
+        panic("cud_rdec_hot_upload: layer {l}'s experts live in the cache ring - it has no slot to upload into")
+    }
     let b1 = dev_block_bytes(kq_fmt_of_slot(H.f1))
     let b3 = dev_block_bytes(kq_fmt_of_slot(H.f3))
     let b2 = dev_block_bytes(kq_fmt_of_slot(H.f2))
@@ -4421,24 +4685,64 @@ def cud_rdec_hot_upload(l, slot : int64; wq1 : array<uint8>; ws1 : array<uint8>;
 }
 
 //! the hit chain over `nreg` regions of `nrows` rows: the rows' feed requant in the gate plane's form, the gate and up GEMVs over
-//! the regions, the act with the down feed's requant, the down GEMV into the routed rows; captured once a (layer, region count, rows)
+//! the regions, the act with the down feed's requant, the down GEMV into the routed rows; captured once a (layer, region count, rows).
+//! `skip`: the GEMVs leave a region marked `GEMV_REGION_SKIP` alone, so one chain of the layer's k regions serves every hit count
 [arch(at="../ARCHITECTURE_GPU_VULKAN_POOL.md#hc-hot-pool")]
-def private crd_hot_chain(r : CudRdec; var s : void?; H : CudHot; nreg, nrows : int64) {
+def private crd_hot_chain(r : CudRdec; var s : void?; H : CudHot; nreg, nrows : int64; skip : bool) {
     let dim = r.dim
     let nfe = r.nfe
+    let P = crd_hot_planes(H)
+    cud_words(s, r.hot_in_map, r.hot_meta1_dev, CRD_HOT_IN_W)   //! the three stacks' records, off the mapped block in one copy
     crd_rq_rows(s, H.f1, r.xb, r.moe_xq, r.moe_xs, dim * nrows)
     var pcg = GemvArgs(n = uint(dim), d = uint(nfe), nreg = uint(nreg), ybase = 0u)
-    cud_gemv_enc(H.f1, s, fixed_array(H.wq1, H.ws1, r.hot_meta1_dev, r.moe_xq, r.moe_xs, r.egate), pcg, nreg * nfe)
-    cud_gemv_enc(H.f3, s, fixed_array(H.wq3, H.ws3, r.hot_meta3_dev, r.moe_xq, r.moe_xs, r.eup), pcg, nreg * nfe)
+    crd_hot_gemv(H.f1, s, fixed_array(P[0], P[1], r.hot_meta1_dev, r.moe_xq, r.moe_xs, r.egate), pcg, nreg * nfe, skip)
+    crd_hot_gemv(H.f3, s, fixed_array(P[2], P[3], r.hot_meta3_dev, r.moe_xq, r.moe_xs, r.eup), pcg, nreg * nfe, skip)
     let dkq = kq_sb(H.f2)
     var pca = ActArgs(nelem = uint(nreg * nfe), act = act_code(r.act_oai, r.is_gelu), nblk = uint(nreg * nfe / kq_unit(dkq)))
     cud_actrq_enc(s, fixed_array(r.egate, r.eup, r.ehq, r.ehs), dkq, pca, nreg * nfe)
     var pcd = GemvArgs(n = uint(nfe), d = uint(dim), nreg = uint(nreg), ybase = 0u)
-    cud_gemv_enc(H.f2, s, fixed_array(H.wq2, H.ws2, r.hot_meta2_dev, r.ehq, r.ehs, r.edown), pcd, nreg * dim)
+    crd_hot_gemv(H.f2, s, fixed_array(P[4], P[5], r.hot_meta2_dev, r.ehq, r.ehs, r.edown), pcd, nreg * dim, skip)
 }
 
-//! the chain's records and weights staged in the driver's mapped blocks (`hot_stage`)
-def private crd_hot_stage(r : CudRdec; H : CudHot; nreg, wlen : int64; slots : int64 const?; w : float const?) {
+def private crd_hot_gemv(fmt : int; var s : void?; bufs : uint64 const[6]; var pc : GemvArgs; rows : int64; skip : bool) {
+    if (skip) {
+        cud_gemv_rskip_enc(fmt, s, bufs, pc, rows)
+    } else {
+        cud_gemv_enc(fmt, s, bufs, pc, rows)
+    }
+}
+
+//! the chain's records and weights staged in the driver's mapped blocks (`hot_stage`); `fixed` marks the records past the
+//! hits `GEMV_REGION_SKIP`, the fixed chain's `wlen` regions
+def private crd_hot_stage(r : CudRdec; H : CudHot; l, nreg, wlen : int64; slots : int64 const?; w : float const?; fixed : bool = false) {
+    if (H.ring) {   // `slots` names experts: a hit's blocks are its run's in the ring
+        unsafe {
+            var m1 = reinterpret<uint?>(r.hot_meta1_host)
+            var m3 = reinterpret<uint?>(r.hot_meta3_host)
+            var m2 = reinterpret<uint?>(r.hot_meta2_host)
+            var wp = reinterpret<float?>(r.hot_w_host)
+            for (j in range64(wlen)) {
+                wp[j] = j < nreg ? w[j] : 0.0
+            }
+            for (j in range64(nreg)) {
+                let xrow = uint((j / r.k) * H.xnb1)
+                m1[j * 2l] = uint(cud_ring_pool_blk(l, slots[j], 0))
+                m1[j * 2l + 1l] = xrow
+                m3[j * 2l] = uint(cud_ring_pool_blk(l, slots[j], 1))
+                m3[j * 2l + 1l] = xrow
+                m2[j * 2l] = uint(cud_ring_pool_blk(l, slots[j], 2))
+                m2[j * 2l + 1l] = uint(j * H.xnb2)
+            }
+            if (fixed) {
+                for (j in range64(nreg, wlen)) {
+                    m1[j * 2l] = GEMV_REGION_SKIP
+                    m3[j * 2l] = GEMV_REGION_SKIP
+                    m2[j * 2l] = GEMV_REGION_SKIP
+                }
+            }
+        }
+        return
+    }
     unsafe {
         hot_stage(H, reinterpret<uint?>(r.hot_meta1_host), reinterpret<uint?>(r.hot_meta3_host), reinterpret<uint?>(r.hot_meta2_host),
             reinterpret<float?>(r.hot_w_host), r.k, nreg, wlen, slots, w)
@@ -4446,29 +4750,33 @@ def private crd_hot_stage(r : CudRdec; H : CudHot; nreg, wlen : int64; slots : i
 }
 
 //! the hit chain launched unwaited on the device stream, so it runs while the host sums the misses; the next segment orders behind it
-def private crd_hot_go(var r : CudRdec; l, nreg, nrows : int64) {
+def private crd_hot_go(var r : CudRdec; l, nreg, nrows : int64; skip : bool = false) {
     let H & = unsafe(r.hot[l])
     if (cud_launch_timing_on()) {   //! a timed launch waits the stream, which no capture admits: the chain runs plainly, as a segment does
-        crd_hot_chain(r, g_cud.stream, H, nreg, nrows)
+        crd_hot_chain(r, g_cud.stream, H, nreg, nrows, skip)
         r.hot_submits++
         return
     }
-    let key = int64((int(CrdCmd.hot) << 26) | (int(l) << 12) | (int(nreg) << 4) | int(nrows))
+    let key = int64((int(CrdCmd.hot) << 26) | (skip ? 1 << 25 : 0) | (int(l) << 12) | (int(nreg) << 4) | int(nrows))
     if (!key_exists(r.graphs, key)) {
         // the chain's classes load ahead of the capture: a module load inside a capture invalidates it, and a K-quant stack's Q8_K feed may have no launch before the pool's first chain
         verify(ensure_cls_q8k_rq() && ensure_cls_dn_rq() && ensure_q8k_actrq_cls() && ensure_q8_actrq_cls()
-            && cud_gemv_ensure(H.f1) && cud_gemv_ensure(H.f3) && cud_gemv_ensure(H.f2), "cud decode: the hit chain's classes must load on a live device")
+            && (skip ? cud_gemv_rskip_ensure(H.f1) && cud_gemv_rskip_ensure(H.f3) && cud_gemv_rskip_ensure(H.f2)
+                : cud_gemv_ensure(H.f1) && cud_gemv_ensure(H.f3) && cud_gemv_ensure(H.f2)), "cud decode: the hit chain's classes must load on a live device")
         let g = cuda_graph_capture(g_cud.stream) {
-            crd_hot_chain(r, g_cud.stream, H, nreg, nrows)
+            crd_hot_chain(r, g_cud.stream, H, nreg, nrows, skip)
         }
         if (g == null) {
             panic("dasLLAMA cuda resident: the hit chain's graph did not capture (layer {l}, {nreg} regions): {cuda_last_error()}")
         }
         r.graphs[key] = g
     }
+    dec_lap(DecClock.cache)
     if (!cuda_graph_launch(r.graphs[key], g_cud.stream)) {
         panic("dasLLAMA cuda resident: the hit chain did not launch: {cuda_last_error()}")
     }
+    dec_lap(DecClock.hit_launch)
+    dec_count(DecCount.hit_chains, 1l)
     r.hot_submits++
 }
 
@@ -4479,9 +4787,19 @@ def cud_rdec_hot_submit(l, nhit : int64; slots : int64 const?; w : float const?)
     var r & = unsafe(*g_crd)
     let H & = unsafe(r.hot[l])
     assert(H.on && nhit <= r.k, "cud_rdec_hot_submit: a layer with no pool, or more hits than routed slots")
-    crd_hot_stage(r, H, nhit, r.k, slots, w)
+    crd_hot_stage(r, H, l, nhit, r.k, slots, w, H.fixed)
+    if (r.tg_serial != 0l && r.tg_serial == r.cmd_serial) {   // the token graph holds the layer's chain: the records are its go
+        assert(H.fixed && l == r.seg_layer[r.tg_seg], "cud_rdec_hot_submit: a token graph's hits are its running segment's, on a fixed chain")
+        crd_tg_post(r, r.tg_seg * 2l + 1l)
+        r.tg_posted = true
+        r.hot_hits += nhit
+        r.hot_submits++
+        dec_lap(DecClock.hit_launch)
+        dec_count(DecCount.hit_chains, 1l)
+        return
+    }
     return if (nhit == 0l)
-    crd_hot_go(r, l, nhit, 1l)
+    crd_hot_go(r, l, H.fixed ? r.k : nhit, 1l, H.fixed)
     r.hot_hits += nhit
 }
 
@@ -4498,7 +4816,7 @@ def cud_rdec_hot_submit_rows(l, nrows : int64; slots : int64 const?; w : float c
     if (nreg > RDEC_ROUTED_SLOTS || nrows > r.nb) {
         panic("cud_rdec_hot_submit_rows: {nrows} rows x {r.k} = {nreg} regions against {RDEC_ROUTED_SLOTS}, the planes hold {r.nb} rows")
     }
-    crd_hot_stage(r, H, nreg, RDEC_ROUTED_SLOTS, slots, w)
+    crd_hot_stage(r, H, l, nreg, RDEC_ROUTED_SLOTS, slots, w)
     crd_hot_go(r, l, nreg, nrows)
     var hits = 0l
     for (j in range64(nreg)) {
@@ -4696,7 +5014,7 @@ def cud_rdec_token_n(x : array<float>; cossin : array<float>; ple : array<float>
     }
     crd_launch(r, CrdCmd.token, nrows, !all_pick, gathered, maxcnt, true) $(l : int64) {
         unsafe {
-            invoke(experts, l, reinterpret<float const?>(r.hx_host), reinterpret<float const?>(r.hlog_host), reinterpret<float?>(r.hacc_host), 0l, nrows)
+            crd_hot_zero(r, l); invoke(experts, l, reinterpret<float const?>(r.hx_host), reinterpret<float const?>(r.hlog_host), reinterpret<float?>(r.hacc_host), 0l, nrows)
         }
     }
     if (r.hybrid) {   // every region the rows stepped moves on once: the engine puts one row a region in a command
@@ -5081,8 +5399,57 @@ def cuda_window_planes_held : bool => g_crd != null && g_crd.pf_np > 0l && !g_cr
 //! the window chain's planes, once a residency: np rows a plane at the model's widest layer, the f16 feeds carrying the tiles'
 //! read slack, a schedule buffer a role a layer
 [arch(at="../ARCHITECTURE_ENGINE_MEMORY.md#cuda-window-planes-at-arm")]
-def private crd_pf_setup(var r : CudRdec) {
+//! a window plane of `bytes`: carved off the cache ring's tails where the window rides the ring (the first tail with room),
+//! a device allocation of its own elsewhere
+def private crd_pf_dev(var r : CudRdec; bytes : int64) : uint64 {
+    if (r.win_on) {
+        let need = (max(bytes, 1l) + 255l) / 256l * 256l
+        for (k in range(3)) {
+            if (r.win_at[k] + need <= r.win_len[k]) {
+                let at = r.win_base[k] + uint64(r.win_at[k])
+                r.win_at[k] += need
+                return at
+            }
+        }
+        r.win_over += need
+    }
+    return cud_dev_zeroed(bytes)
+}
+
+//! whether device address `b` is a window plane carved off the ring: not a device allocation to free
+def private crd_win_owns(r : CudRdec; b : uint64) : bool {
+    for (k in range(3)) {
+        return true if (r.win_len[k] > 0l && b >= r.win_base[k] && b < r.win_base[k] + uint64(r.win_len[k]))
+    }
+    return false
+}
+
+//! A prompt's window is about to run: where its planes ride the cache ring, the ring gives up its tails and the experts
+//! there leave. The planes start with whatever the tails held: a window plane is written before it is read
+def private crd_window_hold(var r : CudRdec) {
+    return if (r.win_held || !cud_ring_window_ready())
+    if (!r.win_on) {
+        for (k in range(3)) {
+            let span = cud_ring_window_span(k)
+            r.win_base[k] = span.base
+            r.win_len[k] = span.len
+        }
+        r.win_on = true
+    }
+    cud_ring_window_hold()
+    r.win_held = true
+}
+
+//! decode runs no window plane: the ring takes its tails back
+def private crd_window_release(var r : CudRdec) {
+    return if (!r.win_held)
+    cud_ring_window_release()
+    r.win_held = false
+}
+
+def private crd_pf_setup(var r : CudRdec; at_prompt : bool = false) {
     return if (r.pf_np > 0l)
+    return if (cud_ring_window_wanted() && !r.win_on && !at_prompt)   //! the planes are carved off the ring's tails, which the first prompt takes: nothing at the arm
     let failures = cud_dev_failures()
     crd_pf_planes(r)
     let host_cut_null = r.experts_host && (r.pf_ones == 0ul || r.pf_ident == 0ul)   //! the two planes `buf_upload` takes, which no failure count sees
@@ -5095,7 +5462,12 @@ def private crd_pf_setup(var r : CudRdec) {
 //! the window chain's planes for a window about to run: set up where the arm did not, and a refusal by name where the card
 //! had no room for them
 def private crd_pf_ready(var r : CudRdec) {
-    crd_pf_setup(r)
+    crd_window_hold(r)
+    crd_pf_setup(r, true)
+    if (r.win_over > 0l && !r.pf_failed) {
+        to_log(LOG_WARNING, "dasLLAMA cuda resident: {r.win_over >> 20l} MB of the window's planes found no room in the cache ring's tails ({(r.win_len[0] + r.win_len[1] + r.win_len[2]) >> 20l} MB) and took device room of their own\n")
+        r.win_over = 0l
+    }
     if (r.pf_failed) {
         panic("dasLLAMA cuda resident: the window chain's planes found no room on the device when the driver armed - the card was full before the residency plan's scratch was taken; lower the context (DASLLAMA_GPU_CTX_MAX) or free the card")
     }
@@ -5116,82 +5488,82 @@ def private crd_pf_planes(var r : CudRdec) {
     }
     let slack = np + TILE_READ_SLACK
     r.pf_np = np
-    r.pf_x = cud_dev_zeroed(np * dim * 4l)
-    r.pf_xf = cud_dev_zeroed(slack * dim * 2l)
-    r.pf_q = cud_dev_zeroed(np * (r.q_gated ? 2l * qd : qd) * 4l)
+    r.pf_x = crd_pf_dev(r, np * dim * 4l)
+    r.pf_xf = crd_pf_dev(r, slack * dim * 2l)
+    r.pf_q = crd_pf_dev(r, np * (r.q_gated ? 2l * qd : qd) * 4l)
     if (r.hybrid) {
         let cd = r.dn_cd
         let di = r.dn_di
-        r.pf_dnqkv = cud_dev_zeroed(np * cd * 4l)
-        r.pf_dnconv = cud_dev_zeroed(np * cd * 4l)
-        r.pf_dnz = cud_dev_zeroed(np * di * 4l)
-        r.pf_dnbg = cud_dev_zeroed(np * r.dn_nvh * 4l)
-        r.pf_dnws = cud_dev_zeroed(np * di * 4l)
-        r.pf_dnof = cud_dev_zeroed(slack * di * 2l)
-        r.pf_dnoq = cud_dev_zeroed(np * di)
-        r.pf_dnos = cud_dev_zeroed(np * (di / Q8_BLOCK_ELEMS) * 4l)
-        r.pf_cap_dev = cud_dev_zeroed(PF_CAP_WORDS * 4l)
+        r.pf_dnqkv = crd_pf_dev(r, np * cd * 4l)
+        r.pf_dnconv = crd_pf_dev(r, np * cd * 4l)
+        r.pf_dnz = crd_pf_dev(r, np * di * 4l)
+        r.pf_dnbg = crd_pf_dev(r, np * r.dn_nvh * 4l)
+        r.pf_dnws = crd_pf_dev(r, np * di * 4l)
+        r.pf_dnof = crd_pf_dev(r, slack * di * 2l)
+        r.pf_dnoq = crd_pf_dev(r, np * di)
+        r.pf_dnos = crd_pf_dev(r, np * (di / Q8_BLOCK_ELEMS) * 4l)
+        r.pf_cap_dev = crd_pf_dev(r, PF_CAP_WORDS * 4l)
     }
-    r.pf_kv = cud_dev_zeroed(np * 2l * kvd * 4l)
-    r.pf_v = cud_dev_zeroed(np * kvd * 4l)
+    r.pf_kv = crd_pf_dev(r, np * 2l * kvd * 4l)
+    r.pf_v = crd_pf_dev(r, np * kvd * 4l)
     if (kv_block_codec(r.kv_dt)) {
-        r.pf_kst = cud_dev_zeroed(np * kvd * 4l)
-        r.pf_vst = cud_dev_zeroed(np * kvd * 4l)
+        r.pf_kst = crd_pf_dev(r, np * kvd * 4l)
+        r.pf_vst = crd_pf_dev(r, np * kvd * 4l)
     }
-    r.pf_attn = cud_dev_zeroed(np * qd * 4l)
-    r.pf_af = cud_dev_zeroed(slack * qd * 2l)
-    r.pf_xb2 = cud_dev_zeroed(np * dim * 4l)
-    r.pf_gate = cud_dev_zeroed(np * hid * 4l)
-    r.pf_up = cud_dev_zeroed(np * hid * 4l)
-    r.pf_hf = cud_dev_zeroed(slack * hid * 2l)
-    r.pf_ffnout = cud_dev_zeroed(np * dim * 4l)
+    r.pf_attn = crd_pf_dev(r, np * qd * 4l)
+    r.pf_af = crd_pf_dev(r, slack * qd * 2l)
+    r.pf_xb2 = crd_pf_dev(r, np * dim * 4l)
+    r.pf_gate = crd_pf_dev(r, np * hid * 4l)
+    r.pf_up = crd_pf_dev(r, np * hid * 4l)
+    r.pf_hf = crd_pf_dev(r, slack * hid * 2l)
+    r.pf_ffnout = crd_pf_dev(r, np * dim * 4l)
     if (r.ple > 0l) {
-        r.pf_ple = cud_dev_zeroed(np * r.ple_all * 4l)
-        r.pf_pleg = cud_dev_zeroed(np * r.ple * 4l)
+        r.pf_ple = crd_pf_dev(r, np * r.ple_all * 4l)
+        r.pf_pleg = crd_pf_dev(r, np * r.ple * 4l)
         if (r.ple_gpu) {
             r.pf_plep = cud_dev_zeroed(np * r.ple_all * 4l)
         }
     }
-    r.pf_cos = cud_dev_zeroed(np * r.cos_elems * 4l)
-    r.pf_xq = cud_dev_zeroed(np * dim)
-    r.pf_xs = cud_dev_zeroed(np * (dim / Q8_BLOCK_ELEMS) * 4l)
+    r.pf_cos = crd_pf_dev(r, np * r.cos_elems * 4l)
+    r.pf_xq = crd_pf_dev(r, np * dim)
+    r.pf_xs = crd_pf_dev(r, np * (dim / Q8_BLOCK_ELEMS) * 4l)
     r.pf_knob = crd_mmq_knob()
     let leaves = crd_mmq_leaves(r)
     r.pf_mmq_min = leaves.min
     r.pf_fp4 = leaves.fp4
     if (r.pf_fp4) {
-        r.pf_x4q = cud_dev_zeroed(np * dim / FP4_NIBBLES_PER_BYTE)
-        r.pf_x4s = cud_dev_zeroed(np * dim / NV4_FEED_STRIP)
-        r.pf_xrs = cud_dev_zeroed(np * 4l)
-        r.pf_a4q = cud_dev_zeroed(np * qd / FP4_NIBBLES_PER_BYTE)
-        r.pf_a4s = cud_dev_zeroed(np * qd / NV4_FEED_STRIP)
-        r.pf_ars = cud_dev_zeroed(np * 4l)
-        r.pf_h4q = cud_dev_zeroed(np * hid / FP4_NIBBLES_PER_BYTE)
-        r.pf_h4s = cud_dev_zeroed(np * hid / NV4_FEED_STRIP)
-        r.pf_hrs = cud_dev_zeroed(np * 4l)
+        r.pf_x4q = crd_pf_dev(r, np * dim / FP4_NIBBLES_PER_BYTE)
+        r.pf_x4s = crd_pf_dev(r, np * dim / NV4_FEED_STRIP)
+        r.pf_xrs = crd_pf_dev(r, np * 4l)
+        r.pf_a4q = crd_pf_dev(r, np * qd / FP4_NIBBLES_PER_BYTE)
+        r.pf_a4s = crd_pf_dev(r, np * qd / NV4_FEED_STRIP)
+        r.pf_ars = crd_pf_dev(r, np * 4l)
+        r.pf_h4q = crd_pf_dev(r, np * hid / FP4_NIBBLES_PER_BYTE)
+        r.pf_h4s = crd_pf_dev(r, np * hid / NV4_FEED_STRIP)
+        r.pf_hrs = crd_pf_dev(r, np * 4l)
         if (r.hybrid) {
-            r.pf_dno4q = cud_dev_zeroed(np * r.dn_di / FP4_NIBBLES_PER_BYTE)
-            r.pf_dno4s = cud_dev_zeroed(np * r.dn_di / NV4_FEED_STRIP)
-            r.pf_dnors = cud_dev_zeroed(np * 4l)
+            r.pf_dno4q = crd_pf_dev(r, np * r.dn_di / FP4_NIBBLES_PER_BYTE)
+            r.pf_dno4s = crd_pf_dev(r, np * r.dn_di / NV4_FEED_STRIP)
+            r.pf_dnors = crd_pf_dev(r, np * 4l)
         }
     }
-    r.pf_aq = cud_dev_zeroed(np * qd)
-    r.pf_as = cud_dev_zeroed(np * (qd / Q8_BLOCK_ELEMS) * 4l)
-    r.pf_hq = cud_dev_zeroed(np * hid)
-    r.pf_hs = cud_dev_zeroed(np * (hid / Q8_BLOCK_ELEMS) * 4l)
+    r.pf_aq = crd_pf_dev(r, np * qd)
+    r.pf_as = crd_pf_dev(r, np * (qd / Q8_BLOCK_ELEMS) * 4l)
+    r.pf_hq = crd_pf_dev(r, np * hid)
+    r.pf_hs = crd_pf_dev(r, np * (hid / Q8_BLOCK_ELEMS) * 4l)
     if (r.pf_mmq_min) {
-        r.pf_xsum = cud_dev_zeroed(np * (dim / Q8_BLOCK_ELEMS) * 4l)
-        r.pf_asum = cud_dev_zeroed(np * (qd / Q8_BLOCK_ELEMS) * 4l)
-        r.pf_hsum = cud_dev_zeroed(np * (hid / Q8_BLOCK_ELEMS) * 4l)
+        r.pf_xsum = crd_pf_dev(r, np * (dim / Q8_BLOCK_ELEMS) * 4l)
+        r.pf_asum = crd_pf_dev(r, np * (qd / Q8_BLOCK_ELEMS) * 4l)
+        r.pf_hsum = crd_pf_dev(r, np * (hid / Q8_BLOCK_ELEMS) * 4l)
         if (r.hybrid) {
-            r.pf_dnosum = cud_dev_zeroed(np * (r.dn_di / Q8_BLOCK_ELEMS) * 4l)
+            r.pf_dnosum = crd_pf_dev(r, np * (r.dn_di / Q8_BLOCK_ELEMS) * 4l)
         }
     }
     let pick = empty(leaves.planes) ? "the f16-fed cm2 tiles" : "the MMQ kernels (int8 over Q8_0 feeds; NVFP4 on the FP4 tensor cores) for the {leaves.planes} planes, the f16-fed cm2 tiles for the rest"
     let knob_name = g_cuda_mmq_pin != CUDA_MMQ_UNPINNED ? "set_cuda_mmq_pin" : "DASLLAMA_CUDA_MMQ"
     to_log(LOG_INFO, "dasLLAMA cuda tier: the window chain's GEMMs on {pick} ({knob_name}={r.pf_knob}; a window of {CUD_MMQ_S_ROWS} rows or fewer and an embedding's windows keep the s column whatever the value)\n")
     r.pf_splitk_bytes = 262_144l * int64(g_cud.sm_count)
-    r.pf_splitk = cud_dev_zeroed(r.pf_splitk_bytes)
+    r.pf_splitk = crd_pf_dev(r, r.pf_splitk_bytes)
     let dmax = max(max(max(r.q_gated ? 2l * qd : qd, 2l * kvd), max(dim, hid)), max(r.hybrid ? r.dn_cd : 0l, r.hc ? r.hc_n * dim : 0l))
     r.pf_sched_words = 4l + max(cm2_tiles_at(dmax, np, 32l), 8l * cm2_tiles_at(dmax, np, 128l))
     if (r.moe) {
@@ -5369,20 +5741,20 @@ def private crd_pf_moe_setup(var r : CudRdec; np : int64) {
     let bounds = crd_moe_bounds(r, nk)
     verify((MOE_SCHED_MAP_OFF + max(bounds.gu + bounds.mgu, bounds.dn + bounds.mdn)) * 4l <= CUD_MOE_SCHED_BYTES, "cud prefill: the routed block's schedule exceeds its plane")
     verify(max(max(bounds.gu, bounds.dn), max(bounds.mgu, bounds.mdn)) <= 65535l, "cud prefill: the routed block's s or m dispatch outgrows the schedule's 16-bit workgroup count")
-    r.pf_xb = cud_dev_zeroed(np * dim * 4l)
-    r.pf_mlog = cud_dev_zeroed(np * r.ner * 4l)
-    r.pf_midx = cud_dev_zeroed(nk * 4l)
-    r.pf_mw = cud_dev_zeroed(nk * 4l)
-    r.pf_minv = cud_dev_zeroed(nk * 4l)
-    r.pf_bex = cud_dev_zeroed(nk * 4l)
-    r.pf_msch1 = cud_dev_zeroed(CUD_MOE_SCHED_BYTES)
-    r.pf_msch3 = cud_dev_zeroed(CUD_MOE_SCHED_BYTES)
-    r.pf_msch2 = cud_dev_zeroed(CUD_MOE_SCHED_BYTES)
-    r.pf_mxg = cud_dev_zeroed((nk + TILE_READ_SLACK) * dim * 2l)
-    r.pf_mhf = cud_dev_zeroed((nk + TILE_READ_SLACK) * nfe * 2l)
-    r.pf_my1 = cud_dev_zeroed(nk * nfe * 4l)
-    r.pf_my2 = cud_dev_zeroed(nk * nfe * 4l)
-    r.pf_mdn = cud_dev_zeroed(nk * dim * 4l)
+    r.pf_xb = crd_pf_dev(r, np * dim * 4l)
+    r.pf_mlog = crd_pf_dev(r, np * r.ner * 4l)
+    r.pf_midx = crd_pf_dev(r, nk * 4l)
+    r.pf_mw = crd_pf_dev(r, nk * 4l)
+    r.pf_minv = crd_pf_dev(r, nk * 4l)
+    r.pf_bex = crd_pf_dev(r, nk * 4l)
+    r.pf_msch1 = crd_pf_dev(r, CUD_MOE_SCHED_BYTES)
+    r.pf_msch3 = crd_pf_dev(r, CUD_MOE_SCHED_BYTES)
+    r.pf_msch2 = crd_pf_dev(r, CUD_MOE_SCHED_BYTES)
+    r.pf_mxg = crd_pf_dev(r, (nk + TILE_READ_SLACK) * dim * 2l)
+    r.pf_mhf = crd_pf_dev(r, (nk + TILE_READ_SLACK) * nfe * 2l)
+    r.pf_my1 = crd_pf_dev(r, nk * nfe * 4l)
+    r.pf_my2 = crd_pf_dev(r, nk * nfe * 4l)
+    r.pf_mdn = crd_pf_dev(r, nk * dim * 4l)
     if (r.experts_host) {
         let hx = cuda_mem_alloc_host_mapped(uint64(np * dim * 4l))
         let hl = cuda_mem_alloc_host_mapped(uint64(np * r.ner * 4l))
@@ -5414,16 +5786,16 @@ def private crd_pf_moe_mmq_setup(var r : CudRdec) {
     let xrows = rows + TILE_READ_SLACK
     let failures = cud_dev_failures()
     r.pf_mmq_rows = rows
-    r.pf_mxf = cud_dev_zeroed(xrows * dim * 4l)
-    r.pf_mx4q = cud_dev_zeroed(xrows * dim / FP4_NIBBLES_PER_BYTE)
-    r.pf_mx4s = cud_dev_zeroed(xrows * (dim / MX4_FEED_WORD_ELEMS) * 4l)
-    r.pf_mxrs = cud_dev_zeroed(xrows * 4l)
-    r.pf_mh4q = cud_dev_zeroed(xrows * nfe / FP4_NIBBLES_PER_BYTE)
-    r.pf_mh4s = cud_dev_zeroed(xrows * (nfe / MX4_FEED_WORD_ELEMS) * 4l)
-    r.pf_mhrs = cud_dev_zeroed(xrows * 4l)
-    r.pf_mmy1 = cud_dev_zeroed(rows * nfe * 4l)
-    r.pf_mmy2 = cud_dev_zeroed(rows * nfe * 4l)
-    r.pf_mmdn = cud_dev_zeroed(rows * dim * 4l)
+    r.pf_mxf = crd_pf_dev(r, xrows * dim * 4l)
+    r.pf_mx4q = crd_pf_dev(r, xrows * dim / FP4_NIBBLES_PER_BYTE)
+    r.pf_mx4s = crd_pf_dev(r, xrows * (dim / MX4_FEED_WORD_ELEMS) * 4l)
+    r.pf_mxrs = crd_pf_dev(r, xrows * 4l)
+    r.pf_mh4q = crd_pf_dev(r, xrows * nfe / FP4_NIBBLES_PER_BYTE)
+    r.pf_mh4s = crd_pf_dev(r, xrows * (nfe / MX4_FEED_WORD_ELEMS) * 4l)
+    r.pf_mhrs = crd_pf_dev(r, xrows * 4l)
+    r.pf_mmy1 = crd_pf_dev(r, rows * nfe * 4l)
+    r.pf_mmy2 = crd_pf_dev(r, rows * nfe * 4l)
+    r.pf_mmdn = crd_pf_dev(r, rows * dim * 4l)
     if ((g_crd_mmq_fault || cud_dev_failures() != failures) && !r.pf_failed) {   // past the arm's own count where `set_moe_experts` sizes the chain: the window refuses by name as for the arm's planes
         r.pf_failed = true
         to_log(LOG_ERROR, "dasLLAMA cuda resident: the FP4 expert chain's planes ({rows} rows) found no room on the device ({cuda_last_error()}) - a prompt window will refuse by name\n")
@@ -5836,28 +6208,29 @@ def private crd_window_warm_on(var r : CudRdec; segs : array<RdecPfSeg>) : bool 
 //! three schedules
 [cold_path]
 def private crd_pf_head_setup(var r : CudRdec) {
+    crd_window_hold(r)
     let np = r.pf_np
     let dim = r.dim
     let nc = np * (r.hc ? r.hc_n : 1l)   //! the cat rows: hc a head row on the chain
     let slack = nc + TILE_READ_SLACK
     let failures = cud_dev_failures()
-    r.pf_hemb = cud_dev_zeroed(np * dim * 4l)
-    r.pf_hsrc = cud_dev_zeroed(np * r.hid_w * 4l)
-    r.pf_hna = cud_dev_zeroed(np * dim * 4l)
-    r.pf_hnb = cud_dev_zeroed(np * dim * 4l)
-    r.pf_hcat = cud_dev_zeroed(nc * 2l * dim * 4l)
-    r.pf_hcos = cud_dev_zeroed(np * r.cos_elems * 4l)
-    r.pf_hcatf = cud_dev_zeroed(slack * 2l * dim * 2l)   // the tiles' feed: a window under the leaf's rows takes it whatever window set the planes up
+    r.pf_hemb = crd_pf_dev(r, np * dim * 4l)
+    r.pf_hsrc = crd_pf_dev(r, np * r.hid_w * 4l)
+    r.pf_hna = crd_pf_dev(r, np * dim * 4l)
+    r.pf_hnb = crd_pf_dev(r, np * dim * 4l)
+    r.pf_hcat = crd_pf_dev(r, nc * 2l * dim * 4l)
+    r.pf_hcos = crd_pf_dev(r, np * r.cos_elems * 4l)
+    r.pf_hcatf = crd_pf_dev(r, slack * 2l * dim * 2l)   // the tiles' feed: a window under the leaf's rows takes it whatever window set the planes up
     let feed = crd_feed_of(crd_site_mmq_able(r, r.head_eh_fmt, 2l * dim, dim, r.head_eh_blk), r.head_eh_fmt, r.pf_mmq_min)
     if (feed == CrdFeed.fp4) {
-        r.pf_hcat4q = cud_dev_zeroed(nc * 2l * dim / FP4_NIBBLES_PER_BYTE)
-        r.pf_hcat4s = cud_dev_zeroed(nc * 2l * dim / NV4_FEED_STRIP)
-        r.pf_hcatrs = cud_dev_zeroed(nc * 4l)
+        r.pf_hcat4q = crd_pf_dev(r, nc * 2l * dim / FP4_NIBBLES_PER_BYTE)
+        r.pf_hcat4s = crd_pf_dev(r, nc * 2l * dim / NV4_FEED_STRIP)
+        r.pf_hcatrs = crd_pf_dev(r, nc * 4l)
     } elif (feed != CrdFeed.f16) {
-        r.pf_hcatq = cud_dev_zeroed(nc * 2l * dim)
-        r.pf_hcats = cud_dev_zeroed(nc * (2l * dim / Q8_BLOCK_ELEMS) * 4l)
+        r.pf_hcatq = crd_pf_dev(r, nc * 2l * dim)
+        r.pf_hcats = crd_pf_dev(r, nc * (2l * dim / Q8_BLOCK_ELEMS) * 4l)
         if (feed == CrdFeed.q8sum) {
-            r.pf_hcatsum = cud_dev_zeroed(nc * (2l * dim / Q8_BLOCK_ELEMS) * 4l)
+            r.pf_hcatsum = crd_pf_dev(r, nc * (2l * dim / Q8_BLOCK_ELEMS) * 4l)
         }
     }
     if (r.hc) {   //! the chain's eh_proj maps all of a window's cat rows at once
@@ -6316,6 +6689,7 @@ def private crd_one_seg(r : CudRdec; npos, pos0 : int64) : array<RdecPfSeg> => <
 //! low-rank rows and their feeds, the up rows, the scatter logits, the side input's rows, and the sites' GEMM schedules
 [cold_path, arch(at="../ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#hc-window-chain")]
 def private crd_pf_hc_setup(var r : CudRdec) {
+    crd_window_hold(r)
     let np = r.pf_np
     let slack = np + TILE_READ_SLACK
     let dim = r.dim
@@ -6323,29 +6697,29 @@ def private crd_pf_hc_setup(var r : CudRdec) {
     let hcd = hc * dim
     let lr = r.hc_lr
     let failures = cud_dev_failures()
-    r.pf_hcres = cud_dev_zeroed(np * hcd * 4l)
-    r.pf_hcxn = cud_dev_zeroed(np * hcd * 4l)
-    r.pf_hcxf = cud_dev_zeroed(slack * hcd * 2l)
-    r.pf_hcxq = cud_dev_zeroed(np * hcd)
-    r.pf_hcxs = cud_dev_zeroed(np * (hcd / Q8_BLOCK_ELEMS) * 4l)
-    r.pf_hclo = cud_dev_zeroed(np * lr * 4l)
-    r.pf_hclof = cud_dev_zeroed(slack * lr * 2l)
-    r.pf_hcloq = cud_dev_zeroed(np * lr)
-    r.pf_hclos = cud_dev_zeroed(np * (lr / Q8_BLOCK_ELEMS) * 4l)
-    r.pf_hcup = cud_dev_zeroed(np * hcd * 4l)
-    r.pf_hcinj = cud_dev_zeroed(np * hc * 4l)
-    r.pf_hctok = cud_dev_zeroed(TOK_META_BYTES)
+    r.pf_hcres = crd_pf_dev(r, np * hcd * 4l)
+    r.pf_hcxn = crd_pf_dev(r, np * hcd * 4l)
+    r.pf_hcxf = crd_pf_dev(r, slack * hcd * 2l)
+    r.pf_hcxq = crd_pf_dev(r, np * hcd)
+    r.pf_hcxs = crd_pf_dev(r, np * (hcd / Q8_BLOCK_ELEMS) * 4l)
+    r.pf_hclo = crd_pf_dev(r, np * lr * 4l)
+    r.pf_hclof = crd_pf_dev(r, slack * lr * 2l)
+    r.pf_hcloq = crd_pf_dev(r, np * lr)
+    r.pf_hclos = crd_pf_dev(r, np * (lr / Q8_BLOCK_ELEMS) * 4l)
+    r.pf_hcup = crd_pf_dev(r, np * hcd * 4l)
+    r.pf_hcinj = crd_pf_dev(r, np * hc * 4l)
+    r.pf_hctok = crd_pf_dev(r, TOK_META_BYTES)
     var nsch = long_length(r.hc_sites) * 2l
     if (r.ngram) {
         let ind = r.ngram_ind
-        r.pf_hcemb = cud_dev_zeroed(np * ind * 4l)
-        r.pf_hcembf = cud_dev_zeroed(slack * ind * 2l)
-        r.pf_hcembq = cud_dev_zeroed(np * ind)
-        r.pf_hcembs = cud_dev_zeroed(np * (ind / Q8_BLOCK_ELEMS) * 4l)
-        r.pf_plekey = cud_dev_zeroed(np * hcd * 4l)
-        r.pf_pleval = cud_dev_zeroed(np * dim * 4l)
-        r.pf_plegated = cud_dev_zeroed(np * hcd * 4l)
-        r.pf_hpanel = cud_dev_zeroed(np * hcd * 4l)
+        r.pf_hcemb = crd_pf_dev(r, np * ind * 4l)
+        r.pf_hcembf = crd_pf_dev(r, slack * ind * 2l)
+        r.pf_hcembq = crd_pf_dev(r, np * ind)
+        r.pf_hcembs = crd_pf_dev(r, np * (ind / Q8_BLOCK_ELEMS) * 4l)
+        r.pf_plekey = crd_pf_dev(r, np * hcd * 4l)
+        r.pf_pleval = crd_pf_dev(r, np * dim * 4l)
+        r.pf_plegated = crd_pf_dev(r, np * hcd * 4l)
+        r.pf_hpanel = crd_pf_dev(r, np * hcd * 4l)
         nsch += 2l
     }
     r.pf_sched_words = max(r.pf_sched_words, 4l + max(cm2_tiles_at(hcd, np, 32l), 8l * cm2_tiles_at(hcd, np, 128l)))

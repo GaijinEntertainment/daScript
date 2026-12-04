@@ -3588,6 +3588,14 @@ def private cuda_intrinsic_call(var ctx : CudaCtx; ec : ExprCall?; cname : strin
         census_kind(ctx, "call.clock32")
         return "(unsigned)clock()"
     }
+    if (cname == "volatile_load") {
+        if (na != 1) {
+            shader_error(ctx, ec.at, "volatile_load(buffer[index])")
+            return "/*volatile_load*/"
+        }
+        census_kind(ctx, "call.volatile_load")
+        return "(*(const volatile unsigned*)&({emit_value(ctx, ec.arguments[0])}))"
+    }
     if (cname == "cuda_asm" || cname == "cuda_asm_value") {
         let ret = cname == "cuda_asm_value"
         let fs = na >= 1 ? ec.arguments[0] ?as ExprConstString : null
@@ -3602,7 +3610,7 @@ def private cuda_intrinsic_call(var ctx : CudaCtx; ec : ExprCall?; cname : strin
         let params <- [for (i in range(n)); "unsigned a{i}"]
         let ins <- [for (i in range(n)); "\"r\"(a{i})"]
         let body = (ret ?
-            "unsigned r; asm volatile(\"{fmt}\" : \"=r\"(r){n > 0 ? " : " : ""}{join(ins, ", ")} : \"memory\"); return r;" :
+            "unsigned r; asm volatile(\"{fmt}\" : \"=r\"(r) : {join(ins, ", ")} : \"memory\"); return r;" :
             "asm volatile(\"{fmt}\" :: {join(ins, ", ")} : \"memory\");")
         register_helper(ctx, "{HELPER_RANK_INTRINSIC}asm.{site}", "__device__ __forceinline__ {ret ? "unsigned" : "void"} {hname}({join(params, ", ")}) \{ {body} \}")
         census_kind(ctx, "call.{cname}.{n}")

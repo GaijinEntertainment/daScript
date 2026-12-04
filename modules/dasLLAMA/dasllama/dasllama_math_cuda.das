@@ -77,6 +77,8 @@ def private install_cud_stream_seats {
     set_moe_gpu_stream_cache_stats_fn(@@stream_cache_stats)
     set_moe_gpu_stream_cache_order_fn(@@stream_cache_order)
     install_moe_gpu_resident_hot_dma(@@cud_rdec_hot_dma, @@cud_rdec_hot_dma_flush)
+    install_moe_gpu_resident_ring(@@cud_ring_pool_form, @@cud_rdec_ring_has, @@cud_rdec_ring_offer)
+    set_rdec_ring_window_fn(@@cud_ring_window_want)
     install_moe_gpu_resident_hot_batch(@@cud_rdec_hot_batch)
     set_cxf_pool_planes_fn(@@crd_xf_pool_planes)
     set_cxf_bias_planes_fn(@@crd_xf_bias_planes)

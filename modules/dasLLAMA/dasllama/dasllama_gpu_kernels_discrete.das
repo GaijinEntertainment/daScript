@@ -255,6 +255,9 @@ def mx4_word(nib : uint) : uint {
     return (mag & ~m) | (neg & m)
 }
 
+//! the weight block of a region record that names no expert: a stamp under `RSKIP` runs no dot for the region and stores nothing
+let GEMV_REGION_SKIP = 0xFFFFFFFFu
+
 struct GemvArgs {
     n : uint       //! reduction dim
     d : uint       //! output rows per region
@@ -1108,6 +1111,16 @@ class template Blk32GemvT {
 class template Blk32GemvRunT : Blk32GemvT {
     @template_constant NCOL : bool = false
     @template_constant EMB : bool = false   //!< the token-table gather (`emb_shell`) in place of either GEMV shell
+    @template_constant RSKIP : bool = false   //!< the one-row form leaves a region marked `GEMV_REGION_SKIP` alone: a chain of a fixed region count, some of them empty
+
+    //! whether region `r` holds an expert (always, off `RSKIP`)
+    def region_live(r : uint) : bool {
+        static_if (RSKIP) {
+            return regions[r * 2u] != GEMV_REGION_SKIP
+        } else {
+            return true
+        }
+    }
 
     //! the per-32 token-table gather: a thread a 32-block of a row, decoded by `blk_words` - element k the lo quad's lane k (k < 16),
     //! else the hi quad's, `d * q + m` (Q5_1) or `d * q` (the codebook formats) under `pa.escale`; row r's token id is `regions[r]`,
@@ -1200,9 +1213,11 @@ class template Blk32GemvRunT : Blk32GemvT {
                 let r = rmajor ? rg / pa.d : rg % pa.nreg
                 let row = rmajor ? rg % pa.d : rg / pa.nreg
                 let nb = pa.n / 32u
-                let total = row_dot(regions[r * 2u] + row * nb, regions[r * 2u + 1u], nb)
-                if (subgroupElect()) {
-                    y[pa.ybase + r * pa.d + row] = total
+                if (region_live(r)) {
+                    let total = row_dot(regions[r * 2u] + row * nb, regions[r * 2u + 1u], nb)
+                    if (subgroupElect()) {
+                        y[pa.ybase + r * pa.d + row] = total
+                    }
                 }
             }
         }
@@ -1370,6 +1385,16 @@ class template KqGemvShellT : KqGemvBase {
     @template_constant KROT : bool = false   //!< the alternate N-column walk: lane group g starts its blocks g steps in and wraps, so the groups of a workgroup read different columns at once
     @template_constant SITE_SCALE : bool = false   //!< the plane has a scale `blk_decode` leaves out: a shell multiplies a stored row by `plane_site_scale`
     @template_constant XB32 : bool = false   //!< the activation's scales are a 32-block's (a Q8_0 feed), a superblock's otherwise: the routed down stack's read of the fused gate-up's hidden rows
+    @template_constant RSKIP : bool = false   //!< the one-row shell leaves a region marked `GEMV_REGION_SKIP` alone: a chain of a fixed region count, some of them empty
+
+    //! whether region `r` holds an expert (always, off `RSKIP`)
+    def region_live(r : uint) : bool {
+        static_if (RSKIP) {
+            return regions[r * 2u] != GEMV_REGION_SKIP
+        } else {
+            return true
+        }
+    }
 
     //! fills wl / wh with the lo / hi int8 quads (x's lo / hi words), returns (A_lo, B_lo, A_hi, B_hi): the block adds axs x (A_lo dot_lo + B_lo bsum_lo + A_hi dot_hi + B_hi bsum_hi)
     def override blk_decode(wsb, blk : uint; var wl : uint4&; var wh : uint4&) : float4 => float4(0.0)
@@ -1499,10 +1524,10 @@ class template KqGemvShellT : KqGemvBase {
         let lane = gl_SubgroupInvocationID
         let row_lane = lane % lanes_per_row
         let rg = gemv_lane_row(gl_WorkGroupID.x, gl_SubgroupID, lane, lanes_per_row, gl_SubgroupSize, gl_NumSubgroups)
-        let live = rg < pa.nreg * pa.d
         let nreg = max(pa.nreg, 1u)   // the divisor guarded: a dead lane computes it too
         let r = rg % nreg
         let row = rg / nreg
+        let live = rg < pa.nreg * pa.d && region_live(r)
         var acc = 0.0
         if (live) {
             let nsb = pa.n / 256u

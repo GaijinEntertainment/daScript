@@ -225,6 +225,9 @@ struct public GpuTierEnv {
     @clarg_doc = "Report lifetime GPU queue submissions (real commands plus staging round-trips), and trace every routed row the host sums - the split token command's host segment and the CPU forward alike - as one moe_k line (the layer, the session, the first pick, the L1 of the feed row and of the routed sum). The tower chains' and the TTS seats' device time by profile role, a report a chain (`<home> tower <chain> gpu:`): the Vulkan tower's chains and every home's TTS seats - Vulkan, CUDA and Metal."
     gpu_prof : bool = false
 
+    @clarg_doc = "Report the decode thread's time across the whole-model driver's token command on the CUDA home, split by what the thread was doing - the segments' launch calls, the waits for their ends, the routed layers' picks, the cache's split and offers, the hit chains' launch calls, the host's sum of the misses - as one `decode clock` line every 64 tokens (LOG_INFO): a token's parts in microseconds, which sum to its wall, and its segment, hit and miss counts. It traces nothing else, so the token's speed stands."
+    gpu_dec_clock : bool = false
+
     @clarg_doc = "Record the routed picks of every layer's host expert step under the whole-model driver - a layer, its rows, k expert ids and weights a row, in serving order - and write them to this file when the model drops: the hot expert pool's policy experiments replay the trace offline (harness/hot_pool_sim.das). Unset: no trace."
     moe_trace : string = ""
 }
@@ -603,6 +606,9 @@ struct public VulkanEnv {
 
     @clarg_doc = "The form of the CUDA home's routed gate and up, a same-build A/B: 1 = the one-row step on the fused gate-up stamp - a routed layer's gate and up dots, the act and its Q8_0 requant in one dispatch, where the two stacks share a format with the stamp - and, on such a layer, a superblock down stack reading the hidden rows as Q8_0 blocks at every row count; 2 = one GEMV over the gate slots' rows then the up slots', at any row count, where the two stacks share a format, the act and the down stack as they are; 0 = the gate GEMV, the up GEMV and the act as three dispatches."
     cuda_moe_gu : int64 = 1l
+
+    @clarg_doc = "The CUDA home's token command on a model whose routed experts the host sums, a same-build A/B: 1 = one captured graph a token - the device waits the host inside it on words of a page-locked block both sides see (a routed layer's hit records, then its routed sum), with no launch between, where every routed layer's pool keeps a fixed hit chain; 0 = a graph a segment, each launched by the host, and a graph a hit chain."
+    cuda_token_graph : int64 = 1l
 
     @clarg_doc = "The CUDA home's prefill flash pass at a head of 512 or 256 on its wide tile - 48 query rows of a head a block at 512 and 96 at 256, the keys walked once for all of them, the K and V rows of a step staged in shared memory (gemma-4's global layers, the deltanet hybrids' attention). 0 = the narrower tiles every home shares."
     cuda_fa_wide : int64 = 1l

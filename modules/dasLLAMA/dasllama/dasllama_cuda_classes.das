@@ -1571,6 +1571,80 @@ class CuQ20Gemv : Blk32GemvRunT {
     }
 }
 
+//! the one-row GEMV stamps that leave a region marked `GEMV_REGION_SKIP` alone (`RSKIP`): the cache's hit chain keeps one
+//! region count a layer and marks the picks the cache does not hold
+[cuda_dispatch(name = "kq_gemv_iq2s_skip_cls", kernel = "run", family = "kq_gemv_cls", grid = "wgs", params = "wgs : int64")]
+class CuKqGemvIq2sSkip : Iq2sGemvT {
+    override RSKIP = true
+
+    [cuda_kernel(local_size_x = 64, name = "kq_gemv_iq2s_skip_cls_cuda")]
+    def run {
+        leaf_body()
+    }
+}
+
+[cuda_dispatch(name = "kq_gemv_iq3xxs_skip_cls", kernel = "run", family = "kq_gemv_cls", grid = "wgs", params = "wgs : int64")]
+class CuKqGemvIq3xxsSkip : Iq3xxsGemvT {
+    override RSKIP = true
+
+    [cuda_kernel(local_size_x = 64, name = "kq_gemv_iq3xxs_skip_cls_cuda")]
+    def run {
+        leaf_body()
+    }
+}
+
+[cuda_dispatch(name = "kq_gemv_iq3s4_skip_cls", kernel = "run", family = "kq_gemv_cls", grid = "wgs", params = "wgs : int64")]
+class CuKqGemvIq3s4Skip : Iq4xsGemvT {
+    override RSKIP = true
+    override IQODD = true
+
+    [cuda_kernel(local_size_x = 64, name = "kq_gemv_iq3s4_skip_cls_cuda")]
+    def run {
+        leaf_body()
+    }
+}
+
+[cuda_dispatch(name = "kq_gemv_iq4xs_skip_cls", kernel = "run", family = "kq_gemv_cls", grid = "wgs", params = "wgs : int64")]
+class CuKqGemvIq4xsSkip : Iq4xsGemvCudT {
+    override RSKIP = true
+
+    [cuda_kernel(local_size_x = 64, name = "kq_gemv_iq4xs_skip_cls_cuda")]
+    def run {
+        leaf_body()
+    }
+}
+
+[cuda_dispatch(name = "kq_gemv_iq4nl_skip_cls", kernel = "run", family = "kq_gemv_cls", grid = "wgs", params = "wgs : int64")]
+class CuKqGemvIq4nlSkip : Iq4nlGemvCudT {
+    override RSKIP = true
+
+    [cuda_kernel(local_size_x = 64, name = "kq_gemv_iq4nl_skip_cls_cuda")]
+    def run {
+        leaf_body()
+    }
+}
+
+[cuda_dispatch(name = "iq4nl32_gemv_skip_cls", grid = "wgs", params = "wgs : int64")]
+class CuIq4nl32GemvSkip : Iq4nl32GemvCudT {
+    override RSKIP = true
+
+    [cuda_kernel(local_size_x = 64, name = "iq4nl32_gemv_skip_cls_cuda")]
+    def run {
+        b32_body()
+    }
+}
+
+[cuda_dispatch(name = "q20_gemv_skip_cls", grid = "wgs", params = "wgs : int64")]
+class CuQ20GemvSkip : Blk32GemvRunT {
+    override RSKIP = true
+    typedef FMT = KqTag_q20
+
+    [cuda_kernel(local_size_x = 64, name = "q20_gemv_skip_cls_cuda")]
+    def run {
+        b32_body()
+    }
+}
+
 [cuda_dispatch(name = "q10_gemv_cls", grid = "wgs", params = "wgs : int64")]
 class CuQ10Gemv : Blk32GemvRunT {
     typedef FMT = KqTag_q10
@@ -2019,6 +2093,51 @@ def cud_gemv_gu_enc(fmt : int; var s : void?; bufs : uint64 const[12]; var pc : 
         }
     } else {
         kq_tile_stamp(fmt, CUD_GU_SKIP_B32, "gemv", shell, CUD_GU_SHELLS) <| $() {
+            tile_enc(s, bufs, pc, wgs)
+        }
+    }
+}
+
+let CUD_RSKIP_SHELLS = "skip_cls"   //! the one-row GEMV that leaves marked regions alone, the one tail of its ladders
+//! the (format, shell) pairs no such stamp serves: the superblock ladder (the per-32 members dropped), then the per-32 one
+let private CUD_RSKIP_KQ = "q8 q51 mx4 iq4nl32 q4032 q5032 q20 q10 k4/skip_cls k5/skip_cls k6/skip_cls q40/skip_cls k3/skip_cls iq3s/skip_cls k2/skip_cls iq2xs/skip_cls iq2xxs/skip_cls nv4/skip_cls iq1s/skip_cls iq1m/skip_cls tq2/skip_cls tq1/skip_cls"
+let private CUD_RSKIP_B32 = "!b32 q51/skip_cls q4032/skip_cls q5032/skip_cls q10/skip_cls"
+
+//! whether format `fmt` stamps the region-skipping one-row GEMV on this home
+def cud_gemv_rskip_fmt(fmt : int) : bool {
+    let shell = 0
+    return kq_sb(fmt) ? kq_tile_stamped(fmt, CUD_RSKIP_KQ, shell, CUD_RSKIP_SHELLS) : kq_tile_stamped(fmt, CUD_RSKIP_B32, shell, CUD_RSKIP_SHELLS)
+}
+
+//! the region-skipping one-row GEMV of format `fmt` loads
+def cud_gemv_rskip_ensure(fmt : int) : bool {   // nolint:STYLE037 - the stamp's ladders, one arm per KqFmt member
+    let shell = 0
+    var r = false
+    if (kq_sb(fmt)) {
+        kq_tile_stamp(fmt, CUD_RSKIP_KQ, "gemv", shell, CUD_RSKIP_SHELLS) <| $() {
+            r = tile_ensure()
+        }
+    } else {
+        kq_tile_stamp(fmt, CUD_RSKIP_B32, "gemv", shell, CUD_RSKIP_SHELLS) <| $() {
+            r = tile_ensure()
+        }
+    }
+    return r
+}
+
+//! one region-skipping GEMV of format `fmt` over `rows` rows: `bufs` is the family's [wq, ws, regions, xq, xs, y], a region
+//! whose record names `GEMV_REGION_SKIP` left alone
+def cud_gemv_rskip_enc(fmt : int; var s : void?; bufs : uint64 const[6]; var pc : GemvArgs; rows : int64) {   // nolint:STYLE037 - the stamp's ladders, one arm per KqFmt member
+    let shell = 0
+    pc.lanes_per_row = gemv_lanes_per_row(fmt, int64(pc.n))
+    let wgs = cud_gemv_wgs(rows, pc.lanes_per_row)
+    if (kq_sb(fmt)) {
+        var kb = fixed_array(bufs[0], bufs[1], bufs[2], bufs[3], bufs[4], bufs[5], cud_kq_grid())
+        kq_tile_stamp(fmt, CUD_RSKIP_KQ, "gemv", shell, CUD_RSKIP_SHELLS) <| $() {
+            tile_enc(s, kb, pc, wgs)
+        }
+    } else {
+        kq_tile_stamp(fmt, CUD_RSKIP_B32, "gemv", shell, CUD_RSKIP_SHELLS) <| $() {
             tile_enc(s, bufs, pc, wgs)
         }
     }
@@ -5115,6 +5234,68 @@ def public words_copy_wgs(words : int64) : int64 => ((words >> 2l) + (words & 3l
 def public cud_words(var s : void?; src, dst : uint64; words : int64) {
     var pc = WordsArgs(n = uint(words))
     enc_words_copy(s, fixed_array(src, dst), pc, words_copy_wgs(words))
+}
+
+struct MarkArgs {
+    at : uint
+    v : uint
+}
+
+//! one word stored by one thread: a chain's own mark in a mapped host block, which the host reads in place with no driver call
+[cuda_dispatch(name = "mark_word", grid = "wgs", params = "wgs : int64")]
+class CuMarkWord {
+    @ssbo @binding = 0 dst : array<uint>
+    @kargs pa : MarkArgs
+
+    [cuda_kernel(local_size_x = 1, name = "mark_word_cuda")]
+    def run {
+        dst[pa.at] = pa.v
+    }
+}
+
+//! word `at` of mapped `dst` set to `v` behind everything queued on stream `s`
+def public cud_mark(var s : void?; dst : uint64; at : int; v : uint) {
+    var pc = MarkArgs(at = uint(at), v = v)
+    enc_mark_word(s, fixed_array(dst), pc, 1l)
+}
+
+struct WaitArgs {
+    at : uint
+    want : uint
+    limit : uint
+    err_at : uint
+}
+
+let private CUD_WAIT_PASSES = 2_000_000u   //! the passes a device wait takes before it gives up: seconds, far past any step of a live host
+
+//! one thread that reads word `at` of a mapped host block until it reaches `want` (the word only grows): a chain's wait on
+//! the host with no launch between, the word read by `volatile_load` so every pass loads it again. `limit` passes short of
+//! `want` set word `err_at` of `err` to `want`, and a set error word ends every later wait at once
+[cuda_dispatch(name = "wait_word", grid = "wgs", params = "wgs : int64")]
+class CuWaitWord {
+    @ssbo @binding = 0 @readonly flag : array<uint>
+    @ssbo @binding = 1 err : array<uint>
+    @kargs pa : WaitArgs
+
+    [cuda_kernel(local_size_x = 1, name = "wait_word_cuda")]
+    def run {
+        if (err[pa.err_at] == 0u) {
+            var n = 0u
+            while (volatile_load(flag[pa.at]) < pa.want && n < pa.limit) {
+                n += 1u
+            }
+            if (n >= pa.limit) {
+                err[pa.err_at] = pa.want
+            }
+        }
+    }
+}
+
+//! the device waits word `at` of mapped `flag` to reach `want`, behind everything queued on stream `s`; a wait that gives up
+//! sets word `err_at` of mapped `err`
+def public cud_wait(var s : void?; flag, err : uint64; at : int; want : uint; err_at : int) {
+    var pc = WaitArgs(at = uint(at), want = want, limit = CUD_WAIT_PASSES, err_at = uint(err_at))
+    enc_wait_word(s, fixed_array(flag, err), pc, 1l)
 }
 
 let private CUD_UP_BYTES = 16_777_216l   //! the staged uploads' block: a routed layer's maps and schedules are about a megabyte

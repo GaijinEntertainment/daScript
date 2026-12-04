@@ -142,6 +142,10 @@ def public byte_perm(a, b, sel : uint) : uint {
 //! the SM's cycle counter, low 32 bits (a kernel's locals are 32-bit): differences inside one kernel
 [sideeffects] def public clock32() : uint => uint(ref_time_ticks())
 
+//! a buffer's 32-bit word read by a load the kernel repeats at every evaluation, whatever the buffer's pointer says of
+//! aliasing: the word another party stores while the kernel runs (a wait on the host through page-locked mapped memory)
+[sideeffects] def public volatile_load(x : uint) : uint => x
+
 [unused_argument(fmt), sideeffects] def public cuda_asm(fmt : string) : void {}
 [unused_argument(fmt, a0), sideeffects] def public cuda_asm(fmt : string; a0 : uint) : void {}
 [unused_argument(fmt, a0, a1), sideeffects] def public cuda_asm(fmt : string; a0, a1 : uint) : void {}
