@@ -2296,3 +2296,19 @@ def test_wide_math_same_bits_across_tiers(t : T?) {
         t |> success(is_jit_function(@@tier_exp_compiled), "tier_exp_compiled is compiled")
     }
 }
+
+[never_inline]
+def private in_order_off_lane(v : vfloat16) : float4 {
+    let w = v
+    return w.s5678
+}
+
+[test(description = "An in-order swizzle of a wide variable reads its lanes from any first lane: four lanes from lane 5 of a 16-lane variable.")]
+def test_wide_in_order_swizzle_off_lane(t : T?) {
+    var v : vfloat16
+    fill_f(v, 1.0)
+    t |> equal(in_order_off_lane(v), float4(6.0, 7.0, 8.0, 9.0))
+    if (jit_enabled()) {
+        t |> success(is_jit_function(@@in_order_off_lane), "in_order_off_lane is compiled")
+    }
+}

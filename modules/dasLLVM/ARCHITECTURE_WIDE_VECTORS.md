@@ -41,6 +41,10 @@ hundreds of them, and a site that forgets is a fault only on the machines that u
 move. A body an `[llvm_code]` generator writes is not walked: a generator states its own
 alignments.
 
+An in-order swizzle of a variable is one load from the address of its first lane. That
+address has the variable's alignment only when the lane's offset is a multiple of it, so the
+load takes the lane's own alignment otherwise (`visitExprSwizzle`).
+
 ## Calls across the interpreter boundary {#wide-jit-calls}
 
 The interpreter calls emitted code through the wrapper, `(context, vec4f * args, cmres)`. An

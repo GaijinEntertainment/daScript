@@ -6947,7 +6947,13 @@ class public LlvmJitVisitor : AstVisitor {
                 val_ptr = LLVMBuildGEP2(g_builder, base_type_to_llvm_type(expr.value._type.vectorBaseType),
                         val_ptr, types.ConstI32(uint64(expr.fields[0])), "")
                 val_ptr = LLVMBuildPointerCast(g_builder, val_ptr, get_type_pointer(expr._type), "")
-                setE(expr, LLVMBuildLoadData2Aligned(g_builder, type_to_llvm_type(expr._type), val_ptr, expr.value._type.alignOf, "swizzle_{expr.fields}"))
+                assume srcT = expr.value._type
+                let laneBytes = srcT.sizeOf / srcT.vectorDim
+                let offset = int(expr.fields[0]) * laneBytes
+                let align = offset % srcT.alignOf == 0 ? srcT.alignOf : laneBytes
+                var resT = type_to_llvm_type(expr._type)
+                let name = "swizzle_{expr.fields}"
+                setE(expr, LLVMBuildLoadData2Aligned(g_builder, resT, val_ptr, align, name))
             } else {
                 if (expr.fields |> length == 1) {
                     let fi = expr.fields[0]
