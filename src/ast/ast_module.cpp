@@ -721,7 +721,6 @@ namespace das {
         }
         if ( functions.insert(mangledName, fn) ) {
             auto & overloads = functionsByName[hash64z(fn->name.c_str())];
-            if ( overloads.empty() ) nameGeneration++;
             overloads.push_back(fn);
             fn->module = this;
             return true;
@@ -769,7 +768,6 @@ namespace das {
         fn->module = nullptr;
         if ( generics.insert(mangledName, fn) ) {
             auto & overloads = genericsByName[hash64z(fn->name.c_str())];
-            if ( overloads.empty() ) nameGeneration++;
             overloads.push_back(fn);
             fn->module = this;
             return true;
@@ -1232,28 +1230,6 @@ namespace das {
         return it != moduleLookupByHash.end() ? it->second : nullptr;
     }
 
-    bool ModuleLibrary::hasFunctionOrGenericNamed ( const string & name ) const {
-        uint64_t gen = 0;
-        for ( auto pm : modules ) gen += pm->nameGeneration;
-        if ( gen != functionNameCacheGeneration || modules.size() != functionNameCacheModuleCount ) {
-            functionNameCache.clear();
-            functionNameCacheGeneration = gen;
-            functionNameCacheModuleCount = modules.size();
-        }
-        auto nameHash = hash64z(name.c_str());
-        auto it = functionNameCache.find(nameHash);
-        if ( it != functionNameCache.end() ) return it->second;
-        bool exists = false;
-        for ( auto pm : modules ) {
-            if ( pm->functionsByName.find(nameHash) || pm->genericsByName.find(nameHash) ) {
-                exists = true;
-                break;
-            }
-        }
-        functionNameCache[nameHash] = exists;
-        return exists;
-    }
-
     void ModuleLibrary::findWithCallback ( const string & name, Module * inWhichModule, const callable<void (Module * pm, const string &name, Module * inWhichModule)> & func ) const {
         string moduleName, funcName;
         splitTypeName(name, moduleName, funcName);
@@ -1488,7 +1464,6 @@ namespace das {
         }
         modules.clear();
         moduleLookupByHash.clear();
-        functionNameCache.clear();
     }
 
     // Module group

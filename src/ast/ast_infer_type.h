@@ -314,6 +314,16 @@ namespace das {
                 if ( !fn(mod) ) break;
             }
         }
+        bool namedInLibrary ( const string & name ) const {
+            auto hName = hash64z(name.c_str());
+            if ( thisModule->functionsByName.find(hName) || thisModule->genericsByName.find(hName) ) return true;
+            bool found = false;
+            forEachModuleNaming("*", hName, [&]( Module * mod ) -> bool {
+                found = mod!=thisModule;
+                return !found;
+            });
+            return found;
+        }
 
     public:
         vector<FunctionPtr> extraFunctions;
