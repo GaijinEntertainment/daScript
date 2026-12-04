@@ -45,19 +45,19 @@ SET(DAS_AOT_DASCUDA_MODULE_DEPENDS ${DASCUDA_AOT_DEPENDS})
 SET(AOT_CUDA_MODULE_FILES ${DASCUDA_AOT_FILES} tests/cuda/_cuda_common.das)
 FILE(GLOB AOT_CUDA_FILES RELATIVE ${PROJECT_SOURCE_DIR} CONFIGURE_DEPENDS "tests/cuda/*.das")
 # Exclude the shared fixture module (no [test] of its own; compiled via DAS_AOT_LIB through AOT_CUDA_MODULE_FILES above)
-list(FILTER AOT_CUDA_FILES EXCLUDE REGEX "/_")
+das_drop_underscore_prefixed(AOT_CUDA_FILES)
 
 FILE(GLOB AOT_TESTS_FILES RELATIVE ${PROJECT_SOURCE_DIR} CONFIGURE_DEPENDS "tests/aot/*.das")
 list(APPEND AOT_TESTS_FILES tests/REVIEW.das)
 SET(AOT_DASTEST_MODULE_FILES dastest/review_gate.das dastest/file_census.das dastest/test_shape.das
     dastest/worker_policy.das dastest/check_cache.das)
 # Exclude _-prefixed helper modules (required transitively, not standalone test entry points)
-list(FILTER AOT_TESTS_FILES EXCLUDE REGEX "/_")
+das_drop_underscore_prefixed(AOT_TESTS_FILES)
 
 FILE(GLOB AOT_BARE_BLOCK_FILES RELATIVE ${PROJECT_SOURCE_DIR} CONFIGURE_DEPENDS "tests/bare_block/*.das")
 
 FILE(GLOB AOT_DASBIND_FILES RELATIVE ${PROJECT_SOURCE_DIR} CONFIGURE_DEPENDS "tests/dasbind/*.das")
-list(FILTER AOT_DASBIND_FILES EXCLUDE REGEX "/_")
+das_drop_underscore_prefixed(AOT_DASBIND_FILES)
 
 FILE(GLOB AOT_CLASS_BOOST_FILES RELATIVE ${PROJECT_SOURCE_DIR} CONFIGURE_DEPENDS "tests/class_boost/*.das")
 
@@ -122,7 +122,7 @@ IF(NOT DAS_SQLITE_DISABLED)
     )
     FILE(GLOB AOT_SQL_CONFORMANCE_FILES RELATIVE ${PROJECT_SOURCE_DIR} CONFIGURE_DEPENDS "tests/sql_conformance/*.das")
     # Exclude the shim module (AOT'd via DAS_AOT_LIB above)
-    list(FILTER AOT_SQL_CONFORMANCE_FILES EXCLUDE REGEX "/_")
+    das_drop_underscore_prefixed(AOT_SQL_CONFORMANCE_FILES)
 ENDIF()
 
 SET(AOT_STRUDEL_MODULE_FILES ${DASAUDIO_AOT_FILES})
@@ -188,7 +188,7 @@ SET(AOT_DASHV_FILES)
 IF(NOT DAS_HV_DISABLED)
     FILE(GLOB AOT_DASHV_FILES RELATIVE ${PROJECT_SOURCE_DIR} CONFIGURE_DEPENDS "tests/dasHV/*.das")
     # Exclude module files (compiled via DAS_AOT_LIB)
-    list(FILTER AOT_DASHV_FILES EXCLUDE REGEX "/_")
+    das_drop_underscore_prefixed(AOT_DASHV_FILES)
 ENDIF()
 
 SET(AOT_WATCHDOG_FILES)
@@ -213,7 +213,7 @@ list(FILTER AOT_INTERFACES_FILES EXCLUDE REGEX "test_missing_")
 
 FILE(GLOB AOT_LINQ_FILES RELATIVE ${PROJECT_SOURCE_DIR} CONFIGURE_DEPENDS "tests/linq/*.das")
 # Exclude module files (they are compiled via DAS_AOT_LIB below)
-list(FILTER AOT_LINQ_FILES EXCLUDE REGEX "/_")
+das_drop_underscore_prefixed(AOT_LINQ_FILES)
 
 # Linq test module files (libraries required by linq tests)
 SET(AOT_LINQ_MODULE_FILES
@@ -225,12 +225,12 @@ FILE(GLOB AOT_READER_MACRO_FILES RELATIVE ${PROJECT_SOURCE_DIR} CONFIGURE_DEPEND
 FILE(GLOB AOT_MACRO_CALL_FILES RELATIVE ${PROJECT_SOURCE_DIR} CONFIGURE_DEPENDS "tests/macro_call/*.das")
 # Exclude helpers (files prefixed with `_`); they are required transitively
 # by the actual test files and don't need standalone AOT entries.
-list(FILTER AOT_MACRO_CALL_FILES EXCLUDE REGEX "/_")
+das_drop_underscore_prefixed(AOT_MACRO_CALL_FILES)
 
 FILE(GLOB AOT_MACRO_BOOST_FILES RELATIVE ${PROJECT_SOURCE_DIR} CONFIGURE_DEPENDS "tests/macro_boost/*.das")
 # Exclude the call_macro probe helper (prefixed with `_`); it's required transitively
 # by the actual test file.
-list(FILTER AOT_MACRO_BOOST_FILES EXCLUDE REGEX "/_")
+das_drop_underscore_prefixed(AOT_MACRO_BOOST_FILES)
 
 FILE(GLOB AOT_WITH_BOOST_FILES RELATIVE ${PROJECT_SOURCE_DIR} CONFIGURE_DEPENDS "tests/with_boost/*.das")
 
@@ -254,7 +254,7 @@ FILE(GLOB AOT_STRINGS_FILES RELATIVE ${PROJECT_SOURCE_DIR} CONFIGURE_DEPENDS "te
 
 FILE(GLOB AOT_QUOTE_FILES RELATIVE ${PROJECT_SOURCE_DIR} CONFIGURE_DEPENDS "tests/quote/*.das")
 # Exclude fixture modules (compiled via DAS_AOT_LIB below)
-list(FILTER AOT_QUOTE_FILES EXCLUDE REGEX "/_")
+das_drop_underscore_prefixed(AOT_QUOTE_FILES)
 
 # Quote test module files (A/B fixtures required by the quote tests)
 SET(AOT_QUOTE_MODULE_FILES
@@ -278,7 +278,7 @@ ENDIF()
 
 FILE(GLOB AOT_SPIRV_FILES RELATIVE ${PROJECT_SOURCE_DIR} CONFIGURE_DEPENDS "tests/spirv/*.das")
 # Exclude the shared fixture module (compiled via DAS_AOT_LIB below)
-list(FILTER AOT_SPIRV_FILES EXCLUDE REGEX "/_")
+das_drop_underscore_prefixed(AOT_SPIRV_FILES)
 
 # Spirv module + test-fixture files, AOT-compiled as libraries (their runtime functions link
 # into test_aot so the tests' stubs resolve). The runtime spirv modules MUST be here — without
@@ -293,13 +293,13 @@ list(FILTER AOT_SPIRV_FILES EXCLUDE REGEX "/_")
 # msl_emit / msl_shader) are NOT listed: they run at compile time and contribute no runtime
 # functions (spirv_emit precedent).
 FILE(GLOB AOT_MSL_FILES RELATIVE ${PROJECT_SOURCE_DIR} CONFIGURE_DEPENDS "tests/msl/*.das")
-list(FILTER AOT_MSL_FILES EXCLUDE REGEX "/_")
+das_drop_underscore_prefixed(AOT_MSL_FILES)
 
 # requires (`require ?das_metal`) make the files compile everywhere — on non-Apple platforms
 # they reduce to the CPU-reference half, and the stubs generated there match that reduction.
 # The shared fixture module (generic GPU helpers) is AOT-compiled as a library below.
 FILE(GLOB AOT_METAL_FILES RELATIVE ${PROJECT_SOURCE_DIR} CONFIGURE_DEPENDS "tests/metal/*.das")
-list(FILTER AOT_METAL_FILES EXCLUDE REGEX "/_")
+das_drop_underscore_prefixed(AOT_METAL_FILES)
 SET(AOT_METAL_MODULE_FILES
     tests/metal/_metal_common.das
 )
@@ -343,33 +343,33 @@ FILE(GLOB AOT_MCP_FILES RELATIVE ${PROJECT_SOURCE_DIR} CONFIGURE_DEPENDS "tests/
 # Skip _fixture_*.das — those are subprocess targets spawned BY the tests,
 # not test entry points; AOT'ing them would pull in get_command_line_arguments
 # at a fixture that doesn't need it and bloats the build for no coverage.
-list(FILTER AOT_MCP_FILES EXCLUDE REGEX "/_")
+das_drop_underscore_prefixed(AOT_MCP_FILES)
 
 FILE(GLOB AOT_LSP_FILES RELATIVE ${PROJECT_SOURCE_DIR} CONFIGURE_DEPENDS "tests/lsp/*.das")
 # Skip _fixture_*.das — opened THROUGH the supervisor by the tests, not test entry points
-list(FILTER AOT_LSP_FILES EXCLUDE REGEX "/_")
+das_drop_underscore_prefixed(AOT_LSP_FILES)
 
 FILE(GLOB AOT_LINT_FILES RELATIVE ${PROJECT_SOURCE_DIR} CONFIGURE_DEPENDS "tests/lint/*.das")
 # Exclude _*.das fixture files (consumed at runtime via compile_file, not invoked by dastest)
-list(FILTER AOT_LINT_FILES EXCLUDE REGEX "/_")
+das_drop_underscore_prefixed(AOT_LINT_FILES)
 
 FILE(GLOB AOT_PROMOTE_FILES RELATIVE ${PROJECT_SOURCE_DIR} CONFIGURE_DEPENDS "tests/promote/*.das")
 
 FILE(GLOB AOT_RTTI_FILES RELATIVE ${PROJECT_SOURCE_DIR} CONFIGURE_DEPENDS "tests/rtti/*.das")
-list(FILTER AOT_RTTI_FILES EXCLUDE REGEX "/_")
+das_drop_underscore_prefixed(AOT_RTTI_FILES)
 
 FILE(GLOB AOT_FIXED_ARRAY_FILES RELATIVE ${PROJECT_SOURCE_DIR} CONFIGURE_DEPENDS "tests/fixed_array/*.das")
 # Exclude _-prefixed target-spec files (enabled at Stage 1)
-list(FILTER AOT_FIXED_ARRAY_FILES EXCLUDE REGEX "/_")
+das_drop_underscore_prefixed(AOT_FIXED_ARRAY_FILES)
 
 FILE(GLOB AOT_TYPEMACRO_FILES RELATIVE ${PROJECT_SOURCE_DIR} CONFIGURE_DEPENDS "tests/typemacro/*.das")
 # Exclude the _-prefixed macro modules (compile-time only, options no_aot);
 # the reifier's fixture module carries a runtime class a stamp derives, so it is an AOT input
-list(FILTER AOT_TYPEMACRO_FILES EXCLUDE REGEX "/_")
+das_drop_underscore_prefixed(AOT_TYPEMACRO_FILES)
 SET(AOT_TYPEMACRO_MODULE_FILES tests/typemacro/_template_struct_instance_mod.das)
 
 FILE(GLOB AOT_OPTIMIZATION_FILES RELATIVE ${PROJECT_SOURCE_DIR} CONFIGURE_DEPENDS "tests/optimization/*.das")
-list(FILTER AOT_OPTIMIZATION_FILES EXCLUDE REGEX "/_")
+das_drop_underscore_prefixed(AOT_OPTIMIZATION_FILES)
 SET(AOT_OPTIMIZATION_MODULE_FILES
     tests/optimization/_inline_constant_expression_helper.das
     tests/optimization/_inline_counter_helper.das
@@ -384,7 +384,7 @@ SET(AOT_OPTIMIZATION_MODULE_FILES
 
 FILE(GLOB AOT_LANGUAGE_FILES RELATIVE ${PROJECT_SOURCE_DIR} CONFIGURE_DEPENDS "tests/language/*.das")
 # Exclude module files (they are compiled via DAS_AOT_LIB below)
-list(FILTER AOT_LANGUAGE_FILES EXCLUDE REGEX "/_")
+das_drop_underscore_prefixed(AOT_LANGUAGE_FILES)
 
 # JIT-vs-AOT primitive benchmarks ride the language suite so test_aot_subset can run
 # them with real AOT stubs (`--bench` lane); they require nothing beyond testing_boost.
@@ -680,9 +680,9 @@ IF(DAS_PUGIXML_DISABLED)
     list(FILTER AOT_BENCH_ALL EXCLUDE REGEX "benchmarks/micro/json_source_shapes\\.das$")
 ENDIF()
 SET(AOT_BENCH_FILES ${AOT_BENCH_ALL})
-list(FILTER AOT_BENCH_FILES EXCLUDE REGEX "/_")
+das_drop_underscore_prefixed(AOT_BENCH_FILES)
 SET(AOT_BENCH_MODULE_FILES ${AOT_BENCH_ALL})
-list(FILTER AOT_BENCH_MODULE_FILES INCLUDE REGEX "/_")
+das_keep_underscore_prefixed(AOT_BENCH_MODULE_FILES)
 IF(NOT DAS_TERMINAL_DISABLED)
     list(APPEND AOT_BENCH_MODULE_FILES modules/dasTerminal/daslib/terminal.das)
 ENDIF()
@@ -732,7 +732,7 @@ if(NOT ${DAS_LLVM_DISABLED})
     set(LLVM_AOT_TEST_FILES ${TEST_AOT_ALL_DAS} ${_llvm_aot_jit_tests} ${_llvm_aot_benches})
     list(REMOVE_DUPLICATES LLVM_AOT_TEST_FILES)
     # _-prefixed helpers and negative/fixture tests.
-    list(FILTER LLVM_AOT_TEST_FILES EXCLUDE REGEX "/_")
+    das_drop_underscore_prefixed(LLVM_AOT_TEST_FILES)
     # jit_fastpath (is_jit_function/remove_jit semantics) and the rtti/strict-smart-pointer typeinfo
     # tests behave differently under SimNode_Jit binding; llvm_code/compile-only are not object-emitted;
     # jit_artifacts, jit_lib, jit_cross and jit_codegen_children test the JIT's own outputs (exe, lib, wasm,

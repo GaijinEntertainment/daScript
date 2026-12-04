@@ -89,7 +89,7 @@ if(NOT DAS_TOOLS_DISABLED)
         # dll cache first; it fails on files needing modules it lacks, so its exit code is ignored.
         list(TRANSFORM _DAS_JIT_TEST_DIRS APPEND "/*.das" OUTPUT_VARIABLE _jit_globs)
         file(GLOB_RECURSE _jit_files CONFIGURE_DEPENDS ${_jit_globs})
-        list(FILTER _jit_files EXCLUDE REGEX "/_")
+        das_drop_underscore_prefixed(_jit_files)
         set(_jit_chunks)
         set(_aot_chunks)
         list(TRANSFORM LLVM_AOT_TEST_FILES PREPEND ${PROJECT_SOURCE_DIR}/ OUTPUT_VARIABLE _aot_files)
