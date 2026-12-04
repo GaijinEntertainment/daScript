@@ -670,7 +670,8 @@ def private sentinel_misses(y : array<float>; from : int) : int {
 
 //! one MMQ expert leaf (`MmqT` under `MOE`) over three packed buckets of 20, 150 and 300 rows, a bucket its own plane, against
 //! the dense leaves' CPU reference on every bucket row: a bucket under one tile, one whose second tile is part full and runs
-//! into the next bucket's rows, one whose third does; the rows past the last bucket keep the sentinel
+//! into the next bucket's rows, one whose third does; the rows past the last bucket keep the sentinel. A mapped leaf's token rows
+//! stand in another order (bucket row `b` is row `(b x 37 + 11) mod nk`), read through its row map
 def private cud_mmq_moe_cell(t : T?; f : KqFmt; k : int) {
     let fmt = int(f)
     let d = 256
@@ -708,9 +709,11 @@ def private cud_mmq_moe_cell(t : T?; f : KqFmt; k : int) {
     let xrows = nk + int(TILE_READ_SLACK)
     var inscope xq <- hashed_words(xrows * k / 4, 7u, 3u)
     var inscope xs <- row_fill(xrows * nb, 1, 0, 0.125, 0.25, 5)
+    let mapped = cud_mmq_moe_mapped(fmt)
+    var inscope rowmap <- [for (b in range(xrows)); uint(mapped && b < nk ? (b * 37 + 11) % nk : b)]
     var s = g_cud.stream
     let yrows = nk + 128
-    var bufs = fixed_array(buf_upload(wq, s), buf_upload(ws, s), buf_upload(xq, s), buf_upload(xs, s), buf_fill(yrows * d, Y_SENTINEL, s), buf_upload(sched, s))
+    var bufs = fixed_array(buf_upload(wq, s), buf_upload(ws, s), buf_upload(xq, s), buf_upload(xs, s), buf_fill(yrows * d, Y_SENTINEL, s), buf_upload(sched, s), buf_upload(rowmap, s))
     var pc = MmqArgs(n = uint(k), d = uint(d), map_off = uint(4 * ne))
     cud_mmq_moe_enc(fmt, s, bufs, pc, wgs + 2l)
     t |> success(cud_sync(), "{f} MMQ expert leaf: the launch completes ({cuda_last_error()})")
@@ -729,13 +732,14 @@ def private cud_mmq_moe_cell(t : T?; f : KqFmt; k : int) {
     for (b in range(nk)) {
         let e = b < 20 ? 0 : (b < 170 ? 1 : 2)
         for (col in range(d)) {
-            want |> push(superblocks ? sb_mmq_ref(fmt, wq, ws, xq, xs, k, b, e * d + col) : b32_mmq_ref(f, wq_bytes, ws_bytes, xq, xs, k, b, e * d + col))
+            let tok = int(rowmap[b])
+            want |> push(superblocks ? sb_mmq_ref(fmt, wq, ws, xq, xs, k, tok, e * d + col) : b32_mmq_ref(f, wq_bytes, ws_bytes, xq, xs, k, tok, e * d + col))
         }
     }
     check_rows(t, "{f} MMQ expert leaf at K {k} vs the block-scaled reference (every row of the three buckets)", y, want, Q8_GEMV_BAR, d)
 }
 
-[test(description = "The MMQ expert leaves - IQ4_XS at K 1024 and per-32 IQ4_NL at K 640, an odd count of k128 steps - over three packed buckets of 20, 150 and 300 rows, a bucket its own plane, match the dense leaves' CPU reference on every bucket row; the rows past the last bucket keep the sentinel.")]
+[test(description = "The MMQ expert leaves - IQ4_XS at K 1024, its token rows through a row map, and per-32 IQ4_NL at K 640, an odd count of k128 steps - over three packed buckets of 20, 150 and 300 rows, a bucket its own plane, match the dense leaves' CPU reference on every bucket row; the rows past the last bucket keep the sentinel.")]
 def test_cud_mmq_moe(t0 : T?) {
     t0 |> run("CUDA MMQ leaves over the expert schedule (IQ4_XS, per-32 IQ4_NL) == the block-scaled CPU reference: packed buckets, part-full tiles, an odd step count, sentinel workgroups") <| @(t : T?) {
         if (!(ensure_iq4xs_mmq_moe() && ensure_iq4nl32_mmq_moe())) {

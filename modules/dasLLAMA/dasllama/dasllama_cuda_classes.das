@@ -1910,12 +1910,16 @@ def cud_mmq_moe_ensure(fmt : int) : bool {
     return false
 }
 
-//! the expert leaf of `fmt` over the expert schedule: the planes, the Q8_0 rows and their scales, the output rows, the schedule
-def cud_mmq_moe_enc(fmt : int; var s : void?; bufs : uint64 const[6]; var pc : MmqArgs; wgs : int64) {
+//! whether the expert leaf of `fmt` reads its token rows through the row map (a gate / up leaf: `ROWMAP`), or in bucket order
+def cud_mmq_moe_mapped(fmt : int) : bool => fmt == int(KqFmt.iq4xs)
+
+//! the expert leaf of `fmt` over the expert schedule: the planes, the Q8_0 rows and their scales, the output rows, the schedule,
+//! and the row map a mapped leaf reads (unread by the others)
+def cud_mmq_moe_enc(fmt : int; var s : void?; bufs : uint64 const[7]; var pc : MmqArgs; wgs : int64) {
     if (fmt == int(KqFmt.iq4xs)) {
         enc_iq4xs_mmq_moe(s, bufs, pc, wgs)
     } elif (fmt == int(KqFmt.iq4nl32)) {
-        enc_iq4nl32_mmq_moe(s, bufs, pc, wgs)
+        enc_iq4nl32_mmq_moe(s, fixed_array(bufs[0], bufs[1], bufs[2], bufs[3], bufs[4], bufs[5]), pc, wgs)
     } else {
         panic("dasLLAMA cuda: no MMQ expert leaf stamps format slot {fmt}")
     }
@@ -3525,6 +3529,7 @@ class template MmqT {
     @template_constant B32 : bool = false     //!< a per-32 leaf (`FMT`: Q5_1, Q4_0, Q5_0, IQ4_NL): a block's words through registers, a scale word a block; off every stage axis, raw Q8_0 blocks by cp.async
     @template_constant WORDS : bool = false   //!< the scale plane as words (`wsu`: every leaf but Q8_0's halves)
     @template_constant MIN : bool = false     //!< the leaf's blocks carry a min (Q4_K's dmin x mn, Q5_1's m): the activation sums feed the rank-sixteen correction
+    @template_constant ROWMAP : bool = false  //!< a `MOE` stamp whose token rows stand where the window left them: bucket row `b`'s quants and scales are row `bkt[b]`'s, so no gather copies them into bucket order
     @template_constant MOE : bool = false     //!< the expert schedule's form: the workgroup's record names the plane's block base, the bucket's row base and count and the tile among the bucket's `ceil(cnt / 128)` row tiles; the store is guarded at the bucket's end
     @ssbo @binding = 0 @readonly @role = "weight" wq4 : array<uint4>    //! Q8_0 blocks as two uint4: (row, kb) at (row * nb + kb) * 2; Q4_K and IQ4_XS superblocks as eight, block g's 16 nibble bytes at (row * nsb + sb) * 8 + g
     @ssbo @binding = 0 @readonly @role = "weight" @template_gate = B32 wq : array<uint>        //! the same plane as words: a per-32 block's four nibble words and, on Q5_1 and Q5_0, its qh word
@@ -3535,6 +3540,7 @@ class template MmqT {
     @ssbo @binding = 4 y : array<float>                //! [token][d]
     @ssbo @binding = 5 @readonly @template_gate = MIN xsum4 : array<uint4>   //! the activation blocks' scale x quant sum, the shape of xs4
     @ssbo @binding = 5 @readonly @template_gate = MOE sched : array<uint>   //! the expert schedule: 4-word records [wblk0, row0, cnt, wg0], the per-workgroup map at `pa.map_off`
+    @ssbo @binding = 6 @readonly @template_gate = ROWMAP bkt : array<uint>   //! bucket row -> its token row, a tile's read slack past the last bucket's rows
     @kargs pa : MmqArgs
     @workgroup sa : uint4[2304]     //! two stages x 128 rows x nine uint4 (four blocks and a pad)
     @workgroup sb : uint4[2304]
@@ -3657,7 +3663,16 @@ class template MmqT {
         // quad loaded into the registers the second step's read frees; a token's four activation floats serve one step,
         // the next step's quad loaded once this step's is stored
         let wsrc = ((m0 + srow) * nb + wblk) * 2u + sj
-        let xsrc = ((t0 + srow) * nb) * 2u + sj
+        var xrow_a = t0 + srow         // the token rows the lane stages: its own, and the row 64 down
+        var xrow_b = t0 + srow + 64u
+        var xrow_s = t0 + xc           // ... and the one whose scales it carries
+        static_if (ROWMAP) {
+            xrow_a = bkt[xrow_a]
+            xrow_b = bkt[xrow_b]
+            xrow_s = bkt[xrow_s]
+        }
+        let xsrc = (xrow_a * nb) * 2u + sj
+        let xsrc2 = (xrow_b * nb) * 2u + sj
         let wb8 = wblk / 8u
         let src2 = nb * 128u   // the row 64 down, in uint4
         let sdst = srow * 9u + sj
@@ -3691,7 +3706,7 @@ class template MmqT {
             }
         }
         cp_async_16(unsafe(addr(sb[sdst])), unsafe(addr(xq4[xsrc])))
-        cp_async_16(unsafe(addr(sb[sdst + 576u])), unsafe(addr(xq4[xsrc + src2])))
+        cp_async_16(unsafe(addr(sb[sdst + 576u])), unsafe(addr(xq4[xsrc2])))
         cp_async_commit()
         var wcur = uint4(0u)
         var xcur = uint4(0u)
@@ -3761,20 +3776,20 @@ class template MmqT {
                 }
             }
         } elif (xstage) {
-            xcur = xs4[((t0 + xc) * nb) / 4u]
+            xcur = xs4[(xrow_s * nb) / 4u]
             sxs[xslot][int(xcomp)] = uint_bits_to_float(xcur.x)
             sxs[32u + xslot][int(xcomp)] = uint_bits_to_float(xcur.y)
             sxs[64u + xslot][int(xcomp)] = uint_bits_to_float(xcur.z)
             sxs[96u + xslot][int(xcomp)] = uint_bits_to_float(xcur.w)
             static_if (MIN) {
-                xscur = xsum4[((t0 + xc) * nb) / 4u]
+                xscur = xsum4[(xrow_s * nb) / 4u]
                 cx16[xc * 2u][0] = packHalf2x16(float2(uint_bits_to_float(xscur.x), uint_bits_to_float(xscur.y)))
                 cx16[xc * 2u][1] = packHalf2x16(float2(uint_bits_to_float(xscur.z), uint_bits_to_float(xscur.w)))
             }
             if (nb4 > 1u) {
-                xcur = xs4[((t0 + xc) * nb) / 4u + 1u]
+                xcur = xs4[(xrow_s * nb) / 4u + 1u]
                 static_if (MIN) {
-                    xscur = xsum4[((t0 + xc) * nb) / 4u + 1u]
+                    xscur = xsum4[(xrow_s * nb) / 4u + 1u]
                 }
             }
         }
@@ -3809,7 +3824,7 @@ class template MmqT {
                             }
                         }
                         cp_async_16(unsafe(addr(sb[st2 * 1152u + sdst])), unsafe(addr(xq4[xsrc + nsrc])))
-                        cp_async_16(unsafe(addr(sb[st2 * 1152u + sdst + 576u])), unsafe(addr(xq4[xsrc + nsrc + src2])))
+                        cp_async_16(unsafe(addr(sb[st2 * 1152u + sdst + 576u])), unsafe(addr(xq4[xsrc2 + nsrc])))
                         if (wstage) {
                             static_if (KQ) {
                                 if (q == 1) {   // step nk opens a superblock: the prefetched row takes over, the row after it is fetched a superblock ahead
@@ -3890,9 +3905,9 @@ class template MmqT {
                                 cx16[xe][xcc + 1] = packHalf2x16(float2(uint_bits_to_float(xscur.z), uint_bits_to_float(xscur.w)))
                             }
                             if (nk + 1u < nb4) {
-                                xcur = xs4[((t0 + xc) * nb) / 4u + nk + 1u]
+                                xcur = xs4[(xrow_s * nb) / 4u + nk + 1u]
                                 static_if (MIN) {
-                                    xscur = xsum4[((t0 + xc) * nb) / 4u + nk + 1u]
+                                    xscur = xsum4[(xrow_s * nb) / 4u + nk + 1u]
                                 }
                             }
                         }
@@ -4833,7 +4848,8 @@ class CuIq4nl32Mmq : MmqT {
     }
 }
 
-//! the IQ4_XS expert leaf fed from the expert schedule (`MOE`): a routed layer's gate and up stacks over the gathered Q8_0 rows
+//! the IQ4_XS expert leaf fed from the expert schedule (`MOE`, `ROWMAP`): a routed layer's gate and up stacks over the window's Q8_0
+//! rows where they stand, a bucket row through the row map
 [cuda_dispatch(name = "iq4xs_mmq_moe", grid = "wgs", params = "wgs : int64")]
 class CuIq4xsMmqMoe : MmqT {
     typedef FMT = KqTag_q4032
@@ -4841,6 +4857,7 @@ class CuIq4xsMmqMoe : MmqT {
     override WORDS = true
     override LUT = true
     override MOE = true
+    override ROWMAP = true
 
     [cuda_kernel(local_size_x = 512, name = "iq4xs_mmq_moe_cuda")]
     def run {

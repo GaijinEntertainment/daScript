@@ -5797,14 +5797,14 @@ def private resident_stream_need(t : Model; sp : tuple<sgu : int64; sdn : int64;
 let RDEC_SWEEP_ROWS = 1536l   //! the rows from which a streamed layer's window sweeps where the knob names none: the sweep costs a layer's stack over the link whatever the rows, the meet its tail's copies and a host share that grow with them, and the two cross near 1300 rows on the reference box
 
 //! the load's streamed layers take the whole-layer sweep
-//! the expert chain's chunk planes at the home's chunk rows: the gathered f16 rows and the f16 hidden rows with the tiles' read
-//! slack, the gate and up f32 rows, the down f32 rows
+//! the expert chain's chunk planes at the home's chunk rows: the gathered f16 rows, the f16 hidden rows and the hidden Q8_0
+//! blocks with their scales, each with the tiles' read slack, the gate and up f32 rows, the down f32 rows
 def private resident_stream_chain(t : Model) : int64 {
     let n = t.config.dim
     let nfe = t.config.n_ff_exp
     let rows = moe_gpu_ffn_xf_async_rows(n, nfe)
     return 0l if (rows <= 0l)
-    return (rows + TILE_READ_SLACK) * (n + nfe) * 2l + rows * (2l * nfe + n) * 4l
+    return (rows + TILE_READ_SLACK) * ((n + nfe) * 2l + nfe + nfe / 8l) + rows * (2l * nfe + n) * 4l
 }
 
 [arch(at="../ARCHITECTURE_GPU_VULKAN_STREAM.md#stream-sweep")]

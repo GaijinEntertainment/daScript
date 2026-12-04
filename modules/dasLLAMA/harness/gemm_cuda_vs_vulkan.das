@@ -232,8 +232,9 @@ def moe8_report(fmt, k, d, nreg, rows_per : int) : int {
     let ny = p.rows * d
     var fb = fixed_array(buf_upload(p.wq, cs), buf_upload(p.ws, cs), buf_upload(p.sched, cs), buf_upload(p.xf, cs), buf_fill(ny, 0.0, cs))
     let fb_alt = fixed_array(fb[0], fb[1], fb[2], fb[3], buf_fill(ny, 0.0, cs))
-    var ib = fixed_array(fb[0], fb[1], buf_upload(m.xq, cs), buf_upload(m.xs, cs), buf_fill(ny, 0.0, cs), fb[2])
-    let ib_alt = fixed_array(ib[0], ib[1], ib[2], ib[3], buf_fill(ny, 0.0, cs), ib[5])
+    var inscope ident <- [for (b in range(p.rows + int(TILE_READ_SLACK))); uint(b)]   // the probe's rows stand in bucket order: a mapped leaf reads them through the identity
+    var ib = fixed_array(fb[0], fb[1], buf_upload(m.xq, cs), buf_upload(m.xs, cs), buf_fill(ny, 0.0, cs), fb[2], buf_upload(ident, cs))
+    let ib_alt = fixed_array(ib[0], ib[1], ib[2], ib[3], buf_fill(ny, 0.0, cs), ib[5], ib[6])
     var pcf = BatchArgs(n = uint(k), d = uint(d), map_off = uint(p.map_off))
     var pci = MmqArgs(n = uint(k), d = uint(d), map_off = uint(p.map_off))
     let wgs = int64(p.wgs)
@@ -277,7 +278,7 @@ def moe8_report(fmt, k, d, nreg, rows_per : int) : int {
     measured += report_cuda("{shape} int8  ", irow, "max rel err vs cpu {err}; widest difference from the f16 tile {f16_diff} of its largest output {ymax}", "TFLOP/s") $(us) => tflops(p.rows, k, d, us)
     cuda_mem_free(fb)
     cuda_mem_free(fb_alt[4])
-    for (b in [ib[2], ib[3], ib[4], ib_alt[4]]) {
+    for (b in [ib[2], ib[3], ib[4], ib_alt[4], ib[6]]) {
         cuda_mem_free(b)
     }
     return measured

@@ -111,6 +111,8 @@ struct private CudXf {
     nfe : int64
     cap : int64
     xf_dev, xg, hf, y1, y2, ydn, acc, w_dev, inv_dev : uint64
+    xq, xs : uint64             //! the window's rows as Q8_0 blocks and their scales, once a layer: the MMQ gate and up leaves' feed
+    hq, hs : uint64             //! a chunk's hidden rows the same way: the MMQ down leaf's feed
     x_bytes : int64             //! the x rows' and the accumulator's bytes
     wi_bytes : int64            //! the weight and map planes' bytes
     x_stage, w_stage, inv_stage, out_stage : void?
@@ -264,13 +266,15 @@ def private cxf_planes(n, nfe, npos, nk : int64) {
         let cap = g_cxf.cap
         g_cxf.xg = cxf_dev((cap + TILE_READ_SLACK) * n * 2l)
         g_cxf.hf = cxf_dev((cap + TILE_READ_SLACK) * nfe * 2l)
+        g_cxf.hq = cxf_dev((cap + TILE_READ_SLACK) * nfe)
+        g_cxf.hs = cxf_dev((cap + TILE_READ_SLACK) * nfe / 8l)
         g_cxf.y1 = cxf_dev(cap * nfe * 4l)
         g_cxf.y2 = cxf_dev(cap * nfe * 4l)
         g_cxf.ydn = cxf_dev(cap * n * 4l)
     }
     let xb = npos * n * 4l
     if (xb > g_cxf.x_bytes) {
-        for (b in [g_cxf.xf_dev, g_cxf.acc]) {
+        for (b in [g_cxf.xf_dev, g_cxf.acc, g_cxf.xq, g_cxf.xs]) {
             cuda_mem_free(b)
         }
         for (p in [g_cxf.x_stage, g_cxf.out_stage]) {
@@ -279,6 +283,8 @@ def private cxf_planes(n, nfe, npos, nk : int64) {
         g_cxf.x_bytes = xb
         g_cxf.xf_dev = cxf_dev(xb)
         g_cxf.acc = cxf_dev(xb)
+        g_cxf.xq = cxf_dev(xb / 4l)
+        g_cxf.xs = cxf_dev(xb / 32l)
         g_cxf.x_stage = cxf_host(xb)
         g_cxf.out_stage = cxf_host(xb)
     }
@@ -299,7 +305,7 @@ def private cxf_planes(n, nfe, npos, nk : int64) {
 }
 
 def private cxf_planes_drop {
-    for (b in [g_cxf.xg, g_cxf.hf, g_cxf.y1, g_cxf.y2, g_cxf.ydn, g_cxf.xf_dev, g_cxf.acc, g_cxf.w_dev, g_cxf.inv_dev]) {
+    for (b in [g_cxf.xg, g_cxf.hf, g_cxf.y1, g_cxf.y2, g_cxf.ydn, g_cxf.xf_dev, g_cxf.acc, g_cxf.w_dev, g_cxf.inv_dev, g_cxf.xq, g_cxf.xs, g_cxf.hq, g_cxf.hs]) {
         cuda_mem_free(b)
     }
     for (p in [g_cxf.x_stage, g_cxf.out_stage, g_cxf.w_stage, g_cxf.inv_stage]) {
@@ -314,6 +320,10 @@ def private cxf_planes_drop {
     g_cxf.acc = 0ul
     g_cxf.w_dev = 0ul
     g_cxf.inv_dev = 0ul
+    g_cxf.xq = 0ul
+    g_cxf.xs = 0ul
+    g_cxf.hq = 0ul
+    g_cxf.hs = 0ul
     g_cxf.x_stage = null
     g_cxf.out_stage = null
     g_cxf.w_stage = null
@@ -752,8 +762,8 @@ def private cxf_entries_make {
         e.ev_c = cuda_event_create_untimed()
         e.ev_x = cuda_event_create_untimed()
         e.ev_s = cuda_event_create_untimed()
-        e.bkt_dev = cxf_dev(cap * 4l)
-        e.bkt_host = cxf_host(cap * 4l)
+        e.bkt_dev = cxf_dev((cap + TILE_READ_SLACK) * 4l)   // the whole-layer rail's row map carries a tile's read slack past the chunk
+        e.bkt_host = cxf_host((cap + TILE_READ_SLACK) * 4l)
         e.rex_dev = cxf_dev(cap * 4l)
         e.rex_host = cxf_host(cap * 4l)
         g_cxf.entries |> emplace(e)
@@ -800,12 +810,12 @@ def private cxf_tc_key(tc : int64) : int => tc == 256l ? CUD_CM2_TC_L : (tc == 1
 //! a plane's schedule over `nb` regions into entry `e`'s plane `k`: 4-word records [wblk, row0, cnt, wg0] then the per-workgroup
 //! map; `wblk` the region's block base (`blks[i]`), `row0` its chunk-local row base, `cnt` its rows. Returns the workgroup count
 //! and the column; the records and the map are staged in pinned memory and copied on the device stream
-def private cxf_sched(var e : CxfEntry; k : int; fmt : int; d : int64; blks, row0s, cnts : array<int64>; nb : int64) : tuple<wgs : int64; tc : int64> {
+def private cxf_sched(var e : CxfEntry; k : int; fmt : int; d : int64; blks, row0s, cnts : array<int64>; nb : int64; mmq : bool = false) : tuple<wgs : int64; tc : int64> {
     var rows = 0l
     for (c in cnts) {
         rows += c
     }
-    let tc = cxf_tc(fmt, d, nb > 0l ? rows / nb : 1l)
+    let tc = mmq ? 128l : cxf_tc(fmt, d, nb > 0l ? rows / nb : 1l)   // an MMQ expert leaf's tile is 128 token rows
     let wg = sched_regions(unsafe(reinterpret<uint?>(e.sched_host[k])), blks, row0s, cnts, tc, (d + 127l) / 128l)
     let map_off = nb * 4l
     if (map_off + wg > e.sched_words) {
@@ -820,6 +830,46 @@ def private cxf_tiles(e : CxfEntry; k : int; fmt : int; wq, ws, xg, y : uint64; 
     return if (sc.wgs == 0l)
     var pc = BatchArgs(n = uint(n), d = uint(d), map_off = uint(g_cxf_nb[k] * 4l), ksplit = 0u)
     cud_cm2_enc(fmt, cxf_tc_key(sc.tc), g_cud.stream, fixed_array(wq, ws, e.sched[k], xg, y), pc, sc.wgs)
+}
+
+//! whether a site of format slot `fmt`, `n` wide over `d` weight rows, runs on its MMQ expert leaf: the knob on, a leaf stamped for
+//! the format, the widths on the leaf's lattices (a superblock leaf's scale row is a superblock, every leaf steps a k128 and
+//! owns 128 weight rows a tile)
+def private cxf_site_mmq(fmt : int; n, d : int64) : bool
+    => g_env_vulkan.cuda_mmq != 0l && d % 128l == 0l && n % (kq_sb(fmt) ? 256l : 128l) == 0l && cud_mmq_moe_ensure(fmt)
+
+//! one plane's MMQ expert leaf over the schedule in entry `e`'s plane `k`: the Q8_0 rows `xq` and their scales `xs`, read through
+//! the entry's row map where the leaf is a mapped one
+def private cxf_tiles_mmq(e : CxfEntry; k : int; fmt : int; wq, ws, xq, xs, y : uint64; n, d : int64; sc : tuple<wgs : int64; tc : int64>) {
+    return if (sc.wgs == 0l)
+    var pc = MmqArgs(n = uint(n), d = uint(d), map_off = uint(g_cxf_nb[k] * 4l))
+    cud_mmq_moe_enc(fmt, g_cud.stream, fixed_array(wq, ws, xq, xs, y, e.sched[k], e.bkt_dev), pc, sc.wgs)
+}
+
+//! the chunk's row map into entry `e`: bucket row `b` of [r0, r1) -> the position whose slot it is, off the window's slot map;
+//! a tile's read slack past the chunk reads position 0
+def private cxf_row_map(var e : CxfEntry; nk, npos, r0, r1 : int64) {
+    let k = nk / npos
+    unsafe {
+        var bk = reinterpret<uint?>(e.bkt_host)
+        let inv = reinterpret<uint const?>(g_cxf.inv_stage)
+        for (i in range64(nk)) {
+            let b = int64(inv[i])
+            if (b >= r0 && b < r1) {
+                bk[b - r0] = uint(i / k)
+            }
+        }
+        for (b in range64(r1 - r0, r1 - r0 + TILE_READ_SLACK)) {
+            bk[b] = 0u
+        }
+    }
+    cud_up(e.bkt_dev, e.bkt_host, (r1 - r0 + TILE_READ_SLACK) * 4l)
+}
+
+//! the window's rows into Q8_0 blocks, once a layer: every MMQ gate and up leaf of the layer's chunks reads them
+def private cxf_quant_window(npos, n : int64) {
+    var pcq = RqArgs(inbase = 0u, nblk = uint(npos * n / Q8_BLOCK_ELEMS), lo = 0.0, hi = 0.0)
+    enc_cls_dn_rq(g_cud.stream, fixed_array(cxf_x(), g_cxf.xq, g_cxf.xs), pcq, rq_wgs(false, npos * n))
 }
 
 var private g_cxf_nb : int64[3]   //! the last schedule's region count a plane: its map's word offset
@@ -937,6 +987,14 @@ def private cxf_lists_begin(n : int64) {
 
 //! one chunk [r0, r1) of the window form over the slot: the window gather, the three schedules over the regions clipped to the
 //! chunk, the tiles, the act, the combine
+//! whether a layer's gate and up sites both run on their MMQ expert leaves, mapped ones: the two share the window's Q8_0 rows
+def private cxf_gu_mmq(f1, f3 : int; n, nfe : int64) : bool
+    => cxf_site_mmq(f1, n, nfe) && cxf_site_mmq(f3, n, nfe) && cud_mmq_moe_mapped(f1) && cud_mmq_moe_mapped(f3)
+
+//! whether a layer's down site runs on its MMQ expert leaf: an unmapped leaf over the chunk's hidden rows, an unbiased act
+def private cxf_dn_mmq(f2 : int; n, nfe : int64) : bool
+    => moe_gpu_ffn_form().bias_off < 0l && cxf_site_mmq(f2, nfe, n) && !cud_mmq_moe_mapped(f2)
+
 def private cxf_chunk(si : int; g : int; offs1 : int64 const?; offs3 : int64 const?; offs2 : int64 const?; nregions : int64; n, nfe, nk, npos, r0, r1, ci : int64; f1, f3, f2 : int; is_gelu : bool) {
     var s = g_cud.stream
     let ringed = g_cring.on
@@ -970,18 +1028,36 @@ def private cxf_chunk(si : int; g : int; offs1 : int64 const?; offs3 : int64 con
     let nb = long_length(g_cxf_cnt)
     let rows = r1 - r0
     let k = uint(nk / npos)
-    var pcg = GatherArgs(n = uint(n), k = k, r0 = uint(r0), r1 = uint(r1))
-    enc_moe_gather_f16_cls(s, fixed_array(cxf_x(), g_cxf.inv_dev, g_cxf.xg), pcg, nk)
+    let gu8 = cxf_gu_mmq(f1, f3, n, nfe)
+    let dn8 = cxf_dn_mmq(f2, n, nfe)
+    if (gu8) {   // the gate and up leaves read the window's Q8_0 rows where they stand: the chunk's row map, no gather
+        cxf_row_map(e, nk, npos, r0, r1)
+    } else {
+        var pcg = GatherArgs(n = uint(n), k = k, r0 = uint(r0), r1 = uint(r1))
+        enc_moe_gather_f16_cls(s, fixed_array(cxf_x(), g_cxf.inv_dev, g_cxf.xg), pcg, nk)
+    }
     g_cxf_nb[0] = nb
     g_cxf_nb[1] = nb
     g_cxf_nb[2] = nb
-    let sc1 = cxf_sched(e, 0, f1, nfe, g_cxf_rb1, g_cxf_row0, g_cxf_cnt, nb)
-    let sc3 = cxf_sched(e, 1, f3, nfe, g_cxf_rb3, g_cxf_row0, g_cxf_cnt, nb)
-    let sc2 = cxf_sched(e, 2, f2, n, g_cxf_rb2, g_cxf_row0, g_cxf_cnt, nb)
-    cxf_tiles(e, 0, f1, pl.wq[0], pl.ws[0], g_cxf.xg, g_cxf.y1, n, nfe, sc1)
-    cxf_tiles(e, 1, f3, pl.wq[1], pl.ws[1], g_cxf.xg, g_cxf.y2, n, nfe, sc3)
-    cxf_act(e, rows, nfe, is_gelu)
-    cxf_tiles(e, 2, f2, pl.wq[2], pl.ws[2], g_cxf.hf, g_cxf.ydn, nfe, n, sc2)
+    let sc1 = cxf_sched(e, 0, f1, nfe, g_cxf_rb1, g_cxf_row0, g_cxf_cnt, nb, gu8)
+    let sc3 = cxf_sched(e, 1, f3, nfe, g_cxf_rb3, g_cxf_row0, g_cxf_cnt, nb, gu8)
+    let sc2 = cxf_sched(e, 2, f2, n, g_cxf_rb2, g_cxf_row0, g_cxf_cnt, nb, dn8)
+    if (gu8) {
+        cxf_tiles_mmq(e, 0, f1, pl.wq[0], pl.ws[0], g_cxf.xq, g_cxf.xs, g_cxf.y1, n, nfe, sc1)
+        cxf_tiles_mmq(e, 1, f3, pl.wq[1], pl.ws[1], g_cxf.xq, g_cxf.xs, g_cxf.y2, n, nfe, sc3)
+    } else {
+        cxf_tiles(e, 0, f1, pl.wq[0], pl.ws[0], g_cxf.xg, g_cxf.y1, n, nfe, sc1)
+        cxf_tiles(e, 1, f3, pl.wq[1], pl.ws[1], g_cxf.xg, g_cxf.y2, n, nfe, sc3)
+    }
+    if (dn8) {   // the hidden rows as Q8_0 blocks, the down leaf's feed
+        var pca = ffn_form_act(rows * nfe, nfe, is_gelu)
+        pca.nblk = uint(rows * nfe / Q8_BLOCK_ELEMS)
+        cud_actrq_enc(s, fixed_array(g_cxf.y1, g_cxf.y2, g_cxf.hq, g_cxf.hs), false, pca, rows * nfe)
+        cxf_tiles_mmq(e, 2, f2, pl.wq[2], pl.ws[2], g_cxf.hq, g_cxf.hs, g_cxf.ydn, nfe, n, sc2)
+    } else {
+        cxf_act(e, rows, nfe, is_gelu)
+        cxf_tiles(e, 2, f2, pl.wq[2], pl.ws[2], g_cxf.hf, g_cxf.ydn, nfe, n, sc2)
+    }
     var pcc = GkMoeCombArgs(n = uint(n), k = k, r0 = uint(r0), r1 = uint(r1))
     enc_combine_cls(s, fixed_array(g_cxf.acc, g_cxf.inv_dev, g_cxf.w_dev, g_cxf.ydn), pcc, npos)
     cuda_event_record(e.ev_s, s)
@@ -1019,6 +1095,9 @@ def cud_moe_ffn_xf(var goutp : float?; offs1 : int64 const?; offs3 : int64 const
     cxf_prepare(xp, wp, invp, n, nfe, nrows, npos)
     cxf_entries(max(nregions, 1l))
     cxf_land_window(nrows, npos, n)
+    if (cxf_gu_mmq(f1, f3, n, nfe)) {
+        cxf_quant_window(npos, n)
+    }
     let chunk = g_cxf.cap
     var r0 = 0l
     var ci = 0l
