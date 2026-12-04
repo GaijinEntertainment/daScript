@@ -15,7 +15,9 @@ cannot deadlock.
 `compile_threads` 0 is the `JobQue` thread count. A build with no threads - wasm without
 `-pthread` - compiles in walk order whatever the count, since it cannot start a worker.
 
-`options log_compile_dag` prints the graph with measured times and the best possible schedule.
+`options log_compile_dag` prints the graph with measured times and the best possible schedule,
+and names the first module of the walk-order tail (`#walk-order-tail`) and every module whose
+macros nest a compile.
 
 ## Compile workers {#compile-workers}
 
@@ -47,6 +49,20 @@ Such builtins are marked `nestsCompile` where they are registered; a function th
 the flag too, and a macro module holding such a function is `macroNestsCompile`. A job never
 builds such a module's macro context: the module and every module after it in walk order
 compile on the main thread after the jobs (`#walk-order-tail`), where no other macro runs.
+
+## Program extra modules {#program-extra-modules}
+
+The host's extra modules (`FileAccess::addExtraModule`) are walked ahead of the script's modules:
+each is in the library of every module compiled after it, and the DAG holds an edge from it to
+each of them. The JIT's extra module is the exception: under `jit_enabled`, `just_in_time` is
+walked after the script's modules (`addExtraModulesWalkedAfterScript`, `ast_parse.cpp`), so its
+modules are the walk's last. Its simulate macro compiles the finished program and returns at once
+for a macro context, so none of the script's modules reads it. It requires `llvm_jit_link`, whose
+simulate macro nests a compile; walked ahead of the script, it would put every one of the script's
+modules in the walk-order tail (`#walk-order-tail`), and the script would compile on one thread.
+
+A script that requires another file under the module name `just_in_time` fails the compile, two
+modules of one name, as it does where the extra module is walked first.
 
 ## Comment readers {#comment-readers}
 

@@ -81,6 +81,104 @@ TEST_CASE("compile DAG: a compile that starts with a comment reader loaded runs 
     CHECK_EQ(readWith(4), read);
 }
 
+TEST_CASE("compile DAG: under jit_enabled the just_in_time extra module is walked after the script's modules, any other extra module ahead of them") {
+    struct ExtraModuleWalk {
+        bool    leafAheadOfNesting;
+        size_t  nestingAt;
+        string  logs;
+    };
+    auto compileWithExtraModule = []( bool jit, const string & extraName, const string & extraFile ) {
+        auto fAccess = make_smart<FsFileAccess>();
+        fAccess->addExtraModule(extraName, getDasRoot() + "/tests-cpp/small/" + extraFile);
+        TextWriter logs;
+        ModuleGroup libGroup;
+        CodeOfPolicies policies;
+        policies.compile_threads = 4;
+        policies.jit_enabled = jit;
+        policies.ignore_shared_modules = true;
+        auto program = compileDaScript(getDasRoot() + "/tests-cpp/small/test_compile_dag_jit_root.das", fAccess, logs, libGroup, policies);
+        REQUIRE_MESSAGE(!program->failed(), logs.str());
+        ExtraModuleWalk walk { false, 0, logs.str() };
+        int32_t leaf = -1, nesting = -1, at = 0;
+        for ( auto mod : libGroup.getModules() ) {
+            if ( mod->name == "test_compile_dag_leaf" ) leaf = at;
+            if ( mod->name == "test_compile_dag_nesting" ) nesting = at;
+            at ++;
+        }
+        REQUIRE_GE(leaf, 0);
+        REQUIRE_GE(nesting, 0);
+        walk.leafAheadOfNesting = leaf < nesting;
+        const string nestLine = "modules whose macros nest a compile: test_compile_dag_nesting (";
+        auto nestAt = walk.logs.find(nestLine);
+        REQUIRE_NE(nestAt, string::npos);
+        walk.nestingAt = size_t(atoi(walk.logs.c_str() + nestAt + nestLine.size()));
+        return walk;
+    };
+    auto jitWalk = compileWithExtraModule(true, "just_in_time", "test_compile_dag_just_in_time.das");
+    CHECK(jitWalk.leafAheadOfNesting);
+    CHECK_NE(jitWalk.logs.find("from test_compile_dag_nesting on, the modules compile in walk order"), string::npos);
+    CHECK_EQ(jitWalk.logs.find("just_in_time ("), string::npos);
+    auto plainWalk = compileWithExtraModule(false, "just_in_time", "test_compile_dag_just_in_time.das");
+    CHECK_FALSE(plainWalk.leafAheadOfNesting);
+    CHECK_GT(jitWalk.nestingAt, plainWalk.nestingAt);
+    CHECK_FALSE(compileWithExtraModule(true, "test_compile_dag_nesting", "test_compile_dag_nesting.das").leafAheadOfNesting);
+}
+
+TEST_CASE("compile DAG: a script that requires another file as module just_in_time fails under jit_enabled, two modules of one name") {
+    auto fAccess = make_smart<FsFileAccess>();
+    fAccess->addExtraModule("just_in_time", getDasRoot() + "/tests-cpp/small/test_compile_dag_just_in_time.das");
+    TextWriter logs;
+    ModuleGroup libGroup;
+    CodeOfPolicies policies;
+    policies.jit_enabled = true;
+    policies.ignore_shared_modules = true;
+    auto program = compileDaScript(getDasRoot() + "/tests-cpp/small/test_compile_dag_jit_twin_root.das", fAccess, logs, libGroup, policies);
+    REQUIRE(program->failed());
+    string errors = logs.str();
+    for ( auto & err : program->errors ) errors += err.what + "\n" + err.extra + "\n";
+    CHECK_MESSAGE(errors.find("several modules with the same name 'just_in_time'") != string::npos, errors);
+}
+
+TEST_CASE("compile DAG: the two compile entry points beside compileDaScript walk the just_in_time extra module under jit_enabled") {
+    auto jitAccess = []() {
+        auto fAccess = make_smart<FsFileAccess>();
+        fAccess->addExtraModule("just_in_time", getDasRoot() + "/tests-cpp/small/test_compile_dag_just_in_time.das");
+        return fAccess;
+    };
+    CodeOfPolicies policies;
+    policies.jit_enabled = true;
+    policies.ignore_shared_modules = true;
+    {
+        TextWriter logs;
+        ModuleGroup libGroup;
+        auto program = parseDaScriptWithPrerequisits(getDasRoot() + "/tests-cpp/small/test_compile_dag_jit_root.das", jitAccess(), logs, libGroup, policies);
+        REQUIRE_MESSAGE(!program->failed(), logs.str());
+        CHECK(libGroup.findModule("test_compile_dag_nesting"));
+    }
+    {
+        TextWriter logs;
+        ModuleGroup libGroup;
+        auto failed = requireDefaultModules(jitAccess(), logs, libGroup, policies);
+        REQUIRE_MESSAGE(!failed, logs.str());
+        CHECK(libGroup.findModule("test_compile_dag_nesting"));
+    }
+}
+
+TEST_CASE("compile DAG: a just_in_time extra module that requires a missing module fails the compile under jit_enabled") {
+    auto fAccess = make_smart<FsFileAccess>();
+    fAccess->addExtraModule("just_in_time", getDasRoot() + "/tests-cpp/small/test_compile_dag_just_in_time_broken.das");
+    TextWriter logs;
+    ModuleGroup libGroup;
+    CodeOfPolicies policies;
+    policies.jit_enabled = true;
+    policies.ignore_shared_modules = true;
+    auto program = compileDaScript(getDasRoot() + "/tests-cpp/small/test_compile_dag_jit_root.das", fAccess, logs, libGroup, policies);
+    REQUIRE(program->failed());
+    string errors;
+    for ( auto & err : program->errors ) errors += err.what + "\n" + err.extra + "\n";
+    CHECK_NE(errors.find("test_compile_dag_no_such_module"), string::npos);
+}
+
 TEST_CASE("compile DAG deadlock prevention: a macro module that forks a debug agent context is nesting") {
     auto fAccess = make_smart<FsFileAccess>();
     TextWriter logs;
