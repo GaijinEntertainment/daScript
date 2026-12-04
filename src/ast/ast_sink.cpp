@@ -57,22 +57,44 @@ namespace das {
             size_t          level = 0;
             Expression *    statement = nullptr;
             ExprVar *       read = nullptr;
+            Expression *    parent = nullptr;
             Expression *    movedTo = nullptr;
             int             total = 0;
             bool            forwardable = false;
         };
 
-        bool siblingsArePure ( const vector<ExpressionPtr> & operands, Expression * child ) {
-            bool found = false;
+        struct PathStep {
+            Expression *    expr = nullptr;
+            int             impure = 0;
+            size_t          pureFrom = 0;
+        };
+
+        int impureCount ( const vector<ExpressionPtr> & operands ) {
+            int count = 0;
             for ( auto & operand : operands ) {
-                if ( operand==child ) found = true;
-                else if ( !droppable(operand) ) return false;
+                if ( !droppable(operand) ) count ++;
             }
-            return found;
+            return count;
+        }
+
+        int impureOperands ( Expression * parent ) {
+            if ( parent->rtti_isOp2() ) {
+                auto op = static_cast<ExprOp2 *>(parent);
+                return int(!droppable(op->left)) + int(!droppable(op->right));
+            }
+            if ( parent->rtti_isAt() ) {
+                auto at = static_cast<ExprAt *>(parent);
+                return int(!droppable(at->subexpr)) + int(!droppable(at->index));
+            }
+            if ( parent->rtti_isCall() ) return impureCount(static_cast<ExprCall *>(parent)->arguments);
+            if ( parent->rtti_isStringBuilder() ) return impureCount(static_cast<ExprStringBuilder *>(parent)->elements);
+            if ( parent->rtti_isFor() ) return impureCount(static_cast<ExprFor *>(parent)->sources);
+            return 0;
         }
 
         // src/ast/ARCHITECTURE_EFFECTS.md#forward-read-once-let
-        bool evaluatesAfterPureSiblings ( Expression * parent, Expression * child ) {
+        bool evaluatesAfterPureSiblings ( Expression * parent, Expression * child, int impure ) {
+            bool othersPure = impure - int(!droppable(child)) == 0;
             if ( parent->rtti_isNullCoalescing() || parent->rtti_isSafeAt() ) return false;
             if ( parent->rtti_isR2V() ) return static_cast<ExprRef2Value *>(parent)->subexpr==child;
             if ( parent->rtti_isCast() ) return static_cast<ExprCast *>(parent)->subexpr==child;
@@ -83,22 +105,50 @@ namespace das {
             if ( parent->rtti_isOp2() ) {
                 auto op = static_cast<ExprOp2 *>(parent);
                 if ( op->op=="&&" || op->op=="||" ) return false;
-                return siblingsArePure({op->left, op->right}, child);
+                return othersPure && (op->left==child || op->right==child);
             }
             if ( parent->rtti_isAt() ) {
                 auto at = static_cast<ExprAt *>(parent);
-                return siblingsArePure({at->subexpr, at->index}, child);
+                return othersPure && (at->subexpr==child || at->index==child);
             }
-            if ( parent->rtti_isCall() ) return siblingsArePure(static_cast<ExprCall *>(parent)->arguments, child);
-            if ( parent->rtti_isStringBuilder() ) {
-                return siblingsArePure(static_cast<ExprStringBuilder *>(parent)->elements, child);
-            }
-            if ( parent->rtti_isFor() ) return siblingsArePure(static_cast<ExprFor *>(parent)->sources, child);
+            if ( parent->rtti_isCall() || parent->rtti_isStringBuilder() ) return othersPure;
+            if ( parent->rtti_isFor() ) return othersPure && static_cast<ExprFor *>(parent)->body!=child;
             if ( parent->rtti_isLet() ) {
                 auto let = static_cast<ExprLet *>(parent);
                 return let->variables.size()==1 && let->variables[0]->init==child;
             }
             if ( parent->rtti_isIfThenElse() ) return static_cast<ExprIfThenElse *>(parent)->cond==child;
+            return false;
+        }
+
+        bool replaceChild ( Expression * parent, Expression * what, const ExpressionPtr & with ) {
+            auto swap = [&]( ExpressionPtr & slot ) { if ( slot!=what ) return false; slot = with; return true; };
+            auto swapAny = [&]( vector<ExpressionPtr> & slots ) {
+                for ( auto & slot : slots ) if ( swap(slot) ) return true;
+                return false;
+            };
+            if ( parent->rtti_isR2V() ) return swap(static_cast<ExprRef2Value *>(parent)->subexpr);
+            if ( parent->rtti_isCast() ) return swap(static_cast<ExprCast *>(parent)->subexpr);
+            if ( parent->rtti_isPtr2Ref() ) return swap(static_cast<ExprPtr2Ref *>(parent)->subexpr);
+            if ( parent->rtti_isReturn() ) return swap(static_cast<ExprReturn *>(parent)->subexpr);
+            if ( parent->rtti_isOp1() ) return swap(static_cast<ExprOp1 *>(parent)->subexpr);
+            if ( parent->rtti_isField() ) return swap(static_cast<ExprField *>(parent)->value);
+            if ( parent->rtti_isOp2() ) {
+                auto op = static_cast<ExprOp2 *>(parent);
+                return swap(op->left) || swap(op->right);
+            }
+            if ( parent->rtti_isAt() ) {
+                auto at = static_cast<ExprAt *>(parent);
+                return swap(at->subexpr) || swap(at->index);
+            }
+            if ( parent->rtti_isCall() ) return swapAny(static_cast<ExprCall *>(parent)->arguments);
+            if ( parent->rtti_isStringBuilder() ) return swapAny(static_cast<ExprStringBuilder *>(parent)->elements);
+            if ( parent->rtti_isFor() ) return swapAny(static_cast<ExprFor *>(parent)->sources);
+            if ( parent->rtti_isLet() ) {
+                auto let = static_cast<ExprLet *>(parent);
+                return let->variables.size()==1 && swap(let->variables[0]->init);
+            }
+            if ( parent->rtti_isIfThenElse() ) return swap(static_cast<ExprIfThenElse *>(parent)->cond);
             return false;
         }
 
@@ -122,25 +172,18 @@ namespace das {
             vector<ExprBlock *> blocks;
             das_hash_map<ExprBlock *, size_t> sunkInto;
             das_hash_map<Variable *, ForwardCandidate> forwards;
-            vector<Expression *> path;
+            vector<PathStep> path;
             bool forwarding = false;
             virtual void preVisitExpression ( Expression * expr ) override {
                 PassVisitor::preVisitExpression(expr);
-                path.push_back(expr);
+                size_t level = path.size();
+                size_t pureFrom = level;
+                if ( forwarding && level && evaluatesAfterPureSiblings(path.back().expr, expr, path.back().impure) ) pureFrom = path.back().pureFrom;
+                path.push_back({expr, forwarding ? impureOperands(expr) : 0, pureFrom});
             }
             virtual ExpressionPtr visitExpression ( Expression * expr ) override {
                 path.pop_back();
                 return PassVisitor::visitExpression(expr);
-            }
-            // src/ast/ARCHITECTURE_EFFECTS.md#forward-read-once-let
-            bool evaluatesAfterPureSiblingsFrom ( Expression * statement ) const {
-                size_t depth = path.size();
-                while ( depth>0 && path[depth-1]!=statement ) depth --;
-                if ( depth==0 ) return false;
-                for ( size_t i=depth-1; i+1<path.size(); ++i ) {
-                    if ( !evaluatesAfterPureSiblings(path[i], path[i+1]) ) return false;
-                }
-                return true;
             }
             virtual bool canVisitStructure ( Structure * ) override { return false; }
             virtual bool canVisitStructureFieldInit ( Structure * ) override { return false; }
@@ -194,13 +237,14 @@ namespace das {
                     auto & f = fwd->second;
                     f.total ++;
                     f.read = expr;
-                    f.statement = path[f.level];
-                    f.forwardable = expr->r2v && !expr->write && evaluatesAfterPureSiblingsFrom(f.statement);
+                    f.statement = path[f.level].expr;
+                    f.parent = path.size()>=2 ? path[path.size()-2].expr : nullptr;
+                    f.forwardable = expr->r2v && !expr->write && path.back().pureFrom<=f.level;
                 }
                 auto it = candidates.find(expr->variable);
                 if ( it==candidates.end() ) return;
                 auto & c = it->second;
-                auto reader = letVar(path[c.level]);
+                auto reader = letVar(path[c.level].expr);
                 auto rc = reader && reader!=expr->variable ? candidates.find(reader) : candidates.end();
                 if ( rc!=candidates.end() && rc->second.ite==c.ite ) {
                     c.readers.push_back(reader);
@@ -247,13 +291,14 @@ namespace das {
                 auto it = var ? forwards.find(var) : forwards.end();
                 if ( it==forwards.end() ) return false;
                 auto & f = it->second;
-                if ( f.total!=1 || !f.forwardable ) return false;
+                if ( f.total!=1 || !f.forwardable || !f.parent ) return false;
                 auto stmt = f.statement;
                 while ( auto next = movedTo(stmt) ) stmt = next;
                 if ( stmt!=list[i+1] ) return false;
-                ReplaceNode replace(f.read, var->init);
-                list[i+1] = list[i+1]->visit(replace);
-                if ( !replace.done ) return false;
+                if ( !replaceChild(f.parent, f.read, var->init) ) return false;
+                auto init = var->init;
+                auto read = init->rtti_isVar() ? forwards.find(static_cast<ExprVar *>(init)->variable) : forwards.end();
+                if ( read!=forwards.end() && read->second.parent==list[i] ) read->second.parent = f.parent;
                 f.movedTo = list[i+1];
                 if ( logs ) *logs << "FORWARD " << var->name << " at " << list[i]->at.describe() << "\n";
                 list.erase(list.begin() + i);
