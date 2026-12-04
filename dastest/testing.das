@@ -229,6 +229,29 @@ def strictEqual(tb : Asserter?; a, b : float4; msg = "") : bool {
 }
 
 
+def private same_lane_numbers(a, b : auto(TT)) : bool {
+    for (i in range(typeinfo vector_dim(type<TT>))) {
+        return false if (!(is_nan(a[i]) && is_nan(b[i])) && a[i] != b[i])
+    }
+    return true
+}
+
+def strictEqual(tb : Asserter?; a, b : vfloat8; msg = "") : bool {
+    if (float_bits_to_int(a) == float_bits_to_int(b)) return true
+    tb->errorAt(!empty(msg) ? msg : "values differ", get_line_info(1))
+    tb->errorAt("\texpected: {a}", get_line_info(1))
+    tb->fatalAt("\tgot: {b}", get_line_info(1))
+    return false
+}
+
+def strictEqual(tb : Asserter?; a, b : vfloat16; msg = "") : bool {
+    if (float_bits_to_int(a) == float_bits_to_int(b)) return true
+    tb->errorAt(!empty(msg) ? msg : "values differ", get_line_info(1))
+    tb->errorAt("\texpected: {a}", get_line_info(1))
+    tb->fatalAt("\tgot: {b}", get_line_info(1))
+    return false
+}
+
 def strictEqual(tb : Asserter?; a, b : double; msg = "") : bool {
     if (double_bits_to_int64(a) == double_bits_to_int64(b)) return true
     tb->errorAt(!empty(msg) ? msg : "values differ", get_line_info(1))
@@ -316,6 +339,22 @@ def numericEqual(tb : Asserter?; _a, _b : float4; msg = "") : bool {
     tb->errorAt(!empty(msg) ? msg : "numeric values differ", get_line_info(1))
     tb->errorAt("\texpected: {_a}", get_line_info(1))
     tb->fatalAt("\tgot: {_b}", get_line_info(1))
+    return false
+}
+
+def numericEqual(tb : Asserter?; a, b : vfloat8; msg = "") : bool {
+    if (same_lane_numbers(a, b)) return true
+    tb->errorAt(!empty(msg) ? msg : "numeric values differ", get_line_info(1))
+    tb->errorAt("\texpected: {a}", get_line_info(1))
+    tb->fatalAt("\tgot: {b}", get_line_info(1))
+    return false
+}
+
+def numericEqual(tb : Asserter?; a, b : vfloat16; msg = "") : bool {
+    if (same_lane_numbers(a, b)) return true
+    tb->errorAt(!empty(msg) ? msg : "numeric values differ", get_line_info(1))
+    tb->errorAt("\texpected: {a}", get_line_info(1))
+    tb->fatalAt("\tgot: {b}", get_line_info(1))
     return false
 }
 

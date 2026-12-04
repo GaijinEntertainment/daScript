@@ -6135,8 +6135,8 @@ The FUZZER module implements fuzz testing infrastructure for daslang programs. I
 - `fuzz_numeric_op2` - fuzzes generic function that takes two numeric or vector arguments.
 - `fuzz_numeric_op3` - fuzzes generic function that takes three numeric or vector arguments.
 - `fuzz_numeric_op4` - fuzzes generic function that takes four numeric or vector arguments.
-- `fuzz_numeric_scal_vec_op2` - fuzzes generic function that takes vector and matching scalar on the left arguments pairs are: int2,int; int3,int; uint2,uint; uint3,uint; uint4,uint; int4,int; float2,float; float3,float; float4,float
-- `fuzz_numeric_vec_scal_op2` - fuzzes generic function that takes vector and matching scalar on the right arguments pairs are: int2,int; int3,int; uint2,uint; uint3,uint; uint4,uint; int4,int; float2,float; float3,float; float4,float
+- `fuzz_numeric_scal_vec_op2` - fuzzes generic function that takes vector and matching scalar on the left arguments pairs are: int2,int; int3,int; uint2,uint; uint3,uint; uint4,uint; int4,int; float2,float; float3,float; float4,float and wide: vint8, vint16, vuint8, vuint16, vfloat8, vfloat16
+- `fuzz_numeric_vec_scal_op2` - fuzzes generic function that takes vector and matching scalar on the right arguments pairs are: int2,int; int3,int; uint2,uint; uint3,uint; uint4,uint; int4,int; float2,float; float3,float; float4,float and wide: vint8, vint16, vuint8, vuint16, vfloat8, vfloat16
 - `fuzz_rotate_op2` - fuzzes generic function that takes numeric or vector argument, with matching rotate type on the right.
 - `fuzz_shift_op2` - fuzzes generic function that takes numeric or vector argument, with matching shift type on the right.
 - `fuzz_vec_mad_op3` - fuzzes generic function that takes three numeric or vector arguments.

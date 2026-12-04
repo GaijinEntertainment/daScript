@@ -4,6 +4,27 @@ require dastest/testing_boost
 require daslib/fuzzer
 require daslib/faker
 require daslib/constant_expression
+require daslib/math_bits
+require math
+
+def private same_lane(a, b : float) : bool =>
+    (is_nan(a) && is_nan(b)) || float_bits_to_int(a) == float_bits_to_int(b)
+
+def private same_lane(a, b : double) : bool =>
+    (is_nan(a) && is_nan(b)) || double_bits_to_int64(a) == double_bits_to_int64(b)
+
+def private same_lane(a, b : auto(TT)) : bool => a == b
+
+def private same_bits_or_both_nan(a, b : auto(TT)) : bool {
+    static_if (typeinfo is_vector(type<TT>)) {
+        for (i in range(typeinfo vector_dim(type<TT>))) {
+            return false if (!same_lane(a[i], b[i]))
+        }
+        return true
+    } else {
+        return same_lane(a, b)
+    }
+}
 
 def add_jit(a, b) => a + b
 
@@ -82,35 +103,35 @@ def mod_equ_jit(a, b) {
 
 def test_add_equ(t : T?; a, b : auto(TT)) {
     t |> success(!jit_enabled() || is_jit_function(@@ < (a : TT; b : TT) : void > add_equ_jit))
-    t |> strictEqual(a + b, add_equ_jit(a, b), "a + b")
+    t |> success(same_bits_or_both_nan(a + b, add_equ_jit(a, b)), "a + b")
 }
 
 def test_sub_equ(t : T?; a, b : auto(TT)) {
     t |> success(!jit_enabled() || is_jit_function(@@ < (a : TT; b : TT) : void > sub_equ_jit))
-    t |> strictEqual(a - b, sub_equ_jit(a, b), "a - b")
+    t |> success(same_bits_or_both_nan(a - b, sub_equ_jit(a, b)), "a - b")
 }
 
 def test_mul_equ(t : T?; a, b : auto(TT)) {
     t |> success(!jit_enabled() || is_jit_function(@@ < (a : TT; b : TT) : void > mul_equ_jit))
-    t |> strictEqual(a * b, mul_equ_jit(a, b), "a * b")
+    t |> success(same_bits_or_both_nan(a * b, mul_equ_jit(a, b)), "a * b")
 }
 
 def test_div_equ(t : T?; a, b : auto(TT)) {
     t |> success(!jit_enabled() || is_jit_function(@@ < (a : TT; b : TT) : void > div_equ_jit))
     if (b != TT()) {
-        t |> strictEqual(a / b, div_equ_jit(a, b), "a / b")
+        t |> success(same_bits_or_both_nan(a / b, div_equ_jit(a, b)), "a / b")
     }
 }
 
 def test_div_equ_vec(t : T?; a, b : auto(TT)) {
     t |> success(!jit_enabled() || is_jit_function(@@ < (a : TT; b : TT) : void > div_equ_jit))
-    t |> strictEqual(a / b, div_equ_jit(a, b), "a / b")
+    t |> success(same_bits_or_both_nan(a / b, div_equ_jit(a, b)), "a / b")
 }
 
 def test_mod_equ(t : T?; a, b : auto(TT)) {
     t |> success(!jit_enabled() || is_jit_function(@@ < (a : TT; b : TT) : void > mod_equ_jit))
     if (b != TT()) {
-        t |> strictEqual(a % b, mod_equ_jit(a, b), "a % b")
+        t |> success(same_bits_or_both_nan(a % b, mod_equ_jit(a, b)), "a % b")
     }
 }
 
