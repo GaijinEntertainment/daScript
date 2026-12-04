@@ -9,6 +9,7 @@ require daslib/style_lint
 require daslib/lint_config
 require daslib/strings_boost
 require strings
+require daslib/fio
 
 // The lint-dirty fixture lives as an embedded string, injected via
 // set_file_source — an on-disk copy would (correctly) fail the repo
@@ -156,5 +157,28 @@ def test_lint018_reports_the_cast(t : T?) {
                 }
             }
         }
+    }
+}
+
+[test(description = "a host compile that requires the lint modules keeps a constant-folded if's branch shape: no dead store, no if (true), no lone continue, every return path counted, and the dropped branch still never type-checks")]
+def test_folded_if_keeps_branch_shape(t : T?) {
+    let args <- get_command_line_arguments()
+    if (empty(args)) {
+        t |> failure("could not resolve the daslang binary from argv")
+        return
+    }
+    let root = get_das_root()
+    var output = ""
+    let fixture = "{root}/tests/lint/_fixture_lint_folded_if.das"
+    let code = unsafe(popen_argv([args[0], "-dasroot", root, fixture], 0.0, $(f) {
+        if (f != null) {
+            output = fread(f)
+        }
+    }))
+    t |> equal(code, 0, "the fixture compiles and runs: {output}")
+    t |> success(find(output, "on1 1 2 2 5") >= 0, "the kept branches run: {output}")
+    for (rule in ["LINT010", "STYLE010", "STYLE005", "missing_function_result",
+                  "not all control paths"]) {
+        t |> success(find(output, rule) < 0, "{rule} is not reported: {output}")
     }
 }

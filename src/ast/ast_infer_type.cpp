@@ -5028,6 +5028,19 @@ namespace das {
                 if (expr->isStatic && survivor) {
                     return survivor->visit(*this);
                 }
+                if (keepFoldedIfShape && !expr->isStatic) {
+                    expr->cond = constCond;
+                    if (condR) {
+                        expr->if_false = nullptr;
+                    } else {
+                        auto blk = new ExprBlock();
+                        blk->at = expr->if_true->at;
+                        expr->if_true = blk;
+                    }
+                    expr->doNotFold = true;
+                    expr->generated = true;
+                    return expr;
+                }
                 return survivor;
             } else if (expr->isStatic) {
                 error("static_if must resolve to constant", "", "",
@@ -6668,11 +6681,32 @@ namespace das {
         errors.erase(remove_if(errors.begin(), errors.end(), [&](const Error &e) { return !isInstanceTypeError(e); }), errors.end());
     }
 
+    static bool programHasLintMacros(Program * program, ModuleGroup & libGroup) {
+        if (!program->options.getBoolOption("lint", !program->policies.no_lint))
+            return false;
+        Module *thisMod = program->thisModule.get();
+        bool found = false;
+        Module::foreach([&](Module *mod) -> bool {
+            if (mod != thisMod && !mod->globalLintMacros.empty())
+                found = true;
+            return !found;
+        });
+        if (found)
+            return true;
+        libGroup.foreach([&](Module *mod) -> bool {
+            if (mod != thisMod && !mod->lintMacros.empty() && thisMod->isVisibleDirectly(mod))
+                found = true;
+            return !found;
+        }, "*");
+        return found;
+    }
+
     void inferTypes(Program * program, TextWriter &logs, ModuleGroup &libGroup) {
         program->newLambdaIndex = 1;
+        const bool hasLintMacros = programHasLintMacros(program, libGroup);
         // inferPassesUsed is NOT reset here — parseDaScript resets it once per module
         // before the restartInfer: loop, so multiple inferTypes legs accumulate properly.
-        inferTypesDirty(program, logs, false);
+        inferTypesDirty(program, logs, false, hasLintMacros);
         bool anyMacrosDidWork = false;
         bool anyMacrosFailedToInfer = false;
         int pass = 0;
@@ -6696,7 +6730,7 @@ namespace das {
                             applyPostRewriteMacros(program);
                             if (program->failed()) return false;
                             program->reportingInferErrors = true;
-                            inferTypesDirty(program, logs, true);
+                            inferTypesDirty(program, logs, true, hasLintMacros);
                             program->reportingInferErrors = false;
                             if (program->failed()) { // if it failed to infer types after, we report it
                                 program->error("macro '" + mod->name + "::" + pm->name + "' failed to infer", "", "", LineInfo(), CompilationError::runtime_macro_infer);
@@ -6718,7 +6752,7 @@ namespace das {
             if (program->relocatePotentiallyUninitialized(logs)) {
                 anyMacrosDidWork = true;
                 program->reportingInferErrors = true;
-                inferTypesDirty(program, logs, true);
+                inferTypesDirty(program, logs, true, hasLintMacros);
                 program->reportingInferErrors = false;
                 if (program->failed()) {
                     program->error("internal compiler error: variable relocation infer to fail", "", "", LineInfo(), CompilationError::internal_relocate_infer);
@@ -6729,7 +6763,7 @@ namespace das {
             if (program->inScopePodAnalysis(logs)) {
                 anyMacrosDidWork = true;
                 program->reportingInferErrors = true;
-                inferTypesDirty(program, logs, true);
+                inferTypesDirty(program, logs, true, hasLintMacros);
                 program->reportingInferErrors = false;
                 if (program->failed()) {
                     program->error("internal compiler error: pod analysis infer to fail", "", "", LineInfo(), CompilationError::internal_pod_analysis_infer);
@@ -6740,7 +6774,7 @@ namespace das {
     failed_to_infer:;
         if (program->failed() && !anyMacrosFailedToInfer && !program->macroException) {
             program->reportingInferErrors = true;
-            inferTypesDirty(program, logs, true);
+            inferTypesDirty(program, logs, true, hasLintMacros);
             program->reportingInferErrors = false;
         }
         if (pass >= maxInferPasses) {
@@ -6778,7 +6812,7 @@ namespace das {
         return failed;
     }
 
-    void inferTypesDirty(Program * program, TextWriter &logs, bool verbose) {
+    void inferTypesDirty(Program * program, TextWriter &logs, bool verbose, bool keepFoldedIfShape) {
         program->astChanged();
         int pass = 0;
         int32_t maxInferPasses = program->options.getIntOption("max_infer_passes", program->policies.max_infer_passes);
@@ -6831,6 +6865,7 @@ namespace das {
             program->errors.clear();
             InferTypes context(program, &logs);
             context.verbose = verbose || logInferPasses;
+            context.keepFoldedIfShape = keepFoldedIfShape;
             program->visit(context);
             for (auto efn : context.extraFunctions) {
                 program->addFunction(efn);
