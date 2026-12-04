@@ -419,3 +419,28 @@ def test_bulk_array_int16(t : T?) {
         t |> equal(int(test[5000]), 5000)
     }
 }
+
+struct WideHolder {
+    f8 : vfloat8
+    i16 : vint16
+    u8s : array<vuint8>
+}
+
+[test(description = "wide vectors round-trip through mem_archive as a value, a field and an array element")]
+def test_save_and_load_wide_vectors(t : T?) {
+    var f16 = vfloat16(2.25)
+    f16[15] = -1.0
+    var data <- mem_archive_save(f16)
+    t |> equal(length(data), 64)
+    var f16Loaded : vfloat16
+    data |> mem_archive_load(f16Loaded)
+    t |> success(f16Loaded == f16, "a vfloat16 value")
+    var holder <- WideHolder(f8 = vfloat8(1.5), i16 = vint16(-7), u8s <- [vuint8(3u), vuint8(9u)])
+    var holderData <- mem_archive_save(holder)
+    var loaded : WideHolder
+    holderData |> mem_archive_load(loaded)
+    t |> success(loaded.f8 == holder.f8, "a vfloat8 field")
+    t |> success(loaded.i16 == holder.i16, "a vint16 field")
+    t |> equal(length(loaded.u8s), 2)
+    t |> success(loaded.u8s[0] == vuint8(3u) && loaded.u8s[1] == vuint8(9u), "vuint8 elements")
+}

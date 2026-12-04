@@ -458,6 +458,13 @@ def from_JV(v : JsonValue const explicit?; anything : auto(TT)) {
             }
             return <- ret
         }
+    } static_elif (typeinfo is_vector(anything) && typeinfo sizeof(anything) > 16) {
+        var ret : TT -const -&
+        if (v == null || !(v.value is _array)) return ret
+        for (lane, i in unsafe(v.value as _array), range(typeinfo vector_dim(anything))) {
+            ret[i] = lane ?? ret[i]
+        }
+        return ret
     } static_elif (typeinfo is_struct(anything)) {
         var ret <- default<TT -const>
         if (v == null || !(v.value is _object)) return <- ret
@@ -525,6 +532,13 @@ def JV(value : auto(TT)) : JsonValue? { // nolint:STYLE038 — flat static_if di
         arr |> reserve(length(value))
         for (t in value) {
             arr |> push(JV(t))
+        }
+        return _::JV(arr)
+    } static_elif (typeinfo is_vector(value) && typeinfo sizeof(value) > 16) {
+        var arr : array<JsonValue?>
+        arr |> reserve(typeinfo vector_dim(value))
+        for (i in range(typeinfo vector_dim(value))) {
+            arr |> push(JV(value[i]))
         }
         return _::JV(arr)
     } static_elif (typeinfo typename(value) == "json::JsonValue?" || typeinfo typename(value) == "json::JsonValue? const") {

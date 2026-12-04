@@ -6019,6 +6019,12 @@ Random test-data generator.
 - `random_uint8` - Generates random uint8.
 - `random_urange` - Generates random urange.
 - `random_urange64` - Generates random urange64.
+- `random_vfloat16` - Generates random vfloat16.
+- `random_vfloat8` - Generates random vfloat8.
+- `random_vint16` - Generates random vint16.
+- `random_vint8` - Generates random vint8.
+- `random_vuint16` - Generates random vuint16.
+- `random_vuint8` - Generates random vuint8.
 
 ### Random strings
 

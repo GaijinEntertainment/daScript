@@ -249,6 +249,60 @@ def public random_float4(var faker : Faker) : float4 {
     return float4(x, y, z, w)
 }
 
+def public random_vfloat8(var faker : Faker) : vfloat8 {
+    //! Generates random vfloat8.
+    var r : vfloat8
+    for (i in range(8)) {
+        r[i] = faker |> random_float
+    }
+    return r
+}
+
+def public random_vfloat16(var faker : Faker) : vfloat16 {
+    //! Generates random vfloat16.
+    var r : vfloat16
+    for (i in range(16)) {
+        r[i] = faker |> random_float
+    }
+    return r
+}
+
+def public random_vint8(var faker : Faker) : vint8 {
+    //! Generates random vint8.
+    var r : vint8
+    for (i in range(8)) {
+        r[i] = faker |> random_int
+    }
+    return r
+}
+
+def public random_vint16(var faker : Faker) : vint16 {
+    //! Generates random vint16.
+    var r : vint16
+    for (i in range(16)) {
+        r[i] = faker |> random_int
+    }
+    return r
+}
+
+def public random_vuint8(var faker : Faker) : vuint8 {
+    //! Generates random vuint8.
+    var r : vuint8
+    for (i in range(8)) {
+        r[i] = faker |> random_uint
+    }
+    return r
+}
+
+def public random_vuint16(var faker : Faker) : vuint16 {
+    //! Generates random vuint16.
+    var r : vuint16
+    for (i in range(16)) {
+        r[i] = faker |> random_uint
+    }
+    return r
+}
+
 def public random_float3x3(var faker : Faker) : float3x3 {
     //! Generates random float3x3.
     var m : float3x3
