@@ -366,7 +366,7 @@ namespace das {
         AstSerializer & serializeModule ( Module & module, bool already_exists );
 
         static constexpr uint32_t getVersion () {
-            return 306;   // 306: wide vector base types (vfloat/vint/vuint 8 and 16 lanes)
+            return 307;   // 307: under jit_enabled the just_in_time extra module is walked after the script's modules
         }
 
         void serializeProgram ( ProgramPtr program, ModuleGroup & libGroup ) noexcept;

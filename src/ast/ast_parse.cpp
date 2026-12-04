@@ -2255,6 +2255,46 @@ namespace das {
         vector<NamelessMismatch>                    namelessMismatches;
     };
 
+    // src/ast/ARCHITECTURE_COMPILE_MODULES.md#program-extra-modules
+    static bool isWalkedAfterScript ( const pair<string,string> & extraModule, const CodeOfPolicies & policies ) {
+        return policies.jit_enabled && extraModule.first == "just_in_time";
+    }
+
+    static bool scriptTookModuleName ( const PrerequisiteWalk & walk, const pair<string,string> & extraModule, const FileAccessPtr & access ) {
+        auto fileInfo = access->getFileInfo(extraModule.second);
+        if ( !fileInfo ) return false;
+        for ( auto & mod : walk.req ) {
+            if ( mod.moduleName == extraModule.first && mod.fileName != fileInfo->name ) return true;
+        }
+        return false;
+    }
+
+    // src/ast/ARCHITECTURE_COMPILE_MODULES.md#program-extra-modules
+    static bool addExtraModules ( PrerequisiteWalk & walk, const FileAccessPtr & access, ModuleGroup & libGroup,
+            const CodeOfPolicies & policies, bool afterScript ) {
+        bool allGood = true;
+        for ( const auto & em : access->getExtraModules() ) {
+            if ( isWalkedAfterScript(em, policies) != afterScript ) continue;
+            if ( afterScript && scriptTookModuleName(walk, em, access) ) {
+                ModuleInfo taken;
+                taken.fileName = access->getFileInfo(em.second)->name;
+                taken.moduleName = em.first;
+                taken.extraDepModule = true;
+                walk.req.push_back(taken);
+                continue;
+            }
+            allGood = addExtraDependency(em.first, em.second, walk.missing, walk.circular, walk.notAllowed, walk.req,
+                walk.dependencies, walk.namelessReq, walk.namelessMismatches, access, libGroup, policies, nullptr) && allGood;
+        }
+        return allGood;
+    }
+
+    static ProgramPtr addExtraModulesWalkedAfterScript ( const string & fileName, PrerequisiteWalk & walk, const FileAccessPtr & access,
+            ModuleGroup & libGroup, const CodeOfPolicies & policies ) {
+        if ( addExtraModules(walk, access, libGroup, policies, true) ) return nullptr;
+        return reportPrerequisitesErrors(fileName, walk.missing, walk.circular, walk.notAllowed, walk.namelessMismatches, libGroup, policies);
+    }
+
     static ProgramPtr addDefaultDependencies ( const string & fileName, PrerequisiteWalk & walk, const FileAccessPtr & access,
             TextWriter & logs, ModuleGroup & libGroup, const CodeOfPolicies & policies, bool withExtraModules ) {
         [[maybe_unused]] auto builtinModule = Module::require("$");
@@ -2267,10 +2307,7 @@ namespace das {
             return res;
         }
         if ( withExtraModules ) {
-            for ( const auto & em : access->getExtraModules() ) {
-                allGood = addExtraDependency(em.first, em.second, walk.missing, walk.circular, walk.notAllowed, walk.req,
-                    walk.dependencies, walk.namelessReq, walk.namelessMismatches, access, libGroup, policies, nullptr) && allGood;
-            }
+            allGood = addExtraModules(walk, access, libGroup, policies, false);
         }
         if ( !allGood ) {
             return reportPrerequisitesErrors(fileName, walk.missing, walk.circular, walk.notAllowed, walk.namelessMismatches, libGroup, policies);
@@ -2308,6 +2345,9 @@ namespace das {
         if ( !getPrerequisits(fileName, access, modName, walk.req, walk.missing, walk.circular, walk.notAllowed, chain,
                 walk.dependencies, walk.namelessReq, walk.namelessMismatches, libGroup, nullptr, 1, !policies.ignore_shared_modules) ) {
             return reportPrerequisitesErrors(fileName, walk.missing, walk.circular, walk.notAllowed, walk.namelessMismatches, libGroup, policies);
+        }
+        if ( auto failed = addExtraModulesWalkedAfterScript(fileName, walk, access, libGroup, policies) ) {
+            return failed;
         }
         if ( auto failed = checkModuleNamesUnique(walk.req, logs) ) {
             return failed;
@@ -2448,6 +2488,9 @@ namespace das {
         if ( auto failed = addDefaultDependencies("", walk, access, logs, libGroup, policies, true) ) {
             return failed;
         }
+        if ( auto failed = addExtraModulesWalkedAfterScript("", walk, access, libGroup, policies) ) {
+            return failed;
+        }
         if ( auto failed = checkModuleNamesUnique(walk.req, logs) ) {
             return failed;
         }
@@ -2526,6 +2569,9 @@ namespace das {
         }
         if ( getPrerequisits(fileName, access, modName, walk.req, walk.missing, walk.circular, walk.notAllowed, chain,
                 walk.dependencies, walk.namelessReq, walk.namelessMismatches, libGroup, nullptr, 1, !policies.ignore_shared_modules) ) {
+            if ( auto failed = addExtraModulesWalkedAfterScript(fileName, walk, access, libGroup, policies) ) {
+                return failed;
+            }
             preqT = get_time_usec(time0);
             disableSerializationOnDebugger(walk.req, stream);
             if ( auto failed = checkModuleNamesUnique(walk.req, logs) ) {

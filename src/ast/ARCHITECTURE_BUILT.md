@@ -10,8 +10,11 @@ for step, with one change - a block fills each module where the parser would.
 
 - `requireDefaultModules` is the start of `compileDaScript`: `builtin.das` and the access's extra
   modules, parsed into the module group through the same prerequisite walk and the same
-  dependency parse (`addDefaultDependencies`, `parseRequiredModules`). It answers null on
-  success and the failed program otherwise.
+  dependency parse (`addDefaultDependencies`, `addExtraModulesWalkedAfterScript`,
+  `parseRequiredModules`). It has no script, so the JIT's extra module, which `compileDaScript`
+  walks after the script's modules (`ARCHITECTURE_COMPILE_MODULES.md#program-extra-modules`),
+  follows the other extra modules here. It answers null on success and the failed program
+  otherwise.
 - `buildDaScriptModule` is the parse of one required file. It makes a program, runs the fill,
   then the same inference and finalization a parsed module gets (`inferAndFinalizeModule`, the
   second half of `parseDaScriptEx`), as a dependency with every symbol exported, and moves the

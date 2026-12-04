@@ -189,11 +189,12 @@ namespace das {
             void log ( const vector<ModuleInfo> & modules, const vector<uint64_t> & usec,
                     ModuleGroup & libGroup, TextWriter & logs ) const {
                 auto count = deps.size();
-                size_t sequential = count;
-                for ( size_t i = 0; i != count && sequential == count; ++i ) {
+                vector<size_t> nesting;
+                for ( size_t i = 0; i != count; ++i ) {
                     auto mod = libGroup.findModule(modules[i].moduleName);
-                    if ( mod && mod->macroNestsCompile ) sequential = i;
+                    if ( mod && mod->macroNestsCompile ) nesting.push_back(i);
                 }
+                size_t sequential = nesting.empty() ? count : nesting.front();
                 vector<bool> exclusive(count, false);
                 for ( size_t i = sequential; i < count; ++i ) exclusive[i] = true;
                 uint64_t total = 0;
@@ -221,6 +222,9 @@ namespace das {
                      << ", critical path " << (pathUsec / 1000000.) << "\n";
                 if ( sequential < count ) {
                     logs << "\tfrom " << modules[sequential].moduleName << " on, the modules compile in walk order\n";
+                    logs << "\tmodules whose macros nest a compile:";
+                    for ( auto i : nesting ) logs << " " << modules[i].moduleName << " (" << i << ")";
+                    logs << "\n";
                 }
                 vector<uint64_t> ones(count, 1);
                 for ( int32_t workers : { 2, 4, 8, 16, 32 } ) {
