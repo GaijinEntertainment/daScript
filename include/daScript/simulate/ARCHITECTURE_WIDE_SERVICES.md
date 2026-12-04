@@ -3,7 +3,7 @@
 A companion of `ARCHITECTURE.md` in this folder, beside `ARCHITECTURE_WIDE_VECTORS.md`. It
 states how the services that are written per value type or that find their callee at run time
 take a wide vector: the table, the invoke by name, the invoke in another context, a function
-bound through the C API.
+bound through the C API, constant folding.
 
 ## A wide vector is a table key {#wide-table-key}
 
@@ -85,3 +85,31 @@ pick `SimNode_CFuncCallWide` and `SimNode_CFuncCallWide_Unaligned` when a call p
 argument: the node evaluates each wide argument into a buffer on the C++ stack and passes the
 buffer's address. A call without one gets `SimNode_CFuncCall` or its unaligned twin. A C
 function returns its result in a `vec4f`, so binding one with a wide result is refused.
+
+## Folding over wide values {#wide-folding}
+
+A wide vector has no constant node: `ExprConst` holds a 16-byte `vec4f`, and
+`TypeDecl::isFoldable()` is false for the six types. So a wide value is never folded into a
+node, and an expression over one folds only when its own result is foldable: a compare, a
+swizzle to four lanes or fewer, a reduction. `FoldingVisitor::foldOverWide`
+(`src/ast/ast_const_folding.cpp`, repo root) builds a copy of the whole tree with no variable
+read left in it (`selfContainedCopy`): a foldable leaf comes through `getConstExpr`, a constant
+variable of a wide type is replaced by a copy of its initializer, and a pure builtin operator,
+call or swizzle is cloned over operands built the same way. That copy is evaluated in the
+folding context and the result becomes an ordinary constant node. A tree with any other node
+in it is left alone, and so is one that needs more than 256 nodes or reads a variable whose
+initializer is being copied: a chain of constants that each read the one before twice doubles
+at every link. The folding pass makes the attempt on a binary operator with a wide operand, a
+swizzle of a wide value and a builtin call with a wide argument. Inference makes it in its own
+fold of a binary operator (`ast_infer_type_op.cpp`). `getConstExpr` makes it for any node with
+a wide operand, which is the path `static_if` takes, the one inference's fold of a builtin
+call reads its arguments through, and the only one a profile without infer-time folding has. The
+copy never asks `getConstExpr` about a node with a wide operand, so the two do not call each
+other on one node.
+
+A clone of a swizzle carries the mask text, not the lane list inference computed from it, so
+the copy takes the list from the node it was cloned from. An in-order swizzle of a variable is
+a reference; its copy reads a value that is no variable, so the copy is a value, and
+`getConstExpr` is what folds it, under the dereference that reads it.
+
+Indexing a constant vector (`v[3]`) does not fold for any vector type, wide or not.

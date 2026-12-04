@@ -14,6 +14,32 @@ namespace das {
         return !static_cast<const BuiltInFunction *>(fn)->noFolding;
     }
 
+    static bool foldablePureBuiltin ( Function * fn ) {
+        return foldableBuiltin(fn) && !fn->hasObservableEffects();
+    }
+
+    static bool hasWideOperand ( Expression * expr ) {
+        auto wide = [] ( Expression * e ) { return e && e->type && e->type->isWideVectorType(); };
+        if ( !expr->__rtti ) return false;
+        if ( expr->rtti_isOp1() ) return wide(static_cast<ExprOp1 *>(expr)->subexpr);
+        if ( expr->rtti_isOp2() ) {
+            auto op = static_cast<ExprOp2 *>(expr);
+            return wide(op->left) || wide(op->right);
+        }
+        if ( expr->rtti_isSwizzle() ) return wide(static_cast<ExprSwizzle *>(expr)->value);
+        if ( strcmp(expr->__rtti, "ExprCall")==0 ) {
+            for ( auto & arg : static_cast<ExprCall *>(expr)->arguments ) {
+                if ( wide(arg) ) return true;
+            }
+        }
+        return false;
+    }
+
+    static bool initMatchesDeclaredType ( const Variable * variable ) {
+        return variable && variable->init && variable->init->type
+            && variable->type->isSameType(*variable->init->type, RefMatters::no, ConstMatters::no, TemporaryMatters::no);
+    }
+
 
     void PassVisitor::preVisitProgram ( Program * prog ) {
         Visitor::preVisitProgram(prog);
@@ -531,8 +557,7 @@ namespace das {
     }
 
     bool isConstExprFunc ( Function * fun ) {
-        if ( fun->hasObservableEffects() || !fun->builtIn || !fun->result || !fun->result->isFoldable() ) return false;
-        return !static_cast<const BuiltInFunction *>(fun)->noFolding;
+        return foldablePureBuiltin(fun) && fun->result && fun->result->isFoldable();
     }
 
     // The value of a const is wanted HERE, and its own initializer never folded (lint
@@ -607,9 +632,7 @@ namespace das {
             // substitute that initializer as the value of the declared type: an int
             // initializer cloned into a string expression, for example, would make
             // infer-time string folding interpret the integer bits as a pointer.
-            const bool matchingInitType = variable && variable->init && variable->init->type
-                && variable->type->isSameType(*variable->init->type,
-                    RefMatters::no, ConstMatters::no, TemporaryMatters::no);
+            const bool matchingInitType = initMatchesDeclaredType(variable);
             if ( matchingInitType && variable->type->isConst() && variable->type->isFoldable() ) {
                 if ( /*!var->local &&*/ // this is an interesting question. should we allow local const to be folded?
                     !var->argument &&
@@ -644,6 +667,9 @@ namespace das {
                     }
                 }
             }
+        }
+        if ( hasWideOperand(expr) ) {
+            return foldOverWide(expr);
         }
         if ( expr->rtti_isOp1() ) {
             // the operand folds on a DETACHED clone, never in place, so a profile that keeps
@@ -729,6 +755,89 @@ namespace das {
             }
         }
         return nullptr;
+    }
+
+    // include/daScript/simulate/ARCHITECTURE_WIDE_SERVICES.md#wide-folding
+    ExpressionPtr FoldingVisitor::selfContainedCopy ( Expression * expr, int & budget, vector<Variable *> & readVariables ) {
+        if ( !expr || !expr->type || !expr->__rtti || --budget<0 ) return nullptr;
+        if ( expr->rtti_isR2V() ) {
+            return selfContainedCopy(static_cast<ExprRef2Value *>(expr)->subexpr, budget, readVariables);
+        }
+        if ( !expr->type->isWideVectorType() ) {
+            auto leaf = hasWideOperand(expr) ? nullptr : getConstExpr(expr);
+            if ( leaf && leaf->rtti_isConstant() ) return leaf==expr ? cloneWithType(expr) : leaf;
+        } else if ( expr->rtti_isVar() ) {
+            auto var = static_cast<ExprVar *>(expr);
+            auto variable = var->variable;
+            if ( !initMatchesDeclaredType(variable) || !variable->type->isConst() || var->argument || var->block ) return nullptr;
+            if ( !constExprFolding.insert(variable).second ) return nullptr;
+            auto init = selfContainedCopy(variable->init, budget, readVariables);
+            constExprFolding.erase(variable);
+            if ( init ) readVariables.push_back(variable);
+            return init;
+        }
+        if ( expr->rtti_isOp1() ) {
+            auto op = static_cast<ExprOp1 *>(expr);
+            if ( !foldablePureBuiltin(op->func) ) return nullptr;
+            auto sub = selfContainedCopy(op->subexpr, budget, readVariables);
+            if ( !sub ) return nullptr;
+            auto copy = static_cast<ExprOp1 *>(expr->clone());
+            copy->subexpr = sub;
+            return copy;
+        } else if ( expr->rtti_isOp2() ) {
+            auto op = static_cast<ExprOp2 *>(expr);
+            if ( !foldablePureBuiltin(op->func) ) return nullptr;
+            auto left = selfContainedCopy(op->left, budget, readVariables);
+            auto right = left ? selfContainedCopy(op->right, budget, readVariables) : nullptr;
+            if ( !right ) return nullptr;
+            auto copy = static_cast<ExprOp2 *>(expr->clone());
+            copy->left = left;
+            copy->right = right;
+            return copy;
+        } else if ( expr->rtti_isSwizzle() ) {
+            auto value = selfContainedCopy(static_cast<ExprSwizzle *>(expr)->value, budget, readVariables);
+            if ( !value ) return nullptr;
+            auto copy = static_cast<ExprSwizzle *>(expr->clone());
+            copy->value = value;
+            copy->fields = static_cast<ExprSwizzle *>(expr)->fields;
+            copy->type->ref = false;
+            return copy;
+        } else if ( strcmp(expr->__rtti, "ExprCall")==0 ) {
+            auto call = static_cast<ExprCall *>(expr);
+            if ( !foldablePureBuiltin(call->func) ) return nullptr;
+            auto copy = static_cast<ExprCall *>(expr->clone());
+            for ( size_t ai=0, ais=call->arguments.size(); ai!=ais; ++ai ) {
+                const auto & arg = call->arguments[ai];
+                if ( arg->type->baseType==Type::fakeContext || arg->type->baseType==Type::fakeLineInfo ) continue;
+                auto ac = selfContainedCopy(arg, budget, readVariables);
+                if ( !ac ) return nullptr;
+                copy->arguments[ai] = ac;
+            }
+            return copy;
+        }
+        return nullptr;
+    }
+
+    // include/daScript/simulate/ARCHITECTURE_WIDE_SERVICES.md#wide-folding
+    ExpressionPtr FoldingVisitor::foldOverWide ( Expression * expr ) {
+        if ( !expr->type ) return nullptr;
+        auto wasRef = expr->type->ref;
+        expr->type->ref = false;
+        bool foldable = expr->type->isFoldable();
+        expr->type->ref = wasRef;
+        if ( !foldable ) return nullptr;
+        int budget = 256;
+        vector<Variable *> readVariables;
+        auto tree = selfContainedCopy(expr, budget, readVariables);
+        if ( !tree ) return nullptr;
+        auto folded = evalAndFold(tree);
+        if ( !folded || !folded->rtti_isConstant() ) return nullptr;
+        if ( recordConstAccess ) {
+            for ( auto variable : readVariables ) {
+                if ( !isFrozenGlobal(variable) ) variable->access_fold = true;
+            }
+        }
+        return folded;
     }
 
     // ===== algebraic identity folding helpers =====
@@ -998,6 +1107,9 @@ namespace das {
                     }
                 }
             }
+            if ( expr->value->type->isWideVectorType() && !expr->type->ref ) {
+                if ( auto folded = foldOverWide(expr) ) return folded;
+            }
             return Visitor::visit(expr);
         }
     // variable
@@ -1085,6 +1197,9 @@ namespace das {
         virtual ExpressionPtr visit ( ExprOp2 * expr ) override {
             if ( expr->func->hasObservableEffects() ) {
                 return Visitor::visit(expr);
+            }
+            if ( foldableBuiltin(expr->func) && (expr->left->type->isWideVectorType() || expr->right->type->isWideVectorType()) ) {
+                if ( auto folded = foldOverWide(expr) ) return folded;
             }
             if ( expr->left->constexpression && expr->right->constexpression && foldableBuiltin(expr->func) ) {
                 if ( expr->type->isFoldable() && expr->left->type->isFoldable() && expr->right->type->isFoldable() ) {
@@ -1514,11 +1629,16 @@ namespace das {
             if ( expr->func->result->isFoldable() && !expr->func->hasObservableEffects() ) {
                 auto allConst = true;
                 bool canFold = true;
+                bool hasWideArgument = false;
                 for ( auto & arg : expr->arguments ) {
                     if ( arg->type->baseType!=Type::fakeContext && arg->type->baseType!=Type::fakeLineInfo ) {
                         allConst &= arg->constexpression;
                         canFold &= arg->type->isFoldable();
+                        hasWideArgument |= arg->type->isWideVectorType();
                     }
+                }
+                if ( hasWideArgument && foldableBuiltin(expr->func) ) {
+                    if ( auto folded = foldOverWide(expr) ) return folded;
                 }
                 if ( allConst && canFold ) {
                     if ( foldableBuiltin(expr->func) ) {

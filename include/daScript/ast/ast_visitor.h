@@ -375,6 +375,8 @@ namespace das {
         ExpressionPtr cloneWithType ( ExpressionPtr expr );
         ExpressionPtr getConstExpr ( Expression * expr );
         ExpressionPtr foldConstInit ( Expression * expr );
+        ExpressionPtr selfContainedCopy ( Expression * expr, int & budget, vector<Variable *> & readVariables );
+        ExpressionPtr foldOverWide ( Expression * expr );
         bool isSameFoldValue ( const TypeDeclPtr & t, vec4f a, vec4f b ) const {
             return memcmp(&a,&b,t->getSizeOf()) == 0;
         }
