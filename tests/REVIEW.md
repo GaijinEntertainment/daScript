@@ -112,3 +112,11 @@ of `_`, `failed_`, `cant_`, `invalid_`, and that `test_aot` does not compile or 
 `AOT_*_FILES` filter in `aot/CMakeLists.txt`, or the `--use-aot` skip in `.das_test` - what would
 stop an AOT build compiling or running the file, or, when nothing would, why an AOT build of it
 tests nothing.** Without a stated reason no later diff can tell whether the opt-out is still needed.
+
+**A CMake regex match (`MATCHES`, or any `REGEX` form of `list` or `string`) over `.das` paths
+that a diff adds or changes never runs on an absolute path: the diff keeps or drops paths with a
+`_`-prefixed file or folder name below the tree root through `das_keep_underscore_prefixed` or
+`das_drop_underscore_prefixed` (`cmake/das_lane.cmake`, repo root), and makes every other path it
+matches relative to `PROJECT_SOURCE_DIR` before matching.** The folder the tree
+is checked out under (a runner's `_work`) is not part of the tree, and a match on it empties a test
+list with no failure.

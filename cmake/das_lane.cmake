@@ -10,6 +10,35 @@ option(DAS_TEST_RESULT_CACHE "dastest lanes skip a file whose last pass still ho
 set(DAS_TEST_CACHE_DIR ${PROJECT_SOURCE_DIR}/.cache/daslang/test_cache)
 set(DAS_TEST_AOT_CACHE_DIR ${DAS_TEST_CACHE_DIR}/aot_subset)
 
+# Components are tested below PROJECT_SOURCE_DIR: a checkout under a `_`-prefixed folder (a
+# runner's `_work`) puts `/_` in every absolute path.
+function(_das_underscore_prefixed list_var mode)
+    set(_out)
+    foreach(_f IN LISTS ${list_var})
+        if(IS_ABSOLUTE "${_f}")
+            file(RELATIVE_PATH _rel "${PROJECT_SOURCE_DIR}" "${_f}")
+        else()
+            set(_rel "${_f}")
+        endif()
+        if("/${_rel}" MATCHES "/_")
+            if(mode STREQUAL "KEEP")
+                list(APPEND _out "${_f}")
+            endif()
+        elseif(mode STREQUAL "DROP")
+            list(APPEND _out "${_f}")
+        endif()
+    endforeach()
+    set(${list_var} "${_out}" PARENT_SCOPE)
+endfunction()
+
+macro(das_drop_underscore_prefixed list_var)
+    _das_underscore_prefixed(${list_var} DROP)
+endmacro()
+
+macro(das_keep_underscore_prefixed list_var)
+    _das_underscore_prefixed(${list_var} KEEP)
+endmacro()
+
 function(add_das_target name)
     cmake_policy(SET CMP0116 NEW)
     if(NOT CMAKE_GENERATOR MATCHES "Ninja" AND CMAKE_VERSION VERSION_LESS 3.21)
