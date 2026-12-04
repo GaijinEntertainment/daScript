@@ -39,6 +39,13 @@ context - which is why the infer pass moved to `daslib/tune` with the annotation
   through the AST, a file, or the environment. Hence `tune_scopes_status(prog, view)` walks
   `[tune_scope]` structure annotations plus `[tune]` functions rather than the bank, and
   `collect_status` reads the stamps back off the AST.
+- **The bank holds nothing for a module the module cache served.** A cached module replays its
+  AST and runs no apply, so a policy banks the program's scopes off their `[tune_scope]`
+  annotations before it reads the bank (`bank_declared_scopes`;
+  `modules/dasLLVM/ARCHITECTURE_CPU_CLASSES.md#tune-scope-bank`). `scope_of_annotation` builds
+  the record for the apply and for that walk: a new `[tune_scope]` argument is read there, once.
+  A test of a policy runs it over a module cache too - a child under `-no-module-cache` never
+  takes this path.
 - **`stamp_llvm_code` records `tune_suffix` / `tune_from` / `tune_source`** as extra
   `[llvm_code]` args (generators ignore unknown args by contract), and `tune_status` reads that
   stamped truth off the AST - there is no macro-state bank to keep coherent. It appends the

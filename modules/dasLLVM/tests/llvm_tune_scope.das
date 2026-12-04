@@ -20,9 +20,10 @@ require daslib/option
 // scope's keys. Per-scope "tuned" is KEY completeness, not file existence: after tuner 1
 // writes the sidecar, scope 2 must still tune. Children mostly run interp (stamp prints and
 // STATUS lines are mode-independent); only the auto flow runs -jit to prove the restamped
-// tier executes (RESULT 7 = 2+3+k2). Every child runs -no-module-cache: these arms assert
-// what a FRESH compile stamps and prints; the cache-facing rail is
-// the defaults-profile test.
+// tier executes (RESULT 7 = 2+3+k2). The policy and profile arms run
+// every child with -no-module-cache: they assert what a FRESH compile
+// stamps and prints. The two cached-library tests compile over a
+// module cache file of their own.
 
 def private tune_env(policy : string) : string {
     // verbose: the per-kernel `<fn> <- <perm>` stamp lines this test asserts on are the
@@ -405,6 +406,30 @@ def private redirect_defaults(src : string) : string {
     return "{slice(src, 0, at)}{DECLARED_DEFAULTS}{WORK_DEFAULTS}{slice(src, close)}"
 }
 
+// a temp folder with the profiles client, its tuner and its scope
+// library; "" after a failure
+def private stage_profiles_work(t : T?; prefix : string) : string {
+    let dirRes = create_temp_directory_result(prefix)
+    if (dirRes is error) {
+        t |> failure("could not create a temp dir: {dirRes as error}")
+        return ""
+    }
+    let work = dirRes as value
+    copy_fixture(t, "_llvm_tune_profiles_client.das", work)
+    copy_fixture(t, "_llvm_tune_profiles_tuner.das", work)
+    copy_scope_fixture(t, work)
+    return work
+}
+
+// whether a child under -log-compile-time read `fixture`'s module
+// from the module cache
+def private read_from_cache(lines : array<string>; fixture : string) : bool {
+    for (ln in lines) {
+        return true if (find(ln, "cache read took") >= 0 && find(ln, fixture) >= 0)
+    }
+    return false
+}
+
 def private copy_scope_fixture(t : T?; dstdir : string) {
     let src = fread("{get_this_module_dir()}/{SCOPE_FIXTURE}")
     let text = redirect_defaults(src)
@@ -421,15 +446,8 @@ def test_llvm_tune_profiles(t : T?) { // nolint:STYLE038 - one flat spawn-and-as
     }
     let args <- get_command_line_arguments()  // aliases a process-global Array header - do not delete
     let bin = args[0]
-    let dirRes = create_temp_directory_result("llvm_tune_profiles_")
-    if (dirRes is error) {
-        t |> failure("could not create a temp dir: {dirRes as error}")
-        return
-    }
-    let work = dirRes as value
-    copy_fixture(t, "_llvm_tune_profiles_client.das", work)
-    copy_fixture(t, "_llvm_tune_profiles_tuner.das", work)
-    copy_scope_fixture(t, work)
+    let work = stage_profiles_work(t, "llvm_tune_profiles_")
+    return if (empty(work))
     let client = path_join(work, "_llvm_tune_profiles_client.das")
     let sidecar = path_join(work, "_llvm_tune_profiles_client.tune.json")
     let defdir = path_join(work, WORK_DEFAULTS)
@@ -563,6 +581,100 @@ def test_named_class_ladder(t : T?) {
     }
     t |> success(same, "the top {cpu_class_name(arch)} class's chain is the whole ladder")
     delete chain
+}
+
+[test(description = "a root compiled over a cached scope library gets the default tune policy of its fresh compile", timeout = 1200)]
+def test_llvm_tune_policy_over_cached_library(t : T?) {
+    if (!jit_enabled()) {
+        // without the jit nothing is stamped: no status row to compare
+        t |> success(true)
+        return
+    }
+    let args <- get_command_line_arguments()  // a process-global Array header - do not delete
+    let bin = args[0]
+    let work = stage_profiles_work(t, "llvm_tune_cached_")
+    return if (empty(work))
+    let client = path_join(work, "_llvm_tune_profiles_client.das")
+    let cache = path_join(work, "client.dascache")
+    let target = tune_native_target()
+    let klass = cpu_class_name(target.klass)
+    let features = cpu_features_text(target.features, ";")
+    write_profile(path_join(work, WORK_DEFAULTS), klass, "k0", features)
+    let flags = "-log-compile-time -module-cache \"{cache}\" -jit -jit-no-cache"
+    let run = "{tune_env_prefix("")}\"{bin}\" {flags} \"{client}\""
+    let row = "STATUS prof_add|llvm_tune_profiles_probe|k0|profile"
+    let tuned = "(1/1 kernels tuned for this box)"
+    let covered = "covered by the '{klass}' defaults profile"
+
+    var fresh : array<string>
+    t |> equal(spawn_child(run, fresh), 0, "the fresh compile's exit code")
+    t |> success(fresh |> has(row), "fresh: the profile's stamp\n{join(fresh, "\n")}")
+    t |> success(fresh |> has(tuned), "fresh: the kernel counts as tuned")
+    t |> success(fresh |> has(covered), "fresh: the guard reports the box covered")
+    delete fresh
+
+    let text = fread(client)
+    let edited = "{text}\n// the root changes, its library does not\n"
+    t |> success(fwrite(client, edited), "could not rewrite {client}")
+    var over : array<string>
+    t |> equal(spawn_child(run, over), 0, "the second compile's exit code")
+    let said = join(over, "\n")
+    t |> success(read_from_cache(over, "_llvm_tune_profiles_lib"),
+        "the second compile reads the scope's library from the module cache\n{said}")
+    t |> success(over |> has(row), "over the cached library: the profile's stamp\n{said}")
+    t |> success(over |> has(tuned), "over the cached library: the kernel counts as tuned\n{said}")
+    t |> success(over |> has(covered),
+        "over the cached library: the guard reads the defaults profile\n{said}")
+    t |> success(!(over |> has("FAKE TUNER")), "over the cached library: no tuner runs\n{said}")
+    delete over
+    rmdir_rec(work)
+}
+
+[test(description = "a [tune_policy] root compiled over two cached scope libraries warns of both untuned scopes, as its fresh compile does", timeout = 1200)]
+def test_llvm_tune_declared_policy_over_cached_libraries(t : T?) {
+    if (!jit_enabled()) {
+        // the scope libraries require the tune framework: a jit build's
+        t |> success(true)
+        return
+    }
+    let args <- get_command_line_arguments()  // a process-global Array header - do not delete
+    let bin = args[0]
+    let dirRes = create_temp_directory_result("llvm_tune_declared_")
+    if (dirRes is error) {
+        t |> failure("could not create a temp dir: {dirRes as error}")
+        return
+    }
+    let work = dirRes as value
+    let lib = "_llvm_tune_scope_client_lib.das"
+    let lib2 = "_llvm_tune_scope_client_lib2.das"
+    for (fixture in ["_llvm_tune_scope_client.das", lib, lib2]) {
+        copy_fixture(t, fixture, work)
+    }
+    let client = path_join(work, "_llvm_tune_scope_client.das")
+    let cache = path_join(work, "client.dascache")
+    let flags = "-log-compile-time -module-cache \"{cache}\""
+    let run = "{tune_env("warn")}\"{bin}\" {flags} \"{client}\""
+    let first = "scope 'llvm_tune_scope_probe' is untuned"
+    let second = "scope 'llvm_tune_scope_probe2' is untuned"
+
+    var fresh : array<string>
+    t |> equal(spawn_child(run, fresh), 0, "the fresh compile's exit code")
+    t |> success(fresh |> has(first) && fresh |> has(second),
+        "fresh: a warning a scope\n{join(fresh, "\n")}")
+    delete fresh
+
+    let text = fread(client)
+    let edited = "{text}\n// the root changes, its libraries do not\n"
+    t |> success(fwrite(client, edited), "could not rewrite {client}")
+    var over : array<string>
+    t |> equal(spawn_child(run, over), 0, "the second compile's exit code")
+    let said = join(over, "\n")
+    t |> success(read_from_cache(over, lib) && read_from_cache(over, lib2),
+        "the second compile reads both scope libraries from the module cache\n{said}")
+    t |> success(over |> has(first), "over the cached libraries: the first warning\n{said}")
+    t |> success(over |> has(second), "over the cached libraries: the second warning\n{said}")
+    delete over
+    rmdir_rec(work)
 }
 
 [test(description = "a triple a class serves is a cross build whether a class is named or not, and the named class wins")]

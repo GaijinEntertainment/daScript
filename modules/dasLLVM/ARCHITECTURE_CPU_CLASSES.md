@@ -222,3 +222,22 @@ Those checks exist because a measurement belongs to the box and the binary that 
 build is for hardware the build machine is not - a console, the lowest class of a fleet - where
 the file is a decision and there is no box to measure. The file sets no baseline:
 `DAS_JIT_BASELINE` still names the class the code is lowered for, and a forced build sets both.
+
+## A policy reads the scopes a cached module never banked off the AST {#tune-scope-bank}
+
+`[tune_scope]`'s apply records its scope in a macro global, the scope bank (`g_scopes`), when the
+declaring module compiles. A module the front-end module cache serves replays its cached AST and
+runs no macro (`ARCHITECTURE.md#macro-line-cache-replay`), so its scope never reaches the bank.
+
+An edit that leaves the scope's module alone - to the root, or to any module after it - is such
+a compile: the scope's library is served and the root is compiled. A policy that read the bank
+alone would find no scope there and leave the root with no tune policy: no status rows, no
+`--tune`, no untuned-start guard, where a fresh compile of the same source has them. The module
+cache would then store that root, and serve it until its source changed again.
+
+So the default policy and a declared `[tune_policy]` first read the `[tune_scope]` annotations
+of the program's modules and bank each scope they find (`bank_declared_scopes`), built by the
+one function the apply builds it with (`scope_of_annotation`); the scope report reads the same
+walk. An AOT compile banks nothing, as its apply banks nothing. The program a compile builds is
+then the same whichever of its modules the cache served, and that program is what the JIT's
+partition keys are made of (`ARCHITECTURE_CODEGEN_IDENTITY.md#split-obj-cache`).
