@@ -77,8 +77,10 @@ evaluation, which still raises.
 
 ## Sinking a pure local into the branch that reads it {#sink-pure-let}
 
-`optimizationSink` (`ast_sink.cpp`) moves a `let` of one variable into the `if` right after it, when
-that `if` reads the variable in one arm only and nothing after the `if` reads it. The local is then
+`optimizationSink` (`ast_sink.cpp`) moves a `let` of one variable into the `if` after it - right
+after it, or after a run of such lets - when that `if` reads the variable in one arm only and nothing
+after the `if` reads it. When that arm opens with another `if`, as an else-if ladder does, and every
+read sits in one arm of it, the `let` goes on down to the deepest such arm. The local is then
 computed only on the path that uses it. The common case is an inlined check: the inliner binds the
 message argument to a local ahead of the body's `if`, so a check that passes still builds its
 message; once sunk, it builds it only when it fails.
@@ -93,19 +95,26 @@ source at a different time) stay where they are. No arm can declare the moved lo
 refuses a local that shadows another, and the optimizer's own locals carry unique names. `options
 disable_sink` turns the pass off.
 
-The pass is one visitor. A block's pre-visit finds its let-if pairs and registers each `if`'s arms,
-which are blocks themselves; the walk counts every use of a candidate's variable, and the uses inside
-each of its arms; and the block's post-visit moves a let whose uses all sit in one arm - none in the
-condition, the other arm or after the `if`. A local lives in its own block, so by the post-visit
-every use of it has been counted. It runs no side-effect walk of its own: it
+The pass is one visitor. A block's pre-visit finds each run of candidate lets in front of an `if` and
+registers every let of the run. Each use of a candidate's variable cuts its chain - the blocks below
+the let's own that hold every use so far - to the blocks that use sits in; a use in the initializer of
+a later let of the run cuts it to wherever that let goes. The block's post-visit, from the last
+statement to the first, moves a let to the deepest block of its chain that is an arm of the `if`, or
+of an `if` that opens such an arm, down the ladder; a use in the condition, in both arms or after the
+`if` leaves the chain empty. A local lives in its own block, so by the post-visit every use of it has
+been seen. A whole run and a whole ladder move in one optimizer round; a round walks the whole
+module, so a move left to the next round makes the round count grow with the code. It runs no side-effect walk of its own: it
 reads the flags that walk left at the start of dead-store elimination, the pass right before it.
 A node built since then is never `droppable`, so a stale flag can only keep a let in place.
 
 ## Forwarding a pure local read once {#forward-read-once-let}
 
 The sink visitor also replaces the single read of a local with the local's initializer and drops
-the `let`, when the read is in the statement right after it: `let t = a * 3; g += t` becomes
-`g += a * 3`. The store into the local and its stack slot are gone. A spliced body leaves many
+the `let`, when the read is in a later statement of the same block and every statement between them
+is a `let` the pass drops in the same visit: `let t = a * 3; g += t` becomes `g += a * 3`. The
+post-visit walks the block from its last statement to its first, so `let a = x; let b = y; g += a + b`
+becomes `g += x + y` in one round, and a local read in the initializer of a forwarded local follows
+that initializer into its statement. The store into the local and its stack slot are gone. A spliced body leaves many
 such locals: an argument bound to a local, a result read once.
 
 `forwardableLet` asks what the sink asks of the `let` - one variable, no reference, no cleanup,
