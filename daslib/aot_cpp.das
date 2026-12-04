@@ -3617,9 +3617,12 @@ class public CppAot : AstVisitor {
         if (call.name == "debug") {
             assume argType = call.arguments[0]._type;
             let info = helper.helper |> make_type_info(null, argType);
-            write(*ss, "das_debug(__context__,&{typeInfoName(info)},__FILE__,__LINE__,");
             let maybe_ref = ((argType.isRefType && !argType.flags.ref) ? "&" : "")
-            write(*ss, "cast<{describeCppType(argType,DescribeConfig(cross_platform=cross_platform))}{maybe_ref}>::from(");
+            let argCppType = describeCppType(argType,
+                DescribeConfig(cross_platform = cross_platform))
+            let slotType = "{argCppType}{maybe_ref}"
+            write(*ss, "das_debug_value<{slotType}>(__context__,&{typeInfoName(info)},");
+            write(*ss, "__FILE__,__LINE__,cast<{slotType}>::from(");
         } elif (call.name == "assert" || call.name == "verify") {
             let ea = call as ExprAssert;
             if (length(call.arguments) == 1) {

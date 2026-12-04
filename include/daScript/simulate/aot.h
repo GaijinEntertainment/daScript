@@ -61,6 +61,12 @@ namespace das {
 
     DAS_API void das_debug ( Context * context, TypeInfo * typeInfo, const char * FILE, int LINE, vec4f res, const char * message = nullptr );
 
+    template <typename TT>
+    __forceinline auto das_debug_value ( Context * context, TypeInfo * typeInfo, const char * FILE, int LINE, vec4f res, const char * message = nullptr ) -> decltype(cast<TT>::to(res)) {
+        das_debug(context, typeInfo, FILE, LINE, res, message);
+        return cast<TT>::to(res);
+    }
+
     __forceinline void das_assert ( bool cond, Context * __context__ ) {
         if ( !cond ) {
             __context__->throw_error("assert failed");
