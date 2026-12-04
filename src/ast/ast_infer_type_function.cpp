@@ -987,7 +987,7 @@ namespace das {
         MatchingFunctions result;
         auto hFuncName = hash64z(funcName.c_str());
         uint64_t argHash = 0;
-        program->library.foreach ([&](Module *mod) -> bool {
+        forEachModuleNaming(moduleName, hFuncName, [&](Module *mod) -> bool {
                 auto itFnList = mod->functionsByName.find(hFuncName);
                 if ( itFnList ) {
                     // Hoist module-level visibility — pFn->module == mod for non-generic fns.
@@ -1024,7 +1024,7 @@ namespace das {
                         }
                     });
                 }
-                return true; }, moduleName);
+                return true; });
         return result;
     }
     Function * InferTypes::lockedNameGenericOrigin(const string & name, const MatchingFunctions & functions) const {
@@ -1116,7 +1116,7 @@ namespace das {
         auto inWhichModule = getSearchModule(moduleName);
         auto hFuncName = hash64z(funcName.c_str());
         uint64_t argHash = fragile_bit_set::key(getLookupHash(types));
-        program->library.foreach ([&](Module *mod) -> bool {
+        forEachModuleNaming(moduleName, hFuncName, [&](Module *mod) -> bool {
                 { // functions
                     auto itFnList = mod->functionsByName.find(hFuncName);
                     if ( itFnList ) {
@@ -1183,7 +1183,7 @@ namespace das {
                         }
                     }
                 }
-                return true; }, moduleName);
+                return true; });
     }
     MatchingFunctions InferTypes::findDefaultConstructor(const string &sna) const {
         vector<TypeDeclPtr> argDummy;
