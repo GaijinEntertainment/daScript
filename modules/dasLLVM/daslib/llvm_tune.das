@@ -367,6 +367,32 @@ def private tune_target_platform() : string {
     return empty(triple) ? get_platform_name() : triple
 }
 
+struct private MacBoxFields {
+    model_id : string
+    os_build : string
+    cpu : string
+}
+
+//! hw.model, kern.osversion and the cpu brand from one sysctl
+//! call; a missing key blank-fills its field rather than
+//! collapsing the count
+def private macos_box_fields() : MacBoxFields {
+    var lines : array<string>
+    unsafe(popen("sysctl -n hw.model kern.osversion machdep.cpu.brand_string 2>/dev/null") $(f) {
+        while (f != null && !feof(f)) {
+            let ln = strip(fgets(f))
+            if (!empty(ln)) {
+                lines |> push(ln)
+            }
+        }
+    })
+    let fields = MacBoxFields(model_id = !empty(lines) ? lines[0] : "",
+        os_build = length(lines) > 1 ? lines[1] : "",
+        cpu = length(lines) > 2 ? lines[2] : "")
+    delete lines
+    return fields
+}
+
     //! This box's tune identity: platform|arch|model_id|os_build|cpu — a sidecar carrying a
     //! different identity reads as stale (the cross-box hazard). Always five fields, non-empty
     //! cpu (the schema requires it); os_build keeps its full value, `box_match_key` folds it.
@@ -381,10 +407,11 @@ def tune_box_identity() : string {
             "{cpu_class_name(cross)}")
         return g_box_identity
     }
-    var model_id = ""   // nolint:LINT003,LINT019 - only the macOS branch writes it, and a host compile with platform folding drops that branch
     var os_build = ""
     var cpu : string
     let plat = get_platform_name()
+    let is_mac = plat == "osx" || plat == "darwin"   // get_platform_name says "darwin" on macOS
+    let mac = is_mac ? macos_box_fields() : MacBoxFields()
     if (plat == "windows") {
         var build = ""
         unsafe(popen("ver") $(f) {
@@ -406,21 +433,9 @@ def tune_box_identity() : string {
             os_build = env_value_of("OS")
         }
         cpu = env_value_of("PROCESSOR_IDENTIFIER")
-    } elif (plat == "osx" || plat == "darwin") {   // get_platform_name says "darwin" on macOS
-        var lines : array<string>
-        unsafe(popen("sysctl -n hw.model kern.osversion machdep.cpu.brand_string 2>/dev/null") $(f) {
-            while (f != null && !feof(f)) {
-                let ln = strip(fgets(f))
-                if (!empty(ln)) {
-                    lines |> push(ln)
-                }
-            }
-        })
-        // positional: a missing sysctl key blank-fills its field rather than collapsing the count
-        model_id = !empty(lines) ? lines[0] : ""
-        os_build = length(lines) > 1 ? lines[1] : ""
-        cpu = length(lines) > 2 ? lines[2] : ""
-        delete lines
+    } elif (is_mac) {
+        os_build = mac.os_build
+        cpu = mac.cpu
     } else {
         unsafe(popen("uname -r 2>/dev/null") $(f) {
             if (f != null) {
@@ -432,7 +447,7 @@ def tune_box_identity() : string {
     if (empty(cpu)) {
         cpu = "unknown-cpu"   // the schema rejects an empty cpu field; never emit one
     }
-    g_box_identity = "{plat}|{get_architecture_name()}|{model_id}|{os_build}|{cpu}"
+    g_box_identity = "{plat}|{get_architecture_name()}|{mac.model_id}|{os_build}|{cpu}"
     return g_box_identity
 }
 
