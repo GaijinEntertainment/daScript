@@ -656,6 +656,14 @@ enum DecClock {
     miss           //! the host's sum of the misses
     tail           //! the rest of the host's layer step
     close          //! the command past its last segment
+    miss_feed      //! the miss sum's parts, in its order (`dec_lap_miss`): the input row quantized for the experts
+    miss_fetch     //! ... the missed experts' planes asked and found
+    miss_gate      //! ... the gate pass over the misses, forked across the lanes
+    miss_up        //! ... the up pass, forked
+    miss_act       //! ... the bias and the activation, on the decode thread
+    miss_rq        //! ... the hidden rows quantized for the down pass, on the decode thread
+    miss_down      //! ... the down pass, forked
+    miss_reduce    //! ... the picks' rows summed under their weights, on the decode thread
 }
 
 enum DecCount {
@@ -666,9 +674,10 @@ enum DecCount {
     offers
 }
 
-let private DEC_CLOCK_PARTS = 10
+let private DEC_CLOCK_PARTS = 18
 let private DEC_CLOCK_COUNTS = 5
-let private DEC_CLOCK_NAMES = fixed_array("outside the command", "segment launch", "segment wait", "picks", "cache split", "hit launch", "offers", "miss sum", "step tail", "close")
+let private DEC_CLOCK_NAMES = fixed_array("outside the command", "segment launch", "segment wait", "picks", "cache split", "hit launch", "offers", "miss sum", "step tail", "close",
+    "miss feed", "miss fetch", "miss gate", "miss up", "miss act", "miss requant", "miss down", "miss reduce")
 let private DEC_CLOCK_SAY_TOKENS = 64l           //! tokens a report line
 let private DEC_CLOCK_BREAK_NS = 50_000_000l     //! a longer gap between two token commands is a reply's boundary, left out
 
@@ -697,6 +706,14 @@ def public dec_lap(part : DecClock) {
     return if (!g_dec_clock_live)
     let now = ref_time_ticks()   // clock: control - the same
     g_dec_clock_ticks[int(part)] += now - g_dec_clock_mark
+    g_dec_clock_mark = now
+}
+
+//! the miss sum's part `part` (0 = the feed, in `DecClock`'s order from `miss_feed`) takes the time since the last mark
+def public dec_lap_miss(part : int) {
+    return if (!g_dec_clock_live)
+    let now = ref_time_ticks()   // clock: control - the same
+    g_dec_clock_ticks[int(DecClock.miss_feed) + part] += now - g_dec_clock_mark
     g_dec_clock_mark = now
 }
 

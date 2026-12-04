@@ -1482,6 +1482,18 @@ def private rail_down_pass(t : Model; var s : Session; l, k : int64; p2 : RarePl
     prof_add("mm_moe_dn", ts_down)
 }
 
+//! the driver's clock over the one-row rail's parts, in their order from 0 (the feed): a profile's split of the host's miss sum
+typedef MoeRailLapFn = function<(part : int) : void>
+
+[unused_argument(part)]
+def private moe_rail_lap_none(part : int) {}
+
+var private g_moe_rail_lap = @@moe_rail_lap_none
+
+def public set_moe_rail_lap_fn(lap : MoeRailLapFn) {
+    g_moe_rail_lap = lap
+}
+
 //! the first `k` picks of s.moe_idx / s.moe_w summed into s.moe_acc through the rail's row-major kernels; false where a plane of the triple is not device-served, and `moe_routed_sum_k` serves
 [arch(at="../ARCHITECTURE_GPU_VULKAN_STREAM.md#streamed-layer-arena")]
 def moe_routed_rail_k(t : Model; var s : Session; l, k : int64) : bool {
@@ -1498,6 +1510,7 @@ def moe_routed_rail_k(t : Model; var s : Session; l, k : int64) : bool {
     let f3 = expert_fmt(t, t.we3_fmt, l)
     let f2 = expert_fmt(t, t.we2_fmt, l)
     moe_quant_feed(t, s, l, moe_layer_kq(t, l))
+    invoke(g_moe_rail_lap, 0)
     for (j in range64(k)) {   //! queued at once and read off the lane before the planes are captured: the ring may be born here
         rare_request_expert(t, l, s.moe_idx[j])
         expert_heat_add(t, l, s.moe_idx[j], 1l)
@@ -1523,11 +1536,13 @@ def moe_routed_rail_k(t : Model; var s : Session; l, k : int64) : bool {
         for (j in range64(k)) {
             woffs[j] = t.we1_offs[l] + s.moe_idx[j] * ege
         }
+        invoke(g_moe_rail_lap, 1)
         if (kq_sb(f1)) {
             rm_rail_pass(p1, addr(s.moe_gu[0]), addr<int64 const?>(woffs[0]), addr<int64 const?>(xoffs[0]), k, xqk, xsk, xbk, 256l, dim, nfe)
         } else {
             rm_rail_pass(p1, addr(s.moe_gu[0]), addr<int64 const?>(woffs[0]), addr<int64 const?>(xoffs[0]), k, xq8, xs8, null, 32l, dim, nfe)
         }
+        invoke(g_moe_rail_lap, 2)
         for (j in range64(k)) {
             woffs[j] = t.we3_offs[l] + s.moe_idx[j] * ege
         }
@@ -1536,6 +1551,7 @@ def moe_routed_rail_k(t : Model; var s : Session; l, k : int64) : bool {
         } else {
             rm_rail_pass(p3, addr(s.moe_gu2[0]), addr<int64 const?>(woffs[0]), addr<int64 const?>(xoffs[0]), k, xq8, xs8, null, 32l, dim, nfe)
         }
+        invoke(g_moe_rail_lap, 3)
     }
     if (c.moe_exps_bias) {
         rail_add_bias(t, l, s.moe_gu, s.moe_idx, k, nfe, t.web1_off)
@@ -1545,10 +1561,14 @@ def moe_routed_rail_k(t : Model; var s : Session; l, k : int64) : bool {
     let ts_act = prof_ticks()
     gate_batch(s.moe_gu, s.moe_gu2, c.ffn_act, nfe, k)
     prof_add("act", ts_act)
+    invoke(g_moe_rail_lap, 4)
     requant_rows_f(f2, s.moe_gu, nfe, k, s.moe_dq, s.moe_ds, s.moe_dbs)
+    invoke(g_moe_rail_lap, 5)
     rail_down_pass(t, s, l, k, p2, kq_sb(f2))
+    invoke(g_moe_rail_lap, 6)
     moe_gpu_stream_ring_release()
     moe_routed_reduce(s, k, dim)
+    invoke(g_moe_rail_lap, 7)
     moe_trace_row(s, l, k, dim)
     g_rare_dec_rows += k
     return true

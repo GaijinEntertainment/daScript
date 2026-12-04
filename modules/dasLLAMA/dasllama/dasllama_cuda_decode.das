@@ -2206,23 +2206,30 @@ def private crd_g4_feed(r : CudRdec; var s : void?; L : CudLayer; x, ffnout, xb 
     enc_cls_ar(s, fixed_array(x, ffnout, r.norms, xb), pcn, nrows)
 }
 
-//! a host layer's cut: the shared expert's dense tail into ffnout, the router GEMV over the stored normed rows (a gemma-4 layer's over x,
-//! its routed feed into xb for the host), then the rows and the logits landed in the mapped blocks the host reads; the segment ends here
+//! the shared expert's dense tail into ffnout, where the layer has one
+def private crd_shared_tail(r : CudRdec; var s : void?; L : CudLayer; nrows : int64) {
+    return if (L.b1 < 0l)
+    crd_ffn_hidden(r, s, L, nrows)
+    crd_gemv(s, L.f2, L.regs_down, r.hq, r.hs_, r.ffnout, L.hid, r.dim, 0u, 1l, uint(nrows), uint(r.dim))
+}
+
+//! a host layer's cut: the router GEMV over the stored normed rows, the rows and the logits landed in the mapped blocks the host
+//! reads and the mark it waits, then the shared expert's dense tail into ffnout - the host picks and sums beside it. A gemma-4
+//! layer's routed feed into xb reads the tail's row, so its tail runs ahead of the router (over x)
 [arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command")]
 def private crd_host_cut(r : CudRdec; var s : void?; L : CudLayer; nrows : int64) {
     let dim = r.dim
-    let nr = uint(nrows)
-    if (L.b1 >= 0l) {
-        crd_ffn_hidden(r, s, L, nrows)
-        crd_gemv(s, L.f2, L.regs_down, r.hq, r.hs_, r.ffnout, L.hid, dim, 0u, 1l, nr, uint(dim))
-    }
     if (L.moe_g4) {
+        crd_shared_tail(r, s, L, nrows)
         crd_g4_feed(r, s, L, r.x, r.ffnout, r.xb, nrows)
     }
     crd_router_rows(r, s, L, nrows)
     cud_words(s, r.xb, r.hx_dev, dim * nrows)
     cud_words(s, r.moe_dlog, r.hlog_dev, r.ner * nrows)
     cud_mark(s, r.cut_mark_dev, 0, r.cut_mark_val)
+    if (!L.moe_g4) {
+        crd_shared_tail(r, s, L, nrows)
+    }
 }
 
 //! the hit chain's mapped block in words: the three stacks' region records (a pair a routed slot), then the slots' weights

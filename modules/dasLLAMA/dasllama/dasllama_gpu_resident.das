@@ -4972,6 +4972,7 @@ def private resident_hot_arm(t : Model; plan : ResidentPlan) {
     g_rdec_hot_slots = armed > 0l ? slots : 0l
     set_rdec_ring_interest_fn(@@rdec_ring_heat)
     set_rdec_after_launch_fn(@@rdec_ring_offers_run)
+    set_moe_rail_lap_fn(@@dec_lap_miss)
     ring_seed_load(t)
     g_rdec_ring_cool = g_env_gpu.gpu_ring_cool > 0.0 ? exp(-log(2.0) / g_env_gpu.gpu_ring_cool) : 1.0
     to_log(LOG_INFO, "dasLLAMA: resident driver - hot expert pool{ask}: {slots} slots on {armed} routed layers ({(armed > 0l ? slots * slot_bytes : 0l) >> 20l} MB); the host sums the picks outside it\n")
