@@ -460,6 +460,10 @@ def describe(blk : LLVMOpaqueBasicBlock?) {
 def public is_lattice_small_type(t : Type) =>
     int(t) >= int(Type.tFloat16) && int(t) <= int(Type.tUByte16)
 
+//! a small-lane vector by value: it rides a C++ call in a vec4f
+def public is_lattice_small_vector_value(t : TypeDeclPtr) : bool =>
+    t != null && !t.flags.ref && t.isVectorType && is_lattice_small_type(t.baseType)
+
 //! a wide vector by value: an SSA vector, two or four argument slots
 def public is_wide_value(t : TypeDeclPtr) : bool => t != null && !t.flags.ref && t.isWideVectorType
 

@@ -1,6 +1,7 @@
 options gen2
 
 require dastest/testing_boost public
+require UnitTest
 
 // hand-written (NOT generated): the idot family — exact integer dot products and the byte
 // table shuffle, the first compute ops on the 8-bit lattice. Values are hand-computed so
@@ -273,5 +274,44 @@ def test_lattice_every_type_hash_and_binary(t : T?) {
         }
         t |> success(same_all_lattice(base, copy), "every field comes back")
         t |> equal(same_all_lattice(base, make_all_lattice(4)), false)
+    }
+}
+
+var g_small_lane_seed = 1
+
+[never_inline]
+def private extern_small_add(a : short8; step : byte3) : short8 => test_small_lane_add(a, step)
+
+[never_inline]
+def private extern_small_swap(v : byte2) : byte2 => test_small_lane_swap(v)
+
+[never_inline]
+def private extern_small_reverse(v : ubyte16) : ubyte16 => test_small_lane_reverse(v)
+
+[test(description = "A C++ function bound with addExtern takes and returns small-lane vectors of 2, 3, 8 and 16 lanes by value, and under the JIT a function that calls one is compiled.")]
+def test_lattice_extern_by_value(t : T?) {
+    let seed = g_small_lane_seed
+    t |> success(extern_small_add(short8(seed * 1000), byte3(seed, 2, 3)) == short8(1006))
+    t |> success(extern_small_swap(byte2(seed * 7, -9)) == byte2(-9, 7))
+    let first = uint(seed)
+    let row = ubyte16(first, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 11u, 12u, 13u, 14u, 15u, 250u)
+    let back = ubyte16(250u, 15u, 14u, 13u, 12u, 11u, 10u, 9u, 8u, 7u, 6u, 5u, 4u, 3u, 2u, 1u)
+    t |> success(extern_small_reverse(row) == back)
+    if (jit_enabled()) {
+        t |> success(is_jit_function(@@extern_small_add), "extern_small_add is compiled")
+        t |> success(is_jit_function(@@extern_small_swap), "extern_small_swap is compiled")
+        t |> success(is_jit_function(@@extern_small_reverse), "extern_small_reverse is compiled")
+    }
+}
+
+[never_inline, no_aot]
+def private extern_half_negate(h : float16) : float16 => test_half_negate(h)
+
+[test(description = "A scalar float16 crosses a bound C++ function by value in every tier; under the JIT the function that calls it stays in the interpreter, because the wrapper has no form for a scalar float16.")]
+def test_lattice_scalar_half_extern(t : T?) {
+    let h = float16(float(g_small_lane_seed) * 1.5)
+    t |> success(extern_half_negate(h) == float16(-1.5))
+    if (jit_enabled()) {
+        t |> success(!is_jit_function(@@extern_half_negate), "extern_half_negate is not compiled")
     }
 }

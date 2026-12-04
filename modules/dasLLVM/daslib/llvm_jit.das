@@ -1739,9 +1739,15 @@ class public LlvmJitVisitor : AstVisitor {
         if (isCMRES(func)) {
             arg_types |> push(LLVMPointerType(res_type, 0u))
             res_type = types.t_void
+        } elif (is_lattice_small_vector_value(func.result)) {
+            res_type = types.LLVMFloat4Type()
         }
         for (arg in func.arguments) {
-            arg_types |> push(type_to_llvm_abi_type(arg._type))
+            if (is_lattice_small_vector_value(arg._type)) {
+                arg_types |> push(types.LLVMFloat4Type())
+            } else {
+                arg_types |> push(type_to_llvm_abi_type(arg._type))
+            }
         }
         if (func.moreFlags.jitContextAndLineInfo) {
             arg_types |> push(types.LLVMVoidPtrType())  // context
@@ -1875,6 +1881,8 @@ class public LlvmJitVisitor : AstVisitor {
             }
             if (funcArg._type.baseType == Type.anyArgument) {
                 params |> push(cast_to_vec4f(a._type, src))
+            } elif (extern_func != null && is_lattice_small_vector_value(funcArg._type)) {
+                params |> push(lattice_vec_to_vec4f(funcArg._type, src))
             } elif (a._type.baseType == Type.fakeContext) {
                 params |> push(get_context_param())
             } elif (a._type.baseType == Type.fakeLineInfo) {
@@ -2159,6 +2167,9 @@ class public LlvmJitVisitor : AstVisitor {
                     setE(expr, ccall)
                 } else {
                     var ccall = build_interop_call(expr.func, typ, func, expr.arguments, params, false, "")
+                    if (is_lattice_small_vector_value(expr.func.result)) {
+                        ccall = vec4f_to_lattice_vec(expr.func.result, ccall)
+                    }
                     setE(expr, ccall)
                 }
             }
@@ -9014,9 +9025,15 @@ class public DisableJitVisitor : AstVisitor {
     // inside it, so expr.func there is legitimately null.
     def override canVisitFunctionArgumentInit(fun : Function?; arg : VariablePtr; value : ExpressionPtr) : bool =>
         false
-    // 16/8-bit lattice floor: data movement and the vec4f wrapper ABI
-    // lower natively; what still falls back is a lattice value crossing a
-    // NON-INTEROP builtin call (ctors/converts/operators) - gated below.
+    [arch(at="../ARCHITECTURE_WIDE_VECTORS.md#small-lane-externs")]
+    def scalar_half_crosses(expr : ExprCallFunc?) : bool {
+        return true if (!expr._type.isRef && expr._type.baseType == Type.tFloat16)
+        for (arg in expr.arguments) {
+            return true if (!arg._type.isRef && arg._type.baseType == Type.tFloat16)
+        }
+        return false
+    }
+
     def lattice_fallback(t : TypeDeclPtr; at : LineInfo) {
         if (!disable && t != null && is_lattice_small_type(t.baseType)) {
             decline("16/8-bit lattice type `{describe(t)}` at {at}")
@@ -9090,23 +9107,9 @@ class public DisableJitVisitor : AstVisitor {
             failed("builtin `{expr.func._module.name}::{expr.func.name}` takes or returns " +
                 "a wide vector by value and has no JIT intrinsic, at {describe(expr.at)}")
         }
-        if (!disable && native_builtin && no_intrinsic) {
-            // lattice values cross a builtin call as intrinsics or in interop
-            // vec4f slots; the direct-extern ABI has no half / packed-vector
-            // form, so those calls still fall back. A ref crosses nothing.
-            var lattice = !expr._type.isRef && is_lattice_small_type(expr._type.baseType)
-            if (!lattice) {
-                for (arg in expr.arguments) {
-                    if (!arg._type.isRef && is_lattice_small_type(arg._type.baseType)) {
-                        lattice = true
-                        break
-                    }
-                }
-            }
-            if (lattice) {
-                decline("16/8-bit lattice type crosses " +
-                    "`{expr.func._module.name}::{expr.func.name}` at {describe(expr.at)}")
-            }
+        if (!disable && native_builtin && no_intrinsic && scalar_half_crosses(expr)) {
+            decline("a scalar float16 crosses " +
+                "`{expr.func._module.name}::{expr.func.name}` at {describe(expr.at)}")
         }
     }
 

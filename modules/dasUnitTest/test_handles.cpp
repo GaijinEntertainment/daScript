@@ -699,6 +699,26 @@ int64_t testStringArgLength ( const char * str ) {
     return str ? int64_t(strlen(str)) : -1;
 }
 
+short8 testSmallLaneAdd ( short8 a, byte3 step ) {
+    for ( int i=0; i!=8; ++i ) a.s[i] = int16_t(a.s[i] + step.x + step.y + step.z);
+    return a;
+}
+
+byte2 testSmallLaneSwap ( byte2 v ) {
+    return byte2(v.y, v.x);
+}
+
+ubyte16 testSmallLaneReverse ( ubyte16 v ) {
+    ubyte16 r;
+    for ( int i=0; i!=16; ++i ) r.s[i] = v.s[15-i];
+    return r;
+}
+
+das::float16_t testHalfNegate ( das::float16_t h ) {
+    h.bits ^= 0x8000;
+    return h;
+}
+
 // modules/dasLLVM/ARCHITECTURE_WIDE_VECTORS.md#wide-jit-builtins
 struct SimNode_WideBumpNoIntrinsic : SimNode_CallBase {
     SimNode_WideBumpNoIntrinsic ( const LineInfo & at ) : SimNode_CallBase(at,"") {}
@@ -752,6 +772,14 @@ Module_UnitTest::Module_UnitTest() : Module("UnitTest") {
     addVectorAnnotation<Point3Array>(this,lib,new Point3ArrayAnnotation(lib));
     addCtorAndUsing<Point3Array>(*this, lib, "Point3Array", "Point3Array");
     addFunction( new BuiltInFn<SimNode_WideBumpNoIntrinsic, vint8, vint8>("wide_bump_no_intrinsic", lib, "wide_bump_no_intrinsic") );
+    addExtern<DAS_BIND_FUN(testSmallLaneAdd)>(*this, lib, "test_small_lane_add",
+        SideEffects::none, "testSmallLaneAdd")->args({"a","step"});
+    addExtern<DAS_BIND_FUN(testSmallLaneSwap)>(*this, lib, "test_small_lane_swap",
+        SideEffects::none, "testSmallLaneSwap")->arg("v");
+    addExtern<DAS_BIND_FUN(testSmallLaneReverse)>(*this, lib, "test_small_lane_reverse",
+        SideEffects::none, "testSmallLaneReverse")->arg("v");
+    addExtern<DAS_BIND_FUN(testHalfNegate)>(*this, lib, "test_half_negate",
+        SideEffects::none, "testHalfNegate")->arg("h");
     addExtern<DAS_BIND_FUN(testFourStrings)>(*this, lib, "test_four_strings",
         SideEffects::none, "testFourStrings")->args({"a","b","c","d"});
     addExtern<DAS_BIND_FUN(testFourPointers)>(*this, lib, "test_four_pointers",
