@@ -856,6 +856,105 @@ namespace das {
             addExternInlineEx<float2(float2,float2),DAS_BIND_FUN(vremainder)>(*this, lib, "remainder", SideEffects::none, "vremainder")->args({"x","y"});
             addExternInlineEx<float3(float3,float3),DAS_BIND_FUN(vremainder)>(*this, lib, "remainder", SideEffects::none, "vremainder")->args({"x","y"});
             addExternInlineEx<float4(float4,float4),DAS_BIND_FUN(vremainder)>(*this, lib, "remainder", SideEffects::none, "vremainder")->args({"x","y"});
+#define ADD_WIDE_FN(WT, WRAPPER, FN, NAME, ...) \
+            addExternInline<decltype(&WRAPPER<WT,FN>), WRAPPER<WT,FN>>(*this, lib, NAME, SideEffects::none, \
+                #WRAPPER "<" #WT "," #FN ">")->args({__VA_ARGS__});
+#define ADD_WIDE_FN1(WTO, WFROM, WRAPPER, FN, NAME, ...) \
+            addExternInline<decltype(&WRAPPER<WTO,WFROM,FN>), WRAPPER<WTO,WFROM,FN>>(*this, lib, NAME, \
+                SideEffects::none, #WRAPPER "<" #WTO "," #WFROM "," #FN ">")->args({__VA_ARGS__});
+#define ADD_WIDE_PLAIN(WT, FN, NAME, ...) \
+            addExternInline<decltype(&FN<WT>), FN<WT>>(*this, lib, NAME, SideEffects::none, \
+                #FN "<" #WT ">")->args({__VA_ARGS__});
+#define ADD_WIDE_COMMON(WT, QT) \
+            ADD_WIDE_FN(WT, wide_policy2, SimPolicy<QT>::Min,   "min",   "x", "y", "context", "at") \
+            ADD_WIDE_FN(WT, wide_policy2, SimPolicy<QT>::Max,   "max",   "x", "y", "context", "at") \
+            ADD_WIDE_FN(WT, wide_policy3, SimPolicy<QT>::Clamp, "clamp", "t", "a", "b", "context", "at") \
+            ADD_WIDE_FN1(WT, WT, wide_policy1, SimPolicy<QT>::Abs,   "abs",   "x", "context", "at") \
+            ADD_WIDE_FN1(WT, WT, wide_policy1, SimPolicy<QT>::Sign,  "sign",  "x", "context", "at") \
+            ADD_WIDE_FN(WT, wide_policy3, SimPolicy<QT>::Mad,   "mad",   "a", "b", "c", "context", "at") \
+            ADD_WIDE_FN(WT, wide_policy_scalar_b, SimPolicy<QT>::MadS, "mad", "a", "b", "c", "context", "at")
+#define ADD_WIDE_FLOAT(WT) \
+            ADD_WIDE_COMMON(WT, float4) \
+            ADD_WIDE_FN1(WT, WT, wide_policy1, SimPolicy<float4>::Sin,      "sin",       "x", "context", "at") \
+            ADD_WIDE_FN1(WT, WT, wide_policy1, SimPolicy<float4>::Cos,      "cos",       "x", "context", "at") \
+            ADD_WIDE_FN1(WT, WT, wide_policy1, SimPolicy<float4>::Tan,      "tan",       "x", "context", "at") \
+            ADD_WIDE_FN1(WT, WT, wide_policy1, SimPolicy<float4>::Exp,      "exp",       "x", "context", "at") \
+            ADD_WIDE_FN1(WT, WT, wide_policy1, SimPolicy<float4>::Log,      "log",       "x", "context", "at") \
+            ADD_WIDE_FN1(WT, WT, wide_policy1, SimPolicy<float4>::Exp2,     "exp2",      "x", "context", "at") \
+            ADD_WIDE_FN1(WT, WT, wide_policy1, SimPolicy<float4>::Log2,     "log2",      "x", "context", "at") \
+            ADD_WIDE_FN1(WT, WT, wide_policy1, SimPolicy<float4>::Rcp,      "rcp",       "x", "context", "at") \
+            ADD_WIDE_FN1(WT, WT, wide_policy1, SimPolicy<float4>::RcpEst,   "rcp_est",   "x", "context", "at") \
+            ADD_WIDE_FN(WT, wide_policy2, SimPolicy<float4>::Pow,      "pow",       "x", "y", "context", "at") \
+            ADD_WIDE_FN(WT, wide_policy2, SimPolicy<float4>::PowEst,   "pow_est",   "x", "y", "context", "at") \
+            ADD_WIDE_FN(WT, wide_policy3, SimPolicy<float4>::Lerp,     "lerp",      "a", "b", "t", "context", "at") \
+            ADD_WIDE_FN1(WT, WT, wide_policy1, SimPolicy<float4>::Floor,    "floor",     "x", "context", "at") \
+            ADD_WIDE_FN1(WT, WT, wide_policy1, SimPolicy<float4>::Ceil,     "ceil",      "x", "context", "at") \
+            ADD_WIDE_FN1(WT, WT, wide_policy1, SimPolicy<float4>::Fract,    "fract",     "x", "context", "at") \
+            ADD_WIDE_FN1(WT, WT, wide_policy1, SimPolicy<float4>::Round,    "round",     "x", "context", "at") \
+            ADD_WIDE_FN1(WT, WT, wide_policy1, SimPolicy<float4>::Sqrt,     "sqrt",      "x", "context", "at") \
+            ADD_WIDE_FN1(WT, WT, wide_policy1, SimPolicy<float4>::RSqrt,    "rsqrt",     "x", "context", "at") \
+            ADD_WIDE_FN1(WT, WT, wide_policy1, SimPolicy<float4>::RSqrtEst, "rsqrt_est", "x", "context", "at") \
+            ADD_WIDE_FN1(WT, WT, wide_policy1, SimPolicy<float4>::Sat,      "saturate",  "x", "context", "at") \
+            ADD_WIDE_FN(WT, wide_map2, step_vec,       "step",       "edge", "x") \
+            ADD_WIDE_FN(WT, wide_map3, smoothstep_vec, "smoothstep", "edge0", "edge1", "x") \
+            ADD_WIDE_FN1(WT, WT, wide_map1, radians_vec,    "radians",    "deg") \
+            ADD_WIDE_FN1(WT, WT, wide_map1, degrees_vec,    "degrees",    "rad") \
+            ADD_WIDE_FN1(WT, WT, wide_map1, vasin,          "asin",       "x") \
+            ADD_WIDE_FN1(WT, WT, wide_map1, vacos,          "acos",       "x") \
+            ADD_WIDE_FN1(WT, WT, wide_map1, vsafe_asin,     "safe_asin",  "x") \
+            ADD_WIDE_FN1(WT, WT, wide_map1, vsafe_acos,     "safe_acos",  "x") \
+            ADD_WIDE_FN1(WT, WT, wide_map1, vatan,          "atan",       "x") \
+            ADD_WIDE_FN1(WT, WT, wide_map1, vatan_est,      "atan_est",   "x") \
+            ADD_WIDE_FN(WT, wide_map2, vatan2,         "atan2",      "y", "x") \
+            ADD_WIDE_FN(WT, wide_map2, vatan2_est,     "atan2_est",  "y", "x") \
+            ADD_WIDE_FN1(WT, WT, wide_map1, vsinh,          "sinh",       "x") \
+            ADD_WIDE_FN1(WT, WT, wide_map1, vcosh,          "cosh",       "x") \
+            ADD_WIDE_FN1(WT, WT, wide_map1, vtanh,          "tanh",       "x") \
+            ADD_WIDE_FN1(WT, WT, wide_map1, vasinh,         "asinh",      "x") \
+            ADD_WIDE_FN1(WT, WT, wide_map1, vacosh,         "acosh",      "x") \
+            ADD_WIDE_FN1(WT, WT, wide_map1, vatanh,         "atanh",      "x") \
+            ADD_WIDE_FN1(WT, WT, wide_map1, vlog10,         "log10",      "x") \
+            ADD_WIDE_FN1(WT, WT, wide_map1, vlog1p,         "log1p",      "x") \
+            ADD_WIDE_FN1(WT, WT, wide_map1, vexpm1,         "expm1",      "x") \
+            ADD_WIDE_FN1(WT, WT, wide_map1, vcbrt,          "cbrt",       "x") \
+            ADD_WIDE_FN1(WT, WT, wide_map1, vtrunc,         "trunc",      "x") \
+            ADD_WIDE_FN(WT, wide_map2, vhypot,         "hypot",      "x", "y") \
+            ADD_WIDE_FN(WT, wide_map2, vfmod,          "fmod",       "x", "y") \
+            ADD_WIDE_FN(WT, wide_map2, vremainder,     "remainder",  "x", "y") \
+            ADD_WIDE_PLAIN(WT, wide_lerp_scalar,     "lerp",            "a", "b", "t") \
+            ADD_WIDE_PLAIN(WT, wide_dot,             "dot",             "x", "y") \
+            ADD_WIDE_PLAIN(WT, wide_hadd,            "hadd",            "a") \
+            ADD_WIDE_PLAIN(WT, wide_hmin,            "hmin",            "a") \
+            ADD_WIDE_PLAIN(WT, wide_hmax,            "hmax",            "a") \
+            ADD_WIDE_PLAIN(WT, wide_length,          "length",          "x") \
+            ADD_WIDE_PLAIN(WT, wide_length_sq,       "length_sq",       "x") \
+            ADD_WIDE_PLAIN(WT, wide_inv_length,      "inv_length",      "x") \
+            ADD_WIDE_PLAIN(WT, wide_inv_length_sq,   "inv_length_sq",   "x") \
+            ADD_WIDE_PLAIN(WT, wide_distance,        "distance",        "x", "y") \
+            ADD_WIDE_PLAIN(WT, wide_distance_sq,     "distance_sq",     "x", "y") \
+            ADD_WIDE_PLAIN(WT, wide_inv_distance,    "inv_distance",    "x", "y") \
+            ADD_WIDE_PLAIN(WT, wide_inv_distance_sq, "inv_distance_sq", "x", "y") \
+            ADD_WIDE_PLAIN(WT, wide_normalize,       "normalize",       "x") \
+            ADD_WIDE_PLAIN(WT, wide_fast_normalize,  "fast_normalize",  "x")
+            ADD_WIDE_FLOAT(vfloat8)
+            ADD_WIDE_FLOAT(vfloat16)
+#define ADD_WIDE_ROUNDING(WTO, WFROM) \
+            ADD_WIDE_FN1(WTO, WFROM, wide_policy1, SimPolicy<float4>::Floori, "floori", "x", "context", "at") \
+            ADD_WIDE_FN1(WTO, WFROM, wide_policy1, SimPolicy<float4>::Ceili,  "ceili",  "x", "context", "at") \
+            ADD_WIDE_FN1(WTO, WFROM, wide_policy1, SimPolicy<float4>::Roundi, "roundi", "x", "context", "at") \
+            ADD_WIDE_FN1(WTO, WFROM, wide_policy1, SimPolicy<float4>::Trunci, "trunci", "x", "context", "at")
+            ADD_WIDE_ROUNDING(vint8, vfloat8)
+            ADD_WIDE_ROUNDING(vint16, vfloat16)
+#undef ADD_WIDE_ROUNDING
+            ADD_WIDE_COMMON(vint8, int4)
+            ADD_WIDE_COMMON(vint16, int4)
+            ADD_WIDE_COMMON(vuint8, uint4)
+            ADD_WIDE_COMMON(vuint16, uint4)
+#undef ADD_WIDE_FLOAT
+#undef ADD_WIDE_COMMON
+#undef ADD_WIDE_PLAIN
+#undef ADD_WIDE_FN1
+#undef ADD_WIDE_FN
 
             addExternInlineEx<float3(float3,float3),DAS_BIND_FUN(reflect)>(*this, lib, "reflect",
                 SideEffects::none, "reflect")->args({"v","n"});

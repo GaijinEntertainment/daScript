@@ -1736,14 +1736,16 @@ class public LlvmJitVisitor : AstVisitor {
         if (func.result.flags.ref) {
             res_type = LLVMPointerType(res_type, 0u)
         }
-        if (isCMRES(func)) {
+        if (isCMRES(func) || is_wide_value(func.result)) {
             arg_types |> push(LLVMPointerType(res_type, 0u))
             res_type = types.t_void
         } elif (is_lattice_small_vector_value(func.result)) {
             res_type = types.LLVMFloat4Type()
         }
         for (arg in func.arguments) {
-            if (is_lattice_small_vector_value(arg._type)) {
+            if (is_wide_value(arg._type)) {
+                arg_types |> push(LLVMPointerType(type_to_llvm_type(arg._type), 0u))
+            } elif (is_lattice_small_vector_value(arg._type)) {
                 arg_types |> push(types.LLVMFloat4Type())
             } else {
                 arg_types |> push(type_to_llvm_abi_type(arg._type))
@@ -1881,6 +1883,8 @@ class public LlvmJitVisitor : AstVisitor {
             }
             if (funcArg._type.baseType == Type.anyArgument) {
                 params |> push(cast_to_vec4f(a._type, src))
+            } elif (extern_func != null && is_wide_value(funcArg._type)) {
+                params |> push(wide_spill(funcArg._type, src, "arg_{funcArg.name}_wide"))
             } elif (extern_func != null && is_lattice_small_vector_value(funcArg._type)) {
                 params |> push(lattice_vec_to_vec4f(funcArg._type, src))
             } elif (a._type.baseType == Type.fakeContext) {
@@ -2154,7 +2158,13 @@ class public LlvmJitVisitor : AstVisitor {
                     params |> push(get_context_param())
                     params |> push(get_line_info_ptr(expr.at))
                 }
-                if (cmresEval != null) {
+                if (is_wide_value(expr.func.result)) {
+                    var wideRes = wide_temp(expr.func.result, "wide_extern_result")
+                    params |> push(wideRes, 0)
+                    build_interop_call(expr.func, typ, func, expr.arguments, params, true, "")
+                    let wideType = type_to_llvm_type(expr.func.result)
+                    setE(expr, LLVMBuildLoad2(g_builder, wideType, wideRes, ""))
+                } elif (cmresEval != null) {
                     var cmresPtr = LLVMBuildPointerCast(g_builder, cmresEval, LLVMPointerType(type_to_llvm_type(expr.func.result), 0u), "cmresPTR")
                     params |> push(cmresPtr, 0)
                     let ccall = build_interop_call(expr.func, typ, func, expr.arguments, params, true, "")
@@ -9103,7 +9113,8 @@ class public DisableJitVisitor : AstVisitor {
             }
         }
         let native_builtin = expr.func.flags.builtIn && !expr.func.flags.interopFn
-        if (native_builtin && no_intrinsic && expr.func.hasWideSignature) {
+        if (native_builtin && no_intrinsic && expr.func.hasWideSignature
+            && get_builtin_function_address(expr.func) == null) {
             failed("builtin `{expr.func._module.name}::{expr.func.name}` takes or returns " +
                 "a wide vector by value and has no JIT intrinsic, at {describe(expr.at)}")
         }

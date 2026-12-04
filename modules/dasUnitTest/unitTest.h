@@ -222,11 +222,15 @@ DAS_MOD_API void test_das_string(const das::TBlock<void,das::string,das::string>
 DAS_MOD_API uint64_t testBlockAnnotationData(const das::Block & blk, das::Context * context, das::LineInfoArg * at);
 DAS_MOD_API uint64_t testBlockAnnotationDataPayload();
 DAS_MOD_API void testPipedDefaults(int32_t a, float b, const das::TBlock<void, int32_t, float> & blk, das::Context * context, das::LineInfoArg * at);
+DAS_MOD_API int64_t testFourStrings ( const char * a, const char * b, const char * c, const char * d );
+DAS_MOD_API das::vfloat8 testWideScale ( das::vfloat8 v, float k );
+DAS_MOD_API float testWideSum ( das::vfloat16 v );
+DAS_MOD_API das::vint16 testWideMix ( int32_t tag, das::vint16 a, const das::vuint8 & b, das::vfloat8 c, int32_t tail );
+DAS_MOD_API void testWideStore ( das::vint8 v, das::vint8 & out );
 DAS_MOD_API das::short8 testSmallLaneAdd ( das::short8 a, das::byte3 step );
 DAS_MOD_API das::byte2 testSmallLaneSwap ( das::byte2 v );
 DAS_MOD_API das::ubyte16 testSmallLaneReverse ( das::ubyte16 v );
 DAS_MOD_API das::float16_t testHalfNegate ( das::float16_t h );
-DAS_MOD_API int64_t testFourStrings ( const char * a, const char * b, const char * c, const char * d );
 DAS_MOD_API int64_t testFourPointers ( void * a, void * b, void * c, void * d );
 DAS_MOD_API vec4f new_and_init ( das::Context & context, das::SimNode_CallBase * call, vec4f * );
 

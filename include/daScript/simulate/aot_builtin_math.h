@@ -1,6 +1,7 @@
 #pragma once
 
 #include "daScript/misc/vectypes.h"
+#include "daScript/simulate/cast.h"
 #include <dag_noise/dag_uint_noise.h>
 #if defined(__GNUC__) || defined(__clang__)
 #include <cstring> // memcpy
@@ -365,6 +366,137 @@ namespace das {
         } else {
             return v_zero();
         }
+    }
+
+    // include/daScript/simulate/ARCHITECTURE_WIDE_EXTERNS.md#wide-externs
+    template <typename WT, vec4f (*fn)(vec4f,vec4f)>
+    __forceinline WT wide_map2 ( WT a, WT b ) {
+        for ( size_t q=0; q!=wide_quarters<WT>(); ++q ) wide_set_quarter(a, q, fn(wide_quarter(a,q), wide_quarter(b,q)));
+        return a;
+    }
+
+    template <typename WT, vec4f (*fn)(vec4f,vec4f,vec4f)>
+    __forceinline WT wide_map3 ( WT a, WT b, WT c ) {
+        for ( size_t q=0; q!=wide_quarters<WT>(); ++q ) {
+            wide_set_quarter(a, q, fn(wide_quarter(a,q), wide_quarter(b,q), wide_quarter(c,q)));
+        }
+        return a;
+    }
+
+    template <typename WTO, typename WFROM, vec4f (*fn)(vec4f,Context &,LineInfo *)>
+    __forceinline WTO wide_policy1 ( WFROM a, Context * context, LineInfoArg * at ) {
+        WTO r{};
+        for ( size_t q=0; q!=wide_quarters<WTO>(); ++q ) wide_set_quarter(r, q, fn(wide_quarter(a,q), *context, at));
+        return r;
+    }
+
+    template <typename WT, vec4f (*fn)(vec4f,vec4f,Context &,LineInfo *)>
+    __forceinline WT wide_policy2 ( WT a, WT b, Context * context, LineInfoArg * at ) {
+        for ( size_t q=0; q!=wide_quarters<WT>(); ++q ) {
+            wide_set_quarter(a, q, fn(wide_quarter(a,q), wide_quarter(b,q), *context, at));
+        }
+        return a;
+    }
+
+    template <typename WT, vec4f (*fn)(vec4f,vec4f,vec4f,Context &,LineInfo *)>
+    __forceinline WT wide_policy3 ( WT a, WT b, WT c, Context * context, LineInfoArg * at ) {
+        for ( size_t q=0; q!=wide_quarters<WT>(); ++q ) {
+            wide_set_quarter(a, q, fn(wide_quarter(a,q), wide_quarter(b,q), wide_quarter(c,q), *context, at));
+        }
+        return a;
+    }
+
+    template <typename WT, vec4f (*fn)(vec4f,vec4f,vec4f,Context &,LineInfo *)>
+    __forceinline WT wide_policy_scalar_b ( WT a, typename wide_lane<WT>::type b, WT c, Context * context, LineInfoArg * at ) {
+        vec4f bq = cast<typename wide_lane<WT>::type>::from(b);
+        for ( size_t q=0; q!=wide_quarters<WT>(); ++q ) {
+            wide_set_quarter(a, q, fn(wide_quarter(a,q), bq, wide_quarter(c,q), *context, at));
+        }
+        return a;
+    }
+
+    template <typename WT>
+    __forceinline WT wide_lerp_scalar ( WT a, WT b, float t ) {
+        for ( size_t q=0; q!=wide_quarters<WT>(); ++q ) {
+            wide_set_quarter(a, q, lerp_vec_float(wide_quarter(a,q), wide_quarter(b,q), t));
+        }
+        return a;
+    }
+
+    template <typename WT>
+    __forceinline vec4f wide_dot_x ( const WT & a, const WT & b ) {
+        vec4f sum = v_dot4_x(wide_quarter(a,0), wide_quarter(b,0));
+        for ( size_t q=1; q!=wide_quarters<WT>(); ++q ) sum = v_add_x(sum, v_dot4_x(wide_quarter(a,q), wide_quarter(b,q)));
+        return sum;
+    }
+
+    template <typename WT>
+    __forceinline vec4f wide_distance_sq_x ( const WT & a, const WT & b ) {
+        vec4f sum = v_zero();
+        for ( size_t q=0; q!=wide_quarters<WT>(); ++q ) {
+            vec4f d = v_sub(wide_quarter(a,q), wide_quarter(b,q));
+            sum = v_add_x(sum, v_dot4_x(d, d));
+        }
+        return sum;
+    }
+
+    template <typename WT> __forceinline float wide_dot ( WT a, WT b ) { return v_extract_x(wide_dot_x(a, b)); }
+    template <typename WT> __forceinline float wide_length_sq ( WT a ) { return v_extract_x(wide_dot_x(a, a)); }
+    template <typename WT> __forceinline float wide_length ( WT a ) { return v_extract_x(v_sqrt_x(wide_dot_x(a, a))); }
+    template <typename WT> __forceinline float wide_inv_length ( WT a ) { return v_extract_x(v_rsqrt_x(wide_dot_x(a, a))); }
+    template <typename WT> __forceinline float wide_inv_length_sq ( WT a ) { return v_extract_x(v_rcp_x(wide_dot_x(a, a))); }
+
+    template <typename WT>
+    __forceinline float wide_distance ( WT a, WT b ) { return v_extract_x(v_sqrt_x(wide_distance_sq_x(a, b))); }
+
+    template <typename WT>
+    __forceinline float wide_distance_sq ( WT a, WT b ) { return v_extract_x(wide_distance_sq_x(a, b)); }
+
+    template <typename WT>
+    __forceinline float wide_inv_distance ( WT a, WT b ) {
+        return v_extract_x(v_rcp_x(v_sqrt_x(wide_distance_sq_x(a, b))));
+    }
+
+    template <typename WT>
+    __forceinline float wide_inv_distance_sq ( WT a, WT b ) { return v_extract_x(v_rcp_x(wide_distance_sq_x(a, b))); }
+
+    template <typename WT>
+    __forceinline float wide_hadd ( WT a ) {
+        vec4f sum = v_hadd4_x(wide_quarter(a,0));
+        for ( size_t q=1; q!=wide_quarters<WT>(); ++q ) sum = v_add_x(sum, v_hadd4_x(wide_quarter(a,q)));
+        return v_extract_x(sum);
+    }
+
+    template <typename WT>
+    __forceinline float wide_hmin ( WT a ) {
+        vec4f lowest = wide_quarter(a,0);
+        for ( size_t q=1; q!=wide_quarters<WT>(); ++q ) lowest = v_min(lowest, wide_quarter(a,q));
+        return v_extract_x(v_hmin(lowest));
+    }
+
+    template <typename WT>
+    __forceinline float wide_hmax ( WT a ) {
+        vec4f highest = wide_quarter(a,0);
+        for ( size_t q=1; q!=wide_quarters<WT>(); ++q ) highest = v_max(highest, wide_quarter(a,q));
+        return v_extract_x(v_hmax(highest));
+    }
+
+    template <typename WT>
+    __forceinline WT wide_fast_normalize ( WT a ) {
+        vec4f len = v_splat_x(v_sqrt_x(wide_dot_x(a, a)));
+        for ( size_t q=0; q!=wide_quarters<WT>(); ++q ) wide_set_quarter(a, q, v_div(wide_quarter(a,q), len));
+        return a;
+    }
+
+    template <typename WT>
+    __forceinline WT wide_normalize ( WT a ) {
+        vec4f lenSq = v_splat_x(wide_dot_x(a, a));
+        vec4f len = v_splat_x(v_sqrt_x(lenSq));
+        vec4f unsafe = v_is_unsafe_positive_divisor(lenSq);
+        for ( size_t q=0; q!=wide_quarters<WT>(); ++q ) {
+            wide_set_quarter(a, q, v_sel(v_div(wide_quarter(a,q), len), v_zero(), unsafe));
+        }
+        return a;
     }
 
     __forceinline uint32_t pack_float_to_byte ( float4 value ) {

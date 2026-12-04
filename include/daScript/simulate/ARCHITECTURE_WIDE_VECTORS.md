@@ -13,8 +13,8 @@ A wide vector is a value type that is not a workhorse type. A workhorse value fi
 `vec4f` a node's `eval` returns; a wide value does not. So `isRefType()` and
 `isWorkhorseType()` are both false for the six, and `TypeDecl::isWideVectorType()` is the
 test for them. They have no `cast<T>`, no row in `makeValueNode`, and are not table keys. A
-C++ function bound through the interop templates therefore cannot take or return one: the
-binding does not compile.
+C++ function bound through the interop templates takes and returns one through `evalTo`
+(`ARCHITECTURE_WIDE_EXTERNS.md#wide-externs`).
 
 They are vectors for the dimension helpers: `isVectorType()` is true, `getVectorDim()`
 answers 8 or 16, `getVectorBaseType()` answers the lane type, and a lane sits at
@@ -154,10 +154,11 @@ function's code node.
 
 ## Wide operations {#wide-operations}
 
-The builtin functions over a wide vector are nodes of their own, because the policy nodes
-behind every other builtin go through `cast<T>` and `eval`. They live with the functions they
-serve: the operators in `src/builtin/module_builtin_vector.cpp`, the constructors in
-`src/builtin/module_builtin_vector_ctor.cpp`.
+The operators and the lane constructors over a wide vector are nodes of their own, because
+the policy nodes behind every other builtin go through `cast<T>` and `eval`. They live with
+the functions they serve: the operators in `src/builtin/module_builtin_vector.cpp`, the
+constructors in `src/builtin/module_builtin_vector_ctor.cpp`. Every other builtin over a wide
+vector is a bound C++ function (`ARCHITECTURE_WIDE_EXTERNS.md#wide-externs`).
 
 - `+ - * /` are `SimNode_WideAdd` and its three siblings. Each evaluates its left side
   straight into `dst`, its right side into a buffer, and then works lane by lane in `dst`.

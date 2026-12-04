@@ -48,6 +48,20 @@ def public int_bits_to_float(x : int4) {
     }
 }
 
+def public int_bits_to_float(x : vint8) {
+    //! bit representation of x is interpreted as a vfloat8
+    unsafe {
+        return reinterpret<vfloat8>(x)
+    }
+}
+
+def public int_bits_to_float(x : vint16) {
+    //! bit representation of x is interpreted as a vfloat16
+    unsafe {
+        return reinterpret<vfloat16>(x)
+    }
+}
+
 def public uint_bits_to_float(x : uint) {
     //! bit representation of x is interpreted as a float
     unsafe {
@@ -80,6 +94,20 @@ def public uint_bits_to_float(x : uint4) {
     //! bit representation of x is interpreted as a float4
     unsafe {
         return reinterpret<float4>(x)
+    }
+}
+
+def public uint_bits_to_float(x : vuint8) {
+    //! bit representation of x is interpreted as a vfloat8
+    unsafe {
+        return reinterpret<vfloat8>(x)
+    }
+}
+
+def public uint_bits_to_float(x : vuint16) {
+    //! bit representation of x is interpreted as a vfloat16
+    unsafe {
+        return reinterpret<vfloat16>(x)
     }
 }
 
@@ -118,6 +146,20 @@ def public float_bits_to_int(x : float4) {
     }
 }
 
+def public float_bits_to_int(x : vfloat8) {
+    //! bit representation of x is interpreted as a vint8
+    unsafe {
+        return reinterpret<vint8>(x)
+    }
+}
+
+def public float_bits_to_int(x : vfloat16) {
+    //! bit representation of x is interpreted as a vint16
+    unsafe {
+        return reinterpret<vint16>(x)
+    }
+}
+
 def public float_bits_to_uint(x : float) {
     //! bit representation of x is interpreted as a uint
     unsafe {
@@ -150,6 +192,20 @@ def public float_bits_to_uint(x : float4) {
     //! bit representation of x is interpreted as a uint4
     unsafe {
         return reinterpret<uint4>(x)
+    }
+}
+
+def public float_bits_to_uint(x : vfloat8) {
+    //! bit representation of x is interpreted as a vuint8
+    unsafe {
+        return reinterpret<vuint8>(x)
+    }
+}
+
+def public float_bits_to_uint(x : vfloat16) {
+    //! bit representation of x is interpreted as a vuint16
+    unsafe {
+        return reinterpret<vuint16>(x)
     }
 }
 

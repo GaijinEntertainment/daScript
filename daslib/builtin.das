@@ -2487,6 +2487,33 @@ def uint4(a, b, c, d) : uint4 const {
     return uint4(uint(a), uint(b), uint(c), uint(d))
 }
 
+def vfloat8(a, b, c, d, e, f, g, h) : vfloat8 const {
+    return vfloat8(float(a), float(b), float(c), float(d), float(e), float(f), float(g), float(h))
+}
+
+def vfloat16(a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p) : vfloat16 const {
+    return vfloat16(float(a), float(b), float(c), float(d), float(e), float(f), float(g), float(h),
+        float(i), float(j), float(k), float(l), float(m), float(n), float(o), float(p))
+}
+
+def vint8(a, b, c, d, e, f, g, h) : vint8 const {
+    return vint8(int(a), int(b), int(c), int(d), int(e), int(f), int(g), int(h))
+}
+
+def vint16(a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p) : vint16 const {
+    return vint16(int(a), int(b), int(c), int(d), int(e), int(f), int(g), int(h), int(i),
+        int(j), int(k), int(l), int(m), int(n), int(o), int(p))
+}
+
+def vuint8(a, b, c, d, e, f, g, h) : vuint8 const {
+    return vuint8(uint(a), uint(b), uint(c), uint(d), uint(e), uint(f), uint(g), uint(h))
+}
+
+def vuint16(a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p) : vuint16 const {
+    return vuint16(uint(a), uint(b), uint(c), uint(d), uint(e), uint(f), uint(g), uint(h), uint(i),
+        uint(j), uint(k), uint(l), uint(m), uint(n), uint(o), uint(p))
+}
+
 def consume_argument(var a : auto(TT)&) : TT& {
     unsafe {
         return <- a

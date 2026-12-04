@@ -436,6 +436,57 @@ namespace das
         && alignof(vfloat16) == 16 && alignof(vint16) == 16 && alignof(vuint16) == 16,
         "wide vectors align to the vec4f slot");
 
+    // include/daScript/simulate/ARCHITECTURE_WIDE_EXTERNS.md#wide-externs
+    template <typename WT> struct wide_lane;
+    template <typename ET, int N> struct wide_lane<wvec<ET,N>> { typedef ET type; };
+
+    template <typename WT>
+    constexpr size_t wide_quarters () { return sizeof(WT) / sizeof(vec4f); }
+
+    template <typename WT>
+    __forceinline vec4f wide_quarter ( const WT & v, size_t q ) { return v_ldu((const float *)(v.s + q*4)); }
+
+    template <typename WT>
+    __forceinline void wide_set_quarter ( WT & v, size_t q, vec4f x ) { v_stu(v.s + q*4, x); }
+
+    template <typename WTO, typename WFROM, vec4f (*fn)(vec4f)>
+    __forceinline WTO wide_map1 ( WFROM a ) {
+        WTO r{};
+        for ( size_t q=0; q!=wide_quarters<WTO>(); ++q ) wide_set_quarter(r, q, fn(wide_quarter(a,q)));
+        return r;
+    }
+
+    template <typename WTO, typename WFROM>
+    __forceinline WTO wide_bits ( WFROM a ) {
+        static_assert(sizeof(WTO) == sizeof(WFROM), "a bit copy keeps the size");
+        WTO r;
+        memcpy(&r, &a, sizeof(WTO));
+        return r;
+    }
+
+    template <typename WT, typename ST>
+    __forceinline WT wide_splat ( ST value ) { return WT(typename wide_lane<WT>::type(value)); }
+
+    template <typename WT, typename... PT>
+    __forceinline WT wide_join ( PT... parts ) {
+        WT r;
+        char * bytes = (char *) &r;
+        size_t sizes[] = { sizeof(PT)... };
+        const void * sources[] = { &parts... };
+        size_t offset = 0;
+        for ( size_t p=0; p!=sizeof...(PT); ++p ) {
+            memcpy(bytes + offset, sources[p], sizes[p]);
+            offset += sizes[p];
+        }
+        DAS_ASSERT(offset == sizeof(WT));
+        return r;
+    }
+
+    __forceinline vec4f quarter_int_to_float ( vec4f a ) { return v_cvt_vec4f(v_cast_vec4i(a)); }
+    __forceinline vec4f quarter_uint_to_float ( vec4f a ) { return v_cvtu_vec4f_ieee(v_cast_vec4i(a)); }
+    __forceinline vec4f quarter_float_to_int ( vec4f a ) { return v_cast_vec4f(v_cvt_vec4i(a)); }
+    __forceinline vec4f quarter_float_to_uint ( vec4f a ) { return v_cast_vec4f(v_cvtu_vec4i_ieee(a)); }
+
     // lane-wise conversions between lattice vectors and the 32-bit families (and between
     // lattice families). The names carry the template args so AOT can emit them verbatim.
     template <typename TO, typename TOE, typename FROM, typename FE>

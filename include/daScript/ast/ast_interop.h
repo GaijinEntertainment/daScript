@@ -55,7 +55,7 @@ namespace das
     // ImplWrapCall wrapper (per-function code) only for cmres and vector-ABI binds
     template <typename SimNodeType, typename FuncT, FuncT fn>
     __forceinline JitTarget makeJitTarget () {
-        using W = ImplWrapCall<SimNodeType::IS_CMRES, NeedVectorWrap<FuncT>::value, FuncT, fn>;
+        using W = ImplWrapCall<SimNodeType::IS_CMRES || NeedVectorWrap<FuncT>::wideResult, NeedVectorWrap<FuncT>::value, FuncT, fn>;
         return { W::get_builtin_address(), W::get_builtin_link_name() };
     }
 
