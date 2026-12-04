@@ -2,7 +2,8 @@
 
 A companion of `ARCHITECTURE.md` in this folder, beside `ARCHITECTURE_WIDE_VECTORS.md`. It
 states how the services that are written per value type or that find their callee at run time
-take a wide vector: the table, the invoke by name, the invoke in another context.
+take a wide vector: the table, the invoke by name, the invoke in another context, a function
+bound through the C API.
 
 ## A wide vector is a table key {#wide-table-key}
 
@@ -71,3 +72,16 @@ info (`knowsArgumentSlots`) refuses such a call with a panic.
 
 `invoke_debug_agent_method` and `invoke_debug_agent_function` are not registered that way;
 inference rejects a wide argument by value to them.
+
+## A C API function takes a wide argument as a pointer {#wide-c-api}
+
+A C function bound with `das_module_bind_interop_function` or its unaligned twin
+(`src/misc/daScriptC.cpp`, repo root) receives one `vec4f` slot per argument. A wide vector
+argument arrives in its slot as a pointer to its lanes, the convention of
+`ARCHITECTURE_WIDE_VECTORS.md#wide-any`, and the C side reads it with `das_argument_ptr` or
+`das_argument_ptr_unaligned`. The JIT and AOT pass every wide argument of an interop function
+that way. In the interpreter `CFunction::makeSimNode` and `CFunction_Unaligned::makeSimNode`
+pick `SimNode_CFuncCallWide` and `SimNode_CFuncCallWide_Unaligned` when a call passes a wide
+argument: the node evaluates each wide argument into a buffer on the C++ stack and passes the
+buffer's address. A call without one gets `SimNode_CFuncCall` or its unaligned twin. A C
+function returns its result in a `vec4f`, so binding one with a wide result is refused.

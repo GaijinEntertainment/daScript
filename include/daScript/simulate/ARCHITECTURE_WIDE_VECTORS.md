@@ -112,7 +112,7 @@ callee runs its one expression into the result pointer, and any other callee is 
 the pointer as its copy-or-move result. A function with a wide argument
 or result carries `SimFunction::wide`, and every caller that finds its callee at run time
 reads it: `invoke` by name and the `pinvoke` family check the callee's argument widths
-(`ARCHITECTURE_WIDE_SERVICES.md`), the C API's lambda call panics, and the C API binds none.
+(`ARCHITECTURE_WIDE_SERVICES.md`), and the C API's lambda call panics.
 
 The function instrumentation wrappers (`SimNodeDebug_InstrumentFunction` and its siblings)
 forward `evalTo`: a profiler wraps a function's code node, and a fast call with a wide result
@@ -203,8 +203,9 @@ a zero divisor is the "division by zero" panic and `INT32_MIN / -1` is "division
 the scalar `int` messages. A float division checks nothing.
 
 The operator nodes name themselves `AddWide`, `EquWide` and so on to the node visitor, so no
-fusion pattern written for `Add` or `Equ` matches one. No function with a wide argument or
-result is constant-folded: `TypeDecl::isFoldable` is false for the six types.
+fusion pattern written for `Add` or `Equ` matches one. A wide value never folds into a
+constant node: `TypeDecl::isFoldable` is false for the six types
+(`ARCHITECTURE_WIDE_SERVICES.md#wide-folding`).
 
 `vfloat4`, `vint4` and `vuint4` are aliases of `float4`, `int4` and `uint4` in the builtin
 module, declared the way `half` is. They are not keywords.

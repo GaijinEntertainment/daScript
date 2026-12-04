@@ -28,6 +28,47 @@ namespace das {
         das_interop_function * fn;
     };
 
+    // include/daScript/simulate/ARCHITECTURE_WIDE_SERVICES.md#wide-c-api
+    static bool passesWideArgument ( const vector<ExpressionPtr> & args ) {
+        for ( auto & arg : args ) {
+            if ( arg->type && arg->type->getArgumentSlots()!=1 ) return true;
+        }
+        return false;
+    }
+
+    static void markWideArguments ( bool * isWideArgument, const vector<ExpressionPtr> & args ) {
+        for ( size_t i=0, is=args.size(); i!=is && i!=size_t(DAS_MAX_FUNCTION_ARGUMENTS); ++i ) {
+            isWideArgument[i] = args[i]->type && args[i]->type->getArgumentSlots()!=1;
+        }
+    }
+
+    static __forceinline void evalArgsWidePointers ( Context & context, SimNode_CallBase * call, const bool * isWideArgument,
+            vec4f * argValues, vfloat16 * wide ) {
+        for ( int i=0, is=call->nArguments; i!=is && !context.stopFlags; ++i ) {
+            if ( isWideArgument[i] ) {
+                call->arguments[i]->evalTo(context, (char *)(wide + i));
+                argValues[i] = cast<char *>::from((char *)(wide + i));
+            } else {
+                argValues[i] = call->arguments[i]->eval(context);
+            }
+        }
+    }
+
+    struct SimNode_CFuncCallWide : SimNode_ExtFuncCallBase {
+        SimNode_CFuncCallWide ( const LineInfo & at, const char * fnName, das_interop_function * FN,
+                const vector<ExpressionPtr> * args )
+            : SimNode_ExtFuncCallBase(at,fnName) { fn = FN; markWideArguments(isWideArgument, *args); }
+        virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
+            DAS_PROFILE_NODE
+            vec4f * args = (vec4f *)(alloca(nArguments * sizeof(vec4f)));
+            vfloat16 * wide = (vfloat16 *)(alloca(nArguments * sizeof(vfloat16)));
+            evalArgsWidePointers(context, this, isWideArgument, args, wide);
+            return (*fn)((das_context *)&context,(das_node *)this,args);
+        }
+        das_interop_function * fn;
+        bool isWideArgument[DAS_MAX_FUNCTION_ARGUMENTS] = {};
+    };
+
     class CFunction : public BuiltInFunction {
     public:
         __forceinline CFunction(const char * name, const ModuleLibrary &, const char * cppName, das_interop_function * FN )
@@ -36,8 +77,11 @@ namespace das {
             this->interopFn = true;
             fn = FN;
         }
-        virtual SimNode * makeSimNode ( Context & context, const vector<ExpressionPtr> & ) override {
+        virtual SimNode * makeSimNode ( Context & context, const vector<ExpressionPtr> & args ) override {
             const char * fnName = context.code->allocateName(this->name);
+            if ( passesWideArgument(args) ) {
+                return context.code->makeNode<SimNode_CFuncCallWide>(BuiltInFunction::at,fnName,fn,&args);
+            }
             return context.code->makeNode<SimNode_CFuncCall>(BuiltInFunction::at,fnName,fn);
         }
         virtual void * getBuiltinAddress() const override { return (void *) fn; }
@@ -58,6 +102,23 @@ namespace das {
         das_interop_function_unaligned * fn;
     };
 
+    struct SimNode_CFuncCallWide_Unaligned : SimNode_ExtFuncCallBase {
+        SimNode_CFuncCallWide_Unaligned ( const LineInfo & at, const char * fnName, das_interop_function_unaligned * FN,
+                const vector<ExpressionPtr> * args )
+            : SimNode_ExtFuncCallBase(at,fnName) { fn = FN; markWideArguments(isWideArgument, *args); }
+        virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
+            DAS_PROFILE_NODE
+            vec4f * args = (vec4f *)(alloca(nArguments * sizeof(vec4f)));
+            vfloat16 * wide = (vfloat16 *)(alloca(nArguments * sizeof(vfloat16)));
+            evalArgsWidePointers(context, this, isWideArgument, args, wide);
+            vec4f result;
+            (*fn)((das_context *)&context,(das_node *)this,(vec4f_unaligned *)args,(vec4f_unaligned *)&result);
+            return result;
+        }
+        das_interop_function_unaligned * fn;
+        bool isWideArgument[DAS_MAX_FUNCTION_ARGUMENTS] = {};
+    };
+
     class CFunction_Unaligned : public BuiltInFunction {
     public:
         __forceinline CFunction_Unaligned(const char * name, const ModuleLibrary &, const char * cppName, das_interop_function_unaligned * FN )
@@ -66,8 +127,11 @@ namespace das {
             this->interopFn = true;
             fn = FN;
         }
-        virtual SimNode * makeSimNode ( Context & context, const vector<ExpressionPtr> & ) override {
+        virtual SimNode * makeSimNode ( Context & context, const vector<ExpressionPtr> & args ) override {
             const char * fnName = context.code->allocateName(this->name);
+            if ( passesWideArgument(args) ) {
+                return context.code->makeNode<SimNode_CFuncCallWide_Unaligned>(BuiltInFunction::at,fnName,fn,&args);
+            }
             return context.code->makeNode<SimNode_CFuncCall_Unaligned>(BuiltInFunction::at,fnName,fn);
         }
         das_interop_function_unaligned * fn;
@@ -704,8 +768,10 @@ void das_module_bind_interop_function_n ( das_module * mod, das_module_group * l
     const char * arg = args_string.c_str();
     while ( *arg ) {
         auto tt = parser.parseTypeFromMangledName(arg, *(ModuleLibrary*)lib,(Module *)mod);
-        if ( tt->getArgumentSlots()!=1 ) {
-            DAS_FATAL_ERROR("%s: a wide vector is not passed or returned by value through the C API\n", name_string.c_str());
+        bool isResult = arguments.empty();
+        if ( isResult && tt->getArgumentSlots()!=1 ) {
+            DAS_FATAL_ERROR("%s: a C function does not return %s by value through the C API\n",
+                name_string.c_str(), tt->describe().c_str());
         }
         arguments.push_back(tt);
         while (*arg==' ') arg ++;
@@ -736,8 +802,10 @@ void das_module_bind_interop_function_unaligned_n ( das_module * mod, das_module
     const char * arg = args_string.c_str();
     while ( *arg ) {
         auto tt = parser.parseTypeFromMangledName(arg, *(ModuleLibrary*)lib,(Module *)mod);
-        if ( tt->getArgumentSlots()!=1 ) {
-            DAS_FATAL_ERROR("%s: a wide vector is not passed or returned by value through the C API\n", name_string.c_str());
+        bool isResult = arguments.empty();
+        if ( isResult && tt->getArgumentSlots()!=1 ) {
+            DAS_FATAL_ERROR("%s: a C function does not return %s by value through the C API\n",
+                name_string.c_str(), tt->describe().c_str());
         }
         arguments.push_back(tt);
         while (*arg==' ') arg ++;
