@@ -2312,3 +2312,228 @@ def test_wide_in_order_swizzle_off_lane(t : T?) {
         t |> success(is_jit_function(@@in_order_off_lane), "in_order_off_lane is compiled")
     }
 }
+
+[never_inline]
+def private wide_float_form_failures(v : auto(WT); s : float) : array<string> {
+    var failed : array<string>
+    let tol = WIDE_MATH_TOLERANCE
+    fail_unless(failed, "v * s", lanes_near(v * s, tol, $(k) => v[k] * s))
+    fail_unless(failed, "s * v", lanes_near(s * v, tol, $(k) => s * v[k]))
+    fail_unless(failed, "v / s", lanes_near(v / s, tol, $(k) => v[k] / s))
+    fail_unless(failed, "s / v", lanes_near(s / v, tol, $(k) => s / v[k]))
+    fail_unless(failed, "unary plus", +v == v)
+    var a = v
+    a += v
+    fail_unless(failed, "+=", lanes_near(a, tol, $(k) => v[k] + v[k]))
+    a -= WT(s)
+    fail_unless(failed, "-=", lanes_near(a, tol, $(k) => v[k] + v[k] - s))
+    a = v
+    a *= v
+    fail_unless(failed, "*=", lanes_near(a, tol, $(k) => v[k] * v[k]))
+    a /= v
+    fail_unless(failed, "/=", lanes_near(a, tol, $(k) => v[k]))
+    a *= s
+    fail_unless(failed, "*= s", lanes_near(a, tol, $(k) => v[k] * s))
+    a /= s
+    fail_unless(failed, "/= s", lanes_near(a, tol, $(k) => v[k]))
+    let c := v
+    fail_unless(failed, "clone", c == v)
+    return <- failed
+}
+
+[never_inline]
+def private wide_integer_form_failures(v : auto(WT); s, two, three : auto(ET)) : array<string> {
+    var failed : array<string>
+    fail_unless(failed, "v * s", lanes_are(v * s, $(k) => int64(v[k] * s)))
+    fail_unless(failed, "s * v", lanes_are(s * v, $(k) => int64(s * v[k])))
+    fail_unless(failed, "v / s", lanes_are(v / s, $(k) => int64(v[k] / s)))
+    fail_unless(failed, "s / v", lanes_are(s / v, $(k) => int64(s / v[k])))
+    fail_unless(failed, "unary plus", +v == v)
+    var a = v
+    a += v
+    fail_unless(failed, "+=", lanes_are(a, $(k) => int64(v[k] + v[k])))
+    a -= WT(s)
+    fail_unless(failed, "-=", lanes_are(a, $(k) => int64(v[k] + v[k] - s)))
+    a = v
+    a *= v
+    fail_unless(failed, "*=", lanes_are(a, $(k) => int64(v[k] * v[k])))
+    a /= v
+    fail_unless(failed, "/=", lanes_are(a, $(k) => int64(v[k] * v[k] / v[k])))
+    a = v
+    a *= s
+    fail_unless(failed, "*= s", lanes_are(a, $(k) => int64(v[k] * s)))
+    a /= s
+    fail_unless(failed, "/= s", lanes_are(a, $(k) => int64(v[k] * s / s)))
+    a = v
+    a &= WT(s)
+    fail_unless(failed, "&=", lanes_are(a, $(k) => int64(v[k] & s)))
+    a |= WT(three)
+    fail_unless(failed, "|=", lanes_are(a, $(k) => int64((v[k] & s) | three)))
+    a ^= v
+    fail_unless(failed, "^=", lanes_are(a, $(k) => int64(((v[k] & s) | three) ^ v[k])))
+    a = v
+    a <<= 3
+    fail_unless(failed, "<<=", lanes_are(a, $(k) => int64(v[k] << three)))
+    a >>= 2
+    fail_unless(failed, ">>=", lanes_are(a, $(k) => int64((v[k] << three) >> two)))
+    let c := v
+    fail_unless(failed, "clone", c == v)
+    return <- failed
+}
+
+[never_inline]
+def private wide_swizzle_failures(v8 : vfloat8; v16 : vint16; f4 : float4;
+                                  u4 : uint4) : array<string> {
+    var failed : array<string>
+    fail_unless(failed, "8 lanes reversed", lanes_near(v8.s76543210, 0.0, $(k) => v8[7 - k]))
+    fail_unless(failed, "float4 twice", lanes_near(f4.s01230123, 0.0, $(k) => f4[k & 3]))
+    fail_unless(failed, "float4 to 16 lanes",
+        lanes_near(f4.s0123321001233210, 0.0, $(k) => (k & 4) == 0 ? f4[k & 3] : f4[3 - (k & 3)]))
+    fail_unless(failed, "8 lanes off the half", lanes_are(v16.s456789ab, $(k) => int64(v16[k + 4])))
+    fail_unless(failed, "16 lanes reversed",
+        lanes_are(v16.sfedcba9876543210, $(k) => int64(v16[15 - k])))
+    fail_unless(failed, "8 lanes to 16", lanes_near(v8.s0011223344556677, 0.0, $(k) => v8[k / 2]))
+    fail_unless(failed, "uint4 to 8 lanes", lanes_are(u4.s33221100, $(k) => int64(u4[3 - k / 2])))
+    fail_unless(failed, "a call result reversed",
+        lanes_near(make_f8(10.0).s76543210, 0.0, $(k) => 17.0 - float(k)))
+    var w16 = v16
+    fail_unless(failed, "in order from lane 1", lanes_are(w16.s12345678, $(k) => int64(v16[k + 1])))
+    fail_unless(failed, "in order from lane 7", lanes_are(w16.s789abcde, $(k) => int64(v16[k + 7])))
+    fail_unless(failed, "all 16 lanes in order", w16.s0123456789abcdef == v16)
+    let w8 = v8
+    fail_unless(failed, "all 8 lanes in order", w8.s01234567 == v8)
+    w16.s456789ab = vint8(-1)
+    fail_unless(failed, "8 lanes stored at lane 4",
+        lanes_are(w16, $(k) => (k >= 4 && k < 12) ? -1l : int64(v16[k])))
+    let p3 = float3(f4.x, f4.y, f4.z)
+    fail_unless(failed, "a C++ alias vector to 8 lanes",
+        lanes_near(doubleSamplePoint3(p3).s01201201, 0.0, $(k) => p3[k % 3] * 2.0))
+    return <- failed
+}
+
+[test(description = "A wide vector and a scalar of its lane type multiply and divide in both orders, unary plus yields the vector, and every compound assignment - += -= *= /=, by a vector and by a scalar, &= |= ^= <<= >>= on integer lanes - changes the wide variable lane by lane; under the JIT the workers are compiled.")]
+def test_wide_scalar_and_compound_forms(t : T?) {
+    var f8 : vfloat8
+    var f16 : vfloat16
+    var i8 : vint8
+    var i16 : vint16
+    var u8 : vuint8
+    var u16 : vuint16
+    for (k in range(16)) {
+        f16[k] = float(k) * 0.75 + 1.5
+        i16[k] = k * 37 - 311
+        u16[k] = uint(k) * 0x01010101u + 7u
+    }
+    for (k in range(8)) {
+        f8[k] = f16[k + 5]
+        i8[k] = i16[k + 5]
+        u8[k] = u16[k + 5]
+    }
+    let failedF8 <- wide_float_form_failures(f8, 2.5)
+    t |> equal(length(failedF8), 0, "vfloat8: {failedF8}")
+    let failedF16 <- wide_float_form_failures(f16, 2.5)
+    t |> equal(length(failedF16), 0, "vfloat16: {failedF16}")
+    let failedI8 <- wide_integer_form_failures(i8, 5, 2, 3)
+    t |> equal(length(failedI8), 0, "vint8: {failedI8}")
+    let failedI16 <- wide_integer_form_failures(i16, 5, 2, 3)
+    t |> equal(length(failedI16), 0, "vint16: {failedI16}")
+    let failedU8 <- wide_integer_form_failures(u8, 5u, 2u, 3u)
+    t |> equal(length(failedU8), 0, "vuint8: {failedU8}")
+    let failedU16 <- wide_integer_form_failures(u16, 5u, 2u, 3u)
+    t |> equal(length(failedU16), 0, "vuint16: {failedU16}")
+    if (jit_enabled()) {
+        t |> success(is_jit_function(
+            @@ < (v : vfloat8; s : float) : array<string> > wide_float_form_failures),
+            "wide_float_form_failures of vfloat8 is compiled")
+        t |> success(is_jit_function(
+            @@ < (v : vint16; s, two, three : int) : array<string> > wide_integer_form_failures),
+            "wide_integer_form_failures of vint16 is compiled")
+        t |> success(is_jit_function(
+            @@ < (v : vuint8; s, two, three : uint) : array<string> > wide_integer_form_failures),
+            "wide_integer_form_failures of vuint8 is compiled")
+        t |> success(is_jit_function(
+            @@ < (v : vfloat16; s : float) : array<string> > wide_float_form_failures),
+            "wide_float_form_failures of vfloat16 is compiled")
+        t |> success(is_jit_function(
+            @@ < (v : vint8; s, two, three : int) : array<string> > wide_integer_form_failures),
+            "wide_integer_form_failures of vint8 is compiled")
+        t |> success(is_jit_function(
+            @@ < (v : vuint16; s, two, three : uint) : array<string> > wide_integer_form_failures),
+            "wide_integer_form_failures of vuint16 is compiled")
+    }
+}
+
+[never_inline]
+def private divide_by_scalar(v : vint8; s : int) : vint8 => v / s
+
+[never_inline]
+def private divide_scalar_by(s : int; v : vint8) : vint8 => s / v
+
+[never_inline]
+def private divide_in_place(v, d : vint8) : vint8 {
+    var r = v
+    r /= d
+    return r
+}
+
+[never_inline]
+def private divide_in_place_by_scalar(v : vint8; s : int) : vint8 {
+    var r = v
+    r /= s
+    return r
+}
+
+[test(description = "An integer wide division by a zero scalar, of a scalar by a wide vector with a zero lane, a compound /= by a zero lane or a zero scalar, and INT_MIN / -1 by a scalar each panic with the message the vector by vector division gives, in compiled code too, and also when the quotient is not used.")]
+def test_wide_scalar_division_panics(t : T?) {
+    g_wide_pick = 0
+    let zero = g_wide_pick
+    let byScalar = panic_text() $ {
+        g_wide_calls = divide_by_scalar(vint8(8), zero)[0]
+    }
+    t |> success(find(byScalar, "division by zero") >= 0, "v / 0: {byScalar}")
+    let byLane = panic_text() $ {
+        g_wide_calls = divide_scalar_by(8, vint8(zero))[0]
+    }
+    t |> success(find(byLane, "division by zero") >= 0, "s / a zero lane: {byLane}")
+    let setByLane = panic_text() $ {
+        g_wide_calls = divide_in_place(vint8(8), vint8(zero))[0]
+    }
+    t |> success(find(setByLane, "division by zero") >= 0, "v /= a zero lane: {setByLane}")
+    let setByScalar = panic_text() $ {
+        g_wide_calls = divide_in_place_by_scalar(vint8(8), zero)[0]
+    }
+    t |> success(find(setByScalar, "division by zero") >= 0, "v /= 0: {setByScalar}")
+    let overflow = panic_text() $ {
+        g_wide_calls = divide_by_scalar(vint8(-2147483647) - vint8(1), zero - 1)[0]
+    }
+    t |> success(find(overflow, "division overflow") >= 0, "INT_MIN / -1: {overflow}")
+    let unused = panic_text() $ {
+        var _unused = vint8(8) / zero
+    }
+    t |> success(find(unused, "division by zero") >= 0, "an unused v / 0: {unused}")
+    let unusedLane = panic_text() $ {
+        var _unused = 8 / vint8(zero)
+    }
+    t |> success(find(unusedLane, "division by zero") >= 0, "an unused s / v: {unusedLane}")
+    if (jit_enabled()) {
+        t |> success(is_jit_function(@@divide_by_scalar), "divide_by_scalar is compiled")
+        t |> success(is_jit_function(@@divide_scalar_by), "divide_scalar_by is compiled")
+        t |> success(is_jit_function(@@divide_in_place), "divide_in_place is compiled")
+        t |> success(is_jit_function(@@divide_in_place_by_scalar),
+                     "divide_in_place_by_scalar is compiled")
+    }
+}
+
+[test(description = "A swizzle that yields 8 or 16 lanes of 32 bits is a wide vector, from a wide source in any lane order, from a float4 or a uint4, from a call result, and from a vector a C++ alias type returns.")]
+def test_wide_swizzle_to_wide(t : T?) {
+    var v8 : vfloat8
+    var v16 : vint16
+    fill_f(v8, 1.0)
+    fill_i(v16, 100)
+    let failed <- wide_swizzle_failures(v8, v16, float4(1, 2, 3, 4),
+        uint4(5u, 6u, 7u, 0xfffffff8u))
+    t |> equal(length(failed), 0, "{failed}")
+    if (jit_enabled()) {
+        t |> success(is_jit_function(@@wide_swizzle_failures), "wide_swizzle_failures is compiled")
+    }
+}

@@ -211,6 +211,8 @@ namespace das
         SimNode * sv_makeCopy(const LineInfo & at, ExpressionPtr lE, ExpressionPtr rE);
         SimNode * sv_makeMove(const LineInfo & at, ExpressionPtr lE, ExpressionPtr rE);
         SimNode_CallBase * sv_simulateCall(const FunctionPtr & func, const ExprLooksLikeCall * expr, SimNode_CallBase * pCall);
+        void sv_setOperatorArguments(SimNode_CallBase * pCall, const FunctionPtr & func, const LineInfo & at,
+            SimNode * first, SimNode * second);
         SimNode * sv_trySimulate(const Expression * expr, uint32_t extraOffset, const TypeDeclPtr & r2vType);
         SimNode * sv_trySimulate_Var(const ExprVar * expr, uint32_t extraOffset, const TypeDeclPtr & r2vType);
         SimNode * sv_trySimulate_Cast(const ExprCast * expr, uint32_t extraOffset, const TypeDeclPtr & r2vType);
@@ -2419,8 +2421,11 @@ namespace das
             bool seq = TypeDecl::isSequencialMask(expr->fields);
             if (seq && expr->value->type->ref) {
                 setE(expr, sv_trySimulate(expr, 0, expr->type));
-            } else if ( expr->type->isWideVectorType() ) {
+            } else if ( expr->type->isWideVectorType() && expr->value->type->isWideVectorType() ) {
                 setE(expr, context.code->makeNode<SimNode_SwizzleWideToWide>(at, getE(expr->value),
+                    expr->fields.data(), uint8_t(expr->fields.size())));
+            } else if ( expr->type->isWideVectorType() ) {
+                setE(expr, context.code->makeNode<SimNode_SwizzleVecToWide>(at, getE(expr->value),
                     expr->fields.data(), uint8_t(expr->fields.size())));
             } else if ( expr->value->type->isWideVectorType() ) {
                 setE(expr, context.code->makeNode<SimNode_SwizzleWide>(at, getE(expr->value),
@@ -2792,6 +2797,20 @@ namespace das
         }
     }
 
+    // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-operations
+    void SimulateVisitor::sv_setOperatorArguments(SimNode_CallBase * pCall, const FunctionPtr & func,
+            const LineInfo & at, SimNode * first, SimNode * second) {
+        uint32_t operands = second ? 2 : 1;
+        uint32_t total = max(operands, uint32_t(func->arguments.size()));
+        pCall->arguments = (SimNode **) context.code->allocate(total * sizeof(SimNode *));
+        pCall->nArguments = total;
+        pCall->arguments[0] = first;
+        if ( second ) pCall->arguments[1] = second;
+        for ( uint32_t ai=operands; ai!=total; ++ai ) {
+            pCall->arguments[ai] = context.code->makeNode<SimNode_ConstValue>(at, v_zero());
+        }
+    }
+
     void SimulateVisitor::visit(const ExprOp1 * expr) {
         const auto &at = expr->at;
         vector<ExpressionPtr> sarguments = { expr->subexpr };
@@ -2804,9 +2823,7 @@ namespace das
             auto pCall = static_cast<SimNode_CallBase *>(expr->func->makeSimNode(context, sarguments));
             pCall->debugInfo = at;
             pCall->fnPtr = programFunction(context, expr->func);
-            pCall->arguments = (SimNode **) context.code->allocate(1 * sizeof(SimNode *));
-            pCall->nArguments = 1;
-            pCall->arguments[0] = getE(expr->subexpr);
+            sv_setOperatorArguments(pCall, expr->func, at, getE(expr->subexpr), nullptr);
             pCall->cmresEval = context.code->makeNode<SimNode_GetLocal>(at, expr->stackTop);
             setE(expr, pCall);
         }
@@ -2865,10 +2882,7 @@ namespace das
             auto pCall = static_cast<SimNode_CallBase *>(expr->func->makeSimNode(context, sarguments));
             pCall->debugInfo = at;
             pCall->fnPtr = programFunction(context, expr->func);
-            pCall->arguments = (SimNode **) context.code->allocate(2 * sizeof(SimNode *));
-            pCall->nArguments = 2;
-            pCall->arguments[0] = getE(expr->left);
-            pCall->arguments[1] = getE(expr->right);
+            sv_setOperatorArguments(pCall, expr->func, at, getE(expr->left), getE(expr->right));
             pCall->cmresEval = context.code->makeNode<SimNode_GetLocal>(at, expr->stackTop);
             setE(expr, pCall);
         }

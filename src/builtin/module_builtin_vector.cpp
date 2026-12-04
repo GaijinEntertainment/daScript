@@ -215,11 +215,39 @@ namespace das
         // scalar float16 — numeric + ordered comparisons
         addFunctionNumeric<float16_t>(*this,lib);
         addFunctionOrdered<float16_t>(*this,lib);
-        addFunctionWide<vfloat8,float>(*this,lib);
-        addFunctionWide<vfloat16,float>(*this,lib);
-        addFunctionWide<vint8,int32_t>(*this,lib);
-        addFunctionWide<vint16,int32_t>(*this,lib);
-        addFunctionWide<vuint8,uint32_t>(*this,lib);
-        addFunctionWide<vuint16,uint32_t>(*this,lib);
+        // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-operations
+#define ADD_WIDE_OP(VT, ET, FORM, OP, NAME, EFFECTS, FIRST, SECOND) \
+        addExternInline<DAS_BIND_FUN((FORM<VT,WideLanes<ET>::OP>))>(*this, lib, NAME, SideEffects::EFFECTS, \
+            #FORM "<" #VT ",WideLanes<" #ET ">::" #OP ">")->args({FIRST, SECOND, "context", "at"})
+#define ADD_WIDE_VS(VT, ET, OP, NAME)      ADD_WIDE_OP(VT, ET, wide_op_scalar, OP, NAME, none, "a", "s")
+#define ADD_WIDE_SV(VT, ET, OP, NAME)      ADD_WIDE_OP(VT, ET, wide_scalar_op, OP, NAME, none, "s", "b")
+#define ADD_WIDE_SET(VT, ET, OP, NAME)     ADD_WIDE_OP(VT, ET, wide_set_op, OP, NAME, modifyArgument, "a", "b")
+#define ADD_WIDE_SET_S(VT, ET, OP, NAME)   ADD_WIDE_OP(VT, ET, wide_set_op_scalar, OP, NAME, modifyArgument, "a", "s")
+#define ADD_WIDE_OPS(VT, ET) \
+        addFunctionWide<VT,ET>(*this,lib); \
+        ADD_WIDE_VS(VT, ET, Mul, "*"); \
+        ADD_WIDE_SV(VT, ET, Mul, "*"); \
+        divisionMayRaise<VT>(ADD_WIDE_VS(VT, ET, Div, "/")); \
+        divisionMayRaise<VT>(ADD_WIDE_SV(VT, ET, Div, "/")); \
+        ADD_WIDE_SET(VT, ET, Add, "+="); \
+        ADD_WIDE_SET(VT, ET, Sub, "-="); \
+        ADD_WIDE_SET(VT, ET, Mul, "*="); \
+        divisionMayRaise<VT>(ADD_WIDE_SET(VT, ET, Div, "/=")); \
+        ADD_WIDE_SET_S(VT, ET, Mul, "*="); \
+        divisionMayRaise<VT>(ADD_WIDE_SET_S(VT, ET, Div, "/=")); \
+        addExternInline<DAS_BIND_FUN((wide_bits<VT,VT>))>(*this, lib, "+", SideEffects::none, \
+            "wide_bits<" #VT "," #VT ">")->arg("a");
+        ADD_WIDE_OPS(vfloat8, float)
+        ADD_WIDE_OPS(vfloat16, float)
+        ADD_WIDE_OPS(vint8, int32_t)
+        ADD_WIDE_OPS(vint16, int32_t)
+        ADD_WIDE_OPS(vuint8, uint32_t)
+        ADD_WIDE_OPS(vuint16, uint32_t)
+#undef ADD_WIDE_OPS
+#undef ADD_WIDE_SET_S
+#undef ADD_WIDE_SET
+#undef ADD_WIDE_SV
+#undef ADD_WIDE_VS
+#undef ADD_WIDE_OP
     }
 }

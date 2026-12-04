@@ -46,7 +46,8 @@ is one C++ template, bound once per wide type:
   `das_sv_cvt_sat` widen from and narrow to the small-lane vectors. A conversion between
   lane types is `wide_map1` over `quarter_int_to_float` and its three siblings, which the
   4-lane interpreter nodes call too.
-- **Bit operators** `& | ^ << >>` are the `das_sv_*` templates the small-lane vectors use.
+- **Bit operators** `& | ^ << >>` and their compound forms are the `das_sv_*` templates the
+  small-lane vectors use.
 
 Two forms are das code over those: a per-lane list of scalars of mixed types is a generic in
 `daslib/builtin.das` that casts each scalar and calls the lane constructor, as `float4` does,

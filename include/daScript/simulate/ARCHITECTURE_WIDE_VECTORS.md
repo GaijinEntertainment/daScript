@@ -18,8 +18,8 @@ C++ function bound through the interop templates takes and returns one through `
 
 They are vectors for the dimension helpers: `isVectorType()` is true, `getVectorDim()`
 answers 8 or 16, `getVectorBaseType()` answers the lane type, and a lane sits at
-`index * 4`. `hasVectorType` stops at 4 lanes, so a swizzle does not produce a wide vector
-through it; the one exception, a half of a 16-lane vector, is in `#wide-operations`. They are
+`index * 4`. `hasVectorType` answers yes for 8 and 16 lanes of `float`, `int` and `uint`, so a
+swizzle that yields that many lanes is a wide vector (`#wide-operations`). They are
 constructor types (`isCtorType`), so an alias of one is a constructor for it.
 
 Their alignment is 16, not 32 or 64. The heap, the globals block, a stack frame and the
@@ -154,11 +154,12 @@ function's code node.
 
 ## Wide operations {#wide-operations}
 
-The operators and the lane constructors over a wide vector are nodes of their own, because
-the policy nodes behind every other builtin go through `cast<T>` and `eval`. They live with
-the functions they serve: the operators in `src/builtin/module_builtin_vector.cpp`, the
-constructors in `src/builtin/module_builtin_vector_ctor.cpp`. Every other builtin over a wide
-vector is a bound C++ function (`ARCHITECTURE_WIDE_EXTERNS.md#wide-externs`).
+The vector by vector operators and the lane constructors over a wide vector are nodes of
+their own, because the policy nodes behind every other builtin go through `cast<T>` and
+`eval`. They live with the functions they serve: the operators in
+`src/builtin/module_builtin_vector.cpp`, the constructors in `module_builtin_vector_ctor.cpp`.
+Every other builtin over a wide vector is a bound C++ function
+(`ARCHITECTURE_WIDE_EXTERNS.md#wide-externs`).
 
 - `+ - * /` are `SimNode_WideAdd` and its three siblings. Each evaluates its left side
   straight into `dst`, its right side into a buffer, and then works lane by lane in `dst`.
@@ -180,17 +181,23 @@ it is allowed only to a type of the same size, where `SimNode_ReinterpretSlot` f
 `evalTo`; a value of another size is a compile error, because the two sides travel on
 different rails. `RefFolding` keeps the `ExprRef2Value` of a wide operand outside the cast.
 
-A swizzle of a wide vector yields at most four lanes, with one exception: the low or the high
-half of a 16-lane vector - `.lo`, `.hi`, or the same eight lanes written as digits - is the
-8-lane wide vector of the same lane type (`isWideHalfSwizzle` in `src/ast/ast_infer_type.cpp`).
-Any other swizzle that yields eight or sixteen lanes of 32 bits is a compile error.
+A swizzle that yields eight or sixteen lanes of 32 bits is the wide vector of that lane type,
+whatever its source: `.lo` of a 16-lane vector, a reversed 8-lane one, a `float4` repeated
+twice (`TypeDecl::hasVectorType`). A swizzle of a wide vector to four lanes or fewer is the
+4-lane type.
 
 A sequential swizzle of an lvalue (`.x`, `.s7`, `.lo`, `.hi`) is an offset from the value's
-address, as on any vector, and can be stored into; a half of a 16-lane lvalue is read by value
-through `SimNode_Ref2ValueWide` like any other wide place. Every other swizzle - lanes out of
+address, as on any vector, and can be stored into; a wide result is such a place only when it
+starts at a multiple of four lanes, where it is aligned to 16. Every other swizzle - lanes out of
 order, or a source that is not an lvalue - puts the source into a buffer: `SimNode_SwizzleWide`
 hands the picked lanes back in a `vec4f`, and `SimNode_SwizzleWideToWide` writes a wide result
-to `dst`.
+to `dst`; `SimNode_SwizzleVecToWide` does that from a source that fits a `vec4f`.
+
+The vector-scalar operators, unary plus and the compound assignments are bound C++ functions
+over the same lane arithmetic (`wide_op_scalar`, `wide_set_op` and their two siblings in
+`sim_policy.h`). An operator that is a bound function has only its operands in the AST, so the
+interpreter (`sv_setOperatorArguments`) and the AOT emitter (`writeOperatorFakeArguments`) add the
+context and line arguments such a function declares after them.
 
 The lane arithmetic is `WideLanes<ET>` (`sim_policy.h`). Signed lanes add, subtract, multiply and negate
 through `uint32_t`, so they wrap. An integer division checks every lane before it divides any:
