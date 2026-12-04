@@ -2916,7 +2916,7 @@ namespace das
             // table key machinery (runtime_table.cpp, jit_abi.h, daScriptC.cpp) has no rows
             // for them; rejecting here makes it a clean compile error instead of a throw
             return false;
-        } else if ( isWorkhorseType() ) {
+        } else if ( isWorkhorseType() || isWideVectorType() ) {
             return true;
         } else if ( baseType==Type::tHandle && annotation->isRefType()==false ) {
             return true;

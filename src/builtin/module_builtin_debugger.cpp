@@ -1181,6 +1181,39 @@ namespace debugger {
         context.throw_error_at(at, "%s", message);
     }
 
+    // include/daScript/simulate/ARCHITECTURE_WIDE_SERVICES.md#wide-pinvoke
+    struct PinvokeLayout {
+        vec4f   slots[DAS_MAX_FUNCTION_ARGUMENTS];
+        vec4f * args = nullptr;
+        static int passedSlots ( TypeInfo ** passed, int index ) {
+            return passed && passed[index] ? passed[index]->getArgumentSlots() : 1;
+        }
+        string fill ( TypeInfo ** passed, vec4f * userArgs, int nUserArgs, SimFunction * simFn ) {
+            FuncInfo * info = simFn->debugInfo;
+            args = userArgs;
+            bool wide = simFn->wide;
+            for ( int i=0; i!=nUserArgs && !wide; ++i ) wide = passedSlots(passed, i)!=1;
+            if ( !wide ) return string();
+            if ( !knowsArgumentSlots(simFn) ) return "the context keeps no type info for a call with a wide vector";
+            int total = 0;
+            for ( int i=0; i!=nUserArgs; ++i ) {
+                int takes = info->fields[i]->getArgumentSlots();
+                if ( takes!=passedSlots(passed, i) ) {
+                    return string("argument ") + info->fields[i]->name + " takes a value of another width than the one passed";
+                }
+                if ( total+takes>DAS_MAX_FUNCTION_ARGUMENTS ) return "takes too many arguments";
+                if ( takes==1 ) {
+                    slots[total] = userArgs[i];
+                } else {
+                    memcpy(slots+total, cast<char *>::to(userArgs[i]), takes*sizeof(vec4f));
+                }
+                total += takes;
+            }
+            args = slots;
+            return string();
+        }
+    };
+
     static bool pinvoke_named ( Context & context, SimNode_CallBase * call, vec4f * args, vec4f & res, bool tryLock ) {
         auto invCtx = cast<Context *>::to(args[0]);
         if ( !invCtx ) context.throw_error_at(call->debugInfo, "pinvoke with null context");
@@ -1209,9 +1242,11 @@ namespace debugger {
                     + " arguments, but " + to_string(call->nArguments-2) + " provided";
                 return;
             }
-            if ( simFn->wide ) {
+            PinvokeLayout layout;
+            string mismatch = layout.fill(call->types ? call->types+2 : nullptr, args+2, call->nArguments-2, simFn);
+            if ( !mismatch.empty() ) {
                 exAt = call->debugInfo;
-                exText = string("pinvoke '") + fn + "' takes or returns a wide vector";
+                exText = string("pinvoke '") + fn + "', " + mismatch;
                 return;
             }
             invCtx->exception = nullptr;
@@ -1219,11 +1254,11 @@ namespace debugger {
                 StackAllocator sharedStack(8*1024);
                 SharedStackGuard guard(*invCtx, sharedStack);
                 invCtx->runWithCatch([&](){
-                    res = invCtx->callOrFastcall(simFn, args+2, &call->debugInfo);
+                    res = callDroppingWideResult(*invCtx, simFn, layout.args, &call->debugInfo);
                 });
             } else {
                 invCtx->runWithCatch([&](){
-                    res = invCtx->callOrFastcall(simFn, args+2, &call->debugInfo);
+                    res = callDroppingWideResult(*invCtx, simFn, layout.args, &call->debugInfo);
                 });
             }
             if ( invCtx->exception ) {
@@ -1254,7 +1289,7 @@ namespace debugger {
         return cast<bool>::from(pinvoke_named(context, call, args, res, true));
     }
 
-    vec4f pinvoke_impl2_core ( Context & context, SimNode_CallBase * call, vec4f * args, int32_t nUserArgs ) {
+    vec4f pinvoke_impl2_core ( Context & context, SimNode_CallBase * call, vec4f * args, int32_t nUserArgs, TypeInfo ** passed ) {
         auto invCtx = cast<Context *>::to(args[0]);
         if ( !invCtx ) context.throw_error_at(call->debugInfo, "pinvoke with null context");
         auto fn = cast<Func>::to(args[1]);
@@ -1263,7 +1298,12 @@ namespace debugger {
         if ( !invCtx->contextMutex ) context.throw_error_at(call->debugInfo,"threadlock_context is not set");
         if ( simFn->debugInfo->count!=uint32_t(nUserArgs) ) context.throw_error_at(call->debugInfo,
             "pinvoke function expects %u arguments, but %u provided", simFn->debugInfo->count, nUserArgs);
-        if ( simFn->wide ) context.throw_error_at(call->debugInfo, "pinvoke function takes or returns a wide vector");
+        PinvokeLayout layout;
+        string mismatch = layout.fill(passed, args+2, nUserArgs, simFn);
+        if ( !mismatch.empty() ) {
+            mismatch = "pinvoke function, " + mismatch;
+            throw_pinvoke_error(context, call->debugInfo, mismatch);
+        }
         vec4f res = v_zero();
         LineInfo exAt;
         string exText;
@@ -1273,11 +1313,11 @@ namespace debugger {
                 StackAllocator sharedStack(8*1024);
                 SharedStackGuard guard(*invCtx, sharedStack);
                 invCtx->runWithCatch([&](){
-                    res = invCtx->callOrFastcall(simFn, args+2, &call->debugInfo);
+                    res = callDroppingWideResult(*invCtx, simFn, layout.args, &call->debugInfo);
                 });
             } else {
                 invCtx->runWithCatch([&](){
-                    res = invCtx->callOrFastcall(simFn, args+2, &call->debugInfo);
+                    res = callDroppingWideResult(*invCtx, simFn, layout.args, &call->debugInfo);
                 });
             }
             if ( invCtx->exception ) {
@@ -1290,7 +1330,7 @@ namespace debugger {
     }
 
     vec4f pinvoke_impl2 ( Context & context, SimNode_CallBase * call, vec4f * args ) {
-        return pinvoke_impl2_core(context, call, args, call->nArguments - 2);
+        return pinvoke_impl2_core(context, call, args, call->nArguments - 2, call->types ? call->types+2 : nullptr);
     }
 
     vec4f pinvoke_impl3 ( Context & context, SimNode_CallBase * call, vec4f * args ) {
@@ -1303,7 +1343,12 @@ namespace debugger {
         if ( !simFn ) context.throw_error_at(call->debugInfo, "pinvoke can't find function #%p", (void*)simFn);
         if ( simFn->debugInfo->count!=uint32_t(call->nArguments-1) ) context.throw_error_at(call->debugInfo,
             "pinvoke function expects %u arguments, but %u provided", simFn->debugInfo->count, call->nArguments-2);
-        if ( simFn->wide ) context.throw_error_at(call->debugInfo, "pinvoke function takes or returns a wide vector");
+        PinvokeLayout layout;
+        string mismatch = layout.fill(call->types ? call->types+1 : nullptr, args+1, call->nArguments-1, simFn);
+        if ( !mismatch.empty() ) {
+            mismatch = "pinvoke function, " + mismatch;
+            throw_pinvoke_error(context, call->debugInfo, mismatch);
+        }
         if ( !invCtx->contextMutex ) context.throw_error_at(call->debugInfo,"threadlock_context is not set");
         vec4f res = v_zero();
         LineInfo exAt;
@@ -1314,11 +1359,11 @@ namespace debugger {
                 StackAllocator sharedStack(8*1024);
                 SharedStackGuard guard(*invCtx, sharedStack);
                 invCtx->runWithCatch([&](){
-                    res = invCtx->callOrFastcall(simFn, args+1, &call->debugInfo);
+                    res = callDroppingWideResult(*invCtx, simFn, layout.args, &call->debugInfo);
                 });
             } else {
                 invCtx->runWithCatch([&](){
-                    res = invCtx->callOrFastcall(simFn, args+1, &call->debugInfo);
+                    res = callDroppingWideResult(*invCtx, simFn, layout.args, &call->debugInfo);
                 });
             }
             if ( invCtx->exception ) {
@@ -1681,7 +1726,7 @@ namespace das
                 for ( int32_t ai=2, ais=call->nArguments; ai!=ais; ++ai ) {
                     args2[ai + 1] = args[ai];
                 }
-                auto result = pinvoke_impl2_core(context, call, args2, call->nArguments - 1);
+                auto result = pinvoke_impl2_core(context, call, args2, call->nArguments - 1, nullptr);
                 g_DebugAgentMutex.unlock();
                 return result;
             }
@@ -1737,7 +1782,7 @@ namespace das
         for ( int32_t ai=2, ais=call->nArguments; ai!=ais; ++ai ) {
             args2[ai + 1] = args[ai];
         }
-        auto result = pinvoke_impl2_core(context, call, args2, call->nArguments - 1);
+        auto result = pinvoke_impl2_core(context, call, args2, call->nArguments - 1, nullptr);
         g_DebugAgentMutex.unlock();
         return result;
     }
@@ -1997,95 +2042,95 @@ namespace das
                     ->args({"context","function_name"});
             // pinvoke
             addInterop<pinvoke_impl,void,vec4f,const char *>(*this,lib,"invoke_in_context",
-                SideEffects::worstDefault,"pinvoke_impl")->setNestsCompile()->unsafeOperation = true;
+                SideEffects::worstDefault,"pinvoke_impl")->takesWideAny()->setNestsCompile()->unsafeOperation = true;
             addInterop<pinvoke_impl,void,vec4f,const char *,vec4f>(*this,lib,"invoke_in_context",
-                SideEffects::worstDefault,"pinvoke_impl")->setNestsCompile()->unsafeOperation = true;
+                SideEffects::worstDefault,"pinvoke_impl")->takesWideAny()->setNestsCompile()->unsafeOperation = true;
             addInterop<pinvoke_impl,void,vec4f,const char *,vec4f,vec4f>(*this,lib,"invoke_in_context",
-                SideEffects::worstDefault,"pinvoke_impl")->setNestsCompile()->unsafeOperation = true;
+                SideEffects::worstDefault,"pinvoke_impl")->takesWideAny()->setNestsCompile()->unsafeOperation = true;
             addInterop<pinvoke_impl,void,vec4f,const char *,vec4f,vec4f,vec4f>(*this,lib,"invoke_in_context",
-                SideEffects::worstDefault,"pinvoke_impl")->setNestsCompile()->unsafeOperation = true;
+                SideEffects::worstDefault,"pinvoke_impl")->takesWideAny()->setNestsCompile()->unsafeOperation = true;
             addInterop<pinvoke_impl,void,vec4f,const char *,vec4f,vec4f,vec4f,vec4f>(*this,lib,"invoke_in_context",
-                SideEffects::worstDefault,"pinvoke_impl")->setNestsCompile()->unsafeOperation = true;
+                SideEffects::worstDefault,"pinvoke_impl")->takesWideAny()->setNestsCompile()->unsafeOperation = true;
             addInterop<pinvoke_impl,void,vec4f,const char *,vec4f,vec4f,vec4f,vec4f,vec4f>(*this,lib,"invoke_in_context",
-                SideEffects::worstDefault,"pinvoke_impl")->setNestsCompile()->unsafeOperation = true;
+                SideEffects::worstDefault,"pinvoke_impl")->takesWideAny()->setNestsCompile()->unsafeOperation = true;
             addInterop<pinvoke_impl,void,vec4f,const char *,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f>(*this,lib,"invoke_in_context",
-                SideEffects::worstDefault,"pinvoke_impl")->setNestsCompile()->unsafeOperation = true;
+                SideEffects::worstDefault,"pinvoke_impl")->takesWideAny()->setNestsCompile()->unsafeOperation = true;
             addInterop<pinvoke_impl,void,vec4f,const char *,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f>(*this,lib,"invoke_in_context",
-                SideEffects::worstDefault,"pinvoke_impl")->setNestsCompile()->unsafeOperation = true;
+                SideEffects::worstDefault,"pinvoke_impl")->takesWideAny()->setNestsCompile()->unsafeOperation = true;
             addInterop<pinvoke_impl,void,vec4f,const char *,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f>(*this,lib,"invoke_in_context",
-                SideEffects::worstDefault,"pinvoke_impl")->setNestsCompile()->unsafeOperation = true;
+                SideEffects::worstDefault,"pinvoke_impl")->takesWideAny()->setNestsCompile()->unsafeOperation = true;
             addInterop<pinvoke_impl,void,vec4f,const char *,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f>(*this,lib,"invoke_in_context",
-                SideEffects::worstDefault,"pinvoke_impl")->setNestsCompile()->unsafeOperation = true;
+                SideEffects::worstDefault,"pinvoke_impl")->takesWideAny()->setNestsCompile()->unsafeOperation = true;
             addInterop<pinvoke_impl,void,vec4f,const char *,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f>(*this,lib,"invoke_in_context",
-                SideEffects::worstDefault,"pinvoke_impl")->setNestsCompile()->unsafeOperation = true;
+                SideEffects::worstDefault,"pinvoke_impl")->takesWideAny()->setNestsCompile()->unsafeOperation = true;
             // pinvoke2
             addInterop<try_pinvoke_impl,bool,vec4f,const char *>(*this,lib,"try_invoke_in_context",
-                SideEffects::worstDefault,"try_pinvoke_impl")->setNestsCompile()->unsafeOperation = true;
+                SideEffects::worstDefault,"try_pinvoke_impl")->takesWideAny()->setNestsCompile()->unsafeOperation = true;
             addInterop<try_pinvoke_impl,bool,vec4f,const char *,vec4f>(*this,lib,"try_invoke_in_context",
-                SideEffects::worstDefault,"try_pinvoke_impl")->setNestsCompile()->unsafeOperation = true;
+                SideEffects::worstDefault,"try_pinvoke_impl")->takesWideAny()->setNestsCompile()->unsafeOperation = true;
             addInterop<try_pinvoke_impl,bool,vec4f,const char *,vec4f,vec4f>(*this,lib,"try_invoke_in_context",
-                SideEffects::worstDefault,"try_pinvoke_impl")->setNestsCompile()->unsafeOperation = true;
+                SideEffects::worstDefault,"try_pinvoke_impl")->takesWideAny()->setNestsCompile()->unsafeOperation = true;
             addInterop<try_pinvoke_impl,bool,vec4f,const char *,vec4f,vec4f,vec4f>(*this,lib,"try_invoke_in_context",
-                SideEffects::worstDefault,"try_pinvoke_impl")->setNestsCompile()->unsafeOperation = true;
+                SideEffects::worstDefault,"try_pinvoke_impl")->takesWideAny()->setNestsCompile()->unsafeOperation = true;
             addInterop<try_pinvoke_impl,bool,vec4f,const char *,vec4f,vec4f,vec4f,vec4f>(*this,lib,"try_invoke_in_context",
-                SideEffects::worstDefault,"try_pinvoke_impl")->setNestsCompile()->unsafeOperation = true;
+                SideEffects::worstDefault,"try_pinvoke_impl")->takesWideAny()->setNestsCompile()->unsafeOperation = true;
             addInterop<try_pinvoke_impl,bool,vec4f,const char *,vec4f,vec4f,vec4f,vec4f,vec4f>(*this,lib,"try_invoke_in_context",
-                SideEffects::worstDefault,"try_pinvoke_impl")->setNestsCompile()->unsafeOperation = true;
+                SideEffects::worstDefault,"try_pinvoke_impl")->takesWideAny()->setNestsCompile()->unsafeOperation = true;
             addInterop<try_pinvoke_impl,bool,vec4f,const char *,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f>(*this,lib,"try_invoke_in_context",
-                SideEffects::worstDefault,"try_pinvoke_impl")->setNestsCompile()->unsafeOperation = true;
+                SideEffects::worstDefault,"try_pinvoke_impl")->takesWideAny()->setNestsCompile()->unsafeOperation = true;
             addInterop<try_pinvoke_impl,bool,vec4f,const char *,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f>(*this,lib,"try_invoke_in_context",
-                SideEffects::worstDefault,"try_pinvoke_impl")->setNestsCompile()->unsafeOperation = true;
+                SideEffects::worstDefault,"try_pinvoke_impl")->takesWideAny()->setNestsCompile()->unsafeOperation = true;
             addInterop<try_pinvoke_impl,bool,vec4f,const char *,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f>(*this,lib,"try_invoke_in_context",
-                SideEffects::worstDefault,"try_pinvoke_impl")->setNestsCompile()->unsafeOperation = true;
+                SideEffects::worstDefault,"try_pinvoke_impl")->takesWideAny()->setNestsCompile()->unsafeOperation = true;
             addInterop<try_pinvoke_impl,bool,vec4f,const char *,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f>(*this,lib,"try_invoke_in_context",
-                SideEffects::worstDefault,"try_pinvoke_impl")->setNestsCompile()->unsafeOperation = true;
+                SideEffects::worstDefault,"try_pinvoke_impl")->takesWideAny()->setNestsCompile()->unsafeOperation = true;
             addInterop<try_pinvoke_impl,bool,vec4f,const char *,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f>(*this,lib,"try_invoke_in_context",
-                SideEffects::worstDefault,"try_pinvoke_impl")->setNestsCompile()->unsafeOperation = true;
+                SideEffects::worstDefault,"try_pinvoke_impl")->takesWideAny()->setNestsCompile()->unsafeOperation = true;
             addInterop<pinvoke_impl2,void,vec4f,Func>(*this,lib,"invoke_in_context",
-                SideEffects::worstDefault,"pinvoke_impl2")->setNestsCompile()->unsafeOperation = true;
+                SideEffects::worstDefault,"pinvoke_impl2")->takesWideAny()->setNestsCompile()->unsafeOperation = true;
             addInterop<pinvoke_impl2,void,vec4f,Func,vec4f>(*this,lib,"invoke_in_context",
-                SideEffects::worstDefault,"pinvoke_impl2")->setNestsCompile()->unsafeOperation = true;
+                SideEffects::worstDefault,"pinvoke_impl2")->takesWideAny()->setNestsCompile()->unsafeOperation = true;
             addInterop<pinvoke_impl2,void,vec4f,Func,vec4f,vec4f>(*this,lib,"invoke_in_context",
-                SideEffects::worstDefault,"pinvoke_impl2")->setNestsCompile()->unsafeOperation = true;
+                SideEffects::worstDefault,"pinvoke_impl2")->takesWideAny()->setNestsCompile()->unsafeOperation = true;
             addInterop<pinvoke_impl2,void,vec4f,Func,vec4f,vec4f,vec4f>(*this,lib,"invoke_in_context",
-                SideEffects::worstDefault,"pinvoke_impl2")->setNestsCompile()->unsafeOperation = true;
+                SideEffects::worstDefault,"pinvoke_impl2")->takesWideAny()->setNestsCompile()->unsafeOperation = true;
             addInterop<pinvoke_impl2,void,vec4f,Func,vec4f,vec4f,vec4f,vec4f>(*this,lib,"invoke_in_context",
-                SideEffects::worstDefault,"pinvoke_impl2")->setNestsCompile()->unsafeOperation = true;
+                SideEffects::worstDefault,"pinvoke_impl2")->takesWideAny()->setNestsCompile()->unsafeOperation = true;
             addInterop<pinvoke_impl2,void,vec4f,Func,vec4f,vec4f,vec4f,vec4f,vec4f>(*this,lib,"invoke_in_context",
-                SideEffects::worstDefault,"pinvoke_impl2")->setNestsCompile()->unsafeOperation = true;
+                SideEffects::worstDefault,"pinvoke_impl2")->takesWideAny()->setNestsCompile()->unsafeOperation = true;
             addInterop<pinvoke_impl2,void,vec4f,Func,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f>(*this,lib,"invoke_in_context",
-                SideEffects::worstDefault,"pinvoke_impl2")->setNestsCompile()->unsafeOperation = true;
+                SideEffects::worstDefault,"pinvoke_impl2")->takesWideAny()->setNestsCompile()->unsafeOperation = true;
             addInterop<pinvoke_impl2,void,vec4f,Func,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f>(*this,lib,"invoke_in_context",
-                SideEffects::worstDefault,"pinvoke_impl2")->setNestsCompile()->unsafeOperation = true;
+                SideEffects::worstDefault,"pinvoke_impl2")->takesWideAny()->setNestsCompile()->unsafeOperation = true;
             addInterop<pinvoke_impl2,void,vec4f,Func,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f>(*this,lib,"invoke_in_context",
-                SideEffects::worstDefault,"pinvoke_impl2")->setNestsCompile()->unsafeOperation = true;
+                SideEffects::worstDefault,"pinvoke_impl2")->takesWideAny()->setNestsCompile()->unsafeOperation = true;
             addInterop<pinvoke_impl2,void,vec4f,Func,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f>(*this,lib,"invoke_in_context",
-                SideEffects::worstDefault,"pinvoke_impl2")->setNestsCompile()->unsafeOperation = true;
+                SideEffects::worstDefault,"pinvoke_impl2")->takesWideAny()->setNestsCompile()->unsafeOperation = true;
             addInterop<pinvoke_impl2,void,vec4f,Func,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f>(*this,lib,"invoke_in_context",
-                SideEffects::worstDefault,"pinvoke_impl2")->setNestsCompile()->unsafeOperation = true;
+                SideEffects::worstDefault,"pinvoke_impl2")->takesWideAny()->setNestsCompile()->unsafeOperation = true;
             // pinvoke3
             addInterop<pinvoke_impl3,void,vec4f,Lambda>(*this,lib,"invoke_in_context",
-                SideEffects::worstDefault,"pinvoke_impl3")->setNestsCompile()->unsafeOperation = true;
+                SideEffects::worstDefault,"pinvoke_impl3")->takesWideAny()->setNestsCompile()->unsafeOperation = true;
             addInterop<pinvoke_impl3,void,vec4f,Lambda,vec4f>(*this,lib,"invoke_in_context",
-                SideEffects::worstDefault,"pinvoke_impl3")->setNestsCompile()->unsafeOperation = true;
+                SideEffects::worstDefault,"pinvoke_impl3")->takesWideAny()->setNestsCompile()->unsafeOperation = true;
             addInterop<pinvoke_impl3,void,vec4f,Lambda,vec4f,vec4f>(*this,lib,"invoke_in_context",
-                SideEffects::worstDefault,"pinvoke_impl3")->setNestsCompile()->unsafeOperation = true;
+                SideEffects::worstDefault,"pinvoke_impl3")->takesWideAny()->setNestsCompile()->unsafeOperation = true;
             addInterop<pinvoke_impl3,void,vec4f,Lambda,vec4f,vec4f,vec4f>(*this,lib,"invoke_in_context",
-                SideEffects::worstDefault,"pinvoke_impl3")->setNestsCompile()->unsafeOperation = true;
+                SideEffects::worstDefault,"pinvoke_impl3")->takesWideAny()->setNestsCompile()->unsafeOperation = true;
             addInterop<pinvoke_impl3,void,vec4f,Lambda,vec4f,vec4f,vec4f,vec4f>(*this,lib,"invoke_in_context",
-                SideEffects::worstDefault,"pinvoke_impl3")->setNestsCompile()->unsafeOperation = true;
+                SideEffects::worstDefault,"pinvoke_impl3")->takesWideAny()->setNestsCompile()->unsafeOperation = true;
             addInterop<pinvoke_impl3,void,vec4f,Lambda,vec4f,vec4f,vec4f,vec4f,vec4f>(*this,lib,"invoke_in_context",
-                SideEffects::worstDefault,"pinvoke_impl3")->setNestsCompile()->unsafeOperation = true;
+                SideEffects::worstDefault,"pinvoke_impl3")->takesWideAny()->setNestsCompile()->unsafeOperation = true;
             addInterop<pinvoke_impl3,void,vec4f,Lambda,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f>(*this,lib,"invoke_in_context",
-                SideEffects::worstDefault,"pinvoke_impl3")->setNestsCompile()->unsafeOperation = true;
+                SideEffects::worstDefault,"pinvoke_impl3")->takesWideAny()->setNestsCompile()->unsafeOperation = true;
             addInterop<pinvoke_impl3,void,vec4f,Lambda,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f>(*this,lib,"invoke_in_context",
-                SideEffects::worstDefault,"pinvoke_impl3")->setNestsCompile()->unsafeOperation = true;
+                SideEffects::worstDefault,"pinvoke_impl3")->takesWideAny()->setNestsCompile()->unsafeOperation = true;
             addInterop<pinvoke_impl3,void,vec4f,Lambda,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f>(*this,lib,"invoke_in_context",
-                SideEffects::worstDefault,"pinvoke_impl3")->setNestsCompile()->unsafeOperation = true;
+                SideEffects::worstDefault,"pinvoke_impl3")->takesWideAny()->setNestsCompile()->unsafeOperation = true;
             addInterop<pinvoke_impl3,void,vec4f,Lambda,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f>(*this,lib,"invoke_in_context",
-                SideEffects::worstDefault,"pinvoke_impl3")->setNestsCompile()->unsafeOperation = true;
+                SideEffects::worstDefault,"pinvoke_impl3")->takesWideAny()->setNestsCompile()->unsafeOperation = true;
             addInterop<pinvoke_impl3,void,vec4f,Lambda,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f,vec4f>(*this,lib,"invoke_in_context",
-                SideEffects::worstDefault,"pinvoke_impl3")->setNestsCompile()->unsafeOperation = true;
+                SideEffects::worstDefault,"pinvoke_impl3")->takesWideAny()->setNestsCompile()->unsafeOperation = true;
             // invoke debug agent function (local to da context)
             addInterop<invokeInDebugAgent,void,char *,char *>(*this,lib,"invoke_debug_agent_method",
                 SideEffects::worstDefault,"invokeInDebugAgent")->setNestsCompile()->unsafeOperation = true;

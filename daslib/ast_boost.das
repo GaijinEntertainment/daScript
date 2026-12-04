@@ -301,7 +301,8 @@ def peel_distinct(typ : TypeDeclPtr) : TypeDeclPtr const {
 def table_key_storage_base_type(keyT : TypeDeclPtr) : Type {
     //! The base type a table key is stored and hashed as: a distinct peels to its underlying type, a handled type to its value type.
     let storageT = peel_distinct(keyT)
-    return storageT.isWorkhorseType ? storageT.baseType : get_underlying_value_type(storageT).baseType
+    return storageT.baseType if (storageT.isWorkhorseType || storageT.isWideVectorType)
+    return get_underlying_value_type(storageT).baseType
 }
 
 def find_unique_function(mod : Module?; name : string; canfail : bool = false) {

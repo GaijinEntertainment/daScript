@@ -940,14 +940,17 @@ class public LlvmJitVisitor : AstVisitor {
     }
 
     [arch(at="../ARCHITECTURE_WIDE_VECTORS.md#wide-jit-values")]
-    def wide_temp(t : TypeDeclPtr; name : string) : LLVMOpaqueValue? {
+    def wide_temp_of(var t : LLVMOpaqueType?; name : string) : LLVMOpaqueValue? {
         var tmp : LLVMOpaqueValue?
         at_function_entry() {
-            tmp = LLVMBuildAlloca(g_builder, type_to_llvm_type(t), name)
+            tmp = LLVMBuildAlloca(g_builder, t, name)
             LLVMSetAlignment(tmp, 16u)
         }
         return tmp
     }
+
+    def wide_temp(t : TypeDeclPtr; name : string) : LLVMOpaqueValue? =>
+        wide_temp_of(type_to_llvm_type(t), name)
 
     def wide_spill(t : TypeDeclPtr; value : LLVMOpaqueValue?; name : string) : LLVMOpaqueValue? {
         var tmp = wide_temp(t, name)
@@ -2382,10 +2385,18 @@ class public LlvmJitVisitor : AstVisitor {
         LLVMPositionBuilderAtEnd(g_builder, check_end)
     }
 
+    [arch(at="../ARCHITECTURE_WIDE_VECTORS.md#wide-jit-builtins")]
+    def table_key_param(ttype : Type; key : LLVMOpaqueValue?) : LLVMOpaqueValue? {
+        return key if (!is_wide_base_type(ttype))
+        let tmp = wide_temp_of(base_type_to_llvm_type(ttype), "table_key")
+        LLVMBuildStore(g_builder, key, tmp)
+        return tmp
+    }
+
     def build_table_at_call(ttype : Type; tab : LLVMOpaqueValue?; key : LLVMOpaqueValue?; valueTypeSize : int, at : LineInfo) : LLVMOpaqueValue? {
         var params = fixed_array(
             tab,                                                        // table ptr
-            key,                                                        // key
+            table_key_param(ttype, key),                                // key
             types.ConstI32(uint64(valueTypeSize)),    // valueTypeSize
             get_context_param(),
             get_line_info_ptr(at)
@@ -2404,7 +2415,7 @@ class public LlvmJitVisitor : AstVisitor {
     def build_table_find_call(ttype : Type; tab : LLVMOpaqueValue?; key : LLVMOpaqueValue?; valueTypeSize : int) : LLVMOpaqueValue? {
         var params = fixed_array(
             tab,                                                        // table ptr
-            key,                                                        // key
+            table_key_param(ttype, key),                                // key
             types.ConstI32(uint64(valueTypeSize)),    // valueTypeSize
             get_context_param()
         )
@@ -6214,7 +6225,7 @@ class public LlvmJitVisitor : AstVisitor {
     def build_table_erase(ttype : Type; tab : LLVMOpaqueValue?; key : LLVMOpaqueValue?; valueTypeSize : int, at : LineInfo) : LLVMOpaqueValue? {
         var params = fixed_array(
             tab,                                                        // table ptr
-            key,                                                        // key
+            table_key_param(ttype, key),                                // key
             types.ConstI32(uint64(valueTypeSize)),    // valueTypeSize
             get_context_param(),
             get_line_info_ptr(at)

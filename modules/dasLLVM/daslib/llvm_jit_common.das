@@ -320,13 +320,17 @@ def private get_or_create_table_fn(llvm_module : LLVMOpaqueModule?; types : Prim
     return tab_fun
 }
 
+[arch(at = "../ARCHITECTURE_WIDE_VECTORS.md#wide-jit-builtins")]
+def table_key_llvm_type(t : Type; types : PrimitiveTypes?) : LLVMOpaqueType? =>
+    is_wide_base_type(t) ? types.LLVMVoidPtrType() : base_type_to_llvm_type(t)
+
 def public get_table_at(g_builder : LLVMOpaqueBuilder?; llvm_module : LLVMOpaqueModule?;
                         t : Type; var types : PrimitiveTypes?; link_name : string = "") {
     assume fn_ptr = get_jit_table_at(unsafe(reinterpret<int>(t)))
     // int32_t jit_table_at ( Table * tab, KeyType key, int32_t valueTypeSize, Context * context )
     assume at_type = LLVMFunctionType(types.t_int32,   // int32_t result
         fixed_array<LLVMTypeRef>(types.LLVMVoidPtrType(), // table ptr
-        base_type_to_llvm_type(t),                           // key
+        table_key_llvm_type(t, types),                       // key
         types.t_int32,                                    // valueTypeSize
         types.LLVMVoidPtrType(),                          // context
         types.LLVMVoidPtrType(),                          // at
@@ -351,7 +355,7 @@ def public get_table_find(g_builder : LLVMOpaqueBuilder?; llvm_module : LLVMOpaq
     // int32_t jit_table_find ( Table * tab, KeyType key, int32_t valueTypeSize, Context * context )
     let find_type = LLVMFunctionType(types.t_int32,   // int32_t result
             fixed_array<LLVMTypeRef>(types.LLVMVoidPtrType(),   // table ptr
-            base_type_to_llvm_type(t),                          // key
+            table_key_llvm_type(t, types),                      // key
             types.t_int32,                                    // valueTypeSize
             types.LLVMVoidPtrType()                 // context
             ))
@@ -440,7 +444,7 @@ def public get_table_erase(g_builder : LLVMOpaqueBuilder?; llvm_module : LLVMOpa
     // bool jit_table_erase ( Table * tab, KeyType key, int32_t valueTypeSize, Context * context, LineInfoArg * at )
     let erase_type = LLVMFunctionType(types.t_int1,                        // bool result
             fixed_array<LLVMTypeRef>(types.LLVMVoidPtrType(),   // table ptr
-            base_type_to_llvm_type(t),                          // key
+            table_key_llvm_type(t, types),                      // key
             types.t_int32,                                    // valueTypeSize
             types.LLVMVoidPtrType(),                          // context
             types.LLVMVoidPtrType()                           // at

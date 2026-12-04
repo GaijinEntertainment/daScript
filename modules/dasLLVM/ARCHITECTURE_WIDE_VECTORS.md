@@ -71,12 +71,12 @@ other side reads `TypeInfo::flag_wideValue`.
 
 ## A standalone exe marks its wide functions {#wide-jit-exe}
 
-The runtime refuses to call a function with a wide argument or result when it finds the callee
-by name - `invoke_in_context` and its family - because such a caller lays out one slot for each
-argument and passes no result pointer. The test is `SimFunction::wide`. A standalone exe builds
-its function records itself (`register_function`, `daslib/llvm_exe.das`), so for each function
-with a wide signature it also calls `jit_set_standalone_function_wide`, and the refusal holds in
-an exe as it does in the interpreter.
+A caller that finds its callee by name - `invoke_in_context` and its family - reads
+`SimFunction::wide` and, for such a callee, checks the callee's argument and result type info
+before the call (`include/daScript/simulate/ARCHITECTURE_WIDE_SERVICES.md`, repo root). A
+standalone exe builds its function records itself (`register_function`, `daslib/llvm_exe.das`)
+and gives them no such type info, so for each function with a wide signature it calls
+`jit_set_standalone_function_wide`, and the runtime refuses the call there with a panic.
 
 ## A builtin with a wide value by value is a call through pointers {#wide-jit-builtins}
 
@@ -86,7 +86,10 @@ wrapper takes each such argument as a pointer and writes a wide result through a
 first argument. `extern_fn_type` declares the wrapper that way, `build_call_params` spills each
 by-value wide argument to an aligned temp (`wide_spill`), and the call loads its result from a
 `wide_temp`. A builtin that takes a wide vector by reference is an ordinary call: the argument
-is a pointer.
+is a pointer. A table helper (`jit_table_at`, `jit_table_find`, `jit_table_erase`) takes a wide
+key by value, so its wrapper takes a pointer too: `table_key_llvm_type` declares the key
+parameter as one and `table_key_param` spills the key to an aligned temp. The three 8-lane key
+types share one helper and the three 16-lane types another; the helper reads bytes only.
 
 The intrinsic table is keyed by the function's name alone, and its rows are written for 4
 lanes. So `has_intrinsic` answers no for every call with a wide signature except a constructor

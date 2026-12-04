@@ -244,6 +244,12 @@ namespace detail {
         case Type::tString:         return detail::TableWrap<decltype(TAB_FUN<char *>), TAB_FUN<char *>>::GETTER(); \
         case Type::tDouble:         return detail::TableWrap<decltype(TAB_FUN<double>), TAB_FUN<double>>::GETTER(); \
         case Type::tPointer:        return detail::TableWrap<decltype(TAB_FUN<void *>), TAB_FUN<void *>>::GETTER(); \
+        case Type::tVFloat8: \
+        case Type::tVInt8: \
+        case Type::tVUInt8:         return detail::TableWrap<decltype(TAB_FUN<vuint8>), TAB_FUN<vuint8>>::GETTER(); \
+        case Type::tVFloat16: \
+        case Type::tVInt16: \
+        case Type::tVUInt16:        return detail::TableWrap<decltype(TAB_FUN<vuint16>), TAB_FUN<vuint16>>::GETTER(); \
         default:                    context->throw_error_at(at, "unsupported key type %s", das_to_string(Type(baseType)).c_str() ); \
     } \
     return nullptr;

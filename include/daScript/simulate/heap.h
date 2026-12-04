@@ -577,6 +577,20 @@ namespace das {
             }
         }
 
+        // include/daScript/simulate/ARCHITECTURE_WIDE_SERVICES.md#wide-table-key
+        template < template <typename TT> class NodeType, typename... Params>
+        SimNode * makeTableKeyNode(Type baseType, Params... args) {
+            switch (baseType) {
+            case Type::tVFloat8:
+            case Type::tVInt8:
+            case Type::tVUInt8:         return makeNode<NodeType<vuint8>>(args...);
+            case Type::tVFloat16:
+            case Type::tVInt16:
+            case Type::tVUInt16:        return makeNode<NodeType<vuint16>>(args...);
+            default:                    return makeTableKeyValueNode<NodeType>(baseType, args...);
+            }
+        }
+
         template < template <typename TT> class NodeType, typename... Params>
         SimNode * makeValueNode(Type baseType, Params... args) {
             switch (baseType) {

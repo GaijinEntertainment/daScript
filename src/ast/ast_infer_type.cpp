@@ -2094,11 +2094,6 @@ namespace das {
             auto &passType = expr->arguments[i]->type;
             if (!passType) continue;
             argumentSlots += passType->getArgumentSlots();
-            if (blockT->isString() && passType->isWideVectorType()) {
-                error("invoke by name with a wide vector argument is not supported", "", "",
-                      expr->at, CompilationError::invalid_argument_type);
-                return Visitor::visit(expr);
-            }
         }
         if (argumentSlots > DAS_MAX_FUNCTION_ARGUMENTS) {
             error("too many arguments in invoke, max allowed is DAS_MAX_FUNCTION_ARGUMENTS=" DAS_STR(DAS_MAX_FUNCTION_ARGUMENTS), "", "",

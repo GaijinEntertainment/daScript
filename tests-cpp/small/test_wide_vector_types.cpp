@@ -15,7 +15,7 @@ void checkWideVectorType ( Type bt, int size, int dim, Type laneType, const char
     CHECK_EQ(t->getAlignOf(), 16);
     CHECK_FALSE(t->isRefType());
     CHECK_FALSE(t->isWorkhorseType());
-    CHECK_FALSE(t->isTableKeyType());
+    CHECK(t->isTableKeyType());
     CHECK_FALSE(t->isFoldable());
     CHECK(t->isPod());
     CHECK(t->isRawPod());

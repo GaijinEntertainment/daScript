@@ -1975,8 +1975,8 @@ SIM_NODE_AT_WIDE(Float, float)
             if (!simFunc) context.throw_error_at(debugInfo,"invoke null function. function %s not found%s", funcName, errorMessage);
             if (!unique) context.throw_error_at(debugInfo,"invoke non-unique function %s%s", funcName, errorMessage);
             if ( simFunc->cmres ) context.throw_error_at(debugInfo,"can't dynamically invoke function %s, which returns by reference%s", funcName, errorMessage);
-            if ( simFunc->wide ) context.throw_error_at(debugInfo,"can't dynamically invoke function %s, which takes or returns a wide vector%s", funcName, errorMessage);
             if ( simFunc->unsafe ) context.throw_error_at(debugInfo,"can't dynamically invoke unsafe function%s%s", funcName, errorMessage);
+            if ( simFunc->wide ) return callCheckingSlots(context, simFunc, argValues + 1, nullptr, argCount - 1, &debugInfo, errorMessage);
             if ( argCount>1 ) {
                 return context.call(simFunc, argValues + 1, &debugInfo);
             } else {
@@ -2021,8 +2021,8 @@ SIM_NODE_AT_WIDE(Float, float)
             if (!simFunc) context.throw_error_at(debugInfo,"invoke null function. function %s not found%s", funcName, errorMessage);
             if (!unique) context.throw_error_at(debugInfo,"invoke non-unique function %s%s", funcName, errorMessage);
             if ( simFunc->cmres ) context.throw_error_at(debugInfo,"can't dynamically invoke function %s, which returns by reference%s", funcName, errorMessage);
-            if ( simFunc->wide ) context.throw_error_at(debugInfo,"can't dynamically invoke function %s, which takes or returns a wide vector%s", funcName, errorMessage);
             if ( simFunc->unsafe ) context.throw_error_at(debugInfo,"can't dynamically invoke unsafe function%s%s", funcName, errorMessage);
+            if ( simFunc->wide ) return callCheckingSlots(context, simFunc, argValues + 1, nullptr, nArguments - 1, &debugInfo, errorMessage);
             return context.call(simFunc, argValues + 1, &debugInfo);
         }
 #define EVAL_NODE(TYPE,CTYPE) \
@@ -3376,6 +3376,19 @@ SIM_NODE_AT_WIDE(Float, float)
         }
         uint32_t methodOffset = 0;
         Kind     kind;
+    };
+
+    // include/daScript/simulate/ARCHITECTURE_WIDE_SERVICES.md#wide-invoke-by-name
+    struct DAS_CC_API SimNode_InvokeFnByNameWide : SimNode_CallWideBase {
+        SimNode_InvokeFnByNameWide ( const LineInfo & at, const char * msg )
+            : SimNode_CallWideBase(at) { errorMessage = msg; }
+        virtual SimNode * visit ( SimVisitor & vis ) override;
+        virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
+            DAS_PROFILE_NODE
+            vec4f argValues[DAS_MAX_FUNCTION_ARGUMENTS];
+            evalArgsWide(context, argValues);
+            return invokeByNameWide(context, argValues, argSlots, nArguments, &debugInfo, errorMessage);
+        }
     };
 
     struct DAS_CC_API SimNode_NewWithInitializerWide : SimNode_CallWideBase {

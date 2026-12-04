@@ -191,7 +191,7 @@ def test_exe_shared_module_function_address(t : T?) {
 
 let private WIDE_VECTORS_ROOT = "modules/dasLLVM/tests/_exe_wide_vectors_root.das"
 
-[test(description = "a standalone exe that computes with wide vectors - arithmetic, constructors, lanes, halves, a struct field, an array, a global, a block, a function pointer and a lambda - prints what the interpreter prints, and refuses a by-name call of a function with a wide result as the interpreter does", timeout = 1200)]
+[test(description = "a standalone exe that computes with wide vectors - arithmetic, constructors, lanes, halves, a struct field, an array, a global, a block, a function pointer and a lambda - prints what the interpreter prints, and refuses a by-name call of a function with a wide result, which the interpreter runs", timeout = 1200)]
 def test_exe_wide_vectors(t : T?) {
     let dir_r = create_temp_directory_result("llvm_exe_wide_vectors")
     if (!(dir_r is value)) {
@@ -204,10 +204,13 @@ def test_exe_wide_vectors(t : T?) {
     t |> equal(0, hrc, "the fixture runs interpreted on the host: {tail(hout)}")
     t |> success(find(hout, "lambda 13,16,19,22,25,28,31,34") >= 0,
                  "the interpreted run computes its last value: {tail(hout)}")
-    t |> success(find(hout, "by-name call refused true") >= 0,
-                 "the interpreter refuses the by-name call: {tail(hout)}")
+    t |> success(find(hout, "by-name call refused false") >= 0,
+                 "the interpreter runs the by-name call: {tail(hout)}")
     let out = build_and_run(t, dir, "wide_vectors", WIDE_VECTORS_ROOT, [], [])
-    t |> equal(hout, out, "the exe prints the interpreter's text")
+    t |> success(find(out, "by-name call refused true") >= 0,
+                 "the exe keeps no type info and refuses the by-name call: {tail(out)}")
+    t |> equal(replace(hout, "call refused false", "call refused true"), out,
+               "the exe prints the interpreter's text but for the by-name line")
     rmdir_rec_result(dir)
 }
 

@@ -2093,7 +2093,14 @@ def sort(var a : array<auto(TT)> | #) {
 
 [builtin_array_sort]
 def sort(var a : auto(TT)[] | #; cmp : block<(x, y : TT) : bool>) {
-    static_if (typeinfo is_numeric_comparable(type<TT>)) {
+    static_if (typeinfo is_vector(type<TT>) && typeinfo sizeof(type<TT>) > 16) {
+        unsafe {
+            __builtin_sort_dim_any_cblock(a, typeinfo sizeof(a[0]),
+                length(a)) $(x, y : TT&) : bool {
+                return invoke(cmp, x, y)
+            }
+        }
+    } static_elif (typeinfo is_numeric_comparable(type<TT>)) {
         unsafe {
             __builtin_sort_cblock_dim(a, typeinfo sizeof(a[0]), length(a), cmp)
         }
@@ -2118,7 +2125,14 @@ def sort(var a : auto(TT)[] | #; cmp : block<(x, y : TT) : bool>) {
 
 [builtin_array_sort]
 def sort(var a : array<auto(TT)> | #; cmp : block<(x, y : TT) : bool>) {
-    static_if (typeinfo is_numeric_comparable(type<TT>)) {
+    static_if (typeinfo is_vector(type<TT>) && typeinfo sizeof(type<TT>) > 16) {
+        unsafe {
+            __builtin_sort_array_any_cblock(a, typeinfo sizeof(a[0]),
+                length(a)) $(x, y : TT&) : bool {
+                return invoke(cmp, x, y)
+            }
+        }
+    } static_elif (typeinfo is_numeric_comparable(type<TT>)) {
         unsafe {
             __builtin_sort_cblock_array(a, typeinfo sizeof(a[0]), length(a), cmp)
         }
@@ -2145,7 +2159,12 @@ def stable_sort(var a : array<auto(TT)> | #; cmp : block<(x, y : TT) : bool>) {
     //! Sorts an array in place using `cmp`, preserving the input order of elements that compare equal (stable).
     if (length(a) <= 1) return
     unsafe {
-        static_if (typeinfo is_ref_type(type<TT>)) {
+        static_if (typeinfo is_vector(type<TT>) && typeinfo sizeof(type<TT>) > 16) {
+            __builtin_stable_sort_array_any_cblock(a, typeinfo sizeof(a[0]),
+                length(a)) $(x, y : TT&) : bool {
+                return invoke(cmp, x, y)
+            }
+        } static_elif (typeinfo is_ref_type(type<TT>)) {
             __builtin_stable_sort_array_any_cblock(a, typeinfo sizeof(a[0]), length(a), cmp)
         } else {
             __builtin_stable_sort_array_any_ref_cblock(a, typeinfo sizeof(a[0]), length(a), cmp)
@@ -2156,7 +2175,12 @@ def stable_sort(var a : array<auto(TT)> | #; cmp : block<(x, y : TT) : bool>) {
 def stable_sort(var a : auto(TT)[] | #; cmp : block<(x, y : TT) : bool>) {
     //! Sorts a fixed array in place using `cmp`, preserving the input order of elements that compare equal (stable).
     unsafe {
-        static_if (typeinfo is_ref_type(type<TT>)) {
+        static_if (typeinfo is_vector(type<TT>) && typeinfo sizeof(type<TT>) > 16) {
+            __builtin_stable_sort_dim_any_cblock(a, typeinfo sizeof(a[0]),
+                length(a)) $(x, y : TT&) : bool {
+                return invoke(cmp, x, y)
+            }
+        } static_elif (typeinfo is_ref_type(type<TT>)) {
             __builtin_stable_sort_dim_any_cblock(a, typeinfo sizeof(a[0]), length(a), cmp)
         } else {
             __builtin_stable_sort_dim_any_ref_cblock(a, typeinfo sizeof(a[0]), length(a), cmp)

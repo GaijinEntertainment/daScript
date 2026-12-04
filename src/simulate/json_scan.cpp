@@ -843,6 +843,12 @@ namespace das {
                     case Type::tURange:   keyOk = scanKeyAndReserve<urange>(tab, keyStr, ti->firstType, valueTypeSize, index); break;
                     case Type::tRange64:  keyOk = scanKeyAndReserve<range64>(tab, keyStr, ti->firstType, valueTypeSize, index); break;
                     case Type::tURange64: keyOk = scanKeyAndReserve<urange64>(tab, keyStr, ti->firstType, valueTypeSize, index); break;
+                    case Type::tVFloat8:
+                    case Type::tVInt8:
+                    case Type::tVUInt8:   keyOk = scanKeyAndReserve<vuint8>(tab, keyStr, ti->firstType, valueTypeSize, index); break;
+                    case Type::tVFloat16:
+                    case Type::tVInt16:
+                    case Type::tVUInt16:  keyOk = scanKeyAndReserve<vuint16>(tab, keyStr, ti->firstType, valueTypeSize, index); break;
                     // pointer key — always null
                     case Type::tPointer: {
                         void * key = nullptr;

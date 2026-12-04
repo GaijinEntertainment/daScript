@@ -514,6 +514,9 @@ namespace das
                 }
             }
             const auto & arg = call->arguments[0];
+            if ( call->arguments.size()>1 && arg->type->firstType && arg->type->firstType->isWideVectorType() ) {
+                return nullptr;
+            }
             if ( arg->type->baseType==Type::tFixedArray ) {
                 auto faT = arg->type;   // chain head: sort the outermost level (rows of a multi-dim array)
                 auto arrType = new TypeDecl(*faT->firstType);

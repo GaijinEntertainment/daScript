@@ -1,11 +1,13 @@
 options gen2
 
+require daslib/cmp
 require dastest/testing_boost public
 require daslib/rtti
 require daslib/debugger
 require strings
 require math
 require daslib/math_bits
+require daslib/sort_boost
 require UnitTest
 require _wide_fastcall_mod
 
@@ -911,7 +913,17 @@ def test_wide_equality(t : T?) {
 }
 
 [export]
-def wide_result_by_name() : vint8 => vint8(5)
+def wide_result_by_name() : vint8 {
+    g_wide_calls = 77
+    return vint8(5)
+}
+
+[export]
+def plain_argument_by_name(scale : float) : void {
+    g_wide_calls = int(scale)
+}
+
+var g_plain_argument_name = "plain_argument_by_name"
 
 var g_wide_function_name = "wide_result_by_name"
 
@@ -922,24 +934,52 @@ def wide_argument_by_name(scale : float; v : vfloat8) : void {
 
 var g_wide_argument_name = "wide_argument_by_name"
 
-[test(description = "An invoke by name refuses a function that takes or returns a wide vector with a panic: it neither writes a result through a pointer it never got nor reads argument slots it was not given."), no_jit]
-def test_wide_signature_by_name_panics(t : T?) {
-    var resultRefused = false
+[test(description = "an invoke by name runs a function with a wide argument or result, and panics on a layout it does not match"), no_jit]
+def test_wide_signature_by_name(t : T?) {
+    g_wide_calls = -1
+    var resultCalls = -1
+    var argumentCalls = -1
     try {
         invoke(g_wide_function_name)
+        resultCalls = g_wide_calls
     } recover {
-        resultRefused = true
+        resultCalls = -2
     }
-    t |> success(resultRefused, "a wide result")
-    var argumentRefused = false
+    try {
+        invoke(g_wide_argument_name, 1.0, vfloat8(41.0))
+        argumentCalls = g_wide_calls
+    } recover {
+        argumentCalls = -2
+    }
+    t |> equal(resultCalls, 77, "a wide result is dropped")
+    t |> equal(argumentCalls, 42, "a wide argument")
     g_wide_calls = -1
+    var refused = 0
     try {
         invoke(g_wide_argument_name, 1.0, float4(1.0))
     } recover {
-        argumentRefused = true
+        refused++
     }
-    t |> success(argumentRefused, "a wide argument")
-    t |> equal(g_wide_calls, -1)
+    t |> equal(refused, 1, "a 4-lane value for an 8-lane argument")
+    try {
+        invoke(g_plain_argument_name, vfloat8(3.0))
+    } recover {
+        refused++
+    }
+    t |> equal(refused, 2, "a wide value for a float argument")
+    try {
+        invoke(g_wide_argument_name, 1.0)
+    } recover {
+        refused++
+    }
+    t |> equal(refused, 3, "a missing wide argument")
+    try {
+        invoke(g_wide_argument_name, 1.0, vfloat16(1.0))
+    } recover {
+        refused++
+    }
+    t |> equal(refused, 4, "16 lanes for an 8-lane argument")
+    t |> equal(g_wide_calls, -1, "no refused call ran")
 }
 
 [never_inline]
@@ -1408,22 +1448,59 @@ def test_wide_walker_rows(t : T?) {
 }
 
 [export, pinvoke]
-def agent_wide_result() : vint8 => vint8(1)
+def agent_wide_result(var hit : int?) : vint8 {
+    *hit = 77
+    return vint8(1)
+}
+
+[export, pinvoke]
+def agent_wide_arguments(v : vfloat8; scale : float; w : vint16; var res : float?) : void {
+    *res = v[7] * scale + float(w[15])
+}
 
 def setup_wide_agent(_ctx : Context) {
     install_new_debug_agent(new DapiDebugAgent(), "wide_vectors_test")
 }
 
-[test(description = "invoke_in_context refuses a function with a wide result with a panic: it has no result pointer to give it.")]
-def test_wide_pinvoke_refused(t : T?) {
+[test(description = "invoke_in_context passes wide arguments, calls a function with a wide result, and panics on another width")]
+def test_wide_pinvoke(t : T?) {
     fork_debug_agent_context(@@setup_wide_agent)
-    var refused = false
+    var hit = 0
+    var res = 0.
+    var panicked = false
     try {
-        unsafe(invoke_in_context(get_debug_agent_context("wide_vectors_test"), "agent_wide_result"))
+        unsafe {
+            invoke_in_context(get_debug_agent_context("wide_vectors_test"), "agent_wide_result",
+                addr(hit))
+            invoke_in_context(get_debug_agent_context("wide_vectors_test"), "agent_wide_arguments",
+                vfloat8(2.), 10., vint16(5), addr(res))
+        }
     } recover {
-        refused = true
+        panicked = true
     }
-    t |> success(refused, "the call panics")
+    t |> success(!panicked, "the matching calls run")
+    t |> equal(hit, 77, "a wide result is dropped")
+    t |> equal(res, 25., "wide arguments")
+    var refused = 0
+    res = -1.
+    try {
+        unsafe {
+            invoke_in_context(get_debug_agent_context("wide_vectors_test"), "agent_wide_arguments",
+                float4(2.), 10., vint16(5), addr(res))
+        }
+    } recover {
+        refused++
+    }
+    try {
+        unsafe {
+            invoke_in_context(get_debug_agent_context("wide_vectors_test"), "agent_wide_arguments",
+                vfloat8(2.), 10., vint8(5), addr(res))
+        }
+    } recover {
+        refused++
+    }
+    t |> equal(refused, 2, "another width is refused")
+    t |> equal(res, -1., "no refused call ran")
 }
 
 struct TierResults {
@@ -2536,4 +2613,116 @@ def test_wide_swizzle_to_wide(t : T?) {
     if (jit_enabled()) {
         t |> success(is_jit_function(@@wide_swizzle_failures), "wide_swizzle_failures is compiled")
     }
+}
+
+def first_lanes(a : array<vfloat8>) : array<int> => <- [for (v in a); int(v[0])]
+
+def unsorted_wide() : array<vfloat8> =>
+    <- [vfloat8(5.), vfloat8(2.), vfloat8(9.), vfloat8(1.), vfloat8(7.), vfloat8(3.)]
+
+[test(description = "sort, stable_sort, partial_sort, nth_element and the heap calls take a comparator over wide vectors")]
+def test_wide_sort_with_comparator(t : T?) {
+    var sorted <- unsorted_wide()
+    sort(sorted) <| cmp_by(_[0])
+    t |> equal("{first_lanes(sorted)}", "{[1, 2, 3, 5, 7, 9]}")
+    var stable <- unsorted_wide()
+    stable_sort(stable) <| cmp_by(-_[7])
+    t |> equal("{first_lanes(stable)}", "{[9, 7, 5, 3, 2, 1]}")
+    var byDifference <- unsorted_wide()
+    sort(byDifference) $(x, y : vfloat8) : bool {
+        let d = x - y
+        return d[3] < 0.
+    }
+    t |> equal("{first_lanes(byDifference)}", "{[1, 2, 3, 5, 7, 9]}")
+    var partial <- unsorted_wide()
+    partial_sort(partial, 3) <| cmp_by(_[0])
+    t |> success(partial[0][0] == 1. && partial[1][0] == 2. && partial[2][0] == 3., "partial_sort")
+    var nth <- unsorted_wide()
+    nth_element(nth, 2) <| cmp_by(_[0])
+    t |> equal(nth[2][0], 3.)
+    var heap <- unsorted_wide()
+    make_heap(heap) <| cmp_by(_[0])
+    t |> equal(heap[0][0], 9.)
+    heap |> push(vfloat8(11.))
+    push_heap(heap) <| cmp_by(_[0])
+    t |> equal(heap[0][0], 11.)
+    pop_heap(heap) <| cmp_by(_[0])
+    t |> success(heap[length(heap) - 1][0] == 11. && heap[0][0] == 9., "pop_heap")
+    var d = fixed_array(vint16(4), vint16(-1), vint16(3))
+    sort(d) <| cmp_by(_[15])
+    t |> success(d[0][0] == -1 && d[1][0] == 3 && d[2][0] == 4, "a fixed array")
+    stable_sort(d) <| cmp_by(-_[15])
+    t |> success(d[0][0] == 4 && d[1][0] == 3 && d[2][0] == -1, "a fixed array, stable")
+}
+
+def wide_key(i : int) : vfloat8 {
+    var k = vfloat8(float(i))
+    k[7] = float(-i)
+    return k
+}
+
+def wide_table_key_failures() : array<string> {
+    var failed : array<string>
+    var tab <- {for (i in range(40)); wide_key(i) => int8(i)}
+    var total = 0
+    for (i in range(40)) {
+        total += int(tab?[wide_key(i)] ?? int8(-100))
+    }
+    failed |> push("insert and find") if (length(tab) != 40 || total != 780)
+    failed |> push("key_exists") if (!key_exists(tab, wide_key(3)) || key_exists(tab, vfloat8(3.)))
+    tab |> erase(wide_key(3))
+    failed |> push("erase") if (length(tab) != 39 || key_exists(tab, wide_key(3)))
+    tab[wide_key(3)] = int8(3)
+    tab[wide_key(3)] = int8(4)
+    failed |> push("indexed write") if (length(tab) != 40 || int(tab?[wide_key(3)] ?? int8(0)) != 4)
+    tab |> erase(wide_key(3))
+    var keySum = 0.
+    for (k, v in keys(tab), values(tab)) {
+        keySum += k[0] - k[7] + float(v)
+    }
+    failed |> push("keys and values {keySum}") if (keySum != 2331.)
+    let ids <- {for (k in [vint16(-5), vint16(-5), vint16(7)]); k}
+    if (length(ids) != 2 || !key_exists(ids, vint16(-5)) || key_exists(ids, vint16(8))) {
+        failed |> push("a set")
+    }
+    var flags <- { vuint8(1u) => true, vuint8(2u) => false }
+    var seen = false
+    flags |> get(vuint8(1u)) $(v) {
+        seen = v
+    }
+    failed |> push("get") if (!seen)
+    let names <- { vint8(1) => "one", vint8(2) => "two" }
+    if ((names?[vint8(2)] ?? "") != "two" || (names?[vint8(3)] ?? "none") != "none") {
+        failed |> push("a table literal")
+    }
+    var nanKey = vfloat8(0.)
+    nanKey[3] = sqrt(-1.)
+    var nans : table<vfloat8; int>
+    nans[nanKey] = 5
+    if ((nans?[nanKey] ?? -1) != 5 || length(nans) != 1) {
+        failed |> push("a NaN lane compares by its bits")
+    }
+    let wide16 <- {for (i in range(20)); vuint16(uint(i)) => vfloat16(float(i))}
+    var lanes = 0.
+    for (i in range(20)) {
+        lanes += (wide16?[vuint16(uint(i))] ?? vfloat16(-1000.))[15]
+    }
+    failed |> push("a 64-byte key and value") if (lanes != 190.)
+    return <- failed
+}
+
+[test(description = "a wide vector is a table key: insert, find, erase, iteration, a set, a literal, JSON")]
+def test_wide_table_keys(t : T?) {
+    let failed <- wide_table_key_failures()
+    t |> equal(length(failed), 0, "{failed}")
+    if (jit_enabled()) {
+        t |> success(is_jit_function(@@wide_table_key_failures),
+            "wide_table_key_failures is compiled")
+    }
+    let tab <- { vint8(3) => 30, vint8(-4) => 40 }
+    let text = sprint_json(tab, false)
+    var back : table<vint8; int>
+    t |> success(sscan_json(text, back), text)
+    t |> equal(length(back), 2)
+    t |> equal(back?[vint8(-4)] ?? 0, 40)
 }
