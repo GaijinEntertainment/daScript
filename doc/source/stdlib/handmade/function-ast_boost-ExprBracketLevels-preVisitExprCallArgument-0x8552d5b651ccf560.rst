@@ -1,0 +1,1 @@
+Marks a call argument as bracket-free.

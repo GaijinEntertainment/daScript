@@ -1,0 +1,1 @@
+Creates an empty ``ExprBracketLevels`` to visit a program or a function with. Free it with ``delete_bracket_levels``.

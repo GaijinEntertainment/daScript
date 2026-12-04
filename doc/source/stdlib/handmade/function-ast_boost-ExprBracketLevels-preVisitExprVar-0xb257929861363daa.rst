@@ -1,0 +1,1 @@
+Marks a variable reference as bracket-free.

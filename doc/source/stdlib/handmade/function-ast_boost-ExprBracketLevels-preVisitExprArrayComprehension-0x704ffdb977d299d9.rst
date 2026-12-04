@@ -1,0 +1,1 @@
+Marks the parts of an array comprehension as bracket-free.

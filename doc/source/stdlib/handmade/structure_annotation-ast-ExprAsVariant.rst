@@ -4,7 +4,6 @@ Type of the expression
 Runtime type information of the class of the expression (i.e "ExprConstant", "ExprCall", etc)
 Expression generation flags
 Expression flags
-Expression print flags
 Subexpression whose field is being accessed
 Name of the field being accessed
 Location of the field access in source code

@@ -18,21 +18,25 @@ require daslib/ast_boost
 require daslib/strings_boost
 
 
-require daslib/ast_print_flags
 
 //////////
 // example
 
-// TODO: fixme
-def noBracket(expr) {
-    //! Checks whether an expression requires surrounding brackets.
-    return false;
+def private bracket_levels(var root) : ExprBracketLevels? {
+    //! The bracket-free expressions of `root`: a program, a function
+    //! or an expression.
+    var levels = new_bracket_levels()
+    make_visitor(*levels) $(adapter) {
+        visit(root, adapter)
+    }
+    return levels
 }
 
 
 class PrintVisitor : AstVisitor {
     //! AST visitor that pretty-prints daslang code back to source text.
     writer : StringBuilderWriter?
+    @do_not_delete brackets : ExprBracketLevels?
     extraTypeInfo : bool = true;
     printCStyle : bool = true;
     tab : int = 0;
@@ -44,6 +48,8 @@ class PrintVisitor : AstVisitor {
             (FunctionFlags.unsafeDeref) |
             (FunctionFlags.unsafeOperation) |
             (FunctionFlags._generator));
+
+    def noBracket(expr : Expression?) : bool => no_bracket(brackets, expr)
 
     def newLine() {
         //! Writes a newline character to the output.
@@ -1132,8 +1138,8 @@ def allExpr(arg : int) { // nolint:STYLE038 — coverage fixture: one of every e
     cstr += "\{..\}";
     var enc = Type.none;
     enc = Type.tInt;
-    var bfc = ExprPrintFlags.topLevel;
-    bfc = ExprPrintFlags.argLevel;
+    var bfc = ExprFlags.constexpression;
+    bfc = ExprFlags.noSideEffects;
 }
 
 [export]
@@ -1150,35 +1156,33 @@ def test {
 [export]
 def printAst(var prog : ProgramPtr; var writer : StringBuilderWriter?) {
     //! Pretty-prints the entire program AST to the given writer.
-    let flags = new PrintVisitor(writer = writer);
+    var brackets = bracket_levels(prog)
+    let flags = new PrintVisitor(writer = writer, brackets = brackets);
     make_visitor(*flags) $(adapter) {
         visit(prog, adapter)
     }
+    delete_bracket_levels(brackets)
 }
 
 [export]
 def printExpr(var expr : ExpressionPtr; var writer : StringBuilderWriter?) {
     //! Pretty-prints a single expression AST node to the given writer.
-    let flags = new PrintVisitor(writer = writer);
+    var brackets = bracket_levels(expr)
+    let flags = new PrintVisitor(writer = writer, brackets = brackets);
     make_visitor(*flags) $(adapter) {
         visit(expr, adapter)
     }
+    delete_bracket_levels(brackets)
 }
 
 [export]
 def printFunc(var func : FunctionPtr; var writer : StringBuilderWriter?) {
     //! Pretty-prints a single function AST node to the given writer.
-    let flags = new PrintVisitor(writer = writer);
+    var brackets = bracket_levels(func)
+    let flags = new PrintVisitor(writer = writer, brackets = brackets);
     make_visitor(*flags) $(adapter) {
         visit(func, adapter)
     }
+    delete_bracket_levels(brackets)
 }
 
-[export]
-def setFlags(var prog : ProgramPtr) {
-    //! Visits the program AST to set printer flags before pretty-printing.
-    let flags = new SetPrinterFlags();
-    make_visitor(*flags) $(adapter) {
-        visit(prog, adapter)
-    }
-}

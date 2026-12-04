@@ -1923,8 +1923,7 @@ namespace das {
         ser << expr->at
             << expr->type
             << expr->genFlags
-            << expr->flags
-            << expr->printFlags;
+            << expr->flags;
         ser.dtag(HASH_TAG("ptr_ref_count"));
     }
 
