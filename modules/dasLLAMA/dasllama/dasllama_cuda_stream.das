@@ -215,7 +215,8 @@ def cud_stream_slot_count : int => (gpu_want_moe_split() && !moe_gpu_stream_swee
 def cud_stream_carve : int64 {
     return 0l if (gpu_want_moe_stream() == 0l || !gpu_want_pf_stream())
     let need = moe_gpu_stream_need()
-    return need > 0l ? int64(cud_stream_slot_count()) * need : 0l
+    return 0l if (need <= 0l)
+    return moe_gpu_stream_sweep() ? need * CXF_RING_CARVE_PCT / 100l : int64(cud_stream_slot_count()) * need
 }
 
 //! MoeGpuFfnXfOkFn: the chain serves a layer whose triple the cm2 tiles stamp (every expert format of the arena set), the
@@ -322,16 +323,386 @@ def private cxf_planes_drop {
 //! offers them runs the host's batches between offers, a batch several milliseconds, and two bundles ahead drain inside one
 let private CUD_XF_AHEAD = 4l
 
+let private CXF_RING_SHADOWS = 4    //! scale shadows a plane kind: the formats' distinct scale-to-quant ratios
+let private CXF_RING_READERS = 8    //! whole-layer chains whose end event a run may still name
+let private CXF_RING_RUN = 32l      //! the experts one run lands at most: what the head drops, or steps over, at a time
+let private CXF_RING_CARVE_PCT = 240l   //! the ring's bytes, in percent of one whole layer's carve
+
+//! what last read a ring run
+enum private CxfRead {
+    none
+    bundle   //! a per-expert bundle: its entry and the push it carried
+    layer    //! a whole-layer chain: its reader event and that event's generation
+}
+
+//! a run of the ring: `n` neighbouring experts of one group landed back to back, where each plane's bytes start and how many
+struct private CxfRun {
+    live : bool
+    g : int
+    e0 : int
+    n : int
+    off : int64[3]
+    len : int64[3]
+    stamp : int64      //! the window (`serial`) that last asked for one of its experts
+    rd : CxfRead       //! what last read it ...
+    rd_i : int         //! ... its entry, or its reader event
+    rd_gen : int64     //! ... the entry's push, or the event's generation: a later one means that reader retired
+}
+
+//! The cache ring: three byte rings, a plane kind each, every streamed layer's experts landing at the heads back to back at
+//! their own size - a run of neighbouring experts in one copy a plane. A kernel finds an expert's scales by the block index it
+//! finds its quants by, so each scale-to-quant ratio among the formats has its own scale plane shadowing the whole ring (`ws`).
+//! A landing drops the runs its bytes cover; a run the running window or the window before it asked for is stepped over.
+struct private CxfRing {
+    on : bool
+    nexp : int64
+    cap : int64[3]                  //! a quant ring's bytes
+    unit : int64[3]                 //! a landing's alignment: whole scale groups of every format of the kind
+    head : int64[3]
+    wq : uint64[3]
+    ws : array<uint64>              //! [3 x CXF_RING_SHADOWS] the scale shadows
+    sh_qg : array<int64>            //! ... a shadow's quant bytes a scale group
+    sh_ssb : array<int64>           //! ... and its scale unit's bytes; 0 = unused
+    ws_none : uint64                //! the plane a format with no scales binds
+    runs : array<CxfRun>
+    free : array<int>               //! the dead entries of `runs`
+    run_of : array<int>             //! [groups x nexp] an expert's run, -1 = not in the ring
+    serial : int64
+    cur_g : int = -1                //! the group the running `serial` stands for
+    readers : array<void?>          //! the whole-layer chains' end events, a ring
+    reader_gen : array<int64>
+    reader_at : int
+    ev_land : void?                 //! the copy stream's mark behind a window's landings
+    lands, found, copies : int64
+}
+
+var private g_cring = CxfRing()
+
+def private cring_gcd(a, b : int64) : int64 {
+    var x = a
+    var y = b
+    while (y != 0l) {
+        let r = x % y
+        x = y
+        y = r
+    }
+    return x
+}
+
+//! the scale shadow of plane kind `k` a format's planes ride: the one of its ratio, claimed at the ring's making
+def private cring_shadow(k : int; b : DevBlockBytes; claim : bool) : int {
+    let qg = b.qsb * b.sgroup
+    for (i in range(CXF_RING_SHADOWS)) {
+        let at = k * CXF_RING_SHADOWS + i
+        if (g_cring.sh_ssb[at] == 0l && claim) {
+            g_cring.sh_ssb[at] = b.ssb
+            g_cring.sh_qg[at] = qg
+            return at
+        }
+        return at if (g_cring.sh_ssb[at] != 0l && g_cring.sh_ssb[at] * qg == b.ssb * g_cring.sh_qg[at])
+    }
+    panic("dasLLAMA cuda stream: the cache ring holds {CXF_RING_SHADOWS} scale shadows a plane kind, and the streamed stacks' formats need more")
+    return -1
+}
+
+//! The ring made over the streamed stacks, `budget` bytes in all: each plane kind's quant ring takes the kind's share of the
+//! stacks' quant bytes, so the three fill at one rate, and a scale shadow a ratio rides beside it
+[cold_path, arch(at="../ARCHITECTURE_GPU_VULKAN_STREAM.md#stream-cache-ring")]
+def private cring_make(budget : int64) {
+    var R & = unsafe(g_cring)
+    let nst = length(g_stream_stacks)
+    R.nexp = g_stream_stacks[0].nexp
+    R.ws |> resize(3 * CXF_RING_SHADOWS)
+    R.sh_qg |> resize(3 * CXF_RING_SHADOWS)
+    R.sh_ssb |> resize(3 * CXF_RING_SHADOWS)
+    var share : int64[3]
+    var widest : int64[3]
+    var weight = 0.0lf
+    for (k in range(3)) {
+        R.unit[k] = 1l
+        for (gi in range(nst / 3)) {
+            let ss & = unsafe(g_stream_stacks[gi * 3 + k])
+            verify(ss.nexp == R.nexp && ss.slots >= ss.nexp, "dasLLAMA cuda stream: the cache ring takes whole stacks of one expert count")
+            let b = dev_block_bytes(kq_fmt_of_slot(ss.fmt))
+            let qg = b.qsb * b.sgroup
+            R.unit[k] = R.unit[k] / cring_gcd(R.unit[k], qg) * qg
+            share[k] += ss.wqbytes
+            widest[k] = max(widest[k], ss.qlen)
+            if (ss.slen > 0l) {
+                cring_shadow(k, b, true)
+            }
+        }
+        var ratio = 1.0lf
+        for (i in range(CXF_RING_SHADOWS)) {
+            let at = k * CXF_RING_SHADOWS + i
+            ratio += R.sh_ssb[at] > 0l ? double(R.sh_ssb[at]) / double(R.sh_qg[at]) : 0.0lf
+        }
+        weight += double(share[k]) * ratio
+    }
+    for (k in range(3)) {
+        R.cap[k] = int64(double(budget) * double(share[k]) / weight) / R.unit[k] * R.unit[k]
+        if (R.cap[k] < widest[k] * R.nexp) {   // the running window's experts are never dropped: a layer has to fit
+            panic("dasLLAMA cuda stream: the cache ring's {budget >> 20l} MB leave plane kind {k} {R.cap[k]} bytes, under one layer's {R.nexp} experts of {widest[k]} bytes")
+        }
+        R.wq[k] = cxf_dev(R.cap[k])
+        for (i in range(CXF_RING_SHADOWS)) {
+            let at = k * CXF_RING_SHADOWS + i
+            if (R.sh_ssb[at] > 0l) {
+                R.ws[at] = cxf_dev(max(R.cap[k] / R.sh_qg[at] * R.sh_ssb[at], CXF_WS_FLOOR))
+            }
+        }
+        R.head[k] = 0l
+    }
+    R.ws_none = cxf_dev(CXF_WS_FLOOR)
+    R.run_of |> resize(nst / 3 * int(R.nexp))
+    for (v in R.run_of) {
+        v = -1
+    }
+    R.readers |> resize(CXF_RING_READERS)
+    R.reader_gen |> resize(CXF_RING_READERS)
+    for (ev in R.readers) {
+        ev = cuda_event_create_untimed()
+    }
+    R.ev_land = cuda_event_create_untimed()
+    R.serial = 0l
+    R.cur_g = -1
+    R.on = true
+    to_log(LOG_INFO, "dasLLAMA cuda stream: the cache ring - {budget >> 20l} MB: quant rings of {R.cap[0] >> 20l} + {R.cap[1] >> 20l} + {R.cap[2] >> 20l} MB (gate, up, down) and their scale shadows\n")
+}
+
+[cold_path]
+def private cring_drop {
+    return if (!g_cring.on)
+    for (k in range(3)) {
+        cuda_mem_free(g_cring.wq[k])
+    }
+    for (b in g_cring.ws) {
+        cuda_mem_free(b)
+    }
+    cuda_mem_free(g_cring.ws_none)
+    for (ev in g_cring.readers) {
+        cuda_event_destroy(ev)
+    }
+    cuda_event_destroy(g_cring.ev_land)
+    delete g_cring
+    g_cring.cur_g = -1
+}
+
+//! the ring's planes as group `g`'s kernels bind them: the quant rings and the shadow of each plane's format
+def private cring_planes(g : int) : CxfPool {
+    var pl = CxfPool(on = true)
+    for (k in range(3)) {
+        let ss & = unsafe(g_stream_stacks[g * 3 + k])
+        pl.wq[k] = g_cring.wq[k]
+        pl.ws[k] = ss.slen > 0l ? g_cring.ws[cring_shadow(k, dev_block_bytes(kq_fmt_of_slot(ss.fmt)), false)] : g_cring.ws_none
+    }
+    return pl
+}
+
+//! the block index plane kind `k`'s kernels read expert `e` of group `g` at, which the caller has in the ring
+def private cring_blk(g : int; e : int64; k : int) : int64 {
+    let run & = unsafe(g_cring.runs[g_cring.run_of[g * int(g_cring.nexp) + int(e)]])
+    let ss & = unsafe(g_stream_stacks[g * 3 + k])
+    return (run.off[k] + (e - int64(run.e0)) * ss.qlen) / dev_block_bytes(kq_fmt_of_slot(ss.fmt)).qsb
+}
+
+//! a window opens on group `g`: its asks stamp runs with a serial of their own, unless the prefetch already opened it
+def private cring_window(g : int) {
+    if (g_cring.cur_g != g) {
+        g_cring.serial++
+        g_cring.cur_g = g
+    }
+}
+
+//! run `ri` leaves the ring: the copy stream waits what last read it, where that reader may still run
+def private cring_evict(ri : int) {
+    var R & = unsafe(g_cring)
+    var run & = unsafe(R.runs[ri])
+    var ev : void?
+    if (run.rd == CxfRead.bundle && g_cxf.entries[run.rd_i].pushed == run.rd_gen) {
+        ev = g_cxf.entries[run.rd_i].ev_c
+    } elif (run.rd == CxfRead.layer && R.reader_gen[run.rd_i] == run.rd_gen) {
+        ev = R.readers[run.rd_i]
+    }
+    if (ev != null && !cuda_stream_wait_event(g_cud.copy.stream, ev)) {
+        panic("dasLLAMA cuda stream: the copy stream's wait on a ring run's reader did not queue ({cuda_last_error()})")
+    }
+    for (i in range(run.n)) {
+        R.run_of[run.g * int(R.nexp) + run.e0 + i] = -1
+    }
+    run.live = false
+    R.free |> push(ri)
+}
+
+//! Experts [e0, e0 + n) of group `g` land at the heads as one run. A run its bytes would cover is dropped, unless the running
+//! window or the one before it asked for it: the head steps over that one. Once a ring has come round, only the running
+//! window's runs are stepped over, and a ring that comes round again with no room is too small for the window
+[arch(at="../ARCHITECTURE_GPU_VULKAN_STREAM.md#stream-cache-ring")]
+def private cring_land(g : int; e0 : int64; n : int64) {
+    var R & = unsafe(g_cring)
+    var o, len : int64[3]
+    var laps : int[3]
+    for (k in range(3)) {
+        len[k] = n * g_stream_stacks[g * 3 + k].qlen
+        o[k] = (R.head[k] + R.unit[k] - 1l) / R.unit[k] * R.unit[k]
+    }
+    var settled = false
+    while (!settled) {
+        settled = true
+        for (k in range(3)) {
+            if (o[k] + len[k] > R.cap[k]) {
+                o[k] = 0l
+                laps[k]++
+                if (laps[k] > 2) {
+                    panic("dasLLAMA cuda stream: the cache ring has no room for {n} experts of group {g} beside the running window's")
+                }
+            }
+        }
+        let spared = max(laps[0], max(laps[1], laps[2])) < 2 ? R.serial - 1l : R.serial
+        for (ri in range(length(R.runs))) {
+            let run & = unsafe(R.runs[ri])
+            continue if (!run.live)
+            var covers = false
+            for (k in range(3)) {
+                covers ||= run.off[k] < o[k] + len[k] && o[k] < run.off[k] + run.len[k]
+            }
+            continue if (!covers)
+            if (run.stamp < spared) {
+                cring_evict(ri)
+                continue
+            }
+            for (k in range(3)) {
+                if (run.off[k] < o[k] + len[k] && o[k] < run.off[k] + run.len[k]) {
+                    o[k] = (run.off[k] + run.len[k] + R.unit[k] - 1l) / R.unit[k] * R.unit[k]
+                }
+            }
+            settled = false
+            break
+        }
+    }
+    for (k in range(3)) {
+        let sk = g * 3 + k
+        let ss & = unsafe(g_stream_stacks[sk])
+        let first = stream_slot(sk, e0)
+        let last = stream_slot(sk, e0 + n - 1l)
+        if (!first.present || !last.present) {
+            panic("dasLLAMA cuda stream: the cache ring asked experts {e0}..{e0 + n - 1l} of streamed stack {sk}, which the expert cache does not hold whole")
+        }
+        let b = dev_block_bytes(kq_fmt_of_slot(ss.fmt))
+        unsafe {
+            verify(reinterpret<uint8?>(last.q) == reinterpret<uint8?>(first.q) + (n - 1l) * ss.qlen, "dasLLAMA cuda stream: a stack's neighbouring experts are not neighbours in its pinned plane")
+            cuda_memcpy_htod(R.wq[k] + uint64(o[k]), reinterpret<void?>(first.q), uint64(len[k]), g_cud.copy.stream)
+            if (ss.slen > 0l) {
+                let at = cring_shadow(k, b, false)
+                cuda_memcpy_htod(R.ws[at] + uint64(dev_scale_off(b, o[k] / b.qsb)), reinterpret<void?>(first.s), uint64(n * ss.slen), g_cud.copy.stream)
+            }
+        }
+        R.head[k] = o[k] + len[k]
+        R.copies += ss.slen > 0l ? 2l : 1l
+    }
+    var ri = length(R.runs)
+    if (!empty(R.free)) {
+        ri = R.free[length(R.free) - 1]
+        R.free |> pop()
+    } else {
+        R.runs |> push(CxfRun())
+    }
+    R.runs[ri] = CxfRun(live = true, g = g, e0 = int(e0), n = int(n), off = o, len = len, stamp = R.serial, rd = CxfRead.none)
+    for (i in range64(n)) {
+        R.run_of[g * int(R.nexp) + int(e0 + i)] = ri
+    }
+    R.lands += n
+}
+
+//! expert `e` of group `g` in the ring for the running window: where it stands, or landed alone
+def private cring_ensure(g : int; e : int64) {
+    let ri = g_cring.run_of[g * int(g_cring.nexp) + int(e)]
+    if (ri < 0) {
+        cring_land(g, e, 1l)
+    } else {
+        g_cring.runs[ri].stamp = g_cring.serial
+        g_cring.found++
+    }
+}
+
+//! every expert of group `g` in the ring for the running window: the ones not there land, neighbours as one run
+def private cring_layer(g : int) {
+    var R & = unsafe(g_cring)
+    var e = 0l
+    while (e < R.nexp) {
+        let ri = R.run_of[g * int(R.nexp) + int(e)]
+        if (ri >= 0) {
+            R.runs[ri].stamp = R.serial
+            R.found++
+            e++
+            continue
+        }
+        var n = 1l
+        while (n < CXF_RING_RUN && e + n < R.nexp && R.run_of[g * int(R.nexp) + int(e + n)] < 0) {
+            n++
+        }
+        cring_land(g, e, n)
+        e += n
+    }
+}
+
+//! the copy stream's mark behind the window's landings, the device stream waiting it
+def private cring_landed {
+    cuda_event_record(g_cring.ev_land, g_cud.copy.stream)
+    panic("dasLLAMA cuda stream: the device stream's wait on the ring's landings did not queue ({cuda_last_error()})") if (!cuda_stream_wait_event(g_cud.stream, g_cring.ev_land))
+}
+
+//! a per-expert bundle's stream regions [r_lo, r_hi) are in the ring, the ones not there landing
+def private cring_assign(r_lo, r_hi : int64) {
+    let m & = unsafe(g_cxf.m)
+    let base = g_stream_stacks[m.g * 3].base
+    for (r in range64(max(r_lo, m.npool), r_hi)) {
+        cring_ensure(m.g, (unsafe(m.offs1[r * 3l]) - base) / m.ege)
+    }
+}
+
+//! the bundle's runs are read by the chain on entry `j` at push `pushed`
+def private cring_read_bundle(r_lo, r_hi : int64; j : int; pushed : int64) {
+    let m & = unsafe(g_cxf.m)
+    let base = g_stream_stacks[m.g * 3].base
+    for (r in range64(max(r_lo, m.npool), r_hi)) {
+        var run & = unsafe(g_cring.runs[g_cring.run_of[m.g * int(g_cring.nexp) + int((unsafe(m.offs1[r * 3l]) - base) / m.ege)]])
+        run.rd = CxfRead.bundle
+        run.rd_i = j
+        run.rd_gen = pushed
+    }
+}
+
+//! the whole-layer chain just queued on the device stream reads the runs of group `g`'s `nregions` regions: its end event
+def private cring_read_layer(g : int; offs1 : int64 const?; nregions, ege : int64) {
+    var R & = unsafe(g_cring)
+    let i = R.reader_at
+    R.reader_at = (R.reader_at + 1) % CXF_RING_READERS
+    R.reader_gen[i]++
+    cuda_event_record(R.readers[i], g_cud.stream)
+    let base = g_stream_stacks[g * 3].base
+    for (r in range64(nregions)) {
+        var run & = unsafe(R.runs[R.run_of[g * int(R.nexp) + int((unsafe(offs1[r * 3l]) - base) / ege)]])
+        run.rd = CxfRead.layer
+        run.rd_i = i
+        run.rd_gen = R.reader_gen[i]
+    }
+}
+
 //! the stream slots, made at the first streamed window (the caller holds it to that window): the carve's count, each the caps
-//! the stacks ask
+//! the stacks ask; a load that sweeps makes the cache ring in their place, and one empty slot
 [cold_path, arch(at="../ARCHITECTURE_GPU_VULKAN_STREAM.md#stream-slot-ring")]
 def private cxf_slots {
-    let nslots = cud_stream_slot_count()
-    let cap = stream_slot_caps()
+    let ringed = moe_gpu_stream_sweep()
+    let nslots = ringed ? 1 : cud_stream_slot_count()
+    let cap = ringed ? (gu_wq = 0l, gu_ws = 0l, dn_wq = 0l, dn_ws = 0l) : stream_slot_caps()
     let slot_bytes = 2l * (cap.gu_wq + cap.gu_ws) + cap.dn_wq + cap.dn_ws
     let need = moe_gpu_stream_need()
     if (need > 0l && slot_bytes > need) {
         panic("dasLLAMA cuda stream: a stream slot ({slot_bytes} bytes) exceeds the carved stream reserve ({need})")
+    }
+    if (ringed) {
+        cring_make(need * CXF_RING_CARVE_PCT / 100l)
     }
     assert(CUD_XF_AHEAD * XF_BUNDLE <= MOE_GPU_LAND_EXPERTS,
         "dasLLAMA cuda stream: the ring holds fewer experts than the chain keeps in flight - a position would be reused under a chain still reading it")
@@ -361,7 +732,7 @@ def private cxf_slots {
     g_cxf.land_at = 0l
     cuda_event_record(g_cxf.ev_last, g_cud.stream)   // the slots' clears ride the compute stream: the copy stream's first fills wait them out
     panic("dasLLAMA cuda stream: the copy stream's wait on the slots' clears did not queue ({cuda_last_error()})") if (!cuda_stream_wait_event(g_cud.copy.stream, g_cxf.ev_last))
-    let form = moe_gpu_stream_ring() ? "a ring of {ring} experts" : "a whole layer"
+    let form = ringed ? "the cache ring" : (moe_gpu_stream_ring() ? "a ring of {ring} experts" : "a whole layer")
     to_log(LOG_INFO, "dasLLAMA cuda stream: streamed prefill engaged ({length(g_stream_stacks) / 3} layers, slot {slot_bytes} bytes x {nslots}, {form})\n")
 }
 
@@ -563,7 +934,8 @@ def private cxf_lists_begin(n : int64) {
 //! chunk, the tiles, the act, the combine
 def private cxf_chunk(si : int; g : int; offs1 : int64 const?; offs3 : int64 const?; offs2 : int64 const?; nregions : int64; n, nfe, nk, npos, r0, r1, ci : int64; f1, f3, f2 : int; is_gelu : bool) {
     var s = g_cud.stream
-    let sl & = unsafe(g_cxf.slots[si])
+    let ringed = g_cring.on
+    let pl = ringed ? cring_planes(g) : CxfPool(wq = g_cxf.slots[si].wq, ws = g_cxf.slots[si].ws)
     let nent = long_length(g_cxf.entries)
     var e & = unsafe(g_cxf.entries[ci % nent])   // a chunk its own entry: its pinned staging stays until the copies off it landed
     if (ci >= nent) {
@@ -579,9 +951,15 @@ def private cxf_chunk(si : int; g : int; offs1 : int64 const?; offs3 : int64 con
             for (b in range64(b0, b0 + cnt)) {
                 rx[b] = ex
             }
-            g_cxf_rb1 |> push((offs1[r * 3l] - g_stream_stacks[g * 3].base) / kq_unit(f1))
-            g_cxf_rb3 |> push((offs3[r * 3l] - g_stream_stacks[g * 3 + 1].base) / kq_unit(f3))
-            g_cxf_rb2 |> push((offs2[r * 3l] - g_stream_stacks[g * 3 + 2].base) / kq_unit(f2))
+            if (ringed) {   // where the expert stands in the ring, which the caller ensured
+                g_cxf_rb1 |> push(cring_blk(g, int64(ex), 0))
+                g_cxf_rb3 |> push(cring_blk(g, int64(ex), 1))
+                g_cxf_rb2 |> push(cring_blk(g, int64(ex), 2))
+            } else {
+                g_cxf_rb1 |> push((offs1[r * 3l] - g_stream_stacks[g * 3].base) / kq_unit(f1))
+                g_cxf_rb3 |> push((offs3[r * 3l] - g_stream_stacks[g * 3 + 1].base) / kq_unit(f3))
+                g_cxf_rb2 |> push((offs2[r * 3l] - g_stream_stacks[g * 3 + 2].base) / kq_unit(f2))
+            }
         }
     }
     let nb = long_length(g_cxf_cnt)
@@ -595,10 +973,10 @@ def private cxf_chunk(si : int; g : int; offs1 : int64 const?; offs3 : int64 con
     let sc1 = cxf_sched(e, 0, f1, nfe, g_cxf_rb1, g_cxf_row0, g_cxf_cnt, nb)
     let sc3 = cxf_sched(e, 1, f3, nfe, g_cxf_rb3, g_cxf_row0, g_cxf_cnt, nb)
     let sc2 = cxf_sched(e, 2, f2, n, g_cxf_rb2, g_cxf_row0, g_cxf_cnt, nb)
-    cxf_tiles(e, 0, f1, sl.wq[0], sl.ws[0], g_cxf.xg, g_cxf.y1, n, nfe, sc1)
-    cxf_tiles(e, 1, f3, sl.wq[1], sl.ws[1], g_cxf.xg, g_cxf.y2, n, nfe, sc3)
+    cxf_tiles(e, 0, f1, pl.wq[0], pl.ws[0], g_cxf.xg, g_cxf.y1, n, nfe, sc1)
+    cxf_tiles(e, 1, f3, pl.wq[1], pl.ws[1], g_cxf.xg, g_cxf.y2, n, nfe, sc3)
     cxf_act(e, rows, nfe, is_gelu)
-    cxf_tiles(e, 2, f2, sl.wq[2], sl.ws[2], g_cxf.hf, g_cxf.ydn, nfe, n, sc2)
+    cxf_tiles(e, 2, f2, pl.wq[2], pl.ws[2], g_cxf.hf, g_cxf.ydn, nfe, n, sc2)
     var pcc = GkMoeCombArgs(n = uint(n), k = k, r0 = uint(r0), r1 = uint(r1))
     enc_combine_cls(s, fixed_array(g_cxf.acc, g_cxf.inv_dev, g_cxf.w_dev, g_cxf.ydn), pcc, npos)
     cuda_event_record(e.ev_s, s)
@@ -620,8 +998,19 @@ def cud_moe_ffn_xf(var goutp : float?; offs1 : int64 const?; offs3 : int64 const
     assert(!g_cxf.pending, "dasLLAMA cuda stream: a chain opened while one is in flight")
     let t0 = ref_time_ticks()
     let g = cxf_group_of(offs1, f1)
-    let cold = cxf_slot_of(g) < 0
-    let si = cxf_group_bind(g, f3, f2)
+    if (empty(g_cxf.slots)) {
+        cxf_slots()
+    }
+    let ringed = g_cring.on
+    let lands0 = g_cring.lands
+    let copies0 = g_cring.copies
+    if (ringed) {   // the layer's experts in the ring: the prefetch's landings stand, the rest land now, the device stream behind them
+        cring_window(g)
+        cring_layer(g)
+        cring_landed()
+    }
+    let cold = ringed ? g_cring.lands > lands0 : cxf_slot_of(g) < 0
+    let si = ringed ? 0 : cxf_group_bind(g, f3, f2)
     cxf_prepare(xp, wp, invp, n, nfe, nrows, npos)
     cxf_entries(max(nregions, 1l))
     cxf_land_window(nrows, npos, n)
@@ -635,17 +1024,27 @@ def cud_moe_ffn_xf(var goutp : float?; offs1 : int64 const?; offs3 : int64 const
         ci++
     }
     cxf_close_out(npos, n)
-    cuda_event_record(g_cxf.slots[si].rd, g_cud.stream)
-    g_cxf.slots[si].read = true
+    if (ringed) {   // the next group's experts land, every one, while this chain computes
+        cring_read_layer(g, offs1, nregions, n * nfe)
+        if (g > 0) {
+            cring_window(g - 1)
+            cring_layer(g - 1)
+        }
+    } else {
+        cuda_event_record(g_cxf.slots[si].rd, g_cud.stream)
+        g_cxf.slots[si].read = true
+    }
     g_cxf.pending = true
     g_cxf.per_expert = false
     g_cxf.empty = false
     g_cxf.pend_bytes = npos * n * 4l
-    cxf_group_prefetch(g)
+    if (!ringed) {
+        cxf_group_prefetch(g)
+    }
     cud_moe_ffn_xf_join(goutp)
     g_cxf.windows++
     if (g_env_gpu.gpu_prof) {
-        to_log(LOG_INFO, "cud_stream g{g} {cold ? "cold" : "warm"} {get_time_usec(t0)} us, {nregions} regions {nrows} rows\n")   // nolint:PERF026,PERF028,LINT019 — gpu_prof-gated report leg
+        to_log(LOG_INFO, "cud_stream g{g} {cold ? "cold" : "warm"} {get_time_usec(t0)} us, {nregions} regions {nrows} rows, the ring landed {g_cring.lands - lands0} experts in {g_cring.copies - copies0} copies\n")   // nolint:PERF026,PERF028,LINT019 — gpu_prof-gated report leg
     }
 }
 
@@ -654,7 +1053,7 @@ def cud_moe_ffn_xf(var goutp : float?; offs1 : int64 const?; offs3 : int64 const
 def cud_moe_ffn_xf_begin(offs1 : int64 const?; offs3 : int64 const?; offs2 : int64 const?; nregions : int64; xp : float const?; wp : float const?; invp : uint const?; n, nfe, nrows, npos : int64; f1, f3, f2 : int; is_gelu : bool) {
     cud_bind()
     assert(!g_cxf.pending, "dasLLAMA cuda stream: a chain begun while one is in flight")
-    if (moe_gpu_stream_ring() || cxf_pool_on()) {
+    if (moe_gpu_stream_ring() || cxf_pool_on() || moe_gpu_stream_sweep()) {
         verify(cud_moe_ffn_xf_open(offs1, offs3, offs2, nregions, xp, wp, invp, n, nfe, nrows, npos, f1, f3, f2, is_gelu), "cud expert chain: the ring form opens over a streamed group")
         var r = 0l
         while (r < nregions) {
@@ -738,7 +1137,9 @@ def cud_moe_ffn_xf_open(offs1 : int64 const?; offs3 : int64 const?; offs2 : int6
     let t0 = ref_time_ticks()
     let npool = cxf_pool_on() ? min(g_cxf.pool_n, nregions) : 0l
     verify(!moe_gpu_stream_ring() || cxf_pool_on(), "dasLLAMA cuda stream: the ring form opens a window with no copy list - every stream region names its expert through it")
-    if (npool < nregions) {
+    if (g_cring.on) {
+        cring_window(g)
+    } elif (npool < nregions) {
         g_cxf.slots[0].group = -1   // a partial fill: a later window never mistakes the slot for the whole group
     }
     cxf_prepare(xp, wp, invp, n, nfe, nrows, npos)
@@ -834,6 +1235,7 @@ def private cxf_push_copy(r, base : int64; pool : CxfPool) {
         }
         return
     }
+    return if (g_cring.on)   // the region's expert is in the ring, landed where it was not there (`cring_assign`)
     let e = (unsafe(m.offs1[r * 3l]) - base) / m.ege   // the expert off the live offset table: the meet rotates the regions after the window opened
     let sl & = unsafe(g_cxf.slots[0])
     cxf_expert_copy(m.g, e, sl.wq, sl.ws, cxf_slot_blocks(m.g), moe_gpu_stream_ring() ? g_cxf_pos[r] : e, "the expert chain")
@@ -861,6 +1263,10 @@ def private cxf_bundle_lists(r_lo, r_hi : int64; var e : CxfEntry; pool : CxfPoo
                 g_cxf_rb1 |> push(slot * pool.blk[0])
                 g_cxf_rb3 |> push(slot * pool.blk[1])
                 g_cxf_rb2 |> push(slot * pool.blk[2])
+            } elif (g_cring.on) {
+                g_cxf_rb1 |> push(cring_blk(m.g, int64(ex), 0))
+                g_cxf_rb3 |> push(cring_blk(m.g, int64(ex), 1))
+                g_cxf_rb2 |> push(cring_blk(m.g, int64(ex), 2))
             } elif (ring) {
                 g_cxf_rb1 |> push(g_cxf_pos[r] * base_blk[0])
                 g_cxf_rb3 |> push(g_cxf_pos[r] * base_blk[1])
@@ -959,8 +1365,11 @@ def cud_moe_ffn_xf_push(r_lo, r_hi : int64; wait : bool) : bool {
     }
     let base = g_stream_stacks[m.g * 3].base
     let ring = moe_gpu_stream_ring()
+    let ringed = g_cring.on
     if (ring) {
         cxf_assign_land(r_lo, r_hi)
+    } elif (ringed) {
+        cring_assign(r_lo, r_hi)
     }
     let pooled = r_lo < m.npool
     let pool = pooled ? invoke(g_cxf_pool_planes, g_cxf.pool_l) : CxfPool()
@@ -971,13 +1380,15 @@ def cud_moe_ffn_xf_push(r_lo, r_hi : int64; wait : bool) : bool {
         cxf_push_copy(r, base, pool)
     }
     cuda_event_record(e.ev_x, g_cud.copy.stream)
+    let lane = ringed ? cring_planes(m.g) : CxfPool(wq = g_cxf.slots[0].wq, ws = g_cxf.slots[0].ws)
     let rows = cxf_bundle_lists(r_lo, r_hi, e, pool, cxf_slot_blocks(m.g))
     let nb = r_hi - r_lo
-    let sl & = unsafe(g_cxf.slots[0])
-    cxf_record_bundle(e, rows, nb, m.pushed == 0l, pooled ? pool.wq : sl.wq, pooled ? pool.ws : sl.ws)
+    cxf_record_bundle(e, rows, nb, m.pushed == 0l, pooled ? pool.wq : lane.wq, pooled ? pool.ws : lane.ws)
     e.pushed = m.pushed
     if (ring) {
         cxf_land_done(r_lo, r_hi, j, m.pushed)
+    } elif (ringed) {
+        cring_read_bundle(r_lo, r_hi, j, m.pushed)
     }
     m.pushed++
     m.experts += nb
@@ -1082,6 +1493,7 @@ def cud_stream_drop {
         cuda_event_destroy(sl.rd)
     }
     g_cxf.slots |> clear()
+    cring_drop()
     g_cxf_said |> clear()   // the next model's declines log afresh
     for (e in g_cxf.entries) {
         cuda_event_destroy(e.ev_c)

@@ -192,31 +192,53 @@ and the plan counts it, the pool holding 41 slots a layer; on Qwen3.6-35B the po
 the whole-layer slot's 64, `lcpp_bench`'s frozen-fixture gate
 holding 8/8 on both (the prefill rotation rows of `PERF_LEDGER.md` carry the runs).
 
-### On the CUDA home a full prompt window sweeps each streamed layer whole and stays on the device {#stream-sweep}
+### On the CUDA home a prompt window of 1536 rows or more sweeps each streamed layer whole and stays on the device {#stream-sweep}
 
 **A load sweeps where the home's whole-layer rail serves a window on the device (`moe_gpu_stream_sweeps`), the prompt
 streams, the decode keeps the pool's hit chain, `DASLLAMA_GPU_PF_DEVICE_ROWS` does not ask the meet alone, and no expert
 cache budget leaves an expert off its pinned mirror (`resident_sweep_want`).** The driver decides it with the plan, ahead
-of the carve (`set_moe_gpu_stream_sweep`): the load takes two whole-layer slots and no ring (`cud_stream_slot_count`), and
-each streamed layer the chain admits is marked with the rows from which its window stays on the device
-(`set_rdec_window_device`: the knob's count, the full prompt window unasked).
+of the carve (`set_moe_gpu_stream_sweep`): the load takes the cache ring (`#stream-cache-ring`) where the ring form keeps
+its ring of experts, and each streamed layer the chain admits is marked with the rows from which its window stays on the
+device (`set_rdec_window_device`: the knob's count, `RDEC_SWEEP_ROWS` unasked).
 
 **Such a window brings nothing of itself across the bus but the router's logits.** At the layer's cut the logits cross to
 the host through the mapped block by the word-copy kernel (`cud_words`), the host selects the picks and builds the regions
 as for any window, and the whole-layer rail runs every picked expert: its gather reads the window's rows where they stand
-(`cud_xf_device_rows`), its chunks run over the layer's slot, the accumulator is not copied out, and the scatter reads the
+(`cud_xf_device_rows`), its chunks run over the layer's experts where they stand in the ring, the accumulator is not copied out, and the scatter reads the
 routed sums off it (`cud_xf_acc`) behind the chain on the device stream. The window's picks still count into the pool's
 heat (`rdec_hot_note`); no pick is served off a pool slot.
 
-**While a layer computes, the next layer's stack is copied onto the other slot** (`cxf_group_prefetch`), the copy waiting
-only that slot's own last reader (`CxfSlot.rd`), so the link and the compute overlap. The copy engine serves every stream
+**While a layer computes, the next layer's experts land in the ring, every one** (`cring_layer` behind the chain in
+`cud_moe_ffn_xf`), so the link and the compute overlap. The copy engine serves every stream
 in the order copies were queued, whatever stream queued them - on the reference box 46 MB down behind 600 MB up lands
 after 45.7 ms against 3.2 ms alone, in pieces or whole, and 64 KB waits the same; a copy between two device buffers and a
 kernel writing mapped host memory wait nothing (`harness/cuda_copy_probe.das`). So inside a swept window (`cud_up_on`) the
 chain's weights, maps and schedules stage in the home's mapped block and cross by the word-copy kernel (`cud_up`).
 
-**A shorter window keeps the meet**, its per-expert copies landing at each expert's own index in the first slot. On the
-Flash-Next Coder (RTX 5060 Ti, 8192 tokens, two windows) the meet reads 8288 ms and the sweep 4945 ms.
+**A shorter window keeps the meet**, each bundle's experts landing in the same ring where they are not in it
+(`cring_assign`). On the Flash-Next Coder (RTX 5060 Ti) the meet reads 8288 ms at 8192 tokens, two windows, and the sweep
+4907 ms; a 2048-token prompt reads 2052 ms swept against the meet's 2629, a 4090-token one 2505 ms (1024: 1987 against 1789).
+
+### The CUDA home's cache ring holds every streamed layer's experts back to back {#stream-cache-ring}
+
+**The ring is three byte rings, one a plane kind (gate, up, down), shared by every streamed layer**
+(`CxfRing`, `cring_make`, `dasllama_cuda_stream.das`). An expert lands at the heads at its own size, whatever its format, and
+a run of neighbouring experts of one layer lands as one copy a plane (`cring_land`, `CXF_RING_RUN` experts at most): a
+layer's whole landing is a few dozen copies, where an expert at a time is six calls an expert, about 20 us each on the
+thread that queues the next layer's work. The quant rings take the plane kinds' shares of the stacks' bytes, so the three
+fill at one rate.
+
+**Each scale-to-quant ratio among the formats has its own scale plane shadowing a whole quant ring.** A kernel finds an
+expert's scales by the block index it finds the quants by (`dev_scale_off`), so an expert at quant byte `o` has its scales
+at `o` scaled by its format's ratio, in the shadow of that ratio (`cring_shadow`); formats of one ratio share a shadow. On
+the Flash-Next Coder the gate and up rings carry three shadows (IQ2_S 20 scale bytes to 72, IQ3_XXS 8 to 96, IQ3_S and
+IQ4_XS 8 to 128) and the down ring one (IQ4_NL and Q2_0, both an eighth).
+
+**A landing drops the runs its bytes cover, and steps over a run the running window or the window before it asked for**
+(`stamp` against `serial`; once a ring has come round within one landing, only the running window's). A dropped run's
+bytes are overwritten behind its last reader alone: the copy stream waits the bundle's event, or the whole-layer chain's,
+where that reader may still run (`cring_evict`, `CxfRead`). An expert already in the ring is asked for, not landed again
+(`cring_ensure`, `cring_layer`).
 
 ### The streamed stacks are an expert cache, its misses read off the lane on demand {#expert-cache}
 

@@ -175,7 +175,7 @@ struct public GpuTierEnv {
     gpu_pf_rows : int64 = 0l
 
     @clarg_default_doc = "0"
-    @clarg_doc = "The rows from which a streamed routed layer's prompt window on the CUDA home runs every picked expert on the device: the layer's stack is copied whole onto a stream slot while the layer before it computes, the window's rows are read where they stand, the routed sums stay on the device, and the router's logits alone cross to the host. 0 (the default) is the full prompt window, so a shorter window splits its experts with the host (the meet); a count names the rows; -1 keeps the meet at every size, on the chain's ring of experts in place of the two whole-layer slots."
+    @clarg_doc = "The rows from which a streamed routed layer's prompt window on the CUDA home runs every picked expert on the device: the layer's stack is copied whole onto a stream slot while the layer before it computes, the window's rows are read where they stand, the routed sums stay on the device, and the router's logits alone cross to the host. 0 (the default) is 1536 rows, a shorter window splitting its experts with the host (the meet); a count names the rows; -1 keeps the meet at every size, on the chain's ring of experts in place of the two whole-layer slots."
     gpu_pf_device_rows : int64 = 0l
 
     @clarg_doc = "A prefill call longer than the whole-model driver's prompt window runs its odd part as the first window and whole windows after it; unset, the whole windows run first and the odd part last. The short window costs the most a row, and first it runs where the fewest keys lie behind it. An odd part under 128 rows stays last."

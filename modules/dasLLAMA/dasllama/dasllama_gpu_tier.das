@@ -906,9 +906,9 @@ def public rdec_window_device(l, nrows : int64) : bool
 def public rdec_pf_device_rows_say(env : GpuTierEnv; sweeps : bool) {
     return if (!sweeps || env.gpu_pf_device_rows == 0l)
     if (env.gpu_pf_device_rows < 0l) {
-        to_log(LOG_INFO, "dasLLAMA: DASLLAMA_GPU_PF_DEVICE_ROWS={env.gpu_pf_device_rows} - a streamed layer's prompt window splits its experts with the host at every size, and its rows and routed sums cross the bus each layer (unset it, or set it to 0, to sweep a full window's layers onto the device)\n")
+        to_log(LOG_INFO, "dasLLAMA: DASLLAMA_GPU_PF_DEVICE_ROWS={env.gpu_pf_device_rows} - a streamed layer's prompt window splits its experts with the host at every size, and its rows and routed sums cross the bus each layer (unset it, or set it to 0, to sweep a window of 1536 rows or more onto the device)\n")
     } else {
-        to_log(LOG_INFO, "dasLLAMA: DASLLAMA_GPU_PF_DEVICE_ROWS={env.gpu_pf_device_rows} - a streamed layer's prompt window of {env.gpu_pf_device_rows} rows or more runs every picked expert on the device behind a whole-layer sweep (unset it, or set it to 0, for the full window alone)\n")
+        to_log(LOG_INFO, "dasLLAMA: DASLLAMA_GPU_PF_DEVICE_ROWS={env.gpu_pf_device_rows} - a streamed layer's prompt window of {env.gpu_pf_device_rows} rows or more runs every picked expert on the device behind a whole-layer sweep (unset it, or set it to 0, for 1536 rows)\n")
     }
 }
 

@@ -5702,7 +5702,7 @@ def private resident_stream_arm(t : Model; host_layers : int64) {
         g_rdec_stream_layer[l] = true
         let ef = resident_expert_fmts(t, l)
         let on_device = moe_gpu_stream_sweep() && moe_gpu_ffn_xf_ok(pf_window_rows(), c.dim, ef.f1, ef.f3, ef.f2)
-        let device_rows = g_env_gpu.gpu_pf_device_rows > 0l ? g_env_gpu.gpu_pf_device_rows : pf_window_rows()
+        let device_rows = g_env_gpu.gpu_pf_device_rows > 0l ? g_env_gpu.gpu_pf_device_rows : min(RDEC_SWEEP_ROWS, pf_window_rows())
         set_rdec_window_device(l, on_device ? device_rows : 0l)
         for (k in [1, 3, 2]) {
             let p = resident_expert_plane(t, l, k)
@@ -5793,6 +5793,8 @@ def private resident_stream_need(t : Model; sp : tuple<sgu : int64; sdn : int64;
     let experts = ring ? moe_gpu_ring_experts(t.config.n_expert) : t.config.n_expert
     return (2l * (sp.gu_q + sp.gu_s) + sp.dn_q + sp.dn_s) * experts
 }
+
+let RDEC_SWEEP_ROWS = 1536l   //! the rows from which a streamed layer's window sweeps where the knob names none: the sweep costs a layer's stack over the link whatever the rows, the meet its tail's copies and a host share that grow with them, and the two cross near 1300 rows on the reference box
 
 //! the load's streamed layers take the whole-layer sweep
 [arch(at="../ARCHITECTURE_GPU_VULKAN_STREAM.md#stream-sweep")]
