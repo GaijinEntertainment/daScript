@@ -48,6 +48,13 @@ struct ResolvedWrapType<T, true> {
     typedef typename WrapType<inner>::rettype rettype;
 };
 
+// modules/dasLLVM/ARCHITECTURE_WIDE_VECTORS.md#small-lane-externs
+template <typename TT> struct ResolvedWrapType<svec2<TT>, false> { enum { value = true }; typedef vec4f type; typedef vec4f rettype; };
+template <typename TT> struct ResolvedWrapType<svec3<TT>, false> { enum { value = true }; typedef vec4f type; typedef vec4f rettype; };
+template <typename TT> struct ResolvedWrapType<svec4<TT>, false> { enum { value = true }; typedef vec4f type; typedef vec4f rettype; };
+template <typename TT> struct ResolvedWrapType<svec8<TT>, false> { enum { value = true }; typedef vec4f type; typedef vec4f rettype; };
+template <typename TT> struct ResolvedWrapType<svec16<TT>, false> { enum { value = true }; typedef vec4f type; typedef vec4f rettype; };
+
 template <typename T>
 using JitSideT = ResolvedWrapType<
     conditional_t<JitConstRefByValue<T>::value,

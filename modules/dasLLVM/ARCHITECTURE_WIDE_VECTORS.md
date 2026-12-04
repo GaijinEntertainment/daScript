@@ -84,3 +84,16 @@ fails. A silent decline would leave the function in the interpreter, and nothing
 user. A builtin that takes a wide vector by reference is an ordinary call: the argument is a
 pointer. `wide_bump_no_intrinsic` of the `UnitTest` module (`modules/dasUnitTest`, repo root) is
 such a builtin kept without an intrinsic, so a test can see the error.
+
+## A small-lane vector crosses a C++ function in a vec4f {#small-lane-externs}
+
+A small-lane vector - `half2` .. `half8`, `short2` .. `ushort8`, `byte2` .. `ubyte16` - is 16
+bytes or fewer, and its C++ type converts to and from a `vec4f` by copying its bytes into the
+low end. `ResolvedWrapType` (`jit_abi.h`) names `vec4f` as its wrapper form, so the wrapper of a
+bound C++ function takes and returns one in a `vec4f`. `extern_fn_type` declares it that way,
+and the call converts with the pair the interop slot uses, `lattice_vec_to_vec4f` and
+`vec4f_to_lattice_vec`. `WrapType` itself stays unspecialized for these types, because the
+table key hash reads it.
+
+A scalar `float16` has no such form, so the gate still declines a function where one crosses
+a builtin call that has no intrinsic (`scalar_half_crosses`).
