@@ -969,7 +969,7 @@ namespace das {
     }
     ExpressionPtr InferTypes::inferAssignOperator(const string &opName, ExprOp2 *expr) {
         if (!assignOperandsResolved(expr)) return nullptr;
-        if (!program->library.hasFunctionOrGenericNamed(opName)) return nullptr;
+        if (!namedInLibrary(opName)) return nullptr;
         auto qualifiedName = "_::" + opName;
         auto tempCall = new ExprLooksLikeCall(expr->at, qualifiedName);
         tempCall->arguments.push_back(expr->left);

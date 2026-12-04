@@ -1907,7 +1907,7 @@ namespace das {
                                   expr->at, CompilationError::not_resolved_yet_method_call);
                             return Visitor::visit(expr);
                         }
-                        if (!allOtherInferred && program->library.hasFunctionOrGenericNamed(methodName)) {
+                        if (!allOtherInferred && namedInLibrary(methodName)) {
                             return Visitor::visit(expr);
                         }
                         if (allOtherInferred) {
