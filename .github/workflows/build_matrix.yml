@@ -31,7 +31,7 @@ jobs:
   build:
     needs: matrix
     name: "build (${{ matrix.target }}, ${{ matrix.architecture }}, ${{ matrix.cmake_preset }}, ${{ matrix.sanitizers }}${{ matrix.fast_math == 'ON' && ', fastmath' || '' }}${{ matrix.phase != 'all' && format(', {0}', matrix.phase) || '' }})"
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ (matrix.self_hosted_label && vars.DASCI_RUNNERS == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(format('["self-hosted","{0}"]', matrix.self_hosted_label)) || matrix.runner }}
     timeout-minutes: 270
     # actions: write needed for `gh cache delete` in the sccache refresh step.
     permissions:
@@ -94,13 +94,17 @@ jobs:
     # This job is the SEEDER for both arch keys; every other Windows job in the repo
     # is restore-only, so there is exactly one writer per key and no save race.
     - name: "Restore vcpkg + openssl"
-      if: runner.os == 'Windows'
+      if: runner.os == 'Windows' && runner.environment != 'self-hosted'
       uses: actions/cache/restore@v4
       with:
         # vcpkg.exe + ports/triplets/scripts + installed/<triplet>/openssl. Build
         # intermediates (buildtrees/downloads/packages) are trimmed pre-save below.
         path: vcpkg
         key: vcpkg-${{ matrix.architecture == 32 && 'x86' || 'x64' }}-windows-v2
+
+    - name: "Restore local vcpkg"
+      if: runner.os == 'Windows' && runner.environment == 'self-hosted'
+      run: bash ci/local_slot.sh restore vcpkg-${{ matrix.architecture == 32 && 'x86' || 'x64' }} vcpkg
 
     - name: "Install openssl windows"
       if: runner.os == 'Windows'
@@ -120,11 +124,15 @@ jobs:
     # architecture (Debug shares the x64 key and would otherwise race it —
     # "Unable to reserve cache with key ..., another job may be creating this cache").
     - name: "Save vcpkg + openssl"
-      if: runner.os == 'Windows' && github.ref == 'refs/heads/master' && matrix.cmake_preset == 'Release'
+      if: runner.os == 'Windows' && github.ref == 'refs/heads/master' && matrix.cmake_preset == 'Release' && runner.environment != 'self-hosted'
       uses: actions/cache/save@v4
       with:
         path: vcpkg
         key: vcpkg-${{ matrix.architecture == 32 && 'x86' || 'x64' }}-windows-v2
+
+    - name: "Save local vcpkg"
+      if: runner.os == 'Windows' && runner.environment == 'self-hosted'
+      run: bash ci/local_slot.sh save vcpkg-${{ matrix.architecture == 32 && 'x86' || 'x64' }} vcpkg
 
     - name: "Install: Required Dev Packages"
       run: |
@@ -191,6 +199,13 @@ jobs:
         else
           echo "SCCACHE_CACHE_SIZE=2000M" >> $GITHUB_ENV
         fi
+        # DASCI_CACHE is the self-hosted runner's own disk; the repository's cache quota does not bound it.
+        if [ -n "${DASCI_CACHE:-}" ]; then
+          slot="${{ matrix.target }}-${{ matrix.architecture }}-${{ matrix.cmake_preset }}-${{ matrix.sanitizers }}${{ matrix.fast_math == 'ON' && '-fastmath' || '' }}${{ matrix.phase == 'slow' && '-slow' || '' }}"
+          echo "DASCI_SLOT=$slot" >> $GITHUB_ENV
+          echo "SCCACHE_DIR=$DASCI_CACHE/sccache/build-$slot" >> $GITHUB_ENV
+          echo "SCCACHE_CACHE_SIZE=50000M" >> $GITHUB_ENV
+        fi
         # Non-Windows: export the launcher via env (also wraps the GLFW/libhv
         # ExternalProject sub-builds — harmless on gcc/clang). Windows must NOT
         # export it: CMake seeds CMAKE_<LANG>_COMPILER_LAUNCHER from the env
@@ -206,12 +221,14 @@ jobs:
     # same key once the lane has compiled, so the slot is overwritten with fresh
     # objects (GHA caches are immutable — plain save under an existing key is a
     # no-op, so we delete first). PRs read-only. Bounded footprint: N configs ×
-    # one tarball, no run_id pileup. Every run restores, the cron included: the
+    # one tarball, no run_id pileup. A self-hosted run keeps its slot on its own disk
+    # instead. Every hosted run restores, the cron included: the
     # nightly cells are the slow ones, and the cron's save is the seeder every PR
     # lane warms from. A sanitizer cell's tests and backend jobs share one
     # slot the tests job writes; the slow job reads and writes a slot of its own,
     # since the full test_aot it compiles is in no other job's objects. One writer per key.
     - name: "Restore sccache objects"
+      if: runner.environment != 'self-hosted'
       uses: actions/cache/restore@v4
       with:
         path: |
@@ -220,6 +237,10 @@ jobs:
           .cache/daslang/_anon_*
         key: sccache-${{ matrix.target }}-${{ matrix.architecture }}-${{ matrix.cmake_preset }}-${{ matrix.sanitizers }}${{ matrix.fast_math == 'ON' && '-fastmath' || '' }}${{ matrix.phase == 'slow' && '-slow' || '' }}@${{ github.run_id }}
         restore-keys: sccache-${{ matrix.target }}-${{ matrix.architecture }}-${{ matrix.cmake_preset }}-${{ matrix.sanitizers }}${{ matrix.fast_math == 'ON' && '-fastmath' || '' }}${{ matrix.phase == 'slow' && '-slow' || '' }}@
+
+    - name: "Restore local daslang caches"
+      if: runner.environment == 'self-hosted'
+      run: bash ci/local_slot.sh restore "daslang/build-$DASCI_SLOT" .cache/daslang/test_cache '.cache/daslang/_anon_*'
 
     - name: "Override das_llvm_disabled for LLVM-free matrix cells"
       if: (matrix.target == 'windows' && matrix.architecture == 32) || matrix.llvm_disabled == 'ON'
@@ -293,7 +314,7 @@ jobs:
     # The lane targets above are what compiles (Build only configures), so the slot is saved
     # here, and on a red sweep too: the objects a failed run compiled are as good as any.
     - name: "Save sccache objects"
-      if: ${{ !cancelled() && github.ref == 'refs/heads/master' && matrix.phase != 'backend' }}
+      if: ${{ !cancelled() && github.ref == 'refs/heads/master' && matrix.phase != 'backend' && runner.environment != 'self-hosted' }}
       uses: actions/cache/save@v4
       with:
         path: |
@@ -302,7 +323,7 @@ jobs:
           .cache/daslang/_anon_*
         key: sccache-${{ matrix.target }}-${{ matrix.architecture }}-${{ matrix.cmake_preset }}-${{ matrix.sanitizers }}${{ matrix.fast_math == 'ON' && '-fastmath' || '' }}${{ matrix.phase == 'slow' && '-slow' || '' }}@${{ github.run_id }}
     - name: "Prune older sccache slots"
-      if: ${{ !cancelled() && github.ref == 'refs/heads/master' && matrix.phase != 'backend' }}
+      if: ${{ !cancelled() && github.ref == 'refs/heads/master' && matrix.phase != 'backend' && runner.environment != 'self-hosted' }}
       env:
         GH_TOKEN: ${{ github.token }}
         SCKEY: sccache-${{ matrix.target }}-${{ matrix.architecture }}-${{ matrix.cmake_preset }}-${{ matrix.sanitizers }}${{ matrix.fast_math == 'ON' && '-fastmath' || '' }}${{ matrix.phase == 'slow' && '-slow' || '' }}@
@@ -314,6 +335,12 @@ jobs:
           --jq 'sort_by(.createdAt) | reverse | .[1:] | .[].id' \
           | while read -r id; do gh cache delete "$id" -R ${{ github.repository }}; done
         true
+
+    # Every run writes: the runner's disk is not split by branch, so any run's save serves every
+    # later run, and no fork reaches this runner.
+    - name: "Save local daslang caches"
+      if: ${{ !cancelled() && matrix.phase != 'backend' && runner.environment == 'self-hosted' }}
+      run: bash ci/local_slot.sh save "daslang/build-$DASCI_SLOT" .cache/daslang/test_cache '.cache/daslang/_anon_*'
 
     - name: "Runner info at the end"
       if: ${{ !cancelled() }}

@@ -114,6 +114,15 @@ class BuildMatrix(unittest.TestCase):
             self.assertNotIn("DAS_TEST_TIMEOUT", cell["cmake_extra"], cell)
 
 
+class SelfHostedBuildCells(unittest.TestCase):
+    def test_only_the_per_pr_win64_release_cell_names_a_self_hosted_label(self):
+        named = [(c["target"], c["architecture"], c["cmake_preset"], c["self_hosted_label"])
+                 for c in ci_matrix.build_cells(False) if "self_hosted_label" in c]
+        self.assertEqual(named, [("windows", 64, "Release", "dasci-win")])
+        for cell in ci_matrix.build_cells(True):
+            self.assertNotIn("self_hosted_label", cell, cell)
+
+
 class ExtendedMatrix(unittest.TestCase):
     def test_per_pr_is_two_linux_roles(self):
         cells = ci_matrix.extended_cells(False)
@@ -220,6 +229,9 @@ class WorkflowShapes(unittest.TestCase):
 
     def test_extended_checks_routes_its_labelled_cells_off_forks_and_behind_the_switch(self):
         self.assert_self_hosted_routing("extended_checks.yml")
+
+    def test_build_matrix_routes_its_labelled_cells_off_forks_and_behind_the_switch(self):
+        self.assert_self_hosted_routing("build_matrix.yml")
 
     def test_cache_steps_split_on_the_runner_kind(self):
         # a GitHub cache step on a self-hosted runner moves gigabytes the runner's own disk already

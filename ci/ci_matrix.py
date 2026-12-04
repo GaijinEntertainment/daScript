@@ -59,7 +59,8 @@ def build_cells(nightly):
     # nightly build_windows_release_llvm_nightly job keeps the JIT sweep). Win64 Debug skips JIT too.
     cells += _cells("windows", 64, ["Release"], release_target="windows", release_arch="x86_64",
                     runner="windows-latest", architecture_string="x64", archive_ext="zip",
-                    llvm_disabled="ON", jit_disabled="ON", cmake_extra=WINDOWS_EXTRA, **cmake)
+                    llvm_disabled="ON", jit_disabled="ON", cmake_extra=WINDOWS_EXTRA,
+                    **({} if nightly else dict(self_hosted_label="dasci-win")), **cmake)
     if nightly:
         cells += _cells("windows", 64, ["Debug"], release_target="windows", release_arch="x86_64",
                         runner="windows-latest", architecture_string="x64", archive_ext="zip",
