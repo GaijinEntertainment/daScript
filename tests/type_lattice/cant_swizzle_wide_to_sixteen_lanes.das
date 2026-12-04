@@ -1,7 +1,6 @@
 //! A swizzle of a 16-lane wide vector that yields all sixteen lanes
 //! must not compile: only its low or its high half is wide.
 options gen2
-options no_aot
 expect 30246
 
 [export]

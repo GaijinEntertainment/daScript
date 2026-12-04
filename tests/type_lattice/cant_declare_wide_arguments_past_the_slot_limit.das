@@ -2,7 +2,6 @@
 //! not compile: a vfloat16 passed by value takes four slots, so nine
 //! take 36.
 options gen2
-options no_aot
 expect 30505
 
 def too_wide(a, b, c, d, e, f, g, h, i : vfloat16) : float {

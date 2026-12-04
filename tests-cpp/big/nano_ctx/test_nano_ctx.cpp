@@ -111,6 +111,7 @@ int main () {
         expect_float("component(z)", ctx.component(a, ctx_pure_math::Axis::z), 3.0f);
         expect_float("weighted_sum", ctx.weighted_sum(a), 2.0f);
         expect_int("collatz_steps(27)", ctx.collatz_steps(27), 111);
+        expect_float("blend lane 7", ctx.blend(das::vfloat8(1.0f), das::vfloat8(3.0f), 0.25f).s[7], 1.5f);
         // `options stack = 4096` is honored exactly, plus the headroom the
         // global initializers need - not rounded up to the 16k default.
         expect_int("explicit stack is honored", ctx.stack.size() >= 4096 && ctx.stack.size() < 16384 ? 1 : 0, 1);

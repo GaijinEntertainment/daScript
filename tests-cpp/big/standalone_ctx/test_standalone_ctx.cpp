@@ -15,6 +15,11 @@ int main( int, char * [] ) {
     };
     expect("get_first()", ctx.get_first(), 31);
     expect("get_second()", ctx.get_second(), 2);
+    expect("wide_twice lane 7", int32_t(ctx.wide_twice(das::vfloat8(21.0f)).s[7]), 42);
+    SimFunction * wideFn = ctx.findFunction("wide_twice");
+    expect("a wide signature is wide in the function table", wideFn && wideFn->wide ? 1 : 0, 1);
+    SimFunction * plainFn = ctx.findFunction("get_first");
+    expect("a plain signature is not", plainFn && !plainFn->wide ? 1 : 0, 1);
     expect("get_init_fn_stamp()", ctx.get_init_fn_stamp(), 3);
     expect("get_dep_init_stamp() - a REQUIRED module's [init] ran too", ctx.get_dep_init_stamp(), 11);
     expect("get_reads_forward()", ctx.get_reads_forward(), 100);

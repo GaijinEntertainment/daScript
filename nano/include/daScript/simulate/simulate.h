@@ -498,6 +498,19 @@ namespace das
             return result;
         }
 
+        // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-calls
+        __forceinline void callOrFastcallTo(const SimFunction * fn, vec4f * args, char * dst, LineInfo * line) {
+            if ( fn->fastcall ) {
+                auto aa = abiArg;
+                abiArg = args;
+                fn->code->evalTo(*this, dst);
+                stopFlags = 0;
+                abiArg = aa;
+            } else {
+                callWithCopyOnReturn(fn, args, dst, line);
+            }
+        }
+
 #ifdef _MSC_VER
 #pragma warning(push)
 #pragma warning(disable:4701)

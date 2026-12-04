@@ -15,6 +15,7 @@ namespace das {
         gfun->cmres = info.res_ref;
         gfun->builtin = info.builtin && !info.promoted;
         gfun->pinvoke = info.pinvoke;
+        gfun->wide = info.wide;
         return MNH;
     }
 

@@ -162,6 +162,14 @@ def private row_aot_hashes(source : string) : array<string> {
     return <- out
 }
 
+def private function_table_row(source, name : string) : string {
+    let at = find(source, "FunctionInfo(\"{name}\", ")
+    return "" if (at < 0)
+    let rest = slice(source, at)
+    let eol = find(rest, "\n")
+    return eol < 0 ? rest : slice(rest, 0, eol)
+}
+
 [test(description = "The standalone AOT emitter produces one translation unit with the right init, module, hint, table and signature text for each case")]
 def test_standalone_emit(t : T?) {   // nolint:STYLE038 - flat list of emit subcases
     var tmp_err : string
@@ -348,6 +356,17 @@ def test_standalone_emit(t : T?) {   // nolint:STYLE038 - flat list of emit subc
         t |> success(find(source, "5050") >= 0, "the macro's compile-time sum is baked into the source")
         t |> success(find(source, "struct BakeSum") < 0, "the macro class is not emitted (a comment naming it is fine)")
         t |> equal(brace_balance(source), 0, "unbalanced braces in the generated C++")
+    }
+
+    t |> run("a wide signature is marked in the function table") @(t : T?) {
+        let files = generate_standalone_files(t, "_standalone_wide_fixture", out_dir)
+        let method = "auto entry ( const vfloat8 & v, float k ) -> vfloat8;"
+        t |> success(find(files.header, method) >= 0,
+            "the method takes a wide argument by const reference and returns one by value")
+        t |> success(find(function_table_row(files.source, "scale_wide"), ", true), ") >= 0,
+            "a wide signature sets the last flag of its row")
+        t |> success(find(function_table_row(files.source, "scale_plain"), ", false), ") >= 0,
+            "a plain signature leaves it clear")
     }
 
     t |> run("a used [no_aot] function is a collected error, not a runtime crash") @(t : T?) {

@@ -1083,9 +1083,37 @@ class public AotDebugInfoHelper {
 
 };
 
+def public describeWideArgumentCppType(vtype : TypeDeclPtr) : string {
+    //! Returns the C++ type of a wide vector argument by value.
+    return "const {das_to_cppString(vtype.baseType)} &"
+}
+
+def public isPassedByAddress(vtype : TypeDeclPtr) : bool {
+    //! Returns true if a value of this type travels as its address.
+    return isCMRESType(vtype) || isWideValue(vtype)
+}
+
+def public returnsByAddress(fn : FunctionPtr) : bool {
+    //! Returns true if the function's result goes through a pointer.
+    return isCMRES(fn) || isWideValue(fn.result)
+}
+
 def public isLocalVec(vtype : TypeDeclPtr) {
     //! Returns true if the type is a non-reference vector type.
     return vtype.isVectorType && !vtype.flags.ref;
+}
+
+def public describeArgumentCppType(vtype : TypeDeclPtr; cross_platform : bool) : string {
+    //! Returns an argument's C++ type, before its reference mark.
+    return describeWideArgumentCppType(vtype) if (isWideValue(vtype))
+    return build_string() $(writer) {
+        if (isLocalVec(vtype)) {
+            describeLocalCppType(unsafe(addr(writer)), vtype, cross_platform)
+        } else {
+            let cfg = DescribeConfig(cross_platform = cross_platform)
+            write(writer, describeCppType(vtype, cfg))
+        }
+    }
 }
 
 def public describeLocalCppType(var writer : StringBuilderWriter?; vtype : TypeDeclPtr; cross_platform : bool; substituteRef : CpptSubstitureRef = CpptSubstitureRef.yes; skipConst : CpptSkipConst = CpptSkipConst.no) {
@@ -1289,11 +1317,7 @@ def public describeCppFunc(program : ProgramPtr; fn : FunctionPtr;
             let prefix = fn.arguments |> empty() ? "" : ", "
             let args_str = (each(fn.arguments)
                 ._select(build_string() $(writer2) {
-                    if (isLocalVec(_._type)) {
-                        describeLocalCppType(unsafe(addr(writer2)), _._type, cross_platform);
-                    } else {
-                        write(writer2, "{describeCppType(_._type, DescribeConfig(cross_platform=cross_platform))}");
-                    }
+                    write(writer2, describeArgumentCppType(_._type, cross_platform));
                     write(writer2, " {(_._type.isRefType) ? "& " : ""}");
                     if (collector != null) {
                         write(writer2, "{collector.getVarName(_)}");
@@ -1352,6 +1376,7 @@ class public CppAot : AstVisitor {
     @do_not_delete scopes : array<ExprBlock?>;
     flow : TryFlowState;
     prologue : bool = false;
+    wideArgumentCopies : array<string>
     solidContext : bool = false;
     fixedGlobalOffsets : bool = false;
     cross_platform : bool = false;
@@ -1531,6 +1556,22 @@ class public CppAot : AstVisitor {
         describeLocalCppType(ss, fn.result, cross_platform, CpptSubstitureRef.no, CpptSkipConst.yes);
         write(*ss, " {aotFuncName(program, fn)} ( Context * __context__");
     }
+    def writeWideArgument(arg : VariablePtr) {
+        let name = collector.getVarName(arg)
+        if (arg._type.flags.constant) {
+            write(*ss, "{describeWideArgumentCppType(arg._type)} {name}")
+        } else {
+            write(*ss, "{describeWideArgumentCppType(arg._type)} {name}_arg")
+            let wideCppType = das_to_cppString(arg._type.baseType)
+            wideArgumentCopies |> push("{wideCppType} {name} = {name}_arg;")
+        }
+    }
+    def writeWideArgumentCopies {
+        for (copy in wideArgumentCopies) {
+            write(*ss, "{tabs()}{copy}\n")
+        }
+        wideArgumentCopies |> clear()
+    }
     def override preVisitFunctionBody(fn : FunctionPtr; expr : ExpressionPtr) {
         if (prologue) {
             write(*ss, " ) \{ das_stack_prologue __prologue(__context__,{fn.totalStackSize:d},\"{fn.name} \" DAS_FILE_LINE);\n");
@@ -1544,11 +1585,11 @@ class public CppAot : AstVisitor {
     }
     def override preVisitFunctionArgument(fn : FunctionPtr; arg : VariablePtr; last : bool) {
         write(*ss, ", ");
-        if (isLocalVec(arg._type)) {
-            describeLocalCppType(ss, arg._type, cross_platform);
-        } else {
-            write(*ss, describeCppType(arg._type, DescribeConfig(cross_platform = cross_platform)))
+        if (isWideValue(arg._type)) {
+            writeWideArgument(arg)
+            return
         }
+        write(*ss, describeArgumentCppType(arg._type, cross_platform))
         if (arg._type.isRefType) {
             write(*ss, " & ");
         }
@@ -1602,6 +1643,7 @@ class public CppAot : AstVisitor {
         blk.blockFlags.finallyBeforeBody = true;
         write(*ss, "\{\n");
         tab ++;
+        writeWideArgumentCopies()
         assume vars = collector.variables[blk];
         for (variable in vars) {
             continue if (isBlockLet(variable))
@@ -1725,6 +1767,9 @@ class public CppAot : AstVisitor {
             write(*ss, cvname);
         } elif (variable._type.canInitWithZero) {
             var init_val = isLocalVec(variable._type) ? "v_zero()" : "0";
+            if (variable._type.isWideVectorType) {
+                init_val = "{das_to_cppString(variable._type.baseType)}()"
+            }
             if (variable._type.baseType == Type.tFloat16) {
                 init_val = "float16_t(0.f)";
             } elif (variable._type.baseType == Type.tBitfield64) {
@@ -2904,9 +2949,11 @@ class public CppAot : AstVisitor {
     }
     def is_lattice_elem(t : Type) : bool =>
         t == Type.tFloat16 || t == Type.tInt16 || t == Type.tUInt16 || t == Type.tInt8 || t == Type.tUInt8
+    def swizzles_by_element(srcT : TypeDeclPtr) : bool =>
+        srcT.isVectorType && (is_lattice_elem(srcT.vectorBaseType) || srcT.isWideVectorType)
     def override preVisitExprSwizzle(expr : ExprSwizzle?) {
         assume srcT = expr.value._type
-        if (srcT.isVectorType && is_lattice_elem(srcT.vectorBaseType)) {
+        if (swizzles_by_element(srcT)) {
             let et = das_to_cppString(srcT.vectorBaseType)
             let type_str = describeCppType(expr._type, DescribeConfig(skip_ref = true, cross_platform = cross_platform))
             if (expr._type.flags.ref) {
@@ -2963,8 +3010,7 @@ class public CppAot : AstVisitor {
         if (expr.value._type.flags.aotAlias) {
             write(*ss, ")");
         }
-        assume srcT = expr.value._type
-        if (srcT.isVectorType && is_lattice_elem(srcT.vectorBaseType)) {
+        if (swizzles_by_element(expr.value._type)) {
             write(*ss, ")");
             return expr;
         }
@@ -3021,7 +3067,7 @@ class public CppAot : AstVisitor {
     }
     def override preVisitExprStringBuilderElement(sb : ExprStringBuilder?; expr : ExpressionPtr; last : bool) {
         write(*ss, "cast<{describeCppType(expr._type,DescribeConfig(cross_platform=cross_platform))}");
-        if (expr._type.isRefType && !expr._type.flags.ref) {
+        if (isPassedByAddress(expr._type)) {
             write(*ss, " &");
         }
         write(*ss, ">::from(");
@@ -3552,7 +3598,7 @@ class public CppAot : AstVisitor {
         let blk = expr._block as ExprBlock;
         if (!blk.blockFlags.aotSkipMakeBlock) {
             write(*ss, "das_make_block");
-            if (blk.returnType.isRefType && !blk.returnType.flags.ref) {
+            if (isPassedByAddress(blk.returnType)) {
                 write(*ss, "_cmres");
             }
             let type_str = describeCppType(blk.returnType, DescribeConfig(skip_const = true, cross_platform = cross_platform));
@@ -3582,6 +3628,10 @@ class public CppAot : AstVisitor {
             for (arg in blk.arguments) {
                 if (ai++ != 0) {
                     write(*ss, ", ");
+                }
+                if (isWideValue(arg._type)) {
+                    writeWideArgument(arg)
+                    continue
                 }
                 if (isLocalVec(arg._type)) {
                     describeLocalCppType(ss, arg._type, cross_platform);
@@ -3617,7 +3667,7 @@ class public CppAot : AstVisitor {
         if (call.name == "debug") {
             assume argType = call.arguments[0]._type;
             let info = helper.helper |> make_type_info(null, argType);
-            let maybe_ref = ((argType.isRefType && !argType.flags.ref) ? "&" : "")
+            let maybe_ref = isPassedByAddress(argType) ? "&" : ""
             let argCppType = describeCppType(argType,
                 DescribeConfig(cross_platform = cross_platform))
             let slotType = "{argCppType}{maybe_ref}"
@@ -3662,14 +3712,20 @@ class public CppAot : AstVisitor {
                     }
                 }
             }
+            let wideResult = isWideValue(call._type)
+            var wideSignature = wideResult
+            for (ai in range(1, length(call.arguments))) {
+                wideSignature ||= isWideValue(call.arguments[ai]._type)
+            }
+            let wideSuffix = wideSignature ? "_wide" : ""
             if (bt == Type.tBlock) {
-                write(*ss, "das_invoke");
+                write(*ss, "das_invoke{wideSuffix}");
             } elif (bt == Type.tLambda) {
-                write(*ss, "das_invoke_lambda");
+                write(*ss, "das_invoke_lambda{wideSuffix}");
             } elif (bt == Type.tFunction && methodOffset != -1) {
-                write(*ss, "das_invoke_method");
+                write(*ss, "das_invoke_method{wideSuffix}");
             } elif (bt == Type.tFunction) {
-                write(*ss, "das_invoke_function");
+                write(*ss, "das_invoke_function{wideSuffix}");
             } elif (bt == Type.tString) {
                 write(*ss, "das_invoke_function_by_name");
             } else {
@@ -3687,7 +3743,7 @@ class public CppAot : AstVisitor {
                 }
             }
             write(*ss, ">::invoke");
-            if (einv.isCopyOrMove) {
+            if (einv.isCopyOrMove || wideResult) {
                 write(*ss, "_cmres");
             }
             if (length(call.arguments) > 1) {
@@ -3896,8 +3952,11 @@ class public CppAot : AstVisitor {
             }
         } else {
             if (isHybridCall(call.func)) {
-                write(*ss, "das_invoke_function<{describeCppType(call.func.result,DescribeConfig(skip_const=true,cross_platform=cross_platform))}>::invoke");
-                if (call.func.result.isRefType && !call.func.result.flags.ref) {
+                let wideSuffix = call.func.hasWideSignature ? "_wide" : ""
+                let resCppType = describeCppType(call.func.result,
+                    DescribeConfig(skip_const = true, cross_platform = cross_platform))
+                write(*ss, "das_invoke_function{wideSuffix}<{resCppType}>::invoke");
+                if (isPassedByAddress(call.func.result)) {
                     write(*ss, "_cmres");
                 }
                 assume mangledName = call.func |> get_mangled_name();
@@ -3968,7 +4027,7 @@ class public CppAot : AstVisitor {
             }
         }
         if (!call.func.flags.anyTemplate && (call.func.flags.interopFn || funArgType.baseType == Type.anyArgument)) {
-            let maybe_ref = argType.isRefType && !argType.flags.ref ? " &" : "";
+            let maybe_ref = isPassedByAddress(argType) ? " &" : "";
             write(*ss, "cast<{describeCppType(argType,DescribeConfig(cross_platform=cross_platform))}{maybe_ref}>::from(");
         }
         if (needSubstitute(funArgType, arg._type)) {
@@ -4259,23 +4318,24 @@ class ArgsConverter : AstVisitor {
     }
 
     def override preVisitFunctionArgument(fn : FunctionPtr, arg : VariablePtr, last : bool) {
-        let type_name = build_string() $(writer) {
-            if (isLocalVec(arg._type)) {
-                describeLocalCppType(unsafe(addr(writer)), arg._type, cross_platform)
-            } else {
-                write(writer, describeCppType(arg._type, DescribeConfig(cross_platform = cross_platform)))
-            }
-            if (arg._type.isRefType) {
-                write(writer, " & ")
-            }
+        if (isWideValue(arg._type)) {
+            let wide_cpp_type = das_to_cppString(arg._type.baseType)
+            let arg_name = "arg_{aotSuffixNameEx(arg.name, "")}"
+            let arg_cpp_type = describeWideArgumentCppType(arg._type)
+            write(*ss, "    {arg_cpp_type} {arg_name} = das_arg_slots<{wide_cpp_type}>")
+            write(*ss, "::get(__context__->abiArguments() + {arg_id |> int});\n")
+            arg_id += uint(arg._type.argumentSlots)
+            return
         }
+        let ref_mark = arg._type.isRefType ? " & " : ""
+        let type_name = "{describeArgumentCppType(arg._type, cross_platform)}{ref_mark}"
         write(*ss, "    {type_name} arg_{aotSuffixNameEx(arg.name, "")} = cast_aot_arg<{type_name}")
         write(*ss, ">::to(*__context__,__context__->abiArguments()[{arg_id |> int}]);\n")
         arg_id++
     }
 
     def override visitFunction(fn : FunctionPtr) {
-        let is_cmres = fn.flags.copyOnReturn || fn.flags.moveOnReturn
+        let is_cmres = returnsByAddress(fn)
 
         arg_id = 0u
         write(*ss, "    ")
@@ -4380,7 +4440,7 @@ def registerAotCpp(var logs : StringBuilderWriter?; program : ProgramPtr; var co
         write(*logs, "struct AotFunction \{ uint64_t hash; bool is_cmres; void * fn; vec4f (*wrappedFn)(Context*); \};\n");
         write(*logs, "static AotFunction functions[] = \{\n");
         for (fn in fnn) {
-            let is_cmres = fn.flags.copyOnReturn || fn.flags.moveOnReturn ? "true" : "false";
+            let is_cmres = returnsByAddress(fn) ? "true" : "false";
             let fn_name = aotFuncName(program, fn);
             write(*logs, "    // {get_aot_hash_comment(program, fn)}\n");
             let aot_hash = get_function_aot_hash(program, fn)

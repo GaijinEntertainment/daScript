@@ -18,7 +18,7 @@ namespace das {
         FunctionInfo() = delete;
         FunctionInfo(string name, string mangledName, uint64_t mnh, uint64_t aotHash, uint32_t stackSize,
                      bool unsafeOperation, bool fastCall, bool builtin,
-                     bool promoted, bool isResRef, bool pinvoke)
+                     bool promoted, bool isResRef, bool pinvoke, bool wide)
             : name(das::move(name))
             , mnh(mnh)
             , aotHash(aotHash)
@@ -29,7 +29,8 @@ namespace das {
             , builtin(builtin)
             , promoted(promoted)
             , res_ref(isResRef)
-            , pinvoke(pinvoke) {}
+            , pinvoke(pinvoke)
+            , wide(wide) {}
         string name;
         uint64_t mnh;
         uint64_t aotHash;
@@ -41,6 +42,7 @@ namespace das {
         bool promoted;
         bool res_ref;
         bool pinvoke;
+        bool wide;
     };
 
     struct GlobalVarInfo {

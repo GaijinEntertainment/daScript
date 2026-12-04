@@ -2,7 +2,6 @@
 //! the callee is found at run time and that path fills one slot per
 //! argument.
 options gen2
-options no_aot
 expect 30107
 
 var g_name = "takes_wide"

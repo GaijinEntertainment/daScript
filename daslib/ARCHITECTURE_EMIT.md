@@ -135,6 +135,13 @@ Companion to `ARCHITECTURE.md` in this folder; section numbers are unique across
   both - `das_safe_navigation<T, F, &T::field>` - they must agree, or the type argument names the
   context's namespace while the member pointer names nothing. Only a standalone context sets a
   main-module name, so regular AOT never sees it.
+- **A wide vector by value (`isWideValue`) meets its C++ through these pairs.**
+  `describeWideArgumentCppType` writes the `const T &` that `das_arg_param<T>` names, and a
+  `var` argument is copied in the body (`writeWideArgument`). `ArgsConverter` reads a slot with
+  `das_arg_slots<T>::get`. `returnsByAddress` pairs with `SimNode_AotCMRES::evalTo`,
+  `isPassedByAddress` with `das_make_block_cmres`, the `_wide` invoke names with
+  `das_invoke*_wide`, the `debug` arm with `das_debug_value`, `GetFunctionInfo` with
+  `FunctionInfo::wide`. `include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-aot`.
 
 ## 6. aot_standalone
 

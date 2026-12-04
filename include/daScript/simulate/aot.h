@@ -1060,6 +1060,9 @@ namespace das {
     template <typename TT> struct das_index<const svec8<TT>> : das_vec_index_small<TT, svec8<TT>, 8> {};
     template <typename TT> struct das_index<const svec16<TT>> : das_vec_index_small<TT, svec16<TT>, 16> {};
 
+    template <typename TT, int N> struct das_index<wvec<TT,N>> : das_vec_index_small<TT, wvec<TT,N>, uint32_t(N)> {};
+    template <typename TT, int N> struct das_index<const wvec<TT,N>> : das_vec_index_small<TT, wvec<TT,N>, uint32_t(N)> {};
+
     template <typename TT> struct das_index<const vec2<TT>> : das_vec_index<TT, vec2<TT>, 2> {};
     template <typename TT> struct das_index<const vec3<TT>> : das_vec_index<TT, vec3<TT>, 3> {};
     template <typename TT> struct das_index<const vec4<TT>> : das_vec_index<TT, vec4<TT>, 4> {};
@@ -2407,6 +2410,18 @@ namespace das {
             context.abiResult() = cast<void *>::from(context.abiCMRES);
             return context.abiResult();
         }
+        // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-aot
+        virtual void evalTo ( Context & context, char * dst ) override {
+            DAS_PROFILE_NODE
+            vec4f * aa = context.abiArg;
+            vec4f stub[1];
+            if ( !aa ) context.abiArg = stub;
+            auto acm = context.abiCMRES;
+            context.abiCMRES = dst;
+            wrapAotFunction(&context);
+            context.abiCMRES = acm;
+            context.abiArg = aa;
+        }
     };
 
 #ifdef _MSC_VER
@@ -2494,6 +2509,63 @@ namespace das {
         char * EP, * SP;
     };
 
+    // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-aot
+    template <typename TT> struct das_is_wide : false_type {};
+    template <typename ET, int N> struct das_is_wide<wvec<ET,N>> : true_type {};
+    template <typename ET, int N> struct das_is_wide<const wvec<ET,N>> : true_type {};
+
+    template <typename TT, bool wide = das_is_wide<TT>::value>
+    struct das_arg_slots {
+        typedef TT param;
+        enum { count = 1 };
+        static __forceinline void put ( vec4f * slot, TT arg ) { *slot = cast<TT>::from(arg); }
+        static __forceinline TT get ( vec4f * slot ) { return cast<TT>::to(*slot); }
+    };
+
+    template <typename TT>
+    struct das_arg_slots<TT,true> {
+        typedef const TT & param;
+        enum { count = sizeof(TT) / sizeof(vec4f) };
+        static __forceinline void put ( vec4f * slot, const TT & arg ) { memcpy(slot, &arg, sizeof(TT)); }
+        static __forceinline const TT & get ( vec4f * slot ) { return *(const TT *) slot; }
+    };
+
+    template <typename TT>
+    using das_arg_param = typename das_arg_slots<TT>::param;
+
+    template <typename ...ArgType>
+    constexpr size_t das_arg_slot_offset ( size_t index ) {
+        const size_t counts[] = { size_t(das_arg_slots<ArgType>::count)..., 0 };
+        size_t offset = 0;
+        for ( size_t i=0; i!=index; ++i ) offset += counts[i];
+        return offset;
+    }
+
+    template <size_t index, typename ...ArgType>
+    struct das_arg_slot_at {
+        enum : size_t { value = das_arg_slot_offset<ArgType...>(index) };
+    };
+
+    template <typename ...ArgType>
+    struct das_packed_args {
+        enum { count = das_arg_slot_offset<ArgType...>(sizeof...(ArgType)) };
+        vec4f slots[count ? count : 1];
+        __forceinline das_packed_args ( das_arg_param<ArgType> ...arg ) {
+            vec4f * slot = slots;
+            ((das_arg_slots<ArgType>::put(slot, arg), slot += das_arg_slots<ArgType>::count), ...);
+            (void) slot;
+        }
+    };
+
+    template <typename ResType>
+    __forceinline ResType das_slot_result ( vec4f result ) {
+        if constexpr ( is_void<ResType>::value ) {
+            (void) result;
+        } else {
+            return cast<ResType>::to(result);
+        }
+    }
+
     struct das_make_block_base : Block, SimNode_ClosureBlock {
         das_make_block_base ( Context * context, uint32_t, uint64_t ann, FuncInfo * fi )
                 : SimNode_ClosureBlock(LineInfo(),false,false,ann) {
@@ -2508,7 +2580,7 @@ namespace das {
 
     template <typename resType, typename ...argType>
     struct das_make_block : das_make_block_base {
-        typedef callable < resType ( argType... ) > BlockFn;
+        typedef callable < resType ( das_arg_param<argType>... ) > BlockFn;
         template <typename Functor>
         __forceinline das_make_block ( Context * context, uint32_t argStackTop, uint64_t ann, FuncInfo * fi, Functor && func )
                 : das_make_block_base(context,argStackTop,ann,fi), blockFunction(func) {
@@ -2516,7 +2588,7 @@ namespace das {
         };
         template <size_t... I>
         __forceinline resType callBlockFunction(vec4f * args, index_sequence<I...>) {
-            return blockFunction((cast<argType>::to(args[I]))...);
+            return blockFunction((das_arg_slots<argType>::get(args + das_arg_slot_at<I,argType...>::value))...);
         }
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
             DAS_PROFILE_NODE
@@ -2572,7 +2644,7 @@ namespace das {
 
     template <typename ...argType>
     struct das_make_block<void,argType...> : das_make_block_base {
-        typedef callable < void ( argType... ) > BlockFn;
+        typedef callable < void ( das_arg_param<argType>... ) > BlockFn;
         template <typename Functor>
         __forceinline das_make_block ( Context * context, uint32_t argStackTop, uint64_t ann, FuncInfo * fi, Functor && func )
                 : das_make_block_base(context,argStackTop,ann,fi), blockFunction(func) {
@@ -2580,7 +2652,7 @@ namespace das {
         };
         template <size_t... I>
         __forceinline void callBlockFunction(vec4f * args, index_sequence<I...>) {
-            blockFunction((cast<argType>::to(args[I]))...);
+            blockFunction((das_arg_slots<argType>::get(args + das_arg_slot_at<I,argType...>::value))...);
         }
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
             DAS_PROFILE_NODE
@@ -2593,7 +2665,7 @@ namespace das {
 
     template <typename resType, typename ...argType>
     struct das_make_block_cmres : das_make_block_base {
-        typedef callable < resType ( argType... ) > BlockFn;
+        typedef callable < resType ( das_arg_param<argType>... ) > BlockFn;
         template <typename Functor>
         __forceinline das_make_block_cmres ( Context * context, uint32_t argStackTop, uint64_t ann, FuncInfo * fi, Functor && func )
                 : das_make_block_base(context,argStackTop,ann,fi), blockFunction(func) {
@@ -2601,7 +2673,7 @@ namespace das {
         };
         template <size_t... I>
         __forceinline resType callBlockFunction(vec4f * args, index_sequence<I...>) {
-            return blockFunction((cast<argType>::to(args[I]))...);
+            return blockFunction((das_arg_slots<argType>::get(args + das_arg_slot_at<I,argType...>::value))...);
         }
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
             DAS_PROFILE_NODE
@@ -3231,6 +3303,120 @@ namespace das {
     };
 
     DAS_API void ___noinline das_try_recover ( Context * __context__, const callable<void()> & try_block, const callable<void()> & catch_block );
+
+    // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-aot
+    template <typename ResType, typename ...ArgType>
+    struct das_call_wide {
+        typedef typename remove_const<ResType>::type ResValue;
+        typedef ResType (* fnPtrType) ( Context *, das_arg_param<ArgType>... );
+        template <bool cmres>
+        DAS_SUPPRESS_UB
+        static __forceinline ResType call ( Context * __context__, LineInfo * __lineinfo__, SimFunction * simFunc, das_arg_param<ArgType> ...arg ) {
+            if (!simFunc) __context__->throw_error_at(__lineinfo__, "invoke null function");
+            if ( simFunc->aotFunction ) {
+                return (*(fnPtrType) simFunc->aotFunction) ( __context__, das::forward<das_arg_param<ArgType>>(arg)... );
+            }
+            das_packed_args<ArgType...> packed(arg...);
+            if constexpr ( cmres ) {
+                ResValue result;
+                __context__->callOrFastcallTo(simFunc, packed.slots, (char *) &result, __lineinfo__);
+                return result;
+            } else {
+                return das_slot_result<ResType>(__context__->callOrFastcall(simFunc, packed.slots, __lineinfo__));
+            }
+        }
+    };
+
+    template <typename ResType>
+    struct das_invoke_wide {
+        typedef typename remove_const<ResType>::type ResValue;
+        template <bool cmres, typename ...ArgType>
+        static __forceinline ResType invoke_block ( Context * __context__, LineInfo * __lineinfo__, const Block & blk, das_arg_param<ArgType> ...arg ) {
+            using BlockFn = callable < ResType ( das_arg_param<ArgType>... ) >;
+            if ( blk.aotFunction ) {
+                auto fn = (BlockFn *) blk.aotFunction;
+                return (*fn) ( das::forward<das_arg_param<ArgType>>(arg)... );
+            }
+            das_packed_args<ArgType...> packed(arg...);
+            if constexpr ( cmres ) {
+                ResValue result;
+                __context__->invoke(blk, packed.slots, &result, __lineinfo__);
+                return result;
+            } else {
+                return das_slot_result<ResType>(__context__->invoke(blk, packed.slots, nullptr, __lineinfo__));
+            }
+        }
+        template <typename ...ArgType>
+        static __forceinline ResType invoke ( Context * __context__, LineInfo * __lineinfo__, const Block & blk, das_arg_param<ArgType> ...arg ) {
+            return invoke_block<false,ArgType...>(__context__, __lineinfo__, blk, das::forward<das_arg_param<ArgType>>(arg)...);
+        }
+        template <typename ...ArgType>
+        static __forceinline ResType invoke_cmres ( Context * __context__, LineInfo * __lineinfo__, const Block & blk, das_arg_param<ArgType> ...arg ) {
+            return invoke_block<true,ArgType...>(__context__, __lineinfo__, blk, das::forward<das_arg_param<ArgType>>(arg)...);
+        }
+    };
+
+    template <typename ResType>
+    struct das_invoke_function_wide {
+        template <typename ...ArgType>
+        static __forceinline ResType invoke ( Context * __context__, LineInfo * __lineinfo__, const Func & blk, das_arg_param<ArgType> ...arg ) {
+            return das_call_wide<ResType,ArgType...>::template call<false>(__context__, __lineinfo__, blk.PTR, das::forward<das_arg_param<ArgType>>(arg)...);
+        }
+        template <typename ...ArgType>
+        static __forceinline ResType invoke_cmres ( Context * __context__, LineInfo * __lineinfo__, const Func & blk, das_arg_param<ArgType> ...arg ) {
+            return das_call_wide<ResType,ArgType...>::template call<true>(__context__, __lineinfo__, blk.PTR, das::forward<das_arg_param<ArgType>>(arg)...);
+        }
+    };
+
+    template <typename ResType>
+    struct das_invoke_lambda_wide {
+        static __forceinline SimFunction * lambda_function ( Context * __context__, LineInfo * __lineinfo__, const Lambda & blk ) {
+            SimFunction ** fnpp = (SimFunction **) blk.capture;
+            if (!fnpp) __context__->throw_error_at(__lineinfo__, "invoke null lambda");
+            return *fnpp;
+        }
+        template <typename ...ArgType>
+        static __forceinline ResType invoke ( Context * __context__, LineInfo * __lineinfo__, const Lambda & blk, das_arg_param<ArgType> ...arg ) {
+            return das_call_wide<ResType,void *,ArgType...>::template call<false>(__context__, __lineinfo__,
+                lambda_function(__context__, __lineinfo__, blk), blk.capture, das::forward<das_arg_param<ArgType>>(arg)...);
+        }
+        template <typename ...ArgType>
+        static __forceinline ResType invoke_cmres ( Context * __context__, LineInfo * __lineinfo__, const Lambda & blk, das_arg_param<ArgType> ...arg ) {
+            return das_call_wide<ResType,void *,ArgType...>::template call<true>(__context__, __lineinfo__,
+                lambda_function(__context__, __lineinfo__, blk), blk.capture, das::forward<das_arg_param<ArgType>>(arg)...);
+        }
+    };
+
+    template <typename ResType, int methodOffset>
+    struct das_invoke_method_wide {
+        typedef typename remove_const<ResType>::type ResValue;
+        template <bool cmres, typename FirstArgType, typename ...ArgType>
+        DAS_SUPPRESS_UB
+        static __forceinline ResType invoke_method ( Context * __context__, LineInfo * __lineinfo__, const FirstArgType & blk, das_arg_param<ArgType> ...arg ) {
+            SimFunction * simFunc = ((Func *)(((char *)&blk) + methodOffset))->PTR;
+            if (!simFunc) __context__->throw_error_at(__lineinfo__, "invoke null function");
+            if ( simFunc->aotFunction ) {
+                using fnPtrType = ResType (*) ( Context *, const FirstArgType &, das_arg_param<ArgType>... );
+                return (*(fnPtrType) simFunc->aotFunction) ( __context__, blk, das::forward<das_arg_param<ArgType>>(arg)... );
+            }
+            das_packed_args<vec4f,ArgType...> packed(cast<FirstArgType>::from(blk), arg...);
+            if constexpr ( cmres ) {
+                ResValue result;
+                __context__->callOrFastcallTo(simFunc, packed.slots, (char *) &result, __lineinfo__);
+                return result;
+            } else {
+                return das_slot_result<ResType>(__context__->callOrFastcall(simFunc, packed.slots, __lineinfo__));
+            }
+        }
+        template <typename FirstArgType, typename ...ArgType>
+        static __forceinline ResType invoke ( Context * __context__, LineInfo * __lineinfo__, const FirstArgType & blk, das_arg_param<ArgType> ...arg ) {
+            return invoke_method<false,FirstArgType,ArgType...>(__context__, __lineinfo__, blk, das::forward<das_arg_param<ArgType>>(arg)...);
+        }
+        template <typename FirstArgType, typename ...ArgType>
+        static __forceinline ResType invoke_cmres ( Context * __context__, LineInfo * __lineinfo__, const FirstArgType & blk, das_arg_param<ArgType> ...arg ) {
+            return invoke_method<true,FirstArgType,ArgType...>(__context__, __lineinfo__, blk, das::forward<das_arg_param<ArgType>>(arg)...);
+        }
+    };
 
     template <typename TT>
     struct das_call_interop {

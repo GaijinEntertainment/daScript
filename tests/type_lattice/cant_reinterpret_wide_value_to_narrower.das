@@ -2,7 +2,6 @@
 //! must not compile: only a variable can be read through another
 //! type.
 options gen2
-options no_aot
 expect 30133
 
 [export]

@@ -400,6 +400,12 @@ namespace das
     template <typename TT, int N>
     struct alignas(16) wvec {
         TT s[N];
+        wvec() = default;
+        explicit __forceinline wvec ( TT value ) {
+            for ( int i = 0; i != N; ++i ) s[i] = value;
+        }
+        template <typename... Rest, typename = typename std::enable_if<sizeof...(Rest)+1==size_t(N)>::type>
+        __forceinline wvec ( TT first, Rest... rest ) : s{ first, TT(rest)... } {}
         __forceinline friend StringWriter & operator<< (StringWriter & stream, const wvec<TT,N> & vec) {
             for ( int i = 0; i != N; ++i ) {
                 if ( i ) stream << DAS_PRINT_VEC_SEPARATROR;

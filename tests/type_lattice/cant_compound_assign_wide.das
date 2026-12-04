@@ -1,7 +1,6 @@
 //! A compound assignment on a wide vector must not compile: the first
 //! cut has `+ - * /` and no `+=`.
 options gen2
-options no_aot
 expect 30341
 
 [export]

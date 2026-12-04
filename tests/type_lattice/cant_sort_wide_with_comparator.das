@@ -2,7 +2,6 @@
 //! sort must not compile: the builtin fills one slot per block
 //! argument.
 options gen2
-options no_aot
 expect 30107
 
 [export]
