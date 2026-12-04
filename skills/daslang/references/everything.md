@@ -381,6 +381,7 @@ The BUILTIN module contains core runtime functions available in all daslang prog
 
 ### 16/8-bit lattice converts
 
+- `byte16_sat` - Converts a `vint16` to `byte16` with saturation: each lane is clamped to the `int8` range instead of truncating.
 - `byte2_sat` - Converts an `int2` to `byte2` with saturation: each lane is clamped to the `int8` range instead of truncating.
 - `byte3_sat` - Converts an `int3` to `byte3` with saturation: each lane is clamped to the `int8` range instead of truncating.
 - `byte4_sat` - Converts an `int4` to `byte4` with saturation: each lane is clamped to the `int8` range instead of truncating.
@@ -390,6 +391,8 @@ The BUILTIN module contains core runtime functions available in all daslang prog
 - `short2_sat` - Converts a `int2` to `short2` with saturation: each lane is clamped to the `int16` range instead of truncating.
 - `short3_sat` - Converts a `int3` to `short3` with saturation: each lane is clamped to the `int16` range instead of truncating.
 - `short4_sat` - Converts a `int4` to `short4` with saturation: each lane is clamped to the `int16` range instead of truncating.
+- `short8_sat` - Converts a `vint8` to `short8` with saturation: each lane is clamped to the `int16` range instead of truncating.
+- `ubyte16_sat` - Converts a `vuint16` to `ubyte16` with saturation: each lane is clamped to the `uint8` range instead of truncating.
 - `ubyte2_sat` - Converts a `uint2` to `ubyte2` with saturation: each lane is clamped to the `uint8` range instead of truncating.
 - `ubyte3_sat` - Converts a `uint3` to `ubyte3` with saturation: each lane is clamped to the `uint8` range instead of truncating.
 - `ubyte4_sat` - Converts a `uint4` to `ubyte4` with saturation: each lane is clamped to the `uint8` range instead of truncating.
@@ -397,6 +400,7 @@ The BUILTIN module contains core runtime functions available in all daslang prog
 - `ushort2_sat` - Converts a `uint2` to `ushort2` with saturation: each lane is clamped to the `uint16` range instead of truncating.
 - `ushort3_sat` - Converts a `uint3` to `ushort3` with saturation: each lane is clamped to the `uint16` range instead of truncating.
 - `ushort4_sat` - Converts a `uint4` to `ushort4` with saturation: each lane is clamped to the `uint16` range instead of truncating.
+- `ushort8_sat` - Converts a `vuint8` to `ushort8` with saturation: each lane is clamped to the `uint16` range instead of truncating.
 
 ### 16/8-bit lattice integer dots
 

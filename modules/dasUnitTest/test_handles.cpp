@@ -699,6 +699,26 @@ int64_t testStringArgLength ( const char * str ) {
     return str ? int64_t(strlen(str)) : -1;
 }
 
+vfloat8 testWideScale ( vfloat8 v, float k ) {
+    for ( int i=0; i!=8; ++i ) v.s[i] *= k;
+    return v;
+}
+
+float testWideSum ( vfloat16 v ) {
+    float sum = 0.f;
+    for ( int i=0; i!=16; ++i ) sum += v.s[i];
+    return sum;
+}
+
+vint16 testWideMix ( int32_t tag, vint16 a, const vuint8 & b, vfloat8 c, int32_t tail ) {
+    for ( int i=0; i!=16; ++i ) a.s[i] += tag + tail + int32_t(b.s[i & 7]) + int32_t(c.s[i & 7]);
+    return a;
+}
+
+void testWideStore ( vint8 v, vint8 & out ) {
+    for ( int i=0; i!=8; ++i ) out.s[i] = v.s[i] + 1;
+}
+
 short8 testSmallLaneAdd ( short8 a, byte3 step ) {
     for ( int i=0; i!=8; ++i ) a.s[i] = int16_t(a.s[i] + step.x + step.y + step.z);
     return a;
@@ -772,6 +792,14 @@ Module_UnitTest::Module_UnitTest() : Module("UnitTest") {
     addVectorAnnotation<Point3Array>(this,lib,new Point3ArrayAnnotation(lib));
     addCtorAndUsing<Point3Array>(*this, lib, "Point3Array", "Point3Array");
     addFunction( new BuiltInFn<SimNode_WideBumpNoIntrinsic, vint8, vint8>("wide_bump_no_intrinsic", lib, "wide_bump_no_intrinsic") );
+    addExtern<DAS_BIND_FUN(testWideScale)>(*this, lib, "test_wide_scale",
+        SideEffects::none, "testWideScale")->args({"v","k"});
+    addExtern<DAS_BIND_FUN(testWideSum)>(*this, lib, "test_wide_sum",
+        SideEffects::none, "testWideSum")->arg("v");
+    addExtern<DAS_BIND_FUN(testWideMix)>(*this, lib, "test_wide_mix",
+        SideEffects::none, "testWideMix")->args({"tag","a","b","c","tail"});
+    addExtern<DAS_BIND_FUN(testWideStore)>(*this, lib, "test_wide_store",
+        SideEffects::modifyArgument, "testWideStore")->args({"v","out"});
     addExtern<DAS_BIND_FUN(testSmallLaneAdd)>(*this, lib, "test_small_lane_add",
         SideEffects::none, "testSmallLaneAdd")->args({"a","step"});
     addExtern<DAS_BIND_FUN(testSmallLaneSwap)>(*this, lib, "test_small_lane_swap",

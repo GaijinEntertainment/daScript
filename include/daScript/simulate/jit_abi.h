@@ -26,6 +26,18 @@ template <> struct WrapType<urange> { enum { value = true }; typedef vec4f type;
 template <> struct WrapType<range64> { enum { value = true }; typedef vec4f type; typedef vec4f rettype; };
 template <> struct WrapType<urange64> { enum { value = true }; typedef vec4f type; typedef vec4f rettype; };
 
+// include/daScript/simulate/ARCHITECTURE_WIDE_EXTERNS.md#wide-externs
+template <typename ET, int N>
+struct WrapType<wvec<ET,N>> { enum { value = true }; typedef const wvec<ET,N> * type; typedef const wvec<ET,N> * rettype; };
+
+template <typename ET, int N>
+struct WideArgByPointer : wvec<ET,N> {
+    WideArgByPointer ( const wvec<ET,N> * value ) : wvec<ET,N>(*value) {}
+};
+
+template <typename ET, int N>
+struct WrapArgType<wvec<ET,N>> { typedef WideArgByPointer<ET,N> type; };
+
 template <> struct WrapType<Func> { enum { value = true }; typedef void * type; typedef void * rettype; };
 template <> struct WrapType<Lambda> { enum { value = true }; typedef void * type; typedef void * rettype; };
 
@@ -76,7 +88,8 @@ template <typename Ret, typename ... Args> struct NeedVectorWrap< Ret(*)(Args...
     enum {
         result = JitSideT<Ret>::value,
         arguments = AnyVectorType<Args...>::value,
-        value = result || arguments
+        value = result || arguments,
+        wideResult = das_is_wide<Ret>::value
     };
 };
 

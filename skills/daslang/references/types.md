@@ -91,12 +91,18 @@ int8, `ubyte` unsigned.
 
 Wide vectors - `vfloat8`, `vfloat16`, `vint8`, `vint16`, `vuint8`, `vuint16` - hold 8 or 16
 lanes of 32 bits and pass by value. `vfloat8(1.0)` copies one scalar to every lane, the 8- or
-16-argument form takes one scalar per lane, and `v[i]` is one lane. Two of one type take
-`+ - * /`, unary minus, `==` and `!=`, lane by lane; integer lanes wrap and an integer division
-by zero panics. Swizzles yield at most four lanes (`v.s7`, `v.s7531`, `v.lo` of an 8-lane
+16-argument form takes one scalar per lane (any numeric scalar is cast to the lane type),
+`vfloat8()` is zeros, `vfloat8(lo4, hi4)` / `vfloat16(lo8, hi8)` / `vfloat16(q0, q1, q2, q3)`
+join halves or quarters, and `v[i]` is one lane. `vint8(f8)` converts lane by lane, as do the
+small-lane forms of the same lane count (`vint8(s8)`, `byte16(i16)`, `byte16_sat(i16)`,
+`half8(f8)`). Two of one type take `+ - * /`, unary minus, `==` and `!=`, lane by lane, and
+integer lanes `& | ^` and `<< >>` by a scalar; integer lanes wrap and an integer division
+by zero panics. `math` works lane by lane as on `float4` / `int4` / `uint4` (`sin`, `min`,
+`clamp`, `mad`, `floori`, ...); `dot`, `hadd`, `hmin`, `hmax`, `length`, `distance` and
+`normalize` take all lanes. Swizzles yield at most four lanes (`v.s7`, `v.s7531`, `v.lo` of an 8-lane
 vector), except the low or high half of a 16-lane vector (`.lo`, `.hi`, or `.s89abcdef`): the
 writable 8-lane half (`v16.hi = vfloat8(0.0)`). There is no
-`+=` and there are no vector-scalar forms. `vfloat4`, `vint4` and `vuint4` are other names for
+`+=`, and arithmetic takes two wide vectors (`v * 2.0` does not compile). `vfloat4`, `vint4` and `vuint4` are other names for
 `float4`, `int4` and `uint4`. The JIT and AOT compile them like any other value type.
 
 ## Enumerations

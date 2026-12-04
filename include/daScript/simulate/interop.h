@@ -49,6 +49,16 @@ namespace das
         }
     };
 
+    // include/daScript/simulate/ARCHITECTURE_WIDE_EXTERNS.md#wide-externs
+    template <typename ET, int N>
+    struct cast_arg<wvec<ET,N>> {
+        static __forceinline wvec<ET,N> to ( Context & ctx, SimNode * x ) {
+            wvec<ET,N> value;
+            x->evalTo(ctx, (char *) &value);
+            return value;
+        }
+    };
+
     template <typename TT>
     struct cast_res {
         static __forceinline vec4f from ( TT x, Context * ) {
@@ -173,6 +183,9 @@ namespace das
     // vec4f-boxed results that do NOT license typed-slot reads
     struct vec4f_boxed {};
 
+    // include/daScript/simulate/ARCHITECTURE_WIDE_EXTERNS.md#wide-externs
+    struct wide_result {};
+
     template <typename R>
     struct ext_ret_carrier {
         using RR = typename remove_const<R>::type;
@@ -181,6 +194,7 @@ namespace das
         // scalar slot they are ABI-identical to, so the scalar chain keys on WR
         using WR = typename WrapType<RR>::rettype;
         using type =
+            typename conditional<das_is_wide<RR>::value,      wide_result,
             typename conditional<is_same<RR,bool>::value,     bool,
             typename conditional<is_any_pointer<RR>::value,   char *,
             typename conditional<is_enum<RR>::value,
@@ -192,7 +206,7 @@ namespace das
             typename conditional<is_integral<WR>::value && sizeof(WR)==8,
                 typename conditional<is_signed<WR>::value, int64_t, uint64_t>::type,
             typename conditional<is_lattice_interop_type<RR>::value, vec4f,
-            vec4f_boxed>::type>::type>::type>::type>::type>::type>::type>::type;
+            vec4f_boxed>::type>::type>::type>::type>::type>::type>::type>::type>::type;
     };
 
     template <>
@@ -360,6 +374,19 @@ namespace das
     };
 
     template <typename LeafT>
+    struct SimNode_ExtFuncCallDirect<LeafT, wide_result> : SimNode_ExtFuncCallRet<wide_result> {
+        SimNode_ExtFuncCallDirect(const LineInfo & at, const char * fnName)
+            : SimNode_ExtFuncCallRet<wide_result>(at,fnName) { }
+        virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
+            ext_wrong_slot(context, extFnName);
+        }
+        virtual void evalTo ( Context & context, char * dst ) override {
+            DAS_PROFILE_NODE
+            static_cast<LeafT *>(this)->computeTo(context, dst);
+        }
+    };
+
+    template <typename LeafT>
     struct SimNode_ExtFuncCallDirect<LeafT, void> : SimNode_ExtFuncCallRet<void> {
         SimNode_ExtFuncCallDirect(const LineInfo & at, const char * fnName)
             : SimNode_ExtFuncCallRet<void>(at,fnName) { }
@@ -402,6 +429,9 @@ namespace das
         __forceinline typename ext_carrier_value<Carrier>::type computeDirect ( Context & context ) {
             return ext_compute<R,Args...>(fn, context, this->arguments);
         }
+        __forceinline void computeTo ( Context & context, char * dst ) {
+            ImplCallStaticFunctionAndCopy<R (*)(Args...)>::call(fn, context, dst, this->arguments);
+        }
     };
 
 
@@ -418,6 +448,9 @@ namespace das
             : BaseT(at,fnName) { }
         __forceinline typename ext_carrier_value<Carrier>::type computeDirect ( Context & context ) {
             return ext_compute<R,Args...>(fn, context, this->arguments);
+        }
+        __forceinline void computeTo ( Context & context, char * dst ) {
+            ImplCallStaticFunctionAndCopy<R (*)(Args...)>::call(fn, context, dst, this->arguments);
         }
     };
 

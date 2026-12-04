@@ -2510,10 +2510,6 @@ namespace das {
     };
 
     // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-aot
-    template <typename TT> struct das_is_wide : false_type {};
-    template <typename ET, int N> struct das_is_wide<wvec<ET,N>> : true_type {};
-    template <typename ET, int N> struct das_is_wide<const wvec<ET,N>> : true_type {};
-
     template <typename TT, bool wide = das_is_wide<TT>::value>
     struct das_arg_slots {
         typedef TT param;

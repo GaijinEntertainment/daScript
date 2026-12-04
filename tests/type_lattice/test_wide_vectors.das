@@ -4,6 +4,9 @@ require dastest/testing_boost public
 require daslib/rtti
 require daslib/debugger
 require strings
+require math
+require daslib/math_bits
+require UnitTest
 require _wide_fastcall_mod
 
 struct WideHolder {
@@ -1782,4 +1785,514 @@ def test_wide_workers_are_compiled(t : T?) {
         "tier_takes_block_compiled is compiled")
     t |> success(is_jit_function(@@tier_block_to_interp_compiled),
                  "tier_block_to_interp_compiled is compiled")
+    t |> success(is_jit_function(@@extern_scale), "extern_scale is compiled")
+    t |> success(is_jit_function(@@extern_sum), "extern_sum is compiled")
+    t |> success(is_jit_function(@@extern_mix), "extern_mix is compiled")
+    t |> success(is_jit_function(@@extern_store), "extern_store is compiled")
+    t |> success(is_jit_function(@@extern_nested), "extern_nested is compiled")
+    t |> success(is_jit_function(@@wide_join_failures), "wide_join_failures is compiled")
+    t |> success(is_jit_function(@@wide_scalar_constructor_failures),
+                 "wide_scalar_constructor_failures is compiled")
+    t |> success(is_jit_function(@@wide_small_lane_failures),
+                 "wide_small_lane_failures is compiled")
+    t |> success(is_jit_function(
+        @@ < (seed : vfloat8) : array<string> > wide_float_math_failures),
+        "wide_float_math_failures of vfloat8 is compiled")
+    t |> success(is_jit_function(
+        @@ < (seed : vfloat16) : array<string> > wide_float_math_failures),
+        "wide_float_math_failures of vfloat16 is compiled")
+    t |> success(is_jit_function(
+        @@ < (seed : vfloat8) : array<string> > wide_float_reduction_failures),
+        "wide_float_reduction_failures of vfloat8 is compiled")
+    t |> success(is_jit_function(
+        @@ < (seed : vfloat16) : array<string> > wide_float_reduction_failures),
+        "wide_float_reduction_failures of vfloat16 is compiled")
+    t |> success(is_jit_function(
+        @@ < (a, b : vint8; c, d : int) : array<string> > wide_integer_math_failures),
+        "wide_integer_math_failures of vint8 is compiled")
+    t |> success(is_jit_function(
+        @@ < (a, b : vint16; c, d : int) : array<string> > wide_integer_math_failures),
+        "wide_integer_math_failures of vint16 is compiled")
+    t |> success(is_jit_function(
+        @@ < (a, b : vuint8; c, d : uint) : array<string> > wide_integer_math_failures),
+        "wide_integer_math_failures of vuint8 is compiled")
+    t |> success(is_jit_function(
+        @@ < (a, b : vuint16; c, d : uint) : array<string> > wide_integer_math_failures),
+        "wide_integer_math_failures of vuint16 is compiled")
+    t |> success(is_jit_function(
+        @@ < (f : vfloat8; i : vint8; u : vuint8) : array<string> > wide_conversion_failures),
+        "wide_conversion_failures of vfloat8 is compiled")
+    t |> success(is_jit_function(
+        @@ < (f : vfloat16; i : vint16; u : vuint16) : array<string> > wide_conversion_failures),
+        "wide_conversion_failures of vfloat16 is compiled")
+}
+
+def private lanes_near(got : auto; tolerance : float; want : block<(k : int) : float>) : bool {
+    for (k in range(typeinfo sizeof(got) / 4)) {
+        let w = invoke(want, k)
+        return false if (!(abs(got[k] - w) <= tolerance * max(1.0, abs(w))))
+    }
+    return true
+}
+
+def private lanes_are(got : auto; want : block<(k : int) : int64>) : bool {
+    for (k in range(typeinfo sizeof(got) / 4)) {
+        return false if (int64(got[k]) != invoke(want, k))
+    }
+    return true
+}
+
+def private fail_unless(var failed : array<string>; name : string; ok : bool) {
+    if (!ok) {
+        failed |> push(name)
+    }
+}
+
+let WIDE_MATH_TOLERANCE = 0.002
+let WIDE_ESTIMATE_TOLERANCE = 0.05
+
+[never_inline]
+def private wide_float_math_failures(seed : auto(WT)) : array<string> {
+    var failed : array<string>
+    var pos, unit, span : WT
+    for (k in range(typeinfo sizeof(seed) / 4)) {
+        pos[k] = seed[k] + 0.3 + float(k) * 0.45
+        unit[k] = seed[k] - 0.9 + float(k) * 0.11
+        span[k] = seed[k] - 3.3 + float(k) * 0.83
+    }
+    let lo = unit - WT(1.0)
+    let hi = unit + WT(1.0)
+    let tol = WIDE_MATH_TOLERANCE
+    let est = WIDE_ESTIMATE_TOLERANCE
+    fail_unless(failed, "sin", lanes_near(sin(span), tol, $(k) => sin(span[k])))
+    fail_unless(failed, "cos", lanes_near(cos(span), tol, $(k) => cos(span[k])))
+    fail_unless(failed, "tan", lanes_near(tan(unit), tol, $(k) => tan(unit[k])))
+    fail_unless(failed, "exp", lanes_near(exp(span), tol, $(k) => exp(span[k])))
+    fail_unless(failed, "log", lanes_near(log(pos), tol, $(k) => log(pos[k])))
+    fail_unless(failed, "exp2", lanes_near(exp2(span), tol, $(k) => exp2(span[k])))
+    fail_unless(failed, "log2", lanes_near(log2(pos), tol, $(k) => log2(pos[k])))
+    fail_unless(failed, "rcp", lanes_near(rcp(pos), tol, $(k) => rcp(pos[k])))
+    fail_unless(failed, "rcp_est", lanes_near(rcp_est(pos), est, $(k) => rcp(pos[k])))
+    fail_unless(failed, "pow", lanes_near(pow(pos, unit), tol, $(k) => pow(pos[k], unit[k])))
+    fail_unless(failed, "pow_est",
+        lanes_near(pow_est(pos, unit), est, $(k) => pow(pos[k], unit[k])))
+    fail_unless(failed, "lerp",
+        lanes_near(lerp(span, pos, unit), tol, $(k) => lerp(span[k], pos[k], unit[k])))
+    fail_unless(failed, "lerp scalar",
+        lanes_near(lerp(span, pos, 0.25), tol, $(k) => lerp(span[k], pos[k], 0.25)))
+    fail_unless(failed, "floor", lanes_near(floor(span), tol, $(k) => floor(span[k])))
+    fail_unless(failed, "ceil", lanes_near(ceil(span), tol, $(k) => ceil(span[k])))
+    fail_unless(failed, "fract", lanes_near(fract(span), tol, $(k) => fract(span[k])))
+    fail_unless(failed, "round", lanes_near(round(span), tol, $(k) => round(span[k])))
+    fail_unless(failed, "trunc", lanes_near(trunc(span), tol, $(k) => trunc(span[k])))
+    fail_unless(failed, "sqrt", lanes_near(sqrt(pos), tol, $(k) => sqrt(pos[k])))
+    fail_unless(failed, "rsqrt", lanes_near(rsqrt(pos), tol, $(k) => rsqrt(pos[k])))
+    fail_unless(failed, "rsqrt_est", lanes_near(rsqrt_est(pos), est, $(k) => rsqrt(pos[k])))
+    fail_unless(failed, "saturate", lanes_near(saturate(span), tol, $(k) => saturate(span[k])))
+    fail_unless(failed, "step", lanes_near(step(unit, span), tol, $(k) => step(unit[k], span[k])))
+    fail_unless(failed, "smoothstep",
+        lanes_near(smoothstep(lo, hi, span), tol, $(k) => smoothstep(lo[k], hi[k], span[k])))
+    fail_unless(failed, "radians", lanes_near(radians(span), tol, $(k) => radians(span[k])))
+    fail_unless(failed, "degrees", lanes_near(degrees(span), tol, $(k) => degrees(span[k])))
+    fail_unless(failed, "asin", lanes_near(asin(unit), tol, $(k) => asin(unit[k])))
+    fail_unless(failed, "acos", lanes_near(acos(unit), tol, $(k) => acos(unit[k])))
+    fail_unless(failed, "safe_asin", lanes_near(safe_asin(span), tol, $(k) => safe_asin(span[k])))
+    fail_unless(failed, "safe_acos", lanes_near(safe_acos(span), tol, $(k) => safe_acos(span[k])))
+    fail_unless(failed, "atan", lanes_near(atan(span), tol, $(k) => atan(span[k])))
+    fail_unless(failed, "atan_est", lanes_near(atan_est(span), est, $(k) => atan(span[k])))
+    fail_unless(failed, "atan2", lanes_near(atan2(span, pos), tol, $(k) => atan2(span[k], pos[k])))
+    fail_unless(failed, "atan2_est",
+        lanes_near(atan2_est(span, pos), est, $(k) => atan2(span[k], pos[k])))
+    fail_unless(failed, "sinh", lanes_near(sinh(span), tol, $(k) => sinh(span[k])))
+    fail_unless(failed, "cosh", lanes_near(cosh(span), tol, $(k) => cosh(span[k])))
+    fail_unless(failed, "tanh", lanes_near(tanh(span), tol, $(k) => tanh(span[k])))
+    fail_unless(failed, "asinh", lanes_near(asinh(span), tol, $(k) => asinh(span[k])))
+    fail_unless(failed, "acosh", lanes_near(acosh(pos + WT(1.0)), tol, $(k) => acosh(pos[k] + 1.0)))
+    fail_unless(failed, "atanh", lanes_near(atanh(unit), tol, $(k) => atanh(unit[k])))
+    fail_unless(failed, "log10", lanes_near(log10(pos), tol, $(k) => log10(pos[k])))
+    fail_unless(failed, "log1p", lanes_near(log1p(pos), tol, $(k) => log1p(pos[k])))
+    fail_unless(failed, "expm1", lanes_near(expm1(span), tol, $(k) => expm1(span[k])))
+    fail_unless(failed, "cbrt", lanes_near(cbrt(pos), tol, $(k) => cbrt(pos[k])))
+    fail_unless(failed, "hypot", lanes_near(hypot(span, pos), tol, $(k) => hypot(span[k], pos[k])))
+    fail_unless(failed, "fmod", lanes_near(fmod(span, pos), tol, $(k) => fmod(span[k], pos[k])))
+    fail_unless(failed, "remainder",
+        lanes_near(remainder(span, pos), tol, $(k) => remainder(span[k], pos[k])))
+    fail_unless(failed, "min", lanes_near(min(span, pos), tol, $(k) => min(span[k], pos[k])))
+    fail_unless(failed, "max", lanes_near(max(span, pos), tol, $(k) => max(span[k], pos[k])))
+    fail_unless(failed, "clamp",
+        lanes_near(clamp(span, lo, hi), tol, $(k) => clamp(span[k], lo[k], hi[k])))
+    fail_unless(failed, "abs", lanes_near(abs(span), tol, $(k) => abs(span[k])))
+    fail_unless(failed, "sign", lanes_near(sign(span), tol, $(k) => sign(span[k])))
+    fail_unless(failed, "mad",
+        lanes_near(mad(span, pos, unit), tol, $(k) => span[k] * pos[k] + unit[k]))
+    fail_unless(failed, "mad scalar",
+        lanes_near(mad(span, 2.5, unit), tol, $(k) => span[k] * 2.5 + unit[k]))
+    return <- failed
+}
+
+[never_inline]
+def private wide_float_reduction_failures(seed : auto(WT)) : array<string> {
+    var failed : array<string>
+    var a, b : WT
+    var dotSum, sum, lenSq, distSq = 0.0
+    var lowest = FLT_MAX
+    var highest = -FLT_MAX
+    for (k in range(typeinfo sizeof(seed) / 4)) {
+        a[k] = seed[k] + 1.5 - float(k) * 0.4
+        b[k] = seed[k] + 0.25 + float(k) * 0.3
+        dotSum += a[k] * b[k]
+        sum += a[k]
+        lenSq += a[k] * a[k]
+        distSq += (a[k] - b[k]) * (a[k] - b[k])
+        lowest = min(lowest, a[k])
+        highest = max(highest, a[k])
+    }
+    let tol = WIDE_MATH_TOLERANCE
+    let len = sqrt(lenSq)
+    let dist = sqrt(distSq)
+    fail_unless(failed, "dot", abs(dot(a, b) - dotSum) <= tol * abs(dotSum))
+    fail_unless(failed, "hadd", abs(hadd(a) - sum) <= tol * abs(sum))
+    fail_unless(failed, "hmin", hmin(a) == lowest)
+    fail_unless(failed, "hmax", hmax(a) == highest)
+    fail_unless(failed, "length", abs(length(a) - len) <= tol * len)
+    fail_unless(failed, "length_sq", abs(length_sq(a) - lenSq) <= tol * lenSq)
+    fail_unless(failed, "inv_length", abs(inv_length(a) * len - 1.0) <= tol)
+    fail_unless(failed, "inv_length_sq", abs(inv_length_sq(a) * lenSq - 1.0) <= tol)
+    fail_unless(failed, "distance", abs(distance(a, b) - dist) <= tol * dist)
+    fail_unless(failed, "distance_sq", abs(distance_sq(a, b) - distSq) <= tol * distSq)
+    fail_unless(failed, "inv_distance", abs(inv_distance(a, b) * dist - 1.0) <= tol)
+    fail_unless(failed, "inv_distance_sq", abs(inv_distance_sq(a, b) * distSq - 1.0) <= tol)
+    fail_unless(failed, "normalize", lanes_near(normalize(a), tol, $(k) => a[k] / len))
+    fail_unless(failed, "fast_normalize", lanes_near(fast_normalize(a), tol, $(k) => a[k] / len))
+    fail_unless(failed, "normalize of zero", normalize(WT(0.0)) == WT(0.0))
+    return <- failed
+}
+
+[never_inline]
+def private wide_integer_math_failures(a, b : auto(WT); two, three : auto(ET)) : array<string> {
+    var failed : array<string>
+    let lo = min(a, b)
+    let hi = max(a, b)
+    fail_unless(failed, "min", lanes_are(min(a, b), $(k) => int64(min(a[k], b[k]))))
+    fail_unless(failed, "max", lanes_are(max(a, b), $(k) => int64(max(a[k], b[k]))))
+    fail_unless(failed, "clamp",
+        lanes_are(clamp(WT(three), lo, hi), $(k) => int64(clamp(three, lo[k], hi[k]))))
+    fail_unless(failed, "abs", lanes_are(abs(a), $(k) => int64(abs(a[k]))))
+    fail_unless(failed, "sign", lanes_are(sign(a), $(k) => int64(sign(a[k]))))
+    fail_unless(failed, "mad", lanes_are(mad(a, b, lo), $(k) => int64(a[k] * b[k] + lo[k])))
+    fail_unless(failed, "mad scalar",
+        lanes_are(mad(a, three, b), $(k) => int64(a[k] * three + b[k])))
+    fail_unless(failed, "and", lanes_are(a & b, $(k) => int64(a[k] & b[k])))
+    fail_unless(failed, "or", lanes_are(a | b, $(k) => int64(a[k] | b[k])))
+    fail_unless(failed, "xor", lanes_are(a ^ b, $(k) => int64(a[k] ^ b[k])))
+    fail_unless(failed, "shift left", lanes_are(a << 3, $(k) => int64(a[k] << three)))
+    fail_unless(failed, "shift right", lanes_are(a >> 2, $(k) => int64(a[k] >> two)))
+    return <- failed
+}
+
+[test(description = "Every math function a float4 has works on vfloat8 and vfloat16 lane by lane: each lane of the wide result is the scalar function of that lane.")]
+def test_wide_float_math(t : T?) {
+    let failed8 <- wide_float_math_failures(vfloat8(0.0))
+    t |> equal(length(failed8), 0, "vfloat8: {failed8}")
+    let failed16 <- wide_float_math_failures(vfloat16(0.0))
+    t |> equal(length(failed16), 0, "vfloat16: {failed16}")
+}
+
+[test(description = "The reductions of a float4 - dot, hadd, hmin, hmax, the length and distance family, normalize - take every lane of a vfloat8 and a vfloat16, and normalize of zero is zero.")]
+def test_wide_float_reductions(t : T?) {
+    let failed8 <- wide_float_reduction_failures(vfloat8(0.0))
+    t |> equal(length(failed8), 0, "vfloat8: {failed8}")
+    let failed16 <- wide_float_reduction_failures(vfloat16(0.0))
+    t |> equal(length(failed16), 0, "vfloat16: {failed16}")
+}
+
+[test(description = "min, max, clamp, abs, sign, mad and the bit operators & | ^ << >> work lane by lane on vint8, vint16, vuint8 and vuint16; >> keeps the sign of a signed lane and shifts in zeros on an unsigned one.")]
+def test_wide_integer_math(t : T?) {
+    var i8a, i8b : vint8
+    var i16a, i16b : vint16
+    var u8a, u8b : vuint8
+    var u16a, u16b : vuint16
+    for (k in range(16)) {
+        i16a[k] = k * 37 - 300
+        i16b[k] = 90 - k * 11
+        u16a[k] = uint(k) * 0x11111111u + 5u
+        u16b[k] = 0xf0f0f0f0u >> uint(k)
+    }
+    for (k in range(8)) {
+        i8a[k] = i16a[k + 3]
+        i8b[k] = i16b[k + 3]
+        u8a[k] = u16a[k + 5]
+        u8b[k] = u16b[k + 5]
+    }
+    let failedI8 <- wide_integer_math_failures(i8a, i8b, 2, 3)
+    t |> equal(length(failedI8), 0, "vint8: {failedI8}")
+    let failedI16 <- wide_integer_math_failures(i16a, i16b, 2, 3)
+    t |> equal(length(failedI16), 0, "vint16: {failedI16}")
+    let failedU8 <- wide_integer_math_failures(u8a, u8b, 2u, 3u)
+    t |> equal(length(failedU8), 0, "vuint8: {failedU8}")
+    let failedU16 <- wide_integer_math_failures(u16a, u16b, 2u, 3u)
+    t |> equal(length(failedU16), 0, "vuint16: {failedU16}")
+}
+
+[never_inline]
+def private wide_join_failures(lo, hi : float4; ilo, ihi : int4; ulo, uhi : uint4) : array<string> {
+    var failed : array<string>
+    let f8 = vfloat8(lo, hi)
+    fail_unless(failed, "vfloat8 of two float4",
+        lanes_near(f8, 0.0, $(k) => k < 4 ? lo[k] : hi[k - 4]))
+    let f16 = vfloat16(f8, vfloat8(hi, lo))
+    fail_unless(failed, "vfloat16 of two vfloat8",
+        lanes_near(f16, 0.0, $(k) => (k < 4 || k >= 12) ? lo[k & 3] : hi[k & 3]))
+    let q16 = vfloat16(lo, hi, hi, lo)
+    fail_unless(failed, "vfloat16 of four float4", q16 == f16)
+    let i8 = vint8(ilo, ihi)
+    fail_unless(failed, "vint8 of two int4",
+        lanes_are(i8, $(k) => int64(k < 4 ? ilo[k] : ihi[k - 4])))
+    let i16 = vint16(ilo, ihi, ihi, ilo)
+    fail_unless(failed, "vint16 of two vint8", vint16(i8, vint8(ihi, ilo)) == i16)
+    fail_unless(failed, "vint16 of four int4",
+        lanes_are(i16, $(k) => int64((k < 4 || k >= 12) ? ilo[k & 3] : ihi[k & 3])))
+    let u8 = vuint8(ulo, uhi)
+    fail_unless(failed, "vuint8 of two uint4",
+        lanes_are(u8, $(k) => int64(k < 4 ? ulo[k] : uhi[k - 4])))
+    let u16 = vuint16(ulo, uhi, uhi, ulo)
+    fail_unless(failed, "vuint16 of two vuint8", vuint16(u8, vuint8(uhi, ulo)) == u16)
+    fail_unless(failed, "vuint16 of four uint4",
+        lanes_are(u16, $(k) => int64((k < 4 || k >= 12) ? ulo[k & 3] : uhi[k & 3])))
+    return <- failed
+}
+
+[never_inline]
+def private wide_scalar_constructor_failures(i : int; u : uint; f : float;
+                                             d : double) : array<string> {
+    var failed : array<string>
+    fail_unless(failed, "vfloat8()", vfloat8() == vfloat8(0.0))
+    fail_unless(failed, "vfloat16()", vfloat16() == vfloat16(0.0))
+    fail_unless(failed, "vint8()", vint8() == vint8(0))
+    fail_unless(failed, "vint16()", vint16() == vint16(0))
+    fail_unless(failed, "vuint8()", vuint8() == vuint8(0u))
+    fail_unless(failed, "vuint16()", vuint16() == vuint16(0u))
+    fail_unless(failed, "vfloat8 copy", vfloat8(vfloat8(f)) == vfloat8(f))
+    fail_unless(failed, "vfloat16 copy", vfloat16(vfloat16(f)) == vfloat16(f))
+    fail_unless(failed, "vint8 copy", vint8(vint8(i)) == vint8(i))
+    fail_unless(failed, "vint16 copy", vint16(vint16(i)) == vint16(i))
+    fail_unless(failed, "vuint8 copy", vuint8(vuint8(u)) == vuint8(u))
+    fail_unless(failed, "vuint16 copy", vuint16(vuint16(u)) == vuint16(u))
+    fail_unless(failed, "vfloat8 of int", vfloat8(i) == vfloat8(float(i)))
+    fail_unless(failed, "vfloat8 of uint", vfloat8(u) == vfloat8(float(u)))
+    fail_unless(failed, "vfloat8 of double", vfloat8(d) == vfloat8(float(d)))
+    fail_unless(failed, "vfloat16 of int", vfloat16(i) == vfloat16(float(i)))
+    fail_unless(failed, "vfloat16 of uint", vfloat16(u) == vfloat16(float(u)))
+    fail_unless(failed, "vfloat16 of double", vfloat16(d) == vfloat16(float(d)))
+    fail_unless(failed, "vint8 of float", vint8(f) == vint8(int(f)))
+    fail_unless(failed, "vint8 of uint", vint8(u) == vint8(int(u)))
+    fail_unless(failed, "vint8 of double", vint8(d) == vint8(int(d)))
+    fail_unless(failed, "vint16 of float", vint16(f) == vint16(int(f)))
+    fail_unless(failed, "vint16 of uint", vint16(u) == vint16(int(u)))
+    fail_unless(failed, "vint16 of double", vint16(d) == vint16(int(d)))
+    fail_unless(failed, "vuint8 of float", vuint8(f) == vuint8(uint(f)))
+    fail_unless(failed, "vuint8 of int", vuint8(i) == vuint8(uint(i)))
+    fail_unless(failed, "vuint8 of double", vuint8(d) == vuint8(uint(d)))
+    fail_unless(failed, "vuint16 of float", vuint16(f) == vuint16(uint(f)))
+    fail_unless(failed, "vuint16 of int", vuint16(i) == vuint16(uint(i)))
+    fail_unless(failed, "vuint16 of double", vuint16(d) == vuint16(uint(d)))
+    let f8 = vfloat8(i, u, f, d, 5, 6u, 7.0, 8lf)
+    fail_unless(failed, "vfloat8 of mixed scalars",
+        f8 == vfloat8(float(i), float(u), f, float(d), 5.0, 6.0, 7.0, 8.0))
+    fail_unless(failed, "vint8 of mixed scalars",
+        vint8(i, u, f, d, 5, 6u, 7.9, 8lf) == vint8(i, int(u), int(f), int(d), 5, 6, 7, 8))
+    fail_unless(failed, "vuint8 of mixed scalars",
+        vuint8(i, u, f, d, 5, 6u, 7.9, 8lf) == vuint8(uint(i), u, uint(f), uint(d), 5u, 6u, 7u, 8u))
+    let f16 = vfloat16(i, u, f, d, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16u)
+    fail_unless(failed, "vfloat16 of mixed scalars",
+        f16 == vfloat16(float(i), float(u), f, float(d),
+        5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0))
+    let i16 = vint16(i, u, f, d, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16.9)
+    fail_unless(failed, "vint16 of mixed scalars", i16 == vint16(i, int(u), int(f), int(d),
+        5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16))
+    let u16 = vuint16(i, u, f, d, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16.9)
+    fail_unless(failed, "vuint16 of mixed scalars", u16 == vuint16(uint(i), u, uint(f), uint(d),
+        5u, 6u, 7u, 8u, 9u, 10u, 11u, 12u, 13u, 14u, 15u, 16u))
+    return <- failed
+}
+
+[never_inline]
+def private wide_conversion_failures(f : auto(WF); i : auto(WI);
+                                     u : auto(WU)) : array<string> {
+    var failed : array<string>
+    fail_unless(failed, "float of int", lanes_near(WF(i), 0.0, $(k) => float(i[k])))
+    fail_unless(failed, "float of uint", lanes_near(WF(u), 0.0, $(k) => float(u[k])))
+    fail_unless(failed, "int of float", lanes_are(WI(f), $(k) => int64(int(f[k]))))
+    fail_unless(failed, "uint of float", lanes_are(WU(abs(f)), $(k) => int64(uint(abs(f[k])))))
+    let big = abs(f) + WF(3.0e9)
+    fail_unless(failed, "uint of float past 2^31", lanes_are(WU(big), $(k) => int64(uint(big[k]))))
+    fail_unless(failed, "int of uint", lanes_are(WI(u), $(k) => int64(int(u[k]))))
+    fail_unless(failed, "uint of int", lanes_are(WU(i), $(k) => int64(uint(i[k]))))
+    fail_unless(failed, "floori", lanes_are(floori(f), $(k) => int64(floori(f[k]))))
+    fail_unless(failed, "ceili", lanes_are(ceili(f), $(k) => int64(ceili(f[k]))))
+    fail_unless(failed, "roundi", lanes_are(roundi(f), $(k) => int64(roundi(f[k]))))
+    fail_unless(failed, "trunci", lanes_are(trunci(f), $(k) => int64(trunci(f[k]))))
+    fail_unless(failed, "int_bits_to_float", float_bits_to_int(int_bits_to_float(i)) == i)
+    fail_unless(failed, "uint_bits_to_float", float_bits_to_uint(uint_bits_to_float(u)) == u)
+    fail_unless(failed, "float_bits_to_int",
+        lanes_are(float_bits_to_int(f), $(k) => int64(float_bits_to_int(f[k]))))
+    fail_unless(failed, "float_bits_to_uint",
+        lanes_are(float_bits_to_uint(f), $(k) => int64(float_bits_to_uint(f[k]))))
+    return <- failed
+}
+
+[never_inline]
+def private wide_small_lane_failures(i8 : vint8; i16 : vint16; u8 : vuint8; u16 : vuint16;
+                                     f8 : vfloat8) : array<string> {
+    var failed : array<string>
+    fail_unless(failed, "short8 of vint8",
+        lanes_are(vint8(short8(i8)), $(k) => int64(int16(i8[k]))))
+    fail_unless(failed, "byte8 of vint8", lanes_are(vint8(byte8(i8)), $(k) => int64(int8(i8[k]))))
+    fail_unless(failed, "byte16 of vint16",
+        lanes_are(vint16(byte16(i16)), $(k) => int64(int8(i16[k]))))
+    fail_unless(failed, "ushort8 of vuint8",
+        lanes_are(vuint8(ushort8(u8)), $(k) => int64(uint16(u8[k]))))
+    fail_unless(failed, "ubyte8 of vuint8",
+        lanes_are(vuint8(ubyte8(u8)), $(k) => int64(uint8(u8[k]))))
+    fail_unless(failed, "ubyte16 of vuint16",
+        lanes_are(vuint16(ubyte16(u16)), $(k) => int64(uint8(u16[k]))))
+    fail_unless(failed, "short8_sat",
+        lanes_are(vint8(short8_sat(i8)), $(k) => int64(clamp(i8[k], -32768, 32767))))
+    fail_unless(failed, "byte8_sat",
+        lanes_are(vint8(byte8_sat(i8)), $(k) => int64(clamp(i8[k], -128, 127))))
+    fail_unless(failed, "byte16_sat",
+        lanes_are(vint16(byte16_sat(i16)), $(k) => int64(clamp(i16[k], -128, 127))))
+    fail_unless(failed, "ushort8_sat",
+        lanes_are(vuint8(ushort8_sat(u8)), $(k) => int64(min(u8[k], 65535u))))
+    fail_unless(failed, "ubyte8_sat",
+        lanes_are(vuint8(ubyte8_sat(u8)), $(k) => int64(min(u8[k], 255u))))
+    fail_unless(failed, "ubyte16_sat",
+        lanes_are(vuint16(ubyte16_sat(u16)), $(k) => int64(min(u16[k], 255u))))
+    fail_unless(failed, "half8 of vfloat8", lanes_near(vfloat8(half8(f8)), 0.0, $(k) => f8[k]))
+    return <- failed
+}
+
+[test(description = "A wide vector is built from its halves and quarters: two float4 make a vfloat8, two vfloat8 or four float4 make a vfloat16, and the same holds for the int and uint families, in the order given.")]
+def test_wide_join_constructors(t : T?) {
+    let failed <- wide_join_failures(float4(1, 2, 3, 4), float4(5, 6, 7, 8),
+        int4(-1, -2, -3, -4), int4(5, 6, 7, 8),
+        uint4(1u, 2u, 3u, 0xfffffff0u), uint4(5u, 6u, 7u, 8u))
+    t |> equal(length(failed), 0, "{failed}")
+}
+
+[test(description = "A wide vector is built from nothing (zeros), from itself, from one scalar of another numeric type, and from one scalar per lane of any numeric types; each scalar converts as the scalar cast does.")]
+def test_wide_scalar_constructors(t : T?) {
+    let failed <- wide_scalar_constructor_failures(-7, 9u, 3.75, 11.25lf)
+    t |> equal(length(failed), 0, "{failed}")
+}
+
+[test(description = "A wide vector converts to the wide vector of another lane type lane by lane as the scalar cast does, floori / ceili / roundi / trunci round each lane, and the bit casts keep every bit.")]
+def test_wide_lane_conversions(t : T?) {
+    var f16 : vfloat16
+    var i16 : vint16
+    var u16 : vuint16
+    var f8 : vfloat8
+    var i8 : vint8
+    var u8 : vuint8
+    for (k in range(16)) {
+        f16[k] = float(k) * 1.31 - 7.7
+        i16[k] = k * 1000003 - 6000000
+        u16[k] = uint(k) * 0x10000001u + 3u
+    }
+    for (k in range(8)) {
+        f8[k] = f16[k + 4]
+        i8[k] = i16[k + 4]
+        u8[k] = u16[k + 8]
+    }
+    let failed8 <- wide_conversion_failures(f8, i8, u8)
+    t |> equal(length(failed8), 0, "8 lanes: {failed8}")
+    let failed16 <- wide_conversion_failures(f16, i16, u16)
+    t |> equal(length(failed16), 0, "16 lanes: {failed16}")
+}
+
+[test(description = "A wide vector widens from and narrows to the small-lane vectors of the same lane count: the plain narrow keeps the low bits, the _sat narrow clamps to the lane range, and half8 round-trips a vfloat8 of exact halves.")]
+def test_wide_small_lane_conversions(t : T?) {
+    var i16 : vint16
+    var u16 : vuint16
+    var i8 : vint8
+    var u8 : vuint8
+    var f8 : vfloat8
+    for (k in range(16)) {
+        i16[k] = (k - 8) * 37
+        u16[k] = uint(k) * 41u
+    }
+    for (k in range(8)) {
+        i8[k] = (k - 4) * 12345
+        u8[k] = uint(k) * 23456u
+        f8[k] = float(k) * 0.5 - 1.75
+    }
+    let failed <- wide_small_lane_failures(i8, i16, u8, u16, f8)
+    t |> equal(length(failed), 0, "{failed}")
+}
+
+[never_inline]
+def private extern_scale(v : vfloat8; k : float) : vfloat8 => test_wide_scale(v, k)
+
+[never_inline]
+def private extern_sum(v : vfloat16) : float => test_wide_sum(v)
+
+[never_inline]
+def private extern_mix(tag : int; a : vint16; b : vuint8; c : vfloat8; tail : int) : vint16 =>
+    test_wide_mix(tag, a, b, c, tail)
+
+[never_inline]
+def private extern_store(v : vint8) : vint8 {
+    var res : vint8
+    test_wide_store(v, res)
+    return res
+}
+
+[never_inline]
+def private extern_nested(v : vfloat8) : float =>
+    test_wide_sum(vfloat16(test_wide_scale(test_wide_scale(v, 2.0), 0.5),
+        test_wide_scale(make_f8(1.0), 3.0)))
+
+[never_inline, no_jit, no_aot]
+def private extern_nested_interp(v : vfloat8) : float =>
+    test_wide_sum(vfloat16(test_wide_scale(test_wide_scale(v, 2.0), 0.5),
+        test_wide_scale(make_f8(1.0), 3.0)))
+
+[test(description = "A C++ function bound with addExtern takes wide vectors by value among scalar and by-reference arguments and returns one by value: every lane and every neighbour argument arrives, a wide result feeds the next call, and interpreted code calls it with a compiled function's result.")]
+def test_wide_extern_by_value(t : T?) {
+    var a : vfloat8
+    fill_f(a, 1.0)
+    let scaled = extern_scale(a, 2.0)
+    for (k in range(8)) {
+        t |> equal(scaled[k], float(k + 1) * 2.0)
+    }
+    var f16 = vfloat16(1.5)
+    f16[15] = 4.0
+    t |> equal(extern_sum(f16), 26.5)
+    var w : vint16
+    fill_i(w, 100)
+    let mixed = extern_mix(3, w, vuint8(5u), a, 7)
+    for (k in range(16)) {
+        t |> equal(mixed[k], 100 + k + 3 + 7 + 5 + ((k & 7) + 1))
+    }
+    t |> success(extern_store(vint8(41)) == vint8(42), "a wide value beside a wide reference")
+    t |> equal(extern_nested(a), 36.0 + 108.0)
+    t |> equal(extern_nested_interp(a), 36.0 + 108.0)
+}
+
+[never_inline, no_aot]
+def private tier_exp_compiled(v : vfloat8) : vfloat8 => exp(v)
+
+[never_inline, no_jit, no_aot]
+def private tier_exp_interp(v : vfloat8) : vfloat8 => exp(v)
+
+[test(description = "A math function on a wide vector is the same C++ function under the JIT and in the interpreter: both give the same bits.")]
+def test_wide_math_same_bits_across_tiers(t : T?) {
+    var v : vfloat8
+    for (k in range(8)) {
+        v[k] = 0.25 + float(k) * 0.5
+    }
+    t |> success(tier_exp_compiled(v) == tier_exp_interp(v))
+    if (jit_enabled()) {
+        t |> success(is_jit_function(@@tier_exp_compiled), "tier_exp_compiled is compiled")
+    }
 }

@@ -14,6 +14,10 @@ namespace das
     template <typename TT> struct WrapArgType { typedef TT type; };
     template <typename TT> struct WrapRetType { typedef TT type; };
 
+    template <typename TT> struct das_is_wide : false_type {};
+    template <typename ET, int N> struct das_is_wide<wvec<ET,N>> : true_type {};
+    template <typename ET, int N> struct das_is_wide<const wvec<ET,N>> : true_type {};
+
     // gcc fails to deduce auto field type. We should manually add it
     template <typename T, typename Element, Element T::*BaseField = &T::x>
     struct WrapVec2Arg : T {

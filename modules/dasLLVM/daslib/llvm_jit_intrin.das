@@ -302,7 +302,16 @@ def private get_intrinsic(target : JitTarget; name : string) : IntrinsicFn {
     return fn
 }
 
+//! a wide constructor the JIT builds: every argument is a lane scalar
+def private is_wide_lane_constructor(expr : ExprCallFunc?) : bool {
+    for (arg in expr.arguments) {
+        return false if (arg._type.baseType != expr._type.vectorBaseType)
+    }
+    return true
+}
+
 def public has_intrinsic(target : JitTarget; expr : ExprCallFunc?) {
+    if (expr.func.hasWideSignature && !is_wide_lane_constructor(expr)) return false
     assume argType = expr.arguments[0]._type
     let call_name = "{expr.func._module.name}::{expr.func.name}"
 

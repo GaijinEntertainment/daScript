@@ -74,16 +74,29 @@ its function records itself (`register_function`, `daslib/llvm_exe.das`), so for
 with a wide signature it also calls `jit_set_standalone_function_wide`, and the refusal holds in
 an exe as it does in the interpreter.
 
-## A builtin with a wide value by value needs an intrinsic {#wide-jit-builtins}
+## A builtin with a wide value by value is a call through pointers {#wide-jit-builtins}
 
-A C++ function cannot take or return a wide vector by value through the interop templates, so a
-builtin that does is one the tiers implement themselves: a node in the interpreter, an
-intrinsic here. The gate (`DisableJitVisitor`) therefore does not decline a function that calls
-such a builtin with no intrinsic: it reports an error that names the builtin, and the compile
-fails. A silent decline would leave the function in the interpreter, and nothing would tell the
-user. A builtin that takes a wide vector by reference is an ordinary call: the argument is a
-pointer. `wide_bump_no_intrinsic` of the `UnitTest` module (`modules/dasUnitTest`, repo root) is
-such a builtin kept without an intrinsic, so a test can see the error.
+A bound C++ function takes and returns a wide vector by value
+(`include/daScript/simulate/ARCHITECTURE_WIDE_EXTERNS.md`, repo root), and its
+wrapper takes each such argument as a pointer and writes a wide result through a pointer in its
+first argument. `extern_fn_type` declares the wrapper that way, `build_call_params` spills each
+by-value wide argument to an aligned temp (`wide_spill`), and the call loads its result from a
+`wide_temp`. A builtin that takes a wide vector by reference is an ordinary call: the argument
+is a pointer.
+
+The intrinsic table is keyed by the function's name alone, and its rows are written for 4
+lanes. So `has_intrinsic` answers no for every call with a wide signature except a constructor
+whose arguments are all scalars of the lane type - none, one, or one per lane
+(`is_wide_lane_constructor`), which the emitter builds itself. Every other builtin function
+over a wide vector is therefore one C++ function: compiled code calls what the interpreter
+runs. A builtin operator is not a call: the emitter lowers `& | ^ << >>` on an integer wide
+vector as it lowers `+`.
+
+A builtin that is a node in the interpreter and has no C++ address cannot be called. The gate
+(`DisableJitVisitor`) does not decline a function that calls one: it reports an error that
+names the builtin, and the compile fails. A silent decline would leave the function in the
+interpreter, and nothing would tell the user. `wide_bump_no_intrinsic` of the `UnitTest` module
+(`modules/dasUnitTest`, repo root) is such a builtin, kept so a test can see the error.
 
 ## A small-lane vector crosses a C++ function in a vec4f {#small-lane-externs}
 
@@ -92,8 +105,9 @@ bytes or fewer, and its C++ type converts to and from a `vec4f` by copying its b
 low end. `ResolvedWrapType` (`jit_abi.h`) names `vec4f` as its wrapper form, so the wrapper of a
 bound C++ function takes and returns one in a `vec4f`. `extern_fn_type` declares it that way,
 and the call converts with the pair the interop slot uses, `lattice_vec_to_vec4f` and
-`vec4f_to_lattice_vec`. `WrapType` itself stays unspecialized for these types, because the
-table key hash reads it.
+`vec4f_to_lattice_vec`. The conversions between a wide vector and a small-lane one are such
+calls. `WrapType` itself stays unspecialized for these types, because the table key hash reads
+it.
 
 A scalar `float16` has no such form, so the gate still declines a function where one crosses
 a builtin call that has no intrinsic (`scalar_half_crosses`).

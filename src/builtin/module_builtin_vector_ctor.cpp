@@ -199,7 +199,7 @@ addFunction ( (new BuiltInFn<SimNode_VecCtor<uint32_t,SimPolicy<VTYPE>,4>,const 
         virtual vec4f DAS_EVAL_ABI eval(Context & context) override {
             DAS_PROFILE_NODE
             vec4f i4 = arguments[0]->eval(context);
-            return v_cvt_vec4f(v_cast_vec4i(i4));
+            return quarter_int_to_float(i4);
         }
     };
 
@@ -214,7 +214,7 @@ addFunction ( (new BuiltInFn<SimNode_VecCtor<uint32_t,SimPolicy<VTYPE>,4>,const 
         virtual vec4f DAS_EVAL_ABI eval(Context & context) override {
             DAS_PROFILE_NODE
             vec4f i4 = arguments[0]->eval(context);
-            return v_cvtu_vec4f_ieee(v_cast_vec4i(i4));
+            return quarter_uint_to_float(i4);
         }
     };
 
@@ -229,7 +229,7 @@ addFunction ( (new BuiltInFn<SimNode_VecCtor<uint32_t,SimPolicy<VTYPE>,4>,const 
         virtual vec4f DAS_EVAL_ABI eval(Context & context) override {
             DAS_PROFILE_NODE
             vec4f f4 = arguments[0]->eval(context);
-            return v_cast_vec4f(v_cvt_vec4i(f4));
+            return quarter_float_to_int(f4);
         }
     };
 
@@ -244,7 +244,7 @@ addFunction ( (new BuiltInFn<SimNode_VecCtor<uint32_t,SimPolicy<VTYPE>,4>,const 
         virtual vec4f DAS_EVAL_ABI eval(Context & context) override {
             DAS_PROFILE_NODE
             vec4f f4 = arguments[0]->eval(context);
-            return v_cast_vec4f(v_cvtu_vec4i_ieee(f4));
+            return quarter_float_to_uint(f4);
         }
     };
 
@@ -416,6 +416,47 @@ addFunction ( (new BuiltInFn<SimNode_WVecCtor<VTYPE,ETYPE,16>,const VTYPE,ETYPE,
         ADD_WVEC_FAMILY_16(vint16, int32_t);
         ADD_WVEC_FAMILY_8(vuint8, uint32_t);
         ADD_WVEC_FAMILY_16(vuint16, uint32_t);
+        // include/daScript/simulate/ARCHITECTURE_WIDE_EXTERNS.md#wide-externs
+#define ADD_WVEC_EXTERN(VTYPE, CPPNAME, ...) \
+    addExternInline<DAS_BIND_FUN((__VA_ARGS__))>(*this, lib, #VTYPE, SideEffects::none, CPPNAME);
+#define ADD_WVEC_FROM_SCALAR(VTYPE, ST) \
+    ADD_WVEC_EXTERN(VTYPE, "wide_splat<" #VTYPE "," #ST ">", wide_splat<VTYPE,ST>)
+#define ADD_WVEC_CONVERT(TO, FROM, FN) \
+    ADD_WVEC_EXTERN(TO, "wide_map1<" #TO "," #FROM "," #FN ">", wide_map1<TO,FROM,FN>)
+#define ADD_WVEC_BITS(TO, FROM) \
+    ADD_WVEC_EXTERN(TO, "wide_bits<" #TO "," #FROM ">", wide_bits<TO,FROM>)
+#define ADD_WVEC_CTORS(W8, W16, Q4, SPLAT_FROM1, SPLAT_FROM2, SPLAT_FROM3) \
+    ADD_WVEC_EXTERN(W8,  "das_svec_zero<" #W8 ">",  das_svec_zero<W8>) \
+    ADD_WVEC_EXTERN(W16, "das_svec_zero<" #W16 ">", das_svec_zero<W16>) \
+    ADD_WVEC_BITS(W8, W8) \
+    ADD_WVEC_BITS(W16, W16) \
+    ADD_WVEC_FROM_SCALAR(W8,  SPLAT_FROM1) \
+    ADD_WVEC_FROM_SCALAR(W8,  SPLAT_FROM2) \
+    ADD_WVEC_FROM_SCALAR(W8,  SPLAT_FROM3) \
+    ADD_WVEC_FROM_SCALAR(W16, SPLAT_FROM1) \
+    ADD_WVEC_FROM_SCALAR(W16, SPLAT_FROM2) \
+    ADD_WVEC_FROM_SCALAR(W16, SPLAT_FROM3) \
+    ADD_WVEC_EXTERN(W8,  "wide_join<" #W8 ">",  wide_join<W8,Q4,Q4>) \
+    ADD_WVEC_EXTERN(W16, "wide_join<" #W16 ">", wide_join<W16,W8,W8>) \
+    ADD_WVEC_EXTERN(W16, "wide_join<" #W16 ">", wide_join<W16,Q4,Q4,Q4,Q4>)
+        ADD_WVEC_CTORS(vfloat8, vfloat16, float4, double,  int32_t, uint32_t)
+        ADD_WVEC_CTORS(vint8,   vint16,   int4,   float,   double,  uint32_t)
+        ADD_WVEC_CTORS(vuint8,  vuint16,  uint4,  float,   double,  int32_t)
+#define ADD_WVEC_CROSS(WF, WI, WU) \
+    ADD_WVEC_CONVERT(WF, WI, quarter_int_to_float) \
+    ADD_WVEC_CONVERT(WF, WU, quarter_uint_to_float) \
+    ADD_WVEC_CONVERT(WI, WF, quarter_float_to_int) \
+    ADD_WVEC_CONVERT(WU, WF, quarter_float_to_uint) \
+    ADD_WVEC_BITS(WI, WU) \
+    ADD_WVEC_BITS(WU, WI)
+        ADD_WVEC_CROSS(vfloat8,  vint8,  vuint8)
+        ADD_WVEC_CROSS(vfloat16, vint16, vuint16)
+#undef ADD_WVEC_CROSS
+#undef ADD_WVEC_CTORS
+#undef ADD_WVEC_BITS
+#undef ADD_WVEC_CONVERT
+#undef ADD_WVEC_FROM_SCALAR
+#undef ADD_WVEC_EXTERN
         // float2
         ADD_VEC_CTOR_1(float2,"v_splats");
         ADD_VEC_CTOR_2(float2,"float2");
@@ -594,6 +635,23 @@ addFunction ( (new BuiltInFn<SimNode_WVecCtor<VTYPE,ETYPE,16>,const VTYPE,ETYPE,
         ADD_SVEC_CVT(float2, float, half2, float16_t);
         ADD_SVEC_CVT(float3, float, half3, float16_t);
         ADD_SVEC_CVT(float4, float, half4, float16_t);
+        ADD_SVEC_CVT(half8, float16_t, vfloat8, float);
+        ADD_SVEC_CVT(vfloat8, float, half8, float16_t);
+
+        // include/daScript/simulate/ARCHITECTURE_WIDE_EXTERNS.md#wide-externs
+        ADD_SVEC_CVT(vint8, int32_t, short8, int16_t);
+        ADD_SVEC_CVT(vint8, int32_t, byte8, int8_t);
+        ADD_SVEC_CVT(vint16, int32_t, byte16, int8_t);
+        ADD_SVEC_CVT(vuint8, uint32_t, ushort8, uint16_t);
+        ADD_SVEC_CVT(vuint8, uint32_t, ubyte8, uint8_t);
+        ADD_SVEC_CVT(vuint16, uint32_t, ubyte16, uint8_t);
+        ADD_SVEC_CVT(short8, int16_t, vint8, int32_t);     ADD_SVEC_CVT_SAT(short8, int16_t, vint8, int32_t);
+        ADD_SVEC_CVT(byte8, int8_t, vint8, int32_t);       ADD_SVEC_CVT_SAT(byte8, int8_t, vint8, int32_t);
+        ADD_SVEC_CVT(byte16, int8_t, vint16, int32_t);     ADD_SVEC_CVT_SAT(byte16, int8_t, vint16, int32_t);
+        ADD_SVEC_CVT(ushort8, uint16_t, vuint8, uint32_t); ADD_SVEC_CVT_SAT(ushort8, uint16_t, vuint8, uint32_t);
+        ADD_SVEC_CVT(ubyte8, uint8_t, vuint8, uint32_t);   ADD_SVEC_CVT_SAT(ubyte8, uint8_t, vuint8, uint32_t);
+        ADD_SVEC_CVT(ubyte16, uint8_t, vuint16, uint32_t); ADD_SVEC_CVT_SAT(ubyte16, uint8_t, vuint16, uint32_t);
+
         addExternInline<DAS_BIND_FUN(das_half8_pack)>(*this, lib, "half8", SideEffects::none, "das_half8_pack");
         addExternInline<DAS_BIND_FUN(das_half8_lo)>(*this, lib, "half8_lo", SideEffects::none, "das_half8_lo");
         addExternInline<DAS_BIND_FUN(das_half8_hi)>(*this, lib, "half8_hi", SideEffects::none, "das_half8_hi");
@@ -610,14 +668,16 @@ addFunction ( (new BuiltInFn<SimNode_WVecCtor<VTYPE,ETYPE,16>,const VTYPE,ETYPE,
         // families: per-lane <<//>> by a scalar count (masked to lane width; signed >> is
         // arithmetic), bitwise & | ^, and the five compound assigns — the JIT overrides all
         // of them with native vector IR
-#define ADD_SVEC_BITOPS(VTYPE,ETYPE) \
+#define ADD_SVEC_BITOPS_VALUE(VTYPE,ETYPE) \
     addExternInline<DAS_BIND_FUN((das_sv_shr<VTYPE,ETYPE>))>(*this, lib, ">>", SideEffects::none, "das_sv_shr<" #VTYPE "," #ETYPE ">")->args({"v","count"}); \
     addExternInline<DAS_BIND_FUN((das_sv_shl<VTYPE,ETYPE>))>(*this, lib, "<<", SideEffects::none, "das_sv_shl<" #VTYPE "," #ETYPE ">")->args({"v","count"}); \
-    addExternInline<DAS_BIND_FUN((das_sv_set_shr<VTYPE,ETYPE>))>(*this, lib, ">>=", SideEffects::modifyArgument, "das_sv_set_shr<" #VTYPE "," #ETYPE ">")->args({"v","count"}); \
-    addExternInline<DAS_BIND_FUN((das_sv_set_shl<VTYPE,ETYPE>))>(*this, lib, "<<=", SideEffects::modifyArgument, "das_sv_set_shl<" #VTYPE "," #ETYPE ">")->args({"v","count"}); \
     addExternInline<DAS_BIND_FUN((das_sv_and<VTYPE>))>(*this, lib, "&", SideEffects::none, "das_sv_and<" #VTYPE ">")->args({"a","b"}); \
     addExternInline<DAS_BIND_FUN((das_sv_or<VTYPE>))>(*this, lib, "|", SideEffects::none, "das_sv_or<" #VTYPE ">")->args({"a","b"}); \
-    addExternInline<DAS_BIND_FUN((das_sv_xor<VTYPE>))>(*this, lib, "^", SideEffects::none, "das_sv_xor<" #VTYPE ">")->args({"a","b"}); \
+    addExternInline<DAS_BIND_FUN((das_sv_xor<VTYPE>))>(*this, lib, "^", SideEffects::none, "das_sv_xor<" #VTYPE ">")->args({"a","b"});
+#define ADD_SVEC_BITOPS(VTYPE,ETYPE) \
+    ADD_SVEC_BITOPS_VALUE(VTYPE,ETYPE) \
+    addExternInline<DAS_BIND_FUN((das_sv_set_shr<VTYPE,ETYPE>))>(*this, lib, ">>=", SideEffects::modifyArgument, "das_sv_set_shr<" #VTYPE "," #ETYPE ">")->args({"v","count"}); \
+    addExternInline<DAS_BIND_FUN((das_sv_set_shl<VTYPE,ETYPE>))>(*this, lib, "<<=", SideEffects::modifyArgument, "das_sv_set_shl<" #VTYPE "," #ETYPE ">")->args({"v","count"}); \
     addExternInline<DAS_BIND_FUN((das_sv_set_and<VTYPE>))>(*this, lib, "&=", SideEffects::modifyArgument, "das_sv_set_and<" #VTYPE ">")->args({"a","b"}); \
     addExternInline<DAS_BIND_FUN((das_sv_set_or<VTYPE>))>(*this, lib, "|=", SideEffects::modifyArgument, "das_sv_set_or<" #VTYPE ">")->args({"a","b"}); \
     addExternInline<DAS_BIND_FUN((das_sv_set_xor<VTYPE>))>(*this, lib, "^=", SideEffects::modifyArgument, "das_sv_set_xor<" #VTYPE ">")->args({"a","b"});
@@ -639,7 +699,14 @@ addFunction ( (new BuiltInFn<SimNode_WVecCtor<VTYPE,ETYPE,16>,const VTYPE,ETYPE,
         ADD_SVEC_BITOPS(ushort3, uint16_t);
         ADD_SVEC_BITOPS(ushort4, uint16_t);
         ADD_SVEC_BITOPS(ushort8, uint16_t);
+
+        // include/daScript/simulate/ARCHITECTURE_WIDE_EXTERNS.md#wide-externs
+        ADD_SVEC_BITOPS_VALUE(vint8, int32_t);
+        ADD_SVEC_BITOPS_VALUE(vint16, int32_t);
+        ADD_SVEC_BITOPS_VALUE(vuint8, uint32_t);
+        ADD_SVEC_BITOPS_VALUE(vuint16, uint32_t);
 #undef ADD_SVEC_BITOPS
+#undef ADD_SVEC_BITOPS_VALUE
 #undef ADD_SVEC_CVT
 #undef ADD_SVEC_CVT_SAT
 #undef ADD_WVEC_FAMILY_8
