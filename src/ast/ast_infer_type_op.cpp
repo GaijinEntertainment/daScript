@@ -553,7 +553,7 @@ namespace das {
                     }
                     reportAstChanged();
                     auto popc = new ExprCall(expr->at, pop);
-                    popc->alwaysSafe = expr->alwaysSafe;
+                    popc->genFlags = expr->genFlags;
                     auto stride = *strideOf;
                     popc->arguments.push_back(expr->left->clone());
                     popc->arguments.push_back(expr->right->clone());
@@ -978,7 +978,7 @@ namespace das {
         if (ffunc || qualifiedName != tempCall->name) {
             reportAstChanged();
             auto opCall = new ExprCall(expr->at, tempCall->name);
-            opCall->alwaysSafe = expr->alwaysSafe;
+            opCall->genFlags = expr->genFlags;
             opCall->arguments = das::move(tempCall->arguments);
             return opCall;
         }
