@@ -208,6 +208,8 @@ namespace das {
 
     protected:
         Structure *currentStructure = nullptr;
+        mutable vector<Variable *> aliasGlobals;
+        mutable size_t aliasGlobalsCount = size_t(-1);
         FunctionPtr func = nullptr;
         VariablePtr globalVar = nullptr;
         LocalScope local;
@@ -370,6 +372,7 @@ namespace das {
         // find type alias name, and resolve it to type
         // within current context
         TypeDeclPtr findAlias(const string &name, bool *constUnderDim = nullptr) const;
+        const vector<Variable *> & globalsThatMayNameAlias() const;
 
         // run every visible module's variant macros through visitFn (visitIs/visitAs/visitSafeAs)
         // until one substitutes - the shared dispatch of the three variant-expression visitors
