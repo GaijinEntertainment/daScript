@@ -1111,7 +1111,7 @@ namespace das {
 
     void Program::buildAccessFlags(TextWriter &) {
         if ( accessFlagsValid ) return;
-        markSymbolUse(true,false,true,nullptr);
+        collectUseLists();
         // determine function side-effects
         TrackFieldAndAtFlags faf;
         faf.program = this;
