@@ -104,6 +104,12 @@ struct Args {
     @clarg_doc = "ring: a prompt window of this many rows or fewer leaves the ring's window ends alone - its planes live in a small area of their own (--small-mb)"
     window_min_rows : int = 0
 
+    @clarg_doc = "ring: the fixed sets of the report are ranked by this trace's picks, where the run's own trace ranked them - a profile saved from other text"
+    profile_trace : string = ""
+
+    @clarg_doc = "ring: the fixed sets of the report are ranked by the first half of the trace's records and judged on the second half - a profile learned from the session so far"
+    profile_half : bool = false
+
     @clarg_doc = "ring: the megabytes the small window area takes out of the ring for good"
     small_mb : int = 0
 
@@ -1174,7 +1180,31 @@ def fixed_cover(tr : Trace; R : SimRing; mode : int) : tuple<dec : double; pr : 
     cp |> resize(tr.layers * tr.ne)
     var td = 0l
     var tp = 0l
-    for (r in tr.recs) {
+    let half = g_cfg.profile_half ? length(tr.recs) / 2 : 0
+    var rd : array<double>   //! --profile-half: the ranking's counts, off the first half
+    var rp : array<double>
+    rd |> resize(tr.layers * tr.ne)
+    rp |> resize(tr.layers * tr.ne)
+    var rtd = 0.0lf
+    var rtp = 0.0lf
+    for (ri in range(half)) {
+        let r & = unsafe(tr.recs[ri])
+        continue if (r.layer < 0)
+        for (j in range(r.rows * tr.k)) {
+            if (r.rows == 1) {
+                rd[r.layer * tr.ne + r.ids[j]] += 1.0lf
+            } else {
+                rp[r.layer * tr.ne + r.ids[j]] += 1.0lf
+            }
+        }
+        if (r.rows == 1) {
+            rtd += double(tr.k)
+        } else {
+            rtp += double(r.rows * tr.k)
+        }
+    }
+    for (ri in range(half, length(tr.recs))) {
+        let r & = unsafe(tr.recs[ri])
         continue if (r.layer < 0)
         let n = r.rows * tr.k
         for (j in range(n)) {
@@ -1192,10 +1222,40 @@ def fixed_cover(tr : Trace; R : SimRing; mode : int) : tuple<dec : double; pr : 
     }
     var key : array<double>
     key |> resize(tr.layers * tr.ne)
-    for (i in range(tr.layers * tr.ne)) {
-        let d = double(cd[i]) / double(max(td, 1l))
-        let q = double(cp[i]) / double(max(tp, 1l))
-        key[i] = mode == 0 ? d : (mode == 1 ? q : d + q)
+    if (g_cfg.profile_half) {
+        for (i in range(tr.layers * tr.ne)) {
+            let d = rd[i] / max(rtd, 1.0lf)
+            let q = rp[i] / max(rtp, 1.0lf)
+            key[i] = mode == 0 ? d : (mode == 1 ? q : d + q)
+        }
+    } elif (empty(g_cfg.profile_trace)) {
+        for (i in range(tr.layers * tr.ne)) {
+            let d = double(cd[i]) / double(max(td, 1l))
+            let q = double(cp[i]) / double(max(tp, 1l))
+            key[i] = mode == 0 ? d : (mode == 1 ? q : d + q)
+        }
+    } else {
+        var pt <- read_trace(g_cfg.profile_trace)
+        var pd = 0.0lf
+        var pq = 0.0lf
+        for (r in pt.recs) {
+            continue if (r.layer < 0)
+            if (r.rows == 1) {
+                pd += double(pt.k)
+            } else {
+                pq += double(r.rows * pt.k)
+            }
+        }
+        for (r in pt.recs) {
+            continue if (r.layer < 0 || r.layer >= tr.layers)
+            let dec = r.rows == 1
+            continue if (mode == 0 && !dec || mode == 1 && dec)
+            let w = 1.0lf / max(dec ? pd : pq, 1.0lf)
+            for (j in range(r.rows * pt.k)) {
+                key[r.layer * tr.ne + r.ids[j]] += w
+            }
+        }
+        delete pt
     }
     var order <- [for (i in range(tr.layers * tr.ne)); i]
     order |> sort() <| cmp_by(-key[_])

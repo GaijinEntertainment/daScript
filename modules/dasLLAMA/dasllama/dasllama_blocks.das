@@ -1719,6 +1719,38 @@ var g_moe_meet_last_cpu_rows = 0l
 var private g_moe_host_first_pin = -1l   //! `set_moe_host_first`'s pin: -1 reads the environment (DASLLAMA_MOE_HOST_FIRST)
 var private g_moe_steals : array<int2>   //! the last meet's bundles the host took back off the device's queue, in the order taken: their regions [x, y)
 
+//! the meet's device end while a host batch runs: the calling thread hands the device bundles each time it claims a chunk
+struct private MeetPump {
+    on : bool
+    cap : int64     //! bundles a visit at most
+    g : int64       //! the device's next region
+    lim : int64     //! ... and the first one it may not claim: the batch's own, the unready, the device limit
+    rows : int64    //! the rows the pump handed over
+    pushed : int64  //! ... and the bundles
+    @do_not_delete s : Session?   //! the meet's session, read on the calling thread alone
+}
+
+var private g_meet_pump : MeetPump
+
+def private moe_meet_pump() {
+    var s & = unsafe(*g_meet_pump.s)
+    var n = 0l
+    while (g_meet_pump.g < g_meet_pump.lim && n < g_meet_pump.cap) {
+        let g_hi = matmul_moe_gpu_ffn_combined_xf_bundle(g_meet_pump.g, g_meet_pump.lim)
+        break if (!matmul_moe_gpu_ffn_combined_xf_push(g_meet_pump.g, g_hi, false))
+        for (r in range64(g_meet_pump.g, g_hi)) {
+            s.moe_exp_gpu[int64(s.moe_ord[r].x)] = int8(1)
+            g_meet_pump.rows += int64(s.moe_ord[r].y)
+        }
+        g_meet_pump.g = g_hi
+        n++
+    }
+    g_meet_pump.pushed += n
+    if (n > 0l) {
+        trace_marker("pump", int(n))
+    }
+}
+
 //! the bundles the last meet's host took back off the device's queue
 def moe_prefill_meet_steals : int => length(g_moe_steals)
 
@@ -1776,6 +1808,8 @@ def moe_prefill_meet(t : Model; var s : Session; l, nrows, nreg : int64; f1, f3,
     var host_first = min(moe_meet_host_first(), nreg)
     let dl = dev_limit < 0l ? nreg : dev_limit   //! the device claims no region past it: the pool window's host-only tail
     let host_cap = nrows == 1l ? 1l : RARE_EXPERTS   //! one row an expert: the host takes one at a time, so the device keeps claiming between them
+    let pump = nrows > 1l && get_jobque_team_mode() ? g_env_gpu.gpu_pf_pump : 0l
+    var pumped = 0l
     while (true) {
         var a = min(rare_ready_prefix(t, s, l, g, h + 1l), dl)
         while (g < a && host_first <= 0l) {
@@ -1786,6 +1820,7 @@ def moe_prefill_meet(t : Model; var s : Session; l, nrows, nreg : int64; f1, f3,
                 gpu_rows += int64(s.moe_ord[r].y)
             }
             g = g_hi
+            break if (pump > 0l && g <= h)   // the device has its first bundle: the rest go over from inside the host's batch
         }
         break if (g > h)
         if (a == g) {
@@ -1814,7 +1849,23 @@ def moe_prefill_meet(t : Model; var s : Session; l, nrows, nreg : int64; f1, f3,
         trace_marker("host fetch", int(h - lo + 1l))
         rare_fetch_regions(t, s, l, lo, h)   //! the batch's experts landed before the lanes fork
         trace_marker("host rows", int(rows))
+        if (pump > 0l) {
+            g_meet_pump.cap = pump
+            g_meet_pump.g = g
+            g_meet_pump.lim = min(rare_ready_prefix(t, s, l, g, lo), dl)
+            g_meet_pump.rows = 0l
+            g_meet_pump.pushed = 0l
+            g_meet_pump.s = unsafe(addr(s))
+            g_meet_pump.on = true
+        }
         moe_prefill_rare_rows(t, s, l, lo, h)
+        if (pump > 0l) {
+            g_meet_pump.on = false
+            g_meet_pump.s = null
+            g = g_meet_pump.g
+            gpu_rows += g_meet_pump.rows
+            pumped += g_meet_pump.pushed
+        }
         trace_marker("host done", int(rows))
         if (g_env_gpu.gpu_prof) {
             to_log(LOG_INFO, "rdec_rare l{l}: {h - lo + 1l} experts {rows} rows {get_time_usec(tb)} us\n")   // nolint:PERF026,PERF028,LINT019 — gpu_prof-gated report leg
@@ -1848,6 +1899,9 @@ def moe_prefill_meet(t : Model; var s : Session; l, nrows, nreg : int64; f1, f3,
     }
     g_moe_meet_gpu_experts += g
     g_moe_meet_cpu_experts += nreg - g
+    if (g_env_gpu.gpu_prof && pumped > 0l) {
+        to_log(LOG_INFO, "rdec_pump l{l}: {pumped} bundles handed over inside host batches\n")   // nolint:PERF026,PERF028,LINT019 - gpu_prof-gated report leg
+    }
     if (g_env_gpu.gpu_prof && stolen > 0l) {
         to_log(LOG_INFO, "rdec_steal l{l}: the host took back {stolen} experts in {length(g_moe_steals)} bundles\n")   // nolint:PERF026,PERF028,LINT019 - gpu_prof-gated report leg
     }
@@ -1945,7 +1999,11 @@ def private moe_prefill_rare_rows(t : Model; var s : Session; l, lo, hi : int64)
         let bkt = addr<int64 const?>(s.moe_bkt[0])
         let nl = get_dispatch_lanes()
         let jobs = nl * clamp(int(np) / nl, 1, rail_jobs() / nl)   //! whole waves of the lanes, a pair a job at the least
+        let pump_slot = g_meet_pump.on ? get_dispatch_slot_bound() - 1 : -1   //! the calling thread's slot under the team
         maybe_parallel_for_indexed(0, int(np), jobs) $(slot, jb, je) {
+            if (slot == pump_slot) {
+                moe_meet_pump()
+            }
             unsafe {
                 var ln & = lanes[slot]
                 var j = int64(jb)
