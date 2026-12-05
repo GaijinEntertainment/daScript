@@ -146,3 +146,12 @@ def test_adjacent_unary_signs_stay_apart(t : T?) {
         t |> equal(format_source_string(formatted), formatted)
     }
 }
+
+[test(description = "the formatter leaves a member of a type expression glued to it, and still spaces a cast from its operand")]
+def test_member_of_a_type_expression_stays_glued(t : T?) {
+    let source = ("options gen2\n\ndef f(v : float) : int \{\n"
+        + "    return type<Foo>.count + type<Foo>.make(1) + cast<int> v\n\}\n")
+    t |> equal(format_source_string(source), source)
+    let glued = replace(source, "cast<int> v", "cast<int>v")
+    t |> equal(format_source_string(glued), source)
+}
