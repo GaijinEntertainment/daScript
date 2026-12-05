@@ -425,6 +425,8 @@ struct private CxfRing {
     hit_step : int64 = -1l          //! the step whose hit chain the copy stream already waits
     ev_hit : void?                  //! the device stream's mark behind a step's hit chain
     offers, landed, refused : int64 //! decode's offers, the ones that landed, the ones the ring kept its experts against
+    frozen_l : int = -1             //! the layer whose ring row the device reads while the running offers land: none of its experts leaves or moves (`cud_ring_freeze`)
+    froze : int64                   //! ... the offers refused over one
     batch : int64                   //! decode's copy batches closed so far, a step's copies one batch
     batch_done : int64              //! ... the last one whose copies are known to have landed
     bev : array<void?>              //! ... their end events, a ring of `CXF_RING_BATCHES`
@@ -856,6 +858,7 @@ def private cring_room(lane : int; len : int64[3]; what : string; heat : float =
             panic("dasLLAMA cuda stream: the cache ring's lane {lane} is narrower than {what}")
         }
         if (heat >= 0.0) {   // a decode offer: the oldest expert stays where it is hotter than the offered one, and slides
+            return false if (R.frozen_l >= 0 && R.runs[L.q[L.q_at]].g >= 0 && R.l_of_g[R.runs[L.q[L.q_at]].g] == R.frozen_l)
             cring_front_single(lane)
             let front = R.runs[L.q[L.q_at]]
             let hot = front.g >= 0 && R.l_of_g[front.g] >= 0 ? rdec_ring_interest(int64(R.l_of_g[front.g]), int64(front.e0)) : 0.0
@@ -922,6 +925,10 @@ def private cring_would_fit(lane : int; len : int64[3]; heat : float) : bool {
     for (i in range(L.q_n)) {
         let run = R.runs[L.q[(L.q_at + i) % length(L.q)]]
         let layer = run.g >= 0 ? R.l_of_g[run.g] : -1
+        if (layer >= 0 && layer == R.frozen_l) {
+            R.froze++
+            return false
+        }
         for (j in range(run.n)) {
             var bytes : int64[3]
             for (k in range(3)) {
@@ -1164,6 +1171,12 @@ def cud_rdec_ring_has(l, e, woff1 : int64; f1 : int) : bool {
     return g_cring.runs[ri].batch <= g_cring.batch_done
 }
 
+//! the layer whose experts the offers that follow leave in place, -1 = none: its row of the device's table was settled
+//! ahead of them and the device looks it up while they land
+def cud_ring_freeze(l : int64) {
+    g_cring.frozen_l = int(l)
+}
+
 var private g_cring_host_guards = false
 
 //! the driver has seen the step's hit chain end (`on`): an offer's copies then wait no mark on the device stream
@@ -1217,7 +1230,7 @@ def cud_rdec_ring_offer(l, e, woff1 : int64; f1 : int; heat : float) : bool {
     R.landed++
     g_cxf.dma_fills++
     if (g_env_gpu.gpu_prof && (R.offers & 1023l) == 0l) {
-        to_log(LOG_INFO, "dasLLAMA cuda stream: ring decode - {R.offers} offers, {R.landed} landed, {R.refused} refused, {R.slides} slides; {cring_runs()} runs in the ring\n")
+        to_log(LOG_INFO, "dasLLAMA cuda stream: ring decode - {R.offers} offers, {R.landed} landed, {R.refused} refused ({R.froze} over the next layer's experts), {R.slides} slides; {cring_runs()} runs in the ring\n")
         if ((R.offers & 8191l) == 0l) {
             cring_scale_say("decode")
         }

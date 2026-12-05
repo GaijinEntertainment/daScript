@@ -2231,8 +2231,7 @@ def private crd_host_cut(r : CudRdec; var s : void?; L : CudLayer; nrows : int64
         crd_g4_feed(r, s, L, r.x, r.ffnout, r.xb, nrows)
     }
     let dev = r.tg_rec_dev && nrows == 1l
-    if (dev) {   //! the host has settled the layer's ring row: its offers of the step before are in
-        cud_wait(s, r.tg_flag_dev, r.cut_mark_dev, 0, r.cut_mark_val, 1)
+    if (dev) {   //! the layer's ring row, settled a step ahead: the offers landing meanwhile leave its experts in place
         cud_words(s, r.rtbl_map + uint64(r.tg_rec_l * r.ne * 12l), r.rtbl_dev, r.ne * 3l)
     }
     crd_router_rows(r, s, L, nrows)
@@ -3515,7 +3514,7 @@ def private crd_tg_record(var r : CudRdec; nrows : int64; logits_on, gathered, u
         if (seg + 1l < r.nseg) {
             let l = r.seg_layer[seg]
             if (crd_tg_hits(r, l)) {
-                if (!r.tg_rec_dev) {   //! the device's own select already waited the host's word at this value, ahead of its lookup
+                if (!r.tg_rec_dev) {   //! the device's own select wrote the records: nothing of the host's to wait
                     cud_wait(s, r.tg_flag_dev, r.cut_mark_dev, 0, uint(seg * 2l + 1l), 1)
                 }
                 crd_hot_chain(r, s, r.hot[l], r.k, nrows, true, !r.tg_rec_dev)
@@ -3602,10 +3601,13 @@ def private crd_launch_token(var r : CudRdec; nrows : int64; logits_on, gathered
         cw[1] = 0u
     }
     r.tg_dev = nrows == 1l && crd_tg_dev(r)
-    if (r.tg_dev) {
+    if (r.tg_dev) {   //! the first two host layers' ring rows; a later one settles two steps ahead, behind a step's offers
         rdec_dev_table(r.seg_layer[0])
+        if (r.nseg > 2l) {
+            rdec_dev_table(r.seg_layer[1])
+        }
     }
-    crd_tg_post(r, r.tg_dev ? 1l : 0l)
+    crd_tg_post(r, 0l)
     let key = crd_tg_ensure_graph(r, nrows, logits_on, gathered, unsplit)
     if (!cuda_graph_launch(r.graphs[key], g_cud.stream)) {
         panic("dasLLAMA cuda resident: the token's one graph did not launch: {cuda_last_error()}")
@@ -3633,11 +3635,12 @@ def private crd_launch_token(var r : CudRdec; nrows : int64; logits_on, gathered
         }
         dec_lap(DecClock.hit_wait)
         cud_ring_host_guards(hits)
+        cud_ring_freeze(r.tg_dev && seg + 2l < r.nseg ? r.seg_layer[seg + 1l] : -1l)   //! the device is on its way to the next host layer's row
         rdec_after_launch()
+        cud_ring_freeze(-1l)
         cud_ring_host_guards(false)
-        if (r.tg_dev && seg + 2l < r.nseg) {   //! the offers are in: the next host layer's ring row settles, and the device's lookup goes on
-            rdec_dev_table(r.seg_layer[seg + 1l])
-            crd_tg_post(r, (seg + 1l) * 2l + 1l)
+        if (r.tg_dev && seg + 3l < r.nseg) {
+            rdec_dev_table(r.seg_layer[seg + 2l])
         }
         dec_lap(DecClock.offer)
     }

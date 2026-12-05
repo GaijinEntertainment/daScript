@@ -80,6 +80,9 @@ struct Args {
     @clarg_doc = "ring: the misses a layer's decode step offers the ring, the hottest first"
     offers : int = 2
 
+    @clarg_doc = "ring: an offer is refused where its room would drop or move an expert of the layer that steps next - the layer whose ring row the device reads while the offer runs."
+    freeze_next : bool = false
+
     @clarg_doc = "ring: the bytes one offer may move ahead of the gap before the ring refuses it, in KiB"
     slide_kb : int = 16384
 
@@ -371,6 +374,7 @@ var g_tok = 0            //! the running decode token, counted from the trace's 
 var g_cur_l = 0          //! the layer whose step is running
 var g_offer_next = 0     //! --keep future: the token that next picks the offered expert
 var g_cool = 1.0         //! what an unpicked expert's heat is multiplied by a token
+var g_froze = 0l         //! --freeze-next: the offers refused over an expert of the layer that steps next
 
 //! the trace's decode picks ahead of the replay: each expert's tokens, and each token's reply end
 struct Future {
@@ -616,8 +620,13 @@ def sim_would_fit(R : SimRing; lane : int; len : int64[3]; heat : float) : bool 
     }
     return true if (!short)
     var slide = 0l
+    let frozen = g_cfg.freeze_next ? (g_cur_l + 1) % length(R.g_of_l) : -1
     for (i in range(L.q_at, length(L.q))) {
         let run = R.runs[L.q[i]]
+        if (R.l_of_g[run.g] == frozen) {
+            g_froze++
+            return false
+        }
         for (j in range(run.n)) {
             if (sim_keeps(R, run.g, run.e0 + j, heat)) {
                 slide += sim_bytes(run) / int64(run.n)
@@ -1266,6 +1275,9 @@ def run_ring(tr : Trace; cfg : Args) : int {
     }
     print("  by the token's place after its prompt: {by}\n")
     print("  over the link, decode: {double(R.offers) / double(steps):.1f} offers a token, {double(R.landed) / double(steps):.1f} landed ({double(R.land_bytes >> 20l) / double(steps):.0f} MB), {double(R.refused) / double(steps):.1f} refused\n")
+    if (cfg.freeze_next) {
+        print("  refused over the next layer's experts: {double(g_froze) / double(steps):.2f} offers a token\n")
+    }
     print("  moved on the card, decode: {double(R.slides) / double(steps):.1f} experts a token ({double(R.slide_bytes >> 20l) / double(steps):.0f} MB a token, the windows' moves among the bytes); dropped for an offer: {double(R.evicted) / double(steps):.1f} a token\n")
     print("  prompts: {R.holds}, {R.hold_gone / max(R.holds, 1l)} experts leave at a prompt's start; a prompt lands {R.win_lands / max(R.holds, 1l)} experts ({(R.win_bytes / max(R.holds, 1l)) >> 20l} MB) and finds {R.win_found / max(R.holds, 1l)} in the ring; {live} experts in the ring at the end\n")
     let pct = @(a, b : int64) : double => double(a) * 100.0lf / double(max(b, 1l))

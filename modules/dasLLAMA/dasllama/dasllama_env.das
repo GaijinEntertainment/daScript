@@ -250,7 +250,7 @@ struct public GpuTierEnv {
     gpu_ring_cool : float = 8.0
 
     @clarg_doc = "The misses a layer's token step offers the CUDA home's cache ring, the hottest first (1 to 8)."
-    gpu_ring_offers : int64 = 2l
+    gpu_ring_offers : int64 = 4l
 
     @clarg_doc = "Record the routed picks of every layer's host expert step under the whole-model driver - a layer, its rows, k expert ids and weights a row, in serving order - and write them to this file when the model drops: the hot expert pool's policy experiments replay the trace offline (harness/hot_pool_sim.das). Unset: no trace."
     moe_trace : string = ""
