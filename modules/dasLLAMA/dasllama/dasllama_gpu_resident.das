@@ -16,6 +16,7 @@ require dasllama/dasllama_common
 require dasllama/dasllama_gpu_tier
 require dasllama/dasllama_kqformat
 require dasllama/dasllama_math
+require daslib/jobque_profile   // jobque_trace_start / _stop / _save: DASLLAMA_GPU_DEC_TRACE
 require dasllama/dasllama_rope        // build_rope_row_packed — the one source for every resident rope row
 require dasllama/dasllama_gguf        // kq_disk_bytes - the file bytes a device plane is measured against
 require dasllama/dasllama_gemm_schema   // dev_rows_bytes: the device layout the trimmed lane's token table sits in
@@ -2023,7 +2024,7 @@ var private g_rdec_active = false       // this loaded model runs the resident d
 def private rdec_set_active(on : bool) {
     if (g_rdec_active == on) return
     g_rdec_active = on
-    set_dispatch_gpu_served(on)
+    set_dispatch_gpu_served(on, g_rdec_experts_host)
 }
 var private g_rdec_emb_gpu = false
 var private g_rdec_head_armed = false   //! the NextN head rides the armed driver: its draft, verify warm and seam run on the device
@@ -4774,7 +4775,11 @@ def private rdec_token_split_host(t : Model; var s : Session; pos, cnt : int64; 
         if (!empty(g_rdec_seed)) {
             rdec_ring_seed_step(t)
         }
+        let tracing = !empty(g_env_gpu.gpu_dec_trace) && rdec_dec_trace_begin()
         picked = rdec_token_split(g_rdec_x, g_rdec_cossin, t.config.hyper_conn ? s.ple_emb : g_rdec_no_side, pos, cnt, pick_only, logits, @@rdec_host_experts_step)
+        if (tracing) {
+            rdec_dec_trace_end()
+        }
     }
     return picked
 }
@@ -5274,8 +5279,42 @@ def private rdec_hot_window(t : Model; s : Session; l, nrows : int64) {
     rdec_hot_batch(false)
 }
 
+var private g_rdec_trace_cmd = 0l      //! token commands since the load (DASLLAMA_GPU_DEC_TRACE counts them)
+var private g_rdec_trace_live = false
+
+//! DASLLAMA_GPU_DEC_TRACE: a token command opens - the job queue's trace starts at the asked one; true while it runs
+[cold_path]
+def private rdec_dec_trace_begin() : bool {
+    g_rdec_trace_cmd++
+    if (g_rdec_trace_cmd == g_env_gpu.gpu_dec_trace_at) {
+        jobque_trace_start(1 << 20)
+        set_trace_tags(true)
+        dec_lap_trace(true)
+        g_rdec_trace_live = true
+    }
+    if (g_rdec_trace_live) {
+        trace_marker("token", int(g_rdec_trace_cmd))
+    }
+    return g_rdec_trace_live
+}
+
+//! ... and closes: past the asked count the trace stops and is saved
+[cold_path]
+def private rdec_dec_trace_end() {
+    return if (g_rdec_trace_cmd + 1l < g_env_gpu.gpu_dec_trace_at + g_env_gpu.gpu_dec_trace_tokens)
+    g_rdec_trace_live = false
+    dec_lap_trace(false)
+    set_trace_tags(false)
+    jobque_trace_stop()
+    let saved = jobque_trace_save(g_env_gpu.gpu_dec_trace)
+    to_log(LOG_INFO, "dasLLAMA: resident driver - DASLLAMA_GPU_DEC_TRACE: {g_env_gpu.gpu_dec_trace_tokens} token commands from the {g_env_gpu.gpu_dec_trace_at}th {saved ? "saved to" : "recorded nothing for"} {g_env_gpu.gpu_dec_trace}\n")
+}
+
 [hot_path, arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command"), arch(at="../ARCHITECTURE_GPU_VULKAN_POOL.md#pool-meet-window")]
 def private rdec_host_experts_step(l : int64; xb : float const?; logits : float const?; var acc : float?) {
+    if (g_rdec_trace_live) {
+        trace_marker("layer", int(l))
+    }
     if (gpu_dec_meet() && rdec_stream_prompt(l)) {
         g_rdec_dec_meet_steps++
         rdec_host_experts_rows(l, xb, logits, acc, 0l, 1l)

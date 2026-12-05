@@ -83,6 +83,9 @@ struct public EngineEnv {
     @clarg_doc = "The meet hands the host this many of a streamed layer's rarest experts before the device claims any (0 = none: the two sides claim at their own pace) - a measurement lever, so a carrier the device would take whole still runs the host rail."
     moe_host_first : int64 = 0l
 
+    @clarg_doc = "The jobs a worker lane one pass of the host's routed sum hands the job queue (the gate, up and down passes over the experts the device does not hold): 1 = a job a lane, so a pass ends with its slowest lane; more cuts the rows finer and lets the lanes claim them as they free."
+    moe_rail_jobs : int64 = 4l
+
     @clarg_doc = "How an IQ3_S weight is served: grid = the disk form (the 3.44-bit grid planes, decoded by a gather), lut = the iq3s4 form (a 4-bit codebook index a superblock, decoded by the LUT kernels - exact, 17% more bytes, the CPU decode several times faster), auto = lut on the CPU rails and the Vulkan tier, grid under the Metal tier (every home serves both forms at every site)."
     iq3s_serve : string = "auto"
 
@@ -227,6 +230,15 @@ struct public GpuTierEnv {
 
     @clarg_doc = "Report the decode thread's time across the whole-model driver's token command on the CUDA home, split by what the thread was doing - the segments' launch calls, the waits for their ends, the routed layers' picks, the cache's split and offers, the hit chains' launch calls, the host's sum of the misses - as one `decode clock` line every 64 tokens (LOG_INFO): a token's parts in microseconds, which sum to its wall, and its segment, hit and miss counts. It traces nothing else, so the token's speed stands."
     gpu_dec_clock : bool = false
+
+    @clarg_doc = "The job queue's per-lane trace of a few token commands of the whole-model driver, saved to this file (it opens in utils/jobque-timeline): a marker a token and a routed layer, the host's routed sum colored a pass - feed, gate, up, activation and requant, down, reduce. The trace starts at token command DASLLAMA_GPU_DEC_TRACE_AT since the load and runs DASLLAMA_GPU_DEC_TRACE_TOKENS of them. The marks compile in under JOBQUE_PROFILING=1 alone; without it the file holds the lanes' jobs with no color."
+    gpu_dec_trace : string = ""
+
+    @clarg_doc = "DASLLAMA_GPU_DEC_TRACE: the token command, counted since the load, the trace starts at."
+    gpu_dec_trace_at : int64 = 300l
+
+    @clarg_doc = "DASLLAMA_GPU_DEC_TRACE: the token commands the trace runs."
+    gpu_dec_trace_tokens : int64 = 4l
 
     @clarg_doc = "A ranked expert profile the CUDA home's cache ring is filled from, at the load and after every prompt: a file of (layer, expert) pairs, the most picked first ('STRP', version 1 - the layer count, the expert count, the pair count twice, then two 16-bit numbers a pair). The experts already in the ring that the profile ranks inside the ring's room stay, the rest leave, and the missing ones land in rank order. Unset: the ring fills from decode's misses alone."
     gpu_ring_seed : string = ""

@@ -3586,6 +3586,7 @@ def private crd_launch_token(var r : CudRdec; nrows : int64; logits_on, gathered
         if (hits && !crd_tg_wait(r, uint(seg * 2l + 2l))) {
             crd_tg_fail(r, seg, "the hits' end")
         }
+        dec_lap(DecClock.hit_wait)
         cud_ring_host_guards(hits)
         rdec_after_launch()
         cud_ring_host_guards(false)

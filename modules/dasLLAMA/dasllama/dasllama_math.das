@@ -205,14 +205,21 @@ var g_jobque_spin_gpu_us = 500l
 def set_jobque_spin_gpu_us_(v : int64) { g_jobque_spin_gpu_us = max(v, 0l) }
 def get_jobque_spin_gpu_us_() : int64 => g_jobque_spin_gpu_us
 var g_dispatch_gpu_served = false
-//! the window the pool runs: the GPU window while the resident driver serves the model, the CPU window otherwise
-def get_jobque_spin_in_force_() : int64 => g_dispatch_gpu_served ? g_jobque_spin_gpu_us : g_jobque_spin_us
+var g_dispatch_host_sums = false
+let JOBQUE_SPIN_HOST_SUMS_US = 3_000_000l   //! the lanes' window while the host sums routed misses for a served model: no lane parks inside a reply
+//! the window the pool runs: the GPU window while the resident driver serves the model - the long one where the host
+//! sums a routed layer's misses between two of the device's segments -, the CPU window otherwise
+def get_jobque_spin_in_force_() : int64 {
+    return g_jobque_spin_us if (!g_dispatch_gpu_served)
+    return g_dispatch_host_sums ? max(g_jobque_spin_gpu_us, JOBQUE_SPIN_HOST_SUMS_US) : g_jobque_spin_gpu_us
+}
 
 def public get_dispatch_gpu_served() : bool => g_dispatch_gpu_served
 
 [arch(at="../ARCHITECTURE_RUNTIME_JOBQUE.md#browser-workers-spin")]
-def public set_dispatch_gpu_served(on : bool) {
+def public set_dispatch_gpu_served(on : bool; host_sums : bool = false) {
     g_dispatch_gpu_served = on
+    g_dispatch_host_sums = on && host_sums
     if (is_job_que_available()) {
         set_jobque_worker_spin(int(min(get_jobque_spin_in_force_(), 2147483647l)))
     }
@@ -271,6 +278,13 @@ let public TRACE_TAG_ENC_ATTN_OUT = 15
 let public TRACE_TAG_ENC_FC1 = 16
 let public TRACE_TAG_ENC_FC2 = 17
 let public TRACE_TAG_ENC_PROJ = 18
+// the host's routed sum over the experts the device does not hold, a pass a tag (`moe_routed_rail_k`)
+let public TRACE_TAG_MISS_FEED = 19
+let public TRACE_TAG_MISS_GATE = 20
+let public TRACE_TAG_MISS_UP = 21
+let public TRACE_TAG_MISS_ACT = 22
+let public TRACE_TAG_MISS_DOWN = 23
+let public TRACE_TAG_MISS_REDUCE = 24
 def public trace_tag(t : int) {   // nolint:LINT012,LINT019 — t is only read when JOBQUE_PROFILING_ENABLED compiles the body in
     static_if (JOBQUE_PROFILING_ENABLED) {
         if (g_trace_tags) {
@@ -307,6 +321,12 @@ def private register_trace_categories() {
     profile_category(TRACE_TAG_ENC_FC1, "enc fc1", 0x3FA378u)
     profile_category(TRACE_TAG_ENC_FC2, "enc fc2", 0x6BC49Eu)
     profile_category(TRACE_TAG_ENC_PROJ, "enc proj", 0x9B7BD0u)
+    profile_category(TRACE_TAG_MISS_FEED, "miss feed", 0x7A9AAEu)
+    profile_category(TRACE_TAG_MISS_GATE, "miss gate", 0xE08563u)
+    profile_category(TRACE_TAG_MISS_UP, "miss up", 0xC39536u)
+    profile_category(TRACE_TAG_MISS_ACT, "miss act + requant", 0xD678B4u)
+    profile_category(TRACE_TAG_MISS_DOWN, "miss down", 0x43B08Au)
+    profile_category(TRACE_TAG_MISS_REDUCE, "miss reduce", 0x8385E8u)
 }
 
 //! Configure the job queue for dasLLAMA's pure fork/join matmul dispatch: pooled fork contexts,

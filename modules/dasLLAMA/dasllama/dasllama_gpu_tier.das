@@ -14,6 +14,7 @@ require daslib/fio                 // describe_pending_dynamic_modules — the a
 require daslib/algorithm
 require math
 require dasllama/dasllama_gpu_math public   // sel_lane_val: the lane floor the landing's readers share with the kernels
+require daslib/jobque_profile   // profile_marker: the decode clock's laps as trace markers (dec_lap_trace)
 
 // The discrete homes' seam (SPI): hook types, install/unset slots, want/status state, and the
 // engine-facing forwarders of the resident whole-stack driver (rdec_*) and its expert stacks.
@@ -664,6 +665,7 @@ enum DecClock {
     miss_rq        //! ... the hidden rows quantized for the down pass, on the decode thread
     miss_down      //! ... the down pass, forked
     miss_reduce    //! ... the picks' rows summed under their weights, on the decode thread
+    hit_wait       //! the wait for the hit chain's end, ahead of the cache's offers
 }
 
 enum DecCount {
@@ -674,10 +676,10 @@ enum DecCount {
     offers
 }
 
-let private DEC_CLOCK_PARTS = 18
+let private DEC_CLOCK_PARTS = 19
 let private DEC_CLOCK_COUNTS = 5
 let private DEC_CLOCK_NAMES = fixed_array("outside the command", "segment launch", "segment wait", "picks", "cache split", "hit launch", "offers", "miss sum", "step tail", "close",
-    "miss feed", "miss fetch", "miss gate", "miss up", "miss act", "miss requant", "miss down", "miss reduce")
+    "miss feed", "miss fetch", "miss gate", "miss up", "miss act", "miss requant", "miss down", "miss reduce", "hits' end wait")
 let private DEC_CLOCK_SAY_TOKENS = 64l           //! tokens a report line
 let private DEC_CLOCK_BREAK_NS = 50_000_000l     //! a longer gap between two token commands is a reply's boundary, left out
 
@@ -700,6 +702,30 @@ def public dec_clock_open(on : bool) {
         g_dec_clock_win = now
     }
     g_dec_clock_mark = now
+    dec_lap_mark(-1)
+}
+
+var private g_dec_lap_trace = false           //! the laps go to the job queue's trace as markers (`dec_lap_trace`)
+var private g_dec_lap_marks : array<string>   //! "lap:<part>", a part of `DEC_CLOCK_NAMES` each
+
+//! The clock's laps as markers of the job queue's trace while `on`: `lap:<part>` at the end of each part, `lap:` where a
+//! token command opens - the timeline viewer draws the stretch between two of them as the bar of the part the later one
+//! names. They compile in under JOBQUE_PROFILING alone, and the clock has to be live
+def public dec_lap_trace(on : bool) {
+    if (empty(g_dec_lap_marks)) {
+        for (n in DEC_CLOCK_NAMES) {
+            g_dec_lap_marks |> push("lap:{n}")
+        }
+    }
+    g_dec_lap_trace = on
+}
+
+def private dec_lap_mark(part : int) {   // nolint:LINT012,LINT019 - part is only read where JOBQUE_PROFILING_ENABLED compiles the body in
+    static_if (JOBQUE_PROFILING_ENABLED) {
+        if (g_dec_lap_trace) {
+            profile_marker(part < 0 ? "lap:" : g_dec_lap_marks[part], 0)
+        }
+    }
 }
 
 def public dec_lap(part : DecClock) {
@@ -707,6 +733,7 @@ def public dec_lap(part : DecClock) {
     let now = ref_time_ticks()   // clock: control - the same
     g_dec_clock_ticks[int(part)] += now - g_dec_clock_mark
     g_dec_clock_mark = now
+    dec_lap_mark(int(part))
 }
 
 //! the miss sum's part `part` (0 = the feed, in `DecClock`'s order from `miss_feed`) takes the time since the last mark
@@ -715,6 +742,7 @@ def public dec_lap_miss(part : int) {
     let now = ref_time_ticks()   // clock: control - the same
     g_dec_clock_ticks[int(DecClock.miss_feed) + part] += now - g_dec_clock_mark
     g_dec_clock_mark = now
+    dec_lap_mark(int(DecClock.miss_feed) + part)
 }
 
 def public dec_count(what : DecCount; n : int64) {

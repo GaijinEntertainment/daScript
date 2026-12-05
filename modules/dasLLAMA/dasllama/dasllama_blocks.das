@@ -1440,12 +1440,13 @@ def rare_expert_slot_copy(t : Model; f : KqFmt; n, rows, base, eoff : int64; @sc
 //! into `nch` chunks, one fork over the (region, chunk) pairs, region j's row into `y + j * d`
 def private rm_rail_pass(p : RarePlane; var y : float?; woffs, xoffs : int64 const?; nreg : int64; xq : int8 const?; xs : float const?; xbs : int const?; xs_per, n, d : int64) {
     let lanes = get_dispatch_lanes()
-    let nch = clamp((2l * int64(lanes) + nreg - 1l) / nreg, 1l, d / 8l)   //! two work items a lane at least, eight rows a chunk at least
+    let jobs = lanes * clamp(int(g_env_engine.moe_rail_jobs), 1, 16)   //! the jobs the lanes claim (DASLLAMA_MOE_RAIL_JOBS a lane)
+    let nch = clamp((2l * int64(jobs) + nreg - 1l) / nreg, 1l, d / 8l)   //! two work items a job at least, eight rows a chunk at least
     let rows = (d + nch - 1l) / nch
     let rows8 = (rows + 7l) / 8l * 8l
     let nchunks = (d + rows8 - 1l) / rows8
     unsafe {
-        maybe_parallel_for_indexed(0, int(nreg * nchunks), lanes) $(_slot, jb, je) {
+        maybe_parallel_for_indexed(0, int(nreg * nchunks), jobs) $(_slot, jb, je) {
             unsafe {
                 for (w in range(jb, je)) {
                     let j = int64(w) / nchunks
@@ -1509,6 +1510,7 @@ def moe_routed_rail_k(t : Model; var s : Session; l, k : int64) : bool {
     let f1 = expert_fmt(t, t.we1_fmt, l)
     let f3 = expert_fmt(t, t.we3_fmt, l)
     let f2 = expert_fmt(t, t.we2_fmt, l)
+    trace_tag(TRACE_TAG_MISS_FEED)
     moe_quant_feed(t, s, l, moe_layer_kq(t, l))
     invoke(g_moe_rail_lap, 0)
     for (j in range64(k)) {   //! queued at once and read off the lane before the planes are captured: the ring may be born here
@@ -1537,12 +1539,14 @@ def moe_routed_rail_k(t : Model; var s : Session; l, k : int64) : bool {
             woffs[j] = t.we1_offs[l] + s.moe_idx[j] * ege
         }
         invoke(g_moe_rail_lap, 1)
+        trace_tag(TRACE_TAG_MISS_GATE)
         if (kq_sb(f1)) {
             rm_rail_pass(p1, addr(s.moe_gu[0]), addr<int64 const?>(woffs[0]), addr<int64 const?>(xoffs[0]), k, xqk, xsk, xbk, 256l, dim, nfe)
         } else {
             rm_rail_pass(p1, addr(s.moe_gu[0]), addr<int64 const?>(woffs[0]), addr<int64 const?>(xoffs[0]), k, xq8, xs8, null, 32l, dim, nfe)
         }
         invoke(g_moe_rail_lap, 2)
+        trace_tag(TRACE_TAG_MISS_UP)
         for (j in range64(k)) {
             woffs[j] = t.we3_offs[l] + s.moe_idx[j] * ege
         }
@@ -1559,16 +1563,20 @@ def moe_routed_rail_k(t : Model; var s : Session; l, k : int64) : bool {
     }
     prof_add("mm_moe", ts_gu)
     let ts_act = prof_ticks()
+    trace_tag(TRACE_TAG_MISS_ACT)
     gate_batch(s.moe_gu, s.moe_gu2, c.ffn_act, nfe, k)
     prof_add("act", ts_act)
     invoke(g_moe_rail_lap, 4)
     requant_rows_f(f2, s.moe_gu, nfe, k, s.moe_dq, s.moe_ds, s.moe_dbs)
     invoke(g_moe_rail_lap, 5)
+    trace_tag(TRACE_TAG_MISS_DOWN)
     rail_down_pass(t, s, l, k, p2, kq_sb(f2))
     invoke(g_moe_rail_lap, 6)
+    trace_tag(TRACE_TAG_MISS_REDUCE)
     moe_gpu_stream_ring_release()
     moe_routed_reduce(s, k, dim)
     invoke(g_moe_rail_lap, 7)
+    trace_tag(TRACE_TAG_NONE)
     moe_trace_row(s, l, k, dim)
     g_rare_dec_rows += k
     return true
