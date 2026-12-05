@@ -405,6 +405,15 @@ namespace das
             return allocateString(text, length, at);
         }
 
+        // include/daScript/simulate/ARCHITECTURE_TEMP_STRINGS.md#temp-string-buffer
+        __forceinline char * takeTempStringBuffer () {
+            if ( tempStringWanted && !tempStringBusy && !stringHeap->isIntern() ) {
+                tempStringBusy = true;
+                return tempStringBuffer;
+            }
+            return nullptr;
+        }
+
         __forceinline char * allocateMaybeTempString ( const string & str, const LineInfo * at ) {
             return allocateMaybeTempString(str.c_str(), uint64_t(str.size()), at);
         }

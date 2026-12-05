@@ -216,16 +216,41 @@ namespace das
     }
 
     template <typename TT>
-    __forceinline char * das_lexical_cast_int_T ( TT x, bool hex, Context * __context__, LineInfoArg * at ) {
-        char buffer[128];
-        char * result;
+    __forceinline char * print_int_T ( char * buffer, TT x, bool hex ) {
         if ( hex ) {
-            result = fmt::format_to(buffer,FMT_STRING("{:#x}"),x);
+            return fmt::format_to(buffer,FMT_STRING("{:#x}"),x);
         } else {
-            result = fmt::format_to(buffer,FMT_STRING("{}"),x);
+            return fmt::format_to(buffer,FMT_STRING("{}"),x);
         }
+    }
+
+    enum { DAS_INT2S_BUFFER_SIZE = 32 };
+
+    template <int bufferSize, typename Print>
+    __forceinline char * das_lexical_cast_print_T ( Print && print, Context * __context__, LineInfoArg * at ) {
+        constexpr bool inPlace = bufferSize<=DAS_TEMP_STRING_BUFFER_SIZE;
+        if constexpr ( inPlace ) {
+            if ( char * temp = __context__->takeTempStringBuffer() ) {
+                *print(temp) = 0;
+                return temp;
+            }
+        }
+        char buffer[bufferSize];
+        char * result = print(buffer);
         *result = 0;
-        return __context__->allocateMaybeTempString(buffer,uint32_t(result-buffer),at);
+        auto length = uint32_t(result-buffer);
+        if constexpr ( inPlace ) {
+            return __context__->allocateString(buffer,length,at);
+        } else {
+            return __context__->allocateMaybeTempString(buffer,length,at);
+        }
+    }
+
+    template <typename TT>
+    __forceinline char * das_lexical_cast_int_T ( TT x, bool hex, Context * __context__, LineInfoArg * at ) {
+        return das_lexical_cast_print_T<DAS_INT2S_BUFFER_SIZE>([&]( char * buffer ) {
+            return print_int_T(buffer, x, hex);
+        }, __context__, at);
     }
 
     char * das_lexical_cast_int_i8 ( int8_t x, bool hex, Context * __context__, LineInfoArg * at ) {
@@ -254,16 +279,14 @@ namespace das
     }
 
     char * das_lexical_cast_fp_f ( float x, Context * __context__, LineInfoArg * at ) {
-        char buffer[DAS_F2S_BUFFER_SIZE];
-        auto result = float2string(buffer, x);
-        *result = 0;
-        return __context__->allocateMaybeTempString(buffer,uint32_t(result-buffer),at);
+        return das_lexical_cast_print_T<DAS_F2S_BUFFER_SIZE>([&]( char * buffer ) {
+            return float2string(buffer, x);
+        }, __context__, at);
     }
     char * das_lexical_cast_fp_d ( double x, Context * __context__, LineInfoArg * at ) {
-        char buffer[DAS_F2S_BUFFER_SIZE];
-        auto result = double2string(buffer, x);
-        *result = 0;
-        return __context__->allocateMaybeTempString(buffer,uint32_t(result-buffer),at);
+        return das_lexical_cast_print_T<DAS_F2S_BUFFER_SIZE>([&]( char * buffer ) {
+            return double2string(buffer, x);
+        }, __context__, at);
     }
 
     // temp-string reclaim wrapper: the compiler inserts this around a [temp_string_result] call
