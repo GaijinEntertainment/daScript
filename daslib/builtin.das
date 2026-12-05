@@ -2361,9 +2361,15 @@ def map_to_ro_array(data : void?; len : int; blk : block<(arg : array<auto(TT)>#
 }
 
 def swap(var a, b : auto(TT)&) {
-    var t : TT -& <- a
-    a <- b  // nolint:PERF030 — structurally leak-free: a was just moved out into t
-    b <- t  // nolint:PERF030 — structurally leak-free: b's old contents now live in a
+    static_if (typeinfo is_pod(type<TT>) && typeinfo can_copy(type<TT>)) {
+        var t = a  // nolint:LINT003 - a let of a pointer cannot be stored back
+        a = b
+        b = t
+    } else {
+        var t : TT -& <- a
+        a <- b  // nolint:PERF030 — structurally leak-free: a was just moved out into t
+        b <- t  // nolint:PERF030 — structurally leak-free: b's old contents now live in a
+    }
 }
 
 def subarray(a : auto(TT)[]; r : range) {

@@ -288,3 +288,40 @@ def test_folding_cap_stays_in_folding(t : T?) {
     }
     t |> success(why != "", "10 / 0 must panic at run time")
 }
+
+struct SwapPod {
+    a : int
+    b : float
+}
+
+[test(description = "swap exchanges two ints, two pointers, two pod structs and two elements of a fixed array, and exchanges two arrays without copying their data")]
+def test_swap_pod_and_owner(t : T?) {
+    var a = 1
+    var b = 2
+    swap(a, b)
+    t |> equal(a, 2)
+    t |> equal(b, 1)
+    var pa = unsafe(addr(a))
+    var pb = unsafe(addr(b))
+    swap(pa, pb)
+    t |> equal(*pa, 1)
+    t |> equal(*pb, 2)
+    var p = SwapPod(a = 1, b = 2.0)
+    var q = SwapPod(a = 3, b = 4.0)
+    swap(p, q)
+    t |> equal(p.a, 3)
+    t |> equal(p.b, 4.0)
+    t |> equal(q.a, 1)
+    t |> equal(q.b, 2.0)
+    var dim = fixed_array(1, 2, 3)
+    swap(dim[0], dim[2])
+    t |> equal(dim[0], 3)
+    t |> equal(dim[2], 1)
+    var u <- [1, 2, 3]
+    var v <- [4]
+    let data = unsafe(addr(u[0]))
+    swap(u, v)
+    t |> equal(length(u), 1)
+    t |> equal(length(v), 3)
+    t |> success(unsafe(addr(v[0])) == data, "the array's data moved with it")
+}
