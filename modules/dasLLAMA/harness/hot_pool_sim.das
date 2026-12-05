@@ -101,6 +101,18 @@ struct Args {
     @clarg_doc = "ring: a prompt's window planes live outside the ring, which keeps its window ends through a prompt"
     no_window : bool = false
 
+    @clarg_doc = "ring: a prompt window of this many rows or fewer leaves the ring's window ends alone - its planes live in a small area of their own (--small-mb)"
+    window_min_rows : int = 0
+
+    @clarg_doc = "ring: the megabytes the small window area takes out of the ring for good"
+    small_mb : int = 0
+
+    @clarg_doc = "ring: an expert the ring keeps against an offer, or one of the layer that steps next, is skipped where it stands - the write positions go past it - where the ring slid it or refused the offer; a prompt window skips the experts it asked for the same way"
+    holes : bool = false
+
+    @clarg_doc = "ring: a shared prompt window's expert lands by decode's offer test - at its decode heat plus this much a row of the window that picked it, against the experts its room would drop - and a refused one is the host's; under 0 = the window lands the device's share whatever it drops"
+    land_weight : float = -1.0
+
     @clarg_doc = "ring: the decode steps between an offer's landing and its first read"
     land_steps : int = 2
 
@@ -348,6 +360,9 @@ struct SimRing {
     serial : int64
     cur_g : int = -1
     held : bool
+    taken : bool            //! the running prompt holds the window ends
+    takes : int64
+    skips, skip_bytes : int64   //! --holes: the experts skipped in place, and the room left behind them till the next lap
     heat : array<float>     //! [layers x ne] decaying pick counts
     rows : array<int>       //! [layers] the rows since the last halving
     tok_seq : int           //! decode tokens since the last prompt
@@ -357,6 +372,8 @@ struct SimRing {
     land_bytes, slide_bytes : int64
     holds, hold_gone : int64
     win_lands, win_found, win_slides, win_bytes : int64
+    adm_ref, adm_ref_picks, adm_drop : int64    //! --land-weight: the experts refused to the host, their picks, the experts dropped for a landing
+    meet_picks, meet_dev_picks : int64          //! the shared windows' picks, and the ones of them the device ran
     meet_dev : array<int>   //! the device's expert count of each shared window, in the serving run's order
     meet_at : int
     //! decode's decisions judged by the reply's next `--judge` tokens: how many, how many of them the trace calls wrong, and the picks at stake
@@ -372,6 +389,7 @@ var g_keep = Keep.heat
 var g_slide_budget = 0l
 var g_tok = 0            //! the running decode token, counted from the trace's first
 var g_cur_l = 0          //! the layer whose step is running
+var g_prompt = false     //! a prompt window's landing is being tested: no layer steps next, no judge
 var g_offer_next = 0     //! --keep future: the token that next picks the offered expert
 var g_cool = 1.0         //! what an unpicked expert's heat is multiplied by a token
 var g_froze = 0l         //! --freeze-next: the offers refused over an expert of the layer that steps next
@@ -574,6 +592,21 @@ def sim_slide(var R : SimRing; ri : int) : int64 {
     return bytes
 }
 
+//! run `ri`, popped off its lane's queue front, stays where it is and is the newest again: the write positions go past it,
+//! and the room ahead of it is left behind till the next lap
+def sim_skip(var R : SimRing; ri : int) {
+    let lane = R.runs[ri].lane
+    for (k in range(3)) {
+        let gap = R.runs[ri].off[k] - R.lanes[lane].head[k]
+        if (gap > 0l) {
+            R.skip_bytes += gap
+        }
+        R.lanes[lane].head[k] = R.runs[ri].off[k] + R.runs[ri].len[k]
+    }
+    R.lanes[lane].q |> push(ri)
+    R.skips++
+}
+
 //! experts [e0, e0 + n) of group `g` land at its lane's write positions as one run, the newest, read from step `ready`
 def sim_land(var R : SimRing; g, e0, n, ready : int) : int {
     let lane = R.lane_of_g[g]
@@ -620,7 +653,27 @@ def sim_would_fit(R : SimRing; lane : int; len : int64[3]; heat : float) : bool 
     }
     return true if (!short)
     var slide = 0l
-    let frozen = g_cfg.freeze_next ? (g_cur_l + 1) % length(R.g_of_l) : -1
+    let frozen = g_cfg.freeze_next && !g_prompt ? (g_cur_l + 1) % length(R.g_of_l) : -1
+    if (g_cfg.holes) {   //! a kept expert is skipped: the room gathered ahead of it is left behind, the room past it starts again
+        for (i in range(L.q_at, length(L.q))) {
+            let run = R.runs[L.q[i]]
+            for (j in range(run.n)) {
+                if (R.l_of_g[run.g] == frozen || sim_keeps(R, run.g, run.e0 + j, heat)) {
+                    for (k in range(3)) {
+                        need[k] = len[k] + L.unit[k]
+                    }
+                    continue
+                }
+                short = false
+                for (k in range(3)) {
+                    need[k] -= run.len[k] / int64(run.n)
+                    short ||= need[k] > 0l
+                }
+                return true if (!short)
+            }
+        }
+        return false
+    }
     for (i in range(L.q_at, length(L.q))) {
         let run = R.runs[L.q[i]]
         if (R.l_of_g[run.g] == frozen) {
@@ -648,6 +701,7 @@ def sim_would_fit(R : SimRing; lane : int; len : int64[3]; heat : float) : bool 
 //! position inside the budget, any other is dropped (`cring_room`, the decode arm)
 def sim_room_offer(var R : SimRing; lane : int; len : int64[3]; heat : float) : bool {
     var budget = g_slide_budget
+    var skipped = 0
     while (!sim_fits_all(R, lane, len)) {
         var L & = unsafe(R.lanes[lane])
         if (sim_q_n(L) == 0) {
@@ -655,13 +709,26 @@ def sim_room_offer(var R : SimRing; lane : int; len : int64[3]; heat : float) : 
         }
         sim_front_single(R, lane)
         let front = R.runs[L.q[L.q_at]]
+        if (g_cfg.holes && ((g_cfg.freeze_next && R.l_of_g[front.g] == (g_cur_l + 1) % length(R.g_of_l)) || sim_keeps(R, front.g, front.e0, heat))) {
+            skipped++
+            return false if (skipped > sim_q_n(L))
+            sim_skip(R, sim_q_pop(L))
+            R.j_keep++
+            if (fut_seen()) {
+                R.j_keep_seen++
+                R.j_keep_wrong += fut_picks(R.l_of_g[front.g] * R.ne + front.e0, fut_from(R.l_of_g[front.g])) == 0 ? 1l : 0l
+            }
+            continue
+        }
         if (sim_keeps(R, front.g, front.e0, heat)) {
             budget -= sim_bytes(front)
             return false if (budget < 0l)
             let ri = sim_q_pop(L)
             R.slide_bytes += sim_slide(R, ri)
             R.slides++
-            R.runs[ri].ready = g_step + g_cfg.land_steps
+            if (!g_prompt) {
+                R.runs[ri].ready = g_step + g_cfg.land_steps
+            }
             R.j_keep++
             if (fut_seen()) {
                 R.j_keep_seen++
@@ -695,7 +762,11 @@ def sim_room_window(var R : SimRing; lane : int; len : int64[3]) {
             slid = 0
             continue
         }
-        R.slide_bytes += sim_slide(R, ri)
+        if (g_cfg.holes) {
+            sim_skip(R, ri)
+        } else {
+            R.slide_bytes += sim_slide(R, ri)
+        }
         R.win_slides++
         slid++
         if (slid > sim_q_n(L)) {
@@ -709,11 +780,15 @@ def sim_room_window(var R : SimRing; lane : int; len : int64[3]) {
 }
 
 //! a prompt begins: every ring gives up its window end, the runs reaching into one leave
-def sim_hold(var R : SimRing) {
-    R.held = true
-    R.holds++
-    R.tok_seq = 0
-    return if (g_cfg.no_window)
+def sim_hold(var R : SimRing; rows : int) {
+    if (!R.held) {
+        R.held = true
+        R.holds++
+        R.tok_seq = 0
+    }
+    return if (g_cfg.no_window || R.taken || rows <= g_cfg.window_min_rows)   //! a narrow window's planes are the small area's
+    R.taken = true
+    R.takes++
     let gone0 = R.hold_gone
     for (L in R.lanes) {
         var kept : array<int>
@@ -750,6 +825,7 @@ def sim_hold(var R : SimRing) {
 
 def sim_release(var R : SimRing) {
     R.held = false
+    R.taken = false
     for (L in R.lanes) {
         for (k in range(3)) {
             L.lo[k] = 0l
@@ -876,6 +952,35 @@ def sim_decode_step(var R : SimRing; l : int; ids : array<int>; k : int; first :
     delete miss
 }
 
+//! whether a prompt's expert `e` of layer `l`, picked by `rows` of the window's rows, lands: decode's offer test at the
+//! expert's decode heat plus --land-weight a row; its room is made on a yes
+def sim_admit(var R : SimRing; l, lane : int; len : int64[3]; e, rows : int) : bool {
+    let heat = R.heat[l * R.ne + e] + float(rows) * g_cfg.land_weight
+    let keep = R.j_keep
+    let keep_seen = R.j_keep_seen
+    let keep_wrong = R.j_keep_wrong
+    let drop = R.j_drop
+    let drop_wrong = R.j_drop_wrong
+    let drop_picks = R.j_drop_picks
+    let evicted = R.evicted
+    let slides = R.slides
+    let slide_bytes = R.slide_bytes
+    g_prompt = true
+    let ok = sim_would_fit(R, lane, len, heat) && sim_room_offer(R, lane, len, heat)
+    g_prompt = false
+    R.adm_drop += R.evicted - evicted
+    R.j_keep = keep
+    R.j_keep_seen = keep_seen
+    R.j_keep_wrong = keep_wrong
+    R.j_drop = drop
+    R.j_drop_wrong = drop_wrong
+    R.j_drop_picks = drop_picks
+    R.evicted = evicted
+    R.slides = slides
+    R.slide_bytes = slide_bytes
+    return ok
+}
+
 def sim_window(var R : SimRing; g : int) {
     if (g != R.cur_g) {
         R.serial++
@@ -915,9 +1020,7 @@ def sim_layer(var R : SimRing; g : int) {
 //! stays on the device: every expert of the layer is in the ring, the next layer's landing ahead. Between the two the device
 //! and the host share it: the device's share of the picked experts lands, the most picked first
 def sim_window_step(var R : SimRing; l : int; ids : array<int>; rows, k : int) {
-    if (!R.held) {
-        sim_hold(R)
-    }
+    sim_hold(R, rows)
     if (g_cfg.prompt_heat) {
         sim_note(R, l, ids, rows * k, rows)
     }
@@ -952,14 +1055,22 @@ def sim_window_step(var R : SimRing; l : int; ids : array<int>; rows, k : int) {
     for (p in range(3)) {
         len[p] = R.qlen[g * 3 + p]
     }
+    R.meet_picks += int64(rows * k)
     for (i in range(dev)) {
         let e = order[i]
         let ri = R.run_of[g * R.ne + e]
         if (ri >= 0) {
             R.runs[ri].stamp = R.serial
             R.win_found++
+            R.meet_dev_picks += int64(need[e])
             continue
         }
+        if (g_cfg.land_weight >= 0.0 && !sim_admit(R, l, lane, len, e, need[e])) {
+            R.adm_ref++
+            R.adm_ref_picks += int64(need[e])
+            continue
+        }
+        R.meet_dev_picks += int64(need[e])
         sim_room_window(R, lane, len)
         sim_land(R, g, e, 1, 0)
         R.win_lands++
@@ -1054,6 +1165,19 @@ def ring_init(tr : Trace; cfg : Args; var R : SimRing) {
     R.ne = tr.ne
     R.g_of_l <- [for (l in range(tr.layers)); l]
     read_shape(cfg.ring_shape, R, tr.layers)
+    if (cfg.small_mb > 0) {   //! the small window area comes out of every ring alike
+        var total = 0l
+        for (L in R.lanes) {
+            total += L.full[0] + L.full[1] + L.full[2]
+        }
+        let keep = 1.0lf - double(int64(cfg.small_mb) << 20l) / double(total)
+        for (L in R.lanes) {
+            for (k in range(3)) {
+                L.full[k] = int64(double(L.full[k]) * keep) / L.unit[k] * L.unit[k]
+                L.cap[k] = L.full[k]
+            }
+        }
+    }
     let groups = length(R.lane_of_g)
     R.l_of_g |> resize(groups)
     for (l in range(tr.layers)) {
@@ -1279,7 +1403,17 @@ def run_ring(tr : Trace; cfg : Args) : int {
         print("  refused over the next layer's experts: {double(g_froze) / double(steps):.2f} offers a token\n")
     }
     print("  moved on the card, decode: {double(R.slides) / double(steps):.1f} experts a token ({double(R.slide_bytes >> 20l) / double(steps):.0f} MB a token, the windows' moves among the bytes); dropped for an offer: {double(R.evicted) / double(steps):.1f} a token\n")
+    if (cfg.holes) {
+        print("  skipped in place: {double(R.skips) / double(steps):.1f} experts a token, {double(R.skip_bytes >> 20l) / double(steps):.1f} MB a token of room left behind them\n")
+    }
+    if (cfg.window_min_rows > 0) {
+        print("  the window's ends taken by {R.takes} of {R.holds} prompts (a window over {cfg.window_min_rows} rows); the small area {cfg.small_mb} MB\n")
+    }
     print("  prompts: {R.holds}, {R.hold_gone / max(R.holds, 1l)} experts leave at a prompt's start; a prompt lands {R.win_lands / max(R.holds, 1l)} experts ({(R.win_bytes / max(R.holds, 1l)) >> 20l} MB) and finds {R.win_found / max(R.holds, 1l)} in the ring; {live} experts in the ring at the end\n")
+    print("  shared windows: the device ran {double(R.meet_dev_picks) * 100.0lf / double(max(R.meet_picks, 1l)):.1f}% of their picks ({R.meet_dev_picks / max(R.holds, 1l)} of {R.meet_picks / max(R.holds, 1l)} a prompt)\n")
+    if (cfg.land_weight >= 0.0) {
+        print("  landing rule, weight {cfg.land_weight}: a prompt has {R.adm_ref / max(R.holds, 1l)} experts refused to the host ({R.adm_ref_picks / max(R.holds, 1l)} picks) and drops {R.adm_drop / max(R.holds, 1l)} for its landings\n")
+    }
     let pct = @(a, b : int64) : double => double(a) * 100.0lf / double(max(b, 1l))
     let per = @(a : int64) : double => double(a) / double(steps)
     print("  decode's decisions, judged by the reply's next {cfg.judge} tokens:\n")

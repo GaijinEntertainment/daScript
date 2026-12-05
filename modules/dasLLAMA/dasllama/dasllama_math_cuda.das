@@ -70,6 +70,7 @@ def private install_cud_stream_seats {
     set_moe_gpu_ffn_xf_hooks(@@cud_moe_ffn_xf, @@cud_moe_ffn_xf_ok)
     set_moe_gpu_ffn_xf_async_hooks(@@cud_moe_ffn_xf_begin, @@cud_moe_ffn_xf_join, @@cud_moe_ffn_xf_async_rows, false, true)   //! no batch chain: a pool-only prompt window has no route
     set_moe_gpu_ffn_xf_meet_hooks(@@cud_moe_ffn_xf_open, @@cud_moe_ffn_xf_push, @@cud_moe_ffn_xf_bundle_end, @@cud_moe_ffn_xf_close)
+    set_moe_gpu_ffn_xf_steal_hooks(@@cud_moe_ffn_xf_steal, @@cud_moe_ffn_xf_stolen_kept)
     set_moe_gpu_xf_pool_window_fn(@@cud_xf_pool_window)
     set_moe_gpu_stream_cache_fns(@@stream_expert, @@stream_fetch, @@stream_cache_layer, @@stream_cache_ring, @@stream_ring_release)
     set_moe_gpu_stream_view_fn(@@stream_view)

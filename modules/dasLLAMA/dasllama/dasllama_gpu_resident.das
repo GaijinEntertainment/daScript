@@ -6233,6 +6233,89 @@ def private resident_window_pick(t : Model; rkdt : KVDtype; var seq_cap : int64&
     return resident_plan_carved(t, rkdt, seq_cap, true, announce)
 }
 
+var private g_ring_bal_adj : float[16]   //! the balanced split's share, as its move off the start, a window width (log2 rows) each
+var private g_ring_bal_at = -1           //! the width bucket of the window being split in balance, -1 = none
+
+def private rdec_bal_share(at : int) : float => clamp(float(g_env_gpu.gpu_pf_balance_start) * 0.01 + g_ring_bal_adj[at], 0.0, 1.0)
+
+//! a balanced window's meet is over: `join_us` of its `total_us` were the wait for the device after the host was done. A
+//! long wait gives the host more of the next window, a wait near none gives the device more
+def private rdec_bal_note(total_us, join_us : float; steals : int) {
+    let meet = total_us - join_us
+    let at = g_ring_bal_at
+    if (join_us * 8.0 > meet || steals > 1) {   // the device was late: the host waited for it, or took bundles back
+        g_ring_bal_adj[at] -= 0.05
+    } elif (join_us * 20.0 < meet) {
+        g_ring_bal_adj[at] += 0.02
+    }
+    let start = float(g_env_gpu.gpu_pf_balance_start) * 0.01
+    g_ring_bal_adj[at] = clamp(g_ring_bal_adj[at], -start, 1.0 - start)
+}
+
+var private @scratch g_ring_split_rest : array<int2>
+var private g_ring_split_windows = 0l   //! the windows a ring layer split by residency, and the picks of them the device ran
+var private g_ring_split_dev_rows = 0l
+var private g_ring_split_rows = 0l
+
+//! the windows the driver split by residency, the picks the device ran of them and the picks in all (a cell's served witness)
+def moe_gpu_resident_ring_splits() : tuple<windows : int64; dev_rows : int64; rows : int64>
+    => (windows = g_ring_split_windows, dev_rows = g_ring_split_dev_rows, rows = g_ring_split_rows)
+
+//! whether a window of `nrows` rows on layer `l` may split by residency (DASLLAMA_GPU_PF_RING_ROWS)
+def private rdec_ring_split_wanted(l, nrows : int64) : bool => rdec_ring_on(l) && nrows <= g_env_gpu.gpu_pf_ring_rows
+
+//! A ring layer's window split by residency: the regions of s.moe_ord whose experts the ring holds move to the list's front,
+//! in their order, and are the device's - it lands nothing for the window; the rest follow and are the host's. Returns the
+//! device's region count, or -1 for the meet as it is: the split not asked at this width, or a ring that holds under half
+//! the window's picks (a cold ring, which the meet's landings fill)
+def private rdec_ring_split(t : Model; var s : Session; l, nrows : int64; f1 : int) : int64 {
+    g_ring_bal_at = -1
+    return -1l if (!rdec_ring_split_wanted(l, nrows))
+    let woff = t.we1_offs[l]
+    let nreg = length(s.moe_ord)
+    var held_rows = 0l
+    var all_rows = 0l
+    g_ring_split_rest |> clear()
+    g_ring_split_rest |> reserve(nreg)
+    var n = 0
+    for (i in range(nreg)) {
+        let oe = s.moe_ord[i]
+        all_rows += int64(oe.y)
+        if (rdec_ring_has(l, int64(oe.x), woff, f1)) {
+            held_rows += int64(oe.y)
+            s.moe_ord[n] = oe
+            n++
+        } else {
+            g_ring_split_rest |> push(oe)
+        }
+    }
+    for (i in range(length(g_ring_split_rest))) {
+        s.moe_ord[n + i] = g_ring_split_rest[i]
+    }
+    if (g_env_gpu.gpu_prof) {
+        to_log(LOG_INFO, "rdec_ring_split l{l}: the ring holds {n} of {nreg} experts, {held_rows} of {all_rows} picks\n")   // nolint:PERF026,PERF028 - the profile flag's report leg
+    }
+    if (g_env_gpu.gpu_pf_balance != 0l) {
+        var at = 0
+        var r = nrows
+        while (r > 1l && at < 15) {
+            r >>= 1l
+            at++
+        }
+        g_ring_bal_at = at
+        let dev = n + int(rdec_bal_share(at) * float(nreg - n) + 0.5)
+        if (g_env_gpu.gpu_prof) {
+            to_log(LOG_INFO, "rdec_bal l{l}: the device takes {dev} of {nreg} experts, share {rdec_bal_share(at)}\n")   // nolint:PERF026,PERF028 - the profile flag's report leg
+        }
+        return int64(dev)
+    }
+    return -1l if (held_rows * 100l < all_rows * g_env_gpu.gpu_pf_ring_share)   //! the list stays in its new order: the meet takes any
+    g_ring_split_windows++
+    g_ring_split_dev_rows += held_rows
+    g_ring_split_rows += all_rows
+    return int64(n)
+}
+
 [arch(at="../ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#hc-stream-window")]
 def private rdec_stream_rows(t : Model; var s : Session; l, nrows : int64; on_device : bool = false) : bool {
     let c = t.config
@@ -6241,7 +6324,7 @@ def private rdec_stream_rows(t : Model; var s : Session; l, nrows : int64; on_de
     let ne = c.n_expert
     let nk = nrows * c.n_expert_used
     let ef = resident_expert_fmts(t, l)
-    if ((nrows < RDEC_HOT_WINDOW_MIN && !gpu_dec_meet()) || !moe_gpu_ffn_xf_ok(nrows, dim, ef.f1, ef.f3, ef.f2)) {
+    if ((nrows < RDEC_HOT_WINDOW_MIN && !gpu_dec_meet() && !rdec_ring_split_wanted(l, nrows)) || !moe_gpu_ffn_xf_ok(nrows, dim, ef.f1, ef.f3, ef.f2)) {
         if (!g_rdec_stream_declined_any) {
             rdec_stream_say_declined(nrows, ef.f1, ef.f3, ef.f2)
         }
@@ -6257,6 +6340,7 @@ def private rdec_stream_rows(t : Model; var s : Session; l, nrows : int64; on_de
     }
     lpt_order(s.moe_ord)
     let nreg = long_length(s.moe_ord)
+    let dev_limit = on_device ? -1l : rdec_ring_split(t, s, l, nrows, ef.f1)
     if (on_device && gpu_hot_dma() && rdec_hot_on(l)) {   // the sweep serves no pick off the pool; its picks still warm the pool's heat. A ring layer's heat is decode's alone: a prompt's picks say little of the text that follows it
         rdec_hot_note(unsafe(g_rdec_hot[l]), unsafe(addr<int64 const?>(s.moe_idx_b[0])), nk, nrows)
     }
@@ -6282,7 +6366,7 @@ def private rdec_stream_rows(t : Model; var s : Session; l, nrows : int64; on_de
         moe_gpu_xf_pool_window(unsafe(addr<int const?>(g_pool_copies[0])), npool, l, t.we1_offs[l], ef.f1)
     }
     verify(!on_device || !ring, "dasLLAMA: resident driver - a window kept on the device runs the whole-layer rail, and the load's slot is the ring")
-    var served = !on_device && rdec_stream_meet(t, s, l, nrows, nreg, ef.f1, ef.f3, ef.f2)
+    var served = !on_device && rdec_stream_meet(t, s, l, nrows, nreg, ef.f1, ef.f3, ef.f2, dev_limit)
     if (!served && ring) {   //! the meet declined: the same chain, every bundle the device's, since a whole layer has no slot to land in
         matmul_moe_gpu_ffn_combined_xf_begin(s.moe_offs1, s.moe_offs3, s.moe_offs2, nreg, s.xb_b, s.moe_w_b, s.moe_inv,
             dim, nfe, nk, nrows, ef.f1, ef.f3, ef.f2, c.ffn_act == FfnAct.gelu)
@@ -6586,6 +6670,30 @@ def private rdec_pool_promote(s : Session; var H : HotLayer; dev_limit : int64) 
     }
 }
 
+var private g_rdec_pf_trace_n = 0l   //! prefill calls of DASLLAMA_GPU_PF_TRACE_ROWS rows or more since the load
+
+//! DASLLAMA_GPU_PF_TRACE: a prefill call opens - the job queue's trace starts at the asked one; true while it runs
+[cold_path]
+def private rdec_pf_trace_begin(npos : int64) : bool {
+    return false if (npos < g_env_gpu.gpu_pf_trace_rows)
+    g_rdec_pf_trace_n++
+    return false if (g_rdec_pf_trace_n != g_env_gpu.gpu_pf_trace_at)
+    jobque_trace_start(1 << 20)
+    set_trace_tags(true)
+    trace_marker("prefill", int(npos))
+    return true
+}
+
+//! ... and closes: the trace stops and is saved
+[cold_path]
+def private rdec_pf_trace_end(npos : int64) {
+    trace_marker("prefill end", int(npos))
+    set_trace_tags(false)
+    jobque_trace_stop()
+    let saved = jobque_trace_save(g_env_gpu.gpu_pf_trace)
+    to_log(LOG_INFO, "dasLLAMA: resident driver - DASLLAMA_GPU_PF_TRACE: prefill call {g_rdec_pf_trace_n} of {npos} rows {saved ? "saved to" : "recorded nothing for"} {g_env_gpu.gpu_pf_trace}\n")
+}
+
 //! the meet-in-the-middle over the layer's streamed stack (`moe_prefill_meet`), its host rows reduced and the device's
 //! joined onto them. False with the knob off or where no group streams: the whole chain serves
 [arch(at="../ARCHITECTURE_GPU_VULKAN_STREAM.md#streamed-layer-split")]
@@ -6594,11 +6702,21 @@ def private rdec_stream_meet(t : Model; var s : Session; l, nrows, nreg : int64;
     let dim = c.dim
     let k = c.n_expert_used
     let t0 = ref_time_ticks()
+    trace_marker("meet", int(l))
     let g = moe_prefill_meet(t, s, l, nrows, nreg, f1, f3, f2, dev_limit)
     return false if (g < 0l)
+    trace_marker("reduce", int(l))
     moe_routed_rows_reduce(s, nrows, k, dim, true)
     let t1 = ref_time_ticks()
+    trace_marker("join", int(l))
     matmul_moe_gpu_ffn_combined_xf_join(s.moe_gpu_out)
+    trace_marker("joined", int(l))
+    if (moe_prefill_meet_settle(s, nrows * k)) {
+        moe_routed_rows_reduce(s, nrows, k, dim, true)
+    }
+    if (g_ring_bal_at >= 0) {
+        rdec_bal_note(float(get_time_usec(t0)), float(get_time_usec(t1)), moe_prefill_meet_steals())
+    }
     moe_gpu_stream_ring_release()   //! the window's chains retired at the join: the ring's experts are free
     unsafe {
         add_inplace(addr(s.xb2_b[0]), addr<float const?>(s.moe_gpu_out[0]), nrows * dim)
@@ -6627,6 +6745,7 @@ def private rdec_host_experts_rows(l : int64; xb : float const?; logits : float 
         for (r in range64(nrows)) {
             memcpy(addr<void?>(s.moe_rlog[r * ne]), reinterpret<void const?>(logits + (row0 + r) * ner), ne * 4l)
         }
+        trace_marker("window", int(l))
         moe_routed_rows_select(t, s, l, nrows)
         moe_down_scale_fold(t, l, s.moe_idx_b, s.moe_w_b, nrows * c.n_expert_used)
         rdec_trace_picks(l, nrows, c.n_expert_used, addr<int64 const?>(s.moe_idx_b[0]), addr<float const?>(s.moe_w_b[0]))
@@ -6664,7 +6783,11 @@ def private vulkan_resident_prefill(t : Model; var s : Session; npos, start_pos 
     return false if (!rdec_takes(t))
     rdec_head_device_rows_stale_from(s, start_pos)   //! the warm rewrites the head's rows from start_pos; the seam row below it is its seat's, written before the body
     let seq0 = g_rdec_pass_seq
+    let tracing = !empty(g_env_gpu.gpu_pf_trace) && rdec_pf_trace_begin(npos)
     let done = vulkan_resident_prefill_go(t, s, npos, start_pos)
+    if (tracing) {
+        rdec_pf_trace_end(npos)
+    }
     rdec_device_home_guard(s, done, "prefill", seq0)
     if (!done && get_mtp_spec() && t.config.n_layer_nextn > 0l) {
         rdec_head_host_writes(s, start_pos, start_pos + npos - 1l)

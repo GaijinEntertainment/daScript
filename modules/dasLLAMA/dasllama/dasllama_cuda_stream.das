@@ -139,6 +139,13 @@ struct private CudXf {
     experts : int64
     biased : int64              //! the chain's acts that took the routed form's bias rows
     dev_x : uint64              //! the window's rows where they stand on the device (0 = staged off the host): nothing of the window crosses but its weights and maps
+    claim_host : uint?          //! the skip chain's mapped block: a word pair a bundle - the host's ask, the device's answer
+    claim_dev : uint64
+    claim_serial : int64        //! the bundles that took a pair since the load: a bundle's pair is its serial inside the block
+    b_lo : array<int64>         //! the opened window's bundles in push order: their regions, their pair
+    b_hi : array<int64>
+    b_at : array<int64>
+    stolen : int64              //! the window's bundles the host asked for, counted from the last pushed
 }
 
 let private CXF_DMA_RING = 4   //! DMA fill batches in flight: a layer's a batch
@@ -2014,6 +2021,37 @@ def cud_xf_pool_window(copies : int const?; npool, l, woff1 : int64; fmt1 : int)
     }
 }
 
+let private XF_CLAIM_PAIRS = 4096l   //! the claim block's bundles: far past the bundles of a window in flight
+
+//! whether the opened window's bundles carry a claim: the knob, on a window whose sums the host waits for
+def private cxf_claims : bool => g_env_gpu.gpu_pf_steal != 0l && g_cxf.dev_x == 0ul
+
+//! MoeGpuFfnXfStealFn: the last bundle pushed that the host has not asked for and the device has not answered - the host's
+//! ask stored, its regions handed back; lo = -1 where the device reached it or no bundle is left
+def cud_moe_ffn_xf_steal : tuple<lo : int64; hi : int64> {
+    let p = g_cxf.m.pushed - 1l - g_cxf.stolen
+    return (lo = -1l, hi = -1l) if (!g_cxf.m.on || !cxf_claims() || p < 0l)
+    unsafe {
+        var pair = g_cxf.claim_host + g_cxf.b_at[p] * 2l
+        return (lo = -1l, hi = -1l) if (pair[1] != 0u)
+        pair[0] = 1u
+    }
+    g_cxf.stolen++
+    return (lo = g_cxf.b_lo[p], hi = g_cxf.b_hi[p])
+}
+
+//! MoeGpuFfnXfStolenFn: after the join, whether the `i`-th bundle the host asked for (0 = the last pushed) stayed the host's
+def cud_moe_ffn_xf_stolen_kept(i : int64) : bool {
+    let p = g_cxf.m.pushed - 1l - i
+    unsafe {
+        let answer = g_cxf.claim_host[g_cxf.b_at[p] * 2l + 1l]
+        if (answer != XF_CLAIM_HOST && answer != XF_CLAIM_DEVICE) {
+            panic("dasLLAMA cuda stream: the device left bundle {p} of the window's skip chain unanswered ({answer})")
+        }
+        return answer == XF_CLAIM_HOST
+    }
+}
+
 //! MoeGpuFfnXfOpenFn: the window over group `g` (the pool window's, or the first region's) prepared: the slots, the chain planes,
 //! the x rows staged; nothing queued until a push
 [arch(at="../ARCHITECTURE_GPU_VULKAN_STREAM.md#streamed-layer-split")]
@@ -2052,6 +2090,18 @@ def cud_moe_ffn_xf_open(offs1 : int64 const?; offs3 : int64 const?; offs2 : int6
     for (k in range(3)) {
         let ss & = unsafe(g_stream_stacks[g * 3 + k])
         exp_bytes += (ss.wqbytes + ss.wsbytes) / (ss.elems / ege)
+    }
+    g_cxf.b_lo |> clear()
+    g_cxf.b_hi |> clear()
+    g_cxf.b_at |> clear()
+    g_cxf.stolen = 0l
+    if (cxf_claims() && g_cxf.claim_host == null) {
+        let cm = cuda_mem_alloc_host_mapped(uint64(XF_CLAIM_PAIRS * 8l))
+        if (cm.host == null) {
+            panic("dasLLAMA cuda stream: the skip chain's mapped claim block did not allocate: {cuda_last_error()}")
+        }
+        g_cxf.claim_host = unsafe(reinterpret<uint?>(cm.host))
+        g_cxf.claim_dev = cm.dev
     }
     g_cxf.m = CxfMeet(on = true, g = g, npool = npool, offs1 = offs1, offs3 = offs3, offs2 = offs2, nregions = nregions, ege = ege, cap = g_cxf.cap,
         n = n, nfe = nfe, nk = nrows, npos = npos, is_gelu = is_gelu, f1 = f1, f3 = f3, f2 = f2, pushed = 0l, done = 0l, experts = 0l, t0 = t0, exp_bytes = exp_bytes)
@@ -2226,6 +2276,16 @@ def private cxf_record_bundle(var e : CxfEntry; rows : int64; nb : int64; first 
     let sc1 = cxf_sched(e, 0, m.f1, m.nfe, g_cxf_rb1, g_cxf_row0, g_cxf_cnt, nb)
     let sc3 = cxf_sched(e, 1, m.f3, m.nfe, g_cxf_rb3, g_cxf_row0, g_cxf_cnt, nb)
     let sc2 = cxf_sched(e, 2, m.f2, m.n, g_cxf_rb2, g_cxf_row0, g_cxf_cnt, nb)
+    if (cxf_claims()) {   // the bundle's pair, both words zero before its claim kernel is queued
+        let at = g_cxf.claim_serial % XF_CLAIM_PAIRS
+        g_cxf.claim_serial++
+        unsafe {
+            g_cxf.claim_host[at * 2l] = 0u
+            g_cxf.claim_host[at * 2l + 1l] = 0u
+        }
+        g_cxf.b_at |> push(at)
+        cud_xf_claim(s, g_cxf.claim_dev, e.sched[0], e.sched[1], e.sched[2], g_cxf.w_dev, e.bkt_dev, at * 2l, rows, nb * 4l, sc1.wgs, sc3.wgs, sc2.wgs)
+    }
     cxf_tiles(e, 0, m.f1, wq[0], ws[0], g_cxf.xg, g_cxf.y1, m.n, m.nfe, sc1)
     cxf_tiles(e, 1, m.f3, wq[1], ws[1], g_cxf.xg, g_cxf.y2, m.n, m.nfe, sc3)
     cxf_act(e, rows, m.nfe, m.is_gelu)
@@ -2281,6 +2341,8 @@ def cud_moe_ffn_xf_push(r_lo, r_hi : int64; wait : bool) : bool {
     let lane = ringed ? cring_planes(m.g) : CxfPool(wq = g_cxf.slots[0].wq, ws = g_cxf.slots[0].ws)
     let rows = cxf_bundle_lists(r_lo, r_hi, e, pool, cxf_slot_blocks(m.g))
     let nb = r_hi - r_lo
+    g_cxf.b_lo |> push(r_lo)
+    g_cxf.b_hi |> push(r_hi)
     cxf_record_bundle(e, rows, nb, m.pushed == 0l, pooled ? pool.wq : lane.wq, pooled ? pool.ws : lane.ws)
     e.pushed = m.pushed
     if (ring) {

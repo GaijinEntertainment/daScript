@@ -1717,6 +1717,28 @@ var g_moe_meet_cpu_rows = 0l
 var g_moe_meet_last_gpu_rows = 0l   //! the last meet's rows a side, for its caller's report line
 var g_moe_meet_last_cpu_rows = 0l
 var private g_moe_host_first_pin = -1l   //! `set_moe_host_first`'s pin: -1 reads the environment (DASLLAMA_MOE_HOST_FIRST)
+var private g_moe_steals : array<int2>   //! the last meet's bundles the host took back off the device's queue, in the order taken: their regions [x, y)
+
+//! the bundles the last meet's host took back off the device's queue
+def moe_prefill_meet_steals : int => length(g_moe_steals)
+
+//! After the join: a bundle the host took back that the device began before the ask crossed is the device's after all - its
+//! experts' weights leave the host's reduce. True where any was, and `s.moe_w_cpu` changed: the caller reduces again
+def moe_prefill_meet_settle(var s : Session; nk : int64) : bool {
+    var lost = false
+    for (i in range(length(g_moe_steals))) {
+        continue if (matmul_moe_gpu_ffn_combined_xf_stolen_kept(int64(i)))
+        lost = true
+        for (r in range(g_moe_steals[i].x, g_moe_steals[i].y)) {
+            s.moe_exp_gpu[int64(s.moe_ord[r].x)] = int8(1)
+        }
+    }
+    return false if (!lost)
+    for (j in range64(nk)) {
+        s.moe_w_cpu[j] = s.moe_exp_gpu[s.moe_idx_b[j]] != int8(0) ? 0.0 : s.moe_w_b[j]
+    }
+    return true
+}
 
 //! a fixture's lever over DASLLAMA_MOE_HOST_FIRST: the meet's host share starts with `experts` of the rarest experts whatever the
 //! device's pace, so a cell reaches the host rail on a carrier the device would take whole; 0 lifts it, -1 reads the environment
@@ -1789,14 +1811,36 @@ def moe_prefill_meet(t : Model; var s : Session; l, nrows, nreg : int64; f1, f3,
         }
         host_first -= h - lo + 1l
         let tb = ref_time_ticks()
+        trace_marker("host fetch", int(h - lo + 1l))
         rare_fetch_regions(t, s, l, lo, h)   //! the batch's experts landed before the lanes fork
+        trace_marker("host rows", int(rows))
         moe_prefill_rare_rows(t, s, l, lo, h)
+        trace_marker("host done", int(rows))
         if (g_env_gpu.gpu_prof) {
             to_log(LOG_INFO, "rdec_rare l{l}: {h - lo + 1l} experts {rows} rows {get_time_usec(tb)} us\n")   // nolint:PERF026,PERF028,LINT019 — gpu_prof-gated report leg
         }
         cpu_rows += rows
         h = lo - 1l
     }
+    g_moe_steals |> clear()
+    var stolen = 0l
+    if (g_env_gpu.gpu_pf_steal != 0l) {   // the host's own end is summed: it takes the device's queued bundles from the last one back
+        while (true) {
+            let b = matmul_moe_gpu_ffn_combined_xf_steal()
+            break if (b.lo < 0l)
+            trace_marker("steal", int(b.hi - b.lo))
+            rare_fetch_regions(t, s, l, b.lo, b.hi - 1l)
+            moe_prefill_rare_rows(t, s, l, b.lo, b.hi - 1l)
+            for (r in range64(b.lo, b.hi)) {
+                s.moe_exp_gpu[int64(s.moe_ord[r].x)] = int8(0)
+                gpu_rows -= int64(s.moe_ord[r].y)
+                cpu_rows += int64(s.moe_ord[r].y)
+            }
+            stolen += b.hi - b.lo
+            g_moe_steals |> push(int2(int(b.lo), int(b.hi)))
+        }
+    }
+    g -= stolen
     matmul_moe_gpu_ffn_combined_xf_close()
     s.moe_w_cpu |> grow_resize(nk)
     for (j in range64(nk)) {
@@ -1804,6 +1848,9 @@ def moe_prefill_meet(t : Model; var s : Session; l, nrows, nreg : int64; f1, f3,
     }
     g_moe_meet_gpu_experts += g
     g_moe_meet_cpu_experts += nreg - g
+    if (g_env_gpu.gpu_prof && stolen > 0l) {
+        to_log(LOG_INFO, "rdec_steal l{l}: the host took back {stolen} experts in {length(g_moe_steals)} bundles\n")   // nolint:PERF026,PERF028,LINT019 - gpu_prof-gated report leg
+    }
     g_moe_meet_gpu_rows += gpu_rows
     g_moe_meet_cpu_rows += cpu_rows
     g_moe_meet_last_gpu_rows = gpu_rows
@@ -1896,7 +1943,9 @@ def private moe_prefill_rare_rows(t : Model; var s : Session; l, lo, hi : int64)
         let pb = addr<int64 const?>(g_rare_pb[0])
         let pp = addr<int64 const?>(g_rare_pp[0])
         let bkt = addr<int64 const?>(s.moe_bkt[0])
-        maybe_parallel_for_indexed(0, int(np), get_dispatch_lanes()) $(slot, jb, je) {
+        let nl = get_dispatch_lanes()
+        let jobs = nl * clamp(int(np) / nl, 1, rail_jobs() / nl)   //! whole waves of the lanes, a pair a job at the least
+        maybe_parallel_for_indexed(0, int(np), jobs) $(slot, jb, je) {
             unsafe {
                 var ln & = lanes[slot]
                 var j = int64(jb)

@@ -217,6 +217,21 @@ struct public GpuTierEnv {
     @clarg_doc = "A decode token's picks on a streamed layer take the prefill's route: the meet claims them as the GPU's per-expert DMAs from the busy end and the CPU's rail from the rare end, in place of the one-row host step. The experiment knob; the window floors lift under it."
     gpu_dec_meet : bool = false
 
+    @clarg_doc = "The widest prompt window, in rows, a cache-ring layer splits by residency: the experts the ring already holds run on the device where they stand, every other expert is the host's, and the window lands none - where the meet lands the device's share over the link. A ring that holds under half the window's picks leaves the window to the meet, which fills it. 0 = every window takes the meet."
+    gpu_pf_ring_rows : int64 = 0l
+
+    @clarg_doc = "DASLLAMA_GPU_PF_RING_ROWS: the share of a window's picks, in percent, the ring has to hold for the window to split by residency; under it the window takes the meet."
+    gpu_pf_ring_share : int64 = 50l
+
+    @clarg_doc = "DASLLAMA_GPU_PF_RING_ROWS: 1 = a split window balances the two sides - the experts the ring holds are the device's, then a share of the rest, the most picked first, and the host takes the others; the share moves a layer at a time by which side finished last. 0 = the split by DASLLAMA_GPU_PF_RING_SHARE."
+    gpu_pf_balance : int64 = 0l
+
+    @clarg_doc = "DASLLAMA_GPU_PF_BALANCE: the share of a window's experts the ring does not hold that the device takes at the start, in percent."
+    gpu_pf_balance_start : int64 = 30l
+
+    @clarg_doc = "1 = a prompt window's meet on the CUDA home lets the host take back bundles the device has queued and not begun: when the host has summed its own end of the list it claims the device's bundles from the last one back, and a claimed bundle's kernels on the device run nothing. 0 = the host waits for the device's queue at the join."
+    gpu_pf_steal : int64 = 0l
+
     @clarg_doc = "The hot expert pool fills by DMA: a token's miss is copied off its pinned stack into the pool's coldest unpicked slot on the home's copy queue (the Vulkan tier's transfer queue, the CUDA home's copy stream), every miss a step and no host time, so the next token finds it; and a prompt's streamed window serves the pool's hits off their slots first and lands its busiest misses in the pool's free and coldest slots, so the decode behind the prompt starts warm. 0 keeps the host's gather-and-upload fill under its step budget and the window off the pool. The A/B knob."
     gpu_hot_dma : bool = true
 
@@ -242,6 +257,15 @@ struct public GpuTierEnv {
 
     @clarg_doc = "DASLLAMA_GPU_DEC_TRACE: the token commands the trace runs."
     gpu_dec_trace_tokens : int64 = 4l
+
+    @clarg_doc = "The job queue's per-lane trace of one prompt of the whole-model driver, saved to this file (it opens in utils/jobque-timeline): a marker a routed layer's window, a host batch of the meet and the join. The trace covers prefill call DASLLAMA_GPU_PF_TRACE_AT, counted since the load over the calls of DASLLAMA_GPU_PF_TRACE_ROWS rows or more. The marks compile in under JOBQUE_PROFILING=1 alone."
+    gpu_pf_trace : string = ""
+
+    @clarg_doc = "DASLLAMA_GPU_PF_TRACE: the prefill call, counted since the load, the trace covers."
+    gpu_pf_trace_at : int64 = 3l
+
+    @clarg_doc = "DASLLAMA_GPU_PF_TRACE: a prefill call of fewer rows is not counted."
+    gpu_pf_trace_rows : int64 = 32l
 
     @clarg_doc = "A ranked expert profile the CUDA home's cache ring is filled from, at the load and after every prompt: a file of (layer, expert) pairs, the most picked first ('STRP', version 1 - the layer count, the expert count, the pair count twice, then two 16-bit numbers a pair). The experts already in the ring that the profile ranks inside the ring's room stay, the rest leave, and the missing ones land in rank order. Unset: the ring fills from decode's misses alone."
     gpu_ring_seed : string = ""

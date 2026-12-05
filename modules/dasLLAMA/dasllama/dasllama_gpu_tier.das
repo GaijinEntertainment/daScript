@@ -2219,6 +2219,29 @@ def private moe_gpu_unset_ffn_xf_close {
     panic("dasLLAMA: f16-fed GPU FFN close hit without an installed chain")
 }
 
+//! the meet's skip chain: `steal` hands the host the device's last queued bundle it has not begun (its regions [lo, hi),
+//! lo = -1 where the device reached it or none is left), and after the join `stolen_kept` says whether the i-th bundle so
+//! taken stayed the host's - false where the device began it before the ask crossed. A home with no skip chain hands none
+typedef MoeGpuFfnXfStealFn = function<() : tuple<lo : int64; hi : int64>>
+typedef MoeGpuFfnXfStolenFn = function<(i : int64) : bool>
+
+def private moe_gpu_unset_ffn_xf_steal : tuple<lo : int64; hi : int64> => (lo = -1l, hi = -1l)
+
+[unused_argument(i)]
+def private moe_gpu_unset_ffn_xf_stolen(i : int64) : bool => true
+
+var g_moe_gpu_ffn_xf_steal = @@moe_gpu_unset_ffn_xf_steal
+var g_moe_gpu_ffn_xf_stolen = @@moe_gpu_unset_ffn_xf_stolen
+
+def public set_moe_gpu_ffn_xf_steal_hooks(steal : MoeGpuFfnXfStealFn; stolen : MoeGpuFfnXfStolenFn) {
+    g_moe_gpu_ffn_xf_steal = steal
+    g_moe_gpu_ffn_xf_stolen = stolen
+}
+
+def public matmul_moe_gpu_ffn_combined_xf_steal : tuple<lo : int64; hi : int64> => invoke(g_moe_gpu_ffn_xf_steal)
+
+def public matmul_moe_gpu_ffn_combined_xf_stolen_kept(i : int64) : bool => invoke(g_moe_gpu_ffn_xf_stolen, i)
+
 var g_moe_gpu_ffn_xf_open = @@moe_gpu_unset_ffn_xf_open
 var g_moe_gpu_ffn_xf_push = @@moe_gpu_unset_ffn_xf_push
 var g_moe_gpu_ffn_xf_bundle = @@moe_gpu_unset_ffn_xf_bundle

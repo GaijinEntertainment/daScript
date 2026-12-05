@@ -5405,6 +5405,76 @@ def public cud_words_mark(var s : void?; a, da : uint64; na : int64; b, db : uin
     enc_words_mark(s, fixed_array(a, da, b, db, mark), pc, 1l)
 }
 
+let public XF_CLAIM_HOST = 2u     //! a bundle's answer word: the host asked before the device began it, and the device ran nothing of it
+let public XF_CLAIM_DEVICE = 3u   //! ... or the device began it with no ask standing: it is the device's
+
+struct XfClaimArgs {
+    at : uint      //! the bundle's word pair in the mapped claim block: the host's ask, then the device's answer
+    rows : uint    //! the bundle's chunk rows
+    map1 : uint    //! each schedule plane's map word offset and its workgroup count
+    wg1 : uint
+    map3 : uint
+    wg3 : uint
+    map2 : uint
+    wg2 : uint
+}
+
+//! a bundle's claim, one block ahead of its GEMMs: thread 0 reads the host's ask and stores the answer; under an ask the
+//! block blanks the bundle's three schedule maps (`SCHED_NONE`: every tile workgroup returns) and zeroes its rows' weights,
+//! so the combine adds nothing of it
+[cuda_dispatch(name = "xf_claim", grid = "wgs", params = "wgs : int64")]
+class CuXfClaim {
+    @ssbo @binding = 0 claim : array<uint>
+    @ssbo @binding = 1 sched1 : array<uint>
+    @ssbo @binding = 2 sched3 : array<uint>
+    @ssbo @binding = 3 sched2 : array<uint>
+    @ssbo @binding = 4 w : array<uint>
+    @ssbo @binding = 5 @readonly bkt : array<uint>
+    @workgroup asked : uint[1]
+    @kargs pa : XfClaimArgs
+
+    [cuda_kernel(local_size_x = 1024, name = "xf_claim_cuda")]
+    def run {
+        let tid = gl_LocalInvocationID.x
+        if (tid == 0u) {
+            let a = volatile_load(claim[pa.at])
+            asked[0] = a
+            claim[pa.at + 1u] = a != 0u ? XF_CLAIM_HOST : XF_CLAIM_DEVICE
+        }
+        barrier()
+        if (asked[0] != 0u) {
+            var i = tid
+            while (i < pa.wg1) {
+                sched1[pa.map1 + i] = SCHED_NONE
+                i += 1024u
+            }
+            i = tid
+            while (i < pa.wg3) {
+                sched3[pa.map3 + i] = SCHED_NONE
+                i += 1024u
+            }
+            i = tid
+            while (i < pa.wg2) {
+                sched2[pa.map2 + i] = SCHED_NONE
+                i += 1024u
+            }
+            var r = tid
+            while (r < pa.rows) {
+                w[bkt[r]] = 0u
+                r += 1024u
+            }
+        }
+    }
+}
+
+//! a bundle's claim kernel behind everything queued on stream `s`: word pair `at` of mapped `claim`, the bundle's three
+//! schedule planes with their map offsets and workgroup counts, the window's weights and the bundle's row map
+def public cud_xf_claim(var s : void?; claim, s1, s3, s2, w, bkt : uint64; at : int64; rows, map_off, wg1, wg3, wg2 : int64) {
+    var pc = XfClaimArgs(at = uint(at), rows = uint(rows), map1 = uint(map_off), wg1 = uint(wg1), map3 = uint(map_off), wg3 = uint(wg3),
+        map2 = uint(map_off), wg2 = uint(wg2))
+    enc_xf_claim(s, fixed_array(claim, s1, s3, s2, w, bkt), pc, 1l)
+}
+
 let private CUD_UP_BYTES = 16_777_216l   //! the staged uploads' block: a routed layer's maps and schedules are about a megabyte
 
 //! a swept window opens and closes the staged uploads (`cud_up`)
