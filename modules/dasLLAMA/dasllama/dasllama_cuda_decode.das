@@ -459,6 +459,14 @@ struct CudRdec {
     win_on : bool                //! the window's planes ride the ring on this model
     win_held : bool              //! ... and hold its tails now: a prompt is running
     win_over : int64             //! the bytes of window planes the tails had no room for (device allocations of their own)
+    win_mid : int64[8]           //! a span's bytes under its lower ring's end: a laid window's block lies across that boundary
+    win_lim : int64[8]           //! the bytes of a span a layout may take, and where its planes start in it
+    win_org : int64[8]
+    pf_np_full : int64           //! the rows the window chain's device allocations were made for: the first carve's
+    pf_np_ask : int64            //! the rows a lay carves the ring-borne planes for (0 = the full window)
+    pf_relay : bool              //! a pass that lays the ring-borne planes again: it makes no device allocation
+    pf_fit : bool                //! the planes are laid for each prompt call's rows (DASLLAMA_GPU_PF_FIT)
+    pf_head_set : bool           //! the head warm's planes are part of the layout
     cut_mark_host : void?        //! a mapped word a cut segment's last kernel sets: the host waits on it in place (`crd_cut_wait`)
     cut_mark_dev : uint64
     cut_mark_val : uint = 1u     //! the value a cut's mark is recorded with: 1 in a segment's own graph, the step's turn in the token's one graph
@@ -5510,12 +5518,16 @@ def private crd_pf_dev(var r : CudRdec; bytes : int64) : uint64 {
     if (r.win_on) {
         let need = (max(bytes, 1l) + 255l) / 256l * 256l
         for (k in range(r.win_spans)) {
-            if (r.win_at[k] + need <= r.win_len[k]) {
-                let at = r.win_base[k] + uint64(r.win_at[k])
+            if (r.win_at[k] + need <= r.win_lim[k]) {
+                let at = r.win_base[k] + uint64(r.win_org[k] + r.win_at[k])
                 r.win_at[k] += need
                 return at
             }
         }
+        if (r.pf_relay) {
+            panic("dasLLAMA cuda resident: the window's planes laid for {r.pf_np} rows pass the cache ring's window spans")
+        }
+        return 0ul if (r.pf_fit)   //! a first setup past the laid block: the lay that follows it places the plane
         r.win_over += need
     }
     return cud_dev_zeroed(bytes)
@@ -5540,11 +5552,96 @@ def private crd_window_hold(var r : CudRdec) {
             let span = cud_ring_window_span(k)
             r.win_base[k] = span.base
             r.win_len[k] = span.len
+            r.win_mid[k] = span.mid
+            r.win_lim[k] = span.len
+            r.win_org[k] = 0l
         }
         r.win_on = true
     }
+    return if (g_env_gpu.gpu_pf_fit != 0l)   //! the ring gives up what the layout takes, once it is laid (`crd_window_take`)
     cud_ring_window_hold()
     r.win_held = true
+}
+
+//! under DASLLAMA_GPU_PF_FIT the ring gives up the blocks the laid planes take; the ends whole where the planes are not laid by the call
+def private crd_window_take(var r : CudRdec) {
+    return if (g_env_gpu.gpu_pf_fit == 0l || !r.win_on)
+    if (!r.pf_fit) {
+        if (!r.win_held) {
+            cud_ring_window_hold()
+            r.win_held = true
+        }
+        return
+    }
+    var at : uint64[8]
+    var bytes : int64[8]
+    for (k in range(r.win_spans)) {
+        at[k] = r.win_base[k] + uint64(r.win_org[k])
+        bytes[k] = r.win_at[k]
+    }
+    cud_ring_window_take(at, bytes)
+    r.win_held = true
+}
+
+//! the window's rows for a call of `npos` rows: the full window, or under DASLLAMA_GPU_PF_FIT the least of 128, 256, 512 ...
+//! rows that holds the call
+def private crd_pf_class(r : CudRdec; npos : int64) : int64 {
+    return r.pf_np if (!r.pf_fit)
+    var c = 128l
+    while (c < npos && c < r.pf_np_full) {
+        c *= 2l
+    }
+    return min(c, r.pf_np_full)
+}
+
+//! the ring-borne window planes laid again for `np` rows. Three passes of the setups' carves: the bytes in all, then each
+//! span held to its own share of them (the last takes what the others' whole planes left), then the planes placed with a
+//! span's block about the boundary of the two rings that meet in it - so every ring gives up its share and no more
+def private crd_pf_lay(var r : CudRdec; np : int64) {
+    r.pf_relay = true
+    r.pf_np_ask = np
+    for (lap in range(3)) {
+        for (k in range(r.win_spans)) {
+            if (lap == 0) {
+                r.win_lim[k] = r.win_len[k]
+                r.win_org[k] = 0l
+            }
+            r.win_at[k] = 0l
+        }
+        crd_pf_planes(r)
+        if (r.pf_hc_ready) {
+            crd_pf_hc_setup(r)
+        }
+        if (r.pf_head_set) {
+            crd_pf_head_setup(r)
+        }
+        if (lap == 0) {
+            var total = 0l
+            var room = 0l
+            for (k in range(r.win_spans)) {
+                total += r.win_at[k]
+                room += r.win_len[k]
+            }
+            for (k in range(r.win_spans)) {
+                let share = (int64(double(total) * double(r.win_len[k]) / double(max(room, 1l))) + 255l) / 256l * 256l
+                r.win_lim[k] = k + 1 == r.win_spans ? r.win_len[k] : min(r.win_len[k], share)
+            }
+        } elif (lap == 1) {
+            for (k in range(r.win_spans)) {
+                let used = r.win_at[k]
+                let below = int64(double(used) * double(r.win_mid[k]) / double(max(r.win_len[k], 1l)))
+                r.win_org[k] = clamp(r.win_mid[k] - below, 0l, r.win_len[k] - used) / 256l * 256l
+            }
+        }
+    }
+    r.pf_relay = false
+    if (g_env_gpu.gpu_prof) {
+        var used = 0l
+        for (k in range(r.win_spans)) {
+            used += r.win_at[k]
+        }
+        to_log(LOG_INFO, "dasLLAMA cuda resident: the window's planes laid for {np} rows - {used >> 20l} MB of the ring's window spans\n")   // nolint:PERF026,PERF028,LINT019 - gpu_prof-gated report leg
+    }
 }
 
 //! decode runs no window plane: the ring takes its tails back
@@ -5568,9 +5665,27 @@ def private crd_pf_setup(var r : CudRdec; at_prompt : bool = false) {
 
 //! the window chain's planes for a window about to run: set up where the arm did not, and a refusal by name where the card
 //! had no room for them
-def private crd_pf_ready(var r : CudRdec) {
+def private crd_pf_ready(var r : CudRdec; npos : int64 = 0l) {
     crd_window_hold(r)
+    let first = r.pf_np == 0l
     crd_pf_setup(r, true)
+    if (first && r.pf_np > 0l) {
+        r.pf_np_full = r.pf_np
+        r.pf_fit = g_env_gpu.gpu_pf_fit != 0l && r.win_on && r.win_over == 0l && !r.pf_failed && r.pf_np % 128l == 0l
+        if (r.pf_fit) {
+            to_log(LOG_INFO, "dasLLAMA cuda resident: the window's planes are laid for each prompt call's rows, 128 rows to {r.pf_np_full} (DASLLAMA_GPU_PF_FIT), and the cache ring gives up what a layout takes\n")
+        }
+    }
+    if (r.pf_fit && npos > 0l) {
+        var want = crd_pf_class(r, npos)
+        if (r.win_held) {
+            want = max(want, r.pf_np)   //! a prompt's later call never shrinks the planes under it
+        }
+        if (want != r.pf_np) {
+            crd_pf_lay(r, want)
+        }
+    }
+    crd_window_take(r)
     if (r.win_over > 0l && !r.pf_failed) {
         to_log(LOG_WARNING, "dasLLAMA cuda resident: {r.win_over >> 20l} MB of the window's planes found no room in the cache ring's window spans and took device room of their own\n")
         r.win_over = 0l
@@ -5582,7 +5697,8 @@ def private crd_pf_ready(var r : CudRdec) {
 
 //! `crd_pf_setup`'s allocations
 def private crd_pf_planes(var r : CudRdec) {
-    let np = r.hybrid && !crd_dn_chunk_on(r) ? min(pf_window_rows(), DN_WINDOW) : pf_window_rows()   //! the token-at-a-time scan stages a window's decays in DN_WINDOW floats of workgroup memory; the chunked scan walks any window
+    let np_full = r.hybrid && !crd_dn_chunk_on(r) ? min(pf_window_rows(), DN_WINDOW) : pf_window_rows()   //! the token-at-a-time scan stages a window's decays in DN_WINDOW floats of workgroup memory; the chunked scan walks any window
+    let np = r.pf_np_ask > 0l ? r.pf_np_ask : np_full
     r.pf_wlen = np
     let dim = r.dim
     var qd = r.qd
@@ -5627,7 +5743,7 @@ def private crd_pf_planes(var r : CudRdec) {
     if (r.ple > 0l) {
         r.pf_ple = crd_pf_dev(r, np * r.ple_all * 4l)
         r.pf_pleg = crd_pf_dev(r, np * r.ple * 4l)
-        if (r.ple_gpu) {
+        if (r.ple_gpu && !r.pf_relay) {
             r.pf_plep = cud_dev_zeroed(np * r.ple_all * 4l)
         }
     }
@@ -5666,16 +5782,21 @@ def private crd_pf_planes(var r : CudRdec) {
             r.pf_dnosum = crd_pf_dev(r, np * (r.dn_di / Q8_BLOCK_ELEMS) * 4l)
         }
     }
-    let pick = empty(leaves.planes) ? "the f16-fed cm2 tiles" : "the MMQ kernels (int8 over Q8_0 feeds; NVFP4 on the FP4 tensor cores) for the {leaves.planes} planes, the f16-fed cm2 tiles for the rest"
-    let knob_name = g_cuda_mmq_pin != CUDA_MMQ_UNPINNED ? "set_cuda_mmq_pin" : "DASLLAMA_CUDA_MMQ"
-    to_log(LOG_INFO, "dasLLAMA cuda tier: the window chain's GEMMs on {pick} ({knob_name}={r.pf_knob}; a window of {CUD_MMQ_S_ROWS} rows or fewer and an embedding's windows keep the s column whatever the value)\n")
+    if (!r.pf_relay) {
+        let pick = empty(leaves.planes) ? "the f16-fed cm2 tiles" : "the MMQ kernels (int8 over Q8_0 feeds; NVFP4 on the FP4 tensor cores) for the {leaves.planes} planes, the f16-fed cm2 tiles for the rest"
+        let knob_name = g_cuda_mmq_pin != CUDA_MMQ_UNPINNED ? "set_cuda_mmq_pin" : "DASLLAMA_CUDA_MMQ"
+        to_log(LOG_INFO, "dasLLAMA cuda tier: the window chain's GEMMs on {pick} ({knob_name}={r.pf_knob}; a window of {CUD_MMQ_S_ROWS} rows or fewer and an embedding's windows keep the s column whatever the value)\n")
+    }
     r.pf_splitk_bytes = 262_144l * int64(g_cud.sm_count)
     r.pf_splitk = crd_pf_dev(r, r.pf_splitk_bytes)
     let dmax = max(max(max(r.q_gated ? 2l * qd : qd, 2l * kvd), max(dim, hid)), max(r.hybrid ? r.dn_cd : 0l, r.hc ? r.hc_n * dim : 0l))
-    r.pf_sched_words = 4l + max(cm2_tiles_at(dmax, np, 32l), 8l * cm2_tiles_at(dmax, np, 128l))
+    if (!r.pf_relay) {
+        r.pf_sched_words = 4l + max(cm2_tiles_at(dmax, np, 32l), 8l * cm2_tiles_at(dmax, np, 128l))
+    }
     if (r.moe) {
         crd_pf_moe_setup(r, np)
     }
+    return if (r.pf_relay)   //! the schedules are device allocations, made once at the full window
     for (l in range64(r.n_layers)) {
         var L & = unsafe(r.layers[l])
         for (i in range(SCH_COUNT)) {
@@ -5862,7 +5983,9 @@ def private crd_pf_moe_setup(var r : CudRdec; np : int64) {
     r.pf_my1 = crd_pf_dev(r, nk * nfe * 4l)
     r.pf_my2 = crd_pf_dev(r, nk * nfe * 4l)
     r.pf_mdn = crd_pf_dev(r, nk * dim * 4l)
-    if (r.experts_host) {
+    if (r.experts_host && r.pf_relay) {
+        r.pf_hacc_dev = r.pf_mdn
+    } elif (r.experts_host) {
         let hx = cuda_mem_alloc_host_mapped(uint64(np * dim * 4l))
         let hl = cuda_mem_alloc_host_mapped(uint64(np * r.ner * 4l))
         let ha = cuda_mem_alloc_host_mapped(uint64(np * dim * 4l))
@@ -5880,7 +6003,7 @@ def private crd_pf_moe_setup(var r : CudRdec; np : int64) {
     for (L in r.layers) {
         any_mmq ||= L.moe_mmq
     }
-    if (any_mmq && r.pf_mmq_rows == 0l) {
+    if (any_mmq && (r.pf_mmq_rows == 0l || r.pf_relay)) {
         crd_pf_moe_mmq_setup(r)
     }
 }
@@ -5903,6 +6026,13 @@ def private crd_pf_moe_mmq_setup(var r : CudRdec) {
     r.pf_mmy1 = crd_pf_dev(r, rows * nfe * 4l)
     r.pf_mmy2 = crd_pf_dev(r, rows * nfe * 4l)
     r.pf_mmdn = crd_pf_dev(r, rows * dim * 4l)
+    return if (r.pf_relay)
+    if (r.pf_fit) {   //! the chain's planes join the layout
+        crd_pf_lay(r, r.pf_np)
+        if (r.win_held) {
+            crd_window_take(r)
+        }
+    }
     if ((g_crd_mmq_fault || cud_dev_failures() != failures) && !r.pf_failed) {   // past the arm's own count where `set_moe_experts` sizes the chain: the window refuses by name as for the arm's planes
         r.pf_failed = true
         to_log(LOG_ERROR, "dasLLAMA cuda resident: the FP4 expert chain's planes ({rows} rows) found no room on the device ({cuda_last_error()}) - a prompt window will refuse by name\n")
@@ -6340,8 +6470,10 @@ def private crd_pf_head_setup(var r : CudRdec) {
             r.pf_hcatsum = crd_pf_dev(r, nc * (2l * dim / Q8_BLOCK_ELEMS) * 4l)
         }
     }
+    return if (r.pf_relay)   //! the schedules are device allocations, made once at the full window
     if (r.hc) {   //! the chain's eh_proj maps all of a window's cat rows at once
-        r.pf_sched_words = max(r.pf_sched_words, 4l + max(cm2_tiles_at(dim, nc, 32l), 8l * cm2_tiles_at(dim, nc, 128l)))
+        let nc_full = max(np, r.pf_np_full) * r.hc_n
+        r.pf_sched_words = max(r.pf_sched_words, 4l + max(cm2_tiles_at(dim, nc_full, 32l), 8l * cm2_tiles_at(dim, nc_full, 128l)))
     }
     for (i in range(3)) {
         r.pf_hsch[i] = cud_sched_make(r.pf_sched_words)
@@ -6349,6 +6481,11 @@ def private crd_pf_head_setup(var r : CudRdec) {
     if (g_crd_head_warm_fault || cud_dev_failures() != failures) {
         r.pf_head_declined = true
         to_log(LOG_WARNING, "dasLLAMA cuda resident: the NextN head's prompt warm found no room on the device for its planes; the head's prompt rows stay as the host holds them\n")
+    }
+    r.pf_head_set = true
+    if (r.pf_fit) {   //! the planes join the layout
+        crd_pf_lay(r, r.pf_np)
+        crd_window_take(r)
     }
 }
 
@@ -6659,14 +6796,17 @@ def private crd_window_swept(r : CudRdec; wlen : int64) : bool {
 }
 
 def private crd_prefill_windows(var r : CudRdec; cos_batch : array<float>; segs : array<RdecPfSeg>; var logits : array<float>; experts : RdecHostExpertsRowsFn; feed : block<(w0 : int64; wlen : int64) : void>) {
-    crd_pf_ready(r)
+    var npos = 0l
+    for (sg in segs) {
+        npos += sg.npos
+    }
+    crd_pf_ready(r, npos)
     let hidden = g_crd_hidden_ask   // an embedding's call: every row's final residual lands, no classifier runs, no segment needs a logits slot
     if (empty(segs) || (!hidden && long_length(segs) > CRD_NB)) {
         panic("cud prefill: {long_length(segs)} segments - the out block holds {CRD_NB} logits slots")
     }
-    var npos = 0l
-    for (sg in segs) {
-        npos += sg.npos
+    if (r.pf_fit && r.pf_hemb == 0ul && r.pf_head_ask && r.head_on && r.carry && !r.pf_head_declined && long_length(segs) == 1l) {
+        crd_pf_head_setup(r)   //! ahead of the first window's feed: the lay that follows the setup moves the planes
     }
     if (hidden) {
         g_crd_hidden |> reserve(npos * r.dim)
@@ -6767,7 +6907,11 @@ def private crd_prefill_ids(var r : CudRdec; tokens : array<int64>; emb_scale : 
         assert(crd_emb_on(r), "cud prefill over ids without a token table on the device")
         assert(r.ple <= 0l || crd_side_gather_on(r), "cud prefill over ids on a per-layer-embedding model without its table and projection on the device")
     }
-    crd_pf_ready(r)   //! the refusal by name comes ahead of the ids' upload: a panic past it would leave that buffer on the card
+    var npos_all = 0l
+    for (sg in segs) {
+        npos_all += sg.npos
+    }
+    crd_pf_ready(r, npos_all)   //! the refusal by name comes ahead of the ids' upload: a panic past it would leave that buffer on the card
     var inscope words <- [for (tk in tokens); uint(tk)]
     let ids = buf_upload(words, g_cud.stream)
     crd_prefill_windows(r, cos_batch, segs, logits, experts) $(w0, wlen) {
@@ -6829,7 +6973,9 @@ def private crd_pf_hc_setup(var r : CudRdec) {
         r.pf_hpanel = crd_pf_dev(r, np * hcd * 4l)
         nsch += 2l
     }
-    r.pf_sched_words = max(r.pf_sched_words, 4l + max(cm2_tiles_at(hcd, np, 32l), 8l * cm2_tiles_at(hcd, np, 128l)))
+    return if (r.pf_relay)   //! the schedules are device allocations, made once at the full window
+    let np_full = max(np, r.pf_np_full)
+    r.pf_sched_words = max(r.pf_sched_words, 4l + max(cm2_tiles_at(hcd, np_full, 32l), 8l * cm2_tiles_at(hcd, np_full, 128l)))
     r.pf_hcsch |> reserve(nsch)
     for (_i in range64(nsch)) {
         r.pf_hcsch |> push(cud_sched_make(r.pf_sched_words))
@@ -6838,6 +6984,10 @@ def private crd_pf_hc_setup(var r : CudRdec) {
         panic("dasLLAMA cuda resident: the hyper-connection window's planes ({np} rows) found no room on the device ({cuda_last_error()})")
     }
     r.pf_hc_ready = true
+    if (r.pf_fit) {   //! the planes join the layout
+        crd_pf_lay(r, r.pf_np)
+        crd_window_take(r)
+    }
 }
 
 //! a window q8 GEMM site's feed off the float rows `src` (`rows` rows of `n`) in the form the site takes (`crd_site_mmq`): the Q8_0
@@ -7022,7 +7172,7 @@ def cud_rdec_prefill_hc(x_batch : array<float>; cos_batch : array<float>; side :
     let dim = r.dim
     let ind = r.ngram ? r.ngram_ind : 0l
     verify(long_length(x_batch) >= npos * dim && (!r.ngram || long_length(side) >= npos * ind), "cud prefill: the rows or the side rows are short of the prompt")
-    crd_pf_ready(r)
+    crd_pf_ready(r, npos)
     if (!r.pf_hc_ready) {   //! ahead of the first window's feed, which lands the side rows in them
         crd_pf_hc_setup(r)
     }

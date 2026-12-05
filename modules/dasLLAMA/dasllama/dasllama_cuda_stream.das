@@ -397,6 +397,7 @@ struct private CxfLane {
     full : int64[3]             //! a quant ring's bytes
     win : int64[3]
     win_low : bool[3]
+    held : int64[3]             //! the bytes of the window end a prompt's planes hold now (`win` under the whole hold)
     lo : int64[3]
     cap : int64[3]
     head : int64[3]
@@ -417,7 +418,7 @@ struct private CxfRing {
     lanes : array<CxfLane>
     lane_of_g : array<int>          //! a stream group's lane
     qblock : uint64                 //! the one device block every quant ring is a span of
-    spans : array<tuple<base : uint64; len : int64>>   //! the window's spans: the rings' window ends, two neighbours as one
+    spans : array<tuple<base : uint64; len : int64; mid : int64>>   //! the window's spans: the rings' window ends, two neighbours as one, `mid` the bytes of the lower ring's end
     ws_none : uint64                //! the plane a format with no scales binds
     runs : array<CxfRun>
     free : array<int>               //! the dead entries of `runs`
@@ -589,7 +590,7 @@ def private cring_make(budget : int64) {
                     last.len = int64(L.wq[k] - last.base) + L.win[k]
                 } else {
                     let from = low ? at : (at + L.full[k] - L.win[k] + CXF_RING_ALIGN - 1l) / CXF_RING_ALIGN * CXF_RING_ALIGN
-                    R.spans |> push((base = R.qblock + uint64(from), len = (low ? L.win[k] : at + L.full[k] - from)))
+                    R.spans |> push((base = R.qblock + uint64(from), len = (low ? L.win[k] : at + L.full[k] - from), mid = (low ? 0l : at + L.full[k] - from)))
                 }
                 open = !low
             }
@@ -1015,13 +1016,65 @@ def cud_ring_window_wanted : bool => g_cxf.ring_window_bytes > 0l
 //! the spans of the ring a prompt's window planes take: how many, and span `i`'s device address and bytes
 def cud_ring_window_spans : int => length(g_cring.spans)
 
-def cud_ring_window_span(i : int) : tuple<base : uint64; len : int64> => g_cring.spans[i]
+def cud_ring_window_span(i : int) : tuple<base : uint64; len : int64; mid : int64> => g_cring.spans[i]
 
 //! A prompt begins: every quant ring gives up its window end, every run that reaches into one leaves, and the copy stream
 //! is waited - a decode landing still in flight may write there. False where the window already holds its ends
 def cud_ring_window_hold : bool {
     var R & = unsafe(g_cring)
-    return false if (!R.on || R.win_held)
+    return false if (!R.on)
+    var grew = false
+    for (L in R.lanes) {
+        for (k in range(3)) {
+            grew = grew || L.held[k] < L.win[k]
+            L.held[k] = L.win[k]
+        }
+    }
+    return false if (R.win_held && !grew)
+    cring_window_apply()
+    return true
+}
+
+//! A prompt's window planes take the block `at[i]` .. `at[i] + bytes[i]` of window span `i`: each quant ring gives up the
+//! part of its window end a block reaches, and no more. The held parts only grow until the release. False where nothing grew
+def cud_ring_window_take(at : uint64[8]; bytes : int64[8]) : bool {
+    var R & = unsafe(g_cring)
+    return false if (!R.on)
+    var grew = false
+    for (L in R.lanes) {
+        for (k in range(3)) {
+            continue if (L.win[k] <= 0l)
+            let r0 = L.wq[k]
+            let r1 = L.wq[k] + uint64(L.full[k])
+            var held = 0l
+            for (i in range(min(length(R.spans), 8))) {
+                continue if (bytes[i] <= 0l)
+                let b0 = at[i]
+                let b1 = at[i] + uint64(bytes[i])
+                if (L.win_low[k]) {
+                    if (b1 > r0 && b0 < r0 + uint64(L.win[k])) {
+                        held = max(held, int64(b1 - r0))
+                    }
+                } elif (b0 < r1 && b1 > r1 - uint64(L.win[k])) {
+                    held = max(held, int64(r1 - b0))
+                }
+            }
+            held = min((held + L.unit[k] - 1l) / L.unit[k] * L.unit[k], L.win[k])
+            if (held > L.held[k]) {
+                L.held[k] = held
+                grew = true
+            }
+        }
+    }
+    return false if (R.win_held && !grew)
+    cring_window_apply()
+    return true
+}
+
+//! the held parts of the rings' window ends leave the experts' part: every run that reaches into one goes, and the copy
+//! stream is waited
+def private cring_window_apply {
+    var R & = unsafe(g_cring)
     if (g_env_gpu.gpu_prof) {
         cring_scale_say("a prompt's start, before its window takes the ring's ends")
     }
@@ -1033,7 +1086,7 @@ def cud_ring_window_hold : bool {
             let ri = L.q[(L.q_at + i) % length(L.q)]
             var out = false
             for (k in range(3)) {
-                out = out || (L.win_low[k] ? R.runs[ri].off[k] < L.win[k] : R.runs[ri].off[k] + R.runs[ri].len[k] > L.full[k] - L.win[k])
+                out = out || (L.held[k] > 0l && (L.win_low[k] ? R.runs[ri].off[k] < L.held[k] : R.runs[ri].off[k] + R.runs[ri].len[k] > L.full[k] - L.held[k]))
             }
             if (out) {
                 gone += R.runs[ri].n
@@ -1049,8 +1102,8 @@ def cud_ring_window_hold : bool {
             L.q_n++
         }
         for (k in range(3)) {
-            L.lo[k] = L.win_low[k] ? L.win[k] : 0l
-            L.cap[k] = L.win_low[k] ? L.full[k] : L.full[k] - L.win[k]
+            L.lo[k] = L.win_low[k] ? L.held[k] : 0l
+            L.cap[k] = L.win_low[k] ? L.full[k] : L.full[k] - L.held[k]
             L.head[k] = clamp(L.head[k], L.lo[k], L.cap[k])
         }
     }
@@ -1059,9 +1112,12 @@ def cud_ring_window_hold : bool {
         panic("dasLLAMA cuda stream: the copy stream did not drain ahead of a prompt's window ({cuda_last_error()})")
     }
     if (g_env_gpu.gpu_prof) {
-        to_log(LOG_INFO, "dasLLAMA cuda stream: a prompt's window took the ring's ends - {gone} experts left, {cring_runs()} runs stay\n")
+        var held = 0l
+        for (L in R.lanes) {
+            held += L.held[0] + L.held[1] + L.held[2]
+        }
+        to_log(LOG_INFO, "dasLLAMA cuda stream: a prompt's window took {held >> 20l} MB of the ring's ends - {gone} experts left, {cring_runs()} runs stay\n")
     }
-    return true
 }
 
 //! the prompt is over: the rings are whole again, their window ends free room
@@ -1072,6 +1128,7 @@ def cud_ring_window_release {
         for (k in range(3)) {
             L.lo[k] = 0l
             L.cap[k] = L.full[k]
+            L.held[k] = 0l
         }
     }
     R.win_held = false

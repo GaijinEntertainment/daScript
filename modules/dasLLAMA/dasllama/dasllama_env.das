@@ -241,6 +241,9 @@ struct public GpuTierEnv {
     @clarg_doc = "1 = a bundle of a prompt window's expert chain on the CUDA home combines in one kernel launch, a workgroup a window position over that position's rows of the bundle, where it made one launch an expert. The sum's order is the same. 0 = a launch an expert."
     gpu_xf_combine : int64 = 0l
 
+    @clarg_doc = "1 = on the CUDA home, where a prompt's window planes ride the expert cache ring, they are laid for each prompt call's rows - the least of 128, 256, 512 ... rows that holds the call, up to the full window (DASLLAMA_GPU_PF_ROWS) - and the ring gives up only the bytes that layout takes, by every ring's own share; a short prompt then leaves the ring's experts where they are. 0 = the planes are laid once for the full window and a prompt takes the ring's window ends whole."
+    gpu_pf_fit : int64 = 0l
+
     @clarg_doc = "The hot expert pool fills by DMA: a token's miss is copied off its pinned stack into the pool's coldest unpicked slot on the home's copy queue (the Vulkan tier's transfer queue, the CUDA home's copy stream), every miss a step and no host time, so the next token finds it; and a prompt's streamed window serves the pool's hits off their slots first and lands its busiest misses in the pool's free and coldest slots, so the decode behind the prompt starts warm. 0 keeps the host's gather-and-upload fill under its step budget and the window off the pool. The A/B knob."
     gpu_hot_dma : bool = true
 
