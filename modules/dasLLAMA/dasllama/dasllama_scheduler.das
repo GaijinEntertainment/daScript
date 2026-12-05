@@ -1377,7 +1377,7 @@ def private park_stream(m : Model; var sch : Scheduler; var st : Stream) {
         gpu_device_kv_park(st.session)
         return
     }
-    close_turn(m, sch, st)
+    close_turn(m, sch, st, sch.turn_close && g_env_engine.turn_close)   //! the close off: the rows park as they stand, and the next turn's window reads the closing tokens
     sch.donate_toks |> resize(min(long_length(sch.donate_toks), st.session.n_past))
     sch.last_toks := sch.donate_toks
     let pooled = device_pool_on(m, sch, st.session)
@@ -1652,11 +1652,12 @@ def private drop_parked(var sch : Scheduler; at : int) {
     sch.parked |> erase(at)
 }
 
-//! Eval the turn's closing tokens and leave in `donate_toks` the token list the session's rows hold.
-def private close_turn(m : Model; var sch : Scheduler; var st : Stream) {
+//! Eval the turn's closing tokens and leave in `donate_toks` the token list the session's rows hold; without `evals` nothing
+//! is evaled and the list ends where the rows do once its caller trims it to them.
+def private close_turn(m : Model; var sch : Scheduler; var st : Stream; evals : bool = true) {
     let stop_closes = st.stop_row_tok >= 0l && !empty(st.close_toks) && st.close_toks[0] == st.stop_row_tok
     let close_from = st.stop_row_tok < 0l ? 0l : (stop_closes ? 1l : long_length(st.close_toks))
-    if (st.finish != "evicted") {
+    if (evals && st.finish != "evicted") {
         sch.donate_toks |> clear()
         sch.donate_toks |> reserve(length(st.close_toks) + 1)
         if (st.finish == "length" && st.cur_tok >= 0l) {
