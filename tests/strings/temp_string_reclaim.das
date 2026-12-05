@@ -747,3 +747,69 @@ def test_temp_string_builder_buffer(t : T?) {
         t |> success(summ >= 100 * 12, "sprint writes the type, then the six digits")
     }
 }
+
+var g_print_ints = fixed_array(0, -2147483647 - 1, 1, 2147483647, -1, 100000)
+var g_print_longs = fixed_array(-9223372036854775807l - 1l, 0l, 9223372036854775807l, 7l)
+var g_print_uints = fixed_array(0xffffffffu, 0u, 255u)
+var g_print_ulongs = fixed_array(0xfffffffffffffffful, 0ul, 4096ul)
+var g_print_floats = fixed_array(-100000.5, 0.0, 3.4028235e38, 1.5, 1.1754944e-38, 0.1)
+var g_print_doubles = fixed_array(-123456789.125lf, 0.0lf, 1.7976931348623157e308lf,
+    0.1lf, 2.2250738585072014e-308lf, 2.5lf)
+
+def count_temporaries_unlike_kept(values) : int {
+    let kept <- [for (v in values); string(v)]
+    var bad = 0
+    for (v, k in values, kept) {
+        bad += length(string(v)) == length(k) ? 0 : 1
+        bad += compare_ignore_case(string(v), k) == 0 ? 0 : 1
+    }
+    return bad
+}
+
+[test(description = "a number printed straight into the buffer has the text a kept string of the same number has, for the widest int, int64, uint, uint64, float and double values, a short number after a long one ends where it should, none of them reaches the string heap, and a cast whose argument read a temporary out of the buffer takes the heap")]
+def test_temp_string_number_print(t : T?) {
+    t |> run("a temporary has the text of a kept string") @@(t) {
+        t |> equal(count_temporaries_unlike_kept(g_print_ints), 0)
+        t |> equal(count_temporaries_unlike_kept(g_print_longs), 0)
+        t |> equal(count_temporaries_unlike_kept(g_print_uints), 0)
+        t |> equal(count_temporaries_unlike_kept(g_print_ulongs), 0)
+        t |> equal(count_temporaries_unlike_kept(g_print_floats), 0)
+        t |> equal(count_temporaries_unlike_kept(g_print_doubles), 0)
+    }
+    t |> run("the text is the number") @@(t) {
+        t |> equal(compare_ignore_case(string(g_print_ints[1]), "-2147483648"), 0)
+        t |> equal(compare_ignore_case(string(g_print_longs[2]), "9223372036854775807"), 0)
+        t |> equal(compare_ignore_case(string(g_print_uints[2]), "255"), 0)
+        t |> equal(compare_ignore_case(string(g_print_uints[2], true), "0xff"), 0)
+        let widest = string(g_print_ulongs[0], true)
+        t |> equal(compare_ignore_case(widest, "0xffffffffffffffff"), 0)
+        t |> equal(compare_ignore_case(string(g_print_ints[4], true), "-0x1"), 0)
+        t |> equal(compare_ignore_case(string(g_print_floats[3]), "1.5"), 0)
+        t |> equal(compare_ignore_case(string(g_print_doubles[5]), "2.5"), 0)
+    }
+    t |> run("numbers printed into the buffer leave the heap and the parked one alone") @@(t) {
+        let count = g_buffer_base / 2000
+        t |> equal(length(repeat(g_unit, count)), 2 * count)
+        let before = string_heap_bytes_allocated()
+        var summ = 0
+        for (i in range(120)) {
+            summ += length(string(g_print_ints[i % 6]))
+            summ += length(string(g_print_longs[i % 4]))
+            summ += length(string(g_print_uints[i % 3]))
+            summ += length(string(g_print_ulongs[i % 3]))
+            summ += length(string(g_print_floats[i % 6]))
+            summ += length(string(g_print_doubles[i % 6]))
+        }
+        t |> success(summ > 0)
+        t |> equal(string_heap_bytes_allocated(), before,
+            "a heap temporary would replace the parked one")
+    }
+    t |> run("a cast whose argument read the buffer puts its text on the heap") @@(t) {
+        let count = g_buffer_base / 2000
+        t |> equal(length(repeat(g_unit, count)), 2 * count)
+        let before = string_heap_bytes_allocated()
+        t |> equal(length(string(length(to_lower(g_word)))), 1)
+        t |> success(string_heap_bytes_allocated() != before,
+            "the text of the cast replaces the parked temporary")
+    }
+}

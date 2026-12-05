@@ -24,10 +24,21 @@ the string is not empty and fits with its terminator, and the string heap does n
 In every other case it is `allocateString`.
 
 The allocator call is opt-in. A function takes the buffer only by calling
-`allocateMaybeTempString`, and only for the one string it returns. The other choice, every
+`allocateMaybeTempString` or `takeTempStringBuffer`, and only for the one string it
+returns. The other choice, every
 `allocateString` honoring the flag, turns a site someone forgot to exclude into a kept
 string that the next temporary overwrites. With opt-in a forgotten site stays on the heap,
 which is slower and still correct.
+
+A function that prints its result takes the buffer itself. `takeTempStringBuffer` hands it out
+under the same flag test and sets `tempStringBusy`; it returns null when the flags or an
+interning heap refuse the buffer. There is no length to test, so the caller owes the bound:
+the number-to-string casts (`das_lexical_cast_print_T`, `src/simulate/runtime_string.cpp`)
+take the buffer only when the most they can write fits `DAS_TEMP_STRING_BUFFER_SIZE`, a test
+on constants. On a null they print into a buffer of their own and call `allocateString`: the
+flags that refused the buffer would refuse it to `allocateMaybeTempString` too. Printing in
+place leaves out the copy from the function's buffer: a store into the context that the first
+read of the string, the `strlen` of `length(string(x))`, has to wait for.
 
 A site ends with `finishTempString`. It clears `tempStringWanted`, and a result that is not
 the buffer - too long, or the callee returned something else - goes to the one-slot dispose

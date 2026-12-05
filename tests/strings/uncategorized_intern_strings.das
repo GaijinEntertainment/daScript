@@ -40,3 +40,20 @@ def test_reverse_keeps_its_argument(t : T?) {
     t |> equal(word, "long str!")
     t |> equal(back, "!rts gnol")
 }
+
+var g_fresh_number = 918273645
+var g_fresh_fraction = 91827.5
+
+[test(description = "with intern_strings on, a number cast consumed by a call is an interned heap string and not a temporary in the context buffer, and the same text is interned once")]
+def test_number_cast_is_interned(t : T?) {
+    let before = string_heap_bytes_allocated()
+    t |> equal(length(string(g_fresh_number)), 9)
+    let after_int = string_heap_bytes_allocated()
+    t |> success(after_int > before, "the digits are on the string heap")
+    t |> equal(length(string(g_fresh_fraction)), 7)
+    let after_float = string_heap_bytes_allocated()
+    t |> success(after_float > after_int, "the float text is on the string heap")
+    t |> equal(length(string(g_fresh_number)), 9)
+    t |> equal(length(string(g_fresh_fraction)), 7)
+    t |> equal(string_heap_bytes_allocated(), after_float, "the same text is interned once")
+}
