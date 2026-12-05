@@ -5332,17 +5332,82 @@ class template TopKRecords : GkTopKRow {
     @ssbo @binding = 7 eidx : array<uint>    //! the picks' experts, a slot each: the bias rows the act and the combine read
     @ssbo @binding = 8 @template_gate = RING tbl : array<uint>     //! [ne x 3] the layer's experts in the cache ring: the gate, up and down weight blocks, `GEMV_REGION_SKIP` where the ring does not hold the expert
     @ssbo @binding = 9 @template_gate = RING hpick : array<uint>   //! [k x 3] a pick's expert, its weight's bits and whether the ring held it: what the host reads
+    @workgroup @template_gate = RING rlog : float[256]   //! the row's logits, a lane each: the rank pass reads them all
     override DSCALE = true
 
     def override logit_at(p, e : uint) : float => logits[p * pa.lstride + e] + (pa.rbias_on != 0u ? rb[pa.rboff + e] : 0.0)
     def override down_scale(e : uint) : float => ds[pa.dsoff + e]
 
-    //! row `p`: its logits selected, its k slots' records written by thread 0
+    //! row `p`: its logits selected, its k slots' records written by thread 0; under RING the rank select, a lane a slot
     def row_picks(p : uint) {
-        let tid = gl_LocalInvocationID.x
-        select_row(p, pa.ne, pa.k, false)
-        if (tid == 0u) {
-            write_picks(p)
+        static_if (RING) {
+            ring_picks(p)
+        } else {
+            let tid = gl_LocalInvocationID.x
+            select_row(p, pa.ne, pa.k, false)
+            if (tid == 0u) {
+                write_picks(p)
+            }
+        }
+    }
+
+    //! row `p` under RING, a lane an expert: a lane's logit ranks by the logits above it (a tie to the lower expert) and the k
+    //! first land at their rank, with no reduction round. A pick's weight is its softmax over the picks, or over the whole row
+    //! where the renorm is off; lane j then writes slot j - its ring row's blocks, its weight (0 where the ring does not hold
+    //! the expert: the region is skipped and the host sums it), and its record for the host
+    def ring_picks(p : uint) {
+        static_if (RING) {
+            let tid = gl_LocalInvocationID.x
+            let on = tid < pa.ne
+            let lv = on ? logit_at(p, tid) : -3.0e38
+            rlog[tid] = lv
+            if (tid < 64u) {
+                pick[tid] = 0xFFFFFFFFu
+                pickw[tid] = -3.0e38
+            }
+            barrier()
+            var rank = 0u
+            var i = 0u
+            while (i < pa.ne) {
+                let o = rlog[i]
+                rank += (o > lv || (o == lv && i < tid)) ? 1u : 0u
+                i++
+            }
+            if (on && rank < pa.k) {
+                pick[rank] = tid
+                pickw[rank] = lv
+            }
+            barrier()
+            let top = pickw[0]
+            var den = 0.0
+            if (pa.norm == 0u) {
+                wg_sum_into(on ? exp(max(lv - top, -80.0)) : 0.0, 1u, den)
+            }
+            if (tid < pa.k) {
+                if (pa.norm != 0u) {
+                    var j = 0u
+                    while (j < pa.k) {
+                        den += exp(max(pickw[j] - top, -80.0))
+                        j++
+                    }
+                }
+                let s = p * pa.k + tid
+                let ex = min(pick[tid], pa.ne - 1u)   // a NaN row leaves the sentinel: never a wild weight block
+                var wj = exp(max(pickw[tid] - top, -80.0)) / den
+                scale_weight(ex, pa.wscale, wj)
+                let held = tbl[ex * 3u] != GEMV_REGION_SKIP
+                eidx[s] = ex
+                w[s] = held ? wj : 0.0
+                meta1[s * 2u] = tbl[ex * 3u]
+                meta1[s * 2u + 1u] = p * pa.xnb1
+                meta3[s * 2u] = tbl[ex * 3u + 1u]
+                meta3[s * 2u + 1u] = p * pa.xnb1
+                meta2[s * 2u] = tbl[ex * 3u + 2u]
+                meta2[s * 2u + 1u] = s * pa.xnb2
+                hpick[s * 3u] = ex
+                hpick[s * 3u + 1u] = float_bits_to_uint(wj)
+                hpick[s * 3u + 2u] = held ? 1u : 0u
+            }
         }
     }
 
@@ -5355,29 +5420,15 @@ class template TopKRecords : GkTopKRow {
             let ex = min(pick[jj], pa.ne - 1u)   // a NaN row leaves the sentinel: never a wild weight block
             var wj = 0.0
             pick_weight_into(jj, ex, pa.norm, ws, pa.wscale, wj)
+            w[s] = wj
             eidx[s] = ex
-            static_if (RING) {
-                let held = tbl[ex * 3u] != GEMV_REGION_SKIP
-                w[s] = held ? wj : 0.0   //! a pick the ring does not hold is the host's: its region is skipped, its row weighs nothing
-                meta1[s * 2u] = tbl[ex * 3u]
+            static_if (META) {
+                meta1[s * 2u] = pa.base1 + ex * pa.stride1
                 meta1[s * 2u + 1u] = p * pa.xnb1
-                meta3[s * 2u] = tbl[ex * 3u + 1u]
+                meta3[s * 2u] = pa.base3 + ex * pa.stride3
                 meta3[s * 2u + 1u] = p * pa.xnb1
-                meta2[s * 2u] = tbl[ex * 3u + 2u]
+                meta2[s * 2u] = pa.base2 + ex * pa.stride2
                 meta2[s * 2u + 1u] = s * pa.xnb2
-                hpick[s * 3u] = ex
-                hpick[s * 3u + 1u] = float_bits_to_uint(wj)
-                hpick[s * 3u + 2u] = held ? 1u : 0u
-            } else {
-                w[s] = wj
-                static_if (META) {
-                    meta1[s * 2u] = pa.base1 + ex * pa.stride1
-                    meta1[s * 2u + 1u] = p * pa.xnb1
-                    meta3[s * 2u] = pa.base3 + ex * pa.stride3
-                    meta3[s * 2u + 1u] = p * pa.xnb1
-                    meta2[s * 2u] = pa.base2 + ex * pa.stride2
-                    meta2[s * 2u + 1u] = s * pa.xnb2
-                }
             }
             jj++
         }
