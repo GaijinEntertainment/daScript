@@ -1636,8 +1636,9 @@ def checkpoint_stops_plan(marks : int64[4]; matched, n, rows : int64) : int64[4]
 def private device_checkpoints_plan(var st : Stream; req : PendingReq; matched : int64) {
     return if (empty(st.session.dn_state_prefix))
     //! the region keeps so many states at once: the stops go in the order later requests take them up - the opening every
-    //! request on this system prompt shares, the history a retried last turn keeps, the prompt's messages whole, the opening's head
-    let fields = checkpoint_stops_plan(fixed_array(req.system_at, req.stable_at, req.messages_end_at, req.system_head_at),
+    //! request on this system prompt shares, the prompt's messages whole (the conversation's next turn and the same prompt
+    //! asked again attach there), the history a retried last turn keeps, the opening's head
+    let fields = checkpoint_stops_plan(fixed_array(req.system_at, req.messages_end_at, req.stable_at, req.system_head_at),
         matched, long_length(st.prompt), gpu_device_kv_checkpoint_rows())
     st.ckpt_head_at = fields[0]
     st.ckpt_sys_at = fields[1]
