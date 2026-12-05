@@ -2239,6 +2239,7 @@ namespace das {
             };
 
             AutoInlineCfg callerAutoCfg ( Function * caller );
+            bool callerTooHeavy ( Function * caller );
             bool resolveSubject ( const PlannedSite & site, CallerSpliceState & state, SpliceSubject & subj );
             int liveAnchorIndex ( const PlannedSite & site, const string & subjName, CallerSpliceState & state );
             bool canInlineSubjectAtSite ( const PlannedSite & site, const SpliceSubject & subj, SpliceInputs & in );
@@ -2276,11 +2277,13 @@ namespace das {
             if ( hasMacroOwnedShape(caller) || foreignInstance ) callerCfg.unrollBudget = 0;
             if ( isAnnotated(caller, why) || foreignInstance ) {    // like [template] or [some_fancy_macro]
                 callerCfg.functions = false;
-            } else if ( callerCfg.functions && (bodyCost(caller->body).stackBytes > AUTO_INLINE_CALLER_FRAME_BYTES
-                    || callerOnCallCycle(caller)) ) {               // recursive or recursive-ish
-                callerCfg.functions = false;
             }
             return callerCfg;
+        }
+
+        bool InlinePatch::callerTooHeavy ( Function * caller ) {
+            return bodyCost(caller->body).stackBytes > AUTO_INLINE_CALLER_FRAME_BYTES
+                || callerOnCallCycle(caller);               // recursive or recursive-ish
         }
 
         // src/ast/ARCHITECTURE_INLINE.md#loop-unroll
@@ -2334,8 +2337,20 @@ namespace das {
         void InlinePatch::processFunction ( Function * caller ) {
             if ( moduleNeverInlines(caller) ) return;   // the instance body is that module's code: leave it alone
             AutoInlineCfg callerCfg = callerAutoCfg(caller);
+            if ( logOpt && callerCfg.functions && callerTooHeavy(caller) ) callerCfg.functions = false;
             InlineCollect collect(callerCfg, logOpt ? logs : nullptr);
             caller->body->visit(collect);
+            if ( !logOpt && callerCfg.functions ) {
+                bool anyAuto = any_of(collect.sites.begin(), collect.sites.end(), [](const PlannedSite & site) {
+                    return site.kind==SiteKind::AutoCall;
+                });
+                if ( anyAuto && callerTooHeavy(caller) ) {
+                    callerCfg.functions = false;
+                    collect.sites.clear();
+                    collect.loops.clear();
+                    caller->body->visit(collect);
+                }
+            }
             if ( collect.sites.empty() && collect.loops.empty() ) return;
             bool changedBefore = changed;
             changed = false;
