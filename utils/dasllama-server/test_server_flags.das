@@ -927,15 +927,15 @@ def test_speculation_config_keys(t : T?) {
     remove(path)
 }
 
-[test(description = "The slot policies prewarm, turn_close and kv_fixed are on where the config names none and take the config file's value where it names one: the surface carries each value, and the source of a named key")]
+[test(description = "The slot policies prewarm and kv_fixed are on and turn_close is off where the config names none, and each takes the config file's value where it names one: the surface carries each value, and the source of a named key")]
 def test_slot_policy_keys(t : T?) {
     let path = path_join(test_temp_dir(), "slot_policies.toml")
-    t |> success(fwrite(path, "model = \"a.gguf\"\nturn_close = false\nprewarm = false\n"), "wrote the config")
+    t |> success(fwrite(path, "model = \"a.gguf\"\nturn_close = true\nprewarm = false\n"), "wrote the config")
     var cfg = ServerArgs(config = path)
     t |> success(apply_config(cfg), "the config reads")
     var err = ""
     var js = read_json(build_config_surface(cfg, ""), err)
-    t |> equal(js?["config"]?["turn_close"] ?? true, false, "turn_close off, as the file says")
+    t |> equal(js?["config"]?["turn_close"] ?? false, true, "turn_close on, as the file says")
     t |> equal(js?["config"]?["prewarm"] ?? true, false, "prewarm off, as the file says")
     t |> equal(js?["config"]?["kv_fixed"] ?? false, true, "kv_fixed, which the file does not name, is on (the control)")
     t |> equal(js?["sources"]?["turn_close"] ?? "", "toml", "a named key's source is the config")
@@ -943,6 +943,14 @@ def test_slot_policy_keys(t : T?) {
     t |> equal(server_unknown_argument(["-m", "x.gguf", "--prewarm=false", "--turn-close=false", "--kv-fixed=false"]), "", "the three flags are the server's own")
     unsafe {
         delete js
+    }
+    t |> success(fwrite(path, "model = \"a.gguf\"\n"), "wrote a config that names no slot policy")
+    var bare = ServerArgs(config = path)
+    t |> success(apply_config(bare), "the bare config reads")
+    var bjs = read_json(build_config_surface(bare, ""), err)
+    t |> equal(bjs?["config"]?["turn_close"] ?? true, false, "turn_close, unnamed, is off")
+    unsafe {
+        delete bjs
     }
     remove(path)
 }

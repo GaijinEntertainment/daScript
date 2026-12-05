@@ -8205,11 +8205,11 @@ struct private SchedDefaults {
 var private g_sched_defaults = SchedDefaults()
 
 var private g_slot_prewarm = true      //!< a Metal-served slot prewarms a window at its load (`--prewarm`)
-var private g_slot_turn_close = true   //!< a paged slot closes a finished turn (`--turn-close`)
+var private g_slot_turn_close = false  //!< a slot closes a finished turn (`--turn-close`)
 var private g_slot_kv_fixed = true     //!< a slot states its context, sizing the device K/V once (`--kv-fixed`)
 
 //! The slot policies the config names, set ahead of `init_server`: the load-time prewarm, the finished turn's close and
-//! the device K/V sized once at the served context. Each is on where the config names none.
+//! the device K/V sized once at the served context. The prewarm and the sized K/V are on where the config names none, the close off.
 def set_slot_policies(prewarm, turn_close, kv_fixed : bool) {
     g_slot_prewarm = prewarm
     g_slot_turn_close = turn_close

@@ -162,7 +162,7 @@ struct ServerArgs {
     prewarm : bool
 
     @clarg_name = "turn-close"
-    @clarg_doc = "A paged slot closes a finished turn - evals its closing tokens and files the turn's end in the prefix cache, so the conversation's next turn attaches there (default on). --turn-close=false files nothing at a turn's end: the close runs in line after the last token, ahead of the next request, and the next turn then prefills the reply again"
+    @clarg_doc = "A slot closes a finished turn - evals its closing tokens in line after the last token, ahead of the next request, and files the turn's end, so a next turn whose prompt extends the reply token for token attaches there (default off). Off, nothing is evaled at a turn's end: the rows stand as the reply left them, and the next turn attaches at the reply's end where its prompt extends it, else at the prompt's own checkpoint, and prefills the reply again"
     turn_close : bool
 
     @clarg_name = "kv-fixed"
@@ -1045,7 +1045,7 @@ def build_config_surface(cfg : ServerArgs; save_path : string) : string {
         prefix_state_mb = cfg.prefix_state_mb,   // 0 = a quarter of the box's RAM, resolved at init
         flat = cfg.flat,
         prewarm = default_on("prewarm", cfg.prewarm),
-        turn_close = default_on("turn_close", cfg.turn_close),
+        turn_close = cfg.turn_close,
         kv_fixed = default_on("kv_fixed", cfg.kv_fixed),
         mtp = config_mtp_resolved(cfg, gpu),
         mtp_accept = cfg.mtp_accept,
@@ -1493,7 +1493,7 @@ def init() {   // nolint:STYLE037,STYLE038 — boot sequence: the knobs are orde
     }
     set_bench_config(g_cfg.lcpp_bin, daslang_bin)
 
-    set_slot_policies(default_on("prewarm", g_cfg.prewarm), default_on("turn_close", g_cfg.turn_close), default_on("kv_fixed", g_cfg.kv_fixed))
+    set_slot_policies(default_on("prewarm", g_cfg.prewarm), g_cfg.turn_close, default_on("kv_fixed", g_cfg.kv_fixed))
     g_server_ready = init_server(
         port, streams,
         [chunk_tokens = chunk, page_rows = page_rows, prefix_groups = prefix,
