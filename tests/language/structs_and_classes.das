@@ -10,6 +10,7 @@ require daslib/strings_boost
 // a verify finding here is a compile error
 require daslib/ast_verify
 require _finalize_collision_helper
+require _static_member_helper
 
 var class2_del_base = 0
 var class2_del_derived = 0
@@ -1897,3 +1898,170 @@ def test_super_call_ahead_of_unresolved_signature(t : T?) {
         delete leaf
     }
 }
+
+class StaticDot {
+    static base : int = 3
+    def static answer() : int => 42
+    def static add(a, b : int) : int => a + b
+    def static scaled(value : int = 1; scale : int = 10) : int => value * scale
+    def static sum_to(n : int; blk : block<(i : int) : int>) : int {
+        var total = 0
+        for (i in range(n)) {
+            total += invoke(blk, i)
+        }
+        return total
+    }
+    def static twice(v : auto) => v + v
+    def static marked(n : int) : int => n + 1000
+    def static late_marked(n : int) : int => n + 2000
+    def from_method() : int => StaticDot.answer() + answer()
+}
+
+class StaticDotChild : StaticDot {
+    def static own() : int => 5
+}
+
+class StaticDotGrandChild : StaticDotChild {
+    def static answer() : int => 1
+}
+
+class LocalCounter {
+    def static bump() : int => 1000
+}
+
+class RemoteTwin {
+    def static which() : int => 1
+}
+
+class HiddenTwin {
+    def static which() : int => 1
+}
+
+struct StaticDotBox {
+    count : int = 77
+}
+
+struct StaticDotHolder {
+    StaticDotChild : StaticDotBox = StaticDotBox()
+}
+
+typedef StaticDotAlias = StaticDot
+
+def answer(box : StaticDotBox) : int => box.count
+
+def marked(kind : auto(TT); n : int) : int => n + 1
+
+def static_dot_in_generic(v : auto) => StaticDot.add(v, v)
+
+[test(description = "a static method is called through its class name and a dot, with positional, named and piped block arguments, from a method of the class and from a generic")]
+def test_static_method_through_class_name(t : T?) {
+    t |> equal(StaticDot.answer(), 42)
+    t |> equal(StaticDot.answer(), StaticDot`answer())
+    t |> equal(StaticDot.add(1, 2), 3)
+    t |> equal(StaticDot.scaled(), 10)
+    t |> equal(StaticDot.scaled([scale = 5]), 5)
+    t |> equal(StaticDot.scaled(3, scale = 4), 12)
+    t |> equal(StaticDot.scaled(value = 9), 90)
+    let total = StaticDot.sum_to(4) $(i) => i * 2
+    t |> equal(total, 12)
+    t |> equal(StaticDot.twice(4), 8)
+    t |> equal(StaticDot.twice(1.5), 3.0)
+    t |> equal(static_dot_in_generic(2), 4)
+    var obj = new StaticDot()
+    t |> equal(obj->from_method(), 84)
+    unsafe {
+        delete obj
+    }
+}
+
+[test(description = "type<Class>.name(...) calls the static method of the class, with positional and named arguments")]
+def test_static_method_through_type_expression(t : T?) {
+    t |> equal(type<StaticDot>.answer(), 42)
+    t |> equal(type<StaticDot>.add(3, 4), 7)
+    t |> equal(type<StaticDot>.scaled([value = 7]), 70)
+}
+
+[test(description = "a static method called through a derived class name is the one the nearest class up the chain declares")]
+def test_static_method_through_derived_class_name(t : T?) {
+    t |> equal(StaticDotChild.answer(), 42)
+    t |> equal(StaticDotChild.add(5, 6), 11)
+    t |> equal(StaticDotChild.own(), 5)
+    t |> equal(StaticDotGrandChild.answer(), 1)
+    t |> equal(StaticDotGrandChild.own(), 5)
+    t |> equal(StaticDotGrandChild.add(1, 1), 2)
+    t |> equal(StaticDotGrandChild.scaled([scale = 3]), 3)
+}
+
+[test(description = "a typedef of a class calls the static methods of that class with a dot")]
+def test_static_method_through_typedef(t : T?) {
+    t |> equal(StaticDotAlias.answer(), 42)
+    t |> equal(StaticDotAlias.add(2, 3), 5)
+}
+
+[test(description = "a free function that takes the type expression first keeps its meaning: a class name before the dot calls it, and the static method of the same name stays behind its backtick name")]
+def test_free_function_over_a_type_wins_over_static_method(t : T?) {
+    t |> equal(StaticDot.marked(1), 2)
+    t |> equal(type<StaticDot>.marked(1), 2)
+    t |> equal(StaticDot`marked(1), 1001)
+}
+
+[test(description = "a free function whose signature names a later typedef still takes the call through a class name, ahead of the static method of that name")]
+def test_late_typed_free_function_wins_over_static_method(t : T?) {
+    t |> equal(StaticDot.late_marked(1), 3)
+    t |> equal(StaticDot`late_marked(1), 2001)
+}
+
+[test(description = "the address of a static method is taken through its backtick name")]
+def test_static_method_address(t : T?) {
+    let fn = @@StaticDot`answer
+    t |> equal(invoke(fn), 42)
+}
+
+[test(description = "a local variable named as a class wins over the class: the dot calls on the variable, not the static method")]
+def test_variable_named_as_class_wins(t : T?) {
+    let StaticDot = StaticDotBox()
+    t |> equal(StaticDot.answer(), 77)
+}
+
+[test(description = "a name that a with block or a for loop binds once its source type is known is not taken for a class in the passes before that")]
+def test_name_bound_later_is_not_taken_for_a_class(t : T?) {
+    let holder = make_static_dot_holder()
+    with (holder) {
+        t |> equal(StaticDotChild.answer(), 77)
+    }
+    var total = 0
+    for (StaticDotChild in make_static_dot_boxes()) {
+        total += StaticDotChild.answer()
+    }
+    t |> equal(total, 154)
+}
+
+[test(description = "a class of a required module calls its static methods through its name, plain and module-qualified, also beside a class of the same name in this module")]
+def test_static_methods_of_required_module(t : T?) {
+    let first = RemoteCounter.bump()
+    t |> equal(_static_member_helper::RemoteCounter.bump(), first + 1)
+    t |> equal(RemoteCounter.bump([step = 10]), first + 11)
+    t |> equal(_static_member_helper::RemoteTwin.which(), 2)
+}
+
+[test(description = "a private class of a required module does not compete for a class name: the dot calls the class this module declares")]
+def test_private_class_of_required_module_does_not_compete(t : T?) {
+    t |> equal(HiddenTwin.which(), 1)
+}
+
+[test(description = "type<T>.name() in a generic of another module calls the static method of the class it is instanced for, of this module or of that one, a private one of that module included")]
+def test_static_method_through_generic_of_another_module(t : T?) {
+    t |> equal(bump_through(type<LocalCounter>), 1000)
+    let before = RemoteCounter.bump()
+    t |> equal(bump_through(type<RemoteCounter>), before + 1)
+    t |> equal(secret_positional(type<RemoteCounter>), 14)
+    t |> equal(secret_named(type<RemoteCounter>), 21)
+}
+
+def make_static_dot_holder() => StaticDotHolder()
+
+def make_static_dot_boxes() => [StaticDotBox(), StaticDotBox()]
+
+def late_marked(_kind : StaticDot; n : LateStaticInt) : int => n + 2
+
+typedef LateStaticInt = int

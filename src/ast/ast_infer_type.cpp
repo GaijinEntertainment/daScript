@@ -59,6 +59,21 @@ namespace das {
     // in ast_handle of all places, due to reporting fields
     void reportTrait(const TypeDeclPtr &type, const string &prefix, const callable<void(const TypeDeclPtr &, const string &)> &report);
 
+    template <typename Accept>
+    static bool classHasNamedFunction(Structure * klass, const string & methodName, Accept && accept) {
+        if (!klass || !klass->module) return false;
+        string funcName = klass->name + "`" + methodName;
+        uint64_t hName = hash64z(funcName.c_str());
+        for (auto * byName : { &klass->module->functionsByName, &klass->module->genericsByName }) {
+            if (auto kv = byName->find(hName)) {
+                for (auto * fn : kv->second) {
+                    if (fn->classParent == klass && accept(fn)) return true;
+                }
+            }
+        }
+        return false;
+    }
+
     // True if `klass` has any non-generated user-defined function with the given name (mangled
     // as `Klass`methodName`). For methodName == klass->name, this detects user ctors; for any
     // other name, it detects user methods. Used at super(...) / super.method() walk-up sites to
@@ -69,20 +84,57 @@ namespace das {
     // identity check defends against same-named classes in other modules bleeding in via
     // generic instantiation (the in-tree corpus already has multiple `ContextStateAgent`).
     static bool classHasUserNamedFunction(Program *, Structure * klass, const string & methodName) {
-        if (!klass || !klass->module) return false;
-        string funcName = klass->name + "`" + methodName;
-        uint64_t hName = hash64z(funcName.c_str());
-        if (auto kv = klass->module->functionsByName.find(hName)) {
-            for (auto * fn : kv->second) {
-                if (!fn->generated && fn->classParent == klass) return true;
+        return classHasNamedFunction(klass, methodName, [](Function * fn) { return !fn->generated; });
+    }
+
+    static ExprTypeDecl * makeClassTypeExpr(Structure * klass, const LineInfo & at) {
+        auto classType = new TypeDecl(klass);
+        classType->at = at;
+        return new ExprTypeDecl(at, classType);
+    }
+
+    // src/ast/ARCHITECTURE_STATIC_MEMBERS.md#static-member-dot
+    Structure * InferTypes::findStaticMethodOwner(Structure * klass, const string & methodName) const {
+        string unqualified;
+        auto fromModule = getSearchModule(unqualified);
+        for (; klass; klass = klass->parent) {
+            if (!fromModule->isVisibleDirectly(klass->module) && !thisModule->isVisibleDirectly(klass->module)) continue;
+            if (classHasNamedFunction(klass, methodName, [&](Function * fn) {
+                    return fn->isStaticClassMethod && canCallPrivate(fn, fromModule, thisModule); })) {
+                return klass;
             }
         }
-        if (auto kv = klass->module->genericsByName.find(hName)) {
-            for (auto * fn : kv->second) {
-                if (!fn->generated && fn->classParent == klass) return true;
-            }
+        return nullptr;
+    }
+
+    // src/ast/ARCHITECTURE_STATIC_MEMBERS.md#static-member-dot
+    void InferTypes::reportClassMember(Structure * klass, const string & memberName, const LineInfo & at) {
+        if (findStaticClassVariable(klass, memberName)) {
+            error("'" + memberName + "' is a static variable of " + klass->name + ", a class name does not reach it",
+                  "read it as " + klass->name + "`" + memberName, "",
+                  at, CompilationError::cant_get_field);
+        } else if (auto owner = findStaticMethodOwner(klass, memberName)) {
+            error("'" + memberName + "' is a static method of " + owner->name + ", it can only be called",
+                  "its address is @@" + owner->name + "`" + memberName, "",
+                  at, CompilationError::cant_address_function);
+        } else {
+            error("'" + memberName + "' is not a static member of " + klass->name, "", "",
+                  at, CompilationError::lookup_field);
         }
-        return false;
+    }
+
+    // src/ast/ARCHITECTURE_STATIC_MEMBERS.md#static-member-dot
+    void InferTypes::reportClassMethodCall(Structure * klass, const string & methodName, ExprLooksLikeCall * call) {
+        auto owner = findStaticMethodOwner(klass, methodName);
+        if (!owner) {
+            reportClassMember(klass, methodName, call->at);
+            return;
+        }
+        call->name = staticMethodName(owner, methodName);
+        if (inferFunctionCall(call)) {
+            error("static method '" + methodName + "' of " + owner->name + " is hidden by another function of that name", "", "",
+                  call->at, CompilationError::function_not_found);
+        }
     }
 
     CaptureLambda::CaptureLambda(bool cm) : inClassMethod(cm) {}
@@ -1690,19 +1742,35 @@ namespace das {
     }
 
     ExpressionPtr InferTypes::visit(ExprInvoke *expr) {
+        pendingMethodCallee = nullptr;
         if (expr->argumentsFailedToInfer) {
             auto blockT = expr->arguments[0]->type;
-            if ( expr->isInvokeMethod && expr->arguments[0]->rtti_isField() && expr->arguments[1]->rtti_isTypeDecl() ) {
+            if ( expr->isInvokeMethod && expr->arguments[0]->rtti_isField() && expr->arguments[1]->rtti_isTypeDecl()
+                    && static_cast<ExprTypeDecl*>(expr->arguments[1])->typeexpr->isAuto() ) {
                 auto eField = static_cast<ExprField*>(expr->arguments[0]);
                 auto eFVT = eField->value->type;
-                if ( eFVT && !eFVT->isAutoOrAlias() ) {
-                    // arg 1 becomes cast<auto> deref(field.value)
-                    auto pCast = new ExprCast();
-                    pCast->at = expr->at;
-                    pCast->castType = new TypeDecl(Type::autoinfer, pCast->at);
-                    pCast->subexpr = new ExprPtr2Ref(expr->at, eField->value);
-                    pCast->subexpr->alwaysSafe = true;
-                    expr->arguments[1] = pCast;
+                if ( auto klass = findQualifiedClass(eField->value) ) {
+                    eField->value = makeClassTypeExpr(klass, eField->value->at);
+                    reportAstChanged();
+                    return Visitor::visit(expr);
+                } else if ( eFVT && !eFVT->isAutoOrAlias() ) {
+                    if ( eField->value->rtti_isTypeDecl() ) {
+                        if ( eFVT->isStructure() && eFVT->structType->findField(eField->name) ) {
+                            error("'" + eField->name + "' is a member of an instance of " + eFVT->structType->name
+                                    + ", a class name does not call it", "", "",
+                                  expr->at, CompilationError::invalid_invoke_method_syntax);
+                            return Visitor::visit(expr);
+                        }
+                        expr->arguments[1] = eField->value;
+                    } else {
+                        // arg 1 becomes cast<auto> deref(field.value)
+                        auto pCast = new ExprCast();
+                        pCast->at = expr->at;
+                        pCast->castType = new TypeDecl(Type::autoinfer, pCast->at);
+                        pCast->subexpr = new ExprPtr2Ref(expr->at, eField->value);
+                        pCast->subexpr->alwaysSafe = true;
+                        expr->arguments[1] = pCast;
+                    }
                     // arg 0 becomes cast<filed_type>.fieldName
                     eField->value = new ExprTypeDecl(expr->at, new TypeDecl(*eFVT));
                     // and we are done
@@ -1834,6 +1902,11 @@ namespace das {
                                 }
                             }
                         }
+                        if (!allOtherInferred && value->rtti_isTypeDecl()) {
+                            error("can't infer the call of '" + methodName + "', its arguments are not inferred yet", "", "",
+                                  expr->at, CompilationError::not_resolved_yet_method_call);
+                            return Visitor::visit(expr);
+                        }
                         if (!allOtherInferred && program->library.hasFunctionOrGenericNamed(methodName)) {
                             return Visitor::visit(expr);
                         }
@@ -1851,6 +1924,7 @@ namespace das {
                             for (size_t i = 2; i != expr->arguments.size(); ++i) {
                                 newCall->arguments.push_back(expr->arguments[i]);
                             }
+                            const auto pendingMark = pendingCandidateCount;
                             auto fcall = inferFunctionCall(newCall, InferCallError::tryOperator); // we infer it
                             if (fcall != nullptr || newCall->name != callName) {
                                 reportAstChanged();
@@ -1858,14 +1932,32 @@ namespace das {
                             }
                             // lets try static class method (and their parents)
                             if (valueType->baseType == Type::tStructure) {
+                                const bool classReceiver = value->rtti_isTypeDecl();
+                                if (classReceiver) {
+                                    newCall->arguments.erase(newCall->arguments.begin());
+                                }
+                                const auto callArguments = newCall->arguments;
                                 for ( auto st = valueType->structType; st; st = st->parent ) {
-                                     callName = "_::" + st->name + "`" + methodName;
+                                     if (classReceiver && pendingSince(pendingMark)) {
+                                         return Visitor::visit(expr);
+                                     }
+                                     callName = staticMethodName(st, methodName);
                                      newCall->name = callName;
+                                     newCall->arguments = callArguments;
                                      fcall = inferFunctionCall(newCall, InferCallError::tryOperator);
-                                     if ((fcall != nullptr && fcall->isStaticClassMethod) || newCall->name != callName) {
+                                     const bool ofThisClass = !classReceiver || (fcall && fcall->classParent == st);
+                                     if ((fcall != nullptr && fcall->isStaticClassMethod && ofThisClass) || newCall->name != callName) {
                                          reportAstChanged();
                                          return newCall;
                                      }
+                                }
+                                if (classReceiver) {
+                                    if (pendingSince(pendingMark)) {
+                                        return Visitor::visit(expr);
+                                    }
+                                    newCall->arguments = callArguments;
+                                    reportClassMethodCall(valueType->structType, methodName, newCall);
+                                    return Visitor::visit(expr);
                                 }
                             } else if (valueType->baseType == Type::tPointer && valueType->firstType && valueType->firstType->baseType == Type::tStructure) {
                                 auto derefValue = new ExprPtr2Ref(value->at, value);
@@ -4168,7 +4260,21 @@ namespace das {
         expr->type = new TypeDecl(Type::tBool, expr->at);
         return Visitor::visit(expr);
     }
+    void InferTypes::preVisit(ExprInvoke *expr) {
+        Visitor::preVisit(expr);
+        if (expr->isInvokeMethod && !expr->arguments.empty() && expr->arguments[0]->rtti_isField()) {
+            pendingMethodCallee = expr->arguments[0];
+        }
+    }
+    void InferTypes::preVisit(ExprField *expr) {
+        Visitor::preVisit(expr);
+        pendingDotQualifier = expr->value->rtti_isVar() ? expr->value : nullptr;
+    }
     ExpressionPtr InferTypes::visit(ExprField *expr) {
+        const bool isMethodCallee = pendingMethodCallee == expr;
+        if (isMethodCallee) {
+            pendingMethodCallee = nullptr;
+        }
         if (expr->value->rtti_isVar() && !expr->value->type) { // if its a var expression, but it did not infer
             auto var = static_cast<ExprVar *>(expr->value);
             string moduleName, enumName;
@@ -4275,6 +4381,8 @@ namespace das {
                         }
                         error("'" + var->name + "' is ambiguous", tw.str(), "",
                               expr->at, CompilationError::ambiguous_field);
+                    } else if (auto klass = findQualifiedClass(var)) {
+                        reportClassMember(klass, expr->name, expr->at);
                     } else {
                         error("Don't know what '" + var->name + "' is", "", "",
                           expr->at, CompilationError::lookup_field);
@@ -4307,13 +4415,10 @@ namespace das {
                 return Visitor::visit(expr);
             } else if (valT->firstType->isStructure()) {
                 expr->fieldRef = valT->firstType->structType->findFieldRef(expr->name);
-                if (!expr->fieldRef && valT->firstType->structType->hasStaticMembers) {
-                    auto fname = valT->firstType->structType->name + "`" + expr->name;
-                    if (auto pVar = valT->firstType->structType->module->findVariable(fname)) {
-                        if (pVar->static_class_member) {
-                            reportAstChanged();
-                            return new ExprVar(expr->at, fname);
-                        }
+                if (!expr->fieldRef) {
+                    if (auto pVar = findStaticClassVariable(valT->firstType->structType, expr->name)) {
+                        reportAstChanged();
+                        return new ExprVar(expr->at, pVar->name);
                     }
                 }
             } else if (valT->firstType->isHandle()) {
@@ -4370,13 +4475,10 @@ namespace das {
                 expr->type = expr->annotation->makeFieldType(expr->name, valT->constant);
             } else if (valT->isStructure()) {
                 expr->fieldRef = valT->structType->findFieldRef(expr->name);
-                if (!expr->fieldRef && valT->structType->hasStaticMembers) {
-                    auto fname = valT->structType->name + "`" + expr->name;
-                    if (auto pVar = valT->structType->module->findVariable(fname)) {
-                        if (pVar->static_class_member) {
-                            reportAstChanged();
-                            return new ExprVar(expr->at, fname);
-                        }
+                if (!expr->fieldRef) {
+                    if (auto pVar = findStaticClassVariable(valT->structType, expr->name)) {
+                        reportAstChanged();
+                        return new ExprVar(expr->at, pVar->name);
                     }
                 }
             } else if (valT->isGoodTupleType()) {
@@ -4446,6 +4548,12 @@ namespace das {
                 expr->type->constant |= tupleT->constant;
             }
         } else if (!expr->type) {
+            if (valT && valT->isStructure() && expr->value->rtti_isTypeDecl()) {
+                if (!isMethodCallee) {
+                    reportClassMember(valT->structType, expr->name, expr->at);
+                }
+                return Visitor::visit(expr);
+            }
             if (verbose && valT) {
                 MatchingFunctions mf;
                 collectMissingOperators(".`" + expr->name, mf, false);
@@ -4590,6 +4698,8 @@ namespace das {
         return true;
     }
     ExpressionPtr InferTypes::visit(ExprVar *expr) {
+        const bool isDotQualifier = pendingDotQualifier == expr;
+        pendingDotQualifier = nullptr;
         if (expr->variantCase) {
             expr->type = new TypeDecl(Type::tVoid, expr->at);
             return Visitor::visit(expr);
@@ -4674,11 +4784,10 @@ namespace das {
             }
         }
         // static class method accessing static variables
-        if (func && func->isStaticClassMethod && func->classParent->hasStaticMembers) {
-            auto staticVarName = func->classParent->name + "`" + expr->name;
-            if (func->classParent->module->findVariable(staticVarName)) {
+        if (func && func->isStaticClassMethod) {
+            if (auto pVar = findStaticClassVariable(func->classParent, expr->name)) {
                 reportAstChanged();
-                return new ExprVar(expr->at, staticVarName);
+                return new ExprVar(expr->at, pVar->name);
             }
         }
         // global
@@ -4714,7 +4823,7 @@ namespace das {
                     }
                     error("can't access private variable '" + expr->name + "'", "not visible due to privacy:\n" + errs.str(), "",
                           expr->at, CompilationError::invalid_variable_private);
-                } else {
+                } else if (!(isDotQualifier && findQualifiedClass(expr))) {
                     error("can't locate variable '" + expr->name + "'", "", "",
                       expr->at, CompilationError::lookup_variable);
                 }
@@ -6074,6 +6183,13 @@ namespace das {
     }
     ExpressionPtr InferTypes::visit(ExprNamedCall *expr) {
         callDepth--;
+        if (expr->methodCall && !expr->nonNamedArguments.empty()) {
+            if (auto klass = findQualifiedClass(expr->nonNamedArguments[0])) {
+                expr->nonNamedArguments[0] = makeClassTypeExpr(klass, expr->nonNamedArguments[0]->at);
+                reportAstChanged();
+                return Visitor::visit(expr);
+            }
+        }
         if (expr->argumentsFailedToInfer) {
             if (func)
                 func->notInferred();
@@ -6087,6 +6203,7 @@ namespace das {
             return Visitor::visit(expr);
         }
         MatchingFunctions functions, generics;
+        const auto pendingMark = pendingCandidateCount;
         findMatchingFunctionsAndGenerics(functions, generics, expr->name, nonNamedTypes, *expr->arguments, true);
         if (functions.size() > 1) {
             vector<TypeDeclPtr> types;
@@ -6124,6 +6241,21 @@ namespace das {
                     }
                     auto tp = expr->nonNamedArguments[0]->type;
                     auto vSelf = expr->nonNamedArguments[0];
+                    if (vSelf->rtti_isTypeDecl() && tp->isStructure()) {
+                        if (pendingSince(pendingMark)) {
+                            reportPendingSignature(expr->name, expr->at);
+                            return Visitor::visit(expr);
+                        }
+                        if (auto owner = findStaticMethodOwner(tp->structType, expr->name)) {
+                            reportAstChanged();
+                            expr->name = staticMethodName(owner, expr->name);
+                            expr->methodCall = false;
+                            expr->nonNamedArguments.erase(expr->nonNamedArguments.begin());
+                        } else {
+                            reportClassMember(tp->structType, expr->name, expr->at);
+                        }
+                        return Visitor::visit(expr);
+                    }
                     if (tp->isPointer() && tp->firstType) {
                         tp = tp->firstType;
                         vSelf = new ExprPtr2Ref(vSelf->at, vSelf);

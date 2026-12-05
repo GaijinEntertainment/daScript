@@ -167,6 +167,12 @@ class Circle : Shape {
 
 `self` is an implicit pointer in every method; the body is wrapped in `with (self)`.
 
+A static method is called through the class name: `Shape.howMany()`. A derived name finds a
+parent's static method (`Circle.howMany()`). It is an ordinary function named
+``Shape`howMany``: that name calls it too, and ``@@Shape`howMany`` is its address. A static
+field is a global named ``Shape`made``; read it by that name, as `type<Shape>.made`, or through
+an instance. `Shape.made` does not compile.
+
 **Method modifiers**, in fixed order:
 `def [public|private] [static] [override|sealed] [const] name(args) : Ret { ... }`
 

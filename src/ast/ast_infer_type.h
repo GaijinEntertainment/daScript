@@ -352,6 +352,17 @@ namespace das {
 
         ExprWith *hasMatchingWith(const string &fieldName) const;
 
+        // src/ast/ARCHITECTURE_STATIC_MEMBERS.md#static-member-dot
+        Structure *findQualifiedClass(Expression *receiver) const;
+        bool nameMayBindLater(const string &name) const;
+        Structure *findStaticMethodOwner(Structure *klass, const string &methodName) const;
+        Variable *findStaticClassVariable(Structure *klass, const string &memberName) const;
+        string staticMethodName(Structure *owner, const string &methodName) const;
+        void reportClassMember(Structure *klass, const string &memberName, const LineInfo &at);
+        void reportClassMethodCall(Structure *klass, const string &methodName, ExprLooksLikeCall *call);
+        const Expression *pendingDotQualifier = nullptr;
+        const Expression *pendingMethodCallee = nullptr;
+
         ExpressionPtr promoteToProperty(ExprVar *expr, ExpressionPtr right);
         struct PropertyProbe {
             string  fnName;
@@ -472,6 +483,7 @@ namespace das {
         // find call macro
         ExprLooksLikeCall *makeCallMacro(const LineInfo &at, const string &funcName);
         // ExprInvoke
+        virtual void preVisit(ExprInvoke *expr) override;
         virtual ExpressionPtr visit(ExprInvoke *expr) override;
 
         // ExprSetInsert
@@ -548,6 +560,7 @@ namespace das {
 
         LineInfo makeConstAt(ExprField *expr) const;
 
+        virtual void preVisit(ExprField *expr) override;
         virtual ExpressionPtr visit(ExprField *expr) override;
         void collectMissingOperators(const string &opN, MatchingFunctions &mf, bool identicalName);
         virtual ExpressionPtr visit(ExprSafeField *expr) override;

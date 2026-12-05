@@ -636,6 +636,64 @@ namespace das {
         }
         return resT;
     }
+    Variable *InferTypes::findStaticClassVariable(Structure *klass, const string &memberName) const {
+        if (!klass->hasStaticMembers) return nullptr;
+        auto pVar = klass->module->findVariable(klass->name + "`" + memberName);
+        return (pVar && pVar->static_class_member) ? pVar : nullptr;
+    }
+    string InferTypes::staticMethodName(Structure *owner, const string &methodName) const {
+        string scope = "__";
+        if (owner->module != thisModule) {
+            string unqualified;
+            scope = getSearchModule(unqualified)->isVisibleDirectly(owner->module) ? owner->module->name : "_";
+        }
+        return scope + "::" + owner->name + "`" + methodName;
+    }
+    bool InferTypes::nameMayBindLater(const string &name) const {
+        for (auto eW : with) {
+            if (eW->with && (!eW->with->type || eW->with->type->isAliasOrExpr())) return true;
+        }
+        for (auto &scope : loop) {
+            if (!scope->rtti_isFor()) continue;
+            auto eFor = static_cast<ExprFor *>(scope);
+            bool iterates = false, declared = false;
+            for (size_t i = 0, is = eFor->iterators.size(); i != is; ++i) {
+                iterates |= eFor->iterators[i] == name || (i < eFor->iteratorsAka.size() && eFor->iteratorsAka[i] == name);
+            }
+            for (auto &var : eFor->iteratorVariables) {
+                declared |= var->name == name || var->aka == name;
+            }
+            if (iterates && !declared) return true;
+        }
+        return false;
+    }
+    // src/ast/ARCHITECTURE_STATIC_MEMBERS.md#static-member-dot
+    Structure *InferTypes::findQualifiedClass(Expression *receiver) const {
+        if (!receiver->rtti_isVar() || receiver->type) return nullptr;
+        auto var = static_cast<ExprVar *>(receiver);
+        if (var->variable || nameMayBindLater(var->name) || !findMatchingVar(var->name, false).empty()) return nullptr;
+        string moduleName, typeName;
+        splitTypeName(var->name, moduleName, typeName);
+        auto inWhichModule = getSearchModule(moduleName);
+        vector<StructurePtr> classes;
+        vector<TypeDeclPtr> aliases;
+        vector<EnumerationPtr> enums;
+        program->library.foreach ([&](Module *mod) -> bool {
+                if ( inWhichModule->isVisibleDirectly(mod) ) {
+                    program->library.findStructure(classes, mod, typeName, inWhichModule);
+                    program->library.findAlias(aliases, mod, typeName, inWhichModule);
+                    program->library.findEnum(enums, mod, typeName, inWhichModule);
+                }
+                return true; }, moduleName);
+        if (!enums.empty()) return nullptr;
+        for (auto &alias : aliases) {
+            if (!alias->isStructure() || !alias->structType) return nullptr;
+            if (find(classes.begin(), classes.end(), alias->structType) == classes.end()) {
+                classes.push_back(alias->structType);
+            }
+        }
+        return classes.size() == 1 ? classes.back() : nullptr;
+    }
     ExprWith *InferTypes::hasMatchingWith(const string &fieldName) const {
         for (auto it = with.rbegin(), its = with.rend(); it != its; ++it) {
             auto eW = *it;
@@ -651,13 +709,8 @@ namespace das {
                     if (pSt->fieldLookup.find(fieldName) != pSt->fieldLookup.end()) {
                         return eW;
                     }
-                    if (pSt->hasStaticMembers) {
-                        auto fname = pSt->name + "`" + fieldName;
-                        if (auto pVar = pSt->module->findVariable(fname)) {
-                            if (pVar->static_class_member) {
-                                return eW;
-                            }
-                        }
+                    if (findStaticClassVariable(pSt, fieldName)) {
+                        return eW;
                     }
                 }
             }
