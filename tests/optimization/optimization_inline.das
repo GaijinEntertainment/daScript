@@ -16,6 +16,8 @@ require _inline_scope_helper
 require _inline_unoptimized_scope_helper
 require _inline_unsafe_helper
 require _loop_unroll_off_helper
+require _sort_macro_module
+require daslib/cmp
 
 // structural FIRED proof + behavioral safety net for [inline] splicing
 // (src/ast/ast_inline.cpp): every direct call to an [inline] function is replaced
@@ -2057,4 +2059,83 @@ def test_intptr_of_a_call_result_is_spliced_under_safe_index(t : T?) {
     t |> equal(all[0], -1)
     t |> equal(all[1], 7)
     t |> equal(g_cell_calls, 4)
+}
+
+[export]
+def target_sort_literal(var a : array<int>) {
+    sort(a) <| cmp_by(-_)
+}
+
+[export]
+def target_sort_strings(var a : array<string>) {
+    sort(a) <| cmp_by(-_)
+}
+
+[export]
+def target_sort_fixed_array(var a : int[8]) {
+    sort(a) <| cmp_by(-_)
+}
+
+[export, no_jit]
+def target_sort_no_jit(var a : array<int>) {
+    sort(a) <| cmp_by(-_)
+}
+
+[export]
+def target_sort_noinline(var a : array<int>) {
+    sort_noinline(a) <| cmp_by(-_)
+}
+
+[export]
+def target_sort_block_argument(var a : array<int>; cmp : block<(x, y : int) : bool>) {
+    sort(a, cmp)
+}
+
+struct SortOwner {
+    key : int
+    items : array<int>
+}
+
+[export]
+def target_sort_non_pod(var a : array<SortOwner>) {
+    sort(a) <| cmp_by(_.key)
+}
+
+struct SortNamed {
+    key : int
+    name : string
+}
+
+[export]
+def target_sort_copyable_non_pod(var a : array<SortNamed>) {
+    sort(a) <| cmp_by(_.key)
+}
+
+[export]
+def target_sort_rows(var a : array<int[2]>) {
+    sort(a) <| cmp_by(_[0])
+}
+
+[test(description = "in a function the JIT compiles, sort with a block literal over ints, strings or a fixed array is replaced by the das sort spliced into the caller, while a [no_jit] function, sort_noinline, a compare block passed as an argument, an element that is not pod or is a fixed array, and a module that registers a macro keep the call to the runtime's sort; with no JIT every one of them keeps it")]
+def test_sort_inline_under_jit(t : T?) {
+    let jit = jit_enabled()
+    for (nm in ["target_sort_literal", "target_sort_strings", "target_sort_fixed_array"]) {
+        t |> equal(find(body_of(t, nm), "__builtin_sort_") < 0, jit,
+            "{nm}: the runtime's sort is called only with no JIT")
+    }
+    t |> equal(find(body_of(t, "target_sort_literal"), "ctz(") >= 0, jit,
+        "the block partition of the das sort is in the body only under the JIT")
+    let runtime_sorted = fixed_array("target_sort_no_jit", "target_sort_noinline",
+        "target_sort_block_argument", "target_sort_non_pod",
+        "target_sort_copyable_non_pod", "target_sort_rows")
+    for (nm in runtime_sorted) {
+        t |> success(find(body_of(t, nm), "__builtin_sort_") >= 0, "{nm} calls the runtime's sort")
+    }
+    let macro_body = body_of_module(t, "_sort_macro_module", "sort_in_macro_module")
+    t |> success(find(macro_body, "__builtin_sort_") >= 0,
+        "a module that registers a macro calls the runtime's sort")
+    var a <- [3, 1, 2]
+    sort_in_macro_module(a)
+    t |> equal(a[0], 3)
+    t |> equal(a[2], 1)
 }

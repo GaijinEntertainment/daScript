@@ -210,6 +210,7 @@ The BUILTIN module contains core runtime functions available in all daslang prog
 - `sideeffects` - Declares that the function has side effects, preventing the compiler from optimizing away or reordering its calls.
 - `arch` - Binds the function to a section of an architecture document: `[arch(at="<doc>.md#<anchor>")]`, where the path resolves relative to the citing file's folder.
 - `local_only` - Restricts a function to accept only local `make` expressions such as structure initializers and tuple constructors.
+- `builtin_array_sort_noinline` - Internal function annotation of `sort_noinline`: it provides the sorting implementation as `builtin_array_sort` does, and never selects the sort that is compiled into the caller.
 - `macro_function` - Marks a function as part of the macro subsystem, excluding it from the final compiled context unless it is explicitly referenced.
 - `generic` - Forces a function to be treated as generic regardless of its argument types, causing it to be instanced in each calling module.
 - `unsafe_outside_of_for` - Marks a function as unsafe to call outside of a source-level `for` loop, enforcing iterator-context usage.
@@ -337,6 +338,7 @@ The BUILTIN module contains core runtime functions available in all daslang prog
 - `scratch_resize` - resize through the eager path: reserves the exact final size first, so a grow frees the old buffer immediately even under very_safe_context; a shrink never reallocates.
 - `set_scratch` - Marks the container as scratch: the owner promises no interior alias survives a grow, so growth frees the old buffer eagerly even under very_safe_context.
 - `sort` - Sorts a dynamic array in place in ascending order using the default comparison for its element type.
+- `sort_noinline` - Sorts an array in place using `cmp`, like `sort`, and always calls the runtime's sort.
 - `stable_sort` - Sorts a dynamic array in place in ascending order (default `<`), preserving the input order of equal elements (stable sort).
 - `subarray` - Returns a temporary sub-range of the dynamic array `a` defined by the signed range `r`, providing access to elements from `r.x` up to but not including `r.y`.
 - `to_array` - Converts a fixed-size array `a` into a new dynamic array by cloning each element.

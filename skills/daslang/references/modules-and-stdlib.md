@@ -234,7 +234,7 @@ let sub <- a[1..3]                 // subarray
 | `erase` / `erase_if` / `remove_value` / `pop` / `clear` | Remove; `erase(at [, count])` removes by index, `clear` keeps the capacity. |
 | `length` / `long_length` / `capacity` / `empty` / `back` | Query; `back` panics (`back empty array`) when empty. |
 | `find_index` / `find_index_if` / `has_value` | Search; the `find_*` pair returns `-1` when absent. |
-| `sort` / `subarray` / `to_array` / `to_array_move` / `swap` | Order, convert, exchange. |
+| `sort` / `sort_noinline` / `subarray` / `to_array` / `to_array_move` / `swap` | Order, convert, exchange. In a function the JIT compiles, `sort` with a block literal compiles the sort and the block into the caller; `sort_noinline` always calls the runtime's sort. |
 
 `length` returns `int` and panics past 2^31 rather than wrapping. Non-copyable element types need
 `push_clone` or `emplace`, never `push`.

@@ -1,0 +1,1 @@
+Sorts an array in place using ``cmp``, like ``sort``, and always calls the runtime's sort. In a function the JIT compiles, ``sort`` with a block literal compiles the sort and the block into the caller; ``sort_noinline`` never does.

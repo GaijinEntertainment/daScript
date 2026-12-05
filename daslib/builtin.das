@@ -2155,6 +2155,298 @@ def sort(var a : array<auto(TT)> | #; cmp : block<(x, y : TT) : bool>) {
     }
 }
 
+[inline]
+def _builtin_sort_insertion(var data : auto(TT)?; lo, hi : int64; cmp : block<(x, y : TT) : bool>) {
+    unsafe {
+        for (i in range64(lo + 1l, hi + 1l)) {
+            var held = data[i]  // nolint:LINT003 - a let of a pointer cannot be stored back
+            var j = i
+            while (j > lo && invoke(cmp, held, data[j - 1l])) {
+                data[j] = data[j - 1l]
+                j--
+            }
+            data[j] = held
+        }
+    }
+}
+
+[inline]
+def _builtin_sort_sift_down(var data : auto(TT)?; parent, nel : int64;
+                            cmp : block<(x, y : TT) : bool>) {
+    unsafe {
+        return if (2l * parent + 1l >= nel)
+        var held = data[parent]  // nolint:LINT003 - a let of a pointer cannot be stored back
+        var hole = parent
+        while (true) {
+            let left = 2l * hole + 1l
+            break if (left >= nel)
+            var larger = left
+            if (left + 1l < nel && invoke(cmp, data[left], data[left + 1l])) {
+                larger = left + 1l
+            }
+            break if (!invoke(cmp, held, data[larger]))
+            data[hole] = data[larger]
+            hole = larger
+        }
+        data[hole] = held
+    }
+}
+
+[inline]
+def _builtin_sort_heap(var data : auto(TT)?; nel : int64; cmp : block<(x, y : TT) : bool>) {
+    unsafe {
+        var parent = nel / 2l
+        while (parent > 0l) {
+            parent--
+            _builtin_sort_sift_down(data, parent, nel, cmp)
+        }
+        var len = nel
+        while (len > 1l) {
+            swap(data[0], data[len - 1l])
+            _builtin_sort_sift_down(data, 0l, len - 1l, cmp)
+            len--
+        }
+    }
+}
+
+[inline]
+def _builtin_sort_hoare_partition(var data : auto(TT)?; lo, hi : int64;
+                                  cmp : block<(x, y : TT) : bool>) : int64 {
+    unsafe {
+        var i = lo + 1l
+        var j = hi
+        while (true) {
+            while (i <= j && invoke(cmp, data[i], data[lo])) {
+                i++
+            }
+            while (i <= j && invoke(cmp, data[lo], data[j])) {
+                j--
+            }
+            break if (i >= j)
+            swap(data[i], data[j])
+            i++
+            j--
+        }
+        swap(data[lo], data[j])
+        return j
+    }
+}
+
+[inline]
+def _builtin_sort_block_partition(var data : auto(TT)?; lo, hi : int64;
+                                  cmp : block<(x, y : TT) : bool>) : int64 {
+    unsafe {
+        var pivot = data[lo]  // nolint:LINT003 - a let of a pointer cannot be stored back
+        var first = lo + 1l
+        while (first <= hi && !invoke(cmp, pivot, data[first])) {
+            first++
+        }
+        var last = hi
+        if (first < last) {
+            while (invoke(cmp, pivot, data[last])) {
+                break if (last == lo + 1l)
+                last--
+            }
+        }
+        if (first < last) {
+            swap(data[first], data[last])
+            first++
+        }
+        var left_bits = 0ul
+        var right_bits = 0ul
+        while (first + 127l <= last) {
+            if (left_bits == 0ul) {
+                for (j in range64(64l)) {
+                    left_bits |= (invoke(cmp, data[first + j], pivot) ? 0ul : 1ul) << uint64(j)
+                }
+            }
+            if (right_bits == 0ul) {
+                for (j in range64(64l)) {
+                    right_bits |= (invoke(cmp, pivot, data[last - j]) ? 0ul : 1ul) << uint64(j)
+                }
+            }
+            while (left_bits != 0ul && right_bits != 0ul) {
+                swap(data[first + int64(ctz(left_bits))], data[last - int64(ctz(right_bits))])
+                left_bits &= left_bits - 1ul
+                right_bits &= right_bits - 1ul
+            }
+            if (left_bits == 0ul) {
+                first += 64l
+            }
+            if (right_bits == 0ul) {
+                last -= 64l
+            }
+        }
+        let remaining = last - first + 1l
+        var left_size = 64l
+        var right_size = 64l
+        if (left_bits == 0ul && right_bits == 0ul) {
+            left_size = remaining / 2l
+            right_size = remaining - left_size
+        } elif (left_bits == 0ul) {
+            left_size = remaining - 64l
+        } else {
+            right_size = remaining - 64l
+        }
+        if (left_bits == 0ul) {
+            for (j in range64(left_size)) {
+                left_bits |= (invoke(cmp, data[first + j], pivot) ? 0ul : 1ul) << uint64(j)
+            }
+        }
+        if (right_bits == 0ul) {
+            for (j in range64(right_size)) {
+                right_bits |= (invoke(cmp, pivot, data[last - j]) ? 0ul : 1ul) << uint64(j)
+            }
+        }
+        while (left_bits != 0ul && right_bits != 0ul) {
+            swap(data[first + int64(ctz(left_bits))], data[last - int64(ctz(right_bits))])
+            left_bits &= left_bits - 1ul
+            right_bits &= right_bits - 1ul
+        }
+        if (left_bits == 0ul) {
+            first += left_size
+        }
+        if (right_bits == 0ul) {
+            last -= right_size
+        }
+        if (left_bits != 0ul) {
+            while (left_bits != 0ul) {
+                let top = 63l - int64(clz(left_bits))
+                left_bits &= (1ul << uint64(top)) - 1ul
+                if (first + top != last) {
+                    swap(data[first + top], data[last])
+                }
+                last--
+            }
+            first = last + 1l
+        } else {
+            while (right_bits != 0ul) {
+                let top = 63l - int64(clz(right_bits))
+                right_bits &= (1ul << uint64(top)) - 1ul
+                if (last - top != first) {
+                    swap(data[last - top], data[first])
+                }
+                first++
+            }
+        }
+        let pivot_at = first - 1l
+        if (pivot_at != lo) {
+            data[lo] = data[pivot_at]
+        }
+        data[pivot_at] = pivot
+        return pivot_at
+    }
+}
+
+[inline]
+def _builtin_sort_introsort(var data : auto(TT)?; nel : int64; cmp : block<(x, y : TT) : bool>) {
+    if (nel <= 24l) {
+        _builtin_sort_insertion(data, 0l, nel - 1l, cmp)
+        return
+    }
+    unsafe {
+        var max_depth = 0
+        var bits = nel
+        while (bits > 0l) {
+            max_depth += 2
+            bits /= 2l
+        }
+        var stack_lo : int64[64]
+        var stack_hi : int64[64]
+        var stack_depth : int[64]
+        stack_hi[0] = nel - 1l
+        stack_depth[0] = max_depth
+        var sp = 1
+        while (sp > 0) {
+            sp--
+            var lo = stack_lo[sp]
+            var hi = stack_hi[sp]
+            var depth = stack_depth[sp]
+            while (lo < hi) {
+                if (hi - lo < 24l) {
+                    _builtin_sort_insertion(data, lo, hi, cmp)
+                    break
+                }
+                if (depth <= 0) {
+                    _builtin_sort_heap(data + lo, hi - lo + 1l, cmp)
+                    break
+                }
+                depth--
+                let mid = lo + (hi - lo) / 2l
+                if (invoke(cmp, data[mid], data[lo])) {
+                    swap(data[lo], data[mid])
+                }
+                if (invoke(cmp, data[hi], data[lo])) {
+                    swap(data[lo], data[hi])
+                }
+                if (invoke(cmp, data[hi], data[mid])) {
+                    swap(data[mid], data[hi])
+                }
+                swap(data[lo], data[mid])
+                var split = 0l
+                if (hi - lo >= 128l) {
+                    split = _builtin_sort_block_partition(data, lo, hi, cmp)
+                } else {
+                    split = _builtin_sort_hoare_partition(data, lo, hi, cmp)
+                }
+                if (split - lo < hi - split) {
+                    if (split + 1l < hi) {
+                        stack_lo[sp] = split + 1l
+                        stack_hi[sp] = hi
+                        stack_depth[sp] = depth
+                        sp++
+                    }
+                    hi = split - 1l
+                } else {
+                    if (split > lo) {
+                        stack_lo[sp] = lo
+                        stack_hi[sp] = split - 1l
+                        stack_depth[sp] = depth
+                        sp++
+                    }
+                    lo = split + 1l
+                }
+            }
+        }
+    }
+}
+
+[inline]
+def _builtin_sort_inline(var a : array<auto(TT)> | #; cmp : block<(x, y : TT) : bool>) {
+    //! `sort` with `cmp` whose loops and compare are compiled into the
+    //! caller; `sort` with a block literal names it under the JIT.
+    let nel = long_length(a)
+    return if (nel <= 1l)
+    __builtin_array_lock(a)
+    unsafe {
+        _builtin_sort_introsort(addr(a[0]), nel, cmp)
+    }
+    __builtin_array_unlock(a)
+}
+
+[inline]
+def _builtin_sort_inline(var a : auto(TT)[] | #; cmp : block<(x, y : TT) : bool>) {
+    //! `sort` with `cmp` whose loops and compare are compiled into the
+    //! caller; `sort` with a block literal names it under the JIT.
+    unsafe {
+        _builtin_sort_introsort(addr(a[0]), int64(typeinfo dim(a)), cmp)
+    }
+}
+
+[builtin_array_sort_noinline]
+def sort_noinline(var a : auto(TT)[] | #; cmp : block<(x, y : TT) : bool>) {
+    //! `sort` with `cmp` that always calls the runtime's sort; a
+    //! function the JIT compiles gets no copy of the sort.
+    sort(a, cmp)
+}
+
+[builtin_array_sort_noinline]
+def sort_noinline(var a : array<auto(TT)> | #; cmp : block<(x, y : TT) : bool>) {
+    //! `sort` with `cmp` that always calls the runtime's sort; a
+    //! function the JIT compiles gets no copy of the sort.
+    sort(a, cmp)
+}
+
 def stable_sort(var a : array<auto(TT)> | #; cmp : block<(x, y : TT) : bool>) {
     //! Sorts an array in place using `cmp`, preserving the input order of elements that compare equal (stable).
     if (length(a) <= 1) return
