@@ -152,6 +152,7 @@ struct private CudXf {
     land_pushed : int64         //! ... the ones that did, and those of them whose chains retired
     land_done : int64
     free_pushed : int64         //! the window's bundles queued past the depth: every expert already in the ring
+    host_pushed : int64         //! ... and the ones whose kernels read the host's pinned cache in place
 }
 
 let private CXF_DMA_RING = 4   //! DMA fill batches in flight: a layer's a batch
@@ -2204,6 +2205,7 @@ def cud_moe_ffn_xf_open(offs1 : int64 const?; offs3 : int64 const?; offs2 : int6
     g_cxf.land_pushed = 0l
     g_cxf.land_done = 0l
     g_cxf.free_pushed = 0l
+    g_cxf.host_pushed = 0l
     for (pu in g_cxf.push_us) {
         pu = 0.0
     }
@@ -2305,7 +2307,7 @@ def private cxf_push_copy(r, base : int64; pool : CxfPool) {
 }
 
 //! the bundle's three region lists at chunk-local row bases (region after region) and its chunk rows' grid entries into entry `j`
-def private cxf_bundle_lists(r_lo, r_hi : int64; var e : CxfEntry; pool : CxfPool; base_blk : int64[3]) : int64 {
+def private cxf_bundle_lists(r_lo, r_hi : int64; var e : CxfEntry; pool : CxfPool; base_blk : int64[3]; host : bool = false) : int64 {
     let m & = unsafe(g_cxf.m)
     let nb = r_hi - r_lo
     cxf_lists_begin(nb)
@@ -2321,7 +2323,11 @@ def private cxf_bundle_lists(r_lo, r_hi : int64; var e : CxfEntry; pool : CxfPoo
             let b0 = m.offs1[r * 3l + 1l]
             let cnt = m.offs1[r * 3l + 2l]
             let ex = uint(xf_region_expert(m, r, base))
-            if (pooled) {
+            if (host) {   // the host's pinned cache: the expert at its slot of each stack's plane
+                g_cxf_rb1 |> push(int64(g_stream_stacks[m.g * 3].slot_of[ex]) * base_blk[0])
+                g_cxf_rb3 |> push(int64(g_stream_stacks[m.g * 3 + 1].slot_of[ex]) * base_blk[1])
+                g_cxf_rb2 |> push(int64(g_stream_stacks[m.g * 3 + 2].slot_of[ex]) * base_blk[2])
+            } elif (pooled) {
                 let slot = (m.offs1[r * 3l] - g_cxf.pool_l * 3l) / m.ege
                 g_cxf_rb1 |> push(slot * pool.blk[0])
                 g_cxf_rb3 |> push(slot * pool.blk[1])
@@ -2436,14 +2442,55 @@ def private cxf_record_bundle(var e : CxfEntry; rows : int64; nb : int64; first 
 //! MoeGpuFfnXfPushFn: regions [r_lo, r_hi) as one bundle on ring entry `pushed % XF_RING`; without `wait` an entry still in
 //! flight, or CUD_XF_AHEAD bundles already unfinished, answers false and nothing is queued
 [arch(at="../ARCHITECTURE_GPU_VULKAN_STREAM.md#streamed-layer-split")]
-def cud_moe_ffn_xf_push(r_lo, r_hi : int64; wait : bool) : bool {
+def cud_moe_ffn_xf_push(r_lo, r_hi : int64; wait : bool) : bool => cxf_push(r_lo, r_hi, wait, false)
+
+//! MoeGpuFfnXfPushHostFn: the bundle's kernels read its experts off the host's pinned cache in place; false where the meet
+//! has no skip chain, an expert is at no pinned slot of its stacks, or the chain is full
+def cud_moe_ffn_xf_push_host(r_lo, r_hi : int64) : bool {
+    cud_bind()
+    return false if (!g_cxf.m.on || !cxf_host_ok(r_lo, r_hi))
+    return cxf_push(r_lo, r_hi, false, true)
+}
+
+//! the host's pinned cache as group `g`'s kernels bind it: each stack's quant plane and scale plane at their device addresses
+def private cxf_host_planes(g : int) : CxfPool {
+    var pl = CxfPool(on = true)
+    for (k in range(3)) {
+        let ss & = unsafe(g_stream_stacks[g * 3 + k])
+        pl.wq[k] = ss.hwq.aux
+        pl.ws[k] = ss.slen > 0l ? ss.hws.aux : g_cring.ws_none
+    }
+    return pl
+}
+
+//! whether regions [r_lo, r_hi) can run off the host's pinned cache: the ring form under the skip chain, every stack's planes
+//! mapped for the device, every expert at a slot of its own in them
+def private cxf_host_ok(r_lo, r_hi : int64) : bool {
+    let m & = unsafe(g_cxf.m)
+    return false if (!g_cring.on || !cxf_claims() || r_lo < m.npool)
+    for (k in range(3)) {
+        let ss & = unsafe(g_stream_stacks[m.g * 3 + k])
+        return false if (ss.hwq.aux == 0ul || (ss.slen > 0l && ss.hws.aux == 0ul))
+    }
+    let base = g_stream_stacks[m.g * 3].base
+    for (r in range64(r_lo, r_hi)) {
+        let ex = xf_region_expert(m, r, base)
+        for (k in range(3)) {
+            let sl = g_stream_stacks[m.g * 3 + k].slot_of[ex]
+            return false if (sl < 0 || sl >= STREAM_RING_BASE)
+        }
+    }
+    return true
+}
+
+def private cxf_push(r_lo, r_hi : int64; wait, host : bool) : bool {
     cud_bind()
     assert(g_cxf.m.on, "dasLLAMA cuda stream: expert chain push with no window open")
     var m & = unsafe(g_cxf.m)
     let j = int(m.pushed % int64(XF_RING))
     var e & = unsafe(g_cxf.entries[j])
-    var lands = true
-    if (g_cring.on && cxf_claims()) {   // a bundle of ring residents lands nothing: the host takes it back for free, so the depth does not count it
+    var lands = !host
+    if (!host && g_cring.on && cxf_claims()) {   // a bundle of ring residents lands nothing: the host takes it back for free, so the depth does not count it
         lands = false
         let base0 = g_stream_stacks[m.g * 3].base
         for (r in range64(max(r_lo, m.npool), r_hi)) {
@@ -2459,7 +2506,8 @@ def cud_moe_ffn_xf_push(r_lo, r_hi : int64; wait : bool) : bool {
             m.done++
         }
         let ahead = g_cring.on && g_env_gpu.gpu_xf_ahead > 0l ? min(g_env_gpu.gpu_xf_ahead, int64(XF_RING)) : CUD_XF_AHEAD
-        let deep = lands ? g_cxf.land_pushed - g_cxf.land_done >= ahead : m.pushed - m.done >= int64(XF_RING) - 1l
+        //! a host-read bundle is the device's only while it has next to nothing queued: the tail is the host's until the device runs dry
+        let deep = host ? m.pushed - m.done >= max(g_env_gpu.gpu_pf_tail, 1l) : (lands ? g_cxf.land_pushed - g_cxf.land_done >= ahead : m.pushed - m.done >= int64(XF_RING) - 1l)
         return false if (deep || (e.pushed >= 0l && (!cuda_event_ready(e.ev_c) || !cuda_event_ready(e.ev_x))))
     }
     g_cxf.b_lands |> push(lands)
@@ -2474,8 +2522,8 @@ def cud_moe_ffn_xf_push(r_lo, r_hi : int64; wait : bool) : bool {
     }
     let u0 = float(get_time_usec(tp))
     let base = g_stream_stacks[m.g * 3].base
-    let ring = moe_gpu_stream_ring()
-    let ringed = g_cring.on
+    let ring = !host && moe_gpu_stream_ring()
+    let ringed = !host && g_cring.on
     if (ring) {
         cxf_assign_land(r_lo, r_hi)
     } elif (ringed) {
@@ -2486,13 +2534,15 @@ def cud_moe_ffn_xf_push(r_lo, r_hi : int64; wait : bool) : bool {
     if (pooled && !pool.on) {
         panic("dasLLAMA cuda stream: the pool window names layer {g_cxf.pool_l}, which has no pool on this home")
     }
-    for (r in range64(r_lo, r_hi)) {
-        cxf_push_copy(r, base, pool)
+    if (!host) {   //! a host-read bundle copies nothing and waits no copy: its entry's copy event stays as its last chain left it
+        for (r in range64(r_lo, r_hi)) {
+            cxf_push_copy(r, base, pool)
+        }
+        cuda_event_record(e.ev_x, g_cud.copy.stream)
     }
-    cuda_event_record(e.ev_x, g_cud.copy.stream)
     let u1 = float(get_time_usec(tp))
-    let lane = ringed ? cring_planes(m.g) : CxfPool(wq = g_cxf.slots[0].wq, ws = g_cxf.slots[0].ws)
-    let rows = cxf_bundle_lists(r_lo, r_hi, e, pool, cxf_slot_blocks(m.g))
+    let lane = host ? cxf_host_planes(m.g) : (ringed ? cring_planes(m.g) : CxfPool(wq = g_cxf.slots[0].wq, ws = g_cxf.slots[0].ws))
+    let rows = cxf_bundle_lists(r_lo, r_hi, e, pool, cxf_slot_blocks(m.g), host)
     let nb = r_hi - r_lo
     let u2 = float(get_time_usec(tp))
     g_cxf.b_lo |> push(r_lo)
@@ -2509,6 +2559,7 @@ def cud_moe_ffn_xf_push(r_lo, r_hi : int64; wait : bool) : bool {
     } elif (ringed) {
         cring_read_bundle(r_lo, r_hi, j, m.pushed)
     }
+    g_cxf.host_pushed += host ? 1l : 0l
     m.pushed++
     m.experts += nb
     g_cxf.bundles++
@@ -2531,7 +2582,7 @@ def cud_moe_ffn_xf_close {
     g_cxf.pend_bytes = m.npos * m.n * 4l
     g_cxf.windows++
     if (g_env_gpu.gpu_prof) {
-        to_log(LOG_INFO, "cud_xf_experts g{m.g} {m.experts} of {m.nregions} experts in {m.pushed} bundles, {m.nk} rows, {m.exp_bytes * m.experts / 1000000l} MB queued in {get_time_usec(m.t0)} us; pushes: wait {int(g_cxf.push_us[0])} land {int(g_cxf.push_us[1])} lists {int(g_cxf.push_us[2])} record {int(g_cxf.push_us[3])} us, {g_cxf.free_pushed} bundles of residents; record: map {int(g_cxf.rec_us[0])} sched {int(g_cxf.rec_us[1])} claim {int(g_cxf.rec_us[2])} tiles {int(g_cxf.rec_us[3])} combine {int(g_cxf.rec_us[4])} us\n")   // nolint:PERF026,PERF028,LINT019 — gpu_prof-gated report leg
+        to_log(LOG_INFO, "cud_xf_experts g{m.g} {m.experts} of {m.nregions} experts in {m.pushed} bundles, {m.nk} rows, {m.exp_bytes * m.experts / 1000000l} MB queued in {get_time_usec(m.t0)} us; pushes: wait {int(g_cxf.push_us[0])} land {int(g_cxf.push_us[1])} lists {int(g_cxf.push_us[2])} record {int(g_cxf.push_us[3])} us, {g_cxf.free_pushed - g_cxf.host_pushed} bundles of residents, {g_cxf.host_pushed} read off the host; record: map {int(g_cxf.rec_us[0])} sched {int(g_cxf.rec_us[1])} claim {int(g_cxf.rec_us[2])} tiles {int(g_cxf.rec_us[3])} combine {int(g_cxf.rec_us[4])} us\n")   // nolint:PERF026,PERF028,LINT019 — gpu_prof-gated report leg
     }
     m.on = false
 }

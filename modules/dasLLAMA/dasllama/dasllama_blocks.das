@@ -1725,6 +1725,8 @@ struct private MeetPump {
     cap : int64     //! bundles a visit at most
     g : int64       //! the device's next region
     lim : int64     //! ... and the first one it may not claim: the batch's own, the unready, the device limit
+    dl : int64      //! the device limit under a tail: a bundle from it on reads the host's cache, and none straddles it
+    tail : bool
     rows : int64    //! the rows the pump handed over
     pushed : int64  //! ... and the bundles
     @do_not_delete s : Session?   //! the meet's session, read on the calling thread alone
@@ -1736,8 +1738,9 @@ def private moe_meet_pump() {
     var s & = unsafe(*g_meet_pump.s)
     var n = 0l
     while (g_meet_pump.g < g_meet_pump.lim && n < g_meet_pump.cap) {
-        let g_hi = matmul_moe_gpu_ffn_combined_xf_bundle(g_meet_pump.g, g_meet_pump.lim)
-        break if (!matmul_moe_gpu_ffn_combined_xf_push(g_meet_pump.g, g_hi, false))
+        let host = g_meet_pump.tail && g_meet_pump.g >= g_meet_pump.dl
+        let g_hi = matmul_moe_gpu_ffn_combined_xf_bundle(g_meet_pump.g, g_meet_pump.tail && !host ? min(g_meet_pump.lim, g_meet_pump.dl) : g_meet_pump.lim)
+        break if (!(host ? matmul_moe_gpu_ffn_combined_xf_push_host(g_meet_pump.g, g_hi) : matmul_moe_gpu_ffn_combined_xf_push(g_meet_pump.g, g_hi, false)))
         for (r in range64(g_meet_pump.g, g_hi)) {
             s.moe_exp_gpu[int64(s.moe_ord[r].x)] = int8(1)
             g_meet_pump.rows += int64(s.moe_ord[r].y)
@@ -1753,6 +1756,10 @@ def private moe_meet_pump() {
 
 //! the bundles the last meet's host took back off the device's queue
 def moe_prefill_meet_steals : int => length(g_moe_steals)
+
+var private g_moe_steals_landed = 0   //! ... and the ones of them the device had landed experts for: the tail's cost nothing
+
+def moe_prefill_meet_landed_steals : int => g_moe_steals_landed
 
 //! After the join: a bundle the host took back that the device began before the ask crossed is the device's after all - its
 //! experts' weights leave the host's reduce. True where any was, and `s.moe_w_cpu` changed: the caller reduces again
@@ -1809,12 +1816,14 @@ def moe_prefill_meet(t : Model; var s : Session; l, nrows, nreg : int64; f1, f3,
     let dl = dev_limit < 0l ? nreg : dev_limit   //! the device claims no region past it: the pool window's host-only tail
     let host_cap = nrows == 1l ? 1l : RARE_EXPERTS   //! one row an expert: the host takes one at a time, so the device keeps claiming between them
     let pump = nrows > 1l && get_jobque_team_mode() ? g_env_gpu.gpu_pf_pump : 0l
+    let tail = g_env_gpu.gpu_pf_tail != 0l && g_env_gpu.gpu_pf_steal != 0l && dl < nreg   //! the regions past the limit are both sides': the device's bundles there read the host's cache
     var pumped = 0l
     while (true) {
-        var a = min(rare_ready_prefix(t, s, l, g, h + 1l), dl)
+        var a = tail ? rare_ready_prefix(t, s, l, g, h + 1l) : min(rare_ready_prefix(t, s, l, g, h + 1l), dl)
         while (g < a && host_first <= 0l) {
-            let g_hi = matmul_moe_gpu_ffn_combined_xf_bundle(g, a)
-            break if (!matmul_moe_gpu_ffn_combined_xf_push(g, g_hi, false))
+            let host = tail && g >= dl
+            let g_hi = matmul_moe_gpu_ffn_combined_xf_bundle(g, tail && !host ? min(a, dl) : a)
+            break if (!(host ? matmul_moe_gpu_ffn_combined_xf_push_host(g, g_hi) : matmul_moe_gpu_ffn_combined_xf_push(g, g_hi, false)))
             for (r in range64(g, g_hi)) {
                 s.moe_exp_gpu[int64(s.moe_ord[r].x)] = int8(1)
                 gpu_rows += int64(s.moe_ord[r].y)
@@ -1824,7 +1833,7 @@ def moe_prefill_meet(t : Model; var s : Session; l, nrows, nreg : int64; f1, f3,
         }
         break if (g > h)
         if (a == g) {
-            if (g >= dl) {
+            if (g >= dl && !tail) {
                 a = h + 1l
             } else {
                 rare_fetch_expert(t, l, int64(s.moe_ord[g].x))
@@ -1852,7 +1861,9 @@ def moe_prefill_meet(t : Model; var s : Session; l, nrows, nreg : int64; f1, f3,
         if (pump > 0l) {
             g_meet_pump.cap = pump
             g_meet_pump.g = g
-            g_meet_pump.lim = min(rare_ready_prefix(t, s, l, g, lo), dl)
+            g_meet_pump.lim = tail ? rare_ready_prefix(t, s, l, g, lo) : min(rare_ready_prefix(t, s, l, g, lo), dl)
+            g_meet_pump.dl = dl
+            g_meet_pump.tail = tail
             g_meet_pump.rows = 0l
             g_meet_pump.pushed = 0l
             g_meet_pump.s = unsafe(addr(s))
@@ -1874,6 +1885,7 @@ def moe_prefill_meet(t : Model; var s : Session; l, nrows, nreg : int64; f1, f3,
         h = lo - 1l
     }
     g_moe_steals |> clear()
+    g_moe_steals_landed = 0
     var stolen = 0l
     if (g_env_gpu.gpu_pf_steal != 0l) {   // the host's own end is summed: it takes the device's queued bundles from the last one back
         while (true) {
@@ -1889,6 +1901,7 @@ def moe_prefill_meet(t : Model; var s : Session; l, nrows, nreg : int64; f1, f3,
             }
             stolen += b.hi - b.lo
             g_moe_steals |> push(int2(int(b.lo), int(b.hi)))
+            g_moe_steals_landed += tail && b.lo >= dl ? 0 : 1
         }
     }
     g -= stolen

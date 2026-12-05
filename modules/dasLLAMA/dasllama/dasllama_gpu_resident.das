@@ -6715,7 +6715,7 @@ def private rdec_stream_meet(t : Model; var s : Session; l, nrows, nreg : int64;
         moe_routed_rows_reduce(s, nrows, k, dim, true)
     }
     if (g_ring_bal_at >= 0) {
-        rdec_bal_note(float(get_time_usec(t0)), float(get_time_usec(t1)), moe_prefill_meet_steals())
+        rdec_bal_note(float(get_time_usec(t0)), float(get_time_usec(t1)), moe_prefill_meet_landed_steals())
     }
     moe_gpu_stream_ring_release()   //! the window's chains retired at the join: the ring's experts are free
     unsafe {

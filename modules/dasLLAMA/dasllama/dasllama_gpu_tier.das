@@ -2233,6 +2233,21 @@ def private moe_gpu_unset_ffn_xf_stolen(i : int64) : bool => true
 var g_moe_gpu_ffn_xf_steal = @@moe_gpu_unset_ffn_xf_steal
 var g_moe_gpu_ffn_xf_stolen = @@moe_gpu_unset_ffn_xf_stolen
 
+//! the meet's host-read push: regions [r_lo, r_hi) as one bundle whose kernels read the experts off the host's pinned cache
+//! in place - nothing lands. False where the home has no such form, an expert is not at a pinned slot, or the chain is full
+typedef MoeGpuFfnXfPushHostFn = function<(r_lo : int64; r_hi : int64) : bool>
+
+[unused_argument(r_lo, r_hi)]
+def private moe_gpu_unset_ffn_xf_push_host(r_lo, r_hi : int64) : bool => false
+
+var g_moe_gpu_ffn_xf_push_host = @@moe_gpu_unset_ffn_xf_push_host
+
+def public set_moe_gpu_ffn_xf_push_host_hook(push : MoeGpuFfnXfPushHostFn) {
+    g_moe_gpu_ffn_xf_push_host = push
+}
+
+def public matmul_moe_gpu_ffn_combined_xf_push_host(r_lo, r_hi : int64) : bool => invoke(g_moe_gpu_ffn_xf_push_host, r_lo, r_hi)
+
 def public set_moe_gpu_ffn_xf_steal_hooks(steal : MoeGpuFfnXfStealFn; stolen : MoeGpuFfnXfStolenFn) {
     g_moe_gpu_ffn_xf_steal = steal
     g_moe_gpu_ffn_xf_stolen = stolen

@@ -244,6 +244,9 @@ struct public GpuTierEnv {
     @clarg_doc = "1 = on the CUDA home, where a prompt's window planes ride the expert cache ring, they are laid for each prompt call's rows - the least of 128, 256, 512 ... rows that holds the call, up to the full window (DASLLAMA_GPU_PF_ROWS) - and the ring gives up only the bytes that layout takes, by every ring's own share; a short prompt then leaves the ring's experts where they are. 0 = the planes are laid once for the full window and a prompt takes the ring's window ends whole."
     gpu_pf_fit : int64 = 0l
 
+    @clarg_doc = "1 = in a prompt window's meet on the CUDA home, the experts past the device's share (the host's, under DASLLAMA_GPU_PF_BALANCE or the residency split) are a tail both sides work: the host from the far end, the device from the near end once it has room, in bundles whose kernels read the experts off the host's pinned cache in place. Nothing is uploaded for a tail bundle, so the host takes one back for free (DASLLAMA_GPU_PF_STEAL=1, which the tail needs). The value is the bundles the device may have in flight and still be handed a tail bundle: 1 = only with nothing queued. 0 = the device runs nothing past its share."
+    gpu_pf_tail : int64 = 0l
+
     @clarg_doc = "The hot expert pool fills by DMA: a token's miss is copied off its pinned stack into the pool's coldest unpicked slot on the home's copy queue (the Vulkan tier's transfer queue, the CUDA home's copy stream), every miss a step and no host time, so the next token finds it; and a prompt's streamed window serves the pool's hits off their slots first and lands its busiest misses in the pool's free and coldest slots, so the decode behind the prompt starts warm. 0 keeps the host's gather-and-upload fill under its step budget and the window off the pool. The A/B knob."
     gpu_hot_dma : bool = true
 
