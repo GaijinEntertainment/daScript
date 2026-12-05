@@ -886,7 +886,8 @@ namespace das {
         int nW = mThreadCount.load();
         int maxChunks = 0;
         for ( int s = 0; s != numStages; ++s ) maxChunks = das::max(maxChunks, stages[s].numChunks);
-        if ( maxChunks <= 1 || nW == 0 || !getTeamMode() ) {
+        const bool insideSplit = mTeamSplitOpen.load(std::memory_order_acquire) && mTeamSplitOwner == std::this_thread::get_id();
+        if ( maxChunks <= 1 || nW == 0 || !getTeamMode() || insideSplit ) {
             // trivial/off: run the stages in order on the calling thread — same stage semantics
             for ( int s = 0; s != numStages; ++s )
                 for ( int c = 0; c != stages[s].numChunks; ++c ) (*stages[s].work)(c, nW);
@@ -969,6 +970,61 @@ namespace das {
             uint64_t lc = mTeamLastClaimT.load(std::memory_order_relaxed);
             if ( lc ) { mTPlastRel += lc > tp ? lc - tp : 0; mTPlastN++; }
         }
+    }
+
+    void JobQue::teamParallelBegin ( int numChunks, const JobChunk * work ) {
+        int nW = mThreadCount.load();
+        mTeamSplitWork = work;
+        mTeamSplitChunks = numChunks;
+        mTeamSplitInline = numChunks <= 1 || nW == 0 || !getTeamMode();
+        if ( mTeamSplitInline ) return;
+        mTeamDispatchMutex.lock();
+        mTeamSplitOwner = std::this_thread::get_id();
+        mTeamSplitOpen.store(true, std::memory_order_release);
+        mTeamSeq.fetch_add(1, std::memory_order_seq_cst);
+        while ( mTeamInFlight.load(std::memory_order_seq_cst) != 0 ) jobque_spin_relax();
+        mTeamStageCount = 1;
+        mTeamWorkS[0] = work;
+        mTeamRemainingS[0].store(numChunks, std::memory_order_relaxed);
+        mTeamOpS[0].store(uint64_t(uint32_t(numChunks)) << 32, std::memory_order_relaxed);
+        for ( int s = 1; s != MAX_TEAM_STAGES; ++s ) {
+            mTeamOpS[s].store(0, std::memory_order_relaxed);
+        }
+        mTeamSplitSeq = mTeamSeq.fetch_add(1, std::memory_order_seq_cst) + 1;
+        if ( mParkedWorkers.load(std::memory_order_seq_cst) > 0 ) {
+            lock_guard lock(mFifoMutex);
+            mCond.notify_all();
+        }
+    }
+
+    void JobQue::teamParallelEnd () {
+        int nW = mThreadCount.load();
+        const JobChunk * work = mTeamSplitWork;
+        mTeamSplitWork = nullptr;
+        if ( mTeamSplitInline ) {
+            mTeamSplitInline = false;
+            for ( int c = 0; c != mTeamSplitChunks; ++c ) (*work)(c, nW);
+            return;
+        }
+        const bool tracing = mTraceOn.load(std::memory_order_relaxed) != 0;
+        for (;;) {
+            uint64_t claim = mTeamOpS[0].fetch_add(1, std::memory_order_acq_rel);
+            uint32_t c = uint32_t(claim);
+            if ( c >= uint32_t(claim >> 32) ) break;
+            if ( tracing ) {
+                uint64_t c0 = uint64_t(ref_time_ticks());
+                (*work)(int(c), nW);
+                traceEvent(nW, TraceTag::Chunk, c0, uint64_t(ref_time_ticks()), 0, c, mTeamSplitSeq);
+            } else {
+                (*work)(int(c), nW);
+            }
+            mTeamRemainingS[0].fetch_sub(1, std::memory_order_release);
+        }
+        uint64_t w0 = tracing ? uint64_t(ref_time_ticks()) : 0;
+        while ( mTeamRemainingS[0].load(std::memory_order_acquire) != 0 ) jobque_spin_relax();
+        if ( tracing ) traceEvent(nW, TraceTag::StageWait, w0, uint64_t(ref_time_ticks()), 0, 0, mTeamSplitSeq);
+        mTeamSplitOpen.store(false, std::memory_order_release);
+        mTeamDispatchMutex.unlock();
     }
 
     void JobQue::parallel_for ( JobStatus & status, int from, int to, const JobChunk & chunk,

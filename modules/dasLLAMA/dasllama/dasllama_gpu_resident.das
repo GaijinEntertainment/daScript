@@ -6243,10 +6243,12 @@ def private rdec_bal_share(at : int) : float => clamp(float(g_env_gpu.gpu_pf_bal
 def private rdec_bal_note(total_us, join_us : float; steals : int) {
     let meet = total_us - join_us
     let at = g_ring_bal_at
-    if (join_us * 8.0 > meet || steals > 1) {   // the device was late: the host waited for it, or took bundles back
-        g_ring_bal_adj[at] -= 0.05
+    if (steals > 0) {   // the host took bundles back: their landings were for nothing, so the share steps down at once
+        g_ring_bal_adj[at] -= 0.04 * float(min(steals, 4))
+    } elif (join_us * 8.0 > meet) {   // the device was late with what it had begun
+        g_ring_bal_adj[at] -= 0.04
     } elif (join_us * 20.0 < meet) {
-        g_ring_bal_adj[at] += 0.02
+        g_ring_bal_adj[at] += 0.005
     }
     let start = float(g_env_gpu.gpu_pf_balance_start) * 0.01
     g_ring_bal_adj[at] = clamp(g_ring_bal_adj[at], -start, 1.0 - start)

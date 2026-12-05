@@ -235,8 +235,8 @@ struct public GpuTierEnv {
     @clarg_doc = "The bundles of a prompt window's expert chain the CUDA home keeps queued and unfinished before a push is declined, on a cache-ring layer (at most the chain's 16 entries). 0 = 4. A deeper queue hands the device more of a layer before the host's first batch; with DASLLAMA_GPU_PF_STEAL=1 the host takes back what the device does not reach."
     gpu_xf_ahead : int64 = 0l
 
-    @clarg_doc = "The bundles the calling thread hands the device each time it claims a chunk of a host batch in a prompt window's meet on the CUDA home, so the host's lanes and the device run at once; the meet then opens with one bundle and goes straight to the host's first batch. 0 = the device is fed between host batches only."
-    gpu_pf_pump : int64 = 0l
+    @clarg_doc = "1 = in a prompt window's meet on the CUDA home, under a device share (DASLLAMA_GPU_PF_BALANCE or the residency split), the host's whole end - every expert past the share - runs as one batch started on the job queue's lanes alone, and the calling thread chains the device's whole group meanwhile: its bundles of ring residents, then the ones that land experts, each waiting its own landings. The thread joins the batch after, and the host then takes back, several bundles a batch, what the device has not begun (DASLLAMA_GPU_PF_STEAL=1). 0 = the host's batches and the device's bundles alternate on the calling thread."
+    gpu_pf_onego : int64 = 0l
 
     @clarg_doc = "1 = a bundle of a prompt window's expert chain on the CUDA home combines in one kernel launch, a workgroup a window position over that position's rows of the bundle, where it made one launch an expert. The sum's order is the same. 0 = a launch an expert."
     gpu_xf_combine : int64 = 0l
