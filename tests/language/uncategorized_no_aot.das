@@ -272,3 +272,67 @@ def test_fused_node_shapes(t : T?) {
         t |> success(output |> contains("({name}"), "{name} is in the node dump, got:\n{output}")
     }
 }
+
+def unsafe_mark_source(expression : string; method_body : string = "bump() + 1") : string {
+    return [
+        "options gen2",
+        "",
+        "struct Holder \{",
+        "    value : int = 1",
+        "    def bump() : int \{",
+        "        return value_of(self)",
+        "    \}",
+        "    def bump_twice() : int \{",
+        "        return {method_body}",
+        "    \}",
+        "\}",
+        "",
+        "class Maker \{",
+        "    def static make() : int => 2",
+        "\}",
+        "",
+        "def value_of(h : Holder) : int => h.value",
+        "",
+        "def operator +(a, b : Holder) : int => a.value + b.value",
+        "",
+        "def operator [](h : Holder; index : int) : int => h.value + index",
+        "",
+        "[export]",
+        "def main() : int \{",
+        "    var h = Holder()",
+        "    return {expression}",
+        "\}",
+        ""
+    ] |> join("\n")
+}
+
+//! the error text of compiling `source` under the no_unsafe policy,
+//! empty when it compiles
+def no_unsafe_errors(source : string) : string {
+    var errors = ""
+    var inscope access <- make_file_access("")
+    let path = path_join(get_das_root(), "tests/language/_unsafe_mark_fixture.das")
+    set_file_source(access, path, source)
+    using() $(var mg : ModuleGroup) {
+        using() $(var cop : CodeOfPolicies) {
+            cop.threadlock_context = true
+            cop.no_unsafe = true
+            compile_file(path, access, unsafe(addr(mg)), cop) $(ok; _program; issues) {
+                errors = ok ? "" : string(issues)
+            }
+        }
+    }
+    return errors
+}
+
+[test(description = "an unsafe(...) wrap around a call keeps its mark when inference rewrites the call - a dot call into a plain call, a static method through its class, an operator into its function, a call in a method into a method call - so the no_unsafe policy still rejects it", timeout = 1200)]
+def test_unsafe_mark_survives_call_rewrites(t : T?) {
+    t |> equal(no_unsafe_errors(unsafe_mark_source("h.value_of()")), "")
+    let wraps = ["unsafe(h.value_of())", "unsafe(Maker.make())", "unsafe(h + h)", "unsafe(h[1])"]
+    for (wrapped in wraps) {
+        let errors = no_unsafe_errors(unsafe_mark_source(wrapped))
+        t |> success(find(errors, "31012") >= 0, "{wrapped}: {errors}")
+    }
+    let in_method = no_unsafe_errors(unsafe_mark_source("h.bump_twice()", "unsafe(bump()) + 1"))
+    t |> success(find(in_method, "31012") >= 0, "unsafe(bump()) in a method: {in_method}")
+}

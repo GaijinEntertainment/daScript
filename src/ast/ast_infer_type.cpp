@@ -1915,7 +1915,7 @@ namespace das {
                             auto callName = "_::" + methodName;
                             auto newCall = new ExprCall(expr->at, callName);
                             newCall->atEnclosure = expr->atEnclosure;
-                            newCall->alwaysSafe = expr->alwaysSafe;
+                            newCall->genFlags = expr->genFlags;
                             newCall->pipedCallArgument = expr->pipedCallArgument;
                             if (value->rtti_isR2V()) {
                                 value = static_cast<ExprRef2Value*>(value)->subexpr;
@@ -3600,7 +3600,7 @@ namespace das {
         if (!expr->no_promotion && !expr->underClone) {
             const auto pendingMark = pendingCandidateCount;
             if (auto opE = inferGenericOperator("[]", expr->at, expr->subexpr, expr->index)) {
-                opE->alwaysSafe = expr->alwaysSafe;
+                opE->genFlags = expr->genFlags;
                 return opE;
             }
             if (pendingSince(pendingMark)) return Visitor::visit(expr);
@@ -6626,7 +6626,7 @@ namespace das {
                                 for (auto &arg : expr->arguments) {
                                     pInvoke->arguments.push_back(arg->clone());
                                 }
-                                pInvoke->alwaysSafe = expr->alwaysSafe;
+                                pInvoke->genFlags = expr->genFlags;
                                 return pInvoke;
                             } else {
                                 auto invokeExpr = new ExprInvoke(expr->at, expr->name);
@@ -6642,7 +6642,7 @@ namespace das {
                     } else {
                         auto newCall = new ExprCall(expr->at, expr->name);
                         newCall->atEnclosure = expr->atEnclosure;
-                        newCall->alwaysSafe = expr->alwaysSafe;
+                        newCall->genFlags = expr->genFlags;
                         for (size_t i = 0; i != expr->arguments.size(); ++i) {
                             newCall->arguments.push_back(expr->arguments[i]);
                         }
