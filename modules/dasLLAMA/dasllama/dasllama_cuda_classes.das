@@ -5475,6 +5475,50 @@ def public cud_xf_claim(var s : void?; claim, s1, s3, s2, w, bkt : uint64; at : 
     enc_xf_claim(s, fixed_array(claim, s1, s3, s2, w, bkt), pc, 1l)
 }
 
+struct XfCombineArgs {
+    n : uint      //! the row width
+    k : uint      //! the slots a position
+    list : uint   //! the position records' word offset in the row map plane: (first index word, rows) a workgroup
+}
+
+//! a bundle's combine in one launch: a workgroup a window position the bundle reaches, its chunk rows in chunk order added
+//! onto the position's accumulated row under their weights. The row map plane holds the chunk rows' grid entries, then at
+//! `list` a (first index word, rows) pair a workgroup, then the chunk-row indices the pairs name
+[cuda_dispatch(name = "xf_combine", grid = "wgs", params = "wgs : int64")]
+class CuXfCombine {
+    @ssbo @binding = 0 acc_rows : array<float>
+    @ssbo @binding = 1 @readonly slot_w : array<float>
+    @ssbo @binding = 2 @readonly down_rows : array<float>
+    @ssbo @binding = 3 @readonly bkt : array<uint>
+    @kargs pa : XfCombineArgs
+
+    [cuda_kernel(local_size_x = 256, name = "xf_combine_cuda")]
+    def run {
+        let rec = pa.list + gl_WorkGroupID.x * 2u
+        let st = bkt[rec]
+        let cnt = bkt[rec + 1u]
+        let p = bkt[bkt[st]] / pa.k
+        var i = gl_LocalInvocationID.x
+        while (i < pa.n) {
+            var acc = acc_rows[p * pa.n + i]
+            var j = 0u
+            while (j < cnt) {
+                let b = bkt[st + j]
+                acc += slot_w[bkt[b]] * down_rows[b * pa.n + i]
+                j++
+            }
+            acc_rows[p * pa.n + i] = acc
+            i += 256u
+        }
+    }
+}
+
+//! a bundle's one-launch combine behind everything queued on stream `s`: `wgs` positions' records at word `list` of `bkt`
+def public cud_xf_combine(var s : void?; acc, w, ydn, bkt : uint64; n, k, list, wgs : int64) {
+    var pc = XfCombineArgs(n = uint(n), k = uint(k), list = uint(list))
+    enc_xf_combine(s, fixed_array(acc, w, ydn, bkt), pc, wgs)
+}
+
 let private CUD_UP_BYTES = 16_777_216l   //! the staged uploads' block: a routed layer's maps and schedules are about a megabyte
 
 //! a swept window opens and closes the staged uploads (`cud_up`)

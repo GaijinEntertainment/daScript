@@ -147,6 +147,7 @@ struct private CudXf {
     b_at : array<int64>
     stolen : int64              //! the window's bundles the host asked for, counted from the last pushed
     push_us : float[4]          //! the opened window's push time by part: the entry's wait, the landings, the lists, the chain's record
+    rec_us : float[5]           //! ... and the record's own parts: the row map and the gather, the three schedules, the claim, the tiles and the act, the combine
     b_lands : array<bool>       //! the opened window's bundles in push order: whether one landed an expert
     land_pushed : int64         //! ... the ones that did, and those of them whose chains retired
     land_done : int64
@@ -1588,8 +1589,8 @@ def private cxf_entries_make {
         e.ev_c = cuda_event_create_untimed()
         e.ev_x = cuda_event_create_untimed()
         e.ev_s = cuda_event_create_untimed()
-        e.bkt_dev = cxf_dev((cap + TILE_READ_SLACK) * 4l)   // the whole-layer rail's row map carries a tile's read slack past the chunk
-        e.bkt_host = cxf_host((cap + TILE_READ_SLACK) * 4l)
+        e.bkt_dev = cxf_dev((cap * 4l + TILE_READ_SLACK) * 4l)   // the whole-layer rail's row map carries a tile's read slack past the chunk; the one-launch combine's lists ride behind a bundle's rows, three words a row at most
+        e.bkt_host = cxf_host((cap * 4l + TILE_READ_SLACK) * 4l)
         e.rex_dev = cxf_dev(cap * 4l)
         e.rex_host = cxf_host(cap * 4l)
         g_cxf.entries |> emplace(e)
@@ -1796,6 +1797,48 @@ var private @scratch g_cxf_rb2 : array<int64>
 var private @scratch g_cxf_reg : array<int64>
 var private @scratch g_cxf_row0 : array<int64>
 var private @scratch g_cxf_cnt : array<int64>
+
+var private g_cxf_pcur : array<uint>     //! the one-launch combine's cursor a window position: zero between bundles
+var private g_cxf_upos : array<uint>     //! ... and the positions a bundle reaches, in the order its rows reach them
+
+//! the one-launch combine's lists behind entry `e`'s `rows` grid entries: a (first index word, rows) pair a position the
+//! bundle reaches, then each position's chunk rows in chunk order. Returns the positions and the plane's words in all
+def private cxf_pos_lists(var e : CxfEntry; rows, k, npos : int64) : tuple<nu : int64; words : int64> {
+    if (long_length(g_cxf_pcur) < npos) {
+        g_cxf_pcur |> resize(npos)
+    }
+    g_cxf_upos |> clear()
+    unsafe {
+        var gl = reinterpret<uint?>(e.bkt_host)
+        let uk = uint(k)
+        for (b in range64(rows)) {
+            let p = gl[b] / uk
+            if (g_cxf_pcur[p] == 0u) {
+                g_cxf_upos |> push(p)
+            }
+            g_cxf_pcur[p]++
+        }
+        let nu = long_length(g_cxf_upos)
+        var off = uint(rows + nu * 2l)
+        for (u in range64(nu)) {
+            let p = g_cxf_upos[u]
+            let cnt = g_cxf_pcur[p]
+            gl[rows + u * 2l] = off
+            gl[rows + u * 2l + 1l] = cnt
+            g_cxf_pcur[p] = off
+            off += cnt
+        }
+        for (b in range64(rows)) {
+            let p = gl[b] / uk
+            gl[int64(g_cxf_pcur[p])] = uint(b)
+            g_cxf_pcur[p]++
+        }
+        for (p in g_cxf_upos) {
+            g_cxf_pcur[p] = 0u
+        }
+        return (nu = nu, words = int64(off))
+    }
+}
 
 //! the block lists emptied, room for `n` regions (`sched_clip` empties the other three)
 def private cxf_lists_begin(n : int64) {
@@ -2107,6 +2150,9 @@ def cud_moe_ffn_xf_open(offs1 : int64 const?; offs3 : int64 const?; offs2 : int6
     for (pu in g_cxf.push_us) {
         pu = 0.0
     }
+    for (ru in g_cxf.rec_us) {
+        ru = 0.0
+    }
     if (cxf_claims() && g_cxf.claim_host == null) {
         let cm = cuda_mem_alloc_host_mapped(uint64(XF_CLAIM_PAIRS * 8l))
         if (cm.host == null) {
@@ -2278,16 +2324,21 @@ def private cxf_record_bundle(var e : CxfEntry; rows : int64; nb : int64; first 
     if (first) {
         cxf_land_window(m.nk, m.npos, m.n)
     }
-    cud_up(e.bkt_dev, e.bkt_host, rows * 4l)
+    let tr = ref_time_ticks()
+    let one = g_env_gpu.gpu_xf_combine != 0l
+    let pl = one ? cxf_pos_lists(e, rows, m.nk / m.npos, m.npos) : (nu = 0l, words = rows)
+    cud_up(e.bkt_dev, e.bkt_host, pl.words * 4l)
     let k = uint(m.nk / m.npos)
     var pcg = GatherArgs(n = uint(m.n), k = k, r0 = 0u, r1 = uint(rows))
     enc_moe_gather_f16_row_cls(s, fixed_array(cxf_x(), e.bkt_dev, g_cxf.xg), pcg, rows)
     g_cxf_nb[0] = nb
     g_cxf_nb[1] = nb
     g_cxf_nb[2] = nb
+    let t_map = float(get_time_usec(tr))
     let sc1 = cxf_sched(e, 0, m.f1, m.nfe, g_cxf_rb1, g_cxf_row0, g_cxf_cnt, nb)
     let sc3 = cxf_sched(e, 1, m.f3, m.nfe, g_cxf_rb3, g_cxf_row0, g_cxf_cnt, nb)
     let sc2 = cxf_sched(e, 2, m.f2, m.n, g_cxf_rb2, g_cxf_row0, g_cxf_cnt, nb)
+    let t_sched = float(get_time_usec(tr))
     if (cxf_claims()) {   // the bundle's pair, both words zero before its claim kernel is queued
         let at = g_cxf.claim_serial % XF_CLAIM_PAIRS
         g_cxf.claim_serial++
@@ -2298,10 +2349,22 @@ def private cxf_record_bundle(var e : CxfEntry; rows : int64; nb : int64; first 
         g_cxf.b_at |> push(at)
         cud_xf_claim(s, g_cxf.claim_dev, e.sched[0], e.sched[1], e.sched[2], g_cxf.w_dev, e.bkt_dev, at * 2l, rows, nb * 4l, sc1.wgs, sc3.wgs, sc2.wgs)
     }
+    let t_claim = float(get_time_usec(tr))
     cxf_tiles(e, 0, m.f1, wq[0], ws[0], g_cxf.xg, g_cxf.y1, m.n, m.nfe, sc1)
     cxf_tiles(e, 1, m.f3, wq[1], ws[1], g_cxf.xg, g_cxf.y2, m.n, m.nfe, sc3)
     cxf_act(e, rows, m.nfe, m.is_gelu)
     cxf_tiles(e, 2, m.f2, wq[2], ws[2], g_cxf.hf, g_cxf.ydn, m.nfe, m.n, sc2)
+    let t_tiles = float(get_time_usec(tr))
+    g_cxf.rec_us[0] += t_map
+    g_cxf.rec_us[1] += t_sched - t_map
+    g_cxf.rec_us[2] += t_claim - t_sched
+    g_cxf.rec_us[3] += t_tiles - t_claim
+    if (one) {
+        cud_xf_combine(s, g_cxf.acc, g_cxf.w_dev, g_cxf.ydn, e.bkt_dev, m.n, m.nk / m.npos, rows, pl.nu)
+        cuda_event_record(e.ev_c, s)
+        g_cxf.rec_us[4] += float(get_time_usec(tr)) - t_tiles
+        return
+    }
     // the combine a region at a time: a bundle's experts share positions, and the by-row add takes no two rows of one dispatch on one position
     for (i in range64(nb)) {
         let rb = uint(g_cxf_row0[i])
@@ -2310,6 +2373,7 @@ def private cxf_record_bundle(var e : CxfEntry; rows : int64; nb : int64; first 
         enc_combine_row_cls(s, fixed_array(g_cxf.acc, g_cxf.w_dev, g_cxf.ydn, e.bkt_dev), pcc, cnt)
     }
     cuda_event_record(e.ev_c, s)
+    g_cxf.rec_us[4] += float(get_time_usec(tr)) - t_tiles
 }
 
 //! MoeGpuFfnXfPushFn: regions [r_lo, r_hi) as one bundle on ring entry `pushed % XF_RING`; without `wait` an entry still in
@@ -2410,7 +2474,7 @@ def cud_moe_ffn_xf_close {
     g_cxf.pend_bytes = m.npos * m.n * 4l
     g_cxf.windows++
     if (g_env_gpu.gpu_prof) {
-        to_log(LOG_INFO, "cud_xf_experts g{m.g} {m.experts} of {m.nregions} experts in {m.pushed} bundles, {m.nk} rows, {m.exp_bytes * m.experts / 1000000l} MB queued in {get_time_usec(m.t0)} us; pushes: wait {int(g_cxf.push_us[0])} land {int(g_cxf.push_us[1])} lists {int(g_cxf.push_us[2])} record {int(g_cxf.push_us[3])} us, {g_cxf.free_pushed} bundles of residents\n")   // nolint:PERF026,PERF028,LINT019 — gpu_prof-gated report leg
+        to_log(LOG_INFO, "cud_xf_experts g{m.g} {m.experts} of {m.nregions} experts in {m.pushed} bundles, {m.nk} rows, {m.exp_bytes * m.experts / 1000000l} MB queued in {get_time_usec(m.t0)} us; pushes: wait {int(g_cxf.push_us[0])} land {int(g_cxf.push_us[1])} lists {int(g_cxf.push_us[2])} record {int(g_cxf.push_us[3])} us, {g_cxf.free_pushed} bundles of residents; record: map {int(g_cxf.rec_us[0])} sched {int(g_cxf.rec_us[1])} claim {int(g_cxf.rec_us[2])} tiles {int(g_cxf.rec_us[3])} combine {int(g_cxf.rec_us[4])} us\n")   // nolint:PERF026,PERF028,LINT019 — gpu_prof-gated report leg
     }
     m.on = false
 }
