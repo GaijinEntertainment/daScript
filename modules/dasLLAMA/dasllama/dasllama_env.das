@@ -232,6 +232,9 @@ struct public GpuTierEnv {
     @clarg_doc = "1 = a prompt window's meet on the CUDA home lets the host take back bundles the device has queued and not begun: when the host has summed its own end of the list it claims the device's bundles from the last one back, and a claimed bundle's kernels on the device run nothing. 0 = the host waits for the device's queue at the join."
     gpu_pf_steal : int64 = 0l
 
+    @clarg_doc = "The bundles of a prompt window's expert chain the CUDA home keeps queued and unfinished before a push is declined, on a cache-ring layer (at most the chain's 16 entries). 0 = 4. A deeper queue hands the device more of a layer before the host's first batch; with DASLLAMA_GPU_PF_STEAL=1 the host takes back what the device does not reach."
+    gpu_xf_ahead : int64 = 0l
+
     @clarg_doc = "The hot expert pool fills by DMA: a token's miss is copied off its pinned stack into the pool's coldest unpicked slot on the home's copy queue (the Vulkan tier's transfer queue, the CUDA home's copy stream), every miss a step and no host time, so the next token finds it; and a prompt's streamed window serves the pool's hits off their slots first and lands its busiest misses in the pool's free and coldest slots, so the decode behind the prompt starts warm. 0 keeps the host's gather-and-upload fill under its step budget and the window off the pool. The A/B knob."
     gpu_hot_dma : bool = true
 

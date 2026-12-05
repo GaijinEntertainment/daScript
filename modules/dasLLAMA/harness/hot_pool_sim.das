@@ -372,6 +372,7 @@ struct SimRing {
     land_bytes, slide_bytes : int64
     holds, hold_gone : int64
     win_lands, win_found, win_slides, win_bytes : int64
+    pp_total, pp_held : int64                   //! the prompts' picks, and the ones whose expert stood in the ring when their window opened
     adm_ref, adm_ref_picks, adm_drop : int64    //! --land-weight: the experts refused to the host, their picks, the experts dropped for a landing
     meet_picks, meet_dev_picks : int64          //! the shared windows' picks, and the ones of them the device ran
     meet_dev : array<int>   //! the device's expert count of each shared window, in the serving run's order
@@ -1021,6 +1022,10 @@ def sim_layer(var R : SimRing; g : int) {
 //! and the host share it: the device's share of the picked experts lands, the most picked first
 def sim_window_step(var R : SimRing; l : int; ids : array<int>; rows, k : int) {
     sim_hold(R, rows)
+    R.pp_total += int64(rows * k)
+    for (j in range(rows * k)) {
+        R.pp_held += R.run_of[R.g_of_l[l] * R.ne + ids[j]] >= 0 ? 1l : 0l
+    }
     if (g_cfg.prompt_heat) {
         sim_note(R, l, ids, rows * k, rows)
     }
@@ -1158,6 +1163,64 @@ def best_fixed(tr : Trace; R : SimRing) : double {
         served += count[i]
     }
     return double(served) * 100.0lf / double(max(total, 1l))
+}
+
+//! A fixed set of the ring's bytes, the experts ranked by `mode` - 0 decode's picks, 1 the prompts' picks, 2 both, each as
+//! its share of its own total: the percent of decode's picks and of the prompts' picks it holds
+def fixed_cover(tr : Trace; R : SimRing; mode : int) : tuple<dec : double; pr : double> {
+    var cd : array<int64>
+    var cp : array<int64>
+    cd |> resize(tr.layers * tr.ne)
+    cp |> resize(tr.layers * tr.ne)
+    var td = 0l
+    var tp = 0l
+    for (r in tr.recs) {
+        continue if (r.layer < 0)
+        let n = r.rows * tr.k
+        for (j in range(n)) {
+            if (r.rows == 1) {
+                cd[r.layer * tr.ne + r.ids[j]]++
+            } else {
+                cp[r.layer * tr.ne + r.ids[j]]++
+            }
+        }
+        if (r.rows == 1) {
+            td += int64(n)
+        } else {
+            tp += int64(n)
+        }
+    }
+    var key : array<double>
+    key |> resize(tr.layers * tr.ne)
+    for (i in range(tr.layers * tr.ne)) {
+        let d = double(cd[i]) / double(max(td, 1l))
+        let q = double(cp[i]) / double(max(tp, 1l))
+        key[i] = mode == 0 ? d : (mode == 1 ? q : d + q)
+    }
+    var order <- [for (i in range(tr.layers * tr.ne)); i]
+    order |> sort() <| cmp_by(-key[_])
+    var used : array<int64>
+    used |> resize(length(R.lanes) * 3)
+    var sd = 0l
+    var sp = 0l
+    for (i in order) {
+        let g = R.g_of_l[i / tr.ne]
+        let lane = R.lane_of_g[g]
+        var fits = true
+        var need : int64[3]
+        for (k in range(3)) {
+            let u = R.lanes[lane].unit[k]
+            need[k] = (R.qlen[g * 3 + k] + u - 1l) / u * u
+            fits &&= used[lane * 3 + k] + need[k] <= R.lanes[lane].full[k]
+        }
+        continue if (!fits)
+        for (k in range(3)) {
+            used[lane * 3 + k] += need[k]
+        }
+        sd += cd[i]
+        sp += cp[i]
+    }
+    return (dec = double(sd) * 100.0lf / double(max(td, 1l)), pr = double(sp) * 100.0lf / double(max(tp, 1l)))
 }
 
 //! the ring's shape and the trace's future, read for a run
@@ -1410,6 +1473,12 @@ def run_ring(tr : Trace; cfg : Args) : int {
         print("  the window's ends taken by {R.takes} of {R.holds} prompts (a window over {cfg.window_min_rows} rows); the small area {cfg.small_mb} MB\n")
     }
     print("  prompts: {R.holds}, {R.hold_gone / max(R.holds, 1l)} experts leave at a prompt's start; a prompt lands {R.win_lands / max(R.holds, 1l)} experts ({(R.win_bytes / max(R.holds, 1l)) >> 20l} MB) and finds {R.win_found / max(R.holds, 1l)} in the ring; {live} experts in the ring at the end\n")
+    print("  a prompt's picks whose expert stands in the ring when their window opens: {double(R.pp_held) * 100.0lf / double(max(R.pp_total, 1l)):.1f}%\n")
+    for (mode in range(3)) {
+        let fc = fixed_cover(tr, R, mode)
+        let ranked = mode == 0 ? "decode's picks" : (mode == 1 ? "the prompts' picks" : "both")
+        print("  a fixed set of the ring's bytes ranked by {ranked}: holds {fc.dec:.1f}% of decode's picks and {fc.pr:.1f}% of the prompts' picks\n")
+    }
     print("  shared windows: the device ran {double(R.meet_dev_picks) * 100.0lf / double(max(R.meet_picks, 1l)):.1f}% of their picks ({R.meet_dev_picks / max(R.holds, 1l)} of {R.meet_picks / max(R.holds, 1l)} a prompt)\n")
     if (cfg.land_weight >= 0.0) {
         print("  landing rule, weight {cfg.land_weight}: a prompt has {R.adm_ref / max(R.holds, 1l)} experts refused to the host ({R.adm_ref_picks / max(R.holds, 1l)} picks) and drops {R.adm_drop / max(R.holds, 1l)} for its landings\n")
