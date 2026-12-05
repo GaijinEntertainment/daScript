@@ -1,0 +1,1 @@
+Marks the returned value as bracket-free.

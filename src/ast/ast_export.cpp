@@ -441,6 +441,11 @@ namespace das {
         vis.propagateFunctionUse(fun);
     }
 
+    void Program::collectUseLists() {
+        MarkSymbolUse vis(this, true);
+        visit(vis);
+    }
+
     void Program::markSymbolUse(bool builtInSym, bool forceAll, bool initThis, Module * macroModule, TextWriter * logs) {
         clearSymbolUse();
         MarkSymbolUse vis(this, builtInSym);

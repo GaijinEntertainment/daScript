@@ -294,18 +294,27 @@ namespace das {
         if (auto aT = findArgumentOrResultAlias(fptr, name, true, constUnderDim)) {
             return aT;
         }
-        TypeDeclPtr rT = nullptr;
-        thisModule->globals.find_first([&](auto gvar) {
-                if ( auto vT = gvar->type->findAlias(name,false) ) {
-                    rT = vT;
-                    return true;
-                }
-                return false; });
-        if (rT)
-            return rT;
+        for ( auto gvar : globalsThatMayNameAlias() ) {
+            if ( auto vT = gvar->type->findAlias(name,false) ) {
+                return vT;
+            }
+        }
         TypeDeclPtr mtd = program->makeTypeDeclaration(LineInfo(), name,
             moduleScope.empty() ? nullptr : moduleScope.back());
         return (!mtd || mtd->isAlias()) ? nullptr : mtd;
+    }
+    const vector<Variable *> & InferTypes::globalsThatMayNameAlias() const {
+        auto & globals = thisModule->globals.each();
+        if ( aliasGlobalsCount != globals.size() ) {
+            aliasGlobals.clear();
+            for ( auto & gvar : globals ) {
+                if ( gvar->type->computeAliasCache() || gvar->type->isAutoOrAlias() ) {
+                    aliasGlobals.push_back(gvar);
+                }
+            }
+            aliasGlobalsCount = globals.size();
+        }
+        return aliasGlobals;
     }
     TypeDeclPtr InferTypes::findAlias(const string &name, bool *constUnderDim) const {
         if (func) {
@@ -335,15 +344,11 @@ namespace das {
                 return cT;
             }
         }
-        TypeDeclPtr rT = nullptr;
-        thisModule->globals.find_first([&](auto gvar) {
-                if ( auto vT = gvar->type->findAlias(name) ) {
-                    rT = vT;
-                    return true;
-                }
-                return false; });
-        if (rT)
-            return rT;
+        for ( auto gvar : globalsThatMayNameAlias() ) {
+            if ( auto vT = gvar->type->findAlias(name) ) {
+                return vT;
+            }
+        }
         TypeDeclPtr mtd = program->makeTypeDeclaration(LineInfo(), name,
             moduleScope.empty() ? nullptr : moduleScope.back());
         return (!mtd || mtd->isAlias()) ? nullptr : mtd;
@@ -1125,7 +1130,7 @@ namespace das {
         return nullptr;
     }
     bool InferTypes::hasPropertyFunction(const string &propFnName) const {
-        return program->library.hasFunctionOrGenericNamed(propFnName);
+        return namedInLibrary(propFnName);
     }
     ExpressionPtr InferTypes::tryProperty(const PropertyProbe &probe, const LineInfo &at, ExpressionPtr value, ExpressionPtr right) {
         if (right)

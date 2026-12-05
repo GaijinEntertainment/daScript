@@ -1,0 +1,1 @@
+Frees an ``ExprBracketLevels`` made by ``new_bracket_levels``.

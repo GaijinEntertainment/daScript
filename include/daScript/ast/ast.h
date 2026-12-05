@@ -710,14 +710,6 @@ namespace das
             };
             uint32_t    flags = 0;
         };
-        union {
-            struct {
-                bool    topLevel :  1;
-                bool    argLevel : 1;
-                bool    bottomLevel : 1;
-            };
-            uint32_t    printFlags = 0;
-        };
     };
 
     struct ExprLooksLikeCall;
@@ -1266,7 +1258,6 @@ namespace das
         fragile_hash<vector<Function*>>             functionsByName;    // all functions of the same name
         safebox<Function, FunctionPtr>              generics;           // mangled name 2 generic name
         fragile_hash<vector<Function*>>             genericsByName;     // all generics of the same name
-        uint64_t                                    nameGeneration = 0;
         mutable das_insert_only_map<string, ExprCallFactory>    callThis;
         das_insert_only_map<string, unique_ptr<TypeInfoMacro>>  typeInfoMacros;
         das_insert_only_map<uint64_t, uint64_t>             annotationData;
@@ -1431,14 +1422,10 @@ namespace das
         Module* getThisModule() const { return thisModule; }
         void reset();
         void renameModule ( Module * module, const string & newName );
-        bool hasFunctionOrGenericNamed ( const string & name ) const;
     protected:
         vector<Module *>                modules;
         safebox_map<Module *>           moduleLookupByHash;
         Module *                        thisModule = nullptr;
-        mutable das_hash_map<uint64_t, bool>    functionNameCache;
-        mutable uint64_t                functionNameCacheGeneration = 0;
-        mutable size_t                  functionNameCacheModuleCount = 0;
     };
 
     struct DAS_API ModuleGroupUserData {
@@ -1697,11 +1684,12 @@ namespace das
         bool optimizationDeadStores(int32_t round);
         bool optimizationCSE(int32_t round);
         void buildAccessFlags(TextWriter & logs);
-        void astChanged() { accessFlagsValid = false; }
+        void astChanged() { accessFlagsValid = false; sideEffectsValid = false; }
         bool verifyAndFoldContracts();
         bool inScopePodAnalysis(TextWriter & logs);
         void logInScopePodOnce(TextWriter & logs, const LineInfo & at, const string & message);
         void markSymbolUse(bool builtInSym, bool forceAll, bool initThis, Module * macroModule, TextWriter * logs = nullptr);
+        void collectUseLists();
         void markModuleSymbolUse(TextWriter * logs = nullptr);
         void markMacroSymbolUse(TextWriter * logs = nullptr);
         void markExecutableSymbolUse(TextWriter * logs = nullptr);
@@ -1734,7 +1722,6 @@ namespace das
         void visitModulesInOrder(Visitor & vis, bool visitGenerics = false);
         void visitModules(Visitor & vis, bool visitGenerics = false);
         void visit(Visitor & vis, bool visitGenerics = false, bool sortStructures = false);
-        void setPrintFlags();
         void aotCpp ( Context & context, TextWriter & logs, bool cross_platform = false );
         void registerAotCpp ( TextWriter & logs, Context & context, bool headers = true, bool allModules = false );
         void validateAotCpp ( TextWriter & logs, Context & context );
@@ -1840,6 +1827,7 @@ namespace das
         vector<tuple<string,int64_t,uint64_t,bool>> moduleCacheDependencies;
         UpdateAliasMapCallback      updateAliasMapCallback;
         bool                        accessFlagsValid = false;
+        bool                        sideEffectsValid = false;
         bool                        aliasesChecked = false;
     };
 

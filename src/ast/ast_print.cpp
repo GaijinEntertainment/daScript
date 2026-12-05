@@ -4,24 +4,8 @@
 #include "daScript/ast/ast_const_visitor.h"
 #include "daScript/ast/ast_visitor.h"
 
-#if defined(STANDALONE_MODE)
-#include "../das/ast/_standalone_ctx_generated/ast_print.das.h"
-#endif
-
 
 namespace das {
-
-    // print flags are sticky node bits; without a wipe the output of a subtree print depends on
-    // what larger trees the node was printed inside before (describe() must be pure — CSE keys on it).
-    // opts into quote AND assume interiors — everything the Printer below descends into.
-    class ClearPrinterFlags : public Visitor {
-        virtual bool canVisitQuoteSubexpression ( ExprQuote * ) override { return true; }
-        virtual bool canVisitWithAliasSubexpression ( ExprAssume * ) override { return true; }
-        virtual void preVisitExpression ( Expression * expr ) override {
-            Visitor::preVisitExpression(expr);
-            expr->printFlags = 0;
-        }
-    };
 
     // src/ast/ARCHITECTURE_COMPILE_MODULES.md#compile-workers
     struct PrintLevels {
@@ -1495,24 +1479,6 @@ namespace das {
         uint64_t            lastNewLine = -1ul;
         int                 tab = 0;
     };
-
-    void Program::setPrintFlags() {
-#if defined(STANDALONE_MODE)
-        ctx_ast_print::Standalone ctx;
-        ctx.setFlags(this);
-#else
-        ClearPrinterFlags cflags;
-        visit(cflags);
-        SetPrinterFlags pflags;
-        constVisitProgram(pflags, this, false);
-        for ( auto & [expr, lv] : pflags.levels ) {
-            auto node = const_cast<Expression *>(expr);
-            node->topLevel = lv.top;
-            node->argLevel = lv.arg;
-            node->bottomLevel = lv.bottom;
-        }
-#endif
-    }
 
     static void printVisit ( const Expression & expr, ConstVisitor & vis ) { expr.visit(vis); }
     static void printVisit ( const Function & func, ConstVisitor & vis ) { constVisitFunction(vis, &func); }

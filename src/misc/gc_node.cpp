@@ -7,6 +7,7 @@
 #include <stdlib.h>
 
 namespace das {
+    static_assert(sizeof(void *) != 8 || sizeof(gc_node) == 40, "gc_node: 32-bit gc_id packs beside gc_magic");
 
     // installed by the AST layer (ast_gc_report.cpp); see gc_node.h
     DAS_API gc_describe_fn gc_node_describe_hook = nullptr;
@@ -85,7 +86,7 @@ namespace das {
             // gc_magic (with type tag) and gc_id are restored so crashed nodes can be identified.
             // Set DAS_GC_DEBUG=1 to enable, then use DAS_GC_BREAK_ON_ID to find the creator.
             {
-                uint64_t saved_id = node->gc_id;
+                uint32_t saved_id = node->gc_id;
                 node->~gc_node();
 #ifdef _MSC_VER
                 auto sz = _msize(node);
@@ -122,7 +123,7 @@ namespace das {
         while ( node ) {
             atbuf[0] = 0;
             if ( gc_node_describe_hook ) gc_node_describe_hook(node, atbuf, (int)sizeof(atbuf));
-            DAS_FATAL_LOG("  node %p: id=%" PRIu64 " type=%s magic=0x%08x %s\n",
+            DAS_FATAL_LOG("  node %p: id=%" PRIu32 " type=%s magic=0x%08x %s\n",
                 (const void *)node, node->gc_id, node->gc_type_name(), node->gc_magic, atbuf);
             node = node->gc_next;
         }
@@ -151,14 +152,14 @@ namespace das {
     // ---- gc_node ----
 
     gc_node::gc_node() {
-        gc_id = gc_root::gc_next_id.fetch_add(1, std::memory_order_relaxed);
+        gc_id = uint32_t(gc_root::gc_next_id.fetch_add(1, std::memory_order_relaxed));
         gc_check_break(gc_id);
         gc_root::gc_get_active_root()->gc_link(this);
     }
 
     gc_node::gc_node ( const gc_node & ) {
         // New node with new ID, linked to the active root. Does NOT copy list position.
-        gc_id = gc_root::gc_next_id.fetch_add(1, std::memory_order_relaxed);
+        gc_id = uint32_t(gc_root::gc_next_id.fetch_add(1, std::memory_order_relaxed));
         gc_check_break(gc_id);
         gc_root::gc_get_active_root()->gc_link(this);
     }
@@ -225,8 +226,8 @@ namespace das {
             // paths delete TypeDecl. In DAS_GC_DEBUG mode, assert to catch bugs.
 #if DAS_GC_DEBUG
             if ( !gc_owner->gc_collecting ) {
-                DAS_FATAL_LOG("gc_node id=%" PRIu64 " deleted outside of gc_sweep\n", gc_id);
-                DAS_ASSERTF(false, "gc_node id=%" PRIu64 " deleted outside of gc_sweep", gc_id);
+                DAS_FATAL_LOG("gc_node id=%" PRIu32 " deleted outside of gc_sweep\n", gc_id);
+                DAS_ASSERTF(false, "gc_node id=%" PRIu32 " deleted outside of gc_sweep", gc_id);
             }
 #endif
             gc_owner->gc_unlink(this);
@@ -274,11 +275,11 @@ namespace das {
         if ( !gc_is_alive() ) {
             const char * typeName = gc_type_name();
             if ( (gc_magic & 0xFFFF0000u) == GC_MAGIC_SWEPT_PREFIX ) {
-                DAS_FATAL_ERROR("%s id=%" PRIu64 " was already swept (use-after-sweep)", typeName, gc_id);
+                DAS_FATAL_ERROR("%s id=%" PRIu32 " was already swept (use-after-sweep)", typeName, gc_id);
             } else if ( gc_magic == GC_MAGIC_DEAD ) {
-                DAS_FATAL_ERROR("%s id=%" PRIu64 " was already deleted (use-after-free)", typeName, gc_id);
+                DAS_FATAL_ERROR("%s id=%" PRIu32 " was already deleted (use-after-free)", typeName, gc_id);
             } else {
-                DAS_FATAL_ERROR("%s id=%" PRIu64 " has corrupt magic=0x%08x", typeName, gc_id, gc_magic);
+                DAS_FATAL_ERROR("%s id=%" PRIu32 " has corrupt magic=0x%08x", typeName, gc_id, gc_magic);
             }
         }
     }

@@ -49,6 +49,8 @@ namespace das {
 
     protected:
         Structure *currentStructure = nullptr;
+        mutable vector<Variable *> aliasGlobals;
+        mutable size_t aliasGlobalsCount = size_t(-1);
         FunctionPtr func = nullptr;
         VariablePtr globalVar = nullptr;
         vector<VariablePtr> local;
@@ -124,6 +126,37 @@ namespace das {
         mutable uint32_t pendingCandidateCount = 0;
         mutable const Function * pendingCandidate = nullptr;
         das_hash_set<const Function *> pendingGenerics;
+        mutable das_hash_map<uint64_t, vector<Module *>> modulesNaming;
+        template <typename TT>
+        void forEachModuleNaming ( const string & moduleName, uint64_t hFuncName, TT && fn ) const {
+            if ( moduleName!="*" ) {
+                program->library.foreach(fn, moduleName);
+                return;
+            }
+            auto it = modulesNaming.find(hFuncName);
+            if ( it==modulesNaming.end() ) {
+                vector<Module *> mods;
+                program->library.foreach([&]( Module * mod ) -> bool {
+                    if ( mod==thisModule || mod->functionsByName.find(hFuncName) || mod->genericsByName.find(hFuncName) ) mods.push_back(mod);
+                    return true;
+                }, "*");
+                it = modulesNaming.emplace(hFuncName, das::move(mods)).first;
+            }
+            auto mods = it->second;
+            for ( auto mod : mods ) {
+                if ( !fn(mod) ) break;
+            }
+        }
+        bool namedInLibrary ( const string & name ) const {
+            auto hName = hash64z(name.c_str());
+            if ( thisModule->functionsByName.find(hName) || thisModule->genericsByName.find(hName) ) return true;
+            bool found = false;
+            forEachModuleNaming("*", hName, [&]( Module * mod ) -> bool {
+                found = mod!=thisModule;
+                return !found;
+            });
+            return found;
+        }
 
     public:
         vector<FunctionPtr> extraFunctions;
@@ -166,6 +199,7 @@ namespace das {
         // find type alias name, and resolve it to type
         // within current context
         TypeDeclPtr findAlias(const string &name, bool *constUnderDim = nullptr) const;
+        const vector<Variable *> & globalsThatMayNameAlias() const;
 
         // run every visible module's variant macros through visitFn (visitIs/visitAs/visitSafeAs)
         // until one substitutes - the shared dispatch of the three variant-expression visitors

@@ -576,7 +576,7 @@ def private qm_skip_field(rtti_name : string; field_name : string) : bool {
     //! Returns true if the field should be skipped during pattern matching.
 
     if (field_name == "_type" || field_name == "flags" || field_name == "genFlags"
-            || field_name == "printFlags" || field_name == "at"
+            || field_name == "at"
             || field_name == "stackTop" || field_name == "stackVarBottom" || field_name == "stackVarTop"
             || field_name == "annotationDataSid" || field_name == "annotationData"
             || field_name == "maxLabelIndex" || field_name == "refStackTop"

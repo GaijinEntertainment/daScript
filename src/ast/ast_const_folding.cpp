@@ -1814,10 +1814,12 @@ namespace das {
     // program
 
     void Program::checkSideEffects() {
+        if ( sideEffectsValid ) return;
         SetSideEffectVisitor sse;
         visit(sse);
         NoSideEffectVisitor nse(this);
         visit(nse);
+        sideEffectsValid = true;
     }
 
     bool Program::optimizationConstFolding(int32_t round) {

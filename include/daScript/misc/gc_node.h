@@ -43,10 +43,10 @@ namespace das {
     // whatever remains on the thread-local root is garbage and gets swept.
     struct DAS_API gc_node {
         uint32_t    gc_magic = GC_MAGIC_ALIVE_PREFIX;
+        uint32_t    gc_id = 0;
         gc_node *   gc_prev = nullptr;
         gc_node *   gc_next = nullptr;
         gc_root *   gc_owner = nullptr;
-        uint64_t    gc_id = 0;
 
         gc_node();                              // links to thread-local root, assigns gc_id
         gc_node ( const gc_node & );            // new node, new ID, links to thread-local root

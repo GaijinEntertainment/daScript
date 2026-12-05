@@ -1,0 +1,1 @@
+Marks the subexpression of a ``typeinfo`` as bracket-free.
