@@ -223,7 +223,7 @@ struct public GpuTierEnv {
     @clarg_doc = "DASLLAMA_GPU_PF_RING_ROWS: the share of a window's picks, in percent, the ring has to hold for the window to split by residency; under it the window takes the meet."
     gpu_pf_ring_share : int64 = 50l
 
-    @clarg_doc = "DASLLAMA_GPU_PF_RING_ROWS: 1 = a split window balances the two sides - the experts the ring holds are the device's, then a share of the rest, the most picked first, and the host takes the others; the share moves a layer at a time by which side finished last. 0 = the split by DASLLAMA_GPU_PF_RING_SHARE."
+    @clarg_doc = "DASLLAMA_GPU_PF_RING_ROWS: 1 = a split window balances the two sides - the experts the ring holds are the device's, then a share of the rest, the most picked first, and the host takes the others; the share moves a layer at a time by which side finished last. 2 = the share is computed a window from its own rows: the experts beyond the ring's are landed, the most picked first, while the device's time for them - a landing an expert, its kernels a row - stays under a margin of the host's time for what is left, at the host's measured time a row; a take-back lowers the margin, a run of windows with none raises it. 0 = the split by DASLLAMA_GPU_PF_RING_SHARE."
     gpu_pf_balance : int64 = 0l
 
     @clarg_doc = "DASLLAMA_GPU_PF_BALANCE: the share of a window's experts the ring does not hold that the device takes at the start, in percent."

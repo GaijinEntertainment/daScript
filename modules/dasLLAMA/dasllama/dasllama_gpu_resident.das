@@ -6234,6 +6234,15 @@ def private resident_window_pick(t : Model; rkdt : KVDtype; var seq_cap : int64&
 }
 
 var private g_ring_bal_adj : float[16]   //! the balanced split's share, as its move off the start, a window width (log2 rows) each
+var private g_ring_host_us_row : float[16]   //! the host's measured wall time a row of its end, a window width each (0 = not yet measured)
+var private g_ring_margin : float[16]        //! the device's time as a part of the host's that the row-computed split aims under (0 = the start)
+var private g_ring_quiet : int[16]           //! the windows since the last take-back, a width each
+let private RING_HOST_US_ROW = 35.0          //! the host's time a row before a window measured it
+let private RING_DEV_US_ROW = 0.25           //! the device's kernels: a row,
+let private RING_DEV_US_EXPERT = 37.0        //! ... an expert (its share of a bundle's launches),
+let private RING_DEV_US_LAND = 200.0         //! ... and a landed expert's copy on the link
+let private RING_DEV_US_BASE = 300.0         //! ... and a window's chain before its first kernel
+let private RING_MARGIN_START = 0.85
 var private g_ring_bal_at = -1           //! the width bucket of the window being split in balance, -1 = none
 
 def private rdec_bal_share(at : int) : float => clamp(float(g_env_gpu.gpu_pf_balance_start) * 0.01 + g_ring_bal_adj[at], 0.0, 1.0)
@@ -6243,6 +6252,25 @@ def private rdec_bal_share(at : int) : float => clamp(float(g_env_gpu.gpu_pf_bal
 def private rdec_bal_note(total_us, join_us : float; steals : int) {
     let meet = total_us - join_us
     let at = g_ring_bal_at
+    if (g_moe_meet_host_rows >= 16l && g_moe_meet_host_us > 0l) {   // the host's end as its lanes ran it: the rate the next split of this width counts on
+        let rate = float(g_moe_meet_host_us) / float(g_moe_meet_host_rows)
+        g_ring_host_us_row[at] = g_ring_host_us_row[at] > 0.0 ? g_ring_host_us_row[at] * 0.8 + rate * 0.2 : rate
+    }
+    if (g_env_gpu.gpu_pf_balance == 2l) {
+        if (g_ring_margin[at] <= 0.0) {
+            g_ring_margin[at] = RING_MARGIN_START
+        }
+        if (steals > 0 || join_us * 8.0 > meet) {   // the device was late: a take-back, or the host waited for what it had begun
+            g_ring_margin[at] = max(g_ring_margin[at] - 0.05, 0.4)
+            g_ring_quiet[at] = 0
+        } else {
+            g_ring_quiet[at]++
+            if (g_ring_quiet[at] % 48 == 0) {   // a layer stack's worth of windows with none: the device may take a little more
+                g_ring_margin[at] = min(g_ring_margin[at] + 0.02, 0.95)
+            }
+        }
+        return
+    }
     if (steals > 0) {   // the host took bundles back: their landings were for nothing, so the share steps down at once
         g_ring_bal_adj[at] -= 0.04 * float(min(steals, 4))
     } elif (join_us * 8.0 > meet) {   // the device was late with what it had begun
@@ -6305,6 +6333,26 @@ def private rdec_ring_split(t : Model; var s : Session; l, nrows : int64; f1 : i
             at++
         }
         g_ring_bal_at = at
+        if (g_env_gpu.gpu_pf_balance == 2l) {   // by the window's own rows: land while the device's time stays under the margin of the host's
+            let rc = g_ring_host_us_row[at] > 0.0 ? g_ring_host_us_row[at] : RING_HOST_US_ROW
+            let margin = g_ring_margin[at] > 0.0 ? g_ring_margin[at] : RING_MARGIN_START
+            var td = RING_DEV_US_BASE + float(n) * RING_DEV_US_EXPERT + float(held_rows) * RING_DEV_US_ROW
+            var tc = float(all_rows - held_rows) * rc
+            var take = 0
+            for (oe in g_ring_split_rest) {
+                let rows = float(oe.y)
+                let td2 = td + RING_DEV_US_LAND + RING_DEV_US_EXPERT + rows * RING_DEV_US_ROW
+                let tc2 = tc - rows * rc
+                break if (td2 > margin * tc2)
+                td = td2
+                tc = tc2
+                take++
+            }
+            if (g_env_gpu.gpu_prof) {
+                to_log(LOG_INFO, "rdec_bal l{l}: the device takes {n + take} of {nreg} experts, {take} landed: its time {int(td)} us under {margin} of the host's {int(tc)} us at {rc} us a row\n")   // nolint:PERF026,PERF028 - the profile flag's report leg
+            }
+            return int64(n + take)
+        }
         let dev = n + int(rdec_bal_share(at) * float(nreg - n) + 0.5)
         if (g_env_gpu.gpu_prof) {
             to_log(LOG_INFO, "rdec_bal l{l}: the device takes {dev} of {nreg} experts, share {rdec_bal_share(at)}\n")   // nolint:PERF026,PERF028 - the profile flag's report leg

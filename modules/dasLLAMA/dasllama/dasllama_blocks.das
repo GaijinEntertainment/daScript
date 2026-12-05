@@ -1304,7 +1304,7 @@ struct private RareLaneP {
 }
 
 let private RARE_HIST_N = 6l   //! 1, 2, 3, 4-7, 8-15, 16+ rows a run
-let private RARE_LANE_STATS = RARE_HIST_N * 2l + 2l   //! a lane's stats: the histogram's (runs, us) pairs, the rows its device-plane cores served, their us
+let private RARE_LANE_STATS = RARE_HIST_N * 2l + 3l   //! a lane's stats: the histogram's (runs, us) pairs, the rows its device-plane cores served, their us, and the us from the dispatch's start to the lane's last chunk's end
 
 var g_rare_dev_rows = 0l   //! the rows the rare rail read off the device planes, every layer and window (the matrix's witness)
 
@@ -1784,6 +1784,8 @@ def moe_prefill_meet(t : Model; var s : Session; l, nrows, nreg : int64; f1, f3,
     var host_first = min(moe_meet_host_first(), nreg)
     let dl = dev_limit < 0l ? nreg : dev_limit   //! the device claims no region past it: the pool window's host-only tail
     let host_cap = nrows == 1l ? 1l : RARE_EXPERTS   //! one row an expert: the host takes one at a time, so the device keeps claiming between them
+    g_moe_meet_host_us = 0l
+    g_moe_meet_host_rows = 0l
     let tail = g_env_gpu.gpu_pf_tail != 0l && g_env_gpu.gpu_pf_steal != 0l && dl < nreg   //! the regions past the limit are both sides': the device's bundles there read the host's cache
     if (g_env_gpu.gpu_pf_onego != 0l && nrows > 1l && dl < nreg && host_first <= 0l && !tail) {
         //! the host's whole end is one batch on the lanes, begun before the first bundle is chained; this thread chains the
@@ -1808,6 +1810,8 @@ def moe_prefill_meet(t : Model; var s : Session; l, nrows, nreg : int64; f1, f3,
         trace_marker("chained", int(g))
         let chain_us = get_time_usec(tb)
         moe_prefill_rare_rows_end(l, batch)
+        g_moe_meet_host_us = g_moe_rare_wall_us
+        g_moe_meet_host_rows = rows
         trace_marker("host done", int(rows))
         if (g_env_gpu.gpu_prof) {
             to_log(LOG_INFO, "rdec_onego l{l}: the host's end {nreg - dl} experts {rows} rows in {get_time_usec(tb)} us, the device's {dl} experts chained in {chain_us} us\n")   // nolint:PERF026,PERF028,LINT019 - gpu_prof-gated report leg
@@ -1944,6 +1948,7 @@ var private @scratch g_rare_pp : array<int64>
 struct private RareRun {
     np : int64
     jobs : int
+    t0 : int64   //! the dispatch's start, in ticks: a lane stamps its last chunk's end against it
     dim, nfe, ege : int64
     xs_stride, xbs_stride, hs_stride, hbs_stride : int64
     we1, we3, we2 : int64
@@ -2029,7 +2034,7 @@ def private rare_rows_prep(t : Model; var s : Session; l, lo, hi : int64) : Rare
         let bkt = addr<int64 const?>(s.moe_bkt[0])
         let nl = get_dispatch_lanes()
         let jobs = nl * clamp(int(np) / nl, 1, rail_jobs() / nl)   //! whole waves of the lanes, a pair a job at the least
-        return RareRun(np = np, jobs = jobs, dim = dim, nfe = nfe, ege = ege, xs_stride = xs_stride, xbs_stride = xbs_stride,
+        return RareRun(np = np, jobs = jobs, t0 = ref_time_ticks(), dim = dim, nfe = nfe, ege = ege, xs_stride = xs_stride, xbs_stride = xbs_stride,
             hs_stride = hs_stride, hbs_stride = hbs_stride, we1 = we1, we3 = we3, we2 = we2, batched = batched, biased = biased, vec = vec,
             is_gelu = is_gelu, is_oai = is_oai, dn_sb = dn_sb, p1 = p1, p3 = p3, p2 = p2, lanes = lanes, pe = pe, pb = pb, pp = pp, bkt = bkt,
             xq0 = xq0, xs0 = xs0, xbs0 = xbs0, b1 = b1, b3 = b3, b2 = b2, gu = gu, gu2 = gu2, dq = dq, ds = ds, dbs = dbs, dn = dn, eout = eout)
@@ -2152,10 +2157,20 @@ def private rare_lane(var ra : RareRun; slot, jb, je : int) {   // nolint:STYLE0
             j = run_end
         }
     }
+    unsafe {
+        lanes[slot].hist[RARE_HIST_N * 2l + 2l] = int64(get_time_usec(ra.t0))
+    }
 }
+
+var g_moe_rare_wall_us = 0l   //! the last rare-rail dispatch's wall time, its start to its last lane's last chunk, and its pairs
+var g_moe_rare_wall_rows = 0l
 
 //! a rare-rail dispatch is over: its lanes' device-plane rows counted, and under the profile flag its run histogram said
 def private rare_rows_report(l : int64) {
+    g_moe_rare_wall_us = 0l
+    for (i in range64(long_length(g_rare_hist) / RARE_LANE_STATS)) {
+        g_moe_rare_wall_us = max(g_moe_rare_wall_us, g_rare_hist[i * RARE_LANE_STATS + RARE_HIST_N * 2l + 2l])
+    }
     for (i in range64(long_length(g_rare_hist) / RARE_LANE_STATS)) {
         g_rare_dev_rows += g_rare_hist[i * RARE_LANE_STATS + RARE_HIST_N * 2l]
     }
@@ -2189,6 +2204,7 @@ def private moe_prefill_rare_rows(t : Model; var s : Session; l, lo, hi : int64)
     }
     prof_add("rare_onepass", ts)
     rare_rows_report(l)
+    g_moe_rare_wall_rows = ra.np
 }
 
 //! regions [lo, hi] started on the job queue's lanes alone: the call returns with them at work, and the calling thread is
@@ -2208,6 +2224,9 @@ def private moe_prefill_rare_rows_end(l : int64; batch : void?) {
     team_parallel_for_end(batch)
     rare_rows_report(l)
 }
+
+var g_moe_meet_host_us = 0l     //! the last meet's one-go host batch: its lanes' wall time and its rows (0 where the meet ran none)
+var g_moe_meet_host_rows = 0l
 
 //! one expert's chain over its bucket rows - the gather, gate and up, the act, the requant, down - parked into s.moe_eout at the rows' slots
 def moe_prefill_expert_chain(t : Model; var s : Session; l, e : int64; moe_kform : bool) {
