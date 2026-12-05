@@ -1149,7 +1149,9 @@ def fmt_space_after_cast_type(var ctx : FormatterCtx) {
             if (type_after_keyword |> find_index(ctx.tokens[i].str) >= 0) {
                 for (j in range(i + 2, length(ctx.tokens))) {
                     if (!ctx.tokens[j].isInType && ctx.tokens[j].tokenType != TokenType.COMMENT) {
-                        if (!eq(ctx, j, ".")) {
+                        if (eq(ctx, j, ".", "?.", "!.", "!?.")) {
+                            ctx |> remove_space_before(j)
+                        } else {
                             ctx |> add_space_before(j)
                         }
                         break

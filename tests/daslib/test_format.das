@@ -154,4 +154,10 @@ def test_member_of_a_type_expression_stays_glued(t : T?) {
     t |> equal(format_source_string(source), source)
     let glued = replace(source, "cast<int> v", "cast<int>v")
     t |> equal(format_source_string(glued), source)
+    let spaced = replace(source, "type<Foo>.count", "type<Foo> .count")
+    t |> equal(format_source_string(spaced), source)
+    for (access in ["?.", "!.", "!?."]) {
+        let other = replace(source, "type<Foo>.count", "type<Foo>{access}count")
+        t |> equal(format_source_string(other), other, access)
+    }
 }
