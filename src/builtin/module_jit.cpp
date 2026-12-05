@@ -729,6 +729,8 @@ namespace das {
                 SideEffects::none, "das_get_jit_das_to_env");
             addExternInline<DAS_BIND_FUN(das_get_jit_try_recover)>(*this, lib, "get_jit_try_recover",
                 SideEffects::none, "das_get_jit_try_recover");
+            addExternInline<DAS_BIND_FUN(jit_seh_memory_manager)>(*this, lib, "jit_seh_memory_manager",
+                SideEffects::modifyExternal, "jit_seh_memory_manager");
             addExternInline<DAS_BIND_FUN(das_get_jit_ad_by_sid)>(*this, lib, "get_jit_ad_by_sid",
                 SideEffects::none, "das_get_jit_ad_by_sid");
             addExternInline<DAS_BIND_FUN(das_get_jit_debug)>(*this, lib, "get_jit_debug",

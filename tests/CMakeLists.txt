@@ -129,6 +129,12 @@ if(NOT DAS_TOOLS_DISABLED)
             WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
             COMMENT "Running tests (JIT, isolated retry)"
         )
+        add_das_target(run_tests_jit_in_memory
+            COMMAND $<TARGET_FILE:daslang> ${_DAS_DASTEST} -jit -- --jit-opt-level=0 --policy jit_dll_mode=false --color --failures-only --test ${_DAS_TEST_DIR}/language --test ${_DAS_TEST_DIR}/jit_tests --cache-dir ${DAS_TEST_CACHE_DIR} --timeout ${DAS_TEST_JIT_TIMEOUT}
+            DEPENDS ${_DAS_TEST_HOSTS}
+            WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+            COMMENT "Running tests (JIT in memory, -O0)"
+        )
     endif()
 
     # tests/watchdog waits on supervised children for minutes, so the sweeps skip the folder
