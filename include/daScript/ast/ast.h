@@ -1684,7 +1684,7 @@ namespace das
         bool optimizationDeadStores(int32_t round);
         bool optimizationCSE(int32_t round);
         void buildAccessFlags(TextWriter & logs);
-        void astChanged() { accessFlagsValid = false; }
+        void astChanged() { accessFlagsValid = false; sideEffectsValid = false; }
         bool verifyAndFoldContracts();
         bool inScopePodAnalysis(TextWriter & logs);
         void logInScopePodOnce(TextWriter & logs, const LineInfo & at, const string & message);
@@ -1826,6 +1826,7 @@ namespace das
         vector<tuple<string,int64_t,uint64_t,bool>> moduleCacheDependencies;
         UpdateAliasMapCallback      updateAliasMapCallback;
         bool                        accessFlagsValid = false;
+        bool                        sideEffectsValid = false;
         bool                        aliasesChecked = false;
     };
 
