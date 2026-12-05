@@ -86,6 +86,9 @@ struct public EngineEnv {
     @clarg_doc = "The jobs a worker lane one pass of the host's routed sum hands the job queue (the gate, up and down passes over the experts the device does not hold): 1 = a job a lane, so a pass ends with its slowest lane; more cuts the rows finer and lets the lanes claim them as they free."
     moe_rail_jobs : int64 = 4l
 
+    @clarg_doc = "The host's routed sum over the experts the device does not hold runs its gate, up, activation with requant, and down as one staged dispatch a layer - the lanes' copies of the work are made once, where three dispatches make them three times; 0 = a dispatch a pass, the same-build A/B."
+    moe_rail_staged : int64 = 1l
+
     @clarg_doc = "How an IQ3_S weight is served: grid = the disk form (the 3.44-bit grid planes, decoded by a gather), lut = the iq3s4 form (a 4-bit codebook index a superblock, decoded by the LUT kernels - exact, 17% more bytes, the CPU decode several times faster), auto = lut on the CPU rails and the Vulkan tier, grid under the Metal tier (every home serves both forms at every site)."
     iq3s_serve : string = "auto"
 

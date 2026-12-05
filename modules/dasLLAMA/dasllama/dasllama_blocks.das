@@ -1435,16 +1435,123 @@ def rare_expert_slot_copy(t : Model; f : KqFmt; n, rows, base, eoff : int64; @sc
     return true
 }
 
+//! the jobs a rail pass hands the lanes (DASLLAMA_MOE_RAIL_JOBS a lane)
+def private rail_jobs : int => get_dispatch_lanes() * clamp(int(g_env_engine.moe_rail_jobs), 1, 16)
+
+//! a rail pass's split of `nreg` regions of `d` rows over `jobs` jobs: the rows a chunk (whole eights, two work items a job at
+//! least) and the chunks a region
+def private rail_split(nreg, d : int64; jobs : int) : tuple<rows8 : int64; nchunks : int64> {
+    let nch = clamp((2l * int64(jobs) + nreg - 1l) / nreg, 1l, d / 8l)
+    let rows = (d + nch - 1l) / nch
+    let rows8 = (rows + 7l) / 8l * 8l
+    return (rows8 = rows8, nchunks = (d + rows8 - 1l) / rows8)
+}
+
+var private g_rail_stages : array<int3>
+
+//! the one-row rail's passes over the first `k` picks as ONE team dispatch of four stages - the gate, the up, the activation
+//! with the hidden rows' requant (one job), the down - so the lanes' copies of the work are made once a layer. A stage reads
+//! the session's rows through its pointer where it runs: the requant's rows are the down's feed
+def private rail_staged(t : Model; var s : Session; l, k : int64; p1, p3, p2 : RarePlane; f1, f3, f2 : KqFmt) {
+    let c = t.config
+    let dim = c.dim
+    let nfe = c.n_ff_exp
+    let ege = expert_elems(c)
+    let jobs = rail_jobs()
+    let gu = rail_split(k, nfe, jobs)
+    let dn = rail_split(k, dim, jobs)
+    g_rail_stages |> resize(4)
+    g_rail_stages[0] = int3(0, int(k * gu.nchunks), jobs)
+    g_rail_stages[1] = int3(0, int(k * gu.nchunks), jobs)
+    g_rail_stages[2] = int3(0, 1, 1)
+    g_rail_stages[3] = int3(0, int(k * dn.nchunks), jobs)
+    var w1, w3, w2 : int64[RDEC_RAIL_PICKS]
+    for (j in range64(k)) {
+        w1[j] = t.we1_offs[l] + s.moe_idx[j] * ege
+        w3[j] = t.we3_offs[l] + s.moe_idx[j] * ege
+        w2[j] = t.we2_offs[l] + s.moe_idx[j] * ege
+    }
+    unsafe {
+        let tp = addr(t)
+        var sp = addr(s)
+        let pp1 = addr(p1)
+        let pp3 = addr(p3)
+        let pp2 = addr(p2)
+        let wp1 = addr<int64 const?>(w1[0])
+        let wp3 = addr<int64 const?>(w3[0])
+        let wp2 = addr<int64 const?>(w2[0])
+        let sb1 = kq_sb(f1)
+        let sb3 = kq_sb(f3)
+        let sb2 = kq_sb(f2)
+        let gu_rows8 = gu.rows8
+        let gu_n = gu.nchunks
+        let dn_rows8 = dn.rows8
+        let dn_n = dn.nchunks
+        let act = c.ffn_act
+        let bias = c.moe_exps_bias
+        let vec = get_act_vec()
+        team_parallel_stages(g_rail_stages) <| @(stage : int; jb : int; je : int) {
+            unsafe {
+                var S & = *sp
+                if (stage < 2) {
+                    let sb = stage == 0 ? sb1 : sb3
+                    let pp = stage == 0 ? pp1 : pp3
+                    let wp = stage == 0 ? wp1 : wp3
+                    var y = stage == 0 ? addr(S.moe_gu[0]) : addr(S.moe_gu2[0])
+                    let xq = sb ? addr<int8 const?>(S.kxq[0]) : addr<int8 const?>(S.moe_xq[0])
+                    let xs = sb ? addr<float const?>(S.kxs[0]) : addr<float const?>(S.moe_xs[0])
+                    var xb : int const?
+                    if (sb) {
+                        xb = addr<int const?>(S.kxbs[0])
+                    }
+                    for (w in range(jb, je)) {
+                        let j = int64(w) / gu_n
+                        let rb = (int64(w) % gu_n) * gu_rows8
+                        rare_rows_core(*pp, y + j * nfe, wp[j], xq, xs, xb, dim, rb, min(nfe, rb + gu_rows8))
+                    }
+                } elif (stage == 2) {
+                    if (bias) {
+                        rail_add_bias(*tp, l, S.moe_gu, S.moe_idx, k, nfe, tp.web1_off)
+                        rail_add_bias(*tp, l, S.moe_gu2, S.moe_idx, k, nfe, tp.web3_off)
+                    }
+                    gate_rows(addr(S.moe_gu[0]), addr<float const?>(S.moe_gu2[0]), act, vec, nfe, 0, int(k))   //! a lane's fork context: the serial cores alone
+                    var bp : int?
+                    if (sb2) {
+                        bp = addr(S.moe_dbs[0])
+                    }
+                    requant_rows_ptr(sb2, addr<float const?>(S.moe_gu[0]), nfe, addr(S.moe_dq[0]), addr(S.moe_ds[0]), bp, 0, int(k))
+                } else {
+                    let xq = addr<int8 const?>(S.moe_dq[0])
+                    let xs = addr<float const?>(S.moe_ds[0])
+                    var xb : int const?
+                    if (sb2) {
+                        xb = addr<int const?>(S.moe_dbs[0])
+                    }
+                    let per = kq_unit(sb2)
+                    var y = addr(S.moe_dn[0])
+                    for (w in range(jb, je)) {
+                        let j = int64(w) / dn_n
+                        let rb = (int64(w) % dn_n) * dn_rows8
+                        let xo = j * nfe   //! each down reads its own requantized row
+                        rare_rows_core(*pp2, y + j * dim, wp2[j], xq + xo, xs + xo / per, xb != null ? xb + xo / 16l : null, nfe, rb, min(dim, rb + dn_rows8))
+                    }
+                }
+            }
+        }
+    }
+    if (c.moe_exps_bias) {
+        rail_add_bias(t, l, s.moe_dn, s.moe_idx, k, dim, t.web2_off)
+    }
+}
+
 //! one GEMV pass of the one-row rail: `nreg` regions of plane `p` - region j's weights at `woffs[j]`, its activation row the
 //! `xoffs[j]`th of the image (`xq`, `xs` a scale every `xs_per` elements, `xbs` a sum every 16) - each region's `d` rows split
 //! into `nch` chunks, one fork over the (region, chunk) pairs, region j's row into `y + j * d`
 def private rm_rail_pass(p : RarePlane; var y : float?; woffs, xoffs : int64 const?; nreg : int64; xq : int8 const?; xs : float const?; xbs : int const?; xs_per, n, d : int64) {
-    let lanes = get_dispatch_lanes()
-    let jobs = lanes * clamp(int(g_env_engine.moe_rail_jobs), 1, 16)   //! the jobs the lanes claim (DASLLAMA_MOE_RAIL_JOBS a lane)
-    let nch = clamp((2l * int64(jobs) + nreg - 1l) / nreg, 1l, d / 8l)   //! two work items a job at least, eight rows a chunk at least
-    let rows = (d + nch - 1l) / nch
-    let rows8 = (rows + 7l) / 8l * 8l
-    let nchunks = (d + rows8 - 1l) / rows8
+    let jobs = rail_jobs()
+    let split = rail_split(nreg, d, jobs)
+    let rows8 = split.rows8
+    let nchunks = split.nchunks
     unsafe {
         maybe_parallel_for_indexed(0, int(nreg * nchunks), jobs) $(_slot, jb, je) {
             unsafe {
@@ -1525,6 +1632,22 @@ def moe_routed_rail_k(t : Model; var s : Session; l, k : int64) : bool {
     let p2 = rare_plane(t, f2, t.we2_offs[l]).p
     var woffs, xoffs : int64[RDEC_RAIL_PICKS]
     assert(k <= int64(RDEC_RAIL_PICKS), "moe_routed_rail_k: more picks than the rail's region list holds")
+    if (g_env_engine.moe_rail_staged != 0l) {
+        let ts_all = prof_ticks()
+        invoke(g_moe_rail_lap, 1)
+        trace_tag(TRACE_TAG_MISS_GATE)
+        rail_staged(t, s, l, k, p1, p3, p2, f1, f3, f2)
+        prof_add("mm_moe", ts_all)
+        invoke(g_moe_rail_lap, 2)   //! the clock's gate part holds the whole dispatch: its stages are not the decode thread's to time
+        trace_tag(TRACE_TAG_MISS_REDUCE)
+        moe_gpu_stream_ring_release()
+        moe_routed_reduce(s, k, dim)
+        invoke(g_moe_rail_lap, 7)
+        trace_tag(TRACE_TAG_NONE)
+        moe_trace_row(s, l, k, dim)
+        g_rare_dec_rows += k
+        return true
+    }
     let ts_gu = prof_ticks()
     unsafe {
         for (j in range64(k)) {

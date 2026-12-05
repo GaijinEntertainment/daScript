@@ -5295,37 +5295,43 @@ def gate_batch(var g : array<float>; u : array<float>; act : FfnAct; hidden, npo
     }
 }
 
-// pointer-level core — the fused gate+up dispatch acts on the halves of one groupn output buffer
-def gate_batch(var gp0 : float?; up0 : float const?; act : FfnAct; hidden, npos : int64) {
+//! rows `rb .. re` of a gate batch on the calling thread, a row `hidden` wide: `gate_batch`'s row loop, which a dispatch stage
+//! calls where it runs; `vec` is the caller's read of the vectorized-activation switch
+def gate_rows(var gp : float?; up : float const?; act : FfnAct; vec : bool; hidden : int64; rb, re : int) {
     let is_gelu = act == FfnAct.gelu
     let is_oai = act == FfnAct.swiglu_oai
+    unsafe {
+        for (p in range(rb, re)) {
+            let off = int64(p) * hidden
+            if (vec) {
+                if (is_gelu) {
+                    geglu4(gp + off, up + off, hidden)
+                } elif (is_oai) {
+                    swiglu_oai4(gp + off, up + off, hidden)
+                } else {
+                    swiglu4(gp + off, up + off, hidden)
+                }
+            } else {
+                if (is_gelu) {
+                    geglu(gp + off, up + off, hidden)
+                } elif (is_oai) {
+                    swiglu_oai(gp + off, up + off, hidden)
+                } else {
+                    swiglu(gp + off, up + off, hidden)
+                }
+            }
+        }
+    }
+}
+
+// pointer-level core — the fused gate+up dispatch acts on the halves of one groupn output buffer
+def gate_batch(var gp0 : float?; up0 : float const?; act : FfnAct; hidden, npos : int64) {
     let vec = g_act_vec
     unsafe {
         var gp = gp0
         var up = up0
         maybe_parallel_for(hidden * npos >= g_act_par_threshold, 0, int(npos), get_dispatch_lanes()) $(rb, re) {
-            unsafe {
-                for (p in range(rb, re)) {
-                    let off = int64(p) * hidden
-                    if (vec) {
-                        if (is_gelu) {
-                            geglu4(gp + off, up + off, hidden)
-                        } elif (is_oai) {
-                            swiglu_oai4(gp + off, up + off, hidden)
-                        } else {
-                            swiglu4(gp + off, up + off, hidden)
-                        }
-                    } else {
-                        if (is_gelu) {
-                            geglu(gp + off, up + off, hidden)
-                        } elif (is_oai) {
-                            swiglu_oai(gp + off, up + off, hidden)
-                        } else {
-                            swiglu(gp + off, up + off, hidden)
-                        }
-                    }
-                }
-            }
+            gate_rows(gp, up, act, vec, hidden, rb, re)
         }
     }
 }
