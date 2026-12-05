@@ -1689,6 +1689,7 @@ namespace das
         bool inScopePodAnalysis(TextWriter & logs);
         void logInScopePodOnce(TextWriter & logs, const LineInfo & at, const string & message);
         void markSymbolUse(bool builtInSym, bool forceAll, bool initThis, Module * macroModule, TextWriter * logs = nullptr);
+        void collectUseLists();
         void markModuleSymbolUse(TextWriter * logs = nullptr);
         void markMacroSymbolUse(TextWriter * logs = nullptr);
         void markExecutableSymbolUse(TextWriter * logs = nullptr);
