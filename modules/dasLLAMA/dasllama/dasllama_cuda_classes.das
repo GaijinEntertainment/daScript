@@ -5298,6 +5298,113 @@ def public cud_wait(var s : void?; flag, err : uint64; at : int; want : uint; er
     enc_wait_word(s, fixed_array(flag, err), pc, 1l)
 }
 
+struct WaitWordsArgs {
+    at : uint
+    want : uint
+    limit : uint
+    err_at : uint
+    n : uint
+}
+
+//! `CuWaitWord` and a word copy in one dispatch of one block: thread 0 waits the host's word, then the block copies `n` words -
+//! the host's answer follows its signal with no kernel between
+[cuda_dispatch(name = "wait_words", grid = "wgs", params = "wgs : int64")]
+class CuWaitWords {
+    @ssbo @binding = 0 @readonly flag : array<uint>
+    @ssbo @binding = 1 err : array<uint>
+    @ssbo @binding = 2 @readonly src : array<uint>
+    @ssbo @binding = 3 dst : array<uint>
+    @ssbo @binding = 2 @readonly src4 : array<uint4>
+    @ssbo @binding = 3 dst4 : array<uint4>
+    @kargs pa : WaitWordsArgs
+
+    [cuda_kernel(local_size_x = 1024, name = "wait_words_cuda")]
+    def run {
+        let tid = gl_LocalInvocationID.x
+        if (tid == 0u && err[pa.err_at] == 0u) {
+            var n = 0u
+            while (volatile_load(flag[pa.at]) < pa.want && n < pa.limit) {
+                n += 1u
+            }
+            if (n >= pa.limit) {
+                err[pa.err_at] = pa.want
+            }
+        }
+        barrier()
+        let n4 = pa.n >> 2u
+        var i = tid
+        while (i < n4) {
+            dst4[i] = src4[i]
+            i += 1024u
+        }
+        var w = (n4 << 2u) + tid
+        while (w < pa.n) {
+            dst[w] = src[w]
+            w += 1024u
+        }
+    }
+}
+
+//! the device waits word `at` of mapped `flag` to reach `want` and then copies `words` words of `src` into `dst`, behind
+//! everything queued on stream `s` (`cud_wait`, then `cud_words`, as one kernel)
+def public cud_wait_words(var s : void?; flag, err : uint64; at : int; want : uint; err_at : int; src, dst : uint64; words : int64) {
+    var pc = WaitWordsArgs(at = uint(at), want = want, limit = CUD_WAIT_PASSES, err_at = uint(err_at), n = uint(words))
+    enc_wait_words(s, fixed_array(flag, err, src, dst), pc, 1l)
+}
+
+struct WordsMarkArgs {
+    na : uint
+    nb : uint
+    at : uint
+    v : uint
+}
+
+//! two word runs copied and a mark stored behind them in one dispatch of one block: a cut's rows and picks into the host's
+//! mapped blocks, then - past a barrier - the word the host waits
+[cuda_dispatch(name = "words_mark", grid = "wgs", params = "wgs : int64")]
+class CuWordsMark {
+    @ssbo @binding = 0 @readonly a : array<uint>
+    @ssbo @binding = 1 da : array<uint>
+    @ssbo @binding = 0 @readonly a4 : array<uint4>
+    @ssbo @binding = 1 da4 : array<uint4>
+    @ssbo @binding = 2 @readonly b : array<uint>
+    @ssbo @binding = 3 db : array<uint>
+    @ssbo @binding = 4 mark : array<uint>
+    @kargs pa : WordsMarkArgs
+
+    [cuda_kernel(local_size_x = 1024, name = "words_mark_cuda")]
+    def run {
+        let tid = gl_LocalInvocationID.x
+        let n4 = pa.na >> 2u
+        var i = tid
+        while (i < n4) {
+            da4[i] = a4[i]
+            i += 1024u
+        }
+        var w = (n4 << 2u) + tid
+        while (w < pa.na) {
+            da[w] = a[w]
+            w += 1024u
+        }
+        var j = tid
+        while (j < pa.nb) {
+            db[j] = b[j]
+            j += 1024u
+        }
+        barrier()
+        if (tid == 0u) {
+            mark[pa.at] = pa.v
+        }
+    }
+}
+
+//! `na` words of `a` into `da` and `nb` of `b` into `db`, then word `at` of mapped `mark` set to `v`, behind everything
+//! queued on stream `s` (two `cud_words` and a `cud_mark` as one kernel)
+def public cud_words_mark(var s : void?; a, da : uint64; na : int64; b, db : uint64; nb : int64; mark : uint64; at : int; v : uint) {
+    var pc = WordsMarkArgs(na = uint(na), nb = uint(nb), at = uint(at), v = v)
+    enc_words_mark(s, fixed_array(a, da, b, db, mark), pc, 1l)
+}
+
 let private CUD_UP_BYTES = 16_777_216l   //! the staged uploads' block: a routed layer's maps and schedules are about a megabyte
 
 //! a swept window opens and closes the staged uploads (`cud_up`)

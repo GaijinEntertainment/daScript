@@ -2235,18 +2235,18 @@ def private crd_host_cut(r : CudRdec; var s : void?; L : CudLayer; nrows : int64
         cud_words(s, r.rtbl_map + uint64(r.tg_rec_l * r.ne * 12l), r.rtbl_dev, r.ne * 3l)
     }
     crd_router_rows(r, s, L, nrows)
-    cud_words(s, r.xb, r.hx_dev, dim * nrows)
     if (dev) {
         let H & = unsafe(r.hot[r.tg_rec_l])
         var pct = crd_topk_args(r, L)
         pct.xnb1 = uint(H.xnb1)
         pct.xnb2 = uint(H.xnb2)
         enc_topk_ring_cls(s, fixed_array(r.moe_dlog, r.hot_meta1_dev, r.hot_meta3_dev, r.hot_meta2_dev, r.hot_w_dev, r.moe_ds, r.moe_rb, r.moe_eidx, r.rtbl_dev, r.dpick_dev), pct, nrows)
-        cud_words(s, r.dpick_dev, r.dpick_map, r.k * 3l)
+        cud_words_mark(s, r.xb, r.hx_dev, dim * nrows, r.dpick_dev, r.dpick_map, r.k * 3l, r.cut_mark_dev, 0, r.cut_mark_val)
     } else {
+        cud_words(s, r.xb, r.hx_dev, dim * nrows)
         cud_words(s, r.moe_dlog, r.hlog_dev, r.ner * nrows)
+        cud_mark(s, r.cut_mark_dev, 0, r.cut_mark_val)
     }
-    cud_mark(s, r.cut_mark_dev, 0, r.cut_mark_val)
     if (!L.moe_g4) {
         crd_shared_tail(r, s, L, nrows)
     }
@@ -2261,7 +2261,11 @@ let private CRD_HOT_IN_WORDS = RDEC_ROUTED_SLOTS * 7l
 //! the host's routed sums of layer `l` copied off the mapped block into `hacc_dev`, the pool's hit rows added under their
 //! weights (copied off the mapped block as well) where the layer has one
 def private crd_host_sums_up(r : CudRdec; var s : void?; l, nrows : int64) {
-    cud_words(s, r.hacc_map, r.hacc_dev, r.dim * nrows)
+    if (r.tg_rec_dev) {   //! the token graph's wait for the sum of the segment before, and the sum's copy, in one kernel
+        cud_wait_words(s, r.tg_flag_dev, r.cut_mark_dev, 0, r.cut_mark_val - 1u, 1, r.hacc_map, r.hacc_dev, r.dim * nrows)
+    } else {
+        cud_words(s, r.hacc_map, r.hacc_dev, r.dim * nrows)
+    }
     if (l < long_length(r.hot) && r.hot[l].on) {
         if (!r.tg_rec_dev) {   //! the device's own select wrote the weights
             cud_words(s, r.hot_in_map + uint64(CRD_HOT_IN_W * 4l), r.hot_w_dev, nrows * r.k)
@@ -3520,7 +3524,9 @@ def private crd_tg_record(var r : CudRdec; nrows : int64; logits_on, gathered, u
                 crd_hot_chain(r, s, r.hot[l], r.k, nrows, true, !r.tg_rec_dev)
                 cud_mark(s, r.cut_mark_dev, 0, uint(seg * 2l + 2l))
             }
-            cud_wait(s, r.tg_flag_dev, r.cut_mark_dev, 0, uint(seg * 2l + 2l), 1)
+            if (!r.tg_rec_dev) {   //! the next segment opens on the wait and the sum's copy as one kernel (`crd_host_sums_up`)
+                cud_wait(s, r.tg_flag_dev, r.cut_mark_dev, 0, uint(seg * 2l + 2l), 1)
+            }
         }
     }
     r.tg_rec_dev = false
@@ -3537,7 +3543,7 @@ def private crd_tg_dev(r : CudRdec) : bool {
         let l = r.seg_layer[seg]
         return false if (!crd_tg_hits(r, l) || !r.hot[l].ring)
     }
-    return cud_topk_ring_ensure(r.ne)
+    return cud_topk_ring_ensure(r.ne) && ensure_wait_words() && ensure_words_mark()
 }
 
 //! the token's one graph, captured on its key's first replay
