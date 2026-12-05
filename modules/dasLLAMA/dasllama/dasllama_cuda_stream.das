@@ -360,7 +360,7 @@ struct private CxfRun {
     n : int
     off : int64[3]
     len : int64[3]
-    stamp : int64      //! the window (`serial`) that last asked for one of its experts
+    stamp : int64      //! the window (`serial`) that last asked for one of its experts; -1 = none (decode's landing, the profile's)
     rd : CxfRead       //! what last read it ...
     rd_i : int         //! ... its entry, or its reader event
     rd_gen : int64     //! ... the entry's push, or the event's generation: a later one means that reader retired
@@ -1226,6 +1226,7 @@ def cud_rdec_ring_offer(l, e, woff1 : int64; f1 : int; heat : float) : bool {
         return false
     }
     let ri = cring_land_at(g, e, 1l, len)
+    R.runs[ri].stamp = -1l
     R.runs[ri].batch = R.batch + 1l
     R.landed++
     g_cxf.dma_fills++
@@ -1375,6 +1376,7 @@ def private cring_seed_more {
         }
         verify(cring_room(lane, len, "a profile expert of group {g}"), "dasLLAMA cuda stream: the ring's gap holds a profile expert")
         let ri = cring_land_at(g, int64(at % int(R.nexp)), 1l, len)
+        R.runs[ri].stamp = -1l
         R.runs[ri].batch = R.batch + 1l
         R.seed_bytes += len[0] + len[1] + len[2]
         R.seed_landed++
