@@ -108,6 +108,20 @@ namespace das {
     }
 
     // src/ast/ARCHITECTURE_STATIC_MEMBERS.md#static-member-dot
+    bool InferTypes::anotherClassAnswers(ExprLooksLikeCall * call, Structure * klass) {
+        vector<TypeDeclPtr> types;
+        if (!inferArguments(types, call->arguments)) return false;
+        MatchingFunctions functions, generics;
+        findMatchingFunctionsAndGenerics(functions, generics, call->name, types, true);
+        for (auto * candidates : { &functions, &generics }) {
+            for (auto & fn : *candidates) {
+                if (fn->classParent != klass) return true;
+            }
+        }
+        return false;
+    }
+
+    // src/ast/ARCHITECTURE_STATIC_MEMBERS.md#static-member-dot
     void InferTypes::reportClassMember(Structure * klass, const string & memberName, const LineInfo & at) {
         if (findStaticClassVariable(klass, memberName)) {
             error("'" + memberName + "' is a static variable of " + klass->name + ", a class name does not reach it",
@@ -131,10 +145,7 @@ namespace das {
             return;
         }
         call->name = staticMethodName(owner, methodName);
-        if (inferFunctionCall(call)) {
-            error("static method '" + methodName + "' of " + owner->name + " is hidden by another function of that name", "", "",
-                  call->at, CompilationError::function_not_found);
-        }
+        inferFunctionCall(call);
     }
 
     CaptureLambda::CaptureLambda(bool cm) : inClassMethod(cm) {}
@@ -1944,9 +1955,14 @@ namespace das {
                                      callName = staticMethodName(st, methodName);
                                      newCall->name = callName;
                                      newCall->arguments = callArguments;
+                                     if (classReceiver && anotherClassAnswers(newCall, st)) {
+                                         error("a function of another class named " + st->name + " answers '" + methodName
+                                                + "', the static method of " + st->name + " is hidden", "", "",
+                                               expr->at, CompilationError::function_not_found);
+                                         return Visitor::visit(expr);
+                                     }
                                      fcall = inferFunctionCall(newCall, InferCallError::tryOperator);
-                                     const bool ofThisClass = !classReceiver || (fcall && fcall->classParent == st);
-                                     if ((fcall != nullptr && fcall->isStaticClassMethod && ofThisClass) || newCall->name != callName) {
+                                     if ((fcall != nullptr && fcall->isStaticClassMethod) || newCall->name != callName) {
                                          reportAstChanged();
                                          return newCall;
                                      }
