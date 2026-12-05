@@ -1120,6 +1120,39 @@ def cud_ring_pool_planes(fmts : int[3]) : tuple<wq : uint64[3]; ws : uint64[3]> 
 //! the block index plane kind `k`'s kernels read expert `e` of layer `l` at: an expert `cud_rdec_ring_has` answered for
 def cud_ring_pool_blk(l, e : int64; k : int) : int64 => cring_blk(g_cring.g_of_l[l], e, k)
 
+//! layer `l`'s row of the table the device's own lookup reads, as the ring stands: `ne` experts, the block each plane kind's
+//! kernels read one at, `GEMV_REGION_SKIP` three times where the ring does not hold the expert or its bytes have not landed
+//! (`cud_rdec_ring_has`'s answer, an expert each)
+def cud_ring_tbl_fill(l, woff1 : int64; f1 : int; ne : int64; var row : uint?) {
+    var R & = unsafe(g_cring)
+    let g = R.on ? cring_group(l, woff1, f1) : -1
+    var qlen, qsb : int64[3]
+    if (g >= 0) {
+        R.poll_step = -1l
+        cring_poll()
+        for (k in range(3)) {
+            let ss & = unsafe(g_stream_stacks[g * 3 + k])
+            qlen[k] = ss.qlen
+            qsb[k] = dev_block_bytes(kq_fmt_of_slot(ss.fmt)).qsb
+        }
+    }
+    unsafe {
+        for (e in range64(ne)) {
+            let ri = g >= 0 && e < R.nexp ? R.run_of[g * int(R.nexp) + int(e)] : -1
+            if (ri >= 0 && R.runs[ri].batch <= R.batch_done) {
+                let run & = R.runs[ri]
+                for (k in range(3)) {
+                    row[e * 3l + int64(k)] = uint((run.off[k] + (e - int64(run.e0)) * qlen[k]) / qsb[k])
+                }
+            } else {
+                for (k in range(3)) {
+                    row[e * 3l + int64(k)] = GEMV_REGION_SKIP
+                }
+            }
+        }
+    }
+}
+
 //! RdecRingHasFn: whether expert `e` of layer `l` is in the ring and landed before this step
 def cud_rdec_ring_has(l, e, woff1 : int64; f1 : int) : bool {
     return false if (!g_cring.on)

@@ -5321,6 +5321,7 @@ class template WgScanT : GkWgScan {
 [ |> template_struct_instance]
 class template TopKRecords : GkTopKRow {
     @template_constant META : bool = true
+    @template_constant RING : bool = false   //!< the token step's select over the cache ring: a slot's weight blocks are its expert's row of `tbl`, and `hpick` tells the host
     @ssbo @binding = 0 logits : array<float>  //! [npos x lstride]
     @ssbo @binding = 1 @template_gate = META meta1 : array<uint>   //! the gate stack's (wblock, xblock) per slot row
     @ssbo @binding = 2 @template_gate = META meta3 : array<uint>
@@ -5329,6 +5330,8 @@ class template TopKRecords : GkTopKRow {
     @ssbo @binding = 5 @role = "weight" ds : array<float>     //! the per-expert down scales (gemma-4), read at dsoff when the push names a row
     @ssbo @binding = 6 @role = "weight" rb : array<float>     //! the router biases ([ne] a layer, gpt-oss), read at rboff under `rbias_on`
     @ssbo @binding = 7 eidx : array<uint>    //! the picks' experts, a slot each: the bias rows the act and the combine read
+    @ssbo @binding = 8 @template_gate = RING tbl : array<uint>     //! [ne x 3] the layer's experts in the cache ring: the gate, up and down weight blocks, `GEMV_REGION_SKIP` where the ring does not hold the expert
+    @ssbo @binding = 9 @template_gate = RING hpick : array<uint>   //! [k x 3] a pick's expert, its weight's bits and whether the ring held it: what the host reads
     override DSCALE = true
 
     def override logit_at(p, e : uint) : float => logits[p * pa.lstride + e] + (pa.rbias_on != 0u ? rb[pa.rboff + e] : 0.0)
@@ -5352,15 +5355,29 @@ class template TopKRecords : GkTopKRow {
             let ex = min(pick[jj], pa.ne - 1u)   // a NaN row leaves the sentinel: never a wild weight block
             var wj = 0.0
             pick_weight_into(jj, ex, pa.norm, ws, pa.wscale, wj)
-            w[s] = wj
             eidx[s] = ex
-            static_if (META) {
-                meta1[s * 2u] = pa.base1 + ex * pa.stride1
+            static_if (RING) {
+                let held = tbl[ex * 3u] != GEMV_REGION_SKIP
+                w[s] = held ? wj : 0.0   //! a pick the ring does not hold is the host's: its region is skipped, its row weighs nothing
+                meta1[s * 2u] = tbl[ex * 3u]
                 meta1[s * 2u + 1u] = p * pa.xnb1
-                meta3[s * 2u] = pa.base3 + ex * pa.stride3
+                meta3[s * 2u] = tbl[ex * 3u + 1u]
                 meta3[s * 2u + 1u] = p * pa.xnb1
-                meta2[s * 2u] = pa.base2 + ex * pa.stride2
+                meta2[s * 2u] = tbl[ex * 3u + 2u]
                 meta2[s * 2u + 1u] = s * pa.xnb2
+                hpick[s * 3u] = ex
+                hpick[s * 3u + 1u] = float_bits_to_uint(wj)
+                hpick[s * 3u + 2u] = held ? 1u : 0u
+            } else {
+                w[s] = wj
+                static_if (META) {
+                    meta1[s * 2u] = pa.base1 + ex * pa.stride1
+                    meta1[s * 2u + 1u] = p * pa.xnb1
+                    meta3[s * 2u] = pa.base3 + ex * pa.stride3
+                    meta3[s * 2u + 1u] = p * pa.xnb1
+                    meta2[s * 2u] = pa.base2 + ex * pa.stride2
+                    meta2[s * 2u + 1u] = s * pa.xnb2
+                }
             }
             jj++
         }

@@ -634,6 +634,9 @@ struct public VulkanEnv {
     @clarg_doc = "The CUDA home's token command on a model whose routed experts the host sums, a same-build A/B: 1 = one captured graph a token - the device waits the host inside it on words of a page-locked block both sides see (a routed layer's hit records, then its routed sum), with no launch between, where every routed layer's pool keeps a fixed hit chain; 0 = a graph a segment, each launched by the host, and a graph a hit chain."
     cuda_token_graph : int64 = 1l
 
+    @clarg_doc = "The CUDA home's token graph picks a routed layer's experts on the device, a same-build A/B: 1 = the router's top-k and the cache ring's lookup run in the graph - the hit chain starts off the device's own records, and the host reads the picks and sums the ones the ring does not hold; 0 = the host picks off the logits and posts the hit records."
+    cuda_dev_picks : int64 = 1l
+
     @clarg_doc = "The CUDA home's prefill flash pass at a head of 512 or 256 on its wide tile - 48 query rows of a head a block at 512 and 96 at 256, the keys walked once for all of them, the K and V rows of a step staged in shared memory (gemma-4's global layers, the deltanet hybrids' attention). 0 = the narrower tiles every home shares."
     cuda_fa_wide : int64 = 1l
 

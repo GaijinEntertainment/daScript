@@ -7031,6 +7031,17 @@ class CuTopKN2 : TopKRecords {
     }
 }
 
+//! the token step's select over the cache ring (`TopKRecords` under RING): a pick's hit records off the layer's ring row, the picks for the host
+[cuda_dispatch(name = "topk_ring_cls", grid = "npos", params = "npos : int64")]
+class CuTopKRing : TopKRecords {
+    override RING = true
+
+    [cuda_kernel(local_size_x = 256, name = "topk_ring_cls_cuda")]
+    def run {
+        row_picks(gl_WorkGroupID.x)
+    }
+}
+
 //! the window's per-row select (`TopKRecords`): the picks and weights alone, which the bucket schedule reads
 [cuda_dispatch(name = "topk_rows_cls", grid = "npos", params = "npos : int64")]
 class CuTopKRows : TopKRecords {
@@ -7157,6 +7168,9 @@ def cud_topk_n_enc(ne : int64; var s : void?; bufs : uint64 const[8]; var pc : G
         enc_topk_n_cls(s, bufs, pc, npos)
     }
 }
+
+//! the token step's ring select, loaded: its one stamp holds a logit a thread, so it serves up to 256 experts
+def cud_topk_ring_ensure(ne : int64) : bool => topk_depth(ne) <= 1 && ensure_topk_ring_cls()
 
 //! the window's per-row select over `ne` experts, the same way
 def cud_topk_rows_ensure(ne : int64) : bool => topk_depth(ne) > 1 ? ensure_topk_rows2_cls() : ensure_topk_rows_cls()

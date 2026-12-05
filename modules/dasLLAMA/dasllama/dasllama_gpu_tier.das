@@ -628,6 +628,40 @@ def public rdec_ring_offer(l, e, woff1 : int64; f1 : int; heat : float) : bool =
 
 def public rdec_ring_interest(l, e : int64) : float => invoke(g_rdec_ring_interest, l, e)
 
+//! Layer `l`'s row of the home's ring table settled as the ring stands, for a token graph whose device looks its picks up.
+typedef RdecRingTableFn = function<(l, woff1 : int64; f1 : int) : void>
+//! The picks the device made for layer `l` of the running token graph - k records of an expert, its routing weight's bits
+//! and whether the ring held it - or null where the host picks off the logits.
+typedef RdecDevPicksFn = function<(l : int64) : uint const?>
+//! The driver's part of a row's settling: it knows the layer's stack, the home asks it by layer.
+typedef RdecDevTableFn = function<(l : int64) : void>
+
+[unused_argument(l, woff1, f1)]
+def rdec_ring_table_none(l, woff1 : int64; f1 : int) {}
+[unused_argument(l)]
+def rdec_dev_picks_none(l : int64) : uint const? => null
+[unused_argument(l)]
+def rdec_dev_table_none(l : int64) {}
+
+var private g_rdec_ring_table = @@rdec_ring_table_none
+var private g_rdec_dev_picks = @@rdec_dev_picks_none
+var private g_rdec_dev_table = @@rdec_dev_table_none
+
+//! Install the home's device picks: the ring table's row fill and the picks' read - separately, so a home without them
+//! leaves every pick to the host.
+def public install_moe_gpu_resident_dev_picks(row_fill : RdecRingTableFn; picks : RdecDevPicksFn) {
+    g_rdec_ring_table = row_fill
+    g_rdec_dev_picks = picks
+}
+
+def public set_rdec_dev_table_fn(settle : RdecDevTableFn) {
+    g_rdec_dev_table = settle
+}
+
+def public rdec_ring_table(l, woff1 : int64; f1 : int) { invoke(g_rdec_ring_table, l, woff1, f1) }
+def public rdec_dev_picks(l : int64) : uint const? => invoke(g_rdec_dev_picks, l)
+def public rdec_dev_table(l : int64) { invoke(g_rdec_dev_table, l) }
+
 //! The driver's work that serves no part of the running step (the cache's offers): a home whose token command waits a
 //! segment calls `rdec_after_launch` behind the segment's launch, so the work runs while the device does
 typedef RdecAfterLaunchFn = function<() : void>

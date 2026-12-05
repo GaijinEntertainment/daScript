@@ -477,6 +477,13 @@ struct CudRdec {
     hot_meta1_dev, hot_meta3_dev, hot_meta2_dev, hot_w_dev : uint64      //! ... and the device block the kernels read them from, in the same layout (`hot_meta1_dev` its base): a kernel's read of mapped memory crosses the bus a thread at a time
     hot_in_map : uint64          //! the mapped block's device address: the source of the step's copies into the device block
     hot_ident1 : uint64          //! the ramp 1 .. RDEC_ROUTED_SLOTS: the combine's slot window over the hit rows
+    rtbl_host : void?            //! the ring table the device's own lookup reads, [layers x ne x 3] mapped: the host settles a layer's row ahead of the layer's cut (`cud_rdec_ring_table`)
+    rtbl_map, rtbl_dev : uint64  //! ... its device address, and the device block a layer's row is copied into ahead of the select
+    dpick_host : void?           //! the device's picks of a token step, [k x 3] mapped: an expert, its weight's bits, whether the ring held it
+    dpick_map, dpick_dev : uint64
+    tg_dev : bool                //! the launched token graph picks on the device
+    tg_rec_dev : bool            //! ... a recording of that form runs
+    tg_rec_l : int64             //! ... the host layer of the segment it records
     hot_hits, hot_submits : int64
     pf_hx_host, pf_hlog_host, pf_hacc_host : void?   //! the window's cut: [np x dim] mixed rows, [np x ner] logits, [np x dim] sums
     pf_hx_dev, pf_hlog_dev : uint64
@@ -541,7 +548,7 @@ def private crd_free_buffers(var r : CudRdec) {
                 r.q, r.dn_proj, r.dn_oq, r.dn_os, r.dn_of, r.dn_ba,
                 r.pf_dnqkv, r.pf_dnconv, r.pf_dnz, r.pf_dnbg, r.pf_dnws, r.pf_dnof, r.pf_dnoq, r.pf_dnos, r.pf_dnosum,
                 r.router, r.moe_rb, r.moe_gb, r.moe_ub, r.moe_db, r.moe_ds, r.moe_ident, r.moe_meta1, r.moe_meta3, r.moe_meta2, r.moe_w, r.moe_eidx, r.moe_dlog,
-                r.moe_xq, r.moe_xs, r.egate, r.eup, r.ehq, r.ehs, r.edown, r.hacc_dev, r.hot_meta1_dev,
+                r.moe_xq, r.moe_xs, r.egate, r.eup, r.ehq, r.ehs, r.edown, r.hacc_dev, r.hot_meta1_dev, r.rtbl_dev, r.dpick_dev,
                 r.pf_xb, r.pf_mlog, r.pf_midx, r.pf_mw, r.pf_minv, r.pf_bex, r.pf_msch1, r.pf_msch3, r.pf_msch2, r.pf_mxg, r.pf_mhf, r.pf_my1, r.pf_my2, r.pf_mdn, r.bias, r.sinks,
                 r.pf_mxf, r.pf_mx4q, r.pf_mx4s, r.pf_mxrs, r.pf_mh4q, r.pf_mh4s, r.pf_mhrs, r.pf_mmy1, r.pf_mmy2, r.pf_mmdn,
                 r.head_eh_regs, r.head_tok, r.hemb, r.hsrc, r.hn_a, r.hn_b, r.head_cat, r.roll_dev, r.roll_conv, r.dnv_z, r.dnv_o, r.snap_dev,
@@ -571,7 +578,7 @@ def private crd_free_buffers(var r : CudRdec) {
     if (r.side_host != null) {
         cuda_mem_free_host(r.side_host)
     }
-    for (hb in [r.hx_host, r.hlog_host, r.hacc_host, r.cut_mark_host, r.tg_flag_host, r.hot_meta1_host, r.pf_hx_host, r.pf_hlog_host, r.pf_hacc_host,
+    for (hb in [r.hx_host, r.hlog_host, r.hacc_host, r.cut_mark_host, r.tg_flag_host, r.hot_meta1_host, r.rtbl_host, r.dpick_host, r.pf_hx_host, r.pf_hlog_host, r.pf_hacc_host,
                 r.sel_words_host, r.sel_hdr_host, r.sel_ids_host, r.sel_vals_host, r.sel_rec_host, r.ple_in_host]) {
         cuda_mem_free_host(hb)
     }
@@ -2223,9 +2230,23 @@ def private crd_host_cut(r : CudRdec; var s : void?; L : CudLayer; nrows : int64
         crd_shared_tail(r, s, L, nrows)
         crd_g4_feed(r, s, L, r.x, r.ffnout, r.xb, nrows)
     }
+    let dev = r.tg_rec_dev && nrows == 1l
+    if (dev) {   //! the host has settled the layer's ring row: its offers of the step before are in
+        cud_wait(s, r.tg_flag_dev, r.cut_mark_dev, 0, r.cut_mark_val, 1)
+        cud_words(s, r.rtbl_map + uint64(r.tg_rec_l * r.ne * 12l), r.rtbl_dev, r.ne * 3l)
+    }
     crd_router_rows(r, s, L, nrows)
     cud_words(s, r.xb, r.hx_dev, dim * nrows)
-    cud_words(s, r.moe_dlog, r.hlog_dev, r.ner * nrows)
+    if (dev) {
+        let H & = unsafe(r.hot[r.tg_rec_l])
+        var pct = crd_topk_args(r, L)
+        pct.xnb1 = uint(H.xnb1)
+        pct.xnb2 = uint(H.xnb2)
+        enc_topk_ring_cls(s, fixed_array(r.moe_dlog, r.hot_meta1_dev, r.hot_meta3_dev, r.hot_meta2_dev, r.hot_w_dev, r.moe_ds, r.moe_rb, r.moe_eidx, r.rtbl_dev, r.dpick_dev), pct, nrows)
+        cud_words(s, r.dpick_dev, r.dpick_map, r.k * 3l)
+    } else {
+        cud_words(s, r.moe_dlog, r.hlog_dev, r.ner * nrows)
+    }
     cud_mark(s, r.cut_mark_dev, 0, r.cut_mark_val)
     if (!L.moe_g4) {
         crd_shared_tail(r, s, L, nrows)
@@ -2243,7 +2264,9 @@ let private CRD_HOT_IN_WORDS = RDEC_ROUTED_SLOTS * 7l
 def private crd_host_sums_up(r : CudRdec; var s : void?; l, nrows : int64) {
     cud_words(s, r.hacc_map, r.hacc_dev, r.dim * nrows)
     if (l < long_length(r.hot) && r.hot[l].on) {
-        cud_words(s, r.hot_in_map + uint64(CRD_HOT_IN_W * 4l), r.hot_w_dev, nrows * r.k)
+        if (!r.tg_rec_dev) {   //! the device's own select wrote the weights
+            cud_words(s, r.hot_in_map + uint64(CRD_HOT_IN_W * 4l), r.hot_w_dev, nrows * r.k)
+        }
         var pcc = GkMoeCombArgs(n = uint(r.dim), k = uint(r.k), r0 = 1u, r1 = uint(nrows * r.k) + 1u)
         enc_combine_cls(s, fixed_array(r.hacc_dev, r.hot_ident1, r.hot_w_dev, r.edown), pcc, nrows)
     }
@@ -3484,26 +3507,44 @@ def private crd_tg_on(r : CudRdec) : bool {
 //! marks its cut 2 s + 1 and its hits' end 2 s + 2 in the device's word, and waits the host's word at the same two values
 def private crd_tg_record(var r : CudRdec; nrows : int64; logits_on, gathered, unsplit : bool) {
     var s = g_cud.stream
+    r.tg_rec_dev = r.tg_dev
     for (seg in range64(r.nseg)) {
         r.cut_mark_val = uint(seg * 2l + 1l)
+        r.tg_rec_l = r.seg_layer[seg]
         crd_run_cmd(r, CrdCmd.token, seg, nrows, logits_on, gathered, unsplit)
         if (seg + 1l < r.nseg) {
             let l = r.seg_layer[seg]
             if (crd_tg_hits(r, l)) {
-                cud_wait(s, r.tg_flag_dev, r.cut_mark_dev, 0, uint(seg * 2l + 1l), 1)
-                crd_hot_chain(r, s, r.hot[l], r.k, nrows, true)
+                if (!r.tg_rec_dev) {   //! the device's own select already waited the host's word at this value, ahead of its lookup
+                    cud_wait(s, r.tg_flag_dev, r.cut_mark_dev, 0, uint(seg * 2l + 1l), 1)
+                }
+                crd_hot_chain(r, s, r.hot[l], r.k, nrows, true, !r.tg_rec_dev)
                 cud_mark(s, r.cut_mark_dev, 0, uint(seg * 2l + 2l))
             }
             cud_wait(s, r.tg_flag_dev, r.cut_mark_dev, 0, uint(seg * 2l + 2l), 1)
         }
     }
+    r.tg_rec_dev = false
     r.cut_mark_val = 1u
+}
+
+let private CRD_KEY_DEV_PICKS = 1l << 40l   //! the token graph's form with the picks on the device
+
+//! whether the token's one graph makes a routed layer's picks on the device: every host layer's cache is the ring on a fixed
+//! chain, and the ring select's stamp serves the model's experts
+def private crd_tg_dev(r : CudRdec) : bool {
+    return false if (g_env_vulkan.cuda_dev_picks == 0l || r.rtbl_host == null || r.dpick_host == null || r.rtbl_dev == 0ul || r.dpick_dev == 0ul)
+    for (seg in range64(r.nseg - 1l)) {
+        let l = r.seg_layer[seg]
+        return false if (!crd_tg_hits(r, l) || !r.hot[l].ring)
+    }
+    return cud_topk_ring_ensure(r.ne)
 }
 
 //! the token's one graph, captured on its key's first replay
 def private crd_tg_ensure_graph(var r : CudRdec; nrows : int64; logits_on, gathered, unsplit : bool) : int64 {
     let key = (crd_graph_key(CrdCmd.token, CRD_TG_SEG, nrows, 0l, logits_on, gathered, unsplit, r.attn_far)
-        | int64((r.wide_fp4 ? CRD_KEY_WIDE_FP4 : 0) | (r.wide_tile ? CRD_KEY_WIDE_TILE : 0)))
+        | int64((r.wide_fp4 ? CRD_KEY_WIDE_FP4 : 0) | (r.wide_tile ? CRD_KEY_WIDE_TILE : 0)) | (r.tg_dev ? CRD_KEY_DEV_PICKS : 0l))
     return key if (key_exists(r.graphs, key))
     for (seg in range64(r.nseg - 1l)) {   // the hit chains' classes load ahead of the capture: a module load inside a capture invalidates it
         let l = r.seg_layer[seg]
@@ -3560,7 +3601,11 @@ def private crd_launch_token(var r : CudRdec; nrows : int64; logits_on, gathered
         cw[0] = 0u
         cw[1] = 0u
     }
-    crd_tg_post(r, 0l)
+    r.tg_dev = nrows == 1l && crd_tg_dev(r)
+    if (r.tg_dev) {
+        rdec_dev_table(r.seg_layer[0])
+    }
+    crd_tg_post(r, r.tg_dev ? 1l : 0l)
     let key = crd_tg_ensure_graph(r, nrows, logits_on, gathered, unsplit)
     if (!cuda_graph_launch(r.graphs[key], g_cud.stream)) {
         panic("dasLLAMA cuda resident: the token's one graph did not launch: {cuda_last_error()}")
@@ -3577,7 +3622,7 @@ def private crd_launch_token(var r : CudRdec; nrows : int64; logits_on, gathered
         r.tg_posted = false
         invoke(host, l)
         let hits = crd_tg_hits(r, l)
-        if (hits && !r.tg_posted) {   // a host step that submitted no hit chain: every region marked empty
+        if (hits && !r.tg_posted && !r.tg_dev) {   // a host step that submitted no hit chain: every region marked empty
             crd_hot_stage(r, r.hot[l], l, 0l, r.k, null, null, true)
             crd_tg_post(r, seg * 2l + 1l)
         }
@@ -3590,6 +3635,10 @@ def private crd_launch_token(var r : CudRdec; nrows : int64; logits_on, gathered
         cud_ring_host_guards(hits)
         rdec_after_launch()
         cud_ring_host_guards(false)
+        if (r.tg_dev && seg + 2l < r.nseg) {   //! the offers are in: the next host layer's ring row settles, and the device's lookup goes on
+            rdec_dev_table(r.seg_layer[seg + 1l])
+            crd_tg_post(r, (seg + 1l) * 2l + 1l)
+        }
         dec_lap(DecClock.offer)
     }
     if (!cud_sync()) {
@@ -4635,6 +4684,16 @@ def cud_rdec_hot_layer(l, slots : int64; f1, f3, f2 : int) : tuple<base : int64;
         r.hot_slots = slots
         let hin = cuda_mem_alloc_host_mapped(uint64(CRD_HOT_IN_WORDS * 4l))
         verify(hin.host != null, "cud decode: the pool's mapped block did not allocate")
+        if (H.ring && g_env_vulkan.cuda_dev_picks != 0l) {   //! the device's own picks: the ring table, a layer's row of it on the device, the picks for the host
+            let tb = cuda_mem_alloc_host_mapped(uint64(long_length(r.layers) * r.ne * 12l))
+            let pk = cuda_mem_alloc_host_mapped(uint64(RDEC_ROUTED_SLOTS * 12l))
+            r.rtbl_host = tb.host
+            r.rtbl_map = tb.dev
+            r.dpick_host = pk.host
+            r.dpick_map = pk.dev
+            r.rtbl_dev = cud_dev_zeroed(r.ne * 12l)
+            r.dpick_dev = cud_dev_zeroed(RDEC_ROUTED_SLOTS * 12l)
+        }
         r.hot_in_map = hin.dev
         r.hot_meta1_dev = cud_dev_zeroed(CRD_HOT_IN_WORDS * 4l)
         r.hot_meta3_dev = r.hot_meta1_dev + uint64(CRD_HOT_IN_M3 * 4l)
@@ -4697,11 +4756,13 @@ def cud_rdec_hot_upload(l, slot : int64; wq1 : array<uint8>; ws1 : array<uint8>;
 //! the regions, the act with the down feed's requant, the down GEMV into the routed rows; captured once a (layer, region count, rows).
 //! `skip`: the GEMVs leave a region marked `GEMV_REGION_SKIP` alone, so one chain of the layer's k regions serves every hit count
 [arch(at="../ARCHITECTURE_GPU_VULKAN_POOL.md#hc-hot-pool")]
-def private crd_hot_chain(r : CudRdec; var s : void?; H : CudHot; nreg, nrows : int64; skip : bool) {
+def private crd_hot_chain(r : CudRdec; var s : void?; H : CudHot; nreg, nrows : int64; skip : bool; staged : bool = true) {
     let dim = r.dim
     let nfe = r.nfe
     let P = crd_hot_planes(H)
-    cud_words(s, r.hot_in_map, r.hot_meta1_dev, CRD_HOT_IN_W)   //! the three stacks' records, off the mapped block in one copy
+    if (staged) {
+        cud_words(s, r.hot_in_map, r.hot_meta1_dev, CRD_HOT_IN_W)   //! the three stacks' records, off the mapped block in one copy
+    }
     crd_rq_rows(s, H.f1, r.xb, r.moe_xq, r.moe_xs, dim * nrows)
     var pcg = GemvArgs(n = uint(dim), d = uint(nfe), nreg = uint(nreg), ybase = 0u)
     crd_hot_gemv(H.f1, s, fixed_array(P[0], P[1], r.hot_meta1_dev, r.moe_xq, r.moe_xs, r.egate), pcg, nreg * nfe, skip)
@@ -4787,6 +4848,32 @@ def private crd_hot_go(var r : CudRdec; l, nreg, nrows : int64; skip : bool = fa
     dec_lap(DecClock.hit_launch)
     dec_count(DecCount.hit_chains, 1l)
     r.hot_submits++
+}
+
+//! `RdecRingTableFn`: layer `l`'s row of the ring table the device's lookup reads, settled as the ring stands
+def cud_rdec_ring_table(l, woff1 : int64; f1 : int) {
+    return if (g_crd == null || g_crd.rtbl_host == null)
+    let r & = unsafe(*g_crd)
+    unsafe {
+        cud_ring_tbl_fill(l, woff1, f1, r.ne, reinterpret<uint?>(r.rtbl_host) + int(l * r.ne * 3l))
+    }
+}
+
+//! `RdecDevPicksFn`: the picks the running token graph's device made for layer `l`, null where the host picks; a read
+//! counts the step's hit chain
+def cud_rdec_dev_picks(l : int64) : uint const? {
+    return null if (g_crd == null)
+    var r & = unsafe(*g_crd)
+    return null if (!r.tg_dev || r.tg_serial == 0l || r.tg_serial != r.cmd_serial || l != r.seg_layer[r.tg_seg])
+    unsafe {
+        var picks = reinterpret<uint const?>(r.dpick_host)
+        for (j in range64(r.k)) {
+            r.hot_hits += picks[j * 3l + 2l] != 0u ? 1l : 0l
+        }
+        r.hot_submits++
+        dec_count(DecCount.hit_chains, 1l)
+        return picks
+    }
 }
 
 //! the hits of layer `l`'s routed step (`RdecHotSubmitFn`): their records and weights staged, the hit chain launched

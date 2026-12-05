@@ -244,6 +244,7 @@ def cuda_install_seats() {
     install_rdec_logits_rows(@@cud_rdec_logits_rows)
     install_moe_gpu_resident_hc(@@cud_rdec_set_hc, @@cud_rdec_set_ngram, @@cud_rdec_set_host_experts, @@cud_rdec_token_split, @@cud_rdec_ngram_ring, @@cud_rdec_prefill_hc)
     install_moe_gpu_resident_hot(@@cud_rdec_hot_layer, @@cud_rdec_hot_upload, @@cud_rdec_hot_submit, @@cud_rdec_hot_submit_rows)
+    install_moe_gpu_resident_dev_picks(@@cud_rdec_ring_table, @@cud_rdec_dev_picks)
     set_moe_gpu_drop_model_hook(@@cud_drop_model)
     cuda_moe_gpu_arm()
 }

@@ -4977,6 +4977,7 @@ def private resident_hot_arm(t : Model; plan : ResidentPlan) {
     g_rdec_hot_slots = armed > 0l ? slots : 0l
     set_rdec_ring_interest_fn(@@rdec_ring_heat)
     set_rdec_after_launch_fn(@@rdec_ring_offers_run)
+    set_rdec_dev_table_fn(@@rdec_ring_dev_table)
     set_moe_rail_lap_fn(@@dec_lap_miss)
     ring_seed_load(t)
     g_rdec_ring_cool = g_env_gpu.gpu_ring_cool > 0.0 ? exp(-log(2.0) / g_env_gpu.gpu_ring_cool) : 1.0
@@ -5311,24 +5312,11 @@ def private rdec_dec_trace_end() {
 }
 
 [hot_path, arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command"), arch(at="../ARCHITECTURE_GPU_VULKAN_POOL.md#pool-meet-window")]
-def private rdec_host_experts_step(l : int64; xb : float const?; logits : float const?; var acc : float?) {
-    if (g_rdec_trace_live) {
-        trace_marker("layer", int(l))
-    }
-    if (gpu_dec_meet() && rdec_stream_prompt(l)) {
-        g_rdec_dec_meet_steps++
-        rdec_host_experts_rows(l, xb, logits, acc, 0l, 1l)
-        if (rdec_hot_on(l)) {
-            rdec_hot_submit(l, 0l, null, null)
-        }
-        return
-    }
+//! the host's own picks of layer `l` off the device's logits, split over the layer's cache: returns the picks the host sums
+def private rdec_host_pick_step(t : Model; var s : Session; l : int64; logits : float const?) : int64 {
+    let c = t.config
+    let ne = c.n_expert
     unsafe {
-        let t & = *g_rdec_hx_t
-        var s & = *g_rdec_hx_s
-        let c = t.config
-        let ne = c.n_expert
-        memcpy(addr<void?>(s.xb[0]), reinterpret<void const?>(xb), c.dim * 4l)
         memcpy(addr<void?>(s.moe_logits[0]), reinterpret<void const?>(logits), ne * 4l)
         if (c.moe_router_bias) {
             add_bias(s.moe_logits, 0l, t.fblob, t.router_b_off + l * ne, ne)
@@ -5342,7 +5330,30 @@ def private rdec_host_experts_step(l : int64; xb : float const?; logits : float 
         moe_routed_note(t, s, l)
         rdec_trace_picks(l, 1l, c.n_expert_used, addr<int64 const?>(s.moe_idx[0]), addr<float const?>(s.moe_w[0]))
         dec_lap(DecClock.pick)
-        let kh = rdec_ring_on(l) ? rdec_ring_step(t, s, l) : (rdec_hot_on(l) ? rdec_hot_step(t, s, l) : c.n_expert_used)
+    }
+    return rdec_ring_on(l) ? rdec_ring_step(t, s, l) : (rdec_hot_on(l) ? rdec_hot_step(t, s, l) : c.n_expert_used)
+}
+
+def private rdec_host_experts_step(l : int64; xb : float const?; logits : float const?; var acc : float?) {
+    if (g_rdec_trace_live) {
+        trace_marker("layer", int(l))
+    }
+    let picks = rdec_dev_picks(l)
+    if (picks == null && gpu_dec_meet() && rdec_stream_prompt(l)) {
+        g_rdec_dec_meet_steps++
+        rdec_host_experts_rows(l, xb, logits, acc, 0l, 1l)
+        if (rdec_hot_on(l)) {
+            rdec_hot_submit(l, 0l, null, null)
+        }
+        return
+    }
+    unsafe {
+        let t & = *g_rdec_hx_t
+        var s & = *g_rdec_hx_s
+        let c = t.config
+        let ne = c.n_expert
+        memcpy(addr<void?>(s.xb[0]), reinterpret<void const?>(xb), c.dim * 4l)
+        let kh = picks != null ? rdec_ring_dev_step(t, s, l, picks) : rdec_host_pick_step(t, s, l, logits)
         dec_lap(DecClock.offer)
         if (!moe_routed_rail_k(t, s, l, kh)) {
             trim_planar_guard(t, l, "the token's host picks") if (t.planes_trimmed)
@@ -5634,6 +5645,79 @@ def private rdec_ring_note(var H : HotLayer; idx : int64 const?; k : int64) {
     }
 }
 
+//! a ring layer's token step closed: the hottest of the `km` misses at the front of s.moe_idx kept as the layer's offers,
+//! which the ring reads from a later step where it lands them, and the step's `nh` hits of `k` picks counted
+def private rdec_ring_step_close(s : Session; var H : HotLayer; l, woff : int64; f1 : int; km, nh, k : int64) {
+    var asked : bool[RDEC_HOT_PICKS]
+    var pend & = unsafe(g_rdec_ring_pend)
+    pend.live = true
+    pend.l = l
+    pend.woff = woff
+    pend.f1 = f1
+    pend.n = 0
+    for (_o in range(clamp(int(g_env_gpu.gpu_ring_offers), 1, RDEC_RING_OFFERS_STEP))) {
+        var best = -1l
+        for (j in range64(km)) {
+            if (!asked[j] && (best < 0l || H.heat[s.moe_idx[j]] > H.heat[s.moe_idx[best]])) {
+                best = j
+            }
+        }
+        break if (best < 0l || H.heat[s.moe_idx[best]] < RDEC_RING_OFFER_HEAT)
+        asked[best] = true
+        dec_count(DecCount.offers, 1l)
+        pend.e[pend.n] = s.moe_idx[best]
+        pend.heat[pend.n] = H.heat[s.moe_idx[best]]
+        pend.n++
+    }
+    g_rdec_hot_hits += nh
+    g_rdec_hot_picks += k
+    H.hits += nh
+    H.picks += k
+    if (g_env_gpu.gpu_prof && g_rdec_hot_picks - g_rdec_hot_said.picks >= RDEC_HOT_SAY_PICKS) {
+        rdec_hot_say()
+    }
+}
+
+//! The token step on a ring layer whose picks the device made (`rdec_dev_picks`): k records of an expert, its weight's
+//! bits and whether the ring held it, in pick order. The device runs the held ones; the rest pack to the front of
+//! s.moe_idx / s.moe_w for the host. Returns the miss count
+def private rdec_ring_dev_step(t : Model; var s : Session; l : int64; picks : uint const?) : int64 {
+    let k = t.config.n_expert_used
+    var H & = unsafe(g_rdec_hot[l])
+    var held : bool[RDEC_HOT_PICKS]
+    unsafe {
+        for (j in range64(k)) {
+            s.moe_idx[j] = int64(picks[j * 3l])
+            s.moe_w[j] = reinterpret<float>(picks[j * 3l + 1l])
+            held[j] = picks[j * 3l + 2l] != 0u
+        }
+    }
+    moe_routed_note(t, s, l)
+    rdec_trace_picks(l, 1l, k, unsafe(addr<int64 const?>(s.moe_idx[0])), unsafe(addr<float const?>(s.moe_w[0])))
+    dec_lap(DecClock.pick)
+    rdec_ring_note(H, unsafe(addr<int64 const?>(s.moe_idx[0])), k)
+    var km = 0l
+    for (j in range64(k)) {
+        if (!held[j]) {
+            s.moe_idx[km] = s.moe_idx[j]
+            s.moe_w[km] = s.moe_w[j]
+            km++
+        }
+    }
+    dec_lap(DecClock.cache)
+    rdec_ring_step_close(s, H, l, t.we1_offs[l], resident_expert_fmts(t, l).f1, km, k - km, k)
+    return km
+}
+
+//! `RdecDevTableFn`: layer `l`'s row of the home's ring table settled, for the device's lookup of the running token
+def private rdec_ring_dev_table(l : int64) {
+    return if (g_rdec_hx_t == null)
+    unsafe {
+        let t & = *g_rdec_hx_t
+        rdec_ring_table(l, t.we1_offs[l], resident_expert_fmts(t, l).f1)
+    }
+}
+
 //! The token step on a ring layer: the picks the ring holds go to the device by expert, the rest pack to the front of
 //! s.moe_idx / s.moe_w for the host, and the hottest misses are kept as the layer's offers to the ring, which reads them
 //! from a later step where it lands them. Returns the miss count
@@ -5663,34 +5747,7 @@ def private rdec_ring_step(t : Model; var s : Session; l : int64) : int64 {
     }
     rdec_hot_submit(l, nh, unsafe(addr<int64 const?>(hit_e[0])), unsafe(addr<float const?>(hit_w[0])))
     dec_lap(DecClock.cache)   //! a step with no hit launches no chain: its split ends here
-    var asked : bool[RDEC_HOT_PICKS]
-    var pend & = unsafe(g_rdec_ring_pend)
-    pend.live = true
-    pend.l = l
-    pend.woff = woff
-    pend.f1 = f1
-    pend.n = 0
-    for (_o in range(clamp(int(g_env_gpu.gpu_ring_offers), 1, RDEC_RING_OFFERS_STEP))) {
-        var best = -1l
-        for (j in range64(km)) {
-            if (!asked[j] && (best < 0l || H.heat[s.moe_idx[j]] > H.heat[s.moe_idx[best]])) {
-                best = j
-            }
-        }
-        break if (best < 0l || H.heat[s.moe_idx[best]] < RDEC_RING_OFFER_HEAT)
-        asked[best] = true
-        dec_count(DecCount.offers, 1l)
-        pend.e[pend.n] = s.moe_idx[best]
-        pend.heat[pend.n] = H.heat[s.moe_idx[best]]
-        pend.n++
-    }
-    g_rdec_hot_hits += nh
-    g_rdec_hot_picks += k
-    H.hits += nh
-    H.picks += k
-    if (g_env_gpu.gpu_prof && g_rdec_hot_picks - g_rdec_hot_said.picks >= RDEC_HOT_SAY_PICKS) {
-        rdec_hot_say()
-    }
+    rdec_ring_step_close(s, H, l, woff, f1, km, nh, k)
     return km
 }
 
