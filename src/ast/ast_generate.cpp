@@ -263,20 +263,21 @@ namespace das {
         return del;
     }
 
-    Structure * findChainCtorAncestor ( Structure * cls ) {
+    template <typename Has>
+    static Structure * findChainAncestor ( Structure * cls, Has && has ) {
         if ( !cls || !cls->isClass || !cls->parent ) return nullptr;
         for ( auto * anc = cls->parent; anc; anc = anc->parent ) {
-            if ( anc->hasUserConstructor() ) return anc;
+            if ( has(anc) ) return anc;
         }
         return nullptr;
     }
 
+    Structure * findChainCtorAncestor ( Structure * cls ) {
+        return findChainAncestor(cls, []( Structure * anc ) { return anc->hasUserConstructor(); });
+    }
+
     Structure * findChainFinalizerAncestor ( Structure * cls ) {
-        if ( !cls || !cls->isClass || !cls->parent ) return nullptr;
-        for ( auto * anc = cls->parent; anc; anc = anc->parent ) {
-            if ( anc->hasUserFinalizer() ) return anc;
-        }
-        return nullptr;
+        return findChainAncestor(cls, []( Structure * anc ) { return anc->hasUserFinalizer(); });
     }
 
     // return [[t()]] -- or, for a class derived from a parent with a user ctor,

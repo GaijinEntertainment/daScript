@@ -59,34 +59,6 @@ namespace das {
     // in ast_handle of all places, due to reporting fields
     void reportTrait(const TypeDeclPtr &type, const string &prefix, const callable<void(const TypeDeclPtr &, const string &)> &report);
 
-    template <typename Accept>
-    static bool classHasNamedFunction(Structure * klass, const string & methodName, Accept && accept) {
-        if (!klass || !klass->module) return false;
-        string funcName = klass->name + "`" + methodName;
-        uint64_t hName = hash64z(funcName.c_str());
-        for (auto * byName : { &klass->module->functionsByName, &klass->module->genericsByName }) {
-            if (auto kv = byName->find(hName)) {
-                for (auto * fn : kv->second) {
-                    if (fn->classParent == klass && accept(fn)) return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    // True if `klass` has any non-generated user-defined function with the given name (mangled
-    // as `Klass`methodName`). For methodName == klass->name, this detects user ctors; for any
-    // other name, it detects user methods. Used at super(...) / super.method() walk-up sites to
-    // reject silent skip of an intermediate class's user-defined invariants.
-    // The class's ctors/methods live in the same module as the class itself (parser registers
-    // them together), so we look up by name hash on `klass->module->functionsByName` /
-    // `genericsByName` instead of scanning the entire library. The `classParent == klass`
-    // identity check defends against same-named classes in other modules bleeding in via
-    // generic instantiation (the in-tree corpus already has multiple `ContextStateAgent`).
-    static bool classHasUserNamedFunction(Program *, Structure * klass, const string & methodName) {
-        return classHasNamedFunction(klass, methodName, [](Function * fn) { return !fn->generated; });
-    }
-
     static ExprTypeDecl * makeClassTypeExpr(Structure * klass, const LineInfo & at) {
         auto classType = new TypeDecl(klass);
         classType->at = at;
@@ -99,7 +71,7 @@ namespace das {
         auto fromModule = getSearchModule(unqualified);
         for (; klass; klass = klass->parent) {
             if (!fromModule->isVisibleDirectly(klass->module) && !thisModule->isVisibleDirectly(klass->module)) continue;
-            if (classHasNamedFunction(klass, methodName, [&](Function * fn) {
+            if (klass->hasOwnFunction(klass->name + "`" + methodName, [&](Function * fn) {
                     return fn->isStaticClassMethod && canCallPrivate(fn, fromModule, thisModule); })) {
                 return klass;
             }
@@ -1810,7 +1782,7 @@ namespace das {
                             for (Structure * anc = baseClass->parent; anc; anc = anc->parent) {
                                 if (anc->name == eField->name) {
                                     for (Structure * mid = baseClass; mid != anc; mid = mid->parent) {
-                                        if (classHasUserNamedFunction(program, mid, mid->name)) {
+                                        if (mid->hasUserConstructor()) {
                                             error("call to super." + eField->name + " in " + func->name
                                                     + " cannot skip " + mid->name
                                                     + " which has its own constructor - call super." + mid->name + "(...) instead",
@@ -1854,7 +1826,7 @@ namespace das {
                                 // No matching method here. Before walking past, check: does this
                                 // baseClass have a user-defined method with the same name (different
                                 // sig)? If yes, we'd silently skip its definition — reject.
-                                if (classHasUserNamedFunction(program, baseClass, eField->name)) {
+                                if (baseClass->hasOwnFunction(baseClass->name + "`" + eField->name, [](Function * fn) { return !fn->generated; })) {
                                     error("call to super." + eField->name + " in " + func->name
                                             + " cannot skip " + baseClass->name + " which defines its own "
                                             + eField->name + " - adjust args to match " + baseClass->name + "'s overload",
@@ -6502,7 +6474,7 @@ namespace das {
                     }
                     // No matching ctor here. Before walking past, check: does this baseClass
                     // have ANY user-defined ctor? If yes, we'd silently skip its invariants — reject.
-                    if (classHasUserNamedFunction(program, baseClass, baseClass->name)) {
+                    if (baseClass->hasUserConstructor()) {
                         error("call to super in " + func->name + " cannot skip " + baseClass->name
                                 + " which has its own constructor - adjust super(...) args to match " + baseClass->name,
                               "", "", expr->at, CompilationError::invalid_super_call);
