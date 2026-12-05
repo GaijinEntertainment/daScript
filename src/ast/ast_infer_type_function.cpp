@@ -2388,9 +2388,8 @@ namespace das {
             }
         }
         // static class method accessing static variables
-        if (func && func->isStaticClassMethod && func->classParent->hasStaticMembers) {
-            auto staticVarName = func->classParent->name + "`" + name;
-            if (auto var = func->classParent->module->findVariable(staticVarName)) {
+        if (func && func->isStaticClassMethod) {
+            if (auto var = findStaticClassVariable(func->classParent, name)) {
                 return var;
             }
         }

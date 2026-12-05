@@ -8,7 +8,8 @@ the inliner's conditional call lowering, `ARCHITECTURE_LIBRARIES.md` which libra
 `ARCHITECTURE_LOOP_SOURCE.md` a value made in a loop header or a call argument, `ARCHITECTURE_ALIASING.md` in-place
 builds and what the alias pass counts as a read of the target, `ARCHITECTURE_COMPILE_MODULES.md`
 compiling the required modules, `ARCHITECTURE_TEMP_STRINGS.md` which call is a temporary string site,
-`ARCHITECTURE_LITERAL_MOVE.md` a literal or comprehension element that moves its source.
+`ARCHITECTURE_LITERAL_MOVE.md` a literal or comprehension element that moves its source,
+`ARCHITECTURE_STATIC_MEMBERS.md` a static member reached through its type name.
 The rest of inference, with parsing and simulation, is in `skills/internal/cpp_codebase_notes.md` (repo-only).
 
 ## Returned locals captured by blocks or heap literals {#return-local-storage}

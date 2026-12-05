@@ -19,7 +19,7 @@ and how to search them.
 
 - `func.flags.isClassMethod` - struct/class method, set after inference
 - `func.moreFlags.isStaticClassMethod` - `def static`; name is ``StructName`methodName``
-  and self is an explicit first argument
+  and there is no `self` (a `[class_method]` one gets `self` from its macro)
 - Non-static methods keep an unqualified name (`finalize`, `[]`); self is added implicitly
   during inference
 - `func.moreFlags.propertyFunction` - property accessor, name starts with `` .` ``

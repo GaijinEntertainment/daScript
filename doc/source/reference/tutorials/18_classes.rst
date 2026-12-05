@@ -231,10 +231,16 @@ Static fields and methods
       }
   }
 
-Call static methods with backtick syntax::
+Call static methods through the class name and a dot::
 
-  print("{Tracker`getTotal()}\n")
-  Tracker`reset()
+  print("{Tracker.getTotal()}\n")
+  Tracker.reset()
+
+A static method is an ordinary function named ``Tracker`getTotal``, so the
+backtick name calls it too: ``Tracker`getTotal()``. A static field is a global
+named ``Tracker`total``, and outside the class it is read by that name::
+
+  print("{Tracker`total}\n")
 
 Key concepts
 ============
@@ -246,7 +252,7 @@ Key concepts
 - ``super()`` — calls parent constructor
 - ``super.method()`` — calls parent's version of a method
 - ``def static`` — method without self, accesses static fields only
-- ``ClassName`method()`` — call static methods from outside
+- ``ClassName.method()`` — call static methods from outside
 
 .. note::
 

@@ -391,7 +391,22 @@ Class methods can be declared static. Static methods don't have access to 'self'
             }
         }
 
-        let count = Foo`getCount()  // static methods can be called from outside the class
+        let count = Foo.getCount()  // static methods can be called from outside the class
+
+Outside the class a static method is called through the class name and a dot:
+``Foo.getCount()``. A typedef of the class and ``type<Foo>`` call it the same way. So does the
+name of a derived class: the call reaches the static method the nearest class up the
+inheritance chain declares. A variable with the same name as the class wins over the class,
+and so does an enumeration or a bitfield of that name.
+
+``Foo.name(args)`` is still a call with a dot: when a function ``name`` takes the type as its
+first argument, that function is called, and the static method is called when there is none.
+
+A static method is an ordinary function named ``Foo`getCount``, and a static field is a global
+variable named ``Foo`count``. The backtick name calls the method too, and the address of a
+static method is taken only through it: ``@@Foo`getCount``. A static field is read through its
+backtick name, through ``type<Foo>.count``, or through an instance (``foo.count``). The class
+name with a dot does not reach it.
 
 ----------------------------
 Runtime Type Checking (is)

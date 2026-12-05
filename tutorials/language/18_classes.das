@@ -139,12 +139,13 @@ def main {   // nolint:STYLE038 - tutorial walkthrough, the sequence IS the less
     let t3 = new Tracker()
     print("tracker ids: {t1.id}, {t2.id}, {t3.id}\n")
 
-    // Access static field via backtick syntax
+    // A static field is a global named Tracker`total
     print("total created: {Tracker`total}\n")
 
-    // Call static methods via backtick syntax
-    print("getTotal(): {Tracker`getTotal()}\n")
-    Tracker`reset()
+    // Call static methods through the class name
+    print("getTotal(): {Tracker.getTotal()}\n")
+    Tracker.reset()
+    // a static method is an ordinary function named Tracker`getTotal
     print("after reset: {Tracker`getTotal()}\n")
 
     // === super() summary ===
@@ -249,7 +250,7 @@ def main {   // nolint:STYLE038 - tutorial walkthrough, the sequence IS the less
     // - 'super.method()' calls a parent method explicitly
     // - 'private' restricts access to class internals
     // - 'static' fields are shared; 'def static' methods access them
-    // - Call static methods: ClassName`methodName()
+    // - Call static methods: ClassName.methodName()
     //
     // Note: structs can also have methods via [class_method] annotation
     // from daslib/class_boost. It adds an implicit 'self' parameter to
