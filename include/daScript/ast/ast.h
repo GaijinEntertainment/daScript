@@ -248,6 +248,7 @@ namespace das
         string getMangledName() const;
         bool hasAnyInitializers() const;
         Function * findInitializer() const;
+        bool hasOwnFunction ( const string & funcName, const callable<bool (Function * fn)> & accept ) const;
         bool hasUserConstructor() const;
         bool hasUserDefaultConstructor() const;
         bool hasUserFinalizer() const;
