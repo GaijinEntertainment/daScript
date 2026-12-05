@@ -29,3 +29,5 @@ def bump_through(kind : auto(TT)) : int => type<TT>.bump()
 def secret_positional(kind : auto(TT)) : int => type<TT>.secret(2)
 
 def secret_named(kind : auto(TT)) : int => type<TT>.secret([scale = 3])
+
+def pick_through(kind : auto(TT)) : int => type<TT>.pick([1, 2])

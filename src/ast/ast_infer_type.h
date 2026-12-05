@@ -358,6 +358,7 @@ namespace das {
         Structure *findStaticMethodOwner(Structure *klass, const string &methodName) const;
         Variable *findStaticClassVariable(Structure *klass, const string &memberName) const;
         string staticMethodName(Structure *owner, const string &methodName) const;
+        bool anotherClassAnswers(ExprLooksLikeCall *call, Structure *klass);
         void reportClassMember(Structure *klass, const string &memberName, const LineInfo &at);
         void reportClassMethodCall(Structure *klass, const string &methodName, ExprLooksLikeCall *call);
         const Expression *pendingDotQualifier = nullptr;

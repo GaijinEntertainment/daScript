@@ -28,9 +28,12 @@ lookup goes through the library's own structure, alias and enumeration lookups, 
 class or typedef of another module does not compete.
 
 The static call drops the receiver and walks the parent chain, nearest class first. A
-positional call takes the first class whose ``Class`name`` accepts the arguments, and accepts
-that function only when it belongs to that very class, so a same-named class of another module
-cannot answer. A named-argument call picks the class by name (`findStaticMethodOwner`: the
+positional call takes the first class whose ``Class`name`` accepts the arguments. Before that
+lookup, every function and generic the name and the arguments match has to belong to that very
+class (`anotherClassAnswers`): when one of a same-named class of another module matches too,
+the call is an error that says the static method is hidden, never a call of the other class.
+The test runs before the lookup because a lookup that picks a generic has already made its
+instance. A named-argument call picks the class by name (`findStaticMethodOwner`: the
 nearest class that declares a static method of that name which the code being inferred can
 see and call - in a generic instance that is the generic's own module too) and becomes a plain
 named call. Both follow a lookup that found nothing, so both wait while a candidate's signature
