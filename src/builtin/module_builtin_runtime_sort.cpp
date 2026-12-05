@@ -499,9 +499,21 @@ namespace das
     ADD_VECTOR_OP(push_heap, CTYPE); \
     ADD_VECTOR_OP(pop_heap, CTYPE);
 
-    // this one replaces sort(array<>) via correct builtin
+    // src/builtin/ARCHITECTURE_SORT.md#sort-inline-under-jit
+    static bool sortsInline ( ExprCallFunc * call, const TypeDecl & elemType ) {
+        if ( call->arguments.size()!=2 || !call->arguments[1]->rtti_isMakeBlock() ) return false;
+        if ( elemType.baseType==Type::tFixedArray ) return false;
+        if ( !elemType.isString() && !(elemType.isPod() && elemType.canCopy()) ) return false;
+        auto block = static_cast<ExprBlock *>(static_cast<ExprMakeBlock *>(call->arguments[1])->block);
+        if ( !block->inFunction || block->inFunction->requestNoJit ) return false;
+        auto program = daScriptEnvironment::getBound()->g_Program;
+        if ( !program || program->needMacroModule ) return false;
+        return program->policies.jit_enabled && !program->policies.jit_emit_object;
+    }
+
     struct BuiltinSortFunctionAnnotation : FunctionAnnotation {
-        BuiltinSortFunctionAnnotation() : FunctionAnnotation("builtin_array_sort") { }
+        bool inlineUnderJit;
+        BuiltinSortFunctionAnnotation ( const char * name, bool underJit ) : FunctionAnnotation(name), inlineUnderJit(underJit) { }
         virtual bool apply ( const FunctionPtr &, ModuleGroup &, AnnotationArgumentList &, string & ) override { return true; }
         virtual bool finalize ( const FunctionPtr &, ModuleGroup &, AnnotationArgumentList &, const AnnotationArgumentList &, string & ) override { return true; }
         virtual bool apply ( ExprBlock *, ModuleGroup &, AnnotationArgumentList &, string & ) override { return false; }
@@ -521,6 +533,10 @@ namespace das
                 auto faT = arg->type;   // chain head: sort the outermost level (rows of a multi-dim array)
                 auto arrType = new TypeDecl(*faT->firstType);
                 auto newCall = static_cast<ExprCall*>(call->clone());
+                if ( inlineUnderJit && sortsInline(call, *arrType) ) {
+                    newCall->name = "_builtin_sort_inline";
+                    return newCall;
+                }
                 auto stride = arrType->getSizeOf();
                 auto strideArg = new ExprConstInt(call->at, stride);
                 strideArg->generated = true;
@@ -542,6 +558,10 @@ namespace das
             } else if ( arg->type->isGoodArrayType() ) {
                 const auto & arrType = arg->type->firstType;
                 auto newCall = static_cast<ExprCall*>(call->clone());
+                if ( inlineUnderJit && sortsInline(call, *arrType) ) {
+                    newCall->name = "_builtin_sort_inline";
+                    return newCall;
+                }
                 auto stride = arrType->getSizeOf();
                 auto strideArg = new ExprConstInt(call->at, stride);
                 strideArg->generated = true;
@@ -568,7 +588,8 @@ namespace das
 
     void Module_BuiltIn::addRuntimeSort(ModuleLibrary & lib) {
         // annotation
-        addAnnotation(new BuiltinSortFunctionAnnotation());
+        addAnnotation(new BuiltinSortFunctionAnnotation("builtin_array_sort", true));
+        addAnnotation(new BuiltinSortFunctionAnnotation("builtin_array_sort_noinline", false));
         // numeric
         ADD_NUMERIC_SORT(int32_t);
         ADD_NUMERIC_SORT(uint32_t);

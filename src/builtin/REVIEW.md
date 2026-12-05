@@ -1,7 +1,8 @@
 # Builtin Modules Code Review Checklist
 
 **Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture
-docs: `ARCHITECTURE.md`, `ARCHITECTURE_DASBIND.md`, `ARCHITECTURE_JOBQUE.md`.
+docs: `ARCHITECTURE.md`, `ARCHITECTURE_DASBIND.md`, `ARCHITECTURE_FIO.md`,
+`ARCHITECTURE_JOBQUE.md`, `ARCHITECTURE_SORT.md`.
 
 **Weakening the bind-flavor scan in `review_nttp.das`, which `REVIEW.das` runs, is a defect -
 adding a prefix to `is_shared_generic_helper`, loosening `is_plain_value_bind`, or dropping from

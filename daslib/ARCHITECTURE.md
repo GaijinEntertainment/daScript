@@ -229,6 +229,10 @@ Companion documents carry separate concerns.
 
 - **`_table_index_and_init` exists for infer's `default_init_containers` rewrite of
   non-store `tab[key]`** - it has no daslib call site and is not dead.
+- **`_builtin_sort_inline` (array and fixed array, `(a, cmp)`) has no daslib call site**:
+  `BuiltinSortFunctionAnnotation::transformCall` names it by a string, and `sortsInline`
+  beside it admits only the element types the das sort can hold by value
+  (`src/builtin/ARCHITECTURE_SORT.md#sort-inline-under-jit`).
 
 ## 37. tune {#tune-shells-module-exists}
 

@@ -380,6 +380,7 @@ SET(AOT_OPTIMIZATION_MODULE_FILES
     tests/optimization/_loop_unroll_off_helper.das
     tests/optimization/_never_inline_module.das
     tests/optimization/_optimized_body_helper.das
+    tests/optimization/_sort_macro_module.das
 )
 
 FILE(GLOB AOT_LANGUAGE_FILES RELATIVE ${PROJECT_SOURCE_DIR} CONFIGURE_DEPENDS "tests/language/*.das")

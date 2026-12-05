@@ -1320,3 +1320,173 @@ def test_small_int_array_expression_index(t : T?) {
     }
     t |> success(raised, "an expression index past the end of an int8 array raises")
 }
+
+struct SortPair {
+    key : int
+    tag : int
+}
+
+def sort_noise(n, modulo : int) : array<int> =>
+    <- [for (i in range(n)); int(uint_noise_1D(i, 7u) % uint(modulo))]
+
+def das_sort_agrees(t : T?; n, modulo : int) {
+    //! `sort`, the das sort by name and `sort_noinline` agree on `n`
+    //! values under `modulo`: random, sorted and reversed input
+    var want <- sort_noise(n, modulo)
+    var lit := want
+    var named := want
+    var down := want
+    sort_noinline(want) <| cmp_by(_)
+    sort(lit) <| cmp_by(_)
+    _builtin_sort_inline(named) <| cmp_by(_)
+    t |> equal(want, lit, "sort, {n} values under {modulo}")
+    t |> equal(want, named, "the das sort, {n} values under {modulo}")
+    _builtin_sort_inline(named) <| cmp_by(_)
+    t |> equal(want, named, "sorted input, {n} values under {modulo}")
+    _builtin_sort_inline(named) <| cmp_by(-_)
+    sort_noinline(down) <| cmp_by(-_)
+    t |> equal(down, named, "reversed input, {n} values under {modulo}")
+}
+
+[test(description = "sort with a block literal, the das sort called by name and sort_noinline give one order for ints at lengths on both sides of the insertion and block partition limits, on random, few-valued, sorted and reversed input")]
+def test_sort_block_literal_ints(t : T?) {
+    for (n in [0, 1, 2, 3, 23, 24, 25, 26, 127, 128, 129, 130, 255, 257, 1000, 4099, 50000]) {
+        for (modulo in [1000003, 17, 2, 1]) {
+            das_sort_agrees(t, n, modulo)
+        }
+    }
+}
+
+[test(description = "the das sort orders strings, pod structs, pointers and a fixed array as sort_noinline does, and sort with a block literal agrees with both")]
+def test_sort_block_literal_types(t : T?) {
+    t |> run("strings") @(t : T?) {
+        let noise <- sort_noise(3000, 1009)
+        var want <- [for (v in noise); "{v}"]
+        var lit := want
+        var named := want
+        sort_noinline(want) <| cmp_by(_)
+        sort(lit) <| cmp_by(_)
+        _builtin_sort_inline(named) <| cmp_by(_)
+        var bad = 0
+        for (w, l, n in want, lit, named) {
+            bad += (w == l && w == n) ? 0 : 1
+        }
+        t |> equal(bad, 0)
+    }
+    t |> run("pod structs") @(t : T?) {
+        let noise <- sort_noise(3000, 101)
+        var want <- [for (v, i in noise, count()); SortPair(key = v, tag = i)]
+        var lit := want
+        var named := want
+        sort_noinline(want) <| cmp_by(_.key, _.tag)
+        sort(lit) <| cmp_by(_.key, _.tag)
+        _builtin_sort_inline(named) <| cmp_by(_.key, _.tag)
+        var bad = 0
+        for (w, l, n in want, lit, named) {
+            bad += (w.tag == l.tag && w.tag == n.tag) ? 0 : 1
+        }
+        t |> equal(bad, 0)
+        t |> equal(want[0].key, 0)
+    }
+    t |> run("pointers") @(t : T?) {
+        let noise <- sort_noise(3000, 101)
+        var pairs <- [for (v, i in noise, count()); SortPair(key = v, tag = i)]
+        var want <- [for (p in pairs); unsafe(addr(p))]
+        var lit := want
+        var named := want
+        sort_noinline(want) <| cmp_by(_.key, _.tag)
+        sort(lit) <| cmp_by(_.key, _.tag)
+        _builtin_sort_inline(named) <| cmp_by(_.key, _.tag)
+        var bad = 0
+        for (w, l, n in want, lit, named) {
+            bad += (w == l && w == n) ? 0 : 1
+        }
+        t |> equal(bad, 0)
+        t |> equal(want[0].key, 0)
+    }
+    t |> run("a fixed array") @(t : T?) {
+        var want = fixed_array(5, 3, 9, 1, 7, 2, 8, 4, 0, 6)
+        var lit = want
+        var named = want
+        sort_noinline(want) <| cmp_by(_)
+        sort(lit) <| cmp_by(_)
+        _builtin_sort_inline(named) <| cmp_by(_)
+        for (w, l, n, i in want, lit, named, count()) {
+            t |> equal(w, i)
+            t |> equal(l, i)
+            t |> equal(n, i)
+        }
+    }
+}
+
+def das_heap_sort_agrees(t : T?; n : int) {
+    //! the das heapsort orders `n` values as `sort_noinline` does
+    var want <- sort_noise(n, 97)
+    var heap := want
+    sort_noinline(want) <| cmp_by(_)
+    _builtin_sort_heap(unsafe(addr(heap[0])), long_length(heap)) $(x, y) => x < y
+    t |> equal(want, heap, "{n} values")
+}
+
+[test(description = "the heapsort the das sort falls back to when its depth limit runs out orders its input")]
+def test_sort_inline_heap(t : T?) {
+    for (n in [1, 2, 3, 4, 5, 16, 17, 100, 1000]) {
+        das_heap_sort_agrees(t, n)
+    }
+}
+
+var g_sorted_at_init = fixed_array(3, 1, 2)
+
+let g_smallest_at_init = invoke($() : int {
+    sort(g_sorted_at_init) <| cmp_by(_)
+    return g_sorted_at_init[0]
+})
+
+[no_jit]
+def sort_in_no_jit(var a : array<int>) {
+    sort(a) <| cmp_by(-_)
+}
+
+def sort_with_block(var a : array<int>; cmp : block<(x, y : int) : bool>) {
+    sort(a, cmp)
+}
+
+[test(description = "sort in a [no_jit] function, sort with a compare block passed in as an argument and sort in the initializer of a global order their input as sort_noinline does")]
+def test_sort_runtime_paths(t : T?) {
+    var want <- sort_noise(2000, 1000003)
+    var in_no_jit := want
+    var by_argument := want
+    sort_noinline(want) <| cmp_by(-_)
+    sort_in_no_jit(in_no_jit)
+    sort_with_block(by_argument) <| cmp_by(-_)
+    t |> equal(want, in_no_jit)
+    t |> equal(want, by_argument)
+    t |> equal(g_smallest_at_init, 1)
+    t |> equal(g_sorted_at_init[2], 3)
+}
+
+[test(description = "a compare block that grows the array being sorted panics, in sort with a block literal and in the das sort called by name")]
+def test_sort_locks_the_array(t : T?) {
+    var by_sort <- sort_noise(100, 1000)
+    var sort_panicked = false
+    try {
+        sort(by_sort) $(x, y) {
+            by_sort |> push(0)
+            return x < y
+        }
+    } recover {
+        sort_panicked = true
+    }
+    t |> success(sort_panicked, "sort locks the array")
+    var by_name <- sort_noise(100, 1000)
+    var named_panicked = false
+    try {
+        _builtin_sort_inline(by_name) $(x, y) {
+            by_name |> push(0)
+            return x < y
+        }
+    } recover {
+        named_panicked = true
+    }
+    t |> success(named_panicked, "the das sort locks the array")
+}
